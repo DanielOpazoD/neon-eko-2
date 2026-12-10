@@ -30,6 +30,16 @@ export interface SpectralSettings {
   reject?: number;
   /** Independent presentation-only chroma tint for spectral & M-mode strips ('inherit' follows 2D tint). */
   stripTintMap?: StripTintMapChoice;
+  /**
+   * Transmit power of the spectral Doppler bursts (PW, TDI) or continuous wave (dB re the full drive, −20…0; absent = 0).
+   * The square of the relative drive (`dopplerSignalPowerGain`, under the I_SPTA.3 budget the indices give the Doppler)
+   * multiplies every echo of the spectrum — the flow, the valve clicks and the diffuse backscatter — against a receiver
+   * noise that does not change (`presentSpectralColumn`): the strip on the screen and the envelope that the audio, the
+   * auto-trace, the automatic measurements and the aliasing check read lose that signal-to-noise ratio together, and the
+   * gain does not recover it. It also sets the Doppler component's MI, TI and I_SPTA.3 (acousticOutputModes.ts). The 2D
+   * duplex image above the strip keeps its own power (`AcquisitionSettings.powerDb`).
+   */
+  powerDb?: number;
 }
 
 export const DEFAULT_SPECTRAL: SpectralSettings = {
@@ -45,6 +55,7 @@ export const DEFAULT_SPECTRAL: SpectralSettings = {
   hprf: false,
   reject: 0,
   stripTintMap: 'inherit',
+  powerDb: 0,
 };
 
 /** The spectral modes, each with its own velocity settings (decision 230). */
@@ -269,7 +280,35 @@ const DISPLAY_CLICK_LEVEL = 0.44;
 const DISPLAY_CLICK_SPREAD = 0.155;
 
 /** Noise floor of a spectral column before gain: each bin adds up to this much, uniformly distributed. */
-const SPECTRAL_NOISE = 0.05;
+export const SPECTRAL_NOISE = 0.05;
+
+/**
+ * The envelope column (`presentSpectralColumn`): each column is normalised softly by ENVELOPE_PEAK/(max + ENVELOPE_KNEE),
+ * its brightest echo `max` against a knee that keeps a column without strong echoes dim, then takes the receiver noise
+ * and the envelope's gain (`envelopeGain`) and is stored compressed as min(1, y^ENVELOPE_EXPONENT).
+ */
+export const ENVELOPE_PEAK = 0.9;
+export const ENVELOPE_KNEE = 0.03;
+export const ENVELOPE_EXPONENT = 0.7;
+
+/** Gain of the envelope column: the spectral gain up to 0 dB; a positive gain brightens only the screen. */
+export function envelopeGain(s: Pick<SpectralSettings, 'gainDb'>): number {
+  return Math.min(1, Math.pow(10, s.gainDb / 20));
+}
+
+/**
+ * How much brighter a full-power transmit draws the echoes of an envelope column whose echoes all reached it at
+ * `signalPower` of their full power (decision 361), given the column's brightest echo `echoPeak` as drawn (before
+ * compression and gain, noise removed: ENVELOPE_PEAK·p·m/(p·m + ENVELOPE_KNEE) for a full-power brightest echo m).
+ * The knee renormalises each column, so a strong column looks nearly the same at any power (factor → 1) and a column
+ * without a strong echo carries the whole loss (factor → 1/signalPower): k = (p·m + κ)/(p·(m + κ)), written with the
+ * drawn peak instead of m. At least 1.
+ */
+export function envelopeFullPowerFactor(echoPeak: number, signalPower: number): number {
+  const p = Math.min(1, Math.max(1e-6, signalPower));
+  const drawn = Math.min(ENVELOPE_PEAK, Math.max(0, echoPeak));
+  return Math.max(1, ENVELOPE_PEAK / (ENVELOPE_PEAK * p + drawn * (1 - p)));
+}
 
 /**
  * ASE modal-velocity edge fraction on the compressed `power^0.7` envelope buffer for PW/TDI Doppler.
@@ -285,17 +324,17 @@ export const PW_MODAL_EDGE_FRAC = 0.58;
  */
 export const CW_OUTER_EDGE_FRAC = 0.32;
 
+/** The brightest envelope bin the receiver noise alone can draw at the gain of `s` (0.05^0.7 = 0.123 at 0 dB). */
+export function envelopeNoiseCeiling(s: Pick<SpectralSettings, 'gainDb'>): number {
+  return Math.pow(SPECTRAL_NOISE * envelopeGain(s), ENVELOPE_EXPONENT);
+}
+
 /**
  * Display level above which a bin belongs to the envelope (decision 96): 35% of the column's brightest bin, and 1.5× the
  * brightest the noise can draw at this gain, so a column without flow has no envelope. A floor of 0.12 sat under the
  * noise ceiling (0.123 at 0 dB), and an auto-trace starting from the brightest bin read noise as velocities up to 1.1 m/s.
  */
-function envelopeNoiseCeiling(s: SpectralSettings): number {
-  const envGain = Math.min(1, Math.pow(10, s.gainDb / 20));
-  return Math.pow(SPECTRAL_NOISE * envGain, 0.7);
-}
-
-export function envelopeThreshold(columnMax: number, s: SpectralSettings): number {
+export function envelopeThreshold(columnMax: number, s: Pick<SpectralSettings, 'gainDb'>): number {
   return Math.max(1.5 * envelopeNoiseCeiling(s), 0.35 * columnMax);
 }
 
@@ -570,7 +609,17 @@ export function buildSpectralColumn(
   );
 }
 
-/** Common calibrated gain, receiver noise, clicks and compression after either spectral estimator. */
+/**
+ * Common calibrated gain, receiver noise, clicks and compression after either spectral estimator.
+ *
+ * `click` is the valve click at full power and `diffusePower` the display's diffuse backscatter at full power.
+ * `signalPower` is the factor the console's Doppler power puts on every echo of the column against the receiver noise
+ * (`dopplerSignalPowerGain`, exactly 1 at full power; decision 361). It is applied once, here, to the expected spectrum
+ * in `out` before the screen and the envelope read it, and to the click and the diffuse backscatter with it. The noise
+ * of both does not change, so a weaker transmit lowers the signal-to-noise ratio of the strip, of the envelope (the
+ * audio, the auto-trace, the automatic measurements and the aliasing check) and of the clicks alike, as attenuation does
+ * through the envelope's knee. `displayPowerScale` stays the display's calibration of each mode, not a power.
+ */
 export function presentSpectralColumn(
   out: Float32Array,
   s: SpectralSettings,
@@ -585,13 +634,23 @@ export function presentSpectralColumn(
   clickDirection = 0,
   displayPowerScale = 1,
   diffusePower = 0,
+  signalPower = 1,
 ): void {
+  // the column's brightest echo at full power: the envelope's knee scales the click as it scales the flow (below)
+  let fullMax = 0;
+  if (signalPower !== 1) {
+    for (let b = 0; b < SPECTRAL_BINS; b++) {
+      const x = out[b] ?? 0;
+      fullMax = Math.max(fullMax, x);
+      out[b] = x * signalPower;
+    }
+  }
   if (display)
     displaySpectrum(
       out,
       s,
       seed,
-      click,
+      click * signalPower,
       timeS,
       display,
       frequencyMHz,
@@ -599,27 +658,34 @@ export function presentSpectralColumn(
       addFlowSpeckle,
       clickDirection,
       displayPowerScale,
-      diffusePower,
+      diffusePower * signalPower,
     );
-  const gainLin = Math.pow(10, s.gainDb / 20);
   const { vMin, vMax } = spectralRange(s);
-  // Normalise softly against an attenuation-aware knee (0.03) without clipping the modal peak at 0 dB,
+  // Normalise softly against an attenuation-aware knee (ENVELOPE_KNEE) without clipping the modal peak at 0 dB,
   // and keep positive display gain out of the envelope buffer (displaySpectrum already applies full
   // gainDb to the rendered strip) so neither the ridge nor noise ceiling shifts above 0 dB.
   let max = 0;
   for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, out[b] ?? 0);
-  const norm = max > 0 ? 0.9 / (max + 0.03) : 0;
-  const envGain = Math.min(1, gainLin);
+  const norm = max > 0 ? ENVELOPE_PEAK / (max + ENVELOPE_KNEE) : 0;
+  const envGain = envelopeGain(s);
+  // The click is an echo of the same transmit: it takes the factor the flow of its column takes, signalPower through
+  // the knee (p·(m + κ)/(p·m + κ) for a full-power maximum m). A click-to-flow ratio that moved with the power
+  // would change which columns read as clicks while their flow still stands above the noise; without flow the click
+  // falls by signalPower into the noise.
+  const envClick =
+    signalPower === 1
+      ? click
+      : (click * signalPower * (fullMax + ENVELOPE_KNEE)) / (max + ENVELOPE_KNEE);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     const noise = SPECTRAL_NOISE * hash3(b, columnIndex, 3, seed);
     const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * (vMax - vMin);
     // a valve click: broadband across the displayed range outside the wall filter, fading toward its ends
     const clickLevel =
-      click > 0 && Math.abs(v) >= s.wallFilterMps
-        ? click * CLICK_LEVEL * Math.exp(-0.5 * (v / (CLICK_SPREAD * s.scaleMps)) ** 2)
+      envClick > 0 && Math.abs(v) >= s.wallFilterMps
+        ? envClick * CLICK_LEVEL * Math.exp(-0.5 * (v / (CLICK_SPREAD * s.scaleMps)) ** 2)
         : 0;
     const y = ((out[b] ?? 0) * norm + clickLevel + noise) * envGain;
-    out[b] = Math.min(1, Math.pow(Math.max(0, y), 0.7));
+    out[b] = Math.min(1, Math.pow(Math.max(0, y), ENVELOPE_EXPONENT));
   }
 }
 

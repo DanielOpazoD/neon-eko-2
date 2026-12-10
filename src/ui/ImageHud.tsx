@@ -1,14 +1,35 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { trAcquisitionView, viewLabel } from '@/simulator/windows/viewLabels';
 import { useHudStore, useSimStore } from '@/app/store';
 import { EXAM_CASE_NAME, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
 import { listCases } from '@/cases';
-import { isStripModality } from '@/simulator/renderer/modality';
+import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
 import type { ProductMode } from '@/app/modePolicy';
-import { formatMHz } from './format';
+import { acquisitionOutput } from '@/simulator/core/acousticOutputModes';
+import type { SimInput } from '@/simulator/core/protocol';
+import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
+import { formatMHz, formatOutputIndex, formatPowerDb } from './format';
 import { gpuNotice } from './gpuNotice';
 import { ViewQuickMenu } from './ViewQuickMenu';
+
+/**
+ * The transmit powers the HUD prints for the acquisition on screen, each only when lowered below 0 dB (decision 361).
+ * The 2D power darkens the 2D image in every modality, the duplex one included: it goes on the 2D parameter line,
+ * named «Pot 2D» where a Doppler beam has a power of its own. The Doppler power (PW, TDI, CW) gets a line apart.
+ */
+export function hudPowerReadouts(acq: Pick<SimInput, 'settings' | 'spectral' | 'modality'>): {
+  bmode: string | null;
+  doppler: string | null;
+} {
+  const spectral = isSpectralModality(acq.modality);
+  const bmodeDb = clampPowerDb(acq.settings.powerDb);
+  const dopplerDb = clampPowerDb(acq.spectral.powerDb);
+  return {
+    bmode: bmodeDb < 0 ? `Pot${spectral ? ' 2D' : ''} ${formatPowerDb(bmodeDb)}` : null,
+    doppler: spectral && dopplerDb < 0 ? `Pot Doppler ${formatPowerDb(dopplerDb)}` : null,
+  };
+}
 
 const RHYTHM_LABEL: Record<string, string> = {
   sinus: 'Sinusal',
@@ -35,6 +56,15 @@ export function ImageHud() {
   const liveHarmonics = useSimStore((s) => s.settings.harmonics);
   const liveDynamicRangeDb = useSimStore((s) => s.settings.dynamicRangeDb);
   const liveStrip = useSimStore((s) => isStripModality(s.modality));
+  const liveOutput = useSimStore(
+    useShallow((s) => ({
+      settings: s.settings,
+      color: s.color,
+      spectral: s.spectral,
+      modality: s.modality,
+      gateDepthCm: s.gateDepthCm,
+    })),
+  );
   const { hrBpm, fps, gpu, tier, gpuLive, frozenAcq } = useHudStore(
     useShallow((h) => ({
       hrBpm: h.hud ? Math.round(h.hud.heartRateBpm) : null,
@@ -50,6 +80,13 @@ export function ImageHud() {
   const harmonics = frozenAcq ? frozenAcq.settings.harmonics : liveHarmonics;
   const dynamicRangeDb = frozenAcq ? frozenAcq.settings.dynamicRangeDb : liveDynamicRangeDb;
   const strip = frozenAcq ? isStripModality(frozenAcq.modality) : liveStrip;
+  // the acoustic output of what is on screen: the frozen frame's acquisition, or the live console (decision 361)
+  const outputSource = frozenAcq ?? liveOutput;
+  const output = useMemo(
+    () => acquisitionOutput(outputSource),
+    [outputSource.settings, outputSource.color, outputSource.spectral, outputSource.modality, outputSource.gateDepthCm],
+  );
+  const power = hudPowerReadouts(outputSource);
   const notice = gpuNotice({ gpu, tier, gpuLive });
   const titleBoxRef = useRef<HTMLDivElement>(null);
   const acquisitionBoxRef = useRef<HTMLDivElement>(null);
@@ -99,8 +136,13 @@ export function ImageHud() {
         <span>
           {depthCm} cm · {formatMHz(frequencyMHz)}
           {harmonics ? ' THI' : ''} · DR {Math.round(dynamicRangeDb)}
+          {power.bmode ? ` · ${power.bmode}` : ''}
         </span>
-        {devMode && <span>FR {fps !== null ? fps : '—'} Hz</span>}
+        {power.doppler ? <span>{power.doppler}</span> : null}
+        <span className="hud-output">
+          FR {fps !== null ? fps : '—'} Hz · MI {formatOutputIndex(output.mi)} · TIS {formatOutputIndex(output.tis)}
+          {output.stationary ? ` · TIB ${formatOutputIndex(output.tib)}` : ''}
+        </span>
         {strip ? viewLine : null}
         {devMode && notice ? (
           // the frame shown was formed by the CPU tracer (its tip: why, and the port now); or, frozen over one the GPU

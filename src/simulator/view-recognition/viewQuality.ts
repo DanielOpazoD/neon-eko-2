@@ -22,7 +22,7 @@ import {
   type WindowId,
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
-import type { AcquisitionSettings, PolarFrame } from '@/simulator/renderer/types';
+import type { AcquisitionSettings, ImagingModality, PolarFrame } from '@/simulator/renderer/types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
 import {
@@ -31,6 +31,9 @@ import {
   CHEST_WALL_ATTEN_DB,
   softTissueTransmission,
 } from '@/simulator/renderer/acoustic/acoustics';
+import { bmodeEchoGain, clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
+import { isSpectralModality } from '@/simulator/renderer/modality';
+import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
 import { hiddenSegmentCodes, segmentCoverage, type SegmentCoverage } from './segmentCoverage';
 
 /**
@@ -54,6 +57,77 @@ const GAIN_PENALTY_AT_FENCE = 0.3;
  * the LV myocardium the reference measured, so undergain is not judged (it flagged the subcostal IVC at −6 dB).
  */
 const MIN_LV_SAMPLES = 30;
+
+/**
+ * Least echo loss (dB) of a power cut that the tutor names as a cause of a dark image. A smaller cut barely changes the
+ * image, and a lower gain or TGC explains the darkness better (a 1 dB cut beside a −20 dB gain was blamed for it).
+ */
+const POWER_CAUSE_MIN_LOSS_DB = 3;
+/** Slack of the dB comparisons: a cut of exactly 3 dB of echo (fundamental imaging at −3 dB) counts. */
+const DB_SLACK = 1e-9;
+
+/**
+ * How far the console's amplification sits below 0 dB (dB, ≥ 0): the overall gain plus the TGC curve as the console
+ * applies it (`tgcAtDepth`), its shortfall averaged over the image depth, where the myocardium of every view lies. The
+ * default console (−3 dB, TGC flat) falls 3 dB short. It darkens echo and noise alike.
+ */
+export function amplificationShortfallDb(settings: AcquisitionSettings): number {
+  const n = 64;
+  let sum = 0;
+  for (let k = 0; k < n; k++) {
+    const r = ((k + 0.5) / n) * settings.depthCm;
+    sum += Math.max(0, -(settings.gainDb + tgcAtDepth(settings, r)));
+  }
+  return sum / n;
+}
+
+/**
+ * The console's transmit power (dB) when its echo loss explains a dark image at least in part, else null. The loss is
+ * the echo factor the console pipeline and the GPU apply (`bmodeEchoGain`), in dB: none at full power, nor where the
+ * output limits already hold the full drive below what the cut asks (a low frequency with a mid focus), where the image
+ * is the full-power one. It must be a meaningful part of the deficit: POWER_CAUSE_MIN_LOSS_DB at least, and comparable
+ * to the gain and TGC shortfall below 0 dB (`amplificationShortfallDb`), at least half of it, a third of the darkening
+ * or more; otherwise the dark image is the gain's.
+ */
+export function echoWeakeningPowerDb(settings: AcquisitionSettings): number | null {
+  const db = clampPowerDb(settings.powerDb);
+  if (!(db < 0)) return null;
+  const lossDb = -20 * Math.log10(bmodeEchoGain(settings));
+  const meaningful =
+    lossDb >= POWER_CAUSE_MIN_LOSS_DB - DB_SLACK && lossDb >= amplificationShortfallDb(settings) / 2 - DB_SLACK;
+  return meaningful ? db : null;
+}
+
+/** A transmit power as the console prints it («−6 dB»), with the decimal comma of the tutor's prose. */
+export function powerDbText(db: number): string {
+  const v = Math.round(Math.abs(db) * 10) / 10;
+  return `${v === 0 ? '0' : `−${String(v).replace('.', ',')}`} dB`;
+}
+
+/**
+ * The hint of an image whose gain check failed. With the power lowered (`reducedPowerDb`), a dark myocardium is the
+ * weaker echo: gain amplifies echo and noise alike, so ALARA raises the gain first and the power only if the myocardium
+ * stays near the noise. A bright cavity as well means the noise already fills it, and only the power separates the
+ * walls from it. At full power the hints are the gain's alone. In PW, TDI and CW the power that darkens the 2D is the
+ * slider «Potencia 2D» (the HUD's «Pot 2D»), beside the Doppler beam's own: the hint names it so.
+ */
+export function gainHint(
+  overgain: boolean,
+  darkMyocardium: boolean,
+  reducedPowerDb: number | null | undefined,
+  modality?: ImagingModality,
+): string {
+  const power = darkMyocardium ? reducedPowerDb : null;
+  if (power !== null && power !== undefined) {
+    const twoD = modality !== undefined && isSpectralModality(modality) ? ' 2D' : '';
+    return overgain
+      ? `Potencia${twoD} reducida (${powerDbText(power)}): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`
+      : `Potencia${twoD} reducida (${powerDbText(power)}): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia${twoD}.`;
+  }
+  return overgain
+    ? 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.'
+    : 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
+}
 
 function histogramMedian(h: Uint32Array, n: number): number {
   let acc = 0;
@@ -108,6 +182,20 @@ export interface ViewAnalysis {
    * pose, not on the frame's. Absent on analyses from saved reports.
    */
   probe?: ProbeControl;
+  /**
+   * What the gain check read on the displayed image: the cavity brighter than in the clinical optimal-window images
+   * (`overgain`), the LV myocardium darker (`darkMyocardium`). The tutor explains the image, not the console's gain: with
+   * the transmit power lowered the echo is darker at any gain. Absent on analyses from saved reports.
+   */
+  overgain?: boolean;
+  darkMyocardium?: boolean;
+  /**
+   * The console's transmit power (dB) when it weakened the 2D echo of the analysed image enough to explain a dark
+   * myocardium, at least in part (`echoWeakeningPowerDb`). The hint and the tutor's causes read it here, so both speak
+   * of the same frame. Absent at full power, where the output limits absorb the cut, where it costs the echo too little
+   * beside the gain and the TGC, and on analyses from saved reports.
+   */
+  reducedPowerDb?: number;
 }
 
 const WEIGHTS: Record<keyof ViewComponentScores, number> = {
@@ -211,6 +299,11 @@ export interface AnalyzeInput {
   frame: PolarFrame;
   display: Uint8ClampedArray | null; // post-console polar intensities for gain checks
   settings: AcquisitionSettings;
+  /**
+   * The modality the frame was acquired in: in PW, TDI and CW the 2D has a power control of its own, «Potencia 2D», and
+   * the hints name it so. Absent, the hints speak of the one «Potencia» of 2D, M-mode and colour.
+   */
+  modality?: ImagingModality;
   /** Heart pose of the frame: with it, the LV segments the lung hides count as in the plane (decision 152). */
   heartPose?: HeartPose;
   /** Active scene chest-wall habitus attenuation (0..1) from `scenePhysicsFor`. */
@@ -328,12 +421,16 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const myoMedian = lvMyoN >= MIN_LV_SAMPLES ? histogramMedian(hLvMyo, lvMyoN) : 1;
   let gainScore = 1;
   const overgain = bloodMedian > BLOOD_OK;
+  const darkMyocardium = myoMedian < MYO_OK;
+  // the power is no part of the score: it only tells the hint why an image reads dark
+  const reducedPowerDb = echoWeakeningPowerDb(settings);
+  const powerRecord = reducedPowerDb !== null ? { reducedPowerDb } : {};
   if (overgain)
     gainScore -= Math.min(
       0.7,
       (GAIN_PENALTY_AT_FENCE * (bloodMedian - BLOOD_OK)) / (BLOOD_HINT - BLOOD_OK),
     );
-  if (myoMedian < MYO_OK)
+  if (darkMyocardium)
     gainScore -= Math.min(
       0.7,
       (GAIN_PENALTY_AT_FENCE * (MYO_OK - myoMedian)) / (MYO_OK - MYO_HINT),
@@ -544,6 +641,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       heartCoverage,
       shadowFraction,
       segments,
+      overgain,
+      darkMyocardium,
+      ...powerRecord,
     };
   }
   const a = best.analysis;
@@ -581,12 +681,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     );
   if (settings.depthCm < view.recommendedDepthRangeCm[0])
     hints.push('Profundidad insuficiente: las estructuras posteriores quedan fuera del sector.');
-  if (gainScore < 0.7)
-    hints.push(
-      overgain
-        ? 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.'
-        : 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.',
-    );
+  if (gainScore < 0.7) hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality));
   return {
     window,
     bestViewId: view.id,
@@ -605,6 +700,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     heartCoverage,
     shadowFraction,
     segments,
+    overgain,
+    darkMyocardium,
+    ...powerRecord,
   };
 }
 

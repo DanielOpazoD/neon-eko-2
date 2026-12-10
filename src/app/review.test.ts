@@ -269,6 +269,65 @@ test('a version 2 report reads back unchanged, from JSON and from the pasted mar
   assert.ok(md.includes('filtro de pared 11.2 cm/s'), md.split('\n').find((l) => l.startsWith('Color:')));
 });
 
+test('the readable report prints the 2D and Doppler transmit power once lowered, each on its own line', () => {
+  const readable = (input: SimInput) => {
+    const md = reportToMarkdown(
+      buildReviewReport({
+        caseId: 'normal-excellent-window',
+        caseTitle: 'Normal, ventana excelente',
+        mode: 'sandbox',
+        workerMode: 'worker',
+        input,
+        hud: null,
+        note: '',
+        markers: [],
+      }),
+    );
+    // the readable lines only: the JSON block after them carries the whole input, power included
+    return md.slice(0, md.indexOf('```json')).split('\n');
+  };
+  const line = (lines: string[], start: string) => lines.find((l) => l.startsWith(start)) ?? '';
+  const withPower = (over: Partial<SimInput>, power2d: number | undefined, powerDoppler: number | undefined) => {
+    const input = baseInput(over);
+    return readable({
+      ...input,
+      settings: { ...input.settings, powerDb: power2d },
+      spectral: { ...input.spectral, powerDb: powerDoppler },
+    });
+  };
+
+  // full power, or a report from before the power existed: the lines are what they were, without a power
+  for (const modality of ['2d', 'm-mode', 'cmm', 'color', 'pw', 'cw', 'tdi'] as const) {
+    const full = withPower({ modality }, 0, 0);
+    assert.deepEqual(withPower({ modality }, undefined, undefined), full, modality);
+    assert.ok(!full.some((l) => l.includes('potencia')), `${modality}: ${full.join(' / ')}`);
+  }
+
+  // the 2D power (2D, M-mode and colour pulses) sits beside the gain on the acquisition line
+  const { settings, spectral } = baseInput({ modality: 'pw' });
+  const pw = withPower({ modality: 'pw' }, -6, -10);
+  const acquisition = line(pw, 'Modalidad');
+  assert.ok(
+    acquisition.includes(` · ganancia ${settings.gainDb} dB · potencia -6 dB · ${settings.frequencyMHz} MHz`),
+    acquisition,
+  );
+  assert.equal(acquisition.replace(' · potencia -6 dB', ''), line(withPower({ modality: 'pw' }, 0, -10), 'Modalidad'));
+  // the Doppler power closes the cursor and gate line of the spectral modes
+  const cursor = line(pw, 'Cursor');
+  assert.ok(cursor.endsWith(` · barrido ${spectral.sweepSpeedMmPerS} mm/s · potencia Doppler -10 dB`), cursor);
+  assert.equal(cursor.replace(' · potencia Doppler -10 dB', ''), line(withPower({ modality: 'pw' }, -6, 0), 'Cursor'));
+  for (const modality of ['cw', 'tdi'] as const)
+    assert.ok(line(withPower({ modality }, 0, -4), 'Cursor').endsWith(' · potencia Doppler -4 dB'), modality);
+  // M-mode, colour M-mode and colour transmit at the 2D power: a Doppler power there is not theirs and is not printed
+  for (const modality of ['m-mode', 'cmm', 'color', '2d'] as const) {
+    const lines = withPower({ modality }, -6, -10);
+    assert.ok(line(lines, 'Modalidad').includes(' · potencia -6 dB · '), modality);
+    assert.ok(!lines.some((l) => l.includes('potencia Doppler')), `${modality}: ${lines.join(' / ')}`);
+  }
+  // the power printed is the one the transmitter takes, clamped to its range
+  assert.ok(line(withPower({ modality: '2d' }, -35, 0), 'Modalidad').includes(' · potencia -20 dB · '));
+});
+
 test('the readable report of a colour M-mode says its colour scale and wall filter, and not PW’s scale', () => {
   // At 20 cm the strip acquires at 0.551 m/s, and the 30 cm/s asked filters at 0.32 of it, 17.7 cm/s. The line used to
   // read «Cursor 0° · compuerta 9.0 cm (0.4 cm) · escala 1.00 m/s · barrido 50 mm/s»: PW's gate and scale, which the
@@ -295,4 +354,44 @@ test('the readable report of a colour M-mode says its colour scale and wall filt
   const line = md.split('\n').find((l) => l.startsWith('Cursor'));
   assert.equal(line, 'Cursor 0° · escala color 0.55 m/s · filtro de pared 17.7 cm/s · barrido 50 mm/s');
   assert.equal((100 * WF_MAX_NYQUIST * scale).toFixed(1), '17.7', 'the steepest filter at that Nyquist');
+});
+
+test('the readable report of an M-mode says its cursor and sweep, and no gate or spectral scale', () => {
+  // The M-mode console sets the cursor angle and the sweep speed only. Its line read «Cursor 0° · compuerta 9.0 cm
+  // (0.4 cm) · escala 1.00 m/s · barrido 50 mm/s»: PW's gate and scale, which the M-mode line has nothing of
+  const cursorLine = (input: SimInput) =>
+    reportToMarkdown(
+      buildReviewReport({
+        caseId: 'normal-excellent-window',
+        caseTitle: 'Normal, ventana excelente',
+        mode: 'sandbox',
+        workerMode: 'worker',
+        input,
+        hud: null,
+        note: '',
+        markers: [],
+      }),
+    )
+      .split('\n')
+      .find((l) => l.startsWith('Cursor'));
+  const mmode = baseInput({ modality: 'm-mode' });
+  assert.equal(cursorLine(mmode), `Cursor 0° · barrido ${mmode.spectral.sweepSpeedMmPerS} mm/s`);
+  const tilted = {
+    ...mmode,
+    cursorThetaRad: (12 * Math.PI) / 180,
+    spectral: { ...mmode.spectral, sweepSpeedMmPerS: 100 },
+  };
+  assert.equal(cursorLine(tilted), 'Cursor 12° · barrido 100 mm/s');
+  // its Doppler power is not its own either: lowered, it is still not printed
+  assert.equal(cursorLine({ ...mmode, spectral: { ...mmode.spectral, powerDb: -10 } }), cursorLine(mmode));
+  // PW and TDI keep their gate and scale on that line; CW, which has no gate, its scale alone; 2D and colour have no
+  // cursor line
+  const spectralLine = /^Cursor 0° · compuerta \d+\.\d cm \(\d+\.\d cm\) · escala \d+\.\d\d m\/s · barrido \d+ mm\/s$/;
+  for (const modality of ['pw', 'tdi'] as const)
+    assert.match(cursorLine(baseInput({ modality })) ?? '', spectralLine, modality);
+  const cw = baseInput({ modality: 'cw' });
+  assert.match(cursorLine(cw) ?? '', /^Cursor 0° · escala \d+\.\d\d m\/s · barrido \d+ mm\/s$/, 'cw');
+  assert.match(cursorLine({ ...cw, spectral: { ...cw.spectral, powerDb: -10 } }) ?? '', / · potencia Doppler -10 dB$/);
+  for (const modality of ['2d', 'color'] as const)
+    assert.equal(cursorLine(baseInput({ modality })), undefined, modality);
 });

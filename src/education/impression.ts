@@ -58,7 +58,7 @@ export const FINDINGS: Finding[] = [
   },
   {
     id: 'as-mild',
-    label: 'Estenosis aórtica leve / esclerosis',
+    label: 'Estenosis aórtica leve',
     domain: 'valves',
     exclusive: 'as',
   },

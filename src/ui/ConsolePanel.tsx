@@ -2,6 +2,7 @@ import { modePolicy } from '@/app/modePolicy';
 import { useSimStore, type ConsoleTab } from '@/app/store';
 import { type KeyboardEvent, type ReactNode, lazy, Suspense, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/shallow';
+import { AcousticOutputCard } from './console/AcousticOutputCard';
 import { AcquireTab } from './console/AcquireTab';
 import { DopplerTab } from './console/DopplerTab';
 import { ImageTab } from './console/ImageTab';
@@ -136,7 +137,12 @@ export function ConsolePanel() {
           aria-labelledby={`console-tab-${active}`}
         >
           {active === 'adquirir' && <AcquireTab />}
-          {active === 'imagen' && (mod === '2d' ? <ImageTab /> : <DopplerTab />)}
+          {active === 'imagen' && (
+            <>
+              {mod === '2d' ? <ImageTab /> : <DopplerTab />}
+              <AcousticOutputCard />
+            </>
+          )}
           {active === 'medir' && <MeasureTab />}
           {active === 'lab' && (
             <Suspense fallback={<div className="small">Cargando laboratorio…</div>}>

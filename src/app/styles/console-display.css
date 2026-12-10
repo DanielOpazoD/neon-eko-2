@@ -593,6 +593,125 @@
   letter-spacing: 0.06em;
   color: var(--muted);
 }
+/* «Salida acústica · ALARA» (decision 361): index tiles with a meter against the regulatory limit. Every text here is
+   12 px or more (decision 198); the card's own classes do not use the global .small, which would override them. */
+.ao-indices {
+  /* the light theme's --warn is 2.7:1 on --track, under the 3:1 a meter needs (WCAG 1.4.11), and 3.3:1 as the level
+     word on the tile: a darker amber for this card only (3.8:1 on the track, 4.8:1 on the tile) */
+  --ao-warn: #946200;
+  /* tiles share a row but never shrink under their longest word («I_SPTA.3», «mW/cm²», «vigilar»): a narrow console
+     wraps the row instead of letting a tile overflow */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+.app.room .ao-indices,
+[data-theme='dark'] .ao-indices {
+  --ao-warn: var(--warn);
+}
+.ao-tile {
+  flex: 1 1 0;
+  min-width: min-content;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-xs);
+  background: var(--panel);
+  --ao-color: var(--ok);
+}
+.ao-tile.warn {
+  --ao-color: var(--ao-warn);
+}
+.ao-tile.bad {
+  --ao-color: var(--bad);
+}
+/* the index name and, when it is not ok, its level in words: beside the name when the tile is wide, under it if not */
+.ao-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 6px;
+}
+.ao-label {
+  font-size: var(--fs-caps);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.ao-level {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--ao-color);
+}
+.ao-reading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 3px;
+}
+.ao-value {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.ao-unit {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.ao-meter {
+  display: block;
+  height: 3px;
+  /* tiles of a row stretch to the tallest: the meters line up at the bottom */
+  margin-top: auto;
+  border-radius: 2px;
+  background: var(--track, var(--border));
+  overflow: hidden;
+}
+.ao-meter > i {
+  display: block;
+  height: 100%;
+  background: var(--ao-color);
+}
+.ao-frozen {
+  margin: 6px 0 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+.ao-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 2px 0 4px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+.ao-notes {
+  margin: 4px 0 0;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+/* read by screen readers, not shown: the threshold announcements */
+.ao-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .tgc-head {
   display: flex;
   align-items: center;

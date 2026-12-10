@@ -36,6 +36,7 @@ import {
 } from '@/simulator/renderer/acoustic/acoustics';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
+import { dopplerSignalPowerGain } from '../acousticOutputModes';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
 import type { GateInfo } from '../protocol';
 import type { StripCtx } from '../stripEngine';
@@ -47,6 +48,23 @@ import { CwSite } from './outflowQuality';
 // Relative powers calibrated against the displayed LVOT PW strips in EchoXFlow (step 4).
 const LVOT_PERIPHERAL_POWER_FRACTION = 0.08;
 const LVOT_DIFFUSE_DISPLAY_POWER = 0.01;
+
+/**
+ * Echo power of the myocardium in the TDI sample volume, against the blood weight (1) of the PW and CW paths: 30 dB,
+ * the low end of the 30–40 dB by which myocardial parenchyma outscatters blood. It used to be 12 (11 dB): at −20 dB of
+ * Doppler power (decision 361) the annular signal then fell to the envelope's knee, the dimmer part of the e′ wave sank
+ * into the receiver noise, and the auto-measured lateral e′ of the normal case fell from 14.1 to 13.0 cm/s. A console
+ * acquires TDI at low output precisely because the tissue echo is that strong. The TDI sample volume holds no blood
+ * (only myocardium is sampled), so the weight sets the tissue against the receiver noise alone.
+ */
+const TDI_TISSUE_POWER = 1000;
+/**
+ * Display calibration of the TDI strip: the brightness the tissue had with the former weight of 12. The screen draws the
+ * tissue at this calibration times its echo power against a display noise of its own (`displaySpectrum`), so it stays as
+ * calibrated (to floating-point rounding) at every Doppler power, while the envelope (the audio, the auto-trace and the
+ * automatic measurements) gains the 19 dB of signal against the receiver noise.
+ */
+const TDI_DISPLAY_POWER = 12 / TDI_TISSUE_POWER;
 
 export interface GateFlowCache {
   ejection?: GateInfo['pwEjection'];
@@ -96,6 +114,8 @@ export function sampleSpectralColumn(
   const focusCm = spec.focusCm;
   const isTdi = inp.modality === 'tdi';
   const isCw = inp.modality === 'cw';
+  // the console's Doppler power on every echo of the column, not on the receiver noise (decision 361): 1 at full power
+  const txPower = dopplerSignalPowerGain(inp);
   const origins = isCw ? new Float32Array(CwSite.MitralOpenPhase + 1) : undefined;
   const gateLenOrNull = isCw ? null : inp.spectral.gateLengthCm;
   const backscatterScale = rayleighBackscatterGain(f0MHz, isTdi);
@@ -195,9 +215,12 @@ export function sampleSpectralColumn(
       tapNorm;
     if (isTdi) {
       if (inScene && tissueSample.tissue === Tissue.Myocardium) {
-        // Myocardial parenchyma scatters ~30–40 dB more strongly than blood, keeping deep basal
-        // annuli (11–13 cm in dilated LV) well above thermal noise across [-8, +8] dB gain.
-        const power = received(r) ** 2 * beamWeight * 12;
+        // Myocardial parenchyma scatters ~30–40 dB more strongly than blood (TDI_TISSUE_POWER), keeping deep basal
+        // annuli (11–13 cm in dilated LV) well above the receiver noise in the envelope, the audio and the trace across
+        // [-8, +8] dB gain and down to −20 dB of power. The screen keeps its former calibration (TDI_DISPLAY_POWER), and
+        // the e′ measured on it its former margin: at −20 dB HFrEF's e′ reads 6–7 % low, and at −8 dB gain with −20 dB of
+        // power no e′ is found.
+        const power = received(r) ** 2 * beamWeight * TDI_TISSUE_POWER;
         if (power <= 0) return cls;
         const tv = sampleTissueVelocity(
           ctx.heart,
@@ -492,6 +515,8 @@ export function sampleSpectralColumn(
     );
     if (timing) timing.spectrumSynthMs += performance.now() - tSynth;
     const tPres = timing ? performance.now() : 0;
+    // the display calibration of the mode stays apart from the power: presentSpectralColumn applies txPower once, to the
+    // column the screen and the envelope both read, and to its click and diffuse backscatter
     presentSpectralColumn(
       column,
       effectiveSpectral,
@@ -504,8 +529,9 @@ export function sampleSpectralColumn(
       timeS,
       true,
       clickSig.direction,
-      isTdi ? 1.0 : 3.2,
+      isTdi ? TDI_DISPLAY_POWER : 3.2,
       LVOT_DIFFUSE_DISPLAY_POWER * lvotReturnPower,
+      txPower,
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   } else {
@@ -524,6 +550,7 @@ export function sampleSpectralColumn(
       options.onRawCw(column, clickPoints, clickPowers, { x: dhx, y: dhy, z: dhz }, origins, range);
     }
     const tPres = timing ? performance.now() : 0;
+    // onRawCw above kept a copy of the raw column: the power scales this one only
     presentSpectralColumn(
       column,
       inp.spectral,
@@ -536,6 +563,9 @@ export function sampleSpectralColumn(
       timeS,
       true,
       clickSig.direction,
+      1,
+      0,
+      txPower,
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   }

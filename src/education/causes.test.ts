@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { useHudStore, useSimStore } from '@/app/store';
+import { loadCaseById } from '@/cases';
+import { baseInput } from '@/simulator/core/baseInput';
+import type { SimOutput } from '@/simulator/core/protocol';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
+import { DEFAULT_ACQUISITION, type AcquisitionSettings, type ImagingModality } from '@/simulator/renderer/types';
+import {
+  echoWeakeningPowerDb,
+  gainHint,
+  powerDbText,
+  type ViewAnalysis,
+} from '@/simulator/view-recognition/viewQuality';
+import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import { canonicalControl } from '@/simulator/windows/viewTargets';
+import { GuidancePanel } from '@/ui/GuidancePanel';
+import { explainAnalysis, type CausalExplanation } from './causes';
+
+type GainReading = Pick<ViewAnalysis, 'overgain' | 'darkMyocardium' | 'reducedPowerDb'>;
+
+/** A recognised view whose only failing component is the gain, with what the gain check read. */
+function gainFailing(reading: GainReading): ViewAnalysis {
+  return {
+    window: 'apical',
+    bestViewId: 'a4c',
+    bestViewName: 'Apical 4 cámaras',
+    score: 85,
+    components: { plane: 1, landmarks: 1, geometry: 1, centering: 1, depth: 1, gain: 0.4, artifacts: 1 },
+    visibleLandmarks: [],
+    missingLandmarks: [],
+    penaltyLandmarksPresent: [],
+    foreshorteningDeg: 0,
+    planeAngleDeg: 0,
+    inPlaneRotationDeg: 0,
+    offsetCm: 0,
+    hints: [],
+    perView: [],
+    heartCoverage: 0.5,
+    shadowFraction: 0,
+    segments: { aha17: [], lv16: [] },
+    ...reading,
+  };
+}
+
+/** The gain check's flags on an image acquired with `s`, the power recorded as `analyzeView` records it. */
+function analysed(s: AcquisitionSettings, overgain: boolean, darkMyocardium: boolean): ViewAnalysis {
+  const power = echoWeakeningPowerDb(s);
+  return gainFailing({ overgain, darkMyocardium, ...(power !== null ? { reducedPowerDb: power } : {}) });
+}
+
+const settings = (over: Partial<AcquisitionSettings> = {}): AcquisitionSettings => ({
+  ...DEFAULT_ACQUISITION,
+  tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
+  ...over,
+});
+
+/** The gain causes as they read before the transmit power existed: kept word for word at full power. */
+const OVER_GAIN: CausalExplanation = {
+  code: 'over-gain',
+  cause: 'Ganancia global excesiva: se amplifica también el ruido electrónico.',
+  effect:
+    'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.',
+  remedy:
+    'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.',
+};
+const UNDER_GAIN: CausalExplanation = {
+  code: 'under-gain',
+  cause: 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
+  effect: 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
+  remedy: 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
+};
+
+/** Server rendering reads a zustand store's initial state (its server snapshot): stage a state there for one render. */
+function staged<T extends object>(store: { getInitialState: () => T }, patch: Partial<T>, run: () => void): void {
+  const initial = store.getInitialState();
+  const saved: Partial<T> = {};
+  for (const k of Object.keys(patch) as (keyof T)[]) saved[k] = initial[k];
+  Object.assign(initial, patch);
+  try {
+    run();
+  } finally {
+    Object.assign(initial, saved);
+  }
+}
+
+describe('Causal explanation of the gain, with the transmit power (decision 361)', () => {
+  it('the finding’s pair, power −6 dB with gain +6 dB on a dark image, names the power and never says to lower the gain', () => {
+    // The gain check read the myocardium dark: the hint said «Sube la ganancia» while «Por qué», which decided from the
+    // gain's sign, said «Ganancia global excesiva… Baja la ganancia». Both now follow the image and name the power
+    const s = settings({ powerDb: -6, gainDb: 6 });
+    assert.ok(bmodeEchoGain(s) < 1, 'the default console transmits less at −6 dB');
+    const v = analysed(s, false, true);
+    assert.equal(v.reducedPowerDb, -6);
+    const causes = explainAnalysis(v, s);
+    assert.deepEqual(
+      causes.map((c) => c.code),
+      ['reduced-power'],
+    );
+    const [power] = causes;
+    assert.match(power!.cause, /^Potencia de transmisión reducida \(−6 dB\)/);
+    assert.match(power!.cause, /THI/, 'with harmonics the harmonic echo falls twice as much');
+    assert.equal(
+      power!.remedy,
+      'Por ALARA, sube primero la ganancia o la TGC en la zona oscura; si el miocardio sigue cerca del ruido, sube la potencia.',
+    );
+    const hint = gainHint(false, true, v.reducedPowerDb);
+    assert.equal(
+      hint,
+      'Potencia reducida (−6 dB): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia.',
+    );
+    for (const text of [hint, power!.cause, power!.effect, power!.remedy])
+      assert.doesNotMatch(text, /[Bb]aja la ganancia/);
+    // without harmonics the cause does not speak of them
+    const fundamental = settings({ powerDb: -6, gainDb: 6, harmonics: false });
+    const plain = explainAnalysis(analysed(fundamental, false, true), fundamental);
+    assert.equal(plain[0]!.code, 'reduced-power');
+    assert.doesNotMatch(plain[0]!.cause, /THI|armónic/);
+  });
+
+  it('at full power the gain causes read as before, and follow the image rather than the gain’s sign', () => {
+    for (const powerDb of [0, undefined]) {
+      // the image decides: a dark image at a positive gain (TGC −10, gain +3) is under-gain, as its hint says
+      const up = settings({ powerDb, gainDb: 3 });
+      const down = settings({ powerDb, gainDb: -3 });
+      assert.deepEqual(explainAnalysis(analysed(up, false, true), up), [UNDER_GAIN]);
+      assert.deepEqual(explainAnalysis(analysed(down, true, false), down), [OVER_GAIN]);
+      assert.deepEqual(explainAnalysis(analysed(up, true, true), up), [OVER_GAIN]);
+      // an analysis from a saved report carries no flags: the gain's sign decides, as it always did
+      assert.deepEqual(explainAnalysis(gainFailing({}), up), [OVER_GAIN]);
+      assert.deepEqual(explainAnalysis(gainFailing({}), down), [UNDER_GAIN]);
+    }
+    // a passing gain explains nothing, whatever the power
+    const fine = gainFailing({ overgain: true, darkMyocardium: true, reducedPowerDb: -20 });
+    fine.components = { ...fine.components, gain: 0.7 };
+    assert.deepEqual(explainAnalysis(fine, settings({ powerDb: -20 })), []);
+  });
+
+  it('the power is the analysed frame’s, so the explanation says what the hint of that frame says', () => {
+    // the learner has just moved the slider: the live console is at −6 dB, the analysis still of a full-power frame
+    const live = settings({ powerDb: -6, gainDb: 3 });
+    assert.deepEqual(explainAnalysis(gainFailing({ overgain: false, darkMyocardium: true }), live), [UNDER_GAIN]);
+    // and the other way round: a frame at −6 dB, the console back at full power
+    const back = settings({ powerDb: 0, gainDb: 3 });
+    const causes = explainAnalysis(
+      gainFailing({ overgain: false, darkMyocardium: true, reducedPowerDb: -6 }),
+      back,
+    );
+    assert.equal(causes[0]!.code, 'reduced-power');
+    // the cause prints the power as the hint does, decimal comma included (a power from an older session)
+    for (const db of [-6, -6.5, -12.25]) {
+      const [cause] = explainAnalysis(gainFailing({ overgain: false, darkMyocardium: true, reducedPowerDb: db }), back);
+      assert.ok(cause!.cause.startsWith(`Potencia de transmisión reducida (${powerDbText(db)}):`), cause!.cause);
+      assert.ok(gainHint(false, true, db).startsWith(`Potencia reducida (${powerDbText(db)}):`));
+    }
+    assert.equal(powerDbText(-12.25), '−12,3 dB');
+  });
+
+  it('with the echo near the noise (cavity bright, myocardium dark) the remedy is the power, then the gain', () => {
+    const s = settings({ powerDb: -20, gainDb: 20 });
+    const noisy = analysed(s, true, true);
+    const causes = explainAnalysis(noisy, s);
+    assert.deepEqual(
+      causes.map((c) => c.code),
+      ['reduced-power'],
+    );
+    assert.match(causes[0]!.cause, /^Potencia de transmisión reducida \(−20 dB\): el eco del miocardio queda cerca del ruido/);
+    assert.match(causes[0]!.remedy, /^Sube la potencia hasta que el miocardio se separe del ruido; luego baja la ganancia/);
+    assert.equal(
+      gainHint(true, true, noisy.reducedPowerDb),
+      'Potencia reducida (−20 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia y luego baja la ganancia.',
+    );
+    // a bright cavity over a myocardium that is not dark is too much gain for the echo there, power or not: lowering
+    // the gain is the ALARA step
+    const bright = analysed(s, true, false);
+    assert.deepEqual(explainAnalysis(bright, s), [OVER_GAIN]);
+    assert.equal(
+      gainHint(true, false, bright.reducedPowerDb),
+      'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.',
+    );
+  });
+
+  it('a power cut the output limits absorb is no cause of a dark image', () => {
+    // where Track 3 already holds the full drive (a low frequency with a mid focus), −1 dB asks for more than the limit
+    // lets out: the drive, hence the image, is the full-power one
+    let absorbed: AcquisitionSettings | null = null;
+    for (let focusCm = 6; focusCm <= 16 && !absorbed; focusCm += 0.5) {
+      const s = settings({ frequencyMHz: 1.5, harmonics: true, depthCm: 24, focusCm, powerDb: -1 });
+      if (bmodeEchoGain(s) === 1) absorbed = s;
+    }
+    assert.ok(absorbed, 'no configuration where the limiter absorbs −1 dB: revisit this fixture');
+    assert.equal(echoWeakeningPowerDb(absorbed), null);
+    const v = analysed(absorbed, false, true);
+    assert.deepEqual(explainAnalysis(v, absorbed), [UNDER_GAIN]);
+    assert.equal(gainHint(false, true, v.reducedPowerDb), 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.');
+    // a deeper cut goes under the limit and weakens the echo: then it is named
+    const deeper = { ...absorbed, powerDb: -10 };
+    assert.ok(bmodeEchoGain(deeper) < 1);
+    assert.equal(explainAnalysis(analysed(deeper, false, true), deeper)[0]!.code, 'reduced-power');
+  });
+
+  it('a trivial power cut beside a low gain or TGC leaves the cause and the hint to the gain', () => {
+    // The finding: at gain −20 dB a 1 dB cut (2 dB of harmonic echo) replaced «Ganancia insuficiente» with «Potencia de
+    // transmisión reducida (−1 dB)», though the gain score was the same as at full power
+    for (const over of [{ gainDb: -20 }, { gainDb: -12 }, { gainDb: 6, tgcDb: Array<number>(8).fill(-12) }]) {
+      const s = settings({ ...over, powerDb: -1 });
+      assert.ok(bmodeEchoGain(s) < 1, 'the cut weakens the echo, by 2 dB');
+      const v = analysed(s, false, true);
+      assert.equal(v.reducedPowerDb, undefined, JSON.stringify(over));
+      assert.deepEqual(explainAnalysis(v, s), [UNDER_GAIN]);
+      assert.equal(gainHint(false, true, v.reducedPowerDb), 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.');
+    }
+    // a cut that takes as much echo as the gain and TGC take amplification is named: 6 dB against a TGC 6 dB short
+    const both = settings({ gainDb: 6, tgcDb: Array<number>(8).fill(-12), powerDb: -3 });
+    assert.equal(explainAnalysis(analysed(both, false, true), both)[0]!.code, 'reduced-power');
+  });
+
+  it('in PW, TDI and CW the cause names «Potencia 2D», the slider that darkens the 2D; elsewhere the one «Potencia»', () => {
+    const s = settings({ powerDb: -6, gainDb: 6 });
+    const dark = analysed(s, false, true);
+    const noisy = analysed(s, true, true);
+    for (const modality of ['pw', 'tdi', 'cw'] as const) {
+      const [power] = explainAnalysis(dark, s, modality);
+      assert.match(power!.cause, /^Potencia 2D reducida \(−6 dB\): el pulso es más débil/);
+      assert.equal(
+        power!.remedy,
+        'Por ALARA, sube primero la ganancia o la TGC en la zona oscura; si el miocardio sigue cerca del ruido, sube la potencia 2D.',
+      );
+      const [near] = explainAnalysis(noisy, s, modality);
+      assert.match(near!.cause, /^Potencia 2D reducida \(−6 dB\): el eco del miocardio queda cerca del ruido/);
+      assert.match(near!.remedy, /^Sube la potencia 2D hasta que el miocardio se separe del ruido; luego baja la ganancia/);
+      // the hint of the same frame says the same
+      assert.match(gainHint(false, true, dark.reducedPowerDb, modality), /^Potencia 2D reducida \(−6 dB\):.*sube la potencia 2D\.$/);
+    }
+    for (const modality of ['2d', 'm-mode', 'cmm', 'color', undefined] as const) {
+      const [power] = explainAnalysis(dark, s, modality);
+      assert.match(power!.cause, /^Potencia de transmisión reducida \(−6 dB\)/);
+      assert.equal(
+        power!.remedy,
+        'Por ALARA, sube primero la ganancia o la TGC en la zona oscura; si el miocardio sigue cerca del ruido, sube la potencia.',
+      );
+    }
+    // the gain causes do not depend on the modality
+    for (const modality of ['2d', 'pw', 'cw'] as const) {
+      assert.deepEqual(explainAnalysis(analysed(settings({ gainDb: 3 }), false, true), settings({ gainDb: 3 }), modality), [UNDER_GAIN]);
+      assert.deepEqual(explainAnalysis(analysed(settings({ gainDb: -3 }), true, false), settings({ gainDb: -3 }), modality), [OVER_GAIN]);
+    }
+  });
+
+  it('the guidance panel explains with the modality of the image analysed, live or frozen', () => {
+    const sim = useSimStore.getInitialState();
+    const v = gainFailing({ overgain: false, darkMyocardium: true, reducedPowerDb: -6 });
+    const hud = (frozen: boolean, modality: ImagingModality) =>
+      ({ view: v, frozen, acquisition: { modality, settings: sim.settings } }) as unknown as SimOutput;
+    /** The «Por qué» block, where the causes are. */
+    const why = () => {
+      const html = renderToStaticMarkup(createElement(GuidancePanel));
+      return /<details class="adv causes">(.*?)<\/details>/.exec(html)?.[1] ?? '';
+    };
+    const ui = { ...sim.ui, showHints: true };
+    // live PW: the 2D power is «Potencia 2D»
+    staged(useSimStore, { modality: 'pw', mode: 'sandbox', ui }, () =>
+      staged(useHudStore, { hud: hud(false, 'pw') }, () => {
+        assert.match(why(), /Potencia 2D reducida \(−6 dB\): el pulso es más débil/);
+        assert.match(why(), /si el miocardio sigue cerca del ruido, sube la potencia 2D\./);
+      }),
+    );
+    // a frozen PW frame over a console gone back to 2D: the frame's modality, as for its settings
+    staged(useSimStore, { modality: '2d', mode: 'sandbox', ui }, () =>
+      staged(useHudStore, { hud: hud(true, 'pw') }, () => assert.match(why(), /Potencia 2D reducida \(−6 dB\)/)),
+    );
+    // live 2D: the one «Potencia»
+    staged(useSimStore, { modality: '2d', mode: 'sandbox', ui }, () =>
+      staged(useHudStore, { hud: hud(false, '2d') }, () => {
+        assert.match(why(), /Potencia de transmisión reducida \(−6 dB\)/);
+        assert.doesNotMatch(why(), /potencia 2D|Potencia 2D/);
+      }),
+    );
+  });
+
+  it('in the simulator, the hint and the explanation of a dark A4C agree: they name a −6 dB power, as «Potencia 2D» in PW, and not a 1 dB cut beside a −20 dB gain', () => {
+    // The finding's case on the default console (THI): −6 dB takes 12 dB off the echo, and +6 dB of gain does not
+    // bring the myocardium back; before, the hint said «Sube la ganancia» next to an over-gain cause
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp);
+    try {
+      const probe = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
+      const look = (over: Partial<AcquisitionSettings>, modality: ImagingModality = inp.modality) => {
+        const s = { ...inp.settings, ...over };
+        core.setInput({ ...inp, modality, probe, settings: s });
+        for (let i = 0; i < 6; i++) core.step(0.1);
+        const v = core.lastView!;
+        assert.equal(v.bestViewId, 'a4c');
+        return {
+          v,
+          causes: explainAnalysis(v, s, modality),
+          gainHints: v.hints.filter((h) => /anancia|otencia/.test(h)),
+        };
+      };
+      const reduced = look({ powerDb: -6, gainDb: 6 });
+      assert.ok(reduced.v.components.gain < 0.7, `gain component ${reduced.v.components.gain}`);
+      assert.equal(reduced.v.overgain, false);
+      assert.equal(reduced.v.darkMyocardium, true);
+      assert.equal(reduced.v.reducedPowerDb, -6);
+      assert.deepEqual(reduced.gainHints, [
+        'Potencia reducida (−6 dB): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia.',
+      ]);
+      const codes = reduced.causes.map((c) => c.code);
+      assert.ok(codes.includes('reduced-power') && !codes.includes('over-gain'), codes.join(', '));
+
+      // at full power the analysis records no power, the hint is the gain's word for word, and the explanation now
+      // says the same thing (TGC −10 with gain +3 read as over-gain from the gain's sign)
+      const full = look({ powerDb: 0, gainDb: 3, tgcDb: inp.settings.tgcDb.map(() => -10) });
+      assert.ok(full.v.components.gain < 0.7, `gain component ${full.v.components.gain}`);
+      assert.equal(full.v.reducedPowerDb, undefined);
+      assert.ok(!('reducedPowerDb' in full.v), 'absent at full power');
+      assert.deepEqual(full.gainHints, ['Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.']);
+      assert.deepEqual(
+        full.causes.filter((c) => /gain|power/.test(c.code)),
+        [UNDER_GAIN],
+      );
+
+      // the finding's dark A4C at gain −20 dB: a 1 dB cut (2 dB of echo) is not what darkens it, and is not named
+      const trivial = look({ powerDb: -1, gainDb: -20 });
+      assert.ok(trivial.v.components.gain < 0.7, `gain component ${trivial.v.components.gain}`);
+      assert.ok(bmodeEchoGain({ ...inp.settings, powerDb: -1 }) < 1, 'the cut weakens the echo');
+      assert.ok(!('reducedPowerDb' in trivial.v), 'a trivial cut is not recorded');
+      assert.deepEqual(trivial.gainHints, ['Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.']);
+      assert.deepEqual(
+        trivial.causes.filter((c) => /gain|power/.test(c.code)),
+        [UNDER_GAIN],
+      );
+
+      // in PW the simulator hands the analysis its modality: the hint and the cause name «Potencia 2D»
+      const pw = look({ powerDb: -6, gainDb: 6 }, 'pw');
+      assert.equal(pw.v.reducedPowerDb, -6);
+      assert.deepEqual(pw.gainHints, [
+        'Potencia 2D reducida (−6 dB): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia 2D.',
+      ]);
+      const pwPower = pw.causes.find((c) => c.code === 'reduced-power');
+      assert.ok(pwPower, pw.causes.map((c) => c.code).join(', '));
+      assert.match(pwPower.cause, /^Potencia 2D reducida \(−6 dB\)/);
+      assert.match(pwPower.remedy, /sube la potencia 2D\.$/);
+    } finally {
+      core.dispose();
+    }
+  });
+});

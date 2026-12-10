@@ -34,6 +34,7 @@ export const DOPPLER_AUTOCORR_UNIFORMS = [
   'uAttenFreqMHz',
   'uSectorRad',
   'uSteerK',
+  'uSignalPower',
   'uScaleMps',
   'uWallShares',
   'uBloomSamples',
@@ -102,6 +103,13 @@ export interface DeferredDopplerRequest {
   settings: DeferredDopplerSettings;
   frequencyMHz: number;
   harmonics: boolean;
+  /**
+   * Factor the console's transmit power puts on the colour echo power against the receiver noise
+   * (`colorSignalPowerGain`, Pass D1's `uSignalPower`), as the CPU's `ColorAcquisition.signalPower`: Pass D1 takes it
+   * through each sample's headroom over the calibration (`colorSignalPowerAt`), so the colour thins from the far end.
+   * Absent = 1.
+   */
+  signalPower?: number;
   /**
    * Compact box-only RGBA float buffer (`boxW * boxH * 4`) holding `[vAxial, sigmaVMps, present, vWall]`
    * in row-major line order (`li = liMin..liMax`, `si = siMin..siMax`).
@@ -473,6 +481,7 @@ export class DeferredDopplerPipeline {
     gl.uniform1f(ua.uAttenFreqMHz, attenFreqMHz);
     gl.uniform1f(ua.uSectorRad, spec.sectorRad);
     gl.uniform1f(ua.uSteerK, elementPhaseK(req.frequencyMHz));
+    gl.uniform1f(ua.uSignalPower, req.signalPower ?? 1);
     gl.uniform1f(ua.uScaleMps, settings.scaleMps);
     // the regression wall filter's shares, from the function the CPU estimator uses: both cut at the same −3 dB point
     const wf = wallFilterShares(settings.wallFilterMps, settings.scaleMps, WALL_SHARES);

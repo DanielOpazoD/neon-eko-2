@@ -1,9 +1,33 @@
 import type { PhysiologyConfig } from '@/cases/schema';
 import type { ChainedBeat } from './cycleState';
-import type { CycleTimings } from './timing';
+import { aWaveShape, type CycleTimings } from './timing';
 
 /** Time constant (s) of the annuli following the contraction through ejection. */
 const SYSTOLIC_TAU_S = 0.03;
+/** Time constant (s) of the annuli following the atrial contraction. */
+const ATRIAL_TAU_S = 0.035;
+
+/**
+ * Share of its filling the A wave has delivered by u ∈ [0, 1] of its course: the running integral of its shape
+ * (aWaveShape), the tempo the annulus of a fused E/A beat recoils at through the atrial contraction (solveAnnularMotion).
+ */
+const A_WAVE_STEPS = 256;
+const A_WAVE_DELIVERED = ((): Float64Array => {
+  const delivered = new Float64Array(A_WAVE_STEPS + 1);
+  for (let k = 0; k < A_WAVE_STEPS; k++)
+    delivered[k + 1] = (delivered[k] ?? 0) + aWaveShape((k + 0.5) / A_WAVE_STEPS);
+  const total = delivered[A_WAVE_STEPS] ?? 1;
+  for (let k = 1; k <= A_WAVE_STEPS; k++) delivered[k] = (delivered[k] ?? 0) / total;
+  return delivered;
+})();
+function atrialShareDelivered(u: number): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  const f = u * A_WAVE_STEPS;
+  const k = Math.floor(f);
+  const below = A_WAVE_DELIVERED[k] ?? 0;
+  return below + ((A_WAVE_DELIVERED[k + 1] ?? 1) - below) * (f - k);
+}
 
 export interface AnnularMotionInput {
   n: number;
@@ -90,6 +114,15 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
         }
       }
   }
+  // the early course is compressed over the E wave, holding the diastasis value once it is reached (never running into
+  // atrial filling); a fused E/A beat that cannot reach e′ that way lifts the cap below
+  let earlyCap = Math.min(eWaveEnd, earlyEnd);
+  // Fused E/A: the atria contract on the upstroke of the E wave, before it crests (the tamponade at 108 bpm; over 600
+  // chained beats of every other case they contract 14 ms or more after it), or the early recoil cannot reach e′ before
+  // they contract (the lifted cap below). Its atrial course is solved apart, with `fallBack` and `steadiness`.
+  let fused = timings.hasAWave && timings.aStartS < timings.mitralOpenS + timings.eAccelS;
+  let fallBack = 0;
+  let steadiness = 0;
   const simulate = (
     tauE: number,
     speed: number,
@@ -98,6 +131,27 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
   ): void => {
     const start = af ? (into === longitudinal ? af.startLongitudinal : af.startRvLongitudinal) : 0;
     let l = start;
+    // The atrial course of a fused beat (decision 162). Once the cap is lifted the early course stands past atrial onset,
+    // and the target cannot fall back to the volume at onset, behind an annulus that has already recoiled past it: that
+    // stopped the annulus dead, tissue Doppler dropping from e′ to 1 cm/s within 2 ms (the automatic e′ of the tamponade
+    // read 15 % low on that spike). Held where the early course stood instead, the atrial course started only once the
+    // volume caught up with it, up to 60 ms in: the annulus spent the atrial contraction coasting on e′, a tall e′ over a
+    // vestigial a′ (3-6 cm/s for 7.3 on free-breathing beats). The fused inflow has no notch to follow either (one wave
+    // cresting 16-30 ms after onset). So the annulus covers what is left of its recoil, from where the early course
+    // stood at onset (`reached`) to the volume at the end of the A wave, at the tempo of the A wave (the share of its
+    // filling delivered), compressed about the A crest by `atrialSpeed`: e′ falls with relaxation and a′ crests with A.
+    // Over the first third of the atrial contraction the target hands over from the early course, sliding back by
+    // `fallBack` of the lead that course took on the annulus (`atOnset`): an inspiration beat that fills 30 % less has
+    // too little recoil left past e′ to reach a′ while the annulus coasts that lead off. A beat with recoil to spare,
+    // the E filling still running under the atrial contraction, spreads `steadiness` of it evenly over the contraction.
+    // The time constant hands over from relaxation to atrial contraction over the same third: switched at onset, it cut
+    // the velocity by 14 % in one sample.
+    const earlyReach = Math.min(earlyCap, timings.mitralOpenS + (earlyEnd - timings.mitralOpenS) * speed);
+    const reached = contractionAt(earlyReach);
+    const filled = contractionAt(timings.aEndS);
+    const aDur = timings.aEndS - timings.aStartS;
+    const aCrest = timings.aStartS + aDur / 2;
+    let atOnset = start;
     // two passes for periodic steady state; a beat of atrial fibrillation runs once from where the previous one ended
     for (let pass = 0; pass < (af ? 1 : 2); pass++) {
       for (let i = 0; i < n; i++) {
@@ -105,31 +159,48 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
         const early = t > timings.mitralOpenS && t <= earlyEnd;
         const ejecting = t >= timings.ejectionStartS && t < timings.ejectionEndS;
         const atrialKick = timings.hasAWave && t > timings.aStartS;
-        // compressed over the E wave, holding the diastasis value once it is reached (never running into atrial filling)
-        const earlyCap = Math.min(eWaveEnd, earlyEnd);
-        const target = early
-          ? contractionAt(
-              Math.min(earlyCap, timings.mitralOpenS + (t - timings.mitralOpenS) * speed),
-            )
-          : ejecting
-            ? contractionAt(
-                Math.min(
-                  timings.ejectionEndS,
-                  timings.ejectionStartS + (t - timings.ejectionStartS) * sysSpeed,
-                ),
-              )
-            : atrialKick
-              ? contractionAt(
-                  Math.min(timings.aEndS, timings.aStartS + (t - timings.aStartS) * atrialSpeed),
-                )
-              : (contraction[i] ?? 0);
-        const tau = t < timings.ejectionEndS ? SYSTOLIC_TAU_S : t > earlyEnd ? 0.035 : tauE;
+        const third = fused && atrialKick ? Math.min(1, (3 * (t - timings.aStartS)) / aDur) : 0;
+        const handover = third * third * (3 - 2 * third);
+        let target: number;
+        if (early)
+          target = contractionAt(
+            Math.min(earlyCap, timings.mitralOpenS + (t - timings.mitralOpenS) * speed),
+          );
+        else if (ejecting)
+          target = contractionAt(
+            Math.min(
+              timings.ejectionEndS,
+              timings.ejectionStartS + (t - timings.ejectionStartS) * sysSpeed,
+            ),
+          );
+        else if (atrialKick && fused) {
+          const from = reached + (atOnset - reached) * fallBack;
+          target =
+            reached +
+            (from - reached) * handover +
+            (filled - from) *
+              ((1 - steadiness) * atrialShareDelivered(0.5 + ((t - aCrest) * atrialSpeed) / aDur) +
+                steadiness * Math.min(1, (t - timings.aStartS) / aDur));
+        } else if (atrialKick)
+          target = contractionAt(
+            Math.min(timings.aEndS, timings.aStartS + (t - timings.aStartS) * atrialSpeed),
+          );
+        else target = contraction[i] ?? 0;
+        const tau =
+          t < timings.ejectionEndS
+            ? SYSTOLIC_TAU_S
+            : t > earlyEnd
+              ? fused
+                ? tauE + (ATRIAL_TAU_S - tauE) * handover
+                : ATRIAL_TAU_S
+              : tauE;
         // past aortic closure the annulus only recoils: the myocardium has stopped shortening, and a follower still short of
         // its target kept shortening through isovolumic relaxation and into early diastole (7–14 % of s′ in every case,
         // 22 % with a regurgitant mitral valve, decision 245)
         const step = ((target - l) * dt) / tau;
         if (t < timings.ejectionEndS || step < 0) l += step;
         into[i] = l;
+        if (fused && t <= timings.aStartS) atOnset = l;
       }
     }
   };
@@ -137,8 +208,9 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     let peak = 0;
     for (let i = 1; i < n - 1; i++) {
       const t = (i + 0.5) * dt;
-      // both neighbours of the central difference inside the window: at its edge it reads the next phase (decision 162)
-      if (t - dt < timings.mitralOpenS || t + dt > earlyEnd) continue;
+      // both neighbours of the central difference inside the window: at its edge it reads the next phase (decision 162).
+      // In a fused beat e′ crests at atrial onset, so the difference that straddles the onset is its crest and is read.
+      if (t - dt < timings.mitralOpenS || (fused ? t : t + dt) > earlyEnd) continue;
       peak = Math.max(
         peak,
         (-((longitudinal[i + 1] ?? 0) - (longitudinal[i - 1] ?? 0)) / (2 * dt)) *
@@ -151,29 +223,45 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
   const ePrime = physiology.ePrimeSeptalCmps;
   let tauEarly = 0.03,
     earlySpeed = 1;
-  simulate(0.03, 1);
-  if (peakRecoilCmps() < ePrime) {
-    let lo = 1,
-      hi = 3;
-    for (let it = 0; it < 20; it++) {
-      const mid = (lo + hi) / 2;
-      simulate(0.03, mid);
-      if (peakRecoilCmps() < ePrime) lo = mid;
-      else hi = mid;
+  const solveEarly = (): void => {
+    tauEarly = 0.03;
+    earlySpeed = 1;
+    simulate(0.03, 1);
+    if (peakRecoilCmps() < ePrime) {
+      let lo = 1,
+        hi = 3;
+      for (let it = 0; it < 20; it++) {
+        const mid = (lo + hi) / 2;
+        simulate(0.03, mid);
+        if (peakRecoilCmps() < ePrime) lo = mid;
+        else hi = mid;
+      }
+      earlySpeed = hi;
+    } else {
+      let lo = 0.03,
+        hi = 1.5;
+      for (let it = 0; it < 24; it++) {
+        const mid = Math.sqrt(lo * hi);
+        simulate(mid, 1);
+        if (peakRecoilCmps() > ePrime) lo = mid;
+        else hi = mid;
+      }
+      tauEarly = hi;
     }
-    earlySpeed = hi;
-  } else {
-    let lo = 0.03,
-      hi = 1.5;
-    for (let it = 0; it < 24; it++) {
-      const mid = Math.sqrt(lo * hi);
-      simulate(mid, 1);
-      if (peakRecoilCmps() > ePrime) lo = mid;
-      else hi = mid;
-    }
-    tauEarly = hi;
+    simulate(tauEarly, earlySpeed);
+  };
+  solveEarly();
+  // Fused E/A: with tachycardia the atria contract before the E wave ends, and the filling up to their contraction can be
+  // too little for the annulus to reach e′ before it. The tamponade at 108 bpm leaves 49 ms: even at the fastest
+  // compression it read septal e′ 6.3 cm/s for 11 there, below its a′, the pattern of impaired relaxation. Only then
+  // does the course run over the whole E wave, as it did before the cap, into the atrial filling fused with it: the
+  // annulus recoils ahead of the filling it drives. Never past the beat, which would read the next systole.
+  // Such a beat is fused even if the atria contract past the E crest.
+  if (timings.hasAWave && earlyCap < eWaveEnd && peakRecoilCmps() < 0.99 * ePrime) {
+    earlyCap = Math.min(eWaveEnd, rrS);
+    fused = true;
+    solveEarly();
   }
-  simulate(tauEarly, earlySpeed);
   // a′ (decision 162): atrial contraction moves the annulus back towards the atrium by what the atrial filling adds to
   // the ventricle, but over its volume course the tissue Doppler read 3.9 cm/s in the normal heart, where adults show
   // 8–10. The annulus is solved to move ahead of that filling, as it recoils ahead of the early one for e′, until it
@@ -193,7 +281,25 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
       }
       return peak;
     };
-    if (peakAtrialCmps() < aPrimeTarget) {
+    // In a fused beat the window opens on the falling e′: a′ is the largest recoil past the trough that follows it. The
+    // recoil rises past the trough only where it grows: two equal differences of the stored displacement are not a rise.
+    const peakPastTroughCmps = (): number => {
+      let peak = 0,
+        previous = Infinity,
+        falling = true;
+      for (let i = 1; i < n - 1; i++) {
+        const t = (i + 0.5) * dt;
+        if (t - dt < timings.aStartS || t + dt > timings.aEndS) continue;
+        const v =
+          (-((longitudinal[i + 1] ?? 0) - (longitudinal[i - 1] ?? 0)) / (2 * dt)) *
+          physiology.mapseCm;
+        if (v > previous) falling = false;
+        if (!falling) peak = Math.max(peak, v);
+        previous = v;
+      }
+      return peak;
+    };
+    if (!fused && peakAtrialCmps() < aPrimeTarget) {
       let lo = 1,
         hi = 6;
       for (let it = 0; it < 20; it++) {
@@ -204,6 +310,26 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
       }
       atrialSpeed = hi;
       simulate(tauEarly, earlySpeed);
+    }
+    // A fused beat first gives back the lead of its early course, then compresses its atrial course about the A crest;
+    // one whose a′ is already past its target spreads the course instead. Either way a′ is read past the trough.
+    if (fused) {
+      const drive = (d: number): void => {
+        steadiness = Math.max(0, -d);
+        fallBack = Math.min(1, Math.max(0, d));
+        atrialSpeed = Math.max(1, d);
+        simulate(tauEarly, earlySpeed);
+      };
+      const above = peakPastTroughCmps() >= aPrimeTarget;
+      let lo = above ? -1 : 0,
+        hi = above ? 0 : 6;
+      for (let it = 0; it < 24; it++) {
+        const mid = (lo + hi) / 2;
+        drive(mid);
+        if (peakPastTroughCmps() < aPrimeTarget) lo = mid;
+        else hi = mid;
+      }
+      drive(hi);
     }
   }
   // A beat that repeats is differentiated periodically. A chained beat starts where the previous one ended and ends elsewhere

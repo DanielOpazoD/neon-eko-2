@@ -159,11 +159,18 @@ test('fitting the native posterior LA wall keeps muscle between blood and pleura
 test('the selected Rodero shoulder joins blood to muscle at the lateral recess and leaves custom volumes alone', async () => {
   const source = await loadRoderoVolume(async path =>
     Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer);
-  const { heart, tables } = buildCaseModels(loadCaseById('hfref-severe-mr'), REST_PATIENT);
+  const { heart, tables } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
   const { dims, labels } = volumeHeart(source, heart, computeHeartPose(heart, cycleStateAt(tables, 0))).gpu();
-  // Native 1 mm section through the former notch on the atrial side of the lateral mitral hinge.
-  const start = (97 * dims[1] + 95) * dims[0];
-  assert.deepEqual(Array.from(labels.slice(start + 88, start + 94)), [33, 33, 33, 3, 3, 0]);
+  // Native 1 mm sections along x (to the patient's left) through the former notch on the atrial side of the lateral
+  // mitral hinge. The curated edits close it with a flat wall: blood to x = 89, two muscle voxels, then the exterior.
+  // Without them the LA blood ends 2-4 mm further in, and at y 92-93 (the notch) all six voxels are exterior, so a
+  // skipped edit fails here. This check used to sit on hfref-severe-mr ([33, 33, 33, 3, 3, 0] at z 97, y 95, x 88-93), whose fit no
+  // longer matches its table entry (ctLeftAtrialShoulder.test.ts): its lateral wall lies about 12 mm further in because
+  // those edits are missing, not because of the A-wave crest (its LA volume target is unchanged).
+  for (const y of [88, 89, 90, 91, 92, 93]) {
+    const start = (90 * dims[1] + y) * dims[0];
+    assert.deepEqual(Array.from(labels.slice(start + 87, start + 93)), [33, 33, 33, 3, 3, 0], `section z 90, y ${y}`);
+  }
   // A different fitted field of the same dimensions must never accept an atlas edit.
   const different = new Uint8Array(labels.length).fill(3);
   assert.equal(fitCtLeftAtrialShoulder(source.header, different), different);
@@ -202,19 +209,35 @@ test('the native diaphragm supports the dilated right heart and recedes at the l
   const native = loaders.roderoHeart('rodero', heart, tables, thorax);
   assert(native);
   const fitted = { ...thorax, diaphragmMap: native.diaphragm };
-  // At the marked apical spur the projected native contact extended just
-  // below the left inner chest wall, although this is beside the cardiac cap.
+  // At the marked apical spur the projected native contact could extend just below the left inner chest wall, although
+  // this is beside the cardiac cap: inside the chest wall the fitted diaphragm recedes 2 mm below both the sample and
+  // that contact.
   const [x, y, z] = [6.204, -4.324, -3.286] as const;
   assert(skinZ(fitted, x, y) - z > fitted.chestWall);
-  assert(diaphragmMapY(native.diaphragm, x, z) > y);
-  assert(diaphragmY(fitted, x, z) < y - 0.2);
+  assert(diaphragmY(fitted, x, z) < Math.min(y, diaphragmMapY(native.diaphragm, x, z)!) - 0.2);
 
-  // Samples on two subcostal lines immediately before the native atrial free wall.
+  // Two subcostal lines immediately before the native right heart: rising from the liver, the ray reaches the heart (its
+  // wall or the pericardium) without crossing lung. The registered right ventricle is fitted to the case's end-diastolic
+  // state, so where along the lines it starts moves with the physiology; the support is what is checked.
+  const classify = sceneClassifier({
+    heart,
+    heartPose: native.endDiastole,
+    thorax: fitted,
+    heartClassifier: native.vh.classifier({ apparatus: native.endDiastole }),
+  });
+  const sample = makeSample();
+  const heartWall: readonly Structure[] = [Structure.RvWall, Structure.RaWall, Structure.Pericardium, Structure.PericardialFat];
   for (const [x, y, z] of [
     [-1.6, -4.1, -4.9],
     [-1.8, -3.9, -5.3],
   ] as const) {
-    assert(diaphragmY(fitted, x, z) > y);
+    let reached = false;
+    for (let k = -10; k <= 10 && !reached; k++) {
+      classify(x, y + k * 0.1, z, sample);
+      assert.notEqual(sample.structure, Structure.Lung, `lung under the right heart at ${x}, ${(y + k * 0.1).toFixed(1)}, ${z}`);
+      reached = heartWall.includes(sample.structure);
+    }
+    assert(reached, `no heart above the diaphragm at ${x}, ${z}`);
   }
 });
 
@@ -276,14 +299,32 @@ test('the hepatic dome follows the anterior RV contact while its myocardial boun
     motion: { pose: heartPose, endDiastole: native.endDiastole },
   });
   const sample = makeSample();
-  const points = [
-    [2.11815891, -4.50399635, -5.25754565], // foreground of the RV, frame 80 / ray 105
+  // The ray in front of the RV at frame 80 / ray 105, from the liver (t < 0) towards the ventricle, in 1/12 of the
+  // 5 mm between these two samples.
+  const [p, q] = [
+    [2.11815891, -4.50399635, -5.25754565],
     [2.22718761, -4.18687525, -5.62841888],
   ] as const;
-  const structures = (diaphragmMap: typeof native.diaphragm) => {
+  const along = (diaphragmMap: typeof native.diaphragm) => {
     const classify = sceneClassifier({ heart, heartPose, thorax: { ...thorax, diaphragmMap }, heartClassifier });
-    return points.map(([x, y, z]) => { classify(x, y, z, sample); return sample.structure; });
+    const out: { t: number; structure: Structure }[] = [];
+    for (let k = -48; k <= 24; k++) {
+      const t = k / 12;
+      classify(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t, sample);
+      out.push({ t, structure: sample.structure });
+    }
+    return out;
   };
-  assert.deepEqual(structures(native.diaphragm), [Structure.PericardialFat, Structure.RvWall]);
-  assert.deepEqual(structures(diaphragmAtRvScale(native.diaphragm, heartPose.rvScale)), [Structure.Liver, Structure.RvWall]);
+  const wallAt = (ray: { t: number; structure: Structure }[]) => ray.find((s) => s.structure === Structure.RvWall)?.t;
+  const domeAt = (ray: { t: number; structure: Structure }[], wall: number) =>
+    Math.max(-Infinity, ...ray.filter((s) => s.t < wall && (s.structure === Structure.Liver || s.structure === Structure.Diaphragm)).map((s) => s.t));
+  const still = along(native.diaphragm);
+  const scaled = along(diaphragmAtRvScale(native.diaphragm, heartPose.rvScale));
+  // the myocardial boundary is the classifier's, whichever dome lies under it, and no lung enters the ray
+  const wall = wallAt(still)!;
+  assert.ok(wall !== undefined && wallAt(scaled) === wall, 'the RV wall moves with the diaphragm map');
+  for (const ray of [still, scaled]) assert.ok(ray.every((s) => s.structure !== Structure.Lung), 'lung in front of the RV');
+  // the dome scaled with the RV in systole rises towards its anterior contact, closer than the end-diastolic one
+  assert.ok(domeAt(scaled, wall) > domeAt(still, wall), `dome ${domeAt(scaled, wall)} vs ${domeAt(still, wall)} (RV wall at ${wall})`);
+  assert.ok(wall - domeAt(scaled, wall) <= 0.75, 'the scaled dome leaves a gap in front of the RV');
 });

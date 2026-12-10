@@ -40,6 +40,20 @@ export interface AcquisitionSettings {
   zoom: number; // 1 = none
   /** Default depth compensation of the console (dB/cm/MHz, two-way path); the console's own value when absent. */
   depthCompensationDbPerCmMHz?: number;
+  /**
+   * Transmit power of the 2D, M-mode and colour pulses (dB re the full drive, −20…0; absent = 0). It scales their
+   * transmitted pressure, so their MI, TI and I_SPTA.3 (acousticOutputModes.ts), and their echoes against a receiver
+   * noise that does not change, with the drive the indices show:
+   * - the grey 2D and M-mode echo amplitude by the relative drive, squared with harmonics (`bmodeEchoGain`);
+   * - the colour Doppler echo power of the colour box and of the colour M-mode line by the drive squared
+   *   (`colorSignalPowerGain`), as far as each sample's headroom over the calibrated full-power colour
+   *   (`colorPowerHeadroom`, colorDoppler.ts): the nearer echo, and the echo behind blood, is stronger than the
+   *   calibration shows, so the colour thins from the far end, as it does with attenuation; the acoustic-shadow test
+   *   does not move.
+   * Gain amplifies echo and noise alike: it brightens what is left but does not restore the signal-to-noise ratio power
+   * takes away. The spectral Doppler line (PW, CW, TDI) has its own power, `SpectralSettings.powerDb`.
+   */
+  powerDb?: number;
 }
 
 export const DEFAULT_ACQUISITION: AcquisitionSettings = {
@@ -62,6 +76,7 @@ export const DEFAULT_ACQUISITION: AcquisitionSettings = {
   tintMap: TINT_DEFAULT,
   invertLR: false,
   zoom: 1,
+  powerDb: 0,
 };
 
 /** Raw (pre-console) polar frame: linear echo amplitude per (line, sample). */

@@ -1,6 +1,6 @@
-import { DUPLEX_BMODE_SHARE, lineTimeS, pulsedAcquisition } from './pulseTiming';
+import { bmodeTimeShare, lineTimeS, pulsedAcquisition } from './pulseTiming';
 export { lineTimeS } from './pulseTiming';
-import type { AcquisitionSettings, LineDensity, PolarFrameSpec } from './types';
+import type { AcquisitionSettings, ImagingModality, LineDensity, PolarFrameSpec } from './types';
 
 /**
  * Two frame rates (decision 178). The acquisition frame rate is the scanner's: what the HUD shows and what teaches the
@@ -92,16 +92,19 @@ export function colorFrameTimeS(
  * The acquisition frame rate (Hz): the B-mode transmit events to the image depth, plus the colour packets to the bottom
  * of the box when colour is on. Conventional 2D echocardiography runs at about 40–80 frames/s (Fujikura et al., J Clin Med
  * 2021;10:2095); the default console gives 68.6 Hz at 16 cm and 80°, and 11.4 Hz with focused single-line colour at ±0.62 m/s (decision 274). Beside a
- * spectral Doppler strip (`spectral`) the 2D keeps `DUPLEX_BMODE_SHARE` of that rate: 17.1 Hz with the default console.
+ * strip the 2D keeps its share of the transmit time in `modality` (`bmodeTimeShare`, the schedule the acoustic output
+ * reads too): 53.0 Hz beside the M-mode line and 17.1 Hz beside colour M-mode or a spectral Doppler strip with the
+ * default console. M-mode and colour M-mode used to keep the full rate here while the output indices gave the 2D a
+ * quarter of the time.
  */
 export function acquisitionFrameRate(
   settings: AcquisitionSettings,
   color?: ColorBoxExtent,
-  spectral = false,
+  modality: ImagingModality = color ? 'color' : '2d',
 ): number {
   const bmode = bmodeTransmitLines(settings) * lineTimeS(settings.depthCm);
   const colour = color ? colorFrameTimeS(settings, color) : 0;
-  return (spectral ? DUPLEX_BMODE_SHARE : 1) / (bmode + colour);
+  return bmodeTimeShare(modality, settings.depthCm) / (bmode + colour);
 }
 
 /**

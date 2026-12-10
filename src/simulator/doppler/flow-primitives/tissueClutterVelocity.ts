@@ -5,6 +5,7 @@ import {
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
 import { lvRegionalMotion } from '@/simulator/anatomy/lvGeometry';
+import { RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD } from '@/simulator/anatomy/lvSegments';
 import { lvCompensationGain } from '@/simulator/anatomy/heartPose';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { cycleStateAt, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
@@ -86,6 +87,72 @@ function mvLateralness(x: number, y: number, mvCx: number, mvCy: number): number
   const dy = y - mvCy;
   const rho = Math.hypot(dx, dy);
   return rho > 1e-6 ? 0.5 * (1 + dx / rho) : 0.5;
+}
+
+/**
+ * Gain of the LV systolic (positive) longitudinal tissue velocity over the derivative of the annular course. That course
+ * follows the ejected volume through a 30 ms lag, which flattens its peak: the normal heart read septal s′ 7.0 cm/s
+ * (adult reference 8–9) and the HFrEF heart 2.7. The gain gives 8.7 and 3.4. It is a velocity gain only, so the
+ * integral of s′ over the ejection exceeds the excursion the image draws by the same 24 %; front-loading the course
+ * itself (u → 1 − (1 − u)^k) gave the same s′ with a consistent integral but moved every systolic frame of the image.
+ */
+export const LV_SYSTOLIC_TDI_GAIN = 1.24;
+
+/** LV longitudinal velocity (fraction of MAPSE per second) that tissue Doppler reads, with the systolic gain. */
+function lvTdiLongVel(tables: BeatTables, phase: number): number {
+  const v = sampleTable(tables.longitudinalVelocity, phase);
+  return v > 0 ? v * LV_SYSTOLIC_TDI_GAIN : v;
+}
+
+/**
+ * Share of the normal longitudinal excursion an LV wall makes: an akinetic segment is still carried by its neighbours
+ * and by the annulus it inserts on, so it keeps a fifth of the excursion (the floor).
+ */
+const LV_LONG_TETHER_SHARE = 0.2;
+function lvLongShare(heart: HeartModel, az: number, level: number): number {
+  return (
+    LV_LONG_TETHER_SHARE +
+    (1 - LV_LONG_TETHER_SHARE) * Math.max(0, Math.min(1, lvRegionalMotion(heart.segAmp, az, level)))
+  );
+}
+
+/**
+ * Heart-frame azimuths where the four-chamber view measures the case's e′: the centres of the basal inferoseptal (AHA 3,
+ * 210°) and anterolateral (AHA 6, 30°) segments (lvSegmentCode, septal centre at 180°). The automatic A4C gate lands in
+ * the basal wall at AHA 218-219° and 19°, inside both and clear of their 15° borders; the ends of the mitral ring on its
+ * own axis (mvCx ∓ mvR at mvCy) lie at AHA 243° and 0°, on the borders of the inferior infarction.
+ */
+const SEPTAL_CENTRE_AZ = (RV_GROOVE_ANTERIOR_RAD + RV_GROOVE_INFERIOR_RAD) / 2;
+const E_PRIME_SEPTAL_AZ = SEPTAL_CENTRE_AZ + Math.PI / 6;
+const E_PRIME_LATERAL_AZ = SEPTAL_CENTRE_AZ - (5 * Math.PI) / 6;
+
+/** The shares of the walls where the case's septal and lateral e′ are measured (level 0, the basal ring). */
+function lvSiteShares(heart: HeartModel): [number, number] {
+  if (!(heart.regionalMeanFrac > 0)) return [1, 1];
+  return [lvLongShare(heart, E_PRIME_SEPTAL_AZ, 0), lvLongShare(heart, E_PRIME_LATERAL_AZ, 0)];
+}
+
+/**
+ * Longitudinal velocity of an LV wall relative to the septal annulus (the septal → lateral e′ gradient), with the
+ * regional wall motion. The case declares e′ as the four-chamber view measures it, so the declared values already carry
+ * whatever an infarct takes from the walls measured (lvSiteShares): a wall moves at the declared gradient times its share
+ * over theirs (interpolated by lateralness), never faster than the gradient. Where those walls are normal, as in the
+ * inferior infarction, a wall makes 0.2 + 0.8·motion of the gradient: the akinetic basal inferior wall (amplitude 0.05)
+ * 0.24 of it. Without regional motion it is the plain gradient.
+ */
+function lvLongWall(
+  heart: HeartModel,
+  lateralness: number,
+  ratioDelta: number,
+  az: number,
+  level: number,
+  septalShare: number,
+  lateralShare: number,
+): number {
+  const gradient = 1 + ratioDelta * lateralness;
+  if (!(heart.regionalMeanFrac > 0)) return gradient;
+  const reference = septalShare + (lateralShare - septalShare) * lateralness;
+  return gradient * Math.min(1, lvLongShare(heart, az, level) / reference);
 }
 
 /**
@@ -220,21 +287,24 @@ export function sampleTissueVelocity(
         100,
     };
   }
-  const rawLongVel = sampleTable(tables.longitudinalVelocity, phase); // fraction of MAPSE per s
-  const longVel = rawLongVel > 0 ? rawLongVel * 1.24 : rawLongVel;
+  const longVel = lvTdiLongVel(tables, phase); // fraction of MAPSE per s
   const mapse = heart.physiology.mapseCm;
   const annulusZ = mapse * sampleTable(tables.longitudinal, phase);
   const level = longitudinalLevel(z, annulusZ, heart.lv.lengthCm);
   const lateralness = mvLateralness(x, y, A.mvCenter.x, A.mvCenter.y);
-  const wall =
-    1 + (heart.physiology.ePrimeLateralCmps / heart.physiology.ePrimeSeptalCmps - 1) * lateralness;
+  const [septalShare, lateralShare] = lvSiteShares(heart);
+  const wall = lvLongWall(
+    heart,
+    lateralness,
+    heart.physiology.ePrimeLateralCmps / heart.physiology.ePrimeSeptalCmps - 1,
+    Math.atan2(y, x),
+    level,
+    septalShare,
+    lateralShare,
+  );
 
   const isoCmps = lvIsoTransientCmps(heart, tables, phase);
-  const longRegional =
-    heart.regionalMeanFrac > 0
-      ? 0.25 + 0.75 * Math.max(0, Math.min(1, lvRegionalMotion(heart.segAmp, Math.atan2(y, x), level)))
-      : 1;
-  const vz = ((mapse * longVel + isoCmps) * (1 - level) * wall * longRegional) / 100; // cm/s → m/s, +z = toward the apex (systole)
+  const vz = ((mapse * longVel + isoCmps) * (1 - level) * wall) / 100; // cm/s → m/s, +z = toward the apex (systole)
 
   // LV radial contraction / relaxation velocity projected onto (x, y) / rhoLv, scaled by the regional field the
   // classifier draws the wall with (lvRegionalMotion: the endocardium makes that share of the normal excursion, so it
@@ -265,6 +335,9 @@ export interface ClutterContext {
   swingX: number;
   annulusZ: number;
   lvLongVelCmps: number;
+  /** regional longitudinal shares of the walls where the septal and lateral e′ are measured (lvSiteShares, lvLongWall) */
+  lvSeptalShare: number;
+  lvLateralShare: number;
   lvIsoCmps: number;
   lvRadialRateCmps: number;
   wallRatioDelta: number;
@@ -328,12 +401,13 @@ export function prepareClutterContext(
   const vPvMps = clampLeafletSpeed((sPlus.pvOpen - sMinus.pvOpen) * inv2Dt);
   const mapse = heart.physiology.mapseCm;
   const tapse = heart.physiology.tapseCm;
-  const rawLvLongVel = sampleTable(tables.longitudinalVelocity, phase);
-  const lvLongVel = rawLvLongVel > 0 ? rawLvLongVel * 1.24 : rawLvLongVel;
+  const [lvSeptalShare, lvLateralShare] = lvSiteShares(heart);
   return {
     swingX: hp.swingX,
     annulusZ: mapse * sampleTable(tables.longitudinal, phase),
-    lvLongVelCmps: mapse * lvLongVel,
+    lvLongVelCmps: mapse * lvTdiLongVel(tables, phase),
+    lvSeptalShare,
+    lvLateralShare,
     lvIsoCmps: lvIsoTransientCmps(heart, tables, phase),
     lvRadialRateCmps: lvRadialRateCmps(heart, tables, phase),
     wallRatioDelta: heart.physiology.ePrimeLateralCmps / heart.physiology.ePrimeSeptalCmps - 1,
@@ -548,12 +622,16 @@ export function sampleClutterAxialVelocity(
 
   const level = longitudinalLevel(z, ctx.annulusZ, heart.lv.lengthCm);
   const lat = mvLateralness(x, y, ctx.mvCx, ctx.mvCy);
-  const wall = 1 + ctx.wallRatioDelta * lat;
-  const longRegional =
-    heart.regionalMeanFrac > 0
-      ? 0.25 + 0.75 * Math.max(0, Math.min(1, lvRegionalMotion(heart.segAmp, Math.atan2(y, x), level)))
-      : 1;
-  vz = ((ctx.lvLongVelCmps + ctx.lvIsoCmps) * (1 - level) * wall * longRegional) / 100;
+  const wall = lvLongWall(
+    heart,
+    lat,
+    ctx.wallRatioDelta,
+    Math.atan2(y, x),
+    level,
+    ctx.lvSeptalShare,
+    ctx.lvLateralShare,
+  );
+  vz = ((ctx.lvLongVelCmps + ctx.lvIsoCmps) * (1 - level) * wall) / 100;
 
   const rhoLv = Math.hypot(x, y);
   if (

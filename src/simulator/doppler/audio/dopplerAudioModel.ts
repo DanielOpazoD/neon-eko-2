@@ -1,5 +1,14 @@
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
-import { SPECTRAL_BINS } from '../spectral/spectrum';
+import { dopplerSignalPowerGain } from '@/simulator/core/acousticOutputModes';
+import type { SimOutput } from '@/simulator/core/protocol';
+import {
+  ENVELOPE_EXPONENT,
+  envelopeFullPowerFactor,
+  envelopeGain,
+  envelopeNoiseCeiling,
+  SPECTRAL_BINS,
+  SPECTRAL_NOISE,
+} from '../spectral/spectrum';
 
 /** Number of quadrature bandpass channels per stereo direction (Left = toward, Right = away). */
 export const AUDIO_BANDS = 24;
@@ -17,6 +26,13 @@ export interface DopplerAudioOptions {
   prfHz?: number;
   /** Wall-filter cutoff velocity (m/s) used to mute low-frequency baseline clutter hum. */
   wallFilterMps?: number;
+  /**
+   * Factor the console's Doppler power put on the echo power of the column (`dopplerSignalPowerGain` of the acquisition
+   * the column was formed at; decision 361). 1, the default, is full power and the calibrated sound.
+   */
+  signalPower?: number;
+  /** Spectral gain (dB) the envelope column was formed with: it sets the brightest bin the receiver noise draws. */
+  gainDb?: number;
 }
 
 export interface DopplerAudioBand {
@@ -54,12 +70,39 @@ export function mapAudibleDopplerHz(rawHz: number, maxHz = AUDIO_MAX_HZ): number
   return Math.max(AUDIO_MIN_HZ, Math.min(maxHz, compressed));
 }
 
+/** Band layout of one frame: how a bin's velocity reaches the two nearest bands of its channel. */
+interface BandMap {
+  bandCenters: Float64Array;
+  /** Adds power `p` of a bin displayed at velocity `v` to the bands of its channel (positive → toward). */
+  deposit(posPower: Float64Array, negPower: Float64Array, v: number, p: number): void;
+}
+
+/** Relative audio floor of the calibrated sound: a bin is heard above max(0.06, 0.14 × the column's brightest bin). */
+const audioFloor = (binMax: number): number => Math.max(0.06, binMax * 0.14);
+const occupancyTurbulence = (occupancy: number): number =>
+  Math.max(0, Math.min(1, (occupancy - 0.06) / 0.35));
+const occupancyClick = (occupancy: number, binMax: number): number =>
+  occupancy > 0.58 && binMax > 0.35 ? Math.min(1, (occupancy - 0.52) / 0.3) : 0;
+/** Soft power compression preserves quiet diastolic waves while preventing stenotic jets clipping. */
+const compressionGain = (totalPower: number): number =>
+  0.24 / Math.sqrt(Math.max(1, totalPower * 0.35 + 1));
+/** Laminar flows get sharper, more musical bandpass Q; turbulent jets & aliased edges widen Q for harsh hiss. */
+const baseBandQ = (turbulence: number, aliasingIntensity: number): number =>
+  9.5 - 5.2 * turbulence - 1.8 * aliasingIntensity;
+/** Slight Q taper at low frequencies so bandpass response stays warm and responsive. */
+const bandQ = (baseQ: number, i: number): number =>
+  Math.max(2.2, baseQ * (0.75 + 0.35 * (i / (AUDIO_BANDS - 1))));
+
 /**
  * Pure spectral-to-audio quadrature filterbank mapper.
  * Integrates EVERY bin of the 128-bin spectral column (no skipped narrow laminar peaks), maps
  * positive velocities to the forward (left) channel and negative velocities to the reverse (right)
  * channel, enforces depth-dependent PW Nyquist ceiling (f <= PRF/2), and derives turbulence/Q and
  * valve-click transient cues directly from the spectral distribution.
+ *
+ * Below full power (`opts.signalPower` < 1) the column is heard as a receiver hears it (`reducedPowerFrame`): its
+ * echoes quieter by their amplitude, the receiver hiss at its own level, the flow's character that of the full-power
+ * column. At full power the sound is the calibrated one, unchanged.
  */
 export function computeDopplerAudioFrame(
   column: ArrayLike<number> | null,
@@ -89,6 +132,31 @@ export function computeDopplerAudioFrame(
     const frac = (i + 0.5) / AUDIO_BANDS;
     bandCenters[i] = Math.exp(logMin + frac * logSpan);
   }
+  const bands: BandMap = {
+    bandCenters,
+    deposit(posPower, negPower, v, p) {
+      const rawFd = (2 * f0Hz * Math.abs(v)) / SPEED_OF_SOUND_MPS;
+      const fHz = mapAudibleDopplerHz(rawFd, ceilingHz);
+      const pos = ((Math.log(Math.max(AUDIO_MIN_HZ, fHz)) - logMin) / logSpan) * AUDIO_BANDS - 0.5;
+      const i0 = Math.max(0, Math.min(AUDIO_BANDS - 1, Math.floor(pos)));
+      const i1 = Math.min(AUDIO_BANDS - 1, i0 + 1);
+      const frac = Math.max(0, Math.min(1, pos - i0));
+      const target = v >= 0 ? posPower : negPower;
+      target[i0] = target[i0]! + p * (1 - frac);
+      target[i1] = target[i1]! + p * frac;
+    },
+  };
+
+  const signalPower = opts.signalPower ?? 1;
+  if (
+    signalPower < 1 &&
+    signalPower > 0 &&
+    column &&
+    Number.isFinite(f0Hz) &&
+    f0Hz > 0 &&
+    span > 0
+  )
+    return reducedPowerFrame(column, vMax, span, aliasing, wfMps, signalPower, opts.gainDb ?? 0, bands);
 
   const posPower = new Float64Array(AUDIO_BANDS);
   const negPower = new Float64Array(AUDIO_BANDS);
@@ -104,7 +172,7 @@ export function computeDopplerAudioFrame(
       const amp = column[b] ?? 0;
       if (amp > binMax) binMax = amp;
     }
-    const noiseFloor = Math.max(0.06, binMax * 0.14);
+    const noiseFloor = audioFloor(binMax);
     const scaleMps = span / 2;
 
     for (let b = 0; b < nBins; b++) {
@@ -124,38 +192,29 @@ export function computeDopplerAudioFrame(
         if (edgeDist < 0.18 * scaleMps) edgePower += p;
       }
 
-      const rawFd = (2 * f0Hz * Math.abs(v)) / SPEED_OF_SOUND_MPS;
-      const fHz = mapAudibleDopplerHz(rawFd, ceilingHz);
-      const pos = ((Math.log(Math.max(AUDIO_MIN_HZ, fHz)) - logMin) / logSpan) * AUDIO_BANDS - 0.5;
-      const i0 = Math.max(0, Math.min(AUDIO_BANDS - 1, Math.floor(pos)));
-      const i1 = Math.min(AUDIO_BANDS - 1, i0 + 1);
-      const frac = Math.max(0, Math.min(1, pos - i0));
-      const target = v >= 0 ? posPower : negPower;
-      target[i0] = target[i0]! + p * (1 - frac);
-      target[i1] = target[i1]! + p * frac;
+      bands.deposit(posPower, negPower, v, p);
     }
   }
 
   // Bandwidth occupancy distinguishes laminar flow (narrow) from turbulent jets & valve clicks (wide).
   const occupancy = activeBins / SPECTRAL_BINS;
-  const clickLevel = occupancy > 0.58 && binMax > 0.35 ? Math.min(1, (occupancy - 0.52) / 0.3) : 0;
-  const turbulence = Math.max(0, Math.min(1, (occupancy - 0.06) / 0.35));
+  const clickLevel = occupancyClick(occupancy, binMax);
+  const turbulence = occupancyTurbulence(occupancy);
   const aliasingIntensity =
     aliasing && totalPower > 1e-5 ? Math.max(0, Math.min(1, edgePower / totalPower)) : 0;
 
   // Laminar flows get sharper, more musical bandpass Q; turbulent jets & aliased edges widen Q for
   // authentic harsh blood-scatterer hiss.
-  const baseQ = 9.5 - 5.2 * turbulence - 1.8 * aliasingIntensity;
+  const baseQ = baseBandQ(turbulence, aliasingIntensity);
   const toward: DopplerAudioBand[] = new Array(AUDIO_BANDS);
   const away: DopplerAudioBand[] = new Array(AUDIO_BANDS);
 
   // Soft power compression preserves quiet diastolic waves while preventing stenotic jets clipping.
-  const gainScale = 0.24 / Math.sqrt(Math.max(1, totalPower * 0.35 + 1));
+  const gainScale = compressionGain(totalPower);
 
   for (let i = 0; i < AUDIO_BANDS; i++) {
     const freqHz = bandCenters[i]!;
-    // Slight Q taper at low frequencies so bandpass response stays warm and responsive.
-    const q = Math.max(2.2, baseQ * (0.75 + 0.35 * (i / (AUDIO_BANDS - 1))));
+    const q = bandQ(baseQ, i);
     toward[i] = {
       freqHz,
       q,
@@ -174,5 +233,203 @@ export function computeDopplerAudioFrame(
     clickLevel,
     turbulence,
     aliasingIntensity,
+  };
+}
+
+/** Mean of the receiver noise a bin of the envelope carries before its gain (uniform up to SPECTRAL_NOISE). */
+const NOISE_MEAN = SPECTRAL_NOISE / 2;
+const fullScratch = new Float64Array(SPECTRAL_BINS);
+const echoScratch = new Uint8Array(SPECTRAL_BINS);
+
+/**
+ * The sound of an envelope column formed at `signalPower` < 1 of the full transmit power (decision 361), as a receiver
+ * with a fixed gain hears it. The envelope renormalises every column through its knee (`presentSpectralColumn`) and the
+ * calibrated sound adds a floor relative to the column's peak and a soft compression: a weaker column read as it stands
+ * sounded almost as loud as at full power, and its receiver noise, passing a floor set against the weaker peak, counted
+ * as flow (the mitral inflow of the normal case went from turbulence 0.50 to 0.98 at −10 dB). Here:
+ * - The echoes are the bins above the brightest the noise alone can draw (`envelopeNoiseCeiling`), less the noise's
+ *   mean; the knee's renormalisation is undone for them (`envelopeFullPowerFactor`): the full-power column. (Taking only
+ *   the envelope's bins, 1.5× that ceiling, left the weak skirts of a fading flow to the hiss, which then grew louder
+ *   with the cut: the CW flow sounded 0.6 dB louder at −10 dB than at −6 dB.)
+ * - The full-power column is what the calibrated sound reads of the flow: its floor, its occupancy (turbulence, Q, the
+ *   valve click), its aliasing and its compression. A laminar flow keeps its character while it stands above the noise.
+ * - The flow is heard through those gains at the amplitude its echoes reach the probe with: √signalPower of its
+ *   full-power sound, its power falling with the transmit's. The valve click too.
+ * - The receiver hiss (the bins under the envelope) is read as the calibrated sound reads the noise of a column, on the
+ *   column as presented: masked and compressed by the echoes as the envelope draws them at this power. The knee draws a
+ *   column by its echoes' signal-to-noise ratio, so a strong echo still masks the hiss at a reduced power, as it stands
+ *   on the screen, and a weak one lets it fill in, up to the level a column without echoes has at full power, which
+ *   therefore sounds as it does at full power. The echoes compress it at the power they are heard with: a faint flow
+ *   that still stands on the screen no longer squeezes the hiss below what a column without flow lets through, so a
+ *   step with flow is never quieter than one without. (Masking it with the full-power column scaled by signalPower, which the
+ *   knee has renormalised to the same peak whatever the echo's strength, let the hiss in below −5 dB under any echo:
+ *   strong laminar CW columns, their envelope standing at 0.9, grew 2–9 dB louder, and the TDI tone turned to hiss.)
+ * Each band takes the Q of what it carries, the flow's or the hiss's, weighted by their powers in it. As signalPower
+ * reaches 1 the two columns become the envelope column and the sound the calibrated one.
+ */
+function reducedPowerFrame(
+  column: ArrayLike<number>,
+  vMax: number,
+  span: number,
+  aliasing: boolean,
+  wfMps: number,
+  signalPower: number,
+  gainDb: number,
+  bands: BandMap,
+): DopplerAudioFrame {
+  const nBins = Math.min(SPECTRAL_BINS, column.length);
+  const g = envelopeGain({ gainDb });
+  const echoFloor = envelopeNoiseCeiling({ gainDb });
+  /** Level of an envelope bin before compression and gain: echo + click + receiver noise. */
+  const level = (e: number): number => Math.pow(e, 1 / ENVELOPE_EXPONENT) / g;
+  const envelope = (lvl: number): number =>
+    Math.min(1, Math.pow(Math.max(0, lvl * g), ENVELOPE_EXPONENT));
+
+  let binMax = 0;
+  for (let b = 0; b < nBins; b++) binMax = Math.max(binMax, column[b] ?? 0);
+  const echoPeak = binMax > echoFloor ? Math.max(0, level(binMax) - NOISE_MEAN) : 0;
+  const k = echoPeak > 0 ? envelopeFullPowerFactor(echoPeak, signalPower) : 1;
+
+  // the full-power column: the echoes at full power, the knee's renormalisation undone, over the mean of the noise; the
+  // bins under the envelope, noise, as they are. The column as presented masks the hiss.
+  const full = fullScratch;
+  const isEcho = echoScratch;
+  let fullMax = 0;
+  for (let b = 0; b < nBins; b++) {
+    const e = column[b] ?? 0;
+    if (e > echoFloor) {
+      const echo = Math.max(0, level(e) - NOISE_MEAN) * k;
+      full[b] = envelope(echo + NOISE_MEAN);
+      isEcho[b] = 1;
+    } else {
+      full[b] = e;
+      isEcho[b] = 0;
+    }
+    fullMax = Math.max(fullMax, full[b]!);
+  }
+  const fullFloor = audioFloor(fullMax);
+  const receivedFloor = audioFloor(binMax);
+  const scaleMps = span / 2;
+
+  const flowPos = new Float64Array(AUDIO_BANDS);
+  const flowNeg = new Float64Array(AUDIO_BANDS);
+  const hissPos = new Float64Array(AUDIO_BANDS);
+  const hissNeg = new Float64Array(AUDIO_BANDS);
+  let fullTotal = 0;
+  let fullActive = 0;
+  let fullEdge = 0;
+  let receivedTotal = 0;
+  let receivedActive = 0;
+  let receivedEdge = 0;
+  let echoes = 0;
+  for (let b = 0; b < nBins; b++) {
+    const v = vMax - ((b + 0.5) / nBins) * span;
+    if (Math.abs(v) < wfMps * 0.85) continue;
+    const edge =
+      aliasing && Math.min(Math.abs(vMax - v), Math.abs(v - (vMax - span))) < 0.18 * scaleMps;
+    // the full-power column as the calibrated sound reads it: occupancy, aliasing, compression and the flow's bands
+    if (full[b]! > fullFloor) {
+      const excess = (full[b]! - fullFloor) / Math.max(1e-4, 1 - fullFloor);
+      const p = excess * excess;
+      fullTotal += p;
+      fullActive++;
+      if (edge) fullEdge += p;
+      if (isEcho[b]) {
+        echoes++;
+        bands.deposit(flowPos, flowNeg, v, p);
+      }
+    }
+    // the column as presented: what masks the hiss, and the hiss's bands; its echoes compress the hiss at the power
+    // they are heard with, so a flow that has faded from the sound no longer holds the hiss under it
+    const presented = column[b] ?? 0;
+    if (presented > receivedFloor) {
+      const excess = (presented - receivedFloor) / Math.max(1e-4, 1 - receivedFloor);
+      const p = excess * excess * (isEcho[b] ? signalPower : 1);
+      receivedTotal += p;
+      receivedActive++;
+      if (edge) receivedEdge += p;
+      if (!isEcho[b]) bands.deposit(hissPos, hissNeg, v, p);
+    }
+  }
+
+  const fullOccupancy = fullActive / SPECTRAL_BINS;
+  const turbulence = occupancyTurbulence(fullOccupancy);
+  const aliasingIntensity =
+    aliasing && fullTotal > 1e-5 ? Math.max(0, Math.min(1, fullEdge / fullTotal)) : 0;
+  const receivedAliasing =
+    aliasing && receivedTotal > 1e-5 ? Math.max(0, Math.min(1, receivedEdge / receivedTotal)) : 0;
+  const flowBaseQ = baseBandQ(turbulence, aliasingIntensity);
+  const hissBaseQ = baseBandQ(occupancyTurbulence(receivedActive / SPECTRAL_BINS), receivedAliasing);
+  const flowScale = compressionGain(fullTotal);
+  const hissScale = compressionGain(receivedTotal);
+  // echo power reaches the probe at signalPower of its full-power value: the sound, an amplitude, at its square root
+  const flowWeight = signalPower * flowScale * flowScale;
+  const hissWeight = hissScale * hissScale;
+
+  const band = (i: number, flowPower: number, hissPower: number): DopplerAudioBand => {
+    const wFlow = flowPower * flowWeight;
+    const wHiss = hissPower * hissWeight;
+    const qFlow = bandQ(flowBaseQ, i);
+    const qHiss = bandQ(hissBaseQ, i);
+    const w = wFlow + wHiss;
+    return {
+      freqHz: bands.bandCenters[i]!,
+      q: w > 0 ? (wFlow * qFlow + wHiss * qHiss) / w : echoes > 0 ? qFlow : qHiss,
+      gain: Math.min(0.45, Math.sqrt(w)),
+    };
+  };
+  const toward: DopplerAudioBand[] = new Array(AUDIO_BANDS);
+  const away: DopplerAudioBand[] = new Array(AUDIO_BANDS);
+  for (let i = 0; i < AUDIO_BANDS; i++) {
+    toward[i] = band(i, flowPos[i]!, hissPos[i]!);
+    away[i] = band(i, flowNeg[i]!, hissNeg[i]!);
+  }
+  return {
+    toward,
+    away,
+    // the click is an echo of the same transmit, heard at its amplitude
+    clickLevel: occupancyClick(fullOccupancy, fullMax) * Math.sqrt(signalPower),
+    turbulence,
+    aliasingIntensity,
+  };
+}
+
+/** What the player is given for one frame: the column to hear (null: silence), its velocity range and frequency. */
+export interface DopplerAudioInput {
+  column: Float32Array | null;
+  vMin: number;
+  vMax: number;
+  f0Hz: number;
+  opts: DopplerAudioOptions;
+}
+
+/** The fields of a simulator frame the Doppler audio is fed from. */
+export type DopplerAudioSource = Pick<
+  SimOutput,
+  'frozen' | 'strip' | 'spectrumColumn' | 'spectralRange' | 'acquisition'
+>;
+
+/**
+ * The Doppler audio's input from a frame of the simulator, as the app feeds the player: the newest envelope column of a
+ * live spectral strip (a frozen strip makes no sound), its velocity range and transmit frequency, the strip's aliasing,
+ * PRF and wall filter, and the Doppler power and spectral gain of the frame's acquisition: the column's echoes reached
+ * the probe at that power (decision 361). The acquisition is that of the newest 2D frame of the duplex, at most one 2D
+ * frame behind the column after a change of power. Without an acquisition the sound is the full-power one.
+ */
+export function dopplerAudioInput(out: DopplerAudioSource): DopplerAudioInput {
+  const live = !out.frozen && out.strip.kind === 'spectral';
+  const acquisition = out.acquisition;
+  return {
+    column: live ? out.spectrumColumn : null,
+    vMin: out.spectralRange.vMin,
+    vMax: out.spectralRange.vMax,
+    f0Hz: (out.strip.frequencyMHz ?? 0) * 1e6,
+    opts: {
+      aliasing: out.strip.aliasing,
+      prfHz: out.strip.prfHz,
+      wallFilterMps: out.strip.wallFilterMps,
+      signalPower: live && acquisition ? dopplerSignalPowerGain(acquisition) : 1,
+      gainDb: acquisition?.spectral.gainDb ?? 0,
+    },
   };
 }

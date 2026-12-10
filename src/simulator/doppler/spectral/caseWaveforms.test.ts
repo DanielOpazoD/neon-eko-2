@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { heartAnchors } from '@/simulator/anatomy/heartModel';
+import { lvRegionalMotion } from '@/simulator/anatomy/lvGeometry';
 import { buildBeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { ecgSample } from '@/simulator/cardiac-cycle/ecg';
 import { drawSweepMarker } from '@/simulator/core/strip/stripPainter';
@@ -205,6 +206,15 @@ describe('10-case Doppler waveform morphology, ECG sync, TDI, PV, and sweep fide
     assert.ok(
       infPeakE < antPeakE * 0.5,
       `Akinetic basal inferior TDI e′ (${infPeakE.toFixed(2)} cm/s) should be < 50% of normal basal anterior wall (${antPeakE.toFixed(2)} cm/s)`,
+    );
+    // An akinetic wall keeps a fifth of the longitudinal excursion plus 0.8 of its own share of the motion: 0.2 + 0.8·m of
+    // the normal anterior wall (their septal → lateral gradients differ by 1 %). With the e′ reference on the infarct's
+    // borders the ratio read 0.44 against a share of 0.26 and still passed the bound above.
+    const share =
+      0.2 + 0.8 * Math.max(0, Math.min(1, lvRegionalMotion(heart.segAmp, Math.atan2(-rWall, 0), 0)));
+    assert.ok(
+      Math.abs(infPeakE / antPeakE / share - 1) < 0.03,
+      `Basal inferior / anterior TDI e′ ${(infPeakE / antPeakE).toFixed(3)} against the wall's share ${share.toFixed(3)}`,
     );
     assert.ok(
       Math.abs(sepPeakE - c.physiology.ePrimeSeptalCmps) < 0.8,

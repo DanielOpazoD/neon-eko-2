@@ -199,11 +199,14 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     }
   });
 
-  it('measures TDI septal and lateral e′ accurately on normal and HFrEF cases', () => {
+  it('measures TDI septal and lateral e′ accurately on normal, HFrEF and inferior-infarct cases', () => {
     for (const [caseId, target, specId] of [
       ['normal-excellent-window', 'tdi-septal', 'e-prime-septal'],
       ['normal-excellent-window', 'tdi-lateral', 'e-prime-lateral'],
       ['hfref-severe-mr', 'tdi-septal', 'e-prime-septal'],
+      // the regional term must leave the walls the four-chamber gates sample (AHA 3 and 6) at the declared e′
+      ['inferior-rwma', 'tdi-septal', 'e-prime-septal'],
+      ['inferior-rwma', 'tdi-lateral', 'e-prime-lateral'],
     ] as const) {
       const { core, inp, truth } = coreAtView(caseId, 'a4c');
       try {

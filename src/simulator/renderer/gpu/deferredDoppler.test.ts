@@ -4,6 +4,8 @@ import { Tissue } from '@/simulator/anatomy/tissue';
 import {
   COLOR_DEPTH_SNR_DB_PER_CM,
   COLOR_DEPTH_SNR_KNEE_CM,
+  COLOR_POWER_REF_DEPTH_CM,
+  COLOR_POWER_REF_FREQ_MHZ,
   COLOR_THRESHOLD,
   colorDepthSnrFactor,
   DEFAULT_COLOR,
@@ -23,7 +25,7 @@ import {
   TRANSIT_JITTER_RAD,
   wallFilterShares,
 } from '@/simulator/doppler/color/kasaiEstimator';
-import { ATTEN_NP_PER_DB, SOFT_TISSUE_ATTEN_DB } from '../acoustic/acoustics';
+import { ATTEN_NP_PER_DB, glslFloat, SOFT_TISSUE_ATTEN_DB } from '../acoustic/acoustics';
 import { buildScanLut, computeSectorMapping } from '../scanConvert';
 import type { PolarFrameSpec } from '../types';
 import {
@@ -287,6 +289,8 @@ test('GLSL deferred Doppler shaders synchronize all physical constants with Type
   assert.ok(defs.includes(`#define DOPPLER_SHADOW_TRANSMISSION ${DOPPLER_SHADOW_TRANSMISSION}`));
   assert.ok(defs.includes(`#define COLOR_DEPTH_SNR_KNEE_CM ${COLOR_DEPTH_SNR_KNEE_CM}`));
   assert.ok(defs.includes(`#define COLOR_DEPTH_SNR_DB_PER_CM ${COLOR_DEPTH_SNR_DB_PER_CM}`));
+  assert.ok(defs.includes(`#define COLOR_POWER_REF_DEPTH_CM ${glslFloat(COLOR_POWER_REF_DEPTH_CM)}\n`));
+  assert.ok(defs.includes(`#define COLOR_POWER_REF_FREQ_MHZ ${glslFloat(COLOR_POWER_REF_FREQ_MHZ)}\n`));
   assert.ok(defs.includes(`#define COLOR_THRESHOLD ${COLOR_THRESHOLD}`));
   assert.ok(defs.includes(`#define COLOR_PACKET ${COLOR_PACKET}`));
   assert.ok(defs.includes(`#define NOISE_POWER ${NOISE_POWER}`));
@@ -467,6 +471,55 @@ test('DeferredDopplerPipeline gives Pass D1 the wall-filter shares of the CPU es
     [1, 0, 0],
     'below 0.11 Nyquist the mean removal, the lowest cutoff that still cancels stationary tissue',
   );
+});
+
+test('DeferredDopplerPipeline gives Pass D1 the transmit power on the echoes, as the CPU colour field takes it', () => {
+  const mock = makeInstrumentedGl();
+  const pipe = new DeferredDopplerPipeline(mock.gl);
+  const gbuf: PolarGBuffer = {
+    ready: true,
+    w: TEST_SPEC.samples,
+    h: TEST_SPEC.lines,
+    version: 1,
+    envTex: {} as WebGLTexture,
+    idsTex: {} as WebGLTexture,
+    packedTex: {} as WebGLTexture,
+  };
+  const box = computeDopplerBoxBounds(TEST_SPEC, TEST_DOPPLER);
+  const shade = (signalPower?: number): boolean =>
+    pipe.shade(gbuf, {} as WebGLVertexArrayObject, {
+      spec: TEST_SPEC,
+      settings: TEST_DOPPLER,
+      frequencyMHz: 2.5,
+      harmonics: true,
+      ...(signalPower === undefined ? {} : { signalPower }),
+      rawFlowBox: new Float32Array(box.boxW * box.boxH * 4),
+      estimate: { realization: 1, seed: 3 },
+    });
+  // a request without a power is shaded at full power, as before the console had one
+  assert.ok(shade());
+  assert.equal(mock.log.uniform1f.get('uSignalPower'), 1);
+  assert.ok(shade(0.1));
+  assert.equal(mock.log.uniform1f.get('uSignalPower'), 0.1);
+  // as computeColorField's cellRel: on the echo power through the sample's headroom over the calibration (decision 361),
+  // after the steering and before the packet's amplitude is drawn; the shadow test stays on the transmission and the
+  // receiver noise does not move
+  const src = GLSL_DOPPLER_AUTOCORR_FRAG;
+  const scaled = src.indexOf(
+    'rel *= colorSignalPowerAt(uSignalPower, colorPowerHeadroom(relTrans, rCm, uAttenFreqMHz));',
+  );
+  assert.ok(scaled > 0, 'Pass D1 takes the power through the headroom of the sample');
+  assert.ok(scaled > src.indexOf('rel *= steer * steer;'), 'after the two-way steering');
+  assert.ok(scaled < src.indexOf('float amp = sqrt(rel);'), 'before the echo amplitude');
+  assert.ok(src.indexOf('if (relTrans < DOPPLER_SHADOW_TRANSMISSION)') < scaled, 'shadow test on the transmission');
+  assert.equal(src.split('uSignalPower').length - 1, 2, 'declared once, used once');
+  // the functions it calls are mirrors of colorDoppler.ts, which cpuGpuParity.test.ts evaluates against their TypeScript
+  for (const fn of ['colorDepthSnrFactor', 'colorPowerRefDepthCm', 'colorPowerHeadroom', 'colorSignalPowerAt']) {
+    assert.ok(
+      src.includes(`// src/simulator/doppler/color/colorDoppler.ts: ${fn}\nfloat ${fn}(`),
+      `${fn} annotated as the mirror of its TypeScript`,
+    );
+  }
 });
 
 test('DeferredDopplerPipeline.readbackBox decodes complex phasors back into aliased CPU velocities', () => {

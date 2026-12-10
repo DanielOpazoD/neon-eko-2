@@ -14,6 +14,7 @@ import {
   colorMapDefinesGlsl,
   type ColorPaletteId,
 } from '../postprocess/colorMap';
+import { glslFloat } from '../acoustic/acoustics';
 import { GLSL_GENERATED } from './glslGenerated';
 import { GLSL_HEART } from './glslHeart';
 import { noiseLatticeTexels } from './glHelpers';
@@ -38,6 +39,8 @@ import {
   GLSL_DOPPLER_SPATIAL_FRAG,
 } from './glslDoppler';
 import {
+  COLOR_POWER_REF_DEPTH_CM,
+  COLOR_POWER_REF_FREQ_MHZ,
   COLOR_THRESHOLD,
   DOPPLER_SHADOW_TRANSMISSION,
 } from '@/simulator/doppler/color/colorDoppler';
@@ -177,6 +180,9 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
  *   ribCenterY (thoraxModel.ts); rootRadiusAt, mvHingeHeight, mvInflowTaper and tvWarpScale (valveSkirt.ts
  *   skirtWarpScale, which tvInflowSdf's mirror binds) run inside the classifier's runs;
  * - the classifier's valves and the aortic extension (above).
+ * Pass D1 of the Doppler programs holds the mirrors of the console's power on the colour (colorDoppler.ts
+ * colorDepthSnrFactor, colorPowerRefDepthCm, colorPowerHeadroom, colorSignalPowerAt; decision 361), annotated and evaluated
+ * with the scalar ones.
  * The Doppler programs hold scalar mirrors not annotated yet: colorPowerConf (colorPowerConfidence
  * at COLOR_THRESHOLD) agrees with its TypeScript; aliasVelocity agrees with clinical/formulas only for a positive
  * Nyquist velocity (for a non-positive one the TypeScript returns v and the shader NaN), and takes its baseline as a
@@ -1110,6 +1116,8 @@ test('Doppler GLSL passes stay synchronized with TypeScript physical constants a
   const defs = dopplerDefinesGlsl();
   const requiredDefines = [
     `#define DOPPLER_SHADOW_TRANSMISSION ${DOPPLER_SHADOW_TRANSMISSION}`,
+    `#define COLOR_POWER_REF_DEPTH_CM ${glslFloat(COLOR_POWER_REF_DEPTH_CM)}`,
+    `#define COLOR_POWER_REF_FREQ_MHZ ${glslFloat(COLOR_POWER_REF_FREQ_MHZ)}`,
     `#define COLOR_THRESHOLD ${COLOR_THRESHOLD}`,
     `#define COLOR_PACKET ${COLOR_PACKET}`,
     `#define CLUTTER_BLOOD_RATIO_POW ${CLUTTER_BLOOD_RATIO_POW}`,

@@ -28,6 +28,7 @@ import {
 import type { CineFrame } from './cineBuffer';
 import { colorLinePhaseOffset, pairedTransmitIndex, wrapPhase } from '@/simulator/doppler/color/colorSweep';
 import { colorFrameTimeS, colorReceiveLines } from '@/simulator/renderer/frameRate';
+import { colorSignalPowerGain } from './acousticOutputModes';
 import {
   colorAcquisitionKey,
   colorCpuAcquisitionKey,
@@ -56,6 +57,11 @@ export interface ColorUpdateContext {
    * own instant, centred on `phase` (colorSweep.ts). Zero or absent: every line at `phase`.
    */
   sweepS?: number;
+  /**
+   * Factor the console's transmit power puts on the colour echoes against the receiver noise (`colorSignalPowerGain` of
+   * the acquisition, exactly 1 at full power), on the CPU field and on the GPU's Pass D1 alike. Absent = 1.
+   */
+  signalPower?: number;
 }
 
 /** Phase of each polar line of the box [liMin, liMax] for a sweep, the frame's phase without one. */
@@ -385,9 +391,12 @@ export class ColorFieldDriver {
     );
   }
 
-  /** Build the Doppler acquisition-only settings key (excludes presentation-only toggles like `showVariance`). */
-  static settingsKey(c: ColorSettings): string {
-    return colorAcquisitionKey(c);
+  /**
+   * Build the Doppler acquisition-only settings key (excludes presentation-only toggles like `showVariance`), with the
+   * signal power the field is formed at.
+   */
+  static settingsKey(c: ColorSettings, signalPower = 1): string {
+    return colorAcquisitionKey(c, signalPower);
   }
 
   /**
@@ -398,7 +407,7 @@ export class ColorFieldDriver {
    */
   stepDeferredGpu(ctx: ColorUpdateContext, gpu: Webgl2Renderer): boolean {
     const gKey = this.geometryKey(ctx);
-    const sKey = ColorFieldDriver.settingsKey(ctx.color);
+    const sKey = ColorFieldDriver.settingsKey(ctx.color, ctx.signalPower);
     const geometryChanged = gKey !== this.gpuGeometryKey;
     if (geometryChanged) this.gpuGeometryKey = gKey;
     this.gpuSettingsKey = sKey;
@@ -430,6 +439,7 @@ export class ColorFieldDriver {
       settings: { ...ctx.color, persistence: effPersist },
       frequencyMHz: ctx.frequencyMHz,
       harmonics: ctx.harmonics,
+      signalPower: ctx.signalPower ?? 1,
       rawFlowBox,
       estimate: { realization: this._version, seed: ctx.seed },
       resetHistory: geometryChanged,
@@ -444,7 +454,7 @@ export class ColorFieldDriver {
    * controls change between B-mode frames — zero B-mode anatomical passes executed.
    */
   reshadeDeferredGpu(ctx: ColorUpdateContext, gpu: Webgl2Renderer): boolean {
-    const sKey = ColorFieldDriver.settingsKey(ctx.color);
+    const sKey = ColorFieldDriver.settingsKey(ctx.color, ctx.signalPower);
     if (sKey === this.gpuSettingsKey) return false;
     const gKey = this.geometryKey(ctx);
     const geometryChanged = gKey !== this.gpuGeometryKey;
@@ -471,6 +481,7 @@ export class ColorFieldDriver {
       settings: { ...ctx.color, persistence: 0 },
       frequencyMHz: ctx.frequencyMHz,
       harmonics: ctx.harmonics,
+      signalPower: ctx.signalPower ?? 1,
       rawFlowBox,
       estimate: { realization: this._version, seed: ctx.seed },
       resetHistory: true,
@@ -501,8 +512,9 @@ export class ColorFieldDriver {
     const a = cf.acquisition;
     const c = a.color;
     const physics = cf.scene.physics;
+    // the field on the GPU is the frame's only if it was shaded at the frame's own signal power too
     const shadedForFrame =
-      this.gpuSettingsKey === ColorFieldDriver.settingsKey(c) &&
+      this.gpuSettingsKey === ColorFieldDriver.settingsKey(c, colorSignalPowerGain(a)) &&
       this.gpuGeometryKey ===
         colorGeometryKey(a.probe, c, physics.frequencyMHz, physics.harmonics, a.modelVersion, cf.spec);
     if (!archived && !shadedForFrame) return false;
@@ -570,6 +582,8 @@ export class ColorFieldDriver {
       {
         frequencyMHz: cf.acquisition.settings.frequencyMHz,
         harmonics: cf.acquisition.settings.harmonics,
+        // the power the frame was acquired at, not the live console's
+        signalPower: colorSignalPowerGain(cf.acquisition),
       },
       { realization: cf.colorRealization ?? cf.frameId, seed },
     );
@@ -591,6 +605,7 @@ export class ColorFieldDriver {
       ctx.scene.physics.harmonics,
       ctx.modelVersion,
       ctx.spec,
+      ctx.signalPower,
     );
     if (colorKey !== this.acquisitionKey) {
       this.prev = null;
@@ -631,7 +646,7 @@ export class ColorFieldDriver {
       this.prev,
       colorSampler(ctx, phaseAt, bloomSamples, this.flowSample),
       out,
-      { frequencyMHz: ctx.frequencyMHz, harmonics: ctx.harmonics },
+      { frequencyMHz: ctx.frequencyMHz, harmonics: ctx.harmonics, signalPower: ctx.signalPower ?? 1 },
       // every update is a new estimate from new echoes (decision 116)
       { realization: this._version, seed: ctx.seed },
     );

@@ -2,6 +2,7 @@ import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '@/simulator/renderer/types';
+import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { listCases } from '@/cases';
 import { modePolicy } from '../modePolicy';
 import { parsePrefs, pickPrefs } from '../prefs';
@@ -229,5 +230,6 @@ export function clampSettings(s: AcquisitionSettings): AcquisitionSettings {
     spatialCompound:
       s.spatialCompound === undefined ? undefined : Math.max(0, Math.min(1, s.spatialCompound)),
     zoom: Math.max(1, Math.min(2.5, s.zoom)),
+    powerDb: clampPowerDb(s.powerDb),
   };
 }

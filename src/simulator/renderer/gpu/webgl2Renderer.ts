@@ -1,6 +1,7 @@
 import { wavenumberRadPerCm } from '../acoustic/scatterers';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import { COMPOUND_LOOKS } from '../acoustic/acoustics';
+import { bmodeEchoGain } from '../acoustic/acousticOutput';
 import {
   buildPsfKernels,
   effectiveBeamWidthBoost,
@@ -741,6 +742,7 @@ export class Webgl2Renderer implements RendererBackend {
     gl.uniform1f(this.ul.uDynRange, s.dynamicRangeDb);
     gl.uniform1f(this.ul.uMirror, con.mirror ?? 0);
     gl.uniform1f(this.ul.uHarm, s.harmonics ? 1 : 0);
+    gl.uniform1f(this.ul.uTxGain, bmodeEchoGain(s));
     this.bindAt(2, t.texD0);
     this.bindAt(3, this.uploads.compTex);
     this.bindAt(4, t.texNL);

@@ -2,6 +2,8 @@ import { Tissue } from '@/simulator/anatomy/tissue';
 import {
   COLOR_DEPTH_SNR_DB_PER_CM,
   COLOR_DEPTH_SNR_KNEE_CM,
+  COLOR_POWER_REF_DEPTH_CM,
+  COLOR_POWER_REF_FREQ_MHZ,
   COLOR_THRESHOLD,
   DOPPLER_SHADOW_TRANSMISSION,
 } from '@/simulator/doppler/color/colorDoppler';
@@ -46,6 +48,8 @@ export function dopplerDefinesGlsl(): string {
     `#define DOPPLER_SHADOW_TRANSMISSION ${glslFloat(DOPPLER_SHADOW_TRANSMISSION)}`,
     `#define COLOR_DEPTH_SNR_KNEE_CM ${glslFloat(COLOR_DEPTH_SNR_KNEE_CM)}`,
     `#define COLOR_DEPTH_SNR_DB_PER_CM ${glslFloat(COLOR_DEPTH_SNR_DB_PER_CM)}`,
+    `#define COLOR_POWER_REF_DEPTH_CM ${glslFloat(COLOR_POWER_REF_DEPTH_CM)}`,
+    `#define COLOR_POWER_REF_FREQ_MHZ ${glslFloat(COLOR_POWER_REF_FREQ_MHZ)}`,
     `#define COLOR_THRESHOLD ${glslFloat(COLOR_THRESHOLD)}`,
     `#define COLOR_PACKET ${COLOR_PACKET}`,
     `#define NOISE_POWER ${glslFloat(NOISE_POWER)}`,
@@ -107,6 +111,39 @@ vec2 correlatedGaussianPair(int li, int si, uint stream, uint seed) {
 `;
 
 /**
+ * The console's transmit power on a colour sample (decision 361), as computeColorField takes it: the echo power's headroom
+ * over its calibration and the power the sample's echoes keep through it. Each function is annotated with the TypeScript
+ * it mirrors (colorDoppler.ts), which cpuGpuParity.test.ts evaluates it against.
+ */
+const GLSL_DOPPLER_SIGNAL_POWER = /* glsl */ `
+// src/simulator/doppler/color/colorDoppler.ts: colorDepthSnrFactor
+float colorDepthSnrFactor(float depthCm, float attenFreqMHz) {
+  float excessCm = max(0.0, depthCm - COLOR_DEPTH_SNR_KNEE_CM);
+  float lossDb = excessCm * COLOR_DEPTH_SNR_DB_PER_CM * (attenFreqMHz / 2.5);
+  return pow(10.0, -lossDb / 10.0);
+}
+
+// src/simulator/doppler/color/colorDoppler.ts: colorPowerRefDepthCm
+float colorPowerRefDepthCm(float attenFreqMHz) {
+  return (COLOR_POWER_REF_DEPTH_CM * COLOR_POWER_REF_FREQ_MHZ) / attenFreqMHz;
+}
+
+// src/simulator/doppler/color/colorDoppler.ts: colorPowerHeadroom
+float colorPowerHeadroom(float relTrans, float depthCm, float attenFreqMHz) {
+  float refCm = colorPowerRefDepthCm(attenFreqMHz);
+  float path = exp(2.0 * ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFreqMHz * (refCm - depthCm));
+  float behindBlood = max(1.0, relTrans);
+  float snr = colorDepthSnrFactor(refCm, attenFreqMHz) / colorDepthSnrFactor(depthCm, attenFreqMHz);
+  return max(1.0, behindBlood * behindBlood * path * snr);
+}
+
+// src/simulator/doppler/color/colorDoppler.ts: colorSignalPowerAt
+float colorSignalPowerAt(float signalPower, float headroom) {
+  return signalPower >= 1.0 ? 1.0 : min(1.0, signalPower * headroom);
+}
+`;
+
+/**
  * Deferred Doppler Pass D1 — Polar G-Buffer Gate, Acoustic Shadowing, Gain Blooming &
  * Kasai 8-Pulse Complex Echo Packet Autocorrelation.
  *
@@ -130,6 +167,7 @@ uniform float uDepthCm;
 uniform float uAttenFreqMHz;
 uniform float uSectorRad;    // the sector's width: each line's steering angle
 uniform float uSteerK;       // π·w/λ of the elements at the Doppler frequency (acoustics.ts elementPhaseK)
+uniform float uSignalPower;  // transmit power on the echo power against the noise (colorSignalPowerGain); 1 at full power
 uniform float uScaleMps;
 uniform vec3 uWallShares;     // shares of P0, P1, P2 the wall filter removes: kasaiEstimator.ts wallFilterShares
 uniform int uBloomSamples;
@@ -144,6 +182,7 @@ const float INV_SQRT2 = 0.7071067811865476;
 ${dopplerDefinesGlsl()}
 ${GLSL_DOPPLER_HASH}
 ${generatedGlsl('steeringGain')}
+${GLSL_DOPPLER_SIGNAL_POWER}
 
 int tissueAt(int si, int li) {
   return int(floor(texelFetch(uGbufIds, ivec2(si, li), 0).g * 255.0 + 0.5));
@@ -199,6 +238,7 @@ void main() {
     ? (uInvert != 0 ? -raw.r : raw.r)
     : (uInvert != 0 ? -raw.a : raw.a);
   float sigmaV = useBlood ? raw.g : CLUTTER_SIGMA_V_MPS;
+  // colorDepthSnrFactor(rCm, uAttenFreqMHz), written out as the calibrated full-power colour has always evaluated it
   float depthSnr = pow(
     10.0,
     -max(0.0, rCm - COLOR_DEPTH_SNR_KNEE_CM) * COLOR_DEPTH_SNR_DB_PER_CM * (uAttenFreqMHz / 2.5) * 0.1
@@ -207,6 +247,9 @@ void main() {
   // the packets are sent and heard by the steered elements: power falls with the square of the two-way directivity
   float steer = steeringGain(sin(-0.5 * uSectorRad + uSectorRad * (float(li) + 0.5) / float(uLines)), uSteerK, uSteerK);
   rel *= steer * steer;
+  // the console's transmit power scales the echoes, not the receiver noise (decision 361), as far as the sample's
+  // headroom over the calibration, so the colour thins from the far end (colorDoppler.ts computeColorField); ×1 at full power
+  rel *= colorSignalPowerAt(uSignalPower, colorPowerHeadroom(relTrans, rCm, uAttenFreqMHz));
 
   // 4. Kasai 8-pulse complex echo packet synthesis + 3-basis Legendre regression wall filter
   float scale = max(1e-3, uScaleMps);

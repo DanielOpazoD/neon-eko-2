@@ -50,7 +50,7 @@ import {
 } from './mmodeStrip';
 import type { GateInfo, PhaseMarks, SimInput, SimRequest, SimResponse, StripInfo } from './protocol';
 import { STRIP_MM_WIDTH } from './strip/autoTrace';
-import { writeCmmColumn } from './strip/cmmColumn';
+import { writeCmmColumn, type CmmLine } from './strip/cmmColumn';
 import { sampleCmmLineVelocity } from './strip/cmmVelocitySampler';
 import { SpectralRayCache } from './strip/spectralRayCache';
 import { computeGateInfo, type GateFlowCache } from './strip/spectralSampler';
@@ -70,6 +70,7 @@ import {
 import { handleStripRequest } from './strip/stripRequestHandler';
 import { StripTimeGrid } from './stripTimeGrid';
 import { resolveFrozenColorSettings, stripAcquisitionKey } from './acquisitionKeys';
+import { colorSignalPowerGain } from './acousticOutputModes';
 
 /** Core services the strip engine reads per call (the core rebuilds it; mutable state lives on the engine). */
 export interface StripCtx {
@@ -497,14 +498,17 @@ export class StripEngine {
           this.flowSample,
         )
       : null;
-    return {
+    // the colour M-mode line keeps its power headroom: the console's power is applied per column (writeCmmColumn)
+    const line: CmmLine = {
       amp: this.lineAmp.slice(),
       velocity: cmmData ? cmmData.velocity : null,
       sigmaV: cmmData ? cmmData.sigmaV : null,
       relTrans: cmmData ? cmmData.relTrans : null,
+      powerHeadroom: cmmData ? cmmData.powerHeadroom : null,
       wallVelocity: cmmData ? cmmData.wallVelocity : null,
       tissue: cmmData ? cmmData.tissue : null,
     };
+    return line;
   }
 
   /** Form an M-mode column from its traced lines, pass it through the console and store it. */
@@ -567,6 +571,8 @@ export class StripEngine {
         this.stripCmm,
         this.stripCmmVar,
         this.stripCmmPow,
+        // the live power is the strip's: a power change restarts it (stripAcquisitionKey)
+        colorSignalPowerGain(inp),
       );
     this.stripPhase[col] = phase;
     this.stripSpan[col] = Math.min(65535, src.span);

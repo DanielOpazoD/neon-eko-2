@@ -5,6 +5,7 @@ import {
   type SimInput,
   type WorkerToMain,
 } from '@/simulator/core/protocol';
+import { STRIP_TICK_HZ } from '@/simulator/core/mmodeStrip';
 import { isStripModality } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
 
@@ -32,8 +33,8 @@ let tickFailures = 0;
 export const MAX_TICK_FAILURES = 5;
 export const TICK_RETRY_MS = 500;
 
-/** Slowest rate a strip advances at (Hz): the sweep moves in steps of at most 33 ms whatever the 2D cadence. */
-export const STRIP_TICK_HZ = 30;
+/** Slowest rate a strip advances at (Hz), defined with the M-mode trace budget it sizes (mmodeStrip.ts). */
+export { STRIP_TICK_HZ };
 
 /**
  * Interval to the next tick (ms): the cadence the core forms frames at, within 12–50 ms, and at least STRIP_TICK_HZ with a

@@ -170,18 +170,8 @@ export function App() {
       lastFrameRef.current = out;
       hudPublisher.push(out);
       const audio = audioRef.current;
-      if (audio && isSpectralModality(modality))
-        audio.update(
-          out.frozen || out.strip.kind !== 'spectral' ? null : out.spectrumColumn,
-          out.spectralRange.vMin,
-          out.spectralRange.vMax,
-          (out.strip.frequencyMHz ?? 0) * 1e6,
-          {
-            aliasing: out.strip.aliasing,
-            prfHz: out.strip.prfHz,
-            wallFilterMps: out.strip.wallFilterMps,
-          },
-        );
+      // the newest column of a live strip, heard at the Doppler power its acquisition transmitted (decision 361)
+      if (audio && isSpectralModality(modality)) audio.updateFromFrame(out);
     },
     [hudPublisher, modality],
   );

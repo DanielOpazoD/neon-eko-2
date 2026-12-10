@@ -1,6 +1,8 @@
-# EKO-OPENAI
+# EchoTwin TTE — EcoCardio Sim (neon-eko-2)
 
-Simulador educativo de ecocardiografía transtorácica en adultos. La sonda, el corazón y los controles de adquisición permiten explorar diez casos en modo B, M, color, PW, CW y Doppler tisular. Esta copia local proviene de EKO-neon, revisión `0fffa48`.
+Simulador educativo de ecocardiografía transtorácica en adultos. La sonda, el corazón y los controles de adquisición permiten explorar diez casos en modo B, M, color, PW, CW y Doppler tisular. Este repositorio deriva de EKO-OPENAI, copia local de EKO-neon, revisión `0fffa48`.
+
+Los enlaces a resultados en `docs/` y `build/` remiten al proyecto de origen EKO-OPENAI; esas carpetas no se incluyen en este repositorio.
 
 ## Abrir en terreno desde macOS
 
@@ -8,7 +10,7 @@ Extrae por completo **EKO-OPENAI-offline-macOS.zip** y abre **Iniciar-EKO.comman
 
 ## Desarrollo y pruebas
 
-Con Node moderno compatible con Vite (se verificó con Node 26) y npm, usa `npm ci` al instalar un checkout limpio. `npm run dev` inicia el simulador y `npm run check` comprueba tipos, pruebas, calibraciones y compilación.
+Hace falta Node moderno compatible con Vite (se verificó con Node 26). El repositorio guarda el `bun.lock` que generó Google AI Studio y no incluye `package-lock.json`, así que `npm ci` no sirve. Con Bun, instala con `bun install`. Con npm, usa `npm install --legacy-peer-deps`: `package.json` conserva esbuild ^0.25.0 en las dependencias de desarrollo, aunque el código no lo usa directamente, y npm, que resuelve las dependencias peer de forma estricta, lo rechaza porque Vite 8 solo admite esbuild ^0.27.0 o ^0.28.0 como dependencia peer opcional. `npm run dev` inicia el simulador, `npm test` ejecuta las pruebas y `npm run check` comprueba tipos, pruebas y compilación. Las calibraciones van aparte con `npm run calibrate`.
 
 | Comando desde la raíz | Resultado |
 |---|---|
@@ -71,6 +73,16 @@ La comprobación con el cursor fijo cubre 50 adquisiciones en los cinco casos de
 El piloto ciego integrado se entrega en `build/piloto-ciego-doppler/`. Distribuye el ZIP individual de `lectores/` y conserva `coordinacion/` con la clave. Cada lector realiza cinco exploraciones y dos comparaciones A/B en la misma hoja offline. Para generar otra edición con su propia asignación, ejecuta `npm run piloto:preparar -- build/otra-edicion`. [Protocolo del piloto](scripts/piloto/PROTOCOLO.md)
 
 En macOS, `npm run piloto:verificar -- build/otra-edicion` prueba los cuatro lanzadores con Chromium, Metal y conexiones externas bloqueadas. Requiere Python 3 y Playwright. Se puede indicar la instalación existente con `PLAYWRIGHT_MODULE` y `CHROMIUM_EXECUTABLE`. Un segundo argumento opcional recibe el informe técnico y las capturas de los pares.
+
+## Salida acústica y ALARA
+
+En **Ajustes** de cualquier modo, la tarjeta **Salida acústica · ALARA** regula la potencia de transmisión, de −20 a 0 dB. En 2D, color, modo M y Color M, el control **Potencia** actúa sobre todo lo que transmite el modo. En PW, TDI y CW hay dos controles: **Potencia 2D**, para la imagen 2D del dúplex, y **Potencia Doppler**, para el haz espectral.
+
+La tarjeta muestra MI, TIS e I_SPTA.3 (en mW/cm²), y también TIB en los modos de haz estacionario (modo M, Color M, PW, TDI y CW). En los modos combinados, una línea da el MI y el TIS de cada componente (2D, color, modo M, Color M o Doppler), y también su TIB en los modos estacionarios. El MI mostrado es el mayor de los componentes, casi siempre el del 2D, y cada TI suma los de todos los componentes. Cada aporte se redondea por separado; si su suma no coincide con el total, la tarjeta lo explica. Un índice que conviene vigilar o que está alto se marca con color y con las palabras «vigilar» o «alto». Con la imagen congelada o al recorrer el cine, la tarjeta muestra los índices con que se adquirió el cuadro, los mismos del HUD, y los controles siguen ajustando la potencia que se aplicará al descongelar.
+
+El HUD de la imagen muestra FR, MI y TIS, y también TIB en los modos estacionarios. Una potencia por debajo de 0 dB aparece en la línea de parámetros 2D como «Pot», o «Pot 2D» en los modos espectrales. La potencia Doppler reducida aparece en una línea propia, «Pot Doppler». Bajar la potencia reduce el eco frente a un ruido del receptor que no cambia: la ganancia recupera el brillo pero no la relación señal/ruido. En THI la caída es doble, porque el armónico crece con el cuadrado de la presión. En color y Color M, el color se pierde primero en la profundidad, y antes con una frecuencia más alta o con THI; el flujo más cercano al transductor es lo último que desaparece. En PW, TDI y CW, el sonido del flujo baja con la potencia; el siseo del receptor aparece cuando la señal se debilita en la pantalla. Donde los límites de salida ya bajaban el pulso, la imagen solo cambia cuando la potencia baja de ese nivel. El tutor culpa a la potencia de una imagen oscura solo si le quita al menos 3 dB de eco, y al menos la mitad de lo que la ganancia y la TGC quedan, en promedio, por debajo de 0 dB; si no, la causa es la ganancia. En PW, TDI y CW la llama «Potencia 2D».
+
+Los índices son estimaciones docentes de un transductor modelo, no los de un equipo concreto. Siguen IEC 62359: MI = p_r.3/√f con atenuación de 0,3 dB/cm/MHz, TIS y TIB para modos barridos y estacionarios, y suma de TI en los modos combinados. La consola respeta los límites FDA Track 3, MI ≤ 1,9 e I_SPTA.3 ≤ 720 mW/cm², y un tope de diseño de 6 para TIS y TIB, porque la FDA pide justificar un TI mayor. El MI se limita en cada componente. La I_SPTA.3 y el tope del TI se reparten entre los componentes de un modo combinado. Cuando un componente llega a su límite o a su parte, la consola baja su potencia, aunque la suma mostrada no llegue al límite. La tarjeta dice qué límite actuó y en qué componente.
 
 ## Referencias de investigación
 

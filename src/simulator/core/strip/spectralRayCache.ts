@@ -6,6 +6,7 @@ import { presentSpectralColumn, SPECTRAL_BINS } from '@/simulator/doppler/spectr
 import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
+import { dopplerSignalPowerGain } from '../acousticOutputModes';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
 import type { StripCtx } from '../stripEngine';
 import { sampleSpectralColumn } from './spectralSampler';
@@ -113,6 +114,9 @@ export class SpectralRayCache {
           : { weight: 0, direction: 0 };
         stepTiming.valveClicksMs += performance.now() - tClicks;
         const tPres = performance.now();
+        // the console's Doppler power on every echo of the column, not on the receiver noise (decision 361). The
+        // cached raw spectrum stays at full power: presentation scales colScratch, the copy made above.
+        const txPower = dopplerSignalPowerGain(inp);
         presentSpectralColumn(
           this.colScratch,
           inp.spectral,
@@ -125,6 +129,9 @@ export class SpectralRayCache {
           timeS,
           true,
           clickSig.direction,
+          1,
+          0,
+          txPower,
         );
         stepTiming.spectrumPresentMs += performance.now() - tPres;
         stepTiming.columns += 1;

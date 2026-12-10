@@ -11,6 +11,8 @@ import type { ImagingModality } from '@/simulator/renderer/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
+import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
+import { hasGate, isSpectralModality } from '@/simulator/renderer/modality';
 import {
   colorWallFilterCutoffMps,
   colorWallFilterRangeMps,
@@ -436,8 +438,12 @@ export function reportToMarkdown(r: ReviewReport): string {
     lines.push(
       `Vista reconocida: ${v.bestViewName} (${v.bestViewId ?? '—'}, puntaje ${Math.round(v.score)}, acortamiento ${v.foreshorteningDeg.toFixed(0)}°, plano ${v.planeAngleDeg.toFixed(0)}°, desplazamiento ${v.offsetCm.toFixed(1)} cm)`,
     );
+  // a lowered transmit power darkens the image or the strip much as the gain does, so it is printed once below 0 dB
+  // (decision 361): the 2D power drives the 2D, M-mode and colour pulses, the Doppler power only PW, TDI and CW
+  const power2d = clampPowerDb(s.powerDb);
+  const powerDoppler = isSpectralModality(i.modality) ? clampPowerDb(i.spectral.powerDb) : 0;
   lines.push(
-    `Modalidad ${i.modality.toUpperCase()} · profundidad ${s.depthCm} cm · sector ${s.sectorDeg}° · ganancia ${s.gainDb} dB · ${s.frequencyMHz} MHz${s.harmonics ? ' THI' : ''} · foco ${s.focusCm} cm · zoom ${s.zoom} · rango ${s.dynamicRangeDb} dB · mapa ${s.grayMap} · persistencia ${s.persistence} · calidad ${i.quality}${r.frame?.tier && r.frame.tier !== i.quality ? ` (${r.frame.tier})` : ''} · backend ${i.rendererBackend}${r.frame?.backend ? ` (${r.frame.backend})` : ''}${s.invertLR ? ' · izq/der invertido' : ''}`,
+    `Modalidad ${i.modality.toUpperCase()} · profundidad ${s.depthCm} cm · sector ${s.sectorDeg}° · ganancia ${s.gainDb} dB${power2d < 0 ? ` · potencia ${power2d} dB` : ''} · ${s.frequencyMHz} MHz${s.harmonics ? ' THI' : ''} · foco ${s.focusCm} cm · zoom ${s.zoom} · rango ${s.dynamicRangeDb} dB · mapa ${s.grayMap} · persistencia ${s.persistence} · calidad ${i.quality}${r.frame?.tier && r.frame.tier !== i.quality ? ` (${r.frame.tier})` : ''} · backend ${i.rendererBackend}${r.frame?.backend ? ` (${r.frame.backend})` : ''}${s.invertLR ? ' · izq/der invertido' : ''}`,
   );
   // the colour's Nyquist as acquired (the strip's is set by the depth) and the wall filter's cutoff there: the request
   // the report keeps, bounded as the simulator bounds it
@@ -452,9 +458,13 @@ export function reportToMarkdown(r: ReviewReport): string {
     lines.push(
       `Cursor ${deg(i.cursorThetaRad)} · escala color ${f2(colorScale)} m/s · ${wallFilter} · barrido ${i.spectral.sweepSpeedMmPerS} mm/s`,
     );
-  else if (i.modality !== '2d' && i.modality !== 'color')
+  // nor the M-mode, whose console sets only the cursor and the sweep: its line, too, gave PW's gate and scale
+  else if (i.modality === 'm-mode')
+    lines.push(`Cursor ${deg(i.cursorThetaRad)} · barrido ${i.spectral.sweepSpeedMmPerS} mm/s`);
+  // PW and TDI sample a gate; CW listens along the whole cursor and has none, so its line gives no gate either
+  else if (isSpectralModality(i.modality))
     lines.push(
-      `Cursor ${deg(i.cursorThetaRad)} · compuerta ${f1(i.gateDepthCm)} cm (${f1(i.spectral.gateLengthCm)} cm) · escala ${f2(i.spectral.scaleMps)} m/s · barrido ${i.spectral.sweepSpeedMmPerS} mm/s`,
+      `Cursor ${deg(i.cursorThetaRad)}${hasGate(i.modality) ? ` · compuerta ${f1(i.gateDepthCm)} cm (${f1(i.spectral.gateLengthCm)} cm)` : ''} · escala ${f2(i.spectral.scaleMps)} m/s · barrido ${i.spectral.sweepSpeedMmPerS} mm/s${powerDoppler < 0 ? ` · potencia Doppler ${powerDoppler} dB` : ''}`,
     );
   if (i.artifactOverrides)
     lines.push(`Laboratorio de artefactos: ${JSON.stringify(i.artifactOverrides)}`);
