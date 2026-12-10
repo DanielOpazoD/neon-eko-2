@@ -1,0 +1,384 @@
+import { focusLvotPw, gateFromEjectionCine, pwViewInEjection } from '@/simulator/measurements/lvotPwAcquisition';
+import { aorticCwCursorFromCine } from '@/simulator/measurements/aorticCwAcquisition';
+import { aimLvotSurvey } from '@/simulator/measurements/lvotSurvey';
+import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
+import type { ProbeControl } from '@/simulator/probe/pose';
+import { add, dot, normalize, scale, sub, v3 } from '@/core/vec3';
+import { focusMitralRegurgitation } from '@/simulator/windows/mitralRegurgitationFocus';
+import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
+import { focusAnalyticRightVentricle, focusRightAtrium, focusRightVentricle } from '@/simulator/windows/rightAtrialFocus';
+import { heartToTorso, heartDirToTorso } from '@/simulator/anatomy/heartFrame';
+import { anchorsCached } from '@/simulator/anatomy/anchors';
+import { beamFrameFromPose, controlAimingAt, poseFromControl } from '@/simulator/probe/pose';
+import { framePlaxAtrium } from '@/simulator/windows/plaxAtrialFraming';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { classifyHeart, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
+import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
+import { computeAutoChamberVolume } from '@/simulator/measurements/autoVolume';
+import { computeAutoIvc } from '@/simulator/measurements/autoIvc';
+import { wallMotionBeat } from '@/simulator/measurements/wallMotionBeat';
+import { chamberCineRun, sameAcquisitionPose } from '@/simulator/measurements/acquisitionPose';
+import { computeAutoLaVolume, computeAutoRaArea } from '@/simulator/measurements/autoLaVolume';
+import { computeAutoPlaxMeasurements } from '@/simulator/measurements/autoPlax';
+import { findLvotGateFromPolar } from '@/simulator/measurements/autoLvotGate';
+import { tapseCine } from '@/simulator/measurements/tapseCine';
+import { mitralGateInterference } from '@/simulator/measurements/mitralGateFlow';
+import { mitralCwCursor } from '@/simulator/measurements/mitralCwCursor';
+import { aimTrWindow, trCursorInPlane } from '@/simulator/measurements/tricuspidWindow';
+import { findDopplerTargetFromPolar } from '@/simulator/measurements/autoDopplerTarget';
+import { computeAutoOpt } from '@/simulator/renderer/postprocess/autoOpt';
+import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
+import type { PolarFrame } from '@/simulator/renderer/types';
+import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import type { CineBuffer, CineFrame } from './cineBuffer';
+import type { ExperimentalLoaders } from './experimentalLoaders';
+import { explainPointAt } from './explainPoint';
+import { probePointAt, probeTorsoPointAt } from './probePoint';
+import type { PhaseMarks, SimInput, SimRequest, SimResponse } from './protocol';
+import type { StripEngine } from './stripEngine';
+import { buildScanLut, scanConvertLut } from '@/simulator/renderer/scanConvert';
+import { overlayColorField } from '@/simulator/doppler/color/colorDoppler';
+import { resolveFrozenColorSettings } from './acquisitionKeys';
+
+function withinDopplerWindow(a: ProbeControl, b: ProbeControl): boolean {
+  const d = probeAngleDifferences(a, b);
+  return Math.abs(a.u - b.u) < 0.2 && Math.abs(a.v - b.v) < 0.2 && d.twist < 3 && d.fan < 3 && d.rock < 3;
+}
+
+export interface RequestRouterCtx {
+  flow: FlowFieldParams;
+  input: SimInput;
+  displayedFrame: CineFrame | undefined;
+  display: Uint8ClampedArray | null;
+  frame: PolarFrame | null;
+  heart: HeartModel;
+  thorax: ThoraxModel;
+  tables: BeatTables;
+  experimental: ExperimentalLoaders;
+  mirrorLevel: number;
+  cine: CineBuffer;
+  strips: StripEngine;
+  prepareFrozenColor(frame: CineFrame): void;
+  phaseMarks(): PhaseMarks;
+  getExplainTracer(): ProceduralSliceRenderer;
+}
+
+/** Same apical footprint and long-axis family, even if view recognition was disabled during recording. */
+function isApicalRaWindow(ctx: RequestRouterCtx, frame: CineFrame): boolean {
+  const probe = frame.acquisition.probe;
+  const normal = (p: ProbeControl) => beamFrameFromPose(poseFromControl(ctx.thorax, p)).normal;
+  const n = normal(probe);
+  return ['a4c', 'rv-focused'].some(id => {
+    const base = controlThroughCrux(getViewTarget(id), ctx.heart, ctx.thorax, null);
+    return Math.hypot(probe.u - base.u, probe.v - base.v) < 2.8 &&
+      Math.abs(dot(n, normal(base))) > Math.cos(30 * Math.PI / 180);
+  });
+}
+
+/** Dispatch an on-demand SimRequest (probePoint, explainPoint, canonicalControl, autoOpt, cinePhaseJump, autoTrace). */
+export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResponse | null {
+  if (req.kind === 'measurementSector') {
+    const found = ctx.cine.findFrameOffset(req.frameId);
+    const frame = found && ctx.cine.select(found.offset);
+    if (!frame || frame.timeS !== req.timeS || frame.acquisition.caseId !== req.caseId ||
+        frame.acquisition.sessionEpoch !== req.sessionEpoch ||
+        !['2d', 'color'].includes(frame.acquisition.modality)) return null;
+    // Use the acquired B-mode samples, including persistence and speckle, for the specific ED or ES contour.
+    const rgba = new Uint8ClampedArray(req.sector.width * req.sector.height * 4);
+    const lut = buildScanLut(frame.spec, req.sector);
+    scanConvertLut(frame.display, lut, rgba, ctx.input.settings.tintMap);
+    if (frame.acquisition.modality === 'color') {
+      ctx.prepareFrozenColor(frame);
+      if (frame.colorVel && frame.colorVar) overlayColorField(rgba, lut, frame.colorVel, frame.colorVar,
+        resolveFrozenColorSettings(frame.acquisition.color, ctx.input.color), frame.colorPower ?? undefined);
+    }
+    return { kind: req.kind, rgba };
+  }
+  if (req.kind === 'lvotSurvey') {
+    const frame = ctx.displayedFrame ?? ctx.cine.newest;
+    return frame ? { kind: 'lvotSurvey', aim: aimLvotSurvey(frame, req.view) } : null;
+  }
+  if (req.kind === 'trWindow') {
+    const frame = ctx.displayedFrame ?? ctx.cine.newest;
+    return frame ? { kind: 'trWindow', aim: aimTrWindow(frame, req.window) } : null;
+  }
+  if (req.kind === 'wallMotionBeat') {
+    const ref = ctx.displayedFrame;
+    if (!ctx.input.frozen && ref && !sameAcquisitionPose(ref.acquisition, ctx.input)) {
+      return { kind: req.kind, beat: null };
+    }
+    return { kind: req.kind, beat: wallMotionBeat(ctx.cine, ref, ctx.input.frozen) };
+  }
+  if (req.kind === 'probePoint') {
+    const frame = ctx.displayedFrame;
+    if (!frame) return null;
+    const { scene, beam, phase } = frame;
+    return {
+      kind: 'probePoint',
+      point: req.torso
+        ? probeTorsoPointAt(scene.heart, scene.thorax, scene.heartPose, beam, req.torso, phase, scene.heartClassifier)
+        : probePointAt(
+            scene.heart,
+            scene.thorax,
+            scene.heartPose,
+            beam,
+            req.rCm ?? 0,
+            req.thetaRad ?? 0,
+            phase,
+            scene.heartClassifier,
+          ),
+    };
+  }
+  if (req.kind === 'explainPoint') {
+    const frame = ctx.displayedFrame;
+    if (!frame) return null;
+    return {
+      kind: 'explainPoint',
+      explain: explainPointAt(
+        ctx.getExplainTracer(),
+        frame.scene,
+        frame.beam,
+        frame.spec,
+        req.rCm,
+        req.thetaRad,
+        ctx.mirrorLevel,
+      ),
+    };
+  }
+  if (req.kind === 'canonicalControl') {
+    const view = getViewTarget(req.viewId);
+    // The Rodero heart's four-chamber plane passes through its own crux (decision 360)
+    const rodero =
+      ctx.input.anatomy === 'rodero'
+        ? ctx.experimental.roderoHeart(ctx.input.anatomy, ctx.heart, ctx.tables, ctx.thorax)
+        : null;
+    const c = rodero?.vh.crux();
+    let control = controlThroughCrux(view, ctx.heart, ctx.thorax, c ? v3(...c) : null, rodero?.vh);
+    if ((req.focus === 'lvot-pw' || req.focus === 'lvot-pw-intercostal') && (view.id === 'a5c' || view.id === 'a3c')) {
+      const frame = ctx.displayedFrame ?? ctx.cine.newest;
+      if (!frame) return null;
+      return { kind: 'canonicalControl', ...focusLvotPw(frame, control, req.focus === 'lvot-pw-intercostal') };
+    }
+    if (view.id === 'rv-focused' && req.focus !== 'ra') {
+      if (rodero) {
+        const { vh, endDiastole } = rodero;
+        control = focusRightVentricle(control, ctx.heart, ctx.thorax, vh, () => {
+          const phase = ctx.tables.timings.ejectionEndS / ctx.tables.rrS;
+          const es = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, phase));
+          const section = (pose: typeof es) => vh.classifier({ apparatus: pose, motion: { pose, endDiastole } });
+          return [section(endDiastole), section(es)];
+        });
+      } else {
+        control = focusAnalyticRightVentricle(control, ctx.heart, ctx.thorax, ctx.tables);
+      }
+    }
+    if (view.id === 'subcostal-ivc' && rodero?.vh.ivcOffset) {
+      const a = anchorsCached(ctx.heart),
+        axis = normalize(sub(a.ivcB, a.ivcA));
+      const mouth = add(a.ivcA, v3(...rodero.vh.ivcOffset));
+      const target = heartToTorso(ctx.heart.frame, add(mouth, scale(axis, 1.7)));
+      const right = heartDirToTorso(
+        ctx.heart.frame,
+        dot(axis, view.planeRight) < 0 ? scale(axis, -1) : axis,
+      );
+      control = controlAimingAt(ctx.thorax, control.u, control.v, target, right, control.pressure);
+    }
+    if ((view.id === 'rv-focused' && req.focus === 'ra') || (view.id === 'subcostal-4c' && rodero)) {
+      control = focusRightAtrium(control, ctx.heart, ctx.thorax, rodero?.vh ?? ctx.heart, () => {
+        const phase = (ctx.tables.timings.tricuspidOpenS - 0.004) / ctx.tables.rrS;
+        const pose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, phase));
+        return rodero ? rodero.vh.classifier({ apparatus: pose, motion: { pose, endDiastole: rodero.endDiastole } })
+          : (x, y, z, q) => classifyHeart(ctx.heart, pose, x, y, z, q);
+      }, view.id === 'subcostal-4c' ? 'subcostal' : 'apical', rodero?.diaphragm,
+      view.id === 'subcostal-4c' && rodero ? () => Array.from({ length: 12 }, (_, sample) => {
+        const pose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, sample / 12));
+        return rodero.vh.classifier({ apparatus: pose, motion: { pose, endDiastole: rodero.endDiastole } });
+      }) : undefined);
+    }
+    if (view.id === 'plax' && rodero) {
+      const { vh, endDiastole } = rodero;
+      control = framePlaxAtrium(control, ctx.heart, ctx.thorax, vh, () => {
+        const beforeOpening = (ctx.tables.timings.mitralOpenS - 0.004) / ctx.tables.rrS;
+        const es = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, beforeOpening));
+        return [endDiastole, es].map((pose) =>
+          vh.classifier({ apparatus: pose, motion: { pose, endDiastole } }),
+        );
+      }, 32, ctx.input.settings.sectorDeg >= 100);
+    }
+    if (req.focus === 'mr' && ['plax', 'a4c', 'a3c', 'a5c'].includes(view.id)) {
+      control = focusMitralRegurgitation(control, ctx.heart, ctx.thorax, ctx.tables, ctx.flow);
+    }
+    return { kind: 'canonicalControl', control };
+  }
+  if (req.kind === 'autoOpt') {
+    if (!ctx.display || !ctx.frame) return null;
+    const opt = computeAutoOpt(ctx.display, ctx.frame.tissue, ctx.frame.spec, ctx.input.settings);
+    return { kind: 'autoOpt', gainDb: opt.gainDb, tgcDb: opt.tgcDb };
+  }
+  if (req.kind === 'cinePhaseJump') {
+    const byId = req.frameId !== undefined ? ctx.cine.findFrameOffset(req.frameId) : null;
+    if (req.exact && !byId) return null;
+    const targetPhase = req.target === 'es' ? ctx.phaseMarks().endSystole : 0;
+    const found = byId ?? ctx.cine.findNearestPhaseOffset(targetPhase);
+    if (!found) return null;
+    return { kind: 'cinePhaseJump', offset: found.offset, phase: found.phase };
+  }
+  if (req.kind === 'autoChamberVolume') {
+    const refFrame = ctx.displayedFrame ?? ctx.cine.newest;
+    const result = computeAutoChamberVolume(
+      ctx.cine,
+      refFrame,
+      ctx.phaseMarks(),
+      ctx.input.display,
+      ctx.input.settings,
+      req.chamber,
+      req.expectedView,
+    );
+    return { kind: 'autoChamberVolume', result };
+  }
+  if (req.kind === 'autoRaArea') {
+    const frame = ctx.displayedFrame ?? ctx.cine.newest;
+    if (frame && frame.acquisition.modality !== '2d' && frame.acquisition.modality !== 'color')
+      return { kind: req.kind, result: { ok: false, reason: 'wrong-modality', message: 'Adquiere la AD en 2D o Color.' } };
+    if (frame && !isApicalRaWindow(ctx, frame))
+      return { kind: req.kind, result: { ok: false, reason: 'chamber-not-visible', message: 'Adquiere una apical de cuatro cámaras enfocada en la AD con el anillo tricuspídeo visible.' } };
+    return { kind: req.kind, result: computeAutoRaArea(ctx.cine, frame, ctx.phaseMarks(), ctx.input.display, ctx.input.settings) };
+  }
+  if (req.kind === 'autoLaVolume') {
+    const refFrame = ctx.displayedFrame ?? ctx.cine.newest;
+    const result = computeAutoLaVolume(
+      ctx.cine,
+      refFrame,
+      ctx.phaseMarks(),
+      ctx.input.display,
+      ctx.input.settings,
+    );
+    return { kind: 'autoLaVolume', result };
+  }
+  if (req.kind === 'autoPlax') {
+    const refFrame = ctx.displayedFrame ?? ctx.cine.newest;
+    const result = computeAutoPlaxMeasurements(
+      ctx.cine,
+      refFrame,
+      ctx.phaseMarks(),
+      ctx.input.display,
+      ctx.input.settings,
+      ctx.input.frozen,
+    );
+    return { kind: 'autoPlax', result };
+  }
+  if (req.kind === 'autoIvc') {
+    const refFrame = ctx.displayedFrame ?? ctx.cine.newest;
+    const result = computeAutoIvc(ctx.cine, refFrame, ctx.input.display, ctx.input.settings, req.respiratoryCine);
+    return { kind: 'autoIvc', result };
+  }
+  if (req.kind === 'autoLvotGate') {
+    const refFrame = ctx.displayedFrame ?? ctx.cine.newest;
+    if (!refFrame) {
+      return {
+        kind: 'autoLvotGate',
+        result: {
+          ok: false,
+          reason: 'no-frame',
+          message: 'No hay un cuadro 2D disponible para localizar el TSVI.',
+        },
+      };
+    }
+    if (req.ejectionCine) return { kind: 'autoLvotGate', result: gateFromEjectionCine(ctx.cine, refFrame, req.upstream, req.excludeGate) };
+    // Prefer a mid-systolic frame (~50% of ejection) at the same probe pose so the fixed PW gate
+    // sits at the ASE 0.5 cm LVOT station during peak systolic ejection (when VTI velocity is recorded).
+    const pm = ctx.phaseMarks();
+    const midSysPhase = pm.ejectionStart + 0.5 * (pm.ejectionEnd - pm.ejectionStart);
+    const samePose = (f: CineFrame) => withinDopplerWindow(f.acquisition.probe, refFrame.acquisition.probe);
+    const foundSys = ctx.cine.findNearestPhaseOffsetMatching(midSysPhase, samePose);
+    const sysFrame = foundSys ? ctx.cine.select(foundSys.offset) : undefined;
+    const distSys = sysFrame
+      ? Math.min(
+          Math.abs(sysFrame.phase - midSysPhase),
+          1 - Math.abs(sysFrame.phase - midSysPhase),
+        )
+      : 1;
+    const chosen = sysFrame && distSys <= 0.12 ? sysFrame : refFrame;
+    const isSystolic =
+      chosen.phase >= pm.ejectionStart && chosen.phase <= pm.ejectionEnd + 0.05;
+    const result = findLvotGateFromPolar(chosen.structure, chosen.spec, {
+      systolicFrame: isSystolic,
+    });
+    return { kind: 'autoLvotGate', result };
+  }
+  if (req.kind === 'autoDopplerTarget') {
+    const refFrame = ctx.displayedFrame ?? ctx.cine.newest;
+    if (!refFrame) {
+      return {
+        kind: 'autoDopplerTarget',
+        result: {
+          ok: false,
+          target: req.target,
+          reason: 'no-frame',
+          message: 'No hay un cuadro 2D disponible para posicionar el cursor.',
+        },
+      };
+    }
+    if (req.target === 'av-cw' && (req.ejectionCine || refFrame.acquisition.anatomy === 'rodero'))
+      return { kind: 'autoDopplerTarget', result: aorticCwCursorFromCine(ctx.cine, refFrame) };
+    if (req.target === 'mitral-cw') return {kind: 'autoDopplerTarget', result: mitralCwCursor(refFrame)};
+    if (req.target === 'tr-cw') {
+      // The colour locator evaluates systolic flow in the currently displayed plane.
+      return { kind: 'autoDopplerTarget', result: trCursorInPlane(refFrame) };
+    }
+    const pm = ctx.phaseMarks();
+    const samePose = refFrame.acquisition.modality === '2d' || refFrame.acquisition.modality === 'color'
+      ? chamberCineRun(ctx.cine, refFrame)
+      : (f: CineFrame) => f.acquisition.modelVersion === refFrame.acquisition.modelVersion &&
+          f.acquisition.sessionEpoch === refFrame.acquisition.sessionEpoch &&
+          f.acquisition.settings.depthCm === refFrame.acquisition.settings.depthCm &&
+          f.acquisition.settings.sectorDeg === refFrame.acquisition.settings.sectorDeg &&
+          withinDopplerWindow(f.acquisition.probe, refFrame.acquisition.probe);
+    // Pick the optimal cardiac phase frame in cine when available:
+    // - mid-systole for LVOT/AV CW/RV S'
+    // - early-diastole for mitral/TDI e'
+    // - ED for TAPSE/RVOT PW (closed pulmonary valve orifice is crisply delineated at ED on PSAX-AV)
+    const desiredPhase =
+      req.target === 'lvot' || req.target === 'av-cw' || req.target === 'rv-s-prime'
+        ? pm.ejectionStart + 0.4 * (pm.ejectionEnd - pm.ejectionStart)
+        : req.target === 'mitral-inflow' || req.target === 'tdi-septal' || req.target === 'tdi-lateral'
+          ? pm.mitralOpen + 0.42 * (Math.min(pm.eEnd, pm.aStart, 1) - pm.mitralOpen)
+          : 0;
+    const found = ctx.cine.findNearestPhaseOffsetMatching(desiredPhase, samePose);
+    const cand = found ? ctx.cine.select(found.offset) : undefined;
+    const dist = cand
+      ? Math.min(Math.abs(cand.phase - desiredPhase), 1 - Math.abs(cand.phase - desiredPhase))
+      : 1;
+    const chosen = cand && dist <= 0.14 ? cand : refFrame;
+    const isSystolic =
+      chosen.phase >= pm.ejectionStart && chosen.phase <= pm.ejectionEnd + 0.05;
+    const tisular = req.target === 'tdi-septal' || req.target === 'tdi-lateral' || req.target === 'rv-s-prime';
+    const neighbours: CineFrame[] = [];
+    if (tisular) for (const delta of [-0.045, 0.045]) {
+      const pos = ctx.cine.findNearestPhaseOffsetMatching(desiredPhase + delta, samePose);
+      const frame = pos && pos.distance < 0.05 ? ctx.cine.select(pos.offset) : undefined;
+      if (frame && frame !== chosen && !neighbours.includes(frame) &&
+          frame.spec.lines === chosen.spec.lines && frame.spec.samples === chosen.spec.samples) neighbours.push(frame);
+    }
+    const result = findDopplerTargetFromPolar(chosen.structure, chosen.spec, req.target, {
+      systolicFrame: isSystolic,
+      mitralGateInterference: req.target === 'mitral-inflow' ? mitralGateInterference(chosen) : undefined,
+      adjacentWalls: neighbours.map(f => f.structure),
+    });
+    return { kind: 'autoDopplerTarget', result };
+  }
+  if (
+    ctx.input.frozen &&
+    ctx.displayedFrame &&
+    ctx.displayedFrame.acquisition.stripAcquisitionId !== ctx.strips.historyId
+  )
+    return null;
+  const annulus = req.kind === 'autoMeasureStrip' && req.target === 'tapse'
+    ? tapseCine(ctx.cine, ctx.strips.historyId) : undefined;
+  const response = ctx.strips.request(req, ctx.phaseMarks(), annulus);
+  if (req.kind === 'autoTraceBeat' && req.outflow === 'lvot' && response?.kind === 'autoTraceBeat' &&
+      response.result.ok && ctx.displayedFrame)
+    response.pwEjectionView = pwViewInEjection(ctx.cine, ctx.displayedFrame, response.result.beatIndex);
+  return response;
+}

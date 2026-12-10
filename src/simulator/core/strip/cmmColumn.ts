@@ -1,0 +1,153 @@
+import { aliasVelocity } from '@/clinical/formulas';
+import { Tissue } from '@/simulator/anatomy/tissue';
+import {
+  COLOR_THRESHOLD,
+  DOPPLER_SHADOW_TRANSMISSION,
+  type ColorSettings,
+} from '@/simulator/doppler/color/colorDoppler';
+import {
+  CLUTTER_BLOOD_RATIO_POW,
+  CLUTTER_SIGMA_V_MPS,
+  colorScratch,
+  kasaiEstimate,
+  colorPacketStrength,
+  type ColorEstimate,
+} from '@/simulator/doppler/color/kasaiEstimator';
+import {
+  DEFAULT_COLOR_SMOOTHING,
+  encodeColorBreakthroughPower,
+} from '@/simulator/doppler/color/spatiotemporalFilter';
+import type { MmodeLine } from '../mmodeStrip';
+
+/**
+ * Writes column `col` of the colour M-mode strip ([sample × cols + col]) from the traced line using the
+ * full 8-pulse Kasai estimator (`kasaiEstimate`), identical in physics to 2D Color Doppler: acoustic shadow
+ * gating, gain-driven blood blooming, blood vs myocardial/valve tissue clutter classes, 3-basis orthonormal
+ * Legendre regression wall filtering (periodic in PRF), axial [1 2 1] resolution-cell autocorrelation averaging,
+ * noise coherence gating, Nyquist aliasing, and tissue-write-priority breakthrough encoding.
+ */
+export function writeCmmColumn(
+  line: MmodeLine,
+  samples: number,
+  color: ColorSettings,
+  columnSerial: number,
+  estimate: ColorEstimate,
+  col: number,
+  cols: number,
+  cmm: Float32Array,
+  cmmVar: Float32Array | null,
+  cmmPow: Float32Array | null,
+): void {
+  const v = line.velocity;
+  const sig = line.sigmaV;
+  const tr = line.relTrans;
+  const vw = line.wallVelocity;
+  const ti = line.tissue;
+  const gainLin = Math.pow(10, color.gainDb / 20);
+  const bloomSamples = Math.max(0, Math.round((color.gainDb - 2) * 0.6));
+
+  const cellV = colorScratch('cmmCellV', samples).fill(NaN);
+  const cellSigmaV = colorScratch('cmmCellSigmaV', samples).fill(0);
+  const cellRel = colorScratch('cmmCellRel', samples).fill(0);
+  const cellClass = colorScratch('cmmCellClass', samples).fill(0);
+
+  for (let si = 0; si < samples; si++) {
+    const rel = tr ? tr[si]! : 1;
+    if (rel < DOPPLER_SHADOW_TRANSMISSION) continue;
+
+    let isBlood: boolean;
+    let isClutterTissue: boolean;
+    if (ti) {
+      const tId = ti[si]!;
+      isBlood = tId === Tissue.Blood;
+      if (!isBlood && bloomSamples > 0) {
+        for (let d = 1; d <= bloomSamples && !isBlood; d++) {
+          if (si - d >= 0 && ti[si - d] === Tissue.Blood) isBlood = true;
+          if (!isBlood && si + d < samples && ti[si + d] === Tissue.Blood) isBlood = true;
+        }
+      }
+      isClutterTissue = tId === Tissue.Myocardium || tId === Tissue.Valve;
+    } else {
+      const vRaw = v ? v[si]! : NaN;
+      isBlood = vRaw === vRaw;
+      isClutterTissue = !isBlood && vw != null && Math.abs(vw[si]!) > 1e-4;
+    }
+
+    const vRaw = v ? v[si]! : NaN;
+    if (isBlood && vRaw === vRaw) {
+      cellV[si] = color.invert ? -vRaw : vRaw;
+      cellSigmaV[si] = sig ? sig[si]! : 0;
+      cellRel[si] = Math.min(1, rel);
+      cellClass[si] = 1;
+    } else if (isClutterTissue && vw && Math.abs(vw[si]!) > 1e-4) {
+      const wv = vw[si]!;
+      cellV[si] = color.invert ? -wv : wv;
+      cellSigmaV[si] = CLUTTER_SIGMA_V_MPS;
+      cellRel[si] = Math.min(1, rel) * CLUTTER_BLOOD_RATIO_POW;
+      cellClass[si] = 0.5;
+    }
+  }
+
+  const kasai = kasaiEstimate(
+    cellV,
+    cellSigmaV,
+    cellRel,
+    columnSerial,
+    0,
+    1,
+    samples,
+    color.scaleMps,
+    color.wallFilterMps,
+    estimate,
+    cellClass,
+  );
+
+  const sm = Math.max(0, Math.min(1, color.smoothing ?? DEFAULT_COLOR_SMOOTHING));
+  const usePrevCol = columnSerial > 0 && color.persistence > 0 && sm > 0 && cols > 1;
+  const prevCol = usePrevCol ? (col - 1 + cols) % cols : -1;
+  const pCmm = usePrevCol ? Math.min(0.45, color.persistence * 0.55 * (0.4 + 0.6 * sm)) : 0;
+  const scale = Math.max(1e-3, color.scaleMps);
+  const kPhi = Math.PI / scale;
+  const invKPhi = scale / Math.PI;
+
+  for (let si = 0; si < samples; si++) {
+    const idx = si * cols + col;
+    const cls = cellClass[si]!;
+    const kv = kasai.velocity[si]!;
+    if (cls >= 0.25 && kv === kv) {
+      let pow = colorPacketStrength(kasai.power[si]!, kasai.coherence[si]!, gainLin, kasai.passband[si]!, COLOR_THRESHOLD);
+      if (pow >= COLOR_THRESHOLD) {
+        let vOut = aliasVelocity(kv, scale, color.baselineShiftMps);
+        let varOut = kasai.variance[si]!;
+        // Gentle aliasing-safe circular inter-column smoothing on continuous blood pools for crisp CMM Vp slopes
+        if (usePrevCol && cls >= 0.75) {
+          const prevIdx = si * cols + prevCol;
+          const prevV = cmm[prevIdx]!;
+          const prevPow = cmmPow ? cmmPow[prevIdx]! : 1;
+          if (prevV === prevV && prevPow > 0 && prevPow <= 1.0) {
+            const a1 = (vOut - color.baselineShiftMps) * kPhi;
+            const a0 = (prevV - color.baselineShiftMps) * kPhi;
+            const re = (1 - pCmm) * pow * Math.cos(a1) + pCmm * prevPow * Math.cos(a0);
+            const im = (1 - pCmm) * pow * Math.sin(a1) + pCmm * prevPow * Math.sin(a0);
+            if (Math.abs(re) + Math.abs(im) > 1e-12) {
+              vOut = aliasVelocity(
+                color.baselineShiftMps + Math.atan2(im, re) * invKPhi,
+                scale,
+                color.baselineShiftMps,
+              );
+            }
+            if (cmmVar) varOut = varOut * (1 - pCmm) + cmmVar[prevIdx]! * pCmm;
+            pow = pow * (1 - pCmm) + prevPow * pCmm;
+          }
+        }
+        cmm[idx] = vOut;
+        if (cmmVar) cmmVar[idx] = varOut;
+        if (cmmPow) cmmPow[idx] = encodeColorBreakthroughPower(pow, cls < 0.75, color.gainDb);
+        continue;
+      }
+    }
+    cmm[idx] = NaN;
+    if (cmmVar) cmmVar[idx] = 0;
+    if (cmmPow) cmmPow[idx] = 0;
+  }
+}

@@ -1,0 +1,581 @@
+import { aseSweepDurationS } from '@/clinical/formulas';
+import {
+  CLICK_SIGMA_S,
+  cwEnvelopeThreshold,
+  cwJetEnvelopeThreshold,
+  envelopeThreshold,
+  isClickColumn,
+  PW_MODAL_EDGE_FRAC,
+  SPECTRAL_BINS,
+  spectralRange,
+  type SpectralSettings,
+} from '@/simulator/doppler/spectral/spectrum';
+import { checkAorticEnvelope, checkMitralRegurgitationEnvelope, type CwOrigins, type SpectralTraceTarget } from './outflowQuality';
+import { summarizeEnvelope } from '@/simulator/measurements/vti';
+import type { PhaseMarks, SimResponse } from '../protocol';
+
+export const STRIP_MM_WIDTH = 100; // physical width represented by the strip (mm)
+
+/**
+ * How far one column of an auto-traced envelope may stand above both of its neighbours before it is
+ * taken for a line and not a flow (decision 232). A flow rises steeply — up to 0.47 m/s per column
+ * (6.3 ms) in the jet of the severe stenosis and 0.75 at the onset of the severe regurgitation —
+ * but keeps rising or falls back over several columns; it does not gain and lose half a metre per
+ * second within one.
+ */
+const SPIKE_MPS = 0.5;
+
+/**
+ * Auto-trace the spectral velocity envelope between two display x coordinates, bridging valve
+ * clicks and suppressing single-column click-tail spikes.
+ *
+ * Per ASE 2019 / Quiñones et al. (JASE 2002):
+ * - PW/TDI (`modal = true`): traces the outer edge of the dense modal velocity ridge (-3 dB half-power
+ *   threshold `PW_MODAL_EDGE_FRAC * peak`), excluding low-intensity spectral broadening fringes.
+ * - CW (`modal = false`): traces the outer edge of the filled spectral jet (`0.35 * columnMax`).
+ */
+export function autoTraceSpectralEnvelope(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  spectral: SpectralSettings,
+  reqX0: number,
+  reqX1: number,
+  modal = false,
+  clicks: 'standard' | 'bilateral-cw' = 'standard',
+): Extract<SimResponse, { kind: 'autoTrace' }> {
+  const { vMin, vMax } = spectralRange(spectral);
+  const span = vMax - vMin;
+  const binWidthMps = span / SPECTRAL_BINS;
+  const pixelsPerColumn = (displayCols || cols) / cols;
+  const secondsShown = aseSweepDurationS(spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH);
+  const spc = cols ? secondsShown / cols : 0;
+  const x0 = Math.max(0, Math.min(cols - 1, Math.floor(Math.min(reqX0, reqX1) / pixelsPerColumn)));
+  const x1 = Math.max(0, Math.min(cols - 1, Math.floor(Math.max(reqX0, reqX1) / pixelsPerColumn)));
+  const baselineBin = Math.max(0, Math.min(SPECTRAL_BINS, (vMax / span) * SPECTRAL_BINS));
+  const binScale = Math.max(1, Math.round(SPECTRAL_BINS / 128));
+  const maxGap = (modal ? 1 : 2) * binScale;
+  const wallMargin = (modal ? 0.5 : 1) * binScale * binWidthMps;
+
+  /** Envelope velocity (m/s) of column x on one side of the baseline; 0 without signal there. */
+  const edgeOn = (x: number, above: boolean): number => {
+    const base = x * SPECTRAL_BINS;
+    let max = 0;
+    for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, strip[base + b] ?? 0);
+    const detectThr = modal ? envelopeThreshold(max, spectral) : cwEnvelopeThreshold(max, spectral);
+    // Bin b is centred at (b + 0.5); linearly interpolate the exact sub-bin threshold crossing.
+    let edgeBin = baselineBin;
+    if (!modal) {
+      // CW ASE outer-envelope detector: scan inward from the highest-velocity edge for the
+      // outermost contiguous spectral jet body (>= 2 consecutive bins above threshold, rejecting
+      // independent single-bin noise while resolving razor-sharp HOCM SAM dagger tips at 256 bins).
+      const minRun = 2;
+      const highVelCutoff = Math.max(1.1, spectral.wallFilterMps + 0.5);
+      const binThr = (b: number, jetThr: number): number => {
+        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+        return Math.abs(vBin) >= highVelCutoff ? jetThr : detectThr;
+      };
+      if (above) {
+        const limit = Math.floor(baselineBin) - 1;
+        let highVelMax = 0;
+        for (let b = 0; b <= limit; b++) {
+          const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+          if (vBin >= highVelCutoff) highVelMax = Math.max(highVelMax, strip[base + b] ?? 0);
+        }
+        const jetThr = cwJetEnvelopeThreshold(max, highVelMax, spectral);
+        let run = 0;
+        let outerBin = -1;
+        for (let b = 0; b <= limit; b++) {
+          if ((strip[base + b] ?? 0) > binThr(b, jetThr)) {
+            if (++run >= minRun) {
+              outerBin = b - minRun + 1;
+              break;
+            }
+          } else {
+            run = 0;
+          }
+        }
+        if (outerBin >= 0) {
+          const thrEdge = binThr(outerBin, jetThr);
+          if (outerBin > 0) {
+            const vIn = strip[base + outerBin] ?? thrEdge;
+            const vOut = strip[base + outerBin - 1] ?? 0;
+            const frac = Math.max(0, Math.min(1, (vIn - thrEdge) / Math.max(1e-6, vIn - vOut)));
+            edgeBin = outerBin + 0.5 - frac;
+          } else {
+            edgeBin = 0.5;
+          }
+        }
+      } else {
+        const limit = Math.ceil(baselineBin);
+        let highVelMax = 0;
+        for (let b = SPECTRAL_BINS - 1; b >= limit; b--) {
+          const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+          if (-vBin >= highVelCutoff) highVelMax = Math.max(highVelMax, strip[base + b] ?? 0);
+        }
+        const jetThr = cwJetEnvelopeThreshold(max, highVelMax, spectral);
+        let run = 0;
+        let outerBin = -1;
+        for (let b = SPECTRAL_BINS - 1; b >= limit; b--) {
+          if ((strip[base + b] ?? 0) > binThr(b, jetThr)) {
+            if (++run >= minRun) {
+              outerBin = b + minRun - 1;
+              break;
+            }
+          } else {
+            run = 0;
+          }
+        }
+        if (outerBin >= 0) {
+          const thrEdge = binThr(outerBin, jetThr);
+          if (outerBin < SPECTRAL_BINS - 1) {
+            const vIn = strip[base + outerBin] ?? thrEdge;
+            const vOut = strip[base + outerBin + 1] ?? 0;
+            const frac = Math.max(0, Math.min(1, (vIn - thrEdge) / Math.max(1e-6, vIn - vOut)));
+            edgeBin = outerBin + 0.5 + frac;
+          } else {
+            edgeBin = SPECTRAL_BINS - 0.5;
+          }
+        }
+      }
+    } else if (above) {
+      // PW/TDI modal ridge: walk outward from the brightest bin on that side through contiguous signal.
+      let peak = -1;
+      let peakVal = detectThr;
+      for (let b = Math.floor(baselineBin) - 1; b >= 0; b--) {
+        const val = strip[base + b] ?? 0;
+        if (val > peakVal) {
+          peakVal = val;
+          peak = b;
+        }
+      }
+      const traceThr = Math.max(detectThr, PW_MODAL_EDGE_FRAC * peakVal);
+      let lastBin = -1;
+      let gap = 0;
+      for (let b = peak; peak >= 0 && b >= 0; b--) {
+        if ((strip[base + b] ?? 0) > traceThr) {
+          lastBin = b;
+          gap = 0;
+        } else if (++gap > maxGap) break;
+      }
+      if (lastBin >= 0) {
+        if (lastBin > 0) {
+          const vIn = strip[base + lastBin] ?? traceThr;
+          const vOut = strip[base + lastBin - 1] ?? 0;
+          const frac = Math.max(0, Math.min(1, (vIn - traceThr) / Math.max(1e-6, vIn - vOut)));
+          edgeBin = lastBin + 0.5 - frac;
+        } else {
+          edgeBin = 0.5;
+        }
+      }
+    } else {
+      let peak = -1;
+      let peakVal = detectThr;
+      for (let b = Math.ceil(baselineBin); b < SPECTRAL_BINS; b++) {
+        const val = strip[base + b] ?? 0;
+        if (val > peakVal) {
+          peakVal = val;
+          peak = b;
+        }
+      }
+      const traceThr = Math.max(detectThr, PW_MODAL_EDGE_FRAC * peakVal);
+      let lastBin = -1;
+      let gap = 0;
+      for (let b = peak; peak >= 0 && b < SPECTRAL_BINS; b++) {
+        if ((strip[base + b] ?? 0) > traceThr) {
+          lastBin = b;
+          gap = 0;
+        } else if (++gap > maxGap) break;
+      }
+      if (lastBin >= 0) {
+        if (lastBin < SPECTRAL_BINS - 1) {
+          const vIn = strip[base + lastBin] ?? traceThr;
+          const vOut = strip[base + lastBin + 1] ?? 0;
+          const frac = Math.max(0, Math.min(1, (vIn - traceThr) / Math.max(1e-6, vIn - vOut)));
+          edgeBin = lastBin + 0.5 + frac;
+        } else {
+          edgeBin = SPECTRAL_BINS - 0.5;
+        }
+      }
+    }
+    const v = vMax - (edgeBin / SPECTRAL_BINS) * span;
+    // An edge inside the band the wall filter removes is not a flow (decision 232)
+    return Math.abs(v) <= spectral.wallFilterMps + wallMargin ? 0 : v;
+  };
+
+  // Valve clicks have no envelope: across a click the trace joins the columns on either side (decision 103).
+  const core = Array.from({ length: x1 - x0 + 1 }, (_, i) =>
+    isClickColumn(
+      strip.subarray((x0 + i) * SPECTRAL_BINS, (x0 + i + 1) * SPECTRAL_BINS),
+      spectral,
+      clicks === 'bilateral-cw' ? clicks : !modal,
+    ),
+  );
+  // Bridge 2.5 click widths on each side for faint click tails
+  const reach = Math.ceil((2.5 * CLICK_SIGMA_S) / Math.max(1e-6, spc));
+  const click = core.map((_, i) =>
+    core.slice(Math.max(0, i - reach), i + reach + 1).some(Boolean),
+  );
+
+  // Pick one side for the whole selection: the side holding more flow outside valve clicks (decision 232)
+  const up: number[] = [];
+  const down: number[] = [];
+  for (let x = x0; x <= x1; x++) {
+    up.push(edgeOn(x, true));
+    down.push(edgeOn(x, false));
+  }
+
+  // Suppress isolated single-column spikes (> SPIKE_MPS above both neighbours), single-column noise
+  // islands (flanked by 0 on both sides), and single-column mid-flow dropouts.
+  for (const side of [up, down]) {
+    for (let i = 0; i < side.length; i++) {
+      const prev = i > 0 ? side[i - 1]! : side[i + 1];
+      const next = i < side.length - 1 ? side[i + 1]! : prev;
+      if (prev === undefined || next === undefined) continue;
+      if (Math.abs(side[i]!) - Math.max(Math.abs(prev), Math.abs(next)) > SPIKE_MPS) {
+        side[i] = (prev + next) / 2;
+      } else if (side[i] !== 0 && i > 0 && i < side.length - 1 && prev === 0 && next === 0) {
+        side[i] = 0;
+      } else if (
+        side[i] === 0 &&
+        i > 0 &&
+        i < side.length - 1 &&
+        prev * next > 0 &&
+        Math.min(Math.abs(prev), Math.abs(next)) > spectral.wallFilterMps
+      ) {
+        side[i] = (prev + next) / 2;
+      }
+    }
+  }
+
+  let flowUp = 0;
+  let flowDown = 0;
+  for (let i = 0; i < up.length; i++) {
+    if (click[i]) continue;
+    flowUp += up[i]!;
+    flowDown -= down[i]!;
+  }
+  const velocitiesMps = flowUp >= flowDown ? up : down;
+
+  // Interpolate across bridged valve click columns:
+  // - Opening click (0 -> flow): flow begins at the click centre (no phantom pre-opening ramp).
+  // - Closing click (flow -> 0): flow terminates at the click centre (no phantom post-closing ramp).
+  // - Mid-flow click (flow -> flow): linear bridge across the masked span.
+  for (let i = 0; i < velocitiesMps.length; i++) {
+    if (!click[i]) continue;
+    let a = i - 1;
+    let b = i + 1;
+    while (a >= 0 && click[a]) a--;
+    while (b < velocitiesMps.length && click[b]) b++;
+    const va = a >= 0 ? velocitiesMps[a]! : 0;
+    const vb = b < velocitiesMps.length ? velocitiesMps[b]! : 0;
+    let coreSum = 0;
+    let coreCount = 0;
+    for (let k = a + 1; k < b; k++) {
+      if (core[k]) {
+        coreSum += k;
+        coreCount++;
+      }
+    }
+    const mid = coreCount > 0 ? coreSum / coreCount : (a + b) / 2;
+    if (va === 0 && vb !== 0 && b < velocitiesMps.length) {
+      const denom = Math.max(1e-6, b - mid);
+      for (let k = a + 1; k < b; k++) {
+        velocitiesMps[k] = k <= mid ? 0 : (vb * (k - mid)) / denom;
+      }
+    } else if (va !== 0 && vb === 0 && a >= 0) {
+      const denom = Math.max(1e-6, mid - a);
+      for (let k = a + 1; k < b; k++) {
+        velocitiesMps[k] = k >= mid ? 0 : (va * (mid - k)) / denom;
+      }
+    } else {
+      for (let k = a + 1; k < b; k++) velocitiesMps[k] = va + ((vb - va) * (k - a)) / (b - a);
+    }
+    i = b - 1;
+  }
+
+  return {
+    kind: 'autoTrace',
+    velocitiesMps,
+    secondsPerColumn: spc,
+    // Align trace sample i with the painted centre of column (x0 + i)
+    x0: (x0 + 0.5) * pixelsPerColumn,
+    pixelsPerColumn,
+  };
+}
+
+export type AutoTraceBeatFailureReason =
+  | 'wrong-modality'
+  | 'incomplete-beat'
+  | 'no-flow'
+  | 'aliased'
+  | 'clipped-envelope'
+  | 'mixed-jet'
+  | 'subvalvular-flow'
+  | 'unconfirmed-aortic-flow'
+  | 'accelerating-lvot'
+  | 'unconfirmed-mitral-regurgitation';
+
+export type SystolicBeatWindow = 'ejection' | 'holosystolic';
+
+/**
+ * Pure strip-signal PW aliasing detector: returns true when >= 2 non-click columns within `[c0, c1]`
+ * simultaneously carry strong flow energy at BOTH the top and bottom Nyquist boundaries (away from
+ * the baseline clutter band), indicating spectral wrap-around across ±Nyquist.
+ */
+export function detectSpectralAliasing(
+  strip: Float32Array,
+  cols: number,
+  c0: number,
+  c1: number,
+  spectral: SpectralSettings,
+): boolean {
+  const { vMin, vMax } = spectralRange(spectral);
+  const span = vMax - vMin;
+  if (!(span > 0) || cols <= 0) return false;
+  const edgeBins = 4;
+  const wfGuard = spectral.wallFilterMps + 0.15;
+  // Verify top and bottom edges are genuinely far from the baseline clutter band
+  const vTop = vMax - ((edgeBins - 0.5) / SPECTRAL_BINS) * span;
+  const vBot = vMax - ((SPECTRAL_BINS - edgeBins + 0.5) / SPECTRAL_BINS) * span;
+  if (Math.abs(vTop) <= wfGuard || Math.abs(vBot) <= wfGuard) return false;
+
+  const start = Math.max(0, Math.min(cols - 1, c0));
+  const end = Math.max(start, Math.min(cols - 1, c1));
+  let wrappedCols = 0;
+  for (let c = start; c <= end; c++) {
+    const base = c * SPECTRAL_BINS;
+    const slice = strip.subarray(base, base + SPECTRAL_BINS);
+    if (isClickColumn(slice, spectral, false)) continue;
+    let colMax = 0;
+    for (let b = 0; b < SPECTRAL_BINS; b++) colMax = Math.max(colMax, slice[b] ?? 0);
+    if (!(colMax > 0)) continue;
+    const thr = Math.max(envelopeThreshold(colMax, spectral), 0.28 * colMax);
+    let hitTop = false;
+    for (let b = 0; b < edgeBins; b++) {
+      if ((slice[b] ?? 0) > thr) {
+        hitTop = true;
+        break;
+      }
+    }
+    if (!hitTop) continue;
+    let hitBot = false;
+    for (let b = SPECTRAL_BINS - edgeBins; b < SPECTRAL_BINS; b++) {
+      if ((slice[b] ?? 0) > thr) {
+        hitBot = true;
+        break;
+      }
+    }
+    if (hitBot && ++wrappedCols >= 2) return true;
+  }
+  return false;
+}
+
+export const lvotAliasFailure: AutoTraceBeatFailure = {
+  ok: false,
+  reason: 'aliased',
+  message:
+    'La señal PW del TSVI presenta aliasing. Comprueba la posición de la muestra antes de la aceleración y ajusta la escala o la línea de base antes de repetir.',
+};
+
+export interface AutoTraceBeatSuccess {
+  ok: true;
+  velocitiesMps: number[];
+  secondsPerColumn: number;
+  x0: number;
+  pixelsPerColumn: number;
+  beatIndex: number;
+  vtiCm: number;
+  vmaxMps: number;
+  meanGradientMmHg: number;
+  peakGradientMmHg: number;
+}
+
+export interface AutoTraceBeatFailure {
+  ok: false;
+  reason: AutoTraceBeatFailureReason;
+  message: string;
+}
+
+export type AutoTraceBeatResult = AutoTraceBeatSuccess | AutoTraceBeatFailure;
+
+const MIN_AUTO_BEAT_VTI_CM = 2.0;
+const MIN_AUTO_BEAT_VMAX_MPS = 0.22;
+
+/**
+ * Automatically locate the most recent complete non-wrapping systolic beat on the acquired
+ * spectral strip and trace its velocity envelope using `autoTraceSpectralEnvelope`.
+ * Reads only the rendered spectral history — zero cheating from ground truth.
+ */
+export function autoTraceBestSystolicBeat(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  head: number,
+  stripPhase: Float32Array,
+  stripBeatIndex: Uint32Array,
+  stripSampleTime: Float64Array,
+  spectral: SpectralSettings,
+  phaseMarks: PhaseMarks,
+  modal: boolean,
+  window: SystolicBeatWindow = 'ejection',
+  outflow?: SpectralTraceTarget,
+  origins: CwOrigins = [],
+): AutoTraceBeatResult {
+  if (cols < 16 || strip.length < cols * SPECTRAL_BINS) {
+    return {
+      ok: false,
+      reason: 'incomplete-beat',
+      message: 'Aún no hay suficientes datos espectrales para detectar un latido completo.',
+    };
+  }
+
+  const headCol = ((head % cols) + cols) % cols;
+  const pixelsPerColumn = (displayCols || cols) / cols;
+  const ejStart = Math.max(0.01, phaseMarks.ejectionStart);
+  const ejEnd = Math.min(0.85, Math.max(ejStart + 0.12, phaseMarks.ejectionEnd));
+  const holo = window === 'holosystolic';
+  const reqMinPhase = holo ? 0.04 : ejStart + 0.01;
+  const reqMaxPhase = holo
+    ? Math.min(0.82, Math.max(ejEnd + 0.04, phaseMarks.mitralOpen - 0.01))
+    : ejEnd + 0.03;
+
+  // Partition written columns into contiguous non-wrapping beat segments that do not cross the sweep head.
+  interface BeatSpan {
+    beatIndex: number;
+    c0: number;
+    c1: number;
+    maxTimeS: number;
+    minPhase: number;
+    maxPhase: number;
+  }
+  const spans: BeatSpan[] = [];
+  let cur: BeatSpan | null = null;
+
+  for (let c = 0; c < cols; c++) {
+    const t = stripSampleTime[c] ?? 0;
+    // Skip unwritten columns and the 2-column sweep-marker gap so a beat never stitches old & new sweeps
+    const atSweep = c === headCol || c === (headCol + 1) % cols;
+    if (!(t > 0) || atSweep) {
+      if (cur) {
+        spans.push(cur);
+        cur = null;
+      }
+      continue;
+    }
+    const beat = stripBeatIndex[c] ?? 0;
+    const ph = stripPhase[c] ?? 0;
+    if (!cur || cur.beatIndex !== beat || Math.abs(t - cur.maxTimeS) > 0.15) {
+      if (cur) spans.push(cur);
+      cur = { beatIndex: beat, c0: c, c1: c, maxTimeS: t, minPhase: ph, maxPhase: ph };
+    } else {
+      cur.c1 = c;
+      if (t > cur.maxTimeS) cur.maxTimeS = t;
+      if (ph < cur.minPhase) cur.minPhase = ph;
+      if (ph > cur.maxPhase) cur.maxPhase = ph;
+    }
+  }
+  if (cur) spans.push(cur);
+
+  // Filter for complete systolic windows and test newest first.
+  const candidates = spans
+    .filter((sp) => sp.minPhase <= reqMinPhase && sp.maxPhase >= reqMaxPhase)
+    .sort((a, b) => b.maxTimeS - a.maxTimeS);
+
+  if (!candidates.length) {
+    return {
+      ok: false,
+      reason: 'incomplete-beat',
+      message: 'Espera ~1 s para registrar al menos un latido sistólico completo en la tira.',
+    };
+  }
+
+  const winStartPhase = holo ? 0.01 : Math.max(0, ejStart - 0.03);
+  const winEndPhase = holo
+    ? Math.min(0.88, Math.max(ejEnd + 0.08, phaseMarks.mitralOpen - 0.005))
+    : Math.min(0.95, ejEnd + 0.06);
+
+  let rejected: AutoTraceBeatFailure | undefined;
+  for (const cand of candidates) {
+    let sys0 = -1;
+    let sys1 = -1;
+    for (let c = cand.c0; c <= cand.c1; c++) {
+      const ph = stripPhase[c] ?? 0;
+      if (ph >= winStartPhase && ph <= winEndPhase) {
+        if (sys0 < 0) sys0 = c;
+        sys1 = c;
+      }
+    }
+    if (sys0 < 0 || sys1 - sys0 < 4) continue;
+
+    if (modal && detectSpectralAliasing(strip, cols, sys0, sys1, spectral)) {
+      if (outflow === 'lvot') { rejected ??= lvotAliasFailure; continue; }
+      return {
+        ok: false,
+        reason: 'aliased',
+        message:
+          'Señal PW aliaseada (supera el límite de Nyquist): desplaza la línea base, activa HPRF o cambia a Doppler continuo (CW).',
+      };
+    }
+
+    const traced = autoTraceSpectralEnvelope(
+      strip,
+      cols,
+      displayCols,
+      spectral,
+      (sys0 + 0.5) * pixelsPerColumn,
+      (sys1 + 0.5) * pixelsPerColumn,
+      modal,
+    );
+    const vels = traced.velocitiesMps;
+    // Trim leading/trailing zero padding so the displayed curve hugs the systolic envelope cleanly
+    let firstNonZero = -1;
+    let lastNonZero = -1;
+    for (let i = 0; i < vels.length; i++) {
+      if (Math.abs(vels[i]!) > 1e-4) {
+        if (firstNonZero < 0) firstNonZero = i;
+        lastNonZero = i;
+      }
+    }
+    if (firstNonZero < 0 || lastNonZero - firstNonZero < 3) continue;
+    const i0 = Math.max(0, firstNonZero - 1);
+    const i1 = Math.min(vels.length - 1, lastNonZero + 1);
+    const trimmed = vels.slice(i0, i1 + 1);
+    const summary = summarizeEnvelope(trimmed, traced.secondsPerColumn);
+    if (summary.vtiCm >= MIN_AUTO_BEAT_VTI_CM && summary.vmaxMps >= MIN_AUTO_BEAT_VMAX_MPS) {
+      if (outflow === 'aortic' || outflow === 'mitral-regurgitation') {
+        const check = outflow === 'aortic' ? checkAorticEnvelope : checkMitralRegurgitationEnvelope;
+        const error = check(
+          strip,
+          origins,
+          sys0 + i0,
+          trimmed,
+          spectral,
+          traced.secondsPerColumn,
+        );
+        if (error) {
+          rejected ??= error;
+          continue;
+        }
+      }
+      return {
+        ok: true,
+        velocitiesMps: trimmed,
+        secondsPerColumn: traced.secondsPerColumn,
+        x0: traced.x0 + i0 * traced.pixelsPerColumn,
+        pixelsPerColumn: traced.pixelsPerColumn,
+        beatIndex: cand.beatIndex,
+        vtiCm: summary.vtiCm,
+        vmaxMps: summary.vmaxMps,
+        meanGradientMmHg: summary.meanGradientMmHg,
+        peakGradientMmHg: summary.peakGradientMmHg,
+      };
+    }
+  }
+
+  return rejected ?? {
+    ok: false,
+    reason: 'no-flow',
+    message: 'No se detectó un flujo sistólico claro en la tira; verifica la alineación del cursor o gate.',
+  };
+}

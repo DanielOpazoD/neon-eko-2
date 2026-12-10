@@ -1,0 +1,586 @@
+import {
+  fractionalAreaChange,
+  fractionalShorteningPct,
+  lvMassDevereuxG,
+  relativeWallThickness,
+} from '@/clinical/formulas';
+import { measuredRightAtrialPressure } from '@/education/report';
+import { rvVolumeStudy } from '@/education/rvVolumeStudy';
+import { biplaneVolume, lvAxisNote, lvSimpsonStudy, type SimpsonPlane } from '@/education/simpsonStudy';
+import {
+  MEASUREMENT_SPECS,
+  PLAX_DIMENSION_IDS,
+  type MeasurementSpec,
+  type MeasurementTool,
+  type PhaseRequirement,
+} from '@/simulator/measurements/protocol';
+import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
+import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
+import type { ImagingModality } from '@/simulator/renderer/types';
+
+/** Compact Spanish clinical label for a required cardiac phase, or null when phase-agnostic. */
+export function phaseTag(phase: PhaseRequirement): string | null {
+  switch (phase) {
+    case 'ed':
+      return 'TD';
+    case 'es':
+      return 'TS';
+    case 'mid-systole':
+      return 'Mesosíst.';
+    case 'early-diastole':
+      return 'Diást. temp.';
+    case 'late-diastole':
+      return 'Diást. tard.';
+    case 'systole':
+      return 'Sístole';
+    case 'any':
+      return null;
+  }
+}
+
+/** Whether a free measurement tool can meaningfully capture on the active imaging modality. */
+export function isFreeToolCompatible(
+  tool: MeasurementTool | 'none',
+  modality: ImagingModality,
+): boolean {
+  switch (tool) {
+    case 'caliper':
+    case 'simpson':
+      return modality === '2d' || modality === 'color';
+    case 'velocity':
+    case 'vti':
+    case 'auto-vti':
+    case 'slope':
+      return isSpectralModality(modality);
+    case 'tapse':
+      return modality === 'm-mode' || modality === 'cmm';
+    case 'time':
+      return isStripModality(modality);
+    default:
+      return true;
+  }
+}
+
+/** Recommended modality to switch to when a free tool is armed on an incompatible modality. */
+export function defaultModalityForTool(tool: MeasurementTool): ImagingModality {
+  switch (tool) {
+    case 'caliper':
+    case 'simpson':
+      return '2d';
+    case 'tapse':
+      return 'm-mode';
+    case 'velocity':
+    case 'vti':
+    case 'auto-vti':
+    case 'slope':
+    case 'time':
+      return 'pw';
+  }
+}
+
+/**
+ * Compatibility of an armed capture session (protocol spec or free tool) with the current modality.
+ * Returns `ok: true` when ready, or `ok: false` with the best target modality to switch to in 1 click.
+ */
+export function captureModalityCheck(
+  spec: MeasurementSpec | undefined,
+  activeTool: MeasurementTool | 'none',
+  modality: ImagingModality,
+): { ok: boolean; suggestedModality: ImagingModality | null } {
+  if (spec) {
+    if (spec.modalities.includes(modality)) return { ok: true, suggestedModality: null };
+    return { ok: false, suggestedModality: spec.modalities[0] ?? '2d' };
+  }
+  if (activeTool === 'none') return { ok: true, suggestedModality: null };
+  if (isFreeToolCompatible(activeTool, modality)) return { ok: true, suggestedModality: null };
+  return { ok: false, suggestedModality: defaultModalityForTool(activeTool) };
+}
+
+/**
+ * Protocol measurements clinically applicable to the currently recognized view, ordered with
+ * required measurements first, then measurements matching the active modality, then other
+ * modalities on the same view (so e.g. on A5C in 2D, TSVI ⌀ appears before PW/CW VTI).
+ */
+export function specsForView(
+  viewId: string | null,
+  modality: ImagingModality,
+  requiredIds: readonly string[],
+): MeasurementSpec[] {
+  if (!viewId) return [];
+  const reqSet = new Set(requiredIds);
+  const matching = MEASUREMENT_SPECS.filter((spec) => spec.views.includes(viewId));
+  return matching.sort((a, b) => {
+    const aMod = a.modalities.includes(modality) ? 0 : 1;
+    const bMod = b.modalities.includes(modality) ? 0 : 1;
+    if (aMod !== bMod) return aMod - bMod;
+    const aReq = reqSet.has(a.id) ? 0 : 1;
+    const bReq = reqSet.has(b.id) ? 0 : 1;
+    if (aReq !== bReq) return aReq - bReq;
+    return 0;
+  });
+}
+
+export interface AutoEfChamberSummary {
+  hasResult: boolean;
+  edvMl: number | null;
+  esvMl: number | null;
+  svMl: number | null;
+  efPct: number | null;
+  edFrameId: number | null;
+  esFrameId: number | null;
+  edTimeS: number | null;
+  esTimeS: number | null;
+  /** Ready on the current 2D apical view (always null in exam mode so view identity stays hidden). */
+  viewReady: boolean | null;
+}
+
+/** Whether a captured measurement's timestamp still lies within the active rolling cine buffer. */
+export function isTimeInCineWindow(
+  timeS: number | null | undefined,
+  cineWindow: { startS: number; endS: number } | null,
+): boolean {
+  if (timeS == null || !cineWindow) return false;
+  if (!(cineWindow.endS >= cineWindow.startS)) return false;
+  return timeS >= cineWindow.startS - 0.02 && timeS <= cineWindow.endS + 0.02;
+}
+
+export interface PlaneSimpsonSummary {
+  ed: Measurement;
+  es: Measurement;
+  edvMl: number;
+  esvMl: number;
+  efPct: number;
+  edLengthCm: number | null;
+  esLengthCm: number | null;
+  edFrameId: number;
+  esFrameId: number;
+  edTimeS: number;
+  esTimeS: number;
+}
+
+export interface PlaneLaSummary {
+  volumeMl: number;
+  areaCm2: number | null;
+  longAxisCm: number | null;
+  frameId: number;
+  timeS: number;
+}
+
+export interface AutoLaSummary {
+  hasResult: boolean;
+  volumeMl: number | null;
+  biplane: boolean;
+  a4cDone: boolean;
+  a2cDone: boolean;
+  a4c: PlaneLaSummary | null;
+  a2c: PlaneLaSummary | null;
+  /** True when A4C and A2C LA long axes differ by > 0.5 cm (ASE/EACVI 2015 guideline). */
+  lengthMismatch: boolean;
+  esFrameId: number | null;
+  esTimeS: number | null;
+  /** Ready on the current 2D apical view (always null in exam mode so view identity stays hidden). */
+  viewReady: boolean | null;
+}
+
+export interface AutoPlaxSummary {
+  hasResult: boolean;
+  ivsdCm: number | null;
+  lvEddCm: number | null;
+  lvpwdCm: number | null;
+  lvEsdCm: number | null;
+  lvotCm: number | null;
+  aoRootCm: number | null;
+  laApCm: number | null;
+  fsPct: number | null;
+  rwt: number | null;
+  massG: number | null;
+  edFrameId: number | null;
+  edTimeS: number | null;
+  midSysFrameId: number | null;
+  midSysTimeS: number | null;
+  esFrameId: number | null;
+  esTimeS: number | null;
+  /** Ready on the current 2D PLAX view (always null in exam mode so view identity stays hidden). */
+  viewReady: boolean | null;
+}
+
+export interface AutoIvcSummary {
+  hasResult: boolean;
+  expCm: number | null;
+  inspCm: number | null;
+  collapsePct: number | null;
+  rapMmHg: number | null;
+  expFrameId: number | null;
+  expTimeS: number | null;
+  inspFrameId: number | null;
+  inspTimeS: number | null;
+  /** Ready on the current 2D subcostal IVC view (always null in exam mode so view identity stays hidden). */
+  viewReady: boolean | null;
+}
+
+export interface AutoEfPanelState {
+  is2dReady: boolean;
+  plax: AutoPlaxSummary;
+  lv: AutoEfChamberSummary & {
+    a4cDone: boolean;
+    a2cDone: boolean;
+    biplane: boolean;
+    a4c: PlaneSimpsonSummary | null;
+    a2c: PlaneSimpsonSummary | null;
+    singleView: SimpsonPlane['view'] | null;
+    needsPair: boolean;
+    /** Differences between the two long axes are checked independently at ED and ES. */
+    lengthMismatch: boolean;
+    axisNotes: string[];
+    poseNote: string | undefined;
+  };
+  la: AutoLaSummary;
+  rv: AutoEfChamberSummary & {
+    ed: Measurement | null;
+    es: Measurement | null;
+    facPct: number | null;
+    edAreaCm2: number | null;
+    esAreaCm2: number | null;
+    /** A phase is traced but FEVD, stroke volume and FAC wait for both phases of one beat and acquisition. */
+    needsPair: boolean;
+    pairNote: string | undefined;
+    basalCm: number | null;
+    basalFrameId: number | null;
+    basalTimeS: number | null;
+  };
+  ivc: AutoIvcSummary;
+}
+
+export function latestByMeasurementId(ms: readonly Measurement[], id: string): Measurement | null {
+  for (let i = ms.length - 1; i >= 0; i--) {
+    if (ms[i]!.measurementId === id && !isTruncatedAutoVolume(ms[i]!)) return ms[i]!;
+  }
+  return null;
+}
+
+function latestByIdAndView(
+  ms: readonly Measurement[],
+  id: string,
+  view: string,
+): Measurement | null {
+  for (let i = ms.length - 1; i >= 0; i--) {
+    const m = ms[i]!;
+    if (m.measurementId === id && m.sourceViewId === view && !isTruncatedAutoVolume(m)) return m;
+  }
+  return null;
+}
+
+function planeSimpsonSummary(pair: SimpsonPlane | null): PlaneSimpsonSummary | null {
+  if (!pair) return null;
+  const { ed, es, efPct } = pair;
+  return {
+    ed, es,
+    edvMl: ed.value,
+    esvMl: es.value,
+    efPct,
+    edLengthCm: ed.derived?.longAxisCm ?? null,
+    esLengthCm: es.derived?.longAxisCm ?? null,
+    edFrameId: ed.frameId,
+    esFrameId: es.frameId,
+    edTimeS: ed.timeS,
+    esTimeS: es.timeS,
+  };
+}
+
+function planeLaSummary(
+  ms: readonly Measurement[],
+  view: 'a4c' | 'a2c',
+): PlaneLaSummary | null {
+  const m = latestByIdAndView(ms, 'la-volume', view);
+  if (!m || !(m.value > 0)) return null;
+  return {
+    volumeMl: m.value,
+    areaCm2: m.derived?.areaCm2 ?? null,
+    longAxisCm: m.derived?.longAxisCm ?? null,
+    frameId: m.frameId,
+    timeS: m.timeS,
+  };
+}
+
+/** Structured summary for the 2D automatic measurements workspace (PLAX, LV, LA, RV), respecting exam privacy when `showViewFeedback` is false. */
+export function summarizeAutoEf(
+  measurements: readonly Measurement[],
+  currentViewId: string | null,
+  modality: ImagingModality,
+  showViewFeedback: boolean,
+): AutoEfPanelState {
+  const is2dReady = modality === '2d' || modality === 'color';
+
+  const ivsdM = latestByMeasurementId(measurements, 'ivsd');
+  const lvEddM = latestByMeasurementId(measurements, 'lv-edd');
+  const lvpwdM = latestByMeasurementId(measurements, 'lvpwd');
+  const lvEsdM = latestByMeasurementId(measurements, 'lv-esd');
+  const storedDiameter = latestByMeasurementId(measurements, 'lvot-diameter');
+  const aoRootM = latestByMeasurementId(measurements, 'aortic-root');
+  const laApM = latestByMeasurementId(measurements, 'la-ap');
+  // One automatic batch shares its creation time. A withheld chord has no new systolic caliper to show or jump to.
+  const previousDiameter = storedDiameter?.lvotDiameterPlane && [lvEddM, ivsdM, lvpwdM, aoRootM, lvEsdM, laApM]
+    .some(m => m?.userAssisted && m.createdAt > storedDiameter.createdAt);
+  const lvotM = previousDiameter ? null : storedDiameter;
+  const plaxEdM = lvEddM ?? ivsdM ?? lvpwdM ?? aoRootM;
+  const plaxEsM = lvEsdM ?? laApM;
+  const fsPct =
+    lvEddM && lvEsdM && lvEddM.value > 0
+      ? fractionalShorteningPct(lvEddM.value, lvEsdM.value)
+      : null;
+  const rwt =
+    lvEddM && lvpwdM && lvEddM.value > 0
+      ? relativeWallThickness(lvEddM.value, lvpwdM.value)
+      : null;
+  const massG =
+    lvEddM && ivsdM && lvpwdM && lvEddM.value > 0 && ivsdM.value > 0 && lvpwdM.value > 0
+      ? lvMassDevereuxG(lvEddM.value, ivsdM.value, lvpwdM.value)
+      : null;
+  const plaxHasResult = Boolean(
+    ivsdM || lvEddM || lvpwdM || lvEsdM || lvotM || aoRootM || laApM,
+  );
+
+  const lv = lvSimpsonStudy(measurements);
+  const lvEdv = lv.biplane?.edvMl ?? lv.single?.ed.value ?? null;
+  const lvEsv = lv.biplane?.esvMl ?? lv.single?.es.value ?? null;
+  const lvEf = lv.biplane?.efPct ?? lv.single?.efPct ?? null;
+  const a4c = planeSimpsonSummary(lv.a4c);
+  const a2c = planeSimpsonSummary(lv.a2c);
+  const axisNotes = showViewFeedback ? [
+    lvAxisNote(lv.edBiplane, 'telediástole'),
+    lvAxisNote(lv.esBiplane, 'telesístole'),
+  ].filter((note): note is string => note !== undefined) : [];
+  const reviewPlane = (currentViewId === 'a4c' ? lv.a4c : currentViewId === 'a2c' ? lv.a2c : null) ?? lv.single;
+
+  const laLatest = latestByMeasurementId(measurements, 'la-volume');
+  const laBi = biplaneVolume(measurements, 'la-volume');
+  const laBiplane = Boolean(laBi && laBi.volumeMl > 0);
+  const laVolMl = laBiplane ? laBi!.volumeMl : (laLatest?.value ?? null);
+  const laA4c = planeLaSummary(measurements, 'a4c');
+  const laA2c = planeLaSummary(measurements, 'a2c');
+  const laLengthMismatch = Boolean(
+    laBi && Math.abs(laBi.a4cLongAxisCm - laBi.a2cLongAxisCm) > 0.5,
+  );
+
+  // Each phase keeps its own latest trace, volume, area and frame. Only a verified pair is combined.
+  const rv = rvVolumeStudy(measurements);
+  const rvEdvM = rv.ed;
+  const rvEsvM = rv.es;
+  const rvPaired = rv.pair !== null;
+  const rvBasalM = latestByMeasurementId(measurements, 'rv-basal');
+  const rvEdv = rvEdvM?.value ?? null;
+  const rvEsv = rvEsvM?.value ?? null;
+  const rvEf =
+    rvPaired && rvEdv !== null && rvEsv !== null && rvEdv > 0 ? ((rvEdv - rvEsv) / rvEdv) * 100 : null;
+  const rvEdArea = rvEdvM?.derived?.areaCm2 ?? null;
+  const rvEsArea = rvEsvM?.derived?.areaCm2 ?? null;
+  const rvFac =
+    rvPaired && rvEdArea !== null && rvEsArea !== null && rvEdArea > 0
+      ? fractionalAreaChange(rvEdArea, rvEsArea)
+      : null;
+
+  const ivcExpM = latestByMeasurementId(measurements, 'ivc-diameter');
+  const ivcInspM = latestByMeasurementId(measurements, 'ivc-diameter-inspiration');
+  const ivcExp = ivcExpM?.value ?? null;
+  const ivcInsp = ivcInspM?.value ?? null;
+  const compatibleRap = measuredRightAtrialPressure(measurements);
+  const ivcCollapsePct =
+    compatibleRap && ivcExp !== null && ivcExp > 0 && ivcInsp !== null
+      ? Math.max(0, (1 - ivcInsp / ivcExp) * 100)
+      : null;
+  const ivcRapMmHg = compatibleRap?.rapMmHg ?? null;
+
+  const plaxViewReady = showViewFeedback ? is2dReady && currentViewId === 'plax' : null;
+  const lvViewReady = showViewFeedback
+    ? is2dReady && (currentViewId === 'a4c' || currentViewId === 'a2c')
+    : null;
+  const laViewReady = showViewFeedback
+    ? is2dReady && (currentViewId === 'a4c' || currentViewId === 'a2c')
+    : null;
+  const rvViewReady = showViewFeedback
+    ? is2dReady && (currentViewId === 'rv-focused' || currentViewId === 'a4c')
+    : null;
+  const ivcViewReady = showViewFeedback ? is2dReady && currentViewId === 'subcostal-ivc' : null;
+
+  return {
+    is2dReady,
+    plax: {
+      hasResult: plaxHasResult,
+      ivsdCm: ivsdM?.value ?? null,
+      lvEddCm: lvEddM?.value ?? null,
+      lvpwdCm: lvpwdM?.value ?? null,
+      lvEsdCm: lvEsdM?.value ?? null,
+      lvotCm: lvotM?.value ?? null,
+      aoRootCm: aoRootM?.value ?? null,
+      laApCm: laApM?.value ?? null,
+      fsPct,
+      rwt,
+      massG,
+      edFrameId: plaxEdM?.frameId ?? null,
+      edTimeS: plaxEdM?.timeS ?? null,
+      midSysFrameId: lvotM?.frameId ?? null,
+      midSysTimeS: lvotM?.timeS ?? null,
+      esFrameId: plaxEsM?.frameId ?? null,
+      esTimeS: plaxEsM?.timeS ?? null,
+      viewReady: plaxViewReady,
+    },
+    lv: {
+      hasResult: lvEf !== null && lvEdv !== null && lvEsv !== null,
+      edvMl: lvEdv,
+      esvMl: lvEsv,
+      svMl: lvEdv !== null && lvEsv !== null ? lvEdv - lvEsv : null,
+      efPct: lvEf,
+      edFrameId: reviewPlane?.ed.frameId ?? null,
+      esFrameId: reviewPlane?.es.frameId ?? null,
+      edTimeS: reviewPlane?.ed.timeS ?? null,
+      esTimeS: reviewPlane?.es.timeS ?? null,
+      viewReady: lvViewReady,
+      a4cDone: a4c !== null,
+      a2cDone: a2c !== null,
+      biplane: lv.biplane !== null,
+      singleView: lv.biplane ? null : lv.single?.view ?? null,
+      needsPair: lv.started && lv.single === null && lv.biplane === null,
+      a4c,
+      a2c,
+      lengthMismatch: axisNotes.length > 0,
+      axisNotes,
+      poseNote: showViewFeedback ? lv.poseNote : undefined,
+    },
+    la: {
+      hasResult: laVolMl !== null && laVolMl > 0,
+      volumeMl: laVolMl,
+      biplane: laBiplane,
+      a4cDone: laA4c !== null,
+      a2cDone: laA2c !== null,
+      a4c: laA4c,
+      a2c: laA2c,
+      lengthMismatch: laLengthMismatch,
+      esFrameId: laLatest?.frameId ?? null,
+      esTimeS: laLatest?.timeS ?? null,
+      viewReady: laViewReady,
+    },
+    rv: {
+      hasResult: (rvEf !== null && rvEdv !== null && rvEsv !== null) || rvBasalM !== null,
+      edvMl: rvEdv,
+      esvMl: rvEsv,
+      svMl: rvPaired && rvEdv !== null && rvEsv !== null ? rvEdv - rvEsv : null,
+      efPct: rvEf,
+      edFrameId: rvEdvM?.frameId ?? rvBasalM?.frameId ?? null,
+      esFrameId: rvEsvM?.frameId ?? null,
+      edTimeS: rvEdvM?.timeS ?? rvBasalM?.timeS ?? null,
+      esTimeS: rvEsvM?.timeS ?? null,
+      viewReady: rvViewReady,
+      facPct: rvFac,
+      ed: rv.ed, es: rv.es,
+      edAreaCm2: rvEdArea,
+      esAreaCm2: rvEsArea,
+      needsPair: rv.started && !rvPaired,
+      pairNote: showViewFeedback ? rv.note : undefined,
+      basalCm: rvBasalM?.value ?? null,
+      basalFrameId: rvBasalM?.frameId ?? null,
+      basalTimeS: rvBasalM?.timeS ?? null,
+    },
+    ivc: {
+      hasResult: ivcExp !== null || ivcInsp !== null,
+      expCm: ivcExp,
+      inspCm: ivcInsp,
+      collapsePct: ivcCollapsePct,
+      rapMmHg: ivcRapMmHg,
+      expFrameId: ivcExpM?.frameId ?? null,
+      expTimeS: ivcExpM?.timeS ?? null,
+      inspFrameId: ivcInspM?.frameId ?? null,
+      inspTimeS: ivcInspM?.timeS ?? null,
+      viewReady: ivcViewReady,
+    },
+  };
+}
+
+export interface QuickStudyStep {
+  id: 'plax' | 'lv-ef' | 'lvot' | 'rv';
+  label: string;
+  targetViewId: string;
+  status: 'pending' | 'partial' | 'done';
+  /** Compact progress tag when partially complete (e.g. "1/2" when only A4C of biplane is done). */
+  detail: string | null;
+  active: boolean;
+  tip: string;
+}
+
+const LVOT_MEASUREMENT_IDS = new Set(['lvot-vti', 'av-vti', 'av-vmax', 'lvot-peak-velocity']);
+const RV_SINGLE_MEASUREMENT_IDS = new Set(['tapse', 'tr-vmax', 'rv-basal', 'rv-s-prime']);
+
+/**
+ * Derive the 4-step «Estudio rápido» clinical workflow checklist purely from captured measurements
+ * (zero extra store state): 1. PLAX -> 2. VI FE (A4C+A2C) -> 3. TSVI (A5C) -> 4. VD.
+ */
+export function computeQuickStudySteps(
+  measurements: readonly Measurement[],
+  currentViewId: string | null,
+): { steps: QuickStudyStep[]; completedCount: number } {
+  const ids = new Set<string>();
+  for (const m of measurements) {
+    if (m.measurementId) ids.add(m.measurementId);
+  }
+  const hasAny = (set: Set<string>) => {
+    for (const id of set) if (ids.has(id)) return true;
+    return false;
+  };
+
+  const plaxDone = PLAX_DIMENSION_IDS.some(id => ids.has(id));
+
+  const lv = lvSimpsonStudy(measurements);
+  const completeViews = Number(lv.a4c !== null) + Number(lv.a2c !== null);
+  const lvEfStatus: QuickStudyStep['status'] = lv.biplane ? 'done' : lv.started ? 'partial' : 'pending';
+  const lvEfTarget = lv.a4c && !lv.a2c ? 'a2c' : 'a4c';
+
+  const lvotDone = hasAny(LVOT_MEASUREMENT_IDS);
+
+  // Two RV traces count as a volume study only when they are a verified TD/TS pair.
+  const rv = rvVolumeStudy(measurements);
+  const rvDone = rv.pair !== null || hasAny(RV_SINGLE_MEASUREMENT_IDS);
+  const rvStatus: QuickStudyStep['status'] = rvDone ? 'done' : rv.started ? 'partial' : 'pending';
+
+  const steps: QuickStudyStep[] = [
+    {
+      id: 'plax',
+      label: '1. PLAX',
+      targetViewId: 'plax',
+      status: plaxDone ? 'done' : 'pending',
+      detail: null,
+      active: currentViewId === 'plax',
+      tip: 'PLAX: Auto-PLAX (DTDVI, paredes, raíz Ao, TSVI ⌀ y AI)',
+    },
+    {
+      id: 'lv-ef',
+      label: '2. VI FE',
+      targetViewId: lvEfTarget,
+      status: lvEfStatus,
+      detail: lvEfStatus === 'partial' ? (completeViews === 2 ? 'Revisar contornos' : `${completeViews}/2`) : null,
+      active: currentViewId === 'a4c' || currentViewId === 'a2c',
+      tip:
+        lvEfStatus === 'partial' && lvEfTarget === 'a2c'
+          ? 'A4C listo · salta a A2C para completar Simpson biplano del VI'
+          : 'Apical A4C + A2C: Simpson biplano del VI (Auto-FE VI)',
+    },
+    {
+      id: 'lvot',
+      label: '3. TSVI',
+      targetViewId: 'a5c',
+      status: lvotDone ? 'done' : 'pending',
+      detail: null,
+      active: currentViewId === 'a5c' || currentViewId === 'a3c',
+      tip: 'A5C: Gate TSVI + Auto-VTI en Doppler pulsado',
+    },
+    {
+      id: 'rv',
+      label: '4. VD',
+      targetViewId: 'rv-focused',
+      status: rvStatus,
+      detail: rvStatus === 'partial' ? (rv.ed && rv.es ? 'Revisar pareja' : '1/2') : null,
+      active: currentViewId === 'rv-focused',
+      tip: 'Apical enfocada en VD: Auto-FE VD, TAPSE o Vmax IT',
+    },
+  ];
+  const completedCount = steps.filter((s) => s.status === 'done').length;
+  return { steps, completedCount };
+}

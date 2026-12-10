@@ -1,0 +1,270 @@
+import type { HeartPose } from '../heartPose';
+import { CHORD_STRIDE } from '../chordae';
+import { Structure, Tissue } from '../tissue';
+import { sdCapsule, sdSegmentChain, sdTorusZ, type ChainHit } from '../sdf';
+import { fastAtan2 } from '@/core/noise';
+import { aorticContactBand, aorticCuspDistance, aorticHit, cuspCalciumPatch, AV_COAPT_HALF } from '../aorticValve';
+import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM, mitralAnnulusDistance, mitralDistance, mitralHit, mitralLeafletCalcium } from '../mitralValve';
+import { TWO_PI, skirtDistance, skirtHit, skirtOffset, skirtWarpScale } from '../valveSkirt';
+import { setSample, type ClassifyCtx } from './context';
+
+const chainHit: ChainHit = { d: 0, frac: 0 };
+const ringNormal = { x: 0, y: 0, z: 0 };
+
+// Distance to the same non-circular, saddle-shaped tube used for classification.
+function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: number): number {
+  const q = V.tvRing;
+  const wr = skirtWarpScale(V.tv, x - q[0], y - q[1]);
+  const freeWall = Math.max(0, -(x - q[0]) / q[3]);
+  return sdTorusZ(
+    q[0] + (x - q[0]) * wr,
+    q[1] + (y - q[1]) * wr,
+    z - skirtOffset(V.tv, fastAtan2(y - q[1], x - q[0])),
+    q[0],
+    q[1],
+    q[2],
+    q[3],
+    0.09 * (1 - 0.25 * Math.min(1, freeWall)),
+  );
+}
+
+/** Valves, annuli and chordae (thin, highest priority). True when the point is one of them. */
+export function classifyValves(c: ClassifyCtx): boolean {
+  const { m, hp, A, x, y, z, out, rootT, rootRr, rootR, rootQx, rootQy, rootQz, rootPhi } = c;
+  const V = hp.valves;
+  const hit = chainHit;
+  // mitral leaflets: anterior leaflet on the aortomitral curtain, posterior around the rest of the D-shaped annulus
+  {
+    const t = mitralDistance(x, y, z, V.mitral);
+    if (mitralHit.d < t) {
+      const mv = V.mitral;
+      const mitral = m.anatomy.mitral;
+      const scale = A.mvR / mv.R;
+      const length = mitralHit.leaflet === 0
+        ? mitral.anteriorLeafletLengthCm : mitral.posteriorLeafletLengthCm;
+      const basal = Number(mitral.calcificationPattern === 'degenerative-basal');
+      setSample(
+        out,
+        Tissue.Valve,
+        mitralHit.d - t,
+        mitralHit.nx,
+        mitralHit.ny,
+        mitralHit.nz,
+        A.mvCenter.x + (x - mv.cx - mitralHit.insetX) * scale,
+        A.mvCenter.y + (y - mv.cy - mitralHit.insetY) * scale,
+        length * mitralHit.frac,
+        mitralLeafletCalcium(mitral.calcification, mitralHit.frac, mitralHit.leaflet, basal),
+        mitralHit.leaflet === 0 ? Structure.MitralAnterior : Structure.MitralPosterior,
+      );
+      return true;
+    }
+  }
+  // aortic cusps: pockets hung from the crown-shaped attachment on the sinus wall
+  if (rootT > -0.5 && rootRr < rootR + 0.02) {
+    const baseHalf = aorticCuspDistance(V.aortic, V.root, rootT, rootRr, rootPhi);
+    const calcium = m.anatomy.aorticValve.calcification;
+    const deposit = calcium > 0 && baseHalf > 0 ? cuspCalciumPatch(aorticHit.frac, rootPhi, V.cuspCount) : 0;
+    const half = baseHalf + 0.09 * calcium * deposit;
+    if (aorticHit.d < half) {
+      const ur = 1 / (rootRr || 1);
+      const ax = A.avAxis;
+      setSample(
+        out,
+        Tissue.Valve,
+        aorticHit.d - half,
+        aorticHit.nr * rootQx * ur + aorticHit.nt * ax.x,
+        aorticHit.nr * rootQy * ur + aorticHit.nt * ax.y,
+        aorticHit.nr * rootQz * ur + aorticHit.nt * ax.z,
+        A.avCenter.x + rootQx * ur * aorticHit.restR + ax.x * aorticHit.restT,
+        A.avCenter.y + rootQy * ur * aorticHit.restR + ax.y * aorticHit.restT,
+        A.avCenter.z + rootQz * ur * aorticHit.restR + ax.z * aorticHit.restT,
+        calcium * (0.5 + 0.5 * deposit),
+        Structure.AorticValve,
+      );
+      return true;
+    }
+  }
+  // aortic coaptation surfaces: when the valve is closed adjacent cusps press together along the lines from the
+  // centre to each commissure (Y sign in PSAX-AV), in a band below the free margin that is 4.5 mm tall at the centre
+  // and rises with the margin toward the commissures. Until 2026-09-13 these fins sat 28.6° away from the commissures
+  // of the cusps — 3.7° from the parasternal long-axis plane — reached 0.65 cm down into the ventricular side of the
+  // valve and were 0.8 mm thick: a long bright line through the middle of the closed valve in PLAX.
+  if (V.aortic.open < 1 && rootT > 0 && rootT < V.aortic.hComm && rootRr < rootR * 0.97) {
+    const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, rootPhi);
+    const axialDistance = band ? Math.max(band.bottom - rootT, rootT - band.top, 0) : Infinity;
+    if (band && axialDistance < AV_COAPT_HALF) {
+      const n = V.cuspCount;
+      let dphi = (((rootPhi - 0.5 - Math.PI / n) % (TWO_PI / n)) + TWO_PI / n) % (TWO_PI / n);
+      if (dphi > Math.PI / n) dphi = TWO_PI / n - dphi;
+      const dist = Math.hypot(rootRr * Math.sin(dphi), axialDistance);
+      if (dist < AV_COAPT_HALF) {
+        // the surface normal is tangential (the band contains the axis and the radial direction)
+        const ux = rootQx / (rootRr || 1),
+          uy = rootQy / (rootRr || 1),
+          uz = rootQz / (rootRr || 1);
+        const ax = A.avAxis;
+        setSample(
+          out,
+          Tissue.Valve,
+          dist - AV_COAPT_HALF,
+          ax.y * uz - ax.z * uy,
+          ax.z * ux - ax.x * uz,
+          ax.x * uy - ax.y * ux,
+          A.avCenter.x + ux * band.restR + ax.x * band.restT,
+          A.avCenter.y + uy * band.restR + ax.y * band.restT,
+          A.avCenter.z + uz * band.restR + ax.z * band.restT,
+          0, // Focal calcium belongs to the cusp belly classified above.
+          Structure.AorticValve,
+        );
+        out.membraneCm = 2 * AV_COAPT_HALF;
+        return true;
+      }
+    }
+  }
+  // pulmonary cusps (three, hinged at the outflow–trunk junction; clipped to the trunk lumen). They must not enter
+  // the aortic root or its wall: at the level of the sinuses they used to replace 0.3 cm of the anterior aortic wall
+  // (decision 75)
+  const outsideAorticRoot = rootT <= -1.6 || rootRr > rootR + 0.22;
+  if (
+    outsideAorticRoot &&
+    sdCapsule(
+      x,
+      y,
+      z,
+      A.rvotM.x,
+      A.rvotM.y,
+      A.rvotM.z + hp.pvZ,
+      A.paEnd.x,
+      A.paEnd.y,
+      A.paEnd.z,
+      A.paR + 0.02,
+    ) < 0
+  ) {
+    for (let i = 0; i < 3; i++) {
+      const wx = V.pvWidths[i * 3]!,
+        wy = V.pvWidths[i * 3 + 1]!,
+        wz = V.pvWidths[i * 3 + 2]!;
+      sdSegmentChain(x, y, z, V.pvSegs, i * 12, 2, V.pvSegLen, wx, wy, wz, V.pvHalf, hit, 0.75);
+      const t = V.pvThickness * (1 - 0.3 * hit.frac) * 0.5 + 0.03;
+      if (hit.d < t) {
+        const o = i * 12 + Math.min(1, Math.floor(hit.frac * 2)) * 6;
+        const dx = V.pvSegs[o + 3]!,
+          dy = V.pvSegs[o + 4]!,
+          dz = V.pvSegs[o + 5]!;
+        setSample(
+          out,
+          Tissue.Valve,
+          hit.d - t,
+          dy * wz - dz * wy,
+          dz * wx - dx * wz,
+          dx * wy - dy * wx,
+          x,
+          y,
+          z,
+          0,
+          Structure.PulmonaryValve,
+        );
+        return true;
+      }
+    }
+  }
+  // tricuspid leaflets (anterior, septal, posterior)
+  {
+    const t = skirtDistance(x, y, z, V.tv);
+    if (skirtHit.d < t) {
+      setSample(
+        out,
+        Tissue.Valve,
+        skirtHit.d - t,
+        skirtHit.nx,
+        skirtHit.ny,
+        skirtHit.nz,
+        x,
+        y,
+        z,
+        0,
+        V.tv.zones[skirtHit.zone]!.structure,
+      );
+      return true;
+    }
+  }
+  // fibrous annuli (bright hinge points in long-axis views)
+  {
+    const dR = mitralAnnulusDistance(x, y, z, V.mitral, MITRAL_ANNULUS_RADIUS_CM, ringNormal);
+    if (dR < 0) {
+      const scale = A.mvR / V.mitral.R;
+      setSample(
+        out,
+        Tissue.Fibrous,
+        dR,
+        ringNormal.x,
+        ringNormal.y,
+        ringNormal.z,
+        A.mvCenter.x + (x - V.mitral.cx) * scale,
+        A.mvCenter.y + (y - V.mitral.cy) * scale,
+        ringNormal.z,
+        MITRAL_ANNULUS_CALCIUM_SHARE * m.anatomy.mitral.calcification,
+        Structure.MitralAnnulus,
+      );
+      return true;
+    }
+    const q = V.tvRing;
+    // the ring of the extended annulus: drawn where it is a circle again (decision 224)
+    const dT = tricuspidRingDistance(V, x, y, z);
+    if (dT < 0) {
+      // Follow the tube across its atrial and ventricular faces as the hinge descends.
+      const h = 0.01;
+      const scale = A.tvR / V.tv.R;
+      setSample(
+        out,
+        Tissue.Fibrous,
+        dT,
+        tricuspidRingDistance(V, x + h, y, z) - tricuspidRingDistance(V, x - h, y, z),
+        tricuspidRingDistance(V, x, y + h, z) - tricuspidRingDistance(V, x, y - h, z),
+        tricuspidRingDistance(V, x, y, z + h) - tricuspidRingDistance(V, x, y, z - h),
+        A.tvCenter.x + (x - q[0]) * scale,
+        A.tvCenter.y + (y - q[1]) * scale,
+        A.tvCenter.z + z - q[2],
+        0,
+        Structure.TricuspidAnnulus,
+      );
+      return true;
+    }
+  }
+  // chordae tendineae (thin, only visible when in plane); a cord's sample carries its axis, which the acoustics read for
+  // its interface echo and its share of the slice (decision 227)
+  const box = V.chordaeBounds;
+  if (x < box[0]! || y < box[1]! || z < box[2]! || x > box[3]! || y > box[4]! || z > box[5]!) return false;
+  const ch = V.chordae;
+  for (let o = 0; o < ch.length; o += CHORD_STRIDE) {
+    const d = sdCapsule(
+      x,
+      y,
+      z,
+      ch[o]!,
+      ch[o + 1]!,
+      ch[o + 2]!,
+      ch[o + 3]!,
+      ch[o + 4]!,
+      ch[o + 5]!,
+      ch[o + 6]!,
+    );
+    if (d < 0) {
+      setSample(
+        out,
+        Tissue.Chordae,
+        d,
+        ch[o + 3]! - ch[o]!,
+        ch[o + 4]! - ch[o + 1]!,
+        ch[o + 5]! - ch[o + 2]!,
+        x,
+        y,
+        z,
+        0,
+        Structure.Chordae,
+      );
+      return true;
+    }
+  }
+  return false;
+}

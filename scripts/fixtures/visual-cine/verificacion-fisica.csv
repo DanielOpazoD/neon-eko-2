@@ -1,0 +1,41 @@
+caso,anatomia,vista,cuadros,mismo_reloj_y_sonda,mismos_bytes_de_sector_y_tejidos,backend,profundidad_cm,sector_grados
+aortic-regurgitation-severe,analytic,plax,156,True,True,analítica,16,80
+aortic-regurgitation-severe,analytic,rv-focused,156,True,True,analítica,20,80
+aortic-regurgitation-severe,rodero,plax,156,True,True,Rodero (GPU),16,80
+aortic-regurgitation-severe,rodero,rv-focused,156,True,True,Rodero (GPU),20,80
+aortic-stenosis-severe,analytic,plax,164,True,True,analítica,16,80
+aortic-stenosis-severe,analytic,rv-focused,164,True,True,analítica,20,80
+aortic-stenosis-severe,rodero,plax,164,True,True,Rodero (GPU),16,80
+aortic-stenosis-severe,rodero,rv-focused,164,True,True,Rodero (GPU),20,80
+hfref-severe-mr,analytic,plax,132,True,True,analítica,16,80
+hfref-severe-mr,analytic,rv-focused,132,True,True,analítica,20,80
+hfref-severe-mr,rodero,plax,132,True,True,Rodero (GPU),16,80
+hfref-severe-mr,rodero,rv-focused,132,True,True,Rodero (GPU),20,80
+hocm-sam,analytic,plax,168,True,True,analítica,16,80
+hocm-sam,analytic,rv-focused,168,True,True,analítica,20,80
+hocm-sam,rodero,plax,168,True,True,Rodero (GPU),16,80
+hocm-sam,rodero,rv-focused,168,True,True,Rodero (GPU),20,80
+inferior-rwma,analytic,plax,160,True,True,analítica,16,80
+inferior-rwma,analytic,rv-focused,160,True,True,analítica,20,80
+inferior-rwma,rodero,plax,160,True,True,Rodero (GPU),16,80
+inferior-rwma,rodero,rv-focused,160,True,True,Rodero (GPU),20,80
+mitral-stenosis-severe,analytic,plax,156,True,True,analítica,16,80
+mitral-stenosis-severe,analytic,rv-focused,156,True,True,analítica,20,80
+mitral-stenosis-severe,rodero,plax,156,True,True,Rodero (GPU),16,80
+mitral-stenosis-severe,rodero,rv-focused,156,True,True,Rodero (GPU),20,80
+mvp-primary-mr,analytic,plax,152,True,True,analítica,16,80
+mvp-primary-mr,analytic,rv-focused,152,True,True,analítica,20,80
+mvp-primary-mr,rodero,plax,152,True,True,Rodero (GPU),16,80
+mvp-primary-mr,rodero,rv-focused,152,True,True,Rodero (GPU),20,80
+normal-excellent-window,analytic,plax,172,True,True,analítica,16,80
+normal-excellent-window,analytic,rv-focused,172,True,True,analítica,20,80
+normal-excellent-window,rodero,plax,172,True,True,Rodero (GPU),16,80
+normal-excellent-window,rodero,rv-focused,172,True,True,Rodero (GPU),20,80
+pericardial-effusion-tamponade,analytic,plax,112,True,True,analítica,16,80
+pericardial-effusion-tamponade,analytic,rv-focused,112,True,True,analítica,20,80
+pericardial-effusion-tamponade,rodero,plax,112,True,True,Rodero (GPU),16,80
+pericardial-effusion-tamponade,rodero,rv-focused,112,True,True,Rodero (GPU),20,80
+pulmonary-hypertension-rv,analytic,plax,136,True,True,analítica,16,80
+pulmonary-hypertension-rv,analytic,rv-focused,136,True,True,analítica,20,80
+pulmonary-hypertension-rv,rodero,plax,136,True,True,Rodero (GPU),16,80
+pulmonary-hypertension-rv,rodero,rv-focused,136,True,True,Rodero (GPU),20,80

@@ -1,0 +1,1001 @@
+import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotSection';
+
+import { loadCaseById } from '@/cases';
+import { displayedUltrasound } from '@/app/measurementEvidence';
+import { sameAcquisitionPose } from '@/simulator/measurements/acquisitionPose';
+import { OBLIQUE_A2C } from '@/simulator/measurements/simpsonPlane';
+import { compareLvotCuts, type LvotCut } from '@/simulator/measurements/lvotSweep';
+import type { FrameAcquisition } from '@/simulator/core/protocol';
+import { circularArea } from '@/clinical/formulas';
+import { evaluateTechnique } from '@/education/technique';
+import { frameBus } from '@/app/frameBus';
+import { evaluateCapture, specFor } from '@/app/measurementCapture';
+import { useHudStore, useSimStore } from '@/app/store';
+import type { AutoTraceBeatFailure, AutoTraceBeatResult } from '@/simulator/core/strip/autoTrace';
+import type {
+  AutoStripMeasureResult,
+  AutoStripMeasureTarget,
+} from '@/simulator/core/strip/autoMeasureStrip';
+import type {
+  AutoDopplerTargetResult,
+  DopplerTargetId,
+} from '@/simulator/measurements/autoDopplerTarget';
+import type { AutoIvcResult, AutoIvcSuccess } from '@/simulator/measurements/autoIvc';
+import type {
+  AutoLaVolumeResult,
+  AutoLaVolumeSuccess,
+  AutoRaAreaResult,
+} from '@/simulator/measurements/autoLaVolume';
+import type { AutoLvotGateResult } from '@/simulator/measurements/autoLvotGate';
+import type { AutoPlaxResult, AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
+import type {
+  AutoChamberFrameSnapshot,
+  AutoChamberVolumeResult,
+  AutoChamberVolumeSuccess,
+  ChamberId,
+  ChamberView,
+} from '@/simulator/measurements/autoVolume';
+import type { Measurement } from '@/simulator/measurements/types';
+import { isSpectralModality } from '@/simulator/renderer/modality';
+import { computeDecelerationTime, stripYForValue } from './measurementGeometry';
+
+/** The worker and throttled HUD may take several animation frames to acknowledge freezing. */
+async function freezeAndAwaitStripSync(st: ReturnType<typeof useSimStore.getState>): Promise<void> {
+  if (!st.frozen) st.toggleFreeze();
+  const settled = () => {
+    const h = useHudStore.getState().hud;
+    return h?.frozen && h.acquisition?.caseId === st.caseId && h.acquisition.sessionEpoch === st.sessionEpoch &&
+      h.strip.kind && h.acquisition.stripAcquisitionId === h.strip.acquisitionId;
+  };
+  if (settled()) return;
+  await new Promise<void>(resolve => {
+    const done = () => { unsubscribe(); clearTimeout(deadline); resolve(); };
+    const unsubscribe = useHudStore.subscribe(() => { if (settled()) done(); });
+    const deadline = setTimeout(done, 3000);
+  });
+}
+
+/**
+ * Commit an automatic ED + ES LV or RV volume measurement pair to the store, freezing on the ED
+ * traced frame so the endocardial contour is immediately visible for visual inspection.
+ */
+export function commitAutoChamberVolume(res: AutoChamberVolumeSuccess): void {
+  const st = useSimStore.getState();
+  const isLv = res.chamber === 'lv';
+  if (isLv && st.error === OBLIQUE_A2C.message) st.setError(null);
+  const edSpec = specFor(isLv ? 'lv-edv-simpson' : 'rv-edv');
+  const esSpec = specFor(isLv ? 'lv-esv-simpson' : 'rv-esv');
+  const now = new Date().toISOString();
+  const baseId = Date.now().toString(36);
+  // Both phases come from one beat of one cine run: the link lets the report pair exactly these two traces.
+  const jointCaptureId = `${res.chamber}-${baseId}-${res.ed.frameId}-${res.es.frameId}`;
+
+  const buildRecord = (
+    snap: AutoChamberFrameSnapshot,
+    spec: ReturnType<typeof specFor>,
+    phaseTag: 'ed' | 'es',
+  ): Measurement => {
+    const acquiredMode = snap.acquisition.modality;
+    const modality = acquiredMode === 'color' ? '2d' : acquiredMode;
+    const trueL =
+      isLv && st.lvLengthCm !== null
+        ? phaseTag === 'es'
+          ? st.lvLengthCm - 1.2
+          : st.lvLengthCm
+        : undefined;
+    const technique = spec
+      ? evaluateTechnique(spec, {
+          modality: acquiredMode,
+          viewId: snap.viewId,
+          viewScore: snap.viewScore,
+          phase: snap.phase,
+          phaseMarks: snap.acquisition.phaseMarks ?? st.phaseMarks,
+          gate: null,
+          segmentStructures: snap.interiorStructures,
+          cutByDepth: snap.cutByDepth,
+          longAxisCm: snap.longAxisCm,
+          trueLongAxisCm: trueL,
+          userAssisted: true,
+        })
+      : null;
+
+    return {
+      id: `m${baseId}${phaseTag}${Math.floor(Math.random() * 1e3)}`,
+      kind: 'volume',
+      measurementId: spec ? spec.id : null,
+      technique,
+      label: spec ? spec.label : isLv ? 'Volumen VI auto' : 'Volumen VD auto',
+      value: snap.volumeMl,
+      units: 'mL',
+      modality,
+      sourceViewId: snap.viewId,
+      viewScore: snap.viewScore,
+      frameId: snap.frameId,
+      phase: snap.phase,
+      timeS: snap.timeS,
+      geometry: snap.contourPx,
+      captureSector: { ...snap.sector },
+      acquisition: snap.acquisition,
+      beatIndex: snap.beatIndex,
+      rrS: res.rrS,
+      jointCaptureId,
+      derived: {
+        areaCm2: snap.areaCm2,
+        longAxisCm: snap.longAxisCm,
+        efPct: res.efPct,
+        ...(isLv ? {} : { facPct: res.facPct }),
+      },
+      imageQualityScore: snap.gainScore,
+      userAssisted: true,
+      referenceGuidelineIds: spec ? spec.referenceIds : ['ase-eacvi-chamber-2015'],
+      createdAt: now,
+    };
+  };
+
+  if (!st.frozen) st.toggleFreeze();
+  st.addMeasurement(buildRecord(res.ed, edSpec, 'ed'));
+  st.addMeasurement(buildRecord(res.es, esSpec, 'es'));
+  // For RV, also commit the ASE basal end-diastolic diameter caliper on the same ED frame.
+  if (!isLv && res.rvBasal) {
+    const basalSpec = specFor('rv-basal');
+    const acquiredMode = res.ed.acquisition.modality;
+    const modality = acquiredMode === 'color' ? '2d' : acquiredMode;
+    const basalTech = basalSpec
+      ? evaluateTechnique(basalSpec, {
+          modality: acquiredMode,
+          viewId: res.ed.viewId,
+          viewScore: res.ed.viewScore,
+          phase: res.ed.phase,
+          phaseMarks: res.ed.acquisition.phaseMarks ?? st.phaseMarks,
+          gate: null,
+          segmentStructures: res.rvBasal.segmentStructures,
+          segmentEndsOutside: res.rvBasal.segmentEndsOutside,
+          userAssisted: true,
+        })
+      : null;
+    st.addMeasurement({
+      id: `m${baseId}rvb${Math.floor(Math.random() * 1e3)}`,
+      kind: 'linear',
+      measurementId: basalSpec ? basalSpec.id : 'rv-basal',
+      technique: basalTech,
+      label: basalSpec ? basalSpec.label : 'Diámetro basal del VD',
+      value: res.rvBasal.valueCm,
+      units: 'cm',
+      modality,
+      sourceViewId: res.ed.viewId,
+      viewScore: res.ed.viewScore,
+      frameId: res.ed.frameId,
+      phase: res.ed.phase,
+      timeS: res.ed.timeS,
+      geometry: [res.rvBasal.aPx, res.rvBasal.bPx],
+      captureSector: { ...res.ed.sector },
+      acquisition: res.ed.acquisition,
+      beatIndex: res.ed.beatIndex,
+      rrS: res.rrS,
+      imageQualityScore: res.ed.gainScore,
+      userAssisted: true,
+      referenceGuidelineIds: basalSpec
+        ? basalSpec.referenceIds
+        : ['ase-eacvi-chamber-2015', 'ase-right-heart-2025'],
+      createdAt: now,
+    });
+  }
+  // Jump strictly by ED frameId so the overlaid contour stays aligned even if live frames elapsed during the RPC.
+  useSimStore.getState().jumpCinePhase('ed', res.ed.frameId, true);
+}
+
+function frameStillCurrent(a: FrameAcquisition, current: () => boolean) {
+  const st = useSimStore.getState();
+  const live = !st.frozen;
+  return current() && (a.sessionEpoch === undefined || a.sessionEpoch === st.sessionEpoch) &&
+    (a.caseId === undefined || a.caseId === st.caseId) &&
+    (!live || (sameAcquisitionPose(a, st) && a.settings.zoom === st.settings.zoom));
+}
+
+/** Request automatic 2D LV or RV volume & ejection fraction calculation over the current cine loop. */
+export async function runAutoChamberVolume(chamber: ChamberId, current = () => true, expectedView?: ChamberView): Promise<AutoChamberVolumeResult> {
+  const res = await frameBus.request({ kind: 'autoChamberVolume', chamber, expectedView });
+  if (!res || res.kind !== 'autoChamberVolume') {
+    return {
+      ok: false,
+      chamber,
+      reason: 'no-frame',
+      message: 'El simulador no respondió a la solicitud de volumen automático.',
+    };
+  }
+  if (res.result.ok) {
+    if (!frameStillCurrent(res.result.ed.acquisition, current)) return { ok: false, chamber, reason: 'incomplete-cycle', message: 'La adquisición cambió. Repite la medición sobre el nuevo cine.' };
+    commitAutoChamberVolume(res.result);
+  }
+  return res.result;
+}
+
+/**
+ * Commit an automatic end-systolic LA Simpson volume measurement to the store and freeze on the
+ * ES frame so the traced atrial contour is immediately visible and drag-editable.
+ */
+function commitAtrialTrace(res: AutoLaVolumeSuccess | Extract<AutoRaAreaResult, { ok: true }>): void {
+  const isVolume = 'volumeMl' in res;
+  const id = isVolume ? 'la-volume' : 'ra-area';
+  const st = useSimStore.getState();
+  const spec = specFor(id)!;
+  const acquiredMode = res.acquisition.modality;
+  const modality = acquiredMode === 'color' ? '2d' : acquiredMode;
+  const technique = spec
+    ? evaluateTechnique(spec, {
+        modality: acquiredMode,
+        viewId: res.viewId,
+        viewScore: res.viewScore,
+        phase: res.phase,
+        phaseMarks: res.acquisition.phaseMarks ?? st.phaseMarks,
+        gate: null,
+        segmentStructures: res.interiorStructures,
+        cutByDepth: res.cutByDepth,
+        userAssisted: true,
+      })
+    : null;
+
+  if (!st.frozen) st.toggleFreeze();
+  st.addMeasurement({
+    id: `m${Date.now().toString(36)}${id}${Math.floor(Math.random() * 1e3)}`,
+    kind: spec.kind,
+    measurementId: id,
+    technique,
+    label: spec.label,
+    value: isVolume ? res.volumeMl : res.areaCm2,
+    units: spec.units,
+    modality,
+    sourceViewId: res.viewId,
+    viewScore: res.viewScore,
+    frameId: res.frameId,
+    phase: res.phase,
+    timeS: res.timeS,
+    geometry: res.contourPx,
+    captureSector: { ...res.sector },
+    acquisition: res.acquisition,
+    beatIndex: res.beatIndex,
+    rrS: res.rrS,
+    derived: {
+      ...(isVolume ? { areaCm2: res.areaCm2 } : {}),
+      longAxisCm: res.longAxisCm,
+    },
+    imageQualityScore: res.gainScore,
+    userAssisted: true,
+    referenceGuidelineIds: spec ? spec.referenceIds : ['ase-eacvi-chamber-2015'],
+    createdAt: new Date().toISOString(),
+  });
+  useSimStore.getState().jumpCinePhase('es', res.frameId, true);
+}
+
+export function commitAutoLaVolume(res: AutoLaVolumeSuccess): void {
+  commitAtrialTrace(res);
+}
+
+export async function runAutoRaArea(current = () => true): Promise<AutoRaAreaResult> {
+  const reply = await frameBus.request({ kind: 'autoRaArea' });
+  if (reply?.kind !== 'autoRaArea') return { ok: false, reason: 'no-frame', message: 'Adquiere un cine de la AD.' };
+  const res = reply.result;
+  if (res.ok) {
+    if (!frameStillCurrent(res.acquisition, current)) return { ok: false, reason: 'incomplete-cycle', message: 'La adquisición cambió. Repite la medición.' };
+    commitAtrialTrace(res);
+  }
+  return res;
+}
+
+/** Request automatic 2D end-systolic LA volume tracing (A4C / A2C) over the current cine loop. */
+export async function runAutoLaVolume(current = () => true): Promise<AutoLaVolumeResult> {
+  const res = await frameBus.request({ kind: 'autoLaVolume' });
+  if (!res || res.kind !== 'autoLaVolume') {
+    return {
+      ok: false,
+      reason: 'no-frame',
+      message: 'El simulador no respondió al cálculo automático del volumen de AI.',
+    };
+  }
+  if (res.result.ok) {
+    if (!frameStillCurrent(res.result.acquisition, current)) return { ok: false, reason: 'incomplete-cycle', message: 'La adquisición cambió. Repite la medición sobre el nuevo cine.' };
+    commitAutoLaVolume(res.result);
+  }
+  return res.result;
+}
+
+/**
+ * Commit the automatic PLAX linear caliper batch (ED: IVSd/LVEDD/LVPWd/Ao root, mid-systole: LVOT,
+ * ES: LVESD/LA AP) and freeze on the ED frame so the calipers are immediately visible and editable.
+ */
+export function commitAutoPlax(res: AutoPlaxSuccess): void {
+  const st = useSimStore.getState();
+  const now = new Date().toISOString();
+  const baseId = Date.now().toString(36);
+
+  if (!st.frozen) st.toggleFreeze();
+  res.calipers.forEach((c, idx) => {
+    const spec = specFor(c.measurementId);
+    const acquiredMode = c.acquisition.modality;
+    const modality = acquiredMode === 'color' ? '2d' : acquiredMode;
+    const technique = spec
+      ? evaluateTechnique(spec, {
+          modality: acquiredMode,
+          viewId: c.viewId,
+          viewScore: c.viewScore,
+          phase: c.phase,
+          phaseMarks: c.acquisition.phaseMarks ?? st.phaseMarks,
+          gate: null,
+          segmentStructures: c.segmentStructures,
+          segmentEndsOutside: c.segmentEndsOutside,
+          userAssisted: true,
+        })
+      : null;
+
+    st.addMeasurement({
+      id: `m${baseId}p${idx}${Math.floor(Math.random() * 1e3)}`,
+      kind: 'linear',
+      measurementId: spec ? spec.id : c.measurementId,
+      technique,
+      label: spec ? spec.label : c.measurementId,
+      value: c.valueCm,
+      units: 'cm',
+      modality,
+      sourceViewId: c.viewId,
+      viewScore: c.viewScore,
+      frameId: c.frameId,
+      phase: c.phase,
+      timeS: c.timeS,
+      geometry: [c.aPx, c.bPx],
+      captureSector: { ...c.sector },
+      acquisition: c.acquisition,
+      beatIndex: c.beatIndex,
+      rrS: c.rrS,
+      ...(c.measurementId === 'lvot-diameter'
+        ? { derived: { areaCm2: circularArea(c.valueCm) },
+          ...(res.lvotSweep && res.lvotSweep.status !== 'eccentric' ? { lvotDiameterPlane: res.lvotSweep.status } : {}) }
+        : {}),
+      imageQualityScore: c.gainScore,
+      userAssisted: true,
+      referenceGuidelineIds: spec ? spec.referenceIds : ['ase-eacvi-chamber-2015'],
+      createdAt: now,
+    });
+  });
+
+  useSimStore.getState().jumpCinePhase('ed', res.edFrameId);
+}
+
+/** Request automatic 2D PLAX linear dimensions across ED, mid-systole, and ES over the cine loop. */
+export async function runAutoPlax(current = () => true, save: boolean | 'preview' | { peers: LvotCut[] } = false): Promise<AutoPlaxResult> {
+  const res = await frameBus.request({ kind: 'autoPlax' });
+  if (!res || res.kind !== 'autoPlax') {
+    return {
+      ok: false,
+      reason: 'no-frame',
+      message: 'El simulador no respondió a las mediciones automáticas en PLAX.',
+    };
+  }
+  if (res.result.ok) {
+    if (!current() || res.result.calipers.some(c => !frameStillCurrent(c.acquisition, current) ||
+      (c.acquisition.anatomy !== undefined && c.acquisition.anatomy !== useSimStore.getState().anatomy))) {
+      return { ok: false, reason: 'incomplete-cycle', message: 'La adquisición PLAX cambió. Repite la medición sobre el cine actual.' };
+    }
+    if (save === 'preview' || (save === true && res.result.aorticRootClipped)) return res.result;
+    let result = res.result;
+    if (typeof save === 'object' && result.lvotSweep && result.calipers.some(c => c.measurementId === 'lvot-diameter')) {
+      const sweep = compareLvotCuts(result.lvotSweep, save.peers);
+      result = { ...result, lvotSweep: sweep };
+      if (sweep.status === 'eccentric') {
+        result = { ...result, lvotLimit: 'eccentric', midSysFrameId: null,
+          calipers: result.calipers.filter(c => c.measurementId !== 'lvot-diameter') };
+        if (!result.calipers.length) return {ok:false, reason:'no-calipers', message:'Reencuadra el TSVI en el plano más amplio del barrido.'};
+      }
+    }
+    commitAutoPlax(result);
+    return result;
+  }
+  return res.result;
+}
+
+/**
+ * Commit an automatic 2D subcostal IVC lumen caliper (`ivc-diameter` or `ivc-diameter-inspiration`)
+ * and freeze on the measured frame so the endpoints are immediately visible and drag-editable.
+ */
+export function commitAutoIvc(res: AutoIvcSuccess): void {
+  const st = useSimStore.getState();
+  const spec = specFor(res.measurementId);
+  const acquiredMode = res.acquisition.modality;
+  const modality = acquiredMode === 'color' ? '2d' : acquiredMode;
+  const technique = spec
+    ? evaluateTechnique(spec, {
+        modality: acquiredMode,
+        viewId: res.viewId,
+        viewScore: res.viewScore,
+        phase: res.phase,
+        phaseMarks: res.acquisition.phaseMarks ?? st.phaseMarks,
+        gate: null,
+        segmentStructures: res.segmentStructures,
+        segmentEndsOutside: res.segmentEndsOutside,
+        userAssisted: true,
+      })
+    : null;
+
+  if (!st.frozen) st.toggleFreeze();
+  st.addMeasurement({
+    id: `m${Date.now().toString(36)}ivc${Math.floor(Math.random() * 1e3)}`,
+    kind: 'linear',
+    measurementId: spec ? spec.id : res.measurementId,
+    technique,
+    label: spec ? spec.label : 'Diámetro de la VCI',
+    value: res.valueCm,
+    units: 'cm',
+    modality,
+    sourceViewId: res.viewId,
+    viewScore: res.viewScore,
+    frameId: res.frameId,
+    phase: res.phase,
+    timeS: res.timeS,
+    geometry: [res.aPx, res.bPx],
+    captureSector: { ...res.sector },
+    acquisition: res.acquisition,
+    beatIndex: res.beatIndex,
+    rrS: res.rrS,
+    imageQualityScore: res.gainScore,
+    userAssisted: true,
+    referenceGuidelineIds: spec ? spec.referenceIds : ['ase-right-heart-2025'],
+    createdAt: new Date().toISOString(),
+  });
+  useSimStore.getState().jumpCinePhase('ed', res.frameId);
+}
+
+/** Request automatic 2D subcostal IVC lumen measurement from the displayed frame. */
+export async function runAutoIvc(respiratoryCine = false, current = () => true): Promise<AutoIvcResult> {
+  const res = await frameBus.request({ kind: 'autoIvc', respiratoryCine });
+  if (!res || res.kind !== 'autoIvc') {
+    return {
+      ok: false,
+      reason: 'no-frame',
+      message: 'El simulador no respondió a la medición automática de la VCI.',
+    };
+  }
+  if (res.result.ok) {
+    const acquisition = res.result.acquisition;
+    const st = useSimStore.getState();
+    if (!frameStillCurrent(acquisition, current) ||
+        (!st.frozen && acquisition.patient.respiration !== st.patient.respiration)) {
+      return { ok: false, reason: 'no-frame', message: 'La adquisición de la cava cambió. Repite la medición.' };
+    }
+    commitAutoIvc(res.result);
+  }
+  return res.result;
+}
+
+/**
+ * Locate the LVOT PW sample volume from the rendered 2D polar frame (~0.5 cm proximal to the AV),
+ * snap the cursor/gate there, and switch to live PW Doppler so the LVOT spectrum sweeps immediately.
+ */
+export async function runAutoLvotGate(
+  ejectionCine = false,
+  upstream = false,
+  selected?: Extract<AutoLvotGateResult, { ok: true }>,
+): Promise<AutoLvotGateResult> {
+  const res = selected
+    ? { kind: 'autoLvotGate' as const, result: selected }
+    : await frameBus.request({ kind: 'autoLvotGate', ejectionCine, upstream });
+  if (!res || res.kind !== 'autoLvotGate') {
+    return {
+      ok: false,
+      reason: 'no-frame',
+      message: 'El simulador no respondió al intento de colocar el gate en el TSVI.',
+    };
+  }
+  if (res.result.ok) {
+    const st = useSimStore.getState();
+    st.setCursor(res.result.thetaRad, res.result.rCm);
+    if (st.modality !== 'pw') st.setModality('pw');
+    else if (st.frozen) st.toggleFreeze();
+    if (ejectionCine)
+      useSimStore.getState().setSpectral({ gateLengthCm: LVOT_GATE_LENGTH_CM, hprf: false });
+    // Shift the PW velocity window downward (`baselineShiftMps = -0.25`, raising the zero line)
+    // so negative apical LVOT ejection (~1.0–1.2 m/s away from probe) clears Nyquist without aliasing.
+    const after = useSimStore.getState();
+    const maxShift = Math.round(after.spectral.scaleMps * 80) / 100;
+    const shift = Math.max(-maxShift, Math.min(maxShift, -0.25));
+    if (after.spectral.baselineShiftMps > shift + 0.02) {
+      after.setSpectral({ baselineShiftMps: shift });
+    }
+  }
+  return res.result;
+}
+
+/**
+ * Pure-2D guided placement for clinical Doppler and M-mode targets (LVOT PW, Mitral E/A PW,
+ * TDI septal/lateral e′, TAPSE M-mode, TR CW): snaps cursor/gate from the rendered 2D polar frame,
+ * activates the target modality live, and sets a sensible baseline shift for aliasing headroom.
+ */
+export async function runAutoDopplerTarget(
+  target: DopplerTargetId,
+  ejectionCine = false,
+): Promise<AutoDopplerTargetResult> {
+  const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine });
+  if (!res || res.kind !== 'autoDopplerTarget') {
+    return {
+      ok: false,
+      target,
+      reason: 'no-frame',
+      message: 'El simulador no respondió al intento de posicionar el cursor.',
+    };
+  }
+  if (res.result.ok) {
+    const r = res.result;
+    const st = useSimStore.getState();
+    st.setCursor(r.thetaRad, r.rCm);
+    if (st.modality !== r.modality) st.setModality(r.modality);
+    else if (st.frozen) st.toggleFreeze();
+    if (r.recommendedBaselineShiftMps !== undefined && isSpectralModality(r.modality)) {
+      const after = useSimStore.getState();
+      const maxShift = Math.round(after.spectral.scaleMps * 80) / 100;
+      const shift = Math.max(-maxShift, Math.min(maxShift, r.recommendedBaselineShiftMps));
+      after.setSpectral({ baselineShiftMps: shift });
+    }
+  }
+  return res.result;
+}
+
+export function outflowWarning(failure: AutoTraceBeatFailure, exam: boolean) {
+  if (exam && ['mixed-jet', 'subvalvular-flow', 'unconfirmed-aortic-flow'].includes(failure.reason)) {
+    return 'La tira no permite identificar un espectro transaórtico medible. Revisa la adquisición.';
+  }
+  return failure.message;
+}
+
+/**
+ * Freeze the current spectral strip and automatically trace the newest complete systolic beat
+ * envelope (LVOT VTI in PW, or AV VTI if in CW), committing a full protocol measurement.
+ */
+export async function runAutoSpectralVti(
+  measurementId: 'lvot-vti' | 'av-vti' = 'lvot-vti',
+  current = () => true,
+): Promise<AutoTraceBeatResult> {
+  const st = useSimStore.getState();
+  const initialHud = useHudStore.getState().hud;
+  const acquiredMod = initialHud?.acquisition?.modality ?? st.modality;
+  const expectedMod = measurementId === 'av-vti' ? 'cw' : 'pw';
+  if (acquiredMod !== expectedMod) {
+    return {
+      ok: false,
+      reason: 'wrong-modality',
+      message:
+        measurementId === 'lvot-vti'
+          ? 'Activa Doppler pulsado (PW) sobre el TSVI para calcular el VTI automático.'
+          : 'Activa Doppler continuo (CW) sobre la válvula aórtica para calcular el VTI/Vmáx automático.',
+    };
+  }
+  await freezeAndAwaitStripSync(st);
+  const capture = displayedUltrasound()?.frame ?? useHudStore.getState().hud;
+  if (!capture?.frozen || capture.acquisition?.modality !== expectedMod ||
+      capture.acquisition.caseId !== st.caseId || capture.acquisition.sessionEpoch !== st.sessionEpoch) {
+    return { ok: false, reason: 'incomplete-beat', message: 'Espera a que se congele la tira y repite el trazado.' };
+  }
+  const res = await frameBus.request({
+    kind: 'autoTraceBeat',
+    outflow: measurementId === 'av-vti' ? 'aortic' : 'lvot',
+  });
+  if (!res || res.kind !== 'autoTraceBeat') {
+    return {
+      ok: false,
+      reason: 'incomplete-beat',
+      message: 'El simulador no respondió al cálculo automático de VTI.',
+    };
+  }
+  const live = useSimStore.getState();
+  const hud = displayedUltrasound()?.frame ?? useHudStore.getState().hud;
+  if (
+    !current() ||
+    live.sessionEpoch !== st.sessionEpoch ||
+    live.caseId !== st.caseId ||
+    live.mode !== st.mode ||
+    !live.frozen ||
+    !hud?.frozen || capture.frameId !== hud.frameId || capture.strip.acquisitionId !== hud.strip.acquisitionId ||
+    capture.strip.headTimeS !== hud.strip.headTimeS || capture.strip.width !== hud.strip.width
+  ) {
+    return {
+      ok: false,
+      reason: 'incomplete-beat',
+      message: 'La adquisición cambió durante el trazado. Repite la medición en la tira actual.',
+    };
+  }
+  if (measurementId === 'lvot-vti' && hud.gate?.pwEjection?.samSite === 'accelerating') {
+    return { ok: false, reason: 'accelerating-lvot',
+      message: st.mode === 'exam' ? 'Revisa la posición de la muestra del VTI del TSVI.' :
+        'La muestra incluye aceleración subaórtica. Retírala hacia el VI hasta obtener una envolvente de flujo laminar.' };
+  }
+  if (!res.result.ok) return { ...res.result, message: outflowWarning(res.result, st.mode === 'exam') };
+  const traced = res.result;
+  const view = res.pwEjectionView ?? hud.view;
+
+  if (hud.strip.kind !== 'spectral') {
+    return {
+      ok: false,
+      reason: 'wrong-modality',
+      message: 'No hay una tira espectral visible para registrar el VTI.',
+    };
+  }
+  const strip = hud.strip;
+  const spec = specFor(measurementId);
+  const modeNow = hud.acquisition?.modality ?? useSimStore.getState().modality;
+  const geometry = traced.velocitiesMps.map((v, i) => ({
+    x: strip.x + traced.x0 + i * traced.pixelsPerColumn,
+    y: stripYForValue(v, strip),
+  }));
+  const stateNow = useSimStore.getState();
+  const baseId = Date.now().toString(36);
+  const nowIso = new Date().toISOString();
+  stateNow.addMeasurement({
+    id: `m${baseId}${Math.floor(Math.random() * 1e4)}`,
+    kind: 'vti',
+    label: spec ? spec.label : 'VTI auto',
+    measurementId: spec ? spec.id : null,
+    technique: evaluateCapture(
+      spec,
+      res.pwEjectionView ? { ...hud, view } : hud,
+      modeNow,
+      hud.acquisition?.phaseMarks ?? stateNow.phaseMarks,
+      { userAssisted: true },
+    ),
+    value: traced.vtiCm,
+    units: 'cm',
+    modality: modeNow,
+    geometry,
+    captureStrip: { ...strip },
+    acquisition: hud.acquisition,
+    beatIndex: traced.beatIndex,
+    rrS: hud.rrS,
+    derived: {
+      vmaxMps: traced.vmaxMps,
+      meanGradientMmHg: traced.meanGradientMmHg,
+      peakGradientMmHg: traced.peakGradientMmHg,
+    },
+    frameId: hud.frameId,
+    phase: hud.phase,
+    timeS: hud.timeS,
+    sourceViewId: view?.bestViewId ?? null,
+    viewScore: view?.score ?? null,
+    imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
+    userAssisted: true,
+    referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
+    createdAt: nowIso,
+  });
+
+  // For transaortic CW auto-VTI, also record the drag-editable AV Vmax peak marker so continuity AVA,
+  // velocity ratio (DVI), and peak transaortic gradient populate in one clinical step.
+  if (measurementId === 'av-vti' && modeNow === 'cw' && geometry.length > 0) {
+    let peakIdx = 0;
+    let peakAbs = -1;
+    for (let i = 0; i < traced.velocitiesMps.length; i++) {
+      const av = Math.abs(traced.velocitiesMps[i]!);
+      if (av > peakAbs) {
+        peakAbs = av;
+        peakIdx = i;
+      }
+    }
+    const peakPt = geometry[peakIdx]!;
+    const vmaxSpec = specFor('av-vmax');
+    stateNow.addMeasurement({
+      id: `m${baseId}v${Math.floor(Math.random() * 1e3)}`,
+      kind: 'velocity',
+      label: vmaxSpec ? vmaxSpec.label : 'Vmax VAo',
+      measurementId: vmaxSpec ? vmaxSpec.id : 'av-vmax',
+      technique: evaluateCapture(
+        vmaxSpec,
+        hud,
+        modeNow,
+        hud.acquisition?.phaseMarks ?? stateNow.phaseMarks,
+        { userAssisted: true },
+      ),
+      value: traced.vmaxMps,
+      units: 'm/s',
+      modality: modeNow,
+      geometry: [peakPt],
+      captureStrip: { ...strip },
+      acquisition: hud.acquisition,
+      beatIndex: traced.beatIndex,
+      rrS: hud.rrS,
+      derived: { gradientMmHg: traced.peakGradientMmHg },
+      frameId: hud.frameId,
+      phase: hud.phase,
+      timeS: hud.timeS,
+      sourceViewId: hud.view?.bestViewId ?? null,
+      viewScore: hud.view?.score ?? null,
+      imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
+      userAssisted: true,
+      referenceGuidelineIds: vmaxSpec ? vmaxSpec.referenceIds : ['ase-eacvi-aortic-stenosis-2017'],
+      createdAt: nowIso,
+    });
+  }
+  return traced;
+}
+
+/**
+ * Freeze the active Doppler or M-mode strip and automatically measure Mitral E/A/TD, TDI e′,
+ * TR Vmax, or M-mode TAPSE purely from the rendered strip signal, committing drag-editable
+ * protocol measurements with full technique evaluation.
+ */
+export async function runAutoStripMeasure(
+  target: AutoStripMeasureTarget,
+  opts?: { tdiSite?: 'septal' | 'lateral'; trComparison?: Measurement['trComparison']; lvotSurvey?: Measurement['lvotSurvey']; current?: () => boolean },
+): Promise<AutoStripMeasureResult> {
+  const st = useSimStore.getState();
+  const initialHud = useHudStore.getState().hud;
+  const acquiredMod = initialHud?.acquisition?.modality ?? st.modality;
+  const modOk =
+    target === 'tapse'
+      ? acquiredMod === 'm-mode' || acquiredMod === 'cmm'
+      : target === 'tdi-e-prime' || target === 'rv-s-prime'
+        ? acquiredMod === 'tdi'
+        : target === 'mitral-mean-gradient' || target === 'tr-vmax' || target === 'ar-pht' || target === 'lvot-peak-velocity'
+          ? acquiredMod === 'cw'
+          : target === 'rvot-at'
+            ? acquiredMod === 'pw'
+            : acquiredMod === 'pw' || acquiredMod === 'cw';
+  if (!modOk) {
+    return {
+      ok: false,
+      target,
+      reason: 'wrong-modality',
+      message:
+        target === 'tapse'
+          ? 'Activa Modo M sobre el anillo tricuspídeo lateral para medir TAPSE automáticamente.'
+          : target === 'tdi-e-prime'
+            ? 'Activa Doppler tisular (TDI) sobre el anillo mitral para medir e′ automáticamente.'
+            : target === 'rv-s-prime'
+              ? 'Activa Doppler tisular (TDI) sobre el anillo tricuspídeo lateral para medir S′ VD.'
+              : target === 'mitral-mean-gradient' ? 'Adquiere el llenado mitral en CW.'
+              : target === 'lvot-peak-velocity' ? 'Activa CW y alinea el haz con el TSVI en A5C o A3C.'
+              : target === 'tr-vmax'
+                ? 'Activa Doppler continuo (CW) sobre la válvula tricúspide para medir Vmax IT.'
+                : target === 'ar-pht'
+                  ? 'Activa Doppler continuo (CW) sobre el chorro de IAo (A5C/A3C) para medir Vmax y PHT.'
+                  : target === 'mitral-pht'
+                    ? 'Activa Doppler continuo (CW) sobre el llenado mitral para medir PHT y gradiente medio.'
+                    : target === 'rvot-at'
+                      ? 'Activa Doppler pulsado (PW) en el TSVD / válvula pulmonar para medir el TAc pulmonar.'
+                      : 'Activa Doppler pulsado (PW) sobre las puntas mitrales para medir E / A / TD.',
+    };
+  }
+
+  if (target === 'lvot-peak-velocity' && !opts?.lvotSurvey && !['a5c','a3c'].includes(initialHud?.view?.bestViewId ?? '')) {
+    return {ok:false, target, reason:'no-signal', message:'Gradiente del TSVI no estimable. Adquiere un CW subaórtico desde A5C o A3C.'};
+  }
+
+  await freezeAndAwaitStripSync(st);
+
+  const res = await frameBus.request({ kind: 'autoMeasureStrip', target, checkScale:true });
+  if (!res || res.kind !== 'autoMeasureStrip') {
+    return {
+      ok: false,
+      target,
+      reason: 'incomplete-beat',
+      message: 'El simulador no respondió a la medición automática de la tira.',
+    };
+  }
+  if (!res.result.ok) return res.result;
+  if (useSimStore.getState().sessionEpoch !== st.sessionEpoch || (opts?.current && !opts.current()) ||
+      ((target === 'mitral-mean-gradient' || target === 'mitral-pht' || target === 'tr-vmax' || target === 'lvot-peak-velocity') && initialHud?.acquisition && useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== initialHud.acquisition.stripAcquisitionId)) {
+    return {ok:false, target, reason:'incomplete-beat', message:'La adquisición cambió durante la medición.'};
+  }
+
+  const hud = useHudStore.getState().hud;
+  const expectedKind = target === 'tapse' ? 'm-mode' : 'spectral';
+  if (!hud || hud.strip.kind !== expectedKind) {
+    return {
+      ok: false,
+      target,
+      reason: 'wrong-modality',
+      message: 'No hay una tira compatible visible para registrar la medición.',
+    };
+  }
+
+  const strip = hud.strip;
+  const stateNow = useSimStore.getState();
+  const modeNow = hud.acquisition?.modality ?? stateNow.modality;
+  const pm = hud.acquisition?.phaseMarks ?? stateNow.phaseMarks;
+  const baseId = Date.now().toString(36);
+  const nowIso = new Date().toISOString();
+
+  const pushRecord = (
+    suffix: string,
+    specId: string,
+    kind: Measurement['kind'],
+    value: number,
+    units: string,
+    geometry: { x: number; y: number }[],
+    beatIndex: number,
+    derived?: Record<string, number>,
+  ) => {
+    const spec = specFor(specId);
+    stateNow.addMeasurement({
+      id: `m${baseId}${suffix}${Math.floor(Math.random() * 1e3)}`,
+      kind,
+      label: spec ? spec.label : specId,
+      measurementId: spec ? spec.id : specId,
+      technique: evaluateCapture(spec, hud, modeNow, pm, { userAssisted: true, verifiedTrEnvelope: target === 'tr-vmax', verifiedMitralEnvelope: target === 'mitral-mean-gradient', verifiedLvotEnvelope: target === 'lvot-peak-velocity', lvotView: opts?.lvotSurvey?.view }),
+      value,
+      units,
+      modality: modeNow,
+      geometry,
+      captureStrip: { ...strip },
+      acquisition: hud.acquisition,
+      beatIndex,
+      rrS: out.target === 'mitral-mean-gradient' ? out.rrS : hud.rrS,
+      ...(out.target === 'mitral-mean-gradient' ? { mitralCwRhythm: loadCaseById(stateNow.caseId).rhythm.type } : {}),
+      ...(derived ? { derived } : {}),
+      ...(target === 'lvot-peak-velocity' && opts?.lvotSurvey ? {lvotSurvey:opts.lvotSurvey} : {}),
+      ...(target === 'tr-vmax' && opts?.trComparison ? {trComparison:opts.trComparison} : {}),
+      frameId: hud.frameId,
+      phase: hud.phase,
+      timeS: hud.timeS,
+      sourceViewId: opts?.lvotSurvey?.view ?? hud.view?.bestViewId ?? null,
+      viewScore: hud.view?.score ?? null,
+      imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
+      userAssisted: true,
+      referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
+      createdAt: nowIso,
+    });
+  };
+
+  const out = res.result;
+  if (out.target === 'mitral-inflow') {
+    const ePt = { x: strip.x + out.e.xPx, y: stripYForValue(out.e.velocityMps, strip) };
+    const eAbs = Math.abs(out.e.velocityMps);
+    pushRecord('e', 'mitral-e', 'velocity', eAbs, 'm/s', [ePt], out.beatIndex, {
+      gradientMmHg: 4 * eAbs * eAbs,
+    });
+    if (out.a) {
+      const aPt = { x: strip.x + out.a.xPx, y: stripYForValue(out.a.velocityMps, strip) };
+      const aAbs = Math.abs(out.a.velocityMps);
+      pushRecord('a', 'mitral-a', 'velocity', aAbs, 'm/s', [aPt], out.beatIndex, {
+        gradientMmHg: 4 * aAbs * aAbs,
+      });
+    }
+    if (out.dt) {
+      const p0 = { x: strip.x + out.dt.peakXPx, y: stripYForValue(out.dt.peakVelocityMps, strip) };
+      const p1 = { x: strip.x + out.dt.slopeXPx, y: stripYForValue(out.dt.slopeVelocityMps, strip) };
+      const dtCalc = computeDecelerationTime(p0, p1, strip);
+      if (dtCalc) {
+        pushRecord(
+          'dt',
+          'mitral-dt',
+          'time',
+          dtCalc.dtMs,
+          'ms',
+          [p0, p1, dtCalc.intercept],
+          out.beatIndex,
+          { peakMps: dtCalc.peakMps },
+        );
+      }
+    }
+    return out;
+  }
+
+  if (out.target === 'tdi-e-prime') {
+    const site = opts?.tdiSite ?? 'septal';
+    const specId = site === 'lateral' ? 'e-prime-lateral' : 'e-prime-septal';
+    const pt = { x: strip.x + out.ePrime.xPx, y: stripYForValue(out.ePrime.velocityMps, strip) };
+    const vMps = Math.abs(out.ePrime.velocityMps);
+    pushRecord('ep', specId, 'velocity', vMps * 100, 'cm/s', [pt], out.beatIndex, {
+      gradientMmHg: 4 * vMps * vMps,
+    });
+    return out;
+  }
+
+  if (out.target === 'rv-s-prime') {
+    const pt = { x: strip.x + out.sPrime.xPx, y: stripYForValue(out.sPrime.velocityMps, strip) };
+    const vMps = Math.abs(out.sPrime.velocityMps);
+    pushRecord('sp', 'rv-s-prime', 'velocity', vMps * 100, 'cm/s', [pt], out.beatIndex, {
+      gradientMmHg: 4 * vMps * vMps,
+    });
+    return out;
+  }
+
+  if (out.target === 'rvot-at') {
+    const yPeak = stripYForValue(out.peakVelocityMps, strip);
+    const yBase = stripYForValue(0, strip);
+    const p0 = { x: strip.x + out.onsetXPx, y: yBase };
+    const p1 = { x: strip.x + out.peakXPx, y: yPeak };
+    pushRecord('at', 'rvot-acceleration-time', 'time', out.atMs, 'ms', [p0, p1], out.beatIndex, {
+      vmaxMps: Math.abs(out.peakVelocityMps),
+      vtiCm: out.vtiCm,
+    });
+    return out;
+  }
+
+  if (out.target === 'lvot-peak-velocity') {
+    const pt = { x: strip.x + out.vmax.xPx, y: stripYForValue(out.vmax.velocityMps, strip) };
+    pushRecord(
+      'lvot',
+      out.target,
+      'velocity',
+      Math.abs(out.vmax.velocityMps),
+      'm/s',
+      [pt],
+      out.beatIndex,
+      {
+        peakGradientMmHg: out.vmax.peakGradientMmHg,
+        peakEjectionFraction: out.peakFraction,
+      },
+    );
+    return out;
+  }
+
+  if (out.target === 'tr-vmax') {
+    const pt = { x: strip.x + out.vmax.xPx, y: stripYForValue(out.vmax.velocityMps, strip) };
+    const vMps = Math.abs(out.vmax.velocityMps);
+    pushRecord('tr', 'tr-vmax', 'velocity', vMps, 'm/s', [pt], out.beatIndex, {
+      gradientMmHg: out.vmax.peakGradientMmHg,
+    });
+    return out;
+  }
+
+  if (out.target === 'ar-pht') {
+    const vPt = { x: strip.x + out.vmax.xPx, y: stripYForValue(out.vmax.velocityMps, strip) };
+    const vMps = Math.abs(out.vmax.velocityMps);
+    pushRecord('arv', 'ar-vmax', 'velocity', vMps, 'm/s', [vPt], out.beatIndex, {
+      gradientMmHg: out.vmax.peakGradientMmHg,
+    });
+    if (out.pht) {
+      const p0 = { x: strip.x + out.pht.peakXPx, y: stripYForValue(out.pht.peakVelocityMps, strip) };
+      const p1 = { x: strip.x + out.pht.slopeXPx, y: stripYForValue(out.pht.slopeVelocityMps, strip) };
+      const dtCalc = computeDecelerationTime(p0, p1, strip);
+      if (dtCalc) {
+        pushRecord(
+          'arp',
+          'ar-pht',
+          'time',
+          out.pht.phtMs,
+          'ms',
+          [p0, p1, dtCalc.intercept],
+          out.beatIndex,
+          { dtMs: dtCalc.dtMs, peakMps: dtCalc.peakMps },
+        );
+      }
+    }
+    return out;
+  }
+
+  if (out.target === 'mitral-mean-gradient') {
+    const points = out.velocitiesMps.map((v, i) => ({
+      x: strip.x + out.x0 + i * out.pixelsPerColumn, y: stripYForValue(v, strip),
+    }));
+    pushRecord('mv', 'mitral-vti', 'vti', out.vtiCm, 'cm', points, out.beatIndex,
+      {meanGradientMmHg: out.meanGradientMmHg, fillingTimeS: out.fillingTimeS});
+    return out;
+  }
+
+  if (out.target === 'mitral-pht') {
+    if (out.pht) {
+      const p0 = { x: strip.x + out.pht.peakXPx, y: stripYForValue(out.pht.peakVelocityMps, strip) };
+      const p1 = { x: strip.x + out.pht.slopeXPx, y: stripYForValue(out.pht.slopeVelocityMps, strip) };
+      const dtCalc = computeDecelerationTime(p0, p1, strip);
+      if (dtCalc) {
+        const phtMs = dtCalc.dtMs * 0.29;
+        pushRecord(
+          'mp',
+          'mitral-pht',
+          'time',
+          phtMs,
+          'ms',
+          [p0, p1, dtCalc.intercept],
+          out.beatIndex,
+          {
+            dtMs: dtCalc.dtMs,
+            mvaCm2: 220 / Math.max(1, phtMs),
+            ...(out.meanGradientMmHg !== undefined ? {meanGradientMmHg: out.meanGradientMmHg} : {}),
+          },
+        );
+      }
+    }
+    return out;
+  }
+
+  // target === 'tapse'
+  const edPt = { x: strip.x + out.ed.xPx, y: stripYForValue(out.ed.depthCm, strip) };
+  const esPt = { x: strip.x + out.es.xPx, y: stripYForValue(out.es.depthCm, strip) };
+  pushRecord('tp', 'tapse', 'linear', out.tapseCm, 'cm', [edPt, esPt], out.beatIndex);
+  return out;
+}

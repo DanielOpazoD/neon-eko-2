@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lectura ciega del ventrículo derecho</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111921;color:#ecf3f7;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1030px;margin:auto;padding:16px}h1{font-size:1.35rem;margin:0}p{margin:.45em 0 .8em}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:16px}.image{background:#000;position:relative;align-self:start}
+.image img{display:block;width:100%;height:auto}.image canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+button,select{color:#f4f8fc;border:1px solid #6f8999;background:#243747;border-radius:4px;padding:7px 10px;font:inherit;cursor:pointer}
+button:disabled{opacity:.48;cursor:default}button[aria-pressed=true]{background:#145779;border-color:#8edaff}
+button:focus-visible,select:focus-visible{outline:3px solid #ffdd7a}nav,.buttons{display:flex;gap:6px;flex-wrap:wrap;margin:.5em 0}
+label,select{display:block}select{margin:.3em 0;width:100%}#status{min-height:2.8em;color:#a9dfec}#progress{color:#bad5e4}
+@media(max-width:700px){.layout{grid-template-columns:1fr}main{padding:10px}}
+</style>
+<main>
+<h1>Lectura ciega del ventrículo derecho</h1>
+<p>Revisa el latido y traza desde la inserción tricuspídea lateral, por la pared libre y el ápex hasta la inserción septal. Incluye las trabeculaciones en la cavidad. Si el borde se pierde, registra el tramo ilegible.</p>
+<div id="progress"></div>
+<nav aria-label="Fase"><button data-mode="cine">Cine</button><button data-mode="ed">Telediástole</button><button data-mode="es">Telesístole</button></nav>
+<div class="layout"><div class="image"><img id="picture" alt="Sector ecográfico"><canvas id="trace" hidden aria-label="Trazado manual sobre la fase seleccionada"></canvas></div>
+<aside><div id="status" role="status"></div>
+<div id="tools"><div class="buttons"><button id="undo">Deshacer punto</button><button id="close">Cerrar contorno</button></div>
+<label for="missing">Tramo ilegible</label>
+<select id="missing"><option value="">Seleccionar…</option><option>Pared libre</option><option>Septo o inserción septal</option><option>Inserción tricuspídea lateral</option><option>Ápex</option><option>Varios tramos</option></select>
+</div>
+<nav aria-label="Casos"><button id="prev">Anterior</button><button id="next">Siguiente</button></nav>
+<button id="save">Descargar respuestas</button>
+<p>Los primeros 32 cines corresponden al bloque principal. Puedes hacer una pausa y volver a este archivo. Descarga una copia al terminar cada bloque de ocho.</p>
+</aside></div>
+</main>
+<script>
+'use strict';
+const kit=/*DATOS*/null;
+const get=id=>document.getElementById(id);
+const prefix='eko-lectura-vd-'+kit.edicion+'-'+kit.lector;
+let session={index:0,answers:{}}, warning='';
+try{const old=JSON.parse(localStorage.getItem(prefix));if(old&&old.answers&&Number.isInteger(old.index)&&old.index>=0&&old.index<kit.orden.length)session=old;}catch{}
+let mode='cine',generation=0;
+const canvas=get('trace'),pic=get('picture'),ctx=canvas.getContext('2d');
+function persist(){try{localStorage.setItem(prefix,JSON.stringify(session));}catch{warning='Usa la descarga para guardar.';}}
+function code(){return kit.orden[session.index];}
+function answer(){const pair=session.answers[code()]??={};return pair[mode]??={puntos:[],cerrado:false,ilegible:''};}
+function areaPx(p){
+ let sum=0;
+ for(let i=0;i<p.length;i++){const a=p[i],b=p[(i+1)%p.length];sum+=a[0]*b[1]-a[1]*b[0];}
+ return Math.abs(sum)/2;
+}
+function message(){if(mode==='cine')return 'Selecciona una fase para trazar.';const a=answer();
+ if(a.ilegible)return 'Tramo ilegible registrado.';if(a.cerrado)return 'Contorno guardado.';if(a.puntos.length>=3&&areaPx(a.puntos)<1)return 'El contorno aún no encierra un área.';return 'Marca la pared con puntos y cierra el contorno.';}
+function draw(){
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ if(mode!=='cine'){
+  const a=answer(),pts=a.puntos;
+  if(pts.length){ctx.beginPath();pts.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));if(a.cerrado)ctx.closePath();ctx.strokeStyle='#62e6ce';ctx.lineWidth=1.5;ctx.stroke();
+   for(const [x,y] of pts){ctx.beginPath();ctx.arc(x,y,2,0,2*Math.PI);ctx.fillStyle='#ffe08f';ctx.fill();}}
+  get('undo').disabled=!(pts.length||a.ilegible);
+  get('close').disabled=pts.length<3||areaPx(pts)<1||a.cerrado||!!a.ilegible;
+  get('missing').value=a.ilegible;
+ }
+ get('status').textContent=message()+' '+warning;
+}
+function show(){
+ const serial=++generation;
+ canvas.hidden=true;get('tools').hidden=mode==='cine';
+ document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
+ get('progress').textContent=kit.lector+' · Bloque '+(1+Math.floor(session.index/8))+' de 8 · Cine '+(session.index+1)+' de '+kit.orden.length;
+ get('prev').disabled=session.index===0;get('next').disabled=session.index===kit.orden.length-1;
+ pic.onload=()=>{if(serial!==generation)return;canvas.width=pic.naturalWidth;canvas.height=pic.naturalHeight;canvas.hidden=mode==='cine';draw();};
+ pic.onerror=()=>{get('status').textContent='Falta la imagen. Extrae todo el ZIP y abre index.html.';};
+ pic.src='imagenes/'+code()+'-'+mode+(mode==='cine'?'.webp':'.png');draw();
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;show();});
+canvas.onpointerdown=e=>{
+ if(mode==='cine'||e.button!==0||!e.isPrimary)return;const a=answer();if(a.cerrado||a.ilegible)return;
+ const box=canvas.getBoundingClientRect();a.puntos.push([(e.clientX-box.left)*canvas.width/box.width,(e.clientY-box.top)*canvas.height/box.height]);persist();draw();
+};
+get('close').onclick=()=>{answer().cerrado=true;persist();draw();};
+get('undo').onclick=()=>{const a=answer();if(a.ilegible)a.ilegible='';else if(a.cerrado)a.cerrado=false;else a.puntos.pop();persist();draw();};
+get('missing').onchange=e=>{const a=answer();a.ilegible=e.target.value;a.cerrado=false;persist();draw();};
+for(const [id,step] of [['next',1],['prev',-1]])get(id).onclick=()=>{session.index+=step;mode='cine';persist();show();};
+get('save').onclick=()=>{
+ const blob=new Blob([JSON.stringify({edicion:kit.edicion,lector:kit.lector,respuestas:session.answers},null,2)],{type:'application/json'});
+ const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=kit.lector+'-'+kit.edicion+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+show();
+</script>
+</html>

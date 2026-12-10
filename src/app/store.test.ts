@@ -1,0 +1,543 @@
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { parsePrefs, pickPrefs, PERSISTED_PREF_KEYS } from './prefs';
+import {
+  START_PROBE,
+  imageSegmentsOn,
+  navigatorLayers,
+  segmentLayerOn,
+  useHudStore,
+  useSimStore,
+} from './store';
+import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
+import { SPECTRAL_MODE_DEFAULTS } from '@/simulator/doppler/spectral/spectrum';
+import type { FrameAcquisition, PhaseMarks, SimOutput, SimRequest } from '@/simulator/core/protocol';
+import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
+import { frameOfSession } from './store/helpers';
+import { frameBus } from './frameBus';
+import { buildInput } from './useSimulation';
+import { nudgedControl } from '@/simulator/probe/pose';
+import type { Measurement } from '@/simulator/measurements/types';
+
+describe('UI preferences schema (prefs.ts)', () => {
+  it('accepts valid keys, strips unknown keys, and drops wrong-typed entries without throwing', () => {
+    assert.deepEqual(parsePrefs(null), {});
+    assert.deepEqual(parsePrefs('corrupt'), {});
+    assert.deepEqual(parsePrefs([1, 2, 3]), {});
+
+    const parsed = parsePrefs({
+      showTorso: false,
+      consoleTab: 'doppler',
+      segmentModel: 'LV_16',
+      roomMode: true,
+      // wrong types -> must be dropped individually
+      showHud: 'yes',
+      consoleTabInvalid: 'nope',
+      navSkin: 123,
+      // unknown / legacy keys -> must be dropped
+      legacyFlag: true,
+      guidanceOpen: true, // explicitly non-persisted
+    });
+
+    assert.equal(parsed.showTorso, false);
+    assert.equal(parsed.consoleTab, 'doppler');
+    assert.equal(parsed.segmentModel, 'LV_16');
+    assert.equal(parsed.roomMode, true);
+    assert.equal('showHud' in parsed, false);
+    assert.equal('navSkin' in parsed, false);
+    assert.equal('legacyFlag' in parsed, false);
+    assert.equal('guidanceOpen' in parsed, false);
+  });
+
+  it('pickPrefs extracts only the persisted key set from UiPrefs', () => {
+    const ui = useSimStore.getState().ui;
+    const picked = pickPrefs(ui);
+    assert.deepEqual(Object.keys(picked).sort(), [...PERSISTED_PREF_KEYS].sort());
+    assert.equal(ui.devMode, false);
+    assert.equal(ui.tutorialDone, true);
+  });
+
+  it('disabling devMode automatically closes devPanel, showPhysics, reviewMode and dev console tabs', () => {
+    const s = useSimStore.getState();
+    s.setUi({
+      devMode: true,
+      devPanel: true,
+      showPhysics: true,
+      reviewMode: true,
+      consoleTab: 'lab',
+    });
+    assert.equal(useSimStore.getState().ui.devMode, true);
+    assert.equal(useSimStore.getState().ui.devPanel, true);
+    assert.equal(useSimStore.getState().ui.consoleTab, 'lab');
+
+    useSimStore.getState().setUi({ devMode: false });
+    const after = useSimStore.getState().ui;
+    assert.equal(after.devMode, false);
+    assert.equal(after.devPanel, false);
+    assert.equal(after.showPhysics, false);
+    assert.equal(after.reviewMode, false);
+    assert.equal(after.consoleTab, 'adquirir');
+  });
+
+  it('automatically switches patient posture to subcostal-supine on subcostal presets and restores left-lateral on transthoracic views', () => {
+    const s = useSimStore.getState();
+    s.setMode('sandbox');
+    s.setPatient({ position: 'left-lateral', respiration: 'expiration' });
+
+    s.startPresetView('subcostal-ivc');
+    assert.equal(useSimStore.getState().patient.position, 'subcostal-supine');
+
+    s.startPresetView('plax');
+    assert.equal(useSimStore.getState().patient.position, 'left-lateral');
+
+    // Exam mode must never auto-switch posture via preset views
+    s.setMode('exam');
+    s.setPatient({ position: 'left-lateral' });
+    s.startPresetView('subcostal-ivc');
+    assert.equal(useSimStore.getState().patient.position, 'left-lateral');
+    s.setMode('sandbox');
+  });
+});
+
+describe('SimStore clamping, cine controls, modality memory and exam policy', () => {
+  beforeEach(() => {
+    // Reset to clean sandbox defaults before every test
+    const s = useSimStore.getState();
+    s.setMode('sandbox');
+    s.loadCase('normal-excellent-window');
+    s.setModality('2d');
+    s.setSettings({ ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] });
+    s.setUi({
+      imageSegments: false,
+      navSegments: false,
+      devPanel: false,
+      showPhysics: false,
+      reviewMode: false,
+    });
+    useHudStore.getState().setHud(null);
+  });
+
+  it('clamps acquisition settings including SRI, spatialCompound, TGC and focus <= depth', () => {
+    const s = useSimStore.getState();
+    s.setSettings({
+      depthCm: 100,
+      sectorDeg: 10,
+      gainDb: 99,
+      dynamicRangeDb: 5,
+      frequencyMHz: 9,
+      focusCm: 50,
+      persistence: 2,
+      sri: 1.8,
+      spatialCompound: -0.5,
+      zoom: 10,
+    });
+    let st = useSimStore.getState().settings;
+    assert.equal(st.depthCm, 30);
+    assert.equal(st.sectorDeg, 30);
+    assert.equal(st.gainDb, 30);
+    assert.equal(st.dynamicRangeDb, 30);
+    assert.equal(st.frequencyMHz, 5);
+    assert.equal(st.focusCm, 30);
+    assert.equal(st.persistence, 0.9);
+    assert.equal(st.sri, 1);
+    assert.equal(st.spatialCompound, 0);
+    assert.equal(st.zoom, 2.5);
+
+    // Reducing depth pulls focus inward
+    useSimStore.getState().setSettings({ depthCm: 10 });
+    st = useSimStore.getState().settings;
+    assert.equal(st.depthCm, 10);
+    assert.ok(st.focusCm <= 10);
+
+    // TGC per-band clamp & reset
+    useSimStore.getState().setTgc(2, 40);
+    useSimStore.getState().setTgc(5, -40);
+    assert.equal(useSimStore.getState().settings.tgcDb[2], 15);
+    assert.equal(useSimStore.getState().settings.tgcDb[5], -15);
+    useSimStore.getState().resetTgc();
+    assert.deepEqual(useSimStore.getState().settings.tgcDb, [0, 0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it('clamps probe position/angles and wraps rotationDeg into [-180, 180)', () => {
+    useSimStore.getState().setProbe({
+      u: 50,
+      v: -50,
+      rotationDeg: 270,
+      tiltDeg: 120,
+      rockDeg: -120,
+      pressure: 3,
+    });
+    const p = useSimStore.getState().probe;
+    assert.equal(p.u, 14);
+    assert.equal(p.v, -12);
+    assert.equal(p.rotationDeg, -90);
+    assert.equal(p.tiltDeg, 70);
+    assert.equal(p.rockDeg, -60);
+    assert.equal(p.pressure, 1);
+
+    useSimStore.getState().resetProbe();
+    assert.deepEqual(useSimStore.getState().probe, START_PROBE);
+  });
+
+  it('opens subcostal four-chamber at 2 MHz and retains manual settings and other presets', async (t) => {
+    t.mock.method(frameBus, 'request', async (request: SimRequest) => request.kind === 'canonicalControl'
+      ? { kind: 'canonicalControl', control: START_PROBE }
+      : null);
+    const sim = useSimStore.getState();
+    const acquire = async (view: string) => {
+      await sim.startPresetView(view);
+      sim.tickPresetAnimation(Infinity);
+    };
+    const current = () => buildInput({ width: 512, height: 424 }).settings;
+    const baseline = current();
+    sim.setAnatomy('rodero');
+    await acquire('subcostal-4c');
+    assert.deepEqual(current(), { ...baseline, frequencyMHz: 2 });
+    for (const tiltDeg of [4, -8, 4]) {
+      sim.nudgeProbe({ tiltDeg });
+      assert.equal(current().frequencyMHz, 2);
+    }
+    await acquire('subcostal-ivc');
+    assert.deepEqual(current(), baseline);
+    await acquire('subcostal-4c');
+    sim.setSettings({ frequencyMHz: 3 });
+    await acquire('plax');
+    assert.deepEqual(current(), { ...baseline, frequencyMHz: 3 });
+    await acquire('subcostal-4c');
+    assert.equal(current().frequencyMHz, 3);
+    sim.setSettings({ frequencyMHz: baseline.frequencyMHz });
+    await acquire('subcostal-4c');
+    sim.setModality('color');
+    assert.deepEqual(current(), baseline);
+    sim.setAnatomy('analytic');
+  });
+
+  it('uses penetration in the papillary preset only and restores the same PLAX acquisition on return', async (t) => {
+    const plax = { ...START_PROBE, u: 2.2, v: 4.1442, rotationDeg: 7 };
+    const psax = nudgedControl(plax, 0, 90);
+    t.mock.method(frameBus, 'request', async (request: SimRequest) => request.kind === 'canonicalControl'
+      ? { kind: 'canonicalControl', control: request.viewId === 'psax-pm' ? psax : plax }
+      : null);
+    const sim = useSimStore.getState();
+    const state = useSimStore.getState;
+    const acquire = async (view: string) => {
+      await sim.startPresetView(view);
+      sim.tickPresetAnimation(Infinity);
+    };
+    const frequency = () => state().settings.frequencyMHz;
+    const harmonicElevation = () => buildInput({ width: 512, height: 424 }).settings.harmonicScatterElevation;
+    await acquire('psax-pm');
+    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
+    assert.equal(harmonicElevation(), undefined);
+    sim.loadCase('aortic-regurgitation-severe');
+    await acquire('plax');
+    const baseline = state();
+    await acquire('psax-pm');
+    assert.deepEqual(state().probe, psax);
+    assert.deepEqual(state().settings, { ...baseline.settings, frequencyMHz: 2 });
+    assert.equal(harmonicElevation(), undefined);
+    sim.setAnatomy('rodero');
+    assert.equal(harmonicElevation(), true);
+    sim.setImageFormation('cole');
+    assert.equal(harmonicElevation(), undefined);
+    sim.setImageFormation('lattice');
+    sim.setSettings({ harmonics: false });
+    assert.equal(harmonicElevation(), undefined);
+    sim.setSettings({ harmonics: true });
+    for (const tiltDeg of [4, -8, 4]) {
+      sim.nudgeProbe({ tiltDeg });
+      assert.equal(frequency(), 2);
+      assert.equal(harmonicElevation(), true);
+    }
+    sim.nudgeProbe({ rotationDeg: -90 });
+    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
+    assert.equal(harmonicElevation(), undefined);
+    await acquire('psax-pm');
+    await acquire('plax');
+    assert.deepEqual(state().probe, baseline.probe);
+    assert.deepEqual(state().settings, baseline.settings);
+    assert.equal(harmonicElevation(), undefined);
+
+    await acquire('psax-pm');
+    sim.setModality('pw');
+    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
+    assert.equal(harmonicElevation(), undefined);
+    sim.setModality('2d');
+    await acquire('psax-pm');
+    sim.setSettings({ frequencyMHz: 3 });
+    await acquire('plax');
+    await acquire('psax-pm');
+    assert.equal(frequency(), 3);
+    sim.setSettings({ frequencyMHz: DEFAULT_ACQUISITION.frequencyMHz });
+    await acquire('psax-pm');
+    sim.loadCase('normal-excellent-window');
+    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
+    assert.equal(harmonicElevation(), undefined);
+    sim.setAnatomy('analytic');
+  });
+
+  it('handles freeze, cine offset bounds, stepCine wrap-around and playback speed', () => {
+    useHudStore.getState().setHud({ cineLength: 10 } as SimOutput);
+    useSimStore.getState().toggleFreeze();
+    assert.equal(useSimStore.getState().frozen, true);
+    assert.equal(useSimStore.getState().cineOffset, 0);
+
+    useSimStore.getState().setCineOffset(-99);
+    assert.equal(useSimStore.getState().cineOffset, -9);
+
+    useSimStore.getState().setCineOffset(5);
+    assert.equal(useSimStore.getState().cineOffset, 0);
+
+    // Stepping at newest (0) wraps to oldest (-(length - 1) = -9), then increments toward 0
+    useSimStore.getState().stepCine();
+    assert.equal(useSimStore.getState().cineOffset, -9);
+    useSimStore.getState().stepCine();
+    assert.equal(useSimStore.getState().cineOffset, -8);
+
+    useSimStore.getState().setCineSpeed(0.25);
+    assert.equal(useSimStore.getState().cineSpeed, 0.25);
+
+    // Unfreezing resets offset and playback
+    useSimStore.getState().setCinePlaying(true);
+    useSimStore.getState().toggleFreeze();
+    assert.equal(useSimStore.getState().frozen, false);
+    assert.equal(useSimStore.getState().cineOffset, 0);
+    assert.equal(useSimStore.getState().cinePlaying, false);
+  });
+
+  it('preserves independent spectral velocity scales across PW, CW and TDI switches and enforces PW Nyquist limit', () => {
+    useSimStore.getState().setModality('pw');
+    // Requesting above physical PW Nyquist at gateDepthCm=9 / 2.5 MHz is physically constrained
+    useSimStore.getState().setSpectral({ scaleMps: 2.5 });
+    const nyqCapped = useSimStore.getState().spectral.scaleMps;
+    assert.ok(nyqCapped > 0.8 && nyqCapped < 1.3, `Expected Nyquist-capped PW scale, got ${nyqCapped}`);
+
+    // A valid sub-Nyquist PW scale + baseline shift is remembered independently of CW
+    useSimStore.getState().setSpectral({ scaleMps: 0.9, baselineShiftMps: -0.2 });
+    useSimStore.getState().setModality('cw');
+    assert.equal(useSimStore.getState().spectral.scaleMps, SPECTRAL_MODE_DEFAULTS.cw.scaleMps);
+
+    useSimStore.getState().setSpectral({ scaleMps: 5.5 });
+    useSimStore.getState().setModality('pw');
+    assert.equal(useSimStore.getState().spectral.scaleMps, 0.9);
+    assert.equal(useSimStore.getState().spectral.baselineShiftMps, -0.2);
+
+    useSimStore.getState().setModality('cw');
+    assert.equal(useSimStore.getState().spectral.scaleMps, 5.5);
+  });
+
+  it('enforces exam mode policy: resets session and hides hints, segments, dev tools and heart anatomy', () => {
+    useSimStore.getState().setUi({
+      imageSegments: true,
+      navSegments: true,
+      devPanel: true,
+      showPhysics: true,
+      reviewMode: true,
+    });
+    useSimStore.getState().setProbe({ u: 8, v: -4 });
+    useSimStore.getState().setArtifactLab({ sideLobe: 0.5, mirror: 0.2, beamWidth: 0.1, clutter: 0.1 });
+
+    // In sandbox, overlays are enabled
+    assert.equal(imageSegmentsOn(useSimStore.getState()), true);
+    assert.equal(segmentLayerOn(useSimStore.getState()), true);
+    assert.equal(navigatorLayers(useSimStore.getState()).heart, true);
+
+    // Enter exam mode with fixed case
+    useSimStore.getState().setMode('exam', 'aortic-stenosis-severe');
+    const exam = useSimStore.getState();
+    assert.equal(exam.mode, 'exam');
+    assert.equal(exam.caseId, 'aortic-stenosis-severe');
+    assert.deepEqual(exam.probe, START_PROBE);
+    assert.equal(exam.artifactLab, null);
+    assert.equal(exam.ui.devPanel, false);
+    assert.equal(exam.ui.showPhysics, false);
+    assert.equal(exam.ui.reviewMode, false);
+    assert.equal(exam.ui.showHints, false);
+    assert.equal(imageSegmentsOn(exam), false);
+    assert.equal(segmentLayerOn(exam), false);
+    const nav = navigatorLayers(exam);
+    assert.equal(nav.skin, true);
+    assert.equal(nav.skeleton, true);
+    assert.equal(nav.heart, false);
+    assert.equal(nav.cut, false);
+  });
+});
+
+describe('SimStore case identity and the views acquired by hand', () => {
+  const get = () => useSimStore.getState();
+  /** Stands for the canonical PLAX the opening jump puts the probe on. */
+  const OPENING_POSE = { u: 1.1, v: 2.3, rotationDeg: 118, tiltDeg: 4, rockDeg: 2, pressure: 0.6 };
+  beforeEach(() => {
+    get().setMode('sandbox');
+    get().loadCase('normal-excellent-window');
+  });
+
+  it('recalls only a saved PW of the active study and leaves a new patient or exam at its own probe', () => {
+    const s = get();
+    const a = { modality: 'pw', probe: s.probe, settings: s.settings, spectral: s.spectral, color: s.color,
+      patient: s.patient, gateDepthCm: 9, cursorThetaRad: 0.13, caseId: s.caseId, sessionEpoch: s.sessionEpoch } as FrameAcquisition;
+    const m: Measurement = { id: 'saved-pw', measurementId: 'lvot-vti', label: 'VTI', kind: 'vti',
+      value: 18, units: 'cm', modality: 'pw', acquisition: a, geometry: [], sourceViewId: 'a5c',
+      viewScore: null, frameId: 8, phase: 0.5, timeS: 2, imageQualityScore: null, userAssisted: true,
+      referenceGuidelineIds: [], createdAt: '2026-11-30' };
+    s.addMeasurement(m);
+    s.nudgeProbe({ tiltDeg: 7 });
+    assert.equal(get().resumePwSample(m), true);
+    assert.deepEqual(get().probe, a.probe);
+    assert.equal(get().cursorThetaRad, a.cursorThetaRad);
+    get().removeMeasurement(m.id);
+    assert.equal(get().resumePwSample(m), false);
+    get().loadCase('hfref-severe-mr');
+    assert.equal(get().resumePwSample(m), false);
+    get().setMode('exam', s.caseId);
+    const exam = { ...m, acquisition: { ...a, sessionEpoch: get().sessionEpoch } };
+    get().addMeasurement(exam);
+    assert.equal(get().resumePwSample(exam), false);
+  });
+
+  it('keeps the case the learner chose: a ready sets the truth only, an unknown id resolves to the case loaded', () => {
+    get().loadCase('hocm-sam');
+    assert.equal(get().truth, null, 'the previous case truth does not stand for the new case');
+    const truth = {} as unknown as StructuredEchoTruth;
+    get().setTruth(truth);
+    assert.equal(get().caseId, 'hocm-sam');
+    assert.equal(get().truth, truth);
+    get().loadCase('no-such-case');
+    assert.equal(get().caseId, 'normal-excellent-window', 'as loadCaseById falls back');
+    get().setMode('exam', 'hocm-sam');
+    assert.equal(get().truth, null);
+  });
+
+  it('starts every session with its own number, and an exam started from a learning screen leaves it', () => {
+    const practice = get().sessionEpoch;
+    get().setUi({ screen: 'progress' });
+    get().setMode('exam', 'normal-excellent-window');
+    const exam = get();
+    assert.notEqual(exam.sessionEpoch, practice, 'an exam on the same case is a new session');
+    assert.equal(exam.ui.screen, 'simulator', 'the progress screen lists the event naming the case drawn');
+    get().loadCase('hocm-sam');
+    assert.notEqual(get().sessionEpoch, exam.sessionEpoch);
+    get().setMode('sandbox');
+    get().setUi({ screen: 'report' });
+    get().setMode('exam', 'hocm-sam');
+    assert.equal(get().ui.screen, 'report', 'the report is where the exam is finished');
+  });
+
+  it('the opening jump is not a preset the learner used; a pressed preset is', () => {
+    get().startPresetView('plax', { instant: true });
+    assert.deepEqual(get().presetViews, []);
+    get().startPresetView('a4c');
+    assert.deepEqual(get().presetViews, ['a4c']);
+    get().resetProbe(); // the poses still on their way are cancelled
+  });
+
+  /** The store right after the opening jump of free practice put the probe on PLAX. */
+  const afterOpeningJump = () =>
+    useSimStore.setState({
+      probe: { ...OPENING_POSE },
+      openingView: { viewId: 'plax', pose: { ...OPENING_POSE }, released: false },
+    });
+
+  it('the view free practice opens on counts by hand once the learner has lost it and found it again', () => {
+    afterOpeningJump();
+    // at the opening pose the score is the app's: overall progress, not the learner's
+    get().observeView('plax', 98, { ...OPENING_POSE });
+    get().recordViewScore('plax', 98, { ...OPENING_POSE });
+    assert.equal(get().viewProgress.plax, 98);
+    assert.equal(get().handViewProgress.plax, undefined);
+    // analyses made at the start pose before the jump arrived say nothing about the learner
+    get().observeView('psax-mv', 20, { ...START_PROBE });
+    assert.equal(get().openingView?.released, false);
+    // a nudge that keeps the view is still the opening pose's view
+    const near = { ...OPENING_POSE, u: 1.4 };
+    get().observeView('plax', 86, near);
+    get().recordViewScore('plax', 86, near);
+    assert.equal(get().openingView?.released, false);
+    assert.equal(get().handViewProgress.plax, undefined);
+    // lost by moving the probe away: from here PLAX is the learner's to find
+    get().observeView('plax', 41, { ...OPENING_POSE, rotationDeg: 160 });
+    assert.equal(get().openingView?.released, true);
+    get().observeView('plax', 90, near);
+    get().recordViewScore('plax', 90, near);
+    assert.equal(get().handViewProgress.plax, 90);
+  });
+
+  it('never credits by hand an analysis made where the app put the probe, whatever frame carries it', () => {
+    afterOpeningJump();
+    // «Abrir tarea» on this case keeps the pose and the session: the opening view is still to be lost and found
+    get().openTask({ caseId: 'normal-excellent-window', viewId: 'plax' });
+    assert.equal(get().mode, 'guided');
+    assert.deepEqual(get().probe, OPENING_POSE, 'a measurement task keeps the image the learner had');
+    assert.equal(get().openingView?.released, false);
+    // «Reiniciar sonda» releases it, but the frames still on their way carry the PLAX analysed at the opening pose, and
+    // the first frames at the start pose may carry it too (one frame in five is analysed): neither counts by hand
+    get().resetProbe();
+    assert.deepEqual(get().probe, START_PROBE);
+    assert.equal(get().openingView?.released, true);
+    get().observeView('plax', 100, { ...OPENING_POSE });
+    get().recordViewScore('plax', 100, { ...OPENING_POSE });
+    get().recordViewScore('plax', 38, { ...START_PROBE });
+    assert.equal(get().handViewProgress.plax, undefined);
+    assert.equal(get().viewProgress.plax, 100, 'overall progress counts every frame');
+    // found from the start pose by the learner: theirs
+    const found = { ...OPENING_POSE, tiltDeg: 6 };
+    get().recordViewScore('plax', 92, found);
+    assert.equal(get().handViewProgress.plax, 92);
+  });
+
+  it('pauses the simulator wherever the scanner is not on screen', () => {
+    get().setUi({ screen: 'report' });
+    assert.equal(buildInput({ width: 320, height: 240 }).paused, true);
+    get().setUi({ screen: 'references' });
+    assert.equal(buildInput({ width: 320, height: 240 }).paused, true);
+    get().setUi({ screen: 'simulator' });
+    assert.equal(buildInput({ width: 320, height: 240 }).paused, false);
+  });
+
+  it('keeps a ready only for the store’s case, and scores only the frames of this case and session', () => {
+    get().setMode('guided'); // no opening jump to wait for
+    get().loadCase('hocm-sam');
+    const marks = {} as unknown as PhaseMarks;
+    const stale = {} as unknown as StructuredEchoTruth;
+    const truth = {} as unknown as StructuredEchoTruth;
+    const ready = { phaseMarks: marks, lvLengthCm: 8, workerMode: 'worker' as const };
+    get().caseReady({ ...ready, truth: stale, caseId: 'aortic-stenosis-severe' });
+    assert.equal(get().caseId, 'hocm-sam', 'the store stays on the case chosen');
+    assert.equal(get().truth, null);
+    get().caseReady({ ...ready, truth, caseId: 'hocm-sam' });
+    assert.equal(get().truth, truth);
+    assert.equal(get().workerMode, 'worker');
+
+    const s = get();
+    const acq = (caseId: string, sessionEpoch: number) =>
+      ({ caseId, sessionEpoch }) as unknown as FrameAcquisition;
+    assert.equal(frameOfSession(acq('hocm-sam', s.sessionEpoch), s), true);
+    assert.equal(frameOfSession(acq('hocm-sam', s.sessionEpoch - 1), s), false, 'the last session');
+    assert.equal(frameOfSession(acq('normal-excellent-window', s.sessionEpoch), s), false);
+    assert.equal(frameOfSession(undefined, s), false);
+  });
+
+  it('keeps a user-clicked preset view when caseReady arrives immediately after switching cases', () => {
+    get().setMode('sandbox');
+    get().loadCase('aortic-stenosis-severe');
+    // Learner immediately clicks A5C before the worker's caseReady fires
+    get().startPresetView('a5c');
+    assert.equal(get().targetViewId, 'a5c');
+
+    const marks = {} as unknown as PhaseMarks;
+    const truth = {} as unknown as StructuredEchoTruth;
+    get().caseReady({
+      truth,
+      caseId: 'aortic-stenosis-severe',
+      phaseMarks: marks,
+      lvLengthCm: 8.2,
+      workerMode: 'worker',
+    });
+
+    // openOnStartView must stand down instead of overriding A5C with the opening PLAX jump
+    assert.equal(get().targetViewId, 'a5c');
+    assert.equal(get().openingView, null);
+    assert.deepEqual(get().presetViews, ['a5c']);
+    get().resetProbe();
+  });
+});

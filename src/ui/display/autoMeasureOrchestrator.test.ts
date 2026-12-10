@@ -1,0 +1,605 @@
+import assert from 'node:assert/strict';
+import { beforeEach, describe, it } from 'node:test';
+import { frameBus } from '@/app/frameBus';
+import { runAutoPlax } from './autoMeasurementRunners';
+import { useHudStore, useSimStore } from '@/app/store';
+import type { SimOutput } from '@/simulator/core/protocol';
+import type { ImagingModality } from '@/simulator/renderer/types';
+import {
+  AUTO_MEASURE_SPECS,
+  cancelGuidedAutoMeasure,
+  prepareCleanAcquisition,
+  runGuidedAutoMeasure,
+  type OrchestratorDeps,
+} from './autoMeasureOrchestrator';
+
+function makeHud(overrides: Partial<SimOutput> = {}): SimOutput {
+  const st = useSimStore.getState();
+  return {
+    frameId: 1,
+    timeS: 0,
+    phase: 0,
+    rrS: 0.8,
+    beatIndex: 1,
+    frozen: st.frozen,
+    cineLength: 30,
+    cineWindow: { startS: 0, endS: 1.5 },
+    view: {
+      bestViewId: 'plax',
+      score: 94,
+      components: { plane: 1, landmarks: 1, geometry: 1, centering: 1, depth: 1, gain: 0.9, artifacts: 1 },
+      hints: [],
+      probe: st.probe,
+    },
+    sector: {
+      apexX: 200,
+      apexY: 10,
+      pxPerCm: 20,
+      depthCm: 16,
+      sectorRad: 1.4,
+      width: 400,
+      height: 360,
+      invertLR: false,
+    },
+    strip: {
+      kind: null,
+      x: 0,
+      y: 360,
+      width: 400,
+      height: 120,
+      columns: 200,
+      headColumn: 100,
+      secondsPerColumn: 0.015,
+      topValue: 1.5,
+      bottomValue: -1.5,
+    },
+    acquisition: {
+      modality: st.modality,
+      sessionEpoch: st.sessionEpoch,
+      probe: st.probe,
+      patient: st.patient,
+      settings: st.settings,
+      color: st.color,
+      spectral: st.spectral,
+      cursorThetaRad: st.cursorThetaRad,
+      gateDepthCm: st.gateDepthCm,
+      stripAcquisitionId: 1,
+      phaseMarks: {
+        endSystole: 0.36,
+        ejectionStart: 0.06,
+        ejectionEnd: 0.36,
+        mitralOpen: 0.44,
+        eEnd: 0.72,
+        aPeak: 0.88,
+      },
+    },
+    gate: null,
+    ...overrides,
+  } as SimOutput;
+}
+
+function stubDeps(calls: string[]): OrchestratorDeps {
+  return {
+    runAutoPlax: async () => {
+      calls.push('runAutoPlax');
+      return {
+        ok: true,
+        edFrameId: 10,
+        midSysFrameId: 12,
+        esFrameId: 14,
+        calipers: [
+          { measurementId: 'lv-edd', valueCm: 4.5 },
+          { measurementId: 'lv-esd', valueCm: 3.1 },
+          { measurementId: 'lvot-diameter', valueCm: 2.1 },
+        ],
+      } as never;
+    },
+    runAutoChamberVolume: async (chamber) => {
+      calls.push(`runAutoChamberVolume:${chamber}`);
+      return {
+        ok: true,
+        chamber,
+        efPct: 62,
+        facPct: 48,
+        ed: { volumeMl: 118 },
+        es: { volumeMl: 45 },
+        rvBasal: chamber === 'rv' ? { valueCm: 3.4 } : undefined,
+      } as never;
+    },
+    runAutoRaArea: async () => {
+      calls.push('runAutoRaArea');
+      return { ok: false, reason: 'no-frame', message: 'Sin cine.' };
+    },
+    runAutoLaVolume: async () => {
+      calls.push('runAutoLaVolume');
+      return { ok: true, volumeMl: 48, areaCm2: 18, cutByDepth: false } as never;
+    },
+    runAutoIvc: async () => {
+      const resp = useSimStore.getState().patient.respiration;
+      calls.push(`runAutoIvc:${resp}`);
+      useSimStore.setState({ frozen: true });
+      return {
+        ok: true,
+        measurementId: resp === 'inspiration' ? 'ivc-diameter-inspiration' : 'ivc-diameter',
+        valueCm: resp === 'inspiration' ? 0.55 : 1.7,
+      } as never;
+    },
+    runAutoLvotGate: async () => {
+      calls.push('runAutoLvotGate');
+      useSimStore.getState().setModality('pw');
+      return { ok: true, thetaRad: 0.05, rCm: 8.5, distToAvCm: 0.5 } as never;
+    },
+    runAutoDopplerTarget: async (target) => {
+      calls.push(`runAutoDopplerTarget:${target}`);
+      const mod: ImagingModality =
+        target === 'tapse'
+          ? 'm-mode'
+          : target === 'av-cw' || target === 'tr-cw'
+            ? 'cw'
+            : target === 'tdi-septal' || target === 'tdi-lateral' || target === 'rv-s-prime'
+              ? 'tdi'
+              : 'pw';
+      useSimStore.getState().setModality(mod);
+      return { ok: true, target, modality: mod, thetaRad: 0.1, rCm: 9.0, summary: 'OK' } as never;
+    },
+    runAutoSpectralVti: async (id) => {
+      calls.push(`runAutoSpectralVti:${id}`);
+      return { ok: true, vtiCm: 20.5, vmaxMps: 1.05, meanGradientMmHg: 3 } as never;
+    },
+    runAutoStripMeasure: async (target, opts) => {
+      calls.push(`runAutoStripMeasure:${target}:${opts?.tdiSite ?? ''}`);
+      if (target === 'tapse') return { ok: true, target, tapseCm: 2.2 } as never;
+      return { ok: true, target, beatIndex: 2, e: { xPx: 20, velocityMps: 0.8 } } as never;
+    },
+  };
+}
+
+describe('1-click guided auto-measurement orchestrator', () => {
+  beforeEach(() => {
+    cancelGuidedAutoMeasure();
+    useSimStore.setState({
+      mode: 'sandbox',
+      examFinished: false,
+      modality: '2d',
+      frozen: false,
+      cinePlaying: false,
+      activeTool: 'none',
+      activeMeasurementId: null,
+      teachingPointerOn: false,
+      teachingArrows: [],
+      presetAnim: null,
+      patient: { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 },
+    });
+    useHudStore.getState().setHud(makeHud());
+  });
+
+  it('waits for the current case and the first acquired Rodero frame before using its focused RV cine', async () => {
+    const original = useSimStore.getState();
+    try {
+      useSimStore.setState({ anatomy: 'rodero', caseId: 'pulmonary-hypertension-rv', mode: 'sandbox' });
+      const state = useSimStore.getState();
+      const frame = (id: number, caseId: string, anatomy: 'analytic' | 'rodero') => {
+        const hud = makeHud({ frameId: id, timeS: id * 0.1 });
+        hud.acquisition = { ...hud.acquisition!, caseId, anatomy };
+        hud.view = { ...hud.view!, bestViewId: 'rv-focused' };
+        useHudStore.getState().setHud(hud);
+      };
+      frame(21, 'normal-excellent-window', 'rodero');
+      const deps = stubDeps([]);
+      let measured = 0;
+      const run = deps.runAutoChamberVolume;
+      deps.runAutoChamberVolume = (...args) => { measured++; return run(...args); };
+      const pending = runGuidedAutoMeasure('rv-2d', undefined, deps);
+      frame(22, state.caseId, 'analytic');
+      await new Promise(r => setTimeout(r, 0));
+      assert.equal(measured, 0);
+      frame(23, state.caseId, 'rodero');
+      await new Promise(r => setTimeout(r, 0));
+      for (let i = 24; i < 40; i++) frame(i, state.caseId, 'rodero');
+      const result = await pending;
+      assert.equal(result.ok, true, result.message);
+      assert.equal(measured, 1);
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
+
+  it('cleanly disarms active manual tools, teaching pointer, playback, and review mode', () => {
+    useSimStore.setState({
+      activeTool: 'caliper',
+      activeMeasurementId: 'lv-edd',
+      teachingPointerOn: true,
+      teachingArrows: [{ id: 'a1', x0: 1, y0: 1, x1: 2, y1: 2, onStrip: false }],
+      cinePlaying: true,
+      ui: { ...useSimStore.getState().ui, reviewMode: true },
+    });
+
+    prepareCleanAcquisition();
+
+    const s = useSimStore.getState();
+    assert.equal(s.activeTool, 'none');
+    assert.equal(s.activeMeasurementId, null);
+    assert.equal(s.teachingPointerOn, false);
+    assert.equal(s.teachingArrows.length, 0);
+    assert.equal(s.cinePlaying, false);
+    assert.equal(s.ui.reviewMode, false);
+  });
+
+  it('switches off conflicting modes, moves to target view, activates target Doppler modality, waits 1 beat, and measures', async (t) => {
+    const calls: string[] = [];
+    const deps = stubDeps(calls);
+    let presetRequested: string | null = null;
+
+    useSimStore.setState({ modality: 'color' });
+    t.mock.method(
+      frameBus,
+      'request',
+      async (req: { kind: string; viewId?: string; focus?: string }) => {
+        if (req.kind === 'autoLvotGate')
+          return {
+            kind: 'autoLvotGate',
+            result: {
+              ok: true,
+              thetaRad: 0,
+              rCm: 10,
+              angle2dDeg: 8,
+              distToAvCm: 0.7,
+              lvotAreaCm2: 1.2,
+              ejection: { angleDeg: 12, viewScore: 92, signalMps: 0.9 },
+            },
+          };
+        if (req.kind !== 'canonicalControl') return null;
+        assert.equal(req.focus, 'lvot-pw-intercostal');
+        presetRequested = req.viewId!;
+        return { kind: 'canonicalControl', control: useSimStore.getState().probe };
+      },
+    );
+
+    let frame = 10;
+    let timeS = 1.0;
+    const pump = setInterval(() => {
+      const s = useSimStore.getState();
+      frame++;
+      timeS += 0.08;
+      if (s.presetAnim) {
+        useSimStore.setState({ presetAnim: null });
+      }
+      const mod = s.modality;
+      const ph = (timeS % 0.8) / 0.8;
+      const beat = Math.floor(timeS / 0.8) + 1;
+      useHudStore.getState().setHud(
+        makeHud({
+          frameId: frame,
+          timeS,
+          phase: ph,
+          beatIndex: beat,
+          view: {
+            bestViewId: presetRequested ?? 'plax',
+            planeAngleDeg: 0,
+            score: 95,
+            components: { plane: 1, landmarks: 1, geometry: 1, centering: 1, depth: 1, gain: 0.9, artifacts: 1 },
+            hints: [],
+            probe: s.probe,
+          } as unknown as SimOutput['view'],
+          strip: {
+            kind: mod === 'pw' || mod === 'cw' || mod === 'tdi' ? 'spectral' : mod === 'm-mode' ? 'm-mode' : null,
+            x: 0,
+            y: 360,
+            width: 400,
+            height: 120,
+            columns: 200,
+            headColumn: 100,
+            secondsPerColumn: 0.015,
+            topValue: 1.5,
+            bottomValue: -1.5,
+          },
+          acquisition: {
+            ...makeHud().acquisition!,
+            modality: mod,
+            stripAcquisitionId: mod === 'pw' ? 7 : 1,
+          },
+        }),
+      );
+    }, 8);
+
+    try {
+      const res = await runGuidedAutoMeasure('lvot-vti', undefined, deps);
+      assert.equal(res.ok, true, res.message);
+      assert.equal(presetRequested, 'a5c');
+      assert.equal(useSimStore.getState().modality, 'pw');
+      assert.deepEqual(calls, ['runAutoLvotGate', 'runAutoSpectralVti:lvot-vti']);
+    } finally {
+      clearInterval(pump);
+    }
+  });
+
+  it('waits for each acquired apical plane and chooses the source-confirmed CW over a stronger mixed spectrum', async (t) => {
+    const initialProbe = useSimStore.getState().probe;
+    const views: string[] = [];
+    const deps = stubDeps([]);
+    let finalView: string | null = null;
+    deps.runAutoDopplerTarget = async () => {
+      finalView = useSimStore.getState().targetViewId;
+      return { ok: false, target: 'av-cw', reason: 'no-frame', message: 'cursor requested' };
+    };
+    const cursorRequests: string[] = [];
+    t.mock.method(frameBus, 'request', async (request: Parameters<typeof frameBus.request>[0]) => {
+      const state = useSimStore.getState();
+      if (request.kind === 'canonicalControl') {
+        views.push(request.viewId);
+        return { kind: request.kind, control: { ...initialProbe, tiltDeg: request.viewId === 'a5c' ? 12 : 16 } };
+      }
+      if (request.kind === 'autoDopplerTarget') {
+        assert.equal(useHudStore.getState().hud?.acquisition?.probe.tiltDeg, state.probe.tiltDeg);
+        return { kind: request.kind, result: { ok: true, thetaRad: 0, rCm: 9, aorticEjection: {
+          angleDeg: 12, signalMps: state.targetViewId === 'a5c' ? 5 : 4 } } };
+      }
+      if (request.kind === 'autoStripScale') return { kind: request.kind, setup: null };
+      if (request.kind === 'autoTraceBeat') {
+        cursorRequests.push(state.targetViewId!);
+        return { kind: request.kind, result: state.targetViewId === 'a5c' ?
+          { ok: false, reason: 'mixed-jet' } : { ok: true, vmaxMps: 4.2 } };
+      }
+      return null;
+    });
+    let n = 0;
+    const pump = setInterval(() => {
+      const state = useSimStore.getState();
+      const timeS = (++n) * 0.08, base = makeHud();
+      useHudStore.getState().setHud(makeHud({frameId: n, timeS, phase: (n % 10) / 10, beatIndex: Math.floor(n/10),
+        strip: { ...base.strip, kind: state.modality === 'cw' ? 'spectral' : null } }));
+    }, 7);
+    try {
+      const result = await runGuidedAutoMeasure('av-vti', undefined, deps);
+      assert.equal(result.message, 'cursor requested');
+      assert.deepEqual(views, ['a5c', 'a3c']);
+      assert.deepEqual(cursorRequests, ['a5c', 'a3c']);
+      assert.equal(finalView, 'a3c');
+    } finally { clearInterval(pump); }
+  });
+
+  it('orchestrates full IVC expiration + inspiratory sniff in subcostal-supine posture in 1 click', async () => {
+    const calls: string[] = [];
+    const deps = stubDeps(calls);
+    let presetRequested: string | null = null;
+    useSimStore.setState({
+      modality: 'cw',
+      startPresetView: (viewId: string) => {
+        presetRequested = viewId;
+        useSimStore.setState({ targetViewId: viewId, presetAnim: null });
+      },
+    });
+
+    let frame = 1;
+    let timeS = 0;
+    const pump = setInterval(() => {
+      frame++;
+      timeS += 0.05;
+      const s = useSimStore.getState();
+      useHudStore.getState().setHud(
+        makeHud({
+          frameId: frame,
+          timeS,
+          frozen: s.frozen,
+          view: {
+            bestViewId: presetRequested ?? 'plax',
+            score: 94,
+            components: { plane: 1, landmarks: 1, geometry: 1, centering: 1, depth: 1, gain: 0.9, artifacts: 1 },
+            hints: [],
+            probe: s.probe,
+          } as unknown as SimOutput['view'],
+        }),
+      );
+    }, 6);
+
+    try {
+      const res = await runGuidedAutoMeasure('ivc-full', undefined, deps);
+      assert.equal(res.ok, true, res.message);
+      assert.equal(presetRequested, 'subcostal-ivc');
+      assert.equal(useSimStore.getState().patient.position, 'subcostal-supine');
+      assert.equal(useSimStore.getState().modality, '2d');
+      assert.deepEqual(calls, ['runAutoIvc:expiration', 'runAutoIvc:inspiration']);
+      assert.match(res.message, /colapso 68 %/);
+    } finally {
+      clearInterval(pump);
+    }
+  });
+
+  it('strictly preserves exam mode privacy: never moves probe, never changes posture/modality, never auto-gates', async () => {
+    const calls: string[] = [];
+    const deps = stubDeps(calls);
+    let presetCalled = false;
+    useSimStore.setState({
+      mode: 'exam',
+      modality: 'm-mode',
+      patient: { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 },
+      startPresetView: () => {
+        presetCalled = true;
+      },
+    });
+
+    const res = await runGuidedAutoMeasure('tapse', undefined, deps);
+    assert.equal(res.ok, true);
+    assert.equal(presetCalled, false, 'Exam mode must never invoke startPresetView');
+    assert.equal(useSimStore.getState().modality, 'm-mode');
+    assert.deepEqual(calls, ['runAutoStripMeasure:tapse:']);
+  });
+
+  it('supports immediate cancellation while waiting for view transition', async () => {
+    const calls: string[] = [];
+    const deps = stubDeps(calls);
+    useSimStore.setState({
+      modality: 'pw',
+      startPresetView: (viewId: string) => {
+        useSimStore.setState({
+          presetAnim: {
+            from: useSimStore.getState().probe,
+            to: useSimStore.getState().probe,
+            startMs: 0,
+            durationMs: 5000,
+            viewId,
+          },
+        });
+      },
+    });
+
+    const promise = runGuidedAutoMeasure('rv-2d', undefined, deps);
+    setTimeout(() => cancelGuidedAutoMeasure(), 15);
+    const res = await promise;
+    assert.equal(res.ok, false);
+    assert.equal(res.cancelled, true);
+    assert.equal(calls.length, 0);
+  });
+
+  it('rejects a clipped atrium in exam and waits for the new depth and a complete beat in practice', async () => {
+    const calls: number[] = [];
+    const st = useSimStore.getState();
+    const settings = st.settings;
+    const setDepth = (depthCm: number) => useSimStore.setState({ settings: { ...settings, depthCm } });
+    const deps = stubDeps([]);
+    deps.runAutoLaVolume = async () => {
+      const depth = useSimStore.getState().settings.depthCm;
+      calls.push(depth);
+      return depth === 16
+        ? { ok: false, reason: 'insufficient-depth', message: 'Aumenta la profundidad.' }
+        : { ok: true, areaCm2: 25.7, volumeMl: 85 } as never;
+    };
+    const onA4c = (frameId: number, timeS: number, depthCm: number) => {
+      const h = makeHud();
+      useHudStore.getState().setHud({ ...h, frameId, timeS, view: { ...h.view!, bestViewId: 'a4c' },
+        acquisition: { ...h.acquisition!, settings: { ...settings, depthCm } } });
+    };
+    try {
+      setDepth(16);
+      useSimStore.setState({ mode: 'exam', frozen: true });
+      onA4c(10, 1, 16);
+      const denied = await runGuidedAutoMeasure('la-a4c', undefined, deps);
+      assert(!denied.ok);
+      assert.equal(useSimStore.getState().settings.depthCm, 16);
+      assert(useSimStore.getState().frozen);
+      useSimStore.setState({ mode: 'sandbox' });
+      const run = runGuidedAutoMeasure('la-a4c', undefined, deps);
+      await new Promise(r => setTimeout(r, 0));
+      assert.equal(useSimStore.getState().settings.depthCm, 18);
+      onA4c(20, 4.0, 16); // late HUD delivery from the previous acquisition
+      onA4c(21, 4.1, 18);
+      onA4c(22, 4.5, 18);
+      assert.deepEqual(calls, [16, 16]);
+      onA4c(35, 5.2, 18);
+      assert((await run).ok);
+      assert.deepEqual(calls, [16, 16, 18]);
+
+      // A learner can set the deeper acquisition before pressing Auto on a frozen old frame.
+      useSimStore.setState({ frozen: true });
+      onA4c(40, 6, 16);
+      const preselected = runGuidedAutoMeasure('la-a4c', undefined, deps);
+      await new Promise(r => setTimeout(r, 0));
+      assert.deepEqual(calls, [16, 16, 18]);
+      onA4c(41, 6.1, 18);
+      onA4c(60, 7.2, 18);
+      assert((await preselected).ok);
+      assert.deepEqual(calls, [16, 16, 18, 18]);
+    } finally {
+      useSimStore.setState({ settings });
+    }
+  });
+
+  it('keeps the PLAX cine live until the guided sector retry has acquired the final calipers', async t => {
+    const original = useSimStore.getState();
+    try {
+      useSimStore.setState({ frozen: false, measurements: [] });
+      const hud = makeHud();
+      const caliper = { measurementId: 'lv-edd', valueCm: 4.2, acquisition: hud.acquisition,
+        frameId: 21, beatIndex: 1, rrS: 0.85, phase: 0, timeS: 0.85, viewId: 'plax', viewScore: 94,
+        sector: hud.sector, aPx: { x: 80, y: 60 }, bPx: { x: 80, y: 144 },
+        gainScore: 90, segmentStructures: [], segmentEndsOutside: [0, 0] };
+      let clipped = true;
+      t.mock.method(frameBus, 'request', async () => ({ kind: 'autoPlax', result: {
+        ok: true, edFrameId: 21, aorticRootClipped: clipped, calipers: [caliper],
+      } }));
+      assert((await runAutoPlax(() => true, true)).ok);
+      assert.equal(useSimStore.getState().frozen, false);
+      assert.equal(useSimStore.getState().measurements.length, 0);
+      clipped = false;
+      assert((await runAutoPlax(() => true, true)).ok);
+      assert.equal(useSimStore.getState().frozen, true);
+      assert.deepEqual(useSimStore.getState().measurements.map(m => m.measurementId), ['lv-edd']);
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
+
+  it('discards a late PLAX caliper before freezing or saving it after cancellation or a patient change', async t => {
+    const original = useSimStore.getState();
+    try {
+      for (const scenario of ['cancel', 'case', 'anatomy'] as const) {
+        useSimStore.setState({ ...original, mode: 'exam', frozen: false, measurements: [] });
+        const acquisition = { ...makeHud().acquisition!, caseId: original.caseId, anatomy: original.anatomy };
+        let finish!: () => void;
+        const spy = t.mock.method(frameBus, 'request', () => new Promise(resolve => {
+          finish = () => resolve({ kind: 'autoPlax', result: {
+            ok: true, edFrameId: 1, calipers: [{ acquisition, measurementId: 'lv-edd', valueCm: 4.6 }],
+          } });
+        }));
+        const pending = runGuidedAutoMeasure('plax-all', undefined, { ...stubDeps([]), runAutoPlax });
+        if (scenario === 'cancel') cancelGuidedAutoMeasure();
+        if (scenario === 'case') useSimStore.setState({ caseId: 'hocm-sam', sessionEpoch: original.sessionEpoch + 1 });
+        if (scenario === 'anatomy') useSimStore.setState({ anatomy: original.anatomy === 'analytic' ? 'rodero' : 'analytic' });
+        finish();
+        assert.equal((await pending).ok, false);
+        assert.equal(useSimStore.getState().frozen, false);
+        assert.equal(useSimStore.getState().measurements.length, 0);
+        spy.mock.restore();
+      }
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
+
+  it('readjusts the current frozen TAPSE strip and keeps a historical strip or changed cursor frozen', async () => {
+    const original = useSimStore.getState();
+    try {
+      for (const scenario of ['actual', 'histórica', 'cursor'] as const) {
+        useSimStore.setState({ ...original, mode: 'exam', frozen: true, cineOffset: scenario === 'histórica' ? -3 : 0,
+          gateDepthCm: 9, modality: 'm-mode', settings: { ...original.settings, depthCm: 16 } });
+        const hud = makeHud();
+        const strip = { ...hud.strip, kind: 'm-mode' as const, sweepSpeedMmPerS: 50 as const };
+        useHudStore.getState().setHud({ ...hud, strip });
+        if (scenario === 'cursor') useSimStore.setState({ cursorThetaRad: original.cursorThetaRad + 0.1 });
+        const calls: string[] = [];
+        const pending = runGuidedAutoMeasure('tapse', undefined, stubDeps(calls));
+        if (scenario === 'actual') {
+          assert.equal(useSimStore.getState().settings.depthCm, 12);
+          assert.equal(useSimStore.getState().frozen, false);
+          for (let i = 0; i <= 9; i++) {
+            const next = makeHud({ frameId: 2 + i, timeS: i * 0.08, phase: i * 0.1, strip });
+            next.acquisition = { ...next.acquisition!, stripAcquisitionId: 2 };
+            useHudStore.getState().setHud(next);
+          }
+          const result = await pending;
+          assert.equal(result.ok, true, result.message);
+          assert.equal(calls.length, 1);
+        } else {
+          assert.match((await pending).message, /adquisición anterior/);
+          assert.equal(useSimStore.getState().frozen, true);
+          assert.equal(calls.length, 0);
+        }
+      }
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
+
+  it('defines all 19 clinical 1-click measurement specs with valid views and modality badges', () => {
+    const ids = Object.keys(AUTO_MEASURE_SPECS);
+    assert.equal(ids.length, 19);
+    assert.equal(AUTO_MEASURE_SPECS['ra-area'].targetViewId, 'rv-focused');
+    assert.equal(AUTO_MEASURE_SPECS['mitral-mean-gradient'].targetModality, 'cw');
+    assert.equal(AUTO_MEASURE_SPECS['lvot-peak-velocity'].targetModality, 'cw');
+    for (const spec of Object.values(AUTO_MEASURE_SPECS)) {
+      assert.ok(spec.label.length > 0);
+      assert.ok(spec.targetViewId.length > 0);
+      assert.ok(['2D', 'PW', 'CW', 'TDI', 'M'].includes(spec.modalityBadge));
+    }
+  });
+});

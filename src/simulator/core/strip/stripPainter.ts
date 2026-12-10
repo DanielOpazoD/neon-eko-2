@@ -1,0 +1,355 @@
+import {
+  COLOR_THRESHOLD,
+  colorMap,
+  type ColorSettings,
+} from '@/simulator/doppler/color/colorDoppler';
+import {
+  colorPowerConfidence,
+  ST_POW_ALPHA_MIN,
+} from '@/simulator/doppler/color/spatiotemporalFilter';
+import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from '@/simulator/doppler/spectral/spectrum';
+import {
+  COLOR_BLEND,
+  COLOR_TISSUE_PRIO_HI,
+  COLOR_TISSUE_PRIO_LO,
+} from '@/simulator/renderer/postprocess/colorMap';
+import {
+  tintGrayByte,
+  type ResolvedStripTint,
+} from '@/simulator/renderer/postprocess/tintMap';
+import type { RowMap } from '../mmodeStrip';
+
+/** Paint one column of the displayed M-mode (and optional Colour M-mode) strip RGBA buffer. */
+export function paintMmodeStripColumn(
+  col: number,
+  img: Uint8ClampedArray,
+  map: RowMap,
+  strip: Uint8ClampedArray,
+  cols: number,
+  samples: number,
+  tint: ResolvedStripTint | undefined,
+  cmm: Float32Array | null,
+  color: ColorSettings | undefined,
+  cmmVar?: Float32Array | null,
+  cmmPow?: Float32Array | null,
+): void {
+  if (map.samples !== samples) return;
+  const { rows, taps, first, weights } = map;
+  const rgbGray: [number, number, number] = [0, 0, 0];
+  const customTint = tint && tint !== 'gray' && tint !== 'neutral-gray';
+  for (let y = 0; y < rows; y++) {
+    let g = 0;
+    const i0 = first[y]!;
+    for (let k = 0; k < taps; k++) {
+      const w = weights[y * taps + k]!;
+      if (w > 0 && i0 + k < samples) g += w * strip[(i0 + k) * cols + col]!;
+    }
+    const o = (y * cols + col) * 4;
+    if (customTint) {
+      tintGrayByte(Math.round(g), tint, rgbGray);
+      img[o] = rgbGray[0];
+      img[o + 1] = rgbGray[1];
+      img[o + 2] = rgbGray[2];
+    } else {
+      img[o] = g;
+      img[o + 1] = g;
+      img[o + 2] = g;
+    }
+    img[o + 3] = 255;
+  }
+  if (cmm && color) {
+    const F = cmm.length / cols;
+    const scale = Math.max(1e-3, color.scaleMps);
+    const baseline = color.baselineShiftMps;
+    const kPhi = Math.PI / scale;
+    const invPiScale = scale / Math.PI;
+    const rgb: [number, number, number] = [0, 0, 0];
+    const powAlphaAt = (idx: number): number => {
+      if (!cmmPow) return 1;
+      const conf = colorPowerConfidence(cmmPow[idx] ?? 1, COLOR_THRESHOLD);
+      return ST_POW_ALPHA_MIN + (1 - ST_POW_ALPHA_MIN) * conf;
+    };
+    const breakthroughAt = (idx: number): number => {
+      if (!cmmPow) return 0;
+      const pw = cmmPow[idx] ?? 0;
+      return pw > 1 ? Math.min(1, pw - 1) : 0;
+    };
+    for (let y = 0; y < rows; y++) {
+      const sf = ((y + 0.5) / rows) * F - 0.5;
+      const s0 = Math.max(0, Math.min(F - 1, Math.floor(sf)));
+      const s1 = Math.min(F - 1, s0 + 1);
+      const f1 = Math.max(0, Math.min(1, sf - s0));
+      const f0 = 1 - f1;
+      const i0 = s0 * cols + col;
+      const i1 = s1 * cols + col;
+      const v0 = cmm[i0]!;
+      const v1 = cmm[i1]!;
+      if (v0 !== v0 && v1 !== v1) continue;
+
+      let re = 0;
+      let im = 0;
+      let varAcc = 0;
+      let powAcc = 0;
+      let btAcc = 0;
+      let wSum = 0;
+      if (v0 === v0) {
+        const ph = (v0 - baseline) * kPhi;
+        re += f0 * Math.cos(ph);
+        im += f0 * Math.sin(ph);
+        varAcc += f0 * (cmmVar ? (cmmVar[i0] ?? 0) : 0);
+        powAcc += f0 * powAlphaAt(i0);
+        btAcc += f0 * breakthroughAt(i0);
+        wSum += f0;
+      }
+      if (v1 === v1) {
+        const ph = (v1 - baseline) * kPhi;
+        re += f1 * Math.cos(ph);
+        im += f1 * Math.sin(ph);
+        varAcc += f1 * (cmmVar ? (cmmVar[i1] ?? 0) : 0);
+        powAcc += f1 * powAlphaAt(i1);
+        btAcc += f1 * breakthroughAt(i1);
+        wSum += f1;
+      }
+      if (wSum <= 0.18) continue;
+
+      // cmm values are already inverted and aliased into [baseline - scale, baseline + scale]
+      const v = baseline + invPiScale * Math.atan2(im, re);
+      const vari = varAcc / wSum;
+      const powAlpha = powAcc / wSum;
+      const breakthrough = btAcc / wSum;
+      colorMap(v, scale, vari, color.showVariance, rgb, baseline, color.palette);
+
+      const edgeT = Math.min(1, Math.max(0, (wSum - 0.18) / 0.54));
+      const edgeAlpha = edgeT * edgeT * (3 - 2 * edgeT);
+      const o = (y * cols + col) * 4;
+      const r0 = img[o] ?? 0;
+      const g0 = img[o + 1] ?? 0;
+      const b0 = img[o + 2] ?? 0;
+      const lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+      // Clinical tissue write priority: preserves bright specular leaflet excursion lines through color plumes,
+      // relaxed only when real clutter flash or extreme overgain carries breakthrough > 0.
+      const tpU = Math.min(
+        1,
+        Math.max(0, (lum - COLOR_TISSUE_PRIO_LO) / (COLOR_TISSUE_PRIO_HI - COLOR_TISSUE_PRIO_LO)),
+      );
+      const tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
+      const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
+      const velU = Math.min(1, Math.max(0, (Math.abs(v) / scale - 0.05) / 0.17));
+      const velAlpha = 0.62 + 0.38 * velU * velU * (3 - 2 * velU);
+      const blend = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
+      const inv = 1 - blend;
+      img[o] = Math.round(rgb[0] * blend + r0 * inv);
+      img[o + 1] = Math.round(rgb[1] * blend + g0 * inv);
+      img[o + 2] = Math.round(rgb[2] * blend + b0 * inv);
+    }
+  }
+}
+
+/**
+ * Postprocess spectral display tone curve: zeroes low-level background snow at or below `reject`,
+ * remaps the surviving span cleanly to [0, 1], and applies a gentle clinical S-curve that keeps
+ * dense modal ridges crisp without altering the underlying `stripSpectral` envelope buffer.
+ */
+export function applySpectralRejectCurve(v: number, reject: number): number {
+  const x = Math.max(0, Math.min(1, v));
+  const r = Math.max(0, Math.min(0.6, reject));
+  if (x <= r) return 0;
+  const u = (x - r) / (1 - r);
+  const s = u * u * (3 - 2 * u);
+  return 0.72 * u + 0.28 * s;
+}
+
+/** Precomputed vertical resampling table mapping display rows to adjacent spectral bins. */
+export interface SpectralRowMap {
+  rows: number;
+  b0: Uint16Array;
+  b1: Uint16Array;
+  fy: Float64Array;
+  fy0: Float64Array;
+}
+
+/** Build the vertical bin-interpolation map for a spectral strip of `rows` pixels height. */
+export function buildSpectralRowMap(rows: number): SpectralRowMap {
+  const b0 = new Uint16Array(rows);
+  const b1 = new Uint16Array(rows);
+  const fy = new Float64Array(rows);
+  const fy0 = new Float64Array(rows);
+  const maxBin = SPECTRAL_BINS - 1;
+  for (let y = 0; y < rows; y++) {
+    const bf = ((y + 0.5) / rows) * SPECTRAL_BINS - 0.5;
+    const lo = Math.max(0, Math.min(maxBin, Math.floor(bf)));
+    const hi = Math.min(maxBin, lo + 1);
+    const f = Math.max(0, Math.min(1, bf - lo));
+    b0[y] = lo;
+    b1[y] = hi;
+    fy[y] = f;
+    fy0[y] = 1 - f;
+  }
+  return { rows, b0, b1, fy, fy0 };
+}
+
+const spectralLutCache = new Map<string, Uint8Array>();
+
+function spectralRgbLut(tintMap?: ResolvedStripTint): Uint8Array {
+  const key = tintMap ?? 'gray';
+  let lut = spectralLutCache.get(key);
+  if (lut) return lut;
+  lut = new Uint8Array(256 * 3);
+  const rgb: [number, number, number] = [0, 0, 0];
+  const neutral = tintMap === 'neutral-gray';
+  const customTint = tintMap && tintMap !== 'gray' && tintMap !== 'neutral-gray';
+  for (let g = 0; g < 256; g++) {
+    const o = g * 3;
+    if (neutral) {
+      lut[o] = g;
+      lut[o + 1] = g;
+      lut[o + 2] = g;
+    } else if (customTint) {
+      tintGrayByte(g, tintMap, rgb);
+      lut[o] = rgb[0];
+      lut[o + 1] = rgb[1];
+      lut[o + 2] = rgb[2];
+    } else {
+      lut[o] = g;
+      lut[o + 1] = Math.round(g * 0.93);
+      lut[o + 2] = Math.round(g * 0.8);
+    }
+  }
+  spectralLutCache.set(key, lut);
+  return lut;
+}
+
+/**
+ * Paint a single column of the cached spectral strip RGBA buffer (`cols × map.rows`).
+ * Produces bit-exact pixels matching `renderSpectralStripRgba` when `cols === W`.
+ */
+export function paintSpectralStripColumn(
+  col: number,
+  img: Uint8ClampedArray,
+  map: SpectralRowMap,
+  stripDisplay: Float32Array,
+  cols: number,
+  reject: number,
+  ybRel: number,
+  tintMap?: ResolvedStripTint,
+): void {
+  const { rows, b0, b1, fy, fy0 } = map;
+  const r = Math.max(0, Math.min(0.6, reject));
+  const lut = spectralRgbLut(tintMap);
+  const base = col * SPECTRAL_BINS;
+  for (let y = 0; y < rows; y++) {
+    const o = (y * cols + col) * 4;
+    if (y === ybRel) {
+      img[o] = 90;
+      img[o + 1] = 160;
+      img[o + 2] = 90;
+      img[o + 3] = 255;
+      continue;
+    }
+    const v0 = stripDisplay[base + b0[y]!] ?? 0;
+    const v1 = stripDisplay[base + b1[y]!] ?? 0;
+    const v = applySpectralRejectCurve(v0 * fy0[y]! + v1 * fy[y]!, r);
+    const l = Math.round(v * 255) * 3;
+    img[o] = lut[l]!;
+    img[o + 1] = lut[l + 1]!;
+    img[o + 2] = lut[l + 2]!;
+    img[o + 3] = 255;
+  }
+}
+
+/** Rasterize the displayed spectral Doppler strip with bilinear resampling, reject/S-curve, baseline, and tint map. */
+export function renderSpectralStripRgba(
+  rgba: Uint8ClampedArray,
+  W: number,
+  H: number,
+  y0: number,
+  h: number,
+  stripDisplay: Float32Array,
+  cols: number,
+  spectral: SpectralSettings,
+  tintMap?: ResolvedStripTint,
+  headCol?: number,
+  rejectOverride?: number,
+): { vMin: number; vMax: number } {
+  const { vMin, vMax } = spectralRange(spectral);
+  const reject = Math.max(0, Math.min(0.6, rejectOverride ?? spectral.reject ?? 0));
+  const lut = spectralRgbLut(tintMap);
+  const seamCol = headCol !== undefined && cols > 1 ? ((headCol % cols) + cols) % cols : -1;
+  const maxBin = SPECTRAL_BINS - 1;
+  const maxCol = Math.max(0, cols - 1);
+
+  for (let y = 0; y < h; y++) {
+    const bf = ((y + 0.5) / h) * SPECTRAL_BINS - 0.5;
+    const b0 = Math.max(0, Math.min(maxBin, Math.floor(bf)));
+    const b1 = Math.min(maxBin, b0 + 1);
+    const fy = Math.max(0, Math.min(1, bf - b0));
+    const fy0 = 1 - fy;
+    const rowOff = (y0 + y) * W;
+
+    for (let x = 0; x < W; x++) {
+      const cf = ((x + 0.5) / W) * cols - 0.5;
+      let c0 = Math.max(0, Math.min(maxCol, Math.floor(cf)));
+      let c1 = Math.min(maxCol, c0 + 1);
+      let fx = Math.max(0, Math.min(1, cf - c0));
+      // Do not blend across the sweep-head discontinuity between the newest column and stale data.
+      if (seamCol >= 0 && c0 !== c1 && c1 === seamCol) {
+        if (fx < 0.5) {
+          c1 = c0;
+          fx = 0;
+        } else {
+          c0 = c1;
+          fx = 0;
+        }
+      }
+      const fx0 = 1 - fx;
+      const base0 = c0 * SPECTRAL_BINS;
+      const base1 = c1 * SPECTRAL_BINS;
+      const v0 = (stripDisplay[base0 + b0] ?? 0) * fx0 + (stripDisplay[base1 + b0] ?? 0) * fx;
+      const v1 = (stripDisplay[base0 + b1] ?? 0) * fx0 + (stripDisplay[base1 + b1] ?? 0) * fx;
+      const v = applySpectralRejectCurve(v0 * fy0 + v1 * fy, reject);
+      const l = Math.round(v * 255) * 3;
+      const o = (rowOff + x) * 4;
+      rgba[o] = lut[l]!;
+      rgba[o + 1] = lut[l + 1]!;
+      rgba[o + 2] = lut[l + 2]!;
+      rgba[o + 3] = 255;
+    }
+  }
+  const yb = y0 + Math.round((vMax / (vMax - vMin)) * h);
+  if (yb >= y0 && yb < Math.min(H, y0 + h)) {
+    for (let x = 0; x < W; x++) {
+      const o = (yb * W + x) * 4;
+      rgba[o] = 90;
+      rgba[o + 1] = 160;
+      rgba[o + 2] = 90;
+    }
+  }
+  return { vMin, vMax };
+}
+
+/** Draw the vertical green sweep-head bar and clinical dark wipe gap ahead of it over the active strip region. */
+export function drawSweepMarker(
+  rgba: Uint8ClampedArray,
+  W: number,
+  y0: number,
+  h: number,
+  head: number,
+): void {
+  if (W <= 0 || h <= 0) return;
+  const x = Math.min(W - 1, Math.max(0, head));
+  const wipeCols = Math.min(6, Math.max(0, W - 2));
+  for (let y = 0; y < h; y++) {
+    const row = (y0 + y) * W;
+    const o = (row + x) * 4;
+    rgba[o] = 128;
+    rgba[o + 1] = 214;
+    rgba[o + 2] = 136;
+    for (let k = 1; k <= wipeCols; k++) {
+      const wx = (x + k) % W;
+      const wo = (row + wx) * 4;
+      rgba[wo] = 0;
+      rgba[wo + 1] = 0;
+      rgba[wo + 2] = 0;
+    }
+  }
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="piloto.css">
+  <title>Hoja de lectura · EKO-OPENAI</title>
+</head>
+<body>
+  <header class="mast"><strong>EKO-OPENAI</strong><span>Piloto Doppler</span><span id="identity"></span></header>
+  <main>
+    <div class="intro"><div><h1>Hoja de lectura</h1><p id="progress" aria-live="polite">Cargando sesión…</p></div>
+      <button id="export" class="secondary" type="button" disabled>Descargar respuestas CSV</button></div>
+    <p id="warning" role="alert" hidden></p>
+    <div class="layout"><nav id="nav" aria-label="Observaciones del piloto"></nav>
+      <section id="work" aria-labelledby="task"></section></div>
+    <footer><span id="edition"></span><a href="hoja-en-blanco.csv" download>Hoja en blanco (CSV)</a></footer>
+  </main>
+  <dialog id="scanner" aria-label="Simulador ecocardiográfico">
+    <div class="scannerbar"><span id="scan-title"></span><button id="back" type="button">Volver a la hoja</button></div>
+    <div id="frame-host"></div>
+  </dialog>
+  <script type="module" src="lector.mjs"></script>
+</body>
+</html>

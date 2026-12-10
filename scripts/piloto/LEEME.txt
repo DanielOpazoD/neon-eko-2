@@ -1,0 +1,12 @@
+EKO-OPENAI · Piloto Doppler
+
+1. Extrae el ZIP completo y abre Iniciar-EKO.command en el Mac. Mantén abierta la ventana de Terminal durante la sesión. El navegador carga la hoja de tu lector desde este equipo.
+2. Explora los cinco casos en el orden asignado. Mueve la sonda, intenta obtener un PW del TSVI y un CW aórtico en cada caso y anota tu interpretación. Puedes descargar una captura desde el simulador.
+3. Después de registrar los cinco casos, compara los dos pares de tiras. Evalúa cada par de forma independiente.
+4. Descarga el CSV final y entrégalo a la persona que coordina el estudio. Usa el mismo navegador y puerto para retomar un borrador. Cierra el servidor con Ctrl+C al terminar.
+
+Si necesitas una hoja para anotar a mano o trabajar en una planilla, abre dist/hoja-en-blanco.csv. Conserva tu código de lector y los códigos de observación.
+
+En otro sistema con Python 3 puedes iniciar el servidor desde la carpeta extraída mediante
+python3 -m http.server 43155 --bind 127.0.0.1 --directory dist
+Abre http://127.0.0.1:43155 en un navegador con WebGL2. El paquete contiene todos los recursos.

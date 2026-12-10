@@ -1,0 +1,174 @@
+import type { TissueSample } from '@/simulator/anatomy/tissue';
+import { PATH_STEP_CM, relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
+import type { SpectralFrameTiming } from '@/simulator/doppler/dopplerPerf';
+import type { FlowSample } from '@/simulator/doppler/flow-primitives/flowField';
+import { presentSpectralColumn, SPECTRAL_BINS } from '@/simulator/doppler/spectral/spectrum';
+import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
+import type { BeamFrame } from '@/simulator/probe/pose';
+import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
+import type { PolarFrameSpec } from '@/simulator/renderer/types';
+import type { StripCtx } from '../stripEngine';
+import { sampleSpectralColumn } from './spectralSampler';
+
+/**
+ * How finely the per-bin propagation caches tell breathing thoraxes apart (cm): half the step the central ray is marched
+ * in, so a cached ray misplaces the lung border or the diaphragm by less than the march itself resolves. Keyed to
+ * 0.01 mm, the breathing lung changed the key on 90% of the columns (320 columns/s) and the caches served 6% of the PW
+ * rays and 4% of the CW spectra; at half a step 53% and 31%, as with the static thorax (56% and 32%: free breathing
+ * renews the beat tables, and with them the caches, every beat).
+ */
+const BREATHING_KEY_CM = PATH_STEP_CM / 2;
+
+interface CwRawBin {
+  range: readonly [number, number];
+  origins: Float32Array;
+  rawColumn: Float32Array;
+  clickPoints: number[];
+  clickPowers: number[];
+  rayHeartDir: { x: number; y: number; z: number };
+}
+
+/**
+ * Per-phase-bin central-ray attenuation cache (128 bins/cycle) and raw CW spectrum cache
+ * (192 bins/cycle, ~4.4 ms/bin) for spectral strip column synthesis.
+ */
+export class SpectralRayCache {
+  private rayAccessKey = '';
+  private rayAccessBins: Array<((depthCm: number) => number) | undefined> = new Array(128);
+  private cwRawKey = '';
+  private cwRawBins: Array<CwRawBin | undefined> = new Array(192);
+  private colScratch = new Float32Array(SPECTRAL_BINS);
+  private dispScratch = new Float32Array(SPECTRAL_BINS);
+
+  reset(): void {
+    this.rayAccessKey = '';
+    this.cwRawKey = '';
+  }
+
+  sampleColumn(
+    beam: BeamFrame,
+    rayDir: { x: number; y: number; z: number },
+    spec: PolarFrameSpec,
+    phase: number,
+    col: number,
+    stripHead: number,
+    timeS: number,
+    moment: ReturnType<StripCtx['moment']>,
+    ctx: StripCtx,
+    flowSample: FlowSample,
+    tissueSample: TissueSample,
+    stepTiming: SpectralFrameTiming,
+  ): { column: Float32Array; display: Float32Array; origins?: Float32Array; range: readonly [number, number] } {
+    const inp = ctx.input;
+    const sc = moment.scene;
+    const rayKey = [
+      beam.origin.x.toFixed(4),
+      beam.origin.y.toFixed(4),
+      beam.origin.z.toFixed(4),
+      rayDir.x.toFixed(5),
+      rayDir.y.toFixed(5),
+      rayDir.z.toFixed(5),
+      beam.contact.toFixed(4),
+      sc.physics.frequencyMHz,
+      (sc.physics.windowAttenuation ?? 0).toFixed(4),
+      Math.round(sc.thorax.lungShiftCm / BREATHING_KEY_CM),
+      Math.round(sc.thorax.diaphragmRiseCm / BREATHING_KEY_CM),
+      ctx.modelVersion,
+      moment.tablesVersion,
+    ].join('|');
+    if (this.rayAccessKey !== rayKey) {
+      this.rayAccessKey = rayKey;
+      this.rayAccessBins.fill(undefined);
+    }
+    const rayBin = Math.floor((((phase % 1) + 1) % 1) * 128) & 127;
+    let received = this.rayAccessBins[rayBin];
+    if (!received) {
+      received = relativeEchoAmplitude(sc, beam.origin, rayDir, beam.contact);
+      this.rayAccessBins[rayBin] = received;
+    }
+
+    const isCw = inp.modality === 'cw';
+    let cwBin = 0;
+    if (isCw) {
+      const cwKey = `${rayKey}|${spec.depthCm.toFixed(2)}|${spec.focusCm.toFixed(2)}|${inp.spectral.scaleMps}|${inp.spectral.baselineShiftMps}|${inp.spectral.wallFilterMps}|${inp.spectral.invert ? 1 : 0}`;
+      if (this.cwRawKey !== cwKey) {
+        this.cwRawKey = cwKey;
+        this.cwRawBins.fill(undefined);
+      }
+      cwBin = Math.floor((((phase % 1) + 1) % 1) * 192) % 192;
+      const cached = this.cwRawBins[cwBin];
+      if (cached) {
+        this.colScratch.set(cached.rawColumn);
+        const tClicks = performance.now();
+        const clickSig = cached.clickPoints.length
+          ? valveClickSignal(
+              sc.heart,
+              sc.heartPose,
+              moment.tables,
+              phase * moment.tables.rrS,
+              cached.clickPoints,
+              cached.rayHeartDir,
+              cached.clickPowers,
+            )
+          : { weight: 0, direction: 0 };
+        stepTiming.valveClicksMs += performance.now() - tClicks;
+        const tPres = performance.now();
+        presentSpectralColumn(
+          this.colScratch,
+          inp.spectral,
+          stripHead,
+          ctx.caseDef.seed,
+          inp.settings.frequencyMHz,
+          1 - DUPLEX_BMODE_SHARE,
+          clickSig.weight,
+          this.dispScratch,
+          timeS,
+          true,
+          clickSig.direction,
+        );
+        stepTiming.spectrumPresentMs += performance.now() - tPres;
+        stepTiming.columns += 1;
+        return { column: this.colScratch, display: this.dispScratch, origins: cached.origins, range: cached.range };
+      }
+    }
+
+    const signal = sampleSpectralColumn(
+      beam,
+      spec,
+      phase,
+      col,
+      stripHead,
+      timeS,
+      {
+        ...ctx,
+        heart: sc.heart,
+        tables: moment.tables,
+        flow: moment.flow,
+        scene: () => sc,
+      },
+      flowSample,
+      tissueSample,
+      stepTiming,
+      {
+        received,
+        outColumn: this.colScratch,
+        outDisplay: this.dispScratch,
+        ...(isCw
+          ? {
+              onRawCw: (rawColumn, clickPoints, clickPowers, rayHeartDir, origins, range) => {
+                this.cwRawBins[cwBin] = {
+                  rawColumn: rawColumn.slice(),
+                  clickPoints: clickPoints.slice(),
+                  clickPowers: clickPowers.slice(),
+                  rayHeartDir,
+                  origins,
+                  range,
+                };
+              },
+            }
+          : {}),
+      },
+    );
+    return signal;
+  }
+}

@@ -1,0 +1,118 @@
+import { simpsonBiplaneVolume } from '@/clinical/formulas';
+import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
+import { discProfileFromContour, type DiscProfile } from '@/simulator/measurements/simpson';
+import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
+
+type ApicalView = 'a4c' | 'a2c';
+type PhaseTraces = Record<ApicalView, Measurement | null>;
+
+export interface SimpsonPlane {
+  view: ApicalView;
+  ed: Measurement;
+  es: Measurement;
+  efPct: number;
+}
+
+export interface BiplaneVolume {
+  volumeMl: number;
+  a4cLongAxisCm: number;
+  a2cLongAxisCm: number;
+}
+
+function scaledContour(m: Measurement | null): DiscProfile | null {
+  const scale = m?.captureSector?.pxPerCm;
+  if (!m || scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
+  if (!m.geometry.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return null;
+  const profile = discProfileFromContour(m.geometry, scale);
+  return profile?.diametersCm.some(d => d > 0) ? profile : null;
+}
+
+function combineContours(traces: PhaseTraces): BiplaneVolume | null {
+  if (!traces.a4c || !traces.a2c) return null;
+  const four = scaledContour(traces.a4c);
+  const two = scaledContour(traces.a2c);
+  if (!four || !two) return null;
+  return {
+    volumeMl: simpsonBiplaneVolume(
+      four.diametersCm,
+      two.diametersCm,
+      Math.max(four.longAxisCm, two.longAxisCm),
+    ),
+    a4cLongAxisCm: four.longAxisCm,
+    a2cLongAxisCm: two.longAxisCm,
+  };
+}
+
+/** Both phases refer to the same named apical plane, even when another plane is started later. */
+function pairInView(
+  view: ApicalView,
+  ed: Measurement | null,
+  es: Measurement | null,
+): SimpsonPlane | null {
+  if (!ed || !es || !Number.isFinite(ed.value) || !Number.isFinite(es.value)) return null;
+  if (ed.value <= 0 || es.value < 0) return null;
+  return { view, ed, es, efPct: 100 * (ed.value - es.value) / ed.value };
+}
+
+export function lvSimpsonStudy(measurements: readonly Measurement[]) {
+  const ed: PhaseTraces = { a4c: null, a2c: null };
+  const es: PhaseTraces = { a4c: null, a2c: null };
+  let lastView: ApicalView | null = null;
+  for (const m of measurements) {
+    if (isTruncatedAutoVolume(m)) continue;
+    const view = m.sourceViewId;
+    if (view !== 'a4c' && view !== 'a2c') continue;
+    if (m.measurementId === 'lv-edv-simpson') ed[view] = m;
+    else if (m.measurementId === 'lv-esv-simpson') es[view] = m;
+    else continue;
+    lastView = view;
+  }
+  const a4c = pairInView('a4c', ed.a4c, es.a4c);
+  const a2c = pairInView('a2c', ed.a2c, es.a2c);
+  const single = lastView === 'a2c' ? a2c ?? a4c : a4c ?? a2c;
+  const edBiplane = combineContours(ed);
+  const esBiplane = combineContours(es);
+  const biplane = edBiplane && esBiplane && edBiplane.volumeMl > 0
+    ? {
+        edvMl: edBiplane.volumeMl,
+        esvMl: esBiplane.volumeMl,
+        efPct: 100 * (edBiplane.volumeMl - esBiplane.volumeMl) / edBiplane.volumeMl,
+      }
+    : null;
+  const movedViews = (biplane ? [a4c, a2c] : [single]).flatMap(pair => {
+    const edProbe = pair?.ed.acquisition?.probe;
+    const esProbe = pair?.es.acquisition?.probe;
+    return pair && edProbe && esProbe && !sameCineProbePosition(edProbe, esProbe)
+      ? [pair.view.toUpperCase()]
+      : [];
+  }).join(' y ');
+  const poseNote = movedViews
+    ? `La sonda cambió de posición entre telediástole y telesístole en ${movedViews}. Comprueba ambos contornos en el mismo corte.`
+    : undefined;
+  return { a4c, a2c, single, started: lastView !== null, edBiplane, esBiplane, biplane, poseNote };
+}
+
+/** Latest contours for one phase. The atrial workflow also supports earlier calibrated traces. */
+export function biplaneVolume(measurements: readonly Measurement[], id: string): BiplaneVolume | null {
+  const traces: PhaseTraces = { a4c: null, a2c: null };
+  const lv = id === 'lv-edv-simpson' || id === 'lv-esv-simpson';
+  for (const m of measurements) {
+    if (isTruncatedAutoVolume(m)) continue;
+    if (m.measurementId !== id || (m.sourceViewId !== 'a4c' && m.sourceViewId !== 'a2c')) continue;
+    if (lv || (m.captureSector && m.geometry.length >= 5)) traces[m.sourceViewId] = m;
+  }
+  return combineContours(traces);
+}
+
+/** EKO's existing 10% teaching threshold, applied independently to each phase. */
+export function lvAxisNote(
+  volume: BiplaneVolume | null,
+  phase: 'telediástole' | 'telesístole',
+): string | undefined {
+  if (!volume) return;
+  const { a4cLongAxisCm: four, a2cLongAxisCm: two } = volume;
+  if (Math.abs(four - two) <= 0.1 * Math.max(four, two)) return;
+  const shorter = four < two ? 'A4C' : 'A2C';
+  const cm = (v: number) => v.toFixed(1).replace('.', ',');
+  return `En ${phase}, el eje del VI mide ${cm(four)} cm en A4C y ${cm(two)} cm en A2C. Revisa el ápex en ${shorter}.`;
+}

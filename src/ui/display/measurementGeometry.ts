@@ -1,0 +1,208 @@
+import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
+import { meanGradientOnSegment, type VtiSummary } from '@/simulator/measurements/vti';
+
+/** Linear distance in cm between two sector pixels. */
+export function computeLinearCm(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  pxPerCm: number,
+): number {
+  return Math.hypot(a.x - b.x, a.y - b.y) / pxPerCm;
+}
+
+/** Vertical excursion in cm between two M-mode strip pixels. */
+export function computeMModeExcursionCm(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  strip: Pick<StripInfo, 'height' | 'topValue' | 'bottomValue'>,
+): number {
+  return (Math.abs(a.y - b.y) / strip.height) * Math.abs(strip.bottomValue - strip.topValue);
+}
+
+/** Velocity value (m/s, signed) at a y pixel on a spectral strip. */
+export function stripVelocityAtY(
+  y: number,
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue'>,
+): number {
+  return strip.topValue + ((y - strip.y) / strip.height) * (strip.bottomValue - strip.topValue);
+}
+
+/** Pixel y coordinate on a spectral or M-mode strip corresponding to physical value `val`. */
+export function stripYForValue(
+  val: number,
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue'>,
+): number {
+  return strip.y + ((val - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height;
+}
+
+/** Hatle linear-slope conversion factor from deceleration time to pressure half-time (1 − 1/√2 ≈ 0.29). */
+export const PHT_FROM_DT_FACTOR = 0.29;
+
+/** Pressure half-time (ms) derived from linear Doppler deceleration time (ms): PHT = 0.29 × DT. */
+export function pressureHalfTimeFromDtMs(dtMs: number): number {
+  return dtMs * PHT_FROM_DT_FACTOR;
+}
+
+/** Whether a protocol measurement id represents a pressure half-time (PHT) rather than a full deceleration time. */
+export function isPhtMeasurementId(id: string | null | undefined): boolean {
+  return id === 'ar-pht' || id === 'mitral-pht';
+}
+
+export { colorPisaAliasingVelocityMps } from '@/clinical/formulas';
+
+/**
+ * Deceleration time from peak click `a` to slope click `b`, extrapolated linearly to the zero baseline.
+ * Returns null if `b` is not strictly later and lower in speed than `a`.
+ */
+export function computeDecelerationTime(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'>,
+): { dtMs: number; peakMps: number; intercept: { x: number; y: number } } | null {
+  const v0 = Math.abs(stripVelocityAtY(a.y, strip));
+  const v1 = Math.abs(stripVelocityAtY(b.y, strip));
+  const t0 = a.x * strip.secondsPerColumn;
+  const t1 = b.x * strip.secondsPerColumn;
+  if (!(v0 > v1 && t1 > t0)) return null;
+  const tInt = t1 + (v1 * (t1 - t0)) / (v0 - v1);
+  const yBase = stripYForValue(0, strip);
+  return {
+    dtMs: (tInt - t0) * 1000,
+    peakMps: v0,
+    intercept: { x: tInt / strip.secondsPerColumn, y: yBase },
+  };
+}
+
+/** Resamples a manually clicked spectral VTI polyline onto 1-pixel columns as positive velocities (m/s). */
+export function resampleManualVti(
+  points: readonly { x: number; y: number }[],
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue'>,
+): { sorted: { x: number; y: number }[]; velocitiesMps: number[] } {
+  const sorted = [...points].sort((a, b) => a.x - b.x);
+  const velocitiesMps: number[] = [];
+  if (sorted.length < 2) return { sorted, velocitiesMps };
+  const x0 = sorted[0]!.x;
+  const x1 = sorted[sorted.length - 1]!.x;
+  for (let x = x0; x <= x1; x += 1) {
+    let i = 0;
+    while (i < sorted.length - 2 && sorted[i + 1]!.x < x) i++;
+    const a = sorted[i]!;
+    const b = sorted[i + 1]!;
+    const t = b.x === a.x ? 0 : (x - a.x) / (b.x - a.x);
+    const y = a.y + (b.y - a.y) * t;
+    velocitiesMps.push(Math.abs(stripVelocityAtY(y, strip)));
+  }
+  return { sorted, velocitiesMps };
+}
+
+/**
+ * Exact continuous piecewise-linear ASE VTI & gradient summary directly over manually clicked
+ * spectral vertices `(x, y)`. Avoids 1-pixel endpoint truncation when `x1 - x0` is non-integer
+ * and guarantees `VTI (cm) = ∫ |v(cm/s)| · dt(ms) / 1000` is invariant to sweep speed.
+ */
+export function summarizeManualVti(
+  points: readonly { x: number; y: number }[],
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'>,
+  includeDiastasis = false,
+): { sorted: { x: number; y: number }[]; summary: VtiSummary } {
+  const sorted = [...points].sort((a, b) => a.x - b.x);
+  if (sorted.length < 2) {
+    return {
+      sorted,
+      summary: { vtiCm: 0, vmaxMps: 0, meanGradientMmHg: 0, peakGradientMmHg: 0 },
+    };
+  }
+  const vSigned = sorted.map((pt) => stripVelocityAtY(pt.y, strip));
+  let vmaxMps = 0;
+  for (const v of vSigned) vmaxMps = Math.max(vmaxMps, Math.abs(v));
+  let areaM = 0;
+  let gradTimeSum = 0;
+  let flowTimeS = 0;
+  for (let i = 1; i < sorted.length; i++) {
+    const dtS = (sorted[i]!.x - sorted[i - 1]!.x) * strip.secondsPerColumn;
+    if (!(dtS > 0)) continue;
+    const va = vSigned[i - 1]!;
+    const vb = vSigned[i]!;
+    // Split if the segment crosses the zero baseline so |v(t)| integrates exactly over both triangles
+    if ((va > 0 && vb < 0) || (va < 0 && vb > 0)) {
+      const f = Math.abs(va) / (Math.abs(va) + Math.abs(vb));
+      const dt1 = dtS * f;
+      const dt2 = dtS * (1 - f);
+      areaM += 0.5 * Math.abs(va) * dt1 + 0.5 * Math.abs(vb) * dt2;
+    } else {
+      const a = Math.abs(va);
+      const b = Math.abs(vb);
+      areaM += 0.5 * (a + b) * dtS;
+    }
+    if (includeDiastasis || va !== 0 || vb !== 0) {
+      gradTimeSum += meanGradientOnSegment(va, vb) * dtS;
+      flowTimeS += dtS;
+    }
+  }
+  return {
+    sorted,
+    summary: {
+      vtiCm: areaM * 100,
+      vmaxMps,
+      meanGradientMmHg: flowTimeS > 0 ? gradTimeSum / flowTimeS : 0,
+      peakGradientMmHg: 4 * vmaxMps * vmaxMps,
+    },
+  };
+}
+
+/** Whether the armed tool measures at `p` on this frame: the sector for the caliper and Simpson, its strip for the rest. */
+export function toolActsAt(
+  tool: string,
+  p: { x: number; y: number },
+  hud: Pick<SimOutput, 'sector' | 'strip'>,
+): boolean {
+  const strip = hud.strip;
+  const onStrip = strip.kind !== null && p.y >= strip.y;
+  switch (tool) {
+    case 'caliper':
+    case 'simpson':
+      return p.y < hud.sector.height;
+    case 'velocity':
+    case 'vti':
+    case 'auto-vti':
+    case 'slope':
+      return onStrip && strip.kind === 'spectral';
+    case 'tapse':
+      return onStrip && strip.kind === 'm-mode';
+    case 'time':
+      return onStrip;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Estimate which cardiac beat on a frozen Doppler/M-mode strip was clicked so measuring
+ * 3–5 consecutive beats in atrial fibrillation assigns distinct beatIndex values for ASE averaging.
+ */
+export function estimateStripBeatIndex(
+  hud: SimOutput,
+  geometry: { x: number; y: number }[],
+): number {
+  const { strip } = hud;
+  if (
+    !geometry.length ||
+    !(strip.width > 0) ||
+    !(strip.columns > 0) ||
+    !(strip.secondsPerColumn > 0)
+  ) {
+    return hud.beatIndex;
+  }
+  const cx = geometry.reduce((acc, p) => acc + p.x, 0) / geometry.length;
+  const col = Math.max(
+    0,
+    Math.min(strip.columns - 1, Math.round(((cx - strip.x) / strip.width) * strip.columns)),
+  );
+  const ageCols = (((strip.headColumn - col) % strip.columns) + strip.columns) % strip.columns;
+  const ageS = ageCols * strip.secondsPerColumn;
+  const rr = Math.max(0.35, hud.rrS);
+  const elapsedInBeatS = Math.max(0, Math.min(1, hud.phase)) * rr;
+  if (ageS <= elapsedInBeatS + 0.08) return hud.beatIndex;
+  const beatsAgo = 1 + Math.floor((ageS - elapsedInBeatS) / rr);
+  return Math.max(0, hud.beatIndex - beatsAgo);
+}

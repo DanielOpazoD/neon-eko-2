@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Revisión visual · EKO-OPENAI</title><link rel="stylesheet" href="/revision.css"><script defer src="/marcas.js"></script><script defer src="/revision.js"></script></head>
+<body><main>
+<header><p id="ronda">Revisión visual · EKO-OPENAI</p><span id="marcador"></span></header>
+<h1 id="titulo">Revisión visual</h1><p id="tarea"></p>
+<section aria-label="Comparación sincronizada">
+<div class="toolbar"><div><label for="caso">Caso</label><select id="caso"></select></div><div><label for="modelo">Anatomía</label><select id="modelo"></select></div>
+<div><label for="plano">Sonda</label><select id="plano"><option>Centro</option><option>+4°</option><option>−4°</option><option>Regreso</option></select></div></div>
+<div class="bar"><div class="seg" aria-label="Encuadre" role="group"><button type="button" data-mode="detalle" aria-pressed="true">Detalle</button><button type="button" data-mode="sector" aria-pressed="false">Sector completo</button><button type="button" data-mode="forma" aria-pressed="false">Corte anatómico</button><button type="button" data-mode="original" aria-pressed="false">Original</button></div>
+<div class="seg" aria-label="Opciones visibles" role="group"><button type="button" data-col="todas" aria-pressed="true">Las tres</button><button type="button" data-col="A" aria-pressed="false">A</button><button type="button" data-col="B" aria-pressed="false">B</button><button type="button" data-col="C" aria-pressed="false">C</button></div></div>
+<div id="barra-marcas">
+  <button type="button" id="anotar" aria-pressed="false" aria-controls="herramientas" disabled>Dibujar</button>
+  <label id="lista-marcas" hidden>Mis marcas <select id="mis-marcas" aria-label="Volver a una marca"></select></label>
+  <button type="button" id="ver-tinta" aria-pressed="false" hidden>Mostrar trazos</button>
+  <button type="button" id="al-cine" hidden>Volver al cine</button>
+</div>
+<div id="herramientas" hidden>
+  <div class="tintas" role="group" aria-label="Color y sentido del trazo">
+    <button type="button" data-tinta="rojo" aria-pressed="true">Corregir</button>
+    <button type="button" data-tinta="azul" aria-pressed="false">Borde esperado</button>
+    <button type="button" data-tinta="verde" aria-pressed="false">Está bien</button>
+    <button type="button" data-tinta="amarillo" aria-pressed="false">Revisar</button>
+  </div>
+  <div class="acciones-marca">
+    <button type="button" id="deshacer" disabled>Deshacer trazo</button>
+    <button type="button" id="abrir-foto">Abrir imagen</button>
+    <input type="file" id="archivo-foto" accept="image/png,image/jpeg,image/webp" hidden>
+    <button type="button" id="descargar-cuadro">Descargar PNG</button>
+  </div>
+</div>
+<div id="pantalla"><div id="fotograma"><video id="cine" muted playsinline preload="auto" aria-label="Opciones A, B y C del mismo latido ecográfico"></video><img id="foto" alt="Captura abierta para revisión" hidden><canvas id="tinta" aria-label="Superficie para dibujar sobre el cuadro"></canvas></div></div>
+<div id="nota-marca" hidden><label for="comentario-marca">Comentario del trazo</label><input id="comentario-marca" type="text" maxlength="1200" placeholder="Opcional"></div>
+<div class="estado-marca"><output id="estado-marcas" role="status"></output><button id="reintentar-marca" type="button" hidden>Reintentar</button><button id="volver-marca" type="button" hidden>Volver al trazo</button></div>
+<div class="transport"><button type="button" id="play">Reproducir</button><button type="button" id="atras" aria-label="Cuadro anterior">−1 cuadro</button><button type="button" id="adelante" aria-label="Cuadro siguiente">+1 cuadro</button><input type="range" id="posicion" min="0" max="1" value="0" aria-label="Cuadro del latido"><span class="cuadros">Latido <output id="tiempo" for="posicion"></output><span id="cuadro-registro"></span></span></div>
+</section>
+<form id="votacion"><fieldset><legend>¿Qué representación prefieres?</legend><div class="choices">
+<input type="radio" id="a" name="eleccion" value="A" required><label for="a">A</label>
+<input type="radio" id="b" name="eleccion" value="B"><label for="b">B</label>
+<input type="radio" id="c" name="eleccion" value="C"><label for="c">C</label>
+<input type="radio" id="empate" name="eleccion" value="empate"><label for="empate">Empate</label>
+<input type="radio" id="ninguna" name="eleccion" value="ninguna"><label for="ninguna">Ninguna</label></div></fieldset>
+<div class="note"><label for="motivo">¿Qué detalle te hizo elegir? <small>Opcional</small></label><textarea id="motivo" maxlength="1200" rows="2"></textarea></div>
+<button class="primary" id="guardar">Guardar mi elección</button></form>
+<section id="resultado" hidden><h2>Tu elección</h2><p id="decision"></p><p id="razon"></p><details><summary>Ver los tres enfoques y la lectura de Fable</summary><div id="enfoques"></div><p id="fable"></p><a id="recibo">Descargar el pronóstico original</a></details></section>
+<p id="aviso" role="status"></p>
+<details class="foot"><summary>Cómo se calcula el acierto</summary><p>Un punto cuando la opción prevista coincide con tu elección. Cada ronda que respondes cuenta una vez. Un empate o «ninguna» suma una ronda y cero aciertos. Ver otros casos de la misma ronda mantiene el mismo voto.</p><p id="secundario"></p><p>Huella del pronóstico previo</p><code id="sello"></code></details>
+</main></body></html>

@@ -1,0 +1,786 @@
+import { createRng } from '@/core/random';
+import { smoothstep } from '@/core/vec3';
+import { computeHeartPose, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel';
+import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
+import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
+import {
+  sampleFlow,
+  sampleTissueVelocity,
+  type FlowSample,
+} from '@/simulator/doppler/flow-primitives/flowField';
+import {
+  accumulateContinuousWaveSpectrum,
+  accumulatePulsedSpectrum,
+} from '@/simulator/doppler/spectral/pulsedIq';
+import {
+  depthLimitedPulsedAcquisition,
+  rayleighBackscatterGain,
+  sampleVolumeWeight,
+  sliceHalfWidthCm,
+} from '@/simulator/doppler/spectral/scatteringModel';
+import {
+  presentSpectralColumn,
+  SPECTRAL_BINS,
+  type VelocitySample,
+} from '@/simulator/doppler/spectral/spectrum';
+import type { SpectralFrameTiming } from '@/simulator/doppler/dopplerPerf';
+import { valveClickSignal, valveClickWeight } from '@/simulator/doppler/spectral/valveClicks';
+import type { BeamFrame } from '@/simulator/probe/pose';
+import {
+  beamHalfWidthCm,
+  elementPhaseK,
+  focusingGain,
+  steeringGain,
+} from '@/simulator/renderer/acoustic/acoustics';
+import { MODALITIES } from '@/simulator/renderer/modality';
+import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
+import type { PolarFrameSpec } from '@/simulator/renderer/types';
+import type { GateInfo } from '../protocol';
+import type { StripCtx } from '../stripEngine';
+
+import { gateInSamAcceleration, insideLvot, lvotSectionAt, ventricularBlood } from '@/simulator/doppler/lvotSection';
+import { receivedVelocityRange } from './autoScale';
+import { CwSite } from './outflowQuality';
+
+// Relative powers calibrated against the displayed LVOT PW strips in EchoXFlow (step 4).
+const LVOT_PERIPHERAL_POWER_FRACTION = 0.08;
+const LVOT_DIFFUSE_DISPLAY_POWER = 0.01;
+
+export interface GateFlowCache {
+  ejection?: GateInfo['pwEjection'];
+  key: string;
+  best: number;
+  bx: number;
+  by: number;
+  bz: number;
+  peakStructure?: number;
+}
+
+export interface SpectralSampleOptions {
+  /** Optional pre-cached central-ray relative echo amplitude query for this pose and phase bin. */
+  received?: (depthCm: number) => number;
+  /** Optional reusable scratch buffer for the raw spectral column (SPECTRAL_BINS). */
+  outColumn?: Float32Array;
+  /** Optional reusable scratch buffer for the presented spectral column (SPECTRAL_BINS). */
+  outDisplay?: Float32Array;
+  /** Optional hook receiving the un-presented CW raw spectrum and valve-click ray geometry before presentation. */
+  onRawCw?: (
+    rawColumn: Float32Array,
+    clickPoints: readonly number[],
+    clickPowers: readonly number[],
+    rayHeartDir: { x: number; y: number; z: number },
+    origins: Float32Array,
+    range: readonly [number, number],
+  ) => void;
+}
+
+/** Sample one spectral Doppler column (PW, CW or TDI) at a given cardiac phase and time instant. */
+export function sampleSpectralColumn(
+  beam: BeamFrame,
+  spec: PolarFrameSpec,
+  phase: number,
+  col: number,
+  stripHead: number,
+  timeS: number,
+  ctx: StripCtx,
+  flowSample: FlowSample,
+  tissueSample: TissueSample,
+  timing?: SpectralFrameTiming,
+  options?: SpectralSampleOptions,
+): { column: Float32Array; display: Float32Array; origins?: Float32Array; range: readonly [number, number] } {
+  const inp = ctx.input;
+  const hf = ctx.heart.frame;
+  const f0MHz = inp.settings.frequencyMHz;
+  const focusCm = spec.focusCm;
+  const isTdi = inp.modality === 'tdi';
+  const isCw = inp.modality === 'cw';
+  const origins = isCw ? new Float32Array(CwSite.MitralOpenPhase + 1) : undefined;
+  const gateLenOrNull = isCw ? null : inp.spectral.gateLengthCm;
+  const backscatterScale = rayleighBackscatterGain(f0MHz, isTdi);
+  const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+  const ct = Math.cos(theta),
+    sn = Math.sin(theta);
+  // Phased-array two-way element directivity (matches B-mode & Color Doppler): steered spectral
+  // lines lose echo power symmetrically with |theta| and probe frequency.
+  const steerK = elementPhaseK(f0MHz);
+  const steerG = steeringGain(Math.fround(sn), steerK, steerK);
+  const steerPow = steerG * steerG;
+  const dx = beam.forward.x * ct + beam.lateral.x * sn;
+  const dy = beam.forward.y * ct + beam.lateral.y * sn;
+  const dz = beam.forward.z * ct + beam.lateral.z * sn;
+  const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
+  const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
+  const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
+  const diastole = origins && phase >= ctx.tables.timings.ejectionEndS / ctx.tables.rrS
+    ? { dx: dhx, dy: dhy, dz: dhz, mitral: 0, aorticRegurgitation: 0 }
+    : undefined;
+  if (origins) origins[CwSite.MitralOpenPhase] = ctx.tables.timings.mitralOpenS / ctx.tables.rrS;
+  const scene = ctx.scene(phase);
+  const hp = scene.heartPose;
+  const t = phase * ctx.tables.rrS;
+  const registeredHinge = isCw && t >= ctx.tables.timings.ejectionStartS && t <= ctx.tables.timings.ejectionEndS
+    ? ctx.flow.anatomy?.lvotSection?.(hp) : null;
+  const av = ctx.flow.avCenter;
+  const axis = ctx.flow.avAxis;
+  const valveX = av.x + hp.swingX;
+  const valveZ = av.z + hp.zAnn * ROOT_EXCURSION;
+  const tv = ctx.flow.tvCenter;
+  const trCoreRadiusSq = ctx.flow.trEroCm2 ? ctx.flow.trEroCm2 / Math.PI : 0.16 ** 2;
+  const classifyScene = sceneClassifier(scene);
+  const tAcoustic = timing ? performance.now() : 0;
+  const received =
+    options?.received ??
+    relativeEchoAmplitude(scene, beam.origin, { x: dx, y: dy, z: dz }, beam.contact);
+  if (timing) timing.acousticAccessMs += performance.now() - tAcoustic;
+  const samples: VelocitySample[] = [];
+  let lvotReturnPower = 0;
+  const lx = beam.lateral.x * ct - beam.forward.x * sn,
+    ly = beam.lateral.y * ct - beam.forward.y * sn,
+    lz = beam.lateral.z * ct - beam.forward.z * sn;
+  const aliasing = MODALITIES[inp.modality].aliasing;
+
+  // Estimate axial blood acceleration (dv/dt) at the PW gate center for intra-packet chirp physics.
+  // Over ±4 ms cardiac geometry moves <0.4 mm, so reusing the column's already-computed HeartPose
+  // while querying beat flow tables at pPrev/pNext preserves dv/dt without two redundant pose builds.
+  let gateAccelMps2 = 0;
+  const tAccel = timing && aliasing && !isTdi ? performance.now() : 0;
+  if (aliasing && !isTdi) {
+    const dtAcc = 0.004;
+    const dPhase = dtAcc / ctx.tables.rrS;
+    const pPrev = (((phase - dPhase) % 1) + 1) % 1;
+    const pNext = (((phase + dPhase) % 1) + 1) % 1;
+    const r0 = inp.gateDepthCm;
+    const px0 = beam.origin.x + dx * r0;
+    const py0 = beam.origin.y + dy * r0;
+    const pz0 = beam.origin.z + dz * r0;
+    const hx0 =
+      (px0 - hf.origin.x) * hf.ex.x + (py0 - hf.origin.y) * hf.ex.y + (pz0 - hf.origin.z) * hf.ex.z;
+    const hy0 =
+      (px0 - hf.origin.x) * hf.ey.x + (py0 - hf.origin.y) * hf.ey.y + (pz0 - hf.origin.z) * hf.ey.z;
+    const hz0 =
+      (px0 - hf.origin.x) * hf.ez.x + (py0 - hf.origin.y) * hf.ez.y + (pz0 - hf.origin.z) * hf.ez.z;
+    const gateCls = classifyScene(px0, py0, pz0, tissueSample);
+    const gateStructure =
+      gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
+    sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
+    const vPrev = flowSample.present
+      ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
+      : 0;
+    sampleFlow(ctx.flow, ctx.tables, hp, pNext, hx0, hy0, hz0, flowSample, gateStructure);
+    const vNext = flowSample.present
+      ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
+      : 0;
+    gateAccelMps2 = Math.max(-25, Math.min(25, (vNext - vPrev) / (2 * dtAcc)));
+    if (timing) timing.accelChirpMs += performance.now() - tAccel;
+  }
+
+  const classify = (r: number, dr: number, du: number, dv: number, tapNorm: number): number => {
+    const px = beam.origin.x + dx * r + lx * du + beam.normal.x * dv;
+    const py = beam.origin.y + dy * r + ly * du + beam.normal.y * dv;
+    const pz = beam.origin.z + dz * r + lz * du + beam.normal.z * dv;
+    const hx =
+      (px - hf.origin.x) * hf.ex.x + (py - hf.origin.y) * hf.ex.y + (pz - hf.origin.z) * hf.ex.z;
+    const hy =
+      (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z;
+    const hz =
+      (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z;
+    const cls = classifyScene(px, py, pz, tissueSample);
+    const inScene = cls !== 0;
+    const beamWeight =
+      sampleVolumeWeight(r, focusCm, dr, du, dv, gateLenOrNull) *
+      backscatterScale *
+      steerPow *
+      tapNorm;
+    if (isTdi) {
+      if (inScene && tissueSample.tissue === Tissue.Myocardium) {
+        // Myocardial parenchyma scatters ~30–40 dB more strongly than blood, keeping deep basal
+        // annuli (11–13 cm in dilated LV) well above thermal noise across [-8, +8] dB gain.
+        const power = received(r) ** 2 * beamWeight * 12;
+        if (power <= 0) return cls;
+        const tv = sampleTissueVelocity(
+          ctx.heart,
+          ctx.tables,
+          phase,
+          hx,
+          hy,
+          hz,
+          tissueSample.structure,
+          hp.swingX,
+        );
+        const axial = tv.vx * dhx + tv.vy * dhy + tv.vz * dhz;
+        const vPerp = Math.sqrt(
+          Math.max(0, tv.vx * tv.vx + tv.vy * tv.vy + tv.vz * tv.vz - axial * axial),
+        );
+        samples.push({
+          v: -axial,
+          weight: power,
+          dispersion: 0.035,
+          vPerp,
+          depthCm: r,
+          focusCm,
+          gateLengthCm: gateLenOrNull,
+          frequencyMHz: f0MHz,
+        });
+      }
+      return cls;
+    }
+    if (!inScene) return cls;
+    if (tissueSample.tissue === Tissue.Myocardium || tissueSample.tissue === Tissue.Valve) {
+      // Low-velocity myocardial/valve wall-thump clutter: fully suppressed by default PW (8 cm/s)
+      // and CW (20 cm/s) high-pass wall filters, but breaks through near the baseline if the user
+      // lowers the wall filter below physiological tissue velocities.
+      const clutterPower = received(r) ** 2 * beamWeight * (isCw ? 0.85 : 3.2);
+      if (clutterPower > 0) {
+        const tv = sampleTissueVelocity(
+          ctx.heart,
+          ctx.tables,
+          phase,
+          hx,
+          hy,
+          hz,
+          tissueSample.structure,
+          hp.swingX,
+        );
+        const axial = tv.vx * dhx + tv.vy * dhy + tv.vz * dhz;
+        const vCap = isCw ? 0.13 : 0.058;
+        const vClutter = Math.tanh(-axial / (vCap * 1.15)) * vCap;
+        samples.push({
+          v: vClutter,
+          weight: clutterPower,
+          dispersion: 0.04,
+          depthCm: r,
+          focusCm,
+          gateLengthCm: gateLenOrNull,
+          frequencyMHz: f0MHz,
+        });
+      }
+      return cls;
+    }
+    if (tissueSample.tissue !== Tissue.Blood) return cls;
+    // Split-aperture CW probes have a broad, weakly focused depth sensitivity compared to PW,
+    // preventing deep valve jets (11–14 cm) from being crushed relative to proximal LVOT blood.
+    const cwDepthBalance = isCw ? 1 / Math.max(0.45, focusingGain(r, focusCm)) : 1;
+    const power = received(r) ** 2 * beamWeight * cwDepthBalance;
+    if (power <= 0) return cls;
+    const pwLvot = inp.modality === 'pw' && tissueSample.structure === Structure.Lvot;
+    if (pwLvot) lvotReturnPower += power;
+    sampleFlow(ctx.flow, ctx.tables, hp, phase, hx, hy, hz, flowSample, tissueSample.structure, diastole);
+    if (!flowSample.present) {
+      samples.push({ v: 0, weight: 0.3 * power, dispersion: 0.05, depthCm: r });
+      return cls;
+    }
+    const axial = flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz;
+    const normSq = flowSample.vx * flowSample.vx + flowSample.vy * flowSample.vy + flowSample.vz * flowSample.vz;
+    if (origins) {
+      if (diastole && power > 1e-5) {
+        const mv = diastole.mitral, ar = diastole.aorticRegurgitation;
+        const mi = CwSite.Mitral + (mv >= 0 ? 1 : 0);
+        const ai = CwSite.AorticRegurgitation + (ar >= 0 ? 1 : 0);
+        origins[mi] = Math.max(origins[mi]!, Math.abs(mv));
+        origins[ai] = Math.max(origins[ai]!, Math.abs(ar));
+      }
+      const st = tissueSample.structure;
+      let site: CwSite | undefined;
+      if (st === Structure.AorticRoot || st === Structure.AscendingAorta) site = CwSite.Aorta;
+      else if (st === Structure.LaCavity || st === Structure.LaAppendage) site = CwSite.LeftAtrium;
+      else if (st === Structure.Lvot || (st === Structure.LvCavity && registeredHinge)) {
+        // The registered CT shares ventricular blood between the cavity and the tract.
+        // Attribute a CW source only inside the imaged subvalvular section.
+        const section = registeredHinge?.(hx, hy, hz);
+        const upstream = section?.axialCm ?? ((hx - valveX) * axis.x + (hy - av.y) * axis.y + (hz - valveZ) * axis.z);
+        if (upstream <= -0.35 && upstream >= -1.8 && (!section || section.radialCm <= section.radiusCm))
+          site = CwSite.Proximal;
+      }
+      if (site !== undefined) {
+        const index = site + (axial >= 0 ? 0 : 1);
+        origins[index] = Math.max(origins[index]!, Math.abs(axial));
+        if (site === CwSite.Proximal && axial * axial >= 0.88302222 * normSq) {
+          const aligned = CwSite.AlignedLvot + (axial >= 0 ? 0 : 1);
+          origins[aligned] = Math.max(origins[aligned]!, Math.abs(axial));
+        }
+      }
+      if (st === Structure.RaCavity && flowSample.vz < 0) {
+        const intoAtrium = tv.z + hp.tvZ + 0.3 - hz;
+        const rx = hx - tv.x - hp.swingX;
+        const ry = hy - tv.y;
+        // Attribute the return to the resolved neck on the atrial side, before jet expansion.
+        if (intoAtrium >= 0 && intoAtrium <= 1.25 && rx * rx + ry * ry <= trCoreRadiusSq && power > 1e-5) {
+          const sign = axial >= 0 ? 0 : 1;
+          const speed = Math.abs(axial);
+          origins[CwSite.Tricuspid + sign] = Math.max(origins[CwSite.Tricuspid + sign]!, speed);
+          if (speed * speed >= 0.88302222 * normSq) { // cos²(20°)
+            origins[CwSite.AlignedTricuspid + sign] = Math.max(origins[CwSite.AlignedTricuspid + sign]!, speed);
+          }
+        }
+      }
+    }
+    const vPerp = Math.sqrt(Math.max(0, normSq - axial * axial));
+    // High-velocity stenotic/regurgitant jets (both laminar vena contracta cores and turbulent
+    // free jets) occupy only ~0.5–1.5 cm of a 16 cm CW ray; weight high-velocity jet backscatter
+    // so narrow eccentric MR/AS vena contractas remain cleanly resolved above slow cavity blood.
+    const cwJetBoost = isCw
+      ? 1 +
+        2.8 *
+          smoothstep(1.2, 2.8, Math.abs(axial)) *
+          (0.65 + 0.35 * smoothstep(0.12, 0.45, flowSample.dispersion))
+      : 1;
+    samples.push({
+      v: -axial,
+      weight: power * cwJetBoost,
+      dispersion: flowSample.dispersion,
+      peripheralPowerFraction: pwLvot ? LVOT_PERIPHERAL_POWER_FRACTION : 0,
+      vPerp,
+      depthCm: r,
+      focusCm,
+      gateLengthCm: gateLenOrNull,
+      frequencyMHz: f0MHz,
+      accelMps2: aliasing && !isTdi ? gateAccelMps2 : undefined,
+    });
+    return cls;
+  };
+
+  // Heart-frame points where the sample volume can meet a valve's leaflets: along the CW line, or the PW gate
+  const clickPoints: number[] = [];
+  const clickPowers: number[] = [];
+  const clickPoint = (r: number): void => {
+    const px = beam.origin.x + dx * r,
+      py = beam.origin.y + dy * r,
+      pz = beam.origin.z + dz * r;
+    const point = [
+      (px - hf.origin.x) * hf.ex.x + (py - hf.origin.y) * hf.ex.y + (pz - hf.origin.z) * hf.ex.z,
+      (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z,
+      (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z,
+    ];
+    if (
+      valveClickWeight(ctx.heart, hp, ctx.tables, phase * ctx.tables.rrS, point) === 0 ||
+      received(r) === 0
+    )
+      return;
+    clickPoints.push(...point);
+    clickPowers.push(received(r) ** 2 * steerPow);
+  };
+
+  const hprfEnabled = inp.modality === 'pw' && Boolean(inp.spectral.hprf);
+  const pulsedAcq = aliasing
+    ? depthLimitedPulsedAcquisition(
+        inp.gateDepthCm,
+        inp.spectral.gateLengthCm,
+        f0MHz,
+        inp.spectral.scaleMps,
+        1 - DUPLEX_BMODE_SHARE,
+        hprfEnabled,
+      )
+    : null;
+
+  const tQuad = timing ? performance.now() : 0;
+  if (isCw) {
+    // CW integrates along the entire focused beam with jittered 0.24 cm axial stations and 5-tap
+    // 3D cross-beam quadrature (center + lateral + elevation) so narrow vena contractas (AS, MR,
+    // HOCM SAM) are resolved smoothly on every column without axial aliasing.
+    const rng = createRng(ctx.caseDef.seed ^ (col * 104729));
+    const drStep = 0.24;
+    const rJitter = rng.next() * drStep;
+    for (let r = 1.0 + rJitter; r < spec.depthCm; r += drStep) {
+      if (received(r) === 0) break;
+      const wl = beamHalfWidthCm(r, focusCm);
+      const we = sliceHalfWidthCm(r);
+      const centerCls = classify(r, 0, 0, 0, 0.4);
+      if (centerCls === 2) {
+        classify(r, 0, -0.55 * wl, 0, 0.16);
+        classify(r, 0, 0.55 * wl, 0, 0.16);
+        classify(r, 0, 0, -0.5 * we, 0.14);
+        classify(r, 0, 0, 0.5 * we, 0.14);
+        clickPoint(r);
+      } else if (
+        centerCls === 1 &&
+        (tissueSample.tissue === Tissue.Blood ||
+          tissueSample.structure === Structure.DescendingAorta ||
+          tissueSample.structure === Structure.PosteriorMediastinum ||
+          tissueSample.structure === Structure.SuperiorMediastinum ||
+          tissueSample.structure === Structure.PericardialFat ||
+          tissueSample.structure === Structure.Diaphragm ||
+          (tissueSample.structure === Structure.ChestWall &&
+            tissueSample.sdf > -Math.max(0.55 * wl, 0.5 * we) - 0.1))
+      ) {
+        classify(r, 0, -0.55 * wl, 0, 0.16);
+        classify(r, 0, 0.55 * wl, 0, 0.16);
+        classify(r, 0, 0, -0.5 * we, 0.14);
+        classify(r, 0, 0, 0.5 * we, 0.14);
+      }
+    }
+  } else {
+    const g = inp.spectral.gateLengthCm;
+    const gateDepths =
+      pulsedAcq && pulsedAcq.ghostDepthsCm.length > 0
+        ? [inp.gateDepthCm, ...pulsedAcq.ghostDepthsCm]
+        : [inp.gateDepthCm];
+    // Stratified 3D sample-volume quadrature (4 axial x 3 lateral x 2 elevation = 24 jittered taps)
+    // scaled by true depth-dependent lateral beam width and elevational slice thickness.
+    // Standard focused PW gates (<= 0.5 cm) sample tightly around the laminar centerline so clean
+    // flows preserve a hollow spectral window; widening the gate physically pulls in outer shear.
+    // Calibrated aperture gain (3.2) restores unit total sample-volume weight at focus for calibrated
+    // non-AGC spectral display brightness while keeping deep attenuated gates authentically dimmer.
+    const rng = createRng(ctx.caseDef.seed ^ (col * 7919));
+    const nAx = 4;
+    const nLat = 3;
+    const nEl = 2;
+    const invN = 1 / (nAx * nLat * nEl);
+    const gateWiden = isTdi ? 1 : smoothstep(0.4, 1.0, g);
+    const latSpan = isTdi ? 2.0 : 1.15 + 0.85 * gateWiden;
+    const elSpan = isTdi ? 1.8 : 1.05 + 0.75 * gateWiden;
+    for (let gi = 0; gi < gateDepths.length; gi++) {
+      const gDepth = gateDepths[gi]!;
+      if (inp.modality === 'pw') for (const k of [-0.5, 0, 0.5]) clickPoint(gDepth + k * g);
+      for (let ia = 0; ia < nAx; ia++) {
+        const dr = ((ia + rng.next()) / nAx - 0.5) * 1.4 * g;
+        const r = Math.max(0.25, gDepth + dr);
+        const wl = beamHalfWidthCm(r, focusCm);
+        const we = sliceHalfWidthCm(r);
+        for (let il = 0; il < nLat; il++) {
+          const du = ((il + rng.next()) / nLat - 0.5) * latSpan * wl;
+          for (let ie = 0; ie < nEl; ie++) {
+            const dv = ((ie + rng.next()) / nEl - 0.5) * elSpan * we;
+            classify(r, dr, du, dv, invN);
+          }
+        }
+      }
+    }
+  }
+  if (timing) {
+    timing.quadratureMs += performance.now() - tQuad;
+    timing.samplesEvaluated += samples.length;
+    timing.columns += 1;
+  }
+
+  const range = receivedVelocityRange(samples, inp.modality === 'pw');
+  const column = options?.outColumn ?? new Float32Array(SPECTRAL_BINS);
+  const display = options?.outDisplay ?? new Float32Array(SPECTRAL_BINS);
+  const tClicks = timing ? performance.now() : 0;
+  const clickSig = clickPoints.length
+    ? valveClickSignal(
+        ctx.heart,
+        hp,
+        ctx.tables,
+        phase * ctx.tables.rrS,
+        clickPoints,
+        { x: dhx, y: dhy, z: dhz },
+        clickPowers,
+      )
+    : { weight: 0, direction: 0 };
+  if (timing) timing.valveClicksMs += performance.now() - tClicks;
+
+  if (aliasing) {
+    const effectiveScaleMps = pulsedAcq!.effectiveScaleMps;
+    const maxShift = 0.85 * Math.max(0.01, effectiveScaleMps);
+    const clampedShift = Math.max(-maxShift, Math.min(maxShift, inp.spectral.baselineShiftMps));
+    const effectiveSpectral =
+      effectiveScaleMps < inp.spectral.scaleMps || clampedShift !== inp.spectral.baselineShiftMps
+        ? { ...inp.spectral, scaleMps: effectiveScaleMps, baselineShiftMps: clampedShift }
+        : inp.spectral;
+    const tSynth = timing ? performance.now() : 0;
+    accumulatePulsedSpectrum(
+      samples,
+      effectiveSpectral,
+      f0MHz,
+      ctx.caseDef.seed,
+      timeS,
+      column,
+      inp.gateDepthCm,
+      focusCm,
+    );
+    if (timing) timing.spectrumSynthMs += performance.now() - tSynth;
+    const tPres = timing ? performance.now() : 0;
+    presentSpectralColumn(
+      column,
+      effectiveSpectral,
+      stripHead,
+      ctx.caseDef.seed,
+      f0MHz,
+      1 - DUPLEX_BMODE_SHARE,
+      clickSig.weight,
+      display,
+      timeS,
+      true,
+      clickSig.direction,
+      isTdi ? 1.0 : 3.2,
+      LVOT_DIFFUSE_DISPLAY_POWER * lvotReturnPower,
+    );
+    if (timing) timing.spectrumPresentMs += performance.now() - tPres;
+  } else {
+    const tSynth = timing ? performance.now() : 0;
+    accumulateContinuousWaveSpectrum(
+      samples,
+      inp.spectral,
+      f0MHz,
+      ctx.caseDef.seed,
+      timeS,
+      column,
+      focusCm,
+    );
+    if (timing) timing.spectrumSynthMs += performance.now() - tSynth;
+    if (origins && options?.onRawCw) {
+      options.onRawCw(column, clickPoints, clickPowers, { x: dhx, y: dhy, z: dhz }, origins, range);
+    }
+    const tPres = timing ? performance.now() : 0;
+    presentSpectralColumn(
+      column,
+      inp.spectral,
+      stripHead,
+      ctx.caseDef.seed,
+      f0MHz,
+      1 - DUPLEX_BMODE_SHARE,
+      clickSig.weight,
+      display,
+      timeS,
+      true,
+      clickSig.direction,
+    );
+    if (timing) timing.spectrumPresentMs += performance.now() - tPres;
+  }
+  return { column, display, origins, range };
+}
+
+/** Structures at the Doppler/M-mode cursor and the beam-flow angle at the PW/TDI gate (technique checks). */
+export function computeGateInfo(
+  beam: BeamFrame,
+  spec: PolarFrameSpec,
+  phase: number,
+  structure: Uint8Array,
+  ctx: StripCtx,
+  gateFlow: GateFlowCache,
+  flowSample: FlowSample,
+  tissueSample: TissueSample,
+): GateInfo {
+  const inp = ctx.input;
+  const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+  const li = Math.min(
+    spec.lines - 1,
+    Math.max(0, Math.round(((theta + spec.sectorRad / 2) / spec.sectorRad) * spec.lines - 0.5)),
+  );
+  const lineStructures: number[] = [];
+  if (structure.length === spec.lines * spec.samples) {
+    for (let si = 0; si < spec.samples; si++) {
+      const st = structure[li * spec.samples + si]!;
+      if (st !== 0 && !lineStructures.includes(st)) lineStructures.push(st);
+    }
+  }
+  const ct = Math.cos(theta),
+    sn = Math.sin(theta);
+  const r = inp.gateDepthCm;
+  const dx = beam.forward.x * ct + beam.lateral.x * sn;
+  const dy = beam.forward.y * ct + beam.lateral.y * sn;
+  const dz = beam.forward.z * ct + beam.lateral.z * sn;
+  const px = beam.origin.x + dx * r,
+    py = beam.origin.y + dy * r,
+    pz = beam.origin.z + dz * r;
+  const hf = ctx.heart.frame;
+  const hx =
+    (px - hf.origin.x) * hf.ex.x + (py - hf.origin.y) * hf.ex.y + (pz - hf.origin.z) * hf.ex.z;
+  const hy =
+    (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z;
+  const hz =
+    (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z;
+  const inScene = sceneClassifier(ctx.scene(phase))(px, py, pz, tissueSample) !== 0;
+  let flowPresent = false;
+  let flowAngleDeg: number | null = null;
+  if (inp.modality === 'cw') {
+    const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
+    const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
+    const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
+    const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${spec.depthCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
+    if (gateFlow.key !== cwKey) {
+      let best = 0;
+      let bx = 0,
+        by = 0,
+        bz = 0;
+      const oxH =
+        (beam.origin.x - hf.origin.x) * hf.ex.x +
+        (beam.origin.y - hf.origin.y) * hf.ex.y +
+        (beam.origin.z - hf.origin.z) * hf.ex.z;
+      const oyH =
+        (beam.origin.x - hf.origin.x) * hf.ey.x +
+        (beam.origin.y - hf.origin.y) * hf.ey.y +
+        (beam.origin.z - hf.origin.z) * hf.ey.z;
+      const ozH =
+        (beam.origin.x - hf.origin.x) * hf.ez.x +
+        (beam.origin.y - hf.origin.y) * hf.ez.y +
+        (beam.origin.z - hf.origin.z) * hf.ez.z;
+      for (let k = 0; k < 12; k++) {
+        const ph = k / 12;
+        const sc = ctx.scene(ph);
+        const cls = sceneClassifier(sc);
+        const hp = sc.heartPose;
+        for (let rr = 1.5; rr <= spec.depthCm - 0.5; rr += 0.4) {
+          const rx = beam.origin.x + dx * rr;
+          const ry = beam.origin.y + dy * rr;
+          const rz = beam.origin.z + dz * rr;
+          if (cls(rx, ry, rz, tissueSample) === 0 || tissueSample.tissue !== Tissue.Blood) continue;
+          sampleFlow(
+            ctx.flow,
+            ctx.tables,
+            hp,
+            ph,
+            oxH + dhx * rr,
+            oyH + dhy * rr,
+            ozH + dhz * rr,
+            flowSample,
+            tissueSample.structure,
+          );
+          if (!flowSample.present) continue;
+          const sp = Math.hypot(flowSample.vx, flowSample.vy, flowSample.vz);
+          if (sp > best) {
+            best = sp;
+            bx = flowSample.vx;
+            by = flowSample.vy;
+            bz = flowSample.vz;
+          }
+        }
+      }
+      gateFlow.key = cwKey;
+      gateFlow.best = best;
+      gateFlow.bx = bx;
+      gateFlow.by = by;
+      gateFlow.bz = bz;
+      // Restore tissueSample at gate depth for consistent structure/tissue fields
+      sceneClassifier(ctx.scene(phase))(px, py, pz, tissueSample);
+    }
+    if (gateFlow.best > 0.05) {
+      flowPresent = true;
+      const cos = Math.abs(
+        (gateFlow.bx * dhx + gateFlow.by * dhy + gateFlow.bz * dhz) / gateFlow.best,
+      );
+      flowAngleDeg = (Math.acos(Math.min(1, cos)) * 180) / Math.PI;
+    }
+  } else if (inp.modality === 'tdi') {
+    // TDI sample volume tracks longitudinal myocardial motion across the cardiac cycle so brief
+    // systolic annular bobbing never falsely marks a properly placed TDI gate as blood cavity.
+    const tdiKey = `tdi|${hx.toFixed(5)},${hy.toFixed(5)},${hz.toFixed(5)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
+    if (gateFlow.key !== tdiKey) {
+      const counts = new Map<number, number>();
+      let hits = 0;
+      for (let k = 0; k < 16; k++) {
+        const sc = ctx.scene(k / 16);
+        const inPh = sceneClassifier(sc)(px, py, pz, tissueSample) !== 0;
+        if (inPh && tissueSample.tissue === Tissue.Myocardium) {
+          hits++;
+          counts.set(tissueSample.structure, (counts.get(tissueSample.structure) ?? 0) + 1);
+        }
+      }
+      let dominant = 0;
+      let maxCount = 0;
+      for (const [stId, cnt] of counts) {
+        if (cnt > maxCount) {
+          maxCount = cnt;
+          dominant = stId;
+        }
+      }
+      gateFlow.key = tdiKey;
+      gateFlow.best = hits;
+      gateFlow.peakStructure = hits >= 4 ? dominant : undefined;
+      sceneClassifier(ctx.scene(phase))(px, py, pz, tissueSample);
+    }
+    const onMyoNow = inScene && tissueSample.tissue === Tissue.Myocardium;
+    if (onMyoNow || (gateFlow.best >= 4 && gateFlow.peakStructure !== undefined)) {
+      flowPresent = true;
+      const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
+      flowAngleDeg = (Math.acos(Math.min(1, Math.abs(dhz))) * 180) / Math.PI;
+    }
+  } else if (inp.modality === 'pw' || (inScene && tissueSample.tissue === Tissue.Blood)) {
+    // A frozen PW frame can show a cusp at the gate. Evaluate the actual site over the
+    // beat even then, so a moved gate cannot inherit the previous sample's systolic result.
+    // Cache peak flow vector & structure over the cycle for this heart-frame gate position.
+    const gateKey = `${hx.toFixed(5)},${hy.toFixed(5)},${hz.toFixed(5)}|${dx.toFixed(5)},${dy.toFixed(5)},${dz.toFixed(5)}|${inp.spectral.gateLengthCm}|${ctx.modelVersion}|${ctx.tablesVersion}`;
+    if (gateFlow.key !== gateKey) {
+      let best = 0;
+      let bx = 0,
+        by = 0,
+        bz = 0;
+      let peakStructure = tissueSample.structure;
+      let systolicSpeed = 0;
+      let inSamJet = false;
+      const gatePoint = { x: hx, y: hy, z: hz };
+      const ejection: NonNullable<GateInfo['pwEjection']> = {
+        structure: Structure.None,
+        flowAngleDeg: null,
+      };
+      const { ejectionStartS, ejectionEndS } = ctx.tables.timings;
+      const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
+      const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
+      const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
+      for (let k = 0; k < 16; k++) {
+        const ph = k / 16;
+        const sc = ctx.scene(ph);
+        const cls = sceneClassifier(sc);
+        const inPh = cls(px, py, pz, tissueSample) !== 0;
+        if (!inPh || tissueSample.tissue !== Tissue.Blood) continue;
+        const gateSt = tissueSample.structure;
+        sampleFlow(ctx.flow, ctx.tables, sc.heartPose, ph, hx, hy, hz, flowSample, gateSt);
+        const sp = Math.hypot(flowSample.vx, flowSample.vy, flowSample.vz);
+        const time = ph * ctx.tables.rrS;
+        const projected = flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz;
+        if (ctx.flow.lvotObstruction?.dynamic && ventricularBlood(gateSt) &&
+            projected > 0.05 && !inSamJet &&
+            gateInSamAcceleration(ctx.flow, ctx.tables, sc.heartPose, ph, gatePoint, inp.spectral.gateLengthCm)) {
+          inSamJet = true;
+        }
+        if (
+          flowSample.present &&
+          sp > Math.max(0.05, systolicSpeed) &&
+          projected > 0 &&
+          time >= ejectionStartS &&
+          time <= ejectionEndS
+        ) {
+          systolicSpeed = sp;
+          ejection.flowAngleDeg = (Math.acos(Math.min(1, projected / sp)) * 180) / Math.PI;
+          ejection.structure =
+            ventricularBlood(gateSt) &&
+            insideLvot(lvotSectionAt(ctx.flow, sc.heartPose, gatePoint), ctx.flow.lvotObstruction?.dynamic)
+              ? Structure.Lvot
+              : gateSt;
+        }
+        if (flowSample.present && sp > best) {
+          best = sp;
+          bx = flowSample.vx;
+          by = flowSample.vy;
+          bz = flowSample.vz;
+          peakStructure = gateSt;
+        }
+      }
+      if (ctx.flow.lvotObstruction?.dynamic && ejection.structure === Structure.Lvot)
+        ejection.samSite = inSamJet ? 'accelerating' : 'proximal';
+      gateFlow.ejection = ejection;
+      gateFlow.key = gateKey;
+      gateFlow.best = best;
+      gateFlow.bx = bx;
+      gateFlow.by = by;
+      gateFlow.bz = bz;
+      gateFlow.peakStructure = peakStructure;
+      // Restore tissueSample at the displayed phase
+      sceneClassifier(ctx.scene(phase))(px, py, pz, tissueSample);
+    }
+    if (gateFlow.best > 0.05) {
+      flowPresent = true;
+      const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
+      const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
+      const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
+      const cos = Math.abs((gateFlow.bx * dhx + gateFlow.by * dhy + gateFlow.bz * dhz) / gateFlow.best);
+      flowAngleDeg = (Math.acos(Math.min(1, cos)) * 180) / Math.PI;
+    }
+  }
+  return {
+    thetaRad: theta,
+    depthCm: r,
+    structure: inScene ? tissueSample.structure : 0,
+    tissue: inScene ? tissueSample.tissue : 0,
+    peakFlowStructure:
+      (inp.modality === 'pw' || inp.modality === 'tdi') && flowPresent
+        ? (gateFlow.peakStructure ?? (inScene && tissueSample.tissue === Tissue.Myocardium ? tissueSample.structure : undefined))
+        : undefined,
+    flowPresent,
+    flowAngleDeg,
+    ...(inp.modality === 'pw' ? { pwEjection: gateFlow.ejection } : {}),
+    lineStructures,
+  };
+}

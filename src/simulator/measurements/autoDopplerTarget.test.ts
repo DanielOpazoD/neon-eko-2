@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { loadCaseById } from '@/cases';
+import { evaluateTechnique } from '@/education/technique';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { baseInput } from '@/simulator/core/baseInput';
+import type { SimInput } from '@/simulator/core/protocol';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import type { DopplerTargetId } from './autoDopplerTarget';
+import { MEASUREMENT_SPECS } from './protocol';
+
+function coreAtView(caseId: string, viewId: string) {
+  const c = loadCaseById(caseId);
+  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const inp: SimInput = {
+    ...baseInput(),
+    probe: ctrl,
+    modality: '2d',
+    quality: 'low',
+    rendererBackend: 'procedural',
+    display: { width: 480, height: 380 },
+  };
+  const core = new SimulatorCore(c, inp);
+  return { core, inp, truth: computeGroundTruth(c) };
+}
+
+function specById(id: string) {
+  const spec = MEASUREMENT_SPECS.find((m) => m.id === id);
+  assert.ok(spec, `missing measurement spec ${id}`);
+  return spec;
+}
+
+describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
+  it('places Mitral PW, TDI septal/lateral and TAPSE M-mode cleanly on canonical A4C and passes technique grading', () => {
+    const targets: { target: DopplerTargetId; specId: string; expectedModality: string }[] = [
+      { target: 'mitral-inflow', specId: 'mitral-e', expectedModality: 'pw' },
+      { target: 'tdi-septal', specId: 'e-prime-septal', expectedModality: 'tdi' },
+      { target: 'tdi-lateral', specId: 'e-prime-lateral', expectedModality: 'tdi' },
+      { target: 'tapse', specId: 'tapse', expectedModality: 'm-mode' },
+    ];
+
+    for (const caseId of ['normal-excellent-window', 'hfref-severe-mr'] as const) {
+      for (const { target, specId, expectedModality } of targets) {
+        const { core, inp } = coreAtView(caseId, 'a4c');
+        try {
+          // Run >= 1 cardiac cycle in 2D so cine holds diastolic + ED frames
+          for (let i = 0; i < 18; i++) core.step(0.05);
+          const res = core.request({ kind: 'autoDopplerTarget', target });
+          assert.equal(res?.kind, 'autoDopplerTarget');
+          assert.equal(
+            res.result.ok,
+            true,
+            `${caseId} A4C ${target} should succeed: ${res.result.ok ? '' : res.result.message}`,
+          );
+          if (!res.result.ok) continue;
+          assert.equal(res.result.modality, expectedModality);
+          assert.ok(res.result.rCm > 2 && res.result.rCm < 15, `${target} plausible depth ${res.result.rCm}`);
+
+          // Apply cursor/gate and target modality and run 2 beats so peakFlowStructure & strip settle
+          const nextInp: SimInput = {
+            ...inp,
+            modality: res.result.modality,
+            cursorThetaRad: res.result.thetaRad,
+            gateDepthCm: res.result.rCm,
+            spectral: {
+              ...inp.spectral,
+              ...(res.result.recommendedBaselineShiftMps !== undefined
+                ? { baselineShiftMps: res.result.recommendedBaselineShiftMps }
+                : {}),
+            },
+          };
+          core.setInput(nextInp);
+          let out = core.step(0.05);
+          for (let i = 0; i < 36; i++) out = core.step(0.05);
+          assert.ok(out, `${caseId} ${target}: expected SimOutput`);
+
+          // Confirm evaluateTechnique accepts the auto-targeted placement with zero invalid findings
+          const spec = specById(specId);
+          const tq = evaluateTechnique(spec, {
+            modality: res.result.modality,
+            viewId: out.view?.bestViewId ?? 'a4c',
+            viewScore: out.view?.score ?? 90,
+            phase: out.phase,
+            phaseMarks: out.acquisition?.phaseMarks ?? null,
+            gate: out.gate,
+            userAssisted: true,
+          });
+          assert.equal(
+            tq.findings.some((f) => f.level === 'invalid'),
+            false,
+            `${caseId} ${target} (${specId}) must have no invalid findings: ${tq.findings
+              .map((f) => `[${f.level}] ${f.message}`)
+              .join('; ')}`,
+          );
+        } finally {
+          core.dispose();
+        }
+      }
+    }
+  });
+
+  it('places TAPSE M-mode cleanly on canonical rv-focused and delegates LVOT cleanly on A5C', () => {
+    for (const { viewId, target, specId } of [
+      { viewId: 'rv-focused', target: 'tapse' as const, specId: 'tapse' },
+      { viewId: 'a5c', target: 'lvot' as const, specId: 'lvot-vti' },
+    ]) {
+      const { core, inp } = coreAtView('normal-excellent-window', viewId);
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const res = core.request({ kind: 'autoDopplerTarget', target });
+        assert.equal(res?.kind, 'autoDopplerTarget');
+        assert.equal(
+          res.result.ok,
+          true,
+          `${viewId} ${target} should succeed: ${res.result.ok ? '' : res.result.message}`,
+        );
+        if (!res.result.ok) continue;
+
+        core.setInput({
+          ...inp,
+          modality: res.result.modality,
+          cursorThetaRad: res.result.thetaRad,
+          gateDepthCm: res.result.rCm,
+        });
+        let out = core.step(0.05);
+        for (let i = 0; i < 36; i++) out = core.step(0.05);
+        assert.ok(out);
+
+        const tq = evaluateTechnique(specById(specId), {
+          modality: res.result.modality,
+          viewId: out.view?.bestViewId ?? viewId,
+          viewScore: out.view?.score ?? 90,
+          phase: out.phase,
+          phaseMarks: out.acquisition?.phaseMarks ?? null,
+          gate: out.gate,
+          userAssisted: true,
+        });
+        assert.equal(
+          tq.findings.some((f) => f.level === 'invalid'),
+          false,
+          `${viewId} ${target} invalid findings: ${tq.findings.map((f) => f.message).join('; ')}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('requires a plane through the TR jet and grades the acquired CW envelope after apical alignment', () => {
+    for (const [caseId, viewId] of [
+      ['normal-excellent-window', 'a4c'],
+      ['hfref-severe-mr', 'a4c'],
+      ['normal-excellent-window', 'rv-focused'],
+    ] as const) {
+      const { core, inp } = coreAtView(caseId, viewId);
+      try {
+        core.step(0.05);
+        if (caseId === 'normal-excellent-window') {
+          const canonical = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
+          assert.ok(canonical?.kind === 'autoDopplerTarget' && !canonical.result.ok);
+          assert.equal(canonical.result.reason, 'misaligned-view');
+        }
+        const aim = core.request({ kind: 'trWindow', window: 'apical' });
+        assert.ok(aim?.kind === 'trWindow');
+        const color: SimInput = { ...inp, modality: 'color', probe: aim.aim.control };
+        core.setInput(color);
+        for (let i = 0; i < 16; i++) core.step(0.05, false);
+        const displayed = core.step(0.1);
+        assert.equal(displayed?.acquisition?.probe.u, aim.aim.control.u);
+        assert.equal(displayed?.acquisition?.probe.v, aim.aim.control.v);
+        const cursor = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
+        assert.ok(cursor?.kind === 'autoDopplerTarget' && cursor.result.ok, caseId + ' ' + JSON.stringify(cursor));
+        assert.equal(cursor.result.modality, 'cw');
+        assert.ok(cursor.result.rCm > 2 && cursor.result.rCm < 15);
+        core.setInput({
+          ...color, modality: 'cw', cursorThetaRad: cursor.result.thetaRad, gateDepthCm: cursor.result.rCm,
+          spectral: { ...spectralDefaultsFor('cw'), scaleMps: 3, baselineShiftMps: -1.5 },
+        });
+        let out = core.step(0.05);
+        for (let i = 0; i < 45; i++) out = core.step(0.05);
+        assert.ok(out);
+        const traced = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
+        assert.ok(traced?.kind === 'autoMeasureStrip' && traced.result.ok);
+        const grade = evaluateTechnique(specById('tr-vmax'), {
+          modality: 'cw', viewId: out.view?.bestViewId ?? null, viewScore: out.view?.score ?? null,
+          phase: out.phase, phaseMarks: out.acquisition?.phaseMarks ?? null, gate: out.gate,
+          userAssisted: true, verifiedTrEnvelope: traced.result.target === 'tr-vmax',
+        });
+        assert.ok(grade.findings.every((finding) => finding.level !== 'invalid'));
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('aligns AV CW in A5C across normal and severe AS and extracts accurate AV VTI/Vmax', () => {
+    const avVtiSpec = specById('av-vti');
+    const avVmaxSpec = specById('av-vmax');
+    for (const caseId of [
+      'normal-excellent-window',
+      'aortic-stenosis-severe',
+    ] as const) {
+      const { core, inp, truth } = coreAtView(caseId, 'a5c');
+      try {
+        for (let i = 0; i < 16; i++) core.step(0.05);
+        const res = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
+        assert.equal(res?.kind, 'autoDopplerTarget');
+        assert.equal(
+          res.result.ok,
+          true,
+          `${caseId} A5C av-cw should succeed: ${res.result.ok ? '' : res.result.message}`,
+        );
+        if (!res.result.ok) continue;
+        assert.equal(res.result.modality, 'cw');
+
+        const cwDef = spectralDefaultsFor('cw');
+        const cwInp: SimInput = {
+          ...inp,
+          modality: 'cw',
+          cursorThetaRad: res.result.thetaRad,
+          gateDepthCm: res.result.rCm,
+          spectral: {
+            ...cwDef,
+            baselineShiftMps: res.result.recommendedBaselineShiftMps ?? -1.5,
+          },
+        };
+        core.setInput(cwInp);
+        let out = core.step(0.05);
+        for (let i = 0; i < 44; i++) out = core.step(0.05);
+        assert.ok(out);
+
+        core.setInput({ ...cwInp, frozen: true });
+        out = core.step(0.05);
+        assert.ok(out);
+
+        const trace = core.request({ kind: 'autoTraceBeat' });
+        assert.equal(trace?.kind, 'autoTraceBeat');
+        assert.equal(
+          trace.result.ok,
+          true,
+          `${caseId} CW autoTraceBeat should succeed: ${trace.result.ok ? '' : trace.result.message}`,
+        );
+        if (!trace.result.ok) continue;
+
+        const vmaxErr =
+          Math.abs(trace.result.vmaxMps - truth.aorticValve.vmaxMps) / truth.aorticValve.vmaxMps;
+        const vtiErr =
+          Math.abs(trace.result.vtiCm - truth.aorticValve.vtiCm) / truth.aorticValve.vtiCm;
+        assert.ok(
+          vmaxErr < 0.22,
+          `${caseId} CW AV Vmax ${trace.result.vmaxMps.toFixed(2)} m/s vs truth ${truth.aorticValve.vmaxMps.toFixed(2)} m/s`,
+        );
+        assert.ok(
+          vtiErr < 0.25,
+          `${caseId} CW AV VTI ${trace.result.vtiCm.toFixed(1)} cm vs truth ${truth.aorticValve.vtiCm.toFixed(1)} cm`,
+        );
+
+        for (const sp of [avVtiSpec, avVmaxSpec]) {
+          const tq = evaluateTechnique(sp, {
+            modality: 'cw',
+            viewId: out.view?.bestViewId ?? 'a5c',
+            viewScore: out.view?.score ?? 90,
+            phase: out.phase,
+            phaseMarks: out.acquisition?.phaseMarks ?? null,
+            gate: out.gate,
+            userAssisted: true,
+          });
+          assert.equal(
+            tq.findings.some((f) => f.level === 'invalid'),
+            false,
+            `${caseId} ${sp.id} invalid findings: ${tq.findings.map((f) => f.message).join('; ')}`,
+          );
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('honestly rejects misaligned or anatomically absent views (PLAX and PSAX-PM)', () => {
+    const allTargets: DopplerTargetId[] = [
+      'lvot',
+      'av-cw',
+      'mitral-inflow',
+      'tdi-septal',
+      'tdi-lateral',
+      'tapse',
+      'tr-cw',
+    ];
+    for (const viewId of ['plax', 'psax-pm'] as const) {
+      const { core } = coreAtView('normal-excellent-window', viewId);
+      try {
+        for (let i = 0; i < 10; i++) core.step(0.05);
+        for (const target of allTargets) {
+          const res = core.request({ kind: 'autoDopplerTarget', target });
+          assert.equal(res?.kind, 'autoDopplerTarget');
+          assert.equal(
+            res.result.ok,
+            false,
+            `${viewId} must reject ${target} (got ok=true)`,
+          );
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+});

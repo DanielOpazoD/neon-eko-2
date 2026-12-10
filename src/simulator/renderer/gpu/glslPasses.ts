@@ -1,0 +1,1021 @@
+import { LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
+import { MITRAL_JUNCTION_SECTORS } from '@/simulator/anatomy/mitralJunction';
+import {
+  AORTIC_CUFF_ECHO_MIN,
+  AORTIC_CUFF_HEIGHT_BLEND_CM,
+  AORTIC_CUFF_REAR_BLEND_CM,
+  AORTIC_CUFF_EDGE_BLEND,
+  FAT_SUPPORT_ECHO_BLEND_CM,
+  RIGHT_PLEURAL_SUPPORT,
+  FAT_SUPPORT_ECHO_MIN,
+} from '../acoustic/pleuralBoundary';
+
+/**
+ * WebGL2 image formation, mirroring ProceduralSliceRenderer and acoustic/psf.ts (decision 52):
+ *  - pass A (per line × sample, parallel): classify the sample, incoherent backscatter σ, coherent specular
+ *    echo, tissue-anchored scatterer phasor, local attenuation (Np) and lung flag;
+ *  - pass B (per sample, marches the samples before it on the same line): two-way transmission, lung dead
+ *    zone with reverberation, slice-thickness mean, near-field clutter → complex signal (re, im);
+ *  - pass C: axial PSF along samples; pass D: lateral PSF across lines and envelope detection.
+ * The PSF taps come from the same Float32 kernel table as the CPU renderer (uPsf).
+ */
+export const GLSL_VERT = /* glsl */ `#version 300 es
+void main() {
+  // full-screen triangle
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+/**
+ * What pass A and its elevation side planes share, held once (they were two hand-kept copies): the tissue table, the
+ * backscatter and specular echo of a classified sample, the beam geometry of the fragment, the classification, and the
+ * incidence and slice weights. Inserted as text into both programs, so each compiles exactly the code it did.
+ */
+const GLSL_PASS_A_SHARED = /* glsl */ `
+#ifndef VOLUME_HEART
+// Refine only a sample classified as chamber blood by the intrinsic heart.
+void joinMitralHinge(vec3 p, inout Sample s) {
+  if (s.structure != S_LV_CAV && s.structure != S_LA_CAV) return;
+  if (abs(p.z - MVL_CZ) > abs(MVL_LIFT) + MVL_SADDLE + LV_WALL_BASAL_OVERHANG_CM) return;
+  vec2 d = p.xy - vec2(MVL_CX, MVL_CY);
+  float r = length(d);
+  if (r == 0.0) return;
+  vec2 dir = d / r;
+  float v = dot(dir, vec2(MVL_UX, MVL_UY)), u = dot(dir, vec2(-MVL_UY, MVL_UX));
+  float hinge = v > 0.0 ? min(MVL_R, MVL_D / v) : MVL_R;
+  float dist = r - hinge;
+  if (dist <= 0.0 || dist >= MVL_R) return;
+  float slope = MVL_SADDLE / MVL_R;
+  float h = p.z - mvHingeZ(p.xy) + slope * dist;
+  if (abs(h) >= LV_WALL_BASAL_OVERHANG_CM) return;
+  const int bins = ${MITRAL_JUNCTION_SECTORS};
+  float f = (atan(u, v) / 6.28318530718 + 1.0) * float(bins);
+  int i = int(floor(f));
+  float reach = mix(P(MV_JUNCTION_BASE + i % bins), P(MV_JUNCTION_BASE + (i + 1) % bins), fract(f));
+  if (dist > reach) return;
+  bool front = hinge < MVL_R;
+  float theta = atan(abs(u), v), corner = acos(MVL_D / MVL_R);
+  float lift = theta > corner && theta < corner + AML_ARC_EXTENSION ? -sign(u) * MVL_LIFT / AML_ARC_EXTENSION : 0.0;
+  float dRing = front ? MVL_D * u / (v * v) : 0.0;
+  float tangent = (2.0 * MVL_SADDLE * u * v + lift + slope * dRing) / r;
+  float sg = h < 0.0 ? -1.0 : 1.0;
+  setSample(s, front ? T_FIBROUS : T_MYO, abs(h) - LV_WALL_BASAL_OVERHANG_CM,
+    sg * vec3(slope * dir + tangent * vec2(dir.y, -dir.x), 1.0), vec3(d * MV_R / MVL_R, h), 0.0, front ? S_AM_CURTAIN : S_LA_WALL);
+}
+#endif
+uniform vec4 uTissue[20]; // reflect, specular, attenuation, grain per tissue id
+uniform float uElevK;     // elevation plane: -1 / 0 / +1 (slice-thickness passes)
+
+float heteroDb(int t) {
+  if (t == T_MYO) return HETERO_DB_MYO;
+  if (t == T_LIVER) return HETERO_DB_LIVER;
+  if (t == T_MUSCLE) return HETERO_DB_MUSCLE;
+  return 0.0;
+}
+
+/** A grain field above its threshold, 0–1 (decision 145). */
+float grainAbove(float g) { return g > GRAIN_THRESHOLD ? (g - GRAIN_THRESHOLD) / (1.0 - GRAIN_THRESHOLD) : 0.0; }
+
+// incoherent backscatter σ and coherent interface echo of a classified sample, before attenuation
+void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float ctSeptalWeight, float sc, out float sigma, out float specular) {
+  vec4 props = uTissue[tissue];
+  sigma = props.x;
+  if (tissue == T_BLOOD && HARM > 0.5) sigma *= BLOOD_HARMONIC_SIGMA;
+  if (tissue == T_MYO) {
+    if ((structure >= S_LV_SEPT && structure <= S_LV_APEX) || structure == S_RV_WALL) {
+      float rr = length(m.xy);
+      float trm = transmural >= 0.0 ? transmural : 0.5;
+      float dphi = rr > MYO_ANISO_RADIAL_EPS ? dot(dirH.xy, vec2(-m.y, m.x)) / rr : 0.0;
+      float gMyo = myoHelixGain(dphi, dirH.z, trm);
+      if (sc > 0.0) {
+        float dphiP = rr > MYO_ANISO_RADIAL_EPS ? dot(dirHP.xy, vec2(-m.y, m.x)) / rr : 0.0;
+        float dphiM = rr > MYO_ANISO_RADIAL_EPS ? dot(dirHM.xy, vec2(-m.y, m.x)) / rr : 0.0;
+        gMyo = 0.5 * gMyo + 0.25 * myoHelixGain(dphiP, dirHP.z, trm) + 0.25 * myoHelixGain(dphiM, dirHM.z, trm);
+      }
+      if (structure == S_LV_SEPT && transmural > 0.5)
+        gMyo += (RIGHT_WALL_DIFFUSE - gMyo) * RV_SEPTAL_DIFFUSE_SHARE * smoothstep(0.5, RV_SEPTAL_DIFFUSE_DEPTH, transmural);
+      if (structure == S_RV_WALL) {
+        float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        gMyo = sqrt(gMyo * gMyo + RV_CROSS_FIBRE_POWER * max(0.0, 1.0 - incidence));
+      }
+      sigma *= gMyo;
+      if (structure != S_RV_WALL) sigma *= MYO_IB;
+    } else if (structure == S_PAP || structure == S_RV_PAP) {
+      float gPap = papillaryFibreGain(dirH.z);
+      if (sc > 0.0) gPap = 0.5 * gPap + 0.25 * papillaryFibreGain(dirHP.z) + 0.25 * papillaryFibreGain(dirHM.z);
+      sigma *= gPap;
+      if (structure == S_PAP) sigma *= MYO_IB;
+    } else if (structure != S_LA_WALL && structure != S_RA_WALL && structure != S_IAS) {
+      float nd2 = sc > 0.0 ? 0.5 * nd * nd + 0.25 * ndP * ndP + 0.25 * ndM * ndM : nd * nd;
+      sigma *= MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * nd2;
+    }
+  }
+  // The PLAX root caliper uses the displayed lumen/wall transition within S_AO_ROOT.
+  bool vascular = tissue == T_VESSEL && structure != S_AO_ROOT;
+  bool connective = inHeart && (tissue == T_VALVE || vascular || tissue == T_FIBROUS);
+  bool rightWall = structure == S_RV_WALL || structure == S_RA_WALL;
+  bool annulus = structure == S_MV_ANN;
+  if (inHeart && (rightWall || tissue == T_VALVE || annulus)) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    // The posterior leaflet inserts in the mural annulus. Its soft basal tissue scatters
+    // diffusely even when the laminar free leaflet turns away from the beam.
+    if (structure == S_MV_POST)
+      incidence = mix(incidence, 1.0, mitralInsertionShare(m.z) * softMitralAnnulusShare(MV_CALC));
+    sigma *= rightWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * (1.0 - incidence)
+                       : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence);
+    if (annulus) {
+      float soft = softMitralAnnulusShare(MV_CALC);
+      sigma = mix(sigma, mitralAnnulusBackscatter(sdf, uTissue[T_MYO].x, props.x), soft);
+      props.y = mix(props.y, MITRAL_ANNULUS_BLOOD_SPECULAR, soft);
+    }
+  }
+#ifdef VOLUME_HEART
+  if (structure == S_LA_WALL && ctSeptalWeight > 0.0) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    float grazing = 1.0 - incidence;
+    sigma *= 1.0 + CT_SEPTAL_DIFFUSE_GAIN * ctSeptalWeight * grazing * grazing;
+  }
+#endif
+  float het = connective ? HETERO_DB_CARDIAC_FIBROUS : heteroDb(tissue);
+  float interfaceGain = 1.0;
+  if (het > 0.0) {
+    float patchValue = lat(m * HETERO_FREQ + HETERO_OFFSET, 2);
+    float materialGain = pow(10.0, ((patchValue - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0.0)) / 20.0);
+    sigma *= materialGain;
+    if (inHeart && (connective || tissue == T_MYO)) interfaceGain = materialGain;
+  }
+  if (extra > 0.0) sigma += extra * CALCIUM_GAIN * (CALCIUM_BASE + CALCIUM_AMP * lat(m * CALCIUM_FREQ + CALCIUM_OFFSET, 1));
+  specular = 0.0;
+  if (props.y > 0.0) {
+    float dr = DEPTH / SAMPLES;
+    float sScale = props.y * interfaceGain * SPECULAR_GAIN * (HARM > 0.5 ? SPECULAR_HARMONIC : 1.0);
+    float absSdf = abs(sdf);
+    float sp0 = sScale * interfaceEcho(absSdf, nd, dr);
+    if (sc > 0.0) {
+      float spP = sScale * interfaceEcho(absSdf, ndP, dr);
+      float spM = sScale * interfaceEcho(absSdf, ndM, dr);
+      specular = 0.5 * sp0 + 0.25 * spP + 0.25 * spM;
+    } else {
+      specular = sp0;
+    }
+  }
+}
+`;
+
+/** The fragment's beam geometry and the classification of its sample, opening the main of both pass A programs. */
+const GLSL_PASS_A_CLASSIFY = /* glsl */ `
+  int si = int(gl_FragCoord.x);
+  int li = int(gl_FragCoord.y);
+  float dr = DEPTH / SAMPLES;
+  float ct = P(LINE_TRIG_BASE + 2 * li), sn = P(LINE_TRIG_BASE + 2 * li + 1);
+  vec3 bF = vec3(B_FX, B_FY, B_FZ), bL = vec3(B_LX, B_LY, B_LZ), bN = vec3(B_NX, B_NY, B_NZ);
+  vec3 dirT = bF * ct + bL * sn;           // torso-frame line direction
+  vec3 perpT = -bF * sn + bL * ct;
+  vec3 ex = vec3(HF_EXX, HF_EXY, HF_EXZ), ey = vec3(HF_EYX, HF_EYY, HF_EYZ), ez = vec3(HF_EZX, HF_EZY, HF_EZZ);
+  vec3 dirH = vec3(dot(dirT, ex), dot(dirT, ey), dot(dirT, ez));
+  vec3 perpH = vec3(dot(perpT, ex), dot(perpT, ey), dot(perpT, ez));
+  float sc = SPATIAL_COMP;
+  float scAlpha = sc * COMPOUND_STEER_RAD;
+  float scCos = cos(scAlpha), scSin = sin(scAlpha);
+  vec3 dirTP = dirT * scCos + perpT * scSin;
+  vec3 dirTM = dirT * scCos - perpT * scSin;
+  vec3 dirHP = dirH * scCos + perpH * scSin;
+  vec3 dirHM = dirH * scCos - perpH * scSin;
+  float r = (float(si) + 0.5) * dr;
+  // slice thickness: the side passes sample the planes at ±sliceHalfWidthCm (elevation beam width, acoustic/psf.ts)
+  float e = sliceHalfWidthCm(r);
+  vec3 pT = vec3(B_OX, B_OY, B_OZ) + dirT * r + bN * (ELEV_OFFSET + uElevK * e);
+  vec3 hfO = vec3(HF_OX, HF_OY, HF_OZ);
+  vec3 pH = vec3(dot(pT - hfO, ex), dot(pT - hfO, ey), dot(pT - hfO, ez));
+  Sample s;
+  s.segment = 0; s.membraneCm = 0.0;
+  s.transmural = -1.0;
+  s.ctSeptalWeight = 0.0;
+  bool inHeart = false;
+  bool inBody = true;
+  float recess = 0.0;
+  if (isAnteriorLung(pT)) {
+    s.tissue = T_LUNG; s.structure = S_LUNG; s.sdf = -1.0; s.n = vec3(0.0, 0.0, 1.0); s.m = pT; s.extra = 0.0;
+  } else {
+#ifdef VOLUME_HEART
+    // a heart read from a label volume (decision 353)
+    inHeart = classifyVolumeHeart(pH, s);
+#else
+    inHeart = classifyHeart(pH, s);
+    if (inHeart) joinMitralHinge(pH - vec3(SWING_X, 0.0, 0.0), s);
+#endif
+    if (!inHeart) {
+      float heartDist = s.sdf;
+      recess = leftPosteriorPleuralRecess(pH);
+      inBody = classifyThorax(pT, s, heartDist, recess);
+    }
+  }
+`;
+
+/**
+ * The sample's incidence on the beam (and on the compounding look's two steered beams), its backscatter σ and specular
+ * echo, and the share of the slice a leaflet or a cord fills: what both pass A programs form once the sample is in the body.
+ */
+const GLSL_PASS_A_ECHO = /* glsl */ `
+  float nd = abs(inHeart ? dot(s.n, dirH) : dot(s.n, dirT));
+  if (s.tissue == T_CHORDAE) nd = cordAlignment(nd);
+  float ndP = nd, ndM = nd;
+  if (sc > 0.0) {
+    ndP = abs(inHeart ? dot(s.n, dirHP) : dot(s.n, dirTP));
+    ndM = abs(inHeart ? dot(s.n, dirHM) : dot(s.n, dirTM));
+    if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
+  }
+  float sigma, specular;
+  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.m, dirH, dirHP, dirHM, s.transmural, s.ctSeptalWeight, sc, sigma, specular);
+  // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
+  vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
+  // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills (decision 147)
+  if (s.tissue == T_VALVE) {
+    float nn = dot(s.n, nrm);
+    float wm = s.membraneCm > 0.0
+      ? coaptationWeight(s.membraneCm, 2.0 * e, nn, dot(s.n, dirH), dr, r * SECTOR / LINES)
+      : membraneWeight(nn, e);
+    // A central leaflet sample substitutes for the elevation sum. Independent scatterer
+    // powers add in its occupied volume, including mineral scatter. Coherent echoes scale with fill.
+    bool centralMitral = uElevK == 0.0 && (s.structure == S_MV_ANT || s.structure == S_MV_POST);
+    float diffuseFill = centralMitral
+      ? mix(wm, sqrt(wm), mitralInsertionShare(s.m.z)) : wm;
+    sigma *= diffuseFill;
+    specular *= wm;
+  }
+  // and a cord by the fraction it fills (decision 227)
+  if (s.tissue == T_CHORDAE) {
+    float wc = cordWeight(dot(s.n, nrm), e);
+    sigma *= wc;
+    specular *= wc;
+  }
+`;
+
+export const GLSL_PASS_A_MAIN = /* glsl */ `${GLSL_PASS_A_SHARED}
+layout(location = 0) out vec4 outA; // backscatter σ (or lung-entry echo weight), attenNp, lungFlag, inBody
+layout(location = 1) out vec4 outB; // structure/255, tissue/255, extra, LV segment code/255 (decision 152)
+layout(location = 2) out vec4 outC; // specular echo, scatterer phasor re, im, grain coefficient (0–1)
+layout(location = 3) out vec4 outD; // scatterer phasor of the second compounding look re, im, LV wall travel along beam (cm), 0
+
+// Matches lungBoundaryEchoWeight on the CPU. Only the coherent echo uses it.
+float aorticCuffEchoWeight(vec3 p) {
+  float height = p.y - TH_DA_TOP;
+  float rear = DESC_AORTA_Z + TH_COL_SHIFT - p.z;
+  if (height <= 0.0 || rear <= 0.0) return 1.0;
+  float radius = DESC_AORTA_R + DESC_AORTA_WALL + DESC_AORTA_SLEEVE;
+  float dx = (p.x - DESC_AORTA_X) / radius;
+  float dz = rear / radius;
+  float edge = abs(dx * dx + dz * dz - 1.0);
+  float cuff = smoothstep(0.0, ${AORTIC_CUFF_HEIGHT_BLEND_CM}, height)
+    * smoothstep(0.0, ${AORTIC_CUFF_REAR_BLEND_CM}, rear) * (1.0 - smoothstep(0.0, ${AORTIC_CUFF_EDGE_BLEND}, edge));
+  return 1.0 - (1.0 - ${AORTIC_CUFF_ECHO_MIN}) * cuff;
+}
+float lungBoundaryEchoWeight(vec3 p, float recess) {
+  float cuffEcho = aorticCuffEchoWeight(p);
+  float rightGap = rightLungBorderX() - p.x;
+  float notchClearance = min(leftLungBorderX(p.y) - p.x, -rightGap);
+  float behindWall = rightGap > 0.0 && rightGap < ${RIGHT_PLEURAL_SUPPORT.lateralEndCm[1]} ?
+    skinZ(p.x, p.y) - p.z - TH_CHESTWALL : 0.0;
+  if (notchClearance <= 0.0 && behindWall <= ${RIGHT_PLEURAL_SUPPORT.depthBehindWallCm[0].toFixed(1)}) return cuffEcho;
+  float residualFat = 1.0 - recess;
+  float dome = liverDomeY(p.x, p.z);
+  float contactY = cardiacDiaphragmY(p.x, p.z, dome);
+  float marginClearance = p.y - contactY - UNDERSIDE_FAT_CM * residualFat;
+  float blend = ${FAT_SUPPORT_ECHO_BLEND_CM};
+  float lateral = notchClearance > 0.0 ? smoothstep(0.0, blend, notchClearance) :
+    smoothstep(0.0, ${RIGHT_PLEURAL_SUPPORT.lateralRampCm}, rightGap) *
+    (1.0 - smoothstep(${RIGHT_PLEURAL_SUPPORT.lateralEndCm.join(', ')}, rightGap)) *
+    smoothstep(${RIGHT_PLEURAL_SUPPORT.depthBehindWallCm.map(n => n.toFixed(1)).join(', ')}, behindWall) *
+    smoothstep(${RIGHT_PLEURAL_SUPPORT.liftedDomeCm.join(', ')}, contactY - dome);
+  float support = residualFat * lateral * (1.0 - smoothstep(0.0, blend, marginClearance));
+  return min(cuffEcho, 1.0 - (1.0 - ${FAT_SUPPORT_ECHO_MIN}) * support);
+}
+
+void main() {
+${GLSL_PASS_A_CLASSIFY}
+  if (!inBody) {
+    outA = vec4(0.0);
+    outB = vec4(0.0);
+    outC = vec4(0.0);
+    outD = vec4(0.0);
+    return;
+  }
+  vec4 props = uTissue[s.tissue];
+${GLSL_PASS_A_ECHO}
+  // complex scatterer phasor anchored in tissue coordinates (moves with the tissue); across the plane its lattice cell is
+  // the slice thickness (decision 99), as in the CPU renderer
+#ifdef SCATTER_FIELD
+  // point scatterers of the sample's neighbourhood on the probe's axes in the material frame (decision 354), on the
+  // central plane only (the side planes give σ and the specular echo); one look, so the second stays empty. Flowing
+  // blood is a new realization in every frame, shifted along x as the lattice is (decision 163)
+  float zr = 0.0, zi = 0.0, zr1 = 0.0, zi1 = 0.0;
+  if (uElevK == 0.0) {
+    vec3 fa = inHeart ? vec3(dot(bF, ex), dot(bF, ey), dot(bF, ez)) : bF;
+    vec3 la = inHeart ? vec3(dot(bL, ex), dot(bL, ey), dot(bL, ez)) : bL;
+    vec3 sm = s.m;
+    if (s.tissue == T_BLOOD) sm.x += BLOOD_SHIFT / SCATTER_FREQ;
+    // parenchyma holds strong scatterers too (decision 356)
+    bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE || s.tissue == T_LIVER;
+    vec2 z = scatterPhasor(vec3(dot(sm, fa), dot(sm, la), dot(sm, nrm)), ct, sn, r, dr, r * (SECTOR / LINES), e * uScatElev, parenchyma ? uScatStrong : 0.0);
+    zr = z.x;
+    zi = z.y;
+  }
+#else
+  float scatterElevFreq = 1.0 / (2.0 * e * SCATTER_ELEVATION_SCALE);
+  vec3 q = s.m * SCATTER_FREQ - (SCATTER_FREQ - scatterElevFreq) * dot(s.m, nrm) * nrm;
+  // flowing blood is a new realization in every frame (decision 163)
+  if (s.tissue == T_BLOOD) q.x += BLOOD_SHIFT;
+  float zr = (lat(q, 0) + lat(q * SCATTER_FREQ_RATIO + PHASOR_RE_B, 1) - 1.0) * PHASOR_NORM;
+  float zi = (lat(q + PHASOR_IM_A, 2) + lat(q * SCATTER_FREQ_RATIO + PHASOR_IM_B, 0) - 1.0) * PHASOR_NORM;
+  // the second compounding look: the same scene on a shifted lattice (decision 145)
+  vec3 q1 = q + LOOK_SHIFT_1;
+  float zr1 = (lat(q1, 0) + lat(q * SCATTER_FREQ_RATIO + PHASOR_RE_B + LOOK_SHIFT_1, 1) - 1.0) * PHASOR_NORM;
+  float zi1 = (lat(q1 + PHASOR_IM_A, 2) + lat(q * SCATTER_FREQ_RATIO + PHASOR_IM_B + LOOK_SHIFT_1, 0) - 1.0) * PHASOR_NORM;
+#endif
+  // bright grains of the parenchyma (decision 145): the coefficient (0–1) of a sparse coherent component, the same in
+  // every look, scaled by σ in pass B. Its lattice is anchored in tissue coordinates at the tissue's grain frequency;
+  // across the plane its cell is the slice thickness where that is coarser, as for the scatterer phasor
+  float gcoef = 0.0;
+#ifndef SCATTER_FIELD
+  // point scatterers draw parenchyma's bright grains with their strong scatterers instead (decision 356)
+  if (s.tissue == T_MYO || s.tissue == T_MUSCLE || s.tissue == T_LIVER) {
+    float gf = props.w;
+    vec3 gq = s.m * gf - (gf - min(gf, scatterElevFreq)) * dot(s.m, nrm) * nrm + GRAIN_OFFSET;
+    // the slice holds two or three grain cells across, whose coherent echoes add: the mean (¼ ½ ¼) of three
+    // independent grain fields, as in the CPU renderer (grainCoef)
+    gcoef = 0.25 * grainAbove(lat(gq, 0)) + 0.5 * grainAbove(lat(gq, 1)) + 0.25 * grainAbove(lat(gq, 2));
+  }
+#endif
+  float lungFlag = s.tissue == T_LUNG ? 1.0 : 0.0;
+  // two-way amplitude loss integrated over the sample's length for every tissue, bone and habitus chest-wall excess included
+  float wallExtraDb = (!inHeart && (s.tissue == T_FAT || s.tissue == T_MUSCLE)) ? CHEST_WALL_ATTEN_DB * WINDOW_ATTEN : 0.0;
+  float attenNp = ATTEN_NP_PER_DB * (props.z + wallExtraDb + calciumAttenDb(s.extra)) * F_ATTEN * dr;
+  // w: 1 body, 2 cardiac, 3 atrial reservoir/septum (beamMarch heartFlag + 1).
+  float region = inHeart ? 2.0 : 1.0;
+#ifdef VOLUME_HEART
+  if (inHeart && ((s.structure >= S_LA_CAV && s.structure <= S_RA_WALL) || s.structure == S_IAS)) region = 3.0;
+#endif
+  float echo = lungFlag > 0.5 ? (s.structure == S_LUNG ? lungBoundaryEchoWeight(pT, recess) : 1.0) : sigma;
+  outA = vec4(echo, attenNp, lungFlag, region);
+  outB = vec4(float(s.structure) / 255.0, float(s.tissue) / 255.0, s.extra, float(s.segment) / 255.0);
+  outC = vec4(specular, zr, zi, gcoef);
+  float wallMotion = 0.0;
+  if (s.structure >= S_LV_SEPT && s.structure <= S_LV_APEX) {
+    vec3 reference = s.m;
+#ifndef VOLUME_HEART
+    reference.z += LV_LEN; // analytic myocardial material is measured from the apex
+#endif
+    wallMotion = dot(pH - reference, dirH);
+  }
+  outD = vec4(zr1, zi1, wallMotion, 0.0);
+}
+`;
+
+/**
+ * Lightweight elevation side-plane pass A (uElevK = ±1): evaluates anatomy classification and local
+ * backscatter σ + specular echo only, skipping all scatterer phasor/grain noise lookups and second-look
+ * computations. Writes one RGBA16F target. Positive z marks lung and negative z a displaced root-wall return.
+ */
+export const GLSL_PASS_A_SIDE_MAIN = /* glsl */ `${GLSL_PASS_A_SHARED}
+layout(location = 0) out vec4 outSide; // sigma, specular, lung or displaced wall, inBody
+
+void main() {
+${GLSL_PASS_A_CLASSIFY}
+  if (!inBody) {
+    outSide = vec4(0.0);
+    return;
+  }
+  if (s.tissue == T_LUNG) {
+    outSide = vec4(0.0, 0.0, 1.0, 1.0);
+    return;
+  }
+${GLSL_PASS_A_ECHO}
+  // For a laminar root wall, compare elevation parallax against one on-plane resolution cell.
+  // Positive z still marks lung. A negative value flags a separated off-plane wall return.
+  float detached = 0.0;
+  if (inHeart && s.structure == S_AO_ROOT && s.tissue == T_VESSEL) {
+    float axial = dr * dot(s.n, dirH);
+    float lateral = max(r * SECTOR / LINES, beamHalfWidthCm(r, FOCUS)) * dot(s.n, perpH);
+    float cell = max(0.0001, length(vec2(axial, lateral)));
+    vec3 rootAxis = vec3(P(AO_JOIN_BASE + 3), P(AO_JOIN_BASE + 4), P(AO_JOIN_BASE + 5));
+    float alongRoot = dot(dirH, rootAxis);
+    // Only the end-on lumen is vulnerable to a second sinus rim. A transverse beam resolves its two wall transitions.
+    float endOn = smoothstep(0.5, 0.75, alongRoot * alongRoot);
+    detached = endOn * smoothstep(cell, 2.0 * cell, e * abs(dot(s.n, nrm)));
+  }
+  outSide = vec4(sigma, specular, -detached, inHeart ? 2.0 : 1.0);
+}
+`;
+
+/** Shared beam attenuation half-window in lines for Pass P and Pass B (mirrors beamMarch.ts beamWindowHalfLines). */
+const GLSL_BEAM_WINDOW_FN = /* glsl */ `
+int beamWindowHalfLines(float r, float dTheta) {
+  const int kMax = int(BEAM_ATTEN_MAX_LINES);
+  int baseK = min(kMax, min(int(floor(BEAM_ATTEN_MAX_HALF_ANGLE_RAD / dTheta + 0.5)),
+                            int(floor(beamHalfWidthCm(r, FOCUS) / max(BEAM_ATTEN_MIN_ARC_CM, r * dTheta) + 0.5))));
+  return SPATIAL_COMP > 0.0
+    ? min(kMax, int(floor(float(baseK) * (1.0 + 0.55 * SPATIAL_COMP) + 0.5)))
+    : baseK;
+}
+`;
+
+export const GLSL_PASS_B_MAIN = /* glsl */ `
+uniform sampler2D uPassA;
+uniform sampler2D uPassB;
+uniform sampler2D uPassC;
+uniform sampler2D uSideA;   // pass A side (sigma, specular, lungFlag, inBody) on elevation plane −e
+uniform sampler2D uSideB;   // pass A side (sigma, specular, lungFlag, inBody) on elevation plane +e
+uniform sampler2D uDead;    // pass L: (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
+uniform float uWallPhasePerCm;
+uniform sampler2D uPassD;   // second look and myocardial travel along the beam
+layout(location = 0) out vec4 outSig;   // complex signal of the first look re, transmission, im, 1
+layout(location = 1) out vec4 outIds;   // structure/255, tissue/255, extra, LV segment code/255
+layout(location = 2) out vec4 outSig2;  // complex signal of the second look re, im, 0, 1
+${GLSL_BEAM_WINDOW_FN}
+
+// O(1) lung entry lookup using pass L's precomputed lungEntryK (exact match to linear scan)
+int lungEntryNear(int lj, int kE, int w) {
+  int kEnd = min(int(SAMPLES) - 1, kE + w);
+  float lk = texelFetch(uDead, ivec2(kEnd, lj), 0).z;
+  if (lk >= 0.0) return clamp(int(lk + 0.5), kE - w, kE + w);
+  vec4 aEnd = texelFetch(uPassA, ivec2(kEnd, lj), 0);
+  if (aEnd.w >= 0.5 && aEnd.z > 0.5) return clamp(kEnd, kE - w, kE + w);
+  return kE + w;
+}
+
+float pleuralCoherenceAt(int li, int kE, float dr) {
+  int w = int(floor(PLEURA_SLOPE_WINDOW_CM / dr + 0.5));
+  int last = int(LINES) - 1;
+  float dEntry = 0.0, span = 1.0;
+  if (li > 0 && li < last) {
+    dEntry = float(lungEntryNear(li + 1, kE, w) - lungEntryNear(li - 1, kE, w));
+    span = 2.0;
+  } else if (li > 0) {
+    dEntry = float(kE - lungEntryNear(li - 1, kE, w));
+  } else if (li < last) {
+    dEntry = float(lungEntryNear(li + 1, kE, w) - kE);
+  }
+  float rE = (float(kE) + 0.5) * dr;
+  return pleuralCoherence(pleuralIncidenceCos(dEntry * dr, span * rE * (SECTOR / LINES)));
+}
+
+float lungEntryTransmission(int lineIdx, int entryK, float lineDrop) {
+  for (int k = entryK - 1; k >= 0; k--) {
+    vec4 ap = texelFetch(uPassA, ivec2(k, lineIdx), 0);
+    if (ap.w >= 0.5) return max(TRANSMISSION_FLOOR, lineDrop * ap.y);
+  }
+  return lineDrop;
+}
+
+float pleuraReflect(int li, float r, float entryT, float coh, float steerG) {
+  return steerG * entryT * (PLEURA_BASE + PLEURA_AMP * lat(vec3(float(li) * PLEURA_LINE_FREQ, r * PLEURA_DEPTH_FREQ, PLEURA_Z), 0)) * (PLEURA_DIFFUSE_FLOOR + (1.0 - PLEURA_DIFFUSE_FLOOR) * coh);
+}
+
+vec4 reverbPhasors(int li, float r) {
+  float px2 = float(li) * REVERB_PHASOR_LINE_FREQ, pr = r * SCATTER_FREQ;
+  vec3 rp = vec3(px2, pr, REVERB_PHASOR_RE_A_Z);
+  float zr2 = (lat(rp, 0) + lat(vec3(px2, pr * SCATTER_FREQ_RATIO, 0.0) + REVERB_PHASOR_RE_B, 1) - 1.0) * PHASOR_NORM;
+  float zi2 = (lat(vec3(px2, pr, 0.0) + REVERB_PHASOR_IM_A, 2) + lat(vec3(px2, pr * SCATTER_FREQ_RATIO, 0.0) + REVERB_PHASOR_IM_B, 0) - 1.0) * PHASOR_NORM;
+  float zr3 = (lat(rp + LOOK_SHIFT_1, 0) + lat(vec3(px2, pr * SCATTER_FREQ_RATIO, 0.0) + REVERB_PHASOR_RE_B + LOOK_SHIFT_1, 1) - 1.0) * PHASOR_NORM;
+  float zi3 = (lat(vec3(px2, pr, 0.0) + REVERB_PHASOR_IM_A + LOOK_SHIFT_1, 2) + lat(vec3(px2, pr * SCATTER_FREQ_RATIO, 0.0) + REVERB_PHASOR_IM_B + LOOK_SHIFT_1, 0) - 1.0) * PHASOR_NORM;
+  return vec4(zr2, zi2, zr3, zi3);
+}
+
+// the chest wall's reverberation at depth r on line li, times the clutter level (decisions 238, 258, 270)
+float chestWallClutter(int li, float r) {
+  float cm = 0.0;
+  // near-field clutter: multi-layer reverberation in the chest wall under the footprint, suppressed in THI
+  if (r < CLUTTER_MAX_CM) cm = chestWallNearEnvelope(r, TH_CHESTWALL, HARM) * (CLUTTER_BASE + CLUTTER_AMP * lat(vec3(B_OX * CLUTTER_MOD_FREQ + float(li) * CLUTTER_MOD_LINE_FREQ, B_OY * CLUTTER_MOD_FREQ + B_OZ * CLUTTER_MOD_FREQ, r * CLUTTER_MOD_DEPTH_FREQ), 2));
+  // decision 296: texture comes from the incoherent phasors and receive PSF, not coarse image-plane spots
+  cm += chestWallDiffuseHaze(r, TH_CHESTWALL, HARM);
+  return cm * CLUTTER;
+}
+
+// src/simulator/renderer/acoustic/acoustics.ts: interfaceTailSource
+float interfaceTailSource(float specular, float extraReflect) {
+  float sp = max(0.0, specular - SPEC_TAIL_THRESHOLD) * SPEC_TAIL_GAIN;
+  float ca = max(0.0, (extraReflect - CALCIUM_ATTEN_THRESHOLD) / (1.0 - CALCIUM_ATTEN_THRESHOLD)) * CALC_TAIL_GAIN;
+  return sp + min(CALC_TAIL_GAIN, ca);
+}
+
+float valveSnapAt(int sid) {
+  if (sid == S_MV_ANT || sid == S_MV_POST) return MV_SNAP;
+  if (sid == S_AV) return AV_SNAP;
+  if (sid == S_TV) return TV_SNAP;
+  if (sid == S_PV) return PV_SNAP;
+  return 0.0;
+}
+
+void main() {
+  int si = int(gl_FragCoord.x);
+  int li = int(gl_FragCoord.y);
+  float dr = DEPTH / SAMPLES;
+  float drop = P(LINE_DROP_BASE + li);
+  float steerG = steeringGain(P(LINE_TRIG_BASE + 2 * li + 1), STEER_K_TX, STEER_K_RX);
+  vec4 dL = texelFetch(uDead, ivec2(si, li), 0);
+  vec4 a = texelFetch(uPassA, ivec2(si, li), 0);
+  vec4 b = texelFetch(uPassB, ivec2(si, li), 0);
+  float r = (float(si) + 0.5) * dr;
+  bool dead = dL.x > 0.5;
+  int lungEntryK = dead ? int(floor(dL.z + 0.5)) : -1;
+  float lungEntryR = dead ? (float(lungEntryK) + 0.5) * dr : -1.0;
+  // O(1) soft-tissue transmission from pass L's body-sample count before si (or before lung entry)
+  float softStep = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * F_ATTEN * dr);
+  float softTransmission = max(TRANSMISSION_FLOOR, drop * pow(softStep, dL.w));
+  float transmission = drop;
+  float lungEntryT = drop;
+  float clutterWall = -1.0;
+  if (dead) {
+    lungEntryT = lungEntryTransmission(li, lungEntryK, drop);
+    if (CLUTTER > 0.0) {
+      float st = drop;
+      for (int k = 0; k < 1024; k++) {
+        if (k >= lungEntryK) break;
+        vec4 ap = texelFetch(uPassA, ivec2(k, li), 0);
+        if (ap.w < 0.5) continue;
+        float tr = max(TRANSMISSION_FLOOR, drop * ap.y);
+        if (ap.w > 1.0) { clutterWall = min(1.0, tr / st); break; }
+        st = max(TRANSMISSION_FLOOR, st * softStep);
+      }
+    }
+  } else {
+    if (a.w > 0.5 && a.z < 0.5) {
+      transmission = max(TRANSMISSION_FLOOR, drop * a.y);
+    } else {
+      // Outside body or on pleural entry sample: grab last body sample before si
+      transmission = lungEntryTransmission(li, si, drop);
+    }
+    if (CLUTTER > 0.0 && a.w > 0.5 && a.z < 0.5) {
+      float st = drop;
+      for (int k = 0; k < 1024; k++) {
+        if (k >= si) break;
+        vec4 ap = texelFetch(uPassA, ivec2(k, li), 0);
+        if (ap.w < 0.5) continue;
+        float tr = max(TRANSMISSION_FLOOR, drop * ap.y);
+        if (ap.w > 1.0) { clutterWall = min(1.0, tr / st); break; }
+        st = max(TRANSMISSION_FLOOR, st * softStep);
+      }
+    }
+  }
+  if (dead) {
+    float n = REVERB_MOD_BASE + REVERB_MOD_AMP * lat(vec3(float(li) * REVERB_MOD_LINE_FREQ, r * REVERB_MOD_DEPTH_FREQ, REVERB_MOD_Z), 2);
+    // a.y holds lungShare from pass P (aperture fraction hitting lung)
+    float amp = a.y * steerG * pleuralReverberation(r, lungEntryR, lungEntryT, n, pleuralCoherenceAt(li, lungEntryK, dr), F_ATTEN);
+    // decision 270: the chest wall's reverberation over the lung, with the soft-tissue loss of its depth capped at the pleura,
+    // or past the heart's surface what it had there (decision 312)
+    if (CLUTTER > 0.0) {
+      float softR = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * F_ATTEN * r);
+      amp += chestWallClutter(li, r) * (clutterWall < 0.0 ? min(softR, lungEntryT) : drop * softR * clutterWall);
+    }
+    vec4 zp = reverbPhasors(li, r);
+    outSig = vec4(amp * zp.x, 0.0, amp * zp.y, 1.0);
+    outSig2 = vec4(amp * zp.z, amp * zp.w, 0.0, 1.0);
+    outIds = vec4(float(S_LUNG) / 255.0, float(T_LUNG) / 255.0, 0.0, 0.0);
+    return;
+  }
+  if (a.w < 0.5) {
+    outSig = vec4(0.0, transmission, 0.0, 1.0);
+    outSig2 = vec4(0.0, 0.0, 0.0, 1.0);
+    outIds = vec4(0.0);
+    return;
+  }
+  if (a.z > 0.5) {
+    // the pleural line itself: a strong coherent reflector, the same in every look (a.z - 1.0 holds lungShare from pass P)
+    float coh = pleuralCoherenceAt(li, si, dr);
+    float pl = (a.z - 1.0) * a.x * pleuraReflect(li, r, transmission, coh, steerG);
+    outSig = vec4(pl, transmission, 0.0, 1.0);
+    outSig2 = vec4(pl, 0.0, 0.0, 1.0);
+    outIds = b;
+    return;
+  }
+  vec4 c = texelFetch(uPassC, ivec2(si, li), 0);
+  vec4 d = texelFetch(uPassD, ivec2(si, li), 0);
+  float sigma = a.x;
+  float specular = c.x;
+  // a valve membrane takes no elevation average: the side planes miss it (decision 147)
+  int tid = int(b.y * 255.0 + 0.5);
+  if (ELEV_N > 1.0 && tid != T_VALVE && tid != T_CHORDAE) { // three elevation samples (high tier); one otherwise
+    // slice thickness: weighted mean of σ and specular over the three elevation planes (0.25/0.50/0.25 fundamental,
+    // 0.20/0.60/0.20 THI); side samples outside the body or in lung are dropped and weights renormalised.
+    // A side-plane wall seen through blood contributes only where its return overlaps the resolution cell.
+    vec4 sa = texelFetch(uSideA, ivec2(si, li), 0);
+    vec4 sb = texelFetch(uSideB, ivec2(si, li), 0);
+    int sid = int(b.x * 255.0 + 0.5);
+    if (tid == T_BLOOD && (sid == S_AO_ROOT || sid == S_LVOT)) {
+      vec2 central = vec2(sigma, specular);
+      sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+      sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+    }
+    float wSide = elevSideWeight(HARM);
+    float wCenter = 1.0 - 2.0 * wSide;
+    float accS = sigma * wCenter, accP = specular * wCenter, wsum = wCenter;
+    if (sa.w > 0.5 && sa.z < 0.5) { accS += wSide * sa.x; accP += wSide * sa.y; wsum += wSide; }
+    if (sb.w > 0.5 && sb.z < 0.5) { accS += wSide * sb.x; accP += wSide * sb.y; wsum += wSide; }
+    sigma = accS / wsum;
+    specular = accP / wsum;
+  }
+  // Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (computed here in lightweight Pass B
+  // rather than Pass A / Pass A Side to keep Pass A's SwiftShader footprint untouched).
+  if (tid == T_BLOOD && (SEC_LA > 0.0 || SEC_LV > 0.0)) {
+    int sid = int(b.x * 255.0 + 0.5);
+    float ct = P(LINE_TRIG_BASE + 2 * li), sn = P(LINE_TRIG_BASE + 2 * li + 1);
+    vec3 dirT = vec3(B_FX, B_FY, B_FZ) * ct + vec3(B_LX, B_LY, B_LZ) * sn;
+    vec3 pT = vec3(B_OX, B_OY, B_OZ) + dirT * r + vec3(B_NX, B_NY, B_NZ) * ELEV_OFFSET;
+    vec3 dp = pT - vec3(HF_OX, HF_OY, HF_OZ);
+    vec3 pH = vec3(
+      dot(dp, vec3(HF_EXX, HF_EXY, HF_EXZ)),
+      dot(dp, vec3(HF_EYX, HF_EYY, HF_EYZ)),
+      dot(dp, vec3(HF_EZX, HF_EZY, HF_EZZ))
+    );
+    float sec = 0.0;
+    if (sid == S_LA_CAV) {
+      sec = SEC_LA;
+    } else if (sid == S_LAA) {
+      sec = min(1.0, SEC_LA * SEC_LAA_BOOST);
+    } else if (sid == S_LV_CAV && SEC_LV > 0.0) {
+      float lvApex = (pH.z - ZANN) / max(1.0, LENGTH_NOW);
+      float lvFrac = 0.2 + 0.8 * clamp(lvApex / 0.75, 0.0, 1.0);
+      sec = SEC_LV * lvFrac;
+    }
+    if (sec > 0.0) {
+      // fresh blood the mitral inflow brings has not aggregated: cleared about the orifice (atrium) or the inflow axis
+      vec2 dm = pH.xy - vec2(MVL_CX + SWING_X, MVL_CY);
+      float dmz = sid == S_LV_CAV ? 0.0 : pH.z - ZANN;
+      float keep = 1.0 - SEC_ORIFICE_CLEAR * SEC_SHEAR * exp(-(dot(dm, dm) + dmz * dmz) / (2.0 * SEC_ORIFICE_SIGMA_CM * SEC_ORIFICE_SIGMA_CM));
+      float sx = pH.x * SEC_FREQ + BLOOD_SHIFT * SEC_DRIFT_X;
+      float sy = pH.y * SEC_FREQ - BLOOD_SHIFT * SEC_DRIFT_Y;
+      float sz = pH.z * SEC_FREQ;
+      float swirl = 0.5 + 0.5 * sin(sx + 0.85 * cos(sy * 1.15 + sz * 0.75)) * cos(sy * 0.9 - 0.75 * sin(sz * 1.1 - sx * 0.65));
+      sigma += sec * keep * SEC_GAIN * (SEC_BASE_FLOOR + (1.0 - SEC_BASE_FLOOR) * swirl * swirl);
+    }
+  }
+  // Sub-frame valve motion softening during rapid opening/closing snaps (mirrors sliceRenderer.ts)
+  if (tid == T_VALVE) {
+    float vSnap = valveSnapAt(int(b.x * 255.0 + 0.5));
+    if (vSnap > 0.0) {
+      specular *= 1.0 - VALVE_SNAP_SPEC_DROP * vSnap;
+      sigma *= 1.0 + VALVE_SNAP_DIFFUSE_BOOST * vSnap;
+    }
+  }
+  // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): +1.2 dB ED -> -1.2 dB ES, blunted in akinetic segments
+  if (tid == T_MYO) {
+    int segId = int(b.w * 255.0 + 0.5);
+    float segMotion = (segId >= 1 && segId <= 17 && P(SEG_AMP_BASE) > 0.0)
+      ? min(1.0, P(SEG_AMP_BASE + segId))
+      : 1.0;
+    sigma *= myoCvibGain(CONTRACTION, segMotion);
+  }
+  // the beam's on-axis sensitivity at this depth: wide near the face, narrowest at the focus (decision 144), and the
+  // elements' directivity as the line is steered (acoustics.ts steeringGain)
+  float fg = focusingGain(r, FOCUS) * steerG;
+  sigma *= fg;
+  specular *= fg;
+  // short-range axial micro-reverberation (layer ringdown / comet-tail) behind strong specular & calcific reflectors,
+  // plus subtle axial motion-blur trail behind rapidly snapping valve leaflets
+  float td1 = exp(-dr / SPEC_TAIL_DECAY_CM), td = td1, tail = 0.0;
+  for (int k = 1; k <= 3; k++) {
+    int sk = si - k;
+    if (sk < 0) break;
+    vec4 pbK = texelFetch(uPassB, ivec2(sk, li), 0);
+    float spK = texelFetch(uPassC, ivec2(sk, li), 0).x;
+    float tSrc = interfaceTailSource(spK, pbK.z);
+    if (int(pbK.y * 255.0 + 0.5) == T_VALVE) {
+      tSrc += VALVE_SNAP_TRAIL_GAIN * valveSnapAt(int(pbK.x * 255.0 + 0.5)) * spK;
+    }
+    tail += tSrc * td;
+    td *= td1;
+  }
+  if (tail > 0.0) {
+    float tScaled = tail * fg;
+    sigma += 0.65 * tScaled;
+    specular += 0.35 * tScaled;
+  }
+  // the parenchymal grains: their coefficient from pass A over the σ of the slice (decision 145)
+  float grain = sigma * GRAIN_GAIN * c.w;
+  // near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe position
+  float cm = 0.0, sourceClutter = 0.0;
+  if (CLUTTER > 0.0) {
+    cm = chestWallClutter(li, r);
+    sourceClutter = cm;
+    // the wall's reverberation pays the wall's loss, at most the soft-tissue one, and past the heart's surface carries on
+    // with the soft-tissue loss from what it had there (decision 312)
+    if (a.w > 1.0 && clutterWall < 0.0) clutterWall = min(1.0, transmission / softTransmission);
+    cm *= (clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall) / transmission;
+  }
+  vec3 cc = vec3(B_OX * CLUTTER_FREQ + float(li) * CLUTTER_LINE_FREQ, B_OY * CLUTTER_FREQ + B_OZ * CLUTTER_FREQ, r * SCATTER_FREQ);
+  float ringDown = r < RINGDOWN_CM ? RINGDOWN_GAIN * (1.0 - r / RINGDOWN_CM) : 0.0; // transducer ring-down
+  // one complex signal per compounding look: the scatterer and clutter phasors differ, the coherent echoes (specular,
+  // grain, ring-down) do not (decision 145)
+  float coh = specular + grain + ringDown;
+  float sRe = sigma * c.y + coh;
+  float sIm = sigma * c.z;
+  float sRe2 = sigma * d.x + coh;
+  float sIm2 = sigma * d.y;
+  if (cm > 0.0) {
+    vec3 cf = vec3(cc.x * SCATTER_FREQ_RATIO, cc.y, cc.z * SCATTER_FREQ_RATIO);
+    vec2 secondary = vec2(lat(cf + vec3(CLUTTER_RE_B, 0.0), 1), lat(cf + CLUTTER_IM_B, 0)) - 0.5;
+    vec2 secondary2 = vec2(lat(cf + vec3(CLUTTER_RE_B, 0.0) + LOOK_SHIFT_1, 1), lat(cf + CLUTTER_IM_B + LOOK_SHIFT_1, 0)) - 0.5;
+    // Two independent complex fields. Only a delayed path reaching the LV through its wall
+    // follows that reflector. See lvWallClutterMix for the receive phase and power normalization.
+    float fixedGain = 1.0;
+    if (dL.z <= -2.0 && int(b.x * 255.0 + 0.5) == S_LV_CAV) {
+      int wall = int(-dL.z - 2.0);
+      float travel = float(si - wall) * dr;
+      float fraction = exp(-travel / ${LV_WALL_CLUTTER_DECAY_CM.toFixed(1)}) * chestWallDiffuseHaze(r, TH_CHESTWALL, HARM) * CLUTTER / sourceClutter;
+      float phase = texelFetch(uPassD, ivec2(wall, li), 0).z * uWallPhasePerCm;
+      float cosine = cos(phase), sine = sin(phase);
+      float cr = 1.0 + fraction * (cosine - 1.0), ci = fraction * sine;
+      fixedGain = sqrt(max(1.0, 2.0 - cr * cr - ci * ci));
+      mat2 mixture = mat2(cr, ci, -ci, cr);
+      secondary = mixture * secondary;
+      secondary2 = mixture * secondary2;
+    }
+    sRe += cm * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z), 0) - 0.5) + secondary.x) * PHASOR_NORM;
+    sIm += cm * (fixedGain * (lat(cc + CLUTTER_IM_A, 2) - 0.5) + secondary.y) * PHASOR_NORM;
+    sRe2 += cm * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z) + LOOK_SHIFT_1, 0) - 0.5) + secondary2.x) * PHASOR_NORM;
+    sIm2 += cm * (fixedGain * (lat(cc + CLUTTER_IM_A + LOOK_SHIFT_1, 2) - 0.5) + secondary2.y) * PHASOR_NORM;
+  }
+  float sigRe1 = sRe * transmission;
+  float sigIm1 = sIm * transmission;
+  float sigRe2 = sRe2 * transmission;
+  float sigIm2 = sIm2 * transmission;
+  // Partial-aperture pleural haze on non-lung body lines whose beam window straddles a lung margin (a.z = -lungShare)
+  float lungShare = max(0.0, -a.z);
+  if (lungShare > 1e-4) {
+    int K = beamWindowHalfLines(r, SECTOR / LINES);
+    int lastLine = int(LINES) - 1;
+    int qLung = -1;
+    int qEntryK = -1;
+    for (int step = 1; step <= int(BEAM_ATTEN_MAX_LINES); step++) {
+      if (step > K) break;
+      int ql = li - step;
+      if (ql >= 0) {
+        vec4 dq = texelFetch(uDead, ivec2(si, ql), 0);
+        vec4 aq = texelFetch(uPassA, ivec2(si, ql), 0);
+        if (dq.x > 0.5) { qLung = ql; qEntryK = int(floor(dq.z + 0.5)); break; }
+        if (aq.w >= 0.5 && aq.z > 0.5) { qLung = ql; qEntryK = si; break; }
+      }
+      int qr = li + step;
+      if (qr <= lastLine) {
+        vec4 dq = texelFetch(uDead, ivec2(si, qr), 0);
+        vec4 aq = texelFetch(uPassA, ivec2(si, qr), 0);
+        if (dq.x > 0.5) { qLung = qr; qEntryK = int(floor(dq.z + 0.5)); break; }
+        if (aq.w >= 0.5 && aq.z > 0.5) { qLung = qr; qEntryK = si; break; }
+      }
+    }
+    if (qLung >= 0 && qEntryK >= 0 && qEntryK <= si) {
+      float qEntryR = (float(qEntryK) + 0.5) * dr;
+      float qEntryT = lungEntryTransmission(qLung, qEntryK, P(LINE_DROP_BASE + qLung));
+      float qCoh = pleuralCoherenceAt(qLung, qEntryK, dr);
+      if (si == qEntryK) {
+        float qEcho = texelFetch(uPassA, ivec2(qEntryK, qLung), 0).x;
+        float pl = lungShare * qEcho * pleuraReflect(li, r, qEntryT, qCoh, steerG);
+        sigRe1 += pl;
+        sigRe2 += pl;
+      } else {
+        float n = REVERB_MOD_BASE + REVERB_MOD_AMP * lat(vec3(float(li) * REVERB_MOD_LINE_FREQ, r * REVERB_MOD_DEPTH_FREQ, REVERB_MOD_Z), 2);
+        float amp = lungShare * steerG * pleuralReverberation(r, qEntryR, qEntryT, n, qCoh, F_ATTEN);
+        vec4 zp = reverbPhasors(li, r);
+        sigRe1 += amp * zp.x;
+        sigIm1 += amp * zp.y;
+        sigRe2 += amp * zp.z;
+        sigIm2 += amp * zp.w;
+      }
+    }
+  }
+  outSig = vec4(sigRe1, transmission, sigIm1, 1.0);
+  outSig2 = vec4(sigRe2, sigIm2, 0.0, 1.0);
+  outIds = b;
+}
+`;
+
+/**
+ * Beam transmission (decisions 144 and 299), mirror of `beamMarch` in the CPU renderer. Pass L marches each line's own
+ * pencil: the transmission reaching each sample through the body-tissue samples before it, without the contact drop-out,
+ * and whether the line has already entered lung. Pass P averages the pencils of the lines within the beam's half-width at
+ * that depth (`beamHalfWidthCm`, the aperture tapering to the focus), over the body-tissue samples among them;
+ * outside-body, lung and behind-the-pleura samples (which the CPU march never classifies) neither pay nor count. Pass B
+ * scales each echo by that mean times its own line's contact. The CPU's prefix sums are a window loop here.
+ */
+export const GLSL_PASS_L_MAIN = /* glsl */ `
+uniform sampler2D uPassA;
+uniform sampler2D uPassB;
+layout(location = 0) out vec4 outDead;   // (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
+
+// src/simulator/renderer/acoustic/acoustics.ts: tissueSpeedRel
+float tissueSpeedRel(int tissue) {
+  if (tissue == T_FAT) return 1.45;
+  if (tissue == T_FLUID) return 1.48;
+  if (tissue == T_BLOOD) return 1.57;
+  if (tissue == T_MYO) return 1.59;
+  if (tissue == T_MUSCLE || tissue == T_LIVER || tissue == T_SKIN) return 1.58;
+  if (tissue == T_VESSEL || tissue == T_PERI || tissue == T_FIBROUS || tissue == T_CART) return 1.65;
+  return 0.0;
+}
+
+// src/simulator/renderer/acoustic/acoustics.ts: refractionEdgeLossNp
+float refractionEdgeLossNp(int tCur, int tLeft, int tRight, float drCm, float spatialCompound) {
+  float c0 = tissueSpeedRel(tCur);
+  if (c0 <= 0.0) return 0.0;
+  float cL = tissueSpeedRel(tLeft);
+  float cR = tissueSpeedRel(tRight);
+  float dL = cL > 0.0 ? abs(c0 - cL) : 0.0;
+  float dR = cR > 0.0 ? abs(c0 - cR) : 0.0;
+  float dc = min(REFRACT_MAX_DELTA, max(dL, dR));
+  if (dc <= 0.0) return 0.0;
+  float comp = clamp(spatialCompound, 0.0, 1.0);
+  return REFRACT_EDGE_NP_PER_CM * dc * drCm * (1.0 - REFRACT_COMP_SUPPRESS * comp);
+}
+
+void main() {
+  int si = int(gl_FragCoord.x);
+  int li = int(gl_FragCoord.y);
+  int lastLine = int(LINES) - 1;
+  int liL = li > 0 ? li - 1 : 0;
+  int liR = li < lastLine ? li + 1 : lastLine;
+  float dr = DEPTH / SAMPLES;
+  float dead = 0.0;
+  float pencil = 1.0;
+  float lungEntryK = -1.0;
+  float bodyCount = 0.0;
+  int lastLvWall = -1;
+  bool deadL = false;
+  bool deadR = false;
+  for (int k = 0; k < 1024; k++) {
+    if (k >= si) break;
+    vec4 a = texelFetch(uPassA, ivec2(k, li), 0);
+    vec4 aL = texelFetch(uPassA, ivec2(k, liL), 0);
+    vec4 aR = texelFetch(uPassA, ivec2(k, liR), 0);
+    if (aL.w >= 0.5 && aL.z > 0.5) deadL = true;
+    if (aR.w >= 0.5 && aR.z > 0.5) deadR = true;
+    if (a.w < 0.5) { lastLvWall = -1; continue; } // no acoustic path across an exterior gap
+    if (a.z > 0.5) { dead = 1.0; lungEntryK = float(k); break; }
+    vec2 ids = texelFetch(uPassB, ivec2(k, li), 0).xy;
+    int structure = int(ids.x * 255.0 + 0.5);
+    int tCur = int(ids.y * 255.0 + 0.5);
+    if (structure >= S_LV_SEPT && structure <= S_LV_APEX) lastLvWall = k;
+    else if (structure != S_LV_CAV) lastLvWall = -1;
+    int tLeft = deadL ? T_LUNG : (aL.w < 0.5 ? T_NONE : int(texelFetch(uPassB, ivec2(k, liL), 0).y * 255.0 + 0.5));
+    int tRight = deadR ? T_LUNG : (aR.w < 0.5 ? T_NONE : int(texelFetch(uPassB, ivec2(k, liR), 0).y * 255.0 + 0.5));
+    float refNp = refractionEdgeLossNp(tCur, tLeft, tRight, dr, SPATIAL_COMP);
+    pencil *= exp(-(a.y + refNp));
+    if (pencil < TRANSMISSION_FLOOR) pencil = TRANSMISSION_FLOOR;
+    bodyCount += 1.0;
+  }
+  // Only one index can apply: lung entry on a dead ray, otherwise the last contiguous LV wall, or -1.
+  float pathIndex = dead > 0.5 ? lungEntryK : -2.0 - float(lastLvWall);
+  outDead = vec4(dead, pencil, pathIndex, bodyCount);
+}
+`;
+
+export const GLSL_PASS_P_MAIN = /* glsl */ `
+uniform sampler2D uPassA;
+uniform sampler2D uDead;   // pass L: samples behind a pleural entry on their own line, which the CPU march never classifies
+layout(location = 0) out vec4 outA;   // σ, beam-averaged transmission (or lungShare on dead), lung flag (±lungShare encoded), in-body flag
+${GLSL_BEAM_WINDOW_FN}
+
+// Two half-depth integrals of the steered path, read from the pencil prefix transmissions.
+float obliqueTransmission(int si, int qNear, int qFar, float central) {
+  if (qNear < 0 || qNear >= int(LINES) || qFar < 0 || qFar >= int(LINES)) return central;
+  int split = si / 2;
+  vec4 nearMid = texelFetch(uDead, ivec2(split, qNear), 0);
+  vec4 farMid = texelFetch(uDead, ivec2(split, qFar), 0);
+  vec4 farEnd = texelFetch(uDead, ivec2(si, qFar), 0);
+  vec4 aNear = texelFetch(uPassA, ivec2(split, qNear), 0);
+  vec4 aMid = texelFetch(uPassA, ivec2(split, qFar), 0);
+  vec4 aEnd = texelFetch(uPassA, ivec2(si, qFar), 0);
+  if (aNear.w < 0.5 || aMid.w < 0.5 || aEnd.w < 0.5) return central;
+  if (nearMid.x > 0.5 || aNear.z > 0.5) return 0.0;
+  // A blocked prefix carries no information about transmission beyond that occluder.
+  if (farMid.x > 0.5 || aMid.z > 0.5 || farMid.y <= TRANSMISSION_FLOOR * 1.01) return central;
+  if (farEnd.x > 0.5 || aEnd.z > 0.5) return 0.0;
+  return nearMid.y * min(1.0, farEnd.y / farMid.y);
+}
+
+void main() {
+  int si = int(gl_FragCoord.x);
+  int li = int(gl_FragCoord.y);
+  vec4 a = texelFetch(uPassA, ivec2(si, li), 0);
+  vec4 dSelf = texelFetch(uDead, ivec2(si, li), 0);
+  bool myDead = dSelf.x > 0.5;
+  bool myPleura = !myDead && a.w >= 0.5 && a.z > 0.5;
+  if (!myDead && a.w < 0.5) { outA = a; return; }
+  float dr = DEPTH / SAMPLES;
+  float r = (float(si) + 0.5) * dr;
+  float dTheta = SECTOR / LINES;
+  const int kMax = int(BEAM_ATTEN_MAX_LINES);
+  int K = beamWindowHalfLines(r, dTheta);
+  int last = int(LINES) - 1;
+  float sum = 0.0;
+  float nBody = 0.0;
+  float nLung = 0.0;
+  for (int j = -kMax; j <= kMax; j++) {
+    if (j < -K || j > K) continue;
+    int q = li + j;
+    if (q < 0 || q > last) continue;
+    vec4 b = texelFetch(uPassA, ivec2(si, q), 0);
+    vec4 d = texelFetch(uDead, ivec2(si, q), 0);
+    bool qDead = d.x > 0.5;
+    if (!qDead && b.w < 0.5) continue;
+    nBody += 1.0;
+    if (qDead || b.z > 0.5) {
+      nLung += 1.0;
+    } else {
+      sum += d.y;
+    }
+  }
+  float lungShare = nBody > 0.0 ? nLung / nBody : ((myDead || myPleura) ? 1.0 : 0.0);
+  if (myDead) {
+    outA = vec4(a.x, lungShare, a.z, a.w);
+  } else if (myPleura) {
+    outA = vec4(a.x, a.y, 1.0 + lungShare, a.w);
+  } else {
+    float tr = nBody > 0.0 ? sum / nBody : dSelf.y;
+    if (SPATIAL_COMP > 0.0 && a.w > 2.5 && si > 1 && nBody > nLung) {
+      float slope = min(tan(COMPOUND_STEER_RAD * SPATIAL_COMP), 0.1 * FOCUS_HALF_APERTURE_MM / r);
+      int nearLines = int(floor(atan(3.0 * slope) / dTheta + 0.5));
+      int farLines = int(floor(atan(slope / 3.0) / dTheta + 0.5));
+      if (nearLines > 0) {
+        float left = obliqueTransmission(si, li - nearLines, li - farLines, dSelf.y);
+        float right = obliqueTransmission(si, li + nearLines, li + farLines, dSelf.y);
+        tr = 0.5 * tr + 0.25 * (1.0 - lungShare) * (left + right);
+      }
+    }
+    outA = vec4(a.x, tr, -lungShare, a.w);
+  }
+}
+`;
+
+/** Axial PSF along samples (row 0 of uPsf: taps centred on column MAX_LATERAL_RADIUS, radius in .g). */
+export const GLSL_PASS_C_MAIN = /* glsl */ `
+uniform sampler2D uSig;
+uniform sampler2D uSig2;   // the second compounding look
+uniform sampler2D uPsf;
+layout(location = 0) out vec4 outSig;
+layout(location = 1) out vec4 outSig2;
+
+void main() {
+  int si = int(gl_FragCoord.x);
+  int li = int(gl_FragCoord.y);
+  int R = int(texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS, 0), 0).g + 0.5);
+  int last = int(SAMPLES) - 1;
+  float sr = 0.0, sm = 0.0, sr2 = 0.0, sm2 = 0.0;
+  for (int j = -PSF_AXIAL_RADIUS; j <= PSF_AXIAL_RADIUS; j++) {
+    if (j < -R || j > R) continue;
+    ivec2 at = ivec2(clamp(si + j, 0, last), li);
+    vec4 v = texelFetch(uSig, at, 0);
+    vec4 v2 = texelFetch(uSig2, at, 0);
+    float w = texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS + j, 0), 0).r;
+    sr += w * v.x;
+    sm += w * v.z;
+    sr2 += w * v2.x;
+    sm2 += w * v2.y;
+  }
+  outSig = vec4(sr, texelFetch(uSig, ivec2(si, li), 0).y, sm, 1.0);
+  outSig2 = vec4(sr2, sm2, 0.0, 1.0);
+}
+`;
+
+/** Lateral PSF across lines (row 1 + sample of uPsf) and envelope detection. */
+export const GLSL_PASS_D_MAIN = /* glsl */ `
+uniform sampler2D uAx;
+uniform sampler2D uAx2;   // the second compounding look
+uniform sampler2D uPsf;
+uniform float uLooks;     // the looks averaged: COMPOUND_LOOKS, or the scene's image formation's (decision 354)
+layout(location = 0) out vec4 outAmp;   // amplitude, transmission, 0, 1
+
+void main() {
+  int si = int(gl_FragCoord.x);
+  int li = int(gl_FragCoord.y);
+  int R = int(texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS, si + 1), 0).g + 0.5);
+  int last = int(LINES) - 1;
+  // the steered aperture is foreshortened by cos θ, widening the lateral beam by 1/cos θ; renormalising by the
+  // discrete tap energy keeps unit energy (Σw² = 1) at every depth and tier, matching formEnvelope (acoustic/psf.ts)
+  float cl = P(LINE_TRIG_BASE + 2 * li);
+  int R2 = min(PSF_LATERAL_RADIUS, int(float(R + 1) / cl));
+  float sr = 0.0, sm = 0.0, sr2 = 0.0, sm2 = 0.0, e = 0.0;
+  for (int j = -PSF_LATERAL_RADIUS; j <= PSF_LATERAL_RADIUS; j++) {
+    if (j < -R2 || j > R2) continue;
+    ivec2 at = ivec2(si, clamp(li + j, 0, last));
+    vec4 v = texelFetch(uAx, at, 0);
+    vec4 v2 = texelFetch(uAx2, at, 0);
+    float x = float(j < 0 ? -j : j) * cl;
+    int i0 = int(floor(x));
+    float f = x - float(i0);
+    float wa = i0 <= R ? texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS + i0, si + 1), 0).r : 0.0;
+    float wb = i0 + 1 <= R ? texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS + i0 + 1, si + 1), 0).r : 0.0;
+    float w = wa + (wb - wa) * f;
+    e += w * w;
+    sr += w * v.x;
+    sm += w * v.z;
+    sr2 += w * v2.x;
+    sm2 += w * v2.y;
+  }
+  float inv = inversesqrt(max(e, 1e-12));
+  // the looks are detected one by one and their envelopes averaged (compounding, decision 145)
+  float env = sqrt(sr * sr + sm * sm) * inv * ENVELOPE_NORM;
+  if (uLooks > 1.0) env = (env + sqrt(sr2 * sr2 + sm2 * sm2) * inv * ENVELOPE_NORM) / uLooks;
+  outAmp = vec4(env, texelFetch(uAx, ivec2(si, li), 0).y, 0.0, 1.0);
+}
+`;

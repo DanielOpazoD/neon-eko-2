@@ -1,0 +1,805 @@
+import { denseWaveRim, supportedWavePeak } from './denseWavePeak';
+import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
+import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from '@/simulator/doppler/spectral/spectrum';
+import { CwSite, type CwOrigins } from './outflowQuality';
+import type { ImagingModality } from '@/simulator/renderer/types';
+import type { PhaseMarks } from '../protocol';
+import type {
+  AutoArPhtSuccess,
+  AutoMitralInflowSuccess,
+  AutoMitralPhtSuccess,
+  AutoStripMeasureResult,
+} from './autoMeasureStrip';
+import {
+  autoTraceBestSystolicBeat,
+  autoTraceSpectralEnvelope,
+  detectSpectralAliasing,
+} from './autoTrace';
+import { findSpectralBeatSpans } from './stripBeatSpans';
+
+/** Hatle linear-slope conversion factor from deceleration time to pressure half-time (1 − 1/√2 ≈ 0.29). */
+const PHT_FROM_DT = 0.29;
+
+function median3(arr: readonly number[], i: number): number {
+  const a = arr[Math.max(0, i - 1)]!;
+  const b = arr[i]!;
+  const c = arr[Math.min(arr.length - 1, i + 1)]!;
+  return a + b + c - Math.min(a, b, c) - Math.max(a, b, c);
+}
+
+/**
+ * Pure strip-signal detector for Mitral E wave, A wave (omitted automatically in AF when absent),
+ * and E-wave deceleration time (TD E) from the rendered PW/CW spectral strip.
+ */
+export function autoMeasureMitralInflow(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  head: number,
+  stripPhase: Float32Array,
+  stripBeatIndex: Uint32Array,
+  stripSampleTime: Float64Array,
+  spectral: SpectralSettings,
+  phaseMarks: PhaseMarks,
+  modality: ImagingModality,
+  display?: Float32Array | null,
+  _origins?: CwOrigins,
+  selectedBeat?: number,
+): AutoStripMeasureResult {
+  if (modality !== 'pw' && modality !== 'cw') {
+    return {
+      ok: false,
+      target: 'mitral-inflow',
+      reason: 'wrong-modality',
+      message: 'Activa Doppler pulsado (PW) sobre las puntas mitrales para medir E / A / TD.',
+    };
+  }
+  if (cols < 16 || strip.length < cols * SPECTRAL_BINS) {
+    return {
+      ok: false,
+      target: 'mitral-inflow',
+      reason: 'incomplete-beat',
+      message: 'Aún no hay suficientes datos espectrales para analizar el llenado mitral.',
+    };
+  }
+
+  const pixelsPerColumn = (displayCols || cols) / cols;
+  const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
+  const hasExpectedA = phaseMarks.aStart < 0.96;
+  const completeMaxPhase = hasExpectedA
+    ? Math.min(0.97, Math.max(0.93, phaseMarks.aStart + 0.08))
+    : 0.9;
+  const candidates = spans
+    .filter(sp => (selectedBeat === undefined || sp.beatIndex === selectedBeat) && sp.minPhase <= phaseMarks.mitralOpen + 0.02 && sp.maxPhase >= completeMaxPhase)
+    .sort((a, b) => b.maxTimeS - a.maxTimeS);
+
+  if (!candidates.length) {
+    return {
+      ok: false,
+      target: 'mitral-inflow',
+      reason: 'incomplete-beat',
+      message: 'Espera ~1 s para registrar una diástole completa en la tira Doppler.',
+    };
+  }
+
+  const modal = modality === 'pw';
+  const dStart = Math.max(0.25, phaseMarks.mitralOpen - 0.02);
+  // In sinus rhythm keep the E-wave peak window strictly before atrial contraction so prolonged DT
+  // (Grade I impaired relaxation, E < A) never captures the A wave as E.
+  const eWinEnd = hasExpectedA
+    ? Math.max(
+        dStart + 0.08,
+        Math.min(phaseMarks.aStart - 0.015, Math.max(phaseMarks.eEnd + 0.02, dStart + 0.16)),
+      )
+    : Math.min(0.92, Math.max(phaseMarks.eEnd + 0.04, dStart + 0.16));
+  const aWinStart = hasExpectedA
+    ? Math.max(dStart + 0.1, phaseMarks.aStart - 0.03)
+    : Math.max(eWinEnd - 0.02, 0.85);
+
+  for (const cand of candidates) {
+    let cStart = -1;
+    let cEnd = -1;
+    for (let c = cand.c0; c <= cand.c1; c++) {
+      const ph = stripPhase[c] ?? 0;
+      if (ph >= dStart && ph <= 0.995) {
+        if (cStart < 0) cStart = c;
+        cEnd = c;
+      }
+    }
+    if (cStart < 0 || cEnd - cStart < 6) continue;
+
+    if (modal && detectSpectralAliasing(strip, cols, cStart, cEnd, spectral)) {
+      return {
+        ok: false,
+        target: 'mitral-inflow',
+        reason: 'aliased',
+        message:
+          'Flujo transmitral aliaseado en PW (supera el límite de Nyquist): desplaza la línea base o cambia a Doppler continuo (CW).',
+      };
+    }
+
+    const traced = autoTraceSpectralEnvelope(
+      strip,
+      cols,
+      displayCols,
+      spectral,
+      (cStart + 0.5) * pixelsPerColumn,
+      (cEnd + 0.5) * pixelsPerColumn,
+      modal,
+    );
+    const vels = modal
+      ? denseWaveRim(strip, display, cStart, cEnd, spectral, spectral.invert ? -1 : 1)
+      : traced.velocitiesMps;
+    if (vels.length < 6) continue;
+
+    // 1. E-wave peak in early diastole
+    const eEnd = vels.findIndex((_, i) => stripPhase[cStart + i]! > eWinEnd);
+    const bin = 2 * spectral.scaleMps / SPECTRAL_BINS;
+    const eIdx = supportedWavePeak(vels, 0, eEnd < 0 ? vels.length - 1 : eEnd - 1, bin);
+    const eAbs = eIdx < 0 ? 0 : Math.abs(vels[eIdx]!);
+    if (eIdx < 0 || eAbs < 0.25) continue;
+    const eVel = vels[eIdx]!;
+    const eSign = eVel >= 0 ? 1 : -1;
+    const eXPx = traced.x0 + eIdx * traced.pixelsPerColumn;
+    const ePeakPhase = stripPhase[cStart + eIdx] ?? dStart;
+
+    // 2. E-wave deceleration time (linear regression over the descending limb after E peak)
+    const signedRaw = vels.map((v) => v * eSign);
+    const signedSm = signedRaw.map((_, i) => median3(signedRaw, i));
+    // At high heart rates the initial filling wave can still be rising when atrial
+    // contraction begins. Its last early column is a shoulder, not a separate E maximum.
+    if (modal && hasExpectedA && phaseMarks.eEnd > phaseMarks.aStart && ePeakPhase >= phaseMarks.aStart - 0.065) {
+      let trough = signedSm[eIdx]!;
+      let later = trough;
+      for (let i = eIdx + 1; i < signedSm.length; i++) {
+        const ph = stripPhase[cStart + i]!;
+        if (ph <= phaseMarks.aStart + 0.025) trough = Math.min(trough, signedSm[i]!);
+        if (ph >= phaseMarks.aStart) later = Math.max(later, signedSm[i]!);
+      }
+      if (signedSm[eIdx]! - trough < Math.max(0.035, 0.07 * eAbs) && later > eAbs + 2 * bin) {
+        return { ok: false, target: 'mitral-inflow', reason: 'fused-waves',
+          message: 'Llenado mitral con E y A fusionadas. Se ve una sola cresta y no se puede medir una relación E/A.' };
+      }
+    }
+    let dt: AutoMitralInflowSuccess['dt'] = null;
+    let descEnd = eIdx;
+    let minAfterE = eAbs;
+    let minAfterEIdx = eIdx;
+    for (let i = eIdx + 1; i < signedSm.length; i++) {
+      const v = signedSm[i]!;
+      const ph = stripPhase[cStart + i] ?? 0;
+      if (v < minAfterE) {
+        minAfterE = v;
+        minAfterEIdx = i;
+      }
+      if (v <= 0.15 * eAbs) {
+        descEnd = i;
+        break;
+      }
+      if (
+        i > eIdx + 3 &&
+        ((hasExpectedA && ph >= phaseMarks.aStart - 0.01 && v > minAfterE + 0.05) ||
+          v > minAfterE + 0.1)
+      ) {
+        descEnd = minAfterEIdx;
+        break;
+      }
+      descEnd = i;
+    }
+    if (descEnd - eIdx >= 3) {
+      const fitPts: { t: number; v: number; i: number }[] = [];
+      for (let i = eIdx + 1; i <= descEnd; i++) {
+        const v = Math.max(0, signedRaw[i]!);
+        if (v <= 0.95 * eAbs && v >= 0.22 * eAbs) {
+          fitPts.push({ t: (i - eIdx) * traced.secondsPerColumn, v, i });
+        }
+      }
+      const usePts =
+        fitPts.length >= 2
+          ? fitPts
+          : Array.from({ length: descEnd - eIdx }, (_, k) => {
+              const idx = eIdx + 1 + k;
+              return {
+                t: (idx - eIdx) * traced.secondsPerColumn,
+                v: Math.max(0, signedRaw[idx]!),
+                i: idx,
+              };
+            });
+      let num = 0;
+      let den = 0;
+      for (const p of usePts) {
+        num += p.t * (eAbs - p.v);
+        den += p.t * p.t;
+      }
+      const slopeMpsPerS = den > 1e-9 ? num / den : 0;
+      if (slopeMpsPerS > 0.18) {
+        const dtS = eAbs / slopeMpsPerS;
+        const dtMs = dtS * 1000;
+        if (dtMs >= 75 && dtMs <= 1600) {
+          const dropFrac = 0.45;
+          const dtSlopeS = dtS * dropFrac;
+          const slopeCols = dtSlopeS / Math.max(1e-6, traced.secondsPerColumn);
+          const slopeXPx = eXPx + slopeCols * traced.pixelsPerColumn;
+          const slopeVelocityMps = eSign * eAbs * (1 - dropFrac);
+          dt = {
+            peakXPx: eXPx,
+            peakVelocityMps: eVel,
+            slopeXPx,
+            slopeVelocityMps,
+            dtMs,
+          };
+        }
+      }
+    }
+
+    // 3. A-wave peak in late diastole — strictly signal-driven (naturally null in atrial fibrillation)
+    let a: AutoMitralInflowSuccess['a'] = null;
+    const aMinPhase = Math.max(aWinStart, ePeakPhase + 0.06);
+    let valley = eAbs;
+    const late = signedRaw.map((v, i) => {
+      if (i <= eIdx + 2) return 0;
+      if (v > 0) valley = Math.min(valley, v);
+      return hasExpectedA && stripPhase[cStart + i]! >= aMinPhase && v >= valley + 0.025 ? v : 0;
+    });
+    const aIdx = supportedWavePeak(late, eIdx + 4, late.length - 1, bin);
+    if (aIdx >= 0 && late[aIdx]! >= 0.2)
+      a = { xPx: traced.x0 + aIdx * traced.pixelsPerColumn, velocityMps: vels[aIdx]! };
+
+    return {
+      ok: true,
+      target: 'mitral-inflow',
+      beatIndex: cand.beatIndex,
+      e: { xPx: eXPx, velocityMps: eVel },
+      a,
+      dt,
+    };
+  }
+
+  return {
+    ok: false,
+    target: 'mitral-inflow',
+    reason: 'no-signal',
+    message: 'No se detectó onda E mitral clara; revisa que el gate PW esté en las puntas mitrales.',
+  };
+}
+
+/**
+ * Pure strip-signal detector for Pulmonary Acceleration Time (TAc pulmonar) and RVOT VTI on PW.
+ * Measures from systolic ejection onset to peak pulmonary outflow velocity (< 105 ms supports PH).
+ */
+export function autoMeasureRvotAt(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  head: number,
+  stripPhase: Float32Array,
+  stripBeatIndex: Uint32Array,
+  stripSampleTime: Float64Array,
+  spectral: SpectralSettings,
+  phaseMarks: PhaseMarks,
+  modality: ImagingModality,
+): AutoStripMeasureResult {
+  if (modality !== 'pw') {
+    return {
+      ok: false,
+      target: 'rvot-at',
+      reason: 'wrong-modality',
+      message: 'Activa Doppler pulsado (PW) en el TSVD / válvula pulmonar para medir el TAc pulmonar.',
+    };
+  }
+  const traced = autoTraceBestSystolicBeat(
+    strip,
+    cols,
+    displayCols,
+    head,
+    stripPhase,
+    stripBeatIndex,
+    stripSampleTime,
+    spectral,
+    phaseMarks,
+    true,
+  );
+  if (!traced.ok) {
+    return {
+      ok: false,
+      target: 'rvot-at',
+      reason:
+        traced.reason === 'incomplete-beat'
+          ? 'incomplete-beat'
+          : traced.reason === 'aliased'
+            ? 'aliased'
+            : 'no-signal',
+      message: traced.message,
+    };
+  }
+  const raw = traced.velocitiesMps;
+  if (raw.length < 6) {
+    return {
+      ok: false,
+      target: 'rvot-at',
+      reason: 'no-signal',
+      message: 'Flujo pulmonar demasiado breve o débil para determinar el tiempo de aceleración.',
+    };
+  }
+
+  const absRaw = raw.map(Math.abs);
+  const med = absRaw.map((_, i) => median3(absRaw, i));
+  // 5-tap triangular smoothing suppresses single-column speckle jitter on flat/notched PH peaks
+  const sm = med.map((_, i) => {
+    const m2 = med[Math.max(0, i - 2)]!;
+    const m1 = med[Math.max(0, i - 1)]!;
+    const c = med[i]!;
+    const p1 = med[Math.min(med.length - 1, i + 1)]!;
+    const p2 = med[Math.min(med.length - 1, i + 2)]!;
+    return (m2 + 2 * m1 + 3 * c + 2 * p1 + p2) / 9;
+  });
+
+  let maxSm = 0;
+  for (let i = 0; i < sm.length; i++) {
+    if (sm[i]! > maxSm) maxSm = sm[i]!;
+  }
+  // Pick the initial systolic acceleration peak (avoids jumping to a late second shoulder in PH flying-W envelopes)
+  let peakIdx = 0;
+  for (let i = 1; i < sm.length; i++) {
+    if (sm[i]! > sm[peakIdx]!) peakIdx = i;
+    if (
+      sm[peakIdx]! >= 0.96 * maxSm &&
+      i > peakIdx + 1 &&
+      sm[i]! < sm[peakIdx]! * 0.95
+    ) {
+      break;
+    }
+  }
+  const peakAbs = med[peakIdx]!;
+  if (peakAbs < 0.17) {
+    return {
+      ok: false,
+      target: 'rvot-at',
+      reason: 'no-signal',
+      message: 'No se detectó señal de flujo pulmonar clara; verifica que el gate PW esté en el TSVD.',
+    };
+  }
+
+  const onsetThr = Math.max(0.08, 0.14 * peakAbs);
+  let onsetIdx = 0;
+  for (let i = 0; i < peakIdx; i++) {
+    if (med[i]! >= onsetThr) {
+      onsetIdx = i;
+      break;
+    }
+  }
+  const atMs = (peakIdx - onsetIdx) * traced.secondsPerColumn * 1000;
+  if (!(atMs >= 30 && atMs <= 260)) {
+    return {
+      ok: false,
+      target: 'rvot-at',
+      reason: 'no-signal',
+      message: 'No se pudo identificar un pico de aceleración pulmonar fisiológico en la tira PW.',
+    };
+  }
+
+  return {
+    ok: true,
+    target: 'rvot-at',
+    beatIndex: traced.beatIndex,
+    onsetXPx: traced.x0 + onsetIdx * traced.pixelsPerColumn,
+    peakXPx: traced.x0 + peakIdx * traced.pixelsPerColumn,
+    peakVelocityMps: raw[peakIdx]!,
+    atMs,
+    vtiCm: traced.vtiCm,
+  };
+}
+
+/** Pure strip-signal detector for peak holosystolic tricuspid regurgitation velocity (TR Vmax) on CW. */
+export function autoMeasureTrVmax(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  head: number,
+  stripPhase: Float32Array,
+  stripBeatIndex: Uint32Array,
+  stripSampleTime: Float64Array,
+  spectral: SpectralSettings,
+  phaseMarks: PhaseMarks,
+  modality: ImagingModality,
+  _display?: Float32Array | null,
+  origins?: CwOrigins,
+): AutoStripMeasureResult {
+  if (modality !== 'cw') {
+    return {
+      ok: false,
+      target: 'tr-vmax',
+      reason: 'wrong-modality',
+      message: 'Activa Doppler continuo (CW) sobre la válvula tricúspide para medir Vmax IT.',
+    };
+  }
+  const traced = autoTraceBestSystolicBeat(
+    strip,
+    cols,
+    displayCols,
+    head,
+    stripPhase,
+    stripBeatIndex,
+    stripSampleTime,
+    spectral,
+    phaseMarks,
+    false,
+    'holosystolic',
+  );
+  if (!traced.ok) {
+    return {
+      ok: false,
+      target: 'tr-vmax',
+      reason: traced.reason === 'incomplete-beat' ? 'incomplete-beat' : 'no-signal',
+      message: traced.message,
+    };
+  }
+  let peakIdx = 0;
+  let peakAbs = 0;
+  for (let i = 0; i < traced.velocitiesMps.length; i++) {
+    const av = Math.abs(traced.velocitiesMps[i]!);
+    if (av > peakAbs) {
+      peakAbs = av;
+      peakIdx = i;
+    }
+  }
+  if (peakAbs < 0.8) {
+    return {
+      ok: false,
+      target: 'tr-vmax',
+      reason: 'no-signal',
+      message: 'No se detectó un chorro sistólico de IT suficiente en la tira CW.',
+    };
+  }
+  if (origins) {
+    const { vMin, vMax } = spectralRange(spectral);
+    const resolution = (vMax - vMin) / SPECTRAL_BINS;
+    const start = Math.floor(traced.x0 / traced.pixelsPerColumn);
+    let nearPeak = 0,
+      located = 0,
+      confirmed = 0,
+      crestSupported = false;
+    let body = 0,
+      validBody = 0;
+    for (const [i, v] of traced.velocitiesMps.entries()) {
+      const col = start + i,
+        speed = Math.abs(v);
+      const phase = stripPhase[col]!;
+      const direction = (spectral.invert ? -v : v) < 0 ? 0 : 1;
+      const source = origins[col];
+      const alignedSpeed = source?.[CwSite.AlignedTricuspid + direction] ?? 0;
+      const supported = alignedSpeed >= 0.78 * speed && speed >= 0.8 * alignedSpeed;
+      if (phase >= phaseMarks.ejectionStart && phase <= phaseMarks.ejectionEnd) {
+        body++;
+        if (speed > spectral.wallFilterMps && supported) validBody++;
+      }
+      if (speed < 0.8 * peakAbs) continue;
+      nearPeak++;
+      if ((source?.[CwSite.Tricuspid + direction] ?? 0) >= 0.78 * speed) located++;
+      if (supported && (v > 0 ? vMax - v : v - vMin) > resolution) {
+        confirmed++;
+        if (speed >= peakAbs - 1.5 * resolution) crestSupported = true;
+      }
+    }
+    if (
+      !crestSupported ||
+      confirmed < Math.max(3, 0.55 * nearPeak) ||
+      body < 4 ||
+      validBody < 0.65 * body
+    )
+      return {
+        ok: false,
+        target: 'tr-vmax',
+        reason: 'no-signal',
+        message:
+          located >= Math.max(3, 0.55 * nearPeak) && confirmed < 0.55 * nearPeak
+            ? 'El haz cruza el chorro de IT con una alineación o una cresta insuficiente. PSVD no estimable en esta ventana.'
+            : 'PSVD no estimable en esta ventana. Alinea el CW con el chorro tricuspídeo en color hasta obtener una envolvente sistólica completa.',
+      };
+  }
+  return {
+    ok: true,
+    target: 'tr-vmax',
+    beatIndex: traced.beatIndex,
+    vmax: {
+      xPx: traced.x0 + peakIdx * traced.pixelsPerColumn,
+      velocityMps: traced.velocitiesMps[peakIdx]!,
+      peakGradientMmHg: 4 * peakAbs * peakAbs,
+    },
+  };
+}
+
+/**
+ * Pure strip-signal detector for diastolic Aortic Regurgitation Vmax and Pressure Half-Time (PHT IAo)
+ * on CW Doppler across the aortic valve / LVOT (< 200 ms supports severe AR).
+ */
+export function autoMeasureArPht(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  head: number,
+  stripPhase: Float32Array,
+  stripBeatIndex: Uint32Array,
+  stripSampleTime: Float64Array,
+  spectral: SpectralSettings,
+  phaseMarks: PhaseMarks,
+  modality: ImagingModality,
+  _display?: Float32Array | null,
+  origins: CwOrigins = [],
+): AutoStripMeasureResult {
+  if (modality !== 'cw') {
+    return {
+      ok: false,
+      target: 'ar-pht',
+      reason: 'wrong-modality',
+      message: 'Activa Doppler continuo (CW) sobre el chorro de IAo (A5C/A3C) para medir Vmax y PHT.',
+    };
+  }
+  if (cols < 16 || strip.length < cols * SPECTRAL_BINS) {
+    return {
+      ok: false,
+      target: 'ar-pht',
+      reason: 'incomplete-beat',
+      message: 'Aún no hay suficientes datos espectrales para analizar la diástole de IAo.',
+    };
+  }
+
+  const pixelsPerColumn = (displayCols || cols) / cols;
+  const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
+  const dStart = Math.max(0.25, phaseMarks.ejectionEnd - 0.01);
+  const candidates = spans
+    .filter((sp) => sp.minPhase <= dStart + 0.03 && sp.maxPhase >= 0.88)
+    .sort((a, b) => b.maxTimeS - a.maxTimeS);
+
+  if (!candidates.length) {
+    return {
+      ok: false,
+      target: 'ar-pht',
+      reason: 'incomplete-beat',
+      message: 'Espera ~1 s en CW para registrar una diástole completa del chorro de IAo.',
+    };
+  }
+
+  for (const cand of candidates) {
+    let cStart = -1;
+    let cEnd = -1;
+    for (let c = cand.c0; c <= cand.c1; c++) {
+      const ph = stripPhase[c] ?? 0;
+      if (ph >= dStart && ph <= 0.985) {
+        if (cStart < 0) cStart = c;
+        cEnd = c;
+      }
+    }
+    if (cStart < 0 || cEnd - cStart < 6) continue;
+
+    const traced = autoTraceSpectralEnvelope(
+      strip,
+      cols,
+      displayCols,
+      spectral,
+      (cStart + 0.5) * pixelsPerColumn,
+      (cEnd + 0.5) * pixelsPerColumn,
+      false,
+      'bilateral-cw',
+    );
+    const vels = traced.velocitiesMps;
+    if (vels.length < 6) continue;
+
+    const earlyEndPhase = Math.min(0.75, dStart + 0.2);
+    let peakIdx = -1;
+    let peakAbs = 0;
+    for (let i = 0; i < vels.length; i++) {
+      const ph = stripPhase[cStart + i] ?? 0;
+      if (ph > earlyEndPhase) break;
+      const av = Math.abs(vels[i]!);
+      if (av > peakAbs) {
+        peakAbs = av;
+        peakIdx = i;
+      }
+    }
+    if (peakIdx < 0 || peakAbs < 1.5) continue;
+
+    const peakVel = vels[peakIdx]!;
+    const sign = peakVel >= 0 ? 1 : -1;
+    const side = (spectral.invert ? -sign : sign) > 0 ? 1 : 0;
+    let crestColumns = 0;
+    let aorticColumns = 0;
+    // Confirm the source over the early diastolic crest before fitting a decline.
+    // Fast mitral inflow can have the same shape and appear on the same side of the baseline.
+    for (let i = 0; i < vels.length && stripPhase[cStart + i]! <= earlyEndPhase; i++) {
+      const speed = sign * vels[i]!;
+      if (speed < 0.65 * peakAbs) continue;
+      crestColumns++;
+      const site = origins[cStart + i];
+      const ar = site?.[CwSite.AorticRegurgitation + side] ?? 0;
+      const mitral = site?.[CwSite.Mitral + side] ?? 0;
+      if (ar >= 0.62 * speed && ar > mitral && speed >= 0.65 * ar) aorticColumns++;
+    }
+    if (aorticColumns < Math.max(2, Math.ceil(0.6 * crestColumns))) {
+      return { ok: false, target: 'ar-pht', reason: 'unconfirmed-aortic-regurgitation',
+        message: 'El pico diastólico no corresponde con claridad al chorro de insuficiencia aórtica. Localízalo con color y repite el CW.' };
+    }
+    const peakXPx = traced.x0 + peakIdx * traced.pixelsPerColumn;
+    const signedRaw = vels.map((v) => v * sign);
+    const signedSm = signedRaw.map((_, i) => median3(signedRaw, i));
+
+    // Follow the *displayed* descending limb. Identifiable AR at the peak alone does
+    // not distinguish a weaker crossing stream after the spectral envelope drops out.
+    let soundColumns = 0;
+    let supportedColumns = 0;
+    for (let i = peakIdx; i < signedSm.length; i++) {
+      const site = origins[cStart + i];
+      const ar = site?.[CwSite.AorticRegurgitation + side] ?? 0;
+      const mitral = site?.[CwSite.Mitral + side] ?? 0;
+      if (ar < 0.3 * peakAbs && signedRaw[i]! < 0.3 * peakAbs) continue;
+      soundColumns++;
+      if (ar > mitral && signedRaw[i]! >= 0.65 * ar && ar >= 0.62 * signedRaw[i]!) supportedColumns++;
+    }
+    const completeLimb = soundColumns >= 5 && supportedColumns >= 0.90 * soundColumns;
+    let descEnd = peakIdx;
+    let minAfter = peakAbs;
+    let minAfterIdx = peakIdx;
+    for (let i = peakIdx + 1; i < signedSm.length; i++) {
+      const v = signedSm[i]!;
+      if (v < minAfter) {
+        minAfter = v;
+        minAfterIdx = i;
+      }
+      if (v <= 0.2 * peakAbs) {
+        descEnd = i;
+        break;
+      }
+      if (i > peakIdx + 4 && v > minAfter + 0.35) {
+        descEnd = minAfterIdx;
+        break;
+      }
+      descEnd = i;
+    }
+
+    let pht: AutoArPhtSuccess['pht'] = null;
+    if (completeLimb && descEnd - peakIdx >= 4) {
+      const fitPts: { t: number; v: number }[] = [];
+      for (let i = peakIdx + 1; i <= descEnd; i++) {
+        const v = Math.max(0, signedRaw[i]!);
+        if (v <= 0.96 * peakAbs && v >= 0.3 * peakAbs) {
+          fitPts.push({ t: (i - peakIdx) * traced.secondsPerColumn, v });
+        }
+      }
+      let num = 0;
+      let den = 0;
+      for (const p of fitPts) {
+        num += p.t * (peakAbs - p.v);
+        den += p.t * p.t;
+      }
+      const slopeMpsPerS = den > 1e-9 ? num / den : 0;
+      if (slopeMpsPerS > 0.25) {
+        const dtS = peakAbs / slopeMpsPerS;
+        const dtMs = dtS * 1000;
+        const phtMs = dtMs * PHT_FROM_DT;
+        if (phtMs >= 60 && phtMs <= 1200) {
+          const dropFrac = 0.35;
+          const slopeCols = (dtS * dropFrac) / Math.max(1e-6, traced.secondsPerColumn);
+          pht = {
+            peakXPx,
+            peakVelocityMps: peakVel,
+            slopeXPx: peakXPx + slopeCols * traced.pixelsPerColumn,
+            slopeVelocityMps: sign * peakAbs * (1 - dropFrac),
+            dtMs,
+            phtMs,
+          };
+        }
+      }
+    }
+
+    // Pressure difference is proportional to v². If the dense envelope actually
+    // reaches half the peak gradient, put the second caliper on that measured crossing.
+    // A complete, slower descent that never reaches it keeps the slope estimate above.
+    if (completeLimb) {
+      const half = peakAbs * Math.SQRT1_2;
+      for (let i = peakIdx + 1; i + 2 < signedSm.length; i++) {
+        const hi = signedSm[i - 1]!, lo = signedSm[i]!;
+        if (hi <= half || lo > half || signedSm[i + 1]! > half || signedSm[i + 2]! > half) continue;
+        const fraction = (hi - half) / (hi - lo);
+        const start = stripSampleTime[cStart + peakIdx]!;
+        const left = stripSampleTime[cStart + i - 1]!, right = stripSampleTime[cStart + i]!;
+        const phtMs = 1000 * (left + fraction * (right - left) - start);
+        if (phtMs >= 60 && phtMs <= 1200) {
+          pht = { peakXPx, peakVelocityMps: peakVel,
+            slopeXPx: traced.x0 + (i - 1 + fraction) * traced.pixelsPerColumn,
+            slopeVelocityMps: sign * half, phtMs, dtMs: phtMs / (1 - Math.SQRT1_2) };
+        }
+        break;
+      }
+    }
+
+    return {
+      ok: true,
+      target: 'ar-pht',
+      beatIndex: cand.beatIndex,
+      vmax: {
+        xPx: peakXPx,
+        velocityMps: peakVel,
+        peakGradientMmHg: 4 * peakAbs * peakAbs,
+      },
+      pht,
+    };
+  }
+
+  return {
+    ok: false,
+    target: 'ar-pht',
+    reason: 'no-signal',
+    message: 'No se detectó un chorro diastólico de IAo claro en la tira CW.',
+  };
+}
+
+/**
+ * Pure strip-signal detector for Mitral Pressure Half-Time (PHT), Hatle MVA (220 / PHT),
+ * and transmitral diastolic mean gradient on CW (preferred in mitral stenosis) or unaliased PW.
+ */
+export function autoMeasureMitralPht(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  head: number,
+  stripPhase: Float32Array,
+  stripBeatIndex: Uint32Array,
+  stripSampleTime: Float64Array,
+  spectral: SpectralSettings,
+  phaseMarks: PhaseMarks,
+  modality: ImagingModality,
+  display?: Float32Array | null,
+  origins: CwOrigins = [],
+): AutoStripMeasureResult {
+  if (modality !== 'cw' && modality !== 'pw') {
+    return {
+      ok: false,
+      target: 'mitral-pht',
+      reason: 'wrong-modality',
+      message: 'Activa Doppler continuo (CW) sobre el llenado mitral para medir PHT y gradiente medio.',
+    };
+  }
+  const gradient = modality === 'cw' ? autoMeasureMitralGradient(strip, cols, displayCols, head,
+    stripPhase, stripBeatIndex, stripSampleTime, spectral, phaseMarks, modality, display, origins) : null;
+  if (gradient && !gradient.ok) return { ...gradient, target: 'mitral-pht' };
+  const inflow = autoMeasureMitralInflow(
+    strip,
+    cols,
+    displayCols,
+    head,
+    stripPhase,
+    stripBeatIndex,
+    stripSampleTime,
+    spectral,
+    phaseMarks,
+    modality, display, origins, gradient?.beatIndex,
+  );
+  if (!inflow.ok) {
+    return { ...inflow, target: 'mitral-pht' };
+  }
+  if (inflow.target !== 'mitral-inflow') {
+    return {
+      ok: false,
+      target: 'mitral-pht',
+      reason: 'no-signal',
+      message: 'No se pudo medir el PHT mitral sobre la tira espectral.',
+    };
+  }
+
+  const pht: AutoMitralPhtSuccess['pht'] = inflow.dt
+    ? {
+        ...inflow.dt,
+        phtMs: inflow.dt.dtMs * PHT_FROM_DT,
+        mvaCm2: 220 / Math.max(1, inflow.dt.dtMs * PHT_FROM_DT),
+      }
+    : null;
+
+  return {
+    ok: true,
+    target: 'mitral-pht',
+    beatIndex: inflow.beatIndex,
+    e: inflow.e,
+    ...(gradient ? {meanGradientMmHg: gradient.meanGradientMmHg} : {}),
+    pht,
+  };
+}

@@ -1,0 +1,598 @@
+// Pure scalar geometry/acoustic helper functions mirrored from TypeScript for WebGL2 GLSL shaders.
+// Despite the file's name nothing generates them: each is written by hand after the TypeScript export its
+// `// src/...: fnName` line names, and must keep that line. `cpuGpuParity.test.ts` translates every annotated
+// function back to JavaScript (shaderMirrors.ts) and evaluates it against its original on sampled inputs, so a
+// coefficient, branch or constant changed on one side only fails `npm test`.
+
+/** Pure scalar functions shared by the CPU tracer and the WebGL2 shaders. */
+export const GLSL_GENERATED = /* glsl */ `
+// src/simulator/anatomy/valveSkirt.ts: annulusOffset
+float annulusOffset(float phi, float saddlePhi, float saddle, float tiltC, float tiltS, float lift) {
+  float sn = sin(phi - saddlePhi);
+  return saddle * (sn * sn - 0.5) + tiltC * cos(phi) + tiltS * sin(phi) + lift;
+}
+// src/simulator/anatomy/valveSkirt.ts: tvInflowTaper
+float tvInflowTaper(float h, float close, float bulge) {
+  if (h < -close) {
+    return 2.0 * (-h - close);
+  }
+  if (h <= 0.0) {
+    return 0.0;
+  }
+  float past = max(0.0, h - 1.6);
+  return -bulge * min(1.0, h / 0.8) + 0.25 * past + 0.25 * past * past;
+}
+// src/simulator/anatomy/valveSkirt.ts: tvShortening
+float tvShortening(float contraction, float rvRadialScale) {
+  return TV_SYSTOLIC_SHORTENING * contraction * min(1.0, rvRadialScale);
+}
+// src/simulator/anatomy/lvShape.ts: ellipseFactor
+float ellipseFactor(float ratio, float az) {
+  float c = cos(az);
+  float s = sin(az) / ratio;
+  return 1.0 / sqrt(c * c + s * s);
+}
+// src/simulator/anatomy/lvShape.ts: axialWallFactor
+float axialWallFactor(float zeta, float apexFrac) {
+  if (zeta <= 0.5) {
+    return 1.0;
+  }
+  float u = min(1.0, (zeta - 0.5) / 0.5);
+  return 1.0 - (1.0 - apexFrac) * u * u;
+}
+// src/simulator/anatomy/lvShape.ts: lvNeckWeight
+float lvNeckWeight(float zeta) {
+  if (zeta >= LV_NECK_ZETA) {
+    return 0.0;
+  }
+  if (zeta <= 0.0) {
+    return 1.0;
+  }
+  float u = 1.0 - zeta / LV_NECK_ZETA;
+  return u * u;
+}
+// src/simulator/anatomy/rv.ts: rvAxialTaper
+float rvAxialTaper(float tvPlane, float zApex, float z) {
+  if (z <= tvPlane) {
+    float a = min(1.0, (tvPlane - z) / 1.5);
+    return 1.0 - 0.15 * a * a * (3.0 - 2.0 * a);
+  }
+  float q = min(1.0, (z - tvPlane) / max(0.5, zApex - tvPlane));
+  float s = max(0.0, (q - 0.25) / 0.75);
+  return (1.0 - 0.55 * s) * sqrt(max(0.0, 1.0 - s * s * s * s * s));
+}
+// src/simulator/anatomy/rv.ts: rvAzProfile
+float rvAzProfile(float rvAzA, float rvAzP, float u) {
+  float sn = sin(PI * u);
+  float uIn = (PI + 0.04 - rvAzA) / (rvAzP - rvAzA);
+  float inflow = exp(-((u - uIn) * (u - uIn)) / (2.0 * 0.18 * 0.18));
+  return pow(min(1.0, max(0.0, sn) / 0.75), 0.7) * (0.85 + 0.15 * inflow);
+}
+// src/simulator/anatomy/rv.ts: rvFloorZ
+float rvFloorZ(float tvCz, float tvZ, float pvZ, float u, float off) {
+  float uInf = 0.35;
+  if (u >= uInf) {
+    return tvCz + tvZ + off;
+  }
+  float w = u / uInf;
+  return tvCz + pvZ + (tvZ + off - pvZ) * w - 2.6 * (1.0 - w);
+}
+// src/simulator/anatomy/rv.ts: rvRadialContraction
+float rvRadialContraction(float u) {
+  float s = min(1.0, max(0.0, (u - 0.15) / 0.35));
+  return 0.15 + (RV_BODY_RADIAL_CONTRACTION - 0.15) * s * s * (3.0 - 2.0 * s);
+}
+// src/simulator/anatomy/rv.ts: rvRadialState
+float rvRadialState(float tvZ, float tapseCm, float contraction) {
+  return tapseCm > 0.0 ? min(contraction, max(0.0, tvZ / tapseCm)) : contraction;
+}
+// src/simulator/anatomy/rv.ts: rvHingeWeight
+float rvHingeWeight(float dAz, float halfAz, float h) {
+  float a = min(1.0, max(0.0, (halfAz + RV_HINGE_FADE_RAD - dAz) / RV_HINGE_FADE_RAD));
+  float g = min(1.0, max(0.0, (h - RV_HINGE_PLATEAU_CM) / RV_HINGE_CM));
+  return a * a * (3.0 - 2.0 * a) * (1.0 - g * g * (3.0 - 2.0 * g));
+}
+// src/simulator/anatomy/rv.ts: rvHingeRadius
+float rvHingeRadius(float rc, float R, float dAz) {
+  float sn = rc * sin(dAz);
+  return rc * cos(dAz) + sqrt(max(0.0, R * R - sn * sn));
+}
+// src/simulator/anatomy/rv.ts: rvInflowSlack
+float rvInflowSlack(float h) {
+  return 1.5 * max(0.0, RV_INFLOW_REACH_CM - h);
+}
+// src/simulator/anatomy/lvWall.ts: septalShiftAt
+float septalShiftAt(float shiftCm, float az, float levelFrac) {
+  if (shiftCm <= 0.0) {
+    return 0.0;
+  }
+  float c = -cos(az);
+  if (c <= 0.0) {
+    return 0.0;
+  }
+  float zw = 1.0 - (((levelFrac - 0.45) / 0.45) * ((levelFrac - 0.45) / 0.45));
+  if (zw <= 0.0) {
+    return 0.0;
+  }
+  return shiftCm * c * c * zw;
+}
+// src/simulator/anatomy/lvWall.ts: septalCrestFactor
+float septalCrestFactor(float az, float zRel) {
+  float da = abs(az - SEPTAL_CREST_AZ);
+  if (da > PI) {
+    da = 2.0 * PI - da;
+  }
+  if (da >= SEPTAL_CREST_HALF_WIDTH) {
+    return 1.0;
+  }
+  float cw = cos((da / SEPTAL_CREST_HALF_WIDTH) * (PI / 2.0));
+  float d = zRel - SEPTAL_CREST_Z_CM;
+  float f = 1.0;
+  if (d <= 0.0) {
+    f = 0.2;
+  } else {
+    if (d < 0.1) {
+      f = 0.2 + 1.1 * d;
+    } else {
+      if (d < 0.2) {
+        f = 0.31 + 1.2 * (d - 0.1);
+      } else {
+        if (d < 0.5) {
+          f = 0.43 + 0.7 * (d - 0.2);
+        } else {
+          if (d < 1.0) {
+            f = 0.64 + 0.72 * (d - 0.5);
+          }
+        }
+      }
+    }
+  }
+  return 1.0 - cw * cw * (1.0 - f);
+}
+// src/simulator/anatomy/lvWall.ts: septalShare
+float septalShare(float az, float rvAzA, float rvAzP) {
+  float d = az - (rvAzA + rvAzP) * 0.5;
+  float off = abs(d - 2.0 * PI * floor(d / (2.0 * PI) + 0.5));
+  float t = min(1.0, max(0.0, ((rvAzP - rvAzA) * 0.5 + 0.2 - off) / 0.4));
+  return t * t * (3.0 - 2.0 * t);
+}
+// src/simulator/anatomy/lvSegments.ts: lvSegmentCode
+float lvSegmentCode(float azimuthRad, float levelFrac, float rvAzA, float rvAzP) {
+  float septal = (rvAzA + rvAzP) * 0.5;
+  float raw = ((azimuthRad - septal) * 180.0) / PI + 180.0;
+  float deg = raw - 360.0 * floor(raw / 360.0);
+  if (deg >= 360.0) {
+    deg = 0.0;
+  }
+  float quadrant = 15.0;
+  if (deg < 45.0 || deg >= 315.0) {
+    quadrant = 16.0;
+  } else {
+    if (deg < 135.0) {
+      quadrant = 13.0;
+    } else {
+      if (deg < 225.0) {
+        quadrant = 14.0;
+      }
+    }
+  }
+  if (levelFrac >= 1.0) {
+    return quadrant + 4.0;
+  }
+  if (levelFrac >= 2.0 / 3.0) {
+    return quadrant;
+  }
+  float base = levelFrac < 1.0 / 3.0 ? 0.0 : 6.0;
+  if (deg < 60.0) {
+    return base + 6.0;
+  }
+  if (deg < 120.0) {
+    return base + 1.0;
+  }
+  if (deg < 180.0) {
+    return base + 2.0;
+  }
+  if (deg < 240.0) {
+    return base + 3.0;
+  }
+  if (deg < 300.0) {
+    return base + 4.0;
+  }
+  return base + 5.0;
+}
+// src/simulator/anatomy/lvSegments.ts: lvWallKind
+float lvWallKind(float code) {
+  float c = code >= 17.0 ? code - 4.0 : code;
+  if (c == 2.0 || c == 3.0 || c == 8.0 || c == 9.0 || c == 14.0) {
+    return 1.0;
+  }
+  if (c == 1.0 || c == 7.0 || c == 13.0) {
+    return 2.0;
+  }
+  if (c == 4.0 || c == 5.0 || c == 10.0 || c == 11.0 || c == 15.0) {
+    return 3.0;
+  }
+  return 0.0;
+}
+// src/simulator/anatomy/classify/root.ts: rootBend
+float rootBend(float t) {
+  return t > 3.0 ? 0.16 * (t - 3.0) * (t - 3.0) : 0.0;
+}
+// src/simulator/anatomy/classify/pericardium.ts: avGrooveBlend
+float avGrooveBlend(float h) {
+  float t = min(1.0, max(0.0, (h - AV_GROOVE_BLEND_TOP_CM) / AV_GROOVE_BLEND_FADE_CM));
+  return max(AV_GROOVE_BLEND_MIN_CM, AV_GROOVE_BLEND_CM * (1.0 - t));
+}
+// src/simulator/anatomy/thoraxModel.ts: posteriorMediastinumDistance
+float posteriorMediastinumDistance(float x, float y, float z) {
+  if (y > 0.2 || z < DESC_AORTA_Z) {
+    return 1.0;
+  }
+  float r = DESC_AORTA_R + DESC_AORTA_WALL;
+  float ax = (x - DESC_AORTA_X) / r;
+  float zClamped = min(max(z - DESC_AORTA_Z, 0.0), 2.0);
+  float az = (z - DESC_AORTA_Z - zClamped) / (r * 0.85);
+  return ax * ax + az * az - 1.0;
+}
+// src/simulator/anatomy/thoraxModel.ts: superiorMediastinumDistance
+float superiorMediastinumDistance(float x, float y, float z) {
+  float u = min(1.0, max(0.0, (y - 4.2) / 1.8));
+  float halfWidth = 1.8 * u * u * (3.0 - 2.0 * u);
+  float superior = 1.0;
+  if (halfWidth > 0.05) {
+    float sx = (x - 1.2) / halfWidth;
+    float sz = (z + 5.8) / 4.8;
+    superior = sx * sx + sz * sz - 1.0;
+  }
+  float v = min(1.0, max(0.0, (y - 2.2) / 1.2));
+  float w = min(1.0, max(0.0, (y - 5.0) / 0.3));
+  float radius = 1.15 * v * v * (3.0 - 2.0 * v) * (1.0 - w * w * (3.0 - 2.0 * w));
+  float bridge = 1.0;
+  if (radius > 0.05) {
+    float bx = DESC_AORTA_X - 1.2;
+    float bz = DESC_AORTA_Z + 8.3;
+    float t = min(1.0, max(0.0, ((x - 1.2) * bx + (z + 8.3) * bz) / (bx * bx + bz * bz)));
+    float dx = (x - 1.2 - t * bx) / radius;
+    float dz = (z + 8.3 - t * bz) / radius;
+    bridge = dx * dx + dz * dz - 1.0;
+  }
+  return min(superior, bridge);
+}
+// src/simulator/anatomy/thoraxModel.ts: mediastinumDistance
+float mediastinumDistance(float x, float y, float z) {
+  return min(posteriorMediastinumDistance(x, y, z), superiorMediastinumDistance(x, y, z));
+}
+// src/simulator/anatomy/classify/atriaVessels.ts: atrialScale
+float atrialScale(float booster, float reservoir, float contraction) {
+  return booster * (reservoir + (1.0 - reservoir) * contraction);
+}
+// src/simulator/anatomy/classify/atriaVessels.ts: raFreeWallDisplacement
+float raFreeWallDisplacement(float collapse, float lateral, float transverse, float axial) {
+  if (collapse <= 0.0 || lateral <= 0.0) return 0.0;
+  float side = min(1.0, lateral / 0.58);
+  float patchWeight = max(0.0, 1.0 - transverse * transverse - axial * axial);
+  return 1.65 * collapse * side * side * (3.0 - 2.0 * side) * patchWeight * patchWeight;
+}
+// src/simulator/anatomy/classify/atriaVessels.ts: appendageScale
+float appendageScale(float booster, float reservoir, float contraction) {
+  float res = 1.0 - (1.0 - reservoir) * RAA_PASSIVE_SHARE;
+  return (1.0 - (1.0 - booster) * RAA_BOOSTER_GAIN) * (res + (1.0 - res) * contraction);
+}
+// src/simulator/anatomy/laGeometry.ts: iasThickness
+float iasThickness(float fo) {
+  float t = min(1.0, max(0.0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)));
+  return IAS_FOSSA_CM + (IAS_MUSCULAR_CM - IAS_FOSSA_CM) * t * t * (3.0 - 2.0 * t);
+}
+// src/simulator/anatomy/laGeometry.ts: iasBow
+float iasBow(float fo, float contraction) {
+  float t = min(1.0, fo / IAS_BOW_REACH);
+  return IAS_BOW_CM * contraction * (1.0 - t * t * (3.0 - 2.0 * t));
+}
+// src/simulator/anatomy/laGeometry.ts: laMedialFaceOffset
+float laMedialFaceOffset(float gap, float flatCm) {
+  float t = min(1.0, max(0.0, (gap - flatCm) / LA_SEPTAL_TAPER_CM));
+  return gap * t * t * (3.0 - 2.0 * t);
+}
+// src/simulator/anatomy/laGeometry.ts: laBaseShelf
+float laBaseShelf(float dz) {
+  return (LA_BASE_SHELF_CM * min(1.0, max(0.0, (dz - LA_BASE_SHELF_RISE_CM) / (LA_BASE_SHELF_FULL_CM - LA_BASE_SHELF_RISE_CM))));
+}
+// src/simulator/anatomy/laGeometry.ts: laBaseSdf
+float laBaseSdf(float x, float laX, float xFace, float cornerOff, float z, float zRef, float zHinge, float dCrossRef, float dCrossEq, float rootClearBase, float outlineSdf, float lateralShare) {
+  float dz = zHinge - z;
+  float shared = max(max(max(xFace + cornerOff - x, zRef - z), -dz), rootClearBase);
+  float t = min(1.0, max(0.0, dz / (zHinge - zRef)));
+  float bound = (dCrossEq - LA_BASE_SECTION_SLACK_CM) * (1.0 - t) + dCrossRef * t;
+  float flare = max(min(LA_BASE_FLARE * dz, LA_BASE_SHELF_CM + (1.0 - lateralShare) * LA_BASE_FLARE_RELEASE_CM), laBaseShelf(dz) * lateralShare);
+  return min(max(max(shared, dCrossRef), x - laX), max(max(shared, bound), outlineSdf - flare));
+}
+// src/simulator/anatomy/laGeometry.ts: laBaseLateralShare
+float laBaseLateralShare(float dx, float dy) {
+  float c = dx / max(0.000001, sqrt(dx * dx + dy * dy));
+  float t = min(1.0, max(0.0, (c - LA_SHELF_COS_FROM) / (LA_SHELF_COS_FULL - LA_SHELF_COS_FROM)));
+  return t * t * (3.0 - 2.0 * t);
+}
+// src/simulator/anatomy/laGeometry.ts: laLateralWallSdf
+float laLateralWallSdf(float x, float y, float h, float w, float laX, float xLat, float yArc, float hold, float top, float front) {
+  float t = min(1.0, max(0.0, (w - hold) / (top - hold)));
+  float xWall = xLat + (laX - xLat) * t * t * (3.0 - 2.0 * t);
+  float r = LA_LATERAL_WALL_ROUND_CM;
+  float f = min(1.0, max(0.0, (x - laX) / LA_LATERAL_WALL_FRONT_RAMP_CM));
+  float fy = (front * f * f * (3.0 - 2.0 * f)) / 2.0;
+  float qx = x - xWall + r;
+  float qy = abs(y - yArc - fy) - LA_LATERAL_WALL_HALF_AP_CM - fy + r;
+  float dXY = sqrt(max(qx, 0.0) * max(qx, 0.0) + max(qy, 0.0) * max(qy, 0.0)) + min(max(qx, qy), 0.0) - r;
+  return max(max(dXY, LA_BASE_SHELF_RISE_CM - h), laX - x);
+}
+// src/simulator/anatomy/laGeometry.ts: laLateralWallBlend
+float laLateralWallBlend(float h) {
+  return max(LA_LATERAL_WALL_BLEND_MIN_CM, LA_LATERAL_WALL_BLEND_CM * min(1.0, max(0.0, (h - LA_BASE_SHELF_RISE_CM) / LA_LATERAL_WALL_BLEND_CM)));
+}
+// src/simulator/anatomy/laGeometry.ts: laFootprintScale
+float laFootprintScale(float bo) {
+  return 0.5 * (1.0 + bo);
+}
+// src/simulator/anatomy/laGeometry.ts: laRootHold
+float laRootHold(float rootT, float rootOuter, float lateralCm) {
+  if (rootT < -LA_ROOT_HOLD_T_FADE_CM || rootT > LA_ROOT_HOLD_T_MAX_CM) {
+    return 0.0;
+  }
+  float sx = min(1.0, max(0.0, lateralCm / LA_ROOT_HOLD_SEPTAL_CM - 1.0));
+  float q = min(1.0, max(0.0, (rootOuter - LA_ROOT_HOLD_NEAR_CM) / (LA_ROOT_HOLD_FAR_CM - LA_ROOT_HOLD_NEAR_CM)));
+  float a = min(1.0, max(0.0, (rootT + LA_ROOT_HOLD_T_FADE_CM) / LA_ROOT_HOLD_T_FADE_CM));
+  float b = min(1.0, max(0.0, (LA_ROOT_HOLD_T_MAX_CM - rootT) / LA_ROOT_HOLD_T_FADE_CM));
+  return ((1.0 - q * q * (3.0 - 2.0 * q)) * a * a * (3.0 - 2.0 * a) * b * b * (3.0 - 2.0 * b) * sx * sx * (3.0 - 2.0 * sx));
+}
+// src/simulator/anatomy/classify/pericardium.ts: parietalSdf
+float parietalSdf(float dSac, float colDist) {
+  return smax(dSac, PERICARDIUM_CM - colDist, PARIETAL_COLUMN_BLEND_CM);
+}
+// src/simulator/anatomy/classify/pericardium.ts: posteriorColumnDistance
+float posteriorColumnDistance(float x, float y, float z, float ux, float uy, float uz, float ax, float ay, float az, float sx, float sy, float sz, float pnx, float pny, float pnz) {
+  float dax = x - ax;
+  float day = y - ay;
+  float daz = z - az;
+  float ta = dax * ux + day * uy + daz * uz;
+  float dA = sqrt(max(0.0, dax * dax + day * day + daz * daz - ta * ta)) - DESC_AORTA_MAX_OUTER_R;
+  float dsx = x - sx;
+  float dsy = y - sy;
+  float dsz = z - sz;
+  float ts = dsx * ux + dsy * uy + dsz * uz;
+  float dS = sqrt(max(0.0, dsx * dsx + dsy * dsy + dsz * dsz - ts * ts)) - SPINE_R;
+  float ezOff = ESOPHAGUS_Z - SPINE_Z;
+  float dex = x - (sx - ezOff * pnx);
+  float dey = y - (sy - ezOff * pny);
+  float dez = z - (sz - ezOff * pnz);
+  float te = dex * ux + dey * uy + dez * uz;
+  float pex = dex - te * ux;
+  float pey = dey - te * uy;
+  float pez = dez - te * uz;
+  float ezProj = pex * pnx + pey * pny + pez * pnz;
+  float ex2 = max(0.0, pex * pex + pey * pey + pez * pez - ezProj * ezProj);
+  float nx2 = ex2 / (ESOPHAGUS_RX * ESOPHAGUS_RX);
+  float nz2 = (ezProj * ezProj) / (ESOPHAGUS_RZ * ESOPHAGUS_RZ);
+  float k0 = sqrt(nx2 + nz2);
+  float k1 = sqrt(nx2 / (ESOPHAGUS_RX * ESOPHAGUS_RX) + nz2 / (ESOPHAGUS_RZ * ESOPHAGUS_RZ));
+  float dE = k0 > 1e-6 ? (k0 * (k0 - 1.0)) / k1 : -ESOPHAGUS_RZ;
+  return min(dA, min(dS, dE));
+}
+// src/simulator/anatomy/classify/rightVentricle.ts: rvFreeWallNow
+float rvFreeWallNow(float freeWallCm, float contraction) {
+  return freeWallCm * (1.0 + 0.35 * contraction);
+}
+// src/simulator/anatomy/classify/rightVentricle.ts: rvOutflowScale
+float rvOutflowScale(float contraction) {
+  return 0.85 + 0.15 * (1.0 - contraction);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoHelixGain
+float myoHelixGain(float dphi, float dz, float u) {
+  float alpha = ((MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u) * PI) / 180.0;
+  float c = cos(alpha) * dphi + sin(alpha) * dz;
+  return MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * (1.0 - c * c);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: papillaryFibreGain
+float papillaryFibreGain(float dz) {
+  return MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * (1.0 - dz * dz);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralReverberation
+float pleuralReverberation(float rCm, float entryCm, float transmission, float modulation, float coherence, float attenFrequencyMHz) {
+  if (rCm <= entryCm) {
+    return 0.0;
+  }
+  float d = rCm - entryCm;
+  float period = max(entryCm, REVERB_PERIOD_MIN_CM);
+  float k = d / period;
+  float first = max(0.0, floor(k) - 1.0);
+  float decay = pow(REVERB_DECAY, first + 1.0);
+  float band = 0.0;
+  for (int j = 0; j < 4; j++) {
+    float offset = (d - (first + float(j)) * period) / REVERB_WIDTH_CM;
+    band += decay * exp(-offset * offset);
+    decay *= REVERB_DECAY;
+  }
+  float diffuse = REVERB_DIFFUSE * exp(-d / REVERB_DIFFUSE_DECAY_CM) * modulation;
+  float path = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFrequencyMHz * d);
+  return transmission * path * (REVERB_GAIN * band * coherence + diffuse);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralIncidenceCos
+float pleuralIncidenceCos(float dEntryCm, float arcCm) {
+  return arcCm / sqrt(arcCm * arcCm + dEntryCm * dEntryCm);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralCoherence
+float pleuralCoherence(float c) {
+  return c * c * c * c;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: calciumAttenDb
+float calciumAttenDb(float extraReflect) {
+  float share = max(0.0, (extraReflect - CALCIUM_ATTEN_THRESHOLD) / (1.0 - CALCIUM_ATTEN_THRESHOLD));
+  return min(1.0, share) * CALCIUM_ATTEN_DB;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: beamHalfWidthCm
+float beamHalfWidthCm(float rCm, float focusCm) {
+  float taper = 1.0 - rCm / max(1.0, focusCm);
+  return (sqrt(FOCUS_HALF_APERTURE_MM * FOCUS_HALF_APERTURE_MM * taper * taper + FOCUS_WAIST_LATERAL_MM * FOCUS_WAIST_LATERAL_MM) / 10.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: focusingGain
+float focusingGain(float rCm, float focusCm) {
+  float wl = beamHalfWidthCm(rCm, focusCm) * 10.0;
+  float taper = 1.0 - rCm / ELEVATION_FOCUS_CM;
+  float we = sqrt(FOCUS_HALF_ELEVATION_MM * FOCUS_HALF_ELEVATION_MM * taper * taper + FOCUS_WAIST_ELEVATION_MM * FOCUS_WAIST_ELEVATION_MM);
+  return sqrt((FOCUS_WAIST_LATERAL_MM / wl) * (FOCUS_WAIST_ELEVATION_MM / we));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: steeringGain
+float steeringGain(float sinTheta, float kTx, float kRx) {
+  float c = sqrt(max(0.0, 1.0 - sinTheta * sinTheta));
+  float ob = 0.5 + 0.5 * c;
+  float ut = kTx * sinTheta;
+  float ur = kRx * sinTheta;
+  float et = abs(ut) < 1e-6 ? 1.0 : sin(ut) / ut;
+  float er = abs(ur) < 1e-6 ? 1.0 : sin(ur) / ur;
+  return ob * ob * et * er;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: chestWallDiffuseHaze
+float chestWallDiffuseHaze(float rCm, float chestWallCm, float harm) {
+  float wall = max(0.1, chestWallCm);
+  float delay = max(0.0, rCm - wall);
+  float loss = harm > 0.5 ? 0.72 : 0.36;
+  float envelope = 1.0 - loss * delay / (wall + delay);
+  if (harm <= 0.5) return CLUTTER_HAZE * envelope;
+  float knee = 0.05;
+  float excess = max(0.0, envelope - (CLUTTER_THI_NEAR_SCALE - knee));
+  return CLUTTER_HAZE * (envelope - excess * excess / (knee + excess));
+}
+
+// src/simulator/renderer/acoustic/acoustics.ts: chestWallNearEnvelope
+float chestWallNearEnvelope(float rCm, float chestWallCm, float harm) {
+  if (rCm <= 0.0 || rCm >= CLUTTER_MAX_CM) {
+    return 0.0;
+  }
+  float period = max(0.72, min(1.45, 0.42 * chestWallCm));
+  float cyc = rCm / period;
+  float u = abs(cyc - floor(cyc + 0.5));
+  float ramp = max(0.0, min(1.0, (rCm - 0.35 * period) / (0.4 * period)));
+  float sRamp = ramp * ramp * (3.0 - 2.0 * ramp);
+  float fade = max(0.0, min(1.0, (CLUTTER_MAX_CM - rCm) / 0.8));
+  float uw = u / CLUTTER_ARC_WIDTH;
+  float arc = sRamp * fade * exp(-(uw * uw));
+  bool isHarm = harm > 0.5;
+  float baseScale = isHarm ? CLUTTER_THI_NEAR_SCALE : CLUTTER_FUND_NEAR_SCALE;
+  float arcGain = isHarm ? CLUTTER_ARC_THI_GAIN : CLUTTER_ARC_FUND_GAIN;
+  return exp(-rCm / CLUTTER_DECAY_CM) * baseScale + exp(-rCm / CLUTTER_ARC_DECAY_CM) * arcGain * arc;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: softMitralAnnulusShare
+float softMitralAnnulusShare(float calcification) {
+  return 1.0 - clamp(calcification / CALCIUM_ATTEN_THRESHOLD, 0.0, 1.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: mitralInsertionShare
+float mitralInsertionShare(float distanceCm) {
+  float basal = 1.0 - smoothstep(0.0, 1.0, distanceCm);
+  return basal * smoothstep(-MITRAL_ANNULUS_RADIUS_CM, MITRAL_ANNULUS_RADIUS_CM, distanceCm);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: mitralAnnulusBackscatter
+float mitralAnnulusBackscatter(float sdf, float muscle, float fibrous) {
+  float core = clamp(-sdf / MITRAL_ANNULUS_RADIUS_CM, 0.0, 1.0);
+  return muscle + core * (fibrous - muscle);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: membraneWeight
+float membraneWeight(float normalDotPlane, float sliceHalfWidthCm) {
+  float along = abs(normalDotPlane);
+  return MEMBRANE_CM / (MEMBRANE_CM + 2.0 * sliceHalfWidthCm * along);
+}
+
+// src/simulator/renderer/acoustic/acoustics.ts: coaptationWeight
+float coaptationWeight(float thickness, float elevation, float normalElevation, float normalBeam, float axialPitch, float lateralPitch) {
+  float lateral = sqrt(max(0.0, 1.0 - normalElevation * normalElevation - normalBeam * normalBeam));
+  float projected = elevation * abs(normalElevation) + axialPitch * abs(normalBeam) + lateralPitch * lateral;
+  return thickness / (thickness + projected);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: cordWeight
+float cordWeight(float axisDotPlane, float sliceHalfWidthCm) {
+  float inPlane = sqrt(max(0.0, 1.0 - axisDotPlane * axisDotPlane));
+  return CORD_CM / (CORD_CM + 2.0 * sliceHalfWidthCm * inPlane);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: cordAlignment
+float cordAlignment(float axisDotBeam) {
+  return sqrt(max(0.0, 1.0 - axisDotBeam * axisDotBeam));
+}
+// src/simulator/anatomy/lvWall.ts: lvTrabecularRelief
+float lvTrabecularRelief(float az, float mz, float levelFrac, float coarseCentered) {
+  float w = clamp((levelFrac - 0.45) / 0.32, 0.0, 1.0);
+  float freeShare = 1.0 - min(1.0, abs(az) * 0.3183098861837907);
+  float freeWeight = 0.74 + 0.42 * (freeShare + 0.45 * w * (1.0 - freeShare));
+  float a = az * 0.15915494309189535;
+  float t1 = 6.0 * a + mz * 0.21 - 0.25;
+  float u1 = abs(t1 - floor(t1 + 0.5)) * 2.0;
+  float t2 = 10.0 * a - mz * 0.26;
+  float u2 = abs(t2 - floor(t2 + 0.5)) * 2.0;
+  float ridge = 0.062 * (1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1)) + 0.028 * w * (1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2));
+  return w * freeWeight * (0.19 * coarseCentered + ridge);
+}
+// src/simulator/anatomy/lvWall.ts: papillaryFluting
+float papillaryFluting(float mx, float my, float mz) {
+  float t1 = mx * 1.46 + my * 1.18 - 0.25;
+  float u1 = abs(t1 - floor(t1 + 0.5)) * 2.0;
+  float t2 = mx * 1.1 - my * 1.56 + mz * 0.24;
+  float u2 = abs(t2 - floor(t2 + 0.5)) * 2.0;
+  return 0.045 * (1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1)) * (1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2));
+}
+// src/simulator/anatomy/rv.ts: rvTrabecularDepth
+float rvTrabecularDepth(float z, float lengthCm, float az) {
+  float L = max(1.0, lengthCm);
+  float w = clamp((z - 0.38 * L) / (0.34 * L), 0.0, 1.0);
+  float a = az * 0.15915494309189535;
+  float u1 = abs(6.0 * a + z * 0.21 - 0.25 - floor(6.0 * a + z * 0.21 + 0.25)) * 2.0;
+  float u2 = abs(9.0 * a - z * 0.25 - floor(9.0 * a - z * 0.25 + 0.5)) * 2.0;
+  float c1 = 1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1);
+  float m2 = 1.0 - u2 * u2 * (3.0 - 2.0 * u2);
+  return w * (0.14 * max(0.0, c1) + 0.09 * w * m2);
+}
+// src/simulator/anatomy/mitralValve.ts: mitralLeafletCalcium
+float mitralLeafletCalcium(float amount, float fraction, float leaflet, float basal) {
+  if (basal <= 0.5) return amount * (0.45 + 0.55 * fraction);
+  float fade = clamp((fraction - 0.10) / 0.67, 0.0, 1.0);
+  float basalWeight = 1.0 - fade * fade * (3.0 - 2.0 * fade);
+  float posteriorWeight = 0.55 + 0.45 * leaflet;
+  return amount * posteriorWeight * (0.12 + 0.88 * basalWeight);
+}
+// src/simulator/anatomy/mitralValve.ts: mitralHalfThickness
+float mitralHalfThickness(float thickness, float frac, float w) {
+  float f = clamp(frac, 0.0, 1.0);
+  float h = max(0.0, 1.0 - f / 0.16);
+  float u = clamp((f - 0.58) / 0.42, 0.0, 1.0);
+  float profile = 0.52 + 0.2 * h * h + 0.58 * u * u * (3.1 - 2.1 * u);
+  return (thickness * profile * 0.5 + 0.032) * (0.4 + 0.6 * w);
+}
+// src/simulator/anatomy/aorticValve.ts: cuspHalfThickness
+float cuspHalfThickness(float thickness, float frac, float w, float aq) {
+  float f = clamp(frac, 0.0, 1.0);
+  float a = abs(aq);
+  float uTip = clamp((f - 0.7) / 0.3, 0.0, 1.0);
+  float uCen = max(0.0, 1.0 - (a / 0.34) * (a / 0.34));
+  float arantius = 0.022 * uTip * uTip * (3.0 - 2.0 * uTip) * uCen * uCen;
+  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (0.4 + 0.6 * w);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: interfaceEcho
+float interfaceEcho(float absSdf, float nd, float dr) {
+  float c = clamp(nd, 0.0, 1.0);
+  float w = max(c, SPECULAR_WINDOW_MIN) * max(1e-6, dr);
+  float tent = absSdf >= 0.0 ? max(0.0, 1.0 - absSdf / w) * SPECULAR_TENT_NORM : 0.0;
+  float c2 = c * c;
+  return tent * ((1.0 - SPECULAR_SKIRT_SHARE) * c2 * c2 + SPECULAR_SKIRT_SHARE * c * sqrt(c));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: sliceHalfWidthCm
+float sliceHalfWidthCm(float rCm) {
+  float taper = 1.0 - rCm / ELEVATION_FOCUS_CM;
+  return (sqrt(FOCUS_HALF_ELEVATION_MM * FOCUS_HALF_ELEVATION_MM * taper * taper + FOCUS_WAIST_ELEVATION_MM * FOCUS_WAIST_ELEVATION_MM) / 10.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: elevSideWeight
+float elevSideWeight(float harm) {
+  return harm > 0.5 ? ELEV_SIDE_WEIGHT_THI : ELEV_SIDE_WEIGHT_FUND;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoCvibGain
+float myoCvibGain(float contraction, float segMotion) {
+  float c = clamp(contraction, 0.0, 1.0);
+  float m = clamp(segMotion, 0.0, 1.0);
+  float db = MYO_CVIB_DB * (0.5 - c) * m;
+  return pow(10.0, db / 20.0);
+}
+`;

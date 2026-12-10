@@ -1,0 +1,328 @@
+import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
+import { autoMeasureDynamicLvot } from './autoMeasureLvot';
+import { recommendStripScale } from './autoScale';
+import type { AnnularDepthAt } from '@/simulator/measurements/tapseCine';
+import type { PhaseMarks, SimRequest, SimResponse } from '../protocol';
+import {
+  autoMeasureArPht,
+  autoMeasureMitralInflow,
+  autoMeasureMitralPht,
+  autoMeasureRvotAt,
+  autoMeasureRvSPrime,
+  autoMeasureTapse,
+  autoMeasureTdiEPrime,
+  autoMeasureTrVmax,
+  type AutoStripMeasureResult,
+  type AutoStripMeasureTarget,
+} from './autoMeasureStrip';
+import { checkAorticEnvelope, checkMitralRegurgitationEnvelope, CwSite, type CwOrigins, type SpectralTraceTarget } from './outflowQuality';
+import {
+  autoTraceBestSystolicBeat,
+  autoTraceSpectralEnvelope,
+  detectSpectralAliasing,
+  lvotAliasFailure,
+  type AutoTraceBeatFailure,
+} from './autoTrace';
+import { effectiveSpectralSettings, type AcquiredStripCalibration } from './stripCalibration';
+
+export interface StripRequestState {
+  cwOrigins?: CwOrigins;
+  velocityRanges?: Float32Array;
+  stripKind: 'spectral' | 'm-mode' | null;
+  acquired: AcquiredStripCalibration | null;
+  stripSpectral: Float32Array | null;
+  stripDisplay?: Float32Array | null;
+  stripMmode: Uint8ClampedArray | null;
+  mmodeSamples: number;
+  stripCols: number;
+  displayCols: number;
+  stripHead: number;
+  stripPhase: Float32Array;
+  stripBeatIndex: Uint32Array;
+  stripSampleTime: Float64Array;
+}
+
+type SpectralMeasureTarget = Exclude<AutoStripMeasureTarget, 'tapse'>;
+type SpectralAutoMeasurer = (
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  head: number,
+  stripPhase: Float32Array,
+  stripBeatIndex: Uint32Array,
+  stripSampleTime: Float64Array,
+  settings: ReturnType<typeof effectiveSpectralSettings>,
+  phaseMarks: PhaseMarks,
+  modality: AcquiredStripCalibration['modality'],
+  display?: Float32Array | null,
+  origins?: CwOrigins,
+) => AutoStripMeasureResult;
+
+const SPECTRAL_AUTO_MEASURERS: Record<SpectralMeasureTarget, SpectralAutoMeasurer> = {
+  'mitral-inflow': autoMeasureMitralInflow,
+  'tdi-e-prime': autoMeasureTdiEPrime,
+  'rv-s-prime': autoMeasureRvSPrime,
+  'rvot-at': autoMeasureRvotAt,
+  'tr-vmax': autoMeasureTrVmax,
+  'lvot-peak-velocity': autoMeasureDynamicLvot,
+  'ar-pht': autoMeasureArPht,
+  'mitral-pht': autoMeasureMitralPht,
+  'mitral-mean-gradient': autoMeasureMitralGradient,
+};
+
+function scaleOnStrip(
+  state: StripRequestState,
+  marks: PhaseMarks | undefined,
+  target: Parameters<typeof recommendStripScale>[0],
+  start?: number,
+  end?: number,
+) {
+  return state.acquired && state.velocityRanges && marks
+    ? recommendStripScale(
+        target,
+        state.acquired,
+        state.velocityRanges,
+        state.stripPhase,
+        state.stripSampleTime,
+        marks,
+        start,
+        end,
+        state.cwOrigins,
+      )
+    : null;
+}
+
+function outflowModalityFailure(
+  outflow: SpectralTraceTarget,
+  modality?: AcquiredStripCalibration['modality'],
+): AutoTraceBeatFailure | null {
+  if (modality === (outflow === 'lvot' ? 'pw' : 'cw')) return null;
+  return {
+    ok: false,
+    reason: 'wrong-modality',
+    message: outflow === 'mitral-regurgitation' ? 'Adquiere un CW del chorro de insuficiencia mitral.' :
+      outflow === 'aortic'
+        ? 'Adquiere un CW aórtico para medir el VTI de la válvula.'
+        : 'Adquiere un PW en el TSVI para medir su VTI.',
+  };
+}
+
+function checkOutflowInterval(
+  target: SpectralTraceTarget,
+  state: StripRequestState,
+  phaseMarks: PhaseMarks | undefined,
+  trace: Extract<SimResponse, { kind: 'autoTrace' }>,
+  spectral: ReturnType<typeof effectiveSpectralSettings>,
+): AutoTraceBeatFailure | null {
+  const modality = outflowModalityFailure(target, state.acquired?.modality);
+  if (modality) return modality;
+  const start = Math.floor(trace.x0 / trace.pixelsPerColumn);
+  const end = start + trace.velocitiesMps.length - 1;
+  const head = state.stripHead % state.stripCols;
+  const beat = state.stripBeatIndex[start];
+  let ejectionSignal = 0,
+    totalSignal = 0;
+  for (let col = start; col <= end; col++) {
+    if (
+      state.stripBeatIndex[col] !== beat ||
+      !(state.stripSampleTime[col]! > 0) ||
+      col === head ||
+      col === (head + 1) % state.stripCols
+    ) {
+      return {
+        ok: false,
+        reason: 'incomplete-beat',
+        message: target === 'mitral-regurgitation' ? 'Marca la señal sistólica de un solo latido.' : 'Marca el inicio y el fin de una sola eyección completa en la tira.',
+      };
+    }
+    const speed = Math.abs(trace.velocitiesMps[col - start]!);
+    totalSignal += speed;
+    const phase = state.stripPhase[col]!;
+    if (phaseMarks) {
+      const mitralOpen = state.cwOrigins?.[col]?.[CwSite.MitralOpenPhase] || phaseMarks.mitralOpen;
+      const validPhase = target === 'mitral-regurgitation' ? phase <= mitralOpen
+        : phase >= phaseMarks.ejectionStart - 0.03 && phase <= phaseMarks.ejectionEnd + 0.06;
+      if (validPhase) ejectionSignal += speed;
+    }
+  }
+  if (!totalSignal || ejectionSignal < 0.9 * totalSignal) {
+    return {
+      ok: false,
+      reason: 'no-flow',
+      message: target === 'mitral-regurgitation' ? 'Selecciona la regurgitación durante la sístole mitral.' : 'Selecciona el flujo de eyección sistólica para medir este VTI.',
+    };
+  }
+  if (target !== 'lvot') {
+    const check = target === 'aortic' ? checkAorticEnvelope : checkMitralRegurgitationEnvelope;
+    return check(
+      state.stripSpectral!,
+      state.cwOrigins ?? [],
+      start,
+      trace.velocitiesMps,
+      spectral,
+      trace.secondsPerColumn,
+    );
+  }
+  return scaleOnStrip(state, phaseMarks, target, start, end)?.currentFits === false ||
+    detectSpectralAliasing(state.stripSpectral!, state.stripCols, start, end, spectral)
+    ? lvotAliasFailure
+    : null;
+}
+
+/** Answer on-demand strip auto-trace and auto-measure requests against the acquired strip buffers. */
+export function handleStripRequest(
+  state: StripRequestState,
+  req: SimRequest,
+  phaseMarks?: PhaseMarks,
+  annulus?: AnnularDepthAt,
+): SimResponse | null {
+  if (req.kind === 'autoStripScale') {
+    const setup = scaleOnStrip(state, phaseMarks, req.target);
+    return { kind: 'autoStripScale', setup };
+  }
+  if (req.kind === 'autoTrace') {
+    const strip = state.stripSpectral;
+    if (!strip || state.stripKind !== 'spectral' || !state.acquired) return null;
+    const spectral = effectiveSpectralSettings(state.acquired);
+    const trace = autoTraceSpectralEnvelope(
+      strip,
+      state.stripCols,
+      state.displayCols,
+      spectral,
+      req.x0,
+      req.x1,
+      state.acquired.aliasing,
+    );
+    if (!req.outflow) return trace;
+    const failure = checkOutflowInterval(req.outflow, state, phaseMarks, trace, spectral);
+    return failure ? { ...trace, failure, velocitiesMps: [] } : trace;
+  }
+  if (req.kind === 'autoTraceBeat') {
+    const strip = state.stripSpectral;
+    if (req.outflow) {
+      const failure = outflowModalityFailure(req.outflow, state.acquired?.modality);
+      if (failure) return { kind: 'autoTraceBeat', result: failure };
+    }
+    if (!strip || state.stripKind !== 'spectral' || !state.acquired || !phaseMarks) {
+      return {
+        kind: 'autoTraceBeat',
+        result: {
+          ok: false,
+          reason: 'wrong-modality',
+          message: 'Adquiere una tira espectral para calcular el VTI automático.',
+        },
+      };
+    }
+    const result = autoTraceBestSystolicBeat(
+      strip,
+      state.stripCols,
+      state.displayCols,
+      state.stripHead,
+      state.stripPhase,
+      state.stripBeatIndex,
+      state.stripSampleTime,
+      effectiveSpectralSettings(state.acquired),
+      phaseMarks,
+      state.acquired.aliasing,
+      req.outflow === 'mitral-regurgitation' ? 'holosystolic' : (req.window ?? 'ejection'),
+      req.outflow,
+      state.cwOrigins ?? [],
+    );
+    if (result.ok && req.outflow === 'lvot') {
+      const start = Math.floor(result.x0 / result.pixelsPerColumn);
+      if (
+        scaleOnStrip(state, phaseMarks, 'lvot', start, start + result.velocitiesMps.length - 1)
+          ?.currentFits === false
+      )
+        return { kind: 'autoTraceBeat', result: lvotAliasFailure };
+    }
+    return { kind: 'autoTraceBeat', result };
+  }
+  if (req.kind === 'autoMeasureStrip') {
+    if (!state.acquired || !phaseMarks) {
+      return {
+        kind: 'autoMeasureStrip',
+        result: {
+          ok: false,
+          target: req.target,
+          reason: 'wrong-modality',
+          message: 'Activa la modalidad Doppler o Modo M correspondiente para medir automáticamente.',
+        },
+      };
+    }
+    if (req.target === 'tapse') {
+      if (state.stripKind !== 'm-mode' || !state.stripMmode) {
+        return {
+          kind: 'autoMeasureStrip',
+          result: {
+            ok: false,
+            target: 'tapse',
+            reason: 'wrong-modality',
+            message: 'Activa Modo M sobre el anillo tricuspídeo lateral para medir TAPSE automáticamente.',
+          },
+        };
+      }
+      return {
+        kind: 'autoMeasureStrip',
+        result: autoMeasureTapse(
+          state.stripMmode,
+          state.mmodeSamples,
+          state.stripCols,
+          state.displayCols,
+          state.stripHead,
+          state.acquired.depthCm,
+          state.acquired.gateDepthCm,
+          state.stripPhase,
+          state.stripSampleTime,
+          phaseMarks,
+          state.acquired.modality,
+          annulus,
+        ),
+      };
+    }
+    const strip = state.stripSpectral;
+    if (!strip || state.stripKind !== 'spectral') {
+      return {
+        kind: 'autoMeasureStrip',
+        result: {
+          ok: false,
+          target: req.target,
+          reason: 'wrong-modality',
+          message: 'Activa Doppler espectral (PW, CW o TDI) para esta medición automática.',
+        },
+      };
+    }
+    const eff = effectiveSpectralSettings(state.acquired);
+    const measure = SPECTRAL_AUTO_MEASURERS[req.target];
+    const result = measure(
+      strip,
+      state.stripCols,
+      state.displayCols,
+      state.stripHead,
+      state.stripPhase,
+      state.stripBeatIndex,
+      state.stripSampleTime,
+      eff,
+      phaseMarks,
+      state.acquired.modality,
+      state.stripDisplay,
+      state.cwOrigins ?? [],
+    );
+    if (result.ok && req.checkScale && scaleOnStrip(state, phaseMarks, req.target)?.currentFits === false) {
+      const cw = state.acquired.modality === 'cw';
+      return {
+        kind: 'autoMeasureStrip',
+        result: {
+          ok: false,
+          target: req.target,
+          reason: cw ? 'no-signal' : 'aliased',
+          message: cw
+            ? 'La envolvente excede la escala CW adquirida. Vuelve al directo para reajustarla.'
+            : 'El pico supera la ventana de velocidades adquirida. Repite con la escala PW o tisular ajustada.',
+        },
+      };
+    }
+    return { kind: 'autoMeasureStrip', result };
+  }
+  return null;
+}

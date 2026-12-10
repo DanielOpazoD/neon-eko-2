@@ -1,0 +1,2075 @@
+import { PLAX_DIMENSION_IDS } from '@/simulator/measurements/protocol';
+import type { AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
+import { specFor } from '@/app/measurementCapture';
+import type { ProbeControl } from '@/simulator/probe/pose';
+import type { AutoLvotGateSuccess } from '@/simulator/measurements/autoLvotGate';
+import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotSurveyAim, type LvotPwSample } from '@/simulator/measurements/lvotSurvey';
+import { ANATOMY_LOAD_FAILED, type FrameAcquisition, type SimOutput } from '@/simulator/core/protocol';
+import { Structure } from '@/simulator/anatomy/tissue';
+import { loadCaseById } from '@/cases';
+import { rvspFromTr } from '@/clinical/formulas';
+import { measuredRightAtrialPressure } from '@/education/report';
+import type { TrWindow, TrWindowSeries } from '@/simulator/measurements/types';
+import { frameBus } from '@/app/frameBus';
+import { formatAtrialSize } from '../format';
+import { acquireGuidedPlaxSweep, recoverGuidedPlaxRoot } from './guidedPlaxSweep';
+import { examClosed, modePolicy } from '@/app/modePolicy';
+import { useHudStore, useSimStore } from '@/app/store';
+import { clampProbe, clampSettings } from '@/app/store/helpers';
+import { sameAcquisitionPose, sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
+import { patientKey, stripAcquisitionKey } from '@/simulator/core/acquisitionKeys';
+import type { AutoChamberFailureReason } from '@/simulator/measurements/autoVolume';
+import type { AutoStripMeasureTarget } from '@/simulator/core/strip/autoMeasureStrip';
+import type { DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget';
+import type { ImagingModality } from '@/simulator/renderer/types';
+import { viewLabel } from '@/simulator/windows/viewLabels';
+import {
+  runAutoChamberVolume,
+  runAutoDopplerTarget,
+  runAutoIvc,
+  runAutoLaVolume,
+  runAutoRaArea,
+  runAutoLvotGate,
+  runAutoPlax,
+  runAutoSpectralVti,
+  runAutoStripMeasure,
+} from './measurementTools';
+
+const LVOT_HINT: Record<NonNullable<AutoPlaxSuccess['lvotLimit']>, string> = {
+  tract: 'El cine no delimita el TSVI. Si ves ambos bordes bajo la válvula abierta, puedes usar el calibre manual.',
+  annulus: 'Reencuadra en PLAX hasta distinguir el plano de inserción de las valvas aórticas abiertas.',
+  walls: 'Busca en mesosístole la cara interna del septo y la continuidad mitroaórtica bajo el anillo.',
+  signal: 'Ajusta la ganancia hasta distinguir la sangre de las paredes del TSVI en mesosístole.',
+  eccentric: 'El barrido muestra un TSVI más amplio en un plano vecino. Vuelve a ese plano, mantén la sonda estable dos latidos y repite.',
+  moving: 'La sonda se movió desde la mesosístole. Mantenla estable en el plano elegido y adquiere otro latido.',
+};
+
+function pendingPlaxDimensions({ calipers, aorticRootClipped, lvotLimit, lvotSweep }: AutoPlaxSuccess): string {
+  const present = new Set(calipers.map(c => c.measurementId));
+  const missing = PLAX_DIMENSION_IDS.filter(id => !present.has(id)).map(id => specFor(id)!.shortLabel);
+  const note = missing.length ? ' Pendiente de otra adquisición: ' + missing.join(', ') + '.' : '';
+  const rootHint = aorticRootClipped ? ' Centra la raíz aórtica o amplía el sector hasta ver sus dos paredes.' : '';
+  const measured = present.has('lvot-diameter');
+  const comparison = measured && lvotSweep?.status === 'single'
+    ? ' TSVI medido en un solo plano. Haz un barrido corto y mantén dos latidos en cada posición para comparar.'
+    : measured && lvotSweep?.status === 'partial' ? ' Barrido del TSVI por un solo lado. Compara también hacia el lado opuesto.'
+    : measured && lvotSweep?.status === 'compared' ? ' TSVI comparado a ambos lados del plano medido.' : '';
+  return note + rootHint + (lvotLimit ? ' ' + LVOT_HINT[lvotLimit] : comparison);
+}
+
+function examChamberWarning(reason: AutoChamberFailureReason, message: string): string {
+  const state = useSimStore.getState();
+  const depth = useHudStore.getState().hud?.acquisition?.settings.depthCm;
+  if (reason === 'insufficient-depth' && state.frozen && depth !== undefined && state.settings.depthCm > depth) {
+    return `El cine congelado se adquirió a ${depth} cm. Reanuda la imagen para adquirir un latido a ${state.settings.depthCm} cm y repite la medición.`;
+  }
+  return message;
+}
+
+/** Every clinical 1-click automatic measurement supported by the guided orchestrator. */
+export type AutoMeasureActionId =
+  | 'plax-all'
+  | 'lv-a4c'
+  | 'lv-a2c'
+  | 'la-a4c'
+  | 'la-a2c'
+  | 'lvot-peak-velocity'
+  | 'lvot-vti'
+  | 'av-vti'
+  | 'mitral-ea'
+  | 'mitral-mean-gradient'
+  | 'tdi-septal'
+  | 'tdi-lateral'
+  | 'ra-area'
+  | 'rv-2d'
+  | 'tapse'
+  | 'rv-s-prime'
+  | 'tr-vmax'
+  | 'rvot-at'
+  | 'ivc-full';
+
+export interface AutoMeasureSpec {
+  id: AutoMeasureActionId;
+  label: string;
+  shortLabel: string;
+  modalityBadge: '2D' | 'PW' | 'CW' | 'TDI' | 'M';
+  targetViewId: string;
+  targetModality: ImagingModality;
+  posture: 'left-lateral' | 'subcostal-supine';
+  tip: string;
+}
+
+export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = {
+  'plax-all': {
+    id: 'plax-all',
+    label: 'Dimensiones PLAX',
+    shortLabel: 'PLAX completo',
+    modalityBadge: '2D',
+    targetViewId: 'plax',
+    targetModality: '2d',
+    posture: 'left-lateral',
+    tip: 'Cambia a PLAX 2D y mide SIVd, DTDVI, PPd, raíz Ao (TD), TSVI ⌀ (mesosístole) y DTSVI + AI (TS) en la misma línea perpendicular.',
+  },
+  'lv-a4c': {
+    id: 'lv-a4c',
+    label: 'Simpson · A4C',
+    shortLabel: 'FEVI A4C',
+    modalityBadge: '2D',
+    targetViewId: 'a4c',
+    targetModality: '2d',
+    posture: 'left-lateral',
+    tip: 'Cambia a A4C 2D y traza el endocardio del VI en TD y TS (Simpson).',
+  },
+  'lv-a2c': {
+    id: 'lv-a2c',
+    label: 'Simpson · A2C',
+    shortLabel: 'FEVI A2C',
+    modalityBadge: '2D',
+    targetViewId: 'a2c',
+    targetModality: '2d',
+    posture: 'left-lateral',
+    tip: 'Cambia a A2C 2D y traza el endocardio del VI en TD y TS para completar Simpson biplano.',
+  },
+  'la-a4c': {
+    id: 'la-a4c',
+    label: 'Área y volumen AI · A4C',
+    shortLabel: 'AI A4C',
+    modalityBadge: '2D',
+    targetViewId: 'a4c',
+    targetModality: '2d',
+    posture: 'left-lateral',
+    tip: 'Mide el área y el volumen de la aurícula izquierda completa en telesístole.',
+  },
+  'la-a2c': {
+    id: 'la-a2c',
+    label: 'Área y volumen AI · A2C',
+    shortLabel: 'AI A2C',
+    modalityBadge: '2D',
+    targetViewId: 'a2c',
+    targetModality: '2d',
+    posture: 'left-lateral',
+    tip: 'Traza la aurícula completa en A2C para medir su área y completar el volumen biplano.',
+  },
+  'lvot-vti': {
+    id: 'lvot-vti',
+    label: 'VTI TSVI',
+    shortLabel: 'VTI TSVI',
+    modalityBadge: 'PW',
+    targetViewId: 'a5c',
+    targetModality: 'pw',
+    posture: 'left-lateral',
+    tip: 'Busca flujo sistólico laminar en A5C o A3C, coloca la muestra PW de 3 mm bajo la válvula aórtica y traza un latido.',
+  },
+  'av-vti': {
+    id: 'av-vti',
+    label: 'VTI / Vmáx VAo',
+    shortLabel: 'VTI VAo',
+    modalityBadge: 'CW',
+    targetViewId: 'a5c',
+    targetModality: 'cw',
+    posture: 'left-lateral',
+    tip: 'Cambia a A5C, alinea Doppler continuo (CW) sobre la válvula aórtica, adquiere 1 latido y mide VTI, Vmáx y ΔPm.',
+  },
+  'mitral-mean-gradient': {
+    id: 'mitral-mean-gradient', label: 'Gradiente medio transmitral', shortLabel: 'Gradiente mitral',
+    modalityBadge: 'CW', targetViewId: 'a4c', targetModality: 'cw', posture: 'left-lateral',
+    tip: 'Localiza en color el llenado mitral en A4C o A3C y traza en CW la diástole completa.',
+  },
+  'mitral-ea': {
+    id: 'mitral-ea',
+    label: 'Mitral E / A / TD',
+    shortLabel: 'E / A / TD',
+    modalityBadge: 'PW',
+    targetViewId: 'a4c',
+    targetModality: 'pw',
+    posture: 'left-lateral',
+    tip: 'Cambia a A4C, coloca el gate PW en las puntas mitrales, adquiere 1 latido y mide onda E, onda A y tiempo de desaceleración.',
+  },
+  'tdi-septal': {
+    id: 'tdi-septal',
+    label: 'e′ Septal',
+    shortLabel: 'e′ septal',
+    modalityBadge: 'TDI',
+    targetViewId: 'a4c',
+    targetModality: 'tdi',
+    posture: 'left-lateral',
+    tip: 'Cambia a A4C, coloca el gate TDI en el anillo mitral septal, adquiere 1 latido y mide e′ septal.',
+  },
+  'tdi-lateral': {
+    id: 'tdi-lateral',
+    label: 'e′ Lateral',
+    shortLabel: 'e′ lateral',
+    modalityBadge: 'TDI',
+    targetViewId: 'a4c',
+    targetModality: 'tdi',
+    posture: 'left-lateral',
+    tip: 'Cambia a A4C, coloca el gate TDI en el anillo mitral lateral, adquiere 1 latido y mide e′ lateral.',
+  },
+  'ra-area': {
+    id: 'ra-area', label: 'Área AD', shortLabel: 'Área AD',
+    modalityBadge: '2D', targetViewId: 'rv-focused', targetModality: '2d', posture: 'left-lateral',
+    tip: 'Enfoca la aurícula derecha y mide su área justo antes de la apertura tricuspídea.',
+  },
+  'rv-2d': {
+    id: 'rv-2d',
+    label: 'FAC del VD',
+    shortLabel: 'VD 2D + basal',
+    modalityBadge: '2D',
+    targetViewId: 'rv-focused',
+    targetModality: '2d',
+    posture: 'left-lateral',
+    tip: 'Cambia a apical enfocada en VD 2D y mide FEVD, cambio de área fraccional (CAF) y diámetro basal del VD.',
+  },
+  tapse: {
+    id: 'tapse',
+    label: 'TAPSE',
+    shortLabel: 'TAPSE',
+    modalityBadge: 'M',
+    targetViewId: 'rv-focused',
+    targetModality: 'm-mode',
+    posture: 'left-lateral',
+    tip: 'Cambia a apical enfocada en VD, alinea Modo M en el anillo tricuspídeo lateral, adquiere 1 latido y mide TAPSE.',
+  },
+  'rv-s-prime': {
+    id: 'rv-s-prime',
+    label: 'S′ VD',
+    shortLabel: 'S′ VD',
+    modalityBadge: 'TDI',
+    targetViewId: 'rv-focused',
+    targetModality: 'tdi',
+    posture: 'left-lateral',
+    tip: 'Cambia a apical enfocada en VD, coloca el gate TDI en el anillo tricuspídeo lateral, adquiere 1 latido y mide S′ VD.',
+  },
+  'lvot-peak-velocity': {
+    id: 'lvot-peak-velocity', label: 'Gradiente dinámico TSVI', shortLabel: 'Gradiente TSVI',
+    modalityBadge: 'CW', targetViewId: 'a5c', targetModality: 'cw', posture: 'left-lateral',
+    tip: 'Localiza la aceleración con color y tres muestras PW en A5C y A3C. Marca el pico tardío en la mejor envolvente CW subaórtica.',
+  },
+  'tr-vmax': {
+    id: 'tr-vmax',
+    label: 'Vmáx IT',
+    shortLabel: 'Vmáx IT',
+    modalityBadge: 'CW',
+    targetViewId: 'rv-focused',
+    targetModality: 'cw',
+    posture: 'left-lateral',
+    tip: 'Compara el CW del chorro de IT en apical y paraesternal. Calcula la PSVD con la presión auricular estimada por la VCI.',
+  },
+  'rvot-at': {
+    id: 'rvot-at',
+    label: 'TAc Pulmonar',
+    shortLabel: 'TAc pulm.',
+    modalityBadge: 'PW',
+    targetViewId: 'psax-av',
+    targetModality: 'pw',
+    posture: 'left-lateral',
+    tip: 'Cambia a PSAX válvula aórtica, coloca el gate PW en el TSVD / válvula pulmonar y mide el tiempo de aceleración pulmonar.',
+  },
+  'ivc-full': {
+    id: 'ivc-full',
+    label: 'VCI (Esp + Insp)',
+    shortLabel: 'VCI + PAD',
+    modalityBadge: '2D',
+    targetViewId: 'subcostal-ivc',
+    targetModality: '2d',
+    posture: 'subcostal-supine',
+    tip: 'Cambia a subcostal VCI en decúbito supino y mide automáticamente espiración + inspiración (olfateo) para calcular colapso y PAD.',
+  },
+};
+
+export interface OrchestratorProgress {
+  actionId: AutoMeasureActionId;
+  phaseLabel: string;
+}
+
+export interface OrchestratorResult {
+  ok: boolean;
+  cancelled?: boolean;
+  message: string;
+}
+
+export interface OrchestratorDeps {
+  runAutoPlax: typeof runAutoPlax;
+  runAutoChamberVolume: typeof runAutoChamberVolume;
+  runAutoLaVolume: typeof runAutoLaVolume;
+  runAutoRaArea: typeof runAutoRaArea;
+  runAutoIvc: typeof runAutoIvc;
+  runAutoLvotGate: typeof runAutoLvotGate;
+  runAutoDopplerTarget: typeof runAutoDopplerTarget;
+  runAutoSpectralVti: typeof runAutoSpectralVti;
+  runAutoStripMeasure: typeof runAutoStripMeasure;
+}
+
+const DEFAULT_DEPS: OrchestratorDeps = {
+  runAutoPlax,
+  runAutoChamberVolume,
+  runAutoLaVolume,
+  runAutoRaArea,
+  runAutoIvc,
+  runAutoLvotGate,
+  runAutoDopplerTarget,
+  runAutoSpectralVti,
+  runAutoStripMeasure,
+};
+
+let activeToken = 0;
+const cancelWaiters = new Set<() => void>();
+
+/** Cancel any in-flight 1-click guided auto-measurement immediately. */
+export function cancelGuidedAutoMeasure(): void {
+  activeToken++;
+  for (const fn of [...cancelWaiters]) fn();
+  cancelWaiters.clear();
+}
+
+function isCancelled(token: number): boolean {
+  return token !== activeToken;
+}
+
+/**
+ * Cleanly disarm any conflicting manual tools, annotations, playback, or overlays before starting
+ * a guided auto-measurement. Safe in every mode (never moves the probe or changes view).
+ */
+export function prepareCleanAcquisition(): void {
+  const st = useSimStore.getState();
+  if (st.activeMeasurementId !== null) st.setActiveMeasurement(null);
+  if (st.activeTool !== 'none') st.setActiveTool('none');
+  if (st.teachingPointerOn) st.setTeachingPointer(false);
+  if (st.teachingArrows.length > 0) st.clearTeachingArrows();
+  if (st.cinePlaying) st.setCinePlaying(false);
+  if (st.ui.reviewMode) st.setUi({ reviewMode: false });
+}
+
+/** With a progress mark, a wait ends this many silence limits after it began, whatever the worker delivers. */
+const PROGRESS_CEILING = 3;
+
+/**
+ * Event-driven wait on HUD + SimStore updates with instant cancellation and hard timeout.
+ *
+ * `progress` makes the deadline follow the worker instead of the wall clock alone: `timeoutMs` becomes the longest the
+ * worker may go without advancing that mark, and the wait still ends `PROGRESS_CEILING` such limits after it began, so
+ * a real failure is reported. The simulated clock advances at most 0.1 s per step and stands still while the worker
+ * fits a CT heart: under load an acquisition that is plainly advancing outlasted the fixed limits a machine on its own
+ * never reaches, and the guided measurement gave up on a cine that was about to be complete.
+ */
+function waitUntil(
+  predicate: () => boolean,
+  timeoutMs: number,
+  token: number,
+  progress?: () => unknown,
+): Promise<boolean> {
+  if (isCancelled(token)) return Promise.resolve(false);
+  if (predicate()) return Promise.resolve(true);
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let unsubHud: (() => void) | null = null;
+    let unsubSim: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ceiling: ReturnType<typeof setTimeout> | null = null;
+    let mark = progress?.();
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cancelWaiters.delete(onCancel);
+      if (timer !== null) clearTimeout(timer);
+      if (ceiling !== null) clearTimeout(ceiling);
+      unsubHud?.();
+      unsubSim?.();
+      resolve(ok);
+    };
+
+    const onCancel = () => finish(false);
+    const expire = () => finish(predicate() && !isCancelled(token));
+    const check = () => {
+      if (isCancelled(token)) {
+        finish(false);
+        return;
+      }
+      if (predicate()) {
+        finish(true);
+        return;
+      }
+      if (!progress) return;
+      const next = progress();
+      if (next === mark) return;
+      mark = next;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(expire, timeoutMs);
+    };
+
+    cancelWaiters.add(onCancel);
+    unsubHud = useHudStore.subscribe(check);
+    unsubSim = useSimStore.subscribe(check);
+    timer = setTimeout(expire, timeoutMs);
+    if (progress) ceiling = setTimeout(expire, timeoutMs * PROGRESS_CEILING);
+  });
+}
+
+type StudyRef = Pick<ReturnType<typeof useSimStore.getState>, 'caseId' | 'sessionEpoch' | 'anatomy'>;
+type AcquiredHud = SimOutput & { acquisition: FrameAcquisition };
+
+/**
+ * Whether the HUD shows a frame the worker acquired for this case, in this session and with the heart selected for it.
+ * After a case switch the last HUD is still the previous patient's, the old core stamps the new session on the frames
+ * it forms until the load reaches it, and the new core draws the analytic heart until its CT is fitted: none of them is
+ * this study's image. Only a CT that failed to load leaves the analytic heart for good, and then it is the image.
+ */
+function acquiredForStudy(h: SimOutput | null, study: StudyRef): h is AcquiredHud {
+  if (!h?.acquisition) return false;
+  const failed = String(h.stats?.['anatomy'] ?? '').startsWith(ANATOMY_LOAD_FAILED);
+  return sameAcquisitionStudy(
+    h.acquisition,
+    failed ? { caseId: study.caseId, sessionEpoch: study.sessionEpoch } : study,
+  );
+}
+
+/**
+ * Progress mark of a wait: the newest live frame the worker delivered for this case and session, whatever it shows yet.
+ * It proves the core alive and working through its inputs; the previous patient's frames prove nothing.
+ */
+function liveFrameOf(study: StudyRef): () => number | undefined {
+  const session = { caseId: study.caseId, sessionEpoch: study.sessionEpoch };
+  return () => {
+    const h = useHudStore.getState().hud;
+    return h?.acquisition && !h.frozen && sameAcquisitionStudy(h.acquisition, session)
+      ? h.frameId
+      : undefined;
+  };
+}
+
+/** Progress mark of a wait measured on the simulated clock: the time of the newest live frame. */
+function liveTime(): number | undefined {
+  const h = useHudStore.getState().hud;
+  return h && !h.frozen ? h.timeS : undefined;
+}
+
+async function waitNextHudFrames(count: number, token: number, timeoutMs = 2500): Promise<boolean> {
+  const startId = useHudStore.getState().hud?.frameId ?? 0;
+  let seen = 0;
+  let lastId = startId;
+  return waitUntil(
+    () => {
+      const h = useHudStore.getState().hud;
+      if (!h) return false;
+      if (h.frameId !== lastId) {
+        lastId = h.frameId;
+        seen++;
+      }
+      return seen >= count;
+    },
+    timeoutMs,
+    token,
+  );
+}
+
+/**
+ * Wait for an entire uninterrupted beat with the controls actually applied to the worker: every frame of it acquired for
+ * this study and its heart, with this patient, pose, sector and zoom. The beat is measured on the simulated clock, so
+ * its limit is how long the worker may go without adding to it, not how long the beat takes on a loaded machine; frames
+ * that do not belong to it (another posture or plane, the heart of a CT still loading) add nothing.
+ */
+async function acquireFramedBeat(token: number, respiration?: 'expiration' | 'inspiration', cycles = 1.05): Promise<boolean> {
+  const st = useSimStore.getState();
+  const before = useHudStore.getState().hud?.frameId;
+  if (st.frozen) st.toggleFreeze();
+  const patient = patientKey(st.patient);
+  let start: number | undefined;
+  return waitUntil(() => {
+    const h = useHudStore.getState().hud;
+    if (!acquiredForStudy(h, st) || h.frozen || h.frameId === before ||
+        h.acquisition.sessionEpoch !== st.sessionEpoch || patientKey(h.acquisition.patient) !== patient ||
+        !sameAcquisitionPose(h.acquisition, st) || h.acquisition.settings.zoom !== st.settings.zoom ||
+        (respiration !== undefined && h.acquisition.patient.respiration !== respiration)) {
+      start = undefined;
+      return false;
+    }
+    start ??= h.timeS;
+    return h.timeS - start >= Math.max(0.55, h.rrS) * cycles;
+  }, 7000, token, () => (start === undefined ? undefined : liveTime()));
+}
+
+async function measureFramedChamber<T extends { ok: true } | { ok: false; reason: AutoChamberFailureReason; message: string }>(
+  measure: () => Promise<T>, token: number, emit: (message: string) => void,
+): Promise<T | { ok: false; message: string }> {
+  const initial = useSimStore.getState();
+  const displayed = useHudStore.getState().hud?.acquisition;
+  const pending = displayed && (displayed.settings.depthCm !== initial.settings.depthCm ||
+    displayed.settings.sectorDeg !== initial.settings.sectorDeg || displayed.settings.zoom !== initial.settings.zoom);
+  const incomplete = { ok: false as const, message: 'Adquiere un latido completo con la sonda estable y repite la medición.' };
+  let waitedForCycle = false;
+  if (pending) {
+    emit('Adquiriendo un latido con el encuadre seleccionado…');
+    if (!(await acquireFramedBeat(token))) return incomplete;
+    waitedForCycle = true;
+  }
+  while (!isCancelled(token) && useSimStore.getState().sessionEpoch === initial.sessionEpoch) {
+    const result = await measure();
+    if (result.ok || isCancelled(token)) return result;
+    const st = useSimStore.getState();
+    if (st.sessionEpoch !== initial.sessionEpoch || st.mode !== initial.mode) break;
+    const settings = st.settings;
+    const next = { ...settings };
+    let label: string;
+    switch (result.reason) {
+      case 'insufficient-depth':
+        next.depthCm = clampSettings({ ...settings, depthCm: settings.depthCm + 2 }).depthCm;
+        if (next.depthCm === settings.depthCm) return result;
+        label = 'Aumentando profundidad a ' + next.depthCm + ' cm';
+        break;
+      case 'sector-clipped':
+        next.sectorDeg = clampSettings({ ...settings, sectorDeg: settings.sectorDeg + 10 }).sectorDeg;
+        if (next.sectorDeg === settings.sectorDeg) return result;
+        label = 'Ampliando sector a ' + next.sectorDeg + '°';
+        break;
+      case 'display-clipped':
+        if (settings.zoom === 1) return result;
+        next.zoom = 1;
+        label = 'Restableciendo zoom a 1×';
+        break;
+      case 'incomplete-cycle':
+        if (waitedForCycle) return result;
+        label = 'Completando el cine';
+        break;
+      default:
+        return result;
+    }
+    st.setSettings({ depthCm: next.depthCm, sectorDeg: next.sectorDeg, zoom: next.zoom });
+    emit(label + ' · adquiriendo un latido…');
+    if (!(await acquireFramedBeat(token))) return incomplete;
+    waitedForCycle = true;
+  }
+  return { ok: false, message: 'Medición cancelada.' };
+}
+
+type OutflowFocus = 'lvot-pw' | 'lvot-pw-intercostal';
+
+async function outflowProbe(viewId: string, focus?: OutflowFocus) {
+  const aim = await frameBus.request({ kind: 'canonicalControl', viewId, focus });
+  if (aim?.kind !== 'canonicalControl') return null;
+  return { probe: clampProbe(aim.control), minDepthCm: aim.minDepthCm };
+}
+
+function positionOutflowProbe(viewId: string, probe: ProbeControl, minDepthCm?: number) {
+  const state = useSimStore.getState();
+  if (minDepthCm && state.settings.depthCm < minDepthCm)
+    state.setSettings({ depthCm: Math.min(30, 2 * Math.ceil(minDepthCm / 2)) });
+  useSimStore.setState({ probe, presetAnim: null, targetViewId: viewId });
+}
+
+async function acquireAorticCwWindow(token: number, emit: (label: string) => void) {
+  type Candidate = { view: string; probe: ProbeControl; thetaRad: number; depthCm: number; signal: number };
+  const candidates: Candidate[] = [];
+  const current = () => !isCancelled(token);
+  for (const view of ['a5c', 'a3c']) {
+    let best: Candidate | undefined;
+    for (const focus of ['lvot-pw-intercostal', 'lvot-pw', undefined] as const) {
+      const aim = await outflowProbe(view, focus);
+      if (!aim || !current()) return false;
+      positionOutflowProbe(view, aim.probe, aim.minDepthCm);
+      emit('Siguiendo la eyección aórtica en ' + view.toUpperCase() + '…');
+      if (!(await acquireFramedBeat(token, 'expiration', 1.4))) continue;
+      const read = await frameBus.request({ kind: 'autoDopplerTarget', target: 'av-cw', ejectionCine: true });
+      if (!current()) return false;
+      const result = read?.kind === 'autoDopplerTarget' ? read.result : undefined;
+      if (!result?.ok || !result.aorticEjection) continue;
+      const { angleDeg, signalMps } = result.aorticEjection;
+      const signal = signalMps * Math.cos(angleDeg * Math.PI / 180);
+      if (!best || signal > best.signal) best = { view, probe: aim.probe, thetaRad: result.thetaRad, depthCm: result.rCm, signal };
+      if (angleDeg <= 20) break;
+    }
+    if (best) candidates.push(best);
+  }
+  if (!candidates.length || !current()) return false;
+  const pipe = STRIP_PIPELINES['av-vti']!;
+  // Continuous wave can collect two jets on the same ray. Compare the received,
+  // source-verified spectra before choosing which window to return to the learner.
+  let best = candidates.reduce((a, b) => a.signal >= b.signal ? a : b);
+  let peak = 0;
+  for (const candidate of candidates) {
+    if (!current()) return false;
+    positionOutflowProbe(candidate.view, candidate.probe);
+    const state = useSimStore.getState();
+    state.setModality('cw');
+    state.setCursor(candidate.thetaRad, candidate.depthCm);
+    emit(candidate.view.toUpperCase() + ' · comprobando el origen de la envolvente CW…');
+    const reachedRay = await waitUntil(() => {
+      const frame = useHudStore.getState().hud;
+      return acquiredForStudy(frame, state) && frame.acquisition.modality === 'cw' &&
+        sameCineProbePosition(frame.acquisition.probe, candidate.probe, true) &&
+        Math.abs(frame.acquisition.cursorThetaRad - candidate.thetaRad) < 1e-4 &&
+        Math.abs(frame.acquisition.gateDepthCm - candidate.depthCm) < 0.02;
+    }, 7000, token);
+    if (!reachedRay) continue;
+    if (!(await waitForCompleteStripBeat('cw', 'spectral', false, token))) continue;
+    if (await adaptStripForMeasurement(pipe, token, current, emit)) continue;
+    const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
+    if (!current()) return false;
+    if (trace?.kind === 'autoTraceBeat' && trace.result.ok && trace.result.vmaxMps > peak) {
+      peak = trace.result.vmaxMps;
+      best = candidate;
+    }
+  }
+  if (!current()) return false;
+  useSimStore.getState().setModality('2d');
+  positionOutflowProbe(best.view, best.probe);
+  return acquireFramedBeat(token, 'expiration', 1.4);
+}
+
+async function acquireLvotPwWindow(
+  targetViewId: string,
+  token: number,
+  emit: (label: string) => void,
+  upstream = false,
+  previous?: { probe: ProbeControl; thetaRad: number; rCm: number },
+): Promise<AutoLvotGateSuccess | null> {
+  const other = targetViewId === 'a3c' ? 'a5c' : 'a3c';
+  const windows = [
+    [targetViewId, 'lvot-pw-intercostal'],
+    [targetViewId, 'lvot-pw'],
+    [other, 'lvot-pw-intercostal'],
+    [other, 'lvot-pw'],
+  ] as const;
+  const dynamic = loadCaseById(useSimStore.getState().caseId).anatomy.mitral.samSeverity > 0;
+  let best: { probe: ProbeControl; viewId: string; gate: AutoLvotGateSuccess; cost: number } | undefined;
+  const requested = upstream ? windows.slice(0, 2) : dynamic ? windows : windows.slice(0, 3);
+  for (const [viewId, focus] of requested) {
+    if (isCancelled(token)) return null;
+    const aim = await outflowProbe(viewId, focus);
+    if (!aim || isCancelled(token)) return null;
+    const { probe } = aim;
+    if (best && sameCineProbePosition(best.probe, probe, true)) continue;
+    positionOutflowProbe(viewId, probe, aim.minDepthCm);
+    emit('Comprobando la posición y el ángulo en ' + viewLabel(viewId) + '…');
+    if (!(await acquireFramedBeat(token, 'expiration', dynamic ? 2.2 : 1.4))) continue;
+    const excludeGate = previous && sameCineProbePosition(previous.probe, probe, true)
+      ? { thetaRad: previous.thetaRad, rCm: previous.rCm }
+      : undefined;
+    const read = await frameBus.request({ kind: 'autoLvotGate', ejectionCine: true, upstream, excludeGate });
+    if (read?.kind !== 'autoLvotGate' || !read.result.ok || !read.result.ejection) continue;
+    const q = read.result.ejection;
+    if (q.viewScore < 35) continue;
+    const cost =
+      2.5 * Math.max(0, q.angleDeg - 19) +
+      0.16 * q.angleDeg +
+      0.45 * Math.max(0, 62 - q.viewScore) +
+      60 * (q.mitralOverlapCm ?? 0) -
+      4 * Math.log(Math.max(0.05, q.signalMps));
+    if (!best || cost < best.cost) best = { probe, viewId, gate: read.result, cost };
+    if (q.angleDeg <= 18 && q.viewScore >= 65 && !q.mitralOverlapCm) break;
+  }
+  if (!best || isCancelled(token)) return null;
+  if (!sameCineProbePosition(useSimStore.getState().probe, best.probe, true)) {
+    useSimStore.setState({ probe: best.probe, presetAnim: null, targetViewId: best.viewId });
+    if (!(await acquireFramedBeat(token, 'expiration'))) return null;
+  }
+  return best.gate;
+}
+
+/**
+ * Switch cleanly out of any conflicting modality into 2D, adjust patient posture/respiration,
+ * animate the probe to `targetViewId`, and wait for either a full cardiac cycle (`needsFullBeat`)
+ * or a target cardiac phase (`desiredPhaseBand`) so the subsequent pure-2D detector sees crisp anatomy.
+ */
+async function ensureViewReady(
+  targetViewId: string,
+  posture: 'left-lateral' | 'subcostal-supine',
+  respiration: 'expiration' | 'inspiration',
+  opts: {
+    needsFullBeat?: boolean;
+    lvotPw?: (gate:AutoLvotGateSuccess) => void;
+    aorticCw?: boolean;
+    desiredPhase?: 'ed' | 'mid-systole' | 'early-diastole' | 'any';
+  },
+  token: number,
+  emit: (phaseLabel: string) => void,
+): Promise<boolean> {
+  // The study the measurement was asked for. A tile can be clicked while the previous patient's last HUD is still on
+  // screen: frame counters and recognition are meaningful only after the worker acquires this case, and the canonical
+  // pose only once the case has its own heart. Asked for while the CT was on its way, the worker answered with the
+  // analytic heart's plane, and the probe went there to measure a CT heart that arrived during the animation.
+  const study = useSimStore.getState();
+  const ofStudy = () => acquiredForStudy(useHudStore.getState().hud, study);
+  const liveFrame = liveFrameOf(study);
+  // Building a case's models, or rebuilding them for another posture, silences the worker; fitting a CT heart to them
+  // does so for far longer (the allowance its canonical pose already has, `useSimulation`).
+  const modelMs = study.anatomy === 'rodero' ? 20000 : 6000;
+  if (!ofStudy()) {
+    emit('Esperando la imagen del caso…');
+    // a frozen image receives nothing of the study still to come
+    if (study.frozen) study.toggleFreeze();
+    if (!(await waitUntil(ofStudy, modelMs, token, liveFrame))) return false;
+  }
+  const st0 = useSimStore.getState();
+  const hud0 = useHudStore.getState().hud;
+
+  const postureMatches =
+    st0.patient.position === posture && st0.patient.respiration === respiration;
+  const sufficientOutflowAlignment = (view: NonNullable<typeof hud0>['view']) =>
+    targetViewId !== 'a5c' || (view?.planeAngleDeg ?? Infinity) <= 3;
+  const viewMatches =
+    hud0 !== null &&
+    hud0.view?.bestViewId === targetViewId &&
+    (hud0.view.score ?? 0) >= 65 && sufficientOutflowAlignment(hud0.view) &&
+    st0.presetAnim === null;
+  const modalityIs2d = st0.modality === '2d';
+
+  // Fast path: already cleanly on target 2D view with matching posture
+  if (!opts.lvotPw && !opts.aorticCw && postureMatches && viewMatches && modalityIs2d) {
+    if (opts.needsFullBeat) {
+      const rr = Math.max(0.55, hud0.rrS || 0.85);
+      const cineSpan = hud0.cineWindow ? hud0.cineWindow.endS - hud0.cineWindow.startS : 0;
+      if (hud0.cineLength >= 16 && cineSpan >= rr * 0.95) {
+        return true;
+      }
+      // Need a bit more live cine on this view
+      if (st0.frozen) st0.toggleFreeze();
+      emit(`Capturando 1 ciclo en ${viewLabel(targetViewId)}…`);
+      const t0 = useHudStore.getState().hud?.timeS ?? hud0.timeS;
+      return waitUntil(
+        () => {
+          const h = useHudStore.getState().hud;
+          if (!h || h.frozen) return false;
+          const span = h.cineWindow ? h.cineWindow.endS - h.cineWindow.startS : 0;
+          return h.timeS - t0 >= Math.max(0.75, rr * 1.05) || (h.cineLength >= 18 && span >= rr * 1.05);
+        },
+        3800,
+        token,
+        liveTime,
+      );
+    }
+    return true;
+  }
+
+  // Deactivate any conflicting Doppler / M-mode / Color mode and unfreeze cleanly
+  emit(`Cambiando a ${viewLabel(targetViewId)}…`);
+  if (st0.modality !== '2d') {
+    st0.setModality('2d');
+  } else if (st0.frozen) {
+    st0.toggleFreeze();
+  }
+
+  // Update patient posture/respiration BEFORE canonicalControl so worker rebuilds thorax first
+  if (!postureMatches) {
+    useSimStore.getState().setPatient({ position: posture, respiration });
+    // The frames in flight still show the previous posture, and the worker says nothing while it rebuilds the thorax
+    // and refits a CT heart to it: any two frames inside a fixed limit were either the old patient's or too late. Only
+    // frames acquired with this patient settle the posture, and the view analysed in it.
+    const patient = patientKey(useSimStore.getState().patient);
+    let seen = 0;
+    let lastId: number | undefined;
+    const settled = await waitUntil(() => {
+      const h = useHudStore.getState().hud;
+      if (!acquiredForStudy(h, study) || h.frozen || patientKey(h.acquisition.patient) !== patient) return false;
+      if (h.frameId !== lastId) {
+        lastId = h.frameId;
+        seen++;
+      }
+      return seen >= 2;
+    }, modelMs, token, liveFrame);
+    if (!settled || isCancelled(token)) return false;
+  }
+
+  if (opts.aorticCw) return acquireAorticCwWindow(token, emit);
+  if (opts.lvotPw) {
+    const gate = await acquireLvotPwWindow(targetViewId,token,emit);
+    if (!gate) return false;
+    opts.lvotPw(gate);
+    return true;
+  }
+
+  // Animate probe smoothly to target canonical window if not already centered on it
+  const hudAfterPosture = useHudStore.getState().hud;
+  const alreadyOnView =
+    hudAfterPosture !== null &&
+    hudAfterPosture.view?.bestViewId === targetViewId &&
+    (hudAfterPosture.view.score ?? 0) >= 72 && sufficientOutflowAlignment(hudAfterPosture.view) &&
+    useSimStore.getState().presetAnim === null;
+
+  if (!alreadyOnView) {
+    const startFrameId = hudAfterPosture?.frameId ?? 0;
+    // A newly loaded CT can still be fitting its anatomy when the learner selects
+    // the tile. Start the animation deadline only after its requested pose arrives.
+    await useSimStore.getState().startPresetView(targetViewId, { aorticOutflow: targetViewId === 'a5c' });
+    if (isCancelled(token)) return false;
+
+    const recognized = (h: typeof hud0): h is NonNullable<typeof hud0> => h !== null && !h.frozen &&
+      h.view?.bestViewId === targetViewId && h.view.score >= 65 && sufficientOutflowAlignment(h.view);
+    // The worker first returns a canonical pose, then the animation can take up to 3.5 s.
+    // Give the acquired frames their own settling time after that movement.
+    const started = await waitUntil(() => {
+      if (useSimStore.getState().presetAnim?.viewId === targetViewId) return true;
+      const h = useHudStore.getState().hud;
+      return recognized(h) && h.frameId >= startFrameId + 4;
+    }, 3600, token);
+    if (!started || isCancelled(token)) return false;
+
+    const animation = useSimStore.getState().presetAnim;
+    let endFrameId: number | undefined;
+    let settledFrames = 0;
+    // Until the image has settled where the probe stopped, any frame of the study shows the worker catching up with
+    // it; after that only the recognition of the outflow plane is pending, within the limit it always had.
+    const catchingUp = () => (settledFrames >= 2 ? 'settled' : liveFrame());
+    const arrived = !animation || await waitUntil(() => {
+      const state = useSimStore.getState();
+      if (state.presetAnim !== null) return false;
+      const h = useHudStore.getState().hud;
+      // The frames in flight when the probe stops still show the planes it swept through: counted as settled, the
+      // beat that follows started on the previous plane. Settling starts at the first frame acquired where it stopped.
+      if (!acquiredForStudy(h, study) || h.frozen || !sameCineProbePosition(h.acquisition.probe, state.probe)) {
+        endFrameId = undefined;
+        settledFrames = 0;
+        return false;
+      }
+      endFrameId ??= h.frameId;
+      settledFrames = Math.min(2, h.frameId - endFrameId);
+      return settledFrames >= 2 && (targetViewId !== 'a5c' || recognized(h));
+    }, animation.durationMs + 2800, token, catchingUp);
+    if (!arrived || isCancelled(token)) return false;
+  }
+
+  // Wait for 2D cine frames to settle at the new probe pose
+  const arrivedHud = useHudStore.getState().hud;
+  const arrivedTimeS = arrivedHud?.timeS ?? 0;
+  const arrivedFrameId = arrivedHud?.frameId ?? 0;
+  const rr = Math.max(0.55, arrivedHud?.rrS || 0.85);
+
+  if (opts.needsFullBeat) {
+    emit(`Capturando ciclo cardíaco en ${viewLabel(targetViewId)}…`);
+    return acquireFramedBeat(token);
+  }
+
+  // Wait for at least 3 settled frames at the target view AND (when requested) the ideal anatomical phase
+  const phaseOk = (ph: number): boolean => {
+    switch (opts.desiredPhase) {
+      case 'ed':
+        return ph <= 0.12 || ph >= 0.88;
+      case 'mid-systole':
+        return ph >= 0.1 && ph <= 0.34;
+      case 'early-diastole':
+        return ph >= 0.44 && ph <= 0.72;
+      default:
+        return true;
+    }
+  };
+  let seenDesiredPhase = false;
+  return waitUntil(
+    () => {
+      const h = useHudStore.getState().hud;
+      if (!h || h.frozen) return false;
+      if (h.frameId < arrivedFrameId + 3) return false;
+      if (phaseOk(h.phase)) seenDesiredPhase = true;
+      return seenDesiredPhase || h.timeS - arrivedTimeS >= Math.max(0.9, rr * 1.05);
+    },
+    2800,
+    token,
+    liveTime,
+  );
+}
+
+/**
+ * Wait event-driven until a newly opened live Doppler or M-mode strip has recorded at least ONE
+ * complete cardiac cycle covering `[reqMinPhase, reqMaxPhase]` on the same `beatIndex`.
+ */
+async function waitForCompleteStripBeat(
+  expectedModality: ImagingModality,
+  expectedKind: 'spectral' | 'm-mode',
+  needsDiastole: boolean,
+  token: number,
+  previousAcquisition?: number | null,
+): Promise<boolean> {
+  const reqMinPhase = 0.08;
+  const reqMaxPhase = needsDiastole ? 0.9 : 0.5;
+  let stripAcqId: number | null = null;
+  let stripStartTimeS: number | null = null;
+  const beatSpan = new Map<number, { minP: number; maxP: number; count: number }>();
+
+  return waitUntil(
+    () => {
+      const h = useHudStore.getState().hud;
+      if (!h || h.frozen) return false;
+      const acqMod = h.acquisition?.modality;
+      if (acqMod !== expectedModality || h.strip.kind !== expectedKind) return false;
+
+      const curId = h.acquisition?.stripAcquisitionId ?? 0;
+      if (previousAcquisition != null && curId === previousAcquisition) return false;
+      if (stripAcqId === null || curId !== stripAcqId) {
+        stripAcqId = curId;
+        stripStartTimeS = h.timeS;
+        beatSpan.clear();
+      }
+      const b = beatSpan.get(h.beatIndex) ?? { minP: 1, maxP: 0, count: 0 };
+      b.minP = Math.min(b.minP, h.phase);
+      b.maxP = Math.max(b.maxP, h.phase);
+      b.count++;
+      beatSpan.set(h.beatIndex, b);
+
+      const elapsed = stripStartTimeS !== null ? h.timeS - stripStartTimeS : 0;
+      if (elapsed < 0.45) return false;
+
+      for (const sp of beatSpan.values()) {
+        if (sp.count >= 6 && sp.minP <= reqMinPhase && sp.maxP >= reqMaxPhase) {
+          return true;
+        }
+      }
+      const rr = Math.max(0.6, h.rrS || 0.85);
+      return elapsed >= Math.max(2.1, rr * 2.25);
+    },
+    5200,
+    token,
+  );
+}
+
+interface StripPipelineConfig {
+  dopplerTarget: DopplerTargetId;
+  desired2dPhase: 'ed' | 'mid-systole' | 'early-diastole';
+  expectedModality: ImagingModality;
+  expectedKind: 'spectral' | 'm-mode';
+  needsDiastole: boolean;
+  stripAction:
+    | { kind: 'vti'; id: 'lvot-vti' | 'av-vti' }
+    | { kind: 'strip'; target: AutoStripMeasureTarget; tdiSite?: 'septal' | 'lateral' };
+  placingLabel: string;
+  capturingLabel: string;
+}
+
+const STRIP_PIPELINES: Partial<Record<AutoMeasureActionId, StripPipelineConfig>> = {
+  'lvot-vti': {
+    dopplerTarget: 'lvot',
+    desired2dPhase: 'mid-systole',
+    expectedModality: 'pw',
+    expectedKind: 'spectral',
+    needsDiastole: false,
+    stripAction: { kind: 'vti', id: 'lvot-vti' },
+    placingLabel: 'Alineando gate PW en TSVI…',
+    capturingLabel: 'Capturando espectro PW (1 latido)…',
+  },
+  'av-vti': {
+    dopplerTarget: 'av-cw',
+    desired2dPhase: 'mid-systole',
+    expectedModality: 'cw',
+    expectedKind: 'spectral',
+    needsDiastole: false,
+    stripAction: { kind: 'vti', id: 'av-vti' },
+    placingLabel: 'Alineando CW sobre válvula aórtica…',
+    capturingLabel: 'Capturando espectro CW (1 latido)…',
+  },
+  'mitral-mean-gradient': {
+    dopplerTarget: 'mitral-cw', desired2dPhase: 'early-diastole', expectedModality: 'cw',
+    expectedKind: 'spectral', needsDiastole: true, stripAction: {kind: 'strip', target: 'mitral-mean-gradient'},
+    placingLabel: 'Localizando el llenado mitral en color…', capturingLabel: 'Adquiriendo la diástole en CW…',
+  },
+  'mitral-ea': {
+    dopplerTarget: 'mitral-inflow',
+    desired2dPhase: 'early-diastole',
+    expectedModality: 'pw',
+    expectedKind: 'spectral',
+    needsDiastole: true,
+    stripAction: { kind: 'strip', target: 'mitral-inflow' },
+    placingLabel: 'Colocando gate PW en puntas mitrales…',
+    capturingLabel: 'Capturando llenado mitral PW (1 latido)…',
+  },
+  'tdi-septal': {
+    dopplerTarget: 'tdi-septal',
+    desired2dPhase: 'early-diastole',
+    expectedModality: 'tdi',
+    expectedKind: 'spectral',
+    needsDiastole: true,
+    stripAction: { kind: 'strip', target: 'tdi-e-prime', tdiSite: 'septal' },
+    placingLabel: 'Colocando gate TDI en anillo septal…',
+    capturingLabel: 'Capturando TDI septal (1 latido)…',
+  },
+  'tdi-lateral': {
+    dopplerTarget: 'tdi-lateral',
+    desired2dPhase: 'early-diastole',
+    expectedModality: 'tdi',
+    expectedKind: 'spectral',
+    needsDiastole: true,
+    stripAction: { kind: 'strip', target: 'tdi-e-prime', tdiSite: 'lateral' },
+    placingLabel: 'Colocando gate TDI en anillo lateral…',
+    capturingLabel: 'Capturando TDI lateral (1 latido)…',
+  },
+  tapse: {
+    dopplerTarget: 'tapse',
+    desired2dPhase: 'ed',
+    expectedModality: 'm-mode',
+    expectedKind: 'm-mode',
+    needsDiastole: true,
+    stripAction: { kind: 'strip', target: 'tapse' },
+    placingLabel: 'Alineando Modo M en anillo tricuspídeo lateral…',
+    capturingLabel: 'Capturando excursión Modo M (1 latido)…',
+  },
+  'rv-s-prime': {
+    dopplerTarget: 'rv-s-prime',
+    desired2dPhase: 'mid-systole',
+    expectedModality: 'tdi',
+    expectedKind: 'spectral',
+    needsDiastole: false,
+    stripAction: { kind: 'strip', target: 'rv-s-prime' },
+    placingLabel: 'Colocando gate TDI en anillo tricuspídeo…',
+    capturingLabel: 'Capturando onda S′ VD (1 latido)…',
+  },
+  'lvot-peak-velocity': {
+    dopplerTarget: 'av-cw', desired2dPhase: 'mid-systole', expectedModality: 'cw', expectedKind: 'spectral',
+    needsDiastole: false, stripAction: {kind: 'strip', target: 'lvot-peak-velocity'},
+    placingLabel: 'Localizando la aceleración subaórtica…', capturingLabel: 'Adquiriendo el pico tardío en CW…',
+  },
+  'tr-vmax': {
+    dopplerTarget: 'tr-cw',
+    desired2dPhase: 'ed',
+    expectedModality: 'cw',
+    expectedKind: 'spectral',
+    needsDiastole: false,
+    stripAction: { kind: 'strip', target: 'tr-vmax' },
+    placingLabel: 'Alineando CW sobre válvula tricúspide…',
+    capturingLabel: 'Capturando chorro IT CW (1 latido)…',
+  },
+  'rvot-at': {
+    dopplerTarget: 'rvot-pw',
+    desired2dPhase: 'ed',
+    expectedModality: 'pw',
+    expectedKind: 'spectral',
+    needsDiastole: false,
+    stripAction: { kind: 'strip', target: 'rvot-at' },
+    placingLabel: 'Colocando gate PW en TSVD / válvula pulmonar…',
+    capturingLabel: 'Capturando flujo pulmonar PW (1 latido)…',
+  },
+};
+
+function chamberAtFarEdge(hud: SimOutput): boolean {
+  if (!hud.polar || !hud.structure?.length) return false;
+  const { lines, samples } = hud.polar;
+  if (hud.structure.length !== lines * samples) return false;
+  const chambers = [
+    Structure.LvCavity,
+    Structure.RvCavity,
+    Structure.LaCavity,
+    Structure.RaCavity,
+    Structure.Ivc,
+  ];
+  let hits = 0;
+  for (let line = 0; line < lines; line++) {
+    if (chambers.includes(hud.structure[(line + 1) * samples - 2]!)) hits++;
+  }
+  return hits >= Math.max(2, Math.ceil(lines * 0.03));
+}
+
+async function frameLinearMeasurement(
+  token: number,
+  current: () => boolean,
+  emit: (label: string) => void,
+) {
+  for (;;) {
+    const state = useSimStore.getState();
+    const frame = useHudStore.getState().hud;
+    if (!current() || !frame) return false;
+    if (state.settings.depthCm >= 30 || !chamberAtFarEdge(frame)) return true;
+    const depthCm = Math.min(30, state.settings.depthCm + 2);
+    emit('Ampliando la profundidad a ' + depthCm + ' cm…');
+    state.setSettings({ depthCm });
+    if (state.frozen) useSimStore.getState().toggleFreeze();
+    if (!(await acquireFramedBeat(token))) return false;
+  }
+}
+
+const PW_RANGE_WARNING = 'El flujo supera el rango PW sin ambigüedad a esta profundidad. Revisa la muestra y la ventana antes de medir.';
+
+async function adaptStripForMeasurement(
+  pipe: StripPipelineConfig,
+  token: number,
+  current: () => boolean,
+  emit: (label: string) => void,
+): Promise<string | null> {
+  const measure = pipe.stripAction;
+  const target = measure.kind === 'vti' ? (measure.id === 'av-vti' ? 'aortic' : 'lvot') : measure.target;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const hud = useHudStore.getState().hud;
+    const state = useSimStore.getState();
+    if (!hud || hud.strip.kind !== pipe.expectedKind || hud.acquisition?.modality !== pipe.expectedModality)
+      return null;
+    const oldId = hud.acquisition.stripAcquisitionId;
+    const sweep = target === 'tr-vmax' || target === 'lvot-peak-velocity' || hud.rrS > 1.25 ? 25 : hud.rrS < 0.55 ? 100 : 50;
+    const recommendation =
+      target === 'tapse' ? null : await frameBus.request({ kind: 'autoStripScale', target });
+    if (!current() || useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== oldId)
+      return 'La adquisición cambió durante el ajuste. Repite la medición.';
+    const setup = recommendation?.kind === 'autoStripScale' ? recommendation.setup : null;
+    if (!setup && target !== 'tapse') return null;
+    // Once a calibrated sweep contains the target envelope, an opposite
+    // regurgitant return on the next beat must not restart the adjustment.
+    if ((target === 'mitral-mean-gradient' || target === 'aortic') && attempt > 0 && setup?.fits && setup.currentFits) return null;
+    const spatialDepth =
+      target === 'tapse'
+        ? clampSettings({ ...state.settings, depthCm: 2 * Math.ceil((state.gateDepthCm + 2.5) / 2) })
+            .depthCm
+        : state.settings.depthCm;
+    const acquiredWidth = (hud.strip.topValue - hud.strip.bottomValue) / 2;
+    const acquiredShift = (hud.strip.topValue + hud.strip.bottomValue) / 2;
+    const tight = setup && !setup.currentFits && setup.fits;
+    const widthChanged =
+      setup &&
+      Math.abs(setup.scaleMps - acquiredWidth) > (tight ? 0.001 : Math.max(0.006, 0.1 * setup.scaleMps));
+    const baselineChanged =
+      setup &&
+      Math.abs(setup.baselineShiftMps - acquiredShift) >
+        (tight ? 0.001 : Math.max(0.006, 0.08 * setup.scaleMps));
+    const freqChanged =
+      setup && Math.abs(setup.frequencyMHz - hud.acquisition.settings.frequencyMHz) > 0.01;
+    const disableGhosts =
+      pipe.expectedModality === 'pw' && (!!state.spectral.hprf || !!hud.strip.hprfActive);
+    const change =
+      widthChanged ||
+      baselineChanged ||
+      freqChanged ||
+      disableGhosts ||
+      spatialDepth !== hud.acquisition.settings.depthCm ||
+      sweep !== (hud.strip.sweepSpeedMmPerS ?? state.spectral.sweepSpeedMmPerS);
+    if (!change || attempt === 2) {
+      if (setup && (!setup.fits || !setup.currentFits))
+        return pipe.expectedModality === 'pw'
+          ? PW_RANGE_WARNING
+          : 'El espectro excede la escala disponible para esta adquisición. Revisa la ventana antes de medir.';
+      return null;
+    }
+    if (state.frozen && (state.cineOffset !== 0 || !sameAcquisitionStudy(hud.acquisition, state) ||
+      patientKey(hud.acquisition.patient) !== patientKey(state.patient) ||
+      !sameCineProbePosition(hud.acquisition.probe, state.probe, true) ||
+      stripAcquisitionKey(hud.acquisition) !== stripAcquisitionKey(state))) {
+      return 'Esta tira corresponde a una adquisición anterior. Vuelve al directo para ajustar la escala y adquirir un nuevo latido.';
+    }
+    emit('Ajustando la escala y adquiriendo un nuevo latido…');
+    if (
+      freqChanged ||
+      spatialDepth !== state.settings.depthCm ||
+      (setup && state.settings.frequencyMHz !== setup.frequencyMHz)
+    )
+      state.setSettings({
+        frequencyMHz: setup?.frequencyMHz ?? state.settings.frequencyMHz,
+        depthCm: spatialDepth,
+      });
+    state.setSpectral({
+      sweepSpeedMmPerS: sweep,
+      ...(setup ? { scaleMps: setup.scaleMps, baselineShiftMps: setup.baselineShiftMps } : {}),
+      ...(disableGhosts ? { hprf: false } : {}),
+    });
+    if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+    if (
+      !(await waitForCompleteStripBeat(
+        pipe.expectedModality,
+        pipe.expectedKind,
+        pipe.needsDiastole,
+        token,
+        oldId,
+      )) ||
+      !current()
+    )
+      return 'No se completó un nuevo latido con la escala ajustada. Repite la adquisición.';
+  }
+  return null;
+}
+
+function formatStripSuccess(
+  cfg: StripPipelineConfig,
+  res: Awaited<ReturnType<typeof runAutoSpectralVti>> | Awaited<ReturnType<typeof runAutoStripMeasure>>,
+): string {
+  if ('vtiCm' in res && !('target' in res)) {
+    return cfg.stripAction.kind === 'vti' && cfg.stripAction.id === 'av-vti'
+      ? `VAo: VTI ${res.vtiCm.toFixed(1)} cm · Vmáx ${res.vmaxMps.toFixed(2)} m/s · ΔPm ${res.meanGradientMmHg.toFixed(0)} mmHg.`
+      : `VTI TSVI ${res.vtiCm.toFixed(1)} cm (Vmáx ${Math.round(res.vmaxMps * 100)} cm/s).`;
+  }
+  if (!('target' in res) || !res.ok) return 'Medición completada.';
+  switch (res.target) {
+    case 'mitral-inflow': {
+      const parts = [`E ${Math.abs(res.e.velocityMps).toFixed(2)} m/s`];
+      if (res.a) parts.push(`A ${Math.abs(res.a.velocityMps).toFixed(2)} m/s`);
+      else parts.push('A sin pico separable');
+      if (res.dt) parts.push(`TD ${Math.round(res.dt.dtMs)} ms`);
+      return `Llenado mitral: ${parts.join(' · ')}.`;
+    }
+    case 'tdi-e-prime': {
+      const site =
+        cfg.stripAction.kind === 'strip' && cfg.stripAction.tdiSite === 'lateral'
+          ? 'lateral'
+          : 'septal';
+      return `e′ ${site}: ${(Math.abs(res.ePrime.velocityMps) * 100).toFixed(1)} cm/s.`;
+    }
+    case 'rv-s-prime':
+      return `S′ VD: ${(Math.abs(res.sPrime.velocityMps) * 100).toFixed(1)} cm/s.`;
+    case 'rvot-at':
+      return `TAc pulmonar: ${Math.round(res.atMs)} ms${res.atMs < 105 ? ' (<105 ms sugiere HTP)' : ''}.`;
+    case 'lvot-peak-velocity':
+      return 'Vmáx TSVI ' + Math.abs(res.vmax.velocityMps).toFixed(2) + ' m/s · gradiente pico ' + res.vmax.peakGradientMmHg.toFixed(0) + ' mmHg.';
+    case 'tr-vmax': {
+      const speed = Math.abs(res.vmax.velocityMps), rap = measuredRap();
+      const pressure = rap === null ? 'PSVD pendiente de VCI en espiración e inspiración.' :
+        `PSVD ${rvspFromTr(speed,rap).toFixed(0)} mmHg (PAD ${rap} mmHg).`;
+      return `Vmáx IT: ${speed.toFixed(2)} m/s (ΔP ${res.vmax.peakGradientMmHg.toFixed(0)} mmHg). ${pressure}`;
+    }
+    case 'ar-pht': {
+      const phtStr = res.pht ? ` · PHT ${Math.round(res.pht.phtMs)} ms` : ' · PHT no valorable. Busca una envolvente diastólica continua';
+      return `IAo CW: Vmáx ${Math.abs(res.vmax.velocityMps).toFixed(2)} m/s${phtStr}.`;
+    }
+    case 'mitral-mean-gradient':
+      return 'Gradiente medio transmitral ' + res.meanGradientMmHg.toFixed(1) + ' mmHg · ' + Math.round(60/res.rrS) + ' lpm.';
+    case 'mitral-pht': {
+      const phtStr = res.pht
+        ? ` · PHT ${Math.round(res.pht.phtMs)} ms · AVM ${res.pht.mvaCm2.toFixed(2)} cm²`
+        : '';
+      const gradient = res.meanGradientMmHg === undefined ? '' : ' · ΔPm ' + res.meanGradientMmHg.toFixed(1) + ' mmHg';
+      return `Llenado mitral · E ${Math.abs(res.e.velocityMps).toFixed(2)} m/s${gradient}${phtStr}.`;
+    }
+    case 'tapse':
+      return `TAPSE: ${res.tapseCm.toFixed(2)} cm.`;
+  }
+}
+
+function measuredRap(): number | null {
+  const hud = useHudStore.getState().hud;
+  return measuredRightAtrialPressure(useSimStore.getState().measurements, hud?.acquisition)?.rapMmHg ?? null;
+}
+
+const trWindowNames: Record<TrWindow, string> = { apical: 'Apical', parasternal: 'Paraesternal' };
+
+interface LvotWindowAcquisition {
+  aim: LvotSurveyAim;
+  survey: LvotSurvey;
+  peakMps: number | null;
+  message: string;
+}
+
+async function acquireLvotCw(
+  aim: LvotSurveyAim,
+  token: number,
+  current: () => boolean,
+  emit: (s: string) => void,
+  minimumSpeed = 0,
+) {
+  const state = useSimStore.getState();
+  if (state.frozen) state.toggleFreeze();
+  useSimStore.setState({ probe: clampProbe(aim.control), presetAnim: null, targetViewId: null });
+  const gate = aim.cwGate;
+  state.setModality('cw');
+  state.setCursor(gate.thetaRad, gate.depthCm);
+  state.setSpectral({ sweepSpeedMmPerS: 25 });
+  const aimed = await waitUntil(
+    () => {
+      const a = useHudStore.getState().hud?.acquisition;
+      return (
+        a?.modality === 'cw' &&
+        sameCineProbePosition(a.probe, aim.control) &&
+        Math.abs(a.cursorThetaRad - gate.thetaRad) < 0.005
+      );
+    },
+    3500,
+    token,
+  );
+  if (!aimed || !(await waitForCompleteStripBeat('cw', 'spectral', false, token)) || !current())
+    return null;
+  const warning = await adaptStripForMeasurement(
+    STRIP_PIPELINES['lvot-peak-velocity']!,
+    token,
+    current,
+    emit,
+  );
+  if (warning || !current()) return null;
+  const acquisition = useHudStore.getState().hud?.acquisition?.stripAcquisitionId;
+  const read = async () => {
+    const response = await frameBus.request({
+      kind: 'autoMeasureStrip',
+      target: 'lvot-peak-velocity',
+      checkScale: true,
+    });
+    return current() &&
+      useHudStore.getState().hud?.acquisition?.stripAcquisitionId === acquisition &&
+      response?.kind === 'autoMeasureStrip'
+      ? response.result
+      : null;
+  };
+  // A sweep can start halfway through a beat. Retain the actual frozen strip only after its
+  // complete, aligned crest is reproduced. Aortic or mitral contamination is already conclusive.
+  for (let attempt = 0; attempt < 3 && current(); attempt++) {
+    const result = await read();
+    if (
+      !result ||
+      (!result.ok && (result.reason === 'mixed-lvot' || result.reason === 'no-dynamic-pattern'))
+    )
+      return result;
+    if (result.ok) {
+      if (!useSimStore.getState().frozen) state.toggleFreeze();
+      if (!(await waitUntil(() => !!useHudStore.getState().hud?.frozen, 2200, token)) || !current())
+        return null;
+      const confirmed = await read();
+      if (
+        (confirmed?.ok &&
+          confirmed.target === 'lvot-peak-velocity' &&
+          Math.abs(confirmed.vmax.velocityMps) >= minimumSpeed) ||
+        attempt === 2
+      )
+        return confirmed;
+      if (useSimStore.getState().frozen) state.toggleFreeze();
+    } else if (attempt === 2) return result;
+    const h = useHudStore.getState().hud;
+    if (
+      !h ||
+      !(await waitUntil(() => (useHudStore.getState().hud?.timeS ?? 0) >= h.timeS + h.rrS, 3500, token))
+    )
+      return null;
+  }
+  return null;
+}
+
+async function acquireLvotWindow(
+  view: LvotView,
+  token: number,
+  current: () => boolean,
+  emit: (s: string) => void,
+): Promise<LvotWindowAcquisition | null> {
+  const state = useSimStore.getState();
+  const name = view.toUpperCase();
+  emit(name + ' · localizando el flujo subaórtico con color…');
+  state.setModality('2d');
+  if (!(await waitNextHudFrames(3, token)) || !current()) return null;
+  const plan = await frameBus.request({ kind: 'lvotSurvey', view });
+  if (plan?.kind !== 'lvotSurvey' || !current()) return null;
+  const aim = plan.aim,
+    gates = aim.gates;
+  useSimStore.setState({ probe: clampProbe(aim.control), presetAnim: null, targetViewId: null });
+  if (state.settings.depthCm < gates[2]!.depthCm + 1.5)
+    state.setSettings({ depthCm: Math.min(30, 2 * Math.ceil((gates[2]!.depthCm + 1.5) / 2)) });
+  state.setModality('color');
+  state.setColor({
+    boxRMinCm: gates[0]!.depthCm - 1.5,
+    boxRMaxCm: gates[2]!.depthCm + 1.5,
+    boxThetaMinRad: -0.22,
+    boxThetaMaxRad: 0.22,
+  });
+  state.setCursor(aim.cwGate.thetaRad, aim.cwGate.depthCm);
+  const colorReady = await waitUntil(
+    () => {
+      const h = useHudStore.getState().hud;
+      return (
+        !!h &&
+        h.acquisition?.modality === 'color' &&
+        sameAcquisitionPose(h.acquisition, useSimStore.getState()) &&
+        h.phase >= h.acquisition.phaseMarks.ejectionStart &&
+        h.phase <= h.acquisition.phaseMarks.ejectionEnd
+      );
+    },
+    4000,
+    token,
+  );
+  if (!colorReady || !current()) return null;
+
+  const pw: LvotPwSample[] = [];
+  useSimStore.setState({ probe: clampProbe(aim.pwControl), presetAnim: null, targetViewId: null });
+  state.setModality('pw');
+  state.setSettings({ frequencyMHz: 1.5 });
+  for (const {index:i,gate} of lvotSurveySequence(aim)) {
+    if (i === 0 && pw[0]?.speedMps != null && !pw[0].aliased) continue;
+    const label = name + ' · PW ' + LVOT_PW_LABELS[i] + ' (' + gate.depthCm.toFixed(1) + ' cm)';
+    emit(label);
+    state.setCursor(gate.thetaRad, gate.depthCm);
+    state.setSpectral({ gateLengthCm: 0.22, hprf: false, sweepSpeedMmPerS: 25 });
+    const ready = await waitUntil(
+      () => {
+        const a = useHudStore.getState().hud?.acquisition;
+        return (
+          a?.modality === 'pw' &&
+          Math.abs(a.gateDepthCm - gate.depthCm) < 0.05 &&
+          Math.abs(a.cursorThetaRad - gate.thetaRad) < 0.005
+        );
+      },
+      3500,
+      token,
+    );
+    if (!ready || !(await waitForCompleteStripBeat('pw', 'spectral', false, token)) || !current())
+      return null;
+    await adaptStripForMeasurement(STRIP_PIPELINES['lvot-vti']!, token, current, () =>
+      emit(label + ' · ajustando escala…'),
+    );
+    if (!current()) return null;
+    const acqId = useHudStore.getState().hud?.acquisition?.stripAcquisitionId;
+    const scale = await frameBus.request({ kind: 'autoStripScale', target: 'lvot' });
+    const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
+    if (
+      !current() ||
+      useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== acqId ||
+      trace?.kind !== 'autoTraceBeat'
+    )
+      return null;
+    const folded =
+      (scale?.kind === 'autoStripScale' && scale.setup?.currentFits === false) ||
+      (!trace.result.ok && trace.result.reason === 'aliased');
+    pw[i] = {
+      depthCm: gate.depthCm,
+      speedMps: !folded && trace.result.ok ? trace.result.vmaxMps : null,
+      aliased: folded,
+    };
+  }
+  emit(name + ' · buscando el pico tardío en CW…');
+  const cw = await acquireLvotCw(aim, token, current, emit);
+  const localised = pwShowsSubvalvularRise(pw);
+  const peakMps =
+    cw?.ok && cw.target === 'lvot-peak-velocity' && localised ? Math.abs(cw.vmax.velocityMps) : null;
+  const message =
+    peakMps !== null
+      ? peakMps.toFixed(2) + ' m/s'
+      : cw && !cw.ok
+        ? cw.message.replace(/^Gradiente del TSVI no estimable\. /, '')
+        : !localised
+          ? 'El recorrido PW no localiza una aceleración subaórtica.'
+          : 'No se obtuvo un latido CW interpretable.';
+  return { aim, survey: { view, pw }, peakMps, message };
+}
+
+async function compareLvotWindows(
+  deps: OrchestratorDeps,
+  token: number,
+  current: () => boolean,
+  emit: (s: string) => void,
+): Promise<OrchestratorResult> {
+  useSimStore.getState().setPatient({ position: 'left-lateral', respiration: 'expiration' });
+  const windows = ['a5c', 'a3c'] as const;
+  const scans: Partial<Record<LvotView, LvotWindowAcquisition>> = {};
+  const peaks: Record<LvotView, number | null> = { a5c: null, a3c: null };
+  const observations: string[] = [];
+  const cancelled = { ok: false, cancelled: true, message: 'Medición cancelada.' };
+  for (const view of windows) {
+    const scan = await acquireLvotWindow(view, token, current, emit);
+    if (!current()) return cancelled;
+    if (scan) scans[view] = scan;
+    peaks[view] = scan?.peakMps ?? null;
+    observations.push(view.toUpperCase() + ' · ' + (scan?.message ?? 'Adquisición incompleta.'));
+  }
+  // When the first window wins, its original strip is no longer on screen. Reacquire that
+  // window and compare the two measured crests again before placing any caliper.
+  let displayed: LvotView = 'a3c';
+  for (let attempts = 0; attempts < 4; attempts++) {
+    const other: LvotView = displayed === 'a5c' ? 'a3c' : 'a5c';
+    const visible = peaks[displayed],
+      alternate = peaks[other];
+    if (visible !== null && (alternate === null || visible >= alternate)) {
+      const survey = { ...scans[displayed]!.survey, windowPeaks: peaks };
+      const result = await deps.runAutoStripMeasure('lvot-peak-velocity', {
+        current,
+        lvotSurvey: survey,
+      });
+      if (!result.ok) return { ok: false, message: result.message };
+      return {
+        ok: true,
+        message:
+          displayed.toUpperCase() +
+          ' · ' +
+          formatStripSuccess(STRIP_PIPELINES['lvot-peak-velocity']!, result),
+      };
+    }
+    if (alternate === null)
+      return { ok: false, message: 'Gradiente del TSVI no estimable. ' + observations.join(' ') };
+    emit(other.toUpperCase() + ' · recuperando la cresta seleccionada…');
+    const peak = await acquireLvotCw(scans[other]!.aim, token, current, emit, visible ?? 0);
+    if (!current()) return cancelled;
+    peaks[other] =
+      peak?.ok && peak.target === 'lvot-peak-velocity' ? Math.abs(peak.vmax.velocityMps) : null;
+    displayed = other;
+  }
+  return {
+    ok: false,
+    message: 'Gradiente del TSVI no estimable. La comparación entre ventanas no fue reproducible.',
+  };
+}
+
+async function acquireTrWindow(
+  window: TrWindow,
+  beatsNeeded: number,
+  token: number,
+  current: () => boolean,
+  emit: (s: string) => void,
+): Promise<TrWindowSeries | null> {
+  const state = useSimStore.getState();
+  const name = trWindowNames[window];
+  emit(name + ' · localizando el chorro con color…');
+  state.setModality('2d');
+  if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+  const fresh = await waitNextHudFrames(3, token, 3500);
+  if (!fresh || !current()) return null;
+  const plan = await frameBus.request({ kind: 'trWindow', window });
+  if (plan?.kind !== 'trWindow' || !current()) return null;
+  const { control, depthCm } = plan.aim;
+  useSimStore.setState({ probe: clampProbe(control), presetAnim: null, targetViewId: null });
+  if (state.settings.depthCm < depthCm + 1.5)
+    state.setSettings({ depthCm: Math.min(30, Math.ceil((depthCm + 1.5) / 2) * 2) });
+  state.setModality('color');
+  state.setColor({
+    boxRMinCm: Math.max(1, depthCm - 2),
+    boxRMaxCm: depthCm + 2.5,
+    boxThetaMinRad: -0.18,
+    boxThetaMaxRad: 0.18,
+  });
+  state.setCursor(0, depthCm);
+  const colourReady = await waitUntil(
+    () => {
+      const h = useHudStore.getState().hud,
+        a = h?.acquisition;
+      return (
+        !!h &&
+        a?.modality === 'color' &&
+        Math.abs(a.probe.u - control.u) < 0.02 &&
+        Math.abs(a.probe.v - control.v) < 0.02 &&
+        h.phase >= 0.17 &&
+        h.phase <= 0.38
+      );
+    },
+    4000,
+    token,
+  );
+  if (!colourReady || !current()) return null;
+  emit(name + ' · adquiriendo CW…');
+  state.setModality('cw');
+  state.setCursor(0, depthCm);
+  state.setSpectral({ sweepSpeedMmPerS: 25 });
+  if (!(await waitForCompleteStripBeat('cw', 'spectral', false, token)) || !current()) return null;
+  const pipe = STRIP_PIPELINES['tr-vmax']!;
+  if ((await adaptStripForMeasurement(pipe, token, current, emit)) || !current()) return null;
+  const start = useHudStore.getState().hud;
+  if (!start) return null;
+  const rr = Math.max(0.45, start.rrS);
+  const beats: TrWindowSeries['beats'] = [];
+  let lastTime = start.timeS;
+  while (current() && lastTime - start.timeS < (beatsNeeded + 3) * rr) {
+    const sample = await frameBus.request({
+      kind: 'autoMeasureStrip',
+      target: 'tr-vmax',
+      checkScale: true,
+    });
+    if (
+      !current() ||
+      useHudStore.getState().hud?.acquisition?.stripAcquisitionId !==
+        start.acquisition?.stripAcquisitionId
+    )
+      return null;
+    if (sample?.kind === 'autoMeasureStrip' && sample.result.ok && sample.result.target === 'tr-vmax') {
+      const peak = sample.result;
+      if (peak.beatIndex > (beats.at(-1)?.beatIndex ?? -1)) {
+        beats.push({ beatIndex: peak.beatIndex, speedMps: Math.abs(peak.vmax.velocityMps) });
+        emit(name + ' · ' + beats.length + '/' + beatsNeeded + ' latidos');
+        if (beats.length === beatsNeeded) return { window, beats };
+      }
+    }
+    if (!beats.length && lastTime - start.timeS > 2 * rr) break;
+    const advanced = await waitUntil(
+      () => (useHudStore.getState().hud?.timeS ?? 0) >= lastTime + 0.35 * rr,
+      2500,
+      token,
+    );
+    if (!advanced) break;
+    lastTime = useHudStore.getState().hud!.timeS;
+  }
+  return null;
+}
+
+async function compareTrWindows(
+  deps: OrchestratorDeps,
+  token: number,
+  current: () => boolean,
+  emit: (s: string) => void,
+): Promise<OrchestratorResult> {
+  const cancelled = { ok: false, cancelled: true, message: 'Medición cancelada.' };
+  if (measuredRap() === null) await acquireIvc(deps, token, current, emit);
+  if (!current()) return cancelled;
+  const state = useSimStore.getState();
+  state.setPatient({ position: 'left-lateral', respiration: 'expiration' });
+  const count = loadCaseById(state.caseId).rhythm.type === 'atrial-fibrillation' ? 5 : 3;
+  const means: Record<TrWindow, number | null> = { apical: null, parasternal: null };
+  let best: TrWindowSeries | null = null;
+  for (const window of ['apical', 'parasternal'] as const) {
+    const series = await acquireTrWindow(window, count, token, current, emit);
+    if (!current()) return cancelled;
+    if (!series) continue;
+    const mean = series.beats.reduce((sum, b) => sum + b.speedMps, 0) / series.beats.length;
+    means[window] = mean;
+    if (!best || mean > means[best.window]!) best = series;
+  }
+  const label = (window: TrWindow) =>
+    trWindowNames[window] +
+    ' ' +
+    (means[window] === null ? 'no estimable' : means[window]!.toFixed(2) + ' m/s');
+  const summary = label('apical') + ' · ' + label('parasternal') + '.';
+  if (!best) return { ok: false, message: 'PSVD no estimable. ' + summary };
+  if (best.window === 'apical' && !(await acquireTrWindow('apical', 1, token, current, emit)))
+    return { ok: false, message: 'No se pudo reproducir la cresta en la ventana apical. ' + summary };
+  if (!current()) return cancelled;
+  const result = await deps.runAutoStripMeasure('tr-vmax', {
+    current,
+    trComparison: { ...best, windows: means },
+  });
+  if (!result.ok) return { ok: false, message: result.message };
+  const speed = means[best.window]!,
+    rap = measuredRap();
+  const pressure =
+    rap === null
+      ? 'PSVD pendiente de VCI espiratoria e inspiratoria.'
+      : 'PSVD ' + rvspFromTr(speed, rap).toFixed(0) + ' mmHg (PAD ' + rap + ' mmHg).';
+  return {
+    ok: true,
+    message:
+      summary +
+      ' Vmáx IT ' +
+      speed.toFixed(2) +
+      ' m/s (' +
+      trWindowNames[best.window].toLowerCase() +
+      ', media de ' +
+      count +
+      ' latidos). ' +
+      pressure,
+  };
+}
+
+async function acquireIvc(
+  deps: OrchestratorDeps, token: number, current: () => boolean, emit: (message: string) => void,
+): Promise<OrchestratorResult> {
+  const readyExp = await ensureViewReady(
+    'subcostal-ivc',
+    'subcostal-supine',
+    'expiration',
+    { needsFullBeat: false, desiredPhase: 'any' },
+    token,
+    emit,
+  );
+  if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+  if (!readyExp) {
+    return { ok: false, message: 'No se pudo estabilizar la vista subcostal VCI en espiración.' };
+  }
+
+  if (!(await frameLinearMeasurement(token, current, emit))) return {ok:false, message:'No se pudo completar la adquisición de la vena cava.'};
+  emit('Midiendo el diámetro espiratorio en cine…');
+  if (!(await acquireFramedBeat(token, 'expiration')) || !current())
+    return { ok: false, message: 'No se completó el cine de la VCI en espiración.' };
+  const expRes = await deps.runAutoIvc(true, current);
+  if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+  if (!expRes.ok) return { ok: false, message: expRes.message };
+
+  // Switch live to inspiratory sniff so IVC collapses, wait a few frames, and measure again
+  emit('Simulando olfateo (inspiración)…');
+  const cur = useSimStore.getState();
+  if (cur.frozen) cur.toggleFreeze();
+  useSimStore.getState().setPatient({ position: 'subcostal-supine', respiration: 'inspiration' });
+  const inspSettled = await acquireFramedBeat(token, 'inspiration');
+  if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+  if (!inspSettled) {
+    return {
+      ok: true,
+      message: `VCI espiración: ${expRes.valueCm.toFixed(2)} cm (no se completó inspiración).`,
+    };
+  }
+
+  emit('Midiendo colapso inspiratorio…');
+  const inspRes = await deps.runAutoIvc(true, current);
+  if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+  if (!inspRes.ok) {
+    return {
+      ok: true,
+      message: `VCI espiración: ${expRes.valueCm.toFixed(2)} cm (${inspRes.message})`,
+    };
+  }
+
+  const collapsePct =
+    expRes.valueCm > 0 ? Math.max(0, (1 - inspRes.valueCm / expRes.valueCm) * 100) : 0;
+  return {
+    ok: true,
+    message: `VCI: ${expRes.valueCm.toFixed(2)} → ${inspRes.valueCm.toFixed(2)} cm (colapso ${collapsePct.toFixed(0)} %).`,
+  };
+}
+
+/**
+ * Execute ANY clinical auto-measurement in 1 click:
+ * - Cleanly deactivates conflicting tools, modes, and overlays.
+ * - In Practice / Guided mode (`presetsEnabled`): switches posture, moves smoothly to the canonical
+ *   window, activates the exact Doppler/M-mode modality when required, waits event-driven for 1 full
+ *   cardiac cycle, freezes, and runs the pure-signal measurement engine.
+ * - In Exam mode (`!presetsEnabled`): NEVER moves the probe, NEVER changes view/posture/modality —
+ *   measures strictly over whatever the student manually acquired.
+ */
+export async function runGuidedAutoMeasure(
+  actionId: AutoMeasureActionId,
+  onProgress?: (p: OrchestratorProgress | null) => void,
+  deps: OrchestratorDeps = DEFAULT_DEPS,
+  source: 'preset' | 'current-pw' = 'preset',
+): Promise<OrchestratorResult> {
+  const st0 = useSimStore.getState();
+  if (examClosed(st0)) {
+    return { ok: false, message: 'El examen ha finalizado.' };
+  }
+
+  cancelGuidedAutoMeasure();
+  const token = activeToken;
+  const emit = (phaseLabel: string) => {
+    if (!isCancelled(token)) onProgress?.({ actionId, phaseLabel });
+  };
+
+  prepareCleanAcquisition();
+  const spec = AUTO_MEASURE_SPECS[actionId];
+  const presetsEnabled = modePolicy(st0.mode).presetsEnabled;
+  const current = () => !isCancelled(token) && useSimStore.getState().sessionEpoch === st0.sessionEpoch &&
+    useSimStore.getState().mode === st0.mode;
+
+  try {
+    // Exam mode: strictly measure on the student's manually acquired frame/strip — zero navigation or auto-gating.
+    if (!presetsEnabled || (source === 'current-pw' && actionId === 'lvot-vti')) {
+      emit('Analizando imagen actual…');
+      if (actionId === 'plax-all') {
+        const res = await deps.runAutoPlax(current);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        return res.ok
+          ? { ok: true, message: `PLAX: ${res.calipers.length} dimensiones medidas.${pendingPlaxDimensions(res)}` }
+          : { ok: false, message: res.message };
+      }
+      if (actionId === 'lv-a4c' || actionId === 'lv-a2c') {
+        const res = await deps.runAutoChamberVolume('lv', current, actionId === 'lv-a2c' ? 'a2c' : undefined);
+        return res.ok
+          ? { ok: true, message: `VI trazado (FEVI ${res.efPct.toFixed(0)} %).` }
+          : { ok: false, message: examChamberWarning(res.reason, res.message) };
+      }
+      if (actionId === 'la-a4c' || actionId === 'la-a2c') {
+        const res = await deps.runAutoLaVolume(current);
+        return res.ok
+          ? { ok: true, message: `AI: ${formatAtrialSize(res.areaCm2, res.volumeMl)}.` }
+          : { ok: false, message: examChamberWarning(res.reason, res.message) };
+      }
+      if (actionId === 'ra-area') {
+        const res = await deps.runAutoRaArea(current);
+        return res.ok ? { ok: true, message: `Área AD ${res.areaCm2.toFixed(1)} cm².` }
+          : { ok: false, message: examChamberWarning(res.reason, res.message) };
+      }
+      if (actionId === 'rv-2d') {
+        const res = await deps.runAutoChamberVolume('rv', current);
+        return res.ok
+          ? { ok: true, message: `VD trazado (FEVD ${res.efPct.toFixed(0)} %, CAF ${res.facPct.toFixed(0)} %).` }
+          : { ok: false, message: examChamberWarning(res.reason, res.message) };
+      }
+      if (actionId === 'ivc-full') {
+        const res = await deps.runAutoIvc();
+        return res.ok
+          ? { ok: true, message: `VCI medida: ${res.valueCm.toFixed(2)} cm.` }
+          : { ok: false, message: res.message };
+      }
+      const pipe = STRIP_PIPELINES[actionId]!;
+      if (actionId === 'lvot-peak-velocity' || actionId === 'mitral-mean-gradient') {
+        const r = await deps.runAutoStripMeasure(actionId, { current });
+        return {ok:r.ok, message:r.ok ? formatStripSuccess(pipe, r) : r.message};
+      }
+      const live = useSimStore.getState();
+      if (live.modality === pipe.expectedModality && !live.frozen) {
+        await waitForCompleteStripBeat(pipe.expectedModality, pipe.expectedKind, pipe.needsDiastole, token);
+      }
+      const warning = await adaptStripForMeasurement(pipe, token, current, emit);
+      if (warning) return {ok:false, message:warning};
+      if (pipe.stripAction.kind === 'vti') {
+        const res = await deps.runAutoSpectralVti(pipe.stripAction.id, current);
+        return res.ok
+          ? { ok: true, message: formatStripSuccess(pipe, res) }
+          : { ok: false, message: res.message };
+      }
+      const res = await deps.runAutoStripMeasure(
+        pipe.stripAction.target,
+        pipe.stripAction.tdiSite ? { tdiSite: pipe.stripAction.tdiSite } : undefined,
+      );
+      return res.ok
+        ? { ok: true, message: formatStripSuccess(pipe, res) }
+        : { ok: false, message: res.message };
+    }
+
+    // ---- Practice / Guided 1-click pipelines ----
+
+    // 1. Subcostal IVC full expiratory + inspiratory sniff collapse workflow
+    if (actionId === 'ivc-full') return acquireIvc(deps, token, current, emit);
+    if (actionId === 'lvot-peak-velocity') return compareLvotWindows(deps, token, current, emit);
+    if (actionId === 'tr-vmax') return compareTrWindows(deps, token, current, emit);
+
+    // 2. Pure-2D full-beat pipelines (PLAX, LV Simpson, LA Volume, RV 2D + basal)
+    if (
+      actionId === 'plax-all' ||
+      actionId === 'lv-a4c' ||
+      actionId === 'lv-a2c' ||
+      actionId === 'la-a4c' ||
+      actionId === 'la-a2c' ||
+      actionId === 'ra-area' || actionId === 'rv-2d'
+    ) {
+      const ready = await ensureViewReady(
+        spec.targetViewId,
+        spec.posture,
+        'expiration',
+        { needsFullBeat: true },
+        token,
+        emit,
+      );
+      if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+      if (!ready) {
+        return {
+          ok: false,
+          message: `No se pudo estabilizar ${viewLabel(spec.targetViewId)} en 2D.`,
+        };
+      }
+
+      emit(`Midiendo ${spec.shortLabel}…`);
+      if (actionId === 'plax-all') {
+        if (!(await frameLinearMeasurement(token, current, emit))) return {ok:false, message:'No se completó el cine para medir en PLAX.'};
+        const canWiden = useSimStore.getState().settings.sectorDeg < 100;
+        const preview = () => deps.runAutoPlax(current, 'preview');
+        let res = await preview();
+        if (!res.ok && res.reason === 'incomplete-cycle' && current()) {
+          emit('Adquiriendo TD y TS del mismo latido en PLAX…');
+          if (await acquireFramedBeat(token, undefined, 1.7) && current()) res = await preview();
+        }
+        if (res.ok && res.aorticRootClipped && canWiden && current()) {
+          emit('Ampliando el sector para incluir las paredes de la raíz aórtica…');
+          useSimStore.getState().setSettings({ sectorDeg: 100 });
+          if (!(await acquireFramedBeat(token, undefined, 1.7)) || !current()) {
+            return { ok: false, message: 'Adquiere un latido con las dos paredes de la raíz visibles y repite la medición.' };
+          }
+          res = await preview();
+        }
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        if (!res.ok) return { ok: false, message: res.message };
+        if (res.aorticRootClipSide) {
+          const framed = await recoverGuidedPlaxRoot(res, current, () => acquireFramedBeat(token, undefined, 1.7), preview, emit);
+          if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+          if (!framed || !current()) return { ok: false, message: 'La sonda se movió durante el encuadre de PLAX.' };
+          if (!framed.ok) return { ok: false, message: framed.message };
+          res = framed;
+        }
+        const peers = await acquireGuidedPlaxSweep(res, current, () => acquireFramedBeat(token, undefined, 2.2), preview, emit);
+        if (!current() || !peers) return {ok:false, message:'El barrido PLAX se interrumpió. Repite con la sonda estable.'};
+        res = await deps.runAutoPlax(current, {peers});
+        if (!res.ok) return {ok:false, message:res.message};
+        const byId = new Map(res.calipers.map((c) => [c.measurementId, c.valueCm]));
+        const parts: string[] = [];
+        if (byId.has('lv-edd')) parts.push(`DTDVI ${byId.get('lv-edd')!.toFixed(1)}`);
+        if (byId.has('lv-esd')) parts.push(`DTSVI ${byId.get('lv-esd')!.toFixed(1)}`);
+        if (byId.has('lvot-diameter')) parts.push(`TSVI ${byId.get('lvot-diameter')!.toFixed(2)} cm`);
+        return {
+          ok: true,
+          message: `PLAX: ${res.calipers.length} medidas${parts.length ? ' (' + parts.join(' · ') + ')' : ''}.${pendingPlaxDimensions(res)}`,
+        };
+      }
+      if (actionId === 'lv-a4c' || actionId === 'lv-a2c') {
+        const view = actionId === 'lv-a4c' ? 'a4c' : 'a2c';
+        const res = await measureFramedChamber(() => deps.runAutoChamberVolume('lv', current, view), token, emit);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        if (!res.ok) return { ok: false, message: res.message };
+        return {
+          ok: true,
+          message: `VI ${actionId === 'lv-a4c' ? 'A4C' : 'A2C'}: FEVI ${res.efPct.toFixed(0)} % (VTD ${res.ed.volumeMl.toFixed(0)} / VTS ${res.es.volumeMl.toFixed(0)} mL).`,
+        };
+      }
+      if (actionId === 'la-a4c' || actionId === 'la-a2c') {
+        const res = await measureFramedChamber(() => deps.runAutoLaVolume(current), token, emit);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        if (!res.ok) return { ok: false, message: res.message };
+        return {
+          ok: true,
+          message: `AI ${actionId === 'la-a4c' ? 'A4C' : 'A2C'}: ${formatAtrialSize(res.areaCm2, res.volumeMl)}.`,
+        };
+      }
+      if (actionId === 'ra-area') {
+        const aim = await frameBus.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' });
+        if (aim?.kind !== 'canonicalControl' || !current()) return { ok: false, message: 'No se pudo enfocar la AD.' };
+        useSimStore.setState({ probe: clampProbe(aim.control), presetAnim: null });
+        emit('Adquiriendo un latido enfocado en la AD…');
+        if (!(await acquireFramedBeat(token)) || !current()) return { ok: false, message: 'Adquiere otro latido con la sonda estable.' };
+        const res = await measureFramedChamber(() => deps.runAutoRaArea(current), token, emit);
+        return res.ok ? { ok: true, message: `Área AD ${res.areaCm2.toFixed(1)} cm².` } : { ok: false, message: res.message };
+      }
+      const res = await measureFramedChamber(() => deps.runAutoChamberVolume('rv', current, 'rv-focused'), token, emit);
+      if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+      if (!res.ok) return { ok: false, message: res.message };
+      return {
+        ok: true,
+        message: `VD: FEVD ${res.efPct.toFixed(0)} % · CAF ${res.facPct.toFixed(0)} %${res.rvBasal ? ` · Basal ${res.rvBasal.valueCm.toFixed(1)} cm` : ''}.`,
+      };
+    }
+
+    // 3. Doppler & M-mode 1-click pipelines: 2D target view -> auto gate/cursor + modality -> 1 full beat -> auto measure
+    const pipe = STRIP_PIPELINES[actionId]!;
+    let viewId = spec.targetViewId;
+    if (actionId === 'mitral-mean-gradient') {
+      // An A3C preset moves asynchronously. The last HUD can still show the previous
+      // patient or an intermediate plane while the user has already opened Medir.
+      if (st0.frozen) st0.toggleFreeze();
+      let stableFrom: number | undefined;
+      const settled = await waitUntil(() => {
+        const state = useSimStore.getState(), h = useHudStore.getState().hud;
+        const a = h?.acquisition;
+        if (!h || h.frozen || !a || a.caseId !== st0.caseId || a.sessionEpoch !== st0.sessionEpoch ||
+            state.presetAnim || !sameCineProbePosition(a.probe, state.probe) ||
+            (h.view?.probe && !sameCineProbePosition(h.view.probe, state.probe))) {
+          stableFrom = undefined;
+          return false;
+        }
+        stableFrom ??= h.frameId;
+        return h.frameId >= stableFrom + 3;
+      }, 8500, token);
+      if (!settled || !current()) return { ok: false, message: 'Espera a que se estabilice la ventana apical.' };
+      const acquiredView = useHudStore.getState().hud?.view?.bestViewId;
+      if (acquiredView === 'a3c' || (acquiredView !== 'a4c' && st0.targetViewId === 'a3c')) viewId = 'a3c';
+    }
+    let selectedPwGate: AutoLvotGateSuccess | undefined;
+    const ready2d = await ensureViewReady(
+      viewId,
+      spec.posture,
+      'expiration',
+      { aorticCw: actionId === 'av-vti', lvotPw: actionId === 'lvot-vti' ? gate => { selectedPwGate = gate; } : undefined, needsFullBeat: ['mitral-ea', 'tdi-septal', 'tdi-lateral', 'rv-s-prime', 'tapse'].includes(actionId),
+        desiredPhase: pipe.desired2dPhase },
+      token,
+      emit,
+    );
+    if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+    if (!ready2d) {
+      return {
+        ok: false,
+        message: actionId === 'lvot-vti' ? 'No se identificó una muestra subaórtica estable en el cine de A5C ni de A3C. Revisa la ventana y la profundidad.' : actionId === 'av-vti' ? 'No se identificó una eyección transaórtica alineada en A5C ni A3C.' : `No se pudo estabilizar ${viewLabel(viewId)} para colocar el cursor.`,
+      };
+    }
+
+    emit(pipe.placingLabel);
+    if (actionId === 'mitral-mean-gradient') {
+      const st = useSimStore.getState();
+      // Centre the colour box on the anatomical tips. Only the subsequent colour survey selects a CW line.
+      const planned = await frameBus.request({kind: 'autoDopplerTarget', target: 'mitral-inflow'});
+      if (!current()) return {ok: false, cancelled: true, message: 'Medición cancelada.'};
+      if (planned?.kind !== 'autoDopplerTarget' || !planned.result.ok)
+        return {ok: false, message: planned?.kind === 'autoDopplerTarget' && !planned.result.ok ? planned.result.message : 'Sin cuadro mitral.'};
+      const {thetaRad, rCm} = planned.result;
+      st.setModality('color');
+      st.setCursor(thetaRad, rCm);
+      st.setColor({boxRMinCm: Math.max(1,rCm-3), boxRMaxCm: rCm+2,
+        boxThetaMinRad: thetaRad-0.18, boxThetaMaxRad: thetaRad+0.18});
+      if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+      const colorReady = await waitUntil(() => {
+        const h = useHudStore.getState().hud, a = h?.acquisition;
+        return !!h && h.view?.bestViewId === viewId && a?.modality === 'color' && sameAcquisitionPose(a, useSimStore.getState()) &&
+          h.phase >= a.phaseMarks.mitralOpen && h.phase < a.phaseMarks.eEnd;
+      }, 5000, token);
+      if (!colorReady || !current()) return {ok:false, message:'Falta una toma en color del llenado mitral.'};
+    }
+    const place = () =>
+      pipe.dopplerTarget === 'lvot'
+        ? deps.runAutoLvotGate(true, false, selectedPwGate)
+        : deps.runAutoDopplerTarget(pipe.dopplerTarget, actionId === 'av-vti');
+    let gateRes = await place();
+    while (
+      !gateRes.ok &&
+      ['lvot-not-visible', 'structure-not-visible'].includes(gateRes.reason) &&
+      current()
+    ) {
+      const s = useSimStore.getState();
+      // Avoid chasing an off-axis target. A deeper acquisition helps when the current view ends in a chamber.
+      const frame = useHudStore.getState().hud;
+      if (!frame || !chamberAtFarEdge(frame) || s.settings.depthCm >= 30) break;
+      const depthCm = Math.min(30, s.settings.depthCm + 2);
+      emit('Ampliando la profundidad a ' + depthCm + ' cm para localizar la muestra…');
+      s.setSettings({ depthCm });
+      if (s.frozen) useSimStore.getState().toggleFreeze();
+      if (!(await acquireFramedBeat(token)) || !current()) break;
+      gateRes = await place();
+    }
+    if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+    if (!gateRes.ok) return { ok: false, message: gateRes.message };
+
+    emit(pipe.capturingLabel);
+    const beatReady = await waitForCompleteStripBeat(
+      pipe.expectedModality,
+      pipe.expectedKind,
+      pipe.needsDiastole,
+      token,
+    );
+    if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+    if (!beatReady) {
+      return { ok: false, message: 'No se completó un latido en la tira. Intenta de nuevo.' };
+    }
+
+    let warning = await adaptStripForMeasurement(pipe, token, current, emit);
+    const action = pipe.stripAction;
+    const measure = () =>
+      action.kind === 'vti'
+        ? deps.runAutoSpectralVti(action.id, current)
+        : deps.runAutoStripMeasure(action.target, { tdiSite: action.tdiSite, current });
+    const capture = async () => {
+      emit(`Midiendo ${spec.shortLabel}…`);
+      return measure();
+    };
+    let mRes = warning ? null : await capture();
+    if (
+      actionId === 'lvot-vti' &&
+      current() &&
+      (warning === PW_RANGE_WARNING || (mRes && !mRes.ok && mRes.reason === 'aliased'))
+    ) {
+      // A folded distal spectrum in an obstructed tract cannot supply a VTI. Pull back
+      // only after observing it, re-image the same plane and acquire a new PW beat.
+      emit('El PW presenta aliasing. Buscando una muestra más proximal…');
+      const distal = useSimStore.getState();
+      const distalView = distal.targetViewId === 'a3c' ? 'a3c' : 'a5c';
+      const otherView = distalView === 'a5c' ? 'a3c' : 'a5c';
+      const obstructed = loadCaseById(distal.caseId).anatomy.mitral.samSeverity > 0;
+      const previous = { probe: distal.probe, thetaRad: distal.cursorThetaRad, rCm: distal.gateDepthCm };
+      let sampledProximal = false;
+      for (const view of [distalView, otherView]) {
+        useSimStore.getState().setModality('2d');
+        let nextGate: AutoLvotGateSuccess | undefined;
+        if (obstructed || view === otherView) {
+          nextGate = (await acquireLvotPwWindow(view, token, emit, true, previous)) ?? undefined;
+        } else if (!(await acquireFramedBeat(token, 'expiration', 1.4))) break;
+        if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        if ((obstructed || view === otherView) && !nextGate) continue;
+        const proximal = await deps.runAutoLvotGate(true, true, nextGate);
+        if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        if (!proximal.ok) continue;
+        sampledProximal = true;
+        selectedPwGate = proximal;
+        if (!(await waitForCompleteStripBeat('pw', 'spectral', false, token)) || !current())
+          return { ok: false, message: 'No se completó el latido con la muestra proximal.' };
+        warning = await adaptStripForMeasurement(pipe, token, current, emit);
+        mRes = warning ? null : await capture();
+        if (warning !== PW_RANGE_WARNING && !(mRes && !mRes.ok && mRes.reason === 'aliased')) break;
+      }
+      if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+      if (!sampledProximal || useSimStore.getState().modality === '2d') {
+        useSimStore.setState({ probe: distal.probe, presetAnim: null, targetViewId: distalView });
+        distal.setCursor(distal.cursorThetaRad, distal.gateDepthCm);
+        distal.setModality('pw');
+        return {
+          ok: false,
+          message:
+            'PW con aliasing. No se obtuvo una muestra proximal interpretable en las ventanas apicales.',
+        };
+      }
+    }
+    if (warning || !mRes) return { ok: false, message: warning ?? 'No se obtuvo un espectro medible.' };
+    // The sweep head can divide the last beat even when the HUD saw both endpoints.
+    // Reacquire once so the strip detector gets a contiguous beat on one side of the head.
+    if (!mRes.ok && mRes.reason === 'incomplete-beat' && current()) {
+      const live = useSimStore.getState();
+      if (live.frozen) live.toggleFreeze();
+      emit(pipe.capturingLabel);
+      if (await waitForCompleteStripBeat(pipe.expectedModality, pipe.expectedKind, pipe.needsDiastole, token) && current())
+        mRes = await measure();
+    }
+    if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+    if (!mRes.ok) return { ok: false, message: mRes.message };
+    const site = selectedPwGate
+      ? ' Muestra de 3 mm a ' +
+        selectedPwGate.distToAvCm.toLocaleString('es', { maximumFractionDigits: 1 }) +
+        ' cm bajo el anillo aórtico' +
+        (selectedPwGate.ejection?.beforeObstruction ? ', antes de la aceleración subaórtica.' :
+          selectedPwGate.distToAvCm > 1.02 ? ' tras retirar la muestra por aliasing.' : '.')
+      : '';
+    return { ok: true, message: formatStripSuccess(pipe, mRes) + site };
+  } catch (e: unknown) {
+    return {
+      ok: false,
+      message: e instanceof Error ? e.message : 'Error durante la automedición.',
+    };
+  } finally {
+    if (!isCancelled(token)) onProgress?.(null);
+  }
+}

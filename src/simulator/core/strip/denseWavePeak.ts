@@ -1,0 +1,104 @@
+import {
+  envelopeThreshold,
+  isClickColumn,
+  SPECTRAL_BINS,
+  spectralRange,
+  type SpectralSettings,
+} from '@/simulator/doppler/spectral/spectrum';
+
+/** Locate the connected outer rim of the dense wave actually painted, constrained by the
+ * acquired spectrum so logarithmic background, reflected spectra and clicks cannot become peaks. */
+export function denseWaveRim(
+  signal: Float32Array,
+  display: Float32Array | null | undefined,
+  first: number,
+  last: number,
+  settings: SpectralSettings,
+  sign: number,
+  tissue = false,
+): number[] {
+  const { vMin, vMax } = spectralRange(settings);
+  const dv = (vMax - vMin) / SPECTRAL_BINS;
+  const step = sign > 0 ? -1 : 1;
+  const velocities: number[] = [];
+  for (let c = first; c <= last; c++) {
+    const base = c * SPECTRAL_BINS;
+    const col = signal.subarray(base, base + SPECTRAL_BINS);
+    if (isClickColumn(col, settings)) {
+      velocities.push(0);
+      continue;
+    }
+    let mode = -1,
+      power = 0;
+    const valid = (b: number) =>
+      b >= 0 && b < SPECTRAL_BINS && sign * (vMax - (b + 0.5) * dv) > settings.wallFilterMps;
+    for (let b = 0; b < SPECTRAL_BINS; b++) {
+      if (valid(b) && col[b]! > power) {
+        power = col[b]!;
+        mode = b;
+      }
+    }
+    // A broad display skirt alone cannot extend the tissue landmark beyond its high-power band.
+    const floor = Math.max(envelopeThreshold(power, settings), tissue ? Math.SQRT1_2 * power : 0);
+    if (mode < 0 || power <= floor) {
+      velocities.push(0);
+      continue;
+    }
+    const intensities = display ?? signal;
+    const intensity = (b: number) =>
+      (intensities[base + Math.max(0, b - 1)]! +
+        2 * intensities[base + b]! +
+        intensities[base + Math.min(SPECTRAL_BINS - 1, b + 1)]!) /
+      4;
+    let crest = intensity(mode);
+    // Find the brightest part of this same spectral band, including its baseline side.
+    for (const dir of [-1, 1]) {
+      for (let b = mode + dir; valid(b) && col[b]! >= floor; b += dir)
+        crest = Math.max(crest, intensity(b));
+    }
+    const threshold = display
+      ? Math.max(0.28, (tissue ? 0.82 : 0.65) * crest)
+      : Math.max(floor, 0.58 * power);
+    let outer = -1;
+    let gap = 0;
+    for (let b = mode; valid(b); b += step) {
+      let dense = intensity(b);
+      if (!tissue && display && c > first && c < last) {
+        // Short holes in a textured PW band can disappear in adjacent pulses. Its
+        // outer bin must still carry measured power in the actual marked column.
+        dense = (2 * dense + display[base - SPECTRAL_BINS + b]! + display[base + SPECTRAL_BINS + b]!) / 4;
+      }
+      const supportedPower =
+        !tissue && display && c > first && c < last
+          ? (signal[base - SPECTRAL_BINS + b]! + 2 * col[b]! + signal[base + SPECTRAL_BINS + b]!) / 4
+          : col[b]!;
+      if (col[b]! >= (tissue ? floor : 0.8 * floor) && supportedPower >= floor && dense >= threshold) {
+        outer = b;
+        gap = 0;
+      } else if (++gap > (tissue ? 0 : Math.min(6, Math.ceil(0.04 / dv)))) break;
+    }
+    velocities.push(outer < 0 ? 0 : vMax - (outer + 0.5) * dv);
+  }
+  return velocities;
+}
+
+/** Return a measured column, never a value borrowed from a neighbour. An isolated spike
+ * has no support on the two shoulders. A broad flat crest is marked near its centre. */
+export function supportedWavePeak(values: readonly number[], start: number, end: number, binWidth: number) {
+  let best = -1,
+    bestValue = 0,
+    bestSupport = 0;
+  for (let i = Math.max(1, start); i <= Math.min(end, values.length - 2); i++) {
+    const v = Math.abs(values[i]!);
+    const left = Math.abs(values[i - 1]!),
+      right = Math.abs(values[i + 1]!);
+    const support = Math.min(left, right);
+    if (support <= 0 || v - support > Math.max(3 * binWidth, 0.18 * v)) continue;
+    if (v > bestValue || (v === bestValue && left + right > bestSupport)) {
+      best = i;
+      bestValue = v;
+      bestSupport = left + right;
+    }
+  }
+  return best;
+}

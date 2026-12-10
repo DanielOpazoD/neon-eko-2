@@ -1,0 +1,500 @@
+import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
+import { frameBus } from '@/app/frameBus';
+import { evaluateCapture, specFor, type CaptureExtras } from '@/app/measurementCapture';
+import { useHudStore, useSimStore } from '@/app/store';
+import type { SimOutput } from '@/simulator/core/protocol';
+import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
+import { reprojectGeometry } from '@/simulator/measurements/geometry';
+import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
+import { OBLIQUE_A2C, showsAorticOutflow } from '@/simulator/measurements/simpsonPlane';
+import type { Measurement } from '@/simulator/measurements/types';
+import { summarizeEnvelope } from '@/simulator/measurements/vti';
+import { MODALITIES } from '@/simulator/renderer/modality';
+import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import {
+  colorPisaAliasingVelocityMps,
+  computeDecelerationTime,
+  computeLinearCm,
+  computeMModeExcursionCm,
+  estimateStripBeatIndex,
+  isPhtMeasurementId,
+  PHT_FROM_DT_FACTOR,
+  pressureHalfTimeFromDtMs,
+  resampleManualVti,
+  stripVelocityAtY,
+  summarizeManualVti,
+  toolActsAt,
+} from './measurementGeometry';
+
+import { outflowWarning } from './autoMeasurementRunners';
+
+export {
+  colorPisaAliasingVelocityMps,
+  computeDecelerationTime,
+  computeLinearCm,
+  computeMModeExcursionCm,
+  isPhtMeasurementId,
+  PHT_FROM_DT_FACTOR,
+  pressureHalfTimeFromDtMs,
+  resampleManualVti,
+  stripVelocityAtY,
+  stripYForValue,
+  summarizeManualVti,
+  toolActsAt,
+} from './measurementGeometry';
+export {
+  commitAutoChamberVolume,
+  commitAutoIvc,
+  commitAutoLaVolume,
+  commitAutoPlax,
+  runAutoChamberVolume,
+  runAutoDopplerTarget,
+  runAutoIvc,
+  runAutoLaVolume,
+  runAutoRaArea,
+  runAutoLvotGate,
+  runAutoPlax,
+  runAutoSpectralVti,
+  runAutoStripMeasure,
+} from './autoMeasurementRunners';
+
+export interface PendingMeasurement {
+  points: { x: number; y: number }[];
+  captureSector?: SectorMapping;
+  context?: string;
+}
+
+function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {
+  const st = useSimStore.getState();
+  const id = st.activeMeasurementId;
+  if (id && id !== 'lv-edv-simpson' && id !== 'lv-esv-simpson') return false;
+  if (hud.view?.bestViewId === 'a2c' && showsAorticOutflow(hud.structure, hud.polar)) {
+    pend.points = [];
+    st.setError(OBLIQUE_A2C.message);
+    redraw();
+    return true;
+  }
+  if (st.error === OBLIQUE_A2C.message) st.setError(null);
+  return false;
+}
+
+/** Handles clicks on the ultrasound canvas when any measurement tool is armed. */
+export function handleMeasurementToolClick(
+  p: { x: number; y: number },
+  detail: number,
+  hud: SimOutput,
+  pend: PendingMeasurement,
+  redrawOverlay: () => void,
+): void {
+  const st = useSimStore.getState();
+  // a click where the armed tool does not measure does nothing, as before
+  if (!toolActsAt(st.activeTool, p, hud)) return;
+  // calipers go on a frozen image, as on a scanner: a click on the live image freezes it, and the points go on the frame
+  // it froze on. Live, each end of a two-click tool landed on another frame or another sweep, and the measurement
+  // recorded the frame and phase of the second
+  if (!hud.frozen) {
+    if (!st.frozen) st.toggleFreeze();
+    return;
+  }
+  const m = hud.sector;
+  const strip = hud.strip;
+  const sectorTool = st.activeTool === 'caliper' || st.activeTool === 'simpson';
+  if (sectorTool) {
+    pend.points = reprojectGeometry(pend.points, pend.captureSector, m);
+    pend.captureSector = { ...m };
+  } else pend.captureSector = undefined;
+  const spec = specFor(st.activeMeasurementId);
+  const acquiredMode = hud.acquisition?.modality ?? st.modality;
+  // Preserve 'color' for Color-specific protocol specs (vena contracta, PISA); collapse to '2d' for 2D/free measurements.
+  const modality =
+    acquiredMode === 'color' && spec?.modalities.includes('color')
+      ? 'color'
+      : acquiredMode === 'color'
+        ? '2d'
+        : acquiredMode;
+  const redraw = () => {
+    redrawOverlay();
+    useHudStore.getState().setHud({ ...hud });
+  };
+  const commit = (
+    ms: Omit<
+      Measurement,
+      | 'id'
+      | 'createdAt'
+      | 'frameId'
+      | 'phase'
+      | 'timeS'
+      | 'sourceViewId'
+      | 'viewScore'
+      | 'imageQualityScore'
+      | 'userAssisted'
+      | 'referenceGuidelineIds'
+      | 'measurementId'
+      | 'technique'
+    >,
+    extras: CaptureExtras = {},
+  ) => {
+    // pending points go before the store update: the store subscription redraws the overlay synchronously, and
+    // with the points still pending their cyan crosses covered the measurement's yellow ones until the next frozen
+    // frame (80 ms), which the caliper E2E read as a crosshair drawn elsewhere
+    pend.points = [];
+    st.addMeasurement({
+      ...ms,
+      captureSector: sectorTool ? { ...m } : undefined,
+      captureStrip: sectorTool ? undefined : { ...strip },
+      acquisition: hud.acquisition,
+      beatIndex:
+        ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry)),
+      rrS: hud.rrS,
+      label: spec ? spec.label : ms.label,
+      measurementId: spec ? spec.id : null,
+      technique: evaluateCapture(
+        spec,
+        hud,
+        acquiredMode,
+        hud.acquisition?.phaseMarks ?? st.phaseMarks,
+        extras,
+      ),
+      id: `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`,
+      createdAt: new Date().toISOString(),
+      frameId: hud.frameId,
+      phase: hud.phase,
+      timeS: hud.timeS,
+      sourceViewId: hud.view?.bestViewId ?? null,
+      viewScore: hud.view?.score ?? null,
+      imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
+      userAssisted: extras.userAssisted ?? false,
+      referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
+    });
+    if (spec) st.setActiveMeasurement(null);
+  };
+  const velocityUnits = MODALITIES[modality].velocityUnits;
+  const velocityScale = velocityUnits === 'cm/s' ? 100 : 1;
+
+  if (st.activeTool === 'caliper') {
+    if (p.y >= m.height) return;
+    pend.points.push(p);
+    if (pend.points.length === 2) {
+      const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      const cm = computeLinearCm(a, b, m.pxPerCm);
+      const colorAcq = hud.acquisition?.color ?? st.color;
+      const derived =
+        spec?.id === 'mr-pisa-radius'
+          ? { aliasingVelocityMps: colorPisaAliasingVelocityMps(colorAcq) }
+          : undefined;
+      commit(
+        {
+          kind: 'linear',
+          label: 'Distancia',
+          value: cm,
+          units: 'cm',
+          modality,
+          geometry: [a, b],
+          ...(derived ? { derived } : {}),
+        },
+        { segment: [a, b] },
+      );
+    }
+    redraw();
+    return;
+  }
+  if (st.activeTool === 'velocity') {
+    if (strip.kind !== 'spectral' || p.y < strip.y) return;
+    const v = Math.abs(stripVelocityAtY(p.y, strip));
+    commit({
+      kind: 'velocity',
+      label: 'Velocidad',
+      value: v * velocityScale,
+      units: velocityUnits,
+      modality,
+      geometry: [p],
+      derived: { gradientMmHg: 4 * v * v },
+    });
+    return;
+  }
+  if (st.activeTool === 'time') {
+    if (strip.kind === null || p.y < strip.y) return;
+    pend.points.push(p);
+    if (pend.points.length === 2) {
+      const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      const ms = Math.abs(a.x - b.x) * strip.secondsPerColumn * 1000;
+      commit({
+        kind: 'time',
+        label: 'Tiempo',
+        value: ms,
+        units: 'ms',
+        modality,
+        geometry: [a, b],
+      });
+    }
+    redraw();
+    return;
+  }
+  if (st.activeTool === 'slope') {
+    // deceleration time: first click on the peak, second on the slope; extrapolated to the baseline
+    if (strip.kind !== 'spectral' || p.y < strip.y) return;
+    pend.points.push(p);
+    if (pend.points.length === 2) {
+      const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      const dt = computeDecelerationTime(a, b, strip);
+      if (dt) {
+        const isPht = isPhtMeasurementId(spec?.id);
+        commit({
+          kind: 'time',
+          label: isPht ? 'Tiempo de hemipresión (PHT)' : 'Tiempo de desaceleración',
+          value: isPht ? pressureHalfTimeFromDtMs(dt.dtMs) : dt.dtMs,
+          units: 'ms',
+          modality,
+          geometry: [a, b, dt.intercept],
+          derived: isPht ? { peakMps: dt.peakMps, dtMs: dt.dtMs } : { peakMps: dt.peakMps },
+        });
+      } else pend.points = [];
+    }
+    redraw();
+    return;
+  }
+  if (st.activeTool === 'tapse') {
+    if (strip.kind !== 'm-mode' || p.y < strip.y) return;
+    pend.points.push(p);
+    if (pend.points.length === 2) {
+      const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      const cm = computeMModeExcursionCm(a, b, strip);
+      commit({
+        kind: 'linear',
+        label: 'Excursión (modo M)',
+        value: cm,
+        units: 'cm',
+        modality,
+        geometry: [a, b],
+      });
+    }
+    redraw();
+    return;
+  }
+  if (st.activeTool === 'simpson') {
+    if (p.y >= m.height) return;
+    if (!pend.points.length && rejectObliqueSimpson(hud, pend, redrawOverlay)) return;
+    if (detail >= 2 && pend.points.length >= 5) {
+      finalizePendingMeasurement(hud, pend, redrawOverlay);
+      return;
+    }
+    pend.points.push(p);
+    redraw();
+    return;
+  }
+  if (st.activeTool === 'auto-vti') {
+    if (strip.kind !== 'spectral' || p.y < strip.y) return;
+    pend.points.push(p);
+    if (pend.points.length === 2) {
+      const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      pend.points = [];
+      const x0 = Math.min(a.x, b.x),
+        x1 = Math.max(a.x, b.x);
+      void frameBus
+        .request({
+          kind: 'autoTrace',
+          outflow: spec?.id === 'mr-vti' ? 'mitral-regurgitation' :
+            spec?.id === 'av-vti' ? 'aortic' : spec?.id === 'lvot-vti' ? 'lvot' : undefined,
+          x0: Math.round(x0 - strip.x),
+          x1: Math.round(x1 - strip.x),
+        })
+        .then((res) => {
+          const now = useSimStore.getState();
+          if (
+            !res ||
+            res.kind !== 'autoTrace' ||
+            now.sessionEpoch !== st.sessionEpoch ||
+            now.activeMeasurementId !== st.activeMeasurementId ||
+            now.activeTool !== st.activeTool ||
+            !now.frozen ||
+            now.mode !== st.mode ||
+            hud.acquisition?.stripAcquisitionId !==
+              useHudStore.getState().hud?.acquisition?.stripAcquisitionId
+          )
+            return;
+          if (res.failure) {
+            useSimStore.getState().setError(outflowWarning(res.failure, st.mode === 'exam'));
+            return;
+          }
+          if (res.velocitiesMps.length < 2) return;
+          const s = summarizeEnvelope(res.velocitiesMps, res.secondsPerColumn);
+          const geometry = res.velocitiesMps.map((v, i) => ({
+            x: strip.x + res.x0 + i * res.pixelsPerColumn,
+            y: strip.y + ((v - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height,
+          }));
+          commit(
+            {
+              kind: 'vti',
+              label: 'VTI auto',
+              value: s.vtiCm,
+              units: 'cm',
+              modality,
+              geometry,
+              derived: {
+                vmaxMps: s.vmaxMps,
+                meanGradientMmHg: s.meanGradientMmHg,
+                peakGradientMmHg: s.peakGradientMmHg,
+              },
+            },
+            { userAssisted: true },
+          );
+          redraw();
+        })
+        .catch((e: unknown) => {
+          // a dead or reloaded worker rejects (client.ts): the measurement is simply not taken
+          console.warn('auto-trace request failed', e instanceof Error ? e.message : e);
+        });
+    }
+    redraw();
+    return;
+  }
+  if (st.activeTool === 'vti') {
+    if (strip.kind !== 'spectral' || p.y < strip.y) return;
+    if (detail >= 2 && pend.points.length >= 2) {
+      finalizePendingMeasurement(hud, pend, redrawOverlay);
+      return;
+    }
+    pend.points.push(p);
+    redraw();
+  }
+}
+
+/**
+ * Commit an open multi-point trace (`simpson` ≥ 5 points, or manual `vti` ≥ 2 points) from
+ * double-click, the Enter key, or the "Finalizar" button through one single code path.
+ */
+export function finalizePendingMeasurement(
+  hud: SimOutput,
+  pend: PendingMeasurement,
+  redrawOverlay: () => void,
+): boolean {
+  const st = useSimStore.getState();
+  if (!hud.frozen) return false;
+  const spec = specFor(st.activeMeasurementId);
+  const acquiredMode = hud.acquisition?.modality ?? st.modality;
+  const modality =
+    acquiredMode === 'color' && spec?.modalities.includes('color')
+      ? 'color'
+      : acquiredMode === 'color'
+        ? '2d'
+        : acquiredMode;
+  const m = hud.sector;
+  const strip = hud.strip;
+
+  const commitMulti = (
+    sectorTool: boolean,
+    ms: Omit<
+      Measurement,
+      | 'id'
+      | 'createdAt'
+      | 'frameId'
+      | 'phase'
+      | 'timeS'
+      | 'sourceViewId'
+      | 'viewScore'
+      | 'imageQualityScore'
+      | 'userAssisted'
+      | 'referenceGuidelineIds'
+      | 'measurementId'
+      | 'technique'
+    >,
+    extras: CaptureExtras = {},
+  ) => {
+    pend.points = [];
+    st.addMeasurement({
+      ...ms,
+      captureSector: sectorTool ? { ...m } : undefined,
+      captureStrip: sectorTool ? undefined : { ...strip },
+      acquisition: hud.acquisition,
+      beatIndex:
+        ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry)),
+      rrS: hud.rrS,
+      label: spec ? spec.label : ms.label,
+      measurementId: spec ? spec.id : null,
+      technique: evaluateCapture(
+        spec,
+        hud,
+        acquiredMode,
+        hud.acquisition?.phaseMarks ?? st.phaseMarks,
+        extras,
+      ),
+      id: `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`,
+      createdAt: new Date().toISOString(),
+      frameId: hud.frameId,
+      phase: hud.phase,
+      timeS: hud.timeS,
+      sourceViewId: hud.view?.bestViewId ?? null,
+      viewScore: hud.view?.score ?? null,
+      imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
+      userAssisted: extras.userAssisted ?? false,
+      referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
+    });
+    if (spec) st.setActiveMeasurement(null);
+    redrawOverlay();
+    useHudStore.getState().setHud({ ...hud });
+  };
+
+  if (st.activeTool === 'simpson' && pend.points.length >= 5) {
+    if (rejectObliqueSimpson(hud, pend, redrawOverlay)) return false;
+    const pts = reprojectGeometry([...pend.points], pend.captureSector, m);
+    if (spec?.id === 'ra-area') {
+      const area = polygonAreaCm2(pts, m.pxPerCm);
+      if (!(area > 0)) return false;
+      commitMulti(true, { kind: 'area', label: spec.label, value: area, units: spec.units, modality, geometry: pts }, { contour: pts });
+      return true;
+    }
+    const prof = discProfileFromContour(pts, m.pxPerCm);
+    if (!prof) {
+      pend.points = [];
+      redrawOverlay();
+      return false;
+    }
+    const isRv = spec?.id === 'rv-edv' || spec?.id === 'rv-esv';
+    const areaCm2 = polygonAreaCm2(pts, m.pxPerCm);
+    const vol = isRv && areaCm2 > 0 ? rvVolumeFromAreaMl(areaCm2) : volumeFromProfileMl(prof);
+    const trueL =
+      st.lvLengthCm !== null && spec?.id !== 'la-volume' && !isRv
+        ? spec?.phase === 'es'
+          ? st.lvLengthCm - 1.2
+          : st.lvLengthCm
+        : null;
+    commitMulti(
+      true,
+      {
+        kind: 'volume',
+        label: isRv ? 'Volumen VD (2D)' : 'Volumen VI (Simpson monoplano)',
+        value: vol,
+        units: 'mL',
+        modality,
+        geometry: pts,
+        derived: {
+          longAxisCm: prof.longAxisCm,
+          discs: prof.diametersCm.length,
+          ...(areaCm2 > 0 ? { areaCm2 } : {}),
+        },
+      },
+      { contour: pts, longAxisCm: prof.longAxisCm, trueLongAxisCm: trueL },
+    );
+    return true;
+  }
+
+  if (st.activeTool === 'vti' && strip.kind === 'spectral' && pend.points.length >= 2) {
+    const { sorted, summary: s } = summarizeManualVti(pend.points, strip, spec?.id === 'mitral-vti');
+    commitMulti(false, {
+      kind: 'vti',
+      label: 'VTI',
+      value: s.vtiCm,
+      units: 'cm',
+      modality,
+      geometry: sorted,
+      derived: {
+        vmaxMps: s.vmaxMps,
+        meanGradientMmHg: s.meanGradientMmHg,
+        peakGradientMmHg: s.peakGradientMmHg,
+      },
+    });
+    return true;
+  }
+
+  return false;
+}

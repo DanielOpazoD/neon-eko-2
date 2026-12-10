@@ -1,0 +1,912 @@
+import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM } from '@/simulator/anatomy/mitralValve';
+import { Tissue, TISSUE_IMPEDANCE_MRAYL } from '@/simulator/anatomy/tissue';
+import { SPEED_OF_SOUND_MPS } from '@/core/units';
+import { smoothstep } from '@/core/vec3';
+
+/**
+ * Acoustic constants shared by the CPU tracer and its WebGL2 port (acoustic image formation, decision 52).
+ * GLSL receives them as #defines from `acousticDefinesGlsl`, so both backends read the same numbers.
+ */
+
+/** Scatterer lattice frequency (cells per cm): 0.4 mm, finer than the PSF, so the speckle cell comes from the PSF. */
+export const SCATTER_FREQ = 25;
+/** Second lattice term runs at a slightly different scale so the 128-cell lattices never repeat visibly. */
+export const SCATTER_FREQ_RATIO = 1.137;
+/**
+ * (n₁ + n₂ − 1)·PHASOR_NORM has variance ½ when n is 3D smoothstep value noise on uniform bytes:
+ * Var(n) = Var(U)·(1 − 2·E[u(1−u)])³ = 0.08399·0.74286³ = 0.034430, so PHASOR_NORM = √(½ / (2·0.034430)).
+ * Real and imaginary parts together give E|z|² = 1.
+ */
+export const PHASOR_NORM = Math.sqrt(0.5 / (2 * 0.03443));
+/**
+ * Myocardial angular response is set by the beam·fibre alignment, not the wall normal: the mid-wall
+ * helix runs ~circumferentially around the LV long axis, so backscatter is strongest with the beam
+ * across the fibres and drops to the floor (≈ −16 dB) when the beam runs along them — the PSAX
+ * lateral-wall dropout — while apical walls in long-axis views stay lit because the circumferential
+ * fibres lie out of the image plane.
+ */
+export const MYO_ANISO_FLOOR = 0.15;
+// Unresolved fibre orientations at the RV-facing septal surface contribute diffuse
+// backscatter even when the apical beam runs along the dominant LV helix.
+export const RV_SEPTAL_DIFFUSE_SHARE = 0.96;
+export const RV_SEPTAL_DIFFUSE_DEPTH = 0.9;
+// Unresolved crossings of trabecular and compact fibres in the RV free wall.
+// Their diffuse power adds to that of the dominant fibre at oblique incidence.
+export const RV_CROSS_FIBRE_POWER = 1.0;
+export function rvSeptalDiffuseGain(fibreGain: number, transmural: number): number {
+  const t = Math.min(1, Math.max(0, (transmural - 0.5) / (RV_SEPTAL_DIFFUSE_DEPTH - 0.5)));
+  return fibreGain + (RIGHT_WALL_DIFFUSE - fibreGain) * RV_SEPTAL_DIFFUSE_SHARE * t * t * (3 - 2 * t);
+}
+/** Below this radius from the long axis the circumferential direction is undefined: no fibre response. */
+export const MYO_ANISO_RADIAL_EPS = 1e-3;
+
+/**
+ * Fibre helix of the LV wall (decision 144): the helix angle from the circumferential direction runs from
+ * MYO_HELIX_ENDO_DEG at the endocardium to MYO_HELIX_EPI_DEG at the epicardium (Streeter's ≈ +60° → −60°), so the
+ * subendocardial and subepicardial layers are longitudinal and the mid-wall circumferential. Seen from the apex, the
+ * beam runs along the fibres of the two edges and across those of the middle, which is why a clinical apical wall is
+ * brightest in its middle (CAMUS Good: the endocardial fifth at 0.80–0.84 of the mid-wall grey) where one
+ * circumferential direction for the whole wall gave a flat band.
+ */
+export const MYO_HELIX_ENDO_DEG = 60;
+export const MYO_HELIX_EPI_DEG = -60;
+/**
+ * Angular gain of an LV wall sample: `dphi` is the beam's component along the circumferential direction at the
+ * sample (signed), `dz` its component along the long axis and `u` the depth across the wall (0 endocardium,
+ * 1 epicardium). Beam across the local fibre → 1; beam along it → the floor.
+ */
+export function myoHelixGain(dphi: number, dz: number, u: number): number {
+  const alpha =
+    ((MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u) * Math.PI) / 180;
+  const c = Math.cos(alpha) * dphi + Math.sin(alpha) * dz;
+  return MYO_ANISO_FLOOR + (1 - MYO_ANISO_FLOOR) * (1 - c * c);
+}
+/**
+ * Angular gain of a papillary muscle (decision 265): its fibres run along the muscle, from the ventricular wall to the
+ * chordae, roughly along the long axis (heart-frame z), so `dz` (the beam's component along it) sets the response —
+ * across the fibres in the short axes, along them from the apex. Until then the muscles took the surface-normal
+ * response of tissue without a known fibre direction.
+ */
+export function papillaryFibreGain(dz: number): number {
+  return MYO_ANISO_FLOOR + (1 - MYO_ANISO_FLOOR) * (1 - dz * dz);
+}
+/** Backscatter heterogeneity: spatial frequency (cycles/cm) and peak-to-peak depth (dB) per tissue. */
+export const HETERO_FREQ = 1.6;
+export const HETERO_DB_MYO = 6;
+export const HETERO_DB_LIVER = 4;
+export const HETERO_DB_MUSCLE = 4;
+/** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
+export const HETERO_DB_CARDIAC_FIBROUS = 12;
+export const FIBROUS_CENTRE_DB = -2;
+// Amplitude factors before the PSF. The thin right walls have a diffuse tissue
+// return even where a grazing beam loses the coherent endocardial reflection.
+export const RIGHT_WALL_DIFFUSE = 1.5;
+export const RIGHT_WALL_OBLIQUE = 0.85;
+// The left face of the native shared atrial wall also has a diffuse tissue return
+// at grazing incidence. The separate coherent term still follows the angular law.
+export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
+// Smooth leaflets lose more of their distributed return at grazing incidence.
+export const LEAFLET_DIFFUSE_FLOOR = 0.48;
+/** Coherent (specular) echo at the interface sample: two-regime Kirchhoff/Beckmann law × partition-of-unity tent. */
+export const SPECULAR_GAIN = 1.0;
+/** Harmonic imaging factor on the specular echo. */
+export const SPECULAR_HARMONIC = 1.1;
+/** Lower bound of |n·d| in the interface window, so grazing interfaces still occupy one sample. */
+export const SPECULAR_WINDOW_MIN = 0.15;
+/**
+ * Partition-of-unity tent normalization: replaces the discontinuous 2-sample boxcar (|sdf| < w, which jumped 2:1
+ * in coherent sum between sample-centred and half-sample-centred interfaces, drawing +6 dB Moiré steps along gently
+ * curved walls) with `1 − |sdf|/w` while preserving exact post-PSF normal-incidence interface brightness.
+ */
+export const SPECULAR_TENT_NORM = 1.62;
+/** Share of the wavelength-scale Beckmann quasi-specular diffuse skirt (|n·d|^1.5) vs coherent mirror lobe (|n·d|^4). */
+export const SPECULAR_SKIRT_SHARE = 0.22;
+/**
+ * Short-range axial micro-reverberation (layer ringdown / comet-tail) behind hyper-reflective interfaces
+ * (pericardium, dense valvular calcium, fibrous root): threshold on central specular amplitude, gains, and decay.
+ */
+export const SPEC_TAIL_THRESHOLD = 0.36;
+export const SPEC_TAIL_GAIN = 0.16;
+export const CALC_TAIL_GAIN = 0.26;
+export const SPEC_TAIL_DECAY_CM = 0.085;
+
+/**
+ * Two-regime Kirchhoff/Beckmann interface echo at signed distance magnitude `absSdf` (cm), incidence cosine `nd`
+ * (|n·d| ∈ [0, 1]) and radial step `dr` (cm):
+ *  - partition-of-unity linear tent `1 − absSdf / w` eliminates sub-sample 2:1 Moiré banding on curved borders;
+ *  - coherent mirror lobe (|n·d|⁴) gives crisp normal-incidence highlights (pericardium, anterior/posterior aorta);
+ *  - quasi-specular Beckmann skirt (|n·d|^1.5) preserves continuous organic endocardial/leaflet borders at 35°–75°
+ *    incidence while vanishing at 90° (`nd = 0`) so true parallel-wall lateral dropout stays intact.
+ */
+export function interfaceEcho(absSdf: number, nd: number, dr: number): number {
+  const c = Math.max(0, Math.min(1, nd));
+  const w = Math.max(c, SPECULAR_WINDOW_MIN) * Math.max(1e-6, dr);
+  const tent = absSdf >= 0 ? Math.max(0, 1 - absSdf / w) * SPECULAR_TENT_NORM : 0;
+  const c2 = c * c;
+  return tent * ((1 - SPECULAR_SKIRT_SHARE) * c2 * c2 + SPECULAR_SKIRT_SHARE * c * Math.sqrt(c));
+}
+
+/** Source amplitude of short-range axial micro-reverberation behind strong specular or calcified reflectors. */
+export function interfaceTailSource(specular: number, extraReflect: number): number {
+  const sp = Math.max(0, specular - SPEC_TAIL_THRESHOLD) * SPEC_TAIL_GAIN;
+  const ca =
+    Math.max(0, (extraReflect - CALCIUM_ATTEN_THRESHOLD) / (1 - CALCIUM_ATTEN_THRESHOLD)) *
+    CALC_TAIL_GAIN;
+  return sp + Math.min(CALC_TAIL_GAIN, ca);
+}
+
+export const REVERB_PERIOD_MIN_CM = 0.4;
+export const REVERB_WIDTH_CM = 0.12;
+export const REVERB_DECAY = 0.55;
+export const REVERB_GAIN = 0.9;
+/**
+ * Diffuse reverberation behind the pleura (decision 144): brightest right behind the pleural line and fading with the
+ * distance into the lung, as the haze of a real lung does (CAMUS Good: the band 3–9 mm outside the lateral wall at
+ * 98, the far background beyond 8 mm from the heart at 79). Until then the floor followed the A-line period, which for
+ * a pleura 8 cm deep meant a flat 0.011 for the whole far field: a black band beside the lateral wall.
+ */
+export const REVERB_DIFFUSE = 0.35;
+export const REVERB_DIFFUSE_DECAY_CM = 1.5;
+/** Noise that modulates the diffuse reverberation floor: base + amplitude · lattice(line·f, r·f, z). */
+export const REVERB_MOD_BASE = 0.4;
+export const REVERB_MOD_AMP = 0.6;
+export const REVERB_MOD_LINE_FREQ = 0.7;
+export const REVERB_MOD_DEPTH_FREQ = 4;
+export const REVERB_MOD_Z = 3.1;
+/** Reverberation energy is incoherent: a phasor tied to the line (line·f) and the depth (r·SCATTER_FREQ). */
+export const REVERB_PHASOR_LINE_FREQ = 0.9;
+export const REVERB_PHASOR_RE_A_Z = 17.3;
+export const REVERB_PHASOR_RE_B: readonly [number, number, number] = [5.1, 2.3, 29.9];
+export const REVERB_PHASOR_IM_A: readonly [number, number, number] = [9.7, 13.1, 41.3];
+export const REVERB_PHASOR_IM_B: readonly [number, number, number] = [3.3, 7.7, 53.9];
+/** The pleural line itself: a strong coherent reflector, base + amplitude · lattice(line·f, r·f, z). */
+/**
+ * Incidence on the pleura (decision 221). The pleural line and its A-line reverberations are specular: they return to the
+ * transducer when the beam meets the pleura square on, and the A-lines are the same echo bouncing between pleura and
+ * probe. Both used to be drawn at full strength on every line that entered lung, whatever the angle, so where the lung
+ * surface ran along the beam each line's entry depth stepped from the next one's and the replicas at two and three
+ * times that depth drew staircases («square-wave zigzags» to a reviewing echocardiographer). The coherent part now
+ * follows the renderer's specular law, |n·d|⁴, with the incidence taken from the entry depths of the neighbouring lines;
+ * a rough pleura keeps PLEURA_DIFFUSE_FLOOR of its line at grazing incidence, and the diffuse reverberation (the dirty
+ * shadow behind the lung) does not depend on it.
+ */
+export const PLEURA_DIFFUSE_FLOOR = 0.25;
+/** Search window (cm) for a neighbouring line's lung entry around this line's: beyond it the surface is a cliff. */
+export const PLEURA_SLOPE_WINDOW_CM = 1.5;
+/**
+ * Cosine of the incidence on the pleura from the change of entry depth `dEntryCm` over the arc `arcCm` between the lines
+ * it was taken on (a surface square to the beam changes its depth by nothing across the lines).
+ */
+export function pleuralIncidenceCos(dEntryCm: number, arcCm: number): number {
+  return arcCm / Math.sqrt(arcCm * arcCm + dEntryCm * dEntryCm);
+}
+/** Coherent share of the pleural echo and its reverberations at incidence cosine `c`: the specular law |n·d|⁴. */
+export function pleuralCoherence(c: number): number {
+  return c * c * c * c;
+}
+export const PLEURA_BASE = 1.2;
+export const PLEURA_AMP = 0.4;
+export const PLEURA_LINE_FREQ = 0.8;
+export const PLEURA_DEPTH_FREQ = 3;
+export const PLEURA_Z = 1;
+
+/** Blood backscatter with harmonic imaging (fundamental suppressed). */
+export const BLOOD_HARMONIC_SIGMA = 0.6;
+/**
+ * Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (severe mitral stenosis LA/LAA,
+ * fibrillating dilated LA, severely hypokinetic dilated LV apex). Purely hemodynamic (no case-ID branches):
+ * uses a zero-texture domain-warped swirling vortex field (exact CPU↔GPU parity, zero extra texelFetch in
+ * Pass A) whose drift periods divide 128 evenly so the 128-cell bloodShift modulo wraps seamlessly.
+ */
+export const SEC_GAIN = 0.072;
+export const SEC_FREQ = 2.6;
+/** 4π / 128 and 2π / 128: exact integer multiples of 2π over the 128-unit bloodShift cycle (~4 cm/s swirl). */
+export const SEC_DRIFT_X = (4 * Math.PI) / 128;
+export const SEC_DRIFT_Y = (2 * Math.PI) / 128;
+export const SEC_BASE_FLOOR = 0.16;
+export const SEC_LAA_BOOST = 1.15;
+/**
+ * Shear dispersal of the smoke (Fase C). Spontaneous echo contrast is red-cell aggregation (rouleaux) in slow blood, and
+ * the shear of a brisk flow breaks the aggregates up again: the echogenicity of blood varies over the beat, brightest as
+ * flow slows and fading as it accelerates (cyclic variation of blood echogenicity; Shung et al., Ultrasound Med Biol
+ * 1992;18:433-439; Paeschke et al., J Am Soc Echocardiogr 1995). SEC_SHEAR_HALF_MLPS is the flow through the chamber at
+ * which half the dispersal is reached, SEC_SHEAR_DEPTH the share of the smoke the briskest flow disperses everywhere in it,
+ * and SEC_ORIFICE_CLEAR the share it clears where the mitral inflow converges onto the orifice (atrium) or runs down its
+ * axis (ventricle), over a Gaussian of SEC_ORIFICE_SIGMA_CM: fresh blood that has not aggregated. Assumed values, not fits.
+ */
+export const SEC_SHEAR_HALF_MLPS = 180;
+export const SEC_SHEAR_DEPTH = 0.45;
+export const SEC_ORIFICE_CLEAR = 0.7;
+export const SEC_ORIFICE_SIGMA_CM = 1.1;
+
+/**
+ * The smoke of a frame: the chambers' stasis (scenePhysics.ts computeChamberStasis) dispersed by the shear of the flows
+ * now — the mitral inflow in the atrium, the larger of the inflow and the ejection in the ventricle — and the mitral shear
+ * (0–1) that clears it about the inflow. One function for the CPU tracer and the GPU's packed scene.
+ */
+export function secNow(
+  secLa: number,
+  secLv: number,
+  mitralFlowMlps: number,
+  aorticFlowMlps: number,
+): { secLa: number; secLv: number; shear: number } {
+  const shear = (q: number): number => {
+    const f = Math.max(0, q);
+    return f / (f + SEC_SHEAR_HALF_MLPS);
+  };
+  const shMv = shear(mitralFlowMlps);
+  const shLv = Math.max(shMv, shear(aorticFlowMlps));
+  const c01 = (v: number): number => Math.max(0, Math.min(1, v));
+  return {
+    secLa: c01(secLa) * (1 - SEC_SHEAR_DEPTH * shMv),
+    secLv: c01(secLv) * (1 - SEC_SHEAR_DEPTH * shLv),
+    shear: shMv,
+  };
+}
+
+/** Share of the smoke left at squared distance `d2` (cm²) from the inflow, under mitral shear `shear` (Pass B mirrors it). */
+export function secOrificeKeep(shear: number, d2: number): number {
+  return 1 - SEC_ORIFICE_CLEAR * shear * Math.exp(-d2 / (2 * SEC_ORIFICE_SIGMA_CM * SEC_ORIFICE_SIGMA_CM));
+}
+/** Lattice offsets of the heterogeneity noise (material coordinates · HETERO_FREQ + offset). */
+export const HETERO_OFFSET: readonly [number, number, number] = [5.3, 1.7, 9.1];
+/**
+ * Calcified tissue adds bright, grainy backscatter: gain · (base + amp · lattice(m · freq + offset)). Soft tissue against
+ * hydroxyapatite reflects far more than against fibrous tissue; with 1.5 the closed severely stenotic valve read darker
+ * than a healthy one (decision 266).
+ */
+export const CALCIUM_GAIN = 7.8;
+export const CALCIUM_BASE = 0.6;
+export const CALCIUM_AMP = 0.8;
+export const CALCIUM_FREQ = 6;
+export const CALCIUM_OFFSET: readonly [number, number, number] = [3.3, 1.1, 9.2];
+/**
+ * Elevational slice side-plane weights for the 3-plane slice-thickness average (Pass B / sliceRenderer):
+ * at ±sliceHalfWidthCm (±FWHM/2 of the fundamental Gaussian beam), fundamental takes 0.25/0.50/0.25 while
+ * Tissue Harmonic Imaging's narrower ~0.8× elevational beam reduces off-plane contribution to 0.20/0.60/0.20.
+ */
+export const ELEV_SIDE_WEIGHT_FUND = 0.25;
+export const ELEV_SIDE_WEIGHT_THI = 0.2;
+export const HARMONIC_ELEVATION_WIDTH_SCALE = 0.8;
+export function elevSideWeight(harm: number): number {
+  return harm > 0.5 ? ELEV_SIDE_WEIGHT_THI : ELEV_SIDE_WEIGHT_FUND;
+}
+/**
+ * The strong scatterers of parenchyma (decision 356): the fraction of the cubes that hold one, and its amplitude over a
+ * weak scatterer's. Fitted on the four-chamber view of the normal case against CAMUS Good over six realizations: with
+ * the moving Rodero heart the residual grey of the myocardium reads skewness 0.54, excess kurtosis 1.31, std 19.8 and a
+ * median of 105 (CAMUS 0.53, 0.95, 19.6 and 100); with the analytic heart 0.38, 0.95, 19.4 and 101.
+ */
+export const STRONG_SCATTERER_FRACTION = 0.002;
+export const STRONG_SCATTERER_GAIN = 22;
+/** The slice's elevation profile as a Gaussian: its standard deviation over the slice's half-width (2 / FWHM in σ). */
+export const ELEVATION_SIGMA_PER_HALF_WIDTH = 2 / (2 * Math.sqrt(2 * Math.log(2)));
+/**
+ * Compounding (decision 145): the frame is formed from COMPOUND_LOOKS independent speckle realizations — the same
+ * scene, the same coherent echoes, a different scatterer phasor per look — and their envelopes are averaged after
+ * detection, as a scanner's spatial or frequency compounding averages looks whose speckle differs. A single look is a
+ * Rayleigh envelope with its long tail of dark nulls (log-residual skewness −0.2…−0.35 against +0.1…+0.3 in CAMUS
+ * Good); the mean of a few looks keeps the bright grains and fills the nulls. Each look shifts the scatterer lattice by
+ * LOOK_SHIFT[k] (lattice units), which decorrelates it fully; the M-mode line keeps one look.
+ */
+export const COMPOUND_LOOKS = 2;
+export const LOOK_SHIFT: readonly (readonly [number, number, number])[] = [
+  [0, 0, 0],
+  [61.7, 23.9, 47.3],
+  [29.3, 79.1, 13.7],
+  [83.9, 41.3, 67.9],
+];
+/**
+ * Flowing blood (decision 163): its scatterers travel with the flow, 1–20 mm between two frames at 50 Hz where the
+ * speckle cell is 0.4 mm deep, so its speckle does not persist from one frame (or M-mode pulse) to the next while the
+ * tissue's does, and the scanner's persistence averages it. Each frame shifts the blood's scatterer lattice by
+ * BLOOD_DECORRELATION_CELLS lattice units: value noise is uncorrelated beyond two cells.
+ */
+export const BLOOD_DECORRELATION_CELLS = 2.7;
+/** Lattice shift of the blood's scatterers in frame `frame` (the lattice repeats every 128 units, `core/noise.ts`). */
+export function bloodShiftCells(frame: number): number {
+  return (frame * BLOOD_DECORRELATION_CELLS) % 128;
+}
+/**
+ * Bright grains (decision 145): a sparse coherent component of the parenchyma — bundles and sheets that reflect as a
+ * unit — on top of the diffuse scatterers. A fully developed speckle is a Rayleigh envelope whose log-residuals skew
+ * negative (dark nulls); the clinical myocardium skews positive (+0.1…+0.3 in CAMUS Good) with bright grains over a
+ * smoother ground and its variance sits at the 2–4 mm scale (21 against a 5×5 window's 10). The grain field is a
+ * lattice at each tissue's grain frequency (`TISSUE_PROPS.grain`, cycles/cm): where it rises above GRAIN_THRESHOLD a
+ * coherent echo of up to GRAIN_GAIN × σ is added, the same in every compounding look.
+ */
+export const GRAIN_GAIN = 4.8;
+export const GRAIN_THRESHOLD = 0.72;
+export const GRAIN_OFFSET: readonly [number, number, number] = [43.1, 17.7, 61.3];
+/** Lattice offsets of the two-term complex scatterer phasor (decision 52); the M-mode line uses the same. */
+export const PHASOR_RE_B: readonly [number, number, number] = [37.3, 11.9, 23.7];
+export const PHASOR_IM_A: readonly [number, number, number] = [71.1, 53.5, 5.3];
+export const PHASOR_IM_B: readonly [number, number, number] = [17.9, 91.1, 43.3];
+/** Two-way amplitude loss: 0.23 Np per dB·cm⁻¹·MHz⁻¹ of one-way attenuation, integrated over the sample (decision 89). */
+export const ATTEN_NP_PER_DB = 0.23;
+/**
+ * Harmonic imaging raises the attenuation along the path by this factor: the echo returns at twice the frequency over
+ * part of it (a declared value, as the other harmonic factors).
+ */
+export const HARMONIC_ATTEN_FACTOR = 1.2;
+/** The attenuation of average soft tissue (dB/cm/MHz, one way) against which shadows and depth are judged. */
+export const SOFT_TISSUE_ATTEN_DB = 0.5;
+/**
+ * Excess one-way attenuation (dB·cm⁻¹·MHz⁻¹) added to superficial chest-wall fat and intercostal muscle
+ * at maximum difficult-window attenuation (windowAttenuation = 1). Produces realistic SNR loss with
+ * habitus/obesity that rewards lowering transmit frequency and adjusting TGC.
+ */
+export const CHEST_WALL_ATTEN_DB = 0.85;
+/** Frequency (MHz) the attenuation of an acquisition scales with: the transmit frequency, ×1.2 with harmonics. */
+export function attenuationFrequencyMHz(frequencyMHz: number, harmonics: boolean): number {
+  return frequencyMHz * (harmonics ? HARMONIC_ATTEN_FACTOR : 1);
+}
+/**
+ * Two-way transmission (amplitude) that average soft tissue leaves at a depth for an acquisition: what depth alone does,
+ * against which a sample is judged shadowed (decisions 87 and 96).
+ */
+export function softTissueTransmission(
+  depthCm: number,
+  frequencyMHz: number,
+  harmonics: boolean,
+): number {
+  return Math.exp(
+    -ATTEN_NP_PER_DB *
+      SOFT_TISSUE_ATTEN_DB *
+      attenuationFrequencyMHz(frequencyMHz, harmonics) *
+      depthCm,
+  );
+}
+/** Calcification (a sample's extraReflect) below which a leaflet is fibrous and above which it holds calcium. */
+export const CALCIUM_ATTEN_THRESHOLD = 0.4;
+/** Attenuation of calcium (dB·cm⁻¹·MHz⁻¹, one way): the model's own `Tissue.Calcium` (decision 251). */
+export const CALCIUM_ATTEN_DB = 25;
+
+/**
+ * Attenuation (dB·cm⁻¹·MHz⁻¹, one way) that a sample's calcification adds (decision 251): the share of the sample that
+ * is calcium, rising from none at CALCIUM_ATTEN_THRESHOLD to all of it at 1, takes calcium's attenuation. It used to add
+ * a fixed ≈ 4.4 dB·cm⁻¹·MHz⁻¹ (0.09 Np per 0.07 cm at 2.5 MHz), a sixth of calcium's: the severely stenotic valve cast
+ * a 5–8 dB shadow on the image, where a calcified valve shadows what lies behind it.
+ */
+export function calciumAttenDb(extraReflect: number): number {
+  const share = Math.max(
+    0,
+    (extraReflect - CALCIUM_ATTEN_THRESHOLD) / (1 - CALCIUM_ATTEN_THRESHOLD),
+  );
+  return Math.min(1, share) * CALCIUM_ATTEN_DB;
+}
+/** Transmission floor: nothing below it is drawn, and the march never underflows. */
+export const TRANSMISSION_FLOOR = 1e-4;
+/** Near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe. */
+export const CLUTTER_MAX_CM = 4.5;
+export const CLUTTER_DECAY_CM = 0.8;
+export const CLUTTER_ARC_DECAY_CM = 1.8;
+export const CLUTTER_THI_NEAR_SCALE = 0.55;
+export const CLUTTER_FUND_NEAR_SCALE = 1.15;
+export const CLUTTER_ARC_FUND_GAIN = 0.32;
+export const CLUTTER_ARC_THI_GAIN = 0.06;
+export const CLUTTER_ARC_WIDTH = 0.18;
+export const CLUTTER_BASE = 0.15;
+export const CLUTTER_AMP = 0.5;
+export const CLUTTER_MOD_FREQ = 6;
+export const CLUTTER_MOD_LINE_FREQ = 0.7;
+export const CLUTTER_MOD_DEPTH_FREQ = 5;
+
+/**
+ * Near-field chest-wall reverberation envelope (0 < r < CLUTTER_MAX_CM): combines diffuse exponential decay with
+ * concentric multi-layer chest-wall bounce arcs (period ~0.42 × chest wall thickness, fading smoothly to 0 before
+ * CLUTTER_MAX_CM). Tissue Harmonic Imaging (harm > 0.5) suppresses superficial near-field reverberations because
+ * 2nd-harmonic energy builds nonlinearly past the chest wall (Thomas & Rubin, JASE 1998; Szabo §12.4).
+ */
+export function chestWallNearEnvelope(rCm: number, chestWallCm: number, harm: number): number {
+  if (rCm <= 0 || rCm >= CLUTTER_MAX_CM) return 0;
+  const period = Math.max(0.72, Math.min(1.45, 0.42 * chestWallCm));
+  const cyc = rCm / period;
+  const u = Math.abs(cyc - Math.floor(cyc + 0.5));
+  const ramp = Math.max(0, Math.min(1, (rCm - 0.35 * period) / (0.4 * period)));
+  const sRamp = ramp * ramp * (3 - 2 * ramp);
+  const fade = Math.max(0, Math.min(1, (CLUTTER_MAX_CM - rCm) / 0.8));
+  const arc = sRamp * fade * Math.exp(-((u / CLUTTER_ARC_WIDTH) * (u / CLUTTER_ARC_WIDTH)));
+  const isHarm = harm > 0.5;
+  const baseScale = isHarm ? CLUTTER_THI_NEAR_SCALE : CLUTTER_FUND_NEAR_SCALE;
+  const arcGain = isHarm ? CLUTTER_ARC_THI_GAIN : CLUTTER_ARC_FUND_GAIN;
+  return (
+    Math.exp(-rCm / CLUTTER_DECAY_CM) * baseScale +
+    Math.exp(-rCm / CLUTTER_ARC_DECAY_CM) * arcGain * arc
+  );
+}
+/**
+ * Diffuse chest-wall clutter amplitude (decision 296). Its incoherent phasors pass through the receive PSF;
+ * do not multiply them by a second, coarse image-plane noise envelope. That envelope made stationary
+ * 3 mm bright/dark islands in normal blood, unrelated to scatterers, interfaces or the beam response.
+ * The existing relative RMS scale is retained; case level, harmonics, frequency and propagation still apply.
+ * This is a reduced diffuse reverberation model, not resolved multipath or spontaneous echo contrast.
+ * 0.05 until decision 312, which stopped the haze recovering through blood and dimming behind myocardium (it carries the
+ * wall's loss to the heart's surface and the soft-tissue loss beyond); recalibrated against the four-chamber
+ * end-diastolic cavity contrast of CAMUS Good (49 against 33-47).
+ */
+export const CLUTTER_HAZE = 0.07;
+/** Short paths in the chest wall have little harmonic energy. Limit those
+ * returns at their source. Delayed echoes already below the knee retain their
+ * calibrated amplitude. The transition has continuous slope across depths. */
+export function chestWallDiffuseHaze(rCm: number, chestWallCm: number, harm: number): number {
+  const wall = Math.max(0.1, chestWallCm);
+  const delay = Math.max(0, rCm - wall);
+  const loss = harm > 0.5 ? 0.72 : 0.36;
+  const envelope = 1 - loss * delay / (wall + delay);
+  if (harm <= 0.5) return CLUTTER_HAZE * envelope;
+  const knee = 0.05;
+  const excess = Math.max(0, envelope - (CLUTTER_THI_NEAR_SCALE - knee));
+  return CLUTTER_HAZE * (envelope - excess * excess / (knee + excess));
+}
+// Assumed length scale for an unresolved secondary return beyond the LV endocardium.
+export const LV_WALL_CLUTTER_DECAY_CM = 2;
+
+/**
+ * A delayed path that includes moving myocardium acquires a two-way phase 2 k Δr.
+ * The chest-wall paths remain fixed. Of two independent unit-power complex fields,
+ * only the secondary field mixes with the wall return. The complementary gain keeps
+ * their combined expected power at two. A stationary wall gives the original echo.
+ */
+export function lvWallClutterMix(phase: number, fraction: number, out: { fixed: number; re: number; im: number }): void {
+  out.re = 1 + fraction * (Math.cos(phase) - 1);
+  out.im = fraction * Math.sin(phase);
+  out.fixed = Math.sqrt(Math.max(1, 2 - out.re * out.re - out.im * out.im));
+}
+
+export const CLUTTER_FREQ = 25;
+export const CLUTTER_LINE_FREQ = 0.9;
+export const CLUTTER_RE_A_X = 3.1;
+export const CLUTTER_RE_B: readonly [number, number] = [8.3, 1.9];
+export const CLUTTER_IM_A: readonly [number, number, number] = [61.7, 5.5, 3.3];
+export const CLUTTER_IM_B: readonly [number, number, number] = [21.1, 44.4, 9.9];
+/**
+ * On-axis two-way sensitivity of the beam at depth r relative to its transmit focus (decision 144). The energy a
+ * pulse carries spreads over the beam's width: near the face a focused aperture is as wide as the aperture itself
+ * (lateral) and as tall as the element (elevation), and only at the focus does it narrow to its diffraction waist,
+ * so the same scatterer sends back less from the near field than from the focus; beyond the focus the beam widens
+ * again. Widths are the geometric taper of the aperture towards the focus combined in quadrature with the waist,
+ * the two-way amplitude the square root of the width ratio in each direction (energy conserved across the beam,
+ * receive focusing following transmit). A scanner's default TGC restores the far side (`consoleCompensation`) and
+ * leaves the near side to fall, as the images do: CAMUS Good shows the chest wall at 119–138 with the first 2.5 mm
+ * at 152 where the renderer, with a beam of constant sensitivity, saturated the first centimetre.
+ */
+export const FOCUS_HALF_APERTURE_MM = 7;
+/** Maximum in-plane steering angle of the two lateral compound looks. */
+export const COMPOUND_STEER_RAD = 14 * Math.PI / 180;
+export const FOCUS_HALF_ELEVATION_MM = 6.5;
+export const FOCUS_WAIST_LATERAL_MM = 2;
+export const FOCUS_WAIST_ELEVATION_MM = 2;
+/**
+ * Depth (cm) of the elevation focus (decision 252). A one-dimensional phased array steers and focuses only in the image
+ * plane; across it the slice is focused by the cylindrical lens on the face, at one depth whatever the console's
+ * transmit focus. Both the slice thickness and the beam's elevation taper followed the transmit focus, so moving the
+ * focus marker thinned the slice where it went. 9 cm, the console's default focus: an adult cardiac lens focuses in
+ * the mid field, and the default image does not change (the depth is an assumption; no figure for a given probe here).
+ */
+export const ELEVATION_FOCUS_CM = 9;
+/** Lateral half-width of the transmit beam at depth r (cm): the aperture tapering to the waist at the focus. */
+export function beamHalfWidthCm(rCm: number, focusCm: number): number {
+  const taper = 1 - rCm / Math.max(1, focusCm);
+  return (
+    Math.sqrt(
+      FOCUS_HALF_APERTURE_MM * FOCUS_HALF_APERTURE_MM * taper * taper +
+        FOCUS_WAIST_LATERAL_MM * FOCUS_WAIST_LATERAL_MM,
+    ) / 10
+  );
+}
+/**
+ * Elevational slice half-width (cm) at depth r: smooth hyperbolic profile of the fixed cylindrical lens
+ * tapering from FOCUS_HALF_ELEVATION_MM at the face to FOCUS_WAIST_ELEVATION_MM at ELEVATION_FOCUS_CM
+ * (unified with `focusingGain`, decisions 48 and 252).
+ */
+export function sliceHalfWidthCm(rCm: number): number {
+  const taper = 1 - rCm / ELEVATION_FOCUS_CM;
+  return (
+    Math.sqrt(
+      FOCUS_HALF_ELEVATION_MM * FOCUS_HALF_ELEVATION_MM * taper * taper +
+        FOCUS_WAIST_ELEVATION_MM * FOCUS_WAIST_ELEVATION_MM,
+    ) / 10
+  );
+}
+export function focusingGain(rCm: number, focusCm: number): number {
+  const wl = beamHalfWidthCm(rCm, focusCm) * 10;
+  // across the plane the lens focuses at its own depth (decision 252)
+  const we = sliceHalfWidthCm(rCm) * 10;
+  return Math.sqrt((FOCUS_WAIST_LATERAL_MM / wl) * (FOCUS_WAIST_ELEVATION_MM / we));
+}
+/**
+ * Element directivity of the phased array. Every line of the sector is formed by the same elements, steered: an element
+ * of width w sends and hears off its axis as sinc(π·w·sin θ / λ), and the face's obliquity takes a little more (½ + ½ cos θ,
+ * between the rigid and the soft baffle), so the echoes of the steepest lines come back weaker than those of the central
+ * ones — the darker, noisier edges of every phased-array sector (Szabo, Diagnostic Ultrasound Imaging, 2nd ed., §6.5,
+ * §7.3; Wooh & Shi, Ultrasonics 1999;37:121-130). Harmonic imaging hears at twice the transmitted frequency, where the
+ * element's pattern is narrower, so its edges fall further: about −4 dB at ±40° in fundamental and −6 dB in harmonic with
+ * ELEMENT_WIDTH_MM (an adult cardiac phased array of 80 elements at 0.25 mm pitch, less the kerf: an assumption, not a
+ * measured probe). Only the echo is weakened; the receiver noise added after it is not, as on a scanner.
+ */
+export const ELEMENT_WIDTH_MM = 0.22;
+/** π·w/λ of an element at `frequencyMHz` (λ = c / f): the argument of its directivity per unit sin θ. */
+export function elementPhaseK(frequencyMHz: number): number {
+  return (Math.PI * ELEMENT_WIDTH_MM * frequencyMHz) / (SPEED_OF_SOUND_MPS / 1000);
+}
+/** Two-way amplitude of a line steered to sin θ = `sinTheta`: transmit and receive element factors, each with obliquity. */
+export function steeringGain(sinTheta: number, kTx: number, kRx: number): number {
+  const c = Math.sqrt(Math.max(0, 1 - sinTheta * sinTheta));
+  const ob = 0.5 + 0.5 * c;
+  const ut = kTx * sinTheta;
+  const ur = kRx * sinTheta;
+  const et = Math.abs(ut) < 1e-6 ? 1 : Math.sin(ut) / ut;
+  const er = Math.abs(ur) < 1e-6 ? 1 : Math.sin(ur) / ur;
+  return ob * ob * et * er;
+}
+/**
+ * Thickness of a valve leaflet as the slice sees it (cm; aortic cusps 0.8–1 mm, mitral leaflets 1–2 mm). A leaflet is a
+ * membrane thinner than the slice: where the beam meets it edge-on it fills the slice across its whole width and reads
+ * as tissue, but where the imaging plane runs along it (its normal along the plane normal) only MEMBRANE_CM of the slice
+ * thickness holds tissue and the rest is blood. Point classification cannot tell the two apart: a coaptation surface
+ * lying in the long-axis plane read as a bright mass filling the root (decision 147). `membraneWeight` scales the
+ * backscatter and interface echo of valve tissue by the fraction of the slice the membrane occupies.
+ */
+export const MEMBRANE_CM = 0.1;
+/**
+ * A chorda tendinea is a cord thinner than the slice and than the beam (decision 227): its diameter (cm; primary chordae
+ * 0.5-1.5 mm) is the classifier's capsule. The classifier gives its samples the cord's axis in place of a surface normal.
+ */
+export const CORD_CM = 0.09;
+/**
+ * Fraction of the slice a cord fills: 1 where it crosses the plane (its axis along the plane normal) and its diameter
+ * over the slice thickness where it lies in the plane.
+ */
+export function cordWeight(axisDotPlane: number, sliceHalfWidthCm: number): number {
+  const inPlane = Math.sqrt(Math.max(0, 1 - axisDotPlane * axisDotPlane));
+  return CORD_CM / (CORD_CM + 2 * sliceHalfWidthCm * inPlane);
+}
+/**
+ * Alignment of a cord's interface echo with the beam: a cylinder reflects back along its surface normal, which is
+ * radial, so the echo is strongest with the beam across the cord and none with the beam along it — the sine of the angle
+ * between beam and axis, in place of the |n·beam| of a flat interface.
+ */
+export function cordAlignment(axisDotBeam: number): number {
+  return Math.sqrt(Math.max(0, 1 - axisDotBeam * axisDotBeam));
+}
+/** Pressure reflection coefficient of a plane interface between two impedances. */
+export function interfaceReflection(z1: number, z2: number): number {
+  return Math.abs(z1 - z2) / (z1 + z2);
+}
+/**
+ * An interface echo against tissue of impedance `zBacking` over the same tissue's echo against lung, the interface the
+ * specular scale of 1.0 stands for (decision 333): the ratio of their pressure reflection coefficients.
+ */
+export function echoOverLung(z: number, zBacking: number, zLung: number): number {
+  return Math.min(1, interfaceReflection(z, zBacking) / interfaceReflection(z, zLung));
+}
+/** Blood gives this fibrous insertion a stronger soft-tissue interface than muscle or leaflet.
+ * Keep that upper bound on its coherent echo. Calcium contributes its own backscatter and shadow. */
+export const MITRAL_ANNULUS_BLOOD_SPECULAR = echoOverLung(
+  TISSUE_IMPEDANCE_MRAYL[Tissue.Fibrous]!,
+  TISSUE_IMPEDANCE_MRAYL[Tissue.Blood]!,
+  TISSUE_IMPEDANCE_MRAYL[Tissue.Lung]!,
+);
+/** Soft-collagen angular response fades as the case mineralization increases.
+ * Local deposits and the diffuse contribution of occupied tissue are handled separately. */
+export function softMitralAnnulusShare(calcification: number): number {
+  return 1 - Math.min(1, Math.max(0, calcification / CALCIUM_ATTEN_THRESHOLD));
+}
+/** Basal leaflet share. Material distance is measured along the fibre from its hinge.
+ * Blend across the existing ring radius, then taper over the proximal centimetre of the leaflet. */
+export function mitralInsertionShare(distanceCm: number): number {
+  const basal = 1 - smoothstep(0, 1, distanceCm);
+  return basal * smoothstep(-MITRAL_ANNULUS_RADIUS_CM, MITRAL_ANNULUS_RADIUS_CM, distanceCm);
+}
+/** Fibromuscular insertion at the surface, dense collagen towards the core of the ring.
+ * The signed distance comes from the analytic tube or the registered volume. */
+export function mitralAnnulusBackscatter(sdf: number, muscle: number, fibrous: number): number {
+  const core = Math.min(1, Math.max(0, -sdf / MITRAL_ANNULUS_RADIUS_CM));
+  return muscle + core * (fibrous - muscle);
+}
+/**
+ * Fraction of the slice a membrane fills: 1 when it stands across the plane (|n·N| = 0) and its thickness over the
+ * slice thickness (2 × half width) when it lies in the plane.
+ */
+export function membraneWeight(normalDotPlane: number, sliceHalfWidthCm: number): number {
+  const along = Math.abs(normalDotPlane);
+  return MEMBRANE_CM / (MEMBRANE_CM + 2 * sliceHalfWidthCm * along);
+}
+
+/** A thin apposed leaflet occupies only part of the acquired cell. Project the elevational
+ * beam width and both in-plane sampling pitches onto its physical surface normal. */
+export function coaptationWeight(thickness: number, elevation: number, normalElevation: number,
+  normalBeam: number, axialPitch: number, lateralPitch: number): number {
+  const lateral = Math.sqrt(Math.max(0, 1 - normalElevation * normalElevation - normalBeam * normalBeam));
+  const projected = elevation * Math.abs(normalElevation) + axialPitch * Math.abs(normalBeam) + lateralPitch * lateral;
+  return thickness / (thickness + projected);
+}
+/**
+ * Widest half-angle of the beam-attenuation window (rad): near the face the beam is wider than the sector. Until decision
+ * 215 the cap was 24 lines, which gave the window a physical width that depended on the line grid — at 1 cm, 0.37 cm in
+ * the low tier and 0.21 cm in the high one — so the edge of a rib crossed obliquely by the apical plane shadowed 13 dB
+ * more in the high tier at the same path through bone. 0.208 rad is those 24 lines on the calibrated grid (high tier,
+ * medium line density, 115 lines per radian), whose images do not change.
+ */
+export const BEAM_ATTEN_MAX_HALF_ANGLE_RAD = 0.208;
+/** Lines the GPU window loop visits on either side: the cap above on the densest grid (high tier, high density: 34). */
+export const BEAM_ATTEN_MAX_LINES = 36;
+/** Half-width of the beam-attenuation window in lines at depth r (cm), for lines dTheta (rad) apart. */
+export function beamAttenWindowLines(rCm: number, focusCm: number, dTheta: number): number {
+  return Math.min(
+    BEAM_ATTEN_MAX_LINES,
+    Math.floor(BEAM_ATTEN_MAX_HALF_ANGLE_RAD / dTheta + 0.5),
+    Math.floor(beamHalfWidthCm(rCm, focusCm) / Math.max(BEAM_ATTEN_MIN_ARC_CM, rCm * dTheta) + 0.5),
+  );
+}
+/** Floor of the arc one line spans (cm), so the window at the apex sample stays finite. */
+export const BEAM_ATTEN_MIN_ARC_CM = 1e-6;
+
+/**
+ * Peak-to-trough myocardial Cyclic Variation of Integrated Backscatter (dB; Mimbs/Miller/Pérez):
+ * viable contracting myocardium peaks in end-diastole (+1.2 dB) and troughs in end-systole (-1.2 dB),
+ * centered around 0 dB across the beat so mean myocardial brightness stays CAMUS-calibrated.
+ * Akinetic/infarcted segments (`segMotion -> 0`) show blunted cyclic variation.
+ */
+export const MYO_CVIB_DB = 2.4;
+
+/** Linear amplitude multiplier from myocardial CVIB given cardiac contraction (0..1) and local wall motion (0..1). */
+export function myoCvibGain(contraction: number, segMotion: number): number {
+  const c = Math.max(0, Math.min(1, contraction));
+  const m = Math.max(0, Math.min(1, segMotion));
+  const db = MYO_CVIB_DB * (0.5 - c) * m;
+  return Math.pow(10, db / 20);
+}
+
+/**
+ * Lateral edge refraction shadowing (Szabo §3.6; Kremkau): rays grazing a curved acoustic-speed boundary
+ * (vessel wall/blood, fibrous annulus/blood, epicardial fat/pericardium/myocardium) diverge laterally over the
+ * tangent arc, casting a subtle 2–4 dB distal edge shadow that multi-angle spatial compounding partially fills in.
+ */
+export const REFRACT_EDGE_NP_PER_CM = 7.5;
+export const REFRACT_MAX_DELTA = 0.16;
+export const REFRACT_COMP_SUPPRESS = 0.5;
+
+/** Relative acoustic wave speed (km/s) for soft/collagenous refracting tissues; 0 for non-refracting or shadowed classes. */
+export function tissueSpeedRel(tissue: number): number {
+  if (tissue === Tissue.Fat) return 1.45;
+  if (tissue === Tissue.Fluid) return 1.48;
+  if (tissue === Tissue.Blood) return 1.57;
+  if (tissue === Tissue.Myocardium) return 1.59;
+  if (tissue === Tissue.Muscle || tissue === Tissue.Liver || tissue === Tissue.Skin) return 1.58;
+  if (
+    tissue === Tissue.VesselWall ||
+    tissue === Tissue.Pericardium ||
+    tissue === Tissue.Fibrous ||
+    tissue === Tissue.Cartilage
+  )
+    return 1.65;
+  return 0;
+}
+
+/** Per-sample refractive divergence loss (Np) when a scanline grazes a lateral wave-speed transition. */
+export function refractionEdgeLossNp(
+  tCur: number,
+  tLeft: number,
+  tRight: number,
+  drCm: number,
+  spatialCompound: number,
+): number {
+  const c0 = tissueSpeedRel(tCur);
+  if (c0 <= 0) return 0;
+  const cL = tissueSpeedRel(tLeft);
+  const cR = tissueSpeedRel(tRight);
+  const dL = cL > 0 ? Math.abs(c0 - cL) : 0;
+  const dR = cR > 0 ? Math.abs(c0 - cR) : 0;
+  const dc = Math.min(REFRACT_MAX_DELTA, Math.max(dL, dR));
+  if (dc <= 0) return 0;
+  const comp = Math.max(0, Math.min(1, spatialCompound));
+  return REFRACT_EDGE_NP_PER_CM * dc * drCm * (1 - REFRACT_COMP_SUPPRESS * comp);
+}
+
+/**
+ * Sub-frame valve leaflet motion softening during rapid opening/closing snaps in 2D B-mode:
+ * phase cancellation softens the coherent specular glint while adding diffuse broadening and a short axial motion trail.
+ */
+export const VALVE_SNAP_SPEC_DROP = 0.38;
+export const VALVE_SNAP_DIFFUSE_BOOST = 0.22;
+export const VALVE_SNAP_TRAIL_GAIN = 0.24;
+
+export function valveSnapTrail(tissue: number, snap: number, specular: number): number {
+  return tissue === Tissue.Valve && snap > 0 ? VALVE_SNAP_TRAIL_GAIN * snap * specular : 0;
+}
+
+/** Transducer ring-down in the first samples: gain · (1 − r / extent). */
+export const RINGDOWN_CM = 0.35;
+export const RINGDOWN_GAIN = 0.05;
+
+export function pleuralReverberation(
+  rCm: number,
+  entryCm: number,
+  transmission: number,
+  modulation: number,
+  coherence: number,
+  attenFrequencyMHz: number,
+): number {
+  if (rCm <= entryCm) return 0;
+  const d = rCm - entryCm;
+  const period = Math.max(entryCm, REVERB_PERIOD_MIN_CM);
+  const k = d / period;
+  const first = Math.max(0, Math.floor(k) - 1);
+  let decay = Math.pow(REVERB_DECAY, first + 1);
+  let band = 0;
+  for (let j = 0; j < 4; j++) {
+    const offset = (d - (first + j) * period) / REVERB_WIDTH_CM;
+    band += decay * Math.exp(-offset * offset);
+    decay *= REVERB_DECAY;
+  }
+  const diffuse = REVERB_DIFFUSE * Math.exp(-d / REVERB_DIFFUSE_DECAY_CM) * modulation;
+  // an echo seen d past the pleura has travelled d further through tissue, as any echo from that depth (decision 250): the
+  // console's depth gain gives that back and leaves the loss per bounce. Drawn without it, the gain lifted each order
+  // over the one before it relative to the tissue around it. The diffuse reverberation travels the same path (decision
+  // 271): without the loss, behind the posterior pleura of the parasternal views it stayed as bright as the myocardium
+  // for 5 cm
+  const path = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFrequencyMHz * d);
+  return transmission * path * (REVERB_GAIN * band * coherence + diffuse);
+}
+
+export function heteroDb(tissue: number): number {
+  return tissue === Tissue.Myocardium
+    ? HETERO_DB_MYO
+    : tissue === Tissue.Liver
+      ? HETERO_DB_LIVER
+      : tissue === Tissue.Muscle
+        ? HETERO_DB_MUSCLE
+        : 0;
+}
+
+/**
+ * Every acoustic constant the GLSL passes read, by its GLSL name. `acousticDefinesGlsl` emits one `#define` per
+ * entry, so a constant added here reaches the shader without editing a second list; `glslParity.test.ts` checks
+ * that each define is used by some pass and that no numeric literal is written on both sides.
+ */
+export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
+  Record<string, number | readonly [number, number] | readonly [number, number, number]>
+> = {
+  SCATTER_FREQ,
+  SCATTER_FREQ_RATIO,
+  PHASOR_NORM,
+  LOOK_SHIFT_1: LOOK_SHIFT[1]!,
+  GRAIN_GAIN,
+  GRAIN_THRESHOLD,
+  GRAIN_OFFSET,
+  MEMBRANE_CM,
+  MITRAL_ANNULUS_RADIUS_CM,
+  MITRAL_ANNULUS_CALCIUM_SHARE,
+  MITRAL_ANNULUS_BLOOD_SPECULAR,
+  CORD_CM,
+  MYO_ANISO_FLOOR,
+  RV_SEPTAL_DIFFUSE_SHARE,
+  RV_SEPTAL_DIFFUSE_DEPTH,
+  RV_CROSS_FIBRE_POWER,
+  MYO_ANISO_RADIAL_EPS,
+  MYO_HELIX_ENDO_DEG,
+  MYO_HELIX_EPI_DEG,
+  HETERO_FREQ,
+  HETERO_DB_MYO,
+  HETERO_DB_LIVER,
+  HETERO_DB_MUSCLE,
+  HETERO_DB_CARDIAC_FIBROUS,
+  FIBROUS_CENTRE_DB,
+  RIGHT_WALL_DIFFUSE,
+  RIGHT_WALL_OBLIQUE,
+  CT_SEPTAL_DIFFUSE_GAIN,
+  LEAFLET_DIFFUSE_FLOOR,
+  HETERO_OFFSET,
+  SPECULAR_GAIN,
+  SPECULAR_HARMONIC,
+  SPECULAR_WINDOW_MIN,
+  SPECULAR_TENT_NORM,
+  SPECULAR_SKIRT_SHARE,
+  SPEC_TAIL_THRESHOLD,
+  SPEC_TAIL_GAIN,
+  CALC_TAIL_GAIN,
+  SPEC_TAIL_DECAY_CM,
+  REVERB_PERIOD_MIN_CM,
+  REVERB_WIDTH_CM,
+  REVERB_DECAY,
+  REVERB_GAIN,
+  REVERB_DIFFUSE,
+  REVERB_DIFFUSE_DECAY_CM,
+  REVERB_MOD_BASE,
+  REVERB_MOD_AMP,
+  REVERB_MOD_LINE_FREQ,
+  REVERB_MOD_DEPTH_FREQ,
+  REVERB_MOD_Z,
+  REVERB_PHASOR_LINE_FREQ,
+  REVERB_PHASOR_RE_A_Z,
+  REVERB_PHASOR_RE_B,
+  REVERB_PHASOR_IM_A,
+  REVERB_PHASOR_IM_B,
+  PLEURA_BASE,
+  PLEURA_AMP,
+  PLEURA_DIFFUSE_FLOOR,
+  PLEURA_SLOPE_WINDOW_CM,
+  PLEURA_LINE_FREQ,
+  PLEURA_DEPTH_FREQ,
+  PLEURA_Z,
+  BLOOD_HARMONIC_SIGMA,
+  SEC_GAIN,
+  SEC_FREQ,
+  SEC_DRIFT_X,
+  SEC_DRIFT_Y,
+  SEC_BASE_FLOOR,
+  SEC_LAA_BOOST,
+  SEC_ORIFICE_CLEAR,
+  SEC_ORIFICE_SIGMA_CM,
+  CALCIUM_GAIN,
+  CALCIUM_BASE,
+  CALCIUM_AMP,
+  CALCIUM_FREQ,
+  CALCIUM_OFFSET,
+  ELEV_SIDE_WEIGHT_FUND,
+  ELEV_SIDE_WEIGHT_THI,
+  PHASOR_RE_B,
+  PHASOR_IM_A,
+  PHASOR_IM_B,
+  ATTEN_NP_PER_DB,
+  SOFT_TISSUE_ATTEN_DB,
+  CHEST_WALL_ATTEN_DB,
+  CALCIUM_ATTEN_THRESHOLD,
+  CALCIUM_ATTEN_DB,
+  TRANSMISSION_FLOOR,
+  CLUTTER_MAX_CM,
+  CLUTTER_DECAY_CM,
+  CLUTTER_ARC_DECAY_CM,
+  CLUTTER_THI_NEAR_SCALE,
+  CLUTTER_FUND_NEAR_SCALE,
+  CLUTTER_ARC_FUND_GAIN,
+  CLUTTER_ARC_THI_GAIN,
+  CLUTTER_ARC_WIDTH,
+  CLUTTER_BASE,
+  CLUTTER_AMP,
+  CLUTTER_MOD_FREQ,
+  CLUTTER_MOD_LINE_FREQ,
+  CLUTTER_MOD_DEPTH_FREQ,
+  CLUTTER_HAZE,
+  CLUTTER_FREQ,
+  CLUTTER_LINE_FREQ,
+  CLUTTER_RE_A_X,
+  CLUTTER_RE_B,
+  CLUTTER_IM_A,
+  CLUTTER_IM_B,
+  RINGDOWN_CM,
+  RINGDOWN_GAIN,
+  FOCUS_HALF_APERTURE_MM,
+  COMPOUND_STEER_RAD,
+  FOCUS_HALF_ELEVATION_MM,
+  FOCUS_WAIST_LATERAL_MM,
+  FOCUS_WAIST_ELEVATION_MM,
+  ELEVATION_FOCUS_CM,
+  BEAM_ATTEN_MAX_HALF_ANGLE_RAD,
+  BEAM_ATTEN_MAX_LINES,
+  BEAM_ATTEN_MIN_ARC_CM,
+  REFRACT_EDGE_NP_PER_CM,
+  REFRACT_MAX_DELTA,
+  REFRACT_COMP_SUPPRESS,
+  VALVE_SNAP_SPEC_DROP,
+  VALVE_SNAP_DIFFUSE_BOOST,
+  VALVE_SNAP_TRAIL_GAIN,
+  MYO_CVIB_DB,
+};
+
+/** A number as a GLSL float literal (`1` → `1.0`, `1e-4` → `1e-4`). */
+export function glslFloat(v: number): string {
+  return Number.isInteger(v) ? `${v}.0` : `${v}`;
+}
+
+export function acousticDefinesGlsl(envelopeNorm: number): string {
+  const lines = Object.entries(ACOUSTIC_GLSL_CONSTANTS).map(([name, v]) =>
+    typeof v === 'number'
+      ? `#define ${name} ${glslFloat(v)}`
+      : `#define ${name} vec${v.length}(${v.map(glslFloat).join(', ')})`,
+  );
+  lines.push(`#define ENVELOPE_NORM ${glslFloat(envelopeNorm)}`);
+  return lines.join('\n');
+}

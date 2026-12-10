@@ -1,0 +1,389 @@
+{
+  "apex": {
+    "caseId": "pulmonary-hypertension-rv",
+    "anatomy": "rodero",
+    "frameId": 96,
+    "phase": 0.04223282466694871,
+    "view": "rv-focused",
+    "beam": {
+      "origin": [
+        9.434820124303844,
+        -5.235105158575178,
+        -1.8658205334490097
+      ],
+      "forward": [
+        -0.7568296667617935,
+        0.4834449772882051,
+        -0.4398747656368097
+      ],
+      "lateral": [
+        0.5718006891513673,
+        0.16370736482479656,
+        -0.8038929472188081
+      ],
+      "normal": [
+        -0.31662726887501813,
+        -0.8599307254871911,
+        -0.40033276154696507
+      ]
+    },
+    "probe": {
+      "u": 9.645379187334916,
+      "v": -5.235105158575178,
+      "rotationDeg": 135,
+      "tiltDeg": 27.75,
+      "rockDeg": -38.5,
+      "pressure": 0.6,
+      "grip": {
+        "rotationDeg": 135,
+        "tiltDeg": 24.75,
+        "rockDeg": -38.5,
+        "orientation": {
+          "x": 0.37265673247270154,
+          "y": 0.10063068639506352,
+          "z": 0.8423346232496906,
+          "w": 0.3761287109132048
+        }
+      }
+    },
+    "settings": {
+      "depthCm": 20,
+      "sectorDeg": 80,
+      "gainDb": 0,
+      "tgcDb": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dynamicRangeDb": 70,
+      "frequencyMHz": 2.5,
+      "harmonics": true,
+      "focusCm": 9,
+      "lineDensity": "medium",
+      "persistence": 0.35,
+      "edgeEnhance": 0.1,
+      "sri": 0.35,
+      "spatialCompound": 0.4,
+      "grayMap": "clinical",
+      "tintMap": "gray",
+      "invertLR": false,
+      "zoom": 1
+    },
+    "sector": {
+      "apexX": 256,
+      "apexY": 14,
+      "pxPerCm": 18.824258305010993,
+      "width": 512,
+      "height": 424,
+      "sectorRad": 1.3962634015954636,
+      "depthCm": 20,
+      "invertLR": false,
+      "x": 0,
+      "y": 0
+    },
+    "polar": {
+      "lines": 161,
+      "samples": 358,
+      "sectorRad": 1.3962634015954636,
+      "depthCm": 20
+    }
+  },
+  "cusps": {
+    "caseId": "aortic-regurgitation-severe",
+    "anatomy": "rodero",
+    "frameId": 63,
+    "phase": 0.028198604219750133,
+    "view": "plax",
+    "beam": {
+      "origin": [
+        2.1813455924334577,
+        4.1442,
+        -0.6270276334408384
+      ],
+      "forward": [
+        0.044752313058128906,
+        -0.5725167379126548,
+        -0.8186707612256585
+      ],
+      "lateral": [
+        -0.6342022086292928,
+        0.6168945102094796,
+        -0.4660780211972376
+      ],
+      "normal": [
+        0.7718709665777523,
+        0.5400608744236692,
+        -0.33548392341670796
+      ]
+    },
+    "probe": {
+      "u": 2.2,
+      "v": 4.1442,
+      "rotationDeg": 7,
+      "tiltDeg": 19.75,
+      "rockDeg": -44.25,
+      "pressure": 0.6,
+      "grip": {
+        "rotationDeg": 7,
+        "tiltDeg": 15.75,
+        "rockDeg": -44.25,
+        "orientation": {
+          "x": 0.1476978600431981,
+          "y": -0.2457317531266523,
+          "z": 0.02333927171328889,
+          "w": 0.9577351022280924
+        },
+        "steering": {
+          "at0": 22.92788794302233,
+          "at90": 2.815190653514997
+        }
+      }
+    },
+    "settings": {
+      "depthCm": 16,
+      "sectorDeg": 80,
+      "gainDb": 0,
+      "tgcDb": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dynamicRangeDb": 70,
+      "frequencyMHz": 2.5,
+      "harmonics": true,
+      "focusCm": 9,
+      "lineDensity": "medium",
+      "persistence": 0.35,
+      "edgeEnhance": 0.1,
+      "sri": 0.35,
+      "spatialCompound": 0.4,
+      "grayMap": "clinical",
+      "tintMap": "gray",
+      "invertLR": false,
+      "zoom": 1
+    },
+    "sector": {
+      "apexX": 256,
+      "apexY": 14,
+      "pxPerCm": 23.53032288126374,
+      "width": 512,
+      "height": 424,
+      "sectorRad": 1.3962634015954636,
+      "depthCm": 16,
+      "invertLR": false,
+      "x": 0,
+      "y": 0
+    },
+    "polar": {
+      "lines": 161,
+      "samples": 320,
+      "sectorRad": 1.3962634015954636,
+      "depthCm": 16
+    },
+    "formerContactsPx": [
+      [
+        310.875,
+        154.625
+      ],
+      [
+        330.875,
+        182.625
+      ]
+    ],
+    "cuspBodiesPx": [
+      [
+        321.125,
+        173.125
+      ],
+      [
+        330.125,
+        196.625
+      ]
+    ]
+  },
+  "caliper": {
+    "caseId": "aortic-regurgitation-severe",
+    "anatomy": "rodero",
+    "frameId": 106,
+    "phase": 0.4383501046871055,
+    "view": "plax",
+    "beam": {
+      "origin": [
+        2.1813455924334577,
+        4.1442,
+        -0.6270276334408384
+      ],
+      "forward": [
+        0.14096701824221233,
+        -0.49650057831962735,
+        -0.85651355826757
+      ],
+      "lateral": [
+        -0.6752414018378952,
+        0.5844707569532017,
+        -0.44993664388505217
+      ],
+      "normal": [
+        0.724000931637448,
+        0.6417796428641421,
+        -0.25286664666040937
+      ]
+    },
+    "probe": {
+      "u": 2.2,
+      "v": 4.1442,
+      "rotationDeg": 7,
+      "tiltDeg": 11.75,
+      "rockDeg": -44.25,
+      "pressure": 0.6,
+      "grip": {
+        "rotationDeg": 7,
+        "tiltDeg": 15.75,
+        "rockDeg": -44.25,
+        "orientation": {
+          "x": 0.1476978600431981,
+          "y": -0.2457317531266523,
+          "z": 0.02333927171328889,
+          "w": 0.9577351022280924
+        },
+        "steering": {
+          "at0": 22.92788794302233,
+          "at90": 2.815190653514997
+        }
+      }
+    },
+    "settings": {
+      "depthCm": 16,
+      "sectorDeg": 80,
+      "gainDb": 0,
+      "tgcDb": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dynamicRangeDb": 70,
+      "frequencyMHz": 2.5,
+      "harmonics": true,
+      "focusCm": 9,
+      "lineDensity": "medium",
+      "persistence": 0.35,
+      "edgeEnhance": 0.1,
+      "sri": 0.35,
+      "spatialCompound": 0.4,
+      "grayMap": "clinical",
+      "tintMap": "gray",
+      "invertLR": false,
+      "zoom": 1
+    },
+    "sector": {
+      "apexX": 256,
+      "apexY": 14,
+      "pxPerCm": 23.53032288126374,
+      "width": 512,
+      "height": 424,
+      "sectorRad": 1.3962634015954636,
+      "depthCm": 16,
+      "invertLR": false,
+      "x": 0,
+      "y": 0
+    },
+    "polar": {
+      "lines": 161,
+      "samples": 320,
+      "sectorRad": 1.3962634015954636,
+      "depthCm": 16
+    },
+    "phaseMarks": {
+      "ejectionStart": 0.12264,
+      "ejectionEnd": 0.47135999999999995,
+      "endSystole": 0.47135999999999995,
+      "mitralOpen": 0.55536,
+      "tricuspidOpen": 0.5313599999999999,
+      "eEnd": 0.8475100000000001,
+      "aStart": 0.856,
+      "aEnd": 0.9952,
+      "hasAWave": true
+    },
+    "clock": [
+      {
+        "frameId": 101,
+        "beatIndex": 8,
+        "timeS": 6.733333333333329,
+        "phase": 0.04161165555046489,
+        "rrS": 0.840184091203444
+      },
+      {
+        "frameId": 106,
+        "beatIndex": 8,
+        "timeS": 7.066666666666661,
+        "phase": 0.4383501046871055,
+        "rrS": 0.840184091203444
+      }
+    ]
+  },
+  "posteriorAtrium": {
+    "caseId": "hfref-severe-mr",
+    "anatomy": "analytic",
+    "frameId": 4,
+    "view": "a2c",
+    "phase": 0.39096922223206376,
+    "beam": {
+      "origin": [
+        9.407461487911407,
+        -5.680770237154386,
+        -1.761892221758295
+      ],
+      "forward": [
+        -0.5572052774652879,
+        0.4099270209413388,
+        -0.7221371865975262
+      ],
+      "lateral": [
+        0.4121024558560645,
+        0.8915114066588239,
+        0.1880930027263249
+      ],
+      "normal": [
+        0.7208979432917197,
+        -0.19278809428842864,
+        -0.6656867927624852
+      ]
+    },
+    "sector": {
+      "apexX": 256,
+      "apexY": 14,
+      "pxPerCm": 18.824258305010993,
+      "width": 512,
+      "height": 424,
+      "sectorRad": 1.3962634015954636,
+      "depthCm": 20,
+      "invertLR": false,
+      "x": 0,
+      "y": 0
+    },
+    "columnsPx": [
+      216,
+      254,
+      292
+    ],
+    "depthBandPx": [
+      285,
+      350
+    ]
+  }
+}

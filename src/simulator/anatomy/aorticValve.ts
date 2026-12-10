@@ -1,0 +1,384 @@
+/**
+ * Aortic root profile and semilunar cusps (decision 79), in root coordinates: t along the root axis from the annulus
+ * (the plane of the cusp nadirs, positive toward the aorta), r from the axis and φ around it in the e1/e2 basis.
+ *
+ * Each cusp is a pocket hung from a crown-shaped attachment on the sinus wall: its nadir at the annulus and its two
+ * ends at the commissures, just below the sinotubular junction. It is described by one radial profile per azimuth, so a
+ * short-axis section crosses it along a curve and a long-axis section along a line. Closed, every profile runs from
+ * its attachment to the centre: the belly first inward and slightly toward the ventricle, then up to the bottom of the
+ * coaptation zone. Toward the commissures the profiles rise along the edge of the coaptation surfaces, the bands where
+ * adjacent cusps press together on the lines from the centre to each commissure (the Y of the short axis). Open, the
+ * profiles lie along the sinus wall. Normal geometry: effective height (annulus to the centre of the free margin) ≈ 9 mm,
+ * coaptation height 4-5 mm, geometric height > 16 mm.
+ *
+ * It replaced flat two-segment sheets hinged on a flat ring (decision 46): closed, their straight free edges drew a
+ * triangle in every short-axis section instead of a Y, the free margin sat 13.5 mm above the annulus, and a thickness
+ * floor made normal cusps 1.2-1.4 mm thick, as bright as the root wall in the long axis.
+ */
+import type { AnatomyConfig } from '@/cases/schema';
+
+/** Aortic root levels along its axis from the annulus (cm): widest sinus, sinotubular waist, start of the tubular ascending aorta. */
+export const ROOT_SINUS_T = 0.95;
+/**
+ * Height (cm) below the annulus at which the outflow tract has narrowed to its own diameter (decision 161): the level at
+ * which the measurement protocol takes the LVOT diameter, 0.5 cm proximal to the annulus. The tract used to reach it
+ * 1.2 cm below, so at the protocol's level it measured 2.20–2.24 cm against the 2.1 cm of the case, whose flow and
+ * stroke volume use the declared diameter: a well-placed caliper overestimated the stroke volume by 13 %.
+ */
+export const LVOT_TAPER_CM = 0.5;
+export const ROOT_STJ_T = 2.0;
+/** Thickness of the aortic root wall (cm), outside its lumen radius `rootRadiusAt`. */
+export const AORTIC_ROOT_WALL_CM = 0.2;
+export const ROOT_ASC_T = 3.0;
+/** Half thickness of the coaptation surfaces of the closed valve (cm). */
+export const AV_COAPT_HALF = 0.02;
+/** Normal cusp geometry (cm): effective height, coaptation height at the centre, commissure height, belly sag. */
+export const AV_EFFECTIVE_HEIGHT = 0.9;
+export const AV_COAPTATION_HEIGHT = 0.45;
+export const AV_LATERAL_COAPTATION_HEIGHT = 0.59;
+export const AV_LATERAL_PROFILE_RADIUS = 0.64;
+export const AV_COMMISSURE_HEIGHT = 1.75;
+export const AV_BELLY_SAG = 0.15;
+/**
+ * Shape of the crown-shaped attachment, as a superellipse in (azimuth fraction, height): k = 1 − √(1 − aq^n). With n = 2
+ * (a semicircle, decision 79) the attachment reached mid-height 14° from each commissure, so a short-axis cut at the
+ * coaptation level met each cusp body between its attachment and the closure line as a 5 mm «V» at the end of every arm
+ * of the Y, and a physician reading the image saw folds at the base of the cusps that a real valve does not show. With
+ * n = 6 the commissural posts are tall and narrow (the attachment is within 5° of the commissure down to 0.6 cm above the
+ * annulus, 2.3° at the free-edge level), the interleaflet triangles narrow to their apex, and the cut shows the Y alone
+ * (decision 147).
+ */
+export const AV_CROWN_EXPONENT = 6;
+/**
+ * Open cusps hang from the annulus like a slightly tapering cylinder rather than lying on the sinus wall: at the cusp
+ * centre the free edge stands at AV_OPEN_EDGE_FRACTION of the annulus radius, at the commissures on the wall. Cusp
+ * separation in the long axis ≈ 1.9 cm for a 2.4 cm annulus (normal 1.5–2.6 cm) and a rounded triangular orifice in the
+ * short axis, instead of the concentric circle at 0.9 of the sinus radius that a wall-hugging profile drew (decision 147).
+ */
+export const AV_OPEN_EDGE_FRACTION = 0.8;
+/** Gap between an open cusp and the sinus wall at the commissures (cm). */
+export const AV_OPEN_WALL_GAP = 0.05;
+/** Azimuth (rad, e1/e2 basis) of the centre of cusp 0; the sinus bulges share it. */
+export const AV_PHI0 = 0.5;
+/**
+ * Contraction coefficient of the aortic jet, EOA / GOA: the effective orifice area (the vena contracta that the Doppler
+ * and the continuity equation measure) over the geometric one (the orifice the cusps leave, which planimetry traces).
+ * The streamlines that converge on the orifice keep converging past it, so the jet is narrower than the hole, by an
+ * amount the shape of the valve's inflow sets: in models of patients' stenotic valves 0.85–0.90 for long tapered domes
+ * and 0.71–0.76 for flat valves, and in patients 0.94 for doming bicuspid valves against 0.73 for flat ones (Gilon et
+ * al., J Am Coll Cardiol 2002;40:1479–86). These cusps converge on their orifice as a dome at every opening (decision
+ * 79), so they take the domed value at its low end. The normal case lands beside it on its own: its fully open cusps
+ * leave 3.62 cm² for the 3.0 cm² of its Doppler (0.83), so they open to 0.99.
+ */
+export const AV_CONTRACTION_COEFFICIENT = 0.85;
+
+/**
+ * Lumen radius of the outflow tract at height t < 0 below the annulus: from 0.95 of the annulus radius to the tract's
+ * own radius over LVOT_TAPER_CM, with zero slope at both ends. The flow field uses it too (decision 161), so the colour
+ * and the PW gate see the lumen that is drawn.
+ */
+export function lvotRadiusAt(avR: number, lvotR: number, t: number): number {
+  const u = Math.min(1, Math.max(0, -t / LVOT_TAPER_CM));
+  return avR * 0.95 + (lvotR - avR * 0.95) * u * u * (3 - 2 * u);
+}
+
+export interface RootProfile {
+  avR: number;
+  sinusR: number;
+  ascR: number;
+  lvotR: number;
+  count: number;
+}
+
+/** The root profile of an anatomy: annulus, widest sinus, tubular aorta and outflow tract radii, and the cusp count. */
+export function aorticRootProfile(anatomy: Pick<AnatomyConfig, 'aorta' | 'aorticValve'>): RootProfile {
+  return {
+    avR: anatomy.aorta.annulusCm / 2,
+    sinusR: anatomy.aorta.sinusCm / 2,
+    ascR: anatomy.aorta.ascendingCm / 2,
+    lvotR: anatomy.aorta.lvotDiameterCm / 2,
+    count: anatomy.aorticValve.bicuspid ? 2 : 3,
+  };
+}
+
+/**
+ * Lumen radius of the outflow tract and aortic root at height t and azimuth φ: LVOT (t < 0) → annulus → widest sinus
+ * (ROOT_SINUS_T) → sinotubular waist (ROOT_STJ_T) → tubular ascending aorta (ROOT_ASC_T), each piece meeting the next
+ * with zero slope, and the sinuses bulging ±6 % at the cusp centres between the annulus and the junction (decision 75).
+ */
+export function rootRadiusAt(p: RootProfile, t: number, phi: number): number {
+  const sinusMax =
+    p.sinusR *
+    (1 +
+      0.06 *
+        Math.cos(p.count * (phi - AV_PHI0)) *
+        (t > 0 && t < ROOT_STJ_T ? Math.sin((Math.PI * t) / ROOT_STJ_T) : 0));
+  const stjR = Math.min(p.ascR, p.sinusR * 0.88);
+  if (t < 0) return lvotRadiusAt(p.avR, p.lvotR, t);
+  if (t < ROOT_SINUS_T)
+    return p.avR + (sinusMax - p.avR) * Math.sin((Math.PI / 2) * (t / ROOT_SINUS_T));
+  if (t < ROOT_STJ_T)
+    return (
+      stjR +
+      (sinusMax - stjR) *
+        0.5 *
+        (1 + Math.cos((Math.PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)))
+    );
+  if (t < ROOT_ASC_T)
+    return (
+      stjR +
+      (p.ascR - stjR) *
+        0.5 *
+        (1 - Math.cos((Math.PI * (t - ROOT_STJ_T)) / (ROOT_ASC_T - ROOT_STJ_T)))
+    );
+  return p.ascR;
+}
+
+export interface AorticValve {
+  count: number;
+  eH: number;
+  cH: number;
+  hComm: number;
+  sag: number;
+  /** Opening 0 (closed) … 1 (profiles along the sinus wall): the cycle's opening times the case's peak (aorticOpeningForEoa). */
+  open: number;
+  thickness: number;
+}
+
+export function buildAorticValve(count: number, open: number, thickness: number): AorticValve {
+  return {
+    count,
+    eH: AV_EFFECTIVE_HEIGHT,
+    cH: AV_COAPTATION_HEIGHT,
+    hComm: AV_COMMISSURE_HEIGHT,
+    sag: AV_BELLY_SAG,
+    open: Math.max(0, Math.min(1, open)),
+    thickness,
+  };
+}
+
+/** Coaptation band on the line to a commissure at normalized radius rn = r / wall radius: [bottom, top] heights. */
+export function aorticCoaptationBand(av: AorticValve, rn: number): [number, number] {
+  const r = Math.max(0, Math.min(1, rn));
+  const margin = av.count === 3 ? r * r * r : Math.pow(r, 1.5);
+  const top = av.eH + (av.hComm - av.eH) * margin;
+  if (av.count !== 3) return [top - (av.cH * (1 - r) + 0.1 * r), top];
+  const inner = r <= AV_LATERAL_PROFILE_RADIUS;
+  const u = inner
+    ? r / AV_LATERAL_PROFILE_RADIUS
+    : (r - AV_LATERAL_PROFILE_RADIUS) / (1 - AV_LATERAL_PROFILE_RADIUS);
+  const blend = u * u * (3 - 2 * u);
+  const height = inner
+    ? av.cH + (AV_LATERAL_COAPTATION_HEIGHT - av.cH) * blend
+    : AV_LATERAL_COAPTATION_HEIGHT + (0.1 - AV_LATERAL_COAPTATION_HEIGHT) * blend;
+  return [top - height, top];
+}
+
+export function aorticContactBand(
+  av: AorticValve,
+  root: RootProfile,
+  t: number,
+  r: number,
+  phi: number,
+): { bottom: number; top: number; restR: number; restT: number } | null {
+  const closed = 1 - av.open;
+  if (closed <= 0) return null;
+  const hingeT = av.hComm - 0.1;
+  const hingeR = rootRadiusAt(root, hingeT, phi) - 0.05;
+  const restT = (t - av.open * hingeT) / closed;
+  const restR = (r - av.open * hingeR) / closed;
+  if (restT < 0 || restR < 0) return null;
+  const wallR = rootRadiusAt(root, restT, phi);
+  if (restR >= wallR * 0.97) return null;
+  const [bottom, top] = aorticCoaptationBand(av, restR / wallR);
+  // Adjacent cusp edges recoil toward different sinuses as they open. The common
+  // lunule loses overlap once their transverse separation exceeds one cusp thickness.
+  const separation = 2 * av.open * Math.max(0, hingeR - restR) * Math.sin(Math.PI / av.count);
+  const overlap = Math.max(0, 1 - separation / Math.max(1e-6, av.thickness));
+  if (overlap <= 0) return null;
+  const contactTop = bottom + (top - bottom) * overlap * overlap * (3 - 2 * overlap);
+  return { bottom: closed * bottom + av.open * hingeT, top: closed * contactTop + av.open * hingeT, restR, restT };
+}
+
+const RN = [1, AV_LATERAL_PROFILE_RADIUS, 0.29, 0];
+const prof = new Float64Array(8);
+// Material coordinates at closure, paired with the same four points on the moving cusp.
+const closedProf = new Float64Array(8);
+
+/** Current profile of a cusp at fraction q ∈ [−1, 1] of its sector (0 = centre, ±1 = commissures), as (r, t) × 4 in `prof`. */
+function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number): void {
+  const aq = Math.min(1, Math.abs(q));
+  const k = 1 - Math.sqrt(Math.max(0, 1 - Math.pow(aq, AV_CROWN_EXPONENT)));
+  const tAtt = (av.hComm - 0.1) * k;
+  const rw = rootRadiusAt(root, tAtt, phi) - 0.02;
+  const tTopOpen = av.hComm - 0.35 + 0.25 * aq * aq;
+  const o = av.open;
+  // open: at the cusp centre the cusp hangs from the annulus, tapering to AV_OPEN_EDGE_FRACTION of the annulus radius at
+  // the free edge; toward the commissures it lies on the sinus wall
+  const centreWeight = 1 - aq * aq;
+  for (let i = 0; i < 4; i++) {
+    const rn = RN[i]!;
+    // closed: belly toward the ventricle at the cusp centre, rising to the edge of the coaptation surfaces toward the commissures
+    const tMid = (av.eH - av.cH) * (1 - rn) - av.sag * Math.sin(Math.PI * rn) * (1 - aq);
+    const [edge] = aorticCoaptationBand(av, rn);
+    const rc = rw * rn,
+      tc = tMid + (edge - tMid) * k;
+    const f = i / 3;
+    const to = tAtt + (tTopOpen - tAtt) * f;
+    const wallR = rootRadiusAt(root, to, phi) - AV_OPEN_WALL_GAP;
+    const hangR = root.avR * (1 - (1 - AV_OPEN_EDGE_FRACTION) * f);
+    const ro = Math.min(wallR, wallR + (hangR - wallR) * centreWeight);
+    closedProf[i * 2] = rc;
+    closedProf[i * 2 + 1] = tc;
+    prof[i * 2] = rc + (ro - rc) * o;
+    prof[i * 2 + 1] = tc + (to - tc) * o;
+  }
+}
+
+/** Relative strength of a focal deposit in cusp material coordinates. Restrict
+ * the footprint to the basal/middle belly, outside the free-edge orifice.
+ * Azimuth offsets the deposits between cusps and stays fixed as the valve opens. */
+export function cuspCalciumPatch(frac: number, phi: number, cuspCount: number): number {
+  const axial = (frac - 0.39) / 0.28;
+  const belly = Math.max(0, 1 - axial * axial);
+  const azimuth = 0.5 + 0.5 * Math.cos(cuspCount * phi + 0.65 * Math.sin(phi));
+  return belly * belly * azimuth * azimuth * (0.75 + 0.25 * Math.cos(phi - 0.4));
+}
+
+/** Result of the last query: distance, fraction along the profile (0 attachment → 1 free end), edge weight, normal in (r, t). */
+export const aorticHit = { d: 1e3, frac: 0, w: 1, nr: 0, nt: 1, restR: 0, restT: 0 };
+
+/**
+ * Distance from a point in root coordinates to the cusps; writes `aorticHit` and returns the local half thickness, so
+ * the point is inside a cusp when aorticHit.d is below it. Cusps are thickest at the free edge (nodule) and thin out
+ * toward the commissures.
+ */
+export function aorticCuspDistance(
+  av: AorticValve,
+  root: RootProfile,
+  t: number,
+  rr: number,
+  phi: number,
+): number {
+  aorticHit.d = 1e3;
+  if (t < -0.5 || t > av.hComm + 0.3) return 0;
+  const per = (2 * Math.PI) / av.count;
+  let psi = (phi - AV_PHI0) % per;
+  if (psi < 0) psi += per;
+  if (psi > per / 2) psi -= per;
+  const q = psi / (per / 2);
+  cuspProfile(av, root, q, phi);
+  let ax = prof[0]!,
+    az = prof[1]!;
+  for (let i = 1; i < 4; i++) {
+    const bx = prof[i * 2]!,
+      bz = prof[i * 2 + 1]!;
+    const ex = bx - ax,
+      ez = bz - az;
+    const l2 = ex * ex + ez * ez;
+    let s = l2 > 0 ? ((rr - ax) * ex + (t - az) * ez) / l2 : 0;
+    s = s < 0 ? 0 : s > 1 ? 1 : s;
+    const qx = ax + ex * s - rr,
+      qz = az + ez * s - t;
+    const d = Math.sqrt(qx * qx + qz * qz);
+    if (d < aorticHit.d) {
+      aorticHit.d = d;
+      aorticHit.frac = (i - 1 + s) / 3;
+      const a = (i - 1) * 2;
+      aorticHit.restR = closedProf[a]! + s * (closedProf[a + 2]! - closedProf[a]!);
+      aorticHit.restT = closedProf[a + 1]! + s * (closedProf[a + 3]! - closedProf[a + 1]!);
+      const l = Math.sqrt(l2) || 1;
+      aorticHit.nr = -ez / l;
+      aorticHit.nt = ex / l;
+    }
+    ax = bx;
+    az = bz;
+  }
+  const aq = Math.abs(q);
+  aorticHit.w = cuspEdgeWeight(aq);
+  return cuspHalfThickness(av.thickness, aorticHit.frac, aorticHit.w, aq);
+}
+
+/** Weight of a cusp's thickness at |q| of its sector: 1 over its body, fading to 0 at the commissures. */
+function cuspEdgeWeight(aq: number): number {
+  const tw = (aq - 0.85) / 0.15;
+  return aq < 0.85 ? 1 : 1 - tw * tw * (3 - 2 * tw);
+}
+
+/**
+ * Half thickness (cm) of an aortic cusp at profile fraction `frac` (0 attachment → 1 free edge), edge weight `w`,
+ * and normalized sector offset `aq = |q|` (0 cusp centre → 1 commissure). Includes the focal nodule of Arantius
+ * (*corpus Arantii*) at the central free margin (`frac → 1`, `aq → 0`). Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function cuspHalfThickness(
+  thickness: number,
+  frac: number,
+  w: number,
+  aq: number,
+): number {
+  const f = Math.max(0, Math.min(1, frac));
+  const a = Math.abs(aq);
+  const uTip = Math.max(0, Math.min(1, (f - 0.7) / 0.3));
+  const uCen = Math.max(0, 1 - (a / 0.34) * (a / 0.34));
+  const arantius = 0.022 * uTip * uTip * (3 - 2 * uTip) * uCen * uCen;
+  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (0.4 + 0.6 * w);
+}
+
+/** Azimuths per half sector in the orifice integral: within 0.01 % of the converged area above 0.05 cm² on the 12 cases' roots. */
+const ORIFICE_SAMPLES = 64;
+
+/**
+ * Geometric orifice area (cm²) the cusps leave, as `aorticCuspDistance` draws them: at each azimuth the lumen is
+ * narrowest at the free edge, less the cusp's half thickness there, and that radius swept around the axis is the orifice
+ * projected on the root's cross-section. A single short-axis slice through the tips reads 3–6 % more (the free edges
+ * rise toward the commissures, so no plane holds them all). The free-edge centreline overstates it by the cusps'
+ * thickness: 1.40 against 0.92 cm² in the severe stenosis at its peak (cusps 2.5 mm thick).
+ */
+export function aorticOrificeAreaCm2(av: AorticValve, root: RootProfile): number {
+  // the cusps are symmetric about their centres: 2·count half sectors of π/count each, so the area Σ ½ r² dφ is π·mean(r²)
+  let sum = 0;
+  for (let i = 0; i < ORIFICE_SAMPLES; i++) {
+    const q = (i + 0.5) / ORIFICE_SAMPLES;
+    const r =
+      aorticCuspTip(av, root, q).r - cuspHalfThickness(av.thickness, 1, cuspEdgeWeight(q), q);
+    if (r > 0) sum += r * r;
+  }
+  return (Math.PI * sum) / ORIFICE_SAMPLES;
+}
+
+/**
+ * Peak opening of the cusps (0 closed … 1 along the sinus wall) for an effective orifice area: the opening whose orifice,
+ * contracted by AV_CONTRACTION_COEFFICIENT, is `eoaCm2`, so the 2D, the short axis, the colour jet, the CW and the
+ * continuity equation show one valve. The orifice widens monotonically with the opening, so a bisection finds it. Cusps
+ * whose full opening leaves less open fully: they then lie along the flow and the contraction fades, so such a valve's
+ * own coefficient lies between AV_CONTRACTION_COEFFICIENT and 1 (EOA ≤ GOA in every case: aorticOpening.test.ts).
+ *
+ * The opening used to be typed per case (anatomy.aorticValve.maxOpeningFraction) and its orifice ignored the Doppler's:
+ * the severe stenosis (0.3) left 0.15 cm² for an EOA of 0.78, the moderate one (0.5) 0.56 cm² for 1.05 — severe by
+ * planimetry, moderate by continuity — and the artifact case (0.6) 1.04 cm² for 1.15. They now open to 0.58, 0.70 and
+ * 0.67, the low-output HFrEF valve to 0.94 and the normal ones to 0.98–1.
+ */
+export function aorticOpeningForEoa(root: RootProfile, thickness: number, eoaCm2: number): number {
+  const goa = eoaCm2 / AV_CONTRACTION_COEFFICIENT;
+  const orifice = (open: number): number =>
+    aorticOrificeAreaCm2(buildAorticValve(root.count, open, thickness), root);
+  if (orifice(1) <= goa) return 1;
+  let lo = 0,
+    hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (orifice(mid) < goa) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+/** Free end of a cusp's profile at fraction q of its sector: radius from the axis and height. */
+export function aorticCuspTip(
+  av: AorticValve,
+  root: RootProfile,
+  q: number,
+): { r: number; t: number } {
+  cuspProfile(av, root, q, AV_PHI0 + q * (Math.PI / av.count));
+  return { r: prof[6]!, t: prof[7]! };
+}

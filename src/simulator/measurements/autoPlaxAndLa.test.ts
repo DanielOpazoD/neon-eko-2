@@ -1,0 +1,622 @@
+import { polygonAreaCm2 } from './autoVolume';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { describe, it } from 'node:test';
+import { loadCaseById } from '@/cases';
+import { makeAfTestCase } from '@/cases/testFixtures';
+import {
+  fractionalShorteningPct,
+  lvMassDevereuxG,
+  relativeWallThickness,
+} from '@/clinical/formulas';
+import { biplaneVolume, deriveCalculations } from '@/education/report';
+import { evaluateTechnique } from '@/education/technique';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { baseInput } from '@/simulator/core/baseInput';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { nudgedControl, steerSectorInPlane } from '@/simulator/probe/pose';
+import { pixelToPolar } from '@/simulator/renderer/scanConvert';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import { extractPlaxLvEsAtTransect, extractPlaxLvotDiameter, extractPlaxLvTransect } from './autoPlax';
+import { MEASUREMENT_SPECS } from './protocol';
+import type { Measurement } from './types';
+
+function specById(id: string) {
+  const s = MEASUREMENT_SPECS.find((m) => m.id === id);
+  assert.ok(s, `Missing protocol spec for ${id}`);
+  return s;
+}
+
+function runCoreCine(
+  caseId: string | ReturnType<typeof loadCaseById>,
+  viewId: string,
+  opts?: { depthCm?: number; sectorDeg?: number; steps?: number; stepS?: number },
+) {
+  const c = typeof caseId === 'string' ? loadCaseById(caseId) : caseId;
+  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const base = baseInput();
+  const inp = {
+    ...base,
+    probe: ctrl,
+    modality: '2d' as const,
+    quality: 'low' as const,
+    rendererBackend: 'procedural' as const,
+    display: { width: 640, height: 480 },
+    settings: {
+      ...base.settings,
+      ...(opts?.depthCm !== undefined ? { depthCm: opts.depthCm } : {}),
+      ...(opts?.sectorDeg !== undefined ? { sectorDeg: opts.sectorDeg } : {}),
+    },
+  };
+  const core = new SimulatorCore(c, inp);
+  const steps = opts?.steps ?? 42;
+  const stepS = opts?.stepS ?? 0.032;
+  for (let i = 0; i < steps; i++) core.step(stepS);
+  return { core, inp, truth: computeGroundTruth(c) };
+}
+
+describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
+  it('computes Devereux LV mass, LVMI, RWT, and FS accurately and surfaces them in deriveCalculations', () => {
+    // Classic ASE reference: LVEDD 4.8 cm, IVSd 0.9 cm, LVPWd 0.9 cm, LVESD 3.0 cm, BSA 1.9 m²
+    // Devereux: 0.8 * (1.04 * (6.6³ - 4.8³)) + 0.6 = 147.8 g
+    const mass = lvMassDevereuxG(4.8, 0.9, 0.9);
+    assert.ok(Math.abs(mass - 147.8) < 0.5, `Expected Devereux mass ~147.8 g, got ${mass.toFixed(1)}`);
+    assert.ok(Math.abs(relativeWallThickness(4.8, 0.9) - 0.375) < 1e-6);
+    assert.ok(Math.abs(fractionalShorteningPct(4.8, 3.0) - 37.5) < 1e-6);
+
+    const mkLin = (id: string, value: number): Measurement => ({
+      id,
+      measurementId: id,
+      kind: 'linear',
+      label: id,
+      value,
+      units: 'cm',
+      modality: '2d',
+      sourceViewId: 'plax',
+      viewScore: 95,
+      frameId: 1,
+      phase: 0,
+      timeS: 0,
+      geometry: [
+        { x: 100, y: 100 },
+        { x: 100, y: 200 },
+      ],
+      imageQualityScore: 90,
+      userAssisted: true,
+      referenceGuidelineIds: ['ase-eacvi-chamber-2015'],
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    const derived = deriveCalculations(
+      [mkLin('ivsd', 0.9), mkLin('lv-edd', 4.8), mkLin('lvpwd', 0.9), mkLin('lv-esd', 3.0)],
+      1.9,
+    );
+    const byId = new Map(derived.map((d) => [d.id, d]));
+    assert.ok(byId.has('lv-fs'), 'expected lv-fs');
+    assert.ok(byId.has('lv-rwt'), 'expected lv-rwt');
+    assert.ok(byId.has('lv-mass'), 'expected lv-mass');
+    assert.ok(byId.has('lv-mass-index'), 'expected lv-mass-index');
+    assert.equal(byId.get('lv-fs')!.value, '38 %');
+    assert.equal(byId.get('lv-rwt')!.value, '0.38');
+  });
+
+  it('extracts all 7 PLAX linear dimensions accurately with valid technique across normal, HFrEF, HCM, and severe AS', () => {
+    const cases = [
+      'normal-excellent-window',
+      'hfref-severe-mr',
+      'hocm-sam',
+      'aortic-stenosis-severe',
+    ] as const;
+
+    for (const caseId of cases) {
+      const { core, inp, truth } = runCoreCine(caseId, 'plax');
+      try {
+        let resp = core.request({ kind: 'autoPlax' });
+        if (resp?.kind === 'autoPlax' && resp.result.ok && resp.result.aorticRootClipped) {
+          core.setInput({ ...inp, settings: { ...inp.settings, sectorDeg: 100 } });
+          for (let i = 0; i < 42; i++) core.step(0.032);
+          resp = core.request({ kind: 'autoPlax' });
+        }
+        assert.ok(
+          resp && resp.kind === 'autoPlax' && resp.result.ok,
+          `${caseId}: autoPlax should succeed, got ${JSON.stringify(resp)}`,
+        );
+        const res = resp.result;
+        assert.equal(new Set(res.calipers.map(c => c.beatIndex)).size, 1, caseId + ': TD y TS en latidos distintos');
+        const byId = new Map(res.calipers.map((c) => [c.measurementId, c]));
+
+        for (const expectedId of [
+          'ivsd',
+          'lv-edd',
+          'lvpwd',
+          'lv-esd',
+          'lvot-diameter',
+          'aortic-root',
+          'la-ap',
+        ] as const) {
+          const cal = byId.get(expectedId);
+          assert.ok(cal, `${caseId}: missing PLAX caliper ${expectedId}`);
+
+          // Verify zero invalid technique findings for every committed caliper
+          const spec = specById(expectedId);
+          const tech = evaluateTechnique(spec, {
+            modality: cal.acquisition.modality,
+            viewId: cal.viewId,
+            viewScore: cal.viewScore,
+            phase: cal.phase,
+            phaseMarks: cal.acquisition.phaseMarks,
+            gate: null,
+            segmentStructures: cal.segmentStructures,
+            segmentEndsOutside: cal.segmentEndsOutside,
+            userAssisted: true,
+          });
+          const invalids = tech.findings.filter((f) => f.level === 'invalid');
+          assert.equal(
+            invalids.length,
+            0,
+            `${caseId}/${expectedId}: invalid technique findings: ${invalids.map((f) => f.message).join('; ')}`,
+          );
+        }
+
+        // Compare every PLAX dimension against case ground truth within clinical ASE tolerances
+        const checkTol = (id: keyof typeof expectedTruth, tolPct: number) => {
+          const measured = byId.get(id)!.valueCm;
+          const target = expectedTruth[id];
+          const errPct = (Math.abs(measured - target) / target) * 100;
+          assert.ok(
+            errPct <= tolPct,
+            `${caseId}/${id}: measured ${measured.toFixed(2)} cm vs truth ${target.toFixed(2)} cm (err ${errPct.toFixed(1)}% > ${tolPct}%)`,
+          );
+        };
+        const expectedTruth = {
+          ivsd: truth.lv.ivsdCm,
+          'lv-edd': truth.lv.eddCm,
+          lvpwd: truth.lv.lvpwdCm,
+          'lv-esd': truth.lv.esdCm,
+          'lvot-diameter': truth.lvot.diameterCm,
+          'aortic-root': truth.aorta.sinusCm,
+          'la-ap': truth.la.apDiameterCm,
+        } as const;
+
+        checkTol('ivsd', 15);
+        checkTol('lv-edd', 10);
+        checkTol('lvpwd', 15);
+        checkTol('lv-esd', 12);
+        checkTol('lvot-diameter', 12);
+        checkTol('aortic-root', 10);
+        // HFrEF's canonical 2D PLAX slice is anatomically clipped posteriorly by the descending aorta (~3.9 cm vs 4.7 cm 3D AP)
+        checkTol('la-ap', caseId === 'hfref-severe-mr' ? 20 : 12);
+
+        // Verify ASE same-orientation rule: IVSd, LVEDD, LVPWd, and LVESD share the exact same perpendicular axis (<= 1° diff)
+        const angleOf = (id: 'ivsd' | 'lv-edd' | 'lvpwd' | 'lv-esd') => {
+          const cal = byId.get(id)!;
+          return (Math.atan2(cal.bPx.y - cal.aPx.y, cal.bPx.x - cal.aPx.x) * 180) / Math.PI;
+        };
+        const edAng = angleOf('lv-edd');
+        for (const id of ['ivsd', 'lvpwd', 'lv-esd'] as const) {
+          const diff = Math.abs(angleOf(id) - edAng);
+          assert.ok(
+            diff <= 1.0,
+            `${caseId}: ${id} angle differs from lv-edd by ${diff.toFixed(2)}° (expected strictly parallel)`,
+          );
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('measures the subvalvular blood in HFrEF on the same mesosystolic frame at two sector widths', () => {
+    const readings: number[] = [];
+    for (const sectorDeg of [80, 100]) {
+      const { core, inp, truth } = runCoreCine('hfref-severe-mr', 'plax', { sectorDeg });
+      try {
+        const result = core.request({ kind: 'autoPlax' });
+        assert(result?.kind === 'autoPlax' && result.result.ok);
+        const cal = result.result.calipers.find(c => c.measurementId === 'lvot-diameter');
+        assert(cal && Math.abs(cal.valueCm / truth.lvot.diameterCm - 1) < 0.08);
+        readings.push(cal.valueCm);
+        core.setInput({ ...inp, frozen: true, cineOffset: cal.offset });
+        const hud = core.step(0.04);
+        assert(hud && hud.phase === cal.phase && hud.beatIndex === cal.beatIndex);
+        for (const fraction of [0.08, 0.25, 0.5, 0.75, 0.92]) {
+          const x = cal.aPx.x + fraction * (cal.bPx.x - cal.aPx.x);
+          const y = cal.aPx.y + fraction * (cal.bPx.y - cal.aPx.y);
+          const polar = pixelToPolar(cal.sector, x, y);
+          const sample = core.request({ kind: 'probePoint', rCm: polar.rCm, thetaRad: polar.thetaRad });
+          assert(sample?.kind === 'probePoint' && sample.point.tissue === Tissue.Blood);
+          if (fraction === 0.5) assert(sample.point.rootT !== null && sample.point.rootT < -0.1);
+        }
+        const { structure, polar } = hud;
+        const native = extractPlaxLvotDiameter(structure, polar);
+        assert(native && Math.abs(native.lengthCm - cal.valueCm) < 1e-6);
+        for (const [lumen, wall] of [[5, 50], [20, 125], [65, 245], [140, 255]] as const) {
+          const gain = Uint8ClampedArray.from(structure, s => s === Structure.Lvot || s === Structure.LvCavity ? lumen : wall);
+          assert.deepEqual(extractPlaxLvotDiameter(structure, polar, gain), native);
+        }
+        assert.equal(extractPlaxLvotDiameter(structure, polar, new Uint8ClampedArray(structure.length).fill(255)), null);
+        const absent = Uint8Array.from(structure, s => s === Structure.AorticValve ? Structure.AorticRoot : s);
+        assert.equal(extractPlaxLvotDiameter(absent, polar), null);
+        const midDepth = (native.a.y + native.b.y) / 2;
+        const oneCusp = Uint8Array.from(structure, (s, index) => {
+          if (s !== Structure.AorticValve) return s;
+          const theta = ((Math.floor(index / polar.samples) + 0.5) / polar.lines - 0.5) * polar.sectorRad;
+          const radius = ((index % polar.samples) + 0.5) * polar.depthCm / polar.samples;
+          return radius * Math.cos(theta) > midDepth ? s : Structure.AorticRoot;
+        });
+        assert(oneCusp.includes(Structure.AorticValve));
+        assert.equal(extractPlaxLvotDiameter(oneCusp, polar), null);
+        const anonymous = Uint8Array.from(structure, s => s === Structure.Lvot ? Structure.LvCavity : s);
+        assert.equal(extractPlaxLvotDiameter(anonymous, polar), null);
+      } finally {
+        core.dispose();
+      }
+    }
+    assert(Math.max(...readings) - Math.min(...readings) < 0.08);
+  });
+
+  it('withholds an eccentric TSVI chord after a measured fan and reacquires the current diameter on return', () => {
+    const { core, inp } = runCoreCine('pericardial-effusion-tamponade', 'plax', {sectorDeg:100, steps:39, stepS:1/15});
+    const read = () => {
+      const answer = core.request({kind:'autoPlax'});
+      assert(answer?.kind === 'autoPlax' && answer.result.ok);
+      return answer.result;
+    };
+    const acquire = (tilt: number, count: number, session = 0) => {
+      core.setInput({...inp, sessionEpoch:session, probe:nudgedControl(inp.probe,tilt,0)});
+      for (let i = 0; i < count; i++) core.step(1 / 15);
+    };
+    try {
+      const centre = read();
+      assert.equal(centre.lvotSweep?.status, 'single');
+      const original = centre.calipers.find(c => c.measurementId === 'lvot-diameter')!;
+      acquire(4, 37);
+      const chord = read();
+      assert.equal(chord.lvotLimit, 'eccentric');
+      assert((chord.lvotSweep?.cut.beats ?? 0) >= 2 && (chord.lvotSweep?.wider?.beats ?? 0) >= 2);
+      assert(!chord.calipers.some(c => c.measurementId === 'lvot-diameter'));
+      assert(chord.calipers.some(c => c.measurementId === 'lv-edd'));
+      acquire(0, 37);
+      const returned = read();
+      assert.equal(returned.lvotSweep?.status, 'partial');
+      const restored = returned.calipers.find(c => c.measurementId === 'lvot-diameter')!;
+      assert(restored.frameId > original.frameId && Math.abs(restored.valueCm - original.valueCm) < 0.13);
+      acquire(4, 37, 1);
+      const isolated = read();
+      assert.equal(isolated.lvotSweep?.status, 'single');
+      assert(isolated.calipers.some(c => c.measurementId === 'lvot-diameter'));
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('withholds the root at a cut sector edge and recovers both walls on a newly acquired wide beat', () => {
+    const { core, inp, truth } = runCoreCine('normal-excellent-window', 'plax', { sectorDeg: 80 });
+    try {
+      const narrow = core.request({ kind: 'autoPlax' });
+      assert(narrow?.kind === 'autoPlax' && narrow.result.ok);
+      assert.equal(narrow.result.aorticRootClipped, true);
+      assert(!narrow.result.calipers.some(c => c.measurementId === 'aortic-root'));
+      assert(narrow.result.calipers.some(c => c.measurementId === 'lv-edd'));
+
+      core.setInput({ ...inp, settings: { ...inp.settings, sectorDeg: 100 } });
+      core.step(0.032);
+      const early = core.request({ kind: 'autoPlax' });
+      assert(early?.kind === 'autoPlax' && !early.result.ok);
+      assert.equal(early.result.reason, 'incomplete-cycle');
+
+      for (let i = 0; i < 42; i++) core.step(0.032);
+      const wide = core.request({ kind: 'autoPlax' });
+      assert(wide?.kind === 'autoPlax' && wide.result.ok);
+      assert(!wide.result.aorticRootClipped);
+      const root = wide.result.calipers.find(c => c.measurementId === 'aortic-root');
+      assert(root && Math.abs(root.valueCm - truth.aorta.sinusCm) <= 0.1 * truth.aorta.sinusCm);
+      assert.equal(new Set(wide.result.calipers.map(c => c.beatIndex)).size, 1);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('keeps the Rodero sinus diameter transverse when shifting the sector off the ascending-aorta centroid', async () => {
+    const c = loadCaseById('normal-excellent-window');
+    const input = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    input.settings = { ...input.settings, depthCm: 16, sectorDeg: 100 };
+    const core = new SimulatorCore(c, input, {
+      fetchAsset: async path => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
+    });
+    try {
+      await core.roderoReady();
+      const preset = core.request({ kind: 'canonicalControl', viewId: 'plax' });
+      assert(preset?.kind === 'canonicalControl');
+      const lengths: number[] = [];
+      const expected = computeGroundTruth(c).aorta.sinusCm;
+      for (const shift of [0, 10]) {
+        core.setInput({ ...input, probe: steerSectorInPlane(preset.control, shift) });
+        for (let i = 0; i < 42; i++) core.step(0.032);
+        const result = core.request({ kind: 'autoPlax' });
+        assert(result?.kind === 'autoPlax' && result.result.ok);
+        const root = result.result.calipers.find(cal => cal.measurementId === 'aortic-root');
+        assert(root && Math.abs(root.valueCm - expected) < 0.45);
+        lengths.push(root.valueCm);
+      }
+      const [centered, shifted] = lengths;
+      assert(centered !== undefined && shifted !== undefined && Math.abs(shifted - centered) < 0.4);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('tracks annular descent, continues past a mitral hinge and withholds an unsupported ventricular chord', () => {
+    const spec = { lines: 181, samples: 400, depthCm: 12, sectorRad: 1.4 };
+    const transect = { ox: 0.85, oy: 6, uLv: { ux: 1, uy: 0 }, pLv: { px: 0, py: 1 } };
+    function image(border: 'muscle' | 'hinge' | 'absent') {
+      const data = new Uint8Array(spec.lines * spec.samples);
+      for (let i = 0; i < spec.lines; i++) for (let j = 0; j < spec.samples; j++) {
+        const theta = ((i + 0.5) / spec.lines - 0.5) * spec.sectorRad;
+        const r = (j + 0.5) * spec.depthCm / spec.samples;
+        const x = r * Math.sin(theta), y = r * Math.cos(theta);
+        if (x < -3 || x > 1.7 || y < 3 || y > 9) continue;
+        let tissue = y < 4 ? Structure.LvWallSeptal : y < 8 ? Structure.LvCavity : Structure.LvWallLateral;
+        if (border === 'muscle' && x > 1.4 && y > 4.4 && y < 7.6) tissue = Structure.MitralAnnulus;
+        if ((border === 'absent' || (border === 'hinge' && x > -0.3)) && y >= 6.5) {
+          // A single check 1.2 mm beyond the short chord encounters lateral-wall tissue.
+          tissue = y < 6.55 ? Structure.MitralAnnulus : y < 6.69 ? Structure.LvWallLateral : Structure.LaCavity;
+        }
+        data[i * spec.samples + j] = tissue;
+      }
+      return data;
+    }
+    const muscle = image('muscle');
+    const fixed = extractPlaxLvEsAtTransect(muscle, spec, transect);
+    const moving = extractPlaxLvEsAtTransect(muscle, spec, { ...transect, edAnnulusCm: 2.5 });
+    assert(fixed && moving && fixed.a.x - moving.a.x > 0.65 && fixed.a.x - moving.a.x < 1.25);
+    const measured = extractPlaxLvEsAtTransect(image('hinge'), spec, transect);
+    assert(measured && measured.a.x < -0.3 && Math.abs(measured.lengthCm - 4) <= 0.08);
+    assert.equal(extractPlaxLvEsAtTransect(image('absent'), spec, transect), null);
+  });
+
+  it('keeps the ventricular transect fixed when only the visible left atrium changes', () => {
+    const { core, inp } = runCoreCine('aortic-regurgitation-severe', 'plax');
+    try {
+      const result = core.request({ kind: 'autoPlax' });
+      assert(result?.kind === 'autoPlax' && result.result.ok);
+      core.setInput({ ...inp, frozen: true, cineOffset: result.result.edOffset, needStructure: true });
+      const frame = core.step(0);
+      assert(frame?.structure);
+      const { polar: spec, structure } = frame;
+      const before = extractPlaxLvTransect(structure, spec, true);
+      assert(before?.transect && before.cavity);
+      const depths: number[] = [];
+      structure.forEach((v, i) => { if (v === Structure.LaCavity) depths.push(i % spec.samples); });
+      depths.sort((a, b) => a - b);
+      const median = depths[Math.floor(depths.length / 2)]!;
+      const smallerAtrium = structure.map((v, i) =>
+        v === Structure.LaCavity && i % spec.samples > median ? Structure.LaWall : v);
+      assert.notDeepEqual(smallerAtrium, structure);
+      assert.deepEqual(extractPlaxLvTransect(smallerAtrium, spec, true), before);
+    } finally { core.dispose(); }
+  });
+
+  it('uses the last systolic frame before mitral opening when the next, closer frame already shows filling', () => {
+    const { core } = runCoreCine('hfref-severe-mr', 'plax', { steps: 0 });
+    try {
+      let measured = 0;
+      for (let i = 1; i <= 50; i++) {
+        core.step(1 / 15);
+        if (i < 20 || i % 3) continue;
+        const reply = core.request({ kind: 'autoPlax' });
+        assert(reply?.kind === 'autoPlax' && reply.result.ok);
+        const c = reply.result.calipers.find(cal => cal.measurementId === 'lv-esd');
+        assert(c && c.phase <= c.acquisition.phaseMarks.mitralOpen);
+        measured++;
+      }
+      assert.equal(measured, 10);
+    } finally { core.dispose(); }
+  });
+
+  it('takes the PLAX diameters from one irregular RR interval and its own ejection markers', () => {
+    const { core } = runCoreCine(makeAfTestCase(), 'plax', { steps: 80, stepS: 0.035 });
+    try {
+      const reply = core.request({ kind: 'autoPlax' });
+      assert(reply?.kind === 'autoPlax' && reply.result.ok);
+      const { calipers } = reply.result;
+      assert.equal(new Set(calipers.map(c => c.beatIndex)).size, 1);
+      assert.equal(new Set(calipers.map(c => c.rrS)).size, 1);
+      assert.deepEqual(new Set(calipers.map(c => c.phaseBucket)), new Set(['ed', 'mid-systole', 'es']));
+      for (const c of calipers) {
+        const marks = c.acquisition.phaseMarks;
+        const target = c.phaseBucket === 'ed' ? 0 : c.phaseBucket === 'es' ? marks.endSystole
+          : marks.ejectionStart + 0.42 * (marks.ejectionEnd - marks.ejectionStart);
+        assert.ok(Math.abs(c.phase - target) <= 0.1);
+      }
+    } finally { core.dispose(); }
+  });
+
+  it('rejects autoPlax cleanly on A4C and on non-2D Doppler modalities', () => {
+    const { core, inp } = runCoreCine('normal-excellent-window', 'a4c');
+    try {
+      const a4cRes = core.request({ kind: 'autoPlax' });
+      assert.ok(a4cRes && a4cRes.kind === 'autoPlax' && !a4cRes.result.ok);
+      assert.equal(a4cRes.result.reason, 'not-plax');
+
+      core.setInput({ ...inp, modality: 'pw' });
+      core.step(0.04);
+      const pwRes = core.request({ kind: 'autoPlax' });
+      assert.ok(pwRes && pwRes.kind === 'autoPlax' && !pwRes.result.ok);
+      assert.equal(pwRes.result.reason, 'wrong-modality');
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('measures both atria at the held angle when a slightly earlier tilt has the closest valve phase', () => {
+    const { core, inp } = runCoreCine('normal-excellent-window', 'a4c', { depthCm: 18, sectorDeg: 100, steps: 0 });
+    const acquire = (tilt: number, frames: number) => {
+      core.setInput({ ...inp, probe: nudgedControl(inp.probe, tilt, 0) });
+      for (let i = 0; i < frames; i++) core.step(1 / 15);
+    };
+    try {
+      acquire(0, 43);
+      acquire(4, 39);
+      for (let angle = 4; angle > -4; angle--) acquire(angle, 1);
+      acquire(-4, 39);
+      for (const kind of ['autoLaVolume', 'autoRaArea'] as const) {
+        const reply = core.request({ kind });
+        assert((reply?.kind === 'autoLaVolume' || reply?.kind === 'autoRaArea') && reply.result.ok);
+        assert.deepEqual(reply.result.acquisition.probe, nudgedControl(inp.probe, -4, 0));
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('traces end-systolic LA volume & biplane LAVI accurately across normal, primary MR, and severe MS', () => {
+    const cases = [
+      { id: 'normal-excellent-window', depthCm: 16 },
+      { id: 'mvp-primary-mr', depthCm: 18 },
+      { id: 'mitral-stenosis-severe', depthCm: 18 },
+    ] as const;
+
+    for (const { id: caseId, depthCm } of cases) {
+      const a4cRun = runCoreCine(caseId, 'a4c', { depthCm });
+      const a2cRun = runCoreCine(caseId, 'a2c', { depthCm });
+      try {
+        const r4 = a4cRun.core.request({ kind: 'autoLaVolume' });
+        const r2 = a2cRun.core.request({ kind: 'autoLaVolume' });
+        assert.ok(
+          r4 && r4.kind === 'autoLaVolume' && r4.result.ok,
+          `${caseId} A4C: autoLaVolume should succeed, got ${JSON.stringify(r4)}`,
+        );
+        assert.ok(
+          r2 && r2.kind === 'autoLaVolume' && r2.result.ok,
+          `${caseId} A2C: autoLaVolume should succeed, got ${JSON.stringify(r2)}`,
+        );
+
+        const spec = specById('la-volume');
+        for (const [planeName, res] of [
+          ['a4c', r4.result],
+          ['a2c', r2.result],
+        ] as const) {
+          const opening = res.acquisition.phaseMarks!.mitralOpen;
+          assert.ok(res.phase <= opening && opening - res.phase < 0.06,
+            `${caseId}/${planeName}: selected ${res.phase}, mitral opening ${opening}`);
+          const tech = evaluateTechnique(spec, {
+            modality: res.acquisition.modality,
+            viewId: res.viewId,
+            viewScore: res.viewScore,
+            phase: res.phase,
+            phaseMarks: res.acquisition.phaseMarks,
+            gate: null,
+            segmentStructures: res.interiorStructures,
+            cutByDepth: res.cutByDepth,
+            userAssisted: true,
+          });
+          const invalids = tech.findings.filter((f) => f.level === 'invalid');
+          assert.equal(
+            invalids.length,
+            0,
+            `${caseId}/${planeName} LA: invalid technique findings: ${invalids.map((f) => f.message).join('; ')}`,
+          );
+        }
+
+        const mkLa = (view: 'a4c' | 'a2c', res: typeof r4.result): Measurement => ({
+          id: `la-${view}`,
+          measurementId: 'la-volume',
+          kind: 'volume',
+          label: 'Volumen de AI',
+          value: res.volumeMl,
+          units: 'mL',
+          modality: '2d',
+          sourceViewId: view,
+          viewScore: res.viewScore ?? 95,
+          frameId: res.frameId,
+          phase: res.phase,
+          timeS: res.timeS,
+          geometry: res.contourPx,
+          captureSector: res.sector,
+          derived: { areaCm2: res.areaCm2, longAxisCm: res.longAxisCm },
+          imageQualityScore: res.gainScore ?? 90,
+          userAssisted: true,
+          referenceGuidelineIds: ['ase-eacvi-chamber-2015'],
+          createdAt: '2026-01-01T00:00:00Z',
+        });
+
+        const ms = [mkLa('a4c', r4.result), mkLa('a2c', r2.result)];
+        const bi = biplaneVolume(ms, 'la-volume');
+        assert.ok(bi, `${caseId}: biplane LA volume should compute from auto A4C + A2C contours`);
+
+        const truthVol = a4cRun.truth.la.volumeMl;
+        const errPct = (Math.abs(bi.volumeMl - truthVol) / truthVol) * 100;
+        assert.ok(
+          errPct <= 20,
+          `${caseId}: biplane LA vol ${bi.volumeMl.toFixed(1)} mL (A4C ${r4.result.volumeMl.toFixed(1)}, A2C ${r2.result.volumeMl.toFixed(1)}) vs truth ${truthVol.toFixed(1)} mL (err ${errPct.toFixed(1)}%)`,
+        );
+
+        const derived = deriveCalculations(ms, a4cRun.truth.bsaM2);
+        assert.ok(derived.some((d) => d.id === 'la-volume-biplane'));
+        assert.ok(derived.some((d) => d.id === 'la-volume-index'));
+      } finally {
+        a4cRun.core.dispose();
+        a2cRun.core.dispose();
+      }
+    }
+  });
+
+  it('withholds a partial LA, then measures the visible polygon on the deeper acquisition', () => {
+    const { core, inp } = runCoreCine('hfref-severe-mr', 'a4c', { depthCm: 16 });
+    try {
+      const clipped = core.request({ kind: 'autoLaVolume' });
+      assert(clipped?.kind === 'autoLaVolume' && !clipped.result.ok);
+      assert.equal(clipped.result.reason, 'insufficient-depth');
+      core.setInput({ ...inp, settings: { ...inp.settings, depthCm: 18 } });
+      for (let i = 0; i < 24; i++) core.step(0.045);
+      const full = core.request({ kind: 'autoLaVolume' });
+      assert(full?.kind === 'autoLaVolume' && full.result.ok);
+      const r = full.result;
+      assert.equal(r.acquisition.settings.depthCm, 18);
+      assert(r.areaCm2 > 24 && r.areaCm2 < 27);
+      assert(Math.abs(polygonAreaCm2(r.contourPx, r.sector.pxPerCm) - r.areaCm2) < 1e-6);
+      core.setInput({ ...inp, frozen: true, settings: { ...inp.settings, depthCm: 18, zoom: 2 } });
+      core.step(0.04);
+      const cropped = core.request({ kind: 'autoLaVolume' });
+      assert(cropped?.kind === 'autoLaVolume' && !cropped.result.ok);
+      assert.equal(cropped.result.reason, 'display-clipped');
+
+      // Return to a depth used earlier without reacquiring ES there.
+      core.setInput(inp);
+      let shallow = core.step(0.07);
+      for (let i = 0; i < 20 && (!shallow || shallow.phase < 0.60 || shallow.phase > 0.76); i++) {
+        shallow = core.step(0.07);
+      }
+      assert(shallow?.polar.depthCm === 16 && shallow.phase >= 0.60 && shallow.phase <= 0.76);
+      core.setInput({ ...inp, settings: { ...inp.settings, depthCm: 18 } });
+      const returned = core.step(0.07);
+      assert(returned?.polar.depthCm === 18 && returned.phase > 0.65);
+      const history = core.request({ kind: 'autoLaVolume' });
+      assert(history?.kind === 'autoLaVolume' && !history.result.ok);
+      assert.equal(history.result.reason, 'incomplete-cycle');
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('rejects autoLaVolume cleanly on PLAX and CW modality', () => {
+    const { core, inp } = runCoreCine('normal-excellent-window', 'plax');
+    try {
+      const plaxRes = core.request({ kind: 'autoLaVolume' });
+      assert.ok(plaxRes && plaxRes.kind === 'autoLaVolume' && !plaxRes.result.ok);
+      assert.equal(plaxRes.result.reason, 'chamber-not-visible');
+
+      core.setInput({ ...inp, modality: 'cw' });
+      core.step(0.04);
+      const cwRes = core.request({ kind: 'autoLaVolume' });
+      assert.ok(cwRes && cwRes.kind === 'autoLaVolume' && !cwRes.result.ok);
+      assert.equal(cwRes.result.reason, 'wrong-modality');
+    } finally {
+      core.dispose();
+    }
+  });
+});

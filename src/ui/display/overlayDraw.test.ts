@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { computeSectorMapping, polarToPixel } from '@/simulator/renderer/scanConvert';
+import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
+import {
+  computeMmodeDepthTicks,
+  computeValueChipLayout,
+  hitTestMeasurementChipDelete,
+  orientationMarker,
+  VALUE_CHIP_CLOSE_WIDTH,
+  type MeasurementChipDeleteTarget,
+} from './overlayDraw';
+
+describe('orientation marker on the sector', () => {
+  const spec = polarSpecFor(DEFAULT_ACQUISITION, 'medium');
+
+  for (const invertLR of [false, true]) {
+    it(`marks the side the probe's notch images (+lateral), invertLR ${invertLR}`, () => {
+      const m = computeSectorMapping(spec, 791, 600, invertLR);
+      // the notch is the +x side of the probe: +θ in the sector (navigatorProbe.ts, pose.ts)
+      const notchSide = Math.sign(polarToPixel(m, 8, 0.3).x - m.apexX);
+      assert.equal(notchSide, invertLR ? -1 : 1, 'the inversion mirrors the image');
+      const mark = orientationMarker(m);
+      assert.equal(Math.sign(mark.x - m.apexX), notchSide, 'the dot is on the notch side');
+    });
+  }
+
+  it('mirrors across the apex with the image, at the same height', () => {
+    const plain = orientationMarker(computeSectorMapping(spec, 791, 600, false));
+    const m = computeSectorMapping(spec, 791, 600, true);
+    const mirrored = orientationMarker(m);
+    assert.equal(mirrored.x, 2 * m.apexX - plain.x);
+    assert.equal(mirrored.y, plain.y);
+  });
+
+  it('keeps the orientation marker inside the visible top border under 2× focalized zoom', () => {
+    const mZoom = computeSectorMapping(spec, 791, 600, false, 2);
+    assert.ok(mZoom.apexY < 0, '2× focalized zoom lifts apex above the top border');
+    const mark = orientationMarker(mZoom);
+    assert.ok(mark.y >= 14, `orientation marker must remain visible, got y=${mark.y}`);
+  });
+
+  it('generates clinical 1 cm minor and 5 cm major depth ticks for M-mode strips', () => {
+    const ticks = computeMmodeDepthTicks(16);
+    assert.equal(ticks.length, 16);
+    const majors = ticks.filter((t) => t.major);
+    assert.deepEqual(
+      majors.map((t) => t.label),
+      ['5 cm', '10', '15'],
+    );
+    assert.equal(ticks[0]!.major, false);
+    assert.equal(ticks[0]!.label, undefined);
+    assert.ok(Math.abs(majors[0]!.frac - 5 / 16) < 1e-6);
+  });
+});
+
+describe('measurement value chip × delete button', () => {
+  it('allocates a right-aligned close hitbox only when closable and clamps inside canvas bounds', () => {
+    const plain = computeValueChipLayout(100, 200, 150, 800, 600, false);
+    const closable = computeValueChipLayout(100, 200, 150, 800, 600, true);
+    assert.equal(plain.close, null);
+    assert.ok(closable.close !== null);
+    assert.equal(
+      closable.chip.right - closable.chip.left,
+      plain.chip.right - plain.chip.left + VALUE_CHIP_CLOSE_WIDTH,
+    );
+    assert.equal(closable.close!.right, closable.chip.right);
+    assert.equal(closable.close!.left, closable.chip.right - VALUE_CHIP_CLOSE_WIDTH);
+
+    const nearRight = computeValueChipLayout(180, 760, 150, 800, 600, true);
+    assert.ok(nearRight.chip.right <= 798, 'chip + × button must stay inside right canvas edge');
+  });
+
+  it('hit-tests the topmost × target and ignores clicks on the text area outside ×', () => {
+    const t1: MeasurementChipDeleteTarget = {
+      measurementId: 'm-1',
+      left: 220,
+      top: 100,
+      right: 238,
+      bottom: 120,
+      chipLeft: 100,
+      chipTop: 100,
+      chipRight: 238,
+      chipBottom: 120,
+    };
+    const t2: MeasurementChipDeleteTarget = {
+      measurementId: 'm-2',
+      left: 225,
+      top: 102,
+      right: 243,
+      bottom: 122,
+      chipLeft: 110,
+      chipTop: 102,
+      chipRight: 243,
+      chipBottom: 122,
+    };
+    assert.equal(hitTestMeasurementChipDelete({ x: 150, y: 110 }, [t1, t2]), null);
+    assert.equal(hitTestMeasurementChipDelete({ x: 222, y: 110 }, [t1]), 'm-1');
+    assert.equal(hitTestMeasurementChipDelete({ x: 230, y: 110 }, [t1, t2]), 'm-2');
+    assert.equal(hitTestMeasurementChipDelete({ x: 245, y: 110 }, [t1, t2], 3), 'm-2');
+    assert.equal(hitTestMeasurementChipDelete({ x: 255, y: 110 }, [t1, t2], 3), null);
+  });
+});

@@ -1,0 +1,743 @@
+import { buildChordae } from './chordae';
+import { radiusPreservingSeptalVolume } from './septalVolume';
+import { buildAorticExtension, type AorticExtension } from './aorticExtension';
+import type { CycleState } from '@/simulator/cardiac-cycle/cycleModel';
+import { Structure } from './tissue';
+import { smin } from './sdf';
+import { fitOpenRotation, openProfile } from './openLeafletFit';
+import {
+  allocLvProfileTable,
+  axialWallFactor,
+  buildLvProfile,
+  lvCavityRadius,
+  lvCavitySdf,
+  lvNeckGain,
+  lvRadialOffsetFactor,
+  solveThickening,
+  type LvProfileTable,
+} from './lvShape';
+import {
+  AORTIC_ROOT_WALL_CM,
+  buildAorticValve,
+  rootRadiusAt,
+  type AorticValve,
+  type RootProfile,
+} from './aorticValve';
+import { ROOT_TUBE_END_T, rootBend } from './classify/root';
+import {
+  buildMitralValve,
+  fitOpenLeaflets,
+  rheumaticDomingFactor,
+  mitralInflowSdf,
+  MV_SYSTOLIC_SHORTENING,
+  papillaryTether,
+  type MitralValve,
+} from './mitralValve';
+import { MITRAL_CENTRE_X, ROOT_EXCURSION, PV_ROOT_EXCURSION } from './heartFrame';
+import {
+  TWO_PI,
+  buildCuspChains,
+  buildProfile,
+  skirtOffset,
+  skirtOffsetAt,
+  skirtBumpAt,
+  TV_BUMP_N,
+  TV_BUMP_PHI0,
+  TV_BUMP_STEP_RAD,
+  type SkirtDesc,
+  TV_SYSTOLIC_SHORTENING,
+  tvShortening,
+} from './valveSkirt';
+import { meanWallThicknessCm, septalCrestFactor, septalShiftAt, wallThicknessAt } from './lvWall';
+import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
+import { rvFloorZ, rvInflowSdf, rvRadialState, rvRadii } from './rv';
+import { anchorsCached } from './anchors';
+import type { HeartModel } from './heartModel';
+
+/** Scratch for the RV radii queried by the pose solver (single-threaded). */
+const rvRad = new Float64Array(4);
+
+export { TV_SYSTOLIC_SHORTENING };
+/**
+ * Shape of the tricuspid annulus (decision 138). It is a saddle whose high, most atrial points lie at the anteroseptal
+ * commissure and the posterolateral region and whose low points are anterolateral and posteroseptal, about 5 mm from
+ * high to low (`fukuda-ta-2006`, `malinowski-ta-2019`, `muraru-ta-2022` in docs/REFERENCES.md).
+ * Until decision 138 the model's saddle was 1.5 mm high with its high points anterior and posterior. Azimuths are around
+ * the annulus centre in the heart frame: 0 septal (+x), π/2 anterior (+y).
+ */
+export const TV_SADDLE_CM = 0.5;
+export const TV_SADDLE_PHI = Math.PI / 4;
+/**
+ * Tilt of the tricuspid annulus (decision 148): its anterior rim lies TV_ANTERIOR_TILT_CM more atrial than the centre
+ * and its posterior rim, on the diaphragmatic surface, as much more apical, so the anterior half reaches toward the
+ * level of the aortic root, where the anteroseptal commissure meets the membranous septum. The septal and lateral
+ * points keep their height, and with them the apical offset of the septal hinge in the four-chamber view.
+ */
+export const TV_ANTERIOR_TILT_CM = 0.6;
+
+/**
+ * The septal and anteroseptal annulus lies on the septum (decision 224). The septal leaflet hinges on the right face of
+ * the septum and, at the anteroseptal commissure, crosses the membranous septum beneath the aortic root; the model's
+ * annulus was a circle, which left the ring 0.4-1.9 cm off the septum from 10° to 40° of its azimuth (the membranous
+ * septum lies at ~15°, the four-chamber plane at 0°), filled with right ventricular wall and later with atrium. Each
+ * pose extends the ring there to TV_BUMP_CLEAR_CM off the right ventricle's septal boundary (its inner radius), up to
+ * TV_BUMP_MAX_CM, full from 10° to 40° and half at 50°; the free wall does not move. Since decision 226 the septal hinge
+ * of the four-chamber view (0°) and the posteroseptal annulus down to −20° (half) reach the septum too: the neck of the
+ * ventricle, narrowed into the mitral annulus, moved the septum 0.18 cm away from them at their level, and they already
+ * stood 0.28 cm of ventricle off it; the septal border of the annulus now runs along the septum.
+ */
+export const TV_BUMP_CLEAR_CM = 0.1;
+export const TV_BUMP_MAX_CM = 1.8;
+// −30° … 80°
+const TV_BUMP_WINDOW = [0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0, 0, 0];
+
+/**
+ * Closed tricuspid leaflets: depth of the central coaptation below the hinges (cm) and the profile's vertex fractions.
+ * PR 173 moved the inner vertices toward the coaptation and up (reach 0.36/0.71 → 0.38/0.74, depth 0.30/0.62 →
+ * 0.27/0.59): up to 0.6 mm, on 1,658 samples of the canonical planes (decision 338). Neither profile has a reference.
+ */
+const TV_TENTING_CM = 0.3;
+const TV_CLOSED_REACH = [0.38, 0.74, 1];
+const TV_CLOSED_DEPTH = [0.27, 0.59, 1];
+
+/** Per-frame deformation parameters derived from the cycle state (computed once per frame). */
+export interface HeartPose extends ChamberPose {
+  aorta: AorticExtension;
+}
+
+/** Mechanics and valves before the neighbouring vessels are placed. */
+export interface ChamberPose {
+  state: CycleState;
+  zAnn: number; // annulus displacement toward apex (cm)
+  /** Maximal cavity radius now (lateral) and the polar table of the cavity surface (lvShape.ts). */
+  rMax: number;
+  prof: LvProfileTable;
+  /** Systolic wall-thickening factor from wall-volume conservation (1 at end diastole). */
+  thickK: number;
+  lengthNow: number;
+  radialScale: number; // rMax / rMax at ED
+  longScale: number; // lengthNow / length at ED
+  /** Papillary muscles as round cones [ax,ay,az,bx,by,bz,ra,rb] × 2 (anterolateral, posteromedial), current frame. */
+  paps: Float64Array;
+  /** RV anterior papillary muscle (round cone, 8 floats), current frame. */
+  rvPap: Float64Array;
+  mvAngleAnt: number; // anterior leaflet angle (rad) in y–z plane from +z toward −y
+  mvAnglePost: number;
+  tvAngleAnt: number;
+  tvAnglePost: number;
+  rvScale: number;
+  rvRadialTvZ?: number; // navigator-only damping of RV radial contraction
+  tvZ: number; // tricuspid annulus displacement (TAPSE)
+  pvZ: number; // outflow tract and pulmonary root displacement along the heart axis (decision 111)
+  ivcCollapse: number; // inferior vena cava collapse this frame (fraction of its diameter; follows free breathing, decision 113)
+  laBooster: number; // atrial contraction radial scale (1 = none)
+  effusion: number;
+  /** Tamponade signs this frame: RV free-wall inward collapse (0..1), RA collapse (0..1) and heart swing (cm, x). */
+  rvCollapse: number;
+  raCollapse: number;
+  swingX: number;
+  /** Interventricular septal flattening amplitude (cm) toward the LV. */
+  septalShiftCm: number;
+  /** Precomputed per-frame valve geometry (avoids trig per sample). */
+  valves: ValveGeometry;
+}
+
+export interface ValveGeometry {
+  /** Mitral apparatus: D-shaped annulus on the aortomitral curtain, a fan of fibres per leaflet (decision 76). */
+  mitral: MitralValve;
+  /**
+   * Tricuspid leaflets as revolution "skirts" hanging from the annulus ring: a 2D profile (ρ, z) polyline per leaflet
+   * zone blended by azimuth around the ring, so long-axis views cut hinged leaflets and short-axis views the orifice.
+   */
+  tv: SkirtDesc;
+  /** Aortic cusps as pockets on the sinus wall (decision 79), and the root profile they hang from. */
+  aortic: AorticValve;
+  root: RootProfile;
+  cuspCount: number;
+  /** Chord segments and their enclosing AABB, in heart-local centimetres. */
+  chordae: Float64Array;
+  chordaeBounds: number[];
+  /** Pulmonary cusps: three 2-segment chains on the trunk axis (same layout as the aortic ones). */
+  pvSegs: Float64Array;
+  pvWidths: Float64Array;
+  pvHalf: number;
+  pvSegLen: number;
+  pvThickness: number;
+  /** Tricuspid annulus ring (torus, axis z): [cx,cy,cz,R]. */
+  tvRing: [number, number, number, number];
+}
+
+/** Early-diastolic RV free-wall collapse window (tamponade): after the semilunar valves close, until the ventricle relaxes. */
+const RV_COLLAPSE_CLOSURE = 0.25;
+function rvCollapseWindow(state: CycleState): number {
+  // early diastole (decision 269): from the closure of the semilunar valves, while the ventricle is still contracted,
+  // until it relaxes as it fills. A window fixed at 0.5 of the cycle fell inside the ejection whenever the heart rate
+  // stretched systole (the tamponade's ends at 0.57): the free wall collapsed while the aortic valve was open.
+  // the aortic valve's last quarter of closing stands for the closure of both semilunar valves
+  if (state.rvRelaxationWindow !== undefined) return state.rvRelaxationWindow * state.contraction;
+  const a = Math.min(1, state.avOpen / RV_COLLAPSE_CLOSURE);
+  return (1 - a * a * (3 - 2 * a)) * state.contraction;
+}
+/** Late-diastolic / early-systolic RA collapse window (tamponade). */
+function raCollapseWindow(state: CycleState): number {
+  const p = state.phase;
+  const d = Math.min(Math.abs(p - 0.02), Math.abs(p - 1.02));
+  return Math.exp(-(d * d) / (2 * 0.06 * 0.06));
+}
+
+/**
+ * Signed distance (cm, negative inside) of the cavity the open mitral leaflets are kept inside (fitOpenLeaflets): the
+ * ventricle and its inflow column. The open leaflets swing apically into the ventricle, so the annular plane that clips
+ * the profile is not a wall here; the septum is where the classifier puts it, flattened toward the LV by a
+ * pressure-loaded RV. The papillary muscles were walls too, 3.5 mm thick (decision 225): a muscle tip just inward of a
+ * fibre's wall-limited position split its clear rotations in two and the free edge hopped between them, up to 2.3 cm per
+ * 1/256 of the cycle (openLeafletFit.ts), and the leaflets still entered the muscles in four cases, up to 3.5 mm. Kept
+ * off the wall alone, no leaflet reaches a muscle in ten cases; the free edges of the pulmonary hypertension case and of
+ * the elongated anterior leaflet of the HOCM case touch the tip of the posteromedial muscle, where their chordae insert,
+ * 0.3 and 1.8 mm deep.
+ */
+export function lvInflowCavitySdf(
+  m: HeartModel,
+  hp: Pick<ChamberPose, 'prof' | 'zAnn' | 'lengthNow' | 'septalShiftCm'>,
+  mv: MitralValve,
+  x: number,
+  y: number,
+  z: number,
+): number {
+  const xs =
+    x -
+    septalShiftAt(
+      hp.septalShiftCm,
+      Math.atan2(y, x),
+      Math.min(1, Math.max(0, (z - hp.zAnn) / Math.max(hp.lengthNow, 1))),
+    );
+  return smin(lvCavitySdf(hp.prof, m.lv.shape.ratio, xs, y, z), mitralInflowSdf(x, y, z, mv), 0.3);
+}
+
+export function computeHeartPose(m: HeartModel, state: CycleState): HeartPose {
+  const pose = computeChamberPose(m, state);
+  return { ...pose, aorta: buildAorticExtension(m, pose) };
+}
+
+/** Cavity radius (cm) of the volume over the length, every wall normal: V = π·ratio·R0²·L·∫g² over the bullet profile. */
+function lvVolumeRadius(m: HeartModel, volumeMl: number, lengthNow: number): number {
+  const sh = m.lv.shape;
+  return Math.sqrt(Math.max(volumeMl, 5) / (Math.PI * sh.ratio * Math.max(lengthNow, 1) * sh.I));
+}
+
+/**
+ * Radius (cm) of the walls that move normally when the cavity of every wall normal would have radius `r0`: regional
+ * wall-motion abnormalities hold their walls toward the end-diastolic radius, and the remaining segments contract more
+ * (compensatory hyperkinesia) so that the cavity volume still follows the tables, R²·(1 − F) + F·R_ED² = R0², F the
+ * area-weighted share of the excursion withheld (regionalMeanFraction). `r0` itself when there is none.
+ */
+function compensatedLvRadius(m: HeartModel, r0: number): number {
+  const F = Math.min(0.6, m.regionalMeanFrac);
+  const rEd = m.lv.rMax;
+  return r0 < rEd && F > 0
+    ? Math.max(0.5, Math.sqrt(Math.max(0.25, (r0 * r0 - F * rEd * rEd) / (1 - F))))
+    : r0;
+}
+
+/**
+ * How much faster the walls that move normally go than they would with every wall normal, at the volume and length of
+ * the moment: dR/dR0 of the compensation above (R0 / ((1 − F)·R) between its bounds), 1 without regional abnormalities.
+ * The tissue velocity of TDI and Color clutter scales its radial rate by it (regurgitantJets.ts), so the remote walls
+ * move as fast as the classifier draws them. Without it, in the inferior infarction the drawn mid-wall of the remote
+ * walls went 1.16-1.44 times faster than the TDI at mid-ejection (0.80-1.02 in the normal heart).
+ */
+export function lvCompensationGain(m: HeartModel, volumeMl: number, lengthNow: number): number {
+  const r0 = lvVolumeRadius(m, volumeMl, lengthNow);
+  const h = 1e-3;
+  return (compensatedLvRadius(m, r0 + h) - compensatedLvRadius(m, r0 - h)) / (2 * h);
+}
+
+/**
+ * Dynamic RV pressure-overload septal flattening (D-sign): residual diastolic flattening
+ * intensifies during systole as RV pressure peaks (`contraction` 0 -> 1), while LV cavity volume
+ * stays conserved via `radiusPreservingSeptalVolume`. Automatically synced to GPU via `SEPTAL_SHIFT`.
+ */
+export function dynamicSeptalShiftCm(septalFlattening: number, contraction: number): number {
+  if (!(septalFlattening > 0)) return 0;
+  return septalFlattening * 0.9 * (0.72 + 0.42 * Math.max(0, Math.min(1, contraction)));
+}
+
+export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPose {
+  const { lv } = m;
+  const sh = lv.shape;
+  const tamp = m.anatomy.pericardium.tamponade;
+  const long = state.longitudinal;
+  const zAnn = m.physiology.mapseCm * long;
+  const lengthNow = lv.lengthCm - zAnn; // apex fixed at z = L
+  // the normal walls' radius from the volume tables, compensating for the excursion regional abnormalities withhold
+  const unflattenedRadius = compensatedLvRadius(m, lvVolumeRadius(m, state.lvVolumeMl, lengthNow));
+  const septalShiftCm = dynamicSeptalShiftCm(m.anatomy.rv.septalFlattening, state.contraction);
+  const annulusRadius =
+    (m.anatomy.mitral.annulusDiameterCm / 2) * (1 - MV_SYSTOLIC_SHORTENING * state.contraction);
+  const rMax = radiusPreservingSeptalVolume(
+    sh,
+    unflattenedRadius,
+    lengthNow,
+    annulusRadius,
+    MITRAL_CENTRE_X,
+    septalShiftCm,
+  );
+  // the neck narrows laterally into the annulus as it is now (decision 226)
+  const prof = buildLvProfile(
+    sh,
+    rMax,
+    lengthNow,
+    zAnn,
+    allocLvProfileTable(),
+    lvNeckGain(
+      sh,
+      rMax,
+      (m.anatomy.mitral.annulusDiameterCm / 2) * (1 - MV_SYSTOLIC_SHORTENING * state.contraction),
+    ),
+    MITRAL_CENTRE_X,
+  );
+  // incompressible myocardium: the thickening factor keeps the shell volume of the end-diastolic wall (its mean
+  // thickness around the circumference, as lvGeometryFromVolume measured it)
+  const tBase = meanWallThicknessCm(lv.ivsd, lv.lvpwd);
+  const tMean = (zeta: number): number => tBase * axialWallFactor(zeta, lv.apexT / tBase);
+  // The traced end-diastolic cavity (the volume tables follow the ASE tracing convention) includes the
+  // blood among the trabeculae; in systole that trabecular layer compacts against the wall, so the
+  // apparent wall gains ~12 % of the shell volume on top of mass conservation of the compact wall.
+  const thickK = solveThickening(
+    prof,
+    sh.ratio,
+    tMean,
+    lv.wallVolumeMl * (1 + 0.12 * state.contraction),
+  );
+  const radialScale = rMax / lv.rMax;
+  const longScale = lengthNow / lv.lengthCm;
+  const open = state.mvOpen;
+  const maxOpen = (m.anatomy.mitral.maxOpeningDeg * Math.PI) / 180;
+  const sam = m.anatomy.mitral.samSeverity;
+  const openScale = maxOpen / 1.22;
+  // Mitral leaflets as 3-segment chains. Closed: bodies bow toward the LA, tips point apically to the
+  // coaptation. Open: the anterior leaflet whips toward the septum, the posterior toward the wall.
+  const samShift = sam * 0.9 * state.contraction; // SAM: anterior leaflet drifts outward (toward the LVOT/septum) in systole
+  // angles from +z (apical) toward inward (−ρ); positive = pointing to the orifice centre
+  const antClosed = [1.2 - samShift, 1.1 - samShift, 0.8 - samShift];
+  const antOpen = [-0.61 * openScale, -0.7 * openScale, -0.79 * openScale];
+  const prol = m.anatomy.mitral.prolapse;
+  // prolapse: the closed leaflet body billows beyond the annular plane into the LA (angles beyond π/2 point basally)
+  const postClosed = [1.05 + 1.1 * prol, 0.85 + 1.5 * prol, 0.6 + 1.7 * prol];
+  const postOpen = [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
+  const mvAngleAnt = antClosed[1]! + (antOpen[1]! - antClosed[1]!) * open;
+  const mvAnglePost = postClosed[1]! + (postOpen[1]! - postClosed[1]!) * open;
+  const tvAngleAnt = -1.0 + (0.6 + 1.0) * state.tvOpen;
+  const tvAnglePost = 0.8 + (-0.7 - 0.8) * state.tvOpen;
+  const A = anchorsCached(m);
+  const cusps = m.anatomy.aorticValve.bicuspid ? 2 : 3;
+  const tvZ = m.physiology.tapseCm * state.rvLongitudinal;
+  const pvZ = PV_ROOT_EXCURSION * zAnn;
+  const rvCollapse = tamp * rvCollapseWindow(state);
+  // papillary tips (the apices of the cones built below): about halfway to the axis at 40% of the ventricle's length
+  const papTip = (paz: number): [number, number, number] => {
+    const zt = zAnn + A.papZetaTip * lengthNow;
+    const rt = lvCavityRadius(sh, prof, paz, zt) * A.papTipFrac;
+    return [rt * Math.cos(paz), rt * Math.sin(paz), zt];
+  };
+  const tipAL = papTip(A.papAzAL),
+    tipPM = papTip(A.papAzPM);
+  // papillary muscles: round cones rooted inside the wall (level ζb) leaning into the cavity toward the
+  // annulus (tip at level ζt, about halfway to the axis); they move with the wall and thicken in systole
+  const paps = new Float64Array(16);
+  const papAz = [A.papAzAL, A.papAzPM];
+  for (let i = 0; i < 2; i++) {
+    const paz = papAz[i]!;
+    const zb = zAnn + A.papZetaBase * lengthNow;
+    const rb = lvCavityRadius(sh, prof, paz, zb) + 0.25;
+    const tip = i === 0 ? tipAL : tipPM;
+    const grow = 0.9 + 0.3 * state.contraction;
+    paps.set(
+      [
+        rb * Math.cos(paz),
+        rb * Math.sin(paz),
+        zb,
+        tip[0],
+        tip[1],
+        tip[2],
+        A.papR * grow,
+        A.papR * 0.65 * grow,
+      ],
+      i * 8,
+    );
+  }
+  // the curtain (anterior annulus) is fibrous continuity with the aortic root, which descends a little less than the
+  // ventricular base: the anterior hinge follows it so the anterior leaflet stays attached to the root through the cycle.
+  // Each papillary muscle whose tip lies beyond the reach of its chordae pulls the coaptation apically, measured to the
+  // anterior (fibrous) annulus, as the tethering distance of functional mitral regurgitation is (decision 225).
+  const toAv = Math.hypot(A.avCenter.x - A.mvCenter.x, A.avCenter.y - A.mvCenter.y);
+  const antAnnX = A.mvCenter.x + (A.mvR * (A.avCenter.x - A.mvCenter.x)) / toAv,
+    antAnnY = A.mvCenter.y + (A.mvR * (A.avCenter.y - A.mvCenter.y)) / toAv,
+    antAnnZ = ROOT_EXCURSION * zAnn;
+  const mitral = buildMitralValve(
+    A.mvCenter.x,
+    A.mvCenter.y,
+    zAnn,
+    A.mvR,
+    A.avCenter.x - A.mvCenter.x,
+    A.avCenter.y - A.mvCenter.y,
+    m.anatomy.mitral,
+    open,
+    state.contraction,
+    -(1 - ROOT_EXCURSION) * zAnn,
+    papillaryTether(tipAL[0], tipAL[1], tipAL[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
+    papillaryTether(tipPM[0], tipPM[1], tipPM[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
+    state.ejectionProgress,
+    state.mrEffectiveAreaCm2,
+  );
+  {
+    // inflow below the annulus: from the outline where it lies farthest outside the cavity profile, straight to just
+    // inside the profile at its widest level
+    const hMax = sh.zetaMax * lengthNow;
+    let worst = 0,
+      worstAz = -Math.PI / 2;
+    for (let i = 0; i <= 36; i++) {
+      const az = -Math.PI + (i / 36) * Math.PI;
+      const c = Math.cos(az),
+        sn = Math.sin(az);
+      // exit radius of the ray from the long axis through the annular outline
+      const ox = -mitral.cx,
+        oy = -mitral.cy;
+      const b = ox * c + oy * sn;
+      const r = -b + Math.sqrt(Math.max(0, b * b - (ox * ox + oy * oy) + mitral.R * mitral.R));
+      const gap = r - lvCavityRadius(sh, prof, az, zAnn);
+      if (gap > worst) {
+        worst = gap;
+        worstAz = az;
+      }
+    }
+    const c = Math.cos(worstAz),
+      sn = Math.sin(worstAz);
+    const b = -mitral.cx * c - mitral.cy * sn;
+    const rOut =
+      -b +
+      Math.sqrt(
+        Math.max(0, b * b - (mitral.cx * mitral.cx + mitral.cy * mitral.cy) + mitral.R * mitral.R),
+      );
+    mitral.inflowDepth = hMax;
+    mitral.inflowSlope = Math.max(
+      0,
+      (rOut - lvCavityRadius(sh, prof, worstAz, zAnn + hMax) + 0.15) / hMax,
+    );
+    const cavity = { prof, zAnn, lengthNow, septalShiftCm };
+    fitOpenLeaflets(mitral, (px, py, pz) => lvInflowCavitySdf(m, cavity, mitral, px, py, pz));
+  }
+  // Tricuspid valve: three radial leaflets — anterior (largest), septal (hanging along the septum, the +x side
+  // of the RV inflow) and posterior (inferior) — whose closed tips converge toward the orifice centre. The annulus
+  // shortens in systole with its septal edge fixed (TV_SYSTOLIC_SHORTENING); leaflet lengths do not change.
+  const tvOpen = state.tvOpen;
+  const tvRNow = A.tvR * (1 - tvShortening(state.contraction, A.rvRadialScale));
+  // The septal hinge hangs from the crux with the mitral one and descends with it; TAPSE is the excursion of the lateral
+  // hinge (decision 220). The whole annulus used to descend by TAPSE, so the septal offset between the tricuspid and the
+  // mitral hinges grew from 0.70 cm at end-diastole to 1.57-1.93 cm in systole, past the Ebstein threshold.
+  const septalLag = (zAnn - tvZ) / 2;
+
+  const root: RootProfile = {
+    avR: A.avR,
+    sinusR: A.sinusR,
+    ascR: A.ascR,
+    lvotR: m.anatomy.aorta.lvotDiameterCm / 2,
+    count: cusps,
+  };
+  const tv: SkirtDesc = {
+    cx: A.tvCenter.x + (A.tvR - tvRNow),
+    cy: A.tvCenter.y,
+    cz: A.tvCenter.z + tvZ,
+    R: tvRNow,
+    blend: 0.25,
+    thickness: 0.09,
+    saddle: TV_SADDLE_CM,
+    saddlePhi: TV_SADDLE_PHI,
+    // the anterior rim toward the level of the aortic root (decision 148); the septal hinge lags the lateral one by
+    // TAPSE − MAPSE (decision 220)
+    tiltC: septalLag,
+    tiltS: -TV_ANTERIOR_TILT_CM,
+    lift: septalLag,
+    closed: 1 - tvOpen,
+    zones: [],
+    bump: new Float64Array(TV_BUMP_N),
+  };
+  // the ring reaches the septum from 10° to 50° of its azimuth (decision 224): marched out to the right ventricle's septal
+  // boundary, the LV epicardium with the septal crest and the septal shift, as `rvRadii` draws it, or to the outer
+  // surface of the aortic root, as `rootCoordinates` and the root classifier draw it
+  const rootCz = A.avCenter.z + zAnn * ROOT_EXCURSION;
+  for (let kb = 1; kb < TV_BUMP_N - 1; kb++) {
+    const win = TV_BUMP_WINDOW[kb]!;
+    if (win <= 0) continue;
+    const ang = TV_BUMP_PHI0 + kb * TV_BUMP_STEP_RAD;
+    const zb = tv.cz + skirtOffset(tv, ang);
+    const levelFrac = Math.min(1, Math.max(0, (zb - zAnn) / Math.max(lengthNow, 1)));
+    const ca = Math.cos(ang),
+      sa = Math.sin(ang);
+    let gap = 0;
+    for (let t = 0; t <= TV_BUMP_MAX_CM; t += 0.05) {
+      const px = tv.cx + (tv.R + t) * ca,
+        py = tv.cy + (tv.R + t) * sa;
+      const az = Math.atan2(py, px);
+      const motion = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, az, levelFrac) : 1;
+      const rIn =
+        lvCavityRadius(sh, prof, az, zb) +
+        (regionalCavityOffset(lv, rMax, az, levelFrac, motion) +
+          wallThicknessAt(m, thickK, az, levelFrac, motion) * septalCrestFactor(az, zb - zAnn)) *
+          lvRadialOffsetFactor(sh, prof, az, zb) -
+        septalShiftAt(septalShiftCm, az, levelFrac) +
+        0.05;
+      if (Math.hypot(px, py) <= rIn + TV_BUMP_CLEAR_CM) break;
+      const dx = px - A.avCenter.x,
+        dy = py - A.avCenter.y,
+        dz = zb - rootCz;
+      const ta = dx * A.avAxis.x + dy * A.avAxis.y + dz * A.avAxis.z;
+      if (ta > -0.3 && ta < ROOT_TUBE_END_T) {
+        const bend = rootBend(ta);
+        const qx = dx - A.avAxis.x * ta - A.avBend.x * bend,
+          qy = dy - A.avAxis.y * ta - A.avBend.y * bend,
+          qz = dz - A.avAxis.z * ta - A.avBend.z * bend;
+        const rootOut =
+          rootRadiusAt(
+            root,
+            ta,
+            Math.atan2(
+              qx * A.avE2.x + qy * A.avE2.y + qz * A.avE2.z,
+              qx * A.avE1.x + qy * A.avE1.y + qz * A.avE1.z,
+            ),
+          ) + AORTIC_ROOT_WALL_CM;
+        if (Math.hypot(qx, qy, qz) <= rootOut + TV_BUMP_CLEAR_CM) break;
+      }
+      gap = t;
+    }
+    tv.bump[kb] = gap * win;
+  }
+  {
+    // Each leaflet opens by the same angles turned inward just enough to stay 2.5 mm off the ventricular wall: with
+    // shared angles the septal leaflet opened into the septum and the anterior one through the free wall.
+    // [centre azimuth, half span, leaflet length / annular radius, open angles]: anterior 2.2 cm, septal and posterior
+    // 1.6 cm long (they were 1.7, 1.2 and 1.4 cm)
+    const zoneDefs: [number, number, number, number[]][] = [
+      [Math.PI / 2, 1.45, 1.35, [-0.5, -0.6, -0.7]],
+      [0, 0.85, 1.0, [-0.45, -0.55, -0.65]],
+      [-2.0, 1.05, 1.0, [-0.5, -0.65, -0.8]],
+    ];
+    // Closed, every leaflet reaches the centre, where the three meet: a shallow dome whose free edges lie 3 mm apical of
+    // the hinges. Each leaflet used to close by its own angles and length, shorter toward its commissures, so the
+    // four-chamber plane, which crosses the annulus close to a commissure, showed a 0.3-1.3 cm coaptation gap in
+    // all twelve cases: tricuspid regurgitation in normal hearts.
+    const closedProf = new Float64Array(8);
+    closedProf[0] = tvRNow;
+    for (let i = 0; i < 3; i++) {
+      closedProf[2 + i * 2] = tvRNow * (1 - 0.97 * TV_CLOSED_REACH[i]!);
+      closedProf[3 + i * 2] = TV_TENTING_CM * TV_CLOSED_DEPTH[i]!;
+    }
+    const blendProfiles = (open: Float64Array): Float64Array =>
+      open.map((v, i) => closedProf[i]! + (v - closedProf[i]!) * tvOpen);
+    const rvCavity = (px: number, py: number, pz: number): number => {
+      rvRadii(
+        m,
+        A,
+        prof,
+        thickK,
+        zAnn,
+        lengthNow,
+        tvZ,
+        state.contraction,
+        septalShiftCm,
+        rvCollapse,
+        Math.atan2(py, px),
+        pz,
+        rvRad,
+      );
+      let d = 1e3;
+      const u = rvRad[1]!;
+      if (u > 0 && u < 1) {
+        const zBase = rvFloorZ(A.tvCenter.z, tvZ, pvZ, u, skirtOffsetAt(tv, px, py));
+        const r = Math.hypot(px, py);
+        d = Math.max(rvRad[0]! - r, r - rvRad[2]!, zBase - pz, pz - A.rvApexFrac * m.lv.lengthCm);
+      }
+      return smin(d, rvInflowSdf(px, py, pz, tv, tvZ, rvRad[2]!), 0.3);
+    };
+    // zones first (the saddle and the inflow column refer to zone 0), then each open profile fitted
+    for (const [phi, halfSpan, lenFrac, opened] of zoneDefs)
+      tv.zones.push({
+        phi,
+        halfSpan,
+        prof: blendProfiles(buildProfile(tvRNow, opened, (A.tvR * lenFrac) / 3)),
+        kind: 0,
+        lobes: 0,
+        c: 0,
+        structure: Structure.TricuspidValve,
+      });
+    // each zone's profile is fitted at three azimuths across it, with the mitral fibres' fitter (openLeafletFit.ts): its
+    // points in real coordinates are the circle's radius stretched by the annulus extension (decision 224) and the hinge
+    // on the annulus surface
+    const rots: number[] = [];
+    const azimuths = new Float64Array(12);
+    for (let zi = 0; zi < zoneDefs.length; zi++) {
+      const [phi, halfSpan, lenFrac, opened] = zoneDefs[zi]!;
+      let rot = 0;
+      if (tvOpen > 0) {
+        for (let n = 0; n < 3; n++) {
+          const ang = phi + (n - 1) * 0.6 * halfSpan;
+          azimuths[n * 4] = Math.cos(ang);
+          azimuths[n * 4 + 1] = Math.sin(ang);
+          azimuths[n * 4 + 2] = 1 + skirtBumpAt(tv, ang) / tv.R;
+          azimuths[n * 4 + 3] = skirtOffset(tv, ang);
+        }
+        rot = fitOpenRotation(openProfile(opened, (A.tvR * lenFrac) / 3), (a, zz) => {
+          const rho = tvRNow - a;
+          let d = -Infinity;
+          for (let n = 0; n < 12; n += 4) {
+            const rr = rho * azimuths[n + 2]!;
+            d = Math.max(
+              d,
+              rvCavity(
+                tv.cx + rr * azimuths[n]!,
+                tv.cy + rr * azimuths[n + 1]!,
+                tv.cz + zz + azimuths[n + 3]! * Math.min(1, rho / tv.R),
+              ),
+            );
+          }
+          return d;
+        });
+      }
+      rots.push(rot);
+    }
+    // adjacent leaflets meet at their commissures: a plane crossing near one showed the neighbour's differently turned
+    // sheet as a separate fragment, so no leaflet turns more than 0.2 rad less than its neighbours
+    const maxRot = Math.max(...rots);
+    for (let zi = 0; zi < zoneDefs.length; zi++) {
+      const [, , lenFrac, opened] = zoneDefs[zi]!;
+      const rot = Math.max(rots[zi]!, maxRot - 0.2);
+      tv.zones[zi]!.prof = blendProfiles(
+        buildProfile(
+          tvRNow,
+          opened.map((a) => a + rot),
+          (A.tvR * lenFrac) / 3,
+        ),
+      );
+    }
+  }
+  // aortic cusps: pockets on the sinus wall (decision 79) opening by the cycle's opening times the case's peak, the one
+  // whose orifice gives the Doppler's effective area
+  const closureOpening = m.aorticClosureOpening ?? 0;
+  const aortic = buildAorticValve(
+    cusps,
+    closureOpening + Math.max(0, Math.min(1, state.avOpen)) * (m.aorticOpening - closureOpening),
+    m.anatomy.aorticValve.cuspThicknessCm,
+  );
+  // pulmonary valve: three cusps hinged at the outflow–trunk junction on the trunk axis, opening with RV ejection
+  const pvSegs = new Float64Array(36);
+  const pvWidths = new Float64Array(9);
+  const pvSegLen = buildCuspChains(
+    A.rvotB.x,
+    A.rvotB.y,
+    A.rvotB.z + pvZ,
+    A.paDir,
+    A.pvE1,
+    A.pvE2,
+    A.pvR,
+    Math.max(0, Math.min(1, state.pvOpen)),
+    3,
+    pvSegs,
+    pvWidths,
+    0.2,
+  );
+  // RV anterior papillary muscle: cone from the free wall at the moderator-band insertion toward the tricuspid
+  const rvPap = new Float64Array(8);
+  {
+    const zb = zAnn + A.rvPapZetaBase * lengthNow;
+    const zt = zAnn + A.rvPapZetaTip * lengthNow;
+    rvRadii(
+      m,
+      A,
+      prof,
+      thickK,
+      zAnn,
+      lengthNow,
+      tvZ,
+      state.contraction,
+      septalShiftCm,
+      rvCollapse,
+      A.rvPapAz,
+      zb,
+      rvRad,
+    );
+    const rb = rvRad[2]! + 0.15;
+    rvRadii(
+      m,
+      A,
+      prof,
+      thickK,
+      zAnn,
+      lengthNow,
+      tvZ,
+      state.contraction,
+      septalShiftCm,
+      rvCollapse,
+      A.rvPapAz + 0.1,
+      zt,
+      rvRad,
+    );
+    const rt = rvRad[0]! + 0.5 * (rvRad[2]! - rvRad[0]!);
+    const grow = 0.9 + 0.3 * state.contraction;
+    rvPap.set([
+      rb * Math.cos(A.rvPapAz),
+      rb * Math.sin(A.rvPapAz),
+      zb,
+      rt * Math.cos(A.rvPapAz + 0.1),
+      rt * Math.sin(A.rvPapAz + 0.1),
+      zt,
+      0.42 * grow,
+      0.28 * grow,
+    ]);
+  }
+  const chordae = buildChordae(mitral, tv, paps, rvPap, rheumaticDomingFactor(m.anatomy.mitral.maxOpeningDeg));
+  const valves: ValveGeometry = {
+    mitral,
+    tv,
+    aortic,
+    root,
+    cuspCount: cusps,
+    chordae: chordae.segments,
+    chordaeBounds: chordae.bounds,
+    pvSegs,
+    pvWidths,
+    pvHalf: A.pvR * Math.sin(Math.PI / 3) * 0.95,
+    pvSegLen,
+    pvThickness: 0.06,
+    tvRing: [tv.cx, tv.cy, tv.cz, tv.R * 0.98],
+  };
+  return {
+    state,
+    zAnn,
+    rMax,
+    prof,
+    thickK,
+    lengthNow,
+    radialScale,
+    longScale,
+    paps,
+    rvPap,
+    mvAngleAnt,
+    mvAnglePost,
+    tvAngleAnt,
+    tvAnglePost,
+    // The CT free wall follows the same case-dependent shortening and recoil as the analytic RV.
+    rvScale: 1 - 0.3 * A.rvRadialScale * rvRadialState(tvZ, A.rvTapseCm, state.contraction),
+    // the displacement the leaflets hang from (RV longitudinal table, decision 106): returning the LV curve here left the
+    // classifier's tricuspid plane up to 3.8 mm from the leaflets in mid-systole (decision 110)
+    tvZ,
+    pvZ,
+    ivcCollapse: Math.min(0.95, Math.max(0, state.ivcCollapse ?? m.ivcCollapse)),
+    laBooster: 1 - 0.06 * Math.max(state.atrialContraction, state.atrialHold),
+    effusion: m.anatomy.pericardium.effusionCm,
+    rvCollapse,
+    raCollapse: tamp * raCollapseWindow(state),
+    swingX: tamp * 0.45 * Math.sin(TWO_PI * state.phase),
+    septalShiftCm,
+    valves,
+  };
+}

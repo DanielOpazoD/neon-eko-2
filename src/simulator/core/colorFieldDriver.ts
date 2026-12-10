@@ -1,0 +1,641 @@
+import type { HeartModel } from '@/simulator/anatomy/heartModel';
+import { Tissue } from '@/simulator/anatomy/tissue';
+import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
+import type { BeamFrame, ProbeControl } from '@/simulator/probe/pose';
+import {
+  computeDopplerBoxBounds,
+  type DeferredDopplerRequest,
+} from '@/simulator/renderer/gpu/deferredDoppler';
+import type { Webgl2Renderer } from '@/simulator/renderer/gpu/webgl2Renderer';
+import { TRANS_DECODE } from '@/simulator/renderer/transmissionCode';
+import type { PolarFrame, PolarFrameSpec, Scene } from '@/simulator/renderer/types';
+import { persistenceOverTime } from '@/simulator/renderer/postprocess/consolePipeline';
+import {
+  prepareClutterContext,
+  sampleClutterAxialVelocity,
+  sampleFlow,
+  type FlowFieldParams,
+  type FlowSample,
+} from '@/simulator/doppler/flow-primitives/flowField';
+import {
+  allocColorField,
+  colorSpectralWidthMps,
+  computeColorField,
+  type ColorField,
+  type ColorVelocitySample,
+  type ColorSettings,
+} from '@/simulator/doppler/color/colorDoppler';
+import type { CineFrame } from './cineBuffer';
+import { colorLinePhaseOffset, pairedTransmitIndex, wrapPhase } from '@/simulator/doppler/color/colorSweep';
+import { colorFrameTimeS, colorReceiveLines } from '@/simulator/renderer/frameRate';
+import {
+  colorAcquisitionKey,
+  colorCpuAcquisitionKey,
+  colorGeometryKey,
+} from './acquisitionKeys';
+
+export interface ColorUpdateContext {
+  frame: PolarFrame;
+  scene: Scene;
+  heart: HeartModel;
+  flow: FlowFieldParams;
+  tables: BeatTables;
+  beam: BeamFrame;
+  spec: PolarFrameSpec;
+  phase: number;
+  probe: ProbeControl;
+  color: ColorSettings;
+  frequencyMHz: number;
+  harmonics: boolean;
+  modelVersion: number;
+  timeS: number;
+  frameIntervalS: number;
+  seed: number;
+  /**
+   * Duration (s) of the colour frame's sweep across the box (`colorFrameTimeS`): each colour line reads the flow at its
+   * own instant, centred on `phase` (colorSweep.ts). Zero or absent: every line at `phase`.
+   */
+  sweepS?: number;
+}
+
+/** Phase of each polar line of the box [liMin, liMax] for a sweep, the frame's phase without one. */
+function linePhases(
+  phase: number,
+  liMin: number,
+  liMax: number,
+  sweepS: number | undefined,
+  rrS: number,
+  out: Float64Array,
+  color: ColorSettings,
+): void {
+  const receivers = color.parallelReceive ? colorReceiveLines(color) : 0;
+  for (let li = liMin; li <= liMax; li++)
+    out[li - liMin] = wrapPhase(phase + colorLinePhaseOffset(li, liMin, liMax, sweepS ?? 0, rrS, receivers));
+}
+
+/**
+ * The beam in the heart frame, where the flow field and the wall's velocity are sampled: its origin, and the direction of
+ * the polar line last selected with `line`. One helper for every colour sampling loop (the GPU's raw box, the CPU field,
+ * a frozen frame's re-formed field and the backend comparison), which each recomputed it by hand.
+ */
+export class HeartFrameBeam {
+  readonly ox: number;
+  readonly oy: number;
+  readonly oz: number;
+  dx = 0;
+  dy = 0;
+  dz = 0;
+  // Bistatic Doppler shift is proportional to v·(uTx + uRx)/2. Sample positions still follow uRx.
+  ax = 0;
+  ay = 0;
+  az = 0;
+  private readonly receivers: number;
+  private readonly first: number;
+  private readonly last: number;
+  private transmit = -1;
+  private tx = 0;
+  private ty = 0;
+  private tz = 0;
+  private li = -1;
+
+  constructor(
+    private readonly heart: HeartModel,
+    private readonly beam: BeamFrame,
+    private readonly spec: PolarFrameSpec,
+    color?: ColorSettings,
+  ) {
+    this.receivers = color?.parallelReceive ? colorReceiveLines(color) : 0;
+    const box = this.receivers && color ? computeDopplerBoxBounds(spec, color) : null;
+    this.first = box?.liMin ?? 0;
+    this.last = box?.liMax ?? 0;
+    const hf = heart.frame;
+    const ox = beam.origin.x - hf.origin.x,
+      oy = beam.origin.y - hf.origin.y,
+      oz = beam.origin.z - hf.origin.z;
+    this.ox = ox * hf.ex.x + oy * hf.ex.y + oz * hf.ex.z;
+    this.oy = ox * hf.ey.x + oy * hf.ey.y + oz * hf.ey.z;
+    this.oz = ox * hf.ez.x + oy * hf.ez.y + oz * hf.ez.z;
+  }
+
+  /** Point the direction along polar line `li` (cached: a no-op when it already is). */
+  line(li: number): void {
+    if (li === this.li) return;
+    this.li = li;
+    const { sectorRad, lines } = this.spec;
+    const theta = -sectorRad / 2 + (sectorRad * (li + 0.5)) / lines;
+    const ct = Math.cos(theta),
+      sn = Math.sin(theta);
+    const b = this.beam,
+      hf = this.heart.frame;
+    const dx = b.forward.x * ct + b.lateral.x * sn;
+    const dy = b.forward.y * ct + b.lateral.y * sn;
+    const dz = b.forward.z * ct + b.lateral.z * sn;
+    this.dx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
+    this.dy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
+    this.dz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
+    if (!this.receivers) {
+      this.ax = this.dx;
+      this.ay = this.dy;
+      this.az = this.dz;
+      return;
+    }
+    const group = pairedTransmitIndex(li, this.first, this.last, this.receivers);
+    if (group !== this.transmit) {
+      this.transmit = group;
+      const firstRx = 2 * group, count = Math.min(2, this.receivers - firstRx);
+      const mid = (firstRx + count / 2) / this.receivers;
+      const angle = ((this.first + mid * (this.last - this.first + 1)) / lines - 0.5) * sectorRad;
+      const c = Math.cos(angle), s = Math.sin(angle);
+      const x = b.forward.x * c + b.lateral.x * s;
+      const y = b.forward.y * c + b.lateral.y * s;
+      const z = b.forward.z * c + b.lateral.z * s;
+      this.tx = x * hf.ex.x + y * hf.ex.y + z * hf.ex.z;
+      this.ty = x * hf.ey.x + y * hf.ey.y + z * hf.ey.z;
+      this.tz = x * hf.ez.x + y * hf.ez.y + z * hf.ez.z;
+    }
+    this.ax = (this.dx + this.tx) / 2;
+    this.ay = (this.dy + this.ty) / 2;
+    this.az = (this.dz + this.tz) / 2;
+  }
+}
+
+/** What sampling the colour input of a polar frame reads: the frame's tissue map, its beat and its beam. */
+export interface ColorSamplingInput {
+  color?: ColorSettings;
+  frame: PolarFrame;
+  scene: Scene;
+  heart: HeartModel;
+  flow: FlowFieldParams;
+  tables: BeatTables;
+  beam: BeamFrame;
+  spec: PolarFrameSpec;
+  phase: number;
+}
+
+/**
+ * The per-sample colour input of a polar frame for computeColorField: the moving wall's axial velocity where the tissue is
+ * myocardium or valve, and the blood's flow at its line's instant (`phaseAt`) gated to the structure it is in. Without
+ * blooming (`bloomSamples` 0) tissue carries no flow.
+ */
+function colorSampler(
+  input: ColorSamplingInput,
+  phaseAt: (li: number) => number,
+  bloomSamples: number,
+  fs: FlowSample,
+): (idx: number, li: number, si: number, o: ColorVelocitySample) => void {
+  const { frame, scene, heart, flow, tables, beam, spec, phase } = input;
+  const hp = scene.heartPose;
+  const dr = spec.depthCm / spec.samples;
+  const hb = new HeartFrameBeam(heart, beam, spec, input.color);
+  const clutterCtx = prepareClutterContext(heart, tables, hp, phase, flow.flowPeaks);
+  return (idx, li, si, o) => {
+    hb.line(li);
+    const r = (si + 0.5) * dr;
+    const hx = hb.ox + hb.dx * r;
+    const hy = hb.oy + hb.dy * r;
+    const hz = hb.oz + hb.dz * r;
+    const tId = frame.tissue[idx]!;
+    if (tId === Tissue.Myocardium || tId === Tissue.Valve) {
+      o.vWall = sampleClutterAxialVelocity(
+        clutterCtx,
+        heart,
+        hx,
+        hy,
+        hz,
+        tId,
+        frame.structure[idx] ?? -1,
+        hb.ax,
+        hb.ay,
+        hb.az,
+      );
+      if (bloomSamples === 0) {
+        o.present = 0;
+        return;
+      }
+    }
+    const bloodStructure = tId === Tissue.Blood ? frame.structure[idx] : undefined;
+    sampleFlow(flow, tables, hp, phaseAt(li), hx, hy, hz, fs, bloodStructure);
+    const vAxial = -(fs.vx * hb.ax + fs.vy * hb.ay + fs.vz * hb.az); // + = toward the transducer
+    const vSq = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
+    o.v = vAxial;
+    o.disp = fs.dispersion;
+    o.mixingWidthMps = fs.mixingWidthMps ?? 0;
+    o.vPerp = Math.sqrt(Math.max(0, vSq - vAxial * vAxial));
+    o.present = fs.present;
+  };
+}
+
+/**
+ * Sample only the polar ROI box into a compact RGBA float buffer `[vAxial, sigmaVMps, present, vWall]` for the GPU
+ * deferred Doppler, each line at its sweep instant (`phases[li − liMin]`). Without blooming, tissue carries no flow, only
+ * its wall velocity. `disp` and `vPerp`, when given, keep the dispersion and the cross-beam speed a CPU estimate of the
+ * same box reads (the backend comparison).
+ */
+export function sampleColorFlowBox(
+  input: ColorSamplingInput,
+  box: { liMin: number; liMax: number; siMin: number; siMax: number },
+  bloomSamples: number,
+  phases: Float64Array,
+  out: Float32Array,
+  fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 },
+  extra?: { disp: Float32Array; vPerp: Float32Array; mixingWidth?: Float32Array },
+): void {
+  const { frame, scene, heart, flow, tables, beam, spec, phase } = input;
+  const { liMin, liMax, siMin, siMax } = box;
+  const { samples, lines, depthCm } = spec;
+  const dr = depthCm / samples;
+  const hp = scene.heartPose;
+  const boxW = siMax - siMin + 1;
+  const hb = new HeartFrameBeam(heart, beam, spec, input.color);
+  const tissue = frame.tissue;
+  const structure = frame.structure;
+  const hasTissueMap = tissue.length === lines * samples;
+  const filterByBlood = bloomSamples === 0 && hasTissueMap;
+  const clutterCtx = prepareClutterContext(heart, tables, hp, phase, flow.flowPeaks);
+
+  for (let li = liMin; li <= liMax; li++) {
+    const phaseLi = phases[li - liMin]!;
+    hb.line(li);
+    const rowOff = (li - liMin) * boxW;
+    const polarRow = li * samples;
+    for (let si = siMin; si <= siMax; si++) {
+      const g = rowOff + (si - siMin);
+      const o = g * 4;
+      const pIdx = polarRow + si;
+      const tId = hasTissueMap ? tissue[pIdx]! : Tissue.Blood;
+      const isClutterTissue = tId === Tissue.Myocardium || tId === Tissue.Valve;
+      const r = (si + 0.5) * dr;
+      const hx = hb.ox + hb.dx * r;
+      const hy = hb.oy + hb.dy * r;
+      const hz = hb.oz + hb.dz * r;
+      out[o] = 0;
+      out[o + 1] = 0;
+      out[o + 2] = 0;
+      if (extra) {
+        extra.disp[g] = 0;
+        extra.vPerp[g] = 0;
+        if (extra.mixingWidth) extra.mixingWidth[g] = 0;
+      }
+      if (!(filterByBlood && tId !== Tissue.Blood)) {
+        const bloodStructure = tId === Tissue.Blood ? structure[pIdx] : undefined;
+        sampleFlow(flow, tables, hp, phaseLi, hx, hy, hz, fs, bloodStructure);
+        if (fs.present) {
+          const vAxial = -(fs.vx * hb.ax + fs.vy * hb.ay + fs.vz * hb.az);
+          const vSq = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
+          const vPerp = Math.sqrt(Math.max(0, vSq - vAxial * vAxial));
+          out[o] = vAxial;
+          out[o + 1] = colorSpectralWidthMps(vAxial, fs.dispersion, vPerp, r, fs.mixingWidthMps);
+          out[o + 2] = 1;
+          if (extra) {
+            extra.disp[g] = fs.dispersion;
+            extra.vPerp[g] = vPerp;
+            if (extra.mixingWidth) extra.mixingWidth[g] = fs.mixingWidthMps ?? 0;
+          }
+        }
+      }
+      out[o + 3] = isClutterTissue
+        ? sampleClutterAxialVelocity(
+            clutterCtx,
+            heart,
+            hx,
+            hy,
+            hz,
+            tId,
+            structure[pIdx] ?? -1,
+            hb.ax,
+            hb.ay,
+            hb.az,
+          )
+        : 0;
+    }
+  }
+}
+
+/**
+ * Owns the double-buffered Color Doppler polar field (CPU path) and the sparse ROI-box raw flow
+ * sampler for the independent GPU deferred Doppler shading pipeline, including full acquired-frame
+ * cadence (matching `cadenceHz`, which already accounts for Color packets), acquisition
+ * invalidation keys, the freeze of the GPU field on screen, and lazy frozen-cine reconstruction
+ * from each frame's own beat.
+ */
+export class ColorFieldDriver {
+  /** The two colour field buffers: each update writes the one that does not hold `prev` (decision 56). */
+  private buffers: [ColorField, ColorField] | null = null;
+  /**
+   * Field of the latest colour update: the composite, the cine and the GPU present pass show it, and the next update
+   * blends it (persistence). Null until the first update after a polar spec or modality change.
+   */
+  private prev: ColorField | null = null;
+  private acquisitionKey = '';
+  private gpuGeometryKey = '';
+  private gpuSettingsKey = '';
+  private _version = 0;
+  private _lastTimeS = NaN;
+  private flowSample: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  private rawFlowBox = new Float32Array(0);
+  private rawFlowHasNeighbors = false;
+  private cineTransScratch = new Float32Array(0);
+  private linePhase = new Float64Array(0);
+
+  /** The per-line phases of the box for this update (the frame's phase on every line without a sweep). */
+  private phasesFor(phase: number, liMin: number, liMax: number, sweepS: number | undefined, rrS: number, color: ColorSettings): Float64Array {
+    const n = Math.max(0, liMax - liMin + 1);
+    if (this.linePhase.length < n) this.linePhase = new Float64Array(n);
+    linePhases(phase, liMin, liMax, sweepS, rrS, this.linePhase, color);
+    return this.linePhase;
+  }
+
+  get current(): ColorField | null {
+    return this.prev;
+  }
+
+  get version(): number {
+    return this._version;
+  }
+
+  get lastTimeS(): number {
+    return this._lastTimeS;
+  }
+
+  resize(sampleCount: number): void {
+    this.buffers = [allocColorField(sampleCount), allocColorField(sampleCount)];
+    this.prev = null;
+    this._lastTimeS = NaN;
+    this.gpuGeometryKey = '';
+    this.gpuSettingsKey = '';
+    this.rawFlowHasNeighbors = false;
+  }
+
+  resetHistory(): void {
+    this.prev = null;
+    this.gpuGeometryKey = '';
+    this.gpuSettingsKey = '';
+    this.rawFlowHasNeighbors = false;
+  }
+
+  /** Build the per-geometry key (probe, ROI box, frequency/harmonics, polar grid) for GPU raw-flow reuse. */
+  private geometryKey(ctx: ColorUpdateContext): string {
+    return colorGeometryKey(
+      ctx.probe,
+      ctx.color,
+      ctx.scene.physics.frequencyMHz,
+      ctx.scene.physics.harmonics,
+      ctx.modelVersion,
+      ctx.spec,
+    );
+  }
+
+  /** Build the Doppler acquisition-only settings key (excludes presentation-only toggles like `showVariance`). */
+  static settingsKey(c: ColorSettings): string {
+    return colorAcquisitionKey(c);
+  }
+
+  /**
+   * Independent GPU Deferred Doppler step: samples only the sparse ROI box hemodynamic flow on CPU
+   * and delegates shadow rejection, gain blooming, 8-pulse Kasai packet autocorrelation, regression
+   * wall filtering, 3×3 resolution-cell averaging, Nyquist aliasing, and circular phasor persistence
+   * to the GPU deferred Doppler passes against the resident Polar G-Buffer.
+   */
+  stepDeferredGpu(ctx: ColorUpdateContext, gpu: Webgl2Renderer): boolean {
+    const gKey = this.geometryKey(ctx);
+    const sKey = ColorFieldDriver.settingsKey(ctx.color);
+    const geometryChanged = gKey !== this.gpuGeometryKey;
+    if (geometryChanged) this.gpuGeometryKey = gKey;
+    this.gpuSettingsKey = sKey;
+
+    const colorElapsed = Number.isFinite(this._lastTimeS)
+      ? ctx.timeS - this._lastTimeS
+      : ctx.frameIntervalS;
+    this._lastTimeS = ctx.timeS;
+    const effPersist = persistenceOverTime(
+      ctx.color.persistence,
+      colorElapsed,
+      ctx.frameIntervalS,
+    );
+
+    const box = computeDopplerBoxBounds(ctx.spec, ctx.color);
+    const bloomSamples = Math.max(0, Math.round((ctx.color.gainDb - 2) * 0.6));
+    let rawFlowBox: Float32Array | undefined;
+    if (!box.empty) {
+      const needed = box.boxW * box.boxH * 4;
+      if (this.rawFlowBox.length < needed) this.rawFlowBox = new Float32Array(needed);
+      rawFlowBox =
+        this.rawFlowBox.length === needed ? this.rawFlowBox : this.rawFlowBox.subarray(0, needed);
+      this.sampleRawFlowBox(ctx, box.liMin, box.liMax, box.siMin, box.siMax, bloomSamples, rawFlowBox);
+      this.rawFlowHasNeighbors = bloomSamples > 0;
+    }
+
+    const req: DeferredDopplerRequest = {
+      spec: ctx.spec,
+      settings: { ...ctx.color, persistence: effPersist },
+      frequencyMHz: ctx.frequencyMHz,
+      harmonics: ctx.harmonics,
+      rawFlowBox,
+      estimate: { realization: this._version, seed: ctx.seed },
+      resetHistory: geometryChanged,
+    };
+    const ok = gpu.shadeDoppler(req);
+    if (ok) this._version++;
+    return ok;
+  }
+
+  /**
+   * Re-shade Doppler immediately against the GPU-resident Polar G-Buffer when Doppler-only console
+   * controls change between B-mode frames — zero B-mode anatomical passes executed.
+   */
+  reshadeDeferredGpu(ctx: ColorUpdateContext, gpu: Webgl2Renderer): boolean {
+    const sKey = ColorFieldDriver.settingsKey(ctx.color);
+    if (sKey === this.gpuSettingsKey) return false;
+    const gKey = this.geometryKey(ctx);
+    const geometryChanged = gKey !== this.gpuGeometryKey;
+    this.gpuGeometryKey = gKey;
+    this.gpuSettingsKey = sKey;
+
+    const box = computeDopplerBoxBounds(ctx.spec, ctx.color);
+    const bloomSamples = Math.max(0, Math.round((ctx.color.gainDb - 2) * 0.6));
+    const needBloomNeighbors = bloomSamples > 0 && !this.rawFlowHasNeighbors;
+    let rawFlowBox: Float32Array | undefined;
+    if (geometryChanged || needBloomNeighbors || !gpu.canReshadeDoppler) {
+      if (!box.empty) {
+        const needed = box.boxW * box.boxH * 4;
+        if (this.rawFlowBox.length < needed) this.rawFlowBox = new Float32Array(needed);
+        rawFlowBox =
+          this.rawFlowBox.length === needed ? this.rawFlowBox : this.rawFlowBox.subarray(0, needed);
+        this.sampleRawFlowBox(ctx, box.liMin, box.liMax, box.siMin, box.siMax, bloomSamples, rawFlowBox);
+        this.rawFlowHasNeighbors = bloomSamples > 0;
+      }
+    }
+
+    const ok = gpu.shadeDoppler({
+      spec: ctx.spec,
+      settings: { ...ctx.color, persistence: 0 },
+      frequencyMHz: ctx.frequencyMHz,
+      harmonics: ctx.harmonics,
+      rawFlowBox,
+      estimate: { realization: this._version, seed: ctx.seed },
+      resetHistory: true,
+    });
+    if (ok) this._version++;
+    return ok;
+  }
+
+  /** Sample only the polar ROI box (sampleColorFlowBox), each line at its sweep instant. */
+  private sampleRawFlowBox(
+    ctx: ColorUpdateContext,
+    liMin: number,
+    liMax: number,
+    siMin: number,
+    siMax: number,
+    bloomSamples: number,
+    out: Float32Array,
+  ): void {
+    const phases = this.phasesFor(ctx.phase, liMin, liMax, ctx.sweepS, ctx.tables.rrS, ctx.color);
+    sampleColorFlowBox(ctx, { liMin, liMax, siMin, siMax }, bloomSamples, phases, out, this.flowSample);
+  }
+
+  /**
+   * Decode the archived GPU colour, or the live ROI when freezing directly on the most recent acquisition.
+   * A newer acquisition setting or an invalid GPU buffer cannot provide that frame's colour.
+   */
+  readbackDeferredGpu(cf: CineFrame, gpu: Webgl2Renderer, archived = false): boolean {
+    const a = cf.acquisition;
+    const c = a.color;
+    const physics = cf.scene.physics;
+    const shadedForFrame =
+      this.gpuSettingsKey === ColorFieldDriver.settingsKey(c) &&
+      this.gpuGeometryKey ===
+        colorGeometryKey(a.probe, c, physics.frequencyMHz, physics.harmonics, a.modelVersion, cf.spec);
+    if (!archived && !shadedForFrame) return false;
+    const n = cf.spec.lines * cf.spec.samples;
+    const vel = new Float32Array(n);
+    const variance = new Float32Array(n);
+    const power = new Float32Array(n);
+    if (!gpu.readbackDopplerBox(cf.spec, c.scaleMps, c.baselineShiftMps, vel, variance, power,
+      archived ? cf.frameId : undefined))
+      return false;
+    cf.colorVel = vel;
+    cf.colorVar = variance;
+    cf.colorPower = power;
+    return true;
+  }
+
+  /**
+   * Lazily reconstruct CPU Color Doppler buffers for a frozen cine frame that was captured on the
+   * zero-readback GPU deferred path, caching the result directly on the CineFrame. The flow is sampled from the frame's
+   * own beat (`cf.tables`, `cf.flow`, `cf.scene.heart`), never the live one.
+   */
+  reconstructCineColor(cf: CineFrame, seed: number): void {
+    if (cf.colorVel || !cf.colorTissue || !cf.colorTransCode) return;
+    const { spec, beam, scene, phase, flow, tables } = cf;
+    const heart = scene.heart;
+    const n = spec.lines * spec.samples;
+    if (this.cineTransScratch.length !== n) this.cineTransScratch = new Float32Array(n);
+    const trans = this.cineTransScratch;
+    const codes = cf.colorTransCode;
+    for (let i = 0; i < n; i++) trans[i] = TRANS_DECODE[codes[i]!]!;
+
+    const syntheticFrame: PolarFrame = {
+      spec,
+      amplitude: trans,
+      transmission: trans,
+      structure: cf.structure,
+      tissue: cf.colorTissue,
+      segment: cf.segment,
+    };
+    const out = allocColorField(n);
+    const bloomSamples = Math.max(0, Math.round((cf.acquisition.color.gainDb - 2) * 0.6));
+    // the frame's own sweep, from the console it was acquired with
+    const cineBox = computeDopplerBoxBounds(spec, cf.acquisition.color);
+    const cinePhases = this.phasesFor(
+      phase,
+      cineBox.liMin,
+      cineBox.liMax,
+      colorFrameTimeS(cf.acquisition.settings, cf.acquisition.color),
+      tables.rrS,
+      cf.acquisition.color,
+    );
+    const phaseAt = (li: number): number =>
+      li >= cineBox.liMin && li <= cineBox.liMax ? cinePhases[li - cineBox.liMin]! : phase;
+    computeColorField(
+      syntheticFrame,
+      { ...cf.acquisition.color, persistence: 0 },
+      null,
+      colorSampler(
+        { frame: syntheticFrame, scene, heart, flow, tables, beam, spec, phase, color: cf.acquisition.color },
+        phaseAt,
+        bloomSamples,
+        this.flowSample,
+      ),
+      out,
+      {
+        frequencyMHz: cf.acquisition.settings.frequencyMHz,
+        harmonics: cf.acquisition.settings.harmonics,
+      },
+      { realization: cf.colorRealization ?? cf.frameId, seed },
+    );
+    cf.colorVel = out.vel;
+    cf.colorVar = out.variance;
+    cf.colorPower = out.power;
+  }
+
+  /** Step Color Doppler for one acquired Color frame (CPU fallback path). */
+  step(ctx: ColorUpdateContext): {
+    vel: Float32Array | null;
+    variance: Float32Array | null;
+    power: Float32Array | null;
+  } {
+    const colorKey = colorCpuAcquisitionKey(
+      ctx.probe,
+      ctx.color,
+      ctx.scene.physics.frequencyMHz,
+      ctx.scene.physics.harmonics,
+      ctx.modelVersion,
+      ctx.spec,
+    );
+    if (colorKey !== this.acquisitionKey) {
+      this.prev = null;
+      this.acquisitionKey = colorKey;
+    }
+    // Acquisition cadence already accounts for Color Doppler packets (`cadenceHz`): update every acquired frame.
+    this.compute(ctx);
+    return this.prev
+      ? { vel: this.prev.vel, variance: this.prev.variance, power: this.prev.power }
+      : { vel: null, variance: null, power: null };
+  }
+
+  private compute(ctx: ColorUpdateContext): void {
+    const { spec, tables, phase } = ctx;
+    // write into the buffer that does not hold the previous field, which persistence blends
+    const [a, b] = this.buffers!;
+    const out = this.prev === a ? b : a;
+    // persistence decays over the acquired Color frame interval (decision 94)
+    const colorElapsed = Number.isFinite(this._lastTimeS)
+      ? ctx.timeS - this._lastTimeS
+      : ctx.frameIntervalS;
+    this._lastTimeS = ctx.timeS;
+    const bloomSamples = Math.max(0, Math.round((ctx.color.gainDb - 2) * 0.6));
+    const box = computeDopplerBoxBounds(spec, ctx.color);
+    const phases = this.phasesFor(phase, box.liMin, box.liMax, ctx.sweepS, tables.rrS, ctx.color);
+    const phaseAt = (li: number): number =>
+      li >= box.liMin && li <= box.liMax ? phases[li - box.liMin]! : phase;
+    computeColorField(
+      ctx.frame,
+      {
+        ...ctx.color,
+        persistence: persistenceOverTime(
+          ctx.color.persistence,
+          colorElapsed,
+          ctx.frameIntervalS,
+        ),
+      },
+      this.prev,
+      colorSampler(ctx, phaseAt, bloomSamples, this.flowSample),
+      out,
+      { frequencyMHz: ctx.frequencyMHz, harmonics: ctx.harmonics },
+      // every update is a new estimate from new echoes (decision 116)
+      { realization: this._version, seed: ctx.seed },
+    );
+    this.prev = out;
+    this._version++;
+  }
+}

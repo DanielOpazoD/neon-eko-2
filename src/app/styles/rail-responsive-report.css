@@ -1,0 +1,1024 @@
+/* captions on the rail: clean clinical badges aligned with modern white theme */
+
+/* ---- the rail, compact (decision 242): the LV segments in fewer words and less room, the view guide at the bottom
+   edge and smaller, the navigator's tools out of the probe's way ---- */
+.segment-panel {
+  border-top: 1px solid var(--border);
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  gap: 4px;
+  font-size: var(--fs-sm);
+}
+/* the model and the colour switch share one row */
+.segment-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.segment-controls .seg {
+  flex-wrap: nowrap;
+}
+.segment-controls .seg button {
+  padding: 2px 6px;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.segment-controls .row {
+  margin: 0;
+  gap: 5px;
+}
+.segment-controls .row label {
+  font-size: var(--fs-sm);
+}
+.segment-panel .bullseye-seg text {
+  font-size: var(--fs-sm);
+}
+.segment-panel .bullseye-dir {
+  font-size: 9px;
+}
+.segment-panel .bullseye-legend {
+  justify-content: center;
+  gap: 2px 8px;
+  font-size: var(--fs-xs);
+}
+.segment-orientation {
+  text-align: center;
+}
+.segment-inspector {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 4px 6px;
+}
+.segment-inspector dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  margin: 6px 0 0;
+  margin-top: 4px;
+  gap: 1px 6px;
+}
+/* the guide: a slimmer header on the rail's bottom edge, a smaller ring and a shorter box */
+.rail-head.guide-head {
+  margin-top: auto;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  font-size: var(--fs-sm);
+}
+/* the guide's box: its percentage cap resolved against its own content, so it kept the whole height of the content
+   and showed 46 % of it, with the details and the causes clipped below an empty band; the cap now sits on the
+   wrapper, against the rail, and the guide scrolls inside it */
+#view-guidance {
+  flex: 0 0 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+#view-guidance .guidance {
+  max-height: none;
+  min-height: 0;
+  padding: 6px 8px;
+  font-size: var(--fs-sm);
+}
+#view-guidance .guidance .score {
+  gap: 8px;
+}
+#view-guidance .score-ring {
+  width: 34px;
+  height: 34px;
+}
+#view-guidance .score-ring svg {
+  width: 34px;
+  height: 34px;
+}
+#view-guidance .guidance .score b {
+  font-size: 14px;
+}
+#view-guidance .guidance ul {
+  margin-top: 4px;
+}
+#view-guidance .guidance li {
+  margin: 2px 0;
+}
+/* the navigator's tools: the dial sits in the top-right corner of the 3D card; the camera buttons live in .torso-head */
+/* the navigator's tools: header bar buttons on the right, rotation dial in the 3D corner */
+/* the camera tools: docked in the navigator header bar on the right */
+.torso-tools {
+  display: flex;
+  position: absolute;
+  top: 50px;
+  right: 16px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  pointer-events: none;
+  z-index: 4;
+}
+.torso-tools > * {
+  pointer-events: auto;
+}
+/* the dial: its value in the middle, ticks every 30°, dark-glass instrument inside the 3D chamber */
+.dial {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  backdrop-filter: blur(8px);
+  padding: 3px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  border-radius: var(--r-md);
+}
+.dial-lbl {
+  fill: #94a3b8;
+  font-family: var(--font);
+  font-size: var(--fs-xs);
+}
+.dial-val {
+  fill: #f8fafc;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 600;
+}
+.torso-buttons {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  opacity: 1;
+  margin-left: auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+}
+.torso-buttons button.icon-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-sm);
+}
+/* the layers menu hangs from the header bar's right edge */
+.torso-head .menu-wrap {
+  position: relative;
+}
+.torso-head .menu.down {
+  right: 0;
+  top: calc(100% + 6px);
+}
+
+/* the case card under the case selector: the patient's history, plain */
+.case-card {
+  margin: 5px 0 4px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 0;
+  border-radius: var(--r-sm);
+}
+.case-history {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text);
+  font-weight: 500;
+}
+.case-objectives {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* On a narrow display, the image keeps its physical canvas and panels move below it.
+   CSS changes presentation only: no acquisition control or probe pose is reset. */
+.mobile-panels {
+  display: none;
+}
+
+.torso-gesture {
+  position: absolute;
+  top: 44px;
+  left: 12px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32);
+  border-radius: var(--r-sm);
+  padding: 2px;
+  backdrop-filter: blur(8px);
+}
+.torso-gesture button {
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  line-height: 1.3;
+  box-shadow: none;
+}
+.torso-gesture button:hover {
+  color: #f8fafc;
+}
+.torso-gesture button.active {
+  background: rgba(56, 189, 248, 0.24);
+  color: #e0f2fe;
+}
+.torso-3d canvas {
+  touch-action: none;
+}
+
+@media (max-width: 1040px) {
+  .brand-sub,
+  .modebar-status,
+  .seg-bar .kbd {
+    display: none;
+  }
+  .nav-seg button {
+    flex: 1;
+    text-align: center;
+    padding: 4px 8px;
+    font-size: var(--fs-md);
+  }
+
+  .app,
+  .app.rail-mini,
+  .app.no-torso {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .topbar {
+    order: 0;
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    padding: 8px;
+    gap: 8px;
+  }
+  .topbar .tool-seg,
+  .topbar .notes-btn {
+    display: none;
+  }
+  .topbar .nav-seg {
+    order: 2;
+    flex: 1 0 100%;
+    justify-content: center;
+    margin: 0;
+  }
+  .topbar select {
+    flex: 1 1 110px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .modebar {
+    order: 1;
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px;
+  }
+  .modebar .seg-bar {
+    flex: 1 0 100%;
+    justify-content: space-between;
+    min-width: 0;
+    padding: 2px;
+  }
+  .modebar .seg-bar button {
+    justify-content: center;
+    flex: 1 1 0;
+    padding: 6px 3px;
+    min-height: 36px;
+  }
+  .modebar .sep {
+    display: none;
+  }
+  .modebar .cine {
+    order: 3;
+    flex: 1 0 100%;
+  }
+  .modebar .cine input[type='range'] {
+    min-width: 36px;
+  }
+  .center {
+    order: 2;
+    flex: 0 0 clamp(300px, 46dvh, 480px);
+    min-height: 300px;
+    padding: 6px;
+  }
+  .mobile-panels {
+    order: 3;
+    display: flex;
+    flex: 0 0 auto;
+    gap: 8px;
+    padding: 6px;
+    background: var(--panel);
+  }
+  .mobile-panels button {
+    flex: 1;
+    min-height: 40px;
+  }
+  .mobile-panels button[aria-expanded='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .app .left,
+  .app .right {
+    order: 4;
+    flex: 0 0 420px;
+    min-height: 320px;
+    border: 0;
+  }
+  .app:not([data-mobile-panel='navigation']) .left,
+  .app:not([data-mobile-panel='console']) .right {
+    display: none !important;
+  }
+  .app .rail-main {
+    display: flex !important;
+  }
+  .rail-collapse,
+  .rail-strip {
+    display: none;
+  }
+  .app .screen,
+  .app .screen-group {
+    order: 2;
+    min-height: 400px;
+  }
+
+  .modebar .menu {
+    top: calc(100% + 8px);
+    bottom: auto;
+    max-height: 70dvh;
+    overflow-y: auto;
+  }
+
+  .torso-buttons {
+    grid-template-columns: repeat(2, 36px);
+    opacity: 1;
+  }
+  .torso-buttons button.icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .screen,
+  .screen-group-head {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .app .left {
+    flex-basis: 640px;
+  }
+  .app .left .torso-wrap.split .torso-3d {
+    min-height: 240px;
+  }
+  .quick-bar {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar .brand-btn {
+    flex: 0 0 auto;
+  }
+  .brand-name {
+    display: none;
+  }
+  .topbar-center .case-picker {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .topbar .topbar-case-btn {
+    width: 100%;
+    max-width: none;
+  }
+  .topbar select {
+    flex: 0 1 auto;
+  }
+}
+
+/* The case report laid out as an echocardiography lab's report (design review of 2026-10-12): an identification header,
+   sections ruled off from one another and a conclusion, set apart from the teaching evaluation that follows it. */
+.clinical-report {
+  margin: 12px 0 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  overflow: hidden;
+}
+.clinical-report .cr-head {
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  background: transparent;
+}
+.clinical-report .cr-head h2 {
+  margin: 0 0 10px;
+  font-size: var(--fs-xl);
+  letter-spacing: 0.01em;
+}
+.clinical-report .cr-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px 20px;
+  margin: 0;
+}
+.clinical-report .cr-meta > div {
+  min-width: 0;
+}
+.clinical-report .cr-meta .cr-meta-wide {
+  grid-column: 1 / -1;
+}
+.clinical-report .cr-meta dt {
+  font-size: var(--fs-caps);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.clinical-report .cr-meta dd {
+  margin: 2px 0 0;
+  color: var(--text);
+}
+.clinical-report .cr-section {
+  padding: 12px 20px 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.clinical-report .cr-section:last-child {
+  border-bottom: 0;
+}
+.clinical-report .cr-section h3 {
+  margin: 4px 0 8px;
+  font-size: var(--fs-caps);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.clinical-report .cr-conclusion ol {
+  margin: 0;
+  padding-left: 20px;
+  font-size: var(--fs-lg);
+  line-height: 1.6;
+}
+.cr-eval {
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+.cr-eval > h2 {
+  font-size: var(--fs-xl);
+  color: var(--muted);
+}
+
+/* review mode's identification and pencil (decision 340) */
+.review-tool {
+  margin: 8px 0;
+}
+.review-explain {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+.overlay.review.lasso {
+  cursor: crosshair;
+}
+
+/* Capture Store button (ModeBar) & still galleries (Capturas + Clinical Report) */
+.store-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.store-btn.saved {
+  border-color: var(--ok, #57d38c);
+  color: var(--ok, #57d38c);
+  background: rgba(87, 211, 140, 0.12);
+}
+.store-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  background: rgba(92, 200, 255, 0.18);
+  color: var(--accent, #5cc8ff);
+}
+.capture-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.capture-thumb,
+.cr-capture-fig {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 8px);
+  overflow: hidden;
+  background: #06080c;
+  display: flex;
+  flex-direction: column;
+}
+.capture-thumb img,
+.cr-capture-fig img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  background: #000;
+}
+.capture-thumb figcaption,
+.cr-capture-fig figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  font-size: var(--fs-xs, 11px);
+  color: var(--muted);
+  background: var(--panel);
+  border-top: 1px solid var(--border-soft);
+}
+.capture-thumb figcaption span,
+.cr-capture-fig figcaption span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.capture-del {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.capture-del:hover {
+  color: var(--bad, #f87171);
+}
+.cr-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 4px;
+}
+.cr-print-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cr-print-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  cursor: pointer;
+}
+.cr-capture-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+.report-clean {
+  max-width: 860px;
+}
+.cr-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.cr-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cr-head-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cr-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cr-title-row h2 {
+  margin: 0;
+}
+.cr-demo-line {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.cr-empty-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.cr-empty-box p {
+  margin: 0;
+}
+.cr-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+.cr-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.cr-kpi-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cr-kpi-val {
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+  font-weight: 700;
+  color: var(--text);
+}
+.cr-val-cell {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+.cr-eval-details {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+  padding: 8px 12px;
+}
+.cr-eval-summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-md);
+  font-weight: 650;
+  color: var(--text);
+}
+.cr-eval-summary::-webkit-details-marker {
+  display: none;
+}
+.cr-eval-badge {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.cr-view-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+.cr-disclaimer {
+  margin-top: 14px;
+  opacity: 0.7;
+}
+.brand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  box-shadow: none;
+  cursor: pointer;
+}
+.brand-btn:hover {
+  background: transparent;
+  border: 0;
+}
+.topbar-back {
+  padding: 3px 9px;
+  font-size: var(--fs-sm);
+}
+.topbar-center {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.topbar-case-btn {
+  max-width: min(360px, 42vw);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  gap: 6px;
+}
+.topbar-case-btn:hover,
+.topbar-case-btn.open {
+  background: var(--card);
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+.topbar-case-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar-case-static {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+.case-picker.light .case-picker-pop.light {
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-2);
+  color: var(--text);
+}
+.case-picker.light .view-picker-cap {
+  color: var(--muted);
+}
+.case-picker.light .case-picker-list button {
+  color: var(--text);
+}
+.case-picker.light .case-picker-list button:hover {
+  background: var(--panel-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.case-picker.light .case-picker-list button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.case-picker.light .case-picker-diff {
+  color: var(--accent);
+}
+.case-picker.light .case-picker-search {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--text);
+}
+.case-picker.light .case-picker-search::placeholder {
+  color: var(--muted);
+}
+.case-picker.light .case-picker-cat {
+  border-color: var(--border);
+  color: var(--muted);
+}
+.case-picker.light .case-picker-cat:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.case-picker.light .case-picker-cat.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.case-picker.light .case-picker-empty {
+  color: var(--muted);
+}
+.top-unified-menu {
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+}
+
+/* Clickable capture thumbnails + full-size CaptureLightbox */
+.capture-thumb-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: #000;
+  cursor: zoom-in;
+  box-shadow: none;
+  border-radius: 0;
+}
+.capture-thumb-btn:hover {
+  opacity: 0.92;
+  background: #000;
+}
+.capture-lightbox {
+  width: min(56rem, calc(100vw - 20px));
+  max-height: 94dvh;
+  overflow: auto;
+  box-sizing: border-box;
+  margin: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+  color: var(--text);
+}
+.capture-lightbox::backdrop {
+  background: rgb(13 20 30 / 76%);
+}
+.capture-lightbox header,
+.capture-lightbox footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.capture-lightbox h2 {
+  font-size: 1rem;
+  margin: 0 0 2px;
+}
+.capture-lightbox header span {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.capture-lightbox-stage {
+  margin-block: 10px;
+  background: #000;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+}
+.capture-lightbox-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 68dvh;
+  object-fit: contain;
+}
+.capture-lightbox-nav {
+  display: inline-flex;
+  gap: 6px;
+}
+
+/* Report enhancements: trace review link, findings count pill, continuation bar */
+.cr-origin-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cr-trace-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+.cr-eval-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cr-eval-findings-count {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.cr-next-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+.cr-restart-confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+  html,
+  body,
+  #root,
+  .app {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+  .topbar,
+  .modebar,
+  .mobile-panels,
+  .finish-exam-confirm,
+  .no-print,
+  .cr-eval.hide-in-print {
+    display: none !important;
+  }
+  .screen {
+    padding: 0 !important;
+    max-width: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+  .clinical-report {
+    margin: 0 0 16px !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 6px !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    box-shadow: none !important;
+  }
+  .clinical-report .cr-head,
+  .clinical-report .cr-section {
+    border-color: #cbd5e1 !important;
+  }
+  .clinical-report .cr-meta dt,
+  .clinical-report .cr-section h3,
+  .small {
+    color: #475569 !important;
+  }
+  .clinical-report .cr-meta dd,
+  .clinical-report td,
+  .clinical-report th,
+  .clinical-report li,
+  .clinical-report h2 {
+    color: #0f172a !important;
+  }
+  .clinical-report table,
+  .cr-eval table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+  .clinical-report th,
+  .clinical-report td,
+  .cr-eval th,
+  .cr-eval td {
+    border-bottom: 1px solid #e2e8f0 !important;
+  }
+  .clinical-report tr,
+  .cr-capture-fig {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  .cr-capture-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .cr-capture-fig {
+    border-color: #cbd5e1 !important;
+    background: #000000 !important;
+  }
+  .cr-capture-fig figcaption {
+    background: #f8fafc !important;
+    color: #1e293b !important;
+    border-top-color: #cbd5e1 !important;
+  }
+  .pill {
+    border: 1px solid #94a3b8 !important;
+    background: #f8fafc !important;
+    color: #0f172a !important;
+  }
+}

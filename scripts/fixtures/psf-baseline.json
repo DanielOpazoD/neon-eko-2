@@ -1,0 +1,72 @@
+{
+  "focus-2MHz": {
+    "reference": {
+      "axialMm": 0.79705,
+      "lateralMm": 2.97373
+    },
+    "procedural": {
+      "axialMm": 0.93644,
+      "lateralMm": 2.39138
+    },
+    "cole": {
+      "axialMm": 0.75741,
+      "lateralMm": 2.9373
+    }
+  },
+  "focus-2.5MHz": {
+    "reference": {
+      "axialMm": 0.63768,
+      "lateralMm": 2.37862
+    },
+    "procedural": {
+      "axialMm": 0.69665,
+      "lateralMm": 1.9141
+    },
+    "cole": {
+      "axialMm": 0.56262,
+      "lateralMm": 2.35448
+    }
+  },
+  "focus-3.5MHz": {
+    "reference": {
+      "axialMm": 0.45518,
+      "lateralMm": 1.69904
+    },
+    "procedural": {
+      "axialMm": 0.50887,
+      "lateralMm": 1.36075
+    },
+    "cole": {
+      "axialMm": 0.44612,
+      "lateralMm": 1.68715
+    }
+  },
+  "proximal-2.5MHz": {
+    "reference": {
+      "axialMm": 0.64473,
+      "lateralMm": 1.70858
+    },
+    "procedural": {
+      "axialMm": 0.69668,
+      "lateralMm": 1.5931
+    },
+    "cole": {
+      "axialMm": 0.56265,
+      "lateralMm": 1.65881
+    }
+  },
+  "distal-2.5MHz": {
+    "reference": {
+      "axialMm": 0.63972,
+      "lateralMm": 3.66957
+    },
+    "procedural": {
+      "axialMm": 0.69667,
+      "lateralMm": 2.8705
+    },
+    "cole": {
+      "axialMm": 0.56261,
+      "lateralMm": 3.60458
+    }
+  }
+}

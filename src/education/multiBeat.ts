@@ -1,0 +1,205 @@
+import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
+import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
+
+/**
+ * Multi-beat ASE averaging (particularly essential in atrial fibrillation with variable R–R).
+ * Biplane/chamber volume IDs are excluded because A4C and A2C captures represent orthogonal planes
+ * combined by `biplaneVolume()`, not repeated single-plane beats.
+ */
+export const NON_BEAT_AVERAGED_IDS = new Set([
+  'lv-edv-simpson',
+  'lv-esv-simpson',
+  'la-volume',
+  'rv-edv',
+  'rv-esv',
+  'lvot-peak-velocity',
+]);
+
+/** ASE/EACVI guideline cap: average the most recent 3–5 representative consecutive beats. */
+export const MAX_ASE_AVG_BEATS = 5;
+
+export interface MeasurementAggregate {
+  measurementId: string;
+  label: string;
+  units: string;
+  kind: Measurement['kind'];
+  value: number;
+  beatCount: number;
+  isAveraged: boolean;
+  min: number;
+  max: number;
+  latest: Measurement;
+  beats: Measurement[];
+}
+
+export function formatAggregateValue(
+  kind: Measurement['kind'],
+  units: string,
+  value: number,
+): string {
+  const decimals =
+    kind === 'time' || kind === 'volume' ? 0 : kind === 'vti' || units === 'cm/s' ? 1 : 2;
+  return value.toFixed(decimals);
+}
+
+function historicalTrWindow(view: string | null): string {
+  if (view === 'a4c' || view === 'rv-focused') return 'apical';
+  if (view === 'plax' || view?.startsWith('psax')) return 'parasternal';
+  if (view?.startsWith('subcostal')) return 'subcostal';
+  return view ?? 'sin ventana';
+}
+
+/** Measurements are saved in acquisition order. A later study can reuse beat numbers. */
+function currentStudy(ms: Measurement[]): Measurement[] {
+  let study: Pick<NonNullable<Measurement['acquisition']>, 'caseId' | 'sessionEpoch' | 'anatomy'> | undefined;
+  let firstKnown = ms.length;
+  for (let i = ms.length - 1; i >= 0; i--) {
+    const a = ms[i]!.acquisition;
+    if (!a) continue;
+    if (!sameAcquisitionStudy(study, a)) return ms.slice(firstKnown);
+    firstKnown = i;
+    study = {
+      caseId: study?.caseId ?? a.caseId,
+      sessionEpoch: study?.sessionEpoch ?? a.sessionEpoch,
+      anatomy: study?.anatomy ?? a.anatomy,
+    };
+  }
+  return ms;
+}
+
+/**
+ * Resolve the representative value for a protocol measurement ID.
+ * - Keeps latest capture per distinct `beatIndex` (so re-measuring the same beat replaces it).
+ * - Prefers technically valid captures whenever at least one exists.
+ * - Averages up to the last 5 distinct beats (`isAveraged = beatCount >= 2`).
+ * - Falls back to latest-wins when `beatIndex` is absent or for biplane volume IDs.
+ */
+export function aggregateProtocolMeasurement(
+  ms: Measurement[],
+  id: string,
+): MeasurementAggregate | null {
+  const all = currentStudy(ms).filter((m) => m.measurementId === id && !isTruncatedAutoVolume(m));
+  if (all.length === 0) return null;
+  if (id === 'tr-vmax') {
+    const windows = new Map<string, Measurement[]>();
+    const study = all[all.length - 1]!.acquisition;
+    for (const m of all) {
+      if (!sameAcquisitionStudy(m.acquisition, study)) continue;
+      if (m.technique?.findings.some((f) => f.level === 'invalid')) continue;
+      const pose = m.acquisition?.probe;
+      const window =
+        m.trComparison?.window ?? (pose ? windowFromSkin(pose.u, pose.v) : historicalTrWindow(m.sourceViewId));
+      const group = windows.get(window) ?? [];
+      group.push(m);
+      windows.set(window, group);
+    }
+    let best: MeasurementAggregate | null = null;
+    for (const group of windows.values()) {
+      const value = aggregateGroup(group, id);
+      const seriesIndex = group.findLastIndex((m) => Boolean(m.trComparison?.beats.length));
+      if (seriesIndex >= 0) {
+        const series = group[seriesIndex]!;
+        const samples = new Map<number | 'single', { speed: number; source: Measurement }>();
+        for (const beat of series.trComparison!.beats) {
+          samples.set(beat.beatIndex, { speed: beat.speedMps, source: series });
+        }
+        for (const m of group.slice(seriesIndex + 1)) {
+          const key = m.beatIndex ?? 'single';
+          samples.delete(key);
+          samples.set(key, { speed: m.value, source: m });
+        }
+        const recent = Array.from(samples.values()).slice(-MAX_ASE_AVG_BEATS);
+        const speeds = recent.map((sample) => sample.speed);
+        value.value = speeds.reduce((a, b) => a + b, 0) / speeds.length;
+        value.beatCount = speeds.length;
+        value.isAveraged = speeds.length > 1;
+        value.min = Math.min(...speeds);
+        value.max = Math.max(...speeds);
+        value.latest = recent[recent.length - 1]!.source;
+        value.beats = Array.from(new Set(recent.map((sample) => sample.source)));
+      }
+      if (!best || value.value > best.value) best = value;
+    }
+    return best;
+  }
+  return aggregateGroup(all, id);
+}
+
+function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
+  const lastAll = all[all.length - 1]!;
+  if (NON_BEAT_AVERAGED_IDS.has(id)) {
+    return {
+      measurementId: id,
+      label: lastAll.label,
+      units: lastAll.units,
+      kind: lastAll.kind,
+      value: lastAll.value,
+      beatCount: 1,
+      isAveraged: false,
+      min: lastAll.value,
+      max: lastAll.value,
+      latest: lastAll,
+      beats: [lastAll],
+    };
+  }
+  const valid = all.filter((m) => !m.technique?.findings.some((f) => f.level === 'invalid'));
+  const candidates = valid.length > 0 ? valid : all;
+  // Keep isolated attempts in the worksheet. An earlier short chord must not dilute a later measured sweep.
+  const pool = id === 'lvot-diameter' && candidates.some(m => m.lvotDiameterPlane === 'compared')
+    ? candidates.filter(m => !m.lvotDiameterPlane || m.lvotDiameterPlane === 'compared')
+    : candidates;
+  const byBeat = new Map<number | 'single', Measurement>();
+  for (const m of pool) {
+    const key =
+      typeof m.beatIndex === 'number' && Number.isFinite(m.beatIndex) ? m.beatIndex : 'single';
+    if (byBeat.has(key)) byBeat.delete(key);
+    byBeat.set(key, m);
+  }
+  const beats = Array.from(byBeat.values()).slice(-MAX_ASE_AVG_BEATS);
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const b of beats) {
+    sum += b.value;
+    if (b.value < min) min = b.value;
+    if (b.value > max) max = b.value;
+  }
+  const newest = beats[beats.length - 1]!;
+  return {
+    measurementId: id,
+    label: newest.label,
+    units: newest.units,
+    kind: newest.kind,
+    value: sum / beats.length,
+    beatCount: beats.length,
+    isAveraged: beats.length >= 2,
+    min,
+    max,
+    latest: newest,
+    beats,
+  };
+}
+
+/** A PW trace can be measured outside the LVOT. Keep that attempt in the worksheet and scoring,
+ * but exclude it from forward-flow calculations when the recorded placement check rules it out. */
+export function lvotVtiForFlow(measurements: Measurement[]): MeasurementAggregate | null {
+  const eligible = currentStudy(measurements).filter(
+    (m) => m.measurementId === 'lvot-vti' &&
+      !m.technique?.findings.some((f) => f.code === 'placement' && f.level === 'invalid'),
+  );
+  return aggregateProtocolMeasurement(eligible, 'lvot-vti');
+}
+
+/** All protocol measurements that currently span >= 2 distinct cardiac beats. */
+export function multiBeatAverages(ms: Measurement[]): MeasurementAggregate[] {
+  const seen = new Set<string>();
+  const out: MeasurementAggregate[] = [];
+  for (const m of ms) {
+    if (!m.measurementId || seen.has(m.measurementId)) continue;
+    seen.add(m.measurementId);
+    const agg = aggregateProtocolMeasurement(ms, m.measurementId);
+    if (agg?.isAveraged) out.push(agg);
+  }
+  return out;
+}

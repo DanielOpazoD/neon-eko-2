@@ -1,0 +1,1604 @@
+import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
+import { formatAtrialSize } from '../format';
+import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
+import { formatCaptureCaption } from '@/app/studyCapture';
+import { useHudStore, useSimStore, type SimStore } from '@/app/store';
+import { rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
+import { measuredMitralGradient, measuredDynamicLvot, aggregateProtocolMeasurement, deriveCalculations, lvotVtiForFlow, measuredRightAtrialPressure } from '@/education/report';
+import {
+  MEASUREMENT_SPECS,
+  type MeasurementTool,
+} from '@/simulator/measurements/protocol';
+import { modalityLabel } from '@/simulator/renderer/modality';
+import { viewLabel } from '@/simulator/windows/viewLabels';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { MeasurementReview, ResumeSample, techniqueQuality } from './MeasurementReview';
+import { hasEvidenceProtocol } from '@/app/measurementEvidence';
+import type { Measurement } from '@/simulator/measurements/types';
+import { useShallow } from 'zustand/shallow';
+import { Section } from '../controls';
+import {
+  AUTO_MEASURE_SPECS,
+  cancelGuidedAutoMeasure,
+  runGuidedAutoMeasure,
+  type AutoMeasureActionId,
+  type OrchestratorProgress,
+} from '../display/autoMeasureOrchestrator';
+import { MeasurementPanel } from '../MeasurementPanel';
+import { CaptureLightbox } from '../CaptureLightbox';
+import { pendingSession, usePendingPointCount } from '../display/pendingSession';
+import {
+  captureModalityCheck,
+  computeQuickStudySteps,
+  isFreeToolCompatible,
+  isTimeInCineWindow,
+  latestByMeasurementId,
+  phaseTag,
+  summarizeAutoEf,
+} from './measureContext';
+import { useTip } from './useTip';
+import { matchingAutoMeasurements } from './autoMeasurementSearch';
+import { WallMotionWorksheet } from './WallMotionWorksheet';
+
+type MeasureSubTab = 'medir' | 'motilidad' | 'capturas';
+const OpenTrace = createContext<(id: string) => void>(() => {});
+
+
+function TraceLink({ row, label }: { row: Measurement; label: string }) {
+  const open = useContext(OpenTrace);
+  return <button type="button" className="ghost" data-review-id={row.id} disabled={!row.evidence}
+    onClick={() => open(row.id)}>{label}</button>;
+}
+
+/**
+ * Interactive ED/ES phase button for Simpson LV and RV 2D captures:
+ * switches the main frozen ultrasound viewport directly when the traced frame is in the active cine,
+ * and falls back to opening the saved evidence review modal once the user has navigated elsewhere.
+ */
+function PhaseTraceButton({
+  row,
+  label,
+  phase,
+  inCine,
+  onScreen,
+  closed,
+  onInspect,
+}: {
+  row: Measurement;
+  label: string;
+  phase: 'ed' | 'es';
+  inCine: boolean;
+  onScreen: boolean;
+  closed: boolean;
+  onInspect: (frameId: number, target?: 'ed' | 'es') => void;
+}) {
+  const open = useContext(OpenTrace);
+  const canLiveJump = inCine && !closed && row.frameId > 0;
+  const canOpenModal = Boolean(row.evidence);
+  return (
+    <button
+      type="button"
+      className={`ghost${onScreen ? ' active' : ''}`}
+      aria-pressed={canLiveJump ? onScreen : undefined}
+      data-review-id={row.id}
+      disabled={!canLiveJump && !canOpenModal}
+      data-tip={
+        canLiveJump
+          ? phase === 'es'
+            ? 'Mostrar fotograma y volumen telesistólico (TS) en pantalla'
+            : 'Mostrar fotograma y volumen telediastólico (TD) en pantalla'
+          : 'Revisar trazado guardado'
+      }
+      onClick={() => (canLiveJump ? onInspect(row.frameId, phase) : open(row.id))}
+    >
+      {label}
+    </button>
+  );
+}
+
+const TOOLS_2D: { id: MeasurementTool; label: string; title: string }[] = [
+  { id: 'caliper', label: 'Caliper', title: 'Distancia lineal sobre imagen 2D' },
+  {
+    id: 'simpson',
+    label: 'Simpson',
+    title: 'Trazado endocárdico manual (volumen por discos)',
+  },
+];
+
+const TOOLS_STRIP: { id: MeasurementTool; label: string; title: string }[] = [
+  { id: 'velocity', label: 'Velocidad', title: 'Velocidad pico y gradiente en PW/CW/TDI' },
+  { id: 'auto-vti', label: 'VTI auto', title: 'Envolvente automática entre dos instantes' },
+  { id: 'vti', label: 'VTI manual', title: 'Trazado manual de la envolvente espectral' },
+  { id: 'slope', label: 'TD / PHT', title: 'Tiempo de desaceleración o hemipresión (pico → pendiente)' },
+  { id: 'time', label: 'Tiempo', title: 'Intervalo temporal sobre tira Doppler o modo M' },
+  { id: 'tapse', label: 'TAPSE', title: 'Excursión vertical sobre modo M' },
+];
+
+const ALL_TOOLS = [...TOOLS_2D, ...TOOLS_STRIP];
+
+function primaryValue(m: SimStore['measurements'][number]): string {
+  const decimals =
+    m.kind === 'time' || m.kind === 'volume' ? 0 : m.kind === 'area' || m.kind === 'vti' || m.units === 'cm/s' ? 1 : 2;
+  return `${m.value.toFixed(decimals)} ${m.units}`;
+}
+
+function secondaryMeta(m: SimStore['measurements'][number]): string {
+  const parts: string[] = [];
+  if (m.derived?.gradientMmHg !== undefined) {
+    parts.push(`ΔP ${m.derived.gradientMmHg.toFixed(0)} mmHg`);
+  }
+  if (m.derived?.vmaxMps !== undefined && m.derived.vmaxMps > 0) {
+    parts.push(
+      m.modality === 'pw' || m.modality === 'tdi'
+        ? `Vmáx ${Math.round(m.derived.vmaxMps * 100)} cm/s`
+        : `Vmáx ${m.derived.vmaxMps.toFixed(2)} m/s`,
+    );
+  }
+  if (m.derived?.meanGradientMmHg !== undefined) {
+    const mg = m.derived.meanGradientMmHg;
+    parts.push(`ΔPm ${mg < 10 ? mg.toFixed(1) : mg.toFixed(0)} mmHg`);
+  }
+  if (m.derived?.areaCm2 !== undefined && m.derived.areaCm2 > 0) {
+    parts.push(`Área ${m.derived.areaCm2.toFixed(1)} cm²`);
+  }
+  return parts.join(' · ');
+}
+
+function techniqueBadge(
+  m: SimStore['measurements'][number],
+  showFeedback: boolean,
+): { level: 'ok' | 'warn' | 'bad'; label: string; tip: string } | null {
+  const quality = showFeedback && techniqueQuality(m);
+  if (!quality) return null;
+  return {
+    level: quality.level === 'invalid' ? 'bad' : quality.level,
+    label: quality.label,
+    tip: quality.detail || quality.label,
+  };
+}
+
+/**
+ * Simplified 1-click clinical measurement workspace:
+ * - «Medir»: compact context bar + unified 1-click «Automedición» hub (auto-switches window,
+ *   posture, and modality while deactivating conflicting modes) + collapsible manual protocol/tools.
+ * - «Capturas (N)»: live derived calculations + measurement worksheet with frame jump, copy & Informe.
+ * - «Midiendo»: protocol reference while the viewer guides the capture.
+ */
+export function MeasureTab() {
+  const [id, setId] = useState<string | null>(null);
+  const selected = useSimStore(st => id ? st.measurements.find(m => m.id === id) : undefined);
+  return <OpenTrace.Provider value={setId}>
+    <MeasureWorkspace />
+    {selected?.evidence && (
+      <MeasurementReview
+        measurement={selected}
+        onSelect={setId}
+        onClose={() => setId(null)}
+      />
+    )}
+  </OpenTrace.Provider>;
+}
+
+function MeasureWorkspace() {
+  const s = useSimStore(
+    useShallow((st) => ({
+      activeMeasurementId: st.activeMeasurementId,
+      activeTool: st.activeTool,
+      captures: st.captures,
+      sessionEpoch: st.sessionEpoch,
+      caseId: st.caseId,
+      examFinished: st.examFinished,
+      frozen: st.frozen,
+      measurements: st.measurements,
+      measureSection: st.ui.measureSection,
+      modality: st.modality,
+      mode: st.mode,
+      truth: st.truth,
+      jumpCinePhase: st.jumpCinePhase,
+      removeCapture: st.removeCapture,
+      removeMeasurement: st.removeMeasurement,
+      clearMeasurements: st.clearMeasurements,
+      setActiveMeasurement: st.setActiveMeasurement,
+      setActiveTool: st.setActiveTool,
+      setModality: st.setModality,
+      startPresetView: st.startPresetView,
+      setUi: st.setUi,
+      toggleFreeze: st.toggleFreeze,
+      closed: examClosed(st),
+    })),
+  );
+  const pendingPoints = usePendingPointCount();
+  const subTab = s.measureSection ?? 'medir';
+  const setSubTab = (measureSection: MeasureSubTab) => s.setUi({ measureSection });
+  const [progress, setProgress] = useState<OrchestratorProgress | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'review' | 'err'; text: string } | null>(null);
+  const tip = useTip();
+  const policy = modePolicy(s.mode);
+  const showView = policy.showViewFeedback;
+  const showIdentity = showsCaseIdentity(s.mode, s.examFinished);
+
+  // Cancel any running guided auto-measurement on unmount or exam closure
+  useEffect(() => {
+    setProgress(null);
+    setNotice(null);
+    return cancelGuidedAutoMeasure;
+  }, [s.sessionEpoch, s.mode]);
+  useEffect(() => {
+    if (s.closed) cancelGuidedAutoMeasure();
+  }, [s.closed]);
+
+  // Narrow Zustand HUD selectors: only re-render when view, frozen frameId, or 0.5 s quantized cine window changes.
+  const currentViewId = useHudStore((h) => (showView ? (h.hud?.view?.bestViewId ?? null) : null));
+  const displayedFrameId = useHudStore((h) => (h.hud?.frozen ? h.hud.frameId : null));
+  const cineBucket = useHudStore((h) =>
+    h.hud && h.hud.cineLength > 0
+      ? h.hud.frozen
+        ? `frozen:${h.hud.cineWindow.startS}:${h.hud.cineWindow.endS}`
+        : `${Math.floor(h.hud.cineWindow.startS * 2)}:${Math.ceil(h.hud.cineWindow.endS * 2)}`
+      : '',
+  );
+  const cineWindow = useMemo(() => {
+    void cineBucket;
+    const h = useHudStore.getState().hud;
+    return h && h.cineLength > 0 ? h.cineWindow : null;
+  }, [cineBucket]);
+
+  const runAction = async (actionId: AutoMeasureActionId, source: 'preset' | 'current-pw' = 'preset') => {
+    if (s.closed) return;
+    setNotice(null);
+    const res = await runGuidedAutoMeasure(actionId, setProgress, undefined, source);
+    setProgress(null);
+    if (!res.cancelled) {
+      const m = res.ok && showView && actionId === 'lvot-vti'
+        ? latestByMeasurementId(useSimStore.getState().measurements, 'lvot-vti') : undefined;
+      const q = m && techniqueQuality(m);
+      setNotice({ kind: !res.ok ? 'err' : q && q.level !== 'ok' ? 'review' : 'ok',
+        text: [res.message, q?.label, q?.detail].filter(Boolean).join(' ') });
+    }
+  };
+
+  const armFreeTool = (tool: MeasurementTool, freezeCurrentFrame = false) => {
+    if (s.closed) return;
+    cancelGuidedAutoMeasure();
+    setProgress(null);
+    const st = useSimStore.getState();
+    const frame = useHudStore.getState().hud;
+    if (freezeCurrentFrame && !st.frozen && frame?.acquisition?.caseId === st.caseId &&
+        frame.acquisition.sessionEpoch === st.sessionEpoch && frame.acquisition.modality === st.modality) {
+      st.toggleFreeze();
+    }
+    st.setActiveTool(tool);
+  };
+
+  const inspectFrame = (frameId: number, target: 'ed' | 'es' = 'ed') => {
+    if (s.closed) return;
+    cancelGuidedAutoMeasure();
+    setProgress(null);
+    if (!s.frozen) s.toggleFreeze();
+    s.jumpCinePhase(target, frameId, true);
+  };
+
+  const capturing = Boolean(s.activeMeasurementId) || s.activeTool !== 'none';
+  if (capturing && subTab !== 'capturas') {
+    const spec = s.activeMeasurementId
+      ? MEASUREMENT_SPECS.find((m) => m.id === s.activeMeasurementId)
+      : undefined;
+    const tool = ALL_TOOLS.find((t) => t.id === s.activeTool);
+    const modCheck = captureModalityCheck(spec, s.activeTool, s.modality);
+    const canFinishTrace =
+      pendingPoints >= 3 && (s.activeTool === 'simpson' || s.activeTool === 'vti');
+    return (
+      <>
+        <Section title="Midiendo">
+          <b>{spec ? spec.label : (tool?.label ?? s.activeTool)}</b>
+          {spec && (
+            <>
+              <div className="capture-tags">
+                {spec.modalities.map((mod) => (
+                  <span key={mod} className={`mod-chip${mod === s.modality ? ' match' : ''}`}>
+                    {modalityLabel(mod)}
+                  </span>
+                ))}
+                {phaseTag(spec.phase) && <span className="mod-chip">{phaseTag(spec.phase)}</span>}
+                {showView && <span className="capture-views">{spec.views.map(viewLabel).join(' · ')}</span>}
+              </div>
+              <p className="capture-hint">{spec.instruction}</p>
+            </>
+          )}
+          {!modCheck.ok && modCheck.suggestedModality && (
+            <div className="capture-assist-row" role="status">
+              <span className="small">
+                Esta medida requiere {modalityLabel(modCheck.suggestedModality)}.
+              </span>
+              <button
+                type="button"
+                className="btn-primary-soft"
+                onClick={() => s.setModality(modCheck.suggestedModality!)}
+              >
+                Cambiar a {modalityLabel(modCheck.suggestedModality)}
+              </button>
+            </div>
+          )}
+          <div className="capture-actions-row">
+            {modCheck.ok && !s.frozen && !s.closed && (
+              <button type="button" className="ghost" onClick={() => s.toggleFreeze()}>
+                Congelar cuadro
+              </button>
+            )}
+            {pendingPoints > 0 && (
+              <button type="button" className="ghost" onClick={() => pendingSession.undo()}>
+                Deshacer punto ({pendingPoints})
+              </button>
+            )}
+            {canFinishTrace && (
+              <button type="button" className="btn-primary-soft" onClick={() => pendingSession.finish()}>
+                Finalizar trazado
+              </button>
+            )}
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                s.setActiveMeasurement(null);
+                s.setActiveTool('none');
+              }}
+            >
+              Cancelar
+            </button>
+          </div>
+        </Section>
+        {s.measurements.length > 0 && (
+          <Section title={`Mediciones (${s.measurements.length})`}>
+            <MeasureList
+              s={s}
+              showView={showView}
+              displayedFrameId={displayedFrameId}
+              cineWindow={cineWindow}
+              onInspect={inspectFrame}
+            />
+          </Section>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="measure-workspace">
+      <div className="measure-subtabs" role="tablist" aria-label="Vista de mediciones">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'medir'}
+          className={subTab === 'medir' ? 'active' : ''}
+          onClick={() => setSubTab('medir')}
+        >
+          Medir
+        </button>
+        <button type="button" role="tab" aria-selected={subTab === 'motilidad'}
+          className={subTab === 'motilidad' ? 'active' : ''} onClick={() => setSubTab('motilidad')}>
+          Motilidad VI
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'capturas'}
+          id="study-tab"
+          className={subTab === 'capturas' ? 'active' : ''}
+          onClick={() => setSubTab('capturas')}
+        >
+          Estudio
+        </button>
+      </div>
+
+      {subTab === 'motilidad' ? <WallMotionWorksheet key={s.sessionEpoch} /> : subTab === 'medir' ? (
+        <>
+          {progress && (
+            <div className="auto-run-bar" role="status" aria-live="polite">
+              <span className="auto-run-main">
+                <span className="capture-dot" aria-hidden="true" />
+                <span className="auto-run-text">{progress.phaseLabel}</span>
+              </span>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  cancelGuidedAutoMeasure();
+                  setProgress(null);
+                }}
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
+
+          {notice && !progress && (
+            <div
+              className={`auto-ef-notice auto-notice-row ${notice.kind}`}
+              role="status"
+            >
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Cerrar aviso"
+                onClick={() => setNotice(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {policy.presetsEnabled ? (
+            <>
+              <div className="quick-measure-tools" role="group" aria-label="Medición manual en la modalidad actual">
+                {ALL_TOOLS.filter((tool) => isFreeToolCompatible(tool.id, s.modality)).map((tool) => (
+                  <button type="button" key={tool.id} className="ghost" disabled={s.closed || !!progress}
+                    data-tip={`${tool.title}. Congela y mide sobre la imagen actual.`}
+                    onClick={() => armFreeTool(tool.id, true)}>
+                    {tool.label}
+                  </button>
+                ))}
+              </div>
+              <Section
+                title="Automedición"
+                tip={tip(
+                  'Adquiere la ventana y coloca la medición. Para marcar otro pico en una comparación de IT o un gradiente dinámico del TSVI, usa el calibre manual sobre la tira congelada.',
+                )}
+              >
+                {s.mode === 'guided' && <MeasurementPanel section="required" />}
+                <OneClickAutoHub
+                  measurements={s.measurements}
+                  modality={s.modality}
+                  currentViewId={currentViewId}
+                  displayedFrameId={displayedFrameId}
+                  cineWindow={cineWindow}
+                  showViewFeedback={showView}
+                  showIdentity={showIdentity}
+                  truth={s.truth}
+                  closed={s.closed}
+                  runningActionId={progress?.actionId ?? null}
+                  onRun={(id, source) => void runAction(id, source)}
+                  onInspect={inspectFrame}
+                  onSelectView={(viewId) => void s.startPresetView(viewId)}
+                />
+              </Section>
+
+              <details className="adv manual-details">
+                <summary>Protocolo completo (manual)</summary>
+                <div className="manual-details-body">
+                  <MeasurementPanel section={s.mode === 'guided' ? 'groups' : 'all'} />
+                </div>
+              </details>
+            </>
+          ) : (
+            <>
+              <Section title="Auto sobre vista actual">
+                <ExamAutoRow
+                  modality={s.modality}
+                  closed={s.closed}
+                  runningActionId={progress?.actionId ?? null}
+                  onRun={(id) => void runAction(id)}
+                />
+              </Section>
+              <Section title="Protocolo completo">
+                <MeasurementPanel />
+              </Section>
+              <FreeToolsSection
+                modality={s.modality}
+                closed={s.closed}
+                tip={tip}
+                onArmTool={(t) => s.setActiveTool(t)}
+              />
+            </>
+          )}
+        </>
+      ) : (
+        <CapturasWorksheet
+          s={s}
+          showView={showView}
+          showIdentity={showIdentity}
+          displayedFrameId={displayedFrameId}
+          cineWindow={cineWindow}
+          onInspect={inspectFrame}
+          onBackToMeasure={() => setSubTab('medir')}
+          onOpenReport={() => s.setUi({ screen: 'report' })}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Unified 5-group 1-click auto-measurement hub for Practice & Guided modes. */
+function OneClickAutoHub({
+  measurements,
+  modality,
+  currentViewId,
+  displayedFrameId,
+  cineWindow,
+  showViewFeedback,
+  showIdentity,
+  truth,
+  closed,
+  runningActionId,
+  onRun,
+  onInspect,
+  onSelectView,
+}: {
+  measurements: SimStore['measurements'];
+  modality: SimStore['modality'];
+  currentViewId: string | null;
+  displayedFrameId: number | null;
+  cineWindow: { startS: number; endS: number } | null;
+  showViewFeedback: boolean;
+  showIdentity: boolean;
+  truth: SimStore['truth'];
+  closed: boolean;
+  runningActionId: AutoMeasureActionId | null;
+  onRun: (id: AutoMeasureActionId, source?: 'current-pw') => void;
+  onInspect: (frameId: number, target?: 'ed' | 'es') => void;
+  onSelectView: (viewId: string) => void;
+}) {
+  const summary = useMemo(
+    () => summarizeAutoEf(measurements, currentViewId, modality, showViewFeedback),
+    [measurements, currentViewId, modality, showViewFeedback],
+  );
+  const quickStudy = useMemo(
+    () => (showViewFeedback ? computeQuickStudySteps(measurements, currentViewId) : null),
+    [measurements, currentViewId, showViewFeedback],
+  );
+  const bsaM2 = truth?.bsaM2 && truth.bsaM2 > 0 ? truth.bsaM2 : null;
+  const lvmi = summary.plax.massG !== null && bsaM2 ? summary.plax.massG / bsaM2 : null;
+  const lavi = summary.la.volumeMl !== null && bsaM2 ? summary.la.volumeMl / bsaM2 : null;
+
+  const agg = useMemo(
+    () => ({
+      lvotPeak: measuredDynamicLvot(measurements),
+      lvotVti: aggregateProtocolMeasurement(measurements, 'lvot-vti'),
+      flowVti: lvotVtiForFlow(measurements),
+      avVti: aggregateProtocolMeasurement(measurements, 'av-vti'),
+      lvotDiam: aggregateProtocolMeasurement(measurements, 'lvot-diameter'),
+      mitralGradient: measuredMitralGradient(measurements),
+      mitralE: aggregateProtocolMeasurement(measurements, 'mitral-e'),
+      mitralA: aggregateProtocolMeasurement(measurements, 'mitral-a'),
+      mitralDt: aggregateProtocolMeasurement(measurements, 'mitral-dt'),
+      epSept: aggregateProtocolMeasurement(measurements, 'e-prime-septal'),
+      epLat: aggregateProtocolMeasurement(measurements, 'e-prime-lateral'),
+      rvSPrime: aggregateProtocolMeasurement(measurements, 'rv-s-prime'),
+      rvotAt: aggregateProtocolMeasurement(measurements, 'rvot-acceleration-time'),
+      trVmax: aggregateProtocolMeasurement(measurements, 'tr-vmax'),
+      raArea: aggregateProtocolMeasurement(measurements, 'ra-area'),
+      tapse: aggregateProtocolMeasurement(measurements, 'tapse'),
+    }),
+    [measurements],
+  );
+
+  const dopplerSvMl =
+    agg.flowVti && agg.lvotDiam && agg.lvotDiam.value > 0
+      ? strokeVolume(agg.lvotDiam.value, agg.flowVti.value)
+      : null;
+  const continuityAvaCm2 =
+    dopplerSvMl !== null && agg.avVti && agg.avVti.value > 0
+      ? dopplerSvMl / agg.avVti.value
+      : null;
+  const velocityRatio =
+    agg.flowVti && agg.avVti && agg.avVti.value > 0
+      ? agg.flowVti.value / agg.avVti.value
+      : null;
+  const reviewLvotPlacement = Boolean(showViewFeedback && agg.lvotVti && !agg.flowVti);
+  const lastPw = latestByMeasurementId(measurements, 'lvot-vti');
+  const pwQuality = lastPw && showViewFeedback ? techniqueQuality(lastPw) : null;
+  const reviewSimpson = summary.lv.lengthMismatch || Boolean(summary.lv.poseNote);
+
+  const eaRatio =
+    agg.mitralE && agg.mitralA && agg.mitralA.value > 0
+      ? agg.mitralE.value / agg.mitralA.value
+      : null;
+  const ePrimeAvgCmps =
+    agg.epSept && agg.epLat
+      ? 0.5 * (agg.epSept.value + agg.epLat.value)
+      : (agg.epSept?.value ?? agg.epLat?.value ?? null);
+  const eOverEPrime =
+    agg.mitralE && ePrimeAvgCmps && ePrimeAvgCmps > 0
+      ? (agg.mitralE.value * 100) / ePrimeAvgCmps
+      : null;
+
+  const measuredPad = measuredRightAtrialPressure(measurements, agg.trVmax?.latest.acquisition);
+  const psvdMmHg = agg.trVmax && measuredPad ? rvspFromTr(agg.trVmax.value, measuredPad.rapMmHg) : null;
+  const trStudy = agg.trVmax?.latest.trComparison;
+
+  const inCine = (frameId: number | null, timeS: number | null) =>
+    frameId !== null && (displayedFrameId === frameId || isTimeInCineWindow(timeS, cineWindow));
+
+  const showAfHint = showIdentity && truth?.rhythm === 'atrial-fibrillation';
+  const [query, setQuery] = useState('');
+  const filtering = query.trim().length > 0;
+  const matches = useMemo(() => matchingAutoMeasurements(query), [query]);
+  const matching = new Set(matches);
+
+  const renderTile = (
+    id: AutoMeasureActionId,
+    opts: {
+      value?: string | null;
+      wide?: boolean;
+      reviewNoticeId?: string;
+    },
+  ) => {
+    const spec = AUTO_MEASURE_SPECS[id];
+    if (!matching.has(id)) return null;
+    const running = runningActionId === id;
+    const done = Boolean(opts.value);
+    const resultClass = opts.reviewNoticeId && (id !== 'lvot-vti' || pwQuality?.level !== 'ok') ? ' review' : done ? ' done' : '';
+    return (
+      <button
+        key={id}
+        type="button"
+        className={`auto-tile${opts.wide ? ' wide' : ''}${resultClass}${running ? ' running' : ''}`}
+        aria-describedby={opts.reviewNoticeId}
+        disabled={closed || runningActionId !== null}
+        data-auto-action={id}
+        data-tip={spec.tip}
+        onClick={() => onRun(id)}
+      >
+        <span className="auto-tile-name">{spec.label}{id === 'lvot-vti' && agg.lvotVti?.isAveraged && ' · último latido'}</span>
+        {running ? (
+          <span className="auto-tile-val">…</span>
+        ) : done ? (
+          <span className="auto-tile-val">{opts.value}</span>
+        ) : (
+          <span className="mod-chip">{spec.modalityBadge}</span>
+        )}
+        {id === 'lvot-vti' && !running && pwQuality && <span className={'measurement-quality ' + pwQuality.level}>{pwQuality.label}</span>}
+      </button>
+    );
+  };
+
+  const laValue = (plane: typeof summary.la.a4c) => plane ? formatAtrialSize(plane.areaCm2, plane.volumeMl) : null;
+
+  const plaxEdReady = inCine(summary.plax.edFrameId, summary.plax.edTimeS);
+  const plaxMidReady = inCine(summary.plax.midSysFrameId, summary.plax.midSysTimeS);
+  const plaxEsReady = inCine(summary.plax.esFrameId, summary.plax.esTimeS);
+  const laEsReady = inCine(summary.la.esFrameId, summary.la.esTimeS);
+  const ivcExpReady = inCine(summary.ivc.expFrameId, summary.ivc.expTimeS);
+  const ivcInspReady = inCine(summary.ivc.inspFrameId, summary.ivc.inspTimeS);
+
+  return (
+    <div className="auto-hub" data-auto-hub="one-click" data-filtered={filtering}>
+      <input type="search" aria-label="Buscar automedición" placeholder="Buscar medida, p. ej. Simpson o FAC"
+        value={query} onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Escape' && filtering) {
+            event.stopPropagation();
+            event.preventDefault();
+            setQuery('');
+          }
+          const [onlyMatch] = matches;
+          if (event.key === 'Enter' && !event.repeat && filtering && matches.length === 1 && onlyMatch &&
+              !closed && runningActionId === null) {
+            event.preventDefault();
+            onRun(onlyMatch);
+          }
+        }} />
+      {matching.size === 0 && <p className="small" role="status">Ninguna automedición coincide con la búsqueda.</p>}
+      {showAfHint && (
+        <p className="small" role="note">
+          FA activa: repetir un botón Doppler en 3–5 latidos calcula automáticamente el promedio ASE.
+        </p>
+      )}
+      {!filtering && quickStudy && (
+        <div className="quick-study-strip" data-testid="quick-study-strip">
+          <div className="quick-study-head">
+            <span>Estudio básico</span>
+            <span
+              className={`quick-study-count${quickStudy.completedCount === quickStudy.steps.length ? ' complete' : ''}`}
+            >
+              {quickStudy.completedCount}/{quickStudy.steps.length}
+            </span>
+          </div>
+          <div className="quick-study-pills" role="group" aria-label="Pilares del estudio ETT">
+            {quickStudy.steps.map((step) => (
+              <button
+                key={step.id}
+                type="button"
+                className={`qs-pill ${step.status}${step.active ? ' active' : ''}`}
+                disabled={closed || runningActionId !== null}
+                data-tip={step.tip}
+                onClick={() => onSelectView(step.targetViewId)}
+              >
+                {step.status === 'done' ? '✓ ' : ''}
+                {step.label.replace(/^\d+\.\s*/, '')}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {!filtering && showViewFeedback && currentViewId && currentViewId !== 'plax' && (() => {
+        const viewActions = (Object.keys(AUTO_MEASURE_SPECS) as AutoMeasureActionId[])
+          .filter((id) => AUTO_MEASURE_SPECS[id].targetViewId === currentViewId)
+          .sort((a, b) => {
+            const aMod = AUTO_MEASURE_SPECS[a].targetModality === modality ? 0 : 1;
+            const bMod = AUTO_MEASURE_SPECS[b].targetModality === modality ? 0 : 1;
+            return aMod - bMod;
+          })
+          .slice(0, 4);
+        if (viewActions.length === 0) return null;
+        return (
+          <div className="auto-view-suggest" data-testid="view-suggested-measures">
+            <span className="auto-view-suggest-label">En {viewLabel(currentViewId)}</span>
+            <div className="auto-view-suggest-row">
+              {viewActions.map((id) => {
+                const spec = AUTO_MEASURE_SPECS[id];
+                const running = runningActionId === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className="ghost auto-view-chip"
+                    disabled={closed || runningActionId !== null}
+                    data-tip={spec.tip}
+                    onClick={() => onRun(id)}
+                  >
+                    <span>{running ? 'Midiendo…' : spec.shortLabel}</span>
+                    <span className="mod-chip">{spec.modalityBadge}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 1. PLAX 2D */}
+      <div className="auto-group">
+        <div className="auto-group-head">
+          <span className="auto-group-title">PLAX · Dimensiones</span>
+          {summary.plax.hasResult && summary.plax.lvEddCm !== null && (
+            <span className="auto-group-kpi">
+              DTD {summary.plax.lvEddCm.toFixed(1)}
+              {summary.plax.fsPct !== null ? ` · FA ${summary.plax.fsPct.toFixed(0)}%` : ''}
+            </span>
+          )}
+        </div>
+        <div className="auto-tile-grid">
+          {renderTile('plax-all', {
+            wide: true,
+            value: summary.plax.hasResult
+              ? [
+                  summary.plax.lvEddCm !== null ? `DTD ${summary.plax.lvEddCm.toFixed(1)}` : null,
+                  summary.plax.lvEsdCm !== null ? `DTS ${summary.plax.lvEsdCm.toFixed(1)}` : null,
+                  summary.plax.lvotCm !== null ? `TSVI ${summary.plax.lvotCm.toFixed(2)}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : null,
+          })}
+        </div>
+        {summary.plax.hasResult && (
+          <div className="auto-group-foot">
+            <div className="auto-ef-metrics">
+              {summary.plax.ivsdCm !== null && <span>SIV {summary.plax.ivsdCm.toFixed(2)}</span>}
+              {summary.plax.lvpwdCm !== null && <span>PP {summary.plax.lvpwdCm.toFixed(2)}</span>}
+              {summary.plax.aoRootCm !== null && <span>Ao {summary.plax.aoRootCm.toFixed(1)}</span>}
+              {summary.plax.laApCm !== null && <span>AI {summary.plax.laApCm.toFixed(1)}</span>}
+              {lvmi !== null ? (
+                <span>IMVI {lvmi.toFixed(0)} g/m²</span>
+              ) : summary.plax.massG !== null ? (
+                <span>Masa {summary.plax.massG.toFixed(0)} g</span>
+              ) : null}
+              {summary.plax.rwt !== null && <span>GPR {summary.plax.rwt.toFixed(2)}</span>}
+            </div>
+            {(plaxEdReady || plaxMidReady || plaxEsReady) && (
+              <div className="auto-ef-jump">
+                {summary.plax.edFrameId !== null && (
+                  <button
+                    type="button"
+                    className={`ghost${displayedFrameId === summary.plax.edFrameId ? ' active' : ''}`}
+                    disabled={closed || !plaxEdReady}
+                    onClick={() => onInspect(summary.plax.edFrameId!, 'ed')}
+                  >
+                    Ver TD
+                  </button>
+                )}
+                {summary.plax.midSysFrameId !== null && (
+                  <button
+                    type="button"
+                    className={`ghost${displayedFrameId === summary.plax.midSysFrameId ? ' active' : ''}`}
+                    disabled={closed || !plaxMidReady}
+                    onClick={() => onInspect(summary.plax.midSysFrameId!, 'ed')}
+                  >
+                    Ver TSVI
+                  </button>
+                )}
+                {summary.plax.esFrameId !== null && (
+                  <button
+                    type="button"
+                    className={`ghost${displayedFrameId === summary.plax.esFrameId ? ' active' : ''}`}
+                    disabled={closed || !plaxEsReady}
+                    onClick={() => onInspect(summary.plax.esFrameId!, 'es')}
+                  >
+                    Ver TS
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 2. VI y AI Volúmenes (Apical) */}
+      <div className="auto-group">
+        <div className="auto-group-head">
+          <span className="auto-group-title">VI y AI · Volúmenes</span>
+          {summary.lv.hasResult && summary.lv.efPct !== null ? (
+            <span
+              className={reviewSimpson ? 'auto-group-kpi review-simpson' : 'auto-group-kpi'}
+              aria-describedby={reviewSimpson ? 'lv-simpson-calidad' : undefined}
+            >
+              FEVI{' '}
+              {summary.lv.biplane
+                ? 'biplana'
+                : showViewFeedback
+                  ? summary.lv.singleView?.toUpperCase()
+                  : 'monoplana'}{' '}
+              {summary.lv.efPct.toFixed(0)}%
+            </span>
+          ) : lavi !== null ? (
+            <span className="auto-group-kpi">LAVI {lavi.toFixed(0)} mL/m²</span>
+          ) : null}
+        </div>
+        <div className="auto-tile-grid">
+          {renderTile('lv-a4c', {
+            value: summary.lv.a4c ? `${summary.lv.a4c.efPct.toFixed(0)}%` : null,
+          })}
+          {renderTile('lv-a2c', {
+            value: summary.lv.a2c ? `${summary.lv.a2c.efPct.toFixed(0)}%` : null,
+          })}
+          {renderTile('la-a4c', {
+            value: laValue(summary.la.a4c),
+          })}
+          {renderTile('la-a2c', {
+            value: laValue(summary.la.a2c),
+          })}
+        </div>
+        {(summary.lv.a4c || summary.lv.a2c) && <div className="trace-links" aria-label="Trazados de Simpson">
+          {(['a4c', 'a2c'] as const).map(view => {
+            const pair = summary.lv[view];
+            if (!pair) return null;
+            const edInCine = inCine(pair.edFrameId, pair.edTimeS);
+            const esInCine = inCine(pair.esFrameId, pair.esTimeS);
+            return <div key={view}>
+              <strong>{view.toUpperCase()}</strong>
+              <PhaseTraceButton
+                row={pair.ed}
+                label={`TD · ${pair.edvMl.toFixed(0)} mL`}
+                phase="ed"
+                inCine={edInCine}
+                onScreen={displayedFrameId === pair.edFrameId}
+                closed={closed}
+                onInspect={onInspect}
+              />
+              <PhaseTraceButton
+                row={pair.es}
+                label={`TS · ${pair.esvMl.toFixed(0)} mL`}
+                phase="es"
+                inCine={esInCine}
+                onScreen={displayedFrameId === pair.esFrameId}
+                closed={closed}
+                onInspect={onInspect}
+              />
+            </div>;
+          })}
+          {(!summary.lv.a4c || !summary.lv.a2c) && <button type="button" className="btn-primary-soft"
+            disabled={closed || !!runningActionId} onClick={() => onRun(summary.lv.a4c ? 'lv-a2c' : 'lv-a4c')}>
+            Completar Simpson con {summary.lv.a4c ? 'A2C' : 'A4C'}</button>}
+        </div>}
+        {showViewFeedback && summary.lv.needsPair && (
+          <p className="small" role="status">
+            Para calcular la FEVI, completa la telediástole y la telesístole de una misma vista.
+          </p>
+        )}
+        {(summary.lv.hasResult || summary.la.hasResult || summary.lv.lengthMismatch) && (
+          <div className="auto-group-foot">
+            <div className="auto-ef-metrics">
+              {summary.lv.edvMl !== null && summary.lv.esvMl !== null && (
+                <span>
+                  VI {summary.lv.edvMl.toFixed(0)}/{summary.lv.esvMl.toFixed(0)} mL (VS{' '}
+                  {(summary.lv.svMl ?? 0).toFixed(0)})
+                </span>
+              )}
+              {summary.la.volumeMl !== null && (
+                <span>
+                  {lavi !== null
+                    ? `LAVI ${lavi.toFixed(0)} mL/m²`
+                    : `AI ${summary.la.volumeMl.toFixed(0)} mL`}
+                  {summary.la.biplane ? ' bipl.' : ''}
+                </span>
+              )}
+            </div>
+            {reviewSimpson && (
+              <div id="lv-simpson-calidad" role="status" className="simpson-notes">
+                {summary.lv.axisNotes.map((note) => (
+                  <p key={note} className="biplane-warn">
+                    {note}
+                  </p>
+                ))}
+                {summary.lv.poseNote && <p className="biplane-warn">{summary.lv.poseNote}</p>}
+              </div>
+            )}
+            {showViewFeedback && summary.la.lengthMismatch && (
+              <p className="biplane-warn" role="status">
+                Las longitudes de la aurícula izquierda difieren entre A4C y A2C. Revisa el eje
+                auricular.
+              </p>
+            )}
+            {laEsReady && (
+              <div className="auto-ef-jump">
+                {laEsReady && summary.la.esFrameId !== null && (
+                  <button
+                    type="button"
+                    className={`ghost${displayedFrameId === summary.la.esFrameId ? ' active' : ''}`}
+                    onClick={() => onInspect(summary.la.esFrameId!, 'es')}
+                  >
+                    AI TS
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 3. TSVI y Válvula Aórtica (Continuidad A5C) */}
+      <div className="auto-group">
+        <div className="auto-group-head">
+          <span className="auto-group-title">TSVI y aorta · A5C / A3C</span>
+          {continuityAvaCm2 !== null ? (
+            <span className="auto-group-kpi">AVA {continuityAvaCm2.toFixed(2)} cm²</span>
+          ) : dopplerSvMl !== null ? (
+            <span className="auto-group-kpi">VS {dopplerSvMl.toFixed(0)} mL</span>
+          ) : null}
+        </div>
+        <div className="auto-tile-grid">
+          {renderTile('lvot-vti', {
+            wide: !!lastPw,
+            value: lastPw ? `${lastPw.value.toFixed(1)} cm` : null,
+            reviewNoticeId: reviewLvotPlacement ? 'lvot-placement-note' : pwQuality?.detail ? 'pw-technique-note' : undefined,
+          })}
+          {renderTile('lvot-peak-velocity', {
+            value: agg.lvotPeak ? simplifiedBernoulli(agg.lvotPeak.value).toFixed(0) + ' mmHg' : null,
+          })}
+          {renderTile('av-vti', {
+            value: agg.avVti
+              ? agg.avVti.latest.derived?.vmaxMps
+                ? `${agg.avVti.latest.derived.vmaxMps.toFixed(2)} m/s`
+                : `${agg.avVti.value.toFixed(1)} cm`
+              : null,
+          })}
+        </div>
+        {lastPw && <div className="pw-result">
+          {pwQuality?.detail && <p id="pw-technique-note" className="small">{pwQuality.detail}</p>}
+          {agg.lvotVti?.isAveraged && <p className="small">Promedio de {agg.lvotVti.beatCount} latidos · {agg.lvotVti.value.toFixed(1)} cm</p>}
+          <div className="trace-actions"><TraceLink row={lastPw} label="Ver trazado PW" /><ResumeSample measurement={lastPw} /></div>
+        </div>}
+        {modality === 'pw' && matching.has('lvot-vti') && <button type="button" className="ghost" id="measure-at-sample"
+          disabled={closed || !!runningActionId} onClick={() => onRun('lvot-vti', 'current-pw')}>Medir en esta muestra</button>}
+        {agg.lvotPeak?.lvotSurvey && (
+          <div className="auto-group-foot">
+            <p className="small">
+              {agg.lvotPeak.lvotSurvey.view.toUpperCase()} · Vmáx TSVI {agg.lvotPeak.value.toFixed(2)}{' '}
+              m/s · pico al {Math.round(100 * agg.lvotPeak.derived!.peakEjectionFraction!)} % de la
+              eyección
+            </p>
+            <p className="small">{describeLvotPw(agg.lvotPeak.lvotSurvey.pw)}</p>
+            <p className="small">{describeLvotWindows(agg.lvotPeak.lvotSurvey)}</p>
+          </div>
+        )}
+        {(agg.lvotVti || agg.avVti) && (
+          <div className="auto-group-foot">
+            {reviewLvotPlacement && (
+              <p id="lvot-placement-note" className="small" role="status">
+                VTI registrado fuera del TSVI. Recoloca la muestra PW para calcular el flujo.
+              </p>
+            )}
+            <div className="auto-ef-metrics">
+              {dopplerSvMl !== null && <span>VS {dopplerSvMl.toFixed(0)} mL</span>}
+              {agg.avVti && <span>VTI VAo {agg.avVti.value.toFixed(1)} cm</span>}
+              {agg.avVti?.latest.derived?.meanGradientMmHg !== undefined && (
+                <span>ΔPm {agg.avVti.latest.derived.meanGradientMmHg.toFixed(0)} mmHg</span>
+              )}
+              {velocityRatio !== null && <span>DVI {velocityRatio.toFixed(2)}</span>}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 4. Diástole VI (A4C) */}
+      <div className="auto-group">
+        <div className="auto-group-head">
+          <span className="auto-group-title">Llenado mitral y diástole del VI</span>
+          {eOverEPrime !== null ? (
+            <span className="auto-group-kpi">E/e′ {eOverEPrime.toFixed(1)}</span>
+          ) : eaRatio !== null ? (
+            <span className="auto-group-kpi">E/A {eaRatio.toFixed(2)}</span>
+          ) : null}
+        </div>
+        <div className="auto-tile-grid">
+          {renderTile('mitral-ea', {
+            wide: true,
+            value: agg.mitralE
+              ? [
+                  `E ${agg.mitralE.value.toFixed(2)}`,
+                  agg.mitralA ? `A ${agg.mitralA.value.toFixed(2)}` : null,
+                  agg.mitralDt ? `TD ${Math.round(agg.mitralDt.value)}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : null,
+          })}
+          {renderTile('mitral-mean-gradient', {
+            value: agg.mitralGradient ? agg.mitralGradient.value.toFixed(1) + ' mmHg' : null,
+          })}
+          {renderTile('tdi-septal', {
+            value: agg.epSept ? `${agg.epSept.value.toFixed(1)}` : null,
+          })}
+          {renderTile('tdi-lateral', {
+            value: agg.epLat ? `${agg.epLat.value.toFixed(1)}` : null,
+          })}
+        </div>
+        {(eaRatio !== null || eOverEPrime !== null) && (
+          <div className="auto-group-foot">
+            <div className="auto-ef-metrics">
+              {eaRatio !== null && <span>E/A {eaRatio.toFixed(2)}</span>}
+              {eOverEPrime !== null && <span>E/e′ prom {eOverEPrime.toFixed(1)}</span>}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 5. VD, Pulmonar y VCI */}
+      <div className="auto-group">
+        <div className="auto-group-head">
+          <span className="auto-group-title">VD, Pulmonar y VCI</span>
+          {psvdMmHg !== null ? (
+            <span className="auto-group-kpi">PSVD {psvdMmHg.toFixed(0)} mmHg</span>
+          ) : summary.ivc.rapMmHg !== null ? (
+            <span className="auto-group-kpi">PAD {summary.ivc.rapMmHg} mmHg</span>
+          ) : summary.rv.efPct !== null ? (
+            <span className="auto-group-kpi">FEVD {summary.rv.efPct.toFixed(0)}%</span>
+          ) : null}
+        </div>
+        <div className="auto-tile-grid">
+          {renderTile('ra-area', { value: agg.raArea ? agg.raArea.value.toFixed(1) + ' cm²' : null })}
+          {renderTile('rv-2d', {
+            value: summary.rv.facPct !== null ? `${summary.rv.facPct.toFixed(0)}%` : null,
+          })}
+          {renderTile('tapse', {
+            value: agg.tapse ? `${agg.tapse.value.toFixed(2)} cm` : null,
+          })}
+          {renderTile('rv-s-prime', {
+            value: agg.rvSPrime ? `${agg.rvSPrime.value.toFixed(1)}` : null,
+          })}
+          {renderTile('tr-vmax', {
+            value: agg.trVmax ? `${agg.trVmax.value.toFixed(2)} m/s` : null,
+          })}
+          {renderTile('rvot-at', {
+            value: agg.rvotAt ? `${Math.round(agg.rvotAt.value)} ms` : null,
+          })}
+          {renderTile('ivc-full', {
+            value: summary.ivc.hasResult
+              ? summary.ivc.rapMmHg !== null
+                ? `PAD ${summary.ivc.rapMmHg}`
+                : `${(summary.ivc.expCm ?? summary.ivc.inspCm ?? 0).toFixed(2)}`
+              : null,
+          })}
+        </div>
+        {(summary.rv.ed || summary.rv.es) && <div className="trace-links" aria-label="Trazados de la FAC del VD">
+          <div>
+            {summary.rv.ed && <PhaseTraceButton
+              row={summary.rv.ed}
+              label={summary.rv.edAreaCm2 !== null ? `TD · ${summary.rv.edAreaCm2.toFixed(1)} cm²` : 'Telediástole'}
+              phase="ed"
+              inCine={inCine(summary.rv.edFrameId, summary.rv.edTimeS)}
+              onScreen={displayedFrameId === summary.rv.edFrameId}
+              closed={closed}
+              onInspect={onInspect}
+            />}
+            {summary.rv.es && <PhaseTraceButton
+              row={summary.rv.es}
+              label={summary.rv.esAreaCm2 !== null ? `TS · ${summary.rv.esAreaCm2.toFixed(1)} cm²` : 'Telesístole'}
+              phase="es"
+              inCine={inCine(summary.rv.esFrameId, summary.rv.esTimeS)}
+              onScreen={displayedFrameId === summary.rv.esFrameId}
+              closed={closed}
+              onInspect={onInspect}
+            />}
+          </div>
+        </div>}
+        {summary.rv.needsPair && summary.rv.pairNote && (
+          <p className="small" role="status">
+            {summary.rv.pairNote}
+          </p>
+        )}
+        {(summary.rv.hasResult || summary.rv.needsPair || summary.ivc.hasResult || agg.trVmax) && (
+          <div className="auto-group-foot">
+            <div className="auto-ef-metrics">
+              {summary.rv.needsPair && summary.rv.edvMl !== null && (
+                <span>VTD VD {summary.rv.edvMl.toFixed(0)} mL</span>
+              )}
+              {summary.rv.needsPair && summary.rv.esvMl !== null && (
+                <span>VTS VD {summary.rv.esvMl.toFixed(0)} mL</span>
+              )}
+              {summary.rv.basalCm !== null && <span>Basal {summary.rv.basalCm.toFixed(1)} cm</span>}
+              {summary.ivc.expCm !== null && (
+                <span>
+                  VCI {summary.ivc.expCm.toFixed(2)}
+                  {summary.ivc.inspCm !== null ? `→${summary.ivc.inspCm.toFixed(2)}` : ''} cm
+                </span>
+              )}
+              {summary.ivc.rapMmHg !== null && <span>PAD {summary.ivc.rapMmHg} mmHg</span>}
+              {psvdMmHg !== null && <span>PSVD {psvdMmHg.toFixed(0)} mmHg</span>}
+              {agg.trVmax && !measuredPad && (
+                <span>PSVD pendiente de VCI en espiración e inspiración</span>
+              )}
+              {trStudy && (
+                <span>
+                  IT · apical {trStudy.windows.apical?.toFixed(2) ?? 'no estimable'} · paraesternal{' '}
+                  {trStudy.windows.parasternal?.toFixed(2) ?? 'no estimable'} (m/s)
+                </span>
+              )}
+            </div>
+            {(ivcExpReady || ivcInspReady) && (
+              <div className="auto-ef-jump">
+                {ivcExpReady && summary.ivc.expFrameId !== null && (
+                  <button
+                    type="button"
+                    className={`ghost${displayedFrameId === summary.ivc.expFrameId ? ' active' : ''}`}
+                    onClick={() => onInspect(summary.ivc.expFrameId!, 'ed')}
+                  >
+                    VCI Esp
+                  </button>
+                )}
+                {ivcInspReady && summary.ivc.inspFrameId !== null && (
+                  <button
+                    type="button"
+                    className={`ghost${displayedFrameId === summary.ivc.inspFrameId ? ' active' : ''}`}
+                    onClick={() => onInspect(summary.ivc.inspFrameId!, 'ed')}
+                  >
+                    VCI Insp
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Exam-mode pure-signal auto-measure row: NEVER moves probe, NEVER switches views/modalities,
+ * and NEVER leaks view labels — strictly offers actions valid for the modality currently on screen.
+ */
+function ExamAutoRow({
+  modality,
+  closed,
+  runningActionId,
+  onRun,
+}: {
+  modality: SimStore['modality'];
+  closed: boolean;
+  runningActionId: AutoMeasureActionId | null;
+  onRun: (id: AutoMeasureActionId) => void;
+}) {
+  const items: { id: AutoMeasureActionId; label: string }[] =
+    modality === '2d' || modality === 'color'
+      ? [
+          { id: 'plax-all', label: 'Auto PLAX' },
+          { id: 'lv-a4c', label: 'Auto FE VI' },
+          { id: 'la-a4c', label: 'Auto área y volumen AI' },
+          { id: 'rv-2d', label: 'Auto FE VD' },
+          { id: 'ra-area', label: 'Auto área AD' },
+          { id: 'ivc-full', label: 'Auto VCI' },
+        ]
+      : modality === 'pw'
+        ? [
+            { id: 'lvot-vti', label: 'Auto VTI TSVI' },
+            { id: 'mitral-ea', label: 'Auto E / A / TD' },
+            { id: 'rvot-at', label: 'Auto TAc pulm.' },
+          ]
+        : modality === 'cw'
+          ? [
+              { id: 'av-vti', label: 'Auto VTI VAo' },
+              { id: 'mitral-mean-gradient', label: 'Auto gradiente mitral' },
+              { id: 'lvot-peak-velocity', label: 'Auto gradiente TSVI' },
+              { id: 'tr-vmax', label: 'Auto Vmáx IT' },
+            ]
+          : modality === 'tdi'
+            ? [
+                { id: 'tdi-septal', label: 'Auto e′ sept' },
+                { id: 'tdi-lateral', label: 'Auto e′ lat' },
+                { id: 'rv-s-prime', label: 'Auto S′ VD' },
+              ]
+            : [{ id: 'tapse', label: 'Auto TAPSE' }];
+
+  return (
+    <div className="exam-auto-row">
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          className="ghost"
+          disabled={closed || runningActionId !== null}
+          onClick={() => onRun(item.id)}
+        >
+          {runningActionId === item.id ? 'Midiendo…' : item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Manual free measurement tools grouped by 2D vs Doppler/M-mode. */
+function FreeToolsSection({
+  modality,
+  closed,
+  tip,
+  onArmTool,
+}: {
+  modality: SimStore['modality'];
+  closed: boolean;
+  tip: (t: string) => string | undefined;
+  onArmTool: (t: MeasurementTool) => void;
+}) {
+  return (
+    <Section
+      title="Herramientas libres"
+      tip={tip('Medidas directas sin evaluación de técnica. Se activan según la modalidad en pantalla.')}
+    >
+      <div className="free-tool-group">
+        <span className="free-tool-cap">Imagen 2D</span>
+        <div className="tool-grid two" role="group" aria-label="Herramientas 2D">
+          {TOOLS_2D.map((t) => {
+            const compat = isFreeToolCompatible(t.id, modality);
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={compat ? '' : 'tool-dim'}
+                data-tip={compat ? t.title : `${t.title} · óptima en 2D`}
+                onClick={() => onArmTool(t.id)}
+                disabled={closed}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="free-tool-group">
+        <span className="free-tool-cap">Doppler y modo M</span>
+        <div className="tool-grid" role="group" aria-label="Herramientas Doppler y modo M">
+          {TOOLS_STRIP.map((t) => {
+            const compat = isFreeToolCompatible(t.id, modality);
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={compat ? '' : 'tool-dim'}
+                data-tip={
+                  compat
+                    ? t.title
+                    : `${t.title} · requiere ${t.id === 'tapse' ? 'Modo M' : 'Doppler espectral (PW/CW/TDI)'}`
+                }
+                onClick={() => onArmTool(t.id)}
+                disabled={closed}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+/** Dedicated «Capturas» worksheet: live derived KPIs + clickable measurement rows + copy/report actions. */
+function CapturasWorksheet({
+  s,
+  showView,
+  showIdentity,
+  displayedFrameId,
+  cineWindow,
+  onInspect,
+  onBackToMeasure,
+  onOpenReport,
+}: {
+  s: Pick<SimStore, 'captures' | 'measurements' | 'removeCapture' | 'removeMeasurement' | 'clearMeasurements' | 'truth'> & {
+    closed: boolean;
+  };
+  showView: boolean;
+  showIdentity: boolean;
+  displayedFrameId: number | null;
+  cineWindow: { startS: number; endS: number } | null;
+  onInspect: (frameId: number, target?: 'ed' | 'es') => void;
+  onBackToMeasure: () => void;
+  onOpenReport: () => void;
+}) {
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
+  const derived = useMemo(
+    () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView),
+    [s.measurements, s.truth?.bsaM2, showView],
+  );
+  const showAfTip = showIdentity && s.truth?.rhythm === 'atrial-fibrillation';
+
+  if (!s.measurements.length && !s.captures.length) {
+    return (
+      <div className="empty measure-empty">
+        <p>Todavía no has tomado mediciones ni capturas en este estudio.</p>
+        {showAfTip && (
+          <p className="small">
+            Fibrilación auricular: mide 3–5 latidos distintos; EKO-neon promedia automáticamente por
+            latido (ASE).
+          </p>
+        )}
+        <div className="quick">
+          <button type="button" className="btn-primary-soft" onClick={onBackToMeasure}>
+            Ir a medir
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <p className="study-counts">{s.measurements.length} {s.measurements.length === 1 ? 'medición' : 'mediciones'} · {s.captures.length} {s.captures.length === 1 ? 'imagen guardada' : 'imágenes guardadas'}</p>
+      {showAfTip && (
+        <p className="small" role="note">
+          FA activa: al medir 2–5 latidos distintos del mismo parámetro, el sistema calcula
+          automáticamente el promedio ASE.
+        </p>
+      )}
+      {s.captures.length > 0 && (
+        <Section title={`Imágenes guardadas (${s.captures.length})`}>
+          <div className="capture-gallery" data-capture-gallery="worksheet">
+            {s.captures.map((cap, idx) => (
+              <figure key={cap.id} className="capture-thumb">
+                <button
+                  type="button"
+                  className="capture-thumb-btn"
+                  aria-label={`Ampliar captura ${idx + 1}: ${formatCaptureCaption(cap, showIdentity)}`}
+                  data-tip="Clic para ampliar imagen"
+                  onClick={() => setLightboxId(cap.id)}
+                >
+                  <img
+                    src={cap.dataUrl}
+                    alt={`Captura ${idx + 1}: ${formatCaptureCaption(cap, showIdentity)}`}
+                  />
+                </button>
+                <figcaption>
+                  <span>{formatCaptureCaption(cap, showIdentity)}</span>
+                  {!s.closed && (
+                    <button
+                      type="button"
+                      className="capture-del"
+                      aria-label={`Eliminar captura ${idx + 1}`}
+                      onClick={() => s.removeCapture(cap.id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+          {!s.measurements.length && (
+            <div className="measure-head" style={{ marginTop: 8 }}>
+              <button type="button" className="btn-primary-soft" onClick={onOpenReport}>
+                Ver en Informe →
+              </button>
+            </div>
+          )}
+        </Section>
+      )}
+      {lightboxId && s.captures.length > 0 && (
+        <CaptureLightbox
+          captures={s.captures}
+          initialId={lightboxId}
+          showIdentity={showIdentity}
+          closed={s.closed}
+          onRemove={s.removeCapture}
+          onClose={() => setLightboxId(null)}
+        />
+      )}
+      {derived.length > 0 && (
+        <Section title="Cálculos derivados">
+          <div className="derived-kpi-grid">
+            {derived.map((d) => (
+              <div key={d.id} className="derived-kpi" data-tip={`${d.formula} (${d.inputs})`}
+                aria-describedby={d.qualityNote ? `hoja-nota-${d.id}` : undefined}>
+                <span className="derived-kpi-label">{d.label}</span>
+                <span className="derived-kpi-val">{d.value}</span>
+              </div>
+            ))}
+          </div>
+          {derived.map(d => d.qualityNote && <p className="small" key={d.id} id={`hoja-nota-${d.id}`}>{d.qualityNote}</p>)}
+        </Section>
+      )}
+      {s.measurements.length > 0 && (
+        <Section title={`Mediciones tomadas (${s.measurements.length})`}>
+          <MeasureList
+            s={s}
+            showView={showView}
+            displayedFrameId={displayedFrameId}
+            cineWindow={cineWindow}
+            onInspect={onInspect}
+            derivedText={derived.map((d) => [`${d.label}: ${d.value}`, d.qualityNote].filter(Boolean).join(' · ')).join('\n')}
+            onOpenReport={onOpenReport}
+          />
+        </Section>
+      )}
+    </>
+  );
+}
+
+/** `showView` false (exam) leaves out the view each measurement was taken in: it names the view (decision 154). */
+function MeasureList({
+  s,
+  showView,
+  displayedFrameId,
+  cineWindow,
+  onInspect,
+  derivedText,
+  onOpenReport,
+}: {
+  s: Pick<SimStore, 'measurements' | 'removeMeasurement' | 'clearMeasurements'> & { closed: boolean };
+  showView: boolean;
+  displayedFrameId: number | null;
+  cineWindow: { startS: number; endS: number } | null;
+  onInspect: (frameId: number, target?: 'ed' | 'es') => void;
+  derivedText?: string;
+  onOpenReport?: () => void;
+}) {
+  const line = (m: SimStore['measurements'][number]) => {
+    const sub = secondaryMeta(m);
+    return sub ? `${primaryValue(m)} · ${sub}` : primaryValue(m);
+  };
+  const [status, setStatus] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const statusTimer = useRef<number | null>(null);
+  useEffect(() => () => window.clearTimeout(statusTimer.current ?? undefined), []);
+  useEffect(() => {
+    setConfirmClear(false);
+  }, [s.measurements.length]);
+
+  const copy = async () => {
+    const body = s.measurements.map((m) => `${m.label}: ${line(m)}`).join('\n');
+    const text = derivedText ? `${body}\n\nCálculos derivados:\n${derivedText}` : body;
+    // the browser says whether it took the text: over plain http there is no clipboard at all (decision 201)
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus('Copiadas');
+    } catch {
+      setStatus('El navegador no dejó copiar');
+    }
+    window.clearTimeout(statusTimer.current ?? undefined);
+    statusTimer.current = window.setTimeout(() => setStatus(null), 2500);
+  };
+
+  if (!s.measurements.length) return null;
+
+  return (
+    <div className="measure-list">
+      <div className="measure-head">
+        {status && (
+          <span className="small" role="status">
+            {status}
+          </span>
+        )}
+        <button type="button" className="ghost" onClick={() => void copy()}>
+          Copiar resumen
+        </button>
+        {!s.closed && (
+          confirmClear ? (
+            <span className="measure-clear-confirm" role="group" aria-label="Confirmar borrado">
+              <button
+                type="button"
+                className="ghost measure-clear-yes"
+                onClick={() => {
+                  s.clearMeasurements();
+                  setConfirmClear(false);
+                }}
+              >
+                Sí, borrar ({s.measurements.length})
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setConfirmClear(false)}
+              >
+                No
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="ghost"
+              data-tip="Eliminar todas las mediciones de este estudio"
+              onClick={() => setConfirmClear(true)}
+            >
+              Limpiar todo
+            </button>
+          )
+        )}
+        {onOpenReport && (
+          <button type="button" className="btn-primary-soft" onClick={onOpenReport}>
+            Informe →
+          </button>
+        )}
+      </div>
+      {s.measurements.map((m) => {
+        const sub = secondaryMeta(m);
+        const badge = techniqueBadge(m, showView);
+        const tracked = hasEvidenceProtocol(m);
+        const quality = tracked && showView && techniqueQuality(m);
+        const onScreen = displayedFrameId !== null && displayedFrameId === m.frameId;
+        const canInspect =
+          Boolean(m.captureSector) &&
+          m.frameId > 0 &&
+          !s.closed &&
+          (onScreen || isTimeInCineWindow(m.timeS, cineWindow));
+        return (
+          <div key={m.id} data-measurement-id={m.id} className={`measure-row${onScreen ? ' on-screen' : ''}`}>
+            <span className="m-label">
+              <span className="m-title-line">
+                {m.label}
+                {badge && !tracked && (
+                  <span
+                    className={`m-tech-dot ${badge.level}`}
+                    data-tip={badge.tip}
+                    aria-label={badge.label}
+                  />
+                )}
+              </span>
+              <span className="m-meta-line">
+                <span className="m-src">
+                  {modalityLabel(m.modality)}
+                  {showView && m.sourceViewId ? ` · ${viewLabel(m.sourceViewId)}` : ''}
+                </span>
+                {sub && <span className="m-sub">{sub}</span>}
+              </span>
+              {quality && <span className={'measurement-quality ' + quality.level}>{quality.label}{quality.detail && ' · ' + quality.detail}</span>}
+            </span>
+            <span className="m-right">
+              <span className="m-value">{primaryValue(m)}</span>
+              {m.evidence ? <TraceLink row={m} label="Ver trazado" /> : canInspect && (
+                <button
+                  type="button"
+                  className={`m-inspect${onScreen ? ' active' : ''}`}
+                  onClick={() => onInspect(m.frameId)}
+                  data-tip="Ver el fotograma y contorno de esta medición"
+                >
+                  {onScreen ? 'En vista' : 'Ver'}
+                </button>
+              )}
+              {tracked && !m.evidence && !canInspect && <small>Imagen no disponible</small>}
+              {m.measurementId === 'lvot-vti' && <ResumeSample measurement={m} />}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Eliminar medición"
+              onClick={() => s.removeMeasurement(m.id)}
+              disabled={s.closed}
+            >
+              ×
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

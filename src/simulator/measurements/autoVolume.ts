@@ -1,0 +1,832 @@
+import { connectRvApex } from './rvContour';
+import { checkDisplayFraming, checkSectorFraming, type FramingReason } from './chamberFraming';
+import { endocardialBoundary } from './endocardialBoundary';
+import { chamberCineRun, sameCineProbePosition } from './acquisitionPose';
+import { fractionalAreaChange, rvVolumeFromAreaMl } from '@/clinical/formulas';
+import { Structure } from '@/simulator/anatomy/tissue';
+import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
+import type { FrameAcquisition, PhaseMarks } from '@/simulator/core/protocol';
+import { isStripModality } from '@/simulator/renderer/modality';
+import {
+  computeSectorMapping,
+  pixelToPolar,
+  type SectorMapping,
+} from '@/simulator/renderer/scanConvert';
+import type { AcquisitionSettings, PolarFrameSpec } from '@/simulator/renderer/types';
+import { cutBySectorDepth, discProfileFromContour, volumeFromProfileMl } from './simpson';
+import { OBLIQUE_A2C, showsAorticOutflow } from './simpsonPlane';
+
+export type ChamberId = 'lv' | 'rv';
+export type ChamberView = 'a4c' | 'a2c' | 'rv-focused';
+
+/** Endocardial blood + intracavitary structures included inside the traced border (ASE 2015 / 2025). */
+const LV_CAVITY_SET = new Set<number>([
+  Structure.LvCavity,
+  Structure.PapillaryMuscle,
+  Structure.Chordae,
+]);
+const LV_BASE_SET = new Set<number>([
+  Structure.MitralAnnulus,
+  Structure.MitralAnterior,
+  Structure.MitralPosterior,
+  Structure.LaCavity,
+  Structure.AortomitralCurtain,
+]);
+
+const RV_CAVITY_SET = new Set<number>([
+  Structure.RvCavity,
+  Structure.RvPapillary,
+  Structure.ModeratorBand,
+]);
+const RV_BASE_SET = new Set<number>([
+  Structure.TricuspidAnnulus,
+  Structure.TricuspidValve,
+  Structure.RaCavity,
+]);
+
+const MIN_CAVITY_AREA_CM2 = 3.0;
+const MIN_BASE_SPAN_CM = 1.2;
+const MIN_LONG_AXIS_CM = 3.0;
+/** Apical orientation guards (base deeper than apex, horizontal annular plane) so PLAX/PSAX are rejected from 2D geometry alone. */
+const MIN_APICAL_ALIGNMENT = 0.78;
+const MIN_BASE_HORIZONTAL = 0.72;
+const MAX_PHASE_DIST = 0.09;
+
+export interface ExtractedChamberContour {
+  chamber: ChamberId;
+  areaCm2: number;
+  volumeMl: number;
+  longAxisCm: number;
+  baseSpanCm: number;
+  /** Ordered open endocardial contour in un-inverted sector cm: hinge1 -> left wall -> apex -> right wall -> hinge2. */
+  contourCm: { x: number; y: number }[];
+  cutByDepth: boolean;
+  /** For RV at ED: ASE basal third maximal transverse cavity diameter (cm), parallel to the tricuspid plane. */
+  rvBasalCm?: {
+    a: { x: number; y: number };
+    b: { x: number; y: number };
+    valueCm: number;
+  };
+}
+
+/**
+ * What a frame lacked for an apical trace: the first guard of `traceChamberContour` that stopped it, in the order
+ * the guards are evaluated. A name only reports the guard. Its threshold stays where it was.
+ */
+export type ChamberContourGap =
+  /** No usable polar map, or fewer than 24 connected cavity cells. */
+  | 'no-cavity'
+  /** The largest connected cavity section is under `MIN_CAVITY_AREA_CM2`. */
+  | 'small-section'
+  /** Fewer than two cavity cells touch the annulus, the leaflets or the atrium. */
+  | 'base-contact'
+  /** The two hinges lie closer than `MIN_BASE_SPAN_CM`. */
+  | 'base-span'
+  /** Under `MIN_LONG_AXIS_CM` from the annular midpoint to the farthest cavity point. */
+  | 'long-axis'
+  /** The apex lies within three scan lines of a lateral sector border. */
+  | 'apex-at-border'
+  /** The apex does not lie towards the transducer from the annular plane (`MIN_APICAL_ALIGNMENT`). */
+  | 'apical-axis'
+  /** The annular plane is not horizontal on the image (`MIN_BASE_HORIZONTAL`). */
+  | 'base-tilt'
+  /** The wall interface cannot be followed from hinge to hinge through the apex, or encloses no volume. */
+  | 'outline'
+  /** The traced cavity is under 0.8 cm wide or wider than long. */
+  | 'proportions';
+
+/** One pass over a frame: its contour, or the guard that stopped it. */
+export type ChamberContourTrace =
+  | { ok: true; contour: ExtractedChamberContour }
+  | { ok: false; gap: ChamberContourGap };
+
+/** The guard that stopped each frame of the selected pair. A phase that was traced is absent. */
+export interface ChamberTraceGaps {
+  ed?: ChamberContourGap;
+  es?: ChamberContourGap;
+}
+
+export interface AutoRvBasalCaliper {
+  valueCm: number;
+  aPx: { x: number; y: number };
+  bPx: { x: number; y: number };
+  segmentStructures: number[];
+  segmentEndsOutside: [number, number];
+}
+
+export type AutoChamberFailureReason =
+  | 'no-frame'
+  | 'wrong-modality'
+  | 'incomplete-cycle'
+  | 'chamber-not-visible'
+  | 'invalid-contour'
+  | typeof OBLIQUE_A2C.reason
+  | FramingReason;
+
+export interface AutoChamberVolumeFailure {
+  ok: false;
+  chamber: ChamberId;
+  reason: AutoChamberFailureReason;
+  message: string;
+  /** With `chamber-not-visible`: what the end-diastolic and end-systolic frames of the pair lacked. */
+  missing?: ChamberTraceGaps;
+}
+
+export interface AutoChamberFrameSnapshot {
+  offset: number;
+  frameId: number;
+  phase: number;
+  timeS: number;
+  beatIndex: number;
+  volumeMl: number;
+  areaCm2: number;
+  longAxisCm: number;
+  cutByDepth: boolean;
+  /** Display-pixel endocardial contour for `sector`. */
+  contourPx: { x: number; y: number }[];
+  sector: SectorMapping;
+  viewId: string | null;
+  viewScore: number | null;
+  gainScore: number | null;
+  acquisition: FrameAcquisition;
+  /** Structure ids sampled inside `contourPx` on this frame for technique evaluation. */
+  interiorStructures: number[];
+}
+
+export interface AutoChamberVolumeSuccess {
+  ok: true;
+  chamber: ChamberId;
+  edvMl: number;
+  esvMl: number;
+  svMl: number;
+  efPct: number;
+  edAreaCm2: number;
+  esAreaCm2: number;
+  facPct: number;
+  rrS: number;
+  ed: AutoChamberFrameSnapshot;
+  es: AutoChamberFrameSnapshot;
+  /** For RV: ASE basal end-diastolic diameter caliper extracted on the same ED frame. */
+  rvBasal?: AutoRvBasalCaliper;
+}
+
+export type AutoChamberVolumeResult = AutoChamberVolumeSuccess | AutoChamberVolumeFailure;
+
+/** Shoelace polygon area in cm² from display-pixel vertices and `pxPerCm`. */
+export function polygonAreaCm2(
+  points: readonly { x: number; y: number }[],
+  pxPerCm: number,
+): number {
+  if (points.length < 3 || !(pxPerCm > 0)) return 0;
+  let twice = 0;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[j]!;
+    const b = points[i]!;
+    twice += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(twice) * 0.5 / (pxPerCm * pxPerCm);
+}
+
+/** Map an un-inverted sector-cm contour point to display pixels using `SectorMapping`. */
+export function sectorCmToPixel(
+  m: SectorMapping,
+  p: { x: number; y: number },
+): { x: number; y: number } {
+  return {
+    x: m.apexX + p.x * m.pxPerCm * (m.invertLR ? -1 : 1),
+    y: m.apexY + p.y * m.pxPerCm,
+  };
+}
+
+/** Extract the largest 4-connected cavity component on a polar slice and trace its endocardial border. */
+export function extractChamberContour(
+  structure: Uint8Array,
+  spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'sectorRad' | 'depthCm'>,
+  chamber: ChamberId,
+): ExtractedChamberContour | null {
+  const trace = traceChamberContour(structure, spec, chamber);
+  return trace.ok ? trace.contour : null;
+}
+
+function stoppedAt(gap: ChamberContourGap): ChamberContourTrace {
+  return { ok: false, gap };
+}
+
+/**
+ * The single pass behind `extractChamberContour`: the same guards in the same order, each rejection carrying the
+ * guard that made it. The measurement reads the reason from this pass and never traces a frame twice.
+ */
+export function traceChamberContour(
+  structure: Uint8Array,
+  spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'sectorRad' | 'depthCm'>,
+  chamber: ChamberId,
+): ChamberContourTrace {
+  const { lines, samples, sectorRad, depthCm } = spec;
+  const total = lines * samples;
+  if (structure.length < total || lines < 8 || samples < 16) return stoppedAt('no-cavity');
+
+  const cavSet = chamber === 'lv' ? LV_CAVITY_SET : RV_CAVITY_SET;
+  const baseSet = chamber === 'lv' ? LV_BASE_SET : RV_BASE_SET;
+
+  // Open leaflets are internal reflectors. Following their edge would turn a thin
+  // slit into a deep notch in the traced chamber wall.
+  const lumen = Uint8Array.from(structure.subarray(0, total), id => Number(cavSet.has(id)));
+  // Only include leaflet echoes inside the observed lumen. A leaflet crossing the
+  // septal signal must not move the endocardium to the far side of that leaflet.
+  for (let s = 0; s < samples; s++) {
+    let first = 0, last = lines - 1;
+    while (first < lines && !lumen[first * samples + s]) first++;
+    while (last > first && !lumen[last * samples + s]) last--;
+    for (let l = first + 1; l < last; l++) {
+      const i = l * samples + s, id = structure[i];
+      if (chamber === 'rv' ? id === Structure.TricuspidValve
+        : id === Structure.MitralAnterior || id === Structure.MitralPosterior) lumen[i] = 1;
+    }
+  }
+  if (chamber === 'rv') connectRvApex(lumen, structure, spec);
+
+  // 1. Largest 4-connected component in polar grid to discard isolated noise cells.
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let bestCells: number[] = [];
+  for (let idx = 0; idx < total; idx++) {
+    if (visited[idx] || !lumen[idx]) continue;
+    let qHead = 0;
+    let qTail = 0;
+    queue[qTail++] = idx;
+    visited[idx] = 1;
+    const comp: number[] = [];
+    while (qHead < qTail) {
+      const cur = queue[qHead++]!;
+      comp.push(cur);
+      const li = Math.floor(cur / samples);
+      const si = cur - li * samples;
+      if (li > 0) {
+        const n = cur - samples;
+        if (!visited[n] && lumen[n]) {
+          visited[n] = 1;
+          queue[qTail++] = n;
+        }
+      }
+      if (li + 1 < lines) {
+        const n = cur + samples;
+        if (!visited[n] && lumen[n]) {
+          visited[n] = 1;
+          queue[qTail++] = n;
+        }
+      }
+      if (si > 0) {
+        const n = cur - 1;
+        if (!visited[n] && lumen[n]) {
+          visited[n] = 1;
+          queue[qTail++] = n;
+        }
+      }
+      if (si + 1 < samples) {
+        const n = cur + 1;
+        if (!visited[n] && lumen[n]) {
+          visited[n] = 1;
+          queue[qTail++] = n;
+        }
+      }
+    }
+    if (comp.length > bestCells.length) bestCells = comp;
+  }
+  if (bestCells.length < 24) return stoppedAt('no-cavity');
+
+  const dr = depthCm / samples;
+  const dth = sectorRad / lines;
+  const sinTable = new Float64Array(lines);
+  const cosTable = new Float64Array(lines);
+  for (let li = 0; li < lines; li++) {
+    const th = -0.5 * sectorRad + (li + 0.5) * dth;
+    sinTable[li] = Math.sin(th);
+    cosTable[li] = Math.cos(th);
+  }
+
+  let maskCm2 = 0;
+  const pts: { x: number; y: number; li: number; si: number }[] = [];
+  const basePts: { x: number; y: number; li: number; si: number }[] = [];
+  const baseOffsets: readonly [number, number][] = [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+    [-1, 1],
+    [1, 1],
+    [0, 2],
+  ];
+
+  for (let k = 0; k < bestCells.length; k++) {
+    const idx = bestCells[k]!;
+    const li = Math.floor(idx / samples);
+    const si = idx - li * samples;
+    const r = (si + 0.5) * dr;
+    maskCm2 += r * dr * dth;
+    const pt = { x: r * sinTable[li]!, y: r * cosTable[li]!, li, si };
+    pts.push(pt);
+    for (let o = 0; o < baseOffsets.length; o++) {
+      const nl = li + baseOffsets[o]![0];
+      const ns = si + baseOffsets[o]![1];
+      if (nl >= 0 && nl < lines && ns >= 0 && ns < samples && baseSet.has(structure[nl * samples + ns]!)) {
+        basePts.push(pt);
+        break;
+      }
+    }
+  }
+
+  // The same rejection as before, named by its first cause: a section this small is reported as such
+  // even when it also fails to reach the base.
+  if (maskCm2 < MIN_CAVITY_AREA_CM2) return stoppedAt('small-section');
+  if (basePts.length < 2) return stoppedAt('base-contact');
+
+  // The open leaflets extend down the cavity. A leaflet tip is not an annular
+  // insertion: choose opposite lateral margins at the ventricular wall and atrial junction.
+  const atrium = chamber === 'lv' ? Structure.LaCavity : Structure.RaCavity;
+  const atrialWall = chamber === 'lv' ? Structure.LaWall : Structure.RaWall;
+  const annulus = chamber === 'lv' ? Structure.MitralAnnulus : Structure.TricuspidAnnulus;
+  const wallHinges = pts.filter(p => {
+    if (structure[p.li * samples + p.si] !== (chamber === 'lv' ? Structure.LvCavity : Structure.RvCavity)) return false;
+    let wall = false, junction = false;
+    for (let dl = -2; dl <= 2; dl++) for (let ds = -2; ds <= 2; ds++) {
+      const l = p.li + dl, s = p.si + ds;
+      if (l < 0 || l >= lines || s < 0 || s >= samples) continue;
+      const id = structure[l * samples + s]!;
+      wall ||= id === Structure.LvWallSeptal || id === Structure.LvWallInferior ||
+        id === Structure.LvWallAnterior || id === (chamber === 'lv' ? Structure.LvWallLateral : Structure.RvWall);
+      junction ||= id === annulus || id === atrium || id === atrialWall || id === Structure.InteratrialSeptum;
+    }
+    return wall && junction;
+  });
+  const extremes = (pool: typeof basePts) => {
+    let left = pool[0]!, right = left;
+    for (const p of pool) {
+      if (p.x < left.x) left = p;
+      if (p.x > right.x) right = p;
+    }
+    return [left, right] as const;
+  };
+  const fallback = extremes(basePts);
+  let [h1, h2] = wallHinges.length ? extremes(wallHinges) : fallback;
+  if (h2.x - h1.x < MIN_BASE_SPAN_CM) [h1, h2] = fallback;
+  // Where visible, use the ring itself to preserve the basal shoulders on either side.
+  const ring = [];
+  for (let idx = 0; idx < total; idx++) {
+    if (structure[idx] !== annulus) continue;
+    const li = Math.floor(idx / samples), si = idx % samples, r = (si + 0.5) * dr;
+    ring.push({ x: r * sinTable[li]!, y: r * cosTable[li]!, li, si });
+  }
+  if (ring.length) {
+    const [left, right] = extremes(ring);
+    const mid = (h1.x + h2.x) / 2;
+    if (right.x - left.x >= MIN_BASE_SPAN_CM) {
+      h1 = left; h2 = right;
+    } else {
+      if (left.x < mid - 0.4 && Math.hypot(left.x - h1.x, left.y - h1.y) < 1.4) h1 = left;
+      if (right.x > mid + 0.4 && Math.hypot(right.x - h2.x, right.y - h2.y) < 1.4) h2 = right;
+    }
+  }
+  // A stenotic leaflet can hide one hinge. Preserve all directly visible compact
+  // wall below that insertion, even when only the opposite ring is resolved.
+  const blood = chamber === 'lv' ? Structure.LvCavity : Structure.RvCavity;
+  const midX = (h1.x + h2.x) * 0.5;
+  const atWall = (id: number) => id === Structure.LvWallSeptal || id === Structure.LvWallAnterior ||
+    id === Structure.LvWallInferior || id === (chamber === 'lv' ? Structure.LvWallLateral : Structure.RvWall);
+  for (const p of pts) {
+    if (structure[p.li * samples + p.si] !== blood) continue;
+    const side = p.x < midX ? -1 : 1;
+    const h = side < 0 ? h1 : h2;
+    if (p.y <= h.y || Math.abs(p.x - h.x) > 0.75 || p.li + side < 0 || p.li + side >= lines) continue;
+    if (atWall(structure[(p.li + side) * samples + p.si]!)) {
+      if (side < 0) h1 = p;
+      else h2 = p;
+    }
+  }
+  const baseSpanCm = Math.hypot(h2.x - h1.x, h2.y - h1.y);
+  if (baseSpanCm < MIN_BASE_SPAN_CM) return stoppedAt('base-span');
+
+  const bx = 0.5 * (h1.x + h2.x);
+  const by = 0.5 * (h1.y + h2.y);
+
+  // 3. Locate visible apex as the cavity point farthest from the annular midpoint.
+  let apex = pts[0]!;
+  let longAxisCm = -1;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const d = Math.hypot(p.x - bx, p.y - by);
+    if (d > longAxisCm) {
+      longAxisCm = d;
+      apex = p;
+    }
+  }
+  if (longAxisCm < MIN_LONG_AXIS_CM) return stoppedAt('long-axis');
+
+  // Apical orientation guards: apex must lie inside the sector (not chopped by a lateral border
+  // as in PLAX) and shallower than a horizontally oriented AV annular plane.
+  if (apex.li <= 2 || apex.li >= lines - 3) return stoppedAt('apex-at-border');
+  if ((by - apex.y) / longAxisCm < MIN_APICAL_ALIGNMENT) return stoppedAt('apical-axis');
+  if (Math.abs(h2.x - h1.x) / baseSpanCm < MIN_BASE_HORIZONTAL) return stoppedAt('base-tilt');
+
+  const ax = (apex.x - bx) / longAxisCm;
+  const ay = (apex.y - by) / longAxisCm;
+  const px = -ay;
+  const py = ax;
+
+  // Order hinges so h1 lies on the negative perpendicular side and h2 on the positive side.
+  if ((h1.x - bx) * px + (h1.y - by) * py > (h2.x - bx) * px + (h2.y - by) * py) {
+    [h1, h2] = [h2, h1];
+  }
+
+  // Trace the actual blood–wall interface before dividing it into Simpson discs.
+  // In particular, preserve the asymmetric RV free wall on both sides of the basal plane.
+  const contourCm = endocardialBoundary(bestCells, lines, samples, dth, dr, [h1, h2], apex);
+  const prof = discProfileFromContour(contourCm, 1);
+  if (!prof) return stoppedAt('outline');
+  const maxWidthCm = Math.max(...prof.diametersCm);
+  if (maxWidthCm < 0.8 || prof.longAxisCm / maxWidthCm < 0.85) return stoppedAt('proportions');
+  const areaCm2 = polygonAreaCm2(contourCm, 1);
+
+  const volumeMl = chamber === 'lv' ? volumeFromProfileMl(prof) : rvVolumeFromAreaMl(areaCm2);
+  if (!(volumeMl > 0) || !Number.isFinite(volumeMl)) return stoppedAt('outline');
+
+  // For RV, also locate the ASE basal-third transverse cavity diameter (parallel to the tricuspid plane,
+  // just apical to the open tricuspid leaflet tips, bounded by RV free wall and interventricular septum).
+  let rvBasalCm: ExtractedChamberContour['rvBasalCm'];
+  if (chamber === 'rv') {
+    const sampleSt = (x: number, y: number): number => {
+      const r = Math.hypot(x, y);
+      if (r <= 0 || r >= depthCm) return 0;
+      const th = Math.atan2(x, y);
+      const half = sectorRad / 2;
+      if (th < -half || th > half) return 0;
+      const li = Math.min(lines - 1, Math.max(0, Math.floor(((th + half) / sectorRad) * lines)));
+      const si = Math.min(samples - 1, Math.max(0, Math.floor((r / depthCm) * samples)));
+      return structure[li * samples + si] ?? 0;
+    };
+    const isWall = (st: number) =>
+      st === Structure.RvWall ||
+      st === Structure.LvWallSeptal ||
+      st === Structure.LvWallInferior ||
+      st === Structure.LvWallAnterior ||
+      st === Structure.Pericardium;
+    const tLo = Math.max(1.2, longAxisCm * 0.18);
+    const tHi = Math.min(longAxisCm * 0.38, Math.max(tLo + 1.0, 3.2));
+    let bestSpan = 0;
+    const stepCm = 0.025;
+    for (let t = tLo; t <= tHi; t += 0.12) {
+      const ox = bx + ax * t;
+      const oy = by + ay * t;
+      let inRun = false;
+      let r0 = 0;
+      let widest: { s0: number; s1: number } | null = null;
+      for (let s = -4.5; s <= 4.5; s += stepCm) {
+        const st = sampleSt(ox + px * s, oy + py * s);
+        if (st === Structure.RvCavity) {
+          if (!inRun) {
+            inRun = true;
+            r0 = s;
+          }
+        } else if (inRun) {
+          if (!widest || s - stepCm - r0 > widest.s1 - widest.s0) {
+            widest = { s0: r0, s1: s - stepCm };
+          }
+          inRun = false;
+        }
+      }
+      if (inRun && (!widest || 4.5 - r0 > widest.s1 - widest.s0)) {
+        widest = { s0: r0, s1: 4.5 };
+      }
+      if (!widest) continue;
+      const len = widest.s1 - widest.s0;
+      if (len < 1.5 || len > 7.5) continue;
+      const e0 = sampleSt(ox + px * (widest.s0 - 0.14), oy + py * (widest.s0 - 0.14));
+      const e1 = sampleSt(ox + px * (widest.s1 + 0.14), oy + py * (widest.s1 + 0.14));
+      if (!isWall(e0) || !isWall(e1)) continue;
+      if (len > bestSpan) {
+        bestSpan = len;
+        rvBasalCm = {
+          a: { x: ox + px * widest.s0, y: oy + py * widest.s0 },
+          b: { x: ox + px * widest.s1, y: oy + py * widest.s1 },
+          valueCm: len,
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    contour: {
+      chamber,
+      areaCm2,
+      volumeMl,
+      longAxisCm: prof.longAxisCm,
+      baseSpanCm,
+      contourCm,
+      cutByDepth: cutBySectorDepth({ structure, polar: spec }, [chamber === 'lv' ? Structure.LvCavity : Structure.RvCavity]),
+      ...(rvBasalCm ? { rvBasalCm } : {}),
+    },
+  };
+}
+
+const rvGapDescription: Record<ChamberContourGap, string> = {
+  'no-cavity': 'no se distingue la cavidad',
+  'small-section': `la sección visible es menor de ${MIN_CAVITY_AREA_CM2} cm²`,
+  'base-contact': 'faltan los contactos con la base tricuspídea',
+  'base-span': 'las dos inserciones tricuspídeas están demasiado juntas en este corte',
+  'long-axis': 'el eje desde el anillo hasta el ápex está acortado',
+  'apex-at-border': 'el ápex queda en el borde del sector',
+  'apical-axis': 'el eje largo queda oblicuo',
+  'base-tilt': 'el plano del anillo queda oblicuo',
+  outline: 'el endocardio no forma un contorno completo',
+  proportions: 'el corte está acortado o es demasiado estrecho',
+};
+
+function rvTraceGuidance({ ed, es }: ChamberTraceGaps, viewId: string | null): string {
+  const findings = ed && ed === es ? [`En TD y TS ${rvGapDescription[ed]}`] : [
+    ed && `En TD ${rvGapDescription[ed]}`, es && `En TS ${rvGapDescription[es]}`,
+  ].filter(Boolean);
+  const action = viewId === 'rv-focused' ? 'Ajusta la inclinación de la sonda' : 'Pasa a la apical enfocada del VD';
+  return `${findings.join('. ')}. ${action} hasta incluir el ápex y ambas inserciones tricuspídeas durante todo el latido.`;
+}
+
+function pointInPolygon(x: number, y: number, pts: readonly { x: number; y: number }[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i]!;
+    const b = pts[j]!;
+    if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+function sampleInteriorStructures(
+  cf: CineFrame,
+  sector: SectorMapping,
+  contourPx: readonly { x: number; y: number }[],
+  grid = 12,
+): number[] {
+  if (contourPx.length < 3 || cf.structure.length === 0) return [];
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
+  for (const p of contourPx) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const p = cf.spec;
+  const out: number[] = [];
+  for (let i = 0; i < grid; i++) {
+    for (let j = 0; j < grid; j++) {
+      const x = minX + ((i + 0.5) / grid) * (maxX - minX);
+      const y = minY + ((j + 0.5) / grid) * (maxY - minY);
+      if (!pointInPolygon(x, y, contourPx)) continue;
+      const { rCm, thetaRad } = pixelToPolar(sector, x, y);
+      if (rCm < 0 || rCm > p.depthCm || Math.abs(thetaRad) > p.sectorRad / 2) continue;
+      const li = Math.min(
+        p.lines - 1,
+        Math.max(0, Math.floor(((thetaRad + p.sectorRad / 2) / p.sectorRad) * p.lines)),
+      );
+      const si = Math.min(p.samples - 1, Math.max(0, Math.floor((rCm / p.depthCm) * p.samples)));
+      out.push(cf.structure[li * p.samples + si] ?? 0);
+    }
+  }
+  return out;
+}
+
+/**
+ * Automatic end-diastolic & end-systolic LV/RV contour extraction, volume, EF and RV FAC directly
+ * from the acquired 2D/Color cine buffer (never reads ground truth).
+ */
+export function computeAutoChamberVolume(
+  cine: CineBuffer,
+  displayed: CineFrame | undefined,
+  phaseMarks: PhaseMarks,
+  displaySize: { width: number; height: number },
+  settings: Pick<AcquisitionSettings, 'invertLR' | 'zoom'>,
+  chamber: ChamberId,
+  expectedView?: ChamberView,
+): AutoChamberVolumeResult {
+  const chamberLabel = chamber === 'lv' ? 'del VI' : 'del VD';
+  const viewHint = chamber === 'lv' ? 'A4C o A2C' : 'apical enfocada en VD o A4C';
+
+  if (!displayed || cine.length === 0) {
+    return {
+      ok: false,
+      chamber,
+      reason: 'no-frame',
+      message: 'Aún no hay cuadros adquiridos en el cine.',
+    };
+  }
+  const mod = displayed.acquisition.modality;
+  if (mod !== '2d' && mod !== 'color') {
+    return {
+      ok: false,
+      chamber,
+      reason: 'wrong-modality',
+      message: `Cambia a modo 2D (o Color) en una vista apical (${viewHint}) para calcular el volumen automático ${chamberLabel}.`,
+    };
+  }
+
+  // Pair the onset of contraction with the end of that same systole, in acquisition order.
+  // Among complete pairs prefer the best phase resolution, with the newest winning ties.
+  type CinePick = { offset: number; frame: CineFrame };
+  const systolicPhase = (frame: CineFrame) => {
+    const marks = frame.acquisition.phaseMarks ?? phaseMarks;
+    return chamber === 'rv' ? marks.ejectionEnd : marks.endSystole;
+  };
+  const phasePair = (matches: (f: CineFrame) => boolean) => {
+    let diastole: CinePick | undefined;
+    let pair: { ed: CinePick; es: CinePick } | undefined;
+    let bestDistance = Infinity;
+    for (let offset = 1 - cine.length; offset <= 0; offset++) {
+      const frame = cine.select(offset)!;
+      if (!matches(frame) || (expectedView && frame.analysis?.bestViewId !== expectedView)) continue;
+      // Recognition runs every fifth frame. A score carried from a moving probe belongs to the earlier cut.
+      if (expectedView && frame.analysis?.probe &&
+          !sameCineProbePosition(frame.analysis.probe, frame.acquisition.probe, true)) continue;
+      if (frame.phase <= MAX_PHASE_DIST && (!diastole || diastole.frame.beatIndex !== frame.beatIndex || frame.phase < diastole.frame.phase)) {
+        diastole = { offset, frame };
+      }
+      const distance = Math.abs(frame.phase - systolicPhase(frame));
+      if (!diastole || diastole.frame.beatIndex !== frame.beatIndex || diastole.offset >= offset || distance > MAX_PHASE_DIST) continue;
+      const score = diastole.frame.phase + distance;
+      if (score <= bestDistance) {
+        bestDistance = score;
+        pair = { ed: diastole, es: { offset, frame } };
+      }
+    }
+    return pair;
+  };
+  // A well-sampled beat after the probe has stopped takes precedence over a
+  // better-timed ED acquired during the last degree of the approach.
+  const measuringA2c = chamber === 'lv' && (expectedView ?? displayed.analysis?.bestViewId) === 'a2c';
+  let matcher = chamberCineRun(cine, displayed, chamber === 'rv' || !!expectedView || measuringA2c);
+  let pair = phasePair(matcher);
+  if (!pair && chamber === 'rv' && !expectedView) {
+    matcher = chamberCineRun(cine, displayed);
+    pair = phasePair(matcher);
+  }
+  if (measuringA2c) {
+    if (showsAorticOutflow(displayed.structure, displayed.spec)) return { ok: false, chamber, ...OBLIQUE_A2C };
+    // The outlet can open into the slice in mid-ejection even if both contour frames look like two chambers.
+    if (pair) {
+      for (let offset = 1 - cine.length; offset <= 0; offset++) {
+        const f = cine.select(offset)!;
+        if (f !== displayed && f.beatIndex === pair.ed.frame.beatIndex && matcher(f) && showsAorticOutflow(f.structure, f.spec)) {
+          return { ok: false, chamber, ...OBLIQUE_A2C };
+        }
+      }
+    }
+  }
+  if (!pair) {
+    return {
+      ok: false,
+      chamber,
+      reason: 'incomplete-cycle',
+      message: `Deja correr un latido completo en esta vista (${viewHint}) para capturar telediástole y telesístole del mismo latido.`,
+    };
+  }
+
+  let edFrame = pair.ed.frame;
+  let esFrame = pair.es.frame;
+  const framing = checkSectorFraming(edFrame, chamber) ?? checkSectorFraming(esFrame, chamber);
+  if (framing) return { ok: false, chamber, ...framing };
+  const edTrace = traceChamberContour(edFrame.structure, edFrame.spec, chamber);
+  const esTrace = traceChamberContour(esFrame.structure, esFrame.spec, chamber);
+  if (!edTrace.ok || !esTrace.ok) {
+    // Same pair, same rejection. Each pass already knows which guard stopped it and in which phase.
+    const missing: ChamberTraceGaps = {
+      ...(edTrace.ok ? {} : { ed: edTrace.gap }),
+      ...(esTrace.ok ? {} : { es: esTrace.gap }),
+    };
+    const viewId =
+      (edTrace.ok ? esFrame : edFrame).analysis?.bestViewId ?? displayed.analysis?.bestViewId ?? null;
+    return {
+      ok: false,
+      chamber,
+      reason: 'chamber-not-visible',
+      message:
+        (chamber === 'rv' ? rvTraceGuidance(missing, viewId) : null) ??
+        `No se detecta el contorno apical completo ${chamberLabel} en este corte; adquiere un plano apical (${viewHint}) sin cortar el ápex ni el anillo.`,
+      missing,
+    };
+  }
+  let edExt = edTrace.contour;
+  let esExt = esTrace.contour;
+  // Use the actual largest diastolic and smallest systolic cavity in the phase windows.
+  // RV area can reach its minimum before a regurgitant LV finishes ejecting.
+  const size = (ext: ExtractedChamberContour) => chamber === 'rv' ? ext.areaCm2 : ext.volumeMl;
+  for (let offset = 1 - cine.length; offset <= 0; offset++) {
+    const frame = cine.select(offset)!;
+    if (frame.beatIndex !== edFrame.beatIndex || !matcher(frame) || frame === edFrame || frame === esFrame) continue;
+    const isEd = frame.phase <= MAX_PHASE_DIST;
+    if (!isEd && Math.abs(frame.phase - systolicPhase(frame)) > MAX_PHASE_DIST) continue;
+    const clipped = checkSectorFraming(frame, chamber);
+    if (clipped) return { ok: false, chamber, ...clipped };
+    const ext = extractChamberContour(frame.structure, frame.spec, chamber);
+    if (!ext) continue;
+    if (isEd && size(ext) > size(edExt)) { edExt = ext; edFrame = frame; pair.ed = { frame, offset }; }
+    if (!isEd && size(ext) < size(esExt)) { esExt = ext; esFrame = frame; pair.es = { frame, offset }; }
+  }
+  if (!(edExt.volumeMl > 0) || !(esExt.volumeMl >= 0)) {
+    return {
+      ok: false,
+      chamber,
+      reason: 'invalid-contour',
+      message: `El contorno detectado ${chamberLabel} no es válido para calcular volumen.`,
+    };
+  }
+
+  const W = Math.max(64, displaySize.width);
+  const H = Math.max(64, displaySize.height);
+  const sectorH = isStripModality(mod) ? Math.round(H * 0.42) : H;
+
+  const buildSnapshot = (
+    cf: CineFrame,
+    offset: number,
+    ext: ExtractedChamberContour,
+  ): AutoChamberFrameSnapshot => {
+    const sector = computeSectorMapping(cf.spec, W, sectorH, settings.invertLR, settings.zoom);
+    const contourPx = ext.contourCm.map((pt) => sectorCmToPixel(sector, pt));
+    const interiorStructures = sampleInteriorStructures(cf, sector, contourPx);
+    return {
+      offset,
+      frameId: cf.frameId,
+      phase: cf.phase,
+      timeS: cf.timeS,
+      beatIndex: cf.beatIndex,
+      volumeMl: ext.volumeMl,
+      areaCm2: ext.areaCm2,
+      longAxisCm: ext.longAxisCm,
+      cutByDepth: ext.cutByDepth,
+      contourPx,
+      sector,
+      viewId: cf.analysis?.bestViewId ?? null,
+      viewScore: cf.analysis?.score ?? null,
+      gainScore: cf.analysis ? Math.round(cf.analysis.components.gain * 100) : null,
+      acquisition: cf.acquisition,
+      interiorStructures,
+    };
+  };
+
+  const ed = buildSnapshot(edFrame, pair.ed.offset, edExt);
+  const es = buildSnapshot(esFrame, pair.es.offset, esExt);
+  const cropped = checkDisplayFraming(ed.contourPx, ed.sector) ?? checkDisplayFraming(es.contourPx, es.sector);
+  if (cropped) return { ok: false, chamber, ...cropped };
+  const svMl = ed.volumeMl - es.volumeMl;
+  const efPct = (svMl / ed.volumeMl) * 100;
+  const facPct = fractionalAreaChange(ed.areaCm2, es.areaCm2);
+
+  let rvBasal: AutoRvBasalCaliper | undefined;
+  if (chamber === 'rv' && edExt.rvBasalCm) {
+    const aPx = sectorCmToPixel(ed.sector, edExt.rvBasalCm.a);
+    const bPx = sectorCmToPixel(ed.sector, edExt.rvBasalCm.b);
+    const p = edFrame.spec;
+    const atPx = (x: number, y: number): number => {
+      const { rCm, thetaRad } = pixelToPolar(ed.sector, x, y);
+      if (rCm < 0 || rCm > p.depthCm || Math.abs(thetaRad) > p.sectorRad / 2) return 0;
+      const li = Math.min(
+        p.lines - 1,
+        Math.max(0, Math.floor(((thetaRad + p.sectorRad / 2) / p.sectorRad) * p.lines)),
+      );
+      const si = Math.min(p.samples - 1, Math.max(0, Math.floor((rCm / p.depthCm) * p.samples)));
+      return edFrame.structure[li * p.samples + si] ?? 0;
+    };
+    const along: number[] = [];
+    for (let i = 0; i < 24; i++) {
+      const frac = (i + 0.5) / 24;
+      along.push(atPx(aPx.x + (bPx.x - aPx.x) * frac, aPx.y + (bPx.y - aPx.y) * frac));
+    }
+    const dx = bPx.x - aPx.x;
+    const dy = bPx.y - aPx.y;
+    const lenPx = Math.hypot(dx, dy) || 1;
+    const ux = (dx / lenPx) * 3;
+    const uy = (dy / lenPx) * 3;
+    rvBasal = {
+      valueCm: edExt.rvBasalCm.valueCm,
+      aPx,
+      bPx,
+      segmentStructures: along,
+      segmentEndsOutside: [atPx(aPx.x - ux, aPx.y - uy), atPx(bPx.x + ux, bPx.y + uy)],
+    };
+  }
+
+  return {
+    ok: true,
+    chamber,
+    edvMl: ed.volumeMl,
+    esvMl: es.volumeMl,
+    svMl,
+    efPct,
+    edAreaCm2: ed.areaCm2,
+    esAreaCm2: es.areaCm2,
+    facPct,
+    rrS: edFrame.rrS,
+    ed,
+    es,
+    ...(rvBasal ? { rvBasal } : {}),
+  };
+}

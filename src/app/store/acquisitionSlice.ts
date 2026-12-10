@@ -1,0 +1,411 @@
+import { manipulateProbe, nudgedControl, steerSectorInPlane, type ProbeDials } from '@/simulator/probe/pose';
+import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
+import type { ProbeControl } from '@/simulator/probe/pose';
+import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
+import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
+import { colorBoxForView, DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import {
+  DEFAULT_SPECTRAL,
+  SPECTRAL_MODE_DEFAULTS,
+  spectralVelocitySetup,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectrum';
+import { DEFAULT_QUALITY } from '@/simulator/core/protocol';
+import { easeInOut, lerpControl, presetDurationMs } from '@/simulator/probe/interpolate';
+import { isSpectralModality } from '@/simulator/renderer/modality';
+import { frameBus } from '../frameBus';
+import { examClosed } from '../modePolicy';
+import {
+  START_PROBE,
+  START_VIEW_ID,
+  atStartProbe,
+  cancelPendingPresets,
+  clampProbe,
+  clampSettings,
+  currentPresetToken,
+  nextPresetToken,
+  restorePresetFrequency,
+} from './helpers';
+import { useHudStore } from './uiSlice';
+import type { AcquisitionSlice, SimSliceCreator, SimStore } from './types';
+
+function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
+  if (s.modality !== '2d' || s.settings.frequencyMHz !== DEFAULT_ACQUISITION.frequencyMHz) return {};
+  // The subcostal path crosses the liver. The papillary view of severe AR crosses
+  // longer costal paths. Both benefit from lower transmit frequency behind the window.
+  if (viewId !== 'subcostal-4c' && !(viewId === 'psax-pm' && s.caseId === 'aortic-regurgitation-severe')) return {};
+  return {
+    settings: { ...s.settings, frequencyMHz: 2 },
+    presetFrequency: { viewId, pose },
+  } satisfies Partial<SimStore>;
+}
+
+function moveProbe(s: SimStore, control: ProbeControl) {
+  cancelPendingPresets();
+  const probe = manipulateProbe(s.probe, clampProbe(control));
+  const anchor = s.presetFrequency?.pose;
+  if (anchor) {
+    const angle = probeAngleDifferences(anchor, probe);
+    // Keep the setting while fine-tuning the view, and release it when the
+    // learner slides to a new window or turns back toward the long axis.
+    if (Math.hypot(anchor.u - probe.u, anchor.v - probe.v) > 1.5 ||
+        Math.hypot(angle.twist, angle.fan, angle.rock) > 25)
+      return { probe, presetAnim: null, ...restorePresetFrequency(s) };
+  }
+  return { probe, presetAnim: null };
+}
+
+export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
+  probe: { ...START_PROBE },
+  patient: { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 },
+  settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+  presetFrequency: null,
+  modality: '2d',
+  frozen: false,
+  cineOffset: 0,
+  cinePlaying: false,
+  cineSpeed: 1,
+  color: { ...DEFAULT_COLOR },
+  colorBoxCustom: false,
+  spectral: { ...DEFAULT_SPECTRAL },
+  spectralByMode: {},
+  cursorThetaRad: 0.05,
+  gateDepthCm: 9,
+  quality: DEFAULT_QUALITY,
+  rendererBackend: 'atlas',
+  anatomy: 'analytic',
+  imageFormation: 'lattice',
+  artifactLab: null,
+  presetAnim: null,
+
+  setProbe: (p) => set((s) => moveProbe(s, { ...s.probe, ...p })),
+  nudgeProbe: (p) =>
+    set((s) => {
+      const n = { ...s.probe };
+      for (const k of Object.keys(p) as (keyof ProbeDials)[]) n[k] = (n[k] ?? 0) + (p[k] ?? 0);
+      return moveProbe(s, n);
+    }),
+  setPatient: (p) => set((s) => ({
+    patient: { ...s.patient, ...p },
+    ...(p.position !== undefined && p.position !== s.patient.position ? restorePresetFrequency(s) : {}),
+  })),
+  setSettings: (st) =>
+    set((s) => constrainAcquisition({
+      ...s,
+      settings: clampSettings({ ...s.settings, ...st }),
+      ...(st.frequencyMHz === undefined ? {} : { presetFrequency: null }),
+    })),
+  setTgc: (band, db) =>
+    set((s) => {
+      const tgc = [...s.settings.tgcDb];
+      tgc[band] = Math.max(-15, Math.min(15, db));
+      return { settings: { ...s.settings, tgcDb: tgc } };
+    }),
+  resetTgc: () =>
+    set((s) => ({
+      settings: { ...s.settings, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] },
+    })),
+  autoOptimize: () => {
+    void frameBus
+      .request({ kind: 'autoOpt' })
+      .then((res) => {
+        if (res && res.kind === 'autoOpt') {
+          get().setSettings({ gainDb: res.gainDb, tgcDb: res.tgcDb });
+        }
+      })
+      .catch((e: unknown) => {
+        console.warn('autoOpt request failed', e instanceof Error ? e.message : e);
+      });
+  },
+  setModality: (m) =>
+    set((s) => {
+      // a modality acquires live: a finished exam keeps the frozen image it was finished on
+      if (examClosed(s)) return s;
+      const out: Partial<SimStore> = {
+        ...(m === '2d' ? {} : restorePresetFrequency(s)),
+        modality: m,
+        frozen: false,
+        cineOffset: 0,
+        cinePlaying: false,
+        teachingPointerOn: false,
+        teachingArrows: [],
+      };
+      // each spectral mode opens with its own velocity window, or with the one the learner left it with (decision 230)
+      const from = isSpectralModality(s.modality) ? (s.modality as SpectralModality) : null;
+      const to = isSpectralModality(m) ? (m as SpectralModality) : null;
+      if (from && from !== to)
+        out.spectralByMode = { ...s.spectralByMode, [from]: spectralVelocitySetup(s.spectral) };
+      if (to && to !== from) {
+        const memory = (out.spectralByMode ?? s.spectralByMode)[to];
+        out.spectral = { ...s.spectral, ...(memory ?? SPECTRAL_MODE_DEFAULTS[to]) };
+      }
+      // Frame the Color ROI over the active view's anatomical structures unless the learner positioned it manually
+      // (skipped in exam mode so auto-framing never hints the recognised view).
+      if (m === 'color' && s.modality !== 'color' && !s.colorBoxCustom && s.mode !== 'exam') {
+        const viewId = s.targetViewId ?? useHudStore.getState().hud?.view?.bestViewId ?? null;
+        if (viewId) {
+          const box = colorBoxForView(
+            viewId,
+            s.settings.depthCm,
+            (s.settings.sectorDeg * Math.PI) / 180,
+          );
+          out.color = { ...s.color, ...box };
+        }
+      }
+      return constrainAcquisition({ ...s, ...out });
+    }),
+  resumePwSample: (measurement) => {
+    const s = get();
+    const a = measurement.acquisition;
+    if (s.mode === 'exam' || measurement.measurementId !== 'lvot-vti' || a?.modality !== 'pw' ||
+        a.caseId !== s.caseId || a.sessionEpoch !== s.sessionEpoch ||
+        !s.measurements.some(m => m.id === measurement.id && m.acquisition === a)) return false;
+    cancelPendingPresets();
+    const memory = { ...s.spectralByMode };
+    if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
+    memory.pw = spectralVelocitySetup(a.spectral);
+    set(constrainAcquisition<SimStore>({ ...s, modality: 'pw', anatomy: a.anatomy ?? s.anatomy,
+      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, color: a.color, spectral: a.spectral,
+      spectralByMode: memory, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm,
+      ui: { ...s.ui, screen: 'simulator', consoleTab: 'medir', measureSection: 'medir' },
+      targetViewId: measurement.sourceViewId, presetAnim: null, frozen: false, cineOffset: 0, cinePlaying: false,
+      activeTool: 'none', activeMeasurementId: null, teachingPointerOn: false, teachingArrows: [] }));
+    return true;
+  },
+  toggleFreeze: () =>
+    set((s) => {
+      if (examClosed(s)) return s;
+      const nextFrozen = !s.frozen;
+      return {
+        frozen: nextFrozen,
+        cineOffset: 0,
+        cinePlaying: false,
+        ...(!nextFrozen ? { teachingPointerOn: false, teachingArrows: [] } : {}),
+      };
+    }),
+  setCineOffset: (o) =>
+    set(() => ({
+      cineOffset: Math.min(0, Math.max(-((useHudStore.getState().hud?.cineLength ?? 1) - 1), o)),
+      cinePlaying: false,
+    })),
+  stepCine: () =>
+    set((s) => {
+      const length = useHudStore.getState().hud?.cineLength ?? 1;
+      return { cineOffset: s.cineOffset >= 0 ? -(length - 1) : s.cineOffset + 1 };
+    }),
+  setCinePlaying: (p) => set({ cinePlaying: p }),
+  setCineSpeed: (sp) => set({ cineSpeed: sp }),
+  jumpCinePhase: (target, frameId, exact) => {
+    set({ cinePlaying: false });
+    const session = get().sessionEpoch;
+    void frameBus
+      .request({ kind: 'cinePhaseJump', target, ...(frameId !== undefined ? { frameId, exact } : {}) })
+      .then((res) => {
+        if (res && res.kind === 'cinePhaseJump' && get().sessionEpoch === session) {
+          get().setCineOffset(res.offset);
+        }
+      })
+      .catch((e: unknown) => {
+        console.warn('cinePhaseJump request failed', e instanceof Error ? e.message : e);
+      });
+  },
+  setColor: (c) =>
+    set((s) => {
+      const touchesBox =
+        c.boxThetaMinRad !== undefined ||
+        c.boxThetaMaxRad !== undefined ||
+        c.boxRMinCm !== undefined ||
+        c.boxRMaxCm !== undefined;
+      return constrainAcquisition({
+        ...s,
+        color: { ...s.color, ...c },
+        ...(touchesBox ? { colorBoxCustom: true } : {}),
+      });
+    }),
+  fitPresetColorBox: (angles) =>
+    set((s) => {
+      if (s.modality !== 'color' || s.colorBoxCustom || s.frozen || s.presetAnim || s.mode === 'exam' || s.ui.reviewMode) return s;
+      return { color: { ...s.color, ...angles } };
+    }),
+  resetColorBox: () =>
+    set((s) => {
+      const viewId =
+        s.mode === 'exam'
+          ? null
+          : (s.targetViewId ?? useHudStore.getState().hud?.view?.bestViewId ?? null);
+      const box = colorBoxForView(
+        viewId,
+        s.settings.depthCm,
+        (s.settings.sectorDeg * Math.PI) / 180,
+      );
+      return constrainAcquisition({
+        ...s,
+        color: { ...s.color, ...box },
+        colorBoxCustom: false,
+      });
+    }),
+  setSpectral: (sp) =>
+    set((s) => constrainAcquisition({ ...s, spectral: { ...s.spectral, ...sp } })),
+  setCursor: (theta, depth) =>
+    set((s) =>
+      constrainAcquisition({ ...s, cursorThetaRad: theta, gateDepthCm: depth ?? s.gateDepthCm }),
+    ),
+  setQuality: (q) => set({ quality: q }),
+  setBackend: (b) => set({ rendererBackend: b }),
+  setAnatomy: (a) => set({ anatomy: a }),
+  setImageFormation: (f) => set({ imageFormation: f }),
+  setArtifactLab: (v) => set({ artifactLab: v }),
+
+  startPresetView: (viewId, opts) => {
+    if (get().mode === 'exam') return;
+    // from now on this view's score is the preset's, not the learner's (decision 174). The opening jump is not a preset
+    // the learner used: it holds its view back only until the learner loses it (`openingView`), or free practice, which
+    // makes the jump on every case it opens, left the first view of the curriculum out of reach for good.
+    // Recording targetViewId synchronously also prevents an in-flight caseReady -> openOnStartView() from overriding
+    // a preset view the learner just clicked immediately after switching cases.
+    let postureChanged = false;
+    if (!opts?.instant) {
+      const isSubcostal = viewId.startsWith('subcostal-');
+      const curPos = get().patient.position;
+      const nextPos = isSubcostal
+        ? 'subcostal-supine'
+        : curPos === 'subcostal-supine'
+          ? 'left-lateral'
+          : curPos;
+      postureChanged = nextPos !== curPos;
+      set((s) => ({
+        targetViewId: viewId,
+        ...(viewId === s.presetFrequency?.viewId ? {} : restorePresetFrequency(s)),
+        ...(postureChanged ? { patient: { ...s.patient, position: nextPos } } : {}),
+        ...(!s.presetViews.includes(viewId) ? { presetViews: [...s.presetViews, viewId] } : {}),
+      }));
+    }
+    const token = nextPresetToken();
+    const begin = (canonical: ProbeControl) =>
+      set((s) => {
+        // the pose arrives asynchronously: a session started or a preset cancelled meanwhile does not get it, even if it
+        // went back to practice by then
+        if (token !== currentPresetToken() || s.mode === 'exam') return s;
+        if (viewId !== s.presetFrequency?.viewId) s = { ...s, ...restorePresetFrequency(s) };
+        const overview = viewId === 'a4c' && s.modality === '2d' && !s.activeMeasurementId &&
+          (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100) &&
+          s.settings.zoom === 1;
+        // Widening alone can still clip the RV free wall. Aim the array toward it in
+        // the same slice, keeping the shaft available for a pure anterior tilt or turn.
+        let to = canonical;
+        if (overview) to = steerSectorInPlane(canonical, -6);
+        // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist.
+        // The guided aortic measurement continues along the same fan to the outflow-aligned plane.
+        if (viewId === 'a5c' && !opts?.aorticOutflow) to = nudgedControl(canonical, -4.25, 0);
+        const settings = overview ? {
+          ...s.settings,
+          sectorDeg: 100,
+          // Leave room for the atrial roofs as they fill, including the dilated heart.
+          depthCm: s.settings.depthCm === DEFAULT_ACQUISITION.depthCm ? 18 : s.settings.depthCm,
+        } : s.settings;
+        const box = colorBoxForView(
+          viewId,
+          settings.depthCm,
+          (settings.sectorDeg * Math.PI) / 180,
+        );
+        // the opening jump (decision 343) yields to a probe moved while its pose was on the way
+        if (opts?.instant)
+          return atStartProbe(s.probe)
+            ? constrainAcquisition({
+                ...s,
+                settings,
+                ...usePresetFrequency(s, viewId, to),
+                probe: to,
+                presetAnim: null,
+                targetViewId: viewId,
+                frozen: false,
+                openingView: { viewId, pose: to, released: false },
+                ...(!s.colorBoxCustom ? { color: { ...s.color, ...box } } : {}),
+              })
+            : s;
+        const from = { ...s.probe };
+        return constrainAcquisition({
+          ...s,
+          settings,
+          presetAnim: {
+            from,
+            to,
+            startMs: performance.now(),
+            durationMs: presetDurationMs(from, to),
+            viewId,
+          },
+          targetViewId: viewId,
+          frozen: false,
+          teachingPointerOn: false,
+          teachingArrows: [],
+          color: { ...s.color, ...box },
+          colorBoxCustom: false,
+        });
+      });
+    // When switching posture (e.g. left-lateral <-> subcostal-supine), yield 2 animation frames so
+    // the simulator worker receives the rebuilt thorax before computing the canonical probe pose.
+    const waitPosture =
+      postureChanged && typeof requestAnimationFrame === 'function'
+        ? new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          )
+        : Promise.resolve();
+    // the pose comes from the worker's own models — the ones the image is traced from (audit B7); without a
+    // worker (tests, inline mode) the main-thread copies answer, as they did before
+    return waitPosture
+      .then(() => {
+        if (token !== currentPresetToken() || get().mode === 'exam') return null;
+        const measure = get().activeMeasurementId;
+        const focus = measure && ['mr-vena-contracta', 'mr-pisa-radius', 'mr-vmax', 'mr-vti'].includes(measure) ? 'mr' : undefined;
+        return frameBus.request({ kind: 'canonicalControl', viewId, focus });
+      })
+      .then((res) => {
+        if (token !== currentPresetToken() || get().mode === 'exam') return;
+        if (res && res.kind === 'canonicalControl') return begin(clampProbe(res.control));
+        // no worker answered (tests, inline mode): the main-thread copies compute it, loaded on demand so the
+        // anatomy engine stays out of the entry chunk
+        return Promise.all([
+          import('../caseModels'),
+          import('@/simulator/windows/viewTargets'),
+        ]).then(async ([cm, vt]) => {
+          const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient);
+          let control = vt.canonicalControl(vt.getViewTarget(viewId), heart, thorax);
+          if (viewId === 'rv-focused' && get().anatomy === 'analytic') {
+            const { focusAnalyticRightVentricle } = await import('@/simulator/windows/rightAtrialFocus');
+            control = focusAnalyticRightVentricle(control, heart, thorax, tables);
+          }
+          begin(clampProbe(control));
+        });
+      })
+      .catch((e: unknown) => {
+        console.warn('preset view request failed', e instanceof Error ? e.message : e);
+      });
+  },
+  tickPresetAnimation: (nowMs) =>
+    set((s) => {
+      const a = s.presetAnim;
+      if (!a) return s;
+      const t = (nowMs - a.startMs) / a.durationMs;
+      const probe = lerpControl(a.from, a.to, easeInOut(t));
+      return t >= 1
+        ? { probe: a.to, presetAnim: null, ...usePresetFrequency(s, a.viewId, a.to) }
+        : { probe };
+    }),
+  resetProbe: () => {
+    // a preset pose still on its way does not undo the reset. From the start pose any view reached is the learner's, the
+    // one free practice opened on included; analyses made at the opening pose still do not count (`appPlacedPose`), and
+    // the frames on their way carry them
+    cancelPendingPresets();
+    set((s) => ({
+      ...restorePresetFrequency(s),
+      probe: { ...START_PROBE },
+      presetAnim: null,
+      openingView: s.openingView && { ...s.openingView, released: true },
+    }));
+  },
+  openOnStartView: () => {
+    const s = get();
+    if (s.mode !== 'sandbox' || s.presetAnim || s.targetViewId) return;
+    if (atStartProbe(s.probe)) s.startPresetView(START_VIEW_ID, { instant: true });
+  },
+});

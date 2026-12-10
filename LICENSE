@@ -1,0 +1,10 @@
+EKO-OPENAI — Aviso sobre la licencia del proyecto
+
+La revisión de origen de EKO-neon (0fffa48) no especifica una licencia
+general para el código propio. Esta copia local documenta ese estado a la
+espera de la elección del titular. Este aviso no concede permisos nuevos.
+
+Los archivos y componentes de terceros conservan sus licencias y atribuciones.
+Para la anatomía Rodero, véase public/anatomy/rodero-mean.json.
+Para las capturas de TU/e, véase docs/paso-1/referencias/TUe/procedencia.json.
+El paquete de terreno incluye las licencias de las bibliotecas y fuentes usadas.

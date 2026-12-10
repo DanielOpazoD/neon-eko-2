@@ -1,0 +1,888 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { loadCaseById } from '@/cases';
+import type { CaseDefinition } from '@/cases/schema';
+import { makeAfTestCase } from '@/cases/testFixtures';
+import { evaluateTechnique } from '@/education/technique';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { computeHeartPose, heartAnchors } from '@/simulator/anatomy/heartModel';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { buildBeatTables, cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { baseInput } from '@/simulator/core/baseInput';
+import type { SimInput } from '@/simulator/core/protocol';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import {
+  buildFlowParams,
+  prepareClutterContext,
+  sampleClutterAxialVelocity,
+  sampleFlow,
+  sampleTissueVelocity,
+} from '@/simulator/doppler/flow-primitives/flowField';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
+import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+
+function coreAtView(caseOrId: string | CaseDefinition, viewId: string) {
+  const c = typeof caseOrId === 'string' ? loadCaseById(caseOrId) : caseOrId;
+  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const inp: SimInput = {
+    ...baseInput(),
+    probe: ctrl,
+    modality: '2d',
+    quality: 'low',
+    rendererBackend: 'procedural',
+    display: { width: 480, height: 380 },
+  };
+  const core = new SimulatorCore(c, inp);
+  return { core, inp, truth: computeGroundTruth(c) };
+}
+
+function specById(id: string) {
+  const spec = MEASUREMENT_SPECS.find((m) => m.id === id);
+  assert.ok(spec, `missing spec ${id}`);
+  return spec;
+}
+
+describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax, M-mode TAPSE)', () => {
+  it('traces the entire CW mitral filling with either polarity and withholds both mitral results on AR', () => {
+    for (const [id, view, target] of [
+      ['mitral-stenosis-severe','a4c','mitral-cw'], ['aortic-regurgitation-severe','a3c','av-cw'],
+    ] as const) {
+      const {core, inp} = coreAtView(id,view);
+      try {
+        for (let i=0;i<20;i++) core.step(0.05);
+        const aim=core.request({kind:'autoDopplerTarget',target});
+        assert(aim?.kind==='autoDopplerTarget' && aim.result.ok);
+        const base={...inp,modality:'cw' as const,cursorThetaRad:aim.result.thetaRad,gateDepthCm:aim.result.rCm};
+        for (const invert of [false,true]) {
+          core.setInput({...base,spectral:{...spectralDefaultsFor('cw'),invert,scaleMps:4.5,
+            baselineShiftMps:invert?-1.25:1.25}});
+          core.step(0.05);
+          const partial=core.request({kind:'autoMeasureStrip',target:'mitral-mean-gradient'});
+          assert(partial?.kind==='autoMeasureStrip' && !partial.result.ok);
+          for (let i=0;i<50;i++) core.step(0.05);
+          const ar = core.request({ kind: 'autoMeasureStrip', target: 'ar-pht' });
+          assert(ar?.kind === 'autoMeasureStrip');
+          if (target === 'av-cw') {
+            assert(ar.result.ok && ar.result.target === 'ar-pht' && ar.result.pht, JSON.stringify(ar.result));
+            assert.equal(ar.result.vmax.velocityMps > 0, !invert);
+          } else {
+            assert(!ar.result.ok && ar.result.reason === 'unconfirmed-aortic-regurgitation', JSON.stringify(ar.result));
+          }
+          const res=core.request({kind:'autoMeasureStrip',target:'mitral-mean-gradient'});
+          assert(res?.kind==='autoMeasureStrip');
+          if(target==='av-cw') {
+            assert(!res.result.ok && res.result.reason==='aortic-regurgitation');
+            const pht=core.request({kind:'autoMeasureStrip',target:'mitral-pht'});
+            assert(pht?.kind==='autoMeasureStrip' && !pht.result.ok && pht.result.reason==='aortic-regurgitation');
+          } else {
+            const m=res.result;
+            assert(m.ok && m.target==='mitral-mean-gradient');
+            assert(m.velocitiesMps.every(v=>invert?v<=0:v>=0));
+            assert(m.meanGradientMmHg>8 && m.meanGradientMmHg<13);
+            assert(m.fillingTimeS>0.25 && m.fillingTimeS<0.6 && m.rrS>0.7 && m.rrS<0.95);
+            assert(m.velocitiesMps.length>35);
+          }
+        }
+      } finally {core.dispose();}
+    }
+  });
+
+  it('measures Mitral E, A, and DT on sinus rhythm and omits A wave cleanly in Atrial Fibrillation', () => {
+    // 1. Sinus rhythm (normal): detects E, A, and DT cleanly
+    {
+      const { core, inp, truth } = coreAtView('normal-excellent-window', 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.equal(tgt?.kind, 'autoDopplerTarget');
+        assert.equal(tgt.result.ok, true);
+        if (!tgt.result.ok) return;
+
+        const pwInp: SimInput = {
+          ...inp,
+          modality: 'pw',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: {
+            ...spectralDefaultsFor('pw'),
+            baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25,
+          },
+        };
+        core.setInput(pwInp);
+        let out = core.step(0.05);
+        for (let i = 0; i < 46; i++) out = core.step(0.05);
+        assert.ok(out);
+
+        core.setInput({ ...pwInp, frozen: true });
+        out = core.step(0.05);
+        assert.ok(out);
+
+        const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+        assert.equal(res?.kind, 'autoMeasureStrip');
+        assert.equal(
+          res.result.ok,
+          true,
+          `normal mitral-inflow should succeed: ${res.result.ok ? '' : res.result.message}`,
+        );
+        if (!res.result.ok || res.result.target !== 'mitral-inflow') return;
+
+        const eErr = Math.abs(Math.abs(res.result.e.velocityMps) - truth.mitral.ePeakMps) / truth.mitral.ePeakMps;
+        assert.ok(
+          eErr < 0.2,
+          `normal mitral E ${Math.abs(res.result.e.velocityMps).toFixed(2)} vs truth ${truth.mitral.ePeakMps.toFixed(2)}`,
+        );
+        assert.ok(res.result.a, 'sinus rhythm should detect A wave');
+        const aErr =
+          Math.abs(Math.abs(res.result.a!.velocityMps) - truth.mitral.aPeakMps!) /
+          truth.mitral.aPeakMps!;
+        assert.ok(
+          aErr < 0.25,
+          `normal mitral A ${Math.abs(res.result.a!.velocityMps).toFixed(2)} vs truth ${truth.mitral.aPeakMps!.toFixed(2)}`,
+        );
+        assert.ok(res.result.dt, 'should compute E-wave deceleration time');
+        assert.ok(
+          res.result.dt!.dtMs > 110 && res.result.dt!.dtMs < 320,
+          `normal mitral DT plausible (${res.result.dt!.dtMs.toFixed(0)} ms vs truth ${truth.mitral.decelerationTimeMs} ms)`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 2. Atrial fibrillation: detects E wave, and omits A wave strictly from signal (no phantom A wave!)
+    {
+      const { core, inp, truth } = coreAtView(makeAfTestCase(), 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.equal(tgt?.kind, 'autoDopplerTarget');
+        assert.equal(tgt.result.ok, true);
+        if (!tgt.result.ok) return;
+
+        const pwInp: SimInput = {
+          ...inp,
+          modality: 'pw',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: {
+            ...spectralDefaultsFor('pw'),
+            scaleMps: 1.5,
+            baselineShiftMps: 0.35,
+          },
+        };
+        core.setInput(pwInp);
+        for (let i = 0; i < 50; i++) core.step(0.05);
+        core.setInput({ ...pwInp, frozen: true });
+        core.step(0.05);
+
+        const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+        assert.equal(res?.kind, 'autoMeasureStrip');
+        assert.equal(
+          res.result.ok,
+          true,
+          `AF mitral-inflow should succeed: ${res.result.ok ? '' : res.result.message}`,
+        );
+        if (!res.result.ok || res.result.target !== 'mitral-inflow') return;
+        const eErr = Math.abs(Math.abs(res.result.e.velocityMps) - truth.mitral.ePeakMps) / truth.mitral.ePeakMps;
+        assert.ok(
+          eErr < 0.25,
+          `AF mitral E ${Math.abs(res.result.e.velocityMps).toFixed(2)} vs truth ${truth.mitral.ePeakMps.toFixed(2)}`,
+        );
+        assert.equal(res.result.a, null, 'Atrial fibrillation must not emit a phantom A wave');
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('measures TDI septal and lateral e′ accurately on normal and HFrEF cases', () => {
+    for (const [caseId, target, specId] of [
+      ['normal-excellent-window', 'tdi-septal', 'e-prime-septal'],
+      ['normal-excellent-window', 'tdi-lateral', 'e-prime-lateral'],
+      ['hfref-severe-mr', 'tdi-septal', 'e-prime-septal'],
+    ] as const) {
+      const { core, inp, truth } = coreAtView(caseId, 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target });
+        assert.equal(tgt?.kind, 'autoDopplerTarget');
+        assert.equal(tgt.result.ok, true);
+        if (!tgt.result.ok) continue;
+
+        const tdiInp: SimInput = {
+          ...inp,
+          modality: 'tdi',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: spectralDefaultsFor('tdi'),
+        };
+        core.setInput(tdiInp);
+        let out = core.step(0.05);
+        for (let i = 0; i < 46; i++) out = core.step(0.05);
+        core.setInput({ ...tdiInp, frozen: true });
+        out = core.step(0.05);
+        assert.ok(out);
+
+        const res = core.request({ kind: 'autoMeasureStrip', target: 'tdi-e-prime' });
+        assert.equal(res?.kind, 'autoMeasureStrip');
+        assert.equal(
+          res.result.ok,
+          true,
+          `${caseId} ${target} autoMeasureStrip should succeed: ${res.result.ok ? '' : res.result.message}`,
+        );
+        if (!res.result.ok || res.result.target !== 'tdi-e-prime') continue;
+
+        const measuredCmps = Math.abs(res.result.ePrime.velocityMps) * 100;
+        const truthCmps =
+          target === 'tdi-septal' ? truth.mitral.ePrimeSeptalCmps : truth.mitral.ePrimeLateralCmps;
+        const relErr = Math.abs(measuredCmps - truthCmps) / truthCmps;
+        assert.ok(
+          relErr < 0.3,
+          `${caseId} ${target} measured ${measuredCmps.toFixed(1)} cm/s vs truth ${truthCmps.toFixed(1)} cm/s`,
+        );
+
+        const tq = evaluateTechnique(specById(specId), {
+          modality: 'tdi',
+          viewId: out.view?.bestViewId ?? 'a4c',
+          viewScore: out.view?.score ?? 90,
+          phase: out.phase,
+          phaseMarks: out.acquisition?.phaseMarks ?? null,
+          gate: out.gate,
+          userAssisted: true,
+        });
+        assert.equal(
+          tq.findings.some((f) => f.level === 'invalid'),
+          false,
+          `${caseId} ${specId} invalid findings: ${tq.findings.map((f) => f.message).join('; ')}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('marks the late subaortic spectral crest and rejects a fast valvular or atrial return on the same scale', () => {
+    for (const id of ['hocm-sam', 'aortic-stenosis-severe', 'mvp-primary-mr']) {
+      const { core, inp } = coreAtView(id, 'a5c');
+      try {
+        core.step(0.05);
+        const plan = core.request({ kind: 'lvotSurvey', view: 'a5c' });
+        assert.ok(plan?.kind === 'lvotSurvey');
+        const isDynamic = id === 'hocm-sam';
+        const gate = plan.aim.cwGate;
+        const mr = id==='mvp-primary-mr' ? core.request({kind:'canonicalControl',viewId:'a4c',focus:'mr'}) : null;
+        const base = {
+          ...inp,
+          modality: 'cw' as const,
+          probe: isDynamic ? plan.aim.control : mr?.kind==='canonicalControl' ? mr.control : inp.probe,
+          cursorThetaRad: isDynamic ? gate.thetaRad : mr ? 0 : (-3.85 * Math.PI) / 180,
+          gateDepthCm: gate.depthCm,
+        };
+        for (const invert of [false, true]) {
+          core.setInput({
+            ...base,
+            spectral: {
+              ...spectralDefaultsFor('cw'),
+              invert,
+              scaleMps: 4.5,
+              baselineShiftMps: invert ? 2 : -2,
+              sweepSpeedMmPerS: 25,
+            },
+          });
+          for (let i = 0; i < 48; i++) core.step(0.05, false);
+          const raw = core.request({ kind: 'autoTraceBeat' });
+          const response = core.request({
+            kind: 'autoMeasureStrip',
+            target: 'lvot-peak-velocity',
+            checkScale: true,
+          });
+          assert.ok(raw?.kind === 'autoTraceBeat' && raw.result.ok && raw.result.vmaxMps > 3, id);
+          assert.ok(response?.kind === 'autoMeasureStrip');
+          const r = response.result;
+          if (isDynamic) {
+            assert.ok(r.ok && r.target === 'lvot-peak-velocity', JSON.stringify(r));
+            assert.ok(r.peakFraction > 0.6 && Math.abs(r.vmax.velocityMps) > 3.6);
+            assert.equal(Math.sign(r.vmax.velocityMps), invert ? 1 : -1);
+            assert.ok(Math.abs(raw.result.vmaxMps - Math.abs(r.vmax.velocityMps)) < 0.09);
+            assert.equal(r.vmax.peakGradientMmHg, 4 * r.vmax.velocityMps ** 2);
+          } else {
+            assert.ok(!r.ok && r.reason === 'mixed-lvot', JSON.stringify(r));
+            assert.match(r.message, id === 'mvp-primary-mr' ? /aurícula izquierda/ : /flujo aórtico/);
+          }
+        }
+        if (isDynamic) {
+          core.setInput({
+            ...base,
+            spectral: { ...spectralDefaultsFor('cw'), scaleMps: 1.2, baselineShiftMps: 0 },
+          });
+          for (let i = 0; i < 48; i++) core.step(0.05, false);
+          const clipped = core.request({
+            kind: 'autoMeasureStrip',
+            target: 'lvot-peak-velocity',
+            checkScale: true,
+          });
+          assert.ok(clipped?.kind === 'autoMeasureStrip' && !clipped.result.ok);
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('withholds TR Vmax when the beam crosses a fast aortic jet in a model with no tricuspid jet', () => {
+    const c = loadCaseById('aortic-stenosis-severe');
+    const noTr = { ...c, hemodynamics: { ...c.hemodynamics, trPresent: false } };
+    const { core, inp } = coreAtView(noTr, 'a5c');
+    try {
+      for (let i = 0; i < 24; i++) core.step(0.05);
+      const target = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
+      assert.ok(target?.kind === 'autoDopplerTarget' && target.result.ok);
+      core.setInput({
+        ...inp,
+        modality: 'cw',
+        cursorThetaRad: target.result.thetaRad,
+        gateDepthCm: target.result.rCm,
+        spectral: { ...spectralDefaultsFor('cw'), scaleMps: 4, baselineShiftMps: -1 },
+      });
+      for (let i = 0; i < 48; i++) core.step(0.05, false);
+      const ao = core.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
+      assert.ok(ao?.kind === 'autoTraceBeat' && ao.result.ok && ao.result.vmaxMps > 4);
+      const tr = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
+      assert.ok(tr?.kind === 'autoMeasureStrip' && !tr.result.ok);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('measures TR Vmax in pulmonary hypertension CW and TAPSE excursion in M-mode', () => {
+    // 1. TR Vmax in PH (truth ≈ 3.77 m/s)
+    {
+      const { core, inp, truth } = coreAtView('pulmonary-hypertension-rv', 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        for (const window of ['apical', 'parasternal'] as const) {
+          const aim = core.request({ kind: 'trWindow', window });
+          assert.ok(aim?.kind === 'trWindow');
+          const aligned = { ...inp, probe: aim.aim.control };
+          core.setInput(aligned);
+          for (let i = 0; i < 20; i++) core.step(0.05, false);
+          core.step(0.1);
+          const gate = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
+          assert.ok(
+            gate?.kind === 'autoDopplerTarget' && gate.result.ok,
+            window + ' ' + JSON.stringify(gate),
+          );
+          for (const deviation of [0, 14]) {
+            core.setInput({
+              ...aligned,
+              modality: 'cw',
+              cursorThetaRad: gate.result.thetaRad + (deviation * Math.PI) / 180,
+              gateDepthCm: gate.result.rCm,
+              spectral: {
+                ...spectralDefaultsFor('cw'),
+                scaleMps: 3,
+                baselineShiftMps: -1.5,
+                invert: window === 'parasternal',
+                ...(window === 'parasternal' ? { baselineShiftMps: 1.5 } : {}),
+              },
+            });
+            for (let i = 0; i < 40; i++) core.step(0.05, false);
+            const res = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
+            assert.ok(res?.kind === 'autoMeasureStrip');
+            assert.equal(
+              res.result.ok,
+              deviation === 0,
+              window + ' ' + deviation + ' ' + JSON.stringify(res.result),
+            );
+            if (res.result.ok && res.result.target === 'tr-vmax') {
+              const truthTr = truth.rightHeart.trVmaxMps!;
+              assert.ok(Math.abs(Math.abs(res.result.vmax.velocityMps) / truthTr - 1) < 0.1);
+            }
+          }
+          core.setInput(inp);
+          core.step(0.05);
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 2. TAPSE in normal A4C (truth ≈ 2.2 cm)
+    {
+      const { core, inp, truth } = coreAtView('normal-excellent-window', 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
+        assert.equal(tgt?.kind, 'autoDopplerTarget');
+        assert.equal(tgt.result.ok, true);
+        if (!tgt.result.ok) return;
+
+        const mmInp: SimInput = {
+          ...inp,
+          modality: 'm-mode',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+        };
+        core.setInput(mmInp);
+        let out = core.step(0.05);
+        for (let i = 0; i < 48; i++) out = core.step(0.05);
+        core.setInput({ ...mmInp, frozen: true });
+        out = core.step(0.05);
+        assert.ok(out);
+
+        const res = core.request({ kind: 'autoMeasureStrip', target: 'tapse' });
+        assert.equal(res?.kind, 'autoMeasureStrip');
+        assert.equal(
+          res.result.ok,
+          true,
+          `normal TAPSE should succeed: ${res.result.ok ? '' : res.result.message}`,
+        );
+        if (!res.result.ok || res.result.target !== 'tapse') return;
+        const relErr =
+          Math.abs(res.result.tapseCm - truth.rightHeart.tapseCm) / truth.rightHeart.tapseCm;
+        assert.ok(
+          relErr < 0.25,
+          `normal TAPSE ${res.result.tapseCm.toFixed(2)} cm vs truth ${truth.rightHeart.tapseCm.toFixed(2)} cm`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 3. Honest rejection when called on wrong modality (2D)
+    {
+      const { core } = coreAtView('normal-excellent-window', 'a4c');
+      try {
+        core.step(0.05);
+        for (const target of [
+          'mitral-inflow',
+          'tdi-e-prime',
+          'tr-vmax',
+          'ar-pht',
+          'mitral-pht',
+          'tapse',
+        ] as const) {
+          const r = core.request({ kind: 'autoMeasureStrip', target });
+          assert.equal(r?.kind, 'autoMeasureStrip');
+          assert.equal(r.result.ok, false);
+          if (!r.result.ok) assert.equal(r.result.reason, 'wrong-modality');
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('preserves Grade I E < A separation, flags PW aliasing honestly, and measures MS PHT, AR PHT, and holosystolic MR', () => {
+    // 1. Grade I impaired relaxation (pulmonary-hypertension-rv: E = 0.60, A = 0.70, DT = 220 ms)
+    {
+      const { core, inp, truth } = coreAtView('pulmonary-hypertension-rv', 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+        if (!tgt || tgt.kind !== 'autoDopplerTarget' || !tgt.result.ok) return;
+
+        core.setInput({
+          ...inp,
+          modality: 'pw',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: { ...spectralDefaultsFor('pw'), scaleMps: 1.5, baselineShiftMps: 0.35 },
+        });
+        for (let i = 0; i < 50; i++) core.step(0.05);
+        const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+        assert.ok(
+          res?.kind === 'autoMeasureStrip' &&
+            res.result.ok &&
+            res.result.target === 'mitral-inflow',
+          `PH Grade I mitral-inflow should succeed: ${JSON.stringify(res)}`,
+        );
+        if (!res || res.kind !== 'autoMeasureStrip' || !res.result.ok || res.result.target !== 'mitral-inflow') return;
+        const eAbs = Math.abs(res.result.e.velocityMps);
+        assert.ok(res.result.a, 'Grade I sinus rhythm must detect dominant A wave');
+        const aAbs = Math.abs(res.result.a!.velocityMps);
+        assert.ok(aAbs > eAbs, `Grade I must preserve E < A (got E=${eAbs.toFixed(2)}, A=${aAbs.toFixed(2)})`);
+        assert.ok(
+          res.result.dt && res.result.dt.dtMs >= 165 && res.result.dt.dtMs <= 300,
+          `Grade I DT should match prolonged relaxation (~${truth.mitral.decelerationTimeMs} ms, got ${res.result.dt?.dtMs.toFixed(0)})`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 2. Severe mitral stenosis: PW aliases honestly, while CW mitral-pht yields accurate E, PHT, and MVA
+    {
+      const { core, inp, truth } = coreAtView('mitral-stenosis-severe', 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+        if (!tgt || tgt.kind !== 'autoDopplerTarget' || !tgt.result.ok) return;
+
+        // PW at depth-limited Nyquist aliases a 2.05 m/s rheumatic jet
+        core.setInput({
+          ...inp,
+          modality: 'pw',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: { ...spectralDefaultsFor('pw'), scaleMps: 1.6, baselineShiftMps: 0.35 },
+        });
+        for (let i = 0; i < 50; i++) core.step(0.05);
+        const pwRes = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+        assert.ok(
+          pwRes?.kind === 'autoMeasureStrip' && !pwRes.result.ok && pwRes.result.reason === 'aliased',
+          `Severe MS PW should flag aliasing honestly, got ${JSON.stringify(pwRes)}`,
+        );
+
+        // CW mitral-pht resolves full 2.05 m/s jet and ~200 ms PHT (MVA ≈ 1.1 cm²)
+        core.setInput({
+          ...inp,
+          modality: 'cw',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: { ...spectralDefaultsFor('cw'), scaleMps: 3.5, baselineShiftMps: 0.8 },
+        });
+        for (let i = 0; i < 50; i++) core.step(0.05);
+        const cwRes = core.request({ kind: 'autoMeasureStrip', target: 'mitral-pht' });
+        assert.ok(
+          cwRes?.kind === 'autoMeasureStrip' && cwRes.result.ok && cwRes.result.target === 'mitral-pht',
+          `Severe MS CW mitral-pht should succeed: ${JSON.stringify(cwRes)}`,
+        );
+        if (!cwRes || cwRes.kind !== 'autoMeasureStrip' || !cwRes.result.ok || cwRes.result.target !== 'mitral-pht') return;
+        const eAbs = Math.abs(cwRes.result.e.velocityMps);
+        assert.ok(
+          Math.abs(eAbs - truth.mitral.ePeakMps) / truth.mitral.ePeakMps < 0.15,
+          `MS CW E ${eAbs.toFixed(2)} vs truth ${truth.mitral.ePeakMps.toFixed(2)}`,
+        );
+        assert.ok(cwRes.result.pht, 'MS CW should compute PHT');
+        const expectedPht = truth.mitral.decelerationTimeMs * 0.29;
+        assert.ok(
+          Math.abs(cwRes.result.pht!.phtMs - expectedPht) / expectedPht < 0.18,
+          `MS CW PHT ${cwRes.result.pht!.phtMs.toFixed(0)} ms vs truth ${expectedPht.toFixed(0)} ms`,
+        );
+        assert.ok(
+          cwRes.result.pht!.mvaCm2 > 0.85 && cwRes.result.pht!.mvaCm2 < 1.35,
+          `MS CW MVA ${cwRes.result.pht!.mvaCm2.toFixed(2)} cm² vs 1.10 cm²`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 3. Severe AR: LVOT PW flags aliasing honestly; CW ar-pht recovers diastolic Vmax and short PHT
+    {
+      const { core, inp, truth } = coreAtView('aortic-regurgitation-severe', 'a5c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const lvotTgt = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
+        assert.ok(lvotTgt?.kind === 'autoDopplerTarget' && lvotTgt.result.ok);
+        if (lvotTgt && lvotTgt.kind === 'autoDopplerTarget' && lvotTgt.result.ok) {
+          core.setInput({
+            ...inp,
+            modality: 'pw',
+            cursorThetaRad: lvotTgt.result.thetaRad,
+            gateDepthCm: lvotTgt.result.rCm,
+            spectral: spectralDefaultsFor('pw'),
+          });
+          for (let i = 0; i < 46; i++) core.step(0.05);
+          const aliasRes = core.request({ kind: 'autoTraceBeat' });
+          assert.ok(
+            aliasRes?.kind === 'autoTraceBeat' && !aliasRes.result.ok && aliasRes.result.reason === 'aliased',
+            `Hyperdynamic AR LVOT PW at ±1 m/s should flag aliasing, got ${JSON.stringify(aliasRes)}`,
+          );
+        }
+
+        const avTgt = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
+        assert.ok(avTgt?.kind === 'autoDopplerTarget' && avTgt.result.ok);
+        if (!avTgt || avTgt.kind !== 'autoDopplerTarget' || !avTgt.result.ok) return;
+        core.setInput({
+          ...inp,
+          modality: 'cw',
+          cursorThetaRad: avTgt.result.thetaRad,
+          gateDepthCm: avTgt.result.rCm,
+          spectral: { ...spectralDefaultsFor('cw'), scaleMps: 5.5, baselineShiftMps: 1.0 },
+        });
+        for (let i = 0; i < 50; i++) core.step(0.05);
+        const arRes = core.request({ kind: 'autoMeasureStrip', target: 'ar-pht' });
+        assert.ok(
+          arRes?.kind === 'autoMeasureStrip' && arRes.result.ok && arRes.result.target === 'ar-pht',
+          `Severe AR CW ar-pht should succeed: ${JSON.stringify(arRes)}`,
+        );
+        if (!arRes || arRes.kind !== 'autoMeasureStrip' || !arRes.result.ok || arRes.result.target !== 'ar-pht') return;
+        const vmax = Math.abs(arRes.result.vmax.velocityMps);
+        assert.ok(
+          vmax > 3.2 && vmax < truth.regurgitation.ar!.vmaxMps * 1.15,
+          `AR CW Vmax ${vmax.toFixed(2)} m/s vs truth ${truth.regurgitation.ar!.vmaxMps.toFixed(2)} m/s`,
+        );
+        assert.ok(arRes.result.pht, 'AR CW should compute PHT');
+        assert.ok(
+          Math.abs(arRes.result.pht!.phtMs - truth.regurgitation.ar!.phtMs) /
+            truth.regurgitation.ar!.phtMs <
+            0.25,
+          `AR CW PHT ${arRes.result.pht!.phtMs.toFixed(0)} ms vs truth ${truth.regurgitation.ar!.phtMs.toFixed(0)} ms`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 4. Holosystolic CW MR trace on hfref-severe-mr captures true peak and full MR VTI
+    {
+      const { core, inp, truth } = coreAtView('hfref-severe-mr', 'a4c');
+      try {
+        const target=core.request({kind:'canonicalControl',viewId:'a4c',focus:'mr'});
+        assert.ok(target?.kind==='canonicalControl');
+        // The centre ray now crosses the patient's systolic coaptation.
+        core.setInput({
+          ...inp,
+          modality: 'cw',
+          probe: target.control,
+          cursorThetaRad: 0,
+          gateDepthCm: 9.5,
+          spectral: { ...spectralDefaultsFor('cw'), scaleMps: 6.5, baselineShiftMps: 0 },
+        });
+        for (let i = 0; i < 50; i++) core.step(0.05);
+        const mrRes = core.request({ kind: 'autoTraceBeat', window: 'holosystolic' });
+        assert.ok(
+          mrRes?.kind === 'autoTraceBeat' && mrRes.result.ok,
+          `Holosystolic CW MR trace should succeed: ${JSON.stringify(mrRes)}`,
+        );
+        if (!mrRes || mrRes.kind !== 'autoTraceBeat' || !mrRes.result.ok) return;
+        assert.ok(
+          Math.abs(mrRes.result.vmaxMps - truth.regurgitation.mr!.vmaxMps) /
+            truth.regurgitation.mr!.vmaxMps <
+            0.12,
+          `MR holosystolic Vmax ${mrRes.result.vmaxMps.toFixed(2)} vs truth ${truth.regurgitation.mr!.vmaxMps.toFixed(2)}`,
+        );
+        assert.ok(
+          Math.abs(mrRes.result.vtiCm - truth.regurgitation.mr!.vtiCm) /
+            truth.regurgitation.mr!.vtiCm <
+            0.15,
+          `MR holosystolic VTI ${mrRes.result.vtiCm.toFixed(1)} vs truth ${truth.regurgitation.mr!.vtiCm.toFixed(1)}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('keeps flow fields, TDI/clutter velocities, and valve clicks locked to hp.swingX in cardiac tamponade', () => {
+    const c = loadCaseById('pericardial-effusion-tamponade');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const tables = buildBeatTables(60 / c.rhythm.heartRateBpm, c.physiology, c.rhythm, c.hemodynamics);
+    const flow = buildFlowParams(c, heart, tables, thorax);
+    const A = heartAnchors(heart);
+
+    // At phase = 0.25 (mid-systole), sin(2*pi*0.25) = +1 so swingX reaches its positive peak (+0.45 cm)
+    const phSys = 0.25;
+    const hpSys = computeHeartPose(heart, cycleStateAt(tables, phSys));
+    assert.ok(Math.abs(hpSys.swingX) > 0.25, `tamponade swingX should be substantial (${hpSys.swingX})`);
+
+    // Flow centerline of LVOT must peak at avCenter.x + swingX rather than un-swung avCenter.x
+    const fAtSwung = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    const fAtOffset = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    const tPlane = -0.5;
+    const cx = A.avCenter.x + tPlane * A.avAxis.x;
+    const cy = A.avCenter.y + tPlane * A.avAxis.y;
+    const cz = A.avCenter.z + hpSys.zAnn * 0.85 + tPlane * A.avAxis.z;
+    sampleFlow(flow, tables, hpSys, phSys, cx + hpSys.swingX, cy, cz, fAtSwung, Structure.Lvot);
+    sampleFlow(flow, tables, hpSys, phSys, cx - hpSys.swingX, cy, cz, fAtOffset, Structure.Lvot);
+    const spdSwung = Math.hypot(fAtSwung.vx, fAtSwung.vy, fAtSwung.vz);
+    const spdOpp = Math.hypot(fAtOffset.vx, fAtOffset.vy, fAtOffset.vz);
+    assert.ok(
+      spdSwung > spdOpp + 0.05,
+      `LVOT centerline velocity must peak on swung heart (${spdSwung.toFixed(2)} vs opposite ${spdOpp.toFixed(2)})`,
+    );
+
+    // TDI lateral mitral annulus velocity at swung coordinate matches un-swung baseline
+    const tdiSwung = sampleTissueVelocity(
+      heart,
+      tables,
+      phSys,
+      A.mvCenter.x + A.mvR + hpSys.swingX,
+      A.mvCenter.y,
+      hpSys.zAnn + 0.3,
+      Structure.LvWallLateral,
+      hpSys.swingX,
+    );
+    const tdiRef = sampleTissueVelocity(
+      heart,
+      tables,
+      phSys,
+      A.mvCenter.x + A.mvR,
+      A.mvCenter.y,
+      hpSys.zAnn + 0.3,
+      Structure.LvWallLateral,
+      0,
+    );
+    assert.ok(Math.abs(tdiSwung.vz - tdiRef.vz) < 1e-6);
+
+    // Color clutter velocity tracks swung myocardial wall identically
+    const clutterCtx = prepareClutterContext(heart, tables, hpSys, phSys, flow.flowPeaks);
+    const vWallSwung = sampleClutterAxialVelocity(
+      clutterCtx,
+      heart,
+      A.mvCenter.x + A.mvR + hpSys.swingX,
+      A.mvCenter.y,
+      hpSys.zAnn + 0.3,
+      Tissue.Myocardium,
+      Structure.LvWallLateral,
+      0,
+      0,
+      -1,
+    );
+    assert.ok(Math.abs(vWallSwung - tdiRef.vz) < 1e-3);
+
+    // Valve click signal at aortic opening tracks hp.swingX identically to an un-swung heart
+    const avOpenS = tables.timings.ejectionStartS;
+    const hpOpen = computeHeartPose(heart, cycleStateAt(tables, avOpenS / tables.rrS));
+    const hpNoSwing = { ...hpOpen, swingX: 0 };
+    const probeX = A.avCenter.x + A.avR + 0.45;
+    const probeZ = A.avCenter.z + hpOpen.zAnn * 0.85;
+    const clickOnSwung = valveClickSignal(
+      heart,
+      hpOpen,
+      tables,
+      avOpenS,
+      [A.avCenter.x + hpOpen.swingX, A.avCenter.y, probeZ],
+      { x: 0, y: 0, z: -1 },
+    );
+    const clickRimSwung = valveClickSignal(
+      heart,
+      hpOpen,
+      tables,
+      avOpenS,
+      [probeX + hpOpen.swingX, A.avCenter.y, probeZ],
+      { x: 0, y: 0, z: -1 },
+    );
+    const clickRimRef = valveClickSignal(
+      heart,
+      hpNoSwing,
+      tables,
+      avOpenS,
+      [probeX, A.avCenter.y, probeZ],
+      { x: 0, y: 0, z: -1 },
+    );
+    const clickFar = valveClickSignal(
+      heart,
+      hpOpen,
+      tables,
+      avOpenS,
+      [A.avCenter.x + hpOpen.swingX + A.avR + 1.2, A.avCenter.y, probeZ],
+      { x: 0, y: 0, z: -1 },
+    );
+    assert.ok(
+      clickOnSwung.weight > 0.8 && clickOnSwung.weight > clickFar.weight * 3,
+      `AV opening click must lock onto swung annulus (${clickOnSwung.weight.toFixed(2)} vs far ${clickFar.weight.toFixed(2)})`,
+    );
+    assert.ok(
+      Math.abs(clickRimSwung.weight - clickRimRef.weight) < 1e-6,
+      `AV click rim decay must track hp.swingX identically (${clickRimSwung.weight.toFixed(4)} vs ${clickRimRef.weight.toFixed(4)})`,
+    );
+  });
+
+  it('Phase 2 spectral physics: calcified clicks boost amplitude, low CW wall filter leaks baseline clutter, and HPRF unwraps deep stenotic PW', () => {
+    // 1. Calcified aortic valve click (aortic-stenosis-severe) is louder than normal aortic valve click
+    const calcClick = (caseId: string) => {
+      const c = loadCaseById(caseId);
+      const { heart } = buildCaseModels(c, REST_PATIENT);
+      const tables = buildBeatTables(60 / c.rhythm.heartRateBpm, c.physiology, c.rhythm, c.hemodynamics);
+      const A = heartAnchors(heart);
+      const avOpenS = tables.timings.ejectionStartS;
+      const hp = computeHeartPose(heart, cycleStateAt(tables, avOpenS / tables.rrS));
+      return valveClickSignal(
+        heart,
+        hp,
+        tables,
+        avOpenS,
+        [A.avCenter.x + hp.swingX, A.avCenter.y, A.avCenter.z + hp.zAnn * 0.85],
+        { x: 0, y: 0, z: -1 },
+      ).weight;
+    };
+    const wNorm = calcClick('normal-excellent');
+    const wAs = calcClick('aortic-stenosis-severe');
+    assert.ok(
+      wAs > wNorm * 1.25,
+      `calcified AS valve click (${wAs.toFixed(2)}) must exceed normal valve click (${wNorm.toFixed(2)})`,
+    );
+
+    // 2. Lowering CW wall filter below myocardial velocities surfaces baseline wall-motion clutter
+    {
+      const { core, inp } = coreAtView('normal-excellent', 'a4c');
+      try {
+        const measureBaselineBand = (wallFilterMps: number) => {
+          core.setInput({
+            ...inp,
+            modality: 'cw',
+            cursorThetaRad: 0.0,
+            gateDepthCm: 9.0,
+            spectral: { ...spectralDefaultsFor('cw'), scaleMps: 2.0, wallFilterMps },
+          });
+          let peakBand = 0;
+          const span = 4.0;
+          for (let i = 0; i < 20; i++) {
+            const out = core.step(0.05);
+            const col = out?.spectrumColumn;
+            if (!col || col.length === 0) continue;
+            let sum = 0;
+            let n = 0;
+            for (let b = 0; b < col.length; b++) {
+              const v = 2.0 - ((b + 0.5) / col.length) * span;
+              if (Math.abs(v) <= 0.14) {
+                sum += col[b]!;
+                n++;
+              }
+            }
+            if (n > 0) peakBand = Math.max(peakBand, sum / n);
+          }
+          return peakBand;
+        };
+        const cleanWf = measureBaselineBand(0.2);
+        const lowWf = measureBaselineBand(0.02);
+        assert.ok(
+          lowWf > cleanWf + 0.15,
+          `lowering CW wall filter to 2 cm/s must surface baseline myocardial clutter (low=${lowWf.toFixed(3)} vs default=${cleanWf.toFixed(3)})`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 3. HPRF PW on mitral-stenosis-severe raises deep Nyquist and measures ~2.0 m/s inflow without aliasing
+    {
+      const { core, inp } = coreAtView('mitral-stenosis-severe', 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const mvTgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.ok(mvTgt?.kind === 'autoDopplerTarget' && mvTgt.result.ok);
+        if (!mvTgt || mvTgt.kind !== 'autoDopplerTarget' || !mvTgt.result.ok) return;
+        core.setInput({
+          ...inp,
+          modality: 'pw',
+          cursorThetaRad: mvTgt.result.thetaRad,
+          gateDepthCm: mvTgt.result.rCm,
+          spectral: { ...spectralDefaultsFor('pw'), scaleMps: 2.4, baselineShiftMps: 0.6, hprf: true },
+        });
+        let out = core.step(0.05);
+        for (let i = 0; i < 45; i++) out = core.step(0.05) ?? out;
+        assert.ok(
+          out?.spectralRange && out.spectralRange.vMax >= 2.4,
+          `HPRF PW should expand displayed Nyquist above 2.4 m/s, got ${JSON.stringify(out?.spectralRange)}`,
+        );
+        const mvHprf = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+        assert.ok(
+          mvHprf?.kind === 'autoMeasureStrip' && mvHprf.result.ok,
+          `HPRF PW should unwrap mitral stenosis inflow without aliasing: ${JSON.stringify(mvHprf)}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+});
