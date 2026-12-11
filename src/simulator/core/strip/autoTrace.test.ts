@@ -349,7 +349,13 @@ describe('Guided LVOT PW in severe AR', () => {
       assert.equal(generic?.kind, 'autoTraceBeat');
       assert.equal(generic.result.ok, true);
       if (!generic.result.ok) return;
-      assert.ok(span(generic.result)[0] < marks.ejectionStart, 'scenario: the untrimmed trace starts in the aliased jet');
+      // Scenario: before ejection the untrimmed trace runs along the wrapped AR jet, not just a zero pad.
+      const g0 = Math.floor(generic.result.x0 / generic.result.pixelsPerColumn);
+      const aliasMps = Math.max(
+        0,
+        ...generic.result.velocitiesMps.filter((_, i) => phase[g0 + i]! < marks.ejectionStart).map(Math.abs),
+      );
+      assert.ok(aliasMps > 1, `scenario: untrimmed trace before ejection peaks at ${aliasMps.toFixed(2)} m/s, no aliased jet`);
 
       const res = core.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
       assert.equal(res?.kind, 'autoTraceBeat');
@@ -359,7 +365,8 @@ describe('Guided LVOT PW in severe AR', () => {
       const [from, to] = span(trace);
       assert.ok(from >= marks.ejectionStart, `first traced phase ${from.toFixed(3)} precedes ejection ${marks.ejectionStart.toFixed(3)}`);
       assert.ok(to <= marks.ejectionEnd, `last traced phase ${to.toFixed(3)} follows ejection ${marks.ejectionEnd.toFixed(3)}`);
-      assert.ok(trace.vmaxMps < 1.6, `Vmax ${trace.vmaxMps.toFixed(2)} m/s reaches the aliased AR jet`);
+      assert.ok(trace.vmaxMps < aliasMps,
+        `Vmax ${trace.vmaxMps.toFixed(2)} m/s reaches the aliased AR jet (${aliasMps.toFixed(2)} m/s)`);
       const ends = [trace.velocitiesMps[0]!, trace.velocitiesMps.at(-1)!].map(Math.abs);
       assert.ok(Math.max(...ends) < 0.35 * trace.vmaxMps, `trace ends ${ends.map((v) => v.toFixed(2))} inside a wrapped jet`);
     } finally {
