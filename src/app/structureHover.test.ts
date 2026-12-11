@@ -6,7 +6,7 @@ import { imageStructureHoverOn, outlinedStructure, useSimStore, useStructureHove
 const hover = () => useStructureHover.getState();
 
 describe('the structure under the pointer, from the cut map or the image', () => {
-  beforeEach(() => useStructureHover.setState({ id: null, source: null }));
+  beforeEach(() => useStructureHover.setState({ id: null, source: null, bone: 0 }));
 
   it('leaving one view clears only its own hover', () => {
     hover().setHover(Structure.LaCavity, 'image');
@@ -32,6 +32,20 @@ describe('the structure under the pointer, from the cut map or the image', () =>
     hover().setHover(Structure.LvCavity, 'image');
     unsub();
     assert.equal(calls, 1);
+  });
+
+  it('carries the bone whose shadow the pointed sample lies in, and notifies when only that changes', () => {
+    let calls = 0;
+    const unsub = useStructureHover.subscribe(() => calls++);
+    hover().setHover(Structure.RvCavity, 'image');
+    assert.equal(hover().bone, 0);
+    hover().setHover(Structure.RvCavity, 'image', Structure.Rib);
+    assert.equal(hover().bone, Structure.Rib);
+    hover().setHover(Structure.RvCavity, 'image', Structure.Rib);
+    hover().setHover(null, 'image', Structure.Rib);
+    unsub();
+    assert.equal(calls, 3);
+    assert.equal(hover().bone, 0, 'cleared with the hover');
   });
 
   it('the image outlines only what is pointed at on the map: the echo stays clean', () => {

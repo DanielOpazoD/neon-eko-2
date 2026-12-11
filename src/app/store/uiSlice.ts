@@ -12,21 +12,25 @@ export type StructureHoverSource = 'cut' | 'image';
 
 /**
  * The structure under the pointer, on the cut map or on the image. Pointed at on the map, the image outlines it
- * (decision 202); pointed at on the image, the map lights it and names it, and the image stays clean.
+ * (decision 202); pointed at on the image, the map lights it and names it, and the image stays clean. `bone` is the
+ * rib, sternum or spine whose shadow the pointed sample lies in (`boneShadowAt`), 0 when none: the map's hover line says so.
  */
 export const useStructureHover = create<{
   id: number | null;
   source: StructureHoverSource | null;
-  setHover: (id: number | null, source: StructureHoverSource) => void;
+  bone: number;
+  setHover: (id: number | null, source: StructureHoverSource, bone?: number) => void;
 }>((set, get) => ({
   id: null,
   source: null,
-  setHover: (id, source) => {
+  bone: 0,
+  setHover: (id, source, bone = 0) => {
     const cur = get();
     // leaving one view clears only that view's hover, as `useSegmentHover`
     if (id === null && cur.source !== null && cur.source !== source) return;
     const next = id === null ? null : source;
-    if (cur.id !== id || cur.source !== next) set({ id, source: next });
+    const shade = id === null ? 0 : bone;
+    if (cur.id !== id || cur.source !== next || cur.bone !== shade) set({ id, source: next, bone: shade });
   },
 }));
 

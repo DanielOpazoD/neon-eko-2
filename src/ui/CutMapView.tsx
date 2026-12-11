@@ -14,9 +14,13 @@ import { computeSectorMapping, type SectorMapping } from '@/simulator/renderer/s
 import {
   beamMarks,
   type BeamMarks,
+  boneShadow,
   computeStructureStats,
   CUT_AIR_SHADOW,
+  cutMapHoverText,
+  cutMapLabelRank,
   CutMapPainter,
+  labelsClearOf,
   labelsOnCurrentSection,
   type MapPoint,
   nearestSampleLut,
@@ -44,9 +48,11 @@ if (typeof document !== 'undefined' && 'fonts' in document)
  * passes through, scan-converted from the structure map of the frame on screen. It is the same plane as the
  * image by construction (same beam, phase, sector, depth and left–right convention), drawn in the model's
  * colours with the names of the regions the plane cuts and a depth ruler, and the image's beam marks (M/Doppler cursor,
- * sample volume, colour box, index dot) so the learner sees what they fall on. It always draws the whole sector with the
+ * sample volume, colour box, index dot) so the learner sees what they fall on; with the names on, the PW/TDI gate names
+ * the structure it samples. It always draws the whole sector with the
  * probe at its apex, like a scanner's reference thumbnail: with the image zoomed, a dashed outline marks the part the
- * image shows. Hovering names the structure under the cursor, here or on the image. With the segment layer on
+ * image shows. What lies behind a rib, the sternum or the spine is dimmed, as the image darkens it. Hovering names the
+ * structure under the cursor, here or on the image, and the bone that shadows it there. With the segment layer on
  * (decision 152) the LV myocardium is coloured and numbered by the segment of the tissue the plane crosses, from the
  * frame's segment channel; a click selects a segment, the same selection as the polar map of the segment panel. The
  * probe is driven from the torso view.
@@ -126,6 +132,17 @@ export function CutMapView() {
       }
       return section;
     };
+    // the samples behind a rib, the sternum or the spine, dimmed on the map as the image darkens them
+    let shadow: Uint8Array | undefined;
+    let shadowOf: SimOutput | null = null;
+    const shadowNow = (out: SimOutput): Uint8Array => {
+      if (out !== shadowOf || !shadow) {
+        if (shadow?.length !== out.structure.length) shadow = new Uint8Array(out.structure.length);
+        boneShadow(structuresNow(out), out.polar.samples, shadow);
+        shadowOf = out;
+      }
+      return shadow;
+    };
 
     const draw = () => {
       raf = 0;
@@ -153,17 +170,18 @@ export function CutMapView() {
       }
       const img = backImg!;
       const structures = structuresNow(out);
+      const shade = shadowNow(out);
       const segIds = segmentLayerOn(st) ? segmentIdsNow(out) : null;
       const anatomyKey = out.acquisition ? `${out.acquisition.anatomy}|${out.acquisition.modelVersion}|${out.acquisition.sessionEpoch}` : '';
       const stats = segIds
         ? paintSegmentMap(
             img.data, lut, structures, segIds, cssW, st.ui.selectedSegment,
-            useSegmentHover.getState().id,
+            useSegmentHover.getState().id, shade,
           )
         : null;
       if (!segIds) {
         cutPainter ??= new CutMapPainter(p, mapping);
-        cutPainter.paint(img.data, structures, useStructureHover.getState().id);
+        cutPainter.paint(img.data, structures, useStructureHover.getState().id, shade);
       }
       backCtx.putImageData(img, 0, 0);
       const dpr = canvas.width / cssW;
@@ -176,6 +194,8 @@ export function CutMapView() {
       drawCutSectorBevel(ctx, mapping);
       // with the segments numbered, the depth numbers carry their unit so they are not read as segments
       drawRuler(ctx, mapping, p.depthCm, segIds !== null);
+      // with the names on, the beam marks also name the PW/TDI sample volume's structure
+      let marks: BeamMarks | null = null;
       if (segIds) {
         // segment numbers: every segment in the plane gets its number, still while the probe rests (decision 181)
         ctx.font = canvasFont(12, 'ui', 700);
@@ -211,6 +231,7 @@ export function CutMapView() {
         ctx.font = canvasFont(11, 'ui', 600);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const box = labelBox(ctx);
         const structKey = `${key}|${st.caseId}|${anatomyKey}|${restKey()}|${fontsReady}`;
         if (structAnchors.wants(structKey, out))
           structAnchors.add(
@@ -222,12 +243,20 @@ export function CutMapView() {
               structures,
               cssW,
               Math.max(60, 0.004 * cssW * cssH),
-              labelBox(ctx),
+              box,
               out.frozen ? undefined : new Set(structAnchors.view().labels.map((l) => l.id)),
+              undefined,
+              cutMapLabelRank,
             ),
             null,
           );
-        const labelsShown = labelsOnCurrentSection(structAnchors.view().labels, lut, structures, cssW, mapping.pxPerCm, labelBox(ctx));
+        marks = beamMarks(mapping, out.acquisition, out.gate, box);
+        // the gate's name goes first: a structure name it would cover is dropped
+        const labelsShown = labelsClearOf(
+          labelsOnCurrentSection(structAnchors.view().labels, lut, structures, cssW, mapping.pxPerCm, box),
+          marks.tag,
+          box,
+        );
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
@@ -240,7 +269,7 @@ export function CutMapView() {
       drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
       // the cursor, gate, colour box and index dot of the frame on screen (a frozen or cine frame shows its own),
       // over the names so the gate is never hidden under one
-      drawBeamMarks(ctx, beamMarks(mapping, out.acquisition));
+      drawBeamMarks(ctx, marks ?? beamMarks(mapping, out.acquisition));
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(draw);
@@ -259,7 +288,8 @@ export function CutMapView() {
     const unsubStructHover = useStructureHover.subscribe((next, prev) => {
       // pointed at on the image: the structure lights up here and the hover line names it
       const line = hoverRef.current;
-      if (line && next.source === 'image') line.textContent = STRUCTURE_LABELS[next.id!] ?? '';
+      if (line && next.source === 'image')
+        line.textContent = cutMapHoverText(STRUCTURE_LABELS[next.id!] ?? '', next.bone);
       else if (line && prev.source === 'image') line.textContent = '';
       schedule();
     });
@@ -336,7 +366,7 @@ export function CutMapView() {
       useStructureHover
         .getState()
         .setHover(id > 0 && !segmentLayerOn(useSimStore.getState()) ? id : null, 'cut');
-      hover.textContent = id > 0 ? (STRUCTURE_LABELS[id] ?? '') : '';
+      hover.textContent = id > 0 ? cutMapHoverText(STRUCTURE_LABELS[id] ?? '', shadowNow(out)[k] ?? 0) : '';
     };
     const onClick = (e: MouseEvent) => {
       const st = useSimStore.getState();
@@ -423,7 +453,8 @@ function drawRuler(
 
 /**
  * The image overlay's beam marks on the map, in its colours (amber spectral cursor and gate, cyan M-mode cursor, green
- * colour box, blue index dot), each over a thin dark edge so it holds on the coloured map. No text.
+ * colour box, blue index dot), each over a thin dark edge so it holds on the coloured map, and the name of the PW/TDI
+ * sample volume's structure in the gate's amber, with the labels' dark halo.
  */
 function drawBeamMarks(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
   ctx.save();
@@ -466,6 +497,16 @@ function drawBeamMarks(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
       2,
     );
   ctx.setLineDash([]);
+  if (k.tag) {
+    ctx.font = canvasFont(11, 'ui', 600);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+    ctx.strokeText(k.tag.text, k.tag.x, k.tag.y);
+    ctx.fillStyle = '#ffc857';
+    ctx.fillText(k.tag.text, k.tag.x, k.tag.y);
+  }
   ctx.fillStyle = 'rgba(92, 200, 255, 0.22)';
   ctx.beginPath();
   ctx.arc(k.dot.x, k.dot.y, 5.5, 0, Math.PI * 2);

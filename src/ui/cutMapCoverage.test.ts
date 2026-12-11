@@ -3,16 +3,20 @@ import { test } from 'node:test';
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { Rgb } from '@/simulator/anatomy/structurePalette';
 import {
+  boneShadow,
+  boneShadowAt,
   CUT_AIR_SHADOW,
   CUT_AIR_SHADOW_RGB,
   CUT_MAP_CONTEXT,
   CUT_MAP_RGB,
+  cutMapHoverText,
   CutMapPainter,
   nearestSampleLut,
   relativeLuminance,
   sectionStructureAt,
   sectionStructures,
 } from './cutMap';
+import { paintSegmentMap } from './segmentMap';
 
 const polar = { lines: 8, samples: 4, sectorRad: Math.PI / 2, depthCm: 4 };
 const mapping = { ...polar, width: 3, height: 4, apexX: 1.5, apexY: 0, pxPerCm: 1, invertLR: false };
@@ -117,4 +121,100 @@ test('air shadow is a neutral grey apart from blood and from unnamed tissue', ()
   const none: Rgb = [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!];
   assert.ok(rgbDistance(air, none) >= 25);
   assert.ok(relativeLuminance(air) < relativeLuminance(none));
+});
+
+test('the samples behind two or more bone samples of their ray are marked with the first bone crossed', () => {
+  const ChestWall = Structure.ChestWall,
+    Rib = Structure.Rib,
+    Sternum = Structure.Sternum,
+    Spine = Structure.Spine,
+    LvCavity = Structure.LvCavity,
+    RvCavity = Structure.RvCavity,
+    Lung = Structure.Lung;
+  const A = CUT_AIR_SHADOW;
+  const samples = 6;
+  const section = Uint8Array.of(
+    ChestWall, Rib, Rib, LvCavity, LvCavity, 0, // behind a rib
+    ChestWall, Rib, LvCavity, LvCavity, LvCavity, LvCavity, // a graze: one bone sample
+    ChestWall, ChestWall, RvCavity, LvCavity, LvCavity, LvCavity, // no bone
+    ChestWall, Sternum, Sternum, Sternum, RvCavity, RvCavity, // behind the sternum
+    ChestWall, Rib, Rib, Lung, A, A, // into air: the blocked tail stays air
+    ChestWall, Rib, Sternum, Spine, RvCavity, Rib, // the first bone names the shadow; bone itself is not marked
+  );
+  assert.deepEqual(
+    boneShadow(section, samples),
+    Uint8Array.of(
+      0, 0, 0, Rib, Rib, Rib,
+      0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, Sternum, Sternum,
+      0, 0, 0, Rib, 0, 0,
+      0, 0, 0, 0, Rib, 0,
+    ),
+  );
+  // the image's pointer reads the same marks one sample at a time
+  const mask = boneShadow(section, samples);
+  for (let k = 0; k < section.length; k++) assert.equal(boneShadowAt(section, samples, k), mask[k], `sample ${k}`);
+  // reused output is cleared
+  const out = new Uint8Array(section.length).fill(7);
+  assert.deepEqual(boneShadow(section, samples, out), mask);
+});
+
+test('the hover line says which bone shadows the structure', () => {
+  assert.equal(cutMapHoverText('cavidad del VD', Structure.Rib), 'cavidad del VD · sombra costal');
+  assert.equal(cutMapHoverText('cavidad del VD', Structure.Sternum), 'cavidad del VD · sombra esternal');
+  assert.equal(cutMapHoverText('cavidad del VD', 0), 'cavidad del VD');
+  assert.equal(cutMapHoverText('', Structure.Rib), '');
+});
+
+const luminanceAt = (px: Uint8ClampedArray, o: number) => relativeLuminance([px[o]!, px[o + 1]!, px[o + 2]!]);
+const dominant = (px: Uint8ClampedArray, o: number) => [0, 1, 2].reduce((a, c) => (px[o + c]! > px[o + a]! ? c : a), 0);
+
+test('the painter dims the samples behind bone, keeps their hue, and leaves the air shadow alone', () => {
+  const painter = new CutMapPainter(polar, mapping);
+  const plain = new Uint8ClampedArray(mapping.width * mapping.height * 4);
+  const dim = new Uint8ClampedArray(plain.length);
+  const all = new Uint8Array(polar.lines * polar.samples).fill(1);
+  const o = (1 * mapping.width + 1) * 4;
+  // the LV and RV cavities are already close to the shadow grey: they darken less, the walls across them carry the band
+  const darkPools = new Set<number>([Structure.LvCavity, Structure.RvCavity]);
+  for (const id of [
+    Structure.LvWallSeptal, Structure.RvWall, Structure.LaWall, Structure.RaWall, Structure.MitralAnterior,
+    Structure.LaCavity, Structure.AorticRoot, Structure.Lvot, Structure.Pericardium, Structure.PericardialEffusion,
+    Structure.Liver, Structure.ChestWall, Structure.None, Structure.LvCavity, Structure.RvCavity,
+  ]) {
+    const labels = new Uint8Array(polar.lines * polar.samples).fill(id);
+    painter.paint(plain, labels, null);
+    painter.paint(dim, labels, null, all);
+    const bound = darkPools.has(id) ? 0.75 : 0.65;
+    assert.ok(
+      luminanceAt(dim, o) <= bound * luminanceAt(plain, o),
+      `structure ${id}: ${luminanceAt(dim, o).toFixed(4)} vs ${luminanceAt(plain, o).toFixed(4)}`,
+    );
+    // hue kept: the same dominant channel (near-neutral greys such as the pericardium have none to keep)
+    const spread = Math.max(...plain.slice(o, o + 3)) - Math.min(...plain.slice(o, o + 3));
+    if (spread >= 10) assert.equal(dominant(dim, o), dominant(plain, o), `structure ${id} keeps its dominant channel`);
+    assert.equal(dim[o + 3], plain[o + 3]);
+    // without a mark, the same as without a mask
+    painter.paint(dim, labels, null, new Uint8Array(labels.length));
+    assert.deepEqual(dim, plain);
+  }
+  const air = new Uint8Array(polar.lines * polar.samples).fill(CUT_AIR_SHADOW);
+  painter.paint(plain, air, null);
+  painter.paint(dim, air, null, all);
+  assert.deepEqual(dim, plain, 'air shadow pixels identical');
+});
+
+test('the segment map dims the samples behind bone the same way', () => {
+  const n = 4;
+  const lut = Int32Array.from({ length: n }, (_, i) => i);
+  const structure = Uint8Array.of(Structure.LvWallSeptal, Structure.LvWallSeptal, Structure.RvCavity, CUT_AIR_SHADOW);
+  const ids = Uint8Array.of(7, 7, 0, 0);
+  const plain = new Uint8ClampedArray(n * 4);
+  const dim = new Uint8ClampedArray(n * 4);
+  paintSegmentMap(plain, lut, structure, ids, n, null);
+  paintSegmentMap(dim, lut, structure, ids, n, null, null, Uint8Array.of(0, Structure.Rib, Structure.Rib, Structure.Rib));
+  assert.deepEqual([...dim.slice(0, 4)], [...plain.slice(0, 4)], 'unmarked segment unchanged');
+  for (const i of [1, 2]) assert.ok(luminanceAt(dim, i * 4) <= 0.65 * luminanceAt(plain, i * 4), `pixel ${i} dimmed`);
+  assert.deepEqual([...dim.slice(12, 16)], [...plain.slice(12, 16)], 'air shadow unchanged');
 });

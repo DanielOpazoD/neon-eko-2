@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Structure } from '@/simulator/anatomy/tissue';
+import type { GateInfo } from '@/simulator/core/protocol';
 import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -9,7 +11,14 @@ import {
   polarToPixel,
   type SectorMapping,
 } from '@/simulator/renderer/scanConvert';
-import { beamMarks, GATE_BAR_HALF_PX, nearestSampleLut, type BeamAcquisition } from './cutMap';
+import {
+  beamMarks,
+  GATE_BAR_HALF_PX,
+  gateStructure,
+  labelsClearOf,
+  nearestSampleLut,
+  type BeamAcquisition,
+} from './cutMap';
 import { colorBoxCornerPixels } from './display/colorBoxHandles';
 import { sampleIndexAt } from './segmentMap';
 
@@ -112,6 +121,113 @@ describe('beam marks on the cut map', () => {
   it('draws nothing but the index dot in 2D or without an acquisition', () => {
     const m = mapOf();
     for (const k of [beamMarks(m, acq('2d')), beamMarks(m, undefined)])
-      assert.deepEqual(k, { dot: orientationMarker(m), line: null, gate: [], box: null });
+      assert.deepEqual(k, { dot: orientationMarker(m), line: null, gate: [], box: null, tag: null });
+  });
+});
+
+const gateAt = (structure: number, over: Partial<GateInfo> = {}): GateInfo => ({
+  thetaRad: THETA,
+  depthCm: GATE,
+  structure,
+  tissue: 0,
+  flowPresent: true,
+  flowAngleDeg: 10,
+  lineStructures: [],
+  ...over,
+});
+/** The skin positions of the apical and parasternal windows (`windowFromSkin`). */
+const APICAL = { u: 8, v: -3 };
+const PARASTERNAL = { u: 2.5, v: 0.5 };
+const measure = (t: string) => ({ w: t.length * 6.2 + 5, h: 17 });
+
+describe('the name of the PW/TDI sample volume beside the gate', () => {
+  it('names the LVOT beside the gate, across the beam, inside the map and off the cursor line', () => {
+    for (const invertLR of [false, true]) {
+      const m = mapOf(invertLR);
+      const k = beamMarks(m, acq('pw'), gateAt(Structure.Lvot), measure);
+      assert.ok(k.tag, 'a tag');
+      assert.equal(k.tag.text, 'TSVI');
+      const c = polarToPixel(m, GATE, THETA);
+      const d = Math.hypot(k.tag.x - c.x, k.tag.y - c.y);
+      assert.ok(d <= 30, `within 30 px of the gate centre (${d.toFixed(1)})`);
+      const { w, h } = measure('TSVI');
+      assert.ok(k.tag.x - w / 2 >= 0 && k.tag.x + w / 2 <= m.width, 'inside the map horizontally');
+      assert.ok(k.tag.y - h / 2 >= 0 && k.tag.y + h / 2 <= m.height, 'inside the map vertically');
+      // every corner of the tag's box on the same side of the cursor line, and clear of the bar's end
+      const l = k.line!;
+      const len = Math.hypot(l.x1 - l.x0, l.y1 - l.y0);
+      const side = (x: number, y: number) => ((l.x1 - l.x0) * (y - l.y0) - (l.y1 - l.y0) * (x - l.x0)) / len;
+      const corners = [-1, 1].flatMap((sx) => [-1, 1].map((sy) => side(k.tag!.x + (sx * w) / 2, k.tag!.y + (sy * h) / 2)));
+      assert.ok(
+        corners.every((s) => s > GATE_BAR_HALF_PX) || corners.every((s) => s < -GATE_BAR_HALF_PX),
+        `the box clears the line and the bars (${corners.map((s) => s.toFixed(1)).join(', ')})`,
+      );
+    }
+  });
+
+  it('goes to the side of the map with more room', () => {
+    const m = mapOf();
+    // a beam on the right of the sector: the room is on its left, toward the middle of the map
+    const right = beamMarks(m, acq('pw', { cursorThetaRad: lineCentre(28) }), gateAt(Structure.Lvot), measure);
+    const c = polarToPixel(m, GATE, lineCentre(28));
+    assert.ok(right.tag!.x < c.x, 'left of a gate on the right');
+    const left = beamMarks(m, acq('pw', { cursorThetaRad: lineCentre(3) }), gateAt(Structure.Lvot), measure);
+    assert.ok(left.tag!.x > polarToPixel(m, GATE, lineCentre(3)).x, 'right of a gate on the left');
+  });
+
+  it('reads the structure as the technique check does: the ejection peak in PW, else the peak-flow site', () => {
+    // the annulus carries the valve past an LVOT gate at peak flow: the check reads the subannular ejection blood
+    const lvot = gateAt(Structure.AorticRoot, {
+      peakFlowStructure: Structure.AorticRoot,
+      pwEjection: { structure: Structure.Lvot, flowAngleDeg: 12 },
+    });
+    assert.equal(gateStructure('pw', lvot), Structure.Lvot);
+    assert.equal(beamMarks(mapOf(), acq('pw'), lvot, measure).tag?.text, 'TSVI');
+    // a gate past the valve reads «Ao», as the verdict «fuera de posición (Ao)»
+    const past = gateAt(Structure.AorticRoot, {
+      peakFlowStructure: Structure.AorticRoot,
+      pwEjection: { structure: Structure.AorticRoot, flowAngleDeg: 12 },
+    });
+    assert.equal(beamMarks(mapOf(), acq('pw'), past, measure).tag?.text, 'Ao');
+    // mitral inflow: no forward systolic flow at the tips; the peak-flow site (leaflet tips in the LV), not the
+    // atrium the annulus brings to the displayed frame
+    const mitral = gateAt(Structure.LaCavity, {
+      peakFlowStructure: Structure.LvCavity,
+      pwEjection: { structure: Structure.None, flowAngleDeg: null },
+    });
+    assert.equal(beamMarks(mapOf(), acq('pw'), mitral, measure).tag?.text, 'VI');
+    // TDI has no ejection reading: the wall the gate holds over the cycle
+    const rv = gateAt(Structure.RvCavity, { peakFlowStructure: Structure.RvWall });
+    assert.equal(beamMarks(mapOf(), acq('tdi', { probe: APICAL }), rv, measure).tag?.text, 'Pared VD');
+    // no flow found: the displayed frame's structure
+    assert.equal(beamMarks(mapOf(), acq('pw'), gateAt(Structure.Lvot), measure).tag?.text, 'TSVI');
+  });
+
+  it('names an LV wall subdivision only from an apical window', () => {
+    const lateral = gateAt(Structure.LvWallLateral, { peakFlowStructure: Structure.LvWallLateral });
+    assert.equal(beamMarks(mapOf(), acq('tdi', { probe: APICAL }), lateral, measure).tag?.text, 'P. lat');
+    assert.equal(beamMarks(mapOf(), acq('tdi', { probe: PARASTERNAL }), lateral, measure).tag, null);
+    assert.equal(beamMarks(mapOf(), acq('tdi'), lateral, measure).tag, null, 'no probe: not known to be apical');
+    const septum = gateAt(Structure.LvWallSeptal, { peakFlowStructure: Structure.LvWallSeptal });
+    assert.equal(beamMarks(mapOf(), acq('tdi', { probe: PARASTERNAL }), septum, measure).tag?.text, 'Septo');
+  });
+
+  it('has no tag in CW, M-mode, colour or 2D, without a gate, or for a structure without a short name', () => {
+    const g = gateAt(Structure.Lvot);
+    for (const modality of ['cw', 'm-mode', 'cmm', 'color', '2d'] as const)
+      assert.equal(beamMarks(mapOf(), acq(modality), g, measure).tag, null, modality);
+    assert.equal(beamMarks(mapOf(), acq('pw'), null, measure).tag, null);
+    assert.equal(beamMarks(mapOf(), acq('pw'), gateAt(Structure.ChestWall), measure).tag, null);
+    assert.equal(beamMarks(mapOf(), acq('pw'), gateAt(Structure.None), measure).tag, null);
+  });
+
+  it('drops a structure name the tag would cover, and keeps the others', () => {
+    const tag = { text: 'TSVI', x: 100, y: 100 };
+    const labels = [
+      { id: Structure.LvCavity, text: 'VI', x: 108, y: 104 },
+      { id: Structure.RvCavity, text: 'VD', x: 40, y: 40 },
+    ];
+    assert.deepEqual(labelsClearOf(labels, tag, measure), [labels[1]]);
+    assert.deepEqual(labelsClearOf(labels, null, measure), labels);
   });
 });

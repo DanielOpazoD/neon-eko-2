@@ -1,7 +1,7 @@
 import { aha17Info, type SegmentWall } from '@/clinical/segmentation/catalog';
 import { aha17FromCode, lv16FromCode } from '@/simulator/anatomy/lvSegments';
 import { STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
-import { CUT_AIR_SHADOW, CUT_AIR_SHADOW_RGB, type RegionStat } from './cutMap';
+import { CUT_AIR_SHADOW, CUT_AIR_SHADOW_RGB, dimBehindBone, type RegionStat } from './cutMap';
 
 /**
  * The LV segments on the cut map and the polar map (decision 152). The ids come from the frame's segment channel — the
@@ -85,7 +85,8 @@ const mix = (c: Rgb, to: Rgb, t: number): Rgb => [
 
 /**
  * Paints the segments of the plane (per-sample ids in a model) over the faded structure map, outlines the selected one
- * in white, and returns the region of each segment for its label.
+ * in white, and returns the region of each segment for its label. With a `shadow` mask (`boneShadow`) the samples
+ * behind bone are dimmed as on the structure map, so a segment in a rib's shadow reads as shadowed.
  */
 export function paintSegmentMap(
   rgba: Uint8ClampedArray,
@@ -95,6 +96,7 @@ export function paintSegmentMap(
   width: number,
   selected: number | null,
   hovered: number | null = null,
+  shadow: Uint8Array | null = null,
 ): RegionStat[] {
   const n = lut.length;
   const count = new Float64Array(18);
@@ -122,6 +124,7 @@ export function paintSegmentMap(
       if (y > maxY[id]!) maxY[id] = y;
     } else if (structure[k] === CUT_AIR_SHADOW) c = CUT_AIR_SHADOW_RGB;
     else c = mix(STRUCTURE_RGB[structure[k] as never] ?? NONE_RGB, NONE_RGB, STRUCTURE_FADE);
+    if (shadow?.[k] && structure[k] !== CUT_AIR_SHADOW) c = dimBehindBone(c);
     rgba[o] = c[0];
     rgba[o + 1] = c[1];
     rgba[o + 2] = c[2];
