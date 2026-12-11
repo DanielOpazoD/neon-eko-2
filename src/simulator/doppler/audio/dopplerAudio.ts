@@ -32,15 +32,26 @@ export interface ClickParam {
  * `stripClickStrike`) is heard once, at its level, falling within a few milliseconds. Without one the channel follows
  * the newest column's click level (`held`) as it did: that column then belongs to no new run, so `held` is 0 unless a
  * broadband run began in an earlier frame and goes on (a jet filling the scale), which keeps its sound.
+ * Returns the time of the last strike, to pass back as `struckAt`: two frames delivered back to back (the main thread
+ * busy) share one `now`, and the second, following, would otherwise cancel the first's strike before it sounded.
  */
-export function scheduleClick(param: ClickParam, now: number, strike: number, held: number): void {
-  param.cancelScheduledValues(now);
+export function scheduleClick(
+  param: ClickParam,
+  now: number,
+  strike: number,
+  held: number,
+  struckAt = -Infinity,
+): number {
   if (strike > 0) {
+    param.cancelScheduledValues(now);
     param.setValueAtTime(strike * CLICK_GAIN, now);
     param.setTargetAtTime(0, now + CLICK_HOLD_S, CLICK_DECAY_S);
-  } else {
-    param.setTargetAtTime(held * CLICK_GAIN, now, CLICK_FOLLOW_S);
+    return now;
   }
+  const from = Math.max(now, struckAt + CLICK_HOLD_S);
+  param.cancelScheduledValues(from);
+  param.setTargetAtTime(held * CLICK_GAIN, from, CLICK_FOLLOW_S);
+  return struckAt;
 }
 
 /**
@@ -59,6 +70,8 @@ export class DopplerAudio {
   private clickGain: GainNode | null = null;
   private master: GainNode | null = null;
   private enabled = false;
+  /** When the click channel was last struck, on this context's clock (`scheduleClick`). */
+  private clickStruckAt = -Infinity;
 
   start(): void {
     if (this.ctx) return;
@@ -208,7 +221,13 @@ export class DopplerAudio {
     }
 
     if (this.clickGain && clickStrike !== null)
-      scheduleClick(this.clickGain.gain, now, clickStrike, frame.clickLevel);
+      this.clickStruckAt = scheduleClick(
+        this.clickGain.gain,
+        now,
+        clickStrike,
+        frame.clickLevel,
+        this.clickStruckAt,
+      );
   }
 
   stop(): void {
@@ -223,6 +242,7 @@ export class DopplerAudio {
     this.awayBands = [];
     this.clickFilter = null;
     this.clickGain = null;
+    this.clickStruckAt = -Infinity;
     this.master = null;
     void this.ctx?.close();
     this.ctx = null;

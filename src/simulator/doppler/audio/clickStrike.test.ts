@@ -88,6 +88,38 @@ test('scheduleClick: a strike is a one-shot falling within a few ms; between str
   assert.deepEqual(quiet.events[1]!.slice(0, 3), ['target', 0, 3]);
 });
 
+/** The events an AudioParam keeps of a recording: `cancelScheduledValues(t)` drops those scheduled at t or later. */
+function kept(events: Array<[string, ...number[]]>): Array<[string, ...number[]]> {
+  const live: Array<[string, ...number[]]> = [];
+  for (const e of events) {
+    if (e[0] !== 'cancel') live.push(e);
+    else for (let i = live.length - 1; i >= 0; i--) if (live[i]![2]! >= e[1]!) live.splice(i, 1);
+  }
+  return live;
+}
+
+test('scheduleClick: a frame delivered back to back with a strike (same now) does not cancel it', () => {
+  const param = recorder();
+  const struckAt = scheduleClick(param, 5, 0.8, 0);
+  assert.equal(struckAt, 5);
+  // the next frame, handled in the same audio block: it follows after the strike's hold
+  assert.equal(scheduleClick(param, 5, 0, 0, struckAt), 5);
+  const strike = kept(param.events).filter((e) => e[0] === 'set');
+  assert.deepEqual(strike, [['set', 0.8 * 0.28, 5]]);
+  const follow = param.events.at(-1)!;
+  assert.equal(follow[0], 'target');
+  assert.ok(follow[2]! > 5 && follow[2]! < 5.005, `${follow[2]}`);
+  // a frame later the channel follows from now, as without a strike
+  scheduleClick(param, 5.033, 0, 0.5, struckAt);
+  assert.deepEqual(param.events.at(-2), ['cancel', 5.033]);
+  assert.deepEqual(param.events.at(-1)!.slice(0, 3), ['target', 0.5 * 0.28, 5.033]);
+  // unaware of the strike, the same follow would have cut it before it sounded
+  const naive = recorder();
+  scheduleClick(naive, 5, 0.8, 0);
+  scheduleClick(naive, 5, 0, 0);
+  assert.equal(kept(naive.events).filter((e) => e[0] === 'set').length, 0);
+});
+
 test('stripClickStrike reads each new column as the sound reads it', () => {
   const vMin = -1;
   const vMax = 1;
