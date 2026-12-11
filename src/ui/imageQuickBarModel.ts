@@ -1,6 +1,6 @@
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import { SPECTRAL_SCALE_RANGE, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
-import { isSpectralModality } from '@/simulator/renderer/modality';
+import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
 
 export type QuickBarGroup = 'bmode' | 'color' | 'spectral';
@@ -117,6 +117,11 @@ export function stepSpectralBaseline(
 }
 
 export const SWEEP_SPEED_STEPS = [25, 50, 100] as const;
+
+/** The quick bar carries the sweep chip in every strip mode (PW, CW, TDI, M-mode, CMM): not in 2D or Color. */
+export function quickBarHasSweep(modality: ImagingModality): boolean {
+  return isStripModality(modality);
+}
 
 /** Cycle clinical strip sweep speed (25 -> 50 -> 100 -> 25 mm/s) for 1-click teaching adjustments. */
 export function cycleSweepSpeed(currentMmPerS: number): 25 | 50 | 100 {

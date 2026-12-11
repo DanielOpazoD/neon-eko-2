@@ -5,6 +5,7 @@ import {
   cycleSweepSpeed,
   nudgeActiveGain,
   quickBarGroupFor,
+  quickBarHasSweep,
   RESPIRATION_SHORT_LABEL,
   stepActiveGain,
   stepColorBaseline,
@@ -57,6 +58,11 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
     assert.equal(toggleHdZoom(1.04), 2);
     assert.equal(toggleHdZoom(1.5), 1);
     assert.equal(toggleHdZoom(2), 1);
+  });
+
+  it('puts the sweep chip on every strip mode (PW, CW, TDI, M-mode, CMM), not on 2D or Color', () => {
+    for (const m of ['pw', 'cw', 'tdi', 'm-mode', 'cmm'] as const) assert.equal(quickBarHasSweep(m), true, m);
+    for (const m of ['2d', 'color'] as const) assert.equal(quickBarHasSweep(m), false, m);
   });
 
   it('cycles strip sweep speed through 25 -> 50 -> 100 -> 25 mm/s', () => {
