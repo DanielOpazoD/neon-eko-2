@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { buildCaseModels } from '@/simulator/anatomy/caseModels';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
-import { DEFAULT_SPECTRAL, SPECTRAL_BINS, spectralRange } from '@/simulator/doppler/spectral/spectrum';
+import { baseInput } from '@/simulator/core/baseInput';
+import type { PhaseMarks, SimInput } from '@/simulator/core/protocol';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotSection';
+import {
+  DEFAULT_SPECTRAL,
+  SPECTRAL_BINS,
+  spectralDefaultsFor,
+  spectralRange,
+} from '@/simulator/doppler/spectral/spectrum';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { buildChainedBeatTables, computePhaseMarks } from '../beatChaining';
-import { autoTraceSpectralEnvelope } from './autoTrace';
+import {
+  autoTraceBestSystolicBeat,
+  autoTraceSpectralEnvelope,
+  singleHumpBounds,
+  type AutoTraceBeatSuccess,
+} from './autoTrace';
+import type { SpectralTraceTarget } from './outflowQuality';
 
 describe('Extracted G1/G2 pure modules: autoTraceSpectralEnvelope & buildChainedBeatTables', () => {
   it('traces dominant spectral flow envelope and rejects isolated single-column spikes', () => {
@@ -199,5 +215,155 @@ describe('Extracted G1/G2 pure modules: autoTraceSpectralEnvelope & buildChained
     assert.ok(marks.mitralOpen >= marks.ejectionEnd && marks.eEnd > marks.mitralOpen);
     assert.equal(marks.hasAWave, true);
     assert.ok(Number.isFinite(chained.endVolumeMl) && chained.endVolumeMl > 0);
+  });
+});
+
+describe('LVOT auto-trace keeps only the ejection hump', () => {
+  const marks: PhaseMarks = {
+    ejectionStart: 0.12,
+    ejectionEnd: 0.45,
+    endSystole: 0.45,
+    mitralOpen: 0.52,
+    eEnd: 0.7,
+    aStart: 0.85,
+    aEnd: 0.95,
+    hasAWave: true,
+  };
+  const spectral = { ...DEFAULT_SPECTRAL, scaleMps: 2.0, baselineShiftMps: 0, wallFilterMps: 0.1 };
+  const cols = 120;
+
+  /** One written beat whose column c sits at phase c / cols, painted below the baseline to `speed(phase)`. */
+  const traceBeat = (speed: (phase: number) => number, outflow?: SpectralTraceTarget) => {
+    const { vMin, vMax } = spectralRange(spectral);
+    const bin = (v: number) => Math.round(((vMax - v) / (vMax - vMin)) * SPECTRAL_BINS);
+    const strip = new Float32Array(cols * SPECTRAL_BINS);
+    const phase = new Float32Array(cols);
+    const beat = new Uint32Array(cols).fill(3);
+    const time = new Float64Array(cols);
+    for (let c = 0; c < cols; c++) {
+      phase[c] = c / cols;
+      time[c] = 1 + c * 0.008;
+      const v = speed(phase[c]!);
+      if (v <= 0.15) continue;
+      for (let b = bin(-0.12); b <= bin(-v); b++) strip[c * SPECTRAL_BINS + b] = 0.85;
+    }
+    const result = autoTraceBestSystolicBeat(
+      strip, cols, cols, cols - 2, phase, beat, time, spectral, marks, true, 'ejection', outflow,
+    );
+    assert.equal(result.ok, true, result.ok ? '' : result.message);
+    return result as AutoTraceBeatSuccess;
+  };
+  const ejection = (ph: number) =>
+    ph > 0.12 && ph < 0.45 ? 1.2 * Math.sin((Math.PI * (ph - 0.12)) / 0.33) : 0;
+
+  it('cuts a same-side hump before and after ejection (an aliased AR jet) out of the LVOT trace', () => {
+    const withAlias = (ph: number) =>
+      (ph >= 0.09 && ph < 0.115) || (ph > 0.46 && ph <= 0.51) ? 1.6 : ejection(ph);
+    const clean = traceBeat(ejection, 'lvot');
+    const lvot = traceBeat(withAlias, 'lvot');
+    const generic = traceBeat(withAlias);
+    assert.ok(generic.vtiCm > clean.vtiCm * 1.2, 'the generic trace swallows both humps');
+    assert.ok(Math.abs(lvot.vtiCm - clean.vtiCm) < 0.02 * clean.vtiCm,
+      `LVOT VTI ${lvot.vtiCm.toFixed(2)} should equal the ejection VTI ${clean.vtiCm.toFixed(2)}`);
+    assert.ok(lvot.vmaxMps < 1.3, `Vmax ${lvot.vmaxMps.toFixed(2)} must be the ejection peak, not the alias`);
+    const first = lvot.x0 / lvot.pixelsPerColumn - 0.5;
+    assert.ok(first / cols > marks.ejectionStart - 0.01, 'no traced column inside the leading hump');
+    assert.ok((first + lvot.velocitiesMps.length - 1) / cols < 0.46, 'no traced column inside the trailing hump');
+  });
+
+  it('leaves an RVOT mid-systolic notch (flying W) whole', () => {
+    const notched = (ph: number) => {
+      const v = ejection(ph);
+      return ph > 0.25 && ph < 0.33 ? Math.min(v, 0.25) : v;
+    };
+    // RVOT AT/VTI (autoMeasureRvotAt) traces the beat without an outflow target.
+    const rvot = traceBeat(notched);
+    const first = rvot.x0 / rvot.pixelsPerColumn - 0.5;
+    assert.ok(first / cols < 0.14, 'the trace starts at ejection onset');
+    assert.ok((first + rvot.velocitiesMps.length - 1) / cols > 0.43, 'the trace runs past the notch to closure');
+    // The same notch on the LVOT path would be cut: the outflow gating is what keeps RVOT whole.
+    assert.ok(traceBeat(notched, 'lvot').vtiCm < 0.8 * rvot.vtiCm);
+  });
+
+  it('cuts only at a deep valley followed by a clear rise', () => {
+    const v = [0, 0.2, 0.6, 1.0, 0.6, 0.2, 0];
+    assert.deepEqual(singleHumpBounds(v, 0, 6), [0, 6], 'one hump stays whole');
+    assert.deepEqual(singleHumpBounds([-1.6, -0.3, -0.6, -1.0, -0.6, -0.1, -0.5], 2, 4), [1, 5]);
+    assert.deepEqual(singleHumpBounds([0.9, 0.4, 0.8, 1.0, 0.7], 2, 4), [0, 4], 'a shallow dip (0.4·peak) is kept');
+    assert.deepEqual(singleHumpBounds([0.3, 0.2, 0.6, 1.0, 0.7], 2, 4), [0, 4], 'a rise of 0.1·peak is kept');
+    assert.deepEqual(singleHumpBounds([0.6, 0.2, 1.0], 5, 9), [0, 2], 'no column in the peak range');
+  });
+});
+
+describe('Guided LVOT PW in severe AR', () => {
+  it('traces ejection only, not the aliased AR jet that wraps onto the ejection side', () => {
+    const caseId = 'aortic-regurgitation-severe';
+    const caseDef = loadCaseById(caseId);
+    const { heart, thorax } = buildCaseModels(caseDef, REST_PATIENT);
+    let input: SimInput = {
+      ...baseInput(),
+      probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+      modality: '2d',
+      quality: 'low',
+      rendererBackend: 'procedural',
+      display: { width: 480, height: 380 },
+    };
+    const core = new SimulatorCore(caseDef, input);
+    try {
+      for (let i = 0; i < 4; i++) core.step(0.05);
+      const aim = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'lvot-pw-intercostal' });
+      assert.equal(aim?.kind, 'canonicalControl');
+      const minDepth = aim.minDepthCm ?? 0;
+      const depthCm =
+        input.settings.depthCm < minDepth ? Math.min(30, 2 * Math.ceil(minDepth / 2)) : input.settings.depthCm;
+      input = { ...input, probe: aim.control, settings: { ...input.settings, depthCm } };
+      core.setInput(input);
+      for (let i = 0; i < 36; i++) core.step(0.05);
+      const gate = core.request({ kind: 'autoLvotGate', ejectionCine: true });
+      assert.equal(gate?.kind, 'autoLvotGate');
+      assert.equal(gate.result.ok, true, gate.result.ok ? '' : gate.result.message);
+      if (!gate.result.ok) return;
+      // What autoStripScale('lvot') picks here on the guided path: the AR jet wraps onto the ejection
+      // side at about -1.65 m/s just before and after ejection.
+      core.setInput({
+        ...input,
+        modality: 'pw',
+        cursorThetaRad: gate.result.thetaRad,
+        gateDepthCm: gate.result.rCm,
+        spectral: {
+          ...spectralDefaultsFor('pw'),
+          gateLengthCm: LVOT_GATE_LENGTH_CM,
+          scaleMps: 1.15,
+          baselineShiftMps: -0.897,
+        },
+      });
+      for (let i = 0; i < 48; i++) core.step(0.05);
+      const marks = core.phaseMarks();
+      const phase = core.spectralStrip.phase;
+      const span = (r: AutoTraceBeatSuccess) => {
+        const first = Math.floor(r.x0 / r.pixelsPerColumn);
+        return [phase[first]!, phase[first + r.velocitiesMps.length - 1]!] as const;
+      };
+
+      const generic = core.request({ kind: 'autoTraceBeat' });
+      assert.equal(generic?.kind, 'autoTraceBeat');
+      assert.equal(generic.result.ok, true);
+      if (!generic.result.ok) return;
+      assert.ok(span(generic.result)[0] < marks.ejectionStart, 'scenario: the untrimmed trace starts in the aliased jet');
+
+      const res = core.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
+      assert.equal(res?.kind, 'autoTraceBeat');
+      assert.equal(res.result.ok, true, res.result.ok ? '' : res.result.message);
+      if (!res.result.ok) return;
+      const trace = res.result;
+      const [from, to] = span(trace);
+      assert.ok(from >= marks.ejectionStart, `first traced phase ${from.toFixed(3)} precedes ejection ${marks.ejectionStart.toFixed(3)}`);
+      assert.ok(to <= marks.ejectionEnd, `last traced phase ${to.toFixed(3)} follows ejection ${marks.ejectionEnd.toFixed(3)}`);
+      assert.ok(trace.vmaxMps < 1.6, `Vmax ${trace.vmaxMps.toFixed(2)} m/s reaches the aliased AR jet`);
+      const ends = [trace.velocitiesMps[0]!, trace.velocitiesMps.at(-1)!].map(Math.abs);
+      assert.ok(Math.max(...ends) < 0.35 * trace.vmaxMps, `trace ends ${ends.map((v) => v.toFixed(2))} inside a wrapped jet`);
+    } finally {
+      core.dispose();
+    }
   });
 });

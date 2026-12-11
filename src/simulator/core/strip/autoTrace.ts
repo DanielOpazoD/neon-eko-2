@@ -403,6 +403,37 @@ const MIN_AUTO_BEAT_VTI_CM = 2.0;
 const MIN_AUTO_BEAT_VMAX_MPS = 0.22;
 
 /**
+ * Bounds `[i0, i1]` (inclusive) of the single flow hump around the highest speed found in
+ * `[peakFrom, peakTo]`. Walking outward from that peak, each side ends at its deepest point once the
+ * speed rises again by more than 0.15·peak from a minimum below 0.35·peak: what follows is another
+ * flow on the same side of the baseline (an aliased regurgitant jet, a valve-opening remnant).
+ * A side without such a valley-then-rise is kept whole.
+ */
+export function singleHumpBounds(
+  velocities: readonly number[],
+  peakFrom: number,
+  peakTo: number,
+): [number, number] {
+  const n = velocities.length;
+  const speed = (i: number) => Math.abs(velocities[i]!);
+  let p = -1;
+  for (let i = Math.max(0, peakFrom); i <= Math.min(n - 1, peakTo); i++) {
+    if (p < 0 || speed(i) > speed(p)) p = i;
+  }
+  if (p < 0 || !(speed(p) > 0)) return [0, n - 1];
+  const peak = speed(p);
+  const edge = (step: 1 | -1, end: number): number => {
+    let low = p;
+    for (let i = p + step; i >= 0 && i < n; i += step) {
+      if (speed(i) < speed(low)) low = i;
+      else if (speed(i) - speed(low) > 0.15 * peak && speed(low) < 0.35 * peak) return low;
+    }
+    return end;
+  };
+  return [edge(-1, 0), edge(1, n - 1)];
+}
+
+/**
  * Automatically locate the most recent complete non-wrapping systolic beat on the acquired
  * spectral strip and trace its velocity envelope using `autoTraceSpectralEnvelope`.
  * Reads only the rendered spectral history — zero cheating from ground truth.
@@ -538,8 +569,29 @@ export function autoTraceBestSystolicBeat(
       }
     }
     if (firstNonZero < 0 || lastNonZero - firstNonZero < 3) continue;
-    const i0 = Math.max(0, firstNonZero - 1);
-    const i1 = Math.min(vels.length - 1, lastNonZero + 1);
+    let i0 = Math.max(0, firstNonZero - 1);
+    let i1 = Math.min(vels.length - 1, lastNonZero + 1);
+    if (outflow === 'lvot' && !holo) {
+      // On the LVOT PW path an aliased AR jet wraps onto the ejection side just before and after
+      // ejection: keep only the ejection hump, whose peak lies in the middle 80 % of ejection.
+      const et = ejEnd - ejStart;
+      const lo = ejStart + 0.1 * et;
+      const hi = ejEnd - 0.1 * et;
+      let from = -1;
+      let to = -1;
+      for (let i = i0; i <= i1; i++) {
+        const ph = stripPhase[sys0 + i] ?? 0;
+        if (ph > lo && ph < hi) {
+          if (from < 0) from = i - i0;
+          to = i - i0;
+        }
+      }
+      if (from >= 0) {
+        const [h0, h1] = singleHumpBounds(vels.slice(i0, i1 + 1), from, to);
+        i1 = i0 + h1;
+        i0 += h0;
+      }
+    }
     const trimmed = vels.slice(i0, i1 + 1);
     const summary = summarizeEnvelope(trimmed, traced.secondsPerColumn);
     if (summary.vtiCm >= MIN_AUTO_BEAT_VTI_CM && summary.vmaxMps >= MIN_AUTO_BEAT_VMAX_MPS) {
