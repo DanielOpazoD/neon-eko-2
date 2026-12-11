@@ -10,7 +10,7 @@ import {
 import { denseBandVelocity } from './denseWavePeak';
 
 import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
-import { AR_CONTAMINATES_MITRAL } from './autoMeasureSpectral';
+import { AR_CONTAMINATES_MITRAL, aorticRegurgitationInMitralGate } from './autoMeasureSpectral';
 import { CwSite } from './outflowQuality';
 
 const marks = {
@@ -235,6 +235,25 @@ test('mitral PW E/A is withheld while the gate holds an AR jet above a fifth of 
     const cw = measure(0.45, true, 'cw');
     assert(cw.ok || cw.reason !== 'aortic-regurgitation', 'CW keeps its own mitral checks');
   }
+});
+
+test('the AR tag spoils the mitral gate only above a fifth of E, on the filling side, for 35 ms of the window', () => {
+  // 10 ms columns: 35 ms needs 4 of them. E 1.25 m/s puts a fifth at 0.25, exact in Float32.
+  const tagged = (from: number, count: number, arMps: number, towardProbe = true) =>
+    Array.from({ length: 40 }, (_, c) => {
+      const source = new Float32Array(CwSite.MitralOpenPhase + 1);
+      if (c >= from && c < from + count) source[CwSite.AorticRegurgitation + (towardProbe ? 1 : 0)] = arMps;
+      return source;
+    });
+  const spoils = (origins: Float32Array[], first = 0, towardProbe = true) =>
+    aorticRegurgitationInMitralGate(origins, first, 39, towardProbe, 1.25, 0.01);
+  assert(spoils(tagged(10, 4, 0.3)));
+  assert(!spoils(tagged(10, 3, 0.3)), 'a 30 ms blip');
+  assert(!spoils(tagged(10, 4, 0.25)), 'exactly a fifth of E');
+  assert(!spoils(tagged(10, 4, 0.3, false)), 'AR on the other side of the baseline');
+  assert(spoils(tagged(10, 4, 0.3, false), 0, false), 'the side follows the filling');
+  assert(!spoils(tagged(10, 4, 0.3), 12), 'only columns inside the diastolic window count');
+  assert(!spoils([]), 'no origins recorded');
 });
 
 test('mitral mean pressure includes quiet diastasis and rejects a missing segment of active flow', () => {
