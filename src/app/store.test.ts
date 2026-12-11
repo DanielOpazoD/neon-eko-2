@@ -214,9 +214,10 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     sim.setAnatomy('analytic');
   });
 
-  it('uses penetration in the papillary preset only and restores the same PLAX acquisition on return', async (t) => {
+  it('opens the papillary preset at the console frequency, aortic regurgitation included, and returns to the same PLAX', async (t) => {
+    // the AR papillary preset turns from the PLAX space (3rd) while its PLAX climbs to the 2nd for the dilated root
     const plax = { ...START_PROBE, u: 2.2, v: 4.1442, rotationDeg: 7 };
-    const psax = nudgedControl(plax, 0, 90);
+    const psax = nudgedControl({ ...plax, v: 1.41 }, 0, 90);
     t.mock.method(frameBus, 'request', async (request: SimRequest) => request.kind === 'canonicalControl'
       ? { kind: 'canonicalControl', control: request.viewId === 'psax-pm' ? psax : plax }
       : null);
@@ -226,55 +227,22 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
       await sim.startPresetView(view);
       sim.tickPresetAnimation(Infinity);
     };
-    const frequency = () => state().settings.frequencyMHz;
-    const harmonicElevation = () => buildInput({ width: 512, height: 424 }).settings.harmonicScatterElevation;
-    await acquire('psax-pm');
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
+    const settings = () => buildInput({ width: 512, height: 424 }).settings;
     sim.loadCase('aortic-regurgitation-severe');
-    await acquire('plax');
-    const baseline = state();
-    await acquire('psax-pm');
-    assert.deepEqual(state().probe, psax);
-    assert.deepEqual(state().settings, { ...baseline.settings, frequencyMHz: 2 });
-    assert.equal(harmonicElevation(), undefined);
-    sim.setAnatomy('rodero');
-    assert.equal(harmonicElevation(), true);
-    sim.setImageFormation('cole');
-    assert.equal(harmonicElevation(), undefined);
-    sim.setImageFormation('lattice');
-    sim.setSettings({ harmonics: false });
-    assert.equal(harmonicElevation(), undefined);
-    sim.setSettings({ harmonics: true });
-    for (const tiltDeg of [4, -8, 4]) {
-      sim.nudgeProbe({ tiltDeg });
-      assert.equal(frequency(), 2);
-      assert.equal(harmonicElevation(), true);
+    for (const anatomy of ['analytic', 'rodero'] as const) {
+      sim.setAnatomy(anatomy);
+      await acquire('plax');
+      const baseline = state();
+      await acquire('psax-pm');
+      assert.deepEqual(state().probe, psax);
+      assert.deepEqual(settings(), baseline.settings, anatomy);
+      assert.equal(settings().harmonicScatterElevation, undefined, anatomy);
+      assert.equal(state().presetFrequency, null, anatomy);
+      await acquire('plax');
+      assert.deepEqual(state().probe, baseline.probe);
+      assert.deepEqual(state().settings, baseline.settings);
     }
-    sim.nudgeProbe({ rotationDeg: -90 });
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
-    await acquire('psax-pm');
-    await acquire('plax');
-    assert.deepEqual(state().probe, baseline.probe);
-    assert.deepEqual(state().settings, baseline.settings);
-    assert.equal(harmonicElevation(), undefined);
-
-    await acquire('psax-pm');
-    sim.setModality('pw');
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
-    sim.setModality('2d');
-    await acquire('psax-pm');
-    sim.setSettings({ frequencyMHz: 3 });
-    await acquire('plax');
-    await acquire('psax-pm');
-    assert.equal(frequency(), 3);
-    sim.setSettings({ frequencyMHz: DEFAULT_ACQUISITION.frequencyMHz });
-    await acquire('psax-pm');
     sim.loadCase('normal-excellent-window');
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
     sim.setAnatomy('analytic');
   });
 

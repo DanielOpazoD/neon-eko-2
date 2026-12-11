@@ -31,9 +31,10 @@ import type { AcquisitionSlice, SimSliceCreator, SimStore } from './types';
 
 function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
   if (s.modality !== '2d' || s.settings.frequencyMHz !== DEFAULT_ACQUISITION.frequencyMHz) return {};
-  // The subcostal path crosses the liver. The papillary view of severe AR crosses
-  // longer costal paths. Both benefit from lower transmit frequency behind the window.
-  if (viewId !== 'subcostal-4c' && !(viewId === 'psax-pm' && s.caseId === 'aortic-regurgitation-severe')) return {};
+  // The subcostal path crosses the liver and benefits from a lower transmit frequency behind the window. (The papillary
+  // view of severe AR did too while it was cut from the space above the PLAX, behind the costal cartilage; from the PLAX
+  // space it scores the same at the default frequency.)
+  if (viewId !== 'subcostal-4c') return {};
   return {
     settings: { ...s.settings, frequencyMHz: 2 },
     presetFrequency: { viewId, pose },

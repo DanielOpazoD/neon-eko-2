@@ -73,14 +73,13 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
     if (!modePolicy(s.mode).devToolsAllowed) return;
     if (r.caseId !== s.caseId) s.loadCase(r.caseId);
     const i = constrainAcquisition(r.input);
-    const { harmonicScatterElevation, ...settings } = i.settings;
-    const papillary = harmonicScatterElevation === true && r.caseId === 'aortic-regurgitation-severe' &&
-      i.modality === '2d' && i.anatomy === 'rodero' && settings.frequencyMHz === 2;
+    // reports saved at the old aortic-regurgitation papillary preset carry a harmonic elevation the app no longer sets
+    const { harmonicScatterElevation: _elevation, ...settings } = i.settings;
     set({
       probe: { ...i.probe },
       patient: { ...i.patient },
       settings: { ...settings, tgcDb: [...settings.tgcDb] },
-      presetFrequency: papillary ? { viewId: 'psax-pm', pose: i.probe } : null,
+      presetFrequency: null,
       modality: i.modality,
       color: { ...i.color },
       colorBoxCustom: true,
