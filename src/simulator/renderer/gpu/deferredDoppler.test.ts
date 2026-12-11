@@ -72,12 +72,15 @@ interface GlCallLog {
   boundTexturesByUnit: Map<number, unknown>;
   /** The textures bound to each unit at each draw, in the order of the draws. */
   drawBindings: Array<Map<number, unknown>>;
+  /** The float and uint uniforms set since the previous draw, at each draw: what each pass's own program received. */
+  drawUniforms: Array<Map<string, number>>;
 }
 
 function makeInstrumentedGl(readbackPixels?: Float32Array) {
   let lost = false;
   let activeUnit = 0;
   let idSeq = 1;
+  let pendingUniforms = new Map<string, number>();
   const log: GlCallLog = {
     programsCreated: 0,
     programsDeleted: 0,
@@ -98,6 +101,7 @@ function makeInstrumentedGl(readbackPixels?: Float32Array) {
     uniform1ui: new Map(),
     boundTexturesByUnit: new Map(),
     drawBindings: [],
+    drawUniforms: [],
   };
 
   const canvas = {
@@ -160,12 +164,14 @@ function makeInstrumentedGl(readbackPixels?: Float32Array) {
     },
     uniform1f: (loc: { name?: string } | null, v: number) => {
       if (loc?.name) log.uniform1f.set(loc.name, v);
+      if (loc?.name) pendingUniforms.set(loc.name, v);
     },
     uniform3f: (loc: { name?: string } | null, x: number, y: number, z: number) => {
       if (loc?.name) log.uniform3f.set(loc.name, [x, y, z]);
     },
     uniform1ui: (loc: { name?: string } | null, v: number) => {
       if (loc?.name) log.uniform1ui.set(loc.name, v);
+      if (loc?.name) pendingUniforms.set(loc.name, v);
     },
     activeTexture: (unit: number) => {
       activeUnit = unit - 0x84c0;
@@ -207,6 +213,8 @@ function makeInstrumentedGl(readbackPixels?: Float32Array) {
     drawArrays: () => {
       log.drawCalls++;
       log.drawBindings.push(new Map(log.boundTexturesByUnit));
+      log.drawUniforms.push(pendingUniforms);
+      pendingUniforms = new Map();
     },
     readPixels: (
       _x: number,
@@ -559,11 +567,13 @@ test('DeferredDopplerPipeline gives Pass D3 the G-Buffer and the estimate of Pas
   assert.equal(d3!.get(4), gbuf.envTex, 'Pass D3 reads the transmission (shadow gate)');
   assert.equal(d3!.get(5), gbuf.idsTex, 'Pass D3 reads the tissue (blood gate)');
   for (let u = 2; u <= 5; u++) assert.equal(mock.log.boundTexturesByUnit.get(u), null, `unit ${u} released`);
-  // the same draw as Pass D1's packets: the noise is drawn anew with every update
-  assert.equal(mock.log.uniform1ui.get('uRealization'), 7);
-  assert.equal(mock.log.uniform1ui.get('uSeed'), 4242);
-  assert.equal(mock.log.uniform1f.get('uDepthCm'), TEST_SPEC.depthCm);
-  assert.equal(mock.log.uniform1f.get('uGainDb'), 20);
+  // the same draw as Pass D1's packets, set on Pass D3's own program: the noise is drawn anew with every update
+  const d3Uniforms = mock.log.drawUniforms[2]!;
+  assert.equal(d3Uniforms.get('uRealization'), 7);
+  assert.equal(d3Uniforms.get('uSeed'), 4242);
+  assert.equal(d3Uniforms.get('uDepthCm'), TEST_SPEC.depthCm);
+  assert.equal(d3Uniforms.get('uAttenFreqMHz'), mock.log.drawUniforms[0]!.get('uAttenFreqMHz'));
+  assert.equal(d3Uniforms.get('uGainDb'), 20);
   pipe.dispose();
 });
 
