@@ -1,13 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import { loadCaseById } from '@/cases';
 import {
   createThoraxModel,
   isAnteriorLung,
   leftLungBorderX,
+  skinNormal,
   skinZ,
   type PatientState,
 } from '@/simulator/anatomy/thoraxModel';
+import { buildLungBorder } from './navigatorBody';
 import { leftLungBorderOnSkin, visualSkinZ } from './thoraxClearance';
 
 const caseDef = loadCaseById('normal-excellent-window');
@@ -57,5 +60,20 @@ describe('left lung border drawn on the skin («Ventanas» layer)', () => {
       assert.ok(xAt(lldExp, y) > xAt(supExp, y) && xAt(supExp, y) > xAt(supInsp, y), `y=${y}`);
     }
     assert.ok(xAt(lldExp, -6) - xAt(supInsp, -6) >= 3, 'apical-level border shift ≥ 3 cm');
+  });
+
+  it('is drawn dashed, 0.08 cm out along the skin normal like the window rings', () => {
+    const t = thoraxFor('left-lateral', 'expiration');
+    const line = buildLungBorder(t, 0.6);
+    assert.ok(line.material instanceof THREE.LineDashedMaterial);
+    assert.ok(line.geometry.getAttribute('lineDistance'), 'dashes need line distances');
+    const pos = line.geometry.getAttribute('position');
+    const pts = leftLungBorderOnSkin(t, 0.6);
+    assert.equal(pos.count, pts.length);
+    pts.forEach((p, i) => {
+      const n = skinNormal(t, p.x, p.y);
+      const off = (pos.getX(i) - p.x) * n.x + (pos.getY(i) - p.y) * n.y + (pos.getZ(i) - p.z) * n.z;
+      assert.ok(Math.abs(off - 0.08) < 1e-4, `y=${p.y}: ${off.toFixed(4)} cm off the skin`);
+    });
   });
 });
