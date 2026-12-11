@@ -1,4 +1,9 @@
-import type { AcquisitionSettings, PolarFrame, PolarFrameSpec } from '../types';
+import {
+  DEFAULT_ACQUISITION,
+  type AcquisitionSettings,
+  type PolarFrame,
+  type PolarFrameSpec,
+} from '../types';
 import { hash3 } from '@/core/random';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import {
@@ -53,6 +58,21 @@ export const NOISE_RMS = (NOISE_FLOOR * ENVELOPE_NORM) / Math.sqrt(COMPOUND_LOOK
  * 52, set with the clinical grey map and the complex receiver noise against CAMUS Good (decision 91).
  */
 export const REF_DB = -4;
+/**
+ * Pivot of the dynamic range, dB re REF_DB: the echo level that stays at mid grey (compressed level 0.5) whatever the
+ * dynamic range. The range opens and closes about it, y = 0.5 + (dB − DR_PIVOT_DB) / DR, so a lower DR darkens the weak
+ * echoes and brightens the strong ones, as on a scanner. With white fixed at REF_DB, a lower DR darkened every level
+ * and acted as a second gain knob (DR 40 put the A4C walls near black). At 70 dB, the calibrated default, both read
+ * (dB + 70) / 70.
+ */
+export const DR_PIVOT_DB = -35;
+/**
+ * Offset of the log compression, y = (dB + offset) / DR = 0.5 + (dB − DR_PIVOT_DB) / DR. Exactly 70 at 70 dB, so the
+ * default image keeps the earlier (dB + 70) / 70 bit for bit (the GPU log pass evaluates the same expression).
+ */
+export function dynamicRangeOffsetDb(dynamicRangeDb: number): number {
+  return 0.5 * dynamicRangeDb - DR_PIVOT_DB;
+}
 /**
  * Convexity C of the clinical grey map, grey = ((1 + C)^y − 1) / C of the compressed level y (decision 91): exponential
  * in dB, it expands the bright end, as the grey std of CAMUS Good images grows with grey level (decision 90).
@@ -165,7 +185,7 @@ function mirrorInterfaceAir(
 }
 
 /**
- * C¹-continuous monotonic soft-knee highlight compression on normalized log echo `y = (db + DR) / DR`.
+ * C¹-continuous monotonic soft-knee highlight compression on normalized log echo `y = 0.5 + (db − DR_PIVOT_DB) / DR`.
  * Exact identity on [0, LOG_KNEE_START] (cavity blood, clutter, and normal myocardium stay untouched) and
  * a cubic Hermite shoulder over [LOG_KNEE_START, LOG_KNEE_START + LOG_KNEE_SPAN] so hyper-reflective
  * pericardium, fibrous trigones, and calcified valves retain internal tonal gradation instead of flat clipping.
@@ -324,8 +344,32 @@ function ensure(s: { buf: Float32Array }, n: number): Float32Array {
 export const DEPTH_COMPENSATION_DB_PER_CM_MHZ = 0.7;
 
 /**
- * Per-sample amplification of the console: default depth compensation plus the TGC curve, capped at 60 dB, times the
- * overall gain. The CPU console uses it in float64, the GPU console as a texture.
+ * Default part of the console's depth compensation at depth `r` (cm), dB: the baseline curve plus the diffraction
+ * correction, which gives back what the beam loses by widening beyond its focus and nothing of what it loses in front
+ * of it — a scanner's near gain leaves the chest wall to fall (decision 144).
+ */
+function defaultCompensationDb(baselineDbPerCm: number, r: number, focusCm: number): number {
+  return baselineDbPerCm * r - 20 * Math.log10(focusingGain(Math.max(r, focusCm), focusCm));
+}
+
+/**
+ * Ceiling of the default depth compensation, dB: what it reaches at the bottom of the calibrated default image
+ * (DEFAULT_ACQUISITION, 16 cm, about 37 dB). The receiver noise is amplified with the echo, and the default image sets
+ * its far background against CAMUS Good (NOISE_FLOOR). Uncapped, the curve reached 60 dB at 5 MHz and 16 cm, or at
+ * 24 cm, or grew with a shallow focus, and turned the far field into white snow brighter than the heart: higher
+ * frequency gave a brighter deep field instead of less penetration. Capped, the far field fades to the calibrated noise
+ * background; the user's TGC and gain still raise it on top.
+ */
+export const DEFAULT_COMPENSATION_CAP_DB = defaultCompensationDb(
+  (DEFAULT_ACQUISITION.depthCompensationDbPerCmMHz ?? DEPTH_COMPENSATION_DB_PER_CM_MHZ) *
+    DEFAULT_ACQUISITION.frequencyMHz,
+  DEFAULT_ACQUISITION.depthCm,
+  DEFAULT_ACQUISITION.focusCm,
+);
+
+/**
+ * Per-sample amplification of the console: default depth compensation (up to DEFAULT_COMPENSATION_CAP_DB) plus the
+ * TGC curve, capped at 60 dB, times the overall gain. The CPU console uses it in float64, the GPU console as a texture.
  */
 export function consoleCompensation(
   settings: AcquisitionSettings,
@@ -339,10 +383,11 @@ export function consoleCompensation(
   const gainLin = Math.pow(10, settings.gainDb / 20);
   for (let si = 0; si < spec.samples; si++) {
     const r = (si + 0.5) * dr;
-    // diffraction correction: the default curve gives back what the beam loses by widening beyond its focus, and
-    // nothing of what it loses in front of it — a scanner's near gain leaves the chest wall to fall (decision 144)
-    const diffractionDb = -20 * Math.log10(focusingGain(Math.max(r, spec.focusCm), spec.focusCm));
-    const compDb = baselineDbPerCm * r + diffractionDb + tgcAtDepth(settings, r);
+    const defaultDb = Math.min(
+      defaultCompensationDb(baselineDbPerCm, r, spec.focusCm),
+      DEFAULT_COMPENSATION_CAP_DB,
+    );
+    const compDb = defaultDb + tgcAtDepth(settings, r);
     out[si] = Math.pow(10, Math.min(compDb, 60) / 20) * gainLin;
   }
 }
@@ -497,10 +542,12 @@ export function applyConsole(
   }
   // 2) axial resolution is formed by the renderer PSF (decision 52)
   // 3) log compression / dynamic range with C¹ soft-knee highlight shoulder → 0..1 (in-place on `a`)
+  // the range spans DR about DR_PIVOT_DB (mid grey)
   const invDr = 1 / dr_;
+  const drOffset = dynamicRangeOffsetDb(dr_);
   for (let i = 0; i < n; i++) {
     const db = Math.log(a[i]! + LOG_FLOOR) * LOG10E_20 - REF_DB;
-    a[i] = softKneeCompress((db + dr_) * invDr);
+    a[i] = softKneeCompress((db + drOffset) * invDr);
   }
   // 4) structure-oriented anisotropic speckle reduction (SRI / XRES-style) on 2D frames
   const sri = !line ? (settings.sri ?? 0) : 0;

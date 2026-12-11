@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allocPolarFrame, DEFAULT_ACQUISITION, type AcquisitionSettings } from '../types';
+import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type AcquisitionSettings } from '../types';
+import { focusingGain } from '../acoustic/acoustics';
 import {
   applyConsole,
   consoleCompensation,
   createConsoleState,
   CLINICAL_GREY_CURVE,
+  DEFAULT_COMPENSATION_CAP_DB,
+  DEPTH_COMPENSATION_DB_PER_CM_MHZ,
+  DR_PIVOT_DB,
+  dynamicRangeOffsetDb,
   isCardiacInteriorStructure,
   LOG_KNEE_SPAN,
   LOG_KNEE_START,
@@ -13,6 +18,7 @@ import {
   mirrorEchoWeight,
   NO_ARTIFACTS,
   persistenceOverTime,
+  REF_DB,
   softKneeCompress,
   tgcAtDepth,
   vividGrayCurve,
@@ -36,6 +42,17 @@ function meanU8(buf: Uint8ClampedArray): number {
   let sum = 0;
   for (let i = 0; i < buf.length; i++) sum += buf[i]!;
   return sum / buf.length;
+}
+
+/** 8 lines of a smooth exponential ramp along depth, from weak blood (si 0) to bright pericardium (si 63). */
+function rampFrame() {
+  const frame = makeFrame(8, 64, 0);
+  for (let li = 0; li < frame.spec.lines; li++) {
+    for (let si = 0; si < frame.spec.samples; si++) {
+      frame.amplitude[li * frame.spec.samples + si] = 1e-4 * Math.pow(10, (si / 63) * 3.5);
+    }
+  }
+  return frame;
 }
 
 test('persistenceOverTime is time-invariant across frame rate drops and clamps short intervals', () => {
@@ -115,13 +132,7 @@ test('applyConsole is deterministic per (frameIndex, seed) and monotonic in gain
 });
 
 test('applyConsole dynamic range and gray maps behave monotonically across amplitude ramp', () => {
-  const frame = makeFrame(8, 64, 0);
-  for (let li = 0; li < frame.spec.lines; li++) {
-    for (let si = 0; si < frame.spec.samples; si++) {
-      // Smooth exponential ramp from weak blood to bright pericardium
-      frame.amplitude[li * frame.spec.samples + si] = 1e-4 * Math.pow(10, (si / 63) * 3.5);
-    }
-  }
+  const frame = rampFrame();
   const n = frame.spec.lines * frame.spec.samples;
   const base: AcquisitionSettings = {
     ...DEFAULT_ACQUISITION,
@@ -190,6 +201,123 @@ test('softKneeCompress is C1-continuous, exact identity below knee, and preserve
   // Highlight reflectors above old 1.0 clip retain internal contrast instead of flat-clipping to 255
   assert.ok(softKneeCompress(1.0) > 0.92 && softKneeCompress(1.0) < 0.97);
   assert.ok(softKneeCompress(1.16) > softKneeCompress(1.0) + 0.03);
+});
+
+test('the dynamic range pivots on mid grey: a lower DR darkens weak echoes and brightens strong ones', () => {
+  // y = (dB + offset) / DR = 0.5 + (dB − DR_PIVOT_DB) / DR. At the calibrated 70 dB the offset is exactly 70, so the
+  // log compression is the earlier (dB + 70) / 70 bit for bit
+  assert.equal(dynamicRangeOffsetDb(70), 70);
+  for (const dr of [30, 40, 54, 66, 74, 90]) {
+    assert.ok(Math.abs((DR_PIVOT_DB + dynamicRangeOffsetDb(dr)) / dr - 0.5) < 1e-12, `pivot at DR ${dr}`);
+  }
+
+  // an echo at the pivot keeps its grey from DR 30 to 90 (a shallow frame keeps the receiver noise ~20 dB under it)
+  const frame = allocPolarFrame({
+    lines: 24,
+    samples: 48,
+    sectorRad: Math.PI / 2,
+    depthCm: 4,
+    focusCm: 9,
+    elevationSamples: 1,
+  });
+  const flat: AcquisitionSettings = { ...DEFAULT_ACQUISITION, persistence: 0, edgeEnhance: 0, sri: 0 };
+  const comp = new Float64Array(frame.spec.samples);
+  consoleCompensation(flat, frame.spec, comp);
+  const pivotAmp = Math.pow(10, (REF_DB + DR_PIVOT_DB) / 20);
+  for (let li = 0; li < frame.spec.lines; li++)
+    for (let si = 0; si < frame.spec.samples; si++)
+      frame.amplitude[li * frame.spec.samples + si] = pivotAmp / comp[si]!;
+  const greyAt = (dynamicRangeDb: number) => {
+    const out = new Uint8ClampedArray(frame.spec.lines * frame.spec.samples);
+    applyConsole(frame, { ...flat, dynamicRangeDb }, createConsoleState(9), out);
+    return meanU8(out);
+  };
+  const g70 = greyAt(70);
+  const midGrey = ((Math.sqrt(1 + CLINICAL_GREY_CURVE) - 1) / CLINICAL_GREY_CURVE) * 255;
+  assert.ok(Math.abs(g70 - midGrey) < 4, `pivot echo ${g70.toFixed(1)} vs mid grey ${midGrey.toFixed(1)}`);
+  for (const dr of [30, 40, 50, 60, 80, 90]) {
+    const g = greyAt(dr);
+    assert.ok(Math.abs(g - g70) <= 1, `DR ${dr}: pivot grey ${g.toFixed(2)} vs ${g70.toFixed(2)} at 70 dB`);
+  }
+
+  // on the amplitude ramp, from DR 80 to 40 the echoes below the pivot darken and those above it brighten
+  const ramp = rampFrame();
+  const n = ramp.spec.lines * ramp.spec.samples;
+  const linear: AcquisitionSettings = { ...flat, grayMap: 'linear', tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] };
+  const run = (dynamicRangeDb: number) => {
+    const out = new Uint8ClampedArray(n);
+    applyConsole(ramp, { ...linear, dynamicRangeDb }, createConsoleState(7), out);
+    return out;
+  };
+  const at70 = run(70);
+  const at40 = run(40);
+  const at80 = run(80);
+  const mean = (out: Uint8ClampedArray, lo: number, hi: number) => {
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const y = at70[i]! / 255;
+      if (y > lo && y < hi) {
+        sum += out[i]!;
+        count++;
+      }
+    }
+    assert.ok(count >= 16, `ramp samples in (${lo}, ${hi}): ${count}`);
+    return sum / count;
+  };
+  assert.ok(mean(at40, 0.1, 0.4) < mean(at80, 0.1, 0.4) - 20, 'weak echoes darker at DR 40 than at 80');
+  assert.ok(mean(at40, 0.6, 0.95) > mean(at80, 0.6, 0.95) + 20, 'strong echoes brighter at DR 40 than at 80');
+});
+
+test('the default depth compensation stops at the bottom of the calibrated default image; TGC and gain stack on top', () => {
+  const flatTgc = [0, 0, 0, 0, 0, 0, 0, 0];
+  // the ceiling is the default curve at the bottom of the default image: 16 cm, 2.5 MHz, focus 9 cm, about 37 dB
+  assert.equal(DEFAULT_ACQUISITION.depthCm, 16);
+  const defaultCurveDb = (s: AcquisitionSettings, r: number, focusCm: number) =>
+    (s.depthCompensationDbPerCmMHz ?? DEPTH_COMPENSATION_DB_PER_CM_MHZ) * s.frequencyMHz * r +
+    -20 * Math.log10(focusingGain(Math.max(r, focusCm), focusCm));
+  assert.equal(
+    DEFAULT_COMPENSATION_CAP_DB,
+    defaultCurveDb(DEFAULT_ACQUISITION, DEFAULT_ACQUISITION.depthCm, DEFAULT_ACQUISITION.focusCm),
+  );
+  assert.ok(Math.abs(DEFAULT_COMPENSATION_CAP_DB - 37) < 0.2, `ceiling ${DEFAULT_COMPENSATION_CAP_DB} dB`);
+
+  // the default image's compensation is the uncapped curve bit for bit, at every render tier
+  for (const tier of ['low', 'medium', 'high'] as const) {
+    const spec = polarSpecFor(DEFAULT_ACQUISITION, tier);
+    const out = new Float64Array(spec.samples);
+    consoleCompensation(DEFAULT_ACQUISITION, spec, out);
+    const gainLin = Math.pow(10, DEFAULT_ACQUISITION.gainDb / 20);
+    for (let si = 0; si < spec.samples; si++) {
+      const r = (si + 0.5) * (spec.depthCm / spec.samples);
+      const db = defaultCurveDb(DEFAULT_ACQUISITION, r, spec.focusCm) + tgcAtDepth(DEFAULT_ACQUISITION, r);
+      assert.equal(out[si], Math.pow(10, Math.min(db, 60) / 20) * gainLin, `${tier} sample ${si}`);
+    }
+  }
+
+  // higher frequency, larger depth or a shallow focus reach the ceiling and stay there (60 dB at 5 MHz before)
+  const deepestDb = (patch: Partial<AcquisitionSettings>) => {
+    const s: AcquisitionSettings = { ...DEFAULT_ACQUISITION, gainDb: 0, tgcDb: flatTgc, ...patch };
+    const spec = polarSpecFor(s, 'low');
+    const out = new Float64Array(spec.samples);
+    consoleCompensation(s, spec, out);
+    let max = 0;
+    for (let si = 0; si < spec.samples; si++) max = Math.max(max, 20 * Math.log10(out[si]!));
+    return { max, last: 20 * Math.log10(out[spec.samples - 1]!) };
+  };
+  for (const patch of [{ frequencyMHz: 5 }, { depthCm: 24 }, { focusCm: 4 }]) {
+    const { max, last } = deepestDb(patch);
+    assert.ok(max <= DEFAULT_COMPENSATION_CAP_DB + 1e-9, `${JSON.stringify(patch)}: ${max} dB`);
+    assert.ok(Math.abs(last - DEFAULT_COMPENSATION_CAP_DB) < 1e-9, `${JSON.stringify(patch)}: bottom ${last} dB`);
+  }
+  // the user's TGC adds on top of the ceiling, up to the 60 dB total
+  const tgc12 = deepestDb({ frequencyMHz: 5, tgcDb: [0, 0, 0, 0, 0, 0, 12, 12] }).last;
+  assert.ok(Math.abs(tgc12 - (DEFAULT_COMPENSATION_CAP_DB + 12)) < 1e-9, `TGC +12: ${tgc12} dB`);
+  const tgc30 = deepestDb({ frequencyMHz: 5, tgcDb: [0, 0, 0, 0, 0, 0, 30, 30] }).last;
+  assert.ok(Math.abs(tgc30 - 60) < 1e-9, `TGC +30 stops at 60 dB: ${tgc30}`);
+  // and the overall gain multiplies after both
+  const gain6 = deepestDb({ frequencyMHz: 5, gainDb: 6 }).last;
+  assert.ok(Math.abs(gain6 - (DEFAULT_COMPENSATION_CAP_DB + 6)) < 1e-9, `gain +6: ${gain6} dB`);
 });
 
 test('pericardial and diaphragm-lung mirror echoes reflect smoothly behind specular interfaces without touching cardiac interior', () => {

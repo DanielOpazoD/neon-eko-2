@@ -1,5 +1,6 @@
 import {
   CLINICAL_GREY_CURVE,
+  DR_PIVOT_DB,
   HIGH_CONTRAST_GAMMA,
   LOG_FLOOR,
   LOG_KNEE_SPAN,
@@ -148,6 +149,7 @@ uniform float uHarm;       // 1.0 harmonics, 0.0 fundamental
 uniform float uTxGain;     // transmit power on the echo, before the receiver noise (acousticOutput.ts bmodeEchoGain)
 layout(location = 0) out vec4 outLog;
 #define REF_DB ${glslFloat(REF_DB)}
+#define DR_PIVOT_DB ${glslFloat(DR_PIVOT_DB)}
 #define LOG_FLOOR ${glslFloat(LOG_FLOOR)}
 #define LOG_KNEE_START ${glslFloat(LOG_KNEE_START)}
 #define LOG_KNEE_SPAN ${glslFloat(LOG_KNEE_SPAN)}
@@ -289,7 +291,8 @@ void main() {
   float x = amp * uTxGain + nz.r;
   float a = sqrt(x * x + nz.b * nz.b) * compSi;
   float db = 20.0 * log(a + LOG_FLOOR) * 0.4342944819032518 - REF_DB;
-  float y = softKneeCompress((db + uDynRange) / uDynRange);
+  // as applyConsole: the range spans uDynRange about DR_PIVOT_DB (mid grey); at 70 dB the offset is exactly 70
+  float y = softKneeCompress((db + (0.5 * uDynRange - DR_PIVOT_DB)) / uDynRange);
   outLog = vec4(y, 0.0, 0.0, 1.0);
 }
 `;
