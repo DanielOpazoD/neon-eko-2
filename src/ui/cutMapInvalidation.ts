@@ -10,7 +10,8 @@ export interface CutMapStoreSlice {
 
 /**
  * Pure predicate for `CutMapView`'s store subscription: returns true only when a store mutation can change
- * the cut-map sector LUT, labels, segment coloring, or probe rest-key. Ignores HUD/telemetry ticks (e.g.
+ * the cut-map sector LUT, labels, segment coloring, probe rest-key or the zoomed image's window (the map itself
+ * is always drawn at zoom 1, but a frozen frame must redraw its window). Ignores HUD/telemetry ticks (e.g.
  * `fpsUi`), gain/TGC/dynamic-range changes, cine scrubbing, and unrelated navigator layer toggles.
  */
 export function cutMapStoreChanged(prev: CutMapStoreSlice, next: CutMapStoreSlice): boolean {

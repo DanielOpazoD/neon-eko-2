@@ -3,6 +3,8 @@ import { examClosed } from '@/app/modePolicy';
 import type { LassoPoint } from '@/app/reviewRegion';
 import {
   imageSegmentsOn,
+  imageStructureHoverOn,
+  outlinedStructure,
   useSegmentHover,
   useSimStore,
   useStructureHover,
@@ -19,6 +21,7 @@ import { ImageHud } from './ImageHud';
 import { ImageQuickBar } from './ImageQuickBar';
 import { SegmentImageToggle } from './SegmentImageToggle';
 import { sampleIndexAt, segmentCss, segmentIdOf, segmentNames } from './segmentMap';
+import { CUT_AIR_SHADOW, sectionStructureAt } from './cutMap';
 import { coverageText } from './segmentCoverage';
 import {
   finalizePendingMeasurement,
@@ -273,6 +276,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       },
     });
     const unsubStore = useSimStore.subscribe((next, prev) => {
+      // a tool armed, the segment layer on or the map hidden: the map no longer names what the pointer is on
+      if (!imageStructureHoverOn(next, false)) useStructureHover.getState().setHover(null, 'image');
       if (
         next.caseId === prev.caseId &&
         next.modality === prev.modality &&
@@ -298,8 +303,11 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     });
     // the segment under the pointer in another view (cut map, 3D heart, polar map) is highlighted here too
     const unsubHover = useSegmentHover.subscribe(redrawOverlay);
-    // the structure under the pointer on the cut map is outlined here (decision 202)
-    const unsubStructHover = useStructureHover.subscribe(redrawOverlay);
+    // the structure under the pointer on the cut map is outlined here (decision 202); pointing at the image itself
+    // only lights the map, so its changes do not redraw the overlay
+    const unsubStructHover = useStructureHover.subscribe((next, prev) => {
+      if (outlinedStructure(next) !== outlinedStructure(prev)) redrawOverlay();
+    });
     return () => {
       pendingSession.register(null);
       pendingSession.setCount(0);
@@ -307,6 +315,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       unsubStore();
       unsubHover();
       unsubStructHover();
+      useStructureHover.getState().setHover(null, 'image');
     };
   }, []);
 
@@ -508,8 +517,26 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     useSegmentHover.getState().setHover(id, 'image');
   };
 
+  /** The structure under the pointer, lit and named on the cut map («¿qué es esto que veo?»); the image stays clean. */
+  const updateStructureHover = (e: React.MouseEvent | null) => {
+    const hud = lastOutRef.current;
+    let id: number | null = null;
+    if (e && hud && imageStructureHoverOn(useSimStore.getState(), dragRef.current.kind !== 'none')) {
+      const p = toLocal(e);
+      const p0 = hud.polar;
+      const k =
+        p.y < hud.sector.height && hud.structure.length === p0.lines * p0.samples
+          ? sampleIndexAt(p0, hud.sector, p.x, p.y)
+          : -1;
+      const s = k >= 0 ? sectionStructureAt(hud.structure, p0.samples, k) : 0;
+      if (s > 0 && s !== CUT_AIR_SHADOW) id = s;
+    }
+    useStructureHover.getState().setHover(id, 'image');
+  };
+
   const onMouseMove = (e: React.MouseEvent) => {
     const hud = lastOutRef.current;
+    updateStructureHover(e);
     if (dragRef.current.kind === 'none') {
       updateSegmentTip(e);
       const st = useSimStore.getState();
@@ -774,6 +801,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         onMouseLeave={() => {
           onMouseUp();
           updateSegmentTip(null);
+          updateStructureHover(null);
           if (hoverPtRef.current !== null) {
             hoverPtRef.current = null;
             if (useSimStore.getState().activeTool !== 'none') redrawOverlayRef.current();

@@ -167,6 +167,27 @@ export function navigatorLayers(s: Pick<SimStore, 'mode' | 'ui'>): NavigatorLaye
   };
 }
 
+/**
+ * Whether pointing at the image names the structure on the cut map: only while the map is on screen and paints
+ * structures (segment layer off; off in exam mode, where the map is hidden), and never while a drag, a measuring
+ * tool or the teaching pointer has the pointer, so the map does not flicker during a measurement.
+ */
+export function imageStructureHoverOn(
+  s: Pick<SimStore, 'mode' | 'ui' | 'activeTool' | 'teachingPointerOn'>,
+  dragging: boolean,
+): boolean {
+  return (
+    !dragging &&
+    s.activeTool === 'none' &&
+    !s.teachingPointerOn &&
+    s.ui.showTorso &&
+    !s.ui.minimal &&
+    !s.ui.railMini &&
+    navigatorLayers(s).split &&
+    !segmentLayerOn(s)
+  );
+}
+
 /** A case drawn at random for an exam. */
 export function drawExamCase(): string {
   const ids = listCases().map((c) => c.id);

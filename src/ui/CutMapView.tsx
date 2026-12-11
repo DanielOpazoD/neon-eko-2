@@ -18,9 +18,11 @@ import {
   CUT_AIR_SHADOW,
   CutMapPainter,
   labelsOnCurrentSection,
+  type MapPoint,
   nearestSampleLut,
   placeLabels,
   sectionStructures,
+  zoomWindowOutline,
 } from './cutMap';
 import { cutMapStoreChanged } from './cutMapInvalidation';
 import { SegmentAnchors } from './segmentAnchors';
@@ -42,10 +44,12 @@ if (typeof document !== 'undefined' && 'fonts' in document)
  * passes through, scan-converted from the structure map of the frame on screen. It is the same plane as the
  * image by construction (same beam, phase, sector, depth and left–right convention), drawn in the model's
  * colours with the names of the regions the plane cuts and a depth ruler, and the image's beam marks (M/Doppler cursor,
- * sample volume, colour box, index dot) so the learner sees what they fall on. Hovering names the structure under
- * the cursor. With the segment layer on (decision 152) the LV myocardium is coloured and numbered by the segment of
- * the tissue the plane crosses, from the frame's segment channel; a click selects a segment, the same selection as the
- * polar map of the segment panel. The probe is driven from the torso view.
+ * sample volume, colour box, index dot) so the learner sees what they fall on. It always draws the whole sector with the
+ * probe at its apex, like a scanner's reference thumbnail: with the image zoomed, a dashed outline marks the part the
+ * image shows. Hovering names the structure under the cursor, here or on the image. With the segment layer on
+ * (decision 152) the LV myocardium is coloured and numbered by the segment of the tissue the plane crosses, from the
+ * frame's segment channel; a click selects a segment, the same selection as the polar map of the segment panel. The
+ * probe is driven from the torso view.
  */
 /**
  * The box a label takes on the cut map: its measured width and the line height of the current font, plus the 3 px dark
@@ -131,16 +135,10 @@ export function CutMapView() {
         return;
       const st = useSimStore.getState();
       const invertLR = st.settings.invertLR;
-      const focusCm = st.settings.focusCm;
-      const key = `${p.lines}x${p.samples}|${p.sectorRad.toFixed(4)}|${p.depthCm}|${cssW}x${cssH}|${invertLR ? 1 : 0}|${st.settings.zoom}|${focusCm}`;
+      // always the whole sector (zoom 1): the image's zoom is the dashed window drawn over it
+      const key = `${p.lines}x${p.samples}|${p.sectorRad.toFixed(4)}|${p.depthCm}|${cssW}x${cssH}|${invertLR ? 1 : 0}`;
       if (key !== lutKey || !lut || !mapping) {
-        mapping = computeSectorMapping(
-          { ...p, elevationSamples: 1, focusCm },
-          cssW,
-          cssH,
-          invertLR,
-          st.settings.zoom,
-        );
+        mapping = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 0 }, cssW, cssH, invertLR);
         lut = nearestSampleLut(p, mapping);
         cutPainter = null;
         lutKey = key;
@@ -239,6 +237,7 @@ export function CutMapView() {
           ctx.fillText(l.text, l.x, l.y);
         }
       }
+      drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
       // the cursor, gate, colour box and index dot of the frame on screen (a frozen or cine frame shows its own),
       // over the names so the gate is never hidden under one
       drawBeamMarks(ctx, beamMarks(mapping, out.acquisition));
@@ -257,7 +256,13 @@ export function CutMapView() {
       if (cutMapStoreChanged(prev, next)) schedule();
     });
     const unsubHover = useSegmentHover.subscribe(schedule);
-    const unsubStructHover = useStructureHover.subscribe(schedule);
+    const unsubStructHover = useStructureHover.subscribe((next, prev) => {
+      // pointed at on the image: the structure lights up here and the hover line names it
+      const line = hoverRef.current;
+      if (line && next.source === 'image') line.textContent = STRUCTURE_LABELS[next.id!] ?? '';
+      else if (line && prev.source === 'image') line.textContent = '';
+      schedule();
+    });
     const resize = () => {
       const nextCssW = el.clientWidth || 0;
       const nextCssH = el.clientHeight || 0;
@@ -315,14 +320,14 @@ export function CutMapView() {
       const seg = segmentAt(k);
       useSegmentHover.getState().setHover(seg > 0 ? seg : null, 'cut');
       if (seg > 0) {
-        useStructureHover.getState().setHover(null);
+        useStructureHover.getState().setHover(null, 'cut');
         const n = segmentNames(seg, useSimStore.getState().ui.segmentModel);
         hover.textContent = `${seg} · ${n.es} (${n.en})`;
         return;
       }
       const id = k >= 0 ? (structuresNow(out)[k] ?? 0) : -1;
       if (id === CUT_AIR_SHADOW) {
-        useStructureHover.getState().setHover(null);
+        useStructureHover.getState().setHover(null, 'cut');
         hover.textContent = 'Zona oculta por aire';
         return;
       }
@@ -330,7 +335,7 @@ export function CutMapView() {
       // layer on, the map paints segments and the structure is not lit, so the image does not outline it either
       useStructureHover
         .getState()
-        .setHover(id > 0 && !segmentLayerOn(useSimStore.getState()) ? id : null);
+        .setHover(id > 0 && !segmentLayerOn(useSimStore.getState()) ? id : null, 'cut');
       hover.textContent = id > 0 ? (STRUCTURE_LABELS[id] ?? '') : '';
     };
     const onClick = (e: MouseEvent) => {
@@ -341,7 +346,7 @@ export function CutMapView() {
     };
     const onLeave = () => {
       useSegmentHover.getState().setHover(null, 'cut');
-      useStructureHover.getState().setHover(null);
+      useStructureHover.getState().setHover(null, 'cut');
       if (hoverRef.current) hoverRef.current.textContent = '';
     };
     canvas.addEventListener('mousemove', onMove);
@@ -355,7 +360,7 @@ export function CutMapView() {
       unsubStructHover();
       // the map can unmount with the pointer over it (split off, rail hidden): nothing fires mouseleave then
       useSegmentHover.getState().setHover(null, 'cut');
-      useStructureHover.getState().setHover(null);
+      useStructureHover.getState().setHover(null, 'cut');
       ro.disconnect();
       canvas.removeEventListener('mousemove', onMove);
       canvas.removeEventListener('mouseleave', onLeave);
@@ -470,6 +475,23 @@ function drawBeamMarks(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
   ctx.arc(k.dot.x, k.dot.y, 3, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = 'rgba(218, 244, 255, 0.72)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** The zoomed image's window on the map: a thin dashed outline over a dark edge, like the beam marks. */
+function drawZoomWindow(ctx: CanvasRenderingContext2D, outline: MapPoint[] | null): void {
+  if (!outline) return;
+  ctx.save();
+  ctx.setLineDash([3, 3]);
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  outline.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(232, 238, 246, 0.85)';
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();

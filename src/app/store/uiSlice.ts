@@ -8,11 +8,32 @@ import type { SimSliceCreator, UiSlice } from './types';
 export const MAX_TEACHING_ARROWS = 5;
 let teachingArrowSeq = 0;
 
-/** The structure under the pointer on the cut map (decision 202): the image outlines it in return. */
+export type StructureHoverSource = 'cut' | 'image';
+
+/**
+ * The structure under the pointer, on the cut map or on the image. Pointed at on the map, the image outlines it
+ * (decision 202); pointed at on the image, the map lights it and names it, and the image stays clean.
+ */
 export const useStructureHover = create<{
   id: number | null;
-  setHover: (id: number | null) => void;
-}>((set) => ({ id: null, setHover: (id) => set((s) => (s.id === id ? s : { id })) }));
+  source: StructureHoverSource | null;
+  setHover: (id: number | null, source: StructureHoverSource) => void;
+}>((set, get) => ({
+  id: null,
+  source: null,
+  setHover: (id, source) => {
+    const cur = get();
+    // leaving one view clears only that view's hover, as `useSegmentHover`
+    if (id === null && cur.source !== null && cur.source !== source) return;
+    const next = id === null ? null : source;
+    if (cur.id !== id || cur.source !== next) set({ id, source: next });
+  },
+}));
+
+/** The structure the image outlines: only one pointed at on the cut map. */
+export function outlinedStructure(s: { id: number | null; source: StructureHoverSource | null }): number | null {
+  return s.source === 'cut' ? s.id : null;
+}
 
 /**
  * The LV segment under the pointer, wherever it is — the image, the cut map, the 3D heart or the polar map — so the

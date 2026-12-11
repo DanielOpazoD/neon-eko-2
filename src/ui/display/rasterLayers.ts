@@ -1,6 +1,7 @@
 import { probeKey } from '@/simulator/core/acquisitionKeys';
 import {
   imageSegmentsOn,
+  outlinedStructure,
   useSegmentHover,
   useSegmentOrientation,
   useStructureHover,
@@ -130,10 +131,11 @@ const structLayer: OffscreenSurface = { key: '', canvas: null, img: null };
 
 /**
  * The structure under the pointer on the cut map, outlined on the image in the accent (decision 202): the learner
- * points at «AI» on the drawing and sees where the atrium is in the echo. Nothing is drawn while nothing is pointed at.
+ * points at «AI» on the drawing and sees where the atrium is in the echo. Nothing is drawn while nothing is pointed at
+ * on the map; pointing at the image itself lights the map and leaves the echo clean.
  */
 export function drawStructureOutline(ctx: CanvasRenderingContext2D, hud: SimOutput): void {
-  const id = useStructureHover.getState().id;
+  const id = outlinedStructure(useStructureHover.getState());
   if (id === null) return;
   const m = hud.sector;
   const p = hud.polar;

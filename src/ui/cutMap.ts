@@ -25,16 +25,55 @@ const INK_RGB: Rgb = [10, 13, 18];
 export const ACCENT_RGB: Rgb = [92, 200, 255];
 
 /**
+ * The context around the heart: chest wall, bone, lung, the abdomen under the diaphragm, the fat and the mediastinum.
+ * Bone, diaphragm and fat were the brightest colours of the map and drew the eye away from the heart.
+ */
+export const CUT_MAP_CONTEXT: readonly Structure[] = [
+  Structure.ChestWall,
+  Structure.Rib,
+  Structure.Sternum,
+  Structure.Spine,
+  Structure.Lung,
+  Structure.Liver,
+  Structure.Stomach,
+  Structure.Diaphragm,
+  Structure.PericardialFat,
+  Structure.EpicardialFat,
+  Structure.PosteriorMediastinum,
+  Structure.SuperiorMediastinum,
+  Structure.Esophagus,
+];
+/** Relative luminance the context may reach on the map: below the dimmest heart wall (RA wall, Y ≈ 0.11). */
+export const CUT_MAP_CONTEXT_MAX_Y = 0.09;
+
+/**
  * The cut map's own palette (decision 202): the shared structure colours, a quarter less saturated and leaning a
  * little towards the panel, so the map reads as a drawing of the interface and not as a poster beside the image.
- * The offline slice maps keep the full colours.
+ * One step beyond decision 202's single muting rule: the context is also dimmed towards the panel down to
+ * `CUT_MAP_CONTEXT_MAX_Y`, hue kept, so the heart reads first (the pericardium keeps its bright line). The offline
+ * slice maps keep the full colours.
  */
 export const CUT_MAP_RGB: Partial<Record<Structure, Rgb>> = Object.fromEntries(
-  Object.entries(STRUCTURE_RGB).map(([k, c]) => [k, muted(c)]),
+  Object.entries(STRUCTURE_RGB).map(([k, c]) => {
+    const m = muted(c);
+    return [k, (CUT_MAP_CONTEXT as readonly number[]).includes(Number(k)) ? dimmedTo(m, CUT_MAP_CONTEXT_MAX_Y) : m];
+  }),
 );
 
 export const CUT_AIR_SHADOW = 255;
-export const CUT_AIR_SHADOW_RGB: Rgb = [31, 43, 54];
+/**
+ * The samples hidden behind air: a flat dark neutral grey, darker than the unnamed tissue and without the blue cast it
+ * had, which read as right-heart blood. The segment map paints them in the same colour.
+ */
+export const CUT_AIR_SHADOW_RGB: Rgb = [18, 18, 18];
+
+/** First sample of the ray `[base, end)` hidden behind its air interface (`end` when none). */
+function airShadowStart(acquired: Uint8Array, base: number, end: number): number {
+  let firstAir = end;
+  while (firstAir > base && acquired[firstAir - 1] === Structure.Lung) firstAir--;
+  if (firstAir > base && acquired[firstAir - 1] === Structure.Stomach) firstAir--;
+  return firstAir + 1 < end ? firstAir + 1 : end;
+}
 
 /** The marcher fills each ray behind its first air interface with Lung (including
  * rays that enter gastric air). Only the first sample names an acquired surface.
@@ -48,18 +87,46 @@ export function sectionStructures(
   section.set(acquired);
   for (let base = 0; base < acquired.length; base += samples) {
     const end = base + samples;
-    let firstAir = end;
-    while (firstAir > base && acquired[firstAir - 1] === Structure.Lung) firstAir--;
-    if (firstAir > base && acquired[firstAir - 1] === Structure.Stomach) firstAir--;
-    if (firstAir + 1 < end) section.fill(CUT_AIR_SHADOW, firstAir + 1, end);
+    const shadow = airShadowStart(acquired, base, end);
+    if (shadow < end) section.fill(CUT_AIR_SHADOW, shadow, end);
   }
   return section;
+}
+
+/** `sectionStructures(acquired, samples)[k]` for one sample, reading only its ray (the image's pointer asks per move). */
+export function sectionStructureAt(acquired: Uint8Array, samples: number, k: number): number {
+  const base = k - (k % samples);
+  return k >= airShadowStart(acquired, base, base + samples) ? CUT_AIR_SHADOW : (acquired[k] ?? 0);
 }
 
 function muted([r, g, b]: Rgb): Rgb {
   const lum = 0.299 * r + 0.587 * g + 0.114 * b;
   const mix = (v: number, ink: number) => Math.round((v * 0.75 + lum * 0.25) * 0.88 + ink * 0.12);
   return [mix(r, INK_RGB[0]), mix(g, INK_RGB[1]), mix(b, INK_RGB[2])];
+}
+
+/** WCAG relative luminance of an sRGB colour. */
+export function relativeLuminance([r, g, b]: Rgb): number {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/** The colour moved straight towards the panel ink until its luminance is at most `maxY` (unchanged when already). */
+function dimmedTo(c: Rgb, maxY: number): Rgb {
+  if (relativeLuminance(c) <= maxY) return c;
+  const toward = (i: 0 | 1 | 2, t: number) => Math.round(INK_RGB[i] + (c[i] - INK_RGB[i]) * t);
+  const at = (t: number): Rgb => [toward(0, t), toward(1, t), toward(2, t)];
+  let lo = 0,
+    hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const t = (lo + hi) / 2;
+    if (relativeLuminance(at(t)) <= maxY) lo = t;
+    else hi = t;
+  }
+  return at(lo);
 }
 
 /** Polar index of the sample nearest to each pixel (−1 outside the sector). */
@@ -482,6 +549,79 @@ export function beamMarks(m: SectorMapping, acq: BeamAcquisition | undefined): B
     }
   }
   return marks;
+}
+
+/**
+ * The corners of the image's visible window (its sector canvas, `0..width × 0..height`) on the cut map, clockwise from
+ * the top left of the image. The image and the map draw the same plane from the same apex, so one is the other scaled
+ * about the apex by the ratio of their px/cm (mirrored if only one of them is inverted).
+ */
+export function imageWindowOnMap(image: SectorMapping, map: SectorMapping): MapPoint[] {
+  const s = map.pxPerCm / image.pxPerCm;
+  const sx = image.invertLR === map.invertLR ? s : -s;
+  const at = (x: number, y: number): MapPoint => ({
+    x: map.apexX + (x - image.apexX) * sx,
+    y: map.apexY + (y - image.apexY) * s,
+  });
+  return [at(0, 0), at(image.width, 0), at(image.width, image.height), at(0, image.height)];
+}
+
+/** Points per arc of the sector polygon the zoom window is clipped to. */
+const SECTOR_ARC_STEPS = 32;
+
+/**
+ * The zoomed image's window on the cut map, clipped to the sector and closed (the last point repeats the first), or null
+ * when the image shows the whole sector (zoom 1): the map always draws the full sector with the probe at its apex, and
+ * this outline says which part of it the zoomed image shows.
+ */
+export function zoomWindowOutline(image: SectorMapping, map: SectorMapping): MapPoint[] | null {
+  const win = imageWindowOnMap(image, map);
+  const x0 = Math.min(win[0]!.x, win[1]!.x),
+    x1 = Math.max(win[0]!.x, win[1]!.x),
+    y0 = win[0]!.y,
+    y1 = win[2]!.y;
+  const half = map.sectorRad / 2;
+  const sector: MapPoint[] = [{ x: map.apexX, y: map.apexY }];
+  for (let i = 0; i <= SECTOR_ARC_STEPS; i++)
+    sector.push(polarToPixel(map, map.depthCm, -half + (map.sectorRad * i) / SECTOR_ARC_STEPS));
+  const eps = 0.5;
+  if (sector.every((p) => p.x >= x0 - eps && p.x <= x1 + eps && p.y >= y0 - eps && p.y <= y1 + eps))
+    return null;
+  const out = clipConvex(win, sector);
+  if (out.length < 3) return null;
+  out.push(out[0]!);
+  return out;
+}
+
+/** Sutherland–Hodgman: the part of the polygon `subject` inside the convex polygon `clip` (either winding). */
+function clipConvex(subject: MapPoint[], clip: MapPoint[]): MapPoint[] {
+  let area = 0;
+  for (let i = 0; i < clip.length; i++) {
+    const a = clip[i]!,
+      b = clip[(i + 1) % clip.length]!;
+    area += a.x * b.y - b.x * a.y;
+  }
+  const sign = area < 0 ? -1 : 1;
+  let out = subject;
+  for (let i = 0; i < clip.length && out.length; i++) {
+    const a = clip[i]!,
+      b = clip[(i + 1) % clip.length]!;
+    const side = (p: MapPoint) => sign * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+    const input = out;
+    out = [];
+    for (let j = 0; j < input.length; j++) {
+      const p = input[j]!,
+        q = input[(j + 1) % input.length]!;
+      const sp = side(p),
+        sq = side(q);
+      if (sp >= 0) out.push(p);
+      if (sp >= 0 !== sq >= 0) {
+        const t = sp / (sp - sq);
+        out.push({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+      }
+    }
+  }
+  return out;
 }
 
 /**
