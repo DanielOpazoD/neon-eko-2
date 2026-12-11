@@ -7,6 +7,7 @@ import { Tissue } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, contactQuality, poseFromControl } from '@/simulator/probe/pose';
 import { contactCoupling, TRANSMISSION_FLOOR } from '@/simulator/renderer/acoustic/acoustics';
+import { allocPacked, packScene, PARAM_OFFSET } from '@/simulator/renderer/gpu/paramLayout';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
@@ -103,4 +104,14 @@ test('A4C: low pressure dims every line evenly, as the spectral path does; the d
   };
   const mmodeRatio = mmodeSum(contactQuality(0.2)) / mmodeSum(1);
   assert.ok(Math.abs(mmodeRatio / contactQuality(0.2) - 1) < 0.05, `M-mode ratio ${mmodeRatio.toFixed(3)}`);
+  assert.ok(Number.isFinite(mmodeSum(0)), 'an M-mode line without contact stays finite');
+  // the GPU packs the same single coupling on every line (LINE_DROP); CONTACT carries the beam's contact as it is
+  const packed = allocPacked();
+  const ld = PARAM_OFFSET['LINE_DROP']!;
+  for (const contact of [1, contactQuality(0.2), contactQuality(0.05), 0]) {
+    packScene(scene, beamFrameFromPose(pose, contact), spec, packed);
+    const drops = Array.from(packed.data.subarray(ld, ld + lines));
+    assert.deepEqual(drops, new Array<number>(lines).fill(Math.fround(contactCoupling(contact))), `LINE_DROP at ${contact}`);
+    assert.equal(packed.data[PARAM_OFFSET['CONTACT']!], Math.fround(contact), `CONTACT at ${contact}`);
+  }
 });

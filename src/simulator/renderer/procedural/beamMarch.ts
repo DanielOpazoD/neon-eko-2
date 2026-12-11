@@ -166,7 +166,7 @@ export function beamMarch(
   const n = lines * samples;
   const dr = spec.depthCm / samples;
   const dTheta = spec.sectorRad / lines;
-  // 1. each line's pencil: the transmission reaching each body-tissue sample, without the contact drop-out, kept in `tr`
+  // 1. each line's pencil: the transmission reaching each body-tissue sample, without the probe's coupling, kept in `tr`
   for (let li = 0; li < lines; li++) {
     let t = 1;
     const liL = li > 0 ? li - 1 : 0;
