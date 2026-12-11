@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadCaseById } from '@/cases';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { baseInput } from '@/simulator/core/baseInput';
+import type { SimInput } from '@/simulator/core/protocol';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import {
+  computeDopplerAudioFrame,
+  dopplerAudioInput,
+  type DopplerAudioFrame,
+} from '@/simulator/doppler/audio/dopplerAudioModel';
+import { envelopeThreshold, spectralDefaultsFor, SPECTRAL_BINS } from '@/simulator/doppler/spectral/spectrum';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+
+/**
+ * The console's Doppler power through the strip pipeline (decision 361): the PW sampler and the CW path, whose raw
+ * spectrum the ray cache serves to later beats, scale the echoes of each column once, against a noise that stays.
+ */
+
+const caseDef = loadCaseById('normal-excellent-window');
+
+/** The apical 4-chamber window of the normal case, at the canonical probe pose. */
+const a4c: SimInput = (() => {
+  const { heart, thorax } = buildCaseModels(caseDef, REST_PATIENT);
+  return {
+    ...baseInput(),
+    probe: canonicalControl(getViewTarget('a4c'), heart, thorax),
+    modality: '2d',
+    quality: 'low',
+    rendererBackend: 'procedural',
+    display: { width: 480, height: 380 },
+  };
+})();
+
+/** The cursor and gate the console's own targeting picks for the mitral inflow after 0.9 s of 2D. */
+const mitral = (() => {
+  const core = new SimulatorCore(caseDef, a4c);
+  try {
+    for (let i = 0; i < 18; i++) core.step(0.05);
+    const res = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+    assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'the mitral inflow should be reachable from A4C');
+    return { thetaRad: res.result.thetaRad, rCm: res.result.rCm };
+  } finally {
+    core.dispose();
+  }
+})();
+
+interface StripRun {
+  data: Float32Array;
+  display: Float32Array;
+  /** Brightest envelope bin of each column, in time order. */
+  peaks: number[];
+  times: number[];
+  rrS: number;
+  /** Loudest Doppler-audio band of each step's newest column, fed to the audio as the app feeds it. */
+  loudest: number[];
+  /** The Doppler audio of each step's newest column, fed as the app feeds it (`dopplerAudioInput`). */
+  audio: DopplerAudioFrame[];
+  /** Brightest bin of each step's newest column: whether the step hears a flow (above `noiseFloor`) or none. */
+  stepPeaks: number[];
+  /** The factor the app gave the audio for the Doppler power of each step (`DopplerAudioOptions.signalPower`). */
+  signalPowers: number[];
+  noiseFloor: number;
+}
+
+const runs = new Map<string, StripRun>();
+
+/** 1.9 s of strip (under the 2 s the default sweep holds, so the columns stay in time order) at `powerDb`. */
+function strip(
+  modality: 'pw' | 'cw' | 'tdi',
+  powerDb: number | undefined,
+  target: { thetaRad: number; rCm: number } = mitral,
+): StripRun {
+  const key = `${modality}|${powerDb}|${target.thetaRad}|${target.rCm}`;
+  const done = runs.get(key);
+  if (done) return done;
+  const spectral = { ...spectralDefaultsFor(modality) };
+  if (powerDb !== undefined) spectral.powerDb = powerDb;
+  const core = new SimulatorCore(caseDef, {
+    ...a4c,
+    modality,
+    cursorThetaRad: target.thetaRad,
+    gateDepthCm: target.rCm,
+    spectral,
+  });
+  try {
+    const loudest: number[] = [];
+    const audio: DopplerAudioFrame[] = [];
+    const stepPeaks: number[] = [];
+    const signalPowers: number[] = [];
+    let rrS = 0;
+    for (let i = 0; i < 38; i++) {
+      const out = core.step(0.05);
+      if (!out?.spectrumColumn) continue;
+      rrS = out.rrS;
+      const input = dopplerAudioInput(out);
+      const frame = computeDopplerAudioFrame(input.column, input.vMin, input.vMax, input.f0Hz, input.opts);
+      audio.push(frame);
+      loudest.push(Math.max(...frame.toward.map((b) => b.gain), ...frame.away.map((b) => b.gain)));
+      stepPeaks.push(Math.max(...out.spectrumColumn));
+      signalPowers.push(input.opts.signalPower ?? 1);
+    }
+    const s = core.spectralStrip;
+    assert.ok(s.data && s.display && s.head > 300 && s.head <= s.cols, `${key}: ${s.head} of ${s.cols} columns`);
+    const n = s.head;
+    const peaks: number[] = [];
+    const times: number[] = [];
+    for (let c = 0; c < n; c++) {
+      let peak = 0;
+      for (let b = 0; b < SPECTRAL_BINS; b++) peak = Math.max(peak, s.data[c * SPECTRAL_BINS + b]!);
+      peaks.push(peak);
+      times.push(s.sampleTimeS[c]!);
+    }
+    const run: StripRun = {
+      data: s.data.slice(0, n * SPECTRAL_BINS),
+      display: s.display.slice(0, n * SPECTRAL_BINS),
+      peaks,
+      times,
+      rrS,
+      loudest,
+      audio,
+      stepPeaks,
+      signalPowers,
+      noiseFloor: envelopeThreshold(0, spectral),
+    };
+    runs.set(key, run);
+    return run;
+  } finally {
+    core.dispose();
+  }
+}
+
+const mean = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
+/** Share of the columns with an envelope: a bin above 1.5× the brightest the noise alone draws (decision 96). */
+const withFlow = (r: StripRun): number => r.peaks.filter((p) => p > r.noiseFloor).length / r.peaks.length;
+
+test('at full power the PW and CW strips and their audio are those of a console without a power, bit for bit', () => {
+  for (const modality of ['pw', 'cw'] as const) {
+    const without = strip(modality, undefined);
+    const full = strip(modality, 0);
+    assert.equal(full.data.length, without.data.length);
+    let differing = 0;
+    for (let i = 0; i < full.data.length; i++) {
+      if (!Object.is(full.data[i], without.data[i]) || !Object.is(full.display[i], without.display[i])) differing++;
+    }
+    assert.equal(differing, 0, `${modality}: ${differing} bins moved`);
+    // the app's feed gives the audio exactly 1 at full power: the calibrated sound, the frames of a console without power
+    assert.ok(full.signalPowers.every((p) => p === 1), `${modality}: ${full.signalPowers}`);
+    assert.deepStrictEqual(full.audio, without.audio);
+  }
+});
+
+test('at −20 dB the PW strip, its envelope and its audio lose the mitral inflow against the same noise', () => {
+  const full = strip('pw', 0);
+  const low = strip('pw', -20);
+  assert.ok(mean(low.peaks) < 0.5 * mean(full.peaks), `envelope ${mean(full.peaks)} → ${mean(low.peaks)}`);
+  assert.ok(withFlow(low) < 0.5 * withFlow(full), `columns with an envelope ${withFlow(full)} → ${withFlow(low)}`);
+  const displayPeak = (r: StripRun): number => {
+    let sum = 0;
+    for (let c = 0; c < r.peaks.length; c++) {
+      let peak = 0;
+      for (let b = 0; b < SPECTRAL_BINS; b++) peak = Math.max(peak, r.display[c * SPECTRAL_BINS + b]!);
+      sum += peak;
+    }
+    return sum / r.peaks.length;
+  };
+  assert.ok(displayPeak(low) < 0.75 * displayPeak(full), `screen ${displayPeak(full)} → ${displayPeak(low)}`);
+  // the flow's tone: the loudest band of the audio, which the receiver hiss does not reach at full power
+  assert.ok(mean(low.loudest) < 0.6 * mean(full.loudest), `audio ${mean(full.loudest)} → ${mean(low.loudest)}`);
+});
+
+/** Output power of the player's filterbank on its white-noise source: Σ gain²·πf/(2Q), the bands' noise bandwidths. */
+const outputPower = (f: DopplerAudioFrame): number =>
+  [...f.toward, ...f.away].reduce((sum, b) => sum + (b.gain * b.gain * Math.PI * b.freqHz) / (2 * b.q), 0);
+/** Root-sum-square of the band gains: the loudness of the bands, each counted alike. */
+const rssGain = (f: DopplerAudioFrame): number =>
+  Math.sqrt([...f.toward, ...f.away].reduce((sum, b) => sum + b.gain * b.gain, 0));
+/** Q of the loudest band: a laminar flow's tone (high Q) or a broadband hiss (low Q). */
+const loudestQ = (f: DopplerAudioFrame): number => {
+  const bands = [...f.toward, ...f.away];
+  return bands.reduce((best, b) => (b.gain > best.gain ? b : best), bands[0]!).q;
+};
+const dB = (ratio: number): number => 10 * Math.log10(ratio);
+
+test('the PW and CW audio follow the Doppler power as a receiver: the flow fades with its echoes into a hiss that stays', () => {
+  // Steps whose column carries the mitral inflow at full power, and those without flow (the same beat phases at every
+  // power: the runs share their clock). Target: the flow's own sound falls with its echo power (its band gains by
+  // √signalPower), the receiver hiss stays at its full-power level, masked by the echoes as the envelope draws them, and
+  // a laminar inflow keeps its character while it stands above the noise. The loudness of the flow steps then falls
+  // toward that hiss, which at full power sits 5.0 dB (PW) and 2.1 dB (CW) of filterbank output under the flow, and no
+  // step sounds louder than it did at full power or than the hiss alone: the calibrated sound hides the hiss under any
+  // flow, so a faint flow can sound quieter than the hiss at full power, and such a step rises to the hiss as its flow
+  // fades.
+  // Now: PW RSS −5.3/−7.0/−8.0 dB and output −4.7/−5.2/−5.1 dB at −6/−10/−20 dB, turbulence 0.48 → 0.47/0.46 and the
+  // loudest band's Q 7.0 → 7.0/7.2 down to −10 dB; CW RSS −5.3/−7.9/−9.3 dB, output −4.2/−5.6/−5.1 dB, turbulence
+  // 0.43 → 0.43/0.43; no step more than 0.12 dB over its full-power level or the hiss. The envelope read as it stands
+  // (the first model): PW output +0.3/−0.6/−4.3 dB, turbulence 0.48 → 0.85/0.98. The hiss masked by the full-power column
+  // scaled by the power (the second): CW flow steps 2–9 dB louder from −6 dB on under an envelope still at 0.9.
+  const POWERS = [0, -6, -10, -20] as const;
+  const minFall = {
+    pw: { rss: [4.5, 6.3, 7.3], output: [4, 4.7] },
+    cw: { rss: [4.5, 7, 8.5], output: [3.5, 5] },
+  } as const;
+  for (const modality of ['pw', 'cw'] as const) {
+    const [full, ...cut] = POWERS.map((db) => strip(modality, db));
+    const flowSteps = full!.stepPeaks.flatMap((p, i) => (p > full!.noiseFloor ? [i] : []));
+    const quietSteps = full!.stepPeaks.flatMap((p, i) => (p > full!.noiseFloor ? [] : [i]));
+    assert.ok(flowSteps.length >= 10 && quietSteps.length >= 5, `${modality}: ${flowSteps.length} / ${quietSteps.length}`);
+    const at = (r: StripRun, steps: number[], f: (frame: DopplerAudioFrame) => number): number =>
+      mean(steps.map((i) => f(r.audio[i]!)));
+    const rss0 = at(full!, flowSteps, (f) => rssGain(f) ** 2);
+    const out0 = at(full!, flowSteps, outputPower);
+    const turb0 = at(full!, flowSteps, (f) => f.turbulence);
+    const q0 = at(full!, flowSteps, loudestQ);
+    const hiss0 = at(full!, quietSteps, outputPower);
+    let lastRss = 0;
+    let lastOut = 0;
+    const report: string[] = [];
+    cut.forEach((r, k) => {
+      const db = POWERS[k + 1]!;
+      assert.ok(
+        r.signalPowers.every((p) => Math.abs(p - 10 ** (db / 10)) < 1e-9),
+        `${modality} ${db} dB: the app gives the audio the transmit's power factor`,
+      );
+      const rssFall = -dB(at(r, flowSteps, (f) => rssGain(f) ** 2) / rss0);
+      const outFall = -dB(at(r, flowSteps, outputPower) / out0);
+      const turb = at(r, flowSteps, (f) => f.turbulence);
+      const hiss = at(r, quietSteps, outputPower);
+      report.push(
+        `${db} dB: RSS ${(-rssFall).toFixed(2)} dB, output ${(-outFall).toFixed(2)} dB, turbulence ${turb0.toFixed(3)} → ` +
+          `${turb.toFixed(3)}, loudest-band Q ${q0.toFixed(2)} → ${at(r, flowSteps, loudestQ).toFixed(2)}, ` +
+          `hiss ${dB(hiss / hiss0).toFixed(2)} dB`,
+      );
+      const msg = `${modality}: ${report.join('; ')}`;
+      // the band gains fall monotonically and substantially
+      assert.ok(rssFall > lastRss && rssFall >= minFall[modality].rss[k]!, msg);
+      lastRss = rssFall;
+      if (db >= -10) {
+        // the output too, while the flow stands over the hiss
+        assert.ok(outFall > lastOut && outFall >= minFall[modality].output[k]!, msg);
+        lastOut = outFall;
+        // the laminar inflow keeps its occupancy while it stands above the noise
+        assert.ok(Math.abs(turb - turb0) <= 0.05, msg);
+        // and the PW inflow its tone: the loudest band stays the flow's narrow band, not a broadband hiss
+        if (modality === 'pw') assert.ok(Math.abs(at(r, flowSteps, loudestQ) - q0) <= 0.5, msg);
+      } else {
+        // −20 dB: the flow steps have come down to the hiss, within a few dB of it, below their full-power loudness
+        assert.ok(outFall >= 4.5 && Math.abs(dB(at(r, flowSteps, outputPower) / hiss)) <= 3.5, msg);
+      }
+      // the hiss between the flows stays at its own level
+      assert.ok(Math.abs(dB(hiss / hiss0)) <= 0.1, msg);
+      // no step louder than it was at full power or than the hiss alone (by more than 0.5 dB)
+      for (const i of flowSteps) {
+        const ceiling = Math.max(outputPower(full!.audio[i]!), hiss);
+        assert.ok(
+          dB(outputPower(r.audio[i]!) / ceiling) <= 0.5,
+          `${modality} ${db} dB, step ${i}: ${dB(outputPower(r.audio[i]!) / outputPower(full!.audio[i]!)).toFixed(2)} dB ` +
+            `over full power, envelope peak ${r.stepPeaks[i]!.toFixed(2)}`,
+        );
+      }
+    });
+  }
+});
+
+test('the TDI annulus keeps its tone as the Doppler power falls: quieter by the cut, never a hiss', () => {
+  // the myocardium's echoes stand far above the noise at every power (the envelope keeps 0.9), so the receiver hiss stays
+  // masked and the tone falls by the cut. When the full-power column scaled by the power masked the hiss, the tone gave
+  // way to it: the loudest band's Q fell 7.9 → 4.5 at −20 dB under an envelope still at 0.9.
+  const core = new SimulatorCore(caseDef, a4c);
+  let lateral: { thetaRad: number; rCm: number };
+  try {
+    for (let i = 0; i < 18; i++) core.step(0.05);
+    const res = core.request({ kind: 'autoDopplerTarget', target: 'tdi-lateral' });
+    assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'the lateral annulus should be reachable from A4C');
+    lateral = { thetaRad: res.result.thetaRad, rCm: res.result.rCm };
+  } finally {
+    core.dispose();
+  }
+  const full = strip('tdi', 0, lateral);
+  const steps = full.stepPeaks.flatMap((p, i) => (p > full.noiseFloor ? [i] : []));
+  assert.ok(steps.length >= 30, `${steps.length} steps with tissue`);
+  const at = (r: StripRun, f: (frame: DopplerAudioFrame) => number): number => mean(steps.map((i) => f(r.audio[i]!)));
+  const out0 = at(full, outputPower);
+  const q0 = at(full, loudestQ);
+  for (const db of [-6, -10, -20]) {
+    const r = strip('tdi', db, lateral);
+    const out = dB(at(r, outputPower) / out0);
+    const q = at(r, loudestQ);
+    const msg = `TDI ${db} dB: output ${out.toFixed(2)} dB, loudest-band Q ${q0.toFixed(2)} → ${q.toFixed(2)}`;
+    assert.ok(Math.abs(q - q0) <= 0.2, msg);
+    if (db >= -10) assert.ok(Math.abs(out - db) <= 0.5, msg);
+    else assert.ok(out <= -12, msg);
+  }
+});
+
+test('a frozen strip is silent', () => {
+  const live: SimInput = {
+    ...a4c,
+    modality: 'pw',
+    cursorThetaRad: mitral.thetaRad,
+    gateDepthCm: mitral.rCm,
+    spectral: { ...spectralDefaultsFor('pw'), powerDb: -10 },
+  };
+  const core = new SimulatorCore(caseDef, live);
+  try {
+    for (let i = 0; i < 4; i++) core.step(0.05);
+    core.setInput({ ...live, frozen: true });
+    const out = core.step(0.05);
+    assert.ok(out?.frozen && out.spectrumColumn);
+    const input = dopplerAudioInput(out);
+    assert.equal(input.column, null);
+    assert.equal(input.opts.signalPower, 1);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('CW at −20 dB: the beats the ray cache serves keep the power of the beat that filled it, without compounding it', () => {
+  const full = strip('cw', 0);
+  const low = strip('cw', -20);
+  assert.ok(mean(low.peaks) < 0.8 * mean(full.peaks), `envelope ${mean(full.peaks)} → ${mean(low.peaks)}`);
+  assert.ok(withFlow(low) < 0.8 * withFlow(full), `columns with an envelope ${withFlow(full)} → ${withFlow(low)}`);
+  // the first beat computes every phase bin of the CW ray and caches its raw spectrum; the second reads it back. Were
+  // the power applied to the cached bins, the second beat would fall by the power again (×0.01 at −20 dB).
+  const beat = (r: StripRun, k: number): number =>
+    mean(r.peaks.filter((_, c) => r.times[c]! >= k * r.rrS && r.times[c]! < (k + 1) * r.rrS));
+  for (const r of [full, low]) {
+    const ratio = beat(r, 1) / beat(r, 0);
+    assert.ok(Math.abs(ratio - 1) < 0.1, `second beat / first beat ${ratio}`);
+  }
+});
+
+/** e′ (cm/s) the console auto-measures on 2.35 s of TDI strip at the `target` annulus it targets itself, at `powerDb`. */
+function tdiEPrime(target: 'tdi-septal' | 'tdi-lateral', powerDb: number): number {
+  const core = new SimulatorCore(caseDef, a4c);
+  try {
+    for (let i = 0; i < 18; i++) core.step(0.05);
+    const gate = core.request({ kind: 'autoDopplerTarget', target });
+    assert.ok(gate?.kind === 'autoDopplerTarget' && gate.result.ok, `${target} should be reachable from A4C`);
+    const tdi: SimInput = {
+      ...a4c,
+      modality: 'tdi',
+      cursorThetaRad: gate.result.thetaRad,
+      gateDepthCm: gate.result.rCm,
+      spectral: { ...spectralDefaultsFor('tdi'), powerDb },
+    };
+    core.setInput(tdi);
+    for (let i = 0; i < 47; i++) core.step(0.05);
+    core.setInput({ ...tdi, frozen: true });
+    core.step(0.05);
+    const res = core.request({ kind: 'autoMeasureStrip', target: 'tdi-e-prime' });
+    assert.ok(
+      res?.kind === 'autoMeasureStrip' && res.result.ok && res.result.target === 'tdi-e-prime',
+      `${target} at ${powerDb} dB: ${JSON.stringify(res)}`,
+    );
+    return Math.abs(res.result.ePrime.velocityMps) * 100;
+  } finally {
+    core.dispose();
+  }
+}
+
+test('TDI: the annular e′ of the normal case auto-measures at −20 dB within 3 % of full power on both walls', () => {
+  // The myocardium outscatters blood by 30 dB (spectralSampler.ts, TDI_TISSUE_POWER): at −20 dB of Doppler power the
+  // annular echo keeps against the envelope's receiver noise about the margin it had at full power with the former
+  // 11 dB, as on a console. With those 11 dB the lateral e′ fell from 14.1 to 13.0 cm/s (−8 %). The screen keeps its
+  // calibration and dims at −20 dB as before: the rim the e′ is read on there loses one velocity bin on the septum
+  // (11.17 → 10.86 cm/s, −2.8 %), and a second bin would fail this bound.
+  for (const target of ['tdi-septal', 'tdi-lateral'] as const) {
+    const full = tdiEPrime(target, 0);
+    const low = tdiEPrime(target, -20);
+    assert.ok(Math.abs(low / full - 1) <= 0.03, `${target}: e′ ${full.toFixed(2)} → ${low.toFixed(2)} cm/s at −20 dB`);
+  }
+});

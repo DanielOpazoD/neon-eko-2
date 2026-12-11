@@ -1,7 +1,9 @@
 import {
   AUDIO_BANDS,
   computeDopplerAudioFrame,
+  dopplerAudioInput,
   type DopplerAudioOptions,
+  type DopplerAudioSource,
 } from './dopplerAudioModel';
 
 interface FilterBandNode {
@@ -126,7 +128,20 @@ export class DopplerAudio {
     if (this.master) this.master.gain.value = Math.max(0, Math.min(1, v)) * 0.55;
   }
 
-  /** Update filterbank from the active spectral column (index 0 = vMax) and acquisition timing. */
+  /**
+   * Update from a frame of the simulator as the app receives it (`dopplerAudioInput`): the newest column of a live strip
+   * heard at the Doppler power of its acquisition (decision 361), silence on a frozen strip.
+   */
+  updateFromFrame(out: DopplerAudioSource): void {
+    const input = dopplerAudioInput(out);
+    this.update(input.column, input.vMin, input.vMax, input.f0Hz, input.opts);
+  }
+
+  /**
+   * Update filterbank from the active spectral column (index 0 = vMax) and acquisition timing. `opts.signalPower` and
+   * `opts.gainDb` say how the column was acquired: below full power its flow is heard at the amplitude its echoes have,
+   * against a receiver hiss that stays (`computeDopplerAudioFrame`).
+   */
   update(
     column: Float32Array | null,
     vMin: number,

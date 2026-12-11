@@ -1,6 +1,9 @@
+// types only: the analysis module needs the anatomy engine, which the UI keeps out of its entry chunk (audit B7)
 import type { ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
-import type { AcquisitionSettings } from '@/simulator/renderer/types';
+import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/types';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
+// the modality table is a leaf (types only behind it) that the console UI already loads
+import { isSpectralModality } from '@/simulator/renderer/modality';
 
 /**
  * Causal explanations (spec 91): every hint the tutor gives is tied to a physical cause and the effect
@@ -13,9 +16,14 @@ export interface CausalExplanation {
   remedy: string;
 }
 
+/**
+ * The causes behind an analysis. `settings` and `modality` are those of the image analysed (the frozen frame's while
+ * frozen): in PW, TDI and CW the 2D power is the slider «Potencia 2D», and the causes name it so, as the hint does.
+ */
 export function explainAnalysis(
   v: ViewAnalysis,
   settings: AcquisitionSettings,
+  modality?: ImagingModality,
 ): CausalExplanation[] {
   const out: CausalExplanation[] = [];
   const c = v.components;
@@ -60,19 +68,29 @@ export function explainAnalysis(
     });
   }
   if (c.gain < 0.7) {
-    const over = settings.gainDb > 0;
-    out.push({
-      code: over ? 'over-gain' : 'under-gain',
-      cause: over
-        ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
-        : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
-      effect: over
-        ? 'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.'
-        : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
-      remedy: over
-        ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
-        : 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
-    });
+    // what the image shows, as the hint reads it: with the power lowered a positive gain can still leave it dark.
+    // Analyses from saved reports carry no flags; there the gain's sign decides, as it did
+    const over = v.overgain ?? settings.gainDb > 0;
+    const dark = v.darkMyocardium ?? !over;
+    // the analysis records the power only where its echo loss is a meaningful part of the darkness
+    // (`echoWeakeningPowerDb`): a trivial cut beside a low gain leaves the cause to the gain
+    if (dark && v.reducedPowerDb !== undefined) {
+      const spectral = modality !== undefined && isSpectralModality(modality);
+      out.push(reducedPowerCause(v.reducedPowerDb, over, settings.harmonics, spectral));
+    } else {
+      out.push({
+        code: over ? 'over-gain' : 'under-gain',
+        cause: over
+          ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
+          : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
+        effect: over
+          ? 'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.'
+          : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
+        remedy: over
+          ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
+          : 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
+      });
+    }
   }
   if (c.depth < 0.7) {
     out.push({
@@ -90,6 +108,48 @@ export function explainAnalysis(
     });
   }
   return out;
+}
+
+/**
+ * A transmit power as the console prints it («−6 dB»), with the decimal comma of the prose: viewQuality's `powerDbText`,
+ * copied because this module may import only its types (see above). The tests pin both to the same text.
+ */
+function powerDbText(db: number): string {
+  const v = Math.round(Math.abs(db) * 10) / 10;
+  return `${v === 0 ? '0' : `−${String(v).replace('.', ',')}`} dB`;
+}
+
+/**
+ * A dark myocardium with the transmit power lowered (`ViewAnalysis.reducedPowerDb`): the echo is weaker against a
+ * receiver noise that the gain amplifies alike. ALARA raises the gain first and the power only if the myocardium stays
+ * near the noise; when the cavity is bright as well, the noise already fills it and only the power separates the walls
+ * from it. In PW, TDI and CW (`spectral`) the power to raise is «Potencia 2D», not the Doppler beam's, as viewQuality's
+ * `gainHint` says (this module may not import it: see above; the tests pin both wordings).
+ */
+function reducedPowerCause(
+  powerDb: number,
+  overgain: boolean,
+  harmonics: boolean,
+  spectral: boolean,
+): CausalExplanation {
+  const power = `${spectral ? 'Potencia 2D' : 'Potencia de transmisión'} reducida (${powerDbText(powerDb)})`;
+  const control = spectral ? 'la potencia 2D' : 'la potencia';
+  const thi = harmonics ? ' (con THI, el eco armónico cae el doble)' : '';
+  return overgain
+    ? {
+        code: 'reduced-power',
+        cause: `${power}: el eco del miocardio queda cerca del ruido electrónico${thi}.`,
+        effect:
+          'La ganancia amplifica eco y ruido por igual: el ruido aclara la cavidad hacia el gris del miocardio mientras las paredes siguen oscuras, y los bordes endocárdicos se pierden.',
+        remedy: `Sube ${control} hasta que el miocardio se separe del ruido; luego baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio.`,
+      }
+    : {
+        code: 'reduced-power',
+        cause: `${power}: el pulso es más débil y el miocardio devuelve menos eco${thi}; la ganancia actual no lo compensa.`,
+        effect:
+          'Las paredes se ven oscuras y discontinuas. La ganancia amplifica eco y ruido por igual: devuelve el brillo mientras el miocardio supere el ruido, pero no la relación señal/ruido.',
+        remedy: `Por ALARA, sube primero la ganancia o la TGC en la zona oscura; si el miocardio sigue cerca del ruido, sube ${control}.`,
+      };
 }
 
 const SUBCOSTAL_VIEWS = new Set(['subcostal-4c', 'subcostal-ivc']);

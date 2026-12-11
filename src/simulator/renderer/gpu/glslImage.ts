@@ -145,6 +145,7 @@ uniform float uDepthCm;
 uniform float uDynRange;   // dB
 uniform float uMirror;     // case/lab mirror artifact boost 0..1
 uniform float uHarm;       // 1.0 harmonics, 0.0 fundamental
+uniform float uTxGain;     // transmit power on the echo, before the receiver noise (acousticOutput.ts bmodeEchoGain)
 layout(location = 0) out vec4 outLog;
 #define REF_DB ${glslFloat(REF_DB)}
 #define LOG_FLOOR ${glslFloat(LOG_FLOOR)}
@@ -285,7 +286,7 @@ void main() {
     }
   }
   vec4 nz = texelFetch(uNoise, ivec2(si, li), 0);
-  float x = amp + nz.r;
+  float x = amp * uTxGain + nz.r;
   float a = sqrt(x * x + nz.b * nz.b) * compSi;
   float db = 20.0 * log(a + LOG_FLOOR) * 0.4342944819032518 - REF_DB;
   float y = softKneeCompress((db + uDynRange) / uDynRange);

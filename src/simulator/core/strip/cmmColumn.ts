@@ -2,6 +2,7 @@ import { aliasVelocity } from '@/clinical/formulas';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import {
   COLOR_THRESHOLD,
+  colorSignalPowerAt,
   DOPPLER_SHADOW_TRANSMISSION,
   type ColorSettings,
 } from '@/simulator/doppler/color/colorDoppler';
@@ -20,14 +21,27 @@ import {
 import type { MmodeLine } from '../mmodeStrip';
 
 /**
+ * A traced line as the colour M-mode column reads it: the M-mode line with, in colour M-mode, the headroom of each frame
+ * sample's echo power over its calibrated power (`colorPowerHeadroom` of the line's own transmission, depth and
+ * frequency; cmmVelocitySampler.ts), which the console's power eats first. Absent: no headroom, the power scales every
+ * sample.
+ */
+export interface CmmLine extends MmodeLine {
+  powerHeadroom?: Float32Array | null;
+}
+
+/**
  * Writes column `col` of the colour M-mode strip ([sample × cols + col]) from the traced line using the
  * full 8-pulse Kasai estimator (`kasaiEstimate`), identical in physics to 2D Color Doppler: acoustic shadow
  * gating, gain-driven blood blooming, blood vs myocardial/valve tissue clutter classes, 3-basis orthonormal
  * Legendre regression wall filtering (periodic in PRF), axial [1 2 1] resolution-cell autocorrelation averaging,
  * noise coherence gating, Nyquist aliasing, and tissue-write-priority breakthrough encoding.
+ * `signalPower` is the factor the console's transmit power puts on the line's colour echoes (`colorSignalPowerGain`, 1 at
+ * full power), applied here, through each sample's headroom (colorSignalPowerAt), and not to the cached traced line, whose
+ * transmission the shadow test reads: as in the 2D colour, a lower power thins the colour from the far end.
  */
 export function writeCmmColumn(
-  line: MmodeLine,
+  line: CmmLine,
   samples: number,
   color: ColorSettings,
   columnSerial: number,
@@ -37,12 +51,14 @@ export function writeCmmColumn(
   cmm: Float32Array,
   cmmVar: Float32Array | null,
   cmmPow: Float32Array | null,
+  signalPower = 1,
 ): void {
   const v = line.velocity;
   const sig = line.sigmaV;
   const tr = line.relTrans;
   const vw = line.wallVelocity;
   const ti = line.tissue;
+  const headroom = line.powerHeadroom;
   const gainLin = Math.pow(10, color.gainDb / 20);
   const bloomSamples = Math.max(0, Math.round((color.gainDb - 2) * 0.6));
 
@@ -74,16 +90,19 @@ export function writeCmmColumn(
     }
 
     const vRaw = v ? v[si]! : NaN;
+    // the console's power on the echo, not on the noise, as far as the sample's headroom (decision 361); exactly ×1 at
+    // full power. The shadow test above stays on the transmission
+    const powerAt = signalPower >= 1 ? 1 : colorSignalPowerAt(signalPower, headroom ? headroom[si]! : 1);
     if (isBlood && vRaw === vRaw) {
       cellV[si] = color.invert ? -vRaw : vRaw;
       cellSigmaV[si] = sig ? sig[si]! : 0;
-      cellRel[si] = Math.min(1, rel);
+      cellRel[si] = Math.min(1, rel) * powerAt;
       cellClass[si] = 1;
     } else if (isClutterTissue && vw && Math.abs(vw[si]!) > 1e-4) {
       const wv = vw[si]!;
       cellV[si] = color.invert ? -wv : wv;
       cellSigmaV[si] = CLUTTER_SIGMA_V_MPS;
-      cellRel[si] = Math.min(1, rel) * CLUTTER_BLOOD_RATIO_POW;
+      cellRel[si] = Math.min(1, rel) * CLUTTER_BLOOD_RATIO_POW * powerAt;
       cellClass[si] = 0.5;
     }
   }

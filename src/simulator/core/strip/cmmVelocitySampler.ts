@@ -1,6 +1,7 @@
 import { Tissue } from '@/simulator/anatomy/tissue';
 import {
   colorDepthSnrFactor,
+  colorPowerHeadroom,
   DOPPLER_SHADOW_TRANSMISSION,
   relativeTransmission,
 } from '@/simulator/doppler/color/colorDoppler';
@@ -24,6 +25,8 @@ export interface CmmVelocitySample {
   velocity: Float32Array;
   sigmaV: Float32Array;
   relTrans: Float32Array;
+  /** Headroom of each sample's echo power over its calibrated power (colorPowerHeadroom), for the console's power. */
+  powerHeadroom: Float32Array;
   wallVelocity: Float32Array;
   tissue: Uint8Array;
 }
@@ -31,6 +34,8 @@ export interface CmmVelocitySample {
 /**
  * Colour M-mode: axial flow velocity (+ toward transducer), spectral width σ_v,
  * relative transmission, and myocardial/valve wall clutter velocity along one M-mode ray.
+ * The power headroom is the line's own (its transmission, depths and frequency): the console's power is applied per column
+ * (writeCmmColumn), so a traced line serves every power.
  */
 export function sampleCmmLineVelocity(
   beam: BeamFrame,
@@ -65,6 +70,7 @@ export function sampleCmmLineVelocity(
   const velocity = new Float32Array(F).fill(NaN);
   const sigmaV = new Float32Array(F);
   const relTrans = new Float32Array(F);
+  const powerHeadroom = new Float32Array(F);
   const wallVelocity = new Float32Array(F);
   const tissue = new Uint8Array(F);
   const dr = spec.depthCm / F;
@@ -85,6 +91,7 @@ export function sampleCmmLineVelocity(
       rel >= DOPPLER_SHADOW_TRANSMISSION
         ? Math.min(1, rel) * colorDepthSnrFactor(r, attenFreqMHz) * steerPow
         : 0;
+    powerHeadroom[si] = colorPowerHeadroom(rel, r, attenFreqMHz);
   }
   // Maximum blooming reach along the line (gain up to +12 dB -> 6 samples) so changing gain never re-traces lines
   const maxBloom = 6;
@@ -148,5 +155,5 @@ export function sampleCmmLineVelocity(
       );
     }
   }
-  return { velocity, sigmaV, relTrans, wallVelocity, tissue };
+  return { velocity, sigmaV, relTrans, powerHeadroom, wallVelocity, tissue };
 }

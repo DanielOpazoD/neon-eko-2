@@ -6,6 +6,7 @@ import { colorFrameTimeS } from '@/simulator/renderer/frameRate';
 import type { Webgl2Renderer } from '@/simulator/renderer/gpu/webgl2Renderer';
 import { encodeTransmission } from '@/simulator/renderer/transmissionCode';
 import type { PolarFrame, PolarFrameSpec, Scene } from '@/simulator/renderer/types';
+import { colorSignalPowerGain } from './acousticOutputModes';
 import type { CineFrame } from './cineBuffer';
 import type { ColorFieldDriver, ColorUpdateContext } from './colorFieldDriver';
 import type { SimInput } from './protocol';
@@ -46,6 +47,8 @@ export function buildColorStepCtx(p: ColorStepParams): ColorUpdateContext {
     frameIntervalS: p.frameIntervalS,
     seed: p.seed,
     sweepS: colorFrameTimeS(p.input.settings, p.input.color),
+    // the console's power on the colour echoes (decision 361): 1 at full power
+    signalPower: colorSignalPowerGain(p.input),
   };
 }
 

@@ -38,7 +38,8 @@ export function ImageTab() {
       DEFAULT_ACQUISITION.spatialCompound &&
     s.settings.grayMap === DEFAULT_ACQUISITION.grayMap &&
     (s.settings.tintMap ?? DEFAULT_ACQUISITION.tintMap) === DEFAULT_ACQUISITION.tintMap &&
-    s.settings.tgcDb.every((db, i) => db === (DEFAULT_ACQUISITION.tgcDb[i] ?? 0));
+    s.settings.tgcDb.every((db, i) => db === (DEFAULT_ACQUISITION.tgcDb[i] ?? 0)) &&
+    (s.settings.powerDb ?? 0) === (DEFAULT_ACQUISITION.powerDb ?? 0);
 
   return (
     <Section title="Imagen 2D">
@@ -103,7 +104,7 @@ export function ImageTab() {
               tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
             })
           }
-          data-tip={tip('Restablece ganancia, profundidad, zoom, rango dinámico y TGC a valores iniciales.')}
+          data-tip={tip('Restablece ganancia, potencia, profundidad, zoom, rango dinámico y TGC a valores iniciales.')}
         >
           Restablecer
         </button>

@@ -1,6 +1,9 @@
 import {
+  ATTEN_NP_PER_DB,
   attenuationFrequencyMHz,
+  HARMONIC_ATTEN_FACTOR,
   elementPhaseK,
+  SOFT_TISSUE_ATTEN_DB,
   softTissueTransmission,
   steeringGain,
 } from '@/simulator/renderer/acoustic/acoustics';
@@ -155,6 +158,12 @@ export function colorBoxForView(
 export interface ColorAcquisition {
   frequencyMHz: number;
   harmonics: boolean;
+  /**
+   * Factor the console's transmit power puts on the colour echo power against the receiver noise: the square of the
+   * colour pulses' relative drive (`colorSignalPowerGain`, exactly 1 at full power). Absent = 1. Each sample takes it
+   * through its headroom (`colorSignalPowerAt`, `colorPowerHeadroom`).
+   */
+  signalPower?: number;
 }
 
 /** Below this fraction of the expected transmission a sample lies in an acoustic shadow: no Doppler signal at any gain. */
@@ -189,6 +198,64 @@ export function relativeTransmission(
   return (
     transmission / softTissueTransmission(depthCm, acquisition.frequencyMHz, acquisition.harmonics)
   );
+}
+
+/**
+ * Depth (cm) at which the calibrated colour echo power of a soft-tissue path is the echo's own power at full transmit
+ * power (decision 361), for the reference attenuation frequency COLOR_POWER_REF_FREQ_MHZ (the default 2.5 MHz probe with
+ * harmonics). The calibration (`cellRel`: the relative transmission clipped at 1, colorDepthSnrFactor's gentle roll-off
+ * and the steering) keeps the colour's signal-to-noise ratio almost flat with depth, as the full-power image shows it;
+ * the echo itself is stronger nearer the probe, by the soft-tissue attenuation the calibration divides out, and behind
+ * blood, which attenuates less than soft tissue. With the few dB the calibration leaves above the write threshold, a
+ * soft-tissue path at full power runs out of colour near 14 cm at the default and 15–16 cm at 2.5 MHz without harmonics:
+ * less deep than the 2D, blood being a far weaker scatterer than tissue. Through the blood of an apical view the colour
+ * reaches further, and a power cut of 10 dB only begins to thin the mitral inflow's atrial side (14 dB visibly, 20 dB
+ * leaves the ventricular part nearest the probe); with the anchor at 16 cm the inflow kept its colour across the
+ * console's whole range, and the power had nothing to show on the colour of the main view.
+ */
+export const COLOR_POWER_REF_DEPTH_CM = 12;
+/** Attenuation frequency (MHz) COLOR_POWER_REF_DEPTH_CM holds for: 2.5 MHz with harmonics (attenuationFrequencyMHz). */
+export const COLOR_POWER_REF_FREQ_MHZ = 2.5 * HARMONIC_ATTEN_FACTOR;
+
+/**
+ * Depth (cm) at which the calibrated colour echo power of a soft-tissue path is its own power at full transmit power, for
+ * an attenuation frequency: COLOR_POWER_REF_DEPTH_CM scaled as the penetration, inversely with the frequency. The
+ * calibration shows every frequency's colour alike, so the depth where it stops holding is where that frequency's echo has
+ * lost what the reference frequency's has at the reference depth; with a fixed depth a higher frequency would keep more
+ * colour at a reduced power, the reverse of the penetration a lower frequency buys.
+ */
+export function colorPowerRefDepthCm(attenFreqMHz: number): number {
+  return (COLOR_POWER_REF_DEPTH_CM * COLOR_POWER_REF_FREQ_MHZ) / attenFreqMHz;
+}
+
+/**
+ * Factor (≥ 1) by which the echo power of a colour sample exceeds its calibrated power (decision 361): the echo power over
+ * that of soft tissue at the frequency's reference depth R (colorPowerRefDepthCm), over the depth SNR factor's share. The
+ * transmissions are two-way amplitudes, so their ratios are squared into power, the unit of `cellRel`: with the relative
+ * transmission T/Ts(r) the calibration clips at 1 (`relTrans`), H = max(1, max(1, relTrans)² · (Ts(r)/Ts(R))² ·
+ * colorDepthSnrFactor(R)/colorDepthSnrFactor(r)), large in the near field and behind blood, 1 from R on. Soft tissue's
+ * echo power then gains the frequency's two-way attenuation, 2.5 dB/cm at 2.5 MHz, toward the probe, so a power cut of
+ * P dB shortens the colour by about P/2.5 cm there, as it shortens the fundamental 2D (bmodeEchoGain), and the headroom at
+ * the probe is the same for every frequency. The full-power image has no use for it — the display is calibrated there —
+ * but a lower transmit power eats this headroom first, so the colour thins from the far end as on a scanner, where the
+ * receiver noise is fixed and the echo falls with depth. The shadow test stays on the transmission. Mirrored in Pass D1
+ * (glslDoppler.ts).
+ */
+export function colorPowerHeadroom(relTrans: number, depthCm: number, attenFreqMHz: number): number {
+  const refCm = colorPowerRefDepthCm(attenFreqMHz);
+  const path = Math.exp(2 * ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFreqMHz * (refCm - depthCm));
+  const behindBlood = Math.max(1, relTrans);
+  const snr = colorDepthSnrFactor(refCm, attenFreqMHz) / colorDepthSnrFactor(depthCm, attenFreqMHz);
+  return Math.max(1, behindBlood * behindBlood * path * snr);
+}
+
+/**
+ * Factor the console's transmit power puts on a sample's calibrated colour echo power (decision 361): the power gain
+ * (`colorSignalPowerGain`) up to the sample's headroom (colorPowerHeadroom), min(1, signalPower · headroom). Exactly 1 at
+ * full power, so the calibrated full-power colour is unchanged. Mirrored in Pass D1 (glslDoppler.ts).
+ */
+export function colorSignalPowerAt(signalPower: number, headroom: number): number {
+  return signalPower >= 1 ? 1 : Math.min(1, signalPower * headroom);
 }
 
 /** Per-sample colour result buffers (polar). vel in m/s after aliasing, NaN where no colour. */
@@ -240,6 +307,9 @@ export function allocColorField(n: number): ColorField {
  * The Doppler packet follows the acoustic path relative to soft tissue at this depth. A shadow below
  * 2% of expected transmission blocks colour at any gain. Wall-filtered power, the retained fraction
  * and lag-one coherence determine the write strength of measured blood echoes (colorPacketStrength).
+ * The transmit power (`acquisition.signalPower`) scales the blood and clutter echoes against the receiver noise of the
+ * packet, through each sample's headroom over the calibration (colorSignalPowerAt): a lower power thins the colour from
+ * the far end, as attenuation does; the shadow test stays on the transmission alone.
  * Persistence blends each coloured sample with `prev`, the field of the previous update, as the lag-one autocorrelation
  * the velocity comes from: power-weighted phasors at the Doppler phase of each velocity, whose angle is the blended
  * velocity. Averaging aliased velocities linearly turned two flows on either side of Nyquist into a false slow flow.
@@ -311,6 +381,9 @@ export function computeColorField(
     const g = steeringGain(Math.fround(Math.sin(-half + (sectorRad * (li + 0.5)) / lines)), steerK, steerK);
     return g * g;
   };
+  // the console's power on the echoes, not on the noise (decision 361), as far as each sample's headroom over the
+  // calibration; ×1 at full power leaves the field bit-identical
+  const signalPower = acquisition.signalPower ?? 1;
   // pass 1: what reaches the receiver at each sample of the box — moving blood (class 1.0) or moving
   // myocardial/valve tissue clutter (class 0.5) over the shadow threshold
   const cellV = colorScratch('cellV', nL * nS).fill(NaN);
@@ -348,11 +421,13 @@ export function computeColorField(
       tmp.vWall = 0;
       axialVelocity(idx, li, si, tmp);
       const g = (li - liMin) * nS + (si - siMin);
+      const powerAt =
+        signalPower >= 1 ? 1 : colorSignalPowerAt(signalPower, colorPowerHeadroom(relTrans, r, attenFreqMHz));
       if (isBlood && tmp.present) {
         const vSigned = s.invert ? -tmp.v : tmp.v;
         cellV[g] = vSigned;
         cellSigmaV[g] = colorSpectralWidthMps(vSigned, tmp.disp, tmp.vPerp ?? 0, r, tmp.mixingWidthMps);
-        cellRel[g] = Math.min(1, relTrans) * depthSnr * steerPow;
+        cellRel[g] = Math.min(1, relTrans) * depthSnr * steerPow * powerAt;
         bloodMask[g] = 1;
         cellClass[g] = 1;
       } else if (isClutterTissue && Math.abs(tmp.vWall ?? 0) > 1e-4) {
@@ -360,7 +435,7 @@ export function computeColorField(
         const vSigned = s.invert ? -vWall : vWall;
         cellV[g] = vSigned;
         cellSigmaV[g] = CLUTTER_SIGMA_V_MPS;
-        cellRel[g] = Math.min(1, relTrans) * depthSnr * CLUTTER_BLOOD_RATIO_POW * steerPow;
+        cellRel[g] = Math.min(1, relTrans) * depthSnr * CLUTTER_BLOOD_RATIO_POW * steerPow * powerAt;
         bloodMask[g] = 0;
         cellClass[g] = 0.5;
       }

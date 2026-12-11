@@ -22,6 +22,7 @@ export const LOG_UNIFORMS = [
   'uDynRange',
   'uMirror',
   'uHarm',
+  'uTxGain',
 ] as const;
 export const CONSOLE_UNIFORMS = [
   'uLog',

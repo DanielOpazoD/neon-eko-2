@@ -7,17 +7,25 @@
  * they are full every column is its own instant and no time is dropped.
  */
 
+import { MMODE_PRF_HZ } from '@/simulator/renderer/pulseTiming';
+
 /** Sample length of an M-mode line (cm): a quarter of the axial pulse at 2.5 MHz (0.89 mm) and half a scatterer cell (0.4 mm). */
 export const MMODE_SAMPLE_CM = 0.02;
 
 /**
- * M-mode pulse repetition frequency (pulses/s): "around 1000 to 2000 pulses per second" (Anderson B, Echocardiography:
- * The Normal Examination and Echocardiographic Measurements, 3rd ed., ch. 3). The lower bound, because the 2D image
- * above the trace keeps sharing the pulses.
+ * M-mode pulse repetition frequency (pulses/s), defined with the rest of the transmit schedule (pulseTiming.ts) so that
+ * the trace, the 2D frame rate beside it and the acoustic output read the same pulses.
  */
-export const MMODE_PRF_HZ = 1000;
+export { MMODE_PRF_HZ };
 
-/** Share of the simulated frame interval that tracing new M-mode lines may take per step. */
+/** Slowest rate a strip advances at (Hz): the sweep moves in steps of at most 33 ms whatever the 2D cadence. */
+export const STRIP_TICK_HZ = 30;
+
+/**
+ * Share of each simulation step that tracing new M-mode lines may take. A strip steps at the 2D cadence or at
+ * STRIP_TICK_HZ, whichever is faster (sim.worker.ts), so the budget is sized by that step: with a quarter of the time
+ * left to the 2D (colour M-mode, 17 Hz) a frame-sized budget took 70 % of each 33 ms strip tick.
+ */
 export const MMODE_TRACE_SHARE = 0.4;
 
 export function mmodeLineSamples(depthCm: number): number {

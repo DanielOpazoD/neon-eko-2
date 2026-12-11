@@ -23,6 +23,8 @@ function findTdiPeak(
   end: number,
   direction: number,
   minimum: number,
+  /** Columns past `end` the crest may lean on: a wave cut by the next one can crest on the window's last column. */
+  overrun = 0,
 ): TdiPeakHit | null {
   const { vMin, vMax } = spectralRange(spectral);
   for (const beat of candidates) {
@@ -31,6 +33,10 @@ function findTdiPeak(
     while (first <= last && phase[first]! < start) first++;
     while (last >= first && phase[last]! > end) last--;
     if (last - first < 4) continue;
+    // the peak needs a column on each side (supportedWavePeak): one past the end lets the last column of a cut wave
+    // stand as its crest, and cannot be marked itself
+    const lean = Math.min(overrun, beat.c1 - last);
+    last += lean;
     // Tissue Doppler has a narrow high-power band and broad low-power spectral skirts.
     const rim = denseWaveRim(
       strip,
@@ -41,7 +47,7 @@ function findTdiPeak(
       spectral.invert ? -direction : direction,
       true,
     );
-    const index = supportedWavePeak(rim, 0, rim.length - 1, (vMax - vMin) / SPECTRAL_BINS);
+    const index = supportedWavePeak(rim, 0, rim.length - 1 - lean, (vMax - vMin) / SPECTRAL_BINS);
     if (index >= 0 && Math.abs(rim[index]!) >= minimum)
       return {
         beatIndex: beat.beatIndex,
@@ -101,6 +107,10 @@ export function autoMeasureTdiEPrime(
 
   const wStart = Math.max(0.25, phaseMarks.mitralOpen);
   const wEnd = Math.min(phaseMarks.aStart, phaseMarks.eEnd, 0.98);
+  // When atrial contraction starts before the early wave ends (a fused filling, as in tamponade), e′ can crest on the
+  // last column before atrial onset; without a column beyond it, the crest had no right neighbour and the reading fell
+  // 4–8 ms earlier on its rising side, 26 % low on the tamponade's lateral wall.
+  const cutByAtrium = phaseMarks.aStart < phaseMarks.eEnd;
   const hit = findTdiPeak(
     strip,
     display,
@@ -112,6 +122,7 @@ export function autoMeasureTdiEPrime(
     wEnd,
     -1,
     0.022,
+    cutByAtrium ? 1 : 0,
   );
   if (hit) {
     return {

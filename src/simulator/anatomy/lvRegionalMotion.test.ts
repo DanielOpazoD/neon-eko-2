@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { add, scale } from '@/core/vec3';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT, type CaseModels } from './caseModels';
 import {
@@ -7,9 +8,12 @@ import {
   computeHeartPose,
   heartAnchors,
   lvEpicardialRadiusAt,
+  type HeartModel,
   type HeartPose,
 } from './heartModel';
+import { torsoToHeart } from './heartFrame';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { makeSample, Structure } from './tissue';
 import {
   lvRegionalMotion,
@@ -27,7 +31,7 @@ import { baseInput } from '@/simulator/core/baseInput';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { polarSpecFor } from '@/simulator/renderer/types';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
-import { canonicalControl, VIEW_TARGETS } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget, VIEW_TARGETS } from '@/simulator/windows/viewTargets';
 
 /**
  * Regional wall motion is one continuous field over the AHA segments (lvRegionalMotion): it moves the endocardium, sets
@@ -40,6 +44,11 @@ import { canonicalControl, VIEW_TARGETS } from '@/simulator/windows/viewTargets'
 const SEPTAL = (RV_GROOVE_ANTERIOR_RAD + RV_GROOVE_INFERIOR_RAD) / 2;
 /** heart-frame azimuth of an AHA angle (degrees; septal centre 180°, lateral near 0°, anterior near 90°) */
 const azOf = (ahaDeg: number): number => SEPTAL + ((ahaDeg - 180) * Math.PI) / 180;
+/** AHA angle (degrees, 0-360) of a heart-frame azimuth */
+const ahaOf = (az: number): number => {
+  const raw = ((az - SEPTAL) * 180) / Math.PI + 180;
+  return raw - 360 * Math.floor(raw / 360);
+};
 
 const LV_WALL = new Set([
   Structure.LvWallSeptal,
@@ -485,20 +494,120 @@ test('TDI: the remote walls of the infarction move as fast as they are drawn, as
       assert.ok(Math.abs(k - 1) < 0.1, `AHA ${deg}°, level ${lf}: ${k.toFixed(3)} times the normal heart's ratio`);
     }
   assert.ok(remote >= 18, `${remote} remote wall samples`);
-  // the longitudinal e' at the annulus stays the declared one: the compensation scales the radial velocity alone
-  const A = heartAnchors(infarct.heart);
-  for (const [side, x, declared] of [
-    ['septal', A.mvCenter.x - A.mvR, infarct.heart.physiology.ePrimeSeptalCmps],
-    ['lateral', A.mvCenter.x + A.mvR, infarct.heart.physiology.ePrimeLateralCmps],
-  ] as const) {
-    let ePrime = 0;
-    for (let i = 0; i < 1000; i++) {
-      const p = i / 1000;
-      const zAnn = infarct.heart.physiology.mapseCm * cycleStateAt(infarct.tables, p).longitudinal;
-      const v = sampleTissueVelocity(infarct.heart, infarct.tables, p, x, A.mvCenter.y, zAnn + 0.2);
-      ePrime = Math.max(ePrime, -v.vz * 100);
+});
+
+/**
+ * e′ (cm/s): the peak longitudinal tissue velocity toward the base at heart-frame (x, y) and height z(phase), read in early
+ * diastole: with E < A (0.70 and 0.75 m/s in the infarction) the annulus reaches a′ = A·e′/E after it.
+ */
+function earlyDiastolicPeak(
+  m: CaseModels,
+  heart: HeartModel,
+  x: number,
+  y: number,
+  z: (phase: number) => number,
+): number {
+  const tm = m.tables.timings;
+  let peak = 0;
+  for (let i = 0; i < 1000; i++) {
+    const p = i / 1000;
+    const t = p * m.tables.rrS;
+    if (t < tm.mitralOpenS || t >= tm.aStartS) continue;
+    peak = Math.max(peak, -sampleTissueVelocity(heart, m.tables, p, x, y, z(p)).vz * 100);
+  }
+  return peak;
+}
+
+test('TDI: the automatic four-chamber gates sit in the walls of the declared e′ and read it in the inferior infarction', () => {
+  // The case declares e′ as the four-chamber view measures it, in the basal inferoseptal (3) and anterolateral (6) walls
+  // beside the annulus. The automatic gates land there (AHA 218° and 19°), clear of the infarct's borders at 240° and 0°,
+  // and the tissue under them moves at the declared e′: the infarct takes nothing from those walls and the compensation
+  // scales the radial velocity alone. This check used to read the ends of the mitral ring on its own axis (mvCx ∓ mvR at
+  // mvCy), on the infarct's borders (AHA 243° and 0°), which were also the reference of the regional term: it passed by
+  // construction while the infarct core moved at nearly twice its share.
+  const m = rwma();
+  const control = canonicalControl(getViewTarget('a4c'), m.heart, m.thorax);
+  const core = new SimulatorCore(m.caseDef, {
+    ...baseInput(),
+    probe: control,
+    modality: '2d',
+    quality: 'low',
+    rendererBackend: 'procedural',
+    display: { width: 480, height: 380 },
+  });
+  try {
+    for (let i = 0; i < 18; i++) core.step(0.05);
+    const beam = beamFrameFromPose(poseFromControl(m.thorax, control), 1);
+    for (const [target, segment, declared] of [
+      ['tdi-septal', 3, m.heart.physiology.ePrimeSeptalCmps],
+      ['tdi-lateral', 6, m.heart.physiology.ePrimeLateralCmps],
+    ] as const) {
+      const aim = core.request({ kind: 'autoDopplerTarget', target });
+      assert.ok(aim?.kind === 'autoDopplerTarget' && aim.result.ok, `${target}: ${JSON.stringify(aim)}`);
+      const { rCm, thetaRad } = aim.result;
+      const along = add(scale(beam.forward, Math.cos(thetaRad)), scale(beam.lateral, Math.sin(thetaRad)));
+      const gate = torsoToHeart(m.heart.frame, add(beam.origin, scale(along, rCm)));
+      const az = Math.atan2(gate.y, gate.x);
+      assert.equal(
+        aha17FromCode(lvSegmentCode(az, 0, RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD)),
+        segment,
+        `${target} gate at AHA ${ahaOf(az).toFixed(1)}°`,
+      );
+      // the gate is fixed in space and the tissue moves through it, as the Doppler sample volume
+      const ePrime = earlyDiastolicPeak(m, m.heart, gate.x, gate.y, () => gate.z);
+      assert.ok(
+        Math.abs(ePrime / declared - 1) < 0.01,
+        `${target} gate at AHA ${ahaOf(az).toFixed(1)}°: e′ ${ePrime.toFixed(3)} cm/s, declared ${declared}`,
+      );
     }
-    assert.ok(Math.abs(ePrime / declared - 1) < 0.005, `${side} e' ${ePrime.toFixed(3)} cm/s, declared ${declared}`);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('TDI: a basal wall moves along the axis at 0.2 + 0.8·motion of the declared e′ gradient, an akinetic one at a fifth', () => {
+  // An akinetic segment is still carried by its neighbours and by the annulus it inserts on: it keeps a fifth of the
+  // longitudinal excursion, and a wall making `motion` of the radial excursion keeps 0.2 + 0.8·motion of it. The walls
+  // where e′ is measured are normal here, so that is the share of the declared septal → lateral gradient, the velocity of
+  // the same heart with every wall normal. Referred to the ends of the mitral ring on its own axis (shares 0.51 and 0.65,
+  // on the infarct's borders), the basal inferior wall moved at 0.45 of the gradient instead of 0.24.
+  const infarct = rwma();
+  const allNormal: HeartModel = {
+    ...infarct.heart,
+    segAmp: infarct.heart.segAmp.map(() => 1),
+    regionalMeanFrac: 0,
+  };
+  // level 0: inside the basal cuff, 2 mm from the moving annulus, 2.2 cm from the axis like the automatic gates
+  const zBasal = (p: number) =>
+    infarct.heart.physiology.mapseCm * cycleStateAt(infarct.tables, p).longitudinal + 0.2;
+  const shareOfGradient = (deg: number): number => {
+    const az = azOf(deg),
+      x = 2.2 * Math.cos(az),
+      y = 2.2 * Math.sin(az);
+    return (
+      earlyDiastolicPeak(infarct, infarct.heart, x, y, zBasal) /
+      earlyDiastolicPeak(infarct, allNormal, x, y, zBasal)
+    );
+  };
+  let worst = 0,
+    worstDeg = 0;
+  for (let deg = 0; deg < 360; deg += 5) {
+    const motion = lvRegionalMotion(infarct.heart.segAmp, azOf(deg), 0);
+    const err = Math.abs(shareOfGradient(deg) - (0.2 + 0.8 * Math.max(0, Math.min(1, motion))));
+    if (err > worst) {
+      worst = err;
+      worstDeg = deg;
+    }
+  }
+  assert.ok(worst < 1e-3, `AHA ${worstDeg}°: e′ ${worst.toFixed(4)} of the gradient off 0.2 + 0.8·motion`);
+  // inside the akinetic basal inferior (4, amplitude 0.05) and inferolateral (5, 0.1) segments, against the documented floor
+  for (const [deg, segment] of [
+    [270, 4],
+    [330, 5],
+  ] as const) {
+    const expected = 0.2 + 0.8 * infarct.heart.segAmp[segment]!;
+    const k = shareOfGradient(deg);
+    assert.ok(Math.abs(k - expected) < 1e-3, `AHA ${deg}°: e′ ${k.toFixed(4)} of the gradient, ${expected.toFixed(4)} expected`);
   }
 });
 

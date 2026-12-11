@@ -40,16 +40,18 @@ export function acquisitionSettingsKey(s: AcquisitionSettings): string {
   const tgc = s.tgcDb;
   const tgcStr = `${tgc[0] ?? 0},${tgc[1] ?? 0},${tgc[2] ?? 0},${tgc[3] ?? 0},${tgc[4] ?? 0},${tgc[5] ?? 0},${tgc[6] ?? 0},${tgc[7] ?? 0}`;
   const scatter = s.harmonics && s.harmonicScatterElevation === true ? '|harmonic-elevation' : '';
-  return `${s.depthCm}|${s.sectorDeg}|${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.lineDensity}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.spatialCompound ?? ''}|${s.grayMap}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}|${s.zoom}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}`;
+  return `${s.depthCm}|${s.sectorDeg}|${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.lineDensity}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.spatialCompound ?? ''}|${s.grayMap}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}|${s.zoom}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}${s.powerDb ? `|power${s.powerDb}` : ''}`;
 }
 
 /**
  * Color Doppler acquisition-only key (box geometry + autocorrelation/wall-filter/gain/persistence).
  * Presentation-only controls (such as `showVariance`) are deliberately excluded so toggling them
  * performs zero Kasai re-shading and preserves temporal history.
+ * `signalPower` is the factor the console's transmit power puts on the colour echoes (`colorSignalPowerGain`): a field
+ * formed at another power is another acquisition. Keyed only below full power, so the default key does not change.
  */
-export function colorAcquisitionKey(c: ColorSettings): string {
-  return `${c.boxThetaMinRad}|${c.boxThetaMaxRad}|${c.boxRMinCm}|${c.boxRMaxCm}|${c.scaleMps}|${c.baselineShiftMps}|${c.wallFilterMps}|${c.gainDb}|${c.persistence}|${c.smoothing}|${c.invert ? 1 : 0}|${c.parallelReceive ? 2 : 1}`;
+export function colorAcquisitionKey(c: ColorSettings, signalPower = 1): string {
+  return `${c.boxThetaMinRad}|${c.boxThetaMaxRad}|${c.boxRMinCm}|${c.boxRMaxCm}|${c.scaleMps}|${c.baselineShiftMps}|${c.wallFilterMps}|${c.gainDb}|${c.persistence}|${c.smoothing}|${c.invert ? 1 : 0}|${c.parallelReceive ? 2 : 1}${signalPower !== 1 ? `|signal${signalPower}` : ''}`;
 }
 
 /** Per-geometry key for GPU raw-flow ROI reuse (probe, ROI box, acoustic frequency/harmonics, polar grid). */
@@ -64,7 +66,7 @@ export function colorGeometryKey(
   return `${probeKey(probe)}|${color.boxThetaMinRad}|${color.boxThetaMaxRad}|${color.boxRMinCm}|${color.boxRMaxCm}|${frequencyMHz}|${harmonics ? 1 : 0}|${modelVersion}|${spec.lines}|${spec.samples}|${spec.depthCm}|${spec.sectorRad}|${color.parallelReceive ? 2 : 1}`;
 }
 
-/** Combined geometry + acquisition key for the CPU fallback Color Doppler driver. */
+/** Combined geometry + acquisition key for the CPU fallback Color Doppler driver (`signalPower` as colorAcquisitionKey). */
 export function colorCpuAcquisitionKey(
   probe: ProbeControl,
   color: ColorSettings,
@@ -72,8 +74,9 @@ export function colorCpuAcquisitionKey(
   harmonics: boolean,
   modelVersion: number,
   spec: PolarFrameSpec,
+  signalPower = 1,
 ): string {
-  return `${colorGeometryKey(probe, color, frequencyMHz, harmonics, modelVersion, spec)}|${colorAcquisitionKey(color)}`;
+  return `${colorGeometryKey(probe, color, frequencyMHz, harmonics, modelVersion, spec)}|${colorAcquisitionKey(color, signalPower)}`;
 }
 
 /**
@@ -106,10 +109,12 @@ export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' 
   if (inp.modality === 'm-mode') return base;
   if (inp.modality === 'cmm') {
     const c = inp.color;
-    return `${base}|${c.scaleMps}|${c.baselineShiftMps}|${c.invert ? 1 : 0}|${c.wallFilterMps}|${c.gainDb}`;
+    // the transmit power sets the colour line's echo against the noise, as the spectral Doppler power below
+    const power = inp.settings.powerDb ? `|power${inp.settings.powerDb}` : '';
+    return `${base}|${c.scaleMps}|${c.baselineShiftMps}|${c.invert ? 1 : 0}|${c.wallFilterMps}|${c.gainDb}${power}`;
   }
   const sp = inp.spectral;
-  return `${base}|${inp.gateDepthCm}|${sp.scaleMps}|${sp.baselineShiftMps}|${sp.invert ? 1 : 0}|${sp.wallFilterMps}|${sp.gainDb}|${sp.gateLengthCm}|${inp.modality === 'pw' && sp.hprf ? 1 : 0}`;
+  return `${base}|${inp.gateDepthCm}|${sp.scaleMps}|${sp.baselineShiftMps}|${sp.invert ? 1 : 0}|${sp.wallFilterMps}|${sp.gainDb}|${sp.gateLengthCm}|${inp.modality === 'pw' && sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}`;
 }
 
 /** Fast deterministic key covering every field of `SimInput` (replaces `JSON.stringify` in `SimClient.send`). */
@@ -124,7 +129,7 @@ export function simInputKey(inp: SimInput): string {
     inp.frozen ? 1 : 0,
     inp.cineOffset,
     `${colorAcquisitionKey(c)}|${c.showVariance ? 1 : 0}|${c.palette ?? 'vivid'}`,
-    `${sp.scaleMps}|${sp.baselineShiftMps}|${sp.wallFilterMps}|${sp.gainDb}|${sp.sweepSpeedMmPerS}|${sp.gateLengthCm}|${sp.invert ? 1 : 0}|${sp.audioOn ? 1 : 0}|${sp.volume}|${sp.reject ?? 0}|${sp.stripTintMap ?? 'inherit'}|${sp.hprf ? 1 : 0}`,
+    `${sp.scaleMps}|${sp.baselineShiftMps}|${sp.wallFilterMps}|${sp.gainDb}|${sp.sweepSpeedMmPerS}|${sp.gateLengthCm}|${sp.invert ? 1 : 0}|${sp.audioOn ? 1 : 0}|${sp.volume}|${sp.reject ?? 0}|${sp.stripTintMap ?? 'inherit'}|${sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}`,
     inp.cursorThetaRad,
     inp.gateDepthCm,
     inp.quality,

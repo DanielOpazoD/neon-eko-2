@@ -249,3 +249,31 @@ test('pericardial and diaphragm-lung mirror echoes reflect smoothly behind specu
 });
 
 
+
+test('transmit power lowers the echo against a receiver noise that stays; gain raises both (decision 361)', () => {
+  // half the lines hold an echo, the other half only the receiver noise
+  const lines = 16;
+  const samples = 48;
+  const frame = makeFrame(lines, samples, 0);
+  for (let i = 0; i < (lines / 2) * samples; i++) frame.amplitude[i] = 0.02;
+  const n = lines * samples;
+  const base: AcquisitionSettings = { ...DEFAULT_ACQUISITION, harmonics: false, persistence: 0, sri: 0, edgeEnhance: 0 };
+  const run = (patch: Partial<AcquisitionSettings>) => {
+    const out = new Uint8ClampedArray(n);
+    applyConsole(frame, { ...base, ...patch }, createConsoleState(5), out);
+    return { echo: meanU8(out.subarray(0, n / 2)), noise: meanU8(out.subarray(n / 2)), out };
+  };
+  const full = run({});
+  const low = run({ powerDb: -12 });
+  assert.ok(low.echo < full.echo - 10, `echo ${low.echo} vs ${full.echo}`);
+  assert.deepEqual(low.out.subarray(n / 2), full.out.subarray(n / 2), 'the noise-only lines do not change');
+  // gain gives the echo back, and the noise with it: what power took off the signal-to-noise ratio stays lost
+  const compensated = run({ powerDb: -12, gainDb: base.gainDb + 12 });
+  assert.ok(Math.abs(compensated.echo - full.echo) < 6, `echo ${compensated.echo} vs ${full.echo}`);
+  assert.ok(compensated.noise > full.noise + 10, `noise ${compensated.noise} vs ${full.noise}`);
+  // with harmonics the echo falls twice as fast in dB
+  const harmonicLow = run({ powerDb: -6, harmonics: true });
+  const harmonicFull = run({ harmonics: true });
+  const fundamentalLow = run({ powerDb: -6 });
+  assert.ok(harmonicFull.echo - harmonicLow.echo > full.echo - fundamentalLow.echo + 3);
+});

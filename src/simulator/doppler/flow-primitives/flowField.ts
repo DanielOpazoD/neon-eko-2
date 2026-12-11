@@ -98,7 +98,7 @@ export {
  * radial profiles, spreading and turbulence; regurgitant jets exist only when the case defines them.
  */
 export interface FlowFieldParams {
-  anatomy?: Pick<VolumeHeart, 'mitralImagingPoint' | 'ivcOffset'> & Partial<Pick<VolumeHeart, 'classifier' | 'leftAtrialCentre' | 'lvotSection' | 'aorticTipFrame' | 'aorticContinuation'>>;
+  anatomy?: Pick<VolumeHeart, 'mitralImagingPoint' | 'ivcOffset'> & Partial<Pick<VolumeHeart, 'classifier' | 'leftAtrialCentre' | 'lvotSection' | 'aorticTipFrame' | 'aorticContinuation' | 'crux'>>;
   /** The blood boundary of the anatomy displayed at this phase, in unswung flow coordinates. */
   atrialBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
   /** Snapshot belonging to the same immutable beat as the other derived flow parameters. */

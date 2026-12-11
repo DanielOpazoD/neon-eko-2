@@ -40,6 +40,9 @@ export interface AorticStenosisGrade {
 /** Below 35 mL/m² the flow is low and the gradients underestimate the stenosis (ASE/EACVI 2017). */
 export const LOW_FLOW_SVI_ML_M2 = 35;
 
+/** Highest aortic Vmax of sclerosis without stenosis (ASE/EACVI 2017); mild stenosis starts above it. */
+export const SCLEROSIS_MAX_VMAX_MPS = 2.5;
+
 export function gradeAorticStenosis(a: AorticStenosisInput): AorticStenosisGrade {
   const R = AORTIC_STENOSIS_RULES;
   const highGradient =
@@ -87,11 +90,21 @@ export function gradeAorticStenosis(a: AorticStenosisInput): AorticStenosisGrade
       pattern: null,
       rationale: `Estenosis aórtica moderada (Vmax ${R.moderateVmax.value.lo}–${R.moderateVmax.value.hi} m/s o gradiente medio ${R.moderateMeanGradient.value.lo}–${R.moderateMeanGradient.value.hi} mmHg).`,
     };
-  if (a.vmaxMps >= 2.0)
+  // ASE/EACVI 2017 (Baumgartner, Table 3): aortic sclerosis reaches 2.5 m/s, mild stenosis is 2.6–2.9 m/s with a mean
+  // gradient under 20 mmHg. Grading every Vmax ≥ 2.0 m/s as mild stenosis turned sclerosis, or the high flow of anaemia
+  // or aortic regurgitation across a normal valve, into a stenosis.
+  if (a.vmaxMps > SCLEROSIS_MAX_VMAX_MPS)
     return {
       grade: 'mild',
       pattern: null,
-      rationale: 'Esclerosis aórtica / estenosis leve (Vmax 2–3 m/s).',
+      rationale: 'Estenosis aórtica leve (Vmax 2,6–2,9 m/s, gradiente medio < 20 mmHg).',
+    };
+  if (a.vmaxMps >= 2.0)
+    return {
+      grade: 'none',
+      pattern: null,
+      rationale:
+        'Vmax aórtica 2,0–2,5 m/s sin estenosis significativa: esclerosis aórtica o flujo aumentado.',
     };
   return { grade: 'none', pattern: null, rationale: 'Sin estenosis aórtica significativa.' };
 }

@@ -28,13 +28,19 @@ export function GuidancePanel() {
   const frozenSettings = useHudStore((h) =>
     h.hud?.frozen ? (h.hud.acquisition?.settings ?? null) : null,
   );
+  const frozenModality = useHudStore((h) =>
+    h.hud?.frozen ? (h.hud.acquisition?.modality ?? null) : null,
+  );
   const showHints = useSimStore((s) => s.ui.showHints);
   const mode = useSimStore((s) => s.mode);
   const targetId = useSimStore((s) => s.targetViewId);
   const liveSettings = useSimStore((s) => s.settings);
+  const liveModality = useSimStore((s) => s.modality);
   const patientPosition = useSimStore((s) => s.patient.position);
   const [lightboxId, setLightboxId] = useState<ReferenceEchoId | null>(null);
+  // the console of the image the analysis read: the frozen frame's while frozen
   const settings = frozenSettings ?? liveSettings;
+  const modality = frozenModality ?? liveModality;
   if (!modePolicy(mode).hintsEnabled) return <ExamNotice />;
   if (!v) return <div className="guidance small">Analizando vista…</div>;
   const targetScore = targetId ? v.perView.find((p) => p.id === targetId)?.score : undefined;
@@ -49,7 +55,7 @@ export function GuidancePanel() {
     ['Artefactos', comps.artifacts],
   ];
   const color = v.score >= 75 ? 'var(--ok)' : v.score >= 50 ? 'var(--warn)' : 'var(--bad)';
-  const causes = showHints ? explainAnalysis(v, settings) : [];
+  const causes = showHints ? explainAnalysis(v, settings, modality) : [];
   const targetHints = targetId === 'psax-pm' && v.bestViewId === 'plax'
     ? ['Desde PLAX gira 90° en sentido horario, manteniendo el punto de apoyo y la inclinación. Busca un VI circular con músculos papilares.']
     : targetId ? getViewTarget(targetId).hints : [];

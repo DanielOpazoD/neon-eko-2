@@ -9,6 +9,7 @@ import {
   type PsfKernels,
 } from '../acoustic/psf';
 import { COMPOUND_LOOKS, focusingGain } from '../acoustic/acoustics';
+import { bmodeEchoGain } from '../acoustic/acousticOutput';
 import { applySriPolar } from './sriFilter';
 
 /**
@@ -397,6 +398,8 @@ export function applyConsole(
   const compensation = scratchComp.buf;
   consoleCompensation(settings, frame.spec, compensation);
   const pulses = line ? Math.max(1, Math.round(line.noisePulses)) : 1;
+  // 0) the console's transmit power scales the echo, not the receiver noise (decision 361): 1 at full power
+  const tx = bmodeEchoGain(settings, line !== null);
   // 1) receiver noise joins the echo before detection (decision 91). Adding its envelope to the detected echo, as before,
   // filled every speckle null with a positive offset; white noise per sample drew a grain finer than the resolution.
   // |A + n| with n complex has the distribution of |A·e^{iθ} + n| for any echo phase θ, so the detected echo serves as
@@ -413,7 +416,7 @@ export function applyConsole(
     for (let p = 0; p < pulses; p++) {
       receiverNoise(k, lines, samples, fi + p, state.seed, nRe, nIm, tRe, tIm, lineCos);
       for (let i = 0; i < n; i++) {
-        const x = (frame.amplitude[i] ?? 0) + nRe[i]!,
+        const x = (frame.amplitude[i] ?? 0) * tx + nRe[i]!,
           y = nIm[i]!;
         a[i]! += Math.sqrt(x * x + y * y);
       }
@@ -486,7 +489,7 @@ export function applyConsole(
             }
           }
         }
-        const x = ampEff + nRe[idx]!,
+        const x = ampEff * tx + nRe[idx]!,
           y = nIm[idx]!;
         a[idx] = Math.sqrt(x * x + y * y) * (compensation[si] ?? 1);
       }

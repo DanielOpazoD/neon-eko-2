@@ -50,7 +50,7 @@ export {
 } from './viewDefinitions';
 import { getViewTarget, REFERENCE_LV_LENGTH_CM, type ViewTarget } from './viewDefinitions';
 
-export type PresetImagingGeometry = MitralImagingGeometry & Partial<Pick<VolumeHeart, 'aorticTipFrame'>>;
+export type PresetImagingGeometry = MitralImagingGeometry & Partial<Pick<VolumeHeart, 'aorticTipFrame' | 'crux'>>;
 
 export function skinPointOnPlane(
   thorax: ThoraxModel,
@@ -817,13 +817,26 @@ function aimedControl(
   return controlAimingAt(thorax, skin.u, skin.v, plane.target, plane.right, 0.6);
 }
 
-/** Canonical beam frame per (heart, thorax, view), cached: the pose a sonographer would reach for this anatomy. */
+/**
+ * Canonical beam frame per (heart, thorax, view), cached: the pose a sonographer would reach for this anatomy. A native
+ * heart with its own crux turns its apical presets through it (`controlThroughCrux`, decision 360), and they are scored
+ * against that same pose. Scored against the declared planes, the normal Rodero heart's A4C preset sat 7.5° off its own
+ * reference, and in pulmonary hypertension the A5C preset turned from it scored 48–55 and tied with A4C, unrecognised.
+ */
 export function canonicalBeam(
   view: ViewTarget, heart: HeartModel, thorax: ThoraxModel, volume?: PresetImagingGeometry,
 ): BeamFrame {
-  const key = view.id === 'psax-mv' || view.id === 'psax-av' ? volume ?? heart : heart;
+  const crux = volume?.crux && (view.id === 'a4c' || view.id === 'a2c' || view.id === 'a5c') ? volume.crux() : null;
+  const key = view.id === 'psax-mv' || view.id === 'psax-av' || crux ? volume ?? heart : heart;
   return canonicalSolution(key, thorax, `beam|${view.id}`, () =>
-    beamFrameFromPose(poseFromControl(thorax, canonicalControl(view, heart, thorax, volume))),
+    beamFrameFromPose(
+      poseFromControl(
+        thorax,
+        crux
+          ? controlThroughCrux(view, heart, thorax, v3(...crux), volume)
+          : canonicalControl(view, heart, thorax, volume),
+      ),
+    ),
   );
 }
 

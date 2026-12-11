@@ -132,8 +132,13 @@ test('A2C opening keeps the soft mitral insertion visible without a nodular annu
   const spec = polarSpecFor(settings, 'high');
   const renderer = new ProceduralSliceRenderer();
   // First two open frames of the recorded physical cine. Bounds are in linear envelope
-  // units before gain and compression, for the right-hand insertion and adjacent LA.
-  for (const [phase, upper] of [[0.6738862745144785, 0.024], [0.7734408199446353, 0.012]] as const) {
+  // units before gain and compression, for the right-hand insertion and adjacent LA. Since the
+  // cycle model solves the atrial increment at the A crest, this restrictive filling keeps an A of
+  // 0.4 m/s over the E tail and less of the filling enters with E: at the second frame (35 ms before
+  // atrial onset) the ventricle holds 7.7 mL less and the hinge section is longer (13 samples, 11
+  // before). Its p90 rose from 0.0071 (bound 0.012) to 0.0148, 17 times the atrium. The bound 0.017
+  // still fails the sheet-like ring the soft annulus replaced: 0.023 here, 0.028 at the first frame.
+  for (const [phase, upper] of [[0.6738862745144785, 0.024], [0.7734408199446353, 0.017]] as const) {
     const out = allocPolarFrame(spec);
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
     renderer.render({ heart, thorax, heartPose, physics: scenePhysicsFor(c, settings) }, beam, spec, phase, out);
@@ -169,10 +174,6 @@ test('A2C at −4° keeps the short posterior leaflet above the local blood echo
   const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
   new ProceduralSliceRenderer().render({ heart, thorax, heartPose, physics: scenePhysicsFor(c, settings) }, beam, spec, phase, out);
 
-  // The co-registered 3D section places these three native range samples on the basal
-  // posterior leaflet. The anterior leaflet leaves this section near the commissure.
-  const basal = [212, 213, 214].map(sample => 92 * spec.samples + sample);
-  assert.ok(basal.every(i => out.structure[i] === Structure.MitralPosterior));
   const blood: number[] = [];
   for (let line = 85; line <= 89; line++) {
     for (let sample = 205; sample <= 215; sample++) {
@@ -183,7 +184,32 @@ test('A2C at −4° keeps the short posterior leaflet above the local blood echo
   assert.ok(blood.length >= 45);
   blood.sort((a, b) => a - b);
   const medianBlood = blood[Math.floor(blood.length / 2)]!;
-  assert.ok(basal.every(i => out.amplitude[i]! > 5.5 * medianBlood), 'posterior insertion fades into ventricular blood');
+
+  // The co-registered 3D section crosses the basal posterior leaflet on beams 91 and 92. The anterior
+  // leaflet leaves this section near the commissure. This frame sits at the A crest, which the cycle
+  // model now keeps in this restrictive filling: the leaflet opens further (0.61, 0.50 before) and its
+  // section moved one range sample towards the probe on both beams, thinning on beam 92 from three
+  // samples (212–214, all above 6 times blood) to two (211–212). So each beam must hold one run of at
+  // least two leaflet samples near there, every sample above 3 times blood and its core above the 5.5 the
+  // three samples cleared (10.7 and 7.7). The flanks read 3.7 and 3.9 (upstream's beam-91 flank 3.03): the
+  // floor keeps 1.8 dB of margin and still fails a flank sunk to 2.6 times blood. On beam 92 one sample of
+  // ventricular blood (213, 1.1 times) now lies between the run and its annulus (214): the blood wedge
+  // under the more open leaflet. The ring must stay within two samples of the run's end on both beams.
+  for (const line of [91, 92]) {
+    const section: number[] = [];
+    for (let sample = 209; sample <= 218; sample++)
+      if (out.structure[line * spec.samples + sample] === Structure.MitralPosterior) section.push(sample);
+    assert.ok(section.length >= 2 && section.at(-1)! - section[0]! + 1 === section.length,
+      `posterior leaflet section on beam ${line}: samples ${section.join(', ')}`);
+    const echoes = section.map(sample => out.amplitude[line * spec.samples + sample]! / medianBlood);
+    assert.ok(Math.min(...echoes) > 3,
+      `posterior insertion fades into ventricular blood on beam ${line}: ${echoes.join(', ')} times blood`);
+    assert.ok(Math.max(...echoes) > 5.5, `posterior leaflet core on beam ${line}: ${Math.max(...echoes)} times blood`);
+    const end = section.at(-1)!;
+    const ring = [end + 1, end + 2].find(
+      sample => out.structure[line * spec.samples + sample] === Structure.MitralAnnulus);
+    assert.ok(ring !== undefined, `posterior leaflet on beam ${line} no longer meets its annulus within two samples of ${end}`);
+  }
 });
 
 test('the calcified anterior mitral insertion stays visible in the registered oblique Rodero A2C beam', async () => {
@@ -215,8 +241,12 @@ test('the calcified anterior mitral insertion stays visible in the registered ob
   assert.ok(atrialBlood.length > 80);
   atrialBlood.sort((a, b) => a - b);
   const reference = atrialBlood[Math.floor(atrialBlood.length / 2)]!;
-  // Adjacent range gates hit the basal anterior leaflet and its native ring on both beams.
-  for (const [line, range] of [[80, 184], [81, 183]] as const) {
+  // Adjacent range gates hit the basal anterior leaflet and then its native ring. The cycle model's A
+  // crest and the early annular recoil now held at atrial onset leave the end-diastolic annulus this
+  // volume is fitted to 1 % of its excursion more apical, which moves the fit (its crux by 1 mm). Beam
+  // 80's pair, leaflet then ring before, now reads the leaflet twice (31 and 40 times blood), so the
+  // junction is checked on beams 79 and 81, where it also lay before, and beam 80 must stay as bright.
+  for (const [line, range] of [[79, 184], [81, 183]] as const) {
     const index = line * spec.samples + range;
     assert.equal(frame.structure[index], Structure.MitralAnterior);
     assert.equal(frame.structure[index + 1], Structure.MitralAnnulus);
@@ -224,6 +254,12 @@ test('the calcified anterior mitral insertion stays visible in the registered ob
       assert.ok(echo > 22 * reference, `weak mitral insertion on beam ${line}: ${echo / reference} times blood`);
     }
   }
+  const between = 80 * spec.samples + 184;
+  assert.equal(frame.structure[between], Structure.MitralAnterior);
+  const next = frame.structure[between + 1];
+  assert.ok(next === Structure.MitralAnterior || next === Structure.MitralAnnulus, `beam 80 leaves the apparatus: ${next}`);
+  for (const echo of [frame.amplitude[between]!, frame.amplitude[between + 1]!])
+    assert.ok(echo > 22 * reference, `weak mitral insertion on beam 80: ${echo / reference} times blood`);
 });
 
 test('chest-wall haze falls with delay and harmonic reception while retaining a deep echo', () => {

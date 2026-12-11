@@ -28,7 +28,7 @@ import {
 import { AtlasRenderer, AtlasRenderer as AtlasBackend } from '@/simulator/renderer/atlas/atlasRenderer';
 import { acquisitionFrameRate, cadenceHz } from '@/simulator/renderer/frameRate';
 import { createWebgl2Renderer, type Webgl2Renderer } from '@/simulator/renderer/gpu/webgl2Renderer';
-import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
+import { isStripModality } from '@/simulator/renderer/modality';
 import {
   applyConsole,
   createConsoleState,
@@ -75,7 +75,7 @@ import { ExperimentalLoaders } from './experimentalLoaders';
 import { FrameCompositor } from './frameCompositor';
 import { GPU_LOST, GpuRecovery, type GpuFactory } from './gpuRecovery';
 import { populateLvSegmentsFromStructure } from './lvSegmentPopulate';
-import { MMODE_TRACE_SHARE } from './mmodeStrip';
+import { MMODE_TRACE_SHARE, STRIP_TICK_HZ } from './mmodeStrip';
 import type {
   PhaseMarks,
   QualityTier,
@@ -488,8 +488,15 @@ export class SimulatorCore {
       this.clock.current.beatIndex,
       this.caseDef.seed,
     );
+    // the trace budget is a share of the step, which a strip takes at the 2D cadence or at the strip tick if faster
     if (isStrip)
-      this.strips.advance(dt, beam, spec, (MMODE_TRACE_SHARE * 1000) / fps, this.stripCtx());
+      this.strips.advance(
+        dt,
+        beam,
+        spec,
+        (MMODE_TRACE_SHARE * 1000) / Math.max(fps, STRIP_TICK_HZ),
+        this.stripCtx(),
+      );
     this.frameAccumulator += dt;
     const frameInterval = 1 / fps;
     this.frameIntervalS = frameInterval;
@@ -588,10 +595,11 @@ export class SimulatorCore {
 
   private acquisitionFps(): number {
     const inp = this.input;
+    // the 2D's share of the transmit time in this modality: the schedule the HUD's MI and TI are computed with
     return acquisitionFrameRate(
       inp.settings,
       inp.modality === 'color' ? inp.color : undefined,
-      isSpectralModality(inp.modality),
+      inp.modality,
     );
   }
 
@@ -798,6 +806,8 @@ export class SimulatorCore {
           frame: this.frame,
           display: this.display,
           settings: inp.settings,
+          // the hints name the 2D's own power control in PW, TDI and CW («Potencia 2D»)
+          modality: inp.modality,
           heartPose: scene.heartPose,
           windowAttenuation: scene.physics.windowAttenuation,
         }),

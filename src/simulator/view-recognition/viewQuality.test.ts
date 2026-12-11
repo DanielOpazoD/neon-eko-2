@@ -6,9 +6,18 @@ import { makeDifficultWindowTestCase } from '@/cases/testFixtures';
 import { baseInput } from '@/simulator/core/baseInput';
 import { REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
+import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
-import { expectedTransmission, windowFromSkin } from './viewQuality';
+import {
+  amplificationShortfallDb,
+  echoWeakeningPowerDb,
+  expectedTransmission,
+  gainHint,
+  powerDbText,
+  windowFromSkin,
+} from './viewQuality';
 
 describe('View recognition & canonical window classification', () => {
   it('classifies canonical acoustic skin coordinates into parasternal, apical, subcostal and suprasternal windows', () => {
@@ -170,6 +179,114 @@ describe('View recognition & canonical window classification', () => {
       );
     } finally {
       diffCore.dispose();
+    }
+  });
+
+  it('names the transmit power in the gain hint only when it weakened the echo, and keeps the gain hints at full power', () => {
+    const over = 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
+    const under = 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
+    // full power, or no power at all (older presets and sessions): nothing recorded, the hints read as before
+    const { powerDb: _absent, ...older } = DEFAULT_ACQUISITION;
+    for (const s of [{ ...DEFAULT_ACQUISITION, powerDb: 0 }, older]) {
+      const power = echoWeakeningPowerDb(s);
+      assert.equal(power, null);
+      assert.equal(gainHint(true, false, power), over);
+      assert.equal(gainHint(true, true, power), over);
+      assert.equal(gainHint(false, true, power), under);
+    }
+    // a saved report's analysis records no power either
+    assert.equal(gainHint(false, true, undefined), under);
+    // a lowered power that weakened the echo: a dark myocardium names it, a bright cavity alone stays too much gain
+    const low = { ...DEFAULT_ACQUISITION, powerDb: -10 };
+    assert.ok(bmodeEchoGain(low) < 1);
+    const power = echoWeakeningPowerDb(low);
+    assert.equal(power, -10);
+    assert.match(
+      gainHint(false, true, power),
+      /^Potencia reducida \(−10 dB\): .*Sube primero la ganancia o la TGC \(ALARA\); si sigue cerca del ruido, sube la potencia\.$/,
+    );
+    assert.match(gainHint(true, true, power), /^Potencia reducida \(−10 dB\): .*Sube la potencia y luego baja la ganancia\.$/);
+    assert.equal(gainHint(true, false, power), over);
+    // the console's power as the slider prints it, with the prose's decimal comma; clamped like the transmitter takes it
+    assert.equal(powerDbText(-6), '−6 dB');
+    assert.equal(powerDbText(-6.5), '−6,5 dB');
+    assert.equal(powerDbText(0), '0 dB');
+    assert.equal(echoWeakeningPowerDb({ ...DEFAULT_ACQUISITION, powerDb: -40 }), -20);
+    assert.equal(echoWeakeningPowerDb({ ...DEFAULT_ACQUISITION, powerDb: 3 }), null);
+  });
+
+  it('names the power only when its echo loss is a meaningful part of a dark image, beside the gain and the TGC', () => {
+    // the default console: harmonics, so a cut of N dB takes 2N dB off the echo; gain −3 dB, TGC flat
+    const s = (over: Partial<typeof DEFAULT_ACQUISITION>) => ({
+      ...DEFAULT_ACQUISITION,
+      tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
+      ...over,
+    });
+    const lossDb = (x: typeof DEFAULT_ACQUISITION) => -20 * Math.log10(bmodeEchoGain(x));
+    // how far gain and TGC sit below 0 dB, over the depth
+    assert.equal(amplificationShortfallDb(s({})), 3);
+    assert.equal(amplificationShortfallDb(s({ gainDb: 6, tgcDb: Array(8).fill(-12) })), 6);
+    assert.equal(amplificationShortfallDb(s({ gainDb: 10, tgcDb: Array(8).fill(-12) })), 2);
+    assert.equal(amplificationShortfallDb(s({ gainDb: 0 })), 0);
+    // far bands down 8 dB: none over the near 3/7 of the depth, 4 dB over the ramp's 1/7, 8 over the last 3/7
+    assert.ok(Math.abs(amplificationShortfallDb(s({ gainDb: 0, tgcDb: [0, 0, 0, 0, -8, -8, -8, -8] })) - 4) < 0.05);
+    // The finding: a 1 dB cut (2 dB of echo) beside a −20 or −12 dB gain, or a TGC at −12 under a +6 gain, was named
+    // as the cause of the dark image although the gain explains it; the echo was weaker, but trivially
+    for (const over of [{ gainDb: -20 }, { gainDb: -12 }, { gainDb: 6, tgcDb: Array(8).fill(-12) }]) {
+      const trivial = s({ ...over, powerDb: -1 });
+      assert.ok(bmodeEchoGain(trivial) < 1, 'the cut does weaken the echo');
+      assert.equal(echoWeakeningPowerDb(trivial), null, JSON.stringify(over));
+    }
+    // 3 dB of echo at least: a fundamental image names −3 dB and not −2 dB, at a gain that falls short of nothing
+    const fundamental = (powerDb: number) => s({ harmonics: false, gainDb: 6, powerDb });
+    assert.equal(echoWeakeningPowerDb(fundamental(-2)), null);
+    assert.equal(echoWeakeningPowerDb(fundamental(-3)), -3);
+    // and comparable to the gain and TGC shortfall, at least half of it: beside a −20 dB gain, 12 dB of echo (−6 dB)
+    // is named, 8 dB (−4 dB) is not
+    assert.equal(lossDb(s({ gainDb: -20, powerDb: -6 })).toFixed(6), '12.000000');
+    assert.equal(echoWeakeningPowerDb(s({ gainDb: -20, powerDb: -6 })), -6);
+    assert.equal(echoWeakeningPowerDb(s({ gainDb: -20, powerDb: -4 })), null);
+    assert.equal(echoWeakeningPowerDb(s({ gainDb: 6, tgcDb: Array(8).fill(-12), powerDb: -3 })), -3);
+    // at the default gain a 2 dB cut is already 4 dB of echo, more than the gain's 3 dB shortfall
+    assert.equal(echoWeakeningPowerDb(s({ powerDb: -2 })), -2);
+    // the hint follows: a trivial cut leaves the gain's word for word
+    assert.equal(
+      gainHint(false, true, echoWeakeningPowerDb(s({ gainDb: -20, powerDb: -1 }))),
+      'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.',
+    );
+  });
+
+  it('names «Potencia 2D» in PW, TDI and CW, where the Doppler beam has a power of its own', () => {
+    const over = 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
+    const under = 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
+    for (const modality of ['pw', 'tdi', 'cw'] as const) {
+      // the slider and the HUD say «Potencia 2D» / «Pot 2D»: raising «Potencia Doppler» does nothing for the walls
+      assert.equal(
+        gainHint(false, true, -10, modality),
+        'Potencia 2D reducida (−10 dB): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia 2D.',
+      );
+      assert.equal(
+        gainHint(true, true, -10, modality),
+        'Potencia 2D reducida (−10 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia 2D y luego baja la ganancia.',
+      );
+    }
+    // one «Potencia» drives 2D, M-mode and colour: the words are those of before
+    for (const modality of ['2d', 'm-mode', 'cmm', 'color', undefined] as const) {
+      assert.equal(
+        gainHint(false, true, -10, modality),
+        'Potencia reducida (−10 dB): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia.',
+      );
+      assert.equal(
+        gainHint(true, true, -10, modality),
+        'Potencia reducida (−10 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia y luego baja la ganancia.',
+      );
+    }
+    // at full power the hints are the gain's, word for word, in every modality
+    for (const modality of ['2d', 'm-mode', 'cmm', 'color', 'pw', 'tdi', 'cw', undefined] as const) {
+      assert.equal(gainHint(true, false, null, modality), over);
+      assert.equal(gainHint(true, true, null, modality), over);
+      assert.equal(gainHint(false, true, null, modality), under);
+      assert.equal(gainHint(true, false, -10, modality), over);
     }
   });
 
