@@ -11,7 +11,7 @@ import {
 import { useShallow } from 'zustand/shallow';
 import { useHudStore, useSimStore } from './store';
 import { frameOfSession } from './store/helpers';
-import { modePolicy, screenInMode } from './modePolicy';
+import { modePolicy, railStripShowsScore, screenInMode, showsExamNotice } from './modePolicy';
 import { correctedImpressionScore } from './examSummary';
 import { useSimulation } from './useSimulation';
 import { useShortcuts } from './shortcuts';
@@ -92,6 +92,7 @@ export function App() {
     })),
   );
   const mode = useSimStore((s) => s.mode);
+  const examNotice = useSimStore(showsExamNotice);
   const error = useSimStore((s) => s.error);
   const spectral = useSimStore(
     useShallow((s) => ({
@@ -277,7 +278,7 @@ export function App() {
               data-tip={
                 ui.railMini
                   ? 'Expandir el torso 3D y la guía'
-                  : 'Colapsar a una tira con la puntuación'
+                  : 'Colapsar el torso 3D y la guía'
               }
             >
               <span
@@ -349,9 +350,9 @@ export function App() {
             {ui.railMini && <RailMini />}
           </div>
           <div className="center">
-            {/* the exam notice sits over the image, where it is never silently lost — the E2E flow caught it hidden
-                in the rail after commit 93d30b0; the rail keeps no guide in the exam (decision 256) */}
-            {mode === 'exam' && (
+            {/* the exam notice sits over the image, where it is never silently lost; the rail keeps no guide in the
+                exam (decision 256). Only while the exam runs: a finished one would keep a stale notice */}
+            {examNotice && (
               <Suspense fallback={null}>
                 <ExamNotice />
               </Suspense>
@@ -407,8 +408,10 @@ function usePageVisible(): boolean {
   return useSyncExternalStore(onVisibility, () => !document.hidden);
 }
 
-/** The view score beside the guide's header, so it is glanceable while the guide is closed. */
-/** Collapsed left rail: the view score stays glanceable while torso and guidance are tucked away. */
+/**
+ * Collapsed left rail: a strip with the expander. It shows the view score only while the image's HUD, which already
+ * shows it beside the view, is hidden.
+ */
 function RailMini() {
   const { score, bestViewName } = useHudStore(
     useShallow((h) => ({
@@ -416,8 +419,8 @@ function RailMini() {
       bestViewName: h.hud?.view?.bestViewName ?? '',
     })),
   );
-  const mode = useSimStore((s) => s.mode);
-  if (!modePolicy(mode).hintsEnabled || score === null) return <div className="rail-strip" />;
+  const showsScore = useSimStore((s) => railStripShowsScore(s.mode, s.ui.showHud));
+  if (!showsScore || score === null) return <div className="rail-strip" />;
   const color = score >= 75 ? 'var(--ok)' : score >= 50 ? 'var(--warn)' : 'var(--bad)';
   return (
     <div className="rail-strip">
