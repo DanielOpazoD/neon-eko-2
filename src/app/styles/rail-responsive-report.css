@@ -236,6 +236,12 @@
   background: rgba(56, 189, 248, 0.24);
   color: #e0f2fe;
 }
+/* the 240–264 px rails leave no room for the three-word pill beside the dial: the dial steps down under it */
+@media (min-width: 1041px) and (max-width: 1535px) {
+  .torso-tools {
+    top: 74px;
+  }
+}
 .torso-3d canvas {
   touch-action: none;
 }

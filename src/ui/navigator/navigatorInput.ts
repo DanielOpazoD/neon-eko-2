@@ -24,7 +24,7 @@ export interface NavigatorInputContext {
   camera: THREE.PerspectiveCamera;
   rig: NavigatorCameraRig;
   /** What a drag on the torso does, read at each pointer event. */
-  dragAction: { readonly current: 'probe' | 'camera' };
+  dragAction: { readonly current: DragAction };
   /** The orientation marker on the probe: a drag that starts on it rotates the probe. */
   marker: THREE.Object3D;
   /** The whole probe (head, handle, cable): a drag that starts on it slides the probe without a jump. */
@@ -39,6 +39,33 @@ export interface NavigatorInputContext {
     skeleton: THREE.Group | null;
     ghost: THREE.Group | null;
   };
+}
+
+/** What a drag on the torso does: slide the probe, angle it in place («Ángulo»), or orbit the camera. */
+export type DragAction = 'probe' | 'angle' | 'camera';
+
+/** How far (px) an «Ángulo» drag travels before it commits to one axis, so tilt and rock never mix by accident. */
+export const ANGLE_LOCK_PX = 6;
+
+/**
+ * The axis an «Ángulo» drag commits to after a travel of (`dx`, `dy`) px from the press: none until it has gone
+ * ANGLE_LOCK_PX, then the dominant one (vertical tilts the plane, horizontal rocks it).
+ */
+export function angleDragAxis(dx: number, dy: number): 'tilt' | 'rock' | null {
+  if (Math.hypot(dx, dy) < ANGLE_LOCK_PX) return null;
+  return Math.abs(dy) > Math.abs(dx) ? 'tilt' : 'rock';
+}
+
+/**
+ * The probe change for a drag of (`dx`, `dy`) px on one axis, 0.3° per px with the signs of the keys: up tilts like
+ * Alt+↑ (+), right rocks like Alt+→ (+). Shift- and Alt-drags and the «Ángulo» mode all use it.
+ */
+export function angleFromDrag(
+  dx: number,
+  dy: number,
+  axis: 'tilt' | 'rock',
+): { tiltDeg: number } | { rockDeg: number } {
+  return axis === 'tilt' ? { tiltDeg: -dy * 0.3 } : { rockDeg: dx * 0.3 };
 }
 
 /** A point on the anterior skin, in the probe's (u, v) coordinates (cm). */
@@ -59,10 +86,11 @@ export function grabSlideTarget(u0: number, v0: number, p0: SkinPick, p: SkinPic
 
 /**
  * The pointer on the 3D navigator: a drag slides the probe over the skin (by the hand's travel when it starts on
- * the probe itself, else to the point pressed), rocks it (Shift), tilts it (Alt), rotates it (from the orientation
- * marker) or orbits the camera (right button, camera mode, or frozen); the wheel rotates the probe or zooms; a click in
- * review mode marks the model (decision 135); and the hover names the LV segment under the pointer (decision 153).
- * Returns the cleanup that removes the listeners and the tooltip.
+ * the probe itself, else to the point pressed), rocks it (Shift), tilts it (Alt), tilts or rocks it along the axis it
+ * takes first («Ángulo» mode), rotates it (from the orientation marker) or orbits the camera (right button, camera
+ * mode, or frozen); the wheel rotates the probe or zooms; a click in review mode marks the model (decision 135); and
+ * the hover names the LV segment under the pointer (decision 153). Returns the cleanup that removes the listeners and
+ * the tooltip.
  */
 export function attachNavigatorInput({
   el,
@@ -79,7 +107,7 @@ export function attachNavigatorInput({
   const raycaster = new THREE.Raycaster();
   const mouse = new THREE.Vector2();
   let drag: {
-    mode: 'slide' | 'rock' | 'tilt' | 'orbit' | 'rotate' | null;
+    mode: 'slide' | 'angle' | 'rock' | 'tilt' | 'orbit' | 'rotate' | null;
     x: number;
     y: number;
     cx: number;
@@ -194,6 +222,12 @@ export function attachNavigatorInput({
       return;
     }
     if (useHudStore.getState().hud?.frozen) return;
+    if (dragAction.current === 'angle') {
+      // «Ángulo»: the probe stays put and the drag tilts or rocks it (Shift and Alt still pick the axis outright)
+      const mode = e.shiftKey ? 'rock' : e.altKey ? 'tilt' : 'angle';
+      drag = { mode, x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
+      return;
+    }
     raycaster.setFromCamera(mouse, camera);
     if (raycaster.intersectObject(marker, true).length > 0) {
       const c = probeScreenCenter(r);
@@ -223,6 +257,12 @@ export function attachNavigatorInput({
     if (!drag.mode || e.pointerId !== activePointer) return;
     const dx = e.clientX - drag.x,
       dy = e.clientY - drag.y;
+    if (drag.mode === 'angle') {
+      // nothing moves until the drag commits to an axis; then the travel from the press counts on that axis alone
+      const axis = angleDragAxis(dx, dy);
+      if (!axis) return;
+      drag = { ...drag, mode: axis };
+    }
     if (drag.mode === 'slide') {
       const p = pickSkin(e);
       if (!p) return;
@@ -241,11 +281,8 @@ export function attachNavigatorInput({
       const dth = (Math.atan2(cross, dot) * 180) / Math.PI;
       if (Number.isFinite(dth)) useSimStore.getState().nudgeProbe({ rotationDeg: dth });
       drag = { ...drag, x: e.clientX, y: e.clientY };
-    } else if (drag.mode === 'rock') {
-      useSimStore.getState().nudgeProbe({ rockDeg: dx * 0.3 });
-      drag = { ...drag, x: e.clientX, y: e.clientY };
-    } else if (drag.mode === 'tilt') {
-      useSimStore.getState().nudgeProbe({ tiltDeg: -dy * 0.3 });
+    } else if (drag.mode === 'rock' || drag.mode === 'tilt') {
+      useSimStore.getState().nudgeProbe(angleFromDrag(dx, dy, drag.mode));
       drag = { ...drag, x: e.clientX, y: e.clientY };
     } else if (drag.mode === 'orbit') {
       rig.orbit.az += dx * 0.006;

@@ -9,8 +9,14 @@ import { baseInput } from '@/simulator/core/baseInput';
 import { poseFromControl } from '@/simulator/probe/pose';
 import { canonicalControl, VIEW_TARGETS } from '@/simulator/windows/viewTargets';
 import { buildSkin } from './navigatorBody';
-import { createCameraRig } from './navigatorCamera';
-import { attachNavigatorInput, grabSlideTarget } from './navigatorInput';
+import { createCameraRig, type NavigatorCameraRig } from './navigatorCamera';
+import {
+  ANGLE_LOCK_PX,
+  angleDragAxis,
+  angleFromDrag,
+  attachNavigatorInput,
+  grabSlideTarget,
+} from './navigatorInput';
 import type { HeartMeshes } from './navigatorHeart';
 import { buildProbe } from './navigatorProbe';
 
@@ -143,6 +149,95 @@ describe('grabbing the probe on the 3D navigator', () => {
       const placed = useSimStore.getState().probe;
       assert.ok(Math.hypot(placed.u - plax.u, placed.v - plax.v) < 0.5, JSON.stringify(placed));
       pointer(window, 'pointerup', skinPress);
+    } finally {
+      detach();
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
+
+describe('«Ángulo» drag mode on the 3D navigator', () => {
+  it('commits to the dominant axis only once the drag has travelled 6 px', () => {
+    assert.equal(ANGLE_LOCK_PX, 6);
+    assert.equal(angleDragAxis(0, 0), null);
+    assert.equal(angleDragAxis(4, -4), null); // 5.7 px: not yet
+    assert.equal(angleDragAxis(2, 6), 'tilt');
+    assert.equal(angleDragAxis(-2, -6), 'tilt');
+    assert.equal(angleDragAxis(-6, 1), 'rock');
+    assert.equal(angleDragAxis(7, -3), 'rock');
+  });
+
+  it('tilts and rocks with the signs of Alt+↑ and Alt+→, 10 px per 3° key step', () => {
+    assert.deepEqual(angleFromDrag(0, -10, 'tilt'), { tiltDeg: 3 }); // up = Alt+↑
+    assert.deepEqual(angleFromDrag(10, 0, 'rock'), { rockDeg: 3 }); // right = Alt+→
+    // the axis not committed to is ignored
+    assert.deepEqual(angleFromDrag(4, 10, 'tilt'), { tiltDeg: -3 });
+    assert.deepEqual(angleFromDrag(-10, 4, 'rock'), { rockDeg: -3 });
+  });
+
+  it('a drag keeps the probe in place and tilts or rocks it along the first axis it takes', () => {
+    const fakeEl = () => {
+      const children: unknown[] = [];
+      return { children, style: {}, setAttribute: () => {}, append: (...c: unknown[]) => children.push(...c) };
+    };
+    const dom = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      setPointerCapture: () => {},
+    });
+    Object.assign(globalThis, { window: new EventTarget(), document: { createElement: fakeEl } });
+    const detach = attachNavigatorInput({
+      el: { appendChild: () => {}, removeChild: () => {} } as unknown as HTMLDivElement,
+      dom: dom as unknown as HTMLCanvasElement,
+      camera: new THREE.PerspectiveCamera(35, 1, 1, 300),
+      rig: {} as unknown as NavigatorCameraRig, // an «Ángulo» drag never moves the camera
+      dragAction: { current: 'angle' },
+      marker: new THREE.Object3D(),
+      probe: new THREE.Object3D(),
+      heart: { meshByGroup: new Map(), lvSegmentsByGeom: new Map() } as unknown as HeartMeshes,
+      cutPlane: new THREE.Plane(),
+      body: () => ({ thorax: null, heartFrame: null, skin: null, skeleton: null, ghost: null }),
+    });
+    const at = (target: EventTarget, type: string, x: number, y: number) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type), {
+          clientX: x,
+          clientY: y,
+          isPrimary: true,
+          pointerId: 1,
+          button: 0,
+          shiftKey: false,
+          altKey: false,
+        }),
+      );
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+    try {
+      useSimStore.setState({
+        probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
+        presetAnim: null,
+      });
+      const p0 = useSimStore.getState().probe;
+      at(dom, 'pointerdown', 200, 200);
+      assert.equal(useSimStore.getState().probe, p0, 'the press does not move the probe');
+      at(window, 'pointermove', 203, 204); // 5 px: no axis yet, nothing moves
+      assert.equal(useSimStore.getState().probe, p0);
+      at(window, 'pointermove', 203, 220); // 20 px down: the plane tilts by the whole travel, the 3 px aside do not rock
+      let p = useSimStore.getState().probe;
+      assert.ok(near(p.tiltDeg, p0.tiltDeg - 6), `tilt ${p.tiltDeg}`);
+      assert.equal(p.rockDeg, p0.rockDeg);
+      // then sideways: the drag stays a tilt
+      at(window, 'pointermove', 243, 220);
+      p = useSimStore.getState().probe;
+      assert.ok(near(p.tiltDeg, p0.tiltDeg - 6) && p.rockDeg === p0.rockDeg, JSON.stringify(p));
+      at(window, 'pointerup', 243, 220);
+      // a new drag that goes sideways first rocks: 10 px right is one Alt+→ step
+      at(dom, 'pointerdown', 100, 100);
+      at(window, 'pointermove', 110, 101);
+      at(window, 'pointerup', 110, 101);
+      p = useSimStore.getState().probe;
+      assert.ok(near(p.rockDeg, p0.rockDeg + 3) && near(p.tiltDeg, p0.tiltDeg - 6), JSON.stringify(p));
+      // the probe never left its place on the skin nor turned
+      assert.deepEqual([p.u, p.v, p.rotationDeg], [p0.u, p0.v, p0.rotationDeg]);
     } finally {
       detach();
       Reflect.deleteProperty(globalThis, 'window');

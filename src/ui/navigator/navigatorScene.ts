@@ -39,7 +39,7 @@ import {
   type NavigatorZoom,
 } from './navigatorCamera';
 import { createHeartMeshes } from './navigatorHeart';
-import { attachNavigatorInput } from './navigatorInput';
+import { attachNavigatorInput, type DragAction } from './navigatorInput';
 import { buildProbe, updateFan } from './navigatorProbe';
 import { createReviewMarkers } from './navigatorReview';
 import { anteriorLiftAt } from './thoraxClearance';
@@ -51,7 +51,7 @@ export interface NavigatorSceneOptions {
   caseId: string;
   patient: PatientState;
   /** What a drag on the torso does, read at each pointer event. */
-  dragAction: { readonly current: 'probe' | 'camera' };
+  dragAction: { readonly current: DragAction };
   /** Filled with the camera controls once the scene is up, for the component's buttons. */
   zoom: { current: NavigatorZoom | null };
   /** Where the camera stood when the last scene was torn down; the next one starts there. */
@@ -349,9 +349,9 @@ export function mountNavigatorScene(
     badgeLayer.style.display = visible ? 'block' : 'none';
     if (!visible || !badgeEls.length || lastW <= 0 || lastH <= 0) return;
     const padX = 6;
-    const topSafeY = 44; // clears top-left Sonda|Cámara pill
+    const topSafeY = 44; // clears the top-left drag-mode pill (Sonda · Ángulo · Cámara)
     const dialSafeLeft = lastW - 96; // clears top-right RotationDial
-    const dialSafeBottom = 94;
+    const dialSafeBottom = 104; // the dial sits lower in a narrow rail, below the pill (rail-responsive-report.css)
 
     for (const item of badgeEls) {
       const a = item.anchor;
