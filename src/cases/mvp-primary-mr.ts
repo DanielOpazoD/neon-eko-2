@@ -56,7 +56,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
   hemodynamics: {
     systolicBpMmHg: 125,
     diastolicBpMmHg: 72,
-    rapMmHg: 5,
+    rapMmHg: 3,
     paspMmHg: 42,
     avEffectiveAreaCm2: 3.0,
     trPresent: true,

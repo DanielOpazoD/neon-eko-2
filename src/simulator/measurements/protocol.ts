@@ -386,8 +386,9 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales: marca el pico de la onda E.',
-    truth: (t) => t.mitral.ePeakMps,
+      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales: marca el pico de la onda E en espiración.',
+    // end-expiratory E (ASE): in free breathing the mean of all beats failed a correct expiratory E in tamponade (−18 %)
+    truth: (t) => t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps,
     tolerancePct: 8,
     referenceIds: ['ase-eacvi-diastolic-2016'],
     group: 'diastole',

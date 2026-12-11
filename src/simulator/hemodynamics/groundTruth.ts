@@ -126,7 +126,13 @@ export interface StructuredEchoTruth {
     velocityRatio: number;
   };
   mitral: {
+    /** Mean E of the beats shown: in free breathing it averages inspiratory and expiratory beats. */
     ePeakMps: number;
+    /**
+     * E at end-expiration, where the ASE measures the inflow: the value without breathing, whatever the respiration mode.
+     * The scored truth of `mitral-e`. Optional for archived reports predating it.
+     */
+    ePeakEndExpiratoryMps?: number;
     aPeakMps: number;
     eOverA: number | null;
     decelerationTimeMs: number;
@@ -618,6 +624,9 @@ export function computeGroundTruth(
     },
     mitral: {
       ePeakMps: m.ePeakMps,
+      // in free breathing the mean E sits 8 % (normal) to 18 % (tamponade) below the end-expiratory beat, so a correct
+      // expiratory E failed the score and the score changed with the respiration mode
+      ePeakEndExpiratoryMps: breathing ? ensembleMetrics(c, t, lvotArea, false).ePeakMps : m.ePeakMps,
       aPeakMps: m.aPeakMps,
       eOverA,
       decelerationTimeMs: c.physiology.decelerationTimeMs,

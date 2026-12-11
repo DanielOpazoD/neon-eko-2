@@ -68,7 +68,7 @@ export const mitralStenosisSevereCase: CaseDefinitionInput = {
   hemodynamics: {
     systolicBpMmHg: 114,
     diastolicBpMmHg: 72,
-    rapMmHg: 5,
+    rapMmHg: 3,
     paspMmHg: 52,
     avEffectiveAreaCm2: 2.8,
     mvEffectiveAreaCm2: 1.1,
@@ -124,7 +124,7 @@ export const mitralStenosisSevereCase: CaseDefinitionInput = {
   ],
   impressionTruth: [
     'Estenosis mitral reumática severa (AVM ≈ 1,10 cm², PHT ≈ 200 ms, velocidad transmitral E ≈ 2,0 m/s) con valvas engrosadas y apertura restringida.',
-    'Aurícula izquierda severamente dilatada e hipertensión pulmonar poscapilar secundaria (IT ≈ 3,4 m/s, PSVD estimada ≈ 52 mmHg).',
+    'Aurícula izquierda severamente dilatada e hipertensión pulmonar poscapilar secundaria (IT ≈ 3,5 m/s, PSVD estimada ≈ 52 mmHg).',
     'Ventrículo izquierdo de dimensiones y función sistólica conservadas; el algoritmo convencional de función diastólica no aplica por la estenosis mitral.',
   ],
   expectedDeviations: ['la-ap', 'lavi', 'la-ao', 'pa-trunk'],

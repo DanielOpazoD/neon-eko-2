@@ -48,7 +48,7 @@ export const hfrefSevereMrCase: CaseDefinitionInput = {
     tapseCm: 1.6,
     ePeakMps: 0.95,
     aPeakMps: 0.4,
-    decelerationTimeMs: 140,
+    decelerationTimeMs: 120,
     ivrtMs: 60,
     ePrimeSeptalCmps: 4,
     ePrimeLateralCmps: 5,

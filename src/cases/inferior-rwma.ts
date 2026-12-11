@@ -44,8 +44,8 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
     aPeakMps: 0.75,
     decelerationTimeMs: 215,
     ivrtMs: 95,
-    ePrimeSeptalCmps: 6,
-    ePrimeLateralCmps: 8,
+    ePrimeSeptalCmps: 5.5,
+    ePrimeLateralCmps: 7,
   },
   hemodynamics: {
     ...normalExcellentCase.hemodynamics,
@@ -58,7 +58,7 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
   learningObjectives: [
     'Identificar acinesia de los segmentos inferior e inferolateral en PSAX papilar, A2C y A3C usando el modelo de 17 segmentos.',
     'Estimar la FEVI por Simpson biplano cuando la disfunción es regional (la FE global subestima la magnitud del daño).',
-    'Reconocer el patrón de alteración de la relajación (E/A < 0,8) asociado.',
+    'Reconocer el patrón de alteración de la relajación (E/A < 1, e′ reducida) asociado.',
   ],
   requiredViews: [
     { viewId: 'plax', minScore: 65 },

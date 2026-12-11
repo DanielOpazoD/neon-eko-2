@@ -115,6 +115,27 @@ describe('matching measurements with the model truth', () => {
     assert.equal(row.deviation, '+10 %');
   });
 
+  it('scores the mitral E against its end-expiratory value, whatever the respiration mode', () => {
+    // ASE measures the inflow at end-expiration. In free breathing the tamponade's mean E (0.62) sits 18 % under its
+    // expiratory beat (0.75): a correct expiratory E failed by +21 %, and the score changed with the mode at scoring time
+    const tamp = loadCaseById('pericardial-effusion-tamponade');
+    const fixed = computeGroundTruth(tamp);
+    const free = computeGroundTruth(tamp, undefined, { breathing: true });
+    assert.ok(free.mitral.ePeakMps < fixed.mitral.ePeakMps * 0.85, 'the free-breathing mean E falls');
+    assert.equal(free.mitral.ePeakEndExpiratoryMps, fixed.mitral.ePeakMps);
+    const e = (value: number) =>
+      measurement({ kind: 'velocity', value, units: 'm/s', modality: 'pw', measurementId: 'mitral-e' });
+    const row = (t: typeof fixed, value: number) =>
+      scoreMeasurements(tamp, t, [e(value)]).rows.find((r) => r.measurementId === 'mitral-e')!;
+    for (const t of [fixed, free]) {
+      const expiratory = row(t, 0.75);
+      assert.equal(expiratory.truth, fixed.mitral.ePeakMps);
+      assert.equal(expiratory.points, 100, expiratory.comment);
+      // the inspiratory beat (−35 %) is not the E the case asks for
+      assert.ok(row(t, 0.49).points < 100);
+    }
+  });
+
   it('gives a free measurement no truth to compare with: it records no structure', () => {
     const t = computeGroundTruth(loadCaseById('normal-excellent-window'));
     const free = [

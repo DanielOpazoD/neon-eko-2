@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import type { CaseDefinition } from '@/cases/schema';
 import { makeAfTestCase } from '@/cases/testFixtures';
+import { modelDiastolicAssessment } from '@/education/modelInterpretation';
+import { rightAtrialPressure } from '@/education/report';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { measureModel } from '@/simulator/anatomy/measureModel';
 import { computeGroundTruth, type StructuredEchoTruth } from './groundTruth';
@@ -52,6 +54,17 @@ test('all clinical cases produce finite, physiologically consistent hemodynamic 
   }
 });
 
+test('every case declares the right atrial pressure its inferior vena cava gives by the ASE rule', () => {
+  // the report estimates RAP from the cava the learner measures: MVP and MS declared 5 and the tamponade 16 behind cavas
+  // that read 3 and 15, so the learner's RVSP disagreed with the case's own TR and text
+  for (const input of CASE_INPUTS) {
+    const c = loadCaseById(input.id);
+    const { diameterCm, collapsePct } = c.anatomy.ivc;
+    const rule = rightAtrialPressure(diameterCm, diameterCm * (1 - collapsePct / 100));
+    assert.equal(c.hemodynamics.rapMmHg, rule.rapMmHg, `${input.id}: declared RAP vs ${rule.basis}`);
+  }
+});
+
 test('clinical pathology invariants hold across severity tiers and hemodynamic phenotypes', () => {
   const normal = truthFor('normal-excellent');
   const sevAs = truthFor('aortic-stenosis-severe');
@@ -81,6 +94,8 @@ test('clinical pathology invariants hold across severity tiers and hemodynamic p
     sevAs.aorticValve.effectiveAreaCm2 <= 1.0,
     `severe AS AVA=${sevAs.aorticValve.effectiveAreaCm2}`,
   );
+  // its expected «HP probable» rests on TR > 2.9 m/s: at 2.96 the auto CW (about 0.08 under) fell below the cut-off
+  assert.ok(sevAs.rightHeart.trVmaxMps! >= 3.05, `severe AS TR=${sevAs.rightHeart.trVmaxMps}`);
 
   // HFrEF + functional secondary MR (EROA >= 0.20) vs primary MVP severe MR (EROA >= 0.40)
   assert.ok(hfrefMr.lv.efPct <= 35, `HFrEF EF=${hfrefMr.lv.efPct}`);
@@ -111,6 +126,8 @@ test('clinical pathology invariants hold across severity tiers and hemodynamic p
   // Inferior RWMA has regional abnormal segments & WMSI > 1
   assert.ok(rwma.wallMotion.abnormalSegments.length >= 2);
   assert.ok(rwma.wallMotion.wmsi > 1.05);
+  // the impaired relaxation its text teaches: e′ 6/8 sat on the age-58 limits and read normal
+  assert.equal(modelDiastolicAssessment(rwma).reducedRelaxation, true);
 
   // Severe chronic AR: wide pulse pressure, severe EROA/RVol/RF/PHT, eccentric compensated LV, no AS
   const sevAr = truthFor('aortic-regurgitation-severe');

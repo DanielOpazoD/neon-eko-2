@@ -3,7 +3,7 @@ import { normalExcellentCase } from './normal-excellent';
 
 /**
  * Case 13 — Chronic severe aortic regurgitation with aortic root dilation and compensated eccentric LV
- * volume overload: wide pulse pressure (152/48 mmHg), EROA 0.45 cm², steep PHT 185 ms, RVol > 60 mL,
+ * volume overload: wide pulse pressure (152/48 mmHg), EROA 0.47 cm², steep PHT 185 ms, RVol > 60 mL,
  * RF > 50 %, holodiastolic flow reversal in the descending thoracic aorta, and preserved LVEF.
  */
 export const aorticRegurgitationSevereCase: CaseDefinitionInput = {
@@ -100,7 +100,7 @@ export const aorticRegurgitationSevereCase: CaseDefinitionInput = {
   ],
   impressionTruth: [
     'Insuficiencia aórtica crónica severa (ORE ≈ 0,47 cm², PHT ≈ 185 ms, volumen regurgitante > 60 mL, fracción regurgitante > 50 %) con inversión holodiastólica en la aorta descendente.',
-    'Ventrículo izquierdo dilatado por sobrecarga crónica de volumen con fracción de eyección conservada (FEVI ≈ 58 %).',
+    'Ventrículo izquierdo dilatado por sobrecarga crónica de volumen con fracción de eyección conservada (FEVI ≈ 56 %).',
     'Dilatación de la raíz aórtica y aorta ascendente sin estenosis aórtica significativa.',
   ],
   expectedDeviations: [
