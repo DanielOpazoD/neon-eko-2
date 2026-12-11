@@ -88,6 +88,24 @@ export function polarToPixel(
   return { x: m.apexX + dx, y: m.apexY + dy };
 }
 
+/**
+ * The orientation marker beside the apex shows the side of the image the probe's index mark points to: the +lateral side
+ * (θ > 0), screen right, and screen left once «Invertir izq/der» mirrors the image, as `polarToPixel` maps it. It was
+ * drawn on the right whatever the setting, so with the image inverted it pointed at the side opposite the notch, which is
+ * the one thing it is there to tell. Its location follows the probe index across windows. Shared by the image overlay
+ * and the cut map, so both put the dot on the same side.
+ */
+export function orientationMarker(m: SectorMapping): {
+  x: number;
+  y: number;
+} {
+  const side = m.invertLR ? -1 : 1;
+  return {
+    x: m.apexX + 16 * side,
+    y: Math.max(14, m.apexY + 4),
+  };
+}
+
 export interface ScanLut {
   key: string;
   idx: Int32Array; // polar index of the (l0,s0) corner, −1 outside the sector

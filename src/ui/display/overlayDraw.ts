@@ -20,7 +20,7 @@ import {
   MODALITIES,
 } from '@/simulator/renderer/modality';
 import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
-import { polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
+import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import { canvasFont } from '../canvasFonts';
 import { ecgLayoutOf, ecgTracePoints, ecgX } from '../ecgTrace';
 import { drawColorBar } from './colorBarOverlay';
@@ -55,22 +55,8 @@ export function markerScreenPosition(
   return reprojectGeometry([{ x: mk.x, y: mk.y }], mk.captureSector, m)[0] ?? { x: mk.x, y: mk.y };
 }
 
-/**
- * The orientation marker beside the apex shows the side of the image the probe's index mark points to: the +lateral side
- * (θ > 0), screen right, and screen left once «Invertir izq/der» mirrors the image, as `polarToPixel` maps it. It was
- * drawn on the right whatever the setting, so with the image inverted it pointed at the side opposite the notch, which is
- * the one thing it is there to tell. Its location follows the probe index across windows.
- */
-export function orientationMarker(m: SectorMapping): {
-  x: number;
-  y: number;
-} {
-  const side = m.invertLR ? -1 : 1;
-  return {
-    x: m.apexX + 16 * side,
-    y: Math.max(14, m.apexY + 4),
-  };
-}
+/** The probe-index dot's place on a sector (shared with the cut map; kept exported here for existing importers). */
+export { orientationMarker };
 
 export interface SpectralAxisTick {
   valueMps: number;

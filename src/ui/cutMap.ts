@@ -1,6 +1,8 @@
 import { Structure } from '@/simulator/anatomy/tissue';
 import { IMAGE_ANATOMY_LABELS, STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
-import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import type { FrameAcquisition } from '@/simulator/core/protocol';
+import { MODALITIES } from '@/simulator/renderer/modality';
+import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 
 /**
  * The cut map: the structures the imaging plane passes through, drawn as a colour-coded sector from the
@@ -403,6 +405,83 @@ export function labelsOnCurrentSection(
     if (anchor) placed.push(anchor);
   }
   return withoutOverlaps(placed, measure);
+}
+
+export interface MapPoint {
+  x: number;
+  y: number;
+}
+
+export interface MapSegment {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** The acquisition controls the beam marks are drawn from: the displayed frame's, never the live console's. */
+export type BeamAcquisition = Pick<
+  FrameAcquisition,
+  'modality' | 'cursorThetaRad' | 'gateDepthCm' | 'spectral' | 'color'
+>;
+
+/**
+ * The marks the image overlay draws on the beam, placed on the cut map: where the M-mode or Doppler cursor runs, where
+ * the PW/TDI sample volume sits, where the colour box lies and which side the probe index points to, so the learner
+ * sees which structure they fall on. Map pixels, from the map's own `SectorMapping`.
+ */
+export interface BeamMarks {
+  /** The probe-index dot beside the apex, on the side the image puts it. */
+  dot: MapPoint;
+  /** The strip cursor from 0.3 cm to the bottom of the sector (M-mode, CMM, PW, CW, TDI), as on the image. */
+  line: (MapSegment & { kind: 'm-mode' | 'spectral' }) | null;
+  /** The PW/TDI sample volume: one bar across the beam at each end. CW has none: it integrates the whole line. */
+  gate: MapSegment[];
+  /** The colour box outline, closed (the last point repeats the first). Colour mode only, as on the image. */
+  box: MapPoint[] | null;
+}
+
+/**
+ * Half-length of a gate bar across the beam. The usual 0.4 cm gate is ~5 px along the beam on the map, so bars wider
+ * than that read as a gate and not as a dot.
+ */
+export const GATE_BAR_HALF_PX = 5;
+/** Points per arc of the colour box outline (the image's `drawArcBox` uses as many). */
+const BOX_ARC_STEPS = 16;
+
+export function beamMarks(m: SectorMapping, acq: BeamAcquisition | undefined): BeamMarks {
+  const marks: BeamMarks = { dot: orientationMarker(m), line: null, gate: [], box: null };
+  if (!acq) return marks;
+  const mode = MODALITIES[acq.modality];
+  if (!mode) return marks;
+  const th = acq.cursorThetaRad;
+  if (mode.strip && Number.isFinite(th)) {
+    const a = polarToPixel(m, 0.3, th);
+    const b = polarToPixel(m, m.depthCm, th);
+    marks.line = { x0: a.x, y0: a.y, x1: b.x, y1: b.y, kind: mode.strip };
+    const half = acq.spectral.gateLengthCm / 2;
+    if (mode.gate && Number.isFinite(acq.gateDepthCm) && Number.isFinite(half)) {
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const nx = (-(b.y - a.y) / len) * GATE_BAR_HALF_PX;
+      const ny = ((b.x - a.x) / len) * GATE_BAR_HALF_PX;
+      for (const r of [acq.gateDepthCm - half, acq.gateDepthCm + half]) {
+        const g = polarToPixel(m, r, th);
+        marks.gate.push({ x0: g.x - nx, y0: g.y - ny, x1: g.x + nx, y1: g.y + ny });
+      }
+    }
+  } else if (mode.colorField && !mode.strip) {
+    const { boxThetaMinRad: t0, boxThetaMaxRad: t1, boxRMinCm: r0, boxRMaxCm: r1 } = acq.color;
+    if ([t0, t1, r0, r1].every(Number.isFinite)) {
+      const box: MapPoint[] = [];
+      for (let i = 0; i <= BOX_ARC_STEPS; i++)
+        box.push(polarToPixel(m, r0, t0 + ((t1 - t0) * i) / BOX_ARC_STEPS));
+      for (let i = BOX_ARC_STEPS; i >= 0; i--)
+        box.push(polarToPixel(m, r1, t0 + ((t1 - t0) * i) / BOX_ARC_STEPS));
+      box.push(box[0]!);
+      marks.box = box;
+    }
+  }
+  return marks;
 }
 
 /**

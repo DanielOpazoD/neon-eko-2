@@ -12,6 +12,8 @@ import {
 import type { SimOutput } from '@/simulator/core/protocol';
 import { computeSectorMapping, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import {
+  beamMarks,
+  type BeamMarks,
   computeStructureStats,
   CUT_AIR_SHADOW,
   CutMapPainter,
@@ -39,7 +41,8 @@ if (typeof document !== 'undefined' && 'fonts' in document)
  * Second view of the navigator (decision 141): the imaging plane as a colour-coded map of the structures it
  * passes through, scan-converted from the structure map of the frame on screen. It is the same plane as the
  * image by construction (same beam, phase, sector, depth and left–right convention), drawn in the model's
- * colours with the names of the regions the plane cuts and a depth ruler. Hovering names the structure under
+ * colours with the names of the regions the plane cuts and a depth ruler, and the image's beam marks (M/Doppler cursor,
+ * sample volume, colour box, index dot) so the learner sees what they fall on. Hovering names the structure under
  * the cursor. With the segment layer on (decision 152) the LV myocardium is coloured and numbered by the segment of
  * the tissue the plane crosses, from the frame's segment channel; a click selects a segment, the same selection as the
  * polar map of the segment panel. The probe is driven from the torso view.
@@ -236,6 +239,9 @@ export function CutMapView() {
           ctx.fillText(l.text, l.x, l.y);
         }
       }
+      // the cursor, gate, colour box and index dot of the frame on screen (a frozen or cine frame shows its own),
+      // over the names so the gate is never hidden under one
+      drawBeamMarks(ctx, beamMarks(mapping, out.acquisition));
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(draw);
@@ -408,6 +414,65 @@ function drawRuler(
       ctx.fillText(withUnit ? `${d} cm` : `${d}`, x + ox * (len + 3), y + oy * (len + 3));
   }
   ctx.stroke();
+}
+
+/**
+ * The image overlay's beam marks on the map, in its colours (amber spectral cursor and gate, cyan M-mode cursor, green
+ * colour box, blue index dot), each over a thin dark edge so it holds on the coloured map. No text.
+ */
+function drawBeamMarks(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const stroke = (path: () => void, colour: string, width: number, dash: number[] = []) => {
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    path();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.lineWidth = width + 1.6;
+    ctx.stroke();
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  };
+  const box = k.box;
+  if (box)
+    stroke(() => box.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))), 'rgba(102, 224, 160, 0.88)', 1.2);
+  const line = k.line;
+  if (line)
+    stroke(
+      () => {
+        ctx.moveTo(line.x0, line.y0);
+        ctx.lineTo(line.x1, line.y1);
+      },
+      line.kind === 'm-mode' ? '#5cc8ff' : '#ffc857',
+      1.2,
+      [4, 3],
+    );
+  if (k.gate.length)
+    stroke(
+      () => {
+        for (const g of k.gate) {
+          ctx.moveTo(g.x0, g.y0);
+          ctx.lineTo(g.x1, g.y1);
+        }
+      },
+      '#ffc857',
+      2,
+    );
+  ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(92, 200, 255, 0.22)';
+  ctx.beginPath();
+  ctx.arc(k.dot.x, k.dot.y, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#6ad1ff';
+  ctx.beginPath();
+  ctx.arc(k.dot.x, k.dot.y, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(218, 244, 255, 0.72)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawCutSectorBevel(ctx: CanvasRenderingContext2D, m: SectorMapping): void {
