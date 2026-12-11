@@ -77,6 +77,10 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
       assert.ok(Math.abs(lvot.speed / qa - 1) < 0.01, `LVOT speed ${lvot.speed.toFixed(3)} vs Q/A ${qa.toFixed(3)} m/s`);
       assert.ok(tract > 20, `the modelled tract is ${tract.toFixed(1)}° off the apex line`);
       assert.ok(lvot.fromAxis > 5 && lvot.fromApex < tract - 5, `bent ${lvot.fromAxis.toFixed(1)}° toward the apex`);
+      // Flat entrance run: where annular descent leaves a fixed apical gate at peak ejection (~1.1 cm
+      // below the valve) the tract still carries Q/A, not the tapered 0.80 × Q/A it read before.
+      const entrance = at(-1.2, Structure.Lvot);
+      assert.ok(Math.abs(entrance.speed / qa - 1) < 0.02, `1.2 cm below the valve ${entrance.speed.toFixed(3)} vs Q/A ${qa.toFixed(3)} m/s`);
       const upstream = at(-1.3, Structure.Lvot);
       assert.ok(upstream.fromApex < 1, `1.3 cm below the valve the flow arrives along the apex line (${upstream.fromApex.toFixed(1)}°)`);
       // Next to the septum / anterior mitral leaflet the streamlines run along the tract wall.
