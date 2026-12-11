@@ -173,6 +173,7 @@ describe('measurement tools on the live image', () => {
     assert.equal(pht.measurementId, 'ar-pht');
     assert.ok(Math.abs(pht.value - 58) < 1e-6, `Expected PHT 58 ms, got ${pht.value}`);
     assert.ok(Math.abs((pht.derived?.dtMs ?? 0) - 200) < 1e-6);
+    assert.equal(useSimStore.getState().activeTool, 'none', 'PISA and PHT end their sequences');
     useSimStore.getState().clearMeasurements();
   });
 
@@ -219,6 +220,53 @@ describe('measurement tools on the live image', () => {
     assert.equal(levels.view, 'ok');
     assert.equal(levels.placement, 'ok');
     useSimStore.getState().clearMeasurements();
+  });
+
+  it('arms the next measurement of the sequence on the same strip, and puts the tool down after the last', () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('pw');
+    const pwHud = {
+      frozen: true,
+      frameId: 30,
+      phase: 0.6,
+      timeS: 4,
+      sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+      // +1.5 m/s at y = 300, 0 at y = 450, 5 ms per pixel
+      strip: { kind: 'spectral', x: 0, y: 300, height: 200, topValue: 1.5, bottomValue: -0.5, secondsPerColumn: 0.005, acquisitionId: 9 },
+      view: { bestViewId: 'a4c', score: 92, components: { gain: 0.9 } },
+      gate: null,
+      acquisition: { modality: 'pw', stripAcquisitionId: 9, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
+    } as unknown as SimOutput;
+    const pend = { points: [] as { x: number; y: number }[] };
+    try {
+      st.setActiveMeasurement('mitral-e');
+      handleMeasurementToolClick({ x: 100, y: 370 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().measurements.at(-1)?.measurementId, 'mitral-e');
+      assert.equal(useSimStore.getState().activeMeasurementId, 'mitral-a');
+      assert.equal(useSimStore.getState().activeTool, 'velocity');
+      handleMeasurementToolClick({ x: 160, y: 400 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().activeMeasurementId, 'mitral-dt');
+      assert.equal(useSimStore.getState().activeTool, 'slope');
+      handleMeasurementToolClick({ x: 100, y: 370 }, 1, pwHud, pend, () => {});
+      handleMeasurementToolClick({ x: 120, y: 400 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().measurements.at(-1)?.measurementId, 'mitral-dt');
+      assert.equal(useSimStore.getState().activeMeasurementId, null);
+      assert.equal(useSimStore.getState().activeTool, 'none');
+      // E again on this strip (another beat): A and TD E are on it already, so the tool goes down
+      useSimStore.getState().setActiveMeasurement('mitral-e');
+      handleMeasurementToolClick({ x: 300, y: 372 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().activeTool, 'none');
+      // a new strip acquisition starts the sequence again
+      useSimStore.getState().setActiveMeasurement('mitral-e');
+      const nextStrip = { ...pwHud, strip: { ...pwHud.strip, acquisitionId: 10 } } as SimOutput;
+      handleMeasurementToolClick({ x: 100, y: 370 }, 1, nextStrip, pend, () => {});
+      assert.equal(useSimStore.getState().activeMeasurementId, 'mitral-a');
+    } finally {
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().clearMeasurements();
+    }
   });
 });
 

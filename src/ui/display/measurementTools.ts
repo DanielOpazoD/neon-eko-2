@@ -29,6 +29,9 @@ import {
 } from './measurementGeometry';
 
 import { outflowWarning } from './autoMeasurementRunners';
+import { measuredOnImage, nextChainSpecId } from '../console/measureContext';
+import { modePolicy } from '@/app/modePolicy';
+import type { ImagingModality } from '@/simulator/renderer/types';
 
 export {
   CMM_VP_ID,
@@ -66,6 +69,17 @@ export interface PendingMeasurement {
   points: { x: number; y: number }[];
   captureSector?: SectorMapping;
   context?: string;
+}
+
+/**
+ * After a labelled measurement, arm the next one of its sequence not yet taken on this image (E → A → TD E), or put the
+ * tool down. The view narrows the sequence only where the mode shows it, so the exam's sequence does not name the view.
+ */
+function advanceMeasureChain(specId: string, modality: ImagingModality, hud: SimOutput): void {
+  const st = useSimStore.getState();
+  const onImage = st.measurements.filter((ms) => measuredOnImage(ms, hud));
+  const viewId = modePolicy(st.mode).showViewFeedback ? (hud.view?.bestViewId ?? null) : null;
+  st.setActiveMeasurement(nextChainSpecId(specId, modality, onImage, viewId));
 }
 
 function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {
@@ -170,7 +184,7 @@ export function handleMeasurementToolClick(
       userAssisted: extras.userAssisted ?? false,
       referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
     });
-    if (spec) st.setActiveMeasurement(null);
+    if (spec) advanceMeasureChain(spec.id, modality, hud);
   };
   const velocityUnits = MODALITIES[modality].velocityUnits;
   const velocityScale = velocityUnits === 'cm/s' ? 100 : 1;
@@ -442,7 +456,7 @@ export function finalizePendingMeasurement(
       userAssisted: extras.userAssisted ?? false,
       referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
     });
-    if (spec) st.setActiveMeasurement(null);
+    if (spec) advanceMeasureChain(spec.id, modality, hud);
     redrawOverlay();
     useHudStore.getState().setHud({ ...hud });
   };

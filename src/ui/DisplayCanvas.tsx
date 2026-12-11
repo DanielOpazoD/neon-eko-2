@@ -26,6 +26,7 @@ import {
   type PendingMeasurement,
 } from './display/measurementTools';
 import { ColorBoxNotice, useColorBoxFeedback } from './display/ColorBoxNotice';
+import { FrozenMeasureStrip } from './display/FrozenMeasureStrip';
 import {
   colorBoxHandleCursor,
   hitTestColorBoxHandle,
@@ -797,6 +798,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       <SegmentImageToggle />
       <ImageQuickBar />
       <ChamberPhaseBar />
+      <FrozenMeasureStrip />
       <div className="seg-tip" ref={segTipRef} role="status" aria-live="polite">
         <i className="seg-tip-swatch" />
         <b />

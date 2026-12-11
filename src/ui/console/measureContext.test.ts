@@ -12,11 +12,17 @@ import type {
 import { MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { commitAutoChamberVolume } from '@/ui/display/autoMeasurementRunners';
+import type { SimOutput } from '@/simulator/core/protocol';
 import {
   captureModalityCheck,
   computeQuickStudySteps,
+  contextualSpecs,
+  frozenImageSpecs,
   isFreeToolCompatible,
   isTimeInCineWindow,
+  MEASURE_CHAINS,
+  measuredOnImage,
+  nextChainSpecId,
   phaseTag,
   specsForView,
   summarizeAutoEf,
@@ -795,5 +801,88 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
     assert.equal(rv.esFrameId, 42);
     assert.deepEqual(rvReport(afterDelete), []);
     near(rvPanel(afterDelete.filter((m) => m !== ed2)).efPct, ((115 - 36) / 115) * 100);
+  });
+});
+
+describe('measurements offered on a frozen image and their sequence', () => {
+  const ids = (specs: { id: string }[]) => specs.map((spec) => spec.id);
+  /** A labelled measurement on strip acquisition `strip` (or on cine frame `frameId` when `strip` is null). */
+  const taken = (measurementId: string, strip: number | null = 5, frameId = 40) =>
+    ({
+      id: `${measurementId}-${strip}-${frameId}`,
+      measurementId,
+      frameId,
+      timeS: 9,
+      acquisition: { caseId: 'normal-excellent-window', sessionEpoch: 1 },
+      ...(strip === null ? { captureSector: {} } : { captureStrip: { acquisitionId: strip } }),
+    }) as unknown as Measurement;
+  const frozenPw = {
+    frozen: true,
+    frameId: 40,
+    cineWindow: { startS: 8, endS: 10, frameS: 9 },
+    strip: { acquisitionId: 5 },
+    view: { bestViewId: 'a4c' },
+    acquisition: { caseId: 'normal-excellent-window', sessionEpoch: 1, modality: 'pw' },
+  } as unknown as SimOutput;
+
+  it('chains only measurements of the protocol, each in one sequence', () => {
+    const all = MEASURE_CHAINS.flat();
+    assert.equal(new Set(all).size, all.length);
+    for (const id of all) assert.ok(MEASUREMENT_SPECS.some((spec) => spec.id === id), id);
+  });
+
+  it('offers the sequence of the view and modality first, then the rest of the view', () => {
+    assert.deepEqual(ids(contextualSpecs('a4c', 'pw', [])), ['mitral-e', 'mitral-a', 'mitral-dt']);
+    assert.deepEqual(ids(contextualSpecs('plax', '2d', [])), ['ivsd', 'lv-edd', 'lvpwd']);
+    assert.deepEqual(ids(contextualSpecs('a4c', 'tdi', [])), ['e-prime-septal', 'e-prime-lateral', 'rv-s-prime']);
+    assert.deepEqual(ids(contextualSpecs('a4c', 'cw', [])), ['mr-vmax', 'mr-vti', 'tr-vmax']);
+    // M-mode PLAX: the same calipers without the 2D-only aortic root
+    assert.deepEqual(
+      ids(contextualSpecs('plax', 'm-mode', [taken('ivsd'), taken('lv-edd'), taken('lvpwd')])),
+      ['lv-esd', 'la-ap'],
+    );
+    assert.deepEqual(contextualSpecs(null, 'pw', []), []);
+  });
+
+  it('skips what is already on the image, and offers the first three again once all are taken', () => {
+    assert.deepEqual(
+      ids(contextualSpecs('a4c', 'pw', [taken('mitral-e'), taken('mitral-a')])),
+      ['mitral-dt', 'pv-s', 'pv-d'],
+    );
+    const everything = specsForView('a4c', 'pw', []).map((spec) => taken(spec.id));
+    assert.deepEqual(ids(contextualSpecs('a4c', 'pw', everything)), ['mitral-e', 'mitral-a', 'mitral-dt']);
+  });
+
+  it('counts a measurement on this strip acquisition or this cine loop only', () => {
+    assert.equal(measuredOnImage(taken('mitral-e'), frozenPw), true);
+    assert.equal(measuredOnImage(taken('mitral-e', 4), frozenPw), false, 'an earlier strip');
+    assert.equal(measuredOnImage(taken('ivsd', null, 12), frozenPw), true, 'a frame of the cine loop');
+    const old = { ...taken('ivsd', null, 12), timeS: 3 } as Measurement;
+    assert.equal(measuredOnImage(old, frozenPw), false, 'a frame before the loop');
+    const otherCase = { ...taken('mitral-e'), acquisition: { caseId: 'aortic-stenosis-severe' } } as Measurement;
+    assert.equal(measuredOnImage(otherCase, frozenPw), false);
+  });
+
+  it('shows the chips on a frozen image outside the exam only', () => {
+    assert.deepEqual(ids(frozenImageSpecs([], frozenPw, true)), ['mitral-e', 'mitral-a', 'mitral-dt']);
+    assert.deepEqual(ids(frozenImageSpecs([taken('mitral-e')], frozenPw, true)), ['mitral-a', 'mitral-dt', 'pv-s']);
+    assert.deepEqual(
+      ids(frozenImageSpecs([taken('mitral-e', 4)], frozenPw, true)),
+      ['mitral-e', 'mitral-a', 'mitral-dt'],
+      'E taken on another acquisition is offered again',
+    );
+    assert.deepEqual(frozenImageSpecs([], frozenPw, false), [], 'the exam does not name the view');
+    assert.deepEqual(frozenImageSpecs([], { ...frozenPw, frozen: false } as SimOutput, true), []);
+  });
+
+  it('arms the next measurement of the sequence not yet on the image, else puts the tool down', () => {
+    assert.equal(nextChainSpecId('mitral-e', 'pw', [taken('mitral-e')], 'a4c'), 'mitral-a');
+    assert.equal(nextChainSpecId('mitral-e', 'pw', [taken('mitral-e'), taken('mitral-a')], 'a4c'), 'mitral-dt');
+    assert.equal(nextChainSpecId('mitral-dt', 'pw', [], 'a4c'), null, 'the last of its sequence');
+    assert.equal(nextChainSpecId('mitral-a', 'pw', [taken('mitral-dt')], null), null);
+    assert.equal(nextChainSpecId('mr-pisa-radius', 'color', [], 'a4c'), null, 'not in a sequence');
+    assert.equal(nextChainSpecId('lvpwd', '2d', [], null), 'aortic-root', 'without the view (exam)');
+    assert.equal(nextChainSpecId('lvpwd', '2d', [], 'psax-pm'), 'lv-esd', 'the root is measured in PLAX');
+    assert.equal(nextChainSpecId('lvpwd', 'm-mode', [], null), 'lv-esd', 'the root is a 2D caliper');
   });
 });
