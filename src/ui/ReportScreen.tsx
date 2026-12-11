@@ -14,6 +14,13 @@ import {
   type FindingDomain,
 } from '@/education/impression';
 import { buildEducationalReport } from '@/education/report';
+import {
+  esDecimal,
+  formatReportValue,
+  reportHeadline,
+  reportSections,
+  sectionsText,
+} from '@/education/reportSections';
 import { beatLabel, motionLabel, wallMotionStudy } from '@/education/wallMotionStudy';
 import { scoreAcquisition } from '@/education/scoring/scoring';
 import { modalityLabel } from '@/simulator/renderer/modality';
@@ -22,6 +29,9 @@ import { CaptureLightbox } from './CaptureLightbox';
 import { nextCatalogCase } from './caseCatalogHelpers';
 import { MeasurementReview } from './console/MeasurementReview';
 import { IconPrinter } from './icons';
+
+/** A model value as the report prints it, with a decimal comma. */
+const clinical = (...args: Parameters<typeof formatClinical>) => esDecimal(formatClinical(...args));
 
 const DOMAINS: { id: FindingDomain; label: string }[] = [
   { id: 'global', label: 'Global' },
@@ -62,7 +72,8 @@ function FinishExam({ onFinish }: { onFinish: () => void }) {
 /**
  * Concise, scannable clinical report:
  * - Top: 1-line patient header + Copy text / Print PDF actions.
- * - Body: derived KPI strip, clean 4-column measurements table, saved stills, and conclusion (when present).
+ * - Body: one headline line, the measurements by report section (one value per parameter), saved stills, and the
+ *   conclusion (when present).
  * - Bottom: collapsible «Evaluación docente e impresión» (collapsed in practice, open in exam mode).
  */
 export function ReportScreen() {
@@ -116,17 +127,16 @@ export function ReportScreen() {
   const isExam = s.mode === 'exam';
   const motion = wallMotionStudy(s.wallMotionReadings);
   const hasStudyData = report.rows.length > 0 || s.captures.length > 0 || motion.rows.length > 0;
+  const sections = reportSections(s.measurements, report.derived, s.truth, !revealed);
+  const headline = reportHeadline(report.derived);
 
-  const rhythmText = !revealed
-    ? 'Ritmo a informar'
-    : caseDef.rhythm.type === 'atrial-fibrillation'
-      ? 'FA'
-      : 'Sinusal';
+  // the rhythm is a finding: named only once the case is revealed
   const demoLine = [
     `${caseDef.demographics.ageYears} años`,
     caseDef.demographics.sexForReference === 'female' ? 'M' : 'H',
     s.truth ? `SC ${s.truth.bsaM2.toFixed(2).replace('.', ',')} m²` : null,
-    `${rhythmText} ${caseDef.rhythm.heartRateBpm} lpm`,
+    revealed ? (caseDef.rhythm.type === 'atrial-fibrillation' ? 'FA' : 'Ritmo sinusal') : null,
+    `FC ${caseDef.rhythm.heartRateBpm} lpm`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -135,25 +145,12 @@ export function ReportScreen() {
     const lines: string[] = [
       `Informe ETT — ${revealed ? caseDef.title : EXAM_CASE_NAME}`,
       demoLine,
+      ...(headline ? [headline] : []),
       '',
+      ...sectionsText(sections),
     ];
-    if (report.derived.length) {
-      lines.push('Cálculos:');
-      for (const d of report.derived) {
-        lines.push(`- ${d.label}: ${d.value}`);
-        if (d.qualityNote) lines.push(d.qualityNote);
-      }
-      lines.push('');
-    }
-    if (report.rows.length) {
-      lines.push('Mediciones:');
-      for (const r of report.rows) {
-        const flag = r.rangeFlag && r.rangeFlag !== 'normal' ? ` (${r.rangeFlag === 'high' ? 'alto' : 'bajo'})` : '';
-        lines.push(`- ${r.label}: ${r.value}${flag}`);
-      }
-    }
     if (motion.rows.length) {
-      lines.push('', 'Motilidad regional del VI · lectura del alumno', motion.heading);
+      lines.push('Motilidad regional del VI · lectura del alumno', motion.heading);
       for (const r of motion.rows) {
         lines.push(`- ${r.name} · ${r.result}`);
         for (const entry of r.entries) lines.push(`  ${viewLabel(entry.viewId)} · ${motionLabel(entry.score)} · ${beatLabel(entry.beat)}`);
@@ -164,7 +161,7 @@ export function ReportScreen() {
       for (const id of s.impressionSelection) lines.push(`- ${getFinding(id)?.label ?? id}`);
     }
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+      await navigator.clipboard.writeText(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd());
       setCopied('Copiado');
     } catch {
       setCopied('No se pudo copiar');
@@ -227,30 +224,14 @@ export function ReportScreen() {
           </section>
         ) : (
           <>
-            {report.derived.length > 0 && (
+            {headline && (
               <section className="cr-section">
-                <div className="cr-kpi-strip">
-                  {report.derived.map((d) => (
-                    <div
-                      key={d.id}
-                      className="cr-kpi"
-                      data-derived={d.id}
-                      data-tip={`${d.formula} (${d.inputs})`}
-                      aria-describedby={d.qualityNote ? `informe-nota-${d.id}` : undefined}
-                    >
-                      <span className="cr-kpi-label">{d.label}</span>
-                      <span className="cr-kpi-val">{d.value}</span>
-                      {d.id === 'mitral-mean-gradient' && <span className="cr-kpi-label">{d.inputs}</span>}
-                    </div>
-                  ))}
-                </div>
-                {report.derived.map(d => d.qualityNote && <p className="small" key={d.id} id={`informe-nota-${d.id}`}>{d.qualityNote}</p>)}
+                <p className="cr-headline">{headline}</p>
               </section>
             )}
 
-            {report.rows.length > 0 && (
-              <section className="cr-section">
-                <h3>Mediciones</h3>
+            {sections.length > 0 && (
+              <section className="cr-section" aria-label="Mediciones">
                 <table>
                   <thead>
                     <tr>
@@ -260,49 +241,61 @@ export function ReportScreen() {
                       <th>{revealed ? 'Origen' : 'Modo'}</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {report.rows.map((r) => {
-                      const raw = s.measurements.find((m) => m.id === r.id);
-                      const hasTrace = Boolean(raw?.evidence);
-                      return (
-                        <tr key={r.id} data-technique={r.technique?.level ?? 'free'}>
-                          <td>{r.label}</td>
-                          <td className="cr-val-cell">{r.value}</td>
-                          <td data-range-flag={r.rangeFlag ?? 'none'}>
-                            {r.range ? (
+                  {sections.map((sec) => (
+                    <tbody key={sec.id} data-section={sec.id}>
+                      <tr className="cr-subhead">
+                        <th colSpan={4} scope="rowgroup">
+                          {sec.title}
+                        </th>
+                      </tr>
+                      {sec.lines.map((l) => (
+                        <tr
+                          key={l.id}
+                          data-measurement={l.source === 'measurement' ? l.id : undefined}
+                          data-derived={l.source === 'derived' ? l.id : undefined}
+                          data-technique={l.source === 'measurement' ? (l.technique ?? 'free') : undefined}
+                          data-tip={l.tip ?? undefined}
+                        >
+                          <td>
+                            <span className="cr-param">{l.label}</span>
+                            {l.note && (
+                              <p className="small cr-note" id={`informe-nota-${l.id}`}>
+                                {l.note}
+                              </p>
+                            )}
+                          </td>
+                          <td className="cr-val-cell">{l.value}</td>
+                          <td data-range-flag={l.flag ?? 'none'}>
+                            {l.range ?? '—'}
+                            {l.flag && (
                               <>
-                                {r.range}{' '}
-                                {r.rangeFlag === 'normal' ? (
-                                  <span className="pill ok">normal</span>
-                                ) : (
-                                  <span className="pill warn">
-                                    {r.rangeFlag === 'high' ? 'alto' : 'bajo'}
-                                  </span>
-                                )}
+                                {' '}
+                                <span className="pill warn">{l.flag}</span>
                               </>
-                            ) : (
-                              '—'
                             )}
                           </td>
                           <td className="small cr-origin-cell">
                             <span>
-                              {modalityLabel(r.modality)}
-                              {r.view ? ` · ${viewLabel(r.view)}` : ''}
+                              {l.source === 'derived'
+                                ? l.id === 'mitral-mean-gradient'
+                                  ? l.inputs
+                                  : 'Cálculo'
+                                : `${modalityLabel(l.modality ?? '')}${l.view ? ` · ${viewLabel(l.view)}` : ''}`}
                             </span>
-                            {hasTrace && (
+                            {l.traceId && (
                               <button
                                 type="button"
                                 className="ghost cr-trace-btn no-print"
-                                onClick={() => setReviewId(r.id)}
+                                onClick={() => setReviewId(l.traceId)}
                               >
                                 Ver trazado
                               </button>
                             )}
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
+                      ))}
+                    </tbody>
+                  ))}
                 </table>
               </section>
             )}
@@ -498,9 +491,15 @@ export function ReportScreen() {
                   {summary.measurements.rows.map((r) => (
                     <tr key={r.measurementId}>
                       <td>{r.label}</td>
-                      <td>{r.measured === null ? '—' : `${r.measured.toFixed(2)} ${r.units}`}</td>
                       <td>
-                        {showsScoredTruth(r, corrected) ? `${r.truth.toFixed(2)} ${r.units}` : '—'}
+                        {r.measured === null
+                          ? '—'
+                          : formatReportValue(r.measured, r.units, r.measurementId).text}
+                      </td>
+                      <td>
+                        {showsScoredTruth(r, corrected)
+                          ? formatReportValue(r.truth, r.units, r.measurementId).text
+                          : '—'}
                       </td>
                       <td>{r.errorPct === null ? '—' : `${r.errorPct.toFixed(0)} %`}</td>
                       <td>{r.points}</td>
@@ -516,22 +515,22 @@ export function ReportScreen() {
               <h3>Referencia del modelo</h3>
               <ul className="small">
                 <li>
-                  VI: DTD {formatClinical(s.truth.lv.eddCm, 'linearCm')} · FEVI{' '}
-                  {formatClinical(s.truth.lv.efPct, 'percent')} · VS{' '}
-                  {formatClinical(s.truth.lv.strokeVolumeMl, 'volumeMl')}
+                  VI: DTD {clinical(s.truth.lv.eddCm, 'linearCm')} · FEVI{' '}
+                  {clinical(s.truth.lv.efPct, 'percent')} · VS{' '}
+                  {clinical(s.truth.lv.strokeVolumeMl, 'volumeMl')}
                 </li>
                 <li>
-                  Aorta: TSVI {formatClinical(s.truth.lvot.diameterCm, 'linearCm')} · VTI{' '}
-                  {formatClinical(s.truth.lvot.vtiCm, 'vtiCm')} · Vmáx VAo{' '}
-                  {formatClinical(s.truth.aorticValve.vmaxMps, 'velocityMps')} · AVA{' '}
-                  {formatClinical(s.truth.aorticValve.continuityAvaCm2, 'areaCm2')}
+                  Aorta: TSVI {clinical(s.truth.lvot.diameterCm, 'linearCm')} · VTI{' '}
+                  {clinical(s.truth.lvot.vtiCm, 'vtiCm')} · Vmáx VAo{' '}
+                  {clinical(s.truth.aorticValve.vmaxMps, 'velocityMps')} · AVA{' '}
+                  {clinical(s.truth.aorticValve.continuityAvaCm2, 'areaCm2')}
                 </li>
                 <li>
-                  Diástole y VD: E {formatClinical(s.truth.mitral.ePeakMps, 'velocityMps')} · E/e′{' '}
-                  {s.truth.mitral.eOverEPrimeAvg.toFixed(1)} · TAPSE{' '}
-                  {formatClinical(s.truth.rightHeart.tapseCm, 'linearCm')} · PSVD{' '}
+                  Diástole y VD: E {clinical(s.truth.mitral.ePeakMps, 'velocityMps')} · E/e′{' '}
+                  {esDecimal(s.truth.mitral.eOverEPrimeAvg.toFixed(1))} · TAPSE{' '}
+                  {clinical(s.truth.rightHeart.tapseCm, 'linearCm')} · PSVD{' '}
                   {s.truth.rightHeart.rvspMmHg
-                    ? formatClinical(s.truth.rightHeart.rvspMmHg, 'gradientMmHg')
+                    ? clinical(s.truth.rightHeart.rvspMmHg, 'gradientMmHg')
                     : '—'}
                 </li>
               </ul>
@@ -543,7 +542,7 @@ export function ReportScreen() {
               <h3>Hallazgos del modelo</h3>
               <ul className="small" data-model-impression>
                 {report.impression.map((l, i) => (
-                  <li key={i}>{l}</li>
+                  <li key={i}>{esDecimal(l)}</li>
                 ))}
               </ul>
             </>

@@ -79,7 +79,7 @@ try {
     // Navigate to the same report rendered from Menú > Informe.
     await page.evaluate(()=>window.__echotwin.useSimStore.getState().setUi({screen:'report'}));
     await page.locator('.cr-top-actions').waitFor();
-    const rows=await page.locator('.cr-kpi-label').allTextContents();
+    const rows=await page.locator('[data-derived] .cr-param').allTextContents();
     await page.evaluate(()=>window.__echotwin.useSimStore.getState().setUi({screen:'simulator'}));
     await measureTab.click();
     return rows;

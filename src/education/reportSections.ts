@@ -1,0 +1,275 @@
+import { rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
+import { REPORT_PRECISION } from '@/clinical/reference-values';
+import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
+import {
+  getMeasurementSpec,
+  MEASUREMENT_SPECS,
+  type MeasurementSpec,
+} from '@/simulator/measurements/protocol';
+import type { Measurement, MeasurementKind } from '@/simulator/measurements/types';
+import { trAcquisitionView } from '@/simulator/windows/viewLabels';
+import { aggregateProtocolMeasurement } from './multiBeat';
+import type { DerivedRow } from './report';
+
+/**
+ * The report as an echocardiographer writes it (presentation only): one value per parameter, grouped in the usual
+ * order of a transthoracic report, with Spanish decimals and the precision of spec 55. The data strings of
+ * `buildEducationalReport` are unchanged; this layer only reads them.
+ */
+
+/** Decimal comma for the report: «4.75 cm» → «4,75 cm». Text without decimals is returned unchanged. */
+export function esDecimal(text: string): string {
+  return text.replace(/(\d)\.(\d)/g, '$1,$2');
+}
+
+/**
+ * Sub-centimetre or squared diameters keep two decimals: a vena contracta or a PISA radius rounded to the millimetre
+ * can cross a grading threshold, and the LVOT diameter is squared into the area the report prints next to it.
+ */
+const FINE_LINEAR_IDS = new Set(['lvot-diameter', 'mr-vena-contracta', 'mr-pisa-radius']);
+
+/** The precision family of each unit (an integral in cm is a VTI, below). */
+const UNIT_FAMILY: Record<string, string> = {
+  cm: 'linearCm',
+  mm: 'linearMm',
+  'm/s': 'velocityMps',
+  'cm/s': 'velocityCmps',
+  'cm²': 'areaCm2',
+  mL: 'volumeMl',
+  ms: 'timeMs',
+  mmHg: 'gradientMmHg',
+  '%': 'percent',
+};
+
+/** Decimals the report prints for a value (REPORT_PRECISION, spec 55); two for a unit it does not know. */
+export function reportDecimals(units: string, kind?: MeasurementKind, id?: string | null): number {
+  if (id && FINE_LINEAR_IDS.has(id)) return 2;
+  const k = kind ?? (id ? getMeasurementSpec(id)?.kind : undefined);
+  const family = k === 'vti' ? 'vtiCm' : UNIT_FAMILY[units];
+  return (family ? REPORT_PRECISION[family]?.decimals : undefined) ?? 2;
+}
+
+/** A value as the report prints it, and the rounded number the reader sees (the range flag is read on it). */
+export function formatReportValue(
+  value: number,
+  units: string,
+  id?: string | null,
+  kind?: MeasurementKind,
+): { text: string; shown: number } {
+  const fixed = value.toFixed(reportDecimals(units, kind, id));
+  return { text: esDecimal(fixed) + (units ? ' ' + units : ''), shown: Number(fixed) };
+}
+
+/** Only an abnormal value is flagged: a normal one keeps its range text and no pill. */
+export function reportFlag(
+  id: string,
+  sex: Sex,
+  shown: number,
+  ageYears?: number,
+): 'alto' | 'bajo' | null {
+  const f = rangeFlag(id, sex, shown, ageYears);
+  return f === 'high' ? 'alto' : f === 'low' ? 'bajo' : null;
+}
+
+export type ReportSectionId = 'lv' | 'la' | 'aorta' | 'mitral' | 'right' | 'pressures' | 'other';
+
+export const REPORT_SECTION_TITLES: Record<ReportSectionId, string> = {
+  lv: 'Ventrículo izquierdo',
+  la: 'Aurícula izquierda',
+  aorta: 'Aorta y válvula aórtica',
+  mitral: 'Válvula mitral y diástole',
+  right: 'Corazón derecho',
+  pressures: 'Presiones',
+  other: 'Otras mediciones',
+};
+const SECTION_ORDER = Object.keys(REPORT_SECTION_TITLES) as ReportSectionId[];
+
+function sectionOfSpec(spec: MeasurementSpec): ReportSectionId {
+  switch (spec.group) {
+    case 'lv':
+      return 'lv';
+    case 'atria':
+      return 'la';
+    case 'lvot-av':
+      return 'aorta';
+    case 'diastole':
+      return 'mitral';
+    case 'right':
+      return 'right';
+    case 'valves':
+      return spec.id.startsWith('ar-') ? 'aorta' : 'mitral';
+  }
+}
+
+const DERIVED_SECTION: Record<string, ReportSectionId> = {
+  'lv-edv-biplane': 'lv', 'lv-esv-biplane': 'lv', 'ef-biplane': 'lv', 'sv-biplane': 'lv',
+  'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
+  'la-volume-biplane': 'la', 'la-volume-index': 'la',
+  'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
+  'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta',
+  'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mitral-mean-gradient': 'mitral',
+  'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'e-eprime': 'mitral',
+  'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right',
+  'rap-ivc': 'pressures', rvsp: 'pressures',
+};
+
+/** The biplane value stands for its parameter: the single-plane one it combines leaves the report. */
+const REPLACES: Record<string, string> = {
+  'lv-edv-biplane': 'lv-edv-simpson',
+  'lv-esv-biplane': 'lv-esv-simpson',
+  'la-volume-biplane': 'la-volume',
+  'ef-biplane': 'ef-simpson',
+  'sv-biplane': 'sv-simpson',
+};
+
+export interface ReportLine {
+  /** Protocol id, derived id, or the id of a free measurement. */
+  id: string;
+  source: 'measurement' | 'derived';
+  label: string;
+  value: string;
+  range: string | null;
+  flag: 'alto' | 'bajo' | null;
+  modality: string | null;
+  /** Null in the exam until it is finished (decision 154). */
+  view: string | null;
+  /** Newest beat with a stored trace, for «Ver trazado». */
+  traceId: string | null;
+  technique: 'ok' | 'warn' | 'invalid' | null;
+  /** Derived values: formula and inputs (tooltip), inputs alone, and the quality note. */
+  tip: string | null;
+  inputs: string | null;
+  note: string | null;
+}
+
+export interface ReportSection {
+  id: ReportSectionId;
+  title: string;
+  lines: ReportLine[];
+}
+
+function techniqueLevel(m: Measurement): ReportLine['technique'] {
+  const f = m.technique?.findings;
+  if (!f) return null;
+  return f.some((x) => x.level === 'invalid') ? 'invalid' : f.some((x) => x.level === 'warn') ? 'warn' : 'ok';
+}
+
+/** Report sections in reading order, each parameter once (the beat average when several beats were measured). */
+export function reportSections(
+  measurements: Measurement[],
+  derived: readonly DerivedRow[],
+  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
+  hideTruth: boolean,
+): ReportSection[] {
+  const sex = truth?.sex ?? null;
+  const age = truth?.ageYears;
+  const lines = new Map<ReportSectionId, ReportLine[]>(SECTION_ORDER.map((id) => [id, []]));
+  const derivedIds = new Set(derived.map((d) => d.id));
+  const replaced = new Set([...derivedIds].flatMap((id) => (REPLACES[id] ? [REPLACES[id]!] : [])));
+  const replacedTraces = new Map<string, string | null>();
+  const origin = (m: Measurement) => ({
+    modality: m.modality,
+    view: hideTruth ? null : m.trComparison ? trAcquisitionView(m.trComparison.window) : m.sourceViewId,
+    technique: hideTruth ? null : techniqueLevel(m),
+  });
+
+  // protocol order within a section; an id the protocol does not know keeps the order it was measured in
+  const protocolOrder = (id: string) => {
+    const i = MEASUREMENT_SPECS.findIndex((s) => s.id === id);
+    return i < 0 ? MEASUREMENT_SPECS.length : i;
+  };
+  const protocolIds = [...new Set(measurements.flatMap((m) => (m.measurementId ? [m.measurementId] : [])))]
+    .sort((a, b) => protocolOrder(a) - protocolOrder(b));
+  for (const id of protocolIds) {
+    const spec = getMeasurementSpec(id);
+    // the current study's beat average; a parameter with no usable beat still shows its latest value
+    const agg = aggregateProtocolMeasurement(measurements, id);
+    const latest = agg?.latest ?? measurements.findLast((m) => m.measurementId === id)!;
+    const shown = formatReportValue(agg?.value ?? latest.value, latest.units, id, latest.kind);
+    const line: ReportLine = {
+      id,
+      source: 'measurement',
+      label: (spec?.label ?? latest.label) + (agg?.isAveraged ? ` (${agg.beatCount} lat.)` : ''),
+      value: shown.text,
+      range: sex ? rangeText(id, sex, age) : null,
+      flag: sex ? reportFlag(id, sex, shown.shown, age) : null,
+      ...origin(latest),
+      traceId: (agg?.beats ?? [latest]).findLast((m) => m.evidence)?.id ?? null,
+      tip: null,
+      inputs: null,
+      note: null,
+    };
+    if (replaced.has(id)) replacedTraces.set(id, line.traceId);
+    else lines.get(spec ? sectionOfSpec(spec) : 'other')!.push(line);
+  }
+  for (const m of measurements) {
+    if (m.measurementId) continue;
+    lines.get('other')!.push({
+      id: m.id, source: 'measurement', label: m.label,
+      value: formatReportValue(m.value, m.units, null, m.kind).text,
+      range: null, flag: null, ...origin(m),
+      traceId: m.evidence ? m.id : null, tip: null, inputs: null, note: null,
+    });
+  }
+  for (const d of derived) {
+    if (d.id.startsWith('avg-') || replaced.has(d.id)) continue;
+    // a biplane volume takes the normal range of the volume it replaces (the ASE ranges are biplane) and its trace
+    const replacedId = REPLACES[d.id];
+    const shown = Number.parseFloat(d.value);
+    lines.get(DERIVED_SECTION[d.id] ?? 'other')!.push({
+      id: d.id,
+      source: 'derived',
+      label: d.label,
+      value: esDecimal(d.value),
+      range: sex && replacedId ? rangeText(replacedId, sex, age) : null,
+      flag: sex && replacedId && Number.isFinite(shown) ? reportFlag(replacedId, sex, shown, age) : null,
+      modality: null,
+      view: null,
+      technique: null,
+      traceId: (replacedId && replacedTraces.get(replacedId)) || null,
+      tip: esDecimal(`${d.formula} (${d.inputs})`),
+      inputs: esDecimal(d.inputs),
+      note: d.qualityNote ? esDecimal(d.qualityNote) : null,
+    });
+  }
+  return SECTION_ORDER.flatMap((id) => {
+    const l = lines.get(id)!;
+    return l.length ? [{ id, title: REPORT_SECTION_TITLES[id], lines: l }] : [];
+  });
+}
+
+/** The sections as plain text, for «Copiar texto». */
+export function sectionsText(sections: readonly ReportSection[]): string[] {
+  const out: string[] = [];
+  for (const s of sections) {
+    out.push(s.title);
+    for (const l of s.lines) {
+      out.push(`- ${l.label}: ${l.value}${l.flag ? ` (${l.flag})` : ''}`);
+      if (l.note) out.push(`  ${l.note}`);
+    }
+    out.push('');
+  }
+  return out;
+}
+
+/** The value a derived row reads, without its inline comment: «41 mL/m² (dilatada)» → «41 mL/m²». */
+function quantity(row: DerivedRow | undefined): string | null {
+  return row ? esDecimal(row.value.replace(/\s*\(.*\)\s*$/, '').split(' · ')[0]!) : null;
+}
+
+/** One line under the title instead of a wall of tiles: «FEVI 63 % · VS 79 mL · E/e′ prom. 6,4 · PSVD 27 mmHg». */
+export function reportHeadline(derived: readonly DerivedRow[]): string {
+  const by = (id: string) => derived.find((d) => d.id === id);
+  const ef = by('ef-biplane') ?? by('ef-simpson');
+  const sv = by('sv-biplane') ?? by('sv-simpson') ?? by('sv-doppler');
+  const ee = by('e-eprime');
+  const rvsp = by('rvsp');
+  return [
+    ef && `FEVI ${quantity(ef)}`,
+    sv && `VS ${quantity(sv)}`,
+    ee && `${ee.label.replace('promedio', 'prom.')} ${quantity(ee)}`,
+    rvsp && `PSVD ${quantity(rvsp)}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}

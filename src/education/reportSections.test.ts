@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { loadCaseById } from '@/cases';
+import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { getMeasurementSpec } from '@/simulator/measurements/protocol';
+import type { Measurement } from '@/simulator/measurements/types';
+import { buildEducationalReport, type DerivedRow } from './report';
+import {
+  esDecimal,
+  formatReportValue,
+  reportFlag,
+  reportHeadline,
+  reportSections,
+  sectionsText,
+} from './reportSections';
+import { truthFor } from './scoring/scoring';
+
+let n = 0;
+function meas(measurementId: string | null, value: number, extra: Partial<Measurement> = {}): Measurement {
+  const spec = measurementId ? getMeasurementSpec(measurementId) : undefined;
+  n++;
+  return {
+    id: `m${n}`,
+    measurementId,
+    kind: spec?.kind ?? 'linear',
+    label: spec?.label ?? 'Distancia',
+    value,
+    units: spec?.units ?? 'cm',
+    modality: '2d',
+    sourceViewId: 'a4c',
+    viewScore: 90,
+    frameId: n,
+    phase: 0.1,
+    timeS: n,
+    geometry: [],
+    imageQualityScore: 90,
+    userAssisted: true,
+    referenceGuidelineIds: [],
+    createdAt: '2026-01-01T00:00:00Z',
+    technique: { score: 1, findings: [] },
+    ...extra,
+  };
+}
+
+const derivedRow = (id: string, label: string, value: string): DerivedRow => ({
+  id,
+  label,
+  value,
+  formula: 'f',
+  inputs: 'x 1.25 cm',
+});
+
+const male = { sex: 'male' as const, ageYears: 50 };
+
+/** A typical protocol study of the normal case (as `.claude/probe-report-text`): E, A and the LVOT VTI on 3 beats. */
+function probeStudy() {
+  const t = computeGroundTruth(loadCaseById('normal-excellent-window'));
+  const plan: [string, string, string, number][] = [
+    ['lv-edd', '2d', 'plax', 1], ['lv-esd', '2d', 'plax', 1], ['ivsd', '2d', 'plax', 1], ['lvpwd', '2d', 'plax', 1],
+    ['lvot-diameter', '2d', 'plax', 1], ['aortic-root', '2d', 'plax', 1], ['la-ap', '2d', 'plax', 1],
+    ['lv-edv-simpson', '2d', 'a4c', 1], ['lv-esv-simpson', '2d', 'a4c', 1], ['la-volume', '2d', 'a4c', 1],
+    ['mitral-e', 'pw', 'a4c', 3], ['mitral-a', 'pw', 'a4c', 3], ['mitral-dt', 'pw', 'a4c', 1],
+    ['e-prime-septal', 'tdi', 'a4c', 1], ['e-prime-lateral', 'tdi', 'a4c', 1],
+    ['lvot-vti', 'pw', 'a5c', 3], ['av-vmax', 'cw', 'a5c', 1],
+    ['tapse', 'm-mode', 'a4c', 1], ['rv-s-prime', 'tdi', 'a4c', 1], ['rv-basal', '2d', 'rv-focused', 1],
+    ['tr-vmax', 'cw', 'a4c', 1], ['ivc-diameter', '2d', 'subcostal-ivc', 1],
+    ['ivc-diameter-inspiration', '2d', 'subcostal-ivc', 1],
+  ];
+  const ms: Measurement[] = [];
+  let k = 0;
+  for (const [id, modality, view, beats] of plan) {
+    const tv = truthFor(id, t)?.value;
+    if (!tv) continue;
+    for (let b = 0; b < beats; b++) {
+      const v = tv * (1 + 0.04 * Math.sin(++k * 1.7));
+      ms.push(meas(id, v, { modality, sourceViewId: view, beatIndex: beats > 1 ? b + 1 : undefined }));
+    }
+  }
+  return { t, ms, report: buildEducationalReport(ms, t, false) };
+}
+
+describe('report numbers in clinical Spanish (spec 55)', () => {
+  it('prints each family with its precision and a decimal comma', () => {
+    assert.equal(formatReportValue(4.754, 'cm', 'lv-edd').text, '4,8 cm');
+    assert.equal(formatReportValue(10.68, 'cm/s', 'e-prime-septal').text, '11 cm/s');
+    assert.equal(formatReportValue(0.81, 'm/s', 'mitral-e').text, '0,81 m/s');
+    assert.equal(formatReportValue(176.4, 'ms', 'mitral-dt').text, '176 ms');
+    assert.equal(formatReportValue(54.6, 'mL', 'la-volume').text, '55 mL');
+    assert.equal(formatReportValue(21.37, 'cm', 'lvot-vti').text, '21,4 cm');
+    // squared into the LVOT area, and sub-centimetre jet widths: two decimals
+    assert.equal(formatReportValue(2.174, 'cm', 'lvot-diameter').text, '2,17 cm');
+    assert.equal(formatReportValue(0.654, 'cm', 'mr-vena-contracta').text, '0,65 cm');
+    assert.equal(esDecimal('3.69 cm² · E 0.81 m/s'), '3,69 cm² · E 0,81 m/s');
+    assert.equal(esDecimal('63 %'), '63 %');
+  });
+
+  it('flags the value the reader sees, and only when it is abnormal', () => {
+    const ivc = (v: number) => {
+      const line = reportSections([meas('ivc-diameter', v)], [], male, false)[0]!.lines[0]!;
+      return [line.value, line.range, line.flag];
+    };
+    // 2.14 cm prints as 2,1: no «alto» next to «≤ 2,1»
+    assert.deepEqual(ivc(2.14), ['2,1 cm', '≤ 2,1', null]);
+    assert.deepEqual(ivc(2.16), ['2,2 cm', '≤ 2,1', 'alto']);
+    // TAPSE 1.66 cm prints as 1,7: not «bajo» next to «≥ 1,7»
+    assert.equal(reportFlag('tapse', 'male', formatReportValue(1.66, 'cm', 'tapse').shown), null);
+    assert.equal(reportFlag('tapse', 'male', formatReportValue(1.64, 'cm', 'tapse').shown), 'bajo');
+    assert.equal(reportFlag('lv-edd', 'male', 5.0), null);
+  });
+});
+
+describe('report sections', () => {
+  it('orders the probe study as a TTE report, one row per parameter', () => {
+    const { t, ms, report } = probeStudy();
+    const sections = reportSections(ms, report.derived, t, false);
+    assert.deepEqual(
+      sections.map((s) => s.title),
+      [
+        'Ventrículo izquierdo',
+        'Aurícula izquierda',
+        'Aorta y válvula aórtica',
+        'Válvula mitral y diástole',
+        'Corazón derecho',
+        'Presiones',
+      ],
+    );
+    const lines = sections.flatMap((s) => s.lines);
+    const ids = lines.map((l) => l.id);
+    assert.equal(new Set(ids).size, ids.length, 'each parameter once');
+    assert.ok(!ids.some((id) => id.startsWith('avg-')), 'the beat averages are the rows themselves');
+    const inSection = (id: string) => sections.find((s) => s.lines.some((l) => l.id === id))?.title;
+    assert.equal(inSection('ef-simpson'), 'Ventrículo izquierdo');
+    assert.equal(inSection('lv-edd'), 'Ventrículo izquierdo');
+    assert.equal(inSection('la-volume'), 'Aurícula izquierda');
+    assert.equal(inSection('e-eprime'), 'Válvula mitral y diástole');
+    assert.equal(inSection('tapse'), 'Corazón derecho');
+    assert.equal(inSection('rvsp'), 'Presiones');
+    assert.equal(inSection('rap-ivc'), 'Presiones');
+    // 29 measurements and 17 tiles used to make 46 items; now one row per measured parameter and calculation
+    const parameters = new Set(ms.map((m) => m.measurementId)).size;
+    const calculations = report.derived.filter((d) => !d.id.startsWith('avg-')).length;
+    assert.equal(lines.length, parameters + calculations);
+    assert.ok(lines.length < ms.length + report.derived.length);
+    assert.ok(lines.every((l) => !/\d\.\d/.test(l.value)), 'decimal comma');
+  });
+
+  it('collapses the beats of a parameter into their mean, «(3 lat.)», and opens the latest beat', () => {
+    const evidence = { png: '', sector: {} } as unknown as Measurement['evidence'];
+    const beats = [0.7, 0.8, 0.9].map((v, i) =>
+      meas('mitral-e', v, { modality: 'pw', beatIndex: i + 1, evidence }),
+    );
+    const [section] = reportSections(beats, [], male, false);
+    assert.equal(section!.title, 'Válvula mitral y diástole');
+    assert.equal(section!.lines.length, 1);
+    const line = section!.lines[0]!;
+    assert.match(line.label, /\(3 lat\.\)$/);
+    assert.equal(line.value, '0,80 m/s');
+    assert.equal(line.traceId, beats[2]!.id);
+  });
+
+  it('puts a free caliper under «Otras mediciones»', () => {
+    const free = meas(null, 3.456, { label: 'Distancia' });
+    const sections = reportSections([meas('lv-edd', 5), free], [], male, false);
+    assert.deepEqual(sections.map((s) => s.title), ['Ventrículo izquierdo', 'Otras mediciones']);
+    assert.deepEqual(sections[1]!.lines.map((l) => [l.label, l.value]), [['Distancia', '3,5 cm']]);
+  });
+
+  it('lets the biplane value stand for the single-plane one, with its normal range', () => {
+    const ms = [meas('lv-edv-simpson', 120), meas('lv-edv-simpson', 110, { sourceViewId: 'a2c' })];
+    const derived = [
+      derivedRow('lv-edv-biplane', 'VTD biplano', '160 mL'),
+      derivedRow('ef-biplane', 'FEVI (Simpson biplano)', '63 %'),
+      derivedRow('ef-simpson', 'FEVI (Simpson monoplano A2C)', '60 %'),
+    ];
+    const lines = reportSections(ms, derived, male, false)[0]!.lines;
+    assert.deepEqual(lines.map((l) => l.id), ['lv-edv-biplane', 'ef-biplane']);
+    assert.equal(lines[0]!.range, '62–150');
+    assert.equal(lines[0]!.flag, 'alto');
+  });
+
+  it('names no view before the exam is finished (decision 154)', () => {
+    const { t, ms } = probeStudy();
+    const exam = buildEducationalReport(ms, t, true);
+    const text = reportSections(ms, exam.derived, t, true).flatMap((s) =>
+      s.lines.flatMap((l) => {
+        assert.equal(l.view, null);
+        assert.equal(l.technique, null);
+        return [l.label, l.value, l.tip ?? '', l.note ?? ''];
+      }),
+    );
+    for (const s of text) assert.doesNotMatch(s, /\b(A[2-5]C|PLAX|PSAX|subcostal)\b/i, s);
+  });
+
+  it('copies the same sections it shows', () => {
+    const sections = reportSections([meas('ivc-diameter', 2.3), meas('lv-edd', 5)], [], male, false);
+    assert.deepEqual(sectionsText(sections), [
+      'Ventrículo izquierdo',
+      '- Diámetro telediastólico del VI (DTDVI): 5,0 cm',
+      '',
+      'Corazón derecho',
+      `- ${getMeasurementSpec('ivc-diameter')!.label}: 2,3 cm (alto)`,
+      '',
+    ]);
+  });
+});
+
+describe('report headline', () => {
+  it('sums the study up in one line with what is available', () => {
+    const derived = [
+      derivedRow('ef-simpson', 'FEVI (Simpson monoplano)', '63 %'),
+      derivedRow('sv-simpson', 'Volumen sistólico (Simpson monoplano)', '79 mL'),
+      derivedRow('e-eprime', 'E/e′ promedio', '6.4'),
+      derivedRow('rvsp', 'PSVD estimada (PAD 3 mmHg)', '27 mmHg'),
+    ];
+    assert.equal(reportHeadline(derived), 'FEVI 63 % · VS 79 mL · E/e′ prom. 6,4 · PSVD 27 mmHg');
+    assert.equal(reportHeadline(derived.slice(2, 3)), 'E/e′ prom. 6,4');
+    assert.equal(reportHeadline([]), '');
+  });
+});
