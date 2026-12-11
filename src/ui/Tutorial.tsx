@@ -26,7 +26,7 @@ const STEPS: {
   },
   {
     title: 'Rock y tilt',
-    body: 'Shift+arrastrar rockea (angula dentro del plano); Alt+arrastrar inclina/abanica (cambia el plano). Desde PLAX, rotar ~90° y abanicar recorre los niveles de PSAX.',
+    body: 'En el torso, el modo «Ángulo» (o Shift/Alt+arrastrar) angula dentro del plano (↔) e inclina el plano (↕). Desde PLAX, rotar ~90° e inclinar recorre los niveles de PSAX.',
     target: 'sonda',
     prepare: () => useSimStore.getState().setUi({ consoleTab: 'adquirir' }),
   },

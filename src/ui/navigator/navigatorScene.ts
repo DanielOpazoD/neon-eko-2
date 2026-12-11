@@ -105,7 +105,7 @@ export function mountNavigatorScene(
   }
 
   // Projected HTML overlay layer for acoustic window pills: always crisp, clamped inside safe margins
-  // away from Sonda|Cámara & RotationDial, and auto-faded when the probe rests directly on a window.
+  // away from the Sonda|Ángulo|Cámara pill & RotationDial, and auto-faded when the probe rests directly on a window.
   const badgeLayer = document.createElement('div');
   badgeLayer.className = 'nav-win-layer';
   badgeLayer.setAttribute('aria-hidden', 'true');

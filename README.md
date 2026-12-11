@@ -96,6 +96,8 @@ En color, la caja preestablecida de cada vista no da avisos: que el flujo llegue
 
 **Corte y navegador.** El corte ecográfico usa las abreviaturas de la consola (VI, VD, AI, AD, Ao…) sin rótulos de contexto, y dibuja el cursor, el volumen de muestra, la caja de color y el punto de orientación del cuadro mostrado. En el torso 3D, agarrar la sonda la desliza sin salto; el corazón late tras cuatro de sus 16 fases; las costillas se dibujan donde las pone la física de la imagen (A4C en el 5.º espacio) y la capa **Ventanas** muestra el borde pulmonar izquierdo, que se desplaza con la respiración y la posición. En portátiles (≤1535 px) las columnas laterales se estrechan para que la imagen crezca.
 
+El corte muestra siempre el sector completo con la sonda en el vértice; con zoom, un rectángulo discontinuo marca la ventana ampliada. Al pasar el puntero por la imagen se ilumina en el corte la estructura que hay debajo, con su nombre. Los colores destacan el corazón: grasa, hueso, diafragma y mediastino quedan atenuados, y la zona oculta por aire es casi negra, como en la imagen. En el torso, el modo de arrastre **Ángulo** inclina (↕) y angula (↔) la sonda sin teclado. En **Vistas → Paciente**, **Posición: DLI | Supino** cambia la posición con un toque (en la ventana subcostal, supino es el subcostal). El aviso de examen ocupa una línea y desaparece al finalizar.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.
