@@ -199,11 +199,53 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     }
   });
 
-  it('measures TDI septal and lateral e′ accurately on normal, HFrEF and inferior-infarct cases', () => {
+  it('withholds the apical mitral E/A/DT, or reads it within 10 %, when the PW gate holds the severe AR jet', () => {
+    const { core, inp, truth } = coreAtView('aortic-regurgitation-severe', 'a4c');
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      const pw: SimInput = {
+        ...inp,
+        modality: 'pw',
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: { ...spectralDefaultsFor('pw'), baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25 },
+      };
+      core.setInput(pw);
+      for (let i = 0; i < 47; i++) core.step(0.05);
+      core.setInput({ ...pw, frozen: true });
+      core.step(0.05);
+      // Before the check this gate read E 1.13, A 0.95, DT 255 against 0.85, 0.65, 175 (0.85, 0.62, 177 without the jet).
+      const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+      assert(res?.kind === 'autoMeasureStrip');
+      if (res.result.ok) {
+        assert(res.result.target === 'mitral-inflow' && res.result.a && res.result.dt);
+        const within = (value: number, ref: number) => Math.abs(Math.abs(value) - ref) <= 0.1 * ref;
+        assert(within(res.result.e.velocityMps, truth.mitral.ePeakMps), JSON.stringify(res.result));
+        assert(within(res.result.a.velocityMps, truth.mitral.aPeakMps!), JSON.stringify(res.result));
+        assert(within(res.result.dt.dtMs, truth.mitral.decelerationTimeMs), JSON.stringify(res.result));
+      } else {
+        assert.equal(res.result.reason, 'aortic-regurgitation');
+        assert.equal(res.result.message, 'IAo contamina el flujo mitral: aleja el volumen de muestra del chorro.');
+        const pht = core.request({ kind: 'autoMeasureStrip', target: 'mitral-pht' });
+        assert(pht?.kind === 'autoMeasureStrip' && !pht.result.ok && pht.result.reason === 'aortic-regurgitation');
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('measures TDI septal and lateral e′ accurately on normal, HFrEF, pulmonary hypertension and inferior-infarct cases', () => {
+    const errors: number[] = [];
     for (const [caseId, target, specId] of [
       ['normal-excellent-window', 'tdi-septal', 'e-prime-septal'],
       ['normal-excellent-window', 'tdi-lateral', 'e-prime-lateral'],
+      // the low e′: read on the rim of the dense band, 7 dB down its skirt, they came out +11 % (HFrEF) and +13 %
+      // (pulmonary hypertension, septal); on the band itself, within 3 %
       ['hfref-severe-mr', 'tdi-septal', 'e-prime-septal'],
+      ['hfref-severe-mr', 'tdi-lateral', 'e-prime-lateral'],
+      ['pulmonary-hypertension-rv', 'tdi-septal', 'e-prime-septal'],
       // the regional term must leave the walls the four-chamber gates sample (AHA 3 and 6) at the declared e′
       ['inferior-rwma', 'tdi-septal', 'e-prime-septal'],
       ['inferior-rwma', 'tdi-lateral', 'e-prime-lateral'],
@@ -242,10 +284,12 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         const measuredCmps = Math.abs(res.result.ePrime.velocityMps) * 100;
         const truthCmps =
           target === 'tdi-septal' ? truth.mitral.ePrimeSeptalCmps : truth.mitral.ePrimeLateralCmps;
-        const relErr = Math.abs(measuredCmps - truthCmps) / truthCmps;
+        const relErr = measuredCmps / truthCmps - 1;
+        errors.push(relErr);
+        // −2.7 to +2.9 % on these seven; a +10 % bias of the low e′ fails
         assert.ok(
-          relErr < 0.3,
-          `${caseId} ${target} measured ${measuredCmps.toFixed(1)} cm/s vs truth ${truthCmps.toFixed(1)} cm/s`,
+          Math.abs(relErr) < 0.08,
+          `${caseId} ${target} measured ${measuredCmps.toFixed(2)} cm/s vs truth ${truthCmps.toFixed(2)} cm/s`,
         );
 
         const tq = evaluateTechnique(specById(specId), {
@@ -266,6 +310,11 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         core.dispose();
       }
     }
+    // nor biased across them: on the rim the median read +8 %, on the band −0.5 %
+    const sorted = errors.sort((a, b) => a - b);
+    const median = (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
+    assert.equal(errors.length, 7);
+    assert.ok(Math.abs(median) <= 0.03, `median e′ bias ${(median * 100).toFixed(1)} %`);
   });
 
   it('marks the late subaortic spectral crest and rejects a fast valvular or atrial return on the same scale', () => {

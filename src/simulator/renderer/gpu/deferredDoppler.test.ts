@@ -68,13 +68,19 @@ interface GlCallLog {
   uniform1i: Map<string, number>;
   uniform1f: Map<string, number>;
   uniform3f: Map<string, [number, number, number]>;
+  uniform1ui: Map<string, number>;
   boundTexturesByUnit: Map<number, unknown>;
+  /** The textures bound to each unit at each draw, in the order of the draws. */
+  drawBindings: Array<Map<number, unknown>>;
+  /** The float and uint uniforms set since the previous draw, at each draw: what each pass's own program received. */
+  drawUniforms: Array<Map<string, number>>;
 }
 
 function makeInstrumentedGl(readbackPixels?: Float32Array) {
   let lost = false;
   let activeUnit = 0;
   let idSeq = 1;
+  let pendingUniforms = new Map<string, number>();
   const log: GlCallLog = {
     programsCreated: 0,
     programsDeleted: 0,
@@ -92,7 +98,10 @@ function makeInstrumentedGl(readbackPixels?: Float32Array) {
     uniform1i: new Map(),
     uniform1f: new Map(),
     uniform3f: new Map(),
+    uniform1ui: new Map(),
     boundTexturesByUnit: new Map(),
+    drawBindings: [],
+    drawUniforms: [],
   };
 
   const canvas = {
@@ -155,9 +164,14 @@ function makeInstrumentedGl(readbackPixels?: Float32Array) {
     },
     uniform1f: (loc: { name?: string } | null, v: number) => {
       if (loc?.name) log.uniform1f.set(loc.name, v);
+      if (loc?.name) pendingUniforms.set(loc.name, v);
     },
     uniform3f: (loc: { name?: string } | null, x: number, y: number, z: number) => {
       if (loc?.name) log.uniform3f.set(loc.name, [x, y, z]);
+    },
+    uniform1ui: (loc: { name?: string } | null, v: number) => {
+      if (loc?.name) log.uniform1ui.set(loc.name, v);
+      if (loc?.name) pendingUniforms.set(loc.name, v);
     },
     activeTexture: (unit: number) => {
       activeUnit = unit - 0x84c0;
@@ -198,6 +212,9 @@ function makeInstrumentedGl(readbackPixels?: Float32Array) {
     },
     drawArrays: () => {
       log.drawCalls++;
+      log.drawBindings.push(new Map(log.boundTexturesByUnit));
+      log.drawUniforms.push(pendingUniforms);
+      pendingUniforms = new Map();
     },
     readPixels: (
       _x: number,
@@ -520,6 +537,44 @@ test('DeferredDopplerPipeline gives Pass D1 the transmit power on the echoes, as
       `${fn} annotated as the mirror of its TypeScript`,
     );
   }
+});
+
+test('DeferredDopplerPipeline gives Pass D3 the G-Buffer and the estimate of Pass D1, for the noise of the empty cells', () => {
+  const mock = makeInstrumentedGl();
+  const pipe = new DeferredDopplerPipeline(mock.gl);
+  const gbuf: PolarGBuffer = {
+    ready: true,
+    w: TEST_SPEC.samples,
+    h: TEST_SPEC.lines,
+    version: 3,
+    envTex: { id: 'env' } as unknown as WebGLTexture,
+    idsTex: { id: 'ids' } as unknown as WebGLTexture,
+    packedTex: { id: 'packed' } as unknown as WebGLTexture,
+  };
+  const box = computeDopplerBoxBounds(TEST_SPEC, TEST_DOPPLER);
+  pipe.shade(gbuf, { id: 'vao' } as unknown as WebGLVertexArrayObject, {
+    spec: TEST_SPEC,
+    settings: { ...TEST_DOPPLER, gainDb: 20 },
+    frequencyMHz: 2.5,
+    harmonics: true,
+    rawFlowBox: new Float32Array(box.boxW * box.boxH * 4),
+    estimate: { realization: 7, seed: 4242 },
+  });
+  assert.equal(mock.log.drawBindings.length, 3);
+  // Pass D1 leaves its raw flow on unit 4: Pass D3 must read the transmission and the tissue there instead
+  const [d1, , d3] = mock.log.drawBindings;
+  assert.equal(d1!.get(2), gbuf.envTex);
+  assert.equal(d3!.get(4), gbuf.envTex, 'Pass D3 reads the transmission (shadow gate)');
+  assert.equal(d3!.get(5), gbuf.idsTex, 'Pass D3 reads the tissue (blood gate)');
+  for (let u = 2; u <= 5; u++) assert.equal(mock.log.boundTexturesByUnit.get(u), null, `unit ${u} released`);
+  // the same draw as Pass D1's packets, set on Pass D3's own program: the noise is drawn anew with every update
+  const d3Uniforms = mock.log.drawUniforms[2]!;
+  assert.equal(d3Uniforms.get('uRealization'), 7);
+  assert.equal(d3Uniforms.get('uSeed'), 4242);
+  assert.equal(d3Uniforms.get('uDepthCm'), TEST_SPEC.depthCm);
+  assert.equal(d3Uniforms.get('uAttenFreqMHz'), mock.log.drawUniforms[0]!.get('uAttenFreqMHz'));
+  assert.equal(d3Uniforms.get('uGainDb'), 20);
+  pipe.dispose();
 });
 
 test('DeferredDopplerPipeline.readbackBox decodes complex phasors back into aliased CPU velocities', () => {

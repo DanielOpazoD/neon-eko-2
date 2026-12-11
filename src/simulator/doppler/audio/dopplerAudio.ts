@@ -11,6 +11,49 @@ interface FilterBandNode {
   gain: GainNode;
 }
 
+/** Gain of the click channel at a click level of 1. */
+const CLICK_GAIN = 0.28;
+/** How long a struck click holds its level (s): about as long as a leaflet's echo lasts (CLICK_SIGMA_S). */
+const CLICK_HOLD_S = 0.002;
+/** Time constant (s) a struck click then falls with: a tick of a few milliseconds. */
+const CLICK_DECAY_S = 0.004;
+/** Time constant (s) the click channel follows the newest column with between strikes. */
+const CLICK_FOLLOW_S = 0.008;
+
+/** The automation of an AudioParam the click channel uses (an `AudioParam`; a recorder in the tests). */
+export interface ClickParam {
+  cancelScheduledValues(cancelTime: number): unknown;
+  setValueAtTime(value: number, startTime: number): unknown;
+  setTargetAtTime(target: number, startTime: number, timeConstant: number): unknown;
+}
+
+/**
+ * The click channel's gain for one frame. A valve click struck since the previous frame (`strike`, from
+ * `stripClickStrike`) is heard once, at its level, falling within a few milliseconds. Without one the channel follows
+ * the newest column's click level (`held`) as it did: that column then belongs to no new run, so `held` is 0 unless a
+ * broadband run began in an earlier frame and goes on (a jet filling the scale), which keeps its sound.
+ * Returns the time of the last strike, to pass back as `struckAt`: two frames delivered back to back (the main thread
+ * busy) share one `now`, and the second, following, would otherwise cancel the first's strike before it sounded.
+ */
+export function scheduleClick(
+  param: ClickParam,
+  now: number,
+  strike: number,
+  held: number,
+  struckAt = -Infinity,
+): number {
+  if (strike > 0) {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(strike * CLICK_GAIN, now);
+    param.setTargetAtTime(0, now + CLICK_HOLD_S, CLICK_DECAY_S);
+    return now;
+  }
+  const from = Math.max(now, struckAt + CLICK_HOLD_S);
+  param.cancelScheduledValues(from);
+  param.setTargetAtTime(held * CLICK_GAIN, from, CLICK_FOLLOW_S);
+  return struckAt;
+}
+
 /**
  * Quadrature stochastic blood-scatterer Doppler audio synthesizer.
  * Replaces harsh deterministic oscillators with two uncorrelated Gaussian white-noise streams
@@ -27,6 +70,8 @@ export class DopplerAudio {
   private clickGain: GainNode | null = null;
   private master: GainNode | null = null;
   private enabled = false;
+  /** When the click channel was last struck, on this context's clock (`scheduleClick`). */
+  private clickStruckAt = -Infinity;
 
   start(): void {
     if (this.ctx) return;
@@ -130,17 +175,19 @@ export class DopplerAudio {
 
   /**
    * Update from a frame of the simulator as the app receives it (`dopplerAudioInput`): the newest column of a live strip
-   * heard at the Doppler power of its acquisition (decision 361), silence on a frozen strip.
+   * heard at the Doppler power of its acquisition (decision 361) and the valve click struck since the previous frame,
+   * silence on a frozen strip.
    */
   updateFromFrame(out: DopplerAudioSource): void {
     const input = dopplerAudioInput(out);
-    this.update(input.column, input.vMin, input.vMax, input.f0Hz, input.opts);
+    this.update(input.column, input.vMin, input.vMax, input.f0Hz, input.opts, input.clickStrike);
   }
 
   /**
    * Update filterbank from the active spectral column (index 0 = vMax) and acquisition timing. `opts.signalPower` and
    * `opts.gainDb` say how the column was acquired: below full power its flow is heard at the amplitude its echoes have,
-   * against a receiver hiss that stays (`computeDopplerAudioFrame`).
+   * against a receiver hiss that stays (`computeDopplerAudioFrame`). `clickStrike`: the valve click to strike once
+   * (`scheduleClick`); null when no column came since the previous update, which leaves the click channel as it was.
    */
   update(
     column: Float32Array | null,
@@ -148,6 +195,7 @@ export class DopplerAudio {
     vMax: number,
     f0Hz: number,
     opts?: DopplerAudioOptions,
+    clickStrike: number | null = 0,
   ): void {
     if (!this.ctx || !this.enabled) return;
     if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
@@ -172,9 +220,14 @@ export class DopplerAudio {
       }
     }
 
-    if (this.clickGain) {
-      this.clickGain.gain.setTargetAtTime(frame.clickLevel * 0.28, now, 0.008);
-    }
+    if (this.clickGain && clickStrike !== null)
+      this.clickStruckAt = scheduleClick(
+        this.clickGain.gain,
+        now,
+        clickStrike,
+        frame.clickLevel,
+        this.clickStruckAt,
+      );
   }
 
   stop(): void {
@@ -189,6 +242,7 @@ export class DopplerAudio {
     this.awayBands = [];
     this.clickFilter = null;
     this.clickGain = null;
+    this.clickStruckAt = -Infinity;
     this.master = null;
     void this.ctx?.close();
     this.ctx = null;

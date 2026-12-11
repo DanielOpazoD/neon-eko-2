@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import type { BeamFrame } from '@/simulator/probe/pose';
+import type { Vec3 } from '@/core/vec3';
+import { beamFrameFromPose, type BeamFrame, type ProbePose } from '@/simulator/probe/pose';
 
 /** The transducer of the 3D navigator and the imaging sector it casts. */
 
@@ -149,10 +150,38 @@ export function buildProbe(): { probe: THREE.Group; marker: THREE.Group } {
   return { probe, marker };
 }
 
+/** Below this chest-wall lift (cm) the lens and the image apex are drawn as one point, with no stem between them. */
+export const FAN_STEM_MIN_CM = 0.05;
+
+/**
+ * Places the transducer and its sector for one probe pose. The probe sits on the drawn skin, lifted with the chest wall
+ * by `liftCm` (`anteriorLiftAt`); the sector is cast from the acoustic beam origin, the image apex, so it lies on the
+ * plane that cuts the heart and its depth arcs fall at the image depths. Cast from the lifted lens it sat up to 0.8 cm
+ * off the cut face, with its arcs up to 1 cm short. A stem joins the lens to the apex when the lift parts them.
+ */
+export function placeProbeAndFan(
+  probe: THREE.Object3D,
+  fan: THREE.Mesh,
+  edges: THREE.LineSegments,
+  pose: ProbePose,
+  liftCm: number,
+  depthCm: number,
+  sectorDeg: number,
+): { beam: BeamFrame; lens: Vec3 } {
+  const beam = beamFrameFromPose(pose);
+  const lens = { x: pose.position.x, y: pose.position.y, z: pose.position.z + liftCm };
+  probe.position.set(lens.x, lens.y, lens.z);
+  const q = pose.shaftOrientation;
+  probe.quaternion.set(q.x, q.y, q.z, q.w);
+  updateFan(fan, edges, beam, depthCm, sectorDeg, liftCm > FAN_STEM_MIN_CM ? lens : undefined);
+  return { beam, lens };
+}
+
 /**
  * Updates the 3D ultrasound imaging fan with a vertex-colored radial falloff and
  * orientation-coded border lines (bright sky-cyan on the +lateral index-marker side,
- * cooler slate-cyan on the opposite side and far arc).
+ * cooler slate-cyan on the opposite side and far arc). With `stemFrom`, a line joins
+ * that point (the lens) to the sector apex.
  */
 export function updateFan(
   fan: THREE.Mesh,
@@ -160,6 +189,7 @@ export function updateFan(
   beam: BeamFrame,
   depth: number,
   sectorDeg: number,
+  stemFrom?: Vec3,
 ): void {
   const half = (sectorDeg * Math.PI) / 360;
   const o = beam.origin;
@@ -237,6 +267,11 @@ export function updateFan(
   // Subtle centerline beam ray
   ev.push(o.x, o.y, o.z, ...mid);
   ec.push(0.3, 0.72, 0.9, 0.12, 0.35, 0.48);
+  // Stem from the lens on the drawn skin down to the image apex, in the near-field colour of the centerline
+  if (stemFrom) {
+    ev.push(stemFrom.x, stemFrom.y, stemFrom.z, o.x, o.y, o.z);
+    ec.push(0.3, 0.72, 0.9, 0.3, 0.72, 0.9);
+  }
   // Subtle 5 cm radial depth reference arcs matching the 2D sector depth ruler
   for (let rCm = 5; rCm < depth - 0.8; rCm += 5) {
     const fade = 0.65 - 0.25 * (rCm / depth);

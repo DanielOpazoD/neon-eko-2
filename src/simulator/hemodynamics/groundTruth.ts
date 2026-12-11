@@ -19,6 +19,7 @@ import {
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { caseLvotObstruction, caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { lvotNarrowing, pulmonaryVeinPeaks } from '@/simulator/doppler/flow-primitives/flowField';
+import { flowPropagationCmps } from '@/simulator/doppler/flow-primitives/jetProfiles';
 import {
   bsaMosteller,
   cardiacOutput,
@@ -75,11 +76,18 @@ export interface StructuredEchoTruth {
       vtiCm: number;
       jetDirectionDeg: number;
       /**
-       * Expected vena contracta width (cm): the circular-equivalent width of the model orifice, 2·√(EROA/π), which its
-       * jet neck is built from. A value to read a caliper against, never a grading criterion: it is the EROA again.
+       * Orifice (cm²) open at the peak MR velocity, the frame a PISA and a vena contracta are read in: the declared EROA
+       * for a jet that leaks through all of it, about half of it in functional MR (`mrOrificeAtPeakVelocityCm2`).
+       * Optional for archived reports, whose PISA and vena contracta came from `eroaCm2`.
+       */
+      pisaEroaCm2?: number;
+      /**
+       * Expected vena contracta width (cm): the circular-equivalent width of the orifice open at peak velocity,
+       * 2·√(pisaEroaCm2/π), which the jet neck is built from. A value to read a caliper against, never a grading
+       * criterion: it is the EROA again.
        */
       expectedVenaContractaCm?: number;
-      /** Expected hemispheric PISA radius (cm) at standard aliasing velocity v_a = 0.40 m/s. */
+      /** Expected hemispheric PISA radius (cm) at standard aliasing velocity v_a = 0.40 m/s, through `pisaEroaCm2`. */
       pisaRadius40Cm?: number;
     } | null;
     ar: {
@@ -118,7 +126,13 @@ export interface StructuredEchoTruth {
     velocityRatio: number;
   };
   mitral: {
+    /** Mean E of the beats shown: in free breathing it averages inspiratory and expiratory beats. */
     ePeakMps: number;
+    /**
+     * E at end-expiration, where the ASE measures the inflow: the value without breathing, whatever the respiration mode.
+     * The scored truth of `mitral-e`. Optional for archived reports predating it.
+     */
+    ePeakEndExpiratoryMps?: number;
     aPeakMps: number;
     eOverA: number | null;
     decelerationTimeMs: number;
@@ -127,6 +141,8 @@ export interface StructuredEchoTruth {
     ePrimeLateralCmps: number;
     eOverEPrimeAvg: number;
     effectiveAreaCm2: number;
+    /** Colour M-mode flow propagation velocity (cm/s) the inflow wave is built with (`flowPropagationCmps`). */
+    vpCmps: number;
   };
   rightHeart: {
     tapseCm: number;
@@ -237,6 +253,27 @@ interface BeatMetrics {
   aPeakMps: number;
   rvotAtMs: number;
   dynamicObstruction: boolean;
+}
+
+/**
+ * The MR orifice open at the beat's peak regurgitant velocity (cm²): q/(100·v) of that sample, the area the flow field
+ * builds the PISA shell and the jet neck from (regurgitantJets.ts). A functional jet closes to about half its orifice at
+ * the pressure peak (cycleModel.ts), so the HFrEF shell at 0.40 m/s is 0.50 cm where the declared 0.25 cm² predicts
+ * 0.69: a correct mid-systolic PISA read 28 % short. A prolapse jet leaks through all of it. A SAM jet peaks late, with
+ * the obstruction: its truth is the late-systolic shell (about 0.62 cm); at mid-systole its shell is smaller (0.36).
+ */
+function mrOrificeAtPeakVelocityCm2(t: BeatTables, declaredCm2: number): number {
+  let iPeak = -1;
+  let vPeak = 0;
+  for (let i = 0; i < t.n; i++) {
+    const v = t.mrVelocityMps[i] ?? 0;
+    if (v > vPeak) {
+      vPeak = v;
+      iPeak = i;
+    }
+  }
+  const area = iPeak >= 0 ? (t.mrFlowMlps[iPeak] ?? 0) / (100 * vPeak) : 0;
+  return area > 0 ? Math.min(declaredCm2, area) : declaredCm2;
 }
 
 function summarizeBeat(c: CaseDefinition, t: BeatTables, lvotArea: number): BeatMetrics {
@@ -492,7 +529,11 @@ export function computeGroundTruth(
     : null;
   const eOverA = t.timings.hasAWave && m.aPeakMps > 0 ? m.ePeakMps / m.aPeakMps : null;
   const ePrimeAvg = (c.physiology.ePrimeSeptalCmps + c.physiology.ePrimeLateralCmps) / 2;
+  // in free breathing the mean E sits 8 % (normal) to 18 % (tamponade) below the end-expiratory beat, so a correct
+  // expiratory E failed the score and the score changed with the respiration mode
+  const eEndExpiratory = breathing ? ensembleMetrics(c, t, lvotArea, false).ePeakMps : m.ePeakMps;
   const effectiveHrBpm = 60 / Math.max(0.2, m.rrS);
+  const mrPisaEroa = mrCfg && mrCfg.eroaCm2 > 0 ? mrOrificeAtPeakVelocityCm2(t, mrCfg.eroaCm2) : 0;
   return {
     sex: c.demographics.sexForReference,
     ageYears: c.demographics.ageYears,
@@ -533,9 +574,11 @@ export function computeGroundTruth(
               vmaxMps: m.mrVmaxMps,
               vtiCm: m.mrVtiCm,
               jetDirectionDeg: mrCfg.jetDirectionDeg,
-              expectedVenaContractaCm: venaContractaFromEroaCm(mrCfg.eroaCm2),
+              // the declared orifice grades the MR; the one open at peak velocity is what a single frame shows
+              pisaEroaCm2: mrPisaEroa,
+              expectedVenaContractaCm: venaContractaFromEroaCm(mrPisaEroa),
               pisaRadius40Cm:
-                m.mrVmaxMps > 0 ? pisaRadiusCm(mrCfg.eroaCm2, m.mrVmaxMps, 0.4) : undefined,
+                m.mrVmaxMps > 0 ? pisaRadiusCm(mrPisaEroa, m.mrVmaxMps, 0.4) : undefined,
             }
           : null,
       ar:
@@ -584,14 +627,17 @@ export function computeGroundTruth(
     },
     mitral: {
       ePeakMps: m.ePeakMps,
+      ePeakEndExpiratoryMps: eEndExpiratory,
       aPeakMps: m.aPeakMps,
       eOverA,
       decelerationTimeMs: c.physiology.decelerationTimeMs,
       ivrtMs: c.physiology.ivrtMs,
       ePrimeSeptalCmps: c.physiology.ePrimeSeptalCmps,
       ePrimeLateralCmps: c.physiology.ePrimeLateralCmps,
-      eOverEPrimeAvg: (m.ePeakMps * 100) / ePrimeAvg,
+      // with the E the report shows beside it and scores (end-expiratory), not the free-breathing mean
+      eOverEPrimeAvg: (eEndExpiratory * 100) / ePrimeAvg,
       effectiveAreaCm2: t.mvEffectiveAreaCm2,
+      vpCmps: flowPropagationCmps(c),
     },
     rightHeart: {
       tapseCm: c.physiology.tapseCm,

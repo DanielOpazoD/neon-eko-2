@@ -6,9 +6,11 @@ import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import {
+  clickStrike,
   computeDopplerAudioFrame,
   dopplerAudioInput,
   type DopplerAudioFrame,
+  type DopplerAudioInput,
 } from '@/simulator/doppler/audio/dopplerAudioModel';
 import { envelopeThreshold, spectralDefaultsFor, SPECTRAL_BINS } from '@/simulator/doppler/spectral/spectrum';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
@@ -62,6 +64,11 @@ interface StripRun {
   /** The factor the app gave the audio for the Doppler power of each step (`DopplerAudioOptions.signalPower`). */
   signalPowers: number[];
   noiseFloor: number;
+  /** Strip head after each composed step, and the valve click the step gave the audio (`dopplerAudioInput`). */
+  heads: number[];
+  strikes: Array<number | null>;
+  /** How the audio read the columns of the last step. */
+  hearing: DopplerAudioInput | null;
 }
 
 const runs = new Map<string, StripRun>();
@@ -89,12 +96,20 @@ function strip(
     const audio: DopplerAudioFrame[] = [];
     const stepPeaks: number[] = [];
     const signalPowers: number[] = [];
+    const heads: number[] = [];
+    const strikes: Array<number | null> = [];
+    let hearing: DopplerAudioInput | null = null;
     let rrS = 0;
     for (let i = 0; i < 38; i++) {
       const out = core.step(0.05);
+      if (out) {
+        heads.push(core.spectralStrip.head);
+        strikes.push(dopplerAudioInput(out).clickStrike);
+      }
       if (!out?.spectrumColumn) continue;
       rrS = out.rrS;
       const input = dopplerAudioInput(out);
+      hearing = input;
       const frame = computeDopplerAudioFrame(input.column, input.vMin, input.vMax, input.f0Hz, input.opts);
       audio.push(frame);
       loudest.push(Math.max(...frame.toward.map((b) => b.gain), ...frame.away.map((b) => b.gain)));
@@ -123,6 +138,9 @@ function strip(
       stepPeaks,
       signalPowers,
       noiseFloor: envelopeThreshold(0, spectral),
+      heads,
+      strikes,
+      hearing,
     };
     runs.set(key, run);
     return run;
@@ -294,6 +312,85 @@ test('the TDI annulus keeps its tone as the Doppler power falls: quieter by the 
   }
 });
 
+test('every valve click of the PW and CW strips is struck, in the frame that wrote its first column', () => {
+  for (const modality of ['pw', 'cw'] as const) {
+    const r = strip(modality, 0);
+    assert.ok(r.hearing);
+    const { vMin, vMax, f0Hz, opts } = r.hearing;
+    const levels = r.peaks.map(
+      (_, c) =>
+        computeDopplerAudioFrame(r.data.subarray(c * SPECTRAL_BINS, (c + 1) * SPECTRAL_BINS), vMin, vMax, f0Hz, opts)
+          .clickLevel,
+    );
+    // each frame strikes from the columns it wrote, after the one before them; a frame without new columns, nothing
+    const frameOf = new Array<number>(levels.length).fill(-1);
+    let from = 0;
+    r.heads.forEach((head, i) => {
+      const expected = head > from ? clickStrike(levels.slice(from, head), from > 0 ? levels[from - 1] : 0) : null;
+      assert.equal(r.strikes[i], expected, `${modality}: frame ${i}, columns ${from}..${head}`);
+      for (let c = from; c < head; c++) frameOf[c] = i;
+      from = head;
+    });
+    // the valve clicks: runs of columns whose click level passes 0.3. Following the newest column of each frame alone,
+    // the sound heard one in five on average at 30 frames/s
+    let events = 0;
+    let struck = 0;
+    for (let c = 0; c < levels.length; c++) {
+      if (!(levels[c]! > 0.3) || (c > 0 && levels[c - 1]! > 0.3)) continue;
+      events++;
+      let start = c;
+      while (start > 0 && levels[start - 1]! > 0) start--;
+      if ((r.strikes[frameOf[start]!] ?? 0) > 0) struck++;
+    }
+    assert.ok(events >= 5, `${modality}: ${events} clicks`);
+    assert.equal(struck, events, `${modality}: ${struck} of ${events} clicks struck`);
+  }
+});
+
+test('the valve clicks follow the strip across its wrap, and a backlog is heard from its newest quarter', () => {
+  // 3.5 s of a 480-column strip that holds 2 s; 12 frames the main thread did not take leave 144 columns, over its 120
+  const core = new SimulatorCore(caseDef, {
+    ...a4c,
+    modality: 'pw',
+    cursorThetaRad: mitral.thetaRad,
+    gateDepthCm: mitral.rCm,
+    spectral: spectralDefaultsFor('pw'),
+  });
+  try {
+    let from = 0;
+    let compared = 0;
+    let struck = 0;
+    let backlog = 0;
+    for (let i = 0; i < 70; i++) {
+      const out = core.step(0.05, i < 45 || i >= 57);
+      if (!out) continue;
+      const st = core.spectralStrip;
+      const input = dopplerAudioInput(out);
+      const level = (head: number): number => {
+        const col = head % st.cols;
+        const column = st.data!.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS);
+        return computeDopplerAudioFrame(column, input.vMin, input.vMax, input.f0Hz, input.opts).clickLevel;
+      };
+      const to = st.head;
+      const lo = Math.max(from, to - st.cols / 4);
+      if (lo > from) backlog++;
+      from = to;
+      if (!input.column || to <= lo) continue;
+      const levels: number[] = [];
+      for (let head = lo; head < to; head++) levels.push(level(head));
+      assert.equal(input.clickStrike, clickStrike(levels, lo > 0 ? level(lo - 1) : 0), `frame ${i}: ${lo}..${to}`);
+      compared++;
+      if (input.clickStrike! > 0) struck++;
+    }
+    const { cols, head } = core.spectralStrip;
+    assert.ok(cols === 480 && head > 1.5 * cols, `${head} columns of ${cols}`);
+    assert.equal(backlog, 1);
+    assert.ok(compared >= 55 && struck >= 8, `${compared} frames, ${struck} struck`);
+  } finally {
+    core.dispose();
+  }
+});
+
 test('a frozen strip is silent', () => {
   const live: SimInput = {
     ...a4c,
@@ -310,6 +407,7 @@ test('a frozen strip is silent', () => {
     assert.ok(out?.frozen && out.spectrumColumn);
     const input = dopplerAudioInput(out);
     assert.equal(input.column, null);
+    assert.equal(input.clickStrike, 0);
     assert.equal(input.opts.signalPower, 1);
   } finally {
     core.dispose();
@@ -364,8 +462,8 @@ test('TDI: the annular e′ of the normal case auto-measures at −20 dB within 
   // The myocardium outscatters blood by 30 dB (spectralSampler.ts, TDI_TISSUE_POWER): at −20 dB of Doppler power the
   // annular echo keeps against the envelope's receiver noise about the margin it had at full power with the former
   // 11 dB, as on a console. With those 11 dB the lateral e′ fell from 14.1 to 13.0 cm/s (−8 %). The screen keeps its
-  // calibration and dims at −20 dB as before: the rim the e′ is read on there loses one velocity bin on the septum
-  // (11.17 → 10.86 cm/s, −2.8 %), and a second bin would fail this bound.
+  // calibration and dims at −20 dB as before: the rim the e′ was read on lost one velocity bin there on the septum
+  // (11.17 → 10.86 cm/s, −2.8 %); the dense band it is read on now keeps it (10.70 → 10.76 cm/s).
   for (const target of ['tdi-septal', 'tdi-lateral'] as const) {
     const full = tdiEPrime(target, 0);
     const low = tdiEPrime(target, -20);

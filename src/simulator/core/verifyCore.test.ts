@@ -268,48 +268,41 @@ describe('EchoTwin TTE core physiology and clinical cases', () => {
     const lines = 40;
     const samples = 64;
     const n = lines * samples;
-    const tissue = new Uint8Array(n).fill(Tissue.Myocardium);
-
-    // 1. Dark & far-field attenuated frame (near p85 ~ 95, far p85 ~ 35)
-    const dark = new Uint8ClampedArray(n);
+    // 40% myocardium wall, 60% blood-filled cavity on every depth
+    const isWall = (li: number): boolean => li % 5 >= 3;
+    const tissue = new Uint8Array(n);
     for (let li = 0; li < lines; li++) {
-      for (let si = 0; si < samples; si++) {
-        const depthFrac = si / (samples - 1);
-        // 60% cavity (dark) + 40% myocardium wall (attenuating with depth)
-        const isWall = li % 5 >= 3;
-        dark[li * samples + si] = isWall ? Math.round(95 - 60 * depthFrac) : 14;
-      }
+      tissue.fill(isWall(li) ? Tissue.Myocardium : Tissue.Blood, li * samples, (li + 1) * samples);
     }
-    const optDark = computeAutoOpt(
-      dark,
-      tissue,
-      { lines, samples },
-      { gainDb: 0, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0], dynamicRangeDb: 70 },
-    );
+    const flat = { tgcDb: [0, 0, 0, 0, 0, 0, 0, 0], dynamicRangeDb: 70, grayMap: 'clinical' as const };
+    const frame = (wall: (depthFrac: number) => number, cavity: number): Uint8ClampedArray => {
+      const out = new Uint8ClampedArray(n);
+      for (let li = 0; li < lines; li++) {
+        for (let si = 0; si < samples; si++) {
+          out[li * samples + si] = isWall(li) ? Math.round(wall(si / (samples - 1))) : cavity;
+        }
+      }
+      return out;
+    };
+
+    // 1. Dark & far-field attenuated walls (95 near → 35 far) over a black cavity
+    const optDark = computeAutoOpt(frame((d) => 95 - 60 * d, 14), tissue, { lines, samples }, { gainDb: 0, ...flat });
     assert.ok(optDark.gainDb > 0, `Expected Auto-Opt to boost gain on dark frame, got ${optDark.gainDb}`);
     assert.ok(
       optDark.tgcDb[7]! > optDark.tgcDb[0]!,
       `Expected Auto-Opt to tilt far TGC higher than near TGC: near=${optDark.tgcDb[0]}, far=${optDark.tgcDb[7]}`,
     );
 
-    // 2. Over-gained frame with washed-out blood pool (p25 = 115 > 64)
-    const bright = new Uint8ClampedArray(n);
-    for (let li = 0; li < lines; li++) {
-      for (let si = 0; si < samples; si++) {
-        const isWall = li % 5 >= 3;
-        bright[li * samples + si] = isWall ? 225 : 115;
-      }
-    }
-    const optBright = computeAutoOpt(
-      bright,
-      tissue,
-      { lines, samples },
-      { gainDb: 10, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0], dynamicRangeDb: 70 },
-    );
+    // 2. Over-gained frame with washed-out blood pool
+    const optBright = computeAutoOpt(frame(() => 225, 115), tissue, { lines, samples }, { gainDb: 10, ...flat });
     assert.ok(
       optBright.gainDb < 10,
       `Expected Auto-Opt to lower gain on washed-out frame, got ${optBright.gainDb}`,
     );
+
+    // 3. A dim wall over a grey cavity: the blood decides, the gain comes down although the wall is dark
+    const optGrey = computeAutoOpt(frame(() => 80, 75), tissue, { lines, samples }, { gainDb: 0, ...flat });
+    assert.ok(optGrey.gainDb < 0, `Expected the grey cavity to lower the gain, got ${optGrey.gainDb}`);
   });
 
   it('recycles CineBuffer typed arrays in-place across wrap-around and snaps accurately to ED/ES phases', () => {

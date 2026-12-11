@@ -236,6 +236,12 @@
   background: rgba(56, 189, 248, 0.24);
   color: #e0f2fe;
 }
+/* the 240–264 px rails leave no room for the three-word pill beside the dial: the dial steps down under it */
+@media (min-width: 1041px) and (max-width: 1535px) {
+  .torso-tools {
+    top: 74px;
+  }
+}
 .torso-3d canvas {
   touch-action: none;
 }
@@ -652,29 +658,21 @@
 .cr-empty-box p {
   margin: 0;
 }
-.cr-kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 6px;
-}
-.cr-kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 7px 9px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-}
-.cr-kpi-label {
-  font-size: 11px;
-  color: var(--muted);
-}
-.cr-kpi-val {
+/* one headline line instead of a wall of tiles, and the report sections as subheadings of one table */
+.cr-headline {
+  margin: 0;
   font-family: var(--mono);
   font-size: var(--fs-md);
   font-weight: 700;
   color: var(--text);
+}
+.clinical-report .cr-subhead th,
+.cr-eval .cr-subhead th {
+  color: var(--text);
+}
+.clinical-report .cr-note,
+.cr-eval .cr-note {
+  margin: 2px 0 0;
 }
 .cr-val-cell {
   font-family: var(--mono);
@@ -982,6 +980,7 @@
     color: #475569 !important;
   }
   .clinical-report .cr-meta dd,
+  .clinical-report .cr-headline,
   .clinical-report td,
   .clinical-report th,
   .clinical-report li,

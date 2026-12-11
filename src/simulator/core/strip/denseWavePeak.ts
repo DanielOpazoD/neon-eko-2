@@ -82,6 +82,37 @@ export function denseWaveRim(
   return velocities;
 }
 
+/**
+ * Velocity of the dense tissue band at column `c`, not of its rim: the brightest acquired bin past the wall filter on
+ * the `sign` side, averaged over the column and its two neighbours (a click column or one without power is left out).
+ * The tissue rim of `denseWaveRim` sits where the 42 dB display falls to 0.82 of its crest, about 7 dB down the band's
+ * skirt and 0.3–0.8 cm/s outside the tissue velocity: the automatic e′ read +11 to +15 % on the 4–6 cm/s of the HFrEF
+ * and pulmonary hypertension septum.
+ */
+export function denseBandVelocity(signal: Float32Array, c: number, settings: SpectralSettings, sign: number): number {
+  const { vMin, vMax } = spectralRange(settings);
+  const dv = (vMax - vMin) / SPECTRAL_BINS;
+  let sum = 0,
+    count = 0;
+  for (let k = c - 1; k <= c + 1; k++) {
+    const base = k * SPECTRAL_BINS;
+    if (k < 0 || base + SPECTRAL_BINS > signal.length) continue;
+    const col = signal.subarray(base, base + SPECTRAL_BINS);
+    if (isClickColumn(col, settings)) continue;
+    let mode = -1,
+      power = 0;
+    for (let b = 0; b < SPECTRAL_BINS; b++)
+      if (sign * (vMax - (b + 0.5) * dv) > settings.wallFilterMps && col[b]! > power) {
+        power = col[b]!;
+        mode = b;
+      }
+    if (mode < 0) continue;
+    sum += vMax - (mode + 0.5) * dv;
+    count++;
+  }
+  return count ? sum / count : 0;
+}
+
 /** Return a measured column, never a value borrowed from a neighbour. An isolated spike
  * has no support on the two shoulders. A broad flat crest is marked near its centre. */
 export function supportedWavePeak(values: readonly number[], start: number, end: number, binWidth: number) {

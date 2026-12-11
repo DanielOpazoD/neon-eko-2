@@ -3,9 +3,9 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
-import { buildEducationalReport } from './report';
-import { scoreMeasurements } from './scoring/scoring';
+import { scoreMeasurements, truthForMeasurement } from './scoring/scoring';
 
 /** A measurement as the tools commit it: free (no protocol id) unless `measurementId` is given. */
 function measurement(
@@ -58,8 +58,40 @@ describe('matching measurements with the model truth', () => {
     assert.equal(septal?.points, 100);
   });
 
+  it('scores a low e′ within 0.5 cm/s even past its 12 %, and no other velocity', () => {
+    // the septal e′ of a failing ventricle, 4 cm/s: 12 % is 0.48 cm/s, less than observers agree on
+    const caseDef = {
+      ...afCase,
+      requiredMeasurements: [
+        { measurementId: 'e-prime-septal', tolerancePct: 12 },
+        { measurementId: 'mitral-e', tolerancePct: 12 },
+      ],
+    };
+    const truth = { ...af, mitral: { ...af.mitral, ePrimeSeptalCmps: 4 } };
+    const score = (measurementId: string, value: number, units: string, modality: Measurement['modality']) =>
+      scoreMeasurements(caseDef, truth, [
+        measurement({ kind: 'velocity', value, units, modality, measurementId }),
+      ]).rows.find((r) => r.measurementId === measurementId)!;
+    assert.equal(score('e-prime-septal', 4.49, 'cm/s', 'tdi').points, 100);
+    const past = score('e-prime-septal', 4.6, 'cm/s', 'tdi');
+    assert.ok(past.points < 100);
+    assert.equal(past.comment, 'Error 15 % (tolerancia 12,5 %).');
+    // a mitral E 12.3 % high is still outside its 12 %
+    assert.ok(score('mitral-e', af.mitral.ePeakMps * 1.123, 'm/s', 'pw').points < 100);
+    // and a higher e′ keeps its percentage: 0.5 cm/s is 9 % of 5.5
+    const septal = { ...truth, mitral: { ...truth.mitral, ePrimeSeptalCmps: 5.5 } };
+    const read = { kind: 'velocity', value: 5.5 * 1.13, units: 'cm/s', modality: 'tdi' } as const;
+    const row = scoreMeasurements(caseDef, septal, [
+      measurement({ ...read, measurementId: 'e-prime-septal' }),
+    ]).rows.find((r) => r.measurementId === 'e-prime-septal')!;
+    assert.equal(row.tolerancePct, 12);
+    assert.ok(row.points < 100);
+  });
+
   it('compares a protocol measurement only with a truth the case has: no A wave in AF', () => {
     assert.equal(af.mitral.aPeakMps, 0);
+    // a truth of zero divided the deviation by zero: «0.00 m/s · +Infinity %», or «NaN %» for 0.00 measured
+    const onlyA = { ...afCase, requiredMeasurements: [{ measurementId: 'mitral-a', tolerancePct: 12 }] };
     for (const value of [0.3, 0]) {
       const a = measurement({
         kind: 'velocity',
@@ -68,9 +100,8 @@ describe('matching measurements with the model truth', () => {
         modality: 'pw',
         measurementId: 'mitral-a',
       });
-      const row = buildEducationalReport([a], af, false).rows[0]!;
-      assert.equal(row.truth, null, `A ${value} m/s`);
-      assert.equal(row.deviation, null, `A ${value} m/s: no «+Infinity %» or «NaN %»`);
+      assert.equal(truthForMeasurement('mitral-a', a, af), null, `A ${value} m/s`);
+      assert.deepEqual(scoreMeasurements(onlyA, af, [a]).rows, [], `A ${value} m/s: no row to divide by zero`);
     }
     const e = measurement({
       kind: 'velocity',
@@ -79,21 +110,63 @@ describe('matching measurements with the model truth', () => {
       modality: 'pw',
       measurementId: 'mitral-e',
     });
-    const row = buildEducationalReport([e], af, false).rows[0]!;
-    assert.ok(row.truth?.endsWith('m/s'));
-    assert.equal(row.deviation, '+10 %');
+    const truth = truthForMeasurement('mitral-e', e, af)!;
+    assert.equal(truth.units, 'm/s');
+    assert.ok(Math.abs((e.value - truth.value) / truth.value - 0.1) < 1e-9, `${truth.value} m/s`);
   });
 
-  it('gives a free measurement no truth to compare with: it records no structure', () => {
-    const t = computeGroundTruth(loadCaseById('normal-excellent-window'));
-    const free = [
-      measurement({ kind: 'linear', value: 3.4, units: 'cm', modality: '2d' }),
-      measurement({ kind: 'velocity', value: 1.1, units: 'm/s', modality: 'cw' }),
-      measurement({ kind: 'vti', value: 21, units: 'cm', modality: 'pw' }),
-    ];
-    for (const row of buildEducationalReport(free, t, false).rows) {
-      assert.equal(row.truth, null, row.value);
-      assert.equal(row.deviation, null, row.value);
+  it('scores the mitral E against its end-expiratory value, whatever the respiration mode', () => {
+    // ASE measures the inflow at end-expiration. In free breathing the tamponade's mean E (0.62) sits 18 % under its
+    // expiratory beat (0.75): a correct expiratory E failed by +21 %, and the score changed with the mode at scoring time
+    const tamp = loadCaseById('pericardial-effusion-tamponade');
+    const fixed = computeGroundTruth(tamp);
+    const free = computeGroundTruth(tamp, undefined, { breathing: true });
+    assert.ok(free.mitral.ePeakMps < fixed.mitral.ePeakMps * 0.85, 'the free-breathing mean E falls');
+    assert.equal(free.mitral.ePeakEndExpiratoryMps, fixed.mitral.ePeakMps);
+    // the report's model line shows that E beside its E/e′: both end-expiratory, as the scored row
+    assert.equal(free.mitral.eOverEPrimeAvg, fixed.mitral.eOverEPrimeAvg);
+    const e = (value: number) =>
+      measurement({ kind: 'velocity', value, units: 'm/s', modality: 'pw', measurementId: 'mitral-e' });
+    const row = (t: typeof fixed, value: number) =>
+      scoreMeasurements(tamp, t, [e(value)]).rows.find((r) => r.measurementId === 'mitral-e')!;
+    for (const t of [fixed, free]) {
+      const expiratory = row(t, 0.75);
+      assert.equal(expiratory.truth, fixed.mitral.ePeakMps);
+      assert.equal(expiratory.points, 100, expiratory.comment);
+      // the inspiratory beat (−35 %) is not the E the case asks for
+      assert.ok(row(t, 0.49).points < 100);
     }
+  });
+
+  it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {
+    const spec = getMeasurementSpec('cmm-vp')!;
+    assert.equal(spec.tolerancePct, 25);
+    // reads inside the band the half-E front gives on the simulated strip (about 56-74 cm/s normal, 24-27 HFrEF)
+    for (const [caseId, vpCmps, read] of [
+      ['normal-excellent-window', 66, 56.4],
+      ['hfref-severe-mr', 24, 23.8],
+    ] as const) {
+      const base = loadCaseById(caseId);
+      const t = computeGroundTruth(base);
+      assert.equal(t.mitral.vpCmps, vpCmps, caseId);
+      const caseDef: typeof base = {
+        ...base,
+        requiredMeasurements: [{ measurementId: 'cmm-vp', tolerancePct: spec.tolerancePct }],
+      };
+      const vp = (value: number): Measurement =>
+        measurement({ kind: 'velocity', value, units: 'cm/s', modality: 'cmm', measurementId: 'cmm-vp' });
+      const inside = scoreMeasurements(caseDef, t, [vp(read)]).rows[0]!;
+      assert.equal(inside.truth, vpCmps);
+      assert.equal(inside.points, 100, `${caseId}: ${inside.comment}`);
+      const outside = scoreMeasurements(caseDef, t, [vp(vpCmps * 0.7)]).rows[0]!;
+      assert.ok(outside.points < 100, `${caseId}: 30 % low is outside the tolerance`);
+    }
+    // Vp is compared by its id, as any protocol measurement
+    const normal = computeGroundTruth(loadCaseById('normal-excellent-window'));
+    const vp = measurement({ kind: 'velocity', value: 56.1, units: 'cm/s', modality: 'cmm', measurementId: 'cmm-vp' });
+    const truth = truthForMeasurement('cmm-vp', vp, normal)!;
+    assert.equal(truth.value, 66);
+    assert.equal(truth.units, 'cm/s');
+    assert.equal(Math.round(((vp.value - truth.value) / truth.value) * 100), -15);
   });
 });

@@ -1,20 +1,28 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  autoKeyAction,
   focusOwnsKey,
   freezeKeyApplies,
+  frozenArrowStep,
+  frozenKeyDead,
+  SHORTCUTS,
   shortcutApplies,
   spaceToggles,
   typesText,
 } from './shortcuts';
 
-/** A focus target as the handlers read it: tag, input type, role and editability. */
-function el(tagName: string, attrs: { type?: string; role?: string } = {}): EventTarget {
+/** A focus target as the handlers read it: tag, input type, role, aria-disabled and editability. */
+function el(
+  tagName: string,
+  attrs: { type?: string; role?: string; ariaDisabled?: string; editable?: boolean } = {},
+): EventTarget {
   return {
     tagName,
     type: attrs.type,
-    isContentEditable: false,
-    getAttribute: (k: string) => (k === 'role' ? (attrs.role ?? null) : null),
+    isContentEditable: attrs.editable ?? false,
+    getAttribute: (k: string) =>
+      k === 'role' ? (attrs.role ?? null) : k === 'aria-disabled' ? (attrs.ariaDisabled ?? null) : null,
   } as unknown as EventTarget;
 }
 
@@ -92,5 +100,61 @@ describe('keyboard shortcuts', () => {
     assert.equal(focusOwnsKey(el('DIV', { role: 'tab' }), 'ArrowRight'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'Enter'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'c'), false);
+  });
+
+  it('gives the letters and Esc back to the scanner after a slider is dragged; text fields keep every key', () => {
+    const range = el('INPUT', { type: 'range' });
+    for (const k of ['k', 'p', 'c', '[', '-', '.', 'Escape', 'Enter'])
+      assert.equal(focusOwnsKey(range, k), false, `range yields ${k}`);
+    for (const k of ['ArrowLeft', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown'])
+      assert.equal(focusOwnsKey(range, k), true, `range keeps ${k}`);
+    assert.equal(focusOwnsKey(el('INPUT', { type: 'checkbox' }), 'c'), false);
+    assert.equal(focusOwnsKey(el('INPUT', { type: 'button' }), 'Enter'), true);
+    // text, the guided «Vista objetivo» select (typeahead) and editable elements own every key
+    for (const t of [el('INPUT', { type: 'text' }), el('INPUT', { type: 'number' }), el('TEXTAREA'), el('SELECT'),
+      el('DIV', { editable: true })])
+      assert.equal(focusOwnsKey(t, 'k'), true);
+  });
+
+  it('lets a widget shown disabled (the rotation dial while frozen) leave the arrows to the shortcuts', () => {
+    assert.equal(focusOwnsKey(el('svg', { role: 'slider' }), 'ArrowRight'), true);
+    assert.equal(focusOwnsKey(el('svg', { role: 'slider', ariaDisabled: 'true' }), 'ArrowRight'), false);
+  });
+
+  it('on a frozen image ← → step the cine like «.» and «,» (Shift five), unless a caliper has points', () => {
+    const arrow = (k: string, shift = false, alt = false) => ({ key: k, shiftKey: shift, altKey: alt });
+    assert.equal(frozenArrowStep(arrow('ArrowRight'), 0), 1);
+    assert.equal(frozenArrowStep(arrow('ArrowLeft'), 0), -1);
+    assert.equal(frozenArrowStep(arrow('ArrowRight', true), 0), 5);
+    assert.equal(frozenArrowStep(arrow('ArrowLeft', true), 0), -5);
+    assert.equal(frozenArrowStep(arrow('ArrowUp'), 0), null);
+    assert.equal(frozenArrowStep(arrow('ArrowDown', true), 0), null);
+    assert.equal(frozenArrowStep(arrow('ArrowLeft', false, true), 0), null, 'Alt+← is rock, dead while frozen');
+    assert.equal(frozenArrowStep(arrow('ArrowRight'), 1), null, 'the frame stays under a half-placed caliper');
+    assert.equal(frozenArrowStep(arrow('.'), 0), null);
+  });
+
+  it('leaves the probe, depth and gain keys dead on a frozen image and the modality keys alive', () => {
+    for (const k of ['q', 'E', 'w', 'S', 'ArrowUp', 'ArrowLeft', '[', ']', '-', '+', '='])
+      assert.equal(frozenKeyDead(k), true, `${k} is dead while frozen`);
+    for (const k of ['2', 'c', 'M', 'p', 'x', 't', 'k', '.', ',', 'o', 'Escape', '?'])
+      assert.equal(frozenKeyDead(k), false, `${k} still acts while frozen`);
+    assert.ok(SHORTCUTS.some((s) => s.keys === '← → ↑ ↓' && /congelada: cuadro ← →/.test(s.action)));
+  });
+
+  it('O runs the Auto of the live image: 2D gain in 2D and M-mode, the Doppler scale in PW, CW and TDI', () => {
+    assert.equal(autoKeyAction('2d', false), 'image');
+    assert.equal(autoKeyAction('m-mode', false), 'image');
+    for (const m of ['pw', 'cw', 'tdi'] as const) assert.equal(autoKeyAction(m, false), 'spectral');
+    // colour has no Auto on the quick bar, and a frozen image (a finished exam too) is not re-optimised
+    assert.equal(autoKeyAction('color', false), null);
+    assert.equal(autoKeyAction('cmm', false), null);
+    for (const m of ['2d', 'm-mode', 'pw', 'cw', 'tdi'] as const) assert.equal(autoKeyAction(m, true), null);
+    assert.equal(shortcutApplies(key('o', { alt: true }), 'simulator'), false, 'Alt+O is a menu accelerator');
+  });
+
+  it('lists O and the active-mode gain in the shortcuts sheet', () => {
+    assert.ok(SHORTCUTS.some((s) => s.keys === 'O' && /Auto/.test(s.action)));
+    assert.ok(SHORTCUTS.some((s) => s.keys === '- / +' && s.action === 'Ganancia del modo activo −/+ 2 dB'));
   });
 });

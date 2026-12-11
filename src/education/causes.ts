@@ -156,8 +156,8 @@ const SUBCOSTAL_VIEWS = new Set(['subcostal-4c', 'subcostal-ivc']);
 
 /**
  * Non-intrusive posture coaching hint for subcostal windows: never overrides the learner's
- * patient position automatically, but explains why switching to «Supino (subcostal)» improves
- * the subcostal acoustic window when the patient is still in left-lateral decubitus.
+ * patient position automatically, but explains why «Supino» with the probe on the subcostal window (supine with the
+ * knees bent) improves the subcostal acoustic window when the patient is not yet in that position.
  */
 export function subcostalPostureHint(
   targetViewId: string | null,
@@ -169,7 +169,7 @@ export function subcostalPostureHint(
     (targetViewId !== null && SUBCOSTAL_VIEWS.has(targetViewId)) ||
     (bestViewId !== null && SUBCOSTAL_VIEWS.has(bestViewId));
   if (!activeSubcostal) return null;
-  return 'Sugerencia de postura: coloca al paciente en «Supino (subcostal)» para relajar el abdomen y abrir mejor la ventana subcostal.';
+  return 'Sugerencia de postura: con la sonda subcostal, pulsa «Supino» para relajar el abdomen y abrir mejor la ventana.';
 }
 
 /** Physical causes of each Doppler and console effect, used by the artifact lab and the curriculum. */

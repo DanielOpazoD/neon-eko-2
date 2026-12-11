@@ -1,128 +1,281 @@
-import { Tissue } from '@/simulator/anatomy/tissue';
+import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
+import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AcquisitionSettings, PolarFrameSpec } from '../types';
+import { grayMapByte, LOG_KNEE_SPAN, LOG_KNEE_START, softKneeCompress } from './consolePipeline';
 
 /**
- * Clinical one-touch Auto-Optimization (iScan / Auto-Opt):
- * Analyzes the displayed polar frame across the 8 TGC depth bands, excluding outside-body
- * and dead-lung zones, then estimates optimal overall gain and per-depth TGC corrections
- * to bring myocardial walls to a balanced clinical brightness (~145/255 p85) without washing
- * out blood-filled chambers (guarding p25 cavity floor).
+ * One-touch Auto-Opt (iScan). Per TGC band it moves the median grey of the myocardium toward the CAMUS Good
+ * myocardium median, as far as the median grey of the band's blood stays at or below the CAMUS Good cavity median, so
+ * a weak wall is not bought with a grey cavity. A grey difference becomes a dB difference through the inverse of the
+ * active grey map (the log compression is linear in dB: ΔdB = Δy·DR). The gain takes the mean of the band totals and
+ * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC, and a frame with almost no
+ * heart in it (the suprasternal arch) asks for nothing. Each band gathers the samples nearest its TGC knot, so the
+ * correction it asks for is the one the interpolated TGC curve gives it.
+ *
+ * The myocardium is brighter in diastole than in systole (3–7 dB of median in the normal A4C and PLAX), so one frame
+ * answers differently at each phase: the console reads the frames of the last beat, each against its own gain and TGC,
+ * and a second press finds the targets met and changes nothing beyond rounding. The beat stops at a frame of another
+ * probe position or other echo settings (a view or an image preset just chosen), which answers for another image.
  */
 export interface AutoOptResult {
   gainDb: number;
   tgcDb: number[];
 }
 
-const TARGET_WALL_P85 = 148;
-const MAX_CAVITY_P25 = 64;
-const BAND_COUNT = 8;
+type AutoOptSettings = Pick<AcquisitionSettings, 'gainDb' | 'tgcDb' | 'dynamicRangeDb'> &
+  Partial<Pick<AcquisitionSettings, 'grayMap'>>;
 
-function percentileFromHist(hist: Uint32Array, total: number, q: number): number {
-  if (total <= 0) return 0;
-  const target = total * q;
+/** A frame of the cine as Auto-Opt reads it (`CineFrame` fits): its grey, its structures and how it was acquired. */
+export interface AutoOptCineFrame {
+  display: Uint8ClampedArray;
+  structure: Uint8Array;
+  spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'depthCm'>;
+  timeS: number;
+  rrS: number;
+  acquisition: { settings: AcquisitionSettings; probe: ProbeControl };
+}
+
+/** Settings each frame is read against; any other one (frequency, harmonics, power, SRI…) changes the echo itself. */
+const READ_PER_FRAME: ReadonlySet<string> = new Set(['gainDb', 'tgcDb', 'dynamicRangeDb', 'grayMap', 'tintMap']);
+function sameEcho(a: AcquisitionSettings, b: AcquisitionSettings): boolean {
+  const ra = a as unknown as Record<string, unknown>;
+  const rb = b as unknown as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(ra), ...Object.keys(rb)])) {
+    if (!READ_PER_FRAME.has(k) && ra[k] !== rb[k]) return false;
+  }
+  return true;
+}
+
+/** CAMUS Good apical 4-chamber end-diastole median greys: the myocardium aimed at, the cavity not to exceed. */
+export const AUTO_OPT_MYOCARDIUM_GREY = CAMUS_GOOD['4CH-ED'].myocardiumGrey.median;
+export const AUTO_OPT_BLOOD_CAP_GREY = CAMUS_GOOD['4CH-ED'].cavityGrey.median;
+/** Fewest myocardium (or blood) samples of a frame whose median a band trusts. */
+const MIN_BAND_SAMPLES = 24;
+/**
+ * Least share of the read sector in myocardium for a frame to vote. The suprasternal arch shows 0.1–1.4% (a sliver of
+ * far wall, without the blood cap since the vessels' blood is not read: it asked for +22 dB), the subcostal IVC view
+ * 1.9–6.4% and the other views 5.7% or more.
+ */
+const MIN_MYOCARDIUM_SHARE = 0.02;
+/** Largest TGC Auto-Opt leaves on a band relative to the gain (dB). */
+export const AUTO_OPT_TGC_LIMIT_DB = 6;
+const GAIN_LIMIT_DB = 24;
+const BAND_COUNT = 8;
+/** Compressed level, before the soft knee, at which the knee reaches white. */
+const Y_WHITE = LOG_KNEE_START + LOG_KNEE_SPAN;
+
+const NOT_READ = 0;
+const MYOCARDIUM = 1;
+const BLOOD = 2;
+function classTable(myocardium: readonly number[], blood: readonly number[]): Uint8Array {
+  const table = new Uint8Array(256);
+  for (const id of myocardium) table[id] = MYOCARDIUM;
+  for (const id of blood) table[id] = BLOOD;
+  return table;
+}
+const BY_TISSUE = classTable([Tissue.Myocardium], [Tissue.Blood]);
+/**
+ * The cine keeps structures, not tissues: the walls whose samples are all myocardium and the chambers whose samples
+ * are all blood (the great vessels are left out, their walls share their structure).
+ */
+const BY_STRUCTURE = classTable(
+  [
+    Structure.LvWallSeptal,
+    Structure.LvWallLateral,
+    Structure.LvWallAnterior,
+    Structure.LvWallInferior,
+    Structure.LvApex,
+    Structure.RvWall,
+    Structure.LaWall,
+    Structure.RaWall,
+    Structure.PapillaryMuscle,
+    Structure.InteratrialSeptum,
+    Structure.ModeratorBand,
+    Structure.RvPapillary,
+  ],
+  [
+    Structure.LvCavity,
+    Structure.RvCavity,
+    Structure.LaCavity,
+    Structure.RaCavity,
+    Structure.Lvot,
+    Structure.Rvot,
+  ],
+);
+
+const inverseMaps = new Map<AcquisitionSettings['grayMap'], Float64Array>();
+
+/**
+ * Compressed echo level y (the echo in dB over the dynamic range, before the soft knee; one unit is DR dB wherever the
+ * console puts white) at the centre of each displayed grey byte under a grey map: 256 entries built by bisection over
+ * the map's forward table (the map is monotonic).
+ */
+export function inverseGrayMap(grayMap: AcquisitionSettings['grayMap']): Float64Array {
+  const cached = inverseMaps.get(grayMap);
+  if (cached) return cached;
+  const byteAt = (y: number): number => grayMapByte(softKneeCompress(y), grayMap);
+  /** Lowest y whose byte reaches g. */
+  const reach = (g: number): number => {
+    if (g <= 0) return 0;
+    if (byteAt(Y_WHITE) < g) return Y_WHITE;
+    let lo = 0;
+    let hi = Y_WHITE;
+    for (let k = 0; k < 40; k++) {
+      const mid = 0.5 * (lo + hi);
+      if (byteAt(mid) >= g) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  };
+  const inv = new Float64Array(256);
+  let from = reach(0);
+  for (let g = 0; g < 256; g++) {
+    const to = reach(g + 1);
+    inv[g] = 0.5 * (from + to);
+    from = to;
+  }
+  inverseMaps.set(grayMap, inv);
+  return inv;
+}
+
+function medianFromHist(hist: Uint32Array, offset: number, total: number): number {
+  const half = total * 0.5;
   let acc = 0;
-  for (let i = 0; i < 256; i++) {
-    acc += hist[i]!;
-    if (acc >= target) return i;
+  for (let g = 0; g < 256; g++) {
+    acc += hist[offset + g]!;
+    if (acc >= half) return g;
   }
   return 255;
 }
 
+/** Running sums of the band totals (gain + TGC, dB) the frames ask for, weighted by their myocardium samples. */
+interface BandVotes {
+  sum: Float64Array;
+  weight: Float64Array;
+}
+
+/** Add one frame's vote: per band, the gain + TGC that brings its myocardium to target without greying its blood. */
+function voteFrame(
+  display: Uint8ClampedArray,
+  labels: Uint8Array,
+  classOf: Uint8Array,
+  spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
+  settings: AutoOptSettings,
+  votes: BandVotes,
+): void {
+  const { lines, samples } = spec;
+  const n = lines * samples;
+  if (display.length < n || labels.length < n || lines < 2 || samples < BAND_COUNT) return;
+  const myo = new Uint32Array(BAND_COUNT * 256);
+  const blood = new Uint32Array(BAND_COUNT * 256);
+  const myoN = new Uint32Array(BAND_COUNT);
+  const bloodN = new Uint32Array(BAND_COUNT);
+  // each sample belongs to its nearest TGC knot (tgcAtDepth puts knot b at depth b/(BAND_COUNT − 1) of the image)
+  const bandOf = new Uint8Array(samples);
+  for (let si = 0; si < samples; si++) {
+    bandOf[si] = Math.round(((si + 0.5) / samples) * (BAND_COUNT - 1));
+  }
+  // the outer 8% of lines on each side, where rib and lung edges dominate, is left out
+  const lStart = Math.floor(lines * 0.08);
+  const lEnd = Math.max(lStart + 1, Math.ceil(lines * 0.92));
+  for (let li = lStart; li < lEnd; li++) {
+    const row = li * samples;
+    for (let si = 0; si < samples; si++) {
+      const c = classOf[labels[row + si]!]!;
+      if (c === NOT_READ) continue;
+      const b = bandOf[si]!;
+      if (c === MYOCARDIUM) {
+        myo[b * 256 + display[row + si]!]!++;
+        myoN[b]!++;
+      } else {
+        blood[b * 256 + display[row + si]!]!++;
+        bloodN[b]!++;
+      }
+    }
+  }
+  let myoTotal = 0;
+  for (let b = 0; b < BAND_COUNT; b++) myoTotal += myoN[b]!;
+  if (myoTotal < MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
+  const dr = settings.dynamicRangeDb > 0 ? settings.dynamicRangeDb : 70;
+  const inv = inverseGrayMap(settings.grayMap ?? 'clinical');
+  const yMyoTarget = inv[AUTO_OPT_MYOCARDIUM_GREY]!;
+  const yBloodCap = inv[AUTO_OPT_BLOOD_CAP_GREY]!;
+  for (let b = 0; b < BAND_COUNT; b++) {
+    const count = myoN[b]!;
+    if (count < MIN_BAND_SAMPLES) continue;
+    let deltaDb = (yMyoTarget - inv[medianFromHist(myo, b * 256, count)]!) * dr;
+    if (bloodN[b]! >= MIN_BAND_SAMPLES) {
+      const capDb = (yBloodCap - inv[medianFromHist(blood, b * 256, bloodN[b]!)]!) * dr;
+      deltaDb = Math.min(deltaDb, capDb);
+    }
+    votes.sum[b]! += (settings.gainDb + (settings.tgcDb[b] ?? 0) + deltaDb) * count;
+    votes.weight[b]! += count;
+  }
+}
+
+const newVotes = (): BandVotes => ({
+  sum: new Float64Array(BAND_COUNT),
+  weight: new Float64Array(BAND_COUNT),
+});
+const whole = (x: number): number => Math.round(x) + 0; // + 0 turns −0 into 0
+
+/** Gain = mean of the voted band totals; TGC = the rest within ±6 dB; a band without a vote keeps its TGC. */
+function settle(votes: BandVotes, current: AutoOptSettings): AutoOptResult {
+  let sum = 0;
+  let valid = 0;
+  for (let b = 0; b < BAND_COUNT; b++) {
+    if (votes.weight[b]! <= 0) continue;
+    sum += votes.sum[b]! / votes.weight[b]!;
+    valid++;
+  }
+  if (valid === 0) return { gainDb: current.gainDb, tgcDb: [...current.tgcDb] };
+  const gainDb = Math.max(-GAIN_LIMIT_DB, Math.min(GAIN_LIMIT_DB, whole(sum / valid)));
+  const tgcDb: number[] = [];
+  for (let b = 0; b < BAND_COUNT; b++) {
+    const w = votes.weight[b]!;
+    tgcDb.push(
+      w > 0
+        ? Math.max(-AUTO_OPT_TGC_LIMIT_DB, Math.min(AUTO_OPT_TGC_LIMIT_DB, whole(votes.sum[b]! / w - gainDb)))
+        : (current.tgcDb[b] ?? 0),
+    );
+  }
+  return { gainDb, tgcDb };
+}
+
+/** Auto-Opt from one displayed frame and its tissue labels. */
 export function computeAutoOpt(
   display: Uint8ClampedArray,
   tissue: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
-  current: Pick<AcquisitionSettings, 'gainDb' | 'tgcDb' | 'dynamicRangeDb'>,
+  current: AutoOptSettings,
 ): AutoOptResult {
-  const { lines, samples } = spec;
-  const n = lines * samples;
-  if (display.length < n || tissue.length < n || lines < 2 || samples < BAND_COUNT) {
-    return { gainDb: current.gainDb, tgcDb: [...current.tgcDb] };
+  const votes = newVotes();
+  voteFrame(display, tissue, BY_TISSUE, spec, current, votes);
+  return settle(votes, current);
+}
+
+/**
+ * Auto-Opt from the frames of the last beat in the cine (newest first through `select(0)`, `select(-1)`…) acquired
+ * without a break from the newest frame's geometry, probe position and echo settings, each read against the gain, TGC,
+ * dynamic range and grey map it was acquired with. Null when the cine is empty.
+ */
+export function computeAutoOptOverBeat(
+  cine: { readonly length: number; select(offset: number): AutoOptCineFrame | undefined },
+  current: AutoOptSettings,
+): AutoOptResult | null {
+  const newest = cine.length > 0 ? cine.select(0) : undefined;
+  if (!newest) return null;
+  const { spec } = newest;
+  const votes = newVotes();
+  for (let k = 0; k < cine.length; k++) {
+    const f = cine.select(-k);
+    if (!f || newest.timeS - f.timeS >= newest.rrS) break;
+    if (f.spec.lines !== spec.lines || f.spec.samples !== spec.samples || f.spec.depthCm !== spec.depthCm) break;
+    if (!sameEcho(f.acquisition.settings, newest.acquisition.settings)) break;
+    if (!sameCineProbePosition(f.acquisition.probe, newest.acquisition.probe)) break;
+    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, votes);
   }
-
-  const dynRange = Math.max(30, Math.min(90, current.dynamicRangeDb || 70));
-  const rawDelta = new Float64Array(BAND_COUNT);
-  const validBand = new Uint8Array(BAND_COUNT);
-  const hist = new Uint32Array(256);
-
-  // Exclude outer 8% of lines on each side where rib/lung edges dominate
-  const lStart = Math.floor(lines * 0.08);
-  const lEnd = Math.max(lStart + 1, Math.ceil(lines * 0.92));
-
-  for (let b = 0; b < BAND_COUNT; b++) {
-    hist.fill(0);
-    const sStart = Math.floor((b * samples) / BAND_COUNT);
-    const sEnd = Math.max(sStart + 1, Math.floor(((b + 1) * samples) / BAND_COUNT));
-    let count = 0;
-    for (let li = lStart; li < lEnd; li++) {
-      const row = li * samples;
-      for (let si = sStart; si < sEnd; si++) {
-        const idx = row + si;
-        const t = tissue[idx]!;
-        // Ignore outside body and lung reverberation dead-zone
-        if (t === Tissue.None || t === Tissue.Lung) continue;
-        hist[display[idx]!]!++;
-        count++;
-      }
-    }
-    if (count < 24) {
-      validBand[b] = 0;
-      rawDelta[b] = 0;
-      continue;
-    }
-    validBand[b] = 1;
-    const p85 = percentileFromHist(hist, count, 0.85);
-    const p25 = percentileFromHist(hist, count, 0.25);
-
-    // Primary drive: bring tissue/endocardial p85 toward TARGET_WALL_P85
-    let deltaGray = TARGET_WALL_P85 - p85;
-    // Cavity guard: if blood pool floor is already washed out, pull down instead of boosting noise
-    if (p25 > MAX_CAVITY_P25 && deltaGray > -((p25 - MAX_CAVITY_P25) * 1.1)) {
-      deltaGray = Math.min(deltaGray, -(p25 - MAX_CAVITY_P25) * 1.1);
-    }
-    // Convert gray delta to dB (clinical gray curve has higher slope in highlights, so damp by 0.58)
-    rawDelta[b] = Math.max(-14, Math.min(14, (deltaGray / 255) * dynRange * 0.58));
-  }
-
-  // Fill any empty bands (e.g. deep lung shadow) from nearest valid neighbor
-  for (let b = 0; b < BAND_COUNT; b++) {
-    if (validBand[b]) continue;
-    let best = 0;
-    let bestDist = 99;
-    for (let k = 0; k < BAND_COUNT; k++) {
-      if (validBand[k] && Math.abs(k - b) < bestDist) {
-        bestDist = Math.abs(k - b);
-        best = rawDelta[k]!;
-      }
-    }
-    rawDelta[b] = best * 0.5;
-  }
-
-  // Smooth the 8-band dB profile with [0.25, 0.5, 0.25] to avoid horizontal TGC banding
-  const smooth = new Float64Array(BAND_COUNT);
-  for (let b = 0; b < BAND_COUNT; b++) {
-    const prev = rawDelta[Math.max(0, b - 1)]!;
-    const curr = rawDelta[b]!;
-    const next = rawDelta[Math.min(BAND_COUNT - 1, b + 1)]!;
-    smooth[b] = 0.25 * prev + 0.5 * curr + 0.25 * next;
-  }
-
-  // Combine with existing gain + TGC so repeated presses converge smoothly instead of drifting
-  const totalPerBand = new Float64Array(BAND_COUNT);
-  let meanTotal = 0;
-  for (let b = 0; b < BAND_COUNT; b++) {
-    const curTgc = current.tgcDb[b] ?? 0;
-    totalPerBand[b] = current.gainDb + curTgc + smooth[b]!;
-    meanTotal += totalPerBand[b]!;
-  }
-  meanTotal /= BAND_COUNT;
-
-  const gainDb = Math.max(-24, Math.min(24, Math.round(meanTotal)));
-  const tgcDb: number[] = [];
-  for (let b = 0; b < BAND_COUNT; b++) {
-    const residual = totalPerBand[b]! - gainDb;
-    tgcDb.push(Math.max(-12, Math.min(12, Math.round(residual))));
-  }
-
-  return { gainDb, tgcDb };
+  return settle(votes, current);
 }

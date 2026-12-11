@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
-import { examSummaryOf, impressionCorrected, showsScoredTruth } from '@/app/examSummary';
+import {
+  examSummaryOf,
+  impressionCorrected,
+  modelComparisonRows,
+  scoreRowCells,
+  showsScoredTruth,
+} from '@/app/examSummary';
 import { EXAM_CASE_NAME, examClosed, showsCaseIdentity } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { listCases, loadCaseById } from '@/cases';
-import { formatClinical } from '@/clinical/reference-values';
 import {
   expectedFindings,
   FINDINGS,
-  getFinding,
   scoreImpression,
   type FindingDomain,
 } from '@/education/impression';
 import { buildEducationalReport } from '@/education/report';
+import { conclusionLine, reportHeadline, reportSections, sectionsText } from '@/education/reportSections';
 import { beatLabel, motionLabel, wallMotionStudy } from '@/education/wallMotionStudy';
 import { scoreAcquisition } from '@/education/scoring/scoring';
 import { modalityLabel } from '@/simulator/renderer/modality';
@@ -62,8 +67,9 @@ function FinishExam({ onFinish }: { onFinish: () => void }) {
 /**
  * Concise, scannable clinical report:
  * - Top: 1-line patient header + Copy text / Print PDF actions.
- * - Body: derived KPI strip, clean 4-column measurements table, saved stills, and conclusion (when present).
- * - Bottom: collapsible «Evaluación docente e impresión» (collapsed in practice, open in exam mode).
+ * - Body: one headline line, the measurements by report section (one value per parameter), saved stills, and the
+ *   conclusion (when present).
+ * - Bottom: collapsible «Evaluación docente e impresión» (open in exam mode, and while a study waits for its conclusion).
  */
 export function ReportScreen() {
   const s = useSimStore(
@@ -113,20 +119,23 @@ export function ReportScreen() {
   const summary = s.mode === 'exam' ? s.examResult : examSummaryOf(s);
   const acquisition = summary?.acquisition ?? scoreAcquisition(caseDef, s.viewProgress);
   const corrected = impressionCorrected(s);
+  // the learner's FEVI, VS, AVA… beside the model's, once corrected (decision 257): in the exam once it is finished
+  const modelRows = corrected && s.truth ? modelComparisonRows(report.derived, s.truth) : [];
   const isExam = s.mode === 'exam';
   const motion = wallMotionStudy(s.wallMotionReadings);
   const hasStudyData = report.rows.length > 0 || s.captures.length > 0 || motion.rows.length > 0;
+  const sections = reportSections(s.measurements, report.derived, s.truth, !revealed);
+  const headline = reportHeadline(report.derived);
+  // a study without a conclusion opens the impression form; read once, so ticking the first finding keeps it open
+  const [awaitsConclusion] = useState(hasStudyData && s.impressionSelection.length === 0);
 
-  const rhythmText = !revealed
-    ? 'Ritmo a informar'
-    : caseDef.rhythm.type === 'atrial-fibrillation'
-      ? 'FA'
-      : 'Sinusal';
+  // the rhythm is a finding: named only once the case is revealed
   const demoLine = [
     `${caseDef.demographics.ageYears} años`,
     caseDef.demographics.sexForReference === 'female' ? 'M' : 'H',
     s.truth ? `SC ${s.truth.bsaM2.toFixed(2).replace('.', ',')} m²` : null,
-    `${rhythmText} ${caseDef.rhythm.heartRateBpm} lpm`,
+    revealed ? (caseDef.rhythm.type === 'atrial-fibrillation' ? 'FA' : 'Ritmo sinusal') : null,
+    `FC ${caseDef.rhythm.heartRateBpm} lpm`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -135,25 +144,12 @@ export function ReportScreen() {
     const lines: string[] = [
       `Informe ETT — ${revealed ? caseDef.title : EXAM_CASE_NAME}`,
       demoLine,
+      ...(headline ? [headline] : []),
       '',
+      ...sectionsText(sections),
     ];
-    if (report.derived.length) {
-      lines.push('Cálculos:');
-      for (const d of report.derived) {
-        lines.push(`- ${d.label}: ${d.value}`);
-        if (d.qualityNote) lines.push(d.qualityNote);
-      }
-      lines.push('');
-    }
-    if (report.rows.length) {
-      lines.push('Mediciones:');
-      for (const r of report.rows) {
-        const flag = r.rangeFlag && r.rangeFlag !== 'normal' ? ` (${r.rangeFlag === 'high' ? 'alto' : 'bajo'})` : '';
-        lines.push(`- ${r.label}: ${r.value}${flag}`);
-      }
-    }
     if (motion.rows.length) {
-      lines.push('', 'Motilidad regional del VI · lectura del alumno', motion.heading);
+      lines.push('Motilidad regional del VI · lectura del alumno', motion.heading);
       for (const r of motion.rows) {
         lines.push(`- ${r.name} · ${r.result}`);
         for (const entry of r.entries) lines.push(`  ${viewLabel(entry.viewId)} · ${motionLabel(entry.score)} · ${beatLabel(entry.beat)}`);
@@ -161,10 +157,11 @@ export function ReportScreen() {
     }
     if (s.impressionSelection.length) {
       lines.push('', 'Conclusión:');
-      for (const id of s.impressionSelection) lines.push(`- ${getFinding(id)?.label ?? id}`);
+      for (const id of s.impressionSelection)
+        lines.push(`- ${conclusionLine(id, report.derived, s.measurements)}`);
     }
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+      await navigator.clipboard.writeText(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd());
       setCopied('Copiado');
     } catch {
       setCopied('No se pudo copiar');
@@ -227,30 +224,14 @@ export function ReportScreen() {
           </section>
         ) : (
           <>
-            {report.derived.length > 0 && (
+            {headline && (
               <section className="cr-section">
-                <div className="cr-kpi-strip">
-                  {report.derived.map((d) => (
-                    <div
-                      key={d.id}
-                      className="cr-kpi"
-                      data-derived={d.id}
-                      data-tip={`${d.formula} (${d.inputs})`}
-                      aria-describedby={d.qualityNote ? `informe-nota-${d.id}` : undefined}
-                    >
-                      <span className="cr-kpi-label">{d.label}</span>
-                      <span className="cr-kpi-val">{d.value}</span>
-                      {d.id === 'mitral-mean-gradient' && <span className="cr-kpi-label">{d.inputs}</span>}
-                    </div>
-                  ))}
-                </div>
-                {report.derived.map(d => d.qualityNote && <p className="small" key={d.id} id={`informe-nota-${d.id}`}>{d.qualityNote}</p>)}
+                <p className="cr-headline">{headline}</p>
               </section>
             )}
 
-            {report.rows.length > 0 && (
-              <section className="cr-section">
-                <h3>Mediciones</h3>
+            {sections.length > 0 && (
+              <section className="cr-section" aria-label="Mediciones">
                 <table>
                   <thead>
                     <tr>
@@ -260,49 +241,61 @@ export function ReportScreen() {
                       <th>{revealed ? 'Origen' : 'Modo'}</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {report.rows.map((r) => {
-                      const raw = s.measurements.find((m) => m.id === r.id);
-                      const hasTrace = Boolean(raw?.evidence);
-                      return (
-                        <tr key={r.id} data-technique={r.technique?.level ?? 'free'}>
-                          <td>{r.label}</td>
-                          <td className="cr-val-cell">{r.value}</td>
-                          <td data-range-flag={r.rangeFlag ?? 'none'}>
-                            {r.range ? (
+                  {sections.map((sec) => (
+                    <tbody key={sec.id} data-section={sec.id}>
+                      <tr className="cr-subhead">
+                        <th colSpan={4} scope="rowgroup">
+                          {sec.title}
+                        </th>
+                      </tr>
+                      {sec.lines.map((l) => (
+                        <tr
+                          key={l.id}
+                          data-measurement={l.source === 'measurement' ? l.id : undefined}
+                          data-derived={l.source === 'derived' ? l.id : undefined}
+                          data-technique={l.source === 'measurement' ? (l.technique ?? 'free') : undefined}
+                          data-tip={l.tip ?? undefined}
+                        >
+                          <td>
+                            <span className="cr-param">{l.label}</span>
+                            {l.note && (
+                              <p className="small cr-note" id={`informe-nota-${l.id}`}>
+                                {l.note}
+                              </p>
+                            )}
+                          </td>
+                          <td className="cr-val-cell">{l.value}</td>
+                          <td data-range-flag={l.flag ?? 'none'}>
+                            {l.range ?? '—'}
+                            {l.flag && (
                               <>
-                                {r.range}{' '}
-                                {r.rangeFlag === 'normal' ? (
-                                  <span className="pill ok">normal</span>
-                                ) : (
-                                  <span className="pill warn">
-                                    {r.rangeFlag === 'high' ? 'alto' : 'bajo'}
-                                  </span>
-                                )}
+                                {' '}
+                                <span className="pill warn">{l.flag}</span>
                               </>
-                            ) : (
-                              '—'
                             )}
                           </td>
                           <td className="small cr-origin-cell">
                             <span>
-                              {modalityLabel(r.modality)}
-                              {r.view ? ` · ${viewLabel(r.view)}` : ''}
+                              {l.source === 'derived'
+                                ? l.id === 'mitral-mean-gradient'
+                                  ? l.inputs
+                                  : 'Cálculo'
+                                : `${modalityLabel(l.modality ?? '')}${l.view ? ` · ${viewLabel(l.view)}` : ''}`}
                             </span>
-                            {hasTrace && (
+                            {l.traceId && (
                               <button
                                 type="button"
                                 className="ghost cr-trace-btn no-print"
-                                onClick={() => setReviewId(r.id)}
+                                onClick={() => setReviewId(l.traceId)}
                               >
                                 Ver trazado
                               </button>
                             )}
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
+                      ))}
+                    </tbody>
+                  ))}
                 </table>
               </section>
             )}
@@ -369,14 +362,14 @@ export function ReportScreen() {
             <h3>Conclusión</h3>
             <ol>
               {s.impressionSelection.map((id) => (
-                <li key={id}>{getFinding(id)?.label ?? id}</li>
+                <li key={id}>{conclusionLine(id, report.derived, s.measurements)}</li>
               ))}
             </ol>
           </section>
         )}
       </article>
 
-      <details className="cr-eval-details no-print" open={isExam || undefined}>
+      <details className="cr-eval-details no-print" open={isExam || awaitsConclusion || undefined}>
         <summary className="cr-eval-summary">
           <span>{isExam ? 'Impresión y evaluación del examen' : 'Evaluación docente e impresión'}</span>
           <span className="cr-eval-badges">
@@ -487,63 +480,61 @@ export function ReportScreen() {
               <table>
                 <thead>
                   <tr>
-                    <th>Requerida</th>
-                    <th>Medida</th>
+                    <th>Parámetro</th>
+                    <th>Medido</th>
                     <th>Modelo</th>
-                    <th>Error</th>
+                    <th>Δ</th>
                     <th>Pts</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {summary.measurements.rows.map((r) => (
-                    <tr key={r.measurementId}>
-                      <td>{r.label}</td>
-                      <td>{r.measured === null ? '—' : `${r.measured.toFixed(2)} ${r.units}`}</td>
-                      <td>
-                        {showsScoredTruth(r, corrected) ? `${r.truth.toFixed(2)} ${r.units}` : '—'}
-                      </td>
-                      <td>{r.errorPct === null ? '—' : `${r.errorPct.toFixed(0)} %`}</td>
-                      <td>{r.points}</td>
-                    </tr>
-                  ))}
+                  {summary.measurements.rows.map((r) => {
+                    const c = scoreRowCells(r);
+                    return (
+                      <tr key={r.measurementId} data-score-row={r.measurementId}>
+                        <td>
+                          {r.label}
+                          {c.note && <p className="small cr-note">{c.note}</p>}
+                        </td>
+                        <td>{c.measured}</td>
+                        <td>{showsScoredTruth(r, corrected) ? c.model : '—'}</td>
+                        <td>{c.delta}</td>
+                        <td>{r.points}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
+                {modelRows.length > 0 && (
+                  <tbody>
+                    <tr className="cr-subhead">
+                      <th colSpan={5} scope="rowgroup">
+                        Otras medidas
+                      </th>
+                    </tr>
+                    {modelRows.map((r) => {
+                      const c = scoreRowCells(r);
+                      return (
+                        <tr key={r.measurementId} data-model-row={r.measurementId}>
+                          <td>{r.label}</td>
+                          <td>{c.measured}</td>
+                          <td>{c.model}</td>
+                          <td>{c.delta}</td>
+                          <td>—</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                )}
               </table>
             </>
           )}
 
-          {!isExam && corrected && s.truth && (
+          {corrected && caseDef.impressionTruth.length > 0 && (
             <>
-              <h3>Referencia del modelo</h3>
-              <ul className="small">
-                <li>
-                  VI: DTD {formatClinical(s.truth.lv.eddCm, 'linearCm')} · FEVI{' '}
-                  {formatClinical(s.truth.lv.efPct, 'percent')} · VS{' '}
-                  {formatClinical(s.truth.lv.strokeVolumeMl, 'volumeMl')}
-                </li>
-                <li>
-                  Aorta: TSVI {formatClinical(s.truth.lvot.diameterCm, 'linearCm')} · VTI{' '}
-                  {formatClinical(s.truth.lvot.vtiCm, 'vtiCm')} · Vmáx VAo{' '}
-                  {formatClinical(s.truth.aorticValve.vmaxMps, 'velocityMps')} · AVA{' '}
-                  {formatClinical(s.truth.aorticValve.continuityAvaCm2, 'areaCm2')}
-                </li>
-                <li>
-                  Diástole y VD: E {formatClinical(s.truth.mitral.ePeakMps, 'velocityMps')} · E/e′{' '}
-                  {s.truth.mitral.eOverEPrimeAvg.toFixed(1)} · TAPSE{' '}
-                  {formatClinical(s.truth.rightHeart.tapseCm, 'linearCm')} · PSVD{' '}
-                  {s.truth.rightHeart.rvspMmHg
-                    ? formatClinical(s.truth.rightHeart.rvspMmHg, 'gradientMmHg')
-                    : '—'}
-                </li>
-              </ul>
-            </>
-          )}
-
-          {(isExam || corrected) && report.impression.length > 0 && (
-            <>
-              <h3>Hallazgos del modelo</h3>
-              <ul className="small" data-model-impression>
-                {report.impression.map((l, i) => (
-                  <li key={i}>{l}</li>
+              <h3>Conclusión del caso</h3>
+              <ul data-case-conclusion>
+                {caseDef.impressionTruth.map((l) => (
+                  <li key={l}>{l}</li>
                 ))}
               </ul>
             </>

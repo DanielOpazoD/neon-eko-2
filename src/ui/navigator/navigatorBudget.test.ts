@@ -1,9 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { loadCaseById } from '@/cases';
+import { createThoraxModel, type PatientState } from '@/simulator/anatomy/thoraxModel';
 import {
   computeNavigatorMinIntervalMs,
   isSoftwareWebglRenderer,
+  MESH_PHASE_ORDER,
+  MIN_BEATING_PHASES,
+  navigatorScenePatient,
   navigatorStoreChanged,
+  nearestFilledSlot,
+  phaseSlot,
   shouldRenderNavigatorFrame,
   type NavigatorFrameBudgetInput,
   type NavigatorStoreSlice,
@@ -53,6 +60,7 @@ function baseSlice(): NavigatorStoreSlice {
       segmentModel: 'aha17',
       selectedSegment: null,
       reviewMode: false,
+      showHints: true,
     },
   };
 }
@@ -69,7 +77,7 @@ describe('Torso 3D navigator render budget & invalidation', () => {
     assert.equal(computeNavigatorMinIntervalMs(120, true), 600);
   });
 
-  it('skips idle frames, hidden tabs, collapsed containers, and non-beating partial phases', () => {
+  it('skips idle frames, hidden tabs, collapsed containers, and too few phases to beat', () => {
     // Clean state with no changes must NOT render (no idle keepalive)
     assert.equal(shouldRenderNavigatorFrame(baseBudget()).shouldRender, false);
 
@@ -92,12 +100,31 @@ describe('Torso 3D navigator render budget & invalidation', () => {
     assert.equal(collapsedRes.shouldRender, false);
     assert.equal(collapsedRes.nextDirty, true);
 
-    // Partial phases (< totalPhases) or hidden anatomy must not trigger beating redraws
+    // Fewer than MIN_BEATING_PHASES filled slots, or hidden anatomy, must not trigger beating redraws
+    assert.equal(
+      shouldRenderNavigatorFrame(
+        baseBudget({ phasesReady: 3, shownPhasesReady: 3, phaseIdx: 3, shownPhaseIdx: 2 }),
+      ).shouldRender,
+      false,
+    );
+    // From MIN_BEATING_PHASES filled slots on, the heart beats on partial phases: a change of the slot shown renders
     assert.equal(
       shouldRenderNavigatorFrame(
         baseBudget({ phasesReady: 4, shownPhasesReady: 4, phaseIdx: 3, shownPhaseIdx: 2 }),
       ).shouldRender,
+      true,
+    );
+    // …while the same slot shown (the cycle phase moved but the nearest filled slot did not) draws nothing
+    assert.equal(
+      shouldRenderNavigatorFrame(
+        baseBudget({ phasesReady: 4, shownPhasesReady: 4, phaseIdx: 2, shownPhaseIdx: 2 }),
+      ).shouldRender,
       false,
+    );
+    // a newly filled slot always redraws once, even before the heart beats
+    assert.equal(
+      shouldRenderNavigatorFrame(baseBudget({ phasesReady: 2, shownPhasesReady: 1 })).shouldRender,
+      true,
     );
     assert.equal(
       shouldRenderNavigatorFrame(
@@ -140,6 +167,41 @@ describe('Torso 3D navigator render budget & invalidation', () => {
     assert.equal(swResized.nextDirty, false);
   });
 
+  it('asks for the heart phases coarse to fine, with phase 0 (and its thoracic aorta) first', () => {
+    assert.equal(MESH_PHASE_ORDER.length, 16);
+    assert.equal(new Set(MESH_PHASE_ORDER).size, 16);
+    assert.ok(MESH_PHASE_ORDER.every((i) => Number.isInteger(i) && i >= 0 && i < 16));
+    assert.deepEqual(MESH_PHASE_ORDER.slice(0, 2), [0, 5]);
+    // each reply lands in its own slot
+    assert.deepEqual(
+      MESH_PHASE_ORDER.map((i) => phaseSlot(i / 16, 16)),
+      [...MESH_PHASE_ORDER],
+    );
+    // the first MIN_BEATING_PHASES spread over the cycle: no gap wider than 6 of 16 slots
+    const first = [...MESH_PHASE_ORDER.slice(0, MIN_BEATING_PHASES)].sort((a, b) => a - b);
+    const gaps = first.map((s, i) => ((first[(i + 1) % first.length]! - s + 16) % 16) || 16);
+    assert.ok(Math.max(...gaps) <= 6, `gaps ${gaps.join(',')}`);
+  });
+
+  it('maps a cycle phase to its slot and picks the nearest filled slot around the cycle', () => {
+    assert.equal(phaseSlot(0, 16), 0);
+    assert.equal(phaseSlot(0.31, 16), 5);
+    assert.equal(phaseSlot(0.99, 16), 0); // wraps to end-diastole
+    const filled: boolean[] = [];
+    for (const s of MESH_PHASE_ORDER.slice(0, MIN_BEATING_PHASES)) filled[s] = true; // 0, 5, 10, 2
+    assert.equal(nearestFilledSlot(5, filled, 16), 5); // filled: itself
+    assert.equal(nearestFilledSlot(4, filled, 16), 5);
+    assert.equal(nearestFilledSlot(7, filled, 16), 5); // 2 back vs 3 ahead
+    assert.equal(nearestFilledSlot(14, filled, 16), 0); // wraps forward past the end of the cycle
+    assert.equal(nearestFilledSlot(12, filled, 16), 10);
+    assert.equal(nearestFilledSlot(1, filled, 16), 0); // a tie keeps the earlier slot
+    assert.equal(nearestFilledSlot(15, [true], 16), 0); // only slot 0 filled: always slot 0
+    assert.equal(nearestFilledSlot(3, [], 16), -1); // nothing filled
+    // with every slot filled the slot shown is the phase's own slot (the beat is unchanged)
+    const all = Array.from({ length: 16 }, () => true);
+    for (let s = 0; s < 16; s++) assert.equal(nearestFilledSlot(s, all, 16), s);
+  });
+
   it('ignores unrelated store updates (such as fpsUi) and flags navigator-relevant changes', () => {
     const a = baseSlice();
     const b = { ...a, settings: { ...a.settings } };
@@ -153,5 +215,26 @@ describe('Torso 3D navigator render budget & invalidation', () => {
       navigatorStoreChanged(a, { ...a, ui: { ...a.ui, navCut: false } }),
       true,
     );
+    // «Ayudas de vista» shows or hides the intercostal tag beside the probe
+    assert.equal(navigatorStoreChanged(a, { ...a, ui: { ...a.ui, showHints: false } }), true);
+  });
+
+  it('builds the expiratory scene for free breathing, so Esp ↔ Libre does not rebuild the 3D', () => {
+    const exp: PatientState = { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 };
+    const free: PatientState = { ...exp, respiration: 'free-breathing' };
+    assert.deepEqual(navigatorScenePatient(free), exp);
+    assert.equal(free.respiration, 'free-breathing', 'the store state is not changed');
+    // every other state keys its own scene, unchanged
+    for (const respiration of ['expiration', 'inspiration', 'breath-hold'] as const) {
+      const p: PatientState = { position: 'supine', respiration, headElevationDeg: 0 };
+      assert.equal(navigatorScenePatient(p), p);
+    }
+    // valid only while free breathing builds the same thorax (and so the same heart placement) as expiration
+    const c = loadCaseById('normal-excellent-window');
+    const model = (p: PatientState) =>
+      createThoraxModel(c.bodyHabitus, c.acousticWindow, p, c.anatomy.ivc.collapsePct);
+    for (const position of ['left-lateral', 'supine', 'subcostal-supine'] as const) {
+      assert.deepEqual(model({ ...free, position }), model({ ...exp, position }), position);
+    }
   });
 });

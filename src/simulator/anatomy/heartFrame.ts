@@ -26,8 +26,9 @@ export const AV_AXIS: Vec3 = normalize(v3(-0.15, 0.53, -0.85));
  * landmarks sit there. It lives here, with the other frame constants the view definitions read, so that importing it
  * does not pull the anatomy into the main bundle. 1.4 cm was the annulus's own systolic descent (1.3-1.5 cm), and the
  * window's 24-28° of obliquity put the plane's inferolateral side 0.1-1.2 cm from it: from mid-systole to early diastole
- * the left atrium took 28-57 % of the ventricle's ring in every case (decision 368). From the space above, which the view
- * now takes when the lung allows, the plane stands 9-15° off, and at 2.0 cm it keeps the ring and the opening leaflets.
+ * the left atrium took 28-57 % of the ventricle's ring in every case (decision 368). At 2.0 cm the cut keeps the ring and
+ * the opening leaflets; the preset takes it from the PLAX space again (20-26° off the short axis), since from the space
+ * above (12-18° off) the ribs bounding it shadowed a quarter to a half of the heart in nine cases of ten (viewTargets.ts).
  */
 export const MITRAL_SHORT_AXIS_CM = 2.0;
 /**

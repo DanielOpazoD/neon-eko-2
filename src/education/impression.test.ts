@@ -32,3 +32,19 @@ describe('structured impression and the rhythm of the case', () => {
     assert.ok(sinusFillingPressure > 0, 'a sinus-rhythm case expects a filling-pressure finding');
   });
 });
+
+describe('the conclusion wording', () => {
+  it('drops the checklist criterion from the report label of the six findings that carry one', () => {
+    const withReportLabel = FINDINGS.filter((f) => f.reportLabel);
+    assert.deepEqual(
+      withReportLabel.map((f) => f.id),
+      ['ef-normal', 'ef-mild', 'ef-moderate', 'ef-severe', 'rv-dysfunction', 'la-dilated'],
+    );
+    for (const f of withReportLabel) {
+      assert.match(f.label, /\d/, `${f.id}: the checklist keeps its criterion`);
+      assert.doesNotMatch(f.reportLabel!, /[\d()<>≥≤]/, `${f.id}: «${f.reportLabel}»`);
+    }
+    // the systolic dysfunction names its ventricle in the report
+    for (const id of ['ef-mild', 'ef-moderate', 'ef-severe']) assert.match(getFinding(id)!.reportLabel!, /del VI$/);
+  });
+});

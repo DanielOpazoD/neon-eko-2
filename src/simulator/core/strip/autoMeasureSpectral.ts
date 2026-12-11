@@ -20,6 +20,36 @@ import { findSpectralBeatSpans } from './stripBeatSpans';
 /** Hatle linear-slope conversion factor from deceleration time to pressure half-time (1 − 1/√2 ≈ 0.29). */
 const PHT_FROM_DT = 0.29;
 
+/**
+ * Share of E from which an AR jet held in the mitral PW gate spoils E/A/DT. The jet adds to the filling velocity, and the
+ * DT fit runs down to 22 % of E, so a holodiastolic AR return above a fifth of E lifts the A wave and the descending limb.
+ * In the severe-AR case the automatic A4C gate holds AR at 30–48 % of E across eight probe poses (E up to +33 %, A up to
+ * +49 %, DT up to +46 %); gates holding 23–24 % read A or DT 11–19 % high, and a gate 0.5 cm lateral and atrial of the
+ * automatic one holds 19 % and reads E −5 %, A 0 %, DT +9 %.
+ */
+const AR_IN_MITRAL_GATE = 0.2;
+export const AR_CONTAMINATES_MITRAL = 'IAo contamina el flujo mitral: aleja el volumen de muestra del chorro.';
+
+/**
+ * Whether the AR jet sampled by the gate (diastolic origins, on the side of the filling) exceeds a fifth of E for at
+ * least 35 ms of the diastolic window.
+ */
+export function aorticRegurgitationInMitralGate(
+  origins: CwOrigins,
+  first: number,
+  last: number,
+  towardProbe: boolean,
+  eAbs: number,
+  secondsPerColumn: number,
+): boolean {
+  const site = CwSite.AorticRegurgitation + (towardProbe ? 1 : 0);
+  let columns = 0;
+  for (let col = first; col <= last; col++) {
+    if ((origins[col]?.[site] ?? 0) > AR_IN_MITRAL_GATE * eAbs) columns++;
+  }
+  return columns >= Math.max(2, Math.ceil(0.035 / secondsPerColumn));
+}
+
 function median3(arr: readonly number[], i: number): number {
   const a = arr[Math.max(0, i - 1)]!;
   const b = arr[i]!;
@@ -43,7 +73,7 @@ export function autoMeasureMitralInflow(
   phaseMarks: PhaseMarks,
   modality: ImagingModality,
   display?: Float32Array | null,
-  _origins?: CwOrigins,
+  origins: CwOrigins = [],
   selectedBeat?: number,
 ): AutoStripMeasureResult {
   if (modality !== 'pw' && modality !== 'cw') {
@@ -140,6 +170,9 @@ export function autoMeasureMitralInflow(
     if (eIdx < 0 || eAbs < 0.25) continue;
     const eVel = vels[eIdx]!;
     const eSign = eVel >= 0 ? 1 : -1;
+    if (modal && aorticRegurgitationInMitralGate(origins, cStart, cEnd, (spectral.invert ? -eVel : eVel) >= 0, eAbs,
+      traced.secondsPerColumn))
+      return { ok: false, target: 'mitral-inflow', reason: 'aortic-regurgitation', message: AR_CONTAMINATES_MITRAL };
     const eXPx = traced.x0 + eIdx * traced.pixelsPerColumn;
     const ePeakPhase = stripPhase[cStart + eIdx] ?? dStart;
 

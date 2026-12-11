@@ -15,6 +15,7 @@ import {
   computeDecelerationTime,
   computeLinearCm,
   computeMModeExcursionCm,
+  computeMModeSlopeCmps,
   finalizePendingMeasurement,
   handleMeasurementToolClick,
   pressureHalfTimeFromDtMs,
@@ -172,7 +173,100 @@ describe('measurement tools on the live image', () => {
     assert.equal(pht.measurementId, 'ar-pht');
     assert.ok(Math.abs(pht.value - 58) < 1e-6, `Expected PHT 58 ms, got ${pht.value}`);
     assert.ok(Math.abs((pht.derived?.dtMs ?? 0) - 200) < 1e-6);
+    assert.equal(useSimStore.getState().activeTool, 'none', 'PISA and PHT end their sequences');
     useSimStore.getState().clearMeasurements();
+  });
+
+  it('measures colour M-mode Vp with the two-click M-mode caliper as the slope of the aliasing front', () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('cmm');
+    st.setActiveMeasurement('cmm-vp');
+    assert.equal(useSimStore.getState().activeTool, 'tapse', 'Vp reuses the TAPSE two-click tool');
+    const cmmHud = {
+      frozen: true,
+      frameId: 12,
+      phase: 0.5,
+      timeS: 0.5,
+      rrS: 0.86,
+      beatIndex: 3,
+      sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+      // 0.1 cm per row, 5 ms per column
+      strip: { kind: 'm-mode', x: 0, y: 300, width: 400, height: 160, topValue: 0, bottomValue: 16, secondsPerColumn: 0.005, headColumn: 0, columns: 400 },
+      view: { bestViewId: 'a4c', score: 90, components: { gain: 0.9 } },
+      gate: { structure: Structure.LvCavity, tissue: 1, flowPresent: true, flowAngleDeg: 10, lineStructures: [Structure.LvCavity, Structure.MitralAnterior] },
+      acquisition: { modality: 'cmm' },
+    } as unknown as SimOutput;
+    const pend = { points: [] as { x: number; y: number }[] };
+    // two clicks in the same column give no slope: nothing is recorded and the points start over
+    handleMeasurementToolClick({ x: 100, y: 420 }, 1, cmmHud, pend, () => {});
+    handleMeasurementToolClick({ x: 100, y: 380 }, 1, cmmHud, pend, () => {});
+    assert.equal(useSimStore.getState().measurements.length, 0);
+    assert.equal(pend.points.length, 0);
+    // mitral plane at 12 cm, then 4 cm toward the apex 60 ms later: 4 cm / 0.06 s = 66.7 cm/s
+    handleMeasurementToolClick({ x: 100, y: 420 }, 1, cmmHud, pend, () => {});
+    handleMeasurementToolClick({ x: 112, y: 380 }, 1, cmmHud, pend, () => {});
+    const vp = useSimStore.getState().measurements.at(-1)!;
+    assert.equal(vp.measurementId, 'cmm-vp');
+    assert.equal(vp.kind, 'velocity');
+    assert.equal(vp.units, 'cm/s');
+    assert.equal(vp.modality, 'cmm');
+    assert.equal(vp.label, 'Velocidad de propagación (Vp)');
+    assert.ok(Math.abs(vp.value - 200 / 3) < 1e-6, `Expected 66.7 cm/s, got ${vp.value}`);
+    assert.deepEqual(vp.geometry, [{ x: 100, y: 420 }, { x: 112, y: 380 }]);
+    const levels = Object.fromEntries(vp.technique!.findings.map((f) => [f.code, f.level]));
+    assert.equal(levels.modality, 'ok');
+    assert.equal(levels.view, 'ok');
+    assert.equal(levels.placement, 'ok');
+    useSimStore.getState().clearMeasurements();
+  });
+
+  it('arms the next measurement of the sequence on the same strip, and puts the tool down after the last', () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('pw');
+    const pwHud = {
+      frozen: true,
+      frameId: 30,
+      phase: 0.6,
+      timeS: 4,
+      sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+      // +1.5 m/s at y = 300, 0 at y = 450, 5 ms per pixel
+      strip: { kind: 'spectral', x: 0, y: 300, height: 200, topValue: 1.5, bottomValue: -0.5, secondsPerColumn: 0.005, acquisitionId: 9 },
+      view: { bestViewId: 'a4c', score: 92, components: { gain: 0.9 } },
+      gate: null,
+      acquisition: { modality: 'pw', stripAcquisitionId: 9, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
+    } as unknown as SimOutput;
+    const pend = { points: [] as { x: number; y: number }[] };
+    try {
+      st.setActiveMeasurement('mitral-e');
+      handleMeasurementToolClick({ x: 100, y: 370 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().measurements.at(-1)?.measurementId, 'mitral-e');
+      assert.equal(useSimStore.getState().activeMeasurementId, 'mitral-a');
+      assert.equal(useSimStore.getState().activeTool, 'velocity');
+      handleMeasurementToolClick({ x: 160, y: 400 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().activeMeasurementId, 'mitral-dt');
+      assert.equal(useSimStore.getState().activeTool, 'slope');
+      handleMeasurementToolClick({ x: 100, y: 370 }, 1, pwHud, pend, () => {});
+      handleMeasurementToolClick({ x: 120, y: 400 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().measurements.at(-1)?.measurementId, 'mitral-dt');
+      assert.equal(useSimStore.getState().activeMeasurementId, null);
+      assert.equal(useSimStore.getState().activeTool, 'none');
+      // E again on this strip (another beat): A and TD E are on it already, so the tool goes down
+      useSimStore.getState().setActiveMeasurement('mitral-e');
+      handleMeasurementToolClick({ x: 300, y: 372 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().activeTool, 'none');
+      // a new strip acquisition starts the sequence again
+      useSimStore.getState().setActiveMeasurement('mitral-e');
+      const nextStrip = { ...pwHud, strip: { ...pwHud.strip, acquisitionId: 10 } } as SimOutput;
+      handleMeasurementToolClick({ x: 100, y: 370 }, 1, nextStrip, pend, () => {});
+      assert.equal(useSimStore.getState().activeMeasurementId, 'mitral-a');
+    } finally {
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().clearMeasurements();
+    }
   });
 });
 
@@ -189,6 +283,18 @@ describe('Display measurement tools math', () => {
       { height: 160, topValue: 0, bottomValue: 16 },
     );
     assert.ok(Math.abs(tapse - 2.2) < 1e-9);
+  });
+
+  it('reads the colour M-mode Vp as depth over time between two strip points, in either order', () => {
+    const strip = { height: 160, topValue: 0, bottomValue: 16, secondsPerColumn: 0.005 };
+    // 40 px = 4 cm in depth over 12 columns = 60 ms => 66.7 cm/s
+    const vp = computeMModeSlopeCmps({ x: 100, y: 420 }, { x: 112, y: 380 }, strip);
+    assert.ok(vp !== null && Math.abs(vp - 200 / 3) < 1e-9, `got ${vp}`);
+    assert.equal(computeMModeSlopeCmps({ x: 112, y: 380 }, { x: 100, y: 420 }, strip), vp);
+    // a slow, impaired-relaxation front: 4 cm in 160 ms => 25 cm/s
+    const slow = computeMModeSlopeCmps({ x: 100, y: 420 }, { x: 132, y: 380 }, strip);
+    assert.ok(slow !== null && Math.abs(slow - 25) < 1e-9);
+    assert.equal(computeMModeSlopeCmps({ x: 100, y: 420 }, { x: 100, y: 380 }, strip), null);
   });
 
   it('extrapolates mitral deceleration time to the zero baseline and rejects invalid slopes', () => {

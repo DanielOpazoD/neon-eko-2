@@ -237,7 +237,10 @@ export const CaseDefinitionSchema = z.object({
   requiredMeasurements: z.array(RequiredMeasurementSchema),
   difficulty: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
   references: z.array(GuidelineRefLinkSchema),
-  /** Free-text impression the report scorer compares against (structured truth is derived from physiology). */
+  /**
+   * The case's own conclusion, shown under «Conclusión del caso» once the impression is corrected; its numbers are
+   * checked against the model by impressionTruth.test.ts (the scored findings are derived from the physiology).
+   */
   impressionTruth: z.array(z.string().max(300)),
   /** Measurement ids (see measureModel) that this case intentionally drives out of the reference range. */
   expectedDeviations: z.array(z.string()).default([]),

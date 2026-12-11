@@ -7,22 +7,22 @@ import { ReferenceEchoLightbox } from './ReferenceEchoLightbox';
 import { resolveViewReference, type ReferenceEchoId } from './viewReferenceAtlas';
 
 /**
- * Left-bottom guidance (spec 27.2, 52), layered by how actionable each part is: the score, the
- * recognised view and the hints stay visible; the component breakdown and landmark lists collapse
- * under «Detalles», the causal explanations under «Por qué».
+ * What replaces the guidance in exam mode. Rendered by the app over the image while the exam runs, rail or no rail:
+ * one line, no view aids and no true values, the grade at the end.
  */
-/** What replaces the guidance in exam mode. Rendered by the app where the learner can see it, rail or no rail. */
 export function ExamNotice() {
   return (
     <div className="guidance exam-notice">
-      <div className="small">
-        Modo examen: sin ayudas de vista ni verdad de terreno. Adquiere, mide e informa; la
-        puntuación se entrega al final.
-      </div>
+      <div className="small">Examen: sin ayudas. La nota, al final.</div>
     </div>
   );
 }
 
+/**
+ * Left-bottom guidance (spec 27.2, 52), layered by how actionable each part is: the score, the
+ * recognised view and the hints stay visible; the component breakdown and landmark lists collapse
+ * under «Detalles», the causal explanations under «Por qué».
+ */
 export function GuidancePanel() {
   const v = useHudStore((h) => h.hud?.view ?? null);
   const frozenSettings = useHudStore((h) =>
@@ -57,7 +57,7 @@ export function GuidancePanel() {
   const color = v.score >= 75 ? 'var(--ok)' : v.score >= 50 ? 'var(--warn)' : 'var(--bad)';
   const causes = showHints ? explainAnalysis(v, settings, modality) : [];
   const targetHints = targetId === 'psax-pm' && v.bestViewId === 'plax'
-    ? ['Desde PLAX gira 90° en sentido horario, manteniendo el punto de apoyo y la inclinación. Busca un VI circular con músculos papilares.']
+    ? ['Desde PLAX en el 3.º–4.º espacio gira 90° en sentido horario, sin cambiar la inclinación. Busca un VI circular con músculos papilares.']
     : targetId ? getViewTarget(targetId).hints : [];
   const postureHint = showHints
     ? subcostalPostureHint(targetId, v.bestViewId, patientPosition)

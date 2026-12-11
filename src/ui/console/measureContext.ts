@@ -7,7 +7,10 @@ import {
 import { measuredRightAtrialPressure } from '@/education/report';
 import { rvVolumeStudy } from '@/education/rvVolumeStudy';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy, type SimpsonPlane } from '@/education/simpsonStudy';
+import type { SimOutput } from '@/simulator/core/protocol';
+import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import {
+  getMeasurementSpec,
   MEASUREMENT_SPECS,
   PLAX_DIMENSION_IDS,
   type MeasurementSpec,
@@ -17,6 +20,7 @@ import {
 import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
 import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
+import { reprojectStripGeometry } from '../display/measurementPlacement';
 
 /** Compact Spanish clinical label for a required cardiac phase, or null when phase-agnostic. */
 export function phaseTag(phase: PhaseRequirement): string | null {
@@ -118,6 +122,101 @@ export function specsForView(
     if (aReq !== bReq) return aReq - bReq;
     return 0;
   });
+}
+
+/**
+ * Labelled measurements taken one after the other on the same frozen image, in the order an echocardiographer takes
+ * them. A spec belongs to one sequence at most. PLAX goes from the end-diastolic calipers to the end-systolic ones; the
+ * learner chooses the frame (TD/TS) between them.
+ */
+export const MEASURE_CHAINS: readonly (readonly string[])[] = [
+  ['ivsd', 'lv-edd', 'lvpwd', 'aortic-root', 'lv-esd', 'la-ap'],
+  ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume'],
+  ['rv-edv', 'rv-esv'],
+  ['mitral-e', 'mitral-a', 'mitral-dt'],
+  ['pv-s', 'pv-d'],
+  ['av-vti', 'av-vmax'],
+  ['ar-vmax', 'ar-pht'],
+  ['mr-vmax', 'mr-vti'],
+];
+
+/** The spec measures on this modality and, when a view is given, on this view. */
+function fitsImage(spec: MeasurementSpec, viewId: string | null, modality: ImagingModality): boolean {
+  return spec.modalities.includes(modality) && (viewId === null || spec.views.includes(viewId));
+}
+
+/**
+ * Whether a measurement was taken on the frozen image on screen: on the beats of the frozen strip for a strip
+ * measurement (the strip history outlives a freeze: frozen again later, its acquisition id is the same but the sweep
+ * has written other beats over the measured columns), on its cine loop for a sector one (the rule the frozen phase bar
+ * uses).
+ */
+export function measuredOnImage(
+  m: Measurement,
+  hud: Pick<SimOutput, 'acquisition' | 'strip' | 'frameId' | 'cineWindow'>,
+): boolean {
+  if (!m.measurementId || !sameAcquisitionStudy(m.acquisition, hud.acquisition)) return false;
+  if (m.captureStrip) {
+    return (
+      m.captureStrip.acquisitionId !== undefined &&
+      m.captureStrip.acquisitionId === hud.strip.acquisitionId &&
+      reprojectStripGeometry(m.geometry, m.captureStrip, hud.strip) !== null
+    );
+  }
+  return m.frameId === hud.frameId || isTimeInCineWindow(m.timeS, hud.cineWindow);
+}
+
+/**
+ * The labelled measurement to arm after `specId` was taken: the next one of its sequence that fits the modality (and
+ * the view, when the mode shows it) and is not among `onImage`, the measurements already on this image. Null puts the
+ * tool down.
+ */
+export function nextChainSpecId(
+  specId: string,
+  modality: ImagingModality,
+  onImage: readonly Measurement[],
+  viewId: string | null,
+): string | null {
+  const chain = MEASURE_CHAINS.find((c) => c.includes(specId));
+  if (!chain) return null;
+  const taken = new Set(onImage.map((m) => m.measurementId));
+  for (const id of chain.slice(chain.indexOf(specId) + 1)) {
+    const spec = getMeasurementSpec(id);
+    if (spec && !taken.has(id) && fitsImage(spec, viewId, modality)) return id;
+  }
+  return null;
+}
+
+/**
+ * At most three labelled measurements to offer on a frozen image: the sequences of this view and modality first, then
+ * the other measurements of the view on this modality, leaving out those already on the image (`onImage`). Once all
+ * are taken it offers the first three again, for another beat.
+ */
+export function contextualSpecs(
+  viewId: string | null,
+  modality: ImagingModality,
+  onImage: readonly Measurement[],
+): MeasurementSpec[] {
+  if (!viewId) return [];
+  const chained = MEASURE_CHAINS.flat()
+    .map((id) => getMeasurementSpec(id))
+    .filter((spec): spec is MeasurementSpec => spec !== undefined && fitsImage(spec, viewId, modality));
+  const rest = specsForView(viewId, modality, []).filter((spec) => spec.modalities.includes(modality));
+  const ordered = [...new Set([...chained, ...rest])];
+  const taken = new Set(onImage.map((m) => m.measurementId));
+  const pending = ordered.filter((spec) => !taken.has(spec.id));
+  return (pending.length > 0 ? pending : ordered).slice(0, 3);
+}
+
+/** The chips over a frozen image: none in the exam, where they would name the view (decision 154). */
+export function frozenImageSpecs(
+  measurements: readonly Measurement[],
+  hud: SimOutput | null,
+  showViewFeedback: boolean,
+): MeasurementSpec[] {
+  if (!showViewFeedback || !hud?.frozen || !hud.acquisition) return [];
+  const onImage = measurements.filter((m) => measuredOnImage(m, hud));
+  return contextualSpecs(hud.view?.bestViewId ?? null, hud.acquisition.modality, onImage);
 }
 
 export interface AutoEfChamberSummary {

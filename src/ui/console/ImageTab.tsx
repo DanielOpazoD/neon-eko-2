@@ -112,7 +112,7 @@ export function ImageTab() {
           type="button"
           className="tgc-btn tgc-btn-primary"
           onClick={() => s.autoOptimize()}
-          data-tip={tip('Ajusta automáticamente ganancia y TGC por profundidad (iScan).')}
+          data-tip={tip('Ajusta ganancia y TGC; cavidades oscuras.')}
         >
           Auto-Opt (iScan)
         </button>

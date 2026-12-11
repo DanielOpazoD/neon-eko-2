@@ -1,15 +1,18 @@
 import { useSimStore } from '@/app/store';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { useShallow } from 'zustand/shallow';
 import { CaseCard } from '../CaseCard';
 import { Section, Segmented, Slider } from '../controls';
 import { PresetViews } from '../PresetViews';
+import { postureChoiceOf, postureFor } from './patientPosture';
 import { useTip } from './useTip';
 
-/** Streamlined «Vistas» tab: core canonical windows, patient respiration, and collapsible details. */
+/** Streamlined «Vistas» tab: core canonical windows, patient respiration and position, and collapsible details. */
 export function AcquireTab() {
   const s = useSimStore(
     useShallow((st) => ({
+      frozen: st.frozen,
       mode: st.mode,
       patient: st.patient,
       probe: st.probe,
@@ -56,23 +59,25 @@ export function AcquireTab() {
             ]}
           />
         </div>
+        <div className="row">
+          <label>Posición</label>
+          <Segmented
+            ariaLabel="Posición del paciente"
+            value={postureChoiceOf(s.patient.position)}
+            onChange={(c) => {
+              // the probe stays where it is; on the subcostal window «Supino» bends the knees
+              const position = postureFor(c, windowFromSkin(s.probe.u, s.probe.v));
+              if (position !== s.patient.position) s.setPatient({ position });
+            }}
+            options={[
+              { id: 'DLI', label: 'DLI', title: 'Decúbito lateral izquierdo' },
+              { id: 'Supino', label: 'Supino' },
+            ]}
+          />
+        </div>
         <details className="adv" open={s.mode === 'exam' || undefined}>
-          <summary>Historia clínica y posición</summary>
+          <summary>Historia clínica</summary>
           <div style={{ marginTop: 6 }}>
-            <div className="row">
-              <label>Posición</label>
-              <select
-                aria-label="Posición del paciente"
-                value={s.patient.position}
-                onChange={(e) =>
-                  s.setPatient({ position: e.target.value as typeof s.patient.position })
-                }
-              >
-                <option value="left-lateral">Decúbito lateral izq.</option>
-                <option value="supine">Supino</option>
-                <option value="subcostal-supine">Supino (subcostal)</option>
-              </select>
-            </div>
             <CaseCard />
           </div>
         </details>
@@ -90,6 +95,7 @@ export function AcquireTab() {
               max={180}
               unit="°"
               onChange={(v) => s.setProbe({ rotationDeg: v })}
+              disabled={s.frozen}
               title={tip('Gira la sonda sobre su eje largo (Q/E).')}
             />
             <Slider
@@ -100,6 +106,7 @@ export function AcquireTab() {
               max={70}
               unit="°"
               onChange={(v) => s.setProbe({ tiltDeg: v })}
+              disabled={s.frozen}
               title={tip('Inclina el plano hacia adelante/atrás (Alt+↑↓).')}
             />
             <Slider
@@ -110,6 +117,7 @@ export function AcquireTab() {
               max={60}
               unit="°"
               onChange={(v) => s.setProbe({ rockDeg: v })}
+              disabled={s.frozen}
               title={tip('Angula dentro del plano (Alt+←→).')}
             />
             <Slider
@@ -120,10 +128,11 @@ export function AcquireTab() {
               max={1}
               step={0.05}
               onChange={(v) => s.setProbe({ pressure: v })}
-              title={tip('Poca presión = mal acoplamiento (dropout).')}
+              disabled={s.frozen}
+              title={tip('Poca presión = mal acoplamiento (imagen tenue).')}
             />
             <div className="row end">
-              <button type="button" className="ghost" onClick={() => s.resetProbe()}>
+              <button type="button" className="ghost" disabled={s.frozen} onClick={() => s.resetProbe()}>
                 Reiniciar sonda
               </button>
             </div>

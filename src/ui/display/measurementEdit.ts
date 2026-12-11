@@ -11,6 +11,7 @@ import {
   computeDecelerationTime,
   computeLinearCm,
   computeMModeExcursionCm,
+  computeMModeSlopeCmps,
   isPhtMeasurementId,
   pressureHalfTimeFromDtMs,
   stripVelocityAtY,
@@ -228,6 +229,14 @@ export function recomputeEditedMeasurement(
         value: cm,
       },
     };
+  }
+
+  // 3b. Colour M-mode Vp: slope of the aliasing front between the two points
+  if (ms.captureStrip && ms.kind === 'velocity' && pts.length === 2 && hud.strip.kind === 'm-mode') {
+    const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
+    const vp = computeMModeSlopeCmps(a, b, hud.strip);
+    if (vp === null) return null;
+    return { vertexIndex, patch: { geometry: [a, b], captureStrip: { ...hud.strip }, value: vp } };
   }
 
   // 4. Spectral velocity peak (single point)

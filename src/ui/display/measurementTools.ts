@@ -12,10 +12,12 @@ import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import {
+  CMM_VP_ID,
   colorPisaAliasingVelocityMps,
   computeDecelerationTime,
   computeLinearCm,
   computeMModeExcursionCm,
+  computeMModeSlopeCmps,
   estimateStripBeatIndex,
   isPhtMeasurementId,
   PHT_FROM_DT_FACTOR,
@@ -27,12 +29,17 @@ import {
 } from './measurementGeometry';
 
 import { outflowWarning } from './autoMeasurementRunners';
+import { measuredOnImage, nextChainSpecId } from '../console/measureContext';
+import { modePolicy } from '@/app/modePolicy';
+import type { ImagingModality } from '@/simulator/renderer/types';
 
 export {
+  CMM_VP_ID,
   colorPisaAliasingVelocityMps,
   computeDecelerationTime,
   computeLinearCm,
   computeMModeExcursionCm,
+  computeMModeSlopeCmps,
   isPhtMeasurementId,
   PHT_FROM_DT_FACTOR,
   pressureHalfTimeFromDtMs,
@@ -62,6 +69,17 @@ export interface PendingMeasurement {
   points: { x: number; y: number }[];
   captureSector?: SectorMapping;
   context?: string;
+}
+
+/**
+ * After a labelled measurement, arm the next one of its sequence not yet taken on this image (E → A → TD E), or put the
+ * tool down. The view narrows the sequence only where the mode shows it, so the exam's sequence does not name the view.
+ */
+function advanceMeasureChain(specId: string, modality: ImagingModality, hud: SimOutput): void {
+  const st = useSimStore.getState();
+  const onImage = st.measurements.filter((ms) => measuredOnImage(ms, hud));
+  const viewId = modePolicy(st.mode).showViewFeedback ? (hud.view?.bestViewId ?? null) : null;
+  st.setActiveMeasurement(nextChainSpecId(specId, modality, onImage, viewId));
 }
 
 function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {
@@ -166,7 +184,7 @@ export function handleMeasurementToolClick(
       userAssisted: extras.userAssisted ?? false,
       referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
     });
-    if (spec) st.setActiveMeasurement(null);
+    if (spec) advanceMeasureChain(spec.id, modality, hud);
   };
   const velocityUnits = MODALITIES[modality].velocityUnits;
   const velocityScale = velocityUnits === 'cm/s' ? 100 : 1;
@@ -258,6 +276,15 @@ export function handleMeasurementToolClick(
     pend.points.push(p);
     if (pend.points.length === 2) {
       const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      if (spec?.id === CMM_VP_ID) {
+        // Vp: the same two clicks, read as the slope of the aliasing front
+        const vp = computeMModeSlopeCmps(a, b, strip);
+        if (vp !== null)
+          commit({ kind: 'velocity', label: 'Vp', value: vp, units: 'cm/s', modality, geometry: [a, b] });
+        else pend.points = [];
+        redraw();
+        return;
+      }
       const cm = computeMModeExcursionCm(a, b, strip);
       commit({
         kind: 'linear',
@@ -429,7 +456,7 @@ export function finalizePendingMeasurement(
       userAssisted: extras.userAssisted ?? false,
       referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
     });
-    if (spec) st.setActiveMeasurement(null);
+    if (spec) advanceMeasureChain(spec.id, modality, hud);
     redrawOverlay();
     useHudStore.getState().setHud({ ...hud });
   };

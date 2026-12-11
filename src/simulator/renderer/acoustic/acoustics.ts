@@ -377,6 +377,14 @@ export function calciumAttenDb(extraReflect: number): number {
 }
 /** Transmission floor: nothing below it is drawn, and the march never underflows. */
 export const TRANSMISSION_FLOOR = 1e-4;
+/**
+ * The echo amplitude every line keeps through the probe–skin coupling `contact` (0..1, already `contactQuality` of the
+ * pressure). A phased array fires every line through the whole aperture, so poor coupling dims all lines alike rather
+ * than dropping some, as the spectral path scales its amplitude (acousticAccess.ts); floored like the march.
+ */
+export function contactCoupling(contact: number): number {
+  return Math.max(TRANSMISSION_FLOOR, Math.min(1, contact));
+}
 /** Near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe. */
 export const CLUTTER_MAX_CM = 4.5;
 export const CLUTTER_DECAY_CM = 0.8;

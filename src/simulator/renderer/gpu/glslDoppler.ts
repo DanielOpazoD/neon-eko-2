@@ -24,6 +24,7 @@ import {
   TRANSIT_JITTER_RAD,
 } from '@/simulator/doppler/color/kasaiEstimator';
 import { spatiotemporalDefinesGlsl } from '@/simulator/doppler/color/spatiotemporalFilter';
+import { colorGainNoiseDefinesGlsl } from '@/simulator/doppler/color/colorGainNoise';
 import { GLSL_GENERATED } from './glslGenerated';
 import {
   ATTEN_NP_PER_DB,
@@ -64,6 +65,7 @@ export function dopplerDefinesGlsl(): string {
     `#define NOISE_POWER_GATE ${glslFloat(NOISE_POWER_GATE)}`,
     `#define LAMINAR_DECORRELATION ${glslFloat(LAMINAR_DECORRELATION)}`,
     spatiotemporalDefinesGlsl(),
+    colorGainNoiseDefinesGlsl(),
     `const float KASAI_LIN_BASIS[COLOR_PACKET] = float[COLOR_PACKET](${linBasisLiterals});`,
     `const float KASAI_QUAD_BASIS[COLOR_PACKET] = float[COLOR_PACKET](${quadBasisLiterals});`,
   ].join('\n');
@@ -140,6 +142,27 @@ float colorPowerHeadroom(float relTrans, float depthCm, float attenFreqMHz) {
 // src/simulator/doppler/color/colorDoppler.ts: colorSignalPowerAt
 float colorSignalPowerAt(float signalPower, float headroom) {
   return signalPower >= 1.0 ? 1.0 : min(1.0, signalPower * headroom);
+}
+`;
+
+/**
+ * The overgain colour noise (colorGainNoise.ts) as computeColorField draws it: each function is annotated with the
+ * TypeScript it mirrors, which cpuGpuParity.test.ts evaluates it against.
+ */
+const GLSL_DOPPLER_GAIN_NOISE = /* glsl */ `
+// src/simulator/doppler/color/colorGainNoise.ts: colorGainNoiseProbability
+float colorGainNoiseProbability(float gainDb) {
+  return smoothstep(COLOR_NOISE_GAIN_ONSET_DB, COLOR_NOISE_GAIN_FULL_DB, gainDb) * COLOR_NOISE_MAX_SHARE;
+}
+
+// src/simulator/doppler/color/colorGainNoise.ts: colorGainNoisePhase
+float colorGainNoisePhase(float u) {
+  return 3.141592653589793 * (2.0 * u - 1.0);
+}
+
+// src/simulator/doppler/color/colorGainNoise.ts: colorGainNoiseVariance
+float colorGainNoiseVariance(float u) {
+  return COLOR_NOISE_MIN_VARIANCE + (1.0 - COLOR_NOISE_MIN_VARIANCE) * u;
 }
 `;
 
@@ -540,7 +563,8 @@ void main() {
 /**
  * Deferred Doppler Pass D3 — Coherence- & Variance-Adaptive Circular Spatial Filter
  * (isolated-speckle rejection, blood-safe pinhole closure, edge-preserving circular bilateral
- * smoothing, and laminar-vs-turbulent variance contrast enhancement).
+ * smoothing, and laminar-vs-turbulent variance contrast enhancement), then the overgain receiver noise in the cells it
+ * leaves empty (`emptyCell`, reading the Polar G-Buffer's tissue and transmission as Pass D1 does).
  *
  * Output (`RGBA16F`, location 0 `outDisplay`):
  *  `(cos(phi_base), sin(phi_base), variance, 0.5 + 0.5 * powConf)` ready for direct zero-readback
@@ -553,14 +577,22 @@ precision highp sampler2D;
 
 uniform sampler2D uShade;    // Pass D2 output (RGBA16F): cos(phi), sin(phi), var, power
 uniform sampler2D uCorr;     // Pass D1: sign(.a) = +1 blood, -1 tissue/valve clutter, 0 invalid
+uniform sampler2D uGbufEnv;  // Polar G-Buffer: exact two-way transmission (g), the noise's shadow gate
+uniform sampler2D uGbufIds;  // Polar G-Buffer: tissue/255 (g), the noise's blood gate
 uniform ivec4 uBoxBounds;    // (siMin, liMin, siMax, liMax) inclusive
 uniform int uSamples;        // Total polar sample count per scanline (depth-aware lateral weighting)
+uniform float uDepthCm;
+uniform float uAttenFreqMHz;
 uniform float uSmoothing;    // [0..1]
-uniform float uGainDb;       // Color gain (dB) for overgain breakthrough (> 4 dB)
+uniform float uGainDb;       // Color gain (dB) for overgain breakthrough (> 4 dB) and noise (> 8 dB)
+uniform uint uRealization;   // the update's estimate, as Pass D1's: the noise is drawn anew every update
+uniform uint uSeed;
 
 layout(location = 0) out vec4 outDisplay;
 
 ${dopplerDefinesGlsl()}
+${GLSL_DOPPLER_HASH}
+${GLSL_DOPPLER_GAIN_NOISE}
 
 float colorPowerConf(float p) {
   return smoothstep(COLOR_THRESHOLD * ST_HYSTERESIS_RATIO, COLOR_THRESHOLD + 0.30, p);
@@ -574,6 +606,26 @@ float encodeDisplayAlpha(float powVal, bool isClutter) {
   return 0.5 + 0.5 * colorPowerConf(powVal);
 }
 
+// What a cell of the box left empty shows, as computeColorField's pass 4 (colorDoppler.ts): nothing, or over +8 dB the
+// receiver noise outside blood and acoustic shadow (colorGainNoise.ts colorGainNoiseAt): one draw per 2x2 resolution
+// cell and update, never written to the history, so it flickers
+vec4 emptyCell(int si, int li) {
+  float p = colorGainNoiseProbability(uGainDb);
+  if (p <= 0.0) return vec4(0.0);
+  if (int(floor(texelFetch(uGbufIds, ivec2(si, li), 0).g * 255.0 + 0.5)) == T_BLOOD) return vec4(0.0);
+  float trans = texelFetch(uGbufEnv, ivec2(si, li), 0).g;
+  float rCm = ((float(si) + 0.5) / float(uSamples)) * uDepthCm;
+  float expectedTrans = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * uAttenFreqMHz * rCm);
+  if (trans / max(1e-12, expectedTrans) < DOPPLER_SHADOW_TRANSMISSION) return vec4(0.0);
+  uint cl = uint(li) >> 1u;
+  uint cs = uint(si) >> 1u;
+  uint stream = uRealization * 64u + uint(COLOR_NOISE_STREAM);
+  if (float(hash3u(cl, cs, stream, uSeed)) * (1.0 / 4294967296.0) >= p) return vec4(0.0);
+  float phi = colorGainNoisePhase(float(hash3u(cl, cs, stream + 1u, uSeed)) * (1.0 / 4294967296.0));
+  float variance = colorGainNoiseVariance(float(hash3u(cl, cs, stream + 2u, uSeed)) * (1.0 / 4294967296.0));
+  return vec4(cos(phi), sin(phi), variance, encodeDisplayAlpha(1.0, false));
+}
+
 void main() {
   int si = int(gl_FragCoord.x);
   int li = int(gl_FragCoord.y);
@@ -585,7 +637,7 @@ void main() {
 
   if (sm <= 0.0) {
     if (c.a <= 0.0) {
-      outDisplay = vec4(0.0);
+      outDisplay = emptyCell(si, li);
     } else {
       outDisplay = vec4(c.rg, c.b, encodeDisplayAlpha(c.a, isClutter));
     }
@@ -635,7 +687,7 @@ void main() {
         return;
       }
     }
-    outDisplay = vec4(0.0);
+    outDisplay = emptyCell(si, li);
     return;
   }
 
@@ -646,7 +698,7 @@ void main() {
     (nCount < ST_MIN_NEIGHBOR_COUNT || nGeomW < ST_MIN_NEIGHBOR_WEIGHT * sm) &&
     c.a < 0.72;
   if (isolatedSingle || isolatedWeakPair) {
-    outDisplay = vec4(0.0);
+    outDisplay = emptyCell(si, li);
     return;
   }
 

@@ -15,8 +15,6 @@ import {
   type TissueSample,
 } from '@/simulator/anatomy/tissue';
 import { latticeNoise3, sceneLattice } from '@/core/noise';
-import { hash3 } from '@/core/random';
-import { contactQuality } from '@/simulator/probe/pose';
 import {
   buildLineKernels,
   buildPsfKernels,
@@ -105,6 +103,7 @@ import {
   SPEC_TAIL_DECAY_CM,
   interfaceEcho,
   interfaceTailSource,
+  contactCoupling,
   TRANSMISSION_FLOOR,
   ELEVATION_SIGMA_PER_HALF_WIDTH,
   elevSideWeight,
@@ -306,7 +305,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
       this.atten,
       spec,
       ctx.contact,
-      ctx.seed,
       this.prefix,
       looks,
       { re: this.clutRe, im: this.clutIm, heart: this.heartFlag, fAtten: ctx.fAtten },
@@ -417,7 +415,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         (harm ? 0.35 : 1) *
         Math.sqrt(2.5 / f),
       windowAttenuation: physics.windowAttenuation,
-      contact: contactQuality(beam.contact),
+      contact: beam.contact,
       fwdH: torsoToHeartDir(hf, beam.forward),
       latH: torsoToHeartDir(hf, beam.lateral),
       nrmH: torsoToHeartDir(hf, beam.normal),
@@ -535,7 +533,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       nY = beam.normal.y,
       nZ = beam.normal.z;
     const R = SCATTER_FREQ_RATIO;
-    const lineDrop = hash3(li, 7, 0, seed) > contact ? 0.08 : 1;
+    const lineDrop = contactCoupling(contact);
     let transmission = lineDrop;
     // what the line would transmit through average soft tissue: the chest-wall reverberation reaches each depth through
     // the wall, not through the tissue on the beam's axis (decision 263)

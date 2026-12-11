@@ -20,8 +20,10 @@ import { Section } from '../controls';
 import {
   AUTO_MEASURE_SPECS,
   cancelGuidedAutoMeasure,
+  measuresAcquiredImage,
   runGuidedAutoMeasure,
   type AutoMeasureActionId,
+  type AutoMeasureSource,
   type OrchestratorProgress,
 } from '../display/autoMeasureOrchestrator';
 import { MeasurementPanel } from '../MeasurementPanel';
@@ -253,10 +255,12 @@ function MeasureWorkspace() {
     return h && h.cineLength > 0 ? h.cineWindow : null;
   }, [cineBucket]);
 
-  const runAction = async (actionId: AutoMeasureActionId, source: 'preset' | 'current-pw' = 'preset') => {
+  const runAction = async (actionId: AutoMeasureActionId, source: AutoMeasureSource = 'preset') => {
     if (s.closed) return;
     setNotice(null);
-    const res = await runGuidedAutoMeasure(actionId, setProgress, undefined, source);
+    // the learner's frozen image of this view and modality is measured as acquired, not acquired again
+    const own = measuresAcquiredImage(AUTO_MEASURE_SPECS[actionId], useHudStore.getState().hud, useSimStore.getState().frozen);
+    const res = await runGuidedAutoMeasure(actionId, setProgress, undefined, own ? 'current' : source);
     setProgress(null);
     if (!res.cancelled) {
       const m = res.ok && showView && actionId === 'lvot-vti'

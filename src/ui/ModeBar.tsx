@@ -176,7 +176,13 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
         onClick={() => s.setUi({ showTorso: !s.showTorso })}
         className={`icon-btn${s.showTorso ? ' active' : ''}`}
         aria-label="Torso 3D"
-        data-tip={s.minimal ? undefined : 'Mostrar u ocultar el torso 3D'}
+        data-tip={
+          s.minimal
+            ? undefined
+            : s.showTorso
+              ? 'Oculta torso, corte y guía (imagen más grande)'
+              : 'Muestra torso, corte y guía'
+        }
         data-tip-key={s.minimal ? undefined : 'H'}
         aria-pressed={s.showTorso}
         disabled={s.minimal}

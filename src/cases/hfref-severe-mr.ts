@@ -104,6 +104,7 @@ export const hfrefSevereMrCase: CaseDefinitionInput = {
   impressionTruth: [
     'Ventrículo izquierdo severamente dilatado con disfunción sistólica severa (FEVI ≈ 24 %) e hipocinesia global.',
     'Insuficiencia mitral funcional central de grado moderado (ORE ≈ 0,25 cm²) por dilatación anular y tracción de los velos por los papilares desplazados (tenting ≈ 0,8 cm).',
+    'ORE dinámico: menor en mesosístole (PISA ≈ 0,13 cm²).',
     'Aurícula izquierda severamente dilatada; disfunción diastólica con patrón restrictivo y presiones de llenado elevadas; hipertensión pulmonar moderada por IT; disfunción sistólica del VD (TAPSE ≈ 1,6 cm).',
   ],
   expectedDeviations: [

@@ -3,6 +3,7 @@ import { loadCaseById } from '@/cases';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  intercostalTagOn,
   navigatorLayers,
   segmentLayerOn,
   useHudStore,
@@ -13,14 +14,16 @@ import { modePolicy } from '@/app/modePolicy';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import type { MeshError, MeshReply, MeshRequest, NavigatorModel } from '@/workers/heartMesh.worker';
-import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
+import { poseFromControl } from '@/simulator/probe/pose';
 import {
   isSoftwareWebglContext,
+  MESH_PHASE_ORDER,
   navigatorStoreChanged,
   shouldRenderNavigatorFrame,
 } from './navigatorBudget';
 import {
   buildHeartGhost,
+  buildLungBorder,
   buildSkeleton,
   buildSkin,
   buildWindowMarks,
@@ -37,10 +40,10 @@ import {
   type NavigatorZoom,
 } from './navigatorCamera';
 import { createHeartMeshes } from './navigatorHeart';
-import { attachNavigatorInput } from './navigatorInput';
-import { buildProbe, updateFan } from './navigatorProbe';
+import { attachNavigatorInput, type DragAction } from './navigatorInput';
+import { buildProbe, placeProbeAndFan } from './navigatorProbe';
 import { createReviewMarkers } from './navigatorReview';
-import { anteriorLiftAt } from './thoraxClearance';
+import { anteriorLiftAt, intercostalLabel } from './thoraxClearance';
 
 export { narrowPanelFovDeg, type NavigatorZoom };
 
@@ -49,7 +52,7 @@ export interface NavigatorSceneOptions {
   caseId: string;
   patient: PatientState;
   /** What a drag on the torso does, read at each pointer event. */
-  dragAction: { readonly current: 'probe' | 'camera' };
+  dragAction: { readonly current: DragAction };
   /** Filled with the camera controls once the scene is up, for the component's buttons. */
   zoom: { current: NavigatorZoom | null };
   /** Where the camera stood when the last scene was torn down; the next one starts there. */
@@ -103,12 +106,21 @@ export function mountNavigatorScene(
   }
 
   // Projected HTML overlay layer for acoustic window pills: always crisp, clamped inside safe margins
-  // away from Sonda|Cámara & RotationDial, and auto-faded when the probe rests directly on a window.
+  // away from the Sonda|Ángulo|Cámara pill & RotationDial, and auto-faded when the probe rests directly on a window.
   const badgeLayer = document.createElement('div');
   badgeLayer.className = 'nav-win-layer';
   badgeLayer.setAttribute('aria-hidden', 'true');
   el.appendChild(badgeLayer);
   const badgeEls: { anchor: WindowBadgeAnchor; el: HTMLDivElement }[] = [];
+  // The intercostal space under the probe («3.º EIC»), in the probe marker's cyan: a teaching cue like the θ badge
+  const eicTag = document.createElement('div');
+  eicTag.className = 'nav-win-badge';
+  eicTag.style.opacity = '0';
+  const eicDot = document.createElement('i');
+  eicDot.style.background = '#38bdf8';
+  const eicText = document.createElement('span');
+  eicTag.append(eicDot, eicText);
+  badgeLayer.appendChild(eicTag);
 
   // render-on-change bookkeeping
   let dirty = true;
@@ -146,7 +158,7 @@ export function mountNavigatorScene(
   const cutPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
   const rebuildBadges = (anchors: WindowBadgeAnchor[]) => {
-    badgeLayer.textContent = '';
+    for (const b of badgeEls) b.el.remove();
     badgeEls.length = 0;
     for (const a of anchors) {
       const div = document.createElement('div');
@@ -173,13 +185,16 @@ export function mountNavigatorScene(
     ghost = buildHeartGhost(model);
     scene.add(ghost);
     windowMarks = buildWindowMarks(model.thorax, model.windows, ribClearanceCm);
+    windowMarks.group.add(buildLungBorder(model.thorax, ribClearanceCm));
     scene.add(windowMarks.group);
     rebuildBadges(windowMarks.badges);
+    probe.visible = true;
     dirty = true;
   };
 
-  // 16 cardiac phases (~19 Hz geometric beat): fluid contraction while staying fast via thoracic-aorta reuse
-  const MESH_PHASES = Array.from({ length: 16 }, (_, i) => i / 16);
+  // 16 cardiac phases (~19 Hz geometric beat): fluid contraction while staying fast via thoracic-aorta reuse; asked for
+  // coarse to fine so the heart beats (in steps) after the first few instead of waiting for all 16
+  const MESH_PHASES = MESH_PHASE_ORDER.map((i) => i / MESH_PHASE_ORDER.length);
   const heart = createHeartMeshes(scene, cutPlane, MESH_PHASES.length);
   const meshWorker = new Worker(new URL('../../workers/heartMesh.worker.ts', import.meta.url), {
     type: 'module',
@@ -225,6 +240,8 @@ export function mountNavigatorScene(
 
   // ---- probe & luminous vertex-colored acoustic fan ----
   const { probe, marker } = buildProbe();
+  // hidden until the torso arrives, or it is drawn alone at the origin for the 0.3-0.7 s the worker takes
+  probe.visible = false;
   scene.add(probe);
   const fanMat = new THREE.MeshBasicMaterial({
     vertexColors: true,
@@ -282,6 +299,7 @@ export function mountNavigatorScene(
     rig,
     dragAction: dragActionRef,
     marker,
+    probe,
     heart,
     cutPlane,
     body: () => ({ thorax, heartFrame, skin, skeleton, ghost }),
@@ -336,17 +354,52 @@ export function mountNavigatorScene(
     attr.needsUpdate = true;
   };
 
-  /** Projects acoustic window micro-badges with safe margins and probe-proximity auto-fade. */
+  /**
+   * Places `badge` at the projection of `projVec`, clamped inside safe margins away from the drag-mode pill and the
+   * RotationDial; false (and nothing moved) when the point is behind the camera.
+   */
+  const placeBadge = (badge: HTMLDivElement): boolean => {
+    projVec.project(camera);
+    if (projVec.z < -1 || projVec.z > 1) return false;
+    const padX = 6;
+    const topSafeY = 44; // clears the top-left drag-mode pill (Sonda · Ángulo · Cámara)
+    const dialSafeLeft = lastW - 96; // clears top-right RotationDial
+    const dialSafeBottom = 104; // the dial sits lower in a narrow rail, below the pill (rail-responsive-report.css)
+    const bw = badge.offsetWidth || 72;
+    const bh = badge.offsetHeight || 18;
+    let sx = ((projVec.x + 1) * 0.5) * lastW - bw * 0.5;
+    let sy = ((1 - projVec.y) * 0.5) * lastH - bh * 0.5;
+
+    // Clamp neatly inside panel borders (prevents right-edge "• Apic" clipping)
+    sx = Math.max(padX, Math.min(lastW - bw - padX, sx));
+    sy = Math.max(topSafeY, Math.min(lastH - bh - 8, sy));
+    // Avoid overlapping the top-right RotationDial card
+    if (sx + bw > dialSafeLeft && sy < dialSafeBottom) {
+      if (dialSafeLeft - bw - 6 >= padX) sx = dialSafeLeft - bw - 6;
+      else sy = dialSafeBottom + 4;
+    }
+    badge.style.transform = `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`;
+    return true;
+  };
+
+  /**
+   * Projects acoustic window micro-badges with safe margins and probe-proximity auto-fade, and the intercostal-space
+   * tag (`eic`, null for none) just above the probe.
+   */
   const syncWindowBadges = (
     visible: boolean,
+    eic: string | null,
     probePos: { x: number; y: number; z: number },
   ): void => {
-    badgeLayer.style.display = visible ? 'block' : 'none';
-    if (!visible || !badgeEls.length || lastW <= 0 || lastH <= 0) return;
-    const padX = 6;
-    const topSafeY = 44; // clears top-left Sonda|Cámara pill
-    const dialSafeLeft = lastW - 96; // clears top-right RotationDial
-    const dialSafeBottom = 94;
+    badgeLayer.style.display = visible || eic ? 'block' : 'none';
+    if ((!visible && !eic) || lastW <= 0 || lastH <= 0) return;
+    if (eic) {
+      if (eicText.textContent !== eic) eicText.textContent = eic;
+      projVec.set(probePos.x, probePos.y + 2.2, probePos.z);
+      eicTag.style.opacity = placeBadge(eicTag) ? '0.92' : '0';
+    } else {
+      eicTag.style.opacity = '0';
+    }
 
     for (const item of badgeEls) {
       const a = item.anchor;
@@ -356,31 +409,16 @@ export function mountNavigatorScene(
         a.anchor.z - probePos.z,
       );
       // Hide badge when probe sits directly over that window so it never blocks the handle or marker
-      if (dist < 3.4) {
+      if (!visible || dist < 3.4) {
         item.el.style.opacity = '0';
         continue;
       }
       projVec.copy(a.anchor);
       projVec.y += a.window === 'subcostal' ? -1.2 : 0.9;
-      projVec.project(camera);
-      if (projVec.z < -1 || projVec.z > 1) {
+      if (!placeBadge(item.el)) {
         item.el.style.opacity = '0';
         continue;
       }
-      const bw = item.el.offsetWidth || 72;
-      const bh = item.el.offsetHeight || 18;
-      let sx = ((projVec.x + 1) * 0.5) * lastW - bw * 0.5;
-      let sy = ((1 - projVec.y) * 0.5) * lastH - bh * 0.5;
-
-      // Clamp neatly inside panel borders (prevents right-edge "• Apic" clipping)
-      sx = Math.max(padX, Math.min(lastW - bw - padX, sx));
-      sy = Math.max(topSafeY, Math.min(lastH - bh - 8, sy));
-      // Avoid overlapping the top-right RotationDial card
-      if (sx + bw > dialSafeLeft && sy < dialSafeBottom) {
-        if (dialSafeLeft - bw - 6 >= padX) sx = dialSafeLeft - bw - 6;
-        else sy = dialSafeBottom + 4;
-      }
-      item.el.style.transform = `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`;
       item.el.style.opacity = dist < 5.0 ? '0.55' : '0.92';
     }
   };
@@ -391,7 +429,8 @@ export function mountNavigatorScene(
     const st = navigatorState();
     const anatomy = modePolicy(st.mode).navigatorAnatomy;
     const hudPhaseNow = useHudStore.getState().hud?.phase ?? 0;
-    const phaseIdxNow = Math.round(hudPhaseNow * MESH_PHASES.length) % MESH_PHASES.length;
+    // the slot the heart shows (the nearest filled one), so a phase change that keeps the same slot draws nothing
+    const phaseIdxNow = heart.slotFor(hudPhaseNow);
     const phasesReady = heart.phasesReady();
     const now = performance.now();
     const decision = shouldRenderNavigatorFrame({
@@ -425,20 +464,16 @@ export function mountNavigatorScene(
     shownPhaseIdx = phaseIdxNow;
     shownPhasesReady = phasesReady;
     const pose = poseFromControl(thorax, st.probe);
-    const beam = beamFrameFromPose(pose);
-    const probeLiftZ = anteriorLiftAt(thorax, pose.position.x, ribClearanceCm);
-    const visualProbePos = {
-      x: pose.position.x,
-      y: pose.position.y,
-      z: pose.position.z + probeLiftZ,
-    };
-    probe.position.set(visualProbePos.x, visualProbePos.y, visualProbePos.z);
-    const shaft = pose.shaftOrientation;
-    probe.quaternion.set(shaft.x, shaft.y, shaft.z, shaft.w);
-    const visualBeam = probeLiftZ
-      ? { ...beam, origin: { x: beam.origin.x, y: beam.origin.y, z: beam.origin.z + probeLiftZ } }
-      : beam;
-    updateFan(fan, fanEdges, visualBeam, st.settings.depthCm, st.settings.sectorDeg);
+    // the probe on the drawn (lifted) skin, the fan from the image apex on the plane that cuts the heart
+    const { beam, lens: visualProbePos } = placeProbeAndFan(
+      probe,
+      fan,
+      fanEdges,
+      pose,
+      anteriorLiftAt(thorax, pose.position.x, ribClearanceCm),
+      st.settings.depthCm,
+      st.settings.sectorDeg,
+    );
     cutPlane.normal.set(beam.normal.x, beam.normal.y, beam.normal.z);
     cutPlane.constant = -(
       beam.normal.x * beam.origin.x +
@@ -465,7 +500,7 @@ export function mountNavigatorScene(
     review.sync(st.reviewMarkers, st.reviewSelectedId);
     review.group.visible = st.ui.reviewMode;
     if (layers.axes) {
-      axisOrigin.set(visualProbePos.x, visualProbePos.y, visualProbePos.z);
+      axisOrigin.set(beam.origin.x, beam.origin.y, beam.origin.z);
       setAxisEndpoints(beamAxis, beam.forward, st.settings.depthCm);
       setAxisEndpoints(elevAxis, beam.normal, 4);
       setAxisEndpoints(latAxis, beam.lateral, 4);
@@ -498,7 +533,9 @@ export function mountNavigatorScene(
       .join(' ');
     if (el.dataset['drawn'] !== drawn) el.dataset['drawn'] = drawn;
     renderer.render(scene, camera);
-    syncWindowBadges(layers.windows && anatomy, visualProbePos);
+    // the intercostal tag follows «Ayudas de vista» like the θ badge, and is off in the exam
+    const eic = intercostalTagOn(st) ? intercostalLabel(thorax, st.probe.u, st.probe.v) : null;
+    syncWindowBadges(layers.windows && anatomy, eic, visualProbePos);
     lastCostMs = performance.now() - now;
   };
   tick();

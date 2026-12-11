@@ -113,6 +113,22 @@ export function imageSegmentsOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
   return s.ui.imageSegments && modePolicy(s.mode).hintsEnabled;
 }
 
+/**
+ * The θ beam–flow badge at the Doppler gate is a teaching aid: it reads the model's true flow direction, which no
+ * scanner knows, so it follows «Ayudas de vista» and is off in exam mode like the other aids.
+ */
+export function flowAngleBadgeOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
+  return s.ui.showHints && modePolicy(s.mode).hintsEnabled;
+}
+
+/**
+ * The intercostal tag beside the 3D probe («3.º EIC») stands in for palpating the ribs, a teaching cue: it follows
+ * «Ayudas de vista» like the θ badge and is off in exam mode.
+ */
+export function intercostalTagOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
+  return s.ui.showHints && modePolicy(s.mode).hintsEnabled;
+}
+
 /** On-image 2D anatomical structure labels: teaching overlay strictly disabled in exam mode. */
 export function imageAnatomyLabelsOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
   return s.ui.imageAnatomyLabels && modePolicy(s.mode).hintsEnabled;
@@ -157,6 +173,27 @@ export function navigatorLayers(s: Pick<SimStore, 'mode' | 'ui'>): NavigatorLaye
     windows: s.ui.navWindows,
     axes: s.ui.navAxes,
   };
+}
+
+/**
+ * Whether pointing at the image names the structure on the cut map: only while the map is on screen and paints
+ * structures (segment layer off; off in exam mode, where the map is hidden), and never while a drag, a measuring
+ * tool or the teaching pointer has the pointer, so the map does not flicker during a measurement.
+ */
+export function imageStructureHoverOn(
+  s: Pick<SimStore, 'mode' | 'ui' | 'activeTool' | 'teachingPointerOn'>,
+  dragging: boolean,
+): boolean {
+  return (
+    !dragging &&
+    s.activeTool === 'none' &&
+    !s.teachingPointerOn &&
+    s.ui.showTorso &&
+    !s.ui.minimal &&
+    !s.ui.railMini &&
+    navigatorLayers(s).split &&
+    !segmentLayerOn(s)
+  );
 }
 
 /** A case drawn at random for an exam. */

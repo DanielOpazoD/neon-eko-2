@@ -1,6 +1,9 @@
 import { useEffect } from 'react';
+import type { ImagingModality } from '@/simulator/renderer/types';
+import { autoOptimizeSpectralScale } from '@/ui/console/spectralAutoOpt';
 import { minPointsToFinish } from '@/ui/display/measurementPreview';
 import { pendingSession } from '@/ui/display/pendingSession';
+import { nudgeActiveGain, quickBarGroupFor } from '@/ui/imageQuickBarModel';
 import { captureCurrentStudyStill } from './studyCapture';
 import { nextClassModeUi, useSimStore } from './store';
 import { modePolicy } from './modePolicy';
@@ -8,10 +11,11 @@ import { modePolicy } from './modePolicy';
 /**
  * Keyboard accelerators (spec 4.2). Every shortcut has a visible UI equivalent.
  * Q/E rotate · W/S pressure · arrows slide · Shift+arrows rock/tilt · Space freeze · C colour · M M-mode · P PW · X CW · 2 2D · T TDI · H hide/show torso
+ * · O Auto · −/+ gain of the active mode. On a frozen image ← → step the cine and the probe, depth and gain keys rest.
  */
 export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'Q / E', action: 'Rotar sonda −/+ 3° (Shift: 15°)' },
-  { keys: '← → ↑ ↓', action: 'Deslizar sonda 2 mm (Shift: 1 cm)' },
+  { keys: '← → ↑ ↓', action: 'Deslizar sonda 2 mm (Shift: 1 cm) · congelada: cuadro ← →' },
   { keys: 'Alt + ← →', action: 'Rock −/+ 3°' },
   { keys: 'Alt + ↑ ↓', action: 'Tilt (abanico) +/− 3°' },
   { keys: 'W / S', action: 'Presión +/−' },
@@ -19,7 +23,8 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'K', action: 'Guardar captura en el estudio (Store)' },
   { keys: '2 · C · M · ⇧M · P · X · T', action: '2D · Color · modo M · CMM · PW · CW · TDI' },
   { keys: '[ / ]', action: 'Profundidad −/+ 1 cm' },
-  { keys: '- / +', action: 'Ganancia −/+ 2 dB' },
+  { keys: '- / +', action: 'Ganancia del modo activo −/+ 2 dB' },
+  { keys: 'O', action: 'Auto (ganancia 2D / escala Doppler)' },
   { keys: 'H', action: 'Mostrar/ocultar torso 3D' },
   { keys: 'F', action: 'Modo clase / proyector (imagen maximizada y sala oscura)' },
   { keys: 'L', action: 'Mostrar/ocultar etiquetas anatómicas 2D' },
@@ -32,6 +37,43 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'Esc', action: 'Cancelar la medición o el puntero docente' },
   { keys: '?', action: 'Mostrar u ocultar esta lista de atajos' },
 ];
+
+/**
+ * What the O key runs, as the quick bar's Auto button on the live image: Auto-Opt (gain and TGC) in 2D and M-mode,
+ * Auto-Escala (scale and baseline) in PW, CW and TDI; nothing in Color or CMM, nor on a frozen image (a finished exam
+ * stays frozen).
+ */
+export function autoKeyAction(modality: ImagingModality, frozen: boolean): 'image' | 'spectral' | null {
+  if (frozen) return null;
+  const group = quickBarGroupFor(modality);
+  return group === 'bmode' ? 'image' : group === 'spectral' ? 'spectral' : null;
+}
+
+/**
+ * The cine step of an arrow on a frozen image, the trackball of a scanner after Freeze: → the next frame and ← the
+ * previous one, as «.» and «,», Shift five. None for ↑ ↓ or Alt, nor while a caliper has points placed: the frame would
+ * change under them.
+ */
+export function frozenArrowStep(
+  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'altKey'>,
+  pendingPoints: number,
+): number | null {
+  if (e.altKey || pendingPoints > 0) return null;
+  const n = e.shiftKey ? 5 : 1;
+  return e.key === 'ArrowRight' ? n : e.key === 'ArrowLeft' ? -n : null;
+}
+
+/** The acquisition knobs, dead on a frozen image as on a scanner: probe (arrows, Q E W S), depth and gain. */
+const FROZEN_DEAD_KEYS = new Set([
+  'q', 'Q', 'e', 'E', 'w', 'W', 's', 'S',
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  '[', ']', '-', '+', '=',
+]);
+
+/** Whether a key does nothing on a frozen image (after `frozenArrowStep` has taken the cine arrows). */
+export function frozenKeyDead(key: string): boolean {
+  return FROZEN_DEAD_KEYS.has(key);
+}
 
 /** The pointer on the 3D navigator (decision 188): listed in the shortcuts sheet, one short line on the torso itself. */
 export const TORSO_GESTURES: { keys: string; action: string }[] = [
@@ -64,19 +106,28 @@ const ARROW_ROLES = new Set([
   'gridcell',
 ]);
 const ARROW_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+/** Input types pressed by Enter, as a button is. */
+const BUTTON_INPUTS = new Set(['button', 'submit', 'reset', 'image']);
 
 /**
  * Whether the focused element handles this key itself, so the global shortcut must yield (decision 176): every key in a
- * form field or an editable element; the arrows, Home and End in a tab, a slider or another composite widget; Enter on
- * a button, a link or a summary. With focus on a tab ArrowRight moved the probe. Space is not decided here: it is the
- * freeze on the scanner's screen, but where text is typed and on the checkboxes Space alone toggles (`freezeKeyApplies`).
+ * text field, a select or an editable element; in a slider, a checkbox or another non-text input only the arrows, Home,
+ * End and Page Up/Down (and Enter on an input button), so the letters and Esc reach the scanner again after a knob is
+ * dragged; the arrows, Home and End in a tab or another composite widget; Enter on a button, a link or a summary. With
+ * focus on a tab ArrowRight moved the probe. Space is not decided here: it is the freeze on the scanner's screen, but
+ * where text is typed and on the checkboxes Space alone toggles (`freezeKeyApplies`).
  */
 export function focusOwnsKey(target: EventTarget | null, key: string): boolean {
   const t = target as HTMLElement | null;
   if (!t || typeof t.tagName !== 'string') return false;
   if (t.closest?.('dialog[open]')) return true;
-  if (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA') return true;
-  if (t.isContentEditable) return true;
+  if (typesText(t)) return true;
+  if (t.tagName === 'INPUT') {
+    if (key === 'Enter') return BUTTON_INPUTS.has((t as HTMLInputElement).type);
+    return ARROW_KEYS.has(key) || key === 'PageUp' || key === 'PageDown';
+  }
+  // a widget shown disabled handles no key: the rotation dial on a frozen image leaves ← → to the cine
+  if (t.getAttribute('aria-disabled') === 'true') return false;
   const role = t.getAttribute('role');
   if (role && ARROW_ROLES.has(role) && ARROW_KEYS.has(key)) return true;
   const pressable =
@@ -187,6 +238,16 @@ export function useShortcuts(): void {
       if (e.isComposing || focusOwnsKey(e.target, e.key)) return;
       const s = useSimStore.getState();
       if (!shortcutApplies(e, s.ui.screen)) return;
+      if (s.frozen) {
+        // after Freeze ← → scroll the cine and the acquisition knobs are dead; the modality keys still resume
+        const pending = s.activeTool !== 'none' ? pendingSession.getCount() : 0;
+        const cine = frozenArrowStep(e, pending);
+        if (cine !== null) s.setCineOffset(s.cineOffset + cine);
+        if (cine !== null || frozenKeyDead(e.key)) {
+          if (e.key.startsWith('Arrow')) e.preventDefault();
+          return;
+        }
+      }
       const big = e.shiftKey;
       const step = big ? 1 : 0.2;
       const ang = big ? 15 : 3;
@@ -265,12 +326,19 @@ export function useShortcuts(): void {
           s.setSettings({ depthCm: s.settings.depthCm + 1 });
           break;
         case '-':
-          s.setSettings({ gainDb: s.settings.gainDb - 2 });
+          nudgeActiveGain(s, -1);
           break;
         case '+':
         case '=':
-          s.setSettings({ gainDb: s.settings.gainDb + 2 });
+          nudgeActiveGain(s, 1);
           break;
+        case 'o':
+        case 'O': {
+          const auto = autoKeyAction(s.modality, s.frozen);
+          if (auto === 'image') s.autoOptimize();
+          else if (auto === 'spectral') void autoOptimizeSpectralScale();
+          break;
+        }
         case 'h':
         case 'H':
           if (!s.ui.minimal) s.setUi({ showTorso: !s.ui.showTorso });

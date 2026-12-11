@@ -4,6 +4,7 @@ import { createEducationSlice } from './store/educationSlice';
 import { createReviewSlice } from './store/reviewSlice';
 import {
   createUiSlice,
+  outlinedStructure,
   useHudStore,
   useSegmentHover,
   useSegmentOrientation,
@@ -30,15 +31,18 @@ export type {
 export {
   START_PROBE,
   START_VIEW_ID,
+  flowAngleBadgeOn,
   imageAnatomyLabelsOn,
   imageSegmentsOn,
+  imageStructureHoverOn,
+  intercostalTagOn,
   isClassModeOn,
   navigatorLayers,
   nextClassModeUi,
   segmentLayerOn,
 } from './store/helpers';
 
-export { useHudStore, useSegmentHover, useSegmentOrientation, useStructureHover };
+export { outlinedStructure, useHudStore, useSegmentHover, useSegmentOrientation, useStructureHover };
 
 export const useSimStore = create<SimStore>((...a) => ({
   ...createAcquisitionSlice(...a),

@@ -22,6 +22,8 @@ export function RotationDial() {
   const rotation = useSimStore((s) => s.probe.rotationDeg);
   const setProbe = useSimStore((s) => s.setProbe);
   const nudge = useSimStore((s) => s.nudgeProbe);
+  // a frozen image holds the probe (the store ignores the moves): the dial is shown disabled and takes no key or drag
+  const frozen = useSimStore((s) => s.frozen);
   const dragging = useRef(false);
   const a = (screenAngleDeg(rotation) * Math.PI) / 180;
   const mx = CX + R * Math.cos(a);
@@ -46,7 +48,8 @@ export function RotationDial() {
         width={60}
         height={60}
         role="slider"
-        tabIndex={0}
+        tabIndex={frozen ? -1 : 0}
+        aria-disabled={frozen || undefined}
         aria-label="Rotación de la sonda (marcador)"
         aria-valuenow={Math.round(rotation)}
         aria-valuetext={`${Math.round(rotation)}°`}
@@ -54,6 +57,7 @@ export function RotationDial() {
         aria-valuemax={180}
         aria-keyshortcuts="ArrowLeft ArrowRight PageUp PageDown Home End"
         onKeyDown={(e) => {
+          if (frozen) return;
           // the slider pattern (decision 176): arrows 3° (Shift 15°), Page Up/Down 15°, Home/End to its limits
           const step = e.shiftKey ? 15 : 3;
           const byKey: Record<string, number> = {
@@ -71,6 +75,7 @@ export function RotationDial() {
           e.preventDefault();
         }}
         onPointerDown={(e) => {
+          if (frozen) return;
           dragging.current = true;
           e.currentTarget.setPointerCapture(e.pointerId);
           fromEvent(e);
@@ -79,6 +84,7 @@ export function RotationDial() {
           if (dragging.current) fromEvent(e);
         }}
         onPointerUp={(e) => {
+          if (!dragging.current) return;
           dragging.current = false;
           e.currentTarget.releasePointerCapture(e.pointerId);
         }}

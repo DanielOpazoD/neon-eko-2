@@ -116,7 +116,8 @@ export function sampleSpectralColumn(
   const isCw = inp.modality === 'cw';
   // the console's Doppler power on every echo of the column, not on the receiver noise (decision 361): 1 at full power
   const txPower = dopplerSignalPowerGain(inp);
-  const origins = isCw ? new Float32Array(CwSite.MitralOpenPhase + 1) : undefined;
+  // PW keeps only the diastolic filling and AR returns of its gate: an AR jet there contaminates the mitral E/A
+  const origins = isCw || inp.modality === 'pw' ? new Float32Array(CwSite.MitralOpenPhase + 1) : undefined;
   const gateLenOrNull = isCw ? null : inp.spectral.gateLengthCm;
   const backscatterScale = rayleighBackscatterGain(f0MHz, isTdi);
   const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
@@ -304,6 +305,8 @@ export function sampleSpectralColumn(
         origins[mi] = Math.max(origins[mi]!, Math.abs(mv));
         origins[ai] = Math.max(origins[ai]!, Math.abs(ar));
       }
+    }
+    if (origins && isCw) {
       const st = tissueSample.structure;
       let site: CwSite | undefined;
       if (st === Structure.AorticRoot || st === Structure.AscendingAorta) site = CwSite.Aorta;

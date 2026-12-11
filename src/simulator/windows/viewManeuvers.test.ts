@@ -7,6 +7,7 @@ import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { aha17FromCode, lv16FromCode } from '@/simulator/anatomy/lvSegments';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { ribIndexAt } from '@/simulator/anatomy/thoraxModel';
 import { beamFrameFromPose, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { shortestArcDeg } from '@/simulator/probe/interpolate';
 import { canonicalControl, getViewTarget } from './viewTargets';
@@ -16,7 +17,16 @@ test('all ten hearts reach the three canonical sections using a single angular d
     const { heart, thorax } = buildCaseModels(loadCaseById(c.id), REST_PATIENT);
     const preset = (id: string) => canonicalControl(getViewTarget(id), heart, thorax);
     for (const [from, to] of [['a4c', 'a5c'], ['a4c', 'a2c'], ['plax', 'psax-pm']] as const) {
-      const start = preset(from), goal = preset(to);
+      let start = preset(from);
+      const goal = preset(to);
+      if (to === 'psax-pm') {
+        // the papillary ring turns from the PLAX in its own space: where the long axis climbs one space to keep a dilated
+        // root in the sector (aortic regurgitation), the short axis stays in the space below
+        const below = nudgedControl(goal, 0, -90);
+        const climbed = Math.floor(ribIndexAt(thorax, below.u, below.v)) - Math.floor(ribIndexAt(thorax, start.u, start.v));
+        assert.equal(climbed, c.id === 'aortic-regurgitation-severe' ? 1 : 0, c.id);
+        if (climbed) start = below;
+      }
       const tilt = goal.tiltDeg - start.tiltDeg, turn = shortestArcDeg(start.rotationDeg, goal.rotationDeg);
       if (to === 'a5c') {
         assert.ok(tilt > 0 && tilt < 20, c.id);

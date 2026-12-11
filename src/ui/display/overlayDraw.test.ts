@@ -6,8 +6,10 @@ import {
   chipLabel,
   computeMmodeDepthTicks,
   computeValueChipLayout,
+  geometryJoined,
   hitTestMeasurementChipDelete,
   orientationMarker,
+  stripHeaderText,
   VALUE_CHIP_CLOSE_WIDTH,
   type MeasurementChipDeleteTarget,
 } from './overlayDraw';
@@ -110,5 +112,43 @@ describe('value chip labels', () => {
     assert.equal(chipLabel({ label: 'e′ septal (Doppler tisular)', measurementId: 'e-prime-septal' }), 'e′ sept');
     assert.equal(chipLabel({ label: 'Distancia', measurementId: null }), 'Distancia');
     assert.equal(chipLabel({ label: 'Medida libre', measurementId: 'no-such-measurement' }), 'Medida libre');
+    assert.equal(chipLabel({ label: 'Velocidad de propagación (Vp)', measurementId: 'cmm-vp' }), 'Vp');
+  });
+});
+
+describe('measurement geometry lines', () => {
+  it('joins the two points of a colour M-mode Vp slope and leaves a spectral peak as a single cross', () => {
+    assert.equal(geometryJoined('velocity', 2), true);
+    assert.equal(geometryJoined('velocity', 1), false);
+    assert.equal(geometryJoined('linear', 2), true);
+    assert.equal(geometryJoined('area', 5), true);
+    assert.equal(geometryJoined('time', 1), false);
+  });
+});
+
+describe('strip header', () => {
+  const pulsed = { kind: 'spectral' as const, sweepSpeedMmPerS: 50, prfHz: 6100, wallFilterMps: 0.08 };
+  it('prints only the console parameters, with the mode named as the mode bar names it', () => {
+    assert.equal(stripHeaderText(pulsed, 'pw'), 'PW  50 mm/s  PRF 6.1 kHz  WF 8 cm/s');
+    assert.equal(stripHeaderText(pulsed, 'tdi'), 'TDI  50 mm/s  PRF 6.1 kHz  WF 8 cm/s');
+    assert.equal(
+      stripHeaderText({ kind: 'spectral', sweepSpeedMmPerS: 50, wallFilterMps: 0.2 }, 'cw'),
+      'CW  50 mm/s  WF 20 cm/s',
+    );
+    assert.equal(stripHeaderText({ kind: 'm-mode', sweepSpeedMmPerS: 50 }, 'm-mode'), 'M  50 mm/s');
+    assert.equal(stripHeaderText({ kind: 'm-mode', sweepSpeedMmPerS: 50 }, 'cmm'), 'CMM  50 mm/s');
+  });
+  it('keeps the HPRF tag and drops a PRF it does not have', () => {
+    assert.equal(
+      stripHeaderText({ ...pulsed, prfHz: 12200, hprfActive: true }, 'pw'),
+      'HPRF  50 mm/s  PRF 12.2 kHz  WF 8 cm/s',
+    );
+    assert.equal(stripHeaderText({ ...pulsed, prfHz: undefined }, 'pw'), 'PW  50 mm/s  WF 8 cm/s');
+    assert.equal(stripHeaderText({ kind: 'spectral' }, 'pw'), 'PW  — mm/s  WF — cm/s');
+  });
+  it('leaves the time scale, the velocity scale and the gate depth to the ticks, the axis and the sector', () => {
+    for (const text of [stripHeaderText(pulsed, 'pw'), stripHeaderText({ kind: 'm-mode' }, 'm-mode')]) {
+      assert.doesNotMatch(text, /ms\/div|±|gate|M-MODE/);
+    }
   });
 });

@@ -7,8 +7,10 @@ import {
   autoMeasureTdiEPrime,
   autoMeasureRvSPrime,
 } from './autoMeasureStrip';
+import { denseBandVelocity } from './denseWavePeak';
 
 import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
+import { AR_CONTAMINATES_MITRAL, aorticRegurgitationInMitralGate } from './autoMeasureSpectral';
 import { CwSite } from './outflowQuality';
 
 const marks = {
@@ -28,7 +30,7 @@ const beats = new Uint32Array(cols).fill(7);
 const bump = (p: number, centre: number, width: number) =>
   Math.exp(-((p - centre) ** 2) / (2 * width ** 2));
 
-test('TDI marks the dense edge at its own time, with inverted polarity, an isolated spike and a taller late wave', () => {
+test('TDI marks e′ on its dense band and s′ on its edge at their own time, inverted, past a spike and a taller late wave', () => {
   for (const invert of [false, true]) {
     const settings = { ...spectralDefaultsFor('tdi'), invert, baselineShiftMps: 0.012 };
     const { vMax, vMin } = spectralRange(settings),
@@ -72,14 +74,40 @@ test('TDI marks the dense edge at its own time, with inverted polarity, an isola
       const c = Math.floor(point.xPx / 2);
       assert(Math.abs(phases[c]! - centre) < 0.012);
       assert.equal(Math.sign(point.velocityMps), Math.sign(expected) * (invert ? -1 : 1));
-      assert(
-        Math.abs(point.velocityMps) >= Math.abs(expected) + 0.005 &&
-          Math.abs(point.velocityMps) <= Math.abs(expected) + 0.014,
-      );
+      if (point === e.ePrime)
+        // the tissue velocity itself: its rim, 7 dB down the display's skirt, read 5–14 mm/s above it
+        assert(Math.abs(Math.abs(point.velocityMps) - Math.abs(expected)) <= bin, `e′ ${point.velocityMps}`);
+      else
+        assert(
+          Math.abs(point.velocityMps) >= Math.abs(expected) + 0.005 &&
+            Math.abs(point.velocityMps) <= Math.abs(expected) + 0.014,
+        );
       const b = Math.floor((vMax - point.velocityMps) / bin);
       assert(display[c * SPECTRAL_BINS + b]! > 0.6);
     }
   }
+});
+
+test('the dense TDI band reads its brightest bin over three columns, past a broad skirt and without a click', () => {
+  const settings = spectralDefaultsFor('tdi');
+  const { vMax, vMin } = spectralRange(settings),
+    bin = (vMax - vMin) / SPECTRAL_BINS;
+  // a low e′ (4 cm/s towards the atrium) whose skirt leans outward: the bright band stays on each column's velocity,
+  // and the crest column is read with its two neighbours (3.4 and 3.6 cm/s), not alone
+  const columns = [0.034, 0.04, 0.036];
+  const signal = new Float32Array((columns.length + 1) * SPECTRAL_BINS);
+  for (const [k, v0] of columns.entries())
+    for (let b = 0; b < SPECTRAL_BINS; b++) {
+      const v = -(vMax - (b + 0.5) * bin);
+      signal[k * SPECTRAL_BINS + b] = bump(v, v0, 0.003) + 0.3 * bump(v, v0 + 0.006, 0.006);
+    }
+  const read = denseBandVelocity(signal, 1, settings, -1);
+  assert(Math.abs(-read - (0.034 + 0.04 + 0.036) / 3) <= bin, `band ${read}`);
+  // a valve click beside the crest is no tissue velocity: the band is read on the columns left
+  signal.fill(1, 2 * SPECTRAL_BINS, 3 * SPECTRAL_BINS);
+  const unclicked = denseBandVelocity(signal, 1, settings, -1);
+  assert(Math.abs(-unclicked - (0.034 + 0.04) / 2) <= bin, `band ${unclicked}`);
+  assert.equal(denseBandVelocity(signal, 3, settings, -1), 0);
 });
 
 test('TAPSE marks the same leading edge at its two extrema on one systole', () => {
@@ -171,6 +199,61 @@ test('one rising transmitral wave across atrial onset cannot yield an E/A ratio'
     signal,
   );
   assert(!result.ok && result.reason === 'fused-waves');
+});
+
+test('mitral PW E/A is withheld while the gate holds an AR jet above a fifth of E on the filling side', () => {
+  for (const invert of [false, true]) {
+    const settings = { ...spectralDefaultsFor('pw'), invert, baselineShiftMps: invert ? -0.25 : 0.25 };
+    const { vMax, vMin } = spectralRange(settings);
+    const signal = new Float32Array(cols * SPECTRAL_BINS);
+    for (let c = 0; c < cols; c++) {
+      const p = phases[c]!;
+      const filling = 0.85 * bump(p, 0.62, 0.035) + 0.6 * bump(p, 0.9, 0.03);
+      if (filling < 0.05) continue;
+      for (let b = 0; b < SPECTRAL_BINS; b++) {
+        const v = vMax - ((b + 0.5) * (vMax - vMin)) / SPECTRAL_BINS;
+        signal[c * SPECTRAL_BINS + b] = bump(v, invert ? -filling : filling, 0.032);
+      }
+    }
+    // Holodiastolic AR returns recorded in the gate: toward the probe (index 1) like the filling, or away from it.
+    const measure = (arMps: number, towardProbe = true, modality: 'pw' | 'cw' = 'pw') => {
+      const origins = Array.from(phases, (p) => {
+        const source = new Float32Array(CwSite.MitralOpenPhase + 1);
+        if (p >= 0.45) source[CwSite.AorticRegurgitation + (towardProbe ? 1 : 0)] = arMps;
+        return source;
+      });
+      return autoMeasureMitralInflow(signal, cols, cols, cols, phases, beats, times, settings, marks, modality,
+        signal, origins);
+    };
+    const clean = measure(0.12);
+    assert(clean.ok && clean.target === 'mitral-inflow', JSON.stringify(clean));
+    assert(Math.abs(Math.abs(clean.e.velocityMps) - 0.85) < 0.05 && clean.a && clean.dt);
+    for (const contaminated of [measure(0.3), measure(0.45)])
+      assert(!contaminated.ok && contaminated.reason === 'aortic-regurgitation' &&
+        contaminated.message === AR_CONTAMINATES_MITRAL, JSON.stringify(contaminated));
+    assert(measure(0.45, false).ok, 'an AR return away from the probe leaves the filling envelope');
+    const cw = measure(0.45, true, 'cw');
+    assert(cw.ok || cw.reason !== 'aortic-regurgitation', 'CW keeps its own mitral checks');
+  }
+});
+
+test('the AR tag spoils the mitral gate only above a fifth of E, on the filling side, for 35 ms of the window', () => {
+  // 10 ms columns: 35 ms needs 4 of them. E 1.25 m/s puts a fifth at 0.25, exact in Float32.
+  const tagged = (from: number, count: number, arMps: number, towardProbe = true) =>
+    Array.from({ length: 40 }, (_, c) => {
+      const source = new Float32Array(CwSite.MitralOpenPhase + 1);
+      if (c >= from && c < from + count) source[CwSite.AorticRegurgitation + (towardProbe ? 1 : 0)] = arMps;
+      return source;
+    });
+  const spoils = (origins: Float32Array[], first = 0, towardProbe = true) =>
+    aorticRegurgitationInMitralGate(origins, first, 39, towardProbe, 1.25, 0.01);
+  assert(spoils(tagged(10, 4, 0.3)));
+  assert(!spoils(tagged(10, 3, 0.3)), 'a 30 ms blip');
+  assert(!spoils(tagged(10, 4, 0.25)), 'exactly a fifth of E');
+  assert(!spoils(tagged(10, 4, 0.3, false)), 'AR on the other side of the baseline');
+  assert(spoils(tagged(10, 4, 0.3, false), 0, false), 'the side follows the filling');
+  assert(!spoils(tagged(10, 4, 0.3), 12), 'only columns inside the diastolic window count');
+  assert(!spoils([]), 'no origins recorded');
 });
 
 test('mitral mean pressure includes quiet diastasis and rejects a missing segment of active flow', () => {

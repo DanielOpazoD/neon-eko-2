@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { loadCaseById } from '@/cases';
+import { buildCaseModels } from '@/simulator/anatomy/caseModels';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import type { ProbeControl } from '@/simulator/probe/pose';
+import { baseInput } from '@/simulator/core/baseInput';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '../types';
+import {
+  AUTO_OPT_BLOOD_CAP_GREY,
+  AUTO_OPT_MYOCARDIUM_GREY,
+  AUTO_OPT_TGC_LIMIT_DB,
+  computeAutoOpt,
+  computeAutoOptOverBeat,
+  inverseGrayMap,
+  type AutoOptCineFrame,
+  type AutoOptResult,
+} from './autoOpt';
+import { grayMapByte, softKneeCompress, tgcAtDepth } from './consolePipeline';
+
+const LINES = 60;
+const SAMPLES = 128;
+const SPEC = { lines: LINES, samples: SAMPLES, depthCm: 16 };
+
+/** Deterministic speckle: dB offsets spread like a log-Rayleigh envelope (about ±6 dB). */
+function speckle(n: number, seed: number): Float64Array {
+  let s = seed >>> 0;
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const u = (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296;
+    out[i] = 10 * Math.log10(-Math.log(u));
+  }
+  return out;
+}
+
+interface Phantom {
+  /** Echo level of each sample (dB below the level 0 dB of gain and TGC brings to white). */
+  level: Float64Array;
+  tissue: Uint8Array;
+  structure: Uint8Array;
+}
+
+/**
+ * A heart-like phantom: walls on every fifth line pair, blood between, both on every depth. The myocardium sits
+ * `myoDb` below white at the skin and fades `attenuationDbPerCm` with depth; the blood sits `contrastDb` below it.
+ */
+function phantom(myoDb: number, contrastDb: number, attenuationDbPerCm: number, emptyBands: number[] = []): Phantom {
+  const n = LINES * SAMPLES;
+  const level = new Float64Array(n);
+  const tissue = new Uint8Array(n);
+  const structure = new Uint8Array(n);
+  const grain = speckle(n, 7);
+  for (let li = 0; li < LINES; li++) {
+    for (let si = 0; si < SAMPLES; si++) {
+      const i = li * SAMPLES + si;
+      const r = ((si + 0.5) / SAMPLES) * SPEC.depthCm;
+      const band = Math.round(((si + 0.5) / SAMPLES) * 7);
+      const wall = li % 5 >= 3 && !emptyBands.includes(band);
+      tissue[i] = wall ? Tissue.Myocardium : Tissue.Blood;
+      structure[i] = wall ? Structure.LvWallSeptal : Structure.LvCavity;
+      level[i] = myoDb - attenuationDbPerCm * r - (wall ? 0 : contrastDb) + grain[i]!;
+    }
+  }
+  return { level, tissue, structure };
+}
+
+/** The console as Auto-Opt sees it: gain and interpolated TGC shift the log level, the grey map shows it. */
+function render(p: Phantom, settings: AcquisitionSettings): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(LINES * SAMPLES);
+  for (let si = 0; si < SAMPLES; si++) {
+    const r = ((si + 0.5) / SAMPLES) * settings.depthCm;
+    const amp = settings.gainDb + tgcAtDepth(settings, r);
+    for (let li = 0; li < LINES; li++) {
+      const i = li * SAMPLES + si;
+      const y = (p.level[i]! + amp) / settings.dynamicRangeDb + 1;
+      out[i] = grayMapByte(softKneeCompress(y), settings.grayMap);
+    }
+  }
+  return out;
+}
+
+const settingsWith = (gainDb: number, tgcDb = [0, 0, 0, 0, 0, 0, 0, 0]): AcquisitionSettings => ({
+  ...DEFAULT_ACQUISITION,
+  depthCm: SPEC.depthCm,
+  gainDb,
+  tgcDb: [...tgcDb],
+});
+const apply = (s: AcquisitionSettings, o: AutoOptResult): AcquisitionSettings => ({
+  ...s,
+  gainDb: o.gainDb,
+  tgcDb: [...o.tgcDb],
+});
+const press = (p: Phantom, s: AcquisitionSettings): AutoOptResult =>
+  computeAutoOpt(render(p, s), p.tissue, SPEC, s);
+const totals = (o: AutoOptResult): number[] => o.tgcDb.map((t) => t + o.gainDb);
+function maxBandDiff(a: AutoOptResult, b: AutoOptResult): number {
+  const ta = totals(a);
+  const tb = totals(b);
+  return Math.max(...ta.map((t, i) => Math.abs(t - tb[i]!)));
+}
+/** Median grey of one class of the phantom in the knot band `band` (samples nearest knot `band`). */
+function bandMedian(display: Uint8ClampedArray, p: Phantom, cls: Tissue, band: number): number {
+  const v: number[] = [];
+  for (let li = 0; li < LINES; li++) {
+    for (let si = 0; si < SAMPLES; si++) {
+      const i = li * SAMPLES + si;
+      if (p.tissue[i] === cls && Math.round(((si + 0.5) / SAMPLES) * 7) === band) v.push(display[i]!);
+    }
+  }
+  v.sort((a, b) => a - b);
+  return v[v.length >> 1]!;
+}
+
+describe('Auto-Opt (iScan)', () => {
+  it('inverts every grey map: each grey byte maps back to a level that displays as that byte', () => {
+    for (const gm of ['linear', 's-curve', 'high-contrast', 'clinical', 'vivid'] as const) {
+      const inv = inverseGrayMap(gm);
+      for (let g = 1; g < 255; g++) {
+        assert.ok(inv[g]! >= inv[g - 1]!, `${gm}: inverse not monotonic at ${g}`);
+        const shown = grayMapByte(softKneeCompress(inv[g]!), gm);
+        assert.ok(Math.abs(shown - g) <= 1, `${gm}: grey ${g} inverts to a level shown as ${shown}`);
+      }
+    }
+  });
+
+  it('lands on the same image from any gain, brings the myocardium to the CAMUS median, and a second press changes nothing', () => {
+    const p = phantom(-24, 20, 0.6);
+    const first = [-12, -3, 8].map((g) => press(p, settingsWith(g)));
+    for (const o of first.slice(1)) {
+      assert.ok(maxBandDiff(o, first[0]!) <= 1, `start gain changes the result: ${totals(o)} vs ${totals(first[0]!)}`);
+    }
+    const after = apply(settingsWith(-3), first[1]!);
+    const shown = render(p, after);
+    for (let b = 0; b < 8; b++) {
+      const myo = bandMedian(shown, p, Tissue.Myocardium, b);
+      assert.ok(Math.abs(myo - AUTO_OPT_MYOCARDIUM_GREY) <= 5, `band ${b}: myocardium ${myo}`);
+      assert.ok(bandMedian(shown, p, Tissue.Blood, b) <= AUTO_OPT_BLOOD_CAP_GREY, `band ${b}: blood greyed`);
+    }
+    const second = computeAutoOpt(shown, p.tissue, SPEC, after);
+    assert.ok(maxBandDiff(second, first[1]!) <= 1, `second press moved: ${totals(second)} vs ${totals(first[1]!)}`);
+    assert.ok(Math.abs(second.gainDb - first[1]!.gainDb) <= 1);
+  });
+
+  it('caps the blood: a weak wall over a bright cavity is not brightened past a dark cavity', () => {
+    const p = phantom(-24, 7, 0.8); // the myocardium only 7 dB above the blood
+    const s = settingsWith(-3);
+    const shown = render(p, apply(s, press(p, s)));
+    for (let b = 0; b < 8; b++) {
+      const blood = bandMedian(shown, p, Tissue.Blood, b);
+      assert.ok(blood <= AUTO_OPT_BLOOD_CAP_GREY + 1, `band ${b}: blood ${blood}`);
+      assert.ok(bandMedian(shown, p, Tissue.Myocardium, b) < AUTO_OPT_MYOCARDIUM_GREY, `band ${b}: wall reached target`);
+    }
+  });
+
+  it('keeps the TGC of a band without myocardium and limits the others to ±6 dB of the gain', () => {
+    const p = phantom(-20, 20, 3.5, [7]); // steep fall-off, no wall in the deepest band
+    const s = settingsWith(0, [0, 0, 0, 0, 0, 0, 0, 4]);
+    const o = press(p, s);
+    assert.equal(o.tgcDb[7], 4, 'the empty band keeps its TGC');
+    for (const t of o.tgcDb.slice(0, 7)) assert.ok(Math.abs(t) <= AUTO_OPT_TGC_LIMIT_DB, `TGC ${t} beyond the limit`);
+    assert.equal(o.tgcDb[0], -AUTO_OPT_TGC_LIMIT_DB, 'the near field is pulled down to the limit');
+    assert.equal(o.tgcDb[6], AUTO_OPT_TGC_LIMIT_DB, 'the far field is lifted to the limit');
+  });
+
+  it('asks nothing of a frame with almost no heart in it: a dark sliver of wall does not lift the gain', () => {
+    const p = phantom(-50, 20, 0.6); // a far wall 26 dB below the CAMUS myocardium
+    // one line pair of wall in knot band 4 and no blood read, as the suprasternal arch shows a sliver of the far heart
+    const sliver = p.tissue.map((t, i) => {
+      const li = Math.floor(i / SAMPLES);
+      const band = Math.round((((i % SAMPLES) + 0.5) / SAMPLES) * 7);
+      return t === Tissue.Myocardium && li >= 5 && li < 10 && band === 4 ? Tissue.Myocardium : Tissue.None;
+    });
+    const s = settingsWith(-3);
+    const shown = render(p, s);
+    assert.deepEqual(computeAutoOpt(shown, sliver, SPEC, s), { gainDb: s.gainDb, tgcDb: s.tgcDb });
+    // the same wall over a wider arc is heart enough: it asks for a much higher gain
+    const arc = p.tissue.map((t) => (t === Tissue.Myocardium ? t : Tissue.None));
+    assert.ok(computeAutoOpt(shown, arc, SPEC, s).gainDb > s.gainDb + 12);
+  });
+
+  describe('over the last beat', () => {
+    const diastole = phantom(-22, 20, 1.2);
+    const systole = phantom(-28, 20, 1.2); // the same heart 6 dB darker in systole
+    const PROBE: ProbeControl = { u: 0, v: 0, rotationDeg: 0, tiltDeg: 0, rockDeg: 0, pressure: 0.5 };
+    const frame = (
+      p: Phantom,
+      s: AcquisitionSettings,
+      timeS: number,
+      spec = SPEC,
+      probe = PROBE,
+    ): AutoOptCineFrame => ({
+      display: render(p, s),
+      structure: p.structure,
+      spec,
+      timeS,
+      rrS: 1,
+      acquisition: { settings: s, probe },
+    });
+    /** A cine whose last element is the newest frame. */
+    const cine = (frames: AutoOptCineFrame[]) => ({
+      length: frames.length,
+      select: (offset: number) => frames[frames.length - 1 + offset],
+    });
+
+    it('answers the same whichever phase the press falls on, between the diastolic and systolic answers', () => {
+      const s = settingsWith(-3);
+      const atDiastole = computeAutoOptOverBeat(cine([frame(systole, s, 0.4), frame(diastole, s, 0.9)]), s)!;
+      const atSystole = computeAutoOptOverBeat(cine([frame(diastole, s, 0.4), frame(systole, s, 0.9)]), s)!;
+      assert.deepEqual(atSystole, atDiastole);
+      const onlyD = press(diastole, s).gainDb;
+      const onlyS = press(systole, s).gainDb;
+      assert.ok(onlyS - onlyD >= 5, 'one frame answers by its phase');
+      assert.ok(atDiastole.gainDb > onlyD && atDiastole.gainDb < onlyS, `pooled gain ${atDiastole.gainDb}`);
+    });
+
+    it('reads each frame against its own gain, so a press right after another repeats it', () => {
+      const s0 = settingsWith(-12);
+      const first = computeAutoOptOverBeat(cine([frame(systole, s0, 0.4), frame(diastole, s0, 0.9)]), s0)!;
+      const s1 = apply(s0, first);
+      // half a beat later: the newest frame has the new gain, the older one still the old
+      const again = computeAutoOptOverBeat(cine([frame(diastole, s0, 0.9), frame(systole, s1, 1.4)]), s1)!;
+      assert.ok(maxBandDiff(again, first) <= 1, `${totals(again)} vs ${totals(first)}`);
+    });
+
+    it('ignores frames older than one beat or of another geometry, and answers null on an empty cine', () => {
+      const s = settingsWith(-3);
+      const alone = computeAutoOptOverBeat(cine([frame(diastole, s, 0.9)]), s);
+      assert.deepEqual(computeAutoOptOverBeat(cine([frame(systole, s, -0.2), frame(diastole, s, 0.9)]), s), alone);
+      const deeper = { ...SPEC, depthCm: 18 };
+      assert.deepEqual(computeAutoOptOverBeat(cine([frame(systole, s, 0.5, deeper), frame(diastole, s, 0.9)]), s), alone);
+      assert.equal(computeAutoOptOverBeat(cine([]), s), null);
+    });
+
+    it('stops at a frame of another probe position or other echo settings: a view or a preset just chosen', () => {
+      const s = settingsWith(-3);
+      const alone = computeAutoOptOverBeat(cine([frame(diastole, s, 0.9)]), s);
+      const moved = { ...PROBE, u: 2 };
+      assert.deepEqual(
+        computeAutoOptOverBeat(cine([frame(systole, s, 0.5, SPEC, moved), frame(diastole, s, 0.9)]), s),
+        alone,
+      );
+      const pen = { ...s, frequencyMHz: 1.75 };
+      assert.deepEqual(computeAutoOptOverBeat(cine([frame(systole, pen, 0.5), frame(diastole, s, 0.9)]), s), alone);
+      // what each frame is read against (gain, TGC, dynamic range, grey map) does not break the beat
+      const read = { ...s, gainDb: 3, tgcDb: [0, 0, 0, 0, 0, 0, 0, 2], dynamicRangeDb: 60, grayMap: 'linear' as const };
+      assert.notDeepEqual(
+        computeAutoOptOverBeat(cine([frame(systole, read, 0.5), frame(diastole, s, 0.9)]), s),
+        alone,
+      );
+    });
+  });
+});
+
+describe('Auto-Opt on the rendered normal heart (low tier)', () => {
+  const caseDef = loadCaseById('normal-excellent-window');
+  const models = buildCaseModels(caseDef, baseInput().patient);
+  const median = (v: number[]): number => v.sort((a, b) => a - b)[v.length >> 1]!;
+
+  for (const view of ['a4c', 'plax'] as const) {
+    it(`${view}: one press from −12 or +8 dB gives dark cavities and CAMUS-range walls, and a second press keeps it`, () => {
+      const probe = controlThroughCrux(getViewTarget(view), models.heart, models.thorax, null);
+      const results: AutoOptResult[] = [];
+      for (const g0 of [-12, 8]) {
+        const inp = baseInput({ probe });
+        inp.settings = { ...inp.settings, gainDb: g0 };
+        const core = new SimulatorCore(caseDef, inp);
+        const rr = core.models.tables.rrS;
+        const beat = (): void => {
+          for (let k = 0; k < 12; k++) core.step(rr / 12);
+        };
+        beat();
+        const first = core.request({ kind: 'autoOpt' });
+        assert.ok(first?.kind === 'autoOpt');
+        core.setInput({ ...inp, settings: { ...inp.settings, gainDb: first.gainDb, tgcDb: first.tgcDb } });
+        // the second press comes 5 frames later, at another phase of the cycle
+        for (let k = 0; k < 5; k++) core.step(rr / 12);
+        const second = core.request({ kind: 'autoOpt' });
+        assert.ok(second?.kind === 'autoOpt');
+        assert.ok(maxBandDiff(second, first) <= 1, `${view} from ${g0}: ${totals(second)} vs ${totals(first)}`);
+        results.push(first);
+
+        const display = (core as unknown as { display: Uint8ClampedArray }).display;
+        const f = core.lastFrame!;
+        const blood: number[] = [];
+        const myo: number[] = [];
+        for (let li = Math.floor(f.spec.lines * 0.1); li < Math.floor(f.spec.lines * 0.9); li++) {
+          for (let si = 0; si < f.spec.samples; si++) {
+            const i = li * f.spec.samples + si;
+            if (f.tissue[i] === Tissue.Blood) blood.push(display[i]!);
+            else if (f.tissue[i] === Tissue.Myocardium) myo.push(display[i]!);
+          }
+        }
+        assert.ok(median(blood) <= 60, `${view} from ${g0}: cavity ${median(blood)}`);
+        const m = median(myo);
+        assert.ok(m >= 73 && m <= 127, `${view} from ${g0}: myocardium ${m} outside CAMUS Good p10-p90`);
+      }
+      assert.ok(maxBandDiff(results[0]!, results[1]!) <= 2, `${totals(results[0]!)} vs ${totals(results[1]!)}`);
+    });
+  }
+
+  it('suprasternal arch: almost no heart in the sector, one press keeps the gain and TGC', () => {
+    const probe = controlThroughCrux(getViewTarget('suprasternal-arch'), models.heart, models.thorax, null);
+    const inp = baseInput({ probe });
+    const core = new SimulatorCore(caseDef, inp);
+    const rr = core.models.tables.rrS;
+    for (let k = 0; k < 12; k++) core.step(rr / 12);
+    const o = core.request({ kind: 'autoOpt' });
+    assert.ok(o?.kind === 'autoOpt');
+    assert.deepEqual({ gainDb: o.gainDb, tgcDb: o.tgcDb }, { gainDb: inp.settings.gainDb, tgcDb: inp.settings.tgcDb });
+  });
+});

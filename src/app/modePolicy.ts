@@ -56,6 +56,22 @@ export function examClosed(s: { mode: ProductMode; examFinished: boolean }): boo
   return s.mode === 'exam' && s.examFinished;
 }
 
+/**
+ * The exam notice over the image, only while the exam runs: once finished the image stays frozen for the debrief, and
+ * a notice still telling the learner the grade comes at the end would be stale.
+ */
+export function showsExamNotice(s: { mode: ProductMode; examFinished: boolean }): boolean {
+  return s.mode === 'exam' && !examClosed(s);
+}
+
+/**
+ * Whether the collapsed rail's strip shows the view score. The image's HUD shows it beside the recognised view while
+ * the HUD is on, so the strip keeps it only for a hidden HUD; never in the exam, which shows no view score.
+ */
+export function railStripShowsScore(mode: ProductMode, showHud: boolean): boolean {
+  return modePolicy(mode).showViewFeedback && !showHud;
+}
+
 /** What each product mode hides or disables. Extracted so the rules live in one place. */
 export function modePolicy(mode: ProductMode): ModePolicy {
   const exam = mode === 'exam';

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import type { CaseDefinition } from '@/cases/schema';
 import { makeAfTestCase } from '@/cases/testFixtures';
+import { modelDiastolicAssessment } from '@/education/modelInterpretation';
+import { rightAtrialPressure } from '@/education/report';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { measureModel } from '@/simulator/anatomy/measureModel';
 import { computeGroundTruth, type StructuredEchoTruth } from './groundTruth';
@@ -21,6 +23,7 @@ import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { caseOutflow } from '@/simulator/cardiac-cycle/outflow';
+import { inflowRespiratoryVariation } from '@/simulator/cardiac-cycle/respiration';
 import { baseInput } from '@/simulator/core/baseInput';
 import { buildChainedBeatTables } from '@/simulator/core/beatChaining';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -49,6 +52,17 @@ test('all clinical cases produce finite, physiologically consistent hemodynamic 
     assert.ok(t.aorticValve.continuityAvaCm2 > 0.3 && t.aorticValve.continuityAvaCm2 < 6.0, `${input.id}: AVA`);
     assert.ok(t.mitral.ePeakMps > 0.2 && t.mitral.ePeakMps < 3.0, `${input.id}: MV E peak`);
     assert.equal(t.wallMotion.scores.length, 16, `${input.id}: 16 wall-motion segments`);
+  }
+});
+
+test('every case declares the right atrial pressure its inferior vena cava gives by the ASE rule', () => {
+  // the report estimates RAP from the cava the learner measures: MVP and MS declared 5 and the tamponade 16 behind cavas
+  // that read 3 and 15, so the learner's RVSP disagreed with the case's own TR and text
+  for (const input of CASE_INPUTS) {
+    const c = loadCaseById(input.id);
+    const { diameterCm, collapsePct } = c.anatomy.ivc;
+    const rule = rightAtrialPressure(diameterCm, diameterCm * (1 - collapsePct / 100));
+    assert.equal(c.hemodynamics.rapMmHg, rule.rapMmHg, `${input.id}: declared RAP vs ${rule.basis}`);
   }
 });
 
@@ -81,6 +95,8 @@ test('clinical pathology invariants hold across severity tiers and hemodynamic p
     sevAs.aorticValve.effectiveAreaCm2 <= 1.0,
     `severe AS AVA=${sevAs.aorticValve.effectiveAreaCm2}`,
   );
+  // its expected «HP probable» rests on TR > 2.9 m/s: at 2.96 the auto CW (about 0.08 under) fell below the cut-off
+  assert.ok(sevAs.rightHeart.trVmaxMps! >= 3.05, `severe AS TR=${sevAs.rightHeart.trVmaxMps}`);
 
   // HFrEF + functional secondary MR (EROA >= 0.20) vs primary MVP severe MR (EROA >= 0.40)
   assert.ok(hfrefMr.lv.efPct <= 35, `HFrEF EF=${hfrefMr.lv.efPct}`);
@@ -111,6 +127,8 @@ test('clinical pathology invariants hold across severity tiers and hemodynamic p
   // Inferior RWMA has regional abnormal segments & WMSI > 1
   assert.ok(rwma.wallMotion.abnormalSegments.length >= 2);
   assert.ok(rwma.wallMotion.wmsi > 1.05);
+  // the impaired relaxation its text teaches: e′ 6/8 sat on the age-58 limits and read normal
+  assert.equal(modelDiastolicAssessment(rwma).reducedRelaxation, true);
 
   // Severe chronic AR: wide pulse pressure, severe EROA/RVol/RF/PHT, eccentric compensated LV, no AS
   const sevAr = truthFor('aortic-regurgitation-severe');
@@ -294,6 +312,45 @@ test('MR PISA/vena contracta formulas, ground truth, integrative grading and pro
   assert.ok(pisaSample.dispersion <= 0.1, 'proximal PISA convergence should remain laminar');
 });
 
+test('the PISA truth at 0.40 m/s is the shell the flow field draws at peak MR velocity, dynamic orifice included', () => {
+  for (const id of ['hfref-severe-mr', 'mvp-primary-mr', 'hocm-sam']) {
+    const c = loadCaseById(id);
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const mr = computeGroundTruth(c, tables).regurgitation.mr!;
+    const flow = buildFlowParams(c, heart, tables, thorax);
+    let iPeak = 0;
+    for (let i = 0; i < tables.n; i++)
+      if ((tables.mrVelocityMps[i] ?? 0) > (tables.mrVelocityMps[iPeak] ?? 0)) iPeak = i;
+    const phase = (iPeak + 0.5) / tables.n;
+    const hp = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
+    const dirX = Math.sin(flow.mrJetDirRad);
+    const dirZ = -Math.cos(flow.mrJetDirRad);
+    const o = mitralRegurgitantOrigin(flow, hp);
+    // the 0.40 m/s shell: the first point upstream of the orifice, along the convergence axis, slower than 0.40 m/s
+    let shell = NaN;
+    for (let d = 0.1; d < 2; d += 0.005) {
+      const s = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+      sampleRegurgitantJets(flow, tables, hp, phase, o.x - dirX * d, o.y, o.z - dirZ * d, s);
+      if (Math.hypot(s.vx, s.vy, s.vz) < 0.4) {
+        shell = d;
+        break;
+      }
+    }
+    const r40 = mr.pisaRadius40Cm!;
+    assert.ok(Math.abs(r40 - shell) / shell <= 0.05, `${id}: truth PISA40 ${r40.toFixed(3)} vs field shell ${shell.toFixed(3)} cm`);
+    // the declared orifice still grades the MR; the vena contracta is the neck at that same frame
+    assert.equal(mr.eroaCm2, c.hemodynamics.regurgitation.mr!.eroaCm2, id);
+    assert.ok(Math.abs(mr.expectedVenaContractaCm! - venaContractaFromEroaCm(mr.pisaEroaCm2!)) < 1e-12, id);
+  }
+  // functional MR closes to about half its orifice at the pressure peak: 0.13 of the declared 0.25 cm²
+  const hfref = truthFor('hfref-severe-mr').regurgitation.mr!;
+  assert.equal(hfref.eroaCm2, 0.25);
+  assert.ok(hfref.pisaEroaCm2! > 0.11 && hfref.pisaEroaCm2! < 0.15, `HFrEF PISA EROA ${hfref.pisaEroaCm2}`);
+  assert.ok(Math.abs(hfref.pisaRadius40Cm! - 0.5) < 0.03, `HFrEF PISA40 ${hfref.pisaRadius40Cm}`);
+  // a prolapse jet leaks through all of it
+  assert.ok(Math.abs(truthFor('mvp-primary-mr').regurgitation.mr!.pisaEroaCm2! - 0.45) < 1e-4);
+});
+
 test('ASE 2025 sinus-rhythm LAP tie-breaker uses PV S/D < 1 in non-MR ties and stays indeterminate when LA/PV is confounded by MR', () => {
   // Missing TR velocity (null) -> only E/e' (>14, positive) and LAVI (<=34, negative) available -> 1-1 tie
   const baseTie = {
@@ -380,6 +437,12 @@ test('ground truth matches chained AF and free-breathing beat ensembles and upda
     tampFree.mitral.ePeakMps < tampExp.mitral.ePeakMps * 0.9,
     `Free-breathing tamponade mean E (${tampFree.mitral.ePeakMps.toFixed(2)}) should fall below expiratory (${tampExp.mitral.ePeakMps.toFixed(2)})`,
   );
+  // the case teaches the ASE tamponade signs (mitral E falls > 30 %, tricuspid E rises > 60 % in inspiration); the
+  // normal heart stays under both
+  const tampVar = inflowRespiratoryVariation(tampCase.anatomy.pericardium.tamponade);
+  const normVar = inflowRespiratoryVariation(loadCaseById('normal-excellent').anatomy.pericardium.tamponade);
+  assert.ok(tampVar.mitral > 0.3 && tampVar.tricuspid > 0.6, `tamponade variation ${JSON.stringify(tampVar)}`);
+  assert.ok(normVar.mitral < 0.3 && normVar.tricuspid < 0.6, `normal variation ${JSON.stringify(normVar)}`);
 
   // SimulatorCore updates core.truth and increments truthVersion when toggling free-breathing
   const inp = baseInput();

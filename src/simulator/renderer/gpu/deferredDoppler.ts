@@ -58,10 +58,16 @@ export const DOPPLER_SHADE_UNIFORMS = [
 export const DOPPLER_SPATIAL_UNIFORMS = [
   'uShade',
   'uCorr',
+  'uGbufEnv',
+  'uGbufIds',
   'uBoxBounds',
   'uSamples',
+  'uDepthCm',
+  'uAttenFreqMHz',
   'uSmoothing',
   'uGainDb',
+  'uRealization',
+  'uSeed',
 ] as const;
 
 /** GPU-resident Polar G-Buffer produced independently by B-mode anatomical reconstruction. */
@@ -332,6 +338,8 @@ export class DeferredDopplerPipeline {
     gl.useProgram(this.progSpatial);
     gl.uniform1i(this.usp.uShade, 2);
     gl.uniform1i(this.usp.uCorr, 3);
+    gl.uniform1i(this.usp.uGbufEnv, 4);
+    gl.uniform1i(this.usp.uGbufIds, 5);
   }
 
   private ensureTargets(w: number, h: number): boolean {
@@ -529,12 +537,19 @@ export class DeferredDopplerPipeline {
     gl.uniform1i(usp.uSamples, w);
     gl.uniform1f(usp.uSmoothing, smoothing);
     gl.uniform1f(usp.uGainDb, settings.gainDb);
+    // the overgain noise in the cells left empty: Pass D1's shadow and blood gates, and its estimate, drawn anew
+    gl.uniform1f(usp.uDepthCm, spec.depthCm);
+    gl.uniform1f(usp.uAttenFreqMHz, attenFreqMHz);
+    gl.uniform1ui(usp.uRealization, req.estimate.realization >>> 0);
+    gl.uniform1ui(usp.uSeed, req.estimate.seed >>> 0);
     this.bindAt(2, this.texRawShade);
     this.bindAt(3, this.texCorr);
+    this.bindAt(4, gbuffer.envTex);
+    this.bindAt(5, gbuffer.idsTex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     gl.disable(gl.SCISSOR_TEST);
-    for (let u = 2; u <= 4; u++) this.bindAt(u, null);
+    for (let u = 2; u <= 5; u++) this.bindAt(u, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     if (this.lastGBufferVersion === gbuffer.version) this.independentPasses++;

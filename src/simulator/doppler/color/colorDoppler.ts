@@ -37,10 +37,12 @@ import {
   applyColorSpatialFilter,
   colorPowerConfidence,
   DEFAULT_COLOR_SMOOTHING,
+  encodeColorBreakthroughPower,
   ST_POW_ALPHA_MIN,
   type TemporalStepInput,
   type TemporalStepOutput,
 } from './spatiotemporalFilter';
+import { colorGainNoiseAt, colorGainNoiseProbability, type ColorNoiseCell } from './colorGainNoise';
 
 export {
   CLUTTER_BLOOD_RATIO_POW,
@@ -313,6 +315,8 @@ export function allocColorField(n: number): ColorField {
  * Persistence blends each coloured sample with `prev`, the field of the previous update, as the lag-one autocorrelation
  * the velocity comes from: power-weighted phasors at the Doppler phase of each velocity, whose angle is the blended
  * velocity. Averaging aliased velocities linearly turned two flows on either side of Nyquist into a false slow flow.
+ * Over +8 dB of colour gain the receiver noise passes the gate in some of the box's empty cells outside blood and
+ * acoustic shadow (colorGainNoise.ts), drawn anew every update.
  * `prev` must be a different buffer from `out`, which is cleared first.
  */
 export function computeColorField(
@@ -547,6 +551,28 @@ export function computeColorField(
     dstVar: out.variance,
     dstPow: out.power,
   });
+
+  // Pass 4 (CPU mirror of Pass D3's emptyCell): overgain receiver noise in the cells the filter left empty, after it so
+  // the despeckle does not remove it and outside the raw history so no persistence holds it. Blood is left out: the
+  // readings of the colour (visibleMitralNeck) count only the cavities' blood, which the noise thus never reaches.
+  const noiseShare = colorGainNoiseProbability(s.gainDb);
+  if (noiseShare > 0) {
+    const cell: ColorNoiseCell = { phase: 0, variance: 0 };
+    const noisePower = encodeColorBreakthroughPower(1, false, s.gainDb);
+    for (let li = liMin; li <= liMax; li++) {
+      for (let si = siMin; si <= siMax; si++) {
+        const idx = li * samples + si;
+        if (!Number.isNaN(out.vel[idx]!) || frame.tissue[idx] === Tissue.Blood) continue;
+        const r = ((si + 0.5) / samples) * depthCm;
+        const relTrans = relativeTransmission(frame.transmission[idx] ?? 0, r, acquisition);
+        if (relTrans < DOPPLER_SHADOW_TRANSMISSION) continue;
+        if (!colorGainNoiseAt(li, si, noiseShare, estimate, cell)) continue;
+        out.vel[idx] = s.baselineShiftMps + (s.scaleMps * cell.phase) / Math.PI;
+        out.variance[idx] = cell.variance;
+        out.power[idx] = noisePower;
+      }
+    }
+  }
 
   // Clear clutter samples from pre-spatial temporal history (mirroring GPU Pass D2 outHist = vec4(0.0) on clutter)
   for (let li = liMin; li <= liMax; li++) {

@@ -21,6 +21,7 @@ import {
 } from '@/simulator/renderer/modality';
 import { useShallow } from 'zustand/shallow';
 import { Section, Segmented, Slider, Toggle } from '../controls';
+import { SWEEP_SPEED_STEPS } from '../imageQuickBarModel';
 import { useTip } from './useTip';
 import { wallFilterControl, wallFilterRequestFor, wallFilterText } from './wallFilterControl';
 
@@ -53,6 +54,21 @@ function WallFilterSlider(props: {
   );
 }
 
+/** The strip sweep speed row (25 / 50 / 100 mm/s), up front in every strip mode as on the quick bar. */
+function SweepRow(props: { value: number; onChange: (mmPerS: number) => void }) {
+  return (
+    <div className="row">
+      <label>Barrido</label>
+      <Segmented
+        ariaLabel="Velocidad de barrido"
+        value={String(props.value)}
+        onChange={(v) => props.onChange(Number(v))}
+        options={SWEEP_SPEED_STEPS.map((n) => ({ id: String(n), label: String(n) }))}
+      />
+    </div>
+  );
+}
+
 /**
  * Streamlined contextual Doppler & M-mode controls rendered inside «Ajustes» whenever modality !== '2d'.
  * Keeps only the 3–5 clinical knobs used during acquisition up front; everything secondary lives in «Avanzado».
@@ -80,6 +96,7 @@ export function DopplerTab() {
   const tip = useTip();
   const mod = s.modality;
   const limits = acquisitionLimits(s);
+  const setSweep = (v: number) => s.setSpectral({ sweepSpeedMmPerS: v });
   const prfLimitedSpectral =
     isSpectralModality(mod) &&
     mod !== 'cw' &&
@@ -131,6 +148,15 @@ export function DopplerTab() {
           max={20}
           unit=" dB"
           onChange={(v) => s.setColor({ gainDb: v })}
+        />
+        <Slider
+          label="Ganancia 2D"
+          value={s.settings.gainDb}
+          min={-30}
+          max={30}
+          unit=" dB"
+          onChange={(v) => s.setSettings({ gainDb: v })}
+          title={tip('Si el 2D está sobreganado, el tejido tapa el color: bájala.')}
         />
         <Toggle
           label="Invertir mapa"
@@ -275,7 +301,7 @@ export function DopplerTab() {
             className="ghost"
             disabled={s.closed}
             onClick={() => void autoOptimizeSpectral()}
-            data-tip="Ajusta automáticamente la escala y la línea base al espectro visible"
+            data-tip="Ajusta automáticamente la escala, la línea base y la ganancia al espectro visible"
           >
             Auto-optimizar escala
           </button>
@@ -302,6 +328,7 @@ export function DopplerTab() {
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(v) => s.setSpectral({ reject: v })}
         />
+        <SweepRow value={s.spectral.sweepSpeedMmPerS} onChange={setSweep} />
         <Toggle
           label="Invertir espectro"
           value={s.spectral.invert}
@@ -371,19 +398,6 @@ export function DopplerTab() {
             onChange={(v) => s.setSpectral({ wallFilterMps: v })}
           />
           <div className="row">
-            <label>Barrido</label>
-            <Segmented
-              ariaLabel="Velocidad de barrido"
-              value={String(s.spectral.sweepSpeedMmPerS)}
-              onChange={(v) => s.setSpectral({ sweepSpeedMmPerS: Number(v) })}
-              options={[
-                { id: '25', label: '25' },
-                { id: '50', label: '50' },
-                { id: '100', label: '100' },
-              ]}
-            />
-          </div>
-          <div className="row">
             <label>Tinte de tira</label>
             <Segmented
               ariaLabel="Tinte independiente de la tira espectral"
@@ -400,19 +414,7 @@ export function DopplerTab() {
   if (mod === 'm-mode') {
     return (
       <Section title="Modo M">
-        <div className="row">
-          <label>Barrido</label>
-          <Segmented
-            ariaLabel="Velocidad de barrido"
-            value={String(s.spectral.sweepSpeedMmPerS)}
-            onChange={(v) => s.setSpectral({ sweepSpeedMmPerS: Number(v) })}
-            options={[
-              { id: '25', label: '25' },
-              { id: '50', label: '50' },
-              { id: '100', label: '100' },
-            ]}
-          />
-        </div>
+        <SweepRow value={s.spectral.sweepSpeedMmPerS} onChange={setSweep} />
         <Slider
           label="Ángulo del cursor"
           value={(s.cursorThetaRad * 180) / Math.PI}
@@ -452,7 +454,7 @@ export function DopplerTab() {
     return (
       <Section
         title="Modo M Color"
-        tip={tip('Desplaza la línea base para medir la velocidad de propagación (Vp) del llenado mitral.')}
+        tip={tip('Baja la escala o desplaza la línea base hasta ver el borde de aliasing del llenado mitral; mide su pendiente (Vp) en Medir.')}
       >
         <Slider
           label="Escala (Nyquist)"
@@ -486,19 +488,7 @@ export function DopplerTab() {
           unit=" dB"
           onChange={(v) => s.setColor({ gainDb: v })}
         />
-        <div className="row">
-          <label>Barrido</label>
-          <Segmented
-            ariaLabel="Velocidad de barrido"
-            value={String(s.spectral.sweepSpeedMmPerS)}
-            onChange={(v) => s.setSpectral({ sweepSpeedMmPerS: Number(v) })}
-            options={[
-              { id: '25', label: '25' },
-              { id: '50', label: '50' },
-              { id: '100', label: '100' },
-            ]}
-          />
-        </div>
+        <SweepRow value={s.spectral.sweepSpeedMmPerS} onChange={setSweep} />
         <details className="adv">
           <summary>Avanzado</summary>
           <Slider

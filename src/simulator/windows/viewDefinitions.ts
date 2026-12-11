@@ -100,7 +100,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [13, 18],
       recommendedFocusCm: 8,
       hints: [
-        'Coloca la sonda en el 3.º–4.º espacio intercostal paraesternal izquierdo con el marcador hacia el hombro derecho.',
+        'Coloca la sonda en el 3.º–4.º espacio intercostal paraesternal izquierdo con el marcador hacia el hombro derecho; si una raíz dilatada no cabe en el sector, sube un espacio.',
         'El VI debe verse alargado, con la válvula mitral y aórtica alineadas y la AI bajo la raíz aórtica.',
       ],
       commonErrors: [
@@ -178,7 +178,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [12, 16],
       recommendedFocusCm: 8,
       hints: [
-        'Desde el nivel aórtico angula (abanica) hacia el ápex hasta ver la mitral en "boca de pez".',
+        'Desde PLAX en el 3.º–4.º espacio rota 90° en sentido horario y angula hacia la base hasta ver la mitral en "boca de pez".',
       ],
       commonErrors: ['VI ovalado por plano oblicuo', 'Nivel papilar por exceso de angulación'],
       tolerance: { planeAngleDeg: 18, inPlaneRotationDeg: 25, offsetCm: 1.5 },

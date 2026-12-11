@@ -7,19 +7,28 @@ import { RotationDial } from './RotationDial';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
 import { IconLayers } from './icons';
 import { mountNavigatorScene, type NavigatorZoom } from './navigator/navigatorScene';
+import { navigatorScenePatient } from './navigator/navigatorBudget';
 import type { NavigatorCameraState } from './navigator/navigatorCamera';
+import type { DragAction } from './navigator/navigatorInput';
 
 export { narrowPanelFovDeg } from './navigator/navigatorScene';
 
 const navigatorCamera: { current: NavigatorCameraState | null } = { current: null };
 
+/** The drag-mode pill: «Ángulo» tilts and rocks the probe in place, so it needs no keys and works on touch. */
+const DRAG_ACTIONS: { id: DragAction; label: string; tip: string }[] = [
+  { id: 'probe', label: 'Sonda', tip: 'Arrastrar mueve la sonda sobre el tórax' },
+  { id: 'angle', label: 'Ángulo', tip: 'Arrastrar inclina (↕) o angula (↔) la sonda' },
+  { id: 'camera', label: 'Cámara', tip: 'Arrastrar orbita la cámara sin mover la sonda' },
+];
+
 /**
  * Minimal 3D torso + probe navigator: only 2 top icons (reset view + layers/camera menu),
- * compact 2-pill drag mode toggle (Sonda | Cámara) while live, and zero permanent help-text clutter.
+ * compact drag mode pill (Sonda · Ángulo · Cámara) while live, and zero permanent help-text clutter.
  */
 export function TorsoView() {
   const ref = useRef<HTMLDivElement>(null);
-  const [dragAction, setDragAction] = useState<'probe' | 'camera'>('probe');
+  const [dragAction, setDragAction] = useState<DragAction>('probe');
   const dragActionRef = useRef(dragAction);
   const liveAnatomy = useSimStore((s) => s.anatomy);
   const heartAnatomy = useHudStore((s) => s.hud?.frozen ? s.hud.acquisition?.anatomy ?? liveAnatomy : liveAnatomy);
@@ -27,8 +36,11 @@ export function TorsoView() {
   const split = useSimStore((s) => navigatorLayers(s).split);
   const anatomy = useSimStore((s) => modePolicy(s.mode).navigatorAnatomy);
   const livePatient = useSimStore((s) => s.patient);
+  // free breathing builds the expiratory scene, so toggling between them keeps the 3D as it is
   const patient = useHudStore(
-    useShallow((s) => (s.hud?.frozen ? (s.hud.acquisition?.patient ?? livePatient) : livePatient)),
+    useShallow((s) =>
+      navigatorScenePatient(s.hud?.frozen ? (s.hud.acquisition?.patient ?? livePatient) : livePatient),
+    ),
   );
   const frozen = useHudStore((s) => s.hud?.frozen ?? false);
   const zoomRef = useRef<NavigatorZoom | null>(null);
@@ -47,7 +59,7 @@ export function TorsoView() {
     });
   }, [caseId, heartAnatomy, patient, webglError]);
 
-  const setDrag = (next: 'probe' | 'camera') => {
+  const setDrag = (next: DragAction) => {
     dragActionRef.current = next;
     setDragAction(next);
   };
@@ -87,24 +99,18 @@ export function TorsoView() {
           role="group"
           aria-label="Acción al arrastrar en el navegador"
         >
-          <button
-            type="button"
-            className={dragAction === 'probe' ? 'active' : ''}
-            aria-pressed={dragAction === 'probe'}
-            onClick={() => setDrag('probe')}
-            data-tip="Arrastrar mueve la sonda sobre el tórax"
-          >
-            Sonda
-          </button>
-          <button
-            type="button"
-            className={dragAction === 'camera' ? 'active' : ''}
-            aria-pressed={dragAction === 'camera'}
-            onClick={() => setDrag('camera')}
-            data-tip="Arrastrar orbita la cámara sin mover la sonda"
-          >
-            Cámara
-          </button>
+          {DRAG_ACTIONS.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              className={dragAction === a.id ? 'active' : ''}
+              aria-pressed={dragAction === a.id}
+              onClick={() => setDrag(a.id)}
+              data-tip={a.tip}
+            >
+              {a.label}
+            </button>
+          ))}
         </div>
       )}
       <div className="torso-tools">
@@ -178,7 +184,7 @@ function LayerMenuContent({
       <MenuCap>Corte</MenuCap>
       {layer('Corte de frente', 'navSplit', 'Plano ecográfico visto de frente')}
       {layer('Etiquetas del corte', 'navLabels', 'Nombres de cámaras y válvulas')}
-      {layer('Ventanas', 'navWindows', 'Ventanas acústicas canónicas')}
+      {layer('Ventanas', 'navWindows', 'Ventanas acústicas y borde pulmonar')}
       {layer('Ejes', 'navAxes', 'Haz, elevación y lateral')}
       {layer('Cortar corazón', 'navCut', 'Seccionar el corazón por el plano')}
       <div className="menu-sep" />

@@ -22,6 +22,8 @@ export interface Finding {
   domain: FindingDomain;
   /** ids that contradict this one (only one of the group can be true) */
   exclusive?: string;
+  /** The conclusion's wording when the checklist label carries its criterion: «FEVI conservada», not «(≥ 52 % …)». */
+  reportLabel?: string;
 }
 
 export const FINDINGS: Finding[] = [
@@ -29,22 +31,31 @@ export const FINDINGS: Finding[] = [
   {
     id: 'ef-normal',
     label: 'FEVI conservada (≥ 52 % hombres, ≥ 54 % mujeres)',
+    reportLabel: 'FEVI conservada',
     domain: 'lv',
     exclusive: 'ef',
   },
   {
     id: 'ef-mild',
     label: 'Disfunción sistólica leve (41 % hasta el límite normal)',
+    reportLabel: 'Disfunción sistólica leve del VI',
     domain: 'lv',
     exclusive: 'ef',
   },
   {
     id: 'ef-moderate',
     label: 'Disfunción sistólica moderada (30–40 %)',
+    reportLabel: 'Disfunción sistólica moderada del VI',
     domain: 'lv',
     exclusive: 'ef',
   },
-  { id: 'ef-severe', label: 'Disfunción sistólica severa (< 30 %)', domain: 'lv', exclusive: 'ef' },
+  {
+    id: 'ef-severe',
+    label: 'Disfunción sistólica severa (< 30 %)',
+    reportLabel: 'Disfunción sistólica severa del VI',
+    domain: 'lv',
+    exclusive: 'ef',
+  },
   { id: 'lv-dilated', label: 'Ventrículo izquierdo dilatado', domain: 'lv' },
   { id: 'lvh', label: 'Hipertrofia ventricular izquierda', domain: 'lv' },
   { id: 'asymmetric-septal-hypertrophy', label: 'Hipertrofia septal asimétrica', domain: 'lv' },
@@ -77,14 +88,24 @@ export const FINDINGS: Finding[] = [
   { id: 'ar-present', label: 'Insuficiencia aórtica', domain: 'valves' },
   { id: 'ms-present', label: 'Estenosis mitral', domain: 'valves' },
   { id: 'rv-dilated', label: 'Ventrículo derecho dilatado', domain: 'right' },
-  { id: 'rv-dysfunction', label: 'Disfunción sistólica del VD (TAPSE < 1,7 cm)', domain: 'right' },
+  {
+    id: 'rv-dysfunction',
+    label: 'Disfunción sistólica del VD (TAPSE < 1,7 cm)',
+    reportLabel: 'Disfunción sistólica del VD',
+    domain: 'right',
+  },
   {
     id: 'ph-probable',
     label: 'Hallazgos ecográficos sugestivos de hipertensión pulmonar',
     domain: 'right',
   },
   { id: 'tr-significant', label: 'Insuficiencia tricuspídea moderada o mayor', domain: 'right' },
-  { id: 'la-dilated', label: 'Aurícula izquierda dilatada (> 34 mL/m²)', domain: 'atria' },
+  {
+    id: 'la-dilated',
+    label: 'Aurícula izquierda dilatada (> 34 mL/m²)',
+    reportLabel: 'Aurícula izquierda dilatada',
+    domain: 'atria',
+  },
   { id: 'effusion', label: 'Derrame pericárdico', domain: 'pericardium' },
   { id: 'tamponade', label: 'Signos de taponamiento', domain: 'pericardium' },
   { id: 'af', label: 'Fibrilación auricular', domain: 'rhythm-diastole' },

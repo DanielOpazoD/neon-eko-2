@@ -364,6 +364,46 @@
   background: rgba(248, 113, 113, 0.16);
   color: #fecaca;
 }
+/* Measurements of the frozen image (same slot as the quick bar and the phase bar) */
+.frozen-measure {
+  position: absolute;
+  left: 10px;
+  bottom: 44px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: calc(100% - 170px);
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.frozen-measure-icon {
+  display: inline-flex;
+  color: #94a3b8;
+}
+.frozen-measure-btn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-xs);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+.frozen-measure-btn:hover,
+.frozen-measure-btn:focus-visible {
+  background: rgba(56, 189, 248, 0.34);
+  border-color: rgba(56, 189, 248, 0.75);
+  color: #ffffff;
+}
 /* Case picker */
 .hud-tl {
   z-index: 6;

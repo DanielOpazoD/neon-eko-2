@@ -1,9 +1,9 @@
-import { viewLabel } from '@/simulator/windows/viewLabels';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { CaseDefinition } from '@/cases/schema';
 import { aggregateProtocolMeasurement } from '../multiBeat';
+import { colorPisaAliasingVelocityMps, pisaRadiusCm } from '@/clinical/formulas';
 
 /**
  * Transparent, modular scoring (spec 28). Acquisition scores come from the ViewQualityEngine
@@ -64,6 +64,30 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
   };
 }
 
+/**
+ * The truth one measurement is compared with: `truthFor` its id, except the PISA radius, which depends on the aliasing
+ * velocity it was imaged at (r² = Q / 2π·v_a). Its protocol truth is the radius at 0.40 m/s, so a learner who lowered
+ * the scale or shifted the baseline toward the jet, the technique taught, read wrong with a right image: in the MVP case
+ * 1.20 cm at v_a 0.28 read +23 % and 0.60 cm at 0.68 read −38 %. With its v_a known (recorded at capture, else its
+ * acquisition's colour scale) the radius is compared at that v_a, through the same orifice as the truth at 0.40, and
+ * the truth carries that v_a; without one, at 0.40. A baseline shifted away from the jet still gives the wrong v_a
+ * (`colorPisaAliasingVelocityMps` takes its magnitude), as it does to the report's ERO.
+ */
+export function truthForMeasurement(
+  id: string,
+  m: Measurement,
+  t: StructuredEchoTruth,
+): (MeasurementTruth & { aliasingVelocityMps?: number }) | null {
+  const truth = truthFor(id, t);
+  const mr = t.regurgitation.mr;
+  if (!truth || id !== 'mr-pisa-radius' || !mr || !(mr.vmaxMps > 0)) return truth;
+  const va =
+    m.derived?.aliasingVelocityMps ??
+    (m.acquisition?.color ? colorPisaAliasingVelocityMps(m.acquisition.color) : undefined);
+  if (va === undefined || !Number.isFinite(va) || va <= 0) return truth;
+  return { ...truth, value: pisaRadiusCm(mr.pisaEroaCm2 ?? mr.eroaCm2, mr.vmaxMps, va), aliasingVelocityMps: va };
+}
+
 export interface MeasurementScoreRow {
   measurementId: string;
   label: string;
@@ -76,6 +100,11 @@ export interface MeasurementScoreRow {
   technicallyValid: boolean;
   points: number; // 0..100
   comment: string;
+  /**
+   * Why a measured row lost points besides its error, in one line for the score table: its first invalid technique
+   * finding, else its first warning (the cos θ of a misaligned beam), else a view too poor to measure on.
+   */
+  note: string | null;
 }
 
 export interface MeasurementScore {
@@ -155,7 +184,7 @@ export function scoreMeasurements(
 ): MeasurementScore {
   const rows: MeasurementScoreRow[] = [];
   for (const req of caseDef.requiredMeasurements) {
-    const t = truthFor(req.measurementId, truth);
+    let t = truthFor(req.measurementId, truth);
     if (!t) continue;
     const matched = bestMatch(req.measurementId, t, measurements, freeMeasurements);
     if (!matched) {
@@ -170,6 +199,7 @@ export function scoreMeasurements(
         viewScore: null,
         technicallyValid: false,
         points: 0,
+        note: null,
         comment: freeMeasurements
           ? 'No medida.'
           : freeMeasurementsPending
@@ -179,29 +209,35 @@ export function scoreMeasurements(
       continue;
     }
     const { measurement: m, beatCount } = matched;
+    t = truthForMeasurement(req.measurementId, m, truth) ?? t; // a PISA radius, at the v_a it was imaged at
     const errorPct = (Math.abs(m.value - t.value) / t.value) * 100;
-    let points =
-      errorPct <= req.tolerancePct ? 100 : Math.max(0, 100 - (errorPct - req.tolerancePct) * 3);
+    // e′ is read to about 0.5 cm/s between observers: more than 12 % of a low e′ (4 cm/s on the HFrEF septum)
+    const tolerancePct = Math.max(req.tolerancePct, req.measurementId.startsWith('e-prime-') ? 50 / t.value : 0);
+    let points = errorPct <= tolerancePct ? 100 : Math.max(0, 100 - (errorPct - tolerancePct) * 3);
     let comment =
-      errorPct <= req.tolerancePct
+      errorPct <= tolerancePct
         ? 'Dentro de tolerancia.'
-        : `Error ${errorPct.toFixed(0)} % (tolerancia ${req.tolerancePct} %).`;
+        : `Error ${errorPct.toFixed(0)} % (tolerancia ${String(+tolerancePct.toFixed(1)).replace('.', ',')} %).`;
     if (beatCount >= 2) {
       comment += ` Promedio ASE (${beatCount} latidos).`;
     }
     let technicallyValid: boolean;
+    let note: string | null = null;
     if (m.technique) {
       // technique-graded measurement: the number only counts as much as the technique allows
-      technicallyValid = !m.technique.findings.some((f) => f.level === 'invalid');
+      const findings = m.technique.findings;
+      technicallyValid = !findings.some((f) => f.level === 'invalid');
       points *= m.technique.score;
-      const problems = m.technique.findings.filter((f) => f.level !== 'ok').map((f) => f.message);
+      const problems = findings.filter((f) => f.level !== 'ok').map((f) => f.message);
       if (problems.length) comment += ' Técnica: ' + problems.join(' ');
+      note = (findings.find((f) => f.level === 'invalid') ?? findings.find((f) => f.level === 'warn'))?.message ?? null;
     } else {
       technicallyValid = (m.viewScore ?? 0) >= MIN_VIEW_SCORE_FOR_VALID;
       if (!technicallyValid) {
         points *= 0.4;
         comment +=
           ' Medición tomada con una vista de baja calidad: técnicamente inválida aunque el número coincida.';
+        note = 'Vista de baja calidad: medición no válida.';
       }
     }
     rows.push({
@@ -211,11 +247,12 @@ export function scoreMeasurements(
       units: t.units,
       measured: m.value,
       errorPct,
-      tolerancePct: req.tolerancePct,
+      tolerancePct,
       viewScore: m.viewScore,
       technicallyValid,
       points: Math.round(points),
       comment,
+      note,
     });
   }
   const total = rows.length
@@ -230,11 +267,6 @@ export interface ExamSummary {
   measurements: MeasurementScore;
   /** structured impression score (0..100) when the learner submitted one; null otherwise */
   impression: number | null;
-  strengths: string[];
-  mainErrors: string[];
-  omittedViews: string[];
-  invalidMeasurements: string[];
-  recommendations: string[];
 }
 
 export function buildExamSummary(
@@ -248,61 +280,12 @@ export function buildExamSummary(
   const acquisition = scoreAcquisition(caseDef, progress);
   const ms = scoreMeasurements(caseDef, truth, measurements, options);
   // in the exam a blank impression is a wrong one: 0 of its 20 %, never a reweighting that rewards not answering
-  const impressionMissing = submittedImpression === null && options.impressionRequired === true;
-  const impression = impressionMissing ? 0 : submittedImpression;
+  const impression =
+    submittedImpression === null && options.impressionRequired === true ? 0 : submittedImpression;
   // acquisition 40 % · measurements 40 % · impression 20 % (50/50 in practice when no impression was corrected)
   const total =
     impression === null
       ? Math.round(acquisition.total * 0.5 + ms.total * 0.5)
       : Math.round(acquisition.total * 0.4 + ms.total * 0.4 + impression * 0.2);
-  const strengths: string[] = [];
-  const mainErrors: string[] = [];
-  const recommendations: string[] = [];
-  for (const v of acquisition.perView) {
-    if (v.ok) strengths.push(`Vista ${viewLabel(v.viewId)} adquirida con ${v.achieved}/100.`);
-    else if (v.achieved > 0)
-      mainErrors.push(`Vista ${viewLabel(v.viewId)} incompleta (${v.achieved}/${v.required}).`);
-  }
-  const omittedViews = acquisition.perView.filter((v) => v.achieved === 0).map((v) => v.viewId);
-  if (omittedViews.length)
-    recommendations.push(`Practica la adquisición de: ${omittedViews.map(viewLabel).join(', ')}.`);
-  const invalidMeasurements = ms.rows
-    .filter((r) => r.measured !== null && !r.technicallyValid)
-    .map((r) => r.label);
-  if (invalidMeasurements.length)
-    recommendations.push(
-      'Optimiza la vista (score ≥ 50) antes de medir: una medición sobre un plano oblicuo no es válida aunque el número parezca correcto.',
-    );
-  for (const r of ms.rows) {
-    if (r.measured === null) mainErrors.push(`${r.label} no fue medida.`);
-    else if (r.points >= 90) strengths.push(`${r.label} dentro de tolerancia.`);
-    else mainErrors.push(`${r.label}: ${r.comment}`);
-  }
-  if (ms.rows.some((r) => r.measured === null))
-    recommendations.push(
-      'Completa las mediciones requeridas por el caso antes de cerrar el informe.',
-    );
-  if (impressionMissing) {
-    mainErrors.push('Impresión diagnóstica no entregada: cuenta 0 (20 % del total).');
-    recommendations.push(
-      'Cierra siempre el estudio con una impresión: un juicio con dudas puntúa más que ninguno.',
-    );
-  } else if (impression !== null) {
-    if (impression >= 80) strengths.push(`Impresión estructurada concordante (${impression}/100).`);
-    else
-      mainErrors.push(
-        `Impresión estructurada con discrepancias (${impression}/100): revisa hallazgos omitidos y sobrantes en el informe.`,
-      );
-  }
-  return {
-    total,
-    acquisition,
-    measurements: ms,
-    impression,
-    strengths,
-    mainErrors,
-    omittedViews,
-    invalidMeasurements,
-    recommendations,
-  };
+  return { total, acquisition, measurements: ms, impression };
 }

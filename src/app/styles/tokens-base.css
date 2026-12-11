@@ -218,10 +218,13 @@ select:hover {
   background-color: var(--card);
   border-color: var(--border-strong);
 }
+/* The side columns are variables: the width rules set only them, so collapsing the rail never resets the console. */
 .app {
+  --rail-w: 312px;
+  --console-w: 316px;
   display: grid;
   grid-template-rows: 46px 1fr 48px;
-  grid-template-columns: 312px 1fr 316px;
+  grid-template-columns: var(--rail-w) 1fr var(--console-w);
   height: 100%;
   background: var(--canvas);
   animation: app-in 0.4s ease-out;
@@ -239,10 +242,17 @@ select:hover {
   }
 }
 .app.rail-mini {
-  grid-template-columns: 56px 1fr 316px;
+  --rail-w: 56px;
 }
 .app.no-torso {
-  grid-template-columns: 0 1fr 316px;
+  --rail-w: 0px;
+}
+/* laptops (1201–1535 px): narrower side columns, so the image grows while the torso and the cut map stay */
+@media (max-width: 1535px) {
+  .app {
+    --rail-w: 264px;
+    --console-w: 288px;
+  }
 }
 .app.doc-screen {
   grid-template-rows: 46px 1fr;

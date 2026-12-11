@@ -23,6 +23,8 @@ const page = await browser.newPage({
   serviceWorkers: 'block',
 });
 const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+// the report prints decimal commas; the console notices it is compared with use points
+const point = (text) => text?.replace(/(\d),(\d)/g, '$1.$2') ?? null;
 const errors = [],
   rows = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -239,7 +241,7 @@ try {
         await report.waitFor();
         const result = report.locator('[data-derived="mitral-mean-gradient"]');
         mitralReport = await result.count() ? {
-          value:await result.locator('.cr-kpi-val').innerText(), context:await result.getAttribute('data-tip')
+          value:point(await result.locator('.cr-val-cell').innerText()), context:point(await result.getAttribute('data-tip'))
         } : null;
         if (mitralReport) await result.screenshot({path:join(output, id + '-informe-mitral.png')});
         await button('← Simulador', page.getByRole('toolbar', {name:'Acciones del informe'})).click();
@@ -253,7 +255,7 @@ try {
         await report.waitFor();
         const gradient = report.locator('[data-derived="lvot-dynamic-gradient"]');
         lvotReport = (await gradient.count()) ? {
-          value:await gradient.locator('.cr-kpi-val').innerText(), source:await gradient.getAttribute('data-tip'),
+          value:point(await gradient.locator('.cr-val-cell').innerText()), source:point(await gradient.getAttribute('data-tip')),
         } : null;
         if (lvotReport) await report.screenshot({path:join(output, id + '-informe-tsvi.png')});
         await button('← Simulador', page.getByRole('toolbar', {name:'Acciones del informe'})).click();
@@ -265,13 +267,13 @@ try {
         await page.getByRole('menuitem', {name:/^Informe/}).click();
         const report = page.getByRole('article', {name:'Informe ecocardiográfico'});
         await report.waitFor();
-        const diameters = report.locator('tbody tr').filter({has: page.getByRole('cell',{name:'Diámetro del TSVI',exact:true})});
+        const diameters = report.locator('[data-measurement="lvot-diameter"]');
         const area = report.locator('[data-derived="lvot-area"]');
         const measured = /TSVI ([\d.]+) cm/.exec(notice);
         assert.equal(await diameters.count(), measured ? 1 : 0, id + ': lecturas intermedias en el informe');
         assert.equal(await area.count(), measured ? 1 : 0, id + ': área sin diámetro definitivo');
         if (anatomy === 'rodero') assert.equal(measured, null, id + ': TSVI sin mapa nativo');
-        plaxReport = {diameters:await diameters.count(), area:await area.locator('.cr-kpi-val').allTextContents(),
+        plaxReport = {diameters:await diameters.count(), area:await area.locator('.cr-val-cell').allTextContents(),
           note:await report.locator('#informe-nota-lvot-area').allTextContents(), startingProbe, messages};
         if (measured && notice.includes('ambos lados')) assert.deepEqual(plaxReport.note, []);
         if (measured && (notice.includes('solo plano') || notice.includes('solo lado'))) assert.equal(plaxReport.note.length, 1);
@@ -284,19 +286,19 @@ try {
         await page.getByRole('menuitem', { name: /^Informe/ }).click();
         const report = page.getByRole('article', { name: 'Informe ecocardiográfico' });
         const pressure = report.locator('[data-derived="rvsp"]');
-        const mean = report.locator('[data-derived="avg-tr-vmax"] .cr-kpi-val');
+        const mean = report.locator('[data-measurement="tr-vmax"] .cr-val-cell');
         await report.locator('[data-derived="rvsp"]').waitFor();
         const measuredRow = report.locator('tbody tr').filter({ hasText: trViewLabel });
         assert.equal(await measuredRow.count(), 1, 'Ventana en el informe: ' + (await report.innerText()));
         trReport = {
           windowLabel: trViewLabel,
-          mean: await mean.innerText(),
-          pressure: await pressure.locator('.cr-kpi-val').innerText(),
-          pad: await pressure.locator('.cr-kpi-label').innerText(),
-          source: await pressure.getAttribute('data-tip'),
+          mean: point(await mean.innerText()),
+          pressure: await pressure.locator('.cr-val-cell').innerText(),
+          pad: await pressure.locator('.cr-param').innerText(),
+          source: point(await pressure.getAttribute('data-tip')),
         };
         if (id === 'pulmonary-hypertension-rv') {
-          await report.locator('.cr-kpi-strip').screenshot({ path: join(output, 'informe-htp.png') });
+          await report.locator('tbody[data-section="pressures"]').screenshot({ path: join(output, 'informe-htp.png') });
         }
         await button('← Simulador', page.getByRole('toolbar', { name: 'Acciones del informe' })).click();
       }

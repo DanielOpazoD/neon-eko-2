@@ -8,6 +8,7 @@ import type { ImagingModality } from '@/simulator/renderer/types';
 import {
   AUTO_MEASURE_SPECS,
   cancelGuidedAutoMeasure,
+  measuresAcquiredImage,
   prepareCleanAcquisition,
   runGuidedAutoMeasure,
   type OrchestratorDeps,
@@ -423,6 +424,62 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(presetCalled, false, 'Exam mode must never invoke startPresetView');
     assert.equal(useSimStore.getState().modality, 'm-mode');
     assert.deepEqual(calls, ['runAutoStripMeasure:tapse:']);
+  });
+
+  it('measures the learner\'s own frozen strip in practice: no preset, no new acquisition, no breath hold', async (t) => {
+    const calls: string[] = [];
+    const deps = stubDeps(calls);
+    let presetCalled = false;
+    const startPresetView = useSimStore.getState().startPresetView;
+    t.mock.method(frameBus, 'request', async () => null);
+    useSimStore.setState({
+      mode: 'sandbox',
+      modality: 'pw',
+      frozen: true,
+      patient: { position: 'left-lateral', respiration: 'free-breathing', headElevationDeg: 0 },
+      startPresetView: () => {
+        presetCalled = true;
+      },
+    });
+    const base = makeHud();
+    const hud = makeHud({
+      frozen: true,
+      view: { ...base.view!, bestViewId: 'a4c' },
+      strip: { ...base.strip, kind: 'spectral' },
+    });
+    useHudStore.getState().setHud(hud);
+    try {
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['mitral-ea'], hud, true), true);
+      const res = await runGuidedAutoMeasure('mitral-ea', undefined, deps, 'current');
+      assert.equal(res.ok, true, res.message);
+      assert.equal(presetCalled, false, 'the probe stays where the learner put it');
+      const st = useSimStore.getState();
+      assert.equal(st.modality, 'pw');
+      assert.equal(st.frozen, true);
+      assert.equal(st.patient.respiration, 'free-breathing');
+      assert.deepEqual(calls, ['runAutoStripMeasure:mitral-inflow:']);
+    } finally {
+      useSimStore.setState({ startPresetView });
+    }
+  });
+
+  it('measures as acquired only a frozen image of the action\'s view and modality, never the comparison flows', () => {
+    const at = (modality: ImagingModality, bestViewId: string) =>
+      ({ acquisition: { modality }, view: { bestViewId } }) as unknown as SimOutput;
+    const spec = AUTO_MEASURE_SPECS;
+    assert.equal(measuresAcquiredImage(spec['mitral-ea'], at('pw', 'a4c'), true), true);
+    assert.equal(measuresAcquiredImage(spec['mitral-ea'], at('pw', 'a4c'), false), false, 'live');
+    assert.equal(measuresAcquiredImage(spec['mitral-ea'], at('pw', 'a5c'), true), false, 'another view');
+    assert.equal(measuresAcquiredImage(spec['mitral-ea'], at('2d', 'a4c'), true), false, 'another modality');
+    assert.equal(measuresAcquiredImage(spec['mitral-ea'], null, true), false);
+    assert.equal(measuresAcquiredImage(spec['plax-all'], at('2d', 'plax'), true), true);
+    assert.equal(measuresAcquiredImage(spec['lvot-vti'], at('pw', 'a5c'), true), true);
+    assert.equal(measuresAcquiredImage(spec['tr-vmax'], at('cw', 'rv-focused'), true), false);
+    assert.equal(measuresAcquiredImage(spec['lvot-peak-velocity'], at('cw', 'a5c'), true), false);
+    assert.equal(measuresAcquiredImage(spec['ivc-full'], at('2d', 'subcostal-ivc'), true), false);
+    // the frozen TDI strip does not say which annulus it sampled: «e′ lat» after «e′ sept» re-places the gate
+    assert.equal(measuresAcquiredImage(spec['tdi-lateral'], at('tdi', 'a4c'), true), false);
+    assert.equal(measuresAcquiredImage(spec['tdi-septal'], at('tdi', 'a4c'), true), false);
   });
 
   it('supports immediate cancellation while waiting for view transition', async () => {

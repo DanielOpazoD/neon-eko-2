@@ -49,17 +49,19 @@ export const BMODE_IMAGE_PRESETS: readonly BmodeImagePreset[] = [
     id: 'endocardium',
     label: 'Endocardio',
     subtitle: '54 dB · Alto',
-    description:
-      'Alto contraste endocárdico para trazado de Simpson y bordes parietales: RD 54 dB, mapa alto contraste, 3,0 MHz y realce de bordes.',
+    // 2.5 MHz and a light edge: at 3.0 MHz and edge 0.3 the walls fell from 81 to 67 grey and their dark tail ran into
+    // the cavity, so wall against cavity separated worse than Estándar (pixel AUC 0.919 against 0.972, normal A4C,
+    // medium tier). The contrast comes from RD 54 and the map: cavity 29 grey against 44, walls 85 against 81.
+    description: 'Alto contraste endocárdico para Simpson: RD 54 dB, mapa alto contraste y realce de bordes.',
     patch: {
       dynamicRangeDb: 54,
       sri: 0.45,
       spatialCompound: 0.65,
-      edgeEnhance: 0.3,
+      edgeEnhance: 0.15,
       persistence: 0.3,
       grayMap: 'high-contrast',
       harmonics: true,
-      frequencyMHz: 3.0,
+      frequencyMHz: 2.5,
     },
   },
   {
@@ -82,17 +84,18 @@ export const BMODE_IMAGE_PRESETS: readonly BmodeImagePreset[] = [
   {
     id: 'penetration',
     label: 'Penetración',
-    subtitle: '1,75 MHz',
-    description:
-      'Ventana acústica difícil o estructuras profundas: fundamental a 1,75 MHz, RD amplio (74 dB) y mayor persistencia.',
+    subtitle: 'THI 1,75 MHz',
+    // harmonics at a low transmit frequency, as the adult cardiac "Pen" presets: the fundamental's haze and an
+    // s-curve at 74 dB had lifted the cavities to 160-180 grey
+    description: 'Ventana difícil o campo profundo: armónicos a 1,75 MHz.',
     patch: {
-      dynamicRangeDb: 74,
+      dynamicRangeDb: 70,
       sri: 0.45,
       spatialCompound: 0.3,
       edgeEnhance: 0.1,
       persistence: 0.45,
-      grayMap: 's-curve',
-      harmonics: false,
+      grayMap: 'clinical',
+      harmonics: true,
       frequencyMHz: 1.75,
     },
   },

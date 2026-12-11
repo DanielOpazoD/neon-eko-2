@@ -1,3 +1,5 @@
+import type { PatientState } from '@/simulator/anatomy/thoraxModel';
+
 /**
  * Pure render-budget and invalidation helpers for the 3D torso navigator (`TorsoView`).
  * Keeps software-WebGL throttling, visibility gating, and selective store invalidation
@@ -20,6 +22,32 @@ export function isSoftwareWebglContext(gl: WebGLRenderingContext | WebGL2Renderi
   return isSoftwareWebglRenderer(String(raw ?? ''));
 }
 
+/**
+ * The order the 16 heart phases are asked for, coarse to fine: end-diastole and end-systole first, then the widest
+ * gaps, so the heart can beat (in a few steps) long before the last phase is built. Phase 0 stays first: the worker
+ * extracts the thoracic aorta only with its first request.
+ */
+export const MESH_PHASE_ORDER: readonly number[] = [0, 5, 10, 2, 13, 7, 3, 12, 8, 15, 1, 11, 4, 14, 6, 9];
+
+/** Filled phase slots the 3D heart needs before it beats, stepping between the nearest ones until the rest arrive. */
+export const MIN_BEATING_PHASES = 4;
+
+/** The slot of cycle phase `phase` (0–1) among `count` evenly spaced phase slots. */
+export function phaseSlot(phase: number, count: number): number {
+  return ((Math.round(phase * count) % count) + count) % count;
+}
+
+/** The filled slot nearest to `slot` around the cycle (on a tie the earlier one), or -1 when none is filled. */
+export function nearestFilledSlot(slot: number, filled: readonly boolean[], count: number): number {
+  for (let d = 0; d <= count / 2; d++) {
+    const before = (((slot - d) % count) + count) % count;
+    if (filled[before]) return before;
+    const after = (slot + d) % count;
+    if (filled[after]) return after;
+  }
+  return -1;
+}
+
 export interface NavigatorFrameBudgetInput {
   hidden: boolean;
   width: number;
@@ -27,8 +55,10 @@ export interface NavigatorFrameBudgetInput {
   hasThorax: boolean;
   anatomy: boolean;
   dirty: boolean;
+  /** The phase slot the heart would show now (the nearest filled one), and the one drawn last. */
   phaseIdx: number;
   shownPhaseIdx: number;
+  /** Phase slots filled so far, now and at the last draw. */
   phasesReady: number;
   shownPhasesReady: number;
   totalPhases: number;
@@ -56,7 +86,8 @@ export function computeNavigatorMinIntervalMs(lastCostMs: number, softwareGl: bo
  * Decide whether the 3D navigator should render on the current rAF tick.
  * - Never renders while the tab is hidden or the container is collapsed (`<= 0` px).
  * - Before `thorax` arrives, renders only when `dirty` (eliminates 60 Hz empty renders).
- * - Only marks phase updates dirty when heart anatomy is visible and all mesh phases are loaded.
+ * - Only marks phase updates dirty when heart anatomy is visible, enough mesh phases are loaded to beat
+ *   (`MIN_BEATING_PHASES`, or all of them if fewer) and the slot shown actually changes.
  * - Never performs idle keepalive renders when nothing changed.
  */
 export function shouldRenderNavigatorFrame(
@@ -69,7 +100,8 @@ export function shouldRenderNavigatorFrame(
   let dirty = inp.dirty;
   if (inp.hasThorax) {
     const phasesChanged = inp.phasesReady !== inp.shownPhasesReady;
-    const canBeat = inp.anatomy && inp.phasesReady >= inp.totalPhases;
+    const canBeat =
+      inp.anatomy && inp.phasesReady >= Math.min(inp.totalPhases, MIN_BEATING_PHASES);
     if (phasesChanged || (canBeat && inp.phaseIdx !== inp.shownPhaseIdx)) {
       dirty = true;
     }
@@ -107,6 +139,8 @@ export interface NavigatorStoreSlice {
     segmentModel: unknown;
     selectedSegment: unknown;
     reviewMode: boolean;
+    /** «Ayudas de vista»: shows the intercostal tag beside the probe. */
+    showHints: boolean;
   };
 }
 
@@ -143,6 +177,16 @@ export function navigatorStoreChanged(
     a.navLabels !== b.navLabels ||
     a.segmentModel !== b.segmentModel ||
     a.selectedSegment !== b.selectedSegment ||
-    a.reviewMode !== b.reviewMode
+    a.reviewMode !== b.reviewMode ||
+    a.showHints !== b.showHints
   );
+}
+
+/**
+ * The patient state the 3D scene is built for, which keys its rebuild. Free breathing keeps the expiratory anatomy
+ * (`createThoraxModel` has no branch for it; only the inflows vary breath by breath), so it gets the expiratory scene
+ * and switching between them no longer tears down and rebuilds the torso and the heart.
+ */
+export function navigatorScenePatient(p: PatientState): PatientState {
+  return p.respiration === 'free-breathing' ? { ...p, respiration: 'expiration' } : p;
 }

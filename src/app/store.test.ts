@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { parsePrefs, pickPrefs, PERSISTED_PREF_KEYS } from './prefs';
 import {
   START_PROBE,
+  flowAngleBadgeOn,
   imageSegmentsOn,
+  intercostalTagOn,
   navigatorLayers,
   segmentLayerOn,
   useHudStore,
@@ -212,9 +214,10 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     sim.setAnatomy('analytic');
   });
 
-  it('uses penetration in the papillary preset only and restores the same PLAX acquisition on return', async (t) => {
+  it('opens the papillary preset at the console frequency, aortic regurgitation included, and returns to the same PLAX', async (t) => {
+    // the AR papillary preset turns from the PLAX space (3rd) while its PLAX climbs to the 2nd for the dilated root
     const plax = { ...START_PROBE, u: 2.2, v: 4.1442, rotationDeg: 7 };
-    const psax = nudgedControl(plax, 0, 90);
+    const psax = nudgedControl({ ...plax, v: 1.41 }, 0, 90);
     t.mock.method(frameBus, 'request', async (request: SimRequest) => request.kind === 'canonicalControl'
       ? { kind: 'canonicalControl', control: request.viewId === 'psax-pm' ? psax : plax }
       : null);
@@ -224,55 +227,22 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
       await sim.startPresetView(view);
       sim.tickPresetAnimation(Infinity);
     };
-    const frequency = () => state().settings.frequencyMHz;
-    const harmonicElevation = () => buildInput({ width: 512, height: 424 }).settings.harmonicScatterElevation;
-    await acquire('psax-pm');
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
+    const settings = () => buildInput({ width: 512, height: 424 }).settings;
     sim.loadCase('aortic-regurgitation-severe');
-    await acquire('plax');
-    const baseline = state();
-    await acquire('psax-pm');
-    assert.deepEqual(state().probe, psax);
-    assert.deepEqual(state().settings, { ...baseline.settings, frequencyMHz: 2 });
-    assert.equal(harmonicElevation(), undefined);
-    sim.setAnatomy('rodero');
-    assert.equal(harmonicElevation(), true);
-    sim.setImageFormation('cole');
-    assert.equal(harmonicElevation(), undefined);
-    sim.setImageFormation('lattice');
-    sim.setSettings({ harmonics: false });
-    assert.equal(harmonicElevation(), undefined);
-    sim.setSettings({ harmonics: true });
-    for (const tiltDeg of [4, -8, 4]) {
-      sim.nudgeProbe({ tiltDeg });
-      assert.equal(frequency(), 2);
-      assert.equal(harmonicElevation(), true);
+    for (const anatomy of ['analytic', 'rodero'] as const) {
+      sim.setAnatomy(anatomy);
+      await acquire('plax');
+      const baseline = state();
+      await acquire('psax-pm');
+      assert.deepEqual(state().probe, psax);
+      assert.deepEqual(settings(), baseline.settings, anatomy);
+      assert.equal(settings().harmonicScatterElevation, undefined, anatomy);
+      assert.equal(state().presetFrequency, null, anatomy);
+      await acquire('plax');
+      assert.deepEqual(state().probe, baseline.probe);
+      assert.deepEqual(state().settings, baseline.settings);
     }
-    sim.nudgeProbe({ rotationDeg: -90 });
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
-    await acquire('psax-pm');
-    await acquire('plax');
-    assert.deepEqual(state().probe, baseline.probe);
-    assert.deepEqual(state().settings, baseline.settings);
-    assert.equal(harmonicElevation(), undefined);
-
-    await acquire('psax-pm');
-    sim.setModality('pw');
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
-    sim.setModality('2d');
-    await acquire('psax-pm');
-    sim.setSettings({ frequencyMHz: 3 });
-    await acquire('plax');
-    await acquire('psax-pm');
-    assert.equal(frequency(), 3);
-    sim.setSettings({ frequencyMHz: DEFAULT_ACQUISITION.frequencyMHz });
-    await acquire('psax-pm');
     sim.loadCase('normal-excellent-window');
-    assert.equal(frequency(), DEFAULT_ACQUISITION.frequencyMHz);
-    assert.equal(harmonicElevation(), undefined);
     sim.setAnatomy('analytic');
   });
 
@@ -303,6 +273,24 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(useSimStore.getState().frozen, false);
     assert.equal(useSimStore.getState().cineOffset, 0);
     assert.equal(useSimStore.getState().cinePlaying, false);
+  });
+
+  it('holds the probe on a frozen image and lets it move again on resume', () => {
+    const sim = () => useSimStore.getState();
+    sim().resetProbe();
+    sim().toggleFreeze();
+    assert.equal(sim().frozen, true);
+    const held = sim().probe;
+    sim().nudgeProbe({ u: 1, rotationDeg: 9 });
+    sim().setProbe({ tiltDeg: 12, pressure: 0.2 });
+    assert.equal(sim().probe, held, 'the keys, dial and sliders of a frozen image leave the probe where it was frozen');
+
+    sim().toggleFreeze();
+    sim().nudgeProbe({ u: 1 });
+    sim().setProbe({ tiltDeg: 12 });
+    assert.equal(sim().probe.u, held.u + 1);
+    assert.equal(sim().probe.tiltDeg, 12);
+    sim().resetProbe();
   });
 
   it('preserves independent spectral velocity scales across PW, CW and TDI switches and enforces PW Nyquist limit', () => {
@@ -340,6 +328,7 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     // In sandbox, overlays are enabled
     assert.equal(imageSegmentsOn(useSimStore.getState()), true);
     assert.equal(segmentLayerOn(useSimStore.getState()), true);
+    assert.equal(flowAngleBadgeOn(useSimStore.getState()), true);
     assert.equal(navigatorLayers(useSimStore.getState()).heart, true);
 
     // Enter exam mode with fixed case
@@ -355,6 +344,17 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(exam.ui.showHints, false);
     assert.equal(imageSegmentsOn(exam), false);
     assert.equal(segmentLayerOn(exam), false);
+    // the θ beam–flow badge reads the model's flow direction: off in exam, and with «Ayudas de vista» off
+    assert.equal(flowAngleBadgeOn(exam), false);
+    // exam mode alone keeps it off, even with the hints flag back on
+    assert.equal(flowAngleBadgeOn({ ...exam, ui: { ...exam.ui, showHints: true } }), false);
+    assert.equal(flowAngleBadgeOn({ ...exam, mode: 'sandbox', ui: { ...exam.ui, showHints: false } }), false);
+    assert.equal(flowAngleBadgeOn({ ...exam, mode: 'guided', ui: { ...exam.ui, showHints: true } }), true);
+    // the «3.º EIC» tag beside the 3D probe is a teaching cue too: off in exam, and with «Ayudas de vista» off
+    assert.equal(intercostalTagOn(exam), false);
+    assert.equal(intercostalTagOn({ ...exam, ui: { ...exam.ui, showHints: true } }), false);
+    assert.equal(intercostalTagOn({ ...exam, mode: 'sandbox', ui: { ...exam.ui, showHints: false } }), false);
+    assert.equal(intercostalTagOn({ ...exam, mode: 'guided', ui: { ...exam.ui, showHints: true } }), true);
     const nav = navigatorLayers(exam);
     assert.equal(nav.skin, true);
     assert.equal(nav.skeleton, true);

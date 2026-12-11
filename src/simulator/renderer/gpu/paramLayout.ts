@@ -10,12 +10,11 @@ import { TV_BUMP_N } from '@/simulator/anatomy/valveSkirt';
 import { PARIETAL_AZ_BINS, PARIETAL_POLAR_BINS } from '@/simulator/anatomy/classify/pericardium';
 import { descAortaScale, DIAPHRAGM_MAP_N, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import type { BeamFrame } from '@/simulator/probe/pose';
-import { contactQuality } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
-import { hash3 } from '@/core/random';
 import {
   attenuationFrequencyMHz,
   bloodShiftCells,
+  contactCoupling,
   elementPhaseK,
   secNow,
 } from '../acoustic/acoustics';
@@ -428,7 +427,7 @@ export function packScene(
       Math.sqrt(2.5 / f),
   );
   set('WINDOW_ATTEN', physics.windowAttenuation);
-  set('CONTACT', contactQuality(beam.contact));
+  set('CONTACT', beam.contact);
   set('ELEV_OFFSET', elevationOffsetCm);
   set('ELEV_N', spec.elevationSamples);
   set('SCATTER_ELEVATION_SCALE', physics.scatterElevationScale ?? 1);
@@ -736,12 +735,13 @@ export function packScene(
   set('DM_X0', thorax.diaphragmMap.x0);
   set('DM_Z0', thorax.diaphragmMap.z0);
   d.set(thorax.diaphragmMap.h, PARAM_OFFSET['DM_H']);
-  const contact = contactQuality(beam.contact);
+  // the probe's coupling dims every line alike (beamMarch.ts)
+  const drop = contactCoupling(beam.contact);
   if (spec.lines > MAX_GPU_LINES) throw new RangeError('Polar grid exceeds GPU line capacity');
   const ld = PARAM_OFFSET['LINE_DROP']!,
     lt = PARAM_OFFSET['LINE_TRIG']!;
   for (let li = 0; li < spec.lines; li++) {
-    d[ld + li] = hash3(li, 7, 0, physics.seed) > contact ? 0.08 : 1;
+    d[ld + li] = drop;
     // Native shader trigonometry may displace grazing rays enough to enter lung.
     // Pack the CPU's ray angles once, rather than recomputing them per sample.
     const theta = -spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / spec.lines;

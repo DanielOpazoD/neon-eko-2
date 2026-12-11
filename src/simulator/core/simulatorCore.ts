@@ -11,6 +11,7 @@ import { fetchFromAppBase, type AssetFetcher } from '@/simulator/anatomy/roderoA
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
+import { dopplerAudioInput, stripClickStrike } from '@/simulator/doppler/audio/dopplerAudioModel';
 import type { ColorField } from '@/simulator/doppler/color/colorDoppler';
 import { buildDopplerPerfFrame, isDopplerModality } from '@/simulator/doppler/dopplerPerf';
 import {
@@ -26,7 +27,7 @@ import {
   type BeamFrame,
 } from '@/simulator/probe/pose';
 import { AtlasRenderer, AtlasRenderer as AtlasBackend } from '@/simulator/renderer/atlas/atlasRenderer';
-import { acquisitionFrameRate, cadenceHz } from '@/simulator/renderer/frameRate';
+import { acquisitionFrameRate, cadenceHz, formingCadenceSpec } from '@/simulator/renderer/frameRate';
 import { createWebgl2Renderer, type Webgl2Renderer } from '@/simulator/renderer/gpu/webgl2Renderer';
 import { isStripModality } from '@/simulator/renderer/modality';
 import {
@@ -445,10 +446,8 @@ export class SimulatorCore {
     }
     this.strips.resetStepTiming();
     this.lastColorStepMs = 0;
-    const tier = resolveQualityTier(
-      inp.quality,
-      this.gpu !== null && this.backend !== this.procedural,
-    );
+    const formsOnGpu = this.gpu !== null && this.backend !== this.procedural;
+    const tier = resolveQualityTier(inp.quality, formsOnGpu);
     this.tier = tier;
     const spec = polarSpecFor(inp.settings, tier);
     const isStrip = isStripModality(inp.modality);
@@ -463,7 +462,11 @@ export class SimulatorCore {
           )
         : 0;
     const acquisitionFps = this.acquisitionFps();
-    const fps = cadenceHz(spec, acquisitionFps, serialColorLines);
+    const fps = cadenceHz(
+      formingCadenceSpec(inp.settings, tier, formsOnGpu),
+      acquisitionFps,
+      serialColorLines,
+    );
     this.lastAcquisitionFps = acquisitionFps;
     this.colorFps = inp.modality === 'color' ? acquisitionFps : 0;
     const beam = beamFrameFromPose(
@@ -577,6 +580,12 @@ export class SimulatorCore {
     const acquired = this.cine.newest;
     const out = this.composite(acquired?.beam ?? beam, acquired?.spec ?? spec, false, acquired);
     this.timing.compositeMs = performance.now() - t1;
+    // the sound follows the newest column of the strip; its valve clicks come from every column since the last frame
+    const fresh = out && isStrip ? this.strips.takeNewColumns() : null;
+    if (out && fresh?.columns.length) {
+      const audio = dopplerAudioInput(out);
+      out.spectrumClick = stripClickStrike(fresh, audio.vMin, audio.vMax, audio.f0Hz, audio.opts);
+    }
     if (out && isDopplerModality(inp.modality)) {
       const totalMs = performance.now() - tStepStart;
       const colorDopplerMs =

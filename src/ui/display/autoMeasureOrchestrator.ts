@@ -277,6 +277,42 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
   },
 };
 
+/**
+ * Where an automatic measurement measures: 'preset' acquires the canonical image in practice; 'current' measures the
+ * frozen image on screen, as the exam always does. 'current-pw' is the earlier name of 'current'.
+ */
+export type AutoMeasureSource = 'preset' | 'current' | 'current-pw';
+
+/**
+ * Practice flows that keep their own acquisition: those that compare windows or acquire twice, and the two e′ sites,
+ * which share view and modality: the button, not the frozen strip, names the annulus, so a strip left at the septal
+ * annulus (by «e′ sept» itself) was recorded as e′ lateral.
+ */
+const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
+  'tr-vmax',
+  'lvot-peak-velocity',
+  'ivc-full',
+  'tdi-septal',
+  'tdi-lateral',
+]);
+
+/**
+ * Whether the learner's frozen image already is what an automatic measurement acquires (its modality and view): it is
+ * then measured as acquired, as AutoDoppler or Auto EF do on a scanner, instead of re-acquired at the preset.
+ */
+export function measuresAcquiredImage(
+  spec: AutoMeasureSpec,
+  hud: Pick<SimOutput, 'acquisition' | 'view'> | null,
+  frozen: boolean,
+): boolean {
+  return (
+    frozen &&
+    !ACQUIRING_ACTIONS.has(spec.id) &&
+    hud?.acquisition?.modality === spec.targetModality &&
+    hud.view?.bestViewId === spec.targetViewId
+  );
+}
+
 export interface OrchestratorProgress {
   actionId: AutoMeasureActionId;
   phaseLabel: string;
@@ -1694,7 +1730,7 @@ export async function runGuidedAutoMeasure(
   actionId: AutoMeasureActionId,
   onProgress?: (p: OrchestratorProgress | null) => void,
   deps: OrchestratorDeps = DEFAULT_DEPS,
-  source: 'preset' | 'current-pw' = 'preset',
+  source: AutoMeasureSource = 'preset',
 ): Promise<OrchestratorResult> {
   const st0 = useSimStore.getState();
   if (examClosed(st0)) {
@@ -1714,8 +1750,8 @@ export async function runGuidedAutoMeasure(
     useSimStore.getState().mode === st0.mode;
 
   try {
-    // Exam mode: strictly measure on the student's manually acquired frame/strip — zero navigation or auto-gating.
-    if (!presetsEnabled || (source === 'current-pw' && actionId === 'lvot-vti')) {
+    // Exam mode, or the learner's own image: measure the acquired frame/strip — zero navigation or auto-gating.
+    if (!presetsEnabled || source !== 'preset') {
       emit('Analizando imagen actual…');
       if (actionId === 'plax-all') {
         const res = await deps.runAutoPlax(current);

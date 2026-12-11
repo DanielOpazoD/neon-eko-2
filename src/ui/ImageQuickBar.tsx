@@ -6,7 +6,9 @@ import { autoOptimizeSpectralScale } from './console/spectralAutoOpt';
 import { IconMinus, IconPlus, IconVolume, IconVolumeOff } from './icons';
 import {
   cycleSweepSpeed,
+  nudgeActiveGain,
   quickBarGroupFor,
+  quickBarHasSweep,
   stepColorBaseline,
   stepColorScale,
   stepSpectralBaseline,
@@ -15,10 +17,11 @@ import {
 } from './imageQuickBarModel';
 
 /**
- * Minimal contextual hover bar over the bottom of the ultrasound image (max 4–5 core knobs):
- * - 2D / M-mode: Depth, Gain, Auto-Opt, Zoom 2× (+ Sweep in M-mode)
- * - Color / CMM: Nyquist Scale, Baseline, Gain, Zoom 2× (+ Sweep in CMM)
- * - PW / CW / TDI: Scale, Baseline, Gain, Invert, Audio
+ * Minimal contextual hover bar over the bottom of the ultrasound image (only the core knobs of each mode):
+ * - 2D / M-mode: Depth, Gain, Auto-Opt, Zoom 2×
+ * - Color / CMM: Nyquist Scale, Baseline, Gain, Zoom 2×
+ * - PW / CW / TDI: Scale, Baseline, Gain, Auto-Escala, Invert, Audio
+ * Every strip mode (M-mode, CMM, PW, CW, TDI) ends with the sweep chip (`quickBarHasSweep`).
  */
 export function ImageQuickBar() {
   const s = useSimStore(
@@ -40,7 +43,12 @@ export function ImageQuickBar() {
 
   const group = quickBarGroupFor(s.modality);
   const limits = acquisitionLimits(s);
-  const sweepSpeed = s.spectral.sweepSpeedMmPerS;
+  const sweep = quickBarHasSweep(s.modality) && (
+    <SweepButton
+      mmPerS={s.spectral.sweepSpeedMmPerS}
+      onChange={(v) => s.setSpectral({ sweepSpeedMmPerS: v })}
+    />
+  );
 
   if (group === 'color') {
     const base = s.color.baselineShiftMps;
@@ -77,8 +85,8 @@ export function ImageQuickBar() {
           value={`${s.color.gainDb > 0 ? '+' : ''}${s.color.gainDb} dB`}
           less="Menos ganancia color"
           more="Más ganancia color"
-          onLess={() => s.setColor({ gainDb: Math.max(-20, s.color.gainDb - 2) })}
-          onMore={() => s.setColor({ gainDb: Math.min(20, s.color.gainDb + 2) })}
+          onLess={() => nudgeActiveGain(s, -1)}
+          onMore={() => nudgeActiveGain(s, 1)}
         />
         <i className="quick-sep" aria-hidden="true" />
         <button
@@ -90,20 +98,7 @@ export function ImageQuickBar() {
         >
           {s.settings.zoom > 1.05 ? `HD ${s.settings.zoom.toFixed(1)}×` : 'Zoom 2×'}
         </button>
-        {s.modality === 'cmm' && (
-          <>
-            <i className="quick-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className={`quick-auto quick-mono${sweepSpeed !== 50 ? ' on' : ''}`}
-              aria-label={`Velocidad de barrido ${sweepSpeed} mm/s`}
-              data-tip="Barrido (25 / 50 / 100 mm/s)"
-              onClick={() => s.setSpectral({ sweepSpeedMmPerS: cycleSweepSpeed(sweepSpeed) })}
-            >
-              {sweepSpeed} mm/s
-            </button>
-          </>
-        )}
+        {sweep}
       </div>
     );
   }
@@ -159,15 +154,16 @@ export function ImageQuickBar() {
           value={`${s.spectral.gainDb > 0 ? '+' : ''}${s.spectral.gainDb} dB`}
           less="Menos ganancia espectral"
           more="Más ganancia espectral"
-          onLess={() => s.setSpectral({ gainDb: Math.max(-20, s.spectral.gainDb - 2) })}
-          onMore={() => s.setSpectral({ gainDb: Math.min(20, s.spectral.gainDb + 2) })}
+          onLess={() => nudgeActiveGain(s, -1)}
+          onMore={() => nudgeActiveGain(s, 1)}
         />
         <i className="quick-sep" aria-hidden="true" />
         <button
           type="button"
           className="quick-auto"
-          aria-label="Auto-optimizar escala y línea base espectral"
-          data-tip="Auto-Escala: ajusta escala y línea base al espectro visible"
+          aria-label="Auto-optimizar escala, línea base y ganancia espectral"
+          data-tip="Auto-Escala: ajusta escala, línea base y ganancia al espectro visible"
+          data-tip-key="O"
           onClick={() => void autoOptimizeSpectralScale()}
         >
           Auto-Escala
@@ -191,6 +187,7 @@ export function ImageQuickBar() {
         >
           {s.spectral.audioOn ? <IconVolume size={13} /> : <IconVolumeOff size={13} />}
         </button>
+        {sweep}
       </div>
     );
   }
@@ -211,8 +208,8 @@ export function ImageQuickBar() {
         value={`${s.settings.gainDb > 0 ? '+' : ''}${s.settings.gainDb} dB`}
         less="Menos ganancia"
         more="Más ganancia"
-        onLess={() => s.setSettings({ gainDb: s.settings.gainDb - 2 })}
-        onMore={() => s.setSettings({ gainDb: s.settings.gainDb + 2 })}
+        onLess={() => nudgeActiveGain(s, -1)}
+        onMore={() => nudgeActiveGain(s, 1)}
       />
       <i className="quick-sep" aria-hidden="true" />
       <button
@@ -220,6 +217,7 @@ export function ImageQuickBar() {
         className="quick-auto"
         aria-label="Auto-optimizar ganancia y TGC"
         data-tip="Auto-Opt (iScan)"
+        data-tip-key="O"
         onClick={() => s.autoOptimize()}
       >
         Auto-Opt
@@ -233,21 +231,27 @@ export function ImageQuickBar() {
       >
         {s.settings.zoom > 1.05 ? `HD ${s.settings.zoom.toFixed(1)}×` : 'Zoom 2×'}
       </button>
-      {s.modality === 'm-mode' && (
-        <>
-          <i className="quick-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className={`quick-auto quick-mono${sweepSpeed !== 50 ? ' on' : ''}`}
-            aria-label={`Velocidad de barrido ${sweepSpeed} mm/s`}
-            data-tip="Barrido (25 / 50 / 100 mm/s)"
-            onClick={() => s.setSpectral({ sweepSpeedMmPerS: cycleSweepSpeed(sweepSpeed) })}
-          >
-            {sweepSpeed} mm/s
-          </button>
-        </>
-      )}
+      {sweep}
     </div>
+  );
+}
+
+/** Strip sweep speed chip: one click cycles 25 → 50 → 100 mm/s; lit when it is off the 50 mm/s default. */
+function SweepButton(props: { mmPerS: number; onChange: (mmPerS: number) => void }) {
+  const n = props.mmPerS;
+  return (
+    <>
+      <i className="quick-sep" aria-hidden="true" />
+      <button
+        type="button"
+        className={`quick-auto quick-mono${n !== 50 ? ' on' : ''}`}
+        aria-label={`Velocidad de barrido ${n} mm/s`}
+        data-tip="Barrido (25 / 50 / 100 mm/s)"
+        onClick={() => props.onChange(cycleSweepSpeed(n))}
+      >
+        {n} mm/s
+      </button>
+    </>
   );
 }
 

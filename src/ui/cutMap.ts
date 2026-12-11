@@ -1,6 +1,9 @@
 import { Structure } from '@/simulator/anatomy/tissue';
-import { CUT_MAP_LABELS, STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
-import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import { IMAGE_ANATOMY_LABELS, STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
+import type { FrameAcquisition, GateInfo } from '@/simulator/core/protocol';
+import { MODALITIES } from '@/simulator/renderer/modality';
+import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 
 /**
  * The cut map: the structures the imaging plane passes through, drawn as a colour-coded sector from the
@@ -23,16 +26,55 @@ const INK_RGB: Rgb = [10, 13, 18];
 export const ACCENT_RGB: Rgb = [92, 200, 255];
 
 /**
+ * The context around the heart: chest wall, bone, lung, the abdomen under the diaphragm, the fat and the mediastinum.
+ * Bone, diaphragm and fat were the brightest colours of the map and drew the eye away from the heart.
+ */
+export const CUT_MAP_CONTEXT: readonly Structure[] = [
+  Structure.ChestWall,
+  Structure.Rib,
+  Structure.Sternum,
+  Structure.Spine,
+  Structure.Lung,
+  Structure.Liver,
+  Structure.Stomach,
+  Structure.Diaphragm,
+  Structure.PericardialFat,
+  Structure.EpicardialFat,
+  Structure.PosteriorMediastinum,
+  Structure.SuperiorMediastinum,
+  Structure.Esophagus,
+];
+/** Relative luminance the context may reach on the map: below the dimmest heart wall (RA wall, Y ≈ 0.11). */
+export const CUT_MAP_CONTEXT_MAX_Y = 0.09;
+
+/**
  * The cut map's own palette (decision 202): the shared structure colours, a quarter less saturated and leaning a
  * little towards the panel, so the map reads as a drawing of the interface and not as a poster beside the image.
- * The offline slice maps keep the full colours.
+ * One step beyond decision 202's single muting rule: the context is also dimmed towards the panel down to
+ * `CUT_MAP_CONTEXT_MAX_Y`, hue kept, so the heart reads first (the pericardium keeps its bright line). The offline
+ * slice maps keep the full colours.
  */
 export const CUT_MAP_RGB: Partial<Record<Structure, Rgb>> = Object.fromEntries(
-  Object.entries(STRUCTURE_RGB).map(([k, c]) => [k, muted(c)]),
+  Object.entries(STRUCTURE_RGB).map(([k, c]) => {
+    const m = muted(c);
+    return [k, (CUT_MAP_CONTEXT as readonly number[]).includes(Number(k)) ? dimmedTo(m, CUT_MAP_CONTEXT_MAX_Y) : m];
+  }),
 );
 
 export const CUT_AIR_SHADOW = 255;
-export const CUT_AIR_SHADOW_RGB: Rgb = [31, 43, 54];
+/**
+ * The samples hidden behind air: a flat dark neutral grey, darker than the unnamed tissue and without the blue cast it
+ * had, which read as right-heart blood. The segment map paints them in the same colour.
+ */
+export const CUT_AIR_SHADOW_RGB: Rgb = [18, 18, 18];
+
+/** First sample of the ray `[base, end)` hidden behind its air interface (`end` when none). */
+function airShadowStart(acquired: Uint8Array, base: number, end: number): number {
+  let firstAir = end;
+  while (firstAir > base && acquired[firstAir - 1] === Structure.Lung) firstAir--;
+  if (firstAir > base && acquired[firstAir - 1] === Structure.Stomach) firstAir--;
+  return firstAir + 1 < end ? firstAir + 1 : end;
+}
 
 /** The marcher fills each ray behind its first air interface with Lung (including
  * rays that enter gastric air). Only the first sample names an acquired surface.
@@ -46,18 +88,105 @@ export function sectionStructures(
   section.set(acquired);
   for (let base = 0; base < acquired.length; base += samples) {
     const end = base + samples;
-    let firstAir = end;
-    while (firstAir > base && acquired[firstAir - 1] === Structure.Lung) firstAir--;
-    if (firstAir > base && acquired[firstAir - 1] === Structure.Stomach) firstAir--;
-    if (firstAir + 1 < end) section.fill(CUT_AIR_SHADOW, firstAir + 1, end);
+    const shadow = airShadowStart(acquired, base, end);
+    if (shadow < end) section.fill(CUT_AIR_SHADOW, shadow, end);
   }
   return section;
+}
+
+/** `sectionStructures(acquired, samples)[k]` for one sample, reading only its ray (the image's pointer asks per move). */
+export function sectionStructureAt(acquired: Uint8Array, samples: number, k: number): number {
+  const base = k - (k % samples);
+  return k >= airShadowStart(acquired, base, base + samples) ? CUT_AIR_SHADOW : (acquired[k] ?? 0);
+}
+
+const isBone = (id: number): boolean =>
+  id === Structure.Rib || id === Structure.Sternum || id === Structure.Spine;
+/**
+ * Bone samples a ray must cross before what lies behind it is marked as in its shadow. A ray that only grazes a rib
+ * (one sample, as the suprasternal arch's lines do) barely darkens the image, and marking it would overstate.
+ */
+export const BONE_SHADOW_MIN_SAMPLES = 2;
+
+/**
+ * The samples behind bone (display only): for each sample, the first rib (costal cartilage included), sternum or
+ * spine its ray crossed, once the ray has crossed at least `BONE_SHADOW_MIN_SAMPLES` bone samples; 0 elsewhere, on
+ * the bone itself and on the samples hidden behind air. The image is dark there because bone reflects and absorbs
+ * the beam, so the map dims the same samples: the learner sees a rib in the way, not a missing heart. Works on the
+ * acquired structure map or on `sectionStructures` of it (the marks agree outside the air shadow).
+ */
+export function boneShadow(
+  structure: Uint8Array,
+  samples: number,
+  out: Uint8Array = new Uint8Array(structure.length),
+): Uint8Array {
+  out.fill(0);
+  for (let base = 0; base < structure.length; base += samples) {
+    let first = 0,
+      crossed = 0;
+    for (let k = base; k < base + samples; k++) {
+      const id = structure[k]!;
+      if (isBone(id)) {
+        if (!crossed) first = id;
+        crossed++;
+      } else if (crossed >= BONE_SHADOW_MIN_SAMPLES && id !== CUT_AIR_SHADOW) out[k] = first;
+    }
+  }
+  return out;
+}
+
+/** `boneShadow(structure, samples)[k]` for one sample, reading only its ray up to it (the image's pointer asks per move). */
+export function boneShadowAt(structure: Uint8Array, samples: number, k: number): number {
+  const id = structure[k] ?? 0;
+  if (isBone(id) || id === CUT_AIR_SHADOW) return 0;
+  let first = 0,
+    crossed = 0;
+  for (let j = k - (k % samples); j < k; j++) {
+    const b = structure[j]!;
+    if (!isBone(b)) continue;
+    if (!crossed) first = b;
+    crossed++;
+  }
+  return crossed >= BONE_SHADOW_MIN_SAMPLES ? first : 0;
+}
+
+/** The hover line's name of a structure, saying which bone shadows it there (`bone` from `boneShadow`, 0 for none). */
+export function cutMapHoverText(name: string, bone: number): string {
+  if (!name) return '';
+  if (bone === Structure.Rib) return `${name} · sombra costal`;
+  if (bone === Structure.Sternum) return `${name} · sombra esternal`;
+  if (bone === Structure.Spine) return `${name} · sombra vertebral`;
+  return name;
 }
 
 function muted([r, g, b]: Rgb): Rgb {
   const lum = 0.299 * r + 0.587 * g + 0.114 * b;
   const mix = (v: number, ink: number) => Math.round((v * 0.75 + lum * 0.25) * 0.88 + ink * 0.12);
   return [mix(r, INK_RGB[0]), mix(g, INK_RGB[1]), mix(b, INK_RGB[2])];
+}
+
+/** WCAG relative luminance of an sRGB colour. */
+export function relativeLuminance([r, g, b]: Rgb): number {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/** The colour moved straight towards the panel ink until its luminance is at most `maxY` (unchanged when already). */
+function dimmedTo(c: Rgb, maxY: number): Rgb {
+  if (relativeLuminance(c) <= maxY) return c;
+  const toward = (i: 0 | 1 | 2, t: number) => Math.round(INK_RGB[i] + (c[i] - INK_RGB[i]) * t);
+  const at = (t: number): Rgb => [toward(0, t), toward(1, t), toward(2, t)];
+  let lo = 0,
+    hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const t = (lo + hi) / 2;
+    if (relativeLuminance(at(t)) <= maxY) lo = t;
+    else hi = t;
+  }
+  return at(lo);
 }
 
 /** Polar index of the sample nearest to each pixel (−1 outside the sector). */
@@ -101,6 +230,9 @@ export interface RegionStat {
   /** Vertical extent of the region (rows). */
   minY: number;
   maxY: number;
+  /** Horizontal extent of the region (columns), when counted: `placeLabels` then also tries a third of it left and right. */
+  minX?: number;
+  maxX?: number;
 }
 
 /**
@@ -118,17 +250,22 @@ export function computeStructureStats(
   const sy = new Float64Array(256);
   const minY = new Int32Array(256).fill(0x7fffffff);
   const maxY = new Int32Array(256).fill(-1);
+  const minX = new Int32Array(256).fill(0x7fffffff);
+  const maxX = new Int32Array(256).fill(-1);
   for (let i = 0; i < n; i++) {
     const k = lut[i]!;
     if (k < 0) continue;
     const id = structure[k] ?? 0;
     if (id === 0) continue;
     const y = (i / width) | 0;
+    const x = i - y * width;
     count[id]! += 1;
-    sx[id]! += i % width;
+    sx[id]! += x;
     sy[id]! += y;
     if (y < minY[id]!) minY[id] = y;
     if (y > maxY[id]!) maxY[id] = y;
+    if (x < minX[id]!) minX[id] = x;
+    if (x > maxX[id]!) maxX[id] = x;
   }
   const stats: RegionStat[] = [];
   for (let id = 1; id < 256; id++) {
@@ -141,6 +278,8 @@ export function computeStructureStats(
         cy: sy[id]! / c,
         minY: minY[id]!,
         maxY: maxY[id]!,
+        minX: minX[id]!,
+        maxX: maxX[id]!,
       });
     }
   }
@@ -167,9 +306,22 @@ const CUT_MAP_FILL = Array.from({ length: 256 }, (_, id) =>
     : CUT_MAP_RGB[CONTINUOUS_FILL[id as Structure] ?? id as Structure] ?? NONE_RGB,
 );
 
+/**
+ * How far a sample behind bone (`boneShadow`) moves toward the air-shadow grey: the structure stays recognisable by its
+ * hue, but reads as darkened, as on the image. The segment map dims by the same amount.
+ */
+export const BONE_SHADOW_DIM = 0.45;
+export const dimBehindBone = (c: Rgb): Rgb => [
+  Math.round(c[0] + (CUT_AIR_SHADOW_RGB[0] - c[0]) * BONE_SHADOW_DIM),
+  Math.round(c[1] + (CUT_AIR_SHADOW_RGB[1] - c[1]) * BONE_SHADOW_DIM),
+  Math.round(c[2] + (CUT_AIR_SHADOW_RGB[2] - c[2]) * BONE_SHADOW_DIM),
+];
+const CUT_MAP_SHADOW_FILL = CUT_MAP_FILL.map((c, id) => (id === CUT_AIR_SHADOW ? c : dimBehindBone(c)));
+
 /** The drawing samples four positions per output pixel. A valve can cross a pixel
  * without covering its centre. Area averaging preserves that contribution without
  * assigning the underlying sample to a different structure or discarding thin tissue.
+ * With a `shadow` mask (`boneShadow`) the samples behind bone take the dimmed fill.
  */
 export class CutMapPainter {
   private readonly coverage: Int32Array;
@@ -191,10 +343,12 @@ export class CutMapPainter {
     rgba: Uint8ClampedArray,
     structure: Uint8Array,
     hovered: number | null,
+    shadow: Uint8Array | null = null,
   ): void {
     const { width, height } = this.mapping;
     const stride = this.rasterWidth;
     const lut = this.coverage;
+    const fill = (k: number) => (shadow && k >= 0 && shadow[k] ? CUT_MAP_SHADOW_FILL : CUT_MAP_FILL);
     for (let y = 0; y < height; y++) {
       let top = y * stride * 2;
       let o = y * width * 4;
@@ -217,13 +371,19 @@ export class CutMapPainter {
           rgba[o + 2] = ACCENT_RGB[2];
           continue;
         }
-        const ca = CUT_MAP_FILL[ia];
-        const cb = CUT_MAP_FILL[ib];
-        const cc = CUT_MAP_FILL[ic];
-        const cd = CUT_MAP_FILL[id];
+        const fa = fill(a),
+          fb = fill(b),
+          fc = fill(c),
+          fd = fill(d);
+        const ca = fa[ia];
+        const cb = fb[ib];
+        const cc = fc[ic];
+        const cd = fd[id];
+        // the edge of a bone shadow inside one structure is averaged like the edge between two structures
+        const blend = mixed || fa !== fb || fa !== fc || fa !== fd;
         const lit = hovered !== null && ia === hovered;
         for (let channel = 0; channel < 3; channel++) {
-          const v = mixed
+          const v = blend
             ? ((ca?.[channel] ?? 0) + (cb?.[channel] ?? 0) + (cc?.[channel] ?? 0) + (cd?.[channel] ?? 0)) / alpha
             : ca![channel]!;
           rgba[o + channel] = lit ? v + (255 - v) * 0.28 : v;
@@ -233,6 +393,24 @@ export class CutMapPainter {
   }
 }
 
+/**
+ * Structures the image pills name and the cut map does not: the LV wall subdivisions, which the map fills as one
+ * myocardium (`CONTINUOUS_FILL`), so a name marked a boundary it does not draw («pared lateral» on the PLAX
+ * inferolateral wall), and context outside the chambers. The hover line and the segment layer still name them.
+ */
+const UNNAMED_ON_MAP = new Set<Structure>([
+  Structure.LvWallLateral,
+  Structure.LvWallAnterior,
+  Structure.LvWallInferior,
+  Structure.Diaphragm,
+  Structure.LaAppendage,
+]);
+
+/** The name the cut map writes over a structure: the image pill's short name, or none. */
+export function cutMapLabel(id: Structure): string | undefined {
+  return UNNAMED_ON_MAP.has(id) ? undefined : IMAGE_ANATOMY_LABELS[id];
+}
+
 export interface CutMapLabel {
   id: Structure;
   text: string;
@@ -240,13 +418,44 @@ export interface CutMapLabel {
   y: number;
 }
 
+/** The four chambers, named before anything else. */
+const CHAMBERS = new Set<Structure>([Structure.LvCavity, Structure.RvCavity, Structure.LaCavity, Structure.RaCavity]);
+/** The rest of the blood the view is about, named next: the outflow tracts, the great vessels and caval veins, the effusion. */
+const NAMED_FIRST = new Set<Structure>([
+  Structure.Lvot,
+  Structure.Rvot,
+  Structure.AorticRoot,
+  Structure.AscendingAorta,
+  Structure.AorticArch,
+  Structure.DescendingAorta,
+  Structure.PulmonaryArtery,
+  Structure.Ivc,
+  Structure.Svc,
+  Structure.PericardialEffusion,
+]);
+
+/**
+ * The order in which the cut map names its regions (lower first; `placeLabels` breaks ties by size): the chambers, then
+ * the outflow tracts, great vessels and effusion, then the walls, apex, valves, papillary muscles and the other named
+ * structures, then the pericardium, and the liver last. On the narrow map a large liver or a long «Pericardio» took the
+ * place of the chamber the view is about («VI» in PSAX-MV, «VD» in subcostal 4C, «Ápex» in A2C), and in the tamponade
+ * mitral short axis, taken from the PLAX space, the effusion, the IVC and the descending aorta took the systolic LV's.
+ */
+export function cutMapLabelRank(id: Structure): number {
+  if (id === Structure.Liver) return 4;
+  if (id === Structure.Pericardium) return 3;
+  if (CHAMBERS.has(id)) return 0;
+  return NAMED_FIRST.has(id) ? 1 : 2;
+}
+
 /**
  * Labels of the regions large enough to name, each on a pixel of its own region (the centroid of a curved
- * wall falls in the cavity), largest first, and none over another label: a label that would cover one
- * already placed slides along its region (a third of the region's height up or down) before giving up.
+ * wall falls in the cavity), in order of `rank` and largest first within a rank (by size alone without one), and none
+ * over another label: a label that would cover one already placed slides along its region (a third of the region's
+ * height up or down, then a third of its width left or right when the stats carry it) before giving up.
  * Regions labelled last time keep their label down to half the size threshold, so a wall that breathes
  * around the threshold does not blink. `ids` is the per-sample id the regions were counted on (the structure map, or
- * the LV segments of `segmentMap.ts`) and `labelOf` names an id (the structure's short name by default).
+ * the LV segments of `segmentMap.ts`) and `labelOf` names an id (`cutMapLabel` by default).
  */
 export function placeLabels(
   stats: RegionStat[],
@@ -256,22 +465,39 @@ export function placeLabels(
   minPixels: number,
   measure: (text: string) => { w: number; h: number },
   keep: ReadonlySet<number> = new Set(),
-  labelOf: (id: Structure) => string | undefined = (id) => CUT_MAP_LABELS[id],
+  labelOf: (id: Structure) => string | undefined = cutMapLabel,
+  rank?: (id: Structure) => number,
 ): CutMapLabel[] {
   const wanted = stats
     .filter(
       (s) => s.count >= (keep.has(s.id) ? minPixels / 2 : minPixels) && labelOf(s.id) !== undefined,
     )
-    .sort((a, b) => b.count - a.count);
+    .sort((a, b) => (rank ? rank(a.id) - rank(b.id) : 0) || b.count - a.count);
   if (!wanted.length) return [];
   // one pass over the map: for every wanted region, the pixels nearest to its centroid and to the centroid
-  // shifted a third of the region's height up and down (the fallbacks when the first spot is taken)
+  // shifted a third of the region's height up and down, and of its width left and right (the fallbacks when the
+  // first spot is taken)
   const anchors = new Map<number, { ax: number; ay: number; d: number; x: number; y: number }[]>();
   for (const s of wanted) {
     const dy = (s.maxY - s.minY) / 3;
+    const offsets: [number, number][] = [
+      [0, 0],
+      [0, -dy],
+      [0, dy],
+    ];
+    if (s.minX !== undefined && s.maxX !== undefined) {
+      const dx = (s.maxX - s.minX) / 3;
+      offsets.push([-dx, 0], [dx, 0]);
+    }
     anchors.set(
       s.id,
-      [0, -dy, dy].map((o) => ({ ax: s.cx, ay: s.cy + o, d: Infinity, x: s.cx, y: s.cy + o })),
+      offsets.map(([ox, oy]) => ({
+        ax: s.cx + ox,
+        ay: s.cy + oy,
+        d: Infinity,
+        x: s.cx + ox,
+        y: s.cy + oy,
+      })),
     );
   }
   const n = lut.length;
@@ -385,6 +611,264 @@ export function labelsOnCurrentSection(
     if (anchor) placed.push(anchor);
   }
   return withoutOverlaps(placed, measure);
+}
+
+export interface MapPoint {
+  x: number;
+  y: number;
+}
+
+export interface MapSegment {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/**
+ * The acquisition controls the beam marks are drawn from: the displayed frame's, never the live console's. The probe's
+ * skin position says whether the window is apical (the gate's name of an LV wall subdivision).
+ */
+export type BeamAcquisition = Pick<
+  FrameAcquisition,
+  'modality' | 'cursorThetaRad' | 'gateDepthCm' | 'spectral' | 'color'
+> & { probe?: Pick<FrameAcquisition['probe'], 'u' | 'v'> };
+
+/** A name drawn on the map beside a mark, centred at `x, y` (map pixels). */
+export interface MapTag {
+  text: string;
+  x: number;
+  y: number;
+}
+
+/**
+ * The marks the image overlay draws on the beam, placed on the cut map: where the M-mode or Doppler cursor runs, where
+ * the PW/TDI sample volume sits, where the colour box lies and which side the probe index points to, so the learner
+ * sees which structure they fall on. Map pixels, from the map's own `SectorMapping`.
+ */
+export interface BeamMarks {
+  /** The probe-index dot beside the apex, on the side the image puts it. */
+  dot: MapPoint;
+  /** The strip cursor from 0.3 cm to the bottom of the sector (M-mode, CMM, PW, CW, TDI), as on the image. */
+  line: (MapSegment & { kind: 'm-mode' | 'spectral' }) | null;
+  /** The PW/TDI sample volume: one bar across the beam at each end. CW has none: it integrates the whole line. */
+  gate: MapSegment[];
+  /** The colour box outline, closed (the last point repeats the first). Colour mode only, as on the image. */
+  box: MapPoint[] | null;
+  /**
+   * The short name of the structure the PW/TDI sample volume is in, beside the gate (`gateTagText`), when the gate is
+   * known and the structure has one. Null otherwise.
+   */
+  tag: MapTag | null;
+}
+
+/**
+ * Half-length of a gate bar across the beam. The usual 0.4 cm gate is ~5 px along the beam on the map, so bars wider
+ * than that read as a gate and not as a dot.
+ */
+export const GATE_BAR_HALF_PX = 5;
+/** Clear space between the end of a gate bar and the box of the gate's name. */
+const GATE_TAG_GAP_PX = 3;
+/** Points per arc of the colour box outline (the image's `drawArcBox` uses as many). */
+const BOX_ARC_STEPS = 16;
+
+/** The LV wall subdivisions: the map fills them as one myocardium and names one only at an apical TDI site. */
+const LV_WALL_SUBDIVISIONS = new Set<number>([
+  Structure.LvWallLateral,
+  Structure.LvWallAnterior,
+  Structure.LvWallInferior,
+]);
+
+/**
+ * The structure the PW/TDI sample volume is in, read as the technique check reads it, so the name beside the gate never
+ * contradicts the verdict of a measurement: in PW, the subannular blood of the ejection peak when the gate has forward
+ * systolic flow (the LVOT check reads that one, and a gate at the LVOT reads «TSVI» even when the annulus carries the
+ * valve past it at peak flow); otherwise the structure at the gate at peak flow over the cycle (stable through the beat),
+ * then the one on the displayed frame.
+ */
+export function gateStructure(modality: BeamAcquisition['modality'], gate: GateInfo): number {
+  const ejection = modality === 'pw' ? gate.pwEjection?.structure : undefined;
+  if (ejection !== undefined && ejection !== Structure.None) return ejection;
+  return gate.peakFlowStructure ?? gate.structure;
+}
+
+/**
+ * The name written beside the PW/TDI gate: the image pill's short name of `gateStructure`, or null when it has none.
+ * An LV wall subdivision («P. lat») is named only from an apical window, where it is the TDI site: the map does not
+ * draw the subdivisions, and on a PLAX the inferolateral wall was named «pared lateral».
+ */
+export function gateTagText(acq: BeamAcquisition, gate: GateInfo): string | null {
+  if (!MODALITIES[acq.modality]?.gate) return null;
+  const id = gateStructure(acq.modality, gate);
+  if (LV_WALL_SUBDIVISIONS.has(id) && !(acq.probe && windowFromSkin(acq.probe.u, acq.probe.v) === 'apical'))
+    return null;
+  return IMAGE_ANATOMY_LABELS[id as Structure] ?? null;
+}
+
+/** The box of the map's 11 px labels, roughly, for callers without a canvas (`CutMapView` measures the real one). */
+const roughLabelBox = (text: string) => ({ w: text.length * 6.2 + 5, h: 17 });
+
+/**
+ * The beam marks of the displayed frame on the map. With the frame's `gate`, the PW/TDI sample volume is named
+ * (`tag`): beside the gate, across the beam (along the bars) so it never sits on the cursor line, toward the side of
+ * the canvas with more room, and inside the canvas. `measure` gives the box of a label in the map's label font.
+ */
+export function beamMarks(
+  m: SectorMapping,
+  acq: BeamAcquisition | undefined,
+  gate: GateInfo | null = null,
+  measure: (text: string) => { w: number; h: number } = roughLabelBox,
+): BeamMarks {
+  const marks: BeamMarks = { dot: orientationMarker(m), line: null, gate: [], box: null, tag: null };
+  if (!acq) return marks;
+  const mode = MODALITIES[acq.modality];
+  if (!mode) return marks;
+  const th = acq.cursorThetaRad;
+  if (mode.strip && Number.isFinite(th)) {
+    const a = polarToPixel(m, 0.3, th);
+    const b = polarToPixel(m, m.depthCm, th);
+    marks.line = { x0: a.x, y0: a.y, x1: b.x, y1: b.y, kind: mode.strip };
+    const half = acq.spectral.gateLengthCm / 2;
+    if (mode.gate && Number.isFinite(acq.gateDepthCm) && Number.isFinite(half)) {
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const ux = -(b.y - a.y) / len;
+      const uy = (b.x - a.x) / len;
+      const nx = ux * GATE_BAR_HALF_PX;
+      const ny = uy * GATE_BAR_HALF_PX;
+      for (const r of [acq.gateDepthCm - half, acq.gateDepthCm + half]) {
+        const g = polarToPixel(m, r, th);
+        marks.gate.push({ x0: g.x - nx, y0: g.y - ny, x1: g.x + nx, y1: g.y + ny });
+      }
+      const text = gate ? gateTagText(acq, gate) : null;
+      if (text) marks.tag = gateTag(m, polarToPixel(m, acq.gateDepthCm, th), ux, uy, text, measure(text));
+    }
+  } else if (mode.colorField && !mode.strip) {
+    const { boxThetaMinRad: t0, boxThetaMaxRad: t1, boxRMinCm: r0, boxRMaxCm: r1 } = acq.color;
+    if ([t0, t1, r0, r1].every(Number.isFinite)) {
+      const box: MapPoint[] = [];
+      for (let i = 0; i <= BOX_ARC_STEPS; i++)
+        box.push(polarToPixel(m, r0, t0 + ((t1 - t0) * i) / BOX_ARC_STEPS));
+      for (let i = BOX_ARC_STEPS; i >= 0; i--)
+        box.push(polarToPixel(m, r1, t0 + ((t1 - t0) * i) / BOX_ARC_STEPS));
+      box.push(box[0]!);
+      marks.box = box;
+    }
+  }
+  return marks;
+}
+
+/**
+ * Where the gate's name goes: from the gate centre `c` along the bar direction `(ux, uy)` (unit, across the beam), far
+ * enough that its box clears the bar's end, toward whichever side has more canvas, then kept inside the canvas.
+ */
+function gateTag(
+  m: SectorMapping,
+  c: MapPoint,
+  ux: number,
+  uy: number,
+  text: string,
+  box: { w: number; h: number },
+): MapTag {
+  // how far the canvas reaches from the gate centre along ±u
+  const room = (s: number): number => {
+    const dx = s * ux,
+      dy = s * uy;
+    const tx = dx > 1e-9 ? (m.width - c.x) / dx : dx < -1e-9 ? -c.x / dx : Infinity;
+    const ty = dy > 1e-9 ? (m.height - c.y) / dy : dy < -1e-9 ? -c.y / dy : Infinity;
+    return Math.min(tx, ty);
+  };
+  const side = room(1) >= room(-1) ? 1 : -1;
+  // the box's half-extent along u, so the whole box clears the bar
+  const reach = GATE_BAR_HALF_PX + GATE_TAG_GAP_PX + (box.w / 2) * Math.abs(ux) + (box.h / 2) * Math.abs(uy);
+  const clamp = (v: number, lo: number, hi: number) => (lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, v)));
+  return {
+    text,
+    x: clamp(c.x + side * ux * reach, box.w / 2, m.width - box.w / 2),
+    y: clamp(c.y + side * uy * reach, box.h / 2, m.height - box.h / 2),
+  };
+}
+
+/** The labels that leave `tag` clear: the gate's name goes first, and a structure name it would cover is dropped. */
+export function labelsClearOf<T extends MapTag>(
+  labels: readonly T[],
+  tag: MapTag | null,
+  measure: (text: string) => { w: number; h: number },
+): T[] {
+  if (!tag) return [...labels];
+  return withoutOverlaps<MapTag>([tag, ...labels], measure).slice(1) as T[];
+}
+
+/**
+ * The corners of the image's visible window (its sector canvas, `0..width × 0..height`) on the cut map, clockwise from
+ * the top left of the image. The image and the map draw the same plane from the same apex, so one is the other scaled
+ * about the apex by the ratio of their px/cm (mirrored if only one of them is inverted).
+ */
+export function imageWindowOnMap(image: SectorMapping, map: SectorMapping): MapPoint[] {
+  const s = map.pxPerCm / image.pxPerCm;
+  const sx = image.invertLR === map.invertLR ? s : -s;
+  const at = (x: number, y: number): MapPoint => ({
+    x: map.apexX + (x - image.apexX) * sx,
+    y: map.apexY + (y - image.apexY) * s,
+  });
+  return [at(0, 0), at(image.width, 0), at(image.width, image.height), at(0, image.height)];
+}
+
+/** Points per arc of the sector polygon the zoom window is clipped to. */
+const SECTOR_ARC_STEPS = 32;
+
+/**
+ * The zoomed image's window on the cut map, clipped to the sector and closed (the last point repeats the first), or null
+ * when the image shows the whole sector (zoom 1): the map always draws the full sector with the probe at its apex, and
+ * this outline says which part of it the zoomed image shows.
+ */
+export function zoomWindowOutline(image: SectorMapping, map: SectorMapping): MapPoint[] | null {
+  const win = imageWindowOnMap(image, map);
+  const x0 = Math.min(win[0]!.x, win[1]!.x),
+    x1 = Math.max(win[0]!.x, win[1]!.x),
+    y0 = win[0]!.y,
+    y1 = win[2]!.y;
+  const half = map.sectorRad / 2;
+  const sector: MapPoint[] = [{ x: map.apexX, y: map.apexY }];
+  for (let i = 0; i <= SECTOR_ARC_STEPS; i++)
+    sector.push(polarToPixel(map, map.depthCm, -half + (map.sectorRad * i) / SECTOR_ARC_STEPS));
+  const eps = 0.5;
+  if (sector.every((p) => p.x >= x0 - eps && p.x <= x1 + eps && p.y >= y0 - eps && p.y <= y1 + eps))
+    return null;
+  const out = clipConvex(win, sector);
+  if (out.length < 3) return null;
+  out.push(out[0]!);
+  return out;
+}
+
+/** Sutherland–Hodgman: the part of the polygon `subject` inside the convex polygon `clip` (either winding). */
+function clipConvex(subject: MapPoint[], clip: MapPoint[]): MapPoint[] {
+  let area = 0;
+  for (let i = 0; i < clip.length; i++) {
+    const a = clip[i]!,
+      b = clip[(i + 1) % clip.length]!;
+    area += a.x * b.y - b.x * a.y;
+  }
+  const sign = area < 0 ? -1 : 1;
+  let out = subject;
+  for (let i = 0; i < clip.length && out.length; i++) {
+    const a = clip[i]!,
+      b = clip[(i + 1) % clip.length]!;
+    const side = (p: MapPoint) => sign * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+    const input = out;
+    out = [];
+    for (let j = 0; j < input.length; j++) {
+      const p = input[j]!,
+        q = input[(j + 1) % input.length]!;
+      const sp = side(p),
+        sq = side(q);
+      if (sp >= 0) out.push(p);
+      if (sp >= 0 !== sq >= 0) {
+        const t = sp / (sp - sq);
+        out.push({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+      }
+    }
+  }
+  return out;
 }
 
 /**

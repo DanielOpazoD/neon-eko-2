@@ -386,8 +386,9 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales: marca el pico de la onda E.',
-    truth: (t) => t.mitral.ePeakMps,
+      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales: marca el pico de la onda E en espiración.',
+    // end-expiratory E (ASE): in free breathing the mean of all beats failed a correct expiratory E in tamponade (−18 %)
+    truth: (t) => t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps,
     tolerancePct: 8,
     referenceIds: ['ase-eacvi-diastolic-2016'],
     group: 'diastole',
@@ -495,6 +496,32 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     instruction: 'A4C, Doppler tisular en el anillo mitral lateral: marca el pico de e′.',
     truth: (t) => t.mitral.ePrimeLateralCmps,
     tolerancePct: 12,
+    referenceIds: ['ase-eacvi-diastolic-2016'],
+    group: 'diastole',
+  },
+  {
+    id: 'cmm-vp',
+    label: 'Velocidad de propagación (Vp)',
+    shortLabel: 'Vp',
+    kind: 'velocity',
+    units: 'cm/s',
+    // the two-click M-mode caliper of TAPSE, read as the slope of the aliasing front (depth over time), as PHT reuses
+    // the slope tool (measurementTools.ts)
+    tool: 'tapse',
+    modalities: ['cmm'],
+    views: ['a4c'],
+    phase: 'early-diastole',
+    placement: {
+      structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
+      label: 'cursor de Modo M color a lo largo del llenado mitral',
+    },
+    instruction:
+      'Modo M color en A4C alineado con el llenado mitral, barrido 100 mm/s. Baja la escala hasta ver el borde de aliasing y marca su pendiente: clic en el plano mitral y clic unos 4 cm hacia el ápex.',
+    truth: (t) => t.mitral.vpCmps,
+    // the slope depends on the isovelocity the learner follows: on a beat with the M-mode line cache full, two clicks
+    // from the mitral plane to 4 cm read about +10 % at half E (normal and HFrEF), the normal front -1 % at 0.6·E and
+    // +32 % at 0.4·E
+    tolerancePct: 25,
     referenceIds: ['ase-eacvi-diastolic-2016'],
     group: 'diastole',
   },

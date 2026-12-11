@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { loadCaseById } from '@/cases';
+import { IMAGE_ANATOMY_LABELS } from '@/simulator/anatomy/structurePalette';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { labelsOnCurrentSection } from './cutMap';
+import { baseInput } from '@/simulator/core/baseInput';
+import type { SimOutput } from '@/simulator/core/protocol';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
+import {
+  beamMarks,
+  computeStructureStats,
+  cutMapLabel,
+  cutMapLabelRank,
+  labelsOnCurrentSection,
+  nearestSampleLut,
+  placeLabels,
+  sectionStructures,
+} from './cutMap';
+import { SegmentAnchors } from './segmentAnchors';
 
 test('stabilized labels stay on the actual structure in each frame', () => {
   const width = 41;
@@ -22,4 +38,213 @@ test('stabilized labels stay on the actual structure in each frame', () => {
   ids.fill(Structure.LaCavity);
   ids[3 * width + fixed.x] = fixed.id;
   assert.deepEqual(place(), [], 'the label cannot be displaced outside its own structure');
+});
+
+/** Context around the heart the map draws but never names: fat, mediastinum, bone, air, wall and branch vessels. */
+const CONTEXT = [
+  Structure.PericardialFat,
+  Structure.EpicardialFat,
+  Structure.PosteriorMediastinum,
+  Structure.SuperiorMediastinum,
+  Structure.Esophagus,
+  Structure.Rib,
+  Structure.Sternum,
+  Structure.Spine,
+  Structure.Lung,
+  Structure.Stomach,
+  Structure.ChestWall,
+  Structure.RaAppendage,
+  Structure.BrachiocephalicArtery,
+  Structure.LeftCommonCarotid,
+  Structure.LeftSubclavian,
+];
+/** Named on the image pills but not on the map, which fills the LV walls as one myocardium. */
+const UNNAMED_ON_MAP = [
+  Structure.LvWallLateral,
+  Structure.LvWallAnterior,
+  Structure.LvWallInferior,
+  Structure.Diaphragm,
+  Structure.LaAppendage,
+];
+
+test('the cut map writes the image pills\' short names and leaves the wall subdivisions and context unnamed', () => {
+  for (const id of [...CONTEXT, ...UNNAMED_ON_MAP])
+    assert.equal(cutMapLabel(id), undefined, `structure ${id} is not named on the map`);
+  for (let id = 1; id < 256; id++) {
+    const text = cutMapLabel(id as Structure);
+    if (text === undefined) continue;
+    assert.equal(text, IMAGE_ANATOMY_LABELS[id as Structure], 'one name per structure, as on the image');
+    assert.ok(text.length <= 10, `«${text}» is a console abbreviation`);
+  }
+  assert.equal(cutMapLabel(Structure.DescendingAorta), 'Ao desc');
+  assert.equal(cutMapLabel(Structure.MitralAnterior), 'VM ant');
+  assert.equal(cutMapLabel(Structure.MitralPosterior), 'VM post');
+  assert.equal(cutMapLabel(Structure.PapillaryMuscle), 'MP');
+  assert.equal(cutMapLabel(Structure.InteratrialSeptum), 'TIA');
+});
+
+test('no canonical view names a wall subdivision or the context around the heart on the cut map', () => {
+  const views = [
+    'plax', 'psax-av', 'psax-mv', 'psax-pm', 'a4c', 'a5c', 'a2c', 'a3c',
+    'subcostal-4c', 'subcostal-ivc', 'suprasternal-arch', 'rv-focused',
+  ];
+  // the map's size in the navigator split, and 11 px labels measured at ~6.2 px a character
+  const W = 295;
+  const H = 215;
+  const measure = (t: string) => ({ w: t.length * 6.2 + 5, h: 17 });
+  const noise = new Set<number>([...CONTEXT, ...UNNAMED_ON_MAP]);
+  const live = baseInput();
+  const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
+  try {
+    for (const viewId of views) {
+      const preset = core.request({ kind: 'canonicalControl', viewId });
+      assert.ok(preset?.kind === 'canonicalControl');
+      core.setInput({ ...live, probe: preset.control });
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 12 && !out?.structure.length; i++) {
+        const o = core.step(1 / 30);
+        if (o) {
+          out = o;
+          core.recycle(o.rgba);
+        }
+      }
+      assert.ok(out?.structure.length, `${viewId}: a frame with its structure map`);
+      const p = out.polar;
+      const section = sectionStructures(out.structure, p.samples);
+      const m = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 9 }, W, H, false, 1);
+      const lut = nearestSampleLut(p, m);
+      const labels = placeLabels(
+        computeStructureStats(lut, section, W), lut, section, W, Math.max(60, 0.004 * W * H), measure,
+      );
+      assert.ok(labels.length >= 3, `${viewId}: the chambers are named (${labels.map((l) => l.text).join(', ')})`);
+      for (const l of labels) {
+        assert.ok(!noise.has(l.id), `${viewId}: «${l.text}» is context, not a landmark`);
+        assert.equal(l.text, IMAGE_ANATOMY_LABELS[l.id]);
+      }
+    }
+  } finally {
+    core.dispose();
+  }
+});
+
+const CANONICAL = [
+  'plax', 'psax-av', 'psax-mv', 'psax-pm', 'a4c', 'a5c', 'a2c', 'a3c',
+  'subcostal-4c', 'subcostal-ivc', 'suprasternal-arch', 'rv-focused',
+] as const;
+/** 11 px labels at ~6.2 px a character, with the halo (`labelBox` in `CutMapView`). */
+const measure11 = (t: string) => ({ w: t.length * 6.2 + 5, h: 17 });
+
+/** A frame of the canonical view, with its structure map. */
+function canonicalFrame(core: SimulatorCore, live: ReturnType<typeof baseInput>, viewId: string, over = {}): SimOutput {
+  const preset = core.request({ kind: 'canonicalControl', viewId });
+  assert.ok(preset?.kind === 'canonicalControl');
+  core.setInput({ ...live, probe: preset.control, ...over });
+  let out: SimOutput | null = null;
+  for (let i = 0; i < 14; i++) {
+    const o = core.step(1 / 30);
+    if (o) {
+      if (out) core.recycle(out.rgba);
+      out = o;
+    }
+  }
+  assert.ok(out?.structure.length, `${viewId}: a frame with its structure map`);
+  return out;
+}
+
+/**
+ * The names the map shows on a frozen frame of `out` at `W × H`, as `CutMapView` draws them: placed in the map's rank,
+ * held by the anchors, then kept on their structure.
+ */
+function shownLabels(out: SimOutput, W: number, H: number) {
+  const p = out.polar;
+  const section = sectionStructures(out.structure, p.samples);
+  const m = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 0 }, W, H, false);
+  const lut = nearestSampleLut(p, m);
+  const stats = computeStructureStats(lut, section, W);
+  const minPixels = Math.max(60, 0.004 * W * H);
+  const anchors = new SegmentAnchors();
+  anchors.add(
+    'frozen',
+    { frameId: 1, timeS: 0, rrS: 1, frozen: true },
+    placeLabels(stats, lut, section, W, minPixels, measure11, undefined, undefined, cutMapLabelRank),
+    null,
+  );
+  const labels = labelsOnCurrentSection(anchors.view().labels, lut, section, W, m.pxPerCm, measure11);
+  return { labels, stats, minPixels, mapping: m };
+}
+
+const CHAMBERS = [Structure.LvCavity, Structure.RvCavity, Structure.LaCavity, Structure.RaCavity];
+/** What a glance at the map should always find named: chambers, outflow tracts, great vessels, septum, apex, effusion. */
+const MAIN = new Set<number>([
+  ...CHAMBERS, Structure.Lvot, Structure.Rvot, Structure.AorticRoot, Structure.AscendingAorta, Structure.AorticArch,
+  Structure.DescendingAorta, Structure.PulmonaryArtery, Structure.Ivc, Structure.Svc, Structure.LvWallSeptal,
+  Structure.LvApex, Structure.PericardialEffusion,
+]);
+
+test('the chambers are named before the wall, the pericardium and the liver on the narrow map', () => {
+  let wanted = 0,
+    named = 0;
+  for (const caseId of ['normal-excellent-window', 'pericardial-effusion-tamponade']) {
+    const live = baseInput();
+    const core = new SimulatorCore(loadCaseById(caseId), live);
+    try {
+      for (const viewId of CANONICAL) {
+        const out = canonicalFrame(core, live, viewId);
+        // the navigator split on a desktop and on a laptop
+        for (const [W, H] of [
+          [295, 215],
+          [248, 179],
+        ] as const) {
+          const { labels, stats, minPixels } = shownLabels(out, W, H);
+          const at = `${caseId} ${viewId} ${W}×${H}`;
+          const big = stats.filter((s) => s.count >= minPixels);
+          const has = (id: number) => labels.some((l) => l.id === id);
+          if (big.some((s) => s.id === Structure.LvCavity)) assert.ok(has(Structure.LvCavity), `${at}: «VI» named`);
+          const unnamedChamber = big.find((s) => CHAMBERS.includes(s.id) && !has(s.id));
+          assert.ok(
+            !(has(Structure.Liver) && unnamedChamber),
+            `${at}: «Hígado» named while «${cutMapLabel(unnamedChamber?.id ?? 0)}» is not`,
+          );
+          const main = big.filter((s) => MAIN.has(s.id));
+          wanted += main.length;
+          named += main.filter((s) => has(s.id)).length;
+        }
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+  assert.ok(named / wanted >= 0.88, `main structures named ${named}/${wanted}`);
+});
+
+test('the gate names its structure on the map in A5C (LVOT) and at the lateral annulus in A4C (TDI)', () => {
+  const live = baseInput();
+  const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
+  try {
+    for (const [viewId, target, text] of [
+      ['a5c', 'lvot', 'TSVI'],
+      ['a4c', 'tdi-lateral', 'P. lat'],
+    ] as const) {
+      canonicalFrame(core, live, viewId);
+      const res = core.request({ kind: 'autoDopplerTarget', target });
+      assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, `${viewId} ${target}: a target`);
+      const r = res.result;
+      const out = canonicalFrame(core, live, viewId, {
+        modality: r.modality,
+        cursorThetaRad: r.thetaRad,
+        gateDepthCm: r.rCm,
+      });
+      assert.ok(out.gate && out.acquisition, `${viewId}: the frame carries its gate and acquisition`);
+      const W = 295,
+        H = 215;
+      const { labels, mapping } = shownLabels(out, W, H);
+      const marks = beamMarks(mapping, out.acquisition, out.gate, measure11);
+      assert.equal(marks.tag?.text, text, `${viewId} ${target}`);
+      const { x, y } = marks.tag!;
+      assert.ok(x > 0 && x < W && y > 0 && y < H, 'on the map');
+      assert.ok(labels.length >= 3, 'the structure names are still there');
+    }
+  } finally {
+    core.dispose();
+  }
 });

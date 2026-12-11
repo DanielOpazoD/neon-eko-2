@@ -116,6 +116,8 @@ export class StripEngine {
   private stripMmode: Uint8ClampedArray | null = null;
   private stripCols = 0;
   private stripHead = 0;
+  /** The strip head when the sound last took its new columns (`takeNewColumns`). */
+  private heardHead = 0;
   private acquisitionId = 0;
   private headTimeS: number | undefined;
   private timeline = new StripTimeGrid();
@@ -178,6 +180,7 @@ export class StripEngine {
     this.acquisitionId++;
     this.headTimeS = undefined;
     this.stripHead = 0;
+    this.heardHead = 0;
     this.timeline.reset();
     this.stripKind = null;
     this.lastColumn = null;
@@ -199,6 +202,28 @@ export class StripEngine {
 
   get spectrumColumn(): Float32Array | null {
     return this.lastColumn;
+  }
+
+  /**
+   * The spectral columns written since the last call, oldest first, as views on the strip, and the column written just
+   * before them (null when none): what the Doppler sound strikes its valve clicks from (`stripClickStrike`), where it
+   * follows only the newest column of a frame, one in eight at 480 columns and 30 frames/s. None outside a spectral
+   * strip. A backlog (the main thread behind) is heard from its newest quarter of the strip, half a second at the
+   * default sweep whatever the strip's width: a frame brings about a sixtieth.
+   */
+  takeNewColumns(): { before: Float32Array | null; columns: Float32Array[] } {
+    const to = this.stripHead;
+    const from = Math.max(this.heardHead, to - Math.floor(this.stripCols / 4));
+    this.heardHead = to;
+    const data = this.stripSpectral;
+    const columns: Float32Array[] = [];
+    if (this.stripKind !== 'spectral' || !data || from >= to) return { before: null, columns };
+    const view = (head: number): Float32Array => {
+      const col = head % this.stripCols;
+      return data.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS);
+    };
+    for (let head = from; head < to; head++) columns.push(view(head));
+    return { before: from > 0 ? view(from - 1) : null, columns };
   }
 
   /**
@@ -291,9 +316,10 @@ export class StripEngine {
       this.headTimeS = undefined;
       this.stripKind = kind;
       this.velocityRanges = new Float32Array(kind === 'spectral' ? 2 * stripWidth : 0);
-      this.cwOrigins = inp.modality === 'cw' ? new Array<Float32Array | undefined>(stripWidth) : [];
+      this.cwOrigins = inp.modality === 'cw' || inp.modality === 'pw' ? new Array<Float32Array | undefined>(stripWidth) : [];
       this.stripCols = stripWidth;
       this.stripHead = 0;
+      this.heardHead = 0;
       this.stripSpectral =
         kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth) : null;
       this.stripDisplay = kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth) : null;
