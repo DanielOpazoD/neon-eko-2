@@ -2,6 +2,7 @@ import { formatAtrialSize } from '../format';
 import { examClosed } from '@/app/modePolicy';
 import { markerLabel, structureLabel, type ReviewMarker } from '@/app/review';
 import {
+  flowAngleBadgeOn,
   imageAnatomyLabelsOn,
   imageSegmentsOn,
   useSegmentOrientation,
@@ -9,7 +10,7 @@ import {
 } from '@/app/store';
 import { classifyDopplerAngle } from '@/education/technique';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
-import type { SimOutput } from '@/simulator/core/protocol';
+import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
@@ -18,11 +19,12 @@ import {
   isSpectralModality,
   isStripModality,
   MODALITIES,
+  modalityLabel,
 } from '@/simulator/renderer/modality';
 import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
 import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import { canvasFont } from '../canvasFonts';
-import { ecgLayoutOf, ecgTracePoints, ecgX } from '../ecgTrace';
+import { ecgLayoutOf, ecgTracePoints, ecgX, respirationTracePoints } from '../ecgTrace';
 import { drawColorBar } from './colorBarOverlay';
 import { drawGrayscaleBar } from './grayscaleBar';
 import { colorBoxCornerPixels, type ColorBoxHandleId } from './colorBoxHandles';
@@ -57,6 +59,23 @@ export function markerScreenPosition(
 
 /** The probe-index dot's place on a sector (shared with the cut map; kept exported here for existing importers). */
 export { orientationMarker };
+
+/**
+ * The line over the top-left of a Doppler or M-mode strip: the console's parameters only, with the mode named as the
+ * mode bar names it («PW  50 mm/s  PRF 6.1 kHz  WF 8 cm/s», «M  50 mm/s»). The 200 ms ticks, the velocity axis and the
+ * gate on the sector already show the time scale, the velocity scale and the gate depth.
+ */
+export function stripHeaderText(
+  strip: Pick<StripInfo, 'kind' | 'sweepSpeedMmPerS' | 'prfHz' | 'wallFilterMps' | 'hprfActive'>,
+  modality: string,
+): string {
+  const sweep = `${strip.sweepSpeedMmPerS ?? '—'} mm/s`;
+  if (strip.kind === 'm-mode') return `${modalityLabel(modality)}  ${sweep}`;
+  const tag = strip.hprfActive ? 'HPRF' : modalityLabel(modality);
+  const prf = strip.prfHz ? `  PRF ${(strip.prfHz / 1000).toFixed(1)} kHz` : '';
+  const wf = strip.wallFilterMps === undefined ? '—' : Math.round(strip.wallFilterMps * 100);
+  return `${tag}  ${sweep}${prf}  WF ${wf} cm/s`;
+}
 
 export interface SpectralAxisTick {
   valueMps: number;
@@ -437,6 +456,7 @@ export function drawOverlay(
     }
     ctx.restore();
     if (
+      flowAngleBadgeOn(st) &&
       isSpectralModality(modality) &&
       hud.gate &&
       hud.gate.flowPresent &&
@@ -499,15 +519,7 @@ export function drawOverlay(
       }
       ctx.textAlign = 'left';
       ctx.font = canvasFont(10.5, 'mono');
-      const scaleHalf = (strip.topValue - strip.bottomValue) / 2;
-      const wfText = strip.wallFilterMps === undefined ? '—' : Math.round(strip.wallFilterMps * 100);
-      const prfKhz = strip.prfHz ? `  PRF ${(strip.prfHz / 1000).toFixed(1)} kHz` : '';
-      const pulsedMeta =
-        strip.aliasing && strip.gateDepthCm !== undefined
-          ? `  ±${Math.round((strip.nyquistMps ?? scaleHalf) * 100)} cm/s${prfKhz}  gate ${strip.gateDepthCm.toFixed(1)} cm`
-          : `  ±${scaleHalf.toFixed(2)} m/s`;
-      const modeTag = strip.hprfActive ? 'HPRF' : modality.toUpperCase();
-      const headerText = `${modeTag}  ${strip.sweepSpeedMmPerS ?? '—'} mm/s (200 ms/div)${pulsedMeta}  WF ${wfText} cm/s`;
+      const headerText = stripHeaderText(strip, modality);
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(0,0,0,0.8)';
       ctx.strokeText(headerText, 6, strip.y + 8);
@@ -587,7 +599,7 @@ export function drawOverlay(
       }
       ctx.textAlign = 'left';
       ctx.font = canvasFont(10.5, 'mono');
-      const mHeader = `${modality === 'cmm' ? 'COLOR M-MODE' : 'M-MODE'}  ${strip.sweepSpeedMmPerS ?? '—'} mm/s (200 ms/div)`;
+      const mHeader = stripHeaderText(strip, modality);
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(0,0,0,0.82)';
       ctx.strokeText(mHeader, 6, strip.y + 11);
@@ -647,6 +659,26 @@ export function drawOverlay(
     ctx.strokeStyle = '#5ee396';
     ctx.lineWidth = 1.35;
     ctx.stroke();
+    // the breathing phase during free breathing, inspiration up, in the displayed frame's own acquisition; not amber,
+    // which marks the cine band, the playhead and the sweep head
+    if (hud.acquisition?.patient.respiration === 'free-breathing') {
+      const respLines = respirationTracePoints(hud.ecg, layout);
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const line of respLines)
+        line.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+      if (respLines.length) {
+        ctx.font = canvasFont(8, 'mono');
+        ctx.textAlign = 'left';
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+        ctx.strokeText('Resp', layout.x0 + 2, ey + 5);
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.75)';
+        ctx.fillText('Resp', layout.x0 + 2, ey + 5);
+      }
+    }
     ctx.restore();
     ctx.lineWidth = 1;
     ctx.fillStyle = '#ffc857';

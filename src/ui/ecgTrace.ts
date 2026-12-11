@@ -6,11 +6,14 @@
  */
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { SimStore } from '@/app/store';
+import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 
 /** Bottom padding between the trace floor and the strip's bottom edge (px). */
 const BOTTOM_PAD_PX = 6;
 /** Vertical room the value range maps onto: `height - VALUE_PAD_PX` (px). */
 const VALUE_PAD_PX = 10;
+/** Share of the band the respiratory trace spans, from its top: the upper half, so the R waves stay readable. */
+const RESP_BAND_FRACTION = 0.45;
 
 export interface EcgLayout {
   /** Left edge of the trace (px). */
@@ -61,12 +64,33 @@ export function ecgPoint(
 
 /** Visible samples as screen polylines, in input order: one, or two on a sweep, split at its head (decision 231). */
 export function ecgTracePoints(ecg: Float64Array, l: EcgLayout): { x: number; y: number }[][] {
+  return samplePolylines(ecg, l);
+}
+
+/**
+ * The breathing phase under the ECG during free breathing: each ECG sample time placed as the ECG places it, at the
+ * height of `respiratoryDepth` (inspiration up), in the upper part of the band. The ECG and the strip run on the core's
+ * clock, so the trace lines up with the respiratory variation of the inflow waves above it.
+ */
+export function respirationTracePoints(
+  ecg: Float64Array,
+  l: EcgLayout,
+): { x: number; y: number }[][] {
+  return samplePolylines(ecg, l, (t) => l.y + (1 - respiratoryDepth(t)) * RESP_BAND_FRACTION * l.height);
+}
+
+function samplePolylines(
+  ecg: Float64Array,
+  l: EcgLayout,
+  yAt?: (tS: number) => number,
+): { x: number; y: number }[][] {
   const lines: { x: number; y: number }[][] = [];
   let line: { x: number; y: number }[] = [];
   // interleaved (time, amplitude) pairs, as the simulator sends them (decision 173)
   for (let i = 0; i + 1 < ecg.length; i += 2) {
     const pt = ecgPoint({ t: ecg[i]!, v: ecg[i + 1]! }, l);
     if (!pt) continue;
+    if (yAt) pt.y = yAt(ecg[i]!);
     const prev = line[line.length - 1];
     if (prev && pt.x < prev.x) {
       lines.push(line);

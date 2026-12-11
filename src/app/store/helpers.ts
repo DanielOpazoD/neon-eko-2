@@ -113,6 +113,14 @@ export function imageSegmentsOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
   return s.ui.imageSegments && modePolicy(s.mode).hintsEnabled;
 }
 
+/**
+ * The θ beam–flow badge at the Doppler gate is a teaching aid: it reads the model's true flow direction, which no
+ * scanner knows, so it follows «Ayudas de vista» and is off in exam mode like the other aids.
+ */
+export function flowAngleBadgeOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
+  return s.ui.showHints && modePolicy(s.mode).hintsEnabled;
+}
+
 /** On-image 2D anatomical structure labels: teaching overlay strictly disabled in exam mode. */
 export function imageAnatomyLabelsOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
   return s.ui.imageAnatomyLabels && modePolicy(s.mode).hintsEnabled;

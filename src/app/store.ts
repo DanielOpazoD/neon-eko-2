@@ -30,6 +30,7 @@ export type {
 export {
   START_PROBE,
   START_VIEW_ID,
+  flowAngleBadgeOn,
   imageAnatomyLabelsOn,
   imageSegmentsOn,
   isClassModeOn,

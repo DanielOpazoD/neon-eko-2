@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { parsePrefs, pickPrefs, PERSISTED_PREF_KEYS } from './prefs';
 import {
   START_PROBE,
+  flowAngleBadgeOn,
   imageSegmentsOn,
   navigatorLayers,
   segmentLayerOn,
@@ -340,6 +341,7 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     // In sandbox, overlays are enabled
     assert.equal(imageSegmentsOn(useSimStore.getState()), true);
     assert.equal(segmentLayerOn(useSimStore.getState()), true);
+    assert.equal(flowAngleBadgeOn(useSimStore.getState()), true);
     assert.equal(navigatorLayers(useSimStore.getState()).heart, true);
 
     // Enter exam mode with fixed case
@@ -355,6 +357,10 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(exam.ui.showHints, false);
     assert.equal(imageSegmentsOn(exam), false);
     assert.equal(segmentLayerOn(exam), false);
+    // the θ beam–flow badge reads the model's flow direction: off in exam, and with «Ayudas de vista» off
+    assert.equal(flowAngleBadgeOn(exam), false);
+    assert.equal(flowAngleBadgeOn({ ...exam, mode: 'sandbox', ui: { ...exam.ui, showHints: false } }), false);
+    assert.equal(flowAngleBadgeOn({ ...exam, mode: 'guided', ui: { ...exam.ui, showHints: true } }), true);
     const nav = navigatorLayers(exam);
     assert.equal(nav.skin, true);
     assert.equal(nav.skeleton, true);
