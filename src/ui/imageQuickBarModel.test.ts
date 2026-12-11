@@ -6,10 +6,10 @@ import {
   nudgeActiveGain,
   quickBarGroupFor,
   RESPIRATION_SHORT_LABEL,
+  stepActiveGain,
   stepColorBaseline,
   stepColorScale,
   stepSpectralBaseline,
-  stepActiveGain,
   stepSpectralScale,
   toggleHdZoom,
 } from './imageQuickBarModel';

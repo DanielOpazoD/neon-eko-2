@@ -35,4 +35,13 @@ describe('app columns', () => {
     const small = rules('navigator-panels.css').filter((r) => r.selector === '.app').map((r) => r.body);
     assert.deepEqual(small, ['--rail-w: 240px; --console-w: 252px;']);
   });
+
+  it('applies the laptop widths up to 1535 px, and the ≤1200 px widths over them', () => {
+    const css = (file: string) => readFileSync(path.join(STYLES, file), 'utf8').replace(/\s+/g, ' ');
+    assert.match(css('tokens-base.css'), /@media \(max-width: 1535px\) \{ \.app \{ --rail-w: 264px; --console-w: 288px; \} \}/);
+    assert.match(css('navigator-panels.css'), /@media \(max-width: 1200px\) \{ \.app \{ --rail-w: 240px;/);
+    // both are `.app` in a media rule: the stylesheet imported later wins, so the ≤1200 px one must come after
+    const order = readFileSync(path.resolve(STYLES, '../styles.css'), 'utf8');
+    assert.ok(order.indexOf('tokens-base.css') < order.indexOf('navigator-panels.css'), order);
+  });
 });
