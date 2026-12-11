@@ -203,8 +203,12 @@ export function attachNavigatorInput({
     if (e.shiftKey) drag = { mode: 'rock', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
     else if (e.altKey) drag = { mode: 'tilt', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
     else if (raycaster.intersectObject(probe, true).length > 0) {
-      // grabbing the probe: it follows the hand from where it is, never jumping to the skin behind the handle
-      const { u, v } = useSimStore.getState().probe;
+      // grabbing the probe: it follows the hand from where it is, never jumping to the skin behind the handle. Taking
+      // hold stops a glide to a preset (or one on its way) where the probe is, as a press on the skin does, so the drag
+      // never snaps back to the start of the grab
+      const st = useSimStore.getState();
+      const { u, v } = st.probe;
+      st.setProbe({ u, v });
       const grab = { u0: u, v0: v, p0: pickSkin(e) };
       drag = { mode: 'slide', x: e.clientX, y: e.clientY, cx: 0, cy: 0, grab };
     } else {
