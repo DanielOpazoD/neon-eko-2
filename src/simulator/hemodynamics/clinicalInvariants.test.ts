@@ -294,6 +294,45 @@ test('MR PISA/vena contracta formulas, ground truth, integrative grading and pro
   assert.ok(pisaSample.dispersion <= 0.1, 'proximal PISA convergence should remain laminar');
 });
 
+test('the PISA truth at 0.40 m/s is the shell the flow field draws at peak MR velocity, dynamic orifice included', () => {
+  for (const id of ['hfref-severe-mr', 'mvp-primary-mr', 'hocm-sam']) {
+    const c = loadCaseById(id);
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const mr = computeGroundTruth(c, tables).regurgitation.mr!;
+    const flow = buildFlowParams(c, heart, tables, thorax);
+    let iPeak = 0;
+    for (let i = 0; i < tables.n; i++)
+      if ((tables.mrVelocityMps[i] ?? 0) > (tables.mrVelocityMps[iPeak] ?? 0)) iPeak = i;
+    const phase = (iPeak + 0.5) / tables.n;
+    const hp = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
+    const dirX = Math.sin(flow.mrJetDirRad);
+    const dirZ = -Math.cos(flow.mrJetDirRad);
+    const o = mitralRegurgitantOrigin(flow, hp);
+    // the 0.40 m/s shell: the first point upstream of the orifice, along the convergence axis, slower than 0.40 m/s
+    let shell = NaN;
+    for (let d = 0.1; d < 2; d += 0.005) {
+      const s = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+      sampleRegurgitantJets(flow, tables, hp, phase, o.x - dirX * d, o.y, o.z - dirZ * d, s);
+      if (Math.hypot(s.vx, s.vy, s.vz) < 0.4) {
+        shell = d;
+        break;
+      }
+    }
+    const r40 = mr.pisaRadius40Cm!;
+    assert.ok(Math.abs(r40 - shell) / shell <= 0.05, `${id}: truth PISA40 ${r40.toFixed(3)} vs field shell ${shell.toFixed(3)} cm`);
+    // the declared orifice still grades the MR; the vena contracta is the neck at that same frame
+    assert.equal(mr.eroaCm2, c.hemodynamics.regurgitation.mr!.eroaCm2, id);
+    assert.ok(Math.abs(mr.expectedVenaContractaCm! - venaContractaFromEroaCm(mr.pisaEroaCm2!)) < 1e-12, id);
+  }
+  // functional MR closes to about half its orifice at the pressure peak: 0.13 of the declared 0.25 cm²
+  const hfref = truthFor('hfref-severe-mr').regurgitation.mr!;
+  assert.equal(hfref.eroaCm2, 0.25);
+  assert.ok(hfref.pisaEroaCm2! > 0.11 && hfref.pisaEroaCm2! < 0.15, `HFrEF PISA EROA ${hfref.pisaEroaCm2}`);
+  assert.ok(Math.abs(hfref.pisaRadius40Cm! - 0.5) < 0.03, `HFrEF PISA40 ${hfref.pisaRadius40Cm}`);
+  // a prolapse jet leaks through all of it
+  assert.ok(Math.abs(truthFor('mvp-primary-mr').regurgitation.mr!.pisaEroaCm2! - 0.45) < 1e-4);
+});
+
 test('ASE 2025 sinus-rhythm LAP tie-breaker uses PV S/D < 1 in non-MR ties and stays indeterminate when LA/PV is confounded by MR', () => {
   // Missing TR velocity (null) -> only E/e' (>14, positive) and LAVI (<=34, negative) available -> 1-1 tie
   const baseTie = {
