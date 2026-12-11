@@ -2,12 +2,21 @@ import type { HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { heartToTorso } from '@/simulator/anatomy/heartFrame';
 import { buildHeartMeshes } from '@/simulator/anatomy/heartMesh';
 import type { HeartModel, HeartPose } from '@/simulator/anatomy/heartModel';
-import { ribDepth, skinZ, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import {
+  leftLungBorderX,
+  ribCenterY,
+  ribDepth,
+  skinZ,
+  type ThoraxModel,
+} from '@/simulator/anatomy/thoraxModel';
+import type { Vec3 } from '@/core/vec3';
 
 /**
  * Shared 3D navigator thorax clearance geometry: keeps the rendered anterior rib cage, sternum,
  * and skin cleanly outside the beating 3D heart across every case (normal, left-lateral decubitus,
  * dilated cardiomyopathy, severe aortic regurgitation) without altering the acoustic physics engine.
+ * Also places what the navigator draws on and under the skin from the acoustic thorax model: the
+ * rib centre lines and the left lung border.
  */
 
 /** Anteroposterior half-thickness of the rendered ribbon ribs (cm). */
@@ -80,6 +89,136 @@ export function visualRibPoint(
   const x = p.x - p.nx * d;
   const z = p.z - p.nz * d + anteriorLiftAt(t, x, clearanceCm);
   return { x, z };
+}
+
+/** Lower edge of the drawn torso skin (cm). */
+export const SKIN_BOTTOM_Y_CM = -19;
+
+/** How much the drawn skin narrows toward the waist and the shoulders: its x is scaled by this at height `y`. */
+export function skinTaperAt(y: number): number {
+  return 1 - 0.06 * Math.max(0, (-y - 6) / 10) - 0.03 * Math.max(0, (y - 9) / 4);
+}
+
+/** The rib shafts are drawn from the midline out to this skin angle (rad, ~81°). */
+const RIB_THETA_MAX = 1.42;
+/** Ribs 8–10 are spread between rib 7 and this height, 1 cm above the lower edge of the drawn skin. */
+const FALSE_RIB_FLOOR_Y_CM = SKIN_BOTTOM_Y_CM + 1;
+
+/**
+ * Height (cm) of the centre of drawn rib `k` at `xAbs` cm from the midline. Ribs 1–7 are where the image physics puts
+ * them (`ribCenterY`, also on the GPU), so the 3D intercostal spaces are the ones that shadow the image. Ribs 8–10, out
+ * of the probe's reach lateral to the costal arch, would leave the drawn torso there (their spaces widen 3% per cm), so
+ * they are spread evenly below rib 7 instead.
+ */
+function visualRibCenterY(t: ThoraxModel, k: number, xAbs: number): number {
+  if (k <= 7) return ribCenterY(t, k, xAbs);
+  const y7 = ribCenterY(t, 7, xAbs);
+  return y7 - ((k - 7) * (y7 - FALSE_RIB_FLOOR_Y_CM)) / 3.5;
+}
+
+/** Skin angle whose rib centre lies about `xAbs` cm from the midline (inverse of `visualRibPoint`'s x). */
+function ribThetaForX(t: ThoraxModel, xAbs: number): number {
+  const u = Math.min(0.98, Math.max(0, xAbs / Math.max(1, t.aw - visualRibDepthCm(t))));
+  return Math.asin(Math.pow(u, t.n / 2));
+}
+
+/**
+ * Point of drawn rib `k` at skin angle `theta`: x from the angle (narrowed with the skin toward the waist), y on the
+ * rib's centre line at that x plus `liftAt(|x|)`, z under the skin at the rib depth.
+ */
+function ribPointAt(
+  t: ThoraxModel,
+  k: number,
+  theta: number,
+  clearanceCm: number,
+  liftAt: (xAbs: number) => number = () => 0,
+): Vec3 {
+  const x0 = visualRibPoint(t, theta, 0).x; // the rib's x does not depend on its height
+  const yAt = (x: number) => visualRibCenterY(t, k, Math.abs(x)) + liftAt(Math.abs(x));
+  let x = x0;
+  for (let i = 0; i < 3; i++) x = x0 * skinTaperAt(yAt(x));
+  const y = yAt(x);
+  return { x, y, z: visualRibPoint(t, theta, y, 0).z + anteriorLiftAt(t, x, clearanceCm) };
+}
+
+export interface RibCenterline {
+  /** Bony shaft, from near the costochondral junction out to the flank. */
+  bone: Vec3[];
+  /** Costal cartilage, from the sternum (ribs 1–7) or the costal arch (ribs 8–10) out to the bony shaft. */
+  cartilage: Vec3[];
+}
+
+/**
+ * Centre line of drawn rib `k` (1–10) on the patient's left (`side` 1) or right (−1). The cartilages of ribs 5–7 rise
+ * toward the sternum only within 2.5 cm of the midline, so lateral to that every true rib is where the image has it.
+ * The cartilages of ribs 8–10 sweep up from their bony shafts into the 7th cartilage, the lowest rib joining it most
+ * medially, so they nest into a costal arch without crossing.
+ */
+export function visualRibCenterline(
+  t: ThoraxModel,
+  k: number,
+  side: 1 | -1,
+  clearanceCm = 0,
+): RibCenterline {
+  const cartSplitX = k <= 5 ? 5.4 : k === 6 ? 6.2 : k === 7 ? 7.2 : 7.8 + (k - 7) * 1.1;
+  const bone: Vec3[] = [];
+  for (let i = 0; i <= 36; i++) {
+    const p = ribPointAt(t, k, (side * RIB_THETA_MAX * i) / 36, clearanceCm);
+    if (Math.abs(p.x) >= cartSplitX - (k <= 7 ? 0.5 : 0.4)) bone.push(p);
+  }
+  const cartilage: Vec3[] = [];
+
+  if (k <= 7) {
+    // Match the sculpted sternum's lateral border
+    const sternalHalfW = k === 1 ? 2.15 : k === 2 ? 1.32 : k <= 5 ? 1.48 : k === 6 ? 1.25 : 0.95;
+    const sternalLift = k === 7 ? 1.65 : k === 6 ? 0.75 : k === 5 ? 0.25 : 0;
+    const liftAt = (xAbs: number) =>
+      sternalLift * Math.pow(Math.min(1, Math.max(0, (2.5 - xAbs) / (2.5 - sternalHalfW))), 1.4);
+    const steps = 12;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const th = ribThetaForX(t, sternalHalfW + (cartSplitX - sternalHalfW) * u);
+      const p = ribPointAt(t, k, side * th, clearanceCm, liftAt);
+      cartilage.push({ x: p.x, y: p.y, z: p.z + 0.04 * (1 - u) });
+    }
+    return { bone, cartilage };
+  }
+
+  const arch7 = visualRibCenterline(t, 7, side, clearanceCm).cartilage;
+  const start = bone[0];
+  if (!start) return { bone, cartilage };
+  const end = arch7[Math.min(arch7.length - 1, 4 + (10 - k) * 3)]!;
+  const yEnd = end.y - 0.14 * (k - 7);
+  const steps = 6;
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const s = u * u * (3 - 2 * u);
+    const x = end.x + (start.x - end.x) * u;
+    const y = yEnd + (start.y - yEnd) * Math.pow(s, 0.82);
+    const th = ribThetaForX(t, Math.abs(x) / skinTaperAt(y));
+    const z = visualRibPoint(t, side * th, y, 0).z + anteriorLiftAt(t, x, clearanceCm);
+    cartilage.push({ x, y, z: z + 0.03 * (1 - u) });
+  }
+  return { bone, cartilage };
+}
+
+/** The lung border is drawn on the skin from this height down to its negative (cm). */
+const LUNG_BORDER_TOP_Y_CM = 9;
+
+/**
+ * The left lung's anterior border (cardiac notch) traced on the drawn skin from y = −9 to 9 cm. Lateral to it the lung
+ * lies between the chest wall and the heart and hides it (`isAnteriorLung`); the border has no depth term, so this is
+ * its exact projection. It moves medially in inspiration and supine, laterally in left lateral decubitus.
+ */
+export function leftLungBorderOnSkin(t: ThoraxModel, clearanceCm = 0, stepCm = 0.25): Vec3[] {
+  const pts: Vec3[] = [];
+  const n = Math.round((2 * LUNG_BORDER_TOP_Y_CM) / stepCm);
+  for (let i = 0; i <= n; i++) {
+    const y = -LUNG_BORDER_TOP_Y_CM + (2 * LUNG_BORDER_TOP_Y_CM * i) / n;
+    const x = leftLungBorderX(t, y);
+    pts.push({ x, y, z: visualSkinZ(t, x, y, clearanceCm) });
+  }
+  return pts;
 }
 
 /** Inner (posterior) face Z of the anterior rib cage at torso `(x, y)` for clearance checks. */

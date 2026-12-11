@@ -21,6 +21,7 @@ import {
 } from './navigatorBudget';
 import {
   buildHeartGhost,
+  buildLungBorder,
   buildSkeleton,
   buildSkin,
   buildWindowMarks,
@@ -173,6 +174,7 @@ export function mountNavigatorScene(
     ghost = buildHeartGhost(model);
     scene.add(ghost);
     windowMarks = buildWindowMarks(model.thorax, model.windows, ribClearanceCm);
+    windowMarks.group.add(buildLungBorder(model.thorax, ribClearanceCm));
     scene.add(windowMarks.group);
     rebuildBadges(windowMarks.badges);
     dirty = true;

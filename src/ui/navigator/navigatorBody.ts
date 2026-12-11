@@ -1,18 +1,16 @@
 import * as THREE from 'three';
-import {
-  ribCenterY,
-  ribRadiusAt,
-  skinNormal,
-  type ThoraxModel,
-} from '@/simulator/anatomy/thoraxModel';
+import { ribRadiusAt, skinNormal, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { heartToTorso } from '@/simulator/anatomy/heartFrame';
 import type { NavigatorModel, WindowMark } from '@/workers/heartMesh.worker';
 import {
   RIB_HALF_THICKNESS_CM,
+  SKIN_BOTTOM_Y_CM,
   anteriorLiftAt,
+  leftLungBorderOnSkin,
   skinCrossSection,
+  skinTaperAt,
+  visualRibCenterline,
   visualRibDepthCm,
-  visualRibPoint,
   visualSkinZ,
 } from './thoraxClearance';
 
@@ -31,13 +29,13 @@ export function buildSkin(t: ThoraxModel, clearanceCm = 0): THREE.Mesh {
   const nT = 64,
     nY = 44;
   const thMax = 1.45; // ~83° each side: anterior and lateral chest
-  const ys = -19,
+  const ys = SKIN_BOTTOM_Y_CM,
     ye = 12.6;
   const pos: number[] = [];
   const idx: number[] = [];
   for (let j = 0; j <= nY; j++) {
     const y = ys + ((ye - ys) * j) / nY;
-    const taper = 1 - 0.06 * Math.max(0, (-y - 6) / 10) - 0.03 * Math.max(0, (y - 9) / 4);
+    const taper = skinTaperAt(y);
     for (let i = 0; i <= nT; i++) {
       const th = -thMax + (2 * thMax * i) / nT;
       const p = skinCrossSection(t, th, y);
@@ -261,6 +259,32 @@ export function buildWindowMarks(
   return { group: g, badges, setActiveProbe };
 }
 
+/**
+ * Dashed line on the skin over the left lung's anterior border (cardiac notch), in the «Ventanas» layer: lateral to it
+ * the lung covers the heart, so it shows why a window opens in decubitus and expiration and closes in inspiration.
+ */
+export function buildLungBorder(t: ThoraxModel, clearanceCm = 0): THREE.Line {
+  const pts = leftLungBorderOnSkin(t, clearanceCm).map((p) => {
+    const n = skinNormal(t, p.x, p.y);
+    return new THREE.Vector3(p.x + n.x * 0.08, p.y + n.y * 0.08, p.z + n.z * 0.08);
+  });
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineDashedMaterial({
+      color: 0xa8bdd2,
+      dashSize: 0.45,
+      gapSize: 0.3,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  line.computeLineDistances();
+  line.renderOrder = 3;
+  return line;
+}
+
 /** A small text label that always faces the camera (canvas texture on a sprite, used by review markers). */
 export function textSprite(text: string, color: number): THREE.Sprite {
   const canvas = document.createElement('canvas');
@@ -482,9 +506,10 @@ function buildSculptedSternum(
 }
 
 /**
- * Anatomical rib cage: sculpted translucent sternum, flattened elliptical ribbon ribs (1–10),
- * clean sternocostal cartilages (1–7), a true converging subcostal arch (ribs 8–10 sweeping
- * upward to join the 7th costal cartilage), and doubly-curved S-shaped clavicles.
+ * Anatomical rib cage: sculpted translucent sternum, flattened elliptical ribbon ribs (1–10) whose
+ * true ribs follow the acoustic ribs (the drawn intercostal spaces are the ones the image sees),
+ * sternocostal cartilages (1–7), a nested subcostal arch (ribs 8–10 sweeping upward to join the
+ * 7th costal cartilage), and doubly-curved S-shaped clavicles.
  */
 export function buildSkeleton(t: ThoraxModel, clearanceCm = 0): THREE.Group {
   const g = new THREE.Group();
@@ -520,79 +545,14 @@ export function buildSkeleton(t: ThoraxModel, clearanceCm = 0): THREE.Group {
   });
   g.userData['skeletonMats'] = { boneMat, sternumMat, cartilageMat };
 
-  const thMax = 1.42;
   const ribDepthSubcut = visualRibDepthCm(t);
 
-  // Maps a lateral x distance cleanly to superellipse parameter θ matching `visualRibPoint`
-  const thetaForX = (xAbs: number): number => {
-    const u = Math.min(0.98, Math.max(0, xAbs / Math.max(1, t.aw - ribDepthSubcut)));
-    return Math.asin(Math.pow(u, t.n / 2));
-  };
-
-  // Store 7th costal cartilage anchor points per side so false ribs 8–10 converge into a real costal arch
-  const archTargetBySide = new Map<number, { x: number; y: number; z: number }[]>();
-
   for (let k = 1; k <= 10; k++) {
-    for (const side of [-1, 1]) {
-      const yFront = ribCenterY(t, k, 1.8);
-      // Match sculpted sternum lateral border for true ribs 1–7
-      const sternalHalfW = k === 1 ? 2.15 : k === 2 ? 1.32 : k <= 5 ? 1.48 : k === 6 ? 1.25 : 0.95;
-      const cartSplitX = k <= 5 ? 5.4 : k === 6 ? 6.2 : k === 7 ? 7.2 : 7.8 + (k - 7) * 1.1;
-
-      const bonePts: THREE.Vector3[] = [];
-      const cartPts: THREE.Vector3[] = [];
-
-      if (k <= 7) {
-        // Bony lateral-to-anterior rib shaft at uniform subcutaneous depth (never collapsing into the heart)
-        for (let i = 0; i <= 36; i++) {
-          const th = (thMax * i) / 36;
-          const y = yFront + 3.6 * Math.pow(th / thMax, 1.35);
-          const p = visualRibPoint(t, side * th, y, clearanceCm);
-          if (Math.abs(p.x) < cartSplitX - 0.5) continue;
-          bonePts.push(new THREE.Vector3(p.x, y, p.z));
-        }
-        // Costal cartilage sweeping smoothly from bone junction into sternal facet
-        const sternalLift = k === 6 ? 0.75 : k === 7 ? 1.65 : k === 5 ? 0.25 : 0;
-        const cSteps = 12;
-        for (let i = 0; i <= cSteps; i++) {
-          const u = i / cSteps;
-          const xAbs = sternalHalfW + (cartSplitX - sternalHalfW) * u;
-          const th = thetaForX(xAbs);
-          const yCurve =
-            yFront +
-            3.6 * Math.pow(th / thMax, 1.35) +
-            sternalLift * Math.pow(1 - u, 1.4);
-          const p = visualRibPoint(t, side * th, yCurve, clearanceCm);
-          cartPts.push(new THREE.Vector3(p.x, yCurve, p.z + 0.04 * (1 - u)));
-        }
-        if (k === 7) archTargetBySide.set(side, cartPts.map((v) => ({ x: v.x, y: v.y, z: v.z })));
-      } else {
-        // False ribs 8–10: bony shaft laterally + cartilage curving UPWARD to fuse into the costal arch
-        for (let i = 0; i <= 36; i++) {
-          const th = (thMax * i) / 36;
-          const y = yFront + 3.6 * Math.pow(th / thMax, 1.35);
-          const p = visualRibPoint(t, side * th, y, clearanceCm);
-          if (Math.abs(p.x) < cartSplitX - 0.4) continue;
-          bonePts.push(new THREE.Vector3(p.x, y, p.z));
-        }
-        const arch7 = archTargetBySide.get(side);
-        if (arch7 && bonePts.length > 0) {
-          const startPt = bonePts[0]!;
-          const targetIdx = Math.min(arch7.length - 1, 4 + (k - 8) * 3);
-          const endRef = arch7[targetIdx]!;
-          const cSteps = 6;
-          for (let ci = 0; ci <= cSteps; ci++) {
-            const u = ci / cSteps;
-            const s = u * u * (3 - 2 * u);
-            const x = endRef.x + (startPt.x - endRef.x) * u;
-            const yBase = endRef.y - 0.14 * (k - 7) * (1 - u);
-            const y = yBase + (startPt.y - yBase) * Math.pow(s, 0.82);
-            const th = thetaForX(Math.abs(x));
-            const surf = visualRibPoint(t, side * th, y, clearanceCm);
-            cartPts.push(new THREE.Vector3(x, y, surf.z + 0.03 * (1 - u)));
-          }
-        }
-      }
+    for (const side of [-1, 1] as const) {
+      // Ribs 1–7 where the image physics puts them; ribs 8–10 nest into the costal arch (`visualRibCenterline`)
+      const line = visualRibCenterline(t, k, side, clearanceCm);
+      const bonePts = line.bone.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+      const cartPts = line.cartilage.map((p) => new THREE.Vector3(p.x, p.y, p.z));
 
       const baseR = ribRadiusAt(t, 5);
       const halfH = baseR * 1.1;
@@ -609,7 +569,7 @@ export function buildSkeleton(t: ThoraxModel, clearanceCm = 0): THREE.Group {
         const mesh = new THREE.Mesh(
           buildEllipticalTubeGeometry(
             new THREE.CatmullRomCurve3(cartPts),
-            14,
+            24,
             halfH * 0.96,
             halfT * 0.96,
             10,
