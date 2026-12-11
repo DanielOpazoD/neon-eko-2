@@ -180,12 +180,13 @@ export function scoreMeasurements(
     }
     const { measurement: m, beatCount } = matched;
     const errorPct = (Math.abs(m.value - t.value) / t.value) * 100;
-    let points =
-      errorPct <= req.tolerancePct ? 100 : Math.max(0, 100 - (errorPct - req.tolerancePct) * 3);
+    // e′ is read to about 0.5 cm/s between observers: more than 12 % of a low e′ (4 cm/s on the HFrEF septum)
+    const tolerancePct = Math.max(req.tolerancePct, req.measurementId.startsWith('e-prime-') ? 50 / t.value : 0);
+    let points = errorPct <= tolerancePct ? 100 : Math.max(0, 100 - (errorPct - tolerancePct) * 3);
     let comment =
-      errorPct <= req.tolerancePct
+      errorPct <= tolerancePct
         ? 'Dentro de tolerancia.'
-        : `Error ${errorPct.toFixed(0)} % (tolerancia ${req.tolerancePct} %).`;
+        : `Error ${errorPct.toFixed(0)} % (tolerancia ${String(+tolerancePct.toFixed(1)).replace('.', ',')} %).`;
     if (beatCount >= 2) {
       comment += ` Promedio ASE (${beatCount} latidos).`;
     }
@@ -211,7 +212,7 @@ export function scoreMeasurements(
       units: t.units,
       measured: m.value,
       errorPct,
-      tolerancePct: req.tolerancePct,
+      tolerancePct,
       viewScore: m.viewScore,
       technicallyValid,
       points: Math.round(points),

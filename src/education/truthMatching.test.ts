@@ -58,6 +58,36 @@ describe('matching measurements with the model truth', () => {
     assert.equal(septal?.points, 100);
   });
 
+  it('scores a low e′ within 0.5 cm/s even past its 12 %, and no other velocity', () => {
+    // the septal e′ of a failing ventricle, 4 cm/s: 12 % is 0.48 cm/s, less than observers agree on
+    const caseDef = {
+      ...afCase,
+      requiredMeasurements: [
+        { measurementId: 'e-prime-septal', tolerancePct: 12 },
+        { measurementId: 'mitral-e', tolerancePct: 12 },
+      ],
+    };
+    const truth = { ...af, mitral: { ...af.mitral, ePrimeSeptalCmps: 4 } };
+    const score = (measurementId: string, value: number, units: string, modality: Measurement['modality']) =>
+      scoreMeasurements(caseDef, truth, [
+        measurement({ kind: 'velocity', value, units, modality, measurementId }),
+      ]).rows.find((r) => r.measurementId === measurementId)!;
+    assert.equal(score('e-prime-septal', 4.49, 'cm/s', 'tdi').points, 100);
+    const past = score('e-prime-septal', 4.6, 'cm/s', 'tdi');
+    assert.ok(past.points < 100);
+    assert.equal(past.comment, 'Error 15 % (tolerancia 12,5 %).');
+    // a mitral E 12.3 % high is still outside its 12 %
+    assert.ok(score('mitral-e', af.mitral.ePeakMps * 1.123, 'm/s', 'pw').points < 100);
+    // and a higher e′ keeps its percentage: 0.5 cm/s is 9 % of 5.5
+    const septal = { ...truth, mitral: { ...truth.mitral, ePrimeSeptalCmps: 5.5 } };
+    const read = { kind: 'velocity', value: 5.5 * 1.13, units: 'cm/s', modality: 'tdi' } as const;
+    const row = scoreMeasurements(caseDef, septal, [
+      measurement({ ...read, measurementId: 'e-prime-septal' }),
+    ]).rows.find((r) => r.measurementId === 'e-prime-septal')!;
+    assert.equal(row.tolerancePct, 12);
+    assert.ok(row.points < 100);
+  });
+
   it('compares a protocol measurement only with a truth the case has: no A wave in AF', () => {
     assert.equal(af.mitral.aPeakMps, 0);
     for (const value of [0.3, 0]) {
