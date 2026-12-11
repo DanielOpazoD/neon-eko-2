@@ -7,6 +7,7 @@ import { RotationDial } from './RotationDial';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
 import { IconLayers } from './icons';
 import { mountNavigatorScene, type NavigatorZoom } from './navigator/navigatorScene';
+import { navigatorScenePatient } from './navigator/navigatorBudget';
 import type { NavigatorCameraState } from './navigator/navigatorCamera';
 import type { DragAction } from './navigator/navigatorInput';
 
@@ -35,8 +36,11 @@ export function TorsoView() {
   const split = useSimStore((s) => navigatorLayers(s).split);
   const anatomy = useSimStore((s) => modePolicy(s.mode).navigatorAnatomy);
   const livePatient = useSimStore((s) => s.patient);
+  // free breathing builds the expiratory scene, so toggling between them keeps the 3D as it is
   const patient = useHudStore(
-    useShallow((s) => (s.hud?.frozen ? (s.hud.acquisition?.patient ?? livePatient) : livePatient)),
+    useShallow((s) =>
+      navigatorScenePatient(s.hud?.frozen ? (s.hud.acquisition?.patient ?? livePatient) : livePatient),
+    ),
   );
   const frozen = useHudStore((s) => s.hud?.frozen ?? false);
   const zoomRef = useRef<NavigatorZoom | null>(null);

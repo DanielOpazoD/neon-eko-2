@@ -6,6 +6,7 @@ import {
   leftLungBorderX,
   ribCenterY,
   ribDepth,
+  ribIndexAt,
   skinZ,
   type ThoraxModel,
 } from '@/simulator/anatomy/thoraxModel';
@@ -233,15 +234,25 @@ export function visualRibInnerZ(t: ThoraxModel, x: number, y: number, clearanceC
  * Computes the minimal anterior thoracic clearance lift (cm, >= 0) directly against the actual
  * filleted & smoothed 3D cardiac meshes across the provided poses (e.g. end-diastole & peak
  * systole) so no vertex of the beating heart or epicardial coronaries ever touches or penetrates
- * the rendered anterior ribs or sternum.
+ * the rendered anterior ribs or sternum. Each vertex is also tested moved by every `heartShifts`
+ * translation (torso cm), for the heart where another patient state puts it.
  */
 export function computeAnteriorRibClearanceCm(
   heart: HeartModel,
   thorax: ThoraxModel,
   poses: HeartPose[],
   classifierFor?: (pose: HeartPose) => HeartClassifier,
+  heartShifts: readonly Vec3[] = [],
 ): number {
   let needed = 0;
+  const check = (x: number, y: number, z: number) => {
+    // Reserve MIN_HEART_RIB_GAP_CM plus 0.18 cm for finer-grid/coronary relief
+    const deficit = z + MIN_HEART_RIB_GAP_CM + 0.18 - visualRibInnerZ(thorax, x, y, 0);
+    if (deficit > 0) {
+      const liftWeight = Math.max(0.45, anteriorLiftAt(thorax, x, 1));
+      needed = Math.max(needed, deficit / liftWeight);
+    }
+  };
 
   for (const pose of poses) {
     const groups = buildHeartMeshes(heart, pose, {
@@ -260,15 +271,40 @@ export function computeAnteriorRibClearanceCm(
           y: pos[i + 1]!,
           z: pos[i + 2]!,
         });
-        const baseInnerZ = visualRibInnerZ(thorax, p.x, p.y, 0);
-        // Reserve MIN_HEART_RIB_GAP_CM plus 0.18 cm for finer-grid/coronary relief
-        const deficit = p.z + MIN_HEART_RIB_GAP_CM + 0.18 - baseInnerZ;
-        if (deficit > 0) {
-          const liftWeight = Math.max(0.45, anteriorLiftAt(thorax, p.x, 1));
-          needed = Math.max(needed, deficit / liftWeight);
-        }
+        check(p.x, p.y, p.z);
+        for (const d of heartShifts) check(p.x + d.x, p.y + d.y, p.z + d.z);
       }
     }
   }
   return Math.min(2.4, Math.max(0, Math.ceil(needed * 20) / 20));
+}
+
+/**
+ * The navigator's chest-wall lift for a case, the same in every patient state: enough for the heart where the current
+ * state puts it and where the rest posture (left lateral decubitus in expiration, the most anterior) puts it, given by
+ * `restHeartOffset`. The drawn skin, ribs, window rings and probe then stay put when the posture or the breathing
+ * changes, and only the heart moves, by the 1.3 cm the image moves it; a lift recomputed per state followed the heart
+ * and cancelled up to 1 cm of that. The states differ only by the heart offset, a translation of the heart frame, so
+ * the rest heart is the current mesh moved by the difference: no second heart build.
+ */
+export function navigatorRibClearanceCm(
+  heart: HeartModel,
+  thorax: ThoraxModel,
+  poses: HeartPose[],
+  restHeartOffset: Vec3,
+): number {
+  const o = thorax.heartOffset;
+  const toRest = { x: restHeartOffset.x - o.x, y: restHeartOffset.y - o.y, z: restHeartOffset.z - o.z };
+  const atRest = toRest.x === 0 && toRest.y === 0 && toRest.z === 0;
+  return computeAnteriorRibClearanceCm(heart, thorax, poses, undefined, atRest ? [] : [toRest]);
+}
+
+/**
+ * The intercostal space under the probe at skin point (`u`, `v`), as the guidance names it («3.º EIC»): the rib above
+ * it is the one the image shadows (`ribIndexAt`), so the tag turns over where the probe crosses a drawn rib. Null above
+ * the 1st space and below the 6th (subcostal, suprasternal), where no space is named.
+ */
+export function intercostalLabel(t: ThoraxModel, u: number, v: number): string | null {
+  const k = Math.floor(ribIndexAt(t, u, v));
+  return k >= 1 && k <= 6 ? `${k}.º EIC` : null;
 }

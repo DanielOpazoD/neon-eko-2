@@ -6,7 +6,7 @@ import { fetchFromAppBase } from '@/simulator/anatomy/roderoAsset';
 import type { CaseDefinition } from '@/cases/schema';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
-import { buildCaseModels } from '@/simulator/anatomy/caseModels';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { buildHeartMeshes, type MeshGroup } from '@/simulator/anatomy/heartMesh';
 import {
   heartGhostPrimitives,
@@ -15,10 +15,9 @@ import {
 } from '@/simulator/anatomy/heartModel';
 import { heartToTorso } from '@/simulator/anatomy/heartFrame';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
-import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
-import type { PatientState } from '@/simulator/anatomy/thoraxModel';
+import { createThoraxModel, type PatientState, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { canonicalControl, VIEW_TARGETS, type WindowId } from '@/simulator/windows/viewTargets';
-import { computeAnteriorRibClearanceCm } from '@/ui/navigator/thoraxClearance';
+import { computeAnteriorRibClearanceCm, navigatorRibClearanceCm } from '@/ui/navigator/thoraxClearance';
 
 /**
  * Builds the navigator's heart surfaces off the UI thread (decision 57). Extraction samples the implicit
@@ -59,7 +58,10 @@ export interface NavigatorModel {
   windows: WindowMark[];
   /** Named points of the anatomy (torso cm) the cut view labels when the plane passes near them (decision 137). */
   landmarks: { id: string; label: string; p: { x: number; y: number; z: number } }[];
-  /** Anterior clearance lift (cm, >= 0) so the 3D rib cage never clips the beating heart. */
+  /**
+   * Anterior clearance lift (cm, >= 0) so the 3D rib cage never clips the beating heart. With the analytic anatomy it
+   * also clears the heart of the rest posture, so it is the same in every patient state (`navigatorRibClearanceCm`).
+   */
   ribClearanceCm: number;
 }
 
@@ -140,7 +142,14 @@ async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: Mes
   const sysPose = computeHeartPose(heart, cycleStateAt(tables, 0.28));
   const classifierFor = ct && ((pose: HeartPose) =>
     ct.classifier({ apparatus: pose, motion: { pose, endDiastole: edPose } }));
-  const ribClearanceCm = computeAnteriorRibClearanceCm(heart, thorax, [edPose, sysPose], classifierFor);
+  const ribClearanceCm = ct
+    ? computeAnteriorRibClearanceCm(heart, thorax, [edPose, sysPose], classifierFor)
+    : navigatorRibClearanceCm(
+        heart,
+        thorax,
+        [edPose, sysPose],
+        createThoraxModel(caseDef.bodyHabitus, caseDef.acousticWindow, REST_PATIENT).heartOffset,
+      );
   const model: NavigatorModel = {
     kind: 'model',
     caseId,

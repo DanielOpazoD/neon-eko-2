@@ -1,3 +1,5 @@
+import type { PatientState } from '@/simulator/anatomy/thoraxModel';
+
 /**
  * Pure render-budget and invalidation helpers for the 3D torso navigator (`TorsoView`).
  * Keeps software-WebGL throttling, visibility gating, and selective store invalidation
@@ -137,6 +139,8 @@ export interface NavigatorStoreSlice {
     segmentModel: unknown;
     selectedSegment: unknown;
     reviewMode: boolean;
+    /** «Ayudas de vista»: shows the intercostal tag beside the probe. */
+    showHints: boolean;
   };
 }
 
@@ -173,6 +177,16 @@ export function navigatorStoreChanged(
     a.navLabels !== b.navLabels ||
     a.segmentModel !== b.segmentModel ||
     a.selectedSegment !== b.selectedSegment ||
-    a.reviewMode !== b.reviewMode
+    a.reviewMode !== b.reviewMode ||
+    a.showHints !== b.showHints
   );
+}
+
+/**
+ * The patient state the 3D scene is built for, which keys its rebuild. Free breathing keeps the expiratory anatomy
+ * (`createThoraxModel` has no branch for it; only the inflows vary breath by breath), so it gets the expiratory scene
+ * and switching between them no longer tears down and rebuilds the torso and the heart.
+ */
+export function navigatorScenePatient(p: PatientState): PatientState {
+  return p.respiration === 'free-breathing' ? { ...p, respiration: 'expiration' } : p;
 }

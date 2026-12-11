@@ -1,16 +1,25 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { listCases, loadCaseById } from '@/cases';
-import { buildCaseModels } from '@/simulator/anatomy/caseModels';
-import { computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
 import { heartToTorso } from '@/simulator/anatomy/heartFrame';
 import { buildHeartMeshes } from '@/simulator/anatomy/heartMesh';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
-import { ribCenterY, ribIndexAt, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import {
+  createThoraxModel,
+  ribCenterY,
+  ribIndexAt,
+  skinZ,
+  type PatientState,
+  type ThoraxModel,
+} from '@/simulator/anatomy/thoraxModel';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import {
   SKIN_BOTTOM_Y_CM,
   computeAnteriorRibClearanceCm,
+  intercostalLabel,
+  navigatorRibClearanceCm,
   skinCrossSection,
   skinTaperAt,
   visualRibCenterline,
@@ -70,6 +79,60 @@ describe('3D navigator rib-cage vs heart zero-collision clearance', () => {
   });
 });
 
+describe('3D navigator chest wall stays put when posture or breathing change', () => {
+  const STATES: [string, PatientState][] = [
+    ['DLI espiración', REST_PATIENT],
+    ['DLI inspiración', { ...REST_PATIENT, respiration: 'inspiration' }],
+    ['supino', { position: 'supine', respiration: 'expiration', headElevationDeg: 0 }],
+    ['subcostal', { position: 'subcostal-supine', respiration: 'expiration', headElevationDeg: 0 }],
+  ];
+
+  /** Smallest epicardium-to-skin gap at end-diastole (LV and RV myocardium): acoustic, and drawn with lift `lift`. */
+  const epicardiumToSkin = (heart: HeartModel, thorax: ThoraxModel, ed: HeartPose, lift: number) => {
+    let acoustic = Infinity;
+    let drawn = Infinity;
+    const groups = buildHeartMeshes(heart, ed, { stepCm: 0.48, thorax, includeAorta: false, includeCoronaries: false });
+    for (const g of groups) {
+      if (g.id !== 'lv-myocardium' && g.id !== 'rv-myocardium') continue;
+      for (let i = 0; i < g.positions.length; i += 3) {
+        const q = heartToTorso(heart.frame, { x: g.positions[i]!, y: g.positions[i + 1]!, z: g.positions[i + 2]! });
+        acoustic = Math.min(acoustic, skinZ(thorax, q.x, q.y) - q.z);
+        drawn = Math.min(drawn, visualSkinZ(thorax, q.x, q.y, lift) - q.z);
+      }
+    }
+    return { acoustic, drawn };
+  };
+
+  it('lifts the chest wall by one amount in every state, so DLI brings the drawn heart as close as the image does', () => {
+    for (const id of ['normal-excellent-window', 'hfref-severe-mr', 'aortic-regurgitation-severe']) {
+      const caseDef = loadCaseById(id);
+      const restOffset = createThoraxModel(caseDef.bodyHabitus, caseDef.acousticWindow, REST_PATIENT).heartOffset;
+      const lifts: number[] = [];
+      const gaps: { acoustic: number; drawn: number }[] = [];
+      for (const [name, patient] of STATES) {
+        const { heart, thorax, tables } = buildCaseModels(caseDef, patient);
+        const ed = computeHeartPose(heart, cycleStateAt(tables, 0));
+        const sys = computeHeartPose(heart, cycleStateAt(tables, 0.28));
+        const lift = navigatorRibClearanceCm(heart, thorax, [ed, sys], restOffset);
+        lifts.push(lift);
+        if (name === 'DLI espiración' || name === 'supino') gaps.push(epicardiumToSkin(heart, thorax, ed, lift));
+      }
+      assert.ok(lifts[0]! > 0, `${id}: a lifted chest wall`);
+      for (let i = 1; i < STATES.length; i++) {
+        assert.equal(lifts[i], lifts[0], `${id}: lift in ${STATES[i]![0]} ${lifts[i]} vs ${lifts[0]} in DLI`);
+      }
+      const [dli, supine] = gaps as [{ acoustic: number; drawn: number }, { acoustic: number; drawn: number }];
+      const acoustic = supine.acoustic - dli.acoustic;
+      const drawn = supine.drawn - dli.drawn;
+      assert.ok(acoustic > 1.2, `${id}: the image moves the heart ${acoustic.toFixed(2)} cm`);
+      assert.ok(
+        Math.abs(drawn - acoustic) < 0.1,
+        `${id}: DLI → supine moves the drawn heart ${drawn.toFixed(2)} cm from the skin, the image ${acoustic.toFixed(2)} cm`,
+      );
+    }
+  });
+});
+
 describe('3D navigator ribs drawn where the image has them', () => {
   const patient = {
     position: 'left-lateral' as const,
@@ -125,6 +188,29 @@ describe('3D navigator ribs drawn where the image has them', () => {
         const acoustic = Math.floor(ribIndexAt(t, c.u, c.v));
         assert.equal(drawnSpace(t, c.u, c.v), acoustic, `${id} ${view} at (${c.u.toFixed(1)}, ${c.v.toFixed(1)})`);
         if (view === 'a4c' && id === 'normal-excellent-window') assert.equal(acoustic, 5);
+      }
+    }
+  });
+
+  it('names the intercostal space under the probe as the guidance does: «5.º EIC» apical, none subcostal', () => {
+    for (const { id, heart, thorax: t } of cases) {
+      const at = (view: string) => {
+        const c = canonicalControl(getViewTarget(view), heart, t);
+        return intercostalLabel(t, c.u, c.v);
+      };
+      for (const view of ['a4c', 'a2c', 'rv-focused']) assert.equal(at(view), '5.º EIC', `${id} ${view}`);
+      for (const view of ['subcostal-4c', 'subcostal-ivc', 'suprasternal-arch']) {
+        assert.equal(at(view), null, `${id} ${view}`);
+      }
+      if (id === 'normal-excellent-window') assert.equal(at('plax'), '3.º EIC');
+      // the tag turns over where the probe crosses a drawn rib (ribs 1–7 are drawn at ribCenterY)
+      for (const u of [-2, 3, 9]) {
+        assert.equal(intercostalLabel(t, u, ribCenterY(t, 1, u) + 1e-3), null, `${id}: above the 1st rib`);
+        for (let k = 1; k <= 6; k++) {
+          const y = ribCenterY(t, k + 1, u);
+          assert.equal(intercostalLabel(t, u, y + 1e-3), `${k}.º EIC`, `${id}: above rib ${k + 1} at u=${u}`);
+          assert.equal(intercostalLabel(t, u, y - 1e-3), k < 6 ? `${k + 1}.º EIC` : null, `${id}: below rib ${k + 1}`);
+        }
       }
     }
   });

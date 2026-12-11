@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { loadCaseById } from '@/cases';
+import { createThoraxModel, type PatientState } from '@/simulator/anatomy/thoraxModel';
 import {
   computeNavigatorMinIntervalMs,
   isSoftwareWebglRenderer,
   MESH_PHASE_ORDER,
   MIN_BEATING_PHASES,
+  navigatorScenePatient,
   navigatorStoreChanged,
   nearestFilledSlot,
   phaseSlot,
@@ -57,6 +60,7 @@ function baseSlice(): NavigatorStoreSlice {
       segmentModel: 'aha17',
       selectedSegment: null,
       reviewMode: false,
+      showHints: true,
     },
   };
 }
@@ -211,5 +215,26 @@ describe('Torso 3D navigator render budget & invalidation', () => {
       navigatorStoreChanged(a, { ...a, ui: { ...a.ui, navCut: false } }),
       true,
     );
+    // «Ayudas de vista» shows or hides the intercostal tag beside the probe
+    assert.equal(navigatorStoreChanged(a, { ...a, ui: { ...a.ui, showHints: false } }), true);
+  });
+
+  it('builds the expiratory scene for free breathing, so Esp ↔ Libre does not rebuild the 3D', () => {
+    const exp: PatientState = { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 };
+    const free: PatientState = { ...exp, respiration: 'free-breathing' };
+    assert.deepEqual(navigatorScenePatient(free), exp);
+    assert.equal(free.respiration, 'free-breathing', 'the store state is not changed');
+    // every other state keys its own scene, unchanged
+    for (const respiration of ['expiration', 'inspiration', 'breath-hold'] as const) {
+      const p: PatientState = { position: 'supine', respiration, headElevationDeg: 0 };
+      assert.equal(navigatorScenePatient(p), p);
+    }
+    // valid only while free breathing builds the same thorax (and so the same heart placement) as expiration
+    const c = loadCaseById('normal-excellent-window');
+    const model = (p: PatientState) =>
+      createThoraxModel(c.bodyHabitus, c.acousticWindow, p, c.anatomy.ivc.collapsePct);
+    for (const position of ['left-lateral', 'supine', 'subcostal-supine'] as const) {
+      assert.deepEqual(model({ ...free, position }), model({ ...exp, position }), position);
+    }
   });
 });
