@@ -203,6 +203,11 @@ describe('3D navigator ribs drawn where the image has them', () => {
         assert.equal(at(view), null, `${id} ${view}`);
       }
       if (id === 'normal-excellent-window') assert.equal(at('plax'), '3.º EIC');
+      // the papillary and mitral short axes stay in the PLAX space, even where the long axis climbs for a dilated root; the
+      // great-vessel level climbs one space so that its cut stands perpendicular to the root
+      assert.equal(at('psax-pm'), '3.º EIC', `${id} psax-pm`);
+      assert.equal(at('psax-mv'), '3.º EIC', `${id} psax-mv`);
+      assert.equal(at('psax-av'), '2.º EIC', `${id} psax-av`);
       // the tag turns over where the probe crosses a drawn rib (ribs 1–7 are drawn at ribCenterY)
       for (const u of [-2, 3, 9]) {
         assert.equal(intercostalLabel(t, u, ribCenterY(t, 1, u) + 1e-3), null, `${id}: above the 1st rib`);

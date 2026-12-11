@@ -717,44 +717,60 @@ export function canonicalControl(
     return turnFromApicalFour(view.id, apical);
   }
   if (view.id === 'psax-pm') {
-    return nudgedControl(canonicalControl(getViewTarget('plax'), heart, thorax), 0, 90);
+    // The papillary ring turns from the PLAX in its own space. When the PLAX climbs to keep a dilated root in the sector,
+    // the space above lies behind the costal cartilage at the sternal edge: from there the aortic-regurgitation short axis
+    // lost 61% of its heart to bone shadow and scored 76; turned from the space below, 3% and 95.
+    return nudgedControl(plaxControl(heart, thorax, false), 0, 90);
   }
-  let control = aimedControl(view, heart, thorax);
-  if (view.id === 'plax') {
-    // Rock within the same long-axis plane toward the papillary level. Limit the excursion
-    // so the far aortic root remains inside the PLAX sector. Turning the shaft then cuts
-    // the mid ventricle in short axis without moving the footprint or changing the tilt.
-    control = centrePlax(control, heart, thorax, 15.5);
-    const edge = sinusEdgeAngle(control, heart, thorax);
-    // When the sinus wall extends over one coarse scan line outside the 80° reference sector,
-    // try the next higher interspace at the left sternal edge before beginning the manoeuvre.
-    if (edge > 41) {
-      const u = 2.2;
-      const ribAbove = Math.floor(ribIndexAt(thorax, control.u, control.v));
-      const v = (ribCenterY(thorax, ribAbove, u) + ribCenterY(thorax, ribAbove - 1, u)) / 2;
-      const plane = canonicalPlane(view, heart);
-      const upper = centrePlax(controlAimingAt(thorax, u, v, plane.target, plane.right, control.pressure),
-        heart, thorax, 16);
-      if (sinusEdgeAngle(upper, heart, thorax) < edge) control = upper;
-    }
-    // Centre the physical axis of the probe in the part of the mid LV shared by ED
-    // and ES. The phased array steers the long-axis sector back toward the root.
-    // A quarter-turn then cuts the papillary ring from the same acoustic window.
-    const beam = beamFrameFromPose(poseFromControl(thorax, control));
-    const level = heart.lv.lengthCm / 2 + heart.physiology.mapseCm / 3;
-    const mid = sub(heartToTorso(heart.frame, v3(0, 0, level)), beam.origin);
-    const steerDeg = -radToDeg(Math.atan2(dot(mid, beam.lateral), dot(mid, beam.forward)));
-    const rotation = degToRad(control.rotationDeg);
-    const steering = { at0: steerDeg * Math.cos(rotation), at90: steerDeg * Math.sin(rotation) };
-    const plax = { ...control, grip: { ...gripAt(control), steering } };
-    return framePlaxAtrium(plax, heart, thorax, heart, () =>
-      [false, true].map((systole): HeartClassifier => {
-        const hp = computeHeartPose(heart, extremeState(heart, systole));
-        return (x, y, z, q) => classifyHeart(heart, hp, x, y, z, q);
-      }),
-    );
-  }
+  if (view.id === 'plax') return plaxControl(heart, thorax, true);
+  const control = aimedControl(view, heart, thorax);
   return { ...control, grip: gripAt(control) };
+}
+
+/**
+ * The PLAX preset; with `climb` off it stays in the PLAX space even when the far sinus wall leaves the sector. Both are
+ * memoised: `framePlaxAtrium` keeps one solution per heart, and in aortic regurgitation, where the two differ, switching
+ * between the PLAX and papillary presets solved the framing again each time.
+ */
+function plaxControl(heart: HeartModel, thorax: ThoraxModel, climb: boolean): ProbeControl {
+  return canonicalSolution(heart, thorax, climb ? 'plax' : 'plax|own-space', () => solvePlax(heart, thorax, climb));
+}
+
+function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): ProbeControl {
+  const view = getViewTarget('plax');
+  // Rock within the same long-axis plane toward the papillary level. Limit the excursion
+  // so the far aortic root remains inside the PLAX sector. Turning the shaft then cuts
+  // the mid ventricle in short axis without moving the footprint or changing the tilt.
+  let control = centrePlax(aimedControl(view, heart, thorax), heart, thorax, 15.5);
+  const edge = sinusEdgeAngle(control, heart, thorax);
+  // When the sinus wall extends over one coarse scan line outside the 80° reference sector,
+  // try the next higher interspace at the left sternal edge before beginning the manoeuvre
+  // (the long axis only: `climb` is off for the papillary short axis turned from it).
+  if (climb && edge > 41) {
+    const u = 2.2;
+    const ribAbove = Math.floor(ribIndexAt(thorax, control.u, control.v));
+    const v = (ribCenterY(thorax, ribAbove, u) + ribCenterY(thorax, ribAbove - 1, u)) / 2;
+    const plane = canonicalPlane(view, heart);
+    const upper = centrePlax(controlAimingAt(thorax, u, v, plane.target, plane.right, control.pressure),
+      heart, thorax, 16);
+    if (sinusEdgeAngle(upper, heart, thorax) < edge) control = upper;
+  }
+  // Centre the physical axis of the probe in the part of the mid LV shared by ED
+  // and ES. The phased array steers the long-axis sector back toward the root.
+  // A quarter-turn then cuts the papillary ring from the same acoustic window.
+  const beam = beamFrameFromPose(poseFromControl(thorax, control));
+  const level = heart.lv.lengthCm / 2 + heart.physiology.mapseCm / 3;
+  const mid = sub(heartToTorso(heart.frame, v3(0, 0, level)), beam.origin);
+  const steerDeg = -radToDeg(Math.atan2(dot(mid, beam.lateral), dot(mid, beam.forward)));
+  const rotation = degToRad(control.rotationDeg);
+  const steering = { at0: steerDeg * Math.cos(rotation), at90: steerDeg * Math.sin(rotation) };
+  const plax = { ...control, grip: { ...gripAt(control), steering } };
+  return framePlaxAtrium(plax, heart, thorax, heart, () =>
+    [false, true].map((systole): HeartClassifier => {
+      const hp = computeHeartPose(heart, extremeState(heart, systole));
+      return (x, y, z, q) => classifyHeart(heart, hp, x, y, z, q);
+    }),
+  );
 }
 
 function aimedControl(
@@ -785,22 +801,23 @@ function aimedControl(
     // accepting some obliquity, rather than climbing toward the 2nd space; never over the sternum
     const p = skinPointOnPlane(thorax, plane, preferred, 1.0);
     skin = { u: Math.max(2.2, p.u), v: p.v };
-    // The mitral level climbs on the same terms (decision 368): from the PLAX space its plane stands 24-28° off the short
-    // axis and, aimed at the leaflet tips, cut the inferolateral wall at the annulus and the anterior one at mid level;
-    // from the space above it stands 11-15° off, PSAX_MV_UPPER_MIN_U_CM from the midline.
-    if (view.id === 'psax-av' || view.id === 'psax-mv') {
-      // The great-vessel level first: its plane is perpendicular to the root, which from the PLAX space cuts
+    // The mitral level stays in the PLAX space. From the space above (decision 368) its plane stood 12-18° off the short
+    // axis instead of 20-26°, but in nine cases of ten the ribs bounding that narrow space at the sternal edge shadowed
+    // 24-53% of the heart's samples (0-11% from the PLAX space), and with the CT heart the leaflet tips fell in that
+    // shadow: the preset scored 50-65 in aortic stenosis and regurgitation, mitral stenosis and the normal case, 79-88
+    // from below. 1.2 cm lateral in the upper space the shadow stayed (29%); further out the lung covers it. The extra
+    // obliquity brings a rim of left atrium into the cut in more cases (12% of the LV and LA samples against 10%), most
+    // in tamponade, the one case whose space above was nearly free of shadow (1-4%): 90 and 86 there, now 83 and 79.
+    if (view.id === 'psax-av') {
+      // The great-vessel level climbs: its plane is perpendicular to the root, which from the PLAX space cuts
       // the outflow tract 1.4 cm below the annulus (the section through the valve stands 12-14° off the axis there) and
-      // from the space above cuts the coaptation (0.7-0.8 cm, 0.4-3° off). A sonographer climbs when the window allows:
-      // above the cardiac notch the left lung covers more of the sector (24% of its rays in the normal cases, 47-65%
-      // with lung over the outflow tract in the difficult-window, HFrEF and artifact cases), so the upper space is taken
-      // only when it hides at most 30% of the rays to the target (decision 133).
+      // from the space above cuts the coaptation (0.7-0.8 cm, 0.4-3° off), so stenotic planimetry grades like the EOA.
+      // A sonographer climbs when the window allows: above the cardiac notch the left lung covers more of the sector
+      // (24% of its rays in the normal cases, 47-65% with lung over the outflow tract in the difficult-window, HFrEF and
+      // artifact cases), so the upper space is taken only when it hides at most 30% of the rays to the target
+      // (decision 133).
       const up = skinPointOnPlane(thorax, plane, preferred, 3.0);
-      const high = snapToIntercostal(
-        thorax,
-        Math.max(view.id === 'psax-mv' ? PSAX_MV_UPPER_MIN_U_CM : 2.2, up.u),
-        up.v,
-      );
+      const high = snapToIntercostal(thorax, Math.max(2.2, up.u), up.v);
       const aim = (q: { u: number; v: number }): ProbeControl =>
         controlAimingAt(thorax, q.u, q.v, plane.target, plane.right, 0.6);
       if (lungOcclusion(thorax, aim(high), plane.target) <= 0.3) skin = high;
@@ -846,13 +863,6 @@ export function canonicalBeam(
  * orifice area instead of being inflated by obliquity (a 12° tilt inflated severe AS planimetry from 0.97 to 1.17 cm²).
  */
 export const PSAX_AV_INFLOW_TILT_DEG = 0;
-
-/**
- * How far from the midline (cm) the mitral short axis sits when it climbs (decision 368): at the sternal edge (2.2 cm) the
- * medial rays crossed the costal cartilage and the sternum, and the basal right ventricle and septum fell in their
- * shadow in nine cases; 4 mm out, two of those cases see all their landmarks, at 1-2° more obliquity.
- */
-export const PSAX_MV_UPPER_MIN_U_CM = 2.6;
 
 /** Torso-frame plane basis for a view target (used by tests and the ghost overlay). */
 export function canonicalPlane(
