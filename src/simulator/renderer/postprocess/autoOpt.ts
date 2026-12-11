@@ -1,5 +1,7 @@
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
+import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AcquisitionSettings, PolarFrameSpec } from '../types';
 import { grayMapByte, LOG_KNEE_SPAN, LOG_KNEE_START, softKneeCompress } from './consolePipeline';
 
@@ -8,12 +10,14 @@ import { grayMapByte, LOG_KNEE_SPAN, LOG_KNEE_START, softKneeCompress } from './
  * myocardium median, as far as the median grey of the band's blood stays at or below the CAMUS Good cavity median, so
  * a weak wall is not bought with a grey cavity. A grey difference becomes a dB difference through the inverse of the
  * active grey map (the log compression is linear in dB: ΔdB = Δy·DR). The gain takes the mean of the band totals and
- * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC. Each band gathers the
- * samples nearest its TGC knot, so the correction it asks for is the one the interpolated TGC curve gives it.
+ * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC, and a frame with almost no
+ * heart in it (the suprasternal arch) asks for nothing. Each band gathers the samples nearest its TGC knot, so the
+ * correction it asks for is the one the interpolated TGC curve gives it.
  *
  * The myocardium is brighter in diastole than in systole (3–7 dB of median in the normal A4C and PLAX), so one frame
  * answers differently at each phase: the console reads the frames of the last beat, each against its own gain and TGC,
- * and a second press finds the targets met and changes nothing beyond rounding.
+ * and a second press finds the targets met and changes nothing beyond rounding. The beat stops at a frame of another
+ * probe position or other echo settings (a view or an image preset just chosen), which answers for another image.
  */
 export interface AutoOptResult {
   gainDb: number;
@@ -30,7 +34,18 @@ export interface AutoOptCineFrame {
   spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'depthCm'>;
   timeS: number;
   rrS: number;
-  acquisition: { settings: AutoOptSettings };
+  acquisition: { settings: AcquisitionSettings; probe: ProbeControl };
+}
+
+/** Settings each frame is read against; any other one (frequency, harmonics, power, SRI…) changes the echo itself. */
+const READ_PER_FRAME: ReadonlySet<string> = new Set(['gainDb', 'tgcDb', 'dynamicRangeDb', 'grayMap', 'tintMap']);
+function sameEcho(a: AcquisitionSettings, b: AcquisitionSettings): boolean {
+  const ra = a as unknown as Record<string, unknown>;
+  const rb = b as unknown as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(ra), ...Object.keys(rb)])) {
+    if (!READ_PER_FRAME.has(k) && ra[k] !== rb[k]) return false;
+  }
+  return true;
 }
 
 /** CAMUS Good apical 4-chamber end-diastole median greys: the myocardium aimed at, the cavity not to exceed. */
@@ -38,6 +53,12 @@ export const AUTO_OPT_MYOCARDIUM_GREY = CAMUS_GOOD['4CH-ED'].myocardiumGrey.medi
 export const AUTO_OPT_BLOOD_CAP_GREY = CAMUS_GOOD['4CH-ED'].cavityGrey.median;
 /** Fewest myocardium (or blood) samples of a frame whose median a band trusts. */
 const MIN_BAND_SAMPLES = 24;
+/**
+ * Least share of the read sector in myocardium for a frame to vote. The suprasternal arch shows 0.1–1.4% (a sliver of
+ * far wall, without the blood cap since the vessels' blood is not read: it asked for +22 dB), the subcostal IVC view
+ * 1.9–6.4% and the other views 5.7% or more.
+ */
+const MIN_MYOCARDIUM_SHARE = 0.02;
 /** Largest TGC Auto-Opt leaves on a band relative to the gain (dB). */
 export const AUTO_OPT_TGC_LIMIT_DB = 6;
 const GAIN_LIMIT_DB = 24;
@@ -174,6 +195,9 @@ function voteFrame(
       }
     }
   }
+  let myoTotal = 0;
+  for (let b = 0; b < BAND_COUNT; b++) myoTotal += myoN[b]!;
+  if (myoTotal < MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
   const dr = settings.dynamicRangeDb > 0 ? settings.dynamicRangeDb : 70;
   const inv = inverseGrayMap(settings.grayMap ?? 'clinical');
   const yMyoTarget = inv[AUTO_OPT_MYOCARDIUM_GREY]!;
@@ -233,8 +257,9 @@ export function computeAutoOpt(
 }
 
 /**
- * Auto-Opt from the frames of the last beat in the cine (newest first through `select(0)`, `select(-1)`…) that share
- * the newest frame's geometry, each read against the gain and TGC it was acquired with. Null when the cine is empty.
+ * Auto-Opt from the frames of the last beat in the cine (newest first through `select(0)`, `select(-1)`…) acquired
+ * without a break from the newest frame's geometry, probe position and echo settings, each read against the gain, TGC,
+ * dynamic range and grey map it was acquired with. Null when the cine is empty.
  */
 export function computeAutoOptOverBeat(
   cine: { readonly length: number; select(offset: number): AutoOptCineFrame | undefined },
@@ -248,6 +273,8 @@ export function computeAutoOptOverBeat(
     const f = cine.select(-k);
     if (!f || newest.timeS - f.timeS >= newest.rrS) break;
     if (f.spec.lines !== spec.lines || f.spec.samples !== spec.samples || f.spec.depthCm !== spec.depthCm) break;
+    if (!sameEcho(f.acquisition.settings, newest.acquisition.settings)) break;
+    if (!sameCineProbePosition(f.acquisition.probe, newest.acquisition.probe)) break;
     voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, votes);
   }
   return settle(votes, current);

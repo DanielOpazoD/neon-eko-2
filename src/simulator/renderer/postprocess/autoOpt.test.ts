@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { buildCaseModels } from '@/simulator/anatomy/caseModels';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import type { ProbeControl } from '@/simulator/probe/pose';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
@@ -166,16 +167,39 @@ describe('Auto-Opt (iScan)', () => {
     assert.equal(o.tgcDb[6], AUTO_OPT_TGC_LIMIT_DB, 'the far field is lifted to the limit');
   });
 
+  it('asks nothing of a frame with almost no heart in it: a dark sliver of wall does not lift the gain', () => {
+    const p = phantom(-50, 20, 0.6); // a far wall 26 dB below the CAMUS myocardium
+    // one line pair of wall in knot band 4 and no blood read, as the suprasternal arch shows a sliver of the far heart
+    const sliver = p.tissue.map((t, i) => {
+      const li = Math.floor(i / SAMPLES);
+      const band = Math.round((((i % SAMPLES) + 0.5) / SAMPLES) * 7);
+      return t === Tissue.Myocardium && li >= 5 && li < 10 && band === 4 ? Tissue.Myocardium : Tissue.None;
+    });
+    const s = settingsWith(-3);
+    const shown = render(p, s);
+    assert.deepEqual(computeAutoOpt(shown, sliver, SPEC, s), { gainDb: s.gainDb, tgcDb: s.tgcDb });
+    // the same wall over a wider arc is heart enough: it asks for a much higher gain
+    const arc = p.tissue.map((t) => (t === Tissue.Myocardium ? t : Tissue.None));
+    assert.ok(computeAutoOpt(shown, arc, SPEC, s).gainDb > s.gainDb + 12);
+  });
+
   describe('over the last beat', () => {
     const diastole = phantom(-22, 20, 1.2);
     const systole = phantom(-28, 20, 1.2); // the same heart 6 dB darker in systole
-    const frame = (p: Phantom, s: AcquisitionSettings, timeS: number, spec = SPEC): AutoOptCineFrame => ({
+    const PROBE: ProbeControl = { u: 0, v: 0, rotationDeg: 0, tiltDeg: 0, rockDeg: 0, pressure: 0.5 };
+    const frame = (
+      p: Phantom,
+      s: AcquisitionSettings,
+      timeS: number,
+      spec = SPEC,
+      probe = PROBE,
+    ): AutoOptCineFrame => ({
       display: render(p, s),
       structure: p.structure,
       spec,
       timeS,
       rrS: 1,
-      acquisition: { settings: s },
+      acquisition: { settings: s, probe },
     });
     /** A cine whose last element is the newest frame. */
     const cine = (frames: AutoOptCineFrame[]) => ({
@@ -210,6 +234,24 @@ describe('Auto-Opt (iScan)', () => {
       const deeper = { ...SPEC, depthCm: 18 };
       assert.deepEqual(computeAutoOptOverBeat(cine([frame(systole, s, 0.5, deeper), frame(diastole, s, 0.9)]), s), alone);
       assert.equal(computeAutoOptOverBeat(cine([]), s), null);
+    });
+
+    it('stops at a frame of another probe position or other echo settings: a view or a preset just chosen', () => {
+      const s = settingsWith(-3);
+      const alone = computeAutoOptOverBeat(cine([frame(diastole, s, 0.9)]), s);
+      const moved = { ...PROBE, u: 2 };
+      assert.deepEqual(
+        computeAutoOptOverBeat(cine([frame(systole, s, 0.5, SPEC, moved), frame(diastole, s, 0.9)]), s),
+        alone,
+      );
+      const pen = { ...s, frequencyMHz: 1.75 };
+      assert.deepEqual(computeAutoOptOverBeat(cine([frame(systole, pen, 0.5), frame(diastole, s, 0.9)]), s), alone);
+      // what each frame is read against (gain, TGC, dynamic range, grey map) does not break the beat
+      const read = { ...s, gainDb: 3, tgcDb: [0, 0, 0, 0, 0, 0, 0, 2], dynamicRangeDb: 60, grayMap: 'linear' as const };
+      assert.notDeepEqual(
+        computeAutoOptOverBeat(cine([frame(systole, read, 0.5), frame(diastole, s, 0.9)]), s),
+        alone,
+      );
     });
   });
 });
@@ -260,4 +302,15 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
       assert.ok(maxBandDiff(results[0]!, results[1]!) <= 2, `${totals(results[0]!)} vs ${totals(results[1]!)}`);
     });
   }
+
+  it('suprasternal arch: almost no heart in the sector, one press keeps the gain and TGC', () => {
+    const probe = controlThroughCrux(getViewTarget('suprasternal-arch'), models.heart, models.thorax, null);
+    const inp = baseInput({ probe });
+    const core = new SimulatorCore(caseDef, inp);
+    const rr = core.models.tables.rrS;
+    for (let k = 0; k < 12; k++) core.step(rr / 12);
+    const o = core.request({ kind: 'autoOpt' });
+    assert.ok(o?.kind === 'autoOpt');
+    assert.deepEqual({ gainDb: o.gainDb, tgcDb: o.tgcDb }, { gainDb: inp.settings.gainDb, tgcDb: inp.settings.tgcDb });
+  });
 });
