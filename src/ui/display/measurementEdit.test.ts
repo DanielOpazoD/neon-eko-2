@@ -273,5 +273,28 @@ describe('direct drag-to-edit on frozen measurements', () => {
     assert.ok(tapseEdit);
     // |304 - 280| / 180 * 18 = 2.4 cm
     assert.ok(Math.abs((tapseEdit.patch.value ?? 0) - 2.4) < 1e-6);
+
+    // Colour M-mode Vp keeps its slope, not the vertical excursion
+    const cmmHud = makeHud({ strip: { ...mmHud.strip } });
+    const vpMs = makeMeasurement({
+      id: 'vp1',
+      kind: 'velocity',
+      measurementId: 'cmm-vp',
+      modality: 'cmm',
+      units: 'cm/s',
+      value: 33.3,
+      captureSector: undefined,
+      captureStrip: cmmHud.strip,
+      geometry: [
+        { x: 120, y: 290 },
+        { x: 132, y: 270 },
+      ],
+    });
+    assert.equal(editableVertexCount(vpMs), 2);
+    const vpEdit = recomputeEditedMeasurement(vpMs, 1, { x: 144, y: 250 }, cmmHud, OPTS);
+    assert.ok(vpEdit);
+    // 40 px = 4 cm over 24 columns = 120 ms => 33.3 cm/s
+    assert.ok(Math.abs((vpEdit.patch.value ?? 0) - 100 / 3) < 1e-6, `got ${vpEdit.patch.value}`);
+    assert.equal(recomputeEditedMeasurement(vpMs, 1, { x: 120, y: 250 }, cmmHud, OPTS), null);
   });
 });

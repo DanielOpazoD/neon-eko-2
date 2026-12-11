@@ -112,6 +112,19 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.equal(tapse?.shape, 'line');
     assert.equal(tapse?.label, '2.00 cm');
 
+    // the same tool armed for Vp follows the slope: 50 px = 4 cm over 12 cols = 60 ms => 67 cm/s
+    const vp = computeLivePreview(
+      'tapse',
+      'cmm-vp',
+      [{ x: 180, y: 370 }],
+      { x: 192, y: 320 },
+      MOCK_MMODE_HUD,
+      'cmm',
+    );
+    assert.equal(vp?.shape, 'line');
+    assert.deepEqual(vp?.points, [{ x: 180, y: 370 }, { x: 192, y: 320 }]);
+    assert.equal(vp?.label, 'Vp 67 cm/s');
+
     // 40 cols × 0.005 s = 200 ms
     const time = computeLivePreview(
       'time',
@@ -202,6 +215,9 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.match(captureStepPrompt('caliper', 0, true, true, null), /Paso 1\/2/);
     assert.match(captureStepPrompt('caliper', 1, true, true, null), /Paso 2\/2/);
     assert.match(captureStepPrompt('simpson', 5, true, true, null), /Enter/);
+    assert.match(captureStepPrompt('tapse', 0, true, true, null), /telediastólico/);
+    assert.match(captureStepPrompt('tapse', 0, true, true, null, 'cmm-vp'), /aliasing en el plano mitral/);
+    assert.match(captureStepPrompt('tapse', 1, true, true, null, 'cmm-vp'), /4 cm hacia el ápex/);
     assert.equal(minPointsToFinish('simpson'), 5);
     assert.equal(minPointsToFinish('vti'), 2);
   });

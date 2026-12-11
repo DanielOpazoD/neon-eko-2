@@ -19,6 +19,7 @@ import {
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { caseLvotObstruction, caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { lvotNarrowing, pulmonaryVeinPeaks } from '@/simulator/doppler/flow-primitives/flowField';
+import { flowPropagationCmps } from '@/simulator/doppler/flow-primitives/jetProfiles';
 import {
   bsaMosteller,
   cardiacOutput,
@@ -127,6 +128,8 @@ export interface StructuredEchoTruth {
     ePrimeLateralCmps: number;
     eOverEPrimeAvg: number;
     effectiveAreaCm2: number;
+    /** Colour M-mode flow propagation velocity (cm/s) the inflow wave is built with (`flowPropagationCmps`). */
+    vpCmps: number;
   };
   rightHeart: {
     tapseCm: number;
@@ -592,6 +595,7 @@ export function computeGroundTruth(
       ePrimeLateralCmps: c.physiology.ePrimeLateralCmps,
       eOverEPrimeAvg: (m.ePeakMps * 100) / ePrimeAvg,
       effectiveAreaCm2: t.mvEffectiveAreaCm2,
+      vpCmps: flowPropagationCmps(c),
     },
     rightHeart: {
       tapseCm: c.physiology.tapseCm,

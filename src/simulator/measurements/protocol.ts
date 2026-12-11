@@ -499,6 +499,30 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'diastole',
   },
   {
+    id: 'cmm-vp',
+    label: 'Velocidad de propagación (Vp)',
+    shortLabel: 'Vp',
+    kind: 'velocity',
+    units: 'cm/s',
+    // the two-click M-mode caliper of TAPSE, read as the slope of the aliasing front (depth over time), as PHT reuses
+    // the slope tool (measurementTools.ts)
+    tool: 'tapse',
+    modalities: ['cmm'],
+    views: ['a4c'],
+    phase: 'early-diastole',
+    placement: {
+      structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
+      label: 'cursor de Modo M color a lo largo del llenado mitral',
+    },
+    instruction:
+      'Modo M color en A4C alineado con el llenado mitral, barrido 100 mm/s. Baja la escala hasta ver el borde de aliasing y marca su pendiente: clic en el plano mitral y clic unos 4 cm hacia el ápex.',
+    truth: (t) => t.mitral.vpCmps,
+    // the slope depends on the isovelocity the learner follows: at half E the model reads -15 % (normal) to 0 % (HFrEF)
+    tolerancePct: 25,
+    referenceIds: ['ase-eacvi-diastolic-2016'],
+    group: 'diastole',
+  },
+  {
     id: 'tapse',
     label: 'TAPSE',
     shortLabel: 'TAPSE',

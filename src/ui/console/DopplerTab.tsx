@@ -452,7 +452,7 @@ export function DopplerTab() {
     return (
       <Section
         title="Modo M Color"
-        tip={tip('Desplaza la línea base para medir la velocidad de propagación (Vp) del llenado mitral.')}
+        tip={tip('Baja la escala o desplaza la línea base hasta ver el borde de aliasing del llenado mitral; mide su pendiente (Vp) en Medir.')}
       >
         <Slider
           label="Escala (Nyquist)"

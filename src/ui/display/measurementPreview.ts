@@ -6,9 +6,11 @@ import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measure
 import { MODALITIES } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import {
+  CMM_VP_ID,
   computeDecelerationTime,
   computeLinearCm,
   computeMModeExcursionCm,
+  computeMModeSlopeCmps,
   isPhtMeasurementId,
   pressureHalfTimeFromDtMs,
   stripVelocityAtY,
@@ -62,6 +64,15 @@ export function computeLivePreview(
   if (tool === 'tapse') {
     if (pending.length !== 1) return null;
     const a = pending[0]!;
+    if (activeMeasurementId === CMM_VP_ID) {
+      const vp = computeMModeSlopeCmps(a, cursor, strip);
+      return {
+        shape: 'line',
+        points: [a, cursor],
+        label: vp === null ? 'Vp' : `Vp ${Math.round(vp)} cm/s`,
+        anchor: cursor,
+      };
+    }
     const cm = computeMModeExcursionCm(a, cursor, strip);
     return {
       shape: 'line',
@@ -217,6 +228,7 @@ export function captureStepPrompt(
   frozen: boolean,
   modalityOk: boolean,
   suggestedModalityLabel: string | null,
+  activeMeasurementId: string | null = null,
 ): string {
   if (!modalityOk && suggestedModalityLabel) {
     return `Cambia a ${suggestedModalityLabel} para capturar esta medida.`;
@@ -230,6 +242,10 @@ export function captureStepPrompt(
         ? 'Paso 1/2: marca el primer extremo en la imagen 2D.'
         : 'Paso 2/2: marca el segundo extremo para completar.';
     case 'tapse':
+      if (activeMeasurementId === CMM_VP_ID)
+        return pendingCount === 0
+          ? 'Paso 1/2: clic en el borde de aliasing en el plano mitral.'
+          : 'Paso 2/2: clic en el mismo borde unos 4 cm hacia el ápex.';
       return pendingCount === 0
         ? 'Paso 1/2: marca el valle telediastólico en el modo M.'
         : 'Paso 2/2: marca el pico telesistólico del anillo.';

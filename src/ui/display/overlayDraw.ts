@@ -1153,6 +1153,17 @@ function drawTeachingArrow(
   ctx.restore();
 }
 
+/**
+ * Whether the points of a measurement are joined by a line: a caliper, an interval, a trace, a contour, and the two-point
+ * slope of the colour M-mode Vp (a velocity). A spectral peak has one point and stands alone.
+ */
+export function geometryJoined(kind: string, points: number): boolean {
+  return (
+    points >= 2 &&
+    (kind === 'linear' || kind === 'time' || kind === 'velocity' || kind === 'vti' || kind === 'volume' || kind === 'area')
+  );
+}
+
 function drawGeometry(
   ctx: CanvasRenderingContext2D,
   pts: { x: number; y: number }[],
@@ -1217,9 +1228,7 @@ function drawGeometry(
     }
     ctx.stroke();
   };
-  const joined =
-    drawPts.length >= 2 &&
-    (kind === 'linear' || kind === 'time' || kind === 'vti' || isContour);
+  const joined = geometryJoined(kind, drawPts.length);
   const line = () => {
     ctx.beginPath();
     ctx.moveTo(drawPts[0]!.x, drawPts[0]!.y);

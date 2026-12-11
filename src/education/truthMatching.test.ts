@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { buildEducationalReport } from './report';
 import { scoreMeasurements } from './scoring/scoring';
@@ -125,5 +126,39 @@ describe('matching measurements with the model truth', () => {
       assert.equal(row.truth, null, row.value);
       assert.equal(row.deviation, null, row.value);
     }
+  });
+
+  it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {
+    const spec = getMeasurementSpec('cmm-vp')!;
+    assert.equal(spec.tolerancePct, 25);
+    // half-E isovelocity slopes read from the simulated strip (.claude/probe-doppler-cmm.test.ts): 56 and 24 cm/s
+    for (const [caseId, vpCmps, read] of [
+      ['normal-excellent-window', 66, 56.4],
+      ['hfref-severe-mr', 24, 23.8],
+    ] as const) {
+      const base = loadCaseById(caseId);
+      const t = computeGroundTruth(base);
+      assert.equal(t.mitral.vpCmps, vpCmps, caseId);
+      const caseDef: typeof base = {
+        ...base,
+        requiredMeasurements: [{ measurementId: 'cmm-vp', tolerancePct: spec.tolerancePct }],
+      };
+      const vp = (value: number): Measurement =>
+        measurement({ kind: 'velocity', value, units: 'cm/s', modality: 'cmm', measurementId: 'cmm-vp' });
+      const inside = scoreMeasurements(caseDef, t, [vp(read)]).rows[0]!;
+      assert.equal(inside.truth, vpCmps);
+      assert.equal(inside.points, 100, `${caseId}: ${inside.comment}`);
+      const outside = scoreMeasurements(caseDef, t, [vp(vpCmps * 0.7)]).rows[0]!;
+      assert.ok(outside.points < 100, `${caseId}: 30 % low is outside the tolerance`);
+    }
+    // the report lists Vp as any protocol measurement, with its truth and deviation
+    const normal = computeGroundTruth(loadCaseById('normal-excellent-window'));
+    const row = buildEducationalReport(
+      [measurement({ kind: 'velocity', value: 56.1, units: 'cm/s', modality: 'cmm', measurementId: 'cmm-vp' })],
+      normal,
+      false,
+    ).rows[0]!;
+    assert.equal(row.truth, '66.0 cm/s');
+    assert.equal(row.deviation, '-15 %');
   });
 });

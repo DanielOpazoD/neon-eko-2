@@ -122,6 +122,22 @@ describe('measurement context & compatibility helpers', () => {
     assert.equal(plaxColor[0]!.modalities.includes('color'), true);
   });
 
+  it('offers the colour M-mode Vp on A4C, first while in colour M-mode, armed with the two-click M-mode tool', () => {
+    const vp = MEASUREMENT_SPECS.find((m) => m.id === 'cmm-vp')!;
+    assert.ok(vp, 'Vp is in the protocol');
+    assert.equal(vp.tool, 'tapse');
+    assert.equal(vp.kind, 'velocity');
+    assert.equal(vp.units, 'cm/s');
+    assert.equal(vp.group, 'diastole');
+    assert.deepEqual(vp.modalities, ['cmm']);
+    assert.equal(specsForView('a4c', 'cmm', [])[0]!.id, 'cmm-vp');
+    assert.equal(specsForView('plax', 'cmm', []).some((s) => s.id === 'cmm-vp'), false);
+    // from Color (where «Abrir Modo M Color» sits) or plain M-mode, one click switches to colour M-mode
+    for (const from of ['color', 'm-mode'] as const)
+      assert.deepEqual(captureModalityCheck(vp, 'tapse', from), { ok: false, suggestedModality: 'cmm' });
+    assert.deepEqual(captureModalityCheck(vp, 'tapse', 'cmm'), { ok: true, suggestedModality: null });
+  });
+
   it('tracks Auto-FE single-plane -> biplane progression, RV FAC, and hides view readiness in exam mode', () => {
     const a4cOnly = [
       makeSimp('lv-edv-simpson', 'a4c', 122, 10),

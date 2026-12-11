@@ -12,10 +12,12 @@ import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import {
+  CMM_VP_ID,
   colorPisaAliasingVelocityMps,
   computeDecelerationTime,
   computeLinearCm,
   computeMModeExcursionCm,
+  computeMModeSlopeCmps,
   estimateStripBeatIndex,
   isPhtMeasurementId,
   PHT_FROM_DT_FACTOR,
@@ -29,10 +31,12 @@ import {
 import { outflowWarning } from './autoMeasurementRunners';
 
 export {
+  CMM_VP_ID,
   colorPisaAliasingVelocityMps,
   computeDecelerationTime,
   computeLinearCm,
   computeMModeExcursionCm,
+  computeMModeSlopeCmps,
   isPhtMeasurementId,
   PHT_FROM_DT_FACTOR,
   pressureHalfTimeFromDtMs,
@@ -258,6 +262,15 @@ export function handleMeasurementToolClick(
     pend.points.push(p);
     if (pend.points.length === 2) {
       const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      if (spec?.id === CMM_VP_ID) {
+        // Vp: the same two clicks, read as the slope of the aliasing front
+        const vp = computeMModeSlopeCmps(a, b, strip);
+        if (vp !== null)
+          commit({ kind: 'velocity', label: 'Vp', value: vp, units: 'cm/s', modality, geometry: [a, b] });
+        else pend.points = [];
+        redraw();
+        return;
+      }
       const cm = computeMModeExcursionCm(a, b, strip);
       commit({
         kind: 'linear',

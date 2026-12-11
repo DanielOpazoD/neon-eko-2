@@ -6,6 +6,7 @@ import {
   chipLabel,
   computeMmodeDepthTicks,
   computeValueChipLayout,
+  geometryJoined,
   hitTestMeasurementChipDelete,
   orientationMarker,
   stripHeaderText,
@@ -111,6 +112,17 @@ describe('value chip labels', () => {
     assert.equal(chipLabel({ label: 'e′ septal (Doppler tisular)', measurementId: 'e-prime-septal' }), 'e′ sept');
     assert.equal(chipLabel({ label: 'Distancia', measurementId: null }), 'Distancia');
     assert.equal(chipLabel({ label: 'Medida libre', measurementId: 'no-such-measurement' }), 'Medida libre');
+    assert.equal(chipLabel({ label: 'Velocidad de propagación (Vp)', measurementId: 'cmm-vp' }), 'Vp');
+  });
+});
+
+describe('measurement geometry lines', () => {
+  it('joins the two points of a colour M-mode Vp slope and leaves a spectral peak as a single cross', () => {
+    assert.equal(geometryJoined('velocity', 2), true);
+    assert.equal(geometryJoined('velocity', 1), false);
+    assert.equal(geometryJoined('linear', 2), true);
+    assert.equal(geometryJoined('area', 5), true);
+    assert.equal(geometryJoined('time', 1), false);
   });
 });
 

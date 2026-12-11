@@ -19,6 +19,23 @@ export function computeMModeExcursionCm(
   return (Math.abs(a.y - b.y) / strip.height) * Math.abs(strip.bottomValue - strip.topValue);
 }
 
+/** Protocol id of the colour M-mode flow propagation velocity, measured with the two-click M-mode caliper. */
+export const CMM_VP_ID = 'cmm-vp';
+
+/**
+ * Slope (cm/s) of a line between two M-mode strip pixels: depth travelled over the time between them. On colour M-mode
+ * it is the flow propagation velocity (Vp) of the aliasing front. Null when both points fall in the same column.
+ */
+export function computeMModeSlopeCmps(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  strip: Pick<StripInfo, 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'>,
+): number | null {
+  const dtS = Math.abs(a.x - b.x) * strip.secondsPerColumn;
+  if (!(dtS > 0)) return null;
+  return computeMModeExcursionCm(a, b, strip) / dtS;
+}
+
 /** Velocity value (m/s, signed) at a y pixel on a spectral strip. */
 export function stripVelocityAtY(
   y: number,
