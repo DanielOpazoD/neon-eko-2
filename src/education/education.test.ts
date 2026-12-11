@@ -14,12 +14,13 @@ import { loadProgress, PROGRESS_KEY, summarizeProgress } from './progress';
 import {
   aggregateProtocolMeasurement,
   biplaneVolume,
+  buildEducationalReport,
   deriveCalculations,
   multiBeatAverages,
   pathologyImpressions,
   rightAtrialPressure,
 } from './report';
-import { scoreMeasurements, truthFor } from './scoring/scoring';
+import { scoreMeasurements, truthFor, truthForMeasurement } from './scoring/scoring';
 import { evaluateTechnique, structureName } from './technique';
 
 function ellipseContour(cx: number, cy: number, rx: number, ry: number, n = 48) {
@@ -109,6 +110,35 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
       assert.match(row.inputs, /0.20 m\/s/);
       assert.match(row.inputs, /0.80 m\/s/);
     }
+  });
+
+  it('compares a PISA radius with the true radius at the aliasing velocity it was imaged at', () => {
+    const t = computeGroundTruth(loadCaseById('mvp-primary-mr'));
+    const shell = (value: number, derived?: Record<string, number>): Measurement => ({
+      ...fakeSimpsonMeasurement('mr-pisa-radius', 'a4c', 1, 2), kind: 'linear', modality: 'color',
+      units: 'cm', value, derived,
+    });
+    // lowered scale (Va 0.28 after a baseline shift) and the default scale (Va 0.68): the right shells for each
+    const low = shell(1.16, { aliasingVelocityMps: 0.28 });
+    const high = shell(0.75, { aliasingVelocityMps: 0.68 });
+    const rows = buildEducationalReport([low, high], t, false).rows;
+    for (const [row, va] of [[rows[0]!, '0,28'], [rows[1]!, '0,68']] as const) {
+      assert.ok(Math.abs(parseFloat(row.deviation!)) <= 3, `${row.truth}: ${row.deviation}`);
+      assert.ok(row.truth?.includes(`(Va ${va})`), `${row.truth}`);
+    }
+    // the colour scale of its acquisition stands for a v_a not recorded: 0.68 − 0.40 m/s shifted
+    const color = { scaleMps: 0.68, baselineShiftMps: 0.4 };
+    const fromScale = { ...shell(1.16), acquisition: { color } as Measurement['acquisition'] };
+    assert.match(buildEducationalReport([fromScale], t, false).rows[0]!.truth ?? '', /\(Va 0,28\)/);
+    // at 0.40 m/s it is the protocol truth; with no v_a at all, too, as before
+    const at40 = truthForMeasurement('mr-pisa-radius', shell(1, { aliasingVelocityMps: 0.4 }), t)!;
+    assert.ok(Math.abs(at40.value - truthFor('mr-pisa-radius', t)!.value) < 1e-9);
+    assert.deepEqual(truthForMeasurement('mr-pisa-radius', shell(1), t), truthFor('mr-pisa-radius', t));
+    assert.equal(buildEducationalReport([shell(1)], t, false).rows[0]!.truth, '1.0 cm');
+    // a required PISA is scored at its own v_a as well
+    const caseDef = { ...loadCaseById('mvp-primary-mr'), requiredMeasurements: [{ measurementId: 'mr-pisa-radius', tolerancePct: 20 }] };
+    const scored = scoreMeasurements(caseDef, t, [low]).rows[0]!;
+    assert.ok(scored.errorPct! <= 3, `${scored.errorPct}`);
   });
 
   it('derives the dynamic LVOT gradient from the last verified CW caliper and keeps other sources out', () => {

@@ -26,7 +26,7 @@ import {
   multiBeatAverages,
   type MeasurementAggregate,
 } from './multiBeat';
-import { truthFor } from './scoring/scoring';
+import { truthForMeasurement } from './scoring/scoring';
 export { aggregateProtocolMeasurement, lvotVtiForFlow, multiBeatAverages, type MeasurementAggregate };
 import {
   fractionalAreaChange,
@@ -744,9 +744,15 @@ function matchTruth(
   m: Measurement,
   t: StructuredEchoTruth,
 ): { value: number; text: string } | null {
-  const truth = m.measurementId ? truthFor(m.measurementId, t) : null;
+  const truth = m.measurementId ? truthForMeasurement(m.measurementId, m, t) : null;
   if (!truth) return null;
   const val = truth.value;
+  // a PISA radius is compared at the aliasing velocity it was imaged at, and its truth names it
+  if (truth.aliasingVelocityMps !== undefined)
+    return {
+      value: val,
+      text: `${val.toFixed(2).replace('.', ',')} cm (Va ${truth.aliasingVelocityMps.toFixed(2).replace('.', ',')})`,
+    };
   const fmt =
     m.kind === 'velocity' && m.units === 'm/s'
       ? formatClinical(val, 'velocityMps')

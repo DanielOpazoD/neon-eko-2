@@ -4,6 +4,7 @@ import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { CaseDefinition } from '@/cases/schema';
 import { aggregateProtocolMeasurement } from '../multiBeat';
+import { colorPisaAliasingVelocityMps, pisaRadiusCm } from '@/clinical/formulas';
 
 /**
  * Transparent, modular scoring (spec 28). Acquisition scores come from the ViewQualityEngine
@@ -62,6 +63,30 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
     label: spec.label,
     modalities: spec.modalities,
   };
+}
+
+/**
+ * The truth one measurement is compared with: `truthFor` its id, except the PISA radius, which depends on the aliasing
+ * velocity it was imaged at (r² = Q / 2π·v_a). Its protocol truth is the radius at 0.40 m/s, so a learner who lowered
+ * the scale or shifted the baseline toward the jet, the technique taught, read wrong with a right image: in the MVP case
+ * 1.20 cm at v_a 0.28 read +23 % and 0.60 cm at 0.68 read −38 %. With its v_a known (recorded at capture, else its
+ * acquisition's colour scale) the radius is compared at that v_a, through the same orifice as the truth at 0.40, and
+ * the truth carries that v_a; without one, at 0.40. A baseline shifted away from the jet still gives the wrong v_a
+ * (`colorPisaAliasingVelocityMps` takes its magnitude), as it does to the report's ERO.
+ */
+export function truthForMeasurement(
+  id: string,
+  m: Measurement,
+  t: StructuredEchoTruth,
+): (MeasurementTruth & { aliasingVelocityMps?: number }) | null {
+  const truth = truthFor(id, t);
+  const mr = t.regurgitation.mr;
+  if (!truth || id !== 'mr-pisa-radius' || !mr || !(mr.vmaxMps > 0)) return truth;
+  const va =
+    m.derived?.aliasingVelocityMps ??
+    (m.acquisition?.color ? colorPisaAliasingVelocityMps(m.acquisition.color) : undefined);
+  if (va === undefined || !Number.isFinite(va) || va <= 0) return truth;
+  return { ...truth, value: pisaRadiusCm(mr.pisaEroaCm2 ?? mr.eroaCm2, mr.vmaxMps, va), aliasingVelocityMps: va };
 }
 
 export interface MeasurementScoreRow {
@@ -155,7 +180,7 @@ export function scoreMeasurements(
 ): MeasurementScore {
   const rows: MeasurementScoreRow[] = [];
   for (const req of caseDef.requiredMeasurements) {
-    const t = truthFor(req.measurementId, truth);
+    let t = truthFor(req.measurementId, truth);
     if (!t) continue;
     const matched = bestMatch(req.measurementId, t, measurements, freeMeasurements);
     if (!matched) {
@@ -179,6 +204,7 @@ export function scoreMeasurements(
       continue;
     }
     const { measurement: m, beatCount } = matched;
+    t = truthForMeasurement(req.measurementId, m, truth) ?? t; // a PISA radius, at the v_a it was imaged at
     const errorPct = (Math.abs(m.value - t.value) / t.value) * 100;
     // e′ is read to about 0.5 cm/s between observers: more than 12 % of a low e′ (4 cm/s on the HFrEF septum)
     const tolerancePct = Math.max(req.tolerancePct, req.measurementId.startsWith('e-prime-') ? 50 / t.value : 0);
