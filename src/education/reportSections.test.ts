@@ -4,8 +4,10 @@ import { loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
+import { getFinding } from './impression';
 import { buildEducationalReport, type DerivedRow } from './report';
 import {
+  conclusionLine,
   esDecimal,
   formatReportValue,
   reportFlag,
@@ -204,7 +206,7 @@ describe('report sections', () => {
   });
 });
 
-describe('report headline', () => {
+describe('report headline and conclusion', () => {
   it('sums the study up in one line with what is available', () => {
     const derived = [
       derivedRow('ef-simpson', 'FEVI (Simpson monoplano)', '63 %'),
@@ -215,5 +217,37 @@ describe('report headline', () => {
     assert.equal(reportHeadline(derived), 'FEVI 63 % · VS 79 mL · E/e′ prom. 6,4 · PSVD 27 mmHg');
     assert.equal(reportHeadline(derived.slice(2, 3)), 'E/e′ prom. 6,4');
     assert.equal(reportHeadline([]), '');
+  });
+
+  it('reads the finding without its criterion and with the learner’s own value', () => {
+    const simpson = [derivedRow('ef-simpson', 'FEVI (Simpson monoplano)', '63 %')];
+    assert.equal(conclusionLine('ef-normal', simpson, []), 'FEVI conservada (63 %)');
+    assert.equal(conclusionLine('ef-normal', [], []), 'FEVI conservada');
+    // the biplane FEVI first
+    const both = [...simpson, derivedRow('ef-biplane', 'FEVI (Simpson biplano)', '25 %')];
+    assert.equal(conclusionLine('ef-severe', both, []), 'Disfunción sistólica severa del VI (FEVI 25 %)');
+    assert.equal(
+      conclusionLine('rv-dysfunction', [], [meas('tapse', 1.42)]),
+      'Disfunción sistólica del VD (TAPSE 1,4 cm)',
+    );
+    assert.equal(
+      conclusionLine('la-dilated', [derivedRow('la-volume-index', 'Índice', '41 mL/m² (dilatada)')], []),
+      'Aurícula izquierda dilatada (41 mL/m²)',
+    );
+    assert.equal(
+      conclusionLine('ph-probable', [derivedRow('rvsp', 'PSVD estimada (PAD 8 mmHg)', '51 mmHg')], []),
+      'Hallazgos ecográficos sugestivos de hipertensión pulmonar (PSVD 51 mmHg)',
+    );
+    assert.equal(
+      conclusionLine('as-severe', [], [meas('av-vmax', 4.31, { modality: 'cw' })]),
+      'Estenosis aórtica severa (Vmáx 4,31 m/s)',
+    );
+    assert.equal(
+      conclusionLine('as-severe', [derivedRow('ava-continuity', 'AVA', '0.72 cm²')], []),
+      'Estenosis aórtica severa (AVA 0,72 cm²)',
+    );
+    assert.equal(conclusionLine('mr-severe', simpson, []), 'Insuficiencia mitral severa');
+    // the checklist keeps its criterion as a teaching aid
+    assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
   });
 });

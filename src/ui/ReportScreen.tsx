@@ -9,12 +9,12 @@ import { formatClinical } from '@/clinical/reference-values';
 import {
   expectedFindings,
   FINDINGS,
-  getFinding,
   scoreImpression,
   type FindingDomain,
 } from '@/education/impression';
 import { buildEducationalReport } from '@/education/report';
 import {
+  conclusionLine,
   esDecimal,
   formatReportValue,
   reportHeadline,
@@ -74,7 +74,7 @@ function FinishExam({ onFinish }: { onFinish: () => void }) {
  * - Top: 1-line patient header + Copy text / Print PDF actions.
  * - Body: one headline line, the measurements by report section (one value per parameter), saved stills, and the
  *   conclusion (when present).
- * - Bottom: collapsible «Evaluación docente e impresión» (collapsed in practice, open in exam mode).
+ * - Bottom: collapsible «Evaluación docente e impresión» (open in exam mode, and while a study waits for its conclusion).
  */
 export function ReportScreen() {
   const s = useSimStore(
@@ -129,6 +129,8 @@ export function ReportScreen() {
   const hasStudyData = report.rows.length > 0 || s.captures.length > 0 || motion.rows.length > 0;
   const sections = reportSections(s.measurements, report.derived, s.truth, !revealed);
   const headline = reportHeadline(report.derived);
+  // a study without a conclusion opens the impression form; read once, so ticking the first finding keeps it open
+  const [awaitsConclusion] = useState(hasStudyData && s.impressionSelection.length === 0);
 
   // the rhythm is a finding: named only once the case is revealed
   const demoLine = [
@@ -158,7 +160,8 @@ export function ReportScreen() {
     }
     if (s.impressionSelection.length) {
       lines.push('', 'Conclusión:');
-      for (const id of s.impressionSelection) lines.push(`- ${getFinding(id)?.label ?? id}`);
+      for (const id of s.impressionSelection)
+        lines.push(`- ${conclusionLine(id, report.derived, s.measurements)}`);
     }
     try {
       await navigator.clipboard.writeText(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd());
@@ -362,14 +365,14 @@ export function ReportScreen() {
             <h3>Conclusión</h3>
             <ol>
               {s.impressionSelection.map((id) => (
-                <li key={id}>{getFinding(id)?.label ?? id}</li>
+                <li key={id}>{conclusionLine(id, report.derived, s.measurements)}</li>
               ))}
             </ol>
           </section>
         )}
       </article>
 
-      <details className="cr-eval-details no-print" open={isExam || undefined}>
+      <details className="cr-eval-details no-print" open={isExam || awaitsConclusion || undefined}>
         <summary className="cr-eval-summary">
           <span>{isExam ? 'Impresión y evaluación del examen' : 'Evaluación docente e impresión'}</span>
           <span className="cr-eval-badges">

@@ -8,6 +8,7 @@ import {
 } from '@/simulator/measurements/protocol';
 import type { Measurement, MeasurementKind } from '@/simulator/measurements/types';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
+import { getFinding } from './impression';
 import { aggregateProtocolMeasurement } from './multiBeat';
 import type { DerivedRow } from './report';
 
@@ -272,4 +273,42 @@ export function reportHeadline(derived: readonly DerivedRow[]): string {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+/** The learner's own value behind a conclusion, when the study has it. */
+function supportingValue(
+  id: string,
+  derived: readonly DerivedRow[],
+  measurements: Measurement[],
+): string | null {
+  const by = (d: string) => derived.find((r) => r.id === d);
+  const measured = (mid: string) => {
+    const a = aggregateProtocolMeasurement(measurements, mid);
+    return a ? formatReportValue(a.value, a.units, mid, a.kind).text : null;
+  };
+  const named = (name: string, v: string | null) => (v ? `${name} ${v}` : null);
+  if (id === 'ef-normal') return quantity(by('ef-biplane') ?? by('ef-simpson'));
+  if (id.startsWith('ef-')) return named('FEVI', quantity(by('ef-biplane') ?? by('ef-simpson')));
+  if (id === 'rv-dysfunction') return named('TAPSE', measured('tapse'));
+  if (id === 'la-dilated') return quantity(by('la-volume-index'));
+  if (id === 'ph-probable') return named('PSVD', quantity(by('rvsp')));
+  if (id === 'lvh') return named('IMVI', quantity(by('lv-mass-index')));
+  if (id === 'as-mild' || id === 'as-moderate' || id === 'as-severe')
+    return named('AVA', quantity(by('ava-continuity'))) ?? named('Vmáx', measured('av-vmax'));
+  return null;
+}
+
+/**
+ * A ticked finding as the report's conclusion reads it: the wording without the checklist's criterion, and the
+ * learner's own supporting value when it was measured, «FEVI conservada (63 %)».
+ */
+export function conclusionLine(
+  id: string,
+  derived: readonly DerivedRow[],
+  measurements: Measurement[],
+): string {
+  const f = getFinding(id);
+  const label = f?.reportLabel ?? f?.label ?? id;
+  const value = supportingValue(id, derived, measurements);
+  return value ? `${label} (${value})` : label;
 }
