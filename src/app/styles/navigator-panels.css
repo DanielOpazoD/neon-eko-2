@@ -684,7 +684,8 @@
 }
 @media (max-width: 1200px) {
   .app {
-    grid-template-columns: 240px 1fr 252px;
+    --rail-w: 240px;
+    --console-w: 252px;
   }
 }
 
