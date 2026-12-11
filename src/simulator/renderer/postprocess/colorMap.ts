@@ -70,9 +70,14 @@ export const COLOR_MAP = {
   GREEN_GAIN: 2.8,
   /** Level of the quiet channel. */
   QUIET: 10,
-  /** Variance display: keeps normal laminar valves pure BART while giving turbulent jets authentic multi-color mosaics. */
-  VARIANCE_MIN: 0.28,
-  VARIANCE_GAIN: 1.25,
+  /**
+   * Variance display: keeps normal laminar valves pure BART while giving turbulent jets authentic multi-color mosaics.
+   * Scaled to the range the Kasai estimator really reaches: past the laminar floor (LAMINAR_DECORRELATION) fully
+   * incoherent blood plateaus near 0.5, never 1, so the blend saturates from about 0.53 on (a broad jet reads
+   * green-yellow mosaic) while laminar flow, mostly below 0.1, stays pure red/blue.
+   */
+  VARIANCE_MIN: 0.2,
+  VARIANCE_GAIN: 3.0,
   VARIANCE_GREEN: 226,
   VARIANCE_FADE: 0.28,
 } as const;
@@ -97,8 +102,8 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
     QUIET: 4,
     QUIET_BOOST_TOWARD: 0,
     QUIET_BOOST_AWAY: 0,
-    VARIANCE_MIN: 0.3,
-    VARIANCE_GAIN: 1.2,
+    VARIANCE_MIN: 0.22,
+    VARIANCE_GAIN: 2.8,
     VARIANCE_GREEN: 214,
     VARIANCE_FADE: 0.22,
   },
@@ -116,8 +121,8 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
     QUIET: 14,
     QUIET_BOOST_TOWARD: 0,
     QUIET_BOOST_AWAY: 0,
-    VARIANCE_MIN: 0.16,
-    VARIANCE_GAIN: 1.65,
+    VARIANCE_MIN: 0.12,
+    VARIANCE_GAIN: 3.4,
     VARIANCE_GREEN: 250,
     VARIANCE_FADE: 0.42,
   },
@@ -135,8 +140,8 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
     QUIET: 12,
     QUIET_BOOST_TOWARD: 185,
     QUIET_BOOST_AWAY: 195,
-    VARIANCE_MIN: 0.26,
-    VARIANCE_GAIN: 1.3,
+    VARIANCE_MIN: 0.19,
+    VARIANCE_GAIN: 3.0,
     VARIANCE_GREEN: 238,
     VARIANCE_FADE: 0.26,
   },
@@ -152,6 +157,15 @@ export const COLOR_BLEND = 0.78;
  */
 export const COLOR_TISSUE_PRIO_LO = 86;
 export const COLOR_TISSUE_PRIO_HI = 154;
+
+/** Share (0..1) of the palette's variance green mixed into a sample: 0 up to VARIANCE_MIN, 1 once saturated. */
+export function colorVarianceBlend(
+  variance: number,
+  palette: ColorPaletteId = COLOR_PALETTE_DEFAULT,
+): number {
+  const M = COLOR_PALETTES[palette] ?? COLOR_PALETTES.vivid;
+  return variance > M.VARIANCE_MIN ? Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN) : 0;
+}
 
 /**
  * Velocity → RGB using the selected clinical palette (`vivid` default).
@@ -189,8 +203,8 @@ export function colorMap(
     );
     out[2] = dominant;
   }
-  if (showVariance && variance > M.VARIANCE_MIN) {
-    const g = Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN);
+  const g = showVariance ? colorVarianceBlend(variance, palette) : 0;
+  if (g > 0) {
     out[1] = out[1] * (1 - g) + M.VARIANCE_GREEN * g;
     out[0] = out[0] * (1 - g * M.VARIANCE_FADE);
     out[2] = out[2] * (1 - g * M.VARIANCE_FADE);
