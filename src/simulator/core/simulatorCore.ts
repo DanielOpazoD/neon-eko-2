@@ -11,6 +11,7 @@ import { fetchFromAppBase, type AssetFetcher } from '@/simulator/anatomy/roderoA
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
+import { dopplerAudioInput, stripClickStrike } from '@/simulator/doppler/audio/dopplerAudioModel';
 import type { ColorField } from '@/simulator/doppler/color/colorDoppler';
 import { buildDopplerPerfFrame, isDopplerModality } from '@/simulator/doppler/dopplerPerf';
 import {
@@ -577,6 +578,12 @@ export class SimulatorCore {
     const acquired = this.cine.newest;
     const out = this.composite(acquired?.beam ?? beam, acquired?.spec ?? spec, false, acquired);
     this.timing.compositeMs = performance.now() - t1;
+    // the sound follows the newest column of the strip; its valve clicks come from every column since the last frame
+    const fresh = out && isStrip ? this.strips.takeNewColumns() : null;
+    if (out && fresh?.columns.length) {
+      const audio = dopplerAudioInput(out);
+      out.spectrumClick = stripClickStrike(fresh, audio.vMin, audio.vMax, audio.f0Hz, audio.opts);
+    }
     if (out && isDopplerModality(inp.modality)) {
       const totalMs = performance.now() - tStepStart;
       const colorDopplerMs =

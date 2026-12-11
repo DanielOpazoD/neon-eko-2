@@ -240,6 +240,12 @@ export interface SimOutput {
   ecgHead: number;
   view: ViewAnalysis | null;
   spectrumColumn: Float32Array | null;
+  /**
+   * The valve click the Doppler sound strikes with this frame (0..1, `stripClickStrike`): the loudest click run that
+   * began among the spectral columns written since the previous frame, 0 when none did. Absent when no spectral column
+   * was written since then.
+   */
+  spectrumClick?: number;
   spectralRange: { vMin: number; vMax: number };
   frozen: boolean;
   cineLength: number;

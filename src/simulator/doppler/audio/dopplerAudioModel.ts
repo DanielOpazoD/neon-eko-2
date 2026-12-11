@@ -394,9 +394,50 @@ function reducedPowerFrame(
   };
 }
 
+/**
+ * The valve click the sound strikes for one frame: the loudest click level among the click runs (consecutive columns
+ * with a click level) that begin in `levels`, the click levels of the strip columns written since the previous frame in
+ * time order; 0 when none begins. `before` is the level of the column written just before them: a run it belongs to was
+ * struck with the previous frame, so a click across two frames is struck once.
+ */
+export function clickStrike(levels: ArrayLike<number>, before = 0): number {
+  let struck = before > 0;
+  let strike = 0;
+  for (let i = 0; i < levels.length; i++) {
+    const level = levels[i]!;
+    if (!(level > 0)) struck = false;
+    else if (!struck) strike = Math.max(strike, level);
+  }
+  return strike;
+}
+
+/**
+ * The valve click struck by the strip columns written since the previous frame (`StripEngine.takeNewColumns`), each
+ * column's click level read as the sound reads a column (`computeDopplerAudioFrame`, the frame's acquisition and Doppler
+ * power included). The flow bands follow the newest column of each frame, one column in eight at 30 frames/s on a
+ * 480-column strip: a click, one to three columns long, was heard that way one time in five.
+ */
+export function stripClickStrike(
+  fresh: { before: ArrayLike<number> | null; columns: readonly ArrayLike<number>[] },
+  vMin: number,
+  vMax: number,
+  f0Hz: number,
+  opts: DopplerAudioOptions = {},
+): number {
+  if (!fresh.columns.length) return 0;
+  const level = (column: ArrayLike<number>): number =>
+    computeDopplerAudioFrame(column, vMin, vMax, f0Hz, opts).clickLevel;
+  return clickStrike(fresh.columns.map(level), fresh.before ? level(fresh.before) : 0);
+}
+
 /** What the player is given for one frame: the column to hear (null: silence), its velocity range and frequency. */
 export interface DopplerAudioInput {
   column: Float32Array | null;
+  /**
+   * The valve click to strike once (`SimOutput.spectrumClick`); 0 when none, and on a frozen strip; null when no column
+   * was written since the previous frame: the click channel goes on as it was.
+   */
+  clickStrike: number | null;
   vMin: number;
   vMax: number;
   f0Hz: number;
@@ -406,12 +447,13 @@ export interface DopplerAudioInput {
 /** The fields of a simulator frame the Doppler audio is fed from. */
 export type DopplerAudioSource = Pick<
   SimOutput,
-  'frozen' | 'strip' | 'spectrumColumn' | 'spectralRange' | 'acquisition'
+  'frozen' | 'strip' | 'spectrumColumn' | 'spectrumClick' | 'spectralRange' | 'acquisition'
 >;
 
 /**
  * The Doppler audio's input from a frame of the simulator, as the app feeds the player: the newest envelope column of a
- * live spectral strip (a frozen strip makes no sound), its velocity range and transmit frequency, the strip's aliasing,
+ * live spectral strip and the valve click struck since the previous frame (a frozen strip makes no sound), its velocity
+ * range and transmit frequency, the strip's aliasing,
  * PRF and wall filter, and the Doppler power and spectral gain of the frame's acquisition: the column's echoes reached
  * the probe at that power (decision 361). The acquisition is that of the newest 2D frame of the duplex, at most one 2D
  * frame behind the column after a change of power. Without an acquisition the sound is the full-power one.
@@ -421,6 +463,7 @@ export function dopplerAudioInput(out: DopplerAudioSource): DopplerAudioInput {
   const acquisition = out.acquisition;
   return {
     column: live ? out.spectrumColumn : null,
+    clickStrike: live ? (out.spectrumClick ?? null) : 0,
     vMin: out.spectralRange.vMin,
     vMax: out.spectralRange.vMax,
     f0Hz: (out.strip.frequencyMHz ?? 0) * 1e6,
