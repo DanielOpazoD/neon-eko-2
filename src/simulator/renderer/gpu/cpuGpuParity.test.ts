@@ -67,8 +67,20 @@ import {
   DOPPLER_SHADE_UNIFORMS,
   DOPPLER_SPATIAL_UNIFORMS,
 } from './deferredDoppler';
+import {
+  COLOR_NOISE_GAIN_FULL_DB,
+  COLOR_NOISE_GAIN_ONSET_DB,
+  COLOR_NOISE_MAX_SHARE,
+  COLOR_NOISE_MIN_VARIANCE,
+  COLOR_NOISE_STREAM,
+  colorGainNoiseAt,
+  colorGainNoisePhase,
+  colorGainNoiseProbability,
+  colorGainNoiseVariance,
+} from '@/simulator/doppler/color/colorGainNoise';
 import { loadCaseById } from '@/cases';
 import { fastAtan2 } from '@/core/noise';
+import { hash3 } from '@/core/random';
 import { classifyAorticExtension } from '@/simulator/anatomy/aorticExtension';
 import { buildCaseModels, REST_PATIENT, type CaseModels } from '@/simulator/anatomy/caseModels';
 import { classifyChambers, FAR_FROM_HEART_CM } from '@/simulator/anatomy/classify';
@@ -1220,4 +1232,67 @@ test('CPU breakthrough power encoding and GPU display-alpha encoding decode iden
       }
     }
   }
+});
+
+test('Pass D3 draws the overgain colour noise as computeColorField does: mirrored share, gates, cell and hash streams', async () => {
+  // the share, the phase and the variance are GLSL mirrors that the mirror test evaluates against colorGainNoise.ts
+  const mirrored = glslMirrors(await shaderSources())
+    .filter((m) => m.tsPath.endsWith('/colorGainNoise.ts'))
+    .map((m) => m.tsName)
+    .sort();
+  assert.deepEqual(mirrored, ['colorGainNoisePhase', 'colorGainNoiseProbability', 'colorGainNoiseVariance']);
+  const defs = dopplerDefinesGlsl();
+  for (const def of [
+    `#define COLOR_NOISE_GAIN_ONSET_DB ${glslFloat(COLOR_NOISE_GAIN_ONSET_DB)}`,
+    `#define COLOR_NOISE_GAIN_FULL_DB ${glslFloat(COLOR_NOISE_GAIN_FULL_DB)}`,
+    `#define COLOR_NOISE_MAX_SHARE ${glslFloat(COLOR_NOISE_MAX_SHARE)}`,
+    `#define COLOR_NOISE_MIN_VARIANCE ${glslFloat(COLOR_NOISE_MIN_VARIANCE)}`,
+    `#define COLOR_NOISE_STREAM ${COLOR_NOISE_STREAM}\n`,
+  ])
+    assert.ok(defs.includes(def), `missing Doppler GLSL define: ${def}`);
+
+  // every outcome of Pass D3 that leaves a cell empty goes through emptyCell, which gates and draws as colorGainNoiseAt
+  const main = GLSL_DOPPLER_SPATIAL_FRAG.slice(GLSL_DOPPLER_SPATIAL_FRAG.indexOf('void main()'));
+  assert.equal(main.match(/outDisplay = vec4\(0\.0\)/g)?.length ?? 0, 0, 'an empty outcome of Pass D3 without the noise');
+  assert.equal(main.match(/outDisplay = emptyCell\(si, li\);/g)?.length ?? 0, 3);
+  const emptyCell = /vec4 emptyCell\(int si, int li\) \{[\s\S]*?\n\}/.exec(GLSL_DOPPLER_SPATIAL_FRAG)?.[0] ?? '';
+  for (const part of [
+    'colorGainNoiseProbability(uGainDb)',
+    '== T_BLOOD) return vec4(0.0);',
+    '< DOPPLER_SHADOW_TRANSMISSION) return vec4(0.0);',
+    'uint cl = uint(li) >> 1u;',
+    'uint cs = uint(si) >> 1u;',
+    'uint stream = uRealization * 64u + uint(COLOR_NOISE_STREAM);',
+    'hash3u(cl, cs, stream, uSeed)',
+    'colorGainNoisePhase(float(hash3u(cl, cs, stream + 1u, uSeed))',
+    'colorGainNoiseVariance(float(hash3u(cl, cs, stream + 2u, uSeed))',
+    'return vec4(cos(phi), sin(phi), variance, encodeDisplayAlpha(1.0, false));',
+  ])
+    assert.ok(emptyCell.includes(part), `emptyCell lacks ${part}`);
+
+  // that draw as the GPU makes it — the hash's integer rounded to float32, the stream wrapping at 2³² — hits the cells
+  // colorGainNoiseAt hits, with its phase and variance, even where realization × 64 wraps
+  const f32 = Math.fround;
+  const unitGpu = (x: number, y: number, z: number, seed: number): number =>
+    f32(f32(hash3(x, y, z >>> 0, seed) * 4294967296) * f32(1 / 4294967296));
+  const cell = { phase: 0, variance: 0 };
+  let hits = 0;
+  for (const realization of [1, 977, 2 ** 26 - 1, 2 ** 26 + 3])
+    for (const gainDb of [9, 14, 20]) {
+      const pGpu = f32(colorGainNoiseProbability(gainDb));
+      const estimate = { realization, seed: 4242 };
+      for (let li = 0; li < 64; li++)
+        for (let si = 0; si < 64; si++) {
+          const cpu = colorGainNoiseAt(li, si, colorGainNoiseProbability(gainDb), estimate, cell);
+          const stream = (Math.imul(realization, 64) + COLOR_NOISE_STREAM) >>> 0;
+          const gpu = unitGpu(li >> 1, si >> 1, stream, estimate.seed) < pGpu;
+          assert.equal(gpu, cpu, `cell (${li}, ${si}) at realization ${realization}, ${gainDb} dB`);
+          if (!cpu) continue;
+          hits++;
+          const phase = colorGainNoisePhase(unitGpu(li >> 1, si >> 1, stream + 1, estimate.seed));
+          const variance = colorGainNoiseVariance(unitGpu(li >> 1, si >> 1, stream + 2, estimate.seed));
+          assert.ok(Math.abs(phase - cell.phase) < 1e-6 && Math.abs(variance - cell.variance) < 1e-6);
+        }
+    }
+  assert.ok(hits > 3000, `${hits} noise cells drawn`);
 });

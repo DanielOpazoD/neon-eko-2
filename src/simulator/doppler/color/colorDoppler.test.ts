@@ -43,6 +43,8 @@ import {
 } from '@/simulator/doppler/flow-primitives/aorticNetwork';
 import { COLOR_MAP } from '@/simulator/renderer/postprocess/colorMap';
 import { colorWallFilterRangeMps } from './kasaiEstimator';
+import { colorGainNoiseProbability } from './colorGainNoise';
+import { encodeColorBreakthroughPower } from './spatiotemporalFilter';
 import { computeHeartPose, heartAnchors } from '@/simulator/anatomy/heartModel';
 import { atrialScale } from '@/simulator/anatomy/classify/atria';
 import { pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
@@ -257,6 +259,99 @@ test('color writes broad blood echoes above receiver noise without filling stopb
   assert.ok(jet > 0.75, `post-wall-filter broadband blood coverage ${jet}`);
   assert.ok(coverage(0.04, 0.02, 0.65) < 0.02, 'slow blood below the cutoff');
   assert.equal(coverage(1.1, 0.53, 0.01, 12), 0, 'acoustic shadow even at high gain');
+});
+
+test('colour gain over +8 dB shows flickering noise in the empty box outside blood and shadow, a third of it at +20 dB', () => {
+  // still tissue with a blood band and a shadow, and no flow or wall motion anywhere: every coloured cell is noise
+  const lines = 64;
+  const samples = 128;
+  const frame = makeBloodFrame(lines, samples);
+  const shadowAt = (li: number, si: number) => li >= 44 && si >= 70;
+  for (let li = 0; li < lines; li++)
+    for (let si = 0; si < samples; si++) {
+      const i = li * samples + si;
+      if (si < 40) frame.tissue[i] = Tissue.Myocardium;
+      else if (si >= 56) frame.tissue[i] = Tissue.Fat;
+      if (shadowAt(li, si)) frame.transmission[i] = frame.transmission[i]! * DOPPLER_SHADOW_TRANSMISSION * 0.5;
+    }
+  const box: ColorSettings = { ...FULL_BOX, boxThetaMinRad: -0.4, boxThetaMaxRad: 0.4, boxRMinCm: 2, boxRMaxCm: 13 };
+  // the box's samples as computeColorField takes them (sector 1.2 rad, depth 16 cm)
+  const liMin = Math.floor(((box.boxThetaMinRad + 0.6) / 1.2) * lines);
+  const liMax = Math.ceil(((box.boxThetaMaxRad + 0.6) / 1.2) * lines);
+  const siMin = Math.floor((box.boxRMinCm / 16) * samples);
+  const siMax = Math.ceil((box.boxRMaxCm / 16) * samples);
+  const where = (li: number, si: number): string =>
+    li < liMin || li > liMax || si < siMin || si > siMax
+      ? 'outside the box'
+      : shadowAt(li, si)
+        ? 'shadow'
+        : frame.tissue[li * samples + si] === Tissue.Blood
+          ? 'blood'
+          : 'eligible';
+  const still = () => {};
+  const field = (gainDb: number, realization: number, prev: ReturnType<typeof allocColorField> | null = null) => {
+    const out = allocColorField(lines * samples);
+    computeColorField(frame, { ...box, gainDb, persistence: 0.35 }, prev, still, out, ACQ, { realization, seed: 2024 });
+    return out;
+  };
+
+  // the default and anything up to +8 dB: not a single cell, as before the noise existed
+  for (const gainDb of [-20, 0, 6, 8]) {
+    assert.equal(colorGainNoiseProbability(gainDb), 0);
+    const out = field(gainDb, 1);
+    assert.ok(out.vel.every(Number.isNaN), `${gainDb} dB: no colour`);
+    assert.ok(out.variance.every((v) => v === 0) && out.power.every((p) => p === 0), `${gainDb} dB: empty field`);
+  }
+
+  // the share of the eligible cells the noise fills, each a mosaic cell: high variance, any velocity within ±Nyquist
+  const share = (out: ReturnType<typeof allocColorField>, gainDb: number): number => {
+    let eligible = 0;
+    let noise = 0;
+    for (let li = 0; li < lines; li++)
+      for (let si = 0; si < samples; si++) {
+        const i = li * samples + si;
+        if (where(li, si) === 'eligible') eligible++;
+        if (Number.isNaN(out.vel[i]!)) continue;
+        assert.equal(where(li, si), 'eligible', `noise at (${li}, ${si})`);
+        noise++;
+        assert.ok(out.variance[i]! >= 0.6 && out.variance[i]! <= 1, `variance ${out.variance[i]}`);
+        assert.ok(Math.abs(out.vel[i]!) <= box.scaleMps, `velocity ${out.vel[i]}`);
+        assert.equal(out.power[i], Math.fround(encodeColorBreakthroughPower(1, false, gainDb)));
+      }
+    assert.ok(eligible > 2500, `${eligible} eligible cells`);
+    return noise / eligible;
+  };
+  const sparse = share(field(10, 1), 10);
+  assert.ok(sparse > 0 && sparse < 0.06, `+10 dB: sparse speckle, ${sparse.toFixed(3)} of the empty box`);
+  const first = field(20, 1);
+  const full = share(first, 20);
+  assert.ok(full > 0.22 && full < 0.38, `+20 dB: ${full.toFixed(3)} of the empty box`);
+
+  // one draw per 2×2 resolution cell: its four samples alike, towards or away from the probe
+  let towards = 0;
+  let away = 0;
+  for (let li = 0; li + 1 < lines; li += 2)
+    for (let si = 0; si + 1 < samples; si += 2) {
+      const cell = [li * samples + si, li * samples + si + 1, (li + 1) * samples + si, (li + 1) * samples + si + 1];
+      if (where(li, si) !== 'eligible' || where(li + 1, si + 1) !== 'eligible') continue;
+      const v = first.vel[cell[0]!]!;
+      for (const i of cell) assert.ok(Object.is(first.vel[i], v), `cell (${li}, ${si}) split`);
+      if (v > 0) towards++;
+      else if (v < 0) away++;
+    }
+  assert.ok(towards > 50 && away > 50, `${towards} cells towards, ${away} away`);
+
+  // the next update draws it anew and the persistence holds none of the last: about a third of it repeats
+  const next = field(20, 2, first);
+  assert.ok(first.rawVel!.every(Number.isNaN) && next.rawVel!.every(Number.isNaN), 'the noise stays out of the history');
+  let repeated = 0;
+  let count = 0;
+  for (let i = 0; i < next.vel.length; i++) {
+    if (Number.isNaN(next.vel[i]!)) continue;
+    count++;
+    if (!Number.isNaN(first.vel[i]!)) repeated++;
+  }
+  assert.ok(count > 0 && repeated / count < 0.45, `${repeated} of ${count} noise cells repeat`);
 });
 
 test('colorDoppler encodes laminar vs turbulent variance and uses phasor persistence across Nyquist', () => {
