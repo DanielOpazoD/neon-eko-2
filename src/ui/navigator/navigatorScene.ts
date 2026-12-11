@@ -16,6 +16,7 @@ import type { MeshError, MeshReply, MeshRequest, NavigatorModel } from '@/worker
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import {
   isSoftwareWebglContext,
+  MESH_PHASE_ORDER,
   navigatorStoreChanged,
   shouldRenderNavigatorFrame,
 } from './navigatorBudget';
@@ -180,8 +181,9 @@ export function mountNavigatorScene(
     dirty = true;
   };
 
-  // 16 cardiac phases (~19 Hz geometric beat): fluid contraction while staying fast via thoracic-aorta reuse
-  const MESH_PHASES = Array.from({ length: 16 }, (_, i) => i / 16);
+  // 16 cardiac phases (~19 Hz geometric beat): fluid contraction while staying fast via thoracic-aorta reuse; asked for
+  // coarse to fine so the heart beats (in steps) after the first few instead of waiting for all 16
+  const MESH_PHASES = MESH_PHASE_ORDER.map((i) => i / MESH_PHASE_ORDER.length);
   const heart = createHeartMeshes(scene, cutPlane, MESH_PHASES.length);
   const meshWorker = new Worker(new URL('../../workers/heartMesh.worker.ts', import.meta.url), {
     type: 'module',
@@ -394,7 +396,8 @@ export function mountNavigatorScene(
     const st = navigatorState();
     const anatomy = modePolicy(st.mode).navigatorAnatomy;
     const hudPhaseNow = useHudStore.getState().hud?.phase ?? 0;
-    const phaseIdxNow = Math.round(hudPhaseNow * MESH_PHASES.length) % MESH_PHASES.length;
+    // the slot the heart shows (the nearest filled one), so a phase change that keeps the same slot draws nothing
+    const phaseIdxNow = heart.slotFor(hudPhaseNow);
     const phasesReady = heart.phasesReady();
     const now = performance.now();
     const decision = shouldRenderNavigatorFrame({

@@ -4,6 +4,7 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { MeshGroup } from '@/simulator/anatomy/heartMesh';
 import type { MeshReply } from '@/workers/heartMesh.worker';
 import { SEGMENT_RGB, segmentIdOf, type SegmentModelChoice } from '../segmentMap';
+import { MIN_BEATING_PHASES, nearestFilledSlot, phaseSlot } from './navigatorBudget';
 
 /**
  * The heart surfaces of the 3D navigator: meshes extracted from the same implicit model the beam samples,
@@ -38,8 +39,10 @@ export interface HeartMeshes {
   readonly meshByGroup: ReadonlyMap<string, THREE.Mesh>;
   /** Per-vertex LV segment codes of each phase's myocardium geometry. */
   readonly lvSegmentsByGeom: ReadonlyMap<THREE.BufferGeometry, Uint8Array>;
-  /** Phases received so far (they arrive in order). */
+  /** Phase slots filled so far (the phases arrive coarse to fine, in any order). */
   phasesReady: () => number;
+  /** The phase slot shown at cycle phase `phase` (0–1): the nearest filled one once the heart beats, else -1. */
+  slotFor: (phase: number) => number;
   /** Adds the surfaces of one phase, placed in the torso with the heart frame. */
   addPhase: (reply: MeshReply, frame: HeartFrame) => void;
   /** Visibility, clipping, caps, the phase shown and the segment colours, for the frame about to be drawn. */
@@ -325,8 +328,9 @@ function restoreNaturalColors(geom: THREE.BufferGeometry, natural: Float32Array)
 }
 
 /**
- * The heart surfaces in `scene`, clipped by `cutPlane`. `phaseCount` is the number of phases the worker was asked for:
- * the heart beats only once all have arrived.
+ * The heart surfaces in `scene`, clipped by `cutPlane`. `phaseCount` is the number of evenly spaced phase slots the
+ * worker was asked for: each reply fills the slot of its phase, and the heart beats once `MIN_BEATING_PHASES` are
+ * filled, showing the nearest filled slot until the rest arrive.
  */
 export function createHeartMeshes(
   scene: THREE.Scene,
@@ -345,6 +349,11 @@ export function createHeartMeshes(
   const lvNaturalColorsByGeom = new Map<THREE.BufferGeometry, Float32Array>();
   let segmentKeyShown = '';
   let phasesReady = 0;
+  const filled: boolean[] = [];
+  const slotFor = (phase: number): number =>
+    phasesReady >= Math.min(phaseCount, MIN_BEATING_PHASES)
+      ? nearestFilledSlot(phaseSlot(phase, phaseCount), filled, phaseCount)
+      : -1;
 
   const addPhase = (reply: MeshReply, f: HeartFrame) => {
     const basis = new THREE.Matrix4().makeBasis(
@@ -355,6 +364,7 @@ export function createHeartMeshes(
     const placement = new THREE.Matrix4()
       .makeTranslation(f.origin.x, f.origin.y, f.origin.z)
       .multiply(basis);
+    const slot = phaseSlot(reply.phase, phaseCount);
     for (const g of reply.groups) {
       if (!g.indices.length) continue;
       const geom = new THREE.BufferGeometry();
@@ -374,7 +384,7 @@ export function createHeartMeshes(
         perPhase = [];
         geomByGroup.set(g.id, perPhase);
       }
-      perPhase[reply.index] = geom;
+      perPhase[slot] = geom;
       if (!meshByGroup.has(g.id)) {
         const mat = createGroupMaterial(g);
         meshMaterials.push(mat);
@@ -408,7 +418,10 @@ export function createHeartMeshes(
         }
       }
     }
-    phasesReady = Math.max(phasesReady, reply.index + 1);
+    if (!filled[slot]) {
+      filled[slot] = true;
+      phasesReady++;
+    }
   };
 
   const update = ({ beam, layers, anatomy, phase, segments }: HeartFrameState) => {
@@ -449,10 +462,11 @@ export function createHeartMeshes(
         beam.origin.z + beam.normal.z,
       );
     }
-    if (phasesReady === phaseCount) {
-      const idx = Math.round(phase * phaseCount) % phaseCount;
+    const idx = slotFor(phase);
+    if (idx >= 0) {
       for (const [id, mesh] of meshByGroup) {
         const list = geomByGroup.get(id);
+        // the thoracic aorta is extracted with phase 0 only, so it keeps that geometry
         const geom = list?.[idx] ?? list?.[0];
         if (geom && mesh.geometry !== geom) {
           mesh.geometry = geom;
@@ -483,7 +497,14 @@ export function createHeartMeshes(
     }
   };
 
-  return { meshByGroup, lvSegmentsByGeom, phasesReady: () => phasesReady, addPhase, update };
+  return {
+    meshByGroup,
+    lvSegmentsByGeom,
+    phasesReady: () => phasesReady,
+    slotFor,
+    addPhase,
+    update,
+  };
 }
 
 function createPlaneStencilGroup(
