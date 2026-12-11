@@ -364,8 +364,8 @@ test('TDI: the annular e′ of the normal case auto-measures at −20 dB within 
   // The myocardium outscatters blood by 30 dB (spectralSampler.ts, TDI_TISSUE_POWER): at −20 dB of Doppler power the
   // annular echo keeps against the envelope's receiver noise about the margin it had at full power with the former
   // 11 dB, as on a console. With those 11 dB the lateral e′ fell from 14.1 to 13.0 cm/s (−8 %). The screen keeps its
-  // calibration and dims at −20 dB as before: the rim the e′ is read on there loses one velocity bin on the septum
-  // (11.17 → 10.86 cm/s, −2.8 %), and a second bin would fail this bound.
+  // calibration and dims at −20 dB as before: the rim the e′ was read on lost one velocity bin there on the septum
+  // (11.17 → 10.86 cm/s, −2.8 %); the dense band it is read on now keeps it (10.70 → 10.76 cm/s).
   for (const target of ['tdi-septal', 'tdi-lateral'] as const) {
     const full = tdiEPrime(target, 0);
     const low = tdiEPrime(target, -20);

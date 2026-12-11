@@ -7,6 +7,7 @@ import {
   autoMeasureTdiEPrime,
   autoMeasureRvSPrime,
 } from './autoMeasureStrip';
+import { denseBandVelocity } from './denseWavePeak';
 
 import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
 import { CwSite } from './outflowQuality';
@@ -28,7 +29,7 @@ const beats = new Uint32Array(cols).fill(7);
 const bump = (p: number, centre: number, width: number) =>
   Math.exp(-((p - centre) ** 2) / (2 * width ** 2));
 
-test('TDI marks the dense edge at its own time, with inverted polarity, an isolated spike and a taller late wave', () => {
+test('TDI marks e′ on its dense band and s′ on its edge at their own time, inverted, past a spike and a taller late wave', () => {
   for (const invert of [false, true]) {
     const settings = { ...spectralDefaultsFor('tdi'), invert, baselineShiftMps: 0.012 };
     const { vMax, vMin } = spectralRange(settings),
@@ -72,14 +73,38 @@ test('TDI marks the dense edge at its own time, with inverted polarity, an isola
       const c = Math.floor(point.xPx / 2);
       assert(Math.abs(phases[c]! - centre) < 0.012);
       assert.equal(Math.sign(point.velocityMps), Math.sign(expected) * (invert ? -1 : 1));
-      assert(
-        Math.abs(point.velocityMps) >= Math.abs(expected) + 0.005 &&
-          Math.abs(point.velocityMps) <= Math.abs(expected) + 0.014,
-      );
+      if (point === e.ePrime)
+        // the tissue velocity itself: its rim, 7 dB down the display's skirt, read 5–14 mm/s above it
+        assert(Math.abs(Math.abs(point.velocityMps) - Math.abs(expected)) <= bin, `e′ ${point.velocityMps}`);
+      else
+        assert(
+          Math.abs(point.velocityMps) >= Math.abs(expected) + 0.005 &&
+            Math.abs(point.velocityMps) <= Math.abs(expected) + 0.014,
+        );
       const b = Math.floor((vMax - point.velocityMps) / bin);
       assert(display[c * SPECTRAL_BINS + b]! > 0.6);
     }
   }
+});
+
+test('the dense TDI band reads its brightest bin over three columns, past a broad skirt and without a click', () => {
+  const settings = spectralDefaultsFor('tdi');
+  const { vMax, vMin } = spectralRange(settings),
+    bin = (vMax - vMin) / SPECTRAL_BINS;
+  // a low e′ (4 cm/s towards the atrium) whose skirt leans outward: the bright band stays at 4 cm/s
+  const columns = [0.0398, 0.04, 0.0402];
+  const signal = new Float32Array((columns.length + 1) * SPECTRAL_BINS);
+  for (const [k, v0] of columns.entries())
+    for (let b = 0; b < SPECTRAL_BINS; b++) {
+      const v = -(vMax - (b + 0.5) * bin);
+      signal[k * SPECTRAL_BINS + b] = bump(v, v0, 0.003) + 0.3 * bump(v, v0 + 0.006, 0.006);
+    }
+  const read = denseBandVelocity(signal, 1, settings, -1);
+  assert(Math.abs(-read - 0.04) <= bin, `band ${read}`);
+  // a valve click beside the crest is no tissue velocity: the band is read on the columns left
+  signal.fill(1, 2 * SPECTRAL_BINS, 3 * SPECTRAL_BINS);
+  assert(Math.abs(-denseBandVelocity(signal, 1, settings, -1) - 0.04) <= bin);
+  assert.equal(denseBandVelocity(signal, 3, settings, -1), 0);
 });
 
 test('TAPSE marks the same leading edge at its two extrema on one systole', () => {

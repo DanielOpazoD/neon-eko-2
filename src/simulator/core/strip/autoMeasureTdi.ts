@@ -1,5 +1,5 @@
 import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from '@/simulator/doppler/spectral/spectrum';
-import { denseWaveRim, supportedWavePeak } from './denseWavePeak';
+import { denseBandVelocity, denseWaveRim, supportedWavePeak } from './denseWavePeak';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import type { PhaseMarks } from '../protocol';
 import type { AutoStripMeasureResult } from './autoMeasureStrip';
@@ -25,6 +25,8 @@ function findTdiPeak(
   minimum: number,
   /** Columns past `end` the crest may lean on: a wave cut by the next one can crest on the window's last column. */
   overrun = 0,
+  /** Report the velocity of the dense band at the crest column (`denseBandVelocity`) instead of its rim. */
+  band = false,
 ): TdiPeakHit | null {
   const { vMin, vMax } = spectralRange(spectral);
   for (const beat of candidates) {
@@ -38,21 +40,14 @@ function findTdiPeak(
     const lean = Math.min(overrun, beat.c1 - last);
     last += lean;
     // Tissue Doppler has a narrow high-power band and broad low-power spectral skirts.
-    const rim = denseWaveRim(
-      strip,
-      display,
-      first,
-      last,
-      spectral,
-      spectral.invert ? -direction : direction,
-      true,
-    );
+    const sign = spectral.invert ? -direction : direction;
+    const rim = denseWaveRim(strip, display, first, last, spectral, sign, true);
     const index = supportedWavePeak(rim, 0, rim.length - 1 - lean, (vMax - vMin) / SPECTRAL_BINS);
     if (index >= 0 && Math.abs(rim[index]!) >= minimum)
       return {
         beatIndex: beat.beatIndex,
         xPx: (first + index + 0.5) * pixelsPerColumn,
-        velocityMps: rim[index]!,
+        velocityMps: band ? denseBandVelocity(strip, first + index, spectral, sign) : rim[index]!,
       };
   }
   return null;
@@ -111,6 +106,10 @@ export function autoMeasureTdiEPrime(
   // last column before atrial onset; without a column beyond it, the crest had no right neighbour and the reading fell
   // 4–8 ms earlier on its rising side, 26 % low on the tamponade's lateral wall.
   const cutByAtrium = phaseMarks.aStart < phaseMarks.eEnd;
+  // The rim picks the crest column; e′ is read on the dense band there. On the rim it read +11 to +15 % on the low e′ of
+  // HFrEF and pulmonary hypertension (septal 4.45 for 4, 6.80 for 6 cm/s); on the band, within ±3 % but for the
+  // tamponade's sharp fused crest, which its three columns round 5–9 % low. The RV s′ keeps its rim: it read −7 to +5 %
+  // there, the band lower still.
   const hit = findTdiPeak(
     strip,
     display,
@@ -123,6 +122,7 @@ export function autoMeasureTdiEPrime(
     -1,
     0.022,
     cutByAtrium ? 1 : 0,
+    true,
   );
   if (hit) {
     return {
