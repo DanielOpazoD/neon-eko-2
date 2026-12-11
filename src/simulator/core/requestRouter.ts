@@ -27,7 +27,7 @@ import { mitralGateInterference } from '@/simulator/measurements/mitralGateFlow'
 import { mitralCwCursor } from '@/simulator/measurements/mitralCwCursor';
 import { aimTrWindow, trCursorInPlane } from '@/simulator/measurements/tricuspidWindow';
 import { findDopplerTargetFromPolar } from '@/simulator/measurements/autoDopplerTarget';
-import { computeAutoOpt } from '@/simulator/renderer/postprocess/autoOpt';
+import { computeAutoOpt, computeAutoOptOverBeat } from '@/simulator/renderer/postprocess/autoOpt';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import type { PolarFrame } from '@/simulator/renderer/types';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
@@ -213,7 +213,9 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
   }
   if (req.kind === 'autoOpt') {
     if (!ctx.display || !ctx.frame) return null;
-    const opt = computeAutoOpt(ctx.display, ctx.frame.tissue, ctx.frame.spec, ctx.input.settings);
+    const opt =
+      computeAutoOptOverBeat(ctx.cine, ctx.input.settings) ??
+      computeAutoOpt(ctx.display, ctx.frame.tissue, ctx.frame.spec, ctx.input.settings);
     return { kind: 'autoOpt', gainDb: opt.gainDb, tgcDb: opt.tgcDb };
   }
   if (req.kind === 'cinePhaseJump') {

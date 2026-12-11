@@ -232,6 +232,21 @@ const S_CURVE_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
 const VIVID_GRAY_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
   return Math.round(vividGrayCurve(i / GRAY_LUT_SIZE) * 255);
 });
+/** Grey byte of one compressed level y (0..1) under a grey map, exactly as step 7 of `applyConsole` writes it. */
+export function grayMapByte(y: number, grayMap: AcquisitionSettings['grayMap']): number {
+  const c = y <= 0 ? 0 : y >= 1 ? 1 : y;
+  const lut =
+    grayMap === 'vivid'
+      ? VIVID_GRAY_LUT
+      : grayMap === 'clinical'
+        ? CLINICAL_GRAY_LUT
+        : grayMap === 's-curve'
+          ? S_CURVE_LUT
+          : grayMap === 'high-contrast'
+            ? HIGH_CONTRAST_LUT
+            : null;
+  return lut ? lut[(c * GRAY_LUT_SIZE + 0.5) | 0]! : (c * 255 + 0.5) | 0;
+}
 /**
  * Receiver-noise magnitude table: the Rayleigh tail is truncated at this fraction of the CDF (3.3 RMS), the
  * magnitude comes from the high 16 bits of the hash and the phase from its low 10 bits (decision 91).
