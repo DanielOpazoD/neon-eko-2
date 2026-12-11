@@ -35,6 +35,7 @@ export {
   imageAnatomyLabelsOn,
   imageSegmentsOn,
   imageStructureHoverOn,
+  intercostalTagOn,
   isClassModeOn,
   navigatorLayers,
   nextClassModeUi,

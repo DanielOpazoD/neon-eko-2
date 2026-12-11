@@ -3,6 +3,7 @@ import { loadCaseById } from '@/cases';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  intercostalTagOn,
   navigatorLayers,
   segmentLayerOn,
   useHudStore,
@@ -533,10 +534,7 @@ export function mountNavigatorScene(
     if (el.dataset['drawn'] !== drawn) el.dataset['drawn'] = drawn;
     renderer.render(scene, camera);
     // the intercostal tag follows «Ayudas de vista» like the θ badge, and is off in the exam
-    const eic =
-      st.ui.showHints && modePolicy(st.mode).hintsEnabled
-        ? intercostalLabel(thorax, st.probe.u, st.probe.v)
-        : null;
+    const eic = intercostalTagOn(st) ? intercostalLabel(thorax, st.probe.u, st.probe.v) : null;
     syncWindowBadges(layers.windows && anatomy, eic, visualProbePos);
     lastCostMs = performance.now() - now;
   };

@@ -5,6 +5,7 @@ import {
   START_PROBE,
   flowAngleBadgeOn,
   imageSegmentsOn,
+  intercostalTagOn,
   navigatorLayers,
   segmentLayerOn,
   useHudStore,
@@ -381,6 +382,11 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(flowAngleBadgeOn({ ...exam, ui: { ...exam.ui, showHints: true } }), false);
     assert.equal(flowAngleBadgeOn({ ...exam, mode: 'sandbox', ui: { ...exam.ui, showHints: false } }), false);
     assert.equal(flowAngleBadgeOn({ ...exam, mode: 'guided', ui: { ...exam.ui, showHints: true } }), true);
+    // the «3.º EIC» tag beside the 3D probe is a teaching cue too: off in exam, and with «Ayudas de vista» off
+    assert.equal(intercostalTagOn(exam), false);
+    assert.equal(intercostalTagOn({ ...exam, ui: { ...exam.ui, showHints: true } }), false);
+    assert.equal(intercostalTagOn({ ...exam, mode: 'sandbox', ui: { ...exam.ui, showHints: false } }), false);
+    assert.equal(intercostalTagOn({ ...exam, mode: 'guided', ui: { ...exam.ui, showHints: true } }), true);
     const nav = navigatorLayers(exam);
     assert.equal(nav.skin, true);
     assert.equal(nav.skeleton, true);

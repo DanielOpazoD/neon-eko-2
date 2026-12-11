@@ -121,6 +121,14 @@ export function flowAngleBadgeOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
   return s.ui.showHints && modePolicy(s.mode).hintsEnabled;
 }
 
+/**
+ * The intercostal tag beside the 3D probe («3.º EIC») stands in for palpating the ribs, a teaching cue: it follows
+ * «Ayudas de vista» like the θ badge and is off in exam mode.
+ */
+export function intercostalTagOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
+  return s.ui.showHints && modePolicy(s.mode).hintsEnabled;
+}
+
 /** On-image 2D anatomical structure labels: teaching overlay strictly disabled in exam mode. */
 export function imageAnatomyLabelsOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
   return s.ui.imageAnatomyLabels && modePolicy(s.mode).hintsEnabled;
