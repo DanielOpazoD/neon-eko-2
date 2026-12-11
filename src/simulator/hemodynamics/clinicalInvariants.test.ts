@@ -23,6 +23,7 @@ import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { caseOutflow } from '@/simulator/cardiac-cycle/outflow';
+import { inflowRespiratoryVariation } from '@/simulator/cardiac-cycle/respiration';
 import { baseInput } from '@/simulator/core/baseInput';
 import { buildChainedBeatTables } from '@/simulator/core/beatChaining';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -436,6 +437,12 @@ test('ground truth matches chained AF and free-breathing beat ensembles and upda
     tampFree.mitral.ePeakMps < tampExp.mitral.ePeakMps * 0.9,
     `Free-breathing tamponade mean E (${tampFree.mitral.ePeakMps.toFixed(2)}) should fall below expiratory (${tampExp.mitral.ePeakMps.toFixed(2)})`,
   );
+  // the case teaches the ASE tamponade signs (mitral E falls > 30 %, tricuspid E rises > 60 % in inspiration); the
+  // normal heart stays under both
+  const tampVar = inflowRespiratoryVariation(tampCase.anatomy.pericardium.tamponade);
+  const normVar = inflowRespiratoryVariation(loadCaseById('normal-excellent').anatomy.pericardium.tamponade);
+  assert.ok(tampVar.mitral > 0.3 && tampVar.tricuspid > 0.6, `tamponade variation ${JSON.stringify(tampVar)}`);
+  assert.ok(normVar.mitral < 0.3 && normVar.tricuspid < 0.6, `normal variation ${JSON.stringify(normVar)}`);
 
   // SimulatorCore updates core.truth and increments truthVersion when toggling free-breathing
   const inp = baseInput();

@@ -529,6 +529,9 @@ export function computeGroundTruth(
     : null;
   const eOverA = t.timings.hasAWave && m.aPeakMps > 0 ? m.ePeakMps / m.aPeakMps : null;
   const ePrimeAvg = (c.physiology.ePrimeSeptalCmps + c.physiology.ePrimeLateralCmps) / 2;
+  // in free breathing the mean E sits 8 % (normal) to 18 % (tamponade) below the end-expiratory beat, so a correct
+  // expiratory E failed the score and the score changed with the respiration mode
+  const eEndExpiratory = breathing ? ensembleMetrics(c, t, lvotArea, false).ePeakMps : m.ePeakMps;
   const effectiveHrBpm = 60 / Math.max(0.2, m.rrS);
   const mrPisaEroa = mrCfg && mrCfg.eroaCm2 > 0 ? mrOrificeAtPeakVelocityCm2(t, mrCfg.eroaCm2) : 0;
   return {
@@ -624,16 +627,15 @@ export function computeGroundTruth(
     },
     mitral: {
       ePeakMps: m.ePeakMps,
-      // in free breathing the mean E sits 8 % (normal) to 18 % (tamponade) below the end-expiratory beat, so a correct
-      // expiratory E failed the score and the score changed with the respiration mode
-      ePeakEndExpiratoryMps: breathing ? ensembleMetrics(c, t, lvotArea, false).ePeakMps : m.ePeakMps,
+      ePeakEndExpiratoryMps: eEndExpiratory,
       aPeakMps: m.aPeakMps,
       eOverA,
       decelerationTimeMs: c.physiology.decelerationTimeMs,
       ivrtMs: c.physiology.ivrtMs,
       ePrimeSeptalCmps: c.physiology.ePrimeSeptalCmps,
       ePrimeLateralCmps: c.physiology.ePrimeLateralCmps,
-      eOverEPrimeAvg: (m.ePeakMps * 100) / ePrimeAvg,
+      // with the E the report shows beside it and scores (end-expiratory), not the free-breathing mean
+      eOverEPrimeAvg: (eEndExpiratory * 100) / ePrimeAvg,
       effectiveAreaCm2: t.mvEffectiveAreaCm2,
       vpCmps: flowPropagationCmps(c),
     },

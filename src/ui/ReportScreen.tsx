@@ -529,7 +529,8 @@ export function ReportScreen() {
                   {clinical(s.truth.aorticValve.continuityAvaCm2, 'areaCm2')}
                 </li>
                 <li>
-                  Diástole y VD: E {clinical(s.truth.mitral.ePeakMps, 'velocityMps')} · E/e′{' '}
+                  Diástole y VD: E{' '}
+                  {clinical(s.truth.mitral.ePeakEndExpiratoryMps ?? s.truth.mitral.ePeakMps, 'velocityMps')} · E/e′{' '}
                   {esDecimal(s.truth.mitral.eOverEPrimeAvg.toFixed(1))} · TAPSE{' '}
                   {clinical(s.truth.rightHeart.tapseCm, 'linearCm')} · PSVD{' '}
                   {s.truth.rightHeart.rvspMmHg

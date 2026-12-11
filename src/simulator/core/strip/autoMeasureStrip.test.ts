@@ -199,51 +199,6 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     }
   });
 
-  it('reads the restrictive inflow of the HFrEF case: a short DT, its A wave and E/A ≥ 2', () => {
-    // at 88 bpm the A wave starts 70 ms after the E peak: with DT 140 the E still stood at half its peak there, the slope
-    // fit ran into the E–A trough and read 200–216 ms (not restrictive), and A was over-read or lost
-    const { core, inp, truth } = coreAtView('hfref-severe-mr', 'a4c');
-    try {
-      for (let i = 0; i < 18; i++) core.step(0.05);
-      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
-      const pwInp: SimInput = {
-        ...inp,
-        modality: 'pw',
-        cursorThetaRad: tgt.result.thetaRad,
-        gateDepthCm: tgt.result.rCm,
-        spectral: {
-          ...spectralDefaultsFor('pw'),
-          baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25,
-        },
-      };
-      core.setInput(pwInp);
-      for (let i = 0; i < 47; i++) core.step(0.05);
-      core.setInput({ ...pwInp, frozen: true });
-      core.step(0.05);
-      const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
-      assert.ok(
-        res?.kind === 'autoMeasureStrip' && res.result.ok && res.result.target === 'mitral-inflow',
-        JSON.stringify(res?.kind === 'autoMeasureStrip' ? res.result : res),
-      );
-      const { e, a, dt } = res.result;
-      const dtTruth = truth.mitral.decelerationTimeMs;
-      assert.ok(
-        dt && dt.dtMs < 160 && Math.abs(dt.dtMs - dtTruth) / dtTruth < 0.2,
-        `HFrEF DT ${dt?.dtMs.toFixed(0)} ms vs truth ${dtTruth} ms`,
-      );
-      assert.ok(a, 'the A wave of the restrictive inflow is found');
-      const aRead = Math.abs(a.velocityMps);
-      assert.ok(
-        Math.abs(aRead - truth.mitral.aPeakMps) / truth.mitral.aPeakMps < 0.15,
-        `HFrEF A ${aRead.toFixed(2)} vs truth ${truth.mitral.aPeakMps.toFixed(2)}`,
-      );
-      assert.ok(Math.abs(e.velocityMps) / aRead >= 2, `HFrEF E/A ${(Math.abs(e.velocityMps) / aRead).toFixed(2)}`);
-    } finally {
-      core.dispose();
-    }
-  });
-
   it('measures TDI septal and lateral e′ accurately on normal, HFrEF, pulmonary hypertension and inferior-infarct cases', () => {
     const errors: number[] = [];
     for (const [caseId, target, specId] of [

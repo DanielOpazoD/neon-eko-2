@@ -123,6 +123,8 @@ describe('matching measurements with the model truth', () => {
     const free = computeGroundTruth(tamp, undefined, { breathing: true });
     assert.ok(free.mitral.ePeakMps < fixed.mitral.ePeakMps * 0.85, 'the free-breathing mean E falls');
     assert.equal(free.mitral.ePeakEndExpiratoryMps, fixed.mitral.ePeakMps);
+    // the report's model line shows that E beside its E/e′: both end-expiratory, as the scored row
+    assert.equal(free.mitral.eOverEPrimeAvg, fixed.mitral.eOverEPrimeAvg);
     const e = (value: number) =>
       measurement({ kind: 'velocity', value, units: 'm/s', modality: 'pw', measurementId: 'mitral-e' });
     const row = (t: typeof fixed, value: number) =>
