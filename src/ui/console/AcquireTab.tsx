@@ -1,12 +1,14 @@
 import { useSimStore } from '@/app/store';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { useShallow } from 'zustand/shallow';
 import { CaseCard } from '../CaseCard';
 import { Section, Segmented, Slider } from '../controls';
 import { PresetViews } from '../PresetViews';
+import { postureChoiceOf, postureFor } from './patientPosture';
 import { useTip } from './useTip';
 
-/** Streamlined «Vistas» tab: core canonical windows, patient respiration, and collapsible details. */
+/** Streamlined «Vistas» tab: core canonical windows, patient respiration and position, and collapsible details. */
 export function AcquireTab() {
   const s = useSimStore(
     useShallow((st) => ({
@@ -56,23 +58,25 @@ export function AcquireTab() {
             ]}
           />
         </div>
+        <div className="row">
+          <label>Posición</label>
+          <Segmented
+            ariaLabel="Posición del paciente"
+            value={postureChoiceOf(s.patient.position)}
+            onChange={(c) => {
+              // the probe stays where it is; on the subcostal window «Supino» bends the knees
+              const position = postureFor(c, windowFromSkin(s.probe.u, s.probe.v));
+              if (position !== s.patient.position) s.setPatient({ position });
+            }}
+            options={[
+              { id: 'DLI', label: 'DLI', title: 'Decúbito lateral izquierdo' },
+              { id: 'Supino', label: 'Supino' },
+            ]}
+          />
+        </div>
         <details className="adv" open={s.mode === 'exam' || undefined}>
-          <summary>Historia clínica y posición</summary>
+          <summary>Historia clínica</summary>
           <div style={{ marginTop: 6 }}>
-            <div className="row">
-              <label>Posición</label>
-              <select
-                aria-label="Posición del paciente"
-                value={s.patient.position}
-                onChange={(e) =>
-                  s.setPatient({ position: e.target.value as typeof s.patient.position })
-                }
-              >
-                <option value="left-lateral">Decúbito lateral izq.</option>
-                <option value="supine">Supino</option>
-                <option value="subcostal-supine">Supino (subcostal)</option>
-              </select>
-            </div>
             <CaseCard />
           </div>
         </details>

@@ -561,8 +561,8 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     assert.ok(mitralPhtT && mitralPhtT.value > 40 && mitralPhtT.value < 90);
 
     // 6. Non-intrusive subcostal posture hint appears only for subcostal views outside supine-subcostal
-    assert.ok(subcostalPostureHint('subcostal-ivc', 'plax', 'left-lateral')?.includes('Supino (subcostal)'));
-    assert.ok(subcostalPostureHint(null, 'subcostal-4c', 'supine')?.includes('Supino (subcostal)'));
+    assert.ok(subcostalPostureHint('subcostal-ivc', 'plax', 'left-lateral')?.includes('«Supino»'));
+    assert.ok(subcostalPostureHint(null, 'subcostal-4c', 'supine')?.includes('«Supino»'));
     assert.equal(subcostalPostureHint('subcostal-ivc', 'subcostal-ivc', 'subcostal-supine'), null);
     assert.equal(subcostalPostureHint('plax', 'plax', 'left-lateral'), null);
   });
