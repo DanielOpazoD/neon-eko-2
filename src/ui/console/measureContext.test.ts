@@ -806,6 +806,21 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
 
 describe('measurements offered on a frozen image and their sequence', () => {
   const ids = (specs: { id: string }[]) => specs.map((spec) => spec.id);
+  /** A frozen PW strip of 2 s over 800 px, its newest column at t = 10 s. */
+  const STRIP = {
+    x: 0,
+    y: 300,
+    width: 800,
+    height: 200,
+    secondsPerColumn: 2 / 800,
+    headColumn: 500,
+    columns: 800,
+    topValue: 1,
+    bottomValue: -1,
+    kind: 'spectral',
+    acquisitionId: 5,
+    headTimeS: 10,
+  } as const;
   /** A labelled measurement on strip acquisition `strip` (or on cine frame `frameId` when `strip` is null). */
   const taken = (measurementId: string, strip: number | null = 5, frameId = 40) =>
     ({
@@ -813,14 +828,15 @@ describe('measurements offered on a frozen image and their sequence', () => {
       measurementId,
       frameId,
       timeS: 9,
+      geometry: [{ x: 100, y: 350 }],
       acquisition: { caseId: 'normal-excellent-window', sessionEpoch: 1 },
-      ...(strip === null ? { captureSector: {} } : { captureStrip: { acquisitionId: strip } }),
+      ...(strip === null ? { captureSector: {} } : { captureStrip: { ...STRIP, acquisitionId: strip } }),
     }) as unknown as Measurement;
   const frozenPw = {
     frozen: true,
     frameId: 40,
     cineWindow: { startS: 8, endS: 10, frameS: 9 },
-    strip: { acquisitionId: 5 },
+    strip: STRIP,
     view: { bestViewId: 'a4c' },
     acquisition: { caseId: 'normal-excellent-window', sessionEpoch: 1, modality: 'pw' },
   } as unknown as SimOutput;
@@ -856,6 +872,16 @@ describe('measurements offered on a frozen image and their sequence', () => {
   it('counts a measurement on this strip acquisition or this cine loop only', () => {
     assert.equal(measuredOnImage(taken('mitral-e'), frozenPw), true);
     assert.equal(measuredOnImage(taken('mitral-e', 4), frozenPw), false, 'an earlier strip');
+    // the strip history keeps its id across freezes: frozen again 6 s later, other beats stand where E was measured
+    const refrozen = { ...frozenPw, frameId: 90, strip: { ...STRIP, headTimeS: 16 } } as SimOutput;
+    assert.equal(measuredOnImage(taken('mitral-e'), refrozen), false, 'the same strip frozen again later');
+    assert.deepEqual(ids(frozenImageSpecs([taken('mitral-e'), taken('mitral-a')], refrozen, true)), [
+      'mitral-e',
+      'mitral-a',
+      'mitral-dt',
+    ]);
+    const onRefrozen = [taken('mitral-a')].filter((m) => measuredOnImage(m, refrozen));
+    assert.equal(nextChainSpecId('mitral-e', 'pw', onRefrozen, 'a4c'), 'mitral-a', 'the sequence starts again');
     assert.equal(measuredOnImage(taken('ivsd', null, 12), frozenPw), true, 'a frame of the cine loop');
     const old = { ...taken('ivsd', null, 12), timeS: 3 } as Measurement;
     assert.equal(measuredOnImage(old, frozenPw), false, 'a frame before the loop');

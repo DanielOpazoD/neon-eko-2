@@ -477,6 +477,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(measuresAcquiredImage(spec['tr-vmax'], at('cw', 'rv-focused'), true), false);
     assert.equal(measuresAcquiredImage(spec['lvot-peak-velocity'], at('cw', 'a5c'), true), false);
     assert.equal(measuresAcquiredImage(spec['ivc-full'], at('2d', 'subcostal-ivc'), true), false);
+    // the frozen TDI strip does not say which annulus it sampled: «e′ lat» after «e′ sept» re-places the gate
+    assert.equal(measuresAcquiredImage(spec['tdi-lateral'], at('tdi', 'a4c'), true), false);
+    assert.equal(measuresAcquiredImage(spec['tdi-septal'], at('tdi', 'a4c'), true), false);
   });
 
   it('supports immediate cancellation while waiting for view transition', async () => {

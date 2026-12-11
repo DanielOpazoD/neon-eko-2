@@ -20,6 +20,7 @@ import {
 import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
 import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
+import { reprojectStripGeometry } from '../display/measurementPlacement';
 
 /** Compact Spanish clinical label for a required cardiac phase, or null when phase-agnostic. */
 export function phaseTag(phase: PhaseRequirement): string | null {
@@ -145,8 +146,10 @@ function fitsImage(spec: MeasurementSpec, viewId: string | null, modality: Imagi
 }
 
 /**
- * Whether a measurement was taken on the frozen image on screen: on its strip acquisition for a strip measurement, on
- * its cine loop for a sector one (the rule the frozen phase bar uses).
+ * Whether a measurement was taken on the frozen image on screen: on the beats of the frozen strip for a strip
+ * measurement (the strip history outlives a freeze: frozen again later, its acquisition id is the same but the sweep
+ * has written other beats over the measured columns), on its cine loop for a sector one (the rule the frozen phase bar
+ * uses).
  */
 export function measuredOnImage(
   m: Measurement,
@@ -154,7 +157,11 @@ export function measuredOnImage(
 ): boolean {
   if (!m.measurementId || !sameAcquisitionStudy(m.acquisition, hud.acquisition)) return false;
   if (m.captureStrip) {
-    return m.captureStrip.acquisitionId !== undefined && m.captureStrip.acquisitionId === hud.strip.acquisitionId;
+    return (
+      m.captureStrip.acquisitionId !== undefined &&
+      m.captureStrip.acquisitionId === hud.strip.acquisitionId &&
+      reprojectStripGeometry(m.geometry, m.captureStrip, hud.strip) !== null
+    );
   }
   return m.frameId === hud.frameId || isTimeInCineWindow(m.timeS, hud.cineWindow);
 }

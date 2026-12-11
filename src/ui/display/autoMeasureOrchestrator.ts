@@ -283,8 +283,18 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
  */
 export type AutoMeasureSource = 'preset' | 'current' | 'current-pw';
 
-/** Practice teaching flows that compare windows or acquire twice: they keep their own acquisition. */
-const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set(['tr-vmax', 'lvot-peak-velocity', 'ivc-full']);
+/**
+ * Practice flows that keep their own acquisition: those that compare windows or acquire twice, and the two e′ sites,
+ * which share view and modality: the button, not the frozen strip, names the annulus, so a strip left at the septal
+ * annulus (by «e′ sept» itself) was recorded as e′ lateral.
+ */
+const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
+  'tr-vmax',
+  'lvot-peak-velocity',
+  'ivc-full',
+  'tdi-septal',
+  'tdi-lateral',
+]);
 
 /**
  * Whether the learner's frozen image already is what an automatic measurement acquires (its modality and view): it is
