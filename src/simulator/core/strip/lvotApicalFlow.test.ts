@@ -7,7 +7,7 @@ import { computeHeartPose, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel
 import { Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
-import type { SimInput } from '@/simulator/core/protocol';
+import type { SimInput, SimOutput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { buildFlowParams, sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import { lvotApexBlend } from '@/simulator/doppler/flow-primitives/jetProfiles';
@@ -82,6 +82,48 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
       // Next to the septum / anterior mitral leaflet the streamlines run along the tract wall.
       const wall = at(-0.5, Structure.Lvot, 0.85 * Math.sqrt(flow.lvotAreaCm2 / Math.PI));
       assert.ok(wall.speed > 0.05 && wall.fromAxis < 0.5, `near the wall ${wall.fromAxis.toFixed(1)}° off the tract axis`);
+    }
+  });
+
+  it('places the one-click TSVI gate in the tract during ejection, aligned within 18° at canonical A5C', () => {
+    for (const caseId of ['normal-excellent-window', 'aortic-stenosis-severe', 'hfref-severe-mr']) {
+      const { core, inp } = canonicalCore(caseId, 'a5c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const target = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
+        assert.ok(target?.kind === 'autoDopplerTarget' && target.result.ok, `${caseId}: ${JSON.stringify(target)}`);
+        core.setInput({ ...inp, modality: 'pw', cursorThetaRad: target.result.thetaRad, gateDepthCm: target.result.rCm, spectral: spectralDefaultsFor('pw') });
+        let out: SimOutput | null = null;
+        for (let i = 0; i < 6; i++) out = core.step(0.05) ?? out;
+        const ejection = out?.gate?.pwEjection;
+        // In AS a gate that follows annular descent across the valve reads the 4 m/s jet in the root.
+        assert.equal(ejection?.structure, Structure.Lvot, `${caseId}: ejection-phase site ${ejection?.structure}`);
+        assert.ok((ejection?.flowAngleDeg ?? 90) <= 18, `${caseId}: ejection angle ${ejection?.flowAngleDeg?.toFixed(1)}°`);
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('keeps the HOCM one-click gate proximal to the SAM neck, or declines it', () => {
+    for (const viewId of ['a3c', 'a5c']) {
+      const { core, inp } = canonicalCore('hocm-sam', viewId);
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const target = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
+        assert.equal(target?.kind, 'autoDopplerTarget');
+        if (target?.kind !== 'autoDopplerTarget') continue;
+        // The canonical A3C plane shows a clean proximal tract; A5C may not, and then no gate is placed.
+        if (viewId === 'a3c') assert.ok(target.result.ok, JSON.stringify(target.result));
+        if (!target.result.ok) continue;
+        core.setInput({ ...inp, modality: 'pw', cursorThetaRad: target.result.thetaRad, gateDepthCm: target.result.rCm, spectral: spectralDefaultsFor('pw') });
+        let out: SimOutput | null = null;
+        for (let i = 0; i < 6; i++) out = core.step(0.05) ?? out;
+        assert.equal(out?.gate?.pwEjection?.structure, Structure.Lvot, `${viewId}: ejection-phase site`);
+        assert.equal(out?.gate?.pwEjection?.samSite, 'proximal', `${viewId}: SAM site`);
+      } finally {
+        core.dispose();
+      }
     }
   });
 

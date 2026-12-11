@@ -1,6 +1,6 @@
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { ImagingModality, PolarFrameSpec } from '@/simulator/renderer/types';
-import { findLvotGateFromPolar } from './autoLvotGate';
+import { findLvotGateFromPolar, type AutoLvotGateSuccess } from './autoLvotGate';
 
 export type DopplerTargetId =
   | 'lvot'
@@ -57,6 +57,19 @@ interface PolarLookup {
   dth: number;
   sinTable: Float64Array;
   cosTable: Float64Array;
+}
+
+/** The PW LVOT target for a located gate (`AutoLvotGateSuccess`), with headroom for apical ejection. */
+export function lvotDopplerTarget(gate: AutoLvotGateSuccess): AutoDopplerTargetSuccess {
+  return {
+    ok: true,
+    target: 'lvot',
+    modality: 'pw',
+    rCm: gate.rCm,
+    thetaRad: gate.thetaRad,
+    recommendedBaselineShiftMps: -0.25,
+    summary: `Gate PW en TSVI (${gate.rCm.toFixed(1)} cm · ~${gate.distToAvCm.toFixed(1)} cm proximal a VAo).`,
+  };
 }
 
 function makeLookup(
@@ -196,17 +209,7 @@ export function findDopplerTargetFromPolar(
         message: res.message,
       };
     }
-    if (target === 'lvot') {
-      return {
-        ok: true,
-        target,
-        modality: 'pw',
-        rCm: res.rCm,
-        thetaRad: res.thetaRad,
-        recommendedBaselineShiftMps: -0.25,
-        summary: `Gate PW en TSVI (${res.rCm.toFixed(1)} cm · ~${res.distToAvCm.toFixed(1)} cm proximal a VAo).`,
-      };
-    }
+    if (target === 'lvot') return lvotDopplerTarget(res);
     // target === 'av-cw': aim the CW ray squarely through the open aortic valve orifice along LVOT -> AorticValve
     const lutAv = makeLookup(spec);
     const gx = res.rCm * Math.sin(res.thetaRad);

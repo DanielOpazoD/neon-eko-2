@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
+import { evaluateCapture } from '@/app/measurementCapture';
 import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
@@ -130,15 +131,18 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
         for (let i = 0; i < 36; i++) out = core.step(0.05);
         assert.ok(out);
 
-        const tq = evaluateTechnique(specById(specId), {
-          modality: res.result.modality,
-          viewId: out.view?.bestViewId ?? viewId,
-          viewScore: out.view?.score ?? 90,
-          phase: out.phase,
-          phaseMarks: out.acquisition?.phaseMarks ?? null,
-          gate: out.gate,
-          userAssisted: true,
-        });
+        // TSVI PW is graded as the app captures it: at the gate's ejection-phase site.
+        const tq = target === 'lvot'
+          ? evaluateCapture(specById(specId), out, 'pw', out.acquisition?.phaseMarks ?? null, { userAssisted: true })!
+          : evaluateTechnique(specById(specId), {
+              modality: res.result.modality,
+              viewId: out.view?.bestViewId ?? viewId,
+              viewScore: out.view?.score ?? 90,
+              phase: out.phase,
+              phaseMarks: out.acquisition?.phaseMarks ?? null,
+              gate: out.gate,
+              userAssisted: true,
+            });
         assert.equal(
           tq.findings.some((f) => f.level === 'invalid'),
           false,

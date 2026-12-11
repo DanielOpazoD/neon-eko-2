@@ -26,7 +26,7 @@ import { tapseCine } from '@/simulator/measurements/tapseCine';
 import { mitralGateInterference } from '@/simulator/measurements/mitralGateFlow';
 import { mitralCwCursor } from '@/simulator/measurements/mitralCwCursor';
 import { aimTrWindow, trCursorInPlane } from '@/simulator/measurements/tricuspidWindow';
-import { findDopplerTargetFromPolar } from '@/simulator/measurements/autoDopplerTarget';
+import { findDopplerTargetFromPolar, lvotDopplerTarget } from '@/simulator/measurements/autoDopplerTarget';
 import { computeAutoOpt, computeAutoOptOverBeat } from '@/simulator/renderer/postprocess/autoOpt';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import type { PolarFrame } from '@/simulator/renderer/types';
@@ -328,6 +328,17 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     if (req.target === 'tr-cw') {
       // The colour locator evaluates systolic flow in the currently displayed plane.
       return { kind: 'autoDopplerTarget', result: trCursorInPlane(refFrame) };
+    }
+    if (req.target === 'lvot') {
+      // The guided LVOT VTI gate, kept in the tract on early, mid and late ejection. A gate placed
+      // 0.5 cm below the valve on one frame follows annular descent into the root (AS) or SAM neck.
+      const gate = gateFromEjectionCine(ctx.cine, refFrame);
+      if (gate.ok) return { kind: 'autoDopplerTarget', result: lvotDopplerTarget(gate) };
+      if (refFrame.flow.lvotObstruction?.dynamic)
+        return {
+          kind: 'autoDopplerTarget',
+          result: { ok: false, target: 'lvot', reason: 'structure-not-visible', message: gate.message },
+        };
     }
     const pm = ctx.phaseMarks();
     const samePose = refFrame.acquisition.modality === '2d' || refFrame.acquisition.modality === 'color'
