@@ -686,7 +686,7 @@ test('compound looks reach the same cardiac target by separate paths and respect
     }
     const tr = new Float32Array(length);
     const zero = () => new Float32Array(length);
-    beamMarch(zero(), zero(), tr, tissue, loss, spec, 1, 0, new Float32Array((lines + 1) * samples),
+    beamMarch(zero(), zero(), tr, tissue, loss, spec, 1, new Float32Array((lines + 1) * samples),
       1, { re: zero(), im: zero(), heart, fAtten: 2.5 }, compound);
     return tr[middle * samples + 54]!;
   }

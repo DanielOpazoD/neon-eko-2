@@ -2,7 +2,6 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
-import { hash3 } from '@/core/random';
 import type { LineKernels } from '../acoustic/psf';
 import {
   ATTEN_NP_PER_DB,
@@ -18,6 +17,7 @@ import {
   CLUTTER_MOD_FREQ,
   CLUTTER_MOD_LINE_FREQ,
   chestWallNearEnvelope,
+  contactCoupling,
   GRAIN_THRESHOLD,
   refractionEdgeLossNp,
   SOFT_TISSUE_ATTEN_DB,
@@ -151,7 +151,6 @@ export function beamMarch(
   atten: Float32Array,
   spec: PolarFrameSpec,
   contact: number,
-  seed: number,
   prefix: Float32Array,
   looks = 1,
   clutter: {
@@ -242,10 +241,10 @@ export function beamMarch(
       }
     }
   }
-  // 3. the line's own contact, and the echoes scaled
+  // 3. the probe's coupling, the same on every line (the whole aperture fires each one), and the echoes scaled
+  const drop = contactCoupling(contact);
   for (let li = 0; li < lines; li++) {
     const base = li * samples;
-    const drop = hash3(li, 7, 0, seed) > contact ? 0.08 : 1;
     let transmission = drop;
     let lungScale = -1;
     let soft = drop;

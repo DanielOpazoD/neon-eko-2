@@ -124,7 +124,7 @@ export function AcquireTab() {
               max={1}
               step={0.05}
               onChange={(v) => s.setProbe({ pressure: v })}
-              title={tip('Poca presión = mal acoplamiento (dropout).')}
+              title={tip('Poca presión = mal acoplamiento (imagen tenue).')}
             />
             <div className="row end">
               <button type="button" className="ghost" onClick={() => s.resetProbe()}>
