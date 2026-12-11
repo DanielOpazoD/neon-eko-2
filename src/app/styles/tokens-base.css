@@ -556,16 +556,6 @@ select:hover {
 .rail-head[aria-expanded='true'] .chev {
   transform: rotate(90deg);
 }
-.rail-head .rail-head-score {
-  margin-left: auto;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.8);
-  border: 1px solid currentColor;
-}
 .rail-strip {
   flex: 1;
   display: flex;

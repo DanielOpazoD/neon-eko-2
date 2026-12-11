@@ -78,7 +78,10 @@ export function useColorBoxFeedback() {
             edges = 0;
           }
         }
-        if (edges) next = { key, edges, sector: frame.sector, fit };
+        // Flow that reaches the edge of a box is the rule in a chamber, not a fault: the view's preset box (framed on
+        // its anatomy) says nothing, and widening it would cost frame rate. Only a box the learner placed gets the
+        // button to widen it.
+        if (edges && s.colorBoxCustom) next = { key, edges, sector: frame.sector, fit };
       }
     } else {
       monitor.current = null;
@@ -114,15 +117,19 @@ export function ColorBoxNotice({ notice }: { notice: Notice }) {
     if (now.frozen) now.toggleFreeze();
     now.setColor(change);
   }
+  // one button, no sentence: the reason is its tooltip and is read by screen readers
+  const reason = `El flujo llega al borde ${edge} de la caja.`;
   return (
     <div className="color-box-notice">
-      <span role="status">El flujo llega al borde {edge} de la caja.</span>
+      <span role="status" className="ao-sr">
+        {reason}
+      </span>
       {change ? (
-        <button type="button" onClick={expand}>
-          {frozen ? 'Ampliar en directo' : fit ? 'Reencuadrar caja' : 'Ampliar caja'}
+        <button type="button" onClick={expand} title={reason}>
+          {frozen ? 'Ampliar caja en directo' : fit ? 'Reencuadrar caja' : 'Ampliar caja'}
         </button>
       ) : (
-        <small>Recoloca la caja para mantener la escala.</small>
+        <small title={reason}>Caja al límite: recolócala</small>
       )}
     </div>
   );

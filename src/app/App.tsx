@@ -334,8 +334,8 @@ export function App() {
                   <span className="chev" aria-hidden="true">
                     <IconChevronRight size={13} />
                   </span>
+                  {/* no score here: the image's view badge already shows it */}
                   Guía de la vista
-                  <RailScore />
                 </button>
               )}
               {railVisible && hints && ui.guidanceOpen && (
@@ -408,18 +408,6 @@ function usePageVisible(): boolean {
 }
 
 /** The view score beside the guide's header, so it is glanceable while the guide is closed. */
-function RailScore() {
-  const score = useHudStore((h) => h.hud?.view?.score ?? null);
-  const mode = useSimStore((s) => s.mode);
-  if (!modePolicy(mode).hintsEnabled || score === null) return null;
-  const color = score >= 75 ? 'var(--ok)' : score >= 50 ? 'var(--warn)' : 'var(--bad)';
-  return (
-    <span className="rail-head-score" style={{ color }} aria-hidden="true">
-      {score}
-    </span>
-  );
-}
-
 /** Collapsed left rail: the view score stays glanceable while torso and guidance are tucked away. */
 function RailMini() {
   const { score, bestViewName } = useHudStore(

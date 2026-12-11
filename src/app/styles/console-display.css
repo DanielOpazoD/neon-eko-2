@@ -343,23 +343,18 @@
   bottom: 58px;
   z-index: 4;
   max-width: calc(100% - 20px);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 9px;
-  padding: 5px 9px;
-  border: 1px solid #8b7950;
-  border-radius: var(--r-md);
-  background: #17202b;
-  color: #fff2cd;
   font-size: var(--fs-sm);
 }
-.color-box-notice button {
-  padding: 3px 7px;
-  border: 1px solid currentColor;
+/* a single quiet control at the image's edge: the reason is its tooltip */
+.color-box-notice button,
+.color-box-notice small {
+  display: inline-block;
+  padding: 3px 8px;
+  border: 1px solid #8b7950;
   border-radius: var(--r-sm);
-  color: #b9e8ff;
-  background: transparent;
+  color: #fff2cd;
+  background: rgba(23, 32, 43, 0.86);
+  font-size: inherit;
 }
 /* LV segments on the ultrasound image (decision 153): the toggle under the case title and the name beside the pointer */
 .img-seg {
@@ -683,15 +678,6 @@
   font-size: var(--fs-sm);
   font-weight: 600;
   line-height: 1.4;
-  color: var(--text-muted);
-}
-.ao-parts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  margin: 2px 0 4px;
-  font-family: var(--mono);
-  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 .ao-notes {

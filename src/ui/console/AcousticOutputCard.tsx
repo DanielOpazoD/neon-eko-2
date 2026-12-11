@@ -22,13 +22,28 @@ import { useTip } from './useTip';
 
 export type OutputLevel = 'ok' | 'warn' | 'bad';
 
-/** Level of an index on the card: within the comfortable range, to watch, or high. */
-function level(x: number, watch: number, high: number): OutputLevel {
-  return x > high ? 'bad' : x > watch ? 'warn' : 'ok';
+/**
+ * Recommended maximum scanning times for a displayed thermal index (AIUM, Table 2: adult and general examinations other
+ * than obstetric, neonatal and paediatric head and spine): no limit up to 1.0 and 120 min up to 2.0, longer than any
+ * transthoracic study, so the card says nothing below 2. Above it the band's time, in minutes.
+ */
+const THERMAL_TIME_BANDS: readonly { above: number; minutes: number }[] = [
+  { above: 5, minutes: 0.25 },
+  { above: 4, minutes: 1 },
+  { above: 3, minutes: 4 },
+  { above: 2.5, minutes: 15 },
+  { above: 2, minutes: 60 },
+];
+
+/** The recommended maximum scanning time (min) at a displayed soft-tissue TI, or null where it does not bind a study. */
+export function thermalTimeLimitMin(tisShown: number): number | null {
+  return THERMAL_TIME_BANDS.find((b) => tisShown > b.above)?.minutes ?? null;
 }
 
-/** The level said in words, so it never rests on colour alone: shown in the tile and read in its name. */
-const LEVEL_WORD: Readonly<Record<OutputLevel, string>> = { ok: '', warn: 'vigilar', bad: 'alto' };
+/** A scanning time as the card writes it: «60 min», «15 s». */
+function timeText(minutes: number): string {
+  return minutes < 1 ? `${Math.round(minutes * 60)} s` : `${minutes} min`;
+}
 
 /** One index tile as the card draws it. */
 export interface OutputTile {
@@ -42,36 +57,43 @@ export interface OutputTile {
   /** Share of the meter (0..1): the displayed value against its limit or scale end. */
   fill: number;
   lvl: OutputLevel;
-  /** Teaching tooltip (the card drops it in exam mode). */
+  /** What the level means, in a few words («hasta 60 min»): empty while the value asks for nothing. */
+  word: string;
+  /** Teaching tooltip (the card drops it in exam mode), with each component's share in a combined mode. */
   tip: string;
 }
 
 /**
- * The indices judged on the values as displayed: a TI printed as 1.0 is never called above 1, and the tile levels,
+ * The indices judged on the values as displayed: a TIS printed as 2.0 is never called above 2, and the tile levels,
  * the notes and the announcement all agree with the numbers on screen.
  */
 function shownIndices(out: AcquisitionOutput) {
-  const mi = Number(formatOutputIndex(out.mi));
-  const tis = Number(formatOutputIndex(out.tis));
-  const tib = Number(formatOutputIndex(out.tib));
-  const ispta = Math.round(out.isptaMWcm2);
-  // the thermal index to heed: the bone one when a stationary beam makes it the larger
-  const bone = out.stationary && tib > tis;
   return {
-    mi,
-    tis,
-    tib,
-    ispta,
-    thermal: bone ? tib : tis,
-    thermalLabel: bone ? 'TIB' : 'TIS',
-    thermalText: formatOutputIndex(bone ? out.tib : out.tis),
+    mi: Number(formatOutputIndex(out.mi)),
+    tis: Number(formatOutputIndex(out.tis)),
+    tib: Number(formatOutputIndex(out.tib)),
+    ispta: Math.round(out.isptaMWcm2),
   };
 }
 
-/** The tiles of an output: MI, TIS, TIB with a stationary beam only, and I_SPTA.3 with its unit. */
+/**
+ * Each component's share of an index in a combined mode («2D 0.2 · PW 0.9»), for the tile's tooltip: the parts are rounded
+ * one by one, the tile rounds their sum, so the two can differ by a tenth or two.
+ */
+function partsText(out: AcquisitionOutput, of: (p: OutputPart) => number): string {
+  if (out.parts.length < 2) return '';
+  return ` Aportes (cada uno redondeado): ${out.parts.map((p) => `${p.label} ${formatOutputIndex(of(p))}`).join(' · ')}.`;
+}
+
+/**
+ * The tiles of an output: MI, TIS, TIB with a stationary beam only, and I_SPTA.3 with its unit. The console holds the MI
+ * and the I_SPTA.3 within FDA Track 3, so they ask for nothing; the TIS does above 2, where the recommended scanning
+ * time (AIUM) falls to an hour or less. The TIB counts with bone at the focus, which a transthoracic beam does not meet.
+ */
 export function outputTiles(out: AcquisitionOutput): OutputTile[] {
   const v = shownIndices(out);
   const f = formatOutputIndex;
+  const limit = thermalTimeLimitMin(v.tis);
   const tiles: OutputTile[] = [
     {
       label: 'MI',
@@ -80,8 +102,11 @@ export function outputTiles(out: AcquisitionOutput): OutputTile[] {
       unit: null,
       spokenUnit: null,
       fill: v.mi / TRACK3_MI_MAX,
-      lvl: level(v.mi, 0.7, 1.5),
-      tip: 'Índice mecánico = p_r.3/√f: indicador adimensional (no una probabilidad) del riesgo de efectos mecánicos (cavitación). Límite FDA: 1,9.',
+      lvl: 'ok',
+      word: '',
+      tip:
+        'Índice mecánico = p_r.3/√f: indicador adimensional (no una probabilidad) del riesgo de efectos mecánicos (cavitación). Límite FDA: 1,9; con contraste de microburbujas se adquiere con MI bajo.' +
+        partsText(out, (p) => p.mi),
     },
     {
       label: 'TIS',
@@ -90,8 +115,11 @@ export function outputTiles(out: AcquisitionOutput): OutputTile[] {
       unit: null,
       spokenUnit: null,
       fill: v.tis / 3,
-      lvl: level(v.tis, 1, 2),
-      tip: 'Índice térmico de tejido blando: aumento de temperatura estimado (°C) en el peor caso razonable.',
+      lvl: limit === null ? 'ok' : v.tis > 3 ? 'bad' : 'warn',
+      word: limit === null ? '' : `hasta ${timeText(limit)}`,
+      tip:
+        'Índice térmico de tejido blando: aumento de temperatura estimado (°C) en el peor caso razonable. Sin límite de tiempo hasta 1 y 120 min hasta 2 (AIUM).' +
+        partsText(out, (p) => p.tis),
     },
   ];
   if (out.stationary)
@@ -102,8 +130,11 @@ export function outputTiles(out: AcquisitionOutput): OutputTile[] {
       unit: null,
       spokenUnit: null,
       fill: v.tib / 3,
-      lvl: level(v.tib, 1, 2),
-      tip: 'Índice térmico óseo con hueso en el foco: el haz estacionario (Doppler espectral, modo M) concentra el calor.',
+      lvl: 'ok',
+      word: '',
+      tip:
+        'Índice térmico óseo, con hueso en el foco (feto, cráneo): el haz estacionario concentra el calor. En la ecocardiografía transtorácica del adulto el foco no está en hueso y se vigila el TIS.' +
+        partsText(out, (p) => p.tib),
     });
   tiles.push({
     label: 'I_SPTA.3',
@@ -113,7 +144,8 @@ export function outputTiles(out: AcquisitionOutput): OutputTile[] {
     unit: 'mW/cm²',
     spokenUnit: 'milivatios por centímetro cuadrado',
     fill: v.ispta / TRACK3_ISPTA3_MW_PER_CM2,
-    lvl: level(v.ispta, 360, 600),
+    lvl: 'ok',
+    word: '',
     tip: 'Intensidad pico espacial promediada en el tiempo, reducida 0,3 dB/cm/MHz. Límite FDA: 720 mW/cm².',
   });
   return tiles;
@@ -121,8 +153,7 @@ export function outputTiles(out: AcquisitionOutput): OutputTile[] {
 
 /** The accessible name of a tile: index, value, unit and the level in words. */
 export function tileName(t: OutputTile): string {
-  const word = LEVEL_WORD[t.lvl];
-  return `${t.spokenLabel} ${t.text}${t.spokenUnit ? ` ${t.spokenUnit}` : ''}${word ? `, ${word}` : ''}`;
+  return `${t.spokenLabel} ${t.text}${t.spokenUnit ? ` ${t.spokenUnit}` : ''}${t.word ? `, ${t.word}` : ''}`;
 }
 
 /** A Doppler beam (PW, TDI, CW) is part of the acquisition: its power carries most of the thermal index. */
@@ -180,69 +211,48 @@ function limitNotes(out: AcquisitionOutput): string[] {
   });
 }
 
-/** Tenths of an index as displayed. */
-const tenths = (x: number): number => Math.round(Number(formatOutputIndex(x)) * 10);
-
 /**
- * The breakdown rounds each component's TIS and TIB to a tenth, the tiles their unrounded sum: the listed values can add
- * up to a tenth or two off the tile (the default M-mode lists TIB 0.6 and 0.4 under a TIB of 1.1). Said when it happens,
- * so that a learner adding them up knows why.
+ * The notes under the tiles, only when there is something to do: a limit that held the drive, and a soft-tissue TI whose
+ * recommended scanning time (AIUM) is an hour or less. Spanish prose, decimal comma, judged on the displayed values.
  */
-function partsRoundingNote(out: AcquisitionOutput): string | null {
-  if (out.parts.length < 2) return null;
-  const off = (total: number, of: (p: OutputPart) => number) =>
-    out.parts.reduce((sum, p) => sum + tenths(of(p)), 0) !== tenths(total);
-  return off(out.tis, (p) => p.tis) || (out.stationary && off(out.tib, (p) => p.tib))
-    ? 'Cada aporte está redondeado por separado: por eso su suma no coincide con el total.'
-    : null;
-}
-
-/** The notes under the tiles, in Spanish prose (decimal comma), judged on the displayed values. */
 export function outputNotes(out: AcquisitionOutput): string[] {
   const v = shownIndices(out);
   const notes: string[] = limitNotes(out);
-  notes.push(
-    v.thermal > 1
-      ? `${v.thermalLabel} ${v.thermalText.replace('.', ',')}: el tejido podría calentarse más de 1 °C. Acorta el tiempo en este modo y ${
-          hasDopplerBeam(out)
-            ? 'baja la potencia Doppler si el espectro lo permite.'
-            : 'baja la potencia si la imagen lo permite.'
-        }`
-      : 'TI ≤ 1: calentamiento estimado de 1 °C o menos.',
-  );
-  if (v.mi > 0.7)
-    notes.push('MI > 0,7: con contraste de microburbujas hay riesgo de cavitación; el contraste se adquiere con MI bajo.');
-  const rounding = partsRoundingNote(out);
-  if (rounding) notes.push(rounding);
+  const limit = thermalTimeLimitMin(v.tis);
+  if (limit !== null)
+    notes.push(
+      `TIS ${comma(v.tis)}: explora hasta ${timeText(limit)} (AIUM) o baja la potencia${
+        hasDopplerBeam(out) ? ' Doppler' : ''
+      }.`,
+    );
   return notes;
 }
 
 /**
  * What a screen reader is told: the threshold states only, never a value, so it changes (and is announced) when a
- * threshold is crossed or a limit engages, not at every step of a slider. The visible notes carry the numbers.
+ * limit engages or the TIS crosses into a time band, not at every step of a slider. The visible notes carry the numbers.
  */
 export function outputAnnouncement(out: AcquisitionOutput): string {
-  const v = shownIndices(out);
+  const limit = thermalTimeLimitMin(shownIndices(out).tis);
   return [
     out.limitedBy.length ? `Potencia limitada por ${joinEs(out.limitedBy.map((l) => LIMITS[l].spoken))}.` : '',
-    v.thermal > 1 ? 'TI por encima de 1.' : 'TI de 1 o menos.',
-    v.mi > 0.7 ? 'MI por encima de 0,7.' : 'MI de 0,7 o menos.',
+    limit !== null ? `Exploración recomendada de hasta ${limit < 1 ? `${Math.round(limit * 60)} segundos` : `${limit} minutos`}.` : '',
   ]
     .filter(Boolean)
     .join(' ');
 }
 
 const SECTION_TIP =
-  'ALARA: la menor potencia y el menor tiempo que den un estudio diagnóstico. MI estima el riesgo mecánico (cavitación) y TI el aumento de temperatura en °C; el equipo los calcula con una atenuación de 0,3 dB/cm/MHz (IEC 62359). En los modos combinados, el MI es el mayor de los componentes y cada TI, la suma de los suyos.';
+  'ALARA: la menor potencia y el menor tiempo que den un estudio diagnóstico. MI estima el riesgo mecánico (cavitación) y TI el aumento de temperatura en °C; el equipo los calcula con una atenuación de 0,3 dB/cm/MHz (IEC 62359). En los modos combinados, el MI es el mayor de los componentes y cada TI, la suma de los suyos (el aporte de cada uno, en el índice). La tarjeta avisa solo si el equipo limita la potencia o si el TIS acorta el tiempo de exploración recomendado.';
 const POWER_TIP =
   'Presión transmitida (2D, modo M y color): bajarla reduce MI y TI y el eco frente al ruido; con THI el eco armónico cae el doble. La ganancia amplifica eco y ruido por igual.';
 const POWER_2D_TIP =
   'Presión transmitida en la imagen 2D del dúplex: bajarla reduce el MI y el TI del 2D y su eco frente al ruido (con THI, el doble); la ganancia amplifica eco y ruido por igual. Casi siempre es la que fija el MI de la tarjeta.';
 const POWER_DOPPLER_TIP =
-  'Presión transmitida por el haz Doppler: bajarla reduce el MI y el TI del Doppler (su línea en el desglose) y la señal espectral frente al ruido, que la ganancia no recupera. El MI de la tarjeta es el mayor de los componentes, casi siempre el del 2D, que baja con «Potencia 2D».';
+  'Presión transmitida por el haz Doppler: bajarla reduce el MI y el TI del Doppler (su aporte, en el tooltip de cada índice) y la señal espectral frente al ruido, que la ganancia no recupera. El MI de la tarjeta es el mayor de los componentes, casi siempre el del 2D, que baja con «Potencia 2D».';
 
 function IndexTile({ tile, tip }: { tile: OutputTile; tip?: string }) {
-  const word = LEVEL_WORD[tile.lvl];
+  const word = tile.word;
   return (
     // a group, so the tile can carry a name: value, unit and level in words, never the colour alone
     <div className={`ao-tile ${tile.lvl}`} role="group" aria-label={tileName(tile)} data-tip={tip}>
@@ -280,7 +290,7 @@ export interface AcousticOutputViewProps {
 /** The card itself, free of the stores. */
 export function AcousticOutputView(props: AcousticOutputViewProps) {
   const { out, frozen, tip } = props;
-  const f = formatOutputIndex;
+  const notes = outputNotes(out);
   return (
     <Section title="Salida acústica · ALARA" tour="acoustic-output" tip={tip(SECTION_TIP)}>
       {props.spectralMode ? (
@@ -320,9 +330,7 @@ export function AcousticOutputView(props: AcousticOutputViewProps) {
       )}
       {frozen ? (
         // nothing transmits while frozen: the indices are those the frame was acquired with, as the HUD shows them
-        <p className="ao-frozen">
-          Imagen congelada: índices con que se adquirió. Los cambios de potencia se aplican al descongelar.
-        </p>
+        <p className="ao-frozen">Índices de la imagen congelada.</p>
       ) : null}
       <div
         className="ao-indices"
@@ -333,19 +341,9 @@ export function AcousticOutputView(props: AcousticOutputViewProps) {
           <IndexTile key={t.label} tile={t} tip={tip(t.tip)} />
         ))}
       </div>
-      {out.parts.length > 1 && (
-        <div className="ao-parts" role="group" aria-label="Aporte de cada componente">
-          {out.parts.map((p) => (
-            <span key={p.label}>
-              {p.label}: MI {f(p.mi)} · TIS {f(p.tis)}
-              {/* every part's TIB while the TIB tile shows their sum, the scanned 2D's (its TIS) included */}
-              {out.stationary ? ` · TIB ${f(p.tib)}` : ''}
-            </span>
-          ))}
-        </div>
-      )}
-      {/* static text: no live region here, or every step of a slider would re-read the changing TI */}
-      <p className="ao-notes">{outputNotes(out).join(' ')}</p>
+      {/* static text: no live region here, or every step of a slider would re-read the changing TI; only when there is
+          something to do */}
+      {notes.length ? <p className="ao-notes">{notes.join(' ')}</p> : null}
       <p className="ao-sr" role="status">
         {outputAnnouncement(out)}
       </p>

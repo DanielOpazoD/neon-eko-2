@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { computeSectorMapping, polarToPixel } from '@/simulator/renderer/scanConvert';
 import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import {
+  chipLabel,
   computeMmodeDepthTicks,
   computeValueChipLayout,
   hitTestMeasurementChipDelete,
@@ -99,5 +100,15 @@ describe('measurement value chip × delete button', () => {
     assert.equal(hitTestMeasurementChipDelete({ x: 230, y: 110 }, [t1, t2]), 'm-2');
     assert.equal(hitTestMeasurementChipDelete({ x: 245, y: 110 }, [t1, t2], 3), 'm-2');
     assert.equal(hitTestMeasurementChipDelete({ x: 255, y: 110 }, [t1, t2], 3), null);
+  });
+});
+
+describe('value chip labels', () => {
+  it('print the console abbreviation of a protocol measurement and keep a free caliper\u2019s own label', () => {
+    assert.equal(chipLabel({ label: 'Onda E mitral', measurementId: 'mitral-e' }), 'E');
+    assert.equal(chipLabel({ label: 'Tiempo de desaceleración de la onda E', measurementId: 'mitral-dt' }), 'TD E');
+    assert.equal(chipLabel({ label: 'e′ septal (Doppler tisular)', measurementId: 'e-prime-septal' }), 'e′ sept');
+    assert.equal(chipLabel({ label: 'Distancia', measurementId: null }), 'Distancia');
+    assert.equal(chipLabel({ label: 'Medida libre', measurementId: 'no-such-measurement' }), 'Medida libre');
   });
 });
