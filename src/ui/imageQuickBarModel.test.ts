@@ -3,14 +3,17 @@ import { describe, it } from 'node:test';
 import {
   cycleRespiration,
   cycleSweepSpeed,
+  nudgeActiveGain,
   quickBarGroupFor,
   RESPIRATION_SHORT_LABEL,
   stepColorBaseline,
   stepColorScale,
   stepSpectralBaseline,
+  stepActiveGain,
   stepSpectralScale,
   toggleHdZoom,
 } from './imageQuickBarModel';
+import type { ImagingModality } from '@/simulator/renderer/types';
 
 describe('contextual ImageQuickBar modality stepping & clamping', () => {
   it('maps each modality to its clinical quick-bar control family', () => {
@@ -69,5 +72,51 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
     assert.equal(cycleRespiration('breath-hold'), 'free-breathing');
     assert.equal(RESPIRATION_SHORT_LABEL.inspiration, 'Insp');
     assert.equal(RESPIRATION_SHORT_LABEL['free-breathing'], 'Libre');
+  });
+
+  it('steps the gain of the active mode only, each within its own limit', () => {
+    const expected: Record<ImagingModality, 'settings' | 'color' | 'spectral'> = {
+      '2d': 'settings',
+      'm-mode': 'settings',
+      color: 'color',
+      cmm: 'color',
+      pw: 'spectral',
+      cw: 'spectral',
+      tdi: 'spectral',
+    };
+    for (const [modality, target] of Object.entries(expected) as [ImagingModality, string][]) {
+      const calls: [string, number][] = [];
+      nudgeActiveGain(
+        {
+          modality,
+          settings: { gainDb: 4 },
+          color: { gainDb: -6 },
+          spectral: { gainDb: 10 },
+          setSettings: (p) => calls.push(['settings', p.gainDb]),
+          setColor: (p) => calls.push(['color', p.gainDb]),
+          setSpectral: (p) => calls.push(['spectral', p.gainDb]),
+        },
+        1,
+      );
+      const before = target === 'settings' ? 4 : target === 'color' ? -6 : 10;
+      assert.deepEqual(calls, [[target, before + 2]], modality);
+    }
+  });
+
+  it('clamps 2D gain at ±30 dB and colour and spectral gain at ±20 dB', () => {
+    const st = (modality: ImagingModality, g: number) => ({
+      modality,
+      settings: { gainDb: g },
+      color: { gainDb: g },
+      spectral: { gainDb: g },
+    });
+    assert.equal(stepActiveGain(st('2d', 29), 1).gainDb, 30);
+    assert.equal(stepActiveGain(st('2d', 22), 1).gainDb, 24);
+    assert.equal(stepActiveGain(st('m-mode', -29), -1).gainDb, -30);
+    assert.equal(stepActiveGain(st('color', 19), 1).gainDb, 20);
+    assert.equal(stepActiveGain(st('cmm', -20), -1).gainDb, -20);
+    assert.equal(stepActiveGain(st('pw', 20), 1).gainDb, 20);
+    assert.equal(stepActiveGain(st('tdi', -19), -1).gainDb, -20);
+    assert.equal(stepActiveGain(st('cw', 0), -1).gainDb, -2);
   });
 });

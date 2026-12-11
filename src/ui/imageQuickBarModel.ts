@@ -12,6 +12,47 @@ export function quickBarGroupFor(modality: ImagingModality): QuickBarGroup {
   return 'bmode';
 }
 
+/** Each control family's gain limit (2D as `clampSettings`), stepped 2 dB at a time. */
+const GAIN_LIMIT_DB: Record<QuickBarGroup, number> = { bmode: 30, color: 20, spectral: 20 };
+export const GAIN_STEP_DB = 2;
+
+interface ActiveGainState {
+  modality: ImagingModality;
+  settings: { gainDb: number };
+  color: { gainDb: number };
+  spectral: { gainDb: number };
+}
+
+/**
+ * One gain step of the active mode, like a scanner's gain knob: 2D gain in 2D and M-mode, colour gain in Color/CMM,
+ * spectral gain in PW/CW/TDI. The quick bar's «Gan.» stepper and the −/+ keys both go through here.
+ */
+export function stepActiveGain(
+  st: ActiveGainState,
+  dir: -1 | 1,
+): { group: QuickBarGroup; gainDb: number } {
+  const group = quickBarGroupFor(st.modality);
+  const current =
+    group === 'color' ? st.color.gainDb : group === 'spectral' ? st.spectral.gainDb : st.settings.gainDb;
+  const lim = GAIN_LIMIT_DB[group];
+  return { group, gainDb: Math.max(-lim, Math.min(lim, current + dir * GAIN_STEP_DB)) };
+}
+
+/** Applies `stepActiveGain` through the store's setters: only the active mode's gain changes. */
+export function nudgeActiveGain(
+  st: ActiveGainState & {
+    setSettings: (p: { gainDb: number }) => void;
+    setColor: (p: { gainDb: number }) => void;
+    setSpectral: (p: { gainDb: number }) => void;
+  },
+  dir: -1 | 1,
+): void {
+  const { group, gainDb } = stepActiveGain(st, dir);
+  if (group === 'color') st.setColor({ gainDb });
+  else if (group === 'spectral') st.setSpectral({ gainDb });
+  else st.setSettings({ gainDb });
+}
+
 /** Step Color/CMM Nyquist scale safely within physical depth/frequency limits and clamp baseline shift. */
 export function stepColorScale(
   currentScaleMps: number,

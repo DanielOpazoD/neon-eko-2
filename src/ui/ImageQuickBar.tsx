@@ -6,6 +6,7 @@ import { autoOptimizeSpectralScale } from './console/spectralAutoOpt';
 import { IconMinus, IconPlus, IconVolume, IconVolumeOff } from './icons';
 import {
   cycleSweepSpeed,
+  nudgeActiveGain,
   quickBarGroupFor,
   stepColorBaseline,
   stepColorScale,
@@ -77,8 +78,8 @@ export function ImageQuickBar() {
           value={`${s.color.gainDb > 0 ? '+' : ''}${s.color.gainDb} dB`}
           less="Menos ganancia color"
           more="Más ganancia color"
-          onLess={() => s.setColor({ gainDb: Math.max(-20, s.color.gainDb - 2) })}
-          onMore={() => s.setColor({ gainDb: Math.min(20, s.color.gainDb + 2) })}
+          onLess={() => nudgeActiveGain(s, -1)}
+          onMore={() => nudgeActiveGain(s, 1)}
         />
         <i className="quick-sep" aria-hidden="true" />
         <button
@@ -159,8 +160,8 @@ export function ImageQuickBar() {
           value={`${s.spectral.gainDb > 0 ? '+' : ''}${s.spectral.gainDb} dB`}
           less="Menos ganancia espectral"
           more="Más ganancia espectral"
-          onLess={() => s.setSpectral({ gainDb: Math.max(-20, s.spectral.gainDb - 2) })}
-          onMore={() => s.setSpectral({ gainDb: Math.min(20, s.spectral.gainDb + 2) })}
+          onLess={() => nudgeActiveGain(s, -1)}
+          onMore={() => nudgeActiveGain(s, 1)}
         />
         <i className="quick-sep" aria-hidden="true" />
         <button
@@ -168,6 +169,7 @@ export function ImageQuickBar() {
           className="quick-auto"
           aria-label="Auto-optimizar escala y línea base espectral"
           data-tip="Auto-Escala: ajusta escala y línea base al espectro visible"
+          data-tip-key="O"
           onClick={() => void autoOptimizeSpectralScale()}
         >
           Auto-Escala
@@ -211,8 +213,8 @@ export function ImageQuickBar() {
         value={`${s.settings.gainDb > 0 ? '+' : ''}${s.settings.gainDb} dB`}
         less="Menos ganancia"
         more="Más ganancia"
-        onLess={() => s.setSettings({ gainDb: s.settings.gainDb - 2 })}
-        onMore={() => s.setSettings({ gainDb: s.settings.gainDb + 2 })}
+        onLess={() => nudgeActiveGain(s, -1)}
+        onMore={() => nudgeActiveGain(s, 1)}
       />
       <i className="quick-sep" aria-hidden="true" />
       <button
@@ -220,6 +222,7 @@ export function ImageQuickBar() {
         className="quick-auto"
         aria-label="Auto-optimizar ganancia y TGC"
         data-tip="Auto-Opt (iScan)"
+        data-tip-key="O"
         onClick={() => s.autoOptimize()}
       >
         Auto-Opt

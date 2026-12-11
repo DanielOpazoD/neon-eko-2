@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  autoKeyAction,
   focusOwnsKey,
   freezeKeyApplies,
+  SHORTCUTS,
   shortcutApplies,
   spaceToggles,
   typesText,
@@ -92,5 +94,21 @@ describe('keyboard shortcuts', () => {
     assert.equal(focusOwnsKey(el('DIV', { role: 'tab' }), 'ArrowRight'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'Enter'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'c'), false);
+  });
+
+  it('O runs the Auto of the live image: 2D gain in 2D and M-mode, the Doppler scale in PW, CW and TDI', () => {
+    assert.equal(autoKeyAction('2d', false), 'image');
+    assert.equal(autoKeyAction('m-mode', false), 'image');
+    for (const m of ['pw', 'cw', 'tdi'] as const) assert.equal(autoKeyAction(m, false), 'spectral');
+    // colour has no Auto on the quick bar, and a frozen image (a finished exam too) is not re-optimised
+    assert.equal(autoKeyAction('color', false), null);
+    assert.equal(autoKeyAction('cmm', false), null);
+    for (const m of ['2d', 'm-mode', 'pw', 'cw', 'tdi'] as const) assert.equal(autoKeyAction(m, true), null);
+    assert.equal(shortcutApplies(key('o', { alt: true }), 'simulator'), false, 'Alt+O is a menu accelerator');
+  });
+
+  it('lists O and the active-mode gain in the shortcuts sheet', () => {
+    assert.ok(SHORTCUTS.some((s) => s.keys === 'O' && /Auto/.test(s.action)));
+    assert.ok(SHORTCUTS.some((s) => s.keys === '- / +' && s.action === 'Ganancia del modo activo −/+ 2 dB'));
   });
 });
