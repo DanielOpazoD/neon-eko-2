@@ -284,6 +284,7 @@ export function mountNavigatorScene(
     rig,
     dragAction: dragActionRef,
     marker,
+    probe,
     heart,
     cutPlane,
     body: () => ({ thorax, heartFrame, skin, skeleton, ghost }),

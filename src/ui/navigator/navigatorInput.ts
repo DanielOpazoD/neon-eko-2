@@ -27,6 +27,8 @@ export interface NavigatorInputContext {
   dragAction: { readonly current: 'probe' | 'camera' };
   /** The orientation marker on the probe: a drag that starts on it rotates the probe. */
   marker: THREE.Object3D;
+  /** The whole probe (head, handle, cable): a drag that starts on it slides the probe without a jump. */
+  probe: THREE.Object3D;
   heart: HeartMeshes;
   cutPlane: THREE.Plane;
   /** The body as built so far (all null until the navigator model arrives). */
@@ -39,11 +41,28 @@ export interface NavigatorInputContext {
   };
 }
 
+/** A point on the anterior skin, in the probe's (u, v) coordinates (cm). */
+export interface SkinPick {
+  u: number;
+  v: number;
+}
+
 /**
- * The pointer on the 3D navigator: a drag slides the probe over the skin, rocks it (Shift), tilts it (Alt), rotates it
- * (from the orientation marker) or orbits the camera (right button, camera mode, or frozen); the wheel rotates the probe
- * or zooms; a click in review mode marks the model (decision 135); and the hover names the LV segment under the pointer
- * (decision 153). Returns the cleanup that removes the listeners and the tooltip.
+ * Where a slide that started by grabbing the probe puts it: the probe moves by the cursor's travel over the skin,
+ * from the skin point `p0` first picked to `p`, starting at the probe's own (`u0`, `v0`). A press on the handle
+ * therefore never jumps the probe to the skin behind the cursor (the store clamps the result as usual).
+ */
+export function grabSlideTarget(u0: number, v0: number, p0: SkinPick, p: SkinPick): SkinPick {
+  // the travel first, so a press that has not moved returns the start exactly
+  return { u: u0 + (p.u - p0.u), v: v0 + (p.v - p0.v) };
+}
+
+/**
+ * The pointer on the 3D navigator: a drag slides the probe over the skin (by the hand's travel when it starts on
+ * the probe itself, else to the point pressed), rocks it (Shift), tilts it (Alt), rotates it (from the orientation
+ * marker) or orbits the camera (right button, camera mode, or frozen); the wheel rotates the probe or zooms; a click in
+ * review mode marks the model (decision 135); and the hover names the LV segment under the pointer (decision 153).
+ * Returns the cleanup that removes the listeners and the tooltip.
  */
 export function attachNavigatorInput({
   el,
@@ -52,6 +71,7 @@ export function attachNavigatorInput({
   rig,
   dragAction,
   marker,
+  probe,
   heart,
   cutPlane,
   body,
@@ -64,6 +84,8 @@ export function attachNavigatorInput({
     y: number;
     cx: number;
     cy: number;
+    /** A slide that grabbed the probe: its start, and the first skin point under the cursor (null until found). */
+    grab?: { u0: number; v0: number; p0: SkinPick | null };
   } = { mode: null, x: 0, y: 0, cx: 0, cy: 0 };
   const toNdc = (e: MouseEvent) => {
     const r = dom.getBoundingClientRect();
@@ -73,7 +95,7 @@ export function attachNavigatorInput({
     );
     return r;
   };
-  const pickSkin = (e: MouseEvent): { u: number; v: number } | null => {
+  const pickSkin = (e: MouseEvent): SkinPick | null => {
     const { skin, thorax } = body();
     toNdc(e);
     raycaster.setFromCamera(mouse, camera);
@@ -180,7 +202,12 @@ export function attachNavigatorInput({
     }
     if (e.shiftKey) drag = { mode: 'rock', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
     else if (e.altKey) drag = { mode: 'tilt', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
-    else {
+    else if (raycaster.intersectObject(probe, true).length > 0) {
+      // grabbing the probe: it follows the hand from where it is, never jumping to the skin behind the handle
+      const { u, v } = useSimStore.getState().probe;
+      const grab = { u0: u, v0: v, p0: pickSkin(e) };
+      drag = { mode: 'slide', x: e.clientX, y: e.clientY, cx: 0, cy: 0, grab };
+    } else {
       drag = { mode: 'slide', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
       const p = pickSkin(e);
       // in review mode a click must not jump the probe: the slide starts with the first move
@@ -194,7 +221,11 @@ export function attachNavigatorInput({
       dy = e.clientY - drag.y;
     if (drag.mode === 'slide') {
       const p = pickSkin(e);
-      if (p) useSimStore.getState().setProbe({ u: p.u, v: p.v });
+      if (!p) return;
+      const g = drag.grab;
+      // a grab that began off the skin waits for the first skin point under the cursor
+      if (g && !g.p0) g.p0 = p;
+      else useSimStore.getState().setProbe(g?.p0 ? grabSlideTarget(g.u0, g.v0, g.p0, p) : p);
     } else if (drag.mode === 'rotate') {
       // angle swept around the probe's screen position: clockwise on screen = positive rotation
       const ax = drag.x - drag.cx,
