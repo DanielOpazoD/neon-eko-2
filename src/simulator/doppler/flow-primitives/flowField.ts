@@ -48,6 +48,7 @@ import {
   jetProfile,
   jetReach,
   LVOT_ENTRANCE_T,
+  lvotApexBlend,
   samAreaLossAt,
   LVOT_OBSTRUCTION_SIGMA_CM,
   LVOT_OBSTRUCTION_T,
@@ -423,6 +424,25 @@ export function sampleFlow(
       narrowPeak *
       Math.exp(-((tt - LVOT_OBSTRUCTION_T) ** 2) / (2 * LVOT_OBSTRUCTION_SIGMA_CM ** 2));
 
+    // Flow direction: the aortic axis from the annulus on, bent toward the apex→valve line in the
+    // subvalvular tract so an apical beam can align with it. Stations (tAv) and speeds are unchanged.
+    // A dynamic SAM obstruction keeps its own axial conduit (its flux and neck are calibrated on it).
+    let fx = ax.x,
+      fy = ax.y,
+      fz = ax.z;
+    const wApex = p.lvotObstruction?.dynamic ? 0 : lvotApexBlend(tAv, rho / rLvot);
+    if (wApex > 0) {
+      const sz = cz - (p.heart.lv.lengthCm - 0.3);
+      const sl = Math.hypot(p.avCenter.x, p.avCenter.y, sz);
+      fx += wApex * (p.avCenter.x / sl - ax.x);
+      fy += wApex * (p.avCenter.y / sl - ax.y);
+      fz += wApex * (sz / sl - ax.z);
+      const fl = Math.hypot(fx, fy, fz);
+      fx /= fl;
+      fy /= fl;
+      fz /= fl;
+    }
+
     let rootVx = 0,
       rootVy = 0,
       rootVz = 0,
@@ -438,7 +458,9 @@ export function sampleFlow(
         // Before SAM contact the subaortic conduit carries forward stroke volume through its
         // own area. Entrance acceleration and post-contact turbulence are local to the neck.
         const dynamic = p.lvotObstruction?.dynamic;
-        const taper = 1 + 0.3 * (dynamic ? Math.max(0, up - 0.75) : up);
+        // Flat run to 1.25 cm below the valve: annular descent carries the valve toward a fixed
+        // apical PW gate, which sits ~1.1 cm below it at peak ejection and must still read Q/A.
+        const taper = 1 + 0.3 * Math.max(0, up - (dynamic ? 0.75 : 0.45));
         const rUp = rLvot * taper;
         const rHalfUp = 0.78 * rUp;
         if (rho < jetReach(rHalfUp, up * 0.4, SLOW_SHEAR)) {
@@ -458,9 +480,9 @@ export function sampleFlow(
             // Streamline-following gentle inward tilt toward the LVOT axis (never reverses sign in PLAX)
             const inward = rho > 1e-4 ? (0.32 * Math.min(1, rho / rUp)) / taper : 0;
             const invRho = rho > 1e-4 ? 1 / rho : 0;
-            const dirX = ax.x - qx * invRho * inward;
-            const dirY = ax.y - qy * invRho * inward;
-            const dirZ = ax.z - qz * invRho * inward;
+            const dirX = fx - qx * invRho * inward;
+            const dirY = fy - qy * invRho * inward;
+            const dirZ = fz - qz * invRho * inward;
             const dirL = Math.hypot(dirX, dirY, dirZ) || 1;
             rootVx = (dirX / dirL) * v;
             rootVy = (dirY / dirL) * v;
@@ -562,9 +584,9 @@ export function sampleFlow(
         const vOut = Math.max(vTract, vJet, vEddy, vSamEddy);
         // Distal LVOT laminar proximal flow convergence beneath a stenotic AV (tAv in [-0.38, 0.14]) or
         // immediately upstream of dynamic SAM-septal contact (tAv in [-1.05, -0.45]); strictly zero on rho = 0.
-        let dirX = ax.x;
-        let dirY = ax.y;
-        let dirZ = ax.z;
+        let dirX = fx;
+        let dirY = fy;
+        let dirZ = fz;
         let inward = 0;
         if (asSev > 0 && tAv > -0.38 && tAv < 0.14 && rho > 1e-4) {
           inward = Math.max(
@@ -588,9 +610,9 @@ export function sampleFlow(
         }
         if (inward > 0) {
           const invRho = 1 / rho;
-          const rawX = ax.x - qx * invRho * inward;
-          const rawY = ax.y - qy * invRho * inward;
-          const rawZ = ax.z - qz * invRho * inward;
+          const rawX = fx - qx * invRho * inward;
+          const rawY = fy - qy * invRho * inward;
+          const rawZ = fz - qz * invRho * inward;
           const rawL = Math.hypot(rawX, rawY, rawZ) || 1;
           dirX = rawX / rawL;
           dirY = rawY / rawL;

@@ -130,6 +130,22 @@ const FUNNEL_FADE_FROM_CM = 2;
 export const FUNNEL_FADE_TO_CM = 3;
 
 export const LVOT_ENTRANCE_T = -0.8;
+/**
+ * Weight (0..1) of the apex→valve line in the outflow velocity DIRECTION at `stationCm` along the
+ * aortic axis and `radial` (distance from that axis / LVOT radius). Ejected blood reaches the tract
+ * from the apex and turns onto the aortic axis, which it follows from the annulus on (0 at t >= 0,
+ * 1 from 1.2 cm below). The bend is carried by the core: toward the septum and the anterior
+ * mitral leaflet the streamlines run along the tract walls (0 from 0.8 of the radius). Where the
+ * entrance corridor fades into the basal LV, beneath the mitral leaflets, blood converges on the
+ * tract from the side and the tract axis is kept (back to 0 at 2.4 cm).
+ */
+export function lvotApexBlend(stationCm: number, radial: number): number {
+  return (
+    smoothstep(0, -1.2, stationCm) *
+    (1 - smoothstep(-1.5, -2.4, stationCm)) *
+    (1 - smoothstep(0.4, 0.8, radial))
+  );
+}
 /** Longitudinal extent of the dynamic SAM convergence. Upstream the open conduit
  * carries stroke volume; at the obstruction its effective area sets the CW peak. */
 export function samAreaLossAt(peakLoss: number, stationCm: number): number {
