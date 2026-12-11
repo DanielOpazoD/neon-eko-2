@@ -131,7 +131,7 @@ describe('matching measurements with the model truth', () => {
   it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {
     const spec = getMeasurementSpec('cmm-vp')!;
     assert.equal(spec.tolerancePct, 25);
-    // half-E isovelocity slopes read from the simulated strip (.claude/probe-doppler-cmm.test.ts): 56 and 24 cm/s
+    // reads inside the band the half-E front gives on the simulated strip (about 56-74 cm/s normal, 24-27 HFrEF)
     for (const [caseId, vpCmps, read] of [
       ['normal-excellent-window', 66, 56.4],
       ['hfref-severe-mr', 24, 23.8],
