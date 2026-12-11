@@ -91,8 +91,9 @@ test('the dense TDI band reads its brightest bin over three columns, past a broa
   const settings = spectralDefaultsFor('tdi');
   const { vMax, vMin } = spectralRange(settings),
     bin = (vMax - vMin) / SPECTRAL_BINS;
-  // a low e′ (4 cm/s towards the atrium) whose skirt leans outward: the bright band stays at 4 cm/s
-  const columns = [0.0398, 0.04, 0.0402];
+  // a low e′ (4 cm/s towards the atrium) whose skirt leans outward: the bright band stays on each column's velocity,
+  // and the crest column is read with its two neighbours (3.4 and 3.6 cm/s), not alone
+  const columns = [0.034, 0.04, 0.036];
   const signal = new Float32Array((columns.length + 1) * SPECTRAL_BINS);
   for (const [k, v0] of columns.entries())
     for (let b = 0; b < SPECTRAL_BINS; b++) {
@@ -100,10 +101,11 @@ test('the dense TDI band reads its brightest bin over three columns, past a broa
       signal[k * SPECTRAL_BINS + b] = bump(v, v0, 0.003) + 0.3 * bump(v, v0 + 0.006, 0.006);
     }
   const read = denseBandVelocity(signal, 1, settings, -1);
-  assert(Math.abs(-read - 0.04) <= bin, `band ${read}`);
+  assert(Math.abs(-read - (0.034 + 0.04 + 0.036) / 3) <= bin, `band ${read}`);
   // a valve click beside the crest is no tissue velocity: the band is read on the columns left
   signal.fill(1, 2 * SPECTRAL_BINS, 3 * SPECTRAL_BINS);
-  assert(Math.abs(-denseBandVelocity(signal, 1, settings, -1) - 0.04) <= bin);
+  const unclicked = denseBandVelocity(signal, 1, settings, -1);
+  assert(Math.abs(-unclicked - (0.034 + 0.04) / 2) <= bin, `band ${unclicked}`);
   assert.equal(denseBandVelocity(signal, 3, settings, -1), 0);
 });
 
