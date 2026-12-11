@@ -82,17 +82,18 @@ export const BMODE_IMAGE_PRESETS: readonly BmodeImagePreset[] = [
   {
     id: 'penetration',
     label: 'Penetración',
-    subtitle: '1,75 MHz',
-    description:
-      'Ventana acústica difícil o estructuras profundas: fundamental a 1,75 MHz, RD amplio (74 dB) y mayor persistencia.',
+    subtitle: 'THI 1,75 MHz',
+    // harmonics at a low transmit frequency, as the adult cardiac "Pen" presets: the fundamental's haze and an
+    // s-curve at 74 dB had lifted the cavities to 160-180 grey
+    description: 'Ventana difícil o campo profundo: armónicos a 1,75 MHz.',
     patch: {
-      dynamicRangeDb: 74,
+      dynamicRangeDb: 70,
       sri: 0.45,
       spatialCompound: 0.3,
       edgeEnhance: 0.1,
       persistence: 0.45,
-      grayMap: 's-curve',
-      harmonics: false,
+      grayMap: 'clinical',
+      harmonics: true,
       frequencyMHz: 1.75,
     },
   },
