@@ -359,6 +359,8 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(segmentLayerOn(exam), false);
     // the θ beam–flow badge reads the model's flow direction: off in exam, and with «Ayudas de vista» off
     assert.equal(flowAngleBadgeOn(exam), false);
+    // exam mode alone keeps it off, even with the hints flag back on
+    assert.equal(flowAngleBadgeOn({ ...exam, ui: { ...exam.ui, showHints: true } }), false);
     assert.equal(flowAngleBadgeOn({ ...exam, mode: 'sandbox', ui: { ...exam.ui, showHints: false } }), false);
     assert.equal(flowAngleBadgeOn({ ...exam, mode: 'guided', ui: { ...exam.ui, showHints: true } }), true);
     const nav = navigatorLayers(exam);
