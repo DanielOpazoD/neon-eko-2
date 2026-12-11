@@ -9,6 +9,7 @@ import {
 import type { ReviewMarker } from '@/app/review';
 import { cellAt, structureComponent } from '@/app/reviewRegion';
 import { Structure } from '@/simulator/anatomy/tissue';
+import { IMAGE_ANATOMY_LABELS } from '@/simulator/anatomy/structurePalette';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { canvasFont } from '../canvasFonts';
 import {
@@ -22,6 +23,9 @@ import {
 } from '../cutMap';
 import { imageUpOnPolarMap, rvInsertionPoints, SegmentAnchors, type RvInsertions } from '../segmentAnchors';
 import { paintSegmentOverlay, segmentIds } from '../segmentMap';
+
+/** The image pills' short names, shared with the cut map (kept exported here for existing importers). */
+export { IMAGE_ANATOMY_LABELS };
 
 /**
  * Shared pixel-to-polar-sample LUT keyed by sector geometry.
@@ -285,49 +289,6 @@ export function drawSegmentLayer(ctx: CanvasRenderingContext2D, hud: SimOutput, 
   }
   ctx.restore();
 }
-
-/**
- * Concise clinical labels for direct 2D sector anatomy overlay (teaching aid; disabled in exam mode).
- * Focused on cardiac chambers, valves, great vessels, pericardial effusion, and key acoustic landmarks
- * while omitting noisy exterior background regions (ribs/mediastinal fat) so the 2D image stays readable.
- */
-export const IMAGE_ANATOMY_LABELS: Partial<Record<Structure, string>> = {
-  [Structure.LvCavity]: 'VI',
-  [Structure.LvWallSeptal]: 'Septo',
-  [Structure.LvWallLateral]: 'P. lat',
-  [Structure.LvWallAnterior]: 'P. ant',
-  [Structure.LvWallInferior]: 'P. inf',
-  [Structure.LvApex]: 'Ápex',
-  [Structure.RvCavity]: 'VD',
-  [Structure.RvWall]: 'Pared VD',
-  [Structure.LaCavity]: 'AI',
-  [Structure.RaCavity]: 'AD',
-  [Structure.MitralAnterior]: 'VM ant',
-  [Structure.MitralPosterior]: 'VM post',
-  [Structure.AorticValve]: 'VAo',
-  [Structure.TricuspidValve]: 'VT',
-  [Structure.PulmonaryValve]: 'VP',
-  [Structure.AorticRoot]: 'Ao',
-  [Structure.Lvot]: 'TSVI',
-  [Structure.Rvot]: 'TSVD',
-  [Structure.PapillaryMuscle]: 'MP',
-  [Structure.InteratrialSeptum]: 'TIA',
-  [Structure.Pericardium]: 'Pericardio',
-  [Structure.PericardialEffusion]: 'Derrame',
-  [Structure.DescendingAorta]: 'Ao desc',
-  [Structure.AscendingAorta]: 'Ao asc',
-  [Structure.AorticArch]: 'Arco Ao',
-  [Structure.Ivc]: 'VCI',
-  [Structure.Svc]: 'VCS',
-  [Structure.PulmonaryArtery]: 'AP',
-  [Structure.PulmonaryVein]: 'V. pulm',
-  [Structure.CoronarySinus]: 'SC',
-  [Structure.HepaticVein]: 'V. hep',
-  [Structure.Liver]: 'Hígado',
-  [Structure.Diaphragm]: 'Diafragma',
-  [Structure.ModeratorBand]: 'Banda mod.',
-  [Structure.LaAppendage]: 'Orejuela',
-};
 
 const LV_WALL_STRUCTURES = new Set<Structure>([
   Structure.LvWallSeptal,

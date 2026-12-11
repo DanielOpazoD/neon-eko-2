@@ -1,5 +1,5 @@
 import { Structure } from '@/simulator/anatomy/tissue';
-import { CUT_MAP_LABELS, STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
+import { IMAGE_ANATOMY_LABELS, STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 
 /**
@@ -233,6 +233,24 @@ export class CutMapPainter {
   }
 }
 
+/**
+ * Structures the image pills name and the cut map does not: the LV wall subdivisions, which the map fills as one
+ * myocardium (`CONTINUOUS_FILL`), so a name marked a boundary it does not draw («pared lateral» on the PLAX
+ * inferolateral wall), and context outside the chambers. The hover line and the segment layer still name them.
+ */
+const UNNAMED_ON_MAP = new Set<Structure>([
+  Structure.LvWallLateral,
+  Structure.LvWallAnterior,
+  Structure.LvWallInferior,
+  Structure.Diaphragm,
+  Structure.LaAppendage,
+]);
+
+/** The name the cut map writes over a structure: the image pill's short name, or none. */
+export function cutMapLabel(id: Structure): string | undefined {
+  return UNNAMED_ON_MAP.has(id) ? undefined : IMAGE_ANATOMY_LABELS[id];
+}
+
 export interface CutMapLabel {
   id: Structure;
   text: string;
@@ -246,7 +264,7 @@ export interface CutMapLabel {
  * already placed slides along its region (a third of the region's height up or down) before giving up.
  * Regions labelled last time keep their label down to half the size threshold, so a wall that breathes
  * around the threshold does not blink. `ids` is the per-sample id the regions were counted on (the structure map, or
- * the LV segments of `segmentMap.ts`) and `labelOf` names an id (the structure's short name by default).
+ * the LV segments of `segmentMap.ts`) and `labelOf` names an id (`cutMapLabel` by default).
  */
 export function placeLabels(
   stats: RegionStat[],
@@ -256,7 +274,7 @@ export function placeLabels(
   minPixels: number,
   measure: (text: string) => { w: number; h: number },
   keep: ReadonlySet<number> = new Set(),
-  labelOf: (id: Structure) => string | undefined = (id) => CUT_MAP_LABELS[id],
+  labelOf: (id: Structure) => string | undefined = cutMapLabel,
 ): CutMapLabel[] {
   const wanted = stats
     .filter(
