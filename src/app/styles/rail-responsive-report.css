@@ -666,10 +666,12 @@
   font-weight: 700;
   color: var(--text);
 }
-.clinical-report .cr-subhead th {
+.clinical-report .cr-subhead th,
+.cr-eval .cr-subhead th {
   color: var(--text);
 }
-.clinical-report .cr-note {
+.clinical-report .cr-note,
+.cr-eval .cr-note {
   margin: 2px 0 0;
 }
 .cr-val-cell {

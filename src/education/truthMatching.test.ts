@@ -5,8 +5,7 @@ import { makeAfTestCase } from '@/cases/testFixtures';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
-import { buildEducationalReport } from './report';
-import { scoreMeasurements } from './scoring/scoring';
+import { scoreMeasurements, truthForMeasurement } from './scoring/scoring';
 
 /** A measurement as the tools commit it: free (no protocol id) unless `measurementId` is given. */
 function measurement(
@@ -91,6 +90,8 @@ describe('matching measurements with the model truth', () => {
 
   it('compares a protocol measurement only with a truth the case has: no A wave in AF', () => {
     assert.equal(af.mitral.aPeakMps, 0);
+    // a truth of zero divided the deviation by zero: «0.00 m/s · +Infinity %», or «NaN %» for 0.00 measured
+    const onlyA = { ...afCase, requiredMeasurements: [{ measurementId: 'mitral-a', tolerancePct: 12 }] };
     for (const value of [0.3, 0]) {
       const a = measurement({
         kind: 'velocity',
@@ -99,9 +100,8 @@ describe('matching measurements with the model truth', () => {
         modality: 'pw',
         measurementId: 'mitral-a',
       });
-      const row = buildEducationalReport([a], af, false).rows[0]!;
-      assert.equal(row.truth, null, `A ${value} m/s`);
-      assert.equal(row.deviation, null, `A ${value} m/s: no «+Infinity %» or «NaN %»`);
+      assert.equal(truthForMeasurement('mitral-a', a, af), null, `A ${value} m/s`);
+      assert.deepEqual(scoreMeasurements(onlyA, af, [a]).rows, [], `A ${value} m/s: no row to divide by zero`);
     }
     const e = measurement({
       kind: 'velocity',
@@ -110,9 +110,9 @@ describe('matching measurements with the model truth', () => {
       modality: 'pw',
       measurementId: 'mitral-e',
     });
-    const row = buildEducationalReport([e], af, false).rows[0]!;
-    assert.ok(row.truth?.endsWith('m/s'));
-    assert.equal(row.deviation, '+10 %');
+    const truth = truthForMeasurement('mitral-e', e, af)!;
+    assert.equal(truth.units, 'm/s');
+    assert.ok(Math.abs((e.value - truth.value) / truth.value - 0.1) < 1e-9, `${truth.value} m/s`);
   });
 
   it('scores the mitral E against its end-expiratory value, whatever the respiration mode', () => {
@@ -135,19 +135,6 @@ describe('matching measurements with the model truth', () => {
       assert.equal(expiratory.points, 100, expiratory.comment);
       // the inspiratory beat (−35 %) is not the E the case asks for
       assert.ok(row(t, 0.49).points < 100);
-    }
-  });
-
-  it('gives a free measurement no truth to compare with: it records no structure', () => {
-    const t = computeGroundTruth(loadCaseById('normal-excellent-window'));
-    const free = [
-      measurement({ kind: 'linear', value: 3.4, units: 'cm', modality: '2d' }),
-      measurement({ kind: 'velocity', value: 1.1, units: 'm/s', modality: 'cw' }),
-      measurement({ kind: 'vti', value: 21, units: 'cm', modality: 'pw' }),
-    ];
-    for (const row of buildEducationalReport(free, t, false).rows) {
-      assert.equal(row.truth, null, row.value);
-      assert.equal(row.deviation, null, row.value);
     }
   });
 
@@ -174,14 +161,12 @@ describe('matching measurements with the model truth', () => {
       const outside = scoreMeasurements(caseDef, t, [vp(vpCmps * 0.7)]).rows[0]!;
       assert.ok(outside.points < 100, `${caseId}: 30 % low is outside the tolerance`);
     }
-    // the report lists Vp as any protocol measurement, with its truth and deviation
+    // Vp is compared by its id, as any protocol measurement
     const normal = computeGroundTruth(loadCaseById('normal-excellent-window'));
-    const row = buildEducationalReport(
-      [measurement({ kind: 'velocity', value: 56.1, units: 'cm/s', modality: 'cmm', measurementId: 'cmm-vp' })],
-      normal,
-      false,
-    ).rows[0]!;
-    assert.equal(row.truth, '66.0 cm/s');
-    assert.equal(row.deviation, '-15 %');
+    const vp = measurement({ kind: 'velocity', value: 56.1, units: 'cm/s', modality: 'cmm', measurementId: 'cmm-vp' });
+    const truth = truthForMeasurement('cmm-vp', vp, normal)!;
+    assert.equal(truth.value, 66);
+    assert.equal(truth.units, 'cm/s');
+    assert.equal(Math.round(((vp.value - truth.value) / truth.value) * 100), -15);
   });
 });

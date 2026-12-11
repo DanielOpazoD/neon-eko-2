@@ -1,5 +1,7 @@
 import { loadCaseById } from '@/cases';
 import { expectedFindings, scoreImpression } from '@/education/impression';
+import type { DerivedRow } from '@/education/report';
+import { esDecimal, reportDecimals } from '@/education/reportSections';
 import { buildExamSummary, type ExamSummary, type ViewProgress } from '@/education/scoring/scoring';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -32,9 +34,9 @@ export function impressionCorrected(s: {
 /**
  * Whether the score table shows the model's value of a required measurement. Those values are the answer key (decision
  * 257): in practice the table listed them for every required measurement before «Corregir», measured or not, so the
- * severe stenosis gave away its Vmax and its VTIs before the learner had measured anything. As the report's «Modelo
- * (verdad)» column does, a value the learner has measured is compared at once; the others wait for the correction, which
- * in the exam is the finish, the only time its table is shown.
+ * severe stenosis gave away its Vmax and its VTIs before the learner had measured anything. A value the learner has
+ * measured is compared at once; the others wait for the correction, which in the exam is the finish, the only time its
+ * table is shown.
  */
 export function showsScoredTruth(row: { measured: number | null }, corrected: boolean): boolean {
   return corrected || row.measured !== null;
@@ -85,4 +87,111 @@ export function examSummaryOf(s: ExamInputs): ExamSummary | null {
       impressionRequired: modePolicy(s.mode).impressionRequired,
     },
   );
+}
+
+/** A row of the score table: a scored measurement, or a calculation compared with the model (`points` null). */
+export interface ComparedRow {
+  measurementId: string;
+  units: string;
+  truth: number;
+  measured: number | null;
+  points: number | null;
+  tolerancePct?: number;
+  note?: string | null;
+  /** Decimals the report prints the value with; by default those of its units and id (spec 55). */
+  decimals?: number;
+}
+
+/** Spanish decimal with a typographic minus: «−12», «+4,5». */
+const signed = (v: number, decimals: number) => {
+  const text = esDecimal(Math.abs(v).toFixed(decimals));
+  return Number(text.replace(',', '.')) === 0 ? text : `${v < 0 ? '\u2212' : '+'}${text}`;
+};
+
+/**
+ * The cells of a score-table row as the learner reads them. Both values get one more decimal when half a printed unit
+ * would be more than 2 % of the model value: a PPd of 1,14 against 1,10 cm printed «1,1 | 1,1 | 4 %», an e′ of 4,6
+ * against 4,0 cm/s «5 | 4 | 15 %». The Δ is signed, under- and over-estimation read apart, with a decimal only when it
+ * rounds to the tolerance. A row that lost points says why in one line: its technique note (the cos θ of a misaligned
+ * beam, a poor view), else that it is out of tolerance. An unmeasured row has none: its «—» says it.
+ */
+export function scoreRowCells(row: ComparedRow): {
+  measured: string;
+  model: string;
+  delta: string;
+  note: string | null;
+} {
+  let decimals = row.decimals ?? reportDecimals(row.units, undefined, row.measurementId);
+  if (0.5 * 10 ** -decimals > 0.02 * Math.abs(row.truth)) decimals += 1;
+  const value = (v: number) => esDecimal(v.toFixed(decimals)) + (row.units ? ' ' + row.units : '');
+  const model = value(row.truth);
+  if (row.measured === null) return { measured: '—', model, delta: '—', note: null };
+  const deltaPct = ((row.measured - row.truth) / row.truth) * 100;
+  const tol = row.tolerancePct;
+  const near = tol !== undefined && Math.round(Math.abs(deltaPct)) === Math.round(tol);
+  const lost = row.points !== null && row.points < 100;
+  const outside = tol !== undefined && Math.abs(deltaPct) > tol;
+  const fallback = outside ? `Fuera de tolerancia (±${esDecimal(String(+tol.toFixed(1)))} %)` : null;
+  return {
+    measured: value(row.measured),
+    model,
+    delta: `${signed(deltaPct, near ? 1 : 0)} %`,
+    note: lost ? (row.note ?? fallback) : null,
+  };
+}
+
+interface ModelValue {
+  units: string;
+  decimals: number;
+  truth: (t: StructuredEchoTruth) => number | null;
+}
+
+/** The calculations an echocardiographer reports, with the model value each is compared with. */
+const MODEL_VALUES: Record<string, ModelValue> = {
+  'ef-biplane': { units: '%', decimals: 0, truth: (t) => t.lv.efPct },
+  'ef-simpson': { units: '%', decimals: 0, truth: (t) => t.lv.efPct },
+  'sv-biplane': { units: 'mL', decimals: 0, truth: (t) => t.lv.strokeVolumeMl },
+  'sv-simpson': { units: 'mL', decimals: 0, truth: (t) => t.lv.strokeVolumeMl },
+  'sv-doppler': { units: 'mL', decimals: 0, truth: (t) => t.lvot.strokeVolumeMl },
+  'ava-continuity': { units: 'cm²', decimals: 2, truth: (t) => t.aorticValve.continuityAvaCm2 },
+  'e-eprime': { units: '', decimals: 1, truth: (t) => t.mitral.eOverEPrimeAvg },
+  rvsp: { units: 'mmHg', decimals: 0, truth: (t) => t.rightHeart.rvspMmHg },
+  'la-volume-index': { units: 'mL/m²', decimals: 0, truth: (t) => t.la.volumeIndexMlM2 },
+};
+
+/**
+ * «Otras medidas» of the score table, once the impression is corrected: the learner's FEVI, VS (Simpson and Doppler),
+ * AVA, E/e′ promedio, PSVD and IVAI beside the model's, unscored. The biplane FEVI and VS stand for the single-plane
+ * ones, as in the report; a septal or lateral E/e′ has no model value (its row has no `num`).
+ */
+export function modelComparisonRows(
+  derived: readonly DerivedRow[],
+  truth: StructuredEchoTruth,
+): (ComparedRow & { label: string })[] {
+  const by = (id: string) => derived.find((d) => d.id === id && d.num !== undefined);
+  const picked = [
+    by('ef-biplane') ?? by('ef-simpson'),
+    by('sv-biplane') ?? by('sv-simpson'),
+    by('sv-doppler'),
+    by('ava-continuity'),
+    by('e-eprime'),
+    by('rvsp'),
+    by('la-volume-index'),
+  ];
+  return picked.flatMap((d) => {
+    const spec = d && MODEL_VALUES[d.id];
+    const value = spec ? spec.truth(truth) : null;
+    if (!d || !spec || value === null || !Number.isFinite(value) || value <= 0) return [];
+    return [
+      {
+        measurementId: d.id,
+        label: d.label,
+        units: spec.units,
+        decimals: spec.decimals,
+        truth: value,
+        measured: d.num!,
+        points: null,
+      },
+    ];
+  });
 }

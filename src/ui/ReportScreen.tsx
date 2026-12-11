@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
-import { examSummaryOf, impressionCorrected, showsScoredTruth } from '@/app/examSummary';
+import {
+  examSummaryOf,
+  impressionCorrected,
+  modelComparisonRows,
+  scoreRowCells,
+  showsScoredTruth,
+} from '@/app/examSummary';
 import { EXAM_CASE_NAME, examClosed, showsCaseIdentity } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { listCases, loadCaseById } from '@/cases';
-import { formatClinical } from '@/clinical/reference-values';
 import {
   expectedFindings,
   FINDINGS,
@@ -13,14 +18,7 @@ import {
   type FindingDomain,
 } from '@/education/impression';
 import { buildEducationalReport } from '@/education/report';
-import {
-  conclusionLine,
-  esDecimal,
-  formatReportValue,
-  reportHeadline,
-  reportSections,
-  sectionsText,
-} from '@/education/reportSections';
+import { conclusionLine, reportHeadline, reportSections, sectionsText } from '@/education/reportSections';
 import { beatLabel, motionLabel, wallMotionStudy } from '@/education/wallMotionStudy';
 import { scoreAcquisition } from '@/education/scoring/scoring';
 import { modalityLabel } from '@/simulator/renderer/modality';
@@ -29,9 +27,6 @@ import { CaptureLightbox } from './CaptureLightbox';
 import { nextCatalogCase } from './caseCatalogHelpers';
 import { MeasurementReview } from './console/MeasurementReview';
 import { IconPrinter } from './icons';
-
-/** A model value as the report prints it, with a decimal comma. */
-const clinical = (...args: Parameters<typeof formatClinical>) => esDecimal(formatClinical(...args));
 
 const DOMAINS: { id: FindingDomain; label: string }[] = [
   { id: 'global', label: 'Global' },
@@ -124,6 +119,8 @@ export function ReportScreen() {
   const summary = s.mode === 'exam' ? s.examResult : examSummaryOf(s);
   const acquisition = summary?.acquisition ?? scoreAcquisition(caseDef, s.viewProgress);
   const corrected = impressionCorrected(s);
+  // the learner's FEVI, VS, AVA… beside the model's, once corrected (decision 257): in the exam once it is finished
+  const modelRows = corrected && s.truth ? modelComparisonRows(report.derived, s.truth) : [];
   const isExam = s.mode === 'exam';
   const motion = wallMotionStudy(s.wallMotionReadings);
   const hasStudyData = report.rows.length > 0 || s.captures.length > 0 || motion.rows.length > 0;
@@ -483,70 +480,61 @@ export function ReportScreen() {
               <table>
                 <thead>
                   <tr>
-                    <th>Requerida</th>
-                    <th>Medida</th>
+                    <th>Parámetro</th>
+                    <th>Medido</th>
                     <th>Modelo</th>
-                    <th>Error</th>
+                    <th>Δ</th>
                     <th>Pts</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {summary.measurements.rows.map((r) => (
-                    <tr key={r.measurementId}>
-                      <td>{r.label}</td>
-                      <td>
-                        {r.measured === null
-                          ? '—'
-                          : formatReportValue(r.measured, r.units, r.measurementId).text}
-                      </td>
-                      <td>
-                        {showsScoredTruth(r, corrected)
-                          ? formatReportValue(r.truth, r.units, r.measurementId).text
-                          : '—'}
-                      </td>
-                      <td>{r.errorPct === null ? '—' : `${r.errorPct.toFixed(0)} %`}</td>
-                      <td>{r.points}</td>
-                    </tr>
-                  ))}
+                  {summary.measurements.rows.map((r) => {
+                    const c = scoreRowCells(r);
+                    return (
+                      <tr key={r.measurementId} data-score-row={r.measurementId}>
+                        <td>
+                          {r.label}
+                          {c.note && <p className="small cr-note">{c.note}</p>}
+                        </td>
+                        <td>{c.measured}</td>
+                        <td>{showsScoredTruth(r, corrected) ? c.model : '—'}</td>
+                        <td>{c.delta}</td>
+                        <td>{r.points}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
+                {modelRows.length > 0 && (
+                  <tbody>
+                    <tr className="cr-subhead">
+                      <th colSpan={5} scope="rowgroup">
+                        Otras medidas
+                      </th>
+                    </tr>
+                    {modelRows.map((r) => {
+                      const c = scoreRowCells(r);
+                      return (
+                        <tr key={r.measurementId} data-model-row={r.measurementId}>
+                          <td>{r.label}</td>
+                          <td>{c.measured}</td>
+                          <td>{c.model}</td>
+                          <td>{c.delta}</td>
+                          <td>—</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                )}
               </table>
             </>
           )}
 
-          {!isExam && corrected && s.truth && (
+          {corrected && caseDef.impressionTruth.length > 0 && (
             <>
-              <h3>Referencia del modelo</h3>
-              <ul className="small">
-                <li>
-                  VI: DTD {clinical(s.truth.lv.eddCm, 'linearCm')} · FEVI{' '}
-                  {clinical(s.truth.lv.efPct, 'percent')} · VS{' '}
-                  {clinical(s.truth.lv.strokeVolumeMl, 'volumeMl')}
-                </li>
-                <li>
-                  Aorta: TSVI {clinical(s.truth.lvot.diameterCm, 'linearCm')} · VTI{' '}
-                  {clinical(s.truth.lvot.vtiCm, 'vtiCm')} · Vmáx VAo{' '}
-                  {clinical(s.truth.aorticValve.vmaxMps, 'velocityMps')} · AVA{' '}
-                  {clinical(s.truth.aorticValve.continuityAvaCm2, 'areaCm2')}
-                </li>
-                <li>
-                  Diástole y VD: E{' '}
-                  {clinical(s.truth.mitral.ePeakEndExpiratoryMps ?? s.truth.mitral.ePeakMps, 'velocityMps')} · E/e′{' '}
-                  {esDecimal(s.truth.mitral.eOverEPrimeAvg.toFixed(1))} · TAPSE{' '}
-                  {clinical(s.truth.rightHeart.tapseCm, 'linearCm')} · PSVD{' '}
-                  {s.truth.rightHeart.rvspMmHg
-                    ? clinical(s.truth.rightHeart.rvspMmHg, 'gradientMmHg')
-                    : '—'}
-                </li>
-              </ul>
-            </>
-          )}
-
-          {(isExam || corrected) && report.impression.length > 0 && (
-            <>
-              <h3>Hallazgos del modelo</h3>
-              <ul className="small" data-model-impression>
-                {report.impression.map((l, i) => (
-                  <li key={i}>{esDecimal(l)}</li>
+              <h3>Conclusión del caso</h3>
+              <ul data-case-conclusion>
+                {caseDef.impressionTruth.map((l) => (
+                  <li key={l}>{l}</li>
                 ))}
               </ul>
             </>

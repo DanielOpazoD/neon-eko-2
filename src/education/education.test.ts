@@ -14,14 +14,13 @@ import { loadProgress, PROGRESS_KEY, summarizeProgress } from './progress';
 import {
   aggregateProtocolMeasurement,
   biplaneVolume,
-  buildEducationalReport,
   deriveCalculations,
   multiBeatAverages,
   pathologyImpressions,
   rightAtrialPressure,
 } from './report';
 import { scoreMeasurements, truthFor, truthForMeasurement } from './scoring/scoring';
-import { evaluateTechnique, structureName } from './technique';
+import { evaluateTechnique, structureName, type MeasurementContext } from './technique';
 
 function ellipseContour(cx: number, cy: number, rx: number, ry: number, n = 48) {
   return Array.from({ length: n }, (_, i) => {
@@ -121,20 +120,22 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     // lowered scale (Va 0.28 after a baseline shift) and the default scale (Va 0.68): the right shells for each
     const low = shell(1.16, { aliasingVelocityMps: 0.28 });
     const high = shell(0.75, { aliasingVelocityMps: 0.68 });
-    const rows = buildEducationalReport([low, high], t, false).rows;
-    for (const [row, va] of [[rows[0]!, '0,28'], [rows[1]!, '0,68']] as const) {
-      assert.ok(Math.abs(parseFloat(row.deviation!)) <= 3, `${row.truth}: ${row.deviation}`);
-      assert.ok(row.truth?.includes(`(Va ${va})`), `${row.truth}`);
+    for (const [m, va] of [[low, 0.28], [high, 0.68]] as const) {
+      const truth = truthForMeasurement('mr-pisa-radius', m, t)!;
+      assert.equal(truth.aliasingVelocityMps, va);
+      const errorPct = ((m.value - truth.value) / truth.value) * 100;
+      assert.ok(Math.abs(errorPct) <= 3, `${truth.value} cm at Va ${va}: ${errorPct.toFixed(1)} %`);
     }
     // the colour scale of its acquisition stands for a v_a not recorded: 0.68 − 0.40 m/s shifted
     const color = { scaleMps: 0.68, baselineShiftMps: 0.4 };
     const fromScale = { ...shell(1.16), acquisition: { color } as Measurement['acquisition'] };
-    assert.match(buildEducationalReport([fromScale], t, false).rows[0]!.truth ?? '', /\(Va 0,28\)/);
+    const scaled = truthForMeasurement('mr-pisa-radius', fromScale, t)!;
+    assert.ok(Math.abs(scaled.aliasingVelocityMps! - 0.28) < 1e-9, `${scaled.aliasingVelocityMps}`);
+    assert.ok(Math.abs(scaled.value - truthForMeasurement('mr-pisa-radius', low, t)!.value) < 1e-9);
     // at 0.40 m/s it is the protocol truth; with no v_a at all, too, as before
     const at40 = truthForMeasurement('mr-pisa-radius', shell(1, { aliasingVelocityMps: 0.4 }), t)!;
     assert.ok(Math.abs(at40.value - truthFor('mr-pisa-radius', t)!.value) < 1e-9);
     assert.deepEqual(truthForMeasurement('mr-pisa-radius', shell(1), t), truthFor('mr-pisa-radius', t));
-    assert.equal(buildEducationalReport([shell(1)], t, false).rows[0]!.truth, '1.0 cm');
     // a required PISA is scored at its own v_a as well
     const caseDef = { ...loadCaseById('mvp-primary-mr'), requiredMeasurements: [{ measurementId: 'mr-pisa-radius', tolerancePct: 20 }] };
     const scored = scoreMeasurements(caseDef, t, [low]).rows[0]!;
@@ -755,5 +756,30 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const legacy = [mkBeat('l1', 'mitral-e', 0.5, undefined), mkBeat('l2', 'mitral-e', 1.1, undefined)];
     const legacyAgg = aggregateProtocolMeasurement(legacy, 'mitral-e');
     assert.ok(legacyAgg && !legacyAgg.isAveraged && legacyAgg.value === 1.1);
+  });
+});
+
+describe('the verified CW envelopes and the beam angle', () => {
+  it('claims no angle a verified envelope was never measured at', () => {
+    const alignment = (id: string, flags: Partial<MeasurementContext>) =>
+      evaluateTechnique(getMeasurementSpec(id)!, {
+        modality: 'cw',
+        viewId: 'a4c',
+        viewScore: 90,
+        phase: 0.2,
+        phaseMarks: null,
+        gate: null,
+        ...flags,
+      }).findings.find((f) => f.code === 'alignment');
+    // «dentro de 20°» was printed on verified TR and LVOT envelopes whose angle nobody measured: 26,7° on the HCM jet
+    const tr = alignment('tr-vmax', { verifiedTrEnvelope: true });
+    const lvot = alignment('lvot-peak-velocity', { viewId: 'a5c', verifiedLvotEnvelope: true });
+    const mitral = alignment('mitral-vti', { verifiedMitralEnvelope: true });
+    for (const f of [tr, lvot]) {
+      assert.equal(f?.level, 'ok');
+      assert.equal(f?.message, 'El haz recoge la cresta del chorro.');
+    }
+    assert.equal(mitral?.level, 'ok');
+    assert.equal(mitral?.message, 'La línea CW recoge el núcleo del llenado mitral.');
   });
 });

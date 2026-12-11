@@ -1,4 +1,3 @@
-import { viewLabel } from '@/simulator/windows/viewLabels';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
@@ -101,6 +100,11 @@ export interface MeasurementScoreRow {
   technicallyValid: boolean;
   points: number; // 0..100
   comment: string;
+  /**
+   * Why a measured row lost points besides its error, in one line for the score table: its first invalid technique
+   * finding, else its first warning (the cos θ of a misaligned beam), else a view too poor to measure on.
+   */
+  note: string | null;
 }
 
 export interface MeasurementScore {
@@ -195,6 +199,7 @@ export function scoreMeasurements(
         viewScore: null,
         technicallyValid: false,
         points: 0,
+        note: null,
         comment: freeMeasurements
           ? 'No medida.'
           : freeMeasurementsPending
@@ -217,18 +222,22 @@ export function scoreMeasurements(
       comment += ` Promedio ASE (${beatCount} latidos).`;
     }
     let technicallyValid: boolean;
+    let note: string | null = null;
     if (m.technique) {
       // technique-graded measurement: the number only counts as much as the technique allows
-      technicallyValid = !m.technique.findings.some((f) => f.level === 'invalid');
+      const findings = m.technique.findings;
+      technicallyValid = !findings.some((f) => f.level === 'invalid');
       points *= m.technique.score;
-      const problems = m.technique.findings.filter((f) => f.level !== 'ok').map((f) => f.message);
+      const problems = findings.filter((f) => f.level !== 'ok').map((f) => f.message);
       if (problems.length) comment += ' Técnica: ' + problems.join(' ');
+      note = (findings.find((f) => f.level === 'invalid') ?? findings.find((f) => f.level === 'warn'))?.message ?? null;
     } else {
       technicallyValid = (m.viewScore ?? 0) >= MIN_VIEW_SCORE_FOR_VALID;
       if (!technicallyValid) {
         points *= 0.4;
         comment +=
           ' Medición tomada con una vista de baja calidad: técnicamente inválida aunque el número coincida.';
+        note = 'Vista de baja calidad: medición no válida.';
       }
     }
     rows.push({
@@ -243,6 +252,7 @@ export function scoreMeasurements(
       technicallyValid,
       points: Math.round(points),
       comment,
+      note,
     });
   }
   const total = rows.length
@@ -257,11 +267,6 @@ export interface ExamSummary {
   measurements: MeasurementScore;
   /** structured impression score (0..100) when the learner submitted one; null otherwise */
   impression: number | null;
-  strengths: string[];
-  mainErrors: string[];
-  omittedViews: string[];
-  invalidMeasurements: string[];
-  recommendations: string[];
 }
 
 export function buildExamSummary(
@@ -275,61 +280,12 @@ export function buildExamSummary(
   const acquisition = scoreAcquisition(caseDef, progress);
   const ms = scoreMeasurements(caseDef, truth, measurements, options);
   // in the exam a blank impression is a wrong one: 0 of its 20 %, never a reweighting that rewards not answering
-  const impressionMissing = submittedImpression === null && options.impressionRequired === true;
-  const impression = impressionMissing ? 0 : submittedImpression;
+  const impression =
+    submittedImpression === null && options.impressionRequired === true ? 0 : submittedImpression;
   // acquisition 40 % · measurements 40 % · impression 20 % (50/50 in practice when no impression was corrected)
   const total =
     impression === null
       ? Math.round(acquisition.total * 0.5 + ms.total * 0.5)
       : Math.round(acquisition.total * 0.4 + ms.total * 0.4 + impression * 0.2);
-  const strengths: string[] = [];
-  const mainErrors: string[] = [];
-  const recommendations: string[] = [];
-  for (const v of acquisition.perView) {
-    if (v.ok) strengths.push(`Vista ${viewLabel(v.viewId)} adquirida con ${v.achieved}/100.`);
-    else if (v.achieved > 0)
-      mainErrors.push(`Vista ${viewLabel(v.viewId)} incompleta (${v.achieved}/${v.required}).`);
-  }
-  const omittedViews = acquisition.perView.filter((v) => v.achieved === 0).map((v) => v.viewId);
-  if (omittedViews.length)
-    recommendations.push(`Practica la adquisición de: ${omittedViews.map(viewLabel).join(', ')}.`);
-  const invalidMeasurements = ms.rows
-    .filter((r) => r.measured !== null && !r.technicallyValid)
-    .map((r) => r.label);
-  if (invalidMeasurements.length)
-    recommendations.push(
-      'Optimiza la vista (score ≥ 50) antes de medir: una medición sobre un plano oblicuo no es válida aunque el número parezca correcto.',
-    );
-  for (const r of ms.rows) {
-    if (r.measured === null) mainErrors.push(`${r.label} no fue medida.`);
-    else if (r.points >= 90) strengths.push(`${r.label} dentro de tolerancia.`);
-    else mainErrors.push(`${r.label}: ${r.comment}`);
-  }
-  if (ms.rows.some((r) => r.measured === null))
-    recommendations.push(
-      'Completa las mediciones requeridas por el caso antes de cerrar el informe.',
-    );
-  if (impressionMissing) {
-    mainErrors.push('Impresión diagnóstica no entregada: cuenta 0 (20 % del total).');
-    recommendations.push(
-      'Cierra siempre el estudio con una impresión: un juicio con dudas puntúa más que ninguno.',
-    );
-  } else if (impression !== null) {
-    if (impression >= 80) strengths.push(`Impresión estructurada concordante (${impression}/100).`);
-    else
-      mainErrors.push(
-        `Impresión estructurada con discrepancias (${impression}/100): revisa hallazgos omitidos y sobrantes en el informe.`,
-      );
-  }
-  return {
-    total,
-    acquisition,
-    measurements: ms,
-    impression,
-    strengths,
-    mainErrors,
-    omittedViews,
-    invalidMeasurements,
-    recommendations,
-  };
+  return { total, acquisition, measurements: ms, impression };
 }

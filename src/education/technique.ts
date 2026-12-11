@@ -360,8 +360,9 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   }
 
   // alignment
-  if (verifiedMitral) add('alignment', 'ok', 'La línea CW recoge el núcleo del llenado mitral dentro de 20°.');
-  else if (verifiedTr || verifiedLvot) add('alignment', 'ok', 'El haz recoge el chorro dentro de 20° durante la cresta sistólica.');
+  // a verified envelope is graded on its shape, not on a measured angle: no «dentro de 20°» it was never checked against
+  if (verifiedMitral) add('alignment', 'ok', 'La línea CW recoge el núcleo del llenado mitral.');
+  else if (verifiedTr || verifiedLvot) add('alignment', 'ok', 'El haz recoge la cresta del chorro.');
   else if (spec.maxAngleDeg !== undefined && ctx.gate) {
     const a = ctx.gate.flowAngleDeg;
     if (a === null || !ctx.gate.flowPresent)

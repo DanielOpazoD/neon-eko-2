@@ -3,19 +3,10 @@ import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measure
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
 import { rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
-import {
-  efCategory,
-  gradeAorticStenosis,
-  gradeMitralRegurgitation,
-} from '@/clinical/guidelines/valveGrading';
-import { aorticStenosisInput } from './impression';
+import { gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
-import {
-  AORTIC_STENOSIS_RULES,
-  formatClinical,
-  RIGHT_HEART_RULES,
-} from '@/clinical/reference-values';
+import { RIGHT_HEART_RULES } from '@/clinical/reference-values';
 import { rvVolumeStudy } from './rvVolumeStudy';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy } from './simpsonStudy';
 export { biplaneVolume } from './simpsonStudy';
@@ -26,7 +17,6 @@ import {
   multiBeatAverages,
   type MeasurementAggregate,
 } from './multiBeat';
-import { truthForMeasurement } from './scoring/scoring';
 export { aggregateProtocolMeasurement, lvotVtiForFlow, multiBeatAverages, type MeasurementAggregate };
 import {
   fractionalAreaChange,
@@ -41,8 +31,8 @@ import {
 } from '@/clinical/formulas';
 
 /**
- * Educational report assembly (spec 26). Deterministic; compares user measurements with the model
- * truth only when allowed (never in exam mode). Style differences are not penalised.
+ * Educational report assembly (spec 26). Deterministic; the learner's values and the calculations derived from them.
+ * The comparison with the model is the score table's (`scoreRowCells`, `modelComparisonRows`), once corrected.
  */
 export interface ReportRow {
   id: string;
@@ -51,8 +41,6 @@ export interface ReportRow {
   modality: string;
   view: string | null;
   viewScore: number | null;
-  truth: string | null;
-  deviation: string | null;
   /** Normal range for the patient's sex and where the value sits (decision 175); null without a range. */
   range: string | null;
   rangeFlag: 'low' | 'normal' | 'high' | null;
@@ -68,13 +56,13 @@ export interface DerivedRow {
   formula: string;
   inputs: string;
   qualityNote?: string;
+  /** The value as a number, on the rows the model has a value for (FEVI, VS, AVA, E/e′ promedio, PSVD, IVAI). */
+  num?: number;
 }
 
 export interface EducationalReport {
-  studyQuality: string;
   rows: ReportRow[];
   derived: DerivedRow[];
-  impression: string[];
 }
 
 export function buildEducationalReport(
@@ -84,16 +72,6 @@ export function buildEducationalReport(
 ): EducationalReport {
   const sex = truth?.sex ?? null;
   const rows: ReportRow[] = measurements.map((m) => {
-    let truthVal: string | null = null;
-    let dev: string | null = null;
-    if (truth && !hideTruth) {
-      const ref = matchTruth(m, truth);
-      if (ref !== null) {
-        truthVal = ref.text;
-        const d = ((m.value - ref.value) / ref.value) * 100;
-        dev = `${d >= 0 ? '+' : ''}${d.toFixed(0)} %`;
-      }
-    }
     // until the exam is finished the report names no view and grades no technique: both say which view the image
     // shows, which is part of what the exam asks (decision 154)
     const tq =
@@ -115,8 +93,6 @@ export function buildEducationalReport(
       modality: m.modality,
       view: hideTruth ? null : m.trComparison ? trAcquisitionView(m.trComparison.window) : m.sourceViewId,
       viewScore: hideTruth ? null : m.viewScore,
-      truth: truthVal,
-      deviation: dev,
       // the patient's sex is a demographic, not the truth: the range is shown in the exam too (decision 175)
       range: sex && m.measurementId ? rangeText(m.measurementId, sex, truth?.ageYears) : null,
       rangeFlag:
@@ -124,39 +100,8 @@ export function buildEducationalReport(
       technique: tq,
     };
   });
-  const lowQuality = measurements.filter((m) =>
-    m.technique
-      ? m.technique.findings.some((f) => f.level === 'invalid')
-      : (m.viewScore ?? 100) < 50,
-  ).length;
-  const studyQuality =
-    measurements.length === 0
-      ? 'Sin mediciones registradas.'
-      : hideTruth
-        ? `${measurements.length} ${measurements.length === 1 ? 'medición registrada' : 'mediciones registradas'}; la técnica se evalúa al finalizar el examen.`
-        : lowQuality
-          ? `${lowQuality} de ${measurements.length} mediciones tienen problemas de técnica que invalidan el valor (vista, fase, posición o alineación); su validez es limitada.`
-          : 'Mediciones obtenidas con técnica adecuada.';
   const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth);
-  const impression: string[] = [];
-  if (hideTruth)
-    impression.push(
-      'Redacta tu impresión diagnóstica a partir de tus propias mediciones; la comparación se entrega al finalizar el examen.',
-    );
-  else if (truth) {
-    impression.push(
-      `FEVI del modelo ${formatClinical(truth.lv.efPct, 'percent')}; ${efCategory(truth.lv.efPct, truth.sex) === 'normal' ? 'función sistólica conservada' : 'función sistólica reducida'}.`,
-    );
-    // integrative grading (ASE/EACVI 2017, valveGrading.ts): one criterion alone no longer decides a severe stenosis
-    const as = gradeAorticStenosis(aorticStenosisInput(truth));
-    impression.push(
-      as.grade === 'none' || as.grade === 'mild'
-        ? as.rationale
-        : `${as.rationale.replace(/\.$/, '')} (${AORTIC_STENOSIS_RULES.severeVmax.referenceId}).`,
-    );
-    impression.push(...pathologyImpressions(truth));
-  }
-  return { studyQuality, rows, derived, impression };
+  return { rows, derived };
 }
 
 /** Average validated mitral tracings within the most recently used window. */
@@ -265,10 +210,10 @@ export function deriveCalculations(
     const { edvMl, esvMl, efPct } = lv.biplane;
     const inputs = `VTD ${edvMl.toFixed(0)} mL, VTS ${esvMl.toFixed(0)} mL`;
     rows.push(
-      { id: 'ef-biplane', label: 'FEVI (Simpson biplano)', value: `${efPct.toFixed(0)} %`,
+      { id: 'ef-biplane', label: 'FEVI (Simpson biplano)', value: `${efPct.toFixed(0)} %`, num: efPct,
         formula: '(VTD − VTS) / VTD, biplanos', inputs, qualityNote: showViewFeedback ? lv.poseNote : undefined },
       { id: 'sv-biplane', label: 'Volumen sistólico (Simpson biplano)', value: `${(edvMl - esvMl).toFixed(0)} mL`,
-        formula: 'VTD − VTS, biplanos', inputs },
+        num: edvMl - esvMl, formula: 'VTD − VTS, biplanos', inputs },
     );
   }
   if (lv.single) {
@@ -276,10 +221,10 @@ export function deriveCalculations(
     const method = showViewFeedback ? `Simpson monoplano ${view.toUpperCase()}` : 'Simpson monoplano';
     const inputs = `VTD ${ed.value.toFixed(0)} mL, VTS ${es.value.toFixed(0)} mL`;
     rows.push(
-      { id: 'ef-simpson', label: `FEVI (${method})`, value: `${efPct.toFixed(0)} %`,
+      { id: 'ef-simpson', label: `FEVI (${method})`, value: `${efPct.toFixed(0)} %`, num: efPct,
         formula: '(VTD − VTS) / VTD', inputs, qualityNote: showViewFeedback && !lv.biplane ? lv.poseNote : undefined },
       { id: 'sv-simpson', label: `Volumen sistólico (${method})`, value: `${(ed.value - es.value).toFixed(0)} mL`,
-        formula: 'VTD − VTS', inputs },
+        num: ed.value - es.value, formula: 'VTD − VTS', inputs },
     );
   }
   const laBi = biplaneVolume(ms, 'la-volume');
@@ -300,6 +245,7 @@ export function deriveCalculations(
       id: 'la-volume-index',
       label: 'Índice de volumen de la AI',
       value: `${index.toFixed(0)} mL/m²${index > LA_VOLUME_INDEX_MAX ? ' (dilatada)' : ''}`,
+      num: index,
       formula: `V / SC (normal ≤ ${LA_VOLUME_INDEX_MAX} mL/m²)`,
       inputs: `${laBi ? 'biplano' : 'monoplano'} ${laVolume.toFixed(0)} mL / ${bsaM2.toFixed(2)} m²`,
     });
@@ -374,6 +320,7 @@ export function deriveCalculations(
       id: 'sv-doppler',
       label: 'Volumen sistólico (Doppler)',
       value: `${(lvotArea * lvotVti).toFixed(0)} mL`,
+      num: lvotArea * lvotVti,
       formula: 'Área TSVI × VTI TSVI',
       inputs: `${lvotArea.toFixed(2)} cm² × ${lvotVti.toFixed(1)} cm${beatNote(lvotVtiAgg)}`,
     });
@@ -386,6 +333,7 @@ export function deriveCalculations(
         id: 'ava-continuity',
         label: 'AVA por continuidad',
         value: `${((lvotArea * lvotVti) / avVti).toFixed(2)} cm²`,
+        num: (lvotArea * lvotVti) / avVti,
         formula: 'Área TSVI × VTI TSVI / VTI VAo',
         inputs: `${lvotArea.toFixed(2)} cm² × ${lvotVti.toFixed(1)} cm${beatNote(lvotVtiAgg)} / ${avVti.toFixed(1)} cm${beatNote(avVtiAgg)}`,
       });
@@ -522,15 +470,18 @@ export function deriveCalculations(
   const es = esAgg?.value ?? null,
     el = elAgg?.value ?? null;
   if (e !== null && (es !== null || el !== null)) {
-    const ep = es !== null && el !== null ? (es + el) / 2 : (es ?? el)!;
+    const average = es !== null && el !== null;
+    const ep = average ? (es + el) / 2 : (es ?? el)!;
     const epNote =
       esAgg?.isAveraged || elAgg?.isAveraged
         ? ` (prom. ${Math.max(esAgg?.beatCount ?? 0, elAgg?.beatCount ?? 0)} lat.)`
         : '';
     rows.push({
       id: 'e-eprime',
-      label: `E/e′ ${es !== null && el !== null ? 'promedio' : es !== null ? 'septal' : 'lateral'}`,
+      label: `E/e′ ${average ? 'promedio' : es !== null ? 'septal' : 'lateral'}`,
       value: ((e * 100) / ep).toFixed(1),
+      // the model's E/e′ is the average: a septal or lateral ratio has none to compare with
+      ...(average ? { num: (e * 100) / ep } : {}),
       formula: 'E / e′',
       inputs: `E ${(e * 100).toFixed(0)} cm/s${beatNote(eAgg)}, e′ ${ep.toFixed(1)} cm/s${epNote}`,
     });
@@ -552,10 +503,12 @@ export function deriveCalculations(
   const tr = trAgg?.value ?? null;
   if (tr !== null && rap && measuredRightAtrialPressure(ms, trAgg?.latest.acquisition)) {
     const window = trAgg?.latest.trComparison?.window;
+    const rvsp = rvspFromTr(tr, rap.rapMmHg);
     rows.push({
       id: 'rvsp',
       label: `PSVD estimada (PAD ${rap.rapMmHg} mmHg)`,
-      value: `${rvspFromTr(tr, rap.rapMmHg).toFixed(0)} mmHg`,
+      value: `${rvsp.toFixed(0)} mmHg`,
+      num: rvsp,
       formula: '4·Vmax IT² + PAD',
       inputs: `Vmax IT ${tr.toFixed(2)} m/s${window ? ' · ' + (window === 'apical' ? 'apical' : 'paraesternal') : ''}${beatNote(trAgg)}, PAD ${rap.rapMmHg} mmHg (${rap.basis})`,
     });
@@ -730,36 +683,4 @@ export function pathologyImpressions(t: StructuredEchoTruth): string[] {
   if (t.la.volumeIndexMlM2 > 34)
     out.push(`Aurícula izquierda dilatada (${t.la.volumeIndexMlM2.toFixed(0)} mL/m²).`);
   return out;
-}
-
-/**
- * The model's value a measurement is compared with: that of its protocol measurement, the one its id says it measured,
- * when the case has it (`truthFor`, the scorer's rule). Two comparisons the report made are gone. A truth of zero, the A
- * wave of a case in AF, divided the deviation by zero: «0.00 m/s · +Infinity %», or «NaN %» for 0.00 measured. And a free
- * measurement, which records no structure, was given the closest of a few true values, so it always looked right: a
- * 3.4 cm caliper across the RV of the normal case was compared with the LA diameter (3.5 cm) and read −3 %. The protocol
- * compares by id, never by the closest number.
- */
-function matchTruth(
-  m: Measurement,
-  t: StructuredEchoTruth,
-): { value: number; text: string } | null {
-  const truth = m.measurementId ? truthForMeasurement(m.measurementId, m, t) : null;
-  if (!truth) return null;
-  const val = truth.value;
-  // a PISA radius is compared at the aliasing velocity it was imaged at, and its truth names it
-  if (truth.aliasingVelocityMps !== undefined)
-    return {
-      value: val,
-      text: `${val.toFixed(2).replace('.', ',')} cm (Va ${truth.aliasingVelocityMps.toFixed(2).replace('.', ',')})`,
-    };
-  const fmt =
-    m.kind === 'velocity' && m.units === 'm/s'
-      ? formatClinical(val, 'velocityMps')
-      : m.kind === 'vti'
-        ? formatClinical(val, 'vtiCm')
-        : m.kind === 'linear'
-          ? formatClinical(val, 'linearCm')
-          : `${val.toFixed(m.kind === 'time' || m.kind === 'volume' ? 0 : 1)} ${m.units}`;
-  return { value: val, text: fmt };
 }

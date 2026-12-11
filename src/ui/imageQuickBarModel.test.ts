@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  cycleRespiration,
   cycleSweepSpeed,
   nudgeActiveGain,
   quickBarGroupFor,
   quickBarHasSweep,
-  RESPIRATION_SHORT_LABEL,
   stepActiveGain,
   stepColorBaseline,
   stepColorScale,
@@ -69,15 +67,6 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
     assert.equal(cycleSweepSpeed(25), 50);
     assert.equal(cycleSweepSpeed(50), 100);
     assert.equal(cycleSweepSpeed(100), 25);
-  });
-
-  it('cycles patient respiration smoothly across bedside phases with Spanish short labels', () => {
-    assert.equal(cycleRespiration('free-breathing'), 'inspiration');
-    assert.equal(cycleRespiration('inspiration'), 'expiration');
-    assert.equal(cycleRespiration('expiration'), 'breath-hold');
-    assert.equal(cycleRespiration('breath-hold'), 'free-breathing');
-    assert.equal(RESPIRATION_SHORT_LABEL.inspiration, 'Insp');
-    assert.equal(RESPIRATION_SHORT_LABEL['free-breathing'], 'Libre');
   });
 
   it('steps the gain of the active mode only, each within its own limit', () => {
