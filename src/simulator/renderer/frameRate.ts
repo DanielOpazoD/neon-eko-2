@@ -132,10 +132,13 @@ export function cadenceHz(
 
 /**
  * The polar frame `cadenceHz` charges. The HD zoom adds up to 1.4 times the lines and samples to the formed frame
- * (`polarSpecFor`) so that it stays sharp when magnified; on a scanner a write zoom keeps or raises the frame rate. When
- * the GPU forms the frame those lines cost no physical line time, so the cadence ignores the zoom there: at 2× on the
- * high tier the formed frames came at 19.4 Hz instead of 27.3, the moment a valve is watched. The CPU tracer keeps the
- * zoomed bound, its real work. The formed frame, scan conversion and cine keep the zoomed lines either way.
+ * (`polarSpecFor`) so that it stays sharp when magnified; on a scanner a write zoom keeps or raises the frame rate. The
+ * formed lines are not transmit events (the acquisition rate ignores the zoom): the work term charges them at the line
+ * time as a stand-in for the cost of forming them. On the GPU the zoom's extra lines are cheap, so the cadence ignores
+ * the zoom there: at 2× on the high tier the formed frames came at 19.4 Hz instead of 27.3, the moment a valve is
+ * watched. The CPU tracer keeps the zoomed bound, its real work. The formed frame, scan conversion and cine keep the
+ * zoomed lines either way. A GPU whose zoomed frame costs over 0.75 × the interval falls back to the atlas cache while
+ * the probe rests (`atlasRenderer.ts`).
  */
 export function formingCadenceSpec(
   settings: AcquisitionSettings,
