@@ -22,6 +22,7 @@ import {
   outputNotes,
   outputTiles,
   powerHandlers,
+  thermalTimeLimitMin,
   tileName,
   type AcousticOutputViewProps,
 } from './AcousticOutputCard';
@@ -68,12 +69,13 @@ function combined(parts: OutputPart[], o: Partial<AcquisitionOutput> = {}): Acqu
   });
 }
 
-/** The TIB values a rendered breakdown lists, and the TIB tile's value. */
+/** The TIB values the TIB tile's tooltip lists for each component, and the tile's value. */
 function renderedTib(html: string): { parts: number[]; tile: number | null } {
-  const group = /<div class="ao-parts"[^>]*>(.*?)<\/div>/.exec(html)?.[1] ?? '';
+  const tipText = /data-tip="([^"]*)"[^>]*>\s*<span class="ao-head"><span class="ao-label">TIB</.exec(html)?.[1] ?? '';
+  const listed = /Aportes \(cada uno redondeado\): ([^.]*(?:\.\d[^.]*)*)\./.exec(tipText)?.[1] ?? '';
   const tile = /ao-label">TIB<\/span>.*?<span class="ao-value">([^<]+)</.exec(html)?.[1];
   return {
-    parts: [...group.matchAll(/TIB (\d+\.\d)/g)].map((m) => Number(m[1])),
+    parts: [...listed.matchAll(/ (\d+\.\d)/g)].map((m) => Number(m[1])),
     tile: tile === undefined ? null : Number(tile),
   };
 }
@@ -197,33 +199,54 @@ describe('Salida acústica · ALARA card', () => {
     assert.doesNotMatch(tileHtml(html, 'MI'), /ao-unit/);
   });
 
-  it('judges levels and the TI note on the value as displayed', () => {
-    // 1.04 shows as 1.0: not «above 1», whatever the unrounded value
-    const below = output({ tis: 1.04 });
-    assert.equal(outputTiles(below).find((t) => t.label === 'TIS')?.text, '1.0');
-    assert.equal(outputTiles(below).find((t) => t.label === 'TIS')?.lvl, 'ok');
-    assert.match(outputNotes(below).join(' '), /^TI ≤ 1: calentamiento estimado de 1 °C o menos\.$/);
-    // 1.06 shows as 1.1: the note names it with the prose's decimal comma
-    const above = output({ tis: 1.06 });
-    assert.equal(outputTiles(above).find((t) => t.label === 'TIS')?.lvl, 'warn');
-    assert.match(outputNotes(above).join(' '), /^TIS 1,1: el tejido podría calentarse más de 1 °C\./);
-    // a stationary beam: the larger displayed thermal index is the one named
+  it('asks for nothing at the usual values: the MI and I_SPTA.3 the console holds, a TIS up to 2', () => {
+    // the default colour A4C reads MI 1.4 and TIS 1.1: no level, no note (it said «vigilar» twice and two sentences)
+    const usual = output({ mi: 1.4, tis: 1.1, isptaMWcm2: 74 });
+    assert.ok(outputTiles(usual).every((t) => t.lvl === 'ok' && t.word === ''), JSON.stringify(outputTiles(usual)));
+    assert.deepEqual(outputNotes(usual), []);
+    assert.equal(outputAnnouncement(usual), '');
+    assert.doesNotMatch(render(props({ out: usual })), /ao-notes|ao-level/);
+    // the MI and I_SPTA.3 stay ok up to the limits the console holds them to
+    assert.ok(outputTiles(output({ mi: 1.9, isptaMWcm2: 719 })).every((t) => t.lvl === 'ok'));
+  });
+
+  it('times the study by the displayed TIS (AIUM): an hour or less above 2', () => {
+    // 2.04 shows as 2.0: not above 2, whatever the unrounded value
+    const below = output({ tis: 2.04 });
+    assert.equal(outputTiles(below).find((t) => t.label === 'TIS')?.text, '2.0');
+    assert.equal(thermalTimeLimitMin(2), null);
+    assert.deepEqual(outputNotes(below), []);
+    // 2.06 shows as 2.1: the band's time, with the prose's decimal comma
+    const above = output({ tis: 2.06 });
+    const tis = outputTiles(above).find((t) => t.label === 'TIS')!;
+    assert.equal(tis.lvl, 'warn');
+    assert.equal(tis.word, 'hasta 60 min');
+    assert.deepEqual(outputNotes(above), ['TIS 2,1: explora hasta 60 min (AIUM) o baja la potencia.']);
+    // the bands of AIUM Table 2
+    assert.deepEqual(
+      [1, 1.9, 2.1, 2.5, 2.6, 3, 3.1, 4.1, 5.1].map(thermalTimeLimitMin),
+      [null, null, 60, 60, 15, 15, 4, 1, 0.25],
+    );
+    assert.equal(outputTiles(output({ tis: 3.1 })).find((t) => t.label === 'TIS')?.lvl, 'bad');
+    assert.equal(outputTiles(output({ tis: 5.2 })).find((t) => t.label === 'TIS')?.word, 'hasta 15 s');
+    // with a Doppler beam the Doppler power is the one to lower
+    const pwHot = output({
+      stationary: true,
+      tis: 2.3,
+      tib: 4,
+      parts: [part('2D', 'bmode', 1.4, 0.2, 0.2), part('PW', 'pulsed', 0.5, 2.1, 3.8)],
+    });
+    assert.deepEqual(outputNotes(pwHot), ['TIS 2,3: explora hasta 60 min (AIUM) o baja la potencia Doppler.']);
+    // the TIB counts with bone at the focus, which a transthoracic beam does not meet: no level, no note
     const pw = output({
       stationary: true,
       tis: 1.3,
       tib: 2.94,
       parts: [part('2D', 'bmode', 1.4, 0.2, 0.2), part('PW', 'pulsed', 0.5, 1.1, 2.7)],
     });
-    const pwNote = outputNotes(pw).join(' ');
-    assert.match(pwNote, /^TIB 2,9: el tejido podría calentarse más de 1 °C\. .*baja la potencia Doppler/);
-    assert.equal(outputTiles(pw).find((t) => t.label === 'TIB')?.lvl, 'bad');
-    // the MI and I_SPTA.3 levels and the MI note follow the displayed value too
-    assert.equal(outputTiles(output({ mi: 0.74 })).find((t) => t.label === 'MI')?.lvl, 'ok');
-    assert.doesNotMatch(outputNotes(output({ mi: 0.74 })).join(' '), /MI > 0,7/);
-    assert.equal(outputTiles(output({ mi: 0.76 })).find((t) => t.label === 'MI')?.lvl, 'warn');
-    assert.match(outputNotes(output({ mi: 0.76 })).join(' '), /MI > 0,7/);
-    assert.equal(outputTiles(output({ isptaMWcm2: 360.4 })).find((t) => t.label === 'I_SPTA.3')?.lvl, 'ok');
-    assert.equal(outputTiles(output({ isptaMWcm2: 360.6 })).find((t) => t.label === 'I_SPTA.3')?.lvl, 'warn');
+    assert.equal(outputTiles(pw).find((t) => t.label === 'TIB')?.lvl, 'ok');
+    assert.deepEqual(outputNotes(pw), []);
+    assert.match(outputTiles(pw).find((t) => t.label === 'TIB')!.tip, /se vigila el TIS/);
     // TIB only with a stationary beam
     assert.deepEqual(
       outputTiles(output()).map((t) => t.label),
@@ -236,48 +259,44 @@ describe('Salida acústica · ALARA card', () => {
   });
 
   it('says a level in words, in the tile and in its accessible name, not by colour alone', () => {
-    const out = output({ mi: 1.6, tis: 1.3, isptaMWcm2: 503 });
-    const html = render(props({ out }));
-    const mi = tileHtml(html, 'MI');
-    assert.match(mi, /class="ao-tile bad" role="group" aria-label="MI 1\.6, alto"/);
-    assert.match(mi, /<span class="ao-level">alto<\/span>/);
-    assert.match(tileHtml(html, 'TIS'), /aria-label="TIS 1\.3, vigilar"/);
-    assert.match(tileHtml(html, 'TIS'), /<span class="ao-level">vigilar<\/span>/);
-    assert.match(
-      tileHtml(html, 'I_SPTA.3'),
-      /aria-label="I SPTA\.3 503 milivatios por centímetro cuadrado, vigilar"/,
-    );
+    const html = render(props({ out: output({ tis: 2.6 }) }));
+    const tis = tileHtml(html, 'TIS');
+    assert.match(tis, /class="ao-tile warn" role="group" aria-label="TIS 2\.6, hasta 15 min"/);
+    assert.match(tis, /<span class="ao-level">hasta 15 min<\/span>/);
     // an ok tile has no word
     const ok = outputTiles(output()).find((t) => t.label === 'MI')!;
     assert.equal(tileName(ok), 'MI 0.5');
     assert.doesNotMatch(tileHtml(render(props()), 'MI'), /ao-level/);
   });
 
-  it('keeps changing numbers out of live regions; the parts list is a named group', () => {
+  it('keeps changing numbers out of live regions; each component\u2019s share sits in its index\u2019s tooltip', () => {
     const pw = output({
       stationary: true,
-      tis: 1.3,
+      tis: 2.3,
       tib: 2.9,
       mi: 1.4,
-      parts: [part('2D', 'bmode', 1.4, 0.2, 0.2), part('PW', 'pulsed', 0.5, 1.1, 2.7)],
+      parts: [part('2D', 'bmode', 1.4, 0.2, 0.2), part('PW', 'pulsed', 0.5, 2.1, 2.7)],
     });
     const html = render(props({ out: pw, spectralMode: true }));
     // the visible notes are static text
-    assert.match(html, /<p class="ao-notes">TIB 2,9:/);
+    assert.match(html, /<p class="ao-notes">TIS 2,3:/);
     // the only live region carries threshold states, no measured value
     const live = [...html.matchAll(/role="status"[^>]*>([^<]*)</g)].map((m) => m[1]);
-    assert.deepEqual(live, ['TI por encima de 1. MI por encima de 0,7.']);
-    assert.equal(outputAnnouncement(pw), outputAnnouncement({ ...pw, tis: 1.7, tib: 2.2, mi: 1.2 }));
-    assert.notEqual(outputAnnouncement(pw), outputAnnouncement({ ...pw, tis: 0.6, tib: 0.9 }));
-    // a limit engaging is a state too, named without a value. It said «Salida recortada al máximo regulatorio», untrue
-    // where a component is held to its part of a limit the displayed sum stays under: it names the limit instead
+    assert.deepEqual(live, ['Exploración recomendada de hasta 60 minutos.']);
+    assert.equal(outputAnnouncement(pw), outputAnnouncement({ ...pw, tis: 2.4, tib: 2.2, mi: 1.2 }));
+    assert.notEqual(outputAnnouncement(pw), outputAnnouncement({ ...pw, tis: 1.6, tib: 0.9 }));
+    // a limit engaging is a state too, named without a value
     assert.match(
       outputAnnouncement({ ...pw, limited: true, limitedBy: ['ispta'] }),
-      /^Potencia limitada por la I SPTA\.3\. TI por encima de 1\./,
+      /^Potencia limitada por la I SPTA\.3\. Exploración recomendada/,
     );
-    assert.match(html, /<div class="ao-parts" role="group" aria-label="Aporte de cada componente">/);
-    assert.match(html, /<span>2D: MI 1\.4 · TIS 0\.2 · TIB 0\.2<\/span>/);
-    assert.match(html, /<span>PW: MI 0\.5 · TIS 1\.1 · TIB 2\.7<\/span>/);
+    // no breakdown under the tiles: each tile's tooltip lists its components
+    assert.doesNotMatch(html, /ao-parts/);
+    assert.match(tileHtml(html, 'MI'), /Aportes \(cada uno redondeado\): 2D 1\.4 · PW 0\.5\./);
+    assert.match(tileHtml(html, 'TIS'), /Aportes \(cada uno redondeado\): 2D 0\.2 · PW 2\.1\./);
+    assert.match(tileHtml(html, 'TIB'), /Aportes \(cada uno redondeado\): 2D 0\.2 · PW 2\.7\./);
+    // one component: nothing to break down
+    assert.doesNotMatch(render(props()), /Aportes/);
     // the card's text classes are its own: the global .small (12 px, --muted) would override them
     assert.doesNotMatch(html, /class="[^"]*\bsmall\b/);
   });
@@ -290,7 +309,7 @@ describe('Salida acústica · ALARA card', () => {
 
   it('labels the indices of a frozen image as such', () => {
     const html = render(props({ frozen: true }));
-    assert.match(html, /<p class="ao-frozen">Imagen congelada: índices con que se adquirió\./);
+    assert.match(html, /<p class="ao-frozen">Índices de la imagen congelada\.<\/p>/);
     assert.match(html, /aria-label="Índices de salida acústica de la imagen congelada"/);
     assert.doesNotMatch(render(props()), /ao-frozen/);
   });
@@ -308,7 +327,7 @@ describe('Salida acústica · ALARA card', () => {
       'Límite FDA Track 3, I_SPTA.3 ≤ 720 mW/cm²: el equipo limitó la potencia del 2D a su parte del límite, repartido entre los componentes.',
     );
     assert.doesNotMatch(notes.join(' '), /máximo|recort/);
-    assert.match(outputAnnouncement(tdi), /^Potencia limitada por la I SPTA\.3\. /);
+    assert.match(outputAnnouncement(tdi), /^Potencia limitada por la I SPTA\.3\.$/);
     assert.doesNotMatch(outputAnnouncement(tdi), /máximo|recort/);
     // the MI limit holds each component (no part of it to share); several limits each get their note, in the model's
     // order, naming the components they hold
@@ -321,7 +340,7 @@ describe('Salida acústica · ALARA card', () => {
       'Límite FDA Track 3, MI ≤ 1,9: el equipo limitó la potencia del 2D y del modo M.',
       'Límite FDA Track 3, I_SPTA.3 ≤ 720 mW/cm²: el equipo limitó la potencia del color M a su parte del límite, repartido entre los componentes.',
     ]);
-    assert.match(outputAnnouncement(cmm), /^Potencia limitada por el MI y la I SPTA\.3\. /);
+    assert.match(outputAnnouncement(cmm), /^Potencia limitada por el MI y la I SPTA\.3\.$/);
     // the TI ceiling is the console's design, not Track 3
     const hprf = combined([part('2D', 'bmode', 1.4, 0.2, 0.2), part('PW', 'pulsed', 0.9, 3.1, 5.8, ['ti'])]);
     const [tiNote] = outputNotes(hprf);
@@ -330,7 +349,7 @@ describe('Salida acústica · ALARA card', () => {
       'Límite de diseño, TIS y TIB ≤ 6 (la FDA pide justificar un TI mayor): el equipo limitó la potencia del PW a su parte del límite, repartido entre los componentes.',
     );
     assert.doesNotMatch(tiNote!, /Track 3/);
-    assert.match(outputAnnouncement(hprf), /^Potencia limitada por el tope de diseño del TI\. /);
+    assert.match(outputAnnouncement(hprf), /^Potencia limitada por el tope de diseño del TI\. Exploración recomendada de hasta 4 minutos\.$/);
     // one component alone: nothing to share and no component to name
     const alone = combined([part('2D', 'bmode', 1.9, 0.8, 0.8, ['mi'])]);
     assert.equal(outputNotes(alone)[0], 'Límite FDA Track 3, MI ≤ 1,9: el equipo limitó la potencia.');
@@ -340,30 +359,16 @@ describe('Salida acústica · ALARA card', () => {
     assert.doesNotMatch(outputAnnouncement(free), /limitada/);
   });
 
-  it('lists every part’s TIB while the TIB tile shows their sum, and says when rounding sets the two apart', () => {
+  it('lists every part’s TIB in the TIB tooltip while the tile shows their sum', () => {
     // The scanned 2D of a duplex has a TIB (its TIS) that the tile adds: unlisted, the parts fell short of the tile
     // (the default PW: tile 2.4, listed 2.2)
     const pw = combined([part('2D', 'bmode', 1.4, 0.206, 0.206), part('PW', 'pulsed', 0.6, 0.89, 2.2)]);
-    const html = render(props({ out: pw, spectralMode: true }));
-    assert.match(html, /<span>2D: MI 1\.4 · TIS 0\.2 · TIB 0\.2<\/span><span>PW: MI 0\.6 · TIS 0\.9 · TIB 2\.2<\/span>/);
-    assert.deepEqual(renderedTib(html), { parts: [0.2, 2.2], tile: 2.4 });
-    assert.doesNotMatch(outputNotes(pw).join(' '), /redondeado/);
-    // no stationary beam, no TIB tile: no part lists one
+    assert.deepEqual(renderedTib(render(props({ out: pw, spectralMode: true }))), { parts: [0.2, 2.2], tile: 2.4 });
+    // no stationary beam, no TIB tile
     const colour = combined([part('2D', 'bmode', 1.4, 0.245, 0.245), part('Color', 'color', 1.1, 0.888, 0.888)]);
     assert.doesNotMatch(render(props({ out: colour })), /TIB/);
-    // Each part is rounded like the tile, which rounds their unrounded sum: the default M-mode lists TIB 0.6 and 0.4
-    // under a tile of 1.1 (0.635 + 0.438). The card says why, and only when it happens
-    const mmode = combined([part('2D', 'bmode', 1.4, 0.635, 0.635), part('Modo M', 'mline', 1.4, 0.17, 0.438)]);
-    assert.deepEqual(renderedTib(render(props({ out: mmode }))), { parts: [0.6, 0.4], tile: 1.1 });
-    assert.equal(
-      outputNotes(mmode).at(-1),
-      'Cada aporte está redondeado por separado: por eso su suma no coincide con el total.',
-    );
-    // the TIS is summed the same way, with or without a TIB tile (0.24 + 0.84 shows as 1.1 over 0.2 and 0.8)
-    const colourOff = combined([part('2D', 'bmode', 1.4, 0.24, 0.24), part('Color', 'color', 1.1, 0.84, 0.84)]);
-    assert.match(outputNotes(colourOff).join(' '), /redondeado por separado/);
-    // one component has nothing to add up
-    assert.doesNotMatch(outputNotes(combined([part('2D', 'bmode', 1.4, 0.82, 0.82)])).join(' '), /redondeado/);
+    // exam mode drops the tooltips, and with them the breakdown
+    assert.doesNotMatch(render(props({ out: pw, spectralMode: true, tip: exam })), /Aportes/);
   });
 });
 
@@ -472,9 +477,14 @@ describe('AcousticOutputCard on the stores', () => {
         Math.abs(listed - tib.tile!) <= 0.05 * (out.parts.length + 1) + 1e-9,
         `${modality}: listed ${listed} vs tile ${tib.tile}`,
       );
-      // and when the two read apart the card says why
-      if (Math.round(listed * 10) !== Math.round(tib.tile! * 10))
-        assert.match(outputNotes(out).join(' '), /redondeado por separado/, modality);
+    }
+  });
+
+  it('at the console defaults no mode asks for anything', () => {
+    for (const modality of ['2d', 'color', 'm-mode', 'cmm', 'pw', 'tdi', 'cw'] as const) {
+      const out = acquisitionOutput(constrainAcquisition({ ...live, modality }));
+      assert.deepEqual(outputNotes(out), [], modality);
+      assert.ok(outputTiles(out).every((t) => t.lvl === 'ok'), `${modality}: ${JSON.stringify(outputTiles(out))}`);
     }
   });
 
@@ -500,7 +510,7 @@ describe('AcousticOutputCard on the stores', () => {
     staged(useSimStore, { modality: 'pw' }, () =>
       staged(useHudStore, { hud: hudState }, () => {
         const html = card();
-        assert.match(html, /Imagen congelada: índices con que se adquirió/);
+        assert.match(html, /Índices de la imagen congelada\./);
         assert.deepEqual(cardIndices(html), [formatOutputIndex(frozenOut.mi), formatOutputIndex(frozenOut.tis)]);
         assert.match(html, new RegExp(`ao-label">TIB</span>.*?<span class="ao-value">${formatOutputIndex(frozenOut.tib)}<`));
         // the sliders still edit the live console, at its full power

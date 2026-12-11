@@ -164,6 +164,9 @@ function techniqueBadge(
  * - «Capturas (N)»: live derived calculations + measurement worksheet with frame jump, copy & Informe.
  * - «Midiendo»: protocol reference while the viewer guides the capture.
  */
+
+/** How long the line of a measurement that went well stays: long enough to read, then the image carries it. */
+const OK_NOTICE_MS = 5000;
 export function MeasureTab() {
   const [id, setId] = useState<string | null>(null);
   const selected = useSimStore(st => id ? st.measurements.find(m => m.id === id) : undefined);
@@ -212,6 +215,13 @@ function MeasureWorkspace() {
   const setSubTab = (measureSection: MeasureSubTab) => s.setUi({ measureSection });
   const [progress, setProgress] = useState<OrchestratorProgress | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'review' | 'err'; text: string } | null>(null);
+  // a result that went well is on the image already: its line goes by itself; a review or an error stays until closed
+  useEffect(() => {
+    if (notice?.kind !== 'ok') return;
+    const shown = notice;
+    const t = window.setTimeout(() => setNotice((n) => (n === shown ? null : n)), OK_NOTICE_MS);
+    return () => window.clearTimeout(t);
+  }, [notice]);
   const tip = useTip();
   const policy = modePolicy(s.mode);
   const showView = policy.showViewFeedback;

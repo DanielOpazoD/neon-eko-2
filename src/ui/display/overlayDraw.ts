@@ -12,6 +12,7 @@ import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
+import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import {
   hasGate,
   isSpectralModality,
@@ -36,6 +37,16 @@ import {
 } from './rasterLayers';
 
 /** Where an image marker sits on the current display: strip markers keep their pixel, sector markers reproject. */
+
+/**
+ * The label a value chip on the image carries: the console's abbreviation of a protocol measurement («E», «TD E»,
+ * «e′ sept»), as a scanner prints it beside the caliper; the full name stays in the measurement list and the report.
+ * A free caliper keeps its own label.
+ */
+export function chipLabel(ms: { label: string; measurementId?: string | null }): string {
+  return (ms.measurementId ? getMeasurementSpec(ms.measurementId)?.shortLabel : undefined) ?? ms.label;
+}
+
 export function markerScreenPosition(
   mk: ReviewMarker,
   m: SectorMapping,
@@ -774,8 +785,8 @@ export function drawOverlay(
         ms.measurementId === 'la-volume' && ms.derived?.areaCm2 !== undefined
           ? 'AI · ' + formatAtrialSize(ms.derived.areaCm2, ms.value)
           : ms.measurementId === 'mitral-vti' && ms.derived?.meanGradientMmHg !== undefined
-            ? `Gradiente mitral ${ms.derived.meanGradientMmHg.toFixed(1)} mmHg`
-            : `${ms.label} ${ms.value.toFixed(decimals)} ${ms.units}${vmaxText}${gradText}`,
+            ? `ΔPm mitral ${ms.derived.meanGradientMmHg.toFixed(1)} mmHg`
+            : `${chipLabel(ms)} ${ms.value.toFixed(decimals)} ${ms.units}${vmaxText}${gradText}`,
         anchor.x,
         anchor.y,
         '#ffc857',
