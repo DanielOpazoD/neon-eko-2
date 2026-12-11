@@ -12,6 +12,7 @@ import { useTip } from './useTip';
 export function AcquireTab() {
   const s = useSimStore(
     useShallow((st) => ({
+      frozen: st.frozen,
       mode: st.mode,
       patient: st.patient,
       probe: st.probe,
@@ -94,6 +95,7 @@ export function AcquireTab() {
               max={180}
               unit="°"
               onChange={(v) => s.setProbe({ rotationDeg: v })}
+              disabled={s.frozen}
               title={tip('Gira la sonda sobre su eje largo (Q/E).')}
             />
             <Slider
@@ -104,6 +106,7 @@ export function AcquireTab() {
               max={70}
               unit="°"
               onChange={(v) => s.setProbe({ tiltDeg: v })}
+              disabled={s.frozen}
               title={tip('Inclina el plano hacia adelante/atrás (Alt+↑↓).')}
             />
             <Slider
@@ -114,6 +117,7 @@ export function AcquireTab() {
               max={60}
               unit="°"
               onChange={(v) => s.setProbe({ rockDeg: v })}
+              disabled={s.frozen}
               title={tip('Angula dentro del plano (Alt+←→).')}
             />
             <Slider
@@ -124,10 +128,11 @@ export function AcquireTab() {
               max={1}
               step={0.05}
               onChange={(v) => s.setProbe({ pressure: v })}
+              disabled={s.frozen}
               title={tip('Poca presión = mal acoplamiento (imagen tenue).')}
             />
             <div className="row end">
-              <button type="button" className="ghost" onClick={() => s.resetProbe()}>
+              <button type="button" className="ghost" disabled={s.frozen} onClick={() => s.resetProbe()}>
                 Reiniciar sonda
               </button>
             </div>

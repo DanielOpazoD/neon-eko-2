@@ -155,6 +155,11 @@
   cursor: grab;
   touch-action: none;
 }
+/* a frozen image holds the probe: the dial dims like a disabled slider */
+.dial svg[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
 /* LV segment panel (decision 152): polar map, legend in words, inspector; flows inside the scrollable rail */
 #lv-segments {
   flex: 0 0 auto;

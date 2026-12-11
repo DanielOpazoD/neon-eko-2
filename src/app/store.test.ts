@@ -306,6 +306,24 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(useSimStore.getState().cinePlaying, false);
   });
 
+  it('holds the probe on a frozen image and lets it move again on resume', () => {
+    const sim = () => useSimStore.getState();
+    sim().resetProbe();
+    sim().toggleFreeze();
+    assert.equal(sim().frozen, true);
+    const held = sim().probe;
+    sim().nudgeProbe({ u: 1, rotationDeg: 9 });
+    sim().setProbe({ tiltDeg: 12, pressure: 0.2 });
+    assert.equal(sim().probe, held, 'the keys, dial and sliders of a frozen image leave the probe where it was frozen');
+
+    sim().toggleFreeze();
+    sim().nudgeProbe({ u: 1 });
+    sim().setProbe({ tiltDeg: 12 });
+    assert.equal(sim().probe.u, held.u + 1);
+    assert.equal(sim().probe.tiltDeg, 12);
+    sim().resetProbe();
+  });
+
   it('preserves independent spectral velocity scales across PW, CW and TDI switches and enforces PW Nyquist limit', () => {
     useSimStore.getState().setModality('pw');
     // Requesting above physical PW Nyquist at gateDepthCm=9 / 2.5 MHz is physically constrained

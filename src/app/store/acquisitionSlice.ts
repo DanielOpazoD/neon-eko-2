@@ -78,9 +78,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   artifactLab: null,
   presetAnim: null,
 
-  setProbe: (p) => set((s) => moveProbe(s, { ...s.probe, ...p })),
+  // a frozen image holds the probe, as the navigator does: a move would go unseen and jump the view on resume. Presets and
+  // a resumed PW sample unfreeze in the same update; the guided PLAX sweep runs only live
+  setProbe: (p) => set((s) => (s.frozen ? s : moveProbe(s, { ...s.probe, ...p }))),
   nudgeProbe: (p) =>
     set((s) => {
+      if (s.frozen) return s;
       const n = { ...s.probe };
       for (const k of Object.keys(p) as (keyof ProbeDials)[]) n[k] = (n[k] ?? 0) + (p[k] ?? 0);
       return moveProbe(s, n);
