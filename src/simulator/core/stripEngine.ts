@@ -316,7 +316,7 @@ export class StripEngine {
       this.headTimeS = undefined;
       this.stripKind = kind;
       this.velocityRanges = new Float32Array(kind === 'spectral' ? 2 * stripWidth : 0);
-      this.cwOrigins = inp.modality === 'cw' ? new Array<Float32Array | undefined>(stripWidth) : [];
+      this.cwOrigins = inp.modality === 'cw' || inp.modality === 'pw' ? new Array<Float32Array | undefined>(stripWidth) : [];
       this.stripCols = stripWidth;
       this.stripHead = 0;
       this.heardHead = 0;

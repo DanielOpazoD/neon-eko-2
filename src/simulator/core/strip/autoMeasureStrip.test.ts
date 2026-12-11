@@ -199,6 +199,43 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     }
   });
 
+  it('withholds the apical mitral E/A/DT, or reads it within 10 %, when the PW gate holds the severe AR jet', () => {
+    const { core, inp, truth } = coreAtView('aortic-regurgitation-severe', 'a4c');
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      const pw: SimInput = {
+        ...inp,
+        modality: 'pw',
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: { ...spectralDefaultsFor('pw'), baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25 },
+      };
+      core.setInput(pw);
+      for (let i = 0; i < 47; i++) core.step(0.05);
+      core.setInput({ ...pw, frozen: true });
+      core.step(0.05);
+      // Before the check this gate read E 1.13, A 0.95, DT 255 against 0.85, 0.65, 175 (0.85, 0.62, 177 without the jet).
+      const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+      assert(res?.kind === 'autoMeasureStrip');
+      if (res.result.ok) {
+        assert(res.result.target === 'mitral-inflow' && res.result.a && res.result.dt);
+        const within = (value: number, ref: number) => Math.abs(Math.abs(value) - ref) <= 0.1 * ref;
+        assert(within(res.result.e.velocityMps, truth.mitral.ePeakMps), JSON.stringify(res.result));
+        assert(within(res.result.a.velocityMps, truth.mitral.aPeakMps!), JSON.stringify(res.result));
+        assert(within(res.result.dt.dtMs, truth.mitral.decelerationTimeMs), JSON.stringify(res.result));
+      } else {
+        assert.equal(res.result.reason, 'aortic-regurgitation');
+        assert.equal(res.result.message, 'IAo contamina el flujo mitral: aleja el volumen de muestra del chorro.');
+        const pht = core.request({ kind: 'autoMeasureStrip', target: 'mitral-pht' });
+        assert(pht?.kind === 'autoMeasureStrip' && !pht.result.ok && pht.result.reason === 'aortic-regurgitation');
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+
   it('measures TDI septal and lateral e′ accurately on normal, HFrEF, pulmonary hypertension and inferior-infarct cases', () => {
     const errors: number[] = [];
     for (const [caseId, target, specId] of [

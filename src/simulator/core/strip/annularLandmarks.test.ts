@@ -10,6 +10,7 @@ import {
 import { denseBandVelocity } from './denseWavePeak';
 
 import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
+import { AR_CONTAMINATES_MITRAL } from './autoMeasureSpectral';
 import { CwSite } from './outflowQuality';
 
 const marks = {
@@ -198,6 +199,42 @@ test('one rising transmitral wave across atrial onset cannot yield an E/A ratio'
     signal,
   );
   assert(!result.ok && result.reason === 'fused-waves');
+});
+
+test('mitral PW E/A is withheld while the gate holds an AR jet above a fifth of E on the filling side', () => {
+  for (const invert of [false, true]) {
+    const settings = { ...spectralDefaultsFor('pw'), invert, baselineShiftMps: invert ? -0.25 : 0.25 };
+    const { vMax, vMin } = spectralRange(settings);
+    const signal = new Float32Array(cols * SPECTRAL_BINS);
+    for (let c = 0; c < cols; c++) {
+      const p = phases[c]!;
+      const filling = 0.85 * bump(p, 0.62, 0.035) + 0.6 * bump(p, 0.9, 0.03);
+      if (filling < 0.05) continue;
+      for (let b = 0; b < SPECTRAL_BINS; b++) {
+        const v = vMax - ((b + 0.5) * (vMax - vMin)) / SPECTRAL_BINS;
+        signal[c * SPECTRAL_BINS + b] = bump(v, invert ? -filling : filling, 0.032);
+      }
+    }
+    // Holodiastolic AR returns recorded in the gate: toward the probe (index 1) like the filling, or away from it.
+    const measure = (arMps: number, towardProbe = true, modality: 'pw' | 'cw' = 'pw') => {
+      const origins = Array.from(phases, (p) => {
+        const source = new Float32Array(CwSite.MitralOpenPhase + 1);
+        if (p >= 0.45) source[CwSite.AorticRegurgitation + (towardProbe ? 1 : 0)] = arMps;
+        return source;
+      });
+      return autoMeasureMitralInflow(signal, cols, cols, cols, phases, beats, times, settings, marks, modality,
+        signal, origins);
+    };
+    const clean = measure(0.12);
+    assert(clean.ok && clean.target === 'mitral-inflow', JSON.stringify(clean));
+    assert(Math.abs(Math.abs(clean.e.velocityMps) - 0.85) < 0.05 && clean.a && clean.dt);
+    for (const contaminated of [measure(0.3), measure(0.45)])
+      assert(!contaminated.ok && contaminated.reason === 'aortic-regurgitation' &&
+        contaminated.message === AR_CONTAMINATES_MITRAL, JSON.stringify(contaminated));
+    assert(measure(0.45, false).ok, 'an AR return away from the probe leaves the filling envelope');
+    const cw = measure(0.45, true, 'cw');
+    assert(cw.ok || cw.reason !== 'aortic-regurgitation', 'CW keeps its own mitral checks');
+  }
 });
 
 test('mitral mean pressure includes quiet diastasis and rejects a missing segment of active flow', () => {
