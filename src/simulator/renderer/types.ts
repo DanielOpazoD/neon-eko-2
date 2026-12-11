@@ -300,8 +300,9 @@ export function polarSpecFor(
   const baseLines =
     settings.lineDensity === 'low' ? 64 : settings.lineDensity === 'high' ? 160 : 112;
   const tierMul = tier === 'low' ? 0.75 : tier === 'high' ? 1.35 : 1;
-  // Write-Zoom (HD Zoom): boost acoustic line and axial sampling density when zoomed in so
-  // valve cusps and LVOT borders are genuinely crisper while staying comfortably within frame budget.
+  // Write-Zoom (HD Zoom): boost acoustic line and axial sampling density when zoomed in so valve cusps and LVOT
+  // borders are genuinely crisper. The extra lines are not free: the CPU tracer's cadence charges them (36.9 → 26.3 Hz
+  // at 2× on the medium tier); on the GPU the cadence leaves them out (`formingCadenceSpec`, frameRate.ts).
   const zoomBoost = settings.zoom > 1.05 ? Math.min(1.4, Math.sqrt(settings.zoom)) : 1;
   const lines = Math.round(((baseLines * tierMul * settings.sectorDeg) / 75) * zoomBoost);
   const samples = Math.round(

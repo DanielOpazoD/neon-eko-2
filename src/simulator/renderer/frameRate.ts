@@ -1,6 +1,12 @@
 import { bmodeTimeShare, lineTimeS, pulsedAcquisition } from './pulseTiming';
 export { lineTimeS } from './pulseTiming';
-import type { AcquisitionSettings, ImagingModality, LineDensity, PolarFrameSpec } from './types';
+import {
+  polarSpecFor,
+  type AcquisitionSettings,
+  type ImagingModality,
+  type LineDensity,
+  type PolarFrameSpec,
+} from './types';
 
 /**
  * Two frame rates (decision 178). The acquisition frame rate is the scanner's: what the HUD shows and what teaches the
@@ -122,4 +128,19 @@ export function cadenceHz(
   const lineS = lineTimeS(spec.depthCm);
   const work = 1 / (spec.lines * lineS + colorLines * packetSize * lineS);
   return Math.min(90, work, acquisitionHz);
+}
+
+/**
+ * The polar frame `cadenceHz` charges. The HD zoom adds up to 1.4 times the lines and samples to the formed frame
+ * (`polarSpecFor`) so that it stays sharp when magnified; on a scanner a write zoom keeps or raises the frame rate. When
+ * the GPU forms the frame those lines cost no physical line time, so the cadence ignores the zoom there: at 2× on the
+ * high tier the formed frames came at 19.4 Hz instead of 27.3, the moment a valve is watched. The CPU tracer keeps the
+ * zoomed bound, its real work. The formed frame, scan conversion and cine keep the zoomed lines either way.
+ */
+export function formingCadenceSpec(
+  settings: AcquisitionSettings,
+  tier: 'low' | 'medium' | 'high',
+  onGpu: boolean,
+): PolarFrameSpec {
+  return polarSpecFor(onGpu ? { ...settings, zoom: 1 } : settings, tier);
 }

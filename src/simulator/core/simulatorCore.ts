@@ -27,7 +27,7 @@ import {
   type BeamFrame,
 } from '@/simulator/probe/pose';
 import { AtlasRenderer, AtlasRenderer as AtlasBackend } from '@/simulator/renderer/atlas/atlasRenderer';
-import { acquisitionFrameRate, cadenceHz } from '@/simulator/renderer/frameRate';
+import { acquisitionFrameRate, cadenceHz, formingCadenceSpec } from '@/simulator/renderer/frameRate';
 import { createWebgl2Renderer, type Webgl2Renderer } from '@/simulator/renderer/gpu/webgl2Renderer';
 import { isStripModality } from '@/simulator/renderer/modality';
 import {
@@ -446,10 +446,8 @@ export class SimulatorCore {
     }
     this.strips.resetStepTiming();
     this.lastColorStepMs = 0;
-    const tier = resolveQualityTier(
-      inp.quality,
-      this.gpu !== null && this.backend !== this.procedural,
-    );
+    const formsOnGpu = this.gpu !== null && this.backend !== this.procedural;
+    const tier = resolveQualityTier(inp.quality, formsOnGpu);
     this.tier = tier;
     const spec = polarSpecFor(inp.settings, tier);
     const isStrip = isStripModality(inp.modality);
@@ -464,7 +462,11 @@ export class SimulatorCore {
           )
         : 0;
     const acquisitionFps = this.acquisitionFps();
-    const fps = cadenceHz(spec, acquisitionFps, serialColorLines);
+    const fps = cadenceHz(
+      formingCadenceSpec(inp.settings, tier, formsOnGpu),
+      acquisitionFps,
+      serialColorLines,
+    );
     this.lastAcquisitionFps = acquisitionFps;
     this.colorFps = inp.modality === 'color' ? acquisitionFps : 0;
     const beam = beamFrameFromPose(
