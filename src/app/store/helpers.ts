@@ -228,6 +228,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
     presetViews: [],
     openingView: null,
     freedPresetPose: null,
+    openedTaskId: null,
     examFinished: false,
     examResult: null,
     presetAnim: null,

@@ -617,6 +617,31 @@ export function isUnlocked(t: Task, completed: Readonly<Record<string, unknown>>
   return (t.requires ?? []).every((id) => Boolean(completed[id]));
 }
 
+/** The first task after `currentId` in curriculum order that is pending and unlocked, wrapping round; null when none is. */
+export function nextTask(
+  tasks: readonly Task[],
+  completed: Readonly<Record<string, unknown>>,
+  currentId: string,
+): Task | null {
+  const i = tasks.findIndex((t) => t.id === currentId);
+  const ring = [...tasks.slice(i + 1), ...tasks.slice(0, Math.max(0, i))];
+  return ring.find((t) => !completed[t.id] && isUnlocked(t, completed)) ?? null;
+}
+
+/**
+ * The view guide's line for the task opened from the curriculum: null until that task is done, then the task to open
+ * next (null once none is left). A completion changed only `progress`, which nothing on the simulator screen reads, and
+ * the guide's target line hides at the moment of success, so a done task went unnoticed (a view task completes at 55-70
+ * while the ring turns green only at 75), and the next one was ☰ → Currículo → scroll → «Abrir tarea» away.
+ */
+export function openedTaskLine(
+  openedTaskId: string | null,
+  completed: Readonly<Record<string, unknown>>,
+): { next: Task | null } | null {
+  if (!openedTaskId || !completed[openedTaskId]) return null;
+  return { next: nextTask(allTasks(), completed, openedTaskId) };
+}
+
 /**
  * Ids of the tasks whose check passes for this snapshot and whose prerequisites are done, the ones already completed or
  * completed in this same pass (decision 260): a task does not complete before the ones it builds on.
