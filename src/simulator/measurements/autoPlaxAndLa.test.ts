@@ -9,6 +9,7 @@ import {
   lvMassDevereuxG,
   relativeWallThickness,
 } from '@/clinical/formulas';
+import { segmentStructures } from '@/app/measurementCapture';
 import { biplaneVolume, deriveCalculations } from '@/education/report';
 import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
@@ -159,6 +160,25 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
             0,
             `${caseId}/${expectedId}: invalid technique findings: ${invalids.map((f) => f.message).join('; ')}`,
           );
+          // the LVOT and LA AP end on thin walls with blood behind them: correct calipers are on the border
+          if (expectedId === 'lvot-diameter' || expectedId === 'la-ap')
+            assert.equal(tech.findings.find((f) => f.code === 'edges')?.level, 'ok', `${caseId}/${expectedId}: edges`);
+        }
+
+        // the same calipers pulled 0.25 cm into the cavity at each end are still flagged
+        for (const id of ['lvot-diameter', 'la-ap'] as const) {
+          const cal = byId.get(id)!;
+          core.setInput({ ...inp, frozen: true, cineOffset: cal.offset });
+          const hud = core.step(0.032)!;
+          const len = Math.hypot(cal.bPx.x - cal.aPx.x, cal.bPx.y - cal.aPx.y);
+          const k = (0.25 * cal.sector.pxPerCm) / len;
+          const at = (t: number) => ({ x: cal.aPx.x + (cal.bPx.x - cal.aPx.x) * t, y: cal.aPx.y + (cal.bPx.y - cal.aPx.y) * t });
+          const s = segmentStructures(hud, at(k), at(1 - k));
+          const short = evaluateTechnique(specById(id), {
+            modality: '2d', viewId: cal.viewId, viewScore: cal.viewScore, phase: cal.phase,
+            phaseMarks: cal.acquisition.phaseMarks, gate: null, segmentStructures: s.along, segmentEndsOutside: s.ends,
+          });
+          assert.equal(short.findings.find((f) => f.code === 'edges')?.level, 'warn', `${caseId}/${id}: short caliper`);
         }
 
         // Compare every PLAX dimension against case ground truth within clinical ASE tolerances

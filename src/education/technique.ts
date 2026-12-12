@@ -299,11 +299,18 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
           );
         else add('placement', 'ok', `Caliper sobre ${pl.label}.`);
         const ends = ctx.segmentEndsOutside;
-        if (ends && blood >= 0.8) {
-          const endsOnTissue = ends.filter(
-            (s) => !BLOOD_STRUCTURES.has(s) && s !== Structure.None,
+        // The aortic root's wall carries its lumen label and the root is measured leading edge to leading edge, so
+        // one end of a correct caliper always reads «lumen» beyond it: the check cannot judge it.
+        if (ends && blood >= 0.8 && spec.id !== 'aortic-root') {
+          // An end is on a border when, 3 px past it, the map shows tissue or a blood space other than the one the
+          // caliper ends in: the LVOT's posterior end and the LA AP's anterior end sit on thin walls (aortomitral
+          // curtain, posterior aortic wall) with the aortic root or the LA right behind. Tissue only flagged 10/10
+          // correct auto-PLAX LVOT and LA AP calipers; this rule flags 0/10, and still 10/10 at 0.4 cm short per end.
+          const inside = [seg[0], seg[n - 1]];
+          const endsOnBorder = ends.filter(
+            (s, i) => s !== Structure.None && (!BLOOD_STRUCTURES.has(s) || s !== inside[i]),
           ).length;
-          if (endsOnTissue < 2)
+          if (endsOnBorder < 2)
             add(
               'edges',
               'warn',
