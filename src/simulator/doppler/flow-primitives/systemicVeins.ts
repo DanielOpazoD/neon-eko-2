@@ -37,8 +37,8 @@ const VEIN_ACC = {
 /**
  * Triphasic systemic caval / hepatic venous axial velocity (m/s; + = antegrade toward RA, − = retrograde reversal):
  * - S wave: ventricular systolic forward return driven by TAPSE / RA reservoir relaxation. Graded on the ASE 2017 TR
- *   EROA bands: S stays dominant in mild TR (< 0.20 cm²), blunts below D in moderate TR (0.20–0.39 cm²) and reverses
- *   holosystolically only in severe TR (>= 0.40 cm²; the reversal starts at 0.38 so the band edge is not a step).
+ *   EROA bands: S stays dominant in mild TR (< 0.20 cm²), blunts in moderate TR (0.20–0.39 cm²; below D from ~0.23) and reverses
+ *   holosystolically only in severe TR (>= 0.40 cm²; the reversal blends in from 0.38 so the band edge is not a step).
  * - D wave: early diastolic conduit filling mirroring tricuspid E opening; blunted in cardiac tamponade.
  * - Ar wave: late diastolic retrograde atrial kick, augmented with elevated RAP and absent in AF.
  * - Inspiratory augmentation scales antegrade return with `hp.ivcCollapse` (the S wave alone in free breathing, where D
@@ -83,11 +83,12 @@ export function cavalVenousVelocityMps(
   const sBase = 0.46 * Math.min(1.25, Math.max(0.55, tapse / 2.0));
   const sMod = 1 - 0.8 * smoothstep(0.15, 0.4, trEro);
   let sComp = sBase * sMod * sWave;
-  if (trEro >= 0.38 && p.trVmaxMps && p.trVmaxMps > 0.5) {
-    // Follow the true TR systolic pressure curve when systolic hepatic reversal is present
+  const revW = smoothstep(0.38, 0.45, trEro);
+  if (revW > 0 && p.trVmaxMps && p.trVmaxMps > 0.5) {
+    // Follow the true TR systolic pressure curve when systolic hepatic reversal is present, blended in so the onset
+    // is continuous
     const trFrac = sampleTable(tables.trVelocityMps, phase) / p.trVmaxMps;
-    const revAmp = 0.48 * smoothstep(0.38, 0.45, trEro);
-    sComp = Math.min(sComp, -revAmp * trFrac);
+    sComp = (1 - revW) * sComp + revW * Math.min(sComp, -0.48 * trFrac);
   }
 
   // Tamponade blunts early diastolic RV filling (dominant systolic S, blunted D); severe TR augments D

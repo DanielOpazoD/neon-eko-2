@@ -265,7 +265,7 @@ test('view-level Color fidelity: systemic veins (IVC, hepatic vein, SVC, coronar
   const ivcP = requireStat(ivcPh, Structure.Ivc, 'PH subcostal IVC');
   const hvP = requireStat(ivcPh, Structure.HepaticVein, 'PH subcostal HepaticVein');
   // The slow blunted S drops part of the small hepatic vein under the colour floor, hence the lower HV fill
-  assert.ok(ivcP.fillPct >= 85 && hvP.fillPct >= 60, `PH IVC and HV should still carry systolic flow: ivc=${ivcP.fillPct.toFixed(1)}% hv=${hvP.fillPct.toFixed(1)}%`);
+  assert.ok(ivcP.fillPct >= 85 && hvP.fillPct >= 72, `PH IVC and HV should still carry systolic flow: ivc=${ivcP.fillPct.toFixed(1)}% hv=${hvP.fillPct.toFixed(1)}%`);
   // The IVC runs near-perpendicular to the subcostal beam (mean signed axial ≈ 0), so it is graded on speed
   assert.ok(
     ivcP.maxSpeed > 0.05 && ivcP.maxSpeed < 0.5 * ivcN.maxSpeed,
