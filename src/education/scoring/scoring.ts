@@ -105,7 +105,8 @@ export interface MeasurementScoreRow {
   comment: string;
   /**
    * The measurement the row scored, for «Ver trazado»: of a protocol item, the newest beat with a stored trace, the one
-   * the report's own row opens (else its latest); the free measurement that stood for it; null when unmeasured.
+   * the report's own row opens (else its latest), but of an averaged one its traced beat that lost the most technique
+   * points when one did, the beat the note speaks of; the free measurement that stood for it; null when unmeasured.
    * Absent in exam results archived before it.
    */
   sourceId?: string | null;
