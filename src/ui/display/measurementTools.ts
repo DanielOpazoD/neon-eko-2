@@ -2,7 +2,9 @@ import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { frameBus } from '@/app/frameBus';
 import { evaluateCapture, specFor, type CaptureExtras } from '@/app/measurementCapture';
 import { useHudStore, useSimStore } from '@/app/store';
+import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { SimOutput } from '@/simulator/core/protocol';
+import { Structure } from '@/simulator/anatomy/tissue';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
@@ -84,10 +86,12 @@ function advanceMeasureChain(specId: string, modality: ImagingModality, hud: Sim
 }
 
 /**
- * The protocol PHT a free «TD / PHT» slope on a CW strip stands for: the only CW slope spec of the recognised view
- * (mitral PHT at A4C, AR PHT at A5C/A3C) when the cursor line crosses its structures. Stored as a free DT, a right
- * slope was compared with the PHT truth at «Corregir» (MS: DT 690 ms vs PHT 200 ms, 245 % off, 0 points) and the
- * report gave no MVA. Only where the mode shows the view, so the exam does not name it.
+ * The protocol PHT a free «TD / PHT» slope on a CW strip stands for: AR PHT when the cursor line crosses the aortic
+ * valve or root, mitral PHT when it crosses the mitral leaflets or the left atrium instead, if that spec fits the
+ * recognised view (mitral PHT at A4C/A3C, AR PHT at A5C/A3C). Stored as a free DT, a right slope was compared with the
+ * PHT truth at «Corregir» (MS: DT 690 ms vs PHT 200 ms, 245 % off, 0 points) and the report gave no MVA. The left
+ * ventricle is on every apical line, so it names neither: at A3C a mitral inflow line was taken for AR. Only where the
+ * mode shows the view, so the exam does not name it.
  */
 export function freeSlopePhtSpec(
   hud: Pick<SimOutput, 'view' | 'gate'>,
@@ -97,14 +101,17 @@ export function freeSlopePhtSpec(
   const viewId = hud.view?.bestViewId;
   const line = hud.gate?.lineStructures;
   if (!showViewFeedback || acquiredMode !== 'cw' || !viewId || !line) return undefined;
-  const fits = MEASUREMENT_SPECS.filter(
-    (s) => s.tool === 'slope' && s.modalities.includes('cw') && s.views.includes(viewId),
+  const crosses = (structures: Structure[]) => structures.some((s) => line.includes(s));
+  const id = crosses(AORTIC_PHT_LINE) ? 'ar-pht' : crosses(MITRAL_PHT_LINE) ? 'mitral-pht' : undefined;
+  return MEASUREMENT_SPECS.find(
+    (s) => s.id === id && s.tool === 'slope' && s.modalities.includes('cw') && s.views.includes(viewId),
   );
-  const only = fits.length === 1 ? fits[0] : undefined;
-  return only && isPhtMeasurementId(only.id) && only.placement?.structures.some((s) => line.includes(s))
-    ? only
-    : undefined;
 }
+
+/** Structures that make a CW line an aortic one; a mitral line through the orifice crosses neither. */
+const AORTIC_PHT_LINE = [Structure.AorticValve, Structure.AorticRoot];
+/** Structures that make a CW line a mitral one, once it is not aortic (an apical AR line may reach the atrium behind the root). */
+const MITRAL_PHT_LINE = [Structure.MitralAnterior, Structure.MitralPosterior, Structure.LaCavity];
 
 function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {
   const st = useSimStore.getState();
@@ -225,7 +232,10 @@ export function handleMeasurementToolClick(
     if (pend.points.length === 2) {
       const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
       const cm = computeLinearCm(a, b, m.pxPerCm);
-      const colorAcq = hud.acquisition?.color ?? st.color;
+      // the frozen colour map re-wraps at the live baseline: read v_a where the drawn aliasing boundary is
+      const colorAcq = hud.frozen && hud.acquisition
+        ? resolveFrozenColorSettings(hud.acquisition.color, st.color)
+        : (hud.acquisition?.color ?? st.color);
       const derived =
         spec?.id === 'mr-pisa-radius'
           ? { aliasingVelocityMps: colorPisaAliasingVelocityMps(colorAcq) }

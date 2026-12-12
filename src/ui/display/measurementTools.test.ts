@@ -156,6 +156,17 @@ describe('measurement tools on the live image', () => {
     assert.ok(Math.abs(colorPisaAliasingVelocityMps({ scaleMps: 0.68, baselineShiftMps: 0.28 }) - 0.4) < 1e-9);
     // shifted the other way the same image aliases at 0.96 m/s
     assert.ok(Math.abs(colorPisaAliasingVelocityMps({ scaleMps: 0.68, baselineShiftMps: -0.28 }) - 0.96) < 1e-9);
+    // the frozen map re-wraps at the live baseline: moved the wrong way after freezing, the shell drawn is the 0.96 one
+    st.setColor({ baselineShiftMps: -0.28 });
+    st.setActiveMeasurement('mr-pisa-radius');
+    handleMeasurementToolClick({ x: 200, y: 120 }, 1, colorHud, pend, () => {});
+    handleMeasurementToolClick({ x: 200, y: 140 }, 1, colorHud, pend, () => {});
+    const shifted = useSimStore.getState().measurements.at(-1)!;
+    assert.ok(
+      Math.abs((shifted.derived?.aliasingVelocityMps ?? 0) - 0.96) < 1e-6,
+      `Expected v_a = 0.96 m/s at the live baseline, got ${shifted.derived?.aliasingVelocityMps}`,
+    );
+    st.setColor({ baselineShiftMps: 0.28 });
 
     // PHT spec converts linear DT (200 ms) into Hatle PHT (58 ms) using the same slope tool
     assert.ok(Math.abs(pressureHalfTimeFromDtMs(200) - 58) < 1e-9);
@@ -181,7 +192,7 @@ describe('measurement tools on the live image', () => {
     useSimStore.getState().clearMeasurements();
   });
 
-  it('reads a free slope on a CW strip as the PHT of the view when only one fits, outside the exam', () => {
+  it('reads a free slope on a CW strip as the PHT of the valve the line crosses, outside the exam', () => {
     const hud = (viewId: string | null, lineStructures: number[]) =>
       ({
         frozen: true,
@@ -201,6 +212,13 @@ describe('measurement tools on the live image', () => {
     assert.equal(freeSlopePhtSpec(hud('a4c', mitralLine), 'cw', true)?.id, 'mitral-pht');
     assert.equal(freeSlopePhtSpec(hud('a5c', aorticLine), 'cw', true)?.id, 'ar-pht');
     assert.equal(freeSlopePhtSpec(hud('a3c', aorticLine), 'cw', true)?.id, 'ar-pht');
+    // the left ventricle is on every apical line: the mitral inflow line at A3C (the simulator's own CW mitral target)
+    // is mitral, not AR; an AR line that reaches the atrium behind the root stays aortic
+    const a3cMitralLine = [Structure.LvApex, Structure.LvCavity, Structure.MitralAnterior, Structure.LaCavity];
+    assert.equal(freeSlopePhtSpec(hud('a3c', a3cMitralLine), 'cw', true)?.id, 'mitral-pht');
+    assert.equal(freeSlopePhtSpec(hud('a3c', [...aorticLine, Structure.LaCavity]), 'cw', true)?.id, 'ar-pht');
+    assert.equal(freeSlopePhtSpec(hud('a3c', [Structure.LvApex, Structure.LvCavity]), 'cw', true), undefined);
+    assert.equal(freeSlopePhtSpec(hud('a4c', aorticLine), 'cw', true), undefined, 'no AR PHT at A4C');
     // PW (DT or PHT), the exam (it would name the view), a line through the right heart, no or another view: free
     assert.equal(freeSlopePhtSpec(hud('a4c', mitralLine), 'pw', true), undefined);
     assert.equal(freeSlopePhtSpec(hud('a4c', mitralLine), 'cw', false), undefined);
