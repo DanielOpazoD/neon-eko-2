@@ -1,7 +1,8 @@
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { modalityLabel } from '@/simulator/renderer/modality';
-import type { MeasurementSpec, PhaseRequirement } from '@/simulator/measurements/protocol';
+import type { MeasurementSpec } from '@/simulator/measurements/protocol';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { inWindow, phaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
 
 /**
  * Technique evaluation (spec 16.6, 28): grades HOW a measurement was taken, independently of the
@@ -21,20 +22,8 @@ import type {
   TechniqueFinding,
   TechniqueResult,
 } from '@/simulator/measurements/types';
-
-/** Cardiac phase landmarks as fractions of the RR interval (from the beat tables). */
-export interface PhaseMarks {
-  ejectionStart: number;
-  ejectionEnd: number;
-  /** The smallest cavity (decision 245); aortic closure when omitted. */
-  endSystole?: number;
-  tricuspidOpen?: number;
-  mitralOpen: number;
-  eEnd: number;
-  aStart: number;
-  aEnd: number;
-  hasAWave: boolean;
-}
+// the phase windows live in the measurements layer too, where the automatic tools choose their frames
+export { inPhaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
 
 export interface GateContext {
   /** structure and tissue at the sample volume (PW/TDI) */
@@ -115,46 +104,6 @@ const BLOOD_STRUCTURES = new Set<number>([
   Structure.Ivc,
   Structure.HepaticVein,
 ]);
-
-function phaseWindow(
-  req: PhaseRequirement,
-  m: PhaseMarks,
-): { lo: number; hi: number; label: string } | null {
-  switch (req) {
-    case 'ed':
-      return { lo: -0.06, hi: 0.04, label: 'telediástole (inicio del QRS)' };
-    case 'es':
-      // from aortic closure to the smallest cavity, which a regurgitant mitral valve delays to its opening (decision 245)
-      return {
-        lo: m.ejectionEnd - 0.05,
-        hi: Math.max(m.ejectionEnd, m.endSystole ?? m.ejectionEnd) + 0.05,
-        label: 'telesístole (cierre aórtico a cavidad mínima)',
-      };
-    case 'mid-systole':
-      return {
-        lo: m.ejectionStart + 0.15 * (m.ejectionEnd - m.ejectionStart),
-        hi: m.ejectionStart + 0.7 * (m.ejectionEnd - m.ejectionStart),
-        label: 'mesosístole (válvula aórtica abierta)',
-      };
-    case 'systole':
-      return { lo: m.ejectionStart - 0.02, hi: m.ejectionEnd + 0.02, label: 'sístole' };
-    case 'early-diastole':
-      return { lo: m.mitralOpen - 0.02, hi: m.eEnd + 0.05, label: 'diástole precoz (onda E)' };
-    case 'late-diastole':
-      return m.hasAWave
-        ? { lo: m.aStart - 0.02, hi: m.aEnd + 0.03, label: 'diástole tardía (onda A)' }
-        : null;
-    default:
-      return null;
-  }
-}
-
-function inWindow(phase: number, lo: number, hi: number): boolean {
-  const p = ((phase % 1) + 1) % 1;
-  // windows may wrap around 0
-  const test = (x: number) => x >= lo && x <= hi;
-  return test(p) || test(p - 1) || test(p + 1);
-}
 
 const STRIP_TOOLS: readonly MeasurementSpec['tool'][] = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
 
