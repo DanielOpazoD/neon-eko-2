@@ -488,6 +488,7 @@ export function mountNavigatorScene(
       layers,
       anatomy,
       phase: hudPhaseNow,
+      fan: { depthCm: st.settings.depthCm, sectorDeg: st.settings.sectorDeg },
       segments: {
         on: segmentLayerOn(st),
         model: st.ui.segmentModel,

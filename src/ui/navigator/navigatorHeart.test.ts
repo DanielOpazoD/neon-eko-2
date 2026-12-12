@@ -35,6 +35,7 @@ function state(phase: number): HeartFrameState {
     layers: { cut: false, heart: true, chambers: true, valves: true, vessels: true },
     anatomy: true,
     phase,
+    fan: { depthCm: 16, sectorDeg: 75 },
     segments: { on: false, model: 'LV_AHA17', selected: null, hovered: null },
   };
 }
@@ -67,5 +68,43 @@ describe('3D heart phases arriving coarse to fine', () => {
     assert.equal(heart.phasesReady(), 16);
     heart.update(state(7 / 16));
     assert.equal(slotShown(lv()), 7); // all slots filled: each phase shows its own slot
+  });
+});
+
+describe('the imaging plane traced on the intact heart', () => {
+  it('injects the trace into every outer surface and draws it only with the heart intact', () => {
+    const heart = createHeartMeshes(new THREE.Scene(), new THREE.Plane(), 16);
+    const ids = ['lv-myocardium', 'left-atrium', 'thoracic-aorta', 'coronary-arteries'];
+    heart.addPhase({ ...reply(0), groups: ids.map((id) => group(id, 0)) }, FRAME);
+    // three's own standard program, so a chunk renamed in a three update fails here rather than drawing black
+    const shaders = ids.map((id) => {
+      const mat = heart.meshByGroup.get(id)!.material as THREE.MeshStandardMaterial;
+      const shader = {
+        uniforms: {} as Record<string, { value: unknown }>,
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+      };
+      mat.onBeforeCompile(shader as never, undefined as never);
+      return shader;
+    });
+    for (const [i, s] of shaders.entries()) {
+      assert.match(s.vertexShader, /vTraceWorld = \(modelMatrix \* vec4\(transformed, 1\.0\)\)\.xyz;/, ids[i]);
+      assert.match(s.fragmentShader, /uniform float uTraceOn;/, ids[i]);
+      const traceAt = s.fragmentShader.indexOf('uTraceOn > 0.5');
+      assert.ok(traceAt > 0 && traceAt < s.fragmentShader.indexOf('#include <opaque_fragment>'), ids[i]);
+      // one uniform set for all: the frame's update moves every surface's trace
+      assert.equal(s.uniforms['uTraceOn'], shaders[0]!.uniforms['uTraceOn']);
+    }
+    const u = shaders[0]!.uniforms as Record<string, { value: number | THREE.Vector3 }>;
+    heart.update(state(0));
+    assert.equal(u['uTraceOn']!.value, 1);
+    assert.equal(u['uTraceDepth']!.value, 16);
+    assert.ok(Math.abs((u['uTraceTanHalf']!.value as number) - Math.tan((37.5 * Math.PI) / 180)) < 1e-12);
+    assert.deepEqual((u['uTraceNormal']!.value as THREE.Vector3).toArray(), [0, 1, 0]);
+    // cut open, the caps draw the face; in the exam the anatomy is not shown at all
+    heart.update({ ...state(0), layers: { ...state(0).layers, cut: true } });
+    assert.equal(u['uTraceOn']!.value, 0);
+    heart.update({ ...state(0), anatomy: false });
+    assert.equal(u['uTraceOn']!.value, 0);
   });
 });

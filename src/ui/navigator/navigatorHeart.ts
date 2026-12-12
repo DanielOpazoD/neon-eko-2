@@ -26,6 +26,8 @@ export interface HeartFrameState {
   anatomy: boolean;
   /** Cardiac phase on screen, 0–1. */
   phase: number;
+  /** The imaging sector drawn as the fan: depth (cm) and full angle (°), for the plane's trace on the intact heart. */
+  fan: { depthCm: number; sectorDeg: number };
   segments: {
     on: boolean;
     model: SegmentModelChoice;
@@ -52,6 +54,64 @@ export interface HeartMeshes {
 const LV_BASE = new THREE.Color(0x8b2329);
 const FADED = new THREE.Color().setRGB(58 / 255, 63 / 255, 74 / 255, THREE.SRGBColorSpace);
 const HOVER_LIFT = new THREE.Color(1, 1, 1);
+
+/**
+ * The imaging plane's trace on the intact heart: the fan is translucent and depth-tested, so the part of it inside the
+ * opaque heart is hidden, and that is the part the image shows: 51 % of the sector area in PLAX (43-63), 59 % in A4C,
+ * 42 % in A2C, 28-43 % in the short axes (10 cases, canonical views). Every outer surface (myocardium, atria, vessels,
+ * coronaries) draws, in the fan's cyan, the band where it crosses the plane inside the sector. One uniform set shared
+ * by every material, so `update` writes it once per frame.
+ */
+interface TraceUniforms {
+  uTraceOn: { value: number };
+  uTraceOrigin: { value: THREE.Vector3 };
+  uTraceNormal: { value: THREE.Vector3 };
+  uTraceForward: { value: THREE.Vector3 };
+  uTraceLateral: { value: THREE.Vector3 };
+  uTraceTanHalf: { value: number };
+  uTraceDepth: { value: number };
+}
+
+function createTraceUniforms(): TraceUniforms {
+  return {
+    uTraceOn: { value: 0 },
+    uTraceOrigin: { value: new THREE.Vector3() },
+    uTraceNormal: { value: new THREE.Vector3(0, 1, 0) },
+    uTraceForward: { value: new THREE.Vector3(0, 0, -1) },
+    uTraceLateral: { value: new THREE.Vector3(1, 0, 0) },
+    uTraceTanHalf: { value: 1 },
+    uTraceDepth: { value: 0 },
+  };
+}
+
+const TRACE_GLSL = /* glsl */ `
+varying vec3 vTraceWorld;
+uniform float uTraceOn;
+uniform vec3 uTraceOrigin;
+uniform vec3 uTraceNormal;
+uniform vec3 uTraceForward;
+uniform vec3 uTraceLateral;
+uniform float uTraceTanHalf;
+uniform float uTraceDepth;
+`;
+
+/**
+ * Mixes the fan's cyan into the surface where it lies within a band of the plane, inside the sector. The band is
+ * about 1.5 px wide on screen (fwidth) plus 0.03 cm, so it reads the same at the overview and close up.
+ */
+const TRACE_FRAGMENT = /* glsl */ `
+        if (uTraceOn > 0.5) {
+          vec3 traceQ = vTraceWorld - uTraceOrigin;
+          float traceD = dot(traceQ, uTraceNormal);
+          float traceW = fwidth(traceD) * 1.5 + 0.03;
+          float traceF = dot(traceQ, uTraceForward);
+          float traceL = dot(traceQ, uTraceLateral);
+          if (abs(traceD) < traceW && traceF > 0.0 && abs(traceL) <= traceF * uTraceTanHalf &&
+              traceF * traceF + traceL * traceL <= uTraceDepth * uTraceDepth) {
+            float traceA = 1.0 - smoothstep(traceW * 0.5, traceW, abs(traceD));
+            outgoingLight = mix(outgoingLight, vec3(0.36, 0.85, 1.0), traceA * 0.85);
+          }
+        }`;
 
 /**
  * Computes natural per-vertex linear RGB colors modulated purely by geometric & sulcus ambient
@@ -134,23 +194,27 @@ function applyOrganicTissueShader(
   mode: 0 | 1 | 2,
   bumpScale: number,
   fiberColorStrength: number,
+  trace: TraceUniforms,
 ): void {
   mat.customProgramCacheKey = () => `organic-tissue-${mode}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms['uTissueBump'] = { value: bumpScale };
     shader.uniforms['uTissueFiber'] = { value: fiberColorStrength };
     shader.uniforms['uTissueMode'] = { value: mode };
+    // the same objects for every material: `update` moves the trace once for all of them
+    Object.assign(shader.uniforms, trace);
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        `#include <common>\nvarying vec3 vTissuePos;`,
+        `#include <common>\nvarying vec3 vTissuePos;\nvarying vec3 vTraceWorld;`,
       )
       .replace(
         '#include <begin_vertex>',
-        `#include <begin_vertex>\nvTissuePos = position;`,
+        // vTissuePos is the object-space position; the plane lives in torso (world) space
+        `#include <begin_vertex>\nvTissuePos = position;\nvTraceWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${ORGANIC_NOISE_GLSL}`)
+      .replace('#include <common>', `#include <common>\n${ORGANIC_NOISE_GLSL}\n${TRACE_GLSL}`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -187,13 +251,14 @@ function applyOrganicTissueShader(
         vec3 sssTint = uTissueMode < 1.5 ? vec3(0.46, 0.14, 0.11) : vec3(0.24, 0.18, 0.22);
         outgoingLight += diffuseColor.rgb * sssTint * tissueFresnel * 0.42;
         outgoingLight += vec3(0.90, 0.94, 1.0) * epicardialRim * 0.10;
+        ${TRACE_FRAGMENT}
         #include <opaque_fragment>`,
       );
   };
 }
 
 /** Natural anatomical PBR materials: solid opaque tissue with zero milky clearcoat/sheen film. */
-function createGroupMaterial(g: MeshGroup): THREE.MeshStandardMaterial {
+function createGroupMaterial(g: MeshGroup, trace: TraceUniforms): THREE.MeshStandardMaterial {
   const isMyo = g.id === 'lv-myocardium' || g.id === 'rv-myocardium';
   const isVessel =
     g.id === 'aortic-root' ||
@@ -215,7 +280,7 @@ function createGroupMaterial(g: MeshGroup): THREE.MeshStandardMaterial {
       envMapIntensity: 0.35,
       side: THREE.DoubleSide,
     });
-    applyOrganicTissueShader(mat, 0, 0.19, 0.12);
+    applyOrganicTissueShader(mat, 0, 0.19, 0.12, trace);
     return mat;
   }
   if (isCoronary) {
@@ -227,7 +292,7 @@ function createGroupMaterial(g: MeshGroup): THREE.MeshStandardMaterial {
       envMapIntensity: 0.35,
       side: THREE.FrontSide,
     });
-    applyOrganicTissueShader(mat, 2, 0.06, 0.07);
+    applyOrganicTissueShader(mat, 2, 0.06, 0.07, trace);
     return mat;
   }
   if (isVessel) {
@@ -239,7 +304,7 @@ function createGroupMaterial(g: MeshGroup): THREE.MeshStandardMaterial {
       envMapIntensity: 0.4,
       side: THREE.DoubleSide,
     });
-    applyOrganicTissueShader(mat, 2, 0.1, 0.09);
+    applyOrganicTissueShader(mat, 2, 0.1, 0.09, trace);
     return mat;
   }
   if (isAtria) {
@@ -251,7 +316,7 @@ function createGroupMaterial(g: MeshGroup): THREE.MeshStandardMaterial {
       envMapIntensity: 0.32,
       side: THREE.DoubleSide,
     });
-    applyOrganicTissueShader(mat, 1, 0.16, 0.11);
+    applyOrganicTissueShader(mat, 1, 0.16, 0.11, trace);
     return mat;
   }
   if (isValve) {
@@ -340,6 +405,7 @@ export function createHeartMeshes(
   const heartMeshes = new THREE.Group();
   scene.add(heartMeshes);
   const meshMaterials: THREE.MeshStandardMaterial[] = [];
+  const trace = createTraceUniforms();
   const meshByGroup = new Map<string, THREE.Mesh>();
   const capByGroup = new Map<string, { stencil: THREE.Group; cap: THREE.Mesh }>();
   let capOrder = 0;
@@ -386,7 +452,7 @@ export function createHeartMeshes(
       }
       perPhase[slot] = geom;
       if (!meshByGroup.has(g.id)) {
-        const mat = createGroupMaterial(g);
+        const mat = createGroupMaterial(g, trace);
         meshMaterials.push(mat);
         const mesh = new THREE.Mesh(geom, mat);
         mesh.applyMatrix4(placement);
@@ -424,9 +490,17 @@ export function createHeartMeshes(
     }
   };
 
-  const update = ({ beam, layers, anatomy, phase, segments }: HeartFrameState) => {
+  const update = ({ beam, layers, anatomy, phase, fan, segments }: HeartFrameState) => {
     const clip = layers.cut ? [cutPlane] : [];
     for (const m of meshMaterials) m.clippingPlanes = clip;
+    // the trace only on the intact heart: cut open, the caps draw the whole face
+    trace.uTraceOn.value = anatomy && !layers.cut ? 1 : 0;
+    trace.uTraceOrigin.value.set(beam.origin.x, beam.origin.y, beam.origin.z);
+    trace.uTraceNormal.value.set(beam.normal.x, beam.normal.y, beam.normal.z);
+    trace.uTraceForward.value.set(beam.forward.x, beam.forward.y, beam.forward.z);
+    trace.uTraceLateral.value.set(beam.lateral.x, beam.lateral.y, beam.lateral.z);
+    trace.uTraceTanHalf.value = Math.tan((fan.sectorDeg * Math.PI) / 360);
+    trace.uTraceDepth.value = fan.depthCm;
     // Internal blood cavities only show when the heart is cut open or myocardium is hidden,
     // preventing translucent inner shells from bleeding through thin walls on the intact heart.
     const showInnerBlood = layers.chambers && (layers.cut || !layers.heart);
