@@ -480,6 +480,9 @@ export function deriveCalculations(
   }
   const mitralPhtAgg = agg('mitral-pht');
   const mitralPht = mitralPhtAgg?.value ?? null;
+  // E/e′ does not estimate filling pressure across a stenotic mitral valve (ASE 2016/2025), the case text says so too.
+  // The learner's own MVA by PHT tells it: 1.10 cm² in severe MS, 3.2-5.4 cm² in the nine other cases.
+  const mitralStenosis = mitralPht !== null && mitralPht > 0 && mvaFromPht(mitralPht) <= 1.5;
   if (mitralPht !== null && mitralPht > 0)
     rows.push({
       id: 'mva-pht',
@@ -525,7 +528,7 @@ export function deriveCalculations(
     elAgg = agg('e-prime-lateral');
   const es = esAgg?.value ?? null,
     el = elAgg?.value ?? null;
-  if (e !== null && (es !== null || el !== null)) {
+  if (e !== null && (es !== null || el !== null) && !mitralStenosis) {
     const average = es !== null && el !== null;
     const ep = average ? (es + el) / 2 : (es ?? el)!;
     const epNote =

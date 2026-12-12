@@ -268,6 +268,25 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
   });
 });
 
+describe('E/e′ in mitral stenosis (ASE 2025: not a filling-pressure index there)', () => {
+  it('drops E/e′ once the learner\'s own MVA by PHT is ≤ 1.5 cm², and the headline with it', () => {
+    const filling = [
+      meas('mitral-e', 2.0, { modality: 'pw' }),
+      meas('e-prime-septal', 9, { modality: 'tdi' }),
+      meas('e-prime-lateral', 12, { modality: 'tdi' }),
+    ];
+    const derived = (ms: Measurement[]) => buildEducationalReport(ms, null, false).derived;
+    assert.ok(derived(filling).some((d) => d.id === 'e-eprime'));
+    // MVA 220/100 = 2.2 cm²: no stenosis, the row stays
+    assert.ok(derived([...filling, meas('mitral-pht', 100, { modality: 'cw' })]).some((d) => d.id === 'e-eprime'));
+    // 220/200 = 1.10 cm², the severe MS case
+    const stenotic = derived([...filling, meas('mitral-pht', 200, { modality: 'cw' })]);
+    assert.ok(!stenotic.some((d) => d.id === 'e-eprime'));
+    assert.ok(stenotic.some((d) => d.id === 'mva-pht'));
+    assert.doesNotMatch(reportHeadline(stenotic), /E\/e′/);
+  });
+});
+
 describe('report headline and conclusion', () => {
   it('sums the study up in one line with what is available', () => {
     const derived = [
