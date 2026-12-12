@@ -132,6 +132,14 @@ El corte muestra siempre el sector completo con la sonda en el vértice; con zoo
 
 **Medidas y táctil.** Cada medida del protocolo guarda su imagen: «Ver» mientras el cuadro sigue en el cine y «Ver trazado» después, también en el informe. En pantallas táctiles y con lápiz se mide y se arrastra sobre la imagen (los extremos se agarran con un margen mayor y un doble toque cierra un trazado), y en tablet vertical el selector de caso ya no tapa «Informe».
 
+**Humo y color congelado.** El contraste espontáneo (humo) gira a unos 4 cm/s según el tiempo simulado; antes su velocidad seguía la cadencia de cuadros y pasaba de 0,7 cm/s con el color encendido a 11 cm/s en un sector estrecho. «Invertir mapa» actúa también sobre una imagen congelada o el cine, como en un ecógrafo: invierte los colores y los rótulos de la barra.
+
+**Informe.** FEVI, IVAI, E/e′, PSVD, FAC, S′ del VD y el tiempo de aceleración pulmonar se marcan frente a sus límites ASE. Con el TSVI y la frecuencia del latido medido aparecen el volumen sistólico indexado y el gasto cardíaco (el VSi es el criterio de flujo bajo en la estenosis aórtica). En la estenosis mitral el informe ya no presenta E/e′ como presión de llenado. Una Vmax normal del TSVI ya no borra el volumen y la fracción regurgitante mitral: solo una obstrucción (≥ 30 mmHg) los quita. Vp del modo M color tiene su límite (≥ 50 cm/s) y, con E, el cociente E/Vp.
+
+**Corte y corazón 3D.** El navegador traza el plano de la imagen sobre el corazón intacto; el corte deja ver su cara desde cualquier cámara y «Mirar plano de frente» respeta «Invertir izq/der». Señalar una aurícula o un vaso en la imagen o en el corte lo ilumina en el corazón 3D. La etiqueta de la compuerta PW/TDI dice «P. inferolat» sobre la pared inferolateral, y un cuadro congelado (quieto) nombra en el corte la VM, la VT y el seno coronario.
+
+**Flujo de medición.** La secuencia de calibres termina primero las medidas telediastólicas (ya no salta el SIVd) antes de pasar a telesístole. El TD y el PHT parten del pico E o IAo ya medido, así que basta con marcar el final de la pendiente; un VTI aórtico trazado a mano registra también la Vmax. El pilar PLAX del estudio básico indica «n/4» hasta tener SIVd, DTDVI, PPVId y DTSVI.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.
