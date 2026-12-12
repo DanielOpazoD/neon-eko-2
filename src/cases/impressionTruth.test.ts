@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { inflowRespiratoryVariation } from '@/simulator/cardiac-cycle/respiration';
 import { computeGroundTruth, type StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
@@ -83,6 +84,31 @@ describe('the case conclusions cite the model', () => {
       const named = c.impressionTruth.some((l) => l.includes('inversión sistólica del flujo venoso pulmonar'));
       assert.equal(named, s < 0, `${c.id}: PV S ${s.toFixed(2)} m/s`);
     }
+  });
+
+  // the mean transmitral gradient has no truth field: 4v² of the model's filling flow through its orifice, averaged
+  // over filling (the one-click CW reading of the strip gives 10.2 mmHg in the stenosis)
+  it('cites the mean transmitral gradient of the model filling, at the case heart rate', () => {
+    let cited = 0;
+    for (const c of cases)
+      for (const line of c.impressionTruth)
+        for (const [, n, hr] of line.matchAll(/gradiente medio ≈ (\d+(?:,\d+)?) mmHg a (\d+) lpm/g)) {
+          cited++;
+          assert.match(line, /mitral/);
+          assert.equal(num(hr!), c.rhythm.heartRateBpm, `${c.id}: «a ${hr} lpm»`);
+          const t = buildCaseModels(c, REST_PATIENT).tables;
+          const dt = t.rrS / t.n;
+          let sum = 0;
+          let k = 0;
+          for (let i = 0; i < t.n; i++) {
+            const v = (t.mitralFlowMlps[i] ?? 0) / t.mvEffectiveAreaCm2 / 100;
+            if ((i + 0.5) * dt < t.timings.mitralOpenS || v <= 0) continue;
+            sum += 4 * v * v;
+            k++;
+          }
+          assert.ok(Math.abs(num(n!) - sum / k) <= 0.5, `${c.id}: «gradiente medio ≈ ${n}», model ${(sum / k).toFixed(1)}`);
+        }
+    assert.ok(cited >= 1, `${cited} mean gradients cited`);
   });
 
   it('cites the inspiratory change of the tamponade inflows the model applies', () => {

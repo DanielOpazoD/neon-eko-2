@@ -93,7 +93,7 @@ export const mitralStenosisSevereCase: CaseDefinitionInput = {
   learningObjectives: [
     'Reconocer las valvas mitrales engrosadas, calcificadas y con apertura diastólica restringida en PLAX y PSAX nivel mitral.',
     'Identificar el chorro diastólico estrecho y turbulento en «llama de vela» en Doppler color con convergencia laminar proximal en la AI.',
-    'Medir la onda E transmitral y el tiempo de hemipresión (PHT ≈ 200 ms) con Doppler continuo en A4C para estimar el AVM (220 / PHT ≈ 1,1 cm²).',
+    'Medir la onda E transmitral y el tiempo de hemipresión (PHT ≈ 200 ms) con Doppler continuo en A4C para estimar el AVM (220 / PHT ≈ 1,1 cm²), y el gradiente medio con la frecuencia cardíaca.',
     'Evaluar las repercusiones retrógradas: dilatación severa de la aurícula izquierda e hipertensión pulmonar poscapilar secundaria por velocidad de IT.',
   ],
   requiredViews: [
@@ -121,9 +121,13 @@ export const mitralStenosisSevereCase: CaseDefinitionInput = {
       referenceId: 'ase-diastolic-2025',
       usage: 'exclusión clínica del algoritmo diastólico convencional en estenosis mitral significativa',
     },
+    {
+      referenceId: 'ase-rheumatic-2023',
+      usage: 'morfología reumática, AVM y gradiente medio transmitral',
+    },
   ],
   impressionTruth: [
-    'Estenosis mitral reumática severa (AVM ≈ 1,10 cm², PHT ≈ 200 ms, velocidad transmitral E ≈ 2,0 m/s) con valvas engrosadas y apertura restringida.',
+    'Estenosis mitral reumática severa (AVM ≈ 1,10 cm², PHT ≈ 200 ms, gradiente medio ≈ 10 mmHg a 72 lpm, velocidad transmitral E ≈ 2,0 m/s) con valvas engrosadas y apertura restringida.',
     'Aurícula izquierda severamente dilatada e hipertensión pulmonar poscapilar secundaria (IT ≈ 3,5 m/s, PSVD estimada ≈ 52 mmHg).',
     'Ventrículo izquierdo de dimensiones y función sistólica conservadas; el algoritmo convencional de función diastólica no aplica por la estenosis mitral.',
   ],
