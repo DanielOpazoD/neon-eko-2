@@ -40,7 +40,8 @@ const VEIN_ACC = {
  *   and reverses holosystolically in severe TR (`trEroCm2 >= 0.25`).
  * - D wave: early diastolic conduit filling mirroring tricuspid E opening; blunted in cardiac tamponade.
  * - Ar wave: late diastolic retrograde atrial kick, augmented with elevated RAP and absent in AF.
- * - Inspiratory augmentation scales antegrade return with `hp.ivcCollapse`.
+ * - Inspiratory augmentation scales antegrade return with `hp.ivcCollapse` (the S wave alone in free breathing, where D
+ *   follows the beat's tricuspid E and its respiratory factor).
  */
 export function cavalVenousVelocityMps(
   p: FlowFieldParams,
@@ -59,10 +60,12 @@ export function cavalVenousVelocityMps(
   const uS = (t - sStart) / sDur;
   const sWave = uS > 0 && uS < 1 ? Math.pow(Math.sin(Math.PI * uS), 0.85) : 0;
 
-  // D wave: early diastolic conduit flow mirroring tricuspid early inflow
+  // D wave: early diastolic conduit flow mirroring tricuspid early inflow, read against the nominal beat's peak so a
+  // breathing beat keeps its own tricuspid E factor (its peak cancelled it)
   const tvEnd = Math.min(rr, tm.tricuspidOpenS + tm.eAccelS + tm.eDecelS + 0.03);
   const inD = t > tm.tricuspidOpenS && t < tvEnd;
-  const dWave = inD ? sampleTable(tables.tricuspidFlowMlps, phase) / Math.max(1, p.flowPeaks.tricuspid) : 0;
+  const tvPeak = (p.venousReferencePeaks ?? p.flowPeaks).tricuspid;
+  const dWave = inD ? sampleTable(tables.tricuspidFlowMlps, phase) / Math.max(1, tvPeak) : 0;
 
   // Ar wave: atrial contraction retrograde kick (absent in AF)
   const inAr = tm.hasAWave && t > tm.aStartS && t < tm.aEndS + 0.03;
@@ -90,9 +93,15 @@ export function cavalVenousVelocityMps(
     0.32 * (1 - 0.72 * Math.min(1, tamponade)) * (1 + 0.35 * Math.min(1, trEro / 0.3));
   const arPeak = tm.hasAWave ? 0.18 + 0.14 * smoothstep(5, 16, p.rapMmHg) : 0;
 
-  const rawVel = sComp + dPeak * dWave - arPeak * arWave;
-  // Inspiration (negative intrathoracic pressure) augments antegrade caval return into the RA
+  // Inspiration (negative intrathoracic pressure) augments antegrade caval return into the RA. A free-breathing beat's
+  // tables carry the breath (`ivcCollapse`) and its tricuspid E factor, which the D wave follows when read against the
+  // nominal peak: there the gain goes on the antegrade S alone, or D would be raised twice.
   const inspGain = 1 + 0.45 * Math.max(0, hp.ivcCollapse);
+  if (p.venousReferencePeaks && tables.ivcCollapse) {
+    const s = sComp > 0 ? sComp * inspGain : sComp;
+    return s + dPeak * dWave - arPeak * arWave;
+  }
+  const rawVel = sComp + dPeak * dWave - arPeak * arWave;
   return rawVel > 0 ? rawVel * inspGain : rawVel;
 }
 
