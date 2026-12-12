@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { useSimStore } from '@/app/store';
+import { useHudStore, useSimStore } from '@/app/store';
+import type { SimOutput } from '@/simulator/core/protocol';
 import { formatPowerDb } from './format';
 import { hudPowerReadouts, ImageHud } from './ImageHud';
 
@@ -70,6 +71,34 @@ describe('HUD transmit power', () => {
     });
     staged(useSimStore, acq('pw', 0, 0), () => {
       assert.doesNotMatch(render(), /Pot/);
+    });
+  });
+});
+
+describe('HUD dynamic range on a frozen image', () => {
+  const sim = useSimStore.getInitialState();
+  const frozenHud = (modality: typeof sim.modality) =>
+    ({
+      frozen: true,
+      acquisition: {
+        modality,
+        settings: { ...sim.settings, dynamicRangeDb: 70 },
+        color: sim.color,
+        spectral: sim.spectral,
+        gateDepthCm: sim.gateDepthCm,
+      },
+      heartRateBpm: 60,
+      simulatedFps: 50,
+      stats: {},
+    }) as unknown as SimOutput;
+  const render = () => renderToStaticMarkup(createElement(ImageHud));
+
+  it('prints the range a frozen 2D or colour frame is re-displayed at, and a strip its acquired one', () => {
+    staged(useSimStore, { settings: { ...sim.settings, dynamicRangeDb: 50 } }, () => {
+      for (const m of ['2d', 'color'] as const)
+        staged(useHudStore, { hud: frozenHud(m) }, () => assert.match(render(), /DR 50/, m));
+      for (const m of ['m-mode', 'pw'] as const)
+        staged(useHudStore, { hud: frozenHud(m) }, () => assert.match(render(), /DR 70/, m));
     });
   });
 });

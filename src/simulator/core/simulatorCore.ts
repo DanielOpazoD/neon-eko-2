@@ -739,8 +739,12 @@ export class SimulatorCore {
       && distance(previous.beam.origin, beam.origin) <= PERSISTENCE_JUMP_CM
       && dot(previous.beam.forward, beam.forward) >= PERSISTENCE_JUMP_COS
       && dot(previous.beam.lateral, beam.lateral) >= PERSISTENCE_JUMP_COS;
+    // The setting weighs the history per acquired frame, not per formed one: at the 27.3 Hz high-tier cadence the history
+    // lasted 35 ms instead of the scanner's 14 (68.6 Hz), and leaflets left +14 grey afterimages in the cavity (now +3).
+    const acquiredIntervalS =
+      this.lastAcquisitionFps > 0 ? 1 / this.lastAcquisitionFps : this.frameIntervalS;
     this.lastPersistence = historyFits
-      ? persistenceOverTime(inp.settings.persistence, elapsed, this.frameIntervalS)
+      ? persistenceOverTime(inp.settings.persistence, elapsed, acquiredIntervalS)
       : 0;
     const settings = { ...inp.settings, persistence: this.lastPersistence };
     const moved = this.prevBeam ? AtlasBackend.poseDistance(this.prevBeam, beam) : Infinity;

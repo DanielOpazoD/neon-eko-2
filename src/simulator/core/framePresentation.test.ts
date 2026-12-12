@@ -107,6 +107,29 @@ test('B-mode keeps persistence for short tilts and sheds the previous plane at a
   }
 });
 
+test('B-mode persistence weighs the history per acquired frame, not per formed frame', () => {
+  // medium CPU tier: 68.6 Hz acquired, 36.9 Hz formed, so each formed frame keeps 0.35^1.86 = 0.142 of the previous one
+  const live = baseInput({ quality: 'medium' });
+  const core = new SimulatorCore(caseDef, live);
+  try {
+    stepLive(core, 4);
+    let formation = internals(core).cine.newest!.formation;
+    for (let i = 0; i < 4; i++) {
+      const out = core.step(1 / formation.cadenceHz);
+      if (out) core.recycle(out.rgba);
+      formation = internals(core).cine.newest!.formation;
+    }
+    assert.ok(formation.cadenceHz < 0.7 * formation.acquisitionFps);
+    const expected = Math.pow(
+      live.settings.persistence,
+      formation.acquisitionFps / formation.cadenceHz,
+    );
+    assert.ok(Math.abs(formation.persistence - expected) < 1e-3, `${formation.persistence} vs ${expected}`);
+  } finally {
+    core.dispose();
+  }
+});
+
 test('frozen, an unchanged image is not composed again; a cine scroll or a resize answers at the next tick', () => {
   const live = baseInput();
   const core = new SimulatorCore(caseDef, live);
@@ -142,6 +165,42 @@ test('frozen, an unchanged image is not composed again; a cine scroll or a resiz
   core.setInput(frozen);
   assert.equal(core.step(0.08)?.frameId, internals(core).cine.newest!.frameId);
   core.dispose();
+});
+
+test('frozen 2D, gain and dynamic range re-display the stored frame and leave its acquired bytes alone', () => {
+  const live = baseInput();
+  const core = new SimulatorCore(caseDef, live);
+  try {
+    stepLive(core, 8);
+    const frozen = { ...live, frozen: true };
+    const meanRed = (out: SimOutput) => {
+      const rgba = new Uint8ClampedArray(out.rgba);
+      let sum = 0;
+      for (let i = 0; i < rgba.length; i += 4) sum += rgba[i]!;
+      return sum / (rgba.length / 4);
+    };
+    core.setInput(frozen);
+    const acquired = core.step(0.08)!;
+    const acquiredRgba = new Uint8ClampedArray(acquired.rgba.slice(0));
+    const stored = new Uint8ClampedArray(internals(core).cine.newest!.display);
+    const settingsAt = (patch: Partial<SimInput['settings']>) => ({
+      ...frozen,
+      settings: { ...live.settings, ...patch },
+    });
+    core.setInput(settingsAt({ gainDb: live.settings.gainDb + 12 }));
+    const brighter = core.step(0.08)!;
+    assert.ok(meanRed(brighter) > meanRed(acquired) + 8, `${meanRed(brighter)} vs ${meanRed(acquired)}`);
+    core.setInput(settingsAt({ dynamicRangeDb: 45 }));
+    const narrower = core.step(0.08)!;
+    assert.notDeepEqual(new Uint8ClampedArray(narrower.rgba), acquiredRgba);
+    assert.deepEqual(internals(core).cine.newest!.display, stored, 'the cine keeps the acquired bytes');
+    core.setInput(settingsAt({}));
+    const back = core.step(0.08)!;
+    assert.deepEqual(new Uint8ClampedArray(back.rgba), acquiredRgba);
+    for (const out of [acquired, brighter, narrower, back]) core.recycle(out.rgba);
+  } finally {
+    core.dispose();
+  }
 });
 
 test('frozen over a strip, the frame is formed again when the strip history it overlays is reset', () => {

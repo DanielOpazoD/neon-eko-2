@@ -12,7 +12,13 @@ import {
   type ScanLut,
   type SectorMapping,
 } from '@/simulator/renderer/scanConvert';
-import type { PolarFrame, PolarFrameSpec, TintMapId } from '@/simulator/renderer/types';
+import { frozenGreyRemap, remapGrey } from '@/simulator/renderer/postprocess/consolePipeline';
+import type {
+  AcquisitionSettings,
+  PolarFrame,
+  PolarFrameSpec,
+  TintMapId,
+} from '@/simulator/renderer/types';
 import type { ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
 import type { CineBuffer, CineFrame, FrameFormation } from './cineBuffer';
 import type { EcgRing } from './ecgRing';
@@ -93,6 +99,8 @@ export class FrameCompositor {
     tintMap: TintMapId | undefined;
     rgba: Uint8ClampedArray;
   } | null = null;
+  /** The frozen 2D frame's grey bytes re-displayed at the console's grey settings now (`frozenGrey`). */
+  private regrey: Uint8ClampedArray | null = null;
 
   recycle(buffer: ArrayBuffer): void {
     if (buffer.byteLength > 0 && buffer.byteLength === this.rgbaBytes && this.rgbaPool.length < 3)
@@ -117,6 +125,22 @@ export class FrameCompositor {
     this.rgbaBytes = 0;
     this.lut = null;
     this.stripSector = null;
+    this.regrey = null;
+  }
+
+  /**
+   * A frozen 2D or colour frame's grey at the gain, dynamic range, grey map and TGC set now, as a raw-data scanner
+   * re-displays a frozen loop: the ImageTab sliders act on the image under review instead of only on the image after
+   * the unfreeze. Into a scratch buffer: the cine keeps the bytes as acquired for the measurements, the auto-tools and
+   * the measurement thumbnails, as with the frozen Doppler gain, and the gain advice speaks of the acquisition. A strip's
+   * sector is not remapped: its M-mode trace would keep the acquired grey beside it.
+   */
+  private frozenGrey(cf: CineFrame, settings: AcquisitionSettings): Uint8ClampedArray {
+    const lut = frozenGreyRemap(cf.acquisition.settings, settings, cf.spec);
+    if (!lut) return cf.display;
+    if (this.regrey?.length !== cf.display.length) this.regrey = new Uint8ClampedArray(cf.display.length);
+    remapGrey(cf.display, lut, cf.spec.samples, this.regrey);
+    return this.regrey;
   }
 
   /** The sector of frame `frameId` above a spectral strip, converted only when the frame, LUT or tint map changed. */
@@ -146,7 +170,8 @@ export class FrameCompositor {
         : inp.color;
     const isStrip = isStripModality(modality);
     const sectorH = isStrip ? Math.round(H * 0.42) : H;
-    const display = cf ? cf.display : ctx.display;
+    const display =
+      frozen && cf && !isStrip ? this.frozenGrey(cf, inp.settings) : cf ? cf.display : ctx.display;
     const fspec = cf ? cf.spec : spec;
     const frameId = cf ? cf.frameId : ctx.frameId;
     if (!display) return null;

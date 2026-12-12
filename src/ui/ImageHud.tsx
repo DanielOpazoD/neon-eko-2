@@ -78,8 +78,10 @@ export function ImageHud() {
   const depthCm = frozenAcq ? frozenAcq.settings.depthCm : liveDepthCm;
   const frequencyMHz = frozenAcq ? frozenAcq.settings.frequencyMHz : liveFrequencyMHz;
   const harmonics = frozenAcq ? frozenAcq.settings.harmonics : liveHarmonics;
-  const dynamicRangeDb = frozenAcq ? frozenAcq.settings.dynamicRangeDb : liveDynamicRangeDb;
   const strip = frozenAcq ? isStripModality(frozenAcq.modality) : liveStrip;
+  // a frozen 2D or colour frame is shown at the dynamic range set now (FrameCompositor.frozenGrey); a strip's at its own
+  const dynamicRangeDb =
+    frozenAcq && strip ? frozenAcq.settings.dynamicRangeDb : liveDynamicRangeDb;
   // the acoustic output of what is on screen: the frozen frame's acquisition, or the live console (decision 361)
   const outputSource = frozenAcq ?? liveOutput;
   const output = useMemo(

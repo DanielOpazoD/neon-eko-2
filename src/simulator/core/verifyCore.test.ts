@@ -7,6 +7,9 @@ import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { buildBeatTables, cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { applySriPolar } from '@/simulator/renderer/postprocess/sriFilter';
+import { GLSL_CONSOLE_FRAG } from '@/simulator/renderer/gpu/glslImage';
+import { glslMirrors } from '@/simulator/renderer/gpu/shaderMirrors';
+import { hash3 } from '@/core/random';
 import { DEFAULT_COLOR, overlayColorField } from '@/simulator/doppler/color/colorDoppler';
 import {
   buildScanLut,
@@ -147,6 +150,94 @@ describe('EchoTwin TTE core physiology and clinical cases', () => {
 
     for (let i = 0; i < n; i++) {
       assert.ok(Number.isFinite(filtered[i]) && filtered[i]! >= 0 && filtered[i]! <= 1);
+    }
+  });
+
+  it('SRI above the default smooths homogeneous speckle most, keeps the default and the border, and runs so on the GPU', () => {
+    // speckle as the PSF forms it (complex Gaussian summed over 3 lines × 5 samples, then detected), log-compressed at
+    // 70 dB: blood on lines < 20, a wall 20 dB brighter from line 20
+    const lines = 40;
+    const samples = 64;
+    const n = lines * samples;
+    const re = new Float64Array(n);
+    const im = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const r = Math.sqrt(-Math.log(1 - 0.999 * hash3(i, 1, 5, 9)));
+      const phase = 2 * Math.PI * hash3(i, 2, 5, 9);
+      re[i] = r * Math.cos(phase);
+      im[i] = r * Math.sin(phase);
+    }
+    const field = new Float32Array(n);
+    for (let li = 0; li < lines; li++)
+      for (let si = 0; si < samples; si++) {
+        let x = 0;
+        let y = 0;
+        for (let dl = -1; dl <= 1; dl++)
+          for (let ds = -2; ds <= 2; ds++) {
+            const j = Math.min(lines - 1, Math.max(0, li + dl)) * samples + Math.min(samples - 1, Math.max(0, si + ds));
+            x += re[j]!;
+            y += im[j]!;
+          }
+        const db = 20 * Math.log10(Math.hypot(x, y) / Math.sqrt(15) + 1e-6) + (li >= 20 ? 20 : 0);
+        field[li * samples + si] = Math.min(1, Math.max(0, 0.35 + db / 70));
+      }
+    const H = 4;
+    /** Grey SD about the 9 × 9 local mean inside the wall, and the step from 2 lines into the blood to 1 into the wall. */
+    const measure = (o: Float32Array) => {
+      let s2 = 0;
+      let count = 0;
+      for (let li = 24; li < lines - H - 1; li++)
+        for (let si = H + 1; si < samples - H - 1; si++) {
+          let m = 0;
+          for (let a = -H; a <= H; a++) for (let b = -H; b <= H; b++) m += o[(li + a) * samples + si + b]!;
+          s2 += (o[li * samples + si]! - m / (2 * H + 1) ** 2) ** 2;
+          count++;
+        }
+      let step = 0;
+      for (let si = 2; si < samples - 2; si++) step += o[21 * samples + si]! - o[18 * samples + si]!;
+      return { sd: 255 * Math.sqrt(s2 / count), step: (255 * step) / (samples - 4) };
+    };
+    const at = (s: number) => {
+      const out = new Float32Array(n);
+      applySriPolar(field, out, lines, samples, s);
+      return out;
+    };
+    // the default and below are the calibrated filter bit for bit: FNV-1a of the output, taken before the homogeneity term
+    const fnv = (a: Float32Array) => {
+      const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+      let h = 0x811c9dc5;
+      for (let i = 0; i < u.length; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
+      return h.toString(16);
+    };
+    assert.equal(fnv(at(0.2)), 'ac485691');
+    assert.equal(fnv(at(0.35)), 'f8077026');
+    // raw 19.3 grey; the filter before this term left 17.3 at SRI 1 (−11 %), now 13.4 (−31 %), the step 99 % of raw
+    const raw = measure(field);
+    let previous = measure(at(0.35)).sd;
+    for (const s of [0.5, 0.75, 1]) {
+      const m = measure(at(s));
+      assert.ok(m.sd < previous - 0.5, `SRI ${s}: speckle ${m.sd.toFixed(2)} after ${previous.toFixed(2)}`);
+      assert.ok(m.step >= 0.9 * raw.step, `SRI ${s}: step ${m.step.toFixed(1)} of ${raw.step.toFixed(1)}`);
+      previous = m.sd;
+    }
+    assert.ok(previous <= 0.75 * raw.sd, `SRI 1: speckle ${previous.toFixed(2)} of ${raw.sd.toFixed(2)}`);
+
+    // the GPU console's sriAt, translated to JavaScript, reads the same field as the CPU filter
+    const source = GLSL_CONSOLE_FRAG.replace('uniform int uSamples;', `#define uSamples ${samples}`)
+      .replace('uniform int uLines;', `#define uLines ${lines}`)
+      .replace('float sriAt(', '// src/simulator/renderer/postprocess/sriFilter.ts: applySriPolar\nfloat sriAt(');
+    const mirror = glslMirrors([source]).find((m) => m.glslName === 'sriAt');
+    assert.ok(mirror?.bind, mirror?.reason);
+    const sriAt = mirror.bind({
+      uLog: (c) => [field[(c as number[])[1]! * samples + (c as number[])[0]!]!, 0, 0, 1],
+    });
+    for (const s of [0.35, 0.75, 1]) {
+      const cpu = at(s);
+      let worst = 0;
+      for (let li = 0; li < lines; li++)
+        for (let si = 0; si < samples; si++)
+          worst = Math.max(worst, Math.abs((sriAt(si, li, s) as number) - cpu[li * samples + si]!));
+      assert.ok(worst < 1e-6, `SRI ${s}: GPU and CPU differ by ${worst}`);
     }
   });
 
