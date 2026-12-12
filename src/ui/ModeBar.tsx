@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useSlidingPill } from './useSlidingPill';
-import { isClassModeOn, nextClassModeUi, useHudStore, useSimStore } from '@/app/store';
+import { isClassModeOn, nextClassModeUi, reviewableCineFirst, useHudStore, useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { captureCurrentStudyStill } from '@/app/studyCapture';
@@ -215,9 +215,11 @@ function CineControls() {
   const cineLength = hud.cineLength;
   const spanS = hud.cineWindow.endS - hud.cineWindow.startS;
   const pair = activeChamberPhasePair(s.measurements, hud, modePolicy(s.mode).showViewFeedback);
-  const first = 1 - cineLength;
+  // over a frozen strip, only the frames the strip shows (`SimOutput.cineFirst`)
+  const first = reviewableCineFirst(hud);
   const offset = Math.max(first, Math.min(0, s.cineOffset));
-  const current = offset + cineLength;
+  const reviewable = 1 - first;
+  const current = offset - first + 1;
   return (
     <div className="cine" role="group" aria-label="Revisión del cine">
       <CinePlay length={cineLength} spanS={spanS} speed={s.cineSpeed} />
@@ -262,11 +264,11 @@ function CineControls() {
       <input
         type="range"
         aria-label="Cine"
-        aria-valuetext={`Cuadro ${current} de ${cineLength}`}
+        aria-valuetext={`Cuadro ${current} de ${reviewable}`}
         min={first}
         max={0}
         value={offset}
-        disabled={cineLength < 2}
+        disabled={reviewable < 2}
         onChange={(e) => s.setCineOffset(Number(e.target.value))}
       />
       <button type="button" className="icon-btn cine-step" aria-label="Cuadro siguiente" data-tip="Cuadro siguiente"
@@ -282,7 +284,7 @@ function CineControls() {
       >
         {s.cineSpeed}×
       </button>
-      <span className="small cine-read">{current}/{cineLength}</span>
+      <span className="small cine-read">{current}/{reviewable}</span>
     </div>
   );
 }

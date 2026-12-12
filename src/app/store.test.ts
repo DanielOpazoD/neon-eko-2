@@ -352,6 +352,25 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(useSimStore.getState().frozen, false);
   });
 
+  it('keeps a frozen strip\'s cine on the frames the strip shows (cineFirst)', () => {
+    useHudStore.getState().setHud({ cineLength: 96, cineLoop: null, cineFirst: -35 } as SimOutput);
+    useSimStore.getState().toggleFreeze();
+    useSimStore.getState().setCineOffset(-95);
+    assert.equal(useSimStore.getState().cineOffset, -35);
+    useSimStore.getState().setCineOffset(-20);
+    assert.equal(useSimStore.getState().cineOffset, -20);
+    // without a whole beat on the strip, Play wraps from the newest frame to the oldest one the strip shows
+    useSimStore.getState().setCineOffset(0);
+    useSimStore.getState().stepCine();
+    assert.equal(useSimStore.getState().cineOffset, -35);
+    // a whole-beat loop inside the strip wins
+    useHudStore.getState().setHud({ cineLength: 96, cineLoop: { first: -30, last: -4 }, cineFirst: -35 } as SimOutput);
+    useSimStore.getState().setCineOffset(0);
+    useSimStore.getState().stepCine();
+    assert.equal(useSimStore.getState().cineOffset, -30);
+    useSimStore.getState().toggleFreeze();
+  });
+
   it('holds the probe on a frozen image and lets it move again on resume', () => {
     const sim = () => useSimStore.getState();
     sim().resetProbe();

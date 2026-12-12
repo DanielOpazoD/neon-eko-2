@@ -268,6 +268,11 @@ export interface SimOutput {
   cineOffset: number;
   /** While frozen, the cine offsets the playback loops over, R wave to R wave (`CineBuffer.wholeBeatRange`). */
   cineLoop: { first: number; last: number } | null;
+  /**
+   * Frozen over a Doppler or M-mode strip, the oldest cine offset the strip shows (`stripCineFirst`): the controls, the
+   * loop and the TD/TS jumps stay between it and 0. Absent elsewhere (the whole cine is reviewable).
+   */
+  cineFirst?: number;
   cineFramePhase: number;
   /**
    * The cine buffer on the ECG's clock (decision 190): the times of its oldest and newest frames and of the frame

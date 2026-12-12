@@ -221,6 +221,27 @@ test('CineBuffer.wholeBeatRange spans the whole beats, R wave to R wave, also af
   }
 });
 
+test('CineBuffer.wholeBeatRange from an offset and newestRunStart bound a frozen strip\'s loop', () => {
+  const buf = new CineBuffer(12);
+  const beats = [3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7];
+  beats.forEach((beat, i) => {
+    const f = makeCineFrame(i + 1, 0, i / 30, 7);
+    f.beatIndex = beat;
+    f.acquisition.stripAcquisitionId = i < 4 ? 1 : 2;
+    buf.capture(f);
+  });
+  assert.deepEqual(buf.wholeBeatRange(), { first: -9, last: -1 });
+  // from offset −6 (frame 6, the first of beat 5, whose start is read against the frame before it)
+  assert.deepEqual(buf.wholeBeatRange(-6), { first: -6, last: -1 });
+  // from inside beat 5: only beat 6 is whole
+  assert.deepEqual(buf.wholeBeatRange(-5), { first: -3, last: -1 });
+  assert.equal(buf.wholeBeatRange(-2), null);
+  assert.equal(buf.newestRunStart((f) => f.acquisition.stripAcquisitionId === 2), -7);
+  assert.equal(buf.newestRunStart((f) => f.timeS >= 10 / 30), -1);
+  assert.equal(buf.newestRunStart(() => true), -11);
+  assert.equal(buf.newestRunStart((f) => f.acquisition.stripAcquisitionId === 1), null);
+});
+
 test('CineBuffer.findNearestPhaseOffset handles circular wraparound and prefers the latest beat', () => {
   const buf = new CineBuffer(16);
   // Beat 0: phases 0.02, 0.35, 0.70, 0.98

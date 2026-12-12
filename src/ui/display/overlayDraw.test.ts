@@ -12,6 +12,8 @@ import {
   orientationMarker,
   stripHeaderText,
   VALUE_CHIP_CLOSE_WIDTH,
+  velocityGradientChipText,
+  velocityPeakGradientMmHg,
   type MeasurementChipDeleteTarget,
 } from './overlayDraw';
 
@@ -132,6 +134,29 @@ describe('value chip labels', () => {
     assert.equal(chipLabel({ label: 'Distancia', measurementId: null }), 'Distancia');
     assert.equal(chipLabel({ label: 'Medida libre', measurementId: 'no-such-measurement' }), 'Medida libre');
     assert.equal(chipLabel({ label: 'Velocidad de propagación (Vp)', measurementId: 'cmm-vp' }), 'Vp');
+  });
+});
+
+describe('peak gradient on a CW velocity chip', () => {
+  it('appends ΔP (4v²) to CW velocities only, as the measurement list prints it', () => {
+    const v = 2.8;
+    const tr = { kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 4 * v * v } };
+    assert.equal(velocityGradientChipText(tr), ' · ΔP 31 mmHg');
+    assert.equal(velocityGradientChipText({ ...tr, derived: { gradientMmHg: 4 * 4.6 * 4.6 } }), ' · ΔP 85 mmHg');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'pw', derived: { gradientMmHg: 4 * 0.8 * 0.8 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'tdi', derived: { gradientMmHg: 0.04 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'vti', modality: 'cw', derived: { gradientMmHg: 40 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 0.5 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'cw' }), '');
+  });
+
+  it('reads the auto LVOT peak velocity\'s peakGradientMmHg, for the chip and the list alike', () => {
+    const hocm = { kind: 'velocity', modality: 'cw', derived: { peakGradientMmHg: 4 * 4.2 * 4.2, peakEjectionFraction: 0.8 } };
+    assert.equal(velocityPeakGradientMmHg(hocm), 4 * 4.2 * 4.2);
+    assert.equal(velocityGradientChipText(hocm), ' · ΔP 71 mmHg');
+    // a VTI's peak gradient stays out of the ΔP read-out (its chip and row show ΔPm)
+    assert.equal(velocityPeakGradientMmHg({ kind: 'vti', derived: { peakGradientMmHg: 40 } }), undefined);
+    assert.equal(velocityPeakGradientMmHg({ kind: 'velocity', derived: { gradientMmHg: 31, peakGradientMmHg: 99 } }), 31);
   });
 });
 

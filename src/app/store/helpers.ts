@@ -1,6 +1,6 @@
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
-import type { FrameAcquisition } from '@/simulator/core/protocol';
+import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '@/simulator/renderer/types';
 import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
@@ -10,6 +10,14 @@ import { parsePrefs, pickPrefs } from '../prefs';
 import type { NavigatorLayers, SimStore, UiPrefs } from './types';
 
 const PREF_KEY = 'echotwin.prefs.v1';
+
+/**
+ * The oldest cine offset the learner can review: over a frozen strip only the frames it shows (`SimOutput.cineFirst`),
+ * else the whole cine.
+ */
+export function reviewableCineFirst(hud: Pick<SimOutput, 'cineLength' | 'cineFirst'> | null | undefined): number {
+  return Math.min(0, hud?.cineFirst ?? -((hud?.cineLength ?? 1) - 1));
+}
 
 /** The preset pose request in flight: a later request, a cancellation or a fresh session supersedes it. */
 let presetToken = 0;
