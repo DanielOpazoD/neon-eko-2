@@ -26,7 +26,8 @@ const caches = {
   subcostal: new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>(),
 };
 
-function rightHeartSampler(heart: HeartModel, thorax: ThoraxModel, window: 'apical' | 'subcostal', diaphragm?: DiaphragmMap) {
+/** A coarse structure-only apical or subcostal fan (no echo), to compare candidate planes. */
+export function heartSectionSampler(heart: HeartModel, thorax: ThoraxModel, window: 'apical' | 'subcostal', diaphragm?: DiaphragmMap) {
   const q = makeSample();
   const liverWindow = diaphragm ? { ...thorax, diaphragmMap: diaphragm } : thorax;
   const spec = {
@@ -94,7 +95,7 @@ export function focusRightAtrium(
   const saved = cache.get(anatomy);
   if (saved?.thorax === thorax) return saved.control;
   const classify = atEndSystole();
-  const { spec, scan } = rightHeartSampler(heart, thorax, window, diaphragm);
+  const { spec, scan } = heartSectionSampler(heart, thorax, window, diaphragm);
   const dr = spec.depthCm / spec.samples;
   const da = spec.sectorRad / spec.lines;
   const areas = new Float64Array(64);
@@ -249,7 +250,7 @@ export function focusRightVentricle(
   const saved = rvCache.get(anatomy);
   if (saved?.thorax === thorax) return saved.control;
   const [ed, es] = phases();
-  const { spec, scan } = rightHeartSampler(heart, thorax, 'apical');
+  const { spec, scan } = heartSectionSampler(heart, thorax, 'apical');
   const analytic = anatomy === heart;
   const section = (control: ProbeControl) => {
     const full = extractChamberContour(scan(control, ed), spec, 'rv');

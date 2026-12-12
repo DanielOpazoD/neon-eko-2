@@ -1912,6 +1912,16 @@ export async function runGuidedAutoMeasure(
         };
       }
       if (actionId === 'la-a4c' || actionId === 'la-a2c') {
+        // The LV presets foreshorten the LA (biplane LAVI 8–25 % low): measure in an LA-focused plane of the same view.
+        // Without a worker to aim it (tests, inline mode), the plane held is measured.
+        const aim = await frameBus.request({ kind: 'canonicalControl', viewId: spec.targetViewId, focus: 'la' });
+        if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        const focused = aim?.kind === 'canonicalControl' ? clampProbe(aim.control) : null;
+        if (focused && !sameCineProbePosition(useSimStore.getState().probe, focused, true)) {
+          useSimStore.setState({ probe: focused, presetAnim: null });
+          emit('Adquiriendo un latido enfocado en la AI…');
+          if (!(await acquireFramedBeat(token)) || !current()) return { ok: false, message: 'Adquiere otro latido con la sonda estable.' };
+        }
         const res = await measureFramedChamber(() => deps.runAutoLaVolume(current), token, emit);
         if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         if (!res.ok) return { ok: false, message: res.message };

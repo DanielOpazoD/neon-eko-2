@@ -291,7 +291,7 @@ export type SimRequest =
   | { kind: 'autoStripScale'; target: ScaleTarget }
   | { kind: 'autoTrace'; x0: number; x1: number; outflow?: SpectralTraceTarget }
   /** The probe control that reaches a canonical view from the window, computed on the worker's own models (B7). */
-  | { kind: 'canonicalControl'; viewId: string; focus?: 'ra' | 'mr' | 'lvot-pw' | 'lvot-pw-intercostal' }
+  | { kind: 'canonicalControl'; viewId: string; focus?: 'ra' | 'la' | 'mr' | 'lvot-pw' | 'lvot-pw-intercostal' }
   | { kind: 'lvotSurvey'; view: LvotView }
   | { kind: 'trWindow'; window: TrWindow }
   /** What the model holds at one point of the displayed frame — polar in the image, or a torso point of the 3D

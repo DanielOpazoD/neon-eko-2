@@ -7,9 +7,10 @@ import { add, dot, normalize, scale, sub, v3 } from '@/core/vec3';
 import { focusMitralRegurgitation } from '@/simulator/windows/mitralRegurgitationFocus';
 import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
 import { focusAnalyticRightVentricle, focusRightAtrium, focusRightVentricle } from '@/simulator/windows/rightAtrialFocus';
+import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
 import { heartToTorso, heartDirToTorso } from '@/simulator/anatomy/heartFrame';
 import { anchorsCached } from '@/simulator/anatomy/anchors';
-import { beamFrameFromPose, controlAimingAt, poseFromControl } from '@/simulator/probe/pose';
+import { beamFrameFromPose, contactQuality, controlAimingAt, poseFromControl } from '@/simulator/probe/pose';
 import { framePlaxAtrium } from '@/simulator/windows/plaxAtrialFraming';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { classifyHeart, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
@@ -29,7 +30,9 @@ import { aimTrWindow, trCursorInPlane } from '@/simulator/measurements/tricuspid
 import { findDopplerTargetFromPolar, lvotDopplerTarget } from '@/simulator/measurements/autoDopplerTarget';
 import { computeAutoOpt, computeAutoOptOverBeat } from '@/simulator/renderer/postprocess/autoOpt';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
-import type { PolarFrame } from '@/simulator/renderer/types';
+import { allocPolarFrame, polarSpecFor, type PolarFrame, type Scene } from '@/simulator/renderer/types';
+import { analyzeView } from '@/simulator/view-recognition/viewQuality';
+import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import type { CineBuffer, CineFrame } from './cineBuffer';
 import type { ExperimentalLoaders } from './experimentalLoaders';
@@ -61,7 +64,34 @@ export interface RequestRouterCtx {
   strips: StripEngine;
   prepareFrozenColor(frame: CineFrame): void;
   phaseMarks(): PhaseMarks;
+  /** The scene of the live frames at a phase of the beat. */
+  sceneAt(phase: number): Scene;
   getExplainTracer(): ProceduralSliceRenderer;
+}
+
+/**
+ * The score the view analysis would give `viewId` in a frame acquired at a control at one phase, with the current
+ * settings: 0 when another view reads better. The display is formed too: without it the gain counts as right, and the
+ * A2C read 4–5 points above the live analysis of the same plane (pulmonary hypertension at +8°: 67 for 63).
+ */
+function viewScoreAt(ctx: RequestRouterCtx, viewId: string, phase: number) {
+  const settings = ctx.input.settings;
+  const spec = polarSpecFor(settings, 'low');
+  let scene: Scene | undefined;
+  let frame: PolarFrame | undefined;
+  const display = new Uint8ClampedArray(spec.lines * spec.samples);
+  return (control: ProbeControl) => {
+    scene ??= ctx.sceneAt(phase);
+    frame ??= allocPolarFrame(spec);
+    const beam = beamFrameFromPose(poseFromControl(ctx.thorax, control), contactQuality(control.pressure));
+    ctx.getExplainTracer().render(scene, beam, spec, phase, frame);
+    applyConsole(frame, settings, createConsoleState(0), display);
+    const view = analyzeView({
+      heart: ctx.heart, presetGeometry: ctx.flow.anatomy, thorax: ctx.thorax, control, beam, frame, display,
+      settings, heartPose: scene.heartPose, windowAttenuation: scene.physics.windowAttenuation,
+    });
+    return view.bestViewId === viewId ? view.score : 0;
+  };
 }
 
 /** Same apical footprint and long-axis family, even if view recognition was disabled during recording. */
@@ -205,6 +235,15 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
           vh.classifier({ apparatus: pose, motion: { pose, endDiastole } }),
         );
       }, 32, ctx.input.settings.sectorDeg >= 100);
+    }
+    if (req.focus === 'la' && (view.id === 'a4c' || view.id === 'a2c')) {
+      // the LA at its largest, just before the mitral valve opens, as the one-click LA trace measures it
+      const phase = (ctx.tables.timings.mitralOpenS - 0.004) / ctx.tables.rrS;
+      const pose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, phase));
+      control = focusLeftAtrium(control, ctx.heart, ctx.thorax, rodero?.vh ?? ctx.heart, view.id, () => rodero
+        ? rodero.vh.classifier({ apparatus: pose, motion: { pose, endDiastole: rodero.endDiastole } })
+        : (x, y, z, q) => classifyHeart(ctx.heart, pose, x, y, z, q), viewScoreAt(ctx, view.id, phase),
+      JSON.stringify(ctx.input.settings));
     }
     if (req.focus === 'mr' && ['plax', 'a4c', 'a3c', 'a5c'].includes(view.id)) {
       control = focusMitralRegurgitation(control, ctx.heart, ctx.thorax, ctx.tables, ctx.flow);
