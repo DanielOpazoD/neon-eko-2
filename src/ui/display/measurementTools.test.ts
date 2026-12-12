@@ -20,6 +20,7 @@ import {
   finalizePendingMeasurement,
   freeSlopePhtSpec,
   handleMeasurementToolClick,
+  mitralSlope,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
   slopeSeedPoint,
@@ -485,6 +486,65 @@ describe('measurement tools on the live image', () => {
       useSimStore.getState().setActiveMeasurement(null);
       useSimStore.getState().clearMeasurements();
     }
+  });
+
+  it('ignores a slope end that barely leaves the peak, keeping the peak point', () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('pw');
+    // +1.5 m/s at y = 300, 0 at y = 450: 0.01 m/s per pixel; E 0.8 m/s at y = 370
+    const pwHud = { ...spectralHud('pw', 'a4c'), gate: { structure: Structure.LvCavity, lineStructures: [] } } as unknown as SimOutput;
+    const seed = { x: 100, y: 370 };
+    const count = () => useSimStore.getState().measurements.length;
+    try {
+      st.setActiveMeasurement('mitral-dt');
+      const pend = { points: [seed] };
+      // 98 % of E, 20 ms later: extrapolated, a DT of about 1 s; nothing is saved and the seeded E stays
+      handleMeasurementToolClick({ x: 104, y: 371.6 }, 1, pwHud, pend, () => {});
+      assert.equal(count(), 0);
+      assert.deepEqual(pend.points, [seed]);
+      // 80 % of E is still too high on a mitral slope
+      handleMeasurementToolClick({ x: 110, y: 386 }, 1, pwHud, pend, () => {});
+      assert.equal(count(), 0);
+      assert.deepEqual(pend.points, [seed]);
+      // 40 % of E: the DT is saved
+      handleMeasurementToolClick({ x: 120, y: 418 }, 1, pwHud, pend, () => {});
+      assert.equal(useSimStore.getState().measurements.at(-1)?.measurementId, 'mitral-dt');
+
+      // an AR slope stays shallow over the whole diastole in a mild AR: 80 % of its Vmax still measures, 95 % does not
+      st.clearMeasurements();
+      st.setModality('cw');
+      const cwHud = { ...spectralHud('cw', 'a5c'), gate: { structure: Structure.Lvot, lineStructures: [Structure.AorticValve] } } as unknown as SimOutput;
+      st.setActiveMeasurement('ar-pht');
+      const peak = { x: 100, y: 310 }; // 1.4 m/s
+      const ar = { points: [peak] };
+      handleMeasurementToolClick({ x: 104, y: 317 }, 1, cwHud, ar, () => {});
+      assert.equal(count(), 0);
+      assert.deepEqual(ar.points, [peak]);
+      handleMeasurementToolClick({ x: 160, y: 338 }, 1, cwHud, ar, () => {});
+      assert.equal(useSimStore.getState().measurements.at(-1)?.measurementId, 'ar-pht');
+    } finally {
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().clearMeasurements();
+    }
+  });
+
+  it('holds a free slope to the mitral limit only on a mitral strip', () => {
+    const gate = (structure: number, lineStructures: number[] = []) =>
+      ({ gate: { structure, lineStructures } }) as unknown as SimOutput;
+    assert.equal(mitralSlope('mitral-dt', gate(Structure.Lvot), 'pw'), true);
+    assert.equal(mitralSlope('mitral-pht', gate(Structure.Lvot), 'cw'), true);
+    assert.equal(mitralSlope('ar-pht', gate(Structure.LvCavity), 'cw'), false);
+    assert.equal(mitralSlope(null, gate(Structure.LvCavity), 'pw'), true, 'a free PW slope at the mitral tips');
+    assert.equal(mitralSlope(null, gate(Structure.Lvot), 'pw'), false);
+    assert.equal(mitralSlope(null, gate(Structure.LvCavity, [Structure.LvCavity, Structure.LaCavity]), 'cw'), true);
+    assert.equal(
+      mitralSlope(null, gate(Structure.LvCavity, [Structure.LvCavity, Structure.AorticValve, Structure.LaCavity]), 'cw'),
+      false,
+      'an AR line that reaches the atrium stays aortic',
+    );
+    assert.equal(mitralSlope(null, { gate: null } as unknown as SimOutput, 'pw'), false);
   });
 
   it('records AV Vmax from a two-click AV VTI trace, so the sequence asks for nothing more', async () => {

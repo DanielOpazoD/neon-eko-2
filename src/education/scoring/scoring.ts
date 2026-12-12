@@ -3,6 +3,7 @@ import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { CaseDefinition } from '@/cases/schema';
 import { aggregateProtocolMeasurement } from '../multiBeat';
+import { biplaneVolume } from '../simpsonStudy';
 import { colorPisaAliasingVelocityMps, pisaRadiusCm } from '@/clinical/formulas';
 
 /**
@@ -103,6 +104,12 @@ export interface MeasurementScoreRow {
   points: number; // 0..100
   comment: string;
   /**
+   * The measurement the row scored, for «Ver trazado»: of a protocol item, the newest beat with a stored trace, the one
+   * the report's own row opens (else its latest); the free measurement that stood for it; null when unmeasured.
+   * Absent in exam results archived before it.
+   */
+  sourceId: string | null;
+  /**
    * Why a measured row lost points besides its error, in one line for the score table: its first invalid technique
    * finding, else its first warning (the cos θ of a misaligned beam), else a view too poor to measure on. An unmeasured
    * exam row says that a free measurement does not score, when one could have been this item.
@@ -129,6 +136,9 @@ export interface ExamScoringOptions extends MeasurementScoringOptions {
   impressionRequired?: boolean;
 }
 
+/** Volumes the report replaces with their A4C + A2C biplane value (`REPLACES` in reportSections). */
+const BIPLANE_IDS = new Set(['lv-edv-simpson', 'lv-esv-simpson', 'la-volume']);
+
 /**
  * Matching user measurement: by semantic id when the protocol panel was used (the last one taken
  * wins, as on a real machine); otherwise, when free measurements are scored, the closest free
@@ -140,10 +150,15 @@ function bestMatch(
   truth: MeasurementTruth,
   ms: Measurement[],
   freeMeasurements: boolean,
-): { measurement: Measurement; beatCount: number } | null {
+): { measurement: Measurement; beatCount: number; sourceId: string; biplane?: boolean } | null {
   const agg = aggregateProtocolMeasurement(ms, id);
   if (agg) {
-    if (!agg.isAveraged) return { measurement: agg.latest, beatCount: 1 };
+    const sourceId = (agg.beats.length ? agg.beats : [agg.latest]).findLast((b) => b.evidence)?.id ?? agg.latest.id;
+    // with A4C and A2C traced, the biplane volume the report shows stands for the parameter, whichever plane was last
+    const biplane = BIPLANE_IDS.has(id) ? biplaneVolume(ms, id) : null;
+    if (biplane)
+      return { measurement: { ...agg.latest, value: biplane.volumeMl }, beatCount: 1, sourceId, biplane: true };
+    if (!agg.isAveraged) return { measurement: agg.latest, beatCount: 1, sourceId };
     const viewScores = agg.beats
       .map((b) => b.viewScore)
       .filter((v): v is number => v !== null && Number.isFinite(v));
@@ -167,6 +182,7 @@ function bestMatch(
         technique: avgTech,
       },
       beatCount: agg.beatCount,
+      sourceId,
     };
   }
   if (!freeMeasurements) return null;
@@ -175,7 +191,7 @@ function bestMatch(
     if (!canStandFor(m, truth)) continue;
     if (!best || Math.abs(m.value - truth.value) < Math.abs(best.value - truth.value)) best = m;
   }
-  return best ? { measurement: best, beatCount: 1 } : null;
+  return best ? { measurement: best, beatCount: 1, sourceId: best.id } : null;
 }
 
 /** A free measurement that could be this item: its kind and units, taken in one of its modalities and views. */
@@ -217,6 +233,7 @@ export function scoreMeasurements(
         viewScore: null,
         technicallyValid: false,
         points: 0,
+        sourceId: null,
         // the exam only: practice before «Corregir» scores no free value either, but will
         note:
           !freeMeasurements && !freeMeasurementsPending && measurements.some((m) => canStandFor(m, t!))
@@ -230,7 +247,7 @@ export function scoreMeasurements(
       });
       continue;
     }
-    const { measurement: m, beatCount } = matched;
+    const { measurement: m, beatCount, sourceId, biplane } = matched;
     t = truthForMeasurement(req.measurementId, m, truth) ?? t; // a PISA radius, at the v_a it was imaged at
     const errorPct = (Math.abs(m.value - t.value) / t.value) * 100;
     // e′ is read to about 0.5 cm/s between observers: more than 12 % of a low e′ (4 cm/s on the HFrEF septum)
@@ -243,6 +260,7 @@ export function scoreMeasurements(
     if (beatCount >= 2) {
       comment += ` Promedio ASE (${beatCount} latidos).`;
     }
+    if (biplane) comment += ' Biplano.';
     let technicallyValid: boolean;
     let note: string | null = null;
     if (m.technique) {
@@ -275,6 +293,7 @@ export function scoreMeasurements(
       points: Math.round(points),
       comment,
       note,
+      sourceId,
     });
   }
   const total = rows.length

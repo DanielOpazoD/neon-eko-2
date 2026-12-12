@@ -490,10 +490,23 @@ export function ReportScreen() {
                 <tbody>
                   {summary.measurements.rows.map((r) => {
                     const c = scoreRowCells(r);
+                    // the trace the row scored, once its model value shows: the one that lost the points (θ, view)
+                    const traceId =
+                      showsScoredTruth(r, corrected) && r.sourceId && s.measurements.some((m) => m.id === r.sourceId && m.evidence)
+                        ? r.sourceId
+                        : null;
                     return (
                       <tr key={r.measurementId} data-score-row={r.measurementId}>
                         <td>
                           {r.label}
+                          {traceId && (
+                            <>
+                              {' '}
+                              <button type="button" className="ghost cr-trace-btn no-print" onClick={() => setReviewId(traceId)}>
+                                Ver trazado
+                              </button>
+                            </>
+                          )}
                           {c.note && <p className="small cr-note">{c.note}</p>}
                         </td>
                         <td>{c.measured}</td>

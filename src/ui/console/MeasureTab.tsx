@@ -5,6 +5,9 @@ import { formatCaptureCaption } from '@/app/studyCapture';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import { rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
 import { measuredMitralGradient, measuredDynamicLvot, aggregateProtocolMeasurement, deriveCalculations, lvotVtiForFlow, measuredRightAtrialPressure } from '@/education/report';
+import type { DerivedRow } from '@/education/report';
+import { reportSections } from '@/education/reportSections';
+import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import {
   MEASUREMENT_SPECS,
   type MeasurementTool,
@@ -1315,6 +1318,31 @@ function FreeToolsSection({
 }
 
 /** Dedicated «Capturas» worksheet: live derived KPIs + clickable measurement rows + copy/report actions. */
+/**
+ * The report's range pill on each derived value (a dilated LAVI, a high E/e′): the report's rows built without the
+ * measurements carry exactly these flags. A row the report drops (a beat average, a replaced single plane) has none.
+ */
+export function derivedRangeFlags(
+  derived: readonly DerivedRow[],
+  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
+  hideTruth: boolean,
+): Map<string, 'alto' | 'bajo' | null> {
+  return new Map(reportSections([], derived, truth, hideTruth).flatMap((sec) => sec.lines.map((l) => [l.id, l.flag])));
+}
+
+/** The derived values for «Copiar», one per line: «LAVI: 41 mL/m² (alto)». */
+export function derivedCopyText(
+  derived: readonly DerivedRow[],
+  flags: ReadonlyMap<string, 'alto' | 'bajo' | null>,
+): string {
+  return derived
+    .map((d) => {
+      const flag = flags.get(d.id);
+      return [`${d.label}: ${d.value}${flag ? ` (${flag})` : ''}`, d.qualityNote].filter(Boolean).join(' · ');
+    })
+    .join('\n');
+}
+
 function CapturasWorksheet({
   s,
   showView,
@@ -1341,6 +1369,7 @@ function CapturasWorksheet({
     () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView),
     [s.measurements, s.truth?.bsaM2, showView],
   );
+  const derivedFlags = useMemo(() => derivedRangeFlags(derived, s.truth, !showView), [derived, s.truth, showView]);
   const showAfTip = showIdentity && s.truth?.rhythm === 'atrial-fibrillation';
 
   if (!s.measurements.length && !s.captures.length) {
@@ -1430,7 +1459,10 @@ function CapturasWorksheet({
               <div key={d.id} className="derived-kpi" data-tip={`${d.formula} (${d.inputs})`}
                 aria-describedby={d.qualityNote ? `hoja-nota-${d.id}` : undefined}>
                 <span className="derived-kpi-label">{d.label}</span>
-                <span className="derived-kpi-val">{d.value}</span>
+                <span className="derived-kpi-val">
+                  {d.value}
+                  {derivedFlags.get(d.id) && <> <span className="pill warn">{derivedFlags.get(d.id)}</span></>}
+                </span>
               </div>
             ))}
           </div>
@@ -1445,7 +1477,7 @@ function CapturasWorksheet({
             displayedFrameId={displayedFrameId}
             cineWindow={cineWindow}
             onInspect={onInspect}
-            derivedText={derived.map((d) => [`${d.label}: ${d.value}`, d.qualityNote].filter(Boolean).join(' · ')).join('\n')}
+            derivedText={derivedCopyText(derived, derivedFlags)}
             onOpenReport={onOpenReport}
           />
         </Section>

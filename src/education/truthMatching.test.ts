@@ -7,6 +7,7 @@ import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { aggregateProtocolMeasurement } from './multiBeat';
 import { deriveCalculations } from './report';
+import { biplaneVolume } from './simpsonStudy';
 import { scoreMeasurements, truthForMeasurement } from './scoring/scoring';
 
 /** A measurement as the tools commit it: free (no protocol id) unless `measurementId` is given. */
@@ -212,5 +213,68 @@ describe('matching measurements with the model truth', () => {
     assert.equal(truth.value, 66);
     assert.equal(truth.units, 'cm/s');
     assert.equal(Math.round(((vp.value - truth.value) / truth.value) * 100), -15);
+  });
+});
+
+describe('scoring the Simpson and atrial volumes', () => {
+  /** A calibrated elliptical trace, as the volume tools commit it. */
+  const trace = (measurementId: string, view: 'a4c' | 'a2c', rxCm: number, ryCm: number, value: number): Measurement => {
+    const pxPerCm = 20;
+    return measurement({
+      id: `${measurementId}-${view}`, measurementId, kind: 'volume', value, units: 'mL', modality: '2d',
+      sourceViewId: view,
+      geometry: Array.from({ length: 48 }, (_, i) => {
+        const a = (i / 48) * Math.PI * 2;
+        return { x: 200 + rxCm * pxPerCm * Math.cos(a), y: 200 + ryCm * pxPerCm * Math.sin(a) };
+      }),
+      captureSector: { width: 400, height: 400, apexX: 200, apexY: 10, pxPerCm, depthCm: 16, sectorRad: 1.4, invertLR: false },
+    });
+  };
+
+  it('scores the biplane value the report shows, whichever plane was traced last', () => {
+    const base = loadCaseById('hfref-severe-mr');
+    const t = computeGroundTruth(base);
+    const ids = ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume'];
+    const caseDef: typeof base = { ...base, requiredMeasurements: ids.map((measurementId) => ({ measurementId, tolerancePct: 18 })) };
+    for (const id of ids) {
+      const four = trace(id, 'a4c', 2.6, 4.4, 274);
+      const two = trace(id, 'a2c', 2.2, 4.2, 240);
+      const bi = biplaneVolume([four, two], id)!.volumeMl;
+      for (const order of [[four, two], [two, four]]) {
+        const row = scoreMeasurements(caseDef, t, order).rows.find((r) => r.measurementId === id)!;
+        assert.equal(row.measured, bi, `${id}, ${order[1]!.sourceViewId} last`);
+        assert.match(row.comment, /Biplano\./);
+      }
+      // one plane still scores itself
+      const single = scoreMeasurements(caseDef, t, [two]).rows.find((r) => r.measurementId === id)!;
+      assert.equal(single.measured, 240);
+      assert.doesNotMatch(single.comment, /Biplano/);
+    }
+  });
+});
+
+describe('the measurement a score row scored', () => {
+  it('names it for «Ver trazado»: the newest traced beat of an item, the free value that stood for it, none unmeasured', () => {
+    const base = loadCaseById('normal-excellent-window');
+    const t = computeGroundTruth(base);
+    const caseDef: typeof base = {
+      ...base,
+      requiredMeasurements: ['lv-edd', 'mitral-e', 'tapse'].map((measurementId) => ({ measurementId, tolerancePct: 10 })),
+    };
+    const evidence = { png: 'data:image/jpeg;base64,AA==' } as Measurement['evidence'];
+    const edd = measurement({ id: 'edd', kind: 'linear', value: t.lv.eddCm, units: 'cm', modality: '2d', measurementId: 'lv-edd', evidence });
+    // three beats of E: the newest has no stored trace, so the row opens the one before, as the report's row does
+    const e = (id: string, beatIndex: number, traced: boolean) =>
+      measurement({ id, kind: 'velocity', value: t.mitral.ePeakMps, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex, ...(traced ? { evidence } : {}) });
+    const rows = scoreMeasurements(caseDef, t, [edd, e('e1', 1, true), e('e2', 2, true), e('e3', 3, false)]).rows;
+    const source = (id: string) => rows.find((r) => r.measurementId === id)?.sourceId;
+    assert.equal(source('lv-edd'), 'edd');
+    assert.equal(source('mitral-e'), 'e2');
+    assert.equal(source('tapse'), null);
+    // a free M-mode caliper matched to TAPSE
+    const free = measurement({ id: 'free', kind: 'linear', value: t.rightHeart.tapseCm, units: 'cm', modality: 'm-mode', sourceViewId: 'a4c' });
+    const matched = scoreMeasurements(caseDef, t, [free]).rows.find((r) => r.measurementId === 'tapse');
+    assert.equal(matched?.measured, t.rightHeart.tapseCm);
+    assert.equal(matched?.sourceId, 'free');
   });
 });

@@ -9,6 +9,7 @@ import { buildEducationalReport, deriveCalculations, type DerivedRow } from './r
 import {
   conclusionLine,
   esDecimal,
+  formatFlaggedReportValue,
   formatReportValue,
   reportFlag,
   reportHeadline,
@@ -103,13 +104,35 @@ describe('report numbers in clinical Spanish (spec 55)', () => {
       const line = reportSections([meas('ivc-diameter', v)], [], male, false)[0]!.lines[0]!;
       return [line.value, line.range, line.flag];
     };
-    // 2.14 cm prints as 2,1: no «alto» next to «≤ 2,1»
-    assert.deepEqual(ivc(2.14), ['2,1 cm', '≤ 2,1', null]);
+    // 2.14 cm is above 2,1: rounded to 2,1 it would hide its own «alto», so it keeps one more decimal
+    assert.deepEqual(ivc(2.14), ['2,14 cm', '≤ 2,1', 'alto']);
     assert.deepEqual(ivc(2.16), ['2,2 cm', '≤ 2,1', 'alto']);
-    // TAPSE 1.66 cm prints as 1,7: not «bajo» next to «≥ 1,7»
+    assert.deepEqual(ivc(2.1), ['2,1 cm', '≤ 2,1', null]);
+    // the bare formatter rounds blindly: TAPSE 1.66 cm prints as 1,7, a number that is not low
     assert.equal(reportFlag('tapse', 'male', formatReportValue(1.66, 'cm', 'tapse').shown), null);
     assert.equal(reportFlag('tapse', 'male', formatReportValue(1.64, 'cm', 'tapse').shown), 'bajo');
     assert.equal(reportFlag('lv-edd', 'male', 5.0), null);
+  });
+
+  it('adds a decimal when rounding would hide the value\'s own flag, so the number and the pill agree', () => {
+    const f = (id: string, v: number, age?: number) => {
+      const spec = getMeasurementSpec(id)!;
+      const r = formatFlaggedReportValue(v, spec.units, id, spec.kind, 'male', age);
+      return [r.text, r.flag];
+    };
+    // ASE 2025 limits for 74 years: septal e′ ≥ 6, lateral ≥ 7 cm/s
+    assert.deepEqual(f('e-prime-septal', 5.5, 74), ['5,5 cm/s', 'bajo']);
+    assert.deepEqual(f('e-prime-lateral', 6.93, 74), ['6,9 cm/s', 'bajo']);
+    // one more decimal still reads 6,0: two
+    assert.deepEqual(f('e-prime-septal', 5.96, 74), ['5,96 cm/s', 'bajo']);
+    assert.deepEqual(f('tapse', 1.66), ['1,66 cm', 'bajo']);
+    // a value that does not straddle its limit keeps the precision of spec 55
+    assert.deepEqual(f('e-prime-septal', 10.68, 74), ['11 cm/s', null]);
+    assert.deepEqual(f('e-prime-septal', 4.4, 74), ['4 cm/s', 'bajo']);
+    // in the sections: the pill is on the row
+    const line = reportSections([meas('e-prime-septal', 5.5)], [], { sex: 'male', ageYears: 74 }, false)[0]!
+      .lines[0]!;
+    assert.deepEqual([line.value, line.flag], ['5,5 cm/s', 'bajo']);
   });
 });
 

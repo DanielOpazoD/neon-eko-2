@@ -61,6 +61,33 @@ export function formatReportValue(
   return { text: esDecimal(fixed) + (units ? ' ' + units : ''), shown: Number(fixed) };
 }
 
+/**
+ * A protocol value as the report prints it, with its range flag. The flag is read on the shown number, and when the
+ * rounding hides the value's own flag (septal e′ 5.5 → «6 cm/s» against a limit of 6) up to two more decimals are
+ * printed, until the shown number carries the flag the value has: «5,5 cm/s · bajo».
+ */
+export function formatFlaggedReportValue(
+  value: number,
+  units: string,
+  id: string,
+  kind: MeasurementKind | undefined,
+  sex: Sex | null,
+  ageYears?: number,
+): { text: string; shown: number; flag: 'alto' | 'bajo' | null } {
+  if (!sex) return { ...formatReportValue(value, units, id, kind), flag: null };
+  const own = reportFlag(id, sex, value, ageYears);
+  const base = reportDecimals(units, kind, id);
+  let fixed = value.toFixed(base);
+  for (let extra = 1; extra <= 2 && reportFlag(id, sex, Number(fixed), ageYears) !== own; extra++)
+    fixed = value.toFixed(base + extra);
+  const shown = Number(fixed);
+  return {
+    text: esDecimal(fixed) + (units ? ' ' + units : ''),
+    shown,
+    flag: reportFlag(id, sex, shown, ageYears),
+  };
+}
+
 /** Only an abnormal value is flagged: a normal one keeps its range text and no pill. */
 export function reportFlag(
   id: string,
@@ -188,14 +215,14 @@ export function reportSections(
     // the current study's beat average; a parameter with no usable beat still shows its latest value
     const agg = aggregateProtocolMeasurement(measurements, id);
     const latest = agg?.latest ?? measurements.findLast((m) => m.measurementId === id)!;
-    const shown = formatReportValue(agg?.value ?? latest.value, latest.units, id, latest.kind);
+    const shown = formatFlaggedReportValue(agg?.value ?? latest.value, latest.units, id, latest.kind, sex, age);
     const line: ReportLine = {
       id,
       source: 'measurement',
       label: (spec?.label ?? latest.label) + (agg?.isAveraged ? ` (${agg.beatCount} lat.)` : ''),
       value: shown.text,
       range: sex ? rangeText(id, sex, age) : null,
-      flag: sex ? reportFlag(id, sex, shown.shown, age) : null,
+      flag: shown.flag,
       ...origin(latest),
       traceId: (agg?.beats ?? [latest]).findLast((m) => m.evidence)?.id ?? null,
       tip: null,
