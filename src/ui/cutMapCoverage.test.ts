@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { Rgb } from '@/simulator/anatomy/structurePalette';
+import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import {
+  ACCENT_RGB,
   boneShadow,
   boneShadowAt,
   CUT_AIR_SHADOW,
   CUT_AIR_SHADOW_RGB,
   CUT_MAP_CONTEXT,
+  CUT_MAP_FILL,
   CUT_MAP_RGB,
+  CUT_MAP_SHADOW_FILL,
   cutMapHoverText,
   CutMapPainter,
   nearestSampleLut,
@@ -286,4 +290,102 @@ test('in segment mode the context paints below every segment and the rest of the
     .map((id) => relativeLuminance(painted(id)));
   const mean = heart.reduce((a, b) => a + b, 0) / heart.length;
   assert.ok(mean > 0.085 && mean < 0.105, `heart mean Y ${mean.toFixed(3)}`);
+});
+
+/** The painter's loop before its flat colour tables (round 11): a reference for byte equality. */
+function paintReference(
+  lut: Int32Array,
+  width: number,
+  height: number,
+  rgba: Uint8ClampedArray,
+  structure: Uint8Array,
+  hovered: number | null,
+  shadow: Uint8Array | null,
+) {
+  const stride = width * 2;
+  const fill = (k: number) => (shadow && k >= 0 && shadow[k] ? CUT_MAP_SHADOW_FILL : CUT_MAP_FILL);
+  for (let y = 0; y < height; y++) {
+    let top = y * stride * 2;
+    let o = y * width * 4;
+    for (let x = 0; x < width; x++, top += 2, o += 4) {
+      const a = lut[top]!,
+        b = lut[top + 1]!,
+        c = lut[top + stride]!,
+        d = lut[top + stride + 1]!;
+      const alpha = Number(a >= 0) + Number(b >= 0) + Number(c >= 0) + Number(d >= 0);
+      rgba[o + 3] = alpha * 63.75;
+      if (!alpha) continue;
+      const ia = a < 0 ? -1 : structure[a] ?? 0,
+        ib = b < 0 ? -1 : structure[b] ?? 0,
+        ic = c < 0 ? -1 : structure[c] ?? 0,
+        id = d < 0 ? -1 : structure[d] ?? 0;
+      const mixed = ia !== ib || ia !== ic || ia !== id;
+      if (hovered !== null && mixed && (ia === hovered || ib === hovered || ic === hovered || id === hovered)) {
+        rgba.set(ACCENT_RGB, o);
+        continue;
+      }
+      const fa = fill(a),
+        fb = fill(b),
+        fc = fill(c),
+        fd = fill(d);
+      const ca = fa[ia],
+        cb = fb[ib],
+        cc = fc[ic],
+        cd = fd[id];
+      const blend = mixed || fa !== fb || fa !== fc || fa !== fd;
+      const lit = hovered !== null && ia === hovered;
+      for (let channel = 0; channel < 3; channel++) {
+        const v = blend
+          ? ((ca?.[channel] ?? 0) + (cb?.[channel] ?? 0) + (cc?.[channel] ?? 0) + (cd?.[channel] ?? 0)) / alpha
+          : ca![channel]!;
+        rgba[o + channel] = lit ? v + (255 - v) * 0.28 : v;
+      }
+    }
+  }
+}
+
+test('the painter draws byte for byte what its per-corner loop drew, over random sections, bone, hover and sizes', () => {
+  let seed = 7;
+  const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
+  let paints = 0;
+  for (const [lines, samples, deg, depthCm] of [
+    [64, 128, 90, 16],
+    [161, 320, 75, 18],
+    [33, 57, 100, 24],
+  ] as const) {
+    const geometry = { lines, samples, sectorRad: (deg * Math.PI) / 180, depthCm };
+    for (const [w, h] of [
+      [17, 13],
+      [245, 176],
+      [301, 233],
+    ] as const)
+      for (const invertLR of [false, true]) {
+        const m = computeSectorMapping({ ...geometry, elevationSamples: 1, focusCm: 0 }, w, h, invertLR);
+        const painter = new CutMapPainter(geometry, m);
+        const lut = nearestSampleLut(geometry, { ...m, width: w * 2, height: h * 2, apexX: m.apexX * 2, apexY: m.apexY * 2, pxPerCm: m.pxPerCm * 2 });
+        for (let trial = 0; trial < 4; trial++) {
+          // trial 3: section and bone arrays shorter than the polar frame (missing samples read as id 0, unshadowed)
+          const n = trial === 3 ? Math.floor((lines * samples) / 2) : lines * samples;
+          const section = new Uint8Array(n),
+            bone = new Uint8Array(n);
+          const palette = trial === 0 ? [0, CUT_AIR_SHADOW] : Array.from({ length: 6 }, () => Math.floor(rnd() * 256));
+          let id = palette[0]!;
+          for (let i = 0; i < n; i++) {
+            if (rnd() < 0.05) id = palette[Math.floor(rnd() * palette.length)]!;
+            section[i] = id;
+            bone[i] = rnd() < (trial % 2 ? 0.5 : 0.02) ? 1 : 0;
+          }
+          for (const hovered of [null, ...palette, 999])
+            for (const shadow of [bone, null]) {
+              const want = new Uint8ClampedArray(w * h * 4).fill(3),
+                got = new Uint8ClampedArray(w * h * 4).fill(3);
+              paintReference(lut, w, h, want, section, hovered, shadow);
+              painter.paint(got, section, hovered, shadow);
+              assert.deepEqual(got, want, `${lines}x${samples} ${w}x${h} invertLR ${invertLR} trial ${trial} hovered ${hovered}`);
+              paints++;
+            }
+        }
+      }
+  }
+  assert.ok(paints > 700);
 });

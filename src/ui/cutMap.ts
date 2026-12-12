@@ -307,7 +307,8 @@ const CONTINUOUS_FILL: Partial<Record<Structure, Structure>> = {
   [Structure.LeftSubclavian]: Structure.AorticRoot,
   [Structure.DescendingAorta]: Structure.AorticRoot,
 };
-const CUT_MAP_FILL = Array.from({ length: 256 }, (_, id) =>
+/** The map's fill per structure id; samples behind bone take `CUT_MAP_SHADOW_FILL`. */
+export const CUT_MAP_FILL: readonly Rgb[] = Array.from({ length: 256 }, (_, id) =>
   id === CUT_AIR_SHADOW
     ? CUT_AIR_SHADOW_RGB
     : CUT_MAP_RGB[CONTINUOUS_FILL[id as Structure] ?? id as Structure] ?? NONE_RGB,
@@ -323,7 +324,14 @@ export const dimBehindBone = (c: Rgb): Rgb => [
   Math.round(c[1] + (CUT_AIR_SHADOW_RGB[1] - c[1]) * BONE_SHADOW_DIM),
   Math.round(c[2] + (CUT_AIR_SHADOW_RGB[2] - c[2]) * BONE_SHADOW_DIM),
 ];
-const CUT_MAP_SHADOW_FILL = CUT_MAP_FILL.map((c, id) => (id === CUT_AIR_SHADOW ? c : dimBehindBone(c)));
+export const CUT_MAP_SHADOW_FILL: readonly Rgb[] = CUT_MAP_FILL.map((c, id) => (id === CUT_AIR_SHADOW ? c : dimBehindBone(c)));
+/** Both fills in one flat table for the painter's inner loop: RGB of id at [id * 3], behind bone at [(256 + id) * 3]. */
+const CUT_MAP_FLAT_FILL = new Float64Array(512 * 3);
+for (let id = 0; id < 256; id++)
+  for (let ch = 0; ch < 3; ch++) {
+    CUT_MAP_FLAT_FILL[id * 3 + ch] = CUT_MAP_FILL[id]![ch]!;
+    CUT_MAP_FLAT_FILL[(256 + id) * 3 + ch] = CUT_MAP_SHADOW_FILL[id]![ch]!;
+  }
 
 /** The drawing samples four positions per output pixel. A valve can cross a pixel
  * without covering its centre. Area averaging preserves that contribution without
@@ -355,7 +363,8 @@ export class CutMapPainter {
     const { width, height } = this.mapping;
     const stride = this.rasterWidth;
     const lut = this.coverage;
-    const fill = (k: number) => (shadow && k >= 0 && shadow[k] ? CUT_MAP_SHADOW_FILL : CUT_MAP_FILL);
+    const flat = CUT_MAP_FLAT_FILL;
+    const hovering = hovered !== null;
     for (let y = 0; y < height; y++) {
       let top = y * stride * 2;
       let o = y * width * 4;
@@ -364,7 +373,7 @@ export class CutMapPainter {
         const b = lut[top + 1]!;
         const c = lut[top + stride]!;
         const d = lut[top + stride + 1]!;
-        const alpha = Number(a >= 0) + Number(b >= 0) + Number(c >= 0) + Number(d >= 0);
+        const alpha = (a >= 0 ? 1 : 0) + (b >= 0 ? 1 : 0) + (c >= 0 ? 1 : 0) + (d >= 0 ? 1 : 0);
         rgba[o + 3] = alpha * 63.75;
         if (!alpha) continue;
         const ia = a < 0 ? -1 : structure[a] ?? 0;
@@ -372,27 +381,39 @@ export class CutMapPainter {
         const ic = c < 0 ? -1 : structure[c] ?? 0;
         const id = d < 0 ? -1 : structure[d] ?? 0;
         const mixed = ia !== ib || ia !== ic || ia !== id;
-        if (hovered !== null && mixed && (ia === hovered || ib === hovered || ic === hovered || id === hovered)) {
+        if (hovering && mixed && (ia === hovered || ib === hovered || ic === hovered || id === hovered)) {
           rgba[o] = ACCENT_RGB[0];
           rgba[o + 1] = ACCENT_RGB[1];
           rgba[o + 2] = ACCENT_RGB[2];
           continue;
         }
-        const fa = fill(a),
-          fb = fill(b),
-          fc = fill(c),
-          fd = fill(d);
-        const ca = fa[ia];
-        const cb = fb[ib];
-        const cc = fc[ic];
-        const cd = fd[id];
+        // offset into the bone-shadow half of the table; a sample outside the sector counts as unshadowed
+        const sa = shadow && a >= 0 && shadow[a] ? 256 : 0;
+        const sb = shadow && b >= 0 && shadow[b] ? 256 : 0;
+        const sc = shadow && c >= 0 && shadow[c] ? 256 : 0;
+        const sd = shadow && d >= 0 && shadow[d] ? 256 : 0;
+        const lit = hovering && ia === hovered;
         // the edge of a bone shadow inside one structure is averaged like the edge between two structures
-        const blend = mixed || fa !== fb || fa !== fc || fa !== fd;
-        const lit = hovered !== null && ia === hovered;
+        if (!mixed && sa === sb && sa === sc && sa === sd) {
+          // every corner inside the sector, one structure, one fill
+          const k = (sa + ia) * 3;
+          for (let channel = 0; channel < 3; channel++) {
+            const v = flat[k + channel]!;
+            rgba[o + channel] = lit ? v + (255 - v) * 0.28 : v;
+          }
+          continue;
+        }
+        const ka = ia < 0 ? -1 : (sa + ia) * 3;
+        const kb = ib < 0 ? -1 : (sb + ib) * 3;
+        const kc = ic < 0 ? -1 : (sc + ic) * 3;
+        const kd = id < 0 ? -1 : (sd + id) * 3;
         for (let channel = 0; channel < 3; channel++) {
-          const v = blend
-            ? ((ca?.[channel] ?? 0) + (cb?.[channel] ?? 0) + (cc?.[channel] ?? 0) + (cd?.[channel] ?? 0)) / alpha
-            : ca![channel]!;
+          const v =
+            ((ka < 0 ? 0 : flat[ka + channel]!) +
+              (kb < 0 ? 0 : flat[kb + channel]!) +
+              (kc < 0 ? 0 : flat[kc + channel]!) +
+              (kd < 0 ? 0 : flat[kd + channel]!)) /
+            alpha;
           rgba[o + channel] = lit ? v + (255 - v) * 0.28 : v;
         }
       }
