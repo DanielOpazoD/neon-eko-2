@@ -336,6 +336,9 @@
 }
 .display-wrap canvas.overlay {
   pointer-events: auto;
+  /* a finger drags calipers, the colour box, the Doppler cursor and the cine here instead of panning the page, as on
+     the torso and the dial; the page scrolls from the console */
+  touch-action: none;
 }
 .color-box-notice {
   position: absolute;
