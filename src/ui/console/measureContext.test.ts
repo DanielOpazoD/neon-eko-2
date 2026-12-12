@@ -969,7 +969,17 @@ describe('measurements offered on a frozen image and their sequence', () => {
     assert.equal(nextChainSpecId('mitral-a', 'pw', [taken('mitral-dt')], null), null);
     assert.equal(nextChainSpecId('mr-pisa-radius', 'color', [], 'a4c'), null, 'not in a sequence');
     assert.equal(nextChainSpecId('lvpwd', '2d', [], null), 'aortic-root', 'without the view (exam)');
-    assert.equal(nextChainSpecId('lvpwd', '2d', [], 'psax-pm'), 'lv-esd', 'the root is measured in PLAX');
-    assert.equal(nextChainSpecId('lvpwd', 'm-mode', [], null), 'lv-esd', 'the root is a 2D caliper');
+    const edTrio = [taken('ivsd'), taken('lv-edd'), taken('lvpwd')];
+    assert.equal(nextChainSpecId('lvpwd', '2d', edTrio, 'psax-pm'), 'lv-esd', 'the root is measured in PLAX');
+    assert.equal(nextChainSpecId('lvpwd', 'm-mode', edTrio, null), 'lv-esd', 'the root is a 2D caliper');
+  });
+
+  it('finishes the end-diastolic calipers before moving to end-systole', () => {
+    // the Normal case's required DTDVI chip: DTDVI > PPd > Ao root, then back to SIVd on the same frame
+    const onImage = [taken('lv-edd'), taken('lvpwd'), taken('aortic-root')];
+    assert.equal(nextChainSpecId('aortic-root', '2d', onImage, 'plax'), 'ivsd');
+    assert.equal(nextChainSpecId('ivsd', '2d', [...onImage, taken('ivsd')], 'plax'), 'lv-esd');
+    // M-mode has no root: PPd goes back to SIVd before DTSVI
+    assert.equal(nextChainSpecId('lvpwd', 'm-mode', [taken('lv-edd'), taken('lvpwd')], 'plax'), 'ivsd');
   });
 });

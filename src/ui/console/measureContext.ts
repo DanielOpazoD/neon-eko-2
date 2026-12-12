@@ -172,7 +172,10 @@ export function measuredOnImage(
 /**
  * The labelled measurement to arm after `specId` was taken: the next one of its sequence that fits the modality (and
  * the view, when the mode shows it) and is not among `onImage`, the measurements already on this image. Null puts the
- * tool down.
+ * tool down. When that next one is on another phase, an earlier member of the phase just measured comes first: the
+ * required DTDVI chip went DTDVI > PPd > Ao > DTSVI and left SIVd for another chip and another TD/TS jump (18 of 70
+ * case × view flows; with the step back chip clicks 124 -> 105, phase switches 142 -> 123). E/A/DT, Simpson and the
+ * Doppler pairs keep their order.
  */
 export function nextChainSpecId(
   specId: string,
@@ -183,11 +186,18 @@ export function nextChainSpecId(
   const chain = MEASURE_CHAINS.find((c) => c.includes(specId));
   if (!chain) return null;
   const taken = new Set(onImage.map((m) => m.measurementId));
-  for (const id of chain.slice(chain.indexOf(specId) + 1)) {
+  const open = (id: string) => {
     const spec = getMeasurementSpec(id);
-    if (spec && !taken.has(id) && fitsImage(spec, viewId, modality)) return id;
+    return spec !== undefined && !taken.has(id) && fitsImage(spec, viewId, modality);
+  };
+  const at = chain.indexOf(specId);
+  const next = chain.slice(at + 1).find(open) ?? null;
+  const phase = getMeasurementSpec(specId)?.phase;
+  if (next !== null && getMeasurementSpec(next)?.phase !== phase) {
+    const back = chain.slice(0, at).find((id) => open(id) && getMeasurementSpec(id)?.phase === phase);
+    if (back) return back;
   }
-  return null;
+  return next;
 }
 
 /**
