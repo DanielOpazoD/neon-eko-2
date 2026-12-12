@@ -6,6 +6,7 @@ import {
   chipLabel,
   computeMmodeDepthTicks,
   computeValueChipLayout,
+  cwFocusDiamond,
   geometryJoined,
   hitTestMeasurementChipDelete,
   orientationMarker,
@@ -54,6 +55,24 @@ describe('orientation marker on the sector', () => {
     assert.equal(ticks[0]!.major, false);
     assert.equal(ticks[0]!.label, undefined);
     assert.ok(Math.abs(majors[0]!.frac - 5 / 16) < 1e-6);
+  });
+});
+
+describe('CW focus marker', () => {
+  it('draws a diamond centred on the CW line at the depth the click set', () => {
+    const m = computeSectorMapping(polarSpecFor(DEFAULT_ACQUISITION, 'medium'), 791, 600, false);
+    const theta = 0.2;
+    const d = cwFocusDiamond(m, 12, theta);
+    const c = polarToPixel(m, 12, theta);
+    assert.equal(d.length, 4);
+    // opposite corners meet at the focus; one pair lies along the line, 5 px each side
+    assert.ok(Math.abs((d[0]!.x + d[2]!.x) / 2 - c.x) < 1e-9 && Math.abs((d[0]!.y + d[2]!.y) / 2 - c.y) < 1e-9);
+    assert.ok(Math.abs((d[1]!.x + d[3]!.x) / 2 - c.x) < 1e-9 && Math.abs((d[1]!.y + d[3]!.y) / 2 - c.y) < 1e-9);
+    const deeper = polarToPixel(m, 13, theta);
+    const along = (p: { x: number; y: number }): number =>
+      Math.abs((p.x - c.x) * (deeper.y - c.y) - (p.y - c.y) * (deeper.x - c.x)) / Math.hypot(deeper.x - c.x, deeper.y - c.y);
+    assert.ok(along(d[0]!) < 1e-9 && along(d[2]!) < 1e-9, 'the long axis follows the cursor line');
+    assert.ok(Math.abs(Math.hypot(d[0]!.x - c.x, d[0]!.y - c.y) - 5) < 1e-9);
   });
 });
 

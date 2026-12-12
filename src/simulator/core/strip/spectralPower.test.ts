@@ -470,3 +470,63 @@ test('TDI: the annular e′ of the normal case auto-measures at −20 dB within 
     assert.ok(Math.abs(low / full - 1) <= 0.03, `${target}: e′ ${full.toFixed(2)} → ${low.toFixed(2)} cm/s at −20 dB`);
   }
 });
+
+/**
+ * The severe AS jet on CW from A5C, the cursor aimed by the console's targeting, after 2.6 s: the column-peak p95 of the
+ * displayed strip in dB at 0 dB gain (the display spans 42 dB, white at +5: `displaySpectrum`) and the auto Vmax. `cwDepthCm` is the depth
+ * the click set on the CW line, `focusCm` the 2D focus, which CW mode does not show.
+ */
+function cwJet(focusCm: number, cwDepthCm?: number): { p95Db: number; vmaxMps: number } {
+  const asCase = loadCaseById('aortic-stenosis-severe');
+  const { heart, thorax } = buildCaseModels(asCase, REST_PATIENT);
+  const base: SimInput = {
+    ...baseInput(),
+    probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+    modality: '2d',
+    quality: 'low',
+    rendererBackend: 'procedural',
+    display: { width: 480, height: 380 },
+  };
+  base.settings = { ...base.settings, focusCm };
+  const core = new SimulatorCore(asCase, base);
+  try {
+    for (let i = 0; i < 18; i++) core.step(0.05);
+    const aim = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
+    assert.ok(aim?.kind === 'autoDopplerTarget' && aim.result.ok, 'the AS jet should be reachable from A5C');
+    core.setInput({
+      ...base,
+      modality: 'cw',
+      spectral: { ...spectralDefaultsFor('cw') },
+      cursorThetaRad: aim.result.thetaRad,
+      gateDepthCm: cwDepthCm ?? aim.result.rCm,
+    });
+    for (let i = 0; i < 52; i++) core.step(0.05);
+    const s = core.spectralStrip;
+    const peaks: number[] = [];
+    for (let c = 0; c < Math.min(s.cols, s.head); c++) {
+      let peak = -Infinity;
+      for (let b = 0; b < SPECTRAL_BINS; b++) peak = Math.max(peak, (s.display![c * SPECTRAL_BINS + b]! - 1) * 42 + 5);
+      peaks.push(peak);
+    }
+    peaks.sort((a, b) => a - b);
+    const trace = core.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
+    assert.ok(trace?.kind === 'autoTraceBeat' && trace.result.ok, JSON.stringify(trace));
+    return { p95Db: peaks[Math.floor(0.95 * peaks.length)]!, vmaxMps: trace.result.vmaxMps };
+  } finally {
+    core.dispose();
+  }
+}
+
+test('CW focuses at the depth set on its cursor, not at the hidden 2D focus', () => {
+  // With the 2D focus, the severe AS jet (cursor at 12 cm) drew a column-peak p95 of 0.6 dB with that focus at 3 cm and
+  // 7.5 dB at 12 cm, while the CW cursor depth changed nothing. At the cursor depth: 7.2 dB at any 2D focus; a click at
+  // 4 cm defocuses the jet to 2.5 dB. The Vmax reads 4.16–4.17 m/s throughout.
+  const shallow2d = cwJet(3);
+  const deep2d = cwJet(12);
+  assert.ok(Math.abs(shallow2d.p95Db - deep2d.p95Db) < 1, `2D focus 3 → 12 cm: ${shallow2d.p95Db} → ${deep2d.p95Db} dB`);
+  const near = cwJet(12, 4);
+  assert.ok(deep2d.p95Db - near.p95Db >= 3, `CW focus 12 → 4 cm: ${deep2d.p95Db} → ${near.p95Db} dB`);
+  for (const r of [shallow2d, near]) {
+    assert.ok(Math.abs(r.vmaxMps / deep2d.vmaxMps - 1) <= 0.02, `Vmax ${deep2d.vmaxMps} vs ${r.vmaxMps} m/s`);
+  }
+});

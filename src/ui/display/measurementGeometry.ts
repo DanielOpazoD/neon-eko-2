@@ -169,7 +169,9 @@ export function summarizeManualVti(
 
 /**
  * Whether the armed tool measures at `p` on this frame: the sector for the caliper and Simpson, its strip for the rest.
- * The caliper also measures on an M-mode trace, as on a scanner (LVIDd, IVSd, LA AP, IVC in M-mode).
+ * The caliper also measures on an M-mode trace, as on a scanner (LVIDd, IVSd, LA AP, IVC in M-mode). Spectral columns
+ * acquired before the last cursor or gate move stay on screen but are not measured: the measurement would be judged
+ * against the gate now in effect.
  */
 export function toolActsAt(
   tool: string,
@@ -177,7 +179,7 @@ export function toolActsAt(
   hud: Pick<SimOutput, 'sector' | 'strip'>,
 ): boolean {
   const strip = hud.strip;
-  const onStrip = strip.kind !== null && p.y >= strip.y;
+  const onStrip = strip.kind !== null && p.y >= strip.y && !stripColumnBeforeMove(strip, p.x);
   switch (tool) {
     case 'caliper':
       return p.y < hud.sector.height || (onStrip && strip.kind === 'm-mode');
@@ -202,6 +204,17 @@ function stripAgeS(strip: SimOutput['strip'], x: number): number {
   const col = Math.max(0, Math.min(strip.columns - 1, Math.round(((x - strip.x) / strip.width) * strip.columns)));
   const ageCols = (((strip.headColumn - col) % strip.columns) + strip.columns) % strip.columns;
   return ageCols * strip.secondsPerColumn;
+}
+
+/**
+ * Whether the strip at `x` was acquired before the cursor or gate took its position (`positionSinceS`): the time at `x`
+ * on the sweep, the newest column's centre at the head time (`ecgTimeAtX`), so the boundary falls on a column's edge.
+ */
+export function stripColumnBeforeMove(strip: SimOutput['strip'], x: number): boolean {
+  if (strip.positionSinceS === undefined || strip.headTimeS === undefined || !(strip.columns > 0)) return false;
+  const c = ((x - strip.x) / strip.width) * strip.columns;
+  const back = (((strip.headColumn - 0.5 - c) % strip.columns) + strip.columns) % strip.columns;
+  return strip.headTimeS - back * strip.secondsPerColumn < strip.positionSinceS;
 }
 
 /**

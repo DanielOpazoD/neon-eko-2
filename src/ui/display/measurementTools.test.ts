@@ -27,7 +27,7 @@ import {
 } from './measurementTools';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
-import { estimateStripBeatIndex, stripColumnPhase } from './measurementGeometry';
+import { estimateStripBeatIndex, stripColumnBeforeMove, stripColumnPhase } from './measurementGeometry';
 
 describe('measurement tools on the live image', () => {
   /** A PW frame: the sector above y = 200, the spectral strip below. */
@@ -96,6 +96,26 @@ describe('measurement tools on the live image', () => {
     assert.equal(toolActsAt('simpson', { x: 50, y: 300 }, mmode), false);
     assert.equal(toolActsAt('time', { x: 50, y: 300 }, hud), true);
     assert.equal(toolActsAt('none', { x: 50, y: 300 }, hud), false);
+  });
+
+  it('does not measure the spectral columns acquired before the last cursor or gate move', () => {
+    // 100 columns of 10 ms, the newest (column 79) centred at 10.0 s; the gate moved at 9.705 s, the left edge of column
+    // 50: columns 50–79 are at the new gate
+    const strip = {
+      kind: 'spectral', x: 0, y: 210, width: 100, height: 150, columns: 100, headColumn: 80, secondsPerColumn: 0.01,
+      headTimeS: 10, positionSinceS: 9.705,
+    };
+    const hud = { ...pwFrame(true), strip } as unknown as SimOutput;
+    for (const tool of ['velocity', 'vti', 'auto-vti', 'slope', 'time']) {
+      assert.equal(toolActsAt(tool, { x: 79.5, y: 300 }, hud), true, `${tool}: the newest column`);
+      assert.equal(toolActsAt(tool, { x: 50.2, y: 300 }, hud), true, `${tool}: the first column at the new gate`);
+      assert.equal(toolActsAt(tool, { x: 49.8, y: 300 }, hud), false, `${tool}: the last column before the move`);
+      assert.equal(toolActsAt(tool, { x: 90, y: 300 }, hud), false, `${tool}: the previous sweep, behind the head`);
+    }
+    // without a move every column is measured, as before
+    const unmoved = { ...strip, positionSinceS: undefined };
+    assert.equal(stripColumnBeforeMove(unmoved as SimOutput['strip'], 10), false);
+    assert.equal(toolActsAt('velocity', { x: 10, y: 300 }, { ...hud, strip: unmoved } as unknown as SimOutput), true);
   });
 
   it('freezes the live image on a click where the tool would measure, and measures nothing yet', () => {

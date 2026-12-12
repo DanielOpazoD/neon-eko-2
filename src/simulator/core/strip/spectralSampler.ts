@@ -66,6 +66,18 @@ const TDI_TISSUE_POWER = 1000;
  */
 const TDI_DISPLAY_POWER = 12 / TDI_TISSUE_POWER;
 
+/**
+ * Transmit focus of a spectral column (cm). CW focuses at the depth set on its cursor (the click on the CW line, or the
+ * auto-aim's target), as a console's steerable CW cursor does and as the output model already assumes
+ * (`acousticOutputModes`); it used to take the 2D focus, which CW mode does not show: on the severe AS jet (CW cursor at
+ * 12 cm) the column-peak p95 then ran from 0.6 dB with the 2D focus at 3 cm to 7.5 dB at 12 cm; at the cursor depth it
+ * is 7.2 dB at any 2D focus, and a click at 4 cm defocuses it to 2.5 dB. PW and TDI keep the 2D focus for now: moving
+ * theirs to the gate shifts the auto-measured restrictive mitral DT and low-power TDI e′, which would need retuning.
+ */
+export function spectralFocusCm(inp: Pick<StripCtx['input'], 'modality' | 'gateDepthCm'>, spec: PolarFrameSpec): number {
+  return inp.modality === 'cw' ? Math.max(1, Math.min(spec.depthCm, inp.gateDepthCm)) : spec.focusCm;
+}
+
 export interface GateFlowCache {
   ejection?: GateInfo['pwEjection'];
   key: string;
@@ -111,7 +123,7 @@ export function sampleSpectralColumn(
   const inp = ctx.input;
   const hf = ctx.heart.frame;
   const f0MHz = inp.settings.frequencyMHz;
-  const focusCm = spec.focusCm;
+  const focusCm = spectralFocusCm(inp, spec);
   const isTdi = inp.modality === 'tdi';
   const isCw = inp.modality === 'cw';
   // the console's Doppler power on every echo of the column, not on the receiver noise (decision 361): 1 at full power
