@@ -8,7 +8,7 @@ import type { Measurement } from '@/simulator/measurements/types';
 import { aggregateProtocolMeasurement } from './multiBeat';
 import { deriveCalculations } from './report';
 import { biplaneVolume } from './simpsonStudy';
-import { scoreMeasurements, truthForMeasurement } from './scoring/scoring';
+import { scoreMeasurements, truthForMeasurement, type MeasurementScoreRow } from './scoring/scoring';
 
 /** A measurement as the tools commit it: free (no protocol id) unless `measurementId` is given. */
 function measurement(
@@ -299,5 +299,13 @@ describe('the measurement a score row scored', () => {
     const matched = scoreMeasurements(caseDef, t, [free]).rows.find((r) => r.measurementId === 'tapse');
     assert.equal(matched?.measured, t.rightHeart.tapseCm);
     assert.equal(matched?.sourceId, 'free');
+  });
+
+  it('types a row archived before it, which has none (checked by tsc)', () => {
+    const archived: MeasurementScoreRow = {
+      measurementId: 'tapse', label: 'TAPSE', truth: 2, units: 'cm', measured: 2, errorPct: 0, tolerancePct: 10,
+      viewScore: 90, technicallyValid: true, points: 100, comment: 'Dentro de tolerancia.', note: null,
+    };
+    assert.equal(archived.sourceId, undefined);
   });
 });

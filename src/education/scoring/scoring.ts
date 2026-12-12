@@ -108,7 +108,7 @@ export interface MeasurementScoreRow {
    * the report's own row opens (else its latest); the free measurement that stood for it; null when unmeasured.
    * Absent in exam results archived before it.
    */
-  sourceId: string | null;
+  sourceId?: string | null;
   /**
    * Why a measured row lost points besides its error, in one line for the score table: its first invalid technique
    * finding, else its first warning (the cos θ of a misaligned beam), else a view too poor to measure on. An unmeasured
