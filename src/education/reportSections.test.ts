@@ -250,6 +250,11 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
     // severe AS without MR read 6 mL, 8 %
     assert.deepEqual(volumetric(study()), []);
     assert.deepEqual(volumetric(study(mrVmax(), meas('ar-pht', 185, { modality: 'cw' }))), []);
+    assert.deepEqual(volumetric(study(mrVmax(), meas('ar-vena-contracta', 0.6, { modality: 'color' }))), []);
+    // a «VC IAo» graded invalid (no aortic neck seen, a stray chip on the MR jet) assesses no AR
+    const strayVc = meas('ar-vena-contracta', 0.5, { modality: 'color', technique: { score: 0, findings: [
+      { code: 'placement', level: 'invalid' as const, message: 'no aortic neck' }] } });
+    assert.equal(volumetric(study(mrVmax(), strayVc)).length, 2);
     assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
     // a manual PW before the SAM, without any CW: the HOCM read 31 % against a model 16 %
     const beforeSam = study(mrVmax()).map((m) =>
