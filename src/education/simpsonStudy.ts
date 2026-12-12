@@ -92,8 +92,8 @@ export function lvSimpsonStudy(measurements: readonly Measurement[]) {
   return { a4c, a2c, single, started: lastView !== null, edBiplane, esBiplane, biplane, poseNote };
 }
 
-/** Latest contours for one phase. The atrial workflow also supports earlier calibrated traces. */
-export function biplaneVolume(measurements: readonly Measurement[], id: string): BiplaneVolume | null {
+/** The latest A4C and A2C trace of one volume, the planes its biplane value combines. */
+export function biplanePlanes(measurements: readonly Measurement[], id: string): PhaseTraces {
   const traces: PhaseTraces = { a4c: null, a2c: null };
   const lv = id === 'lv-edv-simpson' || id === 'lv-esv-simpson';
   for (const m of measurements) {
@@ -101,7 +101,12 @@ export function biplaneVolume(measurements: readonly Measurement[], id: string):
     if (m.measurementId !== id || (m.sourceViewId !== 'a4c' && m.sourceViewId !== 'a2c')) continue;
     if (lv || (m.captureSector && m.geometry.length >= 5)) traces[m.sourceViewId] = m;
   }
-  return combineContours(traces);
+  return traces;
+}
+
+/** Latest contours for one phase. The atrial workflow also supports earlier calibrated traces. */
+export function biplaneVolume(measurements: readonly Measurement[], id: string): BiplaneVolume | null {
+  return combineContours(biplanePlanes(measurements, id));
 }
 
 /** EKO's existing 10% teaching threshold, applied independently to each phase. */

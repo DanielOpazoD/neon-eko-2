@@ -3,7 +3,7 @@ import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { CaseDefinition } from '@/cases/schema';
 import { aggregateProtocolMeasurement } from '../multiBeat';
-import { biplaneVolume } from '../simpsonStudy';
+import { biplanePlanes, biplaneVolume } from '../simpsonStudy';
 import { colorPisaAliasingVelocityMps, pisaRadiusCm } from '@/clinical/formulas';
 
 /**
@@ -140,6 +140,26 @@ export interface ExamScoringOptions extends MeasurementScoringOptions {
 const BIPLANE_IDS = new Set(['lv-edv-simpson', 'lv-esv-simpson', 'la-volume']);
 
 /**
+ * The technique and view of a biplane volume: its worse plane. Scored with the last plane's alone, a foreshortened A4C
+ * went into the number without penalty when A2C was traced after it, and was penalised when traced last.
+ */
+function biplaneQuality(ms: Measurement[], id: string): Pick<Measurement, 'technique' | 'viewScore'> {
+  const planes = Object.values(biplanePlanes(ms, id)).filter((m): m is Measurement => m !== null);
+  const techs = planes.map((m) => m.technique).filter((tq): tq is NonNullable<Measurement['technique']> => Boolean(tq));
+  const findings = techs.flatMap((tq) => tq.findings).filter((f) => f.level !== 'ok');
+  const viewScores = planes.map((m) => m.viewScore).filter((v): v is number => v !== null && Number.isFinite(v));
+  return {
+    technique: techs.length
+      ? {
+          score: Math.min(...techs.map((tq) => tq.score)),
+          findings: findings.filter((f, i) => findings.findIndex((g) => g.message === f.message) === i),
+        }
+      : null,
+    viewScore: viewScores.length ? Math.min(...viewScores) : null,
+  };
+}
+
+/**
  * Matching user measurement: by semantic id when the protocol panel was used (the last one taken
  * wins, as on a real machine); otherwise, when free measurements are scored, the closest free
  * measurement that can be this one: the same kind and units, taken in one of its modalities. By kind
@@ -157,7 +177,7 @@ function bestMatch(
     // with A4C and A2C traced, the biplane volume the report shows stands for the parameter, whichever plane was last
     const biplane = BIPLANE_IDS.has(id) ? biplaneVolume(ms, id) : null;
     if (biplane)
-      return { measurement: { ...agg.latest, value: biplane.volumeMl }, beatCount: 1, sourceId, biplane: true };
+      return { measurement: { ...agg.latest, ...biplaneQuality(ms, id), value: biplane.volumeMl }, beatCount: 1, sourceId, biplane: true };
     if (!agg.isAveraged) return { measurement: agg.latest, beatCount: 1, sourceId };
     const viewScores = agg.beats
       .map((b) => b.viewScore)

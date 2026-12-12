@@ -251,6 +251,29 @@ describe('scoring the Simpson and atrial volumes', () => {
       assert.doesNotMatch(single.comment, /Biplano/);
     }
   });
+
+  it('scores a biplane volume with its worse plane, whichever was traced last', () => {
+    const base = loadCaseById('hfref-severe-mr');
+    const t = computeGroundTruth(base);
+    const ids = ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume'];
+    // a tolerance wide enough that the points are the technique's alone
+    const caseDef: typeof base = { ...base, requiredMeasurements: ids.map((measurementId) => ({ measurementId, tolerancePct: 1000 })) };
+    const invalid = { code: 'foreshortening', level: 'invalid' as const, message: 'Ápex acortado.' };
+    for (const id of ids) {
+      const four = { ...trace(id, 'a4c', 2.6, 4.4, 274), technique: { score: 0.3, findings: [invalid] }, viewScore: 60 };
+      const two = { ...trace(id, 'a2c', 2.2, 4.2, 240), technique: { score: 1, findings: [] }, viewScore: 90 };
+      // the same row in either order, but for the trace «Ver trazado» opens (the latest)
+      const [a, b] = [[four, two], [two, four]].map((order) => {
+        const { sourceId: _, ...row } = scoreMeasurements(caseDef, t, order).rows.find((r) => r.measurementId === id)!;
+        return row;
+      });
+      assert.deepEqual(a, b, id);
+      assert.equal(a!.points, 30, id);
+      assert.equal(a!.technicallyValid, false, id);
+      assert.equal(a!.viewScore, 60, id);
+      assert.equal(a!.note, invalid.message, id);
+    }
+  });
 });
 
 describe('the measurement a score row scored', () => {
