@@ -396,7 +396,10 @@ export class CutMapPainter {
 /**
  * Structures the image pills name and the cut map does not: the LV wall subdivisions, which the map fills as one
  * myocardium (`CONTINUOUS_FILL`), so a name marked a boundary it does not draw («pared lateral» on the PLAX
- * inferolateral wall), and context outside the chambers. The hover line and the segment layer still name them.
+ * inferolateral wall), and context outside the chambers. The pericardium too: its line is 1–2 px wide, so its long
+ * name lay over the wall or the cavity beside it (4% of the «Pericardio» box over the pericardium, the next worst name
+ * «Pared VD» 17%; frozen, 10 cases × 13 views at 245 × 176), and the map already draws it bright. The hover line and
+ * the segment layer still name them.
  */
 const UNNAMED_ON_MAP = new Set<Structure>([
   Structure.LvWallLateral,
@@ -404,6 +407,7 @@ const UNNAMED_ON_MAP = new Set<Structure>([
   Structure.LvWallInferior,
   Structure.Diaphragm,
   Structure.LaAppendage,
+  Structure.Pericardium,
 ]);
 
 /** The name the cut map writes over a structure: the image pill's short name, or none. */
@@ -437,13 +441,12 @@ const NAMED_FIRST = new Set<Structure>([
 /**
  * The order in which the cut map names its regions (lower first; `placeLabels` breaks ties by size): the chambers, then
  * the outflow tracts, great vessels and effusion, then the walls, apex, valves, papillary muscles and the other named
- * structures, then the pericardium, and the liver last. On the narrow map a large liver or a long «Pericardio» took the
+ * structures, and the liver last. On the narrow map a large liver or a long «Pericardio» (no longer named) took the
  * place of the chamber the view is about («VI» in PSAX-MV, «VD» in subcostal 4C, «Ápex» in A2C), and in the tamponade
  * mitral short axis, taken from the PLAX space, the effusion, the IVC and the descending aorta took the systolic LV's.
  */
 export function cutMapLabelRank(id: Structure): number {
-  if (id === Structure.Liver) return 4;
-  if (id === Structure.Pericardium) return 3;
+  if (id === Structure.Liver) return 3;
   if (CHAMBERS.has(id)) return 0;
   return NAMED_FIRST.has(id) ? 1 : 2;
 }

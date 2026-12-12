@@ -58,13 +58,14 @@ const CONTEXT = [
   Structure.LeftCommonCarotid,
   Structure.LeftSubclavian,
 ];
-/** Named on the image pills but not on the map, which fills the LV walls as one myocardium. */
+/** Named on the image pills but not on the map, which fills the LV walls as one myocardium and draws the pericardium bright. */
 const UNNAMED_ON_MAP = [
   Structure.LvWallLateral,
   Structure.LvWallAnterior,
   Structure.LvWallInferior,
   Structure.Diaphragm,
   Structure.LaAppendage,
+  Structure.Pericardium,
 ];
 
 test('the cut map writes the image pills\' short names and leaves the wall subdivisions and context unnamed', () => {
@@ -181,7 +182,7 @@ const MAIN = new Set<number>([
   Structure.LvApex, Structure.PericardialEffusion,
 ]);
 
-test('the chambers are named before the wall, the pericardium and the liver on the narrow map', () => {
+test('the chambers are named before the wall and the liver on the narrow map', () => {
   let wanted = 0,
     named = 0;
   for (const caseId of ['normal-excellent-window', 'pericardial-effusion-tamponade']) {
