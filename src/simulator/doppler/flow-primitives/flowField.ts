@@ -104,6 +104,12 @@ export interface FlowFieldParams {
   atrialBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
   /** Snapshot belonging to the same immutable beat as the other derived flow parameters. */
   flowPeaks: FlowPeaks;
+  /**
+   * Peaks of the nominal (expiration-hold) beat, set only when this beat's tables differ from it (free breathing, chained
+   * AF beats). The pulmonary and caval venous D waves are read against them, so they carry the beat's own inflow: its
+   * respiratory factor on mitral and tricuspid E (decision 108), which their own peaks cancelled.
+   */
+  venousReferencePeaks?: FlowPeaks;
   heart: HeartModel;
   thorax: ThoraxModel;
   lvotAreaCm2: number;

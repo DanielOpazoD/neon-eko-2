@@ -36,8 +36,9 @@ export function samplePulmonaryVeins(
   // S: during ventricular systole (annular descent pulls blood into the LA; reverses in severe MR)
   const uS = (t - tm.ejectionStartS + 0.03) / (tm.ejectionEndS - tm.ejectionStartS + 0.08);
   const sWave = uS > 0 && uS < 1 ? Math.pow(Math.sin(Math.PI * uS), 0.9) : 0;
-  // D: mirrors the mitral E wave (conduit), Ar: atrial contraction reversal
-  const qmvMax = p.flowPeaks.mitral;
+  // D: mirrors the mitral E wave (conduit), read against the nominal beat's peak so it keeps this beat's respiratory
+  // variation, in phase with mitral E; Ar: atrial contraction reversal
+  const qmvMax = (p.venousReferencePeaks ?? p.flowPeaks).mitral;
   const inE = t > tm.mitralOpenS && t < tm.mitralOpenS + tm.eAccelS + tm.eDecelS + 0.02;
   const dWave = inE ? sampleTable(tables.mitralFlowMlps, phase) / qmvMax : 0;
   const inA = tm.hasAWave && t > tm.aStartS && t < tm.aEndS + 0.03;

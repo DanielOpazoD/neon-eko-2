@@ -52,7 +52,15 @@ import {
 } from './strip/stripPainter';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
-import { buildFlowParams } from '@/simulator/doppler/flow-primitives/flowField';
+import { buildFlowParams, type FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
+import { cavalVenousVelocityMps } from '@/simulator/doppler/flow-primitives/systemicVeins';
+import { samplePulmonaryVeins } from '@/simulator/doppler/flow-primitives/pulmonaryVeinsFlow';
+import type { FlowSample } from '@/simulator/doppler/flow-primitives/jetProfiles';
+import { cycleStateAt, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
+import { computeHeartPose } from '@/simulator/anatomy/heartPose';
+import { atrialScale } from '@/simulator/anatomy/classify/atria';
+import { heartAnchors } from '@/simulator/anatomy/heartModel';
+import { pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
 import type { SimInput } from './protocol';
 
 function baseInput(overrides: Partial<SimInput> = {}): SimInput {
@@ -1024,12 +1032,105 @@ describe('Walking the spectral cursor and gate', () => {
   });
 });
 
+/** Caval and pulmonary venous D peaks (m/s) of the tamponade case in an expiration hold, before round 10. */
+const CAVAL_D_EXPIRATION = 0.13565058822897683;
+const PV_D_EXPIRATION = 0.4681437025044251;
+
 describe('Spectral strips in free breathing', () => {
   const breathing = {
     position: 'left-lateral',
     respiration: 'free-breathing',
     headElevationDeg: 0,
   } as const;
+
+  /**
+   * Per beat of `seconds` of the tamponade case at `respiration`: the peaks of tricuspid and mitral E inflow (mL/s), of
+   * the caval/hepatic antegrade D wave and of the pulmonary venous D wave on the axis of the left superior vein (m/s),
+   * each read on the beat's own tables and flow, as the strip samples them.
+   */
+  function venousDPeaks(respiration: 'free-breathing' | 'expiration', seconds: number) {
+    const caseDef = loadCaseById('pericardial-effusion-tamponade');
+    const core = new SimulatorCore(
+      caseDef,
+      baseInput({ modality: '2d', patient: { ...breathing, respiration }, display: { width: 96, height: 96 } }),
+    );
+    const internals = core as unknown as { flow: FlowFieldParams; tablesVersion: number };
+    const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    const seg = new Float64Array(6);
+    const beats: Array<{ tvE: number; mvE: number; cavalD: number; pvD: number }> = [];
+    let version = -1;
+    try {
+      for (let t = 0; t < seconds; t += 0.05) {
+        core.step(0.05);
+        if (internals.tablesVersion === version) continue;
+        version = internals.tablesVersion;
+        const { heart, tables } = core.models;
+        const flow = internals.flow;
+        const tm = tables.timings;
+        const pv = flow.pulmonaryVeins;
+        const A = heartAnchors(heart);
+        const beat = { tvE: 0, mvE: 0, cavalD: 0, pvD: 0 };
+        for (let i = 0; i < 240; i++) {
+          const phase = (i + 0.5) / 240;
+          const ts = phase * tables.rrS;
+          if (ts < tm.mitralOpenS - 0.03 || ts > (tm.hasAWave ? tm.aStartS : tables.rrS)) continue;
+          beat.tvE = Math.max(beat.tvE, sampleTable(tables.tricuspidFlowMlps, phase));
+          beat.mvE = Math.max(beat.mvE, sampleTable(tables.mitralFlowMlps, phase));
+          const hp = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
+          if (ts > tm.pulmonaryCloseS + 0.07) beat.cavalD = Math.max(beat.cavalD, cavalVenousVelocityMps(flow, tables, hp, phase));
+          const zTop = pv.laCenter.z - pv.laR.z;
+          const zBottom = hp.zAnn + 0.25;
+          const bo = atrialScale(hp.laBooster, pv.laReservoir, hp.state.contraction);
+          pulmonaryVeinSegment(1, pv.laCenter, pv.laR, bo, 0.5 * (zTop + zBottom), 0.5 * (zBottom - zTop), seg, {
+            nx: A.laPostN.x,
+            ny: A.laPostN.y,
+            nz: A.laPostN.z,
+            d: A.laPostD,
+          });
+          fs.vx = fs.vy = fs.vz = fs.dispersion = fs.present = 0;
+          const mid = [0, 1, 2].map((k) => 0.5 * (seg[k]! + seg[k + 3]!));
+          samplePulmonaryVeins(flow, tables, hp, phase, mid[0]!, mid[1]!, mid[2]!, fs);
+          beat.pvD = Math.max(beat.pvD, Math.hypot(fs.vx, fs.vy, fs.vz));
+        }
+        beats.push(beat);
+      }
+    } finally {
+      core.dispose();
+    }
+    return beats;
+  }
+  const variation = (a: number[]): number => (Math.max(...a) - Math.min(...a)) / Math.max(...a);
+  const correlation = (a: number[], b: number[]): number => {
+    const ma = a.reduce((s, x) => s + x, 0) / a.length;
+    const mb = b.reduce((s, x) => s + x, 0) / b.length;
+    let ab = 0, aa = 0, bb = 0;
+    a.forEach((x, i) => {
+      ab += (x - ma) * (b[i]! - mb);
+      aa += (x - ma) ** 2;
+      bb += (b[i]! - mb) ** 2;
+    });
+    return ab / Math.sqrt(aa * bb);
+  };
+
+  it('carries each beat\'s respiratory inflow into the hepatic and pulmonary venous D waves (tamponade)', () => {
+    // The D waves were read against each beat's own inflow peak, which cancelled the beat's respiratory factor on E
+    // (decision 108): with tricuspid E swinging 41 % the hepatic D varied 12 %, the pulmonary venous D not at all. ASE
+    // 2013 (pericardial): inspiratory rise of hepatic forward flow, pulmonary venous D in phase with mitral E.
+    const beats = venousDPeaks('free-breathing', 12.6);
+    assert.ok(beats.length >= 18, `${beats.length} beats over three breaths`);
+    const cavalD = beats.map((b) => b.cavalD);
+    const pvD = beats.map((b) => b.pvD);
+    assert.ok(variation(cavalD) >= 0.3, `hepatic D varies ${(100 * variation(cavalD)).toFixed(0)} %`);
+    assert.ok(correlation(cavalD, beats.map((b) => b.tvE)) > 0.9, 'hepatic D follows tricuspid E');
+    assert.ok(variation(pvD) >= 0.25, `pulmonary venous D varies ${(100 * variation(pvD)).toFixed(0)} %`);
+    assert.ok(correlation(pvD, beats.map((b) => b.mvE)) > 0.9, 'pulmonary venous D follows mitral E');
+  });
+
+  it('keeps the venous D waves of an expiration hold as they were', () => {
+    const beats = venousDPeaks('expiration', 1.2);
+    // the same nominal beat every time, its peaks those before the D waves followed the beat's inflow
+    for (const b of beats) assert.deepEqual([b.cavalD, b.pvD], [CAVAL_D_EXPIRATION, PV_D_EXPIRATION]);
+  });
 
   it('acquires each column in the thorax the 2D images at that instant', () => {
     const caseDef = loadCaseById('normal-excellent-window');
