@@ -47,7 +47,7 @@ import {
 import { frameSizeForBox } from './display/frameSize';
 import { pendingAcquisitionKey } from './display/measurementPlacement';
 import { pendingSession } from './display/pendingSession';
-import { isCompatMouseEvent, isTouchLikePointer, touchHitRadiusPx } from './display/pointerInput';
+import { isCompatMouseEvent, isTouchLikePointer, tapCount, touchHitRadiusPx } from './display/pointerInput';
 import {
   commitReviewLasso,
   identifyReviewMarker,
@@ -114,6 +114,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   /** the finger or pen pressed on the image (pointer path), and when its last press or lift was handled */
   const touchPointerRef = useRef<number | null>(null);
   const lastTouchAtRef = useRef<number | null>(null);
+  /** the last finger or pen tap (CSS px), for the double tap that finishes a trace */
+  const lastTapRef = useRef<{ t: number; x: number; y: number } | null>(null);
   const reviewMode = useSimStore((s) => s.ui.reviewMode);
   const reviewTool = useSimStore((s) => s.ui.reviewTool);
   const frozen = useSimStore((s) => s.frozen);
@@ -341,8 +343,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   }, []);
 
   /**
-   * A press on the image. `detail` is the click count (2 finishes a trace with the mouse; a finger always passes 1 and
-   * finishes with «Finalizar» or Enter); `hitRadiusPx` widens the caliper-vertex and colour-box grab for a finger.
+   * A press on the image. `detail` is the click count (2 finishes a trace: a mouse double click or a finger double tap);
+   * `hitRadiusPx` widens the caliper-vertex and colour-box grab for a finger.
    */
   const onPress = (e: React.MouseEvent, detail: number, hitRadiusPx?: number) => {
     const hud = lastOutRef.current;
@@ -844,7 +846,11 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     lastTouchAtRef.current = performance.now();
     const r = e.currentTarget.getBoundingClientRect();
     const frameFromCss = (lastOutRef.current?.width ?? r.width) / (r.width || 1);
-    onPress(e, 1, touchHitRadiusPx(e.pointerType, frameFromCss));
+    const tap = { t: lastTouchAtRef.current, x: e.clientX, y: e.clientY };
+    const count = tapCount(tap, lastTapRef.current);
+    // a third tap starts a new pair, as a mouse's triple click does not finish twice
+    lastTapRef.current = count === 2 ? null : tap;
+    onPress(e, count, touchHitRadiusPx(e.pointerType, frameFromCss));
   };
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     // a hovering pen (no press) is served by its compatibility mouse events

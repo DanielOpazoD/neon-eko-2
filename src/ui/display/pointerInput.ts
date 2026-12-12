@@ -36,3 +36,20 @@ export const COMPAT_MOUSE_WINDOW_MS = 500;
 export function isCompatMouseEvent(now: number, lastTouchAt: number | null): boolean {
   return lastTouchAt !== null && now - lastTouchAt >= 0 && now - lastTouchAt < COMPAT_MOUSE_WINDOW_MS;
 }
+
+/** Longest gap, and farthest distance in CSS px, between two taps that make a double tap (finishes a trace). */
+export const DOUBLE_TAP_MS = 350;
+export const DOUBLE_TAP_CSS_PX = 24;
+
+/**
+ * The click count of a tap, as `e.detail` gives it for the mouse: 2 when it follows the previous tap closely in time and
+ * place, so a finger closes a VTI or Simpson trace as the on-screen hint («doble clic») says, else 1.
+ */
+export function tapCount(
+  tap: { t: number; x: number; y: number },
+  previous: { t: number; x: number; y: number } | null,
+): 1 | 2 {
+  if (!previous) return 1;
+  const dt = tap.t - previous.t;
+  return dt >= 0 && dt < DOUBLE_TAP_MS && Math.hypot(tap.x - previous.x, tap.y - previous.y) <= DOUBLE_TAP_CSS_PX ? 2 : 1;
+}

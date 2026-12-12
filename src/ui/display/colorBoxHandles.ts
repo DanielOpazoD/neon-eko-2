@@ -45,8 +45,13 @@ export function hitTestColorBoxHandle(
   radiusPx = 12,
 ): ColorBoxHandleId | null {
   const corners = colorBoxCornerPixels(sector, box);
+  // a finger's wide grab (24 px) would take most of a small box and leave no place to press to move it: no corner grabs
+  // beyond a third of the box's shortest side, and never less than the mouse's 12 px
+  const at = (id: ColorBoxHandleId) => corners.find((c) => c.id === id)!;
+  const gap = (a: ColorBoxHandleId, b: ColorBoxHandleId) => Math.hypot(at(a).x - at(b).x, at(a).y - at(b).y);
+  const side = Math.min(gap('tl', 'tr'), gap('bl', 'br'), gap('tl', 'bl'), gap('tr', 'br'));
   let best: ColorBoxHandleId | null = null;
-  let bestD = radiusPx;
+  let bestD = Math.min(radiusPx, Math.max(12, side / 3));
   for (const c of corners) {
     const d = Math.hypot(pt.x - c.x, pt.y - c.y);
     if (d <= bestD) {
