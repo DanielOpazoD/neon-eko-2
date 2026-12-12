@@ -79,6 +79,16 @@ interface BandMap {
 
 /** Relative audio floor of the calibrated sound: a bin is heard above max(0.06, 0.14 × the column's brightest bin). */
 const audioFloor = (binMax: number): number => Math.max(0.06, binMax * 0.14);
+/**
+ * Power factor on the bins the receiver noise alone can draw (at or under `envelopeNoiseCeiling`), in both paths: −13 dB,
+ * a declared tuning value. The audio floor is relative to the column's brightest bin, so in a column without flow (between
+ * the E and A waves, between two jets) it fell under the noise ceiling and the hiss passed as flow, with the most gain of
+ * the soft compression: it played about 8 dB under the flow, where the strip, the periodogram of the same Doppler signal,
+ * draws it 18–28 dB under (0.1 dB at −10 dB of Doppler power, the flow lost in the hiss). With it the hiss sits about
+ * 21 dB under the flow at full power and 11 dB at −10 dB, still rising toward the flow as the power falls. Flow bins,
+ * occupancy (turbulence, Q, the valve click) are untouched.
+ */
+const HISS_POWER = 0.05;
 const occupancyTurbulence = (occupancy: number): number =>
   Math.max(0, Math.min(1, (occupancy - 0.06) / 0.35));
 const occupancyClick = (occupancy: number, binMax: number): number =>
@@ -173,6 +183,7 @@ export function computeDopplerAudioFrame(
       if (amp > binMax) binMax = amp;
     }
     const noiseFloor = audioFloor(binMax);
+    const noiseCeiling = envelopeNoiseCeiling({ gainDb: opts.gainDb ?? 0 });
     const scaleMps = span / 2;
 
     for (let b = 0; b < nBins; b++) {
@@ -182,7 +193,7 @@ export function computeDopplerAudioFrame(
       if (Math.abs(v) < wfMps * 0.85) continue;
 
       const excess = (amp - noiseFloor) / Math.max(1e-4, 1 - noiseFloor);
-      const p = excess * excess;
+      const p = excess * excess * (amp <= noiseCeiling ? HISS_POWER : 1);
       totalPower += p;
       activeBins++;
 
@@ -344,7 +355,7 @@ function reducedPowerFrame(
     const presented = column[b] ?? 0;
     if (presented > receivedFloor) {
       const excess = (presented - receivedFloor) / Math.max(1e-4, 1 - receivedFloor);
-      const p = excess * excess * (isEcho[b] ? signalPower : 1);
+      const p = excess * excess * (isEcho[b] ? signalPower : HISS_POWER);
       receivedTotal += p;
       receivedActive++;
       if (edge) receivedEdge += p;

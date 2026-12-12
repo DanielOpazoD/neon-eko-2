@@ -281,15 +281,16 @@ const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audi
     display: [39.90055867796764, 20.918397182410903, 37, 0.02526240423321724, 0.18214936554431915, 0.4233374297618866, 0],
     audio: [1.9771739387226333, 0.16231743503190368, 181.80431707220018, 1, 1, 0.11406009669419187],
   },
+  // the audio of 'pw noise only' and 'tdi weak' plays the receiver hiss at HISS_POWER (dopplerAudioModel.ts) since round 10
   'pw noise only': {
     envelope: [17.949001693865284, 1.512941701381486, 0, 135, 0.0769495815038681, 0.08625873178243637, 0.07935170084238052, 0.12256082892417908],
     display: [3.6855598617112264, 0.2599067913872178, 0, 0, 0, 0, 0],
-    audio: [0.5081848781994244, 0.011830602740625518, 176.03303942708538, 1, 0, 0.1862732804418745],
+    audio: [0.11772455437544677, 0.0006348885666030697, 176.03303942708538, 1, 0, 0.18627328044187452],
   },
   'tdi weak': {
     envelope: [29.693342609272804, 6.689756403603931, 28, 138, 0.05581628531217575, 0.05557853728532791, 0.39268767833709717, 0.0996193215250969],
     display: [22.246774974802975, 6.886314205256213, 3, 0, 0, 0.4799441993236542, 0.012117976322770119],
-    audio: [1.0994080965233066, 0.09652444626807957, 190.38032296873243, 1, 0, 0.0067527156064511136],
+    audio: [0.8712308085114674, 0.09536293630464242, 190.89222128442785, 1, 0, 0.00034758152617758796],
   },
   'tdi 0 dB, tissue at 30 dB': {
     envelope: [47.00132792885415, 22.4982919145604, 44, 149, 0.03569376468658447, 0.11119536310434341, 0.9535207748413086, 0.059865519404411316],
@@ -478,6 +479,18 @@ test('below full power a column without echoes sounds as at full power: the rece
     });
     assert.equal(frame.turbulence, full.turbulence);
     assert.equal(frame.clickLevel, full.clickLevel);
+  }
+});
+
+test('the receiver hiss plays well under a laminar flow, as the strip draws it', () => {
+  // the audio floor follows the column's brightest bin: in a column without flow it sat under the noise ceiling and the
+  // hiss, given the compression's largest gain, played 8 dB under the inflow (the strip draws it 18 dB under)
+  const power = (f: DopplerAudioFrame): number => bandsOf(f).reduce((sum, b) => sum + b.gain * b.gain, 0);
+  for (const p of [1, 0.5]) {
+    const flow = power(pwAudio(present(flowColumn(0.3), p).envelope, p < 1 ? p : undefined));
+    const noise = power(pwAudio(present(new Float32Array(SPECTRAL_BINS), p).envelope, p < 1 ? p : undefined));
+    const db = 10 * Math.log10(flow / noise);
+    assert.ok(db >= 18, `power ${p}: flow ${db.toFixed(1)} dB over the hiss`);
   }
 });
 
