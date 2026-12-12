@@ -108,7 +108,8 @@ const DERIVED_SECTION: Record<string, ReportSectionId> = {
   'la-volume-biplane': 'la', 'la-volume-index': 'la',
   'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
   'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta', 'av-mean-gradient': 'aorta',
-  'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mitral-mean-gradient': 'mitral',
+  'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mr-rvol-volumetric': 'mitral',
+  'mr-rf': 'mitral', 'mitral-mean-gradient': 'mitral',
   'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'e-eprime': 'mitral',
   'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right',
   'rap-ivc': 'pressures', rvsp: 'pressures',
@@ -295,6 +296,8 @@ function supportingValue(
   if (id === 'lvh') return named('IMVI', quantity(by('lv-mass-index')));
   if (id === 'as-mild' || id === 'as-moderate' || id === 'as-severe')
     return named('AVA', quantity(by('ava-continuity'))) ?? named('Vmáx', measured('av-vmax'));
+  if (id === 'mr-mild' || id === 'mr-moderate' || id === 'mr-severe')
+    return named('FR', quantity(by('mr-rf'))) ?? named('ORE', quantity(by('mr-eroa-pisa')));
   return null;
 }
 

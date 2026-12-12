@@ -8,6 +8,7 @@ import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { RIGHT_HEART_RULES } from '@/clinical/reference-values';
 import { rvVolumeStudy } from './rvVolumeStudy';
+import { LVOT_PW_BEFORE_SAM } from './technique';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy } from './simpsonStudy';
 export { biplaneVolume } from './simpsonStudy';
 import {
@@ -441,6 +442,28 @@ export function deriveCalculations(
         inputs: `ORE ${eroa.toFixed(2)} cm² × VTI ${mrVti.toFixed(0)} cm${beatNote(mrVtiAgg)}`,
       });
     }
+  }
+  // Volumetric MR (ASE 2017): the total stroke volume (Simpson) less the forward one (LVOT) is the regurgitant volume,
+  // and its share of the total the fraction, a criterion the MR grade votes on. Auto Simpson biplane, PLAX LVOT and A5C
+  // PW give MVP 117 − 41 = 76 mL, 65 % (model 78 mL, 65 %) and HFrEF 59 − 40 = 19 mL, 32 % (25 mL, 38 %). Only where MR
+  // was assessed: severe AS without MR read 7 mL, 9 %. Not with AR, whose volume swells the Simpson total the fraction
+  // divides by, nor with a dynamic LVOT obstruction (CW gradient, LVOT Vmax, a PW sample before the SAM): no reliable
+  // LVOT flow.
+  const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
+  const forwardSv = lvotArea !== null && lvotVti !== null ? lvotArea * lvotVti : null;
+  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null);
+  const obstructed = lvotPeak !== null || agg('lvot-peak-velocity') !== null ||
+    lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
+  if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !assessed('ar-') && !obstructed) {
+    const rvol = totalSv - forwardSv;
+    const rf = (100 * rvol) / totalSv;
+    rows.push(
+      { id: 'mr-rvol-volumetric', label: 'Volumen regurgitante IM (volumétrico)', value: `${rvol.toFixed(0)} mL`,
+        num: rvol, formula: 'VS Simpson − VS Doppler',
+        inputs: `VS Simpson ${totalSv.toFixed(0)} mL − VS Doppler ${forwardSv.toFixed(0)} mL` },
+      { id: 'mr-rf', label: 'Fracción regurgitante IM', value: `${rf.toFixed(0)} %`, num: rf,
+        formula: 'VR / VS Simpson', inputs: `VR ${rvol.toFixed(0)} mL / VS Simpson ${totalSv.toFixed(0)} mL` },
+    );
   }
   const mitral = measuredMitralGradient(ms);
   if (mitral) {

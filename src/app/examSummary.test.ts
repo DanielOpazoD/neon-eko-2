@@ -276,6 +276,23 @@ describe('«Otras medidas»: the learner\'s calculations beside the model', () =
     assert.equal(scoreRowCells(average!).measured, '9,3');
   });
 
+  it('compares the volumetric MR fraction with the model\'s, and none in a case without MR', () => {
+    const mvp = computeGroundTruth(loadCaseById('mvp-primary-mr'));
+    const ms = [
+      taken('lv-edv-simpson', 179, 'mL', { kind: 'volume', sourceViewId: 'a4c' }),
+      taken('lv-esv-simpson', 62, 'mL', { kind: 'volume', sourceViewId: 'a4c' }),
+      taken('lvot-diameter', 2.02, 'cm'),
+      taken('lvot-vti', 12.8, 'cm', { kind: 'vti', modality: 'pw' }),
+      taken('mr-vmax', 5, 'm/s', { kind: 'velocity', modality: 'cw' }),
+    ];
+    const rf = modelComparisonRows(deriveCalculations(ms), mvp).find((r) => r.measurementId === 'mr-rf');
+    assert.equal(rf?.truth, mvp.regurgitation.mr!.regurgitantFractionPct);
+    assert.deepEqual(scoreRowCells(rf!), { measured: '65 %', model: '65 %', delta: '0 %', note: null });
+    // the volume is reported, not compared: the difference of two volumes carries both errors
+    assert.ok(!modelComparisonRows(deriveCalculations(ms), mvp).some((r) => r.measurementId === 'mr-rvol-volumetric'));
+    assert.ok(!modelComparisonRows(deriveCalculations(ms), t).some((r) => r.measurementId === 'mr-rf'));
+  });
+
   it('compares nothing the learner did not calculate: no study, or a free caliper, gives no row', () => {
     // a free measurement records no structure: compared with the closest true value, a 3.4 cm caliper across the RV
     // read −3 % against the LA diameter. Only the calculations named above are compared, by their id

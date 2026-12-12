@@ -158,12 +158,16 @@ const MODEL_VALUES: Record<string, ModelValue> = {
   'e-eprime': { units: '', decimals: 1, truth: (t) => t.mitral.eOverEPrimeAvg },
   rvsp: { units: 'mmHg', decimals: 0, truth: (t) => t.rightHeart.rvspMmHg },
   'la-volume-index': { units: 'mL/m²', decimals: 0, truth: (t) => t.la.volumeIndexMlM2 },
+  // the fraction and not the volumetric RVol: with right technique the HFrEF RVol read −24 % (19 against 25 mL, Simpson
+  // under-reads the total SV by 9 %), loud for a method whose limit it is
+  'mr-rf': { units: '%', decimals: 0, truth: (t) => t.regurgitation.mr?.regurgitantFractionPct ?? null },
 };
 
 /**
  * «Otras medidas» of the score table, once the impression is corrected: the learner's FEVI, VS (Simpson and Doppler),
- * AVA, aortic mean gradient, E/e′ promedio, PSVD and IVAI beside the model's, unscored. The biplane FEVI and VS stand
- * for the single-plane ones, as in the report; a septal or lateral E/e′ has no model value (its row has no `num`).
+ * AVA, aortic mean gradient, E/e′ promedio, PSVD, IVAI and MR regurgitant fraction beside the model's, unscored. The
+ * biplane FEVI and VS stand for the single-plane ones, as in the report; a septal or lateral E/e′ has no model value
+ * (its row has no `num`).
  */
 export function modelComparisonRows(
   derived: readonly DerivedRow[],
@@ -179,6 +183,7 @@ export function modelComparisonRows(
     by('e-eprime'),
     by('rvsp'),
     by('la-volume-index'),
+    by('mr-rf'),
   ];
   return picked.flatMap((d) => {
     const spec = d && MODEL_VALUES[d.id];

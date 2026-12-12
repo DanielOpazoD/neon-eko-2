@@ -171,6 +171,9 @@ export function gateOnTarget(spec: MeasurementSpec, gate: GateContext, modality:
     : gate.lineStructures.some((s) => pl.structures.includes(s));
 }
 
+/** Placement note of an LVOT PW sample taken before a dynamic (SAM) obstruction: the report reads the obstruction on it. */
+export const LVOT_PW_BEFORE_SAM = 'Muestra en el TSVI antes de la aceleración subaórtica.';
+
 export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext): TechniqueResult {
   const findings: TechniqueFinding[] = [];
   const add = (code: string, level: FindingLevel, message: string) =>
@@ -251,7 +254,7 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   if (spec.id === 'lvot-vti' && ctx.lvotPwSamSite === 'accelerating')
     add('placement', 'invalid', 'La muestra alcanza el chorro obstructivo. Retírala hacia el VI hasta obtener flujo laminar.');
   else if (spec.id === 'lvot-vti' && ctx.lvotPwSamSite === 'proximal')
-    add('placement', 'ok', 'Muestra en el TSVI antes de la aceleración subaórtica.');
+    add('placement', 'ok', LVOT_PW_BEFORE_SAM);
   else if (verifiedMitral) add('placement', 'ok', 'La envolvente diastólica procede de las puntas mitrales.');
   else if (verifiedLvot) add('placement', 'ok', 'La cresta de eyección procede del TSVI subaórtico.');
   else if (verifiedTr) add('placement', 'ok', 'La cresta sistólica procede del chorro que entra en la aurícula derecha.');
