@@ -288,6 +288,25 @@ describe('stroke volume index and cardiac output from the LVOT flow', () => {
   });
 });
 
+describe('colour M-mode Vp and E/Vp', () => {
+  it('reads E/Vp when both are measured, and flags a Vp below 50 cm/s', () => {
+    const e = meas('mitral-e', 0.95, { modality: 'pw' });
+    const vp = (v: number) => meas('cmm-vp', v, { modality: 'cmm' });
+    const evp = (ms: Measurement[]) => deriveCalculations(ms).find((d) => d.id === 'e-vp');
+    assert.equal(evp([e, vp(24)])?.value, '4.0');
+    assert.equal(evp([e, vp(24)])?.num, undefined);
+    assert.equal(evp([e]), undefined);
+    assert.equal(evp([vp(24)]), undefined);
+    // not across a stenotic mitral valve, as E/e′
+    assert.equal(evp([e, vp(24), meas('mitral-pht', 200, { modality: 'cw' })]), undefined);
+    const vpLine = (v: number) => reportSections([vp(v)], [], male, false)[0]!.lines[0]!;
+    assert.deepEqual([vpLine(40).range, vpLine(40).flag], ['≥ 50', 'bajo']);
+    assert.equal(vpLine(60).flag, null);
+    const { derived } = buildEducationalReport([e, vp(24)], null, false);
+    assert.equal(reportSections([e, vp(24)], derived, male, false)[0]!.lines.find((l) => l.id === 'e-vp')?.flag, null);
+  });
+});
+
 describe('LV geometry: RWT × LV mass index (ASE/EACVI 2015)', () => {
   it('names the geometry on the RWT when the mass index is known, «concéntrico» from the walls alone otherwise', () => {
     const rwt = (caseId: string) => perfectStudy(caseId).lines.find((l) => l.id === 'lv-rwt')!.value;

@@ -63,6 +63,10 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
     referenceId: 'ase-diastolic-2025',
   }),
   'tr-vmax': same({ high: 2.8, referenceId: 'ase-diastolic-2025' }),
+  // colour M-mode Vp > 50 cm/s is normal (Nagueh 2009, Garcia 1998); the 2025 algorithm does not use Vp, so it is
+  // filed under the current diastolic document. The model's Vp is 6·e′ septal: 66 normal, 24 HFrEF, 30-36 in the
+  // cases with a reduced e′
+  'cmm-vp': same({ low: 50, referenceId: 'ase-diastolic-2025' }),
   // Derived values and the right-heart systolic indices. A perfect study flags exactly the cases expecting the finding:
   // FEVI in HFrEF 24 % and RWMA 46 %; IVAI in the five 'la-dilated' cases (37-60 mL/m²); PSVD, and the RVOT
   // acceleration time (71-100 ms), in the 'ph-probable' ones; S′ in the two 'rv-dysfunction' ones (9 and 7 cm/s). No LV
