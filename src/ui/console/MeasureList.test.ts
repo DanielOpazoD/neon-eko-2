@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { Measurement } from '@/simulator/measurements/types';
+import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import { MeasureList } from './MeasureTab';
+
+const sector = { width: 40, height: 30, apexX: 20, apexY: 0, pxPerCm: 5, depthCm: 16, sectorRad: 1.4, invertLR: false } as SectorMapping;
+const row = (id: string, measurementId: string | null, label: string, extra: Partial<Measurement> = {}): Measurement => ({
+  id, kind: 'linear', measurementId, label, value: 3.81, units: 'cm', modality: '2d', sourceViewId: 'plax', viewScore: 90,
+  frameId: 12, phase: 0, timeS: 1.2, geometry: [], imageQualityScore: 80, userAssisted: true, referenceGuidelineIds: [],
+  createdAt: '', ...extra,
+});
+const render = (measurements: Measurement[], cineWindow: { startS: number; endS: number } | null = null) =>
+  renderToStaticMarkup(createElement(MeasureList, {
+    s: { measurements, removeMeasurement: () => {}, clearMeasurements: () => {}, closed: false },
+    showView: false, displayedFrameId: null, cineWindow, onInspect: () => {},
+  }));
+const titles = (html: string) => [...html.matchAll(/<span class="m-title-line"><span data-tip="([^"]*)" aria-label="[^"]*">([^<]*)</g)]
+  .map(m => [m[2], m[1]]);
+
+describe('study measurement list', () => {
+  it('titles rows with the image chip abbreviation and keeps the full name on hover', () => {
+    const html = render([
+      row('a', 'lv-edd', 'Diámetro telediastólico del VI (DTDVI)'),
+      row('b', 'tr-vmax', 'Velocidad máxima de la insuficiencia tricuspídea', { modality: 'cw', units: 'm/s' }),
+      row('c', 'ar-vmax', 'Velocidad máxima de la insuficiencia aórtica', { modality: 'cw', units: 'm/s' }),
+      row('d', null, 'Distancia'),
+    ]);
+    assert.deepEqual(titles(html), [
+      ['DTDVI', 'Diámetro telediastólico del VI (DTDVI)'],
+      ['Vmax IT', 'Velocidad máxima de la insuficiencia tricuspídea'],
+      ['Vmax IAo', 'Velocidad máxima de la insuficiencia aórtica'],
+      ['Distancia', 'Distancia'],
+    ]);
+  });
+
+  it('offers «Ver» while the cine holds the frame and «Ver trazado» for the kept image after', () => {
+    const kept = row('a', 'lv-edd', 'DTDVI', { captureSector: sector, evidence: { png: 'data:image/jpeg;base64,AA==', sector } });
+    const inCine = render([kept], { startS: 0, endS: 3 });
+    assert.match(inCine, />Ver</);
+    assert.doesNotMatch(inCine, /Ver trazado/);
+    const after = render([kept], { startS: 5, endS: 8 });
+    assert.match(after, />Ver trazado</);
+    assert.doesNotMatch(render([{ ...kept, evidence: undefined }], { startS: 5, endS: 8 }), /Ver/);
+  });
+});
