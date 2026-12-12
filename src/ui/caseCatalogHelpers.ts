@@ -137,6 +137,16 @@ export function modeSwitchPrompt(
   return loss ? { title: '¿Empezar un examen?', body: loss } : null;
 }
 
+/**
+ * Whether a reload or a closed tab would lose work: the study lives only in memory (localStorage keeps the preferences
+ * and the progress events, not the measurements, images, readings or an exam under way). The same rule the switches
+ * above follow: a study with something in it, or an exam not yet finished. A finished exam has its grade recorded.
+ */
+export function studyAtRisk(s: StudyCounts & { mode: ProductMode; examFinished: boolean }): boolean {
+  if (s.mode === 'exam') return !s.examFinished;
+  return studyLossSummary(s) !== null;
+}
+
 /** Returns the next case in catalog order (wrapping around), or null when <= 1 case exists. */
 export function nextCatalogCase<T extends CaseCatalogEntry>(
   cases: readonly T[],

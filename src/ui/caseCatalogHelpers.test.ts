@@ -5,6 +5,7 @@ import {
   filterCaseList,
   modeSwitchPrompt,
   nextCatalogCase,
+  studyAtRisk,
   studyLossNotice,
   studyLossSummary,
 } from './caseCatalogHelpers';
@@ -115,6 +116,17 @@ test('modeSwitchPrompt asks only before a switch that clears the study or abando
   assert.deepEqual(modeSwitchPrompt({ ...empty, mode: 'exam' }, 'guided'), abandon);
   // a finished exam has its grade
   assert.equal(modeSwitchPrompt({ ...study, mode: 'exam', examFinished: true }, 'sandbox'), null);
+});
+
+test('studyAtRisk: a reload asks only while a study or an unfinished exam would be lost', () => {
+  const empty = { measurements: 0, captures: 0, wallMotion: 0, examFinished: false };
+  assert.equal(studyAtRisk({ ...empty, mode: 'sandbox' }), false);
+  assert.equal(studyAtRisk({ ...empty, mode: 'guided' }), false);
+  assert.equal(studyAtRisk({ ...empty, mode: 'sandbox', measurements: 1 }), true);
+  assert.equal(studyAtRisk({ ...empty, mode: 'guided', captures: 1 }), true);
+  assert.equal(studyAtRisk({ ...empty, mode: 'sandbox', wallMotion: 1 }), true);
+  assert.equal(studyAtRisk({ ...empty, mode: 'exam' }), true, 'an exam under way');
+  assert.equal(studyAtRisk({ ...empty, mode: 'exam', measurements: 4, examFinished: true }), false, 'graded');
 });
 
 test('nextCatalogCase cycles cleanly through cases', () => {
