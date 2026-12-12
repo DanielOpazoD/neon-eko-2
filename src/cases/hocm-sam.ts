@@ -65,7 +65,7 @@ export const hocmSamCase: CaseDefinitionInput = {
   ],
   learningObjectives: [
     'Reconocer la hipertrofia septal asimétrica (SIV/PP > 1,3) y medir los grosores en PLAX en telediástole.',
-    'Identificar el movimiento sistólico anterior de la mitral y la obstrucción dinámica del TSVI: envolvente en daga de pico tardío en Doppler continuo, distinta del chorro de IM, más rápido (≈ 6 m/s).',
+    'Identificar el movimiento sistólico anterior de la mitral y la obstrucción dinámica del TSVI: envolvente en daga de pico tardío en Doppler continuo, distinta del chorro de IM, más rápido (≈ 6,4 m/s).',
     'Distinguir el gradiente dinámico del TSVI de una estenosis aórtica valvular (válvula aórtica normal en PSAX).',
   ],
   requiredViews: [
