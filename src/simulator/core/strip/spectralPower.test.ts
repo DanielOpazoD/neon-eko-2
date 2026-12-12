@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { Structure } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -12,7 +13,13 @@ import {
   type DopplerAudioFrame,
   type DopplerAudioInput,
 } from '@/simulator/doppler/audio/dopplerAudioModel';
-import { envelopeThreshold, spectralDefaultsFor, SPECTRAL_BINS } from '@/simulator/doppler/spectral/spectrum';
+import {
+  envelopeThreshold,
+  spectralDefaultsFor,
+  SPECTRAL_BINS,
+  spectralRange,
+} from '@/simulator/doppler/spectral/spectrum';
+import { effectiveSpectralSettings } from '@/simulator/core/strip/stripCalibration';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 
 /**
@@ -529,4 +536,149 @@ test('CW focuses at the depth set on its cursor, not at the hidden 2D focus', ()
   for (const r of [shallow2d, near]) {
     assert.ok(Math.abs(r.vmaxMps / deep2d.vmaxMps - 1) <= 0.02, `Vmax ${deep2d.vmaxMps} vs ${r.vmaxMps} m/s`);
   }
+});
+
+/**
+ * A PW gate on the lateral mitral annulus of the normal case (the console's own TDI target, 10.35 cm) after 2.6 s at the
+ * wall filter `wallFilterMps` and a 1 m/s scale: the p95 over columns of the brightest displayed dB (white at +5, 42 dB
+ * span) in the 12–20 cm/s band, where the annular wall moves in early diastole.
+ */
+function pwWallThumpDb(wallFilterMps: number): number {
+  const normal = loadCaseById('normal-excellent');
+  const { heart, thorax } = buildCaseModels(normal, REST_PATIENT);
+  const base: SimInput = {
+    ...baseInput(),
+    probe: canonicalControl(getViewTarget('a4c'), heart, thorax),
+    modality: '2d',
+    quality: 'low',
+    rendererBackend: 'procedural',
+    display: { width: 480, height: 380 },
+  };
+  const core = new SimulatorCore(normal, base);
+  try {
+    for (let i = 0; i < 18; i++) core.step(0.05);
+    const gate = core.request({ kind: 'autoDopplerTarget', target: 'tdi-lateral' });
+    assert.ok(gate?.kind === 'autoDopplerTarget' && gate.result.ok, 'the lateral annulus should be reachable from A4C');
+    const pw: SimInput = {
+      ...base,
+      modality: 'pw',
+      cursorThetaRad: gate.result.thetaRad,
+      gateDepthCm: gate.result.rCm,
+      spectral: { ...spectralDefaultsFor('pw'), wallFilterMps, scaleMps: 1 },
+    };
+    core.setInput(pw);
+    for (let i = 0; i < 52; i++) core.step(0.05);
+    const eff = effectiveSpectralSettings({
+      modality: 'pw',
+      spectral: pw.spectral,
+      color: pw.color,
+      depthCm: pw.settings.depthCm,
+      gateDepthCm: pw.gateDepthCm,
+      frequencyMHz: pw.settings.frequencyMHz,
+      aliasing: true,
+    });
+    const { vMin, vMax } = spectralRange(eff);
+    const s = core.spectralStrip;
+    const peaks: number[] = [];
+    for (let c = 0; c < Math.min(s.cols, s.head); c++) {
+      let peak = -Infinity;
+      for (let b = 0; b < SPECTRAL_BINS; b++) {
+        const v = Math.abs(vMax - ((b + 0.5) / SPECTRAL_BINS) * (vMax - vMin));
+        if (v >= 0.12 && v < 0.2) peak = Math.max(peak, (s.display![c * SPECTRAL_BINS + b]! - 1) * 42 + 5);
+      }
+      peaks.push(peak);
+    }
+    peaks.sort((a, b) => a - b);
+    return peaks[Math.floor(0.95 * peaks.length)]!;
+  } finally {
+    core.dispose();
+  }
+}
+
+test('PW on the moving annulus shows the wall thump at its true speed until the wall filter is raised above it', () => {
+  // The PW myocardial clutter was capped under ±5.8 cm/s, inside the stop band of the default 8 cm/s filter: the
+  // 12–20 cm/s band stayed black (−30.1 dB) at any filter. At the wall's true speed it reads −3.6 dB at 8 cm/s,
+  // −16.3 at 15 and −30.7 at 25, the textbook thump a higher wall filter removes.
+  const thump = pwWallThumpDb(0.08);
+  assert.ok(thump > -10, `12–20 cm/s band at WF 8 cm/s: ${thump.toFixed(1)} dB`);
+  const filtered = pwWallThumpDb(0.25);
+  assert.ok(filtered < -25, `12–20 cm/s band at WF 25 cm/s: ${filtered.toFixed(1)} dB`);
+});
+
+/**
+ * PW column-peak p95 (displayed dB, white at +5, 42 dB span) of the hepatic vein of the normal case through the liver
+ * from the subcostal IVC view, at each transmit frequency. The gate sits mid-vein on the line that crosses most of it on
+ * the 2.5 MHz frame (6.8 cm), with a 4 cm/s wall filter and a 0.6 m/s scale, after 2.6 s.
+ */
+function hepaticVeinPwDb(frequenciesMHz: readonly number[]): number[] {
+  const normal = loadCaseById('normal-excellent');
+  const { heart, thorax } = buildCaseModels(normal, REST_PATIENT);
+  const probe = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+  const at = (frequencyMHz: number): SimInput => {
+    const base: SimInput = {
+      ...baseInput(),
+      probe,
+      modality: '2d',
+      quality: 'low',
+      rendererBackend: 'procedural',
+      display: { width: 480, height: 380 },
+    };
+    base.settings = { ...base.settings, frequencyMHz, harmonics: false };
+    return base;
+  };
+  let thetaRad = 0;
+  let rCm = 0;
+  const scout = new SimulatorCore(normal, at(2.5));
+  try {
+    let out = null;
+    for (let i = 0; i < 18; i++) out = scout.step(0.05) ?? out;
+    assert.ok(out, 'the subcostal frame should render');
+    const { lines, samples, sectorRad, depthCm } = out.polar;
+    let best: number[] = [];
+    let bestLine = -1;
+    for (let li = 0; li < lines; li++) {
+      const hits: number[] = [];
+      for (let si = 0; si < samples; si++) if (out.structure[li * samples + si] === Structure.HepaticVein) hits.push(si);
+      if (hits.length > best.length) [best, bestLine] = [hits, li];
+    }
+    assert.ok(bestLine >= 0, 'the hepatic vein should be in the subcostal IVC frame');
+    thetaRad = ((bestLine + 0.5) / lines - 0.5) * sectorRad;
+    rCm = ((best[best.length >> 1]! + 0.5) / samples) * depthCm;
+  } finally {
+    scout.dispose();
+  }
+  return frequenciesMHz.map((f) => {
+    const core = new SimulatorCore(normal, at(f));
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      core.setInput({
+        ...at(f),
+        modality: 'pw',
+        cursorThetaRad: thetaRad,
+        gateDepthCm: rCm,
+        spectral: { ...spectralDefaultsFor('pw'), scaleMps: 0.6, wallFilterMps: 0.04 },
+      });
+      for (let i = 0; i < 52; i++) core.step(0.05);
+      const s = core.spectralStrip;
+      const peaks: number[] = [];
+      for (let c = 0; c < Math.min(s.cols, s.head); c++) {
+        let peak = -Infinity;
+        for (let b = 0; b < SPECTRAL_BINS; b++) peak = Math.max(peak, (s.display![c * SPECTRAL_BINS + b]! - 1) * 42 + 5);
+        peaks.push(peak);
+      }
+      peaks.sort((a, b) => a - b);
+      return peaks[Math.floor(0.95 * peaks.length)]!;
+    } finally {
+      core.dispose();
+    }
+  });
+}
+
+test('a higher frequency weakens deep Doppler through tissue, as it darkens the 2D', () => {
+  // The soft-tissue loss was compensated at the transmit frequency, so it cancelled at every frequency and only the
+  // Rayleigh f⁴ gain was left: the hepatic vein read −8.6 dB at 2.5 MHz and −6.5 dB at 3.5 MHz while the 2D at that
+  // depth darkened (grey 102 → 79). Compensated at 2.5 MHz it reads −8.6 / −13.2 dB, and −7.7 dB at 1.5 MHz.
+  const [low, ref, high] = hepaticVeinPwDb([1.5, 2.5, 3.5]) as [number, number, number];
+  assert.ok(ref - high >= 3, `hepatic vein PW p95 2.5 → 3.5 MHz: ${ref.toFixed(1)} → ${high.toFixed(1)} dB`);
+  assert.ok(low >= ref, `hepatic vein PW p95 1.5 vs 2.5 MHz: ${low.toFixed(1)} vs ${ref.toFixed(1)} dB`);
 });

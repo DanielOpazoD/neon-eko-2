@@ -264,9 +264,12 @@ export function sampleSpectralColumn(
     }
     if (!inScene) return cls;
     if (tissueSample.tissue === Tissue.Myocardium || tissueSample.tissue === Tissue.Valve) {
-      // Low-velocity myocardial/valve wall-thump clutter: fully suppressed by default PW (8 cm/s)
-      // and CW (20 cm/s) high-pass wall filters, but breaks through near the baseline if the user
-      // lowers the wall filter below physiological tissue velocities.
+      // Myocardial/valve wall-thump clutter. In PW a myocardial echo moves at its true axial velocity, as in colour,
+      // CMM and TDI, so the wall filter removes it only when set above the wall's speed. normal-excellent PW gate on the
+      // lateral annulus (10.35 cm), 12-20 cm/s band p95: −3.6 dB at the default 8 cm/s, −16.3 at 15, gone at 25 (it was
+      // capped under ±5.8 cm/s, so −30 dB at any WF ≥ 8). Mitral/LVOT/RVOT auto-measures are unchanged. CW and valve
+      // leaflets keep the tanh cap: the default CW (20 cm/s) and PW filters suppress them, and lowering the filter lets
+      // them break through near the baseline.
       const clutterPower = received(r) ** 2 * beamWeight * (isCw ? 0.85 : 3.2);
       if (clutterPower > 0) {
         const tv = sampleTissueVelocity(
@@ -281,7 +284,10 @@ export function sampleSpectralColumn(
         );
         const axial = tv.vx * dhx + tv.vy * dhy + tv.vz * dhz;
         const vCap = isCw ? 0.13 : 0.058;
-        const vClutter = Math.tanh(-axial / (vCap * 1.15)) * vCap;
+        const vClutter =
+          !isCw && tissueSample.tissue === Tissue.Myocardium
+            ? -axial
+            : Math.tanh(-axial / (vCap * 1.15)) * vCap;
         samples.push({
           v: vClutter,
           weight: clutterPower,
