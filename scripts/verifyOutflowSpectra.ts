@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
-import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import { spectralDefaultsFor, spectralDisplayLevel } from '@/simulator/doppler/spectral/spectrum';
 
 const [output, filter] = process.argv.slice(2);
 assert(output, 'Indica un directorio para las tiras adquiridas.');
@@ -133,7 +133,8 @@ for (const { id } of CASE_INPUTS.filter((c) => !filter || filter.split(',').incl
       );
       writeFileSync(
         prefix + '.gray',
-        Uint8Array.from(ss.display, (x) => Math.round(255 * x)),
+        // the stored display is the unclamped 0 dB level: as painted at 0 dB (the gain of these runs)
+        Uint8Array.from(ss.display, (x) => Math.round(255 * spectralDisplayLevel(x, 0))),
       );
       rows.push({
         id,

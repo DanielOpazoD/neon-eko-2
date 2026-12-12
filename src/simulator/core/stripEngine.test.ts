@@ -786,6 +786,57 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
     }
   });
 
+  it('applies spectral gain to the whole strip live and frozen without restarting it', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: 'pw' }));
+    try {
+      const a4cPose = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      const pwLive = baseInput({ modality: 'pw', probe: a4cPose, gateDepthCm: 8.5, spectral: { ...DEFAULT_SPECTRAL } });
+      core.setInput(pwLive);
+      let out = null;
+      for (let i = 0; i < 40; i++) out = core.step(1 / 30) ?? out;
+      assert.ok(out && out.strip.kind === 'spectral');
+      const meanStrip = (o: NonNullable<typeof out>): number => {
+        const px = new Uint8ClampedArray(o.rgba);
+        let sum = 0;
+        for (let i = o.strip.y * o.width * 4; i < px.length; i += 4) sum += px[i]! + px[i + 1]! + px[i + 2]!;
+        return sum / ((px.length / 4 - o.strip.y * o.width) * 3);
+      };
+      const acq = out.strip.acquisitionId;
+      const head = core.spectralStrip.head;
+      const mean0 = meanStrip(out);
+
+      // live +10 dB: the strip keeps its columns and brightens at once, not from the head on
+      core.setInput({ ...pwLive, spectral: { ...pwLive.spectral, gainDb: 10 } });
+      const live = core.step(1 / 30);
+      assert.ok(live && live.strip.kind === 'spectral');
+      assert.equal(live.strip.acquisitionId, acq, 'a gain step must not restart the strip');
+      assert.ok(core.spectralStrip.head > head, 'the strip head kept going');
+      const meanLive = meanStrip(live);
+      assert.ok(meanLive > 2 * mean0, `live +10 dB: strip mean ${mean0.toFixed(2)} → ${meanLive.toFixed(2)}`);
+
+      // frozen: the gain still post-processes the strip, both ways
+      const frozenInput = { ...pwLive, frozen: true };
+      core.setInput(frozenInput);
+      const frozen0 = core.step(1 / 30);
+      assert.ok(frozen0 && frozen0.strip.kind === 'spectral');
+      const meanFrozen0 = meanStrip(frozen0);
+      for (const [gainDb, brighter] of [[10, true], [-10, false]] as const) {
+        core.setInput({ ...frozenInput, spectral: { ...pwLive.spectral, gainDb } });
+        const f = core.step(1 / 30);
+        assert.ok(f && f.strip.kind === 'spectral');
+        assert.equal(f.strip.acquisitionId, acq);
+        const m = meanStrip(f);
+        assert.ok(
+          brighter ? m > 2 * meanFrozen0 : m < 0.8 * meanFrozen0,
+          `frozen ${gainDb} dB: strip mean ${meanFrozen0.toFixed(2)} → ${m.toFixed(2)}`,
+        );
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+
   it('computes CW beam-flow angle along the ray on severe aortic stenosis (A5C)', () => {
     const caseDef = loadCaseById('aortic-stenosis-severe');
     const core = new SimulatorCore(caseDef, baseInput({ modality: 'cw' }));

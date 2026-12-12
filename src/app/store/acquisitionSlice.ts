@@ -198,8 +198,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     })),
   stepCine: () =>
     set((s) => {
-      const length = useHudStore.getState().hud?.cineLength ?? 1;
-      return { cineOffset: s.cineOffset >= 0 ? -(length - 1) : s.cineOffset + 1 };
+      const hud = useHudStore.getState().hud;
+      // R wave to R wave when the cine holds a whole beat, as a scanner loops a clip; else the whole buffer
+      const first = hud?.cineLoop?.first ?? -((hud?.cineLength ?? 1) - 1);
+      const last = hud?.cineLoop?.last ?? 0;
+      return { cineOffset: s.cineOffset >= last || s.cineOffset < first ? first : s.cineOffset + 1 };
     }),
   setCinePlaying: (p) => set({ cinePlaying: p }),
   setCineSpeed: (sp) => set({ cineSpeed: sp }),

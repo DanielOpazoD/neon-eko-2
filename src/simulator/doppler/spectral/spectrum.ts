@@ -18,6 +18,7 @@ export interface SpectralSettings {
   scaleMps: number; // ±Nyquist (before baseline shift)
   baselineShiftMps: number; // positive shifts the baseline down (more room for positive velocities)
   wallFilterMps: number;
+  /** Display-only, as `reject`: applied when the strip is painted (`spectralDisplayLevel`), never to the envelope. */
   gainDb: number;
   sweepSpeedMmPerS: number; // 25 / 50 / 100
   gateLengthCm: number; // PW only
@@ -285,15 +286,20 @@ export const SPECTRAL_NOISE = 0.05;
 /**
  * The envelope column (`presentSpectralColumn`): each column is normalised softly by ENVELOPE_PEAK/(max + ENVELOPE_KNEE),
  * its brightest echo `max` against a knee that keeps a column without strong echoes dim, then takes the receiver noise
- * and the envelope's gain (`envelopeGain`) and is stored compressed as min(1, y^ENVELOPE_EXPONENT).
+ * and is stored compressed as min(1, y^ENVELOPE_EXPONENT).
  */
 export const ENVELOPE_PEAK = 0.9;
 export const ENVELOPE_KNEE = 0.03;
 export const ENVELOPE_EXPONENT = 0.7;
 
-/** Gain of the envelope column: the spectral gain up to 0 dB; a positive gain brightens only the screen. */
-export function envelopeGain(s: Pick<SpectralSettings, 'gainDb'>): number {
-  return Math.min(1, Math.pow(10, s.gainDb / 20));
+/**
+ * Gain of the envelope column: 1 at any console gain. The spectral gain only brightens the screen when the strip is
+ * painted, so a column acquired before a gain step reads as one acquired after it. Below 0 dB the gain used to scale
+ * the envelope and its noise thresholds together: the automatic measurements barely moved from −15 to 0 dB (E 0.793 m/s,
+ * A 0.504 → 0.512 m/s, e′ 0.1076 → 0.1081 m/s, CW Vmax 4.151 m/s) and now read the 0 dB values at every gain.
+ */
+export function envelopeGain(_s?: Pick<SpectralSettings, 'gainDb'>): number {
+  return 1;
 }
 
 /**
@@ -395,6 +401,13 @@ const SPECKLE_HOP_FRACTION = 0.45;
 /** Dynamic range (dB) of the display from black to white, and the level (dB) above a normalised peak of 1 that is white. */
 const DISPLAY_RANGE_DB = 42;
 const WHITE_DB = 5;
+/** The lowest power `displaySpectrum` draws, relative to a normalised peak of 1 (−120 dB). */
+const DISPLAY_POWER_FLOOR = 1e-12;
+/**
+ * The level `displaySpectrum` stores at its lowest power (−1.98): black at any gain up to +83 dB. A strip column not
+ * written yet holds it; a zero there, black at 0 dB, would draw the strip ahead of the head grey (67/255 at +12 dB).
+ */
+export const SPECTRAL_DISPLAY_FLOOR = 1 + (10 * Math.log10(DISPLAY_POWER_FLOOR) - WHITE_DB) / DISPLAY_RANGE_DB;
 /** Receiver noise power relative to a normalised peak of 1 (dB): a clean dark floor with sparse clinical snow. */
 const NOISE_DB = -38;
 /** Fixed quadrature I/Q channel isolation (dB) producing a realistic overgain mirror ghost (display-only). */
@@ -484,7 +497,10 @@ function estimateSpeckleColumn(
 /**
  * The column the screen shows (decision 115), from the expected spectrum of `accumulateSpectrum` (not modified): softly
  * normalised as the envelope column is, times the speckle of the estimate, plus receiver noise with its own speckle and the
- * valve click, on a logarithmic scale of `DISPLAY_RANGE_DB` with the gain of the settings.
+ * valve click, on a logarithmic scale of `DISPLAY_RANGE_DB` at 0 dB of gain and not clamped: below 0 is under black and
+ * above 1 over white. The painter adds the console's gain and clamps each bin (`spectralDisplayLevel`), so the strip
+ * takes a gain step live and frozen without being acquired again. Clamped at 0 dB, a laminar PW column would lose 63 %
+ * of its bins to black, 54 % of all its bins being visible at +12 dB.
  */
 const speckleFlow = new Float64Array(SPECTRAL_BINS);
 const speckleNoise = new Float64Array(SPECTRAL_BINS);
@@ -568,9 +584,19 @@ export function displaySpectrum(
       mirrorPower +
       (noise + background) * speckleNoise[b]! +
       clickLevel;
-    const db = 10 * Math.log10(Math.max(1e-12, power)) + s.gainDb;
-    out[b] = Math.min(1, Math.max(0, 1 + (db - WHITE_DB) / DISPLAY_RANGE_DB));
+    const db = 10 * Math.log10(Math.max(DISPLAY_POWER_FLOOR, power));
+    out[b] = 1 + (db - WHITE_DB) / DISPLAY_RANGE_DB;
   }
+}
+
+/**
+ * The level (0 black … 1 white) a stored display bin (`displaySpectrum`, at 0 dB) is drawn at with the spectral gain of
+ * the console. Each bin is clamped before the painter interpolates between bins, as when the gain was baked into the
+ * acquisition: the PW and TDI strips painted at −6 to +12 dB are those acquired at that gain, pixel for pixel. Gain added
+ * after interpolating unclamped bins drew 9–17 % of the pixels up to 53 grey levels away.
+ */
+export function spectralDisplayLevel(stored: number, gainDb: number): number {
+  return Math.min(1, Math.max(0, stored + gainDb / DISPLAY_RANGE_DB));
 }
 
 /**
@@ -662,8 +688,8 @@ export function presentSpectralColumn(
     );
   const { vMin, vMax } = spectralRange(s);
   // Normalise softly against an attenuation-aware knee (ENVELOPE_KNEE) without clipping the modal peak at 0 dB,
-  // and keep positive display gain out of the envelope buffer (displaySpectrum already applies full
-  // gainDb to the rendered strip) so neither the ridge nor noise ceiling shifts above 0 dB.
+  // and keep the display gain out of the envelope buffer (the painter applies it to the strip on the screen) so neither
+  // the ridge nor the noise ceiling shifts with it.
   let max = 0;
   for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, out[b] ?? 0);
   const norm = max > 0 ? ENVELOPE_PEAK / (max + ENVELOPE_KNEE) : 0;

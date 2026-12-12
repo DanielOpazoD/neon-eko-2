@@ -250,6 +250,8 @@ export interface SimOutput {
   frozen: boolean;
   cineLength: number;
   cineOffset: number;
+  /** While frozen, the cine offsets the playback loops over, R wave to R wave (`CineBuffer.wholeBeatRange`). */
+  cineLoop: { first: number; last: number } | null;
   cineFramePhase: number;
   /**
    * The cine buffer on the ECG's clock (decision 190): the times of its oldest and newest frames and of the frame

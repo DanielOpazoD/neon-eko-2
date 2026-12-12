@@ -10,6 +10,7 @@ import {
   isClickColumn,
   presentSpectralColumn,
   spectralDefaultsFor,
+  spectralDisplayLevel,
   spectralRange,
   SPECTRAL_BINS,
   type SpectralSettings,
@@ -96,7 +97,9 @@ test('at full power the column, its click and its backscatter are presented exac
  * valve clicks on both sides, the LVOT's diffuse backscatter, an inverted and shifted baseline, gains of −6, 0 and
  * +6 dB, a lone click and noise alone. The cases "…, tissue at 30 dB" present the TDI columns as the sampler now does
  * (the tissue weighed 1000 instead of 12, the screen calibrated by 12/1000; spectralSampler.ts, TDI_TISSUE_POWER): their
- * screen is that of 17f45c4 within rounding, their envelope is not (see below).
+ * screen is that of 17f45c4 within rounding, their envelope is not (see below). The spectral gain now only post-processes
+ * the screen: below 0 dB the envelope and its audio are those of 0 dB (17f45c4 scaled the envelope by the gain there),
+ * and the screen is pinned as painted, the gain added to the stored 0 dB level.
  */
 type PinRaw = 'pw' | 'tdi' | 'tdi-weak' | 'cw' | 'none';
 interface PinCase {
@@ -175,8 +178,10 @@ function presentPin(k: PinCase): { envelope: Float32Array; display: Float32Array
 function pinValues(k: PinCase): { envelope: number[]; display: number[]; audio: number[] } {
   const { envelope, display, s } = presentPin(k);
   let eSum = 0, eSq = 0, eAbove = 0, argmax = 0, dSum = 0, dSq = 0, dAbove = 0;
+  // the screen as painted: the stored column is the 0 dB level, the gain goes on when the strip is painted
+  const painted = (b: number): number => spectralDisplayLevel(display[b]!, s.gainDb);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
-    const e = envelope[b]!, d = display[b]!;
+    const e = envelope[b]!, d = painted(b);
     eSum += e;
     eSq += e * e;
     if (e > 0.25) eAbove++;
@@ -199,7 +204,7 @@ function pinValues(k: PinCase): { envelope: number[]; display: number[]; audio: 
   }
   return {
     envelope: [eSum, eSq, eAbove, argmax, ...PIN_BINS.map((b) => envelope[b]!)],
-    display: [dSum, dSq, dAbove, ...PIN_BINS.map((b) => display[b]!)],
+    display: [dSum, dSq, dAbove, ...PIN_BINS.map(painted)],
     audio: [gSum, gSq, qSum, frame.turbulence, frame.clickLevel, frame.aliasingIntensity],
   };
 }
@@ -207,24 +212,24 @@ function pinValues(k: PinCase): { envelope: number[]; display: number[]; audio: 
 // prettier-ignore
 const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audio: number[] }> = {
   'pw -6 dB': {
-    envelope: [19.829676020075567, 3.98812374651534, 15, 71, 0.03215643763542175, 0.5412219166755676, 0.06287919729948044, 0.05377184972167015],
+    envelope: [32.159968610154465, 10.489833919072362, 20, 71, 0.0521516390144825, 0.8777590990066528, 0.1019781231880188, 0.08720772713422775],
     display: [33.711172240786254, 16.46496646449905, 24, 0, 0.8221374154090881, 0, 0],
-    audio: [0.534874619064347, 0.07753762545065296, 329.96335714285715, 0.3977678571428572, 0, 0],
+    audio: [0.662326712868574, 0.1188921168831129, 329.96335714285715, 0.3977678571428572, 0, 0],
   },
   'pw click + backscatter -6 dB': {
-    envelope: [138.82405941933393, 84.70962324839327, 236, 71, 0.5112961530685425, 0.9338064789772034, 0.6980863213539124, 0.5105860829353333],
+    envelope: [209.65947463177145, 188.31199871403814, 236, 60, 0.8292253017425537, 1, 1, 0.8280736804008484],
     display: [72.95715291332453, 31.767671789117106, 48, 0.17085827887058258, 0.7591644525527954, 0.2410779893398285, 0.24559593200683594],
-    audio: [2.0654260278367302, 0.1580827150176372, 185.68736647832566, 1, 1, 0.0654733924133419],
+    audio: [2.0412778913167915, 0.16202616201975223, 183.6451744189616, 1, 1, 0.09102634610908884],
   },
   'tdi -6 dB': {
-    envelope: [28.845505768200383, 8.448142387864934, 33, 149, 0.02200859785079956, 0.06856250017881393, 0.5840528607368469, 0.03691251575946808],
+    envelope: [46.781932711135596, 22.220878775593626, 44, 149, 0.03569376468658447, 0.11119535565376282, 0.9472228288650513, 0.05986509099602699],
     display: [62.0291891990928, 38.75818843015312, 65, 0, 0, 0.8087034821510315, 0],
-    audio: [1.2856815182384869, 0.11174221105210858, 265.5437142857142, 0.6767857142857143, 0, 0],
+    audio: [1.4485003504835554, 0.14183638959477893, 265.5437142857142, 0.6767857142857143, 0, 0],
   },
   'cw click -6 dB': {
-    envelope: [171.19815056957304, 122.4190023696665, 248, 214, 0.5924160480499268, 0.713285505771637, 0.8348652124404907, 0.8885315656661987],
+    envelope: [234.49538869783282, 222.99087311236275, 248, 43, 0.9607862830162048, 1, 1, 1],
     display: [62.13175912387669, 34.2433981197599, 67, 0, 0, 0.7338250875473022, 0.6574273109436035],
-    audio: [1.906589827061644, 0.1603384615978884, 190.91999999999996, 1, 1, 0],
+    audio: [1.8200895438591198, 0.16245641822484141, 190.91999999999996, 1, 1, 0],
   },
   'pw 0 dB': {
     envelope: [32.159968610154465, 10.489833919072362, 20, 71, 0.0521516390144825, 0.8777590990066528, 0.1019781231880188, 0.08720772713422775],
@@ -300,6 +305,8 @@ const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audi
 
 /** Relative tolerance of the references: summation order only (the values are those of 17f45c4 bit for bit today). */
 const near = (a: number, b: number, tol = 1e-9): boolean => Math.abs(a - b) <= tol * Math.max(1, Math.abs(b));
+/** The screen at a gain other than 0 dB: the gain goes onto the stored float32 level (its rounding, under 1e-7). */
+const PAINTED_GAIN_TOL = 1e-7;
 
 test('at full power the PW, TDI and CW columns, their clicks, backscatter and audio are those before the Doppler power', () => {
   assert.equal(PIN_CASES.length, Object.keys(PINS_17F45C4).length);
@@ -307,10 +314,12 @@ test('at full power the PW, TDI and CW columns, their clicks, backscatter and au
     const ref = PINS_17F45C4[k.label];
     assert.ok(ref, k.label);
     const got = pinValues(k);
-    for (const part of ['envelope', 'display', 'audio'] as const)
+    for (const part of ['envelope', 'display', 'audio'] as const) {
+      const tol = part === 'display' && k.gainDb !== 0 ? PAINTED_GAIN_TOL : undefined;
       got[part].forEach((v, i) =>
-        assert.ok(near(v, ref[part][i]!), `${k.label}: ${part}[${i}] ${v} against ${ref[part][i]} at 17f45c4`),
+        assert.ok(near(v, ref[part][i]!, tol), `${k.label}: ${part}[${i}] ${v} against ${ref[part][i]} at 17f45c4`),
       );
+    }
   }
 });
 
