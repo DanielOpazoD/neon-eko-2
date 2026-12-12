@@ -72,6 +72,8 @@ try {
   assert.equal(corrected.colocacion,'ok');
   const av=await acquire('cw','principal');
   await page.getByLabel('Modo del producto').selectOption('sandbox');
+  // leaving an unfinished exam asks first
+  await page.getByRole('alertdialog').getByRole('button',{name:'Sí',exact:true}).click();
   const group=page.locator('.auto-group').filter({has:page.locator('[data-auto-action="lvot-vti"]')});
   const ratio=(corrected.vti/av.vti).toFixed(2);
   await group.getByText('DVI '+ratio,{exact:true}).waitFor();

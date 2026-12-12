@@ -273,9 +273,10 @@ export interface EducationSlice {
   setTargetView: (id: string | null) => void;
   /**
    * «Abrir tarea» of the curriculum: the task's case (loaded only when it is not the current one, so the session is kept)
-   * and its view as the target of the guided mode, with the view guide open on the simulator.
+   * and its view as the target of the guided mode, with the view guide open on the simulator. Its hand views whose preset
+   * was used are freed, with the probe at the start pose (`Task.handViews`).
    */
-  openTask: (task: { caseId?: string; viewId?: string }) => void;
+  openTask: (task: { caseId?: string; viewId?: string; handViews?: string[] }) => void;
   /**
    * The truth of the case on screen, from its core's `ready`. It never sets the case: the store's case is the learner's
    * choice, and a `ready` that set it moved the store back to a case already left while it loaded.

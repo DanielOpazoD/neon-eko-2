@@ -26,6 +26,7 @@ import { IconChevronRight } from '@/ui/icons';
 import { TooltipLayer } from '@/ui/Tooltip';
 import { Splash } from '@/ui/Splash';
 import { isReportSection, ReportSections, type ReportSectionId } from '@/ui/ReportSections';
+import { studyAtRisk } from '@/ui/caseCatalogHelpers';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { DopplerAudio } from '@/simulator/doppler/audio/dopplerAudio';
 import { frameBus } from './frameBus';
@@ -154,6 +155,26 @@ export function App() {
     [setHud],
   );
   useEffect(() => () => hudPublisher.cancel(), [hudPublisher]);
+  // the study lives only in memory: Cmd+R, a closed tab or a back-swipe lost it without a word, so the browser asks
+  // first while there is work to lose. Not on the dev server, whose full reloads would ask at every edit
+  useEffect(() => {
+    if (import.meta.env.DEV) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const st = useSimStore.getState();
+      const atRisk = studyAtRisk({
+        mode: st.mode,
+        examFinished: st.examFinished,
+        measurements: st.measurements.length,
+        captures: st.captures.length,
+        wallMotion: st.wallMotionReadings.length,
+      });
+      if (!atRisk) return;
+      e.preventDefault();
+      e.returnValue = true; // browsers before preventDefault support (Chrome < 119) ask only with returnValue set
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
   // a measurement taken on a frozen image is judged at once: no frame comes until the image changes
   useEffect(
     () =>

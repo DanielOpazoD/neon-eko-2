@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/shallow';
 import {
   completedCaseScores,
   filterCaseList,
-  studyLossSummary,
+  studyLossNotice,
   type CaseCategory,
 } from './caseCatalogHelpers';
 import { useQuickPicker } from './useQuickPicker';
@@ -59,7 +59,7 @@ export function CaseQuickMenu(props: {
     () => filterCaseList(cases, query, category),
     [cases, query, category],
   );
-  const lossSummary = studyLossSummary({
+  const lossNotice = studyLossNotice({
     measurements: s.measurementCount,
     captures: s.captureCount,
     wallMotion: s.wallMotionCount,
@@ -86,7 +86,7 @@ export function CaseQuickMenu(props: {
       close();
       return;
     }
-    if (lossSummary) {
+    if (lossNotice) {
       setPendingCaseId(targetId);
       return;
     }
@@ -140,12 +140,7 @@ export function CaseQuickMenu(props: {
               <p id="case-switch-title" className="case-picker-confirm-title">
                 ¿Cambiar a «{pendingCase.title}»?
               </p>
-              <p className="case-picker-confirm-body">
-                {s.measurementCount + s.captureCount + s.wallMotionCount === 1
-                  ? 'Se borrará'
-                  : 'Se borrarán'}{' '}
-                {lossSummary} del estudio actual.
-              </p>
+              <p className="case-picker-confirm-body">{lossNotice}</p>
               <div className="case-picker-confirm-actions">
                 <button
                   type="button"

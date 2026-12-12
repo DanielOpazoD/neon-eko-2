@@ -211,6 +211,8 @@ try {
   }
   // Enter an anonymously assigned exam through the normal product switch, submit a declared reading, then seal it.
   await page.getByLabel('Modo del producto').selectOption('exam');
+  // the practice readings would be cleared: the switch asks first
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Sí', exact: true }).click();
   await openSheet();
   assert.equal(await region.getByLabel('Vista interpretada').inputValue(), '');
   assert.match(await region.locator('[data-motion-index]').innerText(), /0\/16/);

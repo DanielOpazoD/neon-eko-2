@@ -20,6 +20,7 @@ import { frameBus } from './frameBus';
 import { buildInput } from './useSimulation';
 import { nudgedControl } from '@/simulator/probe/pose';
 import type { Measurement } from '@/simulator/measurements/types';
+import { allTasks, evaluateTasks } from '@/education/curriculum';
 
 describe('UI preferences schema (prefs.ts)', () => {
   it('accepts valid keys, strips unknown keys, and drops wrong-typed entries without throwing', () => {
@@ -544,6 +545,43 @@ describe('SimStore case identity and the views acquired by hand', () => {
     assert.equal(get().handViewProgress.plax, 92);
   });
 
+  it('«Abrir tarea» frees a view whose preset was used for a task done by hand; a measurement task keeps the image', () => {
+    const task = (id: string) => allTasks().find((t) => t.id === id)!;
+    const handPose = { u: 1.0, v: 2.0, rotationDeg: 115, tiltDeg: 3, rockDeg: 1, pressure: 0.6 };
+    get().resetLearningProgress();
+    get().startPresetView('a4c', { byLearner: true });
+    get().setProbe({ u: 7.7 });
+    const image = get().probe;
+    // TAPSE is measured on the A4C the preset gave: the probe and the preset record stay
+    get().openTask(task('tapse-ok'));
+    assert.deepEqual(get().probe, image);
+    assert.deepEqual(get().presetViews, ['a4c']);
+    // A4C ≥ 70 can only be reached by hand: the view is freed and the probe starts over
+    get().openTask(task('a4c-70'));
+    assert.deepEqual(get().presetViews, []);
+    assert.deepEqual(get().probe, START_PROBE);
+    get().recordViewScore('a4c', 90, { ...START_PROBE });
+    assert.equal(get().handViewProgress.a4c, undefined, 'the start pose is the app’s');
+    get().recordViewScore('a4c', 90, handPose);
+    assert.equal(get().handViewProgress.a4c, 90);
+    const st = get();
+    const done = evaluateTasks(
+      { caseId: st.caseId, mode: st.mode, viewProgress: st.viewProgress, handViewProgress: st.handViewProgress,
+        bestView: null, modality: st.modality, colorScaleMps: st.color.scaleMps, colorGainDb: st.color.gainDb,
+        gateStructure: null, gateFlowAngleDeg: null, measurements: st.measurements, impressionScore: null,
+        settings: { depthCm: st.settings.depthCm, gainDb: st.settings.gainDb, frequencyMHz: st.settings.frequencyMHz,
+          harmonics: st.settings.harmonics } },
+      st.progress.completedTasks,
+    );
+    assert.ok(done.includes('a4c-70'));
+    // a view not preset-used leaves the probe where it is, the view free practice opened on included
+    afterOpeningJump();
+    get().openTask(task('plax-70'));
+    assert.deepEqual(get().probe, OPENING_POSE);
+    assert.equal(get().openingView?.released, false);
+    get().resetLearningProgress();
+  });
+
   it('pauses the simulator wherever the scanner is not on screen', () => {
     get().setUi({ screen: 'report' });
     assert.equal(buildInput({ width: 320, height: 240 }).paused, true);
@@ -574,6 +612,18 @@ describe('SimStore case identity and the views acquired by hand', () => {
     assert.equal(frameOfSession(acq('hocm-sam', s.sessionEpoch - 1), s), false, 'the last session');
     assert.equal(frameOfSession(acq('normal-excellent-window', s.sessionEpoch), s), false);
     assert.equal(frameOfSession(undefined, s), false);
+  });
+
+  it('puts down an armed tool when a case loads or an exam starts', () => {
+    get().setActiveMeasurement('lvot-vti');
+    assert.equal(get().activeMeasurementId, 'lvot-vti');
+    get().loadCase('pericardial-effusion-tamponade');
+    assert.equal(get().activeTool, 'none');
+    assert.equal(get().activeMeasurementId, null);
+    get().setActiveMeasurement('lvot-vti');
+    get().setMode('exam', 'hocm-sam');
+    assert.equal(get().activeTool, 'none');
+    assert.equal(get().activeMeasurementId, null);
   });
 
   it('keeps a user-clicked preset view when caseReady arrives immediately after switching cases', () => {

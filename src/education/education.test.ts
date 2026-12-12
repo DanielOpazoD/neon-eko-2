@@ -701,6 +701,37 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     assert.ok(evaluateTasks(msSnap, { 'mitral-e-ok': true }).includes('impression-ms'));
   });
 
+  it('marks exactly the tasks whose check needs their views reached by hand (handViews)', () => {
+    const all = Object.fromEntries(
+      ['plax', 'psax-mv', 'psax-pm', 'psax-av', 'psax-apex', 'a4c', 'a2c', 'a5c', 'a3c', 'rv-focused',
+        'subcostal-4c', 'subcostal-ivc'].map((v) => [v, 100]),
+    );
+    // settings and an impression that meet every non-view condition of the view tasks (THI at 15 cm, ≤ 2.2 MHz, ≥ 70)
+    const snap = (caseId: string, hand: Record<string, number>): LearnerSnapshot => ({
+      caseId, mode: 'guided', viewProgress: all, handViewProgress: hand, bestView: null, modality: '2d',
+      colorScaleMps: 0.62, colorGainDb: 0, gateStructure: null, gateFlowAngleDeg: null, measurements: [],
+      impressionScore: 100, settings: { depthCm: 15, gainDb: 0, frequencyMHz: 2, harmonics: true },
+    });
+    const marked: string[] = [];
+    for (const t of allTasks()) {
+      if (!t.viewId) continue;
+      const caseId = t.caseId ?? 'normal-excellent-window';
+      const needsHand = t.check(snap(caseId, all)) && !t.check(snap(caseId, {}));
+      assert.equal(Boolean(t.handViews), needsHand, t.id);
+      if (!t.handViews) continue;
+      marked.push(t.id);
+      assert.ok(t.handViews.includes(t.viewId), t.id);
+      // each view listed is needed: without it by hand the task stays open
+      for (const v of t.handViews) assert.equal(t.check(snap(caseId, { ...all, [v]: 0 })), false, `${t.id} ${v}`);
+    }
+    // the 13 fundamentals, plus the optimisation, artifact and wall-motion tasks that read a view by hand
+    assert.equal(marked.length, 17);
+    // measurement tasks keep their preset image: TAPSE, Simpson and the LVOT diameter are not marked
+    for (const id of ['tapse-ok', 'simpson-edv', 'lvot-diameter-ok']) {
+      assert.equal(allTasks().find((t) => t.id === id)?.handViews, undefined, id);
+    }
+  });
+
   it('averages multi-beat ASE measurements in AF across distinct beats while deduplicating same-beat re-captures', () => {
     const afCase = makeAfTestCase();
     const afTruth = computeGroundTruth(afCase);

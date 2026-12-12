@@ -1,17 +1,27 @@
+import { useState } from 'react';
 import { useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
 import { allTasks, CURRICULUM, isUnlocked } from '@/education/curriculum';
 import { listCases } from '@/cases';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import { studyLossNotice } from './caseCatalogHelpers';
 
 /** Staged curriculum screen (proposal 7): modules → lessons → tasks with completion state and the reason each task matters. */
 export function CurriculumScreen() {
   const s = useSimStore(
     useShallow((st) => ({
+      caseId: st.caseId,
       openTask: st.openTask,
       progress: st.progress,
+      lossNotice: studyLossNotice({
+        measurements: st.measurements.length,
+        captures: st.captures.length,
+        wallMotion: st.wallMotionReadings.length,
+      }),
     })),
   );
+  // a task on another case loads it, which clears the study: asked first, as the case picker asks
+  const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const done = s.progress.completedTasks;
   const cases = listCases();
   const tasks = allTasks();
@@ -82,17 +92,35 @@ export function CurriculumScreen() {
                           {locked && (
                             <div className="small requires">Antes: {before.join(' · ')}</div>
                           )}
-                          {!locked && (t.caseId || t.viewId) && (
-                            <button
-                              className="small"
-                              data-open-task={t.id}
-                              data-tip={[caseTitle, t.viewId ? getViewTarget(t.viewId).name : null]
-                                .filter(Boolean)
-                                .join(' · ')}
-                              onClick={() => s.openTask(t)}
-                            >
-                              Abrir tarea
-                            </button>
+                          {pendingTaskId === t.id && s.lossNotice ? (
+                            <div className="cr-restart-confirm" role="alertdialog" aria-label="Confirmar cambio de caso">
+                              <span className="small">
+                                ¿Cambiar a «{caseTitle}»? {s.lossNotice}
+                              </span>
+                              <button className="small" onClick={() => s.openTask(t)}>
+                                Sí, abrir
+                              </button>
+                              <button className="small ghost" onClick={() => setPendingTaskId(null)}>
+                                Cancelar
+                              </button>
+                            </div>
+                          ) : (
+                            !locked &&
+                            (t.caseId || t.viewId) && (
+                              <button
+                                className="small"
+                                data-open-task={t.id}
+                                data-tip={[caseTitle, t.viewId ? getViewTarget(t.viewId).name : null]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                                onClick={() => {
+                                  if (t.caseId && t.caseId !== s.caseId && s.lossNotice) setPendingTaskId(t.id);
+                                  else s.openTask(t);
+                                }}
+                              >
+                                Abrir tarea
+                              </button>
+                            )
                           )}
                         </li>
                       );

@@ -31,6 +31,12 @@ export interface Task {
   /** The view the task is worked in: «Abrir tarea» sets it as the target view of the guided mode. */
   viewId?: string;
   /**
+   * The views its check needs reached by hand (`viewAtLeast`). A view whose preset was used never counts by hand in that
+   * session, so «Abrir tarea» frees them and puts the probe at the start pose. Measurement and Doppler tasks have none:
+   * their view's preset is how the learner gets the image to measure.
+   */
+  handViews?: string[];
+  /**
    * The tasks this one builds on (decision 260): it stays locked, and is not completed even when its check passes, until
    * they are done — the five-chamber view before the outflow-tract Doppler, the biplane volumes before grading the MR.
    */
@@ -53,7 +59,7 @@ export interface Module {
 
 /**
  * A view reached by hand (decision 174): a score reached with the view's preset does not complete a task, or pressing the
- * button would teach nothing; after using it the learner reloads the case to try again.
+ * button would teach nothing; after using it the learner opens the task (`handViews`) or reloads the case to try again.
  */
 const viewAtLeast = (viewId: string, score: number) => (s: LearnerSnapshot) =>
   (s.handViewProgress[viewId] ?? 0) >= score;
@@ -86,7 +92,7 @@ export const CURRICULUM: Module[] = [
       {
         id: 'parasternal',
         title: 'Ventana paraesternal',
-        goal: 'Obtener PLAX y los tres niveles de PSAX moviendo la sonda, no con botones: una vista cuyo preajuste usaste no cuenta hasta que recargues el caso, y el PLAX con que abre la práctica libre cuenta cuando lo pierdas y lo vuelvas a encontrar.',
+        goal: 'Obtener PLAX y los tres niveles de PSAX moviendo la sonda, no con botones: una vista cuyo preajuste usaste no cuenta hasta que abras su tarea o recargues el caso, y el PLAX con que abre la práctica libre cuenta cuando lo pierdas y lo vuelvas a encontrar.',
         tasks: [
           {
             id: 'plax-70',
@@ -94,6 +100,7 @@ export const CURRICULUM: Module[] = [
             why: 'El eje largo es la referencia de todas las medidas lineales del VI y de la raíz aórtica; un plano oblicuo las sobreestima.',
             caseId: 'normal-excellent-window',
             viewId: 'plax',
+            handViews: ['plax'],
             check: viewAtLeast('plax', 70),
           },
           {
@@ -102,6 +109,7 @@ export const CURRICULUM: Module[] = [
             why: 'Al rotar 90° sin desplazar la sonda se comprueba que el plano gira alrededor del mismo eje del haz.',
             caseId: 'normal-excellent-window',
             viewId: 'psax-mv',
+            handViews: ['psax-mv'],
             requires: ['plax-70'],
             check: viewAtLeast('psax-mv', 60),
           },
@@ -111,6 +119,7 @@ export const CURRICULUM: Module[] = [
             why: 'Es el nivel donde se evalúan los 6 segmentos medios y la simetría del VI (circular = plano perpendicular).',
             caseId: 'normal-excellent-window',
             viewId: 'psax-pm',
+            handViews: ['psax-pm'],
             requires: ['plax-70'],
             check: viewAtLeast('psax-pm', 60),
           },
@@ -120,6 +129,7 @@ export const CURRICULUM: Module[] = [
             why: 'Angular hacia la base muestra la válvula aórtica «de frente»: su eje está 30° inclinado respecto del VI.',
             caseId: 'normal-excellent-window',
             viewId: 'psax-av',
+            handViews: ['psax-av'],
             requires: ['plax-70'],
             check: viewAtLeast('psax-av', 55),
           },
@@ -129,6 +139,7 @@ export const CURRICULUM: Module[] = [
             why: 'El eje corto del ápex muestra en un anillo pequeño los segmentos apicales que los cortes basales no ven; se llega angulando hacia el ápex sin perder el corte circular.',
             caseId: 'normal-excellent-window',
             viewId: 'psax-apex',
+            handViews: ['psax-apex'],
             requires: ['psax-pm-60'],
             check: viewAtLeast('psax-apex', 55),
           },
@@ -145,6 +156,7 @@ export const CURRICULUM: Module[] = [
             why: 'El acortamiento apical es el error más frecuente: Simpson subestima volúmenes y la FE parece mejor.',
             caseId: 'normal-excellent-window',
             viewId: 'a4c',
+            handViews: ['a4c'],
             check: viewAtLeast('a4c', 70),
           },
           {
@@ -153,6 +165,7 @@ export const CURRICULUM: Module[] = [
             why: 'Con 60° el VD desaparece y quedan las paredes anterior e inferior: la rotación correcta es geométrica, no estética.',
             caseId: 'normal-excellent-window',
             viewId: 'a2c',
+            handViews: ['a2c'],
             requires: ['a4c-70'],
             check: viewAtLeast('a2c', 55),
           },
@@ -162,6 +175,7 @@ export const CURRICULUM: Module[] = [
             why: 'Abrir el TSVI desde el ápex es la única forma de alinear el Doppler con el flujo aórtico.',
             caseId: 'normal-excellent-window',
             viewId: 'a5c',
+            handViews: ['a5c'],
             requires: ['a4c-70'],
             check: viewAtLeast('a5c', 60),
           },
@@ -171,6 +185,7 @@ export const CURRICULUM: Module[] = [
             why: 'El eje largo apical muestra el TSVI, la raíz y las paredes anteroseptal e inferolateral: completa los segmentos que el A4C y el A2C no ven.',
             caseId: 'normal-excellent-window',
             viewId: 'a3c',
+            handViews: ['a3c'],
             requires: ['a2c-55'],
             check: viewAtLeast('a3c', 60),
           },
@@ -180,6 +195,7 @@ export const CURRICULUM: Module[] = [
             why: 'Juntos cubren los 17 segmentos del VI; una pared que no se ve en ninguno queda sin evaluar.',
             caseId: 'normal-excellent-window',
             viewId: 'a4c',
+            handViews: ['a4c', 'a2c', 'a3c'],
             requires: ['a3c-60'],
             check: (s) => ['a4c', 'a2c', 'a3c'].every((v) => viewAtLeast(v, 60)(s)),
           },
@@ -189,6 +205,7 @@ export const CURRICULUM: Module[] = [
             why: 'Desplazar la sonda hacia lateral centra el VD: su diámetro basal y su pared libre sólo se miden bien aquí.',
             caseId: 'normal-excellent-window',
             viewId: 'rv-focused',
+            handViews: ['rv-focused'],
             requires: ['a4c-70'],
             check: viewAtLeast('rv-focused', 55),
           },
@@ -205,6 +222,7 @@ export const CURRICULUM: Module[] = [
             why: 'Es la ventana de rescate cuando el tórax no deja ver, y la que pone el septo interauricular perpendicular al haz.',
             caseId: 'normal-excellent-window',
             viewId: 'subcostal-4c',
+            handViews: ['subcostal-4c'],
             check: viewAtLeast('subcostal-4c', 60),
           },
           {
@@ -213,6 +231,7 @@ export const CURRICULUM: Module[] = [
             why: 'Su calibre y su colapso inspiratorio estiman la presión de la aurícula derecha.',
             caseId: 'normal-excellent-window',
             viewId: 'subcostal-ivc',
+            handViews: ['subcostal-ivc'],
             requires: ['subcostal-4c-60'],
             check: viewAtLeast('subcostal-ivc', 60),
           },
@@ -235,6 +254,7 @@ export const CURRICULUM: Module[] = [
             why: 'Los armónicos reducen lóbulos laterales y clutter de campo cercano; ajustar la profundidad a 14–16 cm aprovecha la resolución de pantalla en PLAX.',
             caseId: 'normal-excellent-window',
             viewId: 'plax',
+            handViews: ['plax'],
             requires: ['plax-70'],
             check: (s) =>
               s.caseId === 'normal-excellent-window' &&
@@ -249,6 +269,7 @@ export const CURRICULUM: Module[] = [
             why: 'En un corazón dilatado con mayor profundidad, bajar la frecuencia mejora la penetración sin abusar de la ganancia.',
             caseId: 'hfref-severe-mr',
             viewId: 'a4c',
+            handViews: ['a4c'],
             requires: ['a4c-70'],
             check: (s) =>
               s.caseId === 'hfref-severe-mr' &&
@@ -268,6 +289,7 @@ export const CURRICULUM: Module[] = [
             why: 'El calcio valvular proyecta sombra acústica posterior; alinear el plano ortogonal a la raíz evita confundir sombra con apertura real.',
             caseId: 'aortic-stenosis-severe',
             viewId: 'psax-av',
+            handViews: ['psax-av'],
             requires: ['psax-av-55'],
             check: (s) =>
               s.caseId === 'aortic-stenosis-severe' && viewAtLeast('psax-av', 55)(s),
@@ -528,6 +550,7 @@ export const CURRICULUM: Module[] = [
             why: 'La pared inferior se juzga en el A2C y en los ejes cortos: la alteración segmentaria se reconoce pared por pared, no por la FEVI global.',
             caseId: 'inferior-rwma',
             viewId: 'a2c',
+            handViews: ['a2c'],
             requires: ['apical-segments'],
             check: (s) =>
               s.caseId === 'inferior-rwma' &&
