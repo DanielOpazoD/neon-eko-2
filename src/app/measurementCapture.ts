@@ -98,6 +98,8 @@ export interface CaptureExtras {
   longAxisCm?: number;
   trueLongAxisCm?: number | null;
   userAssisted?: boolean;
+  /** Phase the measurement stands for, when not the frozen frame's: the column of an M-mode caliper. */
+  phase?: number;
 }
 
 /** Technique evaluation for a measurement taken on `hud`; null when the measurement has no protocol id. */
@@ -116,7 +118,7 @@ export function evaluateCapture(
     modality,
     viewId: extras.lvotView ?? hud.view?.bestViewId ?? null,
     viewScore: hud.view?.score ?? null,
-    phase: hud.phase,
+    phase: extras.phase ?? hud.phase,
     phaseMarks,
     gate:
       gate && ejection

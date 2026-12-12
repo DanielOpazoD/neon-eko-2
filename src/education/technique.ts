@@ -206,7 +206,9 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   else if (verifiedTr) add('placement', 'ok', 'La cresta sistólica procede del chorro que entra en la aurícula derecha.');
   else if (spec.placement) {
     const pl = spec.placement;
-    if (STRIP_TOOLS.includes(spec.tool)) {
+    // a caliper on the M-mode trace has no 2D segment: like the strip tools, it is placed by its cursor line
+    const onTrace = spec.tool === 'caliper' && modalityFamily === 'm-mode' && !ctx.segmentStructures;
+    if (STRIP_TOOLS.includes(spec.tool) || onTrace) {
       const g = ctx.gate;
       if (!g) add('placement', 'warn', 'Sin información del volumen de muestra.');
       else if (modalityFamily === 'pw' || modalityFamily === 'tdi') {
@@ -220,7 +222,7 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
           );
       } else {
         // CW / M-mode: the cursor line must cross the target
-        const hit = gateOnTarget(spec, g, modalityFamily);
+        const hit = g.lineStructures.some((s) => pl.structures.includes(s));
         if (hit) add('placement', 'ok', `La línea del cursor atraviesa ${pl.label}.`);
         else add('placement', 'invalid', `La línea del cursor no atraviesa ${pl.label}.`);
       }
