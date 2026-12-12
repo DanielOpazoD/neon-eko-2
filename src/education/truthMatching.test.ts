@@ -306,6 +306,32 @@ describe('the measurement a score row scored', () => {
     assert.equal(matched?.sourceId, 'free');
   });
 
+  it('takes an averaged row\'s note and «Ver trazado» from the beat that cost the points, whichever came last', () => {
+    const base = loadCaseById('normal-excellent-window');
+    const t = computeGroundTruth(base);
+    const caseDef: typeof base = { ...base, requiredMeasurements: [{ measurementId: 'mitral-e', tolerancePct: 10 }] };
+    const evidence = { png: 'data:image/jpeg;base64,AA==' } as Measurement['evidence'];
+    const warn = { code: 'alignment', level: 'warn' as const, message: 'Ángulo haz–flujo 26°: la velocidad se subestima un 10 % (cos θ).' };
+    const e = (id: string, beatIndex: number, misaligned: boolean) =>
+      measurement({
+        id, kind: 'velocity', value: t.mitral.ePeakMps, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex, evidence,
+        technique: misaligned ? { score: 0.75, findings: [warn] } : { score: 1, findings: [] },
+      });
+    const row = (ms: Measurement[]) => scoreMeasurements(caseDef, t, ms).rows.find((r) => r.measurementId === 'mitral-e')!;
+    const first = row([e('e1', 1, true), e('e2', 2, false), e('e3', 3, false)]);
+    const last = row([e('e1', 1, false), e('e2', 2, false), e('e3', 3, true)]);
+    assert.equal(first.points, last.points);
+    assert.ok(first.points < 100);
+    assert.equal(first.note, warn.message);
+    assert.equal(first.sourceId, 'e1');
+    assert.equal(last.note, warn.message);
+    assert.equal(last.sourceId, 'e3');
+    // no beat cost points: no note, and the newest trace
+    const clean = row([e('e1', 1, false), e('e2', 2, false), e('e3', 3, false)]);
+    assert.equal(clean.note, null);
+    assert.equal(clean.sourceId, 'e3');
+  });
+
   it('types a row archived before it, which has none (checked by tsc)', () => {
     const archived: MeasurementScoreRow = {
       measurementId: 'tapse', label: 'TAPSE', truth: 2, units: 'cm', measured: 2, errorPct: 0, tolerancePct: 10,
