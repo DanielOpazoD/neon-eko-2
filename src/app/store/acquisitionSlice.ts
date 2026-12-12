@@ -17,6 +17,7 @@ import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { frameBus } from '../frameBus';
 import { examClosed } from '../modePolicy';
 import {
+  DEFAULT_PATIENT,
   START_PROBE,
   START_VIEW_ID,
   atStartProbe,
@@ -57,9 +58,11 @@ function moveProbe(s: SimStore, control: ProbeControl) {
   return { probe, presetAnim: null };
 }
 
+export { DEFAULT_PATIENT };
+
 export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
   probe: { ...START_PROBE },
-  patient: { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 },
+  patient: { ...DEFAULT_PATIENT },
   settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
   presetFrequency: null,
   presetDepthCm: null,
