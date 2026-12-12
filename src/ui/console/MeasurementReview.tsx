@@ -5,6 +5,8 @@ import { polarToPixel } from '@/simulator/renderer/scanConvert';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import type { Measurement } from '@/simulator/measurements/types';
 import { viewLabel } from '@/simulator/windows/viewLabels';
+import { MODALITIES, modalityLabel } from '@/simulator/renderer/modality';
+import type { ImagingModality } from '@/simulator/renderer/types';
 import { cancelGuidedAutoMeasure } from '../display/autoMeasureOrchestrator';
 import { reprojectStripGeometry } from '../display/measurementPlacement';
 
@@ -73,6 +75,39 @@ export function ResumeSample({ measurement, onResume }: { measurement: Measureme
 const phases: Record<string, string> = {
   'lv-edv-simpson': 'Telediástole', 'lv-esv-simpson': 'Telesístole', 'rv-edv': 'Telediástole', 'rv-esv': 'Telesístole',
 };
+const names: Record<string, string> = {
+  'lvot-vti': 'VTI del TSVI', 'lv-edv-simpson': 'Simpson del VI', 'lv-esv-simpson': 'Simpson del VI',
+  'rv-edv': 'FAC del VD', 'rv-esv': 'FAC del VD',
+};
+
+/** A measurement's value with the decimals the study list shows (3.81 cm, 115 mL, 8.5 cm/s). */
+export function measurementValueText(m: Pick<Measurement, 'kind' | 'value' | 'units'>): string {
+  const decimals =
+    m.kind === 'time' || m.kind === 'volume' ? 0 : m.kind === 'area' || m.kind === 'vti' || m.units === 'cm/s' ? 1 : 2;
+  return `${m.value.toFixed(decimals)} ${m.units}`;
+}
+
+/**
+ * What the review draws around a kept image, by modality: every protocol row keeps one, so a 2D caliper, a PW/TDI
+ * point, a CW envelope and an M-mode interval share this dialog. Only PW/TDI have a sample volume to draw; only a
+ * spectral strip has a velocity axis (an M-mode strip's top/bottom are depths in cm); only areas and volumes close.
+ */
+export function reviewLayout(m: Measurement, e: NonNullable<Measurement['evidence']>) {
+  const a = m.acquisition;
+  const mod = (a?.modality ?? m.modality) as ImagingModality;
+  const desc = MODALITIES[mod] as (typeof MODALITIES)[ImagingModality] | undefined;
+  const rv = m.measurementId === 'rv-edv' || m.measurementId === 'rv-esv';
+  const value = rv && m.derived?.areaCm2 !== undefined ? m.derived.areaCm2.toFixed(1) + ' cm²' : measurementValueText(m);
+  const gate = Boolean(e.strip && a && desc?.gate);
+  const velocityAxis = e.strip?.kind === 'spectral'
+    ? (mps: number) => desc?.velocityUnits === 'cm/s' ? (100 * mps).toFixed(0) + ' cm/s' : mps.toFixed(2) + ' m/s'
+    : null;
+  const details = gate && a ? `Muestra ${modalityLabel(mod)} a ${a.gateDepthCm.toFixed(1)} cm · Volumen de muestra ${(10 * a.spectral.gateLengthCm).toFixed(0)} mm` :
+    mod === 'cw' ? 'CW' :
+    `${mod === 'm-mode' || mod === 'cmm' ? desc?.name : mod === 'color' ? 'Color' : '2D'} · Profundidad ${e.sector.depthCm} cm`;
+  return { name: names[m.measurementId ?? ''] ?? m.label, value, rv, gate, velocityAxis, details,
+    closedTrace: m.kind === 'area' || m.kind === 'volume' };
+}
 
 export function MeasurementReview({
   measurement: initial,
@@ -116,15 +151,12 @@ export function MeasurementReview({
     reprojectGeometry(m.geometry, m.captureSector, sector);
   const path = pts?.map(p => p.x + ',' + p.y).join(' ');
   const a = m.acquisition;
-  const rv = m.measurementId === 'rv-edv' || m.measurementId === 'rv-esv';
+  const { name, value, rv, closedTrace, velocityAxis, details, gate: showGate } = reviewLayout(m, e);
   const phase = phases[m.measurementId ?? ''];
-  const name = strip ? 'VTI del TSVI' : rv ? 'FAC del VD' : 'Simpson del VI';
-  const value = rv && m.derived?.areaCm2 !== undefined ? m.derived.areaCm2.toFixed(1) + ' cm²' :
-    m.value.toFixed(strip ? 1 : 0) + ' ' + m.units;
   const heading = [name, feedback && m.sourceViewId && viewLabel(m.sourceViewId), phase].filter(Boolean).join(' · ');
   const quality = feedback && techniqueQuality(m);
-  const gate = strip && a && polarToPixel(sector, a.gateDepthCm, a.cursorThetaRad);
-  const gateEnds = strip && a ? [-0.5, 0.5].map(end =>
+  const gate = showGate && a && polarToPixel(sector, a.gateDepthCm, a.cursorThetaRad);
+  const gateEnds = showGate && a ? [-0.5, 0.5].map(end =>
     polarToPixel(sector, a.gateDepthCm + end * a.spectral.gateLengthCm, a.cursorThetaRad)) : [];
   const baseline = strip && strip.y + strip.height * strip.topValue / (strip.topValue - strip.bottomValue);
   const phaseBtnLabel = (row: Measurement, tag: 'TD' | 'TS') =>
@@ -147,17 +179,18 @@ export function MeasurementReview({
           {gateEnds.map((pt,i) => <path key={i} d={`M ${pt.x-6},${pt.y} h 12`}
             transform={`rotate(${(sector.invertLR ? 1 : -1) * (a?.cursorThetaRad ?? 0) * 180 / Math.PI} ${pt.x} ${pt.y})`} strokeWidth="1.5" />)}
         </g>}
-        {strip && baseline != null && <g fontSize="12" fill="white" stroke="#101620" strokeWidth="2.5" paintOrder="stroke">
+        {strip && velocityAxis && baseline != null && <g fontSize="12" fill="white" stroke="#101620" strokeWidth="2.5" paintOrder="stroke">
           <path d={`M 0,${baseline} h ${sector.width}`} stroke="#a5aeb8" strokeDasharray="4 6" strokeWidth="0.8" />
-          <text x="6" y={strip.y+15}>{strip.topValue.toFixed(2)} m/s</text>
+          <text x="6" y={strip.y+15}>{velocityAxis(strip.topValue)}</text>
           <text x="6" y={baseline-3}>0</text>
-          <text x="6" y={height-5}>{strip.bottomValue.toFixed(2)} m/s</text>
+          <text x="6" y={height-5}>{velocityAxis(strip.bottomValue)}</text>
         </g>}
-        {traceOn && path && (strip ? <polyline data-trace="" points={path} /> : <polygon data-trace="" points={path} />)}
+        {traceOn && path && (closedTrace ? <polygon data-trace="" points={path} /> : <polyline data-trace="" points={path} />)}
+        {/* a caliper's ends and a single velocity point show as dots; a traced envelope stays a plain line */}
+        {traceOn && !closedTrace && pts && pts.length <= 4 && pts.map((p, i) => <circle key={i} data-trace-dot="" cx={p.x} cy={p.y} r="3" />)}
       </svg>
       <div className="review-details">
-        <span>{strip && a ? `Muestra PW a ${a.gateDepthCm.toFixed(1)} cm · Volumen de muestra ${(10*a.spectral.gateLengthCm).toFixed(0)} mm` :
-          `${a?.modality === 'color' ? 'Color' : '2D'} · Profundidad ${sector.depthCm} cm`}</span>
+        <span>{details}</span>
         {quality && <span className={'measurement-quality ' + quality.level}>{quality.label}{quality.detail && ' · ' + quality.detail}</span>}
       </div>
       <footer>

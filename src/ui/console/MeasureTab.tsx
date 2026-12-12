@@ -12,7 +12,7 @@ import {
 import { modalityLabel } from '@/simulator/renderer/modality';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { MeasurementReview, ResumeSample, techniqueQuality } from './MeasurementReview';
+import { MeasurementReview, measurementValueText, ResumeSample, techniqueQuality } from './MeasurementReview';
 import { hasEvidenceProtocol } from '@/app/measurementEvidence';
 import type { Measurement } from '@/simulator/measurements/types';
 import { useShallow } from 'zustand/shallow';
@@ -117,12 +117,6 @@ const TOOLS_STRIP: { id: MeasurementTool; label: string; title: string }[] = [
 ];
 
 const ALL_TOOLS = [...TOOLS_2D, ...TOOLS_STRIP];
-
-function primaryValue(m: SimStore['measurements'][number]): string {
-  const decimals =
-    m.kind === 'time' || m.kind === 'volume' ? 0 : m.kind === 'area' || m.kind === 'vti' || m.units === 'cm/s' ? 1 : 2;
-  return `${m.value.toFixed(decimals)} ${m.units}`;
-}
 
 function secondaryMeta(m: SimStore['measurements'][number]): string {
   const parts: string[] = [];
@@ -1479,7 +1473,7 @@ function MeasureList({
 }) {
   const line = (m: SimStore['measurements'][number]) => {
     const sub = secondaryMeta(m);
-    return sub ? `${primaryValue(m)} · ${sub}` : primaryValue(m);
+    return sub ? `${measurementValueText(m)} · ${sub}` : measurementValueText(m);
   };
   const [status, setStatus] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -1588,8 +1582,10 @@ function MeasureList({
               {quality && <span className={'measurement-quality ' + quality.level}>{quality.label}{quality.detail && ' · ' + quality.detail}</span>}
             </span>
             <span className="m-right">
-              <span className="m-value">{primaryValue(m)}</span>
-              {m.evidence ? <TraceLink row={m} label="Ver trazado" /> : canInspect && (
+              <span className="m-value">{measurementValueText(m)}</span>
+              {/* one rule for every row: the frame itself while the cine still holds it (jump and edit), the kept
+                  image after */}
+              {canInspect ? (
                 <button
                   type="button"
                   className={`m-inspect${onScreen ? ' active' : ''}`}
@@ -1598,7 +1594,7 @@ function MeasureList({
                 >
                   {onScreen ? 'En vista' : 'Ver'}
                 </button>
-              )}
+              ) : m.evidence && <TraceLink row={m} label="Ver trazado" />}
               {tracked && !m.evidence && !canInspect && <small>Imagen no disponible</small>}
               {m.measurementId === 'lvot-vti' && <ResumeSample measurement={m} />}
             </span>
