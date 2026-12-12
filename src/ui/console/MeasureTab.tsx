@@ -1267,7 +1267,7 @@ function FreeToolsSection({
 }) {
   return (
     <Section
-      title="Herramientas libres"
+      title="Herramientas libres · no puntúan"
       tip={tip('Medidas directas sin evaluación de técnica. Se activan según la modalidad en pantalla.')}
     >
       <div className="free-tool-group">

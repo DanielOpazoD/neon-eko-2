@@ -3,11 +3,12 @@ import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measure
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
 import { rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
-import { gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
+import { gradeAorticRegurgitation, gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { RIGHT_HEART_RULES } from '@/clinical/reference-values';
 import { rvVolumeStudy } from './rvVolumeStudy';
+import { LVOT_PW_BEFORE_SAM } from './technique';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy } from './simpsonStudy';
 export { biplaneVolume } from './simpsonStudy';
 import {
@@ -199,7 +200,7 @@ export function deriveCalculations(
   const agg = (id: string) => aggregateProtocolMeasurement(ms, id);
   const v = (id: string) => agg(id)?.value ?? null;
   const beatNote = (a: MeasurementAggregate | null) =>
-    a && a.isAveraged ? ` (prom. ${a.beatCount} lat.)` : '';
+    !a?.isAveraged ? '' : ` (${a.respiratoryVariationPct !== undefined ? 'espiración,' : 'prom.'} ${a.beatCount} lat.)`;
   const lv = lvSimpsonStudy(ms);
   const lengths = (b: { a4cLongAxisCm: number; a2cLongAxisCm: number }) =>
     showViewFeedback
@@ -442,6 +443,28 @@ export function deriveCalculations(
       });
     }
   }
+  // Volumetric MR (ASE 2017): the total stroke volume (Simpson) less the forward one (LVOT) is the regurgitant volume,
+  // and its share of the total the fraction, a criterion the MR grade votes on. Auto Simpson biplane, PLAX LVOT and A5C
+  // PW give MVP 117 − 41 = 76 mL, 65 % (model 78 mL, 65 %) and HFrEF 59 − 40 = 19 mL, 32 % (25 mL, 38 %). Only where MR
+  // was assessed: severe AS without MR read 7 mL, 9 %. Not with AR, whose volume swells the Simpson total the fraction
+  // divides by, nor with a dynamic LVOT obstruction (CW gradient, LVOT Vmax, a PW sample before the SAM): no reliable
+  // LVOT flow.
+  const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
+  const forwardSv = lvotArea !== null && lvotVti !== null ? lvotArea * lvotVti : null;
+  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null);
+  const obstructed = lvotPeak !== null || agg('lvot-peak-velocity') !== null ||
+    lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
+  if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !assessed('ar-') && !obstructed) {
+    const rvol = totalSv - forwardSv;
+    const rf = (100 * rvol) / totalSv;
+    rows.push(
+      { id: 'mr-rvol-volumetric', label: 'Volumen regurgitante IM (volumétrico)', value: `${rvol.toFixed(0)} mL`,
+        num: rvol, formula: 'VS Simpson − VS Doppler',
+        inputs: `VS Simpson ${totalSv.toFixed(0)} mL − VS Doppler ${forwardSv.toFixed(0)} mL` },
+      { id: 'mr-rf', label: 'Fracción regurgitante IM', value: `${rf.toFixed(0)} %`, num: rf,
+        formula: 'VR / VS Simpson', inputs: `VR ${rvol.toFixed(0)} mL / VS Simpson ${totalSv.toFixed(0)} mL` },
+    );
+  }
   const mitral = measuredMitralGradient(ms);
   if (mitral) {
     const seconds = mitral.beats.reduce((sum, m) => sum + m.rrS!, 0);
@@ -485,6 +508,15 @@ export function deriveCalculations(
       value: (e / a).toFixed(2),
       formula: 'E / A',
       inputs: `E ${e.toFixed(2)} m/s${beatNote(eAgg)}, A ${a.toFixed(2)} m/s${beatNote(aAgg)}`,
+    });
+  // the inspiratory fall of E the tamponade case asks for (> 25-30 %, ASE 2013 pericardial): 35 % there, 16 % normal
+  if (eAgg?.respiratoryVariationPct !== undefined)
+    rows.push({
+      id: 'mitral-e-variation',
+      label: 'Variación respiratoria E mitral',
+      value: `${eAgg.respiratoryVariationPct.toFixed(0)} %`,
+      formula: '(E esp − E insp) / E esp',
+      inputs: `E ${eAgg.max.toFixed(2)} → ${eAgg.min.toFixed(2)} m/s (${eAgg.beatCount} lat.)`,
     });
   const esAgg = agg('e-prime-septal'),
     elAgg = agg('e-prime-lateral');
@@ -570,11 +602,12 @@ export function deriveCalculations(
   }
   // Surface explicit multi-beat ASE average rows whenever >= 2 distinct beats were measured for any protocol ID
   for (const mb of multiBeatAverages(ms)) {
+    const expiratory = mb.respiratoryVariationPct !== undefined;
     rows.push({
       id: `avg-${mb.measurementId}`,
-      label: `${mb.label} (prom. ${mb.beatCount} lat.)`,
+      label: `${mb.label} (${expiratory ? 'espiración,' : 'prom.'} ${mb.beatCount} lat.)`,
       value: `${formatAggregateValue(mb.kind, mb.units, mb.value)} ${mb.units}`,
-      formula: `Promedio ASE (${mb.beatCount} latidos)`,
+      formula: expiratory ? `Máximo de ${mb.beatCount} latidos en respiración libre` : `Promedio ASE (${mb.beatCount} latidos)`,
       inputs: `rango ${formatAggregateValue(mb.kind, mb.units, mb.min)}–${formatAggregateValue(mb.kind, mb.units, mb.max)} ${mb.units}`,
     });
   }
@@ -640,7 +673,8 @@ export function pathologyImpressions(t: StructuredEchoTruth): string[] {
   }
   const ar = t.regurgitation.ar;
   if (ar) {
-    const grade = ar.eroaCm2 >= 0.3 ? 'severa' : ar.eroaCm2 >= 0.1 ? 'moderada' : 'leve';
+    // the grade the impression expects (two of three, valveGrading.ts), not the EROA alone
+    const grade = { mild: 'leve', moderate: 'moderada', severe: 'severa' }[gradeAorticRegurgitation(ar)];
     out.push(
       `Insuficiencia aórtica ${grade} (ORE ${ar.eroaCm2.toFixed(2)} cm², PHT ${ar.phtMs.toFixed(0)} ms, volumen regurgitante ${ar.regurgitantVolumeMl.toFixed(0)} mL).`,
     );
