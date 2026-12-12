@@ -38,6 +38,8 @@ export function phaseTag(phase: PhaseRequirement): string | null {
       return 'Diást. tard.';
     case 'systole':
       return 'Sístole';
+    case 'diastole':
+      return 'Diástole';
     case 'any':
       return null;
   }

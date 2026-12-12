@@ -70,7 +70,7 @@ export const aorticRegurgitationSevereCase: CaseDefinitionInput = {
     { id: 'ar', site: 'ar-jet', enabled: true, turbulence: 0.42 },
   ],
   learningObjectives: [
-    'Identificar el chorro diastólico de insuficiencia aórtica en color en PLAX, A5C y A3C dirigido hacia el TSVI y la valva mitral anterior.',
+    'Identificar el chorro diastólico de insuficiencia aórtica en color en PLAX, A5C y A3C dirigido hacia el TSVI y la valva mitral anterior, y medir su vena contracta en PLAX (> 0,6 cm en la IAo severa).',
     'Medir el tiempo de hemipresión (PHT < 200 ms) y la Vmax del chorro regurgitante con Doppler continuo alineado en A5C o A3C.',
     'Buscar la inversión holodiastólica del flujo en la aorta torácica descendente desde la ventana supraesternal como signo de severidad.',
     'Reconocer la dilatación excéntrica compensada del ventrículo izquierdo con fracción de eyección conservada y la dilatación de la raíz aórtica.',
@@ -86,6 +86,7 @@ export const aorticRegurgitationSevereCase: CaseDefinitionInput = {
     { measurementId: 'lv-edv-simpson', tolerancePct: 15 },
     { measurementId: 'ar-vmax', tolerancePct: 10 },
     { measurementId: 'ar-pht', tolerancePct: 15 },
+    { measurementId: 'ar-vena-contracta', tolerancePct: 20 },
   ],
   difficulty: 4,
   references: [

@@ -41,6 +41,11 @@ export function phaseWindow(
       return { lo: m.ejectionStart - 0.02, hi: m.ejectionEnd + 0.02, label: 'sístole' };
     case 'early-diastole':
       return { lo: m.mitralOpen - 0.02, hi: m.eEnd + 0.05, label: 'diástole precoz (onda E)' };
+    case 'diastole':
+      // from aortic closure to the next QRS: the AR jet peaks in the isovolumic relaxation, before the mitral opens
+      // (severe AR case: 191–200 mL/s at 0.47–0.55 RR), where its colour neck shows best; the early-diastole window,
+      // opening at 0.535, left out 0.07 of the 0.33 RR the flow stays above 60 % of its peak
+      return { lo: m.ejectionEnd - 0.02, hi: 1.02, label: 'diástole' };
     case 'late-diastole':
       return m.hasAWave
         ? { lo: m.aStart - 0.02, hi: m.aEnd + 0.03, label: 'diástole tardía (onda A)' }
