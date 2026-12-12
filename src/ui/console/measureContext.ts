@@ -644,11 +644,12 @@ export function computeQuickStudySteps(
   const lvEfStatus: QuickStudyStep['status'] = lv.biplane ? 'done' : lv.started ? 'partial' : 'pending';
   const lvEfTarget = lv.a4c && !lv.a2c ? 'a2c' : 'a4c';
 
-  // Mitral E and an annular e′ are in every standard study (ASE/EACVI 2016, BSE minimum dataset). With four pillars the
-  // strip read 4/4 while 6 of the 10 cases still required mitral E (mean score 56 at exact model values, 73 with E/e′).
-  // A is not asked for: atrial fibrillation has none. In stenosis E comes from CW and still counts.
-  const diastoleCount = Number(ids.has('mitral-e')) + Number(ids.has('e-prime-septal') || ids.has('e-prime-lateral'));
-  const diastoleStatus: QuickStudyStep['status'] = diastoleCount === 2 ? 'done' : diastoleCount === 1 ? 'partial' : 'pending';
+  // Mitral E and the septal and lateral e′ are in every standard study (ASE/EACVI 2016 averages the two sites for E/e′;
+  // BSE minimum dataset). With four pillars the strip read 4/4 while 6 of the 10 cases still required mitral E (mean
+  // score 56 at exact model values, 73 with E/e′). A is not asked for: atrial fibrillation has none. In stenosis E comes
+  // from CW and still counts.
+  const diastoleCount = Number(ids.has('mitral-e')) + Number(ids.has('e-prime-septal')) + Number(ids.has('e-prime-lateral'));
+  const diastoleStatus: QuickStudyStep['status'] = diastoleCount === 3 ? 'done' : diastoleCount > 0 ? 'partial' : 'pending';
 
   const lvotDone = hasAny(LVOT_MEASUREMENT_IDS);
 
@@ -684,9 +685,9 @@ export function computeQuickStudySteps(
       label: '3. E/e′',
       targetViewId: 'a4c',
       status: diastoleStatus,
-      detail: diastoleStatus === 'partial' ? '1/2' : null,
+      detail: diastoleStatus === 'partial' ? `${diastoleCount}/3` : null,
       active: currentViewId === 'a4c',
-      tip: 'A4C: E/A/TD mitral y e′ septal o lateral (TDI)',
+      tip: 'A4C: E/A/TD mitral y e′ septal y lateral (TDI)',
     },
     {
       id: 'lvot',

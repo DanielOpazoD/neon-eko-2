@@ -485,21 +485,23 @@ describe('measurement context & compatibility helpers', () => {
     assert.equal(computeQuickStudySteps(four, null).completedCount, 4);
     assert.equal(quickStep(four, 'diastole').status, 'pending');
 
-    // Mitral E alone is half of it; E with one annular e′ (septal or lateral) completes it, without A (absent in AF)
+    // Mitral E and both annular e′ (ASE/EACVI 2016 averages septal and lateral), without A (absent in AF)
     const doppler = (measurementId: string, modality: Measurement['modality'], value: number, frameId: number): Measurement => ({
       ...makeSimp('lv-edv-simpson', 'a4c', value, frameId), kind: 'velocity', measurementId, modality, units: 'm/s',
     });
     const mitralE = doppler('mitral-e', 'pw', 0.8, 70);
     const onlyE = quickStep([...four, mitralE], 'diastole');
     assert.equal(onlyE.status, 'partial');
-    assert.equal(onlyE.detail, '1/2');
-    assert.equal(quickStep([...four, doppler('e-prime-lateral', 'tdi', 0.12, 71)], 'diastole').detail, '1/2');
+    assert.equal(onlyE.detail, '1/3');
+    const lateral = doppler('e-prime-lateral', 'tdi', 0.12, 71);
+    assert.equal(quickStep([...four, lateral], 'diastole').detail, '1/3');
     const septal = doppler('e-prime-septal', 'tdi', 0.09, 72);
-    assert.equal(quickStep([...four, mitralE, septal], 'diastole').status, 'done');
+    assert.equal(quickStep([...four, mitralE, septal], 'diastole').detail, '2/3', 'one e′ site is the fallback, not the study');
+    assert.equal(quickStep([...four, mitralE, septal, lateral], 'diastole').status, 'done');
     // in mitral stenosis E is read from CW: still mitral E
-    assert.equal(quickStep([...four, doppler('mitral-e', 'cw', 2.4, 73), septal], 'diastole').status, 'done');
+    assert.equal(quickStep([...four, doppler('mitral-e', 'cw', 2.4, 73), septal, lateral], 'diastole').status, 'done');
 
-    const sFull = computeQuickStudySteps([...four, mitralE, septal], 'rv-focused');
+    const sFull = computeQuickStudySteps([...four, mitralE, septal, lateral], 'rv-focused');
     assert.equal(sFull.completedCount, 5);
     assert.ok(sFull.steps.every((st) => st.status === 'done'));
     assert.equal(sFull.steps[4]!.active, true);

@@ -107,7 +107,7 @@ export function AcquireTab() {
               unit="°"
               onChange={(v) => s.setProbe({ tiltDeg: v })}
               disabled={s.frozen}
-              title={tip('Inclina el plano hacia adelante/atrás (Alt+↑↓).')}
+              title={tip('Abanica el plano hacia adelante/atrás (Alt+↑↓).')}
             />
             <Slider
               label="Rock"

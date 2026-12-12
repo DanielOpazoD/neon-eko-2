@@ -717,6 +717,8 @@ function OneClickAutoHub({
                 className={`qs-pill ${step.status}${step.active ? ' active' : ''}`}
                 disabled={closed || runningActionId !== null}
                 data-tip={step.tip}
+                aria-label={`${step.label.replace(/^\d+\.\s*/, '')}: ${
+                  step.status === 'done' ? 'hecho' : step.status === 'partial' ? `en curso${step.detail ? ` (${step.detail})` : ''}` : 'pendiente'}`}
                 onClick={() => onSelectView(step.targetViewId)}
               >
                 {step.label.replace(/^\d+\.\s*/, '')}

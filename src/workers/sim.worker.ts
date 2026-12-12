@@ -169,7 +169,13 @@ self.onmessage = async (ev: MessageEvent<MainToWorker>) => {
           msg.input.color.showVariance !== input.color.showVariance ||
           msg.input.color.baselineShiftMps !== input.color.baselineShiftMps ||
           (msg.input.spectral.reject ?? 0) !== (input.spectral.reject ?? 0) ||
-          msg.input.settings.tintMap !== input.settings.tintMap);
+          (msg.input.spectral.gainDb ?? 0) !== (input.spectral.gainDb ?? 0) ||
+          msg.input.settings.tintMap !== input.settings.tintMap ||
+          // the frozen 2D re-displayed at the console set now
+          msg.input.settings.gainDb !== input.settings.gainDb ||
+          msg.input.settings.dynamicRangeDb !== input.settings.dynamicRangeDb ||
+          msg.input.settings.grayMap !== input.settings.grayMap ||
+          msg.input.settings.tgcDb.join() !== input.settings.tgcDb.join());
       // the learner is back on the scanner: ticking resumes (a paused worker schedules nothing)
       const wake = input?.paused === true && !msg.input.paused;
       input = msg.input;
