@@ -557,6 +557,18 @@ describe('SimStore case identity and the views acquired by hand', () => {
     assert.equal(frameOfSession(undefined, s), false);
   });
 
+  it('puts down an armed tool when a case loads or an exam starts', () => {
+    get().setActiveMeasurement('lvot-vti');
+    assert.equal(get().activeMeasurementId, 'lvot-vti');
+    get().loadCase('pericardial-effusion-tamponade');
+    assert.equal(get().activeTool, 'none');
+    assert.equal(get().activeMeasurementId, null);
+    get().setActiveMeasurement('lvot-vti');
+    get().setMode('exam', 'hocm-sam');
+    assert.equal(get().activeTool, 'none');
+    assert.equal(get().activeMeasurementId, null);
+  });
+
   it('keeps a user-clicked preset view when caseReady arrives immediately after switching cases', () => {
     get().setMode('sandbox');
     get().loadCase('aortic-stenosis-severe');
