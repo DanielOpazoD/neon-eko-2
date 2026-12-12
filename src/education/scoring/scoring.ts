@@ -188,12 +188,18 @@ function bestMatch(
     const techs = agg.beats
       .map((b) => b.technique)
       .filter((tq): tq is NonNullable<Measurement['technique']> => Boolean(tq));
-    // the note and «Ver trazado» come from the beat that cost the points (the newest on a tie), as a biplane volume
-    // takes its worse plane: from the last beat, a misaligned first beat lowered the score with no reason line
-    const worst = agg.beats.reduce<Measurement | undefined>(
-      (w, b) => (b.technique && (!w || b.technique.score <= w.technique!.score) ? b : w),
-      undefined,
-    );
+    // the note and «Ver trazado» come from the beat that cost the points, as a biplane volume takes its worse plane: from
+    // the last beat, a misaligned first beat lowered the score with no reason line. On a tie, a traced beat, then the
+    // newest, so that the note and the trace opened are one beat's whenever a traced beat can say it
+    const worse = (b: Measurement, w: Measurement | undefined) =>
+      !!b.technique &&
+      (!w ||
+        b.technique.score < w.technique!.score ||
+        (b.technique.score === w.technique!.score && (!!b.evidence || !w.evidence)));
+    const worstOf = (beats: Measurement[]) =>
+      beats.reduce<Measurement | undefined>((w, b) => (worse(b, w) ? b : w), undefined);
+    const worst = worstOf(agg.beats);
+    const worstTraced = worstOf(agg.beats.filter((b) => b.evidence));
     const avgTech = worst?.technique
       ? { score: techs.reduce((s, tq) => s + tq.score, 0) / techs.length, findings: worst.technique.findings }
       : agg.latest.technique;
@@ -205,7 +211,7 @@ function bestMatch(
         technique: avgTech,
       },
       beatCount: agg.beatCount,
-      sourceId: worst?.evidence && worst.technique!.score < 1 ? worst.id : sourceId,
+      sourceId: worstTraced && worstTraced.technique!.score < 1 ? worstTraced.id : sourceId,
     };
   }
   if (!freeMeasurements) return null;

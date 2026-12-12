@@ -312,9 +312,10 @@ describe('the measurement a score row scored', () => {
     const caseDef: typeof base = { ...base, requiredMeasurements: [{ measurementId: 'mitral-e', tolerancePct: 10 }] };
     const evidence = { png: 'data:image/jpeg;base64,AA==' } as Measurement['evidence'];
     const warn = { code: 'alignment', level: 'warn' as const, message: 'Ángulo haz–flujo 26°: la velocidad se subestima un 10 % (cos θ).' };
-    const e = (id: string, beatIndex: number, misaligned: boolean) =>
+    const e = (id: string, beatIndex: number, misaligned: boolean, traced = true) =>
       measurement({
-        id, kind: 'velocity', value: t.mitral.ePeakMps, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex, evidence,
+        id, kind: 'velocity', value: t.mitral.ePeakMps, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex,
+        ...(traced ? { evidence } : {}),
         technique: misaligned ? { score: 0.75, findings: [warn] } : { score: 1, findings: [] },
       });
     const row = (ms: Measurement[]) => scoreMeasurements(caseDef, t, ms).rows.find((r) => r.measurementId === 'mitral-e')!;
@@ -326,6 +327,10 @@ describe('the measurement a score row scored', () => {
     assert.equal(first.sourceId, 'e1');
     assert.equal(last.note, warn.message);
     assert.equal(last.sourceId, 'e3');
+    // a tie with an untraced newer beat: the traced one, so the trace opened says what the note says
+    const tie = row([e('e1', 1, true), e('e2', 2, true, false), e('e3', 3, false)]);
+    assert.equal(tie.note, warn.message);
+    assert.equal(tie.sourceId, 'e1');
     // no beat cost points: no note, and the newest trace
     const clean = row([e('e1', 1, false), e('e2', 2, false), e('e3', 3, false)]);
     assert.equal(clean.note, null);
