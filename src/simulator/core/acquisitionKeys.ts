@@ -82,8 +82,10 @@ export function colorCpuAcquisitionKey(
 /**
  * Resolve Color Doppler settings while frozen: acquisition-time controls remain locked to the
  * captured frame (`acquired`, coherent with `reconstructCineColor`), while presentation-only
- * postprocess controls (`palette`, `showVariance`, and circularly re-wrapped `baselineShiftMps`)
- * respond immediately to live console changes (`live`).
+ * postprocess controls (`palette`, `showVariance`, circularly re-wrapped `baselineShiftMps` and
+ * `invert`) respond immediately to live console changes (`live`), as in a scanner's freeze and cine
+ * review. The stored velocities carry the acquired sign, so `flipSign` tells the painters to negate
+ * them when the live invert differs.
  */
 export function resolveFrozenColorSettings(
   acquired: ColorSettings,
@@ -96,6 +98,8 @@ export function resolveFrozenColorSettings(
     palette: live.palette ?? acquired.palette,
     showVariance: live.showVariance,
     baselineShiftMps,
+    invert: live.invert,
+    flipSign: live.invert !== acquired.invert,
   };
 }
 

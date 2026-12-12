@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadCaseById } from '@/cases';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { colorBoxForView, DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { simulatedGpuFactory } from '@/simulator/renderer/gpu/simulatedGl';
 import { nudgedControl } from '@/simulator/probe/pose';
 import { buildScanLut, computeSectorMapping, scanConvertLut } from '@/simulator/renderer/scanConvert';
@@ -198,6 +201,50 @@ test('frozen 2D, gain and dynamic range re-display the stored frame and leave it
     const back = core.step(0.08)!;
     assert.deepEqual(new Uint8ClampedArray(back.rgba), acquiredRgba);
     for (const out of [acquired, brighter, narrower, back]) core.recycle(out.rgba);
+  } finally {
+    core.dispose();
+  }
+});
+
+test('frozen colour, the live Invert swaps red and blue as on a scanner in cine review', () => {
+  const mr = loadCaseById('mvp-primary-mr');
+  const { heart, thorax } = buildCaseModels(mr, REST_PATIENT);
+  const base = baseInput();
+  const box = colorBoxForView('a4c', base.settings.depthCm, (base.settings.sectorDeg * Math.PI) / 180);
+  const live: SimInput = {
+    ...base,
+    probe: canonicalControl(getViewTarget('a4c'), heart, thorax),
+    modality: 'color',
+    quality: 'low',
+    rendererBackend: 'procedural',
+    display: { width: 480, height: 380 },
+    color: { ...DEFAULT_COLOR, ...box },
+  };
+  const core = new SimulatorCore(mr, live);
+  try {
+    stepLive(core, 40);
+    const counts = (out: SimOutput) => {
+      const rgba = new Uint8ClampedArray(out.rgba);
+      let red = 0;
+      let blue = 0;
+      for (let p = 0; p < rgba.length; p += 4) {
+        const r = rgba[p]!, g = rgba[p + 1]!, b = rgba[p + 2]!;
+        if (r - Math.max(g, b) > 40) red++;
+        else if (b - Math.max(r, g) > 40) blue++;
+      }
+      return { red, blue };
+    };
+    const frozen = { ...live, frozen: true, cineOffset: 0 };
+    core.setInput(frozen);
+    const acquired = counts(core.step(0.08)!);
+    core.setInput({ ...frozen, color: { ...frozen.color, invert: true } });
+    const inverted = counts(core.step(0.08)!);
+    // measured 753/224 red/blue acquired, 237/716 inverted (it stayed 753/224 when invert was locked to the acquisition)
+    assert.ok(acquired.red > 2 * acquired.blue, JSON.stringify(acquired));
+    assert.ok(inverted.blue > 2 * inverted.red, JSON.stringify(inverted));
+    assert.ok(Math.abs(inverted.blue - acquired.red) < 0.1 * acquired.red, `${JSON.stringify(acquired)} → ${JSON.stringify(inverted)}`);
+    core.setInput(frozen);
+    assert.deepEqual(counts(core.step(0.08)!), acquired, 'invert off again gives the acquired colours back');
   } finally {
     core.dispose();
   }

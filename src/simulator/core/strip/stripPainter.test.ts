@@ -8,12 +8,15 @@ import {
   spectralRange,
   type SpectralSettings,
 } from '@/simulator/doppler/spectral/spectrum';
+import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import type { TintMapId } from '@/simulator/renderer/types';
 import { resolveStripTint } from '@/simulator/renderer/postprocess/tintMap';
 import { baseInput } from '../baseInput';
 import { simInputKey, stripAcquisitionKey } from '../acquisitionKeys';
+import { buildRowMap } from '../mmodeStrip';
 import {
   buildSpectralRowMap,
+  paintMmodeStripColumn,
   paintSpectralStripColumn,
   renderSpectralStripRgba,
 } from './stripPainter';
@@ -190,4 +193,24 @@ test('independent stripTintMap resolves independently of 2D tint and never reset
   const b = { ...a, spectral: { ...a.spectral, stripTintMap: 'amber' as const } };
   assert.equal(stripAcquisitionKey(a), stripAcquisitionKey(b));
   assert.notEqual(simInputKey(a), simInputKey(b));
+});
+
+test('a frozen colour M-mode strip inverted live paints its stored velocities negated', () => {
+  const cols = 4;
+  const samples = 32;
+  const rows = 48;
+  const grey = new Uint8ClampedArray(cols * samples).fill(20);
+  const cmm = new Float32Array(cols * samples);
+  for (let i = 0; i < cmm.length; i++) cmm[i] = 0.4 * Math.sin(i * 0.37);
+  const negated = cmm.map((v) => -v);
+  const color = { ...DEFAULT_COLOR, scaleMps: 0.68, baselineShiftMps: 0.1 };
+  const map = buildRowMap(rows, samples);
+  const paint = (vel: Float32Array, flipSign: boolean) => {
+    const img = new Uint8ClampedArray(cols * rows * 4);
+    for (let c = 0; c < cols; c++)
+      paintMmodeStripColumn(c, img, map, grey, cols, samples, undefined, vel, { ...color, flipSign });
+    return img;
+  };
+  assert.deepEqual(paint(cmm, true), paint(negated, false));
+  assert.notDeepEqual(paint(cmm, true), paint(cmm, false));
 });

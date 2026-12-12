@@ -200,9 +200,20 @@ export const BLOOD_HARMONIC_SIGMA = 0.6;
  */
 export const SEC_GAIN = 0.072;
 export const SEC_FREQ = 2.6;
-/** 4π / 128 and 2π / 128: exact integer multiples of 2π over the 128-unit bloodShift cycle (~4 cm/s swirl). */
+/** 4π / 128 and 2π / 128: exact integer multiples of 2π over the 128-unit secShift cycle, so its wrap is seamless. */
 export const SEC_DRIFT_X = (4 * Math.PI) / 128;
 export const SEC_DRIFT_Y = (2 * Math.PI) / 128;
+/**
+ * The smoke swirls with the slow blood, so its lattice shift follows simulated time, not the formed frames. Tied to the
+ * blood speckle's per-frame shift (2.7 cells) it moved 0.114 cm a formed frame: 0.7 cm/s with colour on (6.5 fps),
+ * 3.4 cm/s in 2D (30 fps) and 6.8-10.9 cm/s in a narrow sector (60-96 fps) for the same patient. One cell moves the
+ * pattern hypot(SEC_DRIFT_X, SEC_DRIFT_Y) / SEC_FREQ = 0.042 cm, so 95 cells/s is a 4.0 cm/s swirl at every setting.
+ */
+export const SEC_SHIFT_CELLS_PER_S = 95;
+/** Lattice shift of the smoke's swirl at simulated time `timeS` (s), wrapped on the 128-unit cycle. */
+export function secShiftCells(timeS: number): number {
+  return (timeS * SEC_SHIFT_CELLS_PER_S) % 128;
+}
 export const SEC_BASE_FLOOR = 0.16;
 export const SEC_LAA_BOOST = 1.15;
 /**

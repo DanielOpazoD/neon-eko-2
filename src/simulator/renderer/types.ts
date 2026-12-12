@@ -138,6 +138,8 @@ export interface ScenePhysics {
    * 0 when omitted.
    */
   bloodFrame?: number;
+  /** Lattice shift of the smoke's swirl (`secShiftCells` of the simulated time); 0 when omitted. */
+  secShift?: number;
   /** Multi-angle spatial compounding strength (0..1): steers ±14°·c virtual beams for specular/anisotropy/shadow compounding. */
   spatialCompound?: number;
   /** Left atrial / LAA blood-stasis spontaneous echo contrast intensity (0..1), derived purely from chamber hemodynamics. */
@@ -253,6 +255,8 @@ export interface ColorPresentSettings {
   showVariance: boolean;
   invert: boolean;
   palette?: import('./postprocess/colorMap').ColorPaletteId;
+  /** A frozen field whose live invert differs from the acquired one: the stored velocities are painted negated. */
+  flipSign?: boolean;
 }
 
 export interface RendererBackend {

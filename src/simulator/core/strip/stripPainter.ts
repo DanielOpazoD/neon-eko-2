@@ -76,6 +76,8 @@ export function paintMmodeStripColumn(
     const baseline = color.baselineShiftMps;
     const kPhi = Math.PI / scale;
     const invPiScale = scale / Math.PI;
+    // a frozen strip inverted live: the stored velocities carry the acquired sign
+    const sgn = color.flipSign ? -1 : 1;
     const rgb: [number, number, number] = [0, 0, 0];
     const powAlphaAt = (idx: number): number => {
       if (!cmmPow) return 1;
@@ -106,7 +108,7 @@ export function paintMmodeStripColumn(
       let btAcc = 0;
       let wSum = 0;
       if (v0 === v0) {
-        const ph = (v0 - baseline) * kPhi;
+        const ph = (sgn * v0 - baseline) * kPhi;
         re += f0 * Math.cos(ph);
         im += f0 * Math.sin(ph);
         varAcc += f0 * (cmmVar ? (cmmVar[i0] ?? 0) : 0);
@@ -115,7 +117,7 @@ export function paintMmodeStripColumn(
         wSum += f0;
       }
       if (v1 === v1) {
-        const ph = (v1 - baseline) * kPhi;
+        const ph = (sgn * v1 - baseline) * kPhi;
         re += f1 * Math.cos(ph);
         im += f1 * Math.sin(ph);
         varAcc += f1 * (cmmVar ? (cmmVar[i1] ?? 0) : 0);
@@ -125,7 +127,7 @@ export function paintMmodeStripColumn(
       }
       if (wSum <= 0.18) continue;
 
-      // cmm values are already inverted and aliased into [baseline - scale, baseline + scale]
+      // cmm values are already inverted (as acquired) and aliased into [baseline - scale, baseline + scale]
       const v = baseline + invPiScale * Math.atan2(im, re);
       const vari = varAcc / wSum;
       const powAlpha = powAcc / wSum;
