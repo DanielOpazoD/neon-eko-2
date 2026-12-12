@@ -2,12 +2,14 @@ import {
   envelopeThreshold,
   isClickColumn,
   SPECTRAL_BINS,
+  spectralDisplayLevel,
   spectralRange,
   type SpectralSettings,
 } from '@/simulator/doppler/spectral/spectrum';
 
 /** Locate the connected outer rim of the dense wave actually painted, constrained by the
- * acquired spectrum so logarithmic background, reflected spectra and clicks cannot become peaks. */
+ * acquired spectrum so logarithmic background, reflected spectra and clicks cannot become peaks.
+ * The display is read as painted at 0 dB (clamped per bin), so the rim does not move with the gain. */
 export function denseWaveRim(
   signal: Float32Array,
   display: Float32Array | null | undefined,
@@ -45,11 +47,9 @@ export function denseWaveRim(
       continue;
     }
     const intensities = display ?? signal;
+    const at = (i: number) => spectralDisplayLevel(intensities[i]!, 0);
     const intensity = (b: number) =>
-      (intensities[base + Math.max(0, b - 1)]! +
-        2 * intensities[base + b]! +
-        intensities[base + Math.min(SPECTRAL_BINS - 1, b + 1)]!) /
-      4;
+      (at(base + Math.max(0, b - 1)) + 2 * at(base + b) + at(base + Math.min(SPECTRAL_BINS - 1, b + 1))) / 4;
     let crest = intensity(mode);
     // Find the brightest part of this same spectral band, including its baseline side.
     for (const dir of [-1, 1]) {
@@ -66,7 +66,7 @@ export function denseWaveRim(
       if (!tissue && display && c > first && c < last) {
         // Short holes in a textured PW band can disappear in adjacent pulses. Its
         // outer bin must still carry measured power in the actual marked column.
-        dense = (2 * dense + display[base - SPECTRAL_BINS + b]! + display[base + SPECTRAL_BINS + b]!) / 4;
+        dense = (2 * dense + at(base - SPECTRAL_BINS + b) + at(base + SPECTRAL_BINS + b)) / 4;
       }
       const supportedPower =
         !tissue && display && c > first && c < last

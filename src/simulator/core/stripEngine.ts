@@ -8,6 +8,7 @@ import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type { FlowFieldParams, FlowSample } from '@/simulator/doppler/flow-primitives/flowField';
 import {
   SPECTRAL_BINS,
+  SPECTRAL_DISPLAY_FLOOR,
   spectralRange,
   type SpectralSettings,
 } from '@/simulator/doppler/spectral/spectrum';
@@ -107,7 +108,10 @@ export class StripEngine {
   private velocityRanges = new Float32Array(0);
   private cwOrigins: Array<Float32Array | undefined> = [];
   private stripSpectral: Float32Array | null = null;
-  /** What the screen shows of the spectral strip (decision 115): the estimate with its grain; the envelope reads `stripSpectral`. */
+  /**
+   * What the screen shows of the spectral strip (decision 115): the estimate with its grain, at 0 dB and unclamped (the
+   * painter applies the live gain); the envelope reads `stripSpectral`.
+   */
   private stripDisplay: Float32Array | null = null;
   /** colour M-mode: aliased axial velocity per (sample, column), NaN where no flow */
   private stripCmm: Float32Array | null = null;
@@ -150,6 +154,7 @@ export class StripEngine {
   private spectralRgbaKey = '';
   private spectralRowMap: SpectralRowMap | null = null;
   private lastSpectralReject = 0;
+  private lastSpectralGain = 0;
   private lastSpectralYbRel = -1;
   private spectralCache = new SpectralRayCache();
   private lastTintMap: ResolvedStripTint | undefined = undefined;
@@ -322,7 +327,8 @@ export class StripEngine {
       this.heardHead = 0;
       this.stripSpectral =
         kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth) : null;
-      this.stripDisplay = kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth) : null;
+      this.stripDisplay =
+        kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth).fill(SPECTRAL_DISPLAY_FLOOR) : null;
       this.stripMmode = kind === 'm-mode' ? new Uint8ClampedArray(lineSamples * stripWidth) : null;
       this.stripCmm = cmm ? new Float32Array(spec.samples * stripWidth).fill(NaN) : null;
       this.stripCmmVar = cmm ? new Float32Array(spec.samples * stripWidth) : null;
@@ -399,6 +405,7 @@ export class StripEngine {
           this.lastSpectralReject,
           this.lastSpectralYbRel,
           this.lastTintMap,
+          this.lastSpectralGain,
         );
         this.stepTiming.stripRasterMs += performance.now() - tPaint;
       }
@@ -757,11 +764,13 @@ export class StripEngine {
         0,
         Math.min(0.6, liveSpectral?.reject ?? effectiveSpectral.reject ?? 0),
       );
+      // the gain post-processes the strip as the reject does, live and frozen (the stored display is at 0 dB)
+      const gainDb = liveSpectral?.gainDb ?? effectiveSpectral.gainDb;
       const { vMin, vMax } = spectralRange(effectiveSpectral);
       if (cols === W && h > 0) {
         const ybAbs = y0 + Math.round((vMax / (vMax - vMin)) * h);
         const ybRel = ybAbs >= y0 && ybAbs < Math.min(H, y0 + h) ? ybAbs - y0 : -1;
-        const layout = `${cols}x${h}|${stripTint ?? 'gray'}|${reject.toFixed(4)}|${ybRel}`;
+        const layout = `${cols}x${h}|${stripTint ?? 'gray'}|${reject.toFixed(4)}|${gainDb}|${ybRel}`;
         if (this.spectralRgbaKey !== layout || !this.spectralRgba) {
           this.spectralRgba = new Uint8ClampedArray(cols * h * 4);
           if (!this.spectralRowMap || this.spectralRowMap.rows !== h) {
@@ -769,6 +778,7 @@ export class StripEngine {
           }
           this.spectralRgbaKey = layout;
           this.lastSpectralReject = reject;
+          this.lastSpectralGain = gainDb;
           this.lastSpectralYbRel = ybRel;
           for (let c = 0; c < cols; c++) {
             paintSpectralStripColumn(
@@ -780,6 +790,7 @@ export class StripEngine {
               reject,
               ybRel,
               stripTint,
+              gainDb,
             );
           }
         }
@@ -797,6 +808,7 @@ export class StripEngine {
           stripTint,
           this.stripHead % Math.max(1, cols),
           reject,
+          gainDb,
         );
       }
       drawSweepMarker(rgba, W, y0, h, head);

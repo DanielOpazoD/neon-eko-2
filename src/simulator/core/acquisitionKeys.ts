@@ -102,7 +102,8 @@ export function resolveFrozenColorSettings(
 /**
  * Strip history acquisition key: only controls that change the acquired strip signal reset the
  * strip buffer. Modality-irrelevant and pure-presentation controls (`palette`, `showVariance`,
- * `spectral.reject`) do not wipe strip history.
+ * `spectral.reject`, `spectral.gainDb`) do not wipe strip history. The spectral gain is applied when the
+ * strip is painted, as on a raw-data scanner: a 2 dB step used to erase the strip, which took 2 s to refill at 50 mm/s.
  */
 export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm'>): string {
   const base = `${inp.modality}|${inp.spectral.sweepSpeedMmPerS}|${inp.settings.depthCm}|${inp.settings.frequencyMHz}|${inp.cursorThetaRad}`;
@@ -114,7 +115,7 @@ export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' 
     return `${base}|${c.scaleMps}|${c.baselineShiftMps}|${c.invert ? 1 : 0}|${c.wallFilterMps}|${c.gainDb}${power}`;
   }
   const sp = inp.spectral;
-  return `${base}|${inp.gateDepthCm}|${sp.scaleMps}|${sp.baselineShiftMps}|${sp.invert ? 1 : 0}|${sp.wallFilterMps}|${sp.gainDb}|${sp.gateLengthCm}|${inp.modality === 'pw' && sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}`;
+  return `${base}|${inp.gateDepthCm}|${sp.scaleMps}|${sp.baselineShiftMps}|${sp.invert ? 1 : 0}|${sp.wallFilterMps}|${sp.gateLengthCm}|${inp.modality === 'pw' && sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}`;
 }
 
 /** Fast deterministic key covering every field of `SimInput` (replaces `JSON.stringify` in `SimClient.send`). */

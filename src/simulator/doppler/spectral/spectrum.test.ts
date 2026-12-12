@@ -11,6 +11,7 @@ import {
   presentSpectralColumn,
   SPECTRAL_BINS,
   spectralDefaultsFor,
+  spectralDisplayLevel,
   spectralRange,
   type VelocitySample,
 } from './spectrum';
@@ -174,7 +175,7 @@ test('isClickColumn distinguishes valve clicks (including CW & shifted baseline)
   assert.equal(isClickColumn(aliasCol, sAlias, false), false);
 });
 
-test('displaySpectrum is deterministic and monotonically brighter with higher gainDb', () => {
+test('displaySpectrum is deterministic and gain-free; the painted level is monotonically brighter with higher gainDb', () => {
   const sLow = { ...spectralDefaultsFor('pw'), gainDb: -6 };
   const sHigh = { ...spectralDefaultsFor('pw'), gainDb: 6 };
   const expected = new Float32Array(SPECTRAL_BINS);
@@ -189,10 +190,15 @@ test('displaySpectrum is deterministic and monotonically brighter with higher ga
   displaySpectrum(expected, sHigh, 99, 0, 0.25, dHigh, 2.5, 1.0);
 
   assert.deepEqual(d1, d2);
+  // the stored column is the 0 dB level: the gain is applied when the strip is painted
+  assert.deepEqual(dHigh, d1);
   let strictlyHigher = 0;
   for (let b = 0; b < SPECTRAL_BINS; b++) {
-    assert.ok(dHigh[b]! >= d1[b]! - 1e-6, `bin ${b} got dimmer at higher gain`);
-    if (dHigh[b]! > d1[b]!) strictlyHigher++;
+    const low = spectralDisplayLevel(d1[b]!, sLow.gainDb);
+    const high = spectralDisplayLevel(d1[b]!, sHigh.gainDb);
+    assert.ok(low >= 0 && high <= 1);
+    assert.ok(high >= low - 1e-6, `bin ${b} got dimmer at higher gain`);
+    if (high > low) strictlyHigher++;
   }
   assert.ok(strictlyHigher > 10, 'higher gain should visibly brighten unsaturated spectral bins');
   assert.equal(columnsPerSecond(50, 200, 100), 100);
@@ -225,10 +231,11 @@ test('quadrature mirror (-40 dB) stays invisible at 0 dB gain, surfaces at +12 d
   for (let c = 0; c < 40; c++) {
     displaySpectrum(expected, s0, c, 0, 0.25, col0, 2.5, 1.0);
     displaySpectrum(expected, s12, c, 0, 0.25, col12, 2.5, 1.0);
-    sumMirror0 += col0[mirrorBin]!;
-    sumQuiet0 += col0[quietBin]!;
-    sumMirror12 += col12[mirrorBin]!;
-    sumQuiet12 += col12[quietBin]!;
+    // as painted: the gain goes onto the stored 0 dB level
+    sumMirror0 += spectralDisplayLevel(col0[mirrorBin]!, s0.gainDb);
+    sumQuiet0 += spectralDisplayLevel(col0[quietBin]!, s0.gainDb);
+    sumMirror12 += spectralDisplayLevel(col12[mirrorBin]!, s12.gainDb);
+    sumQuiet12 += spectralDisplayLevel(col12[quietBin]!, s12.gainDb);
   }
   const meanMirror0 = sumMirror0 / 40;
   const meanQuiet0 = sumQuiet0 / 40;
@@ -346,7 +353,7 @@ test('gate-dependent diffuse PW power follows receiver gain and wall filter with
     const v = s.scaleMps * (1 - 2 * (b + 0.5) / SPECTRAL_BINS);
     if (Math.abs(v) < 0.8 * s.wallFilterMps) assert.equal(lvot.display[b], once.display[b]);
     if (Math.abs(v) > 2 * s.wallFilterMps && lvot.display[b]! > once.display[b]!) brighter++;
-    assert.ok(gained.display[b]! >= lvot.display[b]!);
+    assert.ok(spectralDisplayLevel(gained.display[b]!, 5) >= spectralDisplayLevel(lvot.display[b]!, 0));
   }
   assert.ok(brighter > SPECTRAL_BINS / 2);
 });

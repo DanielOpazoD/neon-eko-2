@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   DEFAULT_SPECTRAL,
   SPECTRAL_BINS,
+  SPECTRAL_DISPLAY_FLOOR,
+  spectralDisplayLevel,
   spectralRange,
   type SpectralSettings,
 } from '@/simulator/doppler/spectral/spectrum';
@@ -123,6 +125,38 @@ test('incremental column updates on wrap-around match full renderSpectralStripRg
   for (let i = 0; i < refRgba.length; i++) {
     assert.equal(incRgba[i], refRgba[i], `Byte mismatch at index ${i}`);
   }
+});
+
+test('the gain applied when painting draws the pixels of the gain baked into the column, and both painters agree', () => {
+  // stored levels as displaySpectrum keeps them now: at 0 dB, below black and above white included
+  const W = 48;
+  const H = 150;
+  const stored = makeStripDisplay(W, 7).map((u) => 3 * u - 1.5);
+  const map = buildSpectralRowMap(H);
+  const spectral: SpectralSettings = { ...DEFAULT_SPECTRAL, scaleMps: 1.2 };
+  for (const gainDb of [-12, -6, 0, 6, 12, 20]) {
+    // the column as it was stored with the gain baked in and clamped (before the gain became post-processing)
+    const baked = Float32Array.from(stored, (u) => spectralDisplayLevel(u, gainDb));
+    for (const reject of [0, 0.2]) {
+      const painted = new Uint8ClampedArray(W * H * 4);
+      const reference = new Uint8ClampedArray(W * H * 4);
+      for (let c = 0; c < W; c++) {
+        paintSpectralStripColumn(c, painted, map, stored, W, reject, -1, 'sepia', gainDb);
+        paintSpectralStripColumn(c, reference, map, baked, W, reject, -1, 'sepia');
+      }
+      assert.deepEqual(painted, reference, `gain ${gainDb} dB, reject ${reject}`);
+      const rendered = new Uint8ClampedArray(W * H * 4);
+      renderSpectralStripRgba(rendered, W, H, 0, H, stored, W, spectral, 'sepia', undefined, reject, gainDb);
+      const renderedBaked = new Uint8ClampedArray(W * H * 4);
+      renderSpectralStripRgba(renderedBaked, W, H, 0, H, baked, W, spectral, 'sepia', undefined, reject, 0);
+      assert.deepEqual(rendered, renderedBaked, `resampled painter, gain ${gainDb} dB, reject ${reject}`);
+    }
+  }
+  // an unwritten column stays black at the highest gain
+  const empty = new Float32Array(SPECTRAL_BINS).fill(SPECTRAL_DISPLAY_FLOOR);
+  const img = new Uint8ClampedArray(H * 4);
+  paintSpectralStripColumn(0, img, map, empty, 1, 0, -1, 'gray', 20);
+  for (let y = 0; y < H; y++) assert.equal(img[y * 4], 0, `row ${y}`);
 });
 
 test('independent stripTintMap resolves independently of 2D tint and never resets strip acquisition history', () => {
