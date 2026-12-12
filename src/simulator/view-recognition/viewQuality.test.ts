@@ -376,3 +376,36 @@ describe('Pose hints', () => {
     }
   });
 });
+
+describe('RV-focused preset reference', () => {
+  it('scores and hints the RV-focused view against the plane its preset sets, for this session only', () => {
+    // the preset turns 12° from the canonical plane toward the RV (MS also tilts 4°): scored against the canonical one,
+    // HOCM's preset read 35 against 47 and was told «Rota 10° en sentido horario», MS's 57 against 88 with a slide too
+    for (const id of ['hocm-sam', 'mitral-stenosis-severe']) {
+      const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+      const core = new SimulatorCore(loadCaseById(id), input);
+      try {
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId: 'rv-focused' });
+        assert.ok(res?.kind === 'canonicalControl');
+        const hold = (probe: typeof input.probe, sessionEpoch = 0) => {
+          core.setInput({ ...input, probe, sessionEpoch });
+          for (let i = 0; i < 10; i++) core.step(0.033);
+          const v = core.lastView!;
+          return { v, own: v.perView.find((p) => p.id === 'rv-focused')!.score };
+        };
+        const preset = hold(res.control);
+        assert.equal(preset.v.bestViewId, 'rv-focused', id);
+        assert.ok(preset.v.planeAngleDeg < 1, `${id}: plane ${preset.v.planeAngleDeg}`);
+        assert.deepEqual(preset.v.hints.filter((h) => /^(Rota|Desliza|Abanica|Rockea)/.test(h)), [], id);
+        const canonical = hold(canonicalControl(getViewTarget('rv-focused'), core.models.heart, core.models.thorax));
+        assert.ok(preset.own >= canonical.own, `${id}: preset ${preset.own} < canonical ${canonical.own}`);
+        // a new session (an exam) pressed no preset: the canonical plane is the reference again
+        const fresh = hold(res.control, 1);
+        assert.ok(fresh.v.planeAngleDeg > 10, `${id}: plane ${fresh.v.planeAngleDeg} in a new session`);
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+});

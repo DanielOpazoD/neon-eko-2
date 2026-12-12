@@ -309,6 +309,12 @@ export interface AnalyzeInput {
   heartPose?: HeartPose;
   /** Active scene chest-wall habitus attenuation (0..1) from `scenePhysicsFor`. */
   windowAttenuation?: number;
+  /**
+   * A view whose preset on this patient is not its canonical pose, and that pose (a control on `thorax`): the view is
+   * scored and hinted against it. The simulator passes the RV-focused preset of the analytic heart, turned from the
+   * canonical plane toward the RV (`focusAnalyticRightVentricle`), once the router has aimed it.
+   */
+  presetReference?: { viewId: string; control: ProbeControl };
 }
 
 export function analyzeView(input: AnalyzeInput): ViewAnalysis {
@@ -441,6 +447,16 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
 
   // candidate views in this window
   const candidates = VIEW_TARGETS.filter((v) => v.window === window);
+  const preset = input.presetReference;
+  const presetBeam =
+    preset && candidates.some((v) => v.id === preset.viewId)
+      ? beamFrameFromPose(poseFromControl(input.thorax, preset.control))
+      : null;
+  /** The pose a view is scored and hinted against: its preset's when it has its own, else the canonical beam. */
+  const referenceBeam = (view: ViewTarget): BeamFrame =>
+    presetBeam && view.id === preset?.viewId
+      ? presetBeam
+      : canonicalBeam(view, heart, input.thorax, input.presetGeometry);
   const perView: {
     id: string;
     score: number;
@@ -450,7 +466,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     const plane = canonicalPlane(view, heart, input.thorax);
     // similarity is measured against the pose an expert can actually reach from this window in this
     // synthetic thorax (canonical beam); obliquity vs the ideal anatomical plane is reported separately
-    const canon = canonicalBeam(view, heart, input.thorax, input.presetGeometry);
+    const canon = referenceBeam(view);
     const planeAngle = radToDeg(Math.acos(Math.min(1, Math.abs(dot(canon.normal, beam.normal)))));
     // in-plane rotation: compare the lateral axis with the canonical pose's lateral axis projected on the current plane
     const rightProj = normalize(
@@ -657,7 +673,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       a.planeAngleDeg ?? 0,
       a.inPlaneRotationDeg ?? 0,
       a.offsetCm ?? 0,
-      canonicalBeam(view, heart, input.thorax, input.presetGeometry),
+      referenceBeam(view),
     ),
   );
   if (shadowFraction > 0.35) hints.push(shadowHint(window));

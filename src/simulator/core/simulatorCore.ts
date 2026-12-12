@@ -25,6 +25,7 @@ import {
   contactQuality,
   poseFromControl,
   type BeamFrame,
+  type ProbeControl,
 } from '@/simulator/probe/pose';
 import { AtlasRenderer, AtlasRenderer as AtlasBackend } from '@/simulator/renderer/atlas/atlasRenderer';
 import { acquisitionFrameRate, cadenceHz, formingCadenceSpec } from '@/simulator/renderer/frameRate';
@@ -176,6 +177,15 @@ export class SimulatorCore {
   private patientKey = '';
   private compositor = new FrameCompositor();
   private modelVersion = 0;
+  /**
+   * The RV-focused preset as the router last aimed it on the analytic heart, with the models it was aimed on. The preset
+   * turns 6-12° from the canonical plane toward the RV (MS also tilts 4°); scored against the canonical plane, the app's
+   * own preset lost 10-31 points in 9 of 10 cases and was told to rotate back. Kept for these models and this session
+   * only. The native (Rodero) heart keeps the canonical reference: its analysis reads the analytic landmarks, and its
+   * focused preset (tilted up to 8°) held fewer of them, HOCM's reading 43 against itself while the canonical pose fell
+   * from 88 to 65.
+   */
+  private rvFocusedPreset: { control: ProbeControl; heart: HeartModel; thorax: ThoraxModel } | null = null;
   private lastOutputBeam: BeamFrame | null = null;
   private lastSector: (SectorMapping & { x: number; y: number }) | null = null;
   private lastStrip: StripInfo | null = null;
@@ -372,6 +382,8 @@ export class SimulatorCore {
       this.lastAnalysis = null;
       this.analysisCounter = 0;
       this.cine.clear();
+      // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
+      this.rvFocusedPreset = null;
     }
     if (newSession || (!input.frozen && input.modality !== this.acquisitionModality)) {
       this.strips.reset();
@@ -819,6 +831,7 @@ export class SimulatorCore {
           modality: inp.modality,
           heartPose: scene.heartPose,
           windowAttenuation: scene.physics.windowAttenuation,
+          presetReference: this.presetReference(),
         }),
         // the next frames carry this analysis too, possibly at other poses: the score is this pose's
         probe: { ...inp.probe },
@@ -952,9 +965,27 @@ export class SimulatorCore {
     return this.request(req);
   }
 
+  /** The RV-focused preset, while the analytic models it was aimed on are the ones the frames are traced from. */
+  private presetReference(): { viewId: string; control: ProbeControl } | undefined {
+    const p = this.rvFocusedPreset;
+    return p && p.heart === this.heart && p.thorax === this.thorax && !this.flow.anatomy
+      ? { viewId: 'rv-focused', control: p.control }
+      : undefined;
+  }
+
   /** Answer an on-demand request (auto-trace, canonical control, or the model at a point of the image). */
   request(req: SimRequest): SimResponse | null {
     if (req.kind === 'gpuContext') return this.forceGpuContext(req.action);
+    const res = this.route(req);
+    // the right-atrial focus («ra») is a measurement's plane, not the view's preset
+    if (req.kind === 'canonicalControl' && req.viewId === 'rv-focused' && req.focus !== 'ra' &&
+        res?.kind === 'canonicalControl' && !this.flow.anatomy) {
+      this.rvFocusedPreset = { control: res.control, heart: this.heart, thorax: this.thorax };
+    }
+    return res;
+  }
+
+  private route(req: SimRequest): SimResponse | null {
     return routeSimRequest(req, {
       flow: this.flow,
       input: this.input,
