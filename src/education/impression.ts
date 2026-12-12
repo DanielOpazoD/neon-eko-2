@@ -178,6 +178,7 @@ export function expectedFindings(t: StructuredEchoTruth): string[] {
   out.add(`as-${gradeAorticStenosis(aorticStenosisInput(t)).grade}`);
   const mr = t.regurgitation.mr;
   out.add(`mr-${mr ? gradeMitralRegurgitation(mr) : 'none'}`);
+  if (t.mitral.prolapse) out.add('mvp');
   if (t.regurgitation.ar) out.add(`ar-${gradeAorticRegurgitation(t.regurgitation.ar)}`);
   if (t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350) out.add('ms-present');
   if (t.rv.basalDiameterCm > 4.1) out.add('rv-dilated');
