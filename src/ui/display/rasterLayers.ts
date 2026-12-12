@@ -10,7 +10,12 @@ import {
 import type { ReviewMarker } from '@/app/review';
 import { cellAt, structureComponent } from '@/app/reviewRegion';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { IMAGE_ANATOMY_LABELS } from '@/simulator/anatomy/structurePalette';
+import {
+  IMAGE_ANATOMY_LABELS,
+  IMAGE_INFEROLATERAL_ID,
+  imageAnatomyIds,
+  imageAnatomyLabel,
+} from '@/simulator/anatomy/structurePalette';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { canvasFont } from '../canvasFonts';
 import {
@@ -249,7 +254,10 @@ export function drawSegmentLayer(ctx: CanvasRenderingContext2D, hud: SimOutput, 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const pr = hud.frozen && hud.acquisition ? hud.acquisition.probe : st.probe;
-  const layoutKey = `${key}|${model}|${st.caseId}|${probeKey(pr)}`;
+  // the frame's anatomy identity too: a position or breath-hold change moves the heart 0.9-1.6 cm under a still probe,
+  // and the kept numbers and RV insertions then sat 0.9 cm off the new section (as the anatomy pills' key below)
+  const acq = hud.acquisition;
+  const layoutKey = `${key}|${model}|${st.caseId}|${acq?.anatomy}|${acq?.modelVersion}|${acq?.sessionEpoch}|${probeKey(pr)}`;
   const anchors = segLayer.anchors;
   if (anchors.wants(layoutKey, hud)) {
     const shown = hud.frozen ? undefined : new Set(anchors.view().labels.map((l) => l.id));
@@ -301,6 +309,8 @@ const LV_WALL_STRUCTURES = new Set<Structure>([
 ]);
 
 const anatomyAnchors = new SegmentAnchors();
+/** The frame's structure ids with the inferolateral wall split off (`imageAnatomyIds`), reused across frames. */
+let anatomyIdsBuf: Uint8Array | undefined;
 
 /**
  * Draws stabilized, collision-free anatomical structure pills directly onto the 2D ultrasound sector.
@@ -333,17 +343,20 @@ export function drawAnatomyLabelsLayer(
   ctx.textBaseline = 'middle';
   const measure = (text: string) => ({ w: ctx.measureText(text).width + 12, h: 18 });
   const labelOf = (id: Structure): string | undefined => {
-    if (segOn && LV_WALL_STRUCTURES.has(id)) return undefined;
-    return IMAGE_ANATOMY_LABELS[id];
+    if (segOn && (LV_WALL_STRUCTURES.has(id) || id === IMAGE_INFEROLATERAL_ID)) return undefined;
+    return imageAnatomyLabel(id);
   };
+  // the wall facing the septum in PLAX/A3C is inferolateral (AHA 5, 11), not inferior: named from the segment channel
+  const ids = imageAnatomyIds(hud.structure, hud.segment, anatomyIdsBuf);
+  if (ids !== hud.structure) anatomyIdsBuf = ids; // never keep the frame's own map as the buffer
 
   if (anatomyAnchors.wants(layoutKey, hud)) {
-    const stats = computeStructureStats(lut, hud.structure, w);
+    const stats = computeStructureStats(lut, ids, w);
     const shown = hud.frozen ? undefined : new Set(anatomyAnchors.view().labels.map((l) => l.id));
     const labels = placeLabels(
       stats,
       lut,
-      hud.structure,
+      ids,
       w,
       Math.max(120, 0.0022 * w * h),
       measure,
@@ -353,7 +366,7 @@ export function drawAnatomyLabelsLayer(
     anatomyAnchors.add(layoutKey, hud, labels, null);
   }
 
-  const labelsShown = labelsOnCurrentSection(anatomyAnchors.view().labels, lut, hud.structure, w, m.pxPerCm, measure);
+  const labelsShown = labelsOnCurrentSection(anatomyAnchors.view().labels, lut, ids, w, m.pxPerCm, measure);
   const padX = 5;
   const pillH = 16;
   const r = 4;

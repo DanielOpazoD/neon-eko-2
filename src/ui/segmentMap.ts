@@ -1,7 +1,13 @@
 import { aha17Info, type SegmentWall } from '@/clinical/segmentation/catalog';
 import { aha17FromCode, lv16FromCode } from '@/simulator/anatomy/lvSegments';
-import { STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
-import { CUT_AIR_SHADOW, CUT_AIR_SHADOW_RGB, dimBehindBone, type RegionStat } from './cutMap';
+import type { Rgb } from '@/simulator/anatomy/structurePalette';
+import {
+  CUT_AIR_SHADOW,
+  CUT_AIR_SHADOW_RGB,
+  CUT_MAP_RGB,
+  dimBehindBone,
+  type RegionStat,
+} from './cutMap';
 
 /**
  * The LV segments on the cut map and the polar map (decision 152). The ids come from the frame's segment channel — the
@@ -11,15 +17,20 @@ import { CUT_AIR_SHADOW, CUT_AIR_SHADOW_RGB, dimBehindBone, type RegionStat } fr
  */
 export type SegmentModelChoice = 'LV_AHA17' | 'LV_16';
 
+// Hues within 30° of the first palette, picked so that ring neighbours stay apart for red-green deficient viewers too
+// (the 3D heart shows colour only). Adjacent-segment ΔE00 (CIEDE2000, Machado 2009 simulation), normal/protan/deutan:
+// 1|6 27/8/1.5 → 27/14/10, 7|12 31/12/2.5 → 32/18/13, 3|4 30/6/3.3 → 56/27/14, 9|10 31/6/3.6 → 59/25/13; 1|2 and 7|8
+// drop from about 34 to 24 for normal vision. Ring minimum 25/5.7/1.5 → 23/10/9.7; one wall's levels 7.7 → 10.2.
+// cutMapCoverage.test.ts pins the floors.
 const WALL_HUE: Record<SegmentWall, number> = {
-  anterior: 212,
-  anteroseptal: 178,
-  inferoseptal: 128,
-  inferior: 44,
-  inferolateral: 14,
-  anterolateral: 284,
-  septal: 150,
-  lateral: 330,
+  anterior: 206,
+  anteroseptal: 184,
+  inferoseptal: 100,
+  inferior: 16,
+  inferolateral: 43,
+  anterolateral: 267,
+  septal: 155,
+  lateral: 325,
   apex: 0,
 };
 const LEVEL_LIGHTNESS = { basal: 0.4, mid: 0.54, apical: 0.68, cap: 0.86 } as const;
@@ -72,8 +83,14 @@ export function segmentNames(id: number, model: SegmentModelChoice): { es: strin
 
 /** Background of the sector where the model names nothing (as in `paintCutMap`). */
 const NONE_RGB: Rgb = [46, 50, 60];
-/** Other structures fade this much toward the background, so the segments stand out. */
-const STRUCTURE_FADE = 0.6;
+/**
+ * Other structures, in the cut map's own palette (context already dimmed), fade this much toward the background so the
+ * segments stand out. With the full structure colours faded 0.6, 11 of the 13 context structures (ribs Y 0.21,
+ * diaphragm 0.19, fat 0.17) outshone the dimmest segment (0.067); now none does (max 0.057), and the rest of the heart
+ * keeps its brightness (non-LV max Y 0.231 → 0.254, mean 0.095 → 0.099). A fade of 0.35 brightened it by 60 %
+ * (papillary muscle 0.165 → 0.251, inside the segment ring).
+ */
+const STRUCTURE_FADE = 0.5;
 /** Segments other than the selected one fade this much when one is selected. */
 const UNSELECTED_FADE = 0.55;
 
@@ -129,7 +146,7 @@ export function paintSegmentMap(
       if (x < minX[id]!) minX[id] = x;
       if (x > maxX[id]!) maxX[id] = x;
     } else if (structure[k] === CUT_AIR_SHADOW) c = CUT_AIR_SHADOW_RGB;
-    else c = mix(STRUCTURE_RGB[structure[k] as never] ?? NONE_RGB, NONE_RGB, STRUCTURE_FADE);
+    else c = mix(CUT_MAP_RGB[structure[k] as never] ?? NONE_RGB, NONE_RGB, STRUCTURE_FADE);
     if (shadow?.[k] && structure[k] !== CUT_AIR_SHADOW) c = dimBehindBone(c);
     rgba[o] = c[0];
     rgba[o + 1] = c[1];
