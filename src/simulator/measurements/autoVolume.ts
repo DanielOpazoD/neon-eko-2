@@ -15,6 +15,7 @@ import {
 import type { AcquisitionSettings, PolarFrameSpec } from '@/simulator/renderer/types';
 import { cutBySectorDepth, discProfileFromContour, volumeFromProfileMl } from './simpson';
 import { OBLIQUE_A2C, showsAorticOutflow } from './simpsonPlane';
+import { inPhaseWindow } from './phaseWindow';
 
 export type ChamberId = 'lv' | 'rv';
 export type ChamberView = 'a4c' | 'a2c' | 'rv-focused';
@@ -719,6 +720,14 @@ export function computeAutoChamberVolume(
   // Use the actual largest diastolic and smallest systolic cavity in the phase windows.
   // RV area can reach its minimum before a regurgitant LV finishes ejecting.
   const size = (ext: ExtractedChamberContour) => chamber === 'rv' ? ext.areaCm2 : ext.volumeMl;
+  // Frames inside the windows the technique check grades come first (ED up to 0.04, ES from aortic closure to the
+  // smallest cavity, ±0.05): the AR ventricle keeps filling through isovolumic contraction, so its largest trace fell
+  // at 0.08 and was told to use the cine. Size ranks within each group. Auto LV traces graded out of phase, 10 cases
+  // A4C/A2C ED/ES: 10/40 -> 0/40 at 30 and 60 Hz, EDV/ESV changing by 4 mL or less.
+  const inPhase = (f: CineFrame, req: 'ed' | 'es') => inPhaseWindow(req, f.phase, f.acquisition.phaseMarks ?? phaseMarks) === true;
+  const ranksAbove = (f: CineFrame, ext: ExtractedChamberContour, cur: CineFrame, curExt: ExtractedChamberContour, req: 'ed' | 'es') =>
+    inPhase(f, req) !== inPhase(cur, req) ? inPhase(f, req)
+      : req === 'ed' ? size(ext) > size(curExt) : size(ext) < size(curExt);
   for (let offset = 1 - cine.length; offset <= 0; offset++) {
     const frame = cine.select(offset)!;
     if (frame.beatIndex !== edFrame.beatIndex || !matcher(frame) || frame === edFrame || frame === esFrame) continue;
@@ -728,8 +737,8 @@ export function computeAutoChamberVolume(
     if (clipped) return { ok: false, chamber, ...clipped };
     const ext = extractChamberContour(frame.structure, frame.spec, chamber);
     if (!ext) continue;
-    if (isEd && size(ext) > size(edExt)) { edExt = ext; edFrame = frame; pair.ed = { frame, offset }; }
-    if (!isEd && size(ext) < size(esExt)) { esExt = ext; esFrame = frame; pair.es = { frame, offset }; }
+    if (isEd && ranksAbove(frame, ext, edFrame, edExt, 'ed')) { edExt = ext; edFrame = frame; pair.ed = { frame, offset }; }
+    if (!isEd && ranksAbove(frame, ext, esFrame, esExt, 'es')) { esExt = ext; esFrame = frame; pair.es = { frame, offset }; }
   }
   if (!(edExt.volumeMl > 0) || !(esExt.volumeMl >= 0)) {
     return {
