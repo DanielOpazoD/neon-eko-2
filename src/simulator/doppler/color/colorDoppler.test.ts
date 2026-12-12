@@ -1530,7 +1530,7 @@ test('diastolic pulmonary regurgitation reflects PA pressure gradient and stays 
   assert.equal(fs.present, 0, 'Normal physiological trace PR must not reach 2.0 cm into RVOT');
 });
 
-test('IVC and hepatic vein exhibit triphasic S/D/Ar return, TR systolic reversal, tamponade D blunting, and inspiratory augmentation', () => {
+test('IVC and hepatic vein exhibit triphasic S/D/Ar return, ASE-graded TR S blunting/reversal, tamponade D blunting, and inspiratory augmentation', () => {
   const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 
   // 1. Normal heart: antegrade S > D in IVC & hepatic vein, negative Ar, inspiratory augmentation
@@ -1571,7 +1571,8 @@ test('IVC and hepatic vein exhibit triphasic S/D/Ar return, TR systolic reversal
   const hvDot = fs.vx * hvDx + fs.vy * hvDy + fs.vz * hvDz;
   assert.ok(fs.present === 1 && hvDot > 0 && Math.hypot(fs.vx, fs.vy, fs.vz) > 0.38, 'Expected antegrade systolic hepatic vein flow toward IVC');
 
-  // 2. Severe TR (pulmonary-hypertension-rv): holosystolic flow reversal in hepatic vein & IVC + brisk diastolic D
+  // 2. Moderate TR (pulmonary-hypertension-rv, EROA 0.30 cm²): S blunted below a brisk D but still antegrade (ASE 2017:
+  // systolic blunting = moderate, systolic reversal = severe)
   const phCase = loadCaseById('pulmonary-hypertension-rv');
   const phModels = buildCaseModels(phCase, REST_PATIENT);
   const phFlow = buildFlowParams(phCase, phModels.heart, phModels.tables, phModels.thorax);
@@ -1584,13 +1585,40 @@ test('IVC and hepatic vein exhibit triphasic S/D/Ar return, TR systolic reversal
 
   const vSysPh = cavalVenousVelocityMps(phFlow, phModels.tables, hpSysPh, phSysPh);
   const vDiaPh = cavalVenousVelocityMps(phFlow, phModels.tables, hpDiaPh, phDiaPh);
-  assert.ok(vSysPh < -0.25, `Expected severe-TR systolic reversal (< -0.25 m/s), got ${vSysPh.toFixed(2)} m/s`);
-  assert.ok(vDiaPh > 0.3, `Expected brisk diastolic forward D wave in severe TR, got ${vDiaPh.toFixed(2)} m/s`);
+  assert.ok(
+    vSysPh > 0 && vSysPh < vDiaPh && vSysPh < 0.5 * vSysN,
+    `Expected moderate-TR blunted antegrade S (0 < S < D, below half of normal S), got S=${vSysPh.toFixed(2)}, D=${vDiaPh.toFixed(2)} m/s`,
+  );
+  assert.ok(vDiaPh > 0.3, `Expected brisk diastolic forward D wave in moderate TR, got ${vDiaPh.toFixed(2)} m/s`);
 
   const phHvMid = { x: 0.5 * (phA.hvA.x + phA.hvB.x), y: 0.5 * (phA.hvA.y + phA.hvB.y), z: 0.5 * (phA.hvA.z + phA.hvB.z) };
+  const phHvDx = phA.hvA.x - phA.hvB.x, phHvDy = phA.hvA.y - phA.hvB.y, phHvDz = phA.hvA.z - phA.hvB.z;
   sampleFlow(phFlow, phModels.tables, hpSysPh, phSysPh, phHvMid.x, phHvMid.y, phHvMid.z, fs, Structure.HepaticVein);
-  const phHvDot = fs.vx * (phA.hvA.x - phA.hvB.x) + fs.vy * (phA.hvA.y - phA.hvB.y) + fs.vz * (phA.hvA.z - phA.hvB.z);
-  assert.ok(fs.present === 1 && phHvDot < 0, 'Expected retrograde systolic flow in hepatic vein during severe TR');
+  const phHvDot = fs.vx * phHvDx + fs.vy * phHvDy + fs.vz * phHvDz;
+  assert.ok(fs.present === 1 && phHvDot >= 0, 'Moderate TR must not reverse systolic hepatic vein flow');
+
+  // 2b. Severe TR (same heart, EROA forced to 0.45 cm²): holosystolic flow reversal in hepatic vein & IVC
+  const phFlowSevere = { ...phFlow, trEroCm2: 0.45 };
+  const vSysSevere = cavalVenousVelocityMps(phFlowSevere, phModels.tables, hpSysPh, phSysPh);
+  assert.ok(vSysSevere < -0.25, `Expected severe-TR systolic reversal (< -0.25 m/s), got ${vSysSevere.toFixed(2)} m/s`);
+  sampleFlow(phFlowSevere, phModels.tables, hpSysPh, phSysPh, phHvMid.x, phHvMid.y, phHvMid.z, fs, Structure.HepaticVein);
+  const sevHvDot = fs.vx * phHvDx + fs.vy * phHvDy + fs.vz * phHvDz;
+  assert.ok(fs.present === 1 && sevHvDot < 0, 'Expected retrograde systolic flow in hepatic vein during severe TR');
+
+  // 2c. Mild TR (mitral-stenosis-severe, EROA 0.15 cm², sinus, normal RAP): systolic dominance is kept
+  const msCase = loadCaseById('mitral-stenosis-severe');
+  const msModels = buildCaseModels(msCase, REST_PATIENT);
+  const msFlow = buildFlowParams(msCase, msModels.heart, msModels.tables, msModels.thorax);
+  let msS = -9, msD = -9;
+  for (let i = 0; i < 400; i++) {
+    const ph = i / 400;
+    const t = ph * msModels.tables.rrS;
+    const tmMs = msModels.tables.timings;
+    const v = cavalVenousVelocityMps(msFlow, msModels.tables, computeHeartPose(msModels.heart, cycleStateAt(msModels.tables, ph, msFlow.flowPeaks)), ph);
+    if (t > tmMs.pulmonaryOpenS - 0.025 && t < tmMs.pulmonaryCloseS + 0.06) msS = Math.max(msS, v);
+    if (t > tmMs.tricuspidOpenS && t < tmMs.tricuspidOpenS + tmMs.eAccelS + tmMs.eDecelS + 0.03) msD = Math.max(msD, v);
+  }
+  assert.ok(msS > msD, `Expected systolic-dominant hepatic flow in mild TR, got S=${msS.toFixed(2)}, D=${msD.toFixed(2)} m/s`);
 
   // 3. Cardiac tamponade: dominant systolic S with markedly blunted diastolic D
   const tampCase = loadCaseById('pericardial-effusion-tamponade');
@@ -1629,6 +1657,7 @@ test('SVC and coronary sinus carry physiological antegrade venous return into th
   const svcMid = { x: 0.5 * (A.svcM.x + A.svcA.x), y: 0.5 * (A.svcM.y + A.svcA.y), z: 0.5 * (A.svcM.z + A.svcA.z) };
   sampleFlow(flow, models.tables, hpSys, phSys, svcMid.x, svcMid.y, svcMid.z, fs, Structure.Svc);
   const svcDot = fs.vx * (A.svcA.x - A.svcM.x) + fs.vy * (A.svcA.y - A.svcM.y) + fs.vz * (A.svcA.z - A.svcM.z);
+  const svcSpeedN = Math.hypot(fs.vx, fs.vy, fs.vz);
   assert.ok(
     fs.present === 1 && svcDot > 0 && Math.hypot(fs.vx, fs.vy, fs.vz) > 0.35,
     `Expected antegrade systolic SVC flow toward RA roof, got v=${Math.hypot(fs.vx, fs.vy, fs.vz).toFixed(2)} m/s`,
@@ -1653,7 +1682,8 @@ test('SVC and coronary sinus carry physiological antegrade venous return into th
     `Expected laminar anteromedial coronary sinus flow at RA ostium, got vx=${fs.vx.toFixed(2)}, vy=${fs.vy.toFixed(2)} m/s`,
   );
 
-  // 3. Severe TR (pulmonary-hypertension-rv) reverses SVC systolic flow as well
+  // 3. Moderate TR (pulmonary-hypertension-rv, EROA 0.30 cm²) blunts SVC systolic return without reversing it; severe
+  // TR (EROA forced to 0.45 cm²) reverses it
   const phCase = loadCaseById('pulmonary-hypertension-rv');
   const phModels = buildCaseModels(phCase, REST_PATIENT);
   const phFlow = buildFlowParams(phCase, phModels.heart, phModels.tables, phModels.thorax);
@@ -1664,9 +1694,17 @@ test('SVC and coronary sinus carry physiological antegrade venous return into th
     phModels.tables.rrS;
   const hpSysPh = computeHeartPose(phModels.heart, cycleStateAt(phModels.tables, phSysPh, phFlow.flowPeaks));
   const phSvcMid = { x: 0.5 * (phA.svcM.x + phA.svcA.x), y: 0.5 * (phA.svcM.y + phA.svcA.y), z: 0.5 * (phA.svcM.z + phA.svcA.z) };
+  const phSvcDx = phA.svcA.x - phA.svcM.x, phSvcDy = phA.svcA.y - phA.svcM.y, phSvcDz = phA.svcA.z - phA.svcM.z;
+  const phSvcL = Math.hypot(phSvcDx, phSvcDy, phSvcDz);
   sampleFlow(phFlow, phModels.tables, hpSysPh, phSysPh, phSvcMid.x, phSvcMid.y, phSvcMid.z, fs, Structure.Svc);
-  const phSvcDot = fs.vx * (phA.svcA.x - phA.svcM.x) + fs.vy * (phA.svcA.y - phA.svcM.y) + fs.vz * (phA.svcA.z - phA.svcM.z);
-  assert.ok(fs.present === 1 && phSvcDot < 0, 'Expected systolic SVC flow reversal in severe TR');
+  const phSvcAxial = (fs.vx * phSvcDx + fs.vy * phSvcDy + fs.vz * phSvcDz) / phSvcL;
+  assert.ok(
+    fs.present === 1 && phSvcAxial >= 0 && phSvcAxial < 0.6 * svcSpeedN,
+    `Expected blunted, still antegrade systolic SVC flow in moderate TR, got ${phSvcAxial.toFixed(2)} vs normal ${svcSpeedN.toFixed(2)} m/s`,
+  );
+  sampleFlow({ ...phFlow, trEroCm2: 0.45 }, phModels.tables, hpSysPh, phSysPh, phSvcMid.x, phSvcMid.y, phSvcMid.z, fs, Structure.Svc);
+  const sevSvcDot = fs.vx * phSvcDx + fs.vy * phSvcDy + fs.vz * phSvcDz;
+  assert.ok(fs.present === 1 && sevSvcDot < 0, 'Expected systolic SVC flow reversal in severe TR');
 });
 
 test('TR PISA obeys 3D radial hemispheric continuity Q = 2·π·r²·v and jet curves gently toward IAS', () => {
