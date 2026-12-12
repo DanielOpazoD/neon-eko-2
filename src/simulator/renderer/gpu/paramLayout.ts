@@ -68,6 +68,7 @@ const SCALARS = [
   'SCATTER_ELEVATION_SCALE',
   'FOCUS',
   'BLOOD_SHIFT',
+  'SEC_SHIFT',
   'SPATIAL_COMP',
   'SEC_LA',
   'SEC_LV',
@@ -433,6 +434,7 @@ export function packScene(
   set('SCATTER_ELEVATION_SCALE', physics.scatterElevationScale ?? 1);
   set('FOCUS', spec.focusCm);
   set('BLOOD_SHIFT', bloodShiftCells(physics.bloodFrame ?? 0));
+  set('SEC_SHIFT', physics.secShift ?? 0);
   set('SPATIAL_COMP', Math.max(0, Math.min(1, physics.spatialCompound ?? 0)));
   // the smoke of this frame: the chambers' stasis dispersed by the shear of the flows now (acoustics.ts secNow)
   const sec = secNow(

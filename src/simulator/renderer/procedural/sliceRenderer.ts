@@ -420,6 +420,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       latH: torsoToHeartDir(hf, beam.lateral),
       nrmH: torsoToHeartDir(hf, beam.normal),
       bloodShift: bloodShiftCells(physics.bloodFrame ?? 0),
+      secShift: physics.secShift ?? 0,
       spatialCompound: Math.max(0, Math.min(1, physics.spatialCompound ?? 0)),
       secLa: sec.secLa,
       secLv: sec.secLv,
@@ -875,8 +876,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const dmy = hy - mv.cy;
           const dmz = s.structure === Structure.LvCavity ? 0 : hz - ctx.scene.heartPose.zAnn;
           const keep = secOrificeKeep(ctx.secShear, dmx * dmx + dmy * dmy + dmz * dmz);
-          const sx = hx * SEC_FREQ + ctx.bloodShift * SEC_DRIFT_X;
-          const sy = hy * SEC_FREQ - ctx.bloodShift * SEC_DRIFT_Y;
+          const sx = hx * SEC_FREQ + ctx.secShift * SEC_DRIFT_X;
+          const sy = hy * SEC_FREQ - ctx.secShift * SEC_DRIFT_Y;
           const sz = hz * SEC_FREQ;
           const swirl =
             0.5 +
