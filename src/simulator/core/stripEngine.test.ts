@@ -1174,8 +1174,7 @@ describe('The M-line against the LV minor axis', () => {
   });
 });
 
-/** Caval and pulmonary venous D peaks (m/s) of the tamponade case in an expiration hold, before round 10. */
-const CAVAL_D_EXPIRATION = 0.13565058822897683;
+/** Pulmonary venous D peak (m/s) of the tamponade case in an expiration hold, before round 10. */
 const PV_D_EXPIRATION = 0.4681437025044251;
 
 describe('Spectral strips in free breathing', () => {
@@ -1187,8 +1186,9 @@ describe('Spectral strips in free breathing', () => {
 
   /**
    * Per beat of `seconds` of the tamponade case at `respiration`: the peaks of tricuspid and mitral E inflow (mL/s), of
-   * the caval/hepatic antegrade D wave and of the pulmonary venous D wave on the axis of the left superior vein (m/s),
-   * each read on the beat's own tables and flow, as the strip samples them.
+   * the caval/hepatic D wave signed (the antegrade peak, else the reversal's, negative), of the hepatic antegrade S wave
+   * and of the pulmonary venous D wave on the axis of the left superior vein (m/s), each read on the beat's own tables
+   * and flow, as the strip samples them.
    */
   function venousDPeaks(respiration: 'free-breathing' | 'expiration', seconds: number) {
     const caseDef = loadCaseById('pericardial-effusion-tamponade');
@@ -1199,7 +1199,7 @@ describe('Spectral strips in free breathing', () => {
     const internals = core as unknown as { flow: FlowFieldParams; tablesVersion: number };
     const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
     const seg = new Float64Array(6);
-    const beats: Array<{ tvE: number; mvE: number; cavalD: number; pvD: number }> = [];
+    const beats: Array<{ tvE: number; mvE: number; cavalD: number; cavalS: number; pvD: number }> = [];
     let version = -1;
     try {
       for (let t = 0; t < seconds; t += 0.05) {
@@ -1211,15 +1211,25 @@ describe('Spectral strips in free breathing', () => {
         const tm = tables.timings;
         const pv = flow.pulmonaryVeins;
         const A = heartAnchors(heart);
-        const beat = { tvE: 0, mvE: 0, cavalD: 0, pvD: 0 };
+        const beat = { tvE: 0, mvE: 0, cavalD: 0, cavalS: 0, pvD: 0 };
+        let dForward = 0;
+        let dReversal = 0;
         for (let i = 0; i < 240; i++) {
           const phase = (i + 0.5) / 240;
           const ts = phase * tables.rrS;
+          if (ts > tm.pulmonaryOpenS && ts < tm.pulmonaryCloseS) {
+            const hpS = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
+            beat.cavalS = Math.max(beat.cavalS, cavalVenousVelocityMps(flow, tables, hpS, phase));
+          }
           if (ts < tm.mitralOpenS - 0.03 || ts > (tm.hasAWave ? tm.aStartS : tables.rrS)) continue;
           beat.tvE = Math.max(beat.tvE, sampleTable(tables.tricuspidFlowMlps, phase));
           beat.mvE = Math.max(beat.mvE, sampleTable(tables.mitralFlowMlps, phase));
           const hp = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
-          if (ts > tm.pulmonaryCloseS + 0.07) beat.cavalD = Math.max(beat.cavalD, cavalVenousVelocityMps(flow, tables, hp, phase));
+          if (ts > tm.pulmonaryCloseS + 0.07) {
+            const v = cavalVenousVelocityMps(flow, tables, hp, phase);
+            dForward = Math.max(dForward, v);
+            dReversal = Math.min(dReversal, v);
+          }
           const zTop = pv.laCenter.z - pv.laR.z;
           const zBottom = hp.zAnn + 0.25;
           const bo = atrialScale(hp.laBooster, pv.laReservoir, hp.state.contraction);
@@ -1234,6 +1244,7 @@ describe('Spectral strips in free breathing', () => {
           samplePulmonaryVeins(flow, tables, hp, phase, mid[0]!, mid[1]!, mid[2]!, fs);
           beat.pvD = Math.max(beat.pvD, Math.hypot(fs.vx, fs.vy, fs.vz));
         }
+        beat.cavalD = dForward > 0.02 ? dForward : dReversal;
         beats.push(beat);
       }
     } finally {
@@ -1263,15 +1274,21 @@ describe('Spectral strips in free breathing', () => {
     const cavalD = beats.map((b) => b.cavalD);
     const pvD = beats.map((b) => b.pvD);
     assert.ok(variation(cavalD) >= 0.3, `hepatic D varies ${(100 * variation(cavalD)).toFixed(0)} %`);
+    // signed: in tamponade expiration turns the D wave retrograde, still in step with tricuspid E
     assert.ok(correlation(cavalD, beats.map((b) => b.tvE)) > 0.9, 'hepatic D follows tricuspid E');
     assert.ok(variation(pvD) >= 0.25, `pulmonary venous D varies ${(100 * variation(pvD)).toFixed(0)} %`);
     assert.ok(correlation(pvD, beats.map((b) => b.mvE)) > 0.9, 'pulmonary venous D follows mitral E');
   });
 
-  it('keeps the venous D waves of an expiration hold as they were', () => {
+  it('reverses the hepatic D wave of a tamponade expiration hold, the S wave still forward', () => {
     const beats = venousDPeaks('expiration', 1.2);
-    // the same nominal beat every time, its peaks those before the D waves followed the beat's inflow
-    for (const b of beats) assert.deepEqual([b.cavalD, b.pvD], [CAVAL_D_EXPIRATION, PV_D_EXPIRATION]);
+    // Burstow et al., Mayo Clin Proc 1989; Klein et al., ASE 2013: expiratory loss of diastolic hepatic forward flow
+    // with reversal, systolic-predominant forward flow. The pulmonary venous D is the nominal beat's as before.
+    for (const b of beats) {
+      assert.ok(b.cavalD <= -0.1, `hepatic diastolic reversal ${(-b.cavalD).toFixed(2)} m/s`);
+      assert.ok(b.cavalS > 0.2, `hepatic S forward ${b.cavalS.toFixed(2)} m/s`);
+      assert.equal(b.pvD, PV_D_EXPIRATION);
+    }
   });
 
   it('acquires each column in the thorax the 2D images at that instant', () => {
