@@ -114,7 +114,8 @@ export function ecgTimeAtX(x: number, l: EcgLayout): number {
   if (l.sweep) {
     const sw = l.sweep;
     const c = ((x - l.x0) / l.width) * sw.columns;
-    const back = (((sw.headColumn - 0.5 - c) % sw.columns) + sw.columns) % sw.columns;
+    // Wrap on the head column's edge (the marker), not half a column before it, as `stripTimeAtX` does
+    const back = ((((sw.headColumn - c) % sw.columns) + sw.columns) % sw.columns) - 0.5;
     return l.headS - (back / sw.columns) * l.spanS;
   }
   return l.headS - l.spanS + ((x - l.x0) / l.width) * l.spanS;

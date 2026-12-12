@@ -60,6 +60,9 @@ describe('ECG trace geometry & cine scrubbing', () => {
     // Sweep ecgX <-> ecgTimeAtX roundtrip inside the active sweep
     const xSample = ecgX(4.2, layout);
     assert.ok(Math.abs(ecgTimeAtX(xSample, layout) - 4.2) < 1e-6);
+    // A point in the right half of the newest column (just left of the marker) is the newest time, not the oldest
+    assert.ok(Math.abs(ecgTimeAtX(99.8, layout) - 5.0) < 0.01, `${ecgTimeAtX(99.8, layout)}`);
+    assert.ok(ecgTimeAtX(100.2, layout) < 3.01, 'just right of the marker is the oldest column');
   });
 
   it('draws the breathing phase at the ECG sample columns, inspiration up, in the upper half of the band', () => {
