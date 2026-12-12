@@ -27,6 +27,7 @@ import {
   currentPresetToken,
   nextPresetToken,
   restorePresetFrequency,
+  reviewableCineFirst,
 } from './helpers';
 import { useHudStore } from './uiSlice';
 import type { AcquisitionSlice, SimSliceCreator, SimStore } from './types';
@@ -196,14 +197,14 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     }),
   setCineOffset: (o) =>
     set(() => ({
-      cineOffset: Math.min(0, Math.max(-((useHudStore.getState().hud?.cineLength ?? 1) - 1), o)),
+      cineOffset: Math.min(0, Math.max(reviewableCineFirst(useHudStore.getState().hud), o)),
       cinePlaying: false,
     })),
   stepCine: () =>
     set((s) => {
       const hud = useHudStore.getState().hud;
-      // R wave to R wave when the cine holds a whole beat, as a scanner loops a clip; else the whole buffer
-      const first = hud?.cineLoop?.first ?? -((hud?.cineLength ?? 1) - 1);
+      // R wave to R wave when the cine holds a whole beat, as a scanner loops a clip; else the frames reviewable
+      const first = hud?.cineLoop?.first ?? reviewableCineFirst(hud);
       const last = hud?.cineLoop?.last ?? 0;
       return { cineOffset: s.cineOffset >= last || s.cineOffset < first ? first : s.cineOffset + 1 };
     }),

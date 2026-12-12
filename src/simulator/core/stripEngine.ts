@@ -72,6 +72,7 @@ import {
 } from './strip/stripPainter';
 import { handleStripRequest } from './strip/stripRequestHandler';
 import { StripTimeGrid } from './stripTimeGrid';
+import type { StripCoverage } from './stripCineBound';
 import { resolveFrozenColorSettings, stripAcquisitionKey } from './acquisitionKeys';
 import { colorSignalPowerGain } from './acousticOutputModes';
 
@@ -254,6 +255,13 @@ export class StripEngine {
 
   get historyId(): number {
     return this.acquisitionId;
+  }
+
+  /** The strip time the strip can show now: one sweep back from the head (`stripCineFirst`); null before a column. */
+  get coverage(): StripCoverage | null {
+    if (this.stripKind === null || this.headTimeS === undefined || !this.acquired) return null;
+    const secondsShown = aseSweepDurationS(this.acquired.spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH);
+    return { acquisitionId: this.acquisitionId, startS: this.headTimeS - secondsShown };
   }
 
   get velocityRange(): { vMin: number; vMax: number } | null {

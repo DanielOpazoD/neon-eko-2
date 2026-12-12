@@ -43,6 +43,7 @@ import type { StripEngine } from './stripEngine';
 import { buildScanLut, scanConvertLut } from '@/simulator/renderer/scanConvert';
 import { overlayColorField } from '@/simulator/doppler/color/colorDoppler';
 import { resolveFrozenColorSettings } from './acquisitionKeys';
+import { stripCineFrame } from './stripCineBound';
 
 function withinDopplerWindow(a: ProbeControl, b: ProbeControl): boolean {
   const d = probeAngleDifferences(a, b);
@@ -261,7 +262,13 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     const byId = req.frameId !== undefined ? ctx.cine.findFrameOffset(req.frameId) : null;
     if (req.exact && !byId) return null;
     const targetPhase = req.target === 'es' ? ctx.phaseMarks().endSystole : 0;
-    const found = byId ?? ctx.cine.findNearestPhaseOffset(targetPhase);
+    // over a frozen strip, the nearest phase among the frames the strip shows (`stripCineFrame`): searched over the
+    // whole cine, an M-mode TD or TS landed before the 2 s sweep 5 times in 24 and a PW one 9 in 24
+    const onStrip = byId ? null : stripCineFrame(ctx.cine, ctx.strips.coverage);
+    const found =
+      byId ??
+      (onStrip ? ctx.cine.findNearestPhaseOffsetMatching(targetPhase, onStrip) : null) ??
+      ctx.cine.findNearestPhaseOffset(targetPhase);
     if (!found) return null;
     return { kind: 'cinePhaseJump', offset: found.offset, phase: found.phase };
   }

@@ -25,6 +25,7 @@ import type { EcgRing } from './ecgRing';
 import type { SimInput, SimOutput, StripInfo } from './protocol';
 import type { StripCtx, StripEngine } from './stripEngine';
 import { resolveFrozenColorSettings } from './acquisitionKeys';
+import { stripCineFirst } from './stripCineBound';
 
 /** What composing and presenting an output cost (ms): the last composite's, and this one's present and colour overlay. */
 export interface CompositeTiming {
@@ -282,6 +283,8 @@ export class FrameCompositor {
       : isStrip
         ? ctx.strips.gateInfo(beam, fspec, c.phase, structure, ctx.stripCtx())
         : null;
+    // frozen over a strip, the cine is reviewed only on the frames the strip shows (`stripCineFirst`)
+    const cineFirst = frozen && isStrip ? stripCineFirst(ctx.cine, ctx.strips.coverage) : undefined;
     const ecgTail = ctx.ecgRing.extractTail(frozen, ctx.timeS, ctx.cine.oldest?.timeS);
     const sector = { ...mapping, x: 0, y: 0 };
     const displayedFrame = cf ?? ctx.cine.newest;
@@ -327,7 +330,8 @@ export class FrameCompositor {
       cineLength: ctx.cine.length,
       cineOffset: cf ? inp.cineOffset : 0,
       // only a frozen cine is played back; live frames skip the scan
-      cineLoop: frozen ? ctx.cine.wholeBeatRange() : null,
+      cineLoop: frozen ? ctx.cine.wholeBeatRange(cineFirst) : null,
+      ...(cineFirst !== undefined ? { cineFirst } : {}),
       cineFramePhase: cf ? cf.phase : c.phase,
       cineWindow: {
         startS: ctx.cine.oldest?.timeS ?? ctx.timeS,
