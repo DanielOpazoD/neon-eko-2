@@ -13,7 +13,12 @@ import {
   sectorLineCos,
   type PsfKernels,
 } from '../acoustic/psf';
-import { COMPOUND_LOOKS, focusingGain } from '../acoustic/acoustics';
+import {
+  COMPOUND_LOOKS,
+  ELEVATION_FOCUS_CM,
+  elevationFocusRatio,
+  lateralFocusRatio,
+} from '../acoustic/acoustics';
 import { bmodeEchoGain } from '../acoustic/acousticOutput';
 import { applySriPolar } from './sriFilter';
 
@@ -361,10 +366,16 @@ export const DEPTH_COMPENSATION_DB_PER_CM_MHZ = 0.7;
 /**
  * Default part of the console's depth compensation at depth `r` (cm), dB: the baseline curve plus the diffraction
  * correction, which gives back what the beam loses by widening beyond its focus and nothing of what it loses in front
- * of it — a scanner's near gain leaves the chest wall to fall (decision 144).
+ * of it — a scanner's near gain leaves the chest wall to fall (decision 144). Each direction beyond its own focus: the
+ * lateral width beyond the transmit focus, the elevation beyond the lens's (ELEVATION_FOCUS_CM, decision 252). Both
+ * read at the transmit focus gave any focus but 9 cm the elevation loss at that depth over the whole field in front of
+ * it, +3.1 dB at focus 4 or 14, so a deeper focus brightened the near field (A4C myocardium at 2-6 cm, median grey 90
+ * at focus 9 and 99 at 14; 88 split). At focus 9 both are read at the same depth and the curve is unchanged bit for bit.
  */
 function defaultCompensationDb(baselineDbPerCm: number, r: number, focusCm: number): number {
-  return baselineDbPerCm * r - 20 * Math.log10(focusingGain(Math.max(r, focusCm), focusCm));
+  const lateral = lateralFocusRatio(Math.max(r, focusCm), focusCm);
+  const elevation = elevationFocusRatio(Math.max(r, ELEVATION_FOCUS_CM));
+  return baselineDbPerCm * r - 20 * Math.log10(Math.sqrt(lateral * elevation));
 }
 
 /**
