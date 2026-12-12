@@ -439,8 +439,8 @@ float sriAt(int si, int li, float strength) {
     sriHomogAdd(nw2, cc, wSum, vSum); sriHomogAdd(nn2, cc, wSum, vSum); sriHomogAdd(ne2, cc, wSum, vSum);
     sriHomogAdd(ww2, cc, wSum, vSum); sriHomogAdd(ee2, cc, wSum, vSum); sriHomogAdd(sw2, cc, wSum, vSum);
     sriHomogAdd(ss2, cc, wSum, vSum); sriHomogAdd(se2, cc, wSum, vSum);
-    float flat = (1.0 - edgeConf) * (1.0 - edgeConf);
-    y += (vSum / wSum - y) * flat * (strength - SRI_DEFAULT) / (1.0 - SRI_DEFAULT);
+    float flatness = (1.0 - edgeConf) * (1.0 - edgeConf);
+    y += (vSum / wSum - y) * flatness * (strength - SRI_DEFAULT) / (1.0 - SRI_DEFAULT);
   }
   return clamp(y, 0.0, 1.0);
 }
