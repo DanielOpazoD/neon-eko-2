@@ -1,7 +1,7 @@
 import type { CaseDefinitionInput } from './schema';
 import { normalExcellentCase } from './normal-excellent';
 
-/** Case 8 — Primary MR from posterior leaflet prolapse: eccentric anteromedially directed jet, ERO ≈ 0.45 cm², volume-loaded hyperdynamic LV, dilated LA. */
+/** Case 8 — Primary MR from posterior leaflet prolapse: eccentric anteromedially directed jet, ERO ≈ 0.45 cm², volume-loaded dilated LV with preserved EF, dilated LA. */
 export const mvpPrimaryMrCase: CaseDefinitionInput = {
   ...normalExcellentCase,
   id: 'mvp-primary-mr',
@@ -70,7 +70,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
   learningObjectives: [
     'Reconocer el prolapso de la valva posterior en PLAX (desplazamiento del cuerpo de la valva más de 2 mm por debajo del plano anular en sístole).',
     'Caracterizar un chorro excéntrico de IM: color, PISA, vena contracta y Doppler continuo; no subestimar por la excentricidad.',
-    'Interpretar el VI hiperdinámico con volumen telediastólico aumentado y la AI dilatada como signos de sobrecarga crónica de volumen.',
+    'Interpretar el VI y la AI dilatados como sobrecarga crónica de volumen y comparar FEVI y DTSVI con los umbrales de disfunción.',
   ],
   requiredViews: [
     { viewId: 'plax', minScore: 65 },
@@ -94,7 +94,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
   ],
   impressionTruth: [
     'Prolapso de la valva posterior mitral con insuficiencia mitral primaria excéntrica (dirigida anteromedialmente) severa: ORE ≈ 0,45 cm², volumen regurgitante ≈ 78 mL y fracción regurgitante ≈ 65 % (umbrales de severidad 0,40 cm², 60 mL y 50 %).',
-    'Ventrículo izquierdo dilatado e hiperdinámico (FEVI ≈ 67 %) por sobrecarga de volumen; aurícula izquierda severamente dilatada.',
+    'Ventrículo izquierdo dilatado por sobrecarga de volumen, aún sin disfunción (FEVI ≈ 67 %, DTSVI ≈ 3,6 cm; umbrales ≤ 60 % y ≥ 4,0 cm); aurícula izquierda severamente dilatada.',
     'Presión sistólica pulmonar levemente elevada; presión de llenado indeterminada (con IM severa el tamaño de la AI no la refleja).',
   ],
   expectedDeviations: [
