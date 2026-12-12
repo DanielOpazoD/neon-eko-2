@@ -35,6 +35,11 @@ const CITED: { label: string; pattern: RegExp; truth: (t: StructuredEchoTruth, l
     truth: (t, l) => (/aórtica/.test(l) ? t.regurgitation.ar : t.regurgitation.mr)?.regurgitantFractionPct ?? null,
   },
   { label: 'IT', pattern: /IT ≈ (\d+(?:,\d+)?) m\/s/g, truth: (t) => t.rightHeart.trVmaxMps },
+  {
+    label: 'vena contracta',
+    pattern: /vena contracta ≈ (\d+(?:,\d+)?)/g,
+    truth: (t, l) => (/aórtica/.test(l) ? t.regurgitation.ar : t.regurgitation.mr)?.expectedVenaContractaCm ?? null,
+  },
   { label: 'DTSVI', pattern: /DTSVI ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.lv.esdCm },
   { label: 'índice de motilidad', pattern: /índice de motilidad ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.wallMotion.wmsi },
 ];
