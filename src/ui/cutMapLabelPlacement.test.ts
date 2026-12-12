@@ -217,6 +217,97 @@ test('the chambers are named before the wall, the pericardium and the liver on t
   assert.ok(named / wanted >= 0.88, `main structures named ${named}/${wanted}`);
 });
 
+/**
+ * How often the map names `id` over about two beats of a live probe resting on the canonical view, at each size, as
+ * `CutMapView` draws it: placed every frame in the map's rank, keeping the names already shown, settled by the anchors
+ * over one beat, then kept on their structure. Counts the frames after settling and those that showed `id`.
+ */
+function liveNaming(
+  core: SimulatorCore,
+  live: ReturnType<typeof baseInput>,
+  viewId: string,
+  id: Structure,
+  sizes: readonly (readonly [number, number])[],
+): { at: string; settled: number; shown: number }[] {
+  const preset = core.request({ kind: 'canonicalControl', viewId });
+  assert.ok(preset?.kind === 'canonicalControl');
+  const position = viewId.startsWith('subcostal-') ? 'subcostal-supine' : 'left-lateral';
+  core.setInput({ ...live, patient: { ...live.patient, position }, probe: preset.control });
+  for (let i = 0; i < 4; i++) {
+    const o = core.step(1 / 30);
+    if (o) core.recycle(o.rgba);
+  }
+  const runs = sizes.map(([W, H]) => ({
+    W,
+    H,
+    anchors: new SegmentAnchors(),
+    geometry: null as { lut: Int32Array; pxPerCm: number } | null,
+    settled: 0,
+    shown: 0,
+  }));
+  let t0 = -1,
+    frameId = 0;
+  for (let i = 0; i < 90; i++) {
+    const out = core.step(1 / 30);
+    if (!out) continue;
+    if (t0 < 0) t0 = out.timeS;
+    const p = out.polar;
+    const section = sectionStructures(out.structure, p.samples);
+    const frame = { frameId: ++frameId, timeS: out.timeS, rrS: out.rrS, frozen: false };
+    for (const r of runs) {
+      if (!r.geometry) {
+        const m = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 0 }, r.W, r.H, false);
+        r.geometry = { lut: nearestSampleLut(p, m), pxPerCm: m.pxPerCm };
+      }
+      const { lut, pxPerCm } = r.geometry;
+      if (r.anchors.wants('rest', frame)) {
+        const keep = new Set(r.anchors.view().labels.map((l) => l.id));
+        const stats = computeStructureStats(lut, section, r.W);
+        const minPixels = Math.max(60, 0.004 * r.W * r.H);
+        const labels = placeLabels(stats, lut, section, r.W, minPixels, measure11, keep, undefined, cutMapLabelRank);
+        r.anchors.add('rest', frame, labels, null);
+      }
+      const view = r.anchors.view();
+      if (!view.settled) continue;
+      r.settled++;
+      if (labelsOnCurrentSection(view.labels, lut, section, r.W, pxPerCm, measure11).some((l) => l.id === id))
+        r.shown++;
+    }
+    core.recycle(out.rgba);
+    if (out.timeS - t0 > 2.2 * out.rrS) break;
+  }
+  return runs.map((r) => ({ at: `${viewId} ${r.W}×${r.H}`, settled: r.settled, shown: r.shown }));
+}
+
+test('the effusion is named on the live map of the tamponade case, not only on a frozen frame', () => {
+  // its place flips between two parts of the ring through the beat; settled at their mean it fell off the effusion
+  // and «Derrame» was never shown live in these views (A4C 0/21 frames, A2C 0/20, A3C 0/20 at 245×176)
+  const sizes = [
+    [245, 176],
+    [295, 215],
+  ] as const;
+  const live = baseInput();
+  const core = new SimulatorCore(loadCaseById('pericardial-effusion-tamponade'), live);
+  try {
+    for (const viewId of ['a4c', 'a2c', 'a3c'])
+      for (const r of liveNaming(core, live, viewId, Structure.PericardialEffusion, sizes)) {
+        assert.ok(r.settled >= 10, `${r.at}: settled for a beat`);
+        assert.ok(r.shown >= 0.8 * r.settled, `${r.at}: «Derrame» on ${r.shown}/${r.settled} frames`);
+      }
+    // subcostal: named on all or only part of the beat depending on the view and the size (1/21 frames in SC-4C at
+    // 295×215), so the two views are counted together; with the mean, never
+    const subcostal = ['subcostal-4c', 'subcostal-ivc'].map((viewId) =>
+      liveNaming(core, live, viewId, Structure.PericardialEffusion, sizes),
+    );
+    sizes.forEach(([W, H], k) => {
+      const shown = subcostal.reduce((n, runs) => n + runs[k]!.shown, 0);
+      assert.ok(shown >= 1, `subcostal ${W}×${H}: «Derrame» on ${shown} frames`);
+    });
+  } finally {
+    core.dispose();
+  }
+});
+
 test('the gate names its structure on the map in A5C (LVOT) and at the lateral annulus in A4C (TDI)', () => {
   const live = baseInput();
   const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);

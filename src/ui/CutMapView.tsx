@@ -96,8 +96,8 @@ export function CutMapView() {
     let raf = 0;
     let cssW = 0,
       cssH = 0;
-    // labels hold still while the probe rests: the mean of their places over one beat (decision 181); they used to be
-    // re-placed a few times a second and followed the wall through the beat
+    // labels hold still while the probe rests: the medoid of their places over one beat (decision 181); they used to
+    // be re-placed a few times a second and followed the wall through the beat
     const segAnchors = new SegmentAnchors();
     const structAnchors = new SegmentAnchors();
     const restKey = (): string => {

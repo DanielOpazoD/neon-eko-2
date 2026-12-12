@@ -541,8 +541,8 @@ export function placeLabels(
 
 /**
  * The labels to draw, in their order of priority, without any that would cover one already kept (decision 188).
- * `placeLabels` keeps each frame free of overlaps, but the labels are drawn at their mean place over one beat
- * (decision 181), and two that never met in one frame can land on each other once averaged. The later one is dropped.
+ * `placeLabels` keeps each frame free of overlaps, but each label is drawn at the medoid of its places over one beat
+ * (decision 181), and two settled on places from different frames can land on each other. The later one is dropped.
  */
 export function withoutOverlaps<T extends { text: string; x: number; y: number }>(
   labels: readonly T[],
