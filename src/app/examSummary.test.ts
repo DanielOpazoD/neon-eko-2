@@ -104,6 +104,23 @@ describe('the score table of the report and the answer key (decision 257)', () =
     );
   });
 
+  it('says in the finished exam that a free measurement does not score, and only there', () => {
+    // a free 2.10 cm PLAX caliper, the model's LVOT diameter: «— · 0» with no reason before
+    const caliper = { ...taken('x', 2.1, 'cm'), measurementId: null, sourceViewId: 'plax' };
+    const exam = examSummaryOf({ ...practice, mode: 'exam', measurements: [caliper] })!.measurements.rows;
+    const lvot = exam.find((r) => r.measurementId === 'lvot-diameter')!;
+    assert.equal(lvot.measured, null);
+    assert.equal(lvot.points, 0);
+    assert.match(scoreRowCells(lvot).note ?? '', /lista del protocolo/);
+    // no free CW velocity: the aortic Vmax row has nothing to explain
+    assert.equal(scoreRowCells(exam.find((r) => r.measurementId === 'av-vmax')!).note, null);
+    // practice before «Corregir» does not tell which row a free value can take; after it, the value is matched
+    const before = examSummaryOf({ ...practice, measurements: [caliper] })!.measurements.rows;
+    assert.ok(before.every((r) => scoreRowCells(r).note === null));
+    const after = examSummaryOf({ ...practice, measurements: [caliper], impressionChecked: true })!.measurements.rows;
+    assert.equal(after.find((r) => r.measurementId === 'lvot-diameter')!.points, 100);
+  });
+
   it('shows the whole key in the exam once it is finished, the only time its table is shown', () => {
     const exam: ExamInputs = { ...practice, mode: 'exam' };
     const rows = examSummaryOf(exam)!.measurements.rows;

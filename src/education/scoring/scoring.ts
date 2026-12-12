@@ -104,7 +104,8 @@ export interface MeasurementScoreRow {
   comment: string;
   /**
    * Why a measured row lost points besides its error, in one line for the score table: its first invalid technique
-   * finding, else its first warning (the cos θ of a misaligned beam), else a view too poor to measure on.
+   * finding, else its first warning (the cos θ of a misaligned beam), else a view too poor to measure on. An unmeasured
+   * exam row says that a free measurement does not score, when one could have been this item.
    */
   note: string | null;
 }
@@ -171,15 +172,27 @@ function bestMatch(
   if (!freeMeasurements) return null;
   let best: Measurement | null = null;
   for (const m of ms) {
-    if (m.measurementId || m.kind !== truth.kind || m.units !== truth.units) continue;
-    if (!truth.modalities.includes(m.modality)) continue;
-    // a free measurement from a view that does not show this item stands for something else: with CW valid for E,
-    // a free A5C aortic Vmax took the HFrEF E row (0.83 against 0.74 m/s, 98 points)
-    if (m.sourceViewId && !truth.views.includes(m.sourceViewId)) continue;
+    if (!canStandFor(m, truth)) continue;
     if (!best || Math.abs(m.value - truth.value) < Math.abs(best.value - truth.value)) best = m;
   }
   return best ? { measurement: best, beatCount: 1 } : null;
 }
+
+/** A free measurement that could be this item: its kind and units, taken in one of its modalities and views. */
+function canStandFor(m: Measurement, truth: MeasurementTruth): boolean {
+  if (m.measurementId || m.kind !== truth.kind || m.units !== truth.units) return false;
+  if (!truth.modalities.includes(m.modality)) return false;
+  // a free measurement from a view that does not show this item stands for something else: with CW valid for E,
+  // a free A5C aortic Vmax took the HFrEF E row (0.83 against 0.74 m/s, 98 points)
+  return !m.sourceViewId || truth.views.includes(m.sourceViewId);
+}
+
+/**
+ * The exam scores no free measurement (decision 235), and its table said nothing of it: every required item of the ten
+ * cases taken with a free tool at the model value read «— · 0», with a reason on 0 of 37 rows. The note says what
+ * counts, not what the learner did: the free value may have been meant for another item of the same kind.
+ */
+const EXAM_FREE_NOTE = 'En el examen solo puntúa la medida de la lista del protocolo.';
 
 export function scoreMeasurements(
   caseDef: CaseDefinition,
@@ -204,7 +217,11 @@ export function scoreMeasurements(
         viewScore: null,
         technicallyValid: false,
         points: 0,
-        note: null,
+        // the exam only: practice before «Corregir» scores no free value either, but will
+        note:
+          !freeMeasurements && !freeMeasurementsPending && measurements.some((m) => canStandFor(m, t!))
+            ? EXAM_FREE_NOTE
+            : null,
         comment: freeMeasurements
           ? 'No medida.'
           : freeMeasurementsPending

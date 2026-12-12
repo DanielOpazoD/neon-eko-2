@@ -113,7 +113,8 @@ const signed = (v: number, decimals: number) => {
  * would be more than 2 % of the model value: a PPd of 1,14 against 1,10 cm printed «1,1 | 1,1 | 4 %», an e′ of 4,6
  * against 4,0 cm/s «5 | 4 | 15 %». The Δ is signed, under- and over-estimation read apart, with a decimal only when it
  * rounds to the tolerance. A row that lost points says why in one line: its technique note (the cos θ of a misaligned
- * beam, a poor view), else that it is out of tolerance. An unmeasured row has none: its «—» says it.
+ * beam, a poor view), else that it is out of tolerance. An unmeasured row has none, its «—» says it, but in the exam
+ * that a free measurement does not score.
  */
 export function scoreRowCells(row: ComparedRow): {
   measured: string;
@@ -125,7 +126,7 @@ export function scoreRowCells(row: ComparedRow): {
   if (0.5 * 10 ** -decimals > 0.02 * Math.abs(row.truth)) decimals += 1;
   const value = (v: number) => esDecimal(v.toFixed(decimals)) + (row.units ? ' ' + row.units : '');
   const model = value(row.truth);
-  if (row.measured === null) return { measured: '—', model, delta: '—', note: null };
+  if (row.measured === null) return { measured: '—', model, delta: '—', note: row.note ?? null };
   const deltaPct = ((row.measured - row.truth) / row.truth) * 100;
   const tol = row.tolerancePct;
   const near = tol !== undefined && Math.round(Math.abs(deltaPct)) === Math.round(tol);
