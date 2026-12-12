@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type AcquisitionSettings } from '../types';
-import { ELEVATION_FOCUS_CM, elevationFocusRatio, lateralFocusRatio } from '../acoustic/acoustics';
+import { ELEVATION_FOCUS_CM, elevationFocusRatio, focusingGain, lateralFocusRatio } from '../acoustic/acoustics';
 import {
   applyConsole,
   consoleCompensation,
@@ -276,20 +276,19 @@ test('the default depth compensation stops at the bottom of the calibrated defau
   const flatTgc = [0, 0, 0, 0, 0, 0, 0, 0];
   // the ceiling is the default curve at the bottom of the default image: 16 cm, 2.5 MHz, focus 9 cm, about 37 dB
   assert.equal(DEFAULT_ACQUISITION.depthCm, 16);
-  // each direction beyond its own focus: lateral beyond the transmit focus, elevation beyond the lens's
-  const defaultCurveDb = (s: AcquisitionSettings, r: number, focusCm: number) =>
+  // each direction beyond a fixed focus, whatever the transmit focus: lateral beyond the default 9 cm, elevation
+  // beyond the lens's
+  const consoleFocusCm = DEFAULT_ACQUISITION.focusCm;
+  const defaultCurveDb = (s: AcquisitionSettings, r: number) =>
     (s.depthCompensationDbPerCmMHz ?? DEPTH_COMPENSATION_DB_PER_CM_MHZ) * s.frequencyMHz * r +
     -20 *
       Math.log10(
         Math.sqrt(
-          lateralFocusRatio(Math.max(r, focusCm), focusCm) *
+          lateralFocusRatio(Math.max(r, consoleFocusCm), consoleFocusCm) *
             elevationFocusRatio(Math.max(r, ELEVATION_FOCUS_CM)),
         ),
       );
-  assert.equal(
-    DEFAULT_COMPENSATION_CAP_DB,
-    defaultCurveDb(DEFAULT_ACQUISITION, DEFAULT_ACQUISITION.depthCm, DEFAULT_ACQUISITION.focusCm),
-  );
+  assert.equal(DEFAULT_COMPENSATION_CAP_DB, defaultCurveDb(DEFAULT_ACQUISITION, DEFAULT_ACQUISITION.depthCm));
   assert.ok(Math.abs(DEFAULT_COMPENSATION_CAP_DB - 37) < 0.2, `ceiling ${DEFAULT_COMPENSATION_CAP_DB} dB`);
 
   // the default image's compensation is the uncapped curve bit for bit, at every render tier
@@ -300,12 +299,12 @@ test('the default depth compensation stops at the bottom of the calibrated defau
     const gainLin = Math.pow(10, DEFAULT_ACQUISITION.gainDb / 20);
     for (let si = 0; si < spec.samples; si++) {
       const r = (si + 0.5) * (spec.depthCm / spec.samples);
-      const db = defaultCurveDb(DEFAULT_ACQUISITION, r, spec.focusCm) + tgcAtDepth(DEFAULT_ACQUISITION, r);
+      const db = defaultCurveDb(DEFAULT_ACQUISITION, r) + tgcAtDepth(DEFAULT_ACQUISITION, r);
       assert.equal(out[si], Math.pow(10, Math.min(db, 60) / 20) * gainLin, `${tier} sample ${si}`);
     }
   }
 
-  // higher frequency, larger depth or a shallow focus reach the ceiling and stay there (60 dB at 5 MHz before)
+  // higher frequency or larger depth reach the ceiling and stay there (60 dB at 5 MHz before)
   const deepestDb = (patch: Partial<AcquisitionSettings>) => {
     const s: AcquisitionSettings = { ...DEFAULT_ACQUISITION, gainDb: 0, tgcDb: flatTgc, ...patch };
     const spec = polarSpecFor(s, 'low');
@@ -315,7 +314,7 @@ test('the default depth compensation stops at the bottom of the calibrated defau
     for (let si = 0; si < spec.samples; si++) max = Math.max(max, 20 * Math.log10(out[si]!));
     return { max, last: 20 * Math.log10(out[spec.samples - 1]!) };
   };
-  for (const patch of [{ frequencyMHz: 5 }, { depthCm: 24 }, { focusCm: 4 }]) {
+  for (const patch of [{ frequencyMHz: 5 }, { depthCm: 24 }]) {
     const { max, last } = deepestDb(patch);
     assert.ok(max <= DEFAULT_COMPENSATION_CAP_DB + 1e-9, `${JSON.stringify(patch)}: ${max} dB`);
     assert.ok(Math.abs(last - DEFAULT_COMPENSATION_CAP_DB) < 1e-9, `${JSON.stringify(patch)}: bottom ${last} dB`);
@@ -330,7 +329,7 @@ test('the default depth compensation stops at the bottom of the calibrated defau
   assert.ok(Math.abs(gain6 - (DEFAULT_COMPENSATION_CAP_DB + 6)) < 1e-9, `gain +6: ${gain6} dB`);
 });
 
-test('moving the transmit focus does not raise the default compensation in front of it: the elevation lens stays at 9 cm', () => {
+test('the default compensation does not follow the transmit focus: the focal zone is the brightest band', () => {
   const flatTgc = [0, 0, 0, 0, 0, 0, 0, 0];
   const compDb = (focusCm: number) => {
     const s: AcquisitionSettings = { ...DEFAULT_ACQUISITION, gainDb: 0, tgcDb: flatTgc, focusCm };
@@ -344,14 +343,17 @@ test('moving the transmit focus does not raise the default compensation in front
   const at14 = compDb(14);
   for (let si = 0; si < at9.length; si++) {
     const { r, db } = at9[si]!;
-    // a deeper focus widens the near beam: it never adds gain (+3.1 dB from the face to 8 cm before)
-    assert.ok(at14[si]!.db <= db + 0.1, `focus 14 at ${r.toFixed(2)} cm: ${at14[si]!.db} vs ${db} dB`);
-    // a shallow focus adds gain only beyond itself, where its lateral beam widens (+3.1 dB at 2-4 cm before)
-    if (r < 4) assert.ok(Math.abs(at4[si]!.db - db) < 1e-9, `focus 4 at ${r.toFixed(2)} cm: ${at4[si]!.db} vs ${db} dB`);
-    else assert.ok(at4[si]!.db >= db - 1e-9, `focus 4 at ${r.toFixed(2)} cm: ${at4[si]!.db} vs ${db} dB`);
+    // the console's curve is the same table whatever the focus (+3.1 dB in front of focus 4 or 14 before the lens
+    // was read at 9 cm; up to +7 dB beyond focus 4, which cancelled the beam's spreading, before the lateral term was)
+    assert.equal(at4[si]!.db, db, `focus 4 at ${r.toFixed(2)} cm`);
+    assert.equal(at14[si]!.db, db, `focus 14 at ${r.toFixed(2)} cm`);
+    // on axis, the renderer's beam sensitivity times the console's gain: a shallow focus must not brighten the field
+    // beyond it, a deep focus brightens its own zone and does not brighten the near field
+    const net = (focusCm: number) => 20 * Math.log10(focusingGain(r, focusCm)) + db;
+    if (r >= 6) assert.ok(net(4) < net(9), `focus 4 at ${r.toFixed(2)} cm: ${net(4)} vs ${net(9)} dB`);
+    if (r >= 12) assert.ok(net(14) > net(9), `focus 14 at ${r.toFixed(2)} cm: ${net(14)} vs ${net(9)} dB`);
+    if (r <= 6) assert.ok(net(14) <= net(9) + 1e-9, `focus 14 at ${r.toFixed(2)} cm: ${net(14)} vs ${net(9)} dB`);
   }
-  const near = at9.findIndex(({ r }) => r >= 3);
-  assert.ok(Math.abs(at14[near]!.db - at9[near]!.db) < 1e-9, `3 cm: focus 14 ${at14[near]!.db} vs 9 ${at9[near]!.db} dB`);
 });
 
 test('pericardial and diaphragm-lung mirror echoes reflect smoothly behind specular interfaces without touching cardiac interior', () => {

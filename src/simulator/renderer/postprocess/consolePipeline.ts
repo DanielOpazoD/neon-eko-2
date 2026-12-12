@@ -364,16 +364,27 @@ function ensure(s: { buf: Float32Array }, n: number): Float32Array {
 export const DEPTH_COMPENSATION_DB_PER_CM_MHZ = 0.7;
 
 /**
+ * Depth (cm) at which the console's default compensation reads the beam's lateral spreading: the default transmit
+ * focus, the depth the elevation lens also has (ELEVATION_FOCUS_CM). Read at the live transmit focus, the correction
+ * cancelled the on-axis loss beyond any focus exactly, and the unit-energy PSF let the coherent echoes of a wider beam
+ * gain on top: a shallow focus brightened the whole far field and a deep one darkened its own focal zone (normal A4C
+ * myocardium at 14-16 cm, median grey 152 at focus 4, 139 at 9, 133 at 14). A scanner's default curve stays put when
+ * the focus marker moves, so the focal zone is the brightest band and the field beyond a shallow focus falls.
+ */
+const CONSOLE_DIFFRACTION_FOCUS_CM = DEFAULT_ACQUISITION.focusCm;
+
+/**
  * Default part of the console's depth compensation at depth `r` (cm), dB: the baseline curve plus the diffraction
  * correction, which gives back what the beam loses by widening beyond its focus and nothing of what it loses in front
- * of it — a scanner's near gain leaves the chest wall to fall (decision 144). Each direction beyond its own focus: the
- * lateral width beyond the transmit focus, the elevation beyond the lens's (ELEVATION_FOCUS_CM, decision 252). Both
- * read at the transmit focus gave any focus but 9 cm the elevation loss at that depth over the whole field in front of
- * it, +3.1 dB at focus 4 or 14, so a deeper focus brightened the near field (A4C myocardium at 2-6 cm, median grey 90
- * at focus 9 and 99 at 14; 88 split). At focus 9 both are read at the same depth and the curve is unchanged bit for bit.
+ * of it — a scanner's near gain leaves the chest wall to fall (decision 144). Both directions are read at fixed
+ * depths, whatever the transmit focus: the lateral width beyond CONSOLE_DIFFRACTION_FOCUS_CM, the elevation beyond the
+ * lens's ELEVATION_FOCUS_CM (decision 252, 9 cm both). Read at the transmit focus, the elevation term gave any focus
+ * but 9 cm its loss at that depth over the whole field in front of it (+3.1 dB at focus 4 or 14; A4C myocardium at
+ * 2-6 cm, median grey 90 at focus 9 and 99 at 14), and the lateral term made the far field follow the focus the wrong
+ * way round (CONSOLE_DIFFRACTION_FOCUS_CM). At the default focus, 9 cm, the curve is unchanged bit for bit.
  */
-function defaultCompensationDb(baselineDbPerCm: number, r: number, focusCm: number): number {
-  const lateral = lateralFocusRatio(Math.max(r, focusCm), focusCm);
+function defaultCompensationDb(baselineDbPerCm: number, r: number): number {
+  const lateral = lateralFocusRatio(Math.max(r, CONSOLE_DIFFRACTION_FOCUS_CM), CONSOLE_DIFFRACTION_FOCUS_CM);
   const elevation = elevationFocusRatio(Math.max(r, ELEVATION_FOCUS_CM));
   return baselineDbPerCm * r - 20 * Math.log10(Math.sqrt(lateral * elevation));
 }
@@ -382,7 +393,7 @@ function defaultCompensationDb(baselineDbPerCm: number, r: number, focusCm: numb
  * Ceiling of the default depth compensation, dB: what it reaches at the bottom of the calibrated default image
  * (DEFAULT_ACQUISITION, 16 cm, about 37 dB). The receiver noise is amplified with the echo, and the default image sets
  * its far background against CAMUS Good (NOISE_FLOOR). Uncapped, the curve reached 60 dB at 5 MHz and 16 cm, or at
- * 24 cm, or grew with a shallow focus, and turned the far field into white snow brighter than the heart: higher
+ * 24 cm, and turned the far field into white snow brighter than the heart: higher
  * frequency gave a brighter deep field instead of less penetration. Capped, the far field fades to the calibrated noise
  * background; the user's TGC and gain still raise it on top.
  */
@@ -390,7 +401,6 @@ export const DEFAULT_COMPENSATION_CAP_DB = defaultCompensationDb(
   (DEFAULT_ACQUISITION.depthCompensationDbPerCmMHz ?? DEPTH_COMPENSATION_DB_PER_CM_MHZ) *
     DEFAULT_ACQUISITION.frequencyMHz,
   DEFAULT_ACQUISITION.depthCm,
-  DEFAULT_ACQUISITION.focusCm,
 );
 
 /**
@@ -410,7 +420,7 @@ export function consoleCompensation(
   for (let si = 0; si < spec.samples; si++) {
     const r = (si + 0.5) * dr;
     const defaultDb = Math.min(
-      defaultCompensationDb(baselineDbPerCm, r, spec.focusCm),
+      defaultCompensationDb(baselineDbPerCm, r),
       DEFAULT_COMPENSATION_CAP_DB,
     );
     const compDb = defaultDb + tgcAtDepth(settings, r);

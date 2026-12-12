@@ -486,8 +486,9 @@ export const CLUTTER_IM_B: readonly [number, number, number] = [21.1, 44.4, 9.9]
  * so the same scatterer sends back less from the near field than from the focus; beyond the focus the beam widens
  * again. Widths are the geometric taper of the aperture towards the focus combined in quadrature with the waist,
  * the two-way amplitude the square root of the width ratio in each direction (energy conserved across the beam,
- * receive focusing following transmit). A scanner's default TGC restores the far side (`consoleCompensation`) and
- * leaves the near side to fall, as the images do: CAMUS Good shows the chest wall at 119–138 with the first 2.5 mm
+ * receive focusing following transmit). A scanner's default TGC restores the far side of its default 9 cm focus
+ * whatever the transmit focus (`consoleCompensation`), so the focal zone is the brightest band, and leaves the near
+ * side to fall, as the images do: CAMUS Good shows the chest wall at 119–138 with the first 2.5 mm
  * at 152 where the renderer, with a beam of constant sensitivity, saturated the first centimetre.
  */
 export const FOCUS_HALF_APERTURE_MM = 7;
