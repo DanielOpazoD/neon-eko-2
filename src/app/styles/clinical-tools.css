@@ -117,7 +117,7 @@
   color: var(--warn);
 }
 
-/* guided 4-step «Estudio rápido» clinical progress strip */
+/* guided 5-step «Estudio rápido» clinical progress strip */
 .quick-study-strip {
   display: flex;
   flex-direction: column;
@@ -146,9 +146,10 @@
 }
 .quick-study-pills {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
 }
+/* five pills in a 252 px console leave ~28 px of text each: room for «PLAX» but not «✓ PLAX», so done is the colour alone */
 .qs-pill {
   display: inline-flex;
   align-items: center;

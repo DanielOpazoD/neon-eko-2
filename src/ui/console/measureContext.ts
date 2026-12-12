@@ -605,7 +605,7 @@ export function summarizeAutoEf(
 }
 
 export interface QuickStudyStep {
-  id: 'plax' | 'lv-ef' | 'lvot' | 'rv';
+  id: 'plax' | 'lv-ef' | 'diastole' | 'lvot' | 'rv';
   label: string;
   targetViewId: string;
   status: 'pending' | 'partial' | 'done';
@@ -619,8 +619,8 @@ const LVOT_MEASUREMENT_IDS = new Set(['lvot-vti', 'av-vti', 'av-vmax', 'lvot-pea
 const RV_SINGLE_MEASUREMENT_IDS = new Set(['tapse', 'tr-vmax', 'rv-basal', 'rv-s-prime']);
 
 /**
- * Derive the 4-step «Estudio rápido» clinical workflow checklist purely from captured measurements
- * (zero extra store state): 1. PLAX -> 2. VI FE (A4C+A2C) -> 3. TSVI (A5C) -> 4. VD.
+ * Derive the 5-step «Estudio rápido» clinical workflow checklist purely from captured measurements
+ * (zero extra store state): 1. PLAX -> 2. VI FE (A4C+A2C) -> 3. E/e′ (A4C) -> 4. TSVI (A5C) -> 5. VD.
  */
 export function computeQuickStudySteps(
   measurements: readonly Measurement[],
@@ -641,6 +641,12 @@ export function computeQuickStudySteps(
   const completeViews = Number(lv.a4c !== null) + Number(lv.a2c !== null);
   const lvEfStatus: QuickStudyStep['status'] = lv.biplane ? 'done' : lv.started ? 'partial' : 'pending';
   const lvEfTarget = lv.a4c && !lv.a2c ? 'a2c' : 'a4c';
+
+  // Mitral E and an annular e′ are in every standard study (ASE/EACVI 2016, BSE minimum dataset). With four pillars the
+  // strip read 4/4 while 6 of the 10 cases still required mitral E (mean score 56 at exact model values, 73 with E/e′).
+  // A is not asked for: atrial fibrillation has none. In stenosis E comes from CW and still counts.
+  const diastoleCount = Number(ids.has('mitral-e')) + Number(ids.has('e-prime-septal') || ids.has('e-prime-lateral'));
+  const diastoleStatus: QuickStudyStep['status'] = diastoleCount === 2 ? 'done' : diastoleCount === 1 ? 'partial' : 'pending';
 
   const lvotDone = hasAny(LVOT_MEASUREMENT_IDS);
 
@@ -672,8 +678,17 @@ export function computeQuickStudySteps(
           : 'Apical A4C + A2C: Simpson biplano del VI (Auto-FE VI)',
     },
     {
+      id: 'diastole',
+      label: '3. E/e′',
+      targetViewId: 'a4c',
+      status: diastoleStatus,
+      detail: diastoleStatus === 'partial' ? '1/2' : null,
+      active: currentViewId === 'a4c',
+      tip: 'A4C: E/A/TD mitral y e′ septal o lateral (TDI)',
+    },
+    {
       id: 'lvot',
-      label: '3. TSVI',
+      label: '4. TSVI',
       targetViewId: 'a5c',
       status: lvotDone ? 'done' : 'pending',
       detail: null,
@@ -682,7 +697,7 @@ export function computeQuickStudySteps(
     },
     {
       id: 'rv',
-      label: '4. VD',
+      label: '5. VD',
       targetViewId: 'rv-focused',
       status: rvStatus,
       detail: rvStatus === 'partial' ? (rv.ed && rv.es ? 'Revisar pareja' : '1/2') : null,
