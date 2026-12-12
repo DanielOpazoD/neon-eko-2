@@ -22,7 +22,10 @@ const AUDIO_COMPRESS_KNEE_HZ = 7500;
 export interface DopplerAudioOptions {
   /** True for pulsed modes (PW/TDI) where frequencies fold across ±PRF/2; false for CW. */
   aliasing?: boolean;
-  /** Physical pulse repetition frequency (Hz) for PW/TDI; bounds audible Nyquist pitch to PRF/2. */
+  /**
+   * Physical pulse repetition frequency (Hz) for PW/TDI; bounds audible Nyquist pitch to PRF/2, or to the displayed peak
+   * when a shifted baseline extends one side of the range past it.
+   */
   prfHz?: number;
   /** Wall-filter cutoff velocity (m/s) used to mute low-frequency baseline clutter hum. */
   wallFilterMps?: number;
@@ -107,7 +110,8 @@ const bandQ = (baseQ: number, i: number): number =>
  * Pure spectral-to-audio quadrature filterbank mapper.
  * Integrates EVERY bin of the 128-bin spectral column (no skipped narrow laminar peaks), maps
  * positive velocities to the forward (left) channel and negative velocities to the reverse (right)
- * channel, enforces depth-dependent PW Nyquist ceiling (f <= PRF/2), and derives turbulence/Q and
+ * channel, enforces depth-dependent PW Nyquist ceiling (f <= PRF/2, extended to the displayed peak by a shifted
+ * baseline), and derives turbulence/Q and
  * valve-click transient cues directly from the spectral distribution.
  *
  * Below full power (`opts.signalPower` < 1) the column is heard as a receiver hears it (`reducedPowerFrame`): its
@@ -123,7 +127,12 @@ export function computeDopplerAudioFrame(
 ): DopplerAudioFrame {
   const span = vMax - vMin;
   const aliasing = opts.aliasing ?? false;
-  const nyquistHz = aliasing && opts.prfHz && opts.prfHz > 0 ? opts.prfHz / 2 : AUDIO_MAX_HZ;
+  // The column is the displayed one, folded into the shifted range, and the channels already follow its sign: the pitch
+  // follows it too, up to the displayed peak. A shifted baseline extends one side past ±PRF/2 by the displayed peak over
+  // the half span; without a shift the ceiling is exactly PRF/2. (Capped there, the top of a mitral E or LVOT ejection
+  // after the auto-scale's shift sounded at one flat pitch.)
+  const shiftReach = span > 0 ? Math.max(1, Math.max(Math.abs(vMax), Math.abs(vMin)) / (span / 2)) : 1;
+  const nyquistHz = aliasing && opts.prfHz && opts.prfHz > 0 ? (opts.prfHz / 2) * shiftReach : AUDIO_MAX_HZ;
   const ceilingHz = Math.min(AUDIO_MAX_HZ, Math.max(AUDIO_MIN_HZ + 100, nyquistHz));
   const wfMps = Math.max(0, opts.wallFilterMps ?? 0);
 

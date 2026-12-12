@@ -99,7 +99,8 @@ test('at full power the column, its click and its backscatter are presented exac
  * (the tissue weighed 1000 instead of 12, the screen calibrated by 12/1000; spectralSampler.ts, TDI_TISSUE_POWER): their
  * screen is that of 17f45c4 within rounding, their envelope is not (see below). The spectral gain now only post-processes
  * the screen: below 0 dB the envelope and its audio are those of 0 dB (17f45c4 scaled the envelope by the gain there),
- * and the screen is pinned as painted, the gain added to the stored 0 dB level.
+ * and the screen is pinned as painted, the gain added to the stored 0 dB level. The audio of "pw inverted, shifted" now
+ * reaches the displayed peak of its shifted range, past PRF/2 (its gain sum only).
  */
 type PinRaw = 'pw' | 'tdi' | 'tdi-weak' | 'cw' | 'none';
 interface PinCase {
@@ -274,7 +275,7 @@ const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audi
   'pw inverted, shifted': {
     envelope: [160.0615249350667, 113.97734014677222, 235, 66, 0.45769065618515015, 1, 0.8324997425079346, 0.7752573490142822],
     display: [112.95619954913855, 61.4315504953891, 96, 0.33712539076805115, 0.8886198997497559, 0.8194680213928223, 0.23433341085910797],
-    audio: [2.0321961359337326, 0.16001074057558407, 183.58031703447278, 1, 1, 0.09183787494403317],
+    audio: [2.146206605771148, 0.16001074057558407, 183.58031703447278, 1, 1, 0.09183787494403317],
   },
   'pw lone click': {
     envelope: [222.40746664628386, 209.5659741824777, 236, 44, 0.9539592862129211, 1, 1, 0.9581275582313538],
