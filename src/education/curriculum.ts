@@ -126,7 +126,7 @@ export const CURRICULUM: Module[] = [
           {
             id: 'psax-av-55',
             title: 'PSAX nivel aórtico ≥ 55',
-            why: 'Angular hacia la base muestra la válvula aórtica «de frente»: su eje está 30° inclinado respecto del VI.',
+            why: 'Abanicar hacia la base muestra la válvula aórtica «de frente»: su eje está 30° inclinado respecto del VI.',
             caseId: 'normal-excellent-window',
             viewId: 'psax-av',
             handViews: ['psax-av'],
@@ -136,7 +136,7 @@ export const CURRICULUM: Module[] = [
           {
             id: 'psax-apex-55',
             title: 'PSAX nivel apical ≥ 55',
-            why: 'El eje corto del ápex muestra en un anillo pequeño los segmentos apicales que los cortes basales no ven; se llega angulando hacia el ápex sin perder el corte circular.',
+            why: 'El eje corto del ápex muestra en un anillo pequeño los segmentos apicales que los cortes basales no ven; se llega abanicando hacia el ápex sin perder el corte circular.',
             caseId: 'normal-excellent-window',
             viewId: 'psax-apex',
             handViews: ['psax-apex'],
@@ -171,7 +171,7 @@ export const CURRICULUM: Module[] = [
           },
           {
             id: 'a5c-60',
-            title: 'A5C ≥ 60 angulando anterior',
+            title: 'A5C ≥ 60 abanicando anterior',
             why: 'Abrir el TSVI desde el ápex es la única forma de alinear el Doppler con el flujo aórtico.',
             caseId: 'normal-excellent-window',
             viewId: 'a5c',
