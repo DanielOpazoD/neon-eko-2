@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useHudStore, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
-import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import { apexForeshortened, getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { explainAnalysis, subcostalPostureHint } from '@/education/causes';
 import { ReferenceEchoLightbox } from './ReferenceEchoLightbox';
 import { resolveViewReference, type ReferenceEchoId } from './viewReferenceAtlas';
@@ -86,7 +86,7 @@ export function GuidancePanel() {
           <br />
           <span className="small">
             ventana: {v.window}
-            {v.foreshorteningDeg > 0.5 ? ` · acort. ${v.foreshorteningDeg.toFixed(0)}°` : ''}
+            {apexForeshortened(v.window, v.foreshorteningDeg) ? ` · acort. ${v.foreshorteningDeg.toFixed(0)}°` : ''}
           </span>
         </span>
       </div>
