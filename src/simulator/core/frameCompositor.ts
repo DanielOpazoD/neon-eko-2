@@ -284,6 +284,8 @@ export class FrameCompositor {
       frozen,
       cineLength: ctx.cine.length,
       cineOffset: cf ? inp.cineOffset : 0,
+      // only a frozen cine is played back; live frames skip the scan
+      cineLoop: frozen ? ctx.cine.wholeBeatRange() : null,
       cineFramePhase: cf ? cf.phase : c.phase,
       cineWindow: {
         startS: ctx.cine.oldest?.timeS ?? ctx.timeS,

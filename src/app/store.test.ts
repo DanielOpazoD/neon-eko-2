@@ -315,6 +315,25 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.equal(useSimStore.getState().cinePlaying, false);
   });
 
+  it('plays a frozen cine over its whole beats, R wave to R wave', () => {
+    useHudStore.getState().setHud({ cineLength: 10, cineLoop: { first: -7, last: -2 } } as SimOutput);
+    useSimStore.getState().toggleFreeze();
+    assert.equal(useSimStore.getState().cineOffset, 0);
+    const visited: number[] = [];
+    for (let i = 0; i < 13; i++) {
+      useSimStore.getState().stepCine();
+      visited.push(useSimStore.getState().cineOffset);
+    }
+    // from the newest frame to the first of the whole beats, then -7..-2 again and again: never the partial beats
+    assert.deepEqual(visited, [-7, -6, -5, -4, -3, -2, -7, -6, -5, -4, -3, -2, -7]);
+    // scrubbed outside the loop, playback resumes at its start
+    useSimStore.getState().setCineOffset(-9);
+    useSimStore.getState().stepCine();
+    assert.equal(useSimStore.getState().cineOffset, -7);
+    useSimStore.getState().toggleFreeze();
+    assert.equal(useSimStore.getState().frozen, false);
+  });
+
   it('holds the probe on a frozen image and lets it move again on resume', () => {
     const sim = () => useSimStore.getState();
     sim().resetProbe();

@@ -195,6 +195,32 @@ test('CineBuffer enforces capacity ring eviction, clamps offsets, and isolates c
   assert.equal(buf.select(Number.NaN)?.frameId, 6);
 });
 
+test('CineBuffer.wholeBeatRange spans the whole beats, R wave to R wave, also after the ring wraps', () => {
+  const fill = (buf: CineBuffer, beats: number[]) =>
+    beats.forEach((beat, i) => {
+      const f = makeCineFrame(i + 1, 0, i / 30, 7);
+      f.beatIndex = beat;
+      buf.capture(f);
+    });
+  const nine = new CineBuffer(9);
+  fill(nine, [3, 3, 4, 4, 4, 5, 5, 5, 6]);
+  // beats 4 and 5: offsets −6 (frame 3, first of beat 4) to −1 (frame 8, last of beat 5)
+  assert.deepEqual(nine.wholeBeatRange(), { first: -6, last: -1 });
+  assert.equal(nine.select(-6)?.frameId, 3);
+  assert.equal(nine.select(-1)?.frameId, 8);
+
+  // the ring evicted the oldest frames: the oldest beat starting inside it is beat 5
+  const wrapped = new CineBuffer(6);
+  fill(wrapped, [3, 3, 4, 4, 4, 5, 5, 5, 6]);
+  assert.deepEqual(wrapped.wholeBeatRange(), { first: -3, last: -1 });
+
+  for (const beats of [[], [2, 2, 2, 2], [2, 2, 3, 3, 3], [2, 3, 4]]) {
+    const buf = new CineBuffer(8);
+    fill(buf, beats);
+    assert.equal(buf.wholeBeatRange(), null, `no whole beat of two frames in ${beats.join(',')}`);
+  }
+});
+
 test('CineBuffer.findNearestPhaseOffset handles circular wraparound and prefers the latest beat', () => {
   const buf = new CineBuffer(16);
   // Beat 0: phases 0.02, 0.35, 0.70, 0.98
