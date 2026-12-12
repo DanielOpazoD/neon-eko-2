@@ -60,6 +60,26 @@ export function markerScreenPosition(
 /** The probe-index dot's place on a sector (shared with the cut map; kept exported here for existing importers). */
 export { orientationMarker };
 
+/** The four corners of the CW focus diamond at `depthCm` on the cursor line, in display pixels. */
+export function cwFocusDiamond(
+  m: SectorMapping,
+  depthCm: number,
+  thetaRad: number,
+  halfPx = 5,
+): { x: number; y: number }[] {
+  const c = polarToPixel(m, depthCm, thetaRad);
+  const a = polarToPixel(m, depthCm + 1, thetaRad);
+  const l = Math.hypot(a.x - c.x, a.y - c.y) || 1;
+  const ux = (a.x - c.x) / l,
+    uy = (a.y - c.y) / l;
+  return [
+    { x: c.x + ux * halfPx, y: c.y + uy * halfPx },
+    { x: c.x - uy * halfPx, y: c.y + ux * halfPx },
+    { x: c.x - ux * halfPx, y: c.y - uy * halfPx },
+    { x: c.x + uy * halfPx, y: c.y - ux * halfPx },
+  ];
+}
+
 /**
  * The line over the top-left of a Doppler or M-mode strip: the console's parameters only, with the mode named as the
  * mode bar names it («PW  50 mm/s  PRF 6.1 kHz  WF 8 cm/s», «M  50 mm/s»). The 200 ms ticks, the velocity axis and the
@@ -452,6 +472,16 @@ export function drawOverlay(
           ctx.font = canvasFont(11);
         }
       }
+      ctx.lineWidth = 1;
+    } else if (modality === 'cw') {
+      // the CW focus (`spectralFocusCm`): a small diamond on the line where the click set it
+      const d = cwFocusDiamond(m, gateDepth, cursorTheta);
+      ctx.strokeStyle = '#ffc857';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      d.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.stroke();
       ctx.lineWidth = 1;
     }
     ctx.restore();

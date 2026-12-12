@@ -11,7 +11,7 @@ import {
 } from '@/app/store';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
-import { hasGate, isStripModality } from '@/simulator/renderer/modality';
+import { hasCursorDepth, isStripModality } from '@/simulator/renderer/modality';
 import { pixelToPolar, polarToPixel } from '@/simulator/renderer/scanConvert';
 import { paintedFrames } from '@/app/measurementEvidence';
 import { useCallback, useEffect, useRef } from 'react';
@@ -463,7 +463,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       const { rCm, thetaRad } = pixelToPolar(m, p.x, p.y);
       st.setCursor(
         Math.max(-m.sectorRad / 2, Math.min(m.sectorRad / 2, thetaRad)),
-        hasGate(st.modality) ? Math.max(1, Math.min(m.depthCm - 0.5, rCm)) : undefined,
+        hasCursorDepth(st.modality) ? Math.max(1, Math.min(m.depthCm - 0.5, rCm)) : undefined,
       );
       dragRef.current = { kind: 'cursor', startX: p.x, startY: p.y };
       return;
@@ -725,7 +725,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       const { rCm, thetaRad } = pixelToPolar(m, p.x, Math.min(p.y, m.height - 1));
       st.setCursor(
         Math.max(-m.sectorRad / 2, Math.min(m.sectorRad / 2, thetaRad)),
-        hasGate(st.modality) ? Math.max(1, Math.min(m.depthCm - 0.5, rCm)) : undefined,
+        hasCursorDepth(st.modality) ? Math.max(1, Math.min(m.depthCm - 0.5, rCm)) : undefined,
       );
     } else if (dragRef.current.kind === 'box-move' && dragRef.current.box) {
       const a = pixelToPolar(m, dragRef.current.startX, dragRef.current.startY);
