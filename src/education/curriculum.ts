@@ -63,14 +63,16 @@ export interface Module {
  */
 const viewAtLeast = (viewId: string, score: number) => (s: LearnerSnapshot) =>
   (s.handViewProgress[viewId] ?? 0) >= score;
+/** A measurement with adequate technique, in `viewId` when given (a Simpson trace on a PLAX image is no A4C trace). */
 const measuredOk =
-  (measurementId: string, minTechnique = 0.75) =>
+  (measurementId: string, minTechnique = 0.75, viewId?: string) =>
   (s: LearnerSnapshot) =>
     s.measurements.some(
-      (m) => m.measurementId === measurementId && (m.technique?.score ?? 0) >= minTechnique,
+      (m) =>
+        m.measurementId === measurementId &&
+        (!viewId || m.sourceViewId === viewId) &&
+        (m.technique?.score ?? 0) >= minTechnique,
     );
-const measuredAny = (measurementId: string) => (s: LearnerSnapshot) =>
-  s.measurements.some((m) => m.measurementId === measurementId);
 /** A trace in both apical planes, each with adequate technique: what the biplane method of discs needs (decision 180). */
 const measuredBiplane =
   (measurementId: string, minTechnique = 0.75) =>
@@ -419,7 +421,7 @@ export const CURRICULUM: Module[] = [
             why: 'El trazado del endocardio y la longitud del eje largo determinan el volumen; el acortamiento lo subestima.',
             viewId: 'a4c',
             requires: ['a4c-70'],
-            check: measuredAny('lv-edv-simpson'),
+            check: measuredOk('lv-edv-simpson', 0.75, 'a4c'),
           },
           {
             id: 'simpson-esv',
@@ -427,7 +429,7 @@ export const CURRICULUM: Module[] = [
             why: 'La FE deriva de dos trazados: el cuadro telesistólico es el de cavidad mínima antes de abrirse la mitral.',
             viewId: 'a4c',
             requires: ['simpson-edv'],
-            check: measuredAny('lv-esv-simpson'),
+            check: measuredOk('lv-esv-simpson', 0.75, 'a4c'),
           },
           {
             id: 'simpson-biplane',

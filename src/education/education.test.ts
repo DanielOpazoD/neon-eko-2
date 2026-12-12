@@ -732,6 +732,24 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     }
   });
 
+  it('completes the Simpson tasks only with a trace in A4C and technique ≥ 0.75, as the biplane task after them', () => {
+    const snap = (measurements: Partial<Measurement>[]): LearnerSnapshot => ({
+      caseId: 'normal-excellent-window', mode: 'guided', viewProgress: {}, handViewProgress: {}, bestView: null,
+      modality: '2d', colorScaleMps: 0.62, colorGainDb: 0, gateStructure: null, gateFlowAngleDeg: null,
+      measurements: measurements as Measurement[], impressionScore: null,
+      settings: { depthCm: 15, gainDb: 0, frequencyMHz: 2, harmonics: true },
+    });
+    const task = (id: string) => allTasks().find((t) => t.id === id)!;
+    const trace = (measurementId: string, sourceViewId: string, score: number) =>
+      ({ measurementId, sourceViewId, technique: { score, findings: [] } });
+    const edv = task('simpson-edv'), esv = task('simpson-esv');
+    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'a4c', 1)])), true);
+    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'a2c', 1)])), false, 'an A2C trace is not «trazado en A4C»');
+    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'plax', 0.3)])), false);
+    assert.equal(esv.check(snap([trace('lv-esv-simpson', 'a4c', 1)])), true);
+    assert.equal(esv.check(snap([trace('lv-esv-simpson', 'a4c', 0.3)])), false, 'a VTS traced out of end-systole');
+  });
+
   it('averages multi-beat ASE measurements in AF across distinct beats while deduplicating same-beat re-captures', () => {
     const afCase = makeAfTestCase();
     const afTruth = computeGroundTruth(afCase);
