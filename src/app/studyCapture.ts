@@ -3,9 +3,10 @@ import { viewLabel } from '@/simulator/windows/viewLabels';
 import { captureStudyStillDataUrl } from './exportImage';
 import { examClosed } from './modePolicy';
 import { useHudStore, useSimStore, type StudyCapture } from './store';
+import { MAX_STUDY_CAPTURES } from './store/educationSlice';
 import type { StoreFlash } from './store/uiSlice';
 
-export type StudyCaptureResult = 'saved' | 'duplicate' | 'blocked';
+export type StudyCaptureResult = 'saved' | 'duplicate' | 'full' | 'blocked';
 
 /** How long the store button shows what the last store did. */
 export const STORE_FLASH_MS = 1300;
@@ -56,11 +57,17 @@ export function isDuplicateStudyCapture(
 /**
  * Store the currently displayed composited ultrasound frame (image + overlays + watermark) into the
  * active session's capture gallery. Returns `'saved'`, `'duplicate'` (identical frozen still already
- * stored), or `'blocked'` (exam closed / canvas unavailable), and shows the first two on the store button.
+ * stored), `'full'` (MAX_STUDY_CAPTURES reached: nothing is dropped) or `'blocked'` (exam closed / canvas
+ * unavailable), and shows all but the last on the store button.
  */
 export function captureCurrentStudyStill(grab: () => string | null = () => captureStudyStillDataUrl(640)): StudyCaptureResult {
   const st = useSimStore.getState();
   if (examClosed(st)) return 'blocked';
+  // a full study keeps its first images
+  if (st.captures.length >= MAX_STUDY_CAPTURES) {
+    flashStore('full');
+    return 'full';
+  }
   const dataUrl = grab();
   if (!dataUrl) return 'blocked';
   const hud = useHudStore.getState().hud;

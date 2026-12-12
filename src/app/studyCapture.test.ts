@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 import { captureCurrentStudyStill, isDuplicateStudyCapture, STORE_FLASH_MS } from './studyCapture';
 import { useHudStore, useSimStore } from './store';
+import { MAX_STUDY_CAPTURES } from './store/educationSlice';
 import type { SimOutput } from '@/simulator/core/protocol';
 
 describe('isDuplicateStudyCapture', () => {
@@ -68,5 +69,32 @@ describe('captureCurrentStudyStill', () => {
     assert.equal(flash(), 'saved');
     await new Promise((r) => setTimeout(r, STORE_FLASH_MS + 50));
     assert.equal(flash(), null);
+  });
+});
+
+describe('a full study', () => {
+  const sim = () => useSimStore.getState();
+  it('keeps its first images and says «full» instead of dropping the oldest', () => {
+    sim().setMode('sandbox');
+    sim().loadCase('normal-excellent-window');
+    useHudStore.getState().setHud(null);
+    for (let i = 0; i < MAX_STUDY_CAPTURES; i++)
+      assert.equal(captureCurrentStudyStill(() => `data:image/jpeg;base64,${i}`), 'saved');
+    const first = sim().captures[0]!.id;
+    let grabbed = false;
+    assert.equal(captureCurrentStudyStill(() => ((grabbed = true), 'data:image/jpeg;base64,X')), 'full');
+    assert.equal(grabbed, false, 'no frame is grabbed for a store that cannot be kept');
+    assert.equal(useHudStore.getState().storeFlash?.result, 'full');
+    assert.equal(sim().captures.length, MAX_STUDY_CAPTURES);
+    assert.equal(sim().captures[0]!.id, first);
+    // addCapture itself never evicts
+    sim().addCapture({ ...sim().captures[0]!, id: 'extra' });
+    assert.equal(sim().captures.length, MAX_STUDY_CAPTURES);
+    assert.equal(sim().captures[0]!.id, first);
+    // deleting one frees a place
+    sim().removeCapture(first);
+    assert.equal(captureCurrentStudyStill(() => 'data:image/jpeg;base64,Y'), 'saved');
+    assert.equal(sim().captures.length, MAX_STUDY_CAPTURES);
+    useHudStore.getState().setStoreFlash(null);
   });
 });

@@ -81,7 +81,7 @@ export const useSegmentOrientation = create<{
 /** HUD (per-frame light state) lives in its own store so the console does not re-render per frame. */
 /** What the last «Guardar imagen» did, button or K alike: the store button shows it briefly (`flashStore`). */
 export interface StoreFlash {
-  result: 'saved' | 'duplicate';
+  result: 'saved' | 'duplicate' | 'full';
   at: number;
 }
 

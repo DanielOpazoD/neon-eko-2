@@ -110,7 +110,9 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
             ? 'Imagen guardada'
             : storeFeedback === 'duplicate'
               ? 'Ya guardada'
-              : 'Guardar imagen'}
+              : storeFeedback === 'full'
+                ? 'Estudio lleno'
+                : 'Guardar imagen'}
         </span>
       </button>
       {s.captureCount > 0 && (
