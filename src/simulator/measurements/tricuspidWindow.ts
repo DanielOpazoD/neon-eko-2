@@ -6,6 +6,7 @@ import { clampToIntercostal, ribIndexAt } from '@/simulator/anatomy/thoraxModel'
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineFrame } from '@/simulator/core/cineBuffer';
+import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import { sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import {
@@ -128,6 +129,7 @@ export function aimTrWindow(frame: CineFrame, window: TrWindow): TrWindowAim {
         ray,
         1,
         0.18,
+        RAYLEIGH_REF_MHZ,
       )(distance(origin, jet.position));
       const alignment = Math.abs(dot(ray, jet.direction));
       const score = alignment * Math.min(1, echo / 0.65) - 0.0005 * (i * i + j * j);
