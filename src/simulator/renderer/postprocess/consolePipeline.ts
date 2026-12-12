@@ -428,6 +428,124 @@ export function tgcAtDepth(settings: AcquisitionSettings, r: number): number {
 }
 
 /**
+ * The pre-knee compressed level each grey byte of a map stands for: the middle of the levels the map writes as that
+ * byte, with the soft knee undone. Bytes the map never writes take their neighbours' level.
+ */
+const greyByteLevelCache = new Map<AcquisitionSettings['grayMap'], Float32Array>();
+function greyByteLevels(grayMap: AcquisitionSettings['grayMap']): Float32Array {
+  const cached = greyByteLevelCache.get(grayMap);
+  if (cached) return cached;
+  const lo = new Float32Array(256).fill(NaN);
+  const hi = new Float32Array(256);
+  for (let i = 0; i <= GRAY_LUT_SIZE; i++) {
+    const y = i / GRAY_LUT_SIZE;
+    const b = grayMapByte(y, grayMap);
+    if (Number.isNaN(lo[b]!)) lo[b] = y;
+    hi[b] = y;
+  }
+  const levels = new Float32Array(256).fill(NaN);
+  for (let b = 0; b < 256; b++) {
+    if (Number.isNaN(lo[b]!)) continue;
+    const knee = (lo[b]! + hi[b]!) / 2;
+    if (knee <= LOG_KNEE_START) {
+      levels[b] = knee;
+      continue;
+    }
+    let a = LOG_KNEE_START;
+    let c = LOG_KNEE_START + LOG_KNEE_SPAN;
+    for (let it = 0; it < 32; it++) {
+      const m = (a + c) / 2;
+      if (softKneeCompress(m) < knee) a = m;
+      else c = m;
+    }
+    levels[b] = (a + c) / 2;
+  }
+  for (let b = 0; b < 256; b++) {
+    if (!Number.isNaN(levels[b]!)) continue;
+    let l = b - 1;
+    while (l >= 0 && Number.isNaN(levels[l]!)) l--;
+    let r = b + 1;
+    while (r < 256 && Number.isNaN(levels[r]!)) r++;
+    levels[b] = l < 0 ? levels[r]! : r > 255 ? levels[l]! : (levels[l]! + levels[r]!) / 2;
+  }
+  greyByteLevelCache.set(grayMap, levels);
+  return levels;
+}
+
+let lastGreyRemap: { key: string; lut: Uint8Array } | null = null;
+
+/**
+ * Grey re-display of a stored 2D frame at the console's gain, dynamic range, grey map and TGC now, as raw-data scanners
+ * re-display a frozen loop. Each stored byte goes back to its compressed level (inverse grey map and soft knee), shifts by
+ * the change of gain and TGC over the acquired range, opens or closes about mid grey for a new range, and is written with
+ * the grey map now. Speckle reduction, edge enhancement and persistence act on the compressed level before the grey map
+ * and nearly commute with the shift: against the console run at the new setting with the same noise, a core A4C frame
+ * reads within a mean 0.30 grey at +6 dB, 0.35 at +12, 0.21 at −12, 0.44 at DR 50, 0.24 at DR 90 and 0.28 with the TGC
+ * [0,0,6,10,10,4,0,−6], with ≤ 0.23 % of the samples more than 3 grey off (≤ 0.59 % with a persistence history: speckle
+ * nulls are clamped before the blend). Black and saturated bytes keep what they lost, and a mirror echo, which the
+ * console scales with its source's TGC, follows the TGC of its own depth (1.5 % of a PLAX off with that curve). The
+ * depth compensation, frequency and power stay the acquisition's. A LUT indexed by byte, or by sample × 256 + byte when
+ * the shift varies with depth (TGC); null when nothing changed.
+ */
+export function frozenGreyRemap(
+  acq: AcquisitionSettings,
+  now: AcquisitionSettings,
+  spec: PolarFrameSpec,
+): Uint8Array | null {
+  const unchanged =
+    now.gainDb === acq.gainDb &&
+    now.dynamicRangeDb === acq.dynamicRangeDb &&
+    now.grayMap === acq.grayMap &&
+    now.tgcDb.length === acq.tgcDb.length &&
+    now.tgcDb.every((db, i) => db === acq.tgcDb[i]);
+  if (unchanged) return null;
+  const key = [
+    acq.gainDb, acq.dynamicRangeDb, acq.grayMap, acq.tgcDb.join(','), acq.depthCm, acq.frequencyMHz,
+    acq.depthCompensationDbPerCmMHz, now.gainDb, now.dynamicRangeDb, now.grayMap, now.tgcDb.join(','),
+    spec.samples, spec.depthCm, spec.focusCm,
+  ].join('|');
+  if (lastGreyRemap?.key === key) return lastGreyRemap.lut;
+  const { samples } = spec;
+  const acquired = new Float64Array(samples);
+  const shifted = new Float64Array(samples);
+  consoleCompensation(acq, spec, acquired);
+  consoleCompensation({ ...acq, gainDb: now.gainDb, tgcDb: now.tgcDb }, spec, shifted);
+  const shiftDb = new Float64Array(samples);
+  let uniform = true;
+  for (let si = 0; si < samples; si++) {
+    shiftDb[si] = 20 * Math.log10(shifted[si]! / acquired[si]!);
+    if (Math.abs(shiftDb[si]! - shiftDb[0]!) > 1e-6) uniform = false;
+  }
+  const levels = greyByteLevels(acq.grayMap);
+  const rows = uniform ? 1 : samples;
+  const lut = new Uint8Array(rows * 256);
+  for (let r = 0; r < rows; r++) {
+    const shift = shiftDb[r]!;
+    for (let b = 0; b < 256; b++) {
+      const y = 0.5 + ((levels[b]! - 0.5) * acq.dynamicRangeDb + shift) / now.dynamicRangeDb;
+      lut[r * 256 + b] = grayMapByte(softKneeCompress(y), now.grayMap);
+    }
+  }
+  lastGreyRemap = { key, lut };
+  return lut;
+}
+
+/** Writes `src` (lines × samples grey bytes) through a `frozenGreyRemap` LUT into `out`. */
+export function remapGrey(
+  src: Uint8ClampedArray,
+  lut: Uint8Array,
+  samples: number,
+  out: Uint8ClampedArray,
+): void {
+  if (lut.length === 256) {
+    for (let i = 0; i < src.length; i++) out[i] = lut[src[i]!]!;
+    return;
+  }
+  for (let base = 0; base < src.length; base += samples)
+    for (let si = 0; si < samples; si++) out[base + si] = lut[si * 256 + src[base + si]!]!;
+}
+
+/**
  * Case-configurable artifacts (spec 12, case 12): intensities 0..1. The console applies only the mirror: the image beyond
  * a strong specular interface (pericardium/lung) repeats the shallower image. Beam width and side lobes belong to the
  * renderer PSF (the first widens the lateral beam away from the focus, the second raises its side lobes, decision 155)
