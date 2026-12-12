@@ -676,7 +676,10 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       referenceBeam(view),
     ),
   );
-  if (shadowFraction > 0.35) hints.push(shadowHint(window));
+  if (shadowFraction > 0.35) {
+    const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ);
+    if (hint) hints.push(hint);
+  }
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
   if ((a.missingLandmarks?.length ?? 0) > 0 && (a.planeAngleDeg ?? 0) < 12) {
@@ -729,16 +732,22 @@ function viewCentre(target: Vec3, canon: BeamFrame): Vec3 {
   return add(canon.origin, scaleV(canon.forward, dot(sub(target, canon.origin), canon.forward)));
 }
 
+/** The «Penetración» preset's transmit frequency (causes.ts keeps the same value). */
+const PENETRATION_MHZ = 1.75;
+
 /**
  * The hint of a sector mostly in shadow, as its window makes it: ribs and lung only between the ribs. Below the xiphoid
  * and above the sternum the loss is diffuse (depth and liver; neck and mediastinal tissue): «Penetración» clears most of
  * it subcostally, less at the arch (measured in the tutor's shadow cause, `causes.ts`).
  */
-function shadowHint(window: WindowId | 'none'): string {
+function shadowHint(window: WindowId | 'none', penetrating: boolean): string | null {
+  // already at the penetration frequency, the subcostal hint has nothing left to suggest
   if (window === 'subcostal')
-    return 'Gran parte del corazón está en sombra: aquí no hay costillas, la profundidad atenúa el haz. Usa Penetración (frecuencia más baja).';
+    return penetrating
+      ? null
+      : 'Gran parte del corazón está en sombra: aquí no hay costillas, la profundidad atenúa el haz. Usa Penetración (frecuencia más baja).';
   if (window === 'suprasternal')
-    return 'Gran parte del arco está en sombra: el cuello, el mediastino o el pulmón atenúan el haz. Reajusta el apoyo en la escotadura o prueba Penetración.';
+    return `Gran parte del arco está en sombra: el cuello, el mediastino o el pulmón atenúan el haz. Reajusta el apoyo en la escotadura${penetrating ? '' : ' o prueba Penetración'}.`;
   return 'Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal o pide espiración.';
 }
 
@@ -771,8 +780,8 @@ function poseError(
  * Where a tilt of `d` degrees sweeps the beam, named as each view is taught (ASE 2019: by the structure brought into
  * view). Tilt turns the beam about the marker axis, so it never sweeps toward the marker (2.2 % at most over 220
  * trials): «hacia el marcador/arriba» named a direction that does not exist, and from PLAX, where +tilt sweeps toward
- * the feet, «arriba» was the wrong way in 22 of them. The word is the sign of the measured sweep of the beam axis along
- * the axis each view sweeps across, which carries 0.67-1.00 of it from the presets of the 10 cases and ±12° off them:
+ * the feet, «arriba» was the wrong way in 22 of them (PLAX and A3C 10 each, the arch 2). The word is the sign of the
+ * measured sweep of the beam axis along the axis each view sweeps across, which carries 0.67-1.00 of it from the presets of the 10 cases and ±12° off them:
  * short axes base or apex; A4C, A5C, RV-focused and SC4C anterior or posterior; A2C and A3C septum or lateral wall;
  * PLAX right hip (RV inflow) or left shoulder (RV outflow). Elsewhere, the torso's dominant axis: patient right or left
  * for the cava and the arch.

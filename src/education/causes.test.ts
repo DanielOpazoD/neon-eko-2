@@ -451,6 +451,21 @@ describe('Shadow causes that fit the window: ribs only between the ribs', () => 
     }
   });
 
+  it('does not ask for Penetración once it is in use', () => {
+    const at = (window: ViewAnalysis['window'], frequencyMHz: number) => {
+      const v: ViewAnalysis = { ...gainFailing({}), window, shadowFraction: 0.3 };
+      v.components = { ...v.components, gain: 1 };
+      return explainAnalysis(v, { ...settings(), frequencyMHz }).find((c) => c.code === 'shadowing');
+    };
+    // subcostal: no rib to dodge and the frequency already low, nothing left to advise
+    assert.equal(at('subcostal', 1.75), undefined);
+    assert.match(at('subcostal', 2.5)?.remedy ?? '', /Penetración/);
+    // the arch keeps the contact advice alone
+    const arch = at('suprasternal', 1.75);
+    assert.ok(arch && !/Penetración/.test(arch.remedy), arch?.remedy);
+    assert.match(arch.remedy, /escotadura/);
+  });
+
   it('in the simulator, the HFrEF cava preset names Penetración and no rib, intercostal space or expiration', () => {
     const inp0 = baseInput({ rendererBackend: 'procedural', quality: 'low' });
     const view = getViewTarget('subcostal-ivc');

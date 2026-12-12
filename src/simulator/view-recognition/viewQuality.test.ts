@@ -388,8 +388,8 @@ describe('RV-focused preset reference', () => {
         core.step(0.02);
         const res = core.request({ kind: 'canonicalControl', viewId: 'rv-focused' });
         assert.ok(res?.kind === 'canonicalControl');
-        const hold = (probe: typeof input.probe, sessionEpoch = 0) => {
-          core.setInput({ ...input, probe, sessionEpoch });
+        const hold = (probe: typeof input.probe, sessionEpoch = 0, patient = input.patient) => {
+          core.setInput({ ...input, probe, sessionEpoch, patient });
           for (let i = 0; i < 10; i++) core.step(0.033);
           const v = core.lastView!;
           return { v, own: v.perView.find((p) => p.id === 'rv-focused')!.score };
@@ -398,11 +398,15 @@ describe('RV-focused preset reference', () => {
         assert.equal(preset.v.bestViewId, 'rv-focused', id);
         assert.ok(preset.v.planeAngleDeg < 1, `${id}: plane ${preset.v.planeAngleDeg}`);
         assert.deepEqual(preset.v.hints.filter((h) => /^(Rota|Desliza|Abanica|Rockea)/.test(h)), [], id);
-        const canonical = hold(canonicalControl(getViewTarget('rv-focused'), core.models.heart, core.models.thorax));
-        assert.ok(preset.own >= canonical.own, `${id}: preset ${preset.own} < canonical ${canonical.own}`);
-        // a new session (an exam) pressed no preset: the canonical plane is the reference again
+        // a breath-hold round trip rebuilds identical models: the reference stays
+        hold(res.control, 0, { ...input.patient, position: 'supine' });
+        const back = hold(res.control);
+        assert.ok(back.v.planeAngleDeg < 1, `${id}: plane ${back.v.planeAngleDeg} after a posture round trip`);
+        // a new session (an exam) pressed no preset: the canonical plane is the reference again, and the same pose
+        // reads as it did before (the gain the preset reference brings)
         const fresh = hold(res.control, 1);
         assert.ok(fresh.v.planeAngleDeg > 10, `${id}: plane ${fresh.v.planeAngleDeg} in a new session`);
+        assert.ok(preset.own > fresh.own + 10, `${id}: preset ${preset.own} against ${fresh.own} on the canonical plane`);
       } finally {
         core.dispose();
       }
