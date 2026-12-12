@@ -12,6 +12,7 @@ import {
   orientationMarker,
   stripHeaderText,
   VALUE_CHIP_CLOSE_WIDTH,
+  velocityGradientChipText,
   type MeasurementChipDeleteTarget,
 } from './overlayDraw';
 
@@ -132,6 +133,20 @@ describe('value chip labels', () => {
     assert.equal(chipLabel({ label: 'Distancia', measurementId: null }), 'Distancia');
     assert.equal(chipLabel({ label: 'Medida libre', measurementId: 'no-such-measurement' }), 'Medida libre');
     assert.equal(chipLabel({ label: 'Velocidad de propagación (Vp)', measurementId: 'cmm-vp' }), 'Vp');
+  });
+});
+
+describe('peak gradient on a CW velocity chip', () => {
+  it('appends ΔP (4v²) to CW velocities only, as the measurement list prints it', () => {
+    const v = 2.8;
+    const tr = { kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 4 * v * v } };
+    assert.equal(velocityGradientChipText(tr), ' · ΔP 31 mmHg');
+    assert.equal(velocityGradientChipText({ ...tr, derived: { gradientMmHg: 4 * 4.6 * 4.6 } }), ' · ΔP 85 mmHg');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'pw', derived: { gradientMmHg: 4 * 0.8 * 0.8 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'tdi', derived: { gradientMmHg: 0.04 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'vti', modality: 'cw', derived: { gradientMmHg: 40 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 0.5 } }), '');
+    assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'cw' }), '');
   });
 });
 

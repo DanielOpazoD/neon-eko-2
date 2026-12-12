@@ -49,6 +49,22 @@ export function chipLabel(ms: { label: string; measurementId?: string | null }):
   return (ms.measurementId ? getMeasurementSpec(ms.measurementId)?.shortLabel : undefined) ?? ms.label;
 }
 
+/**
+ * The peak gradient a CW velocity chip carries after its value, « · ΔP n mmHg» (4v², as the measurement list shows it):
+ * the TR gradient for the RVSP and the aortic or LVOT peak gradient are read from CW beside the velocity, as a
+ * scanner's calc results print «V / PG». None on PW, TDI or colour M-mode, nor below 1 mmHg.
+ */
+export function velocityGradientChipText(ms: {
+  kind: string;
+  modality?: string;
+  derived?: Record<string, number>;
+}): string {
+  const g = ms.derived?.gradientMmHg;
+  return ms.kind === 'velocity' && ms.modality === 'cw' && g !== undefined && g >= 1
+    ? ` · ΔP ${g.toFixed(0)} mmHg`
+    : '';
+}
+
 export function markerScreenPosition(
   mk: ReviewMarker,
   m: SectorMapping,
@@ -834,7 +850,7 @@ export function drawOverlay(
           ? 'AI · ' + formatAtrialSize(ms.derived.areaCm2, ms.value)
           : ms.measurementId === 'mitral-vti' && ms.derived?.meanGradientMmHg !== undefined
             ? `ΔPm mitral ${ms.derived.meanGradientMmHg.toFixed(1)} mmHg`
-            : `${chipLabel(ms)} ${ms.value.toFixed(decimals)} ${ms.units}${vmaxText}${gradText}`,
+            : `${chipLabel(ms)} ${ms.value.toFixed(decimals)} ${ms.units}${vmaxText}${gradText}${velocityGradientChipText(ms)}`,
         anchor.x,
         anchor.y,
         '#ffc857',
