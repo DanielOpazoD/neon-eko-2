@@ -594,6 +594,17 @@ describe('SimStore case identity and the views acquired by hand', () => {
     assert.equal(buildInput({ width: 320, height: 240 }).paused, false);
   });
 
+  it('leads the hints to the target view in guided mode only', () => {
+    // free practice records the last preset pressed as its target too: it must not pin the hints there
+    get().setTargetView('a2c');
+    assert.equal(buildInput({ width: 320, height: 240 }).hintViewId, null);
+    get().setMode('guided');
+    get().setTargetView('a2c');
+    assert.equal(buildInput({ width: 320, height: 240 }).hintViewId, 'a2c');
+    get().setMode('exam');
+    assert.equal(buildInput({ width: 320, height: 240 }).hintViewId, null);
+  });
+
   it('keeps a ready only for the store’s case, and scores only the frames of this case and session', () => {
     get().setMode('guided'); // no opening jump to wait for
     get().loadCase('hocm-sam');

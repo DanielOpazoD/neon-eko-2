@@ -315,6 +315,13 @@ export interface AnalyzeInput {
    * canonical plane toward the RV (`focusAnalyticRightVentricle`), once the router has aimed it.
    */
   presetReference?: { viewId: string; control: ProbeControl };
+  /**
+   * The view the manipulation hints lead to (`SimInput.hintViewId`, guided mode's target). Hinted against the view the
+   * image still looks like, a learner turning A4C toward A2C was told to turn back until A2C won the recognition (26 of
+   * 30 such poses over 10 cases; PLAX toward PSAX 22/22, SC4C toward the cava 30/30). In another window it gets no
+   * manipulation hint: the target's own window hint says where to go. Scores and recognition do not change.
+   */
+  hintViewId?: string | null;
 }
 
 export function analyzeView(input: AnalyzeInput): ViewAnalysis {
@@ -664,26 +671,35 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     };
   }
   const a = best.analysis;
-  hints.push(
-    ...poseHints(
-      view,
-      heart,
-      input.thorax,
-      control,
-      a.planeAngleDeg ?? 0,
-      a.inPlaneRotationDeg ?? 0,
-      a.offsetCm ?? 0,
-      referenceBeam(view),
-    ),
-  );
+  // the view the hints lead to: the target when it is another view of this window, none when it is in another window
+  const guided = input.hintViewId && input.hintViewId !== best.id
+    ? perView.find((p) => p.id === input.hintViewId)
+    : best;
+  const guidedView = guided && VIEW_TARGETS.find((v) => v.id === guided.id);
+  const g = guided?.analysis;
+  if (g && guidedView) {
+    hints.push(
+      ...poseHints(
+        guidedView,
+        heart,
+        input.thorax,
+        control,
+        g.planeAngleDeg ?? 0,
+        g.inPlaneRotationDeg ?? 0,
+        g.offsetCm ?? 0,
+        referenceBeam(guidedView),
+      ),
+    );
+  }
   if (shadowFraction > 0.35) {
     const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ);
     if (hint) hints.push(hint);
   }
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
-  if ((a.missingLandmarks?.length ?? 0) > 0 && (a.planeAngleDeg ?? 0) < 12) {
-    const names = a
+  // the landmarks still missing from the view the hints lead to
+  if (g && (g.missingLandmarks?.length ?? 0) > 0 && (g.planeAngleDeg ?? 0) < 12) {
+    const names = g
       .missingLandmarks!.slice(0, 3)
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
     hints.push(`Faltan referencias: ${names.join(', ')}.`);

@@ -833,6 +833,7 @@ export class SimulatorCore {
           heartPose: scene.heartPose,
           windowAttenuation: scene.physics.windowAttenuation,
           presetReference: this.presetReference(),
+          hintViewId: inp.hintViewId,
         }),
         // the next frames carry this analysis too, possibly at other poses: the score is this pose's
         probe: { ...inp.probe },

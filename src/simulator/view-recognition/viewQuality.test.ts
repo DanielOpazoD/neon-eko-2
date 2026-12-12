@@ -377,6 +377,38 @@ describe('Pose hints', () => {
   });
 });
 
+describe('Target-aware pose hints (guided mode)', () => {
+  const isMove = (h: string) => /^(Rota|Abanica|Rockea|Desliza)/.test(h);
+  it('leads toward the target view while the image still reads as the start view, and stays silent from another window', () => {
+    // A2C lies ~60° counterclockwise of A4C (ASE 2019): 20° into that turn the image still reads A4C, and hinted against
+    // A4C the tutor said «Rota 10° en sentido horario», back where the learner came from
+    const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
+    try {
+      core.step(0.02);
+      const a4c = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+      assert.ok(a4c?.kind === 'canonicalControl');
+      const hold = (probe: typeof input.probe, hintViewId?: string) => {
+        core.setInput({ ...input, probe, hintViewId });
+        for (let i = 0; i < 6; i++) core.step(0.033);
+        return core.lastView!;
+      };
+      const turned = nudgedControl(a4c.control, 0, -20);
+      const free = hold(turned);
+      assert.equal(free.bestViewId, 'a4c');
+      assert.match(free.hints.find(isMove) ?? '', /^Rota \d+° en sentido horario/, free.hints.join(' / '));
+      const guided = hold(turned, 'a2c');
+      assert.equal(guided.bestViewId, 'a4c', 'the recognition does not change');
+      assert.match(guided.hints.find(isMove) ?? '', /^Rota \d+° en sentido antihorario/, guided.hints.join(' / '));
+      // at the parasternal start pose, an apical target gets no manipulation hint (they refined the PLAX); the PLAX does
+      assert.deepEqual(hold(input.probe, 'a4c').hints.filter(isMove), []);
+      assert.ok(hold(input.probe).hints.some(isMove));
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
 describe('RV-focused preset reference', () => {
   it('scores and hints the RV-focused view against the plane its preset sets, for this session only', () => {
     // the preset turns 12° from the canonical plane toward the RV (MS also tilts 4°): scored against the canonical one,
