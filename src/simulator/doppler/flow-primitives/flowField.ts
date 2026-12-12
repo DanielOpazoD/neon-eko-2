@@ -747,14 +747,13 @@ export function sampleFlow(
         dy = y - oy,
         dz = z - oz;
       const dzj = -dz; // + into RA, − into RV
-      // Physiologic trivial TR (normal hearts, no regurgitant EROA and low PASP/Vmax) stays compact right behind
-      // coaptation so it never paints false mid-RA pathology while keeping full CW peak velocity across the beam slice.
-      const isTraceTr = p.trEroCm2 === null && p.trVmaxMps < 2.6;
-      const rVc = p.trEroCm2
-        ? Math.sqrt(p.trEroCm2 / Math.PI)
-        : isTraceTr
-          ? 0.16
-          : 0.24;
+      // A TR without a regurgitant EROA (undeclared, or declared at 0) is trivial at any PASP: pressure raises its
+      // velocity, not its orifice. It stays compact right behind coaptation, so it never paints false mid-RA pathology
+      // or a dense CW core, while keeping the full CW peak velocity across the beam slice (PASP still reads right). The
+      // spectral sampler sizes the same trace core (0.16 cm).
+      const trEro = p.trEroCm2 ?? 0;
+      const isTraceTr = trEro <= 0;
+      const rVc = isTraceTr ? 0.16 : Math.sqrt(trEro / Math.PI);
       const r0 = rVc * 1.1;
       const maxReach = isTraceTr ? 1.6 : 4.6;
       const fadeStart = isTraceTr ? 0.7 : 3.4;

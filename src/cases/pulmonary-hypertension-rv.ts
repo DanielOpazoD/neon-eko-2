@@ -93,7 +93,7 @@ export const pulmonaryHypertensionRvCase: CaseDefinitionInput = {
   impressionTruth: [
     'Ventrículo derecho severamente dilatado con hipertrofia de la pared libre y disfunción sistólica (TAPSE ≈ 1,3 cm, S′ ≈ 7 cm/s).',
     'Septo interventricular aplanado en sístole (sobrecarga de presión); diámetro basal del VI en el límite inferior de la normalidad.',
-    'Insuficiencia tricuspídea moderada con PSVD estimada ≈ 72 mmHg; aurícula derecha dilatada y VCI dilatada con colapso reducido.',
+    'Insuficiencia tricuspídea moderada (IT ≈ 3,8 m/s) con PSVD estimada ≈ 72 mmHg y tiempo de aceleración pulmonar ≈ 70 ms; aurícula derecha dilatada y VCI dilatada con colapso reducido.',
   ],
   expectedDeviations: [
     'rv-edvi',

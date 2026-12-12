@@ -39,6 +39,7 @@ export {
   isClassModeOn,
   navigatorLayers,
   nextClassModeUi,
+  reviewableCineFirst,
   segmentLayerOn,
 } from './store/helpers';
 

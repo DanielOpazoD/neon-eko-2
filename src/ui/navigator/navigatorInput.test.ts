@@ -6,15 +6,24 @@ import { loadCaseById } from '@/cases';
 import { buildCaseModels } from '@/simulator/anatomy/caseModels';
 import { skinZ } from '@/simulator/anatomy/thoraxModel';
 import { baseInput } from '@/simulator/core/baseInput';
-import { poseFromControl } from '@/simulator/probe/pose';
+import {
+  beamFrameFromPose,
+  manipulateProbe,
+  nudgedControl,
+  poseFromControl,
+  type ProbeControl,
+} from '@/simulator/probe/pose';
 import { canonicalControl, VIEW_TARGETS } from '@/simulator/windows/viewTargets';
 import { buildSkin } from './navigatorBody';
 import { createCameraRig, type NavigatorCameraRig } from './navigatorCamera';
 import {
   ANGLE_LOCK_PX,
   angleDragAxis,
+  angleDragSign,
   angleFromDrag,
   attachNavigatorInput,
+  FAN_TIP_CM,
+  fanTipStepPx,
   grabSlideTarget,
 } from './navigatorInput';
 import type { HeartMeshes } from './navigatorHeart';
@@ -174,6 +183,151 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
     // the axis not committed to is ignored
     assert.deepEqual(angleFromDrag(4, 10, 'tilt'), { tiltDeg: -3 });
     assert.deepEqual(angleFromDrag(-10, 4, 'rock'), { rockDeg: -3 });
+  });
+
+  it('takes the sign from the tip travel along the axis only, and keeps the key sign under 1 px per degree against it', () => {
+    // tilt: up is + on the keys; a tip that goes down for +1° turns the drag round
+    assert.equal(angleDragSign({ x: 0, y: -1.5 }, 'tilt'), 1);
+    assert.equal(angleDragSign({ x: 0, y: 1.5 }, 'tilt'), -1);
+    // rock: right is + on the keys; a tip that goes left for +1° turns it round
+    assert.equal(angleDragSign({ x: 1.5, y: 0 }, 'rock'), 1);
+    assert.equal(angleDragSign({ x: -1.5, y: 0 }, 'rock'), -1);
+    // the travel across the axis does not count: a tip moving sideways on a tilt (the suprasternal arch, the IVC)
+    assert.equal(angleDragSign({ x: -1.88, y: -0.1 }, 'tilt'), 1);
+    assert.equal(angleDragSign({ x: -2.04, y: 0.12 }, 'tilt'), 1);
+    assert.equal(angleDragSign({ x: -0.09, y: -1.57 }, 'rock'), 1);
+    // under 1 px per degree against the key sign it stays
+    assert.equal(angleDragSign({ x: 0, y: 0.9 }, 'tilt'), 1);
+    assert.equal(angleDragSign({ x: -0.92, y: -1.24 }, 'rock'), 1);
+  });
+
+  it('in the overview camera the PLAX and A3C fans follow the hand; A4C keeps the key signs', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    createCameraRig(camera, () => thorax, () => {}, null); // the overview
+    camera.updateMatrixWorld(true);
+    const W = 400,
+      H = 400;
+    const tipPx = (c: ProbeControl) => {
+      const b = beamFrameFromPose(poseFromControl(thorax, c));
+      const v = new THREE.Vector3(
+        b.origin.x + FAN_TIP_CM * b.forward.x,
+        b.origin.y + FAN_TIP_CM * b.forward.y,
+        b.origin.z + FAN_TIP_CM * b.forward.z,
+      ).project(camera);
+      return { x: ((v.x + 1) / 2) * W, y: ((1 - v.y) / 2) * H };
+    };
+    // the tip's screen travel along a 20 px drag, with the sign the handler takes (or the key sign)
+    const follow = (id: string, dx: number, dy: number, signed: boolean) => {
+      const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+      const axis = angleDragAxis(dx, dy)!;
+      const sign = signed ? angleDragSign(fanTipStepPx(thorax, c, axis, camera, W, H), axis) : 1;
+      const d = angleFromDrag(dx, dy, axis);
+      const moved =
+        'tiltDeg' in d
+          ? nudgedControl(c, sign * d.tiltDeg, 0)
+          : manipulateProbe(c, { ...c, rockDeg: c.rockDeg + sign * d.rockDeg });
+      const a = tipPx(c),
+        b = tipPx(moved);
+      return { sign, along: ((b.x - a.x) * dx + (b.y - a.y) * dy) / Math.hypot(dx, dy) };
+    };
+    for (const [id, dx, dy] of [
+      ['plax', 0, -20], // up: tilt
+      ['plax', 20, 0], // right: rock
+      ['a3c', 0, 20],
+    ] as const) {
+      // with the key signs the tip went against the hand
+      assert.ok(follow(id, dx, dy, false).along < 0, `${id} (${dx}, ${dy}) before`);
+      const { sign, along } = follow(id, dx, dy, true);
+      assert.equal(sign, -1, `${id} (${dx}, ${dy})`);
+      assert.ok(along > 0, `${id} (${dx}, ${dy}): tip travel ${along} px along the drag`);
+    }
+    for (const [dx, dy] of [[0, -20], [20, 0], [0, 20], [-20, 0]] as const) {
+      const { sign, along } = follow('a4c', dx, dy, true);
+      assert.equal(sign, 1, `a4c (${dx}, ${dy})`);
+      assert.ok(along > 0, `a4c (${dx}, ${dy}): ${along} px`);
+    }
+  });
+
+  it('a drift of 30° across the axis never turns the drag round, and Shift and Alt drags move from the first pixel', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    createCameraRig(camera, () => thorax, () => {}, null); // the overview
+    camera.updateMatrixWorld(true);
+    const fakeEl = () => {
+      const children: unknown[] = [];
+      return { children, style: {}, setAttribute: () => {}, append: (...c: unknown[]) => children.push(...c) };
+    };
+    const dom = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      setPointerCapture: () => {},
+    });
+    Object.assign(globalThis, { window: new EventTarget(), document: { createElement: fakeEl } });
+    const dragAction: { current: 'angle' | 'probe' } = { current: 'angle' };
+    const detach = attachNavigatorInput({
+      el: { appendChild: () => {}, removeChild: () => {} } as unknown as HTMLDivElement,
+      dom: dom as unknown as HTMLCanvasElement,
+      camera,
+      rig: {} as unknown as NavigatorCameraRig,
+      dragAction,
+      marker: new THREE.Object3D(),
+      probe: new THREE.Object3D(),
+      heart: { meshByGroup: new Map(), lvSegmentsByGeom: new Map() } as unknown as HeartMeshes,
+      cutPlane: new THREE.Plane(),
+      body: () => ({ thorax, heartFrame: null, skin: null, skeleton: null, ghost: null }),
+    });
+    const at = (target: EventTarget, type: string, x: number, y: number, mods: { shiftKey?: boolean; altKey?: boolean } = {}) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type), {
+          clientX: x,
+          clientY: y,
+          isPrimary: true,
+          pointerId: 1,
+          button: 0,
+          shiftKey: false,
+          altKey: false,
+          ...mods,
+        }),
+      );
+    const place = (id: string) => {
+      const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+      useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+      return c;
+    };
+    // the change a 20 px drag at `deg` from straight up (or from straight right) makes on its axis
+    const dragDelta = (id: string, axis: 'tilt' | 'rock', deg: number, mods = {}) => {
+      const c = place(id);
+      const t = (deg * Math.PI) / 180;
+      const [dx, dy] = axis === 'tilt' ? [20 * Math.sin(t), -20 * Math.cos(t)] : [20 * Math.cos(t), 20 * Math.sin(t)];
+      at(dom, 'pointerdown', 200, 200, mods);
+      at(window, 'pointermove', 200 + dx, 200 + dy, mods);
+      at(window, 'pointerup', 200 + dx, 200 + dy, mods);
+      const p = useSimStore.getState().probe;
+      return axis === 'tilt' ? p.tiltDeg - c.tiltDeg : p.rockDeg - c.rockDeg;
+    };
+    try {
+      for (const id of ['suprasternal-arch', 'subcostal-ivc', 'a2c'])
+        for (const axis of ['tilt', 'rock'] as const) {
+          const left = dragDelta(id, axis, -30),
+            right = dragDelta(id, axis, 30);
+          // the key sign, whichever way the hand drifts (up = +tilt, right = +rock)
+          assert.ok(left > 0 && right > 0, `${id} ${axis}: ${left} vs ${right}`);
+        }
+      // the PLAX tilt turns round on a Shift/Alt drag too, and a 2 px Alt-drag moves at once
+      dragAction.current = 'probe';
+      const plaxUp = dragDelta('plax', 'tilt', 0, { altKey: true });
+      assert.ok(plaxUp < 0, `PLAX Alt-drag up: ${plaxUp}`);
+      const c = place('a4c');
+      at(dom, 'pointerdown', 200, 200, { altKey: true });
+      at(window, 'pointermove', 200, 198, { altKey: true });
+      at(window, 'pointerup', 200, 198, { altKey: true });
+      const moved = useSimStore.getState().probe.tiltDeg - c.tiltDeg;
+      assert.ok(Math.abs(moved - 0.6) < 1e-9, `2 px Alt-drag: ${moved}°`);
+    } finally {
+      detach();
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+    }
   });
 
   it('a drag keeps the probe in place and tilts or rocks it along the first axis it takes', () => {

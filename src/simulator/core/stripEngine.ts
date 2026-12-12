@@ -72,6 +72,7 @@ import {
 } from './strip/stripPainter';
 import { handleStripRequest } from './strip/stripRequestHandler';
 import { StripTimeGrid } from './stripTimeGrid';
+import type { StripCoverage } from './stripCineBound';
 import { resolveFrozenColorSettings, stripAcquisitionKey } from './acquisitionKeys';
 import { colorSignalPowerGain } from './acousticOutputModes';
 
@@ -115,6 +116,39 @@ function stripCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration):
 }
 
 const NO_GREY_REMAP = { key: 'none', lut: null } as const;
+
+/**
+ * One sweep of a spectral or grey M-mode strip as drawn and read: the live strip, or an earlier sweep kept for review
+ * after Freeze (`StripEngine.showSweepAt`). A kept sweep was copied when its last column was written, so its head is a
+ * whole number of sweeps (head column 0) and its columns run oldest to newest from left to right.
+ */
+interface StripSweep {
+  spectral: Float32Array | null;
+  display: Float32Array | null;
+  mmode: Uint8ClampedArray | null;
+  velocityRanges: Float32Array;
+  cwOrigins: Array<Float32Array | undefined>;
+  phase: Float32Array;
+  sampleTime: Float64Array;
+  beatIndex: Uint32Array;
+  head: number;
+  headTimeS: number | undefined;
+  positionSinceS: number | undefined;
+}
+
+/** Earlier sweeps kept for review: at most 3, within about 5.5 MB (three PW sweeps of 868 columns, 5.3 MB). */
+const MAX_KEPT_SWEEPS = 3;
+const KEPT_SWEEPS_BYTES = 5.5e6;
+
+function copyInto<T extends Float32Array | Float64Array | Uint32Array | Uint8ClampedArray>(
+  dst: T | null,
+  src: T,
+  make: (n: number) => T,
+): T {
+  const out = dst && dst.length === src.length ? dst : make(src.length);
+  out.set(src);
+  return out;
+}
 
 /**
  * The strip machinery of the simulator: spectral (PW/CW/TDI) and M-mode/colour-M-mode columns, their displayed
@@ -193,6 +227,14 @@ export class StripEngine {
   private tissueSample = makeSample();
   private stepTiming: SpectralFrameTiming = createSpectralFrameTiming();
   private cmmColorMs = 0;
+  /**
+   * Earlier sweeps of this acquisition, oldest first, and buffers for reuse (spectral and grey M-mode only; colour
+   * M-mode keeps one sweep, about 5 MB each). Frozen, the sweep holding the cine frame shown is drawn and read
+   * (`shown`, null for the live strip), so ← →, the slider, the ECG scrub and Play scroll back the trace with the 2D.
+   */
+  private kept: StripSweep[] = [];
+  private spareSweeps: StripSweep[] = [];
+  private shown: StripSweep | null = null;
 
   /** Reset per-step Doppler timing accumulators at the beginning of a simulation step. */
   resetStepTiming(): void {
@@ -210,6 +252,7 @@ export class StripEngine {
 
   /** Reset on a modality or acquisition-calibration change; old columns must not acquire new units. */
   reset(): void {
+    this.dropKeptSweeps();
     this.acquisitionId++;
     this.headTimeS = undefined;
     this.positionSinceS = undefined;
@@ -238,6 +281,8 @@ export class StripEngine {
    * leave 32 of 640 columns on screen.
    */
   private keepHistoryOnMove(sinceS: number): void {
+    // the kept sweeps belong to the position before the move, as the measurements taken on them do
+    this.dropKeptSweeps();
     this.acquisitionId++;
     // set to the next column cell once the sweep rate is known (advance): the grid keeps running, so the kept columns
     // stay where the ECG under the strip puts their instant. Restarting it at each move dropped the unwritten part of
@@ -254,6 +299,112 @@ export class StripEngine {
 
   get historyId(): number {
     return this.acquisitionId;
+  }
+
+  /**
+   * The strip time the strip can show now: one sweep back from the head, or from the oldest kept sweep's
+   * (`stripCineFirst`); null before a column.
+   */
+  get coverage(): StripCoverage | null {
+    if (this.stripKind === null || this.headTimeS === undefined || !this.acquired) return null;
+    const endS = this.kept[0]?.headTimeS ?? this.headTimeS;
+    return { acquisitionId: this.acquisitionId, startS: this.sweepStartS(endS) };
+  }
+
+  /**
+   * Where the sweep whose newest column is at `headTimeS` starts: one sweep back, plus half a column, where its time
+   * wraps on the sweep marker (`stripTimeAtX`, `ecgX`). An instant up to there sits on the newest column of the sweep
+   * before; counted from one sweep back, a frame in that half column was shown on the newer sweep with its playhead
+   * beside the marker, and an ECG click there picked that sweep's newest frame.
+   */
+  private sweepStartS(headTimeS: number): number {
+    const span = aseSweepDurationS(this.acquired?.spectral.sweepSpeedMmPerS ?? 50, STRIP_MM_WIDTH);
+    return headTimeS - span + (0.5 * span) / Math.max(1, this.stripCols);
+  }
+
+  /** The live strip as a sweep view: its own arrays, not a copy. */
+  private liveSweep(): StripSweep {
+    return {
+      spectral: this.stripSpectral,
+      display: this.stripDisplay,
+      mmode: this.stripMmode,
+      velocityRanges: this.velocityRanges,
+      cwOrigins: this.cwOrigins,
+      phase: this.stripPhase,
+      sampleTime: this.stripSampleTime,
+      beatIndex: this.stripBeatIndex,
+      head: this.stripHead,
+      headTimeS: this.headTimeS,
+      positionSinceS: this.positionSinceS,
+    };
+  }
+
+  private view(): StripSweep {
+    return this.shown ?? this.liveSweep();
+  }
+
+  /** Draw and read the live strip again; its displayed image is repainted whole at the next draw. */
+  private showLive(): void {
+    if (this.shown === null) return;
+    this.shown = null;
+    this.stripRgbaKey = '';
+    this.spectralRgbaKey = '';
+  }
+
+  private dropKeptSweeps(): void {
+    this.showLive();
+    this.spareSweeps.push(...this.kept);
+    this.kept.length = 0;
+  }
+
+  /**
+   * Frozen, the sweep that holds `timeS` (a cine frame's instant): the live strip when it shows it, else the newest kept
+   * sweep that does; undefined, or older than every kept sweep, the live one.
+   */
+  showSweepAt(timeS: number | undefined): void {
+    let next: StripSweep | null = null;
+    // a sweep shows the instants after its start (`sweepStartS`); 1 µs of slack for the clock's rounding
+    if (timeS !== undefined && this.headTimeS !== undefined && this.kept.length) {
+      if (timeS <= this.sweepStartS(this.headTimeS) + 1e-6)
+        for (let i = this.kept.length - 1; i >= 0 && !next; i--)
+          if (timeS > this.sweepStartS(this.kept[i]!.headTimeS!) + 1e-6) next = this.kept[i]!;
+    }
+    if (next === this.shown) return;
+    this.shown = next;
+    this.stripRgbaKey = '';
+    this.spectralRgbaKey = '';
+  }
+
+  /** How many earlier sweeps this strip keeps: 3 within the memory budget, none in colour M-mode. */
+  private keptSweepCapacity(): number {
+    if (this.stripCmm) return 0;
+    const cols = this.stripCols;
+    const perColumn =
+      this.stripKind === 'spectral' ? 2 * SPECTRAL_BINS * 4 + 8 + 8 + 4 + 4 : this.mmodeSamples + 8 + 4 + 4 + 8;
+    return Math.min(MAX_KEPT_SWEEPS, Math.floor(KEPT_SWEEPS_BYTES / Math.max(1, perColumn * cols)));
+  }
+
+  /** Keep the sweep just completed (the head on a whole sweep), in a reused buffer. */
+  private keepSweep(): void {
+    const capacity = this.keptSweepCapacity();
+    if (capacity <= 0) return;
+    const s =
+      (this.kept.length >= capacity ? this.kept.shift() : this.spareSweeps.pop()) ??
+      ({ cwOrigins: [] as Array<Float32Array | undefined> } as unknown as StripSweep);
+    const f32 = (n: number) => new Float32Array(n);
+    s.spectral = this.stripSpectral ? copyInto(s.spectral, this.stripSpectral, f32) : null;
+    s.display = this.stripDisplay ? copyInto(s.display, this.stripDisplay, f32) : null;
+    s.mmode = this.stripMmode ? copyInto(s.mmode, this.stripMmode, (n) => new Uint8ClampedArray(n)) : null;
+    s.velocityRanges = copyInto(s.velocityRanges ?? null, this.velocityRanges, f32);
+    s.cwOrigins.length = this.cwOrigins.length;
+    for (let i = 0; i < this.cwOrigins.length; i++) s.cwOrigins[i] = this.cwOrigins[i];
+    s.phase = copyInto(s.phase ?? null, this.stripPhase, f32);
+    s.sampleTime = copyInto(s.sampleTime ?? null, this.stripSampleTime, (n) => new Float64Array(n));
+    s.beatIndex = copyInto(s.beatIndex ?? null, this.stripBeatIndex, (n) => new Uint32Array(n));
+    s.head = this.stripHead;
+    s.headTimeS = this.headTimeS;
+    s.positionSinceS = this.positionSinceS;
+    this.kept.push(s);
   }
 
   get velocityRange(): { vMin: number; vMax: number } | null {
@@ -274,6 +425,7 @@ export class StripEngine {
    * default sweep whatever the strip's width: a frame brings about a sixtieth.
    */
   takeNewColumns(): { before: Float32Array | null; columns: Float32Array[] } {
+    this.showLive();
     const to = this.stripHead;
     const from = Math.max(this.heardHead, to - Math.floor(this.stripCols / 4));
     this.heardHead = to;
@@ -346,6 +498,7 @@ export class StripEngine {
     traceBudgetMs: number,
     ctx: StripCtx,
   ): void {
+    this.showLive();
     const inp = ctx.input;
     const key = stripAcquisitionKey(inp);
     if (key !== this.acquisitionKey || !this.acquired) {
@@ -385,6 +538,9 @@ export class StripEngine {
         (this.stripCmm !== null) !== cmm ||
         (this.stripCmm !== null && this.stripCmm.length !== spec.samples * stripWidth));
     if (this.stripKind !== kind || this.stripCols !== stripWidth || needMmodeRealloc) {
+      this.dropKeptSweeps();
+      // other sizes: the spare buffers would never fit again
+      this.spareSweeps.length = 0;
       this.acquisitionId++;
       this.headTimeS = undefined;
       this.positionSinceS = undefined;
@@ -468,6 +624,7 @@ export class StripEngine {
       this.stripTablesVersion[col] = moment.tablesVersion;
       this.headTimeS = timeS;
       this.stripHead++;
+      if (this.stripHead % this.stripCols === 0) this.keepSweep();
       if (this.spectralRgba && this.spectralRowMap) {
         const tPaint = performance.now();
         paintSpectralStripColumn(
@@ -557,6 +714,7 @@ export class StripEngine {
       } else this.blankMmodeColumn(col);
       this.headTimeS = times[i]!;
       this.stripHead++;
+      if (this.stripHead % this.stripCols === 0) this.keepSweep();
     }
   }
 
@@ -753,22 +911,24 @@ export class StripEngine {
 
   /** Answer an on-demand request (auto-trace between two columns or auto-trace of the newest complete systolic beat). */
   request(req: SimRequest, phaseMarks?: PhaseMarks, annulus?: AnnularDepthAt): SimResponse | null {
+    // the sweep on screen: frozen on a kept sweep, the auto-trace and auto-measures read that one
+    const v = this.view();
     return handleStripRequest(
       {
         stripKind: this.stripKind,
         acquired: this.acquired,
-        stripSpectral: this.stripSpectral,
-        stripDisplay: this.stripDisplay,
-        cwOrigins: this.cwOrigins,
-        velocityRanges: this.velocityRanges,
-        stripMmode: this.stripMmode,
+        stripSpectral: v.spectral,
+        stripDisplay: v.display,
+        cwOrigins: v.cwOrigins,
+        velocityRanges: v.velocityRanges,
+        stripMmode: v.mmode,
         mmodeSamples: this.mmodeSamples,
         stripCols: this.stripCols,
         displayCols: this.displayCols,
-        stripHead: this.stripHead,
-        stripPhase: this.stripPhase,
-        stripBeatIndex: this.stripBeatIndex,
-        stripSampleTime: this.stripSampleTime,
+        stripHead: v.head,
+        stripPhase: v.phase,
+        stripBeatIndex: v.beatIndex,
+        stripSampleTime: v.sampleTime,
       },
       req,
       phaseMarks,
@@ -826,8 +986,9 @@ export class StripEngine {
     );
     const spc = cols ? secondsShown / W : 0;
     const kind = this.stripKind;
-    const head = Math.floor(((this.stripHead % Math.max(1, cols)) / Math.max(1, cols)) * W);
-    if (kind === 'm-mode' && this.stripMmode && acquired && h > 0) {
+    const v = this.view();
+    const head = Math.floor(((v.head % Math.max(1, cols)) / Math.max(1, cols)) * W);
+    if (kind === 'm-mode' && v.mmode && acquired && h > 0) {
       const effColor = effectiveColorSettings(acquired);
       const displayColor =
         this.stripCmm && liveColor ? resolveFrozenColorSettings(effColor, liveColor) : effColor;
@@ -845,7 +1006,7 @@ export class StripEngine {
             c,
             this.stripRgba,
             this.rowMap,
-            this.stripMmode,
+            v.mmode,
             cols,
             this.mmodeSamples,
             stripTint,
@@ -854,7 +1015,7 @@ export class StripEngine {
             this.stripCmmVar,
             this.stripCmmPow,
             // the columns not yet written stay black: a black byte reads 22 at +12 dB
-            c < this.stripHead ? grey.lut : null,
+            c < v.head ? grey.lut : null,
           );
         }
       }
@@ -875,17 +1036,17 @@ export class StripEngine {
         height: h,
         secondsPerColumn: spc,
         acquisitionId: this.acquisitionId,
-        headTimeS: this.headTimeS,
+        headTimeS: v.headTimeS,
         headColumn: head,
         columns: W,
         sweepSpeedMmPerS: acquired.spectral.sweepSpeedMmPerS,
-        positionSinceS: this.positionSinceS,
+        positionSinceS: v.positionSinceS,
         topValue: 0,
         bottomValue: acquired.depthCm,
         kind: 'm-mode',
       };
     }
-    if (kind === 'spectral' && this.stripDisplay && acquired) {
+    if (kind === 'spectral' && v.display && acquired) {
       const tRaster = performance.now();
       const effectiveSpectral = effectiveSpectralSettings(acquired);
       const reject = Math.max(
@@ -913,7 +1074,7 @@ export class StripEngine {
               c,
               this.spectralRgba,
               this.spectralRowMap,
-              this.stripDisplay,
+              v.display,
               cols,
               reject,
               ybRel,
@@ -930,11 +1091,11 @@ export class StripEngine {
           H,
           y0,
           h,
-          this.stripDisplay,
+          v.display,
           cols,
           effectiveSpectral,
           stripTint,
-          this.stripHead % Math.max(1, cols),
+          v.head % Math.max(1, cols),
           reject,
           gainDb,
         );
@@ -959,7 +1120,7 @@ export class StripEngine {
         height: h,
         secondsPerColumn: spc,
         acquisitionId: this.acquisitionId,
-        headTimeS: this.headTimeS,
+        headTimeS: v.headTimeS,
         headColumn: head,
         columns: W,
         sweepSpeedMmPerS: acquired.spectral.sweepSpeedMmPerS,
@@ -971,7 +1132,7 @@ export class StripEngine {
         gateDepthCm: acquired.aliasing ? acquired.gateDepthCm : undefined,
         aliasing: acquired.aliasing,
         hprfActive: pulsedTiming?.hprfActive,
-        positionSinceS: this.positionSinceS,
+        positionSinceS: v.positionSinceS,
         estimatorIntervalS: secondsShown / cols,
         topValue: vMax,
         bottomValue: vMin,

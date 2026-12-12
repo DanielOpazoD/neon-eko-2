@@ -304,6 +304,12 @@ export function autoMeasureMitralInflow(
 }
 
 /**
+ * Share of the first dome's peak that bounds the run whose centre is the RVOT acceleration peak. 0.80 gave the fewest
+ * wrong «< 105 ms» signs over the 10 cases at every quality tier (0.85-0.92 put AS at 103 ms; 0.65-0.75 put HFrEF at 106).
+ */
+const RVOT_DOME_FRACTION = 0.8;
+
+/**
  * Pure strip-signal detector for Pulmonary Acceleration Time (TAc pulmonar) and RVOT VTI on PW.
  * Measures from systolic ejection onset to peak pulmonary outflow velocity (< 105 ms supports PH).
  */
@@ -390,6 +396,21 @@ export function autoMeasureRvotAt(
       break;
     }
   }
+  // The ejection is a rounded dome and its plateau carries speckle, so the first maximum lands anywhere on the plateau
+  // (AS and MVP read < 105 ms on every beat at the high tier). The peak is the dome's apex: the weighted centre of the
+  // contiguous run around that first peak where the envelope holds RVOT_DOME_FRACTION of it.
+  const domeFloor = RVOT_DOME_FRACTION * sm[peakIdx]!;
+  let domeStart = peakIdx;
+  let domeEnd = peakIdx;
+  while (domeStart > 0 && sm[domeStart - 1]! >= domeFloor) domeStart--;
+  while (domeEnd < sm.length - 1 && sm[domeEnd + 1]! >= domeFloor) domeEnd++;
+  let domeWeight = 0;
+  let domeMoment = 0;
+  for (let i = domeStart; i <= domeEnd; i++) {
+    domeWeight += sm[i]! - domeFloor;
+    domeMoment += (sm[i]! - domeFloor) * i;
+  }
+  if (domeWeight > 0) peakIdx = Math.round(domeMoment / domeWeight);
   const peakAbs = med[peakIdx]!;
   if (peakAbs < 0.17) {
     return {

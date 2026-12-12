@@ -129,9 +129,11 @@ export class CineBuffer {
    * wrap (96 frames are not a whole number of beats) and replayed the partial oldest and newest beats; R to R it jumps
    * 19–44 ms, a frame (20–34 ms) give or take the beat-to-beat variation (five cases, three quality tiers).
    */
-  wholeBeatRange(): { first: number; last: number } | null {
+  wholeBeatRange(fromOffset?: number): { first: number; last: number } | null {
+    // the oldest frame the loop may start from (`fromOffset`, a cine offset): a frozen strip's reviewable frames
+    const start = fromOffset === undefined ? 0 : Math.max(0, this.count - 1 + Math.trunc(fromOffset));
     let first = -1;
-    for (let i = 1; i < this.count && first < 0; i++)
+    for (let i = Math.max(1, start); i < this.count && first < 0; i++)
       if (this.at(i)!.beatIndex !== this.at(i - 1)!.beatIndex) first = i;
     if (first < 0) return null;
     let last = -1;
@@ -139,6 +141,16 @@ export class CineBuffer {
       if (this.at(i)!.beatIndex !== this.at(i - 1)!.beatIndex) last = i - 1;
     if (last <= first) return null;
     return { first: first - (this.count - 1), last: last - (this.count - 1) };
+  }
+
+  /**
+   * The cine offset of the oldest frame of the newest run of frames that satisfy `predicate`, searched from the newest
+   * back to the first that does not; null when the newest does not.
+   */
+  newestRunStart(predicate: (frame: CineFrame) => boolean): number | null {
+    let i = this.count - 1;
+    while (i >= 0 && predicate(this.at(i)!)) i--;
+    return i === this.count - 1 ? null : i + 1 - (this.count - 1);
   }
 
   /** Find the cine offset (`-(count-1)..0`) of a specific `frameId`, or null if no longer in the buffer. */

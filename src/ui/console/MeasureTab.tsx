@@ -32,7 +32,7 @@ import {
 import { MeasurementPanel } from '../MeasurementPanel';
 import { CaptureLightbox } from '../CaptureLightbox';
 import { pendingSession, usePendingPointCount } from '../display/pendingSession';
-import { chipLabel } from '../display/overlayDraw';
+import { chipLabel, velocityPeakGradientMmHg } from '../display/overlayDraw';
 import {
   captureModalityCheck,
   computeQuickStudySteps,
@@ -124,8 +124,9 @@ const ALL_TOOLS = [...TOOLS_2D, ...TOOLS_STRIP];
 
 function secondaryMeta(m: SimStore['measurements'][number]): string {
   const parts: string[] = [];
-  if (m.derived?.gradientMmHg !== undefined) {
-    parts.push(`ΔP ${m.derived.gradientMmHg.toFixed(0)} mmHg`);
+  const gradientMmHg = velocityPeakGradientMmHg(m);
+  if (gradientMmHg !== undefined) {
+    parts.push(`ΔP ${gradientMmHg.toFixed(0)} mmHg`);
   }
   if (m.derived?.vmaxMps !== undefined && m.derived.vmaxMps > 0) {
     parts.push(

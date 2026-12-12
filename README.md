@@ -160,6 +160,16 @@ El corte muestra siempre el sector completo con la sonda en el vértice; con zoo
 
 **Rendimiento.** En modo color, el hilo de la interfaz ya no lee la imagen de la GPU cuando la respuesta no se usa (unos 30 ms por segundo en A4C), y el corte ecográfico se pinta en la mitad de tiempo; la imagen es idéntica.
 
+**Tira congelada y cine.** Al congelar PW, CW, TDI o modo M se puede recorrer hacia atrás el cine con su tira: el motor guarda hasta tres barridos anteriores (≈ 5 MB; el modo M color guarda uno) y muestra el que contiene el cuadro elegido. A 50 mm/s los 96 cuadros tienen tira debajo (antes 36 en PW y 60 en modo M). El cine, TD/TS y Play se quedan en los cuadros que la tira muestra, también después de mover el cursor M. Las etiquetas de velocidad CW añaden el gradiente pico («· ΔP 31 mmHg»).
+
+**Foco y sonda.** El foco de transmisión ilumina su propia zona: un foco superficial ya no aclara el campo lejano y uno profundo lo aclara; con el foco por defecto (9 cm) la imagen es idéntica. Arrastrar «Ángulo» mueve el abanico con la mano también en PLAX y A3C (en PLAX, los arrastres que lo movían en contra bajan del 50 % al 3 %), y Shift/Alt responden desde el primer píxel.
+
+**Doppler espectral y venas.** Una IT que el caso no declara es trivial aunque la PSVD sea alta: en EAo, HFrEF, prolapso e infarto inferior el chorro color baja de ≈ 5 a 0,8 cm² y su densidad CW ya no supera a la de una IT moderada; la Vmax no cambia. En el taponamiento, el flujo diastólico de las venas hepáticas se invierte en espiración y se conserva en inspiración (Burstow 1989; ASE 2013).
+
+**Medidas.** El tiempo de aceleración pulmonar de un clic toma el centro de la cúpula y no el primer máximo con ruido: en EAo y prolapso ya no sugiere hipertensión pulmonar (84–97 → 109 ms; real 111). El E/e′ de un solo sitio se marca «alto» sobre 15 (septal) o 13 (lateral). El prolapso puntúa la AI por volumen biplano.
+
+**Casos e informe.** El prolapso nombra la inversión sistólica del flujo venoso pulmonar; la miocardiopatía hipertrófica describe una cavidad de tamaño normal (FEVI ≈ 70 %) y separa el chorro de IM (≈ 6,4 m/s) del TSVI; la estenosis mitral cita el gradiente medio (≈ 10 mmHg a 72 lpm) y la hipertensión pulmonar la velocidad de IT y el tiempo de aceleración. La conclusión del informe añade el valor medido a la obstrucción del TSVI, la hipertrofia septal y el VD dilatado.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.

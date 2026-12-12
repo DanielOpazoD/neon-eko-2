@@ -393,7 +393,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     // end-expiratory E (ASE): in free breathing the mean of all beats failed a correct expiratory E in tamponade (−18 %)
     truth: (t) => t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps,
     tolerancePct: 8,
-    referenceIds: ['ase-eacvi-diastolic-2016'],
+    referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
   },
   {
@@ -414,7 +414,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     instruction: 'Mismo registro que la onda E: marca el pico de la onda A (tras la P del ECG).',
     truth: (t) => t.mitral.aPeakMps,
     tolerancePct: 8,
-    referenceIds: ['ase-eacvi-diastolic-2016'],
+    referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
   },
   {
@@ -435,7 +435,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       'Sobre la onda E: primer clic en el pico, segundo clic sobre la pendiente de desaceleración; el tiempo se extrapola hasta la línea de base.',
     truth: (t) => t.mitral.decelerationTimeMs,
     tolerancePct: 15,
-    referenceIds: ['ase-eacvi-diastolic-2016'],
+    referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
   },
   {
@@ -456,7 +456,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       'A5C, Doppler pulsado (o continuo) con el volumen de muestra entre el tracto de salida y el flujo de entrada mitral: mide el intervalo desde el clic de cierre aórtico, al final de la eyección, hasta el clic de apertura mitral, al comienzo de la onda E.',
     truth: (t) => t.mitral.ivrtMs,
     tolerancePct: 15,
-    referenceIds: ['ase-eacvi-diastolic-2016'],
+    referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
   },
   {
@@ -478,7 +478,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       'A4C, Doppler tisular con el volumen de muestra en el anillo mitral septal, alineado con el movimiento longitudinal: marca el pico de e′.',
     truth: (t) => t.mitral.ePrimeSeptalCmps,
     tolerancePct: 12,
-    referenceIds: ['ase-eacvi-diastolic-2016'],
+    referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
   },
   {
@@ -499,7 +499,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     instruction: 'A4C, Doppler tisular en el anillo mitral lateral: marca el pico de e′.',
     truth: (t) => t.mitral.ePrimeLateralCmps,
     tolerancePct: 12,
-    referenceIds: ['ase-eacvi-diastolic-2016'],
+    referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
   },
   {
@@ -525,7 +525,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     // from the mitral plane to 4 cm read about +10 % at half E (normal and HFrEF), the normal front -1 % at 0.6·E and
     // +32 % at 0.4·E
     tolerancePct: 25,
-    referenceIds: ['ase-eacvi-diastolic-2016'],
+    referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
   },
   {

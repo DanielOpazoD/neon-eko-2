@@ -78,8 +78,12 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
     female: { low: 54, referenceId: CHAMBER },
   },
   'la-volume-index': same({ high: 34, referenceId: CHAMBER }),
-  // the average E/e′; the report gives a septal or lateral one no range (their limits are 15 and 13)
+  // the average E/e′; when only one annulus is measured the report reads it against that site's own limit, septal > 15
+  // or lateral > 13 (ASE 2025 LAP algorithm figure). With the model's E and e′ a single site flags only where the
+  // average does: HFrEF (septal 23,7, lateral 19,0) and MS before its stenosis is measured.
   'e-eprime': same({ high: 14, referenceId: 'ase-diastolic-2025' }),
+  'e-eprime-septal': same({ high: 15, referenceId: 'ase-diastolic-2025' }),
+  'e-eprime-lateral': same({ high: 13, referenceId: 'ase-diastolic-2025' }),
   // the long-standing 35 mmHg; the 2025 algorithms read the TR velocity, flagged above
   rvsp: same({ high: 35, referenceId: 'ase-right-heart-2025' }),
   'rv-fac': same({ low: RIGHT_HEART_RULES.facAbnormal.value, referenceId: 'ase-right-heart-2025' }),

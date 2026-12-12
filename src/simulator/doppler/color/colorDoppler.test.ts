@@ -1749,6 +1749,43 @@ test('TR PISA obeys 3D radial hemispheric continuity Q = 2·π·r²·v and jet c
   );
 });
 
+test('an undeclared TR stays a trace jet at any PASP while its CW peak keeps the full velocity', () => {
+  const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  for (const id of ['aortic-stenosis-severe', 'hfref-severe-mr']) {
+    const c = loadCaseById(id);
+    assert.equal(c.hemodynamics.regurgitation.tr ?? null, null, `${id} must not declare a TR`);
+    const models = buildCaseModels(c, REST_PATIENT);
+    const flow = buildFlowParams(c, models.heart, models.tables, models.thorax);
+    const trVmax = flow.trVmaxMps ?? 0;
+    assert.ok(trVmax > 2.6, `${id} needs a raised PASP for this check, got TR Vmax ${trVmax.toFixed(2)} m/s`);
+    let vmax = 0;
+    let phase = 0;
+    for (let i = 0; i < 400; i++) {
+      const v = sampleTable(models.tables.trVelocityMps, i / 400);
+      if (v > vmax) [vmax, phase] = [v, i / 400];
+    }
+    assert.ok(Math.abs(vmax - trVmax) < 0.03, `${id} TR peak ${vmax.toFixed(2)} must keep the truth ${trVmax.toFixed(2)} m/s`);
+    const hp = computeHeartPose(models.heart, cycleStateAt(models.tables, phase, flow.flowPeaks));
+    const ox = flow.tvCenter.x;
+    const oy = flow.tvCenter.y;
+    const oz = flow.tvCenter.z + hp.tvZ + 0.3;
+
+    // Vena contracta keeps the full peak velocity, so PASP still reads right on CW
+    sampleFlow(flow, models.tables, hp, phase, ox, oy, oz - 0.2, fs, Structure.RaCavity);
+    assert.ok(Math.abs(-fs.vz - vmax) / vmax < 0.04, `${id} TR vena contracta ${(-fs.vz).toFixed(2)} vs ${vmax.toFixed(2)} m/s`);
+
+    // Trace-sized colour jet: nothing above 0.6 m/s past 1.6 cm into the RA, across the jet-axis plane
+    let reach = 0;
+    for (let dz = 0; dz < 5; dz += 0.05) {
+      for (let dx = -2.5; dx <= 2.5; dx += 0.05) {
+        sampleFlow(flow, models.tables, hp, phase, ox + dx, oy, oz - dz, fs, Structure.RaCavity);
+        if (fs.present && Math.hypot(fs.vx, fs.vy, fs.vz) > 0.6) reach = Math.max(reach, dz);
+      }
+    }
+    assert.ok(reach <= 1.6, `${id} undeclared TR must stay a trace jet, reached ${reach.toFixed(2)} cm above 0.6 m/s`);
+  }
+});
+
 test('eccentric MR steers in 3D (anteromedial prolapse, posterolateral SAM) with Coanda roof curvature while central MR stays symmetric', () => {
   const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 

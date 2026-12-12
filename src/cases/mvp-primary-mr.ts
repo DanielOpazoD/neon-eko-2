@@ -69,7 +69,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
   ],
   learningObjectives: [
     'Reconocer el prolapso de la valva posterior en PLAX (desplazamiento del cuerpo de la valva más de 2 mm por debajo del plano anular en sístole).',
-    'Caracterizar un chorro excéntrico de IM: color, PISA, vena contracta y Doppler continuo; no subestimar por la excentricidad.',
+    'Caracterizar un chorro excéntrico de IM: color, PISA, vena contracta, Doppler continuo y flujo venoso pulmonar (inversión sistólica); no subestimar por la excentricidad.',
     'Interpretar el VI y la AI dilatados como sobrecarga crónica de volumen y comparar FEVI y DTSVI con los umbrales de disfunción.',
   ],
   requiredViews: [
@@ -79,7 +79,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
     { viewId: 'a3c', minScore: 55 },
   ],
   requiredMeasurements: [
-    { measurementId: 'la-ap', tolerancePct: 10 },
+    { measurementId: 'la-volume', tolerancePct: 15 },
     { measurementId: 'lv-edd', tolerancePct: 10 },
     { measurementId: 'lv-edv-simpson', tolerancePct: 15 },
     { measurementId: 'lv-esv-simpson', tolerancePct: 18 },
@@ -91,9 +91,13 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
       referenceId: 'ase-eacvi-chamber-2015',
       usage: 'volúmenes del VI y de la AI en sobrecarga de volumen',
     },
+    {
+      referenceId: 'ase-scmr-regurgitation-2017',
+      usage: 'severidad de la IM primaria e inversión sistólica venosa pulmonar',
+    },
   ],
   impressionTruth: [
-    'Prolapso de la valva posterior mitral con insuficiencia mitral primaria excéntrica (dirigida anteromedialmente) severa: ORE ≈ 0,45 cm², volumen regurgitante ≈ 78 mL y fracción regurgitante ≈ 65 % (umbrales de severidad 0,40 cm², 60 mL y 50 %).',
+    'Prolapso de la valva posterior mitral con insuficiencia mitral primaria excéntrica (dirigida anteromedialmente) severa: ORE ≈ 0,45 cm², volumen regurgitante ≈ 78 mL y fracción regurgitante ≈ 65 % (umbrales de severidad 0,40 cm², 60 mL y 50 %), con inversión sistólica del flujo venoso pulmonar.',
     'Ventrículo izquierdo dilatado por sobrecarga de volumen, aún sin disfunción (FEVI ≈ 67 %, DTSVI ≈ 3,6 cm; umbrales ≤ 60 % y ≥ 4,0 cm); aurícula izquierda severamente dilatada.',
     'Presión sistólica pulmonar levemente elevada; presión de llenado indeterminada (con IM severa el tamaño de la AI no la refleja).',
   ],
