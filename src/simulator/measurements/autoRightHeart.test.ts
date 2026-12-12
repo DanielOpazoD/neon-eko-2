@@ -7,6 +7,7 @@ import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { MEASUREMENT_SPECS } from './protocol';
@@ -355,6 +356,75 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
       } finally {
         core.dispose();
       }
+    }
+  });
+
+  it('times the pulmonary acceleration peak at the dome\'s centre: no PH sign in AS, MVP or HOCM', () => {
+    // the one-click flow; at the high tier the learner sees, the first maximum on the plateau read AS 84-91 ms and MVP
+    // 94-97 ms (truth 111), and HOCM 97 ms (truth 130) at the low one
+    const oneClickAt = (caseId: string, quality: 'high' | 'low', acquisitionSteps: number) => {
+      const c = loadCaseById(caseId);
+      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+      const ctrl = canonicalControl(getViewTarget('psax-av'), heart, thorax);
+      const base = baseInput({
+        probe: ctrl,
+        quality,
+        rendererBackend: 'procedural',
+        display: { width: 640, height: 480 },
+      });
+      const core = new SimulatorCore(c, base);
+      try {
+        for (let i = 0; i < 20; i++) core.step(0.032);
+        const dop = core.request({ kind: 'autoDopplerTarget', target: 'rvot-pw' });
+        assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok, `${caseId}: ${JSON.stringify(dop)}`);
+        let input = {
+          ...base,
+          modality: 'pw' as const,
+          spectral: { ...spectralDefaultsFor('pw'), sweepSpeedMmPerS: 50 },
+          cursorThetaRad: dop.result.thetaRad,
+          gateDepthCm: dop.result.rCm,
+        };
+        core.setInput(input);
+        for (let i = 0; i < 60; i++) core.step(0.032);
+        const scale = core.request({ kind: 'autoStripScale', target: 'rvot-at' });
+        if (scale?.kind === 'autoStripScale' && scale.setup) {
+          input = {
+            ...input,
+            spectral: {
+              ...input.spectral,
+              scaleMps: scale.setup.scaleMps,
+              baselineShiftMps: scale.setup.baselineShiftMps ?? input.spectral.baselineShiftMps,
+            },
+          };
+          core.setInput(input);
+        }
+        for (let i = 0; i < acquisitionSteps; i++) core.step(0.032);
+        core.setInput({ ...input, frozen: true });
+        core.step(0.03);
+        const at = core.request({ kind: 'autoMeasureStrip', target: 'rvot-at' });
+        assert.ok(
+          at?.kind === 'autoMeasureStrip' && at.result.ok && at.result.target === 'rvot-at',
+          `${caseId}: ${JSON.stringify(at)}`,
+        );
+        return at.result.atMs;
+      } finally {
+        core.dispose();
+      }
+    };
+    const runs = [
+      ['aortic-stenosis-severe', 'high', 90],
+      ['mvp-primary-mr', 'high', 90],
+      ['aortic-stenosis-severe', 'low', 120],
+      ['mvp-primary-mr', 'low', 120],
+      ['hocm-sam', 'low', 90],
+      ['hocm-sam', 'low', 120],
+    ] as const;
+    for (const [caseId, quality, steps] of runs) {
+      const truthAt = computeGroundTruth(loadCaseById(caseId)).rightHeart.rvotAccelerationTimeMs;
+      const at = oneClickAt(caseId, quality, steps);
+      const label = `${caseId} (${quality}, ${steps} steps): ${at.toFixed(0)} ms vs ${truthAt.toFixed(0)} ms`;
+      assert.ok(Math.abs(at / truthAt - 1) <= 0.15, label);
+      assert.ok(at >= 105, label);
     }
   });
 
