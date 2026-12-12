@@ -773,11 +773,15 @@ async function ensureViewReady(
     st0.patient.position === posture && st0.patient.respiration === respiration;
   const sufficientOutflowAlignment = (view: NonNullable<typeof hud0>['view']) =>
     targetViewId !== 'a5c' || (view?.planeAngleDeg ?? Infinity) <= 3;
+  // the LA-focused plane the one-click LA volume left is not the view for the LV, whose Simpson read 110/38 mL there
+  // for 120/45 (the LA volume re-aims from any plane of its view by itself)
+  const otherPlane = opts.actionId !== undefined && !LA_FOCUSED_ACTIONS.has(opts.actionId) &&
+    aimedForOtherPlane(opts.actionId, st0.probe);
   const viewMatches =
     hud0 !== null &&
     hud0.view?.bestViewId === targetViewId &&
     (hud0.view.score ?? 0) >= 65 && sufficientOutflowAlignment(hud0.view) &&
-    st0.presetAnim === null;
+    st0.presetAnim === null && !otherPlane;
   const modalityIs2d = st0.modality === '2d';
 
   // Fast path: already cleanly on target 2D view with matching posture
@@ -850,8 +854,7 @@ async function ensureViewReady(
     hudAfterPosture !== null &&
     hudAfterPosture.view?.bestViewId === targetViewId &&
     (hudAfterPosture.view.score ?? 0) >= 72 && sufficientOutflowAlignment(hudAfterPosture.view) &&
-    useSimStore.getState().presetAnim === null &&
-    !(opts.actionId && aimedForOtherPlane(opts.actionId, useSimStore.getState().probe));
+    useSimStore.getState().presetAnim === null && !otherPlane;
 
   if (!alreadyOnView) {
     const startFrameId = hudAfterPosture?.frameId ?? 0;

@@ -267,7 +267,8 @@ select:hover {
   background: var(--card);
   border-bottom: 1px solid var(--border);
   font-variant-numeric: tabular-nums;
-  z-index: 10;
+  /* above the mode bar (z 10, later in the page), which covered what drops from the bar: the «Modo» confirmation */
+  z-index: 11;
 }
 .topbar .brand {
   display: inline-flex;
