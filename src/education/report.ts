@@ -2,7 +2,7 @@ import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lv
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
-import { rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
+import { NORMAL_RANGES, rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
 import { gradeAorticRegurgitation, gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
@@ -20,6 +20,7 @@ import {
 } from './multiBeat';
 export { aggregateProtocolMeasurement, lvotVtiForFlow, multiBeatAverages, type MeasurementAggregate };
 import {
+  cardiacOutput,
   fractionalAreaChange,
   fractionalShorteningPct,
   lvMassDevereuxG,
@@ -101,7 +102,7 @@ export function buildEducationalReport(
       technique: tq,
     };
   });
-  const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth);
+  const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth, sex);
   return { rows, derived };
 }
 
@@ -184,17 +185,32 @@ export function measuredRightAtrialPressure(
   return rightAtrialPressure(exp.value, insp.value);
 }
 
+/**
+ * LV geometry by relative wall thickness and LV mass index (ASE/EACVI 2015, Figure 10): RWT > 0.42 is concentric, LVMi
+ * above 115 g/m² in men and 95 g/m² in women is hypertrophy. Report text only: the expected 'lvh' finding stays on wall
+ * thickness, and the mass index takes no range pill (AR 129 g/m² would read «alto» without an expected 'lvh').
+ */
+const RWT_CONCENTRIC = 0.42;
+const LV_MASS_INDEX_MAX: Record<Sex, number> = { male: 115, female: 95 };
+function lvGeometry(rwt: number, massIndex: number, sex: Sex): string | null {
+  const concentric = rwt > RWT_CONCENTRIC;
+  if (massIndex > LV_MASS_INDEX_MAX[sex]) return concentric ? 'hipertrofia concéntrica' : 'hipertrofia excéntrica';
+  return concentric ? 'remodelado concéntrico' : null;
+}
+
 /** Upper limit of the normal LA volume index, both sexes (mL/m², ASE/EACVI 2015). */
-const LA_VOLUME_INDEX_MAX = 34;
+const LA_VOLUME_INDEX_MAX = NORMAL_RANGES['la-volume-index']!.male.high!;
 
 /**
  * Composite calculations from the user's measurements (spec 26.3): each row states its formula and inputs. The body
- * surface area is a demographic of the patient, like the sex, and indexes the atrial volume.
+ * surface area is a demographic of the patient, like the sex, and indexes the atrial volume and the LV mass; the sex
+ * sets the mass limit of the LV geometry.
  */
 export function deriveCalculations(
   ms: Measurement[],
   bsaM2: number | null = null,
   showViewFeedback = true,
+  sex: Sex | null = null,
 ): DerivedRow[] {
   const rows: DerivedRow[] = [];
   const agg = (id: string) => aggregateProtocolMeasurement(ms, id);
@@ -255,7 +271,8 @@ export function deriveCalculations(
     rows.push({
       id: 'la-volume-index',
       label: 'Índice de volumen de la AI',
-      value: `${index.toFixed(0)} mL/m²${index > LA_VOLUME_INDEX_MAX ? ' (dilatada)' : ''}`,
+      // «alto» is the report's range flag, as for every other value
+      value: `${index.toFixed(0)} mL/m²`,
       num: index,
       formula: `V / SC (normal ≤ ${LA_VOLUME_INDEX_MAX} mL/m²)`,
       inputs: `${laBi ? 'biplano' : 'monoplano'} ${laVolume.toFixed(0)} mL / ${bsaM2.toFixed(2)} m²`,
@@ -278,13 +295,23 @@ export function deriveCalculations(
       inputs: `DTDVI ${lvEdd.toFixed(2)} cm${beatNote(lvEddAgg)}, DTSVI ${lvEsd.toFixed(2)} cm${beatNote(lvEsdAgg)}`,
     });
   }
+  const massIndex =
+    lvEdd !== null && ivsd !== null && lvpwd !== null && lvEdd > 0 && ivsd > 0 && lvpwd > 0 && bsaM2 !== null && bsaM2 > 0
+      ? lvMassDevereuxG(lvEdd, ivsd, lvpwd) / bsaM2
+      : null;
   if (lvEdd !== null && lvpwd !== null && lvEdd > 0 && lvpwd > 0) {
     const rwt = relativeWallThickness(lvEdd, lvpwd);
+    // with the mass index the four ASE geometries (severe AR 0.33 × 129 g/m² is eccentric hypertrophy, tamponade
+    // 0.44 × 59 g/m² concentric remodelling); without it the wall thickness alone says only «concéntrico»
+    const geometry =
+      massIndex !== null && sex ? lvGeometry(rwt, massIndex, sex) : rwt > RWT_CONCENTRIC ? 'concéntrico' : null;
     rows.push({
       id: 'lv-rwt',
       label: 'Grosor parietal relativo (GPR)',
-      value: `${rwt.toFixed(2)}${rwt > 0.42 ? ' (concéntrico)' : ''}`,
-      formula: '2·PPd / DTDVI (normal ≤ 0,42)',
+      value: `${rwt.toFixed(2)}${geometry ? ` (${geometry})` : ''}`,
+      formula:
+        '2·PPd / DTDVI (normal ≤ 0,42)' +
+        (massIndex !== null && sex ? `; geometría con IMVI (normal ≤ ${LV_MASS_INDEX_MAX[sex]} g/m²)` : ''),
       inputs: `PPd ${lvpwd.toFixed(2)} cm${beatNote(lvpwdAgg)}, DTDVI ${lvEdd.toFixed(2)} cm${beatNote(lvEddAgg)}`,
     });
   }
@@ -311,6 +338,16 @@ export function deriveCalculations(
     lvotVtiAgg = lvotVtiForFlow(ms);
   const lvotD = lvotDAgg?.value ?? null,
     lvotVti = lvotVtiAgg?.value ?? null;
+  // a measurement graded invalid assesses nothing: a stray «VC IAo» on an MR jet, no aortic neck seen, dropped the MR
+  // volume and fraction of a severe MR study
+  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null &&
+    !m.technique?.findings.some((f) => f.level === 'invalid'));
+  // A dynamic LVOT obstruction (CW gradient, LVOT Vmax of an obstruction, a PW sample before the SAM) leaves no reliable
+  // LVOT flow. An LVOT Vmax recorded to exclude obstruction (0.67-0.73 m/s, 2 mmHg, in HFrEF and MVP) used to drop the
+  // volumetric MR rows: it counts from the 30 mmHg of the 'lvot-obstruction' finding.
+  const lvotPeak = measuredDynamicLvot(ms);
+  const obstructed = lvotPeak !== null || simplifiedBernoulli(agg('lvot-peak-velocity')?.value ?? 0) >= 30 ||
+    lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
   let lvotArea: number | null = null;
   if (lvotD !== null) {
     lvotArea = Math.PI * (lvotD / 2) * (lvotD / 2);
@@ -335,6 +372,33 @@ export function deriveCalculations(
       formula: 'Área TSVI × VTI TSVI',
       inputs: `${lvotArea.toFixed(2)} cm² × ${lvotVti.toFixed(1)} cm${beatNote(lvotVtiAgg)}`,
     });
+    // SVi is the flow step of the AS grading (< 35 mL/m² low flow, ASE/EACVI 2017), and output the heart rate of the
+    // LVOT beats away: their recorded RR reads the case HR within 2 %, the output the model's within 2.5 %. Perfect
+    // study: AS 41 mL/m², 5.3 L/min (normal-flow severe AS); HFrEF 20 mL/m², IC 1.8. Not across an obstruction.
+    const rr = lvotVtiAgg?.beats.flatMap((m) => (m.rrS && m.rrS > 0 ? [m.rrS] : [])) ?? [];
+    if (!obstructed && rr.length) {
+      const sv = lvotArea * lvotVti;
+      const hr = (60 * rr.length) / rr.reduce((a, b) => a + b, 0);
+      const co = cardiacOutput(sv, hr);
+      const bsa = bsaM2 !== null && bsaM2 > 0 ? bsaM2 : null;
+      if (bsa)
+        rows.push({
+          id: 'sv-index',
+          label: 'Índice de volumen sistólico',
+          value: `${(sv / bsa).toFixed(0)} mL/m²`,
+          formula: 'VS Doppler / SC (flujo bajo < 35 mL/m²)',
+          inputs: `${sv.toFixed(0)} mL / ${bsa.toFixed(2)} m²`,
+        });
+      rows.push({
+        id: 'cardiac-output',
+        label: 'Gasto cardíaco',
+        value: `${co.toFixed(1)} L/min`,
+        formula: 'VS Doppler × FC',
+        inputs: `VS ${sv.toFixed(0)} mL × FC ${hr.toFixed(0)} lpm${bsa ? ` · IC ${(co / bsa).toFixed(1)} L/min/m²` : ''}`,
+        // the LVOT carries the aortic regurgitant volume too: AR reads 9.5 L/min of total, not forward, flow
+        qualityNote: assessed('ar-') ? 'Incluye el volumen regurgitante aórtico.' : undefined,
+      });
+    }
   }
   const avVtiAgg = agg('av-vti');
   const avVti = avVtiAgg?.value ?? null;
@@ -357,7 +421,6 @@ export function deriveCalculations(
       inputs: `${lvotVti.toFixed(1)}${beatNote(lvotVtiAgg)} / ${avVti.toFixed(1)}${beatNote(avVtiAgg)}`,
     });
   }
-  const lvotPeak = measuredDynamicLvot(ms);
   if (lvotPeak) {
     const survey = lvotPeak.lvotSurvey;
     const location =
@@ -447,16 +510,9 @@ export function deriveCalculations(
   // and its share of the total the fraction, a criterion the MR grade votes on. Auto Simpson biplane, PLAX LVOT and A5C
   // PW give MVP 117 − 41 = 76 mL, 65 % (model 78 mL, 65 %) and HFrEF 59 − 40 = 19 mL, 32 % (25 mL, 38 %). Only where MR
   // was assessed: severe AS without MR read 6 mL, 8 %. Not with AR, whose volume swells the Simpson total the fraction
-  // divides by, nor with a dynamic LVOT obstruction (CW gradient, LVOT Vmax, a PW sample before the SAM): no reliable
-  // LVOT flow.
+  // divides by, nor with a dynamic LVOT obstruction (above).
   const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
   const forwardSv = lvotArea !== null && lvotVti !== null ? lvotArea * lvotVti : null;
-  // a measurement graded invalid assesses nothing: a stray «VC IAo» on an MR jet, no aortic neck seen, dropped the MR
-  // volume and fraction of a severe MR study
-  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null &&
-    !m.technique?.findings.some((f) => f.level === 'invalid'));
-  const obstructed = lvotPeak !== null || agg('lvot-peak-velocity') !== null ||
-    lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
   if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !assessed('ar-') && !obstructed) {
     const rvol = totalSv - forwardSv;
     const rf = (100 * rvol) / totalSv;
@@ -480,6 +536,9 @@ export function deriveCalculations(
   }
   const mitralPhtAgg = agg('mitral-pht');
   const mitralPht = mitralPhtAgg?.value ?? null;
+  // E/e′ does not estimate filling pressure across a stenotic mitral valve (ASE 2016/2025), the case text says so too.
+  // The learner's own MVA by PHT tells it: 1.10 cm² in severe MS, 3.2-5.4 cm² in the nine other cases.
+  const mitralStenosis = mitralPht !== null && mitralPht > 0 && mvaFromPht(mitralPht) <= 1.5;
   if (mitralPht !== null && mitralPht > 0)
     rows.push({
       id: 'mva-pht',
@@ -525,7 +584,7 @@ export function deriveCalculations(
     elAgg = agg('e-prime-lateral');
   const es = esAgg?.value ?? null,
     el = elAgg?.value ?? null;
-  if (e !== null && (es !== null || el !== null)) {
+  if (e !== null && (es !== null || el !== null) && !mitralStenosis) {
     const average = es !== null && el !== null;
     const ep = average ? (es + el) / 2 : (es ?? el)!;
     const epNote =
@@ -542,6 +601,19 @@ export function deriveCalculations(
       inputs: `E ${(e * 100).toFixed(0)} cm/s${beatNote(eAgg)}, e′ ${ep.toFixed(1)} cm/s${epNote}`,
     });
   }
+  // E/Vp ≥ 2.5 reads a raised filling pressure (Garcia 1998, Nagueh 2009): a report row only, no input to the
+  // impression or the LAP algorithm (ASE 2025 drops Vp). As E/e′, not across a stenotic mitral valve. The model's Vp is
+  // 6·e′ septal, so its E/Vp is E/e′ septal over 6: 1.2 normal, 4.0 HFrEF.
+  const vpAgg = agg('cmm-vp');
+  const vp = vpAgg?.value ?? null;
+  if (e !== null && vp !== null && vp > 0 && !mitralStenosis)
+    rows.push({
+      id: 'e-vp',
+      label: 'E/Vp',
+      value: ((e * 100) / vp).toFixed(1),
+      formula: 'E / Vp',
+      inputs: `E ${(e * 100).toFixed(0)} cm/s${beatNote(eAgg)}, Vp ${vp.toFixed(0)} cm/s${beatNote(vpAgg)}`,
+    });
   const ivcExp = latest(ms,'ivc-diameter')?.value ?? null;
   const ivcInsp = latest(ms,'ivc-diameter-inspiration')?.value ?? null;
   const rap = measuredRightAtrialPressure(ms);

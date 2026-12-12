@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
-import { getMeasurementSpec } from '@/simulator/measurements/protocol';
+import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getFinding } from './impression';
-import { buildEducationalReport, type DerivedRow } from './report';
+import { buildEducationalReport, deriveCalculations, type DerivedRow } from './report';
 import {
   conclusionLine,
   esDecimal,
@@ -218,6 +218,112 @@ describe('report sections', () => {
   });
 });
 
+/** Every protocol measurement at its model value, each with the case's RR, as a perfect learner would take them. */
+function perfectStudy(caseId: string) {
+  const t = computeGroundTruth(loadCaseById(caseId));
+  const ms = MEASUREMENT_SPECS.flatMap((s) => {
+    const tv = s.id === 'lvot-peak-velocity' ? undefined : truthFor(s.id, t)?.value;
+    return tv ? [meas(s.id, tv, { modality: s.modalities[0]!, sourceViewId: s.views[0] ?? 'a4c', rrS: 60 / t.heartRateBpm })] : [];
+  });
+  const report = buildEducationalReport(ms, t, false);
+  return { t, ms, report, lines: reportSections(ms, report.derived, t, false).flatMap((s) => s.lines) };
+}
+
+describe('derived values against their cut-offs', () => {
+  it('flags the HFrEF study\'s FEVI, IVAI, E/e′, PSVD, S′ and acceleration time, and nothing in the normal one', () => {
+    const flags = (caseId: string) =>
+      Object.fromEntries(perfectStudy(caseId).lines.filter((l) => l.flag).map((l) => [l.id, [l.value, l.range, l.flag]]));
+    const hfref = flags('hfref-severe-mr');
+    assert.deepEqual(hfref['ef-simpson'], ['24 %', '≥ 52', 'bajo']);
+    assert.deepEqual(hfref['la-volume-index'], ['49 mL/m²', '≤ 34', 'alto']);
+    assert.deepEqual(hfref['e-eprime'], ['21,1', '≤ 14', 'alto']);
+    assert.deepEqual(hfref['rvsp'], ['48 mmHg', '≤ 35', 'alto']);
+    assert.deepEqual(hfref['rv-s-prime'], ['9 cm/s', '≥ 9,5', 'bajo']);
+    assert.deepEqual(hfref['rvot-acceleration-time'], ['100 ms', '≥ 105', 'bajo']);
+    assert.ok(!('lv-mass-index' in hfref));
+    const normal = perfectStudy('normal-excellent-window').lines;
+    assert.deepEqual(normal.filter((l) => l.source === 'derived' && l.flag).map((l) => l.id), []);
+    assert.equal(normal.find((l) => l.id === 'ef-simpson')?.range, '≥ 52');
+  });
+
+  it('gives a septal or lateral E/e′ no range, and FEVI the limit of the patient\'s sex', () => {
+    const septal = reportSections([], [derivedRow('e-eprime', 'E/e′ septal', '21.0')], male, false)[0]!.lines[0]!;
+    assert.deepEqual([septal.range, septal.flag], [null, null]);
+    const ef = (sex: 'male' | 'female') =>
+      reportSections([], [derivedRow('ef-biplane', 'FEVI (Simpson biplano)', '53 %')], { sex, ageYears: 50 }, false)[0]!
+        .lines[0]!.flag;
+    assert.equal(ef('female'), 'bajo');
+    assert.equal(ef('male'), null);
+  });
+});
+
+describe('stroke volume index and cardiac output from the LVOT flow', () => {
+  // the severe AS case: LVOT 2.1 cm, VTI 22.5 cm at RR 0.882 s, BSA 1.92 m²
+  const flow = (rrS: number | undefined, ...extra: Measurement[]) => [
+    meas('lvot-diameter', 2.1, { sourceViewId: 'plax' }),
+    meas('lvot-vti', 22.5, { modality: 'pw', sourceViewId: 'a5c', rrS }),
+    ...extra,
+  ];
+  const rows = (ms: Measurement[], bsa: number | null = 1.92) =>
+    deriveCalculations(ms, bsa).filter((d) => d.id === 'sv-index' || d.id === 'cardiac-output');
+
+  it('indexes the Doppler SV and multiplies it by the heart rate of the LVOT beats', () => {
+    const [svi, co] = rows(flow(0.882));
+    assert.equal(svi!.value, '41 mL/m²');
+    assert.equal(co!.value, '5.3 L/min');
+    assert.equal(co!.inputs, 'VS 78 mL × FC 68 lpm · IC 2.8 L/min/m²');
+    assert.equal(co!.qualityNote, undefined);
+    const { derived } = buildEducationalReport(flow(0.882), null, false);
+    const aorta = reportSections(flow(0.882), derived, male, false).find((s) => s.id === 'aorta')!;
+    assert.deepEqual(aorta.lines.map((l) => l.id), ['lvot-diameter', 'lvot-vti', 'lvot-area', 'sv-doppler', 'cardiac-output']);
+    // without a body surface, the output alone and no index
+    assert.deepEqual(rows(flow(0.882), null).map((d) => [d.id, d.inputs]), [['cardiac-output', 'VS 78 mL × FC 68 lpm']]);
+  });
+
+  it('reads none without a recorded RR or across an obstruction, and notes the aortic regurgitant volume', () => {
+    assert.deepEqual(rows(flow(undefined)), []);
+    assert.deepEqual(rows(flow(0.882, meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
+    const ar = rows(flow(0.882, meas('ar-pht', 185, { modality: 'cw' })));
+    assert.equal(ar.find((d) => d.id === 'cardiac-output')!.qualityNote, 'Incluye el volumen regurgitante aórtico.');
+  });
+});
+
+describe('colour M-mode Vp and E/Vp', () => {
+  it('reads E/Vp when both are measured, and flags a Vp below 50 cm/s', () => {
+    const e = meas('mitral-e', 0.95, { modality: 'pw' });
+    const vp = (v: number) => meas('cmm-vp', v, { modality: 'cmm' });
+    const evp = (ms: Measurement[]) => deriveCalculations(ms).find((d) => d.id === 'e-vp');
+    assert.equal(evp([e, vp(24)])?.value, '4.0');
+    assert.equal(evp([e, vp(24)])?.num, undefined);
+    assert.equal(evp([e]), undefined);
+    assert.equal(evp([vp(24)]), undefined);
+    // not across a stenotic mitral valve, as E/e′
+    assert.equal(evp([e, vp(24), meas('mitral-pht', 200, { modality: 'cw' })]), undefined);
+    const vpLine = (v: number) => reportSections([vp(v)], [], male, false)[0]!.lines[0]!;
+    assert.deepEqual([vpLine(40).range, vpLine(40).flag], ['≥ 50', 'bajo']);
+    assert.equal(vpLine(60).flag, null);
+    const { derived } = buildEducationalReport([e, vp(24)], null, false);
+    assert.equal(reportSections([e, vp(24)], derived, male, false)[0]!.lines.find((l) => l.id === 'e-vp')?.flag, null);
+  });
+});
+
+describe('LV geometry: RWT × LV mass index (ASE/EACVI 2015)', () => {
+  it('names the geometry on the RWT when the mass index is known, «concéntrico» from the walls alone otherwise', () => {
+    const rwt = (caseId: string) => perfectStudy(caseId).lines.find((l) => l.id === 'lv-rwt')!.value;
+    assert.equal(rwt('aortic-regurgitation-severe'), '0,33 (hipertrofia excéntrica)'); // IMVI 129 g/m², male
+    assert.equal(rwt('aortic-stenosis-severe'), '0,55 (hipertrofia concéntrica)'); // 130 g/m²
+    assert.equal(rwt('pericardial-effusion-tamponade'), '0,44 (remodelado concéntrico)'); // 59 g/m²
+    assert.equal(rwt('normal-excellent-window'), '0,39');
+    // no sex or no body surface: no mass limit, the plain tag
+    const walls = [meas('lv-edd', 4.5, { sourceViewId: 'plax' }), meas('ivsd', 1.0), meas('lvpwd', 1.0)];
+    const plain = (bsa: number | null, sex: 'male' | null) =>
+      deriveCalculations(walls, bsa, true, sex).find((d) => d.id === 'lv-rwt')!.value;
+    assert.equal(plain(null, 'male'), '0.44 (concéntrico)');
+    assert.equal(plain(1.9, null), '0.44 (concéntrico)');
+    assert.equal(plain(1.9, 'male'), '0.44 (remodelado concéntrico)');
+  });
+});
+
 describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
   // the MVP case's auto values: Simpson 179/62 mL, LVOT 2.02 cm × 12.8 cm
   const study = (...extra: Measurement[]) => [
@@ -256,6 +362,10 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
       { code: 'placement', level: 'invalid' as const, message: 'no aortic neck' }] } });
     assert.equal(volumetric(study(mrVmax(), strayVc)).length, 2);
     assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
+    // an LVOT Vmax taken to exclude obstruction (0.7 m/s, 2 mmHg) is no obstruction: below 30 mmHg the rows stay
+    assert.equal(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 0.7, { modality: 'pw' }))).length, 2);
+    assert.equal(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 2.7, { modality: 'cw' }))).length, 2);
+    assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 2.8, { modality: 'cw' }))), []);
     // a manual PW before the SAM, without any CW: the HOCM read 31 % against a model 16 %
     const beforeSam = study(mrVmax()).map((m) =>
       m.measurementId === 'lvot-vti'
@@ -265,6 +375,25 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
     assert.deepEqual(volumetric(beforeSam), []);
     const noRegurgitation = study(mrVmax()).map((m) => (m.measurementId === 'lvot-vti' ? { ...m, value: 40 } : m));
     assert.deepEqual(volumetric(noRegurgitation), []);
+  });
+});
+
+describe('E/e′ in mitral stenosis (ASE 2025: not a filling-pressure index there)', () => {
+  it('drops E/e′ once the learner\'s own MVA by PHT is ≤ 1.5 cm², and the headline with it', () => {
+    const filling = [
+      meas('mitral-e', 2.0, { modality: 'pw' }),
+      meas('e-prime-septal', 9, { modality: 'tdi' }),
+      meas('e-prime-lateral', 12, { modality: 'tdi' }),
+    ];
+    const derived = (ms: Measurement[]) => buildEducationalReport(ms, null, false).derived;
+    assert.ok(derived(filling).some((d) => d.id === 'e-eprime'));
+    // MVA 220/100 = 2.2 cm²: no stenosis, the row stays
+    assert.ok(derived([...filling, meas('mitral-pht', 100, { modality: 'cw' })]).some((d) => d.id === 'e-eprime'));
+    // 220/200 = 1.10 cm², the severe MS case
+    const stenotic = derived([...filling, meas('mitral-pht', 200, { modality: 'cw' })]);
+    assert.ok(!stenotic.some((d) => d.id === 'e-eprime'));
+    assert.ok(stenotic.some((d) => d.id === 'mva-pht'));
+    assert.doesNotMatch(reportHeadline(stenotic), /E\/e′/);
   });
 });
 

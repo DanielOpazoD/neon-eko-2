@@ -1,9 +1,10 @@
-import { DIASTOLIC_RULES } from '@/clinical/reference-values';
+import { DIASTOLIC_RULES, RIGHT_HEART_RULES } from '@/clinical/reference-values';
 /**
  * Normal ranges of the protocol's measurements by sex (decision 175), for the report and the impression. Values from the
  * chamber quantification recommendations (`ase-eacvi-chamber-2015`: 2D linear LV dimensions, wall thickness, biplane
  * volumes, LA diameter, sinus of Valsalva, RV basal diameter) and the diastolic and right-heart ones
  * (`ase-diastolic-2025`, `ase-right-heart-2025`: e′, TR velocity, TAPSE, IVC). A bound left out is not a criterion.
+ * The report's derived values (FEVI, IVAI, E/e′, PSVD, CAF) take their range here under their derived id.
  */
 export type Sex = 'male' | 'female';
 
@@ -62,6 +63,27 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
     referenceId: 'ase-diastolic-2025',
   }),
   'tr-vmax': same({ high: 2.8, referenceId: 'ase-diastolic-2025' }),
+  // colour M-mode Vp > 50 cm/s is normal (Nagueh 2009, Garcia 1998); the 2025 algorithm does not use Vp, so it is
+  // filed under the current diastolic document. The model's Vp is 6·e′ septal: 66 normal, 24 HFrEF, 30-36 in the
+  // cases with a reduced e′
+  'cmm-vp': same({ low: 50, referenceId: 'ase-diastolic-2025' }),
+  // Derived values and the right-heart systolic indices. A perfect study flags exactly the cases expecting the finding:
+  // FEVI in HFrEF 24 % and RWMA 46 %; IVAI in the five 'la-dilated' cases (37-60 mL/m²); PSVD, and the RVOT
+  // acceleration time (71-100 ms), in the 'ph-probable' ones; S′ in the two 'rv-dysfunction' ones (9 and 7 cm/s). No LV
+  // mass index range: severe AR (129 g/m²) and MVP (102 g/m², female) would read «alto» without an expected 'lvh'.
+  'ef-simpson': {
+    male: { low: 52, referenceId: CHAMBER },
+    female: { low: 54, referenceId: CHAMBER },
+  },
+  'la-volume-index': same({ high: 34, referenceId: CHAMBER }),
+  // the average E/e′; the report gives a septal or lateral one no range (their limits are 15 and 13)
+  'e-eprime': same({ high: 14, referenceId: 'ase-diastolic-2025' }),
+  // the long-standing 35 mmHg; the 2025 algorithms read the TR velocity, flagged above
+  rvsp: same({ high: 35, referenceId: 'ase-right-heart-2025' }),
+  'rv-fac': same({ low: RIGHT_HEART_RULES.facAbnormal.value, referenceId: 'ase-right-heart-2025' }),
+  'rv-s-prime': same({ low: RIGHT_HEART_RULES.sPrimeAbnormal.value, referenceId: 'ase-right-heart-2025' }),
+  // < 105 ms is a pulmonary hypertension sign (ESC/ERS 2022, ASE 2025)
+  'rvot-acceleration-time': same({ low: 105, referenceId: 'ase-right-heart-2025' }),
 };
 
 /** ASE 2025 Table 6 uses strict '<' limits by age. Without age use its all-age Key Point 2 limits.
