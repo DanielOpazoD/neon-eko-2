@@ -1190,7 +1190,7 @@ describe('Spectral strips in free breathing', () => {
    * and of the pulmonary venous D wave on the axis of the left superior vein (m/s), each read on the beat's own tables
    * and flow, as the strip samples them.
    */
-  function venousDPeaks(respiration: 'free-breathing' | 'expiration', seconds: number) {
+  function venousDPeaks(respiration: 'free-breathing' | 'expiration' | 'inspiration', seconds: number) {
     const caseDef = loadCaseById('pericardial-effusion-tamponade');
     const core = new SimulatorCore(
       caseDef,
@@ -1273,9 +1273,14 @@ describe('Spectral strips in free breathing', () => {
     assert.ok(beats.length >= 18, `${beats.length} beats over three breaths`);
     const cavalD = beats.map((b) => b.cavalD);
     const pvD = beats.map((b) => b.pvD);
-    assert.ok(variation(cavalD) >= 0.3, `hepatic D varies ${(100 * variation(cavalD)).toFixed(0)} %`);
-    // signed: in tamponade expiration turns the D wave retrograde, still in step with tricuspid E
+    // signed: in tamponade expiration turns the D wave retrograde (Burstow et al., Mayo Clin Proc 1989; Klein et al.,
+    // ASE 2013), inspiration brings it forward again, in step with tricuspid E
     assert.ok(correlation(cavalD, beats.map((b) => b.tvE)) > 0.9, 'hepatic D follows tricuspid E');
+    const byTvE = [...beats].sort((a, b) => a.tvE - b.tvE);
+    const expiratory = byTvE[0]!;
+    const inspiratory = byTvE[byTvE.length - 1]!;
+    assert.ok(expiratory.cavalD <= -0.1, `expiratory hepatic D reversed, got ${expiratory.cavalD.toFixed(2)} m/s`);
+    assert.ok(inspiratory.cavalD > 0.1, `inspiratory hepatic D forward, got ${inspiratory.cavalD.toFixed(2)} m/s`);
     assert.ok(variation(pvD) >= 0.25, `pulmonary venous D varies ${(100 * variation(pvD)).toFixed(0)} %`);
     assert.ok(correlation(pvD, beats.map((b) => b.mvE)) > 0.9, 'pulmonary venous D follows mitral E');
   });
@@ -1289,6 +1294,11 @@ describe('Spectral strips in free breathing', () => {
       assert.ok(b.cavalS > 0.2, `hepatic S forward ${b.cavalS.toFixed(2)} m/s`);
       assert.equal(b.pvD, PV_D_EXPIRATION);
     }
+  });
+
+  it('keeps the hepatic D wave of a tamponade inspiration hold forward', () => {
+    const beats = venousDPeaks('inspiration', 1.2);
+    for (const b of beats) assert.ok(b.cavalD > 0.1, `hepatic D forward ${b.cavalD.toFixed(2)} m/s`);
   });
 
   it('acquires each column in the thorax the 2D images at that instant', () => {
