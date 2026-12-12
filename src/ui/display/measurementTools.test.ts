@@ -27,6 +27,7 @@ import {
 } from './measurementTools';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
+import { estimateStripBeatIndex, stripColumnPhase } from './measurementGeometry';
 
 describe('measurement tools on the live image', () => {
   /** A PW frame: the sector above y = 200, the spectral strip below. */
@@ -66,6 +67,23 @@ describe('measurement tools on the live image', () => {
     } finally { useSimStore.setState(previous, true); }
   });
 
+  it('times a strip column from the 2D frame on screen, wherever the cine left it', () => {
+    // 100 columns of 10 ms, newest at column 99 acquired at 10.0 s; the cine shows the frame at 9.7 s, at ED of beat 5
+    const strip = { kind: 'm-mode', x: 0, y: 300, width: 100, height: 100, columns: 100, headColumn: 99, secondsPerColumn: 0.01, headTimeS: 10 };
+    const hud = { strip, phase: 0, rrS: 1, timeS: 9.7, beatIndex: 5 } as unknown as SimOutput;
+    const at = (x: number) => stripColumnPhase(hud, x)!;
+    assert.ok(Math.abs(at(69)) < 1e-9 || Math.abs(at(69) - 1) < 1e-9, `the column of the frame shown: ${at(69)}`);
+    assert.ok(Math.abs(at(99) - 0.3) < 1e-9, `the head, 0.3 s after it: ${at(99)}`);
+    assert.ok(Math.abs(at(59) - 0.9) < 1e-9, `0.1 s before it: ${at(59)}`);
+    // without a head time the newest column is the frame shown, as before
+    const live = { ...hud, strip: { ...strip, headTimeS: undefined } } as unknown as SimOutput;
+    assert.ok(Math.abs(stripColumnPhase(live, 99)!) < 1e-9);
+    assert.equal(estimateStripBeatIndex(hud, [{ x: 69, y: 320 }]), 5);
+    assert.equal(estimateStripBeatIndex(hud, [{ x: 50, y: 320 }]), 4);
+    const longLead = { ...hud, timeS: 8.7 } as unknown as SimOutput;
+    assert.equal(estimateStripBeatIndex(longLead, [{ x: 99, y: 320 }]), 6, 'a column a beat newer than the frame shown');
+  });
+
   it('acts where its tool measures: the sector for calipers, its own strip for the others', () => {
     const hud = pwFrame(false);
     assert.equal(toolActsAt('caliper', { x: 50, y: 100 }, hud), true);
@@ -73,6 +91,9 @@ describe('measurement tools on the live image', () => {
     assert.equal(toolActsAt('velocity', { x: 50, y: 300 }, hud), true);
     assert.equal(toolActsAt('velocity', { x: 50, y: 100 }, hud), false, 'the sector of a PW frame');
     assert.equal(toolActsAt('tapse', { x: 50, y: 300 }, hud), false, 'not an M-mode strip');
+    const mmode = { ...hud, strip: { ...hud.strip, kind: 'm-mode' } } as SimOutput;
+    assert.equal(toolActsAt('caliper', { x: 50, y: 300 }, mmode), true, 'the M-mode trace');
+    assert.equal(toolActsAt('simpson', { x: 50, y: 300 }, mmode), false);
     assert.equal(toolActsAt('time', { x: 50, y: 300 }, hud), true);
     assert.equal(toolActsAt('none', { x: 50, y: 300 }, hud), false);
   });
@@ -295,6 +316,56 @@ describe('measurement tools on the live image', () => {
     assert.equal(levels.view, 'ok');
     assert.equal(levels.placement, 'ok');
     useSimStore.getState().clearMeasurements();
+  });
+
+  it('measures M-mode LV dimensions with the caliper on the trace, judged on the column clicked', () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('m-mode');
+    const lvLine = [Structure.RvCavity, Structure.LvWallSeptal, Structure.LvCavity, Structure.LvWallInferior];
+    const mHud = {
+      frozen: true, frameId: 40, phase: 0.5, timeS: 6, rrS: 0.86, beatIndex: 6,
+      sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+      // 0.1 cm per row; one 5 ms column per pixel, the newest at the left edge: x = 314 is 0.43 s (half an RR) back
+      strip: { kind: 'm-mode', x: 0, y: 300, width: 400, height: 160, topValue: 0, bottomValue: 16, secondsPerColumn: 0.005, headColumn: 0, columns: 400 },
+      view: { bestViewId: 'plax', score: 90, components: { gain: 0.9 } },
+      gate: { structure: Structure.LvCavity, tissue: 1, flowPresent: false, flowAngleDeg: null, lineStructures: lvLine },
+      acquisition: { modality: 'm-mode', phaseMarks: { ejectionStart: 0.1, ejectionEnd: 0.4, endSystole: 0.4, mitralOpen: 0.48,
+        eEnd: 0.65, aStart: 0.82, aEnd: 0.95, hasAWave: true } },
+    } as unknown as SimOutput;
+    const pend = { points: [] as { x: number; y: number }[] };
+    const levels = (ms = useSimStore.getState().measurements.at(-1)!) =>
+      Object.fromEntries(ms.technique!.findings.map((f) => [f.code, f.level]));
+    try {
+      st.setActiveMeasurement('lv-edd');
+      // an end on the 2D image, then one on the trace: the caliper starts again on the trace
+      handleMeasurementToolClick({ x: 200, y: 150 }, 1, mHud, pend, () => {});
+      handleMeasurementToolClick({ x: 314, y: 340 }, 1, mHud, pend, () => {});
+      assert.equal(pend.points.length, 1);
+      // the second end goes on the first one's column: a vertical caliper of 6 cm
+      handleMeasurementToolClick({ x: 320, y: 400 }, 1, mHud, pend, () => {});
+      const edd = useSimStore.getState().measurements.at(-1)!;
+      assert.equal(edd.measurementId, 'lv-edd');
+      assert.equal(edd.kind, 'linear');
+      assert.equal(edd.modality, 'm-mode');
+      assert.ok(edd.captureStrip && !edd.captureSector);
+      assert.deepEqual(edd.geometry, [{ x: 314, y: 340 }, { x: 314, y: 400 }]);
+      assert.ok(Math.abs(edd.value - 6) < 1e-9, `${edd.value}`);
+      // the frozen frame is mid-systole (0.5); the column clicked is the QRS
+      assert.equal(levels().phase, 'ok');
+      assert.equal(levels().placement, 'ok');
+      // late in diastole, on a cursor line that misses the ventricle
+      st.setActiveMeasurement('lv-edd');
+      const offLine = { ...mHud, gate: { ...mHud.gate!, lineStructures: [Structure.RvCavity, Structure.AorticRoot] } } as SimOutput;
+      handleMeasurementToolClick({ x: 100, y: 340 }, 1, offLine, pend, () => {});
+      handleMeasurementToolClick({ x: 100, y: 400 }, 1, offLine, pend, () => {});
+      assert.equal(levels().phase, 'invalid');
+      assert.equal(levels().placement, 'invalid');
+    } finally {
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().clearMeasurements();
+    }
   });
 
   it('arms the next measurement of the sequence on the same strip, and puts the tool down after the last', () => {

@@ -170,7 +170,7 @@ export interface GroundTruthOptions {
 const PLAX_DIR_X = -0.5;
 const PLAX_DIR_Y = Math.sqrt(3) / 2;
 /** Protocol level of LVIDd (cm below the mitral annulus at end diastole, matching `measureModel.ts`). */
-const PLAX_EDD_Z_CM = 2.0;
+export const PLAX_EDD_Z_CM = 2.0;
 
 /**
  * Measure the LV internal diameter (cm) along the PLAX anteroseptal–inferolateral axis at height `z`

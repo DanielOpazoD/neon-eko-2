@@ -5,6 +5,8 @@ import { makeAfTestCase } from '@/cases/testFixtures';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
+import { aggregateProtocolMeasurement } from './multiBeat';
+import { deriveCalculations } from './report';
 import { scoreMeasurements, truthForMeasurement } from './scoring/scoring';
 
 /** A measurement as the tools commit it: free (no protocol id) unless `measurementId` is given. */
@@ -149,6 +151,35 @@ describe('matching measurements with the model truth', () => {
       // the inspiratory beat (−35 %) is not the E the case asks for
       assert.ok(row(t, 0.49).points < 100);
     }
+  });
+
+  it('reads free-breathing beats at end-expiration and reports the inspiratory fall of E', () => {
+    const tamp = loadCaseById('pericardial-effusion-tamponade');
+    const free = computeGroundTruth(tamp, undefined, { breathing: true });
+    const beats = (values: number[], respiration: string) =>
+      values.map((value, i) =>
+        measurement({
+          id: `e${i}`, kind: 'velocity', value, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex: 10 + i,
+          acquisition: { patient: { position: 'left-lateral', respiration, headElevationDeg: 0 } } as Measurement['acquisition'],
+        }),
+      );
+    // the learning objective's expiratory and inspiratory beats: averaged, 0.62 m/s scored 93
+    const pair = beats([0.75, 0.49], 'free-breathing');
+    const agg = aggregateProtocolMeasurement(pair, 'mitral-e')!;
+    assert.equal(agg.value, 0.75);
+    assert.ok(Math.abs(agg.respiratoryVariationPct! - 34.7) < 0.1);
+    assert.equal(scoreMeasurements(tamp, free, pair).rows.find((r) => r.measurementId === 'mitral-e')!.points, 100);
+    const variation = deriveCalculations(pair).find((d) => d.id === 'mitral-e-variation')!;
+    assert.equal(variation.value, '35 %');
+    assert.equal(variation.inputs, 'E 0.75 → 0.49 m/s (2 lat.)');
+    // held expiration still averages, with no variation row
+    const held = beats([0.75, 0.49], 'expiration');
+    assert.ok(Math.abs(aggregateProtocolMeasurement(held, 'mitral-e')!.value - 0.62) < 1e-9);
+    assert.ok(!deriveCalculations(held).some((d) => d.id === 'mitral-e-variation'));
+    // one beat has no variation; the normal case falls about 16 %
+    assert.equal(aggregateProtocolMeasurement(pair.slice(0, 1), 'mitral-e')!.respiratoryVariationPct, undefined);
+    const normal = deriveCalculations(beats([0.80, 0.674], 'free-breathing')).find((d) => d.id === 'mitral-e-variation');
+    assert.equal(normal?.value, '16 %');
   });
 
   it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {

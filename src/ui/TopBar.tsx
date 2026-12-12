@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
-import { exportCaseTag, modePolicy } from '@/app/modePolicy';
+import { exportCaseTag, modePolicy, type ProductMode } from '@/app/modePolicy';
 import { exportDisplayPng, recordDisplayClip } from '@/app/exportImage';
 import { ANATOMY_LABELS } from './anatomyLabels';
 import { CaseQuickMenu } from './CaseQuickMenu';
+import { modeSwitchPrompt } from './caseCatalogHelpers';
 import { Segmented } from './controls';
 import { IconMenu, IconPencil } from './icons';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
@@ -25,7 +26,6 @@ export function TopBar() {
       capturesCount: st.captures.length,
       motionCount: st.wallMotionReadings.length,
       setAnatomy: st.setAnatomy,
-      setMode: st.setMode,
       setUi: st.setUi,
       screen: st.ui.screen,
       devMode: st.ui.devMode,
@@ -111,17 +111,77 @@ export function TopBar() {
           )}
         </button>
       )}
+      <ModeSelect />
+      <TopMenu studyItems={s.measurementsCount + s.capturesCount + s.motionCount} />
+    </div>
+  );
+}
+
+/**
+ * The «Modo» select. A switch that would clear the study or abandon an exam asks first (`modeSwitchPrompt`), as the case
+ * picker does before a case change: choosing «Examen» wiped 6 measurements and 2 images without a word, and choosing
+ * «Libre» mid-exam recorded no grade and named the case drawn.
+ */
+function ModeSelect() {
+  const s = useSimStore(
+    useShallow((st) => ({
+      mode: st.mode,
+      examFinished: st.examFinished,
+      measurements: st.measurements.length,
+      captures: st.captures.length,
+      wallMotion: st.wallMotionReadings.length,
+      setMode: st.setMode,
+    })),
+  );
+  const { open, setOpen, wrap } = usePopover();
+  const [target, setTarget] = useState<ProductMode>(s.mode);
+  const ask = open ? modeSwitchPrompt(s, target) : null;
+  const pick = (m: ProductMode) => {
+    setTarget(m);
+    if (modeSwitchPrompt(s, m)) setOpen(true);
+    else {
+      setOpen(false);
+      s.setMode(m);
+    }
+  };
+
+  return (
+    <div className="menu-wrap mode-select" ref={wrap}>
       <select
         aria-label="Modo del producto"
         value={s.mode}
-        onChange={(e) => s.setMode(e.target.value as typeof s.mode)}
+        onChange={(e) => pick(e.target.value as ProductMode)}
         data-tip="Libre: todo abierto. Guiado: vista objetivo con ayudas. Examen: sin ayudas ni presets"
       >
         <option value="sandbox">Libre</option>
         <option value="guided">Guiado</option>
         <option value="exam">Examen</option>
       </select>
-      <TopMenu studyItems={s.measurementsCount + s.capturesCount + s.motionCount} />
+      {ask && (
+        <div className="view-picker-pop mode-switch-pop" role="alertdialog" aria-labelledby="mode-switch-title">
+          <div className="case-picker-confirm">
+            <p id="mode-switch-title" className="case-picker-confirm-title">
+              {ask.title}
+            </p>
+            <p className="case-picker-confirm-body">{ask.body}</p>
+            <div className="case-picker-confirm-actions">
+              <button
+                type="button"
+                className="btn-primary-soft"
+                onClick={() => {
+                  setOpen(false);
+                  s.setMode(target);
+                }}
+              >
+                Sí, cambiar
+              </button>
+              <button type="button" className="ghost" onClick={() => setOpen(false)} autoFocus>
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -143,6 +143,13 @@ test('stripAcquisitionKey isolates modality-relevant controls and CMM presentati
   });
   assert.notEqual(stripAcquisitionKey(pw), stripAcquisitionKey(pwScaleChanged));
 
+  // the spectral gain post-processes the painted strip, as the reject does: a gain step keeps the strip
+  for (const patch of [{ gainDb: 6 }, { gainDb: -10 }, { reject: 0.3 }]) {
+    const changed = makeInput({ modality: 'pw', spectral: { ...DEFAULT_SPECTRAL, ...patch } });
+    assert.equal(stripAcquisitionKey(pw), stripAcquisitionKey(changed), `${JSON.stringify(patch)} reset the PW strip`);
+    assert.notEqual(simInputKey(pw), simInputKey(changed), `${JSON.stringify(patch)} must still reach the worker`);
+  }
+
   const cmm = makeInput({ modality: 'cmm' });
   const cmmSpectralChanged = makeInput({
     modality: 'cmm',

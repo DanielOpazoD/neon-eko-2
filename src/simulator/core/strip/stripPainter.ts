@@ -7,7 +7,12 @@ import {
   colorPowerConfidence,
   ST_POW_ALPHA_MIN,
 } from '@/simulator/doppler/color/spatiotemporalFilter';
-import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from '@/simulator/doppler/spectral/spectrum';
+import {
+  SPECTRAL_BINS,
+  spectralDisplayLevel,
+  spectralRange,
+  type SpectralSettings,
+} from '@/simulator/doppler/spectral/spectrum';
 import {
   COLOR_BLEND,
   COLOR_TISSUE_PRIO_HI,
@@ -220,7 +225,7 @@ function spectralRgbLut(tintMap?: ResolvedStripTint): Uint8Array {
 }
 
 /**
- * Paint a single column of the cached spectral strip RGBA buffer (`cols × map.rows`).
+ * Paint a single column of the cached spectral strip RGBA buffer (`cols × map.rows`) at the spectral gain `gainDb`.
  * Produces bit-exact pixels matching `renderSpectralStripRgba` when `cols === W`.
  */
 export function paintSpectralStripColumn(
@@ -232,6 +237,7 @@ export function paintSpectralStripColumn(
   reject: number,
   ybRel: number,
   tintMap?: ResolvedStripTint,
+  gainDb = 0,
 ): void {
   const { rows, b0, b1, fy, fy0 } = map;
   const r = Math.max(0, Math.min(0.6, reject));
@@ -246,8 +252,8 @@ export function paintSpectralStripColumn(
       img[o + 3] = 255;
       continue;
     }
-    const v0 = stripDisplay[base + b0[y]!] ?? 0;
-    const v1 = stripDisplay[base + b1[y]!] ?? 0;
+    const v0 = spectralDisplayLevel(stripDisplay[base + b0[y]!] ?? 0, gainDb);
+    const v1 = spectralDisplayLevel(stripDisplay[base + b1[y]!] ?? 0, gainDb);
     const v = applySpectralRejectCurve(v0 * fy0[y]! + v1 * fy[y]!, r);
     const l = Math.round(v * 255) * 3;
     img[o] = lut[l]!;
@@ -257,7 +263,10 @@ export function paintSpectralStripColumn(
   }
 }
 
-/** Rasterize the displayed spectral Doppler strip with bilinear resampling, reject/S-curve, baseline, and tint map. */
+/**
+ * Rasterize the displayed spectral Doppler strip with gain, bilinear resampling, reject/S-curve, baseline, and tint map.
+ * `rejectOverride` and `gainOverride` are the live console's (they post-process a frozen strip too).
+ */
 export function renderSpectralStripRgba(
   rgba: Uint8ClampedArray,
   W: number,
@@ -270,9 +279,12 @@ export function renderSpectralStripRgba(
   tintMap?: ResolvedStripTint,
   headCol?: number,
   rejectOverride?: number,
+  gainOverride?: number,
 ): { vMin: number; vMax: number } {
   const { vMin, vMax } = spectralRange(spectral);
   const reject = Math.max(0, Math.min(0.6, rejectOverride ?? spectral.reject ?? 0));
+  const gainDb = gainOverride ?? spectral.gainDb;
+  const level = (i: number): number => spectralDisplayLevel(stripDisplay[i] ?? 0, gainDb);
   const lut = spectralRgbLut(tintMap);
   const seamCol = headCol !== undefined && cols > 1 ? ((headCol % cols) + cols) % cols : -1;
   const maxBin = SPECTRAL_BINS - 1;
@@ -304,8 +316,8 @@ export function renderSpectralStripRgba(
       const fx0 = 1 - fx;
       const base0 = c0 * SPECTRAL_BINS;
       const base1 = c1 * SPECTRAL_BINS;
-      const v0 = (stripDisplay[base0 + b0] ?? 0) * fx0 + (stripDisplay[base1 + b0] ?? 0) * fx;
-      const v1 = (stripDisplay[base0 + b1] ?? 0) * fx0 + (stripDisplay[base1 + b1] ?? 0) * fx;
+      const v0 = level(base0 + b0) * fx0 + level(base1 + b0) * fx;
+      const v1 = level(base0 + b1) * fx0 + level(base1 + b1) * fx;
       const v = applySpectralRejectCurve(v0 * fy0 + v1 * fy, reject);
       const l = Math.round(v * 255) * 3;
       const o = (rowOff + x) * 4;

@@ -2,22 +2,26 @@ import { polygonAreaCm2 } from './autoVolume';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import {
   fractionalShorteningPct,
   lvMassDevereuxG,
   relativeWallThickness,
 } from '@/clinical/formulas';
+import { segmentStructures } from '@/app/measurementCapture';
 import { biplaneVolume, deriveCalculations } from '@/education/report';
 import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { classifyHeart, computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { nudgedControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { pixelToPolar } from '@/simulator/renderer/scanConvert';
+import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { extractPlaxLvEsAtTransect, extractPlaxLvotDiameter, extractPlaxLvTransect } from './autoPlax';
 import { MEASUREMENT_SPECS } from './protocol';
@@ -159,6 +163,25 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
             0,
             `${caseId}/${expectedId}: invalid technique findings: ${invalids.map((f) => f.message).join('; ')}`,
           );
+          // the LVOT and LA AP end on thin walls with blood behind them: correct calipers are on the border
+          if (expectedId === 'lvot-diameter' || expectedId === 'la-ap')
+            assert.equal(tech.findings.find((f) => f.code === 'edges')?.level, 'ok', `${caseId}/${expectedId}: edges`);
+        }
+
+        // the same calipers pulled 0.25 cm into the cavity at each end are still flagged
+        for (const id of ['lvot-diameter', 'la-ap'] as const) {
+          const cal = byId.get(id)!;
+          core.setInput({ ...inp, frozen: true, cineOffset: cal.offset });
+          const hud = core.step(0.032)!;
+          const len = Math.hypot(cal.bPx.x - cal.aPx.x, cal.bPx.y - cal.aPx.y);
+          const k = (0.25 * cal.sector.pxPerCm) / len;
+          const at = (t: number) => ({ x: cal.aPx.x + (cal.bPx.x - cal.aPx.x) * t, y: cal.aPx.y + (cal.bPx.y - cal.aPx.y) * t });
+          const s = segmentStructures(hud, at(k), at(1 - k));
+          const short = evaluateTechnique(specById(id), {
+            modality: '2d', viewId: cal.viewId, viewScore: cal.viewScore, phase: cal.phase,
+            phaseMarks: cal.acquisition.phaseMarks, gate: null, segmentStructures: s.along, segmentEndsOutside: s.ends,
+          });
+          assert.equal(short.findings.find((f) => f.code === 'edges')?.level, 'warn', `${caseId}/${id}: short caliper`);
         }
 
         // Compare every PLAX dimension against case ground truth within clinical ASE tolerances
@@ -182,7 +205,9 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         } as const;
 
         checkTol('ivsd', 15);
-        checkTol('lv-edd', 10);
+        // the ED line sits PLAX_EDD_Z_CM below the mitral ring, where the truth is taken (was 0.15 cm past the
+        // closed coaptation, 2-16 % short)
+        checkTol('lv-edd', 6);
         checkTol('lvpwd', 15);
         checkTol('lv-esd', 12);
         checkTol('lvot-diameter', 12);
@@ -473,16 +498,28 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     }
   });
 
-  it('traces end-systolic LA volume & biplane LAVI accurately across normal, primary MR, and severe MS', () => {
-    const cases = [
-      { id: 'normal-excellent-window', depthCm: 16 },
-      { id: 'mvp-primary-mr', depthCm: 18 },
-      { id: 'mitral-stenosis-severe', depthCm: 18 },
-    ] as const;
+  it('traces end-systolic LA volume & biplane LAVI in LA-focused A4C and A2C planes in every case', () => {
+    // The one-click LA volume re-aims the LV presets at the LA (canonicalControl focus 'la'); on the presets the biplane
+    // LAVI read 8–25 % low, HOCM 33.1 for 36.8 mL/m², under the 34 cut-off.
+    const laFocusedCine = (caseId: string, viewId: 'a4c' | 'a2c', depthCm: number) => {
+      const run = runCoreCine(caseId, viewId, { depthCm, steps: 0 });
+      const aim = run.core.request({ kind: 'canonicalControl', viewId, focus: 'la' });
+      assert(aim?.kind === 'canonicalControl');
+      // A4C: tilt within ±6° plus at most ±4° of turn; A2C: a turn of at most ±8°.
+      const tilt = aim.control.tiltDeg - run.inp.probe.tiltDeg;
+      const turn = ((aim.control.rotationDeg - run.inp.probe.rotationDeg + 540) % 360) - 180;
+      assert(Math.abs(tilt) <= (viewId === 'a4c' ? 6 : 0) && Math.abs(turn) <= (viewId === 'a4c' ? 4 : 8),
+        `${caseId} ${viewId}: LA focus moved tilt ${tilt}°, turn ${turn}°`);
+      run.core.setInput({ ...run.inp, probe: aim.control });
+      for (let i = 0; i < 42; i++) run.core.step(0.032);
+      return run;
+    };
+    const cases = CASE_INPUTS.map((c) => ({ id: c.id, depthCm: c.id === 'normal-excellent-window' ? 16 : 18 }));
+    assert.equal(cases.length, 10);
 
     for (const { id: caseId, depthCm } of cases) {
-      const a4cRun = runCoreCine(caseId, 'a4c', { depthCm });
-      const a2cRun = runCoreCine(caseId, 'a2c', { depthCm });
+      const a4cRun = laFocusedCine(caseId, 'a4c', depthCm);
+      const a2cRun = laFocusedCine(caseId, 'a2c', depthCm);
       try {
         const r4 = a4cRun.core.request({ kind: 'autoLaVolume' });
         const r2 = a2cRun.core.request({ kind: 'autoLaVolume' });
@@ -503,6 +540,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
           const opening = res.acquisition.phaseMarks!.mitralOpen;
           assert.ok(res.phase <= opening && opening - res.phase < 0.06,
             `${caseId}/${planeName}: selected ${res.phase}, mitral opening ${opening}`);
+          assert.equal(res.viewId, planeName, `${caseId}: the LA-focused plane still reads as ${planeName}`);
           const tech = evaluateTechnique(spec, {
             modality: res.acquisition.modality,
             viewId: res.viewId,
@@ -548,12 +586,15 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         const bi = biplaneVolume(ms, 'la-volume');
         assert.ok(bi, `${caseId}: biplane LA volume should compute from auto A4C + A2C contours`);
 
-        const truthVol = a4cRun.truth.la.volumeMl;
-        const errPct = (Math.abs(bi.volumeMl - truthVol) / truthVol) * 100;
-        assert.ok(
-          errPct <= 20,
-          `${caseId}: biplane LA vol ${bi.volumeMl.toFixed(1)} mL (A4C ${r4.result.volumeMl.toFixed(1)}, A2C ${r2.result.volumeMl.toFixed(1)}) vs truth ${truthVol.toFixed(1)} mL (err ${errPct.toFixed(1)}%)`,
-        );
+        const truth = a4cRun.truth;
+        const lavi = bi.volumeMl / truth.bsaM2;
+        const errPct = (100 * (lavi - truth.la.volumeIndexMlM2)) / truth.la.volumeIndexMlM2;
+        const detail = `${caseId}: biplane LAVI ${lavi.toFixed(1)} mL/m² (A4C ${r4.result.volumeMl.toFixed(1)}, ` +
+          `A2C ${r2.result.volumeMl.toFixed(1)} mL) vs truth ${truth.la.volumeIndexMlM2.toFixed(1)} (err ${errPct.toFixed(1)}%)`;
+        assert.ok(Math.abs(errPct) <= 12, detail);
+        // The 34 mL/m² cut-off decides «AI dilatada»: HOCM (truth 36.8) must reach it. AR (truth 32.2) is a regression
+        // guard for the A2C turn: it stays below at +8° and crosses at +12–16°.
+        assert.equal(lavi > 34, truth.la.volumeIndexMlM2 > 34, detail);
 
         const derived = deriveCalculations(ms, a4cRun.truth.bsaM2);
         assert.ok(derived.some((d) => d.id === 'la-volume-biplane'));
@@ -563,6 +604,23 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         a2cRun.core.dispose();
       }
     }
+  });
+
+  it('turns the A2C toward the LA only while the plane still reads as an A2C', () => {
+    const { heart, thorax, tables } = buildCaseModels(loadCaseById('hocm-sam'), REST_PATIENT);
+    const pose = computeHeartPose(heart, cycleStateAt(tables, (tables.timings.mitralOpenS - 0.004) / tables.rrS));
+    const base = canonicalControl(getViewTarget('a2c'), heart, thorax);
+    const turnFor = (score: (turn: number) => number, key: string) => {
+      const control = focusLeftAtrium(base, heart, thorax, heart, 'a2c',
+        () => (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q),
+        (c) => score(c.rotationDeg - base.rotationDeg), key);
+      return control.rotationDeg - base.rotationDeg;
+    };
+    // The LA grows with the turn toward A3C: the ±8° cap, or the first turn scoring under 65, sets the plane.
+    assert.equal(turnFor((turn) => 87 - 2.5 * Math.abs(turn), 'strong'), 8);
+    assert.equal(turnFor((turn) => 75 - 2.5 * Math.abs(turn), 'weak'), 4);
+    assert.equal(turnFor((turn) => (turn === 4 ? 60 : 80), 'dip'), 2);
+    assert.equal(turnFor(() => 60, 'poor'), 0);
   });
 
   it('withholds a partial LA, then measures the visible polygon on the deeper acquisition', () => {

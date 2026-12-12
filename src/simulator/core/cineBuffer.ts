@@ -122,6 +122,25 @@ export class CineBuffer {
     return this.at(Math.max(0, Math.min(this.count - 1, this.count - 1 + safeOffset)));
   }
 
+  /**
+   * The cine offsets of the whole beats in the buffer, R wave to R wave (`beatIndex` turns at phase 0): from the first
+   * frame of the oldest beat that starts inside the buffer to the last frame before the newest beat starts. Null without
+   * a whole beat of at least two frames. Played over the whole buffer, the loop jumped 90–376 ms of the cycle at every
+   * wrap (96 frames are not a whole number of beats) and replayed the partial oldest and newest beats; R to R it jumps
+   * 19–44 ms, a frame (20–34 ms) give or take the beat-to-beat variation (five cases, three quality tiers).
+   */
+  wholeBeatRange(): { first: number; last: number } | null {
+    let first = -1;
+    for (let i = 1; i < this.count && first < 0; i++)
+      if (this.at(i)!.beatIndex !== this.at(i - 1)!.beatIndex) first = i;
+    if (first < 0) return null;
+    let last = -1;
+    for (let i = this.count - 1; i > first && last < 0; i--)
+      if (this.at(i)!.beatIndex !== this.at(i - 1)!.beatIndex) last = i - 1;
+    if (last <= first) return null;
+    return { first: first - (this.count - 1), last: last - (this.count - 1) };
+  }
+
   /** Find the cine offset (`-(count-1)..0`) of a specific `frameId`, or null if no longer in the buffer. */
   findFrameOffset(frameId: number): { offset: number; phase: number } | null {
     for (let i = this.count - 1; i >= 0; i--) {

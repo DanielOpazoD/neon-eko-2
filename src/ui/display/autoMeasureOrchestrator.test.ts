@@ -11,6 +11,7 @@ import {
   cancelGuidedAutoMeasure,
   measuresAcquiredImage,
   prepareCleanAcquisition,
+  resetOneClickAim,
   runGuidedAutoMeasure,
   type OrchestratorDeps,
 } from './autoMeasureOrchestrator';
@@ -629,6 +630,59 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.deepEqual(calls, [16, 16, 18, 18]);
     } finally {
       useSimStore.setState({ settings });
+    }
+  });
+
+  it('measures the LA in an LA-focused plane of the same view in practice, and a frozen learner image as it is', async t => {
+    const original = useSimStore.getState();
+    const preset = original.probe;
+    const focused = { ...preset, rotationDeg: preset.rotationDeg + 8 };
+    const requests: { viewId: string; focus?: string }[] = [];
+    t.mock.method(frameBus, 'request', async (req: Parameters<typeof frameBus.request>[0]) => {
+      if (req.kind !== 'canonicalControl') return null;
+      requests.push({ viewId: req.viewId, focus: req.focus });
+      return { kind: req.kind, control: focused };
+    });
+    const deps = stubDeps([]);
+    const measuredAt: number[] = [];
+    deps.runAutoLaVolume = async () => {
+      measuredAt.push(useSimStore.getState().probe.rotationDeg);
+      return { ok: true, volumeMl: 48, areaCm2: 18, cutByDepth: false } as never;
+    };
+    const onA2c = (frameId: number) => {
+      const hud = makeHud({ frameId, timeS: frameId * 0.08, phase: (frameId % 10) / 10 });
+      useHudStore.getState().setHud({ ...hud, view: { ...hud.view!, bestViewId: 'a2c' } });
+    };
+    let n = 10;
+    onA2c(n);
+    const pump = setInterval(() => onA2c(++n), 5);
+    try {
+      const res = await runGuidedAutoMeasure('la-a2c', undefined, deps);
+      assert.equal(res.ok, true, res.message);
+      assert.deepEqual(requests, [{ viewId: 'a2c', focus: 'la' }]);
+      assert.deepEqual(measuredAt, [focused.rotationDeg]);
+
+      // the frozen LA-focused image is the app's: «FEVI A2C» goes back to the LV preset instead of tracing the LV there,
+      // and an LV preset image left by «FEVI» is not the LA's either
+      const frozenAt = (probe: typeof preset) =>
+        ({ acquisition: { modality: '2d', probe }, view: { bestViewId: 'a2c' } }) as unknown as SimOutput;
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['lv-a2c'], frozenAt(focused), true), false);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['la-a2c'], frozenAt(focused), true), true);
+      resetOneClickAim({ pose: preset, laFocused: false });
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['la-a2c'], frozenAt(preset), true), false);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['lv-a2c'], frozenAt(preset), true), true);
+      resetOneClickAim();
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['la-a2c'], frozenAt(preset), true), true, 'the learner’s own');
+
+      useSimStore.setState({ probe: preset, frozen: true });
+      const own = await runGuidedAutoMeasure('la-a2c', undefined, deps, 'current');
+      assert.equal(own.ok, true, own.message);
+      assert.equal(requests.length, 1);
+      assert.deepEqual(measuredAt, [focused.rotationDeg, preset.rotationDeg]);
+    } finally {
+      clearInterval(pump);
+      resetOneClickAim();
+      useSimStore.setState(original);
     }
   });
 

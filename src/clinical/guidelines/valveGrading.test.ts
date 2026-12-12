@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gradeAorticStenosis, SCLEROSIS_MAX_VMAX_MPS } from './valveGrading';
+import { gradeAorticRegurgitation, gradeAorticStenosis, SCLEROSIS_MAX_VMAX_MPS } from './valveGrading';
 
 const normalFlow = { strokeVolumeIndexMlM2: 42, efPct: 60 };
 
@@ -20,4 +20,17 @@ test('aortic sclerosis up to 2.5 m/s is not a stenosis; mild starts at 2.6 m/s (
   const severe = grade(4.3, 45, 0.8);
   assert.equal(severe.grade, 'severe');
   assert.equal(severe.pattern, 'high-gradient');
+});
+
+test('chronic AR is graded two of three on EROA, regurgitant volume and fraction (ASE 2017)', () => {
+  const grade = (eroaCm2: number, regurgitantVolumeMl: number, regurgitantFractionPct: number) =>
+    gradeAorticRegurgitation({ eroaCm2, regurgitantVolumeMl, regurgitantFractionPct });
+  assert.equal(grade(0.3, 60, 50), 'severe');
+  assert.equal(grade(0.47, 68, 52), 'severe', 'the severe AR case');
+  assert.equal(grade(0.29, 60, 50), 'severe', 'two of three');
+  assert.equal(grade(0.3, 59, 49), 'moderate', 'one severe criterion only');
+  assert.equal(grade(0.09, 29, 29), 'mild');
+  assert.equal(grade(0.09, 29, 30), 'mild', 'two of three');
+  assert.equal(grade(0.09, 30, 30), 'moderate', 'one mild criterion only');
+  assert.equal(grade(0.2, 45, 40), 'moderate');
 });

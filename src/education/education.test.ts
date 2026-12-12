@@ -701,6 +701,37 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     assert.ok(evaluateTasks(msSnap, { 'mitral-e-ok': true }).includes('impression-ms'));
   });
 
+  it('marks exactly the tasks whose check needs their views reached by hand (handViews)', () => {
+    const all = Object.fromEntries(
+      ['plax', 'psax-mv', 'psax-pm', 'psax-av', 'psax-apex', 'a4c', 'a2c', 'a5c', 'a3c', 'rv-focused',
+        'subcostal-4c', 'subcostal-ivc'].map((v) => [v, 100]),
+    );
+    // settings and an impression that meet every non-view condition of the view tasks (THI at 15 cm, ≤ 2.2 MHz, ≥ 70)
+    const snap = (caseId: string, hand: Record<string, number>): LearnerSnapshot => ({
+      caseId, mode: 'guided', viewProgress: all, handViewProgress: hand, bestView: null, modality: '2d',
+      colorScaleMps: 0.62, colorGainDb: 0, gateStructure: null, gateFlowAngleDeg: null, measurements: [],
+      impressionScore: 100, settings: { depthCm: 15, gainDb: 0, frequencyMHz: 2, harmonics: true },
+    });
+    const marked: string[] = [];
+    for (const t of allTasks()) {
+      if (!t.viewId) continue;
+      const caseId = t.caseId ?? 'normal-excellent-window';
+      const needsHand = t.check(snap(caseId, all)) && !t.check(snap(caseId, {}));
+      assert.equal(Boolean(t.handViews), needsHand, t.id);
+      if (!t.handViews) continue;
+      marked.push(t.id);
+      assert.ok(t.handViews.includes(t.viewId), t.id);
+      // each view listed is needed: without it by hand the task stays open
+      for (const v of t.handViews) assert.equal(t.check(snap(caseId, { ...all, [v]: 0 })), false, `${t.id} ${v}`);
+    }
+    // the 13 fundamentals, plus the optimisation, artifact and wall-motion tasks that read a view by hand
+    assert.equal(marked.length, 17);
+    // measurement tasks keep their preset image: TAPSE, Simpson and the LVOT diameter are not marked
+    for (const id of ['tapse-ok', 'simpson-edv', 'lvot-diameter-ok']) {
+      assert.equal(allTasks().find((t) => t.id === id)?.handViews, undefined, id);
+    }
+  });
+
   it('averages multi-beat ASE measurements in AF across distinct beats while deduplicating same-beat re-captures', () => {
     const afCase = makeAfTestCase();
     const afTruth = computeGroundTruth(afCase);
@@ -775,6 +806,34 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const legacy = [mkBeat('l1', 'mitral-e', 0.5, undefined), mkBeat('l2', 'mitral-e', 1.1, undefined)];
     const legacyAgg = aggregateProtocolMeasurement(legacy, 'mitral-e');
     assert.ok(legacyAgg && !legacyAgg.isAveraged && legacyAgg.value === 1.1);
+  });
+});
+
+describe('caliper ends on a border', () => {
+  const edges = (id: string, along: number[], ends: [number, number]) =>
+    evaluateTechnique(getMeasurementSpec(id)!, {
+      modality: '2d', viewId: 'plax', viewScore: 90, phase: 0.5, phaseMarks: null, gate: null,
+      segmentStructures: along, segmentEndsOutside: ends,
+    }).findings.find((f) => f.code === 'edges')?.level;
+  const lvot = Array<number>(8).fill(Structure.Lvot);
+  const la = Array<number>(8).fill(Structure.LaCavity);
+
+  it('takes a thin wall with another blood space behind it as the border', () => {
+    // LVOT posterior end on the aortomitral curtain, aortic root right behind it
+    assert.equal(edges('lvot-diameter', lvot, [Structure.LvWallSeptal, Structure.AorticRoot]), 'ok');
+    // LA AP anterior end on the posterior aortic wall
+    assert.equal(edges('la-ap', la, [Structure.AorticRoot, Structure.LaWall]), 'ok');
+  });
+
+  it('still flags an end that stops inside the cavity or outside the sector', () => {
+    assert.equal(edges('lvot-diameter', lvot, [Structure.Lvot, Structure.Lvot]), 'warn');
+    assert.equal(edges('la-ap', la, [Structure.LaCavity, Structure.LaWall]), 'warn');
+    assert.equal(edges('la-ap', la, [Structure.None, Structure.LaWall]), 'warn');
+  });
+
+  it('leaves the aortic root unjudged: its wall carries the lumen label', () => {
+    const root = Array<number>(8).fill(Structure.AorticRoot);
+    assert.equal(edges('aortic-root', root, [Structure.AorticRoot, Structure.AorticRoot]), undefined);
   });
 });
 

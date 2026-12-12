@@ -113,7 +113,8 @@ const signed = (v: number, decimals: number) => {
  * would be more than 2 % of the model value: a PPd of 1,14 against 1,10 cm printed «1,1 | 1,1 | 4 %», an e′ of 4,6
  * against 4,0 cm/s «5 | 4 | 15 %». The Δ is signed, under- and over-estimation read apart, with a decimal only when it
  * rounds to the tolerance. A row that lost points says why in one line: its technique note (the cos θ of a misaligned
- * beam, a poor view), else that it is out of tolerance. An unmeasured row has none: its «—» says it.
+ * beam, a poor view), else that it is out of tolerance. An unmeasured row has none, its «—» says it, but in the exam
+ * that a free measurement does not score.
  */
 export function scoreRowCells(row: ComparedRow): {
   measured: string;
@@ -125,7 +126,7 @@ export function scoreRowCells(row: ComparedRow): {
   if (0.5 * 10 ** -decimals > 0.02 * Math.abs(row.truth)) decimals += 1;
   const value = (v: number) => esDecimal(v.toFixed(decimals)) + (row.units ? ' ' + row.units : '');
   const model = value(row.truth);
-  if (row.measured === null) return { measured: '—', model, delta: '—', note: null };
+  if (row.measured === null) return { measured: '—', model, delta: '—', note: row.note ?? null };
   const deltaPct = ((row.measured - row.truth) / row.truth) * 100;
   const tol = row.tolerancePct;
   const near = tol !== undefined && Math.round(Math.abs(deltaPct)) === Math.round(tol);
@@ -158,12 +159,16 @@ const MODEL_VALUES: Record<string, ModelValue> = {
   'e-eprime': { units: '', decimals: 1, truth: (t) => t.mitral.eOverEPrimeAvg },
   rvsp: { units: 'mmHg', decimals: 0, truth: (t) => t.rightHeart.rvspMmHg },
   'la-volume-index': { units: 'mL/m²', decimals: 0, truth: (t) => t.la.volumeIndexMlM2 },
+  // the fraction and not the volumetric RVol: with right technique the HFrEF RVol read −24 % (19 against 25 mL, Simpson
+  // under-reads the total SV by 9 %), loud for a method whose limit it is
+  'mr-rf': { units: '%', decimals: 0, truth: (t) => t.regurgitation.mr?.regurgitantFractionPct ?? null },
 };
 
 /**
  * «Otras medidas» of the score table, once the impression is corrected: the learner's FEVI, VS (Simpson and Doppler),
- * AVA, aortic mean gradient, E/e′ promedio, PSVD and IVAI beside the model's, unscored. The biplane FEVI and VS stand
- * for the single-plane ones, as in the report; a septal or lateral E/e′ has no model value (its row has no `num`).
+ * AVA, aortic mean gradient, E/e′ promedio, PSVD, IVAI and MR regurgitant fraction beside the model's, unscored. The
+ * biplane FEVI and VS stand for the single-plane ones, as in the report; a septal or lateral E/e′ has no model value
+ * (its row has no `num`).
  */
 export function modelComparisonRows(
   derived: readonly DerivedRow[],
@@ -179,6 +184,7 @@ export function modelComparisonRows(
     by('e-eprime'),
     by('rvsp'),
     by('la-volume-index'),
+    by('mr-rf'),
   ];
   return picked.flatMap((d) => {
     const spec = d && MODEL_VALUES[d.id];

@@ -34,11 +34,11 @@ describe('structured impression and the rhythm of the case', () => {
 });
 
 describe('the conclusion wording', () => {
-  it('drops the checklist criterion from the report label of the six findings that carry one', () => {
+  it('drops the checklist criterion from the report label of the seven findings that carry one', () => {
     const withReportLabel = FINDINGS.filter((f) => f.reportLabel);
     assert.deepEqual(
       withReportLabel.map((f) => f.id),
-      ['ef-normal', 'ef-mild', 'ef-moderate', 'ef-severe', 'rv-dysfunction', 'la-dilated'],
+      ['ef-normal', 'ef-mild', 'ef-moderate', 'ef-severe', 'ms-present', 'rv-dysfunction', 'la-dilated'],
     );
     for (const f of withReportLabel) {
       assert.match(f.label, /\d/, `${f.id}: the checklist keeps its criterion`);
@@ -46,5 +46,20 @@ describe('the conclusion wording', () => {
     }
     // the systolic dysfunction names its ventricle in the report
     for (const id of ['ef-mild', 'ef-moderate', 'ef-severe']) assert.match(getFinding(id)!.reportLabel!, /del VI$/);
+  });
+});
+
+describe('aortic regurgitation is graded like the mitral one', () => {
+  it('expects the severe AR case severe, and no AR finding in any other case', () => {
+    for (const { id } of listCases()) {
+      const ar = expectedFindings(computeGroundTruth(loadCaseById(id))).filter((f) => f.startsWith('ar-'));
+      assert.deepEqual(ar, id === 'aortic-regurgitation-severe' ? ['ar-severe'] : [], id);
+    }
+    // one grade at a time, as AS and MR
+    assert.deepEqual(
+      FINDINGS.filter((f) => f.exclusive === 'ar').map((f) => f.id),
+      ['ar-mild', 'ar-moderate', 'ar-severe'],
+    );
+    assert.equal(getFinding('ar-present'), undefined);
   });
 });

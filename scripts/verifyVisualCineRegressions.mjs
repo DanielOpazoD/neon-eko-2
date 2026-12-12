@@ -160,7 +160,9 @@ async function caliper() {
     myocardial >= labels.length * 0.7 && !labels.some((s) => [13, 14, 33, 52].includes(s)),
     'ES endpoint beyond LV wall: ' + labels.join(','),
   );
-  assert.ok(Math.abs(seg.lengthCm - 3.25) < 0.06, 'ES diameter ' + seg.lengthCm);
+  // measured PLAX_EDD_Z_CM below the mitral ring since round 6, where the truth is taken (was 3.25 cm at the closed
+  // leaflet tips; 10-case LVESD MAE 3.1 -> 2.0 %)
+  assert.ok(Math.abs(seg.lengthCm - 3.65) < 0.06, 'ES diameter ' + seg.lengthCm);
   console.log(
     'LV ES',
     seg.lengthCm.toFixed(3),

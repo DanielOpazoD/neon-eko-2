@@ -255,6 +255,12 @@ export interface EducationSlice {
    * A view analysed at the jump's pose itself never counts by hand (`appPlacedPose`). A new session clears it.
    */
   openingView: { viewId: string; pose: ProbeControl; released: boolean } | null;
+  /**
+   * The pose the probe left when «Abrir tarea» freed views whose preset was used. The view analysis made there before the
+   * task opened still rides on the next frames, and once the view was freed it completed the task with no hand movement
+   * (A4C ≥ 70 at 91 the instant the task opened). A view analysed at this pose never counts by hand. A new session clears it.
+   */
+  freedPresetPose: ProbeControl | null;
   examFinished: boolean;
   /**
    * The exam's summary as it was when the learner finished, the one recorded for the teacher and the one the report shows
@@ -273,9 +279,10 @@ export interface EducationSlice {
   setTargetView: (id: string | null) => void;
   /**
    * «Abrir tarea» of the curriculum: the task's case (loaded only when it is not the current one, so the session is kept)
-   * and its view as the target of the guided mode, with the view guide open on the simulator.
+   * and its view as the target of the guided mode, with the view guide open on the simulator. Its hand views whose preset
+   * was used are freed, with the probe at the start pose (`Task.handViews`).
    */
-  openTask: (task: { caseId?: string; viewId?: string }) => void;
+  openTask: (task: { caseId?: string; viewId?: string; handViews?: string[] }) => void;
   /**
    * The truth of the case on screen, from its core's `ready`. It never sets the case: the store's case is the learner's
    * choice, and a `ready` that set it moved the store back to a case already left while it loaded.

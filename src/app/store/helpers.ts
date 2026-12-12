@@ -227,6 +227,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
     handViewProgress: {},
     presetViews: [],
     openingView: null,
+    freedPresetPose: null,
     examFinished: false,
     examResult: null,
     presetAnim: null,
@@ -235,6 +236,10 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
     impressionChecked: false,
     artifactLab: null,
     colorBoxCustom: false,
+    // a tool armed in the last session put down, as «Finalizar» puts it down: the LVOT VTI armed on one case stayed
+    // armed on the next case and in the exam
+    activeTool: 'none' as const,
+    activeMeasurementId: null,
     teachingPointerOn: false,
     teachingArrows: [],
   };

@@ -1,3 +1,4 @@
+import { loadCaseById } from '@/cases';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
@@ -31,6 +32,8 @@ export interface MeasurementAggregate {
   max: number;
   latest: Measurement;
   beats: Measurement[];
+  /** Mitral E over ≥ 2 free-breathing beats: `value` is the end-expiratory (largest) E, and this its fall, 100·(max − min)/max. */
+  respiratoryVariationPct?: number;
 }
 
 export function formatAggregateValue(
@@ -166,18 +169,27 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
     if (b.value > max) max = b.value;
   }
   const newest = beats[beats.length - 1]!;
+  // In free breathing mitral E is read at end-expiration (ASE), where it peaks: the mean of the cycle read the tamponade's
+  // expiratory and inspiratory beats [0.75, 0.49] as 0.62 m/s (−17 % against 0.75, 93 pts) and its 35 % fall nowhere.
+  // The model modulates E alone, so the expiratory E keeps E/A and E/e′ right too. Not in atrial fibrillation, where E
+  // varies with each RR and ASE averages the beats: the largest of five read high against the AF ensemble mean.
+  const caseId = newest.acquisition?.caseId;
+  const respiratory = id === 'mitral-e' && beats.length >= 2 &&
+    beats.every((b) => b.acquisition?.patient?.respiration === 'free-breathing') &&
+    !(caseId && loadCaseById(caseId).rhythm.type === 'atrial-fibrillation');
   return {
     measurementId: id,
     label: newest.label,
     units: newest.units,
     kind: newest.kind,
-    value: sum / beats.length,
+    value: respiratory ? max : sum / beats.length,
     beatCount: beats.length,
     isAveraged: beats.length >= 2,
     min,
     max,
     latest: newest,
     beats,
+    ...(respiratory ? { respiratoryVariationPct: (100 * (max - min)) / max } : {}),
   };
 }
 

@@ -11,7 +11,16 @@ import {
 import { expectedFindings, getFinding, scoreImpression } from '@/education/impression';
 import { examSummaryOf, impressionCorrected } from '../examSummary';
 import { examClosed, modePolicy, screenInMode } from '../modePolicy';
-import { OPENING_VIEW_LOST_BELOW, appPlacedPose, drawExamCase, freshSession } from './helpers';
+import {
+  OPENING_VIEW_LOST_BELOW,
+  START_PROBE,
+  appPlacedPose,
+  samePose,
+  cancelPendingPresets,
+  drawExamCase,
+  freshSession,
+  restorePresetFrequency,
+} from './helpers';
 import type { EducationSlice, SimSliceCreator } from './types';
 import { captureMeasurementEvidence, hasEvidenceProtocol } from '../measurementEvidence';
 import { mergeAutoMeasurement } from '../measurementDedup';
@@ -37,6 +46,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
   handViewProgress: {},
   presetViews: [],
   openingView: null,
+  freedPresetPose: null,
   examFinished: false,
   examResult: null,
 
@@ -78,8 +88,23 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
     const st = get();
     if (task.caseId && task.caseId !== st.caseId) st.loadCase(task.caseId);
     if (get().mode !== 'guided') get().setMode('guided');
+    // a view whose preset was used never counts by hand in the session (decision 174), and the task's own case keeps the
+    // session: after the A4C preset, «Abrir tarea» A4C ≥ 70 could never complete. Its views are freed and the probe goes
+    // to the start pose, as «Reiniciar sonda» puts it; the study stays. A measurement task has no hand views and keeps
+    // its image, and the view free practice opened on is left to be lost and found as before
+    const freed = (task.handViews ?? []).filter((v) => get().presetViews.includes(v));
+    if (freed.length) cancelPendingPresets();
     set((s) => ({
       targetViewId: task.viewId ?? null,
+      ...(freed.length
+        ? {
+            ...restorePresetFrequency(s),
+            probe: { ...START_PROBE },
+            presetAnim: null,
+            presetViews: s.presetViews.filter((v) => !freed.includes(v)),
+            freedPresetPose: { ...s.probe },
+          }
+        : {}),
       ui: { ...s.ui, screen: 'simulator', guidanceOpen: Boolean(task.viewId) || s.ui.guidanceOpen },
     }));
   },
@@ -239,6 +264,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
         !s.presetViews.includes(viewId) &&
         !(o && !o.released && o.viewId === viewId) &&
         !(pose && appPlacedPose(pose, o)) &&
+        !(pose && s.freedPresetPose && samePose(pose, s.freedPresetPose)) &&
         handBefore < score;
       if (!overall && !byHand) return s;
       // the learner's record keeps only what they reached by hand, and only the first score and each rise of 5 points

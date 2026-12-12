@@ -1002,6 +1002,7 @@ export class SimulatorCore {
       strips: this.strips,
       prepareFrozenColor: frame => this.prepareFrozenColor(frame),
       phaseMarks: () => this.phaseMarks(),
+      sceneAt: phase => this.scene(phase),
       getExplainTracer: () => {
         this.explainTracer ??= new ProceduralSliceRenderer();
         return this.explainTracer;

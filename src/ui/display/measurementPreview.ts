@@ -52,6 +52,12 @@ export function computeLivePreview(
   if (tool === 'caliper') {
     if (pending.length !== 1) return null;
     const a = pending[0]!;
+    const onTrace = (q: { y: number }) => strip.kind === 'm-mode' && q.y >= strip.y;
+    if (onTrace(a) !== onTrace(cursor)) return null;
+    if (onTrace(a)) {
+      const cm = computeMModeExcursionCm(a, cursor, strip);
+      return { shape: 'line', points: [a, { x: a.x, y: cursor.y }], label: `${cm.toFixed(2)} cm`, anchor: cursor };
+    }
     const cm = computeLinearCm(a, cursor, m.pxPerCm);
     return {
       shape: 'line',
@@ -229,6 +235,7 @@ export function captureStepPrompt(
   modalityOk: boolean,
   suggestedModalityLabel: string | null,
   activeMeasurementId: string | null = null,
+  modality: ImagingModality | null = null,
 ): string {
   if (!modalityOk && suggestedModalityLabel) {
     return `Cambia a ${suggestedModalityLabel} para capturar esta medida.`;
@@ -239,7 +246,7 @@ export function captureStepPrompt(
   switch (tool) {
     case 'caliper':
       return pendingCount === 0
-        ? 'Paso 1/2: marca el primer extremo en la imagen 2D.'
+        ? `Paso 1/2: marca el primer extremo en ${modality === 'm-mode' ? 'el modo M' : 'la imagen 2D'}.`
         : 'Paso 2/2: marca el segundo extremo para completar.';
     case 'tapse':
       if (activeMeasurementId === CMM_VP_ID)

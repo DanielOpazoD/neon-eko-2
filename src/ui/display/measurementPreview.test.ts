@@ -112,6 +112,12 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.equal(tapse?.shape, 'line');
     assert.equal(tapse?.label, '2.00 cm');
 
+    // the caliper on the M-mode trace reads depth on the first end's column; across the two images it draws nothing
+    const onTrace = computeLivePreview('caliper', 'lv-edd', [{ x: 180, y: 320 }], { x: 220, y: 295 }, MOCK_MMODE_HUD, 'm-mode');
+    assert.deepEqual(onTrace?.points, [{ x: 180, y: 320 }, { x: 180, y: 295 }]);
+    assert.equal(onTrace?.label, '2.00 cm');
+    assert.equal(computeLivePreview('caliper', 'lv-edd', [{ x: 180, y: 100 }], { x: 220, y: 295 }, MOCK_MMODE_HUD, 'm-mode'), null);
+
     // the same tool armed for Vp follows the slope: 50 px = 4 cm over 12 cols = 60 ms => 67 cm/s
     const vp = computeLivePreview(
       'tapse',
@@ -214,6 +220,7 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.match(captureStepPrompt('caliper', 0, false, true, null), /Congela/);
     assert.match(captureStepPrompt('caliper', 0, true, true, null), /Paso 1\/2/);
     assert.match(captureStepPrompt('caliper', 1, true, true, null), /Paso 2\/2/);
+    assert.match(captureStepPrompt('caliper', 0, true, true, null, 'lv-edd', 'm-mode'), /en el modo M/);
     assert.match(captureStepPrompt('simpson', 5, true, true, null), /Enter/);
     assert.match(captureStepPrompt('tapse', 0, true, true, null), /telediastólico/);
     assert.match(captureStepPrompt('tapse', 0, true, true, null, 'cmm-vp'), /aliasing en el plano mitral/);

@@ -104,6 +104,23 @@ describe('the score table of the report and the answer key (decision 257)', () =
     );
   });
 
+  it('says in the finished exam that a free measurement does not score, and only there', () => {
+    // a free 2.10 cm PLAX caliper, the model's LVOT diameter: «— · 0» with no reason before
+    const caliper = { ...taken('x', 2.1, 'cm'), measurementId: null, sourceViewId: 'plax' };
+    const exam = examSummaryOf({ ...practice, mode: 'exam', measurements: [caliper] })!.measurements.rows;
+    const lvot = exam.find((r) => r.measurementId === 'lvot-diameter')!;
+    assert.equal(lvot.measured, null);
+    assert.equal(lvot.points, 0);
+    assert.match(scoreRowCells(lvot).note ?? '', /lista del protocolo/);
+    // no free CW velocity: the aortic Vmax row has nothing to explain
+    assert.equal(scoreRowCells(exam.find((r) => r.measurementId === 'av-vmax')!).note, null);
+    // practice before «Corregir» does not tell which row a free value can take; after it, the value is matched
+    const before = examSummaryOf({ ...practice, measurements: [caliper] })!.measurements.rows;
+    assert.ok(before.every((r) => scoreRowCells(r).note === null));
+    const after = examSummaryOf({ ...practice, measurements: [caliper], impressionChecked: true })!.measurements.rows;
+    assert.equal(after.find((r) => r.measurementId === 'lvot-diameter')!.points, 100);
+  });
+
   it('shows the whole key in the exam once it is finished, the only time its table is shown', () => {
     const exam: ExamInputs = { ...practice, mode: 'exam' };
     const rows = examSummaryOf(exam)!.measurements.rows;
@@ -274,6 +291,23 @@ describe('«Otras medidas»: the learner\'s calculations beside the model', () =
     assert.equal(average?.measurementId, 'e-eprime');
     assert.equal(average?.label, 'E/e′ promedio');
     assert.equal(scoreRowCells(average!).measured, '9,3');
+  });
+
+  it('compares the volumetric MR fraction with the model\'s, and none in a case without MR', () => {
+    const mvp = computeGroundTruth(loadCaseById('mvp-primary-mr'));
+    const ms = [
+      taken('lv-edv-simpson', 179, 'mL', { kind: 'volume', sourceViewId: 'a4c' }),
+      taken('lv-esv-simpson', 62, 'mL', { kind: 'volume', sourceViewId: 'a4c' }),
+      taken('lvot-diameter', 2.02, 'cm'),
+      taken('lvot-vti', 12.8, 'cm', { kind: 'vti', modality: 'pw' }),
+      taken('mr-vmax', 5, 'm/s', { kind: 'velocity', modality: 'cw' }),
+    ];
+    const rf = modelComparisonRows(deriveCalculations(ms), mvp).find((r) => r.measurementId === 'mr-rf');
+    assert.equal(rf?.truth, mvp.regurgitation.mr!.regurgitantFractionPct);
+    assert.deepEqual(scoreRowCells(rf!), { measured: '65 %', model: '65 %', delta: '0 %', note: null });
+    // the volume is reported, not compared: the difference of two volumes carries both errors
+    assert.ok(!modelComparisonRows(deriveCalculations(ms), mvp).some((r) => r.measurementId === 'mr-rvol-volumetric'));
+    assert.ok(!modelComparisonRows(deriveCalculations(ms), t).some((r) => r.measurementId === 'mr-rf'));
   });
 
   it('compares nothing the learner did not calculate: no study, or a free caliper, gives no row', () => {

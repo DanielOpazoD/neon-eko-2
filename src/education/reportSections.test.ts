@@ -16,6 +16,7 @@ import {
   sectionsText,
 } from './reportSections';
 import { truthFor } from './scoring/scoring';
+import { LVOT_PW_BEFORE_SAM } from './technique';
 
 let n = 0;
 function meas(measurementId: string | null, value: number, extra: Partial<Measurement> = {}): Measurement {
@@ -216,6 +217,51 @@ describe('report sections', () => {
   });
 });
 
+describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
+  // the MVP case's auto values: Simpson 179/62 mL, LVOT 2.02 cm × 12.8 cm
+  const study = (...extra: Measurement[]) => [
+    meas('lv-edv-simpson', 179),
+    meas('lv-esv-simpson', 62),
+    meas('lvot-diameter', 2.02, { sourceViewId: 'plax' }),
+    meas('lvot-vti', 12.8, { modality: 'pw', sourceViewId: 'a5c' }),
+    ...extra,
+  ];
+  const mrVmax = () => meas('mr-vmax', 5, { modality: 'cw' });
+  const volumetric = (ms: Measurement[]) =>
+    buildEducationalReport(ms, null, false).derived.filter((d) => d.id === 'mr-rvol-volumetric' || d.id === 'mr-rf');
+
+  it('reads the regurgitant volume and fraction where MR was assessed, under the mitral valve', () => {
+    const ms = study(mrVmax());
+    const [rvol, rf] = volumetric(ms);
+    const forward = Math.PI * 1.01 ** 2 * 12.8;
+    assert.ok(Math.abs(rvol!.num! - (117 - forward)) < 1e-9);
+    assert.equal(rvol!.value, '76 mL');
+    assert.ok(Math.abs(rf!.num! - (100 * (117 - forward)) / 117) < 1e-9);
+    assert.equal(rf!.value, '65 %');
+    const { derived } = buildEducationalReport(ms, null, false);
+    const mitral = reportSections(ms, derived, male, false).find((s) => s.id === 'mitral')!;
+    assert.ok(mitral.lines.some((l) => l.id === 'mr-rvol-volumetric'));
+    assert.ok(mitral.lines.some((l) => l.id === 'mr-rf'));
+    assert.equal(conclusionLine('mr-severe', derived, ms), 'Insuficiencia mitral severa (FR 65 %)');
+  });
+
+  it('reads none without an MR measurement, with AR, with a dynamic LVOT obstruction, or when LVOT SV ≥ Simpson SV', () => {
+    // severe AS without MR read 6 mL, 8 %
+    assert.deepEqual(volumetric(study()), []);
+    assert.deepEqual(volumetric(study(mrVmax(), meas('ar-pht', 185, { modality: 'cw' }))), []);
+    assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
+    // a manual PW before the SAM, without any CW: the HOCM read 31 % against a model 16 %
+    const beforeSam = study(mrVmax()).map((m) =>
+      m.measurementId === 'lvot-vti'
+        ? { ...m, technique: { score: 1, findings: [{ code: 'placement', level: 'ok' as const, message: LVOT_PW_BEFORE_SAM }] } }
+        : m,
+    );
+    assert.deepEqual(volumetric(beforeSam), []);
+    const noRegurgitation = study(mrVmax()).map((m) => (m.measurementId === 'lvot-vti' ? { ...m, value: 40 } : m));
+    assert.deepEqual(volumetric(noRegurgitation), []);
+  });
+});
+
 describe('report headline and conclusion', () => {
   it('sums the study up in one line with what is available', () => {
     const derived = [
@@ -257,6 +303,18 @@ describe('report headline and conclusion', () => {
       'Estenosis aórtica severa (AVA 0,72 cm²)',
     );
     assert.equal(conclusionLine('mr-severe', simpson, []), 'Insuficiencia mitral severa');
+    assert.equal(
+      conclusionLine('mr-moderate', [derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', '0.32 cm²')], []),
+      'Insuficiencia mitral moderada (ORE 0,32 cm²)',
+    );
+    assert.equal(
+      conclusionLine('ar-severe', [], [meas('ar-pht', 185, { modality: 'cw' })]),
+      'Insuficiencia aórtica severa (PHT 185 ms)',
+    );
+    assert.equal(
+      conclusionLine('ms-present', [derivedRow('mva-pht', 'Área valvular mitral (PHT)', '1.10 cm²')], []),
+      'Estenosis mitral severa (AVM 1,10 cm²)',
+    );
     // the checklist keeps its criterion as a teaching aid
     assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
   });

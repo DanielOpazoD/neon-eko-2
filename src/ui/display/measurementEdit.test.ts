@@ -21,6 +21,7 @@ function makeHud(overrides: Partial<SimOutput> = {}): SimOutput {
     frozen: true,
     cineOffset: 0,
     cineLength: 60,
+    cineLoop: null,
     cineWindow: { startS: 0, endS: 2.0, frameS: 2.0 },
     polar: {
       lines: 64,
