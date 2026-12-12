@@ -377,8 +377,13 @@ export const SKIN_CM = 0.15;
 export const FAT_FRACTION = 0.45;
 export const FASCIA_HALF_CM = 0.04;
 
-/** The sternum: half width (cm), depth of its front as a fraction of the chest wall, and thickness (cm). */
+/**
+ * The sternum: half width (cm), its span from the xiphoid to the notch (cm, torso y), depth of its front as a fraction
+ * of the chest wall, and thickness (cm).
+ */
 export const STERNUM_HALF_WIDTH_CM = 1.6;
+export const STERNUM_BOTTOM_Y_CM = -5;
+export const STERNUM_TOP_Y_CM = 9.5;
 export const STERNUM_DEPTH_FRACTION = 0.3;
 export const STERNUM_THICKNESS_CM = 1.0;
 
@@ -599,8 +604,8 @@ export function classifyThorax(
   // Sternum
   if (
     Math.abs(x) < STERNUM_HALF_WIDTH_CM &&
-    y > -5 &&
-    y < 9.5 &&
+    y > STERNUM_BOTTOM_Y_CM &&
+    y < STERNUM_TOP_Y_CM &&
     depth > T * STERNUM_DEPTH_FRACTION &&
     depth < T * STERNUM_DEPTH_FRACTION + STERNUM_THICKNESS_CM
   ) {

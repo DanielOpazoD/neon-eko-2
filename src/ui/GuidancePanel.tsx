@@ -48,12 +48,16 @@ export function GuidancePanel() {
   const frozenModality = useHudStore((h) =>
     h.hud?.frozen ? (h.hud.acquisition?.modality ?? null) : null,
   );
+  const frozenPatient = useHudStore((h) =>
+    h.hud?.frozen ? (h.hud.acquisition?.patient ?? null) : null,
+  );
   const showHints = useSimStore((s) => s.ui.showHints);
   const mode = useSimStore((s) => s.mode);
   const targetId = useSimStore((s) => s.targetViewId);
   const liveSettings = useSimStore((s) => s.settings);
   const liveModality = useSimStore((s) => s.modality);
-  const patientPosition = useSimStore((s) => s.patient.position);
+  const livePatient = useSimStore((s) => s.patient);
+  const patientPosition = livePatient.position;
   const openedTaskId = useSimStore((s) => s.openedTaskId);
   const openedTaskAt = useSimStore((s) => s.openedTaskAt);
   // a new object only when a task completes: events (measurements, case loads) keep it
@@ -62,6 +66,7 @@ export function GuidancePanel() {
   // the console of the image the analysis read: the frozen frame's while frozen
   const settings = frozenSettings ?? liveSettings;
   const modality = frozenModality ?? liveModality;
+  const patient = frozenPatient ?? livePatient;
   if (!modePolicy(mode).hintsEnabled) return <ExamNotice />;
   if (!v) return <div className="guidance small">Analizando vista…</div>;
   const targetScore = targetId ? v.perView.find((p) => p.id === targetId)?.score : undefined;
@@ -76,7 +81,7 @@ export function GuidancePanel() {
     ['Artefactos', comps.artifacts],
   ];
   const color = v.score >= 75 ? 'var(--ok)' : v.score >= 50 ? 'var(--warn)' : 'var(--bad)';
-  const causes = showHints ? explainAnalysis(v, settings, modality) : [];
+  const causes = showHints ? explainAnalysis(v, settings, modality, patient) : [];
   const targetHints = targetId === 'psax-pm' && v.bestViewId === 'plax'
     ? ['Desde PLAX en el 3.º–4.º espacio gira 90° en sentido horario, sin cambiar la inclinación. Busca un VI circular con músculos papilares.']
     : targetId ? getViewTarget(targetId).hints : [];

@@ -93,6 +93,23 @@ describe('UI preferences schema (prefs.ts)', () => {
     s.startPresetView('plax');
     assert.equal(useSimStore.getState().patient.position, 'left-lateral');
 
+    // leaving the subcostal window ends the cava's sniff: the apical view is acquired in expiration
+    s.setPatient({ position: 'subcostal-supine', respiration: 'inspiration' });
+    s.startPresetView('a2c');
+    assert.deepEqual(
+      [useSimStore.getState().patient.position, useSimStore.getState().patient.respiration],
+      ['left-lateral', 'expiration'],
+    );
+    // free breathing is the learner's choice, and it stays
+    s.setPatient({ position: 'subcostal-supine', respiration: 'free-breathing' });
+    s.startPresetView('a2c');
+    assert.equal(useSimStore.getState().patient.respiration, 'free-breathing');
+    // inspiration chosen in a transthoracic window stays too: only the subcostal exit resets it
+    s.setPatient({ position: 'left-lateral', respiration: 'inspiration' });
+    s.startPresetView('a4c');
+    assert.equal(useSimStore.getState().patient.respiration, 'inspiration');
+    s.setPatient({ respiration: 'expiration' });
+
     // Exam mode must never auto-switch posture via preset views
     s.setMode('exam');
     s.setPatient({ position: 'left-lateral' });

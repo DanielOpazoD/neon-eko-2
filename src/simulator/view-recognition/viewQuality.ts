@@ -10,7 +10,7 @@ import {
   heartRootAxis,
   heartToTorso,
 } from '@/simulator/anatomy/heartModel';
-import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import type { BeamFrame, ProbeControl } from '@/simulator/probe/pose';
 import {
   beamFrameFromPose,
@@ -340,6 +340,11 @@ export interface AnalyzeInput {
    * so its manipulation hints are left out, unless the learner is guided to another view. The score does not change.
    */
   heldAimViewId?: string;
+  /**
+   * The patient's posture and breath on this frame: the parasternal and apical shadow hint ends on the remedy the
+   * patient still lacks (DLI when supine, expiration when breathing in). Absent, it names both moves, as it did.
+   */
+  patient?: PatientState;
 }
 
 export function analyzeView(input: AnalyzeInput): ViewAnalysis {
@@ -721,7 +726,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     );
   }
   if (shadowFraction > 0.35 && !poorContact) {
-    const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ);
+    const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ, input.patient);
     if (hint) hints.push(hint);
   }
   if (heartCoverage < 0.08)
@@ -787,8 +792,13 @@ const PENETRATION_MHZ = 1.75;
  * The hint of a sector mostly in shadow, as its window makes it: ribs and lung only between the ribs. Below the xiphoid
  * and above the sternum the loss is diffuse (depth and liver; neck and mediastinal tissue): «Penetración» clears most of
  * it subcostally, less at the arch (measured in the tutor's shadow cause, `causes.ts`).
+ *
+ * Between the ribs it ends on the remedy the patient lacks. Over the 10 cases (6 parasternal/apical presets solved in
+ * DLI-expiration, the probe held), turning a supine patient back to DLI took the view from 27 to 93 where expiration
+ * gave 26 (the patient already in it) and the next space 16; in supine inspiration DLI gave 72, expiration 37. The hint
+ * asked for expiration in every one of them and never named DLI; it no longer asks for it once the patient is in it.
  */
-function shadowHint(window: WindowId | 'none', penetrating: boolean): string | null {
+function shadowHint(window: WindowId | 'none', penetrating: boolean, patient?: PatientState): string | null {
   // already at the penetration frequency, the subcostal hint has nothing left to suggest
   if (window === 'subcostal')
     return penetrating
@@ -796,7 +806,10 @@ function shadowHint(window: WindowId | 'none', penetrating: boolean): string | n
       : 'Gran parte del corazón está en sombra: aquí no hay costillas, la profundidad atenúa el haz. Usa Penetración (frecuencia más baja).';
   if (window === 'suprasternal')
     return `Gran parte del arco está en sombra: el cuello, el mediastino o el pulmón atenúan el haz. Reajusta el apoyo en la escotadura${penetrating ? '' : ' o prueba Penetración'}.`;
-  return 'Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal o pide espiración.';
+  if (patient && patient.position !== 'left-lateral')
+    return 'Gran parte del corazón está en sombra: en supino el pulmón se interpone. Gira al paciente a DLI.';
+  const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
+  return `Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal${breathing ? ' o pide espiración' : ''}.`;
 }
 
 function scaleV(v: Vec3, s: number): Vec3 {
