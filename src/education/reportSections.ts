@@ -110,7 +110,7 @@ const DERIVED_SECTION: Record<string, ReportSectionId> = {
   'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta', 'av-mean-gradient': 'aorta',
   'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mr-rvol-volumetric': 'mitral',
   'mr-rf': 'mitral', 'mitral-mean-gradient': 'mitral',
-  'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'e-eprime': 'mitral',
+  'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'mitral-e-variation': 'mitral', 'e-eprime': 'mitral',
   'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right',
   'rap-ivc': 'pressures', rvsp: 'pressures',
 };

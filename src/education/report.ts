@@ -200,7 +200,7 @@ export function deriveCalculations(
   const agg = (id: string) => aggregateProtocolMeasurement(ms, id);
   const v = (id: string) => agg(id)?.value ?? null;
   const beatNote = (a: MeasurementAggregate | null) =>
-    a && a.isAveraged ? ` (prom. ${a.beatCount} lat.)` : '';
+    !a?.isAveraged ? '' : ` (${a.respiratoryVariationPct !== undefined ? 'espiración,' : 'prom.'} ${a.beatCount} lat.)`;
   const lv = lvSimpsonStudy(ms);
   const lengths = (b: { a4cLongAxisCm: number; a2cLongAxisCm: number }) =>
     showViewFeedback
@@ -509,6 +509,15 @@ export function deriveCalculations(
       formula: 'E / A',
       inputs: `E ${e.toFixed(2)} m/s${beatNote(eAgg)}, A ${a.toFixed(2)} m/s${beatNote(aAgg)}`,
     });
+  // the inspiratory fall of E the tamponade case asks for (> 25-30 %, ASE 2013 pericardial): 35 % there, 16 % normal
+  if (eAgg?.respiratoryVariationPct !== undefined)
+    rows.push({
+      id: 'mitral-e-variation',
+      label: 'Variación respiratoria E mitral',
+      value: `${eAgg.respiratoryVariationPct.toFixed(0)} %`,
+      formula: '(E esp − E insp) / E esp',
+      inputs: `E ${eAgg.max.toFixed(2)} → ${eAgg.min.toFixed(2)} m/s (${eAgg.beatCount} lat.)`,
+    });
   const esAgg = agg('e-prime-septal'),
     elAgg = agg('e-prime-lateral');
   const es = esAgg?.value ?? null,
@@ -593,11 +602,12 @@ export function deriveCalculations(
   }
   // Surface explicit multi-beat ASE average rows whenever >= 2 distinct beats were measured for any protocol ID
   for (const mb of multiBeatAverages(ms)) {
+    const expiratory = mb.respiratoryVariationPct !== undefined;
     rows.push({
       id: `avg-${mb.measurementId}`,
-      label: `${mb.label} (prom. ${mb.beatCount} lat.)`,
+      label: `${mb.label} (${expiratory ? 'espiración,' : 'prom.'} ${mb.beatCount} lat.)`,
       value: `${formatAggregateValue(mb.kind, mb.units, mb.value)} ${mb.units}`,
-      formula: `Promedio ASE (${mb.beatCount} latidos)`,
+      formula: expiratory ? `Máximo de ${mb.beatCount} latidos en respiración libre` : `Promedio ASE (${mb.beatCount} latidos)`,
       inputs: `rango ${formatAggregateValue(mb.kind, mb.units, mb.min)}–${formatAggregateValue(mb.kind, mb.units, mb.max)} ${mb.units}`,
     });
   }
