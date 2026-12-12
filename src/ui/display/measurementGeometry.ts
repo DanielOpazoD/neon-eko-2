@@ -269,3 +269,11 @@ export function estimateStripBeatIndex(
   const beatsAgo = 1 + Math.floor((ageS - elapsedInBeatS) / rr);
   return Math.max(0, hud.beatIndex - beatsAgo);
 }
+
+/** The column of a traced envelope with the highest speed: where AV Vmax sits on an AV VTI trace. */
+export function envelopePeakIndex(velocitiesMps: readonly number[]): number {
+  let peakIdx = 0;
+  for (let i = 1; i < velocitiesMps.length; i++)
+    if (Math.abs(velocitiesMps[i]!) > Math.abs(velocitiesMps[peakIdx]!)) peakIdx = i;
+  return peakIdx;
+}

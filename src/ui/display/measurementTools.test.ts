@@ -8,7 +8,8 @@ import {
   vtiFromEnvelope,
 } from '@/clinical/formulas';
 import { summarizeEnvelope } from '@/simulator/measurements/vti';
-import { useSimStore } from '@/app/store';
+import { frameBus } from '@/app/frameBus';
+import { useHudStore, useSimStore } from '@/app/store';
 import type { SimOutput } from '@/simulator/core/protocol';
 import {
   colorPisaAliasingVelocityMps,
@@ -21,6 +22,7 @@ import {
   handleMeasurementToolClick,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
+  slopeSeedPoint,
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
@@ -432,6 +434,97 @@ describe('measurement tools on the live image', () => {
     } finally {
       useSimStore.getState().setActiveMeasurement(null);
       useSimStore.getState().clearMeasurements();
+    }
+  });
+
+  /** A frozen spectral strip of acquisition `acq`: +1.5 m/s at y = 300, 0 at y = 450, 5 ms per pixel. */
+  const spectralHud = (modality: 'pw' | 'cw', viewId: string, acq = 9) => {
+    const st = useSimStore.getState();
+    return {
+      frozen: true,
+      frameId: 30,
+      phase: 0.6,
+      timeS: 4,
+      beatIndex: 3,
+      rrS: 1,
+      sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+      strip: { kind: 'spectral', x: 0, y: 300, height: 200, topValue: 1.5, bottomValue: -0.5, secondsPerColumn: 0.005, acquisitionId: acq },
+      view: { bestViewId: viewId, score: 92, components: { gain: 0.9 } },
+      gate: null,
+      acquisition: { modality, stripAcquisitionId: acq, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
+    } as unknown as SimOutput;
+  };
+
+  it('starts TD E and AR PHT at the peak already measured on this strip', () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('pw');
+    const pwHud = spectralHud('pw', 'a4c');
+    const pend = { points: [] as { x: number; y: number }[] };
+    try {
+      st.setActiveMeasurement('mitral-e');
+      handleMeasurementToolClick({ x: 100, y: 370 }, 1, pwHud, pend, () => {});
+      handleMeasurementToolClick({ x: 160, y: 400 }, 1, pwHud, pend, () => {});
+      const now = useSimStore.getState();
+      assert.equal(now.activeMeasurementId, 'mitral-dt');
+      const seed = slopeSeedPoint(now.activeMeasurementId, now.measurements, pwHud);
+      assert.deepEqual(seed, { x: 100, y: 370 });
+      // one click on the slope saves the DT a repeated click on E would give
+      pend.points = [seed!];
+      handleMeasurementToolClick({ x: 120, y: 400 }, 1, pwHud, pend, () => {});
+      const dt = useSimStore.getState().measurements.at(-1)!;
+      assert.equal(dt.measurementId, 'mitral-dt');
+      assert.equal(dt.value, computeDecelerationTime({ x: 100, y: 370 }, { x: 120, y: 400 }, pwHud.strip)!.dtMs);
+      // E on another acquisition, a frozen strip not on screen, or a spec with no peak to start from: no seed
+      assert.equal(slopeSeedPoint('mitral-dt', now.measurements, spectralHud('pw', 'a4c', 10)), null);
+      assert.equal(slopeSeedPoint('mitral-dt', now.measurements, { ...pwHud, frozen: false }), null);
+      assert.equal(slopeSeedPoint('mitral-a', now.measurements, pwHud), null);
+      assert.equal(slopeSeedPoint('ar-pht', now.measurements, pwHud), null, 'AR PHT starts at AR Vmax, not E');
+    } finally {
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().clearMeasurements();
+    }
+  });
+
+  it('records AV Vmax from a two-click AV VTI trace, so the sequence asks for nothing more', async () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('cw');
+    if (!useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+    const cwHud = spectralHud('cw', 'a5c');
+    useHudStore.getState().setHud(cwHud);
+    const velocitiesMps = [0.4, 1.1, 1.6, 1.3, 0.5];
+    const request = frameBus.request;
+    frameBus.request = () =>
+      Promise.resolve({ kind: 'autoTrace', velocitiesMps, secondsPerColumn: 0.005, x0: 100, pixelsPerColumn: 4 });
+    const pend = { points: [] as { x: number; y: number }[] };
+    try {
+      useSimStore.getState().setActiveMeasurement('av-vti');
+      handleMeasurementToolClick({ x: 100, y: 400 }, 1, cwHud, pend, () => {});
+      handleMeasurementToolClick({ x: 120, y: 400 }, 1, cwHud, pend, () => {});
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const ms = useSimStore.getState().measurements;
+      assert.deepEqual(ms.map((m) => m.measurementId), ['av-vti', 'av-vmax']);
+      const vmax = ms[1]!;
+      assert.equal(vmax.value, 1.6);
+      assert.equal(vmax.units, 'm/s');
+      assert.deepEqual(vmax.geometry, [ms[0]!.geometry[2]]);
+      assert.equal(vmax.beatIndex, ms[0]!.beatIndex);
+      assert.equal(useSimStore.getState().activeMeasurementId, null);
+      // a Vmax already clicked on this beat is not doubled
+      useSimStore.getState().removeMeasurement(ms[0]!.id);
+      useSimStore.getState().setActiveMeasurement('av-vti');
+      handleMeasurementToolClick({ x: 100, y: 400 }, 1, cwHud, pend, () => {});
+      handleMeasurementToolClick({ x: 120, y: 400 }, 1, cwHud, pend, () => {});
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.deepEqual(useSimStore.getState().measurements.map((m) => m.measurementId), ['av-vmax', 'av-vti']);
+    } finally {
+      frameBus.request = request;
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().clearMeasurements();
+      if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
     }
   });
 });
