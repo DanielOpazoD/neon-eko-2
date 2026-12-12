@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadCaseById } from '@/cases';
+import { lv16FromCode } from '@/simulator/anatomy/lvSegments';
 import { IMAGE_ANATOMY_LABELS } from '@/simulator/anatomy/structurePalette';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import {
   beamMarks,
   computeStructureStats,
   cutMapLabel,
+  cutMapLabelFloor,
   cutMapLabelRank,
+  frozenCutMapLabel,
+  frozenLabelIds,
   labelObstacles,
   labelsOnCurrentSection,
   type MapBox,
@@ -157,26 +162,66 @@ function canonicalFrame(core: SimulatorCore, live: ReturnType<typeof baseInput>,
 
 /**
  * The names the map shows on a frozen frame of `out` at `W × H`, as `CutMapView` draws them: placed in the map's rank
- * clear of the index dot and the depth numbers, held by the anchors, then kept on their structure.
+ * clear of the index dot and the depth numbers, the valve parts under one landmark, held by the anchors, then kept on
+ * their structure. `minPixels` is the floor of every region but the landmarks.
  */
 function shownLabels(out: SimOutput, W: number, H: number) {
   const p = out.polar;
   const section = sectionStructures(out.structure, p.samples);
+  const ids = frozenLabelIds(section);
   const m = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 0 }, W, H, false);
   const lut = nearestSampleLut(p, m);
-  const stats = computeStructureStats(lut, section, W);
+  const stats = computeStructureStats(lut, ids, W);
   const minPixels = Math.max(60, 0.004 * W * H);
   const anchors = new SegmentAnchors();
   const obstacles = labelObstacles(m, p.depthCm);
   anchors.add(
     'frozen',
     { frameId: 1, timeS: 0, rrS: 1, frozen: true },
-    placeLabels(stats, lut, section, W, minPixels, measure11, undefined, undefined, cutMapLabelRank, obstacles),
+    placeLabels(
+      stats, lut, ids, W, cutMapLabelFloor(W, H, true), measure11, undefined, frozenCutMapLabel, cutMapLabelRank,
+      obstacles,
+    ),
     null,
   );
-  const labels = labelsOnCurrentSection(anchors.view().labels, lut, section, W, m.pxPerCm, measure11);
+  const labels = labelsOnCurrentSection(anchors.view().labels, lut, ids, W, m.pxPerCm, measure11);
   return { labels, stats, minPixels, mapping: m, lut, section };
 }
+
+test('a frozen frame names the mitral and tricuspid valves and the coronary sinus on the map', () => {
+  // live they are never named: a leaflet covers 9-60 px of the map and the A2C coronary sinus about 72 px, under the
+  // 254 px floor, and a lower floor live made the valve names blink
+  const live = baseInput();
+  const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
+  try {
+    for (const [viewId, texts] of [
+      ['plax', ['VM']],
+      ['a4c', ['VM', 'VT']],
+      ['a2c', ['VM', 'SC']],
+    ] as const) {
+      const out = canonicalFrame(core, live, viewId);
+      const { labels } = shownLabels(out, 295, 215);
+      const shown = labels.map((l) => l.text);
+      for (const t of texts) assert.ok(shown.includes(t), `${viewId}: «${t}» named (${shown.join(', ')})`);
+      assert.ok(!shown.some((t) => t.startsWith('VM ')), `${viewId}: one name for the mitral valve`);
+    }
+    // the merged names are the frozen map's only: live keeps one floor and the pill names
+    assert.equal(cutMapLabelFloor(295, 215, false), Math.max(60, 0.004 * 295 * 215));
+    assert.equal(cutMapLabel(Structure.MitralAnterior), 'VM ant');
+    assert.equal(frozenCutMapLabel(Structure.MitralAnterior), 'VM');
+    assert.equal(frozenCutMapLabel(Structure.LvCavity), cutMapLabel(Structure.LvCavity));
+    assert.equal(frozenCutMapLabel(Structure.LvWallLateral), undefined);
+    const ids = frozenLabelIds(
+      Uint8Array.of(Structure.MitralPosterior, Structure.MitralAnnulus, Structure.Chordae, Structure.TricuspidAnnulus, Structure.LvCavity),
+    );
+    assert.deepEqual(
+      [...ids],
+      [Structure.MitralAnterior, Structure.MitralAnterior, Structure.MitralAnterior, Structure.TricuspidValve, Structure.LvCavity],
+    );
+  } finally {
+    core.dispose();
+  }
+});
 
 const CHAMBERS = [Structure.LvCavity, Structure.RvCavity, Structure.LaCavity, Structure.RaCavity];
 /** What a glance at the map should always find named: chambers, outflow tracts, great vessels, septum, apex, effusion. */
@@ -347,8 +392,9 @@ function liveNaming(
       if (r.anchors.wants('rest', frame)) {
         const keep = new Set(r.anchors.view().labels.map((l) => l.id));
         const stats = computeStructureStats(lut, section, r.W);
-        const minPixels = Math.max(60, 0.004 * r.W * r.H);
-        const labels = placeLabels(stats, lut, section, r.W, minPixels, measure11, keep, undefined, cutMapLabelRank);
+        const labels = placeLabels(
+          stats, lut, section, r.W, cutMapLabelFloor(r.W, r.H, false), measure11, keep, undefined, cutMapLabelRank,
+        );
         r.anchors.add('rest', frame, labels, null);
       }
       const view = r.anchors.view();
@@ -392,7 +438,26 @@ test('the effusion is named on the live map of the tamponade case, not only on a
   }
 });
 
-test('the gate names its structure on the map in A5C (LVOT) and at the lateral annulus in A4C (TDI)', () => {
+test('the valves and the coronary sinus stay unnamed on the live map, where a leaflet moves past its name', () => {
+  const sizes = [[295, 215]] as const;
+  const live = baseInput();
+  const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
+  try {
+    for (const [viewId, ids] of [
+      ['a4c', [Structure.MitralAnterior, Structure.TricuspidValve]],
+      ['a2c', [Structure.CoronarySinus]],
+    ] as const)
+      for (const id of ids)
+        for (const r of liveNaming(core, live, viewId, id, sizes)) {
+          assert.ok(r.settled >= 10, `${r.at}: settled for a beat`);
+          assert.equal(r.shown, 0, `${r.at}: structure ${id} named live`);
+        }
+  } finally {
+    core.dispose();
+  }
+});
+
+test('the gate names its structure on the map in A5C (LVOT), at the lateral annulus in A4C and on the A3C inferolateral wall (TDI)', () => {
   const live = baseInput();
   const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
   try {
@@ -413,12 +478,35 @@ test('the gate names its structure on the map in A5C (LVOT) and at the lateral a
       const W = 295,
         H = 215;
       const { labels, mapping } = shownLabels(out, W, H);
-      const marks = beamMarks(mapping, out.acquisition, out.gate, measure11);
+      const marks = beamMarks(mapping, out.acquisition, out.gate, measure11, out);
       assert.equal(marks.tag?.text, text, `${viewId} ${target}`);
       const { x, y } = marks.tag!;
       assert.ok(x > 0 && x < W && y > 0 && y < H, 'on the map');
       assert.ok(labels.length >= 3, 'the structure names are still there');
     }
+    // a TDI gate in the middle of the A3C basal inferolateral segment reads as the image pill on that wall
+    const a3c = canonicalFrame(core, live, 'a3c');
+    const p = a3c.polar;
+    let n = 0,
+      sl = 0,
+      sr = 0;
+    for (let k = 0; k < a3c.segment.length; k++)
+      if (lv16FromCode(a3c.segment[k]!) === 11) {
+        n++;
+        sl += Math.floor(k / p.samples);
+        sr += k % p.samples;
+      }
+    assert.ok(n > 0, 'A3C crosses segment 11');
+    const out = canonicalFrame(core, live, 'a3c', {
+      modality: 'tdi',
+      spectral: spectralDefaultsFor('tdi'),
+      cursorThetaRad: ((sl / n + 0.5) / p.lines - 0.5) * p.sectorRad,
+      gateDepthCm: ((sr / n + 0.5) / p.samples) * p.depthCm,
+    });
+    assert.ok(out.gate && out.acquisition, 'A3C: the frame carries its gate and acquisition');
+    const { mapping } = shownLabels(out, 295, 215);
+    assert.equal(beamMarks(mapping, out.acquisition, out.gate, measure11, out).tag?.text, 'P. inferolat');
+    assert.equal(beamMarks(mapping, out.acquisition, out.gate, measure11).tag?.text, 'P. inf', 'without the channel');
   } finally {
     core.dispose();
   }
