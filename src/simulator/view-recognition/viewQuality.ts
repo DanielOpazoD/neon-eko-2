@@ -22,6 +22,7 @@ import {
   type WindowId,
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
+import { apexForeshortened } from '@/simulator/windows/viewDefinitions';
 import type { AcquisitionSettings, ImagingModality, PolarFrame } from '@/simulator/renderer/types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
@@ -671,7 +672,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
     hints.push(`Faltan referencias: ${names.join(', ')}.`);
   }
-  if (view.window === 'apical' && (a.foreshorteningDeg ?? 0) > 15)
+  if (apexForeshortened(window, a.foreshorteningDeg ?? 0))
     hints.push(
       'El ápex está acortado: desplaza la sonda un espacio más abajo/lateral y angula hacia la base para alargar el VI.',
     );

@@ -349,3 +349,79 @@ describe('Causal explanation of the gain, with the transmit power (decision 361)
     }
   });
 });
+
+describe('Apical foreshortening: one rule for the hint, the cause and the «acort.» label', () => {
+  /** A recognised view whose only reading is `foreshorteningDeg`, the angle each window stores there. */
+  function reading(window: ViewAnalysis['window'], bestViewId: string, deg: number): ViewAnalysis {
+    return {
+      ...gainFailing({}),
+      window,
+      bestViewId,
+      components: { plane: 1, landmarks: 1, geometry: 1, centering: 1, depth: 1, gain: 1, artifacts: 1 },
+      foreshorteningDeg: deg,
+    };
+  }
+  /** The guidance panel's header line («ventana: … · acort. N°») for an analysis. */
+  function header(v: ViewAnalysis): string {
+    const sim = useSimStore.getInitialState();
+    let html = '';
+    staged(useSimStore, { mode: 'sandbox', ui: { ...sim.ui, showHints: true } }, () =>
+      staged(useHudStore, { hud: { view: v, frozen: false } as unknown as SimOutput }, () => {
+        html = renderToStaticMarkup(createElement(GuidancePanel));
+      }),
+    );
+    return /ventana: [^<]*/.exec(html)?.[0] ?? '';
+  }
+  const named = (v: ViewAnalysis) => explainAnalysis(v, settings()).some((c) => c.code === 'foreshortening');
+
+  it('names it only in the apical window past 15°: not for short-axis obliquity, nor the A5C preset’s 10–12°', () => {
+    // the PSAX-MV preset sits 21–26° off the short axis by design: that obliquity is no apex foreshortening
+    for (const [window, id, deg, expected] of [
+      ['parasternal', 'psax-mv', 24, false],
+      ['parasternal', 'plax', 20, false],
+      ['subcostal', 'subcostal-ivc', 30, false],
+      ['suprasternal', 'suprasternal-arch', 30, false],
+      ['apical', 'a5c', 12, false],
+      ['apical', 'rv-focused', 11, false],
+      ['apical', 'a4c', 12, false],
+      ['apical', 'a4c', 24, true],
+      ['apical', 'a2c', 16, true],
+    ] as const) {
+      const v = reading(window, id, deg);
+      assert.equal(named(v), expected, `${id} at ${deg}°`);
+      assert.equal(header(v).includes('acort.'), expected, `${id} at ${deg}°: ${header(v)}`);
+    }
+    assert.match(header(reading('apical', 'a4c', 24)), /ventana: apical · acort\. 24°/);
+  });
+
+  it('in the simulator, the PSAX-MV preset is not told its apex is foreshortened, and an A4C two centimetres high is', () => {
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const core = new SimulatorCore(loadCaseById('aortic-stenosis-severe'), inp);
+    try {
+      const look = (viewId: string, dv: number) => {
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.equal(res?.kind, 'canonicalControl');
+        const preset = (res as { control: typeof inp.probe }).control;
+        core.setInput({ ...inp, probe: { ...preset, v: preset.v + dv } });
+        for (let i = 0; i < 6; i++) core.step(0.05);
+        const v = core.lastView!;
+        return {
+          v,
+          cause: named(v),
+          hint: v.hints.some((h) => h.startsWith('El ápex está acortado')),
+          label: header(v).includes('acort.'),
+        };
+      };
+      const psax = look('psax-mv', 0);
+      assert.equal(psax.v.bestViewId, 'psax-mv');
+      assert.ok(psax.v.foreshorteningDeg > 15, `short-axis obliquity ${psax.v.foreshorteningDeg}`);
+      assert.deepEqual([psax.cause, psax.hint, psax.label], [false, false, false]);
+      const high = look('a4c', 2);
+      assert.equal(high.v.window, 'apical');
+      assert.ok(high.v.foreshorteningDeg > 15, `foreshortening ${high.v.foreshorteningDeg}`);
+      assert.deepEqual([high.cause, high.hint, high.label], [true, true, true]);
+    } finally {
+      core.dispose();
+    }
+  });
+});

@@ -4,6 +4,8 @@ import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 // the modality table is a leaf (types only behind it) that the console UI already loads
 import { isSpectralModality } from '@/simulator/renderer/modality';
+// the view definitions are data the UI already loads (audit B7)
+import { apexForeshortened } from '@/simulator/windows/viewDefinitions';
 
 /**
  * Causal explanations (spec 91): every hint the tutor gives is tied to a physical cause and the effect
@@ -37,7 +39,7 @@ export function explainAnalysis(
         'Rota o abanica la sonda siguiendo la sugerencia hasta que las referencias de la vista queden en el plano.',
     });
   }
-  if (v.foreshorteningDeg > 10) {
+  if (apexForeshortened(v.window, v.foreshorteningDeg)) {
     out.push({
       code: 'foreshortening',
       cause: `El haz no atraviesa el ápex verdadero (acortamiento ${v.foreshorteningDeg.toFixed(0)}°).`,

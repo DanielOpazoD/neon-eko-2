@@ -503,6 +503,18 @@ export function getViewTarget(id: string): ViewTarget {
 }
 
 /**
+ * Whether an analysis reads an apical foreshortening worth naming. The hint, the tutor's cause and the panel's «acort.»
+ * label all ask this, so they appear together. `foreshorteningDeg` holds another angle outside the apical window
+ * (short-axis obliquity, the PLAX, IVC and arch axes): the PSAX-MV preset, 21–26° off the short axis by design, was
+ * told its apex was foreshortened and that Simpson underestimates. 15° is the hint's threshold. The cause's 10° fired at
+ * the A5C (10–12°) and RV-focused (up to 11°) presets and at the normal A4C and A2C presets in inspiration (11.6° and
+ * 13.3°), while a probe 2 cm above the A4C window reads 23–26°.
+ */
+export function apexForeshortened(window: WindowId | 'none', foreshorteningDeg: number): boolean {
+  return window === 'apical' && foreshorteningDeg > 15;
+}
+
+/**
  * Skin point lying on the canonical plane, closest to a preferred skin location (max 2.5 cm away).
  * Apical views prefer the skin projection of the LV apex; parasternal views prefer the intercostal
  * space of the window definition. This is how a sonographer "finds" the plane: slide a little.
