@@ -93,12 +93,10 @@ describe('HUD dynamic range on a frozen image', () => {
     }) as unknown as SimOutput;
   const render = () => renderToStaticMarkup(createElement(ImageHud));
 
-  it('prints the range a frozen 2D or colour frame is re-displayed at, and a strip its acquired one', () => {
+  it('prints the range a frozen frame is re-displayed at, over a strip as well', () => {
     staged(useSimStore, { settings: { ...sim.settings, dynamicRangeDb: 50 } }, () => {
-      for (const m of ['2d', 'color'] as const)
+      for (const m of ['2d', 'color', 'm-mode', 'pw'] as const)
         staged(useHudStore, { hud: frozenHud(m) }, () => assert.match(render(), /DR 50/, m));
-      for (const m of ['m-mode', 'pw'] as const)
-        staged(useHudStore, { hud: frozenHud(m) }, () => assert.match(render(), /DR 70/, m));
     });
   });
 });

@@ -23,6 +23,7 @@ import { MODALITIES } from '@/simulator/renderer/modality';
 import {
   applyConsole,
   createConsoleState,
+  frozenGreyRemap,
   NO_ARTIFACTS,
 } from '@/simulator/renderer/postprocess/consolePipeline';
 import {
@@ -31,6 +32,7 @@ import {
 } from '@/simulator/renderer/postprocess/tintMap';
 import type { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import type {
+  AcquisitionSettings,
   PolarFrame,
   PolarFrameSpec,
   Scene,
@@ -109,6 +111,8 @@ function spectralCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibratio
   return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 })}|${eff.scaleMps}|${eff.baselineShiftMps}`;
 }
 
+const NO_GREY_REMAP = { key: 'none', lut: null } as const;
+
 /**
  * The strip machinery of the simulator: spectral (PW/CW/TDI) and M-mode/colour-M-mode columns, their displayed
  * image and the gate/auto-trace read-outs over them. Columns are written at their own instants (decision 115);
@@ -161,6 +165,13 @@ export class StripEngine {
   private mmodeGrey = new Uint8ClampedArray(0);
   private mmodeFrame: PolarFrame | null = null;
   private mmodeConsole = createConsoleState(0);
+  /**
+   * The console settings the newest M-mode column was written at: a frozen strip is re-displayed from them at the grey
+   * settings now (`mmodeGreyRemap`). A live gain, range, map or TGC change does not restart the strip (stripAcquisitionKey),
+   * so older columns may have another; the newest is the one the user last set and looked at.
+   */
+  private mmodeGreyAcq: AcquisitionSettings | null = null;
+  private mmodeGreyLut: { cacheKey: string; key: string; lut: Uint8Array | null } | null = null;
   /** The strip as displayed (RGBA, strip rows × columns), repainted one column at a time; its layout key. */
   private stripRgba: Uint8ClampedArray | null = null;
   private stripRgbaKey = '';
@@ -206,6 +217,8 @@ export class StripEngine {
     this.stripKind = null;
     this.lastColumn = null;
     this.acquired = null;
+    this.mmodeGreyAcq = null;
+    this.mmodeGreyLut = null;
     this.spectralRgba = null;
     this.spectralRgbaKey = '';
     this.spectralCache.reset();
@@ -640,6 +653,7 @@ export class StripEngine {
     const strip = this.stripMmode!;
     const grey = this.mmodeGrey;
     for (let s = 0; s < S; s++) strip[s * cols + col] = grey[s]!;
+    this.mmodeGreyAcq = inp.settings;
     const effColor = this.acquired ? effectiveColorSettings(this.acquired) : inp.color;
     // the colour from the nearer of the two traced lines, through the full 8-pulse Kasai estimator
     if (this.stripCmm)
@@ -727,6 +741,30 @@ export class StripEngine {
     );
   }
 
+  /**
+   * The LUT re-displaying the frozen M-mode strip at the grey settings `now` (`frozenGreyRemap` on the line's samples), and
+   * its key for the strip layout; 'none' and null live or when nothing changed. Kept here: the remap's own one-entry
+   * cache would be evicted by the sector's at each frozen composite. Against the strip acquired live at the new setting
+   * (PLAX, high tier, same noise) the remapped one reads within a mean 0.34 grey at +12 dB (43.6 unremapped), 0.29 at
+   * −12 dB (35.0), 0.50 at DR 50 (12.4) and 0.24 with a TGC curve (15.3), ≤ 1.3 % of the cells more than 3 grey off;
+   * on screen (PLAX, medium, 480×400) the strip mean at +12 dB reads 121.1 against 121.2 live (78.8 unremapped).
+   */
+  private mmodeGreyRemap(now: AcquisitionSettings | undefined): { key: string; lut: Uint8Array | null } {
+    const acq = this.mmodeGreyAcq;
+    const frame = this.mmodeFrame;
+    if (!now || !acq || !frame) return NO_GREY_REMAP;
+    const sig = (s: AcquisitionSettings) => `${s.gainDb}|${s.dynamicRangeDb}|${s.grayMap}|${s.tgcDb.join(',')}`;
+    const { samples, depthCm, focusCm } = frame.spec;
+    const acqKey = `${sig(acq)}|${acq.frequencyMHz}|${acq.depthCompensationDbPerCmMHz}`;
+    const cacheKey = `${acqKey}>${sig(now)}|${samples}|${depthCm}|${focusCm}`;
+    if (this.mmodeGreyLut?.cacheKey !== cacheKey) {
+      const lut = frozenGreyRemap(acq, now, frame.spec);
+      this.mmodeGreyLut = { cacheKey, key: lut ? cacheKey : 'none', lut };
+    }
+    return this.mmodeGreyLut;
+  }
+
+  /** `frozenNow`: the console settings now, given only over a frozen strip, whose M-mode grey is re-displayed at them. */
   drawStrip(
     rgba: Uint8ClampedArray,
     W: number,
@@ -735,6 +773,7 @@ export class StripEngine {
     tintMap?: TintMapId,
     liveColor?: ColorSettings,
     liveSpectral?: SpectralSettings,
+    frozenNow?: AcquisitionSettings,
   ): StripInfo {
     const acquired = this.acquired;
     this.displayCols = W;
@@ -760,7 +799,8 @@ export class StripEngine {
       const cmmLayout = this.stripCmm
         ? `|${displayColor.palette ?? 'vivid'}|${displayColor.showVariance ? 1 : 0}|${displayColor.baselineShiftMps}`
         : '';
-      const layout = `${cols}x${h}|${this.mmodeSamples}|${stripTint ?? 'gray'}${cmmLayout}`;
+      const grey = this.mmodeGreyRemap(frozenNow);
+      const layout = `${cols}x${h}|${this.mmodeSamples}|${stripTint ?? 'gray'}${cmmLayout}|${grey.key}`;
       if (this.stripRgbaKey !== layout || !this.stripRgba) {
         this.stripRgba = new Uint8ClampedArray(cols * h * 4);
         this.rowMap = buildRowMap(h, this.mmodeSamples);
@@ -778,6 +818,8 @@ export class StripEngine {
             displayColor,
             this.stripCmmVar,
             this.stripCmmPow,
+            // the columns not yet written stay black: a black byte reads 22 at +12 dB
+            c < this.stripHead ? grey.lut : null,
           );
         }
       }

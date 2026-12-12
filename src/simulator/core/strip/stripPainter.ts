@@ -24,7 +24,11 @@ import {
 } from '@/simulator/renderer/postprocess/tintMap';
 import type { RowMap } from '../mmodeStrip';
 
-/** Paint one column of the displayed M-mode (and optional Colour M-mode) strip RGBA buffer. */
+/**
+ * Paint one column of the displayed M-mode (and optional Colour M-mode) strip RGBA buffer. A frozen strip passes `grey`,
+ * a `frozenGreyRemap` LUT over the line's samples (by byte, or by sample × 256 + byte): each stored byte is re-displayed
+ * at the console's grey settings now before the row taps, and the stored strip stays as acquired.
+ */
 export function paintMmodeStripColumn(
   col: number,
   img: Uint8ClampedArray,
@@ -37,8 +41,10 @@ export function paintMmodeStripColumn(
   color: ColorSettings | undefined,
   cmmVar?: Float32Array | null,
   cmmPow?: Float32Array | null,
+  grey?: Uint8Array | null,
 ): void {
   if (map.samples !== samples) return;
+  const byByte = grey?.length === 256;
   const { rows, taps, first, weights } = map;
   const rgbGray: [number, number, number] = [0, 0, 0];
   const customTint = tint && tint !== 'gray' && tint !== 'neutral-gray';
@@ -47,7 +53,9 @@ export function paintMmodeStripColumn(
     const i0 = first[y]!;
     for (let k = 0; k < taps; k++) {
       const w = weights[y * taps + k]!;
-      if (w > 0 && i0 + k < samples) g += w * strip[(i0 + k) * cols + col]!;
+      if (!(w > 0 && i0 + k < samples)) continue;
+      const b = strip[(i0 + k) * cols + col]!;
+      g += w * (grey ? grey[byByte ? b : (i0 + k) * 256 + b]! : b);
     }
     const o = (y * cols + col) * 4;
     if (customTint) {

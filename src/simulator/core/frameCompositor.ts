@@ -15,7 +15,6 @@ import {
 } from '@/simulator/renderer/scanConvert';
 import { frozenGreyRemap, remapGrey } from '@/simulator/renderer/postprocess/consolePipeline';
 import type {
-  AcquisitionSettings,
   PolarFrame,
   PolarFrameSpec,
   TintMapId,
@@ -92,12 +91,13 @@ export class FrameCompositor {
    * The sector above a spectral strip, scan-converted once per 2D frame. The sweep moves at 30 Hz while PW, CW and TDI
    * keep a quarter of the 2D frame rate (17 Hz), and each tick converted the same frame again: 0.77 of the 1.11 ms of a
    * PW composite at 1024×820. A new frame, LUT (size, zoom, inversion) or tint map converts it again. M-mode keeps the
-   * full 2D rate, a new frame nearly every tick, and converts directly.
+   * full 2D rate, a new frame nearly every tick, and converts directly. Frozen, a new grey re-display converts it again.
    */
   private stripSector: {
     frameId: number;
     lut: ScanLut;
     tintMap: TintMapId | undefined;
+    greyLut: Uint8Array | null;
     rgba: Uint8ClampedArray;
   } | null = null;
   /** The frozen 2D frame's grey bytes re-displayed at the console's grey settings now (`frozenGrey`). */
@@ -133,30 +133,33 @@ export class FrameCompositor {
    * A frozen 2D or colour frame's grey at the gain, dynamic range, grey map and TGC set now, as a raw-data scanner
    * re-displays a frozen loop: the ImageTab sliders act on the image under review instead of only on the image after
    * the unfreeze. Into a scratch buffer: the cine keeps the bytes as acquired for the measurements, the auto-tools and
-   * the measurement thumbnails, as with the frozen Doppler gain, and the gain advice speaks of the acquisition. A strip's
-   * sector is not remapped: its M-mode trace would keep the acquired grey beside it.
+   * the measurement thumbnails, as with the frozen Doppler gain, and the gain advice speaks of the acquisition. The
+   * sector above a strip is remapped as well, and a frozen M-mode trace with it (`StripEngine.drawStrip`).
    */
-  private frozenGrey(cf: CineFrame, settings: AcquisitionSettings): Uint8ClampedArray {
-    const lut = frozenGreyRemap(cf.acquisition.settings, settings, cf.spec);
-    if (!lut) return cf.display;
+  private frozenGrey(cf: CineFrame, lut: Uint8Array): Uint8ClampedArray {
     if (this.regrey?.length !== cf.display.length) this.regrey = new Uint8ClampedArray(cf.display.length);
     remapGrey(cf.display, lut, cf.spec.samples, this.regrey);
     return this.regrey;
   }
 
-  /** The sector of frame `frameId` above a spectral strip, converted only when the frame, LUT or tint map changed. */
+  /**
+   * The sector of frame `frameId` above a spectral strip, converted only when the frame, LUT, tint map or frozen grey
+   * re-display (`greyLut`, null as acquired) changed.
+   */
   private sectorAboveStrip(
     display: Uint8ClampedArray,
     frameId: number,
     lut: ScanLut,
     tintMap: TintMapId | undefined,
+    greyLut: Uint8Array | null,
     bytes: number,
   ): Uint8ClampedArray {
     const s = this.stripSector;
-    if (s && s.frameId === frameId && s.lut === lut && s.tintMap === tintMap) return s.rgba;
+    if (s && s.frameId === frameId && s.lut === lut && s.tintMap === tintMap && s.greyLut === greyLut)
+      return s.rgba;
     const rgba = s && s.rgba.length === bytes ? s.rgba : new Uint8ClampedArray(bytes);
     scanConvertLut(display, lut, rgba, tintMap);
-    this.stripSector = { frameId, lut, tintMap, rgba };
+    this.stripSector = { frameId, lut, tintMap, greyLut, rgba };
     return rgba;
   }
 
@@ -171,8 +174,9 @@ export class FrameCompositor {
         : inp.color;
     const isStrip = isStripModality(modality);
     const sectorH = isStrip ? Math.round(H * 0.42) : H;
-    const display =
-      frozen && cf && !isStrip ? this.frozenGrey(cf, inp.settings) : cf ? cf.display : ctx.display;
+    const greyLut =
+      frozen && cf ? frozenGreyRemap(cf.acquisition.settings, inp.settings, cf.spec) : null;
+    const display = cf && greyLut ? this.frozenGrey(cf, greyLut) : cf ? cf.display : ctx.display;
     const fspec = cf ? cf.spec : spec;
     const frameId = cf ? cf.frameId : ctx.frameId;
     if (!display) return null;
@@ -230,7 +234,9 @@ export class FrameCompositor {
     if (!bitmap) {
       const sectorRgba = new Uint8ClampedArray(buffer, 0, W * sectorH * 4);
       if (isSpectralModality(modality) && !(colorVel && colorVar))
-        sectorRgba.set(this.sectorAboveStrip(display, frameId, this.lut, tintMap, sectorRgba.length));
+        sectorRgba.set(
+          this.sectorAboveStrip(display, frameId, this.lut, tintMap, greyLut, sectorRgba.length),
+        );
       else scanConvertLut(display, this.lut, sectorRgba, tintMap);
       if (colorVel && colorVar) {
         const tOv = performance.now();
@@ -256,7 +262,16 @@ export class FrameCompositor {
       kind: null,
     };
     if (isStrip && (!cf || cf.acquisition.stripAcquisitionId === ctx.strips.historyId))
-      strip = ctx.strips.drawStrip(rgba, W, H, sectorH, tintMap, inp.color, inp.spectral);
+      strip = ctx.strips.drawStrip(
+        rgba,
+        W,
+        H,
+        sectorH,
+        tintMap,
+        inp.color,
+        inp.spectral,
+        frozen ? inp.settings : undefined,
+      );
 
     const view = cf ? cf.analysis : ctx.lastAnalysis;
     const c = ctx.clockCurrent;
