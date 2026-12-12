@@ -106,7 +106,7 @@ export function resolveFrozenColorSettings(
 /**
  * Strip history acquisition key: only controls that change the acquired strip signal reset the
  * strip buffer. Modality-irrelevant and pure-presentation controls (`palette`, `showVariance`,
- * `spectral.reject`, `spectral.gainDb`) do not wipe strip history. The spectral gain is applied when the
+ * `spectral.reject`, `spectral.gainDb`, the colour M-mode baseline and invert) do not wipe strip history. The spectral gain is applied when the
  * strip is painted, as on a raw-data scanner: a 2 dB step used to erase the strip, which took 2 s to refill at 50 mm/s.
  */
 export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm'>): string {
@@ -116,7 +116,10 @@ export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' 
     const c = inp.color;
     // the transmit power sets the colour line's echo against the noise, as the spectral Doppler power below
     const power = inp.settings.powerDb ? `|power${inp.settings.powerDb}` : '';
-    return `${base}|${c.scaleMps}|${c.baselineShiftMps}|${c.invert ? 1 : 0}|${c.wallFilterMps}|${c.gainDb}${power}`;
+    // the baseline and invert are re-wrapped and flipped when the strip is painted (resolveFrozenColorSettings), and new
+    // columns keep the acquired convention: a step repaints the strip, as a raw-data scanner does, so the Vp front can be
+    // compared before and after it. A baseline step used to wipe the whole strip (175 coloured columns → 0)
+    return `${base}|${c.scaleMps}|${c.wallFilterMps}|${c.gainDb}${power}`;
   }
   const sp = inp.spectral;
   return `${base}|${inp.gateDepthCm}|${sp.scaleMps}|${sp.baselineShiftMps}|${sp.invert ? 1 : 0}|${sp.wallFilterMps}|${sp.gateLengthCm}|${inp.modality === 'pw' && sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}`;

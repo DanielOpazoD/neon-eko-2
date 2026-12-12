@@ -180,6 +180,18 @@ test('stripAcquisitionKey isolates modality-relevant controls and CMM presentati
     stripAcquisitionKey(cmmPresentationChanged),
     'changing CMM palette or showVariance must repaint without resetting CMM strip history',
   );
+
+  // the colour M-mode baseline and invert are applied when the strip is painted: a step keeps the strip and still reaches the worker
+  for (const patch of [{ baselineShiftMps: -0.2 }, { invert: true }]) {
+    const changed = makeInput({ modality: 'cmm', color: { ...DEFAULT_COLOR, ...patch } });
+    assert.equal(stripAcquisitionKey(cmm), stripAcquisitionKey(changed), `${JSON.stringify(patch)} reset the CMM strip`);
+    assert.notEqual(simInputKey(cmm), simInputKey(changed), `${JSON.stringify(patch)} must still reach the worker`);
+  }
+  // the scale, wall filter and gain change the acquired colour: they still restart it
+  for (const patch of [{ scaleMps: 0.4 }, { wallFilterMps: 0.1 }, { gainDb: 6 }]) {
+    const changed = makeInput({ modality: 'cmm', color: { ...DEFAULT_COLOR, ...patch } });
+    assert.notEqual(stripAcquisitionKey(cmm), stripAcquisitionKey(changed), `${JSON.stringify(patch)} kept the CMM strip`);
+  }
 });
 
 test('simInputKey detects every field change deterministically without JSON.stringify', () => {
