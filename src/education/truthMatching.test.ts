@@ -181,6 +181,11 @@ describe('matching measurements with the model truth', () => {
     assert.equal(aggregateProtocolMeasurement(pair.slice(0, 1), 'mitral-e')!.respiratoryVariationPct, undefined);
     const normal = deriveCalculations(beats([0.80, 0.674], 'free-breathing')).find((d) => d.id === 'mitral-e-variation');
     assert.equal(normal?.value, '16 %');
+    // the pulmonary venous D follows E with each breath, so it is read at end-expiration too; held, it averages
+    const pvD = (values: number[], respiration: string) =>
+      beats(values, respiration).map((m) => ({ ...m, measurementId: 'pv-d' }));
+    assert.equal(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'free-breathing'), 'pv-d')!.value, 0.54);
+    assert.ok(Math.abs(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'expiration'), 'pv-d')!.value - 0.45) < 1e-9);
   });
 
   it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {

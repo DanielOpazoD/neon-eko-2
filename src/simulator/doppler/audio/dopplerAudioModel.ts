@@ -350,7 +350,8 @@ function reducedPowerFrame(
     // the full-power column as the calibrated sound reads it: occupancy, aliasing, compression and the flow's bands
     if (full[b]! > fullFloor) {
       const excess = (full[b]! - fullFloor) / Math.max(1e-4, 1 - fullFloor);
-      const p = excess * excess;
+      // a non-echo bin is hiss, counted at HISS_POWER as the full-power path counts it, so the two paths meet at 1
+      const p = excess * excess * (isEcho[b] ? 1 : HISS_POWER);
       fullTotal += p;
       fullActive++;
       if (edge) fullEdge += p;
