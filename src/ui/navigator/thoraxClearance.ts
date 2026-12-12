@@ -8,6 +8,9 @@ import {
   ribDepth,
   ribIndexAt,
   skinZ,
+  STERNUM_BOTTOM_Y_CM,
+  STERNUM_HALF_WIDTH_CM,
+  STERNUM_TOP_Y_CM,
   type ThoraxModel,
 } from '@/simulator/anatomy/thoraxModel';
 import type { Vec3 } from '@/core/vec3';
@@ -302,9 +305,11 @@ export function navigatorRibClearanceCm(
 /**
  * The intercostal space under the probe at skin point (`u`, `v`), as the guidance names it («3.º EIC»): the rib above
  * it is the one the image shadows (`ribIndexAt`), so the tag turns over where the probe crosses a drawn rib. Null above
- * the 1st space and below the 6th (subcostal, suprasternal), where no space is named.
+ * the 1st space and below the 6th (subcostal, suprasternal), where no space is named. Over the sternum it says so: the
+ * PLAX slid onto it (u 0.5-1.4) reads 80-100 % shadow and scores 23-25, and the tag named the 3rd space there.
  */
 export function intercostalLabel(t: ThoraxModel, u: number, v: number): string | null {
+  if (Math.abs(u) < STERNUM_HALF_WIDTH_CM && v > STERNUM_BOTTOM_Y_CM && v < STERNUM_TOP_Y_CM) return 'esternón';
   const k = Math.floor(ribIndexAt(t, u, v));
   return k >= 1 && k <= 6 ? `${k}.º EIC` : null;
 }

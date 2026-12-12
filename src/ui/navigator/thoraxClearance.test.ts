@@ -203,6 +203,9 @@ describe('3D navigator ribs drawn where the image has them', () => {
         assert.equal(at(view), null, `${id} ${view}`);
       }
       if (id === 'normal-excellent-window') assert.equal(at('plax'), '3.º EIC');
+      // the PLAX slid onto the sternum, where the image is all shadow, is not named as a space
+      const plax = canonicalControl(getViewTarget('plax'), heart, t);
+      assert.equal(intercostalLabel(t, 0.5, plax.v), 'esternón', `${id} plax on the sternum`);
       // the papillary and mitral short axes stay in the PLAX space, even where the long axis climbs for a dilated root; the
       // great-vessel level climbs one space so that its cut stands perpendicular to the root
       assert.equal(at('psax-pm'), '3.º EIC', `${id} psax-pm`);
