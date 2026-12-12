@@ -850,7 +850,8 @@ function poseError(
  * view). Tilt turns the beam about the marker axis, so it never sweeps toward the marker (2.2 % at most over 220
  * trials): «hacia el marcador/arriba» named a direction that does not exist, and from PLAX, where +tilt sweeps toward
  * the feet, «arriba» was the wrong way in 22 of them (PLAX and A3C 10 each, the arch 2). The word is the sign of the
- * measured sweep of the beam axis along the axis each view sweeps across, which carries 0.67-1.00 of it from the presets of the 10 cases and ±12° off them:
+ * measured sweep of the beam axis along the axis each view sweeps across, which carries 0.67-1.00 of it from the left-lateral
+ * expiratory presets of the 10 cases (0.36 and up off the short-axis presets in supine or inspiration):
  * short axes base or apex; A4C, A5C, RV-focused and SC4C anterior or posterior; A2C and A3C septum or lateral wall;
  * PLAX right hip (RV inflow) or left shoulder (RV outflow). Elsewhere, the torso's dominant axis: patient right or left
  * for the cava and the arch.
@@ -879,7 +880,11 @@ function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxMode
         ? [H(1, 0, 0), 'la pared lateral', 'el septo']
         : null;
   if (axis) {
-    const word = named(axis[0], 0.5, axis[1], axis[2]) ?? named(hip, 0.85, 'la cadera derecha', 'el hombro izquierdo');
+    // the short axes keep their word down to 0.35: off the PSAX-AV preset in supine or in inspiration the base-apex axis
+    // carries 0.36-0.44 of a ±12° sweep, and the same key read «los pies» there and «el ápex» a step away
+    const own = named(axis[0], view.id.startsWith('psax') ? 0.35 : 0.5, axis[1], axis[2]);
+    // the PLAX words only from the parasternal window, where that sweep is made
+    const word = own ?? (view.window === 'parasternal' ? named(hip, 0.85, 'la cadera derecha', 'el hombro izquierdo') : null);
     if (word) return word;
   }
   const axes: [number, string, string][] = [
