@@ -183,7 +183,7 @@ function LayerMenuContent({
       {layer('Vasos', 'navVessels', 'Aorta, pulmonar y cavas')}
       <MenuCap>Corte</MenuCap>
       {layer('Corte de frente', 'navSplit', 'Plano ecográfico visto de frente')}
-      {layer('Etiquetas del corte', 'navLabels', 'Nombres de cámaras y válvulas')}
+      {layer('Etiquetas del corte', 'navLabels', 'Cámaras y vasos; válvulas en imagen congelada')}
       {layer('Ventanas', 'navWindows', 'Ventanas acústicas y borde pulmonar')}
       {layer('Ejes', 'navAxes', 'Haz, elevación y lateral')}
       {layer('Cortar corazón', 'navCut', 'Seccionar el corazón por el plano')}

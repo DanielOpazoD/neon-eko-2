@@ -422,6 +422,61 @@ export function cutMapLabel(id: Structure): string | undefined {
   return UNNAMED_ON_MAP.has(id) ? undefined : IMAGE_ANATOMY_LABELS[id];
 }
 
+/**
+ * The small landmarks the cut map names on a frozen or cine frame only, under one name each: the mitral leaflets,
+ * annulus and chords as «VM», the tricuspid leaflets and annulus as «VT», and the coronary sinus «SC». On the map a
+ * leaflet covers 9-60 px and the A2C coronary sinus about 72 px, under the 254 px floor at 295 × 215, so none was ever
+ * named; a lower floor live made the valve names toggle 17 times over 15 case-views, as the leaflets move further
+ * than a label's hold radius. A frozen frame does not move. Kept separate, the PLAX mitral leaflets were named in 20%
+ * of frozen frames; merged, 90%. The hover line still names each part.
+ */
+const FROZEN_LANDMARK_OF: Partial<Record<Structure, Structure>> = {
+  [Structure.MitralAnterior]: Structure.MitralAnterior,
+  [Structure.MitralPosterior]: Structure.MitralAnterior,
+  [Structure.MitralAnnulus]: Structure.MitralAnterior,
+  [Structure.Chordae]: Structure.MitralAnterior,
+  [Structure.TricuspidValve]: Structure.TricuspidValve,
+  [Structure.TricuspidAnnulus]: Structure.TricuspidValve,
+  [Structure.CoronarySinus]: Structure.CoronarySinus,
+};
+const FROZEN_LANDMARK_LABEL: Partial<Record<Structure, string>> = {
+  [Structure.MitralAnterior]: 'VM',
+  [Structure.TricuspidValve]: 'VT',
+  [Structure.CoronarySinus]: 'SC',
+};
+
+/** The name the cut map writes over a structure of `frozenLabelIds` on a frozen frame. */
+export function frozenCutMapLabel(id: Structure): string | undefined {
+  return FROZEN_LANDMARK_LABEL[id] ?? cutMapLabel(id);
+}
+
+/** The ids the frozen map names its regions on: `section` with each landmark part under its landmark. Reuses `out`. */
+export function frozenLabelIds(section: Uint8Array, out?: Uint8Array): Uint8Array {
+  const ids = out && out.length === section.length ? out : new Uint8Array(section.length);
+  for (let k = 0; k < section.length; k++) {
+    const s = section[k]!;
+    ids[k] = FROZEN_LANDMARK_OF[s as Structure] ?? s;
+  }
+  return ids;
+}
+
+/**
+ * The area (map pixels) a region needs to be named on a `width × height` map: 0.4% of the map, at least 60 px; on a
+ * frozen frame the landmarks of `frozenLabelIds` need 0.04% (25 px at 295 × 215), at least 15 px. Frozen PLAX, A4C,
+ * A2C (10 cases, 10 frames of a beat each, 295 × 215): «VM» named 0 -> 90-98% of frames, «VT» in A4C 0 -> 84%, «SC»
+ * in A2C 0 -> 100%; the chambers, vessels and septum named as before (97.6%), 7.1 -> 8.2 names a frame.
+ */
+export function cutMapLabelFloor(
+  width: number,
+  height: number,
+  frozen: boolean,
+): number | ((id: number) => number) {
+  const floor = Math.max(60, 0.004 * width * height);
+  if (!frozen) return floor;
+  const landmark = Math.max(15, 0.0004 * width * height);
+  return (id) => (FROZEN_LANDMARK_LABEL[id as Structure] !== undefined ? landmark : floor);
+}
+
 export interface CutMapLabel {
   id: Structure;
   text: string;
@@ -474,22 +529,24 @@ export interface MapBox {
  * along the diagonals) before giving up. Regions labelled last time keep their label down to half the size threshold,
  * so a wall that breathes around the threshold does not blink. `ids` is the per-sample id the regions were counted on
  * (the structure map, or the LV segments of `segmentMap.ts`) and `labelOf` names an id (`cutMapLabel` by default).
+ * `minPixels` is one threshold for every region, or one per id (`cutMapLabelFloor`).
  */
 export function placeLabels(
   stats: RegionStat[],
   lut: Int32Array,
   ids: Uint8Array,
   width: number,
-  minPixels: number,
+  minPixels: number | ((id: number) => number),
   measure: (text: string) => { w: number; h: number },
   keep: ReadonlySet<number> = new Set(),
   labelOf: (id: Structure) => string | undefined = cutMapLabel,
   rank?: (id: Structure) => number,
   obstacles: readonly MapBox[] = [],
 ): CutMapLabel[] {
+  const floor = typeof minPixels === 'number' ? () => minPixels : minPixels;
   const wanted = stats
     .filter(
-      (s) => s.count >= (keep.has(s.id) ? minPixels / 2 : minPixels) && labelOf(s.id) !== undefined,
+      (s) => s.count >= (keep.has(s.id) ? floor(s.id) / 2 : floor(s.id)) && labelOf(s.id) !== undefined,
     )
     .sort((a, b) => (rank ? rank(a.id) - rank(b.id) : 0) || b.count - a.count);
   if (!wanted.length) return [];

@@ -18,9 +18,12 @@ import {
   computeStructureStats,
   CUT_AIR_SHADOW,
   cutMapHoverText,
+  cutMapLabelFloor,
   cutMapLabelRank,
   CutMapPainter,
   depthRuler,
+  frozenCutMapLabel,
+  frozenLabelIds,
   labelObstacles,
   labelsClearOf,
   labelsOnCurrentSection,
@@ -134,6 +137,17 @@ export function CutMapView() {
       }
       return section;
     };
+    // the ids the names are placed on: on a frozen frame the valve parts under one landmark (`frozenLabelIds`)
+    let labelIdsBuf: Uint8Array | undefined;
+    let labelIdsOf: SimOutput | null = null;
+    const labelIdsNow = (out: SimOutput): Uint8Array => {
+      if (!out.frozen) return structuresNow(out);
+      if (out !== labelIdsOf || !labelIdsBuf) {
+        labelIdsBuf = frozenLabelIds(structuresNow(out), labelIdsBuf);
+        labelIdsOf = out;
+      }
+      return labelIdsBuf;
+    };
     // the samples behind a rib, the sternum or the spine, dimmed on the map as the image darkens them
     let shadow: Uint8Array | undefined;
     let shadowOf: SimOutput | null = null;
@@ -238,19 +252,20 @@ export function CutMapView() {
         ctx.textBaseline = 'middle';
         const box = labelBox(ctx);
         const structKey = `${key}|${st.caseId}|${anatomyKey}|${restKey()}|${fontsReady}`;
+        const labelIds = labelIdsNow(out);
         if (structAnchors.wants(structKey, out))
           structAnchors.add(
             structKey,
             out,
             placeLabels(
-              computeStructureStats(lut, structures, cssW),
+              computeStructureStats(lut, labelIds, cssW),
               lut,
-              structures,
+              labelIds,
               cssW,
-              Math.max(60, 0.004 * cssW * cssH),
+              cutMapLabelFloor(cssW, cssH, out.frozen),
               box,
               out.frozen ? undefined : new Set(structAnchors.view().labels.map((l) => l.id)),
-              undefined,
+              out.frozen ? frozenCutMapLabel : undefined,
               cutMapLabelRank,
               labelObstacles(mapping, p.depthCm),
             ),
@@ -259,7 +274,7 @@ export function CutMapView() {
         marks = beamMarks(mapping, out.acquisition, out.gate, box, out);
         // the gate's name goes first: a structure name it would cover is dropped
         const labelsShown = labelsClearOf(
-          labelsOnCurrentSection(structAnchors.view().labels, lut, structures, cssW, mapping.pxPerCm, box),
+          labelsOnCurrentSection(structAnchors.view().labels, lut, labelIds, cssW, mapping.pxPerCm, box),
           marks.tag,
           box,
         );
