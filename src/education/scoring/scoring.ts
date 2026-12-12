@@ -3,6 +3,7 @@ import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { CaseDefinition } from '@/cases/schema';
 import { aggregateProtocolMeasurement } from '../multiBeat';
+import { biplaneVolume } from '../simpsonStudy';
 import { colorPisaAliasingVelocityMps, pisaRadiusCm } from '@/clinical/formulas';
 
 /**
@@ -129,6 +130,9 @@ export interface ExamScoringOptions extends MeasurementScoringOptions {
   impressionRequired?: boolean;
 }
 
+/** Volumes the report replaces with their A4C + A2C biplane value (`REPLACES` in reportSections). */
+const BIPLANE_IDS = new Set(['lv-edv-simpson', 'lv-esv-simpson', 'la-volume']);
+
 /**
  * Matching user measurement: by semantic id when the protocol panel was used (the last one taken
  * wins, as on a real machine); otherwise, when free measurements are scored, the closest free
@@ -140,9 +144,12 @@ function bestMatch(
   truth: MeasurementTruth,
   ms: Measurement[],
   freeMeasurements: boolean,
-): { measurement: Measurement; beatCount: number } | null {
+): { measurement: Measurement; beatCount: number; biplane?: boolean } | null {
   const agg = aggregateProtocolMeasurement(ms, id);
   if (agg) {
+    // with A4C and A2C traced, the biplane volume the report shows stands for the parameter, whichever plane was last
+    const biplane = BIPLANE_IDS.has(id) ? biplaneVolume(ms, id) : null;
+    if (biplane) return { measurement: { ...agg.latest, value: biplane.volumeMl }, beatCount: 1, biplane: true };
     if (!agg.isAveraged) return { measurement: agg.latest, beatCount: 1 };
     const viewScores = agg.beats
       .map((b) => b.viewScore)
@@ -230,7 +237,7 @@ export function scoreMeasurements(
       });
       continue;
     }
-    const { measurement: m, beatCount } = matched;
+    const { measurement: m, beatCount, biplane } = matched;
     t = truthForMeasurement(req.measurementId, m, truth) ?? t; // a PISA radius, at the v_a it was imaged at
     const errorPct = (Math.abs(m.value - t.value) / t.value) * 100;
     // e′ is read to about 0.5 cm/s between observers: more than 12 % of a low e′ (4 cm/s on the HFrEF septum)
@@ -243,6 +250,7 @@ export function scoreMeasurements(
     if (beatCount >= 2) {
       comment += ` Promedio ASE (${beatCount} latidos).`;
     }
+    if (biplane) comment += ' Biplano.';
     let technicallyValid: boolean;
     let note: string | null = null;
     if (m.technique) {
