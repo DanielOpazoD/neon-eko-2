@@ -146,6 +146,13 @@ export function evaluateCapture(
         extras.segment[1],
         hud.sector.pxPerCm,
       );
+    if (spec.id === 'ar-vena-contracta')
+      ctx.aorticNeckPlacement = venaContractaPlacement(
+        hud.aorticNeck,
+        extras.segment[0],
+        extras.segment[1],
+        hud.sector.pxPerCm,
+      );
   }
   if (extras.contour) ctx.segmentStructures = contourStructures(hud, extras.contour);
   if (spec.tool === 'simpson' && spec.placement)

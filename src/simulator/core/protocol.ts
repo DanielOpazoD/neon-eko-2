@@ -198,6 +198,7 @@ export interface GateInfo {
 export interface SimOutput {
   /** Frozen colour image, in pixels of its displayed sector. */
   mitralNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
+  aorticNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
   /** Present on current acquisitions; optional for saved reports from earlier versions. */
   acquisition?: FrameAcquisition;
   /** Acquisition identity; reviewing cine returns the selected frame, not a new delivery ID. */
