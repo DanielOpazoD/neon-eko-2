@@ -13,6 +13,7 @@ import type { TrWindow, TrWindowSeries } from '@/simulator/measurements/types';
 import { frameBus } from '@/app/frameBus';
 import { formatAtrialSize } from '../format';
 import { acquireGuidedPlaxSweep, recoverGuidedPlaxRoot } from './guidedPlaxSweep';
+import { placeAppProbe } from './appProbe';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { useHudStore, useSimStore } from '@/app/store';
 import { clampProbe, clampSettings } from '@/app/store/helpers';
@@ -612,23 +613,6 @@ async function outflowProbe(viewId: string, focus?: OutflowFocus) {
   const aim = await frameBus.request({ kind: 'canonicalControl', viewId, focus });
   if (aim?.kind !== 'canonicalControl') return null;
   return { probe: clampProbe(aim.control), minDepthCm: aim.minDepthCm };
-}
-
-/**
- * Puts the probe at a pose the app computed, without the preset animation. The views it aims at count as reached with
- * their preset for the session, as `startPresetView` marks them: a button never completes a view task by hand
- * (decision 174), and «Abrir tarea» frees them.
- */
-function placeAppProbe(probe: ProbeControl, views: readonly string[], targetViewId?: string | null) {
-  useSimStore.setState((s) => {
-    const added = views.filter((v) => !s.presetViews.includes(v));
-    return {
-      probe,
-      presetAnim: null,
-      ...(targetViewId !== undefined ? { targetViewId } : {}),
-      ...(added.length ? { presetViews: [...s.presetViews, ...added] } : {}),
-    };
-  });
 }
 
 function positionOutflowProbe(viewId: string, probe: ProbeControl, minDepthCm?: number) {
