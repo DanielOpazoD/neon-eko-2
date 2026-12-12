@@ -50,7 +50,7 @@ import {
   paintMmodeStripColumn,
   renderSpectralStripRgba,
 } from './strip/stripPainter';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
 import { buildFlowParams, type FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
 import { cavalVenousVelocityMps } from '@/simulator/doppler/flow-primitives/systemicVeins';
@@ -1079,6 +1079,51 @@ describe('Walking the M-mode cursor', () => {
         assert.ok(core.mmodeStrip!.head < 20, `${modality}: a new depth restarts at head ${core.mmodeStrip!.head}`);
         assert.equal(out!.strip.positionSinceS, undefined);
       }
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('The M-line against the LV minor axis', () => {
+  it('reads about 24° through the PLAX LVEDD station and none along the minor axis', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
+    try {
+      const { heart, thorax } = core.models;
+      const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+      const inp = baseInput({ modality: '2d', probe: plax, display: { width: 640, height: 520 } });
+      core.setInput(inp);
+      for (let i = 0; i < 70; i++) core.step(1 / 30);
+      core.setInput({ ...inp, frozen: true });
+      core.step(0.03);
+      const res = core.request({ kind: 'autoPlax' });
+      assert.ok(res?.kind === 'autoPlax' && res.result.ok);
+      const cal = res.result.calipers.find((k) => k.measurementId === 'lv-edd')!;
+      const m = cal.sector;
+      // the M-line through the middle of the auto LVEDD caliper (perpendicular to the long axis, at the mitral tips)
+      const thetaThrough = (p: { x: number; y: number }) => Math.atan2(p.x - m.apexX, p.y - m.apexY);
+      const station = thetaThrough({ x: (cal.aPx.x + cal.bPx.x) / 2, y: (cal.aPx.y + cal.bPx.y) / 2 });
+      const gateAt = (modality: SimInput['modality'], cursorThetaRad: number) => {
+        core.setInput({ ...inp, modality, cursorThetaRad });
+        let out = null;
+        for (let i = 0; i < 3; i++) out = core.step(0.03) ?? out;
+        return out!.gate?.lvAxisObliquityDeg;
+      };
+      const atStation = gateAt('m-mode', station)!;
+      assert.ok(atStation > 22 && atStation < 28, `${atStation.toFixed(1)}° at the LVEDD station`);
+      // the caliper's own angle to that line agrees with the heart model's axis
+      const cx = cal.bPx.x - cal.aPx.x, cy = cal.bPx.y - cal.aPx.y;
+      const caliperDeg = (Math.acos(Math.abs(cx * Math.sin(station) + cy * Math.cos(station)) / Math.hypot(cx, cy)) * 180) / Math.PI;
+      assert.ok(Math.abs(atStation - caliperDeg) < 3, `${atStation.toFixed(1)}° vs the caliper ${caliperDeg.toFixed(1)}°`);
+      // a ray along the minor axis: the long axis projected into the image plane, perpendicular to it
+      const beam = beamFrameFromPose(poseFromControl(thorax, plax));
+      const ezf = dot(heart.frame.ez, beam.forward), ezl = dot(heart.frame.ez, beam.lateral);
+      let minor = Math.atan2(-ezf, ezl);
+      if (minor > Math.PI / 2) minor -= Math.PI;
+      if (minor < -Math.PI / 2) minor += Math.PI;
+      assert.ok(gateAt('cmm', minor)! < 5, 'along the minor axis');
+      assert.equal(gateAt('2d', station), undefined, 'M-mode only');
     } finally {
       core.dispose();
     }
