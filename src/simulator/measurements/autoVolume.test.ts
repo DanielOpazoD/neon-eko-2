@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { biplaneVolume, deriveCalculations } from '@/education/report';
+import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure } from '@/simulator/anatomy/tissue';
@@ -17,6 +18,7 @@ import { allocPolarFrame, DEFAULT_ACQUISITION } from '@/simulator/renderer/types
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { focusAnalyticRightVentricle } from '@/simulator/windows/rightAtrialFocus';
 import { extractChamberContour, polygonAreaCm2, traceChamberContour, type ChamberId } from './autoVolume';
+import { getMeasurementSpec } from './protocol';
 import type { Measurement } from './types';
 
 const SPEC = {
@@ -288,6 +290,29 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       { x: 0, y: 60 },
     ];
     assert.ok(Math.abs(polygonAreaCm2(rect, 20) - 12) < 1e-9);
+  });
+
+  it('takes its ED and ES frames inside the windows the technique check grades', () => {
+    // at 30 Hz the largest trace fell at 0.05 (normal) and 0.08 (AR), and the smallest at 0.54 in MS: all graded «usa el cine»
+    for (const id of ['normal-excellent-window', 'aortic-regurgitation-severe', 'mitral-stenosis-severe']) {
+      const c = loadCaseById(id);
+      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+      const inp = { ...baseInput({ quality: 'low', rendererBackend: 'procedural' }),
+        probe: canonicalControl(getViewTarget('a4c'), heart, thorax) };
+      const core = new SimulatorCore(c, inp);
+      try {
+        for (let t = 0; t < 2.6; t += 1 / 30) core.step(1 / 30);
+        const res = core.request({ kind: 'autoChamberVolume', chamber: 'lv' });
+        assert.ok(res?.kind === 'autoChamberVolume' && res.result.ok, id);
+        for (const [snap, specId] of [[res.result.ed, 'lv-edv-simpson'], [res.result.es, 'lv-esv-simpson']] as const) {
+          const t = evaluateTechnique(getMeasurementSpec(specId)!, { modality: '2d', viewId: snap.viewId,
+            viewScore: snap.viewScore, phase: snap.phase, phaseMarks: snap.acquisition.phaseMarks, gate: null });
+          assert.equal(t.findings.find((f) => f.code === 'phase')?.level, 'ok', `${id} ${specId} at ${snap.phase.toFixed(2)}`);
+        }
+      } finally {
+        core.dispose();
+      }
+    }
   });
 
   it('executes end-to-end autoChamberVolume RPC on SimulatorCore and resolves exact ED/ES cine frameIds', () => {

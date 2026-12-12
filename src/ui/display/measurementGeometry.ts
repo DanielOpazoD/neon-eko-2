@@ -167,7 +167,10 @@ export function summarizeManualVti(
   };
 }
 
-/** Whether the armed tool measures at `p` on this frame: the sector for the caliper and Simpson, its strip for the rest. */
+/**
+ * Whether the armed tool measures at `p` on this frame: the sector for the caliper and Simpson, its strip for the rest.
+ * The caliper also measures on an M-mode trace, as on a scanner (LVIDd, IVSd, LA AP, IVC in M-mode).
+ */
 export function toolActsAt(
   tool: string,
   p: { x: number; y: number },
@@ -177,6 +180,7 @@ export function toolActsAt(
   const onStrip = strip.kind !== null && p.y >= strip.y;
   switch (tool) {
     case 'caliper':
+      return p.y < hud.sector.height || (onStrip && strip.kind === 'm-mode');
     case 'simpson':
       return p.y < hud.sector.height;
     case 'velocity':
@@ -191,6 +195,25 @@ export function toolActsAt(
     default:
       return false;
   }
+}
+
+/** Seconds between the strip column at `x` and the frozen frame (the newest column), on the strip's sweep. */
+function stripAgeS(strip: SimOutput['strip'], x: number): number {
+  const col = Math.max(0, Math.min(strip.columns - 1, Math.round(((x - strip.x) / strip.width) * strip.columns)));
+  const ageCols = (((strip.headColumn - col) % strip.columns) + strip.columns) % strip.columns;
+  return ageCols * strip.secondsPerColumn;
+}
+
+/**
+ * Cardiac phase (0..1) of the strip column at `x`, counted back from the frozen frame's phase at its RR; null without
+ * a sweep. Against the clock's own phase on frozen PLAX M-mode strips of the 10 cases: mean error 0.002-0.020 of the
+ * RR, at most 0.06 where the RR varies with breathing (tamponade, MS).
+ */
+export function stripColumnPhase(hud: Pick<SimOutput, 'strip' | 'phase' | 'rrS'>, x: number): number | null {
+  const { strip } = hud;
+  if (!(strip.width > 0) || !(strip.columns > 0) || !(strip.secondsPerColumn > 0)) return null;
+  const p = hud.phase - stripAgeS(strip, x) / Math.max(0.35, hud.rrS);
+  return ((p % 1) + 1) % 1;
 }
 
 /**
@@ -211,12 +234,7 @@ export function estimateStripBeatIndex(
     return hud.beatIndex;
   }
   const cx = geometry.reduce((acc, p) => acc + p.x, 0) / geometry.length;
-  const col = Math.max(
-    0,
-    Math.min(strip.columns - 1, Math.round(((cx - strip.x) / strip.width) * strip.columns)),
-  );
-  const ageCols = (((strip.headColumn - col) % strip.columns) + strip.columns) % strip.columns;
-  const ageS = ageCols * strip.secondsPerColumn;
+  const ageS = stripAgeS(strip, cx);
   const rr = Math.max(0.35, hud.rrS);
   const elapsedInBeatS = Math.max(0, Math.min(1, hud.phase)) * rr;
   if (ageS <= elapsedInBeatS + 0.08) return hud.beatIndex;

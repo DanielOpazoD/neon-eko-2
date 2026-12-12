@@ -51,6 +51,7 @@ export function CaptureBar() {
     modCheck.ok,
     targetModLabel,
     s.activeMeasurementId,
+    s.modality,
   );
   const minFinish = minPointsToFinish(s.activeTool);
   const canFinish = Number.isFinite(minFinish) && pendingCount >= minFinish;

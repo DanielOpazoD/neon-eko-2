@@ -26,6 +26,7 @@ import {
   PHT_FROM_DT_FACTOR,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
+  stripColumnPhase,
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
@@ -147,7 +148,12 @@ export function handleMeasurementToolClick(
   }
   const m = hud.sector;
   const strip = hud.strip;
-  const sectorTool = st.activeTool === 'caliper' || st.activeTool === 'simpson';
+  // a caliper on the M-mode trace is a strip measurement: a vertical caliper read in depth on the column clicked
+  const onTrace = st.activeTool === 'caliper' && strip.kind === 'm-mode' && p.y >= strip.y;
+  // both ends go on the same image: a second click on the other one starts the caliper there
+  if (st.activeTool === 'caliper' && pend.points.length === 1 && (pend.captureSector === undefined) !== onTrace)
+    pend.points = [];
+  const sectorTool = (st.activeTool === 'caliper' && !onTrace) || st.activeTool === 'simpson';
   if (sectorTool) {
     pend.points = reprojectGeometry(pend.points, pend.captureSector, m);
     pend.captureSector = { ...m };
@@ -226,6 +232,20 @@ export function handleMeasurementToolClick(
   const velocityUnits = MODALITIES[modality].velocityUnits;
   const velocityScale = velocityUnits === 'cm/s' ? 100 : 1;
 
+  if (onTrace) {
+    pend.points.push(pend.points.length ? { x: pend.points[0]!.x, y: p.y } : p);
+    if (pend.points.length === 2) {
+      const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      commit(
+        { kind: 'linear', label: 'Distancia (modo M)', value: computeMModeExcursionCm(a, b, strip), units: 'cm', modality,
+          geometry: [a, b] },
+        // ED/ES are judged on the column measured, not on the frozen frame
+        { phase: stripColumnPhase(hud, a.x) ?? undefined },
+      );
+    }
+    redraw();
+    return;
+  }
   if (st.activeTool === 'caliper') {
     if (p.y >= m.height) return;
     pend.points.push(p);

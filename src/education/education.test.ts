@@ -778,6 +778,34 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
   });
 });
 
+describe('caliper ends on a border', () => {
+  const edges = (id: string, along: number[], ends: [number, number]) =>
+    evaluateTechnique(getMeasurementSpec(id)!, {
+      modality: '2d', viewId: 'plax', viewScore: 90, phase: 0.5, phaseMarks: null, gate: null,
+      segmentStructures: along, segmentEndsOutside: ends,
+    }).findings.find((f) => f.code === 'edges')?.level;
+  const lvot = Array<number>(8).fill(Structure.Lvot);
+  const la = Array<number>(8).fill(Structure.LaCavity);
+
+  it('takes a thin wall with another blood space behind it as the border', () => {
+    // LVOT posterior end on the aortomitral curtain, aortic root right behind it
+    assert.equal(edges('lvot-diameter', lvot, [Structure.LvWallSeptal, Structure.AorticRoot]), 'ok');
+    // LA AP anterior end on the posterior aortic wall
+    assert.equal(edges('la-ap', la, [Structure.AorticRoot, Structure.LaWall]), 'ok');
+  });
+
+  it('still flags an end that stops inside the cavity or outside the sector', () => {
+    assert.equal(edges('lvot-diameter', lvot, [Structure.Lvot, Structure.Lvot]), 'warn');
+    assert.equal(edges('la-ap', la, [Structure.LaCavity, Structure.LaWall]), 'warn');
+    assert.equal(edges('la-ap', la, [Structure.None, Structure.LaWall]), 'warn');
+  });
+
+  it('leaves the aortic root unjudged: its wall carries the lumen label', () => {
+    const root = Array<number>(8).fill(Structure.AorticRoot);
+    assert.equal(edges('aortic-root', root, [Structure.AorticRoot, Structure.AorticRoot]), undefined);
+  });
+});
+
 describe('placement feedback on a strip', () => {
   it('names the target once: no «Volumen de muestra en volumen de muestra en…»', () => {
     // the labels carried their own prefix: 50 of these 56 messages read doubled, e.g. «debe estar en volumen de muestra
