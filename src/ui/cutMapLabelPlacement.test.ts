@@ -12,12 +12,15 @@ import {
   computeStructureStats,
   cutMapLabel,
   cutMapLabelRank,
+  labelObstacles,
   labelsOnCurrentSection,
+  type MapBox,
   nearestSampleLut,
   placeLabels,
   sectionStructures,
 } from './cutMap';
 import { SegmentAnchors } from './segmentAnchors';
+import { paintSegmentMap, segmentIds } from './segmentMap';
 
 test('stabilized labels stay on the actual structure in each frame', () => {
   const width = 41;
@@ -153,8 +156,8 @@ function canonicalFrame(core: SimulatorCore, live: ReturnType<typeof baseInput>,
 }
 
 /**
- * The names the map shows on a frozen frame of `out` at `W × H`, as `CutMapView` draws them: placed in the map's rank,
- * held by the anchors, then kept on their structure.
+ * The names the map shows on a frozen frame of `out` at `W × H`, as `CutMapView` draws them: placed in the map's rank
+ * clear of the index dot and the depth numbers, held by the anchors, then kept on their structure.
  */
 function shownLabels(out: SimOutput, W: number, H: number) {
   const p = out.polar;
@@ -164,14 +167,15 @@ function shownLabels(out: SimOutput, W: number, H: number) {
   const stats = computeStructureStats(lut, section, W);
   const minPixels = Math.max(60, 0.004 * W * H);
   const anchors = new SegmentAnchors();
+  const obstacles = labelObstacles(m, p.depthCm);
   anchors.add(
     'frozen',
     { frameId: 1, timeS: 0, rrS: 1, frozen: true },
-    placeLabels(stats, lut, section, W, minPixels, measure11, undefined, undefined, cutMapLabelRank),
+    placeLabels(stats, lut, section, W, minPixels, measure11, undefined, undefined, cutMapLabelRank, obstacles),
     null,
   );
   const labels = labelsOnCurrentSection(anchors.view().labels, lut, section, W, m.pxPerCm, measure11);
-  return { labels, stats, minPixels, mapping: m };
+  return { labels, stats, minPixels, mapping: m, lut, section };
 }
 
 const CHAMBERS = [Structure.LvCavity, Structure.RvCavity, Structure.LaCavity, Structure.RaCavity];
@@ -216,6 +220,85 @@ test('the chambers are named before the wall and the liver on the narrow map', (
     }
   }
   assert.ok(named / wanted >= 0.88, `main structures named ${named}/${wanted}`);
+});
+
+/** The 12 px bold segment numbers at ~7.4 px a character, with the halo. */
+const measureSeg = (t: string) => ({ w: t.length * 7.4 + 5, h: 18 });
+
+/** The box `placeLabels` keeps for a label. */
+function labelBoxOf(l: { text: string; x: number; y: number }, measure: typeof measure11): MapBox {
+  const { w, h } = measure(l.text);
+  return { x0: l.x - w / 2 - 2, y0: l.y - h / 2 - 1, x1: l.x + w / 2 + 2, y1: l.y + h / 2 + 1 };
+}
+const overlaps = (a: MapBox, b: MapBox) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+
+test('the names and the segment numbers leave the index dot and the depth numbers clear', () => {
+  // 11 names lay on the dot and 17 on a depth number before (frozen, 10 cases × 13 views at 245×176); with the
+  // diagonal fallbacks the main structures are named at least as often as then (281/317 here, now 284/317)
+  let wanted = 0,
+    named = 0;
+  for (const caseId of ['normal-excellent-window', 'pericardial-effusion-tamponade']) {
+    const live = baseInput();
+    const core = new SimulatorCore(loadCaseById(caseId), live);
+    try {
+      for (const viewId of [...CANONICAL, 'psax-apex']) {
+        const out = canonicalFrame(core, live, viewId);
+        const segIds = segmentIds(out.segment, 'LV_AHA17');
+        for (const [W, H] of [
+          [245, 176],
+          [295, 215],
+        ] as const) {
+          const at = `${caseId} ${viewId} ${W}×${H}`;
+          const { labels, stats, minPixels, mapping, lut, section } = shownLabels(out, W, H);
+          const [dot, ...ruler] = labelObstacles(mapping, out.polar.depthCm);
+          assert.ok(ruler.length >= 1, `${at}: the ruler writes a depth`);
+          for (const l of labels) {
+            const box = labelBoxOf(l, measure11);
+            assert.ok(!overlaps(box, dot!), `${at}: «${l.text}» over the index dot`);
+            assert.ok(!ruler.some((r) => overlaps(box, r)), `${at}: «${l.text}» over a depth number`);
+          }
+          const main = stats.filter((s) => s.count >= minPixels && MAIN.has(s.id));
+          wanted += main.length;
+          named += main.filter((s) => labels.some((l) => l.id === s.id)).length;
+
+          const segStats = paintSegmentMap(new Uint8ClampedArray(W * H * 4), lut, section, segIds, W, null);
+          const segObstacles = labelObstacles(mapping, out.polar.depthCm, true);
+          const anchors = new SegmentAnchors();
+          anchors.add(
+            'frozen',
+            { frameId: 1, timeS: 0, rrS: 1, frozen: true },
+            placeLabels(
+              segStats, lut, segIds, W, Math.max(12, 0.0008 * W * H), measureSeg, undefined, (id) => String(id),
+              undefined, segObstacles,
+            ),
+            null,
+          );
+          const numbers = labelsOnCurrentSection(anchors.view().labels, lut, segIds, W, mapping.pxPerCm, measureSeg);
+          for (const l of numbers) {
+            const box = labelBoxOf(l, measureSeg);
+            assert.ok(!segObstacles.some((o) => overlaps(box, o)), `${at}: segment ${l.text} on a mark`);
+          }
+        }
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+  assert.ok(named / wanted >= 0.886, `main structures named ${named}/${wanted}`);
+});
+
+test('the segment map gives each segment its width, so a number can slide sideways', () => {
+  const width = 4;
+  const lut = Int32Array.from({ length: 8 }, (_, i) => i);
+  const ids = Uint8Array.of(0, 7, 7, 0, 7, 7, 7, 13);
+  const stats = paintSegmentMap(new Uint8ClampedArray(8 * 4), lut, new Uint8Array(8), ids, width, null);
+  assert.deepEqual(
+    stats.map(({ id, minX, maxX, minY, maxY }) => ({ id, minX, maxX, minY, maxY })),
+    [
+      { id: 7, minX: 0, maxX: 2, minY: 0, maxY: 1 },
+      { id: 13, minX: 3, maxX: 3, minY: 1, maxY: 1 },
+    ],
+  );
 });
 
 /**
