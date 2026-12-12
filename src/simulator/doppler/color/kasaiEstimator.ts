@@ -64,7 +64,10 @@ export function colorPacketStrength(
   const pass = smoothstep(0.25, 0.5, passband);
   const linear = gain * rawPower;
   const clutterGate = NOISE_POWER_GATE * threshold;
-  const noiseGate = gain * BLOOD_SNR_RELIABLE * NOISE_POWER;
+  // The incoherent-blood gate sits in raw-power units, fixed against the post-gain write as the clutter gate is, so colour
+  // gain lowers the effective SNR threshold of a weak turbulent jet as it does a laminar flow's. Noise in blood stays out
+  // at any gain: rawPower is noise-subtracted, so passing at +20 dB still needs R0 >= 2·N.
+  const noiseGate = BLOOD_SNR_RELIABLE * NOISE_POWER;
   if (coherence < NOISE_COHERENCE && linear < clutterGate + pass * (noiseGate - clutterGate)) return 0;
   const reliable = pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, rawPower);
   // The display uses amplitude gain. Enter the RMS envelope smoothly only for passband echoes above noise.
