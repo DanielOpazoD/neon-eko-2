@@ -820,6 +820,15 @@ export function computeGateInfo(
       flowAngleDeg = (Math.acos(Math.min(1, cos)) * 180) / Math.PI;
     }
   }
+  // the M-line against the LV minor axis: the long axis projected into the image plane, and the sine of its angle to the
+  // ray. The PLAX window lies 20-26° off the short axis, so a line through the mitral tips cuts the cavity obliquely
+  let lvAxisObliquityDeg: number | undefined;
+  if (inp.modality === 'm-mode' || inp.modality === 'cmm') {
+    const ezf = hf.ez.x * beam.forward.x + hf.ez.y * beam.forward.y + hf.ez.z * beam.forward.z;
+    const ezl = hf.ez.x * beam.lateral.x + hf.ez.y * beam.lateral.y + hf.ez.z * beam.lateral.z;
+    const n = Math.hypot(ezf, ezl);
+    if (n > 1e-6) lvAxisObliquityDeg = (Math.asin(Math.min(1, Math.abs(ezf * ct + ezl * sn) / n)) * 180) / Math.PI;
+  }
   return {
     thetaRad: theta,
     depthCm: r,
@@ -833,5 +842,6 @@ export function computeGateInfo(
     flowAngleDeg,
     ...(inp.modality === 'pw' ? { pwEjection: gateFlow.ejection } : {}),
     lineStructures,
+    ...(lvAxisObliquityDeg !== undefined ? { lvAxisObliquityDeg } : {}),
   };
 }

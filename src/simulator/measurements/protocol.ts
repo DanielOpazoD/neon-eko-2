@@ -555,6 +555,30 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'right',
   },
   {
+    // LV longitudinal function, as TAPSE is the RV's: the excursion of the lateral mitral annulus on an A4C M-mode, by
+    // hand only (the TAPSE edge detector aimed at the mitral annulus read +50 to +240 %). The structure map steps the
+    // rendered excursion by about 0.1 cm (HFrEF 0.5 for 0.6), hence 20 %. No case requires it
+    id: 'mapse',
+    label: 'MAPSE (lateral)',
+    shortLabel: 'MAPSE',
+    kind: 'linear',
+    units: 'cm',
+    tool: 'tapse',
+    modalities: ['m-mode', 'cmm'],
+    views: ['a4c'],
+    phase: 'any',
+    placement: {
+      structures: [Structure.MitralAnnulus, Structure.LvWallLateral],
+      label: 'el anillo mitral lateral',
+    },
+    instruction:
+      'A4C, cursor de modo M sobre el anillo mitral lateral: caliper vertical entre su posición telediastólica y telesistólica.',
+    truth: (t) => t.lv.mapseCm,
+    tolerancePct: 20,
+    referenceIds: ['ase-eacvi-chamber-2015'],
+    group: 'lv',
+  },
+  {
     // decision 175
     id: 'rv-basal',
     label: 'Diámetro basal del VD',

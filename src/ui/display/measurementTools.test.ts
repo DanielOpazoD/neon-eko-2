@@ -30,7 +30,13 @@ import {
 } from './measurementTools';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
-import { estimateStripBeatIndex, stripColumnBeforeMove, stripColumnPhase } from './measurementGeometry';
+import {
+  estimateStripBeatIndex,
+  stripColumnBeforeMove,
+  stripColumnPhase,
+  stripDeltaS,
+  stripTimeAtX,
+} from './measurementGeometry';
 
 describe('measurement tools on the live image', () => {
   /** A PW frame: the sector above y = 200, the spectral strip below. */
@@ -665,6 +671,51 @@ describe('Display measurement tools math', () => {
     // Clicking earlier or higher velocity on second point returns null
     assert.equal(computeDecelerationTime({ x: 120, y: 350 }, { x: 100, y: 400 }, strip), null);
     assert.equal(computeDecelerationTime({ x: 100, y: 400 }, { x: 120, y: 350 }, strip), null);
+  });
+
+  it('times strip intervals from acquisition, so two points across the sweep marker read their true interval', () => {
+    // a frozen 2 s sweep of 640 columns, the marker after column 400: columns right of it are the oldest
+    const spc = 2 / 640;
+    const sweep = { x: 0, width: 640, columns: 640, headColumn: 400, headTimeS: 10, secondsPerColumn: spc };
+    const at = (col: number) => col + 0.5;
+    // newest column 399 at the head time; column 400, just right of the marker, almost a whole sweep older
+    assert.ok(Math.abs(stripTimeAtX(sweep, at(399))! - 10) < 1e-9);
+    assert.ok(Math.abs(stripTimeAtX(sweep, at(400))! - (10 - 639 * spc)) < 1e-9);
+    // the time wraps on the marker itself: the right half of the newest column is still the newest instant
+    assert.ok(Math.abs(stripTimeAtX(sweep, 399.9)! - (10 + 0.4 * spc)) < 1e-9, `${stripTimeAtX(sweep, 399.9)}`);
+    assert.ok(Math.abs(stripDeltaS({ x: 250 }, { x: 399.9 }, sweep) - 149.9 * spc) < 1e-9, 'an interval ending by the marker');
+    // so the columns acquired after a move reach the marker: none of the newest column is taken for a pre-move one
+    const moved = { ...sweep, y: 0, height: 100, topValue: 0, bottomValue: 16, kind: 'm-mode' as const,
+      positionSinceS: 10 - 99.5 * spc } as unknown as SimOutput['strip'];
+    // the move at column 300's left edge
+    assert.equal(stripColumnBeforeMove(moved, 399.9), false);
+    assert.equal(stripColumnBeforeMove(moved, 300.1), false);
+    assert.equal(stripColumnBeforeMove(moved, 299.9), true);
+    assert.equal(stripColumnBeforeMove(moved, 400.2), true, 'just right of the marker: the oldest column');
+    // a beat at column 605 (older) and the next at column 262 (newer): 297 columns apart in time, not 343 on screen
+    const trueS = (640 - 605 + 262) * spc;
+    assert.ok(Math.abs(stripDeltaS({ x: at(605) }, { x: at(262) }, sweep) - trueS) < 1e-9);
+    assert.ok(Math.abs(stripDeltaS({ x: at(262) }, { x: at(605) }, sweep) + trueS) < 1e-9, 'signed: the later point second');
+    // on one side of the marker, pixels × seconds per column, as before
+    assert.ok(Math.abs(stripDeltaS({ x: at(100) }, { x: at(262) }, sweep) - 162 * spc) < 1e-9);
+    assert.ok(Math.abs(stripDeltaS({ x: at(605) }, { x: at(450) }, sweep) + 155 * spc) < 1e-9);
+    // without a sweep (no column yet), the pixel distance
+    assert.equal(stripDeltaS({ x: 10 }, { x: 30 }, { secondsPerColumn: spc }), 20 * spc);
+
+    // the M-mode slope reads the same interval
+    const mm = { ...sweep, y: 0, height: 160, topValue: 0, bottomValue: 16 };
+    const vp = computeMModeSlopeCmps({ x: at(630), y: 40 }, { x: at(10), y: 80 }, mm);
+    assert.ok(vp !== null && Math.abs(vp - 4 / (20 * spc)) < 1e-6, `Vp ${vp}`);
+
+    // a deceleration time with the peak right of the marker and the slope end left of it: 1.0 → 0.5 m/s over 8 columns
+    const pw = { ...sweep, y: 300, height: 200, topValue: 1.5, bottomValue: -0.5 };
+    const dt = computeDecelerationTime({ x: at(636), y: 350 }, { x: at(4), y: 400 }, pw);
+    assert.ok(dt !== null, 'the slope end is later, though left of the peak on screen');
+    assert.ok(Math.abs(dt.dtMs - 16 * spc * 1000) < 1e-6, `DT ${dt.dtMs}`);
+    assert.ok(Math.abs(dt.intercept.x - at(12)) < 1e-6, 'the intercept placed by time past the slope end');
+    // the same slope on one side of the marker reads as before
+    const side = computeDecelerationTime({ x: at(100), y: 350 }, { x: at(108), y: 400 }, pw)!;
+    assert.ok(Math.abs(side.dtMs - dt.dtMs) < 1e-6 && Math.abs(side.intercept.x - at(116)) < 1e-6);
   });
 
   it('resamples unsorted manual VTI clicks into a triangular spectral envelope with exact VTI', () => {

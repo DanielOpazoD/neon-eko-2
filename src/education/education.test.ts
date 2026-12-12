@@ -880,6 +880,41 @@ describe('placement feedback on a strip', () => {
   });
 });
 
+describe('an M-mode LV line oblique to the minor axis', () => {
+  const lvMmode = (id: string, obliquity: number | undefined, over: Partial<MeasurementContext> = {}) =>
+    evaluateTechnique(getMeasurementSpec(id)!, {
+      modality: 'm-mode', viewId: 'plax', viewScore: 90, phase: 0, phaseMarks: null,
+      gate: { structure: 0, tissue: 0, flowPresent: false, flowAngleDeg: null,
+        lineStructures: [Structure.LvWallSeptal, Structure.LvCavity, Structure.LvWallLateral, Structure.LvWallInferior],
+        ...(obliquity !== undefined ? { lvAxisObliquityDeg: obliquity } : {}) },
+      ...over,
+    });
+  const oblique = (t: ReturnType<typeof lvMmode>) => t.findings.find((f) => /eje corto del VI/.test(f.message));
+
+  it('warns past 15° in PLAX, with the overestimate 1/cos α, and costs the item a quarter of its technique', () => {
+    for (const id of ['lv-edd', 'lv-esd', 'ivsd', 'lvpwd']) {
+      const at24 = lvMmode(id, 24);
+      const f = oblique(at24);
+      assert.equal(f?.level, 'warn', id);
+      assert.equal(f?.message, 'Cursor a 24° del eje corto del VI: el modo M sobrestima ≈9 %. Mide en 2D o en PSAX.');
+      // the warn is the intended teaching cost: the same capture on axis scores 0.75 of it
+      assert.ok(Math.abs(at24.score - 0.75 * lvMmode(id, 10).score) < 1e-9, `${id}: ${at24.score}`);
+    }
+  });
+
+  it('stays silent on axis, in PSAX, for a 2D caliper, for other items and on earlier saves', () => {
+    assert.equal(oblique(lvMmode('lv-edd', 10)), undefined);
+    assert.equal(oblique(lvMmode('lv-edd', 15)), undefined);
+    assert.equal(oblique(lvMmode('lv-edd', undefined)), undefined, 'a save from before the angle was kept');
+    assert.equal(oblique(lvMmode('lv-edd', 24, { viewId: 'psax-pm' })), undefined, 'PSAX cuts a round cavity');
+    assert.equal(oblique(lvMmode('la-ap', 24)), undefined);
+    const twoD = lvMmode('lv-edd', 24, {
+      modality: '2d', segmentStructures: Array<number>(8).fill(Structure.LvCavity),
+    });
+    assert.equal(oblique(twoD), undefined, 'a 2D caliper is placed by its own segment');
+  });
+});
+
 describe('the verified CW envelopes and the beam angle', () => {
   it('claims no angle a verified envelope was never measured at', () => {
     const alignment = (id: string, flags: Partial<MeasurementContext>) =>

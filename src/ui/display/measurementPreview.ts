@@ -15,6 +15,7 @@ import {
   mitralSlope,
   pressureHalfTimeFromDtMs,
   slopeEndTooHigh,
+  stripDeltaS,
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
@@ -93,7 +94,7 @@ export function computeLivePreview(
   if (tool === 'time') {
     if (pending.length !== 1) return null;
     const a = pending[0]!;
-    const ms = Math.abs(cursor.x - a.x) * strip.secondsPerColumn * 1000;
+    const ms = Math.abs(stripDeltaS(a, cursor, strip)) * 1000;
     return {
       shape: 'line',
       points: [a, { x: cursor.x, y: a.y }],

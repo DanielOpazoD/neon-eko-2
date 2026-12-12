@@ -36,6 +36,8 @@ export interface GateContext {
   flowAngleDeg: number | null;
   /** structures crossed by the cursor line (CW, M-mode) */
   lineStructures: number[];
+  /** M-mode: angle (deg) between the cursor line and the LV minor axis; absent in earlier saves */
+  lvAxisObliquityDeg?: number;
 }
 
 export interface MeasurementContext {
@@ -107,6 +109,10 @@ const BLOOD_STRUCTURES = new Set<number>([
 ]);
 
 const STRIP_TOOLS: readonly MeasurementSpec['tool'][] = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
+
+/** LV linear measurements an M-mode line must cut along the minor axis, and the obliquity (deg) beyond which it warns. */
+const LV_MMODE_LINEAR = new Set(['lv-edd', 'lv-esd', 'ivsd', 'lvpwd']);
+export const MMODE_LV_OBLIQUITY_WARN_DEG = 15;
 
 /**
  * Whether the gate of a strip measurement is on its target: the PW/TDI sample volume in one of its structures, the
@@ -231,6 +237,14 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         const hit = g.lineStructures.some((s) => pl.structures.includes(s));
         if (hit) add('placement', 'ok', `La línea del cursor atraviesa ${pl.label}.`);
         else add('placement', 'invalid', `La línea del cursor no atraviesa ${pl.label}.`);
+        // ASE 2015: an M-mode line oblique to the LV minor axis cuts the cavity and walls long by 1/cos α. In PLAX the
+        // window lies 20-26° off it, so an M-mode LVIDd through the mitral tips read 10-13 % over the truth in 6 of 7
+        // cases. A warn scales the item's points by 0.75: the intended cost of an off-axis M-mode (PSAX cuts a round cavity)
+        const obl = g.lvAxisObliquityDeg;
+        if (onTrace && hit && ctx.viewId === 'plax' && LV_MMODE_LINEAR.has(spec.id) && obl !== undefined && obl > MMODE_LV_OBLIQUITY_WARN_DEG) {
+          const over = Math.round((1 / Math.cos((obl * Math.PI) / 180) - 1) * 100);
+          add('alignment', 'warn', `Cursor a ${Math.round(obl)}° del eje corto del VI: el modo M sobrestima ≈${over} %. Mide en 2D o en PSAX.`);
+        }
       }
     } else if (
       spec.tool === 'caliper' &&

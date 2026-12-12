@@ -53,6 +53,8 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   },
   'rv-basal': same({ high: 4.1, referenceId: CHAMBER }),
   tapse: same({ low: 1.7, referenceId: 'ase-right-heart-2025' }),
+  // lateral MAPSE under 1.0 cm is abnormal (Hu 2013); under 0.8 cm suggests an EF under 50 % (Matos 2012)
+  mapse: same({ low: 1.0, referenceId: CHAMBER }),
   'ivc-diameter': same({ high: 2.1, referenceId: 'ase-right-heart-2025' }),
   'e-prime-septal': same({
     low: DIASTOLIC_RULES.septalEPrimeAbnormal.value,

@@ -19,6 +19,37 @@ export function computeMModeExcursionCm(
   return (Math.abs(a.y - b.y) / strip.height) * Math.abs(strip.bottomValue - strip.topValue);
 }
 
+/** What places a strip point in time: the sweep (head column and time) and the seconds each column spans. */
+export type StripSweep = Partial<Pick<StripInfo, 'x' | 'width' | 'columns' | 'headColumn' | 'headTimeS' | 'secondsPerColumn'>>;
+
+/**
+ * Acquisition time (s) of the strip at `x`: the newest column's centre at the head time, older to the left of the sweep
+ * marker and the oldest just right of it. The time wraps on the marker, the head column's left edge: wrapping half a
+ * column earlier read the right half of the newest column as the oldest instant (2533 ms back for 466 ms). Null without a
+ * sweep (before the first column).
+ */
+export function stripTimeAtX(strip: StripSweep, x: number): number | null {
+  const { columns, width, headColumn, headTimeS, secondsPerColumn } = strip;
+  if (headTimeS === undefined || headColumn === undefined || !(columns! > 0) || !(width! > 0) || !(secondsPerColumn! > 0))
+    return null;
+  const c = ((x - (strip.x ?? 0)) / width!) * columns!;
+  const back = (((headColumn - c) % columns!) + columns!) % columns! - 0.5;
+  return headTimeS - back * secondsPerColumn!;
+}
+
+/**
+ * Seconds from strip point `a` to strip point `b` (negative when `b` was acquired first), from their acquisition times.
+ * On a frozen sweep the columns right of the marker are older than those left of it: two clicks across the marker read
+ * the screen span minus the true interval when counted in pixels (an RR of 928 ms read 1072 ms at 50 mm/s). Pixels × seconds
+ * per column without a sweep; the same value on one side of the marker.
+ */
+export function stripDeltaS(a: { x: number }, b: { x: number }, strip: StripSweep): number {
+  const ta = stripTimeAtX(strip, a.x);
+  const tb = stripTimeAtX(strip, b.x);
+  if (ta === null || tb === null) return (b.x - a.x) * (strip.secondsPerColumn ?? 0);
+  return tb - ta;
+}
+
 /** Protocol id of the colour M-mode flow propagation velocity, measured with the two-click M-mode caliper. */
 export const CMM_VP_ID = 'cmm-vp';
 
@@ -29,9 +60,9 @@ export const CMM_VP_ID = 'cmm-vp';
 export function computeMModeSlopeCmps(
   a: { x: number; y: number },
   b: { x: number; y: number },
-  strip: Pick<StripInfo, 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'>,
+  strip: Pick<StripInfo, 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'> & StripSweep,
 ): number | null {
-  const dtS = Math.abs(a.x - b.x) * strip.secondsPerColumn;
+  const dtS = Math.abs(stripDeltaS(a, b, strip));
   if (!(dtS > 0)) return null;
   return computeMModeExcursionCm(a, b, strip) / dtS;
 }
@@ -74,19 +105,20 @@ export { colorPisaAliasingVelocityMps } from '@/clinical/formulas';
 export function computeDecelerationTime(
   a: { x: number; y: number },
   b: { x: number; y: number },
-  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'>,
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'> & StripSweep,
 ): { dtMs: number; peakMps: number; intercept: { x: number; y: number } } | null {
   const v0 = Math.abs(stripVelocityAtY(a.y, strip));
   const v1 = Math.abs(stripVelocityAtY(b.y, strip));
-  const t0 = a.x * strip.secondsPerColumn;
-  const t1 = b.x * strip.secondsPerColumn;
-  if (!(v0 > v1 && t1 > t0)) return null;
-  const tInt = t1 + (v1 * (t1 - t0)) / (v0 - v1);
+  // the times of acquisition, so a peak right of the sweep marker and a slope end left of it read their true interval
+  const dtSlope = stripDeltaS(a, b, strip);
+  if (!(v0 > v1 && dtSlope > 0)) return null;
+  const extraS = (v1 * dtSlope) / (v0 - v1);
   const yBase = stripYForValue(0, strip);
   return {
-    dtMs: (tInt - t0) * 1000,
+    dtMs: (dtSlope + extraS) * 1000,
     peakMps: v0,
-    intercept: { x: tInt / strip.secondsPerColumn, y: yBase },
+    // placed by time past the slope end: it may fall beyond the sweep marker, on older columns
+    intercept: { x: b.x + extraS / strip.secondsPerColumn, y: yBase },
   };
 }
 
@@ -211,10 +243,9 @@ function stripAgeS(strip: SimOutput['strip'], x: number): number {
  * on the sweep, the newest column's centre at the head time (`ecgTimeAtX`), so the boundary falls on a column's edge.
  */
 export function stripColumnBeforeMove(strip: SimOutput['strip'], x: number): boolean {
-  if (strip.positionSinceS === undefined || strip.headTimeS === undefined || !(strip.columns > 0)) return false;
-  const c = ((x - strip.x) / strip.width) * strip.columns;
-  const back = (((strip.headColumn - 0.5 - c) % strip.columns) + strip.columns) % strip.columns;
-  return strip.headTimeS - back * strip.secondsPerColumn < strip.positionSinceS;
+  if (strip.positionSinceS === undefined) return false;
+  const t = stripTimeAtX(strip, x);
+  return t !== null && t < strip.positionSinceS;
 }
 
 /**

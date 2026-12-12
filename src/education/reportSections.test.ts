@@ -114,6 +114,16 @@ describe('report numbers in clinical Spanish (spec 55)', () => {
     assert.equal(reportFlag('lv-edd', 'male', 5.0), null);
   });
 
+  it('reports MAPSE in the left-ventricle section, low under 1,0 cm', () => {
+    const line = (v: number) => {
+      const lv = reportSections([meas('mapse', v, { modality: 'm-mode' })], [], male, false).find((x) => x.id === 'lv');
+      const l = lv?.lines.find((x) => x.id === 'mapse');
+      return l && [l.label, l.value, l.range, l.flag];
+    };
+    assert.deepEqual(line(0.6), ['MAPSE (lateral)', '0,6 cm', '≥ 1', 'bajo']);
+    assert.deepEqual(line(1.0), ['MAPSE (lateral)', '1,0 cm', '≥ 1', null]);
+  });
+
   it('adds a decimal when rounding would hide the value\'s own flag, so the number and the pill agree', () => {
     const f = (id: string, v: number, age?: number) => {
       const spec = getMeasurementSpec(id)!;
