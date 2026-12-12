@@ -282,9 +282,15 @@ describe('derived values against their cut-offs', () => {
     assert.equal(normal.find((l) => l.id === 'ef-simpson')?.range, '≥ 52');
   });
 
-  it('gives a septal or lateral E/e′ no range, and FEVI the limit of the patient\'s sex', () => {
-    const septal = reportSections([], [derivedRow('e-eprime', 'E/e′ septal', '21.0')], male, false)[0]!.lines[0]!;
-    assert.deepEqual([septal.range, septal.flag], [null, null]);
+  it('reads a septal or lateral E/e′ against its own site\'s limit, and FEVI the limit of the patient\'s sex', () => {
+    const site = (label: string, value: string) => {
+      const line = reportSections([], [derivedRow('e-eprime', label, value)], male, false)[0]!.lines[0]!;
+      return [line.range, line.flag];
+    };
+    assert.deepEqual(site('E/e′ septal', '21.0'), ['≤ 15', 'alto']);
+    assert.deepEqual(site('E/e′ septal', '14.5'), ['≤ 15', null]);
+    assert.deepEqual(site('E/e′ lateral', '12.0'), ['≤ 13', null]);
+    assert.deepEqual(site('E/e′ lateral', '13.5'), ['≤ 13', 'alto']);
     const ef = (sex: 'male' | 'female') =>
       reportSections([], [derivedRow('ef-biplane', 'FEVI (Simpson biplano)', '53 %')], { sex, ageYears: 50 }, false)[0]!
         .lines[0]!.flag;
