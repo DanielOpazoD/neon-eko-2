@@ -396,7 +396,10 @@ export class CutMapPainter {
 /**
  * Structures the image pills name and the cut map does not: the LV wall subdivisions, which the map fills as one
  * myocardium (`CONTINUOUS_FILL`), so a name marked a boundary it does not draw («pared lateral» on the PLAX
- * inferolateral wall), and context outside the chambers. The hover line and the segment layer still name them.
+ * inferolateral wall), and context outside the chambers. The pericardium too: its line is 1–2 px wide, so its long
+ * name lay over the wall or the cavity beside it (4% of the «Pericardio» box over the pericardium, the next worst name
+ * «Pared VD» 17%; frozen, 10 cases × 13 views at 245 × 176), and the map already draws it bright. The hover line and
+ * the segment layer still name them.
  */
 const UNNAMED_ON_MAP = new Set<Structure>([
   Structure.LvWallLateral,
@@ -404,6 +407,7 @@ const UNNAMED_ON_MAP = new Set<Structure>([
   Structure.LvWallInferior,
   Structure.Diaphragm,
   Structure.LaAppendage,
+  Structure.Pericardium,
 ]);
 
 /** The name the cut map writes over a structure: the image pill's short name, or none. */
@@ -437,25 +441,32 @@ const NAMED_FIRST = new Set<Structure>([
 /**
  * The order in which the cut map names its regions (lower first; `placeLabels` breaks ties by size): the chambers, then
  * the outflow tracts, great vessels and effusion, then the walls, apex, valves, papillary muscles and the other named
- * structures, then the pericardium, and the liver last. On the narrow map a large liver or a long «Pericardio» took the
+ * structures, and the liver last. On the narrow map a large liver or a long «Pericardio» (no longer named) took the
  * place of the chamber the view is about («VI» in PSAX-MV, «VD» in subcostal 4C, «Ápex» in A2C), and in the tamponade
  * mitral short axis, taken from the PLAX space, the effusion, the IVC and the descending aorta took the systolic LV's.
  */
 export function cutMapLabelRank(id: Structure): number {
-  if (id === Structure.Liver) return 4;
-  if (id === Structure.Pericardium) return 3;
+  if (id === Structure.Liver) return 3;
   if (CHAMBERS.has(id)) return 0;
   return NAMED_FIRST.has(id) ? 1 : 2;
+}
+
+/** A box on the map (pixels): the space a label takes, or a mark a label must leave clear. */
+export interface MapBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
 }
 
 /**
  * Labels of the regions large enough to name, each on a pixel of its own region (the centroid of a curved
  * wall falls in the cavity), in order of `rank` and largest first within a rank (by size alone without one), and none
- * over another label: a label that would cover one already placed slides along its region (a third of the region's
- * height up or down, then a third of its width left or right when the stats carry it) before giving up.
- * Regions labelled last time keep their label down to half the size threshold, so a wall that breathes
- * around the threshold does not blink. `ids` is the per-sample id the regions were counted on (the structure map, or
- * the LV segments of `segmentMap.ts`) and `labelOf` names an id (`cutMapLabel` by default).
+ * over another label or over the `obstacles`: a label that would cover one slides along its region (a third of the
+ * region's height up or down, then, when the stats carry its width, a third of it left or right, then both at once
+ * along the diagonals) before giving up. Regions labelled last time keep their label down to half the size threshold,
+ * so a wall that breathes around the threshold does not blink. `ids` is the per-sample id the regions were counted on
+ * (the structure map, or the LV segments of `segmentMap.ts`) and `labelOf` names an id (`cutMapLabel` by default).
  */
 export function placeLabels(
   stats: RegionStat[],
@@ -467,6 +478,7 @@ export function placeLabels(
   keep: ReadonlySet<number> = new Set(),
   labelOf: (id: Structure) => string | undefined = cutMapLabel,
   rank?: (id: Structure) => number,
+  obstacles: readonly MapBox[] = [],
 ): CutMapLabel[] {
   const wanted = stats
     .filter(
@@ -475,8 +487,9 @@ export function placeLabels(
     .sort((a, b) => (rank ? rank(a.id) - rank(b.id) : 0) || b.count - a.count);
   if (!wanted.length) return [];
   // one pass over the map: for every wanted region, the pixels nearest to its centroid and to the centroid
-  // shifted a third of the region's height up and down, and of its width left and right (the fallbacks when the
-  // first spot is taken)
+  // shifted a third of the region's height up and down, of its width left and right, and both (the fallbacks when the
+  // first spot is taken). Without the diagonals, keeping clear of the index dot and the depth numbers cost names: the
+  // main structures named fell from 88.8% to 86.8% (frozen, 10 cases × 13 views at 245 × 176)
   const anchors = new Map<number, { ax: number; ay: number; d: number; x: number; y: number }[]>();
   for (const s of wanted) {
     const dy = (s.maxY - s.minY) / 3;
@@ -487,7 +500,7 @@ export function placeLabels(
     ];
     if (s.minX !== undefined && s.maxX !== undefined) {
       const dx = (s.maxX - s.minX) / 3;
-      offsets.push([-dx, 0], [dx, 0]);
+      offsets.push([-dx, 0], [dx, 0], [-dx, -dy], [dx, -dy], [-dx, dy], [dx, dy]);
     }
     anchors.set(
       s.id,
@@ -517,7 +530,7 @@ export function placeLabels(
       }
     }
   }
-  const placed: { x0: number; y0: number; x1: number; y1: number }[] = [];
+  const placed: MapBox[] = [...obstacles];
   const out: CutMapLabel[] = [];
   for (const s of wanted) {
     const text = labelOf(s.id)!;
@@ -541,15 +554,15 @@ export function placeLabels(
 
 /**
  * The labels to draw, in their order of priority, without any that would cover one already kept (decision 188).
- * `placeLabels` keeps each frame free of overlaps, but the labels are drawn at their mean place over one beat
- * (decision 181), and two that never met in one frame can land on each other once averaged. The later one is dropped.
+ * `placeLabels` keeps each frame free of overlaps, but each label is drawn at the medoid of its places over one beat
+ * (decision 181), and two settled on places from different frames can land on each other. The later one is dropped.
  */
 export function withoutOverlaps<T extends { text: string; x: number; y: number }>(
   labels: readonly T[],
   measure: (text: string) => { w: number; h: number },
 ): T[] {
   const kept: T[] = [];
-  const boxes: { x0: number; y0: number; x1: number; y1: number }[] = [];
+  const boxes: MapBox[] = [];
   for (const l of labels) {
     const { w, h } = measure(l.text);
     const box = {
@@ -796,6 +809,58 @@ export function labelsClearOf<T extends MapTag>(
 ): T[] {
   if (!tag) return [...labels];
   return withoutOverlaps<MapTag>([tag, ...labels], measure).slice(1) as T[];
+}
+
+/** A tick of the depth ruler, from the sector's left edge outward; every 5 cm, the depth written beside it. */
+export interface RulerTick extends MapSegment {
+  /** Right-aligned at `x`, centred on `y`. */
+  number: MapTag | null;
+}
+
+/**
+ * The depth ruler down the left edge of the sector: a tick outward every centimetre, 7 px long every five (with the
+ * depth written right-aligned 3 px past its end) and 3.5 px otherwise, down to the bottom of the canvas. With
+ * `withUnit` the numbers carry their unit (with the segments numbered, so they are not read as segments).
+ */
+export function depthRuler(m: SectorMapping, depthCm: number, withUnit = false): RulerTick[] {
+  const half = m.sectorRad / 2;
+  const ex = -Math.sin(half),
+    ey = Math.cos(half);
+  const ox = -Math.cos(half),
+    oy = -Math.sin(half);
+  const ticks: RulerTick[] = [];
+  for (let d = 1; d <= depthCm; d++) {
+    const len = d % 5 === 0 ? 7 : 3.5;
+    const x = m.apexX + ex * d * m.pxPerCm,
+      y = m.apexY + ey * d * m.pxPerCm;
+    if (y > m.height) break;
+    ticks.push({
+      x0: x,
+      y0: y,
+      x1: x + ox * len,
+      y1: y + oy * len,
+      number:
+        d % 5 === 0 ? { text: withUnit ? `${d} cm` : `${d}`, x: x + ox * (len + 3), y: y + oy * (len + 3) } : null,
+    });
+  }
+  return ticks;
+}
+
+/** Width of a depth number in the ruler's 12 px JetBrains Mono, whose characters are 0.6 em wide. */
+const rulerTextWidth = (text: string) => text.length * 7.2;
+
+/**
+ * What the names and the segment numbers keep clear of on the map: the probe-index dot with its 5.5 px halo, drawn over
+ * them, and the depth ruler's numbers, which a label's dark halo hid. In PSAX «Pared VD» lay under the dot, and
+ * «Hígado» or «Septo» over the «10» or the «5»: 11 names on the dot and 17 on a number (frozen, 10 cases × 13 views at
+ * 245 × 176).
+ */
+export function labelObstacles(m: SectorMapping, depthCm: number, withUnit = false): MapBox[] {
+  const dot = orientationMarker(m);
+  const boxes: MapBox[] = [{ x0: dot.x - 6, y0: dot.y - 6, x1: dot.x + 6, y1: dot.y + 6 }];
+  for (const { number: n } of depthRuler(m, depthCm, withUnit))
+    if (n) boxes.push({ x0: n.x - rulerTextWidth(n.text) - 1, y0: n.y - 6, x1: n.x + 1, y1: n.y + 6 });
+  return boxes;
 }
 
 /**

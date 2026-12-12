@@ -243,8 +243,8 @@ export function drawSegmentLayer(ctx: CanvasRenderingContext2D, hud: SimOutput, 
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(canvas, m.x, m.y);
-  // numbers on each segment and the RV insertions: the mean of their places over one beat of an unchanged probe,
-  // geometry and model, then still (decision 181)
+  // numbers on each segment and the RV insertions: the medoid (numbers) or mean (insertions) of their places over one
+  // beat of an unchanged probe, geometry and model, then still (decision 181)
   ctx.font = canvasFont(12, 'ui', 700);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -304,7 +304,7 @@ const anatomyAnchors = new SegmentAnchors();
 
 /**
  * Draws stabilized, collision-free anatomical structure pills directly onto the 2D ultrasound sector.
- * Averages label anchors over one beat while the probe rests (matching CutMapView / SegmentAnchors)
+ * Settles label anchors over one beat while the probe rests (matching CutMapView / SegmentAnchors)
  * and suppresses LV wall labels whenever the 17/16-segment overlay is simultaneously active.
  */
 export function drawAnatomyLabelsLayer(
