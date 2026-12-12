@@ -4,6 +4,9 @@ import { loadCaseById } from '@/cases';
 import { baseInput } from './baseInput';
 import type { SimInput, SimOutput } from './protocol';
 import { SimulatorCore } from './simulatorCore';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import { stripTimeAtX } from '@/ui/display/measurementGeometry';
+import { reprojectStripGeometry } from '@/ui/display/measurementPlacement';
 
 function frozenCore(modality: SimInput['modality'], viewId: string) {
   const live = baseInput({ modality, rendererBackend: 'procedural', quality: 'low' });
@@ -56,16 +59,19 @@ describe('A frozen strip bounds the cine it is reviewed on (cineFirst)', () => {
     c.core.dispose();
   });
 
-  it('PW: the bound is one sweep back; 2D has none', () => {
+  it('PW at 100 mm/s: the bound is the oldest kept sweep\'s start; 2D has none', () => {
     const c = frozenCore('pw', 'a4c');
+    c.set({ ...c.input(), spectral: { ...c.input().spectral, sweepSpeedMmPerS: 100 } });
     c.tick(240);
     const f0 = c.show(0);
-    const head = f0.strip.headTimeS!;
     const span = f0.strip.secondsPerColumn * f0.strip.columns;
     const first = f0.cineFirst!;
-    assert.ok(first > 1 - f0.cineLength);
-    assert.ok(c.show(first).timeS >= head - span - 1e-6);
-    assert.ok(c.show(first - 1).timeS < head - span);
+    // three kept 1 s sweeps and the live one: 3-4 s of the 5.3 s cine
+    assert.ok(first > 1 - f0.cineLength, `bound ${first} of ${f0.cineLength}`);
+    const oldest = c.show(first);
+    assert.ok(oldest.strip.kind === 'spectral' && oldest.timeS >= oldest.strip.headTimeS! - span - 1e-6);
+    assert.ok(f0.strip.headTimeS! - oldest.timeS > 3 * span - 0.1, 'three sweeps back');
+    assert.ok(c.show(first - 1).timeS < oldest.strip.headTimeS! - span);
     for (const target of ['ed', 'es'] as const) {
       const r = c.core.request({ kind: 'cinePhaseJump', target });
       assert.ok(r?.kind === 'cinePhaseJump' && r.offset >= first);
@@ -73,6 +79,63 @@ describe('A frozen strip bounds the cine it is reviewed on (cineFirst)', () => {
     c.set({ ...c.input(), modality: '2d' });
     c.tick(40);
     assert.equal(c.show(0).cineFirst, undefined);
+    c.core.dispose();
+  });
+});
+
+describe('A frozen strip scrolls back through its earlier sweeps with the cine', () => {
+  it('PW mitral inflow at 50 mm/s: each kept sweep is drawn and read with its frames, and the live strip comes back', () => {
+    const c = frozenCore('2d', 'a4c');
+    c.tick(20);
+    const tgt = c.core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+    assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+    c.set({
+      ...c.input(),
+      modality: 'pw',
+      cursorThetaRad: tgt.result.thetaRad,
+      gateDepthCm: tgt.result.rCm,
+      spectral: { ...spectralDefaultsFor('pw'), sweepSpeedMmPerS: 50, baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25 },
+    });
+    c.tick(240);
+    const f0 = c.show(0);
+    const liveHead = f0.strip.headTimeS!;
+    const span = f0.strip.secondsPerColumn * f0.strip.columns;
+    assert.ok(Math.abs(span - 2) < 1e-9);
+    // three kept sweeps reach back over the whole 7.4 s duplex cine
+    assert.equal(f0.cineFirst, 1 - f0.cineLength);
+    const sweeps = new Map<number, { offset: number; strip: SimOutput['strip'] }>();
+    for (let off = f0.cineFirst!; off <= 0; off++) {
+      const o = c.show(off);
+      assert.ok(o.strip.kind === 'spectral' && o.strip.headTimeS !== undefined, `strip at ${off}`);
+      assert.ok(o.timeS >= o.strip.headTimeS - span - 1e-6, `frame ${off} on the sweep drawn`);
+      if (o.strip.headTimeS !== liveHead) assert.equal(o.strip.headColumn, 0, 'a kept sweep is drawn whole');
+      if (!sweeps.has(o.strip.headTimeS)) sweeps.set(o.strip.headTimeS, { offset: off, strip: o.strip });
+    }
+    const kept = [...sweeps.keys()].filter((h) => h !== liveHead).sort((a, b) => a - b);
+    assert.ok(kept.length >= 2, `kept sweeps ${kept.join(', ')}`);
+    // the kept sweeps follow one another by whole sweeps (2 s at 50 mm/s), the newest less than a sweep before the head
+    for (const h of kept) {
+      const n = (h - kept[0]!) / span;
+      assert.ok(Math.abs(n - Math.round(n)) < 0.01, `sweep at ${h} on the 2 s grid from ${kept[0]}`);
+      assert.ok(h < liveHead);
+    }
+    assert.ok(liveHead - kept[kept.length - 1]! < 2 * span);
+    // an auto E/A on a kept sweep reads that sweep's beats; its caliper stands there and on no other sweep
+    const older = sweeps.get(kept[0]!)!;
+    const page = c.show(older.offset).strip;
+    const res = c.core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+    assert.ok(res?.kind === 'autoMeasureStrip' && res.result.ok && res.result.target === 'mitral-inflow', JSON.stringify(res));
+    const tE = stripTimeAtX(page, res.result.e.xPx)!;
+    assert.ok(tE <= page.headTimeS! + 1e-6 && tE >= page.headTimeS! - span - 1e-6, `E at ${tE} on ${page.headTimeS}`);
+    const caliper = [{ x: res.result.e.xPx, y: page.y + page.height / 2 }];
+    assert.ok(reprojectStripGeometry(caliper, page, page));
+    assert.equal(reprojectStripGeometry(caliper, page, f0.strip), null);
+    // live again after the unfreeze: the head goes on from where it stood
+    c.set(c.input());
+    const live = c.core.step(1 / 30)!;
+    c.core.recycle(live.rgba);
+    assert.ok(live.strip.headTimeS! >= liveHead && live.strip.headTimeS! - liveHead < 0.1);
+    assert.equal(live.cineFirst, undefined);
     c.core.dispose();
   });
 });

@@ -262,7 +262,9 @@ export class FrameCompositor {
       bottomValue: 0,
       kind: null,
     };
-    if (isStrip && (!cf || cf.acquisition.stripAcquisitionId === ctx.strips.historyId))
+    if (isStrip && (!cf || cf.acquisition.stripAcquisitionId === ctx.strips.historyId)) {
+      // frozen, the sweep that holds the frame shown, so the trace scrolls back with the 2D; live, the live strip
+      ctx.strips.showSweepAt(frozen && cf ? cf.timeS : undefined);
       strip = ctx.strips.drawStrip(
         rgba,
         W,
@@ -273,6 +275,7 @@ export class FrameCompositor {
         inp.spectral,
         frozen ? inp.settings : undefined,
       );
+    }
 
     const view = cf ? cf.analysis : ctx.lastAnalysis;
     const c = ctx.clockCurrent;
