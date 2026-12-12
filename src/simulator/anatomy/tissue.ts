@@ -85,7 +85,9 @@ export const TISSUE_PROPS: Record<number, TissueProps> = {
   },
   [Tissue.Calcium]: { reflect: 1.0, specular: 1.0, attenuation: 25, grain: 3, name: 'calcium' },
   [Tissue.Skin]: { reflect: 0.5, specular: 0.4, attenuation: 1.2, grain: 4, name: 'skin' },
-  [Tissue.Liver]: { reflect: 0.35, specular: 0.1, attenuation: 0.7, grain: 3, name: 'liver' },
+  // normal liver is homogeneous and finely grained (lobules 1-2 mm): at 3 cycles/cm its bright grains ran 2.1 mm and
+  // covered 4.6 % of a subcostal-4c (myocardium 0.9 mm, 2.1 %), a coarse texture that read as diffuse disease
+  [Tissue.Liver]: { reflect: 0.35, specular: 0.1, attenuation: 0.7, grain: 6.5, name: 'liver' },
   [Tissue.Spine]: { reflect: 1.0, specular: 1.0, attenuation: 20, grain: 3, name: 'spine' },
   [Tissue.Fibrous]: {
     reflect: 0.65,
