@@ -9,6 +9,7 @@ import {
   useHudStore,
   useSegmentHover,
   useSimStore,
+  useStructureHover,
 } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
@@ -39,7 +40,7 @@ import {
   type NavigatorCameraState,
   type NavigatorZoom,
 } from './navigatorCamera';
-import { createHeartMeshes } from './navigatorHeart';
+import { createHeartMeshes, orientCutPlane } from './navigatorHeart';
 import { attachNavigatorInput, type DragAction } from './navigatorInput';
 import { buildProbe, placeProbeAndFan } from './navigatorProbe';
 import { createReviewMarkers } from './navigatorReview';
@@ -335,6 +336,9 @@ export function mountNavigatorScene(
   const unsubHover = useSegmentHover.subscribe(() => {
     dirty = true;
   });
+  const unsubStructureHover = useStructureHover.subscribe(() => {
+    dirty = true;
+  });
   const unsubDirty = useSimStore.subscribe((next, prev) => {
     if (navigatorStoreChanged(prev, next)) dirty = true;
   });
@@ -474,12 +478,7 @@ export function mountNavigatorScene(
       st.settings.depthCm,
       st.settings.sectorDeg,
     );
-    cutPlane.normal.set(beam.normal.x, beam.normal.y, beam.normal.z);
-    cutPlane.constant = -(
-      beam.normal.x * beam.origin.x +
-      beam.normal.y * beam.origin.y +
-      beam.normal.z * beam.origin.z
-    );
+    orientCutPlane(cutPlane, beam, camera.position);
 
     const layers = navigatorLayers(st);
     const heartVisible = anatomy && (layers.heart || layers.chambers || layers.vessels);
@@ -488,12 +487,14 @@ export function mountNavigatorScene(
       layers,
       anatomy,
       phase: hudPhaseNow,
+      fan: { depthCm: st.settings.depthCm, sectorDeg: st.settings.sectorDeg },
       segments: {
         on: segmentLayerOn(st),
         model: st.ui.segmentModel,
         selected: st.ui.selectedSegment,
         hovered: useSegmentHover.getState().id,
       },
+      structure: useStructureHover.getState().id,
     });
     if (ghost) ghost.visible = anatomy && phasesReady === 0;
     axisGroup.visible = layers.axes;
@@ -546,6 +547,7 @@ export function mountNavigatorScene(
     dom.removeEventListener('webglcontextrestored', onContextRestored);
     unsubDirty();
     unsubHover();
+    unsubStructureHover();
     detachInput();
     meshWorker.terminate();
     ro.disconnect();
