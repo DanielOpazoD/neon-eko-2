@@ -404,6 +404,7 @@ function cmmSweep(
 /**
  * The same sweep on the HEAD snapshot, before the console had a power: coloured cells, Σ velocity, Σ |velocity| (coloured),
  * Σ variance, Σ power (all cells), and three coloured cells (first, middle, last) as [index, velocity, variance, power].
+ * Gain 8 was re-pinned when the incoherent-blood gate stopped scaling with gain (gain 0 did not change).
  */
 const HEAD_CMM: Record<number, { sums: number[]; cells: number[][] }> = {
   0: {
@@ -415,10 +416,10 @@ const HEAD_CMM: Record<number, { sums: number[]; cells: number[][] }> = {
     ],
   },
   8: {
-    sums: [1347, -27.440082043409348, 699.8355460464954, 85.74438901587928, 1649.6812522411346],
+    sums: [1351, -28.332339018583298, 701.7922549545765, 87.4578195993563, 1654.581252336502],
     cells: [
       [75, -0.27228686213493347, 0.27748119831085205, 1.0703415870666504],
-      [1214, 0.5993161201477051, 0, 1.225000023841858],
+      [1213, -0.5654421448707581, 0.24520373344421387, 1.225000023841858],
       [2303, 0.543856680393219, 0.051965225487947464, 1.225000023841858],
     ],
   },
