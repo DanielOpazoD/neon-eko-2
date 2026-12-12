@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeDifficultWindowTestCase } from '@/cases/testFixtures';
 import { baseInput } from '@/simulator/core/baseInput';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
@@ -409,6 +409,41 @@ describe('Pose hints', () => {
         }
       }
     }
+  });
+
+  it('guided from the PLAX to a short axis, a tilt names no base or apex that the sweep does not reach', () => {
+    // at the PLAX pose 0.00-0.01 of the tilt sweep lies on the LV axis: the same key read «hacia el ápex» in 9 cases and
+    // «hacia la base» in 1, under the static «abanica hacia la base»
+    let tilts = 0;
+    for (const { id } of CASE_INPUTS) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+      for (const viewId of ['psax-av', 'psax-mv', 'psax-pm']) {
+        const hint = poseHints(getViewTarget(viewId), heart, thorax, plax, 30, 0, 0).find((h) =>
+          h.startsWith('Abanica el haz'),
+        );
+        if (!hint) continue;
+        tilts++;
+        assert.doesNotMatch(hint, /el ápex|la base/, `${id} ${viewId}`);
+        const [, deg, word, key] = /^Abanica el haz (\d+)° hacia (.+) \(Alt\+(↑|↓)\)\.$/.exec(hint) ?? [];
+        assert.ok(deg && word && key, hint);
+        const d = Number(deg) * (key === '↑' ? 1 : -1);
+        const from = beamFrameFromPose(poseFromControl(thorax, plax)).forward;
+        const s = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(plax, d, 0))).forward, from);
+        // the word is the sign of the sweep along an axis that carries more than half of it
+        const words: [number, string, string][] = [
+          [dot(s, v3(-Math.SQRT1_2, -Math.SQRT1_2, 0)), 'la cadera derecha', 'el hombro izquierdo'],
+          [s.x, 'la izquierda del paciente', 'la derecha del paciente'],
+          [s.y, 'la cabeza', 'los pies'],
+          [s.z, 'anterior', 'posterior'],
+        ];
+        const match = words.find(([, plus, minus]) => word === plus || word === minus);
+        assert.ok(match, hint);
+        assert.ok(Math.abs(match[0]) / Math.hypot(s.x, s.y, s.z) > 0.5, `${id} ${viewId}: ${hint}`);
+        assert.equal(word, match[0] > 0 ? match[1] : match[2], `${id} ${viewId}: ${hint}`);
+      }
+    }
+    assert.ok(tilts >= 5, `only ${tilts} tilt hints`);
   });
 });
 
