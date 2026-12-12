@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
-import { getMeasurementSpec } from '@/simulator/measurements/protocol';
+import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getFinding } from './impression';
 import { buildEducationalReport, type DerivedRow } from './report';
@@ -215,6 +215,45 @@ describe('report sections', () => {
       `- ${getMeasurementSpec('ivc-diameter')!.label}: 2,3 cm (alto)`,
       '',
     ]);
+  });
+});
+
+/** Every protocol measurement at its model value, each with the case's RR, as a perfect learner would take them. */
+function perfectStudy(caseId: string) {
+  const t = computeGroundTruth(loadCaseById(caseId));
+  const ms = MEASUREMENT_SPECS.flatMap((s) => {
+    const tv = s.id === 'lvot-peak-velocity' ? undefined : truthFor(s.id, t)?.value;
+    return tv ? [meas(s.id, tv, { modality: s.modalities[0]!, sourceViewId: s.views[0] ?? 'a4c', rrS: 60 / t.heartRateBpm })] : [];
+  });
+  const report = buildEducationalReport(ms, t, false);
+  return { t, ms, report, lines: reportSections(ms, report.derived, t, false).flatMap((s) => s.lines) };
+}
+
+describe('derived values against their cut-offs', () => {
+  it('flags the HFrEF study\'s FEVI, IVAI, E/e′, PSVD, S′ and acceleration time, and nothing in the normal one', () => {
+    const flags = (caseId: string) =>
+      Object.fromEntries(perfectStudy(caseId).lines.filter((l) => l.flag).map((l) => [l.id, [l.value, l.range, l.flag]]));
+    const hfref = flags('hfref-severe-mr');
+    assert.deepEqual(hfref['ef-simpson'], ['24 %', '≥ 52', 'bajo']);
+    assert.deepEqual(hfref['la-volume-index'], ['49 mL/m²', '≤ 34', 'alto']);
+    assert.deepEqual(hfref['e-eprime'], ['21,1', '≤ 14', 'alto']);
+    assert.deepEqual(hfref['rvsp'], ['48 mmHg', '≤ 35', 'alto']);
+    assert.deepEqual(hfref['rv-s-prime'], ['9 cm/s', '≥ 9,5', 'bajo']);
+    assert.deepEqual(hfref['rvot-acceleration-time'], ['100 ms', '≥ 105', 'bajo']);
+    assert.ok(!('lv-mass-index' in hfref));
+    const normal = perfectStudy('normal-excellent-window').lines;
+    assert.deepEqual(normal.filter((l) => l.source === 'derived' && l.flag).map((l) => l.id), []);
+    assert.equal(normal.find((l) => l.id === 'ef-simpson')?.range, '≥ 52');
+  });
+
+  it('gives a septal or lateral E/e′ no range, and FEVI the limit of the patient\'s sex', () => {
+    const septal = reportSections([], [derivedRow('e-eprime', 'E/e′ septal', '21.0')], male, false)[0]!.lines[0]!;
+    assert.deepEqual([septal.range, septal.flag], [null, null]);
+    const ef = (sex: 'male' | 'female') =>
+      reportSections([], [derivedRow('ef-biplane', 'FEVI (Simpson biplano)', '53 %')], { sex, ageYears: 50 }, false)[0]!
+        .lines[0]!.flag;
+    assert.equal(ef('female'), 'bajo');
+    assert.equal(ef('male'), null);
   });
 });
 

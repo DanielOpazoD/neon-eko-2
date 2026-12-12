@@ -2,7 +2,7 @@ import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lv
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
-import { rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
+import { NORMAL_RANGES, rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
 import { gradeAorticRegurgitation, gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
@@ -185,7 +185,7 @@ export function measuredRightAtrialPressure(
 }
 
 /** Upper limit of the normal LA volume index, both sexes (mL/m², ASE/EACVI 2015). */
-const LA_VOLUME_INDEX_MAX = 34;
+const LA_VOLUME_INDEX_MAX = NORMAL_RANGES['la-volume-index']!.male.high!;
 
 /**
  * Composite calculations from the user's measurements (spec 26.3): each row states its formula and inputs. The body
@@ -255,7 +255,8 @@ export function deriveCalculations(
     rows.push({
       id: 'la-volume-index',
       label: 'Índice de volumen de la AI',
-      value: `${index.toFixed(0)} mL/m²${index > LA_VOLUME_INDEX_MAX ? ' (dilatada)' : ''}`,
+      // «alto» is the report's range flag, as for every other value
+      value: `${index.toFixed(0)} mL/m²`,
       num: index,
       formula: `V / SC (normal ≤ ${LA_VOLUME_INDEX_MAX} mL/m²)`,
       inputs: `${laBi ? 'biplano' : 'monoplano'} ${laVolume.toFixed(0)} mL / ${bsaM2.toFixed(2)} m²`,
