@@ -46,7 +46,8 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
   );
   const classMode = isClassModeOn({ minimal: s.minimal, roomMode: s.roomMode });
   // what the last store did, from the button or the K key
-  const storeFeedback = useHudStore((h) => h.storeFlash?.result ?? null);
+  const sessionEpoch = useSimStore((st) => st.sessionEpoch);
+  const storeFeedback = useHudStore((h) => (h.storeFlash?.epoch === sessionEpoch ? h.storeFlash.result : null));
   const onStore = () => {
     if (!s.closed) captureCurrentStudyStill();
   };

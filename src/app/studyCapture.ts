@@ -14,7 +14,7 @@ let flashTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Show on the store button what a store did, for the button and the K key alike; a blocked store stays silent. */
 function flashStore(result: StoreFlash['result']) {
-  const flash: StoreFlash = { result, at: Date.now() };
+  const flash: StoreFlash = { result, at: Date.now(), epoch: useSimStore.getState().sessionEpoch };
   const hud = useHudStore.getState();
   hud.setStoreFlash(flash);
   clearTimeout(flashTimer);

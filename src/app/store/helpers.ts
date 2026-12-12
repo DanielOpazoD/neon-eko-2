@@ -231,6 +231,9 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
     // black behind the lung) and a study ended in CW opened the next case in CW
     patient: { ...DEFAULT_PATIENT },
     modality: '2d' as const,
+    // and each Doppler mode opens at its default scale: the reset skips setModality's save, so the memory held an
+    // older setup of the last case, neither its last nor the default
+    spectralByMode: {},
     cinePlaying: false,
     viewProgress: {},
     handViewProgress: {},

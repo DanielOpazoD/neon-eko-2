@@ -83,6 +83,8 @@ export const useSegmentOrientation = create<{
 export interface StoreFlash {
   result: 'saved' | 'duplicate' | 'full';
   at: number;
+  /** The session it belongs to: a store just before a case change must not flash on the new, empty study. */
+  epoch: number;
 }
 
 export const useHudStore = create<{
