@@ -39,7 +39,8 @@ const VEIN_ACC = {
  * - S wave: ventricular systolic forward return driven by TAPSE / RA reservoir relaxation. Graded on the ASE 2017 TR
  *   EROA bands: S stays dominant in mild TR (< 0.20 cm²), blunts in moderate TR (0.20–0.39 cm²; below D from ~0.23) and reverses
  *   holosystolically only in severe TR (>= 0.40 cm²; the reversal blends in from 0.38 so the band edge is not a step).
- * - D wave: early diastolic conduit filling mirroring tricuspid E opening; blunted in cardiac tamponade.
+ * - D wave: early diastolic conduit filling mirroring tricuspid E opening; blunted in cardiac tamponade, where it is lost
+ *   and reverses in expiration.
  * - Ar wave: late diastolic retrograde atrial kick, augmented with elevated RAP and absent in AF.
  * - Inspiratory augmentation scales antegrade return with `hp.ivcCollapse` (the S wave alone in free breathing, where D
  *   follows the beat's tricuspid E and its respiratory factor).
@@ -100,11 +101,23 @@ export function cavalVenousVelocityMps(
   // tables carry the breath (`ivcCollapse`) and its tricuspid E factor, which the D wave follows when read against the
   // nominal peak: there the gain goes on the antegrade S alone, or D would be raised twice.
   const inspGain = 1 + 0.45 * Math.max(0, hp.ivcCollapse);
+  // Tamponade: expiration shifts the septum toward the RV and cuts tricuspid filling, so diastolic hepatic flow is lost
+  // and reverses (Burstow et al., Mayo Clin Proc 1989;64:312; Klein et al., ASE 2013, JASE 26:965). The breath's
+  // depth is the beat's IVC collapse over the case's own (the held breath's when no breathing tables): ~0.13 m/s of
+  // reversal in expiration at tamponade 0.8, the forward D back at end inspiration.
+  let dNet = dPeak;
+  if (tamponade > 0) {
+    const k = Math.max(0.01, p.heart.anatomy.ivc.collapsePct / 100);
+    const insp = tables.ivcCollapse
+      ? Math.min(1, (tables.ivcCollapse[0] + tables.ivcCollapse[1]) / (2 * k))
+      : Math.min(1, Math.max(0, hp.ivcCollapse) / k);
+    dNet = dPeak - 0.35 * Math.min(1, tamponade) * (1 - insp);
+  }
   if (p.venousReferencePeaks && tables.ivcCollapse) {
     const s = sComp > 0 ? sComp * inspGain : sComp;
-    return s + dPeak * dWave - arPeak * arWave;
+    return s + dNet * dWave - arPeak * arWave;
   }
-  const rawVel = sComp + dPeak * dWave - arPeak * arWave;
+  const rawVel = sComp + dNet * dWave - arPeak * arWave;
   return rawVel > 0 ? rawVel * inspGain : rawVel;
 }
 
