@@ -83,6 +83,7 @@ export function useSimulation(
         next.activeMeasurementId === prev.activeMeasurementId &&
         next.mode === prev.mode &&
         next.sessionEpoch === prev.sessionEpoch &&
+        next.targetViewId === prev.targetViewId &&
         next.ui === prev.ui
       ) {
         return;
@@ -154,6 +155,8 @@ export function buildInput(display: { width: number; height: number }): SimInput
       s.activeMeasurementId !== null ||
       (!s.ui.minimal && s.ui.showTorso && !s.ui.railMini && modePolicy(s.mode).navigatorAnatomy),
     sessionEpoch: s.sessionEpoch,
+    // Guided mode only: free practice also records the last preset pressed as its target, which must not pin the hints
+    hintViewId: s.mode === 'guided' ? s.targetViewId : null,
     // nobody is looking at the scanner: the report, the curriculum, the references, or a hidden tab
     paused:
       screenInMode(s.ui.screen, s.mode) !== 'simulator' ||

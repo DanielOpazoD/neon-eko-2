@@ -193,6 +193,11 @@ test('simInputKey detects every field change deterministically without JSON.stri
   );
   assert.notEqual(
     simInputKey(a),
+    simInputKey(makeInput({ hintViewId: 'a2c' })),
+    'a new target view reaches the worker, whose hints lead to it',
+  );
+  assert.notEqual(
+    simInputKey(a),
     simInputKey(makeInput({ color: { ...DEFAULT_COLOR, showVariance: false } })),
     'simInputKey must still transmit presentation toggles to worker',
   );

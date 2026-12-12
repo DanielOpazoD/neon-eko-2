@@ -108,6 +108,11 @@ export interface SimInput {
    * cadence while the learner read the report or the curriculum, and kept the Doppler audio going.
    */
   paused?: boolean;
+  /**
+   * The view the manipulation hints lead to: the target view of guided mode, null elsewhere. Absent or null, they refine
+   * the view the image is recognised as.
+   */
+  hintViewId?: string | null;
 }
 
 /** Acquisition controls and model versions that produced one image, independent of pending console changes. */
