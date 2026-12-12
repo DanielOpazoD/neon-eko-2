@@ -6,15 +6,24 @@ import { loadCaseById } from '@/cases';
 import { buildCaseModels } from '@/simulator/anatomy/caseModels';
 import { skinZ } from '@/simulator/anatomy/thoraxModel';
 import { baseInput } from '@/simulator/core/baseInput';
-import { poseFromControl } from '@/simulator/probe/pose';
+import {
+  beamFrameFromPose,
+  manipulateProbe,
+  nudgedControl,
+  poseFromControl,
+  type ProbeControl,
+} from '@/simulator/probe/pose';
 import { canonicalControl, VIEW_TARGETS } from '@/simulator/windows/viewTargets';
 import { buildSkin } from './navigatorBody';
 import { createCameraRig, type NavigatorCameraRig } from './navigatorCamera';
 import {
   ANGLE_LOCK_PX,
   angleDragAxis,
+  angleDragSign,
   angleFromDrag,
   attachNavigatorInput,
+  FAN_TIP_CM,
+  fanTipStepPx,
   grabSlideTarget,
 } from './navigatorInput';
 import type { HeartMeshes } from './navigatorHeart';
@@ -174,6 +183,71 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
     // the axis not committed to is ignored
     assert.deepEqual(angleFromDrag(4, 10, 'tilt'), { tiltDeg: -3 });
     assert.deepEqual(angleFromDrag(-10, 4, 'rock'), { rockDeg: -3 });
+  });
+
+  it('takes the sign that moves the fan tip with the drag, and keeps the key sign when the tip barely moves', () => {
+    // tilt: up is + on the keys; a tip that goes down for +1° turns the drag round
+    assert.equal(angleDragSign({ x: 0, y: -1.5 }, 0, -10, 'tilt'), 1);
+    assert.equal(angleDragSign({ x: 0, y: 1.5 }, 0, -10, 'tilt'), -1);
+    assert.equal(angleDragSign({ x: 0, y: 1.5 }, 0, 10, 'tilt'), -1);
+    // rock: right is + on the keys; a tip that goes left for +1° turns it round
+    assert.equal(angleDragSign({ x: 1.5, y: 0 }, 10, 0, 'rock'), 1);
+    assert.equal(angleDragSign({ x: -1.5, y: 0 }, 10, 0, 'rock'), -1);
+    assert.equal(angleDragSign({ x: -1.5, y: 0 }, -10, 2, 'rock'), -1);
+    // the whole drag counts: a tip moving up-left follows an up-left drag on either axis
+    assert.equal(angleDragSign({ x: -1.2, y: -1.2 }, -4, -8, 'tilt'), 1);
+    // under 1 px per degree the key sign stays
+    assert.equal(angleDragSign({ x: 0, y: 0.9 }, 0, -10, 'tilt'), 1);
+    assert.equal(angleDragSign({ x: -0.7, y: 0.7 }, 10, 0, 'rock'), 1);
+  });
+
+  it('in the overview camera the PLAX and A3C fans follow the hand; A4C keeps the key signs', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    createCameraRig(camera, () => thorax, () => {}, null); // the overview
+    camera.updateMatrixWorld(true);
+    const W = 400,
+      H = 400;
+    const tipPx = (c: ProbeControl) => {
+      const b = beamFrameFromPose(poseFromControl(thorax, c));
+      const v = new THREE.Vector3(
+        b.origin.x + FAN_TIP_CM * b.forward.x,
+        b.origin.y + FAN_TIP_CM * b.forward.y,
+        b.origin.z + FAN_TIP_CM * b.forward.z,
+      ).project(camera);
+      return { x: ((v.x + 1) / 2) * W, y: ((1 - v.y) / 2) * H };
+    };
+    // the tip's screen travel along a 20 px drag, with the sign the handler takes (or the key sign)
+    const follow = (id: string, dx: number, dy: number, signed: boolean) => {
+      const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+      const axis = angleDragAxis(dx, dy)!;
+      const sign = signed ? angleDragSign(fanTipStepPx(thorax, c, axis, camera, W, H), dx, dy, axis) : 1;
+      const d = angleFromDrag(dx, dy, axis);
+      const moved =
+        'tiltDeg' in d
+          ? nudgedControl(c, sign * d.tiltDeg, 0)
+          : manipulateProbe(c, { ...c, rockDeg: c.rockDeg + sign * d.rockDeg });
+      const a = tipPx(c),
+        b = tipPx(moved);
+      return { sign, along: ((b.x - a.x) * dx + (b.y - a.y) * dy) / Math.hypot(dx, dy) };
+    };
+    for (const [id, dx, dy] of [
+      ['plax', 0, -20], // up: tilt
+      ['plax', 20, 0], // right: rock
+      ['a3c', 20, 0],
+      ['a3c', 0, 20],
+    ] as const) {
+      // with the key signs the tip went against the hand
+      assert.ok(follow(id, dx, dy, false).along < 0, `${id} (${dx}, ${dy}) before`);
+      const { sign, along } = follow(id, dx, dy, true);
+      assert.equal(sign, -1, `${id} (${dx}, ${dy})`);
+      assert.ok(along > 0, `${id} (${dx}, ${dy}): tip travel ${along} px along the drag`);
+    }
+    for (const [dx, dy] of [[0, -20], [20, 0], [0, 20], [-20, 0]] as const) {
+      const { sign, along } = follow('a4c', dx, dy, true);
+      assert.equal(sign, 1, `a4c (${dx}, ${dy})`);
+      assert.ok(along > 0, `a4c (${dx}, ${dy}): ${along} px`);
+    }
   });
 
   it('a drag keeps the probe in place and tilts or rocks it along the first axis it takes', () => {

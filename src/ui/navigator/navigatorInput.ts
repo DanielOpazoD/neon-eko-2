@@ -9,7 +9,13 @@ import {
 import { frameBus } from '@/app/frameBus';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import { skinZ, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
-import { poseFromControl } from '@/simulator/probe/pose';
+import {
+  beamFrameFromPose,
+  manipulateProbe,
+  nudgedControl,
+  poseFromControl,
+  type ProbeControl,
+} from '@/simulator/probe/pose';
 import { segmentCss, segmentIdOf, segmentNames } from '../segmentMap';
 import { coverageText } from '../segmentCoverage';
 import type { NavigatorCameraRig } from './navigatorCamera';
@@ -58,7 +64,8 @@ export function angleDragAxis(dx: number, dy: number): 'tilt' | 'rock' | null {
 
 /**
  * The probe change for a drag of (`dx`, `dy`) px on one axis, 0.3° per px with the signs of the keys: up tilts like
- * Alt+↑ (+), right rocks like Alt+→ (+). Shift- and Alt-drags and the «Ángulo» mode all use it.
+ * Alt+↑ (+), right rocks like Alt+→ (+). Shift- and Alt-drags and the «Ángulo» mode all use it, times
+ * `angleDragSign`, which turns it round where those signs would move the fan against the hand.
  */
 export function angleFromDrag(
   dx: number,
@@ -66,6 +73,58 @@ export function angleFromDrag(
   axis: 'tilt' | 'rock',
 ): { tiltDeg: number } | { rockDeg: number } {
   return axis === 'tilt' ? { tiltDeg: -dy * 0.3 } : { rockDeg: dx * 0.3 };
+}
+
+/** Depth (cm) along the beam of the fan point whose screen motion an angle drag follows. */
+export const FAN_TIP_CM = 12;
+
+/**
+ * Screen travel (px, x right, y down) of the fan tip, FAN_TIP_CM along the beam, per degree of `axis` on the probe
+ * `control`, through `camera` on a `width` × `height` panel: half the travel between -1° and +1°, so a tilt held at
+ * its limit still reads. Tilt and rock change as the store's nudge does.
+ */
+export function fanTipStepPx(
+  thorax: ThoraxModel,
+  control: ProbeControl,
+  axis: 'tilt' | 'rock',
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+): { x: number; y: number } {
+  camera.updateMatrixWorld();
+  const tip = (deg: number) => {
+    const k =
+      axis === 'tilt'
+        ? nudgedControl(control, deg, 0)
+        : manipulateProbe(control, { ...control, rockDeg: control.rockDeg + deg });
+    const b = beamFrameFromPose(poseFromControl(thorax, k));
+    return new THREE.Vector3(
+      b.origin.x + FAN_TIP_CM * b.forward.x,
+      b.origin.y + FAN_TIP_CM * b.forward.y,
+      b.origin.z + FAN_TIP_CM * b.forward.z,
+    ).project(camera);
+  };
+  const a = tip(-1),
+    b = tip(1);
+  return { x: ((b.x - a.x) / 4) * width, y: (-(b.y - a.y) / 4) * height };
+}
+
+/**
+ * The sign an angle drag of (`dx`, `dy`) px applies to `angleFromDrag` on `axis`, given the fan tip's screen travel
+ * per degree on that axis (`fanTipStepPx`): -1 when the key sign would move the tip against the drag, else 1. The
+ * ↕ = tilt, ↔ = rock mapping and the keys stay; only the direction follows the fan. In the overview camera the PLAX,
+ * A3C and subcostal IVC fans moved against the hand (mean 111°, 106° and 71° between drag and tip motion; 67°, 68°,
+ * 68° with the sign). A tip that moves less than 1 px per degree keeps the key sign.
+ */
+export function angleDragSign(
+  step: { x: number; y: number },
+  dx: number,
+  dy: number,
+  axis: 'tilt' | 'rock',
+): 1 | -1 {
+  if (Math.hypot(step.x, step.y) < 1) return 1;
+  const keySign = axis === 'tilt' ? -dy : dx;
+  return keySign * (step.x * dx + step.y * dy) < 0 ? -1 : 1;
 }
 
 /** A point on the anterior skin, in the probe's (u, v) coordinates (cm). */
@@ -114,6 +173,8 @@ export function attachNavigatorInput({
     cy: number;
     /** A slide that grabbed the probe: its start, and the first skin point under the cursor (null until found). */
     grab?: { u0: number; v0: number; p0: SkinPick | null };
+    /** A tilt or rock drag: the sign that makes the fan follow the hand, fixed once the drag has gone ANGLE_LOCK_PX. */
+    sign?: 1 | -1;
   } = { mode: null, x: 0, y: 0, cx: 0, cy: 0 };
   const toNdc = (e: MouseEvent) => {
     const r = dom.getBoundingClientRect();
@@ -133,6 +194,14 @@ export function attachNavigatorInput({
     // only the anterior surface is a valid probe location (the model's skin function covers it)
     if (hit.point.z < skinZ(thorax, hit.point.x, hit.point.y) - 3.5) return null;
     return { u: hit.point.x, v: hit.point.y };
+  };
+  /** The sign for a tilt or rock drag of (dx, dy) px on `axis`, from where the fan tip moves on screen now. */
+  const dragSign = (dx: number, dy: number, axis: 'tilt' | 'rock'): 1 | -1 => {
+    const { thorax } = body();
+    if (!thorax) return 1;
+    const r = dom.getBoundingClientRect();
+    const step = fanTipStepPx(thorax, useSimStore.getState().probe, axis, camera, r.width, r.height);
+    return angleDragSign(step, dx, dy, axis);
   };
   const probeScreenCenter = (r: DOMRect) => {
     const { thorax } = body();
@@ -282,7 +351,16 @@ export function attachNavigatorInput({
       if (Number.isFinite(dth)) useSimStore.getState().nudgeProbe({ rotationDeg: dth });
       drag = { ...drag, x: e.clientX, y: e.clientY };
     } else if (drag.mode === 'rock' || drag.mode === 'tilt') {
-      useSimStore.getState().nudgeProbe(angleFromDrag(dx, dy, drag.mode));
+      // the sign is taken once, from the first ANGLE_LOCK_PX of travel (the «Ángulo» lock, or a Shift- or Alt-drag's
+      // first 6 px, which wait for it), so it never flips within a drag
+      const axis = drag.mode;
+      if (!drag.sign) {
+        if (Math.hypot(dx, dy) < ANGLE_LOCK_PX) return;
+        drag = { ...drag, sign: dragSign(dx, dy, axis) };
+      }
+      const sign = drag.sign ?? 1;
+      const d = angleFromDrag(dx, dy, axis);
+      useSimStore.getState().nudgeProbe('tiltDeg' in d ? { tiltDeg: sign * d.tiltDeg } : { rockDeg: sign * d.rockDeg });
       drag = { ...drag, x: e.clientX, y: e.clientY };
     } else if (drag.mode === 'orbit') {
       rig.orbit.az += dx * 0.006;
