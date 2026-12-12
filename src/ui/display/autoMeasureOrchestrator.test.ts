@@ -632,6 +632,46 @@ describe('1-click guided auto-measurement orchestrator', () => {
     }
   });
 
+  it('measures the LA in an LA-focused plane of the same view in practice, and a frozen learner image as it is', async t => {
+    const original = useSimStore.getState();
+    const preset = original.probe;
+    const focused = { ...preset, rotationDeg: preset.rotationDeg + 8 };
+    const requests: { viewId: string; focus?: string }[] = [];
+    t.mock.method(frameBus, 'request', async (req: Parameters<typeof frameBus.request>[0]) => {
+      if (req.kind !== 'canonicalControl') return null;
+      requests.push({ viewId: req.viewId, focus: req.focus });
+      return { kind: req.kind, control: focused };
+    });
+    const deps = stubDeps([]);
+    const measuredAt: number[] = [];
+    deps.runAutoLaVolume = async () => {
+      measuredAt.push(useSimStore.getState().probe.rotationDeg);
+      return { ok: true, volumeMl: 48, areaCm2: 18, cutByDepth: false } as never;
+    };
+    const onA2c = (frameId: number) => {
+      const hud = makeHud({ frameId, timeS: frameId * 0.08, phase: (frameId % 10) / 10 });
+      useHudStore.getState().setHud({ ...hud, view: { ...hud.view!, bestViewId: 'a2c' } });
+    };
+    let n = 10;
+    onA2c(n);
+    const pump = setInterval(() => onA2c(++n), 5);
+    try {
+      const res = await runGuidedAutoMeasure('la-a2c', undefined, deps);
+      assert.equal(res.ok, true, res.message);
+      assert.deepEqual(requests, [{ viewId: 'a2c', focus: 'la' }]);
+      assert.deepEqual(measuredAt, [focused.rotationDeg]);
+
+      useSimStore.setState({ probe: preset, frozen: true });
+      const own = await runGuidedAutoMeasure('la-a2c', undefined, deps, 'current');
+      assert.equal(own.ok, true, own.message);
+      assert.equal(requests.length, 1);
+      assert.deepEqual(measuredAt, [focused.rotationDeg, preset.rotationDeg]);
+    } finally {
+      clearInterval(pump);
+      useSimStore.setState(original);
+    }
+  });
+
   it('keeps the PLAX cine live until the guided sector retry has acquired the final calipers', async t => {
     const original = useSimStore.getState();
     try {
