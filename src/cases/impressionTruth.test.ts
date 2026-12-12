@@ -29,6 +29,7 @@ const CITED: { label: string; pattern: RegExp; truth: (t: StructuredEchoTruth, l
     pattern: /volumen regurgitante ≈ (\d+(?:,\d+)?)/g,
     truth: (t, l) => (/aórtica/.test(l) ? t.regurgitation.ar : t.regurgitation.mr)?.regurgitantVolumeMl ?? null,
   },
+  { label: 'índice de motilidad', pattern: /índice de motilidad ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.wallMotion.wmsi },
 ];
 
 describe('the case conclusions cite the model', () => {
@@ -47,7 +48,7 @@ describe('the case conclusions cite the model', () => {
     assert.ok(cited >= 4, `${cited} FEVI cited`);
   });
 
-  it('cites ORE, TAPSE, PSVD, AVM, PHT, peak gradient and regurgitant volume within 3 %', () => {
+  it('cites ORE, TAPSE, PSVD, AVM, PHT, peak gradient, regurgitant volume and wall-motion index within 3 %', () => {
     let cited = 0;
     for (const c of cases) {
       const t = computeGroundTruth(c);
