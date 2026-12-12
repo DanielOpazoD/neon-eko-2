@@ -16,7 +16,7 @@ import {
   sectionStructureAt,
   sectionStructures,
 } from './cutMap';
-import { paintSegmentMap } from './segmentMap';
+import { paintSegmentMap, SEGMENT_RGB } from './segmentMap';
 
 const polar = { lines: 8, samples: 4, sectorRad: Math.PI / 2, depthCm: 4 };
 const mapping = { ...polar, width: 3, height: 4, apexX: 1.5, apexY: 0, pxPerCm: 1, invertLR: false };
@@ -217,4 +217,54 @@ test('the segment map dims the samples behind bone the same way', () => {
   assert.deepEqual([...dim.slice(0, 4)], [...plain.slice(0, 4)], 'unmarked segment unchanged');
   for (const i of [1, 2]) assert.ok(luminanceAt(dim, i * 4) <= 0.65 * luminanceAt(plain, i * 4), `pixel ${i} dimmed`);
   assert.deepEqual([...dim.slice(12, 16)], [...plain.slice(12, 16)], 'air shadow unchanged');
+});
+
+/** CIE L*a*b* (D65) of an sRGB colour seen with a dichromacy (Machado, Oliveira & Fernandes 2009, severity 1). */
+const MACHADO: Record<'normal' | 'protan' | 'deutan', number[][]> = {
+  normal: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  protan: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  deutan: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]],
+};
+function labSeen(c: Rgb, vision: keyof typeof MACHADO): [number, number, number] {
+  const lin = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  const [r, g, b] = MACHADO[vision].map((m) => Math.min(1, Math.max(0, m[0]! * lin[0]! + m[1]! * lin[1]! + m[2]! * lin[2]!)));
+  const f = (t: number) => (t > 216 / 24389 ? Math.cbrt(t) : ((24389 / 27) * t + 16) / 116);
+  const X = f((0.4124 * r! + 0.3576 * g! + 0.1805 * b!) / 0.95047);
+  const Y = f(0.2126 * r! + 0.7152 * g! + 0.0722 * b!);
+  const Z = f((0.0193 * r! + 0.1192 * g! + 0.9505 * b!) / 1.08883);
+  return [116 * Y - 16, 500 * (X - Y), 200 * (Y - Z)];
+}
+/** CIEDE2000 colour difference (Sharma, Wu & Dalal 2005). */
+function deltaE00([L1, a1, b1]: number[], [L2, a2, b2]: number[]): number {
+  const rad = Math.PI / 180;
+  const Cb = (Math.hypot(a1!, b1!) + Math.hypot(a2!, b2!)) / 2;
+  const G = 0.5 * (1 - Math.sqrt(Cb ** 7 / (Cb ** 7 + 25 ** 7)));
+  const C1 = Math.hypot((1 + G) * a1!, b1!), C2 = Math.hypot((1 + G) * a2!, b2!);
+  const hue = (a: number, b: number) => ((Math.atan2(b, (1 + G) * a) / rad) + 360) % 360;
+  const h1 = hue(a1!, b1!), h2 = hue(a2!, b2!);
+  let dh = C1 * C2 === 0 ? 0 : h2 - h1;
+  if (dh > 180) dh -= 360;
+  else if (dh < -180) dh += 360;
+  const dH = 2 * Math.sqrt(C1 * C2) * Math.sin((dh / 2) * rad);
+  const Lb = (L1! + L2!) / 2, Cpb = (C1 + C2) / 2;
+  let hb = h1 + h2;
+  if (C1 * C2 !== 0) hb = (Math.abs(h1 - h2) > 180 ? hb + (hb < 360 ? 360 : -360) : hb) / 2;
+  const T = 1 - 0.17 * Math.cos((hb - 30) * rad) + 0.24 * Math.cos(2 * hb * rad) + 0.32 * Math.cos((3 * hb + 6) * rad) - 0.2 * Math.cos((4 * hb - 63) * rad);
+  const RT = -Math.sin(60 * Math.exp(-(((hb - 275) / 25) ** 2)) * rad) * 2 * Math.sqrt(Cpb ** 7 / (Cpb ** 7 + 25 ** 7));
+  const SL = 1 + (0.015 * (Lb - 50) ** 2) / Math.sqrt(20 + (Lb - 50) ** 2), SC = 1 + 0.045 * Cpb, SH = 1 + 0.015 * Cpb * T;
+  const l = (L2! - L1!) / SL, c = (C2 - C1) / SC, h = dH / SH;
+  return Math.sqrt(l * l + c * c + h * h + RT * c * h);
+}
+
+test('neighbouring segments stay apart for red-green deficient viewers, and the levels apart for everyone', () => {
+  const de = (a: number, b: number, v: keyof typeof MACHADO) => deltaE00(labSeen(SEGMENT_RGB[a]!, v), labSeen(SEGMENT_RGB[b]!, v));
+  // neighbours around the basal, mid and apical rings: 3|4 and 9|10 are the inferior RV insertion (ΔE00 3.3 deutan before)
+  const ring = [[1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 1], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [12, 7], [13, 14], [14, 15], [15, 16], [16, 13]];
+  for (const [a, b] of ring) {
+    assert.ok(de(a!, b!, 'normal') >= 15, `${a}|${b} normal ${de(a!, b!, 'normal').toFixed(1)}`);
+    for (const v of ['protan', 'deutan'] as const) assert.ok(de(a!, b!, v) >= 8, `${a}|${b} ${v} ${de(a!, b!, v).toFixed(1)}`);
+  }
+  // one wall, consecutive levels (lightness carries it)
+  for (const [a, b] of [[1, 7], [2, 8], [3, 9], [4, 10], [5, 11], [6, 12], [7, 13], [10, 15]])
+    for (const v of ['normal', 'protan', 'deutan'] as const) assert.ok(de(a!, b!, v) >= 10, `${a}|${b} ${v} ${de(a!, b!, v).toFixed(1)}`);
 });

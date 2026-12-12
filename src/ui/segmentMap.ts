@@ -11,15 +11,20 @@ import { CUT_AIR_SHADOW, CUT_AIR_SHADOW_RGB, dimBehindBone, type RegionStat } fr
  */
 export type SegmentModelChoice = 'LV_AHA17' | 'LV_16';
 
+// Hues within 30° of the first palette, picked so that ring neighbours stay apart for red-green deficient viewers too
+// (the 3D heart shows colour only). Adjacent-segment ΔE00 (CIEDE2000, Machado 2009 simulation), normal/protan/deutan:
+// 1|6 27/8/1.5 → 27/14/10, 7|12 31/12/2.5 → 32/18/13, 3|4 30/6/3.3 → 56/27/14, 9|10 31/6/3.6 → 59/25/13; 1|2 and 7|8
+// drop from about 34 to 24 for normal vision. Ring minimum 25/5.7/1.5 → 23/10/9.7; one wall's levels 7.7 → 10.2.
+// cutMapCoverage.test.ts pins the floors.
 const WALL_HUE: Record<SegmentWall, number> = {
-  anterior: 212,
-  anteroseptal: 178,
-  inferoseptal: 128,
-  inferior: 44,
-  inferolateral: 14,
-  anterolateral: 284,
-  septal: 150,
-  lateral: 330,
+  anterior: 206,
+  anteroseptal: 184,
+  inferoseptal: 100,
+  inferior: 16,
+  inferolateral: 43,
+  anterolateral: 267,
+  septal: 155,
+  lateral: 325,
   apex: 0,
 };
 const LEVEL_LIGHTNESS = { basal: 0.4, mid: 0.54, apical: 0.68, cap: 0.86 } as const;
