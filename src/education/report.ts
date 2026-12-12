@@ -448,15 +448,16 @@ export function deriveCalculations(
   // and its share of the total the fraction, a criterion the MR grade votes on. Auto Simpson biplane, PLAX LVOT and A5C
   // PW give MVP 117 − 41 = 76 mL, 65 % (model 78 mL, 65 %) and HFrEF 59 − 40 = 19 mL, 32 % (25 mL, 38 %). Only where MR
   // was assessed: severe AS without MR read 6 mL, 8 %. Not with AR, whose volume swells the Simpson total the fraction
-  // divides by, nor with a dynamic LVOT obstruction (CW gradient, LVOT Vmax, a PW sample before the SAM): no reliable
-  // LVOT flow.
+  // divides by, nor with a dynamic LVOT obstruction (CW gradient, LVOT Vmax of an obstruction, a PW sample before the
+  // SAM): no reliable LVOT flow. An LVOT Vmax recorded to exclude obstruction (0.67-0.73 m/s, 2 mmHg, in HFrEF and MVP)
+  // used to drop the volume and fraction: it counts from the 30 mmHg of the 'lvot-obstruction' finding.
   const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
   const forwardSv = lvotArea !== null && lvotVti !== null ? lvotArea * lvotVti : null;
   // a measurement graded invalid assesses nothing: a stray «VC IAo» on an MR jet, no aortic neck seen, dropped the MR
   // volume and fraction of a severe MR study
   const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null &&
     !m.technique?.findings.some((f) => f.level === 'invalid'));
-  const obstructed = lvotPeak !== null || agg('lvot-peak-velocity') !== null ||
+  const obstructed = lvotPeak !== null || simplifiedBernoulli(agg('lvot-peak-velocity')?.value ?? 0) >= 30 ||
     lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
   if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !assessed('ar-') && !obstructed) {
     const rvol = totalSv - forwardSv;

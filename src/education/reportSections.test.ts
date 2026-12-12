@@ -295,6 +295,10 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
       { code: 'placement', level: 'invalid' as const, message: 'no aortic neck' }] } });
     assert.equal(volumetric(study(mrVmax(), strayVc)).length, 2);
     assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
+    // an LVOT Vmax taken to exclude obstruction (0.7 m/s, 2 mmHg) is no obstruction: below 30 mmHg the rows stay
+    assert.equal(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 0.7, { modality: 'pw' }))).length, 2);
+    assert.equal(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 2.7, { modality: 'cw' }))).length, 2);
+    assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 2.8, { modality: 'cw' }))), []);
     // a manual PW before the SAM, without any CW: the HOCM read 31 % against a model 16 %
     const beforeSam = study(mrVmax()).map((m) =>
       m.measurementId === 'lvot-vti'
