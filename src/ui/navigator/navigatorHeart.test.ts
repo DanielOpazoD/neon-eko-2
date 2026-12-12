@@ -115,31 +115,27 @@ describe('the imaging plane traced on the intact heart', () => {
 describe('a structure pointed at on the image lit on the 3D heart', () => {
   it('maps every image label to its own outer surface, or to nothing when that surface is shared or absent', () => {
     const groups = new Map([...MESH_GROUPS, AORTA_GROUP].map((g) => [g.id, g]));
-    const myocardium = groups.get('lv-myocardium')!;
     // structures inside the heart that light the vessel or chamber they belong to
-    const leadsTo = new Set<number>([Structure.Lvot, Structure.Rvot, Structure.AscendingAorta, Structure.LvCavity, Structure.RvCavity]);
+    const leadsTo = new Set<number>([Structure.Lvot, Structure.Rvot, Structure.AscendingAorta]);
     for (const key of Object.keys(IMAGE_ANATOMY_LABELS)) {
       const s = Number(key) as Structure;
       const t = structureHoverTarget(s);
       if (t === null || leadsTo.has(s)) continue;
-      const g = t === 'lv' || t === 'rv' ? myocardium : groups.get(t);
+      const g = groups.get(t);
       assert.ok(g, `${IMAGE_ANATOMY_LABELS[s]} → ${t}: no such group`);
       assert.ok(g.has(s, Tissue.Muscle) || g.has(s, Tissue.Blood), `${IMAGE_ANATOMY_LABELS[s]} is not in ${g.id}`);
     }
-    // a group shared with other structures, or hidden on the intact heart, lights nothing
-    for (const s of [Structure.CoronarySinus, Structure.Ivc, Structure.Svc, Structure.MitralAnterior, Structure.AorticValve,
+    // a group shared with other structures (the fused LV/RV myocardium), or hidden on the intact heart, lights nothing
+    for (const s of [Structure.LvWallSeptal, Structure.LvCavity, Structure.RvWall, Structure.ModeratorBand, Structure.CoronarySinus, Structure.Ivc, Structure.Svc, Structure.MitralAnterior, Structure.AorticValve,
       Structure.TricuspidValve, Structure.PulmonaryValve, Structure.InteratrialSeptum, Structure.Pericardium, Structure.Liver])
       assert.equal(structureHoverTarget(s), null, IMAGE_ANATOMY_LABELS[s]);
-    assert.equal(structureHoverTarget(Structure.LvWallSeptal), 'lv');
-    assert.equal(structureHoverTarget(Structure.ModeratorBand), 'rv');
     assert.equal(structureHoverTarget(Structure.DescendingAorta), 'thoracic-aorta');
     assert.equal(structureHoverTarget(Structure.PulmonaryArtery), 'pulmonary-artery');
     assert.equal(structureHoverTarget(null), null);
   });
 
-  it('lifts only the pointed group, or the LV or RV vertices of the myocardium, and restores them', () => {
+  it('lifts only the pointed group, never the myocardium, and restores it', () => {
     const heart = createHeartMeshes(new THREE.Scene(), new THREE.Plane(), 16);
-    // vertex 0 is LV wall (segment 3), vertices 1 and 2 RV wall (code 0)
     const myo: MeshGroup = { ...group('lv-myocardium', 0), segments: new Uint8Array([3, 0, 0]), ao: new Float32Array([1, 0.5, 1]) };
     heart.addPhase({ ...reply(0), groups: [myo, group('left-atrium', 0), group('right-atrium', 0)] }, FRAME);
     const emissive = (id: string) => (heart.meshByGroup.get(id)!.material as THREE.MeshStandardMaterial).emissive.getHex();
@@ -155,16 +151,9 @@ describe('a structure pointed at on the image lit on the 3D heart', () => {
     assert.equal(emissive('left-atrium'), 0);
 
     heart.update({ ...state(0), structure: Structure.LvWallSeptal });
-    const lv = colors();
-    assert.ok(lv[0]! > natural[0]! && lv[1]! > natural[1]!, 'the LV vertex is lifted');
-    assert.deepEqual(lv.slice(3), natural.slice(3), 'the RV vertices are not');
-    heart.update({ ...state(0), structure: Structure.RvWall });
-    const rv = colors();
-    assert.deepEqual(rv.slice(0, 3), natural.slice(0, 3));
-    assert.ok(rv[3]! > natural[3]! && rv[6]! > natural[6]!);
-    assert.ok(rv[4]! <= 0.5 && rv[7]! <= 1, 'the lift keeps the AO');
-    heart.update({ ...state(0), structure: null });
+    assert.equal(emissive('lv-myocardium'), 0);
     assert.deepEqual(colors(), natural);
+    heart.update({ ...state(0), structure: null });
 
     // never in the exam, nor with the segment layer on (the myocardium shows segments)
     heart.update({ ...state(0), anatomy: false, structure: Structure.LaCavity });

@@ -72,24 +72,15 @@ export type StructureHoverTarget =
   | 'pulmonary-veins';
 
 /**
- * Only structures whose outer surface is their own. The coronary sinus and both cavae share `venae-cavae`, so pointing at
+ * Only structures whose outer surface is their own. The ventricles are left out: the LV and RV share one fused
+ * myocardium mesh, and its segment codes do not split it by side on the epicardium (about 60 % of the LV epicardial
+ * vertices carry code 0, the RV's), so lighting «VI» would light part of the RV. The coronary sinus and both cavae share `venae-cavae`, so pointing at
  * «SC» would light the cavae; the valves are hidden on the intact heart; the rest (pericardium, liver, TIA…) have no
  * mesh. The outflow tracts lie inside the ventricles and light the vessel they lead to. «Ao asc» lights the root: the
  * ascending aorta proper is one mesh with the arch and the descending aorta, which «Ao desc» lights, and the two are
  * the pair learners confuse. Posterior targets (LA body, pulmonary veins, descending aorta) need an orbit to be seen.
  */
 const STRUCTURE_HOVER_TARGET: Partial<Record<Structure, StructureHoverTarget>> = {
-  [Structure.LvCavity]: 'lv',
-  [Structure.LvWallSeptal]: 'lv',
-  [Structure.LvWallLateral]: 'lv',
-  [Structure.LvWallAnterior]: 'lv',
-  [Structure.LvWallInferior]: 'lv',
-  [Structure.LvApex]: 'lv',
-  [Structure.PapillaryMuscle]: 'lv',
-  [Structure.RvCavity]: 'rv',
-  [Structure.RvWall]: 'rv',
-  [Structure.ModeratorBand]: 'rv',
-  [Structure.RvPapillary]: 'rv',
   [Structure.LaCavity]: 'left-atrium',
   [Structure.LaWall]: 'left-atrium',
   [Structure.LaAppendage]: 'left-atrium',
@@ -455,28 +446,6 @@ function restoreNaturalColors(geom: THREE.BufferGeometry, natural: Float32Array)
 }
 
 /**
- * Lifts the LV (segment code > 0) or the RV (code 0: RV wall, moderator band, papillary muscles) vertices of the fused
- * myocardium toward white by 0.35, the cue a hovered segment gets, keeping the AO.
- */
-function liftMyocardium(
-  geom: THREE.BufferGeometry,
-  natural: Float32Array,
-  codes: Uint8Array,
-  ao: Float32Array | undefined,
-  part: 'lv' | 'rv',
-): void {
-  restoreNaturalColors(geom, natural);
-  const attr = geom.getAttribute('color') as THREE.BufferAttribute;
-  const a = attr.array as Float32Array;
-  for (let v = 0; v < codes.length; v++) {
-    if ((codes[v]! > 0) !== (part === 'lv')) continue;
-    const occ = ao ? ao[v]! : 1;
-    for (let c = v * 3; c < v * 3 + 3; c++) a[c] = a[c]! + (occ - a[c]!) * 0.35;
-  }
-  attr.needsUpdate = true;
-}
-
-/**
  * Points `plane` so the cut takes away the half of the heart on the camera's side: three.js keeps the side where
  * `plane.distanceToPoint >= 0`. Kept on the +normal side as before, the kept half stood between the camera and the cut
  * face whenever the camera was on that side, so the depth-tested caps were hidden: from the overview in the three
@@ -662,8 +631,7 @@ export function createHeartMeshes(
         (mesh.material as THREE.MeshStandardMaterial).emissive.copy(id === lit ? STRUCTURE_LIFT : NO_LIFT);
       litShown = lit;
     }
-    const myoLit = lit === 'lv' || lit === 'rv' ? lit : null;
-    const segKey = `${segments.on ? 1 : 0}|${segments.model}|${segments.selected ?? '-'}|${segments.hovered ?? '-'}|${myoLit ?? '-'}`;
+    const segKey = `${segments.on ? 1 : 0}|${segments.model}|${segments.selected ?? '-'}|${segments.hovered ?? '-'}`;
     if (segKey !== segmentKeyShown) {
       const lvMesh = meshByGroup.get('lv-myocardium');
       if (lvMesh) {
@@ -678,11 +646,7 @@ export function createHeartMeshes(
               segments.hovered,
             );
         } else {
-          for (const [geom, natural] of lvNaturalColorsByGeom) {
-            const codes = lvSegmentsByGeom.get(geom);
-            if (myoLit && codes) liftMyocardium(geom, natural, codes, lvAoByGeom.get(geom), myoLit);
-            else restoreNaturalColors(geom, natural);
-          }
+          for (const [geom, natural] of lvNaturalColorsByGeom) restoreNaturalColors(geom, natural);
         }
         segmentKeyShown = segKey;
       }
