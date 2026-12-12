@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   completedCaseScores,
   filterCaseList,
+  modeSwitchPrompt,
   nextCatalogCase,
+  studyLossNotice,
   studyLossSummary,
 } from './caseCatalogHelpers';
 import { emptyProgress } from '@/education/progress';
@@ -80,6 +82,39 @@ test('studyLossSummary returns null when empty and Spanish summary when populate
     studyLossSummary({ measurements: 2, captures: 1, wallMotion: 4 }),
     '2 mediciones, 1 imagen y 4 lecturas de motilidad',
   );
+});
+
+test('studyLossNotice agrees the verb with the number of items cleared', () => {
+  assert.equal(studyLossNotice({ measurements: 0, captures: 0, wallMotion: 0 }), null);
+  assert.equal(
+    studyLossNotice({ measurements: 0, captures: 1, wallMotion: 0 }),
+    'Se borrará 1 imagen del estudio actual.',
+  );
+  assert.equal(
+    studyLossNotice({ measurements: 6, captures: 2, wallMotion: 0 }),
+    'Se borrarán 6 mediciones y 2 imágenes del estudio actual.',
+  );
+});
+
+test('modeSwitchPrompt asks only before a switch that clears the study or abandons an exam', () => {
+  const empty = { measurements: 0, captures: 0, wallMotion: 0, examFinished: false };
+  const study = { ...empty, measurements: 6, captures: 2 };
+  // an empty study, and Libre ⇄ Guiado, which share the study: no question
+  assert.equal(modeSwitchPrompt({ ...empty, mode: 'sandbox' }, 'exam'), null);
+  assert.equal(modeSwitchPrompt({ ...study, mode: 'sandbox' }, 'guided'), null);
+  assert.equal(modeSwitchPrompt({ ...study, mode: 'guided' }, 'sandbox'), null);
+  assert.equal(modeSwitchPrompt({ ...study, mode: 'sandbox' }, 'sandbox'), null);
+  // starting an exam clears the study
+  assert.deepEqual(modeSwitchPrompt({ ...study, mode: 'sandbox' }, 'exam'), {
+    title: '¿Empezar un examen?',
+    body: 'Se borrarán 6 mediciones y 2 imágenes del estudio actual.',
+  });
+  // leaving an unfinished exam records no grade, even with nothing measured yet
+  const abandon = { title: '¿Abandonar el examen?', body: 'No se guardará la nota.' };
+  assert.deepEqual(modeSwitchPrompt({ ...study, mode: 'exam' }, 'sandbox'), abandon);
+  assert.deepEqual(modeSwitchPrompt({ ...empty, mode: 'exam' }, 'guided'), abandon);
+  // a finished exam has its grade
+  assert.equal(modeSwitchPrompt({ ...study, mode: 'exam', examFinished: true }, 'sandbox'), null);
 });
 
 test('nextCatalogCase cycles cleanly through cases', () => {

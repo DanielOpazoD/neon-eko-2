@@ -1357,6 +1357,11 @@ canvas.overlay.pointer {
   gap: 6px;
   justify-content: flex-end;
 }
+/* The «Modo» select's confirmation, under the select at the bar's right end */
+.mode-switch-pop {
+  top: calc(100% + 6px);
+  right: 0;
+}
 
 /* Subtle acquired/measured checkmark inside PresetViews buttons */
 .preset-grid button.done {

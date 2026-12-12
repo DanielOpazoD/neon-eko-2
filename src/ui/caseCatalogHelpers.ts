@@ -1,3 +1,4 @@
+import type { ProductMode } from '@/app/modePolicy';
 import type { ProgressState } from '@/education/progress';
 
 export type CaseCategory = 'all' | 'valves' | 'lv' | 'right-peri';
@@ -107,6 +108,33 @@ export function studyLossSummary(counts: {
   if (parts.length === 1) return parts[0]!;
   if (parts.length === 2) return `${parts[0]} y ${parts[1]}`;
   return `${parts[0]}, ${parts[1]} y ${parts[2]}`;
+}
+
+type StudyCounts = Parameters<typeof studyLossSummary>[0];
+
+/** «Se borrarán … del estudio actual.», the line every switch that clears the study asks with, or null when it is empty. */
+export function studyLossNotice(counts: StudyCounts): string | null {
+  const summary = studyLossSummary(counts);
+  if (!summary) return null;
+  const one = counts.measurements + counts.captures + counts.wallMotion === 1;
+  return `${one ? 'Se borrará' : 'Se borrarán'} ${summary} del estudio actual.`;
+}
+
+/**
+ * What the «Modo» select asks before a switch that loses work, or null to switch at once. Starting an exam clears the
+ * study and draws a case, as a case change clears it; leaving an exam before «Finalizar» records no grade and names the
+ * case drawn. Libre and Guiado share the study, and a finished exam has its grade, so neither asks.
+ */
+export function modeSwitchPrompt(
+  s: StudyCounts & { mode: ProductMode; examFinished: boolean },
+  target: ProductMode,
+): { title: string; body: string } | null {
+  if (target === s.mode) return null;
+  if (s.mode === 'exam' && !s.examFinished) {
+    return { title: '¿Abandonar el examen?', body: 'No se guardará la nota.' };
+  }
+  const loss = target === 'exam' ? studyLossNotice(s) : null;
+  return loss ? { title: '¿Empezar un examen?', body: loss } : null;
 }
 
 /** Returns the next case in catalog order (wrapping around), or null when <= 1 case exists. */

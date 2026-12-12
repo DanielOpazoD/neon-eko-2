@@ -286,8 +286,12 @@
     justify-content: center;
     margin: 0;
   }
-  .topbar select {
+  .topbar .mode-select {
     flex: 1 1 110px;
+    min-width: 0;
+  }
+  .topbar .mode-select select {
+    width: 100%;
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
@@ -416,7 +420,7 @@
     width: 100%;
     max-width: none;
   }
-  .topbar select {
+  .topbar .mode-select {
     flex: 0 1 auto;
   }
 }
