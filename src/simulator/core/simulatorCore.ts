@@ -848,6 +848,8 @@ export class SimulatorCore {
           presetReference: this.presetReference(),
           hintViewId: inp.hintViewId,
           heldAimViewId: this.heldAimViewId(inp.probe),
+          // the shadow hint ends on the remedy the patient lacks (DLI when supine, expiration when breathing in)
+          patient: inp.patient,
         }),
         // the next frames carry this analysis too, possibly at other poses: the score is this pose's
         probe: { ...inp.probe },
