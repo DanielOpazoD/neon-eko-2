@@ -267,7 +267,7 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
       } else {
         // CW / M-mode: the cursor line must cross the target
         const hit = g.lineStructures.some((s) => pl.structures.includes(s));
-        if (hit) add('placement', 'ok', `Línea del cursor a través de ${pl.label}.`);
+        if (hit) add('placement', 'ok', `La línea del cursor atraviesa ${pl.label}.`);
         else add('placement', 'invalid', `La línea del cursor no atraviesa ${pl.label}.`);
       }
     } else if (

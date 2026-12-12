@@ -4,7 +4,7 @@ import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
-import { getMeasurementSpec } from '@/simulator/measurements/protocol';
+import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getViewTarget } from '@/simulator/windows/viewTargets';
 import { allTasks, evaluateTasks, isUnlocked, type LearnerSnapshot } from './curriculum';
@@ -772,6 +772,31 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const legacy = [mkBeat('l1', 'mitral-e', 0.5, undefined), mkBeat('l2', 'mitral-e', 1.1, undefined)];
     const legacyAgg = aggregateProtocolMeasurement(legacy, 'mitral-e');
     assert.ok(legacyAgg && !legacyAgg.isAveraged && legacyAgg.value === 1.1);
+  });
+});
+
+describe('placement feedback on a strip', () => {
+  it('names the target once: no «Volumen de muestra en volumen de muestra en…»', () => {
+    // the labels carried their own prefix: 50 of these 56 messages read doubled, e.g. «debe estar en volumen de muestra
+    // en las puntas…» or «no atraviesa línea de Doppler continuo a través de la válvula aórtica»
+    const strip = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
+    let checked = 0;
+    for (const spec of MEASUREMENT_SPECS) {
+      if (!spec.placement || !strip.includes(spec.tool)) continue;
+      const target = spec.placement.structures[0]!;
+      for (const modality of spec.modalities)
+        for (const at of [target, Structure.Lung]) {
+          const gate = { structure: at, lineStructures: [at], flowAngleDeg: 0, flowPresent: true };
+          const t = evaluateTechnique(spec, { modality, viewId: spec.views[0]!, viewScore: 90, phase: 0.5,
+            phaseMarks: null, gate: gate as MeasurementContext['gate'] });
+          for (const f of t.findings.filter((x) => x.code === 'placement')) {
+            checked++;
+            assert.doesNotMatch(f.message, /(en|de|atraviesa) (volumen de muestra|l[ií]nea|haz|cursor)|\bde el\b|\ben entre\b/i,
+              spec.id + ' ' + modality);
+          }
+        }
+    }
+    assert.ok(checked >= 50, `${checked} messages`);
   });
 });
 
