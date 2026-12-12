@@ -70,8 +70,8 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
  * the scale or shifted the baseline toward the jet, the technique taught, read wrong with a right image: in the MVP case
  * 1.20 cm at v_a 0.28 read +23 % and 0.60 cm at 0.68 read −38 %. With its v_a known (recorded at capture, else its
  * acquisition's colour scale) the radius is compared at that v_a, through the same orifice as the truth at 0.40, and
- * the truth carries that v_a; without one, at 0.40. A baseline shifted away from the jet still gives the wrong v_a
- * (`colorPisaAliasingVelocityMps` takes its magnitude), as it does to the report's ERO.
+ * the truth carries that v_a; without one, at 0.40. A baseline shifted away from the jet raises v_a
+ * (`colorPisaAliasingVelocityMps` follows its sign and the colour invert), here as in the report's ERO.
  */
 export function truthForMeasurement(
   id: string,

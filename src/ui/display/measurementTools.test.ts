@@ -97,7 +97,8 @@ describe('measurement tools on the live image', () => {
     st.setMode('sandbox');
     st.loadCase('mvp-primary-mr');
     st.setModality('color');
-    st.setColor({ scaleMps: 0.68, baselineShiftMps: -0.28 });
+    // baseline shifted toward the jet (away from the probe): v_a = 0.68 − 0.28
+    st.setColor({ scaleMps: 0.68, baselineShiftMps: 0.28 });
     st.setActiveMeasurement('mr-pisa-radius');
     const polar = { lines: 8, samples: 8, depthCm: 16, sectorRad: 1.4 };
     const structure = new Uint8Array(64).fill(Structure.LvCavity);
@@ -123,7 +124,7 @@ describe('measurement tools on the live image', () => {
       gate: null,
       acquisition: {
         modality: 'color',
-        color: { scaleMps: 0.68, baselineShiftMps: -0.28 },
+        color: { scaleMps: 0.68, baselineShiftMps: 0.28 },
         phaseMarks: {
           ejectionStart: 0.08,
           ejectionEnd: 0.38,
@@ -151,7 +152,9 @@ describe('measurement tools on the live image', () => {
       'ok',
       'Color caliper must pass Color modality technique check instead of collapsing to 2d',
     );
-    assert.ok(Math.abs(colorPisaAliasingVelocityMps({ scaleMps: 0.68, baselineShiftMps: -0.28 }) - 0.4) < 1e-9);
+    assert.ok(Math.abs(colorPisaAliasingVelocityMps({ scaleMps: 0.68, baselineShiftMps: 0.28 }) - 0.4) < 1e-9);
+    // shifted the other way the same image aliases at 0.96 m/s
+    assert.ok(Math.abs(colorPisaAliasingVelocityMps({ scaleMps: 0.68, baselineShiftMps: -0.28 }) - 0.96) < 1e-9);
 
     // PHT spec converts linear DT (200 ms) into Hatle PHT (58 ms) using the same slope tool
     assert.ok(Math.abs(pressureHalfTimeFromDtMs(200) - 58) < 1e-9);

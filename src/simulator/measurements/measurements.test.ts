@@ -11,6 +11,7 @@ import {
   bsaMosteller,
   cardiacOutput,
   circularArea,
+  colorPisaAliasingVelocityMps,
   continuityAva,
   ejectionFraction,
   fractionalAreaChange,
@@ -99,6 +100,19 @@ describe('Clinical formulas (single source of truth)', () => {
     assert.ok(Math.abs(aliasVelocity(-1.4, 1.0, 0) - 0.6) < 1e-12);
     // Shifted baseline [+0.5] -> interval [-0.5, +1.5], so +1.3 does not alias
     assert.ok(Math.abs(aliasVelocity(1.3, 1.0, 0.5) - 1.3) < 1e-12);
+  });
+
+  it('reads the PISA aliasing velocity of flow away from the probe on the side the baseline was shifted to', () => {
+    for (const [baselineShiftMps, invert, va] of [
+      [0.22, false, 0.4], [-0.22, false, 0.84], [-0.22, true, 0.4], [0.22, true, 0.84],
+    ] as const) {
+      const color = { scaleMps: 0.62, baselineShiftMps, invert };
+      assert.ok(Math.abs(colorPisaAliasingVelocityMps(color) - va) < 1e-9, `shift ${baselineShiftMps} invert ${invert}`);
+      // MR convergence runs away from the probe (negative); invert negates it before the colour map wraps it
+      const shown = (v: number) => aliasVelocity(invert ? v : -v, color.scaleMps, baselineShiftMps);
+      assert.equal(Math.sign(shown(va - 0.01)), invert ? 1 : -1);
+      assert.equal(Math.sign(shown(va + 0.01)), invert ? -1 : 1);
+    }
   });
 });
 

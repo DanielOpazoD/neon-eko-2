@@ -132,6 +132,9 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const scaled = truthForMeasurement('mr-pisa-radius', fromScale, t)!;
     assert.ok(Math.abs(scaled.aliasingVelocityMps! - 0.28) < 1e-9, `${scaled.aliasingVelocityMps}`);
     assert.ok(Math.abs(scaled.value - truthForMeasurement('mr-pisa-radius', low, t)!.value) < 1e-9);
+    // shifted away from the jet the same image aliases higher, 0.62 + 0.22 m/s, and its shell is smaller
+    const away = { ...shell(0.8), acquisition: { color: { scaleMps: 0.62, baselineShiftMps: -0.22, invert: false } } as Measurement['acquisition'] };
+    assert.ok(Math.abs(truthForMeasurement('mr-pisa-radius', away, t)!.aliasingVelocityMps! - 0.84) < 1e-9);
     // at 0.40 m/s it is the protocol truth; with no v_a at all, too, as before
     const at40 = truthForMeasurement('mr-pisa-radius', shell(1, { aliasingVelocityMps: 0.4 }), t)!;
     assert.ok(Math.abs(at40.value - truthFor('mr-pisa-radius', t)!.value) < 1e-9);
