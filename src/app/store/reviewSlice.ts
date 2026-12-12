@@ -80,6 +80,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       patient: { ...i.patient },
       settings: { ...settings, tgcDb: [...settings.tgcDb] },
       presetFrequency: null,
+      presetDepthCm: null,
       modality: i.modality,
       color: { ...i.color },
       colorBoxCustom: true,

@@ -517,11 +517,17 @@ export function sliceHalfWidthCm(rCm: number): number {
     ) / 10
   );
 }
+/** Lateral width ratio of `focusingGain` (waist over width, before the square root): the console's transmit focus. */
+export function lateralFocusRatio(rCm: number, focusCm: number): number {
+  return FOCUS_WAIST_LATERAL_MM / (beamHalfWidthCm(rCm, focusCm) * 10);
+}
+/** Elevation width ratio of `focusingGain`: the lens, focused at ELEVATION_FOCUS_CM whatever the transmit focus. */
+export function elevationFocusRatio(rCm: number): number {
+  return FOCUS_WAIST_ELEVATION_MM / (sliceHalfWidthCm(rCm) * 10);
+}
 export function focusingGain(rCm: number, focusCm: number): number {
-  const wl = beamHalfWidthCm(rCm, focusCm) * 10;
   // across the plane the lens focuses at its own depth (decision 252)
-  const we = sliceHalfWidthCm(rCm) * 10;
-  return Math.sqrt((FOCUS_WAIST_LATERAL_MM / wl) * (FOCUS_WAIST_ELEVATION_MM / we));
+  return Math.sqrt(lateralFocusRatio(rCm, focusCm) * elevationFocusRatio(rCm));
 }
 /**
  * Element directivity of the phased array. Every line of the sector is formed by the same elements, steered: an element

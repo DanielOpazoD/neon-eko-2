@@ -473,7 +473,7 @@ function MeasureWorkspace() {
                   runningActionId={progress?.actionId ?? null}
                   onRun={(id, source) => void runAction(id, source)}
                   onInspect={inspectFrame}
-                  onSelectView={(viewId) => void s.startPresetView(viewId)}
+                  onSelectView={(viewId) => void s.startPresetView(viewId, { byLearner: true })}
                 />
               </Section>
 

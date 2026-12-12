@@ -92,7 +92,7 @@ export function ViewQuickMenu(props: {
                 title={v.title}
                 aria-label={`${v.label} · ${v.sub}`}
                 onClick={() => {
-                  s.startPresetView(v.id);
+                  s.startPresetView(v.id, { byLearner: true });
                   close();
                 }}
               >
