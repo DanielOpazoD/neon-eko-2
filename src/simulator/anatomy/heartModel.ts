@@ -166,6 +166,7 @@ export function estimateStructureVolume(
     structure: Structure.None,
     transmural: -1,
     segment: 0,
+    scar: 0,
   };
   const R = m.boundRadius;
   const c = m.boundCenter;

@@ -708,6 +708,7 @@ function placePulmonaryRoot(m: HeartModel, A: AnchorsCached): void {
     structure: 0,
     transmural: -1,
     segment: 0,
+    scar: 0,
   };
   const e1 = A.pvE1,
     e2 = A.pvE2,
