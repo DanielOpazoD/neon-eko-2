@@ -156,6 +156,21 @@ function inWindow(phase: number, lo: number, hi: number): boolean {
   return test(p) || test(p - 1) || test(p + 1);
 }
 
+const STRIP_TOOLS: readonly MeasurementSpec['tool'][] = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
+
+/**
+ * Whether the gate of a strip measurement is on its target: the PW/TDI sample volume in one of its structures, the
+ * CW/M-mode cursor line across one. Null when the gate does not judge the spec (no placement, or a 2D tool).
+ */
+export function gateOnTarget(spec: MeasurementSpec, gate: GateContext, modality: string): boolean | null {
+  const pl = spec.placement;
+  if (!pl || !STRIP_TOOLS.includes(spec.tool)) return null;
+  return modality === 'pw' || modality === 'tdi'
+    ? pl.structures.includes(gate.structure) ||
+        (gate.peakFlowStructure !== undefined && pl.structures.includes(gate.peakFlowStructure))
+    : gate.lineStructures.some((s) => pl.structures.includes(s));
+}
+
 export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext): TechniqueResult {
   const findings: TechniqueFinding[] = [];
   const add = (code: string, level: FindingLevel, message: string) =>
@@ -242,21 +257,11 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   else if (verifiedTr) add('placement', 'ok', 'La cresta sistólica procede del chorro que entra en la aurícula derecha.');
   else if (spec.placement) {
     const pl = spec.placement;
-    if (
-      spec.tool === 'velocity' ||
-      spec.tool === 'vti' ||
-      spec.tool === 'auto-vti' ||
-      spec.tool === 'slope' ||
-      spec.tool === 'tapse' ||
-      spec.tool === 'time'
-    ) {
+    if (STRIP_TOOLS.includes(spec.tool)) {
       const g = ctx.gate;
       if (!g) add('placement', 'warn', 'Sin información del volumen de muestra.');
       else if (modalityFamily === 'pw' || modalityFamily === 'tdi') {
-        const atTarget =
-          pl.structures.includes(g.structure) ||
-          (g.peakFlowStructure !== undefined && pl.structures.includes(g.peakFlowStructure));
-        if (atTarget)
+        if (gateOnTarget(spec, g, modalityFamily))
           add('placement', 'ok', `Volumen de muestra en ${pl.label}.`);
         else
           add(
@@ -266,7 +271,7 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
           );
       } else {
         // CW / M-mode: the cursor line must cross the target
-        const hit = g.lineStructures.some((s) => pl.structures.includes(s));
+        const hit = gateOnTarget(spec, g, modalityFamily);
         if (hit) add('placement', 'ok', `La línea del cursor atraviesa ${pl.label}.`);
         else add('placement', 'invalid', `La línea del cursor no atraviesa ${pl.label}.`);
       }

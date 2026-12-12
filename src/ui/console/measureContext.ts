@@ -5,6 +5,7 @@ import {
   relativeWallThickness,
 } from '@/clinical/formulas';
 import { measuredRightAtrialPressure } from '@/education/report';
+import { gateOnTarget, type GateContext } from '@/education/technique';
 import { rvVolumeStudy } from '@/education/rvVolumeStudy';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy, type SimpsonPlane } from '@/education/simpsonStudy';
 import type { SimOutput } from '@/simulator/core/protocol';
@@ -188,21 +189,29 @@ export function nextChainSpecId(
 }
 
 /**
- * At most three labelled measurements to offer on a frozen image: the sequences of this view and modality first, then
- * the other measurements of the view on this modality, leaving out those already on the image (`onImage`). Once all
- * are taken it offers the first three again, for another beat.
+ * At most three labelled measurements to offer on a frozen image: the case's required ones (`requiredIds`), then the
+ * sequences of this view and modality, then the other measurements of the view on this modality, leaving out those
+ * already on the image (`onImage`). Once all are taken it offers the first three again, for another beat.
  */
 export function contextualSpecs(
   viewId: string | null,
   modality: ImagingModality,
   onImage: readonly Measurement[],
+  gate: GateContext | null = null,
+  requiredIds: readonly string[] = [],
 ): MeasurementSpec[] {
   if (!viewId) return [];
   const chained = MEASURE_CHAINS.flat()
     .map((id) => getMeasurementSpec(id))
     .filter((spec): spec is MeasurementSpec => spec !== undefined && fitsImage(spec, viewId, modality));
   const rest = specsForView(viewId, modality, []).filter((spec) => spec.modalities.includes(modality));
-  const ordered = [...new Set([...chained, ...rest])];
+  let ordered = [...new Set([...chained, ...rest])];
+  // the strip's cursor says which flow it recorded: on the MS case's A4C CW line through the mitral the chips offered
+  // Vmax IT and never the required PHT. Drop what the gate misses, unless that leaves nothing; required ones first
+  const onTarget = gate ? ordered.filter((spec) => gateOnTarget(spec, gate, modality) !== false) : ordered;
+  if (onTarget.length > 0) ordered = onTarget;
+  const required = new Set(requiredIds);
+  ordered = [...ordered.filter((spec) => required.has(spec.id)), ...ordered.filter((spec) => !required.has(spec.id))];
   const taken = new Set(onImage.map((m) => m.measurementId));
   const pending = ordered.filter((spec) => !taken.has(spec.id));
   return (pending.length > 0 ? pending : ordered).slice(0, 3);
@@ -213,10 +222,11 @@ export function frozenImageSpecs(
   measurements: readonly Measurement[],
   hud: SimOutput | null,
   showViewFeedback: boolean,
+  requiredIds: readonly string[] = [],
 ): MeasurementSpec[] {
   if (!showViewFeedback || !hud?.frozen || !hud.acquisition) return [];
   const onImage = measurements.filter((m) => measuredOnImage(m, hud));
-  return contextualSpecs(hud.view?.bestViewId ?? null, hud.acquisition.modality, onImage);
+  return contextualSpecs(hud.view?.bestViewId ?? null, hud.acquisition.modality, onImage, hud.gate ?? null, requiredIds);
 }
 
 export interface AutoEfChamberSummary {

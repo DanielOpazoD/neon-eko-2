@@ -902,6 +902,28 @@ describe('measurements offered on a frozen image and their sequence', () => {
     assert.deepEqual(frozenImageSpecs([], { ...frozenPw, frozen: false } as SimOutput, true), []);
   });
 
+  it('offers what the frozen cursor crossed, the case\'s required measurements first', () => {
+    const cw = (lineStructures: number[] | null) =>
+      ({
+        ...frozenPw,
+        acquisition: { ...frozenPw.acquisition, modality: 'cw' },
+        gate: lineStructures && { structure: Structure.LvCavity, tissue: 0, flowPresent: true, flowAngleDeg: 0, lineStructures },
+      }) as unknown as SimOutput;
+    // an A4C CW line through the mitral: the MS case's E and PHT first, and never the IT it misses
+    const mitral = cw([Structure.LvApex, Structure.LvCavity, Structure.MitralAnterior, Structure.LaCavity]);
+    const ms = ['mitral-e', 'mitral-pht', 'la-volume', 'tr-vmax'];
+    assert.deepEqual(ids(frozenImageSpecs([], mitral, true, ms)), ['mitral-e', 'mitral-pht', 'mr-vmax']);
+    const taken3 = [taken('mitral-e'), taken('mr-vmax'), taken('mr-vti')];
+    assert.deepEqual(ids(frozenImageSpecs(taken3, cw(null), true)), ['tr-vmax', 'mitral-vti', 'mitral-pht']);
+    assert.deepEqual(ids(frozenImageSpecs(taken3, mitral, true)), ['mitral-vti', 'mitral-pht']);
+    // a line through the tricuspid offers the IT only
+    const tr = cw([Structure.RvWall, Structure.RvCavity, Structure.RaCavity]);
+    assert.deepEqual(ids(frozenImageSpecs([], tr, true, ms)), ['tr-vmax']);
+    // no gate, or a line that crosses no target, keeps the view and modality list
+    assert.deepEqual(ids(frozenImageSpecs([], cw(null), true)), ['mitral-e', 'mr-vmax', 'mr-vti']);
+    assert.deepEqual(ids(frozenImageSpecs([], cw([Structure.Lung]), true)), ['mitral-e', 'mr-vmax', 'mr-vti']);
+  });
+
   it('arms the next measurement of the sequence not yet on the image, else puts the tool down', () => {
     assert.equal(nextChainSpecId('mitral-e', 'pw', [taken('mitral-e')], 'a4c'), 'mitral-a');
     assert.equal(nextChainSpecId('mitral-e', 'pw', [taken('mitral-e'), taken('mitral-a')], 'a4c'), 'mitral-dt');
