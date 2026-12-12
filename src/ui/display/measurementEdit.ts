@@ -14,6 +14,7 @@ import {
   computeMModeSlopeCmps,
   isPhtMeasurementId,
   pressureHalfTimeFromDtMs,
+  stripDeltaS,
   stripVelocityAtY,
   summarizeManualVti,
 } from './measurementTools';
@@ -258,7 +259,7 @@ export function recomputeEditedMeasurement(
   // 5. Strip time interval (2 points)
   if (ms.captureStrip && ms.kind === 'time' && pts.length === 2 && hud.strip.kind !== null) {
     const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
-    const msVal = Math.abs(a.x - b.x) * hud.strip.secondsPerColumn * 1000;
+    const msVal = Math.abs(stripDeltaS(a, b, hud.strip)) * 1000;
     return {
       vertexIndex,
       patch: {

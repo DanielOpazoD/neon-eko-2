@@ -28,9 +28,11 @@ import {
   pressureHalfTimeFromDtMs,
   resampleManualVti,
   stripColumnPhase,
+  stripDeltaS,
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
+  type StripSweep,
 } from './measurementGeometry';
 
 import { outflowWarning } from './autoMeasurementRunners';
@@ -50,6 +52,7 @@ export {
   PHT_FROM_DT_FACTOR,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
+  stripDeltaS,
   stripVelocityAtY,
   stripYForValue,
   summarizeManualVti,
@@ -174,12 +177,12 @@ export function mitralSlope(
 export function slopeEndTooHigh(
   a: { x: number; y: number },
   b: { x: number; y: number },
-  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue'>,
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue'> & StripSweep,
   mitral: boolean,
 ): boolean {
   const v0 = Math.abs(stripVelocityAtY(a.y, strip));
   const v1 = Math.abs(stripVelocityAtY(b.y, strip));
-  return v1 < v0 && b.x > a.x && v1 > (mitral ? 0.75 : 0.9) * v0;
+  return v1 < v0 && stripDeltaS(a, b, strip) > 0 && v1 > (mitral ? 0.75 : 0.9) * v0;
 }
 
 function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {
@@ -367,7 +370,7 @@ export function handleMeasurementToolClick(
     pend.points.push(p);
     if (pend.points.length === 2) {
       const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
-      const ms = Math.abs(a.x - b.x) * strip.secondsPerColumn * 1000;
+      const ms = Math.abs(stripDeltaS(a, b, strip)) * 1000;
       commit({
         kind: 'time',
         label: 'Tiempo',
