@@ -884,6 +884,52 @@ test('Phase 3 myocardial CVIB modulates viable LV backscatter across ED->ES and 
   );
 });
 
+test('the scar of an old inferior infarct brightens its akinetic segments and leaves the remote myocardium alone', () => {
+  // the same case with and without its scar backscatter: the LV geometry of the infarct case differs from a normal one,
+  // so only this comparison isolates the reflectivity (the wall, its motion and its speckle are unchanged)
+  const base = loadCaseById('inferior-rwma');
+  assert.ok(base.anatomy.lv.scarBackscatterDb >= 5, 'the old infarct carries its scar');
+  const unscarred = { ...base, anatomy: { ...base.anatomy, lv: { ...base.anatomy.lv, scarBackscatterDb: 0 } } };
+  const median = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]!;
+  const segmentGrey = (c: typeof base, view: string) => {
+    const input = baseInput({ quality: 'low', patient: REST_PATIENT });
+    const core = new SimulatorCore(c, input);
+    const preset = core.request({ kind: 'canonicalControl', viewId: view });
+    assert.ok(preset?.kind === 'canonicalControl');
+    const settings = { ...input.settings, persistence: 0 };
+    core.setInput({ ...input, probe: preset.control, settings });
+    const bySeg: Record<number, number[]> = {};
+    for (let k = 0; k < 2; k++) {
+      core.step(1 / 30);
+      const f = core.lastFrame!;
+      const grey = new Uint8ClampedArray(f.spec.lines * f.spec.samples);
+      applyConsole(f, settings, createConsoleState(k), grey);
+      for (let i = 0; i < grey.length; i++) {
+        const s = f.segment[i]!;
+        if (s >= 1 && s <= 16) (bySeg[s] ??= []).push(grey[i]!);
+      }
+    }
+    core.dispose();
+    return bySeg;
+  };
+  // akinetic: 4 basal inferior, 5 basal inferolateral, 10 mid inferior; remote: anterior, anteroseptal, anterolateral
+  for (const [view, akinetic, remote] of [
+    ['psax-pm', [10], [7, 8, 12]],
+    ['a2c', [4, 10], [1, 7]],
+  ] as const) {
+    const off = segmentGrey(unscarred, view);
+    const on = segmentGrey(base, view);
+    for (const s of akinetic) {
+      const rise = median(on[s]!) - median(off[s]!);
+      assert.ok(on[s]!.length > 100 && rise >= 12, `${view} segment ${s} rises ${rise} grey with its scar`);
+    }
+    for (const s of remote) {
+      const shift = Math.abs(median(on[s]!) - median(off[s]!));
+      assert.ok(on[s]!.length > 100 && shift < 2, `${view} remote segment ${s} moves ${shift} grey`);
+    }
+  }
+});
+
 test('Phase 3 pericardial effusion produces calibrated posterior acoustic enhancement without highlight clipping', () => {
   const rdr = new ProceduralSliceRenderer();
   const measurePlax = (caseId: string) => {

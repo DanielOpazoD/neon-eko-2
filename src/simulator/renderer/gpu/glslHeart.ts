@@ -250,6 +250,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     setSample(s, T_MYO, dIn, sg * n0, mWall, 0.0, structure);
     s.transmural = clamp(dEllR / wallT, 0.0, 1.0);
     s.segment = int(segCode + 0.5);
+    // chronic scar where the wall has lost its motion (leftVentricle.ts)
+    s.scar = clamp((0.5 - motion) / 0.4, 0.0, 1.0);
     return true;
   }
   bool inAnnularRegion = dEllR < 0.0 && z < zAnn && !inRootLumen;

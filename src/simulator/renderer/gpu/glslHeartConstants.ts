@@ -268,6 +268,7 @@ struct Sample {
   float ctSeptalWeight;
   float transmural; // depth across the LV wall, 0 endocardium → 1 epicardium; −1 elsewhere (decision 144)
   int segment; // LV segment code of LV compact myocardium (lvSegments.ts, decision 152); 0 elsewhere
+  float scar; // chronic scar share of LV compact myocardium, 0-1 from its regional motion; read only where segment > 0
 };
 
 void setSample(out Sample s, int tissue, float sdf, vec3 n, vec3 m, float extra, int structure) {
@@ -280,6 +281,6 @@ void setSample(out Sample s, int tissue, float sdf, vec3 n, vec3 m, float extra,
   s.structure = structure;
   s.transmural = -1.0;
   s.ctSeptalWeight = 0.0;
-  s.segment = 0; s.membraneCm = 0.0;
+  s.segment = 0; s.membraneCm = 0.0; s.scar = 0.0;
 }
 `;

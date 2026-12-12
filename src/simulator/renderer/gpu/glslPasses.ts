@@ -78,7 +78,7 @@ float heteroDb(int t) {
 float grainAbove(float g) { return g > GRAIN_THRESHOLD ? (g - GRAIN_THRESHOLD) / (1.0 - GRAIN_THRESHOLD) : 0.0; }
 
 // incoherent backscatter σ and coherent interface echo of a classified sample, before attenuation
-void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float ctSeptalWeight, float sc, out float sigma, out float specular) {
+void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float ctSeptalWeight, float sc, out float sigma, out float specular) {
   vec4 props = uTissue[tissue];
   sigma = props.x;
   if (tissue == T_BLOOD && HARM > 0.5) sigma *= BLOOD_HARMONIC_SIGMA;
@@ -101,6 +101,8 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       }
       sigma *= gMyo;
       if (structure != S_RV_WALL) sigma *= MYO_IB;
+      // old infarct: the fibrotic, akinetic compact myocardium scatters more (sliceRenderer.ts acoustic)
+      if (SCAR_IB_DB > 0.0 && scar > 0.0) sigma *= pow(10.0, SCAR_IB_DB * scar / 20.0);
     } else if (structure == S_PAP || structure == S_RV_PAP) {
       float gPap = papillaryFibreGain(dirH.z);
       if (sc > 0.0) gPap = 0.5 * gPap + 0.25 * papillaryFibreGain(dirHP.z) + 0.25 * papillaryFibreGain(dirHM.z);
@@ -227,7 +229,7 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
   }
   float sigma, specular;
-  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.m, dirH, dirHP, dirHM, s.transmural, s.ctSeptalWeight, sc, sigma, specular);
+  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, s.ctSeptalWeight, sc, sigma, specular);
   // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
   vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
   // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills (decision 147)

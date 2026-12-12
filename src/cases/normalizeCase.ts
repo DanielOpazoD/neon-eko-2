@@ -31,6 +31,7 @@ export function normalizeCase(input: CaseDefinitionInput): CaseDefinition {
         sphericity: input.anatomy.lv.sphericity ?? 0.55,
         apexWallThicknessCm: input.anatomy.lv.apexWallThicknessCm ?? 0.7,
         myocardialBackscatterDb: input.anatomy.lv.myocardialBackscatterDb ?? 0,
+        scarBackscatterDb: input.anatomy.lv.scarBackscatterDb ?? 0,
       },
       la: { ...input.anatomy.la },
       rv: {
