@@ -255,6 +255,8 @@ export interface ColorPresentSettings {
   showVariance: boolean;
   invert: boolean;
   palette?: import('./postprocess/colorMap').ColorPaletteId;
+  /** A frozen field whose live invert differs from the acquired one: the stored velocities are painted negated. */
+  flipSign?: boolean;
 }
 
 export interface RendererBackend {
