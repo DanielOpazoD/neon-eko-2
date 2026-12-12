@@ -158,7 +158,7 @@ export function ReportScreen() {
     if (s.impressionSelection.length) {
       lines.push('', 'Conclusión:');
       for (const id of s.impressionSelection)
-        lines.push(`- ${conclusionLine(id, report.derived, s.measurements)}`);
+        lines.push(`- ${conclusionLine(id, report.derived, s.measurements, s.truth)}`);
     }
     try {
       await navigator.clipboard.writeText(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd());
@@ -362,7 +362,7 @@ export function ReportScreen() {
             <h3>Conclusión</h3>
             <ol>
               {s.impressionSelection.map((id) => (
-                <li key={id}>{conclusionLine(id, report.derived, s.measurements)}</li>
+                <li key={id}>{conclusionLine(id, report.derived, s.measurements, s.truth)}</li>
               ))}
             </ol>
           </section>

@@ -430,6 +430,11 @@ describe('report headline and conclusion', () => {
       conclusionLine('rv-dysfunction', [], [meas('tapse', 1.42)]),
       'Disfunción sistólica del VD (TAPSE 1,4 cm)',
     );
+    // the value the table shows: TAPSE 1.66 reads 1,66 there (bajo), not the 1,7 a plain rounding gives
+    const tapse = [meas('tapse', 1.66)];
+    const male = { sex: 'male' as const, ageYears: 60 };
+    assert.equal(reportSections(tapse, [], male, false)[0]!.lines[0]!.value, '1,66 cm');
+    assert.equal(conclusionLine('rv-dysfunction', [], tapse, male), 'Disfunción sistólica del VD (TAPSE 1,66 cm)');
     assert.equal(
       conclusionLine('la-dilated', [derivedRow('la-volume-index', 'Índice', '41 mL/m² (dilatada)')], []),
       'Aurícula izquierda dilatada (41 mL/m²)',

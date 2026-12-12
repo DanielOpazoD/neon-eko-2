@@ -308,16 +308,17 @@ export function reportHeadline(derived: readonly DerivedRow[]): string {
     .join(' · ');
 }
 
-/** The learner's own value behind a conclusion, when the study has it. */
+/** The learner's own value behind a conclusion, when the study has it, printed as the report's table prints it. */
 function supportingValue(
   id: string,
   derived: readonly DerivedRow[],
   measurements: Measurement[],
+  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
 ): string | null {
   const by = (d: string) => derived.find((r) => r.id === d);
   const measured = (mid: string) => {
     const a = aggregateProtocolMeasurement(measurements, mid);
-    return a ? formatReportValue(a.value, a.units, mid, a.kind).text : null;
+    return a ? formatFlaggedReportValue(a.value, a.units, mid, a.kind, truth?.sex ?? null, truth?.ageYears).text : null;
   };
   const named = (name: string, v: string | null) => (v ? `${name} ${v}` : null);
   if (id === 'ef-normal') return quantity(by('ef-biplane') ?? by('ef-simpson'));
@@ -346,9 +347,10 @@ export function conclusionLine(
   id: string,
   derived: readonly DerivedRow[],
   measurements: Measurement[],
+  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null = null,
 ): string {
   const f = getFinding(id);
   const label = f?.reportLabel ?? f?.label ?? id;
-  const value = supportingValue(id, derived, measurements);
+  const value = supportingValue(id, derived, measurements, truth);
   return value ? `${label} (${value})` : label;
 }
