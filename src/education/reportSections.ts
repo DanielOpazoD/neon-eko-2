@@ -64,7 +64,8 @@ export function formatReportValue(
 /**
  * A protocol value as the report prints it, with its range flag. The flag is read on the shown number, and when the
  * rounding hides the value's own flag (septal e′ 5.5 → «6 cm/s» against a limit of 6) up to two more decimals are
- * printed, until the shown number carries the flag the value has: «5,5 cm/s · bajo».
+ * printed, until the shown number carries the flag the value has: «5,5 cm/s · bajo». A value two decimals do not
+ * part from the limit (e′ 5.996) keeps the base precision: «6,00» says no more than «6».
  */
 export function formatFlaggedReportValue(
   value: number,
@@ -80,6 +81,7 @@ export function formatFlaggedReportValue(
   let fixed = value.toFixed(base);
   for (let extra = 1; extra <= 2 && reportFlag(id, sex, Number(fixed), ageYears) !== own; extra++)
     fixed = value.toFixed(base + extra);
+  if (reportFlag(id, sex, Number(fixed), ageYears) !== own) fixed = value.toFixed(base);
   const shown = Number(fixed);
   return {
     text: esDecimal(fixed) + (units ? ' ' + units : ''),

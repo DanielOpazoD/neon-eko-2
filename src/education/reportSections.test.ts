@@ -126,6 +126,9 @@ describe('report numbers in clinical Spanish (spec 55)', () => {
     // one more decimal still reads 6,0: two
     assert.deepEqual(f('e-prime-septal', 5.96, 74), ['5,96 cm/s', 'bajo']);
     assert.deepEqual(f('tapse', 1.66), ['1,66 cm', 'bajo']);
+    // two more decimals that still do not part it from the limit add nothing: the base precision
+    assert.deepEqual(f('e-prime-septal', 5.996, 74), ['6 cm/s', null]);
+    assert.deepEqual(f('tapse', 1.6999), ['1,7 cm', null]);
     // a value that does not straddle its limit keeps the precision of spec 55
     assert.deepEqual(f('e-prime-septal', 10.68, 74), ['11 cm/s', null]);
     assert.deepEqual(f('e-prime-septal', 4.4, 74), ['4 cm/s', 'bajo']);
