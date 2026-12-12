@@ -257,6 +257,37 @@ describe('derived values against their cut-offs', () => {
   });
 });
 
+describe('stroke volume index and cardiac output from the LVOT flow', () => {
+  // the severe AS case: LVOT 2.1 cm, VTI 22.5 cm at RR 0.882 s, BSA 1.92 m²
+  const flow = (rrS: number | undefined, ...extra: Measurement[]) => [
+    meas('lvot-diameter', 2.1, { sourceViewId: 'plax' }),
+    meas('lvot-vti', 22.5, { modality: 'pw', sourceViewId: 'a5c', rrS }),
+    ...extra,
+  ];
+  const rows = (ms: Measurement[], bsa: number | null = 1.92) =>
+    deriveCalculations(ms, bsa).filter((d) => d.id === 'sv-index' || d.id === 'cardiac-output');
+
+  it('indexes the Doppler SV and multiplies it by the heart rate of the LVOT beats', () => {
+    const [svi, co] = rows(flow(0.882));
+    assert.equal(svi!.value, '41 mL/m²');
+    assert.equal(co!.value, '5.3 L/min');
+    assert.equal(co!.inputs, 'VS 78 mL × FC 68 lpm · IC 2.8 L/min/m²');
+    assert.equal(co!.qualityNote, undefined);
+    const { derived } = buildEducationalReport(flow(0.882), null, false);
+    const aorta = reportSections(flow(0.882), derived, male, false).find((s) => s.id === 'aorta')!;
+    assert.deepEqual(aorta.lines.map((l) => l.id), ['lvot-diameter', 'lvot-vti', 'lvot-area', 'sv-doppler', 'cardiac-output']);
+    // without a body surface, the output alone and no index
+    assert.deepEqual(rows(flow(0.882), null).map((d) => [d.id, d.inputs]), [['cardiac-output', 'VS 78 mL × FC 68 lpm']]);
+  });
+
+  it('reads none without a recorded RR or across an obstruction, and notes the aortic regurgitant volume', () => {
+    assert.deepEqual(rows(flow(undefined)), []);
+    assert.deepEqual(rows(flow(0.882, meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
+    const ar = rows(flow(0.882, meas('ar-pht', 185, { modality: 'cw' })));
+    assert.equal(ar.find((d) => d.id === 'cardiac-output')!.qualityNote, 'Incluye el volumen regurgitante aórtico.');
+  });
+});
+
 describe('LV geometry: RWT × LV mass index (ASE/EACVI 2015)', () => {
   it('names the geometry on the RWT when the mass index is known, «concéntrico» from the walls alone otherwise', () => {
     const rwt = (caseId: string) => perfectStudy(caseId).lines.find((l) => l.id === 'lv-rwt')!.value;

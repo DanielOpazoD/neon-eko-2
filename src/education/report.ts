@@ -20,6 +20,7 @@ import {
 } from './multiBeat';
 export { aggregateProtocolMeasurement, lvotVtiForFlow, multiBeatAverages, type MeasurementAggregate };
 import {
+  cardiacOutput,
   fractionalAreaChange,
   fractionalShorteningPct,
   lvMassDevereuxG,
@@ -337,6 +338,16 @@ export function deriveCalculations(
     lvotVtiAgg = lvotVtiForFlow(ms);
   const lvotD = lvotDAgg?.value ?? null,
     lvotVti = lvotVtiAgg?.value ?? null;
+  // a measurement graded invalid assesses nothing: a stray «VC IAo» on an MR jet, no aortic neck seen, dropped the MR
+  // volume and fraction of a severe MR study
+  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null &&
+    !m.technique?.findings.some((f) => f.level === 'invalid'));
+  // A dynamic LVOT obstruction (CW gradient, LVOT Vmax of an obstruction, a PW sample before the SAM) leaves no reliable
+  // LVOT flow. An LVOT Vmax recorded to exclude obstruction (0.67-0.73 m/s, 2 mmHg, in HFrEF and MVP) used to drop the
+  // volumetric MR rows: it counts from the 30 mmHg of the 'lvot-obstruction' finding.
+  const lvotPeak = measuredDynamicLvot(ms);
+  const obstructed = lvotPeak !== null || simplifiedBernoulli(agg('lvot-peak-velocity')?.value ?? 0) >= 30 ||
+    lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
   let lvotArea: number | null = null;
   if (lvotD !== null) {
     lvotArea = Math.PI * (lvotD / 2) * (lvotD / 2);
@@ -361,6 +372,33 @@ export function deriveCalculations(
       formula: 'Área TSVI × VTI TSVI',
       inputs: `${lvotArea.toFixed(2)} cm² × ${lvotVti.toFixed(1)} cm${beatNote(lvotVtiAgg)}`,
     });
+    // SVi is the flow step of the AS grading (< 35 mL/m² low flow, ASE/EACVI 2017), and output the heart rate of the
+    // LVOT beats away: their recorded RR reads the case HR within 2 %, the output the model's within 2.5 %. Perfect
+    // study: AS 41 mL/m², 5.3 L/min (normal-flow severe AS); HFrEF 20 mL/m², IC 1.8. Not across an obstruction.
+    const rr = lvotVtiAgg?.beats.flatMap((m) => (m.rrS && m.rrS > 0 ? [m.rrS] : [])) ?? [];
+    if (!obstructed && rr.length) {
+      const sv = lvotArea * lvotVti;
+      const hr = (60 * rr.length) / rr.reduce((a, b) => a + b, 0);
+      const co = cardiacOutput(sv, hr);
+      const bsa = bsaM2 !== null && bsaM2 > 0 ? bsaM2 : null;
+      if (bsa)
+        rows.push({
+          id: 'sv-index',
+          label: 'Índice de volumen sistólico',
+          value: `${(sv / bsa).toFixed(0)} mL/m²`,
+          formula: 'VS Doppler / SC (flujo bajo < 35 mL/m²)',
+          inputs: `${sv.toFixed(0)} mL / ${bsa.toFixed(2)} m²`,
+        });
+      rows.push({
+        id: 'cardiac-output',
+        label: 'Gasto cardíaco',
+        value: `${co.toFixed(1)} L/min`,
+        formula: 'VS Doppler × FC',
+        inputs: `VS ${sv.toFixed(0)} mL × FC ${hr.toFixed(0)} lpm${bsa ? ` · IC ${(co / bsa).toFixed(1)} L/min/m²` : ''}`,
+        // the LVOT carries the aortic regurgitant volume too: AR reads 9.5 L/min of total, not forward, flow
+        qualityNote: assessed('ar-') ? 'Incluye el volumen regurgitante aórtico.' : undefined,
+      });
+    }
   }
   const avVtiAgg = agg('av-vti');
   const avVti = avVtiAgg?.value ?? null;
@@ -383,7 +421,6 @@ export function deriveCalculations(
       inputs: `${lvotVti.toFixed(1)}${beatNote(lvotVtiAgg)} / ${avVti.toFixed(1)}${beatNote(avVtiAgg)}`,
     });
   }
-  const lvotPeak = measuredDynamicLvot(ms);
   if (lvotPeak) {
     const survey = lvotPeak.lvotSurvey;
     const location =
@@ -473,17 +510,9 @@ export function deriveCalculations(
   // and its share of the total the fraction, a criterion the MR grade votes on. Auto Simpson biplane, PLAX LVOT and A5C
   // PW give MVP 117 − 41 = 76 mL, 65 % (model 78 mL, 65 %) and HFrEF 59 − 40 = 19 mL, 32 % (25 mL, 38 %). Only where MR
   // was assessed: severe AS without MR read 6 mL, 8 %. Not with AR, whose volume swells the Simpson total the fraction
-  // divides by, nor with a dynamic LVOT obstruction (CW gradient, LVOT Vmax of an obstruction, a PW sample before the
-  // SAM): no reliable LVOT flow. An LVOT Vmax recorded to exclude obstruction (0.67-0.73 m/s, 2 mmHg, in HFrEF and MVP)
-  // used to drop the volume and fraction: it counts from the 30 mmHg of the 'lvot-obstruction' finding.
+  // divides by, nor with a dynamic LVOT obstruction (above).
   const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
   const forwardSv = lvotArea !== null && lvotVti !== null ? lvotArea * lvotVti : null;
-  // a measurement graded invalid assesses nothing: a stray «VC IAo» on an MR jet, no aortic neck seen, dropped the MR
-  // volume and fraction of a severe MR study
-  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null &&
-    !m.technique?.findings.some((f) => f.level === 'invalid'));
-  const obstructed = lvotPeak !== null || simplifiedBernoulli(agg('lvot-peak-velocity')?.value ?? 0) >= 30 ||
-    lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
   if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !assessed('ar-') && !obstructed) {
     const rvol = totalSv - forwardSv;
     const rf = (100 * rvol) / totalSv;
