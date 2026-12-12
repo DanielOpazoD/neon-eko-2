@@ -7,6 +7,7 @@ import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import {
   GLSL_PASS_A_MAIN,
@@ -20,8 +21,14 @@ import {
 } from '@/simulator/renderer/postprocess/colorMap';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import { computeChamberStasis, scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
-import { secNow, secOrificeKeep } from '@/simulator/renderer/acoustic/acoustics';
-import { allocPolarFrame, polarSpecFor } from '@/simulator/renderer/types';
+import {
+  SEC_DRIFT_X,
+  SEC_DRIFT_Y,
+  SEC_FREQ,
+  secNow,
+  secOrificeKeep,
+} from '@/simulator/renderer/acoustic/acoustics';
+import { allocPolarFrame, polarSpecFor, type ScenePhysics } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 
 function meanAmpForStructure(
@@ -154,6 +161,43 @@ describe('PR C: Spontaneous Echo Contrast (SEC) & Color write-priority physics',
     assert.ok(GLSL_PASS_B_MAIN.includes('SEC_SHEAR') && GLSL_PASS_B_MAIN.includes('SEC_ORIFICE_CLEAR'));
     // Pass A and Pass A Side remain free of SEC code to preserve SwiftShader compile budget
     assert.ok(!GLSL_PASS_A_MAIN.includes('SEC_LA') && !GLSL_PASS_A_SIDE_MAIN.includes('SEC_LA'));
+  });
+
+  it('swirls the smoke at a speed set by simulated time, whatever the formed frame rate', () => {
+    // 2D and colour form frames at very different rates (50 against 12 fps at low tier); the swirl must not follow them
+    const c = loadCaseById('mitral-stenosis-severe');
+    const cellCm = Math.hypot(SEC_DRIFT_X, SEC_DRIFT_Y) / SEC_FREQ;
+    const run = (modality: '2d' | 'color') => {
+      const input = baseInput({ quality: 'low' });
+      const core = new SimulatorCore(c, { ...input, modality });
+      const inner = core as unknown as { physics(): ScenePhysics; consoleState: { frameIndex: number } };
+      core.step(1 / 60);
+      const f0 = inner.consoleState.frameIndex;
+      let prev = inner.physics().secShift ?? NaN;
+      let cells = 0;
+      for (let k = 0; k < 60; k++) {
+        core.step(1 / 60);
+        const now = inner.physics().secShift ?? NaN;
+        cells += (((now - prev) % 128) + 128) % 128;
+        prev = now;
+      }
+      return { frames: inner.consoleState.frameIndex - f0, cmPerS: cells * cellCm };
+    };
+    const twoD = run('2d');
+    const colour = run('color');
+    assert.ok(twoD.frames > 2 * colour.frames, `formed fps 2D ${twoD.frames}, colour ${colour.frames}`);
+    for (const r of [twoD, colour]) assert.ok(Math.abs(r.cmPerS - 4) < 0.1, `swirl ${r.cmPerS.toFixed(2)} cm/s`);
+    // the GPU reads the same shift, apart from the blood speckle's per-frame one
+    const settings = baseInput().settings;
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const pose = computeHeartPose(heart, cycleStateAt(tables, 0.2));
+    const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget('a4c'), heart, thorax)), 1);
+    const phys = scenePhysicsFor(c, settings, { bloodFrame: 3, timeS: 0.5 });
+    const packed = allocPacked();
+    packScene({ heart, heartPose: pose, thorax, physics: phys }, beam, polarSpecFor(settings, 'low'), packed);
+    assert.ok(Math.abs(packed.data[PARAM_OFFSET['SEC_SHIFT']!]! - phys.secShift!) < 1e-4);
+    assert.ok(Math.abs(packed.data[PARAM_OFFSET['BLOOD_SHIFT']!]! - phys.secShift!) > 1);
+    assert.ok(GLSL_PASS_B_MAIN.includes('SEC_SHIFT * SEC_DRIFT_X'));
   });
 
   it('disperses the smoke with the shear of the flow over the beat and clears it about the mitral inflow (Fase C)', () => {

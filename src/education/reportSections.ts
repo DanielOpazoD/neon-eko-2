@@ -106,11 +106,12 @@ const DERIVED_SECTION: Record<string, ReportSectionId> = {
   'lv-edv-biplane': 'lv', 'lv-esv-biplane': 'lv', 'ef-biplane': 'lv', 'sv-biplane': 'lv',
   'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
   'la-volume-biplane': 'la', 'la-volume-index': 'la',
-  'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
+  'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'sv-index': 'aorta', 'cardiac-output': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
   'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta', 'av-mean-gradient': 'aorta',
   'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mr-rvol-volumetric': 'mitral',
   'mr-rf': 'mitral', 'mitral-mean-gradient': 'mitral',
   'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'mitral-e-variation': 'mitral', 'e-eprime': 'mitral',
+  'e-vp': 'mitral',
   'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right',
   'rap-ivc': 'pressures', rvsp: 'pressures',
 };
@@ -215,16 +216,18 @@ export function reportSections(
   }
   for (const d of derived) {
     if (d.id.startsWith('avg-') || replaced.has(d.id)) continue;
-    // a biplane volume takes the normal range of the volume it replaces (the ASE ranges are biplane) and its trace
+    // a biplane value takes the normal range of the one it replaces (the ASE ranges are biplane) and its trace; a
+    // septal or lateral E/e′ (no `num`) has no range, the limit 14 is the average's
     const replacedId = REPLACES[d.id];
+    const rangeId = replacedId ?? (d.id === 'e-eprime' && d.num === undefined ? null : d.id);
     const shown = Number.parseFloat(d.value);
     lines.get(DERIVED_SECTION[d.id] ?? 'other')!.push({
       id: d.id,
       source: 'derived',
       label: d.label,
       value: esDecimal(d.value),
-      range: sex && replacedId ? rangeText(replacedId, sex, age) : null,
-      flag: sex && replacedId && Number.isFinite(shown) ? reportFlag(replacedId, sex, shown, age) : null,
+      range: sex && rangeId ? rangeText(rangeId, sex, age) : null,
+      flag: sex && rangeId && Number.isFinite(shown) ? reportFlag(rangeId, sex, shown, age) : null,
       modality: null,
       view: null,
       technique: null,
@@ -254,7 +257,7 @@ export function sectionsText(sections: readonly ReportSection[]): string[] {
   return out;
 }
 
-/** The value a derived row reads, without its inline comment: «41 mL/m² (dilatada)» → «41 mL/m²». */
+/** The value a derived row reads, without its inline comment: «0,44 (concéntrico)» → «0,44». */
 function quantity(row: DerivedRow | undefined): string | null {
   return row ? esDecimal(row.value.replace(/\s*\(.*\)\s*$/, '').split(' · ')[0]!) : null;
 }

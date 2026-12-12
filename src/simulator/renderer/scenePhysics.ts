@@ -1,7 +1,7 @@
 import type { CaseDefinition } from '@/cases/schema';
 import type { ArtifactSettings } from './postprocess/consolePipeline';
 import type { AcquisitionSettings, ScenePhysics } from './types';
-import { HARMONIC_ELEVATION_WIDTH_SCALE } from './acoustic/acoustics';
+import { HARMONIC_ELEVATION_WIDTH_SCALE, secShiftCells } from './acoustic/acoustics';
 
 /**
  * The case-configurable artifacts (spec 12) at their intensity. Side lobe, mirror and beam width act in the console and in
@@ -32,6 +32,8 @@ export interface ScenePhysicsOptions {
   seed?: number;
   /** The frame being formed (the flowing blood's speckle changes with it, decision 163); 0 by default. */
   bloodFrame?: number;
+  /** Simulated time (s): the smoke swirls with it, whatever the frame rate; 0 by default. */
+  timeS?: number;
 }
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
@@ -89,6 +91,7 @@ export function scenePhysicsFor(
     beamWidth: Math.min(1, a.beamWidth + 0.22 * aberration),
     sideLobe: Math.min(1, a.sideLobe + 0.24 * aberration),
     bloodFrame: opts.bloodFrame ?? 0,
+    secShift: secShiftCells(opts.timeS ?? 0),
     spatialCompound: Math.max(0, Math.min(1, settings.spatialCompound ?? 0)),
     secLa: stasis.secLa,
     secLv: stasis.secLv,

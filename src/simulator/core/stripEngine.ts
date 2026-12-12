@@ -797,7 +797,7 @@ export class StripEngine {
       const displayColor =
         this.stripCmm && liveColor ? resolveFrozenColorSettings(effColor, liveColor) : effColor;
       const cmmLayout = this.stripCmm
-        ? `|${displayColor.palette ?? 'vivid'}|${displayColor.showVariance ? 1 : 0}|${displayColor.baselineShiftMps}`
+        ? `|${displayColor.palette ?? 'vivid'}|${displayColor.showVariance ? 1 : 0}|${displayColor.baselineShiftMps}|${displayColor.flipSign ? 1 : 0}`
         : '';
       const grey = this.mmodeGreyRemap(frozenNow);
       const layout = `${cols}x${h}|${this.mmodeSamples}|${stripTint ?? 'gray'}${cmmLayout}|${grey.key}`;

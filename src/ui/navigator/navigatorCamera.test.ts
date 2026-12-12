@@ -5,10 +5,12 @@ import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { qRotate } from '@/core/quat';
 import { v3 } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
-import { poseFromControl } from '@/simulator/probe/pose';
+import { useSimStore } from '@/app/store';
+import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
 import { createCameraRig, narrowPanelFovDeg } from './navigatorCamera';
+import { orientCutPlane } from './navigatorHeart';
 import { anteriorLiftAt } from './thoraxClearance';
 
 describe('3D navigator camera', () => {
@@ -60,6 +62,40 @@ describe('3D navigator overview', () => {
           assert.ok(Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95, `${c.id} ${view.id} ${name}: ndc ${q.x.toFixed(2)}, ${q.y.toFixed(2)}`);
         }
       }
+    }
+  });
+});
+
+describe('3D navigator plane view', () => {
+  it('faces the cut face in the image orientation, flipped with the image', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById(CASE_INPUTS[0]!.id), REST_PATIENT);
+    const before = useSimStore.getState();
+    try {
+      for (const id of ['plax', 'a4c']) {
+        const control = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        const beam = beamFrameFromPose(poseFromControl(thorax, control));
+        for (const invertLR of [false, true]) {
+          useSimStore.setState({ probe: control, settings: { ...before.settings, invertLR } });
+          const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+          createCameraRig(camera, () => thorax, () => {}).zoom.plane();
+          camera.updateMatrixWorld();
+          const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+          const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+          const lat = right.x * beam.lateral.x + right.y * beam.lateral.y + right.z * beam.lateral.z;
+          // screen right is the marker side, as on the image, and on the left when the image is flipped
+          assert.ok(Math.abs(lat - (invertLR ? -1 : 1)) < 1e-6, `${id} invertLR ${invertLR}: right·lateral ${lat}`);
+          const apexUp = -(up.x * beam.forward.x + up.y * beam.forward.y + up.z * beam.forward.z);
+          assert.ok(apexUp > 1 - 1e-6, `${id}: up·(−forward) ${apexUp}`);
+          // the half on the camera's side is cut away, so the cut face is in sight
+          const plane = new THREE.Plane();
+          orientCutPlane(plane, beam, camera.position);
+          assert.ok(plane.distanceToPoint(camera.position) < 0, `${id} invertLR ${invertLR}`);
+          const target = new THREE.Vector3(beam.origin.x, beam.origin.y, beam.origin.z);
+          assert.ok(Math.abs(plane.distanceToPoint(target)) < 1e-9, 'the plane still passes through the beam');
+        }
+      }
+    } finally {
+      useSimStore.setState({ probe: before.probe, settings: before.settings });
     }
   });
 });

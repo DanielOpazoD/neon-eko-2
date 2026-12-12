@@ -7,6 +7,7 @@ import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { Measurement } from '@/simulator/measurements/types';
 import { modePolicy, type ProductMode } from './modePolicy';
 import { firstImpressionScore, type ProgressState } from '@/education/progress';
+import { modelDiastolicAssessment } from '@/education/modelInterpretation';
 
 export interface ExamInputs {
   caseId: string;
@@ -181,7 +182,8 @@ export function modelComparisonRows(
     by('sv-doppler'),
     by('ava-continuity'),
     by('av-mean-gradient'),
-    by('e-eprime'),
+    // the model's own algorithm does not read E/e′ in mitral stenosis: its 19.1 there is no filling pressure
+    modelDiastolicAssessment(truth).fillingPressure === 'not-assessed' ? undefined : by('e-eprime'),
     by('rvsp'),
     by('la-volume-index'),
     by('mr-rf'),

@@ -38,7 +38,7 @@ import type {
 } from '@/simulator/measurements/autoVolume';
 import type { Measurement } from '@/simulator/measurements/types';
 import { isSpectralModality } from '@/simulator/renderer/modality';
-import { computeDecelerationTime, stripYForValue } from './measurementGeometry';
+import { computeDecelerationTime, envelopePeakIndex, stripYForValue } from './measurementGeometry';
 
 /** The worker and throttled HUD may take several animation frames to acknowledge freezing. */
 async function freezeAndAwaitStripSync(st: ReturnType<typeof useSimStore.getState>): Promise<void> {
@@ -666,16 +666,7 @@ export async function runAutoSpectralVti(
   // For transaortic CW auto-VTI, also record the drag-editable AV Vmax peak marker so continuity AVA,
   // velocity ratio (DVI), and peak transaortic gradient populate in one clinical step.
   if (measurementId === 'av-vti' && modeNow === 'cw' && geometry.length > 0) {
-    let peakIdx = 0;
-    let peakAbs = -1;
-    for (let i = 0; i < traced.velocitiesMps.length; i++) {
-      const av = Math.abs(traced.velocitiesMps[i]!);
-      if (av > peakAbs) {
-        peakAbs = av;
-        peakIdx = i;
-      }
-    }
-    const peakPt = geometry[peakIdx]!;
+    const peakPt = geometry[envelopePeakIndex(traced.velocitiesMps)]!;
     const vmaxSpec = specFor('av-vmax');
     stateNow.addMeasurement({
       id: `m${baseId}v${Math.floor(Math.random() * 1e3)}`,

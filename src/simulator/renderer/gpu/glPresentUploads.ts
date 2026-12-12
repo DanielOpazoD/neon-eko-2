@@ -92,7 +92,8 @@ export class GlPresentUploads {
   ensureColor(c: PresentColorCpu, lines: number, samples: number): void {
     const scale = Math.max(1e-3, c.settings.scaleMps);
     const baseline = c.settings.baselineShiftMps ?? 0;
-    const key = `${c.version}|${lines}x${samples}|${scale.toFixed(4)}|${baseline.toFixed(4)}`;
+    const sgn = c.settings.flipSign ? -1 : 1;
+    const key = `${c.version}|${lines}x${samples}|${scale.toFixed(4)}|${baseline.toFixed(4)}|${sgn}`;
     if (key === this.colorKey) return;
     const n = lines * samples;
     if (this.colorTexels.length !== n * 4) this.colorTexels = new Float32Array(n * 4);
@@ -102,7 +103,7 @@ export class GlPresentUploads {
     for (let i = 0, o = 0; i < n; i++, o += 4) {
       const v = c.vel[i] ?? NaN;
       if (!Number.isNaN(v)) {
-        const ph = (v - baseline) * kPhi;
+        const ph = (sgn * v - baseline) * kPhi;
         t[o] = Math.cos(ph);
         t[o + 1] = Math.sin(ph);
         t[o + 2] = c.variance[i] ?? 0;

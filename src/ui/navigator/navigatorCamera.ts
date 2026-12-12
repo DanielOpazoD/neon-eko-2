@@ -97,12 +97,15 @@ export function createCameraRig(
       const state = navigatorState();
       const beam = beamFrameFromPose(poseFromControl(t, state.probe));
       const d = state.settings.depthCm / 2;
+      // From +normal, with the apex up, screen right is +lateral: the marker side, as the image shows it. With the
+      // image flipped left-right the camera looks from -normal, so the marker side is on the left as in the image.
+      const k = state.settings.invertLR ? -1 : 1;
       Object.assign(orbit, {
         tx: beam.origin.x + d * beam.forward.x,
         ty: beam.origin.y + d * beam.forward.y,
         tz: beam.origin.z + d * beam.forward.z,
-        az: Math.atan2(beam.normal.x, beam.normal.z),
-        el: Math.asin(Math.max(-1, Math.min(1, beam.normal.y))),
+        az: Math.atan2(k * beam.normal.x, k * beam.normal.z),
+        el: Math.asin(Math.max(-1, Math.min(1, k * beam.normal.y))),
         r: Math.max(30, state.settings.depthCm * 2.5),
       });
       camera.up.set(-beam.forward.x, -beam.forward.y, -beam.forward.z);

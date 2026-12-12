@@ -293,6 +293,13 @@ describe('«Otras medidas»: the learner\'s calculations beside the model', () =
     assert.equal(scoreRowCells(average!).measured, '9,3');
   });
 
+  it('compares no E/e′ where the model\'s algorithm reads none: mitral stenosis', () => {
+    const ee = [derived('e-eprime', 'E/e′ promedio', 19.1)];
+    assert.deepEqual(modelComparisonRows(ee, computeGroundTruth(loadCaseById('mitral-stenosis-severe'))), []);
+    const hfref = computeGroundTruth(loadCaseById('hfref-severe-mr'));
+    assert.equal(modelComparisonRows(ee, hfref)[0]?.measurementId, 'e-eprime');
+  });
+
   it('compares the volumetric MR fraction with the model\'s, and none in a case without MR', () => {
     const mvp = computeGroundTruth(loadCaseById('mvp-primary-mr'));
     const ms = [

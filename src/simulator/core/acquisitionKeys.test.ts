@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { colorPisaAliasingVelocityMps } from '@/clinical/formulas';
 import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { DEFAULT_SPECTRAL } from '@/simulator/doppler/spectral/spectrum';
 import { DEFAULT_ACQUISITION, type PolarFrameSpec } from '@/simulator/renderer/types';
@@ -87,7 +88,7 @@ test('colorAcquisitionKey excludes presentation-only showVariance and palette wh
   }
 });
 
-test('resolveFrozenColorSettings keeps acquisition controls locked while applying live palette, showVariance, and clamped baselineShift', () => {
+test('resolveFrozenColorSettings keeps acquisition controls locked while applying live palette, showVariance, invert, and clamped baselineShift', () => {
   const acquired = {
     ...DEFAULT_COLOR,
     scaleMps: 0.68,
@@ -112,7 +113,16 @@ test('resolveFrozenColorSettings keeps acquisition controls locked while applyin
   assert.equal(resolved.scaleMps, 0.68, 'scale stays locked to acquired frame');
   assert.equal(resolved.wallFilterMps, 0.06, 'wall filter stays locked to acquired frame');
   assert.equal(resolved.gainDb, 0, 'gain stays locked to acquired frame');
-  assert.equal(resolved.invert, false, 'invert stays locked to acquired frame');
+  // invert is a colour-map change, applied in freeze and cine review as on a scanner: the stored velocities carry the
+  // acquired sign, so the painters negate them
+  assert.equal(resolved.invert, true, 'invert follows live when frozen');
+  assert.equal(resolved.flipSign, true, 'painters negate the stored velocities');
+  assert.equal(resolveFrozenColorSettings(acquired, { ...live, invert: false }).flipSign, false);
+  // the PISA read-out reads the inverted map: v_a moves to the other colour edge, N + shift
+  assert.ok(Math.abs(colorPisaAliasingVelocityMps(resolved) - (0.68 + 0.3)) < 1e-9);
+  assert.ok(
+    Math.abs(colorPisaAliasingVelocityMps(resolveFrozenColorSettings(acquired, { ...live, invert: false })) - (0.68 - 0.3)) < 1e-9,
+  );
   assert.equal(resolved.showVariance, false, 'postprocess showVariance updates immediately when frozen');
   assert.equal(resolved.palette, 'ice-fire', 'postprocess palette updates immediately when frozen');
   assert.equal(resolved.baselineShiftMps, 0.3, 'postprocess baselineShift updates immediately when frozen');

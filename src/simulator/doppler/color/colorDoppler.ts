@@ -78,6 +78,8 @@ export interface ColorSettings {
   invert: boolean;
   /** Clinical Color Doppler LUT palette (presentation-only; never invalidates Kasai acquisition). */
   palette?: ColorPaletteId;
+  /** Frozen only (`resolveFrozenColorSettings`): the live invert differs from the acquired one, so paint −v. */
+  flipSign?: boolean;
 }
 
 export interface ColorBoxBounds {
@@ -619,6 +621,8 @@ export function overlayColorField(
   const baseline = c.baselineShiftMps;
   const kPhi = Math.PI / scale;
   const invPiScale = scale / Math.PI;
+  // a frozen field inverted live: the stored velocities carry the acquired sign
+  const sgn = c.flipSign ? -1 : 1;
   const powAlphaAt = (idx: number): number => {
     if (!power) return 1;
     const conf = colorPowerConfidence(power[idx] ?? 1, COLOR_THRESHOLD);
@@ -662,7 +666,7 @@ export function overlayColorField(
     let btAcc = 0;
     let wSum = 0;
     if (v00 === v00) {
-      const ph = (v00 - baseline) * kPhi;
+      const ph = (sgn * v00 - baseline) * kPhi;
       re += w00 * Math.cos(ph);
       im += w00 * Math.sin(ph);
       varAcc += w00 * (variance[i0] ?? 0);
@@ -671,7 +675,7 @@ export function overlayColorField(
       wSum += w00;
     }
     if (v10 === v10) {
-      const ph = (v10 - baseline) * kPhi;
+      const ph = (sgn * v10 - baseline) * kPhi;
       re += w10 * Math.cos(ph);
       im += w10 * Math.sin(ph);
       varAcc += w10 * (variance[i0 + dl] ?? 0);
@@ -680,7 +684,7 @@ export function overlayColorField(
       wSum += w10;
     }
     if (v01 === v01) {
-      const ph = (v01 - baseline) * kPhi;
+      const ph = (sgn * v01 - baseline) * kPhi;
       re += w01 * Math.cos(ph);
       im += w01 * Math.sin(ph);
       varAcc += w01 * (variance[i0 + ds] ?? 0);
@@ -689,7 +693,7 @@ export function overlayColorField(
       wSum += w01;
     }
     if (v11 === v11) {
-      const ph = (v11 - baseline) * kPhi;
+      const ph = (sgn * v11 - baseline) * kPhi;
       re += w11 * Math.cos(ph);
       im += w11 * Math.sin(ph);
       varAcc += w11 * (variance[i0 + dl + ds] ?? 0);

@@ -682,6 +682,7 @@ export class SimulatorCore {
     return scenePhysicsFor(this.caseDef, this.input.settings, {
       artifacts: this.artifactLevels,
       bloodFrame: this.consoleState.frameIndex,
+      timeS: this.timeS,
     });
   }
 

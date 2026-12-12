@@ -40,6 +40,8 @@ export interface LineContext {
   nrmH: { x: number; y: number; z: number };
   /** Lattice shift of the flowing blood's scatterers in this frame (decision 163). */
   bloodShift: number;
+  /** Lattice shift of the smoke's swirl at this frame's simulated time (acoustics.ts secShiftCells). */
+  secShift: number;
   /** Multi-angle spatial compounding strength (0..1). */
   spatialCompound: number;
   /** Hemodynamic LA/LAA spontaneous echo contrast intensity (0..1), dispersed by the shear of the flows now. */

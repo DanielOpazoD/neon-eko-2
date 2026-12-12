@@ -1,5 +1,12 @@
 import { Structure } from '@/simulator/anatomy/tissue';
-import { IMAGE_ANATOMY_LABELS, STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
+import { lv16FromCode } from '@/simulator/anatomy/lvSegments';
+import {
+  IMAGE_ANATOMY_LABELS,
+  IMAGE_INFEROLATERAL_ID,
+  imageAnatomyLabel,
+  STRUCTURE_RGB,
+  type Rgb,
+} from '@/simulator/anatomy/structurePalette';
 import type { FrameAcquisition, GateInfo } from '@/simulator/core/protocol';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
@@ -415,6 +422,62 @@ export function cutMapLabel(id: Structure): string | undefined {
   return UNNAMED_ON_MAP.has(id) ? undefined : IMAGE_ANATOMY_LABELS[id];
 }
 
+/**
+ * The small landmarks the cut map names on a still frozen frame only, under one name each: the mitral leaflets,
+ * annulus and chords as «VM», the tricuspid leaflets and annulus as «VT», and the coronary sinus «SC». On the map a
+ * leaflet covers 9-60 px and the A2C coronary sinus about 72 px, under the 254 px floor at 295 × 215, so none was ever
+ * named; a lower floor live made the valve names toggle 17 times over 15 case-views, as the leaflets move further
+ * than a label's hold radius. A frozen frame does not move. Kept separate, the PLAX mitral leaflets were named in 20%
+ * of frozen frames; merged, 90%. The hover line still names each part.
+ */
+const FROZEN_LANDMARK_OF: Partial<Record<Structure, Structure>> = {
+  [Structure.MitralAnterior]: Structure.MitralAnterior,
+  [Structure.MitralPosterior]: Structure.MitralAnterior,
+  [Structure.MitralAnnulus]: Structure.MitralAnterior,
+  [Structure.Chordae]: Structure.MitralAnterior,
+  [Structure.TricuspidValve]: Structure.TricuspidValve,
+  [Structure.TricuspidAnnulus]: Structure.TricuspidValve,
+  [Structure.CoronarySinus]: Structure.CoronarySinus,
+};
+const FROZEN_LANDMARK_LABEL: Partial<Record<Structure, string>> = {
+  [Structure.MitralAnterior]: 'VM',
+  [Structure.TricuspidValve]: 'VT',
+  [Structure.CoronarySinus]: 'SC',
+};
+
+/** The name the cut map writes over a structure of `frozenLabelIds` on a frozen frame. */
+export function frozenCutMapLabel(id: Structure): string | undefined {
+  return FROZEN_LANDMARK_LABEL[id] ?? cutMapLabel(id);
+}
+
+/** The ids the frozen map names its regions on: `section` with each landmark part under its landmark. Reuses `out`. */
+export function frozenLabelIds(section: Uint8Array, out?: Uint8Array): Uint8Array {
+  const ids = out && out.length === section.length ? out : new Uint8Array(section.length);
+  for (let k = 0; k < section.length; k++) {
+    const s = section[k]!;
+    ids[k] = FROZEN_LANDMARK_OF[s as Structure] ?? s;
+  }
+  return ids;
+}
+
+/**
+ * The area (map pixels) a region needs to be named on a `width × height` map: 0.4% of the map, at least 60 px; on a
+ * still frozen frame (not in cine playback, where each frame is placed on its own and they would blink) the landmarks
+ * of `frozenLabelIds` need 0.04% (25 px at 295 × 215), at least 15 px. Frozen PLAX, A4C,
+ * A2C (10 cases, 10 frames of a beat each, 295 × 215): «VM» named 0 -> 90-98% of frames, «VT» in A4C 0 -> 84%, «SC»
+ * in A2C 0 -> 100%; the chambers, vessels and septum named as before (97.6%), 7.1 -> 8.2 names a frame.
+ */
+export function cutMapLabelFloor(
+  width: number,
+  height: number,
+  frozen: boolean,
+): number | ((id: number) => number) {
+  const floor = Math.max(60, 0.004 * width * height);
+  if (!frozen) return floor;
+  const landmark = Math.max(15, 0.0004 * width * height);
+  return (id) => (FROZEN_LANDMARK_LABEL[id as Structure] !== undefined ? landmark : floor);
+}
+
 export interface CutMapLabel {
   id: Structure;
   text: string;
@@ -467,22 +530,24 @@ export interface MapBox {
  * along the diagonals) before giving up. Regions labelled last time keep their label down to half the size threshold,
  * so a wall that breathes around the threshold does not blink. `ids` is the per-sample id the regions were counted on
  * (the structure map, or the LV segments of `segmentMap.ts`) and `labelOf` names an id (`cutMapLabel` by default).
+ * `minPixels` is one threshold for every region, or one per id (`cutMapLabelFloor`).
  */
 export function placeLabels(
   stats: RegionStat[],
   lut: Int32Array,
   ids: Uint8Array,
   width: number,
-  minPixels: number,
+  minPixels: number | ((id: number) => number),
   measure: (text: string) => { w: number; h: number },
   keep: ReadonlySet<number> = new Set(),
   labelOf: (id: Structure) => string | undefined = cutMapLabel,
   rank?: (id: Structure) => number,
   obstacles: readonly MapBox[] = [],
 ): CutMapLabel[] {
+  const floor = typeof minPixels === 'number' ? () => minPixels : minPixels;
   const wanted = stats
     .filter(
-      (s) => s.count >= (keep.has(s.id) ? minPixels / 2 : minPixels) && labelOf(s.id) !== undefined,
+      (s) => s.count >= (keep.has(s.id) ? floor(s.id) / 2 : floor(s.id)) && labelOf(s.id) !== undefined,
     )
     .sort((a, b) => (rank ? rank(a.id) - rank(b.id) : 0) || b.count - a.count);
   if (!wanted.length) return [];
@@ -705,16 +770,57 @@ export function gateStructure(modality: BeamAcquisition['modality'], gate: GateI
   return gate.peakFlowStructure ?? gate.structure;
 }
 
+/** The frame's segment channel and its polar grid (a `SimOutput` has both). */
+export interface GateSegments {
+  segment: Uint8Array;
+  polar: PolarGeometry;
+}
+
+/**
+ * The 16-segment id most samples of the PW/TDI gate carry on the frame's segment channel (samples without a segment
+ * left out), or 0 when the channel is empty (live frames without segment or pill consumers, the Rodero heart).
+ */
+function gateSegment(acq: BeamAcquisition, seg: GateSegments): number {
+  const p = seg.polar;
+  if (seg.segment.length !== p.lines * p.samples) return 0;
+  const half = p.sectorRad / 2;
+  const th = acq.cursorThetaRad;
+  if (!(th >= -half && th <= half)) return 0;
+  const li = Math.min(p.lines - 1, Math.max(0, Math.round(((th + half) / p.sectorRad) * p.lines - 0.5)));
+  const at = (r: number) => Math.min(p.samples - 1, Math.max(0, Math.round((r / p.depthCm) * p.samples - 0.5)));
+  const gh = Number.isFinite(acq.spectral.gateLengthCm) ? acq.spectral.gateLengthCm / 2 : 0;
+  const votes = new Map<number, number>();
+  for (let si = at(acq.gateDepthCm - gh), s1 = at(acq.gateDepthCm + gh); si <= s1; si++) {
+    const s = lv16FromCode(seg.segment[li * p.samples + si]!);
+    if (s) votes.set(s, (votes.get(s) ?? 0) + 1);
+  }
+  let best = 0;
+  let n = 0;
+  for (const [s, c] of votes) if (c > n) [best, n] = [s, c];
+  return best;
+}
+
 /**
  * The name written beside the PW/TDI gate: the image pill's short name of `gateStructure`, or null when it has none.
  * An LV wall subdivision («P. lat») is named only from an apical window, where it is the TDI site: the map does not
- * draw the subdivisions, and on a PLAX the inferolateral wall was named «pared lateral».
+ * draw the subdivisions, and on a PLAX the inferolateral wall was named «pared lateral». With the frame's `segments`,
+ * an inferior-wall gate on segment 5 or 11 reads «P. inferolat», as the image pill on that wall does
+ * (`imageAnatomyIds`): an A3C TDI gate on segment 5 or 11 read «P. inf» beside a «P. inferolat» pill in 20/20 sites
+ * (10 cases), the frame's segment there being 5 or 11 in 19/20. An empty channel keeps «P. inf».
  */
-export function gateTagText(acq: BeamAcquisition, gate: GateInfo): string | null {
+export function gateTagText(
+  acq: BeamAcquisition,
+  gate: GateInfo,
+  segments?: GateSegments,
+): string | null {
   if (!MODALITIES[acq.modality]?.gate) return null;
   const id = gateStructure(acq.modality, gate);
   if (LV_WALL_SUBDIVISIONS.has(id) && !(acq.probe && windowFromSkin(acq.probe.u, acq.probe.v) === 'apical'))
     return null;
+  if (id === Structure.LvWallInferior && segments) {
+    const s = gateSegment(acq, segments);
+    if (s === 5 || s === 11) return imageAnatomyLabel(IMAGE_INFEROLATERAL_ID) ?? null;
+  }
   return IMAGE_ANATOMY_LABELS[id as Structure] ?? null;
 }
 
@@ -724,13 +830,15 @@ const roughLabelBox = (text: string) => ({ w: text.length * 6.2 + 5, h: 17 });
 /**
  * The beam marks of the displayed frame on the map. With the frame's `gate`, the PW/TDI sample volume is named
  * (`tag`): beside the gate, across the beam (along the bars) so it never sits on the cursor line, toward the side of
- * the canvas with more room, and inside the canvas. `measure` gives the box of a label in the map's label font.
+ * the canvas with more room, and inside the canvas. `measure` gives the box of a label in the map's label font;
+ * `segments`, the frame's segment channel, names the inferolateral wall (`gateTagText`).
  */
 export function beamMarks(
   m: SectorMapping,
   acq: BeamAcquisition | undefined,
   gate: GateInfo | null = null,
   measure: (text: string) => { w: number; h: number } = roughLabelBox,
+  segments?: GateSegments,
 ): BeamMarks {
   const marks: BeamMarks = { dot: orientationMarker(m), line: null, gate: [], box: null, tag: null };
   if (!acq) return marks;
@@ -752,7 +860,7 @@ export function beamMarks(
         const g = polarToPixel(m, r, th);
         marks.gate.push({ x0: g.x - nx, y0: g.y - ny, x1: g.x + nx, y1: g.y + ny });
       }
-      const text = gate ? gateTagText(acq, gate) : null;
+      const text = gate ? gateTagText(acq, gate, segments) : null;
       if (text) marks.tag = gateTag(m, polarToPixel(m, acq.gateDepthCm, th), ux, uy, text, measure(text));
     }
   } else if (mode.colorField && !mode.strip) {
