@@ -11,6 +11,11 @@ export class StripTimeGrid {
     this.written = 0;
   }
 
+  /** Left edge of the next column cell to be written; undefined before the first advance. */
+  nextCellStartS(columnsPerSecond: number): number | undefined {
+    return this.startS === undefined ? undefined : this.startS + this.written / columnsPerSecond;
+  }
+
   advance(timeS: number, dtS: number, columnsPerSecond: number): number[] {
     this.startS ??= timeS - dtS;
     const due = Math.floor((timeS - this.startS) * columnsPerSecond + 1e-8);

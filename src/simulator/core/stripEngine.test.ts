@@ -990,6 +990,18 @@ describe('Walking the spectral cursor and gate', () => {
       for (let i = 0; i < 3; i++) out = core.step(0.05) ?? out;
       assert.ok(core.spectralStrip.head > head, 'a cursor step does not restart the strip');
 
+      // a drag moves the cursor at every uneven worker step: the sweep stays on its time grid, so the kept columns stay
+      // where the ECG under the strip puts their instant (restarting the grid at each move slipped them up to 180 ms)
+      const spc = out!.strip.secondsPerColumn;
+      const [h0, t0] = [core.spectralStrip.head, out!.strip.headTimeS!];
+      for (const dt of [0.0437, 0.0191, 0.0563, 0.0329, 0.0471]) {
+        inp = { ...inp, cursorThetaRad: inp.cursorThetaRad + 0.002 };
+        core.setInput(inp);
+        out = core.step(dt) ?? out;
+      }
+      const [h1, t1] = [core.spectralStrip.head, out!.strip.headTimeS!];
+      assert.ok(Math.abs(t1 - t0 - (h1 - h0) * spc) < 1e-6, `${((t1 - t0) * 1000).toFixed(2)} ms over ${h1 - h0} columns`);
+
       // a calibration change still restarts it
       inp = { ...inp, spectral: { ...inp.spectral, wallFilterMps: inp.spectral.wallFilterMps + 0.05 } };
       core.setInput(inp);

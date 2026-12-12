@@ -146,6 +146,7 @@ export class StripEngine {
   private calibrationKey: string | null = null;
   /** Strip time the cursor or gate took its position, when the strip kept columns from an earlier one (`StripInfo`). */
   private positionSinceS: number | undefined;
+  private positionMovePending = false;
   private displayCols = 0;
   private lineAmp = new Float32Array(0);
   private lineSt = new Uint8Array(0);
@@ -198,6 +199,7 @@ export class StripEngine {
     this.acquisitionId++;
     this.headTimeS = undefined;
     this.positionSinceS = undefined;
+    this.positionMovePending = false;
     this.stripHead = 0;
     this.heardHead = 0;
     this.timeline.reset();
@@ -219,14 +221,16 @@ export class StripEngine {
    */
   private keepHistoryOnMove(sinceS: number): void {
     this.acquisitionId++;
+    // set to the next column cell once the sweep rate is known (advance): the grid keeps running, so the kept columns
+    // stay where the ECG under the strip puts their instant. Restarting it at each move dropped the unwritten part of
+    // the current cell, and a 1.5 s cursor drag left the history up to 180 ms off its ECG
     this.positionSinceS = sinceS;
+    this.positionMovePending = true;
     this.stripSampleTime.fill(0);
     this.stripBeatIndex.fill(0);
     this.velocityRanges.fill(0);
     this.cwOrigins.fill(undefined);
     this.lastColumn = null;
-    // the next columns start at `sinceS` (StripTimeGrid restarts at timeS − dt)
-    this.timeline.reset();
     this.spectralCache.reset();
   }
 
@@ -360,6 +364,7 @@ export class StripEngine {
       this.acquisitionId++;
       this.headTimeS = undefined;
       this.positionSinceS = undefined;
+      this.positionMovePending = false;
       this.stripKind = kind;
       this.velocityRanges = new Float32Array(kind === 'spectral' ? 2 * stripWidth : 0);
       this.cwOrigins = inp.modality === 'cw' || inp.modality === 'pw' ? new Array<Float32Array | undefined>(stripWidth) : [];
@@ -385,6 +390,10 @@ export class StripEngine {
       this.spectralRgba = null;
       this.spectralRgbaKey = '';
       this.mmodeSamples = lineSamples;
+    }
+    if (this.positionMovePending) {
+      this.positionMovePending = false;
+      this.positionSinceS = this.timeline.nextCellStartS(cps) ?? this.positionSinceS;
     }
     const times = this.timeline.advance(ctx.timeS, dt, cps);
     if (kind === 'm-mode') {
