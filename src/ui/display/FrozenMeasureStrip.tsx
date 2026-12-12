@@ -1,4 +1,5 @@
-import { examClosed, modePolicy } from '@/app/modePolicy';
+import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
+import { loadCaseById } from '@/cases';
 import { useHudStore, useSimStore } from '@/app/store';
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/shallow';
@@ -18,6 +19,8 @@ export function FrozenMeasureStrip() {
       activeTool: st.activeTool,
       modality: st.modality,
       mode: st.mode,
+      caseId: st.caseId,
+      examFinished: st.examFinished,
       closed: examClosed(st),
       measurements: st.measurements,
       setActiveMeasurement: st.setActiveMeasurement,
@@ -38,8 +41,12 @@ export function FrozenMeasureStrip() {
     if ((s.modality === '2d' || s.modality === 'color') && activeFrozenPhaseGroup(s.measurements, hud, showView)) {
       return [];
     }
-    return frozenImageSpecs(s.measurements, hud, showView);
-  }, [imageKey, s.frozen, s.activeTool, s.closed, s.modality, s.measurements, showView]);
+    // the case's required measurements first, as in the protocol panel (hidden in the exam, decision 234)
+    const required = showsCaseIdentity(s.mode, s.examFinished)
+      ? loadCaseById(s.caseId).requiredMeasurements.map((r) => r.measurementId)
+      : [];
+    return frozenImageSpecs(s.measurements, hud, showView, required);
+  }, [imageKey, s.frozen, s.activeTool, s.closed, s.modality, s.measurements, s.mode, s.examFinished, s.caseId, showView]);
 
   if (specs.length === 0) return null;
   return (

@@ -171,9 +171,9 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     tip: 'Cambia a A5C, alinea Doppler continuo (CW) sobre la válvula aórtica, adquiere 1 latido y mide VTI, Vmáx y ΔPm.',
   },
   'mitral-mean-gradient': {
-    id: 'mitral-mean-gradient', label: 'Gradiente medio transmitral', shortLabel: 'Gradiente mitral',
+    id: 'mitral-mean-gradient', label: 'Gradiente medio / PHT mitral', shortLabel: 'Gradiente / PHT mitral',
     modalityBadge: 'CW', targetViewId: 'a4c', targetModality: 'cw', posture: 'left-lateral',
-    tip: 'Localiza en color el llenado mitral en A4C o A3C y traza en CW la diástole completa.',
+    tip: 'Localiza en color el llenado mitral en A4C o A3C y traza en CW la diástole completa. En estenosis añade E y PHT.',
   },
   'mitral-ea': {
     id: 'mitral-ea',
@@ -1260,6 +1260,17 @@ function formatStripSuccess(
   }
 }
 
+/**
+ * The CW diastole of the mean gradient also gives the PHT, and E in A4C. The runner saves them only across a stenotic
+ * valve; elsewhere the gradient stands alone.
+ */
+async function addMitralPht(deps: OrchestratorDeps, current: () => boolean, message: string): Promise<string> {
+  if (!current()) return message;
+  const res = await deps.runAutoStripMeasure('mitral-pht', { current });
+  if (!res.ok || res.target !== 'mitral-pht' || !res.pht) return message;
+  return message.replace(/\.$/, '') + ` · PHT ${Math.round(res.pht.phtMs)} ms · AVM ${res.pht.mvaCm2.toFixed(2)} cm².`;
+}
+
 function measuredRap(): number | null {
   const hud = useHudStore.getState().hud;
   return measuredRightAtrialPressure(useSimStore.getState().measurements, hud?.acquisition)?.rapMmHg ?? null;
@@ -1792,7 +1803,9 @@ export async function runGuidedAutoMeasure(
       const pipe = STRIP_PIPELINES[actionId]!;
       if (actionId === 'lvot-peak-velocity' || actionId === 'mitral-mean-gradient') {
         const r = await deps.runAutoStripMeasure(actionId, { current });
-        return {ok:r.ok, message:r.ok ? formatStripSuccess(pipe, r) : r.message};
+        if (!r.ok) return {ok:false, message:r.message};
+        const message = formatStripSuccess(pipe, r);
+        return {ok:true, message: actionId === 'mitral-mean-gradient' ? await addMitralPht(deps, current, message) : message};
       }
       const live = useSimStore.getState();
       if (live.modality === pipe.expectedModality && !live.frozen) {
@@ -2099,7 +2112,8 @@ export async function runGuidedAutoMeasure(
         (selectedPwGate.ejection?.beforeObstruction ? ', antes de la aceleración subaórtica.' :
           selectedPwGate.distToAvCm > 1.02 ? ' tras retirar la muestra por aliasing.' : '.')
       : '';
-    return { ok: true, message: formatStripSuccess(pipe, mRes) + site };
+    const message = formatStripSuccess(pipe, mRes) + site;
+    return { ok: true, message: actionId === 'mitral-mean-gradient' ? await addMitralPht(deps, current, message) : message };
   } catch (e: unknown) {
     return {
       ok: false,

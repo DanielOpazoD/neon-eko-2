@@ -968,27 +968,38 @@ export async function runAutoStripMeasure(
   }
 
   if (out.target === 'mitral-pht') {
-    if (out.pht) {
-      const p0 = { x: strip.x + out.pht.peakXPx, y: stripYForValue(out.pht.peakVelocityMps, strip) };
-      const p1 = { x: strip.x + out.pht.slopeXPx, y: stripYForValue(out.pht.slopeVelocityMps, strip) };
-      const dtCalc = computeDecelerationTime(p0, p1, strip);
-      if (dtCalc) {
-        const phtMs = dtCalc.dtMs * 0.29;
-        pushRecord(
-          'mp',
-          'mitral-pht',
-          'time',
-          phtMs,
-          'ms',
-          [p0, p1, dtCalc.intercept],
-          out.beatIndex,
-          {
-            dtMs: dtCalc.dtMs,
-            mvaCm2: 220 / Math.max(1, phtMs),
-            ...(out.meanGradientMmHg !== undefined ? {meanGradientMmHg: out.meanGradientMmHg} : {}),
-          },
-        );
-      }
+    const line = out.pht && {
+      p0: { x: strip.x + out.pht.peakXPx, y: stripYForValue(out.pht.peakVelocityMps, strip) },
+      p1: { x: strip.x + out.pht.slopeXPx, y: stripYForValue(out.pht.slopeVelocityMps, strip) },
+    };
+    const dtCalc = line && computeDecelerationTime(line.p0, line.p1, strip);
+    const phtMs = dtCalc ? dtCalc.dtMs * 0.29 : 0;
+    // Hatle's 220/PHT describes a stenotic orifice only. On CW the MS case read PHT 193-202 ms and a mean gradient of
+    // 10.1 mmHg; a normal valve 47-52 ms and 0.7 mmHg, HFrEF 65-68 ms and 1.4 mmHg (AVM 3.2-4.7 cm², meaningless).
+    // The learner's own measurements decide, never the model's.
+    if (phtMs < 100 && !((out.meanGradientMmHg ?? 0) >= 5))
+      return { ok: false, target, reason: 'no-signal', message: 'Sin estenosis mitral: el PHT no se aplica.' };
+    // E is an A4C measurement; from A3C the same diastole gives only the PHT
+    if (hud.view?.bestViewId === 'a4c') {
+      const eAbs = Math.abs(out.e.velocityMps);
+      const ePt = { x: strip.x + out.e.xPx, y: stripYForValue(out.e.velocityMps, strip) };
+      pushRecord('e', 'mitral-e', 'velocity', eAbs, 'm/s', [ePt], out.beatIndex, { gradientMmHg: 4 * eAbs * eAbs });
+    }
+    if (line && dtCalc) {
+      pushRecord(
+        'mp',
+        'mitral-pht',
+        'time',
+        phtMs,
+        'ms',
+        [line.p0, line.p1, dtCalc.intercept],
+        out.beatIndex,
+        {
+          dtMs: dtCalc.dtMs,
+          mvaCm2: 220 / Math.max(1, phtMs),
+          ...(out.meanGradientMmHg !== undefined ? {meanGradientMmHg: out.meanGradientMmHg} : {}),
+        },
+      );
     }
     return out;
   }

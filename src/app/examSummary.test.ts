@@ -256,6 +256,15 @@ describe('«Otras medidas»: the learner\'s calculations beside the model', () =
     assert.ok(!modelComparisonRows([derived('rvsp', 'PSVD', 40)], noTr).length);
   });
 
+  it('compares the aortic mean gradient with the model\'s, unscored', () => {
+    const trace = taken('av-vti', 100, 'cm', { kind: 'vti', modality: 'cw', derived: { meanGradientMmHg: 43 } });
+    const [mg] = modelComparisonRows(deriveCalculations([trace]), t);
+    assert.equal(mg?.measurementId, 'av-mean-gradient');
+    assert.equal(mg?.truth, t.aorticValve.meanGradientMmHg);
+    assert.equal(mg?.points, null);
+    assert.equal(scoreRowCells(mg!).measured, '43 mmHg');
+  });
+
   it('compares E/e′ only when it is the average, the model\'s', () => {
     const e = taken('mitral-e', 0.65, 'm/s', { kind: 'velocity', modality: 'pw' });
     const septal = taken('e-prime-septal', 6, 'cm/s', { kind: 'velocity', modality: 'tdi' });
