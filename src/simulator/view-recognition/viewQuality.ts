@@ -12,7 +12,13 @@ import {
 } from '@/simulator/anatomy/heartModel';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import type { BeamFrame, ProbeControl } from '@/simulator/probe/pose';
-import { beamFrameFromPose, manipulateProbe, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
+import {
+  beamFrameFromPose,
+  contactQuality,
+  manipulateProbe,
+  nudgedControl,
+  poseFromControl,
+} from '@/simulator/probe/pose';
 import {
   canonicalBeam,
   canonicalPlane,
@@ -197,6 +203,12 @@ export interface ViewAnalysis {
    * beside the gain and the TGC, and on analyses from saved reports.
    */
   reducedPowerDb?: number;
+  /**
+   * The probe pressed too lightly to couple fully (`contactQuality` below 1, pressure under 0.35): every line loses echo
+   * alike, which the analysis reads as shadow and dark myocardium. The hint and the tutor's causes name the contact in
+   * their place. Absent with full contact and on analyses from saved reports.
+   */
+  poorContact?: boolean;
 }
 
 const WEIGHTS: Record<keyof ViewComponentScores, number> = {
@@ -444,7 +456,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const darkMyocardium = myoMedian < MYO_OK;
   // the power is no part of the score: it only tells the hint why an image reads dark
   const reducedPowerDb = echoWeakeningPowerDb(settings);
-  const powerRecord = reducedPowerDb !== null ? { reducedPowerDb } : {};
+  // A light probe dims every line alike (contactQuality, as poor coupling on a phased array), read below as shadow and
+  // dark myocardium. At the 40 presets of PLAX, PSAX-PM, A4C and SC4C over 10 cases, pressure 0.15 (four presses of S)
+  // took the rib or lung hint from 2 to 23 and «Sube la ganancia» from 6 to 29, and nothing named the contact.
+  const poorContact = contactQuality(control.pressure) < 1;
+  const imageRecord = {
+    ...(reducedPowerDb !== null ? { reducedPowerDb } : {}),
+    ...(poorContact ? { poorContact } : {}),
+  };
   if (overgain)
     gainScore -= Math.min(
       0.7,
@@ -673,10 +692,12 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       segments,
       overgain,
       darkMyocardium,
-      ...powerRecord,
+      ...imageRecord,
     };
   }
   const a = best.analysis;
+  // the contact first, in place of the shadow and the dark myocardium it causes (an overgain is still the gain's)
+  if (poorContact) hints.push('Poco contacto: apoya la sonda con más presión (W).');
   // the view the hints lead to: the target when it is another view of this window, none when it is in another window
   const guided = input.hintViewId && input.hintViewId !== best.id
     ? perView.find((p) => p.id === input.hintViewId)
@@ -699,7 +720,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       ),
     );
   }
-  if (shadowFraction > 0.35) {
+  if (shadowFraction > 0.35 && !poorContact) {
     const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ);
     if (hint) hints.push(hint);
   }
@@ -722,7 +743,8 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     );
   if (settings.depthCm < view.recommendedDepthRangeCm[0])
     hints.push('Profundidad insuficiente: las estructuras posteriores quedan fuera del sector.');
-  if (gainScore < 0.7) hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality));
+  if (gainScore < 0.7 && !(poorContact && !overgain))
+    hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality));
   return {
     window,
     bestViewId: view.id,
@@ -743,7 +765,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     segments,
     overgain,
     darkMyocardium,
-    ...powerRecord,
+    ...imageRecord,
   };
 }
 
