@@ -459,12 +459,16 @@ describe('1-click guided auto-measurement orchestrator', () => {
       pht: { peakXPx: 20, peakVelocityMps: peak, slopeXPx: slopeX, slopeVelocityMps: peak / 2, dtMs: 0, phtMs: 0, mvaCm2: 0 },
     });
     try {
-      for (const [view, out, saved] of [
-        ['a4c', result(2, 43, 10.1), ['mitral-e', 'mitral-pht']],
-        ['a3c', result(2, 43, 10.1), ['mitral-pht']],
-        ['a4c', result(0.8, 26, 0.7), []],
+      // either sign of stenosis is enough: a long PHT, or a mean gradient of 5 mmHg; the exam records E whatever the view
+      for (const [view, out, saved, phtMs, mode] of [
+        ['a4c', result(2, 43, 10.1), ['mitral-e', 'mitral-pht'], 200, 'sandbox'],
+        ['a3c', result(2, 43, 10.1), ['mitral-pht'], 200, 'sandbox'],
+        ['a4c', result(0.8, 26, 0.7), [], 0, 'sandbox'],
+        ['a4c', result(2, 43, 3), ['mitral-e', 'mitral-pht'], 200, 'sandbox'],
+        ['a4c', result(0.8, 26, 6), ['mitral-e', 'mitral-pht'], 52, 'sandbox'],
+        ['a3c', result(2, 43, 10.1), ['mitral-e', 'mitral-pht'], 200, 'exam'],
       ] as const) {
-        useSimStore.setState({ ...original, mode: 'sandbox', modality: 'cw', frozen: true, measurements: [] });
+        useSimStore.setState({ ...original, mode, modality: 'cw', frozen: true, measurements: [] });
         const st = useSimStore.getState();
         const base = makeHud();
         useHudStore.getState().setHud(makeHud({
@@ -480,10 +484,10 @@ describe('1-click guided auto-measurement orchestrator', () => {
         const ms = useSimStore.getState().measurements;
         assert.deepEqual(ms.map((m) => m.measurementId), saved);
         const pht = ms.find((m) => m.measurementId === 'mitral-pht');
-        if (pht) assert.ok(Math.abs(pht.value - 200) < 1, `PHT ${pht.value}`);
+        if (pht) assert.ok(Math.abs(pht.value - phtMs) < 1, `PHT ${pht.value}`);
         const e = ms.find((m) => m.measurementId === 'mitral-e');
         if (e) {
-          assert.equal(e.value, 2);
+          assert.equal(e.value, out.e.velocityMps);
           assert.equal(e.technique?.findings.find((f) => f.code === 'modality')?.level, 'ok');
         }
         t.mock.restoreAll();

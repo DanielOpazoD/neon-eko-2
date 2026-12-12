@@ -11,6 +11,7 @@ import { evaluateTechnique } from '@/education/technique';
 import { frameBus } from '@/app/frameBus';
 import { evaluateCapture, specFor } from '@/app/measurementCapture';
 import { useHudStore, useSimStore } from '@/app/store';
+import { modePolicy } from '@/app/modePolicy';
 import type { AutoTraceBeatFailure, AutoTraceBeatResult } from '@/simulator/core/strip/autoTrace';
 import type {
   AutoStripMeasureResult,
@@ -979,8 +980,9 @@ export async function runAutoStripMeasure(
     // The learner's own measurements decide, never the model's.
     if (phtMs < 100 && !((out.meanGradientMmHg ?? 0) >= 5))
       return { ok: false, target, reason: 'no-signal', message: 'Sin estenosis mitral: el PHT no se aplica.' };
-    // E is an A4C measurement; from A3C the same diastole gives only the PHT
-    if (hud.view?.bestViewId === 'a4c') {
+    // E is an A4C measurement; from A3C the same diastole gives only the PHT. The exam does not name the view, so there
+    // E is always recorded and its view is judged at «Corregir», like any capture there
+    if (!modePolicy(useSimStore.getState().mode).showViewFeedback || hud.view?.bestViewId === 'a4c') {
       const eAbs = Math.abs(out.e.velocityMps);
       const ePt = { x: strip.x + out.e.xPx, y: stripYForValue(out.e.velocityMps, strip) };
       pushRecord('e', 'mitral-e', 'velocity', eAbs, 'm/s', [ePt], out.beatIndex, { gradientMmHg: 4 * eAbs * eAbs });

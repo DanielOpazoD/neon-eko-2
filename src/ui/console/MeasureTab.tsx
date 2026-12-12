@@ -1224,7 +1224,7 @@ function ExamAutoRow({
         : modality === 'cw'
           ? [
               { id: 'av-vti', label: 'Auto VTI VAo' },
-              { id: 'mitral-mean-gradient', label: 'Auto gradiente mitral' },
+              { id: 'mitral-mean-gradient', label: 'Auto gradiente / PHT mitral' },
               { id: 'lvot-peak-velocity', label: 'Auto gradiente TSVI' },
               { id: 'tr-vmax', label: 'Auto Vmáx IT' },
             ]

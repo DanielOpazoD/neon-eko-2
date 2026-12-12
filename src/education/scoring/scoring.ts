@@ -42,6 +42,7 @@ export interface MeasurementTruth {
   kind: Measurement['kind'];
   label: string;
   modalities: readonly string[];
+  views: readonly string[];
 }
 
 /**
@@ -61,6 +62,7 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
     kind: spec.kind,
     label: spec.label,
     modalities: spec.modalities,
+    views: spec.views,
   };
 }
 
@@ -171,6 +173,9 @@ function bestMatch(
   for (const m of ms) {
     if (m.measurementId || m.kind !== truth.kind || m.units !== truth.units) continue;
     if (!truth.modalities.includes(m.modality)) continue;
+    // a free measurement from a view that does not show this item stands for something else: with CW valid for E,
+    // a free A5C aortic Vmax took the HFrEF E row (0.83 against 0.74 m/s, 98 points)
+    if (m.sourceViewId && !truth.views.includes(m.sourceViewId)) continue;
     if (!best || Math.abs(m.value - truth.value) < Math.abs(best.value - truth.value)) best = m;
   }
   return best ? { measurement: best, beatCount: 1 } : null;

@@ -48,6 +48,15 @@ describe('matching measurements with the model truth', () => {
     const e = rows.find((r) => r.measurementId === 'mitral-e');
     assert.equal(e?.measured, 5.0);
     assert.equal(e?.points, 0);
+    // but not one from a view that does not show the mitral inflow: an A5C aortic Vmax at E's value is no E
+    const aortic = measurement({ kind: 'velocity', value: af.mitral.ePeakMps, units: 'm/s', modality: 'cw', sourceViewId: 'a5c' });
+    const fromA5c = scoreMeasurements(afCase, af, [aortic]).rows.find((r) => r.measurementId === 'mitral-e');
+    assert.equal(fromA5c?.measured, null);
+    assert.equal(fromA5c?.points, 0);
+    const fromA4c = scoreMeasurements(afCase, af, [{ ...aortic, sourceViewId: 'a4c' }]).rows.find(
+      (r) => r.measurementId === 'mitral-e',
+    );
+    assert.equal(fromA4c?.measured, af.mitral.ePeakMps);
     // the septal e′ taken where it is measured, TDI in cm/s, still stands for it in practice
     const tdi = measurement({
       kind: 'velocity',
