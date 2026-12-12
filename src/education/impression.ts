@@ -2,6 +2,7 @@ import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInter
 import { rangeFlag } from '@/clinical/guidelines/normalRanges';
 import {
   efCategory,
+  gradeAorticRegurgitation,
   gradeAorticStenosis,
   gradeMitralRegurgitation,
   wallThickened,
@@ -85,8 +86,16 @@ export const FINDINGS: Finding[] = [
   { id: 'mr-moderate', label: 'Insuficiencia mitral moderada', domain: 'valves', exclusive: 'mr' },
   { id: 'mr-severe', label: 'Insuficiencia mitral severa', domain: 'valves', exclusive: 'mr' },
   { id: 'mvp', label: 'Prolapso mitral', domain: 'valves' },
-  { id: 'ar-present', label: 'Insuficiencia aórtica', domain: 'valves' },
-  { id: 'ms-present', label: 'Estenosis mitral', domain: 'valves' },
+  // graded like the MR, without a «none» item: AR exists only in its own case, so no other case's expected set changes
+  { id: 'ar-mild', label: 'Insuficiencia aórtica leve', domain: 'valves', exclusive: 'ar' },
+  { id: 'ar-moderate', label: 'Insuficiencia aórtica moderada', domain: 'valves', exclusive: 'ar' },
+  { id: 'ar-severe', label: 'Insuficiencia aórtica severa', domain: 'valves', exclusive: 'ar' },
+  {
+    id: 'ms-present',
+    label: 'Estenosis mitral severa (AVM ≤ 1,5 cm²)',
+    reportLabel: 'Estenosis mitral severa',
+    domain: 'valves',
+  },
   { id: 'rv-dilated', label: 'Ventrículo derecho dilatado', domain: 'right' },
   {
     id: 'rv-dysfunction',
@@ -169,7 +178,7 @@ export function expectedFindings(t: StructuredEchoTruth): string[] {
   out.add(`as-${gradeAorticStenosis(aorticStenosisInput(t)).grade}`);
   const mr = t.regurgitation.mr;
   out.add(`mr-${mr ? gradeMitralRegurgitation(mr) : 'none'}`);
-  if (t.regurgitation.ar) out.add('ar-present');
+  if (t.regurgitation.ar) out.add(`ar-${gradeAorticRegurgitation(t.regurgitation.ar)}`);
   if (t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350) out.add('ms-present');
   if (t.rv.basalDiameterCm > 4.1) out.add('rv-dilated');
   if (t.rightHeart.tapseCm < 1.7) out.add('rv-dysfunction');

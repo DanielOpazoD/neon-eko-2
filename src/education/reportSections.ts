@@ -298,6 +298,8 @@ function supportingValue(
     return named('AVA', quantity(by('ava-continuity'))) ?? named('Vmáx', measured('av-vmax'));
   if (id === 'mr-mild' || id === 'mr-moderate' || id === 'mr-severe')
     return named('FR', quantity(by('mr-rf'))) ?? named('ORE', quantity(by('mr-eroa-pisa')));
+  if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe') return named('PHT', measured('ar-pht'));
+  if (id === 'ms-present') return named('AVM', quantity(by('mva-pht')));
   return null;
 }
 

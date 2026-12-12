@@ -143,6 +143,23 @@ export function gradeMitralRegurgitation(m: MitralRegurgitationInput): ValveGrad
   return mild >= 2 ? 'mild' : 'moderate';
 }
 
+/** The same three criteria for the aortic jet. */
+export type AorticRegurgitationInput = MitralRegurgitationInput;
+
+/**
+ * The quantitative step of ASE 2017 (Zoghbi) for chronic AR, two of three as for MR: severe with EROA ≥ 0.30 cm²,
+ * regurgitant volume ≥ 60 mL, regurgitant fraction ≥ 50 %; mild below 0.10 cm², 30 mL, 30 %; moderate between. The
+ * severe AR case reads 0.47 cm², 68 mL, 52 %: severe on all three.
+ */
+export function gradeAorticRegurgitation(a: AorticRegurgitationInput): Exclude<ValveGrade, 'none'> {
+  const severe =
+    Number(a.eroaCm2 >= 0.3) + Number(a.regurgitantVolumeMl >= 60) + Number(a.regurgitantFractionPct >= 50);
+  if (severe >= 2) return 'severe';
+  const mild =
+    Number(a.eroaCm2 < 0.1) + Number(a.regurgitantVolumeMl < 30) + Number(a.regurgitantFractionPct < 30);
+  return mild >= 2 ? 'mild' : 'moderate';
+}
+
 /** EF categories of ASE/EACVI 2015 chamber quantification, which put the lower normal limit at 52 % in men and 54 % in women. */
 export function efCategory(efPct: number, sex: Sex): 'normal' | 'mild' | 'moderate' | 'severe' {
   if (efPct >= (sex === 'female' ? 54 : 52)) return 'normal';

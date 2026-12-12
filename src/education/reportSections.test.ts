@@ -307,6 +307,14 @@ describe('report headline and conclusion', () => {
       conclusionLine('mr-moderate', [derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', '0.32 cm²')], []),
       'Insuficiencia mitral moderada (ORE 0,32 cm²)',
     );
+    assert.equal(
+      conclusionLine('ar-severe', [], [meas('ar-pht', 185, { modality: 'cw' })]),
+      'Insuficiencia aórtica severa (PHT 185 ms)',
+    );
+    assert.equal(
+      conclusionLine('ms-present', [derivedRow('mva-pht', 'Área valvular mitral (PHT)', '1.10 cm²')], []),
+      'Estenosis mitral severa (AVM 1,10 cm²)',
+    );
     // the checklist keeps its criterion as a teaching aid
     assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
   });

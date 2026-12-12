@@ -3,7 +3,7 @@ import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measure
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
 import { rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
-import { gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
+import { gradeAorticRegurgitation, gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { RIGHT_HEART_RULES } from '@/clinical/reference-values';
@@ -673,7 +673,8 @@ export function pathologyImpressions(t: StructuredEchoTruth): string[] {
   }
   const ar = t.regurgitation.ar;
   if (ar) {
-    const grade = ar.eroaCm2 >= 0.3 ? 'severa' : ar.eroaCm2 >= 0.1 ? 'moderada' : 'leve';
+    // the grade the impression expects (two of three, valveGrading.ts), not the EROA alone
+    const grade = { mild: 'leve', moderate: 'moderada', severe: 'severa' }[gradeAorticRegurgitation(ar)];
     out.push(
       `Insuficiencia aórtica ${grade} (ORE ${ar.eroaCm2.toFixed(2)} cm², PHT ${ar.phtMs.toFixed(0)} ms, volumen regurgitante ${ar.regurgitantVolumeMl.toFixed(0)} mL).`,
     );
