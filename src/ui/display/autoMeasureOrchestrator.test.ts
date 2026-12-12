@@ -228,6 +228,38 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(s.ui.reviewMode, false);
   });
 
+  it('places no outflow window and marks no view when its aim arrives in a new session', async (t) => {
+    const original = useSimStore.getState();
+    for (const actionId of ['av-vti', 'lvot-vti'] as const) {
+      useSimStore.setState({ presetViews: [] });
+      const before = useSimStore.getState().probe;
+      let asked = 0;
+      t.mock.method(frameBus, 'request', async (request: Parameters<typeof frameBus.request>[0]) => {
+        if (request.kind !== 'canonicalControl') return null;
+        asked++;
+        // the learner loads another case while the worker computes the aim
+        useSimStore.setState({ sessionEpoch: useSimStore.getState().sessionEpoch + 1 });
+        return { kind: request.kind, control: { ...before, tiltDeg: before.tiltDeg + 12 } };
+      });
+      let n = 0;
+      const pump = setInterval(() => {
+        const timeS = (++n) * 0.08;
+        useHudStore.getState().setHud(makeHud({ frameId: n, timeS, phase: (n % 10) / 10, beatIndex: Math.floor(n / 10) }));
+      }, 7);
+      try {
+        const result = await runGuidedAutoMeasure(actionId, undefined, stubDeps([]));
+        assert.equal(result.ok, false, actionId);
+        assert.equal(asked, 1, actionId);
+        assert.deepEqual(useSimStore.getState().probe, before, actionId);
+        assert.deepEqual(useSimStore.getState().presetViews, [], actionId);
+      } finally {
+        clearInterval(pump);
+        t.mock.restoreAll();
+        useSimStore.setState({ sessionEpoch: original.sessionEpoch });
+      }
+    }
+  });
+
   it('switches off conflicting modes, moves to target view, activates target Doppler modality, waits 1 beat, and measures', async (t) => {
     const calls: string[] = [];
     const deps = stubDeps(calls);

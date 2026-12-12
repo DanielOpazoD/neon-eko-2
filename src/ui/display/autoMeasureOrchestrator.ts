@@ -391,6 +391,18 @@ function isCancelled(token: number): boolean {
 }
 
 /**
+ * Whether a pipeline still owns the probe: not cancelled, and in the session and mode it began in, as the measurement's
+ * own `current`. A frameBus reply arriving after a new case or session must not place the probe or mark its views.
+ */
+function ownsSession(token: number): () => boolean {
+  const { sessionEpoch, mode } = useSimStore.getState();
+  return () => {
+    const s = useSimStore.getState();
+    return !isCancelled(token) && s.sessionEpoch === sessionEpoch && s.mode === mode;
+  };
+}
+
+/**
  * Cleanly disarm any conflicting manual tools, annotations, playback, or overlays before starting
  * a guided auto-measurement. Safe in every mode (never moves the probe or changes view).
  */
@@ -625,7 +637,7 @@ function positionOutflowProbe(viewId: string, probe: ProbeControl, minDepthCm?: 
 async function acquireAorticCwWindow(token: number, emit: (label: string) => void) {
   type Candidate = { view: string; probe: ProbeControl; thetaRad: number; depthCm: number; signal: number };
   const candidates: Candidate[] = [];
-  const current = () => !isCancelled(token);
+  const current = ownsSession(token);
   for (const view of ['a5c', 'a3c']) {
     let best: Candidate | undefined;
     for (const focus of ['lvot-pw-intercostal', 'lvot-pw', undefined] as const) {
@@ -695,13 +707,14 @@ async function acquireLvotPwWindow(
     [other, 'lvot-pw-intercostal'],
     [other, 'lvot-pw'],
   ] as const;
+  const current = ownsSession(token);
   const dynamic = loadCaseById(useSimStore.getState().caseId).anatomy.mitral.samSeverity > 0;
   let best: { probe: ProbeControl; viewId: string; gate: AutoLvotGateSuccess; cost: number } | undefined;
   const requested = upstream ? windows.slice(0, 2) : dynamic ? windows : windows.slice(0, 3);
   for (const [viewId, focus] of requested) {
-    if (isCancelled(token)) return null;
+    if (!current()) return null;
     const aim = await outflowProbe(viewId, focus);
-    if (!aim || isCancelled(token)) return null;
+    if (!aim || !current()) return null;
     const { probe } = aim;
     if (best && sameCineProbePosition(best.probe, probe, true)) continue;
     positionOutflowProbe(viewId, probe, aim.minDepthCm);
@@ -711,6 +724,7 @@ async function acquireLvotPwWindow(
       ? { thetaRad: previous.thetaRad, rCm: previous.rCm }
       : undefined;
     const read = await frameBus.request({ kind: 'autoLvotGate', ejectionCine: true, upstream, excludeGate });
+    if (!current()) return null;
     if (read?.kind !== 'autoLvotGate' || !read.result.ok || !read.result.ejection) continue;
     const q = read.result.ejection;
     if (q.viewScore < 35) continue;
@@ -723,7 +737,7 @@ async function acquireLvotPwWindow(
     if (!best || cost < best.cost) best = { probe, viewId, gate: read.result, cost };
     if (q.angleDeg <= 18 && q.viewScore >= 65 && !q.mitralOverlapCm) break;
   }
-  if (!best || isCancelled(token)) return null;
+  if (!best || !current()) return null;
   if (!sameCineProbePosition(useSimStore.getState().probe, best.probe, true)) {
     placeAppProbe(best.probe, [best.viewId], best.viewId);
     if (!(await acquireFramedBeat(token, 'expiration'))) return null;
