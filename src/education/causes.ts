@@ -5,7 +5,7 @@ import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 // the modality table is a leaf (types only behind it) that the console UI already loads
 import { isSpectralModality } from '@/simulator/renderer/modality';
 // the view definitions are data the UI already loads (audit B7)
-import { apexForeshortened } from '@/simulator/windows/viewDefinitions';
+import { apexForeshortened, FORESHORTENING_REMEDY } from '@/simulator/windows/viewDefinitions';
 
 /**
  * Causal explanations (spec 91): every hint the tutor gives is tied to a physical cause and the effect
@@ -47,8 +47,7 @@ export function explainAnalysis(
       cause: `El haz no atraviesa el ápex verdadero (acortamiento ${v.foreshorteningDeg.toFixed(0)}°).`,
       effect:
         'El VI se ve más corto y redondeado; Simpson subestima los volúmenes y el ápex parece hipercontráctil.',
-      remedy:
-        'Desliza la sonda un espacio más abajo o lateral y angula hacia arriba para alargar la cavidad.',
+      remedy: FORESHORTENING_REMEDY,
     });
   }
   if (c.landmarks < 0.6 && v.missingLandmarks.length) {

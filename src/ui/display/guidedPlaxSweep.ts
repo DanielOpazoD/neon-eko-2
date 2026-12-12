@@ -4,8 +4,12 @@ import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose'
 import type { AutoPlaxResult, AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
 import { steerSectorInPlane } from '@/simulator/probe/pose';
 import { widerLvotCut, type LvotCut } from '@/simulator/measurements/lvotSweep';
+import { markAppViews, placeAppProbe } from './appProbe';
 
-/** Practice-mode fan. Exploratory cuts are read without freezing or saving any caliper. */
+/**
+ * Practice-mode fan. Exploratory cuts are read without freezing or saving any caliper. The planes it tilts to are the
+ * app's: PLAX counts as reached with its preset, also when the learner was already on it and no preset ran.
+ */
 export async function acquireGuidedPlaxSweep(
   first: AutoPlaxSuccess,
   current: () => boolean,
@@ -27,6 +31,7 @@ export async function acquireGuidedPlaxSweep(
       sameCineProbePosition(s.probe, expected, true);
   };
   const move = (tiltDeg: number) => {
+    markAppViews(['plax']);
     useSimStore.getState().setProbe({tiltDeg});
     expected = useSimStore.getState().probe;
   };
@@ -109,7 +114,7 @@ export async function recoverGuidedPlaxRoot(
   };
   if (!owns(base)) return null;
   emit('Centrando la raíz aórtica en el mismo plano…');
-  useSimStore.setState({ probe: shifted, presetAnim: null });
+  placeAppProbe(shifted, ['plax']);
   if (await acquire() && owns(shifted)) {
     const sample = await preview();
     if (!owns(shifted)) return null;
@@ -120,7 +125,7 @@ export async function recoverGuidedPlaxRoot(
   }
   if (!owns(shifted)) return null;
   emit('Volviendo al encuadre inicial de PLAX…');
-  useSimStore.setState({ probe: base, presetAnim: null });
+  placeAppProbe(base, ['plax']);
   if (!(await acquire()) || !owns(base)) return null;
   const restored = await preview();
   return owns(base) ? restored : null;
