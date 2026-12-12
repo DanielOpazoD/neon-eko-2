@@ -746,7 +746,16 @@
   justify-content: center;
   min-width: 0;
 }
+/* the case picker shrinks with its column: from 761 to about 910 px (tablet portrait) its fixed width spilled over
+   «Informe» and the brand (37 and 35 px at 768 px; 3 of 5 taps across «Informe» opened the case menu). The 42vw cap
+   stays on the button: capping it at 100 % would cut the title 8 px at every width, as its -4px side margins make it
+   wider than the picker */
+.topbar-center .case-picker {
+  min-width: 0;
+  max-width: 100%;
+}
 .topbar-case-btn {
+  min-width: 0;
   max-width: min(360px, 42vw);
   height: 28px;
   padding: 0 10px;
