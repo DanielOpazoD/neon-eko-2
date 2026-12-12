@@ -42,6 +42,11 @@ const CITED: { label: string; pattern: RegExp; truth: (t: StructuredEchoTruth, l
     truth: (t, l) => (/aórtica/.test(l) ? t.regurgitation.ar : t.regurgitation.mr)?.expectedVenaContractaCm ?? null,
   },
   { label: 'DTSVI', pattern: /DTSVI ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.lv.esdCm },
+  {
+    label: 'tiempo de aceleración pulmonar',
+    pattern: /tiempo de aceleración pulmonar ≈ (\d+)/g,
+    truth: (t) => t.rightHeart.rvotAccelerationTimeMs,
+  },
   { label: 'índice de motilidad', pattern: /índice de motilidad ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.wallMotion.wmsi },
 ];
 
