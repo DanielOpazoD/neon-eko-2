@@ -140,6 +140,16 @@ El corte muestra siempre el sector completo con la sonda en el vértice; con zoo
 
 **Flujo de medición.** La secuencia de calibres termina primero las medidas telediastólicas (ya no salta el SIVd) antes de pasar a telesístole. El TD y el PHT parten del pico E o IAo ya medido, así que basta con marcar el final de la pendiente; un VTI aórtico trazado a mano registra también la Vmax. El pilar PLAX del estudio básico indica «n/4» hasta tener SIVd, DTDVI, PPVId y DTSVI.
 
+**Doppler y su sonido.** El ruido del receptor suena tan bajo como se ve en el trazado (unos 21 dB bajo el flujo; antes 8 dB, y a −10 dB de potencia tapaba el flujo), y con la línea base desplazada el tono sigue subiendo con la velocidad en vez de quedarse plano en PRF/2. Con respiración libre, la onda D de las venas hepáticas y pulmonares sigue el llenado de cada latido: en el taponamiento varía un 41 % y un 35 % (antes 12 % y 0 %); la D pulmonar se mide en espiración, como la E mitral.
+
+**Cicatriz.** En el infarto inferior antiguo los segmentos acinéticos se ven más brillantes que el miocardio remoto (+19 a +29 niveles de gris); solo cambia la reflectividad, no el grosor ni el movimiento, y el resto de los casos no cambia.
+
+**Informe y puntuación.** Marcar «Prolapso mitral» en su caso ya no resta. Cuando el redondeo escondía la marca de un valor (e′ 5,5 se leía «6» sin «bajo»), el informe añade el decimal que la hace coincidir, también en la conclusión. Los volúmenes Simpson y de AI se puntúan con el biplano que muestra el informe y con la técnica del peor plano. Capturas recupera las marcas «alto/bajo». En TD y PHT un segundo clic casi en el pico se ignora (la vista previa lo indica) y cada fila de la puntuación ofrece «Ver trazado».
+
+**Guía de sonda.** «Faltan referencias» ya no aparece en la vista bien adquirida (84 % → 17 % de los análisis en el preset). El preset A2C gira sobre el eje del VI cuando la ventana apical queda fuera de él (DLI en inspiración: 51 → 88). La inclinación se nombra por el eje de la vista solo cuando el barrido va a lo largo de él (de PLAX a los ejes cortos: «hacia el hombro izquierdo»), y la vista centrada en el VD describe el rockeo que hace el preset.
+
+**Flujo del alumno.** Un caso nuevo, el reinicio o un examen empiezan en 2D, con el paciente en DLI y espiración y cada Doppler en su escala por defecto. La tecla K muestra el mismo aviso que el botón («Imagen guardada», «Ya guardada»), el estudio guarda hasta 30 imágenes y al llenarse dice «Estudio lleno» en vez de borrar la primera, y en el teléfono la tabla del informe se desplaza de lado.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.

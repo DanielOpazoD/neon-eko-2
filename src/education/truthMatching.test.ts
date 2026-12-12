@@ -7,7 +7,8 @@ import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { aggregateProtocolMeasurement } from './multiBeat';
 import { deriveCalculations } from './report';
-import { scoreMeasurements, truthForMeasurement } from './scoring/scoring';
+import { biplaneVolume } from './simpsonStudy';
+import { scoreMeasurements, truthForMeasurement, type MeasurementScoreRow } from './scoring/scoring';
 
 /** A measurement as the tools commit it: free (no protocol id) unless `measurementId` is given. */
 function measurement(
@@ -180,6 +181,11 @@ describe('matching measurements with the model truth', () => {
     assert.equal(aggregateProtocolMeasurement(pair.slice(0, 1), 'mitral-e')!.respiratoryVariationPct, undefined);
     const normal = deriveCalculations(beats([0.80, 0.674], 'free-breathing')).find((d) => d.id === 'mitral-e-variation');
     assert.equal(normal?.value, '16 %');
+    // the pulmonary venous D follows E with each breath, so it is read at end-expiration too; held, it averages
+    const pvD = (values: number[], respiration: string) =>
+      beats(values, respiration).map((m) => ({ ...m, measurementId: 'pv-d' }));
+    assert.equal(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'free-breathing'), 'pv-d')!.value, 0.54);
+    assert.ok(Math.abs(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'expiration'), 'pv-d')!.value - 0.45) < 1e-9);
   });
 
   it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {
@@ -212,5 +218,99 @@ describe('matching measurements with the model truth', () => {
     assert.equal(truth.value, 66);
     assert.equal(truth.units, 'cm/s');
     assert.equal(Math.round(((vp.value - truth.value) / truth.value) * 100), -15);
+  });
+});
+
+describe('scoring the Simpson and atrial volumes', () => {
+  /** A calibrated elliptical trace, as the volume tools commit it. */
+  const trace = (measurementId: string, view: 'a4c' | 'a2c', rxCm: number, ryCm: number, value: number): Measurement => {
+    const pxPerCm = 20;
+    return measurement({
+      id: `${measurementId}-${view}`, measurementId, kind: 'volume', value, units: 'mL', modality: '2d',
+      sourceViewId: view,
+      geometry: Array.from({ length: 48 }, (_, i) => {
+        const a = (i / 48) * Math.PI * 2;
+        return { x: 200 + rxCm * pxPerCm * Math.cos(a), y: 200 + ryCm * pxPerCm * Math.sin(a) };
+      }),
+      captureSector: { width: 400, height: 400, apexX: 200, apexY: 10, pxPerCm, depthCm: 16, sectorRad: 1.4, invertLR: false },
+    });
+  };
+
+  it('scores the biplane value the report shows, whichever plane was traced last', () => {
+    const base = loadCaseById('hfref-severe-mr');
+    const t = computeGroundTruth(base);
+    const ids = ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume'];
+    const caseDef: typeof base = { ...base, requiredMeasurements: ids.map((measurementId) => ({ measurementId, tolerancePct: 18 })) };
+    for (const id of ids) {
+      const four = trace(id, 'a4c', 2.6, 4.4, 274);
+      const two = trace(id, 'a2c', 2.2, 4.2, 240);
+      const bi = biplaneVolume([four, two], id)!.volumeMl;
+      for (const order of [[four, two], [two, four]]) {
+        const row = scoreMeasurements(caseDef, t, order).rows.find((r) => r.measurementId === id)!;
+        assert.equal(row.measured, bi, `${id}, ${order[1]!.sourceViewId} last`);
+        assert.match(row.comment, /Biplano\./);
+      }
+      // one plane still scores itself
+      const single = scoreMeasurements(caseDef, t, [two]).rows.find((r) => r.measurementId === id)!;
+      assert.equal(single.measured, 240);
+      assert.doesNotMatch(single.comment, /Biplano/);
+    }
+  });
+
+  it('scores a biplane volume with its worse plane, whichever was traced last', () => {
+    const base = loadCaseById('hfref-severe-mr');
+    const t = computeGroundTruth(base);
+    const ids = ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume'];
+    // a tolerance wide enough that the points are the technique's alone
+    const caseDef: typeof base = { ...base, requiredMeasurements: ids.map((measurementId) => ({ measurementId, tolerancePct: 1000 })) };
+    const invalid = { code: 'foreshortening', level: 'invalid' as const, message: 'Ápex acortado.' };
+    for (const id of ids) {
+      const four = { ...trace(id, 'a4c', 2.6, 4.4, 274), technique: { score: 0.3, findings: [invalid] }, viewScore: 60 };
+      const two = { ...trace(id, 'a2c', 2.2, 4.2, 240), technique: { score: 1, findings: [] }, viewScore: 90 };
+      // the same row in either order, but for the trace «Ver trazado» opens (the latest)
+      const [a, b] = [[four, two], [two, four]].map((order) => {
+        const { sourceId: _, ...row } = scoreMeasurements(caseDef, t, order).rows.find((r) => r.measurementId === id)!;
+        return row;
+      });
+      assert.deepEqual(a, b, id);
+      assert.equal(a!.points, 30, id);
+      assert.equal(a!.technicallyValid, false, id);
+      assert.equal(a!.viewScore, 60, id);
+      assert.equal(a!.note, invalid.message, id);
+    }
+  });
+});
+
+describe('the measurement a score row scored', () => {
+  it('names it for «Ver trazado»: the newest traced beat of an item, the free value that stood for it, none unmeasured', () => {
+    const base = loadCaseById('normal-excellent-window');
+    const t = computeGroundTruth(base);
+    const caseDef: typeof base = {
+      ...base,
+      requiredMeasurements: ['lv-edd', 'mitral-e', 'tapse'].map((measurementId) => ({ measurementId, tolerancePct: 10 })),
+    };
+    const evidence = { png: 'data:image/jpeg;base64,AA==' } as Measurement['evidence'];
+    const edd = measurement({ id: 'edd', kind: 'linear', value: t.lv.eddCm, units: 'cm', modality: '2d', measurementId: 'lv-edd', evidence });
+    // three beats of E: the newest has no stored trace, so the row opens the one before, as the report's row does
+    const e = (id: string, beatIndex: number, traced: boolean) =>
+      measurement({ id, kind: 'velocity', value: t.mitral.ePeakMps, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex, ...(traced ? { evidence } : {}) });
+    const rows = scoreMeasurements(caseDef, t, [edd, e('e1', 1, true), e('e2', 2, true), e('e3', 3, false)]).rows;
+    const source = (id: string) => rows.find((r) => r.measurementId === id)?.sourceId;
+    assert.equal(source('lv-edd'), 'edd');
+    assert.equal(source('mitral-e'), 'e2');
+    assert.equal(source('tapse'), null);
+    // a free M-mode caliper matched to TAPSE
+    const free = measurement({ id: 'free', kind: 'linear', value: t.rightHeart.tapseCm, units: 'cm', modality: 'm-mode', sourceViewId: 'a4c' });
+    const matched = scoreMeasurements(caseDef, t, [free]).rows.find((r) => r.measurementId === 'tapse');
+    assert.equal(matched?.measured, t.rightHeart.tapseCm);
+    assert.equal(matched?.sourceId, 'free');
+  });
+
+  it('types a row archived before it, which has none (checked by tsc)', () => {
+    const archived: MeasurementScoreRow = {
+      measurementId: 'tapse', label: 'TAPSE', truth: 2, units: 'cm', measured: 2, errorPct: 0, tolerancePct: 10,
+      viewScore: 90, technicallyValid: true, points: 100, comment: 'Dentro de tolerancia.', note: null,
+    };
+    assert.equal(archived.sourceId, undefined);
   });
 });

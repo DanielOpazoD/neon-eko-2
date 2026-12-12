@@ -1,6 +1,7 @@
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
+import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '@/simulator/renderer/types';
 import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { listCases } from '@/cases';
@@ -40,6 +41,9 @@ export const START_PROBE: ProbeControl = {
   rockDeg: -4,
   pressure: 0.55,
 };
+
+/** The patient a session starts with: left lateral decubitus, at end-expiration (a scanner's «new patient»). */
+export const DEFAULT_PATIENT: Readonly<PatientState> = { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 };
 
 /** Whether a probe is still at START_PROBE, untouched. */
 export function atStartProbe(p: ProbeControl): boolean {
@@ -223,6 +227,14 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
     frozen: false,
     cineOffset: 0,
     probe: { ...START_PROBE },
+    // a new patient, in 2D: the one-click IVC left the last case subcostal-supine in inspiration (the next PLAX opened
+    // black behind the lung) and a study ended in CW opened the next case in CW
+    patient: { ...DEFAULT_PATIENT },
+    modality: '2d' as const,
+    // and each Doppler mode opens at its default scale: the reset skips setModality's save, so the memory held an
+    // older setup of the last case, neither its last nor the default
+    spectralByMode: {},
+    cinePlaying: false,
     viewProgress: {},
     handViewProgress: {},
     presetViews: [],

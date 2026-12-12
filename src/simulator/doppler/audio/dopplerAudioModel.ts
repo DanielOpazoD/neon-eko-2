@@ -22,7 +22,10 @@ const AUDIO_COMPRESS_KNEE_HZ = 7500;
 export interface DopplerAudioOptions {
   /** True for pulsed modes (PW/TDI) where frequencies fold across ±PRF/2; false for CW. */
   aliasing?: boolean;
-  /** Physical pulse repetition frequency (Hz) for PW/TDI; bounds audible Nyquist pitch to PRF/2. */
+  /**
+   * Physical pulse repetition frequency (Hz) for PW/TDI; bounds audible Nyquist pitch to PRF/2, or to the displayed peak
+   * when a shifted baseline extends one side of the range past it.
+   */
   prfHz?: number;
   /** Wall-filter cutoff velocity (m/s) used to mute low-frequency baseline clutter hum. */
   wallFilterMps?: number;
@@ -79,6 +82,16 @@ interface BandMap {
 
 /** Relative audio floor of the calibrated sound: a bin is heard above max(0.06, 0.14 × the column's brightest bin). */
 const audioFloor = (binMax: number): number => Math.max(0.06, binMax * 0.14);
+/**
+ * Power factor on the bins the receiver noise alone can draw (at or under `envelopeNoiseCeiling`), in both paths: −13 dB,
+ * a declared tuning value. The audio floor is relative to the column's brightest bin, so in a column without flow (between
+ * the E and A waves, between two jets) it fell under the noise ceiling and the hiss passed as flow, with the most gain of
+ * the soft compression: it played about 8 dB under the flow, where the strip, the periodogram of the same Doppler signal,
+ * draws it 18–28 dB under (0.1 dB at −10 dB of Doppler power, the flow lost in the hiss). With it the hiss sits about
+ * 21 dB under the flow at full power and 11 dB at −10 dB, still rising toward the flow as the power falls. Flow bins,
+ * occupancy (turbulence, Q, the valve click) are untouched.
+ */
+const HISS_POWER = 0.05;
 const occupancyTurbulence = (occupancy: number): number =>
   Math.max(0, Math.min(1, (occupancy - 0.06) / 0.35));
 const occupancyClick = (occupancy: number, binMax: number): number =>
@@ -97,7 +110,8 @@ const bandQ = (baseQ: number, i: number): number =>
  * Pure spectral-to-audio quadrature filterbank mapper.
  * Integrates EVERY bin of the 128-bin spectral column (no skipped narrow laminar peaks), maps
  * positive velocities to the forward (left) channel and negative velocities to the reverse (right)
- * channel, enforces depth-dependent PW Nyquist ceiling (f <= PRF/2), and derives turbulence/Q and
+ * channel, enforces depth-dependent PW Nyquist ceiling (f <= PRF/2, extended to the displayed peak by a shifted
+ * baseline), and derives turbulence/Q and
  * valve-click transient cues directly from the spectral distribution.
  *
  * Below full power (`opts.signalPower` < 1) the column is heard as a receiver hears it (`reducedPowerFrame`): its
@@ -113,7 +127,12 @@ export function computeDopplerAudioFrame(
 ): DopplerAudioFrame {
   const span = vMax - vMin;
   const aliasing = opts.aliasing ?? false;
-  const nyquistHz = aliasing && opts.prfHz && opts.prfHz > 0 ? opts.prfHz / 2 : AUDIO_MAX_HZ;
+  // The column is the displayed one, folded into the shifted range, and the channels already follow its sign: the pitch
+  // follows it too, up to the displayed peak. A shifted baseline extends one side past ±PRF/2 by the displayed peak over
+  // the half span; without a shift the ceiling is exactly PRF/2. (Capped there, the top of a mitral E or LVOT ejection
+  // after the auto-scale's shift sounded at one flat pitch.)
+  const shiftReach = span > 0 ? Math.max(1, Math.max(Math.abs(vMax), Math.abs(vMin)) / (span / 2)) : 1;
+  const nyquistHz = aliasing && opts.prfHz && opts.prfHz > 0 ? (opts.prfHz / 2) * shiftReach : AUDIO_MAX_HZ;
   const ceilingHz = Math.min(AUDIO_MAX_HZ, Math.max(AUDIO_MIN_HZ + 100, nyquistHz));
   const wfMps = Math.max(0, opts.wallFilterMps ?? 0);
 
@@ -173,6 +192,7 @@ export function computeDopplerAudioFrame(
       if (amp > binMax) binMax = amp;
     }
     const noiseFloor = audioFloor(binMax);
+    const noiseCeiling = envelopeNoiseCeiling({ gainDb: opts.gainDb ?? 0 });
     const scaleMps = span / 2;
 
     for (let b = 0; b < nBins; b++) {
@@ -182,7 +202,7 @@ export function computeDopplerAudioFrame(
       if (Math.abs(v) < wfMps * 0.85) continue;
 
       const excess = (amp - noiseFloor) / Math.max(1e-4, 1 - noiseFloor);
-      const p = excess * excess;
+      const p = excess * excess * (amp <= noiseCeiling ? HISS_POWER : 1);
       totalPower += p;
       activeBins++;
 
@@ -330,7 +350,8 @@ function reducedPowerFrame(
     // the full-power column as the calibrated sound reads it: occupancy, aliasing, compression and the flow's bands
     if (full[b]! > fullFloor) {
       const excess = (full[b]! - fullFloor) / Math.max(1e-4, 1 - fullFloor);
-      const p = excess * excess;
+      // a non-echo bin is hiss, counted at HISS_POWER as the full-power path counts it, so the two paths meet at 1
+      const p = excess * excess * (isEcho[b] ? 1 : HISS_POWER);
       fullTotal += p;
       fullActive++;
       if (edge) fullEdge += p;
@@ -344,7 +365,7 @@ function reducedPowerFrame(
     const presented = column[b] ?? 0;
     if (presented > receivedFloor) {
       const excess = (presented - receivedFloor) / Math.max(1e-4, 1 - receivedFloor);
-      const p = excess * excess * (isEcho[b] ? signalPower : 1);
+      const p = excess * excess * (isEcho[b] ? signalPower : HISS_POWER);
       receivedTotal += p;
       receivedActive++;
       if (edge) receivedEdge += p;

@@ -296,7 +296,7 @@ bool classifyGreatVessels(vec3 p, inout Sample s) {
   if (classifyAorticExtension(p, s)) return true;
   float d = pulmonaryTrunkDist(p);
   if (d < PA_WALL_CM) {
-    s.segment = 0; s.membraneCm = 0.0;
+    s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
     s.transmural = -1.0;
     setSample(s, d < 0.0 ? T_BLOOD : T_VESSEL, d < 0.0 ? d : -min(d, PA_WALL_CM - d), p - vec3(RVOT_BX, RVOT_BY, RVOT_BZ + PV_Z), p, 0.0, S_PA);
     return true;
@@ -313,7 +313,7 @@ vec4 volReference(vec3 pH, bool leafletInterior) {
   return vec4(uVolFO + b.x * uVolFX + b.y * uVolFY + b.z * uVolFZ, -b.w);
 }
 bool classifyVolumeHeart(vec3 pH, inout Sample s) {
-  s.segment = 0; s.membraneCm = 0.0;
+  s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
   s.transmural = -1.0;
   vec4 native = volReference(pH, false);
   vec3 ref = native.xyz;
@@ -380,7 +380,7 @@ bool classifyVolumeHeart(vec3 pH, inout Sample s) {
   bool pulmonary = uVolApparatus == 1 && l == uVolPvLabel && tPv >= uVolAoReach.x && tPv <= uVolAoReach.y;
   if (aortic || pulmonary || (uVolApparatus == 1 && volHas(uVolHosts, l))) {
     Sample s2;
-    s2.segment = 0; s2.membraneCm = 0.0;
+    s2.segment = 0; s2.scar = 0.0; s2.membraneCm = 0.0;
     s2.transmural = -1.0;
     // the mitral leaflets and their chords carried onto the CT's annulus (decision 374)
     vec3 qp = aortic ? uVolAoM * ref + uVolAoO

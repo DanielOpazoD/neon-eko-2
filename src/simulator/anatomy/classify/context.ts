@@ -173,5 +173,6 @@ export function setSample(
   out.transmural = -1;
   out.ctSeptalWeight = 0;
   out.segment = 0;
+  out.scar = 0;
   out.structure = structure;
 }

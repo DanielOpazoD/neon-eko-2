@@ -731,8 +731,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   }
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
-  // the landmarks still missing from the view the hints lead to
-  if (g && (g.missingLandmarks?.length ?? 0) > 0 && (g.planeAngleDeg ?? 0) < 12) {
+  // the landmarks still missing from the view the hints lead to, once they cost the view (the «Por qué» threshold): at the
+  // presets the list named optional landmarks off the plane or required ones lost to the beat in 84 % of analyses
+  if (
+    g &&
+    (g.missingLandmarks?.length ?? 0) > 0 &&
+    (g.planeAngleDeg ?? 0) < 12 &&
+    g.components.landmarks < 0.6
+  ) {
     const names = g
       .missingLandmarks!.slice(0, 3)
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
@@ -844,7 +850,8 @@ function poseError(
  * view). Tilt turns the beam about the marker axis, so it never sweeps toward the marker (2.2 % at most over 220
  * trials): «hacia el marcador/arriba» named a direction that does not exist, and from PLAX, where +tilt sweeps toward
  * the feet, «arriba» was the wrong way in 22 of them (PLAX and A3C 10 each, the arch 2). The word is the sign of the
- * measured sweep of the beam axis along the axis each view sweeps across, which carries 0.67-1.00 of it from the presets of the 10 cases and ±12° off them:
+ * measured sweep of the beam axis along the axis each view sweeps across, which carries 0.67-1.00 of it from the left-lateral
+ * expiratory presets of the 10 cases (0.36 and up off the short-axis presets in supine or inspiration):
  * short axes base or apex; A4C, A5C, RV-focused and SC4C anterior or posterior; A2C and A3C septum or lateral wall;
  * PLAX right hip (RV inflow) or left shoulder (RV outflow). Elsewhere, the torso's dominant axis: patient right or left
  * for the cava and the arch.
@@ -852,13 +859,34 @@ function poseError(
 function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxModel, c: ProbeControl, d: number): string {
   const from = beamFrameFromPose(poseFromControl(thorax, c)).forward;
   const sweep = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(c, d, 0))).forward, from);
-  const along = (x: number, y: number, z: number) => dot(sweep, heartDirToTorso(heart.frame, v3(x, y, z)));
-  if (view.id.startsWith('psax')) return along(0, 0, 1) > 0 ? 'el ápex' : 'la base';
-  if (view.id === 'a4c' || view.id === 'a5c' || view.id === 'rv-focused' || view.id === 'subcostal-4c')
-    return along(0, 1, 0) > 0 ? 'anterior' : 'posterior';
-  if (view.id === 'a2c' || view.id === 'a3c') return along(1, 0, 0) > 0 ? 'la pared lateral' : 'el septo';
+  // A view's word only where its axis carries at least half the sweep. Guided from another pose it can carry none: from
+  // the PLAX toward a short axis 0.00-0.01 of the sweep lies on the LV axis, and the same key read «hacia el ápex» in 9
+  // cases and «hacia la base» in 1, the sign of rounding. There the sweep is named from where it is made: the PLAX words
+  // when it runs along the right hip-left shoulder line, else the torso's dominant axis.
+  const size = Math.hypot(sweep.x, sweep.y, sweep.z);
+  const named = (axis: Vec3, share: number, plus: string, minus: string): string | null => {
+    const a = dot(sweep, axis);
+    return Math.abs(a) >= share * size ? (a > 0 ? plus : minus) : null;
+  };
+  const H = (x: number, y: number, z: number) => heartDirToTorso(heart.frame, v3(x, y, z));
   // torso frame: +x the patient's left, +y the head, +z anterior
-  if (view.id === 'plax') return dot(sweep, v3(-1, -1, 0)) > 0 ? 'la cadera derecha' : 'el hombro izquierdo';
+  const hip = v3(-Math.SQRT1_2, -Math.SQRT1_2, 0);
+  if (view.id === 'plax') return dot(sweep, hip) > 0 ? 'la cadera derecha' : 'el hombro izquierdo';
+  const axis: [Vec3, string, string] | null = view.id.startsWith('psax')
+    ? [H(0, 0, 1), 'el ápex', 'la base']
+    : view.id === 'a4c' || view.id === 'a5c' || view.id === 'rv-focused' || view.id === 'subcostal-4c'
+      ? [H(0, 1, 0), 'anterior', 'posterior']
+      : view.id === 'a2c' || view.id === 'a3c'
+        ? [H(1, 0, 0), 'la pared lateral', 'el septo']
+        : null;
+  if (axis) {
+    // the short axes keep their word down to 0.35: off the PSAX-AV preset in supine or in inspiration the base-apex axis
+    // carries 0.36-0.44 of a ±12° sweep, and the same key read «los pies» there and «el ápex» a step away
+    const own = named(axis[0], view.id.startsWith('psax') ? 0.35 : 0.5, axis[1], axis[2]);
+    // the PLAX words only from the parasternal window, where that sweep is made
+    const word = own ?? (view.window === 'parasternal' ? named(hip, 0.85, 'la cadera derecha', 'el hombro izquierdo') : null);
+    if (word) return word;
+  }
   const axes: [number, string, string][] = [
     [sweep.x, 'la izquierda del paciente', 'la derecha del paciente'],
     [sweep.y, 'la cabeza', 'los pies'],

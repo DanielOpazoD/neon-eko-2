@@ -156,6 +156,11 @@ export interface TissueSample {
    * of 13–16, 0 when the point is not LV compact myocardium (cavity, papillary muscles, valves and every other tissue).
    */
   segment: number;
+  /**
+   * Share of chronic scar of LV compact myocardium, 0–1, from its regional motion: 1 where the wall is akinetic, 0 from
+   * half the normal excursion up. The renderer reads it only where `segment` > 0.
+   */
+  scar: number;
 }
 
 export const enum Structure {
@@ -248,5 +253,6 @@ export function makeSample(): TissueSample {
     structure: Structure.None,
     transmural: -1,
     segment: 0,
+    scar: 0,
   };
 }

@@ -4,7 +4,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
-import { MeasureList } from './MeasureTab';
+import { deriveCalculations } from '@/education/report';
+import { derivedCopyText, derivedRangeFlags, MeasureList } from './MeasureTab';
 
 const sector = { width: 40, height: 30, apexX: 20, apexY: 0, pxPerCm: 5, depthCm: 16, sectorRad: 1.4, invertLR: false } as SectorMapping;
 const row = (id: string, measurementId: string | null, label: string, extra: Partial<Measurement> = {}): Measurement => ({
@@ -46,5 +47,20 @@ describe('study measurement list', () => {
     const after = render([kept], { startS: 5, endS: 8 });
     assert.match(after, />Ver trazado</);
     assert.doesNotMatch(render([{ ...kept, evidence: undefined }], { startS: 5, endS: 8 }), /Ver/);
+  });
+});
+
+describe('Capturas derived values', () => {
+  it('carry the report\'s range pill, and «Copiar» says it in one word', () => {
+    const la = row('a', 'la-volume', 'Volumen AI', { kind: 'volume', value: 74, units: 'mL', sourceViewId: 'a4c' });
+    const derived = deriveCalculations([la], 1.8);
+    const flags = derivedRangeFlags(derived, { sex: 'male', ageYears: 50 }, false);
+    assert.equal(flags.get('la-volume-index'), 'alto');
+    assert.match(derivedCopyText(derived, flags), /: 41 mL\/m² \(alto\)/);
+    // a normal atrium: no pill, no word
+    const normal = deriveCalculations([{ ...la, value: 50 }], 1.8);
+    const none = derivedRangeFlags(normal, { sex: 'male', ageYears: 50 }, false);
+    assert.equal(none.get('la-volume-index'), null);
+    assert.doesNotMatch(derivedCopyText(normal, none), /alto|bajo/);
   });
 });

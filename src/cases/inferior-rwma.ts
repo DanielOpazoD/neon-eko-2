@@ -23,6 +23,8 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
       lvpwdCm: 0.9,
       sphericity: 0.55,
       apexWallThicknessCm: 0.7,
+      // the akinetic segments of an 8-month-old infarct are fibrotic scar: brighter, not thinner here
+      scarBackscatterDb: 6,
     },
     la: { apDiameterCm: 3.7, volumeMl: 56 },
     // amplitude is the mechanics the simulator draws; score is the reading the case intends (pending clinical review of

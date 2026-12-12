@@ -61,6 +61,35 @@ export function formatReportValue(
   return { text: esDecimal(fixed) + (units ? ' ' + units : ''), shown: Number(fixed) };
 }
 
+/**
+ * A protocol value as the report prints it, with its range flag. The flag is read on the shown number, and when the
+ * rounding hides the value's own flag (septal e′ 5.5 → «6 cm/s» against a limit of 6) up to two more decimals are
+ * printed, until the shown number carries the flag the value has: «5,5 cm/s · bajo». A value two decimals do not
+ * part from the limit (e′ 5.996) keeps the base precision: «6,00» says no more than «6».
+ */
+export function formatFlaggedReportValue(
+  value: number,
+  units: string,
+  id: string,
+  kind: MeasurementKind | undefined,
+  sex: Sex | null,
+  ageYears?: number,
+): { text: string; shown: number; flag: 'alto' | 'bajo' | null } {
+  if (!sex) return { ...formatReportValue(value, units, id, kind), flag: null };
+  const own = reportFlag(id, sex, value, ageYears);
+  const base = reportDecimals(units, kind, id);
+  let fixed = value.toFixed(base);
+  for (let extra = 1; extra <= 2 && reportFlag(id, sex, Number(fixed), ageYears) !== own; extra++)
+    fixed = value.toFixed(base + extra);
+  if (reportFlag(id, sex, Number(fixed), ageYears) !== own) fixed = value.toFixed(base);
+  const shown = Number(fixed);
+  return {
+    text: esDecimal(fixed) + (units ? ' ' + units : ''),
+    shown,
+    flag: reportFlag(id, sex, shown, ageYears),
+  };
+}
+
 /** Only an abnormal value is flagged: a normal one keeps its range text and no pill. */
 export function reportFlag(
   id: string,
@@ -188,14 +217,14 @@ export function reportSections(
     // the current study's beat average; a parameter with no usable beat still shows its latest value
     const agg = aggregateProtocolMeasurement(measurements, id);
     const latest = agg?.latest ?? measurements.findLast((m) => m.measurementId === id)!;
-    const shown = formatReportValue(agg?.value ?? latest.value, latest.units, id, latest.kind);
+    const shown = formatFlaggedReportValue(agg?.value ?? latest.value, latest.units, id, latest.kind, sex, age);
     const line: ReportLine = {
       id,
       source: 'measurement',
       label: (spec?.label ?? latest.label) + (agg?.isAveraged ? ` (${agg.beatCount} lat.)` : ''),
       value: shown.text,
       range: sex ? rangeText(id, sex, age) : null,
-      flag: sex ? reportFlag(id, sex, shown.shown, age) : null,
+      flag: shown.flag,
       ...origin(latest),
       traceId: (agg?.beats ?? [latest]).findLast((m) => m.evidence)?.id ?? null,
       tip: null,
@@ -279,16 +308,17 @@ export function reportHeadline(derived: readonly DerivedRow[]): string {
     .join(' · ');
 }
 
-/** The learner's own value behind a conclusion, when the study has it. */
+/** The learner's own value behind a conclusion, when the study has it, printed as the report's table prints it. */
 function supportingValue(
   id: string,
   derived: readonly DerivedRow[],
   measurements: Measurement[],
+  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
 ): string | null {
   const by = (d: string) => derived.find((r) => r.id === d);
   const measured = (mid: string) => {
     const a = aggregateProtocolMeasurement(measurements, mid);
-    return a ? formatReportValue(a.value, a.units, mid, a.kind).text : null;
+    return a ? formatFlaggedReportValue(a.value, a.units, mid, a.kind, truth?.sex ?? null, truth?.ageYears).text : null;
   };
   const named = (name: string, v: string | null) => (v ? `${name} ${v}` : null);
   if (id === 'ef-normal') return quantity(by('ef-biplane') ?? by('ef-simpson'));
@@ -317,9 +347,10 @@ export function conclusionLine(
   id: string,
   derived: readonly DerivedRow[],
   measurements: Measurement[],
+  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null = null,
 ): string {
   const f = getFinding(id);
   const label = f?.reportLabel ?? f?.label ?? id;
-  const value = supportingValue(id, derived, measurements);
+  const value = supportingValue(id, derived, measurements, truth);
   return value ? `${label} (${value})` : label;
 }

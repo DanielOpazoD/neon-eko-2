@@ -359,3 +359,26 @@ test('HPRF raises deep PW Nyquist ceiling up to 3x and reports physical range-am
     `HPRF standby at 9 cm must immediately report expanded maxScaleMps > 2.5 m/s, got ${hprfStandby.maxScaleMps.toFixed(2)}`,
   );
 });
+
+test('PW audio pitch follows the displayed velocity past PRF/2 on a shifted baseline', () => {
+  // the auto-scale's mitral range: scale 0.60 m/s shifted to −0.13..1.07, the PRF that of the 0.60 m/s scale
+  const s = { ...spectralDefaultsFor('pw'), scaleMps: 0.6, baselineShiftMps: 0.47 };
+  const { vMin, vMax } = spectralRange(s);
+  const f0 = 2.5e6;
+  const prfHz = (4 * f0 * s.scaleMps) / 1540;
+  const pitch = (v: number): number => {
+    const col = new Float32Array(SPECTRAL_BINS);
+    buildSpectralColumn([{ v, weight: 1, dispersion: 0.04 }], s, 12, 7, true, col, 2.5, 1.0, 0);
+    const frame = computeDopplerAudioFrame(col, vMin, vMax, f0, { aliasing: true, prfHz, wallFilterMps: s.wallFilterMps });
+    let w = 0, sum = 0;
+    for (const b of frame.toward) {
+      w += b.gain * b.gain;
+      sum += b.gain * b.gain * Math.log(b.freqHz);
+    }
+    return Math.exp(sum / w);
+  };
+  // capped at PRF/2 (1948 Hz) the 0.60–0.76 m/s top of the E wave sounded at one pitch, 26 % under 0.75 m/s
+  const fd = (2 * f0 * 0.75) / 1540;
+  assert.ok(Math.abs(pitch(0.75) / fd - 1) < 0.05, `0.75 m/s heard at ${pitch(0.75).toFixed(0)} Hz, shift ${fd.toFixed(0)} Hz`);
+  assert.ok(pitch(0.65) < pitch(0.75), `0.65 m/s at ${pitch(0.65).toFixed(0)} Hz, 0.75 m/s at ${pitch(0.75).toFixed(0)} Hz`);
+});

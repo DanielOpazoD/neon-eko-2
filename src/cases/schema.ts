@@ -42,6 +42,12 @@ export const LvAnatomySchema = z.object({
    * against −32), while hypertensive hypertrophy keeps a normal reflectivity.
    */
   myocardialBackscatterDb: z.number().min(0).max(12).default(0),
+  /**
+   * Integrated backscatter of chronic infarct scar above normal myocardium (dB): fibrotic, akinetic segments of an old
+   * infarct read echogenic (+5 to +8 dB in calibrated backscatter). It applies to compact LV myocardium in proportion to
+   * its loss of motion (full when akinetic, none above half the normal excursion); only reflectivity, never the wall.
+   */
+  scarBackscatterDb: z.number().min(0).max(12).default(0),
 });
 
 export const AnatomySchema = z.object({

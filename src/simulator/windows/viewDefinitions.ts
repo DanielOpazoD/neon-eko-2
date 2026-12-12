@@ -336,7 +336,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [14, 18],
       recommendedFocusCm: 10,
       hints: [
-        'Desde A4C rota ~60° en sentido antihorario sin desplazar la sonda: el VD desaparece y quedan VI, mitral y AI.',
+        'Desde A4C rota ~60° en sentido antihorario sin desplazar la sonda (corrige el ángulo hacia el ápex si hace falta): el VD desaparece y quedan VI, mitral y AI.',
       ],
       commonErrors: [
         'Rotación insuficiente: VD todavía visible',
@@ -486,7 +486,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [14, 18],
       recommendedFocusCm: 9,
       hints: [
-        'Desde A4C desplaza la sonda ligeramente medial y rota un poco antihorario para maximizar el VD manteniendo el ápex.',
+        'Desde A4C, casi sin mover la sonda, rockea el haz hacia el VD (Alt+←) hasta centrarlo con el ápex arriba; rota lo justo para el diámetro máximo del VD.',
       ],
       commonErrors: ['Simple zoom sin cambio de plano', 'Pérdida del ápex del VD'],
       tolerance: { planeAngleDeg: 15, inPlaneRotationDeg: 20, offsetCm: 1.5 },

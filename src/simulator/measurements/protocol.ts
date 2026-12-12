@@ -1000,7 +1000,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 25,
     instruction:
-      'Mismo registro venoso pulmonar: marca el pico de la onda diastólica D (con S el informe calcula la relación S/D).',
+      'Mismo registro venoso pulmonar: marca el pico de la onda diastólica D en espiración (con S el informe calcula la relación S/D).',
     truth: (t) => (t.pulmonaryVein.dMps > 0 ? t.pulmonaryVein.dMps : null),
     tolerancePct: 15,
     referenceIds: ['ase-diastolic-2025'],

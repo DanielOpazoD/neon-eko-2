@@ -34,7 +34,7 @@ bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
   return false;
 }
 bool classifyHeart(vec3 p0, out Sample s) {
-  s.segment = 0; s.membraneCm = 0.0;
+  s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
   s.sdf = FAR_FROM_HEART_CM;
 #ifndef VOLUME_HEART
   // over a volume heart this classifier is asked for the valve apparatus only, which the arch never holds, and the great
@@ -250,6 +250,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     setSample(s, T_MYO, dIn, sg * n0, mWall, 0.0, structure);
     s.transmural = clamp(dEllR / wallT, 0.0, 1.0);
     s.segment = int(segCode + 0.5);
+    // chronic scar where the wall has lost its motion (leftVentricle.ts)
+    s.scar = clamp((0.5 - motion) / 0.4, 0.0, 1.0);
     return true;
   }
   bool inAnnularRegion = dEllR < 0.0 && z < zAnn && !inRootLumen;

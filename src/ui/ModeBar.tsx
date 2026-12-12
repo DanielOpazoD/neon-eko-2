@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useSlidingPill } from './useSlidingPill';
 import { isClassModeOn, nextClassModeUi, useHudStore, useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
@@ -45,17 +45,11 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
     })),
   );
   const classMode = isClassModeOn({ minimal: s.minimal, roomMode: s.roomMode });
-  const [storeFeedback, setStoreFeedback] = useState<'saved' | 'duplicate' | null>(null);
-  const flashTimer = useRef<number | null>(null);
-  useEffect(() => () => window.clearTimeout(flashTimer.current ?? undefined), []);
+  // what the last store did, from the button or the K key
+  const sessionEpoch = useSimStore((st) => st.sessionEpoch);
+  const storeFeedback = useHudStore((h) => (h.storeFlash?.epoch === sessionEpoch ? h.storeFlash.result : null));
   const onStore = () => {
-    if (s.closed) return;
-    const res = captureCurrentStudyStill();
-    if (res === 'saved' || res === 'duplicate') {
-      setStoreFeedback(res);
-      window.clearTimeout(flashTimer.current ?? undefined);
-      flashTimer.current = window.setTimeout(() => setStoreFeedback(null), 1300);
-    }
+    if (!s.closed) captureCurrentStudyStill();
   };
   const visibleModes = s.modality === 'cmm' ? MODALITY_LIST : PRIMARY_MODES;
   const segRef = useRef<HTMLDivElement>(null);
@@ -117,7 +111,9 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
             ? 'Imagen guardada'
             : storeFeedback === 'duplicate'
               ? 'Ya guardada'
-              : 'Guardar imagen'}
+              : storeFeedback === 'full'
+                ? 'Estudio lleno'
+                : 'Guardar imagen'}
         </span>
       </button>
       {s.captureCount > 0 && (

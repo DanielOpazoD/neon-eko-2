@@ -182,6 +182,8 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     // where across the wall the sample lies, for the fibre helix of the renderer (decision 144)
     out.transmural = Math.min(1, Math.max(0, dEllR / wallT));
     out.segment = segCode;
+    // chronic scar where the wall has lost its motion: full when akinetic, none above half the normal excursion
+    out.scar = Math.min(1, Math.max(0, (0.5 - motion) / 0.4));
     return true;
   }
   // Annular plane region (inside the ellipsoid but basal to the annulus): mitral orifice is blood

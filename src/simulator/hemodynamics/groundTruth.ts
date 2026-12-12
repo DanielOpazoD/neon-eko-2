@@ -148,6 +148,11 @@ export interface StructuredEchoTruth {
     effectiveAreaCm2: number;
     /** Colour M-mode flow propagation velocity (cm/s) the inflow wave is built with (`flowPropagationCmps`). */
     vpCmps: number;
+    /**
+     * The closed leaflet body billows beyond the annular plane into the LA (the case's `anatomy.mitral.prolapse`).
+     * Optional for archived reports predating it.
+     */
+    prolapse?: boolean;
   };
   rightHeart: {
     tapseCm: number;
@@ -644,6 +649,7 @@ export function computeGroundTruth(
       eOverEPrimeAvg: (eEndExpiratory * 100) / ePrimeAvg,
       effectiveAreaCm2: t.mvEffectiveAreaCm2,
       vpCmps: flowPropagationCmps(c),
+      prolapse: c.anatomy.mitral.prolapse > 0,
     },
     rightHeart: {
       tapseCm: c.physiology.tapseCm,

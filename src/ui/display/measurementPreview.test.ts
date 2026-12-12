@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Structure } from '@/simulator/anatomy/tissue';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { captureStepPrompt, computeLivePreview, minPointsToFinish } from './measurementPreview';
 
@@ -187,6 +188,15 @@ describe('live measurement rubber-band preview & step prompts', () => {
       'cw',
     );
     assert.equal(pht?.label, 'PHT 58 ms');
+
+    // an end above 75 % of E is ignored by the click on a mitral slope (90 % on another): the preview says so
+    const tooHigh = 'Marca un punto más bajo y a la derecha';
+    const near = (id: string | null, gate?: SimOutput['gate']) =>
+      computeLivePreview('slope', id, [{ x: 100, y: 270 }], { x: 110, y: 276 }, { ...MOCK_SPECTRAL_HUD, gate }, 'pw')?.label;
+    assert.equal(near('mitral-dt'), tooHigh);
+    assert.equal(near('ar-pht'), 'PHT 121 ms', '88 % of an AR peak is still a slope');
+    assert.equal(near(null, { structure: Structure.Lvot, lineStructures: [] } as unknown as SimOutput['gate']), 'TD 417 ms');
+    assert.equal(near(null, { structure: Structure.LvCavity, lineStructures: [] } as unknown as SimOutput['gate']), tooHigh);
 
     const span = computeLivePreview(
       'auto-vti',

@@ -12,7 +12,9 @@ import {
   computeMModeExcursionCm,
   computeMModeSlopeCmps,
   isPhtMeasurementId,
+  mitralSlope,
   pressureHalfTimeFromDtMs,
+  slopeEndTooHigh,
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
@@ -39,7 +41,7 @@ export function computeLivePreview(
   activeMeasurementId: string | null,
   pending: readonly { x: number; y: number }[],
   cursor: { x: number; y: number } | null,
-  hud: Pick<SimOutput, 'frozen' | 'sector' | 'strip' | 'acquisition'>,
+  hud: Pick<SimOutput, 'frozen' | 'sector' | 'strip' | 'acquisition'> & Partial<Pick<SimOutput, 'gate'>>,
   liveModality: ImagingModality,
 ): LivePreview | null {
   if (!hud.frozen || !cursor || tool === 'none') return null;
@@ -134,7 +136,8 @@ export function computeLivePreview(
     if (pending.length === 1) {
       const a = pending[0]!;
       const dt = computeDecelerationTime(a, cursor, strip);
-      if (!dt) {
+      // an end the click would ignore (too close to the peak) reads as one, not as a DT that is never saved
+      if (!dt || slopeEndTooHigh(a, cursor, strip, mitralSlope(activeMeasurementId, { gate: hud.gate ?? null }, modality))) {
         return {
           shape: 'line',
           points: [a, cursor],

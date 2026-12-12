@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { listCases, loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
-import { expectedFindings, FINDINGS, getFinding } from './impression';
+import { expectedFindings, FINDINGS, getFinding, scoreImpression } from './impression';
 
 /** A label that names a rhythm, or the algorithm of one (ASE 2025 has one for sinus rhythm and one for AF). */
 const NAMES_AF = /\bFA\b|fibrilaci/i;
@@ -17,7 +17,7 @@ describe('structured impression and the rhythm of the case', () => {
     }
   });
 
-  it('expects no finding whose label contradicts the case rhythm, across the 12 cases', () => {
+  it('expects no finding whose label contradicts the case rhythm, across the cases', () => {
     let sinusFillingPressure = 0;
     for (const { id } of listCases()) {
       const t = computeGroundTruth(loadCaseById(id));
@@ -61,5 +61,17 @@ describe('aortic regurgitation is graded like the mitral one', () => {
       ['ar-mild', 'ar-moderate', 'ar-severe'],
     );
     assert.equal(getFinding('ar-present'), undefined);
+  });
+});
+
+describe('mitral valve prolapse', () => {
+  it('expects «Prolapso mitral» in the prolapse case only, so ticking it scores full marks', () => {
+    for (const { id } of listCases()) {
+      const exp = expectedFindings(computeGroundTruth(loadCaseById(id)));
+      assert.equal(exp.includes('mvp'), id === 'mvp-primary-mr', id);
+    }
+    const exp = expectedFindings(computeGroundTruth(loadCaseById('mvp-primary-mr')));
+    assert.equal(scoreImpression(exp, exp).score, 100);
+    assert.deepEqual(scoreImpression(exp, exp).wrong, []);
   });
 });

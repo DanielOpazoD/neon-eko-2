@@ -11,6 +11,7 @@ import { fetchFromAppBase, type AssetFetcher } from '@/simulator/anatomy/roderoA
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
+import { measureFlowPeaks } from '@/simulator/cardiac-cycle/flowPeaks';
 import { dopplerAudioInput, stripClickStrike } from '@/simulator/doppler/audio/dopplerAudioModel';
 import type { ColorField } from '@/simulator/doppler/color/colorDoppler';
 import { buildDopplerPerfFrame, isDopplerModality } from '@/simulator/doppler/dopplerPerf';
@@ -294,7 +295,10 @@ export class SimulatorCore {
     heartLandmarks(this.heart);
     computeHeartPose(this.heart, cycleStateAt(this.tables, 0));
     const native = this.experimental.roderoHeart(anatomy, this.heart, this.tables, this.thorax);
-    return buildFlowParams(this.caseDef, this.heart, this.tables, this.thorax, native?.vh);
+    const flow = buildFlowParams(this.caseDef, this.heart, this.tables, this.thorax, native?.vh);
+    // a breathing (or chained AF) beat: the venous D waves follow its inflow against the nominal beat's peaks
+    if (this.tables !== this.nominalTables) flow.venousReferencePeaks = measureFlowPeaks(this.nominalTables);
+    return flow;
   }
 
   private rememberBeat(): void {

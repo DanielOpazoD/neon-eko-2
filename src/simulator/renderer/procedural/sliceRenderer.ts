@@ -474,6 +474,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
     const steer = steeringGain(Math.fround(Math.sin(theta)), ctx.steerKTx, ctx.steerKRx);
     // the LV myocardium's backscatter over normal, as an amplitude (decision 267)
     const myoIb = Math.pow(10, heart.anatomy.lv.myocardialBackscatterDb / 20);
+    // chronic infarct scar over normal myocardium, in dB at a full scar share (TissueSample.scar)
+    const scarDb = heart.anatomy.lv.scarBackscatterDb;
     const softMitral = softMitralAnnulusShare(heart.anatomy.mitral.calcification);
     const s = this.sample;
     const s2 = this.sample2;
@@ -613,6 +615,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
           }
           sigma *= gMyo;
           if (q.structure !== Structure.RvWall) sigma *= myoIb;
+          // old infarct: the fibrotic, akinetic compact myocardium scatters more (only its reflectivity changes)
+          if (scarDb > 0 && q.segment > 0 && q.scar > 0) sigma *= Math.pow(10, (scarDb * q.scar) / 20);
         } else if (
           inH &&
           (q.structure === Structure.PapillaryMuscle || q.structure === Structure.RvPapillary)

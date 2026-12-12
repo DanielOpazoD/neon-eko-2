@@ -3,8 +3,25 @@ import { viewLabel } from '@/simulator/windows/viewLabels';
 import { captureStudyStillDataUrl } from './exportImage';
 import { examClosed } from './modePolicy';
 import { useHudStore, useSimStore, type StudyCapture } from './store';
+import { MAX_STUDY_CAPTURES } from './store/educationSlice';
+import type { StoreFlash } from './store/uiSlice';
 
-export type StudyCaptureResult = 'saved' | 'duplicate' | 'blocked';
+export type StudyCaptureResult = 'saved' | 'duplicate' | 'full' | 'blocked';
+
+/** How long the store button shows what the last store did. */
+export const STORE_FLASH_MS = 1300;
+let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Show on the store button what a store did, for the button and the K key alike; a blocked store stays silent. */
+function flashStore(result: StoreFlash['result']) {
+  const flash: StoreFlash = { result, at: Date.now(), epoch: useSimStore.getState().sessionEpoch };
+  const hud = useHudStore.getState();
+  hud.setStoreFlash(flash);
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => {
+    if (useHudStore.getState().storeFlash === flash) hud.setStoreFlash(null);
+  }, STORE_FLASH_MS);
+}
 
 /**
  * Format the clinical caption for a stored study still.
@@ -40,12 +57,18 @@ export function isDuplicateStudyCapture(
 /**
  * Store the currently displayed composited ultrasound frame (image + overlays + watermark) into the
  * active session's capture gallery. Returns `'saved'`, `'duplicate'` (identical frozen still already
- * stored), or `'blocked'` (exam closed / canvas unavailable).
+ * stored), `'full'` (MAX_STUDY_CAPTURES reached: nothing is dropped) or `'blocked'` (exam closed / canvas
+ * unavailable), and shows all but the last on the store button.
  */
-export function captureCurrentStudyStill(): StudyCaptureResult {
+export function captureCurrentStudyStill(grab: () => string | null = () => captureStudyStillDataUrl(640)): StudyCaptureResult {
   const st = useSimStore.getState();
   if (examClosed(st)) return 'blocked';
-  const dataUrl = captureStudyStillDataUrl(640);
+  // a full study keeps its first images
+  if (st.captures.length >= MAX_STUDY_CAPTURES) {
+    flashStore('full');
+    return 'full';
+  }
+  const dataUrl = grab();
   if (!dataUrl) return 'blocked';
   const hud = useHudStore.getState().hud;
   const modality = hud?.frozen && hud.acquisition ? hud.acquisition.modality : st.modality;
@@ -57,6 +80,7 @@ export function captureCurrentStudyStill(): StudyCaptureResult {
     frozen: st.frozen,
   };
   if (isDuplicateStudyCapture(st.captures, candidate)) {
+    flashStore('duplicate');
     return 'duplicate';
   }
   st.addCapture({
@@ -70,5 +94,6 @@ export function captureCurrentStudyStill(): StudyCaptureResult {
     frozen: st.frozen,
     createdAt: new Date().toISOString(),
   });
+  flashStore('saved');
   return 'saved';
 }
