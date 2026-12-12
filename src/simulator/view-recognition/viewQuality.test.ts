@@ -10,7 +10,7 @@ import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { dot, sub, v3 } from '@/core/vec3';
 import { heartDirToTorso } from '@/simulator/anatomy/heartModel';
-import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
+import { beamFrameFromPose, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { getViewTarget, VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
 import {
@@ -372,6 +372,61 @@ describe('Pose hints', () => {
           const taught: Record<string, string> = { plax: 'la cadera derecha', 'psax-mv': 'la base', a4c: 'anterior' };
           if (taught[view.id] && key === '↑') assert.equal(word, taught[view.id], `${id} ${view.id}`);
         }
+      }
+    }
+  });
+});
+
+describe('Pose hint gate', () => {
+  const CASES = ['normal-excellent-window', 'hocm-sam', 'mitral-stenosis-severe'];
+  const isMove = (h: string) => /^(Rota|Abanica|Rockea|Desliza)/.test(h);
+  it('keeps hinting until the plane is within 5°, with a tilt that undoes the offset', () => {
+    // at 8° the tutor went quiet on planes that still lost their landmarks (PSAX-PM tilted 7° lost both papillaries)
+    for (const id of CASES) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const view of VIEW_TARGETS) {
+        const preset = canonicalControl(view, heart, thorax);
+        for (const off of [6, -6]) {
+          const c = nudgedControl(preset, off, 0);
+          const tilt = poseHints(view, heart, thorax, c, 6, 0, 0).find((h) => h.startsWith('Abanica el haz'));
+          const [, key] = /\(Alt\+(↑|↓)\)/.exec(tilt ?? '') ?? [];
+          assert.equal(key, off > 0 ? '↓' : '↑', `${id} ${view.id} ${off}: ${tilt}`);
+          assert.deepEqual(poseHints(view, heart, thorax, c, 4.9, 0, 0), [], `${id} ${view.id} ${off}`);
+        }
+      }
+    }
+  });
+
+  it('stays silent at the app’s own poses: the steered A4C, the tilted A5C and the LA-focused planes', () => {
+    for (const id of CASES) {
+      const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+      const core = new SimulatorCore(loadCaseById(id), input);
+      try {
+        core.step(0.02);
+        const aim = (viewId: string, focus?: 'la') => {
+          const res = core.request({ kind: 'canonicalControl', viewId, ...(focus ? { focus } : {}) });
+          assert.ok(res?.kind === 'canonicalControl');
+          return res.control;
+        };
+        const hold = (probe: typeof input.probe, sessionEpoch = 0) => {
+          core.setInput({ ...input, probe, sessionEpoch });
+          for (let i = 0; i < 6; i++) core.step(0.033);
+          return core.lastView!;
+        };
+        // the A4C overview turns the sector 6° in plane (1.1 cm off); the A5C preset stops 4.25° short of the outflow
+        assert.deepEqual(hold(steerSectorInPlane(aim('a4c'), -6)).hints.filter(isMove), [], `${id} A4C`);
+        assert.deepEqual(hold(nudgedControl(aim('a5c'), -4.25, 0)).hints.filter(isMove), [], `${id} A5C`);
+        // the LA-focused planes lie off the view's reference on purpose (A2C 6-8°, A4C up to 5°)
+        for (const viewId of ['a4c', 'a2c']) {
+          const v = hold(aim(viewId, 'la'));
+          assert.equal(v.bestViewId, viewId, id);
+          assert.deepEqual(v.hints.filter(isMove), [], `${id} LA-focused ${viewId}: plane ${v.planeAngleDeg}`);
+        }
+        // only the aim the app set is held: in a new session the same A2C plane is hinted back to the view's reference
+        const a2c = aim('a2c', 'la');
+        assert.ok(hold(a2c, 1).hints.some(isMove), `${id}: the LA-focused A2C in a new session`);
+      } finally {
+        core.dispose();
       }
     }
   });

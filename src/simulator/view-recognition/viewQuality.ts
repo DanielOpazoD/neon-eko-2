@@ -322,6 +322,12 @@ export interface AnalyzeInput {
    * manipulation hint: the target's own window hint says where to go. Scores and recognition do not change.
    */
   hintViewId?: string | null;
+  /**
+   * A view whose LA-focused plane the probe holds, as the router aimed it for the one-click LA volume
+   * (`focusLeftAtrium`). That plane lies off the view's reference on purpose (A2C 6-8°, A4C up to 5° over the 10 cases),
+   * so its manipulation hints are left out, unless the learner is guided to another view. The score does not change.
+   */
+  heldAimViewId?: string;
 }
 
 export function analyzeView(input: AnalyzeInput): ViewAnalysis {
@@ -677,7 +683,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     : best;
   const guidedView = guided && VIEW_TARGETS.find((v) => v.id === guided.id);
   const g = guided?.analysis;
-  if (g && guidedView) {
+  const holdsAim =
+    input.heldAimViewId !== undefined && (!input.hintViewId || input.hintViewId === input.heldAimViewId);
+  if (g && guidedView && !holdsAim) {
     hints.push(
       ...poseHints(
         guidedView,
@@ -833,7 +841,11 @@ export function poseHints(
   canon = canonicalBeam(view, heart, thorax),
 ): string[] {
   const hints: string[] = [];
-  if (planeAngleDeg < 8 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
+  // Silent once the plane is within 5°. At 8° the tutor went quiet on poses that still lost their landmarks (PSAX-PM
+  // tilted 7° loses both papillary muscles, 52): over 10 cases × 9 views at ±6-7° of tilt or rotation, the hint this
+  // gate adds took the median score from 74 to 88 (439 of 449 poses better, 2 worse). The presets stay silent: the A5C
+  // one is tilted 4.25° and the A4C overview steered 6° in plane, 1.11 cm off, inside the other two gates.
+  if (planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
   const base = poseError(view, heart, thorax, c, canon);
   // a slide up or down changes the intercostal space only between the ribs
   const space = view.window === 'parasternal' || view.window === 'apical' ? ' (otro espacio intercostal)' : '';

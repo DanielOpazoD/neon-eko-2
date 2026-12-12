@@ -59,6 +59,7 @@ import {
   type ScenePhysics,
 } from '@/simulator/renderer/types';
 import { analyzeView, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
+import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { constrainAcquisition } from './acquisitionInput';
 import { artifactOverridesKey, patientKey, probeKey } from './acquisitionKeys';
 import { buildChainedBeatTables, computePhaseMarks } from './beatChaining';
@@ -187,6 +188,12 @@ export class SimulatorCore {
    * from 88 to 65.
    */
   private rvFocusedPreset: { control: ProbeControl; patientKey: string } | null = null;
+  /**
+   * The LA-focused planes the router last aimed for the one-click LA volume (`focus: 'la'`), by view, with the patient
+   * state they were aimed in: while the probe holds one, the view's manipulation hints do not turn it away
+   * (`AnalyzeInput.heldAimViewId`). This session only, as the RV-focused preset.
+   */
+  private laFocusedAims = new Map<string, { control: ProbeControl; patientKey: string }>();
   private lastOutputBeam: BeamFrame | null = null;
   private lastSector: (SectorMapping & { x: number; y: number }) | null = null;
   private lastStrip: StripInfo | null = null;
@@ -385,6 +392,7 @@ export class SimulatorCore {
       this.cine.clear();
       // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
       this.rvFocusedPreset = null;
+      this.laFocusedAims.clear();
     }
     if (newSession || (!input.frozen && input.modality !== this.acquisitionModality)) {
       this.strips.reset();
@@ -834,6 +842,7 @@ export class SimulatorCore {
           windowAttenuation: scene.physics.windowAttenuation,
           presetReference: this.presetReference(),
           hintViewId: inp.hintViewId,
+          heldAimViewId: this.heldAimViewId(inp.probe),
         }),
         // the next frames carry this analysis too, possibly at other poses: the score is this pose's
         probe: { ...inp.probe },
@@ -975,10 +984,19 @@ export class SimulatorCore {
       : undefined;
   }
 
+  /** The view whose LA-focused aim the probe holds, as the app set it (`laFocusedAims`). */
+  private heldAimViewId(probe: ProbeControl): string | undefined {
+    for (const [viewId, aim] of this.laFocusedAims)
+      if (aim.patientKey === this.patientKey && sameCineProbePosition(probe, aim.control, true)) return viewId;
+    return undefined;
+  }
+
   /** Answer an on-demand request (auto-trace, canonical control, or the model at a point of the image). */
   request(req: SimRequest): SimResponse | null {
     if (req.kind === 'gpuContext') return this.forceGpuContext(req.action);
     const res = this.route(req);
+    if (req.kind === 'canonicalControl' && req.focus === 'la' && res?.kind === 'canonicalControl')
+      this.laFocusedAims.set(req.viewId, { control: res.control, patientKey: this.patientKey });
     // the right-atrial focus («ra») is a measurement's plane, not the view's preset
     if (req.kind === 'canonicalControl' && req.viewId === 'rv-focused' && req.focus !== 'ra' &&
         res?.kind === 'canonicalControl' && !this.flow.anatomy) {
