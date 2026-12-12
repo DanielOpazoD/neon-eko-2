@@ -79,12 +79,23 @@ export const useSegmentOrientation = create<{
 }));
 
 /** HUD (per-frame light state) lives in its own store so the console does not re-render per frame. */
-export const useHudStore = create<{ hud: SimOutput | null; setHud: (h: SimOutput | null) => void }>(
-  (set) => ({
-    hud: null,
-    setHud: (h) => set({ hud: h }),
-  }),
-);
+/** What the last «Guardar imagen» did, button or K alike: the store button shows it briefly (`flashStore`). */
+export interface StoreFlash {
+  result: 'saved' | 'duplicate';
+  at: number;
+}
+
+export const useHudStore = create<{
+  hud: SimOutput | null;
+  setHud: (h: SimOutput | null) => void;
+  storeFlash: StoreFlash | null;
+  setStoreFlash: (f: StoreFlash | null) => void;
+}>((set) => ({
+  hud: null,
+  setHud: (h) => set({ hud: h }),
+  storeFlash: null,
+  setStoreFlash: (f) => set({ storeFlash: f }),
+}));
 
 function devModeQueryParam(): boolean {
   if (typeof window === 'undefined') return false;
