@@ -10,7 +10,7 @@ import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { dot, sub, v3 } from '@/core/vec3';
 import { heartDirToTorso } from '@/simulator/anatomy/heartModel';
-import { beamFrameFromPose, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
+import { beamFrameFromPose, manipulateProbe, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { getViewTarget, VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
 import {
@@ -334,6 +334,41 @@ describe('Pose hints', () => {
     }
     // both kinds were suggested: 4 slides between the ribs, 5 subcostal and suprasternal
     assert.ok(between >= 4 && elsewhere >= 4, `${between} / ${elsewhere}`);
+  });
+
+  it('a slide toward the patient’s right names the sternum only between the ribs', () => {
+    // below the xiphoid the sternum is cranial and at the notch caudal: «hacia el esternón» sent the learner up or down
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
+    for (const viewId of ['plax', 'a4c', 'subcostal-4c', 'subcostal-ivc', 'suprasternal-arch']) {
+      const view = getViewTarget(viewId);
+      const preset = canonicalControl(view, heart, thorax);
+      const hints = poseHints(view, heart, thorax, { ...preset, u: preset.u + 2 }, 12, 12, 2);
+      const slide = hints.find((h) => /^Desliza [\d.]+ cm hacia (el esternón|la derecha del paciente)\.$/.test(h));
+      const betweenRibs = view.window === 'parasternal' || view.window === 'apical';
+      assert.ok(slide?.endsWith(betweenRibs ? 'hacia el esternón.' : 'hacia la derecha del paciente.'), `${viewId}: ${hints}`);
+    }
+  });
+
+  it('a rotate or rock hint carries the key that makes that move', () => {
+    // E turns +3° (clockwise), Q −3°; Alt+→ rocks +3° (toward the marker), Alt+← −3°
+    let rocks = 0;
+    for (const id of ['normal-excellent-window', 'hocm-sam', 'mitral-stenosis-severe']) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const view of VIEW_TARGETS) {
+        const preset = canonicalControl(view, heart, thorax);
+        for (const off of [12, -12]) {
+          const turned = poseHints(view, heart, thorax, nudgedControl(preset, 0, off), 12, 12, 0);
+          const rot = turned.find((h) => h.startsWith('Rota '));
+          assert.equal(rot, `Rota 10° en sentido ${off > 0 ? 'antihorario (Q)' : 'horario (E)'}.`, `${id} ${view.id} ${off}: ${turned}`);
+          const rocked = manipulateProbe(preset, { ...preset, rockDeg: preset.rockDeg + off });
+          for (const h of poseHints(view, heart, thorax, rocked, 12, 12, 2).filter((x) => x.startsWith('Rockea '))) {
+            rocks++;
+            assert.match(h, /^Rockea \d+° (hacia el lado del marcador \(Alt\+→\)|en contra del marcador \(Alt\+←\))\.$/, h);
+          }
+        }
+      }
+    }
+    assert.ok(rocks > 0, 'no rock hint was suggested');
   });
 
   it('a tilt hint names where the beam sweeps, as each view is taught, with its key, and never the marker', () => {

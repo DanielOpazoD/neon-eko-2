@@ -869,15 +869,19 @@ export function poseHints(
   // one is tilted 4.25° and the A4C overview steered 6° in plane, 1.11 cm off, inside the other two gates.
   if (planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
   const base = poseError(view, heart, thorax, c, canon);
-  // a slide up or down changes the intercostal space only between the ribs
-  const space = view.window === 'parasternal' || view.window === 'apical' ? ' (otro espacio intercostal)' : '';
+  // A slide up or down changes the intercostal space only between the ribs, and only there is the sternum to the
+  // patient's right: below the xiphoid it is cranial and at the notch caudal («hacia el esternón» in 100 of 540 poses
+  // around the subcostal and suprasternal presets over 10 cases)
+  const betweenRibs = view.window === 'parasternal' || view.window === 'apical';
+  const space = betweenRibs ? ' (otro espacio intercostal)' : '';
   const moves: {
     label: (d: number) => string;
     apply: (d: number) => ProbeControl;
     step: number;
   }[] = [
     {
-      label: (d) => `Rota ${Math.abs(d)}° en sentido ${d > 0 ? 'horario' : 'antihorario'}`,
+      // with its key, as the tilt (Q/E turn −/+, Alt+←/→ rock −/+)
+      label: (d) => `Rota ${Math.abs(d)}° en sentido ${d > 0 ? 'horario (E)' : 'antihorario (Q)'}`,
       apply: (d) => nudgedControl(c, 0, d),
       step: 10,
     },
@@ -889,13 +893,13 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Rockea ${Math.abs(d)}° ${d > 0 ? 'hacia el lado del marcador' : 'en contra del marcador'}`,
+        `Rockea ${Math.abs(d)}° ${d > 0 ? 'hacia el lado del marcador (Alt+→)' : 'en contra del marcador (Alt+←)'}`,
       apply: (d) => manipulateProbe(c, { ...c, rockDeg: Math.max(-60, Math.min(60, c.rockDeg + d)) }),
       step: 8,
     },
     {
       label: (d) =>
-        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la izquierda del paciente' : 'hacia el esternón'}`,
+        `Desliza ${Math.abs(d).toFixed(1)} cm hacia ${d > 0 ? 'la izquierda del paciente' : betweenRibs ? 'el esternón' : 'la derecha del paciente'}`,
       apply: (d) => ({ ...c, u: c.u + d }),
       step: 1,
     },
