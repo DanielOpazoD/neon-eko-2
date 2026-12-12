@@ -249,11 +249,17 @@ export function aliasVelocity(vMps: number, nyquistMps: number, baselineShiftMps
   return lo + x;
 }
 
-/** Effective Color PISA aliasing velocity (m/s) toward the shifted baseline edge: |v_N| − |baselineShift|. */
+/**
+ * Color PISA aliasing velocity (m/s) of mitral regurgitant convergence. That flow runs away from the probe in every
+ * PISA view (A4C/A3C/A2C/PLAX), so it aliases at the lower colour edge −N + shift, or with invert (applied before
+ * aliasing) at the upper edge N + shift. A baseline shifted away from the jet raises v_a: N 0.62 m/s, shift −0.22
+ * aliases at 0.84 m/s, not 0.40, which halved the ERO.
+ */
 export function colorPisaAliasingVelocityMps(
-  color: { scaleMps: number; baselineShiftMps: number },
+  color: { scaleMps: number; baselineShiftMps: number; invert?: boolean },
 ): number {
-  return Math.max(0.05, color.scaleMps - Math.abs(color.baselineShiftMps));
+  const shift = color.invert ? -color.baselineShiftMps : color.baselineShiftMps;
+  return Math.max(0.05, color.scaleMps - shift);
 }
 
 /**

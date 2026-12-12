@@ -205,6 +205,13 @@ export function autoMeasureMitralInflow(
         minAfterE = v;
         minAfterEIdx = i;
       }
+      // When A starts before E has decayed, the fused A forms a plateau that neither exit below catches. The slope
+      // then ends at A onset and is extrapolated to baseline (ASE). HFrEF at 88 bpm: E is still at 50 % at A onset;
+      // fitting through the plateau read DT 189–218 ms, this reads 132–165 ms (truth 140).
+      if (hasExpectedA && ph >= phaseMarks.aStart && i > eIdx + 3) {
+        descEnd = i - 1;
+        break;
+      }
       if (v <= 0.15 * eAbs) {
         descEnd = i;
         break;
