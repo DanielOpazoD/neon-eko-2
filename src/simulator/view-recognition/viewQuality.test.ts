@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeDifficultWindowTestCase } from '@/cases/testFixtures';
 import { baseInput } from '@/simulator/core/baseInput';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
@@ -410,6 +410,41 @@ describe('Pose hints', () => {
       }
     }
   });
+
+  it('guided from the PLAX to a short axis, a tilt names no base or apex that the sweep does not reach', () => {
+    // at the PLAX pose 0.00-0.01 of the tilt sweep lies on the LV axis: the same key read «hacia el ápex» in 9 cases and
+    // «hacia la base» in 1, under the static «abanica hacia la base»
+    let tilts = 0;
+    for (const { id } of CASE_INPUTS) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+      for (const viewId of ['psax-av', 'psax-mv', 'psax-pm']) {
+        const hint = poseHints(getViewTarget(viewId), heart, thorax, plax, 30, 0, 0).find((h) =>
+          h.startsWith('Abanica el haz'),
+        );
+        if (!hint) continue;
+        tilts++;
+        assert.doesNotMatch(hint, /el ápex|la base/, `${id} ${viewId}`);
+        const [, deg, word, key] = /^Abanica el haz (\d+)° hacia (.+) \(Alt\+(↑|↓)\)\.$/.exec(hint) ?? [];
+        assert.ok(deg && word && key, hint);
+        const d = Number(deg) * (key === '↑' ? 1 : -1);
+        const from = beamFrameFromPose(poseFromControl(thorax, plax)).forward;
+        const s = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(plax, d, 0))).forward, from);
+        // the word is the sign of the sweep along an axis that carries more than half of it
+        const words: [number, string, string][] = [
+          [dot(s, v3(-Math.SQRT1_2, -Math.SQRT1_2, 0)), 'la cadera derecha', 'el hombro izquierdo'],
+          [s.x, 'la izquierda del paciente', 'la derecha del paciente'],
+          [s.y, 'la cabeza', 'los pies'],
+          [s.z, 'anterior', 'posterior'],
+        ];
+        const match = words.find(([, plus, minus]) => word === plus || word === minus);
+        assert.ok(match, hint);
+        assert.ok(Math.abs(match[0]) / Math.hypot(s.x, s.y, s.z) > 0.5, `${id} ${viewId}: ${hint}`);
+        assert.equal(word, match[0] > 0 ? match[1] : match[2], `${id} ${viewId}: ${hint}`);
+      }
+    }
+    assert.ok(tilts >= 5, `only ${tilts} tilt hints`);
+  });
 });
 
 describe('Pose hint gate', () => {
@@ -484,6 +519,54 @@ describe('Pose hint gate', () => {
       } finally {
         core.dispose();
       }
+    }
+  });
+});
+
+describe('Missing-landmarks hint', () => {
+  it('stays off at the presets and names what is missing once the landmarks cost the view', () => {
+    // at the presets it named optional landmarks off the plane (the tricuspid valve in PSAX-AV and SC4C, the RV and MV in
+    // A5C) or required ones lost to the beat, under a ring of 85-97: it now needs the «Por qué» threshold, landmarks < 0.6
+    const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
+    const missingHint = (h: string) => h.startsWith('Faltan referencias');
+    try {
+      const run = (viewId: string, tilt: number) => {
+        const view = getViewTarget(viewId);
+        const patient = viewId.startsWith('subcostal') ? { ...REST_PATIENT, position: 'subcostal-supine' as const } : REST_PATIENT;
+        core.setInput({ ...input, patient });
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.ok(res?.kind === 'canonicalControl');
+        const [lo, hi] = view.recommendedDepthRangeCm;
+        const settings = { ...input.settings, depthCm: Math.round((lo + hi) / 2) };
+        core.setInput({ ...input, patient, settings, probe: nudgedControl(res.control, tilt, 0), hintViewId: viewId });
+        const seen: { hint: boolean; landmarks: number; best: string | null }[] = [];
+        let last = core.lastView;
+        for (let i = 0; i < 36; i++) {
+          core.step(0.033);
+          const a = core.lastView!;
+          if (a === last || i < 8) {
+            last = a;
+            continue;
+          }
+          last = a;
+          seen.push({ hint: a.hints.some(missingHint), landmarks: a.components.landmarks, best: a.bestViewId });
+        }
+        return seen;
+      };
+      // one beat at each preset
+      for (const viewId of ['plax', 'psax-av', 'a5c', 'subcostal-4c']) {
+        const seen = run(viewId, 0);
+        assert.ok(seen.length >= 4, viewId);
+        assert.ok(!seen.some((s) => s.hint), `${viewId}: ${JSON.stringify(seen)}`);
+      }
+      // PSAX-PM tilted 8° toward the apex loses the papillary muscles: the hint names them
+      const off = run('psax-pm', -8);
+      assert.ok(off.some((s) => s.hint), JSON.stringify(off));
+      for (const s of off.filter((q) => q.hint && q.best === 'psax-pm')) assert.ok(s.landmarks < 0.6, JSON.stringify(s));
+    } finally {
+      core.dispose();
     }
   });
 });

@@ -712,6 +712,18 @@ export function canonicalControl(
       return { ...control, grip: gripAt(control) };
     });
   }
+  if (view.id === 'a2c') {
+    // Where lung or ribs close the window on the LV axis (left lateral in inspiration, every supine state), the A4C is
+    // aimed at its target from off the axis, and 64° about its central ray swept the plane 0.9-2.7 cm off the apex and
+    // 1.5-1.9 cm off the mitral centre: the two-chamber preset, the view's own reference, scored 31-60 in nine cases of
+    // ten in inspiration. Turned about the axis from the same window (a swing of the beam, as a sonographer corrects it),
+    // 68-97. The probe stays on the window; in supine the A4C's cleared skin point can lie up to 1.5 cm from it.
+    const w = apicalSkinPoint(heart, thorax);
+    if (!w.onAxis) {
+      const control = apicalAxisControl(view, heart, thorax, { u: w.u, v: w.v });
+      return { ...control, grip: gripAt(control) };
+    }
+  }
   if (view.id === 'a2c' || view.id === 'a5c') {
     const apical = canonicalControl(getViewTarget('a4c'), heart, thorax);
     return turnFromApicalFour(view.id, apical);
