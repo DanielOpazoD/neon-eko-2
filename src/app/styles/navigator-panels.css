@@ -337,6 +337,17 @@
 .guidance .target {
   margin-top: 5px;
 }
+.guidance .task-done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--ok);
+  font-weight: 600;
+}
+.guidance .task-done button {
+  padding: 2px 8px;
+}
 .guidance .hints {
   margin-top: 8px;
 }

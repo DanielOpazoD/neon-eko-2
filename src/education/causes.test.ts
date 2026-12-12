@@ -495,3 +495,45 @@ describe('Shadow causes that fit the window: ribs only between the ribs', () => 
     }
   });
 });
+
+describe('Poor probe contact: named in place of the shadow and the dark myocardium it causes', () => {
+  it('replaces the shadow and the under-gain causes, and leaves an overgain to the gain', () => {
+    const light: ViewAnalysis = { ...gainFailing({ overgain: false, darkMyocardium: true }), shadowFraction: 0.4, poorContact: true };
+    const codes = explainAnalysis(light, settings()).map((c) => c.code);
+    assert.ok(codes.includes('poor-contact'), codes.join());
+    assert.ok(!codes.includes('shadowing') && !codes.includes('under-gain'), codes.join());
+    const bright = explainAnalysis({ ...light, overgain: true, darkMyocardium: false }, settings()).map((c) => c.code);
+    assert.ok(bright.includes('poor-contact') && bright.includes('over-gain'), bright.join());
+    // saved reports carry no flag: their causes read as before
+    const { poorContact: _, ...saved } = light;
+    assert.deepEqual(explainAnalysis(saved, settings()).map((c) => c.code), ['shadowing', 'under-gain']);
+  });
+
+  it('in the simulator, the A4C preset pressed lightly is told to press (W), not to move off a rib or raise the gain', () => {
+    // at pressure 0.15 (four presses of S) every line couples at 43 %: the hint said rib or lung and «Sube la ganancia»
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+      assert.ok(res?.kind === 'canonicalControl');
+      const at = (pressure: number) => {
+        core.setInput({ ...inp, probe: { ...res.control, pressure } });
+        for (let i = 0; i < 11; i++) core.step(0.033);
+        const v = core.lastView!;
+        return { v, causes: explainAnalysis(v, inp.settings).map((c) => c.code) };
+      };
+      const light = at(0.15);
+      assert.equal(light.v.poorContact, true);
+      assert.equal(light.v.hints[0], 'Poco contacto: apoya la sonda con más presión (W).');
+      assert.ok(!light.v.hints.some((h) => /costilla|ganancia/.test(h)), light.v.hints.join(' / '));
+      assert.ok(light.causes.includes('poor-contact') && !light.causes.includes('shadowing'), light.causes.join());
+      const usual = at(0.55);
+      assert.equal(usual.v.poorContact, undefined);
+      assert.ok(!usual.v.hints.some((h) => /contacto/.test(h)), usual.v.hints.join(' / '));
+      assert.ok(!usual.causes.includes('poor-contact'));
+    } finally {
+      core.dispose();
+    }
+  });
+});

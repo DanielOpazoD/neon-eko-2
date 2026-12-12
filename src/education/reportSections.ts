@@ -27,7 +27,7 @@ export function esDecimal(text: string): string {
  * Sub-centimetre or squared diameters keep two decimals: a vena contracta or a PISA radius rounded to the millimetre
  * can cross a grading threshold, and the LVOT diameter is squared into the area the report prints next to it.
  */
-const FINE_LINEAR_IDS = new Set(['lvot-diameter', 'mr-vena-contracta', 'mr-pisa-radius']);
+const FINE_LINEAR_IDS = new Set(['lvot-diameter', 'mr-vena-contracta', 'ar-vena-contracta', 'mr-pisa-radius']);
 
 /** The precision family of each unit (an integral in cm is a VTI, below). */
 const UNIT_FAMILY: Record<string, string> = {
@@ -298,7 +298,10 @@ function supportingValue(
     return named('AVA', quantity(by('ava-continuity'))) ?? named('Vmáx', measured('av-vmax'));
   if (id === 'mr-mild' || id === 'mr-moderate' || id === 'mr-severe')
     return named('FR', quantity(by('mr-rf'))) ?? named('ORE', quantity(by('mr-eroa-pisa')));
-  if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe') return named('PHT', measured('ar-pht'));
+  // the colour sign ASE 2017 reads first, then the load-dependent PHT; the grade itself rests on the model's orifice,
+  // volume and fraction, never on a VC, which is that orifice again (valveGrading.ts)
+  if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe')
+    return named('VC', measured('ar-vena-contracta')) ?? named('PHT', measured('ar-pht'));
   if (id === 'ms-present') return named('AVM', quantity(by('mva-pht')));
   return null;
 }

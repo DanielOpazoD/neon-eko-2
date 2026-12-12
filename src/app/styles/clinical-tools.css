@@ -117,12 +117,12 @@
   color: var(--warn);
 }
 
-/* guided 4-step «Estudio rápido» clinical progress strip */
+/* guided 5-step «Estudio rápido» clinical progress strip */
 .quick-study-strip {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 6px 8px;
+  padding: 6px;
   border-radius: var(--r-md);
   background: var(--card);
   border: 1px solid var(--border-soft);
@@ -146,15 +146,20 @@
 }
 .quick-study-pills {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
 }
+/*
+ * Five pills in the 252 px console (≤1200 px), inside the «Automedición» card, keep 29-31 px of text each with this padding
+ * and gap (0-11 px scrollbar): the widest label, «PLAX», is 27.9 px in Inter 600 at 10.5 px; «✓ PLAX» is 38.6 px, so a
+ * done pill is shown by its colour alone. With 4 px padding and gaps «PLAX» had 24-26 px and was clipped.
+ */
 .qs-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  padding: 3px 4px;
+  padding: 3px 2px;
   border-radius: var(--r-xs);
   border: 1px solid var(--border);
   background: var(--panel-2);

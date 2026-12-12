@@ -41,6 +41,7 @@ export interface GateContext {
 export interface MeasurementContext {
   lvotPwSamSite?: 'proximal' | 'accelerating';
   mitralNeckPlacement?: 'ok' | 'unseen' | 'site' | 'angle';
+  aorticNeckPlacement?: 'ok' | 'unseen' | 'site' | 'angle';
   verifiedTrEnvelope?: boolean;
   verifiedMitralEnvelope?: boolean;
   verifiedLvotEnvelope?: boolean;
@@ -275,13 +276,19 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
           else add('edges', 'ok', 'Extremos sobre los bordes endocárdicos.');
         }
       } else if (pl.segment === 'jet') {
-        if (spec.id === 'mr-vena-contracta' && ctx.mitralNeckPlacement !== 'ok') {
+        const aortic = spec.id === 'ar-vena-contracta';
+        const neck = aortic ? ctx.aorticNeckPlacement : spec.id === 'mr-vena-contracta' ? ctx.mitralNeckPlacement : 'ok';
+        if (neck !== 'ok') {
           const msg =
-            ctx.mitralNeckPlacement === 'angle'
+            neck === 'angle'
               ? 'Orienta el cáliper perpendicular al chorro en su cuello.'
-              : ctx.mitralNeckPlacement === 'site'
-                ? 'Sitúa el cáliper inmediatamente después de la coaptación, en el cuello del chorro.'
-                : 'Congela un cuadro sistólico con color visible en el cuello de la insuficiencia mitral.';
+              : neck === 'site'
+                ? aortic
+                  ? 'Sitúa el cáliper justo bajo la válvula aórtica, en el cuello del chorro.'
+                  : 'Sitúa el cáliper inmediatamente después de la coaptación, en el cuello del chorro.'
+                : aortic
+                  ? 'Congela un cuadro diastólico con color visible en el cuello de la insuficiencia aórtica.'
+                  : 'Congela un cuadro sistólico con color visible en el cuello de la insuficiencia mitral.';
           add('placement', 'invalid', msg);
         } else if (inTarget < 0.5)
           add(

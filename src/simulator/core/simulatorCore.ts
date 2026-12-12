@@ -59,6 +59,7 @@ import {
   type ScenePhysics,
 } from '@/simulator/renderer/types';
 import { analyzeView, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
+import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { constrainAcquisition } from './acquisitionInput';
 import { artifactOverridesKey, patientKey, probeKey } from './acquisitionKeys';
 import { buildChainedBeatTables, computePhaseMarks } from './beatChaining';
@@ -187,6 +188,13 @@ export class SimulatorCore {
    * from 88 to 65.
    */
   private rvFocusedPreset: { control: ProbeControl; patientKey: string } | null = null;
+  /**
+   * The planes the router last aimed for a one-click chamber measurement, by view, with the patient state they were
+   * aimed in: the LA-focused A4C/A2C of the LA volume (`focus: 'la'`) and the RV-focused plane of the RA area
+   * (`focus: 'ra'`, 7.2° off the view's preset plane in inferior RWMA and PH). While the probe holds one, the view's
+   * manipulation hints do not turn it away (`AnalyzeInput.heldAimViewId`). This session only, as the RV-focused preset.
+   */
+  private measurementAims = new Map<string, { control: ProbeControl; patientKey: string }>();
   private lastOutputBeam: BeamFrame | null = null;
   private lastSector: (SectorMapping & { x: number; y: number }) | null = null;
   private lastStrip: StripInfo | null = null;
@@ -385,6 +393,7 @@ export class SimulatorCore {
       this.cine.clear();
       // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
       this.rvFocusedPreset = null;
+      this.measurementAims.clear();
     }
     if (newSession || (!input.frozen && input.modality !== this.acquisitionModality)) {
       this.strips.reset();
@@ -739,8 +748,12 @@ export class SimulatorCore {
       && distance(previous.beam.origin, beam.origin) <= PERSISTENCE_JUMP_CM
       && dot(previous.beam.forward, beam.forward) >= PERSISTENCE_JUMP_COS
       && dot(previous.beam.lateral, beam.lateral) >= PERSISTENCE_JUMP_COS;
+    // The setting weighs the history per acquired frame, not per formed one: at the 27.3 Hz high-tier cadence the history
+    // lasted 35 ms instead of the scanner's 14 (68.6 Hz), and leaflets left +14 grey afterimages in the cavity (now +3).
+    const acquiredIntervalS =
+      this.lastAcquisitionFps > 0 ? 1 / this.lastAcquisitionFps : this.frameIntervalS;
     this.lastPersistence = historyFits
-      ? persistenceOverTime(inp.settings.persistence, elapsed, this.frameIntervalS)
+      ? persistenceOverTime(inp.settings.persistence, elapsed, acquiredIntervalS)
       : 0;
     const settings = { ...inp.settings, persistence: this.lastPersistence };
     const moved = this.prevBeam ? AtlasBackend.poseDistance(this.prevBeam, beam) : Infinity;
@@ -833,6 +846,8 @@ export class SimulatorCore {
           heartPose: scene.heartPose,
           windowAttenuation: scene.physics.windowAttenuation,
           presetReference: this.presetReference(),
+          hintViewId: inp.hintViewId,
+          heldAimViewId: this.heldAimViewId(inp.probe),
         }),
         // the next frames carry this analysis too, possibly at other poses: the score is this pose's
         probe: { ...inp.probe },
@@ -974,10 +989,19 @@ export class SimulatorCore {
       : undefined;
   }
 
+  /** The view whose measurement aim the probe holds, as the app set it (`measurementAims`). */
+  private heldAimViewId(probe: ProbeControl): string | undefined {
+    for (const [viewId, aim] of this.measurementAims)
+      if (aim.patientKey === this.patientKey && sameCineProbePosition(probe, aim.control, true)) return viewId;
+    return undefined;
+  }
+
   /** Answer an on-demand request (auto-trace, canonical control, or the model at a point of the image). */
   request(req: SimRequest): SimResponse | null {
     if (req.kind === 'gpuContext') return this.forceGpuContext(req.action);
     const res = this.route(req);
+    if (req.kind === 'canonicalControl' && (req.focus === 'la' || req.focus === 'ra') && res?.kind === 'canonicalControl')
+      this.measurementAims.set(req.viewId, { control: res.control, patientKey: this.patientKey });
     // the right-atrial focus («ra») is a measurement's plane, not the view's preset
     if (req.kind === 'canonicalControl' && req.viewId === 'rv-focused' && req.focus !== 'ra' &&
         res?.kind === 'canonicalControl' && !this.flow.anatomy) {

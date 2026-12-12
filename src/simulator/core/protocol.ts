@@ -108,6 +108,11 @@ export interface SimInput {
    * cadence while the learner read the report or the curriculum, and kept the Doppler audio going.
    */
   paused?: boolean;
+  /**
+   * The view the manipulation hints lead to: the target view of guided mode, null elsewhere. Absent or null, they refine
+   * the view the image is recognised as.
+   */
+  hintViewId?: string | null;
 }
 
 /** Acquisition controls and model versions that produced one image, independent of pending console changes. */
@@ -166,6 +171,11 @@ export interface StripInfo {
   /** True when PW strip is actively running in High-PRF mode (range-ambiguity ghost gates present). */
   hprfActive?: boolean;
   /**
+   * Spectral: strip time from which the columns are at the cursor and gate in effect, when the strip kept columns acquired
+   * before the last move. Those stay on screen, as on a console, but are not measured: their gate is not the one judged.
+   */
+  positionSinceS?: number;
+  /**
    * The strip is written as a sweep (decision 231): `headColumn` is the column the next sample goes into, where the
    * sweep marker stands, of `columns`; the newest written column is the one before it. 0 without a strip.
    */
@@ -198,6 +208,7 @@ export interface GateInfo {
 export interface SimOutput {
   /** Frozen colour image, in pixels of its displayed sector. */
   mitralNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
+  aorticNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
   /** Present on current acquisitions; optional for saved reports from earlier versions. */
   acquisition?: FrameAcquisition;
   /** Acquisition identity; reviewing cine returns the selected frame, not a new delivery ID. */

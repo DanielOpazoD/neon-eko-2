@@ -143,5 +143,6 @@ export function simInputKey(inp: SimInput): string {
     inp.needStructure === undefined ? 'u' : inp.needStructure ? 1 : 0,
     inp.sessionEpoch ?? 0,
     inp.paused ? 1 : 0,
+    inp.hintViewId ?? '',
   ].join('#');
 }

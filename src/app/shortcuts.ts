@@ -63,7 +63,11 @@ export function frozenArrowStep(
   return e.key === 'ArrowRight' ? n : e.key === 'ArrowLeft' ? -n : null;
 }
 
-/** The acquisition knobs, dead on a frozen image as on a scanner: probe (arrows, Q E W S), depth and gain. */
+/**
+ * The acquisition knobs, dead on a frozen image: probe (arrows, Q E W S), depth and gain. A frozen 2D frame follows the
+ * 2D sliders (gain, range, map, TGC: `FrameCompositor.frozenGrey`), but −/+ step the colour gain in colour, which a
+ * frozen frame keeps, so the keys stay dead rather than change a setting unseen.
+ */
 const FROZEN_DEAD_KEYS = new Set([
   'q', 'Q', 'e', 'E', 'w', 'W', 's', 'S',
   'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',

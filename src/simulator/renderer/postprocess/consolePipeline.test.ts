@@ -11,6 +11,7 @@ import {
   DEPTH_COMPENSATION_DB_PER_CM_MHZ,
   DR_PIVOT_DB,
   dynamicRangeOffsetDb,
+  frozenGreyRemap,
   isCardiacInteriorStructure,
   LOG_KNEE_SPAN,
   LOG_KNEE_START,
@@ -19,11 +20,13 @@ import {
   NO_ARTIFACTS,
   persistenceOverTime,
   REF_DB,
+  remapGrey,
   softKneeCompress,
   tgcAtDepth,
   vividGrayCurve,
 } from './consolePipeline';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { hash3 } from '@/core/random';
 
 function makeFrame(lines = 24, samples = 48, fillAmp = 0.02) {
   const frame = allocPolarFrame({
@@ -435,4 +438,69 @@ test('transmit power lowers the echo against a receiver noise that stays; gain r
   const harmonicFull = run({ harmonics: true });
   const fundamentalLow = run({ powerDb: -6 });
   assert.ok(harmonicFull.echo - harmonicLow.echo > full.echo - fundamentalLow.echo + 3);
+});
+
+test('a frozen frame re-displayed at a new gain, range, grey map or TGC reads as the console run at that setting', () => {
+  // speckle (complex Gaussian summed over 3 lines × 5 samples, then detected) over bands of blood, myocardium and bright
+  // tissue that read 45, 99 and 162 grey, through the default SRI and edge enhancement
+  const frame = makeFrame(48, 160, 0);
+  const { lines, samples } = frame.spec;
+  const n = lines * samples;
+  const re = new Float64Array(n);
+  const im = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const r = Math.sqrt(-Math.log(1 - 0.999 * hash3(i, 1, 7, 11)));
+    const phase = 2 * Math.PI * hash3(i, 2, 7, 11);
+    re[i] = r * Math.cos(phase);
+    im[i] = r * Math.sin(phase);
+  }
+  for (let li = 0; li < lines; li++)
+    for (let si = 0; si < samples; si++) {
+      let x = 0;
+      let y = 0;
+      for (let dl = -1; dl <= 1; dl++)
+        for (let ds = -2; ds <= 2; ds++) {
+          const j = Math.min(lines - 1, Math.max(0, li + dl)) * samples + Math.min(samples - 1, Math.max(0, si + ds));
+          x += re[j]!;
+          y += im[j]!;
+        }
+      const level = li < 16 ? 0.0005 : li < 32 ? 0.005 : 0.03;
+      frame.amplitude[li * samples + si] = (level * Math.hypot(x, y)) / Math.sqrt(15);
+    }
+  const acq: AcquisitionSettings = { ...DEFAULT_ACQUISITION, persistence: 0 };
+  const run = (s: AcquisitionSettings) => {
+    const out = new Uint8ClampedArray(n);
+    applyConsole(frame, s, createConsoleState(3), out);
+    return out;
+  };
+  const stored = run(acq);
+  assert.equal(frozenGreyRemap(acq, { ...acq, tgcDb: [...acq.tgcDb] }, frame.spec), null, 'nothing changed');
+  const patches: Partial<AcquisitionSettings>[] = [
+    { gainDb: acq.gainDb + 12 },
+    { gainDb: acq.gainDb - 12 },
+    { dynamicRangeDb: 50 },
+    { dynamicRangeDb: 90 },
+    { gainDb: acq.gainDb + 4, dynamicRangeDb: 60, grayMap: 'high-contrast' },
+    { tgcDb: [0, 0, 6, 10, 10, 4, 0, -6] },
+  ];
+  for (const patch of patches) {
+    const now = { ...acq, ...patch };
+    const lut = frozenGreyRemap(acq, now, frame.spec);
+    assert.ok(lut);
+    assert.equal(lut.length, patch.tgcDb ? samples * 256 : 256);
+    const shown = new Uint8ClampedArray(n);
+    remapGrey(stored, lut, samples, shown);
+    const direct = run(now);
+    let sum = 0;
+    let off = 0;
+    for (let i = 0; i < n; i++) {
+      const d = Math.abs(shown[i]! - direct[i]!);
+      sum += d;
+      if (d > 3) off++;
+    }
+    const label = JSON.stringify(patch);
+    assert.ok(sum / n < 0.6, `${label}: mean |error| ${(sum / n).toFixed(2)} grey`);
+    // up to 0.65 % here (+12 dB lifts speckle nulls stored as black); ≤ 0.23 % on a core A4C frame
+    assert.ok(off / n < 0.01, `${label}: ${((100 * off) / n).toFixed(2)} % of samples > 3 grey off`);
+  }
 });

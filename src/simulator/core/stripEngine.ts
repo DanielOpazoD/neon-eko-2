@@ -100,6 +100,16 @@ export interface StripCtx {
 }
 
 /**
+ * What the columns of a spectral strip are calibrated in, wherever the cursor and the gate stand: the strip key at a fixed
+ * position plus the effective (depth-limited) scale and baseline. Null for M-mode strips, which restart on any move.
+ */
+function spectralCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration): string | null {
+  if (MODALITIES[inp.modality].strip !== 'spectral') return null;
+  const eff = effectiveSpectralSettings(acquired);
+  return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 })}|${eff.scaleMps}|${eff.baselineShiftMps}`;
+}
+
+/**
  * The strip machinery of the simulator: spectral (PW/CW/TDI) and M-mode/colour-M-mode columns, their displayed
  * image and the gate/auto-trace read-outs over them. Columns are written at their own instants (decision 115);
  * M-mode columns are formed from lines traced per phase bin (decision 84).
@@ -133,6 +143,10 @@ export class StripEngine {
   private acquisitionKey = '';
   /** Calibration belongs to the stored signal, never to pending console input. */
   private acquired: AcquiredStripCalibration | null = null;
+  private calibrationKey: string | null = null;
+  /** Strip time the cursor or gate took its position, when the strip kept columns from an earlier one (`StripInfo`). */
+  private positionSinceS: number | undefined;
+  private positionMovePending = false;
   private displayCols = 0;
   private lineAmp = new Float32Array(0);
   private lineSt = new Uint8Array(0);
@@ -184,6 +198,8 @@ export class StripEngine {
   reset(): void {
     this.acquisitionId++;
     this.headTimeS = undefined;
+    this.positionSinceS = undefined;
+    this.positionMovePending = false;
     this.stripHead = 0;
     this.heardHead = 0;
     this.timeline.reset();
@@ -192,6 +208,29 @@ export class StripEngine {
     this.acquired = null;
     this.spectralRgba = null;
     this.spectralRgbaKey = '';
+    this.spectralCache.reset();
+  }
+
+  /**
+   * Only the cursor or the gate moved, on the same velocity axis: the strip keeps its columns on screen and the sweep goes
+   * on, as a console's does while the sample volume is walked through the LVOT. Each move used to clear it: walking the
+   * gate 2 mm every 0.3 s for 2.4 s left 84 of 480 columns on screen (now 480 at 0.8 m/s). The earlier columns lose their
+   * instants and beats, so beat spans, the auto-trace and the auto-measures read only the new position, and a new
+   * `acquisitionId` drops the measurements and waits taken before the move. A move that changes the depth-limited
+   * Nyquist (the PW gate past 10.1 cm at 1 m/s and 2.5 MHz) restarts the strip, as a console does when its PRF must fall.
+   */
+  private keepHistoryOnMove(sinceS: number): void {
+    this.acquisitionId++;
+    // set to the next column cell once the sweep rate is known (advance): the grid keeps running, so the kept columns
+    // stay where the ECG under the strip puts their instant. Restarting it at each move dropped the unwritten part of
+    // the current cell, and a 1.5 s cursor drag left the history up to 180 ms off its ECG
+    this.positionSinceS = sinceS;
+    this.positionMovePending = true;
+    this.stripSampleTime.fill(0);
+    this.stripBeatIndex.fill(0);
+    this.velocityRanges.fill(0);
+    this.cwOrigins.fill(undefined);
+    this.lastColumn = null;
     this.spectralCache.reset();
   }
 
@@ -292,9 +331,7 @@ export class StripEngine {
     const inp = ctx.input;
     const key = stripAcquisitionKey(inp);
     if (key !== this.acquisitionKey || !this.acquired) {
-      this.reset();
-      this.acquisitionKey = key;
-      this.acquired = {
+      const next: AcquiredStripCalibration = {
         modality: inp.modality,
         spectral: { ...inp.spectral },
         color: { ...inp.color },
@@ -303,6 +340,13 @@ export class StripEngine {
         frequencyMHz: inp.settings.frequencyMHz,
         aliasing: MODALITIES[inp.modality].aliasing,
       };
+      const calibration = spectralCalibrationKey(inp, next);
+      if (this.acquired && this.stripKind === 'spectral' && calibration !== null && calibration === this.calibrationKey)
+        this.keepHistoryOnMove(ctx.timeS - dt);
+      else this.reset();
+      this.acquisitionKey = key;
+      this.acquired = next;
+      this.calibrationKey = calibration;
     }
     const kind: 'spectral' | 'm-mode' = MODALITIES[inp.modality].strip ?? 'spectral';
     const stripWidth = Math.max(64, inp.display.width);
@@ -319,6 +363,8 @@ export class StripEngine {
     if (this.stripKind !== kind || this.stripCols !== stripWidth || needMmodeRealloc) {
       this.acquisitionId++;
       this.headTimeS = undefined;
+      this.positionSinceS = undefined;
+      this.positionMovePending = false;
       this.stripKind = kind;
       this.velocityRanges = new Float32Array(kind === 'spectral' ? 2 * stripWidth : 0);
       this.cwOrigins = inp.modality === 'cw' || inp.modality === 'pw' ? new Array<Float32Array | undefined>(stripWidth) : [];
@@ -344,6 +390,10 @@ export class StripEngine {
       this.spectralRgba = null;
       this.spectralRgbaKey = '';
       this.mmodeSamples = lineSamples;
+    }
+    if (this.positionMovePending) {
+      this.positionMovePending = false;
+      this.positionSinceS = this.timeline.nextCellStartS(cps) ?? this.positionSinceS;
     }
     const times = this.timeline.advance(ctx.timeS, dt, cps);
     if (kind === 'm-mode') {
@@ -843,6 +893,7 @@ export class StripEngine {
         gateDepthCm: acquired.aliasing ? acquired.gateDepthCm : undefined,
         aliasing: acquired.aliasing,
         hprfActive: pulsedTiming?.hprfActive,
+        positionSinceS: this.positionSinceS,
         estimatorIntervalS: secondsShown / cols,
         topValue: vMax,
         bottomValue: vMin,

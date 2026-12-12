@@ -28,6 +28,11 @@ import {
   summarizeAutoEf,
 } from './measureContext';
 
+/** A quick-study step by id, so adding a pillar does not re-index every assertion. */
+function quickStep(measurements: Measurement[], id: string) {
+  return computeQuickStudySteps(measurements, null).steps.find((st) => st.id === id)!;
+}
+
 function makeSimp(
   measurementId: 'lv-edv-simpson' | 'lv-esv-simpson' | 'rv-edv' | 'rv-esv',
   viewId: string,
@@ -437,17 +442,22 @@ describe('measurement context & compatibility helpers', () => {
     assert.equal(phaseTag('ed'), 'TD');
     assert.equal(phaseTag('es'), 'TS');
     assert.equal(phaseTag('mid-systole'), 'Mesosíst.');
+    assert.equal(phaseTag('diastole'), 'Diástole');
     assert.equal(phaseTag('any'), null);
     assert.equal(isTimeInCineWindow(10.5, { startS: 9.0, endS: 12.0 }), true);
     assert.equal(isTimeInCineWindow(7.2, { startS: 9.0, endS: 12.0 }), false);
     assert.equal(isTimeInCineWindow(null, { startS: 9.0, endS: 12.0 }), false);
   });
 
-  it('derives the 4-step Quick Study clinical checklist purely from measurements', () => {
+  it('derives the 5-step Quick Study clinical checklist purely from measurements', () => {
     const empty = computeQuickStudySteps([], 'plax');
     assert.equal(empty.completedCount, 0);
+    assert.deepEqual(empty.steps.map((st) => st.id), ['plax', 'lv-ef', 'diastole', 'lvot', 'rv']);
+    assert.deepEqual(empty.steps.map((st) => st.label), ['1. PLAX', '2. VI FE', '3. E/e′', '4. TSVI', '5. VD']);
     assert.equal(empty.steps[0]!.active, true);
     assert.equal(empty.steps[1]!.targetViewId, 'a4c');
+    assert.equal(empty.steps[2]!.status, 'pending');
+    assert.equal(empty.steps[2]!.targetViewId, 'a4c');
 
     // Add PLAX + A4C only -> PLAX done, VI FE partial (1/2) targeting A2C next
     const mid: Measurement[] = [
@@ -461,19 +471,40 @@ describe('measurement context & compatibility helpers', () => {
     assert.equal(sMid.steps[1]!.status, 'partial');
     assert.equal(sMid.steps[1]!.detail, '1/2');
     assert.equal(sMid.steps[1]!.targetViewId, 'a2c');
+    // the diastolic pillar is worked in A4C too
+    assert.equal(sMid.steps[2]!.active, true);
 
-    // Complete A2C + LVOT VTI + RV TAPSE -> 4/4 done
-    const full: Measurement[] = [
+    // Complete A2C + LVOT VTI + RV TAPSE -> the four other pillars, E/e′ still pending
+    const four: Measurement[] = [
       ...mid,
       makeSimp('lv-edv-simpson', 'a2c', 118, 30),
       makeSimp('lv-esv-simpson', 'a2c', 44, 40),
       { ...makeSimp('lv-edv-simpson', 'a5c', 19.2, 50), kind: 'vti', measurementId: 'lvot-vti', modality: 'pw', units: 'cm' },
       { ...makeSimp('rv-edv', 'a4c', 2.2, 60), kind: 'linear', measurementId: 'tapse', modality: 'm-mode', units: 'cm' },
     ];
-    const sFull = computeQuickStudySteps(full, 'rv-focused');
-    assert.equal(sFull.completedCount, 4);
+    assert.equal(computeQuickStudySteps(four, null).completedCount, 4);
+    assert.equal(quickStep(four, 'diastole').status, 'pending');
+
+    // Mitral E and both annular e′ (ASE/EACVI 2016 averages septal and lateral), without A (absent in AF)
+    const doppler = (measurementId: string, modality: Measurement['modality'], value: number, frameId: number): Measurement => ({
+      ...makeSimp('lv-edv-simpson', 'a4c', value, frameId), kind: 'velocity', measurementId, modality, units: 'm/s',
+    });
+    const mitralE = doppler('mitral-e', 'pw', 0.8, 70);
+    const onlyE = quickStep([...four, mitralE], 'diastole');
+    assert.equal(onlyE.status, 'partial');
+    assert.equal(onlyE.detail, '1/3');
+    const lateral = doppler('e-prime-lateral', 'tdi', 0.12, 71);
+    assert.equal(quickStep([...four, lateral], 'diastole').detail, '1/3');
+    const septal = doppler('e-prime-septal', 'tdi', 0.09, 72);
+    assert.equal(quickStep([...four, mitralE, septal], 'diastole').detail, '2/3', 'one e′ site is the fallback, not the study');
+    assert.equal(quickStep([...four, mitralE, septal, lateral], 'diastole').status, 'done');
+    // in mitral stenosis E is read from CW: still mitral E
+    assert.equal(quickStep([...four, doppler('mitral-e', 'cw', 2.4, 73), septal, lateral], 'diastole').status, 'done');
+
+    const sFull = computeQuickStudySteps([...four, mitralE, septal, lateral], 'rv-focused');
+    assert.equal(sFull.completedCount, 5);
     assert.ok(sFull.steps.every((st) => st.status === 'done'));
-    assert.equal(sFull.steps[3]!.active, true);
+    assert.equal(sFull.steps[4]!.active, true);
   });
 });
 
@@ -584,7 +615,7 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
       const report = buildEducationalReport(ms, null, false);
       assert.equal(report.rows.length, 2);
       assert.deepEqual(report.derived, []);
-      const step = computeQuickStudySteps(ms, null).steps[3]!;
+      const step = quickStep(ms, 'rv');
       assert.equal(step.status, 'partial');
       assert.equal(step.detail, 'Revisar pareja');
     }
@@ -697,7 +728,7 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
     assert.equal(rv.hasResult, true);
     assert.equal(rv.needsPair, false);
     assert.deepEqual(rvReport(legacy), [['ef-rv', '69 %'], ['sv-rv', '79 mL'], ['rv-fac', '54 %']]);
-    const done = computeQuickStudySteps(legacy, null).steps[3]!;
+    const done = quickStep(legacy, 'rv');
     assert.equal(done.status, 'done');
     assert.equal(done.detail, null);
 
@@ -736,13 +767,13 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
     assert.equal(pending.esvMl, null);
     assert.equal(pending.efPct, null);
     assert.equal(pending.edFrameId, 30);
-    const partial = computeQuickStudySteps(onlyEd, null).steps[3]!;
+    const partial = quickStep(onlyEd, 'rv');
     assert.equal(partial.status, 'partial');
     assert.equal(partial.detail, '1/2');
     const tapse: Measurement = {
       ...makeSimp('rv-edv', 'a4c', 2.2, 60), kind: 'linear', measurementId: 'tapse', modality: 'm-mode', units: 'cm',
     };
-    assert.equal(computeQuickStudySteps([...onlyEd, tapse], null).steps[3]!.status, 'done');
+    assert.equal(quickStep([...onlyEd, tapse], 'rv').status, 'done');
     assert.equal(rvPanel([]).needsPair, false);
     assert.equal(rvPanel([]).pairNote, undefined);
   });
@@ -859,6 +890,13 @@ describe('measurements offered on a frozen image and their sequence', () => {
       ['lv-esd', 'la-ap'],
     );
     assert.deepEqual(contextualSpecs(null, 'pw', []), []);
+    // frozen PLAX colour: the two vena contractas, required first in the AR case; neither on A5C, where it is not read
+    assert.deepEqual(ids(contextualSpecs('plax', 'color', [])), ['mr-vena-contracta', 'ar-vena-contracta', 'mr-pisa-radius']);
+    assert.deepEqual(
+      ids(contextualSpecs('plax', 'color', [], null, ['ar-vena-contracta'])),
+      ['ar-vena-contracta', 'mr-vena-contracta', 'mr-pisa-radius'],
+    );
+    assert.deepEqual(ids(contextualSpecs('a5c', 'color', [])), []);
   });
 
   it('skips what is already on the image, and offers the first three again once all are taken', () => {

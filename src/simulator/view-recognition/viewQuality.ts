@@ -12,7 +12,13 @@ import {
 } from '@/simulator/anatomy/heartModel';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import type { BeamFrame, ProbeControl } from '@/simulator/probe/pose';
-import { beamFrameFromPose, manipulateProbe, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
+import {
+  beamFrameFromPose,
+  contactQuality,
+  manipulateProbe,
+  nudgedControl,
+  poseFromControl,
+} from '@/simulator/probe/pose';
 import {
   canonicalBeam,
   canonicalPlane,
@@ -197,6 +203,12 @@ export interface ViewAnalysis {
    * beside the gain and the TGC, and on analyses from saved reports.
    */
   reducedPowerDb?: number;
+  /**
+   * The probe pressed too lightly to couple fully (`contactQuality` below 1, pressure under 0.35): every line loses echo
+   * alike, which the analysis reads as shadow and dark myocardium. The hint and the tutor's causes name the contact in
+   * their place. Absent with full contact and on analyses from saved reports.
+   */
+  poorContact?: boolean;
 }
 
 const WEIGHTS: Record<keyof ViewComponentScores, number> = {
@@ -315,6 +327,19 @@ export interface AnalyzeInput {
    * canonical plane toward the RV (`focusAnalyticRightVentricle`), once the router has aimed it.
    */
   presetReference?: { viewId: string; control: ProbeControl };
+  /**
+   * The view the manipulation hints lead to (`SimInput.hintViewId`, guided mode's target). Hinted against the view the
+   * image still looks like, a learner turning A4C toward A2C was told to turn back until A2C won the recognition (26 of
+   * 30 such poses over 10 cases; PLAX toward PSAX 22/22, SC4C toward the cava 30/30). In another window it gets no
+   * manipulation hint: the target's own window hint says where to go. Scores and recognition do not change.
+   */
+  hintViewId?: string | null;
+  /**
+   * A view whose LA-focused plane the probe holds, as the router aimed it for the one-click LA volume
+   * (`focusLeftAtrium`). That plane lies off the view's reference on purpose (A2C 6-8°, A4C up to 5° over the 10 cases),
+   * so its manipulation hints are left out, unless the learner is guided to another view. The score does not change.
+   */
+  heldAimViewId?: string;
 }
 
 export function analyzeView(input: AnalyzeInput): ViewAnalysis {
@@ -431,7 +456,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const darkMyocardium = myoMedian < MYO_OK;
   // the power is no part of the score: it only tells the hint why an image reads dark
   const reducedPowerDb = echoWeakeningPowerDb(settings);
-  const powerRecord = reducedPowerDb !== null ? { reducedPowerDb } : {};
+  // A light probe dims every line alike (contactQuality, as poor coupling on a phased array), read below as shadow and
+  // dark myocardium. At the 40 presets of PLAX, PSAX-PM, A4C and SC4C over 10 cases, pressure 0.15 (four presses of S)
+  // took the rib or lung hint from 2 to 23 and «Sube la ganancia» from 6 to 29, and nothing named the contact.
+  const poorContact = contactQuality(control.pressure) < 1;
+  const imageRecord = {
+    ...(reducedPowerDb !== null ? { reducedPowerDb } : {}),
+    ...(poorContact ? { poorContact } : {}),
+  };
   if (overgain)
     gainScore -= Math.min(
       0.7,
@@ -660,30 +692,43 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       segments,
       overgain,
       darkMyocardium,
-      ...powerRecord,
+      ...imageRecord,
     };
   }
   const a = best.analysis;
-  hints.push(
-    ...poseHints(
-      view,
-      heart,
-      input.thorax,
-      control,
-      a.planeAngleDeg ?? 0,
-      a.inPlaneRotationDeg ?? 0,
-      a.offsetCm ?? 0,
-      referenceBeam(view),
-    ),
-  );
-  if (shadowFraction > 0.35) {
+  // the contact first, in place of the shadow and the dark myocardium it causes (an overgain is still the gain's)
+  if (poorContact) hints.push('Poco contacto: apoya la sonda con más presión (W).');
+  // the view the hints lead to: the target when it is another view of this window, none when it is in another window
+  const guided = input.hintViewId && input.hintViewId !== best.id
+    ? perView.find((p) => p.id === input.hintViewId)
+    : best;
+  const guidedView = guided && VIEW_TARGETS.find((v) => v.id === guided.id);
+  const g = guided?.analysis;
+  const holdsAim =
+    input.heldAimViewId !== undefined && (!input.hintViewId || input.hintViewId === input.heldAimViewId);
+  if (g && guidedView && !holdsAim) {
+    hints.push(
+      ...poseHints(
+        guidedView,
+        heart,
+        input.thorax,
+        control,
+        g.planeAngleDeg ?? 0,
+        g.inPlaneRotationDeg ?? 0,
+        g.offsetCm ?? 0,
+        referenceBeam(guidedView),
+      ),
+    );
+  }
+  if (shadowFraction > 0.35 && !poorContact) {
     const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ);
     if (hint) hints.push(hint);
   }
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
-  if ((a.missingLandmarks?.length ?? 0) > 0 && (a.planeAngleDeg ?? 0) < 12) {
-    const names = a
+  // the landmarks still missing from the view the hints lead to
+  if (g && (g.missingLandmarks?.length ?? 0) > 0 && (g.planeAngleDeg ?? 0) < 12) {
+    const names = g
       .missingLandmarks!.slice(0, 3)
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
     hints.push(`Faltan referencias: ${names.join(', ')}.`);
@@ -698,7 +743,10 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     );
   if (settings.depthCm < view.recommendedDepthRangeCm[0])
     hints.push('Profundidad insuficiente: las estructuras posteriores quedan fuera del sector.');
-  if (gainScore < 0.7) hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality));
+  // poor contact explains a dark image, but not a transmit power the learner lowered: that hint stays, as its cause does
+  const reducedPowerDark = darkMyocardium && reducedPowerDb !== null && reducedPowerDb !== undefined;
+  if (gainScore < 0.7 && !(poorContact && !overgain && !reducedPowerDark))
+    hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality));
   return {
     window,
     bestViewId: view.id,
@@ -719,7 +767,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     segments,
     overgain,
     darkMyocardium,
-    ...powerRecord,
+    ...imageRecord,
   };
 }
 
@@ -817,17 +865,25 @@ export function poseHints(
   canon = canonicalBeam(view, heart, thorax),
 ): string[] {
   const hints: string[] = [];
-  if (planeAngleDeg < 8 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
+  // Silent once the plane is within 5°. At 8° the tutor went quiet on poses that still lost their landmarks (PSAX-PM
+  // tilted 7° loses both papillary muscles, 52): over 10 cases × 9 views at ±6-7° of tilt or rotation, the hint this
+  // gate adds took the median score from 74 to 88 (439 of 449 poses better, 2 worse). The presets stay silent: the A5C
+  // one is tilted 4.25° and the A4C overview steered 6° in plane, 1.11 cm off, inside the other two gates.
+  if (planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
   const base = poseError(view, heart, thorax, c, canon);
-  // a slide up or down changes the intercostal space only between the ribs
-  const space = view.window === 'parasternal' || view.window === 'apical' ? ' (otro espacio intercostal)' : '';
+  // A slide up or down changes the intercostal space only between the ribs, and only there is the sternum to the
+  // patient's right: below the xiphoid it is cranial and at the notch caudal («hacia el esternón» in 100 of 540 poses
+  // around the subcostal and suprasternal presets over 10 cases)
+  const betweenRibs = view.window === 'parasternal' || view.window === 'apical';
+  const space = betweenRibs ? ' (otro espacio intercostal)' : '';
   const moves: {
     label: (d: number) => string;
     apply: (d: number) => ProbeControl;
     step: number;
   }[] = [
     {
-      label: (d) => `Rota ${Math.abs(d)}° en sentido ${d > 0 ? 'horario' : 'antihorario'}`,
+      // with its key, as the tilt (Q/E turn −/+, Alt+←/→ rock −/+)
+      label: (d) => `Rota ${Math.abs(d)}° en sentido ${d > 0 ? 'horario (E)' : 'antihorario (Q)'}`,
       apply: (d) => nudgedControl(c, 0, d),
       step: 10,
     },
@@ -839,13 +895,13 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Rockea ${Math.abs(d)}° ${d > 0 ? 'hacia el lado del marcador' : 'en contra del marcador'}`,
+        `Rockea ${Math.abs(d)}° ${d > 0 ? 'hacia el lado del marcador (Alt+→)' : 'en contra del marcador (Alt+←)'}`,
       apply: (d) => manipulateProbe(c, { ...c, rockDeg: Math.max(-60, Math.min(60, c.rockDeg + d)) }),
       step: 8,
     },
     {
       label: (d) =>
-        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la izquierda del paciente' : 'hacia el esternón'}`,
+        `Desliza ${Math.abs(d).toFixed(1)} cm hacia ${d > 0 ? 'la izquierda del paciente' : betweenRibs ? 'el esternón' : 'la derecha del paciente'}`,
       apply: (d) => ({ ...c, u: c.u + d }),
       step: 1,
     },

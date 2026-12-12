@@ -39,8 +39,10 @@ import {
   DEFAULT_SPECTRAL,
   envelopeThreshold,
   SPECTRAL_BINS,
+  SPECTRAL_DISPLAY_FLOOR,
   spectralDefaultsFor,
 } from '@/simulator/doppler/spectral/spectrum';
+import { effectiveSpectralSettings } from './strip/stripCalibration';
 import { aliasVelocity } from '@/clinical/formulas';
 import { constrainAcquisition } from './acquisitionInput';
 import {
@@ -902,6 +904,120 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
           outSteered.gate.flowAngleDeg < expectedCenter,
         `Expected steered CW A5C jet angle < 25°, got ${outSteered.gate.flowAngleDeg}`,
       );
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('Walking the spectral cursor and gate', () => {
+  /** Strip columns painted (any bin above the floor an unwritten column holds) and columns with an acquisition time. */
+  const counts = (core: SimulatorCore) => {
+    const st = core.spectralStrip;
+    let painted = 0,
+      timed = 0;
+    for (let c = 0; c < st.cols; c++) {
+      for (let b = 0; b < SPECTRAL_BINS; b++)
+        if (st.display![c * SPECTRAL_BINS + b] !== Math.fround(SPECTRAL_DISPLAY_FLOOR)) {
+          painted++;
+          break;
+        }
+      if (st.sampleTimeS[c]! > 0) timed++;
+    }
+    return { painted, timed, head: st.head };
+  };
+  const scaleAt = (inp: SimInput) =>
+    effectiveSpectralSettings({
+      modality: 'pw',
+      spectral: inp.spectral,
+      color: inp.color,
+      depthCm: inp.settings.depthCm,
+      gateDepthCm: inp.gateDepthCm,
+      frequencyMHz: inp.settings.frequencyMHz,
+      aliasing: true,
+    }).scaleMps;
+
+  it('keeps the strip on a move, measures only the new position, and restarts on a new velocity axis', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
+    try {
+      const a4c = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      core.setInput(baseInput({ modality: '2d', probe: a4c }));
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      const tips = baseInput({
+        modality: 'pw',
+        probe: a4c,
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: { ...spectralDefaultsFor('pw') },
+      });
+      // the gate starts 2 mm short of the tips
+      let inp: SimInput = { ...tips, gateDepthCm: tips.gateDepthCm - 0.2 };
+      core.setInput(inp);
+      let out = null;
+      for (let i = 0; i < 40; i++) out = core.step(0.05) ?? out;
+      assert.ok(out && out.strip.kind === 'spectral');
+      const before = counts(core);
+      const acq = out.strip.acquisitionId!;
+      assert.equal(out.strip.positionSinceS, undefined, 'a strip at one position');
+      const measured = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+      assert.ok(measured?.kind === 'autoMeasureStrip' && measured.result.ok, 'a beat to measure before the move');
+
+      // 2 mm onto the tips, the same velocity axis: the strip and its sweep go on
+      assert.equal(scaleAt(tips), scaleAt(inp));
+      inp = tips;
+      core.setInput(inp);
+      for (let i = 0; i < 6; i++) out = core.step(0.05) ?? out;
+      const moved = counts(core);
+      assert.ok(out!.strip.acquisitionId! > acq, 'measurements taken before the move are dropped');
+      assert.ok(moved.head > before.head, `the sweep went on: head ${before.head} → ${moved.head}`);
+      assert.ok(moved.painted >= before.painted, `columns on screen ${before.painted} → ${moved.painted}`);
+      assert.ok(moved.timed < 0.5 * moved.painted, `only the new columns keep their instants: ${moved.timed}`);
+      assert.ok(out!.strip.positionSinceS !== undefined && out!.strip.positionSinceS < out!.strip.headTimeS!);
+      const early = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+      assert.ok(early?.kind === 'autoMeasureStrip' && !early.result.ok);
+      assert.equal(early.result.reason, 'incomplete-beat', 'no beat mixes the two positions');
+      for (let i = 0; i < 30; i++) out = core.step(0.05) ?? out;
+      const later = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+      assert.ok(later?.kind === 'autoMeasureStrip' && later.result.ok, 'a full beat at the new gate is measured');
+
+      // the cursor alone moves: the same
+      const head = core.spectralStrip.head;
+      inp = { ...inp, cursorThetaRad: inp.cursorThetaRad + 0.01 };
+      core.setInput(inp);
+      for (let i = 0; i < 3; i++) out = core.step(0.05) ?? out;
+      assert.ok(core.spectralStrip.head > head, 'a cursor step does not restart the strip');
+
+      // a drag moves the cursor at every uneven worker step: the sweep stays on its time grid, so the kept columns stay
+      // where the ECG under the strip puts their instant (restarting the grid at each move slipped them up to 180 ms)
+      const spc = out!.strip.secondsPerColumn;
+      const [h0, t0] = [core.spectralStrip.head, out!.strip.headTimeS!];
+      for (const dt of [0.0437, 0.0191, 0.0563, 0.0329, 0.0471]) {
+        inp = { ...inp, cursorThetaRad: inp.cursorThetaRad + 0.002 };
+        core.setInput(inp);
+        out = core.step(dt) ?? out;
+      }
+      const [h1, t1] = [core.spectralStrip.head, out!.strip.headTimeS!];
+      assert.ok(Math.abs(t1 - t0 - (h1 - h0) * spc) < 1e-6, `${((t1 - t0) * 1000).toFixed(2)} ms over ${h1 - h0} columns`);
+
+      // a calibration change still restarts it
+      inp = { ...inp, spectral: { ...inp.spectral, wallFilterMps: inp.spectral.wallFilterMps + 0.05 } };
+      core.setInput(inp);
+      out = core.step(0.05) ?? out;
+      assert.ok(counts(core).painted <= core.spectralStrip.head && core.spectralStrip.head < 20, 'a new wall filter');
+      assert.equal(out!.strip.positionSinceS, undefined);
+
+      // so does a gate step that changes the depth-limited Nyquist, as a console's falling PRF does
+      inp = { ...inp, spectral: { ...inp.spectral, scaleMps: 2 } };
+      core.setInput(inp);
+      for (let i = 0; i < 10; i++) out = core.step(0.05) ?? out;
+      const deeper = { ...inp, gateDepthCm: inp.gateDepthCm + 0.4 };
+      assert.ok(scaleAt(deeper) < scaleAt(inp), `Nyquist ${scaleAt(inp)} → ${scaleAt(deeper)} m/s`);
+      core.setInput(deeper);
+      out = core.step(0.05) ?? out;
+      assert.ok(core.spectralStrip.head < 20, `restarted at head ${core.spectralStrip.head}`);
     } finally {
       core.dispose();
     }

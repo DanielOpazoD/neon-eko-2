@@ -451,7 +451,10 @@ export function deriveCalculations(
   // LVOT flow.
   const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
   const forwardSv = lvotArea !== null && lvotVti !== null ? lvotArea * lvotVti : null;
-  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null);
+  // a measurement graded invalid assesses nothing: a stray «VC IAo» on an MR jet, no aortic neck seen, dropped the MR
+  // volume and fraction of a severe MR study
+  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null &&
+    !m.technique?.findings.some((f) => f.level === 'invalid'));
   const obstructed = lvotPeak !== null || agg('lvot-peak-velocity') !== null ||
     lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
   if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !assessed('ar-') && !obstructed) {

@@ -261,6 +261,10 @@ export interface EducationSlice {
    * (A4C ≥ 70 at 91 the instant the task opened). A view analysed at this pose never counts by hand. A new session clears it.
    */
   freedPresetPose: ProbeControl | null;
+  /** The curriculum task last opened with «Abrir tarea»: once done, the view guide says so and offers the next. A new session clears it. */
+  openedTaskId: string | null;
+  /** When `openedTaskId` was opened (ms): a task completed before, opened again to practise, is not «hecha» at once. */
+  openedTaskAt: number;
   examFinished: boolean;
   /**
    * The exam's summary as it was when the learner finished, the one recorded for the teacher and the one the report shows
@@ -282,7 +286,7 @@ export interface EducationSlice {
    * and its view as the target of the guided mode, with the view guide open on the simulator. Its hand views whose preset
    * was used are freed, with the probe at the start pose (`Task.handViews`).
    */
-  openTask: (task: { caseId?: string; viewId?: string; handViews?: string[] }) => void;
+  openTask: (task: { id: string; caseId?: string; viewId?: string; handViews?: string[] }) => void;
   /**
    * The truth of the case on screen, from its core's `ready`. It never sets the case: the store's case is the learner's
    * choice, and a `ready` that set it moved the store back to a case already left while it loaded.

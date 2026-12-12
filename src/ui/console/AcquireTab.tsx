@@ -107,7 +107,7 @@ export function AcquireTab() {
               unit="°"
               onChange={(v) => s.setProbe({ tiltDeg: v })}
               disabled={s.frozen}
-              title={tip('Inclina el plano hacia adelante/atrás (Alt+↑↓).')}
+              title={tip('Abanica el plano hacia adelante/atrás (Alt+↑↓).')}
             />
             <Slider
               label="Rock"
@@ -118,7 +118,7 @@ export function AcquireTab() {
               unit="°"
               onChange={(v) => s.setProbe({ rockDeg: v })}
               disabled={s.frozen}
-              title={tip('Angula dentro del plano (Alt+←→).')}
+              title={tip('Rockea dentro del plano, hacia el marcador o en contra (Alt+←→).')}
             />
             <Slider
               label="Presión"

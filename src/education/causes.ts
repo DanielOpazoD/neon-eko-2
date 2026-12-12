@@ -59,7 +59,15 @@ export function explainAnalysis(
         'Ajusta la profundidad y el ángulo hasta incluir las referencias; comprueba que no queden bajo una sombra.',
     });
   }
-  if (v.shadowFraction > 0.2) {
+  // a light probe dims every line: the shadow and the dark myocardium are the contact's (`ViewAnalysis.poorContact`)
+  if (v.poorContact) {
+    out.push({
+      code: 'poor-contact',
+      cause: 'La sonda apoya con poca presión: el acoplamiento con la piel es parcial.',
+      effect: 'Todas las líneas pierden eco: la imagen se oscurece y parece en sombra sin costilla ni pulmón delante.',
+      remedy: 'Apoya la sonda con más presión (W) antes de tocar la ganancia.',
+    });
+  } else if (v.shadowFraction > 0.2) {
     const cause = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ);
     if (cause) out.push(cause);
   }
@@ -73,7 +81,7 @@ export function explainAnalysis(
     if (dark && v.reducedPowerDb !== undefined) {
       const spectral = modality !== undefined && isSpectralModality(modality);
       out.push(reducedPowerCause(v.reducedPowerDb, over, settings.harmonics, spectral));
-    } else {
+    } else if (!(v.poorContact && !over)) {
       out.push({
         code: over ? 'over-gain' : 'under-gain',
         cause: over

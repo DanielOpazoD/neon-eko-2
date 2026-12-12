@@ -327,6 +327,12 @@ float logAt(int si, int li) {
   return texelFetch(uLog, ivec2(si, li), 0).r;
 }
 
+void sriHomogAdd(float v, float cc, inout float wSum, inout float vSum) {
+  float w = exp(-(v - cc) * (v - cc) * SRI_INV_2_HOMOG_SIGMA2);
+  wSum += w;
+  vSum += w * v;
+}
+
 float sriAt(int si, int li, float strength) {
   float cc = logAt(si, li);
   if (!(strength > 0.0) || si <= 0 || si >= uSamples - 1 || li <= 0 || li >= uLines - 1) return cc;
@@ -423,7 +429,20 @@ float sriAt(int si, int li, float strength) {
   float smoothMix = strength * (SRI_SMOOTH_BASE + SRI_SMOOTH_COH * edgeConf);
   float smoothed = cc + (tangMean - cc) * smoothMix;
   float sharp = (cc - normMean) * (strength * SRI_SHARP_GAIN * edgeConf);
-  return clamp(smoothed + sharp, 0.0, 1.0);
+  float y = smoothed + sharp;
+  // above the default, the homogeneity term of applySriPolar, over the same 16 neighbours in the same order
+  if (hasCoarse && strength > SRI_DEFAULT) {
+    float wSum = 1.0, vSum = cc;
+    sriHomogAdd(nw, cc, wSum, vSum); sriHomogAdd(nn, cc, wSum, vSum); sriHomogAdd(ne, cc, wSum, vSum);
+    sriHomogAdd(ww, cc, wSum, vSum); sriHomogAdd(ee, cc, wSum, vSum); sriHomogAdd(sw, cc, wSum, vSum);
+    sriHomogAdd(ss, cc, wSum, vSum); sriHomogAdd(se, cc, wSum, vSum);
+    sriHomogAdd(nw2, cc, wSum, vSum); sriHomogAdd(nn2, cc, wSum, vSum); sriHomogAdd(ne2, cc, wSum, vSum);
+    sriHomogAdd(ww2, cc, wSum, vSum); sriHomogAdd(ee2, cc, wSum, vSum); sriHomogAdd(sw2, cc, wSum, vSum);
+    sriHomogAdd(ss2, cc, wSum, vSum); sriHomogAdd(se2, cc, wSum, vSum);
+    float flatness = (1.0 - edgeConf) * (1.0 - edgeConf);
+    y += (vSum / wSum - y) * flatness * (strength - SRI_DEFAULT) / (1.0 - SRI_DEFAULT);
+  }
+  return clamp(y, 0.0, 1.0);
 }
 
 void main() {

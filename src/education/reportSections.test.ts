@@ -93,6 +93,7 @@ describe('report numbers in clinical Spanish (spec 55)', () => {
     // squared into the LVOT area, and sub-centimetre jet widths: two decimals
     assert.equal(formatReportValue(2.174, 'cm', 'lvot-diameter').text, '2,17 cm');
     assert.equal(formatReportValue(0.654, 'cm', 'mr-vena-contracta').text, '0,65 cm');
+    assert.equal(formatReportValue(0.774, 'cm', 'ar-vena-contracta').text, '0,77 cm');
     assert.equal(esDecimal('3.69 cm² · E 0.81 m/s'), '3,69 cm² · E 0,81 m/s');
     assert.equal(esDecimal('63 %'), '63 %');
   });
@@ -249,6 +250,11 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
     // severe AS without MR read 6 mL, 8 %
     assert.deepEqual(volumetric(study()), []);
     assert.deepEqual(volumetric(study(mrVmax(), meas('ar-pht', 185, { modality: 'cw' }))), []);
+    assert.deepEqual(volumetric(study(mrVmax(), meas('ar-vena-contracta', 0.6, { modality: 'color' }))), []);
+    // a «VC IAo» graded invalid (no aortic neck seen, a stray chip on the MR jet) assesses no AR
+    const strayVc = meas('ar-vena-contracta', 0.5, { modality: 'color', technique: { score: 0, findings: [
+      { code: 'placement', level: 'invalid' as const, message: 'no aortic neck' }] } });
+    assert.equal(volumetric(study(mrVmax(), strayVc)).length, 2);
     assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
     // a manual PW before the SAM, without any CW: the HOCM read 31 % against a model 16 %
     const beforeSam = study(mrVmax()).map((m) =>
@@ -310,6 +316,14 @@ describe('report headline and conclusion', () => {
     assert.equal(
       conclusionLine('ar-severe', [], [meas('ar-pht', 185, { modality: 'cw' })]),
       'Insuficiencia aórtica severa (PHT 185 ms)',
+    );
+    // the colour vena contracta, when measured, before the load-dependent PHT
+    assert.equal(
+      conclusionLine('ar-severe', [], [
+        meas('ar-pht', 185, { modality: 'cw' }),
+        meas('ar-vena-contracta', 0.774, { modality: 'color', sourceViewId: 'plax' }),
+      ]),
+      'Insuficiencia aórtica severa (VC 0,77 cm)',
     );
     assert.equal(
       conclusionLine('ms-present', [derivedRow('mva-pht', 'Área valvular mitral (PHT)', '1.10 cm²')], []),
