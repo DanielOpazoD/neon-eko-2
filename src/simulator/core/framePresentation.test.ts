@@ -107,6 +107,29 @@ test('B-mode keeps persistence for short tilts and sheds the previous plane at a
   }
 });
 
+test('B-mode persistence weighs the history per acquired frame, not per formed frame', () => {
+  // medium CPU tier: 68.6 Hz acquired, 36.9 Hz formed, so each formed frame keeps 0.35^1.86 = 0.142 of the previous one
+  const live = baseInput({ quality: 'medium' });
+  const core = new SimulatorCore(caseDef, live);
+  try {
+    stepLive(core, 4);
+    let formation = internals(core).cine.newest!.formation;
+    for (let i = 0; i < 4; i++) {
+      const out = core.step(1 / formation.cadenceHz);
+      if (out) core.recycle(out.rgba);
+      formation = internals(core).cine.newest!.formation;
+    }
+    assert.ok(formation.cadenceHz < 0.7 * formation.acquisitionFps);
+    const expected = Math.pow(
+      live.settings.persistence,
+      formation.acquisitionFps / formation.cadenceHz,
+    );
+    assert.ok(Math.abs(formation.persistence - expected) < 1e-3, `${formation.persistence} vs ${expected}`);
+  } finally {
+    core.dispose();
+  }
+});
+
 test('frozen, an unchanged image is not composed again; a cine scroll or a resize answers at the next tick', () => {
   const live = baseInput();
   const core = new SimulatorCore(caseDef, live);
