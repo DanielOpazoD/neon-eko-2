@@ -254,7 +254,10 @@ export function drawSegmentLayer(ctx: CanvasRenderingContext2D, hud: SimOutput, 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const pr = hud.frozen && hud.acquisition ? hud.acquisition.probe : st.probe;
-  const layoutKey = `${key}|${model}|${st.caseId}|${probeKey(pr)}`;
+  // the frame's anatomy identity too: a position or breath-hold change moves the heart 0.9-1.6 cm under a still probe,
+  // and the kept numbers and RV insertions then sat 0.9 cm off the new section (as the anatomy pills' key below)
+  const acq = hud.acquisition;
+  const layoutKey = `${key}|${model}|${st.caseId}|${acq?.anatomy}|${acq?.modelVersion}|${acq?.sessionEpoch}|${probeKey(pr)}`;
   const anchors = segLayer.anchors;
   if (anchors.wants(layoutKey, hud)) {
     const shown = hud.frozen ? undefined : new Set(anchors.view().labels.map((l) => l.id));
