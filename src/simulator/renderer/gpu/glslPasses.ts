@@ -191,7 +191,7 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
   vec3 hfO = vec3(HF_OX, HF_OY, HF_OZ);
   vec3 pH = vec3(dot(pT - hfO, ex), dot(pT - hfO, ey), dot(pT - hfO, ez));
   Sample s;
-  s.segment = 0; s.membraneCm = 0.0;
+  s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
   s.transmural = -1.0;
   s.ctSeptalWeight = 0.0;
   bool inHeart = false;
