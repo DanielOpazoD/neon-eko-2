@@ -587,7 +587,8 @@ describe('SimStore case identity and the views acquired by hand', () => {
 
   it('«Abrir tarea» remembers the task for the guide until a new session', () => {
     const task = (id: string) => allTasks().find((t) => t.id === id)!;
-    const line = () => openedTaskLine(get().openedTaskId, get().progress.completedTasks);
+    const line = () => openedTaskLine(get().openedTaskId, get().progress.completedTasks,
+      { openedAt: get().openedTaskAt, targetViewId: get().targetViewId });
     get().resetLearningProgress();
     get().loadCase('normal-excellent-window');
     get().openTask(task('plax-70'));
@@ -595,6 +596,15 @@ describe('SimStore case identity and the views acquired by hand', () => {
     assert.equal(line(), null, 'pending: the guide shows the target line');
     get().completeTasks(['plax-70']);
     assert.equal(line()?.next?.id, 'psax-mv-60');
+    // another target (a preset, the E/e′ pill, «Vista objetivo»): its «Objetivo» line is back
+    get().setTargetView('a4c');
+    assert.equal(line(), null);
+    get().setTargetView('plax');
+    assert.equal(line()?.next?.id, 'psax-mv-60');
+    // a done task opened again to practise guides as a pending one until it is done again
+    useSimStore.setState((s) => ({ progress: { ...s.progress, completedTasks: { ...s.progress.completedTasks, 'plax-70': 1 } } }));
+    get().openTask(task('plax-70'));
+    assert.equal(line(), null);
     // a task on another case: set after the case load, whose fresh session forgets the one opened before
     get().openTask(task('opt-a4c-penetration'));
     assert.equal(get().caseId, 'hfref-severe-mr');

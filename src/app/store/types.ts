@@ -263,6 +263,8 @@ export interface EducationSlice {
   freedPresetPose: ProbeControl | null;
   /** The curriculum task last opened with «Abrir tarea»: once done, the view guide says so and offers the next. A new session clears it. */
   openedTaskId: string | null;
+  /** When `openedTaskId` was opened (ms): a task completed before, opened again to practise, is not «hecha» at once. */
+  openedTaskAt: number;
   examFinished: boolean;
   /**
    * The exam's summary as it was when the learner finished, the one recorded for the teacher and the one the report shows

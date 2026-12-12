@@ -55,6 +55,7 @@ export function GuidancePanel() {
   const liveModality = useSimStore((s) => s.modality);
   const patientPosition = useSimStore((s) => s.patient.position);
   const openedTaskId = useSimStore((s) => s.openedTaskId);
+  const openedTaskAt = useSimStore((s) => s.openedTaskAt);
   // a new object only when a task completes: events (measurements, case loads) keep it
   const completedTasks = useSimStore((s) => s.progress.completedTasks);
   const [lightboxId, setLightboxId] = useState<ReferenceEchoId | null>(null);
@@ -83,7 +84,7 @@ export function GuidancePanel() {
     ? subcostalPostureHint(targetId, v.bestViewId, patientPosition)
     : null;
   const viewRef = resolveViewReference(targetId, v.bestViewId);
-  const taskLine = openedTaskLine(openedTaskId, completedTasks);
+  const taskLine = openedTaskLine(openedTaskId, completedTasks, { openedAt: openedTaskAt, targetViewId: targetId });
   const next = taskLine?.next ?? null;
 
   return (

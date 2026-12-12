@@ -636,9 +636,16 @@ export function nextTask(
  */
 export function openedTaskLine(
   openedTaskId: string | null,
-  completed: Readonly<Record<string, unknown>>,
+  completed: Readonly<Record<string, number>>,
+  current?: { openedAt: number; targetViewId: string | null },
 ): { next: Task | null } | null {
   if (!openedTaskId || !completed[openedTaskId]) return null;
+  if (current) {
+    // only while it speaks of the target on screen, and of a completion since the task was opened: a preset pressed
+    // after it, or a done task opened again to practise, hid the «Objetivo» line for the rest of the session
+    const task = allTasks().find((t) => t.id === openedTaskId);
+    if ((task?.viewId ?? null) !== current.targetViewId || completed[openedTaskId]! < current.openedAt) return null;
+  }
   return { next: nextTask(allTasks(), completed, openedTaskId) };
 }
 

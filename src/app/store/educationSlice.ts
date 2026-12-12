@@ -48,6 +48,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
   openingView: null,
   freedPresetPose: null,
   openedTaskId: null,
+  openedTaskAt: 0,
   examFinished: false,
   examResult: null,
 
@@ -99,6 +100,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
     set((s) => ({
       targetViewId: task.viewId ?? null,
       openedTaskId: task.id,
+      openedTaskAt: Date.now(),
       ...(freed.length
         ? {
             ...restorePresetFrequency(s),
