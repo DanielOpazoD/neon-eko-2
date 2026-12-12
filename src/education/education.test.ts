@@ -190,6 +190,22 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     assert.doesNotMatch(deriveCalculations([m],null,false).find(r=>r.id==='mitral-mean-gradient')!.inputs,/FA|A4C/);
   });
 
+  it('reports the aortic mean gradient as the beat average of the traced aortic VTIs', () => {
+    const trace: Measurement = {
+      ...fakeSimpsonMeasurement('av-vti', 'a4c', 10, 20), sourceViewId: 'a5c', modality: 'cw', kind: 'vti',
+      units: 'cm', value: 100, beatIndex: 1, derived: { meanGradientMmHg: 40 },
+    };
+    const row = (ms: Measurement[], view = true) =>
+      deriveCalculations(ms, null, view).find((r) => r.id === 'av-mean-gradient');
+    // a VTI without its envelope gradient (a legacy capture) gives no row
+    assert.equal(row([{ ...trace, derived: undefined }]), undefined);
+    const avg = row([trace, { ...trace, beatIndex: 2, derived: { meanGradientMmHg: 46 } }]);
+    assert.equal(avg?.value, '43 mmHg');
+    assert.equal(avg?.num, 43);
+    assert.equal(avg?.inputs, 'A5C · 2 latidos');
+    assert.equal(row([trace], false)?.inputs, '1 latido');
+  });
+
   it('uses the strongest qualified same-window TR series and requires both measured cava diameters for RVSP', () => {
     const base = fakeSimpsonMeasurement('tr-vmax', 'a4c', 10, 20);
     const peak = (v: number, view: string, beat: number): Measurement => ({

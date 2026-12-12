@@ -160,6 +160,16 @@ describe('report sections', () => {
     assert.equal(line.traceId, beats[2]!.id);
   });
 
+  it('reports the aortic mean gradient beside the peak gradient', () => {
+    const traces = [40, 46].map((mg, i) =>
+      meas('av-vti', 100, { modality: 'cw', beatIndex: i + 1, derived: { meanGradientMmHg: mg } }),
+    );
+    const { derived } = buildEducationalReport(traces, null, false);
+    const [section] = reportSections(traces, derived, male, false);
+    assert.equal(section!.title, 'Aorta y válvula aórtica');
+    assert.equal(section!.lines.find((l) => l.id === 'av-mean-gradient')?.value, '43 mmHg');
+  });
+
   it('puts a free caliper under «Otras mediciones»', () => {
     const free = meas(null, 3.456, { label: 'Distancia' });
     const sections = reportSections([meas('lv-edd', 5), free], [], male, false);

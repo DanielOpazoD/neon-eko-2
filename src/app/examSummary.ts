@@ -154,6 +154,7 @@ const MODEL_VALUES: Record<string, ModelValue> = {
   'sv-simpson': { units: 'mL', decimals: 0, truth: (t) => t.lv.strokeVolumeMl },
   'sv-doppler': { units: 'mL', decimals: 0, truth: (t) => t.lvot.strokeVolumeMl },
   'ava-continuity': { units: 'cm²', decimals: 2, truth: (t) => t.aorticValve.continuityAvaCm2 },
+  'av-mean-gradient': { units: 'mmHg', decimals: 0, truth: (t) => t.aorticValve.meanGradientMmHg },
   'e-eprime': { units: '', decimals: 1, truth: (t) => t.mitral.eOverEPrimeAvg },
   rvsp: { units: 'mmHg', decimals: 0, truth: (t) => t.rightHeart.rvspMmHg },
   'la-volume-index': { units: 'mL/m²', decimals: 0, truth: (t) => t.la.volumeIndexMlM2 },
@@ -161,8 +162,8 @@ const MODEL_VALUES: Record<string, ModelValue> = {
 
 /**
  * «Otras medidas» of the score table, once the impression is corrected: the learner's FEVI, VS (Simpson and Doppler),
- * AVA, E/e′ promedio, PSVD and IVAI beside the model's, unscored. The biplane FEVI and VS stand for the single-plane
- * ones, as in the report; a septal or lateral E/e′ has no model value (its row has no `num`).
+ * AVA, aortic mean gradient, E/e′ promedio, PSVD and IVAI beside the model's, unscored. The biplane FEVI and VS stand
+ * for the single-plane ones, as in the report; a septal or lateral E/e′ has no model value (its row has no `num`).
  */
 export function modelComparisonRows(
   derived: readonly DerivedRow[],
@@ -174,6 +175,7 @@ export function modelComparisonRows(
     by('sv-biplane') ?? by('sv-simpson'),
     by('sv-doppler'),
     by('ava-continuity'),
+    by('av-mean-gradient'),
     by('e-eprime'),
     by('rvsp'),
     by('la-volume-index'),
