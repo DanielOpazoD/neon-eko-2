@@ -20,7 +20,7 @@ import { frameBus } from './frameBus';
 import { buildInput } from './useSimulation';
 import { nudgedControl } from '@/simulator/probe/pose';
 import type { Measurement } from '@/simulator/measurements/types';
-import { allTasks, evaluateTasks } from '@/education/curriculum';
+import { allTasks, evaluateTasks, openedTaskLine } from '@/education/curriculum';
 
 describe('UI preferences schema (prefs.ts)', () => {
   it('accepts valid keys, strips unknown keys, and drops wrong-typed entries without throwing', () => {
@@ -525,7 +525,7 @@ describe('SimStore case identity and the views acquired by hand', () => {
   it('never credits by hand an analysis made where the app put the probe, whatever frame carries it', () => {
     afterOpeningJump();
     // «Abrir tarea» on this case keeps the pose and the session: the opening view is still to be lost and found
-    get().openTask({ caseId: 'normal-excellent-window', viewId: 'plax' });
+    get().openTask({ id: 'lv-edd-ok', caseId: 'normal-excellent-window', viewId: 'plax' });
     assert.equal(get().mode, 'guided');
     assert.deepEqual(get().probe, OPENING_POSE, 'a measurement task keeps the image the learner had');
     assert.equal(get().openingView?.released, false);
@@ -582,6 +582,25 @@ describe('SimStore case identity and the views acquired by hand', () => {
     get().openTask(task('plax-70'));
     assert.deepEqual(get().probe, OPENING_POSE);
     assert.equal(get().openingView?.released, false);
+    get().resetLearningProgress();
+  });
+
+  it('«Abrir tarea» remembers the task for the guide until a new session', () => {
+    const task = (id: string) => allTasks().find((t) => t.id === id)!;
+    const line = () => openedTaskLine(get().openedTaskId, get().progress.completedTasks);
+    get().resetLearningProgress();
+    get().loadCase('normal-excellent-window');
+    get().openTask(task('plax-70'));
+    assert.equal(get().openedTaskId, 'plax-70');
+    assert.equal(line(), null, 'pending: the guide shows the target line');
+    get().completeTasks(['plax-70']);
+    assert.equal(line()?.next?.id, 'psax-mv-60');
+    // a task on another case: set after the case load, whose fresh session forgets the one opened before
+    get().openTask(task('opt-a4c-penetration'));
+    assert.equal(get().caseId, 'hfref-severe-mr');
+    assert.equal(get().openedTaskId, 'opt-a4c-penetration');
+    get().loadCase('normal-excellent-window');
+    assert.equal(get().openedTaskId, null);
     get().resetLearningProgress();
   });
 

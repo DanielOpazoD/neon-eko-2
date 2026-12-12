@@ -146,7 +146,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [12, 16],
       recommendedFocusCm: 7,
       hints: [
-        'Desde PLAX rota 90° en sentido horario y angula hacia la base hasta ver la válvula aórtica en el centro con sus tres velos; si la raíz sale ovalada, sube un espacio intercostal: el corte debe ser perpendicular a la raíz.',
+        'Desde PLAX rota 90° en sentido horario y abanica hacia la base hasta ver la válvula aórtica en el centro con sus tres velos; si la raíz sale ovalada, sube un espacio intercostal: el corte debe ser perpendicular a la raíz.',
       ],
       commonErrors: [
         'Rotación incompleta (plano oblicuo)',
@@ -178,7 +178,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [12, 16],
       recommendedFocusCm: 8,
       hints: [
-        'Desde PLAX en el 3.º–4.º espacio rota 90° en sentido horario y angula hacia la base hasta ver la mitral en "boca de pez".',
+        'Desde PLAX en el 3.º–4.º espacio rota 90° en sentido horario y abanica hacia la base (Alt+↑↓) hasta ver la mitral en "boca de pez".',
       ],
       commonErrors: ['VI ovalado por plano oblicuo', 'Nivel papilar por exceso de angulación'],
       tolerance: { planeAngleDeg: 18, inPlaneRotationDeg: 25, offsetCm: 1.5 },
@@ -212,7 +212,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [12, 16],
       recommendedFocusCm: 9,
       hints: [
-        'Angula un poco más hacia el ápex: los dos músculos papilares deben verse simétricos y el VI circular.',
+        'Abanica un poco más hacia el ápex: los dos músculos papilares deben verse simétricos y el VI circular.',
       ],
       commonErrors: ['VI ovalado (oblicuo)', 'Un solo papilar visible por rotación incorrecta'],
       tolerance: { planeAngleDeg: 18, inPlaneRotationDeg: 25, offsetCm: 1.5 },
@@ -240,7 +240,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [10, 14],
       recommendedFocusCm: 8,
       hints: [
-        'Desde el nivel papilar sigue angulando hacia el ápex (o baja un espacio): el VI se ve pequeño y circular, sin papilares.',
+        'Desde el nivel papilar sigue abanicando hacia el ápex (o baja un espacio): el VI se ve pequeño y circular, sin papilares.',
       ],
       commonErrors: [
         'Nivel papilar por angulación insuficiente',
@@ -306,7 +306,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [14, 18],
       recommendedFocusCm: 10,
       hints: [
-        'Desde A4C angula ligeramente anterior (hacia arriba) hasta abrir el TSVI y la válvula aórtica en el centro.',
+        'Desde A4C abanica ligeramente anterior (hacia arriba) hasta abrir el TSVI y la válvula aórtica en el centro.',
       ],
       commonErrors: ['Demasiado anterior: se pierde la tricúspide', 'TSVI no alineado con el haz'],
       tolerance: { planeAngleDeg: 15, inPlaneRotationDeg: 20, offsetCm: 1.5 },
@@ -431,7 +431,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [14, 20],
       recommendedFocusCm: 8,
       hints: [
-        'Desde la subcostal de cuatro cámaras rota ~90° antihorario (marcador hacia la cabeza) y angula hacia la derecha del paciente hasta ver la vena cava inferior entrando en la aurícula derecha, con la vena hepática.',
+        'Desde la subcostal de cuatro cámaras rota ~90° antihorario (marcador hacia la cabeza) y abanica hacia la derecha del paciente hasta ver la vena cava inferior entrando en la aurícula derecha, con la vena hepática.',
         'Mide el diámetro 1–2 cm antes de la desembocadura y observa el colapso con la inspiración brusca.',
       ],
       commonErrors: [
@@ -457,7 +457,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [14, 20],
       recommendedFocusCm: 10,
       hints: [
-        'Sitúa la sonda en la escotadura supraesternal y dirige el haz hacia el arco. Rota y angula suavemente para recorrer el cayado y la descendente.',
+        'Sitúa la sonda en la escotadura supraesternal y dirige el haz hacia el arco. Rota y abanica suavemente para recorrer el cayado y la descendente.',
         'Busca continuidad de la luz y los orígenes supraaórticos durante el barrido. La ascendente proximal puede quedar fuera de este plano.',
       ],
       commonErrors: [

@@ -126,7 +126,7 @@ export const CURRICULUM: Module[] = [
           {
             id: 'psax-av-55',
             title: 'PSAX nivel aórtico ≥ 55',
-            why: 'Angular hacia la base muestra la válvula aórtica «de frente»: su eje está 30° inclinado respecto del VI.',
+            why: 'Abanicar hacia la base muestra la válvula aórtica «de frente»: su eje está 30° inclinado respecto del VI.',
             caseId: 'normal-excellent-window',
             viewId: 'psax-av',
             handViews: ['psax-av'],
@@ -136,7 +136,7 @@ export const CURRICULUM: Module[] = [
           {
             id: 'psax-apex-55',
             title: 'PSAX nivel apical ≥ 55',
-            why: 'El eje corto del ápex muestra en un anillo pequeño los segmentos apicales que los cortes basales no ven; se llega angulando hacia el ápex sin perder el corte circular.',
+            why: 'El eje corto del ápex muestra en un anillo pequeño los segmentos apicales que los cortes basales no ven; se llega abanicando hacia el ápex sin perder el corte circular.',
             caseId: 'normal-excellent-window',
             viewId: 'psax-apex',
             handViews: ['psax-apex'],
@@ -171,7 +171,7 @@ export const CURRICULUM: Module[] = [
           },
           {
             id: 'a5c-60',
-            title: 'A5C ≥ 60 angulando anterior',
+            title: 'A5C ≥ 60 abanicando anterior',
             why: 'Abrir el TSVI desde el ápex es la única forma de alinear el Doppler con el flujo aórtico.',
             caseId: 'normal-excellent-window',
             viewId: 'a5c',
@@ -615,6 +615,31 @@ export function allTasks(): Task[] {
 /** Whether a task's prerequisites are all among the completed ones. */
 export function isUnlocked(t: Task, completed: Readonly<Record<string, unknown>>): boolean {
   return (t.requires ?? []).every((id) => Boolean(completed[id]));
+}
+
+/** The first task after `currentId` in curriculum order that is pending and unlocked, wrapping round; null when none is. */
+export function nextTask(
+  tasks: readonly Task[],
+  completed: Readonly<Record<string, unknown>>,
+  currentId: string,
+): Task | null {
+  const i = tasks.findIndex((t) => t.id === currentId);
+  const ring = [...tasks.slice(i + 1), ...tasks.slice(0, Math.max(0, i))];
+  return ring.find((t) => !completed[t.id] && isUnlocked(t, completed)) ?? null;
+}
+
+/**
+ * The view guide's line for the task opened from the curriculum: null until that task is done, then the task to open
+ * next (null once none is left). A completion changed only `progress`, which nothing on the simulator screen reads, and
+ * the guide's target line hides at the moment of success, so a done task went unnoticed (a view task completes at 55-70
+ * while the ring turns green only at 75), and the next one was ☰ → Currículo → scroll → «Abrir tarea» away.
+ */
+export function openedTaskLine(
+  openedTaskId: string | null,
+  completed: Readonly<Record<string, unknown>>,
+): { next: Task | null } | null {
+  if (!openedTaskId || !completed[openedTaskId]) return null;
+  return { next: nextTask(allTasks(), completed, openedTaskId) };
 }
 
 /**

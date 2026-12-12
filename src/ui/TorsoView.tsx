@@ -18,7 +18,7 @@ const navigatorCamera: { current: NavigatorCameraState | null } = { current: nul
 /** The drag-mode pill: «Ángulo» tilts and rocks the probe in place, so it needs no keys and works on touch. */
 const DRAG_ACTIONS: { id: DragAction; label: string; tip: string }[] = [
   { id: 'probe', label: 'Sonda', tip: 'Arrastrar mueve la sonda sobre el tórax' },
-  { id: 'angle', label: 'Ángulo', tip: 'Arrastrar inclina (↕) o angula (↔) la sonda' },
+  { id: 'angle', label: 'Ángulo', tip: 'Arrastrar abanica (↕) o rockea (↔) la sonda' },
   { id: 'camera', label: 'Cámara', tip: 'Arrastrar orbita la cámara sin mover la sonda' },
 ];
 

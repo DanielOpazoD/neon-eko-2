@@ -719,7 +719,6 @@ function OneClickAutoHub({
                 data-tip={step.tip}
                 onClick={() => onSelectView(step.targetViewId)}
               >
-                {step.status === 'done' ? '✓ ' : ''}
                 {step.label.replace(/^\d+\.\s*/, '')}
               </button>
             ))}

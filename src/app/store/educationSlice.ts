@@ -47,6 +47,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
   presetViews: [],
   openingView: null,
   freedPresetPose: null,
+  openedTaskId: null,
   examFinished: false,
   examResult: null,
 
@@ -94,8 +95,10 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
     // its image, and the view free practice opened on is left to be lost and found as before
     const freed = (task.handViews ?? []).filter((v) => get().presetViews.includes(v));
     if (freed.length) cancelPendingPresets();
+    // after loadCase: its fresh session clears the task opened before
     set((s) => ({
       targetViewId: task.viewId ?? null,
+      openedTaskId: task.id,
       ...(freed.length
         ? {
             ...restorePresetFrequency(s),
