@@ -743,7 +743,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     );
   if (settings.depthCm < view.recommendedDepthRangeCm[0])
     hints.push('Profundidad insuficiente: las estructuras posteriores quedan fuera del sector.');
-  if (gainScore < 0.7 && !(poorContact && !overgain))
+  // poor contact explains a dark image, but not a transmit power the learner lowered: that hint stays, as its cause does
+  const reducedPowerDark = darkMyocardium && reducedPowerDb !== null && reducedPowerDb !== undefined;
+  if (gainScore < 0.7 && !(poorContact && !overgain && !reducedPowerDark))
     hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality));
   return {
     window,

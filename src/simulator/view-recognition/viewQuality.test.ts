@@ -465,6 +465,27 @@ describe('Pose hint gate', () => {
       }
     }
   });
+
+  it('stays silent at the RA-area aim the one-click flow takes after the RV-focused preset', () => {
+    // PH and inferior RWMA: the RA plane sits 7.2° off the RV-focused preset, silent under the 8° gate and told to
+    // «Desliza … / Rota 10°» away from it under the 5° one until the core held it as it holds the LA-focused planes
+    for (const id of ['pulmonary-hypertension-rv', 'inferior-rwma']) {
+      const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+      const core = new SimulatorCore(loadCaseById(id), input);
+      try {
+        core.step(0.02);
+        assert.equal(core.request({ kind: 'canonicalControl', viewId: 'rv-focused' })?.kind, 'canonicalControl');
+        const ra = core.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' });
+        assert.ok(ra?.kind === 'canonicalControl');
+        core.setInput({ ...input, probe: ra.control });
+        for (let i = 0; i < 6; i++) core.step(0.033);
+        const v = core.lastView!;
+        assert.deepEqual(v.hints.filter(isMove), [], `${id} RA aim: ${v.bestViewId} plane ${v.planeAngleDeg}`);
+      } finally {
+        core.dispose();
+      }
+    }
+  });
 });
 
 describe('Target-aware pose hints (guided mode)', () => {
