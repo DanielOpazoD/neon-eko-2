@@ -359,9 +359,15 @@ export class StripEngine {
         aliasing: MODALITIES[inp.modality].aliasing,
       };
       const calibration = stripCalibrationKey(inp, next);
-      if (this.acquired && this.stripKind !== null && calibration !== null && calibration === this.calibrationKey)
+      if (this.acquired && this.stripKind !== null && calibration !== null && calibration === this.calibrationKey) {
         this.keepHistoryOnMove(ctx.timeS - dt);
-      else this.reset();
+        // the kept columns were stored in the acquired colour convention (sign and baseline wrap), which the strip key
+        // leaves out for colour M-mode: the new ones keep it, and the painter applies the live invert and baseline to
+        // all alike. Taking the live ones here swapped the flow direction of the kept columns after an invert step.
+        // A spectral strip's invert and baseline are in its calibration key, so they are the same on this path
+        const prev = this.acquired.color;
+        next.color = { ...next.color, invert: prev.invert, baselineShiftMps: prev.baselineShiftMps };
+      } else this.reset();
       this.acquisitionKey = key;
       this.acquired = next;
       this.calibrationKey = calibration;

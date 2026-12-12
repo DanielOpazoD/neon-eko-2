@@ -61,7 +61,7 @@ import { computeHeartPose } from '@/simulator/anatomy/heartPose';
 import { atrialScale } from '@/simulator/anatomy/classify/atria';
 import { heartAnchors } from '@/simulator/anatomy/heartModel';
 import { pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
-import type { SimInput } from './protocol';
+import type { SimInput, SimOutput } from './protocol';
 
 function baseInput(overrides: Partial<SimInput> = {}): SimInput {
   return {
@@ -1079,6 +1079,50 @@ describe('Walking the M-mode cursor', () => {
         assert.ok(core.mmodeStrip!.head < 20, `${modality}: a new depth restarts at head ${core.mmodeStrip!.head}`);
         assert.equal(out!.strip.positionSinceS, undefined);
       }
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('Walking the colour M-mode cursor after an invert step', () => {
+  it('keeps the flow direction of the columns acquired before the move', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
+    try {
+      const a4c = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      let inp = baseInput({ modality: 'cmm', probe: a4c });
+      core.setInput(inp);
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 40; i++) out = core.step(0.05) ?? out;
+      /** Red- and blue-dominant strip pixels, leaving out the columns written around the steps. */
+      const tally = (o: SimOutput, head: number) => {
+        const st = o.strip, W = o.width, px = new Uint8ClampedArray(o.rgba);
+        let red = 0, blue = 0;
+        for (let x = 0; x < W; x++) {
+          const age = (((head - x) % W) + W) % W;
+          if (age < 8 || age > W - 8) continue;
+          for (let y = st.y; y < st.y + st.height; y++) {
+            const k = (y * W + x) * 4;
+            if (px[k]! > px[k + 2]! + 60) red++;
+            else if (px[k + 2]! > px[k]! + 60) blue++;
+          }
+        }
+        return { red, blue };
+      };
+      // invert: the strip is kept and repainted with the other sign
+      inp = { ...inp, color: { ...inp.color, invert: true } };
+      core.setInput(inp);
+      out = core.step(0.05) ?? out;
+      const head = out!.strip.headColumn;
+      const inverted = tally(out!, head);
+      assert.ok(inverted.blue > 4 * inverted.red, `inflow painted blue once inverted: ${JSON.stringify(inverted)}`);
+      // then the cursor moves: the kept columns keep their colours (they swapped back to red)
+      inp = { ...inp, cursorThetaRad: inp.cursorThetaRad + 0.02 };
+      core.setInput(inp);
+      out = core.step(0.05) ?? out;
+      assert.ok(out!.strip.positionSinceS !== undefined, 'the strip was kept');
+      assert.deepEqual(tally(out!, head), inverted);
     } finally {
       core.dispose();
     }
