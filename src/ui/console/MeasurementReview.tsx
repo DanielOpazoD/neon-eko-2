@@ -98,13 +98,15 @@ export function reviewLayout(m: Measurement, e: NonNullable<Measurement['evidenc
   const desc = MODALITIES[mod] as (typeof MODALITIES)[ImagingModality] | undefined;
   const rv = m.measurementId === 'rv-edv' || m.measurementId === 'rv-esv';
   const value = rv && m.derived?.areaCm2 !== undefined ? m.derived.areaCm2.toFixed(1) + ' cm²' : measurementValueText(m);
-  const gate = Boolean(e.strip && a && desc?.gate);
+  // what was kept, not the modality on screen: a caliper on the 2D reference above a strip keeps a 2D sector
+  const onStrip = Boolean(e.strip);
+  const gate = Boolean(onStrip && a && desc?.gate);
   const velocityAxis = e.strip?.kind === 'spectral'
     ? (mps: number) => desc?.velocityUnits === 'cm/s' ? (100 * mps).toFixed(0) + ' cm/s' : mps.toFixed(2) + ' m/s'
     : null;
   const details = gate && a ? `Muestra ${modalityLabel(mod)} a ${a.gateDepthCm.toFixed(1)} cm · Volumen de muestra ${(10 * a.spectral.gateLengthCm).toFixed(0)} mm` :
-    mod === 'cw' ? 'CW' :
-    `${mod === 'm-mode' || mod === 'cmm' ? desc?.name : mod === 'color' ? 'Color' : '2D'} · Profundidad ${e.sector.depthCm} cm`;
+    onStrip && mod === 'cw' ? 'CW' :
+    `${onStrip && (mod === 'm-mode' || mod === 'cmm') ? desc?.name : mod === 'color' ? 'Color' : '2D'} · Profundidad ${e.sector.depthCm} cm`;
   return { name: names[m.measurementId ?? ''] ?? m.label, value, rv, gate, velocityAxis, details,
     closedTrace: m.kind === 'area' || m.kind === 'volume' };
 }

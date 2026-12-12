@@ -1569,7 +1569,9 @@ export function MeasureList({
           <div key={m.id} data-measurement-id={m.id} className={`measure-row${onScreen ? ' on-screen' : ''}`}>
             <span className="m-label">
               <span className="m-title-line">
-                <span data-tip={m.label} aria-label={m.label}>{chipLabel(m)}</span>
+                {chipLabel(m) === m.label
+                  ? <span>{m.label}</span>
+                  : <span data-tip={m.label} aria-label={m.label} role="img">{chipLabel(m)}</span>}
                 {badge && !tracked && (
                   <span
                     className={`m-tech-dot ${badge.level}`}

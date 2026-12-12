@@ -17,8 +17,10 @@ const render = (measurements: Measurement[], cineWindow: { startS: number; endS:
     s: { measurements, removeMeasurement: () => {}, clearMeasurements: () => {}, closed: false },
     showView: false, displayedFrameId: null, cineWindow, onInspect: () => {},
   }));
-const titles = (html: string) => [...html.matchAll(/<span class="m-title-line"><span data-tip="([^"]*)" aria-label="[^"]*">([^<]*)</g)]
-  .map(m => [m[2], m[1]]);
+// [shown, full name on hover]; a title that is already the full name has no hover (null)
+const titles = (html: string) =>
+  [...html.matchAll(/<span class="m-title-line"><span(?: data-tip="([^"]*)" aria-label="[^"]*" role="img")?>([^<]*)</g)]
+    .map(m => [m[2], m[1] ?? null]);
 
 describe('study measurement list', () => {
   it('titles rows with the image chip abbreviation and keeps the full name on hover', () => {
@@ -32,7 +34,7 @@ describe('study measurement list', () => {
       ['DTDVI', 'Diámetro telediastólico del VI (DTDVI)'],
       ['Vmax IT', 'Velocidad máxima de la insuficiencia tricuspídea'],
       ['Vmax IAo', 'Velocidad máxima de la insuficiencia aórtica'],
-      ['Distancia', 'Distancia'],
+      ['Distancia', null],
     ]);
   });
 

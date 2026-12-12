@@ -15,7 +15,7 @@ export const hasEvidenceProtocol = (m: Measurement) => protocols.has(m.measureme
 export const keepsEvidence = (m: Measurement) => Boolean(m.measurementId) && Boolean(m.captureSector || m.captureStrip);
 
 /**
- * Rows committed together on one frame («Dimensiones PLAX» commits 7 from 1-2 frames) share one readback and one
+ * Rows committed together on one frame («Dimensiones PLAX» commits 7 from up to 3 frames: ED, mid-systole, ES) share one readback and one
  * data URL: a 2D readback costs 4-13 ms of worker time per row (480×420 to 1024×820). An entry lives only while it is
  * pending, so a later row on the same frozen frame, after a gain or map change, reads the image again.
  */
