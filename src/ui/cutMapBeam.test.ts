@@ -212,6 +212,29 @@ describe('the name of the PW/TDI sample volume beside the gate', () => {
     assert.equal(beamMarks(mapOf(), acq('tdi', { probe: PARASTERNAL }), septum, measure).tag?.text, 'Septo');
   });
 
+  it('names the inferolateral wall from the frame segment channel, as the image pill does', () => {
+    const inferior = gateAt(Structure.LvWallInferior, { peakFlowStructure: Structure.LvWallInferior });
+    const tdi = acq('tdi', { probe: APICAL });
+    /** A segment channel with `code` on the gate's line around its depth, and `other` elsewhere. */
+    const channel = (code: number, other = 0) => {
+      const segment = new Uint8Array(polar.lines * polar.samples).fill(other);
+      for (let si = 33; si <= 39; si++) segment[20 * polar.samples + si] = code;
+      return { segment, polar };
+    };
+    const tag = (segments?: { segment: Uint8Array; polar: typeof polar }) =>
+      beamMarks(mapOf(), tdi, inferior, measure, segments).tag?.text;
+    assert.equal(tag(channel(11)), 'P. inferolat', 'A3C basal inferolateral');
+    assert.equal(tag(channel(5)), 'P. inferolat', 'A3C mid inferolateral');
+    assert.equal(tag(channel(10)), 'P. inf', 'A2C mid inferior');
+    assert.equal(tag(channel(0, 11)), 'P. inf', 'segment 11 elsewhere on the frame, not at the gate');
+    assert.equal(tag({ segment: new Uint8Array(0), polar }), 'P. inf', 'empty channel (live, no pills)');
+    assert.equal(tag(), 'P. inf', 'no channel');
+    // the segment channel never renames another structure
+    const lateral = gateAt(Structure.LvWallLateral, { peakFlowStructure: Structure.LvWallLateral });
+    assert.equal(beamMarks(mapOf(), tdi, lateral, measure, channel(11)).tag?.text, 'P. lat');
+    assert.equal(beamMarks(mapOf(), acq('tdi', { probe: PARASTERNAL }), inferior, measure, channel(11)).tag, null);
+  });
+
   it('has no tag in CW, M-mode, colour or 2D, without a gate, or for a structure without a short name', () => {
     const g = gateAt(Structure.Lvot);
     for (const modality of ['cw', 'm-mode', 'cmm', 'color', '2d'] as const)

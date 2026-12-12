@@ -256,7 +256,7 @@ export function CutMapView() {
             ),
             null,
           );
-        marks = beamMarks(mapping, out.acquisition, out.gate, box);
+        marks = beamMarks(mapping, out.acquisition, out.gate, box, out);
         // the gate's name goes first: a structure name it would cover is dropped
         const labelsShown = labelsClearOf(
           labelsOnCurrentSection(structAnchors.view().labels, lut, structures, cssW, mapping.pxPerCm, box),

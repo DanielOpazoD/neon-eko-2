@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadCaseById } from '@/cases';
+import { lv16FromCode } from '@/simulator/anatomy/lvSegments';
 import { IMAGE_ANATOMY_LABELS } from '@/simulator/anatomy/structurePalette';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import {
   beamMarks,
@@ -392,7 +394,7 @@ test('the effusion is named on the live map of the tamponade case, not only on a
   }
 });
 
-test('the gate names its structure on the map in A5C (LVOT) and at the lateral annulus in A4C (TDI)', () => {
+test('the gate names its structure on the map in A5C (LVOT), at the lateral annulus in A4C and on the A3C inferolateral wall (TDI)', () => {
   const live = baseInput();
   const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
   try {
@@ -413,12 +415,35 @@ test('the gate names its structure on the map in A5C (LVOT) and at the lateral a
       const W = 295,
         H = 215;
       const { labels, mapping } = shownLabels(out, W, H);
-      const marks = beamMarks(mapping, out.acquisition, out.gate, measure11);
+      const marks = beamMarks(mapping, out.acquisition, out.gate, measure11, out);
       assert.equal(marks.tag?.text, text, `${viewId} ${target}`);
       const { x, y } = marks.tag!;
       assert.ok(x > 0 && x < W && y > 0 && y < H, 'on the map');
       assert.ok(labels.length >= 3, 'the structure names are still there');
     }
+    // a TDI gate in the middle of the A3C basal inferolateral segment reads as the image pill on that wall
+    const a3c = canonicalFrame(core, live, 'a3c');
+    const p = a3c.polar;
+    let n = 0,
+      sl = 0,
+      sr = 0;
+    for (let k = 0; k < a3c.segment.length; k++)
+      if (lv16FromCode(a3c.segment[k]!) === 11) {
+        n++;
+        sl += Math.floor(k / p.samples);
+        sr += k % p.samples;
+      }
+    assert.ok(n > 0, 'A3C crosses segment 11');
+    const out = canonicalFrame(core, live, 'a3c', {
+      modality: 'tdi',
+      spectral: spectralDefaultsFor('tdi'),
+      cursorThetaRad: ((sl / n + 0.5) / p.lines - 0.5) * p.sectorRad,
+      gateDepthCm: ((sr / n + 0.5) / p.samples) * p.depthCm,
+    });
+    assert.ok(out.gate && out.acquisition, 'A3C: the frame carries its gate and acquisition');
+    const { mapping } = shownLabels(out, 295, 215);
+    assert.equal(beamMarks(mapping, out.acquisition, out.gate, measure11, out).tag?.text, 'P. inferolat');
+    assert.equal(beamMarks(mapping, out.acquisition, out.gate, measure11).tag?.text, 'P. inf', 'without the channel');
   } finally {
     core.dispose();
   }
