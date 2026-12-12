@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { getReference } from '@/clinical/guidelines/references';
+import { MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import { CASE_INPUTS } from '.';
 import { validateCase, type CaseDefinitionInput } from './schema';
 
@@ -42,4 +44,10 @@ test('validateCase rejects the aortic opening typed by hand, which the effective
     },
   };
   assert.deepEqual(validateCase(typed).errors, [RETIRED_OPENING]);
+});
+
+test('every guideline id a case or a measurement cites is in the catalog', () => {
+  // HFrEF and seven diastolic specs cited an ASE/EACVI 2016 id the catalog never had (it holds the 2025 update)
+  for (const c of CASE_INPUTS) for (const r of c.references) assert.doesNotThrow(() => getReference(r.referenceId), c.id);
+  for (const s of MEASUREMENT_SPECS) for (const id of s.referenceIds) assert.doesNotThrow(() => getReference(id), s.id);
 });
