@@ -459,9 +459,24 @@ describe('measurement context & compatibility helpers', () => {
     assert.equal(empty.steps[2]!.status, 'pending');
     assert.equal(empty.steps[2]!.targetViewId, 'a4c');
 
+    // PLAX is done with the LV linear set the report needs (LV mass, RWT, FS); a lone DTDVI is 1/4
+    const plaxLinear = (measurementId: string, value: number, frameId: number): Measurement => ({
+      ...makeSimp('lv-edv-simpson', 'plax', value, frameId), kind: 'linear', measurementId, units: 'cm',
+    });
+    const lvidd = plaxLinear('lv-edd', 4.8, 1);
+    const onlyLvidd = quickStep([lvidd], 'plax');
+    assert.equal(onlyLvidd.status, 'partial');
+    assert.equal(onlyLvidd.detail, '1/4');
+    const edTrio = [plaxLinear('ivsd', 0.9, 1), lvidd, plaxLinear('lvpwd', 0.9, 1), plaxLinear('aortic-root', 3.1, 1)];
+    assert.equal(quickStep(edTrio, 'plax').detail, '3/4', 'the root is not part of the LV set');
+    assert.equal(quickStep([plaxLinear('la-ap', 3.6, 2)], 'plax').status, 'pending');
+    const plaxSet = [...edTrio, plaxLinear('lv-esd', 3.1, 2)];
+    assert.equal(quickStep(plaxSet, 'plax').status, 'done');
+    assert.equal(quickStep(plaxSet, 'plax').detail, null);
+
     // Add PLAX + A4C only -> PLAX done, VI FE partial (1/2) targeting A2C next
     const mid: Measurement[] = [
-      { ...makeSimp('lv-edv-simpson', 'plax', 4.8, 1), kind: 'linear', measurementId: 'lv-edd', units: 'cm' },
+      ...plaxSet,
       makeSimp('lv-edv-simpson', 'a4c', 120, 10),
       makeSimp('lv-esv-simpson', 'a4c', 45, 20),
     ];

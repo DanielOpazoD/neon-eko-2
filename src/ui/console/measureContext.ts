@@ -13,7 +13,6 @@ import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import {
   getMeasurementSpec,
   MEASUREMENT_SPECS,
-  PLAX_DIMENSION_IDS,
   type MeasurementSpec,
   type MeasurementTool,
   type PhaseRequirement,
@@ -627,6 +626,7 @@ export interface QuickStudyStep {
   tip: string;
 }
 
+const PLAX_LV_LINEAR_IDS = ['ivsd', 'lv-edd', 'lvpwd', 'lv-esd'] as const;
 const LVOT_MEASUREMENT_IDS = new Set(['lvot-vti', 'av-vti', 'av-vmax', 'lvot-peak-velocity']);
 const RV_SINGLE_MEASUREMENT_IDS = new Set(['tapse', 'tr-vmax', 'rv-basal', 'rv-s-prime']);
 
@@ -647,7 +647,11 @@ export function computeQuickStudySteps(
     return false;
   };
 
-  const plaxDone = PLAX_DIMENSION_IDS.some(id => ids.has(id));
+  // the LV linear set the report needs: LV mass (IVSd + LVIDd + LVPWd), RWT (LVPWd + LVIDd) and FS (LVIDd + LVIDs),
+  // ASE/EACVI 2015. Any PLAX caliper turned the pill green: a lone DTDVI read done with all three blank in the report
+  const plaxCount = PLAX_LV_LINEAR_IDS.filter((id) => ids.has(id)).length;
+  const plaxStatus: QuickStudyStep['status'] =
+    plaxCount === PLAX_LV_LINEAR_IDS.length ? 'done' : plaxCount > 0 ? 'partial' : 'pending';
 
   const lv = lvSimpsonStudy(measurements);
   const completeViews = Number(lv.a4c !== null) + Number(lv.a2c !== null);
@@ -673,10 +677,10 @@ export function computeQuickStudySteps(
       id: 'plax',
       label: '1. PLAX',
       targetViewId: 'plax',
-      status: plaxDone ? 'done' : 'pending',
-      detail: null,
+      status: plaxStatus,
+      detail: plaxStatus === 'partial' ? `${plaxCount}/${PLAX_LV_LINEAR_IDS.length}` : null,
       active: currentViewId === 'plax',
-      tip: 'PLAX: Auto-PLAX (DTDVI, paredes, raíz Ao, TSVI ⌀ y AI)',
+      tip: 'PLAX: SIVd, DTDVI, PPd y DTSVI (Auto-PLAX)',
     },
     {
       id: 'lv-ef',
