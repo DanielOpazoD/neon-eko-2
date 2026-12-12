@@ -3,6 +3,8 @@ import { beforeEach, describe, it } from 'node:test';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeStructureStats, placeLabels } from '@/ui/cutMap';
 import { IMAGE_ANATOMY_LABELS } from '@/ui/display/rasterLayers';
+import { imageAnatomyIds, imageAnatomyLabel } from '@/simulator/anatomy/structurePalette';
+import { buildInput } from './useSimulation';
 import { parsePrefs, pickPrefs } from './prefs';
 import {
   imageAnatomyLabelsOn,
@@ -89,5 +91,34 @@ describe('live teaching ergonomics (PR A)', () => {
     );
     const texts = placed.map((l) => l.text).sort();
     assert.deepEqual(texts, ['AI', 'Ao desc', 'VI']);
+  });
+
+  it('names the inferior-label wall «P. inferolat» on segments 5 and 11 and «P. inf» elsewhere', () => {
+    const W = 300;
+    const lut = new Int32Array(W * 40);
+    for (let i = 0; i < lut.length; i++) lut[i] = i;
+    const structure = new Uint8Array(lut.length).fill(Structure.LvWallInferior);
+    const segment = new Uint8Array(lut.length);
+    // left half on inferolateral codes (basal 5 above, mid 11 below), right half on basal inferior (4)
+    for (let i = 0; i < lut.length; i++)
+      segment[i] = i % W < W / 2 ? (i < lut.length / 2 ? 5 : 11) : 4;
+    const ids = imageAnatomyIds(structure, segment);
+    const measure = (t: string) => ({ w: t.length * 7 + 8, h: 16 });
+    const stats = computeStructureStats(lut, ids, W);
+    const placed = placeLabels(stats, lut, ids, W, 100, measure, new Set(), imageAnatomyLabel);
+    assert.deepEqual(placed.map((l) => l.text).sort(), ['P. inf', 'P. inferolat']);
+    // apical inferior (15) and the cap over it (code 19 → 15) stay inferior
+    const apical = imageAnatomyIds(structure.subarray(0, 2), new Uint8Array([15, 19]));
+    assert.deepEqual([...apical].map(imageAnatomyLabel), ['P. inf', 'P. inf']);
+    // no segment channel: the structure map as it is
+    assert.equal(imageAnatomyIds(structure, new Uint8Array(0)), structure);
+  });
+
+  it('asks the core for the segment and structure channels while the anatomy pills are on', () => {
+    get().setUi({ imageAnatomyLabels: true, imageSegments: false, navSegments: false });
+    get().setUi({ segmentsOpen: false, reviewMode: false, minimal: true });
+    const inp = buildInput({ width: 800, height: 600 });
+    assert.equal(inp.needSegments, true);
+    assert.equal(inp.needStructure, true);
   });
 });

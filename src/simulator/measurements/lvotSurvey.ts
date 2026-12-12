@@ -13,6 +13,7 @@ import { computeHeartPose, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel
 import { clampToIntercostal } from '@/simulator/anatomy/thoraxModel';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineFrame } from '@/simulator/core/cineBuffer';
+import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   beamFrameFromPose,
@@ -77,7 +78,7 @@ export function aimLvotSurvey(frame: CineFrame, view: LvotView): LvotSurveyAim {
       if (windowFromSkin(skin.u, skin.v) !== 'apical') continue;
       const origin = poseFromControl(thorax, { ...base, ...skin }).position;
       const ray = normalize(sub(distal, origin));
-      const echo = relativeEchoAmplitude(scene, origin, ray, 1, 0.18)(distance(origin, distal));
+      const echo = relativeEchoAmplitude(scene, origin, ray, 1, 0.18, RAYLEIGH_REF_MHZ)(distance(origin, distal));
       const score = dot(ray, axis) * Math.min(1, echo / 0.6) - 0.0002 * (i * i + j * j);
       if (score > bestScore) {
         bestScore = score;

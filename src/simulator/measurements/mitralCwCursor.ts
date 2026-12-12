@@ -5,6 +5,7 @@ import { classifyHeart } from '@/simulator/anatomy/classify';
 import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineFrame } from '@/simulator/core/cineBuffer';
+import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import { sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import type { AutoDopplerTargetResult } from './autoDopplerTarget';
@@ -45,7 +46,7 @@ export function mitralCwCursor(frame: CineFrame): AutoDopplerTargetResult {
       mitral: 0,
       aorticRegurgitation: 0,
     };
-    const received = relativeEchoAmplitude(scene, beam.origin, dir, beam.contact);
+    const received = relativeEchoAmplitude(scene, beam.origin, dir, beam.contact, undefined, RAYLEIGH_REF_MHZ);
     let filling = 0,
       regurgitation = 0;
     for (let r = Math.max(1, depth - 6); r <= Math.min(spec.depthCm, depth + 3); r += 0.2) {

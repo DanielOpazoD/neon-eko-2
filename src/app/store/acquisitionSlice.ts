@@ -284,10 +284,16 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           ? 'left-lateral'
           : curPos;
       postureChanged = nextPos !== curPos;
+      // Leaving the subcostal window also ends its sniff: the one-click cava leaves the patient in inspiration, and the
+      // next parasternal or apical preset was solved and held there (A2C 27-74 in 9 of the 10 cases, 83-99 in
+      // expiration). Those views are recorded at end-expiration (ASE 2019); free breathing and a breath-hold stay.
+      const endSniff = postureChanged && curPos === 'subcostal-supine' && get().patient.respiration === 'inspiration';
       set((s) => ({
         targetViewId: viewId,
         ...(viewId === s.presetFrequency?.viewId ? {} : restorePresetFrequency(s)),
-        ...(postureChanged ? { patient: { ...s.patient, position: nextPos } } : {}),
+        ...(postureChanged
+          ? { patient: { ...s.patient, position: nextPos, ...(endSniff ? { respiration: 'expiration' as const } : {}) } }
+          : {}),
         ...(!s.presetViews.includes(viewId) ? { presetViews: [...s.presetViews, viewId] } : {}),
       }));
     }

@@ -26,6 +26,7 @@ import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import type { AutoLvotGateResult } from './autoLvotGate';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
+import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   beamFrameFromPose,
@@ -223,7 +224,7 @@ export function focusLvotPw(
         1.6 * foreshortening;
       if (geometricCost >= best) continue;
       const transmission = (p: typeof target) =>
-        relativeEchoAmplitude(scene, origin, normalize(sub(p, origin)), 1, 0.14)(distance(origin, p));
+        relativeEchoAmplitude(scene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(distance(origin, p));
       const echo = transmission(target);
       if (echo < 0.55) continue;
       const shadow = nearby.reduce((sum, p) => sum + Math.max(0, 0.72 - transmission(p)), 0);

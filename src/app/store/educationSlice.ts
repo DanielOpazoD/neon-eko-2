@@ -22,7 +22,7 @@ import {
   restorePresetFrequency,
 } from './helpers';
 import type { EducationSlice, SimSliceCreator } from './types';
-import { captureMeasurementEvidence, hasEvidenceProtocol } from '../measurementEvidence';
+import { captureMeasurementEvidence, keepsEvidence } from '../measurementEvidence';
 import { mergeAutoMeasurement } from '../measurementDedup';
 
 /** Upper bound on stored JPEG thumbnails per study so session memory stays bounded. */
@@ -130,7 +130,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
     const isAfib = loadCaseById(current.caseId).rhythm.type === 'atrial-fibrillation';
     const preview = mergeAutoMeasurement(current.measurements, m, isAfib);
     const incoming = preview.record;
-    const evidence = !incoming.evidence && hasEvidenceProtocol(incoming) ? captureMeasurementEvidence(incoming) : null;
+    const evidence = !incoming.evidence && keepsEvidence(incoming) ? captureMeasurementEvidence(incoming) : null;
     set((s) => {
       const merged = mergeAutoMeasurement(s.measurements, incoming, isAfib);
       if (merged.exactFrameDuplicate) {

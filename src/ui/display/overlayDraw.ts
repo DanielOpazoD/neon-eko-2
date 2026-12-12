@@ -42,8 +42,8 @@ import {
 
 /**
  * The label a value chip on the image carries: the console's abbreviation of a protocol measurement («E», «TD E»,
- * «e′ sept»), as a scanner prints it beside the caliper; the full name stays in the measurement list and the report.
- * A free caliper keeps its own label.
+ * «e′ sept»), as a scanner prints it beside the caliper. The study's measurement list titles its rows with it too, the
+ * full name on hover; the report and «Copiar resumen» keep the full name. A free caliper keeps its own label.
  */
 export function chipLabel(ms: { label: string; measurementId?: string | null }): string {
   return (ms.measurementId ? getMeasurementSpec(ms.measurementId)?.shortLabel : undefined) ?? ms.label;

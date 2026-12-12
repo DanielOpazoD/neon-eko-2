@@ -203,6 +203,75 @@ test('frozen 2D, gain and dynamic range re-display the stored frame and leave it
   }
 });
 
+test('a frozen M-mode trace and the sector above any strip follow the grey settings, as acquired live at them', () => {
+  const live = baseInput({ modality: 'm-mode' });
+  const ticks = 40;
+  const settingsAt = (patch: Partial<SimInput['settings']>) => ({ ...live.settings, ...patch });
+  const means = (out: SimOutput) => {
+    const rgba = new Uint8ClampedArray(out.rgba);
+    let sector = 0;
+    let strip = 0;
+    for (let y = 0; y < out.height; y++)
+      for (let x = 0; x < out.width; x++) {
+        const v = rgba[(y * out.width + x) * 4]!;
+        if (y < out.strip.y - 2) sector += v;
+        else if (y >= out.strip.y && y < out.strip.y + out.strip.height) strip += v;
+      }
+    return { sector: sector / ((out.strip.y - 2) * out.width), strip: strip / (out.strip.height * out.width) };
+  };
+  const core = new SimulatorCore(caseDef, live);
+  try {
+    stepLive(core, ticks);
+    const frozen = { ...live, frozen: true };
+    core.setInput(frozen);
+    const acquired = core.step(0.08)!;
+    assert.equal(acquired.strip.kind, 'm-mode');
+    const acquiredRgba = new Uint8ClampedArray(acquired.rgba.slice(0));
+    const acquiredMeans = means(acquired);
+    const stored = new Uint8ClampedArray(core.mmodeStrip!.grey);
+    for (const patch of [
+      { gainDb: live.settings.gainDb + 12 },
+      { dynamicRangeDb: 50 },
+      { tgcDb: [0, 0, 6, 10, 10, 4, 0, -6] },
+    ]) {
+      core.setInput({ ...frozen, settings: settingsAt(patch) });
+      const out = core.step(0.08)!;
+      const shown = means(out);
+      // the same strip acquired live at that setting
+      const ref = new SimulatorCore(caseDef, { ...live, settings: settingsAt(patch) });
+      stepLive(ref, ticks);
+      ref.setInput({ ...live, settings: settingsAt(patch), frozen: true });
+      const want = means(ref.step(0.08)!);
+      ref.dispose();
+      const label = JSON.stringify(patch);
+      assert.ok(Math.abs(shown.strip - want.strip) < 1.5, `${label} strip ${shown.strip} vs ${want.strip}`);
+      assert.ok(Math.abs(shown.sector - want.sector) < 1.5, `${label} sector ${shown.sector} vs ${want.sector}`);
+      assert.notDeepEqual(new Uint8ClampedArray(out.rgba), acquiredRgba, `${label} re-displayed`);
+      if ('gainDb' in patch) assert.ok(shown.strip > acquiredMeans.strip + 8, `${shown.strip} vs ${acquiredMeans.strip}`);
+    }
+    assert.deepEqual(core.mmodeStrip!.grey, stored, 'the strip keeps the acquired bytes');
+    core.setInput({ ...frozen, settings: settingsAt({}) });
+    assert.deepEqual(new Uint8ClampedArray(core.step(0.08)!.rgba), acquiredRgba);
+  } finally {
+    core.dispose();
+  }
+
+  // the sector above a spectral strip, converted once per frame, is converted again at a new 2D gain
+  const pw = baseInput({ modality: 'pw' });
+  const pwCore = new SimulatorCore(caseDef, pw);
+  try {
+    stepLive(pwCore, 12);
+    pwCore.setInput({ ...pw, frozen: true });
+    const before = means(pwCore.step(0.08)!);
+    pwCore.setInput({ ...pw, frozen: true, settings: { ...pw.settings, gainDb: pw.settings.gainDb + 12 } });
+    const after = means(pwCore.step(0.08)!);
+    assert.ok(after.sector > before.sector + 3, `${after.sector} vs ${before.sector}`);
+    assert.equal(after.strip, before.strip, 'the spectral strip follows its own gain');
+  } finally {
+    pwCore.dispose();
+  }
+});
+
 test('frozen over a strip, the frame is formed again when the strip history it overlays is reset', () => {
   const live = baseInput({ modality: 'pw' });
   const core = new SimulatorCore(caseDef, live);

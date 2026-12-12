@@ -19,6 +19,7 @@ import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
 import { GuidancePanel } from '@/ui/GuidancePanel';
 import { explainAnalysis, type CausalExplanation } from './causes';
+import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 
 type GainReading = Pick<ViewAnalysis, 'overgain' | 'darkMyocardium' | 'reducedPowerDb'>;
 
@@ -448,6 +449,33 @@ describe('Shadow causes that fit the window: ribs only between the ribs', () => 
       assert.ok(!ribAdvice([c.cause, c.effect, c.remedy].join(' ')), `${window}: ${c.cause} ${c.remedy}`);
       assert.match(c.remedy, /Penetración/);
       assert.match(c.cause, /30 % en sombra/);
+    }
+  });
+
+  it('between the ribs, names DLI in supine and expiration only while the patient breathes in', () => {
+    const remedy = (window: 'parasternal' | 'apical', patient: PatientState) => {
+      const v: ViewAnalysis = { ...gainFailing({}), window, shadowFraction: 0.3 };
+      v.components = { ...v.components, gain: 1 };
+      return explainAnalysis(v, settings(), undefined, patient).find((c) => c.code === 'shadowing')!.remedy;
+    };
+    const at = (position: PatientState['position'], respiration: PatientState['respiration']): PatientState => ({
+      position,
+      respiration,
+      headElevationDeg: 0,
+    });
+    for (const window of ['parasternal', 'apical'] as const) {
+      const supine = remedy(window, at('supine', 'expiration'));
+      assert.match(supine, /DLI/);
+      // the sternum and the ribs shadow in supine too: the intercostal move stays
+      assert.match(supine, /espacio intercostal/);
+      assert.doesNotMatch(supine, /espiración/);
+      for (const r of ['expiration', 'breath-hold'] as const) {
+        const held = remedy(window, at('left-lateral', r));
+        assert.match(held, /espacio intercostal vecino/);
+        assert.doesNotMatch(held, /espiración|DLI/);
+      }
+      for (const r of ['inspiration', 'free-breathing'] as const)
+        assert.match(remedy(window, at('left-lateral', r)), /pide espiración/);
     }
   });
 

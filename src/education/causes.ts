@@ -19,13 +19,15 @@ export interface CausalExplanation {
 }
 
 /**
- * The causes behind an analysis. `settings` and `modality` are those of the image analysed (the frozen frame's while
- * frozen): in PW, TDI and CW the 2D power is the slider «Potencia 2D», and the causes name it so, as the hint does.
+ * The causes behind an analysis. `settings`, `modality` and `patient` are those of the image analysed (the frozen
+ * frame's while frozen): in PW, TDI and CW the 2D power is the slider «Potencia 2D», and the causes name it so, as the
+ * hint does; the shadow between the ribs names the remedy the patient lacks, as the hint does.
  */
 export function explainAnalysis(
   v: ViewAnalysis,
   settings: AcquisitionSettings,
   modality?: ImagingModality,
+  patient?: PatientState,
 ): CausalExplanation[] {
   const out: CausalExplanation[] = [];
   const c = v.components;
@@ -68,7 +70,7 @@ export function explainAnalysis(
       remedy: 'Apoya la sonda con más presión (W) antes de tocar la ganancia.',
     });
   } else if (v.shadowFraction > 0.2) {
-    const cause = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ);
+    const cause = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ, patient);
     if (cause) out.push(cause);
   }
   if (c.gain < 0.7) {
@@ -123,11 +125,15 @@ const PENETRATION_MHZ = 1.75;
  * (depth and liver at 0.7 against 0.5 dB/cm/MHz; neck muscle, then mediastinal fat at 5-9 cm). At the presets of the
  * 10 cases, 1.75 MHz THI («Penetración») took the cause from 19/40 analyses to 0/40 in the subcostal four-chamber view
  * and from 28/40 to 5/40 at the cava; at the arch only from 17/40 to 12/40, so the contact comes first there.
+ * Between the ribs the remedy follows the patient, as viewQuality's shadow hint does: a supine patient is turned to
+ * DLI (the 6 parasternal/apical presets of the 10 cases, held: 27 → 93, where expiration gave 26), and expiration is
+ * asked for only while the patient breathes in. Without the patient both moves are named, as they were.
  */
 function shadowCause(
   window: ViewAnalysis['window'],
   fraction: number,
   penetrating: boolean,
+  patient?: PatientState,
 ): CausalExplanation | null {
   const share = `${(fraction * 100).toFixed(0)} % en sombra`;
   const faint =
@@ -149,13 +155,21 @@ function shadowCause(
       effect: faint,
       remedy: penetrating ? 'Reajusta el apoyo en la escotadura.' : 'Reajusta el apoyo en la escotadura; prueba Penetración.',
     };
+  const effect =
+    'Detrás del obstáculo no hay eco: las paredes desaparecen y los cálculos de área/volumen quedan incompletos.';
+  if (patient && patient.position !== 'left-lateral')
+    return {
+      code: 'shadowing',
+      cause: `Una costilla, el esternón o el pulmón (más en supino) bloquea parte del sector (${share}).`,
+      effect,
+      remedy: 'Gira al paciente a DLI o muévete al espacio intercostal vecino; no subas la ganancia.',
+    };
+  const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
   return {
     code: 'shadowing',
     cause: `Una costilla, el pulmón o una calcificación bloquea parte del sector (${share}).`,
-    effect:
-      'Detrás del obstáculo no hay eco: las paredes desaparecen y los cálculos de área/volumen quedan incompletos.',
-    remedy:
-      'Muévete al espacio intercostal vecino, pide espiración o rota levemente para esquivar el obstáculo; no subas la ganancia.',
+    effect,
+    remedy: `Muévete al espacio intercostal vecino${breathing ? ', pide espiración' : ''} o rota levemente para esquivar el obstáculo; no subas la ganancia.`,
   };
 }
 

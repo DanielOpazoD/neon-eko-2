@@ -51,7 +51,13 @@ export interface NavigatorCameraRig {
   state: () => NavigatorCameraState;
 }
 
-const OVERVIEW: NavigatorOrbit = { az: 0.12, el: 0.08, r: 54, tx: 2, ty: -1.5, tz: -6 };
+/**
+ * The start framing and ↺. Centred 2 cm left at 54 cm, the default panel (aspect 0.46-0.49) cut the apical probes at its
+ * right edge: the marker dot at NDC x 1.10-1.21 for A4C, A5C, A2C and RV-focused in all 10 cases, so the marker side of
+ * the most-used views could not be read. At 4.5 cm and 60 cm every preset's lens and marker fit (A4C dot 0.73-0.77, the
+ * suprasternal handle -0.92) for 10 cm spanning 54 % of the panel width instead of 61 %.
+ */
+const OVERVIEW: NavigatorOrbit = { az: 0.12, el: 0.08, r: 60, tx: 4.5, ty: -1.5, tz: -6 };
 
 /**
  * The rig starts at the overview, or where `from` left the camera: the scene is rebuilt when the patient's breathing or

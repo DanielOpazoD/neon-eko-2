@@ -556,3 +556,41 @@ describe('RV-focused preset reference', () => {
     }
   });
 });
+
+describe('Parasternal/apical shadow hint: the remedy the patient lacks', () => {
+  it('names DLI in supine, and expiration only while the patient breathes in', () => {
+    // the A4C preset of the normal case, solved in DLI-expiration and held: supine it reads 75 % shadow, DLI-expiration
+    // half a space down 43 %, DLI-inspiration half a space up 43 % (the hint fires above 35 %)
+    const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    const [lo, hi] = getViewTarget('a4c').recommendedDepthRangeCm;
+    const settings = { ...input.settings, depthCm: Math.round((lo + hi) / 2) };
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), { ...input, settings });
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+      assert.ok(res?.kind === 'canonicalControl');
+      const half = core.models.thorax.ribSpacing / 2;
+      const shadowHintAt = (position: 'supine' | 'left-lateral', respiration: 'expiration' | 'inspiration', dv: number) => {
+        const patient = { ...input.patient, position, respiration };
+        core.setInput({ ...input, settings, patient, probe: { ...res.control, v: res.control.v + dv } });
+        for (let i = 0; i < 10; i++) core.step(0.033);
+        const v = core.lastView!;
+        assert.equal(v.window, 'apical');
+        const hint = v.hints.find((h) => h.startsWith('Gran parte del corazón está en sombra'));
+        assert.ok(hint, `${position} ${respiration}: shadow ${v.shadowFraction}`);
+        return hint;
+      };
+      const supine = shadowHintAt('supine', 'expiration', 0);
+      assert.match(supine, /DLI/);
+      // the sternum and the ribs shadow in supine too: the intercostal move stays
+      assert.match(supine, /espacio intercostal/);
+      assert.doesNotMatch(supine, /espiración/);
+      const expiration = shadowHintAt('left-lateral', 'expiration', -half);
+      assert.match(expiration, /espacio intercostal/);
+      assert.doesNotMatch(expiration, /espiración|DLI/);
+      assert.match(shadowHintAt('left-lateral', 'inspiration', half), /pide espiración/);
+    } finally {
+      core.dispose();
+    }
+  });
+});
