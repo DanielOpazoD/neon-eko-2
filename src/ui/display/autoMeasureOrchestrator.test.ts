@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 import { frameBus } from '@/app/frameBus';
-import { runAutoPlax } from './autoMeasurementRunners';
+import { runAutoPlax, runAutoStripMeasure } from './autoMeasurementRunners';
+import { Structure } from '@/simulator/anatomy/tissue';
 import { useHudStore, useSimStore } from '@/app/store';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -424,6 +425,72 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(presetCalled, false, 'Exam mode must never invoke startPresetView');
     assert.equal(useSimStore.getState().modality, 'm-mode');
     assert.deepEqual(calls, ['runAutoStripMeasure:tapse:']);
+  });
+
+  it('adds the PHT to the mitral gradient from the same CW strip, and keeps the gradient alone without stenosis', async () => {
+    useSimStore.setState({ mode: 'exam', modality: 'cw' });
+    for (const stenotic of [true, false]) {
+      const calls: string[] = [];
+      const deps = stubDeps(calls);
+      deps.runAutoStripMeasure = async (target) => {
+        calls.push(target);
+        if (target === 'mitral-mean-gradient')
+          return { ok: true, target, beatIndex: 2, meanGradientMmHg: 10.1, rrS: 0.8 } as never;
+        return stenotic
+          ? ({ ok: true, target, beatIndex: 2, e: { xPx: 20, velocityMps: 2.03 }, meanGradientMmHg: 10.1,
+              pht: { phtMs: 197, mvaCm2: 1.12 } } as never)
+          : { ok: false, target, reason: 'no-signal', message: 'Sin estenosis mitral.' };
+      };
+      const res = await runGuidedAutoMeasure('mitral-mean-gradient', undefined, deps);
+      assert.equal(res.ok, true, res.message);
+      assert.deepEqual(calls, ['mitral-mean-gradient', 'mitral-pht']);
+      assert.equal(
+        res.message,
+        'Gradiente medio transmitral 10.1 mmHg · 75 lpm' + (stenotic ? ' · PHT 197 ms · AVM 1.12 cm².' : '.'),
+      );
+    }
+  });
+
+  it('saves the CW E and PHT only across a stenotic mitral valve, and E only from A4C', async (t) => {
+    const original = useSimStore.getState();
+    // a 2.0 m/s E decelerating to 1.0 m/s 23 columns later: DT 690 ms, PHT 200 ms; normal: 0.8 to 0.4 m/s in 6
+    const result = (peak: number, slopeX: number, meanGradientMmHg: number) => ({
+      ok: true, target: 'mitral-pht', beatIndex: 3, e: { xPx: 20, velocityMps: peak }, meanGradientMmHg,
+      pht: { peakXPx: 20, peakVelocityMps: peak, slopeXPx: slopeX, slopeVelocityMps: peak / 2, dtMs: 0, phtMs: 0, mvaCm2: 0 },
+    });
+    try {
+      for (const [view, out, saved] of [
+        ['a4c', result(2, 43, 10.1), ['mitral-e', 'mitral-pht']],
+        ['a3c', result(2, 43, 10.1), ['mitral-pht']],
+        ['a4c', result(0.8, 26, 0.7), []],
+      ] as const) {
+        useSimStore.setState({ ...original, mode: 'sandbox', modality: 'cw', frozen: true, measurements: [] });
+        const st = useSimStore.getState();
+        const base = makeHud();
+        useHudStore.getState().setHud(makeHud({
+          frozen: true,
+          view: { ...base.view!, bestViewId: view },
+          strip: { ...base.strip, kind: 'spectral', topValue: 2.5, bottomValue: -0.5, acquisitionId: 1 },
+          acquisition: { ...base.acquisition!, modality: 'cw', caseId: st.caseId },
+          gate: { lineStructures: [Structure.LvCavity, Structure.MitralAnterior, Structure.LaCavity] } as SimOutput['gate'],
+        }));
+        t.mock.method(frameBus, 'request', async () => ({ kind: 'autoMeasureStrip', result: out }));
+        const res = await runAutoStripMeasure('mitral-pht');
+        assert.equal(res.ok, saved.length > 0);
+        const ms = useSimStore.getState().measurements;
+        assert.deepEqual(ms.map((m) => m.measurementId), saved);
+        const pht = ms.find((m) => m.measurementId === 'mitral-pht');
+        if (pht) assert.ok(Math.abs(pht.value - 200) < 1, `PHT ${pht.value}`);
+        const e = ms.find((m) => m.measurementId === 'mitral-e');
+        if (e) {
+          assert.equal(e.value, 2);
+          assert.equal(e.technique?.findings.find((f) => f.code === 'modality')?.level, 'ok');
+        }
+        t.mock.restoreAll();
+      }
+    } finally {
+      useSimStore.setState(original);
+    }
   });
 
   it('measures the learner\'s own frozen strip in practice: no preset, no new acquisition, no breath hold', async (t) => {

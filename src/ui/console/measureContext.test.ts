@@ -851,7 +851,8 @@ describe('measurements offered on a frozen image and their sequence', () => {
     assert.deepEqual(ids(contextualSpecs('a4c', 'pw', [])), ['mitral-e', 'mitral-a', 'mitral-dt']);
     assert.deepEqual(ids(contextualSpecs('plax', '2d', [])), ['ivsd', 'lv-edd', 'lvpwd']);
     assert.deepEqual(ids(contextualSpecs('a4c', 'tdi', [])), ['e-prime-septal', 'e-prime-lateral', 'rv-s-prime']);
-    assert.deepEqual(ids(contextualSpecs('a4c', 'cw', [])), ['mr-vmax', 'mr-vti', 'tr-vmax']);
+    // E is measured with CW too, across a stenotic mitral valve
+    assert.deepEqual(ids(contextualSpecs('a4c', 'cw', [])), ['mitral-e', 'mr-vmax', 'mr-vti']);
     // M-mode PLAX: the same calipers without the 2D-only aortic root
     assert.deepEqual(
       ids(contextualSpecs('plax', 'm-mode', [taken('ivsd'), taken('lv-edd'), taken('lvpwd')])),

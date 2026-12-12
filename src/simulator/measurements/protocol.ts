@@ -377,7 +377,8 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
-    modalities: ['pw'],
+    // CW too: across a stenotic mitral valve PW read E 1.57-1.84 m/s against 2.01 (MS case, 3 beats), CW 2.03
+    modalities: ['pw', 'cw'],
     views: ['a4c'],
     phase: 'early-diastole',
     placement: {
@@ -386,7 +387,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales: marca el pico de la onda E en espiración.',
+      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales (continuo en estenosis mitral): marca el pico de la onda E en espiración.',
     // end-expiratory E (ASE): in free breathing the mean of all beats failed a correct expiratory E in tamponade (−18 %)
     truth: (t) => t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps,
     tolerancePct: 8,
@@ -918,7 +919,8 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'ms',
     tool: 'slope',
     modalities: ['cw', 'pw'],
-    views: ['a4c'],
+    // the CW mitral gradient is traced in A4C or A3C, and its PHT comes from the same diastole
+    views: ['a4c', 'a3c'],
     phase: 'early-diastole',
     placement: {
       structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
@@ -926,7 +928,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C, Doppler continuo (o pulsado) alineado con el llenado transmitral: primer clic en el pico E y segundo sobre la pendiente de desaceleración; el informe deriva el área valvular mitral (220 / PHT).',
+      'A4C o A3C, Doppler continuo (o pulsado) alineado con el llenado transmitral: primer clic en el pico E y segundo sobre la pendiente de desaceleración; el informe deriva el área valvular mitral (220 / PHT).',
     truth: (t) => (t.mitral.decelerationTimeMs > 0 ? t.mitral.decelerationTimeMs * 0.29 : null),
     tolerancePct: 15,
     referenceIds: ['ase-tte-2019'],
