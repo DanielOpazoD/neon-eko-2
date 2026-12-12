@@ -6,7 +6,7 @@ import { baseInput } from '@/simulator/core/baseInput';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
-import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import { spectralDefaultsFor, spectralDisplayLevel } from '@/simulator/doppler/spectral/spectrum';
 
 const [out, raw] = process.argv.slice(2);
 assert(out, 'Especifica un archivo JSON de salida.');
@@ -141,7 +141,8 @@ for (const { id } of CASE_INPUTS) {
       if (raw) {
         const values = mm?.grey ?? ss.display;
         assert(values);
-        const grey = mm ? mm.grey : Uint8Array.from(values, (v) => Math.round(v * 255));
+        // the stored display is the unclamped 0 dB level: as painted at 0 dB (the gain of these runs)
+        const grey = mm ? mm.grey : Uint8Array.from(values, (v) => Math.round(spectralDisplayLevel(v, 0) * 255));
         writeFileSync(join(raw, id + '-' + target + '.bin'), grey);
         if (!mm && ss.data)
           writeFileSync(
