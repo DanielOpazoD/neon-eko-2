@@ -1338,8 +1338,8 @@ function CapturasWorksheet({
 }) {
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const derived = useMemo(
-    () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView, s.truth?.sex ?? null),
-    [s.measurements, s.truth?.bsaM2, showView, s.truth?.sex],
+    () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView),
+    [s.measurements, s.truth?.bsaM2, showView],
   );
   const showAfTip = showIdentity && s.truth?.rhythm === 'atrial-fibrillation';
 

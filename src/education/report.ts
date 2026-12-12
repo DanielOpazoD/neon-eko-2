@@ -2,7 +2,7 @@ import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lv
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
-import { NORMAL_RANGES, rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
+import { NORMAL_RANGES, rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
 import { gradeAorticRegurgitation, gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
@@ -102,7 +102,7 @@ export function buildEducationalReport(
       technique: tq,
     };
   });
-  const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth, sex);
+  const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth);
   return { rows, derived };
 }
 
@@ -185,32 +185,17 @@ export function measuredRightAtrialPressure(
   return rightAtrialPressure(exp.value, insp.value);
 }
 
-/**
- * LV geometry by relative wall thickness and LV mass index (ASE/EACVI 2015, Figure 10): RWT > 0.42 is concentric, LVMi
- * above 115 g/m² in men and 95 g/m² in women is hypertrophy. Report text only: the expected 'lvh' finding stays on wall
- * thickness, and the mass index takes no range pill (AR 129 g/m² would read «alto» without an expected 'lvh').
- */
-const RWT_CONCENTRIC = 0.42;
-const LV_MASS_INDEX_MAX: Record<Sex, number> = { male: 115, female: 95 };
-function lvGeometry(rwt: number, massIndex: number, sex: Sex): string | null {
-  const concentric = rwt > RWT_CONCENTRIC;
-  if (massIndex > LV_MASS_INDEX_MAX[sex]) return concentric ? 'hipertrofia concéntrica' : 'hipertrofia excéntrica';
-  return concentric ? 'remodelado concéntrico' : null;
-}
-
 /** Upper limit of the normal LA volume index, both sexes (mL/m², ASE/EACVI 2015). */
 const LA_VOLUME_INDEX_MAX = NORMAL_RANGES['la-volume-index']!.male.high!;
 
 /**
  * Composite calculations from the user's measurements (spec 26.3): each row states its formula and inputs. The body
- * surface area is a demographic of the patient, like the sex, and indexes the atrial volume and the LV mass; the sex
- * sets the mass limit of the LV geometry.
+ * surface area is a demographic of the patient, like the sex, and indexes the atrial volume.
  */
 export function deriveCalculations(
   ms: Measurement[],
   bsaM2: number | null = null,
   showViewFeedback = true,
-  sex: Sex | null = null,
 ): DerivedRow[] {
   const rows: DerivedRow[] = [];
   const agg = (id: string) => aggregateProtocolMeasurement(ms, id);
@@ -295,23 +280,13 @@ export function deriveCalculations(
       inputs: `DTDVI ${lvEdd.toFixed(2)} cm${beatNote(lvEddAgg)}, DTSVI ${lvEsd.toFixed(2)} cm${beatNote(lvEsdAgg)}`,
     });
   }
-  const massIndex =
-    lvEdd !== null && ivsd !== null && lvpwd !== null && lvEdd > 0 && ivsd > 0 && lvpwd > 0 && bsaM2 !== null && bsaM2 > 0
-      ? lvMassDevereuxG(lvEdd, ivsd, lvpwd) / bsaM2
-      : null;
   if (lvEdd !== null && lvpwd !== null && lvEdd > 0 && lvpwd > 0) {
     const rwt = relativeWallThickness(lvEdd, lvpwd);
-    // with the mass index the four ASE geometries (severe AR 0.33 × 129 g/m² is eccentric hypertrophy, tamponade
-    // 0.44 × 59 g/m² concentric remodelling); without it the wall thickness alone says only «concéntrico»
-    const geometry =
-      massIndex !== null && sex ? lvGeometry(rwt, massIndex, sex) : rwt > RWT_CONCENTRIC ? 'concéntrico' : null;
     rows.push({
       id: 'lv-rwt',
       label: 'Grosor parietal relativo (GPR)',
-      value: `${rwt.toFixed(2)}${geometry ? ` (${geometry})` : ''}`,
-      formula:
-        '2·PPd / DTDVI (normal ≤ 0,42)' +
-        (massIndex !== null && sex ? `; geometría con IMVI (normal ≤ ${LV_MASS_INDEX_MAX[sex]} g/m²)` : ''),
+      value: `${rwt.toFixed(2)}${rwt > 0.42 ? ' (concéntrico)' : ''}`,
+      formula: '2·PPd / DTDVI (normal ≤ 0,42)',
       inputs: `PPd ${lvpwd.toFixed(2)} cm${beatNote(lvpwdAgg)}, DTDVI ${lvEdd.toFixed(2)} cm${beatNote(lvEddAgg)}`,
     });
   }
