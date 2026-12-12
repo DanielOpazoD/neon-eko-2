@@ -150,6 +150,16 @@ El corte muestra siempre el sector completo con la sonda en el vértice; con zoo
 
 **Flujo del alumno.** Un caso nuevo, el reinicio o un examen empiezan en 2D, con el paciente en DLI y espiración y cada Doppler en su escala por defecto. La tecla K muestra el mismo aviso que el botón («Imagen guardada», «Ya guardada»), el estudio guarda hasta 30 imágenes y al llenarse dice «Estudio lleno» en vez de borrar la primera, y en el teléfono la tabla del informe se desplaza de lado.
 
+**Doppler color y venas.** La onda S hepática sigue los grados ASE de la IT: domina en la IT leve, se achata en la moderada (S/D 0,36 en la hipertensión pulmonar) y solo se invierte en la grave (ORE ≥ 0,40 cm²); antes la IT moderada ya mostraba inversión sistólica. Subir la ganancia de color revela ahora un chorro turbulento débil (IT de la hipertensión pulmonar a +12 dB: 37 % → 89 % coloreado) sin pintar ruido fuera de la sangre; a 0 dB la imagen no cambia.
+
+**Modo M.** Mover el cursor ya no borra el barrido (antes quedaban 32 de 640 columnas al recorrerlo), así que se puede grabar el barrido de la aorta al VI; en modo M color la línea base y la inversión tampoco lo borran. Los intervalos y pendientes que cruzan la marca de barrido se miden por el tiempo de adquisición (un RR de 909 ms se leía 1091 ms). En PLAX, un cursor a más de 15° del eje corto del VI resta técnica a las medidas lineales con una sola nota («el modo M sobrestima ≈9 %»), y el MAPSE lateral en A4C es una medida manual opcional.
+
+**Casos.** Las conclusiones dicen lo que el caso muestra y el alumno puede medir: segmento inferolateral medio hipocinético en el infarto inferior (modelo de 16 segmentos), VI sin disfunción frente a los umbrales en el prolapso (FEVI 67 %, DTSVI 3,6 cm) y FEVI en el límite quirúrgico en la IAo, que se gradúa por vena contracta y PHT; el VI del taponamiento es pequeño y poco lleno, no hiperdinámico, y la HFrEF cita la fracción regurgitante e «hipertensión pulmonar probable».
+
+**Aprendizaje.** Las vistas a las que llega un botón de un clic (VTI Ao, VTI TSVI, IT, barrido PLAX) cuentan como preset y no como logradas a mano. Las tareas de Simpson piden técnica ≥ 0,75 en A4C. Una fila promediada explica el latido que restó y «Ver trazado» abre ese latido. El ápex acortado da una sola indicación, igual en la pista y en «Por qué».
+
+**Rendimiento.** En modo color, el hilo de la interfaz ya no lee la imagen de la GPU cuando la respuesta no se usa (unos 30 ms por segundo en A4C), y el corte ecográfico se pinta en la mitad de tiempo; la imagen es idéntica.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.
