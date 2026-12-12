@@ -488,6 +488,54 @@ describe('Pose hint gate', () => {
   });
 });
 
+describe('Missing-landmarks hint', () => {
+  it('stays off at the presets and names what is missing once the landmarks cost the view', () => {
+    // at the presets it named optional landmarks off the plane (the tricuspid valve in PSAX-AV and SC4C, the RV and MV in
+    // A5C) or required ones lost to the beat, under a ring of 85-97: it now needs the «Por qué» threshold, landmarks < 0.6
+    const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
+    const missingHint = (h: string) => h.startsWith('Faltan referencias');
+    try {
+      const run = (viewId: string, tilt: number) => {
+        const view = getViewTarget(viewId);
+        const patient = viewId.startsWith('subcostal') ? { ...REST_PATIENT, position: 'subcostal-supine' as const } : REST_PATIENT;
+        core.setInput({ ...input, patient });
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.ok(res?.kind === 'canonicalControl');
+        const [lo, hi] = view.recommendedDepthRangeCm;
+        const settings = { ...input.settings, depthCm: Math.round((lo + hi) / 2) };
+        core.setInput({ ...input, patient, settings, probe: nudgedControl(res.control, tilt, 0), hintViewId: viewId });
+        const seen: { hint: boolean; landmarks: number; best: string | null }[] = [];
+        let last = core.lastView;
+        for (let i = 0; i < 36; i++) {
+          core.step(0.033);
+          const a = core.lastView!;
+          if (a === last || i < 8) {
+            last = a;
+            continue;
+          }
+          last = a;
+          seen.push({ hint: a.hints.some(missingHint), landmarks: a.components.landmarks, best: a.bestViewId });
+        }
+        return seen;
+      };
+      // one beat at each preset
+      for (const viewId of ['plax', 'psax-av', 'a5c', 'subcostal-4c']) {
+        const seen = run(viewId, 0);
+        assert.ok(seen.length >= 4, viewId);
+        assert.ok(!seen.some((s) => s.hint), `${viewId}: ${JSON.stringify(seen)}`);
+      }
+      // PSAX-PM tilted 8° toward the apex loses the papillary muscles: the hint names them
+      const off = run('psax-pm', -8);
+      assert.ok(off.some((s) => s.hint), JSON.stringify(off));
+      for (const s of off.filter((q) => q.hint && q.best === 'psax-pm')) assert.ok(s.landmarks < 0.6, JSON.stringify(s));
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
 describe('Target-aware pose hints (guided mode)', () => {
   const isMove = (h: string) => /^(Rota|Abanica|Rockea|Desliza)/.test(h);
   it('leads toward the target view while the image still reads as the start view, and stays silent from another window', () => {

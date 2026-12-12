@@ -731,8 +731,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   }
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
-  // the landmarks still missing from the view the hints lead to
-  if (g && (g.missingLandmarks?.length ?? 0) > 0 && (g.planeAngleDeg ?? 0) < 12) {
+  // the landmarks still missing from the view the hints lead to, once they cost the view (the «Por qué» threshold): at the
+  // presets the list named optional landmarks off the plane or required ones lost to the beat in 84 % of analyses
+  if (
+    g &&
+    (g.missingLandmarks?.length ?? 0) > 0 &&
+    (g.planeAngleDeg ?? 0) < 12 &&
+    g.components.landmarks < 0.6
+  ) {
     const names = g
       .missingLandmarks!.slice(0, 3)
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
