@@ -3,7 +3,7 @@ import { frameBus } from '@/app/frameBus';
 import { evaluateCapture, specFor, type CaptureExtras } from '@/app/measurementCapture';
 import { useHudStore, useSimStore } from '@/app/store';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
-import type { SimOutput } from '@/simulator/core/protocol';
+import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
@@ -143,6 +143,42 @@ export function freeSlopePhtSpec(
 const AORTIC_PHT_LINE = [Structure.AorticValve, Structure.AorticRoot];
 /** Structures that make a CW line a mitral one, once it is not aortic (an apical AR line may reach the atrium behind the root). */
 const MITRAL_PHT_LINE = [Structure.MitralAnterior, Structure.MitralPosterior, Structure.LaCavity];
+
+/** The PW sample volume of a mitral inflow (the `mitral-dt` placement): where a free PW slope is an E deceleration. */
+const MITRAL_PW_GATE: readonly number[] = [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior];
+
+/**
+ * Whether a slope measures the mitral E deceleration (TD E, mitral PHT, or a free slope on a mitral PW or CW strip),
+ * which falls far below three quarters of E within diastole. An AR slope does not: a mild AR with a PHT of 600 ms is
+ * still at about 75 % of its Vmax at the end of a 500 ms diastole.
+ */
+export function mitralSlope(
+  specId: string | null | undefined,
+  hud: Pick<SimOutput, 'gate'>,
+  acquiredMode: ImagingModality,
+): boolean {
+  if (specId) return specId === 'mitral-dt' || specId === 'mitral-pht';
+  const g = hud.gate;
+  if (!g) return false;
+  if (acquiredMode === 'cw')
+    return !g.lineStructures.some((x) => AORTIC_PHT_LINE.includes(x)) && g.lineStructures.some((x) => MITRAL_PHT_LINE.includes(x));
+  return acquiredMode === 'pw' && MITRAL_PW_GATE.includes(g.structure);
+}
+
+/**
+ * A slope end too close to the peak to extrapolate: the line to the baseline runs over a velocity drop of a few
+ * percent, and a re-clicked E gave a DT of 1–3 s. Any slope must fall below 90 % of its peak; a mitral one below 75 %.
+ */
+export function slopeEndTooHigh(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue'>,
+  mitral: boolean,
+): boolean {
+  const v0 = Math.abs(stripVelocityAtY(a.y, strip));
+  const v1 = Math.abs(stripVelocityAtY(b.y, strip));
+  return v1 > (mitral ? 0.75 : 0.9) * v0;
+}
 
 function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {
   const st = useSimStore.getState();
@@ -348,6 +384,12 @@ export function handleMeasurementToolClick(
     pend.points.push(p);
     if (pend.points.length === 2) {
       const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
+      if (slopeEndTooHigh(a, b, strip, mitralSlope(spec?.id, hud, acquiredMode))) {
+        // a click that barely leaves the peak: the first point (the seeded E) stays, and the learner clicks lower
+        pend.points = [a];
+        redraw();
+        return;
+      }
       const dt = computeDecelerationTime(a, b, strip);
       if (dt) {
         const isPht = isPhtMeasurementId(spec?.id);
