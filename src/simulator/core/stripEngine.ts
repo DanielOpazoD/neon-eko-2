@@ -102,11 +102,14 @@ export interface StripCtx {
 }
 
 /**
- * What the columns of a spectral strip are calibrated in, wherever the cursor and the gate stand: the strip key at a fixed
- * position plus the effective (depth-limited) scale and baseline. Null for M-mode strips, which restart on any move.
+ * What the columns of a strip are calibrated in, wherever the cursor and the gate stand: the strip key at a fixed position,
+ * plus the effective (depth-limited) scale and baseline on a spectral strip. An M-mode or colour M-mode strip is calibrated
+ * in depth, sweep and its colour acquisition only, so walking its M-line keeps the strip as tilting the probe does.
  */
-function spectralCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration): string | null {
-  if (MODALITIES[inp.modality].strip !== 'spectral') return null;
+function stripCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration): string | null {
+  const kind = MODALITIES[inp.modality].strip;
+  if (kind === 'm-mode') return stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 });
+  if (kind !== 'spectral') return null;
   const eff = effectiveSpectralSettings(acquired);
   return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 })}|${eff.scaleMps}|${eff.baselineShiftMps}`;
 }
@@ -231,6 +234,8 @@ export class StripEngine {
    * instants and beats, so beat spans, the auto-trace and the auto-measures read only the new position, and a new
    * `acquisitionId` drops the measurements and waits taken before the move. A move that changes the depth-limited
    * Nyquist (the PW gate past 10.1 cm at 1 m/s and 2.5 MHz) restarts the strip, as a console does when its PRF must fall.
+   * The M-mode and colour M-mode cursor does the same, as tilting the probe already did: a 2 s walk of the M-line used to
+   * leave 32 of 640 columns on screen.
    */
   private keepHistoryOnMove(sinceS: number): void {
     this.acquisitionId++;
@@ -353,8 +358,8 @@ export class StripEngine {
         frequencyMHz: inp.settings.frequencyMHz,
         aliasing: MODALITIES[inp.modality].aliasing,
       };
-      const calibration = spectralCalibrationKey(inp, next);
-      if (this.acquired && this.stripKind === 'spectral' && calibration !== null && calibration === this.calibrationKey)
+      const calibration = stripCalibrationKey(inp, next);
+      if (this.acquired && this.stripKind !== null && calibration !== null && calibration === this.calibrationKey)
         this.keepHistoryOnMove(ctx.timeS - dt);
       else this.reset();
       this.acquisitionKey = key;
@@ -539,13 +544,37 @@ export class StripEngine {
       const src =
         columnSource(this.mmode, phases[i]!, bins >> 2) ??
         columnSource(this.mmode, phases[i]!, bins >> 1);
+      const col = this.stripHead % this.stripCols;
       if (src) {
-        const col = this.stripHead % this.stripCols;
         this.writeMmodeColumn(col, src, phases[i]!, pulses, spec, ctx);
         this.stripSampleTime[col] = times[i]!;
-      }
+      } else this.blankMmodeColumn(col);
       this.headTimeS = times[i]!;
       this.stripHead++;
+    }
+  }
+
+  /**
+   * A due column with no traced line yet (the line cache refilling after a cursor or probe move) is written black, with no
+   * instant: skipping it left the column a sweep old under the head, with its old instant.
+   */
+  private blankMmodeColumn(col: number): void {
+    const cols = this.stripCols;
+    const strip = this.stripMmode!;
+    for (let s = 0; s < this.mmodeSamples; s++) strip[s * cols + col] = 0;
+    if (this.stripCmm) for (let s = 0, n = this.stripCmm.length / cols; s < n; s++) this.stripCmm[s * cols + col] = NaN;
+    if (this.stripCmmVar) for (let s = 0, n = this.stripCmmVar.length / cols; s < n; s++) this.stripCmmVar[s * cols + col] = 0;
+    if (this.stripCmmPow) for (let s = 0, n = this.stripCmmPow.length / cols; s < n; s++) this.stripCmmPow[s * cols + col] = 0;
+    this.stripSampleTime[col] = 0;
+    this.stripBeatIndex[col] = 0;
+    this.stripSpan[col] = 0;
+    if (this.stripRgba && this.rowMap) {
+      const o = this.rowMap.rows;
+      for (let y = 0; y < o; y++) {
+        const k = (y * cols + col) * 4;
+        this.stripRgba[k] = this.stripRgba[k + 1] = this.stripRgba[k + 2] = 0;
+        this.stripRgba[k + 3] = 255;
+      }
     }
   }
 
@@ -844,6 +873,7 @@ export class StripEngine {
         headColumn: head,
         columns: W,
         sweepSpeedMmPerS: acquired.spectral.sweepSpeedMmPerS,
+        positionSinceS: this.positionSinceS,
         topValue: 0,
         bottomValue: acquired.depthCm,
         kind: 'm-mode',

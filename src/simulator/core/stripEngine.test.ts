@@ -1032,6 +1032,59 @@ describe('Walking the spectral cursor and gate', () => {
   });
 });
 
+describe('Walking the M-mode cursor', () => {
+  it('keeps the strip on a cursor move, as a probe tilt does, and restarts on a new depth', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
+    try {
+      const plax = controlThroughCrux(getViewTarget('plax'), core.models.heart, core.models.thorax, null);
+      for (const modality of ['m-mode', 'cmm'] as const) {
+        let inp = baseInput({ modality, probe: plax, cursorThetaRad: -0.12 });
+        core.setInput(inp);
+        let out = null;
+        for (let i = 0; i < 40; i++) out = core.step(0.05) ?? out;
+        const painted = () => {
+          const mm = core.mmodeStrip!;
+          let n = 0;
+          for (let c = 0; c < mm.cols; c++)
+            for (let k = 0; k < mm.samples; k++)
+              if (mm.grey[k * mm.cols + c]! > 0) {
+                n++;
+                break;
+              }
+          return n;
+        };
+        const timed = () => core.spectralStrip.sampleTimeS.reduce((n, t) => n + (t > 0 ? 1 : 0), 0);
+        const before = { head: core.mmodeStrip!.head, painted: painted(), acq: out!.strip.acquisitionId! };
+        assert.equal(out!.strip.positionSinceS, undefined, `${modality}: a strip at one position`);
+        // walk the M-line 0.57° every 0.1 s for 1 s
+        for (let k = 0; k < 10; k++) {
+          inp = { ...inp, cursorThetaRad: inp.cursorThetaRad + 0.01 };
+          core.setInput(inp);
+          out = core.step(0.05) ?? out;
+          out = core.step(0.05) ?? out;
+        }
+        const mm = core.mmodeStrip!;
+        assert.ok(mm.head > before.head, `${modality}: the sweep went on, head ${before.head} → ${mm.head}`);
+        assert.ok(painted() >= before.painted, `${modality}: columns on screen ${before.painted} → ${painted()}`);
+        assert.ok(out!.strip.acquisitionId! > before.acq, `${modality}: measurements taken before the move are dropped`);
+        assert.ok(timed() < 0.5 * painted(), `${modality}: only the new columns keep their instants (${timed()})`);
+        const since = out!.strip.positionSinceS;
+        assert.ok(since !== undefined && since < out!.strip.headTimeS!, `${modality}: the strip tells where the position began`);
+
+        // a depth change still restarts it
+        inp = { ...inp, settings: { ...inp.settings, depthCm: inp.settings.depthCm + 2 } };
+        core.setInput(inp);
+        out = core.step(0.05) ?? out;
+        assert.ok(core.mmodeStrip!.head < 20, `${modality}: a new depth restarts at head ${core.mmodeStrip!.head}`);
+        assert.equal(out!.strip.positionSinceS, undefined);
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
 /** Caval and pulmonary venous D peaks (m/s) of the tamponade case in an expiration hold, before round 10. */
 const CAVAL_D_EXPIRATION = 0.13565058822897683;
 const PV_D_EXPIRATION = 0.4681437025044251;
