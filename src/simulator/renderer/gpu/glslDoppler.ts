@@ -480,7 +480,7 @@ void main() {
       float coherence = length(vec2(R1r, R1i)) / R0;
       float pass = isClutter ? 0.0 : smoothstep(0.25, 0.5, sumR0 / max(1e-8, sumInputPower));
       float linear = uGainLin * rawPow;
-      float gate = mix(NOISE_POWER_GATE * COLOR_THRESHOLD, uGainLin * BLOOD_SNR_RELIABLE * NOISE_POWER, pass);
+      float gate = mix(NOISE_POWER_GATE * COLOR_THRESHOLD, BLOOD_SNR_RELIABLE * NOISE_POWER, pass);
       if (coherence >= NOISE_COHERENCE || linear >= gate) {
         float reliable = pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, rawPow);
         power = min(1.0, uGainLin * mix(rawPow, sqrt(rawPow), reliable));

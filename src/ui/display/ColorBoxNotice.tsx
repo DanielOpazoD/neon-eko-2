@@ -7,7 +7,7 @@ import {
   patientKey,
   probeKey,
 } from '@/simulator/core/acquisitionKeys';
-import { colorContactReader, ColorBoxMonitor, expandedColorBox, LateralColorFraming } from './colorBoxFeedback';
+import { colorBoxCheck, colorContactReader, ColorBoxMonitor, expandedColorBox, LateralColorFraming } from './colorBoxFeedback';
 import type { ColorBoxSample } from './colorBoxFeedback';
 
 type Controls = Pick<
@@ -50,7 +50,21 @@ export function useColorBoxFeedback() {
       a.colorTimeS != null
     ) {
       const key = acquisitionKey(a);
-      if (key === acquisitionKey(s)) {
+      const check = colorBoxCheck(
+        {
+          colorBoxCustom: s.colorBoxCustom,
+          presetAnim: s.presetAnim,
+          reviewMode: s.ui.reviewMode,
+          targetViewId: s.targetViewId,
+        },
+        frame.frozen,
+        frame.view?.bestViewId,
+      );
+      if (!check.read) {
+        monitor.current = null;
+        framing.current = null;
+        still.current = '';
+      } else if (key === acquisitionKey(s)) {
         reader.current ??= colorContactReader();
         let edges = 0;
         let fit: ColorBoxSample['angles'] = null;
@@ -72,8 +86,7 @@ export function useColorBoxFeedback() {
           if (!sample) return;
           framing.current ??= new LateralColorFraming();
           fit = framing.current.observe(acquisitionKey(a, true), a.colorTimeS, frame.rrS, sample, edges, a.color, frame.sector.sectorRad);
-          if (fit && !s.colorBoxCustom && !s.presetAnim && !s.ui.reviewMode &&
-              (s.targetViewId === 'plax' || frame.view?.bestViewId === 'plax')) {
+          if (fit && check.refit) {
             s.fitPresetColorBox(fit);
             edges = 0;
           }

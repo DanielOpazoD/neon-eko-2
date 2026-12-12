@@ -201,6 +201,17 @@ export function expandedColorBox(
   return Object.keys(change).length ? change : null;
 }
 
+/** What a colour frame's box check is for. The preset box refits itself only in PLAX, live, outside a preset
+ * animation and review; only a box the learner placed gets the notice. Otherwise the canvas readback is skipped. */
+export function colorBoxCheck(
+  s: { colorBoxCustom: boolean; presetAnim: unknown; reviewMode: boolean; targetViewId: string | null | undefined },
+  frozen: boolean,
+  bestViewId: string | null | undefined,
+) {
+  const refit = !s.colorBoxCustom && !s.presetAnim && !s.reviewMode && (s.targetViewId === 'plax' || bestViewId === 'plax');
+  return { refit, read: s.colorBoxCustom || (!frozen && refit) };
+}
+
 /** A small copy of the actual sector, shared by the GPU and CPU display paths. */
 export function colorContactReader() {
   let canvas: HTMLCanvasElement | undefined;

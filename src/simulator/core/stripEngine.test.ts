@@ -50,7 +50,7 @@ import {
   paintMmodeStripColumn,
   renderSpectralStripRgba,
 } from './strip/stripPainter';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
 import { buildFlowParams, type FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
 import { cavalVenousVelocityMps } from '@/simulator/doppler/flow-primitives/systemicVeins';
@@ -61,7 +61,7 @@ import { computeHeartPose } from '@/simulator/anatomy/heartPose';
 import { atrialScale } from '@/simulator/anatomy/classify/atria';
 import { heartAnchors } from '@/simulator/anatomy/heartModel';
 import { pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
-import type { SimInput } from './protocol';
+import type { SimInput, SimOutput } from './protocol';
 
 function baseInput(overrides: Partial<SimInput> = {}): SimInput {
   return {
@@ -1026,6 +1026,148 @@ describe('Walking the spectral cursor and gate', () => {
       core.setInput(deeper);
       out = core.step(0.05) ?? out;
       assert.ok(core.spectralStrip.head < 20, `restarted at head ${core.spectralStrip.head}`);
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('Walking the M-mode cursor', () => {
+  it('keeps the strip on a cursor move, as a probe tilt does, and restarts on a new depth', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
+    try {
+      const plax = controlThroughCrux(getViewTarget('plax'), core.models.heart, core.models.thorax, null);
+      for (const modality of ['m-mode', 'cmm'] as const) {
+        let inp = baseInput({ modality, probe: plax, cursorThetaRad: -0.12 });
+        core.setInput(inp);
+        let out = null;
+        for (let i = 0; i < 40; i++) out = core.step(0.05) ?? out;
+        const painted = () => {
+          const mm = core.mmodeStrip!;
+          let n = 0;
+          for (let c = 0; c < mm.cols; c++)
+            for (let k = 0; k < mm.samples; k++)
+              if (mm.grey[k * mm.cols + c]! > 0) {
+                n++;
+                break;
+              }
+          return n;
+        };
+        const timed = () => core.spectralStrip.sampleTimeS.reduce((n, t) => n + (t > 0 ? 1 : 0), 0);
+        const before = { head: core.mmodeStrip!.head, painted: painted(), acq: out!.strip.acquisitionId! };
+        assert.equal(out!.strip.positionSinceS, undefined, `${modality}: a strip at one position`);
+        // walk the M-line 0.57° every 0.1 s for 1 s
+        for (let k = 0; k < 10; k++) {
+          inp = { ...inp, cursorThetaRad: inp.cursorThetaRad + 0.01 };
+          core.setInput(inp);
+          out = core.step(0.05) ?? out;
+          out = core.step(0.05) ?? out;
+        }
+        const mm = core.mmodeStrip!;
+        assert.ok(mm.head > before.head, `${modality}: the sweep went on, head ${before.head} → ${mm.head}`);
+        assert.ok(painted() >= before.painted, `${modality}: columns on screen ${before.painted} → ${painted()}`);
+        assert.ok(out!.strip.acquisitionId! > before.acq, `${modality}: measurements taken before the move are dropped`);
+        assert.ok(timed() < 0.5 * painted(), `${modality}: only the new columns keep their instants (${timed()})`);
+        const since = out!.strip.positionSinceS;
+        assert.ok(since !== undefined && since < out!.strip.headTimeS!, `${modality}: the strip tells where the position began`);
+
+        // a depth change still restarts it
+        inp = { ...inp, settings: { ...inp.settings, depthCm: inp.settings.depthCm + 2 } };
+        core.setInput(inp);
+        out = core.step(0.05) ?? out;
+        assert.ok(core.mmodeStrip!.head < 20, `${modality}: a new depth restarts at head ${core.mmodeStrip!.head}`);
+        assert.equal(out!.strip.positionSinceS, undefined);
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('Walking the colour M-mode cursor after an invert step', () => {
+  it('keeps the flow direction of the columns acquired before the move', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
+    try {
+      const a4c = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      let inp = baseInput({ modality: 'cmm', probe: a4c });
+      core.setInput(inp);
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 40; i++) out = core.step(0.05) ?? out;
+      /** Red- and blue-dominant strip pixels, leaving out the columns written around the steps. */
+      const tally = (o: SimOutput, head: number) => {
+        const st = o.strip, W = o.width, px = new Uint8ClampedArray(o.rgba);
+        let red = 0, blue = 0;
+        for (let x = 0; x < W; x++) {
+          const age = (((head - x) % W) + W) % W;
+          if (age < 8 || age > W - 8) continue;
+          for (let y = st.y; y < st.y + st.height; y++) {
+            const k = (y * W + x) * 4;
+            if (px[k]! > px[k + 2]! + 60) red++;
+            else if (px[k + 2]! > px[k]! + 60) blue++;
+          }
+        }
+        return { red, blue };
+      };
+      // invert: the strip is kept and repainted with the other sign
+      inp = { ...inp, color: { ...inp.color, invert: true } };
+      core.setInput(inp);
+      out = core.step(0.05) ?? out;
+      const head = out!.strip.headColumn;
+      const inverted = tally(out!, head);
+      assert.ok(inverted.blue > 4 * inverted.red, `inflow painted blue once inverted: ${JSON.stringify(inverted)}`);
+      // then the cursor moves: the kept columns keep their colours (they swapped back to red)
+      inp = { ...inp, cursorThetaRad: inp.cursorThetaRad + 0.02 };
+      core.setInput(inp);
+      out = core.step(0.05) ?? out;
+      assert.ok(out!.strip.positionSinceS !== undefined, 'the strip was kept');
+      assert.deepEqual(tally(out!, head), inverted);
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('The M-line against the LV minor axis', () => {
+  it('reads about 24° through the PLAX LVEDD station and none along the minor axis', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
+    try {
+      const { heart, thorax } = core.models;
+      const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+      const inp = baseInput({ modality: '2d', probe: plax, display: { width: 640, height: 520 } });
+      core.setInput(inp);
+      for (let i = 0; i < 70; i++) core.step(1 / 30);
+      core.setInput({ ...inp, frozen: true });
+      core.step(0.03);
+      const res = core.request({ kind: 'autoPlax' });
+      assert.ok(res?.kind === 'autoPlax' && res.result.ok);
+      const cal = res.result.calipers.find((k) => k.measurementId === 'lv-edd')!;
+      const m = cal.sector;
+      // the M-line through the middle of the auto LVEDD caliper (perpendicular to the long axis, at the mitral tips)
+      const thetaThrough = (p: { x: number; y: number }) => Math.atan2(p.x - m.apexX, p.y - m.apexY);
+      const station = thetaThrough({ x: (cal.aPx.x + cal.bPx.x) / 2, y: (cal.aPx.y + cal.bPx.y) / 2 });
+      const gateAt = (modality: SimInput['modality'], cursorThetaRad: number) => {
+        core.setInput({ ...inp, modality, cursorThetaRad });
+        let out = null;
+        for (let i = 0; i < 3; i++) out = core.step(0.03) ?? out;
+        return out!.gate?.lvAxisObliquityDeg;
+      };
+      const atStation = gateAt('m-mode', station)!;
+      assert.ok(atStation > 22 && atStation < 28, `${atStation.toFixed(1)}° at the LVEDD station`);
+      // the caliper's own angle to that line agrees with the heart model's axis
+      const cx = cal.bPx.x - cal.aPx.x, cy = cal.bPx.y - cal.aPx.y;
+      const caliperDeg = (Math.acos(Math.abs(cx * Math.sin(station) + cy * Math.cos(station)) / Math.hypot(cx, cy)) * 180) / Math.PI;
+      assert.ok(Math.abs(atStation - caliperDeg) < 3, `${atStation.toFixed(1)}° vs the caliper ${caliperDeg.toFixed(1)}°`);
+      // a ray along the minor axis: the long axis projected into the image plane, perpendicular to it
+      const beam = beamFrameFromPose(poseFromControl(thorax, plax));
+      const ezf = dot(heart.frame.ez, beam.forward), ezl = dot(heart.frame.ez, beam.lateral);
+      let minor = Math.atan2(-ezf, ezl);
+      if (minor > Math.PI / 2) minor -= Math.PI;
+      if (minor < -Math.PI / 2) minor += Math.PI;
+      assert.ok(gateAt('cmm', minor)! < 5, 'along the minor axis');
+      assert.equal(gateAt('2d', station), undefined, 'M-mode only');
     } finally {
       core.dispose();
     }

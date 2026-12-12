@@ -2,8 +2,9 @@ import type { CaseDefinitionInput } from './schema';
 import { normalExcellentCase } from './normal-excellent';
 
 /**
- * Case 4 — Old inferior/inferolateral infarction: akinesia of the basal and mid inferior and
- * inferolateral segments with mildly reduced EF; otherwise normal chamber sizes.
+ * Case 4 — Old inferior/inferolateral infarction: akinesia of the basal and mid inferior and basal
+ * inferolateral segments, hypokinesia of the mid inferolateral and apical inferior, with mildly reduced EF;
+ * otherwise normal chamber sizes.
  */
 export const inferiorRwmaCase: CaseDefinitionInput = {
   ...normalExcellentCase,
@@ -58,7 +59,7 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
     regurgitation: {},
   },
   learningObjectives: [
-    'Identificar acinesia de los segmentos inferior e inferolateral en PSAX papilar, A2C y A3C usando el modelo de 17 segmentos.',
+    'Identificar acinesia de los segmentos inferior e inferolateral en PSAX papilar, A2C y A3C usando el modelo de 16 segmentos.',
     'Estimar la FEVI por Simpson biplano cuando la disfunción es regional (la FE global subestima la magnitud del daño).',
     'Reconocer el patrón de alteración de la relajación (E/A < 1, e′ reducida) asociado.',
   ],
@@ -77,11 +78,11 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
   references: [
     {
       referenceId: 'ase-eacvi-chamber-2015',
-      usage: 'modelo de 17 segmentos y puntuación de motilidad',
+      usage: 'modelo de 16 segmentos y puntuación de motilidad',
     },
   ],
   impressionTruth: [
-    'Acinesia de los segmentos inferior e inferolateral basal y medio con hipocinesia del segmento inferior apical, compatible con infarto inferior antiguo.',
+    'Acinesia inferior basal y media e inferolateral basal, con hipocinesia inferolateral media e inferior apical (índice de motilidad ≈ 1,50), compatible con infarto inferior antiguo.',
     'Función sistólica global levemente reducida (FEVI ≈ 46 %); ventrículo izquierdo de tamaño normal.',
     'Alteración de la relajación (E/A < 1).',
   ],

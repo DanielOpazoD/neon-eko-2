@@ -732,6 +732,24 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     }
   });
 
+  it('completes the Simpson tasks only with a trace in A4C and technique ≥ 0.75, as the biplane task after them', () => {
+    const snap = (measurements: Partial<Measurement>[]): LearnerSnapshot => ({
+      caseId: 'normal-excellent-window', mode: 'guided', viewProgress: {}, handViewProgress: {}, bestView: null,
+      modality: '2d', colorScaleMps: 0.62, colorGainDb: 0, gateStructure: null, gateFlowAngleDeg: null,
+      measurements: measurements as Measurement[], impressionScore: null,
+      settings: { depthCm: 15, gainDb: 0, frequencyMHz: 2, harmonics: true },
+    });
+    const task = (id: string) => allTasks().find((t) => t.id === id)!;
+    const trace = (measurementId: string, sourceViewId: string, score: number) =>
+      ({ measurementId, sourceViewId, technique: { score, findings: [] } });
+    const edv = task('simpson-edv'), esv = task('simpson-esv');
+    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'a4c', 1)])), true);
+    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'a2c', 1)])), false, 'an A2C trace is not «trazado en A4C»');
+    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'plax', 0.3)])), false);
+    assert.equal(esv.check(snap([trace('lv-esv-simpson', 'a4c', 1)])), true);
+    assert.equal(esv.check(snap([trace('lv-esv-simpson', 'a4c', 0.3)])), false, 'a VTS traced out of end-systole');
+  });
+
   it('averages multi-beat ASE measurements in AF across distinct beats while deduplicating same-beat re-captures', () => {
     const afCase = makeAfTestCase();
     const afTruth = computeGroundTruth(afCase);
@@ -859,6 +877,41 @@ describe('placement feedback on a strip', () => {
         }
     }
     assert.ok(checked >= 50, `${checked} messages`);
+  });
+});
+
+describe('an M-mode LV line oblique to the minor axis', () => {
+  const lvMmode = (id: string, obliquity: number | undefined, over: Partial<MeasurementContext> = {}) =>
+    evaluateTechnique(getMeasurementSpec(id)!, {
+      modality: 'm-mode', viewId: 'plax', viewScore: 90, phase: 0, phaseMarks: null,
+      gate: { structure: 0, tissue: 0, flowPresent: false, flowAngleDeg: null,
+        lineStructures: [Structure.LvWallSeptal, Structure.LvCavity, Structure.LvWallLateral, Structure.LvWallInferior],
+        ...(obliquity !== undefined ? { lvAxisObliquityDeg: obliquity } : {}) },
+      ...over,
+    });
+  const oblique = (t: ReturnType<typeof lvMmode>) => t.findings.find((f) => /eje corto del VI/.test(f.message));
+
+  it('warns past 15° in PLAX, with the overestimate 1/cos α, and costs the item a quarter of its technique', () => {
+    for (const id of ['lv-edd', 'lv-esd', 'ivsd', 'lvpwd']) {
+      const at24 = lvMmode(id, 24);
+      const f = oblique(at24);
+      assert.equal(f?.level, 'warn', id);
+      assert.equal(f?.message, 'Cursor a 24° del eje corto del VI: el modo M sobrestima ≈9 %. Mide en 2D o en PSAX.');
+      // the warn is the intended teaching cost: the same capture on axis scores 0.75 of it
+      assert.ok(Math.abs(at24.score - 0.75 * lvMmode(id, 10).score) < 1e-9, `${id}: ${at24.score}`);
+    }
+  });
+
+  it('stays silent on axis, in PSAX, for a 2D caliper, for other items and on earlier saves', () => {
+    assert.equal(oblique(lvMmode('lv-edd', 10)), undefined);
+    assert.equal(oblique(lvMmode('lv-edd', 15)), undefined);
+    assert.equal(oblique(lvMmode('lv-edd', undefined)), undefined, 'a save from before the angle was kept');
+    assert.equal(oblique(lvMmode('lv-edd', 24, { viewId: 'psax-pm' })), undefined, 'PSAX cuts a round cavity');
+    assert.equal(oblique(lvMmode('la-ap', 24)), undefined);
+    const twoD = lvMmode('lv-edd', 24, {
+      modality: '2d', segmentStructures: Array<number>(8).fill(Structure.LvCavity),
+    });
+    assert.equal(oblique(twoD), undefined, 'a 2D caliper is placed by its own segment');
   });
 });
 

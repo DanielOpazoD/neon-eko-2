@@ -102,3 +102,33 @@ it('restores the original PLAX acquisition if steering loses a previously measur
     useSimStore.setState(saved);
   }
 });
+
+it('counts the PLAX the sweep and the root framing tilt to as the app\'s, when the learner was already on PLAX', async () => {
+  // the fast path: no PLAX preset ran, so only the sweep can mark the view; its +4° plane reached PLAX 85–88 by hand
+  const saved = useSimStore.getState(), base = baseInput().probe;
+  try {
+    for (const run of ['sweep', 'root'] as const) {
+      useSimStore.setState({ probe: base, frozen: false, patient: baseInput().patient, measurements: [], presetViews: [],
+        handViewProgress: { plax: 70 }, viewProgress: { plax: 70 }, openingView: null, freedPresetPose: null,
+        settings: { ...saved.settings, sectorDeg: 100 } });
+      // what App.tsx does with each analysed frame
+      const acquire = async () => {
+        const s = useSimStore.getState();
+        s.recordViewScore('plax', 88, s.probe);
+        return true;
+      };
+      if (run === 'sweep') {
+        const preview = async () => batch(observed(useSimStore.getState().probe, 2));
+        assert.ok(await acquireGuidedPlaxSweep(batch(observed(base, 2)), () => true, acquire, preview, () => {}));
+      } else {
+        const first = { ...batch(observed(base, 2)), aorticRootClipped: true, aorticRootClipSide: 1 as const };
+        await recoverGuidedPlaxRoot(first, () => true, acquire, async () => first, () => {});
+      }
+      const s = useSimStore.getState();
+      assert.deepEqual(s.presetViews, ['plax'], run);
+      assert.equal(s.handViewProgress.plax, 70, run);
+    }
+  } finally {
+    useSimStore.setState(saved);
+  }
+});

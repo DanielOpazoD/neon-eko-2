@@ -410,6 +410,7 @@ describe('Apical foreshortening: one rule for the hint, the cause and the «acor
           v,
           cause: named(v),
           hint: v.hints.some((h) => h.startsWith('El ápex está acortado')),
+          texts: [...v.hints, ...explainAnalysis(v, settings()).map((c) => c.remedy)],
           label: header(v).includes('acort.'),
         };
       };
@@ -421,6 +422,10 @@ describe('Apical foreshortening: one rule for the hint, the cause and the «acor
       assert.equal(high.v.window, 'apical');
       assert.ok(high.v.foreshorteningDeg > 15, `foreshortening ${high.v.foreshorteningDeg}`);
       assert.deepEqual([high.cause, high.hint, high.label], [true, true, true]);
+      // one remedy for the hint and the cause, which show together: they gave «hacia la base» and «hacia arriba»
+      const remedy = explainAnalysis(high.v, settings()).find((c) => c.code === 'foreshortening')!.remedy;
+      assert.ok(high.v.hints.some((h) => h.startsWith('El ápex está acortado') && h.endsWith(remedy)));
+      assert.ok(high.texts.every((t) => !/\bangula\b/.test(t)), high.texts.join(' | '));
     } finally {
       core.dispose();
     }

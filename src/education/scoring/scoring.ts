@@ -105,7 +105,8 @@ export interface MeasurementScoreRow {
   comment: string;
   /**
    * The measurement the row scored, for «Ver trazado»: of a protocol item, the newest beat with a stored trace, the one
-   * the report's own row opens (else its latest); the free measurement that stood for it; null when unmeasured.
+   * the report's own row opens (else its latest), but of an averaged one its traced beat that lost the most technique
+   * points when one did, the beat the note speaks of; the free measurement that stood for it; null when unmeasured.
    * Absent in exam results archived before it.
    */
   sourceId?: string | null;
@@ -188,11 +189,20 @@ function bestMatch(
     const techs = agg.beats
       .map((b) => b.technique)
       .filter((tq): tq is NonNullable<Measurement['technique']> => Boolean(tq));
-    const avgTech = techs.length
-      ? {
-          score: techs.reduce((s, tq) => s + tq.score, 0) / techs.length,
-          findings: agg.latest.technique?.findings ?? techs[techs.length - 1]!.findings,
-        }
+    // the note and «Ver trazado» come from the beat that cost the points, as a biplane volume takes its worse plane: from
+    // the last beat, a misaligned first beat lowered the score with no reason line. On a tie, a traced beat, then the
+    // newest, so that the note and the trace opened are one beat's whenever a traced beat can say it
+    const worse = (b: Measurement, w: Measurement | undefined) =>
+      !!b.technique &&
+      (!w ||
+        b.technique.score < w.technique!.score ||
+        (b.technique.score === w.technique!.score && (!!b.evidence || !w.evidence)));
+    const worstOf = (beats: Measurement[]) =>
+      beats.reduce<Measurement | undefined>((w, b) => (worse(b, w) ? b : w), undefined);
+    const worst = worstOf(agg.beats);
+    const worstTraced = worstOf(agg.beats.filter((b) => b.evidence));
+    const avgTech = worst?.technique
+      ? { score: techs.reduce((s, tq) => s + tq.score, 0) / techs.length, findings: worst.technique.findings }
       : agg.latest.technique;
     return {
       measurement: {
@@ -202,7 +212,7 @@ function bestMatch(
         technique: avgTech,
       },
       beatCount: agg.beatCount,
-      sourceId,
+      sourceId: worstTraced && worstTraced.technique!.score < 1 ? worstTraced.id : sourceId,
     };
   }
   if (!freeMeasurements) return null;

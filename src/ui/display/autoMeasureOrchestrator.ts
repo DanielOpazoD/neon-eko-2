@@ -13,6 +13,7 @@ import type { TrWindow, TrWindowSeries } from '@/simulator/measurements/types';
 import { frameBus } from '@/app/frameBus';
 import { formatAtrialSize } from '../format';
 import { acquireGuidedPlaxSweep, recoverGuidedPlaxRoot } from './guidedPlaxSweep';
+import { placeAppProbe } from './appProbe';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { useHudStore, useSimStore } from '@/app/store';
 import { clampProbe, clampSettings } from '@/app/store/helpers';
@@ -390,6 +391,18 @@ function isCancelled(token: number): boolean {
 }
 
 /**
+ * Whether a pipeline still owns the probe: not cancelled, and in the session and mode it began in, as the measurement's
+ * own `current`. A frameBus reply arriving after a new case or session must not place the probe or mark its views.
+ */
+function ownsSession(token: number): () => boolean {
+  const { sessionEpoch, mode } = useSimStore.getState();
+  return () => {
+    const s = useSimStore.getState();
+    return !isCancelled(token) && s.sessionEpoch === sessionEpoch && s.mode === mode;
+  };
+}
+
+/**
  * Cleanly disarm any conflicting manual tools, annotations, playback, or overlays before starting
  * a guided auto-measurement. Safe in every mode (never moves the probe or changes view).
  */
@@ -618,13 +631,13 @@ function positionOutflowProbe(viewId: string, probe: ProbeControl, minDepthCm?: 
   const state = useSimStore.getState();
   if (minDepthCm && state.settings.depthCm < minDepthCm)
     state.setSettings({ depthCm: Math.min(30, 2 * Math.ceil(minDepthCm / 2)) });
-  useSimStore.setState({ probe, presetAnim: null, targetViewId: viewId });
+  placeAppProbe(probe, [viewId], viewId);
 }
 
 async function acquireAorticCwWindow(token: number, emit: (label: string) => void) {
   type Candidate = { view: string; probe: ProbeControl; thetaRad: number; depthCm: number; signal: number };
   const candidates: Candidate[] = [];
-  const current = () => !isCancelled(token);
+  const current = ownsSession(token);
   for (const view of ['a5c', 'a3c']) {
     let best: Candidate | undefined;
     for (const focus of ['lvot-pw-intercostal', 'lvot-pw', undefined] as const) {
@@ -694,13 +707,14 @@ async function acquireLvotPwWindow(
     [other, 'lvot-pw-intercostal'],
     [other, 'lvot-pw'],
   ] as const;
+  const current = ownsSession(token);
   const dynamic = loadCaseById(useSimStore.getState().caseId).anatomy.mitral.samSeverity > 0;
   let best: { probe: ProbeControl; viewId: string; gate: AutoLvotGateSuccess; cost: number } | undefined;
   const requested = upstream ? windows.slice(0, 2) : dynamic ? windows : windows.slice(0, 3);
   for (const [viewId, focus] of requested) {
-    if (isCancelled(token)) return null;
+    if (!current()) return null;
     const aim = await outflowProbe(viewId, focus);
-    if (!aim || isCancelled(token)) return null;
+    if (!aim || !current()) return null;
     const { probe } = aim;
     if (best && sameCineProbePosition(best.probe, probe, true)) continue;
     positionOutflowProbe(viewId, probe, aim.minDepthCm);
@@ -710,6 +724,7 @@ async function acquireLvotPwWindow(
       ? { thetaRad: previous.thetaRad, rCm: previous.rCm }
       : undefined;
     const read = await frameBus.request({ kind: 'autoLvotGate', ejectionCine: true, upstream, excludeGate });
+    if (!current()) return null;
     if (read?.kind !== 'autoLvotGate' || !read.result.ok || !read.result.ejection) continue;
     const q = read.result.ejection;
     if (q.viewScore < 35) continue;
@@ -722,9 +737,9 @@ async function acquireLvotPwWindow(
     if (!best || cost < best.cost) best = { probe, viewId, gate: read.result, cost };
     if (q.angleDeg <= 18 && q.viewScore >= 65 && !q.mitralOverlapCm) break;
   }
-  if (!best || isCancelled(token)) return null;
+  if (!best || !current()) return null;
   if (!sameCineProbePosition(useSimStore.getState().probe, best.probe, true)) {
-    useSimStore.setState({ probe: best.probe, presetAnim: null, targetViewId: best.viewId });
+    placeAppProbe(best.probe, [best.viewId], best.viewId);
     if (!(await acquireFramedBeat(token, 'expiration'))) return null;
   }
   return best.gate;
@@ -1320,6 +1335,7 @@ interface LvotWindowAcquisition {
 }
 
 async function acquireLvotCw(
+  view: LvotView,
   aim: LvotSurveyAim,
   token: number,
   current: () => boolean,
@@ -1328,7 +1344,7 @@ async function acquireLvotCw(
 ) {
   const state = useSimStore.getState();
   if (state.frozen) state.toggleFreeze();
-  useSimStore.setState({ probe: clampProbe(aim.control), presetAnim: null, targetViewId: null });
+  placeAppProbe(clampProbe(aim.control), [view], null);
   const gate = aim.cwGate;
   state.setModality('cw');
   state.setCursor(gate.thetaRad, gate.depthCm);
@@ -1415,7 +1431,7 @@ async function acquireLvotWindow(
   if (plan?.kind !== 'lvotSurvey' || !current()) return null;
   const aim = plan.aim,
     gates = aim.gates;
-  useSimStore.setState({ probe: clampProbe(aim.control), presetAnim: null, targetViewId: null });
+  placeAppProbe(clampProbe(aim.control), [view], null);
   if (state.settings.depthCm < gates[2]!.depthCm + 1.5)
     state.setSettings({ depthCm: Math.min(30, 2 * Math.ceil((gates[2]!.depthCm + 1.5) / 2)) });
   state.setModality('color');
@@ -1443,7 +1459,7 @@ async function acquireLvotWindow(
   if (!colorReady || !current()) return null;
 
   const pw: LvotPwSample[] = [];
-  useSimStore.setState({ probe: clampProbe(aim.pwControl), presetAnim: null, targetViewId: null });
+  placeAppProbe(clampProbe(aim.pwControl), [view], null);
   state.setModality('pw');
   state.setSettings({ frequencyMHz: 1.5 });
   for (const {index:i,gate} of lvotSurveySequence(aim)) {
@@ -1489,7 +1505,7 @@ async function acquireLvotWindow(
     };
   }
   emit(name + ' · buscando el pico tardío en CW…');
-  const cw = await acquireLvotCw(aim, token, current, emit);
+  const cw = await acquireLvotCw(view, aim, token, current, emit);
   const localised = pwShowsSubvalvularRise(pw);
   const peakMps =
     cw?.ok && cw.target === 'lvot-peak-velocity' && localised ? Math.abs(cw.vmax.velocityMps) : null;
@@ -1548,7 +1564,7 @@ async function compareLvotWindows(
     if (alternate === null)
       return { ok: false, message: 'Gradiente del TSVI no estimable. ' + observations.join(' ') };
     emit(other.toUpperCase() + ' · recuperando la cresta seleccionada…');
-    const peak = await acquireLvotCw(scans[other]!.aim, token, current, emit, visible ?? 0);
+    const peak = await acquireLvotCw(other, scans[other]!.aim, token, current, emit, visible ?? 0);
     if (!current()) return cancelled;
     peaks[other] =
       peak?.ok && peak.target === 'lvot-peak-velocity' ? Math.abs(peak.vmax.velocityMps) : null;
@@ -1577,7 +1593,7 @@ async function acquireTrWindow(
   const plan = await frameBus.request({ kind: 'trWindow', window });
   if (plan?.kind !== 'trWindow' || !current()) return null;
   const { control, depthCm } = plan.aim;
-  useSimStore.setState({ probe: clampProbe(control), presetAnim: null, targetViewId: null });
+  placeAppProbe(clampProbe(control), window === 'apical' ? ['rv-focused'] : [], null);
   if (state.settings.depthCm < depthCm + 1.5)
     state.setSettings({ depthCm: Math.min(30, Math.ceil((depthCm + 1.5) / 2) * 2) });
   state.setModality('color');
@@ -1953,7 +1969,7 @@ export async function runGuidedAutoMeasure(
         const focused = aim?.kind === 'canonicalControl' ? clampProbe(aim.control) : null;
         if (focused) oneClickAim = { pose: focused, laFocused: true };
         if (focused && !sameCineProbePosition(useSimStore.getState().probe, focused, true)) {
-          useSimStore.setState({ probe: focused, presetAnim: null });
+          placeAppProbe(focused, [spec.targetViewId]);
           emit('Adquiriendo un latido enfocado en la AI…');
           if (!(await acquireFramedBeat(token)) || !current()) return { ok: false, message: 'Adquiere otro latido con la sonda estable.' };
         }
@@ -1968,7 +1984,7 @@ export async function runGuidedAutoMeasure(
       if (actionId === 'ra-area') {
         const aim = await frameBus.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' });
         if (aim?.kind !== 'canonicalControl' || !current()) return { ok: false, message: 'No se pudo enfocar la AD.' };
-        useSimStore.setState({ probe: clampProbe(aim.control), presetAnim: null });
+        placeAppProbe(clampProbe(aim.control), ['rv-focused']);
         emit('Adquiriendo un latido enfocado en la AD…');
         if (!(await acquireFramedBeat(token)) || !current()) return { ok: false, message: 'Adquiere otro latido con la sonda estable.' };
         const res = await measureFramedChamber(() => deps.runAutoRaArea(current), token, emit);
@@ -2128,7 +2144,7 @@ export async function runGuidedAutoMeasure(
       }
       if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       if (!sampledProximal || useSimStore.getState().modality === '2d') {
-        useSimStore.setState({ probe: distal.probe, presetAnim: null, targetViewId: distalView });
+        placeAppProbe(distal.probe, [distalView], distalView);
         distal.setCursor(distal.cursorThetaRad, distal.gateDepthCm);
         distal.setModality('pw');
         return {

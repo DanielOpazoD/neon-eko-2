@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { evaluateTechnique } from '@/education/technique';
 import { scoreMeasurements, truthFor } from '@/education/scoring/scoring';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
@@ -10,6 +10,7 @@ import { computePhaseMarks } from '@/simulator/core/beatChaining';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { inWindow, phaseWindow } from './phaseWindow';
 import { getMeasurementSpec } from './protocol';
+import { rangeFlag } from '@/clinical/guidelines/normalRanges';
 import type { Measurement } from './types';
 
 const AR_CASE = 'aortic-regurgitation-severe';
@@ -95,4 +96,36 @@ test('the diastole window holds the frames where the AR jet is strongest, which 
     evaluateTechnique(spec, { ...ctx, phase }).findings.find((f) => f.code === 'phase')?.level;
   assert.equal(phaseLevel(marks.ejectionEnd + 0.03), 'ok');
   assert.equal(phaseLevel(midSystole), 'invalid');
+});
+
+test('MAPSE is a manual M-mode excursion of the lateral mitral annulus, against the declared MAPSE, required by no case', () => {
+  const spec = getMeasurementSpec('mapse')!;
+  assert.ok(spec);
+  assert.equal(spec.tool, 'tapse', 'the M-mode excursion caliper');
+  assert.deepEqual(spec.modalities, ['m-mode', 'cmm']);
+  assert.deepEqual(spec.views, ['a4c']);
+  assert.equal(spec.group, 'lv');
+  let smallest = Infinity;
+  for (const input of CASE_INPUTS) {
+    const caseDef = loadCaseById(input.id);
+    const t = computeGroundTruth(caseDef);
+    assert.equal(truthFor('mapse', t)?.value, caseDef.physiology.mapseCm, input.id);
+    smallest = Math.min(smallest, caseDef.physiology.mapseCm);
+    assert.ok(!caseDef.requiredMeasurements.some((r) => r.measurementId === 'mapse'), `${input.id} requires MAPSE`);
+  }
+  // the structure map steps the rendered excursion by about 0.1 cm: a 0.1 cm click on the smallest MAPSE stays in
+  assert.ok(spec.tolerancePct >= (100 * 0.1) / smallest, `${spec.tolerancePct} % on ${smallest} cm`);
+  assert.equal(rangeFlag('mapse', 'male', 0.6), 'low');
+  assert.equal(rangeFlag('mapse', 'female', 1.0), 'normal');
+
+  // the cursor must cross the mitral annulus: the tricuspid one is TAPSE's, and the two never share a line
+  const placement = (id: string, line: number[]) =>
+    evaluateTechnique(getMeasurementSpec(id)!, {
+      modality: 'm-mode', viewId: 'a4c', viewScore: 90, phase: 0.3, phaseMarks: null,
+      gate: { structure: 0, tissue: 0, flowPresent: false, flowAngleDeg: null, lineStructures: line },
+    }).findings.find((f) => f.code === 'placement');
+  assert.equal(placement('mapse', [Structure.LvWallLateral, Structure.MitralAnnulus])?.level, 'ok');
+  assert.equal(placement('mapse', [Structure.TricuspidAnnulus, Structure.RvWall])?.level, 'invalid');
+  assert.equal(placement('tapse', [Structure.LvWallLateral, Structure.MitralAnnulus])?.level, 'invalid');
+  assert.equal(placement('mapse', [Structure.MitralAnnulus])?.message, 'La línea del cursor atraviesa el anillo mitral lateral.');
 });

@@ -203,6 +203,11 @@ export interface GateInfo {
   flowAngleDeg: number | null;
   /** distinct structure ids crossed by the cursor line (CW, M-mode) */
   lineStructures: number[];
+  /**
+   * M-mode and colour M-mode: angle (deg) between the cursor line and the LV minor axis in the image plane, from the
+   * heart model's long axis. Absent on other modalities and in saves from earlier versions.
+   */
+  lvAxisObliquityDeg?: number;
 }
 
 export interface SimOutput {

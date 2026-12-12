@@ -3,7 +3,7 @@ import test from 'node:test';
 import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { pixelToPolar } from '@/simulator/renderer/scanConvert';
 import { tintGrayByte, type TintMapId } from '@/simulator/renderer/postprocess/tintMap';
-import { ColorBoxMonitor, expandedColorBox, LateralColorFraming, readColorBoxRaster, visibleBoxContacts } from './colorBoxFeedback';
+import { colorBoxCheck, ColorBoxMonitor, expandedColorBox, LateralColorFraming, readColorBoxRaster, visibleBoxContacts } from './colorBoxFeedback';
 
 const box = {
   ...DEFAULT_COLOR,
@@ -143,4 +143,21 @@ test('lateral framing uses a whole beat and keeps opposite-side flow seen in ano
   assert.ok(moved);
   assert.ok(Math.abs(moved.boxThetaMaxRad - moved.boxThetaMinRad - 0.58) < 1e-9);
   assert.equal(fit.observe('new plane', 0.2, 0.8, jet, 4, fixed, sector.sectorRad), null);
+});
+
+test('the canvas is read only when the box check can be used: a placed box, or a live PLAX preset box that refits', () => {
+  const preset = { colorBoxCustom: false, presetAnim: null, reviewMode: false, targetViewId: 'a4c' };
+  const placed = { ...preset, colorBoxCustom: true };
+  // a placed box: the notice is read live and frozen, but never refits
+  assert.deepEqual(colorBoxCheck(placed, false, 'a4c'), { refit: false, read: true });
+  assert.deepEqual(colorBoxCheck(placed, true, 'plax'), { refit: false, read: true });
+  // a preset box refits in PLAX, by target or by the analysed view, only live
+  assert.deepEqual(colorBoxCheck(preset, false, 'plax'), { refit: true, read: true });
+  assert.deepEqual(colorBoxCheck({ ...preset, targetViewId: 'plax' }, false, 'a4c'), { refit: true, read: true });
+  assert.equal(colorBoxCheck(preset, true, 'plax').read, false);
+  // elsewhere, during a preset animation or in review the preset box's answer is discarded
+  assert.deepEqual(colorBoxCheck(preset, false, 'a4c'), { refit: false, read: false });
+  assert.deepEqual(colorBoxCheck(preset, false, undefined), { refit: false, read: false });
+  assert.deepEqual(colorBoxCheck({ ...preset, presetAnim: {} }, false, 'plax'), { refit: false, read: false });
+  assert.deepEqual(colorBoxCheck({ ...preset, reviewMode: true }, false, 'plax'), { refit: false, read: false });
 });

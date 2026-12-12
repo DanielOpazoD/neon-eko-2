@@ -515,6 +515,14 @@ export function apexForeshortened(window: WindowId | 'none', foreshorteningDeg: 
 }
 
 /**
+ * The remedy the hint and the tutor's cause give for it, one text so they never disagree. It names the goal: a fixed
+ * «lower and lateral» slide was wrong where the pose hints point the other way or the tilt is the fault, and the motion
+ * itself is theirs, in the probe vocabulary.
+ */
+export const FORESHORTENING_REMEDY =
+  'Busca el ápex verdadero (suele estar más abajo y lateral) hasta que el VI se vea alargado.';
+
+/**
  * Skin point lying on the canonical plane, closest to a preferred skin location (max 2.5 cm away).
  * Apical views prefer the skin projection of the LV apex; parasternal views prefer the intercostal
  * space of the window definition. This is how a sonographer "finds" the plane: slide a little.

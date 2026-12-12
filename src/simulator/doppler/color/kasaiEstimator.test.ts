@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_COLOR } from './colorDoppler';
+import { COLOR_THRESHOLD, DEFAULT_COLOR } from './colorDoppler';
 import {
   CLUTTER_BLOOD_RATIO_POW,
   CLUTTER_SIGMA_V_MPS,
+  colorPacketStrength,
   colorSpectralWidthMps,
   colorTransitJitterRad,
   colorWallFilterCutoffMps,
@@ -139,6 +140,50 @@ test('kasaiEstimate raises variance and lowers coherence for turbulent jets vs l
 
   assert.ok(turbVar > lamVar + 0.15, `expected turbulent variance (${turbVar}) > laminar (${lamVar})`);
   assert.ok(turbCoh < lamCoh - 0.1, `expected turbulent coherence (${turbCoh}) < laminar (${lamCoh})`);
+});
+
+test('colour gain reveals a weak turbulent jet as it does laminar flow, and never paints pure noise', () => {
+  // A 16×16 block of blood through the real estimator and write gate: the share of cells written over 8 realizations
+  const nL = 16;
+  const nS = 16;
+  const n = nL * nS;
+  const written = (v: number, disp: number, rel: number, gainDb: number): number => {
+    let w = 0;
+    for (let realization = 0; realization < 8; realization++) {
+      const k = kasaiEstimate(
+        new Float32Array(n).fill(v),
+        new Float32Array(n).fill(colorSpectralWidthMps(v, disp, 0.3, 11)),
+        new Float32Array(n).fill(rel),
+        0,
+        0,
+        nL,
+        nS,
+        0.68,
+        0.2,
+        { realization, seed: 7 },
+        new Float32Array(n).fill(1),
+      );
+      for (let i = 0; i < n; i++) {
+        if (!Number.isFinite(k.velocity[i]!)) continue;
+        const p = colorPacketStrength(k.power[i]!, k.coherence[i]!, 10 ** (gainDb / 20), k.passband[i]!, COLOR_THRESHOLD);
+        if (p >= COLOR_THRESHOLD) w++;
+      }
+    }
+    return (100 * w) / (8 * n);
+  };
+  // a faint aliased mosaic (3.5 m/s, broad spectrum, echo 0.3 of soft tissue's): +12 dB fills what 0 dB leaves gaps in
+  const turb0 = written(3.5, 0.3, 0.3, 0);
+  const turb12 = written(3.5, 0.3, 0.3, 12);
+  assert.ok(turb12 >= turb0 + 30, `turbulent jet written ${turb0.toFixed(0)} % at 0 dB, ${turb12.toFixed(0)} % at +12 dB`);
+  // laminar flow keeps its gain response
+  const lam0 = written(0.45, 0.04, 0.15, 0);
+  const lam12 = written(0.45, 0.04, 0.15, 12);
+  assert.ok(lam12 >= lam0 + 30, `laminar flow written ${lam0.toFixed(0)} % at 0 dB, ${lam12.toFixed(0)} % at +12 dB`);
+  // no echo, or an echo far under the noise floor, is never written, even at +20 dB
+  for (const rel of [0, 0.01]) {
+    const noise = written(3.5, 0.3, rel, 20);
+    assert.equal(noise, 0, `noise (echo ${rel}) written ${noise.toFixed(1)} % at +20 dB`);
+  }
 });
 
 test('kasaiEstimate responds to absolute sigmaVMps from transverse geometric broadening even at low v_axial', () => {

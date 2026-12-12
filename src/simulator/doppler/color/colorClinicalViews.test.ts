@@ -251,7 +251,7 @@ test('view-level Color fidelity: pulmonary trunk, RPA beneath arch, and PH diast
   assert.equal(prAo.flowSamples, 0, 'Diastolic PR jet must never bleed into AorticRoot');
 });
 
-test('view-level Color fidelity: systemic veins (IVC, hepatic vein, SVC, coronary sinus) and PH systolic reversal', () => {
+test('view-level Color fidelity: systemic veins (IVC, hepatic vein, SVC, coronary sinus) and PH moderate-TR systolic blunting', () => {
   const ivcNorm = auditSlice('normal-excellent', 'subcostal-ivc', 0.28);
   const ivcN = requireStat(ivcNorm, Structure.Ivc, 'normal subcostal IVC');
   const hvN = requireStat(ivcNorm, Structure.HepaticVein, 'normal subcostal HepaticVein');
@@ -259,18 +259,21 @@ test('view-level Color fidelity: systemic veins (IVC, hepatic vein, SVC, coronar
   assert.ok(hvN.fillPct >= 90 && hvN.maxSpeed >= 0.35, `Unexpected normal HV: ${JSON.stringify(hvN)}`);
   assert.ok(ivcN.inBoxPct >= 50, `View Color ROI must frame IVC in subcostal-ivc, got ${ivcN.inBoxPct.toFixed(1)}%`);
 
-  // Severe TR in PH reverses systolic flow sign in IVC & hepatic vein compared to normal
+  // Moderate TR in PH (EROA 0.30 cm²) blunts the systolic S wave in IVC & hepatic vein without reversing it (ASE 2017:
+  // systolic reversal is a sign of severe TR): same sign as normal, slower
   const ivcPh = auditSlice('pulmonary-hypertension-rv', 'subcostal-ivc', 0.28);
   const ivcP = requireStat(ivcPh, Structure.Ivc, 'PH subcostal IVC');
   const hvP = requireStat(ivcPh, Structure.HepaticVein, 'PH subcostal HepaticVein');
-  assert.ok(ivcP.fillPct >= 90 && hvP.fillPct >= 90, 'PH IVC and HV should carry full systolic flow');
+  // The slow blunted S drops part of the small hepatic vein under the colour floor, hence the lower HV fill
+  assert.ok(ivcP.fillPct >= 85 && hvP.fillPct >= 72, `PH IVC and HV should still carry systolic flow: ivc=${ivcP.fillPct.toFixed(1)}% hv=${hvP.fillPct.toFixed(1)}%`);
+  // The IVC runs near-perpendicular to the subcostal beam (mean signed axial ≈ 0), so it is graded on speed
   assert.ok(
-    ivcN.meanSignedAxial * ivcP.meanSignedAxial < 0,
-    `Expected opposite systolic flow sign in PH IVC vs normal: norm=${ivcN.meanSignedAxial.toFixed(2)} ph=${ivcP.meanSignedAxial.toFixed(2)}`,
+    ivcP.maxSpeed > 0.05 && ivcP.maxSpeed < 0.5 * ivcN.maxSpeed,
+    `Expected blunted systolic flow in PH IVC vs normal: norm=${ivcN.maxSpeed.toFixed(2)} ph=${ivcP.maxSpeed.toFixed(2)} m/s`,
   );
   assert.ok(
-    hvN.meanSignedAxial * hvP.meanSignedAxial < 0,
-    `Expected opposite systolic flow sign in PH HV vs normal: norm=${hvN.meanSignedAxial.toFixed(2)} ph=${hvP.meanSignedAxial.toFixed(2)}`,
+    hvN.meanSignedAxial * hvP.meanSignedAxial > 0 && Math.abs(hvP.meanSignedAxial) < 0.5 * Math.abs(hvN.meanSignedAxial),
+    `Expected same-sign, blunted systolic flow in PH HV vs normal: norm=${hvN.meanSignedAxial.toFixed(2)} ph=${hvP.meanSignedAxial.toFixed(2)}`,
   );
 
   // SVC in A4C and CoronarySinus in A2C
