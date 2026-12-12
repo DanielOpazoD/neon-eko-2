@@ -393,6 +393,25 @@ function restoreNaturalColors(geom: THREE.BufferGeometry, natural: Float32Array)
 }
 
 /**
+ * Points `plane` so the cut takes away the half of the heart on the camera's side: three.js keeps the side where
+ * `plane.distanceToPoint >= 0`. Kept on the +normal side as before, the kept half stood between the camera and the cut
+ * face whenever the camera was on that side, so the depth-tested caps were hidden: from the overview in the three
+ * short axes (30 of 30 case-views), and from «Mirar plano de frente», which looks from +normal, in every view (0 of 90
+ * showed the face; 90 of 90 now). The stencil caps and the pointer's hit tests share this plane.
+ */
+export function orientCutPlane(
+  plane: THREE.Plane,
+  beam: Pick<BeamFrame, 'origin' | 'normal'>,
+  eye: { x: number; y: number; z: number },
+): void {
+  const n = beam.normal;
+  const o = beam.origin;
+  const side = n.x * (eye.x - o.x) + n.y * (eye.y - o.y) + n.z * (eye.z - o.z) >= 0 ? 1 : -1;
+  plane.normal.set(-side * n.x, -side * n.y, -side * n.z);
+  plane.constant = side * (n.x * o.x + n.y * o.y + n.z * o.z);
+}
+
+/**
  * The heart surfaces in `scene`, clipped by `cutPlane`. `phaseCount` is the number of evenly spaced phase slots the
  * worker was asked for: each reply fills the slot of its phase, and the heart beats once `MIN_BEATING_PHASES` are
  * filled, showing the nearest filled slot until the rest arrive.

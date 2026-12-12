@@ -39,7 +39,7 @@ import {
   type NavigatorCameraState,
   type NavigatorZoom,
 } from './navigatorCamera';
-import { createHeartMeshes } from './navigatorHeart';
+import { createHeartMeshes, orientCutPlane } from './navigatorHeart';
 import { attachNavigatorInput, type DragAction } from './navigatorInput';
 import { buildProbe, placeProbeAndFan } from './navigatorProbe';
 import { createReviewMarkers } from './navigatorReview';
@@ -474,12 +474,7 @@ export function mountNavigatorScene(
       st.settings.depthCm,
       st.settings.sectorDeg,
     );
-    cutPlane.normal.set(beam.normal.x, beam.normal.y, beam.normal.z);
-    cutPlane.constant = -(
-      beam.normal.x * beam.origin.x +
-      beam.normal.y * beam.origin.y +
-      beam.normal.z * beam.origin.z
-    );
+    orientCutPlane(cutPlane, beam, camera.position);
 
     const layers = navigatorLayers(st);
     const heartVisible = anatomy && (layers.heart || layers.chambers || layers.vessels);
