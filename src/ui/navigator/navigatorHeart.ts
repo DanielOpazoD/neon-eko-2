@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { MeshGroup } from '@/simulator/anatomy/heartMesh';
+import { Structure } from '@/simulator/anatomy/tissue';
 import type { MeshReply } from '@/workers/heartMesh.worker';
+import { ACCENT_RGB } from '../cutMap';
 import { SEGMENT_RGB, segmentIdOf, type SegmentModelChoice } from '../segmentMap';
 import { MIN_BEATING_PHASES, nearestFilledSlot, phaseSlot } from './navigatorBudget';
 
@@ -34,6 +36,8 @@ export interface HeartFrameState {
     selected: number | null;
     hovered: number | null;
   };
+  /** The structure pointed at on the image or the cut map (`useStructureHover`), lit on its outer 3D surface. */
+  structure: number | null;
 }
 
 export interface HeartMeshes {
@@ -54,6 +58,64 @@ export interface HeartMeshes {
 const LV_BASE = new THREE.Color(0x8b2329);
 const FADED = new THREE.Color().setRGB(58 / 255, 63 / 255, 74 / 255, THREE.SRGBColorSpace);
 const HOVER_LIFT = new THREE.Color(1, 1, 1);
+
+/** The part of the 3D heart a structure pointed at on the image or the cut map lights: a mesh group, or the LV or RV
+ * vertices of the fused myocardium. */
+export type StructureHoverTarget =
+  | 'lv'
+  | 'rv'
+  | 'left-atrium'
+  | 'right-atrium'
+  | 'aortic-root'
+  | 'thoracic-aorta'
+  | 'pulmonary-artery'
+  | 'pulmonary-veins';
+
+/**
+ * Only structures whose outer surface is their own. The coronary sinus and both cavae share `venae-cavae`, so pointing at
+ * «SC» would light the cavae; the valves are hidden on the intact heart; the rest (pericardium, liver, TIA…) have no
+ * mesh. The outflow tracts lie inside the ventricles and light the vessel they lead to. «Ao asc» lights the root: the
+ * ascending aorta proper is one mesh with the arch and the descending aorta, which «Ao desc» lights, and the two are
+ * the pair learners confuse. Posterior targets (LA body, pulmonary veins, descending aorta) need an orbit to be seen.
+ */
+const STRUCTURE_HOVER_TARGET: Partial<Record<Structure, StructureHoverTarget>> = {
+  [Structure.LvCavity]: 'lv',
+  [Structure.LvWallSeptal]: 'lv',
+  [Structure.LvWallLateral]: 'lv',
+  [Structure.LvWallAnterior]: 'lv',
+  [Structure.LvWallInferior]: 'lv',
+  [Structure.LvApex]: 'lv',
+  [Structure.PapillaryMuscle]: 'lv',
+  [Structure.RvCavity]: 'rv',
+  [Structure.RvWall]: 'rv',
+  [Structure.ModeratorBand]: 'rv',
+  [Structure.RvPapillary]: 'rv',
+  [Structure.LaCavity]: 'left-atrium',
+  [Structure.LaWall]: 'left-atrium',
+  [Structure.LaAppendage]: 'left-atrium',
+  [Structure.RaCavity]: 'right-atrium',
+  [Structure.RaWall]: 'right-atrium',
+  [Structure.RaAppendage]: 'right-atrium',
+  [Structure.AorticRoot]: 'aortic-root',
+  [Structure.AscendingAorta]: 'aortic-root',
+  [Structure.Lvot]: 'aortic-root',
+  [Structure.DescendingAorta]: 'thoracic-aorta',
+  [Structure.AorticArch]: 'thoracic-aorta',
+  [Structure.PulmonaryArtery]: 'pulmonary-artery',
+  [Structure.Rvot]: 'pulmonary-artery',
+  [Structure.PulmonaryVein]: 'pulmonary-veins',
+};
+
+/** What the structure `id` lights on the 3D heart, null for nothing. */
+export function structureHoverTarget(id: number | null): StructureHoverTarget | null {
+  return id === null ? null : (STRUCTURE_HOVER_TARGET[id as Structure] ?? null);
+}
+
+/** The emissive lift of a lit group: the accent the cut map outlines the structure with, at 0.35. */
+const STRUCTURE_LIFT = new THREE.Color()
+  .setRGB(ACCENT_RGB[0] / 255, ACCENT_RGB[1] / 255, ACCENT_RGB[2] / 255, THREE.SRGBColorSpace)
+  .multiplyScalar(0.35);
+const NO_LIFT = new THREE.Color(0, 0, 0);
 
 /**
  * The imaging plane's trace on the intact heart: the fan is translucent and depth-tested, so the part of it inside the
@@ -393,6 +455,28 @@ function restoreNaturalColors(geom: THREE.BufferGeometry, natural: Float32Array)
 }
 
 /**
+ * Lifts the LV (segment code > 0) or the RV (code 0: RV wall, moderator band, papillary muscles) vertices of the fused
+ * myocardium toward white by 0.35, the cue a hovered segment gets, keeping the AO.
+ */
+function liftMyocardium(
+  geom: THREE.BufferGeometry,
+  natural: Float32Array,
+  codes: Uint8Array,
+  ao: Float32Array | undefined,
+  part: 'lv' | 'rv',
+): void {
+  restoreNaturalColors(geom, natural);
+  const attr = geom.getAttribute('color') as THREE.BufferAttribute;
+  const a = attr.array as Float32Array;
+  for (let v = 0; v < codes.length; v++) {
+    if ((codes[v]! > 0) !== (part === 'lv')) continue;
+    const occ = ao ? ao[v]! : 1;
+    for (let c = v * 3; c < v * 3 + 3; c++) a[c] = a[c]! + (occ - a[c]!) * 0.35;
+  }
+  attr.needsUpdate = true;
+}
+
+/**
  * Points `plane` so the cut takes away the half of the heart on the camera's side: three.js keeps the side where
  * `plane.distanceToPoint >= 0`. Kept on the +normal side as before, the kept half stood between the camera and the cut
  * face whenever the camera was on that side, so the depth-tested caps were hidden: from the overview in the three
@@ -433,6 +517,8 @@ export function createHeartMeshes(
   const lvAoByGeom = new Map<THREE.BufferGeometry, Float32Array>();
   const lvNaturalColorsByGeom = new Map<THREE.BufferGeometry, Float32Array>();
   let segmentKeyShown = '';
+  /** The group lit for the structure hover; undefined forces a repaint (a group's mesh just arrived). */
+  let litShown: StructureHoverTarget | null | undefined;
   let phasesReady = 0;
   const filled: boolean[] = [];
   const slotFor = (phase: number): number =>
@@ -477,6 +563,7 @@ export function createHeartMeshes(
         mesh.applyMatrix4(placement);
         meshByGroup.set(g.id, mesh);
         heartMeshes.add(mesh);
+        litShown = undefined;
 
         if (g.id !== 'coronary-arteries' && g.id !== 'coronary-veins') {
           const stencil = createPlaneStencilGroup(geom, cutPlane, 10 + capOrder * 2);
@@ -509,7 +596,7 @@ export function createHeartMeshes(
     }
   };
 
-  const update = ({ beam, layers, anatomy, phase, fan, segments }: HeartFrameState) => {
+  const update = ({ beam, layers, anatomy, phase, fan, segments, structure }: HeartFrameState) => {
     const clip = layers.cut ? [cutPlane] : [];
     for (const m of meshMaterials) m.clippingPlanes = clip;
     // the trace only on the intact heart: cut open, the caps draw the whole face
@@ -568,7 +655,15 @@ export function createHeartMeshes(
         }
       }
     }
-    const segKey = `${segments.on ? 1 : 0}|${segments.model}|${segments.selected ?? '-'}|${segments.hovered ?? '-'}`;
+    // never in the exam; with the segment layer on the map sends no structure hover and the myocardium shows segments
+    const lit = anatomy && !segments.on ? structureHoverTarget(structure) : null;
+    if (lit !== litShown) {
+      for (const [id, mesh] of meshByGroup)
+        (mesh.material as THREE.MeshStandardMaterial).emissive.copy(id === lit ? STRUCTURE_LIFT : NO_LIFT);
+      litShown = lit;
+    }
+    const myoLit = lit === 'lv' || lit === 'rv' ? lit : null;
+    const segKey = `${segments.on ? 1 : 0}|${segments.model}|${segments.selected ?? '-'}|${segments.hovered ?? '-'}|${myoLit ?? '-'}`;
     if (segKey !== segmentKeyShown) {
       const lvMesh = meshByGroup.get('lv-myocardium');
       if (lvMesh) {
@@ -583,7 +678,11 @@ export function createHeartMeshes(
               segments.hovered,
             );
         } else {
-          for (const [geom, natural] of lvNaturalColorsByGeom) restoreNaturalColors(geom, natural);
+          for (const [geom, natural] of lvNaturalColorsByGeom) {
+            const codes = lvSegmentsByGeom.get(geom);
+            if (myoLit && codes) liftMyocardium(geom, natural, codes, lvAoByGeom.get(geom), myoLit);
+            else restoreNaturalColors(geom, natural);
+          }
         }
         segmentKeyShown = segKey;
       }

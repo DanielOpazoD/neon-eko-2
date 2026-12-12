@@ -9,6 +9,7 @@ import {
   useHudStore,
   useSegmentHover,
   useSimStore,
+  useStructureHover,
 } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
@@ -335,6 +336,9 @@ export function mountNavigatorScene(
   const unsubHover = useSegmentHover.subscribe(() => {
     dirty = true;
   });
+  const unsubStructureHover = useStructureHover.subscribe(() => {
+    dirty = true;
+  });
   const unsubDirty = useSimStore.subscribe((next, prev) => {
     if (navigatorStoreChanged(prev, next)) dirty = true;
   });
@@ -490,6 +494,7 @@ export function mountNavigatorScene(
         selected: st.ui.selectedSegment,
         hovered: useSegmentHover.getState().id,
       },
+      structure: useStructureHover.getState().id,
     });
     if (ghost) ghost.visible = anatomy && phasesReady === 0;
     axisGroup.visible = layers.axes;
@@ -542,6 +547,7 @@ export function mountNavigatorScene(
     dom.removeEventListener('webglcontextrestored', onContextRestored);
     unsubDirty();
     unsubHover();
+    unsubStructureHover();
     detachInput();
     meshWorker.terminate();
     ro.disconnect();
