@@ -28,7 +28,7 @@ import {
   type WindowId,
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
-import { apexForeshortened } from '@/simulator/windows/viewDefinitions';
+import { apexForeshortened, FORESHORTENING_REMEDY } from '@/simulator/windows/viewDefinitions';
 import type { AcquisitionSettings, ImagingModality, PolarFrame } from '@/simulator/renderer/types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
@@ -744,10 +744,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
     hints.push(`Faltan referencias: ${names.join(', ')}.`);
   }
-  if (apexForeshortened(window, a.foreshorteningDeg ?? 0))
-    hints.push(
-      'El ápex está acortado: desplaza la sonda un espacio más abajo/lateral y angula hacia la base para alargar el VI.',
-    );
+  if (apexForeshortened(window, a.foreshorteningDeg ?? 0)) hints.push(`El ápex está acortado. ${FORESHORTENING_REMEDY}`);
   if (settings.depthCm > view.recommendedDepthRangeCm[1])
     hints.push(
       'Demasiada profundidad para esta vista: reduce la profundidad para ganar resolución y frame rate.',
