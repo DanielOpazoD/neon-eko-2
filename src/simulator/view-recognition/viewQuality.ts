@@ -660,10 +660,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       canonicalBeam(view, heart, input.thorax, input.presetGeometry),
     ),
   );
-  if (shadowFraction > 0.35)
-    hints.push(
-      'Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal o pide espiración.',
-    );
+  if (shadowFraction > 0.35) hints.push(shadowHint(window));
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
   if ((a.missingLandmarks?.length ?? 0) > 0 && (a.planeAngleDeg ?? 0) < 12) {
@@ -716,6 +713,19 @@ function viewCentre(target: Vec3, canon: BeamFrame): Vec3 {
   return add(canon.origin, scaleV(canon.forward, dot(sub(target, canon.origin), canon.forward)));
 }
 
+/**
+ * The hint of a sector mostly in shadow, as its window makes it: ribs and lung only between the ribs. Below the xiphoid
+ * and above the sternum the loss is diffuse (depth and liver; neck and mediastinal tissue): «Penetración» clears most of
+ * it subcostally, less at the arch (measured in the tutor's shadow cause, `causes.ts`).
+ */
+function shadowHint(window: WindowId | 'none'): string {
+  if (window === 'subcostal')
+    return 'Gran parte del corazón está en sombra: aquí no hay costillas, la profundidad atenúa el haz. Usa Penetración (frecuencia más baja).';
+  if (window === 'suprasternal')
+    return 'Gran parte del arco está en sombra: el cuello, el mediastino o el pulmón atenúan el haz. Reajusta el apoyo en la escotadura o prueba Penetración.';
+  return 'Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal o pide espiración.';
+}
+
 function scaleV(v: Vec3, s: number): Vec3 {
   return v3(v.x * s, v.y * s, v.z * s);
 }
@@ -755,6 +765,8 @@ export function poseHints(
   const hints: string[] = [];
   if (planeAngleDeg < 8 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
   const base = poseError(view, heart, thorax, c, canon);
+  // a slide up or down changes the intercostal space only between the ribs
+  const space = view.window === 'parasternal' || view.window === 'apical' ? ' (otro espacio intercostal)' : '';
   const moves: {
     label: (d: number) => string;
     apply: (d: number) => ProbeControl;
@@ -785,7 +797,7 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'} (otro espacio intercostal)`,
+        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${space}`,
       apply: (d) => ({ ...c, v: c.v + d }),
       step: 1,
     },

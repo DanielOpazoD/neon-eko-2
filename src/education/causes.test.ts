@@ -425,3 +425,58 @@ describe('Apical foreshortening: one rule for the hint, the cause and the «acor
     }
   });
 });
+
+describe('Shadow causes that fit the window: ribs only between the ribs', () => {
+  /** Rib, intercostal or expiration advice, the negation «no hay costillas» aside. */
+  const ribAdvice = (text: string) => /costilla|intercostal|espiración/.test(text.replace(/no hay costillas/g, ''));
+  const shadowed = (window: ViewAnalysis['window']): CausalExplanation => {
+    const v: ViewAnalysis = { ...gainFailing({}), window, shadowFraction: 0.3 };
+    v.components = { ...v.components, gain: 1 };
+    const [cause] = explainAnalysis(v, settings());
+    assert.equal(cause?.code, 'shadowing');
+    return cause;
+  };
+
+  it('blames a rib or the lung between the ribs, and diffuse loss below the xiphoid and above the sternum', () => {
+    for (const window of ['parasternal', 'apical'] as const) {
+      const c = shadowed(window);
+      assert.match(c.cause, /costilla/);
+      assert.match(c.remedy, /espacio intercostal vecino/);
+    }
+    for (const window of ['subcostal', 'suprasternal'] as const) {
+      const c = shadowed(window);
+      assert.ok(!ribAdvice([c.cause, c.effect, c.remedy].join(' ')), `${window}: ${c.cause} ${c.remedy}`);
+      assert.match(c.remedy, /Penetración/);
+      assert.match(c.cause, /30 % en sombra/);
+    }
+  });
+
+  it('in the simulator, the HFrEF cava preset names Penetración and no rib, intercostal space or expiration', () => {
+    const inp0 = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const view = getViewTarget('subcostal-ivc');
+    const inp = {
+      ...inp0,
+      patient: { ...inp0.patient, position: 'subcostal-supine' as const, respiration: 'expiration' as const },
+      settings: { ...inp0.settings, depthCm: Math.round((view.recommendedDepthRangeCm[0] + view.recommendedDepthRangeCm[1]) / 2) },
+    };
+    const core = new SimulatorCore(loadCaseById('hfref-severe-mr'), inp);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'subcostal-ivc' });
+      assert.equal(res?.kind, 'canonicalControl');
+      core.setInput({ ...inp, probe: (res as { control: typeof inp.probe }).control });
+      for (let i = 0; i < 10; i++) core.step(0.033);
+      const v = core.lastView!;
+      assert.equal(v.window, 'subcostal');
+      // 27 % of the cava preset reads as shadow at 2.5 MHz THI: the cause fires there in every analysis
+      const causes = explainAnalysis(v, inp.settings);
+      const shadow = causes.find((c) => c.code === 'shadowing');
+      assert.ok(shadow, `shadow ${v.shadowFraction}`);
+      assert.match(shadow.remedy, /Penetración/);
+      const text = [...v.hints, ...causes.flatMap((c) => [c.cause, c.effect, c.remedy])].join(' ');
+      assert.ok(!ribAdvice(text), text);
+    } finally {
+      core.dispose();
+    }
+  });
+});

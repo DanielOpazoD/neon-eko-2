@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { makeDifficultWindowTestCase } from '@/cases/testFixtures';
 import { baseInput } from '@/simulator/core/baseInput';
-import { REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
@@ -15,6 +15,7 @@ import {
   echoWeakeningPowerDb,
   expectedTransmission,
   gainHint,
+  poseHints,
   powerDbText,
   windowFromSkin,
 } from './viewQuality';
@@ -305,5 +306,30 @@ describe('View recognition & canonical window classification', () => {
     } finally {
       core.dispose();
     }
+  });
+});
+
+describe('Pose hints', () => {
+  it('a slide up or down speaks of another intercostal space only between the ribs', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
+    let between = 0,
+      elsewhere = 0;
+    for (const viewId of ['plax', 'a4c', 'subcostal-4c', 'subcostal-ivc', 'suprasternal-arch']) {
+      const view = getViewTarget(viewId);
+      const preset = canonicalControl(view, heart, thorax);
+      for (const dv of [2, -2]) {
+        const slides = poseHints(view, heart, thorax, { ...preset, v: preset.v + dv }, 12, 12, 2).filter((h) =>
+          /^Desliza .* hacia (la cabeza|los pies)/.test(h),
+        );
+        for (const h of slides) {
+          const intercostal = view.window === 'parasternal' || view.window === 'apical';
+          assert.equal(h.includes('(otro espacio intercostal)'), intercostal, `${viewId} ${dv}: ${h}`);
+          if (intercostal) between++;
+          else elsewhere++;
+        }
+      }
+    }
+    // both kinds were suggested: 4 slides between the ribs, 5 subcostal and suprasternal
+    assert.ok(between >= 4 && elsewhere >= 4, `${between} / ${elsewhere}`);
   });
 });
