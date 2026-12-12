@@ -25,8 +25,11 @@ import type { EducationSlice, SimSliceCreator } from './types';
 import { captureMeasurementEvidence, keepsEvidence } from '../measurementEvidence';
 import { mergeAutoMeasurement } from '../measurementDedup';
 
-/** Upper bound on stored JPEG thumbnails per study so session memory stays bounded. */
-export const MAX_STUDY_CAPTURES = 18;
+/**
+ * Upper bound on stored JPEG thumbnails per study so session memory stays bounded. A full study keeps its first images:
+ * the next store is refused («Estudio lleno»), never the first image silently dropped.
+ */
+export const MAX_STUDY_CAPTURES = 30;
 
 export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) => ({
   caseId: 'normal-excellent-window',
@@ -182,11 +185,8 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
   })),
   addCapture: (c) =>
     set((s) => {
-      if (examClosed(s)) return s;
-      const next = [...s.captures, c];
-      return {
-        captures: next.length > MAX_STUDY_CAPTURES ? next.slice(next.length - MAX_STUDY_CAPTURES) : next,
-      };
+      if (examClosed(s) || s.captures.length >= MAX_STUDY_CAPTURES) return s;
+      return { captures: [...s.captures, c] };
     }),
   removeCapture: (id) =>
     set((s) => (examClosed(s) ? s : { captures: s.captures.filter((c) => c.id !== id) })),

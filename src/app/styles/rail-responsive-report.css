@@ -473,6 +473,10 @@
 .clinical-report .cr-section:last-child {
   border-bottom: 0;
 }
+/* a table wider than a phone scrolls sideways inside its section: the card clips, and «Ver trazado» sat past its edge */
+.clinical-report .cr-section:has(> table) {
+  overflow-x: auto;
+}
 .clinical-report .cr-section h3 {
   margin: 4px 0 8px;
   font-size: var(--fs-caps);
@@ -986,6 +990,9 @@
   .clinical-report .cr-head,
   .clinical-report .cr-section {
     border-color: #cbd5e1 !important;
+  }
+  .clinical-report .cr-section {
+    overflow: visible !important;
   }
   .clinical-report .cr-meta dt,
   .clinical-report .cr-section h3,

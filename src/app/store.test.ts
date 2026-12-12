@@ -500,6 +500,29 @@ describe('SimStore case identity and the views acquired by hand', () => {
     assert.equal(get().ui.screen, 'report', 'the report is where the exam is finished');
   });
 
+  it('a new case or exam starts a fresh patient in 2D: the IVC posture and the last Doppler mode stay behind', () => {
+    const leave = () => {
+      get().setModality('cw');
+      get().setPatient({ position: 'subcostal-supine', respiration: 'inspiration', headElevationDeg: 30 });
+      get().setCinePlaying(true);
+    };
+    const fresh = () => {
+      assert.deepEqual(get().patient, { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 });
+      assert.equal(get().modality, '2d');
+      assert.equal(get().cinePlaying, false);
+    };
+    leave();
+    get().loadCase('aortic-stenosis-severe');
+    fresh();
+    leave();
+    get().loadCase('aortic-stenosis-severe');
+    fresh();
+    leave();
+    get().setMode('exam', 'hocm-sam');
+    fresh();
+    get().setMode('sandbox');
+  });
+
   it('the opening jump is not a preset the learner used; a pressed preset is', () => {
     get().startPresetView('plax', { instant: true });
     assert.deepEqual(get().presetViews, []);
