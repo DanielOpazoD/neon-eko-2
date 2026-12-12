@@ -21,6 +21,7 @@ import {
   computeLinearCm,
   computeMModeExcursionCm,
   computeMModeSlopeCmps,
+  envelopePeakIndex,
   estimateStripBeatIndex,
   isPhtMeasurementId,
   PHT_FROM_DT_FACTOR,
@@ -34,6 +35,7 @@ import {
 
 import { outflowWarning } from './autoMeasurementRunners';
 import { measuredOnImage, nextChainSpecId } from '../console/measureContext';
+import { reprojectStripGeometry } from './measurementPlacement';
 import { modePolicy } from '@/app/modePolicy';
 import type { ImagingModality } from '@/simulator/renderer/types';
 
@@ -84,6 +86,34 @@ function advanceMeasureChain(specId: string, modality: ImagingModality, hud: Sim
   const onImage = st.measurements.filter((ms) => measuredOnImage(ms, hud));
   const viewId = modePolicy(st.mode).showViewFeedback ? (hud.view?.bestViewId ?? null) : null;
   st.setActiveMeasurement(nextChainSpecId(specId, modality, onImage, viewId));
+}
+
+/** The peak a slope spec starts from: TD E and mitral PHT from E, AR PHT from AR Vmax. */
+const SLOPE_PEAK_SPEC: Readonly<Record<string, string>> = {
+  'mitral-dt': 'mitral-e',
+  'mitral-pht': 'mitral-e',
+  'ar-pht': 'ar-vmax',
+};
+
+/**
+ * The first point of an armed slope spec when its peak is already measured on this frozen strip: the newest E (or AR
+ * Vmax) moved onto the strip on screen. After E and A the sequence armed TD E and asked for the E peak again (strip
+ * clicks for E/A/TD 4, AR Vmax + PHT 3); seeded, the learner clicks only the slope end (3 and 2), and DT is read from
+ * the same beat as E. Null when that peak is not on this strip.
+ */
+export function slopeSeedPoint(
+  specId: string | null,
+  measurements: readonly Measurement[],
+  hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'strip' | 'frameId' | 'cineWindow'>,
+): { x: number; y: number } | null {
+  const peakId = specId ? SLOPE_PEAK_SPEC[specId] : undefined;
+  if (!peakId || !hud.frozen || hud.strip.kind !== 'spectral') return null;
+  for (let i = measurements.length - 1; i >= 0; i--) {
+    const m = measurements[i]!;
+    if (m.measurementId !== peakId || !m.captureStrip || !m.geometry[0] || !measuredOnImage(m, hud)) continue;
+    return reprojectStripGeometry([m.geometry[0]], m.captureStrip, hud.strip)?.[0] ?? null;
+  }
+  return null;
 }
 
 /**
@@ -176,7 +206,7 @@ export function handleMeasurementToolClick(
     redrawOverlay();
     useHudStore.getState().setHud({ ...hud });
   };
-  const commit = (
+  const record = (
     ms: Omit<
       Measurement,
       | 'id'
@@ -193,6 +223,7 @@ export function handleMeasurementToolClick(
       | 'technique'
     >,
     extras: CaptureExtras = {},
+    as: MeasurementSpec | undefined = spec,
   ) => {
     // pending points go before the store update: the store subscription redraws the overlay synchronously, and
     // with the points still pending their cyan crosses covered the measurement's yellow ones until the next frozen
@@ -206,10 +237,10 @@ export function handleMeasurementToolClick(
       beatIndex:
         ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry)),
       rrS: hud.rrS,
-      label: spec ? spec.label : ms.label,
-      measurementId: spec ? spec.id : null,
+      label: as ? as.label : ms.label,
+      measurementId: as ? as.id : null,
       technique: evaluateCapture(
-        spec,
+        as,
         hud,
         acquiredMode,
         hud.acquisition?.phaseMarks ?? st.phaseMarks,
@@ -224,8 +255,11 @@ export function handleMeasurementToolClick(
       viewScore: hud.view?.score ?? null,
       imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
       userAssisted: extras.userAssisted ?? false,
-      referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
+      referenceGuidelineIds: as ? as.referenceIds : ['ase-tte-2019'],
     });
+  };
+  const commit = (ms: Parameters<typeof record>[0], extras: CaptureExtras = {}) => {
+    record(ms, extras);
     // a free tool read as a protocol measurement stays armed, for the next beat
     if (armedSpec) advanceMeasureChain(armedSpec.id, modality, hud);
   };
@@ -409,7 +443,8 @@ export function handleMeasurementToolClick(
             x: strip.x + res.x0 + i * res.pixelsPerColumn,
             y: strip.y + ((v - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height,
           }));
-          commit(
+          const beatIndex = estimateStripBeatIndex(hud, geometry);
+          record(
             {
               kind: 'vti',
               label: 'VTI auto',
@@ -417,6 +452,7 @@ export function handleMeasurementToolClick(
               units: 'cm',
               modality,
               geometry,
+              beatIndex,
               derived: {
                 vmaxMps: s.vmaxMps,
                 meanGradientMmHg: s.meanGradientMmHg,
@@ -425,6 +461,23 @@ export function handleMeasurementToolClick(
             },
             { userAssisted: true },
           );
+          // the AV VTI trace also gives AV Vmax at its peak, as the one-click runner does: the sequence then armed
+          // «Vmáx VAo» for another click on the peak just traced (strip clicks 3 -> 2). Not over a Vmax the learner
+          // already took on this beat
+          const vmaxSpec = specFor('av-vmax');
+          const vmaxOnBeat = useSimStore
+            .getState()
+            .measurements.some((ms) => ms.measurementId === 'av-vmax' && ms.beatIndex === beatIndex && measuredOnImage(ms, hud));
+          if (spec?.id === 'av-vti' && modality === 'cw' && vmaxSpec && !vmaxOnBeat) {
+            record(
+              { kind: 'velocity', label: vmaxSpec.label, value: s.vmaxMps * velocityScale, units: velocityUnits, modality,
+                geometry: [geometry[envelopePeakIndex(res.velocitiesMps)]!], beatIndex,
+                derived: { gradientMmHg: s.peakGradientMmHg } },
+              { userAssisted: true },
+              vmaxSpec,
+            );
+          }
+          if (armedSpec) advanceMeasureChain(armedSpec.id, modality, hud);
           redraw();
         })
         .catch((e: unknown) => {

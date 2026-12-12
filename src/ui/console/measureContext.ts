@@ -13,7 +13,6 @@ import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import {
   getMeasurementSpec,
   MEASUREMENT_SPECS,
-  PLAX_DIMENSION_IDS,
   type MeasurementSpec,
   type MeasurementTool,
   type PhaseRequirement,
@@ -172,7 +171,10 @@ export function measuredOnImage(
 /**
  * The labelled measurement to arm after `specId` was taken: the next one of its sequence that fits the modality (and
  * the view, when the mode shows it) and is not among `onImage`, the measurements already on this image. Null puts the
- * tool down.
+ * tool down. When that next one is on another phase, an earlier member of the phase just measured comes first: the
+ * required DTDVI chip went DTDVI > PPd > Ao > DTSVI and left SIVd for another chip and another TD/TS jump (18 of 70
+ * case × view flows; with the step back chip clicks 124 -> 105, phase switches 142 -> 123). E/A/DT, Simpson and the
+ * Doppler pairs keep their order.
  */
 export function nextChainSpecId(
   specId: string,
@@ -183,11 +185,18 @@ export function nextChainSpecId(
   const chain = MEASURE_CHAINS.find((c) => c.includes(specId));
   if (!chain) return null;
   const taken = new Set(onImage.map((m) => m.measurementId));
-  for (const id of chain.slice(chain.indexOf(specId) + 1)) {
+  const open = (id: string) => {
     const spec = getMeasurementSpec(id);
-    if (spec && !taken.has(id) && fitsImage(spec, viewId, modality)) return id;
+    return spec !== undefined && !taken.has(id) && fitsImage(spec, viewId, modality);
+  };
+  const at = chain.indexOf(specId);
+  const next = chain.slice(at + 1).find(open) ?? null;
+  const phase = getMeasurementSpec(specId)?.phase;
+  if (next !== null && getMeasurementSpec(next)?.phase !== phase) {
+    const back = chain.slice(0, at).find((id) => open(id) && getMeasurementSpec(id)?.phase === phase);
+    if (back) return back;
   }
-  return null;
+  return next;
 }
 
 /**
@@ -617,6 +626,7 @@ export interface QuickStudyStep {
   tip: string;
 }
 
+const PLAX_LV_LINEAR_IDS = ['ivsd', 'lv-edd', 'lvpwd', 'lv-esd'] as const;
 const LVOT_MEASUREMENT_IDS = new Set(['lvot-vti', 'av-vti', 'av-vmax', 'lvot-peak-velocity']);
 const RV_SINGLE_MEASUREMENT_IDS = new Set(['tapse', 'tr-vmax', 'rv-basal', 'rv-s-prime']);
 
@@ -637,7 +647,11 @@ export function computeQuickStudySteps(
     return false;
   };
 
-  const plaxDone = PLAX_DIMENSION_IDS.some(id => ids.has(id));
+  // the LV linear set the report needs: LV mass (IVSd + LVIDd + LVPWd), RWT (LVPWd + LVIDd) and FS (LVIDd + LVIDs),
+  // ASE/EACVI 2015. Any PLAX caliper turned the pill green: a lone DTDVI read done with all three blank in the report
+  const plaxCount = PLAX_LV_LINEAR_IDS.filter((id) => ids.has(id)).length;
+  const plaxStatus: QuickStudyStep['status'] =
+    plaxCount === PLAX_LV_LINEAR_IDS.length ? 'done' : plaxCount > 0 ? 'partial' : 'pending';
 
   const lv = lvSimpsonStudy(measurements);
   const completeViews = Number(lv.a4c !== null) + Number(lv.a2c !== null);
@@ -663,10 +677,10 @@ export function computeQuickStudySteps(
       id: 'plax',
       label: '1. PLAX',
       targetViewId: 'plax',
-      status: plaxDone ? 'done' : 'pending',
-      detail: null,
+      status: plaxStatus,
+      detail: plaxStatus === 'partial' ? `${plaxCount}/${PLAX_LV_LINEAR_IDS.length}` : null,
       active: currentViewId === 'plax',
-      tip: 'PLAX: Auto-PLAX (DTDVI, paredes, raíz Ao, TSVI ⌀ y AI)',
+      tip: 'PLAX: SIVd, DTDVI, PPd y DTSVI (Auto-PLAX)',
     },
     {
       id: 'lv-ef',

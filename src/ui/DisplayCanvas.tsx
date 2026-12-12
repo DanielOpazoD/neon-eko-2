@@ -27,6 +27,7 @@ import {
   finalizePendingMeasurement,
   freeSlopePhtSpec,
   handleMeasurementToolClick,
+  slopeSeedPoint,
   type PendingMeasurement,
 } from './display/measurementTools';
 import { ColorBoxNotice, useColorBoxFeedback } from './display/ColorBoxNotice';
@@ -200,7 +201,10 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         pendingAcquisitionKey(out, state.activeTool === 'caliper' || state.activeTool === 'simpson'),
       ].join('|');
       if (pending.context !== context) {
-        pending.points = [];
+        // TD E / PHT start at the peak already measured on this strip; Backspace drops it, and it does not come back
+        // until the context changes
+        const seed = state.activeTool === 'slope' ? slopeSeedPoint(state.activeMeasurementId, state.measurements, out) : null;
+        pending.points = seed ? [seed] : [];
         pending.captureSector = undefined;
         pending.context = context;
       }
