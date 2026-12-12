@@ -17,6 +17,7 @@ import {
   computeMModeExcursionCm,
   computeMModeSlopeCmps,
   finalizePendingMeasurement,
+  freeSlopePhtSpec,
   handleMeasurementToolClick,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
@@ -178,6 +179,59 @@ describe('measurement tools on the live image', () => {
     assert.ok(Math.abs((pht.derived?.dtMs ?? 0) - 200) < 1e-6);
     assert.equal(useSimStore.getState().activeTool, 'none', 'PISA and PHT end their sequences');
     useSimStore.getState().clearMeasurements();
+  });
+
+  it('reads a free slope on a CW strip as the PHT of the view when only one fits, outside the exam', () => {
+    const hud = (viewId: string | null, lineStructures: number[]) =>
+      ({
+        frozen: true,
+        frameId: 40,
+        phase: 0.55,
+        timeS: 2,
+        sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+        // +4 m/s at y = 300, 0 at y = 400, 5 ms per pixel
+        strip: { kind: 'spectral', y: 300, height: 200, topValue: 4.0, bottomValue: -4.0, secondsPerColumn: 0.005 },
+        view: viewId ? { bestViewId: viewId, score: 90, components: { gain: 0.9 } } : null,
+        gate: { structure: Structure.LvCavity, tissue: 1, flowPresent: true, flowAngleDeg: 10, lineStructures },
+        acquisition: { modality: 'cw' },
+      }) as unknown as SimOutput;
+    const mitralLine = [Structure.LvApex, Structure.LvCavity, Structure.LaCavity];
+    const aorticLine = [Structure.LvCavity, Structure.Lvot, Structure.AorticValve, Structure.AorticRoot];
+    const rightLine = [Structure.RvCavity, Structure.TricuspidValve];
+    assert.equal(freeSlopePhtSpec(hud('a4c', mitralLine), 'cw', true)?.id, 'mitral-pht');
+    assert.equal(freeSlopePhtSpec(hud('a5c', aorticLine), 'cw', true)?.id, 'ar-pht');
+    assert.equal(freeSlopePhtSpec(hud('a3c', aorticLine), 'cw', true)?.id, 'ar-pht');
+    // PW (DT or PHT), the exam (it would name the view), a line through the right heart, no or another view: free
+    assert.equal(freeSlopePhtSpec(hud('a4c', mitralLine), 'pw', true), undefined);
+    assert.equal(freeSlopePhtSpec(hud('a4c', mitralLine), 'cw', false), undefined);
+    assert.equal(freeSlopePhtSpec(hud('a4c', rightLine), 'cw', true), undefined);
+    assert.equal(freeSlopePhtSpec(hud(null, mitralLine), 'cw', true), undefined);
+    assert.equal(freeSlopePhtSpec(hud('plax', mitralLine), 'cw', true), undefined);
+
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('mitral-stenosis-severe');
+    st.setModality('cw');
+    st.setActiveTool('slope');
+    const slope = (h: SimOutput) => {
+      const pend = { points: [] as { x: number; y: number }[] };
+      // +4 → +2 m/s over 20 px (100 ms): DT 200 ms, PHT 58 ms
+      handleMeasurementToolClick({ x: 100, y: 300 }, 1, h, pend, () => {});
+      handleMeasurementToolClick({ x: 120, y: 350 }, 1, h, pend, () => {});
+      return useSimStore.getState().measurements.at(-1)!;
+    };
+    const pht = slope(hud('a4c', mitralLine));
+    assert.equal(pht.measurementId, 'mitral-pht');
+    assert.equal(pht.label, 'Tiempo de hemipresión mitral (PHT)');
+    assert.ok(Math.abs(pht.value - 58) < 1e-6, `Expected PHT 58 ms, got ${pht.value}`);
+    assert.ok(Math.abs((pht.derived?.dtMs ?? 0) - 200) < 1e-6);
+    assert.equal(useSimStore.getState().activeTool, 'slope', 'the free tool stays armed for the next beat');
+    const dt = slope(hud('a4c', rightLine));
+    assert.equal(dt.measurementId, null);
+    assert.equal(dt.label, 'Tiempo de desaceleración');
+    assert.ok(Math.abs(dt.value - 200) < 1e-6);
+    useSimStore.getState().clearMeasurements();
+    useSimStore.getState().setActiveTool('none');
   });
 
   it('measures colour M-mode Vp with the two-click M-mode caliper as the slope of the aliasing front', () => {

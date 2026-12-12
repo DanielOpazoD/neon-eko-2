@@ -11,6 +11,7 @@ import type { Measurement } from '@/simulator/measurements/types';
 import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import { MEASUREMENT_SPECS, type MeasurementSpec } from '@/simulator/measurements/protocol';
 import {
   CMM_VP_ID,
   colorPisaAliasingVelocityMps,
@@ -82,6 +83,29 @@ function advanceMeasureChain(specId: string, modality: ImagingModality, hud: Sim
   st.setActiveMeasurement(nextChainSpecId(specId, modality, onImage, viewId));
 }
 
+/**
+ * The protocol PHT a free «TD / PHT» slope on a CW strip stands for: the only CW slope spec of the recognised view
+ * (mitral PHT at A4C, AR PHT at A5C/A3C) when the cursor line crosses its structures. Stored as a free DT, a right
+ * slope was compared with the PHT truth at «Corregir» (MS: DT 690 ms vs PHT 200 ms, 245 % off, 0 points) and the
+ * report gave no MVA. Only where the mode shows the view, so the exam does not name it.
+ */
+export function freeSlopePhtSpec(
+  hud: Pick<SimOutput, 'view' | 'gate'>,
+  acquiredMode: ImagingModality,
+  showViewFeedback: boolean,
+): MeasurementSpec | undefined {
+  const viewId = hud.view?.bestViewId;
+  const line = hud.gate?.lineStructures;
+  if (!showViewFeedback || acquiredMode !== 'cw' || !viewId || !line) return undefined;
+  const fits = MEASUREMENT_SPECS.filter(
+    (s) => s.tool === 'slope' && s.modalities.includes('cw') && s.views.includes(viewId),
+  );
+  const only = fits.length === 1 ? fits[0] : undefined;
+  return only && isPhtMeasurementId(only.id) && only.placement?.structures.some((s) => line.includes(s))
+    ? only
+    : undefined;
+}
+
 function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {
   const st = useSimStore.getState();
   const id = st.activeMeasurementId;
@@ -121,8 +145,13 @@ export function handleMeasurementToolClick(
     pend.points = reprojectGeometry(pend.points, pend.captureSector, m);
     pend.captureSector = { ...m };
   } else pend.captureSector = undefined;
-  const spec = specFor(st.activeMeasurementId);
   const acquiredMode = hud.acquisition?.modality ?? st.modality;
+  const armedSpec = specFor(st.activeMeasurementId);
+  const spec =
+    armedSpec ??
+    (st.activeTool === 'slope'
+      ? freeSlopePhtSpec(hud, acquiredMode, modePolicy(st.mode).showViewFeedback)
+      : undefined);
   // Preserve 'color' for Color-specific protocol specs (vena contracta, PISA); collapse to '2d' for 2D/free measurements.
   const modality =
     acquiredMode === 'color' && spec?.modalities.includes('color')
@@ -184,7 +213,8 @@ export function handleMeasurementToolClick(
       userAssisted: extras.userAssisted ?? false,
       referenceGuidelineIds: spec ? spec.referenceIds : ['ase-tte-2019'],
     });
-    if (spec) advanceMeasureChain(spec.id, modality, hud);
+    // a free tool read as a protocol measurement stays armed, for the next beat
+    if (armedSpec) advanceMeasureChain(armedSpec.id, modality, hud);
   };
   const velocityUnits = MODALITIES[modality].velocityUnits;
   const velocityScale = velocityUnits === 'cm/s' ? 100 : 1;
