@@ -751,6 +751,35 @@ function poseError(
   return e1 * 1.2 + e2 * 0.8 + off * 0.25;
 }
 
+/**
+ * Where a tilt of `d` degrees sweeps the beam, named as each view is taught (ASE 2019: by the structure brought into
+ * view). Tilt turns the beam about the marker axis, so it never sweeps toward the marker (2.2 % at most over 220
+ * trials): «hacia el marcador/arriba» named a direction that does not exist, and from PLAX, where +tilt sweeps toward
+ * the feet, «arriba» was the wrong way in 22 of them. The word is the sign of the measured sweep of the beam axis along
+ * the axis each view sweeps across, which carries 0.67-1.00 of it from the presets of the 10 cases and ±12° off them:
+ * short axes base or apex; A4C, A5C, RV-focused and SC4C anterior or posterior; A2C and A3C septum or lateral wall;
+ * PLAX right hip (RV inflow) or left shoulder (RV outflow). Elsewhere, the torso's dominant axis: patient right or left
+ * for the cava and the arch.
+ */
+function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxModel, c: ProbeControl, d: number): string {
+  const from = beamFrameFromPose(poseFromControl(thorax, c)).forward;
+  const sweep = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(c, d, 0))).forward, from);
+  const along = (x: number, y: number, z: number) => dot(sweep, heartDirToTorso(heart.frame, v3(x, y, z)));
+  if (view.id.startsWith('psax')) return along(0, 0, 1) > 0 ? 'el ápex' : 'la base';
+  if (view.id === 'a4c' || view.id === 'a5c' || view.id === 'rv-focused' || view.id === 'subcostal-4c')
+    return along(0, 1, 0) > 0 ? 'anterior' : 'posterior';
+  if (view.id === 'a2c' || view.id === 'a3c') return along(1, 0, 0) > 0 ? 'la pared lateral' : 'el septo';
+  // torso frame: +x the patient's left, +y the head, +z anterior
+  if (view.id === 'plax') return dot(sweep, v3(-1, -1, 0)) > 0 ? 'la cadera derecha' : 'el hombro izquierdo';
+  const axes: [number, string, string][] = [
+    [sweep.x, 'la izquierda del paciente', 'la derecha del paciente'],
+    [sweep.y, 'la cabeza', 'los pies'],
+    [sweep.z, 'anterior', 'posterior'],
+  ];
+  const [s, plus, minus] = axes.reduce((a, b) => (Math.abs(b[0]) > Math.abs(a[0]) ? b : a));
+  return s > 0 ? plus : minus;
+}
+
 /** Deterministic manipulation hints: try small moves, report the ones that reduce the pose error most. */
 export function poseHints(
   view: ViewTarget,
@@ -779,7 +808,7 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Inclina (abanica) ${Math.abs(d)}° ${d > 0 ? 'hacia el marcador/arriba' : 'en sentido contrario/abajo'}`,
+        `Abanica el haz ${Math.abs(d)}° hacia ${tiltDestination(view, heart, thorax, c, d)} (Alt+${d > 0 ? '↑' : '↓'})`,
       apply: (d) => nudgedControl(c, d, 0),
       step: 8,
     },

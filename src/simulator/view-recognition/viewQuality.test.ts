@@ -8,7 +8,10 @@ import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
-import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import { dot, sub, v3 } from '@/core/vec3';
+import { heartDirToTorso } from '@/simulator/anatomy/heartModel';
+import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
+import { getViewTarget, VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
 import {
   amplificationShortfallDb,
@@ -331,5 +334,45 @@ describe('Pose hints', () => {
     }
     // both kinds were suggested: 4 slides between the ribs, 5 subcostal and suprasternal
     assert.ok(between >= 4 && elsewhere >= 4, `${between} / ${elsewhere}`);
+  });
+
+  it('a tilt hint names where the beam sweeps, as each view is taught, with its key, and never the marker', () => {
+    // Tilt turns the beam about the marker axis: «hacia el marcador/arriba» named a sweep that does not exist, and from
+    // PLAX «arriba» swept toward the feet. Each view's word must be the sign of the measured sweep along its axis
+    for (const id of ['normal-excellent-window', 'hocm-sam', 'mitral-stenosis-severe']) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const H = (x: number, y: number, z: number) => heartDirToTorso(heart.frame, v3(x, y, z));
+      for (const view of VIEW_TARGETS) {
+        const preset = canonicalControl(view, heart, thorax);
+        for (const off of [12, -12]) {
+          const c = nudgedControl(preset, off, 0);
+          const hint = poseHints(view, heart, thorax, c, 12, 0, 0).find((h) => h.startsWith('Abanica el haz'));
+          assert.ok(hint, `${id} ${view.id} ${off}: no tilt hint`);
+          assert.doesNotMatch(hint, /marcador/);
+          const [, deg, word, key] = /^Abanica el haz (\d+)° hacia (.+) \(Alt\+(↑|↓)\)\.$/.exec(hint) ?? [];
+          assert.ok(deg && word && key, hint);
+          // the suggested tilt undoes the offset, and the key is the one that tilts that way (Alt+↑ is +tilt)
+          const d = Number(deg) * (key === '↑' ? 1 : -1);
+          assert.equal(Math.sign(d), -Math.sign(off), hint);
+          const from = beamFrameFromPose(poseFromControl(thorax, c)).forward;
+          const s = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(c, d, 0))).forward, from);
+          const [along, plus, minus]: [number, string, string] = view.id.startsWith('psax')
+            ? [dot(s, H(0, 0, 1)), 'el ápex', 'la base']
+            : ['a4c', 'a5c', 'rv-focused', 'subcostal-4c'].includes(view.id)
+              ? [dot(s, H(0, 1, 0)), 'anterior', 'posterior']
+              : ['a2c', 'a3c'].includes(view.id)
+                ? [dot(s, H(1, 0, 0)), 'la pared lateral', 'el septo']
+                : view.id === 'plax'
+                  ? [dot(s, v3(-1, -1, 0)), 'la cadera derecha', 'el hombro izquierdo']
+                  : [s.x, 'la izquierda del paciente', 'la derecha del paciente'];
+          // the named axis carries most of the sweep, so the word is the beam's way and not a rounding of it
+          assert.ok(Math.abs(along) / Math.hypot(s.x, s.y, s.z) > 0.6, `${id} ${view.id}: ${along}`);
+          assert.equal(word, along > 0 ? plus : minus, `${id} ${view.id} ${off}: ${hint}`);
+          // as taught: Alt+↑ sweeps PLAX to the RV inflow, the short axes to the base, A4C anterior to the outflow
+          const taught: Record<string, string> = { plax: 'la cadera derecha', 'psax-mv': 'la base', a4c: 'anterior' };
+          if (taught[view.id] && key === '↑') assert.equal(word, taught[view.id], `${id} ${view.id}`);
+        }
+      }
+    }
   });
 });
