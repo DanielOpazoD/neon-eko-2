@@ -246,9 +246,15 @@ export function reportSections(
   for (const d of derived) {
     if (d.id.startsWith('avg-') || replaced.has(d.id)) continue;
     // a biplane value takes the normal range of the one it replaces (the ASE ranges are biplane) and its trace; a
-    // septal or lateral E/e′ (no `num`) has no range, the limit 14 is the average's
+    // septal or lateral E/e′ (no `num`) takes its own site's limit, 15 or 13, not the average's 14
     const replacedId = REPLACES[d.id];
-    const rangeId = replacedId ?? (d.id === 'e-eprime' && d.num === undefined ? null : d.id);
+    const rangeId =
+      replacedId ??
+      (d.id === 'e-eprime' && d.num === undefined
+        ? d.label.endsWith('septal')
+          ? 'e-eprime-septal'
+          : 'e-eprime-lateral'
+        : d.id);
     const shown = Number.parseFloat(d.value);
     lines.get(DERIVED_SECTION[d.id] ?? 'other')!.push({
       id: d.id,

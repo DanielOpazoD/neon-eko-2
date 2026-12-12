@@ -7,6 +7,7 @@ import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { MEASUREMENT_SPECS } from './protocol';
@@ -355,6 +356,62 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
       } finally {
         core.dispose();
       }
+    }
+  });
+
+  it('reads the severe AS pulmonary acceleration time at the dome\'s centre, with no PH sign', () => {
+    // the one-click flow; the first maximum on the plateau read 97 ms here (84-91 ms at the high tier), truth 111. The
+    // detector's plateau behaviour is covered on painted strips in autoTrace.test.ts.
+    const caseId = 'aortic-stenosis-severe';
+    const c = loadCaseById(caseId);
+    const truthAt = computeGroundTruth(c).rightHeart.rvotAccelerationTimeMs;
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const ctrl = canonicalControl(getViewTarget('psax-av'), heart, thorax);
+    const base = baseInput({
+      probe: ctrl,
+      quality: 'low',
+      rendererBackend: 'procedural',
+      display: { width: 640, height: 480 },
+    });
+    const core = new SimulatorCore(c, base);
+    try {
+      for (let i = 0; i < 20; i++) core.step(0.032);
+      const dop = core.request({ kind: 'autoDopplerTarget', target: 'rvot-pw' });
+      assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok, `${caseId}: ${JSON.stringify(dop)}`);
+      let input = {
+        ...base,
+        modality: 'pw' as const,
+        spectral: { ...spectralDefaultsFor('pw'), sweepSpeedMmPerS: 50 },
+        cursorThetaRad: dop.result.thetaRad,
+        gateDepthCm: dop.result.rCm,
+      };
+      core.setInput(input);
+      for (let i = 0; i < 60; i++) core.step(0.032);
+      const scale = core.request({ kind: 'autoStripScale', target: 'rvot-at' });
+      if (scale?.kind === 'autoStripScale' && scale.setup) {
+        input = {
+          ...input,
+          spectral: {
+            ...input.spectral,
+            scaleMps: scale.setup.scaleMps,
+            baselineShiftMps: scale.setup.baselineShiftMps ?? input.spectral.baselineShiftMps,
+          },
+        };
+        core.setInput(input);
+      }
+      for (let i = 0; i < 120; i++) core.step(0.032);
+      core.setInput({ ...input, frozen: true });
+      core.step(0.03);
+      const at = core.request({ kind: 'autoMeasureStrip', target: 'rvot-at' });
+      assert.ok(
+        at?.kind === 'autoMeasureStrip' && at.result.ok && at.result.target === 'rvot-at',
+        `${caseId}: ${JSON.stringify(at)}`,
+      );
+      const label = `${at.result.atMs.toFixed(0)} ms vs ${truthAt.toFixed(0)} ms`;
+      assert.ok(Math.abs(at.result.atMs / truthAt - 1) <= 0.15, label);
+      assert.ok(at.result.atMs >= 105, label);
+    } finally {
+      core.dispose();
     }
   });
 

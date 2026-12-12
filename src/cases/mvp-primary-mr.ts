@@ -79,7 +79,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
     { viewId: 'a3c', minScore: 55 },
   ],
   requiredMeasurements: [
-    { measurementId: 'la-ap', tolerancePct: 10 },
+    { measurementId: 'la-volume', tolerancePct: 15 },
     { measurementId: 'lv-edd', tolerancePct: 10 },
     { measurementId: 'lv-edv-simpson', tolerancePct: 15 },
     { measurementId: 'lv-esv-simpson', tolerancePct: 18 },
