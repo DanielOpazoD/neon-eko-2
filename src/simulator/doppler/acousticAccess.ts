@@ -9,6 +9,7 @@ import {
   SOFT_TISSUE_ATTEN_DB,
 } from '@/simulator/renderer/acoustic/acoustics';
 import { DOPPLER_SHADOW_TRANSMISSION } from './color/colorDoppler';
+import { RAYLEIGH_REF_MHZ } from './spectral/scatteringModel';
 
 /** 1 mm midpoint quadrature, independent of display resolution; refinements are checked explicitly. */
 export const PATH_STEP_CM = 0.1;
@@ -31,6 +32,13 @@ export function relativeEchoAmplitude(
   const coupling = Math.min(1, Math.max(0, contact));
   // Doppler is transmitted at the fundamental; the B-mode THI toggle does not change its propagation.
   const k = ATTEN_NP_PER_DB * scene.physics.frequencyMHz * stepCm;
+  // The soft-tissue reference is compensated at the 2.5 MHz the Rayleigh gain is normalised to, not at the transmit
+  // frequency: otherwise the tissue loss cancelled at every frequency and only Rayleigh f⁴ was left, so a higher
+  // frequency made deep Doppler stronger through tissue while the 2D darkened. Hepatic vein through liver (normal,
+  // subcostal, 6.8 cm), PW p95 at 2.5 / 3.5 / 5 MHz: −8.6 / −6.5 / −9.0 dB before, −8.6 / −13.2 / −25.6 dB now. Written
+  // as a ratio so 2.5 MHz stays bit for bit. Cardiac paths already reach the unity cap at 2.5 MHz, so below it they keep
+  // their former (Rayleigh-weaker) signal.
+  const softTissueRefDb = SOFT_TISSUE_ATTEN_DB * (RAYLEIGH_REF_MHZ / scene.physics.frequencyMHz);
   const wallAtten = scene.physics.windowAttenuation ?? 0;
   return (depth: number): number => {
     if (coupling <= 0 || depth < 0) return 0;
@@ -59,7 +67,7 @@ export function relativeEchoAmplitude(
               TISSUE_PROPS[sample.tissue]!.attenuation +
               wallExtraDb +
               calciumAttenDb(sample.extraReflect) -
-              SOFT_TISSUE_ATTEN_DB
+              softTissueRefDb
             ) * k,
           );
         }
