@@ -310,14 +310,16 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (opts?.byLearner === true && s.settings.depthCm === s.presetDepthCm);
         // Leave room for the atrial roofs as they fill, including the dilated heart.
         let depthCm = overview && presetDepth ? 18 : s.settings.depthCm;
-        // A pressed preset brings such a depth into its view's recommended range. After the A4C overview's 18 cm the
-        // PSAX presets opened too deep (range 12-16), and the subcostal 4C opened too shallow at 16 (18-24): the tutor
-        // flagged a depth its own button set, 2-4 points off the score (depth component 0.50-0.75; the landmarks the
-        // same at the range's edge in the 10 cases). The auto-measure jumps leave `byLearner` unset, so they keep the
-        // depth their retries raised.
+        // A pressed preset replaces such a depth with its own: the default (18 for the A4C overview) brought into the
+        // view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
+        // subcostal 4C opened too shallow at 16 (18-24): the tutor flagged a depth its own button set, 2-4 points off the
+        // score (depth component 0.50-0.75; the landmarks the same at the range's edge in the 10 cases). Each view starts
+        // from the default rather than from the depth the last preset left, or the PSAX apex's 14 cm carried into the
+        // next PLAX, A2C, A3C or RV-focused view and cut off the atria (HFrEF A3C 96 → 88, the PLAX descending aorta in
+        // every case). The auto-measure jumps leave `byLearner` unset, so they keep the depth their retries raised.
         if (opts?.byLearner && presetDepth) {
           const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
-          depthCm = Math.max(lo, Math.min(hi, depthCm));
+          depthCm = Math.max(lo, Math.min(hi, overview ? 18 : DEFAULT_ACQUISITION.depthCm));
         }
         const settings = overview || depthCm !== s.settings.depthCm ? {
           ...s.settings,
