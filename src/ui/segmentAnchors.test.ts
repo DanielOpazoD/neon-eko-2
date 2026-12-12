@@ -20,3 +20,17 @@ test('scrubbing replaces the settled live labels with those of each frozen frame
   add(12, false, 10);
   assert.equal(anchors.view().settled, false);
 });
+
+test('a label whose place flips between two parts of its structure settles on one of them, not between', () => {
+  const anchors = new SegmentAnchors();
+  // three frames at (10, 10) and two at (60, 10): the mean (30, 10) lies on neither part
+  const places = [10, 60, 10, 60, 10];
+  places.forEach((x, i) => {
+    const frame = { frameId: i + 1, timeS: i * 0.2, rrS: 0.8, frozen: false };
+    anchors.add('same-probe', frame, [{ id: 3, text: '3', x, y: 10 }], null);
+  });
+  const view = anchors.view();
+  assert.ok(view.settled);
+  assert.deepEqual(view.labels, [{ id: 3, text: '3', x: 10, y: 10 }]);
+  assert.equal(anchors.view(), view, 'settled: the same view until the layout changes');
+});

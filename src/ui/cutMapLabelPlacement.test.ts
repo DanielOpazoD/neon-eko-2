@@ -12,12 +12,15 @@ import {
   computeStructureStats,
   cutMapLabel,
   cutMapLabelRank,
+  labelObstacles,
   labelsOnCurrentSection,
+  type MapBox,
   nearestSampleLut,
   placeLabels,
   sectionStructures,
 } from './cutMap';
 import { SegmentAnchors } from './segmentAnchors';
+import { paintSegmentMap, segmentIds } from './segmentMap';
 
 test('stabilized labels stay on the actual structure in each frame', () => {
   const width = 41;
@@ -58,13 +61,14 @@ const CONTEXT = [
   Structure.LeftCommonCarotid,
   Structure.LeftSubclavian,
 ];
-/** Named on the image pills but not on the map, which fills the LV walls as one myocardium. */
+/** Named on the image pills but not on the map, which fills the LV walls as one myocardium and draws the pericardium bright. */
 const UNNAMED_ON_MAP = [
   Structure.LvWallLateral,
   Structure.LvWallAnterior,
   Structure.LvWallInferior,
   Structure.Diaphragm,
   Structure.LaAppendage,
+  Structure.Pericardium,
 ];
 
 test('the cut map writes the image pills\' short names and leaves the wall subdivisions and context unnamed', () => {
@@ -152,8 +156,8 @@ function canonicalFrame(core: SimulatorCore, live: ReturnType<typeof baseInput>,
 }
 
 /**
- * The names the map shows on a frozen frame of `out` at `W × H`, as `CutMapView` draws them: placed in the map's rank,
- * held by the anchors, then kept on their structure.
+ * The names the map shows on a frozen frame of `out` at `W × H`, as `CutMapView` draws them: placed in the map's rank
+ * clear of the index dot and the depth numbers, held by the anchors, then kept on their structure.
  */
 function shownLabels(out: SimOutput, W: number, H: number) {
   const p = out.polar;
@@ -163,14 +167,15 @@ function shownLabels(out: SimOutput, W: number, H: number) {
   const stats = computeStructureStats(lut, section, W);
   const minPixels = Math.max(60, 0.004 * W * H);
   const anchors = new SegmentAnchors();
+  const obstacles = labelObstacles(m, p.depthCm);
   anchors.add(
     'frozen',
     { frameId: 1, timeS: 0, rrS: 1, frozen: true },
-    placeLabels(stats, lut, section, W, minPixels, measure11, undefined, undefined, cutMapLabelRank),
+    placeLabels(stats, lut, section, W, minPixels, measure11, undefined, undefined, cutMapLabelRank, obstacles),
     null,
   );
   const labels = labelsOnCurrentSection(anchors.view().labels, lut, section, W, m.pxPerCm, measure11);
-  return { labels, stats, minPixels, mapping: m };
+  return { labels, stats, minPixels, mapping: m, lut, section };
 }
 
 const CHAMBERS = [Structure.LvCavity, Structure.RvCavity, Structure.LaCavity, Structure.RaCavity];
@@ -181,7 +186,7 @@ const MAIN = new Set<number>([
   Structure.LvApex, Structure.PericardialEffusion,
 ]);
 
-test('the chambers are named before the wall, the pericardium and the liver on the narrow map', () => {
+test('the chambers are named before the wall and the liver on the narrow map', () => {
   let wanted = 0,
     named = 0;
   for (const caseId of ['normal-excellent-window', 'pericardial-effusion-tamponade']) {
@@ -215,6 +220,176 @@ test('the chambers are named before the wall, the pericardium and the liver on t
     }
   }
   assert.ok(named / wanted >= 0.88, `main structures named ${named}/${wanted}`);
+});
+
+/** The 12 px bold segment numbers at ~7.4 px a character, with the halo. */
+const measureSeg = (t: string) => ({ w: t.length * 7.4 + 5, h: 18 });
+
+/** The box `placeLabels` keeps for a label. */
+function labelBoxOf(l: { text: string; x: number; y: number }, measure: typeof measure11): MapBox {
+  const { w, h } = measure(l.text);
+  return { x0: l.x - w / 2 - 2, y0: l.y - h / 2 - 1, x1: l.x + w / 2 + 2, y1: l.y + h / 2 + 1 };
+}
+const overlaps = (a: MapBox, b: MapBox) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+
+test('the names and the segment numbers leave the index dot and the depth numbers clear', () => {
+  // 11 names lay on the dot and 17 on a depth number before (frozen, 10 cases × 13 views at 245×176); with the
+  // diagonal fallbacks the main structures are named at least as often as then (281/317 here, now 284/317)
+  let wanted = 0,
+    named = 0;
+  for (const caseId of ['normal-excellent-window', 'pericardial-effusion-tamponade']) {
+    const live = baseInput();
+    const core = new SimulatorCore(loadCaseById(caseId), live);
+    try {
+      for (const viewId of [...CANONICAL, 'psax-apex']) {
+        const out = canonicalFrame(core, live, viewId);
+        const segIds = segmentIds(out.segment, 'LV_AHA17');
+        for (const [W, H] of [
+          [245, 176],
+          [295, 215],
+        ] as const) {
+          const at = `${caseId} ${viewId} ${W}×${H}`;
+          const { labels, stats, minPixels, mapping, lut, section } = shownLabels(out, W, H);
+          const [dot, ...ruler] = labelObstacles(mapping, out.polar.depthCm);
+          assert.ok(ruler.length >= 1, `${at}: the ruler writes a depth`);
+          for (const l of labels) {
+            const box = labelBoxOf(l, measure11);
+            assert.ok(!overlaps(box, dot!), `${at}: «${l.text}» over the index dot`);
+            assert.ok(!ruler.some((r) => overlaps(box, r)), `${at}: «${l.text}» over a depth number`);
+          }
+          const main = stats.filter((s) => s.count >= minPixels && MAIN.has(s.id));
+          wanted += main.length;
+          named += main.filter((s) => labels.some((l) => l.id === s.id)).length;
+
+          const segStats = paintSegmentMap(new Uint8ClampedArray(W * H * 4), lut, section, segIds, W, null);
+          const segObstacles = labelObstacles(mapping, out.polar.depthCm, true);
+          const anchors = new SegmentAnchors();
+          anchors.add(
+            'frozen',
+            { frameId: 1, timeS: 0, rrS: 1, frozen: true },
+            placeLabels(
+              segStats, lut, segIds, W, Math.max(12, 0.0008 * W * H), measureSeg, undefined, (id) => String(id),
+              undefined, segObstacles,
+            ),
+            null,
+          );
+          const numbers = labelsOnCurrentSection(anchors.view().labels, lut, segIds, W, mapping.pxPerCm, measureSeg);
+          for (const l of numbers) {
+            const box = labelBoxOf(l, measureSeg);
+            assert.ok(!segObstacles.some((o) => overlaps(box, o)), `${at}: segment ${l.text} on a mark`);
+          }
+        }
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+  assert.ok(named / wanted >= 0.886, `main structures named ${named}/${wanted}`);
+});
+
+test('the segment map gives each segment its width, so a number can slide sideways', () => {
+  const width = 4;
+  const lut = Int32Array.from({ length: 8 }, (_, i) => i);
+  const ids = Uint8Array.of(0, 7, 7, 0, 7, 7, 7, 13);
+  const stats = paintSegmentMap(new Uint8ClampedArray(8 * 4), lut, new Uint8Array(8), ids, width, null);
+  assert.deepEqual(
+    stats.map(({ id, minX, maxX, minY, maxY }) => ({ id, minX, maxX, minY, maxY })),
+    [
+      { id: 7, minX: 0, maxX: 2, minY: 0, maxY: 1 },
+      { id: 13, minX: 3, maxX: 3, minY: 1, maxY: 1 },
+    ],
+  );
+});
+
+/**
+ * How often the map names `id` over about two beats of a live probe resting on the canonical view, at each size, as
+ * `CutMapView` draws it: placed every frame in the map's rank, keeping the names already shown, settled by the anchors
+ * over one beat, then kept on their structure. Counts the frames after settling and those that showed `id`.
+ */
+function liveNaming(
+  core: SimulatorCore,
+  live: ReturnType<typeof baseInput>,
+  viewId: string,
+  id: Structure,
+  sizes: readonly (readonly [number, number])[],
+): { at: string; settled: number; shown: number }[] {
+  const preset = core.request({ kind: 'canonicalControl', viewId });
+  assert.ok(preset?.kind === 'canonicalControl');
+  const position = viewId.startsWith('subcostal-') ? 'subcostal-supine' : 'left-lateral';
+  core.setInput({ ...live, patient: { ...live.patient, position }, probe: preset.control });
+  for (let i = 0; i < 4; i++) {
+    const o = core.step(1 / 30);
+    if (o) core.recycle(o.rgba);
+  }
+  const runs = sizes.map(([W, H]) => ({
+    W,
+    H,
+    anchors: new SegmentAnchors(),
+    geometry: null as { lut: Int32Array; pxPerCm: number } | null,
+    settled: 0,
+    shown: 0,
+  }));
+  let t0 = -1,
+    frameId = 0;
+  for (let i = 0; i < 90; i++) {
+    const out = core.step(1 / 30);
+    if (!out) continue;
+    if (t0 < 0) t0 = out.timeS;
+    const p = out.polar;
+    const section = sectionStructures(out.structure, p.samples);
+    const frame = { frameId: ++frameId, timeS: out.timeS, rrS: out.rrS, frozen: false };
+    for (const r of runs) {
+      if (!r.geometry) {
+        const m = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 0 }, r.W, r.H, false);
+        r.geometry = { lut: nearestSampleLut(p, m), pxPerCm: m.pxPerCm };
+      }
+      const { lut, pxPerCm } = r.geometry;
+      if (r.anchors.wants('rest', frame)) {
+        const keep = new Set(r.anchors.view().labels.map((l) => l.id));
+        const stats = computeStructureStats(lut, section, r.W);
+        const minPixels = Math.max(60, 0.004 * r.W * r.H);
+        const labels = placeLabels(stats, lut, section, r.W, minPixels, measure11, keep, undefined, cutMapLabelRank);
+        r.anchors.add('rest', frame, labels, null);
+      }
+      const view = r.anchors.view();
+      if (!view.settled) continue;
+      r.settled++;
+      if (labelsOnCurrentSection(view.labels, lut, section, r.W, pxPerCm, measure11).some((l) => l.id === id))
+        r.shown++;
+    }
+    core.recycle(out.rgba);
+    if (out.timeS - t0 > 2.2 * out.rrS) break;
+  }
+  return runs.map((r) => ({ at: `${viewId} ${r.W}×${r.H}`, settled: r.settled, shown: r.shown }));
+}
+
+test('the effusion is named on the live map of the tamponade case, not only on a frozen frame', () => {
+  // its place flips between two parts of the ring through the beat; settled at their mean it fell off the effusion
+  // and «Derrame» was never shown live in these views (A4C 0/21 frames, A2C 0/20, A3C 0/20 at 245×176)
+  const sizes = [
+    [245, 176],
+    [295, 215],
+  ] as const;
+  const live = baseInput();
+  const core = new SimulatorCore(loadCaseById('pericardial-effusion-tamponade'), live);
+  try {
+    for (const viewId of ['a4c', 'a2c', 'a3c'])
+      for (const r of liveNaming(core, live, viewId, Structure.PericardialEffusion, sizes)) {
+        assert.ok(r.settled >= 10, `${r.at}: settled for a beat`);
+        assert.ok(r.shown >= 0.8 * r.settled, `${r.at}: «Derrame» on ${r.shown}/${r.settled} frames`);
+      }
+    // subcostal: named on all or only part of the beat depending on the view and the size (1/21 frames in SC-4C at
+    // 295×215), so the two views are counted together; with the mean, never
+    const subcostal = ['subcostal-4c', 'subcostal-ivc'].map((viewId) =>
+      liveNaming(core, live, viewId, Structure.PericardialEffusion, sizes),
+    );
+    sizes.forEach(([W, H], k) => {
+      const shown = subcostal.reduce((n, runs) => n + runs[k]!.shown, 0);
+      assert.ok(shown >= 1, `subcostal ${W}×${H}: «Derrame» on ${shown} frames`);
+    });
+  } finally {
+    core.dispose();
+  }
 });
 
 test('the gate names its structure on the map in A5C (LVOT) and at the lateral annulus in A4C (TDI)', () => {

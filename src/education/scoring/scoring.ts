@@ -42,6 +42,7 @@ export interface MeasurementTruth {
   kind: Measurement['kind'];
   label: string;
   modalities: readonly string[];
+  views: readonly string[];
 }
 
 /**
@@ -61,6 +62,7 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
     kind: spec.kind,
     label: spec.label,
     modalities: spec.modalities,
+    views: spec.views,
   };
 }
 
@@ -70,8 +72,8 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
  * the scale or shifted the baseline toward the jet, the technique taught, read wrong with a right image: in the MVP case
  * 1.20 cm at v_a 0.28 read +23 % and 0.60 cm at 0.68 read −38 %. With its v_a known (recorded at capture, else its
  * acquisition's colour scale) the radius is compared at that v_a, through the same orifice as the truth at 0.40, and
- * the truth carries that v_a; without one, at 0.40. A baseline shifted away from the jet still gives the wrong v_a
- * (`colorPisaAliasingVelocityMps` takes its magnitude), as it does to the report's ERO.
+ * the truth carries that v_a; without one, at 0.40. A baseline shifted away from the jet raises v_a
+ * (`colorPisaAliasingVelocityMps` follows its sign and the colour invert), here as in the report's ERO.
  */
 export function truthForMeasurement(
   id: string,
@@ -171,6 +173,9 @@ function bestMatch(
   for (const m of ms) {
     if (m.measurementId || m.kind !== truth.kind || m.units !== truth.units) continue;
     if (!truth.modalities.includes(m.modality)) continue;
+    // a free measurement from a view that does not show this item stands for something else: with CW valid for E,
+    // a free A5C aortic Vmax took the HFrEF E row (0.83 against 0.74 m/s, 98 points)
+    if (m.sourceViewId && !truth.views.includes(m.sourceViewId)) continue;
     if (!best || Math.abs(m.value - truth.value) < Math.abs(best.value - truth.value)) best = m;
   }
   return best ? { measurement: best, beatCount: 1 } : null;

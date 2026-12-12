@@ -38,12 +38,25 @@ describe('matching measurements with the model truth', () => {
     // a free CW velocity, on the case's MR jet say: by kind alone it scored 100 as the septal e′ (5.5 cm/s)
     const cw = measurement({ kind: 'velocity', value: 5.0, units: 'm/s', modality: 'cw' });
     const rows = scoreMeasurements(afCase, af, [cw]).rows;
-    for (const id of ['e-prime-septal', 'e-prime-lateral', 'mitral-e']) {
+    for (const id of ['e-prime-septal', 'e-prime-lateral']) {
       const row = rows.find((r) => r.measurementId === id);
       assert.ok(row, id);
       assert.equal(row.measured, null, `a CW velocity in m/s is not the ${row.label}`);
       assert.equal(row.points, 0);
     }
+    // a CW E is taken across a stenotic mitral valve, so a CW velocity can stand for E; the MR jet still scores nothing
+    const e = rows.find((r) => r.measurementId === 'mitral-e');
+    assert.equal(e?.measured, 5.0);
+    assert.equal(e?.points, 0);
+    // but not one from a view that does not show the mitral inflow: an A5C aortic Vmax at E's value is no E
+    const aortic = measurement({ kind: 'velocity', value: af.mitral.ePeakMps, units: 'm/s', modality: 'cw', sourceViewId: 'a5c' });
+    const fromA5c = scoreMeasurements(afCase, af, [aortic]).rows.find((r) => r.measurementId === 'mitral-e');
+    assert.equal(fromA5c?.measured, null);
+    assert.equal(fromA5c?.points, 0);
+    const fromA4c = scoreMeasurements(afCase, af, [{ ...aortic, sourceViewId: 'a4c' }]).rows.find(
+      (r) => r.measurementId === 'mitral-e',
+    );
+    assert.equal(fromA4c?.measured, af.mitral.ePeakMps);
     // the septal e′ taken where it is measured, TDI in cm/s, still stands for it in practice
     const tdi = measurement({
       kind: 'velocity',

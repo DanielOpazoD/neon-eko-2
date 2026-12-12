@@ -20,6 +20,8 @@ export interface PlacementRule {
   structures: number[];
   /** For caliper measurements: 'cavity' = inner-edge cavity with tissue at both ends; 'wall' = wall thickness; 'jet' = Color Doppler jet neck (e.g. vena contracta). */
   segment?: 'cavity' | 'wall' | 'jet';
+  /** The target alone ('la válvula aórtica'): the technique feedback supplies «Volumen de muestra en» or «La línea
+   * del cursor atraviesa». */
   label: string;
 }
 
@@ -311,7 +313,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.AscendingAorta,
         Structure.Lvot,
       ],
-      label: 'línea de Doppler continuo a través de la válvula aórtica',
+      label: 'la válvula aórtica',
     },
     maxAngleDeg: 20,
     instruction:
@@ -338,7 +340,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.AscendingAorta,
         Structure.Lvot,
       ],
-      label: 'línea de Doppler continuo a través de la válvula aórtica',
+      label: 'la válvula aórtica',
     },
     maxAngleDeg: 20,
     instruction:
@@ -360,7 +362,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'systole',
     placement: {
       structures: [Structure.Lvot, Structure.LvCavity, Structure.AorticValve, Structure.AorticRoot],
-      label: 'línea de Doppler continuo a través del TSVI',
+      label: 'el TSVI',
     },
     maxAngleDeg: 20,
     instruction:
@@ -377,16 +379,17 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
-    modalities: ['pw'],
+    // CW too: across a stenotic mitral valve PW read E 1.57-1.84 m/s against 2.01 (MS case, 3 beats), CW 2.03
+    modalities: ['pw', 'cw'],
     views: ['a4c'],
     phase: 'early-diastole',
     placement: {
       structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
-      label: 'volumen de muestra en las puntas de las valvas mitrales',
+      label: 'las puntas de las valvas mitrales',
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales: marca el pico de la onda E en espiración.',
+      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales (continuo en estenosis mitral): marca el pico de la onda E en espiración.',
     // end-expiratory E (ASE): in free breathing the mean of all beats failed a correct expiratory E in tamponade (−18 %)
     truth: (t) => t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps,
     tolerancePct: 8,
@@ -405,7 +408,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'late-diastole',
     placement: {
       structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
-      label: 'volumen de muestra en las puntas de las valvas mitrales',
+      label: 'las puntas de las valvas mitrales',
     },
     maxAngleDeg: 20,
     instruction: 'Mismo registro que la onda E: marca el pico de la onda A (tras la P del ECG).',
@@ -426,7 +429,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'early-diastole',
     placement: {
       structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
-      label: 'volumen de muestra en las puntas de las valvas mitrales',
+      label: 'las puntas de las valvas mitrales',
     },
     instruction:
       'Sobre la onda E: primer clic en el pico, segundo clic sobre la pendiente de desaceleración; el tiempo se extrapola hasta la línea de base.',
@@ -447,7 +450,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'early-diastole',
     placement: {
       structures: [Structure.Lvot, Structure.LvCavity, Structure.MitralAnterior],
-      label: 'entre el tracto de salida y el flujo de entrada mitral',
+      label: 'la zona entre el tracto de salida y el flujo de entrada mitral',
     },
     instruction:
       'A5C, Doppler pulsado (o continuo) con el volumen de muestra entre el tracto de salida y el flujo de entrada mitral: mide el intervalo desde el clic de cierre aórtico, al final de la eyección, hasta el clic de apertura mitral, al comienzo de la onda E.',
@@ -468,7 +471,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'early-diastole',
     placement: {
       structures: [Structure.LvWallSeptal, Structure.MitralAnnulus, Structure.InteratrialSeptum],
-      label: 'volumen de muestra en el anillo mitral septal',
+      label: 'el anillo mitral septal',
     },
     maxAngleDeg: 20,
     instruction:
@@ -490,7 +493,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'early-diastole',
     placement: {
       structures: [Structure.LvWallLateral, Structure.MitralAnnulus],
-      label: 'volumen de muestra en el anillo mitral lateral',
+      label: 'el anillo mitral lateral',
     },
     maxAngleDeg: 20,
     instruction: 'A4C, Doppler tisular en el anillo mitral lateral: marca el pico de e′.',
@@ -513,7 +516,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'early-diastole',
     placement: {
       structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
-      label: 'cursor de Modo M color a lo largo del llenado mitral',
+      label: 'el llenado mitral',
     },
     instruction:
       'Modo M color en A4C alineado con el llenado mitral, barrido 100 mm/s. Baja la escala hasta ver el borde de aliasing y marca su pendiente: clic en el plano mitral y clic unos 4 cm hacia el ápex.',
@@ -542,7 +545,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.TricuspidValve,
         Structure.RaWall,
       ],
-      label: 'cursor de modo M a través del anillo tricuspídeo lateral',
+      label: 'el anillo tricuspídeo lateral',
     },
     instruction:
       'A4C, cursor de modo M sobre el anillo tricuspídeo lateral, lo más paralelo posible al movimiento longitudinal: caliper vertical entre la posición telediastólica y la telesistólica del anillo.',
@@ -632,7 +635,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'systole',
     placement: {
       structures: [Structure.RvWall, Structure.TricuspidAnnulus],
-      label: 'volumen de muestra en el anillo tricuspídeo lateral (pared libre del VD)',
+      label: 'el anillo tricuspídeo lateral (pared libre del VD)',
     },
     maxAngleDeg: 20,
     instruction:
@@ -654,7 +657,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'systole',
     placement: {
       structures: [Structure.Rvot, Structure.PulmonaryArtery, Structure.PulmonaryValve],
-      label: 'volumen de muestra en el tracto de salida del VD, proximal a la válvula pulmonar',
+      label: 'el tracto de salida del VD, proximal a la válvula pulmonar',
     },
     instruction:
       'Eje corto a nivel de la válvula aórtica, Doppler pulsado en el tracto de salida del VD justo proximal a la válvula pulmonar: mide desde el comienzo del flujo sistólico hasta su pico de velocidad. Por debajo de 105 ms apoya hipertensión pulmonar.',
@@ -680,7 +683,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.RvCavity,
         Structure.TricuspidAnnulus,
       ],
-      label: 'línea de Doppler continuo a través de la válvula tricúspide',
+      label: 'la válvula tricúspide',
     },
     maxAngleDeg: 20,
     instruction:
@@ -778,7 +781,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.MitralPosterior,
         Structure.MitralAnnulus,
       ],
-      label: 'línea de Doppler continuo a través del orificio mitral',
+      label: 'el orificio mitral',
     },
     maxAngleDeg: 20,
     instruction:
@@ -806,7 +809,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.MitralPosterior,
         Structure.MitralAnnulus,
       ],
-      label: 'línea de Doppler continuo a través del orificio mitral',
+      label: 'el orificio mitral',
     },
     maxAngleDeg: 20,
     instruction:
@@ -833,7 +836,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.Lvot,
         Structure.LvCavity,
       ],
-      label: 'línea de Doppler continuo a través de la válvula aórtica y TSVI',
+      label: 'la válvula aórtica y el TSVI',
     },
     maxAngleDeg: 20,
     instruction:
@@ -860,7 +863,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.Lvot,
         Structure.LvCavity,
       ],
-      label: 'línea de Doppler continuo a través de la válvula aórtica y TSVI',
+      label: 'la válvula aórtica y el TSVI',
     },
     maxAngleDeg: 20,
     instruction:
@@ -905,7 +908,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'vti', units: 'cm', tool: 'vti',
     modalities: ['cw'], views: ['a4c', 'a3c'], phase: 'any',
     placement: {structures: [Structure.MitralAnterior, Structure.MitralPosterior, Structure.MitralAnnulus],
-      label: 'línea CW a través de las puntas abiertas de la mitral'},
+      label: 'las puntas abiertas de la mitral'},
     maxAngleDeg: 20,
     instruction: 'En A4C o A3C, identifica en color el llenado mitral y traza en CW su borde denso durante toda la diástole.',
     truth: () => null, tolerancePct: 10, referenceIds: ['ase-rheumatic-2023'], group: 'diastole',
@@ -918,15 +921,16 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'ms',
     tool: 'slope',
     modalities: ['cw', 'pw'],
-    views: ['a4c'],
+    // the CW mitral gradient is traced in A4C or A3C, and its PHT comes from the same diastole
+    views: ['a4c', 'a3c'],
     phase: 'early-diastole',
     placement: {
       structures: [Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior],
-      label: 'haz Doppler alineado con el flujo transmitral',
+      label: 'el flujo transmitral',
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C, Doppler continuo (o pulsado) alineado con el llenado transmitral: primer clic en el pico E y segundo sobre la pendiente de desaceleración; el informe deriva el área valvular mitral (220 / PHT).',
+      'A4C o A3C, Doppler continuo (o pulsado) alineado con el llenado transmitral: primer clic en el pico E y segundo sobre la pendiente de desaceleración; el informe deriva el área valvular mitral (220 / PHT).',
     truth: (t) => (t.mitral.decelerationTimeMs > 0 ? t.mitral.decelerationTimeMs * 0.29 : null),
     tolerancePct: 15,
     referenceIds: ['ase-tte-2019'],
@@ -944,7 +948,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'systole',
     placement: {
       structures: [Structure.PulmonaryVein, Structure.LaCavity],
-      label: 'volumen de muestra en la vena pulmonar superior derecha (1 cm en la desembocadura)',
+      label: 'la vena pulmonar superior derecha (1 cm en la desembocadura)',
     },
     maxAngleDeg: 25,
     instruction:
@@ -966,7 +970,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     phase: 'early-diastole',
     placement: {
       structures: [Structure.PulmonaryVein, Structure.LaCavity],
-      label: 'volumen de muestra en la vena pulmonar superior derecha (1 cm en la desembocadura)',
+      label: 'la vena pulmonar superior derecha (1 cm en la desembocadura)',
     },
     maxAngleDeg: 25,
     instruction:

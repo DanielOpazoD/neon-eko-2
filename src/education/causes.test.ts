@@ -349,3 +349,149 @@ describe('Causal explanation of the gain, with the transmit power (decision 361)
     }
   });
 });
+
+describe('Apical foreshortening: one rule for the hint, the cause and the «acort.» label', () => {
+  /** A recognised view whose only reading is `foreshorteningDeg`, the angle each window stores there. */
+  function reading(window: ViewAnalysis['window'], bestViewId: string, deg: number): ViewAnalysis {
+    return {
+      ...gainFailing({}),
+      window,
+      bestViewId,
+      components: { plane: 1, landmarks: 1, geometry: 1, centering: 1, depth: 1, gain: 1, artifacts: 1 },
+      foreshorteningDeg: deg,
+    };
+  }
+  /** The guidance panel's header line («ventana: … · acort. N°») for an analysis. */
+  function header(v: ViewAnalysis): string {
+    const sim = useSimStore.getInitialState();
+    let html = '';
+    staged(useSimStore, { mode: 'sandbox', ui: { ...sim.ui, showHints: true } }, () =>
+      staged(useHudStore, { hud: { view: v, frozen: false } as unknown as SimOutput }, () => {
+        html = renderToStaticMarkup(createElement(GuidancePanel));
+      }),
+    );
+    return /ventana: [^<]*/.exec(html)?.[0] ?? '';
+  }
+  const named = (v: ViewAnalysis) => explainAnalysis(v, settings()).some((c) => c.code === 'foreshortening');
+
+  it('names it only in the apical window past 15°: not for short-axis obliquity, nor the A5C preset’s 10–12°', () => {
+    // the PSAX-MV preset sits 21–26° off the short axis by design: that obliquity is no apex foreshortening
+    for (const [window, id, deg, expected] of [
+      ['parasternal', 'psax-mv', 24, false],
+      ['parasternal', 'plax', 20, false],
+      ['subcostal', 'subcostal-ivc', 30, false],
+      ['suprasternal', 'suprasternal-arch', 30, false],
+      ['apical', 'a5c', 12, false],
+      ['apical', 'rv-focused', 11, false],
+      ['apical', 'a4c', 12, false],
+      ['apical', 'a4c', 24, true],
+      ['apical', 'a2c', 16, true],
+    ] as const) {
+      const v = reading(window, id, deg);
+      assert.equal(named(v), expected, `${id} at ${deg}°`);
+      assert.equal(header(v).includes('acort.'), expected, `${id} at ${deg}°: ${header(v)}`);
+    }
+    assert.match(header(reading('apical', 'a4c', 24)), /ventana: apical · acort\. 24°/);
+  });
+
+  it('in the simulator, the PSAX-MV preset is not told its apex is foreshortened, and an A4C two centimetres high is', () => {
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const core = new SimulatorCore(loadCaseById('aortic-stenosis-severe'), inp);
+    try {
+      const look = (viewId: string, dv: number) => {
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.equal(res?.kind, 'canonicalControl');
+        const preset = (res as { control: typeof inp.probe }).control;
+        core.setInput({ ...inp, probe: { ...preset, v: preset.v + dv } });
+        for (let i = 0; i < 6; i++) core.step(0.05);
+        const v = core.lastView!;
+        return {
+          v,
+          cause: named(v),
+          hint: v.hints.some((h) => h.startsWith('El ápex está acortado')),
+          label: header(v).includes('acort.'),
+        };
+      };
+      const psax = look('psax-mv', 0);
+      assert.equal(psax.v.bestViewId, 'psax-mv');
+      assert.ok(psax.v.foreshorteningDeg > 15, `short-axis obliquity ${psax.v.foreshorteningDeg}`);
+      assert.deepEqual([psax.cause, psax.hint, psax.label], [false, false, false]);
+      const high = look('a4c', 2);
+      assert.equal(high.v.window, 'apical');
+      assert.ok(high.v.foreshorteningDeg > 15, `foreshortening ${high.v.foreshorteningDeg}`);
+      assert.deepEqual([high.cause, high.hint, high.label], [true, true, true]);
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('Shadow causes that fit the window: ribs only between the ribs', () => {
+  /** Rib, intercostal or expiration advice, the negation «no hay costillas» aside. */
+  const ribAdvice = (text: string) => /costilla|intercostal|espiración/.test(text.replace(/no hay costillas/g, ''));
+  const shadowed = (window: ViewAnalysis['window']): CausalExplanation => {
+    const v: ViewAnalysis = { ...gainFailing({}), window, shadowFraction: 0.3 };
+    v.components = { ...v.components, gain: 1 };
+    const [cause] = explainAnalysis(v, settings());
+    assert.equal(cause?.code, 'shadowing');
+    return cause;
+  };
+
+  it('blames a rib or the lung between the ribs, and diffuse loss below the xiphoid and above the sternum', () => {
+    for (const window of ['parasternal', 'apical'] as const) {
+      const c = shadowed(window);
+      assert.match(c.cause, /costilla/);
+      assert.match(c.remedy, /espacio intercostal vecino/);
+    }
+    for (const window of ['subcostal', 'suprasternal'] as const) {
+      const c = shadowed(window);
+      assert.ok(!ribAdvice([c.cause, c.effect, c.remedy].join(' ')), `${window}: ${c.cause} ${c.remedy}`);
+      assert.match(c.remedy, /Penetración/);
+      assert.match(c.cause, /30 % en sombra/);
+    }
+  });
+
+  it('does not ask for Penetración once it is in use', () => {
+    const at = (window: ViewAnalysis['window'], frequencyMHz: number) => {
+      const v: ViewAnalysis = { ...gainFailing({}), window, shadowFraction: 0.3 };
+      v.components = { ...v.components, gain: 1 };
+      return explainAnalysis(v, { ...settings(), frequencyMHz }).find((c) => c.code === 'shadowing');
+    };
+    // subcostal: no rib to dodge and the frequency already low, nothing left to advise
+    assert.equal(at('subcostal', 1.75), undefined);
+    assert.match(at('subcostal', 2.5)?.remedy ?? '', /Penetración/);
+    // the arch keeps the contact advice alone
+    const arch = at('suprasternal', 1.75);
+    assert.ok(arch && !/Penetración/.test(arch.remedy), arch?.remedy);
+    assert.match(arch.remedy, /escotadura/);
+  });
+
+  it('in the simulator, the HFrEF cava preset names Penetración and no rib, intercostal space or expiration', () => {
+    const inp0 = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const view = getViewTarget('subcostal-ivc');
+    const inp = {
+      ...inp0,
+      patient: { ...inp0.patient, position: 'subcostal-supine' as const, respiration: 'expiration' as const },
+      settings: { ...inp0.settings, depthCm: Math.round((view.recommendedDepthRangeCm[0] + view.recommendedDepthRangeCm[1]) / 2) },
+    };
+    const core = new SimulatorCore(loadCaseById('hfref-severe-mr'), inp);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'subcostal-ivc' });
+      assert.equal(res?.kind, 'canonicalControl');
+      core.setInput({ ...inp, probe: (res as { control: typeof inp.probe }).control });
+      for (let i = 0; i < 10; i++) core.step(0.033);
+      const v = core.lastView!;
+      assert.equal(v.window, 'subcostal');
+      // 27 % of the cava preset reads as shadow at 2.5 MHz THI: the cause fires there in every analysis
+      const causes = explainAnalysis(v, inp.settings);
+      const shadow = causes.find((c) => c.code === 'shadowing');
+      assert.ok(shadow, `shadow ${v.shadowFraction}`);
+      assert.match(shadow.remedy, /Penetración/);
+      const text = [...v.hints, ...causes.flatMap((c) => [c.cause, c.effect, c.remedy])].join(' ');
+      assert.ok(!ribAdvice(text), text);
+    } finally {
+      core.dispose();
+    }
+  });
+});

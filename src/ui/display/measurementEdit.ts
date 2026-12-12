@@ -28,7 +28,7 @@ export interface MeasurementHandle {
 export interface RecomputeEditOptions {
   phaseMarks: PhaseMarks | null;
   lvLengthCm: number | null;
-  color: { scaleMps: number; baselineShiftMps: number };
+  color: { scaleMps: number; baselineShiftMps: number; invert?: boolean };
 }
 
 export interface RecomputeEditResult {

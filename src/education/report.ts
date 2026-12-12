@@ -117,6 +117,16 @@ export function measuredMitralGradient(ms: Measurement[]) {
   return aggregateProtocolMeasurement(group, 'mitral-vti');
 }
 
+/**
+ * Aortic mean gradient (ASE/EACVI severe AS: ≥ 40 mmHg) averaged over the traced aortic VTI beats, each of which stores
+ * the mean of 4v² over its envelope. Report-only: apical CW in severe AS reads 41-43 mmHg against a model 50 mmHg.
+ */
+export function measuredAorticMeanGradient(ms: Measurement[]) {
+  const traced = ms.filter(m => m.measurementId === 'av-vti' && Number.isFinite(m.derived?.meanGradientMmHg))
+    .map(m => ({...m, value: m.derived!.meanGradientMmHg!, units: 'mmHg'}));
+  return aggregateProtocolMeasurement(traced, 'av-vti');
+}
+
 /** A gradient belongs to the single CW beat whose subaortic crest was verified and marked. */
 export function measuredDynamicLvot(ms: readonly Measurement[]): Measurement | null {
   for (let i = ms.length - 1; i >= 0; i--) {
@@ -379,6 +389,17 @@ export function deriveCalculations(
       value: `${(4 * avVmax * avVmax).toFixed(0)} mmHg`,
       formula: '4·Vmax²',
       inputs: `Vmax ${avVmax.toFixed(2)} m/s${beatNote(avVmaxAgg)}`,
+    });
+  const avMg = measuredAorticMeanGradient(ms);
+  if (avMg)
+    rows.push({
+      id: 'av-mean-gradient',
+      label: 'Gradiente medio aórtico',
+      value: `${avMg.value.toFixed(0)} mmHg`,
+      num: avMg.value,
+      formula: 'Integral de 4v² / tiempo de eyección',
+      inputs: [showViewFeedback ? avMg.latest.sourceViewId?.toUpperCase() : '',
+        avMg.beatCount + (avMg.beatCount === 1 ? ' latido' : ' latidos')].filter(Boolean).join(' · '),
     });
   const mrVmaxAgg = agg('mr-vmax');
   const mrVmax = mrVmaxAgg?.value ?? null;

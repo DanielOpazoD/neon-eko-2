@@ -473,7 +473,7 @@ function MeasureWorkspace() {
                   runningActionId={progress?.actionId ?? null}
                   onRun={(id, source) => void runAction(id, source)}
                   onInspect={inspectFrame}
-                  onSelectView={(viewId) => void s.startPresetView(viewId)}
+                  onSelectView={(viewId) => void s.startPresetView(viewId, { byLearner: true })}
                 />
               </Section>
 
@@ -1224,7 +1224,7 @@ function ExamAutoRow({
         : modality === 'cw'
           ? [
               { id: 'av-vti', label: 'Auto VTI VAo' },
-              { id: 'mitral-mean-gradient', label: 'Auto gradiente mitral' },
+              { id: 'mitral-mean-gradient', label: 'Auto gradiente / PHT mitral' },
               { id: 'lvot-peak-velocity', label: 'Auto gradiente TSVI' },
               { id: 'tr-vmax', label: 'Auto Vmáx IT' },
             ]

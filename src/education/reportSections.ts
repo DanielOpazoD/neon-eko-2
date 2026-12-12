@@ -107,7 +107,7 @@ const DERIVED_SECTION: Record<string, ReportSectionId> = {
   'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
   'la-volume-biplane': 'la', 'la-volume-index': 'la',
   'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
-  'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta',
+  'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta', 'av-mean-gradient': 'aorta',
   'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mitral-mean-gradient': 'mitral',
   'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'e-eprime': 'mitral',
   'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right',

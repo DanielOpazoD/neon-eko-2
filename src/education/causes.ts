@@ -4,6 +4,8 @@ import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 // the modality table is a leaf (types only behind it) that the console UI already loads
 import { isSpectralModality } from '@/simulator/renderer/modality';
+// the view definitions are data the UI already loads (audit B7)
+import { apexForeshortened } from '@/simulator/windows/viewDefinitions';
 
 /**
  * Causal explanations (spec 91): every hint the tutor gives is tied to a physical cause and the effect
@@ -37,7 +39,7 @@ export function explainAnalysis(
         'Rota o abanica la sonda siguiendo la sugerencia hasta que las referencias de la vista queden en el plano.',
     });
   }
-  if (v.foreshorteningDeg > 10) {
+  if (apexForeshortened(v.window, v.foreshorteningDeg)) {
     out.push({
       code: 'foreshortening',
       cause: `El haz no atraviesa el ápex verdadero (acortamiento ${v.foreshorteningDeg.toFixed(0)}°).`,
@@ -58,14 +60,8 @@ export function explainAnalysis(
     });
   }
   if (v.shadowFraction > 0.2) {
-    out.push({
-      code: 'shadowing',
-      cause: `Una costilla, el pulmón o una calcificación bloquea parte del sector (${(v.shadowFraction * 100).toFixed(0)} % en sombra).`,
-      effect:
-        'Detrás del obstáculo no hay eco: las paredes desaparecen y los cálculos de área/volumen quedan incompletos.',
-      remedy:
-        'Muévete al espacio intercostal vecino, pide espiración o rota levemente para esquivar el obstáculo; no subas la ganancia.',
-    });
+    const cause = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ);
+    if (cause) out.push(cause);
   }
   if (c.gain < 0.7) {
     // what the image shows, as the hint reads it: with the power lowered a positive gain can still leave it dark.
@@ -108,6 +104,51 @@ export function explainAnalysis(
     });
   }
   return out;
+}
+
+/** The «Penetración» preset's transmit frequency: at or below it the advice to lower the frequency is spent. */
+const PENETRATION_MHZ = 1.75;
+
+/**
+ * The shadow, as its window makes it. Between the ribs it is a rib, the lung or calcium, dodged from the next space or
+ * in expiration. The subcostal and suprasternal windows have no rib in the path: there the shadow is diffuse loss
+ * (depth and liver at 0.7 against 0.5 dB/cm/MHz; neck muscle, then mediastinal fat at 5-9 cm). At the presets of the
+ * 10 cases, 1.75 MHz THI («Penetración») took the cause from 19/40 analyses to 0/40 in the subcostal four-chamber view
+ * and from 28/40 to 5/40 at the cava; at the arch only from 17/40 to 12/40, so the contact comes first there.
+ */
+function shadowCause(
+  window: ViewAnalysis['window'],
+  fraction: number,
+  penetrating: boolean,
+): CausalExplanation | null {
+  const share = `${(fraction * 100).toFixed(0)} % en sombra`;
+  const faint =
+    'Las estructuras lejanas devuelven poco eco: las paredes se ven discontinuas y los cálculos de área/volumen quedan incompletos.';
+  // already at the penetration frequency the subcostal loss has no remedy left to give
+  if (window === 'subcostal')
+    return penetrating
+      ? null
+      : {
+          code: 'shadowing',
+          cause: `Aquí no hay costillas: la profundidad atenúa el haz (${share}).`,
+          effect: faint,
+          remedy: 'Usa Penetración (frecuencia más baja).',
+        };
+  if (window === 'suprasternal')
+    return {
+      code: 'shadowing',
+      cause: `El tejido del cuello y del mediastino o el pulmón atenúan el haz (${share}).`,
+      effect: faint,
+      remedy: penetrating ? 'Reajusta el apoyo en la escotadura.' : 'Reajusta el apoyo en la escotadura; prueba Penetración.',
+    };
+  return {
+    code: 'shadowing',
+    cause: `Una costilla, el pulmón o una calcificación bloquea parte del sector (${share}).`,
+    effect:
+      'Detrás del obstáculo no hay eco: las paredes desaparecen y los cálculos de área/volumen quedan incompletos.',
+    remedy:
+      'Muévete al espacio intercostal vecino, pide espiración o rota levemente para esquivar el obstáculo; no subas la ganancia.',
+  };
 }
 
 /**

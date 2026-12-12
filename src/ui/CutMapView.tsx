@@ -20,6 +20,8 @@ import {
   cutMapHoverText,
   cutMapLabelRank,
   CutMapPainter,
+  depthRuler,
+  labelObstacles,
   labelsClearOf,
   labelsOnCurrentSection,
   type MapPoint,
@@ -96,8 +98,8 @@ export function CutMapView() {
     let raf = 0;
     let cssW = 0,
       cssH = 0;
-    // labels hold still while the probe rests: the mean of their places over one beat (decision 181); they used to be
-    // re-placed a few times a second and followed the wall through the beat
+    // labels hold still while the probe rests: the medoid of their places over one beat (decision 181); they used to
+    // be re-placed a few times a second and followed the wall through the beat
     const segAnchors = new SegmentAnchors();
     const structAnchors = new SegmentAnchors();
     const restKey = (): string => {
@@ -192,7 +194,8 @@ export function CutMapView() {
       ctx.drawImage(back, 0, 0, canvas.width, canvas.height);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawCutSectorBevel(ctx, mapping);
-      // with the segments numbered, the depth numbers carry their unit so they are not read as segments
+      // with the segments numbered, the depth numbers carry their unit so they are not read as segments; the labels
+      // keep clear of them and of the index dot (`labelObstacles`)
       drawRuler(ctx, mapping, p.depthCm, segIds !== null);
       // with the names on, the beam marks also name the PW/TDI sample volume's structure
       let marks: BeamMarks | null = null;
@@ -215,6 +218,8 @@ export function CutMapView() {
               labelBox(ctx),
               out.frozen ? undefined : new Set(segAnchors.view().labels.map((l) => l.id)),
               (id) => String(id),
+              undefined,
+              labelObstacles(mapping, p.depthCm, true),
             ),
             null,
           );
@@ -247,6 +252,7 @@ export function CutMapView() {
               out.frozen ? undefined : new Set(structAnchors.view().labels.map((l) => l.id)),
               undefined,
               cutMapLabelRank,
+              labelObstacles(mapping, p.depthCm),
             ),
             null,
           );
@@ -419,18 +425,13 @@ export function CutMapView() {
   );
 }
 
-/** Depth ruler down the left edge of the sector: a tick per centimetre, a number every five. */
+/** Depth ruler down the left edge of the sector (`depthRuler`): a tick per centimetre, a number every five. */
 function drawRuler(
   ctx: CanvasRenderingContext2D,
   m: SectorMapping,
   depthCm: number,
   withUnit = false,
 ): void {
-  const half = m.sectorRad / 2;
-  const ex = -Math.sin(half),
-    ey = Math.cos(half);
-  const ox = -Math.cos(half),
-    oy = -Math.sin(half);
   ctx.strokeStyle = '#f59e0b';
   ctx.fillStyle = '#fbbf24';
   ctx.lineWidth = 1.2;
@@ -438,15 +439,10 @@ function drawRuler(
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   ctx.beginPath();
-  for (let d = 1; d <= depthCm; d++) {
-    const len = d % 5 === 0 ? 7 : 3.5;
-    const x = m.apexX + ex * d * m.pxPerCm,
-      y = m.apexY + ey * d * m.pxPerCm;
-    if (y > m.height) break;
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + ox * len, y + oy * len);
-    if (d % 5 === 0)
-      ctx.fillText(withUnit ? `${d} cm` : `${d}`, x + ox * (len + 3), y + oy * (len + 3));
+  for (const t of depthRuler(m, depthCm, withUnit)) {
+    ctx.moveTo(t.x0, t.y0);
+    ctx.lineTo(t.x1, t.y1);
+    if (t.number) ctx.fillText(t.number.text, t.number.x, t.number.y);
   }
   ctx.stroke();
 }

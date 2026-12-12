@@ -187,14 +187,16 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
       : null);
     const sim = useSimStore.getState();
     const acquire = async (view: string) => {
-      await sim.startPresetView(view);
+      await sim.startPresetView(view, { byLearner: true });
       sim.tickPresetAnimation(Infinity);
     };
     const current = () => buildInput({ width: 512, height: 424 }).settings;
     const baseline = current();
     sim.setAnatomy('rodero');
     await acquire('subcostal-4c');
-    assert.deepEqual(current(), { ...baseline, frequencyMHz: 2 });
+    // the default 16 cm is below the subcostal 4C's range (18-24): the button brings it to 18; the views after it open at
+    // their own depth again
+    assert.deepEqual(current(), { ...baseline, frequencyMHz: 2, depthCm: 18 });
     for (const tiltDeg of [4, -8, 4]) {
       sim.nudgeProbe({ tiltDeg });
       assert.equal(current().frequencyMHz, 2);
@@ -210,8 +212,46 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     sim.setSettings({ frequencyMHz: baseline.frequencyMHz });
     await acquire('subcostal-4c');
     sim.setModality('color');
-    assert.deepEqual(current(), baseline);
+    assert.deepEqual(current(), { ...baseline, depthCm: 18 });
     sim.setAnatomy('analytic');
+  });
+
+  it('a pressed preset opens at its own depth in its view range; the learner\'s and auto-measure\'s depths stay', async (t) => {
+    t.mock.method(frameBus, 'request', async (request: SimRequest) => request.kind === 'canonicalControl'
+      ? { kind: 'canonicalControl', control: START_PROBE }
+      : null);
+    const sim = useSimStore.getState();
+    const depthAfter = async (view: string, byLearner = true) => {
+      await sim.startPresetView(view, byLearner ? { byLearner } : undefined);
+      sim.tickPresetAnimation(Infinity);
+      return useSimStore.getState().settings.depthCm;
+    };
+    // the A4C overview opens at 18 cm; the PSAX presets after it come back into 12-16, PSAX apex into 10-14
+    assert.equal(await depthAfter('a4c'), 18);
+    assert.equal(await depthAfter('psax-mv'), 16);
+    assert.equal(await depthAfter('a4c'), 18);
+    assert.equal(await depthAfter('psax-apex'), 14);
+    // the next views start from their own depth, not from the PSAX apex's 14 cm, which cut off the atria
+    assert.equal(await depthAfter('a2c'), 16);
+    assert.equal(await depthAfter('psax-apex'), 14);
+    assert.equal(await depthAfter('plax'), 16);
+    assert.equal(await depthAfter('psax-apex'), 14);
+    assert.equal(await depthAfter('rv-focused'), 16);
+    // a depth the learner set stays, in range or not
+    sim.setSettings({ depthCm: 18 });
+    assert.equal(await depthAfter('psax-mv'), 18);
+    sim.setSettings({ depthCm: 15 });
+    assert.equal(await depthAfter('plax'), 15);
+    assert.equal(await depthAfter('subcostal-4c'), 15);
+    // the auto-measure jumps (no byLearner) leave even a preset's depth where it is
+    sim.setSettings({ depthCm: DEFAULT_ACQUISITION.depthCm });
+    assert.equal(await depthAfter('subcostal-4c', false), DEFAULT_ACQUISITION.depthCm);
+    assert.equal(await depthAfter('a4c'), 18);
+    assert.equal(await depthAfter('psax-av', false), 18);
+    // the focus follows a shallower depth
+    sim.setSettings({ depthCm: DEFAULT_ACQUISITION.depthCm, focusCm: 15 });
+    assert.equal(await depthAfter('psax-apex'), 14);
+    assert.equal(useSimStore.getState().settings.focusCm, 14);
   });
 
   it('opens the papillary preset at the console frequency, aortic regurgitation included, and returns to the same PLAX', async (t) => {

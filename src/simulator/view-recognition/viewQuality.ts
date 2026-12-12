@@ -22,6 +22,7 @@ import {
   type WindowId,
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
+import { apexForeshortened } from '@/simulator/windows/viewDefinitions';
 import type { AcquisitionSettings, ImagingModality, PolarFrame } from '@/simulator/renderer/types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
@@ -308,6 +309,12 @@ export interface AnalyzeInput {
   heartPose?: HeartPose;
   /** Active scene chest-wall habitus attenuation (0..1) from `scenePhysicsFor`. */
   windowAttenuation?: number;
+  /**
+   * A view whose preset on this patient is not its canonical pose, and that pose (a control on `thorax`): the view is
+   * scored and hinted against it. The simulator passes the RV-focused preset of the analytic heart, turned from the
+   * canonical plane toward the RV (`focusAnalyticRightVentricle`), once the router has aimed it.
+   */
+  presetReference?: { viewId: string; control: ProbeControl };
 }
 
 export function analyzeView(input: AnalyzeInput): ViewAnalysis {
@@ -440,6 +447,16 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
 
   // candidate views in this window
   const candidates = VIEW_TARGETS.filter((v) => v.window === window);
+  const preset = input.presetReference;
+  const presetBeam =
+    preset && candidates.some((v) => v.id === preset.viewId)
+      ? beamFrameFromPose(poseFromControl(input.thorax, preset.control))
+      : null;
+  /** The pose a view is scored and hinted against: its preset's when it has its own, else the canonical beam. */
+  const referenceBeam = (view: ViewTarget): BeamFrame =>
+    presetBeam && view.id === preset?.viewId
+      ? presetBeam
+      : canonicalBeam(view, heart, input.thorax, input.presetGeometry);
   const perView: {
     id: string;
     score: number;
@@ -449,7 +466,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     const plane = canonicalPlane(view, heart, input.thorax);
     // similarity is measured against the pose an expert can actually reach from this window in this
     // synthetic thorax (canonical beam); obliquity vs the ideal anatomical plane is reported separately
-    const canon = canonicalBeam(view, heart, input.thorax, input.presetGeometry);
+    const canon = referenceBeam(view);
     const planeAngle = radToDeg(Math.acos(Math.min(1, Math.abs(dot(canon.normal, beam.normal)))));
     // in-plane rotation: compare the lateral axis with the canonical pose's lateral axis projected on the current plane
     const rightProj = normalize(
@@ -656,13 +673,13 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       a.planeAngleDeg ?? 0,
       a.inPlaneRotationDeg ?? 0,
       a.offsetCm ?? 0,
-      canonicalBeam(view, heart, input.thorax, input.presetGeometry),
+      referenceBeam(view),
     ),
   );
-  if (shadowFraction > 0.35)
-    hints.push(
-      'Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal o pide espiración.',
-    );
+  if (shadowFraction > 0.35) {
+    const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ);
+    if (hint) hints.push(hint);
+  }
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
   if ((a.missingLandmarks?.length ?? 0) > 0 && (a.planeAngleDeg ?? 0) < 12) {
@@ -671,7 +688,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
     hints.push(`Faltan referencias: ${names.join(', ')}.`);
   }
-  if (view.window === 'apical' && (a.foreshorteningDeg ?? 0) > 15)
+  if (apexForeshortened(window, a.foreshorteningDeg ?? 0))
     hints.push(
       'El ápex está acortado: desplaza la sonda un espacio más abajo/lateral y angula hacia la base para alargar el VI.',
     );
@@ -715,6 +732,25 @@ function viewCentre(target: Vec3, canon: BeamFrame): Vec3 {
   return add(canon.origin, scaleV(canon.forward, dot(sub(target, canon.origin), canon.forward)));
 }
 
+/** The «Penetración» preset's transmit frequency (causes.ts keeps the same value). */
+const PENETRATION_MHZ = 1.75;
+
+/**
+ * The hint of a sector mostly in shadow, as its window makes it: ribs and lung only between the ribs. Below the xiphoid
+ * and above the sternum the loss is diffuse (depth and liver; neck and mediastinal tissue): «Penetración» clears most of
+ * it subcostally, less at the arch (measured in the tutor's shadow cause, `causes.ts`).
+ */
+function shadowHint(window: WindowId | 'none', penetrating: boolean): string | null {
+  // already at the penetration frequency, the subcostal hint has nothing left to suggest
+  if (window === 'subcostal')
+    return penetrating
+      ? null
+      : 'Gran parte del corazón está en sombra: aquí no hay costillas, la profundidad atenúa el haz. Usa Penetración (frecuencia más baja).';
+  if (window === 'suprasternal')
+    return `Gran parte del arco está en sombra: el cuello, el mediastino o el pulmón atenúan el haz. Reajusta el apoyo en la escotadura${penetrating ? '' : ' o prueba Penetración'}.`;
+  return 'Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal o pide espiración.';
+}
+
 function scaleV(v: Vec3, s: number): Vec3 {
   return v3(v.x * s, v.y * s, v.z * s);
 }
@@ -740,6 +776,35 @@ function poseError(
   return e1 * 1.2 + e2 * 0.8 + off * 0.25;
 }
 
+/**
+ * Where a tilt of `d` degrees sweeps the beam, named as each view is taught (ASE 2019: by the structure brought into
+ * view). Tilt turns the beam about the marker axis, so it never sweeps toward the marker (2.2 % at most over 220
+ * trials): «hacia el marcador/arriba» named a direction that does not exist, and from PLAX, where +tilt sweeps toward
+ * the feet, «arriba» was the wrong way in 22 of them (PLAX and A3C 10 each, the arch 2). The word is the sign of the
+ * measured sweep of the beam axis along the axis each view sweeps across, which carries 0.67-1.00 of it from the presets of the 10 cases and ±12° off them:
+ * short axes base or apex; A4C, A5C, RV-focused and SC4C anterior or posterior; A2C and A3C septum or lateral wall;
+ * PLAX right hip (RV inflow) or left shoulder (RV outflow). Elsewhere, the torso's dominant axis: patient right or left
+ * for the cava and the arch.
+ */
+function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxModel, c: ProbeControl, d: number): string {
+  const from = beamFrameFromPose(poseFromControl(thorax, c)).forward;
+  const sweep = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(c, d, 0))).forward, from);
+  const along = (x: number, y: number, z: number) => dot(sweep, heartDirToTorso(heart.frame, v3(x, y, z)));
+  if (view.id.startsWith('psax')) return along(0, 0, 1) > 0 ? 'el ápex' : 'la base';
+  if (view.id === 'a4c' || view.id === 'a5c' || view.id === 'rv-focused' || view.id === 'subcostal-4c')
+    return along(0, 1, 0) > 0 ? 'anterior' : 'posterior';
+  if (view.id === 'a2c' || view.id === 'a3c') return along(1, 0, 0) > 0 ? 'la pared lateral' : 'el septo';
+  // torso frame: +x the patient's left, +y the head, +z anterior
+  if (view.id === 'plax') return dot(sweep, v3(-1, -1, 0)) > 0 ? 'la cadera derecha' : 'el hombro izquierdo';
+  const axes: [number, string, string][] = [
+    [sweep.x, 'la izquierda del paciente', 'la derecha del paciente'],
+    [sweep.y, 'la cabeza', 'los pies'],
+    [sweep.z, 'anterior', 'posterior'],
+  ];
+  const [s, plus, minus] = axes.reduce((a, b) => (Math.abs(b[0]) > Math.abs(a[0]) ? b : a));
+  return s > 0 ? plus : minus;
+}
+
 /** Deterministic manipulation hints: try small moves, report the ones that reduce the pose error most. */
 export function poseHints(
   view: ViewTarget,
@@ -754,6 +819,8 @@ export function poseHints(
   const hints: string[] = [];
   if (planeAngleDeg < 8 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
   const base = poseError(view, heart, thorax, c, canon);
+  // a slide up or down changes the intercostal space only between the ribs
+  const space = view.window === 'parasternal' || view.window === 'apical' ? ' (otro espacio intercostal)' : '';
   const moves: {
     label: (d: number) => string;
     apply: (d: number) => ProbeControl;
@@ -766,7 +833,7 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Inclina (abanica) ${Math.abs(d)}° ${d > 0 ? 'hacia el marcador/arriba' : 'en sentido contrario/abajo'}`,
+        `Abanica el haz ${Math.abs(d)}° hacia ${tiltDestination(view, heart, thorax, c, d)} (Alt+${d > 0 ? '↑' : '↓'})`,
       apply: (d) => nudgedControl(c, d, 0),
       step: 8,
     },
@@ -784,7 +851,7 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'} (otro espacio intercostal)`,
+        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${space}`,
       apply: (d) => ({ ...c, v: c.v + d }),
       step: 1,
     },

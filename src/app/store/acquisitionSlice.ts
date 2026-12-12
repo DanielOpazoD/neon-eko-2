@@ -13,6 +13,7 @@ import {
 import { DEFAULT_QUALITY } from '@/simulator/core/protocol';
 import { easeInOut, lerpControl, presetDurationMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
+import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { frameBus } from '../frameBus';
 import { examClosed } from '../modePolicy';
 import {
@@ -61,6 +62,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   patient: { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 },
   settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
   presetFrequency: null,
+  presetDepthCm: null,
   modality: '2d',
   frozen: false,
   cineOffset: 0,
@@ -98,6 +100,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       ...s,
       settings: clampSettings({ ...s.settings, ...st }),
       ...(st.frequencyMHz === undefined ? {} : { presetFrequency: null }),
+      ...(st.depthCm === undefined ? {} : { presetDepthCm: null }),
     })),
   setTgc: (band, db) =>
     set((s) => {
@@ -169,7 +172,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
     set(constrainAcquisition<SimStore>({ ...s, modality: 'pw', anatomy: a.anatomy ?? s.anatomy,
-      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, color: a.color, spectral: a.spectral,
+      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null,
+      color: a.color, spectral: a.spectral,
       spectralByMode: memory, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm,
       ui: { ...s.ui, screen: 'simulator', consoleTab: 'medir', measureSection: 'medir' },
       targetViewId: measurement.sourceViewId, presetAnim: null, frozen: false, cineOffset: 0, cinePlaying: false,
@@ -301,12 +305,29 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist.
         // The guided aortic measurement continues along the same fan to the outflow-aligned plane.
         if (viewId === 'a5c' && !opts?.aorticOutflow) to = nudgedControl(canonical, -4.25, 0);
-        const settings = overview ? {
+        // A depth the learner did not choose: the default, or, for a preset the learner pressed, one a preset set.
+        const presetDepth = s.settings.depthCm === DEFAULT_ACQUISITION.depthCm ||
+          (opts?.byLearner === true && s.settings.depthCm === s.presetDepthCm);
+        // Leave room for the atrial roofs as they fill, including the dilated heart.
+        let depthCm = overview && presetDepth ? 18 : s.settings.depthCm;
+        // A pressed preset replaces such a depth with its own: the default (18 for the A4C overview) brought into the
+        // view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
+        // subcostal 4C opened too shallow at 16 (18-24): the tutor flagged a depth its own button set, 2-4 points off the
+        // score (depth component 0.50-0.75; the landmarks the same at the range's edge in the 10 cases). Each view starts
+        // from the default rather than from the depth the last preset left, or the PSAX apex's 14 cm carried into the
+        // next PLAX, A2C, A3C or RV-focused view and cut off the atria (HFrEF A3C 96 → 88, the PLAX descending aorta in
+        // every case). The auto-measure jumps leave `byLearner` unset, so they keep the depth their retries raised.
+        if (opts?.byLearner && presetDepth) {
+          const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
+          depthCm = Math.max(lo, Math.min(hi, overview ? 18 : DEFAULT_ACQUISITION.depthCm));
+        }
+        const settings = overview || depthCm !== s.settings.depthCm ? {
           ...s.settings,
-          sectorDeg: 100,
-          // Leave room for the atrial roofs as they fill, including the dilated heart.
-          depthCm: s.settings.depthCm === DEFAULT_ACQUISITION.depthCm ? 18 : s.settings.depthCm,
+          ...(overview ? { sectorDeg: 100 } : {}),
+          depthCm,
+          focusCm: Math.min(s.settings.focusCm, depthCm),
         } : s.settings;
+        const depthSet = settings.depthCm !== s.settings.depthCm ? { presetDepthCm: settings.depthCm } : {};
         const box = colorBoxForView(
           viewId,
           settings.depthCm,
@@ -318,6 +339,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? constrainAcquisition({
                 ...s,
                 settings,
+                ...depthSet,
                 ...usePresetFrequency(s, viewId, to),
                 probe: to,
                 presetAnim: null,
@@ -331,6 +353,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         return constrainAcquisition({
           ...s,
           settings,
+          ...depthSet,
           presetAnim: {
             from,
             to,

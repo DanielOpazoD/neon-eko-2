@@ -4,7 +4,7 @@ import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
-import { getMeasurementSpec } from '@/simulator/measurements/protocol';
+import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getViewTarget } from '@/simulator/windows/viewTargets';
 import { allTasks, evaluateTasks, isUnlocked, type LearnerSnapshot } from './curriculum';
@@ -132,6 +132,9 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const scaled = truthForMeasurement('mr-pisa-radius', fromScale, t)!;
     assert.ok(Math.abs(scaled.aliasingVelocityMps! - 0.28) < 1e-9, `${scaled.aliasingVelocityMps}`);
     assert.ok(Math.abs(scaled.value - truthForMeasurement('mr-pisa-radius', low, t)!.value) < 1e-9);
+    // shifted away from the jet the same image aliases higher, 0.62 + 0.22 m/s, and its shell is smaller
+    const away = { ...shell(0.8), acquisition: { color: { scaleMps: 0.62, baselineShiftMps: -0.22, invert: false } } as Measurement['acquisition'] };
+    assert.ok(Math.abs(truthForMeasurement('mr-pisa-radius', away, t)!.aliasingVelocityMps! - 0.84) < 1e-9);
     // at 0.40 m/s it is the protocol truth; with no v_a at all, too, as before
     const at40 = truthForMeasurement('mr-pisa-radius', shell(1, { aliasingVelocityMps: 0.4 }), t)!;
     assert.ok(Math.abs(at40.value - truthFor('mr-pisa-radius', t)!.value) < 1e-9);
@@ -188,6 +191,22 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const other={...next,sourceViewId:'a3c',derived:{meanGradientMmHg:6}};
     assert.equal(row([m,next,other])?.value,'6.0 mmHg');
     assert.doesNotMatch(deriveCalculations([m],null,false).find(r=>r.id==='mitral-mean-gradient')!.inputs,/FA|A4C/);
+  });
+
+  it('reports the aortic mean gradient as the beat average of the traced aortic VTIs', () => {
+    const trace: Measurement = {
+      ...fakeSimpsonMeasurement('av-vti', 'a4c', 10, 20), sourceViewId: 'a5c', modality: 'cw', kind: 'vti',
+      units: 'cm', value: 100, beatIndex: 1, derived: { meanGradientMmHg: 40 },
+    };
+    const row = (ms: Measurement[], view = true) =>
+      deriveCalculations(ms, null, view).find((r) => r.id === 'av-mean-gradient');
+    // a VTI without its envelope gradient (a legacy capture) gives no row
+    assert.equal(row([{ ...trace, derived: undefined }]), undefined);
+    const avg = row([trace, { ...trace, beatIndex: 2, derived: { meanGradientMmHg: 46 } }]);
+    assert.equal(avg?.value, '43 mmHg');
+    assert.equal(avg?.num, 43);
+    assert.equal(avg?.inputs, 'A5C · 2 latidos');
+    assert.equal(row([trace], false)?.inputs, '1 latido');
   });
 
   it('uses the strongest qualified same-window TR series and requires both measured cava diameters for RVSP', () => {
@@ -756,6 +775,31 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const legacy = [mkBeat('l1', 'mitral-e', 0.5, undefined), mkBeat('l2', 'mitral-e', 1.1, undefined)];
     const legacyAgg = aggregateProtocolMeasurement(legacy, 'mitral-e');
     assert.ok(legacyAgg && !legacyAgg.isAveraged && legacyAgg.value === 1.1);
+  });
+});
+
+describe('placement feedback on a strip', () => {
+  it('names the target once: no «Volumen de muestra en volumen de muestra en…»', () => {
+    // the labels carried their own prefix: 50 of these 56 messages read doubled, e.g. «debe estar en volumen de muestra
+    // en las puntas…» or «no atraviesa línea de Doppler continuo a través de la válvula aórtica»
+    const strip = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
+    let checked = 0;
+    for (const spec of MEASUREMENT_SPECS) {
+      if (!spec.placement || !strip.includes(spec.tool)) continue;
+      const target = spec.placement.structures[0]!;
+      for (const modality of spec.modalities)
+        for (const at of [target, Structure.Lung]) {
+          const gate = { structure: at, lineStructures: [at], flowAngleDeg: 0, flowPresent: true };
+          const t = evaluateTechnique(spec, { modality, viewId: spec.views[0]!, viewScore: 90, phase: 0.5,
+            phaseMarks: null, gate: gate as MeasurementContext['gate'] });
+          for (const f of t.findings.filter((x) => x.code === 'placement')) {
+            checked++;
+            assert.doesNotMatch(f.message, /(en|de|atraviesa) (volumen de muestra|l[ií]nea|haz|cursor)|\bde el\b|\ben entre\b/i,
+              spec.id + ' ' + modality);
+          }
+        }
+    }
+    assert.ok(checked >= 50, `${checked} messages`);
   });
 });
 

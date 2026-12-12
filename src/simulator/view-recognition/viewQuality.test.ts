@@ -4,17 +4,21 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { makeDifficultWindowTestCase } from '@/cases/testFixtures';
 import { baseInput } from '@/simulator/core/baseInput';
-import { REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
-import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import { dot, sub, v3 } from '@/core/vec3';
+import { heartDirToTorso } from '@/simulator/anatomy/heartModel';
+import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
+import { getViewTarget, VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
 import {
   amplificationShortfallDb,
   echoWeakeningPowerDb,
   expectedTransmission,
   gainHint,
+  poseHints,
   powerDbText,
   windowFromSkin,
 } from './viewQuality';
@@ -304,6 +308,108 @@ describe('View recognition & canonical window classification', () => {
       }
     } finally {
       core.dispose();
+    }
+  });
+});
+
+describe('Pose hints', () => {
+  it('a slide up or down speaks of another intercostal space only between the ribs', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
+    let between = 0,
+      elsewhere = 0;
+    for (const viewId of ['plax', 'a4c', 'subcostal-4c', 'subcostal-ivc', 'suprasternal-arch']) {
+      const view = getViewTarget(viewId);
+      const preset = canonicalControl(view, heart, thorax);
+      for (const dv of [2, -2]) {
+        const slides = poseHints(view, heart, thorax, { ...preset, v: preset.v + dv }, 12, 12, 2).filter((h) =>
+          /^Desliza .* hacia (la cabeza|los pies)/.test(h),
+        );
+        for (const h of slides) {
+          const intercostal = view.window === 'parasternal' || view.window === 'apical';
+          assert.equal(h.includes('(otro espacio intercostal)'), intercostal, `${viewId} ${dv}: ${h}`);
+          if (intercostal) between++;
+          else elsewhere++;
+        }
+      }
+    }
+    // both kinds were suggested: 4 slides between the ribs, 5 subcostal and suprasternal
+    assert.ok(between >= 4 && elsewhere >= 4, `${between} / ${elsewhere}`);
+  });
+
+  it('a tilt hint names where the beam sweeps, as each view is taught, with its key, and never the marker', () => {
+    // Tilt turns the beam about the marker axis: «hacia el marcador/arriba» named a sweep that does not exist, and from
+    // PLAX «arriba» swept toward the feet. Each view's word must be the sign of the measured sweep along its axis
+    for (const id of ['normal-excellent-window', 'hocm-sam', 'mitral-stenosis-severe']) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const H = (x: number, y: number, z: number) => heartDirToTorso(heart.frame, v3(x, y, z));
+      for (const view of VIEW_TARGETS) {
+        const preset = canonicalControl(view, heart, thorax);
+        for (const off of [12, -12]) {
+          const c = nudgedControl(preset, off, 0);
+          const hint = poseHints(view, heart, thorax, c, 12, 0, 0).find((h) => h.startsWith('Abanica el haz'));
+          assert.ok(hint, `${id} ${view.id} ${off}: no tilt hint`);
+          assert.doesNotMatch(hint, /marcador/);
+          const [, deg, word, key] = /^Abanica el haz (\d+)° hacia (.+) \(Alt\+(↑|↓)\)\.$/.exec(hint) ?? [];
+          assert.ok(deg && word && key, hint);
+          // the suggested tilt undoes the offset, and the key is the one that tilts that way (Alt+↑ is +tilt)
+          const d = Number(deg) * (key === '↑' ? 1 : -1);
+          assert.equal(Math.sign(d), -Math.sign(off), hint);
+          const from = beamFrameFromPose(poseFromControl(thorax, c)).forward;
+          const s = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(c, d, 0))).forward, from);
+          const [along, plus, minus]: [number, string, string] = view.id.startsWith('psax')
+            ? [dot(s, H(0, 0, 1)), 'el ápex', 'la base']
+            : ['a4c', 'a5c', 'rv-focused', 'subcostal-4c'].includes(view.id)
+              ? [dot(s, H(0, 1, 0)), 'anterior', 'posterior']
+              : ['a2c', 'a3c'].includes(view.id)
+                ? [dot(s, H(1, 0, 0)), 'la pared lateral', 'el septo']
+                : view.id === 'plax'
+                  ? [dot(s, v3(-1, -1, 0)), 'la cadera derecha', 'el hombro izquierdo']
+                  : [s.x, 'la izquierda del paciente', 'la derecha del paciente'];
+          // the named axis carries most of the sweep, so the word is the beam's way and not a rounding of it
+          assert.ok(Math.abs(along) / Math.hypot(s.x, s.y, s.z) > 0.6, `${id} ${view.id}: ${along}`);
+          assert.equal(word, along > 0 ? plus : minus, `${id} ${view.id} ${off}: ${hint}`);
+          // as taught: Alt+↑ sweeps PLAX to the RV inflow, the short axes to the base, A4C anterior to the outflow
+          const taught: Record<string, string> = { plax: 'la cadera derecha', 'psax-mv': 'la base', a4c: 'anterior' };
+          if (taught[view.id] && key === '↑') assert.equal(word, taught[view.id], `${id} ${view.id}`);
+        }
+      }
+    }
+  });
+});
+
+describe('RV-focused preset reference', () => {
+  it('scores and hints the RV-focused view against the plane its preset sets, for this session only', () => {
+    // the preset turns 12° from the canonical plane toward the RV (MS also tilts 4°): scored against the canonical one,
+    // HOCM's preset read 35 against 47 and was told «Rota 10° en sentido horario», MS's 57 against 88 with a slide too
+    for (const id of ['hocm-sam', 'mitral-stenosis-severe']) {
+      const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+      const core = new SimulatorCore(loadCaseById(id), input);
+      try {
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId: 'rv-focused' });
+        assert.ok(res?.kind === 'canonicalControl');
+        const hold = (probe: typeof input.probe, sessionEpoch = 0, patient = input.patient) => {
+          core.setInput({ ...input, probe, sessionEpoch, patient });
+          for (let i = 0; i < 10; i++) core.step(0.033);
+          const v = core.lastView!;
+          return { v, own: v.perView.find((p) => p.id === 'rv-focused')!.score };
+        };
+        const preset = hold(res.control);
+        assert.equal(preset.v.bestViewId, 'rv-focused', id);
+        assert.ok(preset.v.planeAngleDeg < 1, `${id}: plane ${preset.v.planeAngleDeg}`);
+        assert.deepEqual(preset.v.hints.filter((h) => /^(Rota|Desliza|Abanica|Rockea)/.test(h)), [], id);
+        // a breath-hold round trip rebuilds identical models: the reference stays
+        hold(res.control, 0, { ...input.patient, position: 'supine' });
+        const back = hold(res.control);
+        assert.ok(back.v.planeAngleDeg < 1, `${id}: plane ${back.v.planeAngleDeg} after a posture round trip`);
+        // a new session (an exam) pressed no preset: the canonical plane is the reference again, and the same pose
+        // reads as it did before (the gain the preset reference brings)
+        const fresh = hold(res.control, 1);
+        assert.ok(fresh.v.planeAngleDeg > 10, `${id}: plane ${fresh.v.planeAngleDeg} in a new session`);
+        assert.ok(preset.own > fresh.own + 10, `${id}: preset ${preset.own} against ${fresh.own} on the canonical plane`);
+      } finally {
+        core.dispose();
+      }
     }
   });
 });

@@ -1,5 +1,5 @@
 import { frameBus } from '@/app/frameBus';
-import { examClosed } from '@/app/modePolicy';
+import { examClosed, modePolicy } from '@/app/modePolicy';
 import type { LassoPoint } from '@/app/reviewRegion';
 import {
   imageSegmentsOn,
@@ -25,6 +25,7 @@ import { boneShadowAt, CUT_AIR_SHADOW, sectionStructureAt } from './cutMap';
 import { coverageText } from './segmentCoverage';
 import {
   finalizePendingMeasurement,
+  freeSlopePhtSpec,
   handleMeasurementToolClick,
   type PendingMeasurement,
 } from './display/measurementTools';
@@ -199,9 +200,13 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       }
       pendingSession.setCount(pending.points.length);
       const pendingReproj = reprojectGeometry(pending.points, pending.captureSector, out.sector);
+      // the free slope reads as the PHT it will be stored as, so the number under the cursor does not change on the click
+      const previewSpecId = state.activeMeasurementId ?? (state.activeTool === 'slope'
+        ? (freeSlopePhtSpec(out, out.acquisition?.modality ?? state.modality, modePolicy(state.mode).showViewFeedback)?.id ?? null)
+        : null);
       const livePreview = computeLivePreview(
         state.activeTool,
-        state.activeMeasurementId,
+        previewSpecId,
         pendingReproj,
         hoverPtRef.current,
         out,

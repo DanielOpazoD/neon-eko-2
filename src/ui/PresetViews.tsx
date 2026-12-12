@@ -37,7 +37,7 @@ function PresetButton({ id, label, title, done }: Preset & { done: boolean }) {
       className={`${active ? 'active' : ''}${done ? ' done' : ''}`.trim()}
       disabled={disabled}
       data-tip={disabled ? undefined : done ? `${title} · adquirida` : title}
-      onClick={() => start(id)}
+      onClick={() => start(id, { byLearner: true })}
       aria-pressed={active}
     >
       <span>{label}</span>

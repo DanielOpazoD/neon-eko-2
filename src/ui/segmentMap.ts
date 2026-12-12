@@ -86,7 +86,8 @@ const mix = (c: Rgb, to: Rgb, t: number): Rgb => [
 /**
  * Paints the segments of the plane (per-sample ids in a model) over the faded structure map, outlines the selected one
  * in white, and returns the region of each segment for its label. With a `shadow` mask (`boneShadow`) the samples
- * behind bone are dimmed as on the structure map, so a segment in a rib's shadow reads as shadowed.
+ * behind bone are dimmed as on the structure map, so a segment in a rib's shadow reads as shadowed. The regions carry
+ * their horizontal extent, so a number whose spot is taken may also slide left, right or diagonally (`placeLabels`).
  */
 export function paintSegmentMap(
   rgba: Uint8ClampedArray,
@@ -104,6 +105,8 @@ export function paintSegmentMap(
   const sy = new Float64Array(18);
   const minY = new Int32Array(18).fill(0x7fffffff);
   const maxY = new Int32Array(18).fill(-1);
+  const minX = new Int32Array(18).fill(0x7fffffff);
+  const maxX = new Int32Array(18).fill(-1);
   for (let i = 0; i < n; i++) {
     const k = lut[i]!;
     const o = i * 4;
@@ -116,12 +119,15 @@ export function paintSegmentMap(
     if (id > 0 && id <= 17) {
       c = SEGMENT_RGB[id]!;
       if (selected !== null && id !== selected) c = mix(c, NONE_RGB, UNSELECTED_FADE);
-      const y = (i / width) | 0;
+      const x = i % width,
+        y = (i / width) | 0;
       count[id]! += 1;
-      sx[id]! += i % width;
+      sx[id]! += x;
       sy[id]! += y;
       if (y < minY[id]!) minY[id] = y;
       if (y > maxY[id]!) maxY[id] = y;
+      if (x < minX[id]!) minX[id] = x;
+      if (x > maxX[id]!) maxX[id] = x;
     } else if (structure[k] === CUT_AIR_SHADOW) c = CUT_AIR_SHADOW_RGB;
     else c = mix(STRUCTURE_RGB[structure[k] as never] ?? NONE_RGB, NONE_RGB, STRUCTURE_FADE);
     if (shadow?.[k] && structure[k] !== CUT_AIR_SHADOW) c = dimBehindBone(c);
@@ -162,6 +168,8 @@ export function paintSegmentMap(
         cy: sy[id]! / c,
         minY: minY[id]!,
         maxY: maxY[id]!,
+        minX: minX[id]!,
+        maxX: maxX[id]!,
       });
   }
   return stats;
