@@ -486,7 +486,7 @@ export function buildViewTargets(): ViewTarget[] {
       recommendedDepthRangeCm: [14, 18],
       recommendedFocusCm: 9,
       hints: [
-        'Desde A4C desplaza la sonda ligeramente medial y rota un poco antihorario para maximizar el VD manteniendo el ápex.',
+        'Desde A4C, sin mover la sonda, rockea el haz hacia el VD (Alt+←) hasta centrarlo con el ápex arriba; rota lo justo para el diámetro máximo del VD.',
       ],
       commonErrors: ['Simple zoom sin cambio de plano', 'Pérdida del ápex del VD'],
       tolerance: { planeAngleDeg: 15, inPlaneRotationDeg: 20, offsetCm: 1.5 },
