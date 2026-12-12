@@ -252,3 +252,29 @@ describe('scoring the Simpson and atrial volumes', () => {
     }
   });
 });
+
+describe('the measurement a score row scored', () => {
+  it('names it for «Ver trazado»: the newest traced beat of an item, the free value that stood for it, none unmeasured', () => {
+    const base = loadCaseById('normal-excellent-window');
+    const t = computeGroundTruth(base);
+    const caseDef: typeof base = {
+      ...base,
+      requiredMeasurements: ['lv-edd', 'mitral-e', 'tapse'].map((measurementId) => ({ measurementId, tolerancePct: 10 })),
+    };
+    const evidence = { png: 'data:image/jpeg;base64,AA==' } as Measurement['evidence'];
+    const edd = measurement({ id: 'edd', kind: 'linear', value: t.lv.eddCm, units: 'cm', modality: '2d', measurementId: 'lv-edd', evidence });
+    // three beats of E: the newest has no stored trace, so the row opens the one before, as the report's row does
+    const e = (id: string, beatIndex: number, traced: boolean) =>
+      measurement({ id, kind: 'velocity', value: t.mitral.ePeakMps, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex, ...(traced ? { evidence } : {}) });
+    const rows = scoreMeasurements(caseDef, t, [edd, e('e1', 1, true), e('e2', 2, true), e('e3', 3, false)]).rows;
+    const source = (id: string) => rows.find((r) => r.measurementId === id)?.sourceId;
+    assert.equal(source('lv-edd'), 'edd');
+    assert.equal(source('mitral-e'), 'e2');
+    assert.equal(source('tapse'), null);
+    // a free M-mode caliper matched to TAPSE
+    const free = measurement({ id: 'free', kind: 'linear', value: t.rightHeart.tapseCm, units: 'cm', modality: 'm-mode', sourceViewId: 'a4c' });
+    const matched = scoreMeasurements(caseDef, t, [free]).rows.find((r) => r.measurementId === 'tapse');
+    assert.equal(matched?.measured, t.rightHeart.tapseCm);
+    assert.equal(matched?.sourceId, 'free');
+  });
+});
