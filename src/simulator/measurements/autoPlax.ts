@@ -1,6 +1,7 @@
 import { chamberCineRun, sameCineProbePosition } from './acquisitionPose';
 import { assessLvotSweep, type LvotSweep } from './lvotSweep';
 import { Structure } from '@/simulator/anatomy/tissue';
+import { PLAX_EDD_Z_CM } from '@/simulator/hemodynamics/groundTruth';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import type { FrameAcquisition, PhaseMarks } from '@/simulator/core/protocol';
 import { checkDisplayFraming } from './chamberFraming';
@@ -495,11 +496,19 @@ export function extractPlaxLvTransect(
 
   // Locate the tip on the apical side of the sampled leaflets. When only the
   // annulus is visible, look immediately on its ventricular side.
-  let tip = Infinity;
+  let tip = Infinity,
+    hinge = -Infinity;
   for (const p of inflow.pts) {
-    tip = Math.min(tip, (p.x - lv.cx) * uLv.ux + (p.y - lv.cy) * uLv.uy);
+    const t = (p.x - lv.cx) * uLv.ux + (p.y - lv.cy) * uLv.uy;
+    tip = Math.min(tip, t);
+    hinge = Math.max(hinge, t);
   }
-  const tTarget = tip + (includeWalls && inflow === mv ? 0.15 : -0.65);
+  const edAnnulusCm = includeWalls ? mitralRingProjection(g, uLv) : undefined;
+  // At end-diastole the closed leaflets' apical point is the coaptation, 0.6-1.3 cm below the annulus, where the
+  // LV narrows; the truth and ASE (chordal level) sit PLAX_EDD_Z_CM below it. Aiming no higher than that took the
+  // 10-case LVEDD at 640x520 from bias -7.2 % (max -13 %, AR) to -1.5 % (max 5 %).
+  const ringT = edAnnulusCm !== undefined ? edAnnulusCm - (lv.cx * uLv.ux + lv.cy * uLv.uy) : hinge;
+  const tTarget = includeWalls && inflow === mv ? Math.min(tip + 0.15, ringT - PLAX_EDD_Z_CM) : tip - 0.65;
 
   let lvTMin = Infinity,
     lvTMax = -Infinity;
@@ -516,7 +525,6 @@ export function extractPlaxLvTransect(
   let bestResult: PlaxLvTransectResult | null = null;
 
   const stepCm = LV_STEP_CM;
-  const edAnnulusCm = includeWalls ? mitralRingProjection(g, uLv) : undefined;
   for (let t = tLo; t <= tHi; t += 0.1) {
     const ox = lv.cx + uLv.ux * t;
     const oy = lv.cy + uLv.uy * t;

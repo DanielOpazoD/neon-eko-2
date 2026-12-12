@@ -202,7 +202,9 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         } as const;
 
         checkTol('ivsd', 15);
-        checkTol('lv-edd', 10);
+        // the ED line sits PLAX_EDD_Z_CM below the mitral ring, where the truth is taken (was 0.15 cm past the
+        // closed coaptation, 5-16 % short)
+        checkTol('lv-edd', 6);
         checkTol('lvpwd', 15);
         checkTol('lv-esd', 12);
         checkTol('lvot-diameter', 12);
