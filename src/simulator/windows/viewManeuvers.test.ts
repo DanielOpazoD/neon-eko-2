@@ -103,3 +103,37 @@ test('the papillary cut crosses exactly the six mid walls throughout a beat in e
     }
   }
 });
+
+test('from a window off the LV axis (left lateral, inspiration) the two-chamber preset still holds its view', () => {
+  // turned 64° about the shaft of an A4C aimed from off the axis, the plane missed the apex and the mitral valve: the
+  // preset, the view's own reference, scored 31-59 in nine cases of ten. It now turns about the axis from that window
+  const patient = { ...REST_PATIENT, respiration: 'inspiration' as const };
+  for (const { id } of CASE_INPUTS) {
+    const input = baseInput({ quality: 'low', patient });
+    const core = new SimulatorCore(loadCaseById(id), input);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'a2c' });
+      assert.ok(res?.kind === 'canonicalControl');
+      core.setInput({ ...input, probe: res.control, settings: { ...input.settings, depthCm: 16 } });
+      const scores: number[] = [];
+      let last = core.lastView;
+      for (let i = 0; i < 30; i++) {
+        core.step(0.033);
+        const a = core.lastView!;
+        if (a === last || i < 8) {
+          last = a;
+          continue;
+        }
+        last = a;
+        assert.equal(a.bestViewId, 'a2c', id);
+        scores.push(a.perView.find((p) => p.id === 'a2c')!.score);
+      }
+      scores.sort((x, y) => x - y);
+      assert.ok(scores.length >= 3, id);
+      assert.ok(scores[scores.length >> 1]! >= 65, `${id}: ${scores.join(' ')}`);
+    } finally {
+      core.dispose();
+    }
+  }
+});
