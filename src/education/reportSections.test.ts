@@ -93,6 +93,7 @@ describe('report numbers in clinical Spanish (spec 55)', () => {
     // squared into the LVOT area, and sub-centimetre jet widths: two decimals
     assert.equal(formatReportValue(2.174, 'cm', 'lvot-diameter').text, '2,17 cm');
     assert.equal(formatReportValue(0.654, 'cm', 'mr-vena-contracta').text, '0,65 cm');
+    assert.equal(formatReportValue(0.774, 'cm', 'ar-vena-contracta').text, '0,77 cm');
     assert.equal(esDecimal('3.69 cm² · E 0.81 m/s'), '3,69 cm² · E 0,81 m/s');
     assert.equal(esDecimal('63 %'), '63 %');
   });
@@ -310,6 +311,14 @@ describe('report headline and conclusion', () => {
     assert.equal(
       conclusionLine('ar-severe', [], [meas('ar-pht', 185, { modality: 'cw' })]),
       'Insuficiencia aórtica severa (PHT 185 ms)',
+    );
+    // the colour vena contracta, when measured, before the load-dependent PHT
+    assert.equal(
+      conclusionLine('ar-severe', [], [
+        meas('ar-pht', 185, { modality: 'cw' }),
+        meas('ar-vena-contracta', 0.774, { modality: 'color', sourceViewId: 'plax' }),
+      ]),
+      'Insuficiencia aórtica severa (VC 0,77 cm)',
     );
     assert.equal(
       conclusionLine('ms-present', [derivedRow('mva-pht', 'Área valvular mitral (PHT)', '1.10 cm²')], []),

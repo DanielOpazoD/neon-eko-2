@@ -414,14 +414,14 @@ export function mitralRegurgitantOrigin(p: FlowFieldParams, hp: HeartPose): Vec3
   return point;
 }
 
-interface AorticFlowFrame {
+export interface AorticFlowFrame {
   centre: Vec3;
   axis: Vec3;
 }
 const aorticTips = new WeakMap<HeartPose, { flow: FlowFieldParams; frame: AorticFlowFrame | null }>();
 
 /** The free margins bound the residual orifice. The flow sampler uses unswung coordinates. */
-function aorticRegurgitantFrame(flow: FlowFieldParams, pose: HeartPose): AorticFlowFrame | null {
+export function aorticRegurgitantFrame(flow: FlowFieldParams, pose: HeartPose): AorticFlowFrame | null {
   const cached = aorticTips.get(pose);
   if (cached?.flow === flow) return cached.frame;
   const t = aorticCuspTip(pose.valves.aortic, pose.valves.root, 0).t;

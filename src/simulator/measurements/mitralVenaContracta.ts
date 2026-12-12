@@ -1,4 +1,4 @@
-import { add, dot, scale, sub } from '@/core/vec3';
+import { add, dot, scale, sub, type Vec3 } from '@/core/vec3';
 import { heartDirToTorso, heartToTorso } from '../anatomy/heartModel';
 import { Structure } from '../anatomy/tissue';
 import type { CineFrame } from '../core/cineBuffer';
@@ -27,6 +27,26 @@ export function visibleMitralNeck(
   if (!f.colorVel || !(area > 0) || !(f.flow.mrEroCm2 > 0)) return null;
   const centre = mitralRegurgitantOrigin(f.flow, hp),
     dir = mrJetInitialDirection(f.flow.mrJetDirRad);
+  return visibleJetNeck(f, sector, color, centre, dir, area, MITRAL_NECK_BLOOD);
+}
+const MITRAL_NECK_BLOOD = [Structure.LaCavity, Structure.LvCavity];
+
+/**
+ * The jet neck 2 mm past `centre` (unswung heart coordinates) along `dir`, in pixels of the displayed sector, when the
+ * plane holds it and colour fills it in `blood`; null otherwise.
+ */
+export function visibleJetNeck(
+  f: CineFrame,
+  sector: SectorMapping,
+  color: ColorSettings,
+  centre: Vec3,
+  dir: Vec3,
+  area: number,
+  blood: readonly number[],
+): MitralNeck | null {
+  const hp = f.scene.heartPose,
+    vel = f.colorVel;
+  if (!vel) return null;
   const point = add(centre, scale(dir, 0.2));
   point.x += hp.swingX;
   const b = f.beam,
@@ -69,9 +89,9 @@ export function visibleMitralNeck(
         Math.floor((t / p.sectorRad + 0.5) * p.lines) * p.samples +
         Math.floor((d / p.depthCm) * p.samples);
       const st = f.structure[k],
-        v = f.colorVel[k];
+        v = vel[k];
       if (
-        (st === Structure.LaCavity || st === Structure.LvCavity) &&
+        blood.includes(st!) &&
         Number.isFinite(v) &&
         Math.abs(v!) > 0.1 * color.scaleMps
       )

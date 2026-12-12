@@ -96,6 +96,11 @@ export interface StructuredEchoTruth {
       regurgitantFractionPct: number;
       vmaxMps: number;
       phtMs: number;
+      /**
+       * Expected vena contracta width (cm), 2·√(eroaCm2/π): the AR jet neck is built from the declared orifice
+       * (regurgitantJets.ts). A value to read a caliper against, never a grading criterion. Optional for archived reports.
+       */
+      expectedVenaContractaCm?: number;
     } | null;
     tr: {
       eroaCm2: number;
@@ -589,6 +594,7 @@ export function computeGroundTruth(
               regurgitantFractionPct: (m.arVolumeMl / Math.max(sv, 1)) * 100,
               vmaxMps: m.arVmaxMps,
               phtMs: m.arPhtMs,
+              expectedVenaContractaCm: venaContractaFromEroaCm(arCfg.eroaCm2),
             }
           : null,
       tr: c.hemodynamics.regurgitation.tr

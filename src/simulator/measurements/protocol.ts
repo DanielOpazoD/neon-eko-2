@@ -13,7 +13,7 @@ import type { MeasurementKind } from './types';
 export type MeasurementTool =
   'caliper' | 'velocity' | 'vti' | 'auto-vti' | 'time' | 'slope' | 'simpson' | 'tapse';
 export type PhaseRequirement =
-  'ed' | 'es' | 'mid-systole' | 'early-diastole' | 'late-diastole' | 'systole' | 'any';
+  'ed' | 'es' | 'mid-systole' | 'early-diastole' | 'late-diastole' | 'systole' | 'diastole' | 'any';
 
 export interface PlacementRule {
   /** Structures the gate / segment midpoint / cursor line must touch. */
@@ -870,6 +870,32 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       'A5C o A3C, Doppler continuo sobre el chorro diastólico de IAo: primer clic en el pico inicial y segundo clic sobre la pendiente de caída (< 200 ms orienta a IAo severa).',
     truth: (t) => t.regurgitation.ar?.phtMs ?? null,
     tolerancePct: 18,
+    referenceIds: ['ase-scmr-regurgitation-2017'],
+    group: 'valves',
+  },
+  {
+    // the neck the colour field builds, 2·√(EROA/π), 0.77 cm on the severe AR case: PLAX at 0 dB reads 0.70–0.76 cm
+    // over the quality tiers (0.68–0.83 zoomed), within 20 % as the MR neck is, and overgain widens it as on a scanner
+    // (+6 dB: 0.73–1.06). PLAX only, as ASE 2017 measures it: the A5C and A3C planes pass 0.52 and 0.34 cm beside the
+    // orifice centre (PLAX 0.08) and read 0.74–1.14 and 0.89–0.91 cm at 0 dB depending on the tier
+    id: 'ar-vena-contracta',
+    label: 'Vena contracta de la insuficiencia aórtica',
+    shortLabel: 'VC IAo',
+    kind: 'linear',
+    units: 'cm',
+    tool: 'caliper',
+    modalities: ['color'],
+    views: ['plax'],
+    phase: 'diastole',
+    placement: {
+      structures: [Structure.Lvot, Structure.AorticValve, Structure.AorticRoot, Structure.LvCavity],
+      segment: 'jet',
+      label: 'cuello del chorro de IAo justo bajo la válvula aórtica',
+    },
+    instruction:
+      'PLAX con Doppler color y zoom sobre la válvula aórtica, cuadro diastólico: mide con el caliper el ancho más estrecho del cuello del chorro justo bajo la válvula.',
+    truth: (t) => t.regurgitation.ar?.expectedVenaContractaCm ?? null,
+    tolerancePct: 20,
     referenceIds: ['ase-scmr-regurgitation-2017'],
     group: 'valves',
   },

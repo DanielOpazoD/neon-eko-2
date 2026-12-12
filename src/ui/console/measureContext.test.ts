@@ -437,6 +437,7 @@ describe('measurement context & compatibility helpers', () => {
     assert.equal(phaseTag('ed'), 'TD');
     assert.equal(phaseTag('es'), 'TS');
     assert.equal(phaseTag('mid-systole'), 'Mesosíst.');
+    assert.equal(phaseTag('diastole'), 'Diástole');
     assert.equal(phaseTag('any'), null);
     assert.equal(isTimeInCineWindow(10.5, { startS: 9.0, endS: 12.0 }), true);
     assert.equal(isTimeInCineWindow(7.2, { startS: 9.0, endS: 12.0 }), false);
@@ -859,6 +860,13 @@ describe('measurements offered on a frozen image and their sequence', () => {
       ['lv-esd', 'la-ap'],
     );
     assert.deepEqual(contextualSpecs(null, 'pw', []), []);
+    // frozen PLAX colour: the two vena contractas, required first in the AR case; neither on A5C, where it is not read
+    assert.deepEqual(ids(contextualSpecs('plax', 'color', [])), ['mr-vena-contracta', 'ar-vena-contracta', 'mr-pisa-radius']);
+    assert.deepEqual(
+      ids(contextualSpecs('plax', 'color', [], null, ['ar-vena-contracta'])),
+      ['ar-vena-contracta', 'mr-vena-contracta', 'mr-pisa-radius'],
+    );
+    assert.deepEqual(ids(contextualSpecs('a5c', 'color', [])), []);
   });
 
   it('skips what is already on the image, and offers the first three again once all are taken', () => {
