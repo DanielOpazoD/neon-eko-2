@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { SimClient } from '@/simulator/core/client';
 import type { SimInput, SimOutput } from '@/simulator/core/protocol';
-import { useSimStore } from './store';
+import { imageAnatomyLabelsOn, useSimStore } from './store';
 import { modePolicy, screenInMode } from './modePolicy';
 import { loadCaseById } from '@/cases';
 import { frameBus } from './frameBus';
@@ -147,9 +147,17 @@ export function buildInput(display: { width: number; height: number }): SimInput
     anatomy: s.anatomy,
     imageFormation: s.imageFormation,
     artifactOverrides: s.artifactLab,
-    needSegments: s.ui.imageSegments || s.ui.navSegments || s.ui.segmentsOpen || s.ui.reviewMode,
+    // the anatomy pills name the inferolateral wall from the segment channel (`imageAnatomyIds`) and need the structure
+    // map to be drawn at all; on the GPU path the segments cost a second readback every frame, as the segment overlay
+    needSegments:
+      s.ui.imageSegments ||
+      s.ui.navSegments ||
+      s.ui.segmentsOpen ||
+      s.ui.reviewMode ||
+      imageAnatomyLabelsOn(s),
     needStructure:
       s.frozen ||
+      imageAnatomyLabelsOn(s) ||
       s.ui.reviewMode ||
       s.activeTool !== 'none' ||
       s.activeMeasurementId !== null ||

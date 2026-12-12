@@ -1,3 +1,4 @@
+import { lv16FromCode } from './lvSegments';
 import { Structure, Tissue } from './tissue';
 
 /**
@@ -126,3 +127,36 @@ export const IMAGE_ANATOMY_LABELS: Partial<Record<Structure, string>> = {
   [Structure.ModeratorBand]: 'Banda mod.',
   [Structure.LaAppendage]: 'Orejuela',
 };
+
+/**
+ * Display-only id of the inferolateral wall for the image pills. The structure map folds the inferolateral wall into
+ * `LvWallInferior` (one label per wall quadrant), so in PLAX and A3C the wall facing the septum — AHA 5 and 11, which
+ * ASE 2015 calls inferolateral — read «P. inf». The frame's segment channel names it: 33 % of the LV-wall pill-frames
+ * in PLAX and A3C and 12 % in PSAX-PM named the wrong wall, 0 % with this id (10 cases, one beat). 255 is the cut map's
+ * air shadow; the structure ids end below 60.
+ */
+export const IMAGE_INFEROLATERAL_ID: number = 250;
+
+/** The pill name of an id of `imageAnatomyIds` (the structure's short name, or «P. inferolat»). */
+export const imageAnatomyLabel = (id: number): string | undefined =>
+  id === IMAGE_INFEROLATERAL_ID ? 'P. inferolat' : IMAGE_ANATOMY_LABELS[id as Structure];
+
+/**
+ * The structure ids of a frame for the image pills: `LvWallInferior` samples on an inferolateral segment (5, 11) take
+ * `IMAGE_INFEROLATERAL_ID`. Without a segment channel (empty, or all zero as on the imported Rodero heart) the
+ * structure map is returned as it is. Reuses `out` when it has the size.
+ */
+export function imageAnatomyIds(
+  structure: Uint8Array,
+  segment: Uint8Array,
+  out?: Uint8Array,
+): Uint8Array {
+  if (segment.length !== structure.length) return structure;
+  const ids = out && out.length === structure.length ? out : new Uint8Array(structure.length);
+  for (let k = 0; k < structure.length; k++) {
+    const s = structure[k]!;
+    const seg = s === Structure.LvWallInferior ? lv16FromCode(segment[k]!) : 0;
+    ids[k] = seg === 5 || seg === 11 ? IMAGE_INFEROLATERAL_ID : s;
+  }
+  return ids;
+}
