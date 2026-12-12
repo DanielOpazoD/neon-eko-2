@@ -77,6 +77,14 @@ describe('the case conclusions cite the model', () => {
     assert.ok(cited >= 12, `${cited} values cited`);
   });
 
+  it('names the systolic pulmonary-vein reversal exactly where the model reverses the S wave', () => {
+    for (const c of cases) {
+      const s = computeGroundTruth(c).pulmonaryVein.sMps;
+      const named = c.impressionTruth.some((l) => l.includes('inversión sistólica del flujo venoso pulmonar'));
+      assert.equal(named, s < 0, `${c.id}: PV S ${s.toFixed(2)} m/s`);
+    }
+  });
+
   it('cites the inspiratory change of the tamponade inflows the model applies', () => {
     const c = loadCaseById('pericardial-effusion-tamponade');
     const line = c.impressionTruth.find((l) => l.includes('en inspiración'))!;
