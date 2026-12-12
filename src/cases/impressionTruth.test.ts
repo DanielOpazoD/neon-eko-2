@@ -29,6 +29,12 @@ const CITED: { label: string; pattern: RegExp; truth: (t: StructuredEchoTruth, l
     pattern: /volumen regurgitante ≈ (\d+(?:,\d+)?)/g,
     truth: (t, l) => (/aórtica/.test(l) ? t.regurgitation.ar : t.regurgitation.mr)?.regurgitantVolumeMl ?? null,
   },
+  {
+    label: 'fracción regurgitante',
+    pattern: /fracción regurgitante ≈ (\d+(?:,\d+)?)/g,
+    truth: (t, l) => (/aórtica/.test(l) ? t.regurgitation.ar : t.regurgitation.mr)?.regurgitantFractionPct ?? null,
+  },
+  { label: 'IT', pattern: /IT ≈ (\d+(?:,\d+)?) m\/s/g, truth: (t) => t.rightHeart.trVmaxMps },
   { label: 'DTSVI', pattern: /DTSVI ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.lv.esdCm },
   { label: 'índice de motilidad', pattern: /índice de motilidad ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.wallMotion.wmsi },
 ];
