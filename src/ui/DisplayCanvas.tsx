@@ -47,6 +47,7 @@ import {
 import { frameSizeForBox } from './display/frameSize';
 import { pendingAcquisitionKey } from './display/measurementPlacement';
 import { pendingSession } from './display/pendingSession';
+import { isCompatMouseEvent, isTouchLikePointer, touchHitRadiusPx } from './display/pointerInput';
 import {
   commitReviewLasso,
   identifyReviewMarker,
@@ -110,6 +111,9 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   }>({ kind: 'none', startX: 0, startY: 0 });
   /** the lasso being drawn in review mode (decision 340), polar */
   const lassoRef = useRef<LassoPoint[]>([]);
+  /** the finger or pen pressed on the image (pointer path), and when its last press or lift was handled */
+  const touchPointerRef = useRef<number | null>(null);
+  const lastTouchAtRef = useRef<number | null>(null);
   const reviewMode = useSimStore((s) => s.ui.reviewMode);
   const reviewTool = useSimStore((s) => s.ui.reviewTool);
   const frozen = useSimStore((s) => s.frozen);
@@ -329,10 +333,18 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     const out = lastOutRef.current;
     const sx = (out?.width ?? r.width) / r.width;
     const sy = (out?.height ?? r.height) / r.height;
-    return { x: (e.clientX - r.left) * sx, y: (e.clientY - r.top) * sy };
+    // a captured touch drag keeps reporting past the canvas edge; a mouse drag ends on mouseleave, so this is a no-op
+    // for it
+    const x = Math.max(0, Math.min(r.width, e.clientX - r.left));
+    const y = Math.max(0, Math.min(r.height, e.clientY - r.top));
+    return { x: x * sx, y: y * sy };
   }, []);
 
-  const onMouseDown = (e: React.MouseEvent) => {
+  /**
+   * A press on the image. `detail` is the click count (2 finishes a trace with the mouse; a finger always passes 1 and
+   * finishes with «Finalizar» or Enter); `hitRadiusPx` widens the caliper-vertex and colour-box grab for a finger.
+   */
+  const onPress = (e: React.MouseEvent, detail: number, hitRadiusPx?: number) => {
     const hud = lastOutRef.current;
     if (!hud) return;
     const p = toLocal(e);
@@ -378,7 +390,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       }
     }
     if (st.activeTool !== 'none') {
-      handleMeasurementToolClick(p, e.detail, hud, pendingRef.current, () =>
+      handleMeasurementToolClick(p, detail, hud, pendingRef.current, () =>
         redrawOverlayRef.current(),
       );
       pendingSession.setCount(pendingRef.current.points.length);
@@ -393,7 +405,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     }
     // frozen, dragging any caliper/velocity/time/manual-contour vertex edits the measurement live
     if (hud.frozen && !examClosed(st)) {
-      const handle = hitTestMeasurementVertex(p, st.measurements, hud, st.modality);
+      const handle = hitTestMeasurementVertex(p, st.measurements, hud, st.modality, hitRadiusPx);
       if (handle) {
         dragRef.current = {
           kind: 'measure-vertex',
@@ -422,7 +434,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       const { rCm, thetaRad } = pixelToPolar(m, p.x, p.y);
       const c = st.color;
       const box = { t0: c.boxThetaMinRad, t1: c.boxThetaMaxRad, r0: c.boxRMinCm, r1: c.boxRMaxCm };
-      const corner = hitTestColorBoxHandle(p, m, box);
+      const corner = hitTestColorBoxHandle(p, m, box, hitRadiusPx);
       if (corner) {
         dragRef.current = {
           kind: 'box-handle',
@@ -541,6 +553,11 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       }
     }
     useStructureHover.getState().setHover(id, 'image', bone);
+  };
+
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) return;
+    onPress(e, e.detail);
   };
 
   const onMouseMove = (e: React.MouseEvent) => {
@@ -795,6 +812,54 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     dragRef.current = { kind: 'none', startX: 0, startY: 0 };
   };
 
+  /** Hover aids (segment and structure names, live preview, highlighted handles) off once the pointer is gone. */
+  const clearHover = () => {
+    updateSegmentTip(null);
+    updateStructureHover(null);
+    if (hoverPtRef.current !== null) {
+      hoverPtRef.current = null;
+      if (useSimStore.getState().activeTool !== 'none') redrawOverlayRef.current();
+    }
+    if (hoveredHandleRef.current !== null) {
+      hoveredHandleRef.current = null;
+      redrawOverlayRef.current();
+    }
+    if (hoveredColorHandleRef.current !== null) {
+      hoveredColorHandleRef.current = null;
+      redrawOverlayRef.current();
+    }
+    if (hoveredDeleteIdRef.current !== null) {
+      hoveredDeleteIdRef.current = null;
+      redrawOverlayRef.current();
+    }
+  };
+
+  // Finger and pen: a touch drag fires no mousemove (the page panned instead), so they take pointer events with
+  // capture. The mouse returns at once and keeps its handlers above.
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isTouchLikePointer(e.pointerType) || !e.isPrimary) return;
+    e.preventDefault(); // no compatibility mousedown for the same press
+    e.currentTarget.setPointerCapture(e.pointerId);
+    touchPointerRef.current = e.pointerId;
+    lastTouchAtRef.current = performance.now();
+    const r = e.currentTarget.getBoundingClientRect();
+    const frameFromCss = (lastOutRef.current?.width ?? r.width) / (r.width || 1);
+    onPress(e, 1, touchHitRadiusPx(e.pointerType, frameFromCss));
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // a hovering pen (no press) is served by its compatibility mouse events
+    if (e.pointerId !== touchPointerRef.current) return;
+    onMouseMove(e);
+  };
+  const onPointerEnd = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerId !== touchPointerRef.current) return;
+    touchPointerRef.current = null;
+    lastTouchAtRef.current = performance.now();
+    onMouseUp();
+    // no mouseleave follows a lifted finger
+    clearHover();
+  };
+
   return (
     <div className={`display-wrap${frozen ? ' frozen' : ''}`} ref={wrapRef}>
       {/* imgRef dimensions are updated exclusively inside drawImage(out) right before painting so
@@ -805,29 +870,18 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         className={`overlay${reviewMode ? ' review' : ''}${reviewMode && reviewTool === 'lasso' ? ' lasso' : ''}${armed ? ' armed' : ''}${pointerOn ? ' pointer' : ''}`}
         style={{ width: '100%', height: '100%' }}
         onMouseDown={onMouseDown}
-        onMouseMove={onMouseMove}
+        onMouseMove={(e) => {
+          if (!isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) onMouseMove(e);
+        }}
         onMouseUp={onMouseUp}
         onMouseLeave={() => {
           onMouseUp();
-          updateSegmentTip(null);
-          updateStructureHover(null);
-          if (hoverPtRef.current !== null) {
-            hoverPtRef.current = null;
-            if (useSimStore.getState().activeTool !== 'none') redrawOverlayRef.current();
-          }
-          if (hoveredHandleRef.current !== null) {
-            hoveredHandleRef.current = null;
-            redrawOverlayRef.current();
-          }
-          if (hoveredColorHandleRef.current !== null) {
-            hoveredColorHandleRef.current = null;
-            redrawOverlayRef.current();
-          }
-          if (hoveredDeleteIdRef.current !== null) {
-            hoveredDeleteIdRef.current = null;
-            redrawOverlayRef.current();
-          }
+          clearHover();
         }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
         aria-label="Superposiciones y herramientas de medición"
       />
       <ImageHud />
