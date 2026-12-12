@@ -1,7 +1,13 @@
 import { aha17Info, type SegmentWall } from '@/clinical/segmentation/catalog';
 import { aha17FromCode, lv16FromCode } from '@/simulator/anatomy/lvSegments';
-import { STRUCTURE_RGB, type Rgb } from '@/simulator/anatomy/structurePalette';
-import { CUT_AIR_SHADOW, CUT_AIR_SHADOW_RGB, dimBehindBone, type RegionStat } from './cutMap';
+import type { Rgb } from '@/simulator/anatomy/structurePalette';
+import {
+  CUT_AIR_SHADOW,
+  CUT_AIR_SHADOW_RGB,
+  CUT_MAP_RGB,
+  dimBehindBone,
+  type RegionStat,
+} from './cutMap';
 
 /**
  * The LV segments on the cut map and the polar map (decision 152). The ids come from the frame's segment channel — the
@@ -77,8 +83,14 @@ export function segmentNames(id: number, model: SegmentModelChoice): { es: strin
 
 /** Background of the sector where the model names nothing (as in `paintCutMap`). */
 const NONE_RGB: Rgb = [46, 50, 60];
-/** Other structures fade this much toward the background, so the segments stand out. */
-const STRUCTURE_FADE = 0.6;
+/**
+ * Other structures, in the cut map's own palette (context already dimmed), fade this much toward the background so the
+ * segments stand out. With the full structure colours faded 0.6, 11 of the 13 context structures (ribs Y 0.21,
+ * diaphragm 0.19, fat 0.17) outshone the dimmest segment (0.067); now none does (max 0.057), and the rest of the heart
+ * keeps its brightness (non-LV max Y 0.231 → 0.254, mean 0.095 → 0.099). A fade of 0.35 brightened it by 60 %
+ * (papillary muscle 0.165 → 0.251, inside the segment ring).
+ */
+const STRUCTURE_FADE = 0.5;
 /** Segments other than the selected one fade this much when one is selected. */
 const UNSELECTED_FADE = 0.55;
 
@@ -134,7 +146,7 @@ export function paintSegmentMap(
       if (x < minX[id]!) minX[id] = x;
       if (x > maxX[id]!) maxX[id] = x;
     } else if (structure[k] === CUT_AIR_SHADOW) c = CUT_AIR_SHADOW_RGB;
-    else c = mix(STRUCTURE_RGB[structure[k] as never] ?? NONE_RGB, NONE_RGB, STRUCTURE_FADE);
+    else c = mix(CUT_MAP_RGB[structure[k] as never] ?? NONE_RGB, NONE_RGB, STRUCTURE_FADE);
     if (shadow?.[k] && structure[k] !== CUT_AIR_SHADOW) c = dimBehindBone(c);
     rgba[o] = c[0];
     rgba[o + 1] = c[1];

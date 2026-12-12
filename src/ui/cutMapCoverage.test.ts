@@ -268,3 +268,22 @@ test('neighbouring segments stay apart for red-green deficient viewers, and the 
   for (const [a, b] of [[1, 7], [2, 8], [3, 9], [4, 10], [5, 11], [6, 12], [7, 13], [10, 15]])
     for (const v of ['normal', 'protan', 'deutan'] as const) assert.ok(de(a!, b!, v) >= 10, `${a}|${b} ${v} ${de(a!, b!, v).toFixed(1)}`);
 });
+
+test('in segment mode the context paints below every segment and the rest of the heart keeps its brightness', () => {
+  const painted = (id: number): Rgb => {
+    const px = new Uint8ClampedArray(4);
+    paintSegmentMap(px, Int32Array.of(0), Uint8Array.of(id), Uint8Array.of(0), 1, null);
+    return [px[0]!, px[1]!, px[2]!];
+  };
+  const dimmestSegment = Math.min(...SEGMENT_RGB.slice(1, 17).map((c) => relativeLuminance(c)));
+  for (const id of CUT_MAP_CONTEXT)
+    assert.ok(relativeLuminance(painted(id)) < dimmestSegment, `context ${id} ${relativeLuminance(painted(id)).toFixed(3)}`);
+  // the other heart structures (not context, not LV wall): mean Y 0.095 with the full colours faded 0.6
+  const lvWall = [Structure.LvWallSeptal, Structure.LvWallLateral, Structure.LvWallAnterior, Structure.LvWallInferior, Structure.LvApex];
+  const heart = Object.keys(CUT_MAP_RGB)
+    .map(Number)
+    .filter((id) => !(CUT_MAP_CONTEXT as number[]).includes(id) && !(lvWall as number[]).includes(id))
+    .map((id) => relativeLuminance(painted(id)));
+  const mean = heart.reduce((a, b) => a + b, 0) / heart.length;
+  assert.ok(mean > 0.085 && mean < 0.105, `heart mean Y ${mean.toFixed(3)}`);
+});
