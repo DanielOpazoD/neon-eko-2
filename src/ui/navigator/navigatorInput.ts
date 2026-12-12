@@ -110,21 +110,17 @@ export function fanTipStepPx(
 }
 
 /**
- * The sign an angle drag of (`dx`, `dy`) px applies to `angleFromDrag` on `axis`, given the fan tip's screen travel
- * per degree on that axis (`fanTipStepPx`): -1 when the key sign would move the tip against the drag, else 1. The
- * ↕ = tilt, ↔ = rock mapping and the keys stay; only the direction follows the fan. In the overview camera the PLAX,
- * A3C and subcostal IVC fans moved against the hand (mean 111°, 106° and 71° between drag and tip motion; 67°, 68°,
- * 68° with the sign). A tip that moves less than 1 px per degree keeps the key sign.
+ * The sign an angle drag applies to `angleFromDrag` on `axis`, given the fan tip's screen travel per degree on that
+ * axis (`fanTipStepPx`): -1 when the key sign moves the tip against the axis's own drag direction (up for tilt, right
+ * for rock) by at least 1 px per degree, else 1. Only that component counts, so the sign depends on the view and the
+ * camera, never on the hand's drift across the axis: where the tip moves mostly across it (suprasternal arch,
+ * subcostal IVC, A2C) the key sign stays. The ↕ = tilt, ↔ = rock mapping and the keys stay; only the direction follows
+ * the fan. In the overview camera the PLAX and A3C fans moved against the hand (mean 111° and 106° between drag and
+ * tip motion, half the drags over 90°).
  */
-export function angleDragSign(
-  step: { x: number; y: number },
-  dx: number,
-  dy: number,
-  axis: 'tilt' | 'rock',
-): 1 | -1 {
-  if (Math.hypot(step.x, step.y) < 1) return 1;
-  const keySign = axis === 'tilt' ? -dy : dx;
-  return keySign * (step.x * dx + step.y * dy) < 0 ? -1 : 1;
+export function angleDragSign(step: { x: number; y: number }, axis: 'tilt' | 'rock'): 1 | -1 {
+  const along = axis === 'tilt' ? -step.y : step.x;
+  return along <= -1 ? -1 : 1;
 }
 
 /** A point on the anterior skin, in the probe's (u, v) coordinates (cm). */
@@ -173,7 +169,7 @@ export function attachNavigatorInput({
     cy: number;
     /** A slide that grabbed the probe: its start, and the first skin point under the cursor (null until found). */
     grab?: { u0: number; v0: number; p0: SkinPick | null };
-    /** A tilt or rock drag: the sign that makes the fan follow the hand, fixed once the drag has gone ANGLE_LOCK_PX. */
+    /** A tilt or rock drag: the sign that makes the fan follow the hand, fixed when the axis is (press or lock). */
     sign?: 1 | -1;
   } = { mode: null, x: 0, y: 0, cx: 0, cy: 0 };
   const toNdc = (e: MouseEvent) => {
@@ -195,13 +191,13 @@ export function attachNavigatorInput({
     if (hit.point.z < skinZ(thorax, hit.point.x, hit.point.y) - 3.5) return null;
     return { u: hit.point.x, v: hit.point.y };
   };
-  /** The sign for a tilt or rock drag of (dx, dy) px on `axis`, from where the fan tip moves on screen now. */
-  const dragSign = (dx: number, dy: number, axis: 'tilt' | 'rock'): 1 | -1 => {
+  /** The sign for a tilt or rock drag on `axis`, from where the fan tip moves on screen now. */
+  const dragSign = (axis: 'tilt' | 'rock'): 1 | -1 => {
     const { thorax } = body();
     if (!thorax) return 1;
     const r = dom.getBoundingClientRect();
     const step = fanTipStepPx(thorax, useSimStore.getState().probe, axis, camera, r.width, r.height);
-    return angleDragSign(step, dx, dy, axis);
+    return angleDragSign(step, axis);
   };
   const probeScreenCenter = (r: DOMRect) => {
     const { thorax } = body();
@@ -294,7 +290,7 @@ export function attachNavigatorInput({
     if (dragAction.current === 'angle') {
       // «Ángulo»: the probe stays put and the drag tilts or rocks it (Shift and Alt still pick the axis outright)
       const mode = e.shiftKey ? 'rock' : e.altKey ? 'tilt' : 'angle';
-      drag = { mode, x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
+      drag = { mode, x: e.clientX, y: e.clientY, cx: 0, cy: 0, ...(mode === 'angle' ? {} : { sign: dragSign(mode) }) };
       return;
     }
     raycaster.setFromCamera(mouse, camera);
@@ -303,8 +299,8 @@ export function attachNavigatorInput({
       drag = { mode: 'rotate', x: e.clientX, y: e.clientY, cx: c.x, cy: c.y };
       return;
     }
-    if (e.shiftKey) drag = { mode: 'rock', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
-    else if (e.altKey) drag = { mode: 'tilt', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
+    if (e.shiftKey) drag = { mode: 'rock', x: e.clientX, y: e.clientY, cx: 0, cy: 0, sign: dragSign('rock') };
+    else if (e.altKey) drag = { mode: 'tilt', x: e.clientX, y: e.clientY, cx: 0, cy: 0, sign: dragSign('tilt') };
     else if (raycaster.intersectObject(probe, true).length > 0) {
       // grabbing the probe: it follows the hand from where it is, never jumping to the skin behind the handle. Taking
       // hold stops a glide to a preset (or one on its way) where the probe is, as a press on the skin does, so the drag
@@ -330,7 +326,7 @@ export function attachNavigatorInput({
       // nothing moves until the drag commits to an axis; then the travel from the press counts on that axis alone
       const axis = angleDragAxis(dx, dy);
       if (!axis) return;
-      drag = { ...drag, mode: axis };
+      drag = { ...drag, mode: axis, sign: dragSign(axis) };
     }
     if (drag.mode === 'slide') {
       const p = pickSkin(e);
@@ -351,15 +347,9 @@ export function attachNavigatorInput({
       if (Number.isFinite(dth)) useSimStore.getState().nudgeProbe({ rotationDeg: dth });
       drag = { ...drag, x: e.clientX, y: e.clientY };
     } else if (drag.mode === 'rock' || drag.mode === 'tilt') {
-      // the sign is taken once, from the first ANGLE_LOCK_PX of travel (the «Ángulo» lock, or a Shift- or Alt-drag's
-      // first 6 px, which wait for it), so it never flips within a drag
-      const axis = drag.mode;
-      if (!drag.sign) {
-        if (Math.hypot(dx, dy) < ANGLE_LOCK_PX) return;
-        drag = { ...drag, sign: dragSign(dx, dy, axis) };
-      }
+      // the sign was taken once, at the press or the «Ángulo» lock, so it never flips within a drag
       const sign = drag.sign ?? 1;
-      const d = angleFromDrag(dx, dy, axis);
+      const d = angleFromDrag(dx, dy, drag.mode);
       useSimStore.getState().nudgeProbe('tiltDeg' in d ? { tiltDeg: sign * d.tiltDeg } : { rockDeg: sign * d.rockDeg });
       drag = { ...drag, x: e.clientX, y: e.clientY };
     } else if (drag.mode === 'orbit') {
