@@ -466,6 +466,8 @@ describe('Shadow causes that fit the window: ribs only between the ribs', () => 
     for (const window of ['parasternal', 'apical'] as const) {
       const supine = remedy(window, at('supine', 'expiration'));
       assert.match(supine, /DLI/);
+      // the sternum and the ribs shadow in supine too: the intercostal move stays
+      assert.match(supine, /espacio intercostal/);
       assert.doesNotMatch(supine, /espiración/);
       for (const r of ['expiration', 'breath-hold'] as const) {
         const held = remedy(window, at('left-lateral', r));

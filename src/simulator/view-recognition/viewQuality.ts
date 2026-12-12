@@ -807,7 +807,9 @@ function shadowHint(window: WindowId | 'none', penetrating: boolean, patient?: P
   if (window === 'suprasternal')
     return `Gran parte del arco está en sombra: el cuello, el mediastino o el pulmón atenúan el haz. Reajusta el apoyo en la escotadura${penetrating ? '' : ' o prueba Penetración'}.`;
   if (patient && patient.position !== 'left-lateral')
-    return 'Gran parte del corazón está en sombra: en supino el pulmón se interpone. Gira al paciente a DLI.';
+    // DLI is the move supine lacks, but not the only obstacle: a PLAX slid onto the sternum stays 71-100 % in shadow
+    // once turned to DLI, so the intercostal move stays next to it
+    return 'Gran parte del corazón está en sombra: gira al paciente a DLI o desplaza la sonda al espacio intercostal.';
   const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
   return `Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal${breathing ? ' o pide espiración' : ''}.`;
 }

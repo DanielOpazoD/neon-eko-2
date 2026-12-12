@@ -127,7 +127,7 @@ const PENETRATION_MHZ = 1.75;
  * and from 28/40 to 5/40 at the cava; at the arch only from 17/40 to 12/40, so the contact comes first there.
  * Between the ribs the remedy follows the patient, as viewQuality's shadow hint does: a supine patient is turned to
  * DLI (the 6 parasternal/apical presets of the 10 cases, held: 27 → 93, where expiration gave 26), and expiration is
- * asked for only while the patient breathes in. Without the patient (saved reports) both moves are named, as they were.
+ * asked for only while the patient breathes in. Without the patient both moves are named, as they were.
  */
 function shadowCause(
   window: ViewAnalysis['window'],
@@ -160,9 +160,9 @@ function shadowCause(
   if (patient && patient.position !== 'left-lateral')
     return {
       code: 'shadowing',
-      cause: `En supino el pulmón se interpone entre la pared y el corazón (${share}).`,
+      cause: `Una costilla, el esternón o el pulmón (más en supino) bloquea parte del sector (${share}).`,
       effect,
-      remedy: 'Gira al paciente a DLI: el corazón se acerca a la pared y el pulmón se retira; no subas la ganancia.',
+      remedy: 'Gira al paciente a DLI o muévete al espacio intercostal vecino; no subas la ganancia.',
     };
   const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
   return {

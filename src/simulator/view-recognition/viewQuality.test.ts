@@ -582,6 +582,8 @@ describe('Parasternal/apical shadow hint: the remedy the patient lacks', () => {
       };
       const supine = shadowHintAt('supine', 'expiration', 0);
       assert.match(supine, /DLI/);
+      // the sternum and the ribs shadow in supine too: the intercostal move stays
+      assert.match(supine, /espacio intercostal/);
       assert.doesNotMatch(supine, /espiración/);
       const expiration = shadowHintAt('left-lateral', 'expiration', -half);
       assert.match(expiration, /espacio intercostal/);
