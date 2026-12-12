@@ -336,6 +336,9 @@ function supportingValue(
   if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe')
     return named('VC', measured('ar-vena-contracta')) ?? named('PHT', measured('ar-pht'));
   if (id === 'ms-present') return named('AVM', quantity(by('mva-pht')));
+  if (id === 'lvot-obstruction') return named('gradiente pico', quantity(by('lvot-dynamic-gradient')));
+  if (id === 'asymmetric-septal-hypertrophy') return named('SIV', measured('ivsd'));
+  if (id === 'rv-dilated') return named('diámetro basal', measured('rv-basal'));
   return null;
 }
 

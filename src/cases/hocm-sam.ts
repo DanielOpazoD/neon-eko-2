@@ -2,8 +2,8 @@ import type { CaseDefinitionInput } from './schema';
 import { normalExcellentCase } from './normal-excellent';
 
 /**
- * Case 7 — Hypertrophic obstructive cardiomyopathy: asymmetric septal hypertrophy (IVS 2.1 cm), small
- * hyperdynamic LV, systolic anterior motion of the mitral valve with a late-peaking dynamic LVOT
+ * Case 7 — Hypertrophic obstructive cardiomyopathy: asymmetric septal hypertrophy (IVS 2.1 cm), normal-sized
+ * LV with EF ≈ 70 %, systolic anterior motion of the mitral valve with a late-peaking dynamic LVOT
  * gradient of ≈ 64 mmHg and secondary posteriorly directed MR.
  */
 export const hocmSamCase: CaseDefinitionInput = {
@@ -65,7 +65,7 @@ export const hocmSamCase: CaseDefinitionInput = {
   ],
   learningObjectives: [
     'Reconocer la hipertrofia septal asimétrica (SIV/PP > 1,3) y medir los grosores en PLAX en telediástole.',
-    'Identificar el movimiento sistólico anterior de la mitral y la obstrucción dinámica del TSVI: envolvente en daga de pico tardío en Doppler continuo.',
+    'Identificar el movimiento sistólico anterior de la mitral y la obstrucción dinámica del TSVI: envolvente en daga de pico tardío en Doppler continuo, distinta del chorro de IM, más rápido (≈ 6,4 m/s).',
     'Distinguir el gradiente dinámico del TSVI de una estenosis aórtica valvular (válvula aórtica normal en PSAX).',
   ],
   requiredViews: [
@@ -84,10 +84,11 @@ export const hocmSamCase: CaseDefinitionInput = {
   references: [
     { referenceId: 'ase-eacvi-chamber-2015', usage: 'grosores parietales y masa' },
     { referenceId: 'ase-tte-2019', usage: 'Doppler continuo del TSVI' },
+    { referenceId: 'ase-hcm-2022', usage: 'obstrucción del TSVI (≥ 30 y ≥ 50 mmHg) y chorro mitral' },
   ],
   impressionTruth: [
-    'Hipertrofia septal asimétrica severa (SIV 2,1 cm, SIV/PP ≈ 1,9) con cavidad pequeña e hiperdinámica.',
-    'Movimiento sistólico anterior de la mitral con obstrucción dinámica del TSVI (gradiente pico ≈ 64 mmHg, pico tardío) e insuficiencia mitral leve posterior.',
+    'Hipertrofia septal asimétrica severa (SIV 2,1 cm, SIV/PP ≈ 1,9) con cavidad de tamaño normal y FEVI ≈ 70 %.',
+    'Movimiento sistólico anterior de la mitral con obstrucción dinámica del TSVI (gradiente pico ≈ 64 mmHg, pico tardío; significativa desde 50 mmHg) e insuficiencia mitral leve posterior.',
     'Aurícula izquierda dilatada; alteración de la relajación.',
   ],
   expectedDeviations: [

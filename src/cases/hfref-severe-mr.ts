@@ -99,7 +99,8 @@ export const hfrefSevereMrCase: CaseDefinitionInput = {
       referenceId: 'ase-eacvi-chamber-2015',
       usage: 'volúmenes y FEVI por Simpson; dilatación del VI y la AI',
     },
-    { referenceId: 'ase-eacvi-diastolic-2016', usage: 'patrón de llenado restrictivo' },
+    { referenceId: 'ase-diastolic-2025', usage: 'patrón de llenado restrictivo' },
+    { referenceId: 'ase-scmr-regurgitation-2017', usage: 'IM secundaria: fracción regurgitante y ORE' },
   ],
   impressionTruth: [
     'Ventrículo izquierdo severamente dilatado con disfunción sistólica severa (FEVI ≈ 24 %) e hipocinesia global.',
