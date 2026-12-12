@@ -199,6 +199,46 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     }
   });
 
+  it('reads the short DT of the restrictive HFrEF inflow: the slope ends at A onset', () => {
+    // at 88 bpm the A wave starts 70 ms after the E peak, with E still at half its peak: fitting through the fused A
+    // plateau read 189–218 ms (not restrictive). Timing pinned (47 steps, 100 mm/s → 151 ms): over freeze times the
+    // reading spans 132–165 ms. The A wave is found only at some timings, so it is not asserted here.
+    const { core, inp, truth } = coreAtView('hfref-severe-mr', 'a4c');
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      const pwInp: SimInput = {
+        ...inp,
+        modality: 'pw',
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: {
+          ...spectralDefaultsFor('pw'),
+          baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25,
+          sweepSpeedMmPerS: 100,
+        },
+      };
+      core.setInput(pwInp);
+      for (let i = 0; i < 47; i++) core.step(0.05);
+      core.setInput({ ...pwInp, frozen: true });
+      core.step(0.05);
+      const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+      assert.ok(
+        res?.kind === 'autoMeasureStrip' && res.result.ok && res.result.target === 'mitral-inflow',
+        JSON.stringify(res?.kind === 'autoMeasureStrip' ? res.result : res),
+      );
+      const { dt } = res.result;
+      const dtTruth = truth.mitral.decelerationTimeMs;
+      assert.ok(
+        dt && dt.dtMs < 160 && Math.abs(dt.dtMs - dtTruth) / dtTruth < 0.15,
+        `HFrEF DT ${dt?.dtMs.toFixed(0)} ms vs truth ${dtTruth} ms`,
+      );
+    } finally {
+      core.dispose();
+    }
+  });
+
   it('withholds the apical mitral E/A/DT, or reads it within 10 %, when the PW gate holds the severe AR jet', () => {
     const { core, inp, truth } = coreAtView('aortic-regurgitation-severe', 'a4c');
     try {
