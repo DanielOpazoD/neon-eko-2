@@ -1,6 +1,9 @@
 import type { CineBuffer, CineFrame } from './cineBuffer';
 
-/** The strip time a frozen strip can show: its acquisition and the instant its oldest stored column starts. */
+/**
+ * The strip time a frozen strip can show: its acquisition and the instant its oldest sweep starts (the instants after
+ * it; at it, the time wraps to the sweep's newest column).
+ */
 export interface StripCoverage {
   acquisitionId: number;
   startS: number;
@@ -17,7 +20,7 @@ export function stripCineFrame(
   const newest = cine.newest;
   if (!coverage || !newest || newest.acquisition.stripAcquisitionId === null) return null;
   return (f) =>
-    f.acquisition.stripAcquisitionId === coverage.acquisitionId && f.timeS >= coverage.startS - 1e-6;
+    f.acquisition.stripAcquisitionId === coverage.acquisitionId && f.timeS > coverage.startS + 1e-6;
 }
 
 /**

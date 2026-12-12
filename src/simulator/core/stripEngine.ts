@@ -308,11 +308,18 @@ export class StripEngine {
   get coverage(): StripCoverage | null {
     if (this.stripKind === null || this.headTimeS === undefined || !this.acquired) return null;
     const endS = this.kept[0]?.headTimeS ?? this.headTimeS;
-    return { acquisitionId: this.acquisitionId, startS: endS - this.sweepSeconds() };
+    return { acquisitionId: this.acquisitionId, startS: this.sweepStartS(endS) };
   }
 
-  private sweepSeconds(): number {
-    return aseSweepDurationS(this.acquired?.spectral.sweepSpeedMmPerS ?? 50, STRIP_MM_WIDTH);
+  /**
+   * Where the sweep whose newest column is at `headTimeS` starts: one sweep back, plus half a column, where its time
+   * wraps on the sweep marker (`stripTimeAtX`, `ecgX`). An instant up to there sits on the newest column of the sweep
+   * before; counted from one sweep back, a frame in that half column was shown on the newer sweep with its playhead
+   * beside the marker, and an ECG click there picked that sweep's newest frame.
+   */
+  private sweepStartS(headTimeS: number): number {
+    const span = aseSweepDurationS(this.acquired?.spectral.sweepSpeedMmPerS ?? 50, STRIP_MM_WIDTH);
+    return headTimeS - span + (0.5 * span) / Math.max(1, this.stripCols);
   }
 
   /** The live strip as a sweep view: its own arrays, not a copy. */
@@ -356,11 +363,11 @@ export class StripEngine {
    */
   showSweepAt(timeS: number | undefined): void {
     let next: StripSweep | null = null;
+    // a sweep shows the instants after its start (`sweepStartS`); 1 µs of slack for the clock's rounding
     if (timeS !== undefined && this.headTimeS !== undefined && this.kept.length) {
-      const span = this.sweepSeconds();
-      if (timeS < this.headTimeS - span - 1e-6)
+      if (timeS <= this.sweepStartS(this.headTimeS) + 1e-6)
         for (let i = this.kept.length - 1; i >= 0 && !next; i--)
-          if (timeS >= this.kept[i]!.headTimeS! - span - 1e-6) next = this.kept[i]!;
+          if (timeS > this.sweepStartS(this.kept[i]!.headTimeS!) + 1e-6) next = this.kept[i]!;
     }
     if (next === this.shown) return;
     this.shown = next;

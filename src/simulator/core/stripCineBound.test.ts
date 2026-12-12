@@ -7,6 +7,7 @@ import { SimulatorCore } from './simulatorCore';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { stripTimeAtX } from '@/ui/display/measurementGeometry';
 import { reprojectStripGeometry } from '@/ui/display/measurementPlacement';
+import { cineOffsetAtX, ecgLayoutOf, ecgX } from '@/ui/ecgTrace';
 
 function frozenCore(modality: SimInput['modality'], viewId: string) {
   const live = baseInput({ modality, rendererBackend: 'procedural', quality: 'low' });
@@ -69,9 +70,11 @@ describe('A frozen strip bounds the cine it is reviewed on (cineFirst)', () => {
     // three kept 1 s sweeps and the live one: 3-4 s of the 5.3 s cine
     assert.ok(first > 1 - f0.cineLength, `bound ${first} of ${f0.cineLength}`);
     const oldest = c.show(first);
-    assert.ok(oldest.strip.kind === 'spectral' && oldest.timeS >= oldest.strip.headTimeS! - span - 1e-6);
+    // a sweep shows the instants after one sweep back plus half a column, where its time wraps on the marker
+    const edge = oldest.strip.headTimeS! - span + oldest.strip.secondsPerColumn / 2;
+    assert.ok(oldest.strip.kind === 'spectral' && oldest.timeS > edge);
     assert.ok(f0.strip.headTimeS! - oldest.timeS > 3 * span - 0.1, 'three sweeps back');
-    assert.ok(c.show(first - 1).timeS < oldest.strip.headTimeS! - span);
+    assert.ok(c.show(first - 1).timeS <= edge + 1e-6);
     for (const target of ['ed', 'es'] as const) {
       const r = c.core.request({ kind: 'cinePhaseJump', target });
       assert.ok(r?.kind === 'cinePhaseJump' && r.offset >= first);
@@ -137,5 +140,45 @@ describe('A frozen strip scrolls back through its earlier sweeps with the cine',
     assert.ok(live.strip.headTimeS! >= liveHead && live.strip.headTimeS! - liveHead < 0.1);
     assert.equal(live.cineFirst, undefined);
     c.core.dispose();
+  });
+});
+
+describe('A frame on a sweep boundary', () => {
+  it('sits on the sweep where its time wraps (half a column after one sweep back), PW 50 mm/s on 868 columns', () => {
+    const live = baseInput({ modality: 'pw', rendererBackend: 'procedural', quality: 'low' });
+    const inp: SimInput = { ...live, display: { ...live.display, width: 868 }, spectral: { ...live.spectral, sweepSpeedMmPerS: 50 } };
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp);
+    const ctrl = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+    const at = { ...inp, probe: ctrl?.kind === 'canonicalControl' ? ctrl.control : inp.probe };
+    core.setInput(at);
+    for (let i = 0; i < 263; i++) {
+      const o = core.step(1 / 30);
+      if (o) core.recycle(o.rgba);
+    }
+    const show = (cineOffset: number): SimOutput => {
+      core.setInput({ ...at, frozen: true, cineOffset });
+      const o = core.step(1 / 30)!;
+      core.recycle(o.rgba);
+      return o;
+    };
+    const f0 = show(0);
+    // frames on the 1/30 s grid at 4.000 and 6.000 s fall half a column after a kept sweep's start: the ECG playhead
+    // drawn on their sweep picks them again (they read as offsets −50 and −14, the newer sweep's newest frames)
+    const roundTrip = (off: number): number => {
+      const o = show(off);
+      const l = ecgLayoutOf(o, 'pw');
+      return cineOffsetAtX(ecgX(o.cineWindow.frameS, l), l, o.cineWindow, o.cineLength);
+    };
+    assert.equal(roundTrip(-86), -86);
+    assert.equal(roundTrip(-50), -50);
+    const off: number[] = [];
+    for (let o = f0.cineFirst!; o < 0; o++) {
+      const r = show(o);
+      const age = r.strip.headTimeS! - r.timeS;
+      const spc = r.strip.secondsPerColumn;
+      if (!(age >= -spc / 2 - 1e-6 && age < r.strip.secondsPerColumn * r.strip.columns - spc / 2 - 1e-6)) off.push(o);
+    }
+    assert.deepEqual(off, [], 'every frame lies within the time its sweep shows');
+    core.dispose();
   });
 });

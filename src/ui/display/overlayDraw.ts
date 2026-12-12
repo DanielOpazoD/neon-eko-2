@@ -50,8 +50,16 @@ export function chipLabel(ms: { label: string; measurementId?: string | null }):
 }
 
 /**
- * The peak gradient a CW velocity chip carries after its value, « · ΔP n mmHg» (4v², as the measurement list shows it):
- * the TR gradient for the RVSP and the aortic or LVOT peak gradient are read from CW beside the velocity, as a
+ * The peak gradient (4v²) stored with a velocity measurement: `gradientMmHg` on a caliper, TR and AR Vmax, and
+ * `peakGradientMmHg` on the auto LVOT peak velocity (HOCM, CW). The measurement list and the image chip read it here.
+ */
+export function velocityPeakGradientMmHg(ms: { kind: string; derived?: Record<string, number> }): number | undefined {
+  return ms.derived?.gradientMmHg ?? (ms.kind === 'velocity' ? ms.derived?.peakGradientMmHg : undefined);
+}
+
+/**
+ * The peak gradient a CW velocity chip carries after its value, « · ΔP n mmHg» as the measurement list prints it: the
+ * TR gradient for the RVSP and the AR, aortic or dynamic LVOT peak gradient are read from CW beside the velocity, as a
  * scanner's calc results print «V / PG». None on PW, TDI or colour M-mode, nor below 1 mmHg.
  */
 export function velocityGradientChipText(ms: {
@@ -59,7 +67,7 @@ export function velocityGradientChipText(ms: {
   modality?: string;
   derived?: Record<string, number>;
 }): string {
-  const g = ms.derived?.gradientMmHg;
+  const g = velocityPeakGradientMmHg(ms);
   return ms.kind === 'velocity' && ms.modality === 'cw' && g !== undefined && g >= 1
     ? ` · ΔP ${g.toFixed(0)} mmHg`
     : '';

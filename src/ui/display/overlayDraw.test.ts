@@ -13,6 +13,7 @@ import {
   stripHeaderText,
   VALUE_CHIP_CLOSE_WIDTH,
   velocityGradientChipText,
+  velocityPeakGradientMmHg,
   type MeasurementChipDeleteTarget,
 } from './overlayDraw';
 
@@ -147,6 +148,15 @@ describe('peak gradient on a CW velocity chip', () => {
     assert.equal(velocityGradientChipText({ kind: 'vti', modality: 'cw', derived: { gradientMmHg: 40 } }), '');
     assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 0.5 } }), '');
     assert.equal(velocityGradientChipText({ kind: 'velocity', modality: 'cw' }), '');
+  });
+
+  it('reads the auto LVOT peak velocity\'s peakGradientMmHg, for the chip and the list alike', () => {
+    const hocm = { kind: 'velocity', modality: 'cw', derived: { peakGradientMmHg: 4 * 4.2 * 4.2, peakEjectionFraction: 0.8 } };
+    assert.equal(velocityPeakGradientMmHg(hocm), 4 * 4.2 * 4.2);
+    assert.equal(velocityGradientChipText(hocm), ' · ΔP 71 mmHg');
+    // a VTI's peak gradient stays out of the ΔP read-out (its chip and row show ΔPm)
+    assert.equal(velocityPeakGradientMmHg({ kind: 'vti', derived: { peakGradientMmHg: 40 } }), undefined);
+    assert.equal(velocityPeakGradientMmHg({ kind: 'velocity', derived: { gradientMmHg: 31, peakGradientMmHg: 99 } }), 31);
   });
 });
 
