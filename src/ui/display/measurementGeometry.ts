@@ -205,14 +205,25 @@ function stripAgeS(strip: SimOutput['strip'], x: number): number {
 }
 
 /**
- * Cardiac phase (0..1) of the strip column at `x`, counted back from the frozen frame's phase at its RR; null without
- * a sweep. Against the clock's own phase on frozen PLAX M-mode strips of the 10 cases: mean error 0.002-0.020 of the
- * RR, at most 0.06 where the RR varies with breathing (tamponade, MS).
+ * Seconds from the strip column at `x` back to the 2D frame on screen. Frozen, the cine can show an older frame than
+ * the strip's newest column (TD/TS, a click on the ECG, ← →), while the strip stays where it froze: counted from the
+ * head instead, an LVIDd column graded at 0.62 of the RR at cine offset −11 (mean error 0.17-0.45 of the RR at offsets
+ * −5 to −20). Negative for a column newer than the frame shown.
  */
-export function stripColumnPhase(hud: Pick<SimOutput, 'strip' | 'phase' | 'rrS'>, x: number): number | null {
+function stripAgeFromFrameS(hud: Pick<SimOutput, 'strip' | 'timeS'>, x: number): number {
+  const lead = hud.strip.headTimeS !== undefined && Number.isFinite(hud.timeS) ? hud.strip.headTimeS - hud.timeS : 0;
+  return stripAgeS(hud.strip, x) - lead;
+}
+
+/**
+ * Cardiac phase (0..1) of the strip column at `x`, counted back from the phase of the frame on screen at its RR; null
+ * without a sweep. Against the clock's own phase on frozen PLAX M-mode strips of the 10 cases: mean error 0.002-0.020
+ * of the RR, at most 0.06 where the RR varies with breathing (tamponade, MS), at any cine offset.
+ */
+export function stripColumnPhase(hud: Pick<SimOutput, 'strip' | 'phase' | 'rrS' | 'timeS'>, x: number): number | null {
   const { strip } = hud;
   if (!(strip.width > 0) || !(strip.columns > 0) || !(strip.secondsPerColumn > 0)) return null;
-  const p = hud.phase - stripAgeS(strip, x) / Math.max(0.35, hud.rrS);
+  const p = hud.phase - stripAgeFromFrameS(hud, x) / Math.max(0.35, hud.rrS);
   return ((p % 1) + 1) % 1;
 }
 
@@ -234,10 +245,14 @@ export function estimateStripBeatIndex(
     return hud.beatIndex;
   }
   const cx = geometry.reduce((acc, p) => acc + p.x, 0) / geometry.length;
-  const ageS = stripAgeS(strip, cx);
+  // counted from the frame on screen, which the cine may have moved back from the strip's head
+  const ageS = stripAgeFromFrameS(hud, cx);
   const rr = Math.max(0.35, hud.rrS);
   const elapsedInBeatS = Math.max(0, Math.min(1, hud.phase)) * rr;
-  if (ageS <= elapsedInBeatS + 0.08) return hud.beatIndex;
+  if (ageS <= elapsedInBeatS + 0.08) {
+    // the frame's own beat, or one after it when the column is newer than the frame shown
+    return hud.beatIndex + Math.max(0, Math.floor((elapsedInBeatS - ageS) / rr));
+  }
   const beatsAgo = 1 + Math.floor((ageS - elapsedInBeatS) / rr);
   return Math.max(0, hud.beatIndex - beatsAgo);
 }

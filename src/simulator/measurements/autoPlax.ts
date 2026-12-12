@@ -471,7 +471,8 @@ function supportedEsChord(g: PolarGrid, line: LvTransect, span: { s0: number; s1
 
 /**
  * Measure ASE PLAX LV linear dimensions (IVSd, LVEDD, LVPWd on ED; or LVESD on ES) along a
- * perpendicular transect at the level of the mitral valve leaflet tips.
+ * perpendicular transect PLAX_EDD_Z_CM below the mitral annulus (chordal level, where the truth is taken), or just
+ * past the leaflet tips when they reach further toward the apex.
  */
 export function extractPlaxLvTransect(
   structure: Uint8Array,

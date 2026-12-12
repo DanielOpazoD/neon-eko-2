@@ -15,6 +15,7 @@ import {
   OPENING_VIEW_LOST_BELOW,
   START_PROBE,
   appPlacedPose,
+  samePose,
   cancelPendingPresets,
   drawExamCase,
   freshSession,
@@ -45,6 +46,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
   handViewProgress: {},
   presetViews: [],
   openingView: null,
+  freedPresetPose: null,
   examFinished: false,
   examResult: null,
 
@@ -100,6 +102,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
             probe: { ...START_PROBE },
             presetAnim: null,
             presetViews: s.presetViews.filter((v) => !freed.includes(v)),
+            freedPresetPose: { ...s.probe },
           }
         : {}),
       ui: { ...s.ui, screen: 'simulator', guidanceOpen: Boolean(task.viewId) || s.ui.guidanceOpen },
@@ -261,6 +264,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
         !s.presetViews.includes(viewId) &&
         !(o && !o.released && o.viewId === viewId) &&
         !(pose && appPlacedPose(pose, o)) &&
+        !(pose && s.freedPresetPose && samePose(pose, s.freedPresetPose)) &&
         handBefore < score;
       if (!overall && !byHand) return s;
       // the learner's record keeps only what they reached by hand, and only the first score and each rise of 5 points

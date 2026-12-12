@@ -446,7 +446,7 @@ export function deriveCalculations(
   // Volumetric MR (ASE 2017): the total stroke volume (Simpson) less the forward one (LVOT) is the regurgitant volume,
   // and its share of the total the fraction, a criterion the MR grade votes on. Auto Simpson biplane, PLAX LVOT and A5C
   // PW give MVP 117 − 41 = 76 mL, 65 % (model 78 mL, 65 %) and HFrEF 59 − 40 = 19 mL, 32 % (25 mL, 38 %). Only where MR
-  // was assessed: severe AS without MR read 7 mL, 9 %. Not with AR, whose volume swells the Simpson total the fraction
+  // was assessed: severe AS without MR read 6 mL, 8 %. Not with AR, whose volume swells the Simpson total the fraction
   // divides by, nor with a dynamic LVOT obstruction (CW gradient, LVOT Vmax, a PW sample before the SAM): no reliable
   // LVOT flow.
   const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;

@@ -220,7 +220,7 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.match(captureStepPrompt('caliper', 0, false, true, null), /Congela/);
     assert.match(captureStepPrompt('caliper', 0, true, true, null), /Paso 1\/2/);
     assert.match(captureStepPrompt('caliper', 1, true, true, null), /Paso 2\/2/);
-    assert.match(captureStepPrompt('caliper', 0, true, true, null, 'lv-edd', 'm-mode'), /en el trazo M/);
+    assert.match(captureStepPrompt('caliper', 0, true, true, null, 'lv-edd', 'm-mode'), /en el modo M/);
     assert.match(captureStepPrompt('simpson', 5, true, true, null), /Enter/);
     assert.match(captureStepPrompt('tapse', 0, true, true, null), /telediastólico/);
     assert.match(captureStepPrompt('tapse', 0, true, true, null, 'cmm-vp'), /aliasing en el plano mitral/);

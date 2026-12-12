@@ -255,6 +255,12 @@ export interface EducationSlice {
    * A view analysed at the jump's pose itself never counts by hand (`appPlacedPose`). A new session clears it.
    */
   openingView: { viewId: string; pose: ProbeControl; released: boolean } | null;
+  /**
+   * The pose the probe left when «Abrir tarea» freed views whose preset was used. The view analysis made there before the
+   * task opened still rides on the next frames, and once the view was freed it completed the task with no hand movement
+   * (A4C ≥ 70 at 91 the instant the task opened). A view analysed at this pose never counts by hand. A new session clears it.
+   */
+  freedPresetPose: ProbeControl | null;
   examFinished: boolean;
   /**
    * The exam's summary as it was when the learner finished, the one recorded for the teacher and the one the report shows

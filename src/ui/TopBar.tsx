@@ -173,7 +173,7 @@ function ModeSelect() {
                   s.setMode(target);
                 }}
               >
-                Sí
+                Sí, cambiar
               </button>
               <button type="button" className="ghost" onClick={() => setOpen(false)} autoFocus>
                 Cancelar

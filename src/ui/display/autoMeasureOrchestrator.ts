@@ -296,9 +296,35 @@ const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
   'tdi-lateral',
 ]);
 
+const LA_FOCUSED_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set(['la-a4c', 'la-a2c']);
+
+/**
+ * The pose the last one-click acquisition moved the probe to, and whether it was the LA-focused plane of the one-click
+ * LA volume or the view's preset. An image acquired there is the app's, not the learner's: after «FEVI A4C» the LA was
+ * traced on the frozen LV preset (HOCM biplane LAVI 33.1 for 36.8 mL/m², under the 34 cut-off), and after «AI A4C» the
+ * LV on the frozen LA-focused plane (normal EDV 110 for 120 mL), depending on the order of the clicks.
+ */
+let oneClickAim: { pose: ProbeControl; laFocused: boolean } | null = null;
+
+/** Whether `pose` is where a one-click acquisition for the other kind of plane left the probe. */
+function aimedForOtherPlane(actionId: AutoMeasureActionId, pose: ProbeControl | undefined): boolean {
+  return (
+    oneClickAim !== null &&
+    pose !== undefined &&
+    oneClickAim.laFocused !== LA_FOCUSED_ACTIONS.has(actionId) &&
+    sameCineProbePosition(pose, oneClickAim.pose, true)
+  );
+}
+
+/** Test hook: forget the last one-click aim. */
+export function resetOneClickAim(aim: { pose: ProbeControl; laFocused: boolean } | null = null): void {
+  oneClickAim = aim;
+}
+
 /**
  * Whether the learner's frozen image already is what an automatic measurement acquires (its modality and view): it is
- * then measured as acquired, as AutoDoppler or Auto EF do on a scanner, instead of re-acquired at the preset.
+ * then measured as acquired, as AutoDoppler or Auto EF do on a scanner, instead of re-acquired at the preset. An image a
+ * one-click acquisition aimed for the other plane (the LV preset for the LA, the LA-focused plane for the LV) is not.
  */
 export function measuresAcquiredImage(
   spec: AutoMeasureSpec,
@@ -309,7 +335,8 @@ export function measuresAcquiredImage(
     frozen &&
     !ACQUIRING_ACTIONS.has(spec.id) &&
     hud?.acquisition?.modality === spec.targetModality &&
-    hud.view?.bestViewId === spec.targetViewId
+    hud.view?.bestViewId === spec.targetViewId &&
+    !aimedForOtherPlane(spec.id, hud.acquisition.probe)
   );
 }
 
@@ -717,6 +744,8 @@ async function ensureViewReady(
     lvotPw?: (gate:AutoLvotGateSuccess) => void;
     aorticCw?: boolean;
     desiredPhase?: 'ed' | 'mid-systole' | 'early-diastole' | 'any';
+    /** The action measuring here: the LA-focused plane a one-click LA volume left is not this view's for the others. */
+    actionId?: AutoMeasureActionId;
   },
   token: number,
   emit: (phaseLabel: string) => void,
@@ -821,7 +850,8 @@ async function ensureViewReady(
     hudAfterPosture !== null &&
     hudAfterPosture.view?.bestViewId === targetViewId &&
     (hudAfterPosture.view.score ?? 0) >= 72 && sufficientOutflowAlignment(hudAfterPosture.view) &&
-    useSimStore.getState().presetAnim === null;
+    useSimStore.getState().presetAnim === null &&
+    !(opts.actionId && aimedForOtherPlane(opts.actionId, useSimStore.getState().probe));
 
   if (!alreadyOnView) {
     const startFrameId = hudAfterPosture?.frameId ?? 0;
@@ -863,6 +893,7 @@ async function ensureViewReady(
       return settledFrames >= 2 && (targetViewId !== 'a5c' || recognized(h));
     }, animation.durationMs + 2800, token, catchingUp);
     if (!arrived || isCancelled(token)) return false;
+    oneClickAim = { pose: { ...useSimStore.getState().probe }, laFocused: false };
   }
 
   // Wait for 2D cine frames to settle at the new probe pose
@@ -1848,7 +1879,7 @@ export async function runGuidedAutoMeasure(
         spec.targetViewId,
         spec.posture,
         'expiration',
-        { needsFullBeat: true },
+        { needsFullBeat: true, actionId },
         token,
         emit,
       );
@@ -1913,10 +1944,11 @@ export async function runGuidedAutoMeasure(
       }
       if (actionId === 'la-a4c' || actionId === 'la-a2c') {
         // The LV presets foreshorten the LA (biplane LAVI 8–25 % low): measure in an LA-focused plane of the same view.
-        // Without a worker to aim it (tests, inline mode), the plane held is measured.
+        // Without a frame bus to aim it (unit tests), the plane held is measured.
         const aim = await frameBus.request({ kind: 'canonicalControl', viewId: spec.targetViewId, focus: 'la' });
         if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         const focused = aim?.kind === 'canonicalControl' ? clampProbe(aim.control) : null;
+        if (focused) oneClickAim = { pose: focused, laFocused: true };
         if (focused && !sameCineProbePosition(useSimStore.getState().probe, focused, true)) {
           useSimStore.setState({ probe: focused, presetAnim: null });
           emit('Adquiriendo un latido enfocado en la AI…');

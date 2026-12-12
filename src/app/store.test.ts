@@ -562,6 +562,9 @@ describe('SimStore case identity and the views acquired by hand', () => {
     assert.deepEqual(get().probe, START_PROBE);
     get().recordViewScore('a4c', 90, { ...START_PROBE });
     assert.equal(get().handViewProgress.a4c, undefined, 'the start pose is the app’s');
+    // the analysis made at the preset before the task opened still rides on the next frames: it is not the learner's
+    get().recordViewScore('a4c', 91, image);
+    assert.equal(get().handViewProgress.a4c, undefined, 'the pose the freed preset left');
     get().recordViewScore('a4c', 90, handPose);
     assert.equal(get().handViewProgress.a4c, 90);
     const st = get();

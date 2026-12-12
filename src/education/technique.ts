@@ -23,7 +23,7 @@ import type {
   TechniqueResult,
 } from '@/simulator/measurements/types';
 // the phase windows live in the measurements layer too, where the automatic tools choose their frames
-export { inPhaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
+export type { PhaseMarks } from '@/simulator/measurements/phaseWindow';
 
 export interface GateContext {
   /** structure and tissue at the sample volume (PW/TDI) */
@@ -193,7 +193,9 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         add(
           'phase',
           dist > 0.12 ? 'invalid' : 'warn',
-          `Cuadro fuera de ${w.label} (fase ${(p * 100).toFixed(0)} % del ciclo): usa el cine para elegir el cuadro correcto.`,
+          ctx.modality === 'm-mode'
+            ? `Columna fuera de ${w.label} (fase ${(p * 100).toFixed(0)} % del ciclo): mide en la columna de ese instante del modo M.`
+            : `Cuadro fuera de ${w.label} (fase ${(p * 100).toFixed(0)} % del ciclo): usa el cine para elegir el cuadro correcto.`,
         );
       }
     }

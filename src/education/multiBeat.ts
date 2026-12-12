@@ -1,3 +1,4 @@
+import { loadCaseById } from '@/cases';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
@@ -170,9 +171,12 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
   const newest = beats[beats.length - 1]!;
   // In free breathing mitral E is read at end-expiration (ASE), where it peaks: the mean of the cycle read the tamponade's
   // expiratory and inspiratory beats [0.75, 0.49] as 0.62 m/s (−17 % against 0.75, 93 pts) and its 35 % fall nowhere.
-  // The model modulates E alone, so the expiratory E keeps E/A and E/e′ right too.
+  // The model modulates E alone, so the expiratory E keeps E/A and E/e′ right too. Not in atrial fibrillation, where E
+  // varies with each RR and ASE averages the beats: the largest of five read high against the AF ensemble mean.
+  const caseId = newest.acquisition?.caseId;
   const respiratory = id === 'mitral-e' && beats.length >= 2 &&
-    beats.every((b) => b.acquisition?.patient?.respiration === 'free-breathing');
+    beats.every((b) => b.acquisition?.patient?.respiration === 'free-breathing') &&
+    !(caseId && loadCaseById(caseId).rhythm.type === 'atrial-fibrillation');
   return {
     measurementId: id,
     label: newest.label,

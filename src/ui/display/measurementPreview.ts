@@ -246,7 +246,7 @@ export function captureStepPrompt(
   switch (tool) {
     case 'caliper':
       return pendingCount === 0
-        ? `Paso 1/2: marca el primer extremo en ${modality === 'm-mode' ? 'el trazo M' : 'la imagen 2D'}.`
+        ? `Paso 1/2: marca el primer extremo en ${modality === 'm-mode' ? 'el modo M' : 'la imagen 2D'}.`
         : 'Paso 2/2: marca el segundo extremo para completar.';
     case 'tapse':
       if (activeMeasurementId === CMM_VP_ID)

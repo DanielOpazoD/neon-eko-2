@@ -27,6 +27,7 @@ import {
 } from './measurementTools';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
+import { estimateStripBeatIndex, stripColumnPhase } from './measurementGeometry';
 
 describe('measurement tools on the live image', () => {
   /** A PW frame: the sector above y = 200, the spectral strip below. */
@@ -64,6 +65,23 @@ describe('measurement tools on the live image', () => {
       assert.equal(pending.points.length, 1);
       assert.equal(useSimStore.getState().error, null);
     } finally { useSimStore.setState(previous, true); }
+  });
+
+  it('times a strip column from the 2D frame on screen, wherever the cine left it', () => {
+    // 100 columns of 10 ms, newest at column 99 acquired at 10.0 s; the cine shows the frame at 9.7 s, at ED of beat 5
+    const strip = { kind: 'm-mode', x: 0, y: 300, width: 100, height: 100, columns: 100, headColumn: 99, secondsPerColumn: 0.01, headTimeS: 10 };
+    const hud = { strip, phase: 0, rrS: 1, timeS: 9.7, beatIndex: 5 } as unknown as SimOutput;
+    const at = (x: number) => stripColumnPhase(hud, x)!;
+    assert.ok(Math.abs(at(69)) < 1e-9 || Math.abs(at(69) - 1) < 1e-9, `the column of the frame shown: ${at(69)}`);
+    assert.ok(Math.abs(at(99) - 0.3) < 1e-9, `the head, 0.3 s after it: ${at(99)}`);
+    assert.ok(Math.abs(at(59) - 0.9) < 1e-9, `0.1 s before it: ${at(59)}`);
+    // without a head time the newest column is the frame shown, as before
+    const live = { ...hud, strip: { ...strip, headTimeS: undefined } } as unknown as SimOutput;
+    assert.ok(Math.abs(stripColumnPhase(live, 99)!) < 1e-9);
+    assert.equal(estimateStripBeatIndex(hud, [{ x: 69, y: 320 }]), 5);
+    assert.equal(estimateStripBeatIndex(hud, [{ x: 50, y: 320 }]), 4);
+    const longLead = { ...hud, timeS: 8.7 } as unknown as SimOutput;
+    assert.equal(estimateStripBeatIndex(longLead, [{ x: 99, y: 320 }]), 6, 'a column a beat newer than the frame shown');
   });
 
   it('acts where its tool measures: the sector for calipers, its own strip for the others', () => {

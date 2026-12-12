@@ -246,7 +246,7 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
   });
 
   it('reads none without an MR measurement, with AR, with a dynamic LVOT obstruction, or when LVOT SV ≥ Simpson SV', () => {
-    // severe AS without MR read 7 mL, 9 %
+    // severe AS without MR read 6 mL, 8 %
     assert.deepEqual(volumetric(study()), []);
     assert.deepEqual(volumetric(study(mrVmax(), meas('ar-pht', 185, { modality: 'cw' }))), []);
     assert.deepEqual(volumetric(study(mrVmax(), meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
