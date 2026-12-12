@@ -841,7 +841,12 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isTouchLikePointer(e.pointerType) || !e.isPrimary) return;
     e.preventDefault(); // no compatibility mousedown for the same press
-    e.currentTarget.setPointerCapture(e.pointerId);
+    // the capture fails for a pointer already lifted (a very short tap): the press still counts
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* no active pointer */
+    }
     touchPointerRef.current = e.pointerId;
     lastTouchAtRef.current = performance.now();
     const r = e.currentTarget.getBoundingClientRect();
