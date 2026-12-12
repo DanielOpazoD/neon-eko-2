@@ -168,6 +168,8 @@ export function mitralSlope(
 /**
  * A slope end too close to the peak to extrapolate: the line to the baseline runs over a velocity drop of a few
  * percent, and a re-clicked E gave a DT of 1–3 s. Any slope must fall below 90 % of its peak; a mitral one below 75 %.
+ * Only a falling end after the peak: any other end is no slope at all, and the first point is not kept for it (a stray
+ * first click near the baseline would otherwise stay for good).
  */
 export function slopeEndTooHigh(
   a: { x: number; y: number },
@@ -177,7 +179,7 @@ export function slopeEndTooHigh(
 ): boolean {
   const v0 = Math.abs(stripVelocityAtY(a.y, strip));
   const v1 = Math.abs(stripVelocityAtY(b.y, strip));
-  return v1 > (mitral ? 0.75 : 0.9) * v0;
+  return v1 < v0 && b.x > a.x && v1 > (mitral ? 0.75 : 0.9) * v0;
 }
 
 function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: () => void): boolean {

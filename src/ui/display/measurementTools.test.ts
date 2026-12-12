@@ -530,6 +530,30 @@ describe('measurement tools on the live image', () => {
     }
   });
 
+  it('drops a stray first slope point on a click that is no slope from it', () => {
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('pw');
+    st.setActiveMeasurement(null);
+    st.setActiveTool('slope');
+    const pwHud = { ...spectralHud('pw', 'a4c'), gate: { structure: Structure.LvCavity, lineStructures: [] } } as unknown as SimOutput;
+    const count = () => useSimStore.getState().measurements.length;
+    const pend = { points: [] as { x: number; y: number }[] };
+    try {
+      handleMeasurementToolClick({ x: 100, y: 445 }, 1, pwHud, pend, () => {}); // 0.05 m/s, by the baseline
+      handleMeasurementToolClick({ x: 120, y: 370 }, 1, pwHud, pend, () => {}); // the E peak, above it
+      assert.equal(count(), 0);
+      assert.deepEqual(pend.points, [], 'the stray point is dropped');
+      handleMeasurementToolClick({ x: 120, y: 370 }, 1, pwHud, pend, () => {});
+      handleMeasurementToolClick({ x: 140, y: 418 }, 1, pwHud, pend, () => {});
+      assert.equal(count(), 1, 'the next peak and slope save a DT');
+    } finally {
+      useSimStore.getState().setActiveTool('none');
+      useSimStore.getState().clearMeasurements();
+    }
+  });
+
   it('holds a free slope to the mitral limit only on a mitral strip', () => {
     const gate = (structure: number, lineStructures: number[] = []) =>
       ({ gate: { structure, lineStructures } }) as unknown as SimOutput;
