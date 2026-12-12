@@ -5,7 +5,7 @@ import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getFinding } from './impression';
-import { buildEducationalReport, type DerivedRow } from './report';
+import { buildEducationalReport, deriveCalculations, type DerivedRow } from './report';
 import {
   conclusionLine,
   esDecimal,
@@ -254,6 +254,23 @@ describe('derived values against their cut-offs', () => {
         .lines[0]!.flag;
     assert.equal(ef('female'), 'bajo');
     assert.equal(ef('male'), null);
+  });
+});
+
+describe('LV geometry: RWT × LV mass index (ASE/EACVI 2015)', () => {
+  it('names the geometry on the RWT when the mass index is known, «concéntrico» from the walls alone otherwise', () => {
+    const rwt = (caseId: string) => perfectStudy(caseId).lines.find((l) => l.id === 'lv-rwt')!.value;
+    assert.equal(rwt('aortic-regurgitation-severe'), '0,33 (hipertrofia excéntrica)'); // IMVI 129 g/m², male
+    assert.equal(rwt('aortic-stenosis-severe'), '0,55 (hipertrofia concéntrica)'); // 130 g/m²
+    assert.equal(rwt('pericardial-effusion-tamponade'), '0,44 (remodelado concéntrico)'); // 59 g/m²
+    assert.equal(rwt('normal-excellent-window'), '0,39');
+    // no sex or no body surface: no mass limit, the plain tag
+    const walls = [meas('lv-edd', 4.5, { sourceViewId: 'plax' }), meas('ivsd', 1.0), meas('lvpwd', 1.0)];
+    const plain = (bsa: number | null, sex: 'male' | null) =>
+      deriveCalculations(walls, bsa, true, sex).find((d) => d.id === 'lv-rwt')!.value;
+    assert.equal(plain(null, 'male'), '0.44 (concéntrico)');
+    assert.equal(plain(1.9, null), '0.44 (concéntrico)');
+    assert.equal(plain(1.9, 'male'), '0.44 (remodelado concéntrico)');
   });
 });
 
