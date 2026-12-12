@@ -681,6 +681,17 @@ describe('Display measurement tools math', () => {
     // newest column 399 at the head time; column 400, just right of the marker, almost a whole sweep older
     assert.ok(Math.abs(stripTimeAtX(sweep, at(399))! - 10) < 1e-9);
     assert.ok(Math.abs(stripTimeAtX(sweep, at(400))! - (10 - 639 * spc)) < 1e-9);
+    // the time wraps on the marker itself: the right half of the newest column is still the newest instant
+    assert.ok(Math.abs(stripTimeAtX(sweep, 399.9)! - (10 + 0.4 * spc)) < 1e-9, `${stripTimeAtX(sweep, 399.9)}`);
+    assert.ok(Math.abs(stripDeltaS({ x: 250 }, { x: 399.9 }, sweep) - 149.9 * spc) < 1e-9, 'an interval ending by the marker');
+    // so the columns acquired after a move reach the marker: none of the newest column is taken for a pre-move one
+    const moved = { ...sweep, y: 0, height: 100, topValue: 0, bottomValue: 16, kind: 'm-mode' as const,
+      positionSinceS: 10 - 99.5 * spc } as unknown as SimOutput['strip'];
+    // the move at column 300's left edge
+    assert.equal(stripColumnBeforeMove(moved, 399.9), false);
+    assert.equal(stripColumnBeforeMove(moved, 300.1), false);
+    assert.equal(stripColumnBeforeMove(moved, 299.9), true);
+    assert.equal(stripColumnBeforeMove(moved, 400.2), true, 'just right of the marker: the oldest column');
     // a beat at column 605 (older) and the next at column 262 (newer): 297 columns apart in time, not 343 on screen
     const trueS = (640 - 605 + 262) * spc;
     assert.ok(Math.abs(stripDeltaS({ x: at(605) }, { x: at(262) }, sweep) - trueS) < 1e-9);

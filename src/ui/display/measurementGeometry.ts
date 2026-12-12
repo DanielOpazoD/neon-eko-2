@@ -24,14 +24,16 @@ export type StripSweep = Partial<Pick<StripInfo, 'x' | 'width' | 'columns' | 'he
 
 /**
  * Acquisition time (s) of the strip at `x`: the newest column's centre at the head time, older to the left of the sweep
- * marker and the oldest just right of it (as `ecgTimeAtX`). Null without a sweep (before the first column).
+ * marker and the oldest just right of it. The time wraps on the marker, the head column's left edge: wrapping half a
+ * column earlier read the right half of the newest column as the oldest instant (2533 ms back for 466 ms). Null without a
+ * sweep (before the first column).
  */
 export function stripTimeAtX(strip: StripSweep, x: number): number | null {
   const { columns, width, headColumn, headTimeS, secondsPerColumn } = strip;
   if (headTimeS === undefined || headColumn === undefined || !(columns! > 0) || !(width! > 0) || !(secondsPerColumn! > 0))
     return null;
   const c = ((x - (strip.x ?? 0)) / width!) * columns!;
-  const back = (((headColumn - 0.5 - c) % columns!) + columns!) % columns!;
+  const back = (((headColumn - c) % columns!) + columns!) % columns! - 0.5;
   return headTimeS - back * secondsPerColumn!;
 }
 
