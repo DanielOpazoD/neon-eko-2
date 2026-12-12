@@ -15,6 +15,7 @@ import {
 } from '@/simulator/doppler/spectral/spectrum';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { buildChainedBeatTables, computePhaseMarks } from '../beatChaining';
+import { autoMeasureRvotAt } from './autoMeasureSpectral';
 import {
   autoTraceBestSystolicBeat,
   autoTraceSpectralEnvelope,
@@ -292,6 +293,71 @@ describe('LVOT auto-trace keeps only the ejection hump', () => {
     assert.deepEqual(singleHumpBounds([0.9, 0.4, 0.8, 1.0, 0.7], 2, 4), [0, 4], 'a shallow dip (0.4·peak) is kept');
     assert.deepEqual(singleHumpBounds([0.3, 0.2, 0.6, 1.0, 0.7], 2, 4), [0, 4], 'a rise of 0.1·peak is kept');
     assert.deepEqual(singleHumpBounds([0.6, 0.2, 1.0], 5, 9), [0, 2], 'no column in the peak range');
+  });
+});
+
+describe('RVOT acceleration time on a painted PW strip', () => {
+  // ejection from phase 0.12 to 0.30; at 200 columns of 10 ms each the reading moves in 10 ms steps
+  const marks: PhaseMarks = {
+    ejectionStart: 0.12,
+    ejectionEnd: 0.3,
+    endSystole: 0.3,
+    mitralOpen: 0.52,
+    eEnd: 0.7,
+    aStart: 0.85,
+    aEnd: 0.95,
+    hasAWave: true,
+  };
+  const spectral = { ...DEFAULT_SPECTRAL, scaleMps: 1.2, baselineShiftMps: 0, wallFilterMps: 0.1 };
+  const cols = 200;
+  const ejectionPhase = 0.18;
+
+  /** One written beat whose column c sits at phase c / cols, painted below the baseline to `speed(u)`, u in ejection. */
+  const accelerationTime = (speed: (u: number) => number) => {
+    const { vMin, vMax } = spectralRange(spectral);
+    const bin = (v: number) => Math.round(((vMax - v) / (vMax - vMin)) * SPECTRAL_BINS);
+    const strip = new Float32Array(cols * SPECTRAL_BINS);
+    const phase = new Float32Array(cols);
+    const beat = new Uint32Array(cols).fill(3);
+    const time = new Float64Array(cols);
+    for (let c = 0; c < cols; c++) {
+      phase[c] = c / cols;
+      time[c] = 1 + c * 0.004;
+      const u = (phase[c]! - 0.12) / ejectionPhase;
+      const v = u > 0 && u < 1 ? speed(u) : 0;
+      if (v <= 0.15) continue;
+      for (let b = bin(-0.12); b <= bin(-v); b++) strip[c * SPECTRAL_BINS + b] = 0.85;
+    }
+    const result = autoMeasureRvotAt(strip, cols, cols, cols - 2, phase, beat, time, spectral, marks, 'pw');
+    assert.ok(result.ok && result.target === 'rvot-at', JSON.stringify(result));
+    return result;
+  };
+  /** The model's RVOT dome, apex at u = p, with a speckle bump of `bump` at `bumpAt`. */
+  const dome = (p: number, bump = 0, bumpAt = 0) => (u: number) => {
+    const shape = (x: number) => x ** (2.25 * p) * (1 - x) ** (2.25 * (1 - p));
+    return 0.8 * (shape(u) / shape(p)) * (1 + bump * Math.exp(-0.5 * ((u - bumpAt) / 0.04) ** 2));
+  };
+
+  it('times the peak at the dome\'s centre wherever a 6 % speckle bump sits on its plateau', () => {
+    // the first maximum on the plateau moved 30-50 ms between an early and a late bump
+    for (const p of [0.3, 0.4, 0.5]) {
+      const clean = accelerationTime(dome(p)).atMs;
+      const early = accelerationTime(dome(p, 0.06, p - 0.12)).atMs;
+      const late = accelerationTime(dome(p, 0.06, p + 0.12)).atMs;
+      const label = `apex at ${p}: clean ${clean}, bump early ${early}, late ${late} ms`;
+      assert.ok(Math.abs(late - early) <= 10, label);
+      assert.ok(Math.abs(early - clean) <= 10 && Math.abs(late - clean) <= 10, label);
+    }
+  });
+
+  it('keeps the peak in the first dome of a notched, flying-W envelope', () => {
+    // two domes of equal height with a mid-systolic notch at u = 0.5 (35 % below them): the first apex is at u ≈ 0.3
+    const flyingW = (u: number) =>
+      0.8 * Math.sqrt(Math.sin(Math.PI * u)) * (1 - 0.45 * Math.exp(-0.5 * ((u - 0.5) / 0.1) ** 2));
+    const notchX = (0.12 + 0.5 * ejectionPhase) * cols;
+    const result = accelerationTime(flyingW);
+    assert.ok(result.peakXPx < notchX, `peak at x ${result.peakXPx}, notch at ${notchX}`);
+    assert.ok(result.atMs < 105, `${result.atMs} ms`);
   });
 });
 
