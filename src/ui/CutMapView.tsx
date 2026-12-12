@@ -137,11 +137,13 @@ export function CutMapView() {
       }
       return section;
     };
-    // the ids the names are placed on: on a frozen frame the valve parts under one landmark (`frozenLabelIds`)
+    // a still frozen frame: in cine playback each frame is placed on its own, and the small landmarks would blink
+    const stillFrame = (out: SimOutput): boolean => out.frozen && !useSimStore.getState().cinePlaying;
+    // the ids the names are placed on: on a still frozen frame the valve parts under one landmark (`frozenLabelIds`)
     let labelIdsBuf: Uint8Array | undefined;
     let labelIdsOf: SimOutput | null = null;
     const labelIdsNow = (out: SimOutput): Uint8Array => {
-      if (!out.frozen) return structuresNow(out);
+      if (!stillFrame(out)) return structuresNow(out);
       if (out !== labelIdsOf || !labelIdsBuf) {
         labelIdsBuf = frozenLabelIds(structuresNow(out), labelIdsBuf);
         labelIdsOf = out;
@@ -251,7 +253,8 @@ export function CutMapView() {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const box = labelBox(ctx);
-        const structKey = `${key}|${st.caseId}|${anatomyKey}|${restKey()}|${fontsReady}`;
+        const still = stillFrame(out);
+        const structKey = `${key}|${st.caseId}|${anatomyKey}|${restKey()}|${fontsReady}|${still}`;
         const labelIds = labelIdsNow(out);
         if (structAnchors.wants(structKey, out))
           structAnchors.add(
@@ -262,10 +265,10 @@ export function CutMapView() {
               lut,
               labelIds,
               cssW,
-              cutMapLabelFloor(cssW, cssH, out.frozen),
+              cutMapLabelFloor(cssW, cssH, still),
               box,
-              out.frozen ? undefined : new Set(structAnchors.view().labels.map((l) => l.id)),
-              out.frozen ? frozenCutMapLabel : undefined,
+              still ? undefined : new Set(structAnchors.view().labels.map((l) => l.id)),
+              still ? frozenCutMapLabel : undefined,
               cutMapLabelRank,
               labelObstacles(mapping, p.depthCm),
             ),

@@ -257,7 +257,7 @@ export function sectionsText(sections: readonly ReportSection[]): string[] {
   return out;
 }
 
-/** The value a derived row reads, without its inline comment: «41 mL/m² (dilatada)» → «41 mL/m²». */
+/** The value a derived row reads, without its inline comment: «0,44 (concéntrico)» → «0,44». */
 function quantity(row: DerivedRow | undefined): string | null {
   return row ? esDecimal(row.value.replace(/\s*\(.*\)\s*$/, '').split(' · ')[0]!) : null;
 }

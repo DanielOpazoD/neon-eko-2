@@ -196,7 +196,7 @@ export const BLOOD_HARMONIC_SIGMA = 0.6;
  * Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (severe mitral stenosis LA/LAA,
  * fibrillating dilated LA, severely hypokinetic dilated LV apex). Purely hemodynamic (no case-ID branches):
  * uses a zero-texture domain-warped swirling vortex field (exact CPU↔GPU parity, zero extra texelFetch in
- * Pass A) whose drift periods divide 128 evenly so the 128-cell bloodShift modulo wraps seamlessly.
+ * Pass A) whose drift periods divide 128 evenly so the 128-cell secShift modulo wraps seamlessly.
  */
 export const SEC_GAIN = 0.072;
 export const SEC_FREQ = 2.6;

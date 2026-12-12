@@ -423,7 +423,7 @@ export function cutMapLabel(id: Structure): string | undefined {
 }
 
 /**
- * The small landmarks the cut map names on a frozen or cine frame only, under one name each: the mitral leaflets,
+ * The small landmarks the cut map names on a still frozen frame only, under one name each: the mitral leaflets,
  * annulus and chords as «VM», the tricuspid leaflets and annulus as «VT», and the coronary sinus «SC». On the map a
  * leaflet covers 9-60 px and the A2C coronary sinus about 72 px, under the 254 px floor at 295 × 215, so none was ever
  * named; a lower floor live made the valve names toggle 17 times over 15 case-views, as the leaflets move further
@@ -462,7 +462,8 @@ export function frozenLabelIds(section: Uint8Array, out?: Uint8Array): Uint8Arra
 
 /**
  * The area (map pixels) a region needs to be named on a `width × height` map: 0.4% of the map, at least 60 px; on a
- * frozen frame the landmarks of `frozenLabelIds` need 0.04% (25 px at 295 × 215), at least 15 px. Frozen PLAX, A4C,
+ * still frozen frame (not in cine playback, where each frame is placed on its own and they would blink) the landmarks
+ * of `frozenLabelIds` need 0.04% (25 px at 295 × 215), at least 15 px. Frozen PLAX, A4C,
  * A2C (10 cases, 10 frames of a beat each, 295 × 215): «VM» named 0 -> 90-98% of frames, «VT» in A4C 0 -> 84%, «SC»
  * in A2C 0 -> 100%; the chambers, vessels and septum named as before (97.6%), 7.1 -> 8.2 names a frame.
  */

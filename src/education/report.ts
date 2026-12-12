@@ -576,7 +576,7 @@ export function deriveCalculations(
       inputs: `E ${(e * 100).toFixed(0)} cm/s${beatNote(eAgg)}, e′ ${ep.toFixed(1)} cm/s${epNote}`,
     });
   }
-  // E/Vp ≥ 2.5 reads a raised filling pressure (Garcia 1998, Nagueh 2009): a report row only, no input to the
+  // E/Vp ≥ 2.5 reads a raised filling pressure (Garcia 1997, Nagueh 2009): a report row only, no input to the
   // impression or the LAP algorithm (ASE 2025 drops Vp). As E/e′, not across a stenotic mitral valve. The model's Vp is
   // 6·e′ septal, so its E/Vp is E/e′ septal over 6: 1.2 normal, 4.0 HFrEF.
   const vpAgg = agg('cmm-vp');
