@@ -482,6 +482,18 @@ describe('report headline and conclusion', () => {
       conclusionLine('ms-present', [derivedRow('mva-pht', 'Área valvular mitral (PHT)', '1.10 cm²')], []),
       'Estenosis mitral severa (AVM 1,10 cm²)',
     );
+    // the HOCM and pulmonary-hypertension findings quote the gradient, the septum and the RV the learner measured
+    const lvot = [derivedRow('lvot-dynamic-gradient', 'Gradiente pico dinámico del TSVI', '64 mmHg')];
+    assert.equal(conclusionLine('lvot-obstruction', lvot, []), 'Obstrucción dinámica del TSVI (gradiente pico 64 mmHg)');
+    assert.equal(conclusionLine('lvot-obstruction', [], []), 'Obstrucción dinámica del TSVI');
+    assert.equal(
+      conclusionLine('asymmetric-septal-hypertrophy', [], [meas('ivsd', 2.1, { sourceViewId: 'plax' })]),
+      'Hipertrofia septal asimétrica (SIV 2,1 cm)',
+    );
+    assert.equal(
+      conclusionLine('rv-dilated', [], [meas('rv-basal', 4.8, { sourceViewId: 'rv-focused' })]),
+      'Ventrículo derecho dilatado (diámetro basal 4,8 cm)',
+    );
     // the checklist keeps its criterion as a teaching aid
     assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
   });
