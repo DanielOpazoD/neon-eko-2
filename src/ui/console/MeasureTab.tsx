@@ -29,6 +29,7 @@ import {
 import { MeasurementPanel } from '../MeasurementPanel';
 import { CaptureLightbox } from '../CaptureLightbox';
 import { pendingSession, usePendingPointCount } from '../display/pendingSession';
+import { chipLabel } from '../display/overlayDraw';
 import {
   captureModalityCheck,
   computeQuickStudySteps,
@@ -1453,8 +1454,13 @@ function CapturasWorksheet({
   );
 }
 
-/** `showView` false (exam) leaves out the view each measurement was taken in: it names the view (decision 154). */
-function MeasureList({
+/**
+ * `showView` false (exam) leaves out the view each measurement was taken in: it names the view (decision 154).
+ * A row is titled with the abbreviation its caliper chip carries («DTDVI», «Vmax IT»), the full name on hover: in the
+ * 123-187 px title column the full names cut 24-36 of 42 labels and left 12 types reading as 5 identical strings
+ * (LV/RV volumes, VCI/VCI insp, TR/MR/AR Vmax, MR/AR vena contracta); every short label fits.
+ */
+export function MeasureList({
   s,
   showView,
   displayedFrameId,
@@ -1563,7 +1569,7 @@ function MeasureList({
           <div key={m.id} data-measurement-id={m.id} className={`measure-row${onScreen ? ' on-screen' : ''}`}>
             <span className="m-label">
               <span className="m-title-line">
-                {m.label}
+                <span data-tip={m.label} aria-label={m.label}>{chipLabel(m)}</span>
                 {badge && !tracked && (
                   <span
                     className={`m-tech-dot ${badge.level}`}
