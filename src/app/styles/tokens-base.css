@@ -616,3 +616,13 @@ select:hover {
   min-height: 0;
   overflow: hidden;
 }
+
+/* read by screen readers, not drawn: a live status such as the store result */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

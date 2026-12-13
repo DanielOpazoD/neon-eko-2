@@ -733,7 +733,8 @@
 .modebar .cine input[type='range'] {
   width: auto;
   flex: 1 1 180px;
-  min-width: 70px;
+  /* 48 px, not 70: at 1280 px a frozen bar with its words, captures, pointer arrows and a save's result fits */
+  min-width: 48px;
 }
 /* while three.js loads, its placeholder holds the navigator's place: the guide and segment headers stayed at the top
    of the rail and jumped down when the torso arrived, and the text sat under the collapse button (decision 196) */

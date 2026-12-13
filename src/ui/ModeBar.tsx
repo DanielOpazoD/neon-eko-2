@@ -9,6 +9,7 @@ import {
   IconArrowPointer,
   IconCamera,
   IconChevronRight,
+  IconGallery,
   IconPause,
   IconPlay,
   IconPresentation,
@@ -48,6 +49,14 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
   // what the last store did, from the button or the K key
   const sessionEpoch = useSimStore((st) => st.sessionEpoch);
   const storeFeedback = useHudStore((h) => (h.storeFlash?.epoch === sessionEpoch ? h.storeFlash.result : null));
+  const feedbackText =
+    storeFeedback === 'saved'
+      ? 'Imagen guardada'
+      : storeFeedback === 'duplicate'
+        ? 'Ya guardada'
+        : storeFeedback === 'full'
+          ? 'Estudio lleno'
+          : null;
   const onStore = () => {
     if (!s.closed) captureCurrentStudyStill();
   };
@@ -55,7 +64,7 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
   const segRef = useRef<HTMLDivElement>(null);
   const pill = useSlidingPill(segRef, s.modality);
   return (
-    <div className="modebar" role="toolbar" aria-label="Modalidades y cine">
+    <div className={`modebar${s.frozen ? ' frozen' : ''}`} role="toolbar" aria-label="Modalidades y cine">
       <div className="seg-bar" role="group" aria-label="Modalidad" ref={segRef}>
         {pill && <span className="seg-pill accent" style={pill} aria-hidden="true" />}
         {visibleModes.map((m) => (
@@ -103,22 +112,19 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
             : 'Guardar imagen actual en el estudio e informe'
         }
         data-tip-key={s.closed ? undefined : 'K'}
+        data-flash={storeFeedback ?? undefined}
         aria-label="Guardar imagen en el estudio"
       >
         <IconCamera size={14} />
-        <span className="btn-label">
-          {storeFeedback === 'saved'
-            ? 'Imagen guardada'
-            : storeFeedback === 'duplicate'
-              ? 'Ya guardada'
-              : storeFeedback === 'full'
-                ? 'Estudio lleno'
-                : 'Guardar imagen'}
-        </span>
+        <span className="btn-label">{feedbackText ?? 'Guardar imagen'}</span>
       </button>
+      <span className="visually-hidden" role="status" aria-live="polite">
+        {feedbackText ?? ''}
+      </span>
       {s.captureCount > 0 && (
         <button type="button" className="store-btn" onClick={onShowStudy}
           data-tip="Ver las imágenes y mediciones de este estudio">
+          <IconGallery size={14} />
           <span className="btn-label">Capturas</span> <span className="store-badge">{s.captureCount}</span>
         </button>
       )}
