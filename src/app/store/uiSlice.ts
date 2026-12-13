@@ -108,6 +108,15 @@ function devModeQueryParam(): boolean {
   }
 }
 
+/**
+ * Between 1001 and 1040 px the image sits beside the console only with the navigation rail collapsed (a full rail
+ * leaves it a 512-px strip), so there the rail starts collapsed. A saved choice wins: this is only the default.
+ */
+function narrowSideBySide(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(min-width: 1001px) and (max-width: 1040px)').matches;
+}
+
 export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
   const persisted = loadPrefs();
   const devFromUrl = devModeQueryParam();
@@ -144,7 +153,7 @@ export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
       showEcg: true,
       tutorialDone: true,
       showHud: true,
-      railMini: false,
+      railMini: narrowSideBySide(),
       minimal: false,
       roomMode: false,
       screen: 'simulator',

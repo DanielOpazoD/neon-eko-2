@@ -237,7 +237,7 @@
   color: #e0f2fe;
 }
 /* the 240–264 px rails leave no room for the three-word pill beside the dial: the dial steps down under it */
-@media (min-width: 1041px) and (max-width: 1535px) {
+@media (min-width: 1001px) and (max-width: 1535px) {
   .torso-tools {
     top: 74px;
   }
@@ -246,7 +246,30 @@
   touch-action: none;
 }
 
-@media (max-width: 1040px) {
+/* below 1280 px the frozen mode bar keeps the cine on its one row: the capture, captures and pointer buttons drop their
+   words from view (kept for screen readers, and in the tooltip), the gaps tighten and the cine slider narrows as stacked, so
+   the bar fits from 1001 px even with captures and pointer arrows (with the words it needs ≈1265 px), and freezing never
+   resizes the image */
+@media (max-width: 1279px) {
+  .modebar {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .modebar .btn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .modebar .cine input[type='range'] {
+    min-width: 36px;
+  }
+}
+
+/* stacked (phone and portrait-tablet) layout; from 1001 px the image and the console sit side by side */
+@media (max-width: 1000px) {
   .brand-sub,
   .modebar-status,
   .seg-bar .kbd {

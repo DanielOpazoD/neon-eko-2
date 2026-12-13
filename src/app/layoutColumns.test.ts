@@ -44,4 +44,19 @@ describe('app columns', () => {
     const order = readFileSync(path.resolve(STYLES, '../styles.css'), 'utf8');
     assert.ok(order.indexOf('tokens-base.css') < order.indexOf('navigator-panels.css'), order);
   });
+
+  it('stacks the image over the console only up to 1000 px, and keeps the frozen mode bar on one row above it', () => {
+    const css = readFileSync(path.join(STYLES, 'rail-responsive-report.css'), 'utf8').replace(/\s+/g, ' ');
+    assert.match(css, /@media \(max-width: 1000px\) \{ \.brand-sub,/);
+    assert.doesNotMatch(css, /max-width: 1040px/);
+    assert.match(css, /@media \(min-width: 1001px\) and \(max-width: 1535px\) \{ \.torso-tools/);
+    // from 1001 to 1279 px the capture, captures and pointer buttons hide their words from view only (screen readers
+    // still read them) and the cine slider narrows; the cine never wraps, so freezing keeps the image size
+    const narrow = rules('rail-responsive-report.css');
+    const label = narrow.find((r) => r.selector === '.modebar .btn-label');
+    assert.ok(label && /clip-path: inset\(50%\)/.test(label.body) && !/display: none/.test(label.body), label?.body);
+    assert.match(css, /@media \(max-width: 1279px\) \{ \.modebar \{ gap: 8px; padding: 0 10px; \} \.modebar \.btn-label \{[^}]*\} \.modebar \.cine input\[type='range'\] \{ min-width: 36px; \} \}/);
+    const modeBar = readFileSync(path.resolve(STYLES, '../../ui/ModeBar.tsx'), 'utf8');
+    assert.equal(modeBar.match(/className="btn-label"/g)?.length, 3);
+  });
 });

@@ -106,7 +106,7 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
         aria-label="Guardar imagen en el estudio"
       >
         <IconCamera size={14} />
-        <span>
+        <span className="btn-label">
           {storeFeedback === 'saved'
             ? 'Imagen guardada'
             : storeFeedback === 'duplicate'
@@ -119,7 +119,7 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
       {s.captureCount > 0 && (
         <button type="button" className="store-btn" onClick={onShowStudy}
           data-tip="Ver las imágenes y mediciones de este estudio">
-          Capturas <span className="store-badge">{s.captureCount}</span>
+          <span className="btn-label">Capturas</span> <span className="store-badge">{s.captureCount}</span>
         </button>
       )}
       {s.frozen && !s.closed && s.mode !== 'exam' && (
@@ -136,7 +136,7 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
             }
           >
             <IconArrowPointer size={13} />
-            <span>Señalar</span>
+            <span className="btn-label">Señalar</span>
           </button>
           {s.teachingArrowCount > 0 && (
             <button
