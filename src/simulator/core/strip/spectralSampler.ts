@@ -689,7 +689,8 @@ export function computeGateInfo(
         const ph = k / 12;
         const tS = ph * ctx.tables.rrS;
         // mitral closure to opening holds the systolic jets (AS, MR, TR, LVOT) and the isovolumic AR, collinear with
-        // the aortic jet; the rest of the beat holds the filling and the diastolic AR
+        // the aortic jet; the rest of the beat holds the filling and the diastolic AR (which can outrun the forward
+        // jet on an off-axis line: the systolic specs are then graded on the forward jet)
         const half = halves[tS >= SYSTOLIC_CLOSURE_S && tS < ctx.tables.timings.mitralOpenS ? 0 : 1];
         const sc = ctx.scene(ph);
         const cls = sceneClassifier(sc);
@@ -754,30 +755,38 @@ export function computeGateInfo(
     if (gateFlow.key !== tdiKey) {
       const counts = new Map<number, number>();
       let hits = 0;
-      const halves: [number[], number[]] = [[0, 0, 0, 0], [0, 0, 0, 0]];
-      const { ejectionStartS, ejectionEndS, mitralOpenS } = ctx.tables.timings;
+      // systole, e′ (before the atrial wave) and the whole of diastole (the fallback when no phase lands before a′)
+      const halves: [number[], number[], number[]] = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+      const { ejectionStartS, ejectionEndS, mitralOpenS, hasAWave, aStartS } = ctx.tables.timings;
+      const earlyEndS = hasAWave ? aStartS : ctx.tables.rrS;
       for (let k = 0; k < 16; k++) {
         const sc = ctx.scene(k / 16);
         const inPh = sceneClassifier(sc)(px, py, pz, tissueSample) !== 0;
         if (inPh && tissueSample.tissue === Tissue.Myocardium) {
           hits++;
           counts.set(tissueSample.structure, (counts.get(tissueSample.structure) ?? 0) + 1);
-          // the wall's own motion, s′ in ejection and e′ after mitral opening (not the isovolumic transients)
+          // the wall's own motion, s′ in ejection and e′ from mitral opening to a′ (not the isovolumic transients)
           const tS = (k / 16) * ctx.tables.rrS;
-          const half = tS >= ejectionStartS && tS <= ejectionEndS ? halves[0] : tS >= mitralOpenS ? halves[1] : null;
-          if (half) {
+          const into =
+            tS >= ejectionStartS && tS <= ejectionEndS
+              ? [halves[0]]
+              : tS >= mitralOpenS
+                ? tS < earlyEndS ? [halves[1], halves[2]] : [halves[2]]
+                : [];
+          if (into.length) {
             const tv = sampleTissueVelocity(ctx.heart, ctx.tables, k / 16, hx, hy, hz, tissueSample.structure, sc.heartPose.swingX);
             const sp = Math.hypot(tv.vx, tv.vy, tv.vz);
-            if (sp > half[0]!) {
-              half[0] = sp;
-              half[1] = tv.vx;
-              half[2] = tv.vy;
-              half[3] = tv.vz;
-            }
+            for (const half of into)
+              if (sp > half[0]!) {
+                half[0] = sp;
+                half[1] = tv.vx;
+                half[2] = tv.vy;
+                half[3] = tv.vz;
+              }
           }
         }
       }
-      gateFlow.phaseVec = halves;
+      gateFlow.phaseVec = [halves[0], halves[1][0]! > 0 ? halves[1] : halves[2]];
       let dominant = 0;
       let maxCount = 0;
       for (const [stId, cnt] of counts) {
