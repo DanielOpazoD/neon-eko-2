@@ -10,6 +10,7 @@ import {
   shortcutApplies,
   spaceToggles,
   typesText,
+  visibleShortcuts,
 } from './shortcuts';
 
 /** A focus target as the handlers read it: tag, input type, role, aria-disabled and editability. */
@@ -156,5 +157,15 @@ describe('keyboard shortcuts', () => {
   it('lists O and the active-mode gain in the shortcuts sheet', () => {
     assert.ok(SHORTCUTS.some((s) => s.keys === 'O' && /Auto/.test(s.action)));
     assert.ok(SHORTCUTS.some((s) => s.keys === '- / +' && s.action === 'Ganancia del modo activo −/+ 2 dB'));
+  });
+
+  it('lists for a learner only keys that act without the developer tools, the caliper keys among them', () => {
+    const learner = visibleShortcuts(false);
+    assert.ok(!learner.some((s) => s.keys === 'R'), 'R toggles review mode only with the developer tools on');
+    assert.ok(learner.every((s) => !s.devOnly));
+    assert.ok(learner.some((s) => s.keys === 'Enter' && /cerrar el trazado/.test(s.action)));
+    assert.ok(learner.some((s) => s.keys === 'Supr / Retroceso' && /deshacer el último punto/.test(s.action)));
+    assert.deepEqual(visibleShortcuts(true), SHORTCUTS);
+    assert.equal(new Set(SHORTCUTS.map((s) => s.keys)).size, SHORTCUTS.length, 'keys are unique (React keys)');
   });
 });
