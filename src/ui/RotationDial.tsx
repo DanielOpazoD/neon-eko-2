@@ -20,13 +20,18 @@ function screenAngleDeg(rotationDeg: number): number {
 
 /** Radius (drawing units) of the hub around the value: a press there only focuses the dial. Inside the knob's inner edge (R − 7). */
 export const DIAL_HUB_R = 20;
+/** Radius of the knob (drawing units): a press on it always counts. */
+const KNOB_R = 7;
 
 /**
- * The rotation (°, whole) a press at (`x`, `y`) drawing units from the dial's centre (y down) points to, or null inside
- * the hub, where the angle of a tiny vector means nothing: a click on the value never flings the probe.
+ * The rotation (°, whole) a press at (`x`, `y`) drawing units from the dial's centre (y down) points to, with the probe
+ * at `rotationDeg`; or null in the hub or on the value («-135°» is about 42 units wide), where the angle of a tiny vector
+ * means nothing: a click on the value never flings the probe. The knob is checked first, so it can always be dragged.
  */
-export function dialRotationAt(x: number, y: number): number | null {
-  if (Math.hypot(x, y) < DIAL_HUB_R) return null;
+export function dialRotationAt(x: number, y: number, rotationDeg: number): number | null {
+  const a = (screenAngleDeg(rotationDeg) * Math.PI) / 180;
+  const onKnob = Math.hypot(x - R * Math.cos(a), y + R * Math.sin(a)) <= KNOB_R;
+  if (!onKnob && (Math.hypot(x, y) < DIAL_HUB_R || (Math.abs(x) <= 22 && y >= -10 && y <= 5))) return null;
   const ang = (Math.atan2(-y, x) * 180) / Math.PI;
   const rot = ((((135 - ang + 180) % 360) + 360) % 360) - 180;
   return Math.round(rot);
@@ -46,7 +51,7 @@ export function RotationDial() {
     const r = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - r.left) / r.width) * 88 - CX;
     const y = ((e.clientY - r.top) / r.height) * 88 - CY;
-    const rot = dialRotationAt(x, y);
+    const rot = dialRotationAt(x, y, useSimStore.getState().probe.rotationDeg);
     if (rot !== null) setProbe({ rotationDeg: rot });
   };
   return (
@@ -135,7 +140,7 @@ export function RotationDial() {
           x2={mx}
           y2={my}
         />
-        <circle className="dial-knob" cx={mx} cy={my} r={7} />
+        <circle className="dial-knob" cx={mx} cy={my} r={KNOB_R} />
         <text className="dial-val" x={CX} y={CY + 4} textAnchor="middle">
           {Math.round(rotation)}°
         </text>
