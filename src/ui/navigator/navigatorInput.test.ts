@@ -25,9 +25,15 @@ import {
   FAN_TIP_CM,
   fanTipStepPx,
   grabSlideTarget,
+  MARKER_DRAG_DEG_PER_PX,
+  markerDragStepPx,
+  markerDragUnit,
+  markerStepPx,
+  wheelDeltaPx,
+  wheelStepFraction,
 } from './navigatorInput';
 import type { HeartMeshes } from './navigatorHeart';
-import { buildProbe } from './navigatorProbe';
+import { buildProbe, MARKER_DOT_LOCAL } from './navigatorProbe';
 
 describe('grabbing the probe on the 3D navigator', () => {
   it('moves the probe by the hand travel over the skin, from where the probe was', () => {
@@ -394,6 +400,272 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
       assert.deepEqual([p.u, p.v, p.rotationDeg], [p0.u, p0.v, p0.rotationDeg]);
     } finally {
       detach();
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
+
+describe('dragging the probe marker on the 3D navigator', () => {
+  it('turns along the unit of the marker travel, rightward when the marker barely moves on screen', () => {
+    assert.deepEqual(markerDragUnit({ x: 0.3, y: -0.4 }), { x: 0.6, y: -0.8 });
+    assert.deepEqual(markerDragUnit({ x: 0.03, y: 0.02 }), { x: 1, y: 0 });
+    assert.deepEqual(markerDragUnit({ x: NaN, y: 0.3 }), { x: 1, y: 0 });
+    assert.equal(MARKER_DRAG_DEG_PER_PX, 0.5);
+  });
+
+  it('follows the dot in the overview, and the barrel front in the plane view, where the dot swings at the camera', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    const rig = createCameraRig(camera, () => thorax, () => {}, null);
+    const W = 400,
+      H = 400;
+    const px = (c: ProbeControl, local: { x: number; y: number; z: number }) => {
+      const pose = poseFromControl(thorax, c);
+      const q = pose.shaftOrientation;
+      const w = new THREE.Vector3(local.x, local.y, local.z)
+        .applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w))
+        .add(new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z));
+      const v = w.clone().project(camera);
+      return { x: ((v.x + 1) / 2) * W, y: ((1 - v.y) / 2) * H, dist: w.distanceTo(camera.position) };
+    };
+    try {
+      for (const id of ['plax', 'a4c', 'a3c', 'subcostal-ivc']) {
+        const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        const turned = manipulateProbe(c, { ...c, rotationDeg: c.rotationDeg + 5 });
+        useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+        // overview: the dot's own travel, which it really follows
+        rig.zoom.overview();
+        camera.updateMatrixWorld(true);
+        let step = markerDragStepPx(thorax, c, camera, W, H);
+        assert.deepEqual(step, markerStepPx(thorax, c, camera, W, H), `${id} overview`);
+        let a = px(c, MARKER_DOT_LOCAL),
+          b = px(turned, MARKER_DOT_LOCAL);
+        assert.ok((b.x - a.x) * step.x + (b.y - a.y) * step.y > 0, `${id} overview`);
+        // plane view: the dot only drifts in perspective; the front of the barrel slides sideways, and the drag follows it
+        rig.zoom.plane();
+        camera.updateMatrixWorld(true);
+        const dot = markerStepPx(thorax, c, camera, W, H);
+        step = markerDragStepPx(thorax, c, camera, W, H);
+        const unit = markerDragUnit(step);
+        assert.ok(Math.abs(unit.x) > 0.9, `${id} plane: ${JSON.stringify(unit)} (dot ${JSON.stringify(dot)})`);
+        assert.ok(Math.hypot(dot.x, dot.y) < 0.4 * Math.hypot(step.x, step.y), `${id} plane`);
+        const r = Math.hypot(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y);
+        const sides = [1, -1].map((k) => ({ x: 0, y: k * r, z: MARKER_DOT_LOCAL.z }));
+        const front = px(c, sides[0]!).dist < px(c, sides[1]!).dist ? sides[0]! : sides[1]!;
+        a = px(c, front);
+        b = px(turned, front);
+        assert.ok((b.x - a.x) * step.x + (b.y - a.y) * step.y > 0, `${id} plane: the front moves along the step`);
+      }
+    } finally {
+      rig.zoom.overview();
+    }
+  });
+
+  it('a press on the marker then 20 px along its travel turns the probe +10°, and against it -10°, in both framings', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    const rig = createCameraRig(camera, () => thorax, () => {}, null);
+    const { probe, marker } = buildProbe();
+    const fakeEl = () => {
+      const children: unknown[] = [];
+      return { children, style: {}, setAttribute: () => {}, append: (...c: unknown[]) => children.push(...c) };
+    };
+    const dom = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      setPointerCapture: () => {},
+    });
+    Object.assign(globalThis, { window: new EventTarget(), document: { createElement: fakeEl } });
+    const detach = attachNavigatorInput({
+      el: { appendChild: () => {}, removeChild: () => {} } as unknown as HTMLDivElement,
+      dom: dom as unknown as HTMLCanvasElement,
+      camera,
+      rig,
+      dragAction: { current: 'probe' },
+      marker,
+      probe,
+      heart: { meshByGroup: new Map(), lvSegmentsByGeom: new Map() } as unknown as HeartMeshes,
+      cutPlane: new THREE.Plane(),
+      body: () => ({ thorax, heartFrame: null, skin: null, skeleton: null, ghost: null }),
+    });
+    const at = (target: EventTarget, type: string, x: number, y: number) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type), {
+          clientX: x,
+          clientY: y,
+          isPrimary: true,
+          pointerId: 1,
+          button: 0,
+          shiftKey: false,
+          altKey: false,
+        }),
+      );
+    try {
+      for (const [id, framing] of [
+        ['a3c', 'overview'],
+        ['subcostal-ivc', 'overview'],
+        ['a4c', 'overview'],
+        ['a4c', 'plane'],
+        ['plax', 'plane'],
+        ['subcostal-ivc', 'plane'],
+      ] as const) {
+        const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+        rig.zoom[framing]();
+        camera.updateMatrixWorld(true);
+        const pose = poseFromControl(thorax, c);
+        probe.position.set(pose.position.x, pose.position.y, pose.position.z);
+        const q = pose.shaftOrientation;
+        probe.quaternion.set(q.x, q.y, q.z, q.w);
+        probe.updateMatrixWorld(true);
+        const dot = new THREE.Vector3(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y, MARKER_DOT_LOCAL.z)
+          .applyMatrix4(probe.matrixWorld)
+          .project(camera);
+        const px = ((dot.x + 1) / 2) * 400,
+          py = ((1 - dot.y) / 2) * 400;
+        const unit = markerDragUnit(markerDragStepPx(thorax, c, camera, 400, 400));
+        for (const k of [1, -1]) {
+          useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+          at(dom, 'pointerdown', px, py);
+          at(window, 'pointermove', px + k * 10 * unit.x, py + k * 10 * unit.y);
+          at(window, 'pointermove', px + k * 20 * unit.x, py + k * 20 * unit.y);
+          at(window, 'pointerup', px + k * 20 * unit.x, py + k * 20 * unit.y);
+          const turned = useSimStore.getState().probe.rotationDeg - c.rotationDeg;
+          assert.ok(Math.abs(turned - k * 10) < 0.5, `${id} ${framing} ${k > 0 ? 'along' : 'against'}: ${turned}°`);
+        }
+        if (framing === 'plane') {
+          // a plain 100 px drag to the right turns about 0.5°/px, the way the barrel front moves on screen
+          useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+          at(dom, 'pointerdown', px, py);
+          at(window, 'pointermove', px + 100, py);
+          at(window, 'pointerup', px + 100, py);
+          const turned = useSimStore.getState().probe.rotationDeg - c.rotationDeg;
+          assert.ok(Math.abs(turned) > 45 && Math.abs(turned) <= 50, `${id} plane, 100 px right: ${turned}°`);
+          assert.equal(Math.sign(turned), Math.sign(unit.x));
+        }
+      }
+    } finally {
+      rig.zoom.overview();
+      detach();
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
+
+describe('the wheel on the 3D navigator', () => {
+  it('a step per event on its own, proportional within a gesture, one step per 40 px at most', () => {
+    assert.equal(wheelStepFraction(100, 999), 1);
+    assert.equal(wheelStepFraction(4, 999), 1);
+    assert.equal(wheelStepFraction(-4, 999), -1);
+    assert.equal(wheelStepFraction(100, 40), 1);
+    assert.equal(wheelStepFraction(48, 40), 1);
+    assert.equal(wheelStepFraction(8, 16), 0.2);
+    assert.equal(wheelStepFraction(-8, 16), -0.2);
+    assert.equal(wheelStepFraction(0, 999), 0);
+  });
+
+  it('reads lines and pages as px, and Shift+wheel turned sideways by macOS as vertical', () => {
+    const ev = (deltaY: number, deltaX = 0, deltaMode = 0, shiftKey = false) => ({ deltaY, deltaX, deltaMode, shiftKey });
+    assert.equal(wheelDeltaPx(ev(3, 0, 1)), 48);
+    assert.equal(wheelDeltaPx(ev(-1, 0, 2)), -100);
+    assert.equal(wheelDeltaPx(ev(0, 6)), 0); // a sideways swipe
+    assert.equal(wheelDeltaPx(ev(1, 6)), 0); // …with a pixel of vertical jitter
+    assert.equal(wheelDeltaPx(ev(-0.5, 3)), 0);
+    assert.equal(wheelDeltaPx(ev(1, 0)), 1); // a 1 px vertical nudge still counts
+    assert.equal(wheelDeltaPx(ev(2, 6)), 2);
+    assert.equal(wheelDeltaPx(ev(0, 100, 0, true)), 100);
+    assert.equal(wheelDeltaPx(ev(-50, 100, 0, true)), -50); // Shift on Windows keeps the vertical delta
+  });
+
+  it('modelled devices: mouse notches keep 3° each, a trackpad swipe turns by its travel', () => {
+    // total degrees for a run of (deltaY, deltaMode, ms since the previous event); the first event is on its own
+    const total = (evs: { d: number; mode?: number; dt: number }[]) =>
+      evs.reduce(
+        (sum, e, i) =>
+          sum + 3 * wheelStepFraction(wheelDeltaPx({ deltaY: e.d, deltaX: 0, deltaMode: e.mode ?? 0, shiftKey: false }), i ? e.dt : 999),
+        0,
+      );
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+    const ten = (d: number, dt: number, mode = 0) => Array.from({ length: 10 }, () => ({ d, mode, dt }));
+    // today every one of these turned 3° per event: 30° for ten notches, 135° for the 45-event swipe
+    assert.ok(near(total(ten(100, 250)), 30)); // Windows mouse, slow
+    assert.ok(near(total(ten(100, 40)), 30)); // Windows mouse, fast
+    assert.ok(near(total(ten(3, 40, 1)), 30)); // Firefox, 3 lines a notch, fast
+    assert.ok(near(total(ten(4, 250)), 30)); // macOS mouse, slow small notches
+    const swipe = Array.from({ length: 45 }, (_, i) => ({ d: Math.max(1, Math.round(20 * Math.exp(-i / 18))), dt: 16 }));
+    assert.equal(swipe.reduce((s, e) => s + e.d, 0), 340);
+    const swiped = total(swipe);
+    assert.ok(swiped > 20 && swiped < 36, `a 340 px trackpad swipe turns ${swiped}° (135° before)`);
+  });
+
+  it('a sideways swipe leaves a preset glide alone; Shift+wheel as deltaX turns 10°; a pinch zooms by its travel', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const a4c = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'a4c')!, heart, thorax);
+    const plax = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'plax')!, heart, thorax);
+    const fakeEl = () => {
+      const children: unknown[] = [];
+      return { children, style: {}, setAttribute: () => {}, append: (...c: unknown[]) => children.push(...c) };
+    };
+    // a fresh handler each time, so its first wheel event is on its own
+    const attach = () => {
+      const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+      const rig = createCameraRig(camera, () => thorax, () => {}, null);
+      const dom = Object.assign(new EventTarget(), {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+        setPointerCapture: () => {},
+      });
+      const detach = attachNavigatorInput({
+        el: { appendChild: () => {}, removeChild: () => {} } as unknown as HTMLDivElement,
+        dom: dom as unknown as HTMLCanvasElement,
+        camera,
+        rig,
+        dragAction: { current: 'probe' },
+        marker: new THREE.Object3D(),
+        probe: new THREE.Object3D(),
+        heart: { meshByGroup: new Map(), lvSegmentsByGeom: new Map() } as unknown as HeartMeshes,
+        cutPlane: new THREE.Plane(),
+        body: () => ({ thorax, heartFrame: null, skin: null, skeleton: null, ghost: null }),
+      });
+      // each event 16 ms after the last on the input's own clock, so the gesture never depends on the test's speed
+      let clock = 10_000;
+      const wheel = (deltaY: number, deltaX = 0, mods: { shiftKey?: boolean; ctrlKey?: boolean } = {}) => {
+        const ev = Object.assign(new Event('wheel', { cancelable: true }), {
+          deltaY,
+          deltaX,
+          deltaMode: 0,
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          ...mods,
+        });
+        Object.defineProperty(ev, 'timeStamp', { value: (clock += 16) });
+        dom.dispatchEvent(ev);
+        return ev;
+      };
+      return { rig, wheel, detach };
+    };
+    Object.assign(globalThis, { window: new EventTarget(), document: { createElement: fakeEl } });
+    try {
+      let h = attach();
+      const anim = { from: { ...a4c }, to: plax, startMs: performance.now(), durationMs: 2000, viewId: 'plax' };
+      useSimStore.setState({ probe: { ...a4c }, presetAnim: anim, frozen: false });
+      const before = useSimStore.getState().probe;
+      // sideways, with or without a pixel of vertical jitter: the page still does not scroll or swipe back
+      for (const [dy, dx] of [[0, 6], [1, 6], [-1, 4]] as const) assert.equal(h.wheel(dy, dx).defaultPrevented, true);
+      assert.equal(useSimStore.getState().presetAnim, anim);
+      assert.equal(useSimStore.getState().probe, before);
+      assert.equal(h.wheel(0, 100, { shiftKey: true }).defaultPrevented, true);
+      assert.ok(Math.abs(useSimStore.getState().probe.rotationDeg - (a4c.rotationDeg + 10)) < 1e-9);
+      h.detach();
+      // ten 3 px pinch events: one full 10 % step, then 3/40 of one each (r 60 → 22 before)
+      h = attach();
+      const r0 = h.rig.orbit.r;
+      for (let i = 0; i < 10; i++) h.wheel(-3, 0, { ctrlKey: true });
+      const expected = r0 * 1.1 ** -(1 + 9 * (3 / 40));
+      assert.ok(Math.abs(h.rig.orbit.r - expected) < 1e-6, `r ${r0} → ${h.rig.orbit.r}`);
+      h.detach();
+    } finally {
       Reflect.deleteProperty(globalThis, 'window');
       Reflect.deleteProperty(globalThis, 'document');
     }
