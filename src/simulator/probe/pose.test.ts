@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { cross, dot, length, normalize, sub, v3 } from '@/core/vec3';
+import { qAngleBetween } from '@/core/quat';
+import { cross, dot, length, normalize, radToDeg, sub, v3 } from '@/core/vec3';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { createThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import { canonicalControl } from '@/simulator/windows/viewTargets';
 import {
   beamFrameFromPose,
   contactQuality,
   controlAimingAt,
   nudgedControl,
+  orientationAtSkin,
   poseFromControl,
   probeCompressionCm,
+  reheldDials,
+  stepProbe,
   type ProbeControl,
 } from './pose';
 
@@ -118,4 +125,74 @@ test('twisting a tilted probe turns around its current shaft while a subsequent 
   const untwist = frame(nudgedControl(fan, 0, 90));
   assert.ok(length(sub(fanned.forward, untwist.forward)) < 1e-10);
   assert.deepEqual(before.origin, untwist.origin);
+});
+
+describe('The tilt and rock limits hold the probe as held, not a drifted dial sum', () => {
+  const { heart, thorax: restThorax } = buildCaseModels(normalCase, REST_PATIENT);
+  // PLAX and PSAX-PM steer the sector; the PSAX-PM and A2C presets are gestures from the PLAX and A4C grips
+  const presets = ['plax', 'psax-pm', 'a4c', 'a2c'].map((id) => canonicalControl(getViewTarget(id), heart, restThorax));
+  const turn = (a: ProbeControl, b: ProbeControl) => radToDeg(qAngleBetween(orientationAtSkin(a), orientationAtSkin(b)));
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+
+  test('reading the dials again keeps the orientation, the rotation dial and the steering', () => {
+    const plain: ProbeControl = { u: 3, v: 0, rotationDeg: 40, tiltDeg: 25, rockDeg: -15, pressure: 0.6 };
+    const held = reheldDials(plain);
+    assert.ok(Math.abs(held.tiltDeg - 25) < 1e-9 && Math.abs(held.rockDeg + 15) < 1e-9);
+    for (const preset of presets) {
+      let c = preset;
+      for (let g = 0; g < 60; g++) {
+        const re = reheldDials(c);
+        assert.ok(turn(c, re) < 1e-4, `${turn(c, re)}°`);
+        assert.equal(re.rotationDeg, c.rotationDeg);
+        assert.deepEqual(re.grip?.steering, c.grip?.steering);
+        const key = (['rotationDeg', 'tiltDeg', 'rockDeg'] as const)[Math.floor(rnd() * 3)]!;
+        c = stepProbe(c, { [key]: (rnd() < 0.5 ? -1 : 1) * 3 * (1 + Math.floor(rnd() * 5)) });
+      }
+    }
+  });
+
+  test('every 3° press turns the probe at most ~3°, and a press is never stopped by a dial short of the real limit', () => {
+    for (const preset of presets) {
+      for (let run = 0; run < 40; run++) {
+        let c = preset;
+        for (let g = 0; g < 40; g++) {
+          const key = (['rotationDeg', 'tiltDeg', 'rockDeg'] as const)[Math.floor(rnd() * 3)]!;
+          const sign = rnd() < 0.5 ? -1 : 1;
+          for (let n = 1 + Math.floor(rnd() * 10); n > 0; n--) {
+            const next = stepProbe(c, { [key]: 3 * sign });
+            assert.ok(turn(c, next) < 3.15, `${key} ${turn(c, next).toFixed(2)}°`);
+            // a press toward a limit the probe is a degree or more inside always turns it
+            const limit = key === 'tiltDeg' ? 70 : key === 'rockDeg' ? 60 : 0;
+            if (limit && Math.abs(c[key] + 3 * sign) > limit && sign * reheldDials(c)[key] < limit - 1)
+              assert.ok(turn(c, next) > 0.99, `${key} ${c[key]} → ${next[key]}`);
+            c = next;
+          }
+        }
+      }
+    }
+  });
+
+  const plainAt = (tiltDeg: number, rockDeg: number): ProbeControl => ({ u: 3, v: 0, rotationDeg: 0, tiltDeg, rockDeg, pressure: 0.6 });
+  const rockQ = (deg: number) => ({ x: 0, y: Math.sin((deg * Math.PI) / 360), z: 0, w: Math.cos((deg * Math.PI) / 360) });
+  test('a dial that drifted to its limit still turns the probe, and the limits stand where they did', () => {
+    // a grip whose tilt dial reads 69 on a probe held square to the skin
+    const drifted: ProbeControl = { u: 3, v: 0, rotationDeg: 0, tiltDeg: 69, rockDeg: 0, pressure: 0.6,
+      grip: { rotationDeg: 0, tiltDeg: 69, rockDeg: 0, orientation: { x: 0, y: 0, z: 0, w: 1 } } };
+    let c = drifted;
+    for (let i = 0; i < 10; i++) c = stepProbe(c, { tiltDeg: 3 });
+    assert.ok(Math.abs(turn(drifted, c) - 30) < 1e-6, `${turn(drifted, c)}°`);
+    assert.ok(Math.abs(c.tiltDeg - 30) < 1e-6);
+    // a press the limit stops leaves the probe as it was, dials and grip included
+    const past: ProbeControl = { ...drifted, grip: { ...drifted.grip!, orientation: { x: Math.sin((75 * Math.PI) / 360), y: 0, z: 0, w: Math.cos((75 * Math.PI) / 360) } } };
+    assert.equal(stepProbe(past, { tiltDeg: 3 }), past);
+    // read again, a dial keeps the reading nearest its value: a rock dial at 170 on a probe rocked 200° reads 200, not -160
+    const over: ProbeControl = { ...plainAt(0, 170), grip: { rotationDeg: 0, tiltDeg: 0, rockDeg: 160, orientation: rockQ(190) } };
+    assert.ok(Math.abs(reheldDials(over).rockDeg - 200) < 1e-6, `${reheldDials(over).rockDeg}`);
+    // the dials of a probe that has not drifted stop at the limits as before
+    const plain: ProbeControl = { u: 3, v: 0, rotationDeg: 170, tiltDeg: 60, rockDeg: 55, pressure: 0.6 };
+    assert.equal(stepProbe(plain, { tiltDeg: 25 }).tiltDeg, 70);
+    assert.equal(stepProbe(plain, { rockDeg: 9 }).rockDeg, 60);
+    assert.equal(stepProbe(plain, { rotationDeg: 25 }).rotationDeg, -165);
+  });
 });

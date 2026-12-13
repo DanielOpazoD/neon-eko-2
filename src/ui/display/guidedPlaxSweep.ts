@@ -2,7 +2,7 @@ import { useSimStore } from '@/app/store';
 import { acquisitionSettingsKey, patientKey } from '@/simulator/core/acquisitionKeys';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import type { AutoPlaxResult, AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
-import { steerSectorInPlane } from '@/simulator/probe/pose';
+import { steerSectorInPlane, TILT_LIMIT_DEG } from '@/simulator/probe/pose';
 import { widerLvotCut, type LvotCut } from '@/simulator/measurements/lvotSweep';
 import { markAppViews, placeAppProbe } from './appProbe';
 
@@ -20,6 +20,8 @@ export async function acquireGuidedPlaxSweep(
   const initial = useSimStore.getState(), base = initial.probe;
   let survey = first.lvotSweep;
   if (!survey || survey.status === 'compared' || initial.patient.respiration === 'free-breathing') return [];
+  // the fan sets the tilt dial: one read again past its limit (`stepProbe`) has no plane 4° either side on the dial
+  if (Math.abs(base.tiltDeg) > TILT_LIMIT_DEG) return [];
 
   const settings = acquisitionSettingsKey(initial.settings), patient = patientKey(initial.patient);
   let expected = base;
@@ -50,6 +52,8 @@ export async function acquireGuidedPlaxSweep(
   if (survey.wider) peers.push(survey.wider);
   const sampleAt = async (tilt: number) => {
     if (!owned()) return false;
+    // a plane past the dial limit is not sampled: clamped, it was a smaller step than the fan says
+    if (Math.abs(tilt) > TILT_LIMIT_DEG) return true;
     emit('Comparando el TSVI en un plano vecino del barrido…');
     move(tilt);
     if (!(await acquire()) || !owned()) return false;

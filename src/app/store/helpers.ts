@@ -1,5 +1,5 @@
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
-import type { ProbeControl } from '@/simulator/probe/pose';
+import { ROCK_LIMIT_DEG, TILT_LIMIT_DEG, type ProbeControl } from '@/simulator/probe/pose';
 import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '@/simulator/renderer/types';
@@ -266,14 +266,20 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
   };
 }
 
-export function clampProbe(p: ProbeControl): ProbeControl {
+/**
+ * The probe within the app's limits. A tilt or rock equal to the probe `held` is left as it is: a dial read again from
+ * the probe (`stepProbe`) may stand past its limit, and clamping it on a slide would turn the image.
+ */
+export function clampProbe(p: ProbeControl, held?: ProbeControl): ProbeControl {
+  const dial = (k: 'tiltDeg' | 'rockDeg', lim: number) =>
+    held && p[k] === held[k] ? p[k] : Math.max(-lim, Math.min(lim, p[k]));
   return {
     ...(p.grip ? { grip: p.grip } : {}),
     u: Math.max(-14, Math.min(14, p.u)),
     v: Math.max(-12, Math.min(11, p.v)),
     rotationDeg: ((((p.rotationDeg + 180) % 360) + 360) % 360) - 180,
-    tiltDeg: Math.max(-70, Math.min(70, p.tiltDeg)),
-    rockDeg: Math.max(-60, Math.min(60, p.rockDeg)),
+    tiltDeg: dial('tiltDeg', TILT_LIMIT_DEG),
+    rockDeg: dial('rockDeg', ROCK_LIMIT_DEG),
     pressure: Math.max(0, Math.min(1, p.pressure)),
   };
 }
