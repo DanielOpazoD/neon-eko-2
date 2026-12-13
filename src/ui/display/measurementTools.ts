@@ -362,15 +362,18 @@ export function handleMeasurementToolClick(
   if (st.activeTool === 'velocity') {
     if (strip.kind !== 'spectral' || p.y < strip.y) return;
     const v = Math.abs(stripVelocityAtY(p.y, strip));
-    commit({
-      kind: 'velocity',
-      label: 'Velocidad',
-      value: v * velocityScale,
-      units: velocityUnits,
-      modality,
-      geometry: [p],
-      derived: { gradientMmHg: 4 * v * v },
-    });
+    commit(
+      {
+        kind: 'velocity',
+        label: 'Velocidad',
+        value: v * velocityScale,
+        units: velocityUnits,
+        modality,
+        geometry: [p],
+        derived: { gradientMmHg: 4 * v * v },
+      },
+      { stripPoints: [p] },
+    );
     return;
   }
   if (st.activeTool === 'time') {
@@ -679,19 +682,23 @@ export function finalizePendingMeasurement(
       : pend.points;
   if (st.activeTool === 'vti' && strip.kind === 'spectral' && vtiPts.length >= 2) {
     const { sorted, summary: s } = summarizeManualVti(vtiPts, strip, spec?.id === 'mitral-vti');
-    commitMulti(false, {
-      kind: 'vti',
-      label: 'VTI',
-      value: s.vtiCm,
-      units: 'cm',
-      modality,
-      geometry: sorted,
-      derived: {
-        vmaxMps: s.vmaxMps,
-        meanGradientMmHg: s.meanGradientMmHg,
-        peakGradientMmHg: s.peakGradientMmHg,
+    commitMulti(
+      false,
+      {
+        kind: 'vti',
+        label: 'VTI',
+        value: s.vtiCm,
+        units: 'cm',
+        modality,
+        geometry: sorted,
+        derived: {
+          vmaxMps: s.vmaxMps,
+          meanGradientMmHg: s.meanGradientMmHg,
+          peakGradientMmHg: s.peakGradientMmHg,
+        },
       },
-    });
+      { stripPoints: sorted },
+    );
     return true;
   }
 

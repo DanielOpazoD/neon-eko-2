@@ -3,6 +3,7 @@ import { modalityLabel } from '@/simulator/renderer/modality';
 import type { MeasurementSpec } from '@/simulator/measurements/protocol';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { inWindow, phaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
+import { DOPPLER_CAUSES } from './causes';
 
 /**
  * Technique evaluation (spec 16.6, 28): grades HOW a measurement was taken, independently of the
@@ -63,6 +64,8 @@ export interface MeasurementContext {
   trueLongAxisCm?: number;
   /** user assisted (auto-trace) */
   userAssisted?: boolean;
+  /** PW/TDI: a measured point (velocity click, VTI trace point) sits at the scale edge, where a pulsed spectrum wraps */
+  atNyquistEdge?: boolean;
 }
 
 /** Canonical clinical beam–flow angle thresholds (ASE): ≤20° green (≤6% cos θ error), 21–32° amber, >32° red. */
@@ -109,6 +112,8 @@ const BLOOD_STRUCTURES = new Set<number>([
 ]);
 
 const STRIP_TOOLS: readonly MeasurementSpec['tool'][] = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
+/** Strip tools whose value is the envelope's height, judged against the Nyquist edge of a PW/TDI strip. */
+const NYQUIST_EDGE_TOOLS = new Set<MeasurementSpec['tool']>(['velocity', 'vti', 'auto-vti']);
 
 /** Aortic CW jets, whose misalignment warning names the slide that aligns them. */
 const AORTIC_CW_IDS = new Set(['av-vmax', 'av-vti', 'ar-vmax']);
@@ -391,6 +396,14 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         );
     }
   }
+
+  // a pulsed spectrum wraps at Nyquist and never clips: a peak measured at the scale edge may be cut by aliasing
+  if (ctx.atNyquistEdge && (ctx.modality === 'pw' || ctx.modality === 'tdi') && NYQUIST_EDGE_TOOLS.has(spec.tool))
+    add(
+      'aliasing',
+      'warn',
+      `Pico en el límite de Nyquist (aliasing). ${ctx.modality === 'tdi' ? 'Sube la escala o desplaza la línea de base.' : DOPPLER_CAUSES.aliasing!.remedy}`,
+    );
 
   // the chamber cut by the depth of the sector (Simpson, decision 180)
   if (spec.tool === 'simpson' && ctx.cutByDepth) {

@@ -100,6 +100,26 @@ export interface CaptureExtras {
   userAssisted?: boolean;
   /** Phase the measurement stands for, when not the frozen frame's: the column of an M-mode caliper. */
   phase?: number;
+  /** Points the learner placed on a spectral strip (velocity click, manual VTI trace), judged against its Nyquist edge. */
+  stripPoints?: { x: number; y: number }[];
+}
+
+/** Share of the velocity span (4 of 256 bins, the band the aliasing detector reads) counted as the scale edge. */
+const NYQUIST_EDGE_FRACTION = 0.015;
+
+/**
+ * Whether a point placed on a pulsed (PW/TDI) strip sits at its top or bottom scale edge, where the spectrum wraps: the
+ * peak there may be cut by aliasing. Points near zero velocity (a baseline moved to the edge) do not count.
+ */
+export function atNyquistEdge(strip: SimOutput['strip'], pts: readonly { x: number; y: number }[]): boolean {
+  if (strip.kind !== 'spectral' || !strip.aliasing || !(strip.height > 0)) return false;
+  const span = strip.topValue - strip.bottomValue;
+  if (!(span > 0)) return false;
+  const tol = NYQUIST_EDGE_FRACTION * span;
+  return pts.some((p) => {
+    const v = strip.topValue - ((p.y - strip.y) / strip.height) * span;
+    return Math.abs(v) > 0.1 * span && (strip.topValue - v <= tol || v - strip.bottomValue <= tol);
+  });
 }
 
 /** Technique evaluation for a measurement taken on `hud`; null when the measurement has no protocol id. */
@@ -162,6 +182,7 @@ export function evaluateCapture(
       );
   }
   if (extras.contour) ctx.segmentStructures = contourStructures(hud, extras.contour);
+  if (extras.stripPoints) ctx.atNyquistEdge = atNyquistEdge(hud.strip, extras.stripPoints);
   if (spec.tool === 'simpson' && spec.placement)
     ctx.cutByDepth = cutBySectorDepth(hud, spec.placement.structures);
   if (extras.longAxisCm !== undefined) ctx.longAxisCm = extras.longAxisCm;
