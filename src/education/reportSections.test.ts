@@ -562,4 +562,41 @@ describe('report headline and conclusion', () => {
     // the checklist keeps its criterion as a teaching aid
     assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
   });
+
+  it('quotes the deciding value of PH, LV dilation and diastole only when the learner’s own value is abnormal', () => {
+    const male = { sex: 'male' as const, ageYears: 66 };
+    const ph = 'Hallazgos ecográficos sugestivos de hipertensión pulmonar';
+    // without the cava there is no PSVD: the peak TR velocity, flagged above 2,8
+    const tr = (v: number) => meas('tr-vmax', v, { modality: 'cw' });
+    assert.equal(conclusionLine('ph-probable', [], [tr(3.5)], male), `${ph} (IT 3,50 m/s)`);
+    assert.equal(conclusionLine('ph-probable', [], [tr(2.5)], male), ph);
+    const rvsp = [derivedRow('rvsp', 'PSVD estimada (PAD 8 mmHg)', '51 mmHg')];
+    assert.equal(conclusionLine('ph-probable', rvsp, [tr(3.5)], male), `${ph} (PSVD 51 mmHg)`);
+    // a normal PSVD is not quoted: the TR velocity when it is high, else nothing
+    const rvspNormal = [derivedRow('rvsp', 'PSVD estimada (PAD 3 mmHg)', '30 mmHg')];
+    assert.equal(conclusionLine('ph-probable', rvspNormal, [tr(3.5)], male), `${ph} (IT 3,50 m/s)`);
+    assert.equal(conclusionLine('ph-probable', rvspNormal, [], male), ph);
+    assert.equal(
+      conclusionLine('lv-dilated', [], [meas('lv-edd', 6.2, { sourceViewId: 'plax' })], male),
+      'Ventrículo izquierdo dilatado (DTDVI 6,2 cm)',
+    );
+    assert.equal(conclusionLine('lv-dilated', [], [meas('lv-edd', 5.0, { sourceViewId: 'plax' })], male), 'Ventrículo izquierdo dilatado');
+    const ep = (site: 'septal' | 'lateral', v: number) => meas(`e-prime-${site}`, v, { modality: 'tdi' });
+    assert.equal(conclusionLine('diastolic-dysfunction', [], [ep('septal', 4), ep('lateral', 5)], male), 'Disfunción diastólica (e′ septal 4 cm/s)');
+    assert.equal(conclusionLine('diastolic-dysfunction', [], [ep('septal', 8), ep('lateral', 6)], male), 'Disfunción diastólica (e′ lateral 6 cm/s)');
+    assert.equal(conclusionLine('diastolic-dysfunction', [], [ep('septal', 9), ep('lateral', 12)], male), 'Disfunción diastólica');
+    // the filling pressure: the first positive criterion, never a normal E/e′ (the severe AS reads E/e′ 10,4)
+    const lap = 'Presión de llenado izquierda elevada';
+    const avg = (v: string) => ({ ...derivedRow('e-eprime', 'E/e′ promedio', v), num: Number(v) });
+    const lavi = derivedRow('la-volume-index', 'Índice de volumen de la AI', '41 mL/m²');
+    assert.equal(conclusionLine('filling-pressure-elevated', [avg('10.4'), lavi], [tr(3.12)], male), `${lap} (IT 3,12 m/s)`);
+    assert.equal(conclusionLine('filling-pressure-elevated', [avg('21.1'), lavi], [tr(3.12)], male), `${lap} (E/e′ 21,1)`);
+    assert.equal(conclusionLine('filling-pressure-elevated', [avg('10.4'), lavi], [tr(2.5)], male), `${lap} (IVAI 41 mL/m²)`);
+    // a single site against its own limit: septal > 15
+    const septal = (v: string) => derivedRow('e-eprime', 'E/e′ septal', v);
+    assert.equal(conclusionLine('filling-pressure-elevated', [septal('16.0')], [], male), `${lap} (E/e′ 16,0)`);
+    assert.equal(conclusionLine('filling-pressure-elevated', [septal('14.5')], [], male), lap);
+    const laviNormal = derivedRow('la-volume-index', 'Índice de volumen de la AI', '28 mL/m²');
+    assert.equal(conclusionLine('filling-pressure-elevated', [avg('10.4'), laviNormal], [tr(2.5)], male), lap);
+  });
 });

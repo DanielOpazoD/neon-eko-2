@@ -3,6 +3,28 @@ import { pulmonaryHypertensionEvidence } from '@/clinical/guidelines/pulmonaryHy
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { gradeMitralRegurgitation, wallThickened } from '@/clinical/guidelines/valveGrading';
 
+/**
+ * The model's LA size is a valid filling-pressure criterion: AF and a significant (moderate or worse) mitral
+ * regurgitation enlarge the LA independently of filling pressure; a mild jet does not, and excluding it took LAVI from
+ * the HCM case.
+ */
+export function modelLaSizeReliable(t: StructuredEchoTruth): boolean {
+  return (
+    t.rhythm !== 'atrial-fibrillation' &&
+    (!t.regurgitation.mr || ['none', 'mild'].includes(gradeMitralRegurgitation(t.regurgitation.mr)))
+  );
+}
+
+/** The model's myocardial disease that implies diastolic dysfunction whatever the markers: the first reason, or null. */
+export function modelMyocardialDisease(
+  t: StructuredEchoTruth,
+): 'FEVI < 50 %' | 'alteración segmentaria' | 'paredes engrosadas' | null {
+  if (t.lv.efPct < 50) return 'FEVI < 50 %';
+  if (t.wallMotion.abnormalSegments.length > 0) return 'alteración segmentaria';
+  if (t.lv.ivsdCm >= 1.5 || wallThickened(t.lv.ivsdCm, t.lv.lvpwdCm, t.sex)) return 'paredes engrosadas';
+  return null;
+}
+
 /** Nominal synthetic truth, not measurements acquired and averaged by the learner. */
 export function modelDiastolicAssessment(t: StructuredEchoTruth) {
   return assessDiastolic({
@@ -13,22 +35,13 @@ export function modelDiastolicAssessment(t: StructuredEchoTruth) {
     septalEPrimeCmps: t.mitral.ePrimeSeptalCmps,
     lateralEPrimeCmps: t.mitral.ePrimeLateralCmps,
     laviMlM2: t.la.volumeIndexMlM2,
-    // AF and a significant (moderate or worse) mitral regurgitation enlarge the LA independently of filling pressure; a
-    // mild jet does not, and excluding it took LAVI from the HCM case
-    laSizeReliable:
-      t.rhythm !== 'atrial-fibrillation' &&
-      (!t.regurgitation.mr ||
-        ['none', 'mild'].includes(gradeMitralRegurgitation(t.regurgitation.mr))),
+    laSizeReliable: modelLaSizeReliable(t),
     trMps: t.rightHeart.trVmaxMps,
     paspMmHg: t.rightHeart.rvspMmHg,
     decelerationTimeMs: t.mitral.decelerationTimeMs,
     pulmonaryVeinSd: t.pulmonaryVein.sdRatio,
     bmiKgM2: t.bmiKgM2,
-    myocardialDisease:
-      t.lv.efPct < 50 ||
-      t.wallMotion.abnormalSegments.length > 0 ||
-      t.lv.ivsdCm >= 1.5 ||
-      wallThickened(t.lv.ivsdCm, t.lv.lvpwdCm, t.sex),
+    myocardialDisease: modelMyocardialDisease(t) !== null,
     mitralStenosis: t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350,
   });
 }
