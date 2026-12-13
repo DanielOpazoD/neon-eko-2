@@ -46,9 +46,12 @@ import { gateInSamAcceleration, insideLvot, lvotSectionAt, ventricularBlood } fr
 import { receivedVelocityRange } from './autoScale';
 import { CwSite } from './outflowQuality';
 
-// Relative powers calibrated against the displayed LVOT PW strips in EchoXFlow (step 4).
+// Relative powers calibrated against the displayed LVOT PW strips in EchoXFlow (step 4). The diffuse haze is gated by
+// the geometric LVOT section (the grading test), not the segmentation label: the label flips under the fixed gate as
+// the heart moves, which switched a +12 dB band on mid-ejection and off in early diastole. Being on all beat now, the
+// power is 0.002 (was 0.01 for ~37 % of the beat), which keeps the strip's beat-mean grey (log display).
 const LVOT_PERIPHERAL_POWER_FRACTION = 0.08;
-const LVOT_DIFFUSE_DISPLAY_POWER = 0.01;
+const LVOT_DIFFUSE_DISPLAY_POWER = 0.002;
 
 /**
  * Echo power of the myocardium in the TDI sample volume, against the blood weight (1) of the PW and CW paths: 30 dB,
@@ -327,7 +330,8 @@ export function sampleSpectralColumn(
     const cwDepthBalance = isCw ? 1 / Math.max(0.45, focusingGain(r, focusCm)) : 1;
     const power = received(r) ** 2 * beamWeight * cwDepthBalance;
     if (power <= 0) return cls;
-    const pwLvot = inp.modality === 'pw' && tissueSample.structure === Structure.Lvot;
+    const pwLvot = inp.modality === 'pw' && ventricularBlood(tissueSample.structure) &&
+      insideLvot(lvotSectionAt(ctx.flow, hp, { x: hx, y: hy, z: hz }), ctx.flow.lvotObstruction?.dynamic);
     if (pwLvot) lvotReturnPower += power;
     sampleFlow(ctx.flow, ctx.tables, hp, phase, hx, hy, hz, flowSample, tissueSample.structure, diastole);
     if (!flowSample.present) {
