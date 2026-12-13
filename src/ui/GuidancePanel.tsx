@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useHudStore, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import { apexForeshortened, getViewTarget } from '@/simulator/windows/viewDefinitions';
-import { explainAnalysis, subcostalPostureHint } from '@/education/causes';
+import { explainAnalysis, landmarkName, subcostalPostureHint } from '@/education/causes';
 import { openedTaskLine, type Task } from '@/education/curriculum';
 import { studyLossNotice } from './caseCatalogHelpers';
 import { ReferenceEchoLightbox } from './ReferenceEchoLightbox';
@@ -195,8 +195,8 @@ export function GuidancePanel() {
               ))}
             </div>
             <div className="small">
-              Visibles: {v.visibleLandmarks.length ? v.visibleLandmarks.join(', ') : '—'}
-              {v.missingLandmarks.length ? ` · faltan: ${v.missingLandmarks.join(', ')}` : ''}
+              Visibles: {v.visibleLandmarks.length ? v.visibleLandmarks.map((id) => landmarkName(v, id)).join(', ') : '—'}
+              {v.missingLandmarks.length ? ` · faltan: ${v.missingLandmarks.map((id) => landmarkName(v, id)).join(', ')}` : ''}
             </div>
           </details>
           {causes.length > 0 && (
