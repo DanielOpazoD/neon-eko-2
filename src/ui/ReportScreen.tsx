@@ -38,6 +38,9 @@ const DOMAINS: { id: FindingDomain; label: string }[] = [
   { id: 'rhythm-diastole', label: 'Ritmo y diástole' },
 ];
 
+/** The page's own title, restored after a print renamed it for the PDF (kept once, so a missed afterprint cannot stick). */
+let appTitle: string | null = null;
+
 function FinishExam({ onFinish }: { onFinish: () => void }) {
   const [asking, setAsking] = useState(false);
   const blankImpression = useSimStore((s) => s.impressionSelection.length === 0);
@@ -100,12 +103,21 @@ export function ReportScreen() {
   const [copied, setCopied] = useState<string | null>(null);
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
-  // the case a confirm waits on before clearing the study: s.caseId restarts, the next case moves on
-  const [pendingCaseId, setPendingCaseId] = useState<string | null>(null);
+  // what a confirm waits on before clearing the study; the case is resolved on «Sí», and a case or mode change drops it
+  const [pending, setPending] = useState<'restart' | 'next' | null>(null);
+  const restartBtn = useRef<HTMLButtonElement>(null);
+  const nextBtn = useRef<HTMLButtonElement>(null);
+  const refocus = useRef<'restart' | 'next' | null>(null);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => window.clearTimeout(copyTimer.current ?? undefined), []);
   const cases = useMemo(() => listCases(), []);
   const nextCase = useMemo(() => nextCatalogCase(cases, s.caseId), [cases, s.caseId]);
+  useEffect(() => setPending(null), [s.caseId, s.mode]);
+  useEffect(() => {
+    if (pending || !refocus.current) return;
+    (refocus.current === 'next' ? nextBtn : restartBtn).current?.focus();
+    refocus.current = null;
+  }, [pending]);
   const reviewMeasurement = reviewId
     ? s.measurements.find((m) => m.id === reviewId && Boolean(m.evidence))
     : undefined;
@@ -131,8 +143,12 @@ export function ReportScreen() {
     captures: s.captures.length,
     wallMotion: s.wallMotionReadings.length,
   });
+  const cancelPending = () => {
+    refocus.current = pending;
+    setPending(null);
+  };
   const load = (caseId: string) => {
-    setPendingCaseId(null);
+    setPending(null);
     s.loadCase(caseId);
     s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
   };
@@ -184,11 +200,11 @@ export function ReportScreen() {
 
   // the browser names the saved PDF after the page title: the case (anonymous in the exam) and the local date
   const printReport = () => {
-    const prev = document.title;
+    appTitle ??= document.title;
     const d = new Date();
     const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     document.title = `Informe ETT · ${revealed ? caseDef.title : EXAM_CASE_NAME} · ${ymd}`;
-    window.addEventListener('afterprint', () => { document.title = prev; }, { once: true });
+    window.addEventListener('afterprint', () => { document.title = appTitle ?? document.title; }, { once: true });
     window.print();
   };
 
@@ -593,21 +609,33 @@ export function ReportScreen() {
           )
         ) : (
           <>
-            {pendingCaseId ? (
+            {pending ? (
               <div
                 className="cr-restart-confirm"
                 role="alertdialog"
-                aria-label={pendingCaseId === s.caseId ? 'Confirmar reinicio' : 'Confirmar cambio de caso'}
+                aria-label={pending === 'restart' ? 'Confirmar reinicio' : 'Confirmar cambio de caso'}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') cancelPending();
+                }}
               >
                 <span className="small">
-                  {pendingCaseId === s.caseId
+                  {pending === 'restart'
                     ? '¿Borrar estudio actual y reiniciar este caso?'
-                    : `¿Pasar a «${nextCase?.title ?? ''}»? ${loss ?? ''}`}
+                    : `¿Cambiar a «${nextCase?.title ?? ''}»? ${loss ?? ''}`}
                 </span>
-                <button type="button" className="btn-primary-soft" onClick={() => load(pendingCaseId)}>
-                  {pendingCaseId === s.caseId ? 'Sí, reiniciar' : 'Sí, cambiar'}
+                <button
+                  type="button"
+                  className="btn-primary-soft"
+                  onClick={(e) => {
+                    // the second click of a double click on the opener lands here: it is not a confirmation
+                    if (e.detail > 1) return;
+                    const target = pending === 'restart' ? s.caseId : nextCase?.id;
+                    if (target) load(target);
+                  }}
+                >
+                  {pending === 'restart' ? 'Sí, reiniciar' : 'Sí, cambiar'}
                 </button>
-                <button type="button" className="ghost" onClick={() => setPendingCaseId(null)} autoFocus>
+                <button type="button" className="ghost" onClick={cancelPending} autoFocus>
                   Cancelar
                 </button>
               </div>
@@ -616,7 +644,8 @@ export function ReportScreen() {
                 <button
                   type="button"
                   className="ghost"
-                  onClick={() => (loss ? setPendingCaseId(s.caseId) : load(s.caseId))}
+                  ref={restartBtn}
+                  onClick={() => (loss ? setPending('restart') : load(s.caseId))}
                 >
                   Reiniciar caso
                 </button>
@@ -624,8 +653,9 @@ export function ReportScreen() {
                   <button
                     type="button"
                     className="btn-primary-soft"
+                    ref={nextBtn}
                     // a corrected study is graded and logged, so moving on stays one click; an uncorrected one asks
-                    onClick={() => (loss && !corrected ? setPendingCaseId(nextCase.id) : load(nextCase.id))}
+                    onClick={() => (loss && !corrected ? setPending('next') : load(nextCase.id))}
                   >
                     Siguiente caso: {nextCase.title} →
                   </button>
