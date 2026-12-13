@@ -291,7 +291,7 @@ export function App() {
           >
             <button
               className="rail-collapse"
-              onClick={() => useSimStore.getState().setUi({ railMini: !ui.railMini })}
+              onClick={() => useSimStore.getState().setUi({ railMini: !ui.railMini, railChoice: !ui.railMini })}
               aria-expanded={!ui.railMini}
               aria-label={
                 ui.railMini ? 'Expandir panel de navegación' : 'Colapsar panel de navegación'

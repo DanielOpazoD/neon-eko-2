@@ -96,6 +96,8 @@ export interface UiPrefs {
   showHud: boolean;
   /** Left navigation rail collapsed to the mini strip (score + expander). */
   railMini: boolean;
+  /** The user's own collapse choice, the only rail state saved; absent, the rail follows the width at load. */
+  railChoice?: boolean;
   /** Clean-interface mode: the whole left rail hides so only the image and console remain. */
   minimal: boolean;
   /** Room mode (decision 205): the chrome dims and only the image keeps its light, as in a dark echo room. */

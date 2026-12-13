@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePrefs, pickPrefs, PERSISTED_PREF_KEYS } from './prefs';
+import { initialRailMini, parsePrefs, pickPrefs, PERSISTED_PREF_KEYS } from './prefs';
 import {
   START_PROBE,
   flowAngleBadgeOn,
@@ -58,6 +58,25 @@ describe('UI preferences schema (prefs.ts)', () => {
     assert.deepEqual(Object.keys(picked).sort(), [...PERSISTED_PREF_KEYS].sort());
     assert.equal(ui.devMode, false);
     assert.equal(ui.tutorialDone, true);
+  });
+
+  it('saves the rail only as the user\'s choice: a rail folded by the 1001–1040 px default opens again on a wide screen', () => {
+    const ui = useSimStore.getState().ui;
+    const roundTrip = (u: typeof ui) => parsePrefs(JSON.parse(JSON.stringify(pickPrefs(u))));
+    // first visit at 1024 px: folded by default; any other preference write must not turn that into a choice
+    const atTablet = roundTrip({ ...ui, railMini: initialRailMini({}, true), railChoice: undefined, showEcg: false });
+    assert.equal('railChoice' in atTablet, false);
+    assert.equal(initialRailMini(atTablet, false), false, 'reloaded at 1440 px the rail is open');
+    assert.equal(initialRailMini(atTablet, true), true);
+    // a choice the user made wins at every width
+    const folded = roundTrip({ ...ui, railMini: true, railChoice: true });
+    assert.equal(initialRailMini(folded, false), true);
+    const opened = roundTrip({ ...ui, railMini: false, railChoice: false });
+    assert.equal(initialRailMini(opened, true), false);
+    // the old always-saved key: true was always the user folding it (its default was open), false stays automatic
+    assert.equal(parsePrefs({ railMini: true }).railChoice, true);
+    assert.equal(parsePrefs({ railMini: false }).railChoice, undefined);
+    assert.equal('railMini' in parsePrefs({ railMini: true }), false);
   });
 
   it('disabling devMode automatically closes devPanel, showPhysics, reviewMode and dev console tabs', () => {

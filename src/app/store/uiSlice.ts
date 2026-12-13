@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { examClosed } from '../modePolicy';
+import { initialRailMini } from '../prefs';
 import { loadPrefs, savePrefs } from './helpers';
 import type { SimSliceCreator, UiSlice } from './types';
 
@@ -108,10 +109,7 @@ function devModeQueryParam(): boolean {
   }
 }
 
-/**
- * Between 1001 and 1040 px the image sits beside the console only with the navigation rail collapsed (a full rail
- * leaves it a 512-px strip), so there the rail starts collapsed. A saved choice wins: this is only the default.
- */
+/** Whether the window is 1001–1040 px wide, where the rail starts collapsed unless the user chose (initialRailMini). */
 function narrowSideBySide(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
   return window.matchMedia('(min-width: 1001px) and (max-width: 1040px)').matches;
@@ -153,11 +151,11 @@ export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
       showEcg: true,
       tutorialDone: true,
       showHud: true,
-      railMini: narrowSideBySide(),
       minimal: false,
       roomMode: false,
       screen: 'simulator',
       ...persisted,
+      railMini: initialRailMini(persisted, narrowSideBySide()),
       devMode: initialDevMode,
       devPanel: initialDevMode ? (persisted.devPanel ?? false) : false,
       showPhysics: initialDevMode ? (persisted.showPhysics ?? false) : false,
