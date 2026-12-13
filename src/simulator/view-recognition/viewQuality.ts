@@ -276,6 +276,9 @@ export interface ViewAnalysis {
  */
 const SHADOW_OBSTACLE = new Uint8Array(256);
 for (const t of [Tissue.Bone, Tissue.Cartilage, Tissue.Lung, Tissue.Calcium, Tissue.Spine]) SHADOW_OBSTACLE[t] = 1;
+/** A vessel landmark is seen by this many lit lumen samples (stride 3) within this reach of its centre in the slice. */
+const VESSEL_REACH_CM = 3;
+const VESSEL_MIN_SAMPLES = 10;
 /** Below this share of obstacle-backed shadow the shadow is diffuse (pure diffuse 0.01-0.07, the A3C lung edge 0.23+). */
 const DIFFUSE_SHADOW_SHARE = 0.15;
 
@@ -506,6 +509,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     return { landmark, x: landmark.rCm * Math.sin(landmark.thetaRad),
       y: landmark.rCm * Math.cos(landmark.thetaRad), samples: 0 };
   }) : [];
+  // A vessel landmark is the centre of a lumen: its one sample sits near the shadow line behind 5-7 cm of liver (subcostal
+  // IVC) or beside the limb the image draws (the arch's descending limb, in lung at the SSN preset). Its lit lumen near
+  // it shows it as the image does; the elevation test still gates it.
+  const vesselLandmarks = (['ivc', 'arch-descending-junction'] as const).flatMap((id) => {
+    const landmark = lmTests.get(id);
+    return landmark?.inSector ? [{ id, landmark, x: landmark.rCm * Math.sin(landmark.thetaRad),
+      y: landmark.rCm * Math.cos(landmark.thetaRad), samples: 0 }] : [];
+  });
   for (let i = 0; i < n; i += 3) {
     const t = frame.tissue[i];
     const st = frame.structure[i] ?? 0;
@@ -534,6 +545,12 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         const da = (al!.x - x) ** 2 + (al!.y - y) ** 2;
         const dp = (pm!.x - x) ** 2 + (pm!.y - y) ** 2;
         (da < dp ? al! : pm!).samples++;
+      } else if (vesselLandmarks.length && (st === Structure.Ivc || st === Structure.AorticArch || st === Structure.DescendingAorta)) {
+        const theta = frame.spec.sectorRad * ((Math.floor(i / samples) + 0.5) / lines - 0.5);
+        const x = r * Math.sin(theta);
+        const y = r * Math.cos(theta);
+        for (const v of vesselLandmarks)
+          if ((v.id === 'ivc') === (st === Structure.Ivc) && (v.x - x) ** 2 + (v.y - y) ** 2 < VESSEL_REACH_CM ** 2) v.samples++;
       }
       const li = (i - si) / samples;
       if (t === Tissue.Myocardium && !shadow && li >= readFrom && li < readTo) litMyocardium++;
@@ -560,6 +577,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   for (const head of papillaryHeads) {
     if (head.samples >= 3) head.landmark.visible = true;
   }
+  for (const v of vesselLandmarks)
+    if (v.samples >= VESSEL_MIN_SAMPLES && v.landmark.planeDistCm < landmarkReachCm(lmTorso.get(v.id)!.radius))
+      v.landmark.visible = true;
   // An apical section can image the closing leaflets away from the annular centre.
   // Their presence supports a right-heart view and distinguishes it from A2C.
   const tricuspid = lmTests.get('tv');

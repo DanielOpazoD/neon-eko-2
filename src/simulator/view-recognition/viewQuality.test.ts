@@ -686,6 +686,43 @@ describe('Missing-landmarks hint', () => {
   });
 });
 
+describe('Vessel landmarks', () => {
+  it('sees the descending aorta and the cava by their lit lumen at their presets, and loses them 10° off the plane', () => {
+    // one sample at the landmark centre fell in lung beside the arch's descending limb (the arch preset said «Faltan
+    // referencias: Aorta descendente proximal» in 10/10 cases, 83-84) and near the shadow line behind the liver (the
+    // plethoric cava of tamponade, the case's key sign, read as missing)
+    const missing = (caseId: string, viewId: string, tilts: number[]) => {
+      const input = baseInput({ quality: 'low', patient: REST_PATIENT });
+      const patient = viewId.startsWith('subcostal') ? { ...REST_PATIENT, position: 'subcostal-supine' as const } : REST_PATIENT;
+      const core = new SimulatorCore(loadCaseById(caseId), { ...input, patient });
+      try {
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.ok(res?.kind === 'canonicalControl');
+        return tilts.map((tilt) => {
+          const probe = tilt ? nudgedControl(res.control, tilt, 0) : res.control;
+          core.setInput({ ...input, patient, settings: { ...input.settings, depthCm: 16 }, probe, hintViewId: viewId });
+          for (let i = 0; i < 12; i++) core.step(1 / 30);
+          const a = core.lastView!;
+          assert.equal(a.bestViewId, viewId, `${caseId} ${viewId} ${tilt}`);
+          return [...a.missingLandmarks.filter((l) => l === 'ivc' || l === 'arch-descending-junction'),
+            ...a.hints.filter((h) => h.startsWith('Faltan referencias'))];
+        });
+      } finally {
+        core.dispose();
+      }
+    };
+    for (const caseId of CASE_INPUTS.map((c) => c.id)) {
+      const [atPreset] = missing(caseId, 'suprasternal-arch', [0]);
+      assert.deepEqual(atPreset, [], caseId);
+    }
+    assert.deepEqual(missing('pericardial-effusion-tamponade', 'subcostal-ivc', [0]), [[]]);
+    for (const [caseId, viewId, id] of [['normal-excellent-window', 'suprasternal-arch', 'arch-descending-junction'],
+      ['pericardial-effusion-tamponade', 'subcostal-ivc', 'ivc']] as const)
+      for (const off of missing(caseId, viewId, [-10, 10])) assert.ok(off.includes(id), `${caseId} ${viewId}: ${off.join(' | ')}`);
+  });
+});
+
 describe('Target-aware pose hints (guided mode)', () => {
   const isMove = (h: string) => /^(Rota|Abanica|Rockea|Desliza)/.test(h);
   it('leads toward the target view while the image still reads as the start view, and stays silent from another window', () => {
