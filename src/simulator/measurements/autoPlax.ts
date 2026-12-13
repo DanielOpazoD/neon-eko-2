@@ -922,6 +922,9 @@ function readPlaxAorticRoot(
   const stepCm = 0.02;
   let widest: CmSegment | null = null;
   let best: CmSegment | null = null;
+  // ASE reads the root leading edge to leading edge: the anterior wall is included,
+  // while selection and clipping stay on the inner chord.
+  let leading: CmSegment | null = null;
   let clipped = false;
   // Scan through the sinus bulge between aortic annulus and sinotubular junction
   const lo = tMin + 0.25;
@@ -968,12 +971,13 @@ function readPlaxAorticRoot(
     if (!best || len > best.lengthCm + 1e-8 || (Math.abs(len - best.lengthCm) <= 1e-8 && clipped && !cut)) {
       clipped = cut;
       best = segFromRay(ox, oy, pAo.px, pAo.py, trimmed.s0, trimmed.s1);
+      leading = segFromRay(ox, oy, pAo.px, pAo.py, run.s0, trimmed.s1);
     }
   }
   if (!best || !widest) return { segment: null, clipped };
   const side = best.a.x + best.b.x >= 0 ? 1 : -1;
   if (rootContinuesAtSectorEdge(g, best, widest)) return { segment: null, clipped: true, side };
-  if (!clipped) return { segment: best, clipped: false };
+  if (!clipped) return { segment: leading ?? best, clipped: false };
   const half = g.sectorRad / 2;
   const theta = (point: CmPoint) => Math.atan2(side * point.x, point.y);
   const lateral = Math.max(theta(best.a), theta(best.b)) >= half - 3 * g.dth;
