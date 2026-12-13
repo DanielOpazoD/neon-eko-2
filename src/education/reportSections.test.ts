@@ -350,7 +350,16 @@ describe('derived values against their cut-offs', () => {
       assert.ok(line, id);
       return line.flag ? [[id, line.value, line.range, line.flag]] : [];
     });
-    assert.deepEqual(flagged, [['pulmonary-hypertension-rv', '1,24', '≤ 1', 'alto']]);
+    assert.deepEqual(flagged, [['pulmonary-hypertension-rv', '1,24', '≤ 1,0', 'alto']]);
+    // an LV caliper on the end-systolic frame (phase invalid) read normal 3.58/3.30, MS 3.78/3.15 and HOCM 3.33/3.15,
+    // all above 1.0: an invalid caliper forms no ratio, on either side
+    const invalid = { technique: { score: 0.4, findings: [{ code: 'phase', level: 'invalid' as const, message: 'fase' }] } };
+    for (const [rv, lv] of [[3.58, 3.3], [3.78, 3.15], [3.33, 3.15]] as const) {
+      assert.equal(ratioLine([meas('rv-basal', rv), meas('lv-basal-a4c', lv, invalid)]), undefined, `${rv}/${lv}`);
+      assert.equal(ratioLine([meas('rv-basal', rv, invalid), meas('lv-basal-a4c', lv)]), undefined, `${rv}/${lv}`);
+    }
+    // a valid end-diastolic caliper beside an invalid one: the ratio reads the valid one
+    assert.equal(ratioLine([meas('rv-basal', 3.58), meas('lv-basal-a4c', 4.82), meas('lv-basal-a4c', 3.3, invalid)])?.value, '0,74');
     const ph = ratioLine([meas('rv-basal', 4.95), meas('lv-basal-a4c', 4.0)])!;
     assert.equal(ph.inputs, 'VD 4,95 cm, VI 4,00 cm');
     // the RV-focused view cuts the LV short (MS 3.80 / 3.72 = 1.02 there); a PLAX DTDVI is not an A4C basal diameter

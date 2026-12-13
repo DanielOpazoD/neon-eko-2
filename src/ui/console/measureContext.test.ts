@@ -897,8 +897,13 @@ describe('measurements offered on a frozen image and their sequence', () => {
   it('offers the sequence of the view and modality first, then the rest of the view', () => {
     assert.deepEqual(ids(contextualSpecs('a4c', 'pw', [])), ['mitral-e', 'mitral-a', 'mitral-dt']);
     assert.deepEqual(ids(contextualSpecs('plax', '2d', [])), ['ivsd', 'lv-edd', 'lvpwd']);
-    // the A4C LV basal caliper (RV/LV ratio) is not among the first chips: the panel offers it
+    // the A4C LV basal caliper (RV/LV ratio) is never a chip, however many are already on the image: the panel offers it
     assert.deepEqual(ids(contextualSpecs('a4c', '2d', [])), ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume']);
+    const a4c2d = specsForView('a4c', '2d', []).filter((s) => s.modalities.includes('2d') && s.id !== 'lv-basal-a4c');
+    for (let k = 0; k <= a4c2d.length; k++) {
+      const chips = ids(contextualSpecs('a4c', '2d', a4c2d.slice(0, k).map((s) => taken(s.id))));
+      assert.ok(!chips.includes('lv-basal-a4c'), `${k}: ${chips.join()}`);
+    }
     assert.deepEqual(ids(contextualSpecs('a4c', 'tdi', [])), ['e-prime-septal', 'e-prime-lateral', 'rv-s-prime']);
     // E is measured with CW too, across a stenotic mitral valve
     assert.deepEqual(ids(contextualSpecs('a4c', 'cw', [])), ['mitral-e', 'mr-vmax', 'mr-vti']);

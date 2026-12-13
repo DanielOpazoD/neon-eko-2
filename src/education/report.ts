@@ -632,7 +632,9 @@ export function deriveCalculations(
   }
   // RV/LV basal ratio > 1.0 (ESC/ERS 2022, ASE 2025): both diameters from A4C in one study. The RV-focused view cuts
   // the LV short (MS read 1.02 there) and a PLAX DTDVI is another geometry (tamponade 0.71 against 0.80 in A4C)
-  const a4cBasal = (id: string) => aggregateProtocolMeasurement(ms.filter((m) => m.sourceViewId === 'a4c'), id);
+  // only valid calipers: an LV caliper on the end-systolic frame read normal 1.08, MS 1.20 and HOCM 1.06, all «alto»
+  const a4cBasal = (id: string) => aggregateProtocolMeasurement(ms.filter((m) => m.sourceViewId === 'a4c' &&
+    !m.technique?.findings.some((f) => f.level === 'invalid')), id);
   const rvBasalAgg = a4cBasal('rv-basal'),
     lvBasalAgg = a4cBasal('lv-basal-a4c');
   if (rvBasalAgg && lvBasalAgg && lvBasalAgg.value > 0 &&

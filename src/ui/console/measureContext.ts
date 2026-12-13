@@ -216,9 +216,10 @@ export function contextualSpecs(
   const chained = MEASURE_CHAINS.flat()
     .map((id) => getMeasurementSpec(id))
     .filter((spec): spec is MeasurementSpec => spec !== undefined && fitsImage(spec, viewId, modality));
-  // no effusion chip: offered on every PLAX/PSAX image it would cue an effusion the nine other cases lack (panel only)
+  // no effusion chip: offered on every PLAX/PSAX image it would cue an effusion the nine other cases lack (panel only);
+  // nor the A4C LV basal diameter, measured only for the RV/LV ratio
   const rest = specsForView(viewId, modality, []).filter(
-    (spec) => spec.modalities.includes(modality) && spec.group !== 'pericardium',
+    (spec) => spec.modalities.includes(modality) && spec.group !== 'pericardium' && spec.id !== 'lv-basal-a4c',
   );
   let ordered = [...new Set([...chained, ...rest])];
   // the strip's cursor says which flow it recorded: on the MS case's A4C CW line through the mitral the chips offered
