@@ -18,6 +18,20 @@ function screenAngleDeg(rotationDeg: number): number {
   return 135 - rotationDeg; // math convention (y up), degrees
 }
 
+/** Radius (drawing units) of the hub around the value: a press there only focuses the dial. Inside the knob's inner edge (R − 7). */
+export const DIAL_HUB_R = 20;
+
+/**
+ * The rotation (°, whole) a press at (`x`, `y`) drawing units from the dial's centre (y down) points to, or null inside
+ * the hub, where the angle of a tiny vector means nothing: a click on the value never flings the probe.
+ */
+export function dialRotationAt(x: number, y: number): number | null {
+  if (Math.hypot(x, y) < DIAL_HUB_R) return null;
+  const ang = (Math.atan2(-y, x) * 180) / Math.PI;
+  const rot = ((((135 - ang + 180) % 360) + 360) % 360) - 180;
+  return Math.round(rot);
+}
+
 export function RotationDial() {
   const rotation = useSimStore((s) => s.probe.rotationDeg);
   const setProbe = useSimStore((s) => s.setProbe);
@@ -32,10 +46,8 @@ export function RotationDial() {
     const r = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - r.left) / r.width) * 88 - CX;
     const y = ((e.clientY - r.top) / r.height) * 88 - CY;
-    const ang = (Math.atan2(-y, x) * 180) / Math.PI;
-    let rot = 135 - ang;
-    rot = ((((rot + 180) % 360) + 360) % 360) - 180;
-    setProbe({ rotationDeg: Math.round(rot) });
+    const rot = dialRotationAt(x, y);
+    if (rot !== null) setProbe({ rotationDeg: rot });
   };
   return (
     <div
