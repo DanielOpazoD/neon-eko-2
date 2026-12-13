@@ -8,11 +8,19 @@ import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { bmodeEchoGain } from '@/simulator/renderer/acoustic/acousticOutput';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
-import { dot, sub, v3 } from '@/core/vec3';
+import { dot, normalize, radToDeg, sub, v3 } from '@/core/vec3';
 import { heartDirToTorso } from '@/simulator/anatomy/heartModel';
-import { beamFrameFromPose, manipulateProbe, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
+import {
+  beamFrameFromPose,
+  manipulateProbe,
+  nudgedControl,
+  poseFromControl,
+  steerSectorInPlane,
+  type BeamFrame,
+  type ProbeControl,
+} from '@/simulator/probe/pose';
 import { getViewTarget, VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
-import { canonicalControl } from '@/simulator/windows/viewTargets';
+import { canonicalBeam, canonicalControl } from '@/simulator/windows/viewTargets';
 import { explainAnalysis } from '@/education/causes';
 import {
   amplificationShortfallDb,
@@ -538,6 +546,72 @@ describe('Pose hint gate', () => {
         assert.deepEqual(v.hints.filter(isMove), [], `${id} RA aim: ${v.bestViewId} plane ${v.planeAngleDeg}`);
       } finally {
         core.dispose();
+      }
+    }
+  });
+});
+
+describe('Pose hints: the way round', () => {
+  const CASES = ['normal-excellent-window', 'hocm-sam', 'mitral-stenosis-severe'];
+  /** analyzeView's plane and in-plane angles of `beam` against the reference `canon`, in degrees. */
+  const angles = (canon: BeamFrame, beam: BeamFrame) => {
+    const k = dot(canon.lateral, beam.normal);
+    const rp = normalize(sub(canon.lateral, v3(beam.normal.x * k, beam.normal.y * k, beam.normal.z * k)));
+    return {
+      plane: radToDeg(Math.acos(Math.min(1, Math.abs(dot(canon.normal, beam.normal))))),
+      inPlane: radToDeg(Math.acos(Math.min(1, Math.max(-1, dot(rp, beam.lateral))))),
+    };
+  };
+  /** The move a hint names, as the learner makes it. */
+  const follow = (c: ProbeControl, h: string): ProbeControl => {
+    let m: RegExpExecArray | null;
+    if ((m = /^Rota (\d+)° en sentido (horario|antihorario)/.exec(h)))
+      return nudgedControl(c, 0, (m[2] === 'horario' ? 1 : -1) * +m[1]!);
+    if ((m = /^Abanica el haz (\d+)° .*\(Alt\+(↑|↓)\)/.exec(h))) return nudgedControl(c, (m[2] === '↑' ? 1 : -1) * +m[1]!, 0);
+    if ((m = /^Rockea (\d+)° (hacia el lado|en contra)/.exec(h)))
+      return manipulateProbe(c, { ...c, rockDeg: c.rockDeg + (m[2] === 'hacia el lado' ? 1 : -1) * +m[1]! });
+    if ((m = /^Desliza ([\d.]+) cm hacia (la izquierda del paciente|el esternón|la derecha del paciente|la cabeza|los pies)/.exec(h))) {
+      const d = +m[1]!;
+      if (/izquierda/.test(m[2]!)) return { ...c, u: c.u + d };
+      if (/cabeza/.test(m[2]!)) return { ...c, v: c.v + d };
+      if (/pies/.test(m[2]!)) return { ...c, v: c.v - d };
+      return { ...c, u: c.u - d };
+    }
+    throw new Error(`unparsed hint: ${h}`);
+  };
+
+  it('from the A4C, A5C and RV-focused presets the A3C is reached counter-clockwise (Q), as ASE teaches', () => {
+    // |n·n'| counted the mirrored A3C (183°) as the A3C, and the tutor turned the A4C (127°) clockwise toward it
+    for (const id of CASES) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const to = getViewTarget('a3c');
+      for (const from of ['a4c', 'a5c', 'rv-focused']) {
+        const c = canonicalControl(getViewTarget(from), heart, thorax);
+        const m = angles(canonicalBeam(to, heart, thorax), beamFrameFromPose(poseFromControl(thorax, c)));
+        const [first] = poseHints(to, heart, thorax, c, m.plane, m.inPlane, 0);
+        assert.match(first ?? '', /^Rota \d+° en sentido antihorario \(Q\)/, `${id} ${from}: ${first}`);
+      }
+    }
+  });
+
+  it('following them reaches the gate from a turned, tilted, slid preset, never going quiet off the view', () => {
+    // a slide and a re-aim cancelled in the old error, and 10° steps overshot a 5-6° residual: silent 5-12° off
+    for (const id of CASES) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const view of VIEW_TARGETS) {
+        const canon = canonicalBeam(view, heart, thorax);
+        const preset = canonicalControl(view, heart, thorax);
+        for (const [rot, tilt, du, dv] of [[25, 10, 1, -1], [-25, -10, -1, 1], [60, 0, 0, 0], [0, 12, 0, 2], [-40, 6, 1.5, 0]] as const) {
+          let c = nudgedControl({ ...preset, u: preset.u + du, v: preset.v + dv }, tilt, rot);
+          let m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+          for (let k = 0; k < 30; k++) {
+            const [h] = poseHints(view, heart, thorax, c, m.plane, m.inPlane, 0, canon);
+            if (!h) break;
+            c = follow(c, h);
+            m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+          }
+          assert.ok(m.plane < 5 && m.inPlane < 10, `${id} ${view.id} ${rot}/${tilt}/${du}/${dv}: ${m.plane.toFixed(1)}° ${m.inPlane.toFixed(1)}°`);
+        }
       }
     }
   });
