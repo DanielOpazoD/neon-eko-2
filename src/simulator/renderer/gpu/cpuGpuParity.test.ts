@@ -17,7 +17,7 @@ import {
 import { glslFloat } from '../acoustic/acoustics';
 import { GLSL_GENERATED } from './glslGenerated';
 import { GLSL_HEART } from './glslHeart';
-import { noiseLatticeTexels } from './glHelpers';
+import { CONSOLE_UNIFORMS, noiseLatticeTexels, SRI_UNIFORMS } from './glHelpers';
 import {
   glslMirrors,
   GlslUndefined,
@@ -31,7 +31,9 @@ import {
   type GlslValue,
 } from './shaderMirrors';
 import { packScene, PARAM_TEXELS, type PackedScene } from './paramLayout';
-import { GLSL_PRESENT_FRAG } from './glslImage';
+import { GLSL_CONSOLE_FRAG, GLSL_PRESENT_FRAG, GLSL_SRI_FRAG } from './glslImage';
+import { grayMapByte } from '../postprocess/consolePipeline';
+import { applySriPolar } from '../postprocess/sriFilter';
 import {
   dopplerDefinesGlsl,
   GLSL_DOPPLER_AUTOCORR_FRAG,
@@ -1295,4 +1297,146 @@ test('Pass D3 draws the overgain colour noise as computeColorField does: mirrore
         }
     }
   assert.ok(hits > 3000, `${hits} noise cells drawn`);
+});
+
+/** IEEE 754 binary16 round-to-nearest-even quantization for R16F render targets (`texLog`, `texSri`). */
+const f32Buf = new Float32Array(1);
+const u32Buf = new Uint32Array(f32Buf.buffer);
+function quantizeR16F(x: number): number {
+  f32Buf[0] = x;
+  const bits = u32Buf[0]!;
+  const sign = (bits >>> 31) & 1;
+  const exp = ((bits >>> 23) & 0xff) - 127;
+  const frac = bits & 0x7fffff;
+  if (exp < -24) return 0;
+  let val: number;
+  if (exp < -14) {
+    const shift = -14 - exp;
+    const m = (0x800000 | frac) >>> (shift + 13);
+    const rem = (0x800000 | frac) & ((1 << (shift + 13)) - 1);
+    const half = 1 << (shift + 12);
+    const mant = m + (rem > half || (rem === half && (m & 1) === 1) ? 1 : 0);
+    val = mant * 2 ** -24;
+  } else {
+    const m = frac >>> 13;
+    const rem = frac & 0x1fff;
+    let mant = m + (rem > 0x1000 || (rem === 0x1000 && (m & 1) === 1) ? 1 : 0);
+    let e = exp;
+    if (mant === 0x400) {
+      mant = 0;
+      e++;
+    }
+    val = (1 + mant / 1024) * 2 ** e;
+  }
+  return sign ? -val : val;
+}
+
+test('2-pass GPU SRI + Console edge enhancement matches CPU console across all gray maps at high SRI and Edge', () => {
+  const extractUniforms = (glsl: string): string[] =>
+    [...glsl.matchAll(/^\s*uniform\s+\w+\s+(\w+)\s*;/gm)].map((m) => m[1]!).sort();
+  assert.deepEqual(extractUniforms(GLSL_SRI_FRAG), [...SRI_UNIFORMS].sort(), 'GLSL_SRI_FRAG uniforms');
+  assert.deepEqual(extractUniforms(GLSL_CONSOLE_FRAG), [...CONSOLE_UNIFORMS].sort(), 'GLSL_CONSOLE_FRAG uniforms');
+  assert.ok(!GLSL_CONSOLE_FRAG.includes('sriAt('), 'GLSL_CONSOLE_FRAG must not run inline SRI');
+
+  const lines = 28;
+  const samples = 40;
+  const n = lines * samples;
+  // Synthetic wall-cavity step + Rayleigh speckle compressed to [0, 1]
+  const logCpu = new Float32Array(n);
+  const logGpu = new Float32Array(n);
+  for (let li = 0; li < lines; li++) {
+    for (let si = 0; si < samples; si++) {
+      const i = li * samples + si;
+      const wall = si >= 14 && si <= 28 && li >= 6 && li <= 22;
+      const r = Math.sqrt(-Math.log(1 - 0.999 * hash3(li, si, 3, 17)));
+      const db = 20 * Math.log10(r + 1e-5) + (wall ? 18 : -4);
+      const y = Math.min(1, Math.max(0, 0.5 + db / 70));
+      logCpu[i] = y;
+      logGpu[i] = quantizeR16F(y);
+    }
+  }
+
+  const sriSrc = GLSL_SRI_FRAG.replace('uniform int uSamples;', `#define uSamples ${samples}`)
+    .replace('uniform int uLines;', `#define uLines ${lines}`)
+    .replace('float sriAt(', '// src/simulator/renderer/postprocess/sriFilter.ts: applySriPolar\nfloat sriAt(');
+  const sriMirror = glslMirrors([sriSrc]).find((m) => m.glslName === 'sriAt');
+  assert.ok(sriMirror?.bind, sriMirror?.reason ?? 'failed to mirror GLSL_SRI_FRAG sriAt');
+  const sriFn = sriMirror.bind({
+    uLog: (c) => [logGpu[(c as number[])[1]! * samples + (c as number[])[0]!]!, 0, 0, 1],
+  });
+
+  const grayMaps = ['linear', 's-curve', 'high-contrast', 'clinical', 'vivid'] as const;
+  const combos: Array<[number, number]> = [
+    [0, 0.8],
+    [0.85, 0.6],
+    [1.0, 1.0],
+  ];
+  const cpuSri = new Float32Array(n);
+  const cpuEdge = new Float32Array(n);
+  const gpuSri = new Float32Array(n);
+
+  for (const [sri, edgeEnhance] of combos) {
+    const uEdge = edgeEnhance * 0.8;
+    const runSri = sri > 0 && lines >= 3 && samples >= 3;
+    if (runSri) {
+      applySriPolar(logCpu, cpuSri, lines, samples, sri);
+      for (let li = 0; li < lines; li++)
+        for (let si = 0; si < samples; si++)
+          gpuSri[li * samples + si] = quantizeR16F(sriFn(si, li, sri) as number);
+    } else {
+      cpuSri.set(logCpu);
+      gpuSri.set(logGpu);
+    }
+    // CPU axial edge enhancement (consolePipeline.ts:716-735)
+    for (let li = 0; li < lines; li++) {
+      const base = li * samples;
+      cpuEdge[base] = cpuSri[base]!;
+      cpuEdge[base + samples - 1] = cpuSri[base + samples - 1]!;
+      for (let si = 1; si < samples - 1; si++) {
+        const c = cpuSri[base + si]!;
+        const m = 0.5 * (cpuSri[base + si - 1]! + cpuSri[base + si + 1]!);
+        const v = c + (c - m) * uEdge;
+        cpuEdge[base + si] = v <= 0 ? 0 : v >= 1 ? 1 : v;
+      }
+    }
+
+    for (let gmIdx = 0; gmIdx < grayMaps.length; gmIdx++) {
+      const grayMap = grayMaps[gmIdx]!;
+      const mainBody = GLSL_CONSOLE_FRAG.slice(GLSL_CONSOLE_FRAG.indexOf('void main()'));
+      const fnBody = mainBody
+        .replace('void main() {', '// src/simulator/renderer/postprocess/consolePipeline.ts: applyConsole\nfloat consoleGrey(int si, int li) {')
+        .replace('int si = int(gl_FragCoord.x);', '')
+        .replace('int li = int(gl_FragCoord.y);', '')
+        .replace(/outHist\s*=\s*[^;]+;/, '')
+        .replace(/vec4 ids[\s\S]*outPacked\s*=\s*[^;]+;/, 'return floor(g * 255.0 + 0.5);');
+      const consoleSrc =
+        GLSL_CONSOLE_FRAG.slice(0, GLSL_CONSOLE_FRAG.indexOf('void main()'))
+          .replace('uniform int uSamples;', `#define uSamples ${samples}`)
+          .replace('uniform float uEdge;', `#define uEdge ${glslFloat(uEdge)}`)
+          .replace('uniform float uPersist;', '#define uPersist 0.0')
+          .replace('uniform int uGrayMap;', `#define uGrayMap ${gmIdx}`) + fnBody;
+      const consoleMirror = glslMirrors([consoleSrc]).find((m) => m.glslName === 'consoleGrey');
+      assert.ok(consoleMirror?.bind, consoleMirror?.reason ?? `failed to mirror GLSL_CONSOLE_FRAG (${grayMap})`);
+      const consoleFn = consoleMirror.bind({
+        uLog: (c) => [gpuSri[(c as number[])[1]! * samples + (c as number[])[0]!]!, 0, 0, 1],
+        uHist: () => [0, 0, 0, 1],
+      });
+
+      let maxDiff = 0;
+      let over1 = 0;
+      for (let li = 0; li < lines; li++) {
+        for (let si = 0; si < samples; si++) {
+          const cpuByte = grayMapByte(cpuEdge[li * samples + si]!, grayMap);
+          const gpuByte = consoleFn(si, li) as number;
+          const d = Math.abs(cpuByte - gpuByte);
+          if (d > maxDiff) maxDiff = d;
+          if (d > 1) over1++;
+        }
+      }
+      assert.ok(
+        maxDiff <= 1 && over1 === 0,
+        `SRI=${sri} Edge=${edgeEnhance} ${grayMap}: maxDiff=${maxDiff}, over1=${over1}`,
+      );
+    }
+  }
 });

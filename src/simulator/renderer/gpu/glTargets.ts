@@ -23,6 +23,7 @@ export class GlRenderTargets {
   texNA: WebGLTexture | null = null;
   texNL: WebGLTexture | null = null;
   texLog: WebGLTexture | null = null;
+  texSri: WebGLTexture | null = null;
   texHist: [WebGLTexture | null, WebGLTexture | null] = [null, null];
   texPacked: WebGLTexture | null = null;
 
@@ -37,6 +38,7 @@ export class GlRenderTargets {
   fbNA: WebGLFramebuffer | null = null;
   fbNL: WebGLFramebuffer | null = null;
   fbLog: WebGLFramebuffer | null = null;
+  fbSri: WebGLFramebuffer | null = null;
   fbConsole: [WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null];
 
   w = 0;
@@ -104,6 +106,7 @@ export class GlRenderTargets {
     this.texNA = f32();
     this.texNL = f32();
     this.texLog = mk(gl.R16F, gl.RED, gl.HALF_FLOAT);
+    this.texSri = mk(gl.R16F, gl.RED, gl.HALF_FLOAT);
 
     this.fbA = mkFb(this.texA0, this.texA1, this.texA2, this.texA3);
     this.fbS0 = mkFb(this.texS0);
@@ -116,6 +119,7 @@ export class GlRenderTargets {
     this.fbNA = mkFb(this.texNA);
     this.fbNL = mkFb(this.texNL);
     this.fbLog = mkFb(this.texLog);
+    this.fbSri = mkFb(this.texSri);
 
     const hist0 = f16();
     const hist1 = f16();
@@ -152,6 +156,7 @@ export class GlRenderTargets {
       this.texNA,
       this.texNL,
       this.texLog,
+      this.texSri,
       ...this.texHist,
       this.texPacked,
     ])
@@ -168,11 +173,14 @@ export class GlRenderTargets {
       this.fbNA,
       this.fbNL,
       this.fbLog,
+      this.fbSri,
       ...this.fbConsole,
     ])
       if (f) gl.deleteFramebuffer(f);
     this.texLog = null;
+    this.texSri = null;
     this.fbLog = null;
+    this.fbSri = null;
     this.texHist = [null, null];
     this.fbConsole = [null, null];
     this.texPacked = null;

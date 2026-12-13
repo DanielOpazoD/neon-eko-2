@@ -320,6 +320,16 @@ describe('View recognition & canonical window classification', () => {
       assert.equal(gainHint(true, true, null, modality), over);
       assert.equal(gainHint(false, true, null, modality), under);
       assert.equal(gainHint(true, false, -10, modality), over);
+      // explicit noiseLimitedPower routes to reduced-power-with-noise wording even when darkMyocardium is false
+      const twoD = modality === 'pw' || modality === 'tdi' || modality === 'cw' ? ' 2D' : '';
+      assert.equal(
+        gainHint(false, false, -10, modality, undefined, undefined, true),
+        `Potencia${twoD} reducida (−10 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`,
+      );
+      assert.equal(
+        gainHint(true, false, -10, modality, undefined, undefined, true),
+        `Potencia${twoD} reducida (−10 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`,
+      );
     }
   });
 

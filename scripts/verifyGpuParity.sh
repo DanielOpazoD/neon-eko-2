@@ -12,6 +12,7 @@ sleep 2
 RAW=$(playwright-cli eval "async () => {
   const b = await window.__echotwin.compareBackends('plax', 0.25, 'normal-excellent-window', 'low');
   const img = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low');
+  const imgSriEdge = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low', { sri: 0.85, edgeEnhance: 0.6 });
   const dop = await window.__echotwin.compareDeferredDoppler('plax', 0.22, 'normal-excellent-window', 'low');
   const dopMr = await window.__echotwin.compareDeferredDoppler('a4c', 0.22, 'mvp-primary-mr', 'low', { gainDb: 6, baselineShiftMps: 0.2 });
   // the GPU wiring of the pericardium, the regional wall motion and the aortic opening, each at the phase of the beat
@@ -57,7 +58,7 @@ RAW=$(playwright-cli eval "async () => {
     const r = await window.__echotwin.compareBackends(view, phase, caseId, 'low');
     wiring.push({ caseId, view, at, phase, error: r.error, structureAgreement: r.structureAgreement, perStructure: r.perStructure });
   }
-  return JSON.stringify({ b, img, dop, dopMr, wiring });
+  return JSON.stringify({ b, img, imgSriEdge, dop, dopMr, wiring });
 }")
 
 CONSOLE_ERR=$(playwright-cli console error)
@@ -72,7 +73,7 @@ if (start < 0 || end < 0) {
   process.exit(1);
 }
 const data = JSON.parse(JSON.parse(raw.slice(start, end + 2)));
-const { b, img, dop, dopMr, wiring } = data;
+const { b, img, imgSriEdge, dop, dopMr, wiring } = data;
 const failures = [];
 const check = (cond, msg) => { if (!cond) failures.push(msg); };
 
@@ -83,11 +84,13 @@ check(b.tissueAgreement >= 0.99, `tissueAgreement ${b.tissueAgreement} < 0.99`);
 check(b.ampRelDiff <= 0.015, `ampRelDiff ${b.ampRelDiff} > 0.015`);
 check(b.transDiff <= 0.005, `transDiff ${b.transDiff} > 0.005`);
 
-// 2. Console + ScanConvert + Present parity
-check(!img.error, `compareImageChain error: ${img.error}`);
-check(img.idsAgreement >= 0.995, `idsAgreement ${img.idsAgreement} < 0.995`);
-check(Math.max(...img.displayMaxDiff) <= 2, `displayMaxDiff ${img.displayMaxDiff} > 2`);
-check(img.presentFracOver1 <= 0.005, `presentFracOver1 ${img.presentFracOver1} > 0.005`);
+// 2. Console + ScanConvert + Present parity (default and high SRI + Edge)
+for (const [label, r] of [["default", img], ["sri+edge", imgSriEdge]]) {
+  check(!r.error, `compareImageChain(${label}) error: ${r.error}`);
+  check(r.idsAgreement >= 0.995, `${label} idsAgreement ${r.idsAgreement} < 0.995`);
+  check(Math.max(...r.displayMaxDiff) <= 2, `${label} displayMaxDiff ${r.displayMaxDiff} > 2`);
+  check(r.presentFracOver1 <= 0.005, `${label} presentFracOver1 ${r.presentFracOver1} > 0.005`);
+}
 
 // 3. Deferred Color Doppler (PLAX normal: deterministic + Kasai 3-basis Legendre, default wall filter vs the lowest the packet allows; no apostrophe in this single-quoted program)
 check(!dop.error, `compareDeferredDoppler(plax) error: ${dop.error}`);
@@ -137,6 +140,7 @@ check(consoleErr.includes("Errors: 0"), `Browser console reported errors:\n${con
 console.log("=== REAL WEBGL2 CPU <-> GPU PARITY SUMMARY ===");
 console.log("B-mode:", { structAgree: b.structureAgreement, tissueAgree: b.tissueAgreement, ampRelDiff: +b.ampRelDiff.toFixed(5), transDiff: +b.transDiff.toFixed(6) });
 console.log("ImageChain:", { idsAgree: img.idsAgreement, displayMaxDiff: img.displayMaxDiff, presentFracOver1: +img.presentFracOver1.toFixed(6) });
+console.log("ImageChain (SRI 0.85 + Edge 0.6):", { idsAgree: imgSriEdge.idsAgreement, displayMaxDiff: imgSriEdge.displayMaxDiff, presentFracOver1: +imgSriEdge.presentFracOver1.toFixed(6) });
 console.log("Doppler PLAX:", dop);
 console.log("Doppler A4C MR (+6dB, +0.20m/s):", dopMr);
 console.log("Wiring: frame agreement and the structures of >= " + WIRING_STRUCTURE_MIN_SAMPLES + " samples that differ most");

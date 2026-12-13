@@ -51,6 +51,10 @@ try {
     const { compareBackends, compareExperimentalBackends, compareImageChain, compareDeferredDoppler } = await import('/src/app/debugCompare.ts');
     const b = await compareBackends('plax', 0.25, 'normal-excellent-window', 'low');
     const img = await compareImageChain('plax', 0.25, 'normal-excellent-window', 'low');
+    const imgSriEdge = await compareImageChain('plax', 0.25, 'normal-excellent-window', 'low', {
+      sri: 0.85,
+      edgeEnhance: 0.6,
+    });
     const dop = await compareDeferredDoppler('plax', 0.22, 'normal-excellent-window', 'low');
     const dopMr = await compareDeferredDoppler('a4c', 0.22, 'mvp-primary-mr', 'low', {
       gainDb: 6,
@@ -123,10 +127,10 @@ try {
     const startupRodero = await compareExperimentalBackends(
       'plax', 0.25, 'rodero', 'lattice', 'normal-excellent-window', 'low',
     );
-    return { b, img, dop, dopMr, dopAr, dopMs, wiring, startupRodero };
+    return { b, img, imgSriEdge, dop, dopMr, dopAr, dopMs, wiring, startupRodero };
   });
 
-  const { b, img, dop, dopMr, dopAr, dopMs, wiring, startupRodero } = data;
+  const { b, img, imgSriEdge, dop, dopMr, dopAr, dopMs, wiring, startupRodero } = data;
   const failures = [];
   const check = (cond, msg) => {
     if (!cond) failures.push(msg);
@@ -143,11 +147,16 @@ try {
     `Rodero cold frame differs: ${startupRodero.error ?? startupRodero.gpuFirstFrameDiff}`,
   );
 
-  // 2. Console + ScanConvert + Present parity
-  check(!img.error, `compareImageChain error: ${img.error}`);
-  check(img.idsAgreement >= 0.995, `idsAgreement ${img.idsAgreement} < 0.995`);
-  check(Math.max(...img.displayMaxDiff) <= 2, `displayMaxDiff ${img.displayMaxDiff} > 2`);
-  check(img.presentFracOver1 <= 0.005, `presentFracOver1 ${img.presentFracOver1} > 0.005`);
+  // 2. Console + ScanConvert + Present parity (default and high SRI + Edge)
+  for (const [label, r] of [
+    ['default', img],
+    ['sri+edge', imgSriEdge],
+  ]) {
+    check(!r.error, `compareImageChain(${label}) error: ${r.error}`);
+    check(r.idsAgreement >= 0.995, `${label} idsAgreement ${r.idsAgreement} < 0.995`);
+    check(Math.max(...r.displayMaxDiff) <= 2, `${label} displayMaxDiff ${r.displayMaxDiff} > 2`);
+    check(r.presentFracOver1 <= 0.005, `${label} presentFracOver1 ${r.presentFracOver1} > 0.005`);
+  }
 
   // The earlier GPU field must survive being replaced by a different estimate.
   for (const comparison of [dop, dopMr, dopAr, dopMs])
@@ -230,6 +239,11 @@ try {
     idsAgree: img.idsAgreement,
     displayMaxDiff: img.displayMaxDiff,
     presentFracOver1: +img.presentFracOver1.toFixed(6),
+  });
+  console.log('ImageChain (SRI 0.85 + Edge 0.6):', {
+    idsAgree: imgSriEdge.idsAgreement,
+    displayMaxDiff: imgSriEdge.displayMaxDiff,
+    presentFracOver1: +imgSriEdge.presentFracOver1.toFixed(6),
   });
   console.log('Rodero cold frame:', startupRodero.gpuFirstFrameDiff);
   for (const [label, d] of [

@@ -35,6 +35,7 @@ import {
   NOISE_LATERAL_UNIFORMS,
   PRESENT_UNIFORMS,
   SOFTWARE_GL,
+  SRI_UNIFORMS,
   uniformLocations,
   UPLOAD_UNIT,
   uploadKernelTable,
@@ -50,6 +51,7 @@ import {
   GLSL_NOISE_AXIAL_FRAG,
   GLSL_NOISE_LATERAL_FRAG,
   GLSL_PRESENT_FRAG,
+  GLSL_SRI_FRAG,
 } from './glslImage';
 import {
   GLSL_PASS_A_MAIN,
@@ -135,6 +137,7 @@ export class Webgl2Renderer implements RendererBackend {
   private progC: WebGLProgram;
   private progD: WebGLProgram;
   private progLog: WebGLProgram;
+  private progSri: WebGLProgram;
   private progConsole: WebGLProgram;
   private progPresent: WebGLProgram;
   private progNoiseA: WebGLProgram;
@@ -142,6 +145,7 @@ export class Webgl2Renderer implements RendererBackend {
   private una: Locations<typeof NOISE_AXIAL_UNIFORMS>;
   private unl: Locations<typeof NOISE_LATERAL_UNIFORMS>;
   private ul: Locations<typeof LOG_UNIFORMS>;
+  private us: Locations<typeof SRI_UNIFORMS>;
   private uc: Locations<typeof CONSOLE_UNIFORMS>;
   private up: Locations<typeof PRESENT_UNIFORMS>;
   private noiseKernelTex: WebGLTexture;
@@ -199,6 +203,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.progC = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_C_MAIN}`);
     this.progD = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_D_MAIN}`);
     this.progLog = buildProgram(gl, GLSL_VERT, GLSL_LOG_FRAG);
+    this.progSri = buildProgram(gl, GLSL_VERT, GLSL_SRI_FRAG);
     this.progConsole = buildProgram(gl, GLSL_VERT, GLSL_CONSOLE_FRAG);
     this.progPresent = buildProgram(gl, GLSL_VERT, GLSL_PRESENT_FRAG);
     this.progNoiseA = buildProgram(gl, GLSL_VERT, GLSL_NOISE_AXIAL_FRAG);
@@ -206,6 +211,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.una = uniformLocations(gl, this.progNoiseA, NOISE_AXIAL_UNIFORMS);
     this.unl = uniformLocations(gl, this.progNoiseL, NOISE_LATERAL_UNIFORMS);
     this.ul = uniformLocations(gl, this.progLog, LOG_UNIFORMS);
+    this.us = uniformLocations(gl, this.progSri, SRI_UNIFORMS);
     this.uc = uniformLocations(gl, this.progConsole, CONSOLE_UNIFORMS);
     this.up = uniformLocations(gl, this.progPresent, PRESENT_UNIFORMS);
     this.targets = new GlRenderTargets(gl);
@@ -259,6 +265,8 @@ export class Webgl2Renderer implements RendererBackend {
     gl.uniform1i(this.ul.uComp, 3);
     gl.uniform1i(this.ul.uNoise, 4);
     gl.uniform1i(this.ul.uIds, 5);
+    gl.useProgram(this.progSri);
+    gl.uniform1i(this.us.uLog, 2);
     gl.useProgram(this.progConsole);
     gl.uniform1i(this.uc.uLog, 2);
     gl.uniform1i(this.uc.uEnv, 3);
@@ -442,6 +450,7 @@ export class Webgl2Renderer implements RendererBackend {
       this.progC,
       this.progD,
       this.progLog,
+      this.progSri,
       this.progConsole,
       this.progPresent,
       this.progNoiseA,
@@ -749,14 +758,25 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(5, t.texB1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // Console pass 2: anisotropic SRI + edge enhancement + persistence + grey map
+    // Console pass 1b: 2-scale structure-oriented anisotropic SRI into R16F (matching CPU consolePipeline.ts)
+    const sri = s.sri && s.sri > 0 ? Math.min(1, s.sri) : 0;
+    const runSri = sri > 0 && h >= 3 && w >= 3;
+    if (runSri) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbSri);
+      gl.useProgram(this.progSri);
+      gl.uniform1i(this.us.uSamples, w);
+      gl.uniform1i(this.us.uLines, h);
+      gl.uniform1f(this.us.uSri, sri);
+      this.bindAt(2, t.texLog);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // Console pass 2: axial edge enhancement + persistence + grey map
     const next = this.histCurrent === 0 ? 1 : 0;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbConsole[next]);
     gl.useProgram(this.progConsole);
     const u = this.uc;
     gl.uniform1i(u.uSamples, w);
-    gl.uniform1i(u.uLines, h);
-    gl.uniform1f(u.uSri, s.sri && s.sri > 0 ? Math.min(1, s.sri) : 0);
     gl.uniform1f(u.uEdge, s.edgeEnhance > 0 ? s.edgeEnhance * 0.8 : 0);
     gl.uniform1f(u.uPersist, useHistory ? s.persistence : 0);
     gl.uniform1i(
@@ -771,7 +791,7 @@ export class Webgl2Renderer implements RendererBackend {
               ? 4
               : 0,
     );
-    this.bindAt(2, t.texLog);
+    this.bindAt(2, runSri ? t.texSri : t.texLog);
     this.bindAt(3, t.texD0);
     this.bindAt(4, t.texB1);
     this.bindAt(5, t.texHist[this.histCurrent]);

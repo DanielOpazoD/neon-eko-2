@@ -7,7 +7,7 @@ import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { buildBeatTables, cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { applySriPolar } from '@/simulator/renderer/postprocess/sriFilter';
-import { GLSL_CONSOLE_FRAG } from '@/simulator/renderer/gpu/glslImage';
+import { GLSL_SRI_FRAG } from '@/simulator/renderer/gpu/glslImage';
 import { glslMirrors } from '@/simulator/renderer/gpu/shaderMirrors';
 import { hash3 } from '@/core/random';
 import { DEFAULT_COLOR, overlayColorField } from '@/simulator/doppler/color/colorDoppler';
@@ -222,8 +222,8 @@ describe('EchoTwin TTE core physiology and clinical cases', () => {
     }
     assert.ok(previous <= 0.75 * raw.sd, `SRI 1: speckle ${previous.toFixed(2)} of ${raw.sd.toFixed(2)}`);
 
-    // the GPU console's sriAt, translated to JavaScript, reads the same field as the CPU filter
-    const source = GLSL_CONSOLE_FRAG.replace('uniform int uSamples;', `#define uSamples ${samples}`)
+    // the GPU SRI pass's sriAt, translated to JavaScript, reads the same field as the CPU filter
+    const source = GLSL_SRI_FRAG.replace('uniform int uSamples;', `#define uSamples ${samples}`)
       .replace('uniform int uLines;', `#define uLines ${lines}`)
       .replace('float sriAt(', '// src/simulator/renderer/postprocess/sriFilter.ts: applySriPolar\nfloat sriAt(');
     const mirror = glslMirrors([source]).find((m) => m.glslName === 'sriAt');

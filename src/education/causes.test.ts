@@ -21,7 +21,7 @@ import { GuidancePanel } from '@/ui/GuidancePanel';
 import { explainAnalysis, type CausalExplanation } from './causes';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 
-type GainReading = Pick<ViewAnalysis, 'overgain' | 'darkMyocardium' | 'reducedPowerDb'>;
+type GainReading = Pick<ViewAnalysis, 'overgain' | 'darkMyocardium' | 'reducedPowerDb' | 'noiseLimitedPower'>;
 
 /** A recognised view whose only failing component is the gain, with what the gain check read. */
 function gainFailing(reading: GainReading): ViewAnalysis {
@@ -352,6 +352,103 @@ describe('Causal explanation of the gain, with the transmit power (decision 361)
       assert.match(pwPower.remedy, /sube la potencia 2D\.$/);
     } finally {
       core.dispose();
+    }
+  });
+
+  it('catches noise-limited contrast collapse under reduced power via explicit noiseLimitedPower without altering overgain-only frames', () => {
+    const s = settings({ powerDb: -16, gainDb: 18 });
+    // Explicit noiseLimitedPower routes to reduced-power-with-noise wording even when overgain/darkMyocardium are false
+    for (const [over, dark] of [
+      [false, false],
+      [false, true],
+      [true, false],
+    ] as const) {
+      const v = gainFailing({ overgain: over, darkMyocardium: dark, reducedPowerDb: -16, noiseLimitedPower: true });
+      const [cause] = explainAnalysis(v, s);
+      assert.equal(cause?.code, 'reduced-power', `over=${over} dark=${dark}`);
+      assert.match(cause!.cause, /^Potencia de transmisión reducida \(−16 dB\): el eco del miocardio queda cerca del ruido/);
+      assert.match(cause!.remedy, /^Sube la potencia hasta que el miocardio se separe del ruido; luego baja la ganancia/);
+      assert.equal(
+        gainHint(over, dark, -16, '2d', s, 0, true),
+        'Potencia reducida (−16 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia y luego baja la ganancia.',
+      );
+    }
+    // In PW, names Potencia 2D; and under a shadow, does not strip «no subas la ganancia» because remedy lowers gain
+    const pwNoise = gainFailing({
+      overgain: false,
+      darkMyocardium: false,
+      reducedPowerDb: -16,
+      noiseLimitedPower: true,
+    });
+    const [pwCause] = explainAnalysis(pwNoise, s, 'pw');
+    assert.match(pwCause!.cause, /^Potencia 2D reducida \(−16 dB\): el eco del miocardio queda cerca del ruido/);
+    assert.match(pwCause!.remedy, /^Sube la potencia 2D/);
+    const withShadow = explainAnalysis({ ...pwNoise, shadowFraction: 0.4 }, s);
+    assert.match(withShadow.find((c) => c.code === 'shadowing')!.remedy, /; no subas la ganancia\.$/);
+
+    // Without noiseLimitedPower, overgain=true & darkMyocardium=false at reduced power stays OVER_GAIN
+    const overOnly = gainFailing({ overgain: true, darkMyocardium: false, reducedPowerDb: -16 });
+    assert.deepEqual(explainAnalysis(overOnly, s), [OVER_GAIN]);
+  });
+
+  it('in the simulator, snowstorm contrast collapse fires reduced-power-with-noise while ALARA step 1, clutter, DR 90, mild −3 dB, full power and poor contact have zero false positives', () => {
+    const run = (caseId: string, over: Partial<AcquisitionSettings>, pressure = 0.5) => {
+      const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+      const core = new SimulatorCore(loadCaseById(caseId), inp);
+      try {
+        const probe = { ...canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax), pressure };
+        const s = { ...inp.settings, ...over };
+        core.setInput({ ...inp, probe, settings: s });
+        for (let i = 0; i < 6; i++) core.step(0.1);
+        const v = core.lastView!;
+        const causes = explainAnalysis(v, s, '2d', inp.patient);
+        return { v, causes };
+      } finally {
+        core.dispose();
+      }
+    };
+
+    // True snowstorms: including tamponade −16/+15 where neither overgain nor darkMyocardium tripped before
+    for (const [cid, over] of [
+      ['normal-excellent-window', { powerDb: -20, gainDb: 18 }],
+      ['normal-excellent-window', { powerDb: -16, gainDb: 18 }],
+      ['pericardial-effusion-tamponade', { powerDb: -16, gainDb: 15 }],
+    ] as const) {
+      const { v, causes } = run(cid, over);
+      assert.equal(v.noiseLimitedPower, true, `${cid} ${JSON.stringify(over)} should set noiseLimitedPower`);
+      assert.ok(v.components.gain < 0.7, `${cid} gain=${v.components.gain}`);
+      assert.ok(
+        v.hints.some((h) => /Sube la potencia y luego baja la ganancia\./.test(h)),
+        `${cid} hints: ${v.hints.join(' | ')}`,
+      );
+      const rp = causes.find((c) => c.code === 'reduced-power');
+      assert.ok(rp && /^Sube la potencia hasta que el miocardio se separe del ruido/.test(rp.remedy), `${cid} cause: ${rp?.remedy}`);
+    }
+
+    // Zero false positives across ALARA step 1, mild −3 dB, full power, fundamental clutter, DR 90, and poor contact
+    for (const [label, over, pressure] of [
+      ['ALARA step 1 (−6/+6)', { powerDb: -6, gainDb: 6 }, 0.5],
+      ['ALARA step 1 (−6/−3)', { powerDb: -6, gainDb: -3 }, 0.5],
+      ['compensated ALARA (−6/+9)', { powerDb: -6, gainDb: 9 }, 0.5],
+      ['mild −3 dB', { powerDb: -3, gainDb: -3 }, 0.5],
+      ['full power +18 dB', { powerDb: 0, gainDb: 18 }, 0.5],
+      ['fundamental clutter (−3/THI off/+3)', { powerDb: -3, harmonics: false, gainDb: 3 }, 0.5],
+      ['fundamental clutter (−6/THI off/+6)', { powerDb: -6, harmonics: false, gainDb: 6 }, 0.5],
+      ['wide DR 90 (−3/−3)', { powerDb: -3, dynamicRangeDb: 90, gainDb: -3 }, 0.5],
+      ['wide DR 90 (−6/+3)', { powerDb: -6, dynamicRangeDb: 90, gainDb: 3 }, 0.5],
+      ['poor contact (−3)', { powerDb: -3, gainDb: -3 }, 0.15],
+      ['poor contact (−16/+18)', { powerDb: -16, gainDb: 18 }, 0.15],
+    ] as const) {
+      const { v, causes } = run('normal-excellent-window', over, pressure);
+      assert.equal(v.noiseLimitedPower, undefined, `${label} must not set noiseLimitedPower`);
+      assert.ok(!('noiseLimitedPower' in v), `${label} must omit noiseLimitedPower when false`);
+      if (over.harmonics === false) {
+        assert.ok(
+          v.hints.some((h) => h.startsWith('Sin armónicos, el clutter aclara la cavidad: activa THI')),
+          `${label} should keep THI clutter hint: ${v.hints.join(' | ')}`,
+        );
+        assert.ok(causes.some((c) => c.code === 'over-gain' && c.remedy.startsWith('Activa THI')));
+      }
     }
   });
 });
