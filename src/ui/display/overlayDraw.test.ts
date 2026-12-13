@@ -7,6 +7,8 @@ import {
   chipTechniqueDot,
   computeMmodeDepthTicks,
   computeValueChipLayout,
+  registerOverlayRedraw,
+  withExportOverlay,
   cwFocusDiamond,
   geometryJoined,
   hitTestMeasurementChipDelete,
@@ -233,5 +235,17 @@ describe('technique dot on the value chip', () => {
   it('is absent in the exam, which grades no technique on screen', () => {
     assert.equal(chipTechniqueDot(tech('invalid'), false), null);
     assert.equal(chipTechniqueDot(tech('warn'), false), null);
+  });
+});
+
+describe('overlay composed for a saved image', () => {
+  it('redraws the overlay before composing and again after, and gives back what the composition returns', () => {
+    const calls: string[] = [];
+    const off = registerOverlayRedraw(() => calls.push('redraw'));
+    assert.equal(withExportOverlay(() => (calls.push('compose'), 7)), 7);
+    assert.deepEqual(calls, ['redraw', 'compose', 'redraw']);
+    off();
+    assert.equal(withExportOverlay(() => 1), 1, 'no display: it just composes');
+    assert.deepEqual(calls, ['redraw', 'compose', 'redraw']);
   });
 });

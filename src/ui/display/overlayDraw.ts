@@ -49,6 +49,32 @@ export function chipLabel(ms: { label: string; measurementId?: string | null }):
   return (ms.measurementId ? getMeasurementSpec(ms.measurementId)?.shortLabel : undefined) ?? ms.label;
 }
 
+let overlayRedraw: (() => void) | null = null;
+let composingForExport = false;
+
+/** The display registers how to redraw its overlay, so a saved image can be composed from a redrawn one. */
+export function registerOverlayRedraw(redraw: () => void): () => void {
+  overlayRedraw = redraw;
+  return () => {
+    if (overlayRedraw === redraw) overlayRedraw = null;
+  };
+}
+
+/**
+ * Run `compose` over the overlay as a saved or exported image shows it, then redraw it for the screen. The technique
+ * dots are feedback for the moment of measuring: in the study's images and the printed report they had no legend.
+ */
+export function withExportOverlay<T>(compose: () => T): T {
+  composingForExport = true;
+  try {
+    overlayRedraw?.();
+    return compose();
+  } finally {
+    composingForExport = false;
+    overlayRedraw?.();
+  }
+}
+
 /**
  * Colour of the technique dot before a value on the image: amber when the technique check warns, red when it rejects
  * the measurement, none when it is adequate or not graded. Practice modes only: the exam does not grade technique on
@@ -846,7 +872,7 @@ export function drawOverlay(
   }
   const placedChips: ChipBox[] = [];
   const allowChipDelete = !ui.reviewMode && !examClosed(st);
-  const gradeTechnique = modePolicy(st.mode).showViewFeedback;
+  const gradeTechnique = modePolicy(st.mode).showViewFeedback && !composingForExport;
   for (const { ms, geometry } of shown) {
     let anchor = geometry[geometry.length - 1];
     if (ms.kind === 'vti' && geometry.length > 2 && stripBaselineY !== undefined) {
