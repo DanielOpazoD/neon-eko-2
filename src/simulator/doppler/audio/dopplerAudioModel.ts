@@ -36,6 +36,11 @@ export interface DopplerAudioOptions {
   signalPower?: number;
   /** Spectral gain (dB) the envelope column was formed with: it sets the brightest bin the receiver noise draws. */
   gainDb?: number;
+  /**
+   * Physical valve-click intensity for this column (`valveClickSignal().weight`, unscaled by transmit power; 0 in TDI).
+   * When present, `clickLevel` comes from this weight via `weightToClickLevel` rather than `occupancyClick`.
+   */
+  clickWeight?: number;
 }
 
 export interface DopplerAudioBand {
@@ -96,6 +101,17 @@ const occupancyTurbulence = (occupancy: number): number =>
   Math.max(0, Math.min(1, (occupancy - 0.06) / 0.35));
 const occupancyClick = (occupancy: number, binMax: number): number =>
   occupancy > 0.58 && binMax > 0.35 ? Math.min(1, (occupancy - 0.52) / 0.3) : 0;
+/** Unscaled physical valve-click deadzone: trims Gaussian tails without muting reduced-power clicks. */
+const CLICK_WEIGHT_DEADZONE = 0.05;
+/**
+ * Maps an unscaled physical valve-click weight (`valveClickSignal().weight`) and transmit `signalPower`
+ * to an audible click transient level (0..1). Deadzone is applied before `Math.sqrt(signalPower)` so
+ * reduced-power clicks attenuate smoothly rather than crossing the deadzone early.
+ */
+export function weightToClickLevel(clickWeight: number, signalPower = 1): number {
+  if (!(clickWeight >= CLICK_WEIGHT_DEADZONE) || !(signalPower > 0)) return 0;
+  return Math.min(1, clickWeight * 1.4) * Math.sqrt(signalPower);
+}
 /** Soft power compression preserves quiet diastolic waves while preventing stenotic jets clipping. */
 const compressionGain = (totalPower: number): number =>
   0.24 / Math.sqrt(Math.max(1, totalPower * 0.35 + 1));
@@ -167,15 +183,19 @@ export function computeDopplerAudioFrame(
   };
 
   const signalPower = opts.signalPower ?? 1;
-  if (
-    signalPower < 1 &&
-    signalPower > 0 &&
-    column &&
-    Number.isFinite(f0Hz) &&
-    f0Hz > 0 &&
-    span > 0
-  )
-    return reducedPowerFrame(column, vMax, span, aliasing, wfMps, signalPower, opts.gainDb ?? 0, bands);
+  const hasColumn = Boolean(column && Number.isFinite(f0Hz) && f0Hz > 0 && span > 0);
+  if (signalPower < 1 && signalPower > 0 && hasColumn)
+    return reducedPowerFrame(
+      column!,
+      vMax,
+      span,
+      aliasing,
+      wfMps,
+      signalPower,
+      opts.gainDb ?? 0,
+      bands,
+      opts.clickWeight,
+    );
 
   const posPower = new Float64Array(AUDIO_BANDS);
   const negPower = new Float64Array(AUDIO_BANDS);
@@ -185,10 +205,10 @@ export function computeDopplerAudioFrame(
   let edgePower = 0;
   let binMax = 0;
 
-  if (column && Number.isFinite(f0Hz) && f0Hz > 0 && span > 0) {
-    const nBins = Math.min(SPECTRAL_BINS, column.length);
+  if (hasColumn) {
+    const nBins = Math.min(SPECTRAL_BINS, column!.length);
     for (let b = 0; b < nBins; b++) {
-      const amp = column[b] ?? 0;
+      const amp = column![b] ?? 0;
       if (amp > binMax) binMax = amp;
     }
     const noiseFloor = audioFloor(binMax);
@@ -196,7 +216,7 @@ export function computeDopplerAudioFrame(
     const scaleMps = span / 2;
 
     for (let b = 0; b < nBins; b++) {
-      const amp = column[b] ?? 0;
+      const amp = column![b] ?? 0;
       if (amp <= noiseFloor) continue;
       const v = vMax - ((b + 0.5) / nBins) * span;
       if (Math.abs(v) < wfMps * 0.85) continue;
@@ -218,7 +238,10 @@ export function computeDopplerAudioFrame(
 
   // Bandwidth occupancy distinguishes laminar flow (narrow) from turbulent jets & valve clicks (wide).
   const occupancy = activeBins / SPECTRAL_BINS;
-  const clickLevel = occupancyClick(occupancy, binMax);
+  const clickLevel =
+    hasColumn && opts.clickWeight !== undefined
+      ? weightToClickLevel(opts.clickWeight, signalPower)
+      : occupancyClick(occupancy, binMax);
   const turbulence = occupancyTurbulence(occupancy);
   const aliasingIntensity =
     aliasing && totalPower > 1e-5 ? Math.max(0, Math.min(1, edgePower / totalPower)) : 0;
@@ -296,6 +319,7 @@ function reducedPowerFrame(
   signalPower: number,
   gainDb: number,
   bands: BandMap,
+  clickWeight?: number,
 ): DopplerAudioFrame {
   const nBins = Math.min(SPECTRAL_BINS, column.length);
   const g = envelopeGain({ gainDb });
@@ -409,7 +433,10 @@ function reducedPowerFrame(
     toward,
     away,
     // the click is an echo of the same transmit, heard at its amplitude
-    clickLevel: occupancyClick(fullOccupancy, fullMax) * Math.sqrt(signalPower),
+    clickLevel:
+      clickWeight !== undefined
+        ? weightToClickLevel(clickWeight, signalPower)
+        : occupancyClick(fullOccupancy, fullMax) * Math.sqrt(signalPower),
     turbulence,
     aliasingIntensity,
   };
@@ -423,11 +450,22 @@ function reducedPowerFrame(
  */
 export function clickStrike(levels: ArrayLike<number>, before = 0): number {
   let struck = before > 0;
+  let floor = before;
   let strike = 0;
   for (let i = 0; i < levels.length; i++) {
     const level = levels[i]!;
-    if (!(level > 0)) struck = false;
-    else if (!struck) strike = Math.max(strike, level);
+    if (!(level > 0)) {
+      struck = false;
+      floor = 0;
+    } else {
+      if (struck) {
+        // Allow re-striking when a continuing run rises sharply (e.g. a Gaussian leading tail split
+        // across a 30 Hz frame boundary before the peak click).
+        if (level >= floor * 2.5) struck = false;
+        else if (level < floor) floor = level;
+      }
+      if (!struck) strike = Math.max(strike, level);
+    }
   }
   return strike;
 }
@@ -435,17 +473,35 @@ export function clickStrike(levels: ArrayLike<number>, before = 0): number {
 /**
  * The valve click struck by the strip columns written since the previous frame (`StripEngine.takeNewColumns`), each
  * column's click level read as the sound reads a column (`computeDopplerAudioFrame`, the frame's acquisition and Doppler
- * power included). The flow bands follow the newest column of each frame, one column in eight at 30 frames/s on a
- * 480-column strip: a click, one to three columns long, was heard that way one time in five.
+ * power included). When physical `clickWeights` are present, uses `weightToClickLevel` directly; otherwise falls back to
+ * `computeDopplerAudioFrame` for backward compatibility.
  */
 export function stripClickStrike(
-  fresh: { before: ArrayLike<number> | null; columns: readonly ArrayLike<number>[] },
+  fresh: {
+    before: ArrayLike<number> | null;
+    columns: readonly ArrayLike<number>[];
+    beforeClickWeight?: number;
+    clickWeights?: ArrayLike<number>;
+  },
   vMin: number,
   vMax: number,
   f0Hz: number,
   opts: DopplerAudioOptions = {},
 ): number {
   if (!fresh.columns.length) return 0;
+  if (fresh.clickWeights && fresh.clickWeights.length >= fresh.columns.length) {
+    if (!Number.isFinite(f0Hz) || !(f0Hz > 0) || !(vMax > vMin)) return 0;
+    const signalPower = opts.signalPower ?? 1;
+    const levels = new Float64Array(fresh.columns.length);
+    for (let i = 0; i < fresh.columns.length; i++) {
+      levels[i] = weightToClickLevel(fresh.clickWeights[i]!, signalPower);
+    }
+    const before =
+      fresh.beforeClickWeight !== undefined
+        ? weightToClickLevel(fresh.beforeClickWeight, signalPower)
+        : 0;
+    return clickStrike(levels, before);
+  }
   const level = (column: ArrayLike<number>): number =>
     computeDopplerAudioFrame(column, vMin, vMax, f0Hz, opts).clickLevel;
   return clickStrike(fresh.columns.map(level), fresh.before ? level(fresh.before) : 0);
@@ -468,7 +524,13 @@ export interface DopplerAudioInput {
 /** The fields of a simulator frame the Doppler audio is fed from. */
 export type DopplerAudioSource = Pick<
   SimOutput,
-  'frozen' | 'strip' | 'spectrumColumn' | 'spectrumClick' | 'spectralRange' | 'acquisition'
+  | 'frozen'
+  | 'strip'
+  | 'spectrumColumn'
+  | 'spectrumClick'
+  | 'spectrumClickWeight'
+  | 'spectralRange'
+  | 'acquisition'
 >;
 
 /**
@@ -494,6 +556,9 @@ export function dopplerAudioInput(out: DopplerAudioSource): DopplerAudioInput {
       wallFilterMps: out.strip.wallFilterMps,
       signalPower: live && acquisition ? dopplerSignalPowerGain(acquisition) : 1,
       gainDb: acquisition?.spectral.gainDb ?? 0,
+      ...(live && out.spectrumClickWeight !== undefined
+        ? { clickWeight: out.spectrumClickWeight }
+        : {}),
     },
   };
 }

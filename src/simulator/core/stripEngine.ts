@@ -125,6 +125,7 @@ const NO_GREY_REMAP = { key: 'none', lut: null } as const;
 interface StripSweep {
   spectral: Float32Array | null;
   display: Float32Array | null;
+  clickWeights: Float32Array | null;
   mmode: Uint8ClampedArray | null;
   velocityRanges: Float32Array;
   cwOrigins: Array<Float32Array | undefined>;
@@ -164,6 +165,8 @@ export class StripEngine {
    * painter applies the live gain); the envelope reads `stripSpectral`.
    */
   private stripDisplay: Float32Array | null = null;
+  /** Physical valve-click weights (`valveClickSignal().weight`, unscaled; 0 in TDI) per spectral column. */
+  private stripClickWeights: Float32Array | null = null;
   /** colour M-mode: aliased axial velocity per (sample, column), NaN where no flow */
   private stripCmm: Float32Array | null = null;
   private stripCmmVar: Float32Array | null = null;
@@ -180,6 +183,7 @@ export class StripEngine {
   private stripBeatIndex = new Uint32Array(0);
   private stripTablesVersion = new Uint32Array(0);
   private lastColumn: Float32Array | null = null;
+  private lastClickWeight: number | undefined = undefined;
   private stripKind: 'spectral' | 'm-mode' | null = null;
   private acquisitionKey = '';
   /** Calibration belongs to the stored signal, never to pending console input. */
@@ -262,6 +266,7 @@ export class StripEngine {
     this.timeline.reset();
     this.stripKind = null;
     this.lastColumn = null;
+    this.lastClickWeight = undefined;
     this.acquired = null;
     this.mmodeGreyAcq = null;
     this.mmodeGreyLut = null;
@@ -293,7 +298,9 @@ export class StripEngine {
     this.stripBeatIndex.fill(0);
     this.velocityRanges.fill(0);
     this.cwOrigins.fill(undefined);
+    this.stripClickWeights?.fill(0);
     this.lastColumn = null;
+    this.lastClickWeight = undefined;
     this.spectralCache.reset();
   }
 
@@ -327,6 +334,7 @@ export class StripEngine {
     return {
       spectral: this.stripSpectral,
       display: this.stripDisplay,
+      clickWeights: this.stripClickWeights,
       mmode: this.stripMmode,
       velocityRanges: this.velocityRanges,
       cwOrigins: this.cwOrigins,
@@ -380,7 +388,7 @@ export class StripEngine {
     if (this.stripCmm) return 0;
     const cols = this.stripCols;
     const perColumn =
-      this.stripKind === 'spectral' ? 2 * SPECTRAL_BINS * 4 + 8 + 8 + 4 + 4 : this.mmodeSamples + 8 + 4 + 4 + 8;
+      this.stripKind === 'spectral' ? 2 * SPECTRAL_BINS * 4 + 8 + 8 + 4 + 4 + 4 : this.mmodeSamples + 8 + 4 + 4 + 8;
     return Math.min(MAX_KEPT_SWEEPS, Math.floor(KEPT_SWEEPS_BYTES / Math.max(1, perColumn * cols)));
   }
 
@@ -394,6 +402,7 @@ export class StripEngine {
     const f32 = (n: number) => new Float32Array(n);
     s.spectral = this.stripSpectral ? copyInto(s.spectral, this.stripSpectral, f32) : null;
     s.display = this.stripDisplay ? copyInto(s.display, this.stripDisplay, f32) : null;
+    s.clickWeights = this.stripClickWeights ? copyInto(s.clickWeights ?? null, this.stripClickWeights, f32) : null;
     s.mmode = this.stripMmode ? copyInto(s.mmode, this.stripMmode, (n) => new Uint8ClampedArray(n)) : null;
     s.velocityRanges = copyInto(s.velocityRanges ?? null, this.velocityRanges, f32);
     s.cwOrigins.length = this.cwOrigins.length;
@@ -417,27 +426,44 @@ export class StripEngine {
     return this.lastColumn;
   }
 
+  get spectrumClickWeight(): number | undefined {
+    return this.lastClickWeight;
+  }
+
   /**
    * The spectral columns written since the last call, oldest first, as views on the strip, and the column written just
-   * before them (null when none): what the Doppler sound strikes its valve clicks from (`stripClickStrike`), where it
-   * follows only the newest column of a frame, one in eight at 480 columns and 30 frames/s. None outside a spectral
-   * strip. A backlog (the main thread behind) is heard from its newest quarter of the strip, half a second at the
-   * default sweep whatever the strip's width: a frame brings about a sixtieth.
+   * before them (null when none), alongside their physical valve-click weights: what the Doppler sound strikes its
+   * valve clicks from (`stripClickStrike`), where it follows only the newest column of a frame, one in eight at 480
+   * columns and 30 frames/s. None outside a spectral strip. A backlog (the main thread behind) is heard from its newest
+   * quarter of the strip, half a second at the default sweep whatever the strip's width: a frame brings about a sixtieth.
    */
-  takeNewColumns(): { before: Float32Array | null; columns: Float32Array[] } {
+  takeNewColumns(): {
+    before: Float32Array | null;
+    columns: Float32Array[];
+    beforeClickWeight: number;
+    clickWeights: Float32Array;
+  } {
     this.showLive();
     const to = this.stripHead;
     const from = Math.max(this.heardHead, to - Math.floor(this.stripCols / 4));
     this.heardHead = to;
     const data = this.stripSpectral;
+    const weights = this.stripClickWeights;
     const columns: Float32Array[] = [];
-    if (this.stripKind !== 'spectral' || !data || from >= to) return { before: null, columns };
+    if (this.stripKind !== 'spectral' || !data || !weights || from >= to) {
+      return { before: null, columns, beforeClickWeight: 0, clickWeights: new Float32Array(0) };
+    }
     const view = (head: number): Float32Array => {
       const col = head % this.stripCols;
       return data.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS);
     };
-    for (let head = from; head < to; head++) columns.push(view(head));
-    return { before: from > 0 ? view(from - 1) : null, columns };
+    const clickWeights = new Float32Array(to - from);
+    for (let head = from; head < to; head++) {
+      columns.push(view(head));
+      clickWeights[head - from] = weights[head % this.stripCols]!;
+    }
+    const beforeClickWeight = from > 0 ? weights[(from - 1) % this.stripCols]! : 0;
+    return { before: from > 0 ? view(from - 1) : null, columns, beforeClickWeight, clickWeights };
   }
 
   /**
@@ -472,6 +498,7 @@ export class StripEngine {
   get spectralStrip(): {
     data: Float32Array | null;
     display: Float32Array | null;
+    clickWeights: Float32Array | null;
     cols: number;
     head: number;
     phase: Float32Array;
@@ -482,6 +509,7 @@ export class StripEngine {
     return {
       data: this.stripSpectral,
       display: this.stripDisplay,
+      clickWeights: this.stripClickWeights,
       cols: this.stripCols,
       head: this.stripHead,
       phase: this.stripPhase,
@@ -555,6 +583,8 @@ export class StripEngine {
         kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth) : null;
       this.stripDisplay =
         kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth).fill(SPECTRAL_DISPLAY_FLOOR) : null;
+      this.stripClickWeights = kind === 'spectral' ? new Float32Array(stripWidth) : null;
+      this.lastClickWeight = undefined;
       this.stripMmode = kind === 'm-mode' ? new Uint8ClampedArray(lineSamples * stripWidth) : null;
       this.stripCmm = cmm ? new Float32Array(spec.samples * stripWidth).fill(NaN) : null;
       this.stripCmmVar = cmm ? new Float32Array(spec.samples * stripWidth) : null;
@@ -599,7 +629,7 @@ export class StripEngine {
       this.stepTiming.momentSetupMs += performance.now() - tMoment;
       const phase = moment.phase;
       const col = this.stripHead % this.stripCols;
-      const { column: signalColumn, display: signalDisplay, origins, range } = this.spectralCache.sampleColumn(
+      const { column: signalColumn, display: signalDisplay, origins, range, clickWeight } = this.spectralCache.sampleColumn(
         beam,
         rayDir,
         spec,
@@ -617,7 +647,9 @@ export class StripEngine {
       if (origins) this.cwOrigins[col] = origins;
       this.stripSpectral!.set(signalColumn, col * SPECTRAL_BINS);
       this.stripDisplay!.set(signalDisplay, col * SPECTRAL_BINS);
+      this.stripClickWeights![col] = clickWeight;
       this.lastColumn = signalColumn;
+      this.lastClickWeight = clickWeight;
       this.stripPhase[col] = phase;
       this.stripSampleTime[col] = timeS;
       this.stripBeatIndex[col] = moment.beatIndex;
