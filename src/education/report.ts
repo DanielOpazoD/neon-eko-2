@@ -762,8 +762,9 @@ export function pathologyImpressions(t: StructuredEchoTruth): string[] {
   if (t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350) {
     const phtMs = t.mitral.decelerationTimeMs * 0.29;
     const grade = t.mitral.effectiveAreaCm2 <= 1.0 ? 'muy severa' : 'severa';
+    const ePeakMps = t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps;
     out.push(
-      `Estenosis mitral ${grade} (AVM ${t.mitral.effectiveAreaCm2.toFixed(2)} cm², PHT ${phtMs.toFixed(0)} ms, onda E ${t.mitral.ePeakMps.toFixed(2)} m/s).`,
+      `Estenosis mitral ${grade} (AVM ${t.mitral.effectiveAreaCm2.toFixed(2)} cm², PHT ${phtMs.toFixed(0)} ms, onda E ${ePeakMps.toFixed(2)} m/s).`,
     );
   }
   if (t.lvot.peakGradientMmHg >= 30)

@@ -30,7 +30,7 @@ export function modelDiastolicAssessment(t: StructuredEchoTruth) {
   return assessDiastolic({
     ageYears: t.ageYears,
     rhythm: t.rhythm,
-    eMps: t.mitral.ePeakMps,
+    eMps: t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps,
     eOverA: t.mitral.eOverA,
     septalEPrimeCmps: t.mitral.ePrimeSeptalCmps,
     lateralEPrimeCmps: t.mitral.ePrimeLateralCmps,

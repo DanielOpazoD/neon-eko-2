@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
+import { baseInput } from '@/simulator/core/baseInput';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
+import { expectedFindings } from './impression';
 import { aggregateProtocolMeasurement } from './multiBeat';
-import { deriveCalculations } from './report';
+import { deriveCalculations, pathologyImpressions } from './report';
 import { biplaneVolume } from './simpsonStudy';
 import { scoreMeasurements, truthForMeasurement, type MeasurementScoreRow } from './scoring/scoring';
 
@@ -152,6 +155,31 @@ describe('matching measurements with the model truth', () => {
       // the inspiratory beat (−35 %) is not the E the case asks for
       assert.ok(row(t, 0.49).points < 100);
     }
+  });
+
+  it('keeps tamponade EF normal (56.8 %) and MS pathology impression stable in free breathing via SimulatorCore', () => {
+    const tamp = loadCaseById('pericardial-effusion-tamponade');
+    const fixed = computeGroundTruth(tamp);
+    const inp = baseInput();
+    const core = new SimulatorCore(tamp, inp);
+    try {
+      core.setInput({ ...inp, patient: { ...inp.patient, respiration: 'free-breathing' } });
+      assert.equal(core.truth.lv.efPct, fixed.lv.efPct);
+      assert.ok(Math.abs(core.truth.lv.efPct - 56.82) < 0.1, `EF=${core.truth.lv.efPct}`);
+      assert.ok(Math.abs(core.truth.lv.strokeVolumeMl - (core.truth.lv.edvMl - core.truth.lv.esvMl)) < 1e-9);
+      assert.ok(expectedFindings(core.truth).includes('ef-normal'));
+      assert.ok(!expectedFindings(core.truth).includes('ef-mild'));
+      // live breathing-modulated Doppler flow still drops under free breathing
+      assert.ok(core.truth.lvot.vtiCm < fixed.lvot.vtiCm * 0.9);
+      assert.ok(core.truth.mitral.ePeakMps < fixed.mitral.ePeakMps * 0.85);
+    } finally {
+      core.dispose();
+    }
+    const ms = loadCaseById('mitral-stenosis-severe');
+    assert.deepEqual(
+      pathologyImpressions(computeGroundTruth(ms, undefined, { breathing: true })),
+      pathologyImpressions(computeGroundTruth(ms, undefined, { breathing: false })),
+    );
   });
 
   it('reads free-breathing beats at end-expiration and reports the inspiratory fall of E', () => {
