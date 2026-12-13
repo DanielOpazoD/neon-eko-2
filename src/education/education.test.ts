@@ -938,4 +938,42 @@ describe('the verified CW envelopes and the beam angle', () => {
     assert.equal(mitral?.level, 'ok');
     assert.equal(mitral?.message, 'La línea CW recoge el núcleo del llenado mitral.');
   });
+  it('names the slide that aligns an aortic CW jet, on that warning only', () => {
+    const at = (id: string, flowAngleDeg: number) =>
+      evaluateTechnique(getMeasurementSpec(id)!, {
+        modality: 'cw', viewId: 'a3c', viewScore: 90, phase: 0.2, phaseMarks: null,
+        gate: { structure: 0, tissue: 0, lineStructures: [Structure.AorticValve], flowPresent: true, flowAngleDeg },
+      }).findings.find((f) => f.code === 'alignment');
+    const slide = 'Desliza la sonda hacia abajo sin perder el plano apical.';
+    assert.equal(at('av-vmax', 24)?.level, 'warn');
+    assert.ok(at('av-vmax', 24)?.message.endsWith('(cos θ). ' + slide));
+    assert.ok(at('ar-vmax', 26)?.message.endsWith(slide));
+    assert.ok(!at('av-vmax', 15)?.message.includes(slide));
+    assert.equal(at('mr-vmax', 24)?.level, 'warn');
+    assert.ok(!at('mr-vmax', 24)!.message.includes(slide));
+  });
+});
+
+describe('pulmonary-vein S reversal in the report', () => {
+  // The velocity tool saves |v|; the clicked point on the strip keeps the sign the report needs.
+  const wave = (measurementId: string, value: number, y: number, acquisitionId = 1) =>
+    ({
+      id: measurementId, measurementId, kind: 'velocity', label: measurementId, value, units: 'm/s', modality: 'pw',
+      createdAt: '2026-01-01T00:00:00Z', frameId: 1, phase: 0.2, timeS: 0.2, sourceViewId: 'a4c', viewScore: 90,
+      imageQualityScore: 90, userAssisted: false, referenceGuidelineIds: [], geometry: [{ x: 50, y }],
+      captureStrip: { x: 0, y: 300, width: 400, height: 200, secondsPerColumn: 0.01, topValue: 1, bottomValue: -1, acquisitionId },
+    }) as unknown as Measurement;
+  const sd = (s: number, d: number, dAcquisition = 1) =>
+    deriveCalculations([wave('pv-s', 0.24, s), wave('pv-d', 0.55, d, dAcquisition)]).find((r) => r.id === 'pv-sd-ratio')?.value;
+  it('shows a reversed systolic wave as «S invertida», not as a blunted S/D', () => {
+    // baseline at y 400: S below it (−0.24, prolapse MR), D above it (+0.55)
+    assert.equal(sd(424, 345), 'S invertida');
+  });
+  it('keeps the S/D ratio when S and D share a sign', () => {
+    assert.equal(sd(376, 345), '0.44');
+  });
+  it('compares signs within one acquisition only', () => {
+    // invert negates the data, not the axis, and starts a new acquisition: S above, D below after inverting
+    assert.equal(sd(376, 455, 2), '0.44');
+  });
 });
