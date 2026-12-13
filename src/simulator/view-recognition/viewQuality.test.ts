@@ -607,6 +607,8 @@ describe('Pose hints: the way round', () => {
           for (let k = 0; k < 30; k++) {
             const [h] = poseHints(view, heart, thorax, c, m.plane, m.inPlane, 0, canon);
             if (!h) break;
+            // a half step does not reach another intercostal space
+            assert.ok(!/^Desliza 0\.5 cm .*intercostal/.test(h), `${id} ${view.id}: ${h}`);
             c = follow(c, h);
             m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
           }

@@ -1060,7 +1060,7 @@ export function poseHints(
   // one is tilted 4.25° and the A4C overview steered 6° in plane, 1.11 cm off, inside the other two gates.
   if (planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
   // the plane is right and the image mirrored: the marker points the other way (only within ~25° of a half turn)
-  if (inPlaneDeg >= 135 && planeAngleDeg < 25) return ['Marcador al revés: rota la sonda 180° (Q/E).'];
+  if (inPlaneDeg >= 135 && planeAngleDeg < 25) return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
   const base = poseError(view, heart, thorax, c, canon);
   // A slide up or down changes the intercostal space only between the ribs, and only there is the sternum to the
   // patient's right: below the xiphoid it is cranial and at the notch caudal («hacia el esternón» in 100 of 540 poses
@@ -1098,7 +1098,10 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${space}`,
+        // half a centimetre does not reach the next space
+        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${
+          Math.abs(d) >= 1 ? space : ''
+        }`,
       apply: (d) => ({ ...c, v: c.v + d }),
       step: 1,
     },
