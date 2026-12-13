@@ -60,6 +60,21 @@ export function reprojectStripGeometry(
   }));
 }
 
+const STRIP_LAYOUT_KEYS = [
+  'x', 'y', 'width', 'height', 'columns', 'headColumn', 'headTimeS', 'secondsPerColumn', 'topValue', 'bottomValue',
+] as const;
+
+/**
+ * The points of a strip measurement in progress on the strip on screen: as they are while the strip is drawn as it was
+ * when they were placed (a round trip through the sweep is no identity at its edges: the right half of the newest
+ * column, x = 0), followed through seconds and m/s once it is redrawn at another size. Empty once the sweep has
+ * written over them.
+ */
+export function pendingStripPoints(points: readonly Point[], from: StripInfo, to: StripInfo): Point[] {
+  if (STRIP_LAYOUT_KEYS.every((k) => from[k] === to[k])) return points.map((p) => ({ ...p }));
+  return reprojectStripGeometry(points, from, to) ?? [];
+}
+
 /**
  * Where a saved measurement is drawn on the frame on screen, or null when that frame is not the acquisition it was
  * taken on. Calipers belong to a frozen image, as on a scanner: a sector measurement to its cine frame (reprojected in
@@ -80,10 +95,10 @@ export function measurementGeometryOn(ms: Measurement, hud: SimOutput): Point[] 
 
 /**
  * The acquisition the points of a measurement in progress belong to: the frozen cine frame for a sector tool, the
- * frozen strip for a strip tool. When it changes (another frame scrubbed to, the image resumed, another sweep frozen)
- * the points start over: each end of a two-click measurement would otherwise come from another image. The strip's size
- * is not part of it: redrawn at another size (the image bar wrapping after the first click, a rotated tablet), its
- * points follow their seconds and m/s (PendingMeasurement.captureStrip), as a saved strip measurement does.
+ * frozen sweep for a strip tool. When it changes (another frame scrubbed to, the image resumed, another kept sweep
+ * shown or frozen) the points start over: each end of a two-click measurement would otherwise come from another image.
+ * The strip's size is not part of it: redrawn at another size (the image bar wrapping after the first click, a rotated
+ * tablet), its points follow their seconds and m/s (PendingMeasurement.captureStrip), as a saved strip measurement does.
  */
 export function pendingAcquisitionKey(hud: SimOutput, sectorTool: boolean): string {
   if (!hud.frozen) return 'live';
@@ -91,6 +106,6 @@ export function pendingAcquisitionKey(hud: SimOutput, sectorTool: boolean): stri
   const study = JSON.stringify([acquisition?.caseId, acquisition?.sessionEpoch, acquisition?.anatomy]);
   const image = sectorTool
     ? `frame ${hud.frameId}`
-    : `strip ${hud.strip.acquisitionId ?? '-'}`;
+    : `strip ${hud.strip.acquisitionId ?? '-'} ${hud.strip.headTimeS ?? '-'}`;
   return `${study} ${image}`;
 }

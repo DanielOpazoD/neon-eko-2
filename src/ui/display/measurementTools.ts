@@ -37,7 +37,7 @@ import {
 
 import { outflowWarning } from './autoMeasurementRunners';
 import { measuredOnImage, nextChainSpecId } from '../console/measureContext';
-import { reprojectStripGeometry } from './measurementPlacement';
+import { pendingStripPoints, reprojectStripGeometry } from './measurementPlacement';
 import { modePolicy } from '@/app/modePolicy';
 import type { ImagingModality } from '@/simulator/renderer/types';
 
@@ -233,7 +233,7 @@ export function handleMeasurementToolClick(
     pend.captureStrip = undefined;
   } else {
     // the image bar wrapping after the first click, or a rotated tablet, redraws the strip at another size
-    if (pend.captureStrip) pend.points = reprojectStripGeometry(pend.points, pend.captureStrip, strip) ?? [];
+    if (pend.captureStrip) pend.points = pendingStripPoints(pend.points, pend.captureStrip, strip);
     pend.captureSector = undefined;
     pend.captureStrip = { ...strip };
   }
@@ -675,7 +675,7 @@ export function finalizePendingMeasurement(
 
   const vtiPts =
     st.activeTool === 'vti' && pend.captureStrip
-      ? (reprojectStripGeometry(pend.points, pend.captureStrip, strip) ?? [])
+      ? pendingStripPoints(pend.points, pend.captureStrip, strip)
       : pend.points;
   if (st.activeTool === 'vti' && strip.kind === 'spectral' && vtiPts.length >= 2) {
     const { sorted, summary: s } = summarizeManualVti(vtiPts, strip, spec?.id === 'mitral-vti');
