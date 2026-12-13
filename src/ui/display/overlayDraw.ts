@@ -1,4 +1,5 @@
 import { formatAtrialSize } from '../format';
+import { phaseFlowAngleDeg, specFor } from '@/app/measurementCapture';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { markerLabel, structureLabel, type ReviewMarker } from '@/app/review';
 import {
@@ -8,9 +9,10 @@ import {
   useSegmentOrientation,
   type SimStore,
 } from '@/app/store';
-import { classifyDopplerAngle } from '@/education/technique';
+import { classifyDopplerAngle, type DopplerAngleQuality } from '@/education/technique';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
-import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
+import type { GateInfo, SimOutput, StripInfo } from '@/simulator/core/protocol';
+import type { ImagingModality } from '@/simulator/renderer/types';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
@@ -560,22 +562,14 @@ export function drawOverlay(
       ctx.lineWidth = 1;
     }
     ctx.restore();
-    if (
-      flowAngleBadgeOn(st) &&
-      isSpectralModality(modality) &&
-      hud.gate &&
-      hud.gate.flowPresent &&
-      hud.gate.flowAngleDeg !== null &&
-      Number.isFinite(hud.gate.flowAngleDeg)
-    ) {
-      const angleDeg = Math.round(hud.gate.flowAngleDeg);
-      const quality = classifyDopplerAngle(hud.gate.flowAngleDeg);
+    const angleBadge = resolveFlowAngleBadge(st, modality, hud.gate);
+    if (angleBadge) {
       const anchorDepth = hasGate(modality) ? gateDepth : m.depthCm * 0.52;
       const anchor = polarToPixel(m, anchorDepth, cursorTheta);
       drawAngleBadge(
         ctx,
-        angleDeg,
-        quality,
+        angleBadge.angleDeg,
+        angleBadge.quality,
         anchor.x,
         anchor.y,
         W,
@@ -1451,6 +1445,38 @@ function drawValueChip(
 
   ctx.font = font;
   return layout;
+}
+
+export interface FlowAngleBadgeState {
+  angleDeg: number;
+  quality: DopplerAngleQuality;
+}
+
+/**
+ * Resolve the live spectral beam–flow angle badge (rounded angle + clinical quality), or null when
+ * hidden or unavailable. When a compatible protocol measurement is armed, CW/TDI show that spec's
+ * phase-specific angle and threshold (`maxAngleDeg`); otherwise falls back to whole-beat `flowAngleDeg`.
+ */
+export function resolveFlowAngleBadge(
+  st: Pick<SimStore, 'mode' | 'ui' | 'activeMeasurementId'>,
+  modality: ImagingModality,
+  gate: Pick<GateInfo, 'flowPresent' | 'flowAngleDeg' | 'phaseAngleDeg'> | null | undefined,
+): FlowAngleBadgeState | null {
+  if (!flowAngleBadgeOn(st) || !isSpectralModality(modality) || !gate) return null;
+  const armed = specFor(st.activeMeasurementId);
+  const matchingSpec = armed && armed.modalities.includes(modality) ? armed : undefined;
+  const phaseAngle = phaseFlowAngleDeg(matchingSpec, modality, gate);
+  const rawAngle =
+    phaseAngle !== null
+      ? phaseAngle
+      : gate.flowPresent && gate.flowAngleDeg !== null && Number.isFinite(gate.flowAngleDeg)
+        ? gate.flowAngleDeg
+        : null;
+  if (rawAngle === null) return null;
+  return {
+    angleDeg: Math.round(rawAngle),
+    quality: classifyDopplerAngle(rawAngle, matchingSpec?.maxAngleDeg),
+  };
 }
 
 /** Compact color-coded beam–flow angle badge (θ XX°) beside the PW/TDI gate or CW cursor ray. */

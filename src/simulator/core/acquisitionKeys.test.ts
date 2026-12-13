@@ -303,3 +303,63 @@ test('a PW high-PRF toggle reaches the worker and starts a newly calibrated stri
     stripAcquisitionKey({ ...highPrf, modality: 'cw' }),
   );
 });
+
+test('stripAcquisitionKey makes CW depth-invariant within 24 cm while preserving focus, range, Track 3 power, and non-CW sensitivity', () => {
+  const cw = makeInput({
+    modality: 'cw',
+    gateDepthCm: 10,
+    settings: { ...DEFAULT_ACQUISITION, depthCm: 16, frequencyMHz: 2.5 },
+    spectral: { ...DEFAULT_SPECTRAL, powerDb: 0 },
+  });
+  const cw18 = { ...cw, settings: { ...cw.settings, depthCm: 18 } };
+  assert.equal(
+    stripAcquisitionKey(cw),
+    stripAcquisitionKey(cw18),
+    'CW depth 16 -> 18 cm (gate 10 cm, powerDb 0) must keep the same stripAcquisitionKey',
+  );
+  assert.notEqual(simInputKey(cw), simInputKey(cw18), '2D depth change must still reach the worker');
+
+  // Non-limited reduced power at 2.5 MHz remains invariant when dopplerSignalPowerGain is unchanged
+  const cwMinus6_16 = { ...cw, spectral: { ...cw.spectral, powerDb: -6 } };
+  const cwMinus6_18 = { ...cw18, spectral: { ...cw18.spectral, powerDb: -6 } };
+  assert.equal(stripAcquisitionKey(cwMinus6_16), stripAcquisitionKey(cwMinus6_18));
+
+  // Track 3 / TI-coupled CW config (1.5 MHz, gate 7 cm, -3 dB): 2D depth alters dopplerSignalPowerGain
+  const cwTrack3_12 = makeInput({
+    modality: 'cw',
+    gateDepthCm: 7,
+    settings: { ...DEFAULT_ACQUISITION, depthCm: 12, frequencyMHz: 1.5 },
+    spectral: { ...DEFAULT_SPECTRAL, powerDb: -3 },
+  });
+  const cwTrack3_24 = { ...cwTrack3_12, settings: { ...cwTrack3_12.settings, depthCm: 24 } };
+  assert.notEqual(
+    stripAcquisitionKey(cwTrack3_12),
+    stripAcquisitionKey(cwTrack3_24),
+    'CW depth change under Track 3 / TI power coupling must invalidate stripAcquisitionKey',
+  );
+
+  // Shrinking display depth below gateDepthCm shifts CW focus (Math.min(depthCm, gateDepthCm))
+  const cwShort = { ...cw, settings: { ...cw.settings, depthCm: 8 } };
+  assert.notEqual(
+    stripAcquisitionKey(cw),
+    stripAcquisitionKey(cwShort),
+    'CW depth shrinking below gateDepthCm must invalidate stripAcquisitionKey',
+  );
+
+  // Expanding display depth beyond 24 cm extends CW receive range (Math.max(depthCm, 24))
+  const cw24 = { ...cw, settings: { ...cw.settings, depthCm: 24 } };
+  const cw28 = { ...cw, settings: { ...cw.settings, depthCm: 28 } };
+  assert.equal(stripAcquisitionKey(cw), stripAcquisitionKey(cw24));
+  assert.notEqual(
+    stripAcquisitionKey(cw24),
+    stripAcquisitionKey(cw28),
+    'CW depth > 24 cm must invalidate stripAcquisitionKey',
+  );
+
+  // Non-CW strip modalities keep raw depthCm sensitivity
+  for (const modality of ['pw', 'tdi', 'm-mode', 'cmm'] as const) {
+    const a = makeInput({ modality, gateDepthCm: 8, settings: { ...DEFAULT_ACQUISITION, depthCm: 16 } });
+    const b = { ...a, settings: { ...a.settings, depthCm: 18 } };
+    assert.notEqual(stripAcquisitionKey(a), stripAcquisitionKey(b), `${modality} must remain depth-sensitive`);
+  }
+});

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateCapture, specFor } from './measurementCapture';
+import { listCases, loadCaseById } from '@/cases';
+import { baseInput } from '@/simulator/core/baseInput';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import { evaluateCapture, phaseFlowAngleDeg, specFor } from './measurementCapture';
 import type { SimOutput, GateInfo } from '@/simulator/core/protocol';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 
@@ -48,4 +53,126 @@ test('TDI grades S′ on the wall motion in ejection and e′ on the motion afte
   gate.structure = gate.peakFlowStructure = Structure.LvWallLateral;
   gate.phaseAngleDeg = { systole: 5, diastole: 25 };
   assert.equal(alignment('e-prime-lateral', hud, 'tdi')?.level, 'warn');
+});
+
+test('phaseFlowAngleDeg selects the spec half only for compatible CW/TDI specs', () => {
+  const gate: GateInfo = {
+    thetaRad: 0,
+    depthCm: 10,
+    tissue: Tissue.Blood,
+    structure: Structure.LvCavity,
+    flowPresent: true,
+    flowAngleDeg: 38.5,
+    phaseAngleDeg: { systole: 38.5, diastole: 3.8 },
+    lineStructures: [Structure.LvCavity],
+  };
+  assert.equal(phaseFlowAngleDeg(specFor('mitral-e'), 'cw', gate), 3.8);
+  assert.equal(phaseFlowAngleDeg(specFor('mitral-pht'), 'cw', gate), 3.8);
+  assert.equal(phaseFlowAngleDeg(specFor('mitral-vti'), 'cw', gate), 3.8);
+  assert.equal(phaseFlowAngleDeg(specFor('mr-vmax'), 'cw', gate), 38.5);
+  assert.equal(phaseFlowAngleDeg(specFor('mitral-e'), 'pw', gate), null);
+  assert.equal(phaseFlowAngleDeg(specFor('lv-edd'), 'cw', gate), null);
+  assert.equal(phaseFlowAngleDeg(specFor('pv-s'), 'cw', gate), null);
+  assert.equal(phaseFlowAngleDeg(specFor('rv-s-prime'), 'tdi', gate), 38.5);
+  assert.equal(phaseFlowAngleDeg(specFor('e-prime-septal'), 'tdi', gate), 3.8);
+});
+
+test('CW mitral-e and mitral-pht grade placement on cwMitralCoreMps while preserving synthetic undefined compatibility', () => {
+  const baseGate: GateInfo = {
+    thetaRad: 0,
+    depthCm: 10,
+    tissue: Tissue.Blood,
+    structure: Structure.LvCavity,
+    flowPresent: true,
+    flowAngleDeg: 4,
+    phaseAngleDeg: { systole: 4, diastole: 4 },
+    lineStructures: [Structure.LvCavity],
+  };
+  const evalPlacement = (id: string, cwMitralCoreMps: number | undefined) =>
+    evaluateCapture(
+      specFor(id),
+      { phase: 0.6, gate: { ...baseGate, cwMitralCoreMps }, view: { bestViewId: 'a4c', score: 85 } } as SimOutput,
+      'cw',
+      null,
+      {},
+    )!;
+
+  for (const id of ['mitral-e', 'mitral-pht']) {
+    assert.equal(evalPlacement(id, undefined).score, 1, `${id}: undefined stays backward-compatible`);
+    assert.equal(evalPlacement(id, 0.7).score, 1, `${id}: strong core scores 1.0`);
+    const offCore = evalPlacement(id, 0);
+    assert.ok(offCore.score < 1, `${id}: off-core must be penalized`);
+    assert.equal(offCore.findings.find((f) => f.code === 'placement')?.level, 'invalid');
+  }
+});
+
+test('CW mitral-e and mitral-pht score 1.0 on aligned (-2°..+2°) lines across all 9 mitral-CW cases and penalize off-core MS lines', () => {
+  let checkedCases = 0;
+  for (const meta of listCases()) {
+    const c = loadCaseById(meta.id);
+    const inp = { ...baseInput(), quality: 'low' as const, rendererBackend: 'procedural' as const };
+    const core = new SimulatorCore(c, inp);
+    try {
+      const probe = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
+      const a4c = { ...inp, probe };
+      core.setInput(a4c);
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-cw' });
+      if (tgt?.kind !== 'autoDopplerTarget' || !tgt.result.ok) continue;
+      checkedCases++;
+      const th0 = tgt.result.thetaRad;
+      const rCm = tgt.result.rCm;
+      for (const deg of [-2, 0, 2]) {
+        core.setInput({
+          ...a4c,
+          modality: 'cw',
+          cursorThetaRad: th0 + (deg * Math.PI) / 180,
+          gateDepthCm: rCm,
+          spectral: spectralDefaultsFor('cw'),
+        });
+        let out: SimOutput | null = null;
+        for (let i = 0; i < 4; i++) out = core.step(0.05) ?? out;
+        assert.ok(out?.gate);
+        assert.ok(
+          (out.gate.cwMitralCoreMps ?? 0) >= 0.25,
+          `${c.id} ${deg}°: expected cwMitralCoreMps >= 0.25, got ${out.gate.cwMitralCoreMps}`,
+        );
+        for (const id of ['mitral-e', 'mitral-pht']) {
+          const tech = evaluateCapture(specFor(id), out, 'cw', null, {});
+          assert.equal(tech?.score, 1, `${c.id} ${deg}° ${id}: expected score 1.0, got ${tech?.score}`);
+        }
+      }
+      if (c.id === 'mitral-stenosis-severe') {
+        for (const deg of [-8, -4, 4, 8, 12]) {
+          core.setInput({
+            ...a4c,
+            modality: 'cw',
+            cursorThetaRad: th0 + (deg * Math.PI) / 180,
+            gateDepthCm: rCm,
+            spectral: spectralDefaultsFor('cw'),
+          });
+          let out: SimOutput | null = null;
+          for (let i = 0; i < 4; i++) out = core.step(0.05) ?? out;
+          assert.ok(out?.gate);
+          assert.ok(
+            (out.gate.cwMitralCoreMps ?? 99) < 0.25,
+            `MS off-core ${deg}°: expected cwMitralCoreMps < 0.25, got ${out.gate.cwMitralCoreMps}`,
+          );
+          for (const id of ['mitral-e', 'mitral-pht']) {
+            const res = evaluateCapture(specFor(id), out, 'cw', null, {});
+            assert.ok(res, `MS off-core ${deg}° ${id} technique result`);
+            assert.ok(res.score < 1, `MS off-core ${deg}° ${id} must be penalized`);
+            assert.equal(
+              res.findings.find((f) => f.code === 'placement')?.level,
+              'invalid',
+              `MS off-core ${deg}° ${id} must emit an invalid placement finding`,
+            );
+          }
+        }
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+  assert.equal(checkedCases, 9, 'expected 9 mitral-CW cases in the catalogue');
 });

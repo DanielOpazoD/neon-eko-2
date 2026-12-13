@@ -8,6 +8,7 @@ import {
   computeMmodeDepthTicks,
   computeValueChipLayout,
   registerOverlayRedraw,
+  resolveFlowAngleBadge,
   withExportOverlay,
   cwFocusDiamond,
   geometryJoined,
@@ -247,5 +248,106 @@ describe('overlay composed for a saved image', () => {
     off();
     assert.equal(withExportOverlay(() => 1), 1, 'no display: it just composes');
     assert.deepEqual(calls, ['redraw', 'compose', 'redraw']);
+  });
+});
+
+describe('live flow-angle HUD badge', () => {
+  const practiceSt = (activeMeasurementId: string | null = null) => ({
+    mode: 'guided' as const,
+    ui: { showHints: true } as Parameters<typeof resolveFlowAngleBadge>[0]['ui'],
+    activeMeasurementId,
+  });
+  const mvpCwGate = {
+    flowPresent: true,
+    flowAngleDeg: 38.5,
+    phaseAngleDeg: { systole: 38.5, diastole: 3.8 },
+  };
+
+  it('uses the armed measurement phase angle and maxAngleDeg on CW and TDI', () => {
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt('mitral-e'), 'cw', mvpCwGate), {
+      angleDeg: 4,
+      quality: 'ok',
+    });
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt('mitral-pht'), 'cw', mvpCwGate), {
+      angleDeg: 4,
+      quality: 'ok',
+    });
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt('mitral-vti'), 'cw', mvpCwGate), {
+      angleDeg: 4,
+      quality: 'ok',
+    });
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt('mr-vmax'), 'cw', mvpCwGate), {
+      angleDeg: 39,
+      quality: 'invalid',
+    });
+
+    const tdiGate = {
+      flowPresent: true,
+      flowAngleDeg: 35,
+      phaseAngleDeg: { systole: 18, diastole: 25 },
+    };
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt('rv-s-prime'), 'tdi', tdiGate), {
+      angleDeg: 18,
+      quality: 'ok',
+    });
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt('e-prime-lateral'), 'tdi', tdiGate), {
+      angleDeg: 25,
+      quality: 'warn',
+    });
+
+    // Armed PW spec with maxAngleDeg = 25° (pulmonary vein S/D) grades 23° as ok
+    assert.deepEqual(
+      resolveFlowAngleBadge(practiceSt('pv-s'), 'pw', { flowPresent: true, flowAngleDeg: 23 }),
+      { angleDeg: 23, quality: 'ok' },
+    );
+  });
+
+  it('falls back to whole-beat flowAngleDeg when un-armed, phase-empty, or armed with an incompatible modality spec', () => {
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt(null), 'cw', mvpCwGate), {
+      angleDeg: 39,
+      quality: 'invalid',
+    });
+    // Armed 2D or PW-only spec must not distort CW badge or apply PW's 25° threshold to CW
+    assert.deepEqual(resolveFlowAngleBadge(practiceSt('lv-edd'), 'cw', mvpCwGate), {
+      angleDeg: 39,
+      quality: 'invalid',
+    });
+    assert.deepEqual(
+      resolveFlowAngleBadge(practiceSt('pv-s'), 'cw', {
+        flowPresent: true,
+        flowAngleDeg: 23,
+        phaseAngleDeg: { systole: 5, diastole: 23 },
+      }),
+      { angleDeg: 23, quality: 'warn' },
+    );
+    // Missing phase angle falls back to whole-beat flowAngleDeg
+    assert.deepEqual(
+      resolveFlowAngleBadge(practiceSt('mitral-e'), 'cw', {
+        flowPresent: true,
+        flowAngleDeg: 38.5,
+        phaseAngleDeg: { systole: 38.5, diastole: null },
+      }),
+      { angleDeg: 39, quality: 'invalid' },
+    );
+  });
+
+  it('respects exam mode and hidden view-aids guard via flowAngleBadgeOn', () => {
+    assert.equal(
+      resolveFlowAngleBadge(
+        { mode: 'exam', ui: { showHints: true } as Parameters<typeof resolveFlowAngleBadge>[0]['ui'], activeMeasurementId: 'mitral-e' },
+        'cw',
+        mvpCwGate,
+      ),
+      null,
+    );
+    assert.equal(
+      resolveFlowAngleBadge(
+        { mode: 'sandbox', ui: { showHints: false } as Parameters<typeof resolveFlowAngleBadge>[0]['ui'], activeMeasurementId: 'mitral-e' },
+        'cw',
+        mvpCwGate,
+      ),
+      null,
+    );
+    assert.equal(resolveFlowAngleBadge(practiceSt('mitral-e'), '2d', mvpCwGate), null);
   });
 });

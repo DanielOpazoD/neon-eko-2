@@ -2,7 +2,15 @@ import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AcquisitionSettings, PolarFrameSpec } from '@/simulator/renderer/types';
+import { dopplerSignalPowerGain } from './acousticOutputModes';
 import type { SimInput } from './protocol';
+
+/**
+ * Minimum CW receive integration depth (cm). CW has no range gate and integrates wherever the
+ * transmit and receive halves overlap, so changing 2D display depth within this range does not
+ * change the acquired CW signal when focus and Track 3 power are unchanged.
+ */
+export const CW_RECEIVE_RANGE_CM = 24;
 
 /**
  * Single source of truth for deterministic cache/invalidation keys and the formal
@@ -110,7 +118,9 @@ export function resolveFrozenColorSettings(
  * strip is painted, as on a raw-data scanner: a 2 dB step used to erase the strip, which took 2 s to refill at 50 mm/s.
  */
 export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm'>): string {
-  const base = `${inp.modality}|${inp.spectral.sweepSpeedMmPerS}|${inp.settings.depthCm}|${inp.settings.frequencyMHz}|${inp.cursorThetaRad}`;
+  const isCw = inp.modality === 'cw';
+  const depthKey = isCw ? Math.max(inp.settings.depthCm, CW_RECEIVE_RANGE_CM) : inp.settings.depthCm;
+  const base = `${inp.modality}|${inp.spectral.sweepSpeedMmPerS}|${depthKey}|${inp.settings.frequencyMHz}|${inp.cursorThetaRad}`;
   if (inp.modality === 'm-mode') return base;
   if (inp.modality === 'cmm') {
     const c = inp.color;
@@ -122,7 +132,9 @@ export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' 
     return `${base}|${c.scaleMps}|${c.wallFilterMps}|${c.gainDb}${power}`;
   }
   const sp = inp.spectral;
-  return `${base}|${inp.gateDepthCm}|${sp.scaleMps}|${sp.baselineShiftMps}|${sp.invert ? 1 : 0}|${sp.wallFilterMps}|${sp.gateLengthCm}|${inp.modality === 'pw' && sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}`;
+  const gateKey = isCw ? Math.min(inp.settings.depthCm, inp.gateDepthCm) : inp.gateDepthCm;
+  const cwSignal = isCw ? dopplerSignalPowerGain(inp) : 1;
+  return `${base}|${gateKey}|${sp.scaleMps}|${sp.baselineShiftMps}|${sp.invert ? 1 : 0}|${sp.wallFilterMps}|${sp.gateLengthCm}|${inp.modality === 'pw' && sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}${cwSignal !== 1 ? `|signal${cwSignal}` : ''}`;
 }
 
 /** Fast deterministic key covering every field of `SimInput` (replaces `JSON.stringify` in `SimClient.send`). */

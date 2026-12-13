@@ -74,7 +74,7 @@ import { handleStripRequest } from './strip/stripRequestHandler';
 import { StripTimeGrid } from './stripTimeGrid';
 import type { StripCoverage } from './stripCineBound';
 import { resolveFrozenColorSettings, stripAcquisitionKey } from './acquisitionKeys';
-import { colorSignalPowerGain } from './acousticOutputModes';
+import { colorSignalPowerGain, dopplerSignalPowerGain } from './acousticOutputModes';
 
 /** Core services the strip engine reads per call (the core rebuilds it; mutable state lives on the engine). */
 export interface StripCtx {
@@ -112,7 +112,9 @@ function stripCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration):
   if (kind === 'm-mode') return stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 });
   if (kind !== 'spectral') return null;
   const eff = effectiveSpectralSettings(acquired);
-  return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 })}|${eff.scaleMps}|${eff.baselineShiftMps}`;
+  // CW signal power can vary with 2D depth under Track 3 / TI budgets at reduced power and depends on the real focus depth.
+  const cwSignal = inp.modality === 'cw' ? dopplerSignalPowerGain(inp) : 1;
+  return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 })}|${eff.scaleMps}|${eff.baselineShiftMps}${cwSignal !== 1 ? `|signal${cwSignal}` : ''}`;
 }
 
 const NO_GREY_REMAP = { key: 'none', lut: null } as const;
