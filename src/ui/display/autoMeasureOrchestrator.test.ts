@@ -9,6 +9,7 @@ import type { ImagingModality } from '@/simulator/renderer/types';
 import {
   AUTO_MEASURE_SPECS,
   cancelGuidedAutoMeasure,
+  examChamberWarning,
   measuresAcquiredImage,
   prepareCleanAcquisition,
   resetOneClickAim,
@@ -593,6 +594,232 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(measuresAcquiredImage(spec['tdi-septal'], at('tdi', 'a4c'), true), false);
   });
 
+  it('guards secondary views, CMM TAPSE, wide A4C RV/RA, and cross-target strip contamination in measuresAcquiredImage', () => {
+    const spec = AUTO_MEASURE_SPECS;
+    const frame = (
+      modality: ImagingModality,
+      bestViewId: string,
+      opts: { sectorDeg?: number; gate?: SimOutput['gate']; probe?: ReturnType<typeof useSimStore.getState>['probe'] } = {},
+    ) =>
+      ({
+        acquisition: {
+          modality,
+          probe: opts.probe,
+          settings: opts.sectorDeg !== undefined ? { sectorDeg: opts.sectorDeg } : undefined,
+        },
+        view: { bestViewId },
+        gate: opts.gate ?? null,
+      }) as unknown as SimOutput;
+    const lineGate = (lineStructures: number[]): SimOutput['gate'] => ({
+      thetaRad: 0,
+      depthCm: 8,
+      structure: 0,
+      tissue: 0,
+      flowPresent: true,
+      flowAngleDeg: 10,
+      lineStructures,
+    });
+    const sampleGate = (
+      structure: number,
+      peakFlowStructure?: number,
+      pwEjection?: NonNullable<SimOutput['gate']>['pwEjection'],
+    ): SimOutput['gate'] => ({
+      thetaRad: 0,
+      depthCm: 8,
+      structure,
+      peakFlowStructure,
+      pwEjection,
+      tissue: 0,
+      flowPresent: true,
+      flowAngleDeg: 10,
+      lineStructures: [],
+    });
+
+    // 1. Practice 2D actions stay strictly 2D (never reuse frozen Color Doppler)
+    for (const id of ['plax-all', 'lv-a4c', 'lv-a2c', 'la-a4c', 'la-a2c', 'rv-2d', 'ra-area'] as const) {
+      assert.equal(
+        measuresAcquiredImage(spec[id], frame('color', spec[id].targetViewId, { sectorDeg: 100 }), true),
+        false,
+        `${id} must not reuse Color in Practice`,
+      );
+    }
+
+    // 2. Secondary A4C for RV 2D and RA area requires sectorDeg >= 100 (80° still auto-acquires rv-focused)
+    for (const id of ['rv-2d', 'ra-area'] as const) {
+      assert.equal(measuresAcquiredImage(spec[id], frame('2d', 'rv-focused', { sectorDeg: 80 }), true), true, `${id} primary rv-focused at 80°`);
+      assert.equal(measuresAcquiredImage(spec[id], frame('2d', 'a4c', { sectorDeg: 80 }), true), false, `${id} A4C 80° rejected`);
+      assert.equal(measuresAcquiredImage(spec[id], frame('2d', 'a4c', { sectorDeg: 95 }), true), false, `${id} A4C 95° rejected`);
+      assert.equal(measuresAcquiredImage(spec[id], frame('2d', 'a4c'), true), false, `${id} A4C unknown sector rejected`);
+      assert.equal(measuresAcquiredImage(spec[id], frame('2d', 'a4c', { sectorDeg: 100 }), true), true, `${id} A4C 100° accepted`);
+    }
+
+    // 3. Secondary A4C TDI for rv-s-prime blocks mitral septal/lateral e′ strips and allows tricuspid annulus
+    assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.TricuspidAnnulus) }), true), true);
+    assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.RvWall) }), true), true);
+    assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.RaWall, Structure.TricuspidAnnulus) }), true), true);
+    assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.LvWallSeptal) }), true), false, 'septal e′ blocked');
+    assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.LvWallLateral) }), true), false, 'lateral e′ blocked');
+    assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.MitralAnnulus) }), true), false, 'mitral annulus blocked');
+    assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c'), true), false, 'missing gate blocked');
+
+    // 4. TAPSE on secondary A4C or CMM requires tricuspid structures (blocks MAPSE and cmm-vp)
+    const tricuspidLine = lineGate([Structure.RvWall, Structure.TricuspidAnnulus, Structure.RaWall]);
+    const mapseLine = lineGate([Structure.LvCavity, Structure.LvWallLateral, Structure.MitralAnnulus, Structure.LaCavity]);
+    const vpLine = lineGate([Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior, Structure.LaCavity]);
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { gate: tricuspidLine }), true), true);
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused', { gate: tricuspidLine }), true), true);
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { gate: tricuspidLine }), true), true);
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { gate: mapseLine }), true), false, 'MAPSE blocked');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { gate: vpLine }), true), false, 'cmm-vp blocked');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused'), true), false, 'CMM without gate blocked');
+
+    // 5. Secondary A3C PW for lvot-vti requires LVOT gate (honoring pwEjection.structure like evaluateCapture)
+    assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c', { gate: sampleGate(Structure.Lvot) }), true), true);
+    assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c', { gate: sampleGate(Structure.LvCavity, Structure.Lvot) }), true), true);
+    assert.equal(
+      measuresAcquiredImage(
+        spec['lvot-vti'],
+        frame('pw', 'a3c', { gate: sampleGate(Structure.LvCavity, Structure.LvCavity, { structure: Structure.Lvot, flowAngleDeg: 12 }) }),
+        true,
+      ),
+      true,
+      'pwEjection.structure === Lvot accepted even when structure/peakFlowStructure are LvCavity',
+    );
+    assert.equal(
+      measuresAcquiredImage(
+        spec['lvot-vti'],
+        frame('pw', 'a3c', { gate: sampleGate(Structure.LvCavity, Structure.LvCavity, { structure: Structure.LvCavity, flowAngleDeg: 12 }) }),
+        true,
+      ),
+      false,
+      'pwEjection.structure !== Lvot rejected',
+    );
+    assert.equal(
+      measuresAcquiredImage(
+        spec['lvot-vti'],
+        frame('pw', 'a3c', { gate: sampleGate(Structure.Lvot, Structure.Lvot, { structure: Structure.MitralAnterior, flowAngleDeg: 12 }) }),
+        true,
+      ),
+      false,
+      'pwEjection.structure overrides raw structure when non-LVOT',
+    );
+    assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c', { gate: sampleGate(Structure.MitralAnterior) }), true), false);
+    assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c'), true), false);
+
+    // 6. Secondary A3C CW keeps av-vti and mitral-mean-gradient strictly disjoint (including HOCM-SAM AV-CW touching MitralAnterior)
+    const avLine = lineGate([Structure.LvCavity, Structure.Lvot, Structure.AorticValve, Structure.AorticRoot]);
+    const hocmAvLine = lineGate([Structure.LvCavity, Structure.MitralAnterior, Structure.Lvot, Structure.AorticRoot, Structure.AscendingAorta]);
+    const mvLine = lineGate([Structure.LvCavity, Structure.MitralAnterior, Structure.LaCavity]);
+    assert.equal(measuresAcquiredImage(spec['av-vti'], frame('cw', 'a3c', { gate: avLine }), true), true);
+    assert.equal(measuresAcquiredImage(spec['av-vti'], frame('cw', 'a3c', { gate: hocmAvLine }), true), true);
+    assert.equal(measuresAcquiredImage(spec['av-vti'], frame('cw', 'a3c', { gate: mvLine }), true), false, 'mitral CW blocked for av-vti');
+    assert.equal(measuresAcquiredImage(spec['av-vti'], frame('cw', 'a3c'), true), false);
+    assert.equal(measuresAcquiredImage(spec['mitral-mean-gradient'], frame('cw', 'a3c', { gate: mvLine }), true), true);
+    assert.equal(measuresAcquiredImage(spec['mitral-mean-gradient'], frame('cw', 'a3c', { gate: avLine }), true), false, 'AV CW blocked for mitral gradient');
+    assert.equal(measuresAcquiredImage(spec['mitral-mean-gradient'], frame('cw', 'a3c', { gate: hocmAvLine }), true), false, 'HOCM-SAM AV CW blocked for mitral gradient');
+    assert.equal(measuresAcquiredImage(spec['mitral-mean-gradient'], frame('cw', 'a3c'), true), false);
+  });
+
+  it('tracks ra focus in oneClickAim so rv-2d and ra-area never reuse each other’s app-aimed plane', async (t) => {
+    const original = useSimStore.getState();
+    const rvPreset = original.probe;
+    const raFocused = { ...rvPreset, rotationDeg: rvPreset.rotationDeg - 10 };
+    t.mock.method(frameBus, 'request', async (req: Parameters<typeof frameBus.request>[0]) => {
+      if (req.kind === 'canonicalControl' && req.viewId === 'rv-focused' && req.focus === 'ra') {
+        return { kind: req.kind, control: raFocused };
+      }
+      return null;
+    });
+    const deps = stubDeps([]);
+    deps.runAutoRaArea = async () => ({ ok: true, areaCm2: 17.4 } as never);
+    const onRv = (frameId: number) => {
+      const hud = makeHud({ frameId, timeS: frameId * 0.08, phase: (frameId % 10) / 10 });
+      useHudStore.getState().setHud({ ...hud, view: { ...hud.view!, bestViewId: 'rv-focused' } });
+    };
+    let n = 10;
+    onRv(n);
+    const pump = setInterval(() => onRv(++n), 5);
+    try {
+      const res = await runGuidedAutoMeasure('ra-area', undefined, deps);
+      assert.equal(res.ok, true, res.message);
+
+      const frozenRv = (probe: typeof rvPreset, viewId = 'rv-focused', sectorDeg = 80) =>
+        ({
+          acquisition: { modality: '2d', probe, settings: { sectorDeg } },
+          view: { bestViewId: viewId },
+          gate: null,
+        }) as unknown as SimOutput;
+
+      // App-aimed RA plane: reusable for ra-area, blocked for rv-2d and lv-a4c
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['ra-area'], frozenRv(raFocused), true), true);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['rv-2d'], frozenRv(raFocused), true), false);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['lv-a4c'], frozenRv(raFocused, 'a4c', 100), true), false);
+
+      // App-aimed default RV/A4C preset: blocked for ra-area and la-a4c, allowed for rv-2d on A4C 100° (RV/LV basal ratio)
+      resetOneClickAim({ pose: rvPreset, focus: 'default' });
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['ra-area'], frozenRv(rvPreset, 'rv-focused'), true), false);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['ra-area'], frozenRv(rvPreset, 'a4c', 100), true), false);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['rv-2d'], frozenRv(rvPreset, 'rv-focused'), true), true);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['rv-2d'], frozenRv(rvPreset, 'a4c', 100), true), true);
+
+      // App-aimed LA plane: blocked for rv-2d and ra-area too
+      resetOneClickAim({ pose: rvPreset, focus: 'la' });
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['ra-area'], frozenRv(rvPreset, 'a4c', 100), true), false);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['rv-2d'], frozenRv(rvPreset, 'a4c', 100), true), false);
+    } finally {
+      clearInterval(pump);
+      resetOneClickAim();
+      useSimStore.setState(original);
+    }
+  });
+
+  it('tells exam learners to resume and reacquire when sectorDeg was widened on a frozen clipped cine', async () => {
+    const original = useSimStore.getState();
+    try {
+      const base = makeHud();
+      useSimStore.setState({
+        mode: 'exam',
+        frozen: true,
+        settings: { ...original.settings, sectorDeg: 100 },
+      });
+      useHudStore.getState().setHud({
+        ...base,
+        frozen: true,
+        acquisition: {
+          ...base.acquisition!,
+          settings: { ...original.settings, sectorDeg: 80 },
+        },
+      });
+
+      const warn = examChamberWarning('sector-clipped', 'Amplía el sector.');
+      assert.match(warn, /80°/);
+      assert.match(warn, /100°/);
+      assert.match(warn, /Reanuda/);
+
+      // Unchanged sector or live image keeps the original detector message
+      useSimStore.setState({ settings: { ...original.settings, sectorDeg: 80 } });
+      assert.equal(examChamberWarning('sector-clipped', 'Amplía el sector.'), 'Amplía el sector.');
+      useSimStore.setState({ frozen: false, settings: { ...original.settings, sectorDeg: 100 } });
+      assert.equal(examChamberWarning('sector-clipped', 'Amplía el sector.'), 'Amplía el sector.');
+
+      // End-to-end through runGuidedAutoMeasure('rv-2d') in exam mode
+      useSimStore.setState({ frozen: true, settings: { ...original.settings, sectorDeg: 100 } });
+      const deps = stubDeps([]);
+      deps.runAutoChamberVolume = async () => ({
+        ok: false,
+        chamber: 'rv',
+        reason: 'sector-clipped',
+        message: 'La pared libre del VD queda cortada.',
+      });
+      const res = await runGuidedAutoMeasure('rv-2d', undefined, deps);
+      assert.equal(res.ok, false);
+      assert.match(res.message, /80°.*100°/);
+      assert.equal(useSimStore.getState().frozen, true);
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
+
   it('supports immediate cancellation while waiting for view transition', async () => {
     const calls: string[] = [];
     const deps = stubDeps(calls);
@@ -707,7 +934,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
         ({ acquisition: { modality: '2d', probe }, view: { bestViewId: 'a2c' } }) as unknown as SimOutput;
       assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['lv-a2c'], frozenAt(focused), true), false);
       assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['la-a2c'], frozenAt(focused), true), true);
-      resetOneClickAim({ pose: preset, laFocused: false });
+      resetOneClickAim({ pose: preset, focus: 'default' });
       assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['la-a2c'], frozenAt(preset), true), false);
       assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['lv-a2c'], frozenAt(preset), true), true);
       resetOneClickAim();

@@ -191,7 +191,7 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
     assert.deepEqual(angleFromDrag(-10, 4, 'rock'), { rockDeg: -3 });
   });
 
-  it('takes the sign from the tip travel along the axis only, and keeps the key sign under 1 px per degree against it', () => {
+  it('takes the sign from the tip direction ratio along the axis, with a 0.45 px/° floor against perspective drift', () => {
     // tilt: up is + on the keys; a tip that goes down for +1° turns the drag round
     assert.equal(angleDragSign({ x: 0, y: -1.5 }, 'tilt'), 1);
     assert.equal(angleDragSign({ x: 0, y: 1.5 }, 'tilt'), -1);
@@ -202,8 +202,13 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
     assert.equal(angleDragSign({ x: -1.88, y: -0.1 }, 'tilt'), 1);
     assert.equal(angleDragSign({ x: -2.04, y: 0.12 }, 'tilt'), 1);
     assert.equal(angleDragSign({ x: -0.09, y: -1.57 }, 'rock'), 1);
-    // under 1 px per degree against the key sign it stays
-    assert.equal(angleDragSign({ x: 0, y: 0.9 }, 'tilt'), 1);
+    // scale-invariant: a 0.9 px/° tip on a small split panel or zoomed-out camera still turns round
+    assert.equal(angleDragSign({ x: 0, y: 0.9 }, 'tilt'), -1);
+    // under the 0.45 px/° small-motion floor (or NaN) the key sign stays to avoid perspective-drift flips
+    assert.equal(angleDragSign({ x: 0, y: 0.4 }, 'tilt'), 1);
+    assert.equal(angleDragSign({ x: -0.4, y: 0 }, 'rock'), 1);
+    assert.equal(angleDragSign({ x: NaN, y: 0 }, 'tilt'), 1);
+    // below the 60 % direction share along the axis it stays +1 (-0.92 / 1.544 = -0.5958 > -0.6)
     assert.equal(angleDragSign({ x: -0.92, y: -1.24 }, 'rock'), 1);
   });
 
@@ -252,6 +257,58 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
       const { sign, along } = follow('a4c', dx, dy, true);
       assert.equal(sign, 1, `a4c (${dx}, ${dy})`);
       assert.ok(along > 0, `a4c (${dx}, ${dy}): ${along} px`);
+    }
+  });
+
+  it('keeps PLAX and A3C aligned with the hand in a small split panel (245×260) and zoomed-out (r=80), without plane-view perspective cliffs', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const before = useSimStore.getState();
+    try {
+      for (const [W, H, r] of [
+        [245, 260, 60],
+        [245, 260, 80],
+        [400, 400, 80],
+      ] as const) {
+        const camera = new THREE.PerspectiveCamera(35, W / H, 1, 300);
+        const rig = createCameraRig(camera, () => thorax, () => {}, null);
+        rig.orbit.r = r;
+        rig.update();
+        camera.updateMatrixWorld(true);
+        for (const [id, axis] of [
+          ['plax', 'tilt'],
+          ['plax', 'rock'],
+          ['a3c', 'tilt'],
+        ] as const) {
+          const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+          const step = fanTipStepPx(thorax, c, axis, camera, W, H);
+          assert.equal(
+            angleDragSign(step, axis),
+            -1,
+            `${id} ${axis} at ${W}×${H} r=${r}: step=${JSON.stringify(step)}`,
+          );
+        }
+      }
+      // in plane() camera with invertLR=true, tilting moves along the view ray: the 0.45 px/° floor avoids sign flips across depths
+      for (const [W, H] of [[245, 230], [245, 260]] as const) {
+        const camera = new THREE.PerspectiveCamera(35, W / H, 1, 300);
+        const rig = createCameraRig(camera, () => thorax, () => {}, null);
+        for (const id of ['plax', 'a4c', 'a3c']) {
+          const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+          for (const depthCm of [14, 16, 18, 20, 22, 24]) {
+            useSimStore.setState({ probe: c, settings: { ...before.settings, invertLR: true, depthCm } });
+            rig.zoom.plane();
+            camera.updateMatrixWorld(true);
+            const step = fanTipStepPx(thorax, c, 'tilt', camera, W, H);
+            assert.equal(
+              angleDragSign(step, 'tilt'),
+              1,
+              `plane() invertLR=true ${id} ${W}×${H} d=${depthCm}: step=${JSON.stringify(step)}`,
+            );
+          }
+        }
+      }
+    } finally {
+      useSimStore.setState({ probe: before.probe, settings: before.settings });
     }
   });
 

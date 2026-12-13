@@ -320,6 +320,16 @@ describe('View recognition & canonical window classification', () => {
       assert.equal(gainHint(true, true, null, modality), over);
       assert.equal(gainHint(false, true, null, modality), under);
       assert.equal(gainHint(true, false, -10, modality), over);
+      // explicit noiseLimitedPower routes to reduced-power-with-noise wording even when darkMyocardium is false
+      const twoD = modality === 'pw' || modality === 'tdi' || modality === 'cw' ? ' 2D' : '';
+      assert.equal(
+        gainHint(false, false, -10, modality, undefined, undefined, true),
+        `Potencia${twoD} reducida (−10 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`,
+      );
+      assert.equal(
+        gainHint(true, false, -10, modality, undefined, undefined, true),
+        `Potencia${twoD} reducida (−10 dB): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`,
+      );
     }
   });
 
@@ -659,6 +669,130 @@ describe('Pose hints: the way round', () => {
         }
       }
     }
+  });
+
+  it('reversed marker with ±25-35° tilt or rock still triggers 180° flip and converges cleanly, with zero false positives across canonical same-window pairs', () => {
+    // zero false positives on canonical same-window pairs (including a4c/a5c/rv-focused -> a3c across all cases)
+    for (const { id } of CASE_INPUTS) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const fromView of VIEW_TARGETS) {
+        const c = canonicalControl(fromView, heart, thorax);
+        for (const toView of VIEW_TARGETS) {
+          if (toView.window !== fromView.window || toView.id === fromView.id) continue;
+          const canon = canonicalBeam(toView, heart, thorax);
+          const m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+          const hs = poseHints(toView, heart, thorax, c, m.plane, m.inPlane, 0, canon);
+          assert.ok(
+            !hs.some((h) => h.startsWith('Marcador al revés')),
+            `false reversed-marker on ${id} ${fromView.id}->${toView.id}: ${hs.join(' | ')}`,
+          );
+        }
+      }
+    }
+    // reversed 180° ± 15° + ±25..35° tilt or rock triggers the 180° hint and converges to the gate
+    for (const id of CASES) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const view of VIEW_TARGETS) {
+        const canon = canonicalBeam(view, heart, thorax);
+        const preset = canonicalControl(view, heart, thorax);
+        for (const [rot, tilt, rock] of [
+          [180, 30, 0],
+          [180, -30, 0],
+          [165, 28, 0],
+          [-165, -28, 0],
+          [180, 0, 28],
+          [180, 0, -28],
+        ] as const) {
+          let c = stepProbe(stepProbe(preset, { rotationDeg: rot }), { tiltDeg: tilt, rockDeg: rock });
+          let m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+          const first = poseHints(view, heart, thorax, c, m.plane, m.inPlane, 0, canon);
+          assert.deepEqual(first, ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'], `${id} ${view.id} ${rot}/${tilt}/${rock}`);
+          for (let k = 0; k < 35; k++) {
+            const [h] = poseHints(view, heart, thorax, c, m.plane, m.inPlane, 0, canon);
+            if (!h) break;
+            c = h.startsWith('Marcador al revés') ? stepProbe(c, { rotationDeg: 180 }) : follow(c, h);
+            m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+          }
+          assert.ok(m.plane < 5 && m.inPlane < 10, `${id} ${view.id} ${rot}/${tilt}/${rock}: ${m.plane.toFixed(1)}° ${m.inPlane.toFixed(1)}°`);
+        }
+      }
+    }
+  });
+
+  it('guided toward PLAX from a 90°-rotated pose, tiltDestination falls through to torso axes instead of naming hip/shoulder', () => {
+    let checked = 0;
+    for (const { id } of CASE_INPUTS) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const plaxView = getViewTarget('plax');
+      const canon = canonicalBeam(plaxView, heart, thorax);
+      const plax = canonicalControl(plaxView, heart, thorax);
+      // rotated ±90° and rocked ±20°: tilt sweeps perpendicular to the hip-shoulder line and must name a torso axis
+      for (const rot of [90, -90]) {
+        for (const rock of [20, -20]) {
+          const c = stepProbe(stepProbe(plax, { rotationDeg: rot }), { rockDeg: rock });
+          const hint = poseHints(plaxView, heart, thorax, c, 30, 90, 0, canon).find((h) => h.startsWith('Abanica el haz'));
+          if (!hint) continue;
+          checked++;
+          assert.doesNotMatch(hint, /la cadera derecha|el hombro izquierdo/, `${id} rot=${rot} rock=${rock}: ${hint}`);
+          const [, deg, word, key] = /^Abanica el haz (\d+)° hacia (.+) \(Alt\+(↑|↓)\)\.$/.exec(hint) ?? [];
+          assert.ok(deg && word && key, hint);
+          const d = Number(deg) * (key === '↑' ? 1 : -1);
+          const from = beamFrameFromPose(poseFromControl(thorax, c)).forward;
+          const s = sub(beamFrameFromPose(poseFromControl(thorax, stepProbe(c, { tiltDeg: d }))).forward, from);
+          const axes: [number, string, string][] = [
+            [s.x, 'la izquierda del paciente', 'la derecha del paciente'],
+            [s.y, 'la cabeza', 'los pies'],
+            [s.z, 'anterior', 'posterior'],
+          ];
+          const [best, plus, minus] = axes.reduce((a, b) => (Math.abs(b[0]) > Math.abs(a[0]) ? b : a));
+          assert.equal(word, best > 0 ? plus : minus, `${id} rot=${rot} rock=${rock}: ${hint}`);
+        }
+      }
+      // unrotated PLAX ±12° tilt still names the hip/shoulder line
+      for (const tiltOff of [12, -12]) {
+        const c = stepProbe(plax, { tiltDeg: tiltOff });
+        const hint = poseHints(plaxView, heart, thorax, c, 12, 0, 0, canon).find((h) => h.startsWith('Abanica el haz'));
+        assert.match(hint ?? '', /la cadera derecha|el hombro izquierdo/, `${id} tilt=${tiltOff}: ${hint}`);
+      }
+    }
+    assert.ok(checked >= 30, `expected >= 30 rotated-PLAX tilt hints, got ${checked}`);
+  });
+
+  it('never suggests sliding beyond the skin bounds [-14, 14] × [-12, 11]', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
+    const arch = getViewTarget('suprasternal-arch');
+    const archCanon = canonicalBeam(arch, heart, thorax);
+    const archPreset = canonicalControl(arch, heart, thorax);
+    // upper skin boundary (v = 11) with target above it
+    const atTop: ProbeControl = { ...archPreset, v: 11 };
+    const topHints = poseHints(arch, heart, thorax, atTop, 10, 0, 2, {
+      ...archCanon,
+      origin: { ...archCanon.origin, y: archCanon.origin.y + 3 },
+    });
+    assert.ok(!topHints.some((h) => /Desliza .* hacia la cabeza/.test(h)), topHints.join(' | '));
+    // left skin boundary (u = 14) with target further left
+    const atLeft: ProbeControl = { ...archPreset, u: 14 };
+    const leftHints = poseHints(arch, heart, thorax, atLeft, 10, 0, 2, {
+      ...archCanon,
+      origin: { ...archCanon.origin, x: archCanon.origin.x + 3 },
+    });
+    assert.ok(!leftHints.some((h) => /Desliza .* hacia la izquierda/.test(h)), leftHints.join(' | '));
+    // lower skin boundary (v = -12) and right skin boundary (u = -14)
+    const sc4c = getViewTarget('subcostal-4c');
+    const sc4cCanon = canonicalBeam(sc4c, heart, thorax);
+    const sc4cPreset = canonicalControl(sc4c, heart, thorax);
+    const atBottom: ProbeControl = { ...sc4cPreset, v: -12 };
+    const bottomHints = poseHints(sc4c, heart, thorax, atBottom, 10, 0, 2, {
+      ...sc4cCanon,
+      origin: { ...sc4cCanon.origin, y: sc4cCanon.origin.y - 3 },
+    });
+    assert.ok(!bottomHints.some((h) => /Desliza .* hacia los pies/.test(h)), bottomHints.join(' | '));
+    const atRight: ProbeControl = { ...sc4cPreset, u: -14 };
+    const rightHints = poseHints(sc4c, heart, thorax, atRight, 10, 0, 2, {
+      ...sc4cCanon,
+      origin: { ...sc4cCanon.origin, x: sc4cCanon.origin.x - 3 },
+    });
+    assert.ok(!rightHints.some((h) => /Desliza .* hacia (el esternón|la derecha)/.test(h)), rightHints.join(' | '));
   });
 });
 

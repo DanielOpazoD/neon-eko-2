@@ -317,6 +317,18 @@ describe('«Otras medidas»: the learner\'s calculations beside the model', () =
     assert.ok(!modelComparisonRows(deriveCalculations(ms), t).some((r) => r.measurementId === 'mr-rf'));
   });
 
+  it('compares lv-edv-index (VTDVI) with the model value, even on EDV-only studies', () => {
+    const ar = computeGroundTruth(loadCaseById('aortic-regurgitation-severe'));
+    const edvOnly = [taken('lv-edv-simpson', 220, 'mL', { kind: 'volume', sourceViewId: 'a4c' })];
+    const [vtdvi] = modelComparisonRows(deriveCalculations(edvOnly, ar.bsaM2), ar);
+    assert.equal(vtdvi?.measurementId, 'lv-edv-index');
+    assert.equal(vtdvi?.units, 'mL/m²');
+    assert.ok(Math.abs(vtdvi!.truth - ar.lv.edvMl / ar.bsaM2) < 1e-9);
+    assert.ok(Math.abs(vtdvi!.measured! - 220 / ar.bsaM2) < 1e-9);
+    assert.equal(vtdvi?.points, null);
+    assert.match(scoreRowCells(vtdvi!).measured, /mL\/m²$/);
+  });
+
   it('compares nothing the learner did not calculate: no study, or a free caliper, gives no row', () => {
     // a free measurement records no structure: compared with the closest true value, a 3.4 cm caliper across the RV
     // read −3 % against the LA diameter. Only the calculations named above are compared, by their id

@@ -38,6 +38,7 @@ import {
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
 import { dopplerSignalPowerGain } from '../acousticOutputModes';
+import { CW_RECEIVE_RANGE_CM } from '../acquisitionKeys';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
 import type { GateInfo } from '../protocol';
 import type { StripCtx } from '../stripEngine';
@@ -88,9 +89,9 @@ export function spectralFocusCm(inp: Pick<StripCtx['input'], 'modality' | 'gateD
  * handles the loss. Bounded by the display depth, a 10 cm depth used to lose the severe AS jet (visible edge 4.24 ->
  * 1.85 m/s) and the PH TR Vmax (3.72 m/s -> no signal).
  */
-export const CW_RECEIVE_RANGE_CM = 24;
+export { CW_RECEIVE_RANGE_CM };
 
-function cwReceiveRangeCm(spec: PolarFrameSpec): number {
+export function cwReceiveRangeCm(spec: PolarFrameSpec): number {
   return Math.max(spec.depthCm, CW_RECEIVE_RANGE_CM);
 }
 
@@ -110,6 +111,8 @@ export interface GateFlowCache {
    * CW blood along the line, or TDI wall motion at the gate (s′ in ejection, e′ after mitral opening).
    */
   phaseVec?: [number[], number[]];
+  /** CW: peak diastolic mitral-orifice core velocity (m/s) along the cursor ray. */
+  cwMitralCoreMps?: number;
 }
 
 export interface SpectralSampleOptions {
@@ -143,7 +146,13 @@ export function sampleSpectralColumn(
   tissueSample: TissueSample,
   timing?: SpectralFrameTiming,
   options?: SpectralSampleOptions,
-): { column: Float32Array; display: Float32Array; origins?: Float32Array; range: readonly [number, number] } {
+): {
+  column: Float32Array;
+  display: Float32Array;
+  origins?: Float32Array;
+  range: readonly [number, number];
+  clickWeight: number;
+} {
   const inp = ctx.input;
   const hf = ctx.heart.frame;
   const f0MHz = inp.settings.frequencyMHz;
@@ -202,6 +211,7 @@ export function sampleSpectralColumn(
   // Over ±4 ms cardiac geometry moves <0.4 mm, so reusing the column's already-computed HeartPose
   // while querying beat flow tables at pPrev/pNext preserves dv/dt without two redundant pose builds.
   let gateAccelMps2 = 0;
+  let pwLvotCenter = false;
   const tAccel = timing && aliasing && !isTdi ? performance.now() : 0;
   if (aliasing && !isTdi) {
     const dtAcc = 0.004;
@@ -221,6 +231,14 @@ export function sampleSpectralColumn(
     const gateCls = classifyScene(px0, py0, pz0, tissueSample);
     const gateStructure =
       gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
+    pwLvotCenter =
+      inp.modality === 'pw' &&
+      gateStructure !== undefined &&
+      ventricularBlood(gateStructure) &&
+      insideLvot(
+        lvotSectionAt(ctx.flow, hp, { x: hx0, y: hy0, z: hz0 }),
+        Boolean(ctx.flow.lvotObstruction?.dynamic),
+      );
     sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
     const vPrev = flowSample.present
       ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
@@ -233,7 +251,14 @@ export function sampleSpectralColumn(
     if (timing) timing.accelChirpMs += performance.now() - tAccel;
   }
 
-  const classify = (r: number, dr: number, du: number, dv: number, tapNorm: number): number => {
+  const classify = (
+    r: number,
+    dr: number,
+    du: number,
+    dv: number,
+    tapNorm: number,
+    inLvotGate = false,
+  ): number => {
     const px = beam.origin.x + dx * r + lx * du + beam.normal.x * dv;
     const py = beam.origin.y + dy * r + ly * du + beam.normal.y * dv;
     const pz = beam.origin.z + dz * r + lz * du + beam.normal.z * dv;
@@ -330,9 +355,7 @@ export function sampleSpectralColumn(
     const cwDepthBalance = isCw ? 1 / Math.max(0.45, focusingGain(r, focusCm)) : 1;
     const power = received(r) ** 2 * beamWeight * cwDepthBalance;
     if (power <= 0) return cls;
-    const pwLvot = inp.modality === 'pw' && ventricularBlood(tissueSample.structure) &&
-      insideLvot(lvotSectionAt(ctx.flow, hp, { x: hx, y: hy, z: hz }), ctx.flow.lvotObstruction?.dynamic);
-    if (pwLvot) lvotReturnPower += power;
+    if (inLvotGate) lvotReturnPower += power;
     sampleFlow(ctx.flow, ctx.tables, hp, phase, hx, hy, hz, flowSample, tissueSample.structure, diastole);
     if (!flowSample.present) {
       samples.push({ v: 0, weight: 0.3 * power, dispersion: 0.05, depthCm: r });
@@ -399,7 +422,7 @@ export function sampleSpectralColumn(
       v: -axial,
       weight: power * cwJetBoost,
       dispersion: flowSample.dispersion,
-      peripheralPowerFraction: pwLvot ? LVOT_PERIPHERAL_POWER_FRACTION : 0,
+      peripheralPowerFraction: inLvotGate ? LVOT_PERIPHERAL_POWER_FRACTION : 0,
       vPerp,
       depthCm: r,
       focusCm,
@@ -503,6 +526,7 @@ export function sampleSpectralColumn(
     const elSpan = isTdi ? 1.8 : 1.05 + 0.75 * gateWiden;
     for (let gi = 0; gi < gateDepths.length; gi++) {
       const gDepth = gateDepths[gi]!;
+      const gateInLvot = pwLvotCenter && gi === 0;
       if (inp.modality === 'pw') for (const k of [-0.5, 0, 0.5]) clickPoint(gDepth + k * g);
       for (let ia = 0; ia < nAx; ia++) {
         const dr = ((ia + rng.next()) / nAx - 0.5) * 1.4 * g;
@@ -513,7 +537,7 @@ export function sampleSpectralColumn(
           const du = ((il + rng.next()) / nLat - 0.5) * latSpan * wl;
           for (let ie = 0; ie < nEl; ie++) {
             const dv = ((ie + rng.next()) / nEl - 0.5) * elSpan * we;
-            classify(r, dr, du, dv, invN);
+            classify(r, dr, du, dv, invN, gateInLvot);
           }
         }
       }
@@ -617,7 +641,7 @@ export function sampleSpectralColumn(
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   }
-  return { column, display, origins, range };
+  return { column, display, origins, range, clickWeight: isTdi ? 0 : clickSig.weight };
 }
 
 /** Structures at the Doppler/M-mode cursor and the beam-flow angle at the PW/TDI gate (technique checks). */
@@ -668,14 +692,15 @@ export function computeGateInfo(
     const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
     const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
     const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
-    const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${spec.depthCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
+    // Same receive range as the strip, so the angle badge and the technique check see its flow.
+    const cwRangeCm = cwReceiveRangeCm(spec);
+    const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${cwRangeCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
     if (gateFlow.key !== cwKey) {
-      // Same receive range as the strip, so the angle badge and the technique check see its flow.
-      const cwRangeCm = cwReceiveRangeCm(spec);
       let best = 0;
       let bx = 0,
         by = 0,
         bz = 0;
+      let mitralCore = 0;
       const oxH =
         (beam.origin.x - hf.origin.x) * hf.ex.x +
         (beam.origin.y - hf.origin.y) * hf.ex.y +
@@ -689,6 +714,9 @@ export function computeGateInfo(
         (beam.origin.y - hf.origin.y) * hf.ez.y +
         (beam.origin.z - hf.origin.z) * hf.ez.z;
       const halves: [number[], number[]] = [[0, 0, 0, 0], [0, 0, 0, 0]];
+      // Pure spatial intersection probe (dz = 1 bypasses sampleFlow's 20° envelope angle cutoff so
+      // placement is decoupled from beam–flow alignment, which evaluateTechnique grades via phaseAngleDeg).
+      const ray = { dx: 0, dy: 0, dz: 1, mitral: 0, aorticRegurgitation: 0 };
       for (let k = 0; k < 12; k++) {
         const ph = k / 12;
         const tS = ph * ctx.tables.rrS;
@@ -696,6 +724,7 @@ export function computeGateInfo(
         // the aortic jet; the rest of the beat holds the filling and the diastolic AR (which can outrun the forward
         // jet on an off-axis line: the systolic specs are then graded on the forward jet)
         const half = halves[tS >= SYSTOLIC_CLOSURE_S && tS < ctx.tables.timings.mitralOpenS ? 0 : 1];
+        const diastolicRay = tS >= ctx.tables.timings.ejectionEndS ? ray : undefined;
         const sc = ctx.scene(ph);
         const cls = sceneClassifier(sc);
         const hp = sc.heartPose;
@@ -714,8 +743,10 @@ export function computeGateInfo(
             ozH + dhz * rr,
             flowSample,
             tissueSample.structure,
+            diastolicRay,
           );
           if (!flowSample.present) continue;
+          if (diastolicRay) mitralCore = Math.max(mitralCore, Math.abs(diastolicRay.mitral));
           const sp = Math.hypot(flowSample.vx, flowSample.vy, flowSample.vz);
           if (sp > best) {
             best = sp;
@@ -732,6 +763,7 @@ export function computeGateInfo(
         }
       }
       gateFlow.phaseVec = halves;
+      gateFlow.cwMitralCoreMps = mitralCore;
       gateFlow.key = cwKey;
       gateFlow.best = best;
       gateFlow.bx = bx;
@@ -926,6 +958,7 @@ export function computeGateInfo(
     flowPresent,
     flowAngleDeg,
     ...(inp.modality === 'pw' ? { pwEjection: gateFlow.ejection } : {}),
+    ...(inp.modality === 'cw' ? { cwMitralCoreMps: gateFlow.cwMitralCoreMps ?? 0 } : {}),
     ...(phaseAngleDeg ? { phaseAngleDeg } : {}),
     lineStructures,
     ...(lvAxisObliquityDeg !== undefined ? { lvAxisObliquityDeg } : {}),

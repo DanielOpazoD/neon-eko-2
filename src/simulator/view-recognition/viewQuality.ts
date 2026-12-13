@@ -62,6 +62,14 @@ const BLOOD_OK = Math.max(...GOOD.map((q) => q.cavityGrey.p75)) / 255;
 const BLOOD_HINT = Math.max(...GOOD.map((q) => q.cavityGrey.p90)) / 255;
 const MYO_OK = Math.min(...GOOD.map((q) => q.myocardiumGrey.p25)) / 255;
 const MYO_HINT = Math.min(...GOOD.map((q) => q.myocardiumGrey.p10)) / 255;
+/**
+ * Contrast collapse under reduced transmit power: when receiver noise lifts the cavity to at least the CAMUS Good
+ * cavity median (`BLOOD_NOISE_FLOOR`, 56/255) and wall-to-cavity contrast collapses below `CONTRAST_NOISE_HINT`
+ * (18/255), raising gain further only amplifies noise and only raising power restores endocardial separation.
+ */
+const BLOOD_NOISE_FLOOR = CAMUS_GOOD['4CH-ED'].cavityGrey.median / 255;
+const CONTRAST_NOISE_OK = 24 / 255;
+const CONTRAST_NOISE_HINT = 18 / 255;
 /** Score lost at the p10/p90 fence: 0.3 puts the gain component at the 0.7 below which the hint is shown. */
 const GAIN_PENALTY_AT_FENCE = 0.3;
 /**
@@ -154,11 +162,12 @@ export function gainHint(
   modality?: ImagingModality,
   acquisition?: Pick<AcquisitionSettings, 'harmonics' | 'frequencyMHz' | 'gainDb'>,
   lvTgcDb?: number,
+  noiseLimitedPower = false,
 ): string {
-  const power = darkMyocardium ? reducedPowerDb : null;
+  const power = darkMyocardium || noiseLimitedPower ? reducedPowerDb : null;
   if (power !== null && power !== undefined) {
     const twoD = modality !== undefined && isSpectralModality(modality) ? ' 2D' : '';
-    return overgain
+    return overgain || noiseLimitedPower
       ? `Potencia${twoD} reducida (${powerDbText(power)}): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`
       : `Potencia${twoD} reducida (${powerDbText(power)}): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia${twoD}.`;
   }
@@ -250,6 +259,12 @@ export interface ViewAnalysis {
    * beside the gain and the TGC, and on analyses from saved reports.
    */
   reducedPowerDb?: number;
+  /**
+   * Reduced transmit power whose myocardium-to-cavity contrast collapsed into lifted receiver noise
+   * (`bloodMedian >= 56/255`, `myoMedian - bloodMedian < 18/255`): raising gain only amplifies noise, so the hint and
+   * cause tell the learner to raise power before lowering gain. Absent otherwise and on analyses from saved reports.
+   */
+  noiseLimitedPower?: boolean;
   /**
    * The probe pressed too lightly to couple fully (`contactQuality` below 1, pressure under 0.35): every line loses echo
    * alike, which the analysis reads as shadow and dark myocardium. The hint and the tutor's causes name the contact in
@@ -618,8 +633,17 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   // dark myocardium. At the 40 presets of PLAX, PSAX-PM, A4C and SC4C over 10 cases, pressure 0.15 (four presses of S)
   // took the rib or lung hint from 2 to 23 and «Sube la ganancia» from 6 to 29, and nothing named the contact.
   const poorContact = contactQuality(control.pressure) < 1;
+  const contrast = myoMedian - bloodMedian;
+  const noiseLimitedPower =
+    reducedPowerDb !== null &&
+    judgeMyocardium &&
+    !poorContact &&
+    bloodMedian >= BLOOD_NOISE_FLOOR &&
+    contrast < CONTRAST_NOISE_HINT &&
+    (settings.harmonics || darkMyocardium);
   const imageRecord = {
     ...(reducedPowerDb !== null ? { reducedPowerDb } : {}),
+    ...(noiseLimitedPower ? { noiseLimitedPower } : {}),
     ...(poorContact ? { poorContact } : {}),
     ...(diffuseShadow ? { diffuseShadow } : {}),
   };
@@ -632,6 +656,12 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     gainScore -= Math.min(
       0.7,
       (GAIN_PENALTY_AT_FENCE * (MYO_OK - myoMedian)) / (MYO_OK - MYO_HINT),
+    );
+  if (noiseLimitedPower)
+    gainScore -= Math.min(
+      0.7,
+      (GAIN_PENALTY_AT_FENCE * (CONTRAST_NOISE_OK - contrast)) /
+        (CONTRAST_NOISE_OK - CONTRAST_NOISE_HINT),
     );
   gainScore = Math.max(0, gainScore);
   const artifactsScore = Math.max(0, 1 - shadowFraction * 1.6);
@@ -916,13 +946,16 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   if (settings.depthCm < view.recommendedDepthRangeCm[0])
     hints.push('Profundidad insuficiente: las estructuras posteriores quedan fuera del sector.');
   // poor contact explains a dark image, but not a transmit power the learner lowered: that hint stays, as its cause does
-  const reducedPowerDark = darkMyocardium && reducedPowerDb !== null && reducedPowerDb !== undefined;
+  const reducedPowerDark =
+    (darkMyocardium || noiseLimitedPower) && reducedPowerDb !== null && reducedPowerDb !== undefined;
   if (
     gainScore < 0.7 &&
     !(poorContact && !overgain && !reducedPowerDark) &&
     !(penetrationHint && !overgain && !reducedPowerDark)
   )
-    hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality, settings, lvTgcDb));
+    hints.push(
+      gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality, settings, lvTgcDb, noiseLimitedPower),
+    );
   return {
     window,
     bestViewId: view.id,
@@ -1048,10 +1081,7 @@ function poseError(
   const beam = beamFrameFromPose(poseFromControl(thorax, c));
   // signed: a plane turned 180° (marker reversed) is the farthest pose, not the same one
   const e1 = Math.acos(Math.min(1, Math.max(-1, dot(canon.normal, beam.normal))));
-  const rightProj = normalize(
-    sub(canon.lateral, scaleV(beam.normal, dot(canon.lateral, beam.normal))),
-  );
-  const e2 = Math.acos(Math.min(1, Math.max(-1, dot(rightProj, beam.lateral))));
+  const e2 = Math.acos(Math.min(1, Math.max(-1, dot(canon.lateral, beam.lateral))));
   // where the probe sits, not where the beam points: a slide and a re-aim no longer cancel
   const off = Math.hypot(beam.origin.x - canon.origin.x, beam.origin.y - canon.origin.y, beam.origin.z - canon.origin.z);
   return e1 * 1.2 + e2 * 0.8 + off * 0.25;
@@ -1083,7 +1113,10 @@ function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxMode
   const H = (x: number, y: number, z: number) => heartDirToTorso(heart.frame, v3(x, y, z));
   // torso frame: +x the patient's left, +y the head, +z anterior
   const hip = v3(-Math.SQRT1_2, -Math.SQRT1_2, 0);
-  if (view.id === 'plax') return dot(sweep, hip) > 0 ? 'la cadera derecha' : 'el hombro izquierdo';
+  if (view.id === 'plax') {
+    const word = named(hip, 0.5, 'la cadera derecha', 'el hombro izquierdo');
+    if (word) return word;
+  }
   const axis: [Vec3, string, string] | null = view.id.startsWith('psax')
     ? [H(0, 0, 1), 'el ápex', 'la base']
     : view.id === 'a4c' || view.id === 'a5c' || view.id === 'rv-focused' || view.id === 'subcostal-4c'
@@ -1128,11 +1161,22 @@ export function poseHints(
   // the plane is right and the image mirrored: the marker points the other way (only within ~25° of a half turn)
   if (inPlaneDeg >= 135 && planeAngleDeg < 25) return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
   const base = poseError(view, heart, thorax, c, canon);
+  // even when tilted or rocked past 25°, a pure ~180° twist about the beam axis is a reversed marker
+  const beam = beamFrameFromPose(poseFromControl(thorax, c));
+  const df = dot(canon.forward, beam.forward);
+  if (df > 0.5) {
+    const cosTwist = (dot(canon.lateral, beam.lateral) + dot(canon.normal, beam.normal)) / (1 + df);
+    if (cosTwist <= -0.819 && poseError(view, heart, thorax, stepProbe(c, { rotationDeg: 180 }), canon) < base - 0.5) {
+      return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
+    }
+  }
   // A slide up or down changes the intercostal space only between the ribs, and only there is the sternum to the
   // patient's right: below the xiphoid it is cranial and at the notch caudal («hacia el esternón» in 100 of 540 poses
   // around the subcostal and suprasternal presets over 10 cases)
   const betweenRibs = view.window === 'parasternal' || view.window === 'apical';
   const space = betweenRibs ? ' (otro espacio intercostal)' : '';
+  const clampSlide = (x: number, d: number, lo: number, hi: number): number =>
+    d > 0 ? Math.max(x, Math.min(hi, x + d)) : Math.min(x, Math.max(lo, x + d));
   const moves: {
     label: (d: number) => string;
     apply: (d: number) => ProbeControl;
@@ -1159,7 +1203,7 @@ export function poseHints(
     {
       label: (d) =>
         `Desliza ${Math.abs(d).toFixed(1)} cm hacia ${d > 0 ? 'la izquierda del paciente' : betweenRibs ? 'el esternón' : 'la derecha del paciente'}`,
-      apply: (d) => ({ ...c, u: c.u + d }),
+      apply: (d) => ({ ...c, u: clampSlide(c.u, d, -14, 14) }),
       step: 1,
     },
     {
@@ -1168,7 +1212,7 @@ export function poseHints(
         `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${
           Math.abs(d) >= 1 ? space : ''
         }`,
-      apply: (d) => ({ ...c, v: c.v + d }),
+      apply: (d) => ({ ...c, v: clampSlide(c.v, d, -12, 11) }),
       step: 1,
     },
   ];

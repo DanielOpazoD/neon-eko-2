@@ -11,6 +11,10 @@ export type Sex = 'male' | 'female';
 export interface NormalRange {
   low?: number;
   high?: number;
+  /** When true, values equal to `low` are flagged low (`value <= low`, range text `> low`). */
+  lowExclusive?: boolean;
+  /** When true, values equal to `high` are flagged high (`value >= high`, range text `< high`). */
+  highExclusive?: boolean;
   referenceId: string;
   /** Decimals the range text keeps, when the guideline writes the limit with them («≤ 1,0»). */
   decimals?: number;
@@ -48,6 +52,11 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'lv-esv-simpson': {
     male: { low: 21, high: 61, referenceId: CHAMBER },
     female: { low: 14, high: 42, referenceId: CHAMBER },
+  },
+  // ASE/EACVI 2015 chamber quantification: LV end-diastolic volume index (mL/m²)
+  'lv-edv-index': {
+    male: { low: 34, high: 74, referenceId: CHAMBER },
+    female: { low: 29, high: 61, referenceId: CHAMBER },
   },
   // mean + 2 SD of the sinus of Valsalva (3.4 ± 0.3 cm in men, 3.0 ± 0.3 cm in women)
   'aortic-root': {
@@ -100,17 +109,17 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'ra-area': same({ high: 19, referenceId: 'ase-right-heart-2025' }),
   // Valve and LVOT values: the guideline severity cut-offs, not population normals. A perfect study flags only AS,
   // MS and HOCM. The Vmax limit is SCLEROSIS_MAX_VMAX_MPS (valveGrading.ts imports this file, so it stays a literal);
-  // the gradient limits are one below the integer threshold because the flag is strict (MG 20 is moderate AS).
+  // exclusive bounds render `< 20`, `< 5`, `< 30`, `> 1,5`, `> 0,5` so values on the cut-off flag directly.
   'av-vmax': same({ high: 2.5, referenceId: AS }),
-  'av-mean-gradient': same({ high: 19, referenceId: AS }),
-  'ava-continuity': same({ low: 1.5, referenceId: AS }),
-  'velocity-ratio': same({ low: 0.5, referenceId: AS }),
-  'mva-pht': same({ low: 1.5, referenceId: 'ase-rheumatic-2023' }),
-  'mitral-mean-gradient': same({ high: 4.9, referenceId: 'ase-rheumatic-2023' }),
-  // LVOT obstruction ≥ 30 mmHg at rest; the case has no provocation manoeuvre. 2.71 m/s is 29.4 mmHg, so the velocity
-  // row («2,72 m/s») and the gradient row («30 mmHg») pill from the same beat
-  'lvot-peak-velocity': same({ high: 2.71, referenceId: 'ase-hcm-2022' }),
-  'lvot-dynamic-gradient': same({ high: 29, referenceId: 'ase-hcm-2022' }),
+  'av-mean-gradient': same({ high: 20, highExclusive: true, referenceId: AS }),
+  'ava-continuity': same({ low: 1.5, lowExclusive: true, referenceId: AS }),
+  'velocity-ratio': same({ low: 0.5, lowExclusive: true, referenceId: AS }),
+  'mva-pht': same({ low: 1.5, lowExclusive: true, referenceId: 'ase-rheumatic-2023' }),
+  'mitral-mean-gradient': same({ high: 5, highExclusive: true, referenceId: 'ase-rheumatic-2023' }),
+  // LVOT obstruction ≥ 30 mmHg at rest; 4 × 2.73² = 29.8 < 30 and 4 × 2.74² = 30.03 ≥ 30, so the velocity row
+  // («< 2,74») and the gradient row («< 30») pill from the same beat
+  'lvot-peak-velocity': same({ high: 2.74, highExclusive: true, referenceId: 'ase-hcm-2022' }),
+  'lvot-dynamic-gradient': same({ high: 30, highExclusive: true, referenceId: 'ase-hcm-2022' }),
   // mitral E respiratory fall: > 25 % sensitive, > 30 % specific for tamponade; the model gives 35 % there, 16 % elsewhere
   'mitral-e-variation': same({ high: 25, referenceId: 'ase-tte-2019' }),
 };
@@ -119,9 +128,9 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
  * This differs deliberately from the inclusive all-age cutoffs drawn in Figure 2.
  */
 export function annularRelaxationLimits(ageYears?: number) {
-  if (ageYears !== undefined && ageYears >= 20 && ageYears < 40)
+  if (ageYears !== undefined && Number.isFinite(ageYears) && ageYears > 0 && ageYears < 40)
     return { septal: 7, lateral: 10, average: 9 };
-  if (ageYears !== undefined && ageYears >= 40 && ageYears <= 65)
+  if (ageYears !== undefined && Number.isFinite(ageYears) && ageYears >= 40 && ageYears <= 65)
     return { septal: 6, lateral: 8, average: 7 };
   return {
     septal: DIASTOLIC_RULES.septalEPrimeAbnormal.value,
@@ -146,17 +155,18 @@ export function rangeFlag(
 ): 'low' | 'normal' | 'high' | null {
   const r = rangeFor(id, sex, ageYears);
   if (!r) return null;
-  if (r.low !== undefined && value < r.low) return 'low';
-  if (r.high !== undefined && value > r.high) return 'high';
+  if (r.low !== undefined && (r.lowExclusive ? value <= r.low : value < r.low)) return 'low';
+  if (r.high !== undefined && (r.highExclusive ? value >= r.high : value > r.high)) return 'high';
   return 'normal';
 }
 
-/** The range as the report prints it: «3,8–5,2», «≤ 4,1», «≥ 1,7»; null without a range. */
+/** The range as the report prints it: «3,8–5,2», «≤ 4,1», «< 20», «≥ 1,7», «> 1,5»; null without a range. */
 export function rangeText(id: string, sex: Sex, ageYears?: number): string | null {
   const r = rangeFor(id, sex, ageYears);
   if (!r) return null;
   const f = (v: number) =>
     v.toLocaleString('es-ES', { minimumFractionDigits: r.decimals ?? 0, maximumFractionDigits: Math.max(2, r.decimals ?? 0) });
   if (r.low !== undefined && r.high !== undefined) return `${f(r.low)}–${f(r.high)}`;
-  return r.high !== undefined ? `≤ ${f(r.high)}` : `≥ ${f(r.low!)}`;
+  if (r.high !== undefined) return `${r.highExclusive ? '<' : '≤'} ${f(r.high)}`;
+  return `${r.lowExclusive ? '>' : '≥'} ${f(r.low!)}`;
 }

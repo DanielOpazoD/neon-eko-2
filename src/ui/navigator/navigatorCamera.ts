@@ -115,7 +115,7 @@ export function createCameraRig(
       camera.up.set(0, 1, 0);
       const t = thorax();
       if (!t) return;
-      const p = poseFromControl(t, useSimStore.getState().probe).position;
+      const p = poseFromControl(t, navigatorState().probe).position;
       orbit.tx = p.x;
       orbit.ty = p.y;
       orbit.tz = p.z - 5;

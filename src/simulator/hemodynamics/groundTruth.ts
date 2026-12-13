@@ -498,8 +498,12 @@ export function computeGroundTruth(
   const bsa = bsaMosteller(c.demographics.heightCm, c.demographics.weightKg);
   const lvotArea = caseOutflow(c).lvotAreaCm2;
   const m = ensembleMetrics(c, t, lvotArea, breathing);
-  const sv = m.svTotalMl; // total (EDV − ESV)
-  const ef = ejectionFraction(m.edvMl, m.esvMl);
+  // End-expiratory ensemble (preserving AF beat-chaining when isAf is true): structural LV volumes/diameters,
+  // EF, regurgitation volume/fraction, and diastolic inflow stay anchored to end-expiration so free breathing
+  // modulates live Doppler flow (`lvot.*`, `aorticValve.*`, mean `mitral.ePeakMps`) without drifting diagnoses.
+  const exp = breathing ? ensembleMetrics(c, t, lvotArea, false) : m;
+  const sv = exp.svTotalMl; // total (EDV − ESV)
+  const ef = ejectionFraction(exp.edvMl, exp.esvMl);
   const mrCfg = c.hemodynamics.regurgitation.mr;
   const arCfg = c.hemodynamics.regurgitation.ar;
   // the case's declared scores (decision 152): the amplitude is the mechanics, the score the reading it intends. A ventricle
@@ -526,10 +530,10 @@ export function computeGroundTruth(
   // EDD and ESD measured directly on the 3D heart SDF along the PLAX anteroseptal–inferolateral axis
   // (azimuth 120° / −60°, perpendicular to the LV long axis), matching the PLAX 2D / M-mode caliper.
   const heart = options.heart ?? createHeartModel(c.anatomy, c.physiology, undefined, c.seed);
-  const edPose = computeHeartPose(heart, { ...cycleStateAt(t, 0), lvVolumeMl: m.edvMl });
+  const edPose = computeHeartPose(heart, { ...cycleStateAt(t, 0), lvVolumeMl: exp.edvMl });
   const esPose = computeHeartPose(heart, {
     ...cycleStateAt(t, t.endSystoleS / t.rrS),
-    lvVolumeMl: m.esvMl,
+    lvVolumeMl: exp.esvMl,
   });
   const edd = measurePlaxLvDiameter(heart, edPose, PLAX_EDD_Z_CM);
   const zEs = esPose.zAnn + (PLAX_EDD_Z_CM / heart.lv.lengthCm) * esPose.lengthNow;
@@ -537,11 +541,11 @@ export function computeGroundTruth(
   const tr = c.hemodynamics.trPresent
     ? Math.sqrt(Math.max(0, (c.hemodynamics.paspMmHg - c.hemodynamics.rapMmHg) / 4))
     : null;
-  const eOverA = t.timings.hasAWave && m.aPeakMps > 0 ? m.ePeakMps / m.aPeakMps : null;
-  const ePrimeAvg = (c.physiology.ePrimeSeptalCmps + c.physiology.ePrimeLateralCmps) / 2;
   // in free breathing the mean E sits 8 % (normal) to 18 % (tamponade) below the end-expiratory beat, so a correct
   // expiratory E failed the score and the score changed with the respiration mode
-  const eEndExpiratory = breathing ? ensembleMetrics(c, t, lvotArea, false).ePeakMps : m.ePeakMps;
+  const eEndExpiratory = exp.ePeakMps;
+  const eOverA = t.timings.hasAWave && exp.aPeakMps > 0 ? exp.ePeakMps / exp.aPeakMps : null;
+  const ePrimeAvg = (c.physiology.ePrimeSeptalCmps + c.physiology.ePrimeLateralCmps) / 2;
   const effectiveHrBpm = 60 / Math.max(0.2, m.rrS);
   const mrPisaEroa = mrCfg && mrCfg.eroaCm2 > 0 ? mrOrificeAtPeakVelocityCm2(t, mrCfg.eroaCm2) : 0;
   return {
@@ -556,13 +560,13 @@ export function computeGroundTruth(
       esdCm: esd,
       ivsdCm: c.anatomy.lv.ivsdCm,
       lvpwdCm: c.anatomy.lv.lvpwdCm,
-      edvMl: m.edvMl,
-      esvMl: m.esvMl,
+      edvMl: exp.edvMl,
+      esvMl: exp.esvMl,
       efPct: ef,
       strokeVolumeMl: sv,
-      // what reaches the aorta, not what leaves the ventricle: with mitral regurgitation the total stroke volume overstated
-      // the output by the regurgitant volume and hid a forward flow that had collapsed (decision 297)
-      cardiacOutputLpm: cardiacOutput(m.forwardSvMl, effectiveHrBpm),
+      // Net forward systemic output: subtract both mitral (already excluded from forwardSvMl) and aortic regurgitant
+      // volumes, matching pulmonaryStrokeVolumeMl (`sv - rvolAr`), while `lvot.strokeVolumeMl` keeps total LVOT SV.
+      cardiacOutputLpm: cardiacOutput(Math.max(0, m.forwardSvMl - m.arVolumeMl), effectiveHrBpm),
       mapseCm: c.physiology.mapseCm,
     },
     lvot: {
@@ -579,8 +583,8 @@ export function computeGroundTruth(
         mrCfg && mrCfg.eroaCm2 > 0
           ? {
               eroaCm2: mrCfg.eroaCm2,
-              regurgitantVolumeMl: m.mrVolumeMl,
-              regurgitantFractionPct: (m.mrVolumeMl / Math.max(sv, 1)) * 100,
+              regurgitantVolumeMl: exp.mrVolumeMl,
+              regurgitantFractionPct: (exp.mrVolumeMl / Math.max(sv, 1)) * 100,
               vmaxMps: m.mrVmaxMps,
               vtiCm: m.mrVtiCm,
               jetDirectionDeg: mrCfg.jetDirectionDeg,
@@ -595,8 +599,8 @@ export function computeGroundTruth(
         arCfg && arCfg.eroaCm2 > 0
           ? {
               eroaCm2: arCfg.eroaCm2,
-              regurgitantVolumeMl: m.arVolumeMl,
-              regurgitantFractionPct: (m.arVolumeMl / Math.max(sv, 1)) * 100,
+              regurgitantVolumeMl: exp.arVolumeMl,
+              regurgitantFractionPct: (exp.arVolumeMl / Math.max(sv, 1)) * 100,
               vmaxMps: m.arVmaxMps,
               phtMs: m.arPhtMs,
               expectedVenaContractaCm: venaContractaFromEroaCm(arCfg.eroaCm2),

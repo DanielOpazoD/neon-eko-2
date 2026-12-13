@@ -4,11 +4,19 @@ import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
-import { getFinding } from './impression';
-import { buildEducationalReport, deriveCalculations, type DerivedRow } from './report';
+import { expectedFindings, FINDINGS, getFinding } from './impression';
+import {
+  buildEducationalReport,
+  deriveCalculations,
+  lvotVtiForFlow,
+  measuredAorticMeanGradient,
+  measuredRightAtrialPressure,
+  type DerivedRow,
+} from './report';
 import {
   conclusionLine,
   esDecimal,
+  formatFlaggedDerivedValue,
   formatFlaggedReportValue,
   formatReportValue,
   reportFlag,
@@ -46,12 +54,13 @@ function meas(measurementId: string | null, value: number, extra: Partial<Measur
   };
 }
 
-const derivedRow = (id: string, label: string, value: string): DerivedRow => ({
+const derivedRow = (id: string, label: string, value: string, num?: number): DerivedRow => ({
   id,
   label,
   value,
   formula: 'f',
   inputs: 'x 1.25 cm',
+  ...(num === undefined ? {} : { num }),
 });
 
 const male = { sex: 'male' as const, ageYears: 50 };
@@ -295,31 +304,38 @@ describe('derived values against their cut-offs', () => {
     }));
     assert.deepEqual(flagged['aortic-stenosis-severe'], {
       'av-vmax': ['4,48 m/s', '≤ 2,5', 'alto'],
-      'ava-continuity': ['0,78 cm²', '≥ 1,5', 'bajo'],
-      'velocity-ratio': ['0,23', '≥ 0,5', 'bajo'],
+      'ava-continuity': ['0,78 cm²', '> 1,5', 'bajo'],
+      'velocity-ratio': ['0,23', '> 0,5', 'bajo'],
     });
-    assert.deepEqual(flagged['mitral-stenosis-severe'], { 'mva-pht': ['1,10 cm²', '≥ 1,5', 'bajo'] });
-    assert.deepEqual(flagged['hocm-sam'], { 'lvot-peak-velocity': ['4,00 m/s', '≤ 2,71', 'alto'] });
+    assert.deepEqual(flagged['mitral-stenosis-severe'], { 'mva-pht': ['1,10 cm²', '> 1,5', 'bajo'] });
+    assert.deepEqual(flagged['hocm-sam'], { 'lvot-peak-velocity': ['4,00 m/s', '< 2,74', 'alto'] });
     for (const id of Object.keys(flagged).filter((c) => !['aortic-stenosis-severe', 'mitral-stenosis-severe', 'hocm-sam'].includes(c)))
       assert.deepEqual(flagged[id], {}, id);
-    // the gradients flag from the guideline's integer threshold: MG 20 is moderate AS, 30 mmHg LVOT obstruction
-    const flag = (id: string, value: string) =>
-      reportSections([], [derivedRow(id, id, value)], male, false)[0]!.lines[0]!.flag;
-    assert.equal(flag('av-mean-gradient', '20 mmHg'), 'alto');
-    assert.equal(flag('av-mean-gradient', '19 mmHg'), null);
-    assert.equal(flag('lvot-dynamic-gradient', '30 mmHg'), 'alto');
-    assert.equal(flag('lvot-dynamic-gradient', '29 mmHg'), null);
-    assert.equal(flag('mitral-mean-gradient', '10.0 mmHg'), 'alto');
-    assert.equal(flag('mitral-mean-gradient', '5.0 mmHg'), 'alto');
-    assert.equal(flag('mitral-mean-gradient', '4.9 mmHg'), null);
-    // the LVOT velocity and its 4v² gradient pill together: 2,72 m/s is 30 mmHg, 2,71 m/s 29 mmHg
+    // the gradients flag from the guideline's exact threshold with exclusive bounds (< 20, < 30, < 5, > 1,5, > 0,5)
+    const row = (id: string, value: string, num?: number) =>
+      reportSections([], [derivedRow(id, id, value, num)], male, false)[0]!.lines[0]!;
+    assert.deepEqual([row('av-mean-gradient', '20 mmHg', 20).range, row('av-mean-gradient', '20 mmHg', 20).flag], ['< 20', 'alto']);
+    assert.equal(row('av-mean-gradient', '19 mmHg', 19).flag, null);
+    assert.deepEqual([row('lvot-dynamic-gradient', '30 mmHg', 30).range, row('lvot-dynamic-gradient', '30 mmHg', 30).flag], ['< 30', 'alto']);
+    assert.equal(row('lvot-dynamic-gradient', '29 mmHg', 29).flag, null);
+    assert.deepEqual([row('mitral-mean-gradient', '5.0 mmHg', 5).range, row('mitral-mean-gradient', '5.0 mmHg', 5).flag], ['< 5', 'alto']);
+    assert.equal(row('mitral-mean-gradient', '10.0 mmHg', 10).flag, 'alto');
+    assert.equal(row('mitral-mean-gradient', '4.9 mmHg', 4.9).flag, null);
+    assert.equal(row('ava-continuity', '1.50 cm²', 1.5).flag, 'bajo');
+    assert.equal(row('velocity-ratio', '0.50', 0.5).flag, 'bajo');
+    assert.equal(row('mva-pht', '1.50 cm²', 1.5).flag, 'bajo');
+    // the LVOT velocity (< 2,74) and its exact 4v² gradient (< 30) pill together: 2,73 m/s is 29,8 mmHg (normal), 2,74 m/s is 30,03 mmHg (alto)
     const velocity = (v: number) =>
       reportSections([meas('lvot-peak-velocity', v, { modality: 'cw' })], [], male, false)[0]!.lines[0]!.flag;
-    for (const v of [2.71, 2.72]) {
-      const gradient = flag('lvot-dynamic-gradient', `${(4 * v * v).toFixed(0)} mmHg`);
-      assert.equal(velocity(v), gradient, `${v} m/s`);
+    for (const v of [2.72, 2.73, 2.74]) {
+      const exactGrad = 4 * v * v;
+      const gRow = row('lvot-dynamic-gradient', `${exactGrad.toFixed(0)} mmHg`, exactGrad);
+      assert.equal(velocity(v), gRow.flag, `${v} m/s`);
     }
-    assert.equal(velocity(2.72), 'alto');
+    assert.equal(velocity(2.73), null);
+    assert.equal(velocity(2.74), 'alto');
+    const g272 = row('lvot-dynamic-gradient', '30 mmHg', 4 * 2.72 * 2.72);
+    assert.deepEqual([g272.value, g272.flag], ['29,6 mmHg', null]);
   });
 
   it('flags an RA area above 19 cm² (ASE 2025)', () => {
@@ -416,11 +432,26 @@ describe('stroke volume index and cardiac output from the LVOT flow', () => {
     assert.deepEqual(rows(flow(0.882), null).map((d) => [d.id, d.inputs]), [['cardiac-output', 'VS 78 mL × FC 68 lpm']]);
   });
 
-  it('reads none without a recorded RR or across an obstruction, and notes the aortic regurgitant volume', () => {
+  it('reads none without a recorded RR or across an obstruction, and notes the aortic regurgitant volume on SV, SVi and CO', () => {
     assert.deepEqual(rows(flow(undefined)), []);
     assert.deepEqual(rows(flow(0.882, meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
-    const ar = rows(flow(0.882, meas('ar-pht', 185, { modality: 'cw' })));
-    assert.equal(ar.find((d) => d.id === 'cardiac-output')!.qualityNote, 'Incluye el volumen regurgitante aórtico.');
+    const arAll = deriveCalculations(flow(0.882, meas('ar-pht', 185, { modality: 'cw' })), 1.92);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output']) {
+      assert.equal(arAll.find((d) => d.id === id)!.qualityNote, 'Incluye el volumen regurgitante aórtico.', id);
+    }
+    const noArAll = deriveCalculations(flow(0.882), 1.92);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output']) {
+      assert.equal(noArAll.find((d) => d.id === id)!.qualityNote, undefined, id);
+    }
+    // an invalid AR capture does not add the aortic regurgitation flow note
+    const invalidAr = meas('ar-pht', 185, {
+      modality: 'cw',
+      technique: { score: 0.2, findings: [{ code: 'view', level: 'invalid', message: 'Vista incorrecta.' }] },
+    });
+    const invalidArAll = deriveCalculations(flow(0.882, invalidAr), 1.92);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output']) {
+      assert.equal(invalidArAll.find((d) => d.id === id)!.qualityNote, undefined, id);
+    }
   });
 });
 
@@ -646,5 +677,396 @@ describe('report headline and conclusion', () => {
     assert.equal(conclusionLine('filling-pressure-elevated', [septal('14.5')], [], male), lap);
     const laviNormal = derivedRow('la-volume-index', 'Índice de volumen de la AI', '28 mL/m²');
     assert.equal(conclusionLine('filling-pressure-elevated', [avg('10.4'), laviNormal], [tr(2.5)], male), lap);
+  });
+});
+
+describe('invalid-technique guards in derived calculations and conclusions', () => {
+  const invalidTech = (code = 'view', message = 'Técnica no válida.') => ({
+    technique: { score: 0.25, findings: [{ code, level: 'invalid' as const, message }] },
+  });
+  const warnTech = {
+    technique: { score: 0.75, findings: [{ code: 'alignment', level: 'warn' as const, message: 'Ángulo 25°' }] },
+  };
+  const contour = (rxCm: number, ryCm: number) => ({
+    geometry: Array.from({ length: 48 }, (_, i) => {
+      const a = (i / 48) * Math.PI * 2;
+      return { x: 200 + rxCm * 20 * Math.cos(a), y: 200 + ryCm * 20 * Math.sin(a) };
+    }),
+    captureSector: {
+      width: 400, height: 400, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false,
+    },
+  });
+
+  it('excludes invalid TR Vmax from RVSP, multi-beat averages, and conclusion citations while keeping its report row', () => {
+    const ivcExp = meas('ivc-diameter', 2.4, { sourceViewId: 'subcostal-ivc' });
+    const ivcInsp = meas('ivc-diameter-inspiration', 1.9, { sourceViewId: 'subcostal-ivc' });
+    const badTr1 = meas('tr-vmax', 3.8, { modality: 'cw', beatIndex: 1, ...invalidTech('placement', 'Chorro incorrecto.') });
+    const badTr2 = meas('tr-vmax', 3.9, { modality: 'cw', beatIndex: 2, ...invalidTech('placement', 'Chorro incorrecto.') });
+    const ms = [ivcExp, ivcInsp, badTr1, badTr2];
+    const derived = deriveCalculations(ms);
+    assert.ok(derived.some((d) => d.id === 'rap-ivc'));
+    assert.ok(!derived.some((d) => d.id === 'rvsp'));
+    assert.ok(!derived.some((d) => d.id === 'avg-tr-vmax'));
+
+    // Conclusion citations ignore invalid TR Vmax (never leaking after the scoring fallback)
+    assert.equal(
+      conclusionLine('ph-probable', derived, ms, male),
+      'Hallazgos ecográficos sugestivos de hipertensión pulmonar',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', derived, ms, male),
+      'Presión de llenado izquierda elevada',
+    );
+
+    // The measurement row itself stays visible in the report with its invalid technique badge
+    const trLine = reportSections(ms, derived, male, false).flatMap((s) => s.lines).find((l) => l.id === 'tr-vmax');
+    assert.ok(trLine);
+    assert.equal(trLine!.technique, 'invalid');
+  });
+
+  it('guards IVC RAP/collapse, aortic mean gradient, LVOT VTI, mitral PHT, PV reversal, and RV/LV/LA volumes against invalid captures', () => {
+    // IVC: invalid expiration or inspiration suppresses RAP and RVSP; invalid trailing caliper does not corrupt collapsePct
+    const ivcExpValid = meas('ivc-diameter', 1.8, { sourceViewId: 'subcostal-ivc' });
+    const ivcInspValid = meas('ivc-diameter-inspiration', 0.6, { sourceViewId: 'subcostal-ivc' });
+    const ivcInspInvalid = meas('ivc-diameter-inspiration', 1.7, { sourceViewId: 'subcostal-ivc', ...invalidTech('phase') });
+    const validTr = meas('tr-vmax', 3.2, { modality: 'cw' });
+    assert.equal(measuredRightAtrialPressure([ivcExpValid, ivcInspInvalid]), null);
+    assert.ok(!deriveCalculations([ivcExpValid, ivcInspInvalid, validTr]).some((d) => d.id === 'rap-ivc' || d.id === 'rvsp'));
+    const rapWithTrailingInvalid = deriveCalculations([ivcExpValid, ivcInspValid, ivcInspInvalid]).find((d) => d.id === 'rap-ivc');
+    assert.equal(rapWithTrailingInvalid?.value, '3 mmHg · colapso 67 %');
+
+    // Aortic mean gradient: invalid av-vti is excluded
+    const badAvVti = meas('av-vti', 100, { modality: 'cw', derived: { meanGradientMmHg: 50 }, ...invalidTech('alignment') });
+    assert.equal(measuredAorticMeanGradient([badAvVti]), null);
+    assert.ok(!deriveCalculations([badAvVti]).some((d) => d.id === 'av-mean-gradient'));
+
+    // LVOT VTI with non-placement invalid finding is excluded from report flow while lvotVtiForFlow stays placement-specific
+    const lvotD = meas('lvot-diameter', 2.1, { sourceViewId: 'plax' });
+    const badViewLvotVti = meas('lvot-vti', 22, { modality: 'pw', sourceViewId: 'plax', rrS: 0.85, ...invalidTech('view') });
+    const avVti = meas('av-vti', 90, { modality: 'cw', derived: { meanGradientMmHg: 42 } });
+    assert.ok(lvotVtiForFlow([badViewLvotVti]) !== null);
+    const badFlowDerived = deriveCalculations([lvotD, badViewLvotVti, avVti], 1.9);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output', 'ava-continuity', 'velocity-ratio']) {
+      assert.ok(!badFlowDerived.some((d) => d.id === id), `invalid lvot-vti must not produce ${id}`);
+    }
+
+    // Invalid mitral-pht must neither emit mva-pht nor suppress E/e′ or E/Vp
+    const filling = [
+      meas('mitral-e', 1.2, { modality: 'pw' }),
+      meas('e-prime-septal', 8, { modality: 'tdi' }),
+      meas('e-prime-lateral', 10, { modality: 'tdi' }),
+      meas('cmm-vp', 40, { modality: 'cmm' }),
+      meas('mitral-pht', 200, { modality: 'cw', ...invalidTech('view') }),
+    ];
+    const fillingDerived = deriveCalculations(filling);
+    assert.ok(!fillingDerived.some((d) => d.id === 'mva-pht'));
+    assert.ok(fillingDerived.some((d) => d.id === 'e-eprime'));
+    assert.ok(fillingDerived.some((d) => d.id === 'e-vp'));
+
+    // Invalid PV S wave with opposite sign must not trigger systolic flow reversal
+    const strip: NonNullable<Measurement['captureStrip']> = {
+      x: 0, y: 0, width: 300, height: 100, secondsPerColumn: 0.01, headColumn: 100, columns: 300,
+      topValue: 1, bottomValue: -1, kind: 'spectral', acquisitionId: 7,
+    };
+    const pvSValid = meas('pv-s', 0.6, { modality: 'pw', captureStrip: strip, geometry: [{ x: 10, y: 20 }] });
+    const pvDValid = meas('pv-d', 0.5, { modality: 'pw', captureStrip: strip, geometry: [{ x: 20, y: 25 }] });
+    const pvSInvalidNeg = meas('pv-s', 0.4, {
+      modality: 'pw', captureStrip: strip, geometry: [{ x: 30, y: 80 }], ...invalidTech('placement'),
+    });
+    assert.equal(deriveCalculations([pvSValid, pvDValid, pvSInvalidNeg]).find((d) => d.id === 'pv-sd-ratio')?.value, '1.20');
+    assert.equal(deriveCalculations([pvDValid, pvSInvalidNeg]).find((d) => d.id === 'pv-sd-ratio'), undefined);
+
+    // Non-depth invalid LV Simpson / LA biplane / RV volume traces are excluded from derived calculations
+    const badLvEdv = meas('lv-edv-simpson', 140, { sourceViewId: 'a4c', ...contour(2.2, 4.0), ...invalidTech('foreshortening') });
+    const goodLvEsv = meas('lv-esv-simpson', 50, { sourceViewId: 'a4c', ...contour(1.6, 3.4) });
+    const goodLvEdvA2c = meas('lv-edv-simpson', 135, { sourceViewId: 'a2c', ...contour(2.1, 4.0) });
+    const goodLvEsvA2c = meas('lv-esv-simpson', 48, { sourceViewId: 'a2c', ...contour(1.5, 3.4) });
+    const lvDerived = deriveCalculations([badLvEdv, goodLvEsv, goodLvEdvA2c, goodLvEsvA2c]);
+    assert.ok(!lvDerived.some((d) => d.id === 'lv-edv-biplane' || d.id === 'ef-biplane'));
+    assert.ok(lvDerived.some((d) => d.id === 'ef-simpson')); // A2C valid pair still works
+
+    const badLa = meas('la-volume', 85, { sourceViewId: 'a4c', ...contour(2.2, 3.0), ...invalidTech('foreshortening') });
+    assert.ok(!deriveCalculations([badLa], 1.9).some((d) => d.id === 'la-volume-index' || d.id === 'la-volume-biplane'));
+
+    const rvEd = meas('rv-edv', 115, { sourceViewId: 'rv-focused', derived: { areaCm2: 17.2 } });
+    const rvEsInvalid = meas('rv-esv', 40, { sourceViewId: 'rv-focused', derived: { areaCm2: 8.0 }, ...invalidTech('phase') });
+    assert.ok(!deriveCalculations([rvEd, rvEsInvalid]).some((d) => d.id === 'ef-rv' || d.id === 'sv-rv' || d.id === 'rv-fac'));
+
+    // Measurements with technique: undefined, null, or level: 'warn' remain valid
+    const warnOnly = [
+      meas('lv-edd', 5.0, { sourceViewId: 'plax', technique: undefined }),
+      meas('lv-esd', 3.2, { sourceViewId: 'plax', technique: null }),
+      meas('ivsd', 1.0, { sourceViewId: 'plax', ...warnTech }),
+      meas('lvpwd', 1.0, { sourceViewId: 'plax', ...warnTech }),
+    ];
+    const okDerived = deriveCalculations(warnOnly, 1.9);
+    assert.ok(okDerived.some((d) => d.id === 'lv-fs'));
+    assert.ok(okDerived.some((d) => d.id === 'lv-mass-index'));
+  });
+});
+
+describe('LV EDV index (VTDVI) and derived rounding-edge pill precision', () => {
+  it('emits lv-edv-index in the LV section across all 10 cases, flagging high only on the 3 LV-dilated cases', () => {
+    const dilatedCases = new Set(['hfref-severe-mr', 'mvp-primary-mr', 'aortic-regurgitation-severe']);
+    for (const { id } of CASE_INPUTS) {
+      const study = perfectStudy(id);
+      const lvSection = reportSections(study.ms, study.report.derived, study.t, false).find((s) => s.id === 'lv')!;
+      const line = lvSection.lines.find((l) => l.id === 'lv-edv-index');
+      assert.ok(line, `${id}: lv-edv-index must appear in lv section`);
+      const expectedRange = study.t.sex === 'female' ? '29–61' : '34–74';
+      assert.equal(line!.range, expectedRange, id);
+      assert.equal(line!.flag, dilatedCases.has(id) ? 'alto' : null, `${id}: ${line!.value}`);
+      const dRow = study.report.derived.find((d) => d.id === 'lv-edv-index');
+      assert.ok(dRow && Number.isFinite(dRow.num), `${id}: exact num attached`);
+    }
+    // EDV-only studies (such as AR without ESV) still emit lv-edv-index from single-plane lv-edv-simpson
+    const edvOnly = deriveCalculations([meas('lv-edv-simpson', 220, { sourceViewId: 'a4c' })], 1.8);
+    const vtdvi = edvOnly.find((d) => d.id === 'lv-edv-index');
+    assert.ok(vtdvi);
+    assert.equal(vtdvi!.value, '122 mL/m²');
+    assert.ok(Math.abs(vtdvi!.num! - 220 / 1.8) < 1e-9);
+    assert.match(vtdvi!.inputs, /^monoplano 220 mL \/ 1\.80 m²$/);
+    // Biplane EDV takes precedence when both A4C and A2C EDV contours exist
+    const contour = (rxCm: number, ryCm: number) => ({
+      geometry: Array.from({ length: 48 }, (_, i) => {
+        const a = (i / 48) * Math.PI * 2;
+        return { x: 200 + rxCm * 20 * Math.cos(a), y: 200 + ryCm * 20 * Math.sin(a) };
+      }),
+      captureSector: {
+        width: 400, height: 400, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false,
+      },
+    });
+    const biplaneEdv = deriveCalculations(
+      [
+        meas('lv-edv-simpson', 150, { sourceViewId: 'a4c', ...contour(2.2, 4.0) }),
+        meas('lv-edv-simpson', 148, { sourceViewId: 'a2c', ...contour(2.1, 4.0) }),
+      ],
+      1.8,
+    );
+    const biRow = biplaneEdv.find((d) => d.id === 'lv-edv-biplane')!;
+    const biIndex = biplaneEdv.find((d) => d.id === 'lv-edv-index')!;
+    assert.ok(Number.isFinite(biRow.num));
+    assert.match(biIndex.inputs, /^biplano /);
+    assert.ok(Math.abs(biIndex.num! - biRow.num! / 1.8) < 1e-9);
+  });
+
+  it('preserves derived unit formatting and reveals extra decimals only when rounding would flip the pill', () => {
+    const female = { sex: 'female' as const, ageYears: 50 };
+    // Borderline values that would lose or gain a pill under integer/2-dec rounding
+    const efFemale = formatFlaggedDerivedValue(derivedRow('ef-simpson', 'FEVI', '54 %', 53.6), 'ef-simpson', 'female');
+    assert.deepEqual([efFemale.text, efFemale.flag], ['53,6 %', 'bajo']);
+    const efFallback = formatFlaggedDerivedValue(derivedRow('ef-simpson', 'FEVI', '54 %', 53.996), 'ef-simpson', 'female');
+    assert.deepEqual([efFallback.text, efFallback.flag], ['54 %', null]);
+    const lavi = formatFlaggedDerivedValue(derivedRow('la-volume-index', 'IVAI', '34 mL/m²', 34.4), 'la-volume-index', 'male');
+    assert.deepEqual([lavi.text, lavi.flag], ['34,4 mL/m²', 'alto']);
+    const rvsp = formatFlaggedDerivedValue(derivedRow('rvsp', 'PSVD', '35 mmHg', 35.4), 'rvsp', 'male');
+    assert.deepEqual([rvsp.text, rvsp.flag], ['35,4 mmHg', 'alto']);
+    const mvaCut = formatFlaggedDerivedValue(derivedRow('mva-pht', 'AVM', '1.50 cm²', 1.5), 'mva-pht', 'male');
+    assert.deepEqual([mvaCut.text, mvaCut.flag], ['1,50 cm²', 'bajo']);
+    const mvaJustAbove = formatFlaggedDerivedValue(derivedRow('mva-pht', 'AVM', '1.50 cm²', 1.504), 'mva-pht', 'male');
+    assert.deepEqual([mvaJustAbove.text, mvaJustAbove.flag], ['1,504 cm²', null]);
+    const ratio = formatFlaggedDerivedValue(derivedRow('rv-lv-basal-ratio', 'VD/VI', '1.00', 1.004), 'rv-lv-basal-ratio', 'male');
+    assert.deepEqual([ratio.text, ratio.flag], ['1,004', 'alto']);
+    const edviHigh = formatFlaggedDerivedValue(derivedRow('lv-edv-index', 'VTDVI', '74 mL/m²', 74.4), 'lv-edv-index', 'male');
+    assert.deepEqual([edviHigh.text, edviHigh.flag], ['74,4 mL/m²', 'alto']);
+    const edviLow = formatFlaggedDerivedValue(derivedRow('lv-edv-index', 'VTDVI', '29 mL/m²', 28.6), 'lv-edv-index', 'female');
+    assert.deepEqual([edviLow.text, edviLow.flag], ['28,6 mL/m²', 'bajo']);
+    const edvBi = formatFlaggedDerivedValue(derivedRow('lv-edv-biplane', 'VTD', '150 mL', 150.4), 'lv-edv-simpson', 'male');
+    assert.deepEqual([edvBi.text, edvBi.flag], ['150,4 mL', 'alto']);
+    const mitralMg = formatFlaggedDerivedValue(derivedRow('mitral-mean-gradient', 'GM', '5.0 mmHg', 4.96), 'mitral-mean-gradient', 'male');
+    assert.deepEqual([mitralMg.text, mitralMg.flag], ['4,96 mmHg', null]);
+    const fac = formatFlaggedDerivedValue(derivedRow('rv-fac', 'CAF', '35 %', 34.6), 'rv-fac', 'male');
+    assert.deepEqual([fac.text, fac.flag], ['34,6 %', 'bajo']);
+    // Non-borderline derived rows keep their original base precision (never corrupted to 2 decimals)
+    const normalLavi = formatFlaggedDerivedValue(derivedRow('la-volume-index', 'IVAI', '49 mL/m²', 49.1), 'la-volume-index', 'male');
+    assert.deepEqual([normalLavi.text, normalLavi.flag], ['49 mL/m²', 'alto']);
+    const normalEe = formatFlaggedDerivedValue(derivedRow('e-eprime', 'E/e′ promedio', '6.4', 6.42), 'e-eprime', 'male');
+    assert.deepEqual([normalEe.text, normalEe.flag], ['6,4', null]);
+    // End-to-end: single-site septal/lateral E/e′ keeps num === undefined and flags against site limits
+    const singleSite = deriveCalculations([
+      meas('mitral-e', 0.9, { modality: 'pw' }),
+      meas('e-prime-septal', 5.8, { modality: 'tdi' }),
+    ]);
+    const eeSeptal = singleSite.find((d) => d.id === 'e-eprime')!;
+    assert.equal(eeSeptal.num, undefined);
+    const eeLine = reportSections([], singleSite, female, false)[0]!.lines[0]!;
+    assert.deepEqual([eeLine.range, eeLine.flag], ['≤ 15', 'alto']);
+  });
+});
+
+describe('conclusion supporting-value anti-contradiction guards', () => {
+  it('never cites normal measurements on any of the 20 abnormal findings, nor reduced EF on ef-normal', () => {
+    const normal = perfectStudy('normal-excellent-window');
+    const extraDerived: DerivedRow[] = [
+      ...normal.report.derived,
+      derivedRow('lvot-dynamic-gradient', 'Gradiente pico dinámico del TSVI', '8 mmHg', 8),
+      derivedRow('mitral-mean-gradient', 'Gradiente medio transmitral (CW)', '2.0 mmHg', 2),
+      derivedRow('mva-pht', 'Área valvular mitral (PHT)', '3.50 cm²', 3.5),
+      derivedRow('rv-lv-basal-ratio', 'Relación VD/VI basal', '0.74', 0.74),
+      derivedRow('rv-fac', 'CAF', '48 %', 48),
+      derivedRow('mitral-e-variation', 'Variación respiratoria E mitral', '16 %', 16),
+      derivedRow('mr-rf', 'Fracción regurgitante IM', '5 %', 5),
+      derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', '0.05 cm²', 0.05),
+    ];
+    const extraMs: Measurement[] = [
+      ...normal.ms,
+      meas('pericardial-effusion', 0, { sourceViewId: 'plax' }),
+      meas('mr-vena-contracta', 0, { modality: 'color' }),
+      meas('ar-vena-contracta', 0, { modality: 'color' }),
+      meas('ar-pht', 0, { modality: 'cw' }),
+    ];
+    // ef-normal DOES cite the normal EF
+    assert.equal(conclusionLine('ef-normal', extraDerived, extraMs, normal.t), 'FEVI conservada (63 %)');
+    // Every abnormal finding must omit parenthetical values on a normal study
+    const abnormalFindings = [
+      'ef-mild', 'ef-moderate', 'ef-severe',
+      'lv-dilated', 'lvh', 'asymmetric-septal-hypertrophy', 'lvot-obstruction',
+      'as-mild', 'as-moderate', 'as-severe',
+      'mr-mild', 'mr-moderate', 'mr-severe',
+      'ar-mild', 'ar-moderate', 'ar-severe',
+      'ms-present', 'rv-dilated', 'rv-dysfunction', 'ph-probable',
+      'la-dilated', 'effusion', 'tamponade', 'diastolic-dysfunction', 'filling-pressure-elevated',
+    ];
+    for (const id of abnormalFindings) {
+      const f = getFinding(id)!;
+      const bare = f.reportLabel ?? f.label;
+      assert.equal(
+        conclusionLine(id, extraDerived, extraMs, normal.t),
+        bare,
+        `normal study must not attach a supporting value to ${id}`,
+      );
+    }
+    // Conversely, ef-normal must never cite a reduced EF (and ef-mild must never cite severe EF)
+    const hfref = perfectStudy('hfref-severe-mr');
+    assert.equal(conclusionLine('ef-normal', hfref.report.derived, hfref.ms, hfref.t), 'FEVI conservada');
+    assert.equal(conclusionLine('ef-mild', hfref.report.derived, hfref.ms, hfref.t), 'Disfunción sistólica leve del VI');
+    assert.equal(conclusionLine('ef-severe', hfref.report.derived, hfref.ms, hfref.t), 'Disfunción sistólica severa del VI (FEVI 24 %)');
+  });
+
+  it('preserves true supporting values across all 10 clinical cases and supports secondary & HOCM/HFrEF/AF rules', () => {
+    const alwaysMeasured = new Set([
+      'ef-normal', 'ef-mild', 'ef-moderate', 'ef-severe',
+      'lv-dilated', 'lvh', 'asymmetric-septal-hypertrophy',
+      'as-mild', 'as-moderate', 'as-severe',
+      'mr-mild', 'mr-moderate', 'mr-severe',
+      'ar-mild', 'ar-moderate', 'ar-severe',
+      'ms-present', 'rv-dilated', 'rv-dysfunction', 'ph-probable',
+      'la-dilated', 'effusion', 'diastolic-dysfunction', 'filling-pressure-elevated',
+    ]);
+    for (const { id } of CASE_INPUTS) {
+      const study = perfectStudy(id);
+      for (const fid of expectedFindings(study.t)) {
+        if (!alwaysMeasured.has(fid)) continue;
+        const line = conclusionLine(fid, study.report.derived, study.ms, study.t);
+        assert.match(line, /\(.+\)$/, `${id} ${fid}: expected supporting value, got «${line}»`);
+      }
+    }
+
+    // HOCM with mild MR (ORE 0.15 cm², VC 0.43 cm) and dynamic obstruction (no volumetric FR):
+    // 1) mr-mild preserves ORE 0,15 cm²; 2) filling-pressure-elevated does NOT exclude IVAI (mild MR only)
+    const hocmT = computeGroundTruth(loadCaseById('hocm-sam'));
+    const hocmDerived = [
+      derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', '0.15 cm²', 0.15),
+      derivedRow('la-volume-index', 'Índice de volumen de la AI', '37 mL/m²', 37),
+    ];
+    const hocmMs = [meas('mr-vena-contracta', 0.43, { modality: 'color' })];
+    assert.equal(conclusionLine('mr-mild', hocmDerived, hocmMs, hocmT), 'Insuficiencia mitral leve (ORE 0,15 cm²)');
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', hocmDerived, hocmMs, hocmT),
+      'Presión de llenado izquierda elevada (IVAI 37 mL/m²)',
+    );
+    // Even without EROA/RF, VC 0.43 (< 0.50) does not exclude IVAI, whereas MVP's VC 0.76 (>= 0.50) does
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!], hocmMs, hocmT),
+      'Presión de llenado izquierda elevada (IVAI 37 mL/m²)',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!], [meas('mr-vena-contracta', 0.76, { modality: 'color' })], hocmT),
+      'Presión de llenado izquierda elevada',
+    );
+    // Significant MR (RF >= 30 or EROA >= 0.20) or AF excludes IVAI from filling-pressure-elevated
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!, derivedRow('mr-rf', 'FR', '35 %', 35)], [], hocmT),
+      'Presión de llenado izquierda elevada',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!, derivedRow('mr-eroa-pisa', 'ORE', '0.25 cm²', 0.25)], [], hocmT),
+      'Presión de llenado izquierda elevada',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!], [], { sex: 'male', ageYears: 70, rhythm: 'atrial-fibrillation' }),
+      'Presión de llenado izquierda elevada',
+    );
+
+    // Secondary supports when primary is absent: VTDVI (HFrEF), S′/CAF, VD/VI, MR VC, mitral mean gradient
+    const hfrefT = computeGroundTruth(loadCaseById('hfref-severe-mr'));
+    const hfrefEdvOnly = deriveCalculations([meas('lv-edv-simpson', 260, { sourceViewId: 'a4c' })], hfrefT.bsaM2);
+    assert.match(
+      conclusionLine('lv-dilated', hfrefEdvOnly, [], hfrefT),
+      /^Ventrículo izquierdo dilatado \(VTDVI \d+ mL\/m²\)$/,
+    );
+    assert.equal(
+      conclusionLine('rv-dysfunction', [], [meas('rv-s-prime', 8.5, { modality: 'tdi' })], male),
+      'Disfunción sistólica del VD (S′ 9 cm/s)',
+    );
+    assert.equal(
+      conclusionLine('rv-dysfunction', [derivedRow('rv-fac', 'CAF', '30 %', 30)], [], male),
+      'Disfunción sistólica del VD (CAF 30 %)',
+    );
+    assert.equal(
+      conclusionLine('rv-dilated', [derivedRow('rv-lv-basal-ratio', 'Relación VD/VI basal', '1.24', 1.24)], [], male),
+      'Ventrículo derecho dilatado (VD/VI 1,24)',
+    );
+    assert.equal(
+      conclusionLine('mr-severe', [], [meas('mr-vena-contracta', 0.72, { modality: 'color' })], male),
+      'Insuficiencia mitral severa (VC 0,72 cm)',
+    );
+    assert.equal(
+      conclusionLine('mr-severe', [], [meas('mr-vena-contracta', 0.22, { modality: 'color' })], male),
+      'Insuficiencia mitral severa',
+    );
+    assert.equal(
+      conclusionLine('ms-present', [derivedRow('mitral-mean-gradient', 'GM', '10.0 mmHg', 10)], [], male),
+      'Estenosis mitral severa (gradiente medio 10,0 mmHg)',
+    );
+    assert.equal(
+      conclusionLine('ms-present', [derivedRow('mva-pht', 'AVM', '1.50 cm²', 1.5)], [], male),
+      'Estenosis mitral severa (AVM 1,50 cm²)',
+    );
+
+    // LVH sex-specific ASE 2015 thresholds (> 115 M / > 95 F) and symmetric vs asymmetric septal hypertrophy
+    const female = { sex: 'female' as const, ageYears: 50 };
+    assert.equal(
+      conclusionLine('lvh', [derivedRow('lv-mass-index', 'IMVI', '105 g/m²', 105)], [], male),
+      'Hipertrofia ventricular izquierda',
+    );
+    assert.equal(
+      conclusionLine('lvh', [derivedRow('lv-mass-index', 'IMVI', '105 g/m²', 105)], [], female),
+      'Hipertrofia ventricular izquierda (IMVI 105 g/m²)',
+    );
+    assert.equal(
+      conclusionLine('asymmetric-septal-hypertrophy', [], [meas('ivsd', 1.5), meas('lvpwd', 1.4)], male),
+      'Hipertrofia septal asimétrica',
+    );
+    assert.equal(
+      conclusionLine('asymmetric-septal-hypertrophy', [], [meas('ivsd', 2.0), meas('lvpwd', 1.1)], male),
+      'Hipertrofia septal asimétrica (SIV 2,0 cm)',
+    );
+
+    // Borderline derived precision propagates into conclusions (matches the report table)
+    assert.equal(
+      conclusionLine('ef-mild', [derivedRow('ef-simpson', 'FEVI', '54 %', 53.6)], [], female),
+      'Disfunción sistólica leve del VI (FEVI 53,6 %)',
+    );
+    assert.equal(
+      conclusionLine('la-dilated', [derivedRow('la-volume-index', 'IVAI', '34 mL/m²', 34.4)], [], male),
+      'Aurícula izquierda dilatada (34,4 mL/m²)',
+    );
+    // And invalid measurements are ignored in conclusions
+    const badIvs = meas('ivsd', 2.2, {
+      technique: { score: 0.2, findings: [{ code: 'view', level: 'invalid', message: 'Vista no válida.' }] },
+    });
+    assert.equal(conclusionLine('asymmetric-septal-hypertrophy', [], [badIvs], male), 'Hipertrofia septal asimétrica');
+    assert.equal(FINDINGS.length > 0, true);
   });
 });

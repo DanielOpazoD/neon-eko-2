@@ -95,7 +95,7 @@ export function manipulateProbe(from: ProbeControl, to: ProbeControl): ProbeCont
 export const TILT_LIMIT_DEG = 70;
 export const ROCK_LIMIT_DEG = 60;
 /** Dials this far (degrees) from the probe as held are re-read before a limit stops a gesture (`stepProbe`). */
-const DIAL_DRIFT_DEG = 0.5;
+const DIAL_DRIFT_DEG = 0.01;
 
 /** The shaft's orientation relative to the skin: the held orientation without the sector's in-plane steering. */
 export function shaftAtSkin(c: ProbeControl): Quat {
@@ -127,12 +127,16 @@ export function reheldDials(c: ProbeControl): ProbeControl {
   return { ...c, tiltDeg, rockDeg, grip: { ...grip, tiltDeg, rockDeg } };
 }
 
+const clampDialMove = (b: number, d: number, lim: number): number =>
+  d > 0 ? Math.max(b, Math.min(lim, b + d)) : Math.min(b, Math.max(-lim, b + d));
+
 /**
- * A hand gesture (degrees) on the probe as held: the store's nudge and the hints' candidate moves. When the pressed
- * dial would cross its limit and the dials have drifted from the probe, they are read again (`reheldDials`) and the
- * limit is checked on that reading, so a dial sum cannot stop a probe that is well inside it. The orientation never
- * jumps: a dial the gesture does not move is left as it is, and the moved one only stops short of its limit, never
- * turns back. A press the limit stops leaves the probe as it was.
+ * A hand gesture (degrees) on the probe as held: the store's nudge and the hints' candidate moves. When a pressed
+ * dial would cross its limit and that dial has drifted from the probe, only that pressed dial is read again
+ * (`reheldDials`) and the limit is checked on that reading, so a dial sum cannot stop a probe that is well inside it
+ * and an unpressed dial never jumps. The orientation never jumps: a dial the gesture does not move is left as it is,
+ * a crossed axis stopped at its real limit stays at its current reading even on multi-axis calls, and the moved one
+ * only stops short of its limit, never turns back. A press the limit stops leaves the probe as it was.
  */
 export function stepProbe(
   from: ProbeControl,
@@ -140,17 +144,35 @@ export function stepProbe(
 ): ProbeControl {
   const limits = [['tiltDeg', TILT_LIMIT_DEG], ['rockDeg', ROCK_LIMIT_DEG]] as const;
   let base = from;
-  if (limits.some(([k, lim]) => delta[k] && Math.abs(from[k] + delta[k]) > lim)) {
-    const held = reheldDials(from);
-    if (limits.some(([k]) => Math.abs(held[k] - from[k]) > DIAL_DRIFT_DEG)) base = held;
+  let baseGrip: ProbeGrip | undefined;
+  let held: ProbeControl | undefined;
+  const next: Partial<Pick<ProbeControl, 'tiltDeg' | 'rockDeg'>> = {};
+  for (const [k, lim] of limits) {
+    const d = delta[k] ?? 0;
+    if (!d) continue;
+    if (Math.abs(from[k] + d) > lim) {
+      held ??= reheldDials(from);
+      if (Math.abs(held[k] - from[k]) > DIAL_DRIFT_DEG) {
+        const movedFromHeld = clampDialMove(held[k], d, lim);
+        if (movedFromHeld === held[k]) {
+          next[k] = from[k];
+        } else {
+          if (base === from) {
+            baseGrip = gripAt(from);
+            base = { ...from, grip: baseGrip };
+          }
+          base[k] = held[k];
+          baseGrip![k] = held[k];
+          next[k] = movedFromHeld;
+        }
+        continue;
+      }
+    }
+    next[k] = clampDialMove(from[k], d, lim);
   }
   const rotation = base.rotationDeg + (delta.rotationDeg ?? 0);
-  const to = { ...base, rotationDeg: ((((rotation + 180) % 360) + 360) % 360) - 180 };
-  for (const [k, lim] of limits) {
-    const d = delta[k] ?? 0, b = base[k];
-    if (d) to[k] = d > 0 ? Math.max(b, Math.min(lim, b + d)) : Math.min(b, Math.max(-lim, b + d));
-  }
-  if (base !== from && !delta.rotationDeg && limits.every(([k]) => to[k] === base[k])) return from;
+  const to: ProbeControl = { ...base, rotationDeg: ((((rotation + 180) % 360) + 360) % 360) - 180, ...next };
+  if (!delta.rotationDeg && limits.every(([k]) => to[k] === base[k])) return from;
   return manipulateProbe(base, to);
 }
 

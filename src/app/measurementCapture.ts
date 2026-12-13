@@ -1,11 +1,10 @@
 import { venaContractaPlacement } from '@/simulator/measurements/mitralVenaContracta';
-import type { SimOutput } from '@/simulator/core/protocol';
+import type { GateInfo, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec, type MeasurementSpec } from '@/simulator/measurements/protocol';
 import { cutBySectorDepth } from '@/simulator/measurements/simpson';
 import { evaluateTechnique, LEVEL_FACTOR, nyquistEdgeFinding, type MeasurementContext } from '@/education/technique';
 import { pixelToPolar } from '@/simulator/renderer/scanConvert';
-import type { PhaseMarks } from '@/simulator/core/protocol';
 
 /**
  * Builds the technique context of a measurement from the frame it was taken on (structure map,
@@ -144,6 +143,25 @@ export function regradeNyquistEdge(
   return { score, findings };
 }
 
+/**
+ * Beam–flow (CW) or wall-motion (TDI) angle in degrees for `spec`'s own half of the cardiac beat,
+ * or null when the modality/spec has no phase-specific angle (caller falls back to `gate.flowAngleDeg`).
+ * Shared between technique evaluation (`evaluateCapture`) and the live HUD angle badge (`overlayDraw`).
+ */
+export function phaseFlowAngleDeg(
+  spec: Pick<MeasurementSpec, 'id' | 'phase' | 'modalities'> | undefined,
+  modality: string,
+  gate: Pick<GateInfo, 'phaseAngleDeg'> | null | undefined,
+): number | null {
+  if (!spec || !gate?.phaseAngleDeg) return null;
+  if (modality !== 'cw' && modality !== 'tdi') return null;
+  if (!spec.modalities.includes(modality)) return null;
+  const mitralVti = spec.id === 'mitral-vti';
+  if (spec.phase === 'any' && !mitralVti) return null;
+  const angle = /diastole/.test(spec.phase) || mitralVti ? gate.phaseAngleDeg.diastole : gate.phaseAngleDeg.systole;
+  return angle != null && Number.isFinite(angle) ? angle : null;
+}
+
 /** Technique evaluation for a measurement taken on `hud`; null when the measurement has no protocol id. */
 export function evaluateCapture(
   spec: MeasurementSpec | undefined,
@@ -157,11 +175,8 @@ export function evaluateCapture(
     (spec.id === 'lvot-vti' || spec.id === 'lvot-peak-velocity') && modality === 'pw' ? hud.gate?.pwEjection : null;
   // CW and TDI are judged against the jet (or wall motion) of the measurement's own half of the beat, not the
   // fastest one of the whole beat; the CW mitral VTI traces the diastolic inflow
-  const mitralVti = spec.id === 'mitral-vti';
-  const halves =
-    (modality === 'cw' || modality === 'tdi') && (spec.phase !== 'any' || mitralVti) ? hud.gate?.phaseAngleDeg : undefined;
-  const halfAngle = halves ? (/diastole/.test(spec.phase) || mitralVti ? halves.diastole : halves.systole) : null;
-  const gate = hud.gate && halfAngle != null ? { ...hud.gate, flowPresent: true, flowAngleDeg: halfAngle } : hud.gate;
+  const halfAngle = phaseFlowAngleDeg(spec, modality, hud.gate);
+  const gate = hud.gate && halfAngle !== null ? { ...hud.gate, flowPresent: true, flowAngleDeg: halfAngle } : hud.gate;
   const ctx: MeasurementContext = {
     lvotPwSamSite: ejection?.samSite,
     modality,

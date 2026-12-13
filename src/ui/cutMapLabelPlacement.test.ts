@@ -48,6 +48,38 @@ test('stabilized labels stay on the actual structure in each frame', () => {
   assert.deepEqual(place(), [], 'the label cannot be displaced outside its own structure');
 });
 
+test('labelsOnCurrentSection rejects obstacle overlaps on both the fast path and the local search', () => {
+  const width = 60;
+  const height = 40;
+  const lut = Int32Array.from({ length: width * height }, (_, i) => i);
+  const ids = new Uint8Array(lut.length).fill(Structure.LaCavity);
+  const measure = () => ({ w: 10, h: 10 }); // half-extents with margin: 7 x 6
+  const fixed = { id: Structure.LvWallSeptal, text: 'Septo', x: 25, y: 20 };
+  const obstacle: MapBox = { x0: 18, y0: 14, x1: 32, y1: 26 };
+
+  // Fast path: (25, 20) belongs to the structure, but its box overlaps the obstacle;
+  // local search must slide to a nearby pixel of the same structure whose box clears the obstacle.
+  ids[20 * width + 25] = fixed.id;
+  ids[20 * width + 39] = fixed.id; // x0 = 39 - 7 = 32 === obstacle.x1 -> clear
+  const withoutObs = labelsOnCurrentSection([fixed], lut, ids, width, 20, measure);
+  assert.deepEqual(withoutObs, [fixed]);
+  const withObs = labelsOnCurrentSection([fixed], lut, ids, width, 20, measure, [obstacle]);
+  assert.deepEqual(withObs, [{ ...fixed, x: 39, y: 20 }]);
+  assert.ok(!overlaps(labelBoxOf(withObs[0]!, measure), obstacle));
+
+  // Local search: (25, 20) is no longer on the structure, a closer pixel at (30, 20) still overlaps,
+  // so search must skip (30, 20) and pick the clear pixel at (39, 20).
+  ids[20 * width + 25] = Structure.LaCavity;
+  ids[20 * width + 30] = fixed.id;
+  const searched = labelsOnCurrentSection([fixed], lut, ids, width, 20, measure, [obstacle]);
+  assert.deepEqual(searched, [{ ...fixed, x: 39, y: 20 }]);
+  assert.ok(!overlaps(labelBoxOf(searched[0]!, measure), obstacle));
+
+  // If no pixel of the structure within radius clears the obstacle, the label is hidden.
+  ids[20 * width + 39] = Structure.LaCavity;
+  assert.deepEqual(labelsOnCurrentSection([fixed], lut, ids, width, 20, measure, [obstacle]), []);
+});
+
 /** Context around the heart the map draws but never names: fat, mediastinum, bone, air, wall and branch vessels. */
 const CONTEXT = [
   Structure.PericardialFat,
@@ -184,7 +216,7 @@ function shownLabels(out: SimOutput, W: number, H: number) {
     ),
     null,
   );
-  const labels = labelsOnCurrentSection(anchors.view().labels, lut, ids, W, m.pxPerCm, measure11);
+  const labels = labelsOnCurrentSection(anchors.view().labels, lut, ids, W, m.pxPerCm, measure11, obstacles);
   return { labels, stats, minPixels, mapping: m, lut, section };
 }
 
@@ -318,7 +350,9 @@ test('the names and the segment numbers leave the index dot and the depth number
             ),
             null,
           );
-          const numbers = labelsOnCurrentSection(anchors.view().labels, lut, segIds, W, mapping.pxPerCm, measureSeg);
+          const numbers = labelsOnCurrentSection(
+            anchors.view().labels, lut, segIds, W, mapping.pxPerCm, measureSeg, segObstacles,
+          );
           for (const l of numbers) {
             const box = labelBoxOf(l, measureSeg);
             assert.ok(!segObstacles.some((o) => overlaps(box, o)), `${at}: segment ${l.text} on a mark`);
@@ -330,6 +364,110 @@ test('the names and the segment numbers leave the index dot and the depth number
     }
   }
   assert.ok(named / wanted >= 0.886, `main structures named ${named}/${wanted}`);
+});
+
+test('live structure names and segment numbers stay clear of obstacles with invertLR false and true', () => {
+  const W = 245,
+    H = 176;
+  const views = ['plax', 'psax-mv', 'a4c', 'a3c', 'subcostal-4c', 'rv-focused'] as const;
+  let checkedStruct = 0,
+    checkedSeg = 0;
+  for (const caseId of ['normal-excellent-window', 'pericardial-effusion-tamponade']) {
+    const live = baseInput();
+    const core = new SimulatorCore(loadCaseById(caseId), live);
+    try {
+      const rgba = new Uint8ClampedArray(W * H * 4);
+      for (const viewId of views) {
+        const preset = core.request({ kind: 'canonicalControl', viewId });
+        assert.ok(preset?.kind === 'canonicalControl');
+        const position = viewId.startsWith('subcostal-') ? 'subcostal-supine' : 'left-lateral';
+        core.setInput({ ...live, patient: { ...live.patient, position }, probe: preset.control });
+        for (let i = 0; i < 4; i++) {
+          const o = core.step(1 / 30);
+          if (o) core.recycle(o.rgba);
+        }
+        const runs = ([false, true] as const).map((invertLR) => ({
+          invertLR,
+          structAnchors: new SegmentAnchors(),
+          segAnchors: new SegmentAnchors(),
+          geom: null as null | { lut: Int32Array; pxPerCm: number; obs: MapBox[]; segObs: MapBox[] },
+        }));
+        let t0 = -1,
+          frameId = 0;
+        for (let i = 0; i < 65; i++) {
+          const out = core.step(1 / 30);
+          if (!out) continue;
+          if (t0 < 0) t0 = out.timeS;
+          const p = out.polar;
+          const section = sectionStructures(out.structure, p.samples);
+          const segs = segmentIds(out.segment, 'LV_AHA17');
+          const frame = { frameId: ++frameId, timeS: out.timeS, rrS: out.rrS, frozen: false };
+          for (const r of runs) {
+            if (!r.geom) {
+              const m = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 0 }, W, H, r.invertLR);
+              r.geom = {
+                lut: nearestSampleLut(p, m),
+                pxPerCm: m.pxPerCm,
+                obs: labelObstacles(m, p.depthCm),
+                segObs: labelObstacles(m, p.depthCm, true),
+              };
+            }
+            const { lut, pxPerCm, obs, segObs } = r.geom;
+            const at = `${caseId} ${viewId} invertLR=${r.invertLR} frame=${frameId}`;
+            if (r.structAnchors.wants('rest', frame)) {
+              const keep = new Set(r.structAnchors.view().labels.map((l) => l.id));
+              const stats = computeStructureStats(lut, section, W);
+              r.structAnchors.add(
+                'rest',
+                frame,
+                placeLabels(
+                  stats, lut, section, W, cutMapLabelFloor(W, H, false), measure11, keep, undefined, cutMapLabelRank,
+                  obs,
+                ),
+                null,
+              );
+            }
+            const shownStruct = labelsOnCurrentSection(
+              r.structAnchors.view().labels, lut, section, W, pxPerCm, measure11, obs,
+            );
+            for (const l of shownStruct) {
+              checkedStruct++;
+              const box = labelBoxOf(l, measure11);
+              assert.ok(!obs.some((o) => overlaps(box, o)), `${at}: «${l.text}» overlaps obstacle`);
+            }
+
+            const segStats = paintSegmentMap(rgba, lut, section, segs, W, null);
+            if (r.segAnchors.wants('rest', frame)) {
+              const keep = new Set(r.segAnchors.view().labels.map((l) => l.id));
+              r.segAnchors.add(
+                'rest',
+                frame,
+                placeLabels(
+                  segStats, lut, segs, W, Math.max(12, 0.0008 * W * H), measureSeg, keep, (id) => String(id),
+                  undefined, segObs,
+                ),
+                null,
+              );
+            }
+            const shownSeg = labelsOnCurrentSection(
+              r.segAnchors.view().labels, lut, segs, W, pxPerCm, measureSeg, segObs,
+            );
+            for (const l of shownSeg) {
+              checkedSeg++;
+              const box = labelBoxOf(l, measureSeg);
+              assert.ok(!segObs.some((o) => overlaps(box, o)), `${at}: segment ${l.text} overlaps obstacle`);
+            }
+          }
+          core.recycle(out.rgba);
+          if (out.timeS - t0 > 1.6 * out.rrS) break;
+        }
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+  assert.ok(checkedStruct > 1000, `checked ${checkedStruct} live structure labels`);
+  assert.ok(checkedSeg > 1000, `checked ${checkedSeg} live segment numbers`);
 });
 
 test('the segment map gives each segment its width, so a number can slide sideways', () => {

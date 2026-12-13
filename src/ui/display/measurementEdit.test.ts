@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Structure } from '@/simulator/anatomy/tissue';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { evaluateCapture, specFor } from '@/app/measurementCapture';
@@ -323,5 +324,187 @@ describe('direct drag-to-edit on frozen measurements', () => {
     assert.equal(aliasing(vtiMs.technique), true);
     const lowered = recomputeEditedMeasurement(vtiMs, 1, { x: 140, y: 260 }, hud, OPTS)!;
     assert.equal(aliasing(lowered.patch.technique), false);
+  });
+
+  it('keeps M-mode calipers vertical and re-grades phase on drag, while keeping TAPSE/MAPSE multi-column', () => {
+    const phaseMarks = {
+      endSystole: 0.36,
+      ejectionStart: 0.06,
+      ejectionEnd: 0.36,
+      mitralOpen: 0.44,
+      eEnd: 0.72,
+      aStart: 0.78,
+      aPeak: 0.88,
+      aEnd: 0.96,
+      hasAWave: true,
+    };
+    const mmStrip = {
+      ...makeHud().strip,
+      kind: 'm-mode' as const,
+      topValue: 0,
+      bottomValue: 18,
+      columns: 480,
+      width: 480,
+      headColumn: 200,
+      headTimeS: 2.0,
+      secondsPerColumn: 0.005,
+    };
+    const mmHud = makeHud({
+      phase: 0,
+      timeS: 2.0,
+      rrS: 0.85,
+      strip: mmStrip,
+      view: {
+        bestViewId: 'plax',
+        score: 95,
+        components: { plane: 1, landmarks: 1, geometry: 1, centering: 1, depth: 1, gain: 0.9, artifacts: 1 },
+        hints: [],
+      } as unknown as SimOutput['view'],
+      gate: {
+        thetaRad: 0,
+        depthCm: 8,
+        structure: Structure.LvCavity,
+        tissue: 0,
+        flowPresent: false,
+        flowAngleDeg: null,
+        lineStructures: [Structure.LvCavity],
+      },
+      acquisition: {
+        modality: 'm-mode',
+        phaseMarks,
+      } as unknown as SimOutput['acquisition'],
+    });
+    const phaseLevel = (t: Measurement['technique']) => t?.findings.find((f) => f.code === 'phase')?.level;
+
+    // 1. lv-edd placed off-ED (x=130 -> age=0.35 s -> phase ~0.59, mid-diastole): wrong -> right on drag to x=199 (ED)
+    const lvEdd = makeMeasurement({
+      id: 'mm-lvedd',
+      kind: 'linear',
+      measurementId: 'lv-edd',
+      label: specFor('lv-edd')!.label,
+      modality: 'm-mode',
+      units: 'cm',
+      value: 4.0,
+      captureSector: undefined,
+      captureStrip: mmStrip,
+      geometry: [
+        { x: 130, y: 240 },
+        { x: 130, y: 280 },
+      ],
+      technique: evaluateCapture(specFor('lv-edd'), mmHud, 'm-mode', phaseMarks, { phase: 0.59 }),
+    });
+    assert.equal(phaseLevel(lvEdd.technique), 'invalid');
+
+    const movedToEd = recomputeEditedMeasurement(lvEdd, 1, { x: 199, y: 290 }, mmHud, {
+      ...OPTS,
+      phaseMarks,
+    })!;
+    assert.deepEqual(movedToEd.patch.geometry, [
+      { x: 199, y: 240 },
+      { x: 199, y: 290 },
+    ]);
+    assert.ok(Math.abs((movedToEd.patch.value ?? 0) - 5.0) < 1e-6);
+    assert.equal(phaseLevel(movedToEd.patch.technique), 'ok');
+    assert.ok(movedToEd.patch.technique!.score > lvEdd.technique!.score);
+
+    // 2. right -> wrong on drag of vertex 0 back to x=130, also verifying fallback to hud.acquisition.phaseMarks when opts.phaseMarks is null
+    const movedOffEd = recomputeEditedMeasurement(
+      { ...lvEdd, ...movedToEd.patch },
+      0,
+      { x: 130, y: 240 },
+      mmHud,
+      { ...OPTS, phaseMarks: null },
+    )!;
+    assert.deepEqual(movedOffEd.patch.geometry, [
+      { x: 130, y: 240 },
+      { x: 130, y: 290 },
+    ]);
+    assert.equal(phaseLevel(movedOffEd.patch.technique), 'invalid');
+    assert.ok(movedOffEd.patch.technique!.score < movedToEd.patch.technique!.score);
+
+    // 3. ivc-diameter (phase='any', tool='caliper') stays strictly vertical on horizontal drag
+    const ivcHud = {
+      ...mmHud,
+      view: { ...mmHud.view!, bestViewId: 'subcostal-ivc' },
+      gate: { ...mmHud.gate!, lineStructures: [Structure.Ivc] },
+    };
+    const ivcMs = makeMeasurement({
+      id: 'mm-ivc',
+      kind: 'linear',
+      measurementId: 'ivc-diameter',
+      label: specFor('ivc-diameter')!.label,
+      modality: 'm-mode',
+      units: 'cm',
+      value: 1.8,
+      captureSector: undefined,
+      captureStrip: mmStrip,
+      geometry: [
+        { x: 150, y: 250 },
+        { x: 150, y: 268 },
+      ],
+    });
+    const ivcEdit = recomputeEditedMeasurement(ivcMs, 1, { x: 185, y: 270 }, ivcHud, OPTS)!;
+    assert.deepEqual(ivcEdit.patch.geometry, [
+      { x: 185, y: 250 },
+      { x: 185, y: 270 },
+    ]);
+    assert.ok(Math.abs((ivcEdit.patch.value ?? 0) - 2.0) < 1e-6);
+    assert.ok(ivcEdit.patch.technique !== null && ivcEdit.patch.technique !== undefined);
+
+    // 4. Free M-mode caliper ('Distancia (modo M)') stays strictly vertical without synthesizing technique
+    const freeCal = makeMeasurement({
+      id: 'mm-free',
+      kind: 'linear',
+      measurementId: null,
+      label: 'Distancia (modo M)',
+      modality: 'm-mode',
+      units: 'cm',
+      value: 2.0,
+      captureSector: undefined,
+      captureStrip: mmStrip,
+      geometry: [
+        { x: 140, y: 240 },
+        { x: 140, y: 260 },
+      ],
+    });
+    const freeEdit = recomputeEditedMeasurement(freeCal, 0, { x: 170, y: 235 }, mmHud, OPTS)!;
+    assert.deepEqual(freeEdit.patch.geometry, [
+      { x: 170, y: 235 },
+      { x: 170, y: 260 },
+    ]);
+    assert.equal(freeEdit.patch.technique, undefined);
+
+    // 5. TAPSE, MAPSE, and free M-mode excursions preserve independent x coordinates (multi-column)
+    for (const [measurementId, label] of [
+      ['tapse', 'TAPSE'],
+      ['mapse', 'MAPSE (lateral)'],
+      [null, 'Excursión (modo M)'],
+    ] as const) {
+      const excMs = makeMeasurement({
+        id: `exc-${measurementId ?? 'free'}`,
+        kind: 'linear',
+        measurementId,
+        label,
+        modality: 'm-mode',
+        units: 'cm',
+        value: 2.0,
+        captureSector: undefined,
+        captureStrip: mmStrip,
+        geometry: [
+          { x: 120, y: 260 },
+          { x: 150, y: 280 },
+        ],
+      });
+      const excEdit = recomputeEditedMeasurement(excMs, 1, { x: 175, y: 285 }, mmHud, OPTS)!;
+      assert.deepEqual(
+        excEdit.patch.geometry,
+        [
+          { x: 120, y: 260 },
+          { x: 175, y: 285 },
+        ],
+        `${label} must keep multi-column x coordinates`,
+      );
+      assert.equal(excEdit.patch.technique, undefined);
+    }
   });
 });

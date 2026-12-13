@@ -251,7 +251,7 @@ test('Doppler audio filterbank separates stereo direction, tracks aliased PW Nyq
     'extreme CW Doppler shifts must compress safely below AUDIO_MAX_HZ',
   );
 
-  // 4. Valve click column triggers broadband transient cue
+  // 4. Valve click column triggers broadband transient cue (occupancyClick fallback when clickWeight is omitted)
   const colClick = new Float32Array(SPECTRAL_BINS);
   buildSpectralColumn([], sPw, 15, 7, true, colClick, 2.5, 1.0, 1.0);
   const frameClick = computeDopplerAudioFrame(colClick, vMin, vMax, 2.5e6, {
@@ -262,6 +262,26 @@ test('Doppler audio filterbank separates stereo direction, tracks aliased PW Nyq
   assert.ok(
     frameClick.clickLevel > 0.4,
     `valve click column should produce clickLevel > 0.4, got ${frameClick.clickLevel}`,
+  );
+
+  // 5. Physical clickWeight overrides occupancyClick at both full and reduced power (eliminating false turbulent clicks)
+  const frameNoPhysicalClick = computeDopplerAudioFrame(colClick, vMin, vMax, 2.5e6, {
+    aliasing: true,
+    prfHz: prfPw,
+    wallFilterMps: sPw.wallFilterMps,
+    clickWeight: 0,
+  });
+  assert.equal(frameNoPhysicalClick.clickLevel, 0, 'clickWeight=0 must suppress occupancyClick on broadband flow');
+  const frameReducedClick = computeDopplerAudioFrame(colClick, vMin, vMax, 2.5e6, {
+    aliasing: true,
+    prfHz: prfPw,
+    wallFilterMps: sPw.wallFilterMps,
+    signalPower: 0.1,
+    clickWeight: 0.5,
+  });
+  assert.ok(
+    Math.abs(frameReducedClick.clickLevel - Math.min(1, 0.5 * 1.4) * Math.sqrt(0.1)) < 1e-9,
+    `reduced-power physical clickLevel should scale once by sqrt(signalPower), got ${frameReducedClick.clickLevel}`,
   );
 });
 

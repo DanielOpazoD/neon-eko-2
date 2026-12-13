@@ -1,3 +1,4 @@
+import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { TINT_MAP_OPTIONS } from '@/simulator/renderer/postprocess/tintMap';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
@@ -12,6 +13,7 @@ export function ImageTab() {
   const s = useSimStore(
     useShallow((st) => ({
       autoOptimize: st.autoOptimize,
+      closed: examClosed(st),
       resetTgc: st.resetTgc,
       setSettings: st.setSettings,
       setTgc: st.setTgc,
@@ -50,6 +52,7 @@ export function ImageTab() {
             type="button"
             className={activePreset === preset.id ? 'active' : ''}
             aria-pressed={activePreset === preset.id}
+            disabled={s.closed}
             data-tip={tip(preset.description)}
             onClick={() => s.setSettings(preset.patch)}
           >
@@ -80,6 +83,15 @@ export function ImageTab() {
         onChange={(v) => s.setSettings({ gainDb: v })}
         title={tip('Exceso: la sangre se aclara hacia el gris del miocardio y sube el ruido.')}
       />
+      <Slider
+        label="Sector"
+        value={s.settings.sectorDeg}
+        min={30}
+        max={100}
+        unit="°"
+        onChange={(v) => s.setSettings({ sectorDeg: v })}
+        title={tip('Más amplitud incluye bordes laterales (VD/AD); menos sector aumenta el frame rate.')}
+      />
       <div className="row">
         <label>Zoom HD</label>
         <Segmented
@@ -97,7 +109,7 @@ export function ImageTab() {
         <button
           type="button"
           className="tgc-btn"
-          disabled={isDefaultImage}
+          disabled={s.closed || isDefaultImage}
           onClick={() =>
             s.setSettings({
               ...DEFAULT_ACQUISITION,
@@ -111,6 +123,7 @@ export function ImageTab() {
         <button
           type="button"
           className="tgc-btn tgc-btn-primary"
+          disabled={s.closed}
           onClick={() => s.autoOptimize()}
           data-tip={tip('Ajusta ganancia y TGC; cavidades oscuras.')}
         >
@@ -125,6 +138,7 @@ export function ImageTab() {
           <button
             type="button"
             className="tgc-btn"
+            disabled={s.closed}
             onClick={() => s.resetTgc()}
             data-tip={tip('Restablece todas las bandas TGC a 0 dB.')}
           >
@@ -198,14 +212,6 @@ export function ImageTab() {
           unit=" dB"
           onChange={(v) => s.setSettings({ dynamicRangeDb: v })}
           title={tip('Menor RD = imagen más contrastada.')}
-        />
-        <Slider
-          label="Sector"
-          value={s.settings.sectorDeg}
-          min={30}
-          max={100}
-          unit="°"
-          onChange={(v) => s.setSettings({ sectorDeg: v })}
         />
         <div className="row">
           <label>Densidad de líneas</label>

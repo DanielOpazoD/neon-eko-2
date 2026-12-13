@@ -24,14 +24,13 @@ export const LOG_UNIFORMS = [
   'uHarm',
   'uTxGain',
 ] as const;
+export const SRI_UNIFORMS = ['uLog', 'uSamples', 'uLines', 'uSri'] as const;
 export const CONSOLE_UNIFORMS = [
   'uLog',
   'uEnv',
   'uIds',
   'uHist',
   'uSamples',
-  'uLines',
-  'uSri',
   'uEdge',
   'uPersist',
   'uGrayMap',

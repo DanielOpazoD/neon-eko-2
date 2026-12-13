@@ -39,8 +39,10 @@ import { ST_POW_ALPHA_MIN } from '@/simulator/doppler/color/spatiotemporalFilter
  *    kernel table the CPU builds (`buildNoiseKernels`), in two passes into a float texture.
  *  - log pass (`GLSL_LOG_FRAG`): evaluates |envelope + receiver noise| × compensation → log compression ONCE
  *    per sample into R16F (avoiding redundant sqrt/log calls during spatial filtering).
- *  - console pass (`GLSL_CONSOLE_FRAG`): structure-oriented anisotropic speckle reduction (SRI) → axial edge
- *    enhancement → persistence against history → grey map → packed RGBA8 (grey, structure, tissue, trans code).
+ *  - SRI pass (`GLSL_SRI_FRAG`): 2-scale structure-oriented anisotropic speckle reduction (SRI) into R16F,
+ *    dispatched only when uSri > 0 and grid ≥ 3×3 (skipped at sri === 0 with zero extra cost).
+ *  - console pass (`GLSL_CONSOLE_FRAG`): axial edge enhancement on the post-SRI (or log) field → persistence
+ *    against history → grey map → packed RGBA8 (grey, structure, tissue, trans code).
  *  - present pass (`GLSL_PRESENT_FRAG`): integer bilinear gather of the scan-conversion LUT, plus complex-plane
  *    bilinear Color Doppler interpolation (aliasing-safe e^{i·π·v/scale}) with smooth jet edges & tissue priority.
  */
@@ -297,30 +299,16 @@ void main() {
 }
 `;
 
-/** Console pass 2: 2-scale structure-oriented anisotropic SRI + axial edge enhancement + persistence + grey map. */
-export const GLSL_CONSOLE_FRAG = /* glsl */ `#version 300 es
+/** Console pass 1b: 2-scale structure-oriented anisotropic speckle reduction (SRI) into R16F. */
+export const GLSL_SRI_FRAG = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
 uniform sampler2D uLog;    // log pass: compressed level 0..1 (r)
-uniform sampler2D uEnv;    // pass D: transmission (g)
-uniform sampler2D uIds;    // pass B ids: structure / 255 (r), tissue / 255 (g)
-uniform sampler2D uHist;   // previous console output before the grey map (r)
 uniform int uSamples;
 uniform int uLines;
 uniform float uSri;        // structure-oriented anisotropic speckle reduction 0..1
-uniform float uEdge;       // edge enhancement strength (edgeEnhance · 0.8)
-uniform float uPersist;    // weight of the history (0 without history)
-uniform int uGrayMap;      // 0 linear, 1 s-curve, 2 high-contrast, 3 clinical, 4 vivid
-layout(location = 0) out vec4 outHist;
-layout(location = 1) out vec4 outPacked;
-#define TRANS_K ${glslFloat(TRANS_K)}
-#define GREY_C ${glslFloat(CLINICAL_GREY_CURVE)}
-#define GREY_LOG ${glslFloat(Math.log1p(CLINICAL_GREY_CURVE))}
-#define S_CURVE_MIX ${glslFloat(S_CURVE_MIX)}
-#define HIGH_CONTRAST_GAMMA ${glslFloat(HIGH_CONTRAST_GAMMA)}
-#define VIVID_TOE_LO ${glslFloat(VIVID_TOE_LO)}
-#define VIVID_TOE_HI ${glslFloat(VIVID_TOE_HI)}
+layout(location = 0) out vec4 outSri;
 ${sriDefinesGlsl()}
 
 float logAt(int si, int li) {
@@ -448,7 +436,41 @@ float sriAt(int si, int li, float strength) {
 void main() {
   int si = int(gl_FragCoord.x);
   int li = int(gl_FragCoord.y);
-  float c = sriAt(si, li, uSri);
+  outSri = vec4(sriAt(si, li, uSri), 0.0, 0.0, 1.0);
+}
+`;
+
+/** Console pass 2: axial edge enhancement (on post-SRI or log field) + persistence + grey map. */
+export const GLSL_CONSOLE_FRAG = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform sampler2D uLog;    // SRI pass (when sri > 0) or log pass: compressed level 0..1 (r)
+uniform sampler2D uEnv;    // pass D: transmission (g)
+uniform sampler2D uIds;    // pass B ids: structure / 255 (r), tissue / 255 (g)
+uniform sampler2D uHist;   // previous console output before the grey map (r)
+uniform int uSamples;
+uniform float uEdge;       // edge enhancement strength (edgeEnhance · 0.8)
+uniform float uPersist;    // weight of the history (0 without history)
+uniform int uGrayMap;      // 0 linear, 1 s-curve, 2 high-contrast, 3 clinical, 4 vivid
+layout(location = 0) out vec4 outHist;
+layout(location = 1) out vec4 outPacked;
+#define TRANS_K ${glslFloat(TRANS_K)}
+#define GREY_C ${glslFloat(CLINICAL_GREY_CURVE)}
+#define GREY_LOG ${glslFloat(Math.log1p(CLINICAL_GREY_CURVE))}
+#define S_CURVE_MIX ${glslFloat(S_CURVE_MIX)}
+#define HIGH_CONTRAST_GAMMA ${glslFloat(HIGH_CONTRAST_GAMMA)}
+#define VIVID_TOE_LO ${glslFloat(VIVID_TOE_LO)}
+#define VIVID_TOE_HI ${glslFloat(VIVID_TOE_HI)}
+
+float logAt(int si, int li) {
+  return texelFetch(uLog, ivec2(si, li), 0).r;
+}
+
+void main() {
+  int si = int(gl_FragCoord.x);
+  int li = int(gl_FragCoord.y);
+  float c = logAt(si, li);
   float y = c;
   if (uEdge > 0.0 && si > 0 && si < uSamples - 1) {
     float m = 0.5 * (logAt(si - 1, li) + logAt(si + 1, li));

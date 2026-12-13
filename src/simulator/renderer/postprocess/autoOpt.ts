@@ -166,13 +166,14 @@ export function autoOptLines(lines: number): [number, number] {
   return [lStart, Math.max(lStart + 1, Math.ceil(lines * 0.92))];
 }
 
-/** Add one frame's vote: per band, the gain + TGC that brings its myocardium to target without greying its blood. */
+/** Add one frame's vote: per band, the gain + TGC that brings its myocardium to target under `target`'s DR/grey map without greying its blood. */
 function voteFrame(
   display: Uint8ClampedArray,
   labels: Uint8Array,
   classOf: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
-  settings: AutoOptSettings,
+  acquired: AutoOptSettings,
+  target: AutoOptSettings,
   votes: BandVotes,
   skip?: Uint8Array,
 ): void {
@@ -208,19 +209,31 @@ function voteFrame(
   let myoTotal = 0;
   for (let b = 0; b < BAND_COUNT; b++) myoTotal += myoN[b]!;
   if (myoTotal < AUTO_OPT_MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
-  const dr = settings.dynamicRangeDb > 0 ? settings.dynamicRangeDb : 70;
-  const inv = inverseGrayMap(settings.grayMap ?? 'clinical');
-  const yMyoTarget = inv[AUTO_OPT_MYOCARDIUM_GREY]!;
-  const yBloodCap = inv[AUTO_OPT_BLOOD_CAP_GREY]!;
+  const obsDr = acquired.dynamicRangeDb > 0 ? acquired.dynamicRangeDb : 70;
+  const tgtDr = target.dynamicRangeDb > 0 ? target.dynamicRangeDb : 70;
+  const invObs = inverseGrayMap(acquired.grayMap ?? 'clinical');
+  const invTgt = inverseGrayMap(target.grayMap ?? 'clinical');
+  // Log compression pivots at mid grey (y = 0.5 → DR_PIVOT_DB), so echo level relative to DR_PIVOT_DB is (y − 0.5)·DR.
+  // Inverting the frame with its acquired DR/grey map and aiming at target's DR/grey map keeps Auto-Opt accurate right
+  // after switching dynamic range or grey map (live or frozen).
+  const dbRelMyoTgt = (invTgt[AUTO_OPT_MYOCARDIUM_GREY]! - 0.5) * tgtDr;
+  const dbRelBloodTgt = (invTgt[AUTO_OPT_BLOOD_CAP_GREY]! - 0.5) * tgtDr;
   for (let b = 0; b < BAND_COUNT; b++) {
     const count = myoN[b]!;
     if (count < MIN_BAND_SAMPLES) continue;
-    let deltaDb = (yMyoTarget - inv[medianFromHist(myo, b * 256, count)]!) * dr;
+    const dbRelMyoObs = (invObs[medianFromHist(myo, b * 256, count)]! - 0.5) * obsDr;
+    let deltaDb = dbRelMyoTgt - dbRelMyoObs;
     if (bloodN[b]! >= MIN_BAND_SAMPLES) {
-      const capDb = (yBloodCap - inv[medianFromHist(blood, b * 256, bloodN[b]!)]!) * dr;
-      deltaDb = Math.min(deltaDb, capDb);
+      const bloodMed = medianFromHist(blood, b * 256, bloodN[b]!);
+      const dbRelBloodObs = (invObs[bloodMed]! - 0.5) * obsDr;
+      // If blood is clipped at black under a narrower DR whose floor lies above target's blood cap, true blood dB is
+      // unknown (≤ dbRelBloodObs); skip capDb so a dark floor-clipped cavity does not falsely pull gain down.
+      if (!(bloodMed === 0 && dbRelBloodTgt < dbRelBloodObs)) {
+        const capDb = dbRelBloodTgt - dbRelBloodObs;
+        deltaDb = Math.min(deltaDb, capDb);
+      }
     }
-    votes.sum[b]! += (settings.gainDb + (settings.tgcDb[b] ?? 0) + deltaDb) * count;
+    votes.sum[b]! += (acquired.gainDb + (acquired.tgcDb[b] ?? 0) + deltaDb) * count;
     votes.weight[b]! += count;
   }
 }
@@ -263,15 +276,16 @@ export function computeAutoOpt(
   skip?: Uint8Array,
 ): AutoOptResult {
   const votes = newVotes();
-  voteFrame(display, tissue, BY_TISSUE, spec, current, votes, skip);
+  voteFrame(display, tissue, BY_TISSUE, spec, current, current, votes, skip);
   return settle(votes, current);
 }
 
 /**
  * Auto-Opt from the frames of the last beat in the cine (newest first through `select(0)`, `select(-1)`…) acquired
- * without a break from the newest frame's geometry, probe position and echo settings, each read against the gain, TGC,
- * dynamic range and grey map it was acquired with. Null when the cine is empty. `skip` marks the newest frame's samples
- * in shadow (1): the ribs and the lung do not move with the heart, so every frame of the beat leaves them unread.
+ * without a break from the newest frame's geometry, probe position and echo settings, each inverted through its own
+ * acquired gain, TGC, dynamic range and grey map and solved for `current`'s dynamic range and grey map. Null when the
+ * cine is empty. `skip` marks the newest frame's samples in shadow (1): the ribs and the lung do not move with the
+ * heart, so every frame of the beat leaves them unread.
  */
 export function computeAutoOptOverBeat(
   cine: { readonly length: number; select(offset: number): AutoOptCineFrame | undefined },
@@ -288,7 +302,7 @@ export function computeAutoOptOverBeat(
     if (f.spec.lines !== spec.lines || f.spec.samples !== spec.samples || f.spec.depthCm !== spec.depthCm) break;
     if (!sameEcho(f.acquisition.settings, newest.acquisition.settings)) break;
     if (!sameCineProbePosition(f.acquisition.probe, newest.acquisition.probe)) break;
-    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, votes, skip);
+    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, current, votes, skip);
   }
   return settle(votes, current);
 }

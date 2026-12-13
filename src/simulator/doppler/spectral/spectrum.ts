@@ -92,6 +92,9 @@ export const SPECTRAL_SCALE_RANGE: Readonly<
   tdi: { min: 0.1, max: 0.4 },
 };
 
+/** Maximum velocity scale (± Nyquist, m/s) offered when PW High-PRF (HPRF) is enabled. */
+export const PW_HPRF_MAX_SCALE_MPS = 3.2;
+
 /** The complete spectral settings a mode opens with. */
 export function spectralDefaultsFor(m: SpectralModality): SpectralSettings {
   return { ...DEFAULT_SPECTRAL, ...SPECTRAL_MODE_DEFAULTS[m] };

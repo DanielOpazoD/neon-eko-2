@@ -5,6 +5,7 @@ import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { ImagingModality } from '@/simulator/renderer/types';
+import { stripColumnPhase } from './measurementGeometry';
 import { measurementGeometryOn } from './measurementPlacement';
 import {
   colorPisaAliasingVelocityMps,
@@ -218,16 +219,29 @@ export function recomputeEditedMeasurement(
     };
   }
 
-  // 3. M-mode linear excursion (TAPSE / M-mode depth excursion)
+  // 3. M-mode linear caliper (vertical, phase-graded) or multi-column excursion (TAPSE / MAPSE)
   if (ms.captureStrip && ms.kind === 'linear' && pts.length === 2 && hud.strip.kind === 'm-mode') {
+    const vertical = spec ? spec.tool === 'caliper' : ms.label === 'Distancia (modo M)';
+    if (vertical) pts[1 - vertexIndex]!.x = clamped.x;
     const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
     const cm = computeMModeExcursionCm(a, b, hud.strip);
+    const technique =
+      vertical && spec
+        ? evaluateCapture(
+            spec,
+            hud,
+            acquiredMode,
+            opts.phaseMarks ?? hud.acquisition?.phaseMarks ?? null,
+            { phase: stripColumnPhase(hud, clamped.x) ?? undefined, userAssisted: ms.userAssisted },
+          )
+        : undefined;
     return {
       vertexIndex,
       patch: {
         geometry: [a, b],
         captureStrip: { ...hud.strip },
         value: cm,
+        ...(technique !== undefined ? { technique } : {}),
       },
     };
   }

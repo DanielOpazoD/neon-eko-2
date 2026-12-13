@@ -9,6 +9,7 @@ import { Structure } from '@/simulator/anatomy/tissue';
 import { loadCaseById } from '@/cases';
 import { rvspFromTr } from '@/clinical/formulas';
 import { measuredRightAtrialPressure } from '@/education/report';
+import { gateOnTarget } from '@/education/technique';
 import type { TrWindow, TrWindowSeries } from '@/simulator/measurements/types';
 import { frameBus } from '@/app/frameBus';
 import { formatAtrialSize } from '../format';
@@ -58,11 +59,16 @@ function pendingPlaxDimensions({ calipers, aorticRootClipped, lvotLimit, lvotSwe
   return note + rootHint + (lvotLimit ? ' ' + LVOT_HINT[lvotLimit] : comparison);
 }
 
-function examChamberWarning(reason: AutoChamberFailureReason, message: string): string {
+export function examChamberWarning(reason: AutoChamberFailureReason, message: string): string {
   const state = useSimStore.getState();
-  const depth = useHudStore.getState().hud?.acquisition?.settings.depthCm;
+  const acquired = useHudStore.getState().hud?.acquisition?.settings;
+  const depth = acquired?.depthCm;
   if (reason === 'insufficient-depth' && state.frozen && depth !== undefined && state.settings.depthCm > depth) {
     return `El cine congelado se adquirió a ${depth} cm. Reanuda la imagen para adquirir un latido a ${state.settings.depthCm} cm y repite la medición.`;
+  }
+  const acquiredSector = acquired?.sectorDeg;
+  if (reason === 'sector-clipped' && state.frozen && acquiredSector !== undefined && state.settings.sectorDeg > acquiredSector) {
+    return `El cine congelado se adquirió con un sector de ${acquiredSector}°. Reanuda la imagen para adquirir un latido a ${state.settings.sectorDeg}° y repite la medición.`;
   }
   return message;
 }
@@ -95,7 +101,11 @@ export interface AutoMeasureSpec {
   shortLabel: string;
   modalityBadge: '2D' | 'PW' | 'CW' | 'TDI' | 'M';
   targetViewId: string;
+  /** All canonical views accepted when measuring a learner's frozen acquisition in place (defaults to `[targetViewId]`). */
+  acceptedViews?: readonly string[];
   targetModality: ImagingModality;
+  /** All modalities accepted when measuring a learner's frozen acquisition in place (defaults to `[targetModality]`). */
+  acceptedModalities?: readonly ImagingModality[];
   posture: 'left-lateral' | 'subcostal-supine';
   tip: string;
 }
@@ -157,6 +167,7 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     shortLabel: 'VTI TSVI',
     modalityBadge: 'PW',
     targetViewId: 'a5c',
+    acceptedViews: ['a5c', 'a3c'],
     targetModality: 'pw',
     posture: 'left-lateral',
     tip: 'Busca flujo sistólico laminar en A5C o A3C, coloca la muestra PW de 3 mm bajo la válvula aórtica y traza un latido.',
@@ -167,13 +178,14 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     shortLabel: 'VTI VAo',
     modalityBadge: 'CW',
     targetViewId: 'a5c',
+    acceptedViews: ['a5c', 'a3c'],
     targetModality: 'cw',
     posture: 'left-lateral',
     tip: 'Cambia a A5C, alinea Doppler continuo (CW) sobre la válvula aórtica, adquiere 1 latido y mide VTI, Vmáx y ΔPm.',
   },
   'mitral-mean-gradient': {
     id: 'mitral-mean-gradient', label: 'Gradiente medio / PHT mitral', shortLabel: 'Gradiente / PHT mitral',
-    modalityBadge: 'CW', targetViewId: 'a4c', targetModality: 'cw', posture: 'left-lateral',
+    modalityBadge: 'CW', targetViewId: 'a4c', acceptedViews: ['a4c', 'a3c'], targetModality: 'cw', posture: 'left-lateral',
     tip: 'Localiza en color el llenado mitral en A4C o A3C y traza en CW la diástole completa. En estenosis añade E y PHT.',
   },
   'mitral-ea': {
@@ -208,7 +220,7 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
   },
   'ra-area': {
     id: 'ra-area', label: 'Área AD', shortLabel: 'Área AD',
-    modalityBadge: '2D', targetViewId: 'rv-focused', targetModality: '2d', posture: 'left-lateral',
+    modalityBadge: '2D', targetViewId: 'rv-focused', acceptedViews: ['rv-focused', 'a4c'], targetModality: '2d', posture: 'left-lateral',
     tip: 'Enfoca la aurícula derecha y mide su área justo antes de la apertura tricuspídea.',
   },
   'rv-2d': {
@@ -217,6 +229,7 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     shortLabel: 'VD 2D + basal',
     modalityBadge: '2D',
     targetViewId: 'rv-focused',
+    acceptedViews: ['rv-focused', 'a4c'],
     targetModality: '2d',
     posture: 'left-lateral',
     tip: 'Cambia a apical enfocada en VD 2D y mide FEVD, cambio de área fraccional (CAF) y diámetro basal del VD.',
@@ -227,7 +240,9 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     shortLabel: 'TAPSE',
     modalityBadge: 'M',
     targetViewId: 'rv-focused',
+    acceptedViews: ['rv-focused', 'a4c'],
     targetModality: 'm-mode',
+    acceptedModalities: ['m-mode', 'cmm'],
     posture: 'left-lateral',
     tip: 'Cambia a apical enfocada en VD, alinea Modo M en el anillo tricuspídeo lateral, adquiere 1 latido y mide TAPSE.',
   },
@@ -237,6 +252,7 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     shortLabel: 'S′ VD',
     modalityBadge: 'TDI',
     targetViewId: 'rv-focused',
+    acceptedViews: ['rv-focused', 'a4c'],
     targetModality: 'tdi',
     posture: 'left-lateral',
     tip: 'Cambia a apical enfocada en VD, coloca el gate TDI en el anillo tricuspídeo lateral, adquiere 1 latido y mide S′ VD.',
@@ -297,48 +313,97 @@ const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
   'tdi-lateral',
 ]);
 
-const LA_FOCUSED_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set(['la-a4c', 'la-a2c']);
+export type OneClickAimFocus = 'default' | 'la' | 'ra';
+export interface OneClickAim {
+  pose: ProbeControl;
+  focus: OneClickAimFocus;
+}
+
+function aimFocusForAction(actionId: AutoMeasureActionId): OneClickAimFocus {
+  if (actionId === 'la-a4c' || actionId === 'la-a2c') return 'la';
+  if (actionId === 'ra-area') return 'ra';
+  return 'default';
+}
 
 /**
- * The pose the last one-click acquisition moved the probe to, and whether it was the LA-focused plane of the one-click
- * LA volume or the view's preset. An image acquired there is the app's, not the learner's: after «FEVI A4C» the LA was
- * traced on the frozen LV preset (HOCM biplane LAVI 33.1 for 36.8 mL/m², under the 34 cut-off), and after «AI A4C» the
- * LV on the frozen LA-focused plane (normal EDV 110 for 120 mL), depending on the order of the clicks.
+ * The pose the last one-click acquisition moved the probe to, and which chamber focus it aimed for (`'default'` view
+ * preset, `'la'`-focused, or `'ra'`-focused). An image acquired there is the app's, not the learner's: after «FEVI A4C»
+ * the LA was traced on the frozen LV preset (HOCM biplane LAVI 33.1 for 36.8 mL/m², under the 34 cut-off), after
+ * «AI A4C» the LV on the frozen LA-focused plane (normal EDV 110 for 120 mL), and after «VD 2D + basal» the RA on the
+ * RV-focused preset (-24 % area foreshortening on severe MS).
  */
-let oneClickAim: { pose: ProbeControl; laFocused: boolean } | null = null;
+let oneClickAim: OneClickAim | null = null;
 
-/** Whether `pose` is where a one-click acquisition for the other kind of plane left the probe. */
+/** Whether `pose` is where a one-click acquisition for another chamber focus left the probe. */
 function aimedForOtherPlane(actionId: AutoMeasureActionId, pose: ProbeControl | undefined): boolean {
   return (
     oneClickAim !== null &&
     pose !== undefined &&
-    oneClickAim.laFocused !== LA_FOCUSED_ACTIONS.has(actionId) &&
+    oneClickAim.focus !== aimFocusForAction(actionId) &&
     sameCineProbePosition(pose, oneClickAim.pose, true)
   );
 }
 
-/** Test hook: forget the last one-click aim. */
-export function resetOneClickAim(aim: { pose: ProbeControl; laFocused: boolean } | null = null): void {
+/** Test hook: forget or set the last one-click aim. */
+export function resetOneClickAim(aim: OneClickAim | null = null): void {
   oneClickAim = aim;
 }
 
+/** Protocol specs used to confirm gate/cursor placement before reusing a secondary-view or CMM strip. */
+const STRIP_TARGET_SPEC_ID: Partial<Record<AutoMeasureActionId, string>> = {
+  'lvot-vti': 'lvot-vti',
+  'av-vti': 'av-vti',
+  'mitral-mean-gradient': 'mitral-vti',
+  tapse: 'tapse',
+  'rv-s-prime': 'rv-s-prime',
+};
+
 /**
- * Whether the learner's frozen image already is what an automatic measurement acquires (its modality and view): it is
- * then measured as acquired, as AutoDoppler or Auto EF do on a scanner, instead of re-acquired at the preset. An image a
- * one-click acquisition aimed for the other plane (the LV preset for the LA, the LA-focused plane for the LV) is not.
+ * Whether the learner's frozen image already is what an automatic measurement acquires (its modality and view, including
+ * guarded secondary canonical views or compatible strip modalities): it is then measured as acquired, as AutoDoppler or
+ * Auto EF do on a scanner, instead of re-acquired at the preset. An image a one-click acquisition aimed for another
+ * chamber focus (the LV preset for the LA/RA, the LA-focused plane for the LV, the RA-focused plane for the RV) is not.
  */
 export function measuresAcquiredImage(
   spec: AutoMeasureSpec,
-  hud: Pick<SimOutput, 'acquisition' | 'view'> | null,
+  hud: Pick<SimOutput, 'acquisition' | 'view' | 'gate'> | null,
   frozen: boolean,
 ): boolean {
-  return (
-    frozen &&
-    !ACQUIRING_ACTIONS.has(spec.id) &&
-    hud?.acquisition?.modality === spec.targetModality &&
-    hud.view?.bestViewId === spec.targetViewId &&
-    !aimedForOtherPlane(spec.id, hud.acquisition.probe)
-  );
+  if (!frozen || ACQUIRING_ACTIONS.has(spec.id) || !hud?.acquisition || !hud.view) return false;
+  const modality = hud.acquisition.modality;
+  const viewId = hud.view.bestViewId;
+  const modalities = spec.acceptedModalities ?? [spec.targetModality];
+  const views = spec.acceptedViews ?? [spec.targetViewId];
+  if (!viewId || !modalities.includes(modality) || !views.includes(viewId)) return false;
+  if (aimedForOtherPlane(spec.id, hud.acquisition.probe)) return false;
+
+  const isSecondary = viewId !== spec.targetViewId || modality !== spec.targetModality;
+  if (!isSecondary) return true;
+
+  if ((spec.id === 'rv-2d' || spec.id === 'ra-area') && viewId === 'a4c') {
+    return hud.acquisition.settings?.sectorDeg !== undefined && hud.acquisition.settings.sectorDeg >= 100;
+  }
+
+  const targetSpecId = STRIP_TARGET_SPEC_ID[spec.id];
+  if (targetSpecId) {
+    const protocolSpec = specFor(targetSpecId);
+    if (!protocolSpec || !hud.gate) return false;
+    const gate =
+      spec.id === 'lvot-vti' && modality === 'pw' && hud.gate.pwEjection
+        ? {
+            ...hud.gate,
+            structure: hud.gate.pwEjection.structure,
+            peakFlowStructure: hud.gate.pwEjection.structure,
+          }
+        : hud.gate;
+    if (gateOnTarget(protocolSpec, gate, modality) !== true) return false;
+    // On A3C CW (e.g. HOCM-SAM), an aortic ray can graze the anterior mitral leaflet; never treat an aortic ray as mitral.
+    if (spec.id === 'mitral-mean-gradient' && modality === 'cw') {
+      const avSpec = specFor('av-vti');
+      if (avSpec && gateOnTarget(avSpec, hud.gate, modality) === true) return false;
+    }
+  }
+  return true;
 }
 
 export interface OrchestratorProgress {
@@ -788,9 +853,11 @@ async function ensureViewReady(
     st0.patient.position === posture && st0.patient.respiration === respiration;
   const sufficientOutflowAlignment = (view: NonNullable<typeof hud0>['view']) =>
     targetViewId !== 'a5c' || (view?.planeAngleDeg ?? Infinity) <= 3;
-  // the LA-focused plane the one-click LA volume left is not the view for the LV, whose Simpson read 110/38 mL there
-  // for 120/45 (the LA volume re-aims from any plane of its view by itself)
-  const otherPlane = opts.actionId !== undefined && !LA_FOCUSED_ACTIONS.has(opts.actionId) &&
+  // an LA- or RA-focused plane left by one-click atrial measurement is not the view preset for the ventricles
+  // (atrial actions re-aim from any plane of their view by themselves)
+  const otherPlane =
+    opts.actionId !== undefined &&
+    aimFocusForAction(opts.actionId) === 'default' &&
     aimedForOtherPlane(opts.actionId, st0.probe);
   const viewMatches =
     hud0 !== null &&
@@ -911,7 +978,7 @@ async function ensureViewReady(
       return settledFrames >= 2 && (targetViewId !== 'a5c' || recognized(h));
     }, animation.durationMs + 2800, token, catchingUp);
     if (!arrived || isCancelled(token)) return false;
-    oneClickAim = { pose: { ...useSimStore.getState().probe }, laFocused: false };
+    oneClickAim = { pose: { ...useSimStore.getState().probe }, focus: 'default' };
   }
 
   // Wait for 2D cine frames to settle at the new probe pose
@@ -1967,7 +2034,7 @@ export async function runGuidedAutoMeasure(
         const aim = await frameBus.request({ kind: 'canonicalControl', viewId: spec.targetViewId, focus: 'la' });
         if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         const focused = aim?.kind === 'canonicalControl' ? clampProbe(aim.control) : null;
-        if (focused) oneClickAim = { pose: focused, laFocused: true };
+        if (focused) oneClickAim = { pose: focused, focus: 'la' };
         if (focused && !sameCineProbePosition(useSimStore.getState().probe, focused, true)) {
           placeAppProbe(focused, [spec.targetViewId]);
           emit('Adquiriendo un latido enfocado en la AI…');
@@ -1984,7 +2051,9 @@ export async function runGuidedAutoMeasure(
       if (actionId === 'ra-area') {
         const aim = await frameBus.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' });
         if (aim?.kind !== 'canonicalControl' || !current()) return { ok: false, message: 'No se pudo enfocar la AD.' };
-        placeAppProbe(clampProbe(aim.control), ['rv-focused']);
+        const focused = clampProbe(aim.control);
+        oneClickAim = { pose: focused, focus: 'ra' };
+        placeAppProbe(focused, ['rv-focused']);
         emit('Adquiriendo un latido enfocado en la AD…');
         if (!(await acquireFramedBeat(token)) || !current()) return { ok: false, message: 'Adquiere otro latido con la sonda estable.' };
         const res = await measureFramedChamber(() => deps.runAutoRaArea(current), token, emit);
