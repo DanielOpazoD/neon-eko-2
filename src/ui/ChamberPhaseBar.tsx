@@ -181,6 +181,18 @@ export function activeFrozenPhaseGroup(
   // 1. LV Simpson & RV 2D
   const chamberPair = activeChamberPhasePair(measurements, hud, showViewFeedback);
   if (chamberPair) {
+    const rvBasalIds =
+      chamberPair.chamber === 'rv'
+        ? measurements
+            .filter(
+              (m) =>
+                m.measurementId === 'rv-basal' &&
+                m.frameId === chamberPair.ed.frameId &&
+                isMeasurementInCurrentCine(m, hud),
+            )
+            .map((m) => m.id)
+        : [];
+    const edMeasurementIds = [chamberPair.ed.id, ...rvBasalIds];
     groups.push({
       kind: chamberPair.chamber,
       title: chamberPair.viewLabel ?? (chamberPair.chamber === 'lv' ? 'Simpson VI' : 'VD 2D'),
@@ -193,7 +205,7 @@ export function activeFrozenPhaseGroup(
           jumpTarget: 'ed',
           tip: 'Mostrar contorno y medida telediastólica (TD)',
           active: chamberPair.activePhase === 'ed',
-          measurementIds: [chamberPair.ed.id],
+          measurementIds: edMeasurementIds,
         },
         {
           key: 'es',
@@ -207,7 +219,7 @@ export function activeFrozenPhaseGroup(
         },
       ],
       kpiLabel: chamberPair.kpiLabel,
-      allMeasurementIds: [chamberPair.ed.id, chamberPair.es.id],
+      allMeasurementIds: [...edMeasurementIds, chamberPair.es.id],
       latestCreatedAt:
         chamberPair.es.createdAt > chamberPair.ed.createdAt
           ? chamberPair.es.createdAt

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { autoOptimizeSpectralScale } from './spectralAutoOpt';
@@ -83,9 +83,11 @@ export function DopplerTab() {
       color: st.color,
       colorBoxCustom: st.colorBoxCustom,
       cursorThetaRad: st.cursorThetaRad,
+      frozen: st.frozen,
       gateDepthCm: st.gateDepthCm,
       modality: st.modality,
       resetColorBox: st.resetColorBox,
+      sessionEpoch: st.sessionEpoch,
       setColor: st.setColor,
       setCursor: st.setCursor,
       setModality: st.setModality,
@@ -97,6 +99,9 @@ export function DopplerTab() {
     })),
   );
   const [autoScaleNote, setAutoScaleNote] = useState<string | null>(null);
+  useEffect(() => {
+    setAutoScaleNote(null);
+  }, [s.modality, s.sessionEpoch, s.frozen]);
   const tip = useTip();
   const mod = s.modality;
   const limits = acquisitionLimits(s);
@@ -107,9 +112,18 @@ export function DopplerTab() {
     s.spectral.scaleMps >= limits.spectral.maxScaleMps - 0.015;
 
   const autoOptimizeSpectral = async () => {
+    const before = useSimStore.getState();
+    if (before.frozen || examClosed(before)) return;
     setAutoScaleNote(null);
     const applied = await autoOptimizeSpectralScale();
-    if (!applied) {
+    const after = useSimStore.getState();
+    if (
+      !applied &&
+      !after.frozen &&
+      !examClosed(after) &&
+      after.modality === before.modality &&
+      after.sessionEpoch === before.sessionEpoch
+    ) {
       setAutoScaleNote('Adquiere al menos un latido con flujo para auto-optimizar.');
     }
   };
@@ -303,9 +317,13 @@ export function DopplerTab() {
           <button
             type="button"
             className="ghost"
-            disabled={s.closed}
+            disabled={s.frozen || s.closed}
             onClick={() => void autoOptimizeSpectral()}
-            data-tip="Ajusta automáticamente la escala, la línea base y la ganancia al espectro visible"
+            data-tip={
+              s.frozen && !s.closed
+                ? 'Reanuda la imagen (Espacio) para auto-optimizar la escala Doppler'
+                : 'Ajusta automáticamente la escala, la línea base y la ganancia al espectro visible'
+            }
           >
             Auto-optimizar escala
           </button>

@@ -1,3 +1,4 @@
+import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { TINT_MAP_OPTIONS } from '@/simulator/renderer/postprocess/tintMap';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
@@ -12,6 +13,7 @@ export function ImageTab() {
   const s = useSimStore(
     useShallow((st) => ({
       autoOptimize: st.autoOptimize,
+      closed: examClosed(st),
       resetTgc: st.resetTgc,
       setSettings: st.setSettings,
       setTgc: st.setTgc,
@@ -50,6 +52,7 @@ export function ImageTab() {
             type="button"
             className={activePreset === preset.id ? 'active' : ''}
             aria-pressed={activePreset === preset.id}
+            disabled={s.closed}
             data-tip={tip(preset.description)}
             onClick={() => s.setSettings(preset.patch)}
           >
@@ -106,7 +109,7 @@ export function ImageTab() {
         <button
           type="button"
           className="tgc-btn"
-          disabled={isDefaultImage}
+          disabled={s.closed || isDefaultImage}
           onClick={() =>
             s.setSettings({
               ...DEFAULT_ACQUISITION,
@@ -120,6 +123,7 @@ export function ImageTab() {
         <button
           type="button"
           className="tgc-btn tgc-btn-primary"
+          disabled={s.closed}
           onClick={() => s.autoOptimize()}
           data-tip={tip('Ajusta ganancia y TGC; cavidades oscuras.')}
         >
@@ -134,6 +138,7 @@ export function ImageTab() {
           <button
             type="button"
             className="tgc-btn"
+            disabled={s.closed}
             onClick={() => s.resetTgc()}
             data-tip={tip('Restablece todas las bandas TGC a 0 dB.')}
           >
