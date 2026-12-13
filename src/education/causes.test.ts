@@ -597,12 +597,18 @@ describe('Diffuse loss between the ribs and the console setting behind the greys
     // a bright cavity is still the gain's
     const bright = explainAnalysis(dimmed({ diffuseShadow: true, overgain: true, darkMyocardium: false }), settings(), '2d', held);
     assert.deepEqual(bright.map((c) => c.code), ['shadowing', 'over-gain']);
-    // supine, breathing in, or with no patient known: the posture and the lung come first, as before
-    for (const patient of [
-      { ...held, position: 'supine' as const },
-      { ...held, respiration: 'inspiration' as const },
-      undefined,
-    ]) {
+    // in DLI the breath does not change it: free breathing and inspiration read as diffuse too
+    for (const respiration of ['inspiration', 'free-breathing'] as const) {
+      const causes = explainAnalysis(dimmed({ diffuseShadow: true }), settings(), '2d', { ...held, respiration });
+      assert.deepEqual(causes.map((c) => c.code), ['shadowing'], respiration);
+      assert.equal(causes[0]!.remedy, PENETRATION);
+    }
+    // a real obstacle in inspiration keeps the rib wording and asks for expiration
+    const ribIn = explainAnalysis(dimmed(), settings(), '2d', { ...held, respiration: 'inspiration' });
+    assert.match(ribIn[0]!.cause, /costilla/);
+    assert.match(ribIn[0]!.remedy, /pide espiración/);
+    // supine, or with no patient known: the posture comes first, as before
+    for (const patient of [{ ...held, position: 'supine' as const }, undefined]) {
       const causes = explainAnalysis(dimmed({ diffuseShadow: true }), settings(), '2d', patient);
       assert.deepEqual(causes.map((c) => c.code), ['shadowing', 'under-gain']);
       assert.match(causes[0]!.cause, /costilla/);
@@ -632,6 +638,12 @@ describe('Diffuse loss between the ribs and the console setting behind the greys
       gainHint(true, false, null, '2d', fundamental),
       'Sin armónicos, el clutter aclara la cavidad: activa THI.',
     );
+    // THI off at +3 dB: THI alone clears it; above, THI on still leaves too much gain, so one line names both
+    assert.equal(gainHint(true, false, null, '2d', settings({ harmonics: false, gainDb: 3 })), 'Sin armónicos, el clutter aclara la cavidad: activa THI.');
+    const loud = settings({ harmonics: false, gainDb: 9 });
+    assert.equal(gainHint(true, false, null, '2d', loud), 'Sin armónicos, el clutter aclara la cavidad: activa THI y baja la ganancia.');
+    assert.equal(explainAnalysis(over, loud)[0]!.remedy, 'Activa THI y baja la ganancia.');
+    assert.equal(explainAnalysis(over, settings({ harmonics: false, gainDb: 3 }))[0]!.remedy, 'Activa THI.');
     for (const frequencyMHz of [3.5, 5]) {
       const s = settings({ frequencyMHz });
       const [att] = explainAnalysis(dark, s);

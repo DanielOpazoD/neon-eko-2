@@ -643,7 +643,8 @@ describe('RV-focused preset reference', () => {
 describe('Parasternal/apical shadow hint: the remedy the patient lacks', () => {
   it('names DLI in supine, and expiration only while the patient breathes in', () => {
     // the A4C preset of the normal case, solved in DLI-expiration and held: supine it reads 75 % shadow, DLI-expiration
-    // half a space down 43 %, DLI-inspiration half a space up 43 % (the hint fires above 35 %)
+    // half a space down 43 %, DLI-inspiration three half-spaces up 100 % behind a rib (the hint fires above 35 %). Half a space up in
+    // inspiration the shadow has no obstacle in front: the depth's, named with «Penetración» (`diffuseShadow`)
     const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
     const [lo, hi] = getViewTarget('a4c').recommendedDepthRangeCm;
     const settings = { ...input.settings, depthCm: Math.round((lo + hi) / 2) };
@@ -671,7 +672,7 @@ describe('Parasternal/apical shadow hint: the remedy the patient lacks', () => {
       const expiration = shadowHintAt('left-lateral', 'expiration', -half);
       assert.match(expiration, /espacio intercostal/);
       assert.doesNotMatch(expiration, /espiración|DLI/);
-      assert.match(shadowHintAt('left-lateral', 'inspiration', half), /pide espiración/);
+      assert.match(shadowHintAt('left-lateral', 'inspiration', 1.5 * half), /pide espiración/);
     } finally {
       core.dispose();
     }

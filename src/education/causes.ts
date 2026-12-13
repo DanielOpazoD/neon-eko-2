@@ -89,6 +89,7 @@ export function explainAnalysis(
     } else if (!(v.poorContact && !over) && !(penetrationCause && !over)) {
       // the console setting behind the greys, as viewQuality's `gainHint` names it: THI off, a frequency above the default
       const clutter = over && !settings.harmonics;
+      const clutterAndGain = clutter && settings.gainDb > THI_CLEARS_GAIN_DB;
       const attenuated = !over && settings.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz;
       out.push({
         code: over ? 'over-gain' : 'under-gain',
@@ -103,7 +104,9 @@ export function explainAnalysis(
           ? 'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.'
           : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
         remedy: clutter
-          ? 'Activa THI.'
+          ? clutterAndGain
+            ? 'Activa THI y baja la ganancia.'
+            : 'Activa THI.'
           : over
             ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
             : attenuated
@@ -133,6 +136,8 @@ export function explainAnalysis(
 /** The «Penetración» preset's transmit frequency: at or below it the advice to lower the frequency is spent. */
 const PENETRATION_MHZ = 1.75;
 const PENETRATION_REMEDY = 'Usa Penetración (frecuencia más baja).';
+/** viewQuality's: above this gain (dB) THI alone does not clear a bright cavity (HFrEF A4C with THI on: 0.96 at +3 dB). */
+const THI_CLEARS_GAIN_DB = 3;
 
 /** viewQuality's `frequencyText`, copied because this module may import only its types (see above). */
 function frequencyText(mhz: number): string {
@@ -150,7 +155,8 @@ function frequencyText(mhz: number): string {
  * asked for only while the patient breathes in. Without the patient both moves are named, as they were.
  * A `diffuse` shadow between the ribs (`ViewAnalysis.diffuseShadow`) has no obstacle in its path: the depth and the
  * myocardium absorb the beam, as subcostally (HOCM A4C at the defaults: 27 % in shadow, 14 % at 1.75 MHz THI). Only in
- * DLI and expiration: supine or breathing in, the posture and the lung come first, as in viewQuality's shadow hint.
+ * DLI, as in viewQuality's shadow hint: supine, the posture comes first. The breath does not change it (HOCM A4C 25, 26
+ * and 27 % in expiration, free breathing and inspiration, all diffuse). Without the patient the old wording stays.
  */
 function shadowCause(
   window: ViewAnalysis['window'],
@@ -189,7 +195,7 @@ function shadowCause(
       remedy: 'Gira al paciente a DLI o muévete al espacio intercostal vecino; no subas la ganancia.',
     };
   const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
-  if (diffuse && !breathing)
+  if (diffuse && patient)
     return penetrating
       ? null
       : {

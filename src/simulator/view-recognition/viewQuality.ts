@@ -111,6 +111,9 @@ export function powerDbText(db: number): string {
   return `${v === 0 ? '0' : `−${String(v).replace('.', ',')}`} dB`;
 }
 
+/** Above this gain (dB) THI alone does not clear a bright cavity: HFrEF A4C with THI on passes the check at +3 dB (0.96). */
+const THI_CLEARS_GAIN_DB = 3;
+
 /** A transmit frequency as the tutor's prose writes it («3,5 MHz»). */
 export function frequencyText(mhz: number): string {
   return `${String(Math.round(mhz * 100) / 100).replace('.', ',')} MHz`;
@@ -133,7 +136,7 @@ export function gainHint(
   darkMyocardium: boolean,
   reducedPowerDb: number | null | undefined,
   modality?: ImagingModality,
-  acquisition?: Pick<AcquisitionSettings, 'harmonics' | 'frequencyMHz'>,
+  acquisition?: Pick<AcquisitionSettings, 'harmonics' | 'frequencyMHz' | 'gainDb'>,
 ): string {
   const power = darkMyocardium ? reducedPowerDb : null;
   if (power !== null && power !== undefined) {
@@ -144,7 +147,7 @@ export function gainHint(
   }
   if (overgain)
     return acquisition && !acquisition.harmonics
-      ? 'Sin armónicos, el clutter aclara la cavidad: activa THI.'
+      ? `Sin armónicos, el clutter aclara la cavidad: activa THI${acquisition.gainDb > THI_CLEARS_GAIN_DB ? ' y baja la ganancia' : ''}.`
       : 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
   return acquisition && acquisition.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz
     ? `Miocardio oscuro: a ${frequencyText(acquisition.frequencyMHz)} el haz se atenúa más. Usa Penetración (frecuencia más baja).`
@@ -865,9 +868,9 @@ const DIFFUSE_SHADOW_HINT =
  * gave 26 (the patient already in it) and the next space 16; in supine inspiration DLI gave 72, expiration 37. The hint
  * asked for expiration in every one of them and never named DLI; it no longer asks for it once the patient is in it.
  * A `diffuse` shadow there has no rib or lung in its path: the depth and the myocardium absorb the beam, as subcostally.
- * It is named so only once the patient is in DLI and expiration: supine or breathing in, the shadow follows the posture
- * and the lung (the normal A4C supine reads 37 % in shadow with 4 % of it behind a labelled obstacle), and those remedies
- * come first.
+ * It is named so only in DLI: supine, the shadow follows the posture (the normal A4C supine reads 37 % in shadow with 4 %
+ * of it behind a labelled obstacle, 12 % once in DLI) and DLI comes first. The breath does not change it (HOCM A4C 25, 26
+ * and 27 % in expiration, free breathing and inspiration, all diffuse). Without the patient the old wording stays.
  */
 function shadowHint(
   window: WindowId | 'none',
@@ -887,7 +890,7 @@ function shadowHint(
     // once turned to DLI, so the intercostal move stays next to it
     return 'Gran parte del corazón está en sombra: gira al paciente a DLI o desplaza la sonda al espacio intercostal.';
   const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
-  if (diffuse && !breathing) return penetrating ? null : DIFFUSE_SHADOW_HINT;
+  if (diffuse && patient) return penetrating ? null : DIFFUSE_SHADOW_HINT;
   return `Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal${breathing ? ' o pide espiración' : ''}.`;
 }
 
