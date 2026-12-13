@@ -938,6 +938,20 @@ describe('the verified CW envelopes and the beam angle', () => {
     assert.equal(mitral?.level, 'ok');
     assert.equal(mitral?.message, 'La línea CW recoge el núcleo del llenado mitral.');
   });
+  it('names the slide that aligns an aortic CW jet, on that warning only', () => {
+    const at = (id: string, flowAngleDeg: number) =>
+      evaluateTechnique(getMeasurementSpec(id)!, {
+        modality: 'cw', viewId: 'a3c', viewScore: 90, phase: 0.2, phaseMarks: null,
+        gate: { structure: 0, tissue: 0, lineStructures: [Structure.AorticValve], flowPresent: true, flowAngleDeg },
+      }).findings.find((f) => f.code === 'alignment');
+    const slide = 'Desliza la sonda lateral y hacia abajo.';
+    assert.equal(at('av-vmax', 24)?.level, 'warn');
+    assert.ok(at('av-vmax', 24)?.message.endsWith('(cos θ). ' + slide));
+    assert.ok(at('ar-vmax', 26)?.message.endsWith(slide));
+    assert.ok(!at('av-vmax', 15)?.message.includes(slide));
+    assert.equal(at('mr-vmax', 24)?.level, 'warn');
+    assert.ok(!at('mr-vmax', 24)!.message.includes(slide));
+  });
 });
 
 describe('pulmonary-vein S reversal in the report', () => {
