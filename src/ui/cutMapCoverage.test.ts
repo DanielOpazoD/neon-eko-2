@@ -5,6 +5,7 @@ import type { Rgb } from '@/simulator/anatomy/structurePalette';
 import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import {
   ACCENT_RGB,
+  AIR_SHADOW_LABEL,
   boneShadow,
   boneShadowAt,
   CUT_AIR_SHADOW,
@@ -169,6 +170,8 @@ test('the hover line says which bone shadows the structure', () => {
   assert.equal(cutMapHoverText('cavidad del VD', Structure.Sternum), 'cavidad del VD · sombra esternal');
   assert.equal(cutMapHoverText('cavidad del VD', 0), 'cavidad del VD');
   assert.equal(cutMapHoverText('', Structure.Rib), '');
+  // the grey behind air on the image is named as an artifact, and no bone is said to shadow it
+  assert.equal(cutMapHoverText(AIR_SHADOW_LABEL, 0), 'Aire · reverberación');
 });
 
 const luminanceAt = (px: Uint8ClampedArray, o: number) => relativeLuminance([px[o]!, px[o + 1]!, px[o + 2]!]);
@@ -207,6 +210,9 @@ test('the painter dims the samples behind bone, keeps their hue, and leaves the 
   painter.paint(plain, air, null);
   painter.paint(dim, air, null, all);
   assert.deepEqual(dim, plain, 'air shadow pixels identical');
+  // pointed at on the image, the haze behind air lights up on the map like any structure
+  painter.paint(dim, air, CUT_AIR_SHADOW);
+  assert.ok(luminanceAt(dim, o) > 2 * luminanceAt(plain, o), 'the hovered air shadow is lit');
 });
 
 test('the segment map dims the samples behind bone the same way', () => {

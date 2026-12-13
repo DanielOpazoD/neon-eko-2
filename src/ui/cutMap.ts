@@ -69,6 +69,8 @@ export const CUT_MAP_RGB: Partial<Record<Structure, Rgb>> = Object.fromEntries(
 );
 
 export const CUT_AIR_SHADOW = 255;
+/** The name of the samples behind air: on the image they are the lung's (or gastric gas') grey reverberation, not tissue. */
+export const AIR_SHADOW_LABEL = 'Aire · reverberación';
 /**
  * The samples hidden behind air: a flat dark neutral grey, darker than the unnamed tissue and without the blue cast it
  * had, which read as right-heart blood. The segment map paints them in the same colour.

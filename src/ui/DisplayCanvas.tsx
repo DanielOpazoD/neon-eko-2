@@ -21,7 +21,7 @@ import { ImageHud } from './ImageHud';
 import { ImageQuickBar } from './ImageQuickBar';
 import { SegmentImageToggle } from './SegmentImageToggle';
 import { sampleIndexAt, segmentCss, segmentIdOf, segmentNames } from './segmentMap';
-import { boneShadowAt, CUT_AIR_SHADOW, sectionStructureAt } from './cutMap';
+import { boneShadowAt, sectionStructureAt } from './cutMap';
 import { coverageText } from './segmentCoverage';
 import {
   finalizePendingMeasurement,
@@ -556,7 +556,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
           ? sampleIndexAt(p0, hud.sector, p.x, p.y)
           : -1;
       const s = k >= 0 ? sectionStructureAt(hud.structure, p0.samples, k) : 0;
-      if (s > 0 && s !== CUT_AIR_SHADOW) {
+      // the grey behind air too: the map lights that region and names it as reverberation
+      if (s > 0) {
         id = s;
         bone = boneShadowAt(hud.structure, p0.samples, k);
       }
