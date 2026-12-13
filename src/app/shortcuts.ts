@@ -124,9 +124,10 @@ const BUTTON_INPUTS = new Set(['button', 'submit', 'reset', 'image']);
  * End and Page Up/Down (and Enter on an input button), so the letters and Esc reach the scanner again after a knob is
  * dragged; the arrows, Home and End in a tab or another composite widget; Enter on a button, a link or a summary. With
  * focus on a tab ArrowRight moved the probe. Space is not decided here: it is the freeze on the scanner's screen, but
- * where text is typed and on the checkboxes Space alone toggles (`freezeKeyApplies`).
+ * where text is typed and on the checkboxes Space alone toggles (`freezeKeyApplies`). Alt+arrows are the probe's rock and
+ * tilt, never a tab's: they reach the scanner from a focused tab.
  */
-export function focusOwnsKey(target: EventTarget | null, key: string): boolean {
+export function focusOwnsKey(target: EventTarget | null, key: string, altKey = false): boolean {
   const t = target as HTMLElement | null;
   if (!t || typeof t.tagName !== 'string') return false;
   if (t.closest?.('dialog[open]')) return true;
@@ -138,10 +139,19 @@ export function focusOwnsKey(target: EventTarget | null, key: string): boolean {
   // a widget shown disabled handles no key: the rotation dial on a frozen image leaves ← → to the cine
   if (t.getAttribute('aria-disabled') === 'true') return false;
   const role = t.getAttribute('role');
+  if (altKey && (role === 'tab' || role === 'tablist')) return false;
   if (role && ARROW_ROLES.has(role) && ARROW_KEYS.has(key)) return true;
   const pressable =
     t.tagName === 'BUTTON' || t.tagName === 'A' || t.tagName === 'SUMMARY' || role === 'button';
   return pressable && key === 'Enter';
+}
+
+/**
+ * `onMouseDown` of a tab button: a click selects the tab without focusing it (as Safari does), so the arrows keep stepping
+ * the cine or the probe instead of cycling the tabs. Keyboard users still reach the tab with Tab and move with the arrows.
+ */
+export function keepFocusOffTab(e: { preventDefault(): void }): void {
+  e.preventDefault();
 }
 
 /** Input types that hold no typed text: Space on them is not a character (a slider, a checkbox, a button). */
@@ -244,7 +254,7 @@ export function useShortcuts(): void {
   useFreezeKey();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || focusOwnsKey(e.target, e.key)) return;
+      if (e.isComposing || focusOwnsKey(e.target, e.key, e.altKey)) return;
       const s = useSimStore.getState();
       if (!shortcutApplies(e, s.ui.screen)) return;
       if (s.frozen) {

@@ -103,6 +103,14 @@ describe('keyboard shortcuts', () => {
     assert.equal(focusOwnsKey(el('BUTTON'), 'c'), false);
   });
 
+  it('lets Alt+arrows (rock and tilt) through a focused tab', () => {
+    for (const role of ['tab', 'tablist'])
+      for (const k of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+        assert.equal(focusOwnsKey(el('BUTTON', { role }), k, true), false, `${role} yields Alt+${k}`);
+    assert.equal(focusOwnsKey(el('BUTTON', { role: 'tab' }), 'ArrowLeft', false), true, 'plain arrows still cycle the tabs');
+    assert.equal(focusOwnsKey(el('INPUT', { type: 'range' }), 'ArrowLeft', true), true, 'a slider keeps its arrows');
+  });
+
   it('gives the letters and Esc back to the scanner after a slider is dragged; text fields keep every key', () => {
     const range = el('INPUT', { type: 'range' });
     for (const k of ['k', 'p', 'c', '[', '-', '.', 'Escape', 'Enter'])
