@@ -968,7 +968,10 @@ function scaleV(v: Vec3, s: number): Vec3 {
 }
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
 
-/** Pose error used for hints: plane normal angle + lateral angle + target offset (radians/cm mix). */
+/**
+ * Pose error used for hints (radians/cm mix): plane normal angle (signed: a reversed marker is the farthest pose) +
+ * lateral angle + probe distance from the reference skin point.
+ */
 function poseError(
   view: ViewTarget,
   heart: HeartModel,
@@ -976,15 +979,15 @@ function poseError(
   c: ProbeControl,
   canon: BeamFrame,
 ): number {
-  const plane = canonicalPlane(view, heart, thorax);
   const beam = beamFrameFromPose(poseFromControl(thorax, c));
-  const e1 = Math.acos(Math.min(1, Math.abs(dot(canon.normal, beam.normal))));
+  // signed: a plane turned 180° (marker reversed) is the farthest pose, not the same one
+  const e1 = Math.acos(Math.min(1, Math.max(-1, dot(canon.normal, beam.normal))));
   const rightProj = normalize(
     sub(canon.lateral, scaleV(beam.normal, dot(canon.lateral, beam.normal))),
   );
   const e2 = Math.acos(Math.min(1, Math.max(-1, dot(rightProj, beam.lateral))));
-  const d = sub(viewCentre(plane.target, canon), beam.origin);
-  const off = Math.hypot(dot(d, beam.lateral), dot(d, beam.normal));
+  // where the probe sits, not where the beam points: a slide and a re-aim no longer cancel
+  const off = Math.hypot(beam.origin.x - canon.origin.x, beam.origin.y - canon.origin.y, beam.origin.z - canon.origin.z);
   return e1 * 1.2 + e2 * 0.8 + off * 0.25;
 }
 
@@ -1056,6 +1059,8 @@ export function poseHints(
   // gate adds took the median score from 74 to 88 (439 of 449 poses better, 2 worse). The presets stay silent: the A5C
   // one is tilted 4.25° and the A4C overview steered 6° in plane, 1.11 cm off, inside the other two gates.
   if (planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
+  // the plane is right and the image mirrored: the marker points the other way (only within ~25° of a half turn)
+  if (inPlaneDeg >= 135 && planeAngleDeg < 25) return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
   const base = poseError(view, heart, thorax, c, canon);
   // A slide up or down changes the intercostal space only between the ribs, and only there is the sternum to the
   // patient's right: below the xiphoid it is cranial and at the notch caudal («hacia el esternón» in 100 of 540 poses
@@ -1093,18 +1098,24 @@ export function poseHints(
     },
     {
       label: (d) =>
-        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${space}`,
+        // half a centimetre does not reach the next space
+        `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${
+          Math.abs(d) >= 1 ? space : ''
+        }`,
       apply: (d) => ({ ...c, v: c.v + d }),
       step: 1,
     },
   ];
   const results: { gain: number; text: string }[] = [];
-  for (const m of moves) {
-    for (const sgn of [1, -1]) {
-      const d = sgn * m.step;
-      const e = poseError(view, heart, thorax, m.apply(d), canon);
-      if (e < base - 0.01) results.push({ gain: base - e, text: m.label(d) });
+  for (const scale of [1, 0.5]) {
+    for (const m of moves) {
+      for (const sgn of [1, -1]) {
+        const d = sgn * m.step * scale;
+        const e = poseError(view, heart, thorax, m.apply(d), canon);
+        if (e < base - 0.01) results.push({ gain: base - e, text: m.label(d) });
+      }
     }
+    if (results.length) break;
   }
   results.sort((a, b) => b.gain - a.gain);
   for (const r of results.slice(0, 2)) hints.push(r.text + '.');

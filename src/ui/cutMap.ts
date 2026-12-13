@@ -69,6 +69,8 @@ export const CUT_MAP_RGB: Partial<Record<Structure, Rgb>> = Object.fromEntries(
 );
 
 export const CUT_AIR_SHADOW = 255;
+/** The name of the samples behind air: on the image they are the lung's (or gastric gas') grey reverberation, not tissue. */
+export const AIR_SHADOW_LABEL = 'Aire · reverberación';
 /**
  * The samples hidden behind air: a flat dark neutral grey, darker than the unnamed tissue and without the blue cast it
  * had, which read as right-heart blood. The segment map paints them in the same colour.
@@ -105,6 +107,15 @@ export function sectionStructures(
 export function sectionStructureAt(acquired: Uint8Array, samples: number, k: number): number {
   const base = k - (k % samples);
   return k >= airShadowStart(acquired, base, base + samples) ? CUT_AIR_SHADOW : (acquired[k] ?? 0);
+}
+
+/**
+ * What the image's pointer at sample `k` names on the map: the drawing's id there, and the bone whose shadow it lies in.
+ * Behind air there is no bone shadow to name: the map does not dim it, and the rib the ray crossed earlier is not the cause.
+ */
+export function imageHoverAt(acquired: Uint8Array, samples: number, k: number): { id: number; bone: number } {
+  const id = sectionStructureAt(acquired, samples, k);
+  return { id, bone: id > 0 && id !== CUT_AIR_SHADOW ? boneShadowAt(acquired, samples, k) : 0 };
 }
 
 const isBone = (id: number): boolean =>
