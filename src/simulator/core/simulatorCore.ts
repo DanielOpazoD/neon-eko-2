@@ -809,7 +809,11 @@ export class SimulatorCore {
       this.beatAnalyses = [];
       this.analysisBeat = beat;
     }
-    const framesPerBeat = this.clock.current.rrS / Math.max(1e-6, this.frameIntervalS);
+    const rrS = this.clock.current.rrS;
+    const framesPerBeat =
+      Number.isFinite(rrS) && rrS > 0 && Number.isFinite(this.frameIntervalS) && this.frameIntervalS > 0
+        ? rrS / this.frameIntervalS
+        : 0;
     const stride = Math.max(1, Math.min(5, Math.floor(framesPerBeat / 4)));
     const willAnalyze = this.analysisCounter % stride === 0;
     this.analysisCounter++;
