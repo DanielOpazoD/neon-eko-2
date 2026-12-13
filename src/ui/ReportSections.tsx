@@ -28,7 +28,7 @@ export function ReportSections({ children }: { children: ReactNode }) {
   const pill = useSlidingPill(navRef, screen);
   return (
     <div className="screen-group">
-      <div className="screen-group-head">
+      <div className="screen-group-head no-print">
         <nav className="nav-seg screen-tabs" aria-label="Secciones del informe" ref={navRef}>
           {pill && <span className="seg-pill" style={pill} aria-hidden="true" />}
           {REPORT_SECTIONS.map((sec) => (

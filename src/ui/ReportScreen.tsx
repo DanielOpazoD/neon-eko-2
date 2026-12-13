@@ -182,6 +182,16 @@ export function ReportScreen() {
     copyTimer.current = window.setTimeout(() => setCopied(null), 2200);
   };
 
+  // the browser names the saved PDF after the page title: the case (anonymous in the exam) and the local date
+  const printReport = () => {
+    const prev = document.title;
+    const d = new Date();
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    document.title = `Informe ETT · ${revealed ? caseDef.title : EXAM_CASE_NAME} · ${ymd}`;
+    window.addEventListener('afterprint', () => { document.title = prev; }, { once: true });
+    window.print();
+  };
+
   return (
     <div className="screen report-clean">
       <div className="cr-top-row no-print">
@@ -204,7 +214,7 @@ export function ReportScreen() {
           <button
             type="button"
             className="btn-primary-soft cr-print-btn"
-            onClick={() => window.print()}
+            onClick={printReport}
             data-tip="Imprimir o guardar como PDF limpio"
           >
             <IconPrinter size={14} />
