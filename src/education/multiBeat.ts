@@ -58,8 +58,13 @@ function historicalTrWindow(view: string | null): string {
   return view ?? 'sin ventana';
 }
 
+/** True when the technique engine flagged at least one invalid finding on this capture. */
+export function hasInvalidTechnique(m: Pick<Measurement, 'technique'>): boolean {
+  return Boolean(m.technique?.findings.some((f) => f.level === 'invalid'));
+}
+
 /** Measurements are saved in acquisition order. A later study can reuse beat numbers. */
-function currentStudy(ms: Measurement[]): Measurement[] {
+export function currentStudy(ms: readonly Measurement[]): Measurement[] {
   let study: Pick<NonNullable<Measurement['acquisition']>, 'caseId' | 'sessionEpoch' | 'anatomy'> | undefined;
   let firstKnown = ms.length;
   for (let i = ms.length - 1; i >= 0; i--) {
@@ -73,7 +78,7 @@ function currentStudy(ms: Measurement[]): Measurement[] {
       anatomy: study?.anatomy ?? a.anatomy,
     };
   }
-  return ms;
+  return ms.slice();
 }
 
 /**
@@ -91,11 +96,12 @@ export function aggregateProtocolMeasurement(
   const all = currentStudy(ms).filter((m) => m.measurementId === id && !isTruncatedAutoVolume(m));
   if (all.length === 0) return null;
   if (id === 'tr-vmax') {
-    const windows = new Map<string, Measurement[]>();
     const study = all[all.length - 1]!.acquisition;
-    for (const m of all) {
-      if (!sameAcquisitionStudy(m.acquisition, study)) continue;
-      if (m.technique?.findings.some((f) => f.level === 'invalid')) continue;
+    const inStudy = all.filter((m) => sameAcquisitionStudy(m.acquisition, study));
+    const valid = inStudy.filter((m) => !hasInvalidTechnique(m));
+    const pool = valid.length > 0 ? valid : inStudy;
+    const windows = new Map<string, Measurement[]>();
+    for (const m of pool) {
       const pose = m.acquisition?.probe;
       const window =
         m.trComparison?.window ?? (pose ? windowFromSkin(pose.u, pose.v) : historicalTrWindow(m.sourceViewId));
@@ -152,7 +158,7 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
       beats: [lastAll],
     };
   }
-  const valid = all.filter((m) => !m.technique?.findings.some((f) => f.level === 'invalid'));
+  const valid = all.filter((m) => !hasInvalidTechnique(m));
   const candidates = valid.length > 0 ? valid : all;
   // Keep isolated attempts in the worksheet. An earlier short chord must not dilute a later measured sweep.
   const pool = id === 'lvot-diameter' && candidates.some(m => m.lvotDiameterPlane === 'compared')
@@ -205,6 +211,18 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
   };
 }
 
+/**
+ * Resolve the representative value for a protocol measurement ID using only technically valid captures.
+ * Returns null when all captures in the current study were marked invalid.
+ */
+export function aggregateValidProtocolMeasurement(
+  ms: Measurement[],
+  id: string,
+): MeasurementAggregate | null {
+  const valid = currentStudy(ms).filter((m) => m.measurementId === id && !hasInvalidTechnique(m));
+  return aggregateProtocolMeasurement(valid, id);
+}
+
 /** A PW trace can be measured outside the LVOT. Keep that attempt in the worksheet and scoring,
  * but exclude it from forward-flow calculations when the recorded placement check rules it out. */
 export function lvotVtiForFlow(measurements: Measurement[]): MeasurementAggregate | null {
@@ -215,14 +233,14 @@ export function lvotVtiForFlow(measurements: Measurement[]): MeasurementAggregat
   return aggregateProtocolMeasurement(eligible, 'lvot-vti');
 }
 
-/** All protocol measurements that currently span >= 2 distinct cardiac beats. */
+/** All protocol measurements that currently span >= 2 distinct valid cardiac beats. */
 export function multiBeatAverages(ms: Measurement[]): MeasurementAggregate[] {
   const seen = new Set<string>();
   const out: MeasurementAggregate[] = [];
   for (const m of ms) {
     if (!m.measurementId || seen.has(m.measurementId)) continue;
     seen.add(m.measurementId);
-    const agg = aggregateProtocolMeasurement(ms, m.measurementId);
+    const agg = aggregateValidProtocolMeasurement(ms, m.measurementId);
     if (agg?.isAveraged) out.push(agg);
   }
   return out;

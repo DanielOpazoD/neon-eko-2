@@ -8,9 +8,13 @@ import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { expectedFindings } from './impression';
-import { aggregateProtocolMeasurement } from './multiBeat';
+import {
+  aggregateProtocolMeasurement,
+  aggregateValidProtocolMeasurement,
+  hasInvalidTechnique,
+} from './multiBeat';
 import { deriveCalculations, pathologyImpressions } from './report';
-import { biplaneVolume } from './simpsonStudy';
+import { biplanePlanes, biplaneVolume, lvSimpsonStudy } from './simpsonStudy';
 import { scoreMeasurements, truthForMeasurement, type MeasurementScoreRow } from './scoring/scoring';
 
 /** A measurement as the tools commit it: free (no protocol id) unless `measurementId` is given. */
@@ -350,6 +354,133 @@ describe('scoring the Simpson and atrial volumes', () => {
       assert.equal(a!.viewScore, 60, id);
       assert.equal(a!.note, invalid.message, id);
     }
+  });
+
+  it('picks the penalized biplane sourceId even when untraced, and guards biplane against invalid and cross-study planes', () => {
+    const base = loadCaseById('hfref-severe-mr');
+    const t = computeGroundTruth(base);
+    const id = 'lv-edv-simpson';
+    const caseDef: typeof base = { ...base, requiredMeasurements: [{ measurementId: id, tolerancePct: 1000 }] };
+    const evidence = { png: 'data:image/jpeg;base64,AA==' } as Measurement['evidence'];
+    const invalid = { code: 'foreshortening', level: 'invalid' as const, message: 'Ápex acortado.' };
+    const warn = { code: 'alignment', level: 'warn' as const, message: 'Leve acortamiento.' };
+
+    // Untraced penalized plane vs traced clean plane: sourceId must point to the penalized plane in both orders
+    const badUntraced = { ...trace(id, 'a4c', 2.6, 4.4, 274), technique: { score: 0.3, findings: [invalid] }, viewScore: 60 };
+    const cleanTraced = { ...trace(id, 'a2c', 2.2, 4.2, 240), technique: { score: 1, findings: [] }, viewScore: 90, evidence };
+    for (const order of [[badUntraced, cleanTraced], [cleanTraced, badUntraced]]) {
+      const row = scoreMeasurements(caseDef, t, order).rows[0]!;
+      assert.equal(row.sourceId, badUntraced.id);
+      assert.equal(row.points, 30);
+      assert.equal(row.technicallyValid, false);
+      assert.equal(row.note, invalid.message);
+    }
+    // Report/console biplane helpers exclude invalid planes by default, while scoring opts in via includeInvalid
+    assert.equal(biplaneVolume([badUntraced, cleanTraced], id), null);
+    assert.equal(biplanePlanes([badUntraced, cleanTraced], id).a4c, null);
+    assert.ok(biplaneVolume([badUntraced, cleanTraced], id, { includeInvalid: true }) !== null);
+
+    // Without technique, low viewScore (< 50) penalizes and wins sourceId even when untraced
+    const lowView = { ...trace(id, 'a4c', 2.6, 4.4, 274), technique: null, viewScore: 40 };
+    const okView = { ...trace(id, 'a2c', 2.2, 4.2, 240), technique: null, viewScore: 90, evidence };
+    for (const order of [[lowView, okView], [okView, lowView]]) {
+      const row = scoreMeasurements(caseDef, t, order).rows[0]!;
+      assert.equal(row.sourceId, lowView.id);
+      assert.equal(row.technicallyValid, false);
+    }
+
+    // Equal technique penalty tie-breaks by evidence then newest
+    const warnTraced = { ...trace(id, 'a4c', 2.6, 4.4, 274), technique: { score: 0.75, findings: [warn] }, evidence };
+    const warnUntraced = { ...trace(id, 'a2c', 2.2, 4.2, 240), technique: { score: 0.75, findings: [warn] } };
+    assert.equal(scoreMeasurements(caseDef, t, [warnTraced, warnUntraced]).rows[0]!.sourceId, warnTraced.id);
+    const warnTraced2 = { ...warnUntraced, evidence };
+    assert.equal(scoreMeasurements(caseDef, t, [warnTraced, warnTraced2]).rows[0]!.sourceId, warnTraced2.id);
+
+    // Clean biplane falls back to newest traced plane
+    const cleanA4c = { ...trace(id, 'a4c', 2.6, 4.4, 274), technique: { score: 1, findings: [] }, evidence };
+    const cleanA2cUntraced = { ...trace(id, 'a2c', 2.2, 4.2, 240), technique: { score: 1, findings: [] } };
+    assert.equal(scoreMeasurements(caseDef, t, [cleanA4c, cleanA2cUntraced]).rows[0]!.sourceId, cleanA4c.id);
+
+    // Cross-study planes must never combine into biplane volume or LV Simpson EF
+    const study1 = { caseId: base.id, sessionEpoch: 1 } as Measurement['acquisition'];
+    const study2 = { caseId: base.id, sessionEpoch: 2 } as Measurement['acquisition'];
+    const ed4Old = { ...trace('lv-edv-simpson', 'a4c', 2.6, 4.4, 274), acquisition: study1 };
+    const es4Old = { ...trace('lv-esv-simpson', 'a4c', 2.0, 3.8, 190), acquisition: study1 };
+    const ed2New = { ...trace('lv-edv-simpson', 'a2c', 2.2, 4.2, 240), acquisition: study2 };
+    const es2New = { ...trace('lv-esv-simpson', 'a2c', 1.8, 3.6, 160), acquisition: study2 };
+    assert.equal(biplaneVolume([ed4Old, ed2New], 'lv-edv-simpson'), null);
+    assert.equal(biplaneVolume([ed4Old, ed2New], 'lv-edv-simpson', { includeInvalid: true }), null);
+    const lvCross = lvSimpsonStudy([ed4Old, es4Old, ed2New]);
+    assert.equal(lvCross.a4c, null);
+    assert.equal(lvCross.edBiplane, null);
+    assert.equal(lvCross.biplane, null);
+    const lvNewSingle = lvSimpsonStudy([ed4Old, es4Old, ed2New, es2New]);
+    assert.equal(lvNewSingle.biplane, null);
+    assert.equal(lvNewSingle.single?.view, 'a2c');
+  });
+});
+
+describe('invalid TR Vmax scoring and invalid-technique helper', () => {
+  it('scores an invalid TR Vmax with its penalty and note instead of dropping it or letting a free CW hijack it', () => {
+    const phCase = loadCaseById('pulmonary-hypertension-rv');
+    const phTruth = computeGroundTruth(phCase);
+    const trTruth = phTruth.rightHeart.trVmaxMps!;
+    const invalidFinding = { code: 'placement', level: 'invalid' as const, message: 'Chorro incorrecto.' };
+    const invalidTr = measurement({
+      id: 'tr-invalid',
+      measurementId: 'tr-vmax',
+      kind: 'velocity',
+      value: trTruth,
+      units: 'm/s',
+      modality: 'cw',
+      sourceViewId: 'a4c',
+      technique: { score: 0.25, findings: [invalidFinding] },
+    });
+    const freeCw = measurement({
+      id: 'free-cw',
+      measurementId: null,
+      kind: 'velocity',
+      value: trTruth,
+      units: 'm/s',
+      modality: 'cw',
+      sourceViewId: 'a4c',
+    });
+
+    assert.equal(hasInvalidTechnique(invalidTr), true);
+    assert.equal(hasInvalidTechnique(freeCw), false);
+    assert.equal(hasInvalidTechnique({ technique: undefined }), false);
+    assert.equal(
+      hasInvalidTechnique({ technique: { score: 0.75, findings: [{ code: 'alignment', level: 'warn', message: 'warn' }] } }),
+      false,
+    );
+
+    assert.equal(aggregateProtocolMeasurement([invalidTr], 'tr-vmax')?.latest.id, invalidTr.id);
+    assert.equal(aggregateValidProtocolMeasurement([invalidTr], 'tr-vmax'), null);
+
+    const row = scoreMeasurements(phCase, phTruth, [invalidTr, freeCw]).rows.find((r) => r.measurementId === 'tr-vmax')!;
+    assert.equal(row.measured, trTruth);
+    assert.equal(row.technicallyValid, false);
+    assert.equal(row.points, 25);
+    assert.equal(row.note, invalidFinding.message);
+    assert.equal(row.sourceId, invalidTr.id);
+
+    // Adding a valid TR capture prefers the valid beat for both scoring and valid aggregation
+    const validTr = measurement({
+      id: 'tr-valid',
+      measurementId: 'tr-vmax',
+      kind: 'velocity',
+      value: trTruth,
+      units: 'm/s',
+      modality: 'cw',
+      sourceViewId: 'a4c',
+      technique: { score: 1, findings: [] },
+    });
+    assert.equal(aggregateValidProtocolMeasurement([invalidTr, validTr], 'tr-vmax')?.latest.id, validTr.id);
+    const cleanRow = scoreMeasurements(phCase, phTruth, [invalidTr, validTr]).rows.find((r) => r.measurementId === 'tr-vmax')!;
+    assert.equal(cleanRow.technicallyValid, true);
+    assert.equal(cleanRow.points, 100);
+    assert.equal(cleanRow.note, null);
+    assert.equal(cleanRow.sourceId, validTr.id);
   });
 });
 

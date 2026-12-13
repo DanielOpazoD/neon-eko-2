@@ -9,7 +9,7 @@ import {
 import type { Measurement, MeasurementKind } from '@/simulator/measurements/types';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { getFinding } from './impression';
-import { aggregateProtocolMeasurement } from './multiBeat';
+import { aggregateProtocolMeasurement, aggregateValidProtocolMeasurement } from './multiBeat';
 import type { DerivedRow } from './report';
 
 /**
@@ -325,7 +325,7 @@ function supportingValue(
 ): string | null {
   const by = (d: string) => derived.find((r) => r.id === d);
   const flaggedMeasure = (mid: string) => {
-    const a = aggregateProtocolMeasurement(measurements, mid);
+    const a = aggregateValidProtocolMeasurement(measurements, mid);
     return a ? formatFlaggedReportValue(a.value, a.units, mid, a.kind, truth?.sex ?? null, truth?.ageYears) : null;
   };
   const measured = (mid: string) => flaggedMeasure(mid)?.text ?? null;

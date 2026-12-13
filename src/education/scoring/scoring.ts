@@ -144,8 +144,7 @@ const BIPLANE_IDS = new Set(['lv-edv-simpson', 'lv-esv-simpson', 'la-volume']);
  * The technique and view of a biplane volume: its worse plane. Scored with the last plane's alone, a foreshortened A4C
  * went into the number without penalty when A2C was traced after it, and was penalised when traced last.
  */
-function biplaneQuality(ms: Measurement[], id: string): Pick<Measurement, 'technique' | 'viewScore'> {
-  const planes = Object.values(biplanePlanes(ms, id)).filter((m): m is Measurement => m !== null);
+function biplaneQuality(planes: Measurement[]): Pick<Measurement, 'technique' | 'viewScore'> {
   const techs = planes.map((m) => m.technique).filter((tq): tq is NonNullable<Measurement['technique']> => Boolean(tq));
   const findings = techs.flatMap((tq) => tq.findings).filter((f) => f.level !== 'ok');
   const viewScores = planes.map((m) => m.viewScore).filter((v): v is number => v !== null && Number.isFinite(v));
@@ -158,6 +157,37 @@ function biplaneQuality(ms: Measurement[], id: string): Pick<Measurement, 'techn
       : null,
     viewScore: viewScores.length ? Math.min(...viewScores) : null,
   };
+}
+
+/**
+ * Pick the plane a biplane score row opens for «Ver trazado»: the penalized plane across all planes (lowest
+ * `technique.score < 1`, or without technique lowest `viewScore < 50`, breaking ties by `evidence` then newest),
+ * falling back to the newest traced plane only when neither plane lost points.
+ */
+function biplaneSourceId(
+  planes: Measurement[],
+  quality: Pick<Measurement, 'technique' | 'viewScore'>,
+  fallback: string,
+): string {
+  const pickWorst = (candidates: Measurement[], metric: (m: Measurement) => number): Measurement | undefined =>
+    candidates.reduce<Measurement | undefined>((worst, m) => {
+      if (!worst) return m;
+      const diff = metric(m) - metric(worst);
+      if (diff < 0) return m;
+      if (diff > 0) return worst;
+      return m.evidence || !worst.evidence ? m : worst;
+    }, undefined);
+  const techPenalized = planes.filter((p) => p.technique && p.technique.score < 1);
+  const worstTech = pickWorst(techPenalized, (p) => p.technique!.score);
+  if (worstTech) return worstTech.id;
+  if (!quality.technique && (quality.viewScore ?? 0) < MIN_VIEW_SCORE_FOR_VALID) {
+    const viewPenalized = planes.filter(
+      (p) => p.viewScore !== null && Number.isFinite(p.viewScore) && p.viewScore < MIN_VIEW_SCORE_FOR_VALID,
+    );
+    const worstView = pickWorst(viewPenalized, (p) => p.viewScore!);
+    if (worstView) return worstView.id;
+  }
+  return planes.findLast((p) => p.evidence)?.id ?? planes[planes.length - 1]?.id ?? fallback;
 }
 
 /**
@@ -176,9 +206,20 @@ function bestMatch(
   if (agg) {
     const sourceId = (agg.beats.length ? agg.beats : [agg.latest]).findLast((b) => b.evidence)?.id ?? agg.latest.id;
     // with A4C and A2C traced, the biplane volume the report shows stands for the parameter, whichever plane was last
-    const biplane = BIPLANE_IDS.has(id) ? biplaneVolume(ms, id) : null;
-    if (biplane)
-      return { measurement: { ...agg.latest, ...biplaneQuality(ms, id), value: biplane.volumeMl }, beatCount: 1, sourceId, biplane: true };
+    const biplane = BIPLANE_IDS.has(id) ? biplaneVolume(ms, id, { includeInvalid: true }) : null;
+    if (biplane) {
+      const traceMap = biplanePlanes(ms, id, { includeInvalid: true });
+      const planes = [traceMap.a4c, traceMap.a2c]
+        .filter((m): m is Measurement => m !== null)
+        .sort((a, b) => ms.lastIndexOf(a) - ms.lastIndexOf(b));
+      const quality = biplaneQuality(planes);
+      return {
+        measurement: { ...agg.latest, ...quality, value: biplane.volumeMl },
+        beatCount: 1,
+        sourceId: biplaneSourceId(planes, quality, sourceId),
+        biplane: true,
+      };
+    }
     if (!agg.isAveraged) return { measurement: agg.latest, beatCount: 1, sourceId };
     const viewScores = agg.beats
       .map((b) => b.viewScore)

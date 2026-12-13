@@ -13,12 +13,21 @@ import { biplaneVolume, lvAxisNote, lvSimpsonStudy } from './simpsonStudy';
 export { biplaneVolume } from './simpsonStudy';
 import {
   aggregateProtocolMeasurement,
+  aggregateValidProtocolMeasurement,
+  currentStudy,
+  hasInvalidTechnique,
   lvotVtiForFlow,
   formatAggregateValue,
   multiBeatAverages,
   type MeasurementAggregate,
 } from './multiBeat';
-export { aggregateProtocolMeasurement, lvotVtiForFlow, multiBeatAverages, type MeasurementAggregate };
+export {
+  aggregateProtocolMeasurement,
+  aggregateValidProtocolMeasurement,
+  lvotVtiForFlow,
+  multiBeatAverages,
+  type MeasurementAggregate,
+};
 import {
   cardiacOutput,
   fractionalAreaChange,
@@ -108,9 +117,9 @@ export function buildEducationalReport(
 
 /** Average validated mitral tracings within the most recently used window. */
 export function measuredMitralGradient(ms: Measurement[]) {
-  const verified = ms.filter(m => m.measurementId === 'mitral-vti' && m.modality === 'cw' &&
+  const verified = currentStudy(ms).filter(m => m.measurementId === 'mitral-vti' && m.modality === 'cw' &&
     m.mitralCwRhythm && m.rrS && Number.isFinite(m.derived?.meanGradientMmHg) &&
-    !m.technique?.findings.some(f => f.level === 'invalid'));
+    !hasInvalidTechnique(m));
   const last = verified.at(-1);
   if (!last) return null;
   // Repeated measures of the same beat count once. Keep one acoustic window and rhythm.
@@ -124,7 +133,8 @@ export function measuredMitralGradient(ms: Measurement[]) {
  * the mean of 4v² over its envelope. Report-only: apical CW in severe AS reads 41-43 mmHg against a model 50 mmHg.
  */
 export function measuredAorticMeanGradient(ms: Measurement[]) {
-  const traced = ms.filter(m => m.measurementId === 'av-vti' && Number.isFinite(m.derived?.meanGradientMmHg))
+  const traced = currentStudy(ms)
+    .filter(m => m.measurementId === 'av-vti' && Number.isFinite(m.derived?.meanGradientMmHg) && !hasInvalidTechnique(m))
     .map(m => ({...m, value: m.derived!.meanGradientMmHg!, units: 'mmHg'}));
   return aggregateProtocolMeasurement(traced, 'av-vti');
 }
@@ -139,7 +149,7 @@ export function measuredDynamicLvot(ms: readonly Measurement[]): Measurement | n
       !Number.isFinite(m.value) ||
       !(m.value > 0) ||
       !Number.isFinite(m.derived?.peakEjectionFraction) ||
-      m.technique?.findings.some((f) => f.level === 'invalid')
+      hasInvalidTechnique(m)
     )
       continue;
     return m;
@@ -147,9 +157,13 @@ export function measuredDynamicLvot(ms: readonly Measurement[]): Measurement | n
   return null;
 }
 
-/** Latest protocol measurement value by id. */
-function latest(ms: readonly Measurement[], id: string): Measurement | null {
-  for (let i = ms.length - 1; i >= 0; i--) if (ms[i]!.measurementId === id) return ms[i]!;
+/** Latest technically valid protocol measurement in the current study by id. */
+function latestValid(ms: readonly Measurement[], id: string): Measurement | null {
+  const inStudy = currentStudy(ms);
+  for (let i = inStudy.length - 1; i >= 0; i--) {
+    const m = inStudy[i]!;
+    if (m.measurementId === id && !hasInvalidTechnique(m)) return m;
+  }
   return null;
 }
 
@@ -158,8 +172,8 @@ export function measuredRightAtrialPressure(
   ms: readonly Measurement[],
   reference?: Measurement['acquisition'],
 ): ReturnType<typeof rightAtrialPressure> | null {
-  const exp = latest(ms, 'ivc-diameter'),
-    insp = latest(ms, 'ivc-diameter-inspiration');
+  const exp = latestValid(ms, 'ivc-diameter'),
+    insp = latestValid(ms, 'ivc-diameter-inspiration');
   if (
     !exp ||
     !insp ||
@@ -198,7 +212,8 @@ export function deriveCalculations(
   showViewFeedback = true,
 ): DerivedRow[] {
   const rows: DerivedRow[] = [];
-  const agg = (id: string) => aggregateProtocolMeasurement(ms, id);
+  const studyMs = currentStudy(ms);
+  const agg = (id: string) => aggregateValidProtocolMeasurement(ms, id);
   const v = (id: string) => agg(id)?.value ?? null;
   const beatNote = (a: MeasurementAggregate | null) =>
     !a?.isAveraged ? '' : ` (${a.respiratoryVariationPct !== undefined ? 'espiración,' : 'prom.'} ${a.beatCount} lat.)`;
@@ -310,13 +325,13 @@ export function deriveCalculations(
     }
   }
   const lvotDAgg = agg('lvot-diameter'),
-    lvotVtiAgg = lvotVtiForFlow(ms);
+    lvotVtiAgg = agg('lvot-vti');
   const lvotD = lvotDAgg?.value ?? null,
     lvotVti = lvotVtiAgg?.value ?? null;
   // a measurement graded invalid assesses nothing: a stray «VC IAo» on an MR jet, no aortic neck seen, dropped the MR
   // volume and fraction of a severe MR study
-  const assessed = (prefix: string) => ms.some((m) => m.measurementId?.startsWith(prefix) && agg(m.measurementId) !== null &&
-    !m.technique?.findings.some((f) => f.level === 'invalid'));
+  const assessed = (prefix: string) => studyMs.some((m) => m.measurementId?.startsWith(prefix) &&
+    !hasInvalidTechnique(m) && agg(m.measurementId) !== null);
   // A dynamic LVOT obstruction (CW gradient, LVOT Vmax of an obstruction, a PW sample before the SAM) leaves no reliable
   // LVOT flow. An LVOT Vmax recorded to exclude obstruction (0.67-0.73 m/s, 2 mmHg, in HFrEF and MVP) used to drop the
   // volumetric MR rows: it counts from the 30 mmHg of the 'lvot-obstruction' finding.
@@ -528,7 +543,8 @@ export function deriveCalculations(
     pvD = pvDAgg?.value ?? null;
   // Values are unsigned. The saved point on the strip keeps the sign: S opposite to D is systolic flow reversal,
   // specific for severe MR (ASE 2017). Invert and baseline start a new acquisition, so compare within one only.
-  const wave = (id: string) => ms.findLast((x) => x.measurementId === id && x.captureStrip && x.geometry[0]);
+  const wave = (id: string) =>
+    studyMs.findLast((x) => x.measurementId === id && !hasInvalidTechnique(x) && x.captureStrip && x.geometry[0]);
   const displaySign = (m: Measurement) => {
     const strip = m.captureStrip!;
     return Math.sign(strip.topValue + ((m.geometry[0]!.y - strip.y) / strip.height) * (strip.bottomValue - strip.topValue));
@@ -603,8 +619,8 @@ export function deriveCalculations(
       formula: 'E / Vp',
       inputs: `E ${(e * 100).toFixed(0)} cm/s${beatNote(eAgg)}, Vp ${vp.toFixed(0)} cm/s${beatNote(vpAgg)}`,
     });
-  const ivcExp = latest(ms,'ivc-diameter')?.value ?? null;
-  const ivcInsp = latest(ms,'ivc-diameter-inspiration')?.value ?? null;
+  const ivcExp = latestValid(ms, 'ivc-diameter')?.value ?? null;
+  const ivcInsp = latestValid(ms, 'ivc-diameter-inspiration')?.value ?? null;
   const rap = measuredRightAtrialPressure(ms);
   if (rap && ivcExp !== null && ivcExp > 0) {
     const collapsePct = ivcInsp !== null ? Math.max(0, (1 - ivcInsp / ivcExp) * 100) : null;
@@ -633,8 +649,8 @@ export function deriveCalculations(
   // RV/LV basal ratio > 1.0 (ESC/ERS 2022, ASE 2025): both diameters from A4C in one study. The RV-focused view cuts
   // the LV short (MS read 1.02 there) and a PLAX DTDVI is another geometry (tamponade 0.71 against 0.80 in A4C)
   // only valid calipers: an LV caliper on the end-systolic frame read normal 1.08, MS 1.20 and HOCM 1.06, all «alto»
-  const a4cBasal = (id: string) => aggregateProtocolMeasurement(ms.filter((m) => m.sourceViewId === 'a4c' &&
-    !m.technique?.findings.some((f) => f.level === 'invalid')), id);
+  const a4cBasal = (id: string) =>
+    aggregateValidProtocolMeasurement(studyMs.filter((m) => m.sourceViewId === 'a4c'), id);
   const rvBasalAgg = a4cBasal('rv-basal'),
     lvBasalAgg = a4cBasal('lv-basal-a4c');
   if (rvBasalAgg && lvBasalAgg && lvBasalAgg.value > 0 &&
