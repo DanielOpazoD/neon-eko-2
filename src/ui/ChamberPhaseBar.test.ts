@@ -58,6 +58,41 @@ function makeSimp(
   };
 }
 
+function makeRv(
+  measurementId: 'rv-edv' | 'rv-esv',
+  view: 'rv-focused' | 'a4c',
+  frameId: number,
+  timeS: number,
+  value: number,
+  areaCm2: number,
+  jointCaptureId: string,
+): Measurement {
+  return {
+    id: `${measurementId}-${view}-${frameId}`,
+    kind: 'volume',
+    measurementId,
+    label: measurementId === 'rv-edv' ? 'VTD VD' : 'VTS VD',
+    value,
+    units: 'mL',
+    modality: '2d',
+    sourceViewId: view,
+    viewScore: 90,
+    frameId,
+    phase: measurementId === 'rv-edv' ? 0.01 : 0.36,
+    timeS,
+    beatIndex: 4,
+    jointCaptureId,
+    geometry: [{ x: 180, y: 120 }, { x: 220, y: 120 }, { x: 200, y: 240 }],
+    captureSector: SECTOR,
+    acquisition: ACQ,
+    derived: { longAxisCm: 7.4, areaCm2 },
+    imageQualityScore: 90,
+    userAssisted: true,
+    referenceGuidelineIds: [],
+    createdAt: '2026-12-08T00:00:00Z',
+  };
+}
+
 function makeLinear(
   measurementId: string,
   view: string,
@@ -65,6 +100,7 @@ function makeLinear(
   timeS: number,
   value: number,
   createdAt = '2026-12-08T00:01:00Z',
+  acquisition: FrameAcquisition = ACQ,
 ): Measurement {
   return {
     id: `${measurementId}-${frameId}`,
@@ -82,7 +118,7 @@ function makeLinear(
     beatIndex: 4,
     geometry: [{ x: 180, y: 120 }, { x: 220, y: 120 }],
     captureSector: SECTOR,
-    acquisition: ACQ,
+    acquisition,
     imageQualityScore: 90,
     userAssisted: true,
     referenceGuidelineIds: [],
@@ -191,6 +227,50 @@ describe('activeFrozenPhaseGroup', () => {
     assert.equal(group.stops[1]!.frameId, 110);
     assert.match(group.kpiLabel, /Colapso 60%/);
     assert.match(group.kpiLabel, /PAD 3 mmHg/);
+  });
+
+  it('links rv-basal on the RV ED frame into stops[0] and allMeasurementIds for group deletion', () => {
+    const ed = makeRv('rv-edv', 'rv-focused', 90, 3.0, 96, 21.5, 'rv-1');
+    const es = makeRv('rv-esv', 'rv-focused', 102, 3.4, 46, 11.4, 'rv-1');
+    const basalEd = makeLinear('rv-basal', 'rv-focused', 90, 3.0, 3.7);
+    const basalOtherFrame = makeLinear('rv-basal', 'rv-focused', 95, 3.16, 3.5);
+    const basalOtherCine = makeLinear('rv-basal', 'rv-focused', 10, 0.3, 3.8);
+    const basalOtherSession = {
+      ...makeLinear('rv-basal', 'rv-focused', 90, 3.0, 3.9, '2026-12-08T00:01:00Z', {
+        ...ACQ,
+        sessionEpoch: 1,
+      } as FrameAcquisition),
+      id: 'rv-basal-other-session',
+    };
+
+    const all = [ed, es, basalEd, basalOtherFrame, basalOtherCine, basalOtherSession];
+
+    // Viewing ED frame: linked rv-basal on ED frame is included; other frames/cines/sessions are excluded
+    const onEd = activeFrozenPhaseGroup(all, makeHud(90, 'rv-focused'), true);
+    assert.ok(onEd);
+    assert.equal(onEd.kind, 'rv');
+    assert.deepEqual(onEd.stops[0]!.measurementIds, [ed.id, basalEd.id]);
+    assert.deepEqual(onEd.stops[1]!.measurementIds, [es.id]);
+    assert.deepEqual(onEd.allMeasurementIds, [ed.id, basalEd.id, es.id]);
+
+    // Viewing ES frame in the same cine: deleting the RV group still removes all 3 linked measurements
+    const onEs = activeFrozenPhaseGroup(all, makeHud(102, 'rv-focused'), true);
+    assert.ok(onEs);
+    assert.equal(onEs.kind, 'rv');
+    assert.deepEqual(onEs.stops[0]!.measurementIds, [ed.id, basalEd.id]);
+    assert.deepEqual(onEs.allMeasurementIds, [ed.id, basalEd.id, es.id]);
+  });
+
+  it('does not attach rv-basal to an LV Simpson group on the same ED frame', () => {
+    const lvEd = makeSimp('lv-edv-simpson', 'a4c', 90, 3.0, 118, 'lv-a4c-1');
+    const lvEs = makeSimp('lv-esv-simpson', 'a4c', 102, 3.4, 45, 'lv-a4c-1');
+    const basalEd = makeLinear('rv-basal', 'a4c', 90, 3.0, 3.7);
+
+    const group = activeFrozenPhaseGroup([lvEd, lvEs, basalEd], makeHud(90, 'a4c'), true);
+    assert.ok(group);
+    assert.equal(group.kind, 'lv');
+    assert.deepEqual(group.stops[0]!.measurementIds, [lvEd.id]);
+    assert.deepEqual(group.allMeasurementIds, [lvEd.id, lvEs.id]);
   });
 });
 

@@ -1351,7 +1351,7 @@ function CapturasWorksheet({
         <p>Todavía no has tomado mediciones ni capturas en este estudio.</p>
         {showAfTip && (
           <p className="small">
-            Fibrilación auricular: mide 3–5 latidos distintos; EKO-neon promedia automáticamente por
+            Fibrilación auricular: mide 3–5 latidos distintos; EchoTwin promedia automáticamente por
             latido (ASE).
           </p>
         )}
