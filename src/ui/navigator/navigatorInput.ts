@@ -20,6 +20,7 @@ import { segmentCss, segmentIdOf, segmentNames } from '../segmentMap';
 import { coverageText } from '../segmentCoverage';
 import type { NavigatorCameraRig } from './navigatorCamera';
 import type { HeartMeshes } from './navigatorHeart';
+import { MARKER_DOT_LOCAL } from './navigatorProbe';
 
 /** What the navigator's pointer handling reads from the scene. */
 export interface NavigatorInputContext {
@@ -123,6 +124,44 @@ export function angleDragSign(step: { x: number; y: number }, axis: 'tilt' | 'ro
   return along <= -1 ? -1 : 1;
 }
 
+/** Degrees of probe rotation per px of a drag along the marker's own screen motion (90° = 180 px). */
+export const MARKER_DRAG_DEG_PER_PX = 0.5;
+
+/**
+ * Screen travel (px, x right, y down) of the probe's marker dot per degree of rotation on the probe `control`, through
+ * `camera` on a `width` × `height` panel: half the travel between -1° and +1°, rotated as the store does. The chest-wall
+ * lift of the drawn probe is a common shift and is left out, as `fanTipStepPx` does.
+ */
+export function markerStepPx(
+  thorax: ThoraxModel,
+  control: ProbeControl,
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+): { x: number; y: number } {
+  camera.updateMatrixWorld();
+  const dot = (deg: number) => {
+    const pose = poseFromControl(thorax, manipulateProbe(control, { ...control, rotationDeg: control.rotationDeg + deg }));
+    const q = pose.shaftOrientation;
+    return new THREE.Vector3(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y, MARKER_DOT_LOCAL.z)
+      .applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w))
+      .add(new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z))
+      .project(camera);
+  };
+  const a = dot(-1),
+    b = dot(1);
+  return { x: ((b.x - a.x) / 4) * width, y: (-(b.y - a.y) / 4) * height };
+}
+
+/**
+ * The screen direction a marker drag turns the probe along: the unit of the marker's own travel for +1° (`markerStepPx`),
+ * or rightward when the marker barely moves on screen (under 0.05 px per degree, pointing at the camera).
+ */
+export function markerDragUnit(step: { x: number; y: number }): { x: number; y: number } {
+  const n = Math.hypot(step.x, step.y);
+  return n < 0.05 ? { x: 1, y: 0 } : { x: step.x / n, y: step.y / n };
+}
+
 /** A point on the anterior skin, in the probe's (u, v) coordinates (cm). */
 export interface SkinPick {
   u: number;
@@ -165,13 +204,13 @@ export function attachNavigatorInput({
     mode: 'slide' | 'angle' | 'rock' | 'tilt' | 'orbit' | 'rotate' | null;
     x: number;
     y: number;
-    cx: number;
-    cy: number;
     /** A slide that grabbed the probe: its start, and the first skin point under the cursor (null until found). */
     grab?: { u0: number; v0: number; p0: SkinPick | null };
     /** A tilt or rock drag: the sign that makes the fan follow the hand, fixed when the axis is (press or lock). */
     sign?: 1 | -1;
-  } = { mode: null, x: 0, y: 0, cx: 0, cy: 0 };
+    /** A marker drag: the screen direction of the marker's motion for +rotation, fixed at the press. */
+    unit?: { x: number; y: number };
+  } = { mode: null, x: 0, y: 0 };
   const toNdc = (e: MouseEvent) => {
     const r = dom.getBoundingClientRect();
     mouse.set(
@@ -199,12 +238,11 @@ export function attachNavigatorInput({
     const step = fanTipStepPx(thorax, useSimStore.getState().probe, axis, camera, r.width, r.height);
     return angleDragSign(step, axis);
   };
-  const probeScreenCenter = (r: DOMRect) => {
+  /** The screen direction a marker drag turns the probe along, from where the marker moves on screen now. */
+  const markerUnit = (r: DOMRect) => {
     const { thorax } = body();
-    if (!thorax) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    const p = poseFromControl(thorax, useSimStore.getState().probe).position;
-    const v = new THREE.Vector3(p.x, p.y, p.z).project(camera);
-    return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+    if (!thorax) return { x: 1, y: 0 };
+    return markerDragUnit(markerStepPx(thorax, useSimStore.getState().probe, camera, r.width, r.height));
   };
   // a press that does not move is a click: in review mode it marks the model (decision 135)
   let down = { x: 0, y: 0, t: 0, button: -1 };
@@ -283,24 +321,23 @@ export function attachNavigatorInput({
     down = { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button };
     const r = toNdc(e);
     if (e.button === 2 || dragAction.current === 'camera' || useHudStore.getState().hud?.frozen) {
-      drag = { mode: 'orbit', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
+      drag = { mode: 'orbit', x: e.clientX, y: e.clientY };
       return;
     }
     if (useHudStore.getState().hud?.frozen) return;
     if (dragAction.current === 'angle') {
       // «Ángulo»: the probe stays put and the drag tilts or rocks it (Shift and Alt still pick the axis outright)
       const mode = e.shiftKey ? 'rock' : e.altKey ? 'tilt' : 'angle';
-      drag = { mode, x: e.clientX, y: e.clientY, cx: 0, cy: 0, ...(mode === 'angle' ? {} : { sign: dragSign(mode) }) };
+      drag = { mode, x: e.clientX, y: e.clientY, ...(mode === 'angle' ? {} : { sign: dragSign(mode) }) };
       return;
     }
     raycaster.setFromCamera(mouse, camera);
     if (raycaster.intersectObject(marker, true).length > 0) {
-      const c = probeScreenCenter(r);
-      drag = { mode: 'rotate', x: e.clientX, y: e.clientY, cx: c.x, cy: c.y };
+      drag = { mode: 'rotate', x: e.clientX, y: e.clientY, unit: markerUnit(r) };
       return;
     }
-    if (e.shiftKey) drag = { mode: 'rock', x: e.clientX, y: e.clientY, cx: 0, cy: 0, sign: dragSign('rock') };
-    else if (e.altKey) drag = { mode: 'tilt', x: e.clientX, y: e.clientY, cx: 0, cy: 0, sign: dragSign('tilt') };
+    if (e.shiftKey) drag = { mode: 'rock', x: e.clientX, y: e.clientY, sign: dragSign('rock') };
+    else if (e.altKey) drag = { mode: 'tilt', x: e.clientX, y: e.clientY, sign: dragSign('tilt') };
     else if (raycaster.intersectObject(probe, true).length > 0) {
       // grabbing the probe: it follows the hand from where it is, never jumping to the skin behind the handle. Taking
       // hold stops a glide to a preset (or one on its way) where the probe is, as a press on the skin does, so the drag
@@ -309,9 +346,9 @@ export function attachNavigatorInput({
       const { u, v } = st.probe;
       st.setProbe({ u, v });
       const grab = { u0: u, v0: v, p0: pickSkin(e) };
-      drag = { mode: 'slide', x: e.clientX, y: e.clientY, cx: 0, cy: 0, grab };
+      drag = { mode: 'slide', x: e.clientX, y: e.clientY, grab };
     } else {
-      drag = { mode: 'slide', x: e.clientX, y: e.clientY, cx: 0, cy: 0 };
+      drag = { mode: 'slide', x: e.clientX, y: e.clientY };
       const p = pickSkin(e);
       // in review mode a click must not jump the probe: the slide starts with the first move
       if (p && !useSimStore.getState().ui.reviewMode)
@@ -336,15 +373,11 @@ export function attachNavigatorInput({
       if (g && !g.p0) g.p0 = p;
       else useSimStore.getState().setProbe(g?.p0 ? grabSlideTarget(g.u0, g.v0, g.p0, p) : p);
     } else if (drag.mode === 'rotate') {
-      // angle swept around the probe's screen position: clockwise on screen = positive rotation
-      const ax = drag.x - drag.cx,
-        ay = drag.y - drag.cy,
-        bx = e.clientX - drag.cx,
-        by = e.clientY - drag.cy;
-      const cross = ax * by - ay * bx,
-        dot = ax * bx + ay * by;
-      const dth = (Math.atan2(cross, dot) * 180) / Math.PI;
-      if (Number.isFinite(dth)) useSimStore.getState().nudgeProbe({ rotationDeg: dth });
+      // a fixed rate along the way the marker moves on screen (taken at the press), whatever the view and camera: the
+      // angle swept around the probe ran 0.1-5.5× too far, and backwards for the A3C, the IVC and «Mirar plano de frente»
+      const u = drag.unit ?? { x: 1, y: 0 };
+      const deg = MARKER_DRAG_DEG_PER_PX * (dx * u.x + dy * u.y);
+      if (deg) useSimStore.getState().nudgeProbe({ rotationDeg: deg });
       drag = { ...drag, x: e.clientX, y: e.clientY };
     } else if (drag.mode === 'rock' || drag.mode === 'tilt') {
       // the sign was taken once, at the press or the «Ángulo» lock, so it never flips within a drag
@@ -372,7 +405,7 @@ export function attachNavigatorInput({
       placeModelMarker(e);
     // Alt is the modifier for a secondary point, so a plain Alt-press without drag must not tilt the probe
     down = { x: 0, y: 0, t: 0, button: -1 };
-    drag = { mode: null, x: 0, y: 0, cx: 0, cy: 0 };
+    drag = { mode: null, x: 0, y: 0 };
   };
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
@@ -393,7 +426,7 @@ export function attachNavigatorInput({
     if (e.pointerId !== activePointer) return;
     activePointer = null;
     down = { x: 0, y: 0, t: 0, button: -1 };
-    drag = { mode: null, x: 0, y: 0, cx: 0, cy: 0 };
+    drag = { mode: null, x: 0, y: 0 };
   };
   dom.addEventListener('pointerdown', onDown);
   window.addEventListener('pointermove', onMove);

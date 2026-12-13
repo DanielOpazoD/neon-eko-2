@@ -25,9 +25,12 @@ import {
   FAN_TIP_CM,
   fanTipStepPx,
   grabSlideTarget,
+  MARKER_DRAG_DEG_PER_PX,
+  markerDragUnit,
+  markerStepPx,
 } from './navigatorInput';
 import type { HeartMeshes } from './navigatorHeart';
-import { buildProbe } from './navigatorProbe';
+import { buildProbe, MARKER_DOT_LOCAL } from './navigatorProbe';
 
 describe('grabbing the probe on the 3D navigator', () => {
   it('moves the probe by the hand travel over the skin, from where the probe was', () => {
@@ -392,6 +395,119 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
       assert.ok(near(p.rockDeg, p0.rockDeg + 3) && near(p.tiltDeg, p0.tiltDeg - 6), JSON.stringify(p));
       // the probe never left its place on the skin nor turned
       assert.deepEqual([p.u, p.v, p.rotationDeg], [p0.u, p0.v, p0.rotationDeg]);
+    } finally {
+      detach();
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
+
+describe('dragging the probe marker on the 3D navigator', () => {
+  it('turns along the unit of the marker travel, rightward when the marker barely moves on screen', () => {
+    assert.deepEqual(markerDragUnit({ x: 0.3, y: -0.4 }), { x: 0.6, y: -0.8 });
+    assert.deepEqual(markerDragUnit({ x: 0.03, y: 0.02 }), { x: 1, y: 0 });
+    assert.equal(MARKER_DRAG_DEG_PER_PX, 0.5);
+  });
+
+  it('the step follows the marker dot in the overview and the plane view, for views it turned the wrong way', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    const rig = createCameraRig(camera, () => thorax, () => {}, null);
+    const W = 400,
+      H = 400;
+    const dotPx = (c: ProbeControl) => {
+      const pose = poseFromControl(thorax, c);
+      const q = pose.shaftOrientation;
+      const v = new THREE.Vector3(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y, MARKER_DOT_LOCAL.z)
+        .applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w))
+        .add(new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z))
+        .project(camera);
+      return { x: ((v.x + 1) / 2) * W, y: ((1 - v.y) / 2) * H };
+    };
+    try {
+      for (const id of ['plax', 'a4c', 'a3c', 'subcostal-ivc']) {
+        const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+        for (const framing of ['overview', 'plane'] as const) {
+          rig.zoom[framing]();
+          camera.updateMatrixWorld(true);
+          const step = markerStepPx(thorax, c, camera, W, H);
+          assert.ok(Math.hypot(step.x, step.y) > 0.05, `${id} ${framing}: ${JSON.stringify(step)}`);
+          const a = dotPx(c),
+            b = dotPx(manipulateProbe(c, { ...c, rotationDeg: c.rotationDeg + 5 }));
+          const along = (b.x - a.x) * step.x + (b.y - a.y) * step.y;
+          assert.ok(along > 0, `${id} ${framing}: the dot moves ${along} along the step`);
+        }
+      }
+    } finally {
+      rig.zoom.overview();
+    }
+  });
+
+  it('a press on the marker then 20 px along its travel turns the probe +10°, and against it -10°', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    const rig = createCameraRig(camera, () => thorax, () => {}, null); // the overview
+    camera.updateMatrixWorld(true);
+    const { probe, marker } = buildProbe();
+    const fakeEl = () => {
+      const children: unknown[] = [];
+      return { children, style: {}, setAttribute: () => {}, append: (...c: unknown[]) => children.push(...c) };
+    };
+    const dom = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      setPointerCapture: () => {},
+    });
+    Object.assign(globalThis, { window: new EventTarget(), document: { createElement: fakeEl } });
+    const detach = attachNavigatorInput({
+      el: { appendChild: () => {}, removeChild: () => {} } as unknown as HTMLDivElement,
+      dom: dom as unknown as HTMLCanvasElement,
+      camera,
+      rig,
+      dragAction: { current: 'probe' },
+      marker,
+      probe,
+      heart: { meshByGroup: new Map(), lvSegmentsByGeom: new Map() } as unknown as HeartMeshes,
+      cutPlane: new THREE.Plane(),
+      body: () => ({ thorax, heartFrame: null, skin: null, skeleton: null, ghost: null }),
+    });
+    const at = (target: EventTarget, type: string, x: number, y: number) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type), {
+          clientX: x,
+          clientY: y,
+          isPrimary: true,
+          pointerId: 1,
+          button: 0,
+          shiftKey: false,
+          altKey: false,
+        }),
+      );
+    try {
+      for (const id of ['a3c', 'subcostal-ivc', 'a4c']) {
+        const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        const pose = poseFromControl(thorax, c);
+        probe.position.set(pose.position.x, pose.position.y, pose.position.z);
+        const q = pose.shaftOrientation;
+        probe.quaternion.set(q.x, q.y, q.z, q.w);
+        probe.updateMatrixWorld(true);
+        const dot = new THREE.Vector3(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y, MARKER_DOT_LOCAL.z)
+          .applyMatrix4(probe.matrixWorld)
+          .project(camera);
+        const px = ((dot.x + 1) / 2) * 400,
+          py = ((1 - dot.y) / 2) * 400;
+        const unit = markerDragUnit(markerStepPx(thorax, c, camera, 400, 400));
+        for (const k of [1, -1]) {
+          useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+          at(dom, 'pointerdown', px, py);
+          at(window, 'pointermove', px + k * 10 * unit.x, py + k * 10 * unit.y);
+          at(window, 'pointermove', px + k * 20 * unit.x, py + k * 20 * unit.y);
+          at(window, 'pointerup', px + k * 20 * unit.x, py + k * 20 * unit.y);
+          const turned = useSimStore.getState().probe.rotationDeg - c.rotationDeg;
+          assert.ok(Math.abs(turned - k * 10) < 0.5, `${id} ${k > 0 ? 'along' : 'against'}: ${turned}°`);
+        }
+      }
     } finally {
       detach();
       Reflect.deleteProperty(globalThis, 'window');
