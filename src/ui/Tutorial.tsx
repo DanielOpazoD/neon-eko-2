@@ -16,7 +16,7 @@ const STEPS: {
 }[] = [
   {
     title: 'Mover la sonda',
-    body: 'Arrastra la sonda sobre el torso 3D (o usa las flechas) para deslizarla por la piel. La imagen responde de forma continua: no hay vistas "por botón".',
+    body: 'Arrastra la sonda sobre el torso 3D (o usa las flechas) para deslizarla por la piel. La imagen responde de forma continua; en Libre y Guiado, Vistas lleva a cada plano.',
     target: 'torso',
   },
   {
@@ -54,7 +54,7 @@ const STEPS: {
   },
   {
     title: 'Congelar y medir',
-    body: 'Espacio congela; arrastrando sobre el ECG o con la barra de cine se elige el cuadro. Con una herramienta (Caliper, Velocidad, VTI, Tiempo) haz clic sobre la imagen. Cada medición guarda vista y calidad: medir sobre un plano malo penaliza.',
+    body: 'Espacio congela; elige el cuadro con ← → o el cine y pulsa una medida sobre la imagen (o una herramienta en Medir). Cada medición guarda vista y calidad: medir sobre un plano malo penaliza.',
     target: 'freeze',
   },
 ];
