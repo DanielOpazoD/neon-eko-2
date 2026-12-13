@@ -826,5 +826,19 @@ describe('Display measurement tools math', () => {
       cw.map((t) => t.label),
       ['6 m/s', '4', '2', '0', '-2', '-4', '-6'],
     );
+
+    // CW ±0.8 m/s => 0.25 m/s steps labelled exactly, not rounded to 0.3 / 0.8
+    assert.deepEqual(
+      computeSpectralTicks(0.8, -0.8, false).map((t) => t.label),
+      ['0.75 m/s', '0.5', '0.25', '0', '-0.25', '-0.5', '-0.75'],
+    );
+    // Every CW tick label reads its own grid value, whatever the scale and baseline
+    for (let s = 0.3; s <= 7.0001; s += 0.05) {
+      for (const shift of [0, 0.3, -0.45]) {
+        for (const t of computeSpectralTicks(s + shift * s, -s + shift * s, false)) {
+          assert.equal(parseFloat(t.label), Number(t.valueMps.toFixed(2)), `${s} ${shift} ${t.label}`);
+        }
+      }
+    }
   });
 });
