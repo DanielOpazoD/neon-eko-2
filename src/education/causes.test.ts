@@ -769,4 +769,15 @@ describe('Depth and plane causes follow the recognised view', () => {
     assert.equal(cause({ ...v, landmarkLabels: { 'pap-pm': 'Papilar posteromedial' } }), 'Faltan referencias de la vista: Papilar posteromedial.');
     assert.equal(cause(v), 'Faltan referencias de la vista: pap-pm.');
   });
+
+  it('names the sector as the remedy only when a narrowed sector alone left the landmarks out', () => {
+    const v: ViewAnalysis = {
+      ...gainFailing({}),
+      components: { plane: 1, landmarks: 0.4, geometry: 1, centering: 1, depth: 1, gain: 1, artifacts: 1 },
+      missingLandmarks: ['tv', 'ra'],
+    };
+    const remedy = (a: ViewAnalysis) => explainAnalysis(a, settings()).find((c) => c.code === 'missing-landmarks')?.remedy;
+    assert.match(remedy({ ...v, sectorLimitedLandmarks: ['tv', 'ra'] }) ?? '', /^Amplía el sector/);
+    assert.match(remedy(v) ?? '', /^Ajusta la profundidad y el ángulo/);
+  });
 });
