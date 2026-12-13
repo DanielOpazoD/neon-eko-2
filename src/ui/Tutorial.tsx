@@ -71,14 +71,26 @@ interface Rect {
 
 /**
  * Where the card goes for a framed target: beside it when there is room, under it otherwise, never past the bottom
- * of the window (`cardH` is the card as rendered); the arrow aims at the target's middle.
+ * of the window nor over the mode bar (`floor`, its top edge); a target in the mode bar gets the card above it, so the
+ * card neither hides under the bar nor covers its controls (`cardH` is the card as rendered); the arrow aims at the
+ * target's middle.
  */
 function placeCard(
   r: Rect,
   cardH: number,
-): { left: number; top: number; arrow: 'left' | 'right' | 'up'; arrowAt: number } {
+  floor = window.innerHeight,
+): { left: number; top: number; arrow: 'left' | 'right' | 'up' | 'down'; arrowAt: number } {
   const vw = window.innerWidth,
-    vh = window.innerHeight;
+    vh = Math.min(window.innerHeight, floor);
+  if (r.top >= vh - 1) {
+    const left = Math.max(12, Math.min(vw - CARD_W - 12, r.left));
+    return {
+      left,
+      top: Math.max(12, vh - cardH - 12),
+      arrow: 'down',
+      arrowAt: clampArrow(r.left + r.width / 2 - left, CARD_W),
+    };
+  }
   const top = Math.max(12, Math.min(vh - cardH - 12, r.top - 4));
   const cy = r.top + r.height / 2;
   if (r.left + r.width + 16 + CARD_W < vw) {
@@ -167,7 +179,9 @@ export function Tutorial() {
 
   if (!open) return null;
   const s = STEPS[step]!;
-  const place = rect ? placeCard(rect, cardH) : null;
+  const place = rect
+    ? placeCard(rect, cardH, document.querySelector('.modebar')?.getBoundingClientRect().top)
+    : null;
   const finish = () => {
     setUi({ tutorialDone: true, consoleTab: tabAtStart.current });
   };

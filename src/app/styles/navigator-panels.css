@@ -735,9 +735,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--r-lg);
   padding: 14px 16px 12px;
-  /* above the mode bar (z 10) and the top bar (z 11): the steps that frame Color, PW and Congelar put the card over the
-     mode bar, which covered its buttons */
-  z-index: 12;
+  z-index: 7;
   box-shadow: var(--shadow-2);
 }
 .tutorial h4 {

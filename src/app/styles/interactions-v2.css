@@ -990,6 +990,12 @@
   left: var(--arrow-at, 22px);
   transform: rotate(45deg);
 }
+.tutorial.arrow-down::before {
+  display: block;
+  bottom: -7px;
+  left: var(--arrow-at, 22px);
+  transform: rotate(225deg);
+}
 /* the spotlit control is not dimmed by room mode while the tour runs */
 .app.room:has(.tour-hole) .topbar,
 .app.room:has(.tour-hole) .left,
