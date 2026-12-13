@@ -1,5 +1,5 @@
 import { formatAtrialSize } from '../format';
-import { examClosed } from '@/app/modePolicy';
+import { examClosed, modePolicy } from '@/app/modePolicy';
 import { markerLabel, structureLabel, type ReviewMarker } from '@/app/review';
 import {
   flowAngleBadgeOn,
@@ -47,6 +47,20 @@ import {
  */
 export function chipLabel(ms: { label: string; measurementId?: string | null }): string {
   return (ms.measurementId ? getMeasurementSpec(ms.measurementId)?.shortLabel : undefined) ?? ms.label;
+}
+
+/**
+ * Colour of the technique dot before a value on the image: amber when the technique check warns, red when it rejects
+ * the measurement, none when it is adequate or not graded. Practice modes only: the exam does not grade technique on
+ * screen, as the report and the measurement list do not.
+ */
+export function chipTechniqueDot(
+  ms: { technique?: { findings: readonly { level: 'ok' | 'warn' | 'invalid' }[] } | null },
+  showViewFeedback: boolean,
+): string | null {
+  const f = showViewFeedback ? ms.technique?.findings : undefined;
+  if (!f) return null;
+  return f.some((x) => x.level === 'invalid') ? '#f87171' : f.some((x) => x.level === 'warn') ? '#fbbf24' : null;
 }
 
 /**
@@ -236,6 +250,9 @@ export interface ChipBox {
 
 export const VALUE_CHIP_HEIGHT = 20;
 export const VALUE_CHIP_CLOSE_WIDTH = 18;
+/** The technique dot before a chip's value: 6 px across, then a 4 px gap to the text. */
+const CHIP_DOT_RADIUS = 3;
+const CHIP_DOT_SPACE = 2 * CHIP_DOT_RADIUS + 4;
 
 /** Compute screen layout for a measurement value chip and its optional right-hand × delete button. */
 export function computeValueChipLayout(
@@ -829,6 +846,7 @@ export function drawOverlay(
   }
   const placedChips: ChipBox[] = [];
   const allowChipDelete = !ui.reviewMode && !examClosed(st);
+  const gradeTechnique = modePolicy(st.mode).showViewFeedback;
   for (const { ms, geometry } of shown) {
     let anchor = geometry[geometry.length - 1];
     if (ms.kind === 'vti' && geometry.length > 2 && stripBaselineY !== undefined) {
@@ -872,6 +890,7 @@ export function drawOverlay(
         '#ffc857',
         placedChips,
         allowChipDelete ? { hovered: hoveredDeleteId === ms.id } : undefined,
+        chipTechniqueDot(ms, gradeTechnique),
       );
       if (allowChipDelete && chipLayout.close && outDeleteTargets) {
         outDeleteTargets.push({
@@ -1340,10 +1359,12 @@ function drawValueChip(
   color: string,
   placed?: ChipBox[],
   closeBtn?: { hovered: boolean },
+  dotColor?: string | null,
 ): { chip: ChipBox; close: ChipBox | null } {
   const font = ctx.font;
   ctx.font = canvasFont(10.5, 'mono');
-  const textW = ctx.measureText(text).width;
+  const dotW = dotColor ? CHIP_DOT_SPACE : 0;
+  const textW = ctx.measureText(text).width + dotW;
   const dpr = window.devicePixelRatio || 1;
   const canvasW = ctx.canvas.width / dpr;
   const canvasH = ctx.canvas.height / dpr;
@@ -1362,9 +1383,15 @@ function drawValueChip(
   ctx.fill();
   ctx.stroke();
 
+  if (dotColor) {
+    ctx.fillStyle = dotColor;
+    ctx.beginPath();
+    ctx.arc(chip.left + 6 + CHIP_DOT_RADIUS, chip.top + h / 2, CHIP_DOT_RADIUS, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.fillStyle = color;
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, chip.left + 6, chip.top + h / 2 + 0.5);
+  ctx.fillText(text, chip.left + 6 + dotW, chip.top + h / 2 + 0.5);
 
   if (close) {
     if (closeBtn?.hovered) {
