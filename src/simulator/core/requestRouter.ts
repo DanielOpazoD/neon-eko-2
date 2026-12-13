@@ -31,7 +31,7 @@ import { findDopplerTargetFromPolar, lvotDopplerTarget } from '@/simulator/measu
 import { computeAutoOpt, computeAutoOptOverBeat } from '@/simulator/renderer/postprocess/autoOpt';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import { allocPolarFrame, polarSpecFor, type PolarFrame, type Scene } from '@/simulator/renderer/types';
-import { analyzeView } from '@/simulator/view-recognition/viewQuality';
+import { analyzeView, shadowMask } from '@/simulator/view-recognition/viewQuality';
 import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import type { CineBuffer, CineFrame } from './cineBuffer';
@@ -253,9 +253,18 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
   }
   if (req.kind === 'autoOpt') {
     if (!ctx.display || !ctx.frame) return null;
+    // the samples in shadow, from the live frame's transmission (the cine keeps none), when it is the newest frame's
+    const newest = ctx.cine.select(0);
+    const { spec } = ctx.frame;
+    const echo = newest?.acquisition.settings ?? ctx.input.settings;
+    const skip =
+      !newest ||
+      (newest.spec.lines === spec.lines && newest.spec.samples === spec.samples && newest.spec.depthCm === spec.depthCm)
+        ? shadowMask(ctx.frame, echo.frequencyMHz, echo.harmonics, newest?.scene.physics.windowAttenuation, ctx.thorax.chestWall)
+        : undefined;
     const opt =
-      computeAutoOptOverBeat(ctx.cine, ctx.input.settings) ??
-      computeAutoOpt(ctx.display, ctx.frame.tissue, ctx.frame.spec, ctx.input.settings);
+      computeAutoOptOverBeat(ctx.cine, ctx.input.settings, skip) ??
+      computeAutoOpt(ctx.display, ctx.frame.tissue, spec, ctx.input.settings, skip);
     return { kind: 'autoOpt', gainDb: opt.gainDb, tgcDb: opt.tgcDb };
   }
   if (req.kind === 'cinePhaseJump') {

@@ -11,7 +11,9 @@ import { grayMapByte, LOG_KNEE_SPAN, LOG_KNEE_START, softKneeCompress } from './
  * a weak wall is not bought with a grey cavity. A grey difference becomes a dB difference through the inverse of the
  * active grey map (the log compression is linear in dB: ΔdB = Δy·DR). The gain takes the mean of the band totals and
  * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC, and a frame with almost no
- * heart in it (the suprasternal arch) asks for nothing. Each band gathers the samples nearest its TGC knot, so the
+ * heart in it (the suprasternal arch) asks for nothing. Samples in shadow are not read: a rib shadow read as dark
+ * myocardium never met the target, and the press overgained the lit heart (normal A4C, probe 1.5 cm up: +8 dB, lit
+ * myocardium 0.54 for a target of 0.38). A sector almost all in shadow asks for nothing; the shadow hint says to move. Each band gathers the samples nearest its TGC knot, so the
  * correction it asks for is the one the interpolated TGC curve gives it.
  *
  * The myocardium is brighter in diastole than in systole (3–7 dB of median in the normal A4C and PLAX), so one frame
@@ -164,10 +166,12 @@ function voteFrame(
   spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
   settings: AutoOptSettings,
   votes: BandVotes,
+  skip?: Uint8Array,
 ): void {
   const { lines, samples } = spec;
   const n = lines * samples;
   if (display.length < n || labels.length < n || lines < 2 || samples < BAND_COUNT) return;
+  const shadow = skip?.length === n ? skip : undefined;
   const myo = new Uint32Array(BAND_COUNT * 256);
   const blood = new Uint32Array(BAND_COUNT * 256);
   const myoN = new Uint32Array(BAND_COUNT);
@@ -184,7 +188,7 @@ function voteFrame(
     const row = li * samples;
     for (let si = 0; si < samples; si++) {
       const c = classOf[labels[row + si]!]!;
-      if (c === NOT_READ) continue;
+      if (c === NOT_READ || shadow?.[row + si]) continue;
       const b = bandOf[si]!;
       if (c === MYOCARDIUM) {
         myo[b * 256 + display[row + si]!]!++;
@@ -244,26 +248,29 @@ function settle(votes: BandVotes, current: AutoOptSettings): AutoOptResult {
   return { gainDb, tgcDb };
 }
 
-/** Auto-Opt from one displayed frame and its tissue labels. */
+/** Auto-Opt from one displayed frame and its tissue labels; `skip` marks the samples in shadow (1), left unread. */
 export function computeAutoOpt(
   display: Uint8ClampedArray,
   tissue: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
   current: AutoOptSettings,
+  skip?: Uint8Array,
 ): AutoOptResult {
   const votes = newVotes();
-  voteFrame(display, tissue, BY_TISSUE, spec, current, votes);
+  voteFrame(display, tissue, BY_TISSUE, spec, current, votes, skip);
   return settle(votes, current);
 }
 
 /**
  * Auto-Opt from the frames of the last beat in the cine (newest first through `select(0)`, `select(-1)`…) acquired
  * without a break from the newest frame's geometry, probe position and echo settings, each read against the gain, TGC,
- * dynamic range and grey map it was acquired with. Null when the cine is empty.
+ * dynamic range and grey map it was acquired with. Null when the cine is empty. `skip` marks the newest frame's samples
+ * in shadow (1): the ribs and the lung do not move with the heart, so every frame of the beat leaves them unread.
  */
 export function computeAutoOptOverBeat(
   cine: { readonly length: number; select(offset: number): AutoOptCineFrame | undefined },
   current: AutoOptSettings,
+  skip?: Uint8Array,
 ): AutoOptResult | null {
   const newest = cine.length > 0 ? cine.select(0) : undefined;
   if (!newest) return null;
@@ -275,7 +282,7 @@ export function computeAutoOptOverBeat(
     if (f.spec.lines !== spec.lines || f.spec.samples !== spec.samples || f.spec.depthCm !== spec.depthCm) break;
     if (!sameEcho(f.acquisition.settings, newest.acquisition.settings)) break;
     if (!sameCineProbePosition(f.acquisition.probe, newest.acquisition.probe)) break;
-    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, votes);
+    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, votes, skip);
   }
   return settle(votes, current);
 }
