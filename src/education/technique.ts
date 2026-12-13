@@ -291,7 +291,7 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
             );
           else add('edges', 'ok', 'Extremos sobre los bordes endocárdicos.');
         }
-      } else if (pl.segment === 'jet') {
+      } else if (pl.segment === 'jet' || pl.segment === 'space') {
         const aortic = spec.id === 'ar-vena-contracta';
         const neck = aortic ? ctx.aorticNeckPlacement : spec.id === 'mr-vena-contracta' ? ctx.mitralNeckPlacement : 'ok';
         if (neck !== 'ok') {

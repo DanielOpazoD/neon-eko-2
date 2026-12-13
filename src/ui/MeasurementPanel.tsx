@@ -13,6 +13,7 @@ const GROUP_LABEL: Record<MeasurementSpec['group'], string> = {
   valves: 'Insuficiencias valvulares',
   right: 'Corazón derecho',
   atria: 'Aurículas',
+  pericardium: 'Pericardio',
 };
 
 /**
@@ -118,7 +119,7 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
 
   const required = MEASUREMENT_SPECS.filter((m) => requiredIds.includes(m.id));
   const requiredDone = required.filter((spec) => latestOf(spec.id) !== null).length;
-  const groups = (['lv', 'lvot-av', 'diastole', 'valves', 'right', 'atria'] as const).map((g) => {
+  const groups = (['lv', 'lvot-av', 'diastole', 'valves', 'right', 'atria', 'pericardium'] as const).map((g) => {
     const items = MEASUREMENT_SPECS.filter((m) => m.group === g && !requiredIds.includes(m.id));
     const done = items.filter((spec) => latestOf(spec.id) !== null).length;
     return { g, items, done };

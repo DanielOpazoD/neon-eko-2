@@ -18,8 +18,8 @@ export type PhaseRequirement =
 export interface PlacementRule {
   /** Structures the gate / segment midpoint / cursor line must touch. */
   structures: number[];
-  /** For caliper measurements: 'cavity' = inner-edge cavity with tissue at both ends; 'wall' = wall thickness; 'jet' = Color Doppler jet neck (e.g. vena contracta). */
-  segment?: 'cavity' | 'wall' | 'jet';
+  /** For caliper measurements: 'cavity' = inner-edge cavity with tissue at both ends; 'wall' = wall thickness; 'jet' = Color Doppler jet neck (e.g. vena contracta); 'space' = a fluid space between two layers (pericardial effusion). */
+  segment?: 'cavity' | 'wall' | 'jet' | 'space';
   /** The target alone ('la válvula aórtica'): the technique feedback supplies «Volumen de muestra en» or «La línea
    * del cursor atraviesa». */
   label: string;
@@ -43,7 +43,7 @@ export interface MeasurementSpec {
   tolerancePct: number;
   referenceIds: string[];
   /** Group in the panel. */
-  group: 'lv' | 'lvot-av' | 'diastole' | 'valves' | 'right' | 'atria';
+  group: 'lv' | 'lvot-av' | 'diastole' | 'valves' | 'right' | 'atria' | 'pericardium';
 }
 
 const LV_CAVITY = [Structure.LvCavity];
@@ -1029,6 +1029,31 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     tolerancePct: 15,
     referenceIds: ['ase-diastolic-2025'],
     group: 'diastole',
+  },
+  {
+    // ASE 2019 / ASE-EACVI 2013: the largest echo-free space at end-diastole; < 1 small, 1-2 moderate, > 2 cm large.
+    // No subcostal view and no colour: either would make it the only chip on a frozen subcostal 4C or colour PSAX in
+    // every case.
+    id: 'pericardial-effusion',
+    label: 'Derrame pericárdico (telediástole)',
+    shortLabel: 'Derrame',
+    kind: 'linear',
+    units: 'cm',
+    tool: 'caliper',
+    modalities: ['2d'],
+    views: ['plax', 'psax-pm'],
+    phase: 'ed',
+    placement: {
+      structures: [Structure.PericardialEffusion],
+      segment: 'space',
+      label: 'el espacio pericárdico libre de ecos',
+    },
+    instruction:
+      'En telediástole, mide el mayor espacio libre de ecos, perpendicular al epicardio, de la hoja visceral a la parietal.',
+    truth: (t) => (t.pericardium.effusionCm > 0 ? t.pericardium.effusionCm : null),
+    tolerancePct: 20,
+    referenceIds: ['ase-tte-2019'],
+    group: 'pericardium',
   },
 ];
 

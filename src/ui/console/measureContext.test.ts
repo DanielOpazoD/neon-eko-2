@@ -913,6 +913,10 @@ describe('measurements offered on a frozen image and their sequence', () => {
       ['ar-vena-contracta', 'mr-vena-contracta', 'mr-pisa-radius'],
     );
     assert.deepEqual(ids(contextualSpecs('a5c', 'color', [])), []);
+    // the effusion caliper sorts after the PLAX chain and adds no chip to a subcostal or colour PSAX image
+    assert.deepEqual(ids(contextualSpecs('psax-pm', '2d', [])), ['ivsd', 'lv-edd', 'lvpwd']);
+    assert.deepEqual(ids(contextualSpecs('psax-pm', 'color', [])), []);
+    assert.deepEqual(ids(contextualSpecs('subcostal-4c', '2d', [])), []);
   });
 
   it('skips what is already on the image, and offers the first three again once all are taken', () => {

@@ -536,6 +536,12 @@ describe('report headline and conclusion', () => {
       conclusionLine('rv-dilated', [], [meas('rv-basal', 4.8, { sourceViewId: 'rv-focused' })]),
       'Ventrículo derecho dilatado (diámetro basal 4,8 cm)',
     );
+    // the tamponade case's effusion, when the learner measured it; a line under «Otras mediciones», no range
+    const effusion = [meas('pericardial-effusion', 2.3, { sourceViewId: 'plax' })];
+    assert.equal(conclusionLine('effusion', [], effusion, male), 'Derrame pericárdico (2,3 cm)');
+    assert.equal(conclusionLine('effusion', [], []), 'Derrame pericárdico');
+    const other = reportSections(effusion, [], male, false);
+    assert.deepEqual(other.map((s) => [s.id, s.lines[0]!.range, s.lines[0]!.flag]), [['other', null, null]]);
     // the checklist keeps its criterion as a teaching aid
     assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
   });

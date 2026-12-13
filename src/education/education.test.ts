@@ -855,6 +855,22 @@ describe('caliper ends on a border', () => {
   });
 });
 
+describe('a caliper across the pericardial effusion', () => {
+  const placement = (along: number[]) =>
+    evaluateTechnique(getMeasurementSpec('pericardial-effusion')!, {
+      modality: '2d', viewId: 'plax', viewScore: 90, phase: 0.02, phaseMarks: null, gate: null, segmentStructures: along,
+    }).findings.find((f) => f.code === 'placement')!;
+
+  it('grades the echo-free space without wall wording, and a caliper off it as invalid', () => {
+    const on = placement(Array<number>(10).fill(Structure.PericardialEffusion));
+    assert.equal(on.level, 'ok');
+    assert.equal(on.message, 'Caliper sobre el espacio pericárdico libre de ecos.');
+    const off = placement([...Array<number>(3).fill(Structure.PericardialEffusion), ...Array<number>(7).fill(Structure.LvCavity)]);
+    assert.equal(off.level, 'invalid');
+    for (const f of [on, off]) assert.doesNotMatch(f.message, /pared/);
+  });
+});
+
 describe('placement feedback on a strip', () => {
   it('names the target once: no «Volumen de muestra en volumen de muestra en…»', () => {
     // the labels carried their own prefix: 50 of these 56 messages read doubled, e.g. «debe estar en volumen de muestra
