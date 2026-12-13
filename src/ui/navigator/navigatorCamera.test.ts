@@ -5,7 +5,8 @@ import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { qRotate } from '@/core/quat';
 import { v3 } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
-import { useSimStore } from '@/app/store';
+import { useHudStore, useSimStore } from '@/app/store';
+import type { SimOutput } from '@/simulator/core/protocol';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
@@ -96,6 +97,47 @@ describe('3D navigator plane view', () => {
       }
     } finally {
       useSimStore.setState({ probe: before.probe, settings: before.settings });
+    }
+  });
+
+  it('center() focuses on the frozen cine probe when frozen and the live probe when running', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById(CASE_INPUTS[0]!.id), REST_PATIENT);
+    const plax = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'plax')!, heart, thorax);
+    const a4c = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'a4c')!, heart, thorax);
+    const beforeSim = useSimStore.getState();
+    const beforeHud = useHudStore.getState().hud;
+    try {
+      useSimStore.setState({ probe: plax });
+      useHudStore.setState({
+        hud: {
+          frozen: true,
+          acquisition: { probe: a4c, settings: beforeSim.settings },
+        } as unknown as SimOutput,
+      });
+      const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+      const rig = createCameraRig(camera, () => thorax, () => {});
+      rig.zoom.center();
+      const frozenPos = poseFromControl(thorax, a4c).position;
+      assert.ok(Math.abs(rig.orbit.tx - frozenPos.x) < 1e-9, `tx ${rig.orbit.tx} vs ${frozenPos.x}`);
+      assert.ok(Math.abs(rig.orbit.ty - frozenPos.y) < 1e-9, `ty ${rig.orbit.ty} vs ${frozenPos.y}`);
+      assert.ok(Math.abs(rig.orbit.tz - (frozenPos.z - 5)) < 1e-9, `tz ${rig.orbit.tz} vs ${frozenPos.z - 5}`);
+      assert.equal(rig.orbit.r, 30);
+
+      // once unfrozen, center() tracks the live store probe again
+      useHudStore.setState({
+        hud: {
+          frozen: false,
+          acquisition: { probe: a4c, settings: beforeSim.settings },
+        } as unknown as SimOutput,
+      });
+      rig.zoom.center();
+      const livePos = poseFromControl(thorax, plax).position;
+      assert.ok(Math.abs(rig.orbit.tx - livePos.x) < 1e-9, `live tx ${rig.orbit.tx} vs ${livePos.x}`);
+      assert.ok(Math.abs(rig.orbit.ty - livePos.y) < 1e-9, `live ty ${rig.orbit.ty} vs ${livePos.y}`);
+      assert.ok(Math.abs(rig.orbit.tz - (livePos.z - 5)) < 1e-9, `live tz ${rig.orbit.tz} vs ${livePos.z - 5}`);
+    } finally {
+      useSimStore.setState({ probe: beforeSim.probe, settings: beforeSim.settings });
+      useHudStore.setState({ hud: beforeHud });
     }
   });
 });

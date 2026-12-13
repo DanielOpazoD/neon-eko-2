@@ -68,7 +68,7 @@ export function skinCrossSection(
   const x = t.aw * Math.sign(s) * Math.pow(absS, p);
   let z = -t.bDepth + t.bDepth * Math.sign(c) * Math.pow(absC, p);
   if (y > 8) z -= 0.12 * (y - 8) * (y - 8);
-  if (y < -8) z -= 0.18 * (-8 - y);
+  if (y < -8) z -= t.abdomenSlope * (-8 - y);
   // Outward transverse normal of superellipse (|x/aw|^n + |(z+b)/b|^n = 1)
   const gx = (Math.sign(s) * Math.pow(Math.max(1e-6, absS), 2 - p)) / Math.max(1, t.aw);
   const gz = (Math.sign(c) * Math.pow(Math.max(1e-6, absC), 2 - p)) / Math.max(1, t.bDepth);
