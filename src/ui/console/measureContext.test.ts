@@ -897,6 +897,8 @@ describe('measurements offered on a frozen image and their sequence', () => {
   it('offers the sequence of the view and modality first, then the rest of the view', () => {
     assert.deepEqual(ids(contextualSpecs('a4c', 'pw', [])), ['mitral-e', 'mitral-a', 'mitral-dt']);
     assert.deepEqual(ids(contextualSpecs('plax', '2d', [])), ['ivsd', 'lv-edd', 'lvpwd']);
+    // the A4C LV basal caliper (RV/LV ratio) is not among the first chips: the panel offers it
+    assert.deepEqual(ids(contextualSpecs('a4c', '2d', [])), ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume']);
     assert.deepEqual(ids(contextualSpecs('a4c', 'tdi', [])), ['e-prime-septal', 'e-prime-lateral', 'rv-s-prime']);
     // E is measured with CW too, across a stenotic mitral valve
     assert.deepEqual(ids(contextualSpecs('a4c', 'cw', [])), ['mitral-e', 'mr-vmax', 'mr-vti']);
