@@ -11,8 +11,11 @@ import { grayMapByte, LOG_KNEE_SPAN, LOG_KNEE_START, softKneeCompress } from './
  * a weak wall is not bought with a grey cavity. A grey difference becomes a dB difference through the inverse of the
  * active grey map (the log compression is linear in dB: ΔdB = Δy·DR). The gain takes the mean of the band totals and
  * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC, and a frame with almost no
- * heart in it (the suprasternal arch) asks for nothing. Each band gathers the samples nearest its TGC knot, so the
- * correction it asks for is the one the interpolated TGC curve gives it.
+ * heart in it (the suprasternal arch) asks for nothing. Samples in shadow are not read: a rib shadow read as dark
+ * myocardium never met the target, and the press overgained the lit heart (normal A4C, probe 1.5 cm up: +8 dB, lit
+ * myocardium 0.54 for a target of 0.38). A sector almost all in shadow asks for nothing; the shadow hint says to move.
+ * Each band gathers the samples nearest its TGC knot, so the correction it asks for is the one the interpolated TGC
+ * curve gives it.
  *
  * The myocardium is brighter in diastole than in systole (3–7 dB of median in the normal A4C and PLAX), so one frame
  * answers differently at each phase: the console reads the frames of the last beat, each against its own gain and TGC,
@@ -56,9 +59,10 @@ const MIN_BAND_SAMPLES = 24;
 /**
  * Least share of the read sector in myocardium for a frame to vote. The suprasternal arch shows 0.1–1.4% (a sliver of
  * far wall, without the blood cap since the vessels' blood is not read: it asked for +22 dB), the subcostal IVC view
- * 1.9–6.4% and the other views 5.7% or more.
+ * 1.9–6.4% and the other views 5.7% or more. Under a named shadow the view analysis judges no dark myocardium below
+ * it either (lit myocardium only), so the tutor does not ask for gain a press would not give.
  */
-const MIN_MYOCARDIUM_SHARE = 0.02;
+export const AUTO_OPT_MIN_MYOCARDIUM_SHARE = 0.02;
 /** Largest TGC Auto-Opt leaves on a band relative to the gain (dB). */
 export const AUTO_OPT_TGC_LIMIT_DB = 6;
 const GAIN_LIMIT_DB = 24;
@@ -156,6 +160,12 @@ interface BandVotes {
   weight: Float64Array;
 }
 
+/** The lines Auto-Opt reads, [first, end): not the outer 8% on each side, where rib and lung edges dominate. */
+export function autoOptLines(lines: number): [number, number] {
+  const lStart = Math.floor(lines * 0.08);
+  return [lStart, Math.max(lStart + 1, Math.ceil(lines * 0.92))];
+}
+
 /** Add one frame's vote: per band, the gain + TGC that brings its myocardium to target without greying its blood. */
 function voteFrame(
   display: Uint8ClampedArray,
@@ -164,10 +174,12 @@ function voteFrame(
   spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
   settings: AutoOptSettings,
   votes: BandVotes,
+  skip?: Uint8Array,
 ): void {
   const { lines, samples } = spec;
   const n = lines * samples;
   if (display.length < n || labels.length < n || lines < 2 || samples < BAND_COUNT) return;
+  const shadow = skip?.length === n ? skip : undefined;
   const myo = new Uint32Array(BAND_COUNT * 256);
   const blood = new Uint32Array(BAND_COUNT * 256);
   const myoN = new Uint32Array(BAND_COUNT);
@@ -177,14 +189,12 @@ function voteFrame(
   for (let si = 0; si < samples; si++) {
     bandOf[si] = Math.round(((si + 0.5) / samples) * (BAND_COUNT - 1));
   }
-  // the outer 8% of lines on each side, where rib and lung edges dominate, is left out
-  const lStart = Math.floor(lines * 0.08);
-  const lEnd = Math.max(lStart + 1, Math.ceil(lines * 0.92));
+  const [lStart, lEnd] = autoOptLines(lines);
   for (let li = lStart; li < lEnd; li++) {
     const row = li * samples;
     for (let si = 0; si < samples; si++) {
       const c = classOf[labels[row + si]!]!;
-      if (c === NOT_READ) continue;
+      if (c === NOT_READ || shadow?.[row + si]) continue;
       const b = bandOf[si]!;
       if (c === MYOCARDIUM) {
         myo[b * 256 + display[row + si]!]!++;
@@ -197,7 +207,7 @@ function voteFrame(
   }
   let myoTotal = 0;
   for (let b = 0; b < BAND_COUNT; b++) myoTotal += myoN[b]!;
-  if (myoTotal < MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
+  if (myoTotal < AUTO_OPT_MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
   const dr = settings.dynamicRangeDb > 0 ? settings.dynamicRangeDb : 70;
   const inv = inverseGrayMap(settings.grayMap ?? 'clinical');
   const yMyoTarget = inv[AUTO_OPT_MYOCARDIUM_GREY]!;
@@ -244,26 +254,29 @@ function settle(votes: BandVotes, current: AutoOptSettings): AutoOptResult {
   return { gainDb, tgcDb };
 }
 
-/** Auto-Opt from one displayed frame and its tissue labels. */
+/** Auto-Opt from one displayed frame and its tissue labels; `skip` marks the samples in shadow (1), left unread. */
 export function computeAutoOpt(
   display: Uint8ClampedArray,
   tissue: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
   current: AutoOptSettings,
+  skip?: Uint8Array,
 ): AutoOptResult {
   const votes = newVotes();
-  voteFrame(display, tissue, BY_TISSUE, spec, current, votes);
+  voteFrame(display, tissue, BY_TISSUE, spec, current, votes, skip);
   return settle(votes, current);
 }
 
 /**
  * Auto-Opt from the frames of the last beat in the cine (newest first through `select(0)`, `select(-1)`…) acquired
  * without a break from the newest frame's geometry, probe position and echo settings, each read against the gain, TGC,
- * dynamic range and grey map it was acquired with. Null when the cine is empty.
+ * dynamic range and grey map it was acquired with. Null when the cine is empty. `skip` marks the newest frame's samples
+ * in shadow (1): the ribs and the lung do not move with the heart, so every frame of the beat leaves them unread.
  */
 export function computeAutoOptOverBeat(
   cine: { readonly length: number; select(offset: number): AutoOptCineFrame | undefined },
   current: AutoOptSettings,
+  skip?: Uint8Array,
 ): AutoOptResult | null {
   const newest = cine.length > 0 ? cine.select(0) : undefined;
   if (!newest) return null;
@@ -275,7 +288,7 @@ export function computeAutoOptOverBeat(
     if (f.spec.lines !== spec.lines || f.spec.samples !== spec.samples || f.spec.depthCm !== spec.depthCm) break;
     if (!sameEcho(f.acquisition.settings, newest.acquisition.settings)) break;
     if (!sameCineProbePosition(f.acquisition.probe, newest.acquisition.probe)) break;
-    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, votes);
+    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, votes, skip);
   }
   return settle(votes, current);
 }

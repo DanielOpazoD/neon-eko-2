@@ -5,7 +5,7 @@ import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 // the modality table is a leaf (types only behind it) that the console UI already loads
 import { isSpectralModality } from '@/simulator/renderer/modality';
 // the view definitions are data the UI already loads (audit B7)
-import { apexForeshortened, FORESHORTENING_REMEDY } from '@/simulator/windows/viewDefinitions';
+import { apexForeshortened, FORESHORTENING_REMEDY, SHADOW_CAUSE_FRACTION } from '@/simulator/windows/viewDefinitions';
 
 /**
  * Causal explanations (spec 91): every hint the tutor gives is tied to a physical cause and the effect
@@ -62,6 +62,7 @@ export function explainAnalysis(
   }
   // a diffuse loss between the ribs ends on «Penetración», which answers the dark myocardium as well: one remedy
   let penetrationCause = false;
+  let shadow: CausalExplanation | null = null;
   // a light probe dims every line: the shadow and the dark myocardium are the contact's (`ViewAnalysis.poorContact`)
   if (v.poorContact) {
     out.push({
@@ -70,12 +71,15 @@ export function explainAnalysis(
       effect: 'Todas las líneas pierden eco: la imagen se oscurece y parece en sombra sin costilla ni pulmón delante.',
       remedy: 'Apoya la sonda con más presión (W) antes de tocar la ganancia.',
     });
-  } else if (v.shadowFraction > 0.2) {
+  } else if (v.shadowFraction > SHADOW_CAUSE_FRACTION) {
     const diffuse = v.diffuseShadow === true && (v.window === 'parasternal' || v.window === 'apical');
-    const cause = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ, patient, diffuse);
-    if (cause) out.push(cause);
-    penetrationCause = diffuse && cause?.remedy === PENETRATION_REMEDY;
+    shadow = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ, patient, diffuse);
+    if (shadow) out.push(shadow);
+    penetrationCause = diffuse && shadow?.remedy === PENETRATION_REMEDY;
   }
+  // the gain is judged on the lit heart under a named shadow: when even that is dark, the shadow's «no subas la
+  // ganancia» would contradict the gain's «Sube la ganancia» beside it
+  let raisesGain = false;
   if (c.gain < 0.7) {
     // what the image shows, as the hint reads it: with the power lowered a positive gain can still leave it dark.
     // Analyses from saved reports carry no flags; there the gain's sign decides, as it did
@@ -86,11 +90,13 @@ export function explainAnalysis(
     if (dark && v.reducedPowerDb !== undefined) {
       const spectral = modality !== undefined && isSpectralModality(modality);
       out.push(reducedPowerCause(v.reducedPowerDb, over, settings.harmonics, spectral));
+      raisesGain = !over;
     } else if (!(v.poorContact && !over) && !(penetrationCause && !over)) {
       // the console setting behind the greys, as viewQuality's `gainHint` names it: THI off, a frequency above the default
       const clutter = over && !settings.harmonics;
       const clutterAndGain = clutter && settings.gainDb > THI_CLEARS_GAIN_DB;
       const attenuated = !over && settings.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz;
+      raisesGain = !over && !attenuated;
       out.push({
         code: over ? 'over-gain' : 'under-gain',
         cause: clutter
@@ -115,6 +121,7 @@ export function explainAnalysis(
       });
     }
   }
+  if (raisesGain && shadow) shadow.remedy = shadow.remedy.replace(NO_MORE_GAIN, '');
   if (c.depth < 0.7) {
     out.push({
       code: 'depth',
@@ -158,6 +165,9 @@ function frequencyText(mhz: number): string {
  * DLI, as in viewQuality's shadow hint: supine, the posture comes first. The breath does not change it (HOCM A4C 25, 26
  * and 27 % in expiration, free breathing and inspiration, all diffuse). Without the patient the old wording stays.
  */
+/** The end of a rib or lung shadow's remedy: gain does not bring back echo the obstacle stopped. */
+const NO_MORE_GAIN = '; no subas la ganancia';
+
 function shadowCause(
   window: ViewAnalysis['window'],
   fraction: number,
@@ -192,7 +202,7 @@ function shadowCause(
       code: 'shadowing',
       cause: `Una costilla, el esternón o el pulmón (más en supino) bloquea parte del sector (${share}).`,
       effect,
-      remedy: 'Gira al paciente a DLI o muévete al espacio intercostal vecino; no subas la ganancia.',
+      remedy: `Gira al paciente a DLI o muévete al espacio intercostal vecino${NO_MORE_GAIN}.`,
     };
   const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
   if (diffuse && patient)
@@ -208,7 +218,7 @@ function shadowCause(
     code: 'shadowing',
     cause: `Una costilla, el pulmón o una calcificación bloquea parte del sector (${share}).`,
     effect,
-    remedy: `Muévete al espacio intercostal vecino${breathing ? ', pide espiración' : ''} o rota levemente para esquivar el obstáculo; no subas la ganancia.`,
+    remedy: `Muévete al espacio intercostal vecino${breathing ? ', pide espiración' : ''} o rota levemente para esquivar el obstáculo${NO_MORE_GAIN}.`,
   };
 }
 
