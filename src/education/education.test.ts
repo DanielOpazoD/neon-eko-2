@@ -939,3 +939,27 @@ describe('the verified CW envelopes and the beam angle', () => {
     assert.equal(mitral?.message, 'La línea CW recoge el núcleo del llenado mitral.');
   });
 });
+
+describe('pulmonary-vein S reversal in the report', () => {
+  // The velocity tool saves |v|; the clicked point on the strip keeps the sign the report needs.
+  const wave = (measurementId: string, value: number, y: number, topValue: number) =>
+    ({
+      id: measurementId, measurementId, kind: 'velocity', label: measurementId, value, units: 'm/s', modality: 'pw',
+      createdAt: '2026-01-01T00:00:00Z', frameId: 1, phase: 0.2, timeS: 0.2, sourceViewId: 'a4c', viewScore: 90,
+      imageQualityScore: 90, userAssisted: false, referenceGuidelineIds: [], geometry: [{ x: 50, y }],
+      captureStrip: { x: 0, y: 300, width: 400, height: 200, secondsPerColumn: 0.01, topValue, bottomValue: -topValue },
+    }) as unknown as Measurement;
+  const sd = (s: number, d: number, topValue = 1) =>
+    deriveCalculations([wave('pv-s', 0.24, s, topValue), wave('pv-d', 0.55, d, topValue)]).find((r) => r.id === 'pv-sd-ratio')?.value;
+  it('shows a reversed systolic wave as «S invertida», not as a blunted S/D', () => {
+    // baseline at y 400: S below it (−0.24, prolapse MR), D above it (+0.55)
+    assert.equal(sd(424, 345), 'S invertida');
+  });
+  it('keeps the S/D ratio when S and D share a sign', () => {
+    assert.equal(sd(376, 345), '0.44');
+  });
+  it('reads the reversal on an inverted display too', () => {
+    assert.equal(sd(376, 455, -1), 'S invertida');
+    assert.equal(sd(424, 455, -1), '0.44');
+  });
+});
