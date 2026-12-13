@@ -12,6 +12,7 @@ import { useSimStore } from '@/app/store';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { listCases, loadCaseById } from '@/cases';
 import {
+  correctionBasis,
   expectedFindings,
   FINDINGS,
   scoreImpression,
@@ -404,6 +405,11 @@ export function ReportScreen() {
                             ? 'missed'
                             : ''
                       : '';
+                  // why, once corrected (in the exam once finished): one grey line, never printed or copied
+                  const why =
+                    cls && s.truth
+                      ? correctionBasis(f.id, s.impressionSelection, expected, s.truth)
+                      : null;
                   return (
                     <label key={f.id} className={`finding ${cls}`} data-finding={f.id}>
                       <input
@@ -413,6 +419,11 @@ export function ReportScreen() {
                         onChange={() => s.toggleFinding(f.id)}
                       />
                       {f.label}
+                      {why && (
+                        <small className="finding-why" data-finding-why={f.id}>
+                          {why}
+                        </small>
+                      )}
                     </label>
                   );
                 })}
