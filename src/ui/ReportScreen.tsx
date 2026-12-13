@@ -24,7 +24,7 @@ import { scoreAcquisition } from '@/education/scoring/scoring';
 import { modalityLabel } from '@/simulator/renderer/modality';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { CaptureLightbox } from './CaptureLightbox';
-import { nextCatalogCase } from './caseCatalogHelpers';
+import { nextCatalogCase, studyLossNotice } from './caseCatalogHelpers';
 import { MeasurementReview } from './console/MeasurementReview';
 import { IconPrinter } from './icons';
 
@@ -100,7 +100,8 @@ export function ReportScreen() {
   const [copied, setCopied] = useState<string | null>(null);
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
-  const [confirmRestart, setConfirmRestart] = useState(false);
+  // the case a confirm waits on before clearing the study: s.caseId restarts, the next case moves on
+  const [pendingCaseId, setPendingCaseId] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => window.clearTimeout(copyTimer.current ?? undefined), []);
   const cases = useMemo(() => listCases(), []);
@@ -124,6 +125,17 @@ export function ReportScreen() {
   const isExam = s.mode === 'exam';
   const motion = wallMotionStudy(s.wallMotionReadings);
   const hasStudyData = report.rows.length > 0 || s.captures.length > 0 || motion.rows.length > 0;
+  // the same counts and wording as the case picker
+  const loss = studyLossNotice({
+    measurements: s.measurements.length,
+    captures: s.captures.length,
+    wallMotion: s.wallMotionReadings.length,
+  });
+  const load = (caseId: string) => {
+    setPendingCaseId(null);
+    s.loadCase(caseId);
+    s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
+  };
   const sections = reportSections(s.measurements, report.derived, s.truth, !revealed);
   const headline = reportHeadline(report.derived);
   // a study without a conclusion opens the impression form; read once, so ticking the first finding keeps it open
@@ -571,51 +583,44 @@ export function ReportScreen() {
           )
         ) : (
           <>
-            {confirmRestart ? (
-              <div className="cr-restart-confirm" role="alertdialog" aria-label="Confirmar reinicio">
-                <span className="small">¿Borrar estudio actual y reiniciar este caso?</span>
-                <button
-                  type="button"
-                  className="btn-primary-soft"
-                  onClick={() => {
-                    setConfirmRestart(false);
-                    s.loadCase(s.caseId);
-                    s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
-                  }}
-                >
-                  Sí, reiniciar
+            {pendingCaseId ? (
+              <div
+                className="cr-restart-confirm"
+                role="alertdialog"
+                aria-label={pendingCaseId === s.caseId ? 'Confirmar reinicio' : 'Confirmar cambio de caso'}
+              >
+                <span className="small">
+                  {pendingCaseId === s.caseId
+                    ? '¿Borrar estudio actual y reiniciar este caso?'
+                    : `¿Pasar a «${nextCase?.title ?? ''}»? ${loss ?? ''}`}
+                </span>
+                <button type="button" className="btn-primary-soft" onClick={() => load(pendingCaseId)}>
+                  {pendingCaseId === s.caseId ? 'Sí, reiniciar' : 'Sí, cambiar'}
                 </button>
-                <button type="button" className="ghost" onClick={() => setConfirmRestart(false)}>
+                <button type="button" className="ghost" onClick={() => setPendingCaseId(null)} autoFocus>
                   Cancelar
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => {
-                  if (hasStudyData) setConfirmRestart(true);
-                  else {
-                    s.loadCase(s.caseId);
-                    s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
-                  }
-                }}
-              >
-                Reiniciar caso
-              </button>
-            )}
-            {nextCase && (
-              <button
-                type="button"
-                className="btn-primary-soft"
-                onClick={() => {
-                  setConfirmRestart(false);
-                  s.loadCase(nextCase.id);
-                  s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
-                }}
-              >
-                Siguiente caso: {nextCase.title} →
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => (loss ? setPendingCaseId(s.caseId) : load(s.caseId))}
+                >
+                  Reiniciar caso
+                </button>
+                {nextCase && (
+                  <button
+                    type="button"
+                    className="btn-primary-soft"
+                    // a corrected study is graded and logged, so moving on stays one click; an uncorrected one asks
+                    onClick={() => (loss && !corrected ? setPendingCaseId(nextCase.id) : load(nextCase.id))}
+                  >
+                    Siguiente caso: {nextCase.title} →
+                  </button>
+                )}
+              </>
             )}
           </>
         )}
