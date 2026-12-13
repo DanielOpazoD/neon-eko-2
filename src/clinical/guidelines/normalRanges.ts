@@ -101,9 +101,10 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'ava-continuity': same({ low: 1.5, referenceId: AS }),
   'velocity-ratio': same({ low: 0.5, referenceId: AS }),
   'mva-pht': same({ low: 1.5, referenceId: 'ase-rheumatic-2023' }),
-  'mitral-mean-gradient': same({ high: 5, referenceId: 'ase-rheumatic-2023' }),
-  // LVOT obstruction ≥ 30 mmHg at rest (≈ 2.7 m/s); the case has no provocation manoeuvre
-  'lvot-peak-velocity': same({ high: 2.7, referenceId: 'ase-hcm-2022' }),
+  'mitral-mean-gradient': same({ high: 4.9, referenceId: 'ase-rheumatic-2023' }),
+  // LVOT obstruction ≥ 30 mmHg at rest; the case has no provocation manoeuvre. 2.71 m/s is 29.4 mmHg, so the velocity
+  // row («2,72 m/s») and the gradient row («30 mmHg») pill from the same beat
+  'lvot-peak-velocity': same({ high: 2.71, referenceId: 'ase-hcm-2022' }),
   'lvot-dynamic-gradient': same({ high: 29, referenceId: 'ase-hcm-2022' }),
   // mitral E respiratory fall: > 25 % sensitive, > 30 % specific for tamponade; the model gives 35 % there, 16 % elsewhere
   'mitral-e-variation': same({ high: 25, referenceId: 'ase-tte-2019' }),

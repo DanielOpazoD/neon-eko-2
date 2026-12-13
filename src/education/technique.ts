@@ -306,13 +306,19 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
                   ? 'Congela un cuadro diastólico con color visible en el cuello de la insuficiencia aórtica.'
                   : 'Congela un cuadro sistólico con color visible en el cuello de la insuficiencia mitral.';
           add('placement', 'invalid', msg);
-        } else if (inTarget < 0.5)
+        } else if (inTarget < (pl.segment === 'space' ? 0.8 : 0.5))
           add(
             'placement',
             'invalid',
             `El caliper no está sobre ${pl.label} (${(inTarget * 100).toFixed(0)} % del segmento en la zona esperada).`,
           );
-        else add('placement', 'ok', `Caliper sobre ${pl.label}.`);
+        else {
+          add('placement', 'ok', `Caliper sobre ${pl.label}.`);
+          // a space is measured layer to layer: just beyond an end that stops inside it the effusion continues
+          const short = pl.segment === 'space' && ctx.segmentEndsOutside?.some((s) => pl.structures.includes(s));
+          if (short)
+            add('edges', 'warn', 'Un extremo del caliper queda dentro del derrame: llévalo de la hoja visceral a la parietal.');
+        }
       } else {
         if (inTarget < 0.6)
           add(

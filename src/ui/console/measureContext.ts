@@ -216,7 +216,10 @@ export function contextualSpecs(
   const chained = MEASURE_CHAINS.flat()
     .map((id) => getMeasurementSpec(id))
     .filter((spec): spec is MeasurementSpec => spec !== undefined && fitsImage(spec, viewId, modality));
-  const rest = specsForView(viewId, modality, []).filter((spec) => spec.modalities.includes(modality));
+  // no effusion chip: offered on every PLAX/PSAX image it would cue an effusion the nine other cases lack (panel only)
+  const rest = specsForView(viewId, modality, []).filter(
+    (spec) => spec.modalities.includes(modality) && spec.group !== 'pericardium',
+  );
   let ordered = [...new Set([...chained, ...rest])];
   // the strip's cursor says which flow it recorded: on the MS case's A4C CW line through the mitral the chips offered
   // Vmax IT and never the required PHT. Drop what the gate misses, unless that leaves nothing; required ones first

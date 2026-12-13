@@ -282,9 +282,10 @@ describe('derived values against their cut-offs', () => {
     assert.equal(normal.find((l) => l.id === 'ef-simpson')?.range, '≥ 52');
   });
 
-  it('flags the stenosis and obstruction values only in AS, MS and HOCM', () => {
-    const VALVE = ['av-vmax', 'av-mean-gradient', 'ava-continuity', 'velocity-ratio', 'mva-pht', 'mitral-mean-gradient',
-      'lvot-peak-velocity', 'lvot-dynamic-gradient'];
+  it('flags the stenosis and obstruction values only in AS, MS and HOCM, and the gradients from their thresholds', () => {
+    // the rows a perfect study produces; it has no mean gradient or dynamic LVOT gradient row (they need a traced
+    // envelope), so those are checked at their thresholds below
+    const VALVE = ['av-vmax', 'ava-continuity', 'velocity-ratio', 'mva-pht', 'lvot-peak-velocity'];
     const flagged = Object.fromEntries(CASE_INPUTS.map(({ id }) => {
       const study = perfectStudy(id);
       // the perfect study leaves the LVOT CW peak out (it would stand for the LVOT VTI): read it on its own
@@ -298,7 +299,7 @@ describe('derived values against their cut-offs', () => {
       'velocity-ratio': ['0,23', '≥ 0,5', 'bajo'],
     });
     assert.deepEqual(flagged['mitral-stenosis-severe'], { 'mva-pht': ['1,10 cm²', '≥ 1,5', 'bajo'] });
-    assert.deepEqual(flagged['hocm-sam'], { 'lvot-peak-velocity': ['4,00 m/s', '≤ 2,7', 'alto'] });
+    assert.deepEqual(flagged['hocm-sam'], { 'lvot-peak-velocity': ['4,00 m/s', '≤ 2,71', 'alto'] });
     for (const id of Object.keys(flagged).filter((c) => !['aortic-stenosis-severe', 'mitral-stenosis-severe', 'hocm-sam'].includes(c)))
       assert.deepEqual(flagged[id], {}, id);
     // the gradients flag from the guideline's integer threshold: MG 20 is moderate AS, 30 mmHg LVOT obstruction
@@ -309,7 +310,16 @@ describe('derived values against their cut-offs', () => {
     assert.equal(flag('lvot-dynamic-gradient', '30 mmHg'), 'alto');
     assert.equal(flag('lvot-dynamic-gradient', '29 mmHg'), null);
     assert.equal(flag('mitral-mean-gradient', '10.0 mmHg'), 'alto');
-    assert.equal(flag('mitral-mean-gradient', '1.6 mmHg'), null);
+    assert.equal(flag('mitral-mean-gradient', '5.0 mmHg'), 'alto');
+    assert.equal(flag('mitral-mean-gradient', '4.9 mmHg'), null);
+    // the LVOT velocity and its 4v² gradient pill together: 2,72 m/s is 30 mmHg, 2,71 m/s 29 mmHg
+    const velocity = (v: number) =>
+      reportSections([meas('lvot-peak-velocity', v, { modality: 'cw' })], [], male, false)[0]!.lines[0]!.flag;
+    for (const v of [2.71, 2.72]) {
+      const gradient = flag('lvot-dynamic-gradient', `${(4 * v * v).toFixed(0)} mmHg`);
+      assert.equal(velocity(v), gradient, `${v} m/s`);
+    }
+    assert.equal(velocity(2.72), 'alto');
   });
 
   it('flags an RA area above 19 cm² (ASE 2025)', () => {
