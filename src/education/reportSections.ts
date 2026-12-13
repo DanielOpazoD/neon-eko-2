@@ -90,6 +90,46 @@ export function formatFlaggedReportValue(
   };
 }
 
+/**
+ * A derived report value formatted with its range flag. Base decimals and unit/comment suffix are read from `d.value`
+ * (derived units such as `mL/m²`, `g/m²`, dimensionless ratios, and 1-decimal mitral gradients are not all in
+ * `UNIT_FAMILY`); when exact `d.num` is finite and rounding would flip `reportFlag`, up to two extra decimals are shown
+ * so the printed number and its pill agree.
+ */
+export function formatFlaggedDerivedValue(
+  d: DerivedRow,
+  rangeId: string | undefined,
+  sex: Sex | null,
+  ageYears?: number,
+): { text: string; shown: number; flag: 'alto' | 'bajo' | null } {
+  const fallbackText = esDecimal(d.value);
+  const parsed = Number.parseFloat(d.value.replace(',', '.'));
+  if (!sex || !rangeId) return { text: fallbackText, shown: parsed, flag: null };
+  const exact = d.num;
+  if (exact === undefined || !Number.isFinite(exact)) {
+    return {
+      text: fallbackText,
+      shown: parsed,
+      flag: Number.isFinite(parsed) ? reportFlag(rangeId, sex, parsed, ageYears) : null,
+    };
+  }
+  const own = reportFlag(rangeId, sex, exact, ageYears);
+  const m = /^(-?\d+(?:[.,](\d+))?)(.*)$/.exec(d.value.trim());
+  if (!m) return { text: fallbackText, shown: exact, flag: own };
+  const base = m[2]?.length ?? 0;
+  const suffix = esDecimal(m[3]!);
+  let fixed = exact.toFixed(base);
+  for (let extra = 1; extra <= 2 && reportFlag(rangeId, sex, Number(fixed), ageYears) !== own; extra++)
+    fixed = exact.toFixed(base + extra);
+  if (reportFlag(rangeId, sex, Number(fixed), ageYears) !== own) fixed = exact.toFixed(base);
+  const shown = Number(fixed);
+  return {
+    text: esDecimal(fixed) + suffix,
+    shown,
+    flag: reportFlag(rangeId, sex, shown, ageYears),
+  };
+}
+
 /** Only an abnormal value is flagged: a normal one keeps its range text and no pill. */
 export function reportFlag(
   id: string,
@@ -135,7 +175,7 @@ function sectionOfSpec(spec: MeasurementSpec): ReportSectionId {
 
 const DERIVED_SECTION: Record<string, ReportSectionId> = {
   'lv-edv-biplane': 'lv', 'lv-esv-biplane': 'lv', 'ef-biplane': 'lv', 'sv-biplane': 'lv',
-  'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
+  'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-edv-index': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
   'la-volume-biplane': 'la', 'la-volume-index': 'la',
   'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'sv-index': 'aorta', 'cardiac-output': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
   'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta', 'av-mean-gradient': 'aorta',
@@ -257,14 +297,14 @@ export function reportSections(
           ? 'e-eprime-septal'
           : 'e-eprime-lateral'
         : d.id);
-    const shown = Number.parseFloat(d.value);
+    const formatted = formatFlaggedDerivedValue(d, rangeId, sex, age);
     lines.get(DERIVED_SECTION[d.id] ?? 'other')!.push({
       id: d.id,
       source: 'derived',
       label: d.label,
-      value: esDecimal(d.value),
+      value: formatted.text,
       range: sex && rangeId ? rangeText(rangeId, sex, age) : null,
-      flag: sex && rangeId && Number.isFinite(shown) ? reportFlag(rangeId, sex, shown, age) : null,
+      flag: formatted.flag,
       modality: null,
       view: null,
       technique: null,

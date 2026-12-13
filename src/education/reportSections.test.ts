@@ -16,6 +16,7 @@ import {
 import {
   conclusionLine,
   esDecimal,
+  formatFlaggedDerivedValue,
   formatFlaggedReportValue,
   formatReportValue,
   reportFlag,
@@ -53,12 +54,13 @@ function meas(measurementId: string | null, value: number, extra: Partial<Measur
   };
 }
 
-const derivedRow = (id: string, label: string, value: string): DerivedRow => ({
+const derivedRow = (id: string, label: string, value: string, num?: number): DerivedRow => ({
   id,
   label,
   value,
   formula: 'f',
   inputs: 'x 1.25 cm',
+  ...(num === undefined ? {} : { num }),
 });
 
 const male = { sex: 'male' as const, ageYears: 50 };
@@ -302,31 +304,38 @@ describe('derived values against their cut-offs', () => {
     }));
     assert.deepEqual(flagged['aortic-stenosis-severe'], {
       'av-vmax': ['4,48 m/s', '≤ 2,5', 'alto'],
-      'ava-continuity': ['0,78 cm²', '≥ 1,5', 'bajo'],
-      'velocity-ratio': ['0,23', '≥ 0,5', 'bajo'],
+      'ava-continuity': ['0,78 cm²', '> 1,5', 'bajo'],
+      'velocity-ratio': ['0,23', '> 0,5', 'bajo'],
     });
-    assert.deepEqual(flagged['mitral-stenosis-severe'], { 'mva-pht': ['1,10 cm²', '≥ 1,5', 'bajo'] });
-    assert.deepEqual(flagged['hocm-sam'], { 'lvot-peak-velocity': ['4,00 m/s', '≤ 2,71', 'alto'] });
+    assert.deepEqual(flagged['mitral-stenosis-severe'], { 'mva-pht': ['1,10 cm²', '> 1,5', 'bajo'] });
+    assert.deepEqual(flagged['hocm-sam'], { 'lvot-peak-velocity': ['4,00 m/s', '< 2,74', 'alto'] });
     for (const id of Object.keys(flagged).filter((c) => !['aortic-stenosis-severe', 'mitral-stenosis-severe', 'hocm-sam'].includes(c)))
       assert.deepEqual(flagged[id], {}, id);
-    // the gradients flag from the guideline's integer threshold: MG 20 is moderate AS, 30 mmHg LVOT obstruction
-    const flag = (id: string, value: string) =>
-      reportSections([], [derivedRow(id, id, value)], male, false)[0]!.lines[0]!.flag;
-    assert.equal(flag('av-mean-gradient', '20 mmHg'), 'alto');
-    assert.equal(flag('av-mean-gradient', '19 mmHg'), null);
-    assert.equal(flag('lvot-dynamic-gradient', '30 mmHg'), 'alto');
-    assert.equal(flag('lvot-dynamic-gradient', '29 mmHg'), null);
-    assert.equal(flag('mitral-mean-gradient', '10.0 mmHg'), 'alto');
-    assert.equal(flag('mitral-mean-gradient', '5.0 mmHg'), 'alto');
-    assert.equal(flag('mitral-mean-gradient', '4.9 mmHg'), null);
-    // the LVOT velocity and its 4v² gradient pill together: 2,72 m/s is 30 mmHg, 2,71 m/s 29 mmHg
+    // the gradients flag from the guideline's exact threshold with exclusive bounds (< 20, < 30, < 5, > 1,5, > 0,5)
+    const row = (id: string, value: string, num?: number) =>
+      reportSections([], [derivedRow(id, id, value, num)], male, false)[0]!.lines[0]!;
+    assert.deepEqual([row('av-mean-gradient', '20 mmHg', 20).range, row('av-mean-gradient', '20 mmHg', 20).flag], ['< 20', 'alto']);
+    assert.equal(row('av-mean-gradient', '19 mmHg', 19).flag, null);
+    assert.deepEqual([row('lvot-dynamic-gradient', '30 mmHg', 30).range, row('lvot-dynamic-gradient', '30 mmHg', 30).flag], ['< 30', 'alto']);
+    assert.equal(row('lvot-dynamic-gradient', '29 mmHg', 29).flag, null);
+    assert.deepEqual([row('mitral-mean-gradient', '5.0 mmHg', 5).range, row('mitral-mean-gradient', '5.0 mmHg', 5).flag], ['< 5', 'alto']);
+    assert.equal(row('mitral-mean-gradient', '10.0 mmHg', 10).flag, 'alto');
+    assert.equal(row('mitral-mean-gradient', '4.9 mmHg', 4.9).flag, null);
+    assert.equal(row('ava-continuity', '1.50 cm²', 1.5).flag, 'bajo');
+    assert.equal(row('velocity-ratio', '0.50', 0.5).flag, 'bajo');
+    assert.equal(row('mva-pht', '1.50 cm²', 1.5).flag, 'bajo');
+    // the LVOT velocity (< 2,74) and its exact 4v² gradient (< 30) pill together: 2,73 m/s is 29,8 mmHg (normal), 2,74 m/s is 30,03 mmHg (alto)
     const velocity = (v: number) =>
       reportSections([meas('lvot-peak-velocity', v, { modality: 'cw' })], [], male, false)[0]!.lines[0]!.flag;
-    for (const v of [2.71, 2.72]) {
-      const gradient = flag('lvot-dynamic-gradient', `${(4 * v * v).toFixed(0)} mmHg`);
-      assert.equal(velocity(v), gradient, `${v} m/s`);
+    for (const v of [2.72, 2.73, 2.74]) {
+      const exactGrad = 4 * v * v;
+      const gRow = row('lvot-dynamic-gradient', `${exactGrad.toFixed(0)} mmHg`, exactGrad);
+      assert.equal(velocity(v), gRow.flag, `${v} m/s`);
     }
-    assert.equal(velocity(2.72), 'alto');
+    assert.equal(velocity(2.73), null);
+    assert.equal(velocity(2.74), 'alto');
+    const g272 = row('lvot-dynamic-gradient', '30 mmHg', 4 * 2.72 * 2.72);
+    assert.deepEqual([g272.value, g272.flag], ['29,6 mmHg', null]);
   });
 
   it('flags an RA area above 19 cm² (ASE 2025)', () => {
@@ -778,5 +787,94 @@ describe('invalid-technique guards in derived calculations and conclusions', () 
     const okDerived = deriveCalculations(warnOnly, 1.9);
     assert.ok(okDerived.some((d) => d.id === 'lv-fs'));
     assert.ok(okDerived.some((d) => d.id === 'lv-mass-index'));
+  });
+});
+
+describe('LV EDV index (VTDVI) and derived rounding-edge pill precision', () => {
+  it('emits lv-edv-index in the LV section across all 10 cases, flagging high only on the 3 LV-dilated cases', () => {
+    const dilatedCases = new Set(['hfref-severe-mr', 'mvp-primary-mr', 'aortic-regurgitation-severe']);
+    for (const { id } of CASE_INPUTS) {
+      const study = perfectStudy(id);
+      const lvSection = reportSections(study.ms, study.report.derived, study.t, false).find((s) => s.id === 'lv')!;
+      const line = lvSection.lines.find((l) => l.id === 'lv-edv-index');
+      assert.ok(line, `${id}: lv-edv-index must appear in lv section`);
+      const expectedRange = study.t.sex === 'female' ? '29–61' : '34–74';
+      assert.equal(line!.range, expectedRange, id);
+      assert.equal(line!.flag, dilatedCases.has(id) ? 'alto' : null, `${id}: ${line!.value}`);
+      const dRow = study.report.derived.find((d) => d.id === 'lv-edv-index');
+      assert.ok(dRow && Number.isFinite(dRow.num), `${id}: exact num attached`);
+    }
+    // EDV-only studies (such as AR without ESV) still emit lv-edv-index from single-plane lv-edv-simpson
+    const edvOnly = deriveCalculations([meas('lv-edv-simpson', 220, { sourceViewId: 'a4c' })], 1.8);
+    const vtdvi = edvOnly.find((d) => d.id === 'lv-edv-index');
+    assert.ok(vtdvi);
+    assert.equal(vtdvi!.value, '122 mL/m²');
+    assert.ok(Math.abs(vtdvi!.num! - 220 / 1.8) < 1e-9);
+    assert.match(vtdvi!.inputs, /^monoplano 220 mL \/ 1\.80 m²$/);
+    // Biplane EDV takes precedence when both A4C and A2C EDV contours exist
+    const contour = (rxCm: number, ryCm: number) => ({
+      geometry: Array.from({ length: 48 }, (_, i) => {
+        const a = (i / 48) * Math.PI * 2;
+        return { x: 200 + rxCm * 20 * Math.cos(a), y: 200 + ryCm * 20 * Math.sin(a) };
+      }),
+      captureSector: {
+        width: 400, height: 400, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false,
+      },
+    });
+    const biplaneEdv = deriveCalculations(
+      [
+        meas('lv-edv-simpson', 150, { sourceViewId: 'a4c', ...contour(2.2, 4.0) }),
+        meas('lv-edv-simpson', 148, { sourceViewId: 'a2c', ...contour(2.1, 4.0) }),
+      ],
+      1.8,
+    );
+    const biRow = biplaneEdv.find((d) => d.id === 'lv-edv-biplane')!;
+    const biIndex = biplaneEdv.find((d) => d.id === 'lv-edv-index')!;
+    assert.ok(Number.isFinite(biRow.num));
+    assert.match(biIndex.inputs, /^biplano /);
+    assert.ok(Math.abs(biIndex.num! - biRow.num! / 1.8) < 1e-9);
+  });
+
+  it('preserves derived unit formatting and reveals extra decimals only when rounding would flip the pill', () => {
+    const female = { sex: 'female' as const, ageYears: 50 };
+    // Borderline values that would lose or gain a pill under integer/2-dec rounding
+    const efFemale = formatFlaggedDerivedValue(derivedRow('ef-simpson', 'FEVI', '54 %', 53.6), 'ef-simpson', 'female');
+    assert.deepEqual([efFemale.text, efFemale.flag], ['53,6 %', 'bajo']);
+    const efFallback = formatFlaggedDerivedValue(derivedRow('ef-simpson', 'FEVI', '54 %', 53.996), 'ef-simpson', 'female');
+    assert.deepEqual([efFallback.text, efFallback.flag], ['54 %', null]);
+    const lavi = formatFlaggedDerivedValue(derivedRow('la-volume-index', 'IVAI', '34 mL/m²', 34.4), 'la-volume-index', 'male');
+    assert.deepEqual([lavi.text, lavi.flag], ['34,4 mL/m²', 'alto']);
+    const rvsp = formatFlaggedDerivedValue(derivedRow('rvsp', 'PSVD', '35 mmHg', 35.4), 'rvsp', 'male');
+    assert.deepEqual([rvsp.text, rvsp.flag], ['35,4 mmHg', 'alto']);
+    const mvaCut = formatFlaggedDerivedValue(derivedRow('mva-pht', 'AVM', '1.50 cm²', 1.5), 'mva-pht', 'male');
+    assert.deepEqual([mvaCut.text, mvaCut.flag], ['1,50 cm²', 'bajo']);
+    const mvaJustAbove = formatFlaggedDerivedValue(derivedRow('mva-pht', 'AVM', '1.50 cm²', 1.504), 'mva-pht', 'male');
+    assert.deepEqual([mvaJustAbove.text, mvaJustAbove.flag], ['1,504 cm²', null]);
+    const ratio = formatFlaggedDerivedValue(derivedRow('rv-lv-basal-ratio', 'VD/VI', '1.00', 1.004), 'rv-lv-basal-ratio', 'male');
+    assert.deepEqual([ratio.text, ratio.flag], ['1,004', 'alto']);
+    const edviHigh = formatFlaggedDerivedValue(derivedRow('lv-edv-index', 'VTDVI', '74 mL/m²', 74.4), 'lv-edv-index', 'male');
+    assert.deepEqual([edviHigh.text, edviHigh.flag], ['74,4 mL/m²', 'alto']);
+    const edviLow = formatFlaggedDerivedValue(derivedRow('lv-edv-index', 'VTDVI', '29 mL/m²', 28.6), 'lv-edv-index', 'female');
+    assert.deepEqual([edviLow.text, edviLow.flag], ['28,6 mL/m²', 'bajo']);
+    const edvBi = formatFlaggedDerivedValue(derivedRow('lv-edv-biplane', 'VTD', '150 mL', 150.4), 'lv-edv-simpson', 'male');
+    assert.deepEqual([edvBi.text, edvBi.flag], ['150,4 mL', 'alto']);
+    const mitralMg = formatFlaggedDerivedValue(derivedRow('mitral-mean-gradient', 'GM', '5.0 mmHg', 4.96), 'mitral-mean-gradient', 'male');
+    assert.deepEqual([mitralMg.text, mitralMg.flag], ['4,96 mmHg', null]);
+    const fac = formatFlaggedDerivedValue(derivedRow('rv-fac', 'CAF', '35 %', 34.6), 'rv-fac', 'male');
+    assert.deepEqual([fac.text, fac.flag], ['34,6 %', 'bajo']);
+    // Non-borderline derived rows keep their original base precision (never corrupted to 2 decimals)
+    const normalLavi = formatFlaggedDerivedValue(derivedRow('la-volume-index', 'IVAI', '49 mL/m²', 49.1), 'la-volume-index', 'male');
+    assert.deepEqual([normalLavi.text, normalLavi.flag], ['49 mL/m²', 'alto']);
+    const normalEe = formatFlaggedDerivedValue(derivedRow('e-eprime', 'E/e′ promedio', '6.4', 6.42), 'e-eprime', 'male');
+    assert.deepEqual([normalEe.text, normalEe.flag], ['6,4', null]);
+    // End-to-end: single-site septal/lateral E/e′ keeps num === undefined and flags against site limits
+    const singleSite = deriveCalculations([
+      meas('mitral-e', 0.9, { modality: 'pw' }),
+      meas('e-prime-septal', 5.8, { modality: 'tdi' }),
+    ]);
+    const eeSeptal = singleSite.find((d) => d.id === 'e-eprime')!;
+    assert.equal(eeSeptal.num, undefined);
+    const eeLine = reportSections([], singleSite, female, false)[0]!.lines[0]!;
+    assert.deepEqual([eeLine.range, eeLine.flag], ['≤ 15', 'alto']);
   });
 });
