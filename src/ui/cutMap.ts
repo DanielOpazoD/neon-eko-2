@@ -109,6 +109,15 @@ export function sectionStructureAt(acquired: Uint8Array, samples: number, k: num
   return k >= airShadowStart(acquired, base, base + samples) ? CUT_AIR_SHADOW : (acquired[k] ?? 0);
 }
 
+/**
+ * What the image's pointer at sample `k` names on the map: the drawing's id there, and the bone whose shadow it lies in.
+ * Behind air there is no bone shadow to name: the map does not dim it, and the rib the ray crossed earlier is not the cause.
+ */
+export function imageHoverAt(acquired: Uint8Array, samples: number, k: number): { id: number; bone: number } {
+  const id = sectionStructureAt(acquired, samples, k);
+  return { id, bone: id > 0 && id !== CUT_AIR_SHADOW ? boneShadowAt(acquired, samples, k) : 0 };
+}
+
 const isBone = (id: number): boolean =>
   id === Structure.Rib || id === Structure.Sternum || id === Structure.Spine;
 /**
