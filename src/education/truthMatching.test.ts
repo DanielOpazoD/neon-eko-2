@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
@@ -186,6 +186,50 @@ describe('matching measurements with the model truth', () => {
       beats(values, respiration).map((m) => ({ ...m, measurementId: 'pv-d' }));
     assert.equal(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'free-breathing'), 'pv-d')!.value, 0.54);
     assert.ok(Math.abs(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'expiration'), 'pv-d')!.value - 0.45) < 1e-9);
+  });
+
+  it('keeps a whole free-breathing breath, up to 8 beats, and the usual 5 when a held beat is among them', () => {
+    const beats = (values: number[], respiration: (i: number) => string, measurementId = 'mitral-e', caseId?: string) =>
+      values.map((value, i) =>
+        measurement({
+          id: `b${i}`, kind: 'velocity', value, units: 'm/s', modality: 'pw', measurementId, beatIndex: 20 + i,
+          acquisition: { caseId, patient: { position: 'left-lateral', respiration: respiration(i), headElevationDeg: 0 } } as Measurement['acquisition'],
+        }),
+      );
+    // consecutive tamponade beats on the HIGH-tier PW strip (108 lpm): the last five alone read 22 %, under the 25 % limit
+    const strip = [0.73, 0.73, 0.62, 0.50, 0.49, 0.54, 0.63];
+    const free = aggregateProtocolMeasurement(beats(strip, () => 'free-breathing'), 'mitral-e')!;
+    assert.equal(free.beatCount, 7);
+    assert.equal(free.value, 0.73);
+    assert.ok(Math.abs(free.respiratoryVariationPct! - 32.9) < 0.1);
+    const eight = aggregateProtocolMeasurement(beats([...strip, 0.70, 0.74], () => 'free-breathing'), 'mitral-e')!;
+    assert.deepEqual([eight.beatCount, eight.value], [8, 0.74]);
+    // held expiration averages the last five, as before
+    const held = aggregateProtocolMeasurement(beats(strip, () => 'expiration'), 'mitral-e')!;
+    assert.equal(held.beatCount, 5);
+    assert.equal(held.respiratoryVariationPct, undefined);
+    // a mixed run: two held beats among the last eight fall back to five
+    const mixed = aggregateProtocolMeasurement(beats([...strip, 0.70], (i) => (i >= 6 ? 'expiration' : 'free-breathing')), 'mitral-e')!;
+    assert.equal(mixed.beatCount, 5);
+    assert.equal(mixed.respiratoryVariationPct, undefined);
+    // held beats only before the last five: the five free ones still read their end-expiratory max
+    const older = aggregateProtocolMeasurement(beats([0.7, 0.7, 0.7, ...strip.slice(-5)], (i) => (i < 3 ? 'expiration' : 'free-breathing')), 'mitral-e')!;
+    assert.deepEqual([older.beatCount, older.value], [5, 0.63]);
+    assert.ok(Math.abs(older.respiratoryVariationPct! - 22.2) < 0.1);
+    // the pulmonary venous D keeps the whole breath too
+    const pvD = aggregateProtocolMeasurement(beats([...strip, 0.70], () => 'free-breathing', 'pv-d'), 'pv-d')!;
+    assert.deepEqual([pvD.beatCount, pvD.value], [8, 0.73]);
+    // atrial fibrillation averages five beats whatever the breathing
+    const af = makeAfTestCase();
+    CASE_INPUTS.push(af);
+    try {
+      const fa = aggregateProtocolMeasurement(beats([...strip, 0.70], () => 'free-breathing', 'mitral-e', af.id), 'mitral-e')!;
+      assert.equal(fa.beatCount, 5);
+      assert.equal(fa.respiratoryVariationPct, undefined);
+      assert.ok(Math.abs(fa.value - 0.572) < 1e-9);
+    } finally {
+      CASE_INPUTS.splice(CASE_INPUTS.indexOf(af), 1);
+    }
   });
 
   it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {

@@ -19,6 +19,8 @@ export const NON_BEAT_AVERAGED_IDS = new Set([
 
 /** ASE/EACVI guideline cap: average the most recent 3–5 representative consecutive beats. */
 export const MAX_ASE_AVG_BEATS = 5;
+/** A free-breathing mitral E or PV D: one breath at the fastest case rate (4 s at 108 lpm, 7.2 beats). */
+const MAX_RESPIRATORY_BEATS = 8;
 
 export interface MeasurementAggregate {
   measurementId: string;
@@ -78,7 +80,8 @@ function currentStudy(ms: Measurement[]): Measurement[] {
  * Resolve the representative value for a protocol measurement ID.
  * - Keeps latest capture per distinct `beatIndex` (so re-measuring the same beat replaces it).
  * - Prefers technically valid captures whenever at least one exists.
- * - Averages up to the last 5 distinct beats (`isAveraged = beatCount >= 2`).
+ * - Averages up to the last 5 distinct beats (`isAveraged = beatCount >= 2`); a free-breathing mitral E or PV D keeps
+ *   up to 8 (one breath) and reads its end-expiratory maximum.
  * - Falls back to latest-wins when `beatIndex` is absent or for biplane volume IDs.
  */
 export function aggregateProtocolMeasurement(
@@ -162,7 +165,21 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
     if (byBeat.has(key)) byBeat.delete(key);
     byBeat.set(key, m);
   }
-  const beats = Array.from(byBeat.values()).slice(-MAX_ASE_AVG_BEATS);
+  // In free breathing mitral E is read at end-expiration (ASE), where it peaks: the mean of the cycle read the tamponade's
+  // expiratory and inspiratory beats [0.75, 0.49] as 0.62 m/s (−17 % against 0.75, 93 pts) and its 35 % fall nowhere.
+  // The model modulates E and, with it, the pulmonary venous D (its conduit, in phase with E), so the expiratory E keeps
+  // E/A and E/e′ right too, and the expiratory D the S/D ratio (a mean D read the tamponade's 17 % low). Not in atrial
+  // fibrillation, where E varies with each RR and ASE averages the beats: the largest of five read high against the AF
+  // ensemble mean. A free-breathing run keeps up to one breath (8 beats at the tamponade's 108 lpm): five consecutive
+  // beats read its fall at 22-35 %. A run with a held beat among the last eight keeps the usual five.
+  const ordered = Array.from(byBeat.values());
+  const caseId = ordered[ordered.length - 1]!.acquisition?.caseId;
+  const freeBreathing = (bs: Measurement[]) => (id === 'mitral-e' || id === 'pv-d') && bs.length >= 2 &&
+    bs.every((b) => b.acquisition?.patient?.respiration === 'free-breathing') &&
+    !(caseId && loadCaseById(caseId).rhythm.type === 'atrial-fibrillation');
+  const wide = ordered.slice(-MAX_RESPIRATORY_BEATS);
+  const beats = freeBreathing(wide) ? wide : ordered.slice(-MAX_ASE_AVG_BEATS);
+  const respiratory = freeBreathing(beats);
   let sum = 0;
   let min = Infinity;
   let max = -Infinity;
@@ -172,16 +189,6 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
     if (b.value > max) max = b.value;
   }
   const newest = beats[beats.length - 1]!;
-  // In free breathing mitral E is read at end-expiration (ASE), where it peaks: the mean of the cycle read the tamponade's
-  // expiratory and inspiratory beats [0.75, 0.49] as 0.62 m/s (−17 % against 0.75, 93 pts) and its 35 % fall nowhere.
-  // The model modulates E and, with it, the pulmonary venous D (its conduit, in phase with E), so the expiratory E keeps
-  // E/A and E/e′ right too, and the expiratory D the S/D ratio (a mean D read the tamponade's 17 % low). Not in atrial
-  // fibrillation, where E varies with each RR and ASE averages the beats: the largest of five read high against the AF
-  // ensemble mean.
-  const caseId = newest.acquisition?.caseId;
-  const respiratory = (id === 'mitral-e' || id === 'pv-d') && beats.length >= 2 &&
-    beats.every((b) => b.acquisition?.patient?.respiration === 'free-breathing') &&
-    !(caseId && loadCaseById(caseId).rhythm.type === 'atrial-fibrillation');
   return {
     measurementId: id,
     label: newest.label,

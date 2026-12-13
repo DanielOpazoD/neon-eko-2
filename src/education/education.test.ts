@@ -855,6 +855,35 @@ describe('caliper ends on a border', () => {
   });
 });
 
+describe('a caliper across the pericardial effusion', () => {
+  const findings = (along: number[], ends?: [number, number]) =>
+    evaluateTechnique(getMeasurementSpec('pericardial-effusion')!, {
+      modality: '2d', viewId: 'plax', viewScore: 90, phase: 0.02, phaseMarks: null, gate: null, segmentStructures: along,
+      segmentEndsOutside: ends,
+    }).findings;
+  const placement = (along: number[]) => findings(along).find((f) => f.code === 'placement')!;
+  const effusion = (k: number, other: number = Structure.LvWallInferior) =>
+    [...Array<number>(k).fill(Structure.PericardialEffusion), ...Array<number>(10 - k).fill(other)];
+
+  it('grades the echo-free space without wall wording, and a caliper off it as invalid', () => {
+    const on = placement(Array<number>(10).fill(Structure.PericardialEffusion));
+    assert.equal(on.level, 'ok');
+    assert.equal(on.message, 'Caliper sobre el espacio pericárdico libre de ecos.');
+    const off = placement([...Array<number>(3).fill(Structure.PericardialEffusion), ...Array<number>(7).fill(Structure.LvCavity)]);
+    assert.equal(off.level, 'invalid');
+    for (const f of [on, off]) assert.doesNotMatch(f.message, /pared/);
+    // at least 80 % of the caliper in the space: one that runs on through the LV wall is not the effusion
+    assert.equal(placement(effusion(7)).level, 'invalid');
+    assert.equal(placement(effusion(8)).level, 'ok');
+  });
+
+  it('asks for both layers: an end that stops inside the effusion warns', () => {
+    const edges = (ends: [number, number]) => findings(effusion(10), ends).find((f) => f.code === 'edges');
+    assert.equal(edges([Structure.LvWallInferior, Structure.Pericardium]), undefined);
+    assert.equal(edges([Structure.LvWallInferior, Structure.PericardialEffusion])?.level, 'warn');
+  });
+});
+
 describe('placement feedback on a strip', () => {
   it('names the target once: no «Volumen de muestra en volumen de muestra en…»', () => {
     // the labels carried their own prefix: 50 of these 56 messages read doubled, e.g. «debe estar en volumen de muestra
