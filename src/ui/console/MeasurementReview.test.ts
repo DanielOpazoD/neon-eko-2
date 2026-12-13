@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Measurement } from '@/simulator/measurements/types';
-import { findPairedPhaseMeasurement, reviewLayout } from './MeasurementReview';
+import {
+  findPairedPhaseMeasurement,
+  focusMeasureAtSampleOnMount,
+  requestMeasureAtSampleFocus,
+  reviewLayout,
+} from './MeasurementReview';
 
 const MOCK_EVIDENCE = {
   png: 'data:image/png;base64,AA==',
@@ -105,4 +110,26 @@ test('reviewLayout names, values and axes every kept image by its modality', () 
   const rv = reviewLayout({ ...makeSimpson('r', 'rv-edv', 'rv', 0), derived: { areaCm2: 21.04 } }, MOCK_EVIDENCE);
   assert.equal(rv.name, 'FAC del VD');
   assert.equal(rv.value, '21.0 cm²');
+});
+
+test('«Volver a la muestra» focuses «Medir en esta muestra» now, or when it mounts a few frames later', () => {
+  let focused = 0;
+  const button = { focus: () => void focused++ };
+  // the button is already there: it takes the focus at once, and a later mount does not take it again
+  requestMeasureAtSampleFocus(1000, () => button);
+  assert.equal(focused, 1);
+  focusMeasureAtSampleOnMount(button, 1100);
+  assert.equal(focused, 1);
+  // not rendered yet (the restored sample's first frame has not reached the HUD): its mount takes the focus once
+  requestMeasureAtSampleFocus(5000, () => null);
+  assert.equal(focused, 1);
+  focusMeasureAtSampleOnMount(null, 5100);
+  focusMeasureAtSampleOnMount(button, 5300);
+  assert.equal(focused, 2);
+  focusMeasureAtSampleOnMount(button, 5400);
+  assert.equal(focused, 2);
+  // a button that appears long after (the learner moved the gate into the tract later) does not steal the focus
+  requestMeasureAtSampleFocus(9000, () => null);
+  focusMeasureAtSampleOnMount(button, 12000);
+  assert.equal(focused, 2);
 });

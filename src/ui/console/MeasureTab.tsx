@@ -15,7 +15,13 @@ import {
 import { modalityLabel } from '@/simulator/renderer/modality';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { MeasurementReview, measurementValueText, ResumeSample, techniqueQuality } from './MeasurementReview';
+import {
+  focusMeasureAtSampleOnMount,
+  MeasurementReview,
+  measurementValueText,
+  ResumeSample,
+  techniqueQuality,
+} from './MeasurementReview';
 import { hasEvidenceProtocol } from '@/app/measurementEvidence';
 import type { Measurement } from '@/simulator/measurements/types';
 import { useShallow } from 'zustand/shallow';
@@ -40,6 +46,7 @@ import {
   isTimeInCineWindow,
   latestByMeasurementId,
   phaseTag,
+  showsMeasureAtSample,
   summarizeAutoEf,
 } from './measureContext';
 import { useTip } from './useTip';
@@ -241,6 +248,9 @@ function MeasureWorkspace() {
   // Narrow Zustand HUD selectors: only re-render when view, frozen frameId, or 0.5 s quantized cine window changes.
   const currentViewId = useHudStore((h) => (showView ? (h.hud?.view?.bestViewId ?? null) : null));
   const displayedFrameId = useHudStore((h) => (h.hud?.frozen ? h.hud.frameId : null));
+  const measureAtSample = useHudStore((h) =>
+    showsMeasureAtSample(s.modality, h.hud?.gate, h.hud?.view?.bestViewId),
+  );
   const cineBucket = useHudStore((h) =>
     h.hud && h.hud.cineLength > 0
       ? h.hud.frozen
@@ -467,6 +477,7 @@ function MeasureWorkspace() {
                   cineWindow={cineWindow}
                   showViewFeedback={showView}
                   showIdentity={showIdentity}
+                  measureAtSample={measureAtSample}
                   truth={s.truth}
                   closed={s.closed}
                   runningActionId={progress?.actionId ?? null}
@@ -530,6 +541,7 @@ function OneClickAutoHub({
   cineWindow,
   showViewFeedback,
   showIdentity,
+  measureAtSample,
   truth,
   closed,
   runningActionId,
@@ -544,6 +556,8 @@ function OneClickAutoHub({
   cineWindow: { startS: number; endS: number } | null;
   showViewFeedback: boolean;
   showIdentity: boolean;
+  /** «Medir en esta muestra» applies: PW with the gate in the outflow or an A5C/A3C image (`showsMeasureAtSample`). */
+  measureAtSample: boolean;
   truth: SimStore['truth'];
   closed: boolean;
   runningActionId: AutoMeasureActionId | null;
@@ -994,8 +1008,8 @@ function OneClickAutoHub({
           {agg.lvotVti?.isAveraged && <p className="small">Promedio de {agg.lvotVti.beatCount} latidos · {agg.lvotVti.value.toFixed(1)} cm</p>}
           <div className="trace-actions"><TraceLink row={lastPw} label="Ver trazado PW" /><ResumeSample measurement={lastPw} /></div>
         </div>}
-        {modality === 'pw' && matching.has('lvot-vti') && <button type="button" className="ghost" id="measure-at-sample"
-          disabled={closed || !!runningActionId} onClick={() => onRun('lvot-vti', 'current-pw')}>Medir en esta muestra</button>}
+        {measureAtSample && matching.has('lvot-vti') && <button type="button" className="ghost" id="measure-at-sample"
+          ref={focusMeasureAtSampleOnMount} disabled={closed || !!runningActionId} onClick={() => onRun('lvot-vti', 'current-pw')}>Medir en esta muestra</button>}
         {agg.lvotPeak?.lvotSurvey && (
           <div className="auto-group-foot">
             <p className="small">

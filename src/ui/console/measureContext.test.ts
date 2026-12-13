@@ -24,6 +24,7 @@ import {
   measuredOnImage,
   nextChainSpecId,
   phaseTag,
+  showsMeasureAtSample,
   specsForView,
   summarizeAutoEf,
 } from './measureContext';
@@ -996,5 +997,39 @@ describe('measurements offered on a frozen image and their sequence', () => {
     assert.equal(nextChainSpecId('ivsd', '2d', [...onImage, taken('ivsd')], 'plax'), 'lv-esd');
     // M-mode has no root: PPd goes back to SIVd before DTSVI
     assert.equal(nextChainSpecId('lvpwd', 'm-mode', [taken('lv-edd'), taken('lvpwd')], 'plax'), 'ivsd');
+  });
+});
+
+describe('showsMeasureAtSample', () => {
+  const at = (structure: number, extra: { peakFlowStructure?: number; samSite?: 'accelerating' } = {}) => ({
+    structure,
+    ...(extra.peakFlowStructure !== undefined ? { peakFlowStructure: extra.peakFlowStructure } : {}),
+    ...(extra.samSite ? { pwEjection: { structure, flowAngleDeg: 10, samSite: extra.samSite } } : {}),
+  });
+  it('hides the LVOT VTI button on a mitral or other non-outflow gate in the non-LVOT views', () => {
+    for (const view of ['a4c', 'a2c', 'rv-focused', 'psax-av', 'subcostal-ivc', 'plax']) {
+      assert.equal(showsMeasureAtSample('pw', at(Structure.MitralAnterior), view), false, view);
+      assert.equal(showsMeasureAtSample('pw', at(Structure.LvCavity), view), false, view);
+    }
+    assert.equal(showsMeasureAtSample('pw', null, 'a4c'), false);
+    assert.equal(showsMeasureAtSample('pw', null, null), false);
+  });
+  it('shows it in A5C and A3C at any gate, and with the gate in the outflow in any recognised view', () => {
+    assert.equal(showsMeasureAtSample('pw', at(Structure.LvCavity), 'a5c'), true);
+    assert.equal(showsMeasureAtSample('pw', at(Structure.MitralAnterior), 'a3c'), true);
+    assert.equal(showsMeasureAtSample('pw', null, 'a3c'), true);
+    // a poor A5C the recogniser calls A4C, or an image with no view: the LVOT gate keeps the learner's own sample
+    assert.equal(showsMeasureAtSample('pw', at(Structure.Lvot), 'a4c'), true);
+    assert.equal(showsMeasureAtSample('pw', at(Structure.Lvot), null), true);
+    assert.equal(showsMeasureAtSample('pw', at(Structure.AorticRoot), 'a4c'), true);
+    // the sample at the valve keeps the subaortic acceleration coaching
+    assert.equal(showsMeasureAtSample('pw', at(Structure.AorticValve, { samSite: 'accelerating' }), 'a4c'), true);
+    // an annulus bobbing out of the tract at this instant: the peak-flow structure is still the LVOT
+    assert.equal(showsMeasureAtSample('pw', at(Structure.LvCavity, { peakFlowStructure: Structure.Lvot }), 'a4c'), true);
+  });
+  it('is PW only', () => {
+    for (const mod of ['2d', 'color', 'cw', 'tdi', 'm-mode'] as const) {
+      assert.equal(showsMeasureAtSample(mod, at(Structure.Lvot), 'a5c'), false, mod);
+    }
   });
 });
