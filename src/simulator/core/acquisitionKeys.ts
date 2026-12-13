@@ -35,12 +35,21 @@ export function artifactOverridesKey(o: SimInput['artifactOverrides']): string {
   return `${o.sideLobe}|${o.mirror}|${o.beamWidth}|${o.clutter}`;
 }
 
-/** Deterministic key for B-mode console & acquisition settings. */
-export function acquisitionSettingsKey(s: AcquisitionSettings): string {
+/**
+ * Deterministic key for B-mode console & acquisition settings that affect `analyzeView`.
+ * Omits pure presentation-only controls (`tintMap`, `invertLR`) so toggling them never resets
+ * or flashes the tutor analysis, while keeping `zoom` because HD Write-Zoom scales the polar grid.
+ */
+export function analysisSettingsKey(s: AcquisitionSettings): string {
   const tgc = s.tgcDb;
   const tgcStr = `${tgc[0] ?? 0},${tgc[1] ?? 0},${tgc[2] ?? 0},${tgc[3] ?? 0},${tgc[4] ?? 0},${tgc[5] ?? 0},${tgc[6] ?? 0},${tgc[7] ?? 0}`;
   const scatter = s.harmonics && s.harmonicScatterElevation === true ? '|harmonic-elevation' : '';
-  return `${s.depthCm}|${s.sectorDeg}|${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.lineDensity}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.spatialCompound ?? ''}|${s.grayMap}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}|${s.zoom}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}${s.powerDb ? `|power${s.powerDb}` : ''}`;
+  return `${s.depthCm}|${s.sectorDeg}|${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.lineDensity}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.spatialCompound ?? ''}|${s.grayMap}|${s.zoom}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}${s.powerDb ? `|power${s.powerDb}` : ''}`;
+}
+
+/** Deterministic key for B-mode console & acquisition settings (including presentation-only controls). */
+export function acquisitionSettingsKey(s: AcquisitionSettings): string {
+  return `${analysisSettingsKey(s)}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}`;
 }
 
 /**

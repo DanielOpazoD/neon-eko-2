@@ -83,3 +83,141 @@ it('the tutor shows one analysis per beat at a still probe, a new pose, gain or 
     core.dispose();
   }
 });
+
+it('does not reset or flash tutorAnalysis on tintMap or invertLR toggles, and refreshes immediately on HD zoom', () => {
+  const input = baseInput({ quality: 'low' });
+  const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
+  try {
+    const res = core.request({ kind: 'canonicalControl', viewId: 'psax-pm' });
+    assert.ok(res?.kind === 'canonicalControl');
+    const probe = { ...res.control, v: res.control.v - 1 };
+    let current: SimInput = { ...input, probe };
+    core.setInput(current);
+    const dt = 1 / 27;
+
+    // Advance past beat 0 so tutorAnalysis holds a beat-median analysis distinct from raw single-phase frames
+    let out: SimOutput | null = null;
+    for (let i = 0; i < 40; i++) {
+      out = core.step(dt) ?? out;
+      if (out && out.beatIndex >= 1 && out.tutorView && out.tutorView !== out.view) break;
+    }
+    assert.ok(out && out.beatIndex >= 1 && core.tutorView, 'expected settled beat-1 tutorAnalysis');
+    const settledBeat = out.beatIndex;
+    const settledTutor = core.tutorView;
+
+    // Pure presentation toggles (tintMap, invertLR) must not restart tutorAnalysis or flash mid-beat
+    let checkedSameBeat = 0;
+    for (const patch of [
+      { tintMap: 'sepia' as const },
+      { invertLR: true },
+      { tintMap: 'cool-blue' as const, invertLR: false },
+    ]) {
+      current = { ...current, settings: { ...current.settings, ...patch } };
+      core.setInput(current);
+      const next = core.step(dt);
+      assert.ok(next);
+      assert.equal(next.beatIndex, settledBeat, 'expected presentation toggles to execute within settledBeat');
+      assert.equal(
+        shown(next),
+        settledTutor,
+        `presentation toggle ${JSON.stringify(patch)} flashed tutorAnalysis mid-beat`,
+      );
+      assert.equal(core.tutorView, settledTutor);
+      checkedSameBeat++;
+    }
+    assert.equal(checkedSameBeat, 3);
+
+    // HD Write-Zoom alters the polar grid: must reset analysisCounter and refresh immediately on frame 0
+    const beforeZoom = core.tutorView;
+    current = { ...current, settings: { ...current.settings, zoom: 1.8 } };
+    core.setInput(current);
+    const zoomed = core.step(dt);
+    assert.ok(zoomed);
+    assert.notEqual(shown(zoomed), beforeZoom, 'HD zoom change must immediately refresh tutorAnalysis');
+    assert.equal(shown(zoomed), zoomed.view, 'fresh HD zoom analysis should appear on frame 0 with zero stale lag');
+  } finally {
+    core.dispose();
+  }
+});
+
+it('adapts analysis stride to formed cadence in Color Doppler HIGH (tamponade 112 bpm has zero starved beats and HOCM-SAM stabilizes cleanly)', () => {
+  const tampBase = loadCaseById('pericardial-effusion-tamponade');
+  const tamp112 = {
+    ...tampBase,
+    rhythm: { ...tampBase.rhythm, heartRateBpm: 112 },
+  };
+  const runColorHigh = (caseDef: typeof tamp112, totalSteps: number) => {
+    const inp = baseInput({
+      modality: 'color',
+      quality: 'high',
+      rendererBackend: 'atlas',
+      display: { width: 256, height: 220 },
+    });
+    const core = new SimulatorCore(caseDef, inp);
+    try {
+      const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+      assert.ok(res?.kind === 'canonicalControl');
+      core.setInput({ ...inp, probe: res.control });
+      const dt = 1 / 30;
+      const analysesByBeat = new Map<number, number>();
+      let prevRaw: ViewAnalysis | null = null;
+      let prevTutor: ViewAnalysis | null = null;
+      let prevBeat = -1;
+      let tutorChanges = 0;
+      let lastBeat = -1;
+      let formedFrames = 0;
+      for (let i = 0; i < totalSteps; i++) {
+        const out = core.step(dt);
+        if (!out) continue;
+        formedFrames++;
+        const b = out.beatIndex;
+        lastBeat = b;
+        if (!analysesByBeat.has(b)) analysesByBeat.set(b, 0);
+        if (out.view && out.view !== prevRaw) {
+          analysesByBeat.set(b, (analysesByBeat.get(b) ?? 0) + 1);
+          prevRaw = out.view;
+        }
+        const t = shown(out);
+        if (t !== prevTutor) {
+          if (prevTutor !== null) {
+            assert.notEqual(b, prevBeat, `${caseDef.id}: tutorAnalysis jumped mid-beat ${b} at step ${i}`);
+            tutorChanges++;
+          }
+          prevTutor = t;
+        }
+        prevBeat = b;
+      }
+      // Check every completed beat (exclude the in-progress final beat)
+      const completed = [...analysesByBeat.entries()]
+        .filter(([b]) => b < lastBeat)
+        .sort((a, b) => a[0] - b[0]);
+      return { completed, tutorChanges, formedFrames, finalTutor: core.tutorView };
+    } finally {
+      core.dispose();
+    }
+  };
+
+  // Tamponade at 112 bpm (~0.536 s RR) in Color Doppler HIGH (~5.8 Hz formed cadence): stride adapts to 1
+  const tamp = runColorHigh(tamp112, 85);
+  assert.ok(tamp.completed.length >= 3, `expected >= 3 complete beats in tamponade-112bpm, got ${tamp.completed.length}`);
+  const starvedTamp = tamp.completed.filter(([, count]) => count < 2);
+  assert.equal(
+    starvedTamp.length,
+    0,
+    `tamponade-112bpm Color HIGH had starved beats (< 2 analyses/beat): ${JSON.stringify(tamp.completed)}`,
+  );
+  assert.ok(tamp.tutorChanges >= 2, `expected beat-boundary tutor updates in tamponade, got ${tamp.tutorChanges}`);
+  assert.ok(tamp.finalTutor && tamp.finalTutor.score > 0);
+
+  // HOCM-SAM in Color Doppler HIGH: every beat analyzed >= 2 times and tutor updates strictly on beat boundaries
+  const hocm = runColorHigh(loadCaseById('hocm-sam'), 105);
+  assert.ok(hocm.completed.length >= 3, `expected >= 3 complete beats in hocm-sam, got ${hocm.completed.length}`);
+  const starvedHocm = hocm.completed.filter(([, count]) => count < 2);
+  assert.equal(
+    starvedHocm.length,
+    0,
+    `hocm-sam Color HIGH had starved beats (< 2 analyses/beat): ${JSON.stringify(hocm.completed)}`,
+  );
+  assert.ok(hocm.tutorChanges >= 2, `expected beat-boundary tutor updates in hocm-sam, got ${hocm.tutorChanges}`);
+  assert.ok(hocm.finalTutor && hocm.finalTutor.score > 0);
+});
