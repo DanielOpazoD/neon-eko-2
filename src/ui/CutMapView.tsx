@@ -100,6 +100,7 @@ export function CutMapView() {
     let mapping: SectorMapping | null = null;
     let backImg: ImageData | null = null;
     let raf = 0;
+    let airHover = false;
     let cssW = 0,
       cssH = 0;
     // labels hold still while the probe rests: the medoid of their places over one beat (decision 181); they used to
@@ -200,7 +201,12 @@ export function CutMapView() {
         : null;
       if (!segIds) {
         cutPainter ??= new CutMapPainter(p, mapping);
-        cutPainter.paint(img.data, structures, useStructureHover.getState().id, shade);
+        cutPainter.paint(
+          img.data,
+          structures,
+          airHover ? CUT_AIR_SHADOW : useStructureHover.getState().id,
+          shade,
+        );
       }
       backCtx.putImageData(img, 0, 0);
       const dpr = canvas.width / cssW;
@@ -221,6 +227,8 @@ export function CutMapView() {
         ctx.font = canvasFont(12, 'ui', 700);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const segBox = labelBox(ctx);
+        const segObstacles = labelObstacles(mapping, p.depthCm, true);
         const segKey = `${key}|seg|${st.ui.segmentModel}|${st.caseId}|${anatomyKey}|${restKey()}|${fontsReady}`;
         if (segAnchors.wants(segKey, out))
           segAnchors.add(
@@ -232,15 +240,23 @@ export function CutMapView() {
               segIds,
               cssW,
               Math.max(12, 0.0008 * cssW * cssH),
-              labelBox(ctx),
+              segBox,
               out.frozen ? undefined : new Set(segAnchors.view().labels.map((l) => l.id)),
               (id) => String(id),
               undefined,
-              labelObstacles(mapping, p.depthCm, true),
+              segObstacles,
             ),
             null,
           );
-        const labelsShown = labelsOnCurrentSection(segAnchors.view().labels, lut, segIds, cssW, mapping.pxPerCm, labelBox(ctx));
+        const labelsShown = labelsOnCurrentSection(
+          segAnchors.view().labels,
+          lut,
+          segIds,
+          cssW,
+          mapping.pxPerCm,
+          segBox,
+          segObstacles,
+        );
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
@@ -254,6 +270,7 @@ export function CutMapView() {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const box = labelBox(ctx);
+        const obstacles = labelObstacles(mapping, p.depthCm);
         const still = stillFrame(out);
         const structKey = `${key}|${st.caseId}|${anatomyKey}|${restKey()}|${fontsReady}|${still}`;
         const labelIds = labelIdsNow(out);
@@ -271,14 +288,14 @@ export function CutMapView() {
               still ? undefined : new Set(structAnchors.view().labels.map((l) => l.id)),
               still ? frozenCutMapLabel : undefined,
               cutMapLabelRank,
-              labelObstacles(mapping, p.depthCm),
+              obstacles,
             ),
             null,
           );
         marks = beamMarks(mapping, out.acquisition, out.gate, box, out);
         // the gate's name goes first: a structure name it would cover is dropped
         const labelsShown = labelsClearOf(
-          labelsOnCurrentSection(structAnchors.view().labels, lut, labelIds, cssW, mapping.pxPerCm, box),
+          labelsOnCurrentSection(structAnchors.view().labels, lut, labelIds, cssW, mapping.pxPerCm, box, obstacles),
           marks.tag,
           box,
         );
@@ -299,6 +316,12 @@ export function CutMapView() {
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(draw);
     };
+    const setAirHover = (next: boolean) => {
+      if (airHover !== next) {
+        airHover = next;
+        schedule();
+      }
+    };
     const unsubFrames = frameBus.subscribe((out) => {
       // frames without a structure map (M-mode and spectral strips share the bus) keep the last one drawn
       if (out.structure.length === out.polar.lines * out.polar.samples) {
@@ -307,10 +330,12 @@ export function CutMapView() {
       }
     });
     const unsubStore = useSimStore.subscribe((next, prev) => {
+      if (segmentLayerOn(next)) airHover = false;
       if (cutMapStoreChanged(prev, next)) schedule();
     });
     const unsubHover = useSegmentHover.subscribe(schedule);
     const unsubStructHover = useStructureHover.subscribe((next, prev) => {
+      if (next.source === 'image') airHover = false;
       // pointed at on the image: the structure lights up here and the hover line names it
       const line = hoverRef.current;
       if (line && next.source === 'image')
@@ -371,29 +396,35 @@ export function CutMapView() {
       if (!hover) return;
       const out = latest;
       if (!out || !lut) {
+        setAirHover(false);
         hover.textContent = '';
         return;
       }
+      const st = useSimStore.getState();
+      const segOn = segmentLayerOn(st);
       const k = sampleAt(e);
       const seg = segmentAt(k);
       useSegmentHover.getState().setHover(seg > 0 ? seg : null, 'cut');
       if (seg > 0) {
+        setAirHover(false);
         useStructureHover.getState().setHover(null, 'cut');
-        const n = segmentNames(seg, useSimStore.getState().ui.segmentModel);
+        const n = segmentNames(seg, st.ui.segmentModel);
         hover.textContent = `${seg} · ${n.es}`;
         return;
       }
       const id = k >= 0 ? (structuresNow(out)[k] ?? 0) : -1;
       if (id === CUT_AIR_SHADOW) {
+        // highlight air shadow locally on the map without publishing CUT_AIR_SHADOW to `useStructureHover`,
+        // so the B-mode overlay and 3D navigator do not redraw for an artifact they never outline
         useStructureHover.getState().setHover(null, 'cut');
+        setAirHover(!segOn);
         hover.textContent = AIR_SHADOW_LABEL;
         return;
       }
+      setAirHover(false);
       // the structure under the pointer lights up here and is outlined on the image (decision 202); with the segment
       // layer on, the map paints segments and the structure is not lit, so the image does not outline it either
-      useStructureHover
-        .getState()
-        .setHover(id > 0 && !segmentLayerOn(useSimStore.getState()) ? id : null, 'cut');
+      useStructureHover.getState().setHover(id > 0 && !segOn ? id : null, 'cut');
       hover.textContent = id > 0 ? cutMapHoverText(STRUCTURE_LABELS[id] ?? '', shadowNow(out)[k] ?? 0) : '';
     };
     const onClick = (e: MouseEvent) => {
@@ -403,6 +434,7 @@ export function CutMapView() {
       st.setUi({ selectedSegment: seg > 0 && seg !== st.ui.selectedSegment ? seg : null });
     };
     const onLeave = () => {
+      setAirHover(false);
       useSegmentHover.getState().setHover(null, 'cut');
       useStructureHover.getState().setHover(null, 'cut');
       if (hoverRef.current) hoverRef.current.textContent = '';
@@ -412,6 +444,7 @@ export function CutMapView() {
     canvas.addEventListener('click', onClick);
     return () => {
       if (raf) cancelAnimationFrame(raf);
+      airHover = false;
       unsubFrames();
       unsubStore();
       unsubHover();
