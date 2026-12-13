@@ -1531,26 +1531,6 @@ canvas.overlay.armed {
   color: var(--accent-strong);
 }
 
-/* Assisted manual measurement controls inside «Midiendo» */
-.capture-assist-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 6px 8px;
-  border-radius: var(--r-sm);
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
-  background: color-mix(in srgb, var(--warn) 10%, var(--card));
-}
-.capture-actions-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
 /* MeasurementReview TD/TS switch & delete button */
 .review-footer-left {
   display: flex;
