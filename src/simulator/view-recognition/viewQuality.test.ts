@@ -615,6 +615,25 @@ describe('Pose hints: the way round', () => {
       }
     }
   });
+
+  it('a probe turned round names the reversed marker, and only then', () => {
+    for (const id of CASES) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const view of VIEW_TARGETS) {
+        const canon = canonicalBeam(view, heart, thorax);
+        const preset = canonicalControl(view, heart, thorax);
+        for (const turn of [180, 165, -165, 90, -90, 60, 30]) {
+          const c = nudgedControl(preset, 0, turn);
+          const m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+          const hs = poseHints(view, heart, thorax, c, m.plane, m.inPlane, 0, canon);
+          const flip = hs.some((h) => h.startsWith('Marcador al revés'));
+          assert.equal(flip, Math.abs(turn) >= 165, `${id} ${view.id} ${turn}: ${hs.join(' | ')}`);
+          // in place of the move hints, not beside them
+          if (flip) assert.equal(hs.length, 1, `${id} ${view.id} ${turn}`);
+        }
+      }
+    }
+  });
 });
 
 describe('Missing-landmarks hint', () => {
