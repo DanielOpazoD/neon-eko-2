@@ -15,9 +15,8 @@ import type { BeamFrame, ProbeControl } from '@/simulator/probe/pose';
 import {
   beamFrameFromPose,
   contactQuality,
-  manipulateProbe,
-  nudgedControl,
   poseFromControl,
+  stepProbe,
 } from '@/simulator/probe/pose';
 import {
   canonicalBeam,
@@ -1032,7 +1031,7 @@ function poseError(
  */
 function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxModel, c: ProbeControl, d: number): string {
   const from = beamFrameFromPose(poseFromControl(thorax, c)).forward;
-  const sweep = sub(beamFrameFromPose(poseFromControl(thorax, nudgedControl(c, d, 0))).forward, from);
+  const sweep = sub(beamFrameFromPose(poseFromControl(thorax, stepProbe(c, { tiltDeg: d }))).forward, from);
   // A view's word only where its axis carries at least half the sweep. Guided from another pose it can carry none: from
   // the PLAX toward a short axis 0.00-0.01 of the sweep lies on the LV axis, and the same key read «hacia el ápex» in 9
   // cases and «hacia la base» in 1, the sign of rounding. There the sweep is named from where it is made: the PLAX words
@@ -1103,19 +1102,19 @@ export function poseHints(
     {
       // with its key, as the tilt (Q/E turn −/+, Alt+←/→ rock −/+)
       label: (d) => `Rota ${Math.abs(d)}° en sentido ${d > 0 ? 'horario (E)' : 'antihorario (Q)'}`,
-      apply: (d) => nudgedControl(c, 0, d),
+      apply: (d) => stepProbe(c, { rotationDeg: d }),
       step: 10,
     },
     {
       label: (d) =>
         `Abanica el haz ${Math.abs(d)}° hacia ${tiltDestination(view, heart, thorax, c, d)} (Alt+${d > 0 ? '↑' : '↓'})`,
-      apply: (d) => nudgedControl(c, d, 0),
+      apply: (d) => stepProbe(c, { tiltDeg: d }),
       step: 8,
     },
     {
       label: (d) =>
         `Rockea ${Math.abs(d)}° ${d > 0 ? 'hacia el lado del marcador (Alt+→)' : 'en contra del marcador (Alt+←)'}`,
-      apply: (d) => manipulateProbe(c, { ...c, rockDeg: Math.max(-60, Math.min(60, c.rockDeg + d)) }),
+      apply: (d) => stepProbe(c, { rockDeg: d }),
       step: 8,
     },
     {

@@ -16,6 +16,7 @@ import {
   nudgedControl,
   poseFromControl,
   steerSectorInPlane,
+  stepProbe,
   type BeamFrame,
   type ProbeControl,
 } from '@/simulator/probe/pose';
@@ -562,14 +563,14 @@ describe('Pose hints: the way round', () => {
       inPlane: radToDeg(Math.acos(Math.min(1, Math.max(-1, dot(rp, beam.lateral))))),
     };
   };
-  /** The move a hint names, as the learner makes it. */
+  /** The move a hint names, as the learner makes it (the store's nudge). */
   const follow = (c: ProbeControl, h: string): ProbeControl => {
     let m: RegExpExecArray | null;
     if ((m = /^Rota (\d+)° en sentido (horario|antihorario)/.exec(h)))
-      return nudgedControl(c, 0, (m[2] === 'horario' ? 1 : -1) * +m[1]!);
-    if ((m = /^Abanica el haz (\d+)° .*\(Alt\+(↑|↓)\)/.exec(h))) return nudgedControl(c, (m[2] === '↑' ? 1 : -1) * +m[1]!, 0);
+      return stepProbe(c, { rotationDeg: (m[2] === 'horario' ? 1 : -1) * +m[1]! });
+    if ((m = /^Abanica el haz (\d+)° .*\(Alt\+(↑|↓)\)/.exec(h))) return stepProbe(c, { tiltDeg: (m[2] === '↑' ? 1 : -1) * +m[1]! });
     if ((m = /^Rockea (\d+)° (hacia el lado|en contra)/.exec(h)))
-      return manipulateProbe(c, { ...c, rockDeg: c.rockDeg + (m[2] === 'hacia el lado' ? 1 : -1) * +m[1]! });
+      return stepProbe(c, { rockDeg: (m[2] === 'hacia el lado' ? 1 : -1) * +m[1]! });
     if ((m = /^Desliza ([\d.]+) cm hacia (la izquierda del paciente|el esternón|la derecha del paciente|la cabeza|los pies)/.exec(h))) {
       const d = +m[1]!;
       if (/izquierda/.test(m[2]!)) return { ...c, u: c.u + d };
@@ -614,6 +615,29 @@ describe('Pose hints: the way round', () => {
           }
           assert.ok(m.plane < 5 && m.inPlane < 10, `${id} ${view.id} ${rot}/${tilt}/${du}/${dv}: ${m.plane.toFixed(1)}° ${m.inPlane.toFixed(1)}°`);
         }
+      }
+    }
+  });
+
+  it('slid to another window with the hand still holding the last view, following them reaches the view', () => {
+    // the tilt and rock dials sum the hand's gestures: from the PLAX hand at the A4C point the tilt dial reached its
+    // 70° limit on a shaft 23-26° off the skin normal, the move the hint needed was cut off and the tutor went quiet
+    // off the view (PLAX→A4C and PSAX-PM→A4C 10/10 cases, A4C→PLAX 8/10)
+    for (const id of CASES) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const [from, to] of [['plax', 'a4c'], ['psax-pm', 'a4c'], ['a4c', 'plax']] as const) {
+        const view = getViewTarget(to);
+        const canon = canonicalBeam(view, heart, thorax);
+        const target = canonicalControl(view, heart, thorax);
+        let c: ProbeControl = { ...canonicalControl(getViewTarget(from), heart, thorax), u: target.u, v: target.v };
+        let m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+        for (let k = 0; k < 40; k++) {
+          const [h] = poseHints(view, heart, thorax, c, m.plane, m.inPlane, 0, canon);
+          if (!h) break;
+          for (const part of h.split(' y ').map((x, i) => (i ? x.replace(/^./, (ch) => ch.toUpperCase()) : x))) c = follow(c, part);
+          m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+        }
+        assert.ok(m.plane < 5 && m.inPlane < 10, `${id} ${from}→${to}: ${m.plane.toFixed(1)}° ${m.inPlane.toFixed(1)}°`);
       }
     }
   });

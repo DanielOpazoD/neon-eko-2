@@ -1,4 +1,4 @@
-import { manipulateProbe, nudgedControl, steerSectorInPlane, type ProbeDials } from '@/simulator/probe/pose';
+import { manipulateProbe, nudgedControl, steerSectorInPlane, stepProbe } from '@/simulator/probe/pose';
 import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
@@ -45,8 +45,12 @@ function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
 }
 
 function moveProbe(s: SimStore, control: ProbeControl) {
+  return placeProbe(s, manipulateProbe(s.probe, clampProbe(control, s.probe)));
+}
+
+/** The probe moved by hand, as the hand now holds it (`manipulateProbe`, `stepProbe`). */
+function placeProbe(s: SimStore, probe: ProbeControl) {
   cancelPendingPresets();
-  const probe = manipulateProbe(s.probe, clampProbe(control));
   const anchor = s.presetFrequency?.pose;
   if (anchor) {
     const angle = probeAngleDifferences(anchor, probe);
@@ -91,9 +95,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   nudgeProbe: (p) =>
     set((s) => {
       if (s.frozen) return s;
+      const { rotationDeg, tiltDeg, rockDeg, ...slide } = p;
       const n = { ...s.probe };
-      for (const k of Object.keys(p) as (keyof ProbeDials)[]) n[k] = (n[k] ?? 0) + (p[k] ?? 0);
-      return moveProbe(s, n);
+      for (const k of Object.keys(slide) as (keyof typeof slide)[]) n[k] = n[k] + (slide[k] ?? 0);
+      // the angles turn the probe as held: a dial limit holds the real angle, not a drifted dial sum
+      return placeProbe(s, stepProbe(clampProbe(n, s.probe), { rotationDeg, tiltDeg, rockDeg }));
     }),
   setPatient: (p) => set((s) => ({
     patient: { ...s.patient, ...p },

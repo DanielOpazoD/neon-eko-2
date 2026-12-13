@@ -19,6 +19,7 @@ import { frameOfSession } from './store/helpers';
 import { frameBus } from './frameBus';
 import { buildInput } from './useSimulation';
 import { nudgedControl } from '@/simulator/probe/pose';
+import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import { AUTO_PRESET_GLIDE_MAX_MS, presetDurationMs } from '@/simulator/probe/interpolate';
 import type { Measurement } from '@/simulator/measurements/types';
 import { allTasks, evaluateTasks, openedTaskLine } from '@/education/curriculum';
@@ -217,6 +218,26 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
 
     useSimStore.getState().resetProbe();
     assert.deepEqual(useSimStore.getState().probe, START_PROBE);
+  });
+
+  it('a tilt the drifted dial would stop turns the probe as held, and a slide then leaves the angles where they are', () => {
+    // the hand summed to a 69° tilt dial on a probe rocked 65° and otherwise square to the skin
+    const rocked = { x: 0, y: Math.sin((65 * Math.PI) / 360), z: 0, w: Math.cos((65 * Math.PI) / 360) };
+    const start = { ...START_PROBE, rotationDeg: 0, tiltDeg: 69, rockDeg: 0,
+      grip: { rotationDeg: 0, tiltDeg: 69, rockDeg: 0, orientation: rocked } };
+    useSimStore.setState({ probe: start });
+    const sim = useSimStore.getState();
+    for (let i = 0; i < 5; i++) sim.nudgeProbe({ tiltDeg: 3 });
+    const tilted = useSimStore.getState().probe;
+    assert.ok(Math.abs(probeAngleDifferences(start, tilted).fan - 15) < 1e-6);
+    // the dials now read the probe: tilt 15, rock 65, past its limit and left there
+    assert.ok(Math.abs(tilted.tiltDeg - 15) < 1e-6 && Math.abs(tilted.rockDeg - 65) < 1e-6, JSON.stringify(tilted));
+    sim.setProbe({ u: tilted.u + 1 });
+    sim.nudgeProbe({ v: 0.5 });
+    const slid = useSimStore.getState().probe;
+    const d = probeAngleDifferences(tilted, slid);
+    assert.ok(d.twist + d.fan + d.rock < 1e-9, JSON.stringify(d));
+    sim.resetProbe();
   });
 
   it('opens subcostal four-chamber at 2 MHz and retains manual settings and other presets', async (t) => {
