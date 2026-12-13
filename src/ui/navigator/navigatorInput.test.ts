@@ -28,6 +28,8 @@ import {
   MARKER_DRAG_DEG_PER_PX,
   markerDragUnit,
   markerStepPx,
+  wheelDeltaPx,
+  wheelStepFraction,
 } from './navigatorInput';
 import type { HeartMeshes } from './navigatorHeart';
 import { buildProbe, MARKER_DOT_LOCAL } from './navigatorProbe';
@@ -510,6 +512,116 @@ describe('dragging the probe marker on the 3D navigator', () => {
       }
     } finally {
       detach();
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
+
+describe('the wheel on the 3D navigator', () => {
+  it('a step per event on its own, proportional within a gesture, one step per 40 px at most', () => {
+    assert.equal(wheelStepFraction(100, 999), 1);
+    assert.equal(wheelStepFraction(4, 999), 1);
+    assert.equal(wheelStepFraction(-4, 999), -1);
+    assert.equal(wheelStepFraction(100, 40), 1);
+    assert.equal(wheelStepFraction(48, 40), 1);
+    assert.equal(wheelStepFraction(8, 16), 0.2);
+    assert.equal(wheelStepFraction(-8, 16), -0.2);
+    assert.equal(wheelStepFraction(0, 999), 0);
+  });
+
+  it('reads lines and pages as px, and Shift+wheel turned sideways by macOS as vertical', () => {
+    const ev = (deltaY: number, deltaX = 0, deltaMode = 0, shiftKey = false) => ({ deltaY, deltaX, deltaMode, shiftKey });
+    assert.equal(wheelDeltaPx(ev(3, 0, 1)), 48);
+    assert.equal(wheelDeltaPx(ev(-1, 0, 2)), -100);
+    assert.equal(wheelDeltaPx(ev(0, 6)), 0); // a sideways swipe
+    assert.equal(wheelDeltaPx(ev(0, 100, 0, true)), 100);
+    assert.equal(wheelDeltaPx(ev(-50, 100, 0, true)), -50); // Shift on Windows keeps the vertical delta
+  });
+
+  it('modelled devices: mouse notches keep 3° each, a trackpad swipe turns by its travel', () => {
+    // total degrees for a run of (deltaY, deltaMode, ms since the previous event); the first event is on its own
+    const total = (evs: { d: number; mode?: number; dt: number }[]) =>
+      evs.reduce(
+        (sum, e, i) =>
+          sum + 3 * wheelStepFraction(wheelDeltaPx({ deltaY: e.d, deltaX: 0, deltaMode: e.mode ?? 0, shiftKey: false }), i ? e.dt : 999),
+        0,
+      );
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+    const ten = (d: number, dt: number, mode = 0) => Array.from({ length: 10 }, () => ({ d, mode, dt }));
+    // today every one of these turned 3° per event: 30° for ten notches, 135° for the 45-event swipe
+    assert.ok(near(total(ten(100, 250)), 30)); // Windows mouse, slow
+    assert.ok(near(total(ten(100, 40)), 30)); // Windows mouse, fast
+    assert.ok(near(total(ten(3, 40, 1)), 30)); // Firefox, 3 lines a notch, fast
+    assert.ok(near(total(ten(4, 250)), 30)); // macOS mouse, slow small notches
+    const swipe = Array.from({ length: 45 }, (_, i) => ({ d: Math.max(1, Math.round(20 * Math.exp(-i / 18))), dt: 16 }));
+    assert.equal(swipe.reduce((s, e) => s + e.d, 0), 340);
+    const swiped = total(swipe);
+    assert.ok(swiped > 20 && swiped < 36, `a 340 px trackpad swipe turns ${swiped}° (135° before)`);
+  });
+
+  it('a sideways swipe leaves a preset glide alone; Shift+wheel as deltaX turns 10°; a pinch zooms by its travel', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const a4c = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'a4c')!, heart, thorax);
+    const plax = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'plax')!, heart, thorax);
+    const fakeEl = () => {
+      const children: unknown[] = [];
+      return { children, style: {}, setAttribute: () => {}, append: (...c: unknown[]) => children.push(...c) };
+    };
+    // a fresh handler each time, so its first wheel event is on its own
+    const attach = () => {
+      const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+      const rig = createCameraRig(camera, () => thorax, () => {}, null);
+      const dom = Object.assign(new EventTarget(), {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+        setPointerCapture: () => {},
+      });
+      const detach = attachNavigatorInput({
+        el: { appendChild: () => {}, removeChild: () => {} } as unknown as HTMLDivElement,
+        dom: dom as unknown as HTMLCanvasElement,
+        camera,
+        rig,
+        dragAction: { current: 'probe' },
+        marker: new THREE.Object3D(),
+        probe: new THREE.Object3D(),
+        heart: { meshByGroup: new Map(), lvSegmentsByGeom: new Map() } as unknown as HeartMeshes,
+        cutPlane: new THREE.Plane(),
+        body: () => ({ thorax, heartFrame: null, skin: null, skeleton: null, ghost: null }),
+      });
+      const wheel = (deltaY: number, deltaX = 0, mods: { shiftKey?: boolean; ctrlKey?: boolean } = {}) =>
+        dom.dispatchEvent(
+          Object.assign(new Event('wheel', { cancelable: true }), {
+            deltaY,
+            deltaX,
+            deltaMode: 0,
+            shiftKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            ...mods,
+          }),
+        );
+      return { rig, wheel, detach };
+    };
+    Object.assign(globalThis, { window: new EventTarget(), document: { createElement: fakeEl } });
+    try {
+      let h = attach();
+      const anim = { from: { ...a4c }, to: plax, startMs: performance.now(), durationMs: 2000, viewId: 'plax' };
+      useSimStore.setState({ probe: { ...a4c }, presetAnim: anim, frozen: false });
+      const before = useSimStore.getState().probe;
+      for (let i = 0; i < 3; i++) h.wheel(0, 6);
+      assert.equal(useSimStore.getState().presetAnim, anim);
+      assert.equal(useSimStore.getState().probe, before);
+      h.wheel(0, 100, { shiftKey: true });
+      assert.ok(Math.abs(useSimStore.getState().probe.rotationDeg - (a4c.rotationDeg + 10)) < 1e-9);
+      h.detach();
+      // ten 3 px pinch events: one full 10 % step, then 3/40 of one each (r 60 → 22 before)
+      h = attach();
+      const r0 = h.rig.orbit.r;
+      for (let i = 0; i < 10; i++) h.wheel(-3, 0, { ctrlKey: true });
+      const expected = r0 * 1.1 ** -(1 + 9 * (3 / 40));
+      assert.ok(Math.abs(h.rig.orbit.r - expected) < 1e-6, `r ${r0} → ${h.rig.orbit.r}`);
+      h.detach();
+    } finally {
       Reflect.deleteProperty(globalThis, 'window');
       Reflect.deleteProperty(globalThis, 'document');
     }

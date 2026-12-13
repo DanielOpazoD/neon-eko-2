@@ -162,6 +162,31 @@ export function markerDragUnit(step: { x: number; y: number }): { x: number; y: 
   return n < 0.05 ? { x: 1, y: 0 } : { x: step.x / n, y: step.y / n };
 }
 
+/** Wheel events closer than this (ms) are one gesture: a trackpad swipe or pinch, its momentum, or a fast spin. */
+export const WHEEL_BURST_MS = 150;
+/** Wheel travel (px) worth one full step within a gesture: a 100 px mouse notch or a 48 px Firefox line notch is one. */
+export const WHEEL_STEP_PX = 40;
+
+/**
+ * A wheel event's travel in px: the vertical delta, or with Shift and no vertical delta the horizontal one (macOS turns
+ * Shift+wheel into it); lines count 16 px and pages 100 px. A purely sideways swipe is 0.
+ */
+export function wheelDeltaPx(e: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>): number {
+  const d = e.deltaY || (e.shiftKey ? e.deltaX : 0);
+  return d * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
+}
+
+/**
+ * The share of one wheel step (3°, Shift 10°, or a 10 % zoom) a wheel travel of `px` makes, `msSincePrev` after the
+ * last one: a full step for an event on its own, so a mouse notch of any size keeps the old step; within a gesture,
+ * WHEEL_STEP_PX per step and never more than one, so a trackpad's stream of small deltas turns by how far it moves.
+ */
+export function wheelStepFraction(px: number, msSincePrev: number): number {
+  if (!px) return 0;
+  if (msSincePrev >= WHEEL_BURST_MS) return Math.sign(px);
+  return Math.sign(px) * Math.min(1, Math.abs(px) / WHEEL_STEP_PX);
+}
+
 /** A point on the anterior skin, in the probe's (u, v) coordinates (cm). */
 export interface SkinPick {
   u: number;
@@ -407,19 +432,25 @@ export function attachNavigatorInput({
     down = { x: 0, y: 0, t: 0, button: -1 };
     drag = { mode: null, x: 0, y: 0 };
   };
+  let lastWheelMs = -Infinity;
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    // a sideways swipe neither turns nor zooms, and so never stops a glide to a preset
+    const px = wheelDeltaPx(e);
+    if (!px) return;
+    const t = performance.now();
+    const f = wheelStepFraction(px, t - lastWheelMs);
+    lastWheelMs = t;
     if (
       e.ctrlKey ||
       e.metaKey ||
       dragAction.current === 'camera' ||
       useHudStore.getState().hud?.frozen
     ) {
-      rig.zoom.zoomBy(e.deltaY > 0 ? 1.1 : 0.9);
+      rig.zoom.zoomBy(1.1 ** f);
       return;
     }
-    if (useHudStore.getState().hud?.frozen) return;
-    useSimStore.getState().nudgeProbe({ rotationDeg: Math.sign(e.deltaY) * (e.shiftKey ? 10 : 3) });
+    useSimStore.getState().nudgeProbe({ rotationDeg: f * (e.shiftKey ? 10 : 3) });
   };
   // Pointer events support mouse, pen and touch; capture keeps a drag over adjacent controls.
   const onCancel = (e: PointerEvent) => {
