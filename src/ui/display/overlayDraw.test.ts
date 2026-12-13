@@ -168,10 +168,9 @@ describe('peak gradient shown in the study list and on the chip', () => {
       cwPeakGradientMmHg({ kind: 'velocity', modality: 'cw', derived: { peakGradientMmHg: 4 * 4.2 * 4.2 } }),
       4 * 4.2 * 4.2,
     );
-    // mitral E 0.8 m/s by PW, e′ septal 10.7 cm/s and RV S′ by TDI: no Bernoulli gradient
+    // mitral E 0.8 m/s by PW and e′ septal 10.7 cm/s by TDI: no Bernoulli gradient
     assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'pw', derived: { gradientMmHg: 2.56 } }), undefined);
     assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'tdi', derived: { gradientMmHg: 0.046 } }), undefined);
-    assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'tdi', derived: { gradientMmHg: 0.06 } }), undefined);
     assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 0.4 } }), undefined);
     assert.equal(cwPeakGradientMmHg({ kind: 'vti', modality: 'cw', derived: { gradientMmHg: 40 } }), undefined);
   });

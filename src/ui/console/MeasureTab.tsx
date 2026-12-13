@@ -129,7 +129,7 @@ const ALL_TOOLS = [...TOOLS_2D, ...TOOLS_STRIP];
 
 function secondaryMeta(m: SimStore['measurements'][number]): string {
   const parts: string[] = [];
-  // ΔP only on a CW velocity, as on the image chip: no Bernoulli gradient from PW inflow or tissue Doppler
+  // peak ΔP only on a CW velocity, as on the image chip (none on PW inflow or TDI); a VTI keeps its ΔPm below
   const gradientMmHg = cwPeakGradientMmHg(m);
   if (gradientMmHg !== undefined) {
     parts.push(`ΔP ${gradientMmHg.toFixed(0)} mmHg`);
