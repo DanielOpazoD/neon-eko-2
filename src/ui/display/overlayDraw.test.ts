@@ -12,6 +12,7 @@ import {
   orientationMarker,
   stripHeaderText,
   VALUE_CHIP_CLOSE_WIDTH,
+  cwPeakGradientMmHg,
   velocityGradientChipText,
   velocityPeakGradientMmHg,
   type MeasurementChipDeleteTarget,
@@ -138,7 +139,7 @@ describe('value chip labels', () => {
 });
 
 describe('peak gradient on a CW velocity chip', () => {
-  it('appends ΔP (4v²) to CW velocities only, as the measurement list prints it', () => {
+  it('appends ΔP (4v²) to CW velocities only, by the rule the measurement list shares', () => {
     const v = 2.8;
     const tr = { kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 4 * v * v } };
     assert.equal(velocityGradientChipText(tr), ' · ΔP 31 mmHg');
@@ -157,6 +158,22 @@ describe('peak gradient on a CW velocity chip', () => {
     // a VTI's peak gradient stays out of the ΔP read-out (its chip and row show ΔPm)
     assert.equal(velocityPeakGradientMmHg({ kind: 'vti', derived: { peakGradientMmHg: 40 } }), undefined);
     assert.equal(velocityPeakGradientMmHg({ kind: 'velocity', derived: { gradientMmHg: 31, peakGradientMmHg: 99 } }), 31);
+  });
+});
+
+describe('peak gradient shown in the study list and on the chip', () => {
+  it('keeps ΔP for CW velocities ≥ 1 mmHg only, never for PW inflow, TDI or a VTI', () => {
+    assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 4 * 2.5 * 2.5 } }), 25);
+    assert.equal(
+      cwPeakGradientMmHg({ kind: 'velocity', modality: 'cw', derived: { peakGradientMmHg: 4 * 4.2 * 4.2 } }),
+      4 * 4.2 * 4.2,
+    );
+    // mitral E 0.8 m/s by PW, e′ septal 10.7 cm/s and RV S′ by TDI: no Bernoulli gradient
+    assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'pw', derived: { gradientMmHg: 2.56 } }), undefined);
+    assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'tdi', derived: { gradientMmHg: 0.046 } }), undefined);
+    assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'tdi', derived: { gradientMmHg: 0.06 } }), undefined);
+    assert.equal(cwPeakGradientMmHg({ kind: 'velocity', modality: 'cw', derived: { gradientMmHg: 0.4 } }), undefined);
+    assert.equal(cwPeakGradientMmHg({ kind: 'vti', modality: 'cw', derived: { gradientMmHg: 40 } }), undefined);
   });
 });
 

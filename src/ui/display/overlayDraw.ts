@@ -51,26 +51,35 @@ export function chipLabel(ms: { label: string; measurementId?: string | null }):
 
 /**
  * The peak gradient (4v²) stored with a velocity measurement: `gradientMmHg` on a caliper, TR and AR Vmax, and
- * `peakGradientMmHg` on the auto LVOT peak velocity (HOCM, CW). The measurement list and the image chip read it here.
+ * `peakGradientMmHg` on the auto LVOT peak velocity (HOCM, CW). Read it through `cwPeakGradientMmHg` to show it.
  */
 export function velocityPeakGradientMmHg(ms: { kind: string; derived?: Record<string, number> }): number | undefined {
   return ms.derived?.gradientMmHg ?? (ms.kind === 'velocity' ? ms.derived?.peakGradientMmHg : undefined);
 }
 
 /**
- * The peak gradient a CW velocity chip carries after its value, « · ΔP n mmHg» as the measurement list prints it: the
+ * The peak gradient a velocity reports, by the one rule the image chip, the study list and «Copiar resumen» share: the
  * TR gradient for the RVSP and the AR, aortic or dynamic LVOT peak gradient are read from CW beside the velocity, as a
- * scanner's calc results print «V / PG». None on PW, TDI or colour M-mode, nor below 1 mmHg.
+ * scanner's calc results print «V / PG». None on PW inflow, TDI or colour M-mode (no transvalvular jet), nor below
+ * 1 mmHg.
  */
+export function cwPeakGradientMmHg(ms: {
+  kind: string;
+  modality?: string;
+  derived?: Record<string, number>;
+}): number | undefined {
+  const g = velocityPeakGradientMmHg(ms);
+  return ms.kind === 'velocity' && ms.modality === 'cw' && g !== undefined && g >= 1 ? g : undefined;
+}
+
+/** « · ΔP n mmHg» after a CW velocity chip's value (`cwPeakGradientMmHg`), or nothing. */
 export function velocityGradientChipText(ms: {
   kind: string;
   modality?: string;
   derived?: Record<string, number>;
 }): string {
-  const g = velocityPeakGradientMmHg(ms);
-  return ms.kind === 'velocity' && ms.modality === 'cw' && g !== undefined && g >= 1
-    ? ` · ΔP ${g.toFixed(0)} mmHg`
-    : '';
+  const g = cwPeakGradientMmHg(ms);
+  return g === undefined ? '' : ` · ΔP ${g.toFixed(0)} mmHg`;
 }
 
 export function markerScreenPosition(
