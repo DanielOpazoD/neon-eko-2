@@ -13,6 +13,7 @@ import { heartDirToTorso } from '@/simulator/anatomy/heartModel';
 import { beamFrameFromPose, manipulateProbe, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { getViewTarget, VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
+import { explainAnalysis } from '@/education/causes';
 import {
   amplificationShortfallDb,
   echoWeakeningPowerDb,
@@ -258,6 +259,22 @@ describe('View recognition & canonical window classification', () => {
       gainHint(false, true, echoWeakeningPowerDb(s({ gainDb: -20, powerDb: -1 }))),
       'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.',
     );
+  });
+
+  it('names the TGC when its bands over the LV were lowered at least as far as the gain sits below the default', () => {
+    const under = 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
+    const tgc = 'Miocardio oscuro: la TGC está bajada a esa profundidad. Sube esas bandas o pulsa Reset en TGC.';
+    const s = (gainDb: number) => ({ ...DEFAULT_ACQUISITION, gainDb });
+    assert.equal(gainHint(false, true, null, '2d', s(-3), -8), tgc);
+    assert.equal(gainHint(false, true, null, '2d', s(-3), 0), under);
+    assert.equal(gainHint(false, true, null, '2d', s(-3), -2), under);
+    // the gain 12 dB down and the TGC 4: the gain is the larger cut
+    assert.equal(gainHint(false, true, null, '2d', s(-15), -4), under);
+    assert.equal(gainHint(false, true, null, '2d', s(-9), -6), tgc);
+    // the power and the frequency keep their place; a saved analysis without the TGC reads as before
+    assert.match(gainHint(false, true, -10, '2d', s(-3), -8), /^Potencia reducida/);
+    assert.match(gainHint(false, true, null, '2d', { ...s(-3), frequencyMHz: 3.5 }, -8), /^Miocardio oscuro: a 3,5 MHz/);
+    assert.equal(gainHint(false, true, null, '2d', s(-3)), under);
   });
 
   it('names «Potencia 2D» in PW, TDI and CW, where the Doppler beam has a power of its own', () => {
@@ -676,5 +693,59 @@ describe('Parasternal/apical shadow hint: the remedy the patient lacks', () => {
     } finally {
       core.dispose();
     }
+  });
+});
+
+describe('Gain check under a named shadow, and the TGC it names', () => {
+  const UNDER = 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
+  const input = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+  const flat = [...DEFAULT_ACQUISITION.tgcDb];
+  /** The live analysis of a view's preset, the probe slid `dv` cm, at a gain and TGC (the normal case by default). */
+  function analyse(viewId: string, gainDb: number, dv = 0, tgcDb = flat, caseId = 'normal-excellent-window') {
+    const core = new SimulatorCore(loadCaseById(caseId), input);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId });
+      assert.ok(res?.kind === 'canonicalControl');
+      const settings = {
+        ...input.settings,
+        ...(res.minDepthCm ? { depthCm: Math.max(input.settings.depthCm, res.minDepthCm) } : {}),
+        gainDb,
+        tgcDb,
+      };
+      core.setInput({ ...input, settings, probe: { ...res.control, v: res.control.v + dv } });
+      for (let i = 0; i < 10; i++) core.step(0.033);
+      const v = core.lastView!;
+      return { v, codes: explainAnalysis(v, settings, '2d', input.patient).map((c) => c.code) };
+    } finally {
+      core.dispose();
+    }
+  }
+
+  it('judges the myocardium the beam reaches: a rib shadow is not «Sube la ganancia», a low gain still is', () => {
+    // HOCM A3C one space down (rib shadow ≈ 60 %): read with the shadow, the gain check was 0.40 and the tutor said
+    // «Sube la ganancia» beside «no subas la ganancia»; the lit myocardium reads 0.97-1.00 over the beat (low tier)
+    const shadowed = analyse('a3c', -3, 1.5, flat, 'hocm-sam');
+    assert.ok(shadowed.v.shadowFraction > 0.35, `shadow ${shadowed.v.shadowFraction}`);
+    assert.ok(shadowed.v.components.gain >= 0.85, `gain ${shadowed.v.components.gain}`);
+    assert.ok(!shadowed.v.hints.some((h) => /Sube la ganancia/.test(h)), shadowed.v.hints.join(' | '));
+    assert.ok(shadowed.codes.includes('shadowing') && !shadowed.codes.includes('under-gain'), shadowed.codes.join());
+    // a gain 9 dB lower darkens the lit myocardium too (0.30-0.56 over the beat)
+    const low = analyse('a3c', -12, 1.5, flat, 'hocm-sam');
+    assert.ok(low.v.hints.includes(UNDER), low.v.hints.join(' | '));
+    // below the shadow the tutor names, the far walls' diffuse loss stays in the check: the A2C preset (shadow ≈ 9 %)
+    // at −9 dB
+    const preset = analyse('a2c', -9);
+    assert.ok(preset.v.shadowFraction <= 0.2, `shadow ${preset.v.shadowFraction}`);
+    assert.ok(preset.v.hints.includes(UNDER), preset.v.hints.join(' | '));
+  });
+
+  it('names the TGC lowered over the LV in place of the gain, and the gain when the gain is the cut', () => {
+    const tgc = analyse('a4c', -3, 0, [-12, -12, -12, -6, 0, 0, 0, 0]);
+    assert.deepEqual(
+      tgc.v.hints.filter((h) => /ganancia|TGC/i.test(h)),
+      ['Miocardio oscuro: la TGC está bajada a esa profundidad. Sube esas bandas o pulsa Reset en TGC.'],
+    );
+    assert.ok(analyse('a4c', -12).v.hints.includes(UNDER));
   });
 });

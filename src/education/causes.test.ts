@@ -312,13 +312,18 @@ describe('Causal explanation of the gain, with the transmit power (decision 361)
       const codes = reduced.causes.map((c) => c.code);
       assert.ok(codes.includes('reduced-power') && !codes.includes('over-gain'), codes.join(', '));
 
-      // at full power the analysis records no power, the hint is the gain's word for word, and the explanation now
-      // says the same thing (TGC −10 with gain +3 read as over-gain from the gain's sign)
+      // at full power the analysis records no power, the hint names the lowered TGC (gain +3 dB, every band −10 dB),
+      // and the explanation is the under-gain one, whose remedy names the TGC (TGC −10 with gain +3 read as over-gain
+      // from the gain's sign)
       const full = look({ powerDb: 0, gainDb: 3, tgcDb: inp.settings.tgcDb.map(() => -10) });
       assert.ok(full.v.components.gain < 0.7, `gain component ${full.v.components.gain}`);
       assert.equal(full.v.reducedPowerDb, undefined);
       assert.ok(!('reducedPowerDb' in full.v), 'absent at full power');
-      assert.deepEqual(full.gainHints, ['Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.']);
+      assert.deepEqual(full.gainHints, []);
+      assert.ok(
+        full.v.hints.includes('Miocardio oscuro: la TGC está bajada a esa profundidad. Sube esas bandas o pulsa Reset en TGC.'),
+        full.v.hints.join(' | '),
+      );
       assert.deepEqual(
         full.causes.filter((c) => /gain|power/.test(c.code)),
         [UNDER_GAIN],
