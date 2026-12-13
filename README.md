@@ -170,6 +170,14 @@ El corte muestra siempre el sector completo con la sonda en el vértice; con zoo
 
 **Casos e informe.** El prolapso nombra la inversión sistólica del flujo venoso pulmonar; la miocardiopatía hipertrófica describe una cavidad de tamaño normal (FEVI ≈ 70 %) y separa el chorro de IM (≈ 6,4 m/s) del TSVI; la estenosis mitral cita el gradiente medio (≈ 10 mmHg a 72 lpm) y la hipertensión pulmonar la velocidad de IT y el tiempo de aceleración. La conclusión del informe añade el valor medido a la obstrucción del TSVI, la hipertrofia septal y el VD dilatado.
 
+**Pantalla y flujo.** En una tablet apaisada (1024×768) la imagen y la consola quedan lado a lado (imagen 696×658; antes una franja de 1012×341). Al congelar, «Guardar imagen» y «Señalar» quedan solo con icono por debajo de 1280 px y el aviso de guardado aparece como una etiqueta; el carril lateral solo recuerda lo que el usuario elige. «Medir en esta muestra» aparece solo con la compuerta en el TSVI o en A5C/A3C, y los saltos de las mediciones de un clic se deslizan en 1 s como máximo (VI A4C: 4,7 → 2,2 s); los presets que pulsa el alumno conservan su recorrido. La hoja de atajos lista Intro y Retroceso, y la cuadrícula distingue «PSAX Ao» de «PSAX pap.».
+
+**Corte ecográfico.** Señalar una estructura ya no cambia el tamaño del gráfico del corte: el nombre ocupa una sola línea en lugar del título.
+
+**Medidas e informe.** La raíz aórtica de un clic se mide de borde anterior a borde anterior (ASE): el error baja de hasta −12 % a ±7 %. Una onda S venosa pulmonar invertida se informa como «S invertida» en vez de un cociente S/D. El aviso de ángulo del CW aórtico indica deslizar la sonda hacia abajo sin perder el plano apical.
+
+**Tutor de imagen.** Una sombra difusa (profundidad y miocardio, sin costilla ni pulmón delante) ya no se atribuye a una costilla: el tutor propone Penetración. Con THI apagado propone activarlo, y a frecuencia alta, bajarla, en lugar de culpar a la ganancia; con la consola por defecto el texto no cambia.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.
