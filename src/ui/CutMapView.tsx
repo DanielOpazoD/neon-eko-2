@@ -376,7 +376,7 @@ export function CutMapView() {
       if (seg > 0) {
         useStructureHover.getState().setHover(null, 'cut');
         const n = segmentNames(seg, useSimStore.getState().ui.segmentModel);
-        hover.textContent = `${seg} · ${n.es} (${n.en})`;
+        hover.textContent = `${seg} · ${n.es}`;
         return;
       }
       const id = k >= 0 ? (structuresNow(out)[k] ?? 0) : -1;
