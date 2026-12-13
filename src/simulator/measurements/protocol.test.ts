@@ -140,3 +140,24 @@ test('MAPSE is a manual M-mode excursion of the lateral mitral annulus, against 
   assert.equal(placement('tapse', [Structure.LvWallLateral, Structure.MitralAnnulus])?.level, 'invalid');
   assert.equal(placement('mapse', [Structure.MitralAnnulus])?.message, 'La línea del cursor atraviesa el anillo mitral lateral.');
 });
+
+test('the LV basal diameter is an unscored end-diastolic A4C caliper, invalid on the RV-focused view and in the RV', () => {
+  const spec = getMeasurementSpec('lv-basal-a4c')!;
+  assert.deepEqual([spec.tool, spec.phase, spec.placement?.segment, spec.group], ['caliper', 'ed', 'cavity', 'right']);
+  assert.deepEqual([spec.modalities, spec.views], [['2d'], ['a4c']]);
+  for (const c of CASE_INPUTS) {
+    assert.equal(truthFor(spec.id, computeGroundTruth(loadCaseById(c.id))), null, c.id);
+    assert.ok(!loadCaseById(c.id).requiredMeasurements.some((r) => r.measurementId === spec.id), c.id);
+  }
+  const lv = Array<number>(24).fill(Structure.LvCavity);
+  const finding = (viewId: string, segmentStructures: number[], code: string) =>
+    evaluateTechnique(spec, {
+      modality: '2d', viewId, viewScore: 90, phase: 0.99, phaseMarks: null, gate: null, segmentStructures,
+      segmentEndsOutside: [Structure.LvWallSeptal, Structure.LvWallLateral],
+    }).findings.find((f) => f.code === code)?.level;
+  assert.equal(finding('a4c', lv, 'view'), 'ok');
+  assert.equal(finding('a4c', lv, 'placement'), 'ok');
+  assert.equal(finding('a4c', lv, 'edges'), 'ok');
+  assert.equal(finding('rv-focused', lv, 'view'), 'invalid');
+  assert.equal(finding('a4c', Array<number>(24).fill(Structure.RvCavity), 'placement'), 'invalid');
+});
