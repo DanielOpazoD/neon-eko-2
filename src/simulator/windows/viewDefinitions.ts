@@ -523,6 +523,12 @@ export const FORESHORTENING_REMEDY =
   'Busca el ápex verdadero (suele estar más abajo y lateral) hasta que el VI se vea alargado.';
 
 /**
+ * Shadow fraction above which the tutor names a shadow cause, and above which the gain check reads only the samples the
+ * beam reaches. One value for the view analysis and the tutor's causes, which may not import the analysis.
+ */
+export const SHADOW_CAUSE_FRACTION = 0.2;
+
+/**
  * Skin point lying on the canonical plane, closest to a preferred skin location (max 2.5 cm away).
  * Apical views prefer the skin projection of the LV apex; parasternal views prefer the intercostal
  * space of the window definition. This is how a sonographer "finds" the plane: slide a little.

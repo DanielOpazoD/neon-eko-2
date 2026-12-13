@@ -28,7 +28,7 @@ import {
   type WindowId,
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
-import { apexForeshortened, FORESHORTENING_REMEDY } from '@/simulator/windows/viewDefinitions';
+import { apexForeshortened, FORESHORTENING_REMEDY, SHADOW_CAUSE_FRACTION } from '@/simulator/windows/viewDefinitions';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings, type ImagingModality, type PolarFrame } from '@/simulator/renderer/types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
@@ -41,6 +41,7 @@ import {
 import { bmodeEchoGain, clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
+import { AUTO_OPT_MIN_MYOCARDIUM_SHARE, autoOptLines } from '@/simulator/renderer/postprocess/autoOpt';
 import { hiddenSegmentCodes, segmentCoverage, type SegmentCoverage } from './segmentCoverage';
 
 /**
@@ -51,11 +52,11 @@ import { hiddenSegmentCodes, segmentCoverage, type SegmentCoverage } from './seg
  * of white was overgain), which flagged half of the clinical optimal-window images — and the calibrated default — as
  * overgained.
  *
- * Where a shadow is named (`SHADOW_CAUSE_FRACTION`), the gain is judged on the myocardium and blood the beam reaches:
- * gain cannot bring back echo a rib or the lung stopped, and the shadow has its own hint and score. Read with the
- * shadow, 116 of 400 rib-shadowed poses (10 cases × 5 views, probe moved 1-1.5 cm) told «Sube la ganancia» beside
- * «no subas la ganancia»; 11 do now, all 53-97 % in shadow. Below the threshold the diffuse loss of the far walls,
- * which the CAMUS medians include, stays in the check.
+ * Above the shadow fraction at which the tutor names a shadow (`SHADOW_CAUSE_FRACTION`), the gain is judged on the
+ * myocardium and blood the beam reaches: gain cannot bring back echo a rib or the lung stopped, and the shadow has its
+ * own hint and score. Read with the shadow, rib-shadowed poses were told «Sube la ganancia» at the default gain (118 of
+ * 400 poses of 10 cases × 5 views, probe moved 1-1.5 cm, one frame each at the high tier; 10 now). Below the threshold
+ * the diffuse loss of the far walls, which the CAMUS medians include, stays in the check.
  */
 const GOOD = Object.values(CAMUS_GOOD);
 const BLOOD_OK = Math.max(...GOOD.map((q) => q.cavityGrey.p75)) / 255;
@@ -75,8 +76,6 @@ const MIN_LV_SAMPLES = 30;
  * (`expectedTransmission`): the landmark test, the shadow fraction and Auto-Opt read the same line.
  */
 export const SHADOW_TRANSMISSION_SHARE = 0.2;
-/** Shadow fraction above which the tutor names a shadow (causes.ts, `explainAnalysis`) and the gain reads lit samples. */
-const SHADOW_CAUSE_FRACTION = 0.2;
 
 /**
  * Least echo loss (dB) of a power cut that the tutor names as a cause of a dark image. A smaller cut barely changes the
@@ -145,8 +144,8 @@ export function frequencyText(mhz: number): string {
  * clutter at any gain (HFrEF A4C: overgain from 0 to −6 dB, a gain check of 1.00 with THI on at −3 dB). Above the
  * default frequency the myocardium darkens by attenuation and the mid-field stays noise-limited at any gain (normal
  * A4C, myocardium against blood at 6-8 cm: AUC 0.74 at 3.5 MHz, 0.96 at 2.5 MHz): «Penetración» is the remedy.
- * TGC bands lowered over the LV (`lvTgcDb`, the mean TGC on its myocardium), by at least as much as the gain sits below
- * the default, are the TGC's: more gain brightens every depth and leaves the image uneven (HFrEF A2C, near TGC −12 and
+ * In 2D, TGC bands lowered over the LV (`lvTgcDb`, the mean TGC on its myocardium), by at least as much as the gain sits
+ * below the default, are the TGC's: more gain brightens every depth and leaves the image uneven (HFrEF A2C, near TGC −12 and
  * +6 dB of gain: near and far LV myocardium 0.28 and 0.52).
  */
 export function gainHint(
@@ -170,8 +169,10 @@ export function gainHint(
       : 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
   if (acquisition && acquisition.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz)
     return `Miocardio oscuro: a ${frequencyText(acquisition.frequencyMHz)} el haz se atenúa más. Usa Penetración (frecuencia más baja).`;
+  // the TGC bands and their «Reset» are on the 2D console only
   if (
     acquisition &&
+    (modality === undefined || modality === '2d') &&
     lvTgcDb !== undefined &&
     lvTgcDb <= -TGC_HINT_MIN_CUT_DB &&
     -lvTgcDb >= DEFAULT_ACQUISITION.gainDb - acquisition.gainDb
@@ -476,6 +477,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     lvMyoN = [0, 0],
     bloodN = [0, 0],
     lvMyoTgc = [0, 0];
+  // lit myocardium on the lines Auto-Opt reads
+  let litMyocardium = 0;
+  const [readFrom, readTo] = autoOptLines(lines);
   const n = lines * samples;
   const dr = frame.spec.depthCm / samples;
   // the first obstacle sample of each line, then the nearest of the line and its two neighbours on either side
@@ -529,6 +533,8 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         const dp = (pm!.x - x) ** 2 + (pm!.y - y) ** 2;
         (da < dp ? al! : pm!).samples++;
       }
+      const li = (i - si) / samples;
+      if (t === Tissue.Myocardium && !shadow && li >= readFrom && li < readTo) litMyocardium++;
       if (input.display) {
         const k = shadow ? 1 : 0;
         const g = (input.display[i] ?? 0) + 256 * k;
@@ -569,7 +575,11 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         ? histogramMedian(hBlood, count(bloodN, all), all)
         : 0;
   const bloodMedian = bloodMedianOf(withShadow);
-  const myoMedian = count(lvMyoN) >= MIN_LV_SAMPLES ? histogramMedian(hLvMyo, count(lvMyoN), withShadow) : 1;
+  // nor where so little myocardium is lit that Auto-Opt asks for nothing: the shadow hint says to move first (normal
+  // A4C one space up, 88 % in shadow: «Sube la ganancia» while a press of Auto-Opt changed nothing)
+  const judgeMyocardium =
+    count(lvMyoN) >= MIN_LV_SAMPLES && (withShadow || litMyocardium >= (AUTO_OPT_MIN_MYOCARDIUM_SHARE * (readTo - readFrom) * samples) / 3);
+  const myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN), withShadow) : 1;
   /** Mean TGC (dB) on the LV myocardium the gain check read: the hint names lowered bands (`gainHint`). */
   const lvTgcDb = count(lvMyoN) ? count(lvMyoTgc) / count(lvMyoN) : 0;
   let gainScore = 1;

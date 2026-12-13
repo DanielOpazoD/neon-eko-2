@@ -489,6 +489,22 @@ describe('Shadow causes that fit the window: ribs only between the ribs', () => 
     }
   });
 
+  it('under a shadow, «no subas la ganancia» only while the lit heart passes the gain check', () => {
+    const supine = { position: 'supine', respiration: 'expiration' } as PatientState;
+    for (const patient of [undefined, supine]) {
+      const v: ViewAnalysis = { ...gainFailing({ overgain: false, darkMyocardium: true }), shadowFraction: 0.6 };
+      const dark = explainAnalysis(v, settings({ gainDb: -12 }), undefined, patient);
+      assert.deepEqual(dark.map((c) => c.code), ['shadowing', 'under-gain']);
+      assert.doesNotMatch(dark[0]!.remedy, /ganancia/);
+      assert.match(dark[0]!.remedy, /intercostal vecino[^;]*\.$/);
+      // a lowered power that the gain should answer first is a raise as well
+      const power = explainAnalysis({ ...v, reducedPowerDb: -10 }, settings({ powerDb: -10 }), undefined, patient);
+      assert.doesNotMatch(power.find((c) => c.code === 'shadowing')!.remedy, /no subas/);
+      const lit = explainAnalysis({ ...v, components: { ...v.components, gain: 1 } }, settings(), undefined, patient);
+      assert.match(lit.find((c) => c.code === 'shadowing')!.remedy, /; no subas la ganancia\.$/);
+    }
+  });
+
   it('does not ask for Penetración once it is in use', () => {
     const at = (window: ViewAnalysis['window'], frequencyMHz: number) => {
       const v: ViewAnalysis = { ...gainFailing({}), window, shadowFraction: 0.3 };

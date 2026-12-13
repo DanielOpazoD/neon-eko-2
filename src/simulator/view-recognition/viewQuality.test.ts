@@ -275,6 +275,9 @@ describe('View recognition & canonical window classification', () => {
     assert.match(gainHint(false, true, -10, '2d', s(-3), -8), /^Potencia reducida/);
     assert.match(gainHint(false, true, null, '2d', { ...s(-3), frequencyMHz: 3.5 }, -8), /^Miocardio oscuro: a 3,5 MHz/);
     assert.equal(gainHint(false, true, null, '2d', s(-3)), under);
+    // the TGC bands and their «Reset» are on the 2D console only
+    for (const modality of ['color', 'pw', 'm-mode'] as const) assert.equal(gainHint(false, true, null, modality, s(-3), -8), under);
+    assert.equal(gainHint(false, true, null, undefined, s(-3), -8), tgc);
   });
 
   it('names «Potencia 2D» in PW, TDI and CW, where the Doppler beam has a power of its own', () => {
@@ -716,7 +719,8 @@ describe('Gain check under a named shadow, and the TGC it names', () => {
       core.setInput({ ...input, settings, probe: { ...res.control, v: res.control.v + dv } });
       for (let i = 0; i < 10; i++) core.step(0.033);
       const v = core.lastView!;
-      return { v, codes: explainAnalysis(v, settings, '2d', input.patient).map((c) => c.code) };
+      const causes = explainAnalysis(v, settings, '2d', input.patient);
+      return { v, causes, codes: causes.map((c) => c.code) };
     } finally {
       core.dispose();
     }
@@ -733,11 +737,54 @@ describe('Gain check under a named shadow, and the TGC it names', () => {
     // a gain 9 dB lower darkens the lit myocardium too (0.30-0.56 over the beat)
     const low = analyse('a3c', -12, 1.5, flat, 'hocm-sam');
     assert.ok(low.v.hints.includes(UNDER), low.v.hints.join(' | '));
+    // and «Por qué» says so without telling the learner not to raise it
+    assert.deepEqual(low.causes.map((c) => c.code).filter((c) => /shadow|gain/.test(c)), ['shadowing', 'under-gain']);
+    assert.ok(!low.causes.some((c) => /no subas la ganancia/.test(c.remedy)), low.causes.map((c) => c.remedy).join(' | '));
     // below the shadow the tutor names, the far walls' diffuse loss stays in the check: the A2C preset (shadow ≈ 9 %)
     // at −9 dB
     const preset = analyse('a2c', -9);
     assert.ok(preset.v.shadowFraction <= 0.2, `shadow ${preset.v.shadowFraction}`);
     assert.ok(preset.v.hints.includes(UNDER), preset.v.hints.join(' | '));
+  });
+
+  it('over a beat, «Por qué» never says «Sube la ganancia» beside «no subas la ganancia»', () => {
+    // rib-shadowed poses whose lit heart reads dark at some phases (47-91 % in shadow at the low tier), and one at a low
+    // gain; the normal A4C one space up (≈ 88 %) has too little lit myocardium for Auto-Opt to act, nor does the hint
+    const poses: [string, string, number, number][] = [
+      ['normal-excellent-window', 'a4c', 1.5, -3],
+      ['aortic-stenosis-severe', 'a4c', 1.5, -3],
+      ['normal-excellent-window', 'a3c', -1.5, -3],
+      ['normal-excellent-window', 'a2c', -1.5, -3],
+      ['hocm-sam', 'a3c', 1.5, -12],
+    ];
+    for (const [caseId, viewId, dv, gainDb] of poses) {
+      const core = new SimulatorCore(loadCaseById(caseId), input);
+      try {
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.ok(res?.kind === 'canonicalControl');
+        const settings = { ...input.settings, gainDb };
+        core.setInput({ ...input, settings, probe: { ...res.control, v: res.control.v + dv } });
+        let last: unknown = null;
+        let raised = 0;
+        for (let i = 0; i < 40; i++) {
+          core.step(0.033);
+          const v = core.lastView!;
+          if (v === last) continue;
+          last = v;
+          const remedies = explainAnalysis(v, settings, '2d', input.patient).map((c) => c.remedy);
+          const label = `${caseId} ${viewId} ${dv} ${gainDb} dB, shadow ${v.shadowFraction.toFixed(2)}`;
+          assert.ok(
+            !(remedies.some((r) => /no subas la ganancia/.test(r)) && remedies.some((r) => /^Sube la ganancia/.test(r))),
+            `${label}: ${remedies.join(' | ')}`,
+          );
+          if (v.hints.includes(UNDER)) raised++;
+        }
+        if (caseId === 'normal-excellent-window' && viewId === 'a4c') assert.equal(raised, 0);
+      } finally {
+        core.dispose();
+      }
+    }
   });
 
   it('names the TGC lowered over the LV in place of the gain, and the gain when the gain is the cut', () => {

@@ -13,8 +13,9 @@ import { grayMapByte, LOG_KNEE_SPAN, LOG_KNEE_START, softKneeCompress } from './
  * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC, and a frame with almost no
  * heart in it (the suprasternal arch) asks for nothing. Samples in shadow are not read: a rib shadow read as dark
  * myocardium never met the target, and the press overgained the lit heart (normal A4C, probe 1.5 cm up: +8 dB, lit
- * myocardium 0.54 for a target of 0.38). A sector almost all in shadow asks for nothing; the shadow hint says to move. Each band gathers the samples nearest its TGC knot, so the
- * correction it asks for is the one the interpolated TGC curve gives it.
+ * myocardium 0.54 for a target of 0.38). A sector almost all in shadow asks for nothing; the shadow hint says to move.
+ * Each band gathers the samples nearest its TGC knot, so the correction it asks for is the one the interpolated TGC
+ * curve gives it.
  *
  * The myocardium is brighter in diastole than in systole (3–7 dB of median in the normal A4C and PLAX), so one frame
  * answers differently at each phase: the console reads the frames of the last beat, each against its own gain and TGC,
@@ -58,9 +59,10 @@ const MIN_BAND_SAMPLES = 24;
 /**
  * Least share of the read sector in myocardium for a frame to vote. The suprasternal arch shows 0.1–1.4% (a sliver of
  * far wall, without the blood cap since the vessels' blood is not read: it asked for +22 dB), the subcostal IVC view
- * 1.9–6.4% and the other views 5.7% or more.
+ * 1.9–6.4% and the other views 5.7% or more. Under a named shadow the view analysis judges no dark myocardium below
+ * it either (lit myocardium only), so the tutor does not ask for gain a press would not give.
  */
-const MIN_MYOCARDIUM_SHARE = 0.02;
+export const AUTO_OPT_MIN_MYOCARDIUM_SHARE = 0.02;
 /** Largest TGC Auto-Opt leaves on a band relative to the gain (dB). */
 export const AUTO_OPT_TGC_LIMIT_DB = 6;
 const GAIN_LIMIT_DB = 24;
@@ -158,6 +160,12 @@ interface BandVotes {
   weight: Float64Array;
 }
 
+/** The lines Auto-Opt reads, [first, end): not the outer 8% on each side, where rib and lung edges dominate. */
+export function autoOptLines(lines: number): [number, number] {
+  const lStart = Math.floor(lines * 0.08);
+  return [lStart, Math.max(lStart + 1, Math.ceil(lines * 0.92))];
+}
+
 /** Add one frame's vote: per band, the gain + TGC that brings its myocardium to target without greying its blood. */
 function voteFrame(
   display: Uint8ClampedArray,
@@ -181,9 +189,7 @@ function voteFrame(
   for (let si = 0; si < samples; si++) {
     bandOf[si] = Math.round(((si + 0.5) / samples) * (BAND_COUNT - 1));
   }
-  // the outer 8% of lines on each side, where rib and lung edges dominate, is left out
-  const lStart = Math.floor(lines * 0.08);
-  const lEnd = Math.max(lStart + 1, Math.ceil(lines * 0.92));
+  const [lStart, lEnd] = autoOptLines(lines);
   for (let li = lStart; li < lEnd; li++) {
     const row = li * samples;
     for (let si = 0; si < samples; si++) {
@@ -201,7 +207,7 @@ function voteFrame(
   }
   let myoTotal = 0;
   for (let b = 0; b < BAND_COUNT; b++) myoTotal += myoN[b]!;
-  if (myoTotal < MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
+  if (myoTotal < AUTO_OPT_MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
   const dr = settings.dynamicRangeDb > 0 ? settings.dynamicRangeDb : 70;
   const inv = inverseGrayMap(settings.grayMap ?? 'clinical');
   const yMyoTarget = inv[AUTO_OPT_MYOCARDIUM_GREY]!;
