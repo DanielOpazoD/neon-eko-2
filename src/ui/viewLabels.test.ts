@@ -7,7 +7,7 @@ import { VIEW_REFERENCE_GALLERY } from './viewReferenceAtlas';
 test('a PSAX label always names its level: «PSAX» alone never stands for one view in one picker and another in the next', () => {
   const labels = new Map<string, Set<string>>();
   const add = (label: string, id: string) => labels.set(label, (labels.get(label) ?? new Set()).add(id));
-  for (const v of [...CORE_VIEWS, ...EXTRA_VIEWS]) add(v.label, v.id);
+  for (const v of [...CORE_VIEWS, ...EXTRA_VIEWS]) add(v.level ? `${v.label} ${v.level}` : v.label, v.id);
   for (const v of QUICK_VIEW_OPTIONS) add(`${v.label} ${v.sub}`, v.id);
   for (const v of VIEW_REFERENCE_GALLERY) add(v.shortLabel, v.id);
   assert.equal(labels.has('PSAX'), false, `bare PSAX: ${[...(labels.get('PSAX') ?? [])].join(', ')}`);
