@@ -630,6 +630,20 @@ export function deriveCalculations(
       inputs: `Vmax IT ${tr.toFixed(2)} m/s${window ? ' · ' + (window === 'apical' ? 'apical' : 'paraesternal') : ''}${beatNote(trAgg)}, PAD ${rap.rapMmHg} mmHg (${rap.basis})`,
     });
   }
+  // RV/LV basal ratio > 1.0 (ESC/ERS 2022, ASE 2025): both diameters from A4C in one study. The RV-focused view cuts
+  // the LV short (MS read 1.02 there) and a PLAX DTDVI is another geometry (tamponade 0.71 against 0.80 in A4C)
+  const a4cBasal = (id: string) => aggregateProtocolMeasurement(ms.filter((m) => m.sourceViewId === 'a4c'), id);
+  const rvBasalAgg = a4cBasal('rv-basal'),
+    lvBasalAgg = a4cBasal('lv-basal-a4c');
+  if (rvBasalAgg && lvBasalAgg && lvBasalAgg.value > 0 &&
+      sameAcquisitionStudy(rvBasalAgg.latest.acquisition, lvBasalAgg.latest.acquisition))
+    rows.push({
+      id: 'rv-lv-basal-ratio',
+      label: 'Relación VD/VI basal',
+      value: (rvBasalAgg.value / lvBasalAgg.value).toFixed(2),
+      formula: 'VD basal / VI basal (A4C)',
+      inputs: `VD ${rvBasalAgg.value.toFixed(2)} cm${beatNote(rvBasalAgg)}, VI ${lvBasalAgg.value.toFixed(2)} cm${beatNote(lvBasalAgg)}`,
+    });
   // FEVD, stroke volume and FAC need both phases of one beat and acquisition. Unpaired traces stay in the rows.
   const rvPair = rvVolumeStudy(ms).pair;
   const rvEdvM = rvPair?.ed,
