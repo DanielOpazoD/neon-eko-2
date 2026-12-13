@@ -15,6 +15,8 @@ import {
   DOPPLER_ANGLE_WARN_DEG,
 } from '@/education/technique';
 import {
+  acquisitionSettingsKey,
+  analysisSettingsKey,
   artifactOverridesKey,
   colorAcquisitionKey,
   colorCpuAcquisitionKey,
@@ -302,4 +304,68 @@ test('a PW high-PRF toggle reaches the worker and starts a newly calibrated stri
     stripAcquisitionKey({ ...pw, modality: 'cw' }),
     stripAcquisitionKey({ ...highPrf, modality: 'cw' }),
   );
+});
+
+test('analysisSettingsKey omits pure presentation tintMap and invertLR while keeping HD Write-Zoom and acquisition settings', () => {
+  const base = { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] };
+  const baseAnalysis = analysisSettingsKey(base);
+  const baseAcq = acquisitionSettingsKey(base);
+
+  for (const tintMap of ['gray', 'cool-blue', 'sepia', 'amber'] as const) {
+    const next = { ...base, tintMap };
+    assert.equal(
+      analysisSettingsKey(next),
+      baseAnalysis,
+      `switching tintMap to ${tintMap} must not invalidate analysisSettingsKey`,
+    );
+    if (tintMap !== base.tintMap) {
+      assert.notEqual(
+        acquisitionSettingsKey(next),
+        baseAcq,
+        `switching tintMap to ${tintMap} must still change acquisitionSettingsKey`,
+      );
+      assert.notEqual(simInputKey(makeInput({ settings: base })), simInputKey(makeInput({ settings: next })));
+    }
+  }
+
+  const flipped = { ...base, invertLR: !base.invertLR };
+  assert.equal(
+    analysisSettingsKey(flipped),
+    baseAnalysis,
+    'toggling invertLR must not invalidate analysisSettingsKey',
+  );
+  assert.notEqual(
+    acquisitionSettingsKey(flipped),
+    baseAcq,
+    'toggling invertLR must still change acquisitionSettingsKey',
+  );
+  assert.notEqual(simInputKey(makeInput({ settings: base })), simInputKey(makeInput({ settings: flipped })));
+
+  // HD Write-Zoom alters the polar grid (`polarSpecFor`) and must stay in analysisSettingsKey
+  for (const zoom of [1.5, 2.0]) {
+    assert.notEqual(
+      analysisSettingsKey({ ...base, zoom }),
+      baseAnalysis,
+      `zoom=${zoom} must invalidate analysisSettingsKey`,
+    );
+  }
+
+  for (const patch of [
+    { gainDb: base.gainDb + 6 },
+    { depthCm: 20 },
+    { sectorDeg: 60 },
+    { dynamicRangeDb: 50 },
+    { grayMap: 'vivid' as const },
+    { harmonics: !base.harmonics },
+    { sri: 0.9 },
+    { spatialCompound: 0 },
+    { powerDb: -6 },
+    { tgcDb: [3, 0, 0, 0, 0, 0, 0, 0] },
+  ]) {
+    assert.notEqual(
+      analysisSettingsKey({ ...base, ...patch }),
+      baseAnalysis,
+      `acquisition change ${JSON.stringify(patch)} must invalidate analysisSettingsKey`,
+    );
+  }
 });

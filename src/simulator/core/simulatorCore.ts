@@ -62,7 +62,7 @@ import {
 import { analyzeView, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { constrainAcquisition } from './acquisitionInput';
-import { acquisitionSettingsKey, artifactOverridesKey, patientKey, probeKey } from './acquisitionKeys';
+import { analysisSettingsKey, artifactOverridesKey, patientKey, probeKey } from './acquisitionKeys';
 import { buildChainedBeatTables, computePhaseMarks } from './beatChaining';
 import { BeatHistory } from './beatHistory';
 import { CineBuffer, type CineFrame, type FrameFormation } from './cineBuffer';
@@ -386,9 +386,9 @@ export class SimulatorCore {
       if (anatomyChanged) {
         this.flow = this.buildFlow(input.anatomy ?? 'analytic');
         this.rememberBeat();
-        // another heart: a new acquisition, or the strip's caches keyed by ray (anatomy is not in the key) kept serving
-        // CW columns traced through the other one
+        // another heart: a new acquisition, or the strip's caches keyed by ray kept serving columns traced through the other one
         this.atlas.invalidate();
+        this.modelVersion++;
         this.restartStrips(input.frozen);
       }
     }
@@ -791,7 +791,33 @@ export class SimulatorCore {
       budgetMs: this.frameBudgetMs,
       sceneAtPhase: (ph) => this.scene(ph),
     };
-    const needSegments = (inp.needSegments ?? true) || (this.analysisCounter + 1) % 5 === 1;
+    const key = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${analysisSettingsKey(inp.settings)}#${inp.modality}#${
+      inp.hintViewId ?? ''}#${this.artifactKey}#${inp.anatomy ?? 'analytic'}#${inp.imageFormation ?? 'lattice'}#${
+      inp.rendererBackend ?? ''}#${this.tier}#${this.assetVersion}`;
+    const beat = this.clock.current.beatIndex;
+    if (key !== this.analysisKey) {
+      this.analysisKey = key;
+      this.beatAnalyses = [];
+      this.analysisBeat = beat;
+      this.analysisFresh = true;
+      this.analysisCounter = 0;
+    } else if (beat !== this.analysisBeat) {
+      if (this.beatAnalyses.length) {
+        const byScore = [...this.beatAnalyses].sort((a, b) => a.score - b.score);
+        this.tutorAnalysis = byScore[byScore.length >> 1]!;
+      }
+      this.beatAnalyses = [];
+      this.analysisBeat = beat;
+    }
+    const rrS = this.clock.current.rrS;
+    const framesPerBeat =
+      Number.isFinite(rrS) && rrS > 0 && Number.isFinite(this.frameIntervalS) && this.frameIntervalS > 0
+        ? rrS / this.frameIntervalS
+        : 0;
+    const stride = Math.max(1, Math.min(5, Math.floor(framesPerBeat / 4)));
+    const willAnalyze = this.analysisCounter % stride === 0;
+    this.analysisCounter++;
+    const needSegments = (inp.needSegments ?? true) || willAnalyze;
     if (this.gpu?.contextLost) this.dropGpu();
     let onGpu = this.formDisplay(scene, beam, spec, phase, hints, settings, needSegments);
     if (this.gpu?.contextLost) {
@@ -799,7 +825,7 @@ export class SimulatorCore {
       onGpu = this.formDisplay(scene, beam, spec, phase, hints, settings, needSegments);
     }
     this.displayOnGpu = onGpu;
-    // When GPU renderDisplay skips the second readPixels (4 of 5 frames with segment overlay off),
+    // When GPU renderDisplay skips the second readPixels (non-analysis frames with segment overlay off),
     // reconstruct AHA segment codes from the already-read structure/tissue maps (~0.1 ms, bit-exact)
     // so every captured GPU cine frame carries a valid segment map when frozen or scrubbed.
     if (onGpu && !needSegments) {
@@ -847,25 +873,7 @@ export class SimulatorCore {
     } else {
       this.dopplerOnGpu = false;
     }
-    const key = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${acquisitionSettingsKey(inp.settings)}#${inp.modality}#${
-      inp.hintViewId ?? ''}#${this.artifactKey}#${inp.anatomy ?? 'analytic'}#${inp.imageFormation ?? 'lattice'}#${
-      inp.rendererBackend ?? ''}#${this.tier}#${this.assetVersion}`;
-    const beat = this.clock.current.beatIndex;
-    if (key !== this.analysisKey) {
-      this.analysisKey = key;
-      this.beatAnalyses = [];
-      this.analysisBeat = beat;
-      this.analysisFresh = true;
-    } else if (beat !== this.analysisBeat) {
-      if (this.beatAnalyses.length) {
-        const byScore = [...this.beatAnalyses].sort((a, b) => a.score - b.score);
-        this.tutorAnalysis = byScore[byScore.length >> 1]!;
-      }
-      this.beatAnalyses = [];
-      this.analysisBeat = beat;
-    }
-    this.analysisCounter++;
-    if (this.analysisCounter % 5 === 1) {
+    if (willAnalyze) {
       const ta = performance.now();
       this.lastAnalysis = {
         ...analyzeView({

@@ -273,6 +273,7 @@ export class StripEngine {
     this.spectralRgba = null;
     this.spectralRgbaKey = '';
     this.spectralCache.reset();
+    this.mmode.reset('', 0);
   }
 
   /**
@@ -584,6 +585,7 @@ export class StripEngine {
       this.stripDisplay =
         kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth).fill(SPECTRAL_DISPLAY_FLOOR) : null;
       this.stripClickWeights = kind === 'spectral' ? new Float32Array(stripWidth) : null;
+      this.lastColumn = null;
       this.lastClickWeight = undefined;
       this.stripMmode = kind === 'm-mode' ? new Uint8ClampedArray(lineSamples * stripWidth) : null;
       this.stripCmm = cmm ? new Float32Array(spec.samples * stripWidth).fill(NaN) : null;
@@ -718,6 +720,7 @@ export class StripEngine {
       ph.windowAttenuation.toFixed(4),
       (ph.beamWidth ?? 0).toFixed(4),
       cmm,
+      inp.anatomy ?? 'analytic',
       ctx.modelVersion,
       ctx.tablesVersion,
     ].join('|');
