@@ -374,8 +374,8 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
           'alignment',
           'warn',
           `Ángulo haz–flujo ${angle}°: la velocidad se subestima un ${((1 - Math.cos((a * Math.PI) / 180)) * 100).toFixed(0)} % (cos θ).` +
-            // the aortic jet leaves the chest inferolateral to the apex: a short slide there brings it under 20°
-            (AORTIC_CW_IDS.has(spec.id) ? ' Desliza la sonda lateral y hacia abajo.' : ''),
+            // the aortic jet leaves the chest below the apex: sliding down within the apical plane brings it under 20°
+            (AORTIC_CW_IDS.has(spec.id) ? ' Desliza la sonda hacia abajo sin perder el plano apical.' : ''),
         );
       else
         add(

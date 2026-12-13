@@ -527,18 +527,24 @@ export function deriveCalculations(
   const pvS = pvSAgg?.value ?? null,
     pvD = pvDAgg?.value ?? null;
   // Values are unsigned. The saved point on the strip keeps the sign: S opposite to D is systolic flow reversal,
-  // specific for severe MR (ASE 2017), and opposite signs do not depend on the spectral invert setting.
-  const displaySign = (id: string) => {
-    const m = ms.findLast((x) => x.measurementId === id && x.captureStrip && x.geometry[0]);
-    if (!m) return 0;
+  // specific for severe MR (ASE 2017). Invert and baseline start a new acquisition, so compare within one only.
+  const wave = (id: string) => ms.findLast((x) => x.measurementId === id && x.captureStrip && x.geometry[0]);
+  const displaySign = (m: Measurement) => {
     const strip = m.captureStrip!;
     return Math.sign(strip.topValue + ((m.geometry[0]!.y - strip.y) / strip.height) * (strip.bottomValue - strip.topValue));
   };
+  const pvSWave = wave('pv-s'),
+    pvDWave = wave('pv-d');
+  const sReversed =
+    pvSWave !== undefined && pvDWave !== undefined &&
+    pvSWave.captureStrip!.acquisitionId !== undefined &&
+    pvSWave.captureStrip!.acquisitionId === pvDWave.captureStrip!.acquisitionId &&
+    displaySign(pvSWave) * displaySign(pvDWave) < 0;
   if (pvS !== null && pvD !== null && pvD > 0)
     rows.push({
       id: 'pv-sd-ratio',
       label: 'Relación S/D venosa pulmonar',
-      value: displaySign('pv-s') * displaySign('pv-d') < 0 ? 'S invertida' : (pvS / pvD).toFixed(2),
+      value: sReversed ? 'S invertida' : (pvS / pvD).toFixed(2),
       formula: 'S / D',
       inputs: `S ${pvS.toFixed(2)} m/s${beatNote(pvSAgg)}, D ${pvD.toFixed(2)} m/s${beatNote(pvDAgg)}`,
     });
