@@ -1423,3 +1423,112 @@ describe('Spectral strips in free breathing', () => {
     }
   });
 });
+
+describe('CW depth-invariant cache and strip', () => {
+  it('keeps CW strip history, warm ray cache (0 quadratureMs), and bit-identical spectrum across depth 16 -> 18 cm while preserving Track 3, focus-clamp, and >24 cm sensitivity', () => {
+    const caseDef = loadCaseById('aortic-stenosis-severe');
+    const display = { width: 480, height: 256 };
+    const coreA = new SimulatorCore(caseDef, baseInput({ modality: 'cw', display }));
+    const coreB = new SimulatorCore(caseDef, baseInput({ modality: 'cw', display }));
+    try {
+      const a5c = canonicalControl(getViewTarget('a5c'), coreA.models.heart, coreA.models.thorax);
+      const cw16 = baseInput({
+        modality: 'cw',
+        probe: a5c,
+        gateDepthCm: 10,
+        display,
+        settings: { ...DEFAULT_ACQUISITION, depthCm: 16, frequencyMHz: 2.5 },
+        // 100 mm/s at 480 px = 480 cols/s (> 192 bins/beat) so one cardiac cycle warms every CW raw cache bin
+        spectral: { ...spectralDefaultsFor('cw'), sweepSpeedMmPerS: 100, powerDb: 0 },
+      });
+      const cw18 = { ...cw16, settings: { ...cw16.settings, depthCm: 18 } };
+
+      // Run both cores through slightly more than a full beat (~1.1 s) at depth 16 cm to warm all 192 CW raw bins
+      coreA.setInput(cw16);
+      coreB.setInput(cw16);
+      let outA: SimOutput | null = null;
+      let outB: SimOutput | null = null;
+      for (let i = 0; i < 36; i++) {
+        outA = coreA.step(1 / 30) ?? outA;
+        outB = coreB.step(1 / 30) ?? outB;
+      }
+      assert.ok(outA && outB && outA.strip.kind === 'spectral');
+      assert.equal(outA.dopplerPerf?.stages.quadrature ?? 0, 0, 'all 192 CW cache bins should be warm before depth change');
+      const acqBefore = outA.strip.acquisitionId;
+      const headBefore = coreA.spectralStrip.head;
+
+      // Switch coreA from 16 -> 18 cm (gate 10 cm, powerDb 0) while coreB stays at 16 cm
+      coreA.setInput(cw18);
+      for (let i = 0; i < 6; i++) {
+        outA = coreA.step(1 / 30) ?? outA;
+        outB = coreB.step(1 / 30) ?? outB;
+        assert.ok(outA && outB);
+        assert.equal(outA.strip.acquisitionId, acqBefore, 'CW depth 16 -> 18 cm must not change historyId');
+        assert.ok((outA.dopplerPerf?.columns ?? 0) > 0, `expected CW columns at depth 18 cm (step ${i})`);
+        assert.equal(
+          outA.dopplerPerf?.stages.quadrature ?? 0,
+          0,
+          `warm CW ray cache must avoid quadrature work at depth 18 cm (step ${i})`,
+        );
+      }
+      assert.ok(coreA.spectralStrip.head > headBefore, 'CW strip must continue advancing without wipe');
+      assert.deepEqual(
+        coreA.spectralStrip.data,
+        coreB.spectralStrip.data,
+        'CW depth 16 -> 18 cm must produce a bit-for-bit identical spectral strip',
+      );
+      assert.deepEqual(
+        coreA.spectralStrip.display,
+        coreB.spectralStrip.display,
+        'CW depth 16 -> 18 cm must produce a bit-for-bit identical displayed strip',
+      );
+
+      // Shrinking display depth below gateDepthCm (18 -> 8 cm at gate 10 cm) moves CW focus and uses keepHistoryOnMove
+      const prevId = outA!.strip.acquisitionId;
+      const prevHead = coreA.spectralStrip.head;
+      coreA.setInput({ ...cw18, settings: { ...cw18.settings, depthCm: 8 } });
+      const shortOut = coreA.step(1 / 30);
+      assert.ok(shortOut);
+      assert.notEqual(shortOut.strip.acquisitionId, prevId, 'shrinking depth below gateDepthCm must bump historyId');
+      assert.ok(coreA.spectralStrip.head > prevHead, 'keepHistoryOnMove preserves sweep head progression');
+      assert.ok(shortOut.strip.positionSinceS !== undefined, 'keepHistoryOnMove marks positionSinceS');
+
+      // Expanding display depth beyond 24 cm (24 -> 28 cm) changes CW receive range and resets strip
+      coreA.setInput({ ...cw16, settings: { ...cw16.settings, depthCm: 24 } });
+      let out24: SimOutput | null = null;
+      for (let i = 0; i < 4; i++) out24 = coreA.step(1 / 30) ?? out24;
+      assert.ok(out24);
+      const id24 = out24.strip.acquisitionId;
+      coreA.setInput({ ...cw16, settings: { ...cw16.settings, depthCm: 28 } });
+      const out28 = coreA.step(1 / 30);
+      assert.ok(out28);
+      assert.notEqual(out28.strip.acquisitionId, id24, 'depth 24 -> 28 cm must start a new CW acquisition');
+      assert.equal(out28.strip.positionSinceS, undefined, 'depth > 24 cm resets calibration rather than keepHistoryOnMove');
+
+      // Track 3 / TI power coupling at f0 = 1.5 MHz, gate = 7 cm, powerDb = -3: depth 12 -> 24 cm resets strip
+      const track3_12 = {
+        ...cw16,
+        gateDepthCm: 7,
+        settings: { ...cw16.settings, depthCm: 12, frequencyMHz: 1.5 },
+        spectral: { ...cw16.spectral, powerDb: -3 },
+      };
+      coreA.setInput(track3_12);
+      let outT12: SimOutput | null = null;
+      for (let i = 0; i < 4; i++) outT12 = coreA.step(1 / 30) ?? outT12;
+      assert.ok(outT12);
+      const idT12 = outT12.strip.acquisitionId;
+      coreA.setInput({ ...track3_12, settings: { ...track3_12.settings, depthCm: 24 } });
+      const outT24 = coreA.step(1 / 30);
+      assert.ok(outT24);
+      assert.notEqual(
+        outT24.strip.acquisitionId,
+        idT12,
+        'Track 3 / TI power shift at powerDb < 0 must restart the CW strip',
+      );
+      assert.equal(outT24.strip.positionSinceS, undefined, 'Track 3 power change must reset, not keepHistoryOnMove');
+    } finally {
+      coreA.dispose();
+      coreB.dispose();
+    }
+  });
+});

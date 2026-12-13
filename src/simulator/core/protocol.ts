@@ -203,6 +203,8 @@ export interface GateInfo {
   flowAngleDeg: number | null;
   /** CW and TDI: the angle to the fastest flow (CW, null under 0.6 m/s) or wall motion (TDI, s′ in ejection, e′ after mitral opening) of each half of the beat. */
   phaseAngleDeg?: { systole: number | null; diastole: number | null };
+  /** CW: peak diastolic velocity (m/s) inside the mitral leaflet-tip inflow core along the cursor ray (0 when off-core). */
+  cwMitralCoreMps?: number;
   /** distinct structure ids crossed by the cursor line (CW, M-mode) */
   lineStructures: number[];
   /**

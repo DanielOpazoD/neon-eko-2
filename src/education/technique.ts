@@ -36,6 +36,8 @@ export interface GateContext {
   flowAngleDeg: number | null;
   /** structures crossed by the cursor line (CW, M-mode) */
   lineStructures: number[];
+  /** CW: peak diastolic velocity (m/s) inside the mitral leaflet-tip inflow core along the cursor ray; absent on legacy saves */
+  cwMitralCoreMps?: number;
   /** M-mode: angle (deg) between the cursor line and the LV minor axis; absent in earlier saves */
   lvAxisObliquityDeg?: number;
 }
@@ -133,6 +135,9 @@ export function nyquistEdgeFinding(spec: MeasurementSpec, modality: string): Tec
 
 /** Aortic CW jets, whose misalignment warning names the slide that aligns them. */
 const AORTIC_CW_IDS = new Set(['av-vmax', 'av-vti', 'ar-vmax']);
+/** Mitral CW specs whose placement must cross the diastolic mitral-orifice core, not just the LV cavity. */
+const CW_MITRAL_CORE_IDS = new Set(['mitral-e', 'mitral-pht']);
+export const CW_MITRAL_CORE_MIN_MPS = 0.25;
 /** LV linear measurements an M-mode line must cut along the minor axis, and the obliquity (deg) beyond which it warns. */
 const LV_MMODE_LINEAR = new Set(['lv-edd', 'lv-esd', 'ivsd', 'lvpwd']);
 export const MMODE_LV_OBLIQUITY_WARN_DEG = 15;
@@ -258,8 +263,19 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
       } else {
         // CW / M-mode: the cursor line must cross the target
         const hit = g.lineStructures.some((s) => pl.structures.includes(s));
-        if (hit) add('placement', 'ok', `La línea del cursor atraviesa ${pl.label}.`);
-        else add('placement', 'invalid', `La línea del cursor no atraviesa ${pl.label}.`);
+        const missedMitralCore =
+          modalityFamily === 'cw' &&
+          CW_MITRAL_CORE_IDS.has(spec.id) &&
+          g.cwMitralCoreMps !== undefined &&
+          g.cwMitralCoreMps < CW_MITRAL_CORE_MIN_MPS;
+        if (!hit) add('placement', 'invalid', `La línea del cursor no atraviesa ${pl.label}.`);
+        else if (missedMitralCore)
+          add(
+            'placement',
+            'invalid',
+            'La línea CW no cruza el núcleo del llenado mitral: alinéala con el color sobre las puntas mitrales.',
+          );
+        else add('placement', 'ok', `La línea del cursor atraviesa ${pl.label}.`);
         // ASE 2015: an M-mode line oblique to the LV minor axis cuts the cavity and walls long by 1/cos α. In PLAX the
         // window lies 20-26° off it, so an M-mode LVIDd through the mitral tips read 10-13 % over the truth in 6 of 7
         // cases. A warn scales the item's points by 0.75: the intended cost of an off-axis M-mode (PSAX cuts a round cavity)

@@ -9,7 +9,7 @@ import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
 import { dopplerSignalPowerGain } from '../acousticOutputModes';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
 import type { StripCtx } from '../stripEngine';
-import { sampleSpectralColumn, spectralFocusCm } from './spectralSampler';
+import { cwReceiveRangeCm, sampleSpectralColumn, spectralFocusCm } from './spectralSampler';
 
 /**
  * How finely the per-bin propagation caches tell breathing thoraxes apart (cm): half the step the central ray is marched
@@ -97,7 +97,7 @@ export class SpectralRayCache {
     const isCw = inp.modality === 'cw';
     let cwBin = 0;
     if (isCw) {
-      const cwKey = `${rayKey}|${spec.depthCm.toFixed(2)}|${spectralFocusCm(inp, spec).toFixed(2)}|${inp.spectral.scaleMps}|${inp.spectral.baselineShiftMps}|${inp.spectral.wallFilterMps}|${inp.spectral.invert ? 1 : 0}`;
+      const cwKey = `${rayKey}|${cwReceiveRangeCm(spec).toFixed(2)}|${spectralFocusCm(inp, spec).toFixed(2)}|${inp.spectral.scaleMps}|${inp.spectral.baselineShiftMps}|${inp.spectral.wallFilterMps}|${inp.spectral.invert ? 1 : 0}`;
       if (this.cwRawKey !== cwKey) {
         this.cwRawKey = cwKey;
         this.cwRawBins.fill(undefined);
