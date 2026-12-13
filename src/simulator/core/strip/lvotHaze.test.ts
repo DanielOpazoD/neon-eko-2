@@ -118,6 +118,44 @@ describe('LVOT PW background haze', () => {
     }
   });
 
+  it('does not leak LVOT diffuse haze from HPRF ghost gates in MS A5C mitral PW', () => {
+    const c = loadCaseById('mitral-stenosis-severe');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const base: SimInput = {
+      ...baseInput(),
+      probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+      modality: '2d',
+      quality: 'low',
+      rendererBackend: 'procedural',
+      display: { width: 480, height: 380 },
+    };
+    const core = new SimulatorCore(c, base);
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const res = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'MS A5C mitral-inflow target');
+      const spectral = { ...spectralDefaultsFor('pw'), hprf: true, scaleMps: 2.8, baselineShiftMps: 0 };
+      core.setInput({
+        ...base,
+        modality: 'pw',
+        spectral,
+        cursorThetaRad: res.result.thetaRad,
+        gateDepthCm: res.result.rCm,
+      });
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 64; i++) out = core.step(0.05) ?? out;
+      assert.equal(out?.strip.hprfActive, true, 'HPRF ghost gates must be active at 2.8 m/s');
+      const diaNeg = phaseMean(bandGreyByColumn(core, spectral, -1.8, -0.8), 0.55, 0.92);
+      const sysPos = phaseMean(bandGreyByColumn(core, spectral, 0.8, 1.8), 0.12, 0.35);
+      assert.ok(
+        diaNeg < 3 && sysPos < 3,
+        `MS A5C HPRF mitral PW must stay free of LVOT haze (diaNeg=${diaNeg.toFixed(1)}, sysPos=${sysPos.toFixed(1)} /255)`,
+      );
+    } finally {
+      core.dispose();
+    }
+  });
+
   it('keeps HOCM pre-SAM proximal LVOT PW haze stable across blood phases in guided A5C and A3C', () => {
     for (const viewId of ['a5c', 'a3c'] as const) {
       const c = loadCaseById('hocm-sam');

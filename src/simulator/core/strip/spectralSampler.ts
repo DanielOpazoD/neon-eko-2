@@ -714,7 +714,9 @@ export function computeGateInfo(
         (beam.origin.y - hf.origin.y) * hf.ez.y +
         (beam.origin.z - hf.origin.z) * hf.ez.z;
       const halves: [number[], number[]] = [[0, 0, 0, 0], [0, 0, 0, 0]];
-      const ray = { dx: dhx, dy: dhy, dz: dhz, mitral: 0, aorticRegurgitation: 0 };
+      // Pure spatial intersection probe (dz = 1 bypasses sampleFlow's 20° envelope angle cutoff so
+      // placement is decoupled from beam–flow alignment, which evaluateTechnique grades via phaseAngleDeg).
+      const ray = { dx: 0, dy: 0, dz: 1, mitral: 0, aorticRegurgitation: 0 };
       for (let k = 0; k < 12; k++) {
         const ph = k / 12;
         const tS = ph * ctx.tables.rrS;

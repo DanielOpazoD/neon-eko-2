@@ -176,3 +176,46 @@ test('CW mitral-e and mitral-pht score 1.0 on aligned (-2°..+2°) lines across 
   }
   assert.equal(checkedCases, 9, 'expected 9 mitral-CW cases in the catalogue');
 });
+
+test('CW mitral placement stays ok on dead-center 23–25° oblique rays (alignment warn only, score 0.75)', () => {
+  for (const caseId of ['normal-excellent-window', 'mitral-stenosis-severe'] as const) {
+    const c = loadCaseById(caseId);
+    const inp = { ...baseInput(), quality: 'low' as const, rendererBackend: 'procedural' as const };
+    const core = new SimulatorCore(c, inp);
+    try {
+      const base = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
+      const probe = { ...base, u: base.u - 3.5 };
+      delete probe.grip;
+      core.setInput({ ...inp, probe });
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok, `${caseId} du=-3.5 mitral-inflow target`);
+      core.setInput({
+        ...inp,
+        probe,
+        modality: 'cw',
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: spectralDefaultsFor('cw'),
+      });
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 5; i++) out = core.step(0.05) ?? out;
+      assert.ok(out?.gate);
+      const diaAngle = out.gate.phaseAngleDeg?.diastole ?? 0;
+      assert.ok(diaAngle > 20 && diaAngle <= 32, `${caseId}: expected 20° < diaAngle <= 32°, got ${diaAngle.toFixed(1)}°`);
+      assert.ok(
+        (out.gate.cwMitralCoreMps ?? 0) >= 0.25,
+        `${caseId}: dead-center oblique CW ray must read cwMitralCoreMps >= 0.25, got ${out.gate.cwMitralCoreMps}`,
+      );
+      for (const id of ['mitral-e', 'mitral-pht']) {
+        const res = evaluateCapture(specFor(id), out, 'cw', null, {});
+        assert.ok(res, `${caseId} ${id} technique result`);
+        assert.equal(res.findings.find((f) => f.code === 'placement')?.level, 'ok', `${caseId} ${id} placement`);
+        assert.equal(res.findings.find((f) => f.code === 'alignment')?.level, 'warn', `${caseId} ${id} alignment`);
+        assert.equal(res.score, 0.75, `${caseId} ${id} score`);
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+});
