@@ -105,6 +105,8 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   // LVOT obstruction ≥ 30 mmHg at rest (≈ 2.7 m/s); the case has no provocation manoeuvre
   'lvot-peak-velocity': same({ high: 2.7, referenceId: 'ase-hcm-2022' }),
   'lvot-dynamic-gradient': same({ high: 29, referenceId: 'ase-hcm-2022' }),
+  // mitral E respiratory fall: > 25 % sensitive, > 30 % specific for tamponade; the model gives 35 % there, 16 % elsewhere
+  'mitral-e-variation': same({ high: 25, referenceId: 'ase-tte-2019' }),
 };
 
 /** ASE 2025 Table 6 uses strict '<' limits by age. Without age use its all-age Key Point 2 limits.

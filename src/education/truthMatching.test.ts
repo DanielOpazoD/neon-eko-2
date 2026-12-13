@@ -188,6 +188,32 @@ describe('matching measurements with the model truth', () => {
     assert.ok(Math.abs(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'expiration'), 'pv-d')!.value - 0.45) < 1e-9);
   });
 
+  it('keeps a whole free-breathing breath, up to 8 beats, and the usual 5 when a held beat is among them', () => {
+    const beats = (values: number[], respiration: (i: number) => string) =>
+      values.map((value, i) =>
+        measurement({
+          id: `b${i}`, kind: 'velocity', value, units: 'm/s', modality: 'pw', measurementId: 'mitral-e', beatIndex: 20 + i,
+          acquisition: { patient: { position: 'left-lateral', respiration: respiration(i), headElevationDeg: 0 } } as Measurement['acquisition'],
+        }),
+      );
+    // consecutive tamponade beats on the HIGH-tier PW strip (108 lpm): the last five alone read 22 %, under the 25 % limit
+    const strip = [0.73, 0.73, 0.62, 0.50, 0.49, 0.54, 0.63];
+    const free = aggregateProtocolMeasurement(beats(strip, () => 'free-breathing'), 'mitral-e')!;
+    assert.equal(free.beatCount, 7);
+    assert.equal(free.value, 0.73);
+    assert.ok(Math.abs(free.respiratoryVariationPct! - 32.9) < 0.1);
+    const eight = aggregateProtocolMeasurement(beats([...strip, 0.70, 0.74], () => 'free-breathing'), 'mitral-e')!;
+    assert.deepEqual([eight.beatCount, eight.value], [8, 0.74]);
+    // held expiration averages the last five, as before
+    const held = aggregateProtocolMeasurement(beats(strip, () => 'expiration'), 'mitral-e')!;
+    assert.equal(held.beatCount, 5);
+    assert.equal(held.respiratoryVariationPct, undefined);
+    // a mixed run: two held beats among the last eight fall back to five
+    const mixed = aggregateProtocolMeasurement(beats([...strip, 0.70], (i) => (i >= 6 ? 'expiration' : 'free-breathing')), 'mitral-e')!;
+    assert.equal(mixed.beatCount, 5);
+    assert.equal(mixed.respiratoryVariationPct, undefined);
+  });
+
   it('grades the colour M-mode Vp against the propagation velocity the inflow is built with, within 25 %', () => {
     const spec = getMeasurementSpec('cmm-vp')!;
     assert.equal(spec.tolerancePct, 25);

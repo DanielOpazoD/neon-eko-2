@@ -542,6 +542,13 @@ describe('report headline and conclusion', () => {
     assert.equal(conclusionLine('effusion', [], []), 'Derrame pericárdico');
     const other = reportSections(effusion, [], male, false);
     assert.deepEqual(other.map((s) => [s.id, s.lines[0]!.range, s.lines[0]!.flag]), [['other', null, null]]);
+    // tamponade: the mitral E respiratory fall, flagged above 25 %
+    const variation = (v: string) => [derivedRow('mitral-e-variation', 'Variación respiratoria E mitral', v)];
+    const evar = (v: string) => reportSections([], variation(v), male, false)[0]!.lines[0]!;
+    assert.deepEqual([evar('35 %').range, evar('35 %').flag], ['≤ 25', 'alto']);
+    assert.equal(evar('16 %').flag, null);
+    assert.equal(conclusionLine('tamponade', variation('35 %'), []), 'Signos de taponamiento (variación E mitral 35 %)');
+    assert.equal(conclusionLine('tamponade', [], []), 'Signos de taponamiento');
     // the checklist keeps its criterion as a teaching aid
     assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
   });

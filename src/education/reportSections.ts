@@ -348,6 +348,7 @@ function supportingValue(
   if (id === 'asymmetric-septal-hypertrophy') return named('SIV', measured('ivsd'));
   if (id === 'rv-dilated') return named('diámetro basal', measured('rv-basal'));
   if (id === 'effusion') return measured('pericardial-effusion');
+  if (id === 'tamponade') return named('variación E mitral', quantity(by('mitral-e-variation')));
   return null;
 }
 
