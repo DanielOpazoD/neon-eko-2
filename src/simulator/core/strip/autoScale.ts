@@ -1,5 +1,6 @@
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import {
+  PW_HPRF_MAX_SCALE_MPS,
   SPECTRAL_BINS,
   SPECTRAL_SCALE_RANGE,
   type SpectralModality,
@@ -64,25 +65,29 @@ export function scaleForRange(
   const needed = Math.max((neg + pos) / 2, Math.max(neg, pos) / 1.78);
   const step = mode === 'tdi' ? 0.02 : 0.05;
   const range = SPECTRAL_SCALE_RANGE[mode];
+  const hprf = mode === 'pw' && Boolean(acq.spectral.hprf);
+  const maxAllowed = hprf ? PW_HPRF_MAX_SCALE_MPS : range.max;
   let frequencyMHz = acq.frequencyMHz;
-  let maxScale = range.max;
+  let maxScale = maxAllowed;
   if (mode !== 'cw') {
-    // Keep the sample volume at the chosen depth. A lower transmit frequency can provide additional
-    // unambiguous velocity range without introducing another gate along the line.
+    // Keep the sample volume at the chosen depth. When HPRF is on, honor its expanded PRF ceiling
+    // first, and cap the f0 step-down target at maxAllowed so unachievable jets never waste f0 drops
+    // once maxScale has already reached the slider cap.
     const limitAt = (mhz: number) =>
       Math.min(
-        range.max,
+        maxAllowed,
         depthLimitedPulsedAcquisition(
           acq.gateDepthCm,
           acq.spectral.gateLengthCm,
           mhz,
           needed,
           undefined,
-          false,
+          hprf,
         ).maxScaleMps,
       );
     maxScale = limitAt(frequencyMHz);
-    while (maxScale < needed && frequencyMHz > 1.5) {
+    const targetScale = Math.min(needed, maxAllowed);
+    while (maxScale < targetScale && frequencyMHz > 1.5) {
       frequencyMHz = Math.max(1.5, frequencyMHz - 0.25);
       maxScale = limitAt(frequencyMHz);
     }

@@ -143,7 +143,13 @@ export function sampleSpectralColumn(
   tissueSample: TissueSample,
   timing?: SpectralFrameTiming,
   options?: SpectralSampleOptions,
-): { column: Float32Array; display: Float32Array; origins?: Float32Array; range: readonly [number, number] } {
+): {
+  column: Float32Array;
+  display: Float32Array;
+  origins?: Float32Array;
+  range: readonly [number, number];
+  clickWeight: number;
+} {
   const inp = ctx.input;
   const hf = ctx.heart.frame;
   const f0MHz = inp.settings.frequencyMHz;
@@ -617,7 +623,7 @@ export function sampleSpectralColumn(
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   }
-  return { column, display, origins, range };
+  return { column, display, origins, range, clickWeight: isTdi ? 0 : clickSig.weight };
 }
 
 /** Structures at the Doppler/M-mode cursor and the beam-flow angle at the PW/TDI gate (technique checks). */

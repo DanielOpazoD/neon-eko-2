@@ -3,7 +3,11 @@ import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { autoOptimizeSpectralScale } from './spectralAutoOpt';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
-import { SPECTRAL_SCALE_RANGE, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import {
+  PW_HPRF_MAX_SCALE_MPS,
+  SPECTRAL_SCALE_RANGE,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectrum';
 import {
   COLOR_PALETTE_DEFAULT,
   COLOR_PALETTE_OPTIONS,
@@ -257,7 +261,7 @@ export function DopplerTab() {
               ? SPECTRAL_SCALE_RANGE.cw.max
               : Math.min(
                   mod === 'pw' && s.spectral.hprf
-                    ? 3.2
+                    ? PW_HPRF_MAX_SCALE_MPS
                     : SPECTRAL_SCALE_RANGE[mod as SpectralModality].max,
                   limits.spectral.maxScaleMps,
                 )

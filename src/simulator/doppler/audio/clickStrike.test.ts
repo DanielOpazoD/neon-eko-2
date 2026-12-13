@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SPECTRAL_BINS } from '@/simulator/doppler/spectral/spectrum';
+import { loadCaseById } from '@/cases';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { baseInput } from '@/simulator/core/baseInput';
+import type { SimInput } from '@/simulator/core/protocol';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { CLICK_SIGMA_S, SPECTRAL_BINS, spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { scheduleClick, type ClickParam } from './dopplerAudio';
-import { clickStrike, computeDopplerAudioFrame, stripClickStrike } from './dopplerAudioModel';
+import {
+  clickStrike,
+  computeDopplerAudioFrame,
+  dopplerAudioInput,
+  stripClickStrike,
+  weightToClickLevel,
+} from './dopplerAudioModel';
 
 /** An AudioParam that records its automation. */
 function recorder(): ClickParam & { events: Array<[string, ...number[]]> } {
@@ -146,5 +158,304 @@ test('stripClickStrike reads each new column as the sound reads it', () => {
   assert.equal(
     stripClickStrike({ before: null, columns: [click] }, vMin, vMax, f0Hz, reduced),
     computeDopplerAudioFrame(click, vMin, vMax, f0Hz, reduced).clickLevel,
+  );
+
+  // Physical clickWeights take precedence over occupancyClick: a turbulent full-scale column with
+  // clickWeight=0 strikes 0, while a real clickWeight scales once by sqrt(signalPower).
+  assert.equal(
+    stripClickStrike(
+      { before: null, columns: [click, click], beforeClickWeight: 0, clickWeights: [0, 0] },
+      vMin,
+      vMax,
+      f0Hz,
+      opts,
+    ),
+    0,
+  );
+  assert.equal(
+    stripClickStrike(
+      { before: click, columns: [laminar, laminar], beforeClickWeight: 0, clickWeights: [0.03, 0.5] },
+      vMin,
+      vMax,
+      f0Hz,
+      reduced,
+    ),
+    weightToClickLevel(0.5, 0.25),
+  );
+});
+
+test('weightToClickLevel applies unscaled deadzone before sqrt(signalPower) and scales once in both audio paths', () => {
+  assert.equal(weightToClickLevel(0, 1), 0);
+  assert.equal(weightToClickLevel(0.049, 1), 0);
+  assert.ok(Math.abs(weightToClickLevel(0.5, 1) - 0.7) < 1e-12);
+  assert.equal(weightToClickLevel(1.0, 1), 1);
+
+  // Deadzone is applied to unscaled clickWeight BEFORE sqrt(signalPower), so -20 dB clicks are not muted
+  const atMinus20Db = weightToClickLevel(0.08, 0.01);
+  assert.ok(
+    Math.abs(atMinus20Db - 0.08 * 1.4 * 0.1) < 1e-12,
+    `expected unmuted -20 dB click, got ${atMinus20Db}`,
+  );
+  assert.equal(weightToClickLevel(0.04, 0.01), 0);
+
+  // Both full-power computeDopplerAudioFrame and reducedPowerFrame use weightToClickLevel once
+  const turbulent = new Float32Array(SPECTRAL_BINS).fill(0.85);
+  const fullZero = computeDopplerAudioFrame(turbulent, -5, 5, 2.5e6, {
+    aliasing: false,
+    wallFilterMps: 0.2,
+    signalPower: 1,
+    clickWeight: 0,
+  });
+  const lowZero = computeDopplerAudioFrame(turbulent, -5, 5, 2.5e6, {
+    aliasing: false,
+    wallFilterMps: 0.2,
+    signalPower: 0.1,
+    clickWeight: 0,
+  });
+  assert.equal(fullZero.clickLevel, 0, 'full-power turbulent column with clickWeight=0 must produce 0 click');
+  assert.equal(lowZero.clickLevel, 0, 'reducedPowerFrame turbulent column with clickWeight=0 must produce 0 click');
+
+  const fullReal = computeDopplerAudioFrame(turbulent, -5, 5, 2.5e6, {
+    aliasing: false,
+    wallFilterMps: 0.2,
+    signalPower: 1,
+    clickWeight: 0.5,
+  });
+  const lowReal = computeDopplerAudioFrame(turbulent, -5, 5, 2.5e6, {
+    aliasing: false,
+    wallFilterMps: 0.2,
+    signalPower: 0.1,
+    clickWeight: 0.5,
+  });
+  assert.ok(Math.abs(fullReal.clickLevel - weightToClickLevel(0.5, 1)) < 1e-12);
+  assert.ok(
+    Math.abs(lowReal.clickLevel - fullReal.clickLevel * Math.sqrt(0.1)) < 1e-12,
+    `reducedPowerFrame clickLevel (${lowReal.clickLevel}) must scale once by sqrt(0.1)`,
+  );
+});
+
+test('clickStrike re-strikes on sharp Gaussian rise across 30 Hz frame boundaries without losing peaks', () => {
+  // Synthetic 2 ms Gaussian (CLICK_SIGMA_S) sampled at 50 mm/s (4.17 ms/col) and 100 mm/s (2.08 ms/col)
+  // across 40 sub-column phase offsets and all 8 frame-boundary alignments: peaks must not be swallowed.
+  for (const dtCol of [2 / 480, 1 / 480]) {
+    let weakOnly = 0;
+    const offsets = 40;
+    for (let k = 0; k < offsets; k++) {
+      const tCenter = 0.08 + (k / offsets) * dtCol;
+      const nCols = 48;
+      const levels = new Float64Array(nCols);
+      for (let c = 0; c < nCols; c++) {
+        const dt = c * dtCol - tCenter;
+        const w = Math.exp(-0.5 * (dt / CLICK_SIGMA_S) ** 2);
+        levels[c] = weightToClickLevel(w, 1);
+      }
+      // Split right before the peak column to force worst-case frame boundary between leading tail and peak.
+      // With re-strike ratio 2.5, a unit peak can never be reduced below 1/2.5 = 0.40 at any split phase.
+      let peakCol = 0;
+      for (let c = 1; c < nCols; c++) if (levels[c]! > levels[peakCol]!) peakCol = c;
+      const strike1 = clickStrike(levels.subarray(0, peakCol), 0);
+      const strike2 = clickStrike(levels.subarray(peakCol), peakCol > 0 ? levels[peakCol - 1]! : 0);
+      if (Math.max(strike1, strike2) < 0.4) weakOnly++;
+    }
+    assert.equal(
+      weakOnly,
+      0,
+      `dt=${(dtCol * 1000).toFixed(2)} ms: Gaussian worst-case boundary split dropped below 0.40 in ${weakOnly}/${offsets} offsets`,
+    );
+  }
+});
+
+test('HIGH-tier clinical audio click regression: 0 fake TDI clicks, 0 click runs > 4 cols, crisp real CW clicks preserved', () => {
+  interface Scenario {
+    label: string;
+    caseId: string;
+    viewId: string;
+    focus?: 'mr';
+    target: 'av-cw' | 'mitral-cw' | 'rv-s-prime';
+    modality: 'cw' | 'tdi';
+    powerDb: number;
+    autoScale: boolean;
+    expectClicks: boolean;
+  }
+  const scenarios: Scenario[] = [
+    {
+      label: 'AS CW auto-scaled',
+      caseId: 'aortic-stenosis-severe',
+      viewId: 'a5c',
+      target: 'av-cw',
+      modality: 'cw',
+      powerDb: 0,
+      autoScale: true,
+      expectClicks: true,
+    },
+    {
+      label: 'MVP MR CW auto-scaled',
+      caseId: 'mvp-primary-mr',
+      viewId: 'a4c',
+      focus: 'mr',
+      target: 'mitral-cw',
+      modality: 'cw',
+      powerDb: 0,
+      autoScale: true,
+      expectClicks: true,
+    },
+    {
+      label: 'AS CW -10 dB auto-scaled',
+      caseId: 'aortic-stenosis-severe',
+      viewId: 'a5c',
+      target: 'av-cw',
+      modality: 'cw',
+      powerDb: -10,
+      autoScale: true,
+      expectClicks: true,
+    },
+    {
+      label: 'Normal RV S prime TDI',
+      caseId: 'normal-excellent-window',
+      viewId: 'a4c',
+      target: 'rv-s-prime',
+      modality: 'tdi',
+      powerDb: 0,
+      autoScale: false,
+      expectClicks: false,
+    },
+  ];
+
+  const peakStrikes = new Map<string, number>();
+
+  for (const sc of scenarios) {
+    const c = loadCaseById(sc.caseId);
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const baseProbe = canonicalControl(getViewTarget(sc.viewId), heart, thorax);
+    const base: SimInput = {
+      ...baseInput(),
+      probe: baseProbe,
+      modality: '2d',
+      quality: 'high',
+      rendererBackend: 'procedural',
+      display: { width: 480, height: 380 },
+    };
+    const core = new SimulatorCore(c, base);
+    try {
+      let probe = baseProbe;
+      if (sc.focus === 'mr') {
+        const aimed = core.request({ kind: 'canonicalControl', viewId: sc.viewId, focus: 'mr' });
+        if (aimed?.kind === 'canonicalControl') {
+          probe = aimed.control;
+          core.setInput({ ...base, probe });
+        }
+      }
+      // Step a full beat in 2D (low tier for scout, then HIGH tier for the Doppler strip itself)
+      core.setInput({ ...base, probe, quality: 'low' });
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: sc.target });
+      assert.ok(
+        tgt?.kind === 'autoDopplerTarget' && tgt.result.ok,
+        `${sc.label}: target ${sc.target} failed: ${JSON.stringify(tgt)}`,
+      );
+      const { thetaRad, rCm, recommendedBaselineShiftMps } = tgt.result;
+      let spectral = {
+        ...spectralDefaultsFor(sc.modality),
+        powerDb: sc.powerDb,
+        ...(recommendedBaselineShiftMps !== undefined
+          ? { baselineShiftMps: recommendedBaselineShiftMps }
+          : {}),
+      };
+      const stripInp = (sp: typeof spectral): SimInput => ({
+        ...base,
+        probe,
+        quality: 'high',
+        modality: sc.modality,
+        cursorThetaRad: thetaRad,
+        gateDepthCm: rCm,
+        spectral: sp,
+      });
+      core.setInput(stripInp(spectral));
+      if (sc.autoScale) {
+        for (let i = 0; i < 24; i++) core.step(0.05, false);
+        const scaled = core.request({ kind: 'autoStripScale', target: 'all' });
+        if (scaled?.kind === 'autoStripScale' && scaled.setup) {
+          spectral = {
+            ...spectral,
+            scaleMps: scaled.setup.scaleMps,
+            baselineShiftMps: scaled.setup.baselineShiftMps,
+          };
+          core.setInput(stripInp(spectral));
+        }
+      }
+
+      // Run ~1.8 s of HIGH-tier spectral strip (keeping all columns in time order)
+      let strikeCount = 0;
+      let maxStrike = 0;
+      let heldBuzzFrames = 0;
+      let lastInput: ReturnType<typeof dopplerAudioInput> | null = null;
+      for (let i = 0; i < 36; i++) {
+        const out = core.step(0.05);
+        if (!out) continue;
+        const audio = dopplerAudioInput(out);
+        lastInput = audio;
+        assert.notEqual(
+          audio.opts.clickWeight,
+          undefined,
+          `${sc.label}: live spectral frame must carry clickWeight into dopplerAudioInput`,
+        );
+        const frame = computeDopplerAudioFrame(
+          audio.column,
+          audio.vMin,
+          audio.vMax,
+          audio.f0Hz,
+          audio.opts,
+        );
+        if ((audio.clickStrike ?? 0) > 0) {
+          strikeCount++;
+          maxStrike = Math.max(maxStrike, audio.clickStrike!);
+        } else if (frame.clickLevel > 0 && (audio.opts.clickWeight ?? 0) < 0.05) {
+          heldBuzzFrames++;
+        }
+      }
+      assert.equal(heldBuzzFrames, 0, `${sc.label}: held channel leaked clickLevel without physical clickWeight`);
+      assert.ok(lastInput, `${sc.label}: expected live spectral outputs`);
+
+      const st = core.spectralStrip;
+      const nCols = Math.min(st.cols, st.head);
+      assert.ok(nCols > 200 && st.clickWeights, `${sc.label}: expected >200 columns, got ${nCols}`);
+      let maxRun = 0;
+      let curRun = 0;
+      let activeCols = 0;
+      const sigPower = lastInput.opts.signalPower ?? 1;
+      for (let cIdx = 0; cIdx < nCols; cIdx++) {
+        const w = st.clickWeights[cIdx]!;
+        const lvl = weightToClickLevel(w, sigPower);
+        if (lvl > 0) {
+          activeCols++;
+          curRun++;
+          if (curRun > maxRun) maxRun = curRun;
+        } else {
+          curRun = 0;
+        }
+      }
+      assert.ok(
+        maxRun <= 4,
+        `${sc.label}: click run length ${maxRun} exceeded 4 columns (turbulence buzz regression)`,
+      );
+      if (sc.expectClicks) {
+        assert.ok(strikeCount >= 2, `${sc.label}: expected crisp real valve clicks, got ${strikeCount} strikes`);
+        peakStrikes.set(sc.label, maxStrike);
+      } else {
+        assert.equal(activeCols, 0, `${sc.label}: TDI must have 0 click columns, got ${activeCols}`);
+        assert.equal(strikeCount, 0, `${sc.label}: TDI must have 0 fake click strikes, got ${strikeCount}`);
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+
+  // AS CW -10 dB peak strike must scale cleanly by sqrt(0.1) vs full-power AS CW (no reducedPowerFrame leak or double scaling)
+  const fullAs = peakStrikes.get('AS CW auto-scaled')!;
+  const cutAs = peakStrikes.get('AS CW -10 dB auto-scaled')!;
+  const ratio = cutAs / fullAs;
+  assert.ok(
+    Math.abs(ratio - Math.sqrt(0.1)) < 0.06,
+    `AS CW -10 dB / 0 dB click strike ratio ${ratio.toFixed(3)} expected ~${Math.sqrt(0.1).toFixed(3)}`,
   );
 });

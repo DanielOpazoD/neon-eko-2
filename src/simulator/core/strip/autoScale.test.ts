@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
-import { spectralDefaultsFor, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
+import {
+  PW_HPRF_MAX_SCALE_MPS,
+  spectralDefaultsFor,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectrum';
 import { receivedVelocityRange, recommendStripScale, scaleForRange } from './autoScale';
 import { CwSite } from './outflowQuality';
 import { effectiveSpectralSettings, type AcquiredStripCalibration } from './stripCalibration';
@@ -110,4 +115,74 @@ test('aortic CW scales the recorded ejection when a strong regurgitant return tr
     sites.forEach(s => { s[CwSite.Aorta + other] = s[CwSite.Aorta + ejectionSide]!; });
     assert.equal(recommendStripScale('aortic',c,ranges,phases,times,marks,0,times.length-1,sites)?.currentFits, false);
   }
+});
+
+test('PW auto-scale honors HPRF ceiling up to PW_HPRF_MAX_SCALE_MPS without wasting f0 drops or activating ghost gates at low velocity', () => {
+  // 1. Deep high-velocity PW (e.g. severe MS at 11 cm, E = 2.0 m/s): HPRF keeps f0=2.5 MHz and fits cleanly,
+  //    whereas conventional PW must drop f0 to 1.5 MHz (Rayleigh loss) to reach the same range.
+  const convDeep = capture('pw', 1.0, 11);
+  const hprfDeep: AcquiredStripCalibration = {
+    ...convDeep,
+    spectral: { ...convDeep.spectral, hprf: true },
+  };
+  const sConv = scaleForRange('pw', 0.1, 2.0, convDeep)!;
+  const sHprf = scaleForRange('pw', 0.1, 2.0, hprfDeep)!;
+  assert.ok(sConv.frequencyMHz < 2.5, `conventional PW at 11 cm should drop f0, got ${sConv.frequencyMHz}`);
+  assert.equal(sHprf.frequencyMHz, 2.5, 'HPRF PW at 11 cm should preserve f0=2.5 MHz');
+  assert.equal(sHprf.fits, true);
+  assert.ok(sHprf.scaleMps + sHprf.baselineShiftMps > 2.0);
+
+  // 2. High-velocity jet above conventional 2.5 m/s slider cap fits under HPRF up to PW_HPRF_MAX_SCALE_MPS (3.2 m/s).
+  const hprfMid: AcquiredStripCalibration = {
+    ...capture('pw', 1.0, 8.5),
+    spectral: { ...spectralDefaultsFor('pw'), scaleMps: 1.0, hprf: true },
+  };
+  const sHigh = scaleForRange('pw', 2.0, 2.0, hprfMid)!;
+  assert.equal(sHigh.fits, true);
+  assert.ok(sHigh.scaleMps > 2.5 && sHigh.scaleMps <= PW_HPRF_MAX_SCALE_MPS);
+  assert.equal(sHigh.frequencyMHz, 2.5);
+
+  // 3. Jet requiring needed > PW_HPRF_MAX_SCALE_MPS = 3.2 m/s at 8.5 cm (e.g. 4.5 m/s AS jet -> needed=3.202,
+  //    or 6.0 m/s -> unachievable): limitAt(2.5) already hits the 3.2 m/s HPRF slider cap, so f0 must NOT drop
+  //    to 1.5 MHz for zero scale gain.
+  const sCap = scaleForRange('pw', 4.5, 0.1, hprfMid)!;
+  assert.equal(sCap.scaleMps, PW_HPRF_MAX_SCALE_MPS);
+  assert.equal(
+    sCap.frequencyMHz,
+    2.5,
+    `needed > ${PW_HPRF_MAX_SCALE_MPS} m/s already capped at 2.5 MHz must not drop f0, got ${sCap.frequencyMHz}`,
+  );
+  assert.equal(sCap.fits, true);
+
+  const sOver = scaleForRange('pw', 6.0, 0.1, hprfMid)!;
+  assert.equal(sOver.scaleMps, PW_HPRF_MAX_SCALE_MPS);
+  assert.equal(sOver.frequencyMHz, 2.5);
+  assert.equal(sOver.fits, false);
+
+  // 4. Low-velocity PW with HPRF enabled stays in single-gate standby (hprfActive=false, 0 ghost gates).
+  const hprfLow: AcquiredStripCalibration = {
+    ...capture('pw', 1.0, 9),
+    spectral: { ...spectralDefaultsFor('pw'), scaleMps: 1.0, hprf: true },
+  };
+  const sLow = scaleForRange('pw', 0.1, 0.85, hprfLow)!;
+  assert.equal(sLow.fits, true);
+  assert.equal(sLow.frequencyMHz, 2.5);
+  const acqLow = depthLimitedPulsedAcquisition(
+    hprfLow.gateDepthCm,
+    hprfLow.spectral.gateLengthCm,
+    sLow.frequencyMHz,
+    sLow.scaleMps,
+    undefined,
+    true,
+  );
+  assert.equal(acqLow.hprfActive, false, 'low-velocity HPRF-on PW must stay in single-gate standby');
+  assert.deepEqual(acqLow.ghostDepthsCm, []);
+
+  // 5. TDI ignores hprf even if set on spectral settings.
+  const tdiWithHprf: AcquiredStripCalibration = {
+    ...capture('tdi', 0.2, 10),
+    spectral: { ...spectralDefaultsFor('tdi'), scaleMps: 0.2, hprf: true },
+  };
+  const sTdi = scaleForRange('tdi', 0.12, 0.1, tdiWithHprf)!;
+  assert.ok(sTdi.scaleMps <= 0.4);
 });

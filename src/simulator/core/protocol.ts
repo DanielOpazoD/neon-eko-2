@@ -271,6 +271,12 @@ export interface SimOutput {
    * was written since then.
    */
   spectrumClick?: number;
+  /**
+   * Physical valve-click intensity (`valveClickSignal().weight`, unscaled by transmit power; 0 in TDI) of the newest
+   * spectral column (`spectrumColumn`), carried into `dopplerAudioInput(out).opts.clickWeight` so held audio never
+   * mistakes broadband turbulent jets for valve clicks. Absent outside a live spectral strip.
+   */
+  spectrumClickWeight?: number;
   spectralRange: { vMin: number; vMax: number };
   frozen: boolean;
   cineLength: number;

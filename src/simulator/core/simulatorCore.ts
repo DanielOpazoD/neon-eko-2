@@ -624,6 +624,9 @@ export class SimulatorCore {
     const out = this.composite(acquired?.beam ?? beam, acquired?.spec ?? spec, false, acquired);
     this.timing.compositeMs = performance.now() - t1;
     // the sound follows the newest column of the strip; its valve clicks come from every column since the last frame
+    if (out && isStrip && this.strips.spectrumClickWeight !== undefined) {
+      out.spectrumClickWeight = this.strips.spectrumClickWeight;
+    }
     const fresh = out && isStrip ? this.strips.takeNewColumns() : null;
     if (out && fresh?.columns.length) {
       const audio = dopplerAudioInput(out);

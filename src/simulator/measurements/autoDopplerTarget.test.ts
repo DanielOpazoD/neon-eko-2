@@ -13,7 +13,7 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
 import type { DopplerTargetId } from './autoDopplerTarget';
 import { MEASUREMENT_SPECS } from './protocol';
 
-function coreAtView(caseId: string, viewId: string) {
+function coreAtView(caseId: string, viewId: string, quality: SimInput['quality'] = 'low') {
   const c = loadCaseById(caseId);
   const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
   const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
@@ -21,7 +21,7 @@ function coreAtView(caseId: string, viewId: string) {
     ...baseInput(),
     probe: ctrl,
     modality: '2d',
-    quality: 'low',
+    quality,
     rendererBackend: 'procedural',
     display: { width: 480, height: 380 },
   };
@@ -277,6 +277,166 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
             tq.findings.some((f) => f.level === 'invalid'),
             false,
             `${caseId} ${sp.id} invalid findings: ${tq.findings.map((f) => f.message).join('; ')}`,
+          );
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('places mitral-inflow on a systolic click without diastolic cine frames in HIGH tier, matching diastolic tips and preserving AR-jet dodge', () => {
+    const cases = [
+      'normal-excellent-window',
+      'hfref-severe-mr',
+      'hocm-sam',
+      'aortic-regurgitation-severe',
+      'mvp-primary-mr',
+      'mitral-stenosis-severe',
+    ] as const;
+
+    for (const caseId of cases) {
+      const { core, inp, truth } = coreAtView(caseId, 'a4c', 'high');
+      try {
+        const pm = core.phaseMarks();
+        const desiredPhase =
+          pm.mitralOpen + 0.42 * (Math.min(pm.eEnd, pm.aStart, 1) - pm.mitralOpen);
+        const phaseDist = (ph: number) =>
+          Math.min(Math.abs(ph - desiredPhase), 1 - Math.abs(ph - desiredPhase));
+
+        // Step only into mid-systole so cine has zero diastolic frames (all frames > 0.14 away from desiredPhase)
+        let lastOut = null;
+        while (core.currentPhase < pm.ejectionStart + 0.06) {
+          lastOut = core.step(0.05) ?? lastOut;
+        }
+        assert.ok(lastOut, `${caseId}: expected systolic 2D frame`);
+        assert.ok(
+          lastOut.phase >= pm.ejectionStart && lastOut.phase <= pm.ejectionEnd + 0.05,
+          `${caseId}: expected systolic phase (${lastOut.phase.toFixed(3)}) in [${pm.ejectionStart.toFixed(3)}, ${pm.ejectionEnd.toFixed(3)}]`,
+        );
+        assert.ok(
+          phaseDist(lastOut.phase) > 0.14,
+          `${caseId}: systolic frame phase ${lastOut.phase.toFixed(3)} should be >0.14 from desiredPhase ${desiredPhase.toFixed(3)}`,
+        );
+
+        const sysRes = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.ok(
+          sysRes?.kind === 'autoDopplerTarget' && sysRes.result.ok,
+          `${caseId}: systolic mitral-inflow auto-target failed: ${JSON.stringify(sysRes)}`,
+        );
+        assert.equal(sysRes.result.modality, 'pw');
+
+        // Advance through the rest of the cardiac cycle so cine holds a HIGH-tier frame right at desiredPhase
+        let bestDist = Infinity;
+        for (let i = 0; i < 22; i++) {
+          const out = core.step(0.05);
+          if (out) bestDist = Math.min(bestDist, phaseDist(out.phase));
+          if (bestDist <= 0.035) break;
+        }
+        assert.ok(
+          bestDist <= 0.04,
+          `${caseId}: expected a HIGH-tier diastolic frame within 0.04 of ${desiredPhase.toFixed(3)}, best=${bestDist.toFixed(3)}`,
+        );
+
+        const diaRes = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.ok(
+          diaRes?.kind === 'autoDopplerTarget' && diaRes.result.ok,
+          `${caseId}: diastolic mitral-inflow auto-target failed: ${JSON.stringify(diaRes)}`,
+        );
+
+        const sx = sysRes.result.rCm * Math.sin(sysRes.result.thetaRad);
+        const sy = sysRes.result.rCm * Math.cos(sysRes.result.thetaRad);
+        const dx = diaRes.result.rCm * Math.sin(diaRes.result.thetaRad);
+        const dy = diaRes.result.rCm * Math.cos(diaRes.result.thetaRad);
+        const tipErrCm = Math.hypot(sx - dx, sy - dy);
+        assert.ok(
+          tipErrCm <= 0.25,
+          `${caseId}: systolic fallback (${sysRes.result.rCm.toFixed(2)} cm, ${(sysRes.result.thetaRad * 180 / Math.PI).toFixed(1)}°) drifted ${tipErrCm.toFixed(3)} cm from HIGH-tier diastolic tips (${diaRes.result.rCm.toFixed(2)} cm, ${(diaRes.result.thetaRad * 180 / Math.PI).toFixed(1)}°)`,
+        );
+
+        if (caseId === 'aortic-regurgitation-severe') {
+          // Verify AR-jet dodge is preserved: cursor dodges laterally out of the central AR jet
+          // (just like the diastolic frame) and passes mitral-e technique grading with zero invalid findings.
+          assert.ok(
+            sysRes.result.thetaRad > 0.01 && diaRes.result.thetaRad > 0.01,
+            `AR severe systolic-fallback must dodge AR jet laterally (sys=${sysRes.result.thetaRad.toFixed(4)}, dia=${diaRes.result.thetaRad.toFixed(4)})`,
+          );
+          const pwInp: SimInput = {
+            ...inp,
+            quality: 'low',
+            modality: 'pw',
+            cursorThetaRad: sysRes.result.thetaRad,
+            gateDepthCm: sysRes.result.rCm,
+            spectral: {
+              ...inp.spectral,
+              ...(sysRes.result.recommendedBaselineShiftMps !== undefined
+                ? { baselineShiftMps: sysRes.result.recommendedBaselineShiftMps }
+                : {}),
+            },
+          };
+          core.setInput(pwInp);
+          let out = core.step(0.05);
+          for (let i = 0; i < 42; i++) out = core.step(0.05) ?? out;
+          assert.ok(out, 'AR severe: expected PW output');
+          const tq = evaluateTechnique(specById('mitral-e'), {
+            modality: 'pw',
+            viewId: out.view?.bestViewId ?? 'a4c',
+            viewScore: out.view?.score ?? 90,
+            phase: out.phase,
+            phaseMarks: out.acquisition?.phaseMarks ?? null,
+            gate: out.gate,
+            userAssisted: true,
+          });
+          assert.equal(
+            tq.findings.some((f) => f.level === 'invalid'),
+            false,
+            `AR severe systolic-fallback mitral-e must have no invalid findings: ${tq.findings.map((f) => `[${f.level}] ${f.message}`).join('; ')}`,
+          );
+        }
+
+        if (caseId === 'hocm-sam') {
+          // Verify HOCM SAM: systolic fallback lands at open diastolic tips with score 1.0 and accurate E
+          // (unlike systolic coaptation or annular projection, which fail by -23% to -49%).
+          const pwInp: SimInput = {
+            ...inp,
+            quality: 'low',
+            modality: 'pw',
+            cursorThetaRad: sysRes.result.thetaRad,
+            gateDepthCm: sysRes.result.rCm,
+            spectral: {
+              ...inp.spectral,
+              ...(sysRes.result.recommendedBaselineShiftMps !== undefined
+                ? { baselineShiftMps: sysRes.result.recommendedBaselineShiftMps }
+                : {}),
+            },
+          };
+          core.setInput(pwInp);
+          let out = core.step(0.05);
+          for (let i = 0; i < 42; i++) out = core.step(0.05) ?? out;
+          assert.ok(out, 'hocm-sam: expected PW output');
+          const tq = evaluateTechnique(specById('mitral-e'), {
+            modality: 'pw',
+            viewId: out.view?.bestViewId ?? 'a4c',
+            viewScore: out.view?.score ?? 90,
+            phase: out.phase,
+            phaseMarks: out.acquisition?.phaseMarks ?? null,
+            gate: out.gate,
+            userAssisted: true,
+          });
+          assert.equal(
+            tq.score,
+            1,
+            `hocm-sam systolic-fallback mitral-e must score 1.0, got ${tq.score}: ${tq.findings.map((f) => `[${f.level}] ${f.message}`).join('; ')}`,
+          );
+          const measured = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+          assert.ok(
+            measured?.kind === 'autoMeasureStrip' && measured.result.ok && measured.result.target === 'mitral-inflow',
+            `hocm-sam systolic-fallback mitral-inflow measure failed: ${JSON.stringify(measured)}`,
+          );
+          const eErr = Math.abs(measured.result.e.velocityMps - truth.mitral.ePeakMps) / truth.mitral.ePeakMps;
+          assert.ok(
+            eErr < 0.15,
+            `hocm-sam systolic-fallback E ${measured.result.e.velocityMps.toFixed(2)} m/s vs truth ${truth.mitral.ePeakMps.toFixed(2)} m/s (err ${(eErr * 100).toFixed(1)}%)`,
           );
         }
       } finally {

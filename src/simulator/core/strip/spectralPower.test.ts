@@ -58,6 +58,7 @@ const mitral = (() => {
 interface StripRun {
   data: Float32Array;
   display: Float32Array;
+  clickWeights: Float32Array;
   /** Brightest envelope bin of each column, in time order. */
   peaks: number[];
   times: number[];
@@ -137,6 +138,7 @@ function strip(
     const run: StripRun = {
       data: s.data.slice(0, n * SPECTRAL_BINS),
       display: s.display.slice(0, n * SPECTRAL_BINS),
+      clickWeights: s.clickWeights!.slice(0, n),
       peaks,
       times,
       rrS,
@@ -326,8 +328,10 @@ test('every valve click of the PW and CW strips is struck, in the frame that wro
     const { vMin, vMax, f0Hz, opts } = r.hearing;
     const levels = r.peaks.map(
       (_, c) =>
-        computeDopplerAudioFrame(r.data.subarray(c * SPECTRAL_BINS, (c + 1) * SPECTRAL_BINS), vMin, vMax, f0Hz, opts)
-          .clickLevel,
+        computeDopplerAudioFrame(r.data.subarray(c * SPECTRAL_BINS, (c + 1) * SPECTRAL_BINS), vMin, vMax, f0Hz, {
+          ...opts,
+          clickWeight: r.clickWeights[c],
+        }).clickLevel,
     );
     // each frame strikes from the columns it wrote, after the one before them; a frame without new columns, nothing
     const frameOf = new Array<number>(levels.length).fill(-1);
@@ -349,7 +353,8 @@ test('every valve click of the PW and CW strips is struck, in the frame that wro
       while (start > 0 && levels[start - 1]! > 0) start--;
       if ((r.strikes[frameOf[start]!] ?? 0) > 0) struck++;
     }
-    assert.ok(events >= 5, `${modality}: ${events} clicks`);
+    // At 65 bpm (rrS = 0.923 s), 1.9 s contains 2 beats = 4 physical mitral valve clicks (2 MVO + 2 MVC).
+    assert.ok(events >= 4, `${modality}: ${events} clicks`);
     assert.equal(struck, events, `${modality}: ${struck} of ${events} clicks struck`);
   }
 });
@@ -376,7 +381,10 @@ test('the valve clicks follow the strip across its wrap, and a backlog is heard 
       const level = (head: number): number => {
         const col = head % st.cols;
         const column = st.data!.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS);
-        return computeDopplerAudioFrame(column, input.vMin, input.vMax, input.f0Hz, input.opts).clickLevel;
+        return computeDopplerAudioFrame(column, input.vMin, input.vMax, input.f0Hz, {
+          ...input.opts,
+          clickWeight: st.clickWeights![col],
+        }).clickLevel;
       };
       const to = st.head;
       const lo = Math.max(from, to - st.cols / 4);
@@ -392,7 +400,8 @@ test('the valve clicks follow the strip across its wrap, and a backlog is heard 
     const { cols, head } = core.spectralStrip;
     assert.ok(cols === 480 && head > 1.5 * cols, `${head} columns of ${cols}`);
     assert.equal(backlog, 1);
-    assert.ok(compared >= 55 && struck >= 8, `${compared} frames, ${struck} struck`);
+    // Across 3.5 s at 65 bpm with a 0.6 s backlog drop, 6 physical mitral valve clicks remain in the heard window.
+    assert.ok(compared >= 55 && struck >= 6, `${compared} frames, ${struck} struck`);
   } finally {
     core.dispose();
   }

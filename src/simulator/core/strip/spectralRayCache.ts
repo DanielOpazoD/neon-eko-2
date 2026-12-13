@@ -59,7 +59,13 @@ export class SpectralRayCache {
     flowSample: FlowSample,
     tissueSample: TissueSample,
     stepTiming: SpectralFrameTiming,
-  ): { column: Float32Array; display: Float32Array; origins?: Float32Array; range: readonly [number, number] } {
+  ): {
+    column: Float32Array;
+    display: Float32Array;
+    origins?: Float32Array;
+    range: readonly [number, number];
+    clickWeight: number;
+  } {
     const inp = ctx.input;
     const sc = moment.scene;
     const rayKey = [
@@ -135,7 +141,13 @@ export class SpectralRayCache {
         );
         stepTiming.spectrumPresentMs += performance.now() - tPres;
         stepTiming.columns += 1;
-        return { column: this.colScratch, display: this.dispScratch, origins: cached.origins, range: cached.range };
+        return {
+          column: this.colScratch,
+          display: this.dispScratch,
+          origins: cached.origins,
+          range: cached.range,
+          clickWeight: clickSig.weight,
+        };
       }
     }
 
