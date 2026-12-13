@@ -733,7 +733,8 @@
 .modebar .cine input[type='range'] {
   width: auto;
   flex: 1 1 180px;
-  min-width: 70px;
+  /* 48 px, not 70: at 1280 px a frozen bar with its words, captures, pointer arrows and a save's result fits */
+  min-width: 48px;
 }
 /* while three.js loads, its placeholder holds the navigator's place: the guide and segment headers stayed at the top
    of the rail and jumped down when the torso arrived, and the text sat under the collapse button (decision 196) */
@@ -1372,6 +1373,23 @@ canvas.overlay.pointer {
   font-size: 10px;
   font-weight: 800;
   color: var(--ok, #15803d);
+}
+/* «PSAX» and its level on one line: the level smaller and muted, so the row keeps its one-line height */
+.preset-label {
+  white-space: nowrap;
+}
+.preset-label:has(.preset-level) {
+  letter-spacing: 0;
+}
+.preset-level {
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+.preset-grid button.active .preset-level {
+  color: inherit;
+  opacity: 0.85;
 }
 .preset-grid button.active .preset-done-mark {
   color: currentColor;

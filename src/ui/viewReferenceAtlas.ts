@@ -55,7 +55,7 @@ export const VIEW_REFERENCE_GALLERY: readonly ReferenceEchoItem[] = [
   },
   {
     id: 'psax-pm',
-    shortLabel: 'PSAX',
+    shortLabel: 'PSAX pap.',
     title: 'Paraesternal eje corto (nivel papilares)',
     windowLabel: 'Rotar 90° horario desde PLAX · marca hacia hombro izq.',
     src: '/src/assets/images/echo_ref_psax_1796788040928.jpg',

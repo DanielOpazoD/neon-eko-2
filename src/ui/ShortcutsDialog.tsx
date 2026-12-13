@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useSimStore } from '@/app/store';
-import { SHORTCUTS, TORSO_GESTURES } from '@/app/shortcuts';
+import { TORSO_GESTURES, visibleShortcuts } from '@/app/shortcuts';
+import { modePolicy } from '@/app/modePolicy';
 
 /**
  * The keyboard shortcuts as a sheet over the simulator (decision 185): opened with «?» or from the ⋯ menu, closed with
@@ -10,6 +11,7 @@ import { SHORTCUTS, TORSO_GESTURES } from '@/app/shortcuts';
 export function ShortcutsDialog() {
   const open = useSimStore((s) => s.ui.shortcutsOpen);
   const setUi = useSimStore((s) => s.setUi);
+  const devTools = useSimStore((s) => modePolicy(s.mode).devToolsAllowed && s.ui.devMode);
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (open) closeRef.current?.focus();
@@ -40,7 +42,7 @@ export function ShortcutsDialog() {
             <h4 className="sheet-sub">Teclado</h4>
             <table>
               <tbody>
-                {SHORTCUTS.map((s) => (
+                {visibleShortcuts(devTools).map((s) => (
                   <tr key={s.keys}>
                     <td>{chips(s.keys.split(' '))}</td>
                     <td>{s.action}</td>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useSimStore } from '@/app/store';
-import { SHORTCUTS } from '@/app/shortcuts';
+import { modePolicy } from '@/app/modePolicy';
+import { visibleShortcuts } from '@/app/shortcuts';
 import { GUIDELINE_REFERENCES } from '@/clinical/guidelines/references';
 import { ReferenceEchoLightbox } from './ReferenceEchoLightbox';
 import { VIEW_REFERENCE_GALLERY, type ReferenceEchoId } from './viewReferenceAtlas';
@@ -8,6 +9,8 @@ import { VIEW_REFERENCE_GALLERY, type ReferenceEchoId } from './viewReferenceAtl
 /** Concise 1-page clinical reference atlas + guideline reference list with collapsible keyboard shortcuts. */
 export function ReferencesScreen() {
   const setUi = useSimStore((s) => s.setUi);
+  const devTools = useSimStore((s) => modePolicy(s.mode).devToolsAllowed && s.ui.devMode);
+  const shortcuts = visibleShortcuts(devTools);
   const [lightboxId, setLightboxId] = useState<ReferenceEchoId | null>(null);
 
   return (
@@ -91,12 +94,12 @@ export function ReferencesScreen() {
       <details className="cr-eval-details">
         <summary className="cr-eval-summary">
           <span>Atajos de teclado</span>
-          <span className="cr-eval-badge">{SHORTCUTS.length}</span>
+          <span className="cr-eval-badge">{shortcuts.length}</span>
         </summary>
         <section style={{ marginTop: 8 }}>
           <table>
             <tbody>
-              {SHORTCUTS.map((s) => (
+              {shortcuts.map((s) => (
                 <tr key={s.keys}>
                   <td className="nowrap">
                     <code>{s.keys}</code>

@@ -207,6 +207,17 @@ export function IconCamera({ size }: { size?: number }) {
   );
 }
 
+/** Two stacked frames: the study's saved images. */
+export function IconGallery({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <rect x="7" y="3.5" width="14" height="12" rx="1.8" />
+      <path d="M17 19.5H5a2 2 0 0 1-2-2V8" />
+      <path d="m9.5 13 3-3 2 2 2.5-2.5 2 2" />
+    </I>
+  );
+}
+
 /** Printer: print or export clean clinical PDF report. */
 export function IconPrinter({ size }: { size?: number }) {
   return (

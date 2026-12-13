@@ -40,7 +40,8 @@ const PERSISTED = {
   segmentsOpen: isBool,
   segmentModel: isSegmentModel,
   reviewFreezeOnMark: isBool,
-  railMini: isBool,
+  // the rail's collapsed state only once the user has chosen it; absent, it follows the width at load (uiSlice)
+  railChoice: isBool,
   minimal: isBool,
   roomMode: isBool,
   consoleTab: isConsoleTab,
@@ -61,12 +62,23 @@ export function parsePrefs(raw: unknown): Partial<PersistedPrefs> {
     const value = src[key];
     if (PERSISTED[key](value)) out[key] = value;
   }
+  // before the choice was its own key, `railMini` saved the rail on every preference write. Its default was open, so
+  // a saved `true` was always the user collapsing it; a saved `false` may be the default, and is left automatic
+  if (out.railChoice === undefined && src.railMini === true) out.railChoice = true;
   return out as Partial<PersistedPrefs>;
 }
 
 /** The persisted subset of the full preferences, ready to serialise. */
-export function pickPrefs(ui: PersistedPrefs): PersistedPrefs {
+export function pickPrefs(ui: { [K in PersistedPrefKey]?: PersistedPrefs[K] }): Partial<PersistedPrefs> {
   const out: Record<string, unknown> = {};
   for (const key of PERSISTED_PREF_KEYS) out[key] = ui[key];
-  return out as PersistedPrefs;
+  return out as Partial<PersistedPrefs>;
+}
+
+/**
+ * Whether the rail starts collapsed: the user's own choice when there is one, otherwise collapsed only between 1001
+ * and 1040 px, where the image sits beside the console only with the rail folded (a full rail leaves it 512 px wide).
+ */
+export function initialRailMini(persisted: { railChoice?: boolean }, narrowSideBySide: boolean): boolean {
+  return persisted.railChoice ?? narrowSideBySide;
 }
