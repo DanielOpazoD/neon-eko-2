@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
-import { activeChamberPhasePair, activeFrozenPhaseGroup } from './ChamberPhaseBar';
+import { getMeasurementSpec } from '@/simulator/measurements/protocol';
+import { activeChamberPhasePair, activeFrozenPhaseGroup, phaseButtonCue } from './ChamberPhaseBar';
 
 const ACQ = {
   caseId: 'normal-excellent-window',
@@ -190,5 +191,45 @@ describe('activeFrozenPhaseGroup', () => {
     assert.equal(group.stops[1]!.frameId, 110);
     assert.match(group.kpiLabel, /Colapso 60%/);
     assert.match(group.kpiLabel, /PAD 3 mmHg/);
+  });
+});
+
+describe('phaseButtonCue', () => {
+  const marks = {
+    ejectionStart: 0.12,
+    ejectionEnd: 0.42,
+    endSystole: 0.44,
+    mitralOpen: 0.5,
+    eEnd: 0.65,
+    aStart: 0.85,
+    aEnd: 0.95,
+    hasAWave: true,
+  };
+  const spec = (id: string) => getMeasurementSpec(id)!;
+  const frame = (phase: number, modality = '2d') => ({ phase, modality, marks });
+
+  it('points at TD while DTDVI is armed on a systolic frame, and at TS for DTSVI in diastole', () => {
+    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0.5), true), 'ed');
+    assert.equal(phaseButtonCue(spec('ivsd'), frame(0.3, 'color'), true), 'ed');
+    assert.equal(phaseButtonCue(spec('lv-esd'), frame(0.9), true), 'es');
+  });
+
+  it('clears once the frame is inside the window, across the wrap of the cycle', () => {
+    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0), true), null);
+    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0.98), true), null);
+    assert.equal(phaseButtonCue(spec('lv-esd'), frame(0.44), true), null);
+  });
+
+  it('stays off in the exam, on M-mode, without phase marks and for specs with no TD/TS phase', () => {
+    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0.5), false), null);
+    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0.5, 'm-mode'), true), null);
+    assert.equal(phaseButtonCue(spec('lv-edd'), { phase: 0.5, modality: '2d', marks: null }, true), null);
+    assert.equal(phaseButtonCue(spec('lvot-diameter'), frame(0.9), true), null);
+    assert.equal(phaseButtonCue(undefined, frame(0.5), true), null);
+  });
+
+  it('leaves out the atrial traces, graded before the valve opens rather than where TS jumps', () => {
+    assert.equal(phaseButtonCue(spec('la-volume'), frame(0.9), true), null);
+    assert.equal(phaseButtonCue(spec('ra-area'), frame(0.9), true), null);
   });
 });

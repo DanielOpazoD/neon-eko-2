@@ -4,7 +4,7 @@ import { isClassModeOn, nextClassModeUi, reviewableCineFirst, useHudStore, useSi
 import { useShallow } from 'zustand/shallow';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { captureCurrentStudyStill } from '@/app/studyCapture';
-import { activeChamberPhasePair } from './ChamberPhaseBar';
+import { activeChamberPhasePair, phaseButtonCue } from './ChamberPhaseBar';
 import {
   IconArrowPointer,
   IconCamera,
@@ -15,6 +15,7 @@ import {
   IconPresentation,
   IconTorso,
 } from './icons';
+import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import { MODALITY_LIST } from '@/simulator/renderer/modality';
 
 const PRIMARY_MODES = MODALITY_LIST.filter((m) => m.id !== 'cmm');
@@ -211,6 +212,9 @@ function CineControls() {
       cineSpeed: st.cineSpeed,
       mode: st.mode,
       measurements: st.measurements,
+      activeMeasurementId: st.activeMeasurementId,
+      modality: st.modality,
+      phaseMarks: st.phaseMarks,
       jumpCinePhase: st.jumpCinePhase,
       setCineOffset: st.setCineOffset,
       setCineSpeed: st.setCineSpeed,
@@ -220,7 +224,18 @@ function CineControls() {
   if (!hud || hud.cineLength < 1) return null;
   const cineLength = hud.cineLength;
   const spanS = hud.cineWindow.endS - hud.cineWindow.startS;
-  const pair = activeChamberPhasePair(s.measurements, hud, modePolicy(s.mode).showViewFeedback);
+  const showView = modePolicy(s.mode).showViewFeedback;
+  const pair = activeChamberPhasePair(s.measurements, hud, showView);
+  // the armed measurement's phase, while the frame is outside it: an outline on the button that jumps there
+  const cue = phaseButtonCue(
+    s.activeMeasurementId ? getMeasurementSpec(s.activeMeasurementId) : undefined,
+    {
+      phase: hud.phase,
+      modality: hud.acquisition?.modality ?? s.modality,
+      marks: hud.acquisition?.phaseMarks ?? s.phaseMarks,
+    },
+    showView,
+  );
   // over a frozen strip, only the frames the strip shows (`SimOutput.cineFirst`)
   const first = reviewableCineFirst(hud);
   const offset = Math.max(first, Math.min(0, s.cineOffset));
@@ -231,7 +246,7 @@ function CineControls() {
       <CinePlay length={cineLength} spanS={spanS} speed={s.cineSpeed} />
       <button
         type="button"
-        className={`cine-chip cine-phase${pair?.activePhase === 'ed' ? ' active' : ''}`}
+        className={`cine-chip cine-phase${pair?.activePhase === 'ed' ? ' active' : ''}${cue === 'ed' ? ' cue' : ''}`}
         aria-label="Ir a telediástole"
         aria-pressed={pair ? pair.activePhase === 'ed' : undefined}
         data-tip={
@@ -248,7 +263,7 @@ function CineControls() {
       </button>
       <button
         type="button"
-        className={`cine-chip cine-phase${pair?.activePhase === 'es' ? ' active' : ''}`}
+        className={`cine-chip cine-phase${pair?.activePhase === 'es' ? ' active' : ''}${cue === 'es' ? ' cue' : ''}`}
         aria-label="Ir a telesístole"
         aria-pressed={pair ? pair.activePhase === 'es' : undefined}
         data-tip={
