@@ -41,7 +41,8 @@ function openNextTask(next: Task) {
  * under «Detalles», the causal explanations under «Por qué».
  */
 export function GuidancePanel() {
-  const v = useHudStore((h) => h.hud?.view ?? null);
+  // the tutor's analysis: at a still probe it changes once per beat, not with the phase
+  const v = useHudStore((h) => h.hud?.tutorView ?? h.hud?.view ?? null);
   const frozenSettings = useHudStore((h) =>
     h.hud?.frozen ? (h.hud.acquisition?.settings ?? null) : null,
   );

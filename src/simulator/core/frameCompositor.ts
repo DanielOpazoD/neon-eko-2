@@ -56,6 +56,8 @@ export interface CompositeContext {
   strips: StripEngine;
   stripCtx: () => StripCtx;
   lastAnalysis: ViewAnalysis | null;
+  /** The analysis the tutor shows live (`SimOutput.tutorView`). */
+  tutorAnalysis: ViewAnalysis | null;
   clockCurrent: { phase: number; beatIndex: number; rrS: number };
   timeS: number;
   frameId: number;
@@ -278,6 +280,7 @@ export class FrameCompositor {
     }
 
     const view = cf ? cf.analysis : ctx.lastAnalysis;
+    const tutorView = cf ? cf.analysis : ctx.tutorAnalysis;
     const c = ctx.clockCurrent;
     const structure = cf ? cf.structure : ctx.frame ? ctx.frame.structure : new Uint8Array(0);
     const segment = cf ? cf.segment : ctx.frame ? ctx.frame.segment : new Uint8Array(0);
@@ -324,6 +327,7 @@ export class FrameCompositor {
       ecg: ecgTail,
       ecgHead: ctx.timeS,
       view,
+      tutorView,
       spectrumColumn: frozen && cf ? cf.spectrumColumn : ctx.strips.spectrumColumn,
       spectralRange:
         frozen && cf

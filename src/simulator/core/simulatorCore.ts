@@ -62,7 +62,7 @@ import {
 import { analyzeView, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { constrainAcquisition } from './acquisitionInput';
-import { artifactOverridesKey, patientKey, probeKey } from './acquisitionKeys';
+import { acquisitionSettingsKey, artifactOverridesKey, patientKey, probeKey } from './acquisitionKeys';
 import { buildChainedBeatTables, computePhaseMarks } from './beatChaining';
 import { BeatHistory } from './beatHistory';
 import { CineBuffer, type CineFrame, type FrameFormation } from './cineBuffer';
@@ -169,6 +169,17 @@ export class SimulatorCore {
   private lastPersistence = 0;
   private lastAnalysis: ViewAnalysis | null = null;
   private analysisCounter = 0;
+  /**
+   * The analysis the tutor shows (score ring, hints, «Por qué»). While the acquisition changes it is the newest; at a
+   * still one it changes once per beat, to the median-score analysis of the beat just ended: analysed at whatever phase
+   * the 5-frame schedule lands on, the HOCM A4C preset swung 79-96 and its hints changed 7 times in 14 analyses. Scoring
+   * keeps reading every analysis (`lastAnalysis`).
+   */
+  private tutorAnalysis: ViewAnalysis | null = null;
+  private beatAnalyses: ViewAnalysis[] = [];
+  private analysisKey = '';
+  private analysisBeat = -1;
+  private analysisFresh = true;
   /** The learner's session the frames are acquired in (`SimInput.sessionEpoch`). */
   private sessionEpoch = 0;
   private ecgRing = new EcgRing();
@@ -393,6 +404,9 @@ export class SimulatorCore {
       // began), and its cine and strips were there to scroll back to and measure
       this.sessionEpoch = sessionEpoch;
       this.lastAnalysis = null;
+      this.tutorAnalysis = null;
+      this.beatAnalyses = [];
+      this.analysisKey = '';
       this.analysisCounter = 0;
       this.cine.clear();
       // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
@@ -827,6 +841,21 @@ export class SimulatorCore {
     } else {
       this.dopplerOnGpu = false;
     }
+    const key = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${acquisitionSettingsKey(inp.settings)}#${inp.modality}#${inp.hintViewId ?? ''}`;
+    const beat = this.clock.current.beatIndex;
+    if (key !== this.analysisKey) {
+      this.analysisKey = key;
+      this.beatAnalyses = [];
+      this.analysisBeat = beat;
+      this.analysisFresh = true;
+    } else if (beat !== this.analysisBeat) {
+      if (this.beatAnalyses.length) {
+        const byScore = [...this.beatAnalyses].sort((a, b) => a.score - b.score);
+        this.tutorAnalysis = byScore[byScore.length >> 1]!;
+      }
+      this.beatAnalyses = [];
+      this.analysisBeat = beat;
+    }
     this.analysisCounter++;
     if (this.analysisCounter % 5 === 1) {
       const ta = performance.now();
@@ -860,6 +889,11 @@ export class SimulatorCore {
         probe: { ...inp.probe },
       };
       this.timing.analysisMs = performance.now() - ta;
+      this.beatAnalyses.push(this.lastAnalysis);
+      if (this.analysisFresh || !this.tutorAnalysis) {
+        this.tutorAnalysis = this.lastAnalysis;
+        this.analysisFresh = false;
+      }
     }
     const tCine = performance.now();
     this.cine.capture({
@@ -1113,6 +1147,7 @@ export class SimulatorCore {
       strips: this.strips,
       stripCtx: () => this.stripCtx(),
       lastAnalysis: this.lastAnalysis,
+      tutorAnalysis: this.tutorAnalysis,
       clockCurrent: this.clock.current,
       timeS: this.timeS,
       frameId: this.frameId,
@@ -1139,6 +1174,10 @@ export class SimulatorCore {
   }
   get lastView(): ViewAnalysis | null {
     return this.lastAnalysis;
+  }
+  /** The analysis the tutor shows (`tutorAnalysis`). */
+  get tutorView(): ViewAnalysis | null {
+    return this.tutorAnalysis;
   }
   get lastBeam(): BeamFrame | null {
     return this.lastOutputBeam;
