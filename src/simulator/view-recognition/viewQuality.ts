@@ -267,6 +267,12 @@ export interface ViewAnalysis {
    * Absent when the shadow has an obstacle, and on analyses from saved reports.
    */
   diffuseShadow?: boolean;
+  /**
+   * The missing landmarks the tutor names (the first three), when a sector narrowed below the default leaves every one of
+   * them out of the fan only: in the plane, within the depth, beside the narrow sector and inside the default 80°
+   * (`sectorCutLandmarks`). The hint and the cause then name the sector. Absent otherwise and on saved reports.
+   */
+  sectorLimitedLandmarks?: string[];
 }
 
 /**
@@ -830,6 +836,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     };
   }
   const a = best.analysis;
+  const sectorCut = (missing?: string[]): string[] | null =>
+    sectorCutLandmarks(missing?.slice(0, 3) ?? [], lmTests, lmTorso, frame.spec, settings.sectorDeg);
+  const sectorLimited = sectorCut(a.missingLandmarks);
   // the contact first, in place of the shadow and the dark myocardium it causes (an overgain is still the gain's)
   if (poorContact) hints.push('Poco contacto: apoya la sonda con más presión (W).');
   // the view the hints lead to: the target when it is another view of this window, none when it is in another window
@@ -874,7 +883,11 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     const names = g
       .missingLandmarks!.slice(0, 3)
       .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
-    hints.push(`Faltan referencias: ${names.join(', ')}.`);
+    hints.push(
+      sectorCut(g.missingLandmarks)
+        ? `Sector estrecho: amplíalo para incluir ${names.join(', ')}.`
+        : `Faltan referencias: ${names.join(', ')}.`,
+    );
   }
   if (apexForeshortened(window, a.foreshorteningDeg ?? 0)) hints.push(`El ápex está acortado. ${FORESHORTENING_REMEDY}`);
   if (settings.depthCm > view.recommendedDepthRangeCm[1])
@@ -918,7 +931,33 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     overgain,
     darkMyocardium,
     ...imageRecord,
+    ...(sectorLimited ? { sectorLimitedLandmarks: sectorLimited } : {}),
   };
+}
+
+/**
+ * `ids` when the learner narrowed the sector below the default and that alone left every one of them out: each lies in
+ * the plane (within its reach), inside the depth, beside the narrow fan and inside the default one, so widening back to
+ * 80° at the same pose brings it in. A landmark beyond ±40° is the pose's to fix (a rock of 15° put the TV at 42-47°),
+ * and so is one off the plane: then null, and the tutor keeps «Faltan referencias». At the default sector, never.
+ */
+function sectorCutLandmarks(
+  ids: string[],
+  tests: Map<string, { planeDistCm: number; thetaRad: number; rCm: number }>,
+  landmarks: Map<string, { radius: number }>,
+  spec: PolarFrame['spec'],
+  sectorDeg: number,
+): string[] | null {
+  if (!(sectorDeg < DEFAULT_ACQUISITION.sectorDeg) || !ids.length) return null;
+  const defaultHalfRad = (DEFAULT_ACQUISITION.sectorDeg * Math.PI) / 360 - 0.02;
+  const cut = ids.every((id) => {
+    const t = tests.get(id);
+    const l = landmarks.get(id);
+    const th = Math.abs(t?.thetaRad ?? Infinity);
+    return !!t && !!l && t.planeDistCm < landmarkReachCm(l.radius) && t.rCm < spec.depthCm - 0.3 &&
+      th >= spec.sectorRad / 2 - 0.02 && th < defaultHalfRad;
+  });
+  return cut ? ids : null;
 }
 
 /**

@@ -686,6 +686,56 @@ describe('Missing-landmarks hint', () => {
   });
 });
 
+describe('Narrowed-sector hint', () => {
+  it('names the sector when a narrowed sector alone left the landmarks out, and keeps «Faltan referencias» otherwise', () => {
+    // narrowed to 30° at the normal A4C preset the fan loses the TV (27° off the centre line), the RA and the RV: the hint
+    // said «Faltan referencias» and the cause «Ajusta la profundidad y el ángulo», while the probe was right
+    const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+      assert.ok(res?.kind === 'canonicalControl');
+      const run = (rockDeg: number, sectorDeg: number) => {
+        const probe = rockDeg ? manipulateProbe(res.control, { ...res.control, rockDeg: res.control.rockDeg + rockDeg }) : res.control;
+        const settings = { ...input.settings, sectorDeg };
+        core.setInput({ ...input, probe, settings });
+        const seen: { sector?: string; missing: boolean; remedy?: string }[] = [];
+        let last = core.lastView;
+        for (let i = 0; i < 36; i++) {
+          core.step(0.033);
+          const a = core.lastView!;
+          if (a === last || i < 8) {
+            last = a;
+            continue;
+          }
+          last = a;
+          seen.push({
+            sector: a.hints.find((h) => h.startsWith('Sector estrecho')),
+            missing: a.hints.some((h) => h.startsWith('Faltan referencias')),
+            remedy: explainAnalysis(a, settings).find((c) => c.code === 'missing-landmarks')?.remedy,
+          });
+        }
+        return seen;
+      };
+      const narrow = run(0, 30);
+      assert.ok(narrow.length >= 4);
+      for (const s of narrow) {
+        assert.match(s.sector ?? '', /^Sector estrecho: amplíalo para incluir Válvula tricúspide/, JSON.stringify(s));
+        assert.ok(!s.missing && /^Amplía el sector/.test(s.remedy ?? ''), JSON.stringify(s));
+      }
+      // never at the default sector
+      for (const rock of [0, 15, 20]) assert.ok(!run(rock, 80).some((s) => s.sector), `rock ${rock}`);
+      // rocked 15° the TV lies beyond the default fan: rocking back is the remedy, not the sector
+      const rocked = run(15, 30);
+      assert.ok(rocked.some((s) => s.missing) && !rocked.some((s) => s.sector), JSON.stringify(rocked));
+      assert.ok(rocked.every((s) => !/^Amplía el sector/.test(s.remedy ?? '')), JSON.stringify(rocked));
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
 describe('Target-aware pose hints (guided mode)', () => {
   const isMove = (h: string) => /^(Rota|Abanica|Rockea|Desliza)/.test(h);
   it('leads toward the target view while the image still reads as the start view, and stays silent from another window', () => {
