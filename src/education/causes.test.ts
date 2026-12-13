@@ -570,3 +570,138 @@ describe('Poor probe contact: named in place of the shadow and the dark myocardi
     }
   });
 });
+
+describe('Diffuse loss between the ribs and the console setting behind the greys: one remedy', () => {
+  const PENETRATION = 'Usa Penetración (frecuencia más baja).';
+  const held: PatientState = { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 };
+  const dimmed = (over: Partial<ViewAnalysis> = {}): ViewAnalysis => ({
+    ...gainFailing({ overgain: false, darkMyocardium: true }),
+    shadowFraction: 0.3,
+    ...over,
+  });
+
+  it('a shadow with no obstacle in front names the depth and the myocardium, and «Penetración» alone', () => {
+    for (const window of ['parasternal', 'apical'] as const) {
+      for (const frequencyMHz of [2.5, 3.5]) {
+        const causes = explainAnalysis(dimmed({ window, diffuseShadow: true }), settings({ frequencyMHz }), '2d', held);
+        assert.deepEqual(causes.map((c) => c.code), ['shadowing'], `${window} ${frequencyMHz}`);
+        assert.equal(causes[0]!.cause, 'La profundidad y el miocardio atenúan el haz (30 % en sombra).');
+        assert.equal(causes[0]!.remedy, PENETRATION);
+        const text = causes.flatMap((c) => [c.cause, c.effect, c.remedy]).join(' ');
+        assert.doesNotMatch(text, /costilla|pulmón|intercostal|ganancia/);
+      }
+    }
+    // already at the penetration frequency: nothing left to advise on the shadow, and the gain keeps its own cause
+    const pen = explainAnalysis(dimmed({ diffuseShadow: true }), settings({ frequencyMHz: 1.75 }), '2d', held);
+    assert.deepEqual(pen, [UNDER_GAIN]);
+    // a bright cavity is still the gain's
+    const bright = explainAnalysis(dimmed({ diffuseShadow: true, overgain: true, darkMyocardium: false }), settings(), '2d', held);
+    assert.deepEqual(bright.map((c) => c.code), ['shadowing', 'over-gain']);
+    // supine, breathing in, or with no patient known: the posture and the lung come first, as before
+    for (const patient of [
+      { ...held, position: 'supine' as const },
+      { ...held, respiration: 'inspiration' as const },
+      undefined,
+    ]) {
+      const causes = explainAnalysis(dimmed({ diffuseShadow: true }), settings(), '2d', patient);
+      assert.deepEqual(causes.map((c) => c.code), ['shadowing', 'under-gain']);
+      assert.match(causes[0]!.cause, /costilla/);
+    }
+  });
+
+  it('a shadow with an obstacle, or from a saved report, keeps the rib wording', () => {
+    for (const v of [dimmed(), dimmed({ diffuseShadow: false })]) {
+      const causes = explainAnalysis(v, settings(), '2d', held);
+      assert.deepEqual(causes.map((c) => c.code), ['shadowing', 'under-gain']);
+      assert.equal(causes[0]!.cause, 'Una costilla, el pulmón o una calcificación bloquea parte del sector (30 % en sombra).');
+    }
+    // below the xiphoid the diffuse flag changes nothing
+    const sub = explainAnalysis(dimmed({ window: 'subcostal', diffuseShadow: true }), settings(), '2d', held);
+    assert.match(sub[0]!.cause, /^Aquí no hay costillas/);
+  });
+
+  it('THI off names the harmonics; a frequency above the default names «Penetración»; the defaults read as before', () => {
+    const over = gainFailing({ overgain: true, darkMyocardium: false });
+    const dark = gainFailing({ overgain: false, darkMyocardium: true });
+    const fundamental = settings({ harmonics: false });
+    const [thi] = explainAnalysis(over, fundamental);
+    assert.equal(thi!.code, 'over-gain');
+    assert.equal(thi!.remedy, 'Activa THI.');
+    assert.match(thi!.cause, /THI apagado/);
+    assert.equal(
+      gainHint(true, false, null, '2d', fundamental),
+      'Sin armónicos, el clutter aclara la cavidad: activa THI.',
+    );
+    for (const frequencyMHz of [3.5, 5]) {
+      const s = settings({ frequencyMHz });
+      const [att] = explainAnalysis(dark, s);
+      assert.equal(att!.code, 'under-gain');
+      assert.equal(att!.remedy, PENETRATION);
+      assert.match(att!.cause, new RegExp(`^A ${String(frequencyMHz).replace('.', ',')} MHz el haz se atenúa más`));
+      assert.equal(
+        gainHint(false, true, null, '2d', s),
+        `Miocardio oscuro: a ${String(frequencyMHz).replace('.', ',')} MHz el haz se atenúa más. Usa Penetración (frecuencia más baja).`,
+      );
+    }
+    // the default console: today's texts, word for word
+    assert.deepEqual(explainAnalysis(over, settings()), [OVER_GAIN]);
+    assert.deepEqual(explainAnalysis(dark, settings()), [UNDER_GAIN]);
+    assert.equal(
+      gainHint(true, false, null, '2d', settings()),
+      'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.',
+    );
+    assert.equal(gainHint(false, true, null, '2d', settings()), 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.');
+    // a lowered transmit power keeps its precedence over both
+    const low = settings({ powerDb: -10, frequencyMHz: 3.5, harmonics: false });
+    assert.match(gainHint(false, true, echoWeakeningPowerDb(low), '2d', low), /^Potencia reducida/);
+    assert.equal(explainAnalysis(analysed(low, false, true), low)[0]!.code, 'reduced-power');
+  });
+
+  it('in the simulator: HOCM A4C and a raised frequency read as diffuse loss, the sternum and costal cartilage as a rib', () => {
+    const at = (caseId: string, viewId: string, frequencyMHz: number, dv = 0, du = 0) => {
+      const input = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+      const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
+      const s = { ...input.settings, depthCm: Math.round((lo + hi) / 2), frequencyMHz };
+      const core = new SimulatorCore(loadCaseById(caseId), { ...input, settings: s });
+      try {
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.ok(res?.kind === 'canonicalControl');
+        core.setInput({ ...input, settings: s, probe: { ...res.control, v: res.control.v + dv, u: res.control.u + du } });
+        for (let i = 0; i < 10; i++) core.step(0.033);
+        const v = core.lastView!;
+        const causes = explainAnalysis(v, s, '2d', input.patient);
+        return { v, causes, shadow: causes.find((c) => c.code === 'shadowing'), codes: causes.map((c) => c.code) };
+      } finally {
+        core.dispose();
+      }
+    };
+    // hypertrophied walls at the defaults: 2 % of the shadow lies behind an obstacle (high tier); gone at 1.75 MHz
+    const hocm = at('hocm-sam', 'a4c', 2.5);
+    assert.equal(hocm.v.diffuseShadow, true);
+    assert.match(hocm.shadow?.cause ?? '', /^La profundidad y el miocardio atenúan el haz/);
+    assert.equal(hocm.shadow?.remedy, PENETRATION);
+    assert.ok(!hocm.v.hints.some((h) => /costilla|pulmón/.test(h)), hocm.v.hints.join(' / '));
+    assert.equal(at('hocm-sam', 'a4c', 1.75).shadow, undefined);
+    // the normal A4C at 3.5 MHz: one remedy, «Penetración», in the panel and in the hints
+    const high = at('normal-excellent-window', 'a4c', 3.5);
+    assert.equal(high.v.diffuseShadow, true);
+    assert.equal(high.shadow?.remedy, PENETRATION);
+    assert.ok(!high.codes.includes('under-gain'), high.codes.join());
+    assert.ok(high.v.hints.includes('Miocardio oscuro: a 3,5 MHz el haz se atenúa más. Usa Penetración (frecuencia más baja).'), high.v.hints.join(' / '));
+    const said = [...high.v.hints, ...high.causes.map((c) => c.remedy)].join(' ');
+    assert.doesNotMatch(said, /[Ss]ube la ganancia|no subas la ganancia/);
+    // the probe on the sternum, and costal cartilage in the path at 3.5 MHz: the rib wording, unchanged
+    for (const [dv, du, f] of [[0, -2.8, 2.5], [-1.3, 0, 3.5]] as const) {
+      const rib = at('normal-excellent-window', 'plax', f, dv, du);
+      assert.equal(rib.v.diffuseShadow, undefined);
+      assert.equal(rib.shadow?.cause.startsWith('Una costilla, el pulmón o una calcificación bloquea parte del sector'), true);
+      assert.ok(
+        rib.v.hints.includes(
+          'Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal.',
+        ),
+        rib.v.hints.join(' / '),
+      );
+    }
+  });
+});

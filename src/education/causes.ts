@@ -1,6 +1,6 @@
 // types only: the analysis module needs the anatomy engine, which the UI keeps out of its entry chunk (audit B7)
 import type { ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
-import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/types';
+import { DEFAULT_ACQUISITION, type AcquisitionSettings, type ImagingModality } from '@/simulator/renderer/types';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 // the modality table is a leaf (types only behind it) that the console UI already loads
 import { isSpectralModality } from '@/simulator/renderer/modality';
@@ -60,6 +60,8 @@ export function explainAnalysis(
         'Ajusta la profundidad y el ángulo hasta incluir las referencias; comprueba que no queden bajo una sombra.',
     });
   }
+  // a diffuse loss between the ribs ends on «Penetración», which answers the dark myocardium as well: one remedy
+  let penetrationCause = false;
   // a light probe dims every line: the shadow and the dark myocardium are the contact's (`ViewAnalysis.poorContact`)
   if (v.poorContact) {
     out.push({
@@ -69,8 +71,10 @@ export function explainAnalysis(
       remedy: 'Apoya la sonda con más presión (W) antes de tocar la ganancia.',
     });
   } else if (v.shadowFraction > 0.2) {
-    const cause = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ, patient);
+    const diffuse = v.diffuseShadow === true && (v.window === 'parasternal' || v.window === 'apical');
+    const cause = shadowCause(v.window, v.shadowFraction, settings.frequencyMHz <= PENETRATION_MHZ, patient, diffuse);
     if (cause) out.push(cause);
+    penetrationCause = diffuse && cause?.remedy === PENETRATION_REMEDY;
   }
   if (c.gain < 0.7) {
     // what the image shows, as the hint reads it: with the power lowered a positive gain can still leave it dark.
@@ -82,18 +86,29 @@ export function explainAnalysis(
     if (dark && v.reducedPowerDb !== undefined) {
       const spectral = modality !== undefined && isSpectralModality(modality);
       out.push(reducedPowerCause(v.reducedPowerDb, over, settings.harmonics, spectral));
-    } else if (!(v.poorContact && !over)) {
+    } else if (!(v.poorContact && !over) && !(penetrationCause && !over)) {
+      // the console setting behind the greys, as viewQuality's `gainHint` names it: THI off, a frequency above the default
+      const clutter = over && !settings.harmonics;
+      const attenuated = !over && settings.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz;
       out.push({
         code: over ? 'over-gain' : 'under-gain',
-        cause: over
-          ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
-          : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
+        cause: clutter
+          ? 'Sin armónicos (THI apagado), el clutter y el eco de la sangre aclaran la cavidad.'
+          : over
+            ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
+            : attenuated
+              ? `A ${frequencyText(settings.frequencyMHz)} el haz se atenúa más: los ecos del miocardio quedan bajo el umbral de la escala.`
+              : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
         effect: over
           ? 'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.'
           : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
-        remedy: over
-          ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
-          : 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
+        remedy: clutter
+          ? 'Activa THI.'
+          : over
+            ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
+            : attenuated
+              ? PENETRATION_REMEDY
+              : 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
       });
     }
   }
@@ -117,6 +132,12 @@ export function explainAnalysis(
 
 /** The «Penetración» preset's transmit frequency: at or below it the advice to lower the frequency is spent. */
 const PENETRATION_MHZ = 1.75;
+const PENETRATION_REMEDY = 'Usa Penetración (frecuencia más baja).';
+
+/** viewQuality's `frequencyText`, copied because this module may import only its types (see above). */
+function frequencyText(mhz: number): string {
+  return `${String(Math.round(mhz * 100) / 100).replace('.', ',')} MHz`;
+}
 
 /**
  * The shadow, as its window makes it. Between the ribs it is a rib, the lung or calcium, dodged from the next space or
@@ -127,12 +148,16 @@ const PENETRATION_MHZ = 1.75;
  * Between the ribs the remedy follows the patient, as viewQuality's shadow hint does: a supine patient is turned to
  * DLI (the 6 parasternal/apical presets of the 10 cases, held: 27 → 93, where expiration gave 26), and expiration is
  * asked for only while the patient breathes in. Without the patient both moves are named, as they were.
+ * A `diffuse` shadow between the ribs (`ViewAnalysis.diffuseShadow`) has no obstacle in its path: the depth and the
+ * myocardium absorb the beam, as subcostally (HOCM A4C at the defaults: 27 % in shadow, 14 % at 1.75 MHz THI). Only in
+ * DLI and expiration: supine or breathing in, the posture and the lung come first, as in viewQuality's shadow hint.
  */
 function shadowCause(
   window: ViewAnalysis['window'],
   fraction: number,
   penetrating: boolean,
   patient?: PatientState,
+  diffuse = false,
 ): CausalExplanation | null {
   const share = `${(fraction * 100).toFixed(0)} % en sombra`;
   const faint =
@@ -145,7 +170,7 @@ function shadowCause(
           code: 'shadowing',
           cause: `Aquí no hay costillas: la profundidad atenúa el haz (${share}).`,
           effect: faint,
-          remedy: 'Usa Penetración (frecuencia más baja).',
+          remedy: PENETRATION_REMEDY,
         };
   if (window === 'suprasternal')
     return {
@@ -164,6 +189,15 @@ function shadowCause(
       remedy: 'Gira al paciente a DLI o muévete al espacio intercostal vecino; no subas la ganancia.',
     };
   const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
+  if (diffuse && !breathing)
+    return penetrating
+      ? null
+      : {
+          code: 'shadowing',
+          cause: `La profundidad y el miocardio atenúan el haz (${share}).`,
+          effect: faint,
+          remedy: PENETRATION_REMEDY,
+        };
   return {
     code: 'shadowing',
     cause: `Una costilla, el pulmón o una calcificación bloquea parte del sector (${share}).`,
