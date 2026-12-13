@@ -1001,10 +1001,12 @@ describe('measurements offered on a frozen image and their sequence', () => {
 });
 
 describe('showsMeasureAtSample', () => {
-  const at = (structure: number, extra: { peakFlowStructure?: number; samSite?: 'accelerating' } = {}) => ({
+  const at = (structure: number, extra: { peakFlowStructure?: number; ejection?: number; samSite?: 'accelerating' } = {}) => ({
     structure,
     ...(extra.peakFlowStructure !== undefined ? { peakFlowStructure: extra.peakFlowStructure } : {}),
-    ...(extra.samSite ? { pwEjection: { structure, flowAngleDeg: 10, samSite: extra.samSite } } : {}),
+    ...(extra.ejection !== undefined
+      ? { pwEjection: { structure: extra.ejection, flowAngleDeg: 10, ...(extra.samSite ? { samSite: extra.samSite } : {}) } }
+      : {}),
   });
   it('hides the LVOT VTI button on a mitral or other non-outflow gate in the non-LVOT views', () => {
     for (const view of ['a4c', 'a2c', 'rv-focused', 'psax-av', 'subcostal-ivc', 'plax']) {
@@ -1013,6 +1015,9 @@ describe('showsMeasureAtSample', () => {
     }
     assert.equal(showsMeasureAtSample('pw', null, 'a4c'), false);
     assert.equal(showsMeasureAtSample('pw', null, null), false);
+    // the PSAX-AV default gate sits in the aortic root (17): the LVOT VTI fails there too
+    assert.equal(showsMeasureAtSample('pw', at(Structure.AorticRoot, { peakFlowStructure: Structure.AorticRoot }), 'psax-av'), false);
+    assert.equal(showsMeasureAtSample('pw', at(Structure.AorticValve), 'psax-av'), false);
   });
   it('shows it in A5C and A3C at any gate, and with the gate in the outflow in any recognised view', () => {
     assert.equal(showsMeasureAtSample('pw', at(Structure.LvCavity), 'a5c'), true);
@@ -1021,9 +1026,10 @@ describe('showsMeasureAtSample', () => {
     // a poor A5C the recogniser calls A4C, or an image with no view: the LVOT gate keeps the learner's own sample
     assert.equal(showsMeasureAtSample('pw', at(Structure.Lvot), 'a4c'), true);
     assert.equal(showsMeasureAtSample('pw', at(Structure.Lvot), null), true);
-    assert.equal(showsMeasureAtSample('pw', at(Structure.AorticRoot), 'a4c'), true);
-    // the sample at the valve keeps the subaortic acceleration coaching
-    assert.equal(showsMeasureAtSample('pw', at(Structure.AorticValve, { samSite: 'accelerating' }), 'a4c'), true);
+    // the subaortic acceleration coaching (set only on an LVOT ejection), and a resumed LVOT sample whose gate reads
+    // the LV cavity at this instant (measured in the app: structure 1, ejection 18)
+    assert.equal(showsMeasureAtSample('pw', at(Structure.Lvot, { ejection: Structure.Lvot, samSite: 'accelerating' }), 'a4c'), true);
+    assert.equal(showsMeasureAtSample('pw', at(Structure.LvCavity, { ejection: Structure.Lvot }), 'a4c'), true);
     // an annulus bobbing out of the tract at this instant: the peak-flow structure is still the LVOT
     assert.equal(showsMeasureAtSample('pw', at(Structure.LvCavity, { peakFlowStructure: Structure.Lvot }), 'a4c'), true);
   });

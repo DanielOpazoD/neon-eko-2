@@ -265,16 +265,15 @@ export function isTimeInCineWindow(
   return timeS >= cineWindow.startS - 0.02 && timeS <= cineWindow.endS + 0.02;
 }
 
-/** The outflow a PW sample of the LVOT VTI sits in: the tract, the valve (subaortic acceleration) and the root. */
-const OUTFLOW_GATE_STRUCTURES: ReadonlySet<number> = new Set([Structure.Lvot, Structure.AorticValve, Structure.AorticRoot]);
 /** The views the LVOT PW is recorded from (ASE): apical five-chamber and apical long axis. */
 const LVOT_PW_VIEWS: ReadonlySet<string> = new Set(['a5c', 'a3c']);
 
 /**
  * Whether «Medir en esta muestra» (the LVOT VTI on the current PW sample) applies: the frozen or live gate is in the
- * outflow, or the image is recognised as A5C/A3C. A mitral or other default gate in A4C, A2C, RV, PSAX or subcostal
- * views only gave an error line. A gate in the LVOT keeps it in a view recognised as something else (a poor A5C), and a
- * gate at the valve keeps the subaortic acceleration coaching.
+ * LVOT (the measurement's placement target; by its structure, peak-flow structure or ejection structure), or the image
+ * is recognised as A5C/A3C. A mitral or other default gate in A4C, A2C, RV, PSAX or subcostal views only gave an error
+ * line; the PSAX-AV default gate sits in the aortic root and fails too. A gate in the LVOT keeps it in a view
+ * recognised as something else (a poor A5C), and the subaortic acceleration coaching, set only on an LVOT ejection.
  */
 export function showsMeasureAtSample(
   modality: ImagingModality,
@@ -284,9 +283,7 @@ export function showsMeasureAtSample(
   if (modality !== 'pw') return false;
   if (viewId && LVOT_PW_VIEWS.has(viewId)) return true;
   if (!gate) return false;
-  return [gate.structure, gate.peakFlowStructure, gate.pwEjection?.structure].some(
-    (st) => st !== undefined && OUTFLOW_GATE_STRUCTURES.has(st),
-  );
+  return [gate.structure, gate.peakFlowStructure, gate.pwEjection?.structure].includes(Structure.Lvot);
 }
 
 export interface PlaneSimpsonSummary {
