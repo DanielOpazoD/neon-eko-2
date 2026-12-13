@@ -113,7 +113,7 @@ export function explainAnalysis(
               ? `A ${frequencyText(settings.frequencyMHz)} el haz se atenúa más: los ecos del miocardio quedan bajo el umbral de la escala.`
               : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
         effect: over
-          ? 'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.'
+          ? 'La sangre se aclara hacia el gris del miocardio y el borde endocárdico se pierde: las paredes parecen más gruesas y la cavidad más pequeña.'
           : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
         remedy: clutter
           ? clutterAndGain
@@ -123,7 +123,7 @@ export function explainAnalysis(
             ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
             : attenuated
               ? PENETRATION_REMEDY
-              : 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
+              : 'Sube la ganancia o la TGC en la zona oscura.',
       });
     }
   }

@@ -64,7 +64,7 @@ const OVER_GAIN: CausalExplanation = {
   code: 'over-gain',
   cause: 'Ganancia global excesiva: se amplifica también el ruido electrónico.',
   effect:
-    'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.',
+    'La sangre se aclara hacia el gris del miocardio y el borde endocárdico se pierde: las paredes parecen más gruesas y la cavidad más pequeña.',
   remedy:
     'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.',
 };
@@ -72,7 +72,7 @@ const UNDER_GAIN: CausalExplanation = {
   code: 'under-gain',
   cause: 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
   effect: 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
-  remedy: 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
+  remedy: 'Sube la ganancia o la TGC en la zona oscura.',
 };
 
 /** Server rendering reads a zustand store's initial state (its server snapshot): stage a state there for one render. */
