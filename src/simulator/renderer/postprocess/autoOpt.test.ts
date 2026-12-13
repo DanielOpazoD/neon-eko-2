@@ -18,7 +18,7 @@ import {
   type AutoOptCineFrame,
   type AutoOptResult,
 } from './autoOpt';
-import { grayMapByte, softKneeCompress, tgcAtDepth } from './consolePipeline';
+import { dynamicRangeOffsetDb, grayMapByte, softKneeCompress, tgcAtDepth } from './consolePipeline';
 
 const LINES = 60;
 const SAMPLES = 128;
@@ -77,7 +77,7 @@ function render(p: Phantom, settings: AcquisitionSettings): Uint8ClampedArray {
     const amp = settings.gainDb + tgcAtDepth(settings, r);
     for (let li = 0; li < LINES; li++) {
       const i = li * SAMPLES + si;
-      const y = (p.level[i]! + amp) / settings.dynamicRangeDb + 1;
+      const y = (p.level[i]! + amp + dynamicRangeOffsetDb(settings.dynamicRangeDb)) / settings.dynamicRangeDb;
       out[i] = grayMapByte(softKneeCompress(y), settings.grayMap);
     }
   }
@@ -268,6 +268,63 @@ describe('Auto-Opt (iScan)', () => {
         alone,
       );
     });
+
+    it('converts acquired DR and grey map to the active DR and grey map about DR_PIVOT_DB, keeping steady state invariant', () => {
+      const base = settingsWith(-3); // DR 70, clinical
+      const transitions: Array<{ label: string; from: Partial<AcquisitionSettings>; to: Partial<AcquisitionSettings> }> = [
+        { label: 'clinical -> linear', from: {}, to: { grayMap: 'linear' } },
+        { label: 'clinical -> vivid', from: {}, to: { grayMap: 'vivid' } },
+        { label: 'clinical -> high-contrast', from: {}, to: { grayMap: 'high-contrast' } },
+        { label: 'DR 70 -> DR 30', from: {}, to: { dynamicRangeDb: 30 } },
+        { label: 'DR 70 -> DR 40', from: {}, to: { dynamicRangeDb: 40 } },
+        { label: 'DR 70 -> DR 90', from: {}, to: { dynamicRangeDb: 90 } },
+        {
+          label: 'Estándar -> Endocardio (DR 54 high-contrast)',
+          from: { dynamicRangeDb: 70, grayMap: 'clinical' },
+          to: { dynamicRangeDb: 54, grayMap: 'high-contrast' },
+        },
+        {
+          label: 'Endocardio -> DR 90 linear',
+          from: { dynamicRangeDb: 54, grayMap: 'high-contrast' },
+          to: { dynamicRangeDb: 90, grayMap: 'linear' },
+        },
+      ];
+      for (const { label, from, to } of transitions) {
+        const sFrom = { ...base, ...from };
+        const sTo = { ...base, ...to };
+        const fromOldCine = computeAutoOptOverBeat(
+          cine([frame(systole, sFrom, 0.4), frame(diastole, sFrom, 0.9)]),
+          sTo,
+        )!;
+        const truthAtNew = computeAutoOptOverBeat(
+          cine([frame(systole, sTo, 0.4), frame(diastole, sTo, 0.9)]),
+          sTo,
+        )!;
+        assert.ok(
+          maxBandDiff(fromOldCine, truthAtNew) <= 1,
+          `${label}: switched ${totals(fromOldCine)} vs truth ${totals(truthAtNew)}`,
+        );
+        assert.ok(
+          Math.abs(fromOldCine.gainDb - truthAtNew.gainDb) <= 1,
+          `${label}: gain ${fromOldCine.gainDb} vs truth ${truthAtNew.gainDb}`,
+        );
+        // Steady-state invariance: single-frame over-beat matches computeAutoOpt identically
+        const single = computeAutoOptOverBeat(cine([frame(diastole, sTo, 0.9)]), sTo)!;
+        assert.deepEqual(single, press(diastole, sTo), `${label}: steady-state invariance`);
+      }
+
+      // Floor-clip guard: blood clipped at 0 under narrow DR + dark gain must not falsely pull gain down on wide DR + linear
+      const darkNarrow = { ...base, dynamicRangeDb: 30, gainDb: -12, grayMap: 'clinical' as const };
+      const wideLinear = { ...base, dynamicRangeDb: 90, gainDb: -12, grayMap: 'linear' as const };
+      const clippedFrame = frame(diastole, darkNarrow, 0.9);
+      assert.equal(bandMedian(clippedFrame.display, diastole, Tissue.Blood, 4), 0, 'fixture blood should be floor-clipped');
+      const fromClipped = computeAutoOptOverBeat(cine([clippedFrame]), wideLinear)!;
+      const truthWide = press(diastole, wideLinear);
+      assert.ok(
+        Math.abs(fromClipped.gainDb - truthWide.gainDb) <= 2,
+        `floor-clipped DR30 -> DR90 linear: got ${fromClipped.gainDb} vs truth ${truthWide.gainDb}`,
+      );
+    });
   });
 });
 
@@ -353,5 +410,39 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
     const o = core.request({ kind: 'autoOpt' });
     assert.ok(o?.kind === 'autoOpt');
     assert.deepEqual({ gainDb: o.gainDb, tgcDb: o.tgcDb }, { gainDb: inp.settings.gainDb, tgcDb: inp.settings.tgcDb });
+  });
+
+  it('a4c: Auto-Opt pressed right after switching grayMap or DR (while frozen) lands on the active map target', () => {
+    const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+    for (const [label, patch] of [
+      ['clinical -> linear', { grayMap: 'linear' as const }],
+      ['clinical -> vivid', { grayMap: 'vivid' as const }],
+      ['DR 70 -> DR 40', { dynamicRangeDb: 40 }],
+      ['Endocardio', { dynamicRangeDb: 54, grayMap: 'high-contrast' as const }],
+    ] as const) {
+      const inp = baseInput({ probe });
+      const core = new SimulatorCore(caseDef, inp);
+      try {
+        const rr = core.models.tables.rrS;
+        for (let k = 0; k < 12; k++) core.step(rr / 12);
+        // Freeze and switch grayMap / DR without acquiring new frames, then press Auto-Opt
+        const switched = { ...inp.settings, ...patch };
+        core.setInput({ ...inp, frozen: true, settings: switched });
+        const fromOldCine = core.request({ kind: 'autoOpt' });
+        assert.ok(fromOldCine?.kind === 'autoOpt');
+        // Unfreeze with the Auto-Opt gain/TGC and acquire a full beat on the new map; a second press must agree
+        const applied = { ...switched, gainDb: fromOldCine.gainDb, tgcDb: fromOldCine.tgcDb };
+        core.setInput({ ...inp, frozen: false, settings: applied });
+        for (let k = 0; k < 12; k++) core.step(rr / 12);
+        const second = core.request({ kind: 'autoOpt' });
+        assert.ok(second?.kind === 'autoOpt');
+        assert.ok(
+          Math.abs(second.gainDb - fromOldCine.gainDb) <= 1 && maxBandDiff(second, fromOldCine) <= 2,
+          `${label}: first ${totals(fromOldCine)} vs second ${totals(second)}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
   });
 });
