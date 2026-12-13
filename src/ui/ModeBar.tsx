@@ -213,6 +213,7 @@ function CineControls() {
       mode: st.mode,
       measurements: st.measurements,
       activeMeasurementId: st.activeMeasurementId,
+      cinePlaying: st.cinePlaying,
       modality: st.modality,
       phaseMarks: st.phaseMarks,
       jumpCinePhase: st.jumpCinePhase,
@@ -233,9 +234,13 @@ function CineControls() {
       phase: hud.phase,
       modality: hud.acquisition?.modality ?? s.modality,
       marks: hud.acquisition?.phaseMarks ?? s.phaseMarks,
+      playing: s.cinePlaying,
     },
     showView,
   );
+  // with the outline on, the button jumps by phase: a chamber pair's traced frame may itself be outside the window
+  const edPair = cue === 'ed' ? null : pair;
+  const esPair = cue === 'es' ? null : pair;
   // over a frozen strip, only the frames the strip shows (`SimOutput.cineFirst`)
   const first = reviewableCineFirst(hud);
   const offset = Math.max(first, Math.min(0, s.cineOffset));
@@ -250,13 +255,13 @@ function CineControls() {
         aria-label="Ir a telediástole"
         aria-pressed={pair ? pair.activePhase === 'ed' : undefined}
         data-tip={
-          pair
-            ? `Saltar a telediástole (${pair.edLabel})`
+          edPair
+            ? `Saltar a telediástole (${edPair.edLabel})`
             : 'Saltar a telediástole (TD · onda R)'
         }
         disabled={cineLength < 2}
         onClick={() =>
-          pair ? s.jumpCinePhase('ed', pair.ed.frameId, true) : s.jumpCinePhase('ed')
+          edPair ? s.jumpCinePhase('ed', edPair.ed.frameId, true) : s.jumpCinePhase('ed')
         }
       >
         TD
@@ -267,13 +272,13 @@ function CineControls() {
         aria-label="Ir a telesístole"
         aria-pressed={pair ? pair.activePhase === 'es' : undefined}
         data-tip={
-          pair
-            ? `Saltar a telesístole (${pair.esLabel})`
+          esPair
+            ? `Saltar a telesístole (${esPair.esLabel})`
             : 'Saltar a telesístole (TS · volumen mínimo VI)'
         }
         disabled={cineLength < 2}
         onClick={() =>
-          pair ? s.jumpCinePhase('es', pair.es.frameId, true) : s.jumpCinePhase('es')
+          esPair ? s.jumpCinePhase('es', esPair.es.frameId, true) : s.jumpCinePhase('es')
         }
       >
         TS

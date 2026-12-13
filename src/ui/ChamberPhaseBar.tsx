@@ -62,14 +62,15 @@ const OWN_PHASE_WINDOW = new Set(['la-volume', 'ra-area']);
 /**
  * The cine button (TD or TS) whose jump brings the frozen frame into the phase the armed measurement is graded in, while
  * the frame is outside it: a static cue, the learner still chooses to go there. Null once inside, for a spec with no TD/TS
- * phase, on a strip (M-mode is measured by column) and in the exam, which grades no technique on screen.
+ * phase, on a strip (M-mode is measured by column), while the cine plays (it would flash once a beat) and in the exam,
+ * which grades no technique on screen.
  */
 export function phaseButtonCue(
   spec: Pick<MeasurementSpec, 'id' | 'phase'> | undefined,
-  frame: { phase: number; modality: string; marks: PhaseMarks | null | undefined },
+  frame: { phase: number; modality: string; marks: PhaseMarks | null | undefined; playing?: boolean },
   showViewFeedback: boolean,
 ): 'ed' | 'es' | null {
-  if (!showViewFeedback || !spec || !frame.marks || OWN_PHASE_WINDOW.has(spec.id)) return null;
+  if (!showViewFeedback || frame.playing || !spec || !frame.marks || OWN_PHASE_WINDOW.has(spec.id)) return null;
   if (spec.phase !== 'ed' && spec.phase !== 'es') return null;
   if (frame.modality !== '2d' && frame.modality !== 'color') return null;
   return inPhaseWindow(spec.phase, frame.phase, frame.marks) === false ? spec.phase : null;

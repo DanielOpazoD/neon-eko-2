@@ -228,6 +228,11 @@ describe('phaseButtonCue', () => {
     assert.equal(phaseButtonCue(undefined, frame(0.5), true), null);
   });
 
+  it('stays off while the frozen cine plays, so it does not flash once a beat', () => {
+    assert.equal(phaseButtonCue(spec('lv-edd'), { ...frame(0.5), playing: true }, true), null);
+    assert.equal(phaseButtonCue(spec('lv-edd'), { ...frame(0.5), playing: false }, true), 'ed');
+  });
+
   it('leaves out the atrial traces, graded before the valve opens rather than where TS jumps', () => {
     assert.equal(phaseButtonCue(spec('la-volume'), frame(0.9), true), null);
     assert.equal(phaseButtonCue(spec('ra-area'), frame(0.9), true), null);
