@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { evaluateCapture } from '@/app/measurementCapture';
 import { loadCaseById } from '@/cases';
 import type { CaseDefinition } from '@/cases/schema';
 import { makeAfTestCase } from '@/cases/testFixtures';
@@ -566,6 +567,37 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
       } finally {
         core.dispose();
       }
+    }
+  });
+
+  it('grades a CW diastolic measurement on the inflow, not on the faster systolic jet the line also crosses', () => {
+    // MVP A4C mitral line: the MR jet runs ~38° off the beam in systole, the inflow ~4° in diastole
+    const { core, inp } = coreAtView('mvp-primary-mr', 'a4c');
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-cw' });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      core.setInput({
+        ...inp,
+        modality: 'cw',
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: spectralDefaultsFor('cw'),
+      });
+      let out = core.step(0.05);
+      for (let i = 0; i < 5; i++) out = core.step(0.05) ?? out;
+      assert.ok(out);
+      const halves = out.gate?.phaseAngleDeg;
+      assert.ok(
+        halves?.diastole != null && halves.systole != null && halves.diastole < 10 && halves.systole > 30,
+        JSON.stringify(halves),
+      );
+      const alignment = (id: string) =>
+        evaluateCapture(specById(id), out, 'cw', null, {})?.findings.find((f) => f.code === 'alignment')?.level;
+      for (const id of ['mitral-e', 'mitral-pht', 'mitral-vti']) assert.equal(alignment(id), 'ok', id);
+      assert.equal(alignment('mr-vmax'), 'invalid');
+    } finally {
+      core.dispose();
     }
   });
 

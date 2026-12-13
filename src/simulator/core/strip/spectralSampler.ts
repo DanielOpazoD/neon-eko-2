@@ -4,6 +4,7 @@ import { computeHeartPose, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   sampleFlow,
@@ -90,6 +91,9 @@ function cwReceiveRangeCm(spec: PolarFrameSpec): number {
   return Math.max(spec.depthCm, CW_RECEIVE_RANGE_CM);
 }
 
+/** Below this a half of the beat has no jet to align with: its measurements keep the whole-beat angle. */
+export const CW_PHASE_FLOW_MIN_MPS = 0.6;
+
 export interface GateFlowCache {
   ejection?: GateInfo['pwEjection'];
   key: string;
@@ -98,6 +102,8 @@ export interface GateFlowCache {
   by: number;
   bz: number;
   peakStructure?: number;
+  /** CW: fastest blood velocity vector of each half of the beat, [speed, vx, vy, vz] (systole, then diastole). */
+  phaseVec?: [number[], number[]];
 }
 
 export interface SpectralSampleOptions {
@@ -650,6 +656,7 @@ export function computeGateInfo(
   const inScene = sceneClassifier(ctx.scene(phase))(px, py, pz, tissueSample) !== 0;
   let flowPresent = false;
   let flowAngleDeg: number | null = null;
+  let phaseAngleDeg: GateInfo['phaseAngleDeg'];
   if (inp.modality === 'cw') {
     const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
     const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
@@ -674,8 +681,13 @@ export function computeGateInfo(
         (beam.origin.x - hf.origin.x) * hf.ez.x +
         (beam.origin.y - hf.origin.y) * hf.ez.y +
         (beam.origin.z - hf.origin.z) * hf.ez.z;
+      const halves: [number[], number[]] = [[0, 0, 0, 0], [0, 0, 0, 0]];
       for (let k = 0; k < 12; k++) {
         const ph = k / 12;
+        const tS = ph * ctx.tables.rrS;
+        // mitral closure to opening holds the systolic jets (AS, MR, TR, LVOT) and the isovolumic AR, collinear with
+        // the aortic jet; the rest of the beat holds the filling and the diastolic AR
+        const half = halves[tS >= SYSTOLIC_CLOSURE_S && tS < ctx.tables.timings.mitralOpenS ? 0 : 1];
         const sc = ctx.scene(ph);
         const cls = sceneClassifier(sc);
         const hp = sc.heartPose;
@@ -703,8 +715,15 @@ export function computeGateInfo(
             by = flowSample.vy;
             bz = flowSample.vz;
           }
+          if (sp > half[0]!) {
+            half[0] = sp;
+            half[1] = flowSample.vx;
+            half[2] = flowSample.vy;
+            half[3] = flowSample.vz;
+          }
         }
       }
+      gateFlow.phaseVec = halves;
       gateFlow.key = cwKey;
       gateFlow.best = best;
       gateFlow.bx = bx;
@@ -720,6 +739,11 @@ export function computeGateInfo(
       );
       flowAngleDeg = (Math.acos(Math.min(1, cos)) * 180) / Math.PI;
     }
+    const halfAngle = (h: number[] | undefined): number | null =>
+      h && h[0]! >= CW_PHASE_FLOW_MIN_MPS
+        ? (Math.acos(Math.min(1, Math.abs((h[1]! * dhx + h[2]! * dhy + h[3]! * dhz) / h[0]!))) * 180) / Math.PI
+        : null;
+    phaseAngleDeg = { systole: halfAngle(gateFlow.phaseVec?.[0]), diastole: halfAngle(gateFlow.phaseVec?.[1]) };
   } else if (inp.modality === 'tdi') {
     // TDI sample volume tracks longitudinal myocardial motion across the cardiac cycle so brief
     // systolic annular bobbing never falsely marks a properly placed TDI gate as blood cavity.
@@ -857,6 +881,7 @@ export function computeGateInfo(
     flowPresent,
     flowAngleDeg,
     ...(inp.modality === 'pw' ? { pwEjection: gateFlow.ejection } : {}),
+    ...(phaseAngleDeg ? { phaseAngleDeg } : {}),
     lineStructures,
     ...(lvAxisObliquityDeg !== undefined ? { lvAxisObliquityDeg } : {}),
   };

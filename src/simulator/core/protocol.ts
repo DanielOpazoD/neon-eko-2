@@ -201,6 +201,8 @@ export interface GateInfo {
   flowPresent: boolean;
   /** beam–flow angle at the gate (deg) when flow is present */
   flowAngleDeg: number | null;
+  /** CW: the angle to the fastest flow of each half of the beat (null under 0.6 m/s). */
+  phaseAngleDeg?: { systole: number | null; diastole: number | null };
   /** distinct structure ids crossed by the cursor line (CW, M-mode) */
   lineStructures: number[];
   /**
