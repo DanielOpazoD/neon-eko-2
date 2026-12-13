@@ -6,7 +6,7 @@ import { pendingSession } from '@/ui/display/pendingSession';
 import { nudgeActiveGain, quickBarGroupFor } from '@/ui/imageQuickBarModel';
 import { captureCurrentStudyStill } from './studyCapture';
 import { nextClassModeUi, useSimStore } from './store';
-import { modePolicy } from './modePolicy';
+import { examClosed, modePolicy } from './modePolicy';
 
 /**
  * Keyboard accelerators (spec 4.2). Every shortcut has a visible UI equivalent.
@@ -69,19 +69,26 @@ export function frozenArrowStep(
 }
 
 /**
- * The acquisition knobs, dead on a frozen image: probe (arrows, Q E W S), depth and gain. A frozen 2D frame follows the
- * 2D sliders (gain, range, map, TGC: `FrameCompositor.frozenGrey`), but −/+ step the colour gain in colour, which a
- * frozen frame keeps, so the keys stay dead rather than change a setting unseen.
+ * The acquisition knobs always dead on a frozen image: probe (arrows, Q E W S) and depth (`[`, `]`).
  */
 const FROZEN_DEAD_KEYS = new Set([
   'q', 'Q', 'e', 'E', 'w', 'W', 's', 'S',
   'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
-  '[', ']', '-', '+', '=',
+  '[', ']',
 ]);
 
-/** Whether a key does nothing on a frozen image (after `frozenArrowStep` has taken the cine arrows). */
-export function frozenKeyDead(key: string): boolean {
-  return FROZEN_DEAD_KEYS.has(key);
+const GAIN_KEYS = new Set(['-', '+', '=']);
+
+/**
+ * Whether a key does nothing on a frozen image (after `frozenArrowStep` has taken the cine arrows).
+ * Gain keys (`-`, `+`, `=`) repaint live on frozen 2D, M-mode, PW, CW, and TDI frames (`FrameCompositor.frozenGrey`
+ * / spectral gain) and stay dead in Color and CMM (whose colour gain does not repaint a frozen frame) or when no
+ * modality is given.
+ */
+export function frozenKeyDead(key: string, modality?: ImagingModality): boolean {
+  if (FROZEN_DEAD_KEYS.has(key)) return true;
+  if (GAIN_KEYS.has(key)) return modality === undefined || quickBarGroupFor(modality) === 'color';
+  return false;
 }
 
 /** The pointer on the 3D navigator (decision 188): listed in the shortcuts sheet, one short line on the torso itself. */
@@ -118,6 +125,19 @@ const ARROW_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '
 /** Input types pressed by Enter, as a button is. */
 const BUTTON_INPUTS = new Set(['button', 'submit', 'reset', 'image']);
 
+/** Modal dialogs that own keyboard input (excludes non-modal `[role="dialog"]` such as the Tutorial tour). */
+export const MODAL_SELECTOR =
+  'dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]';
+
+/** While the shortcuts sheet is open, only Escape and `?` (without Ctrl/⌘/Alt) close it; every other shortcut is blocked. */
+export function shortcutsSheetKeyAction(
+  e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey'>,
+): 'close' | 'ignore' {
+  return (e.key === 'Escape' || e.key === '?') && !e.ctrlKey && !e.metaKey && !e.altKey
+    ? 'close'
+    : 'ignore';
+}
+
 /**
  * Whether the focused element handles this key itself, so the global shortcut must yield (decision 176): every key in a
  * text field, a select or an editable element; in a slider, a checkbox or another non-text input only the arrows, Home,
@@ -130,7 +150,7 @@ const BUTTON_INPUTS = new Set(['button', 'submit', 'reset', 'image']);
 export function focusOwnsKey(target: EventTarget | null, key: string, altKey = false): boolean {
   const t = target as HTMLElement | null;
   if (!t || typeof t.tagName !== 'string') return false;
-  if (t.closest?.('dialog[open]')) return true;
+  if (t.closest?.(MODAL_SELECTOR)) return true;
   if (typesText(t)) return true;
   if (t.tagName === 'INPUT') {
     if (key === 'Enter') return BUTTON_INPUTS.has((t as HTMLInputElement).type);
@@ -198,10 +218,19 @@ export function spaceToggles(target: EventTarget | null): boolean {
   return t.tagName !== 'BUTTON' && (role === 'checkbox' || role === 'radio' || role === 'switch');
 }
 
-/** Whether Space, pressed on `target`, is the freeze: on the scanner's screen, away from text and from the checkboxes. */
-export function freezeKeyApplies(target: EventTarget | null, screen: string): boolean {
-  return screen === 'simulator' && !(target as Element | null)?.closest?.('dialog[open]') &&
-    !typesText(target) && !spaceToggles(target);
+/** Whether Space, pressed on `target`, is the freeze: on the scanner's screen, away from modals, text and checkboxes. */
+export function freezeKeyApplies(
+  target: EventTarget | null,
+  screen: string,
+  shortcutsOpen = false,
+): boolean {
+  return (
+    !shortcutsOpen &&
+    screen === 'simulator' &&
+    !(target as Element | null)?.closest?.(MODAL_SELECTOR) &&
+    !typesText(target) &&
+    !spaceToggles(target)
+  );
 }
 
 /**
@@ -236,7 +265,8 @@ function useFreezeKey(): void {
     const onDown = (e: KeyboardEvent) => {
       taken = false;
       if (!isSpace(e) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-      if (!freezeKeyApplies(e.target, useSimStore.getState().ui.screen)) return;
+      const { screen, shortcutsOpen } = useSimStore.getState().ui;
+      if (!freezeKeyApplies(e.target, screen, shortcutsOpen)) return;
       taken = true;
       e.preventDefault();
       e.stopPropagation();
@@ -261,15 +291,23 @@ export function useShortcuts(): void {
   useFreezeKey();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || focusOwnsKey(e.target, e.key, e.altKey)) return;
+      if (e.isComposing) return;
       const s = useSimStore.getState();
+      if (s.ui.shortcutsOpen) {
+        if (shortcutsSheetKeyAction(e) === 'close') {
+          e.preventDefault();
+          s.setUi({ shortcutsOpen: false });
+        }
+        return;
+      }
+      if (focusOwnsKey(e.target, e.key, e.altKey)) return;
       if (!shortcutApplies(e, s.ui.screen)) return;
       if (s.frozen) {
-        // after Freeze ← → scroll the cine and the acquisition knobs are dead; the modality keys still resume
+        // after Freeze ← → scroll the cine and probe/depth keys are dead; gain stays live on 2D/M/spectral unless the exam is closed
         const pending = s.activeTool !== 'none' ? pendingSession.getCount() : 0;
         const cine = frozenArrowStep(e, pending);
         if (cine !== null) s.setCineOffset(s.cineOffset + cine);
-        if (cine !== null || frozenKeyDead(e.key)) {
+        if (cine !== null || frozenKeyDead(e.key, examClosed(s) ? undefined : s.modality)) {
           if (e.key.startsWith('Arrow')) e.preventDefault();
           return;
         }
@@ -352,11 +390,11 @@ export function useShortcuts(): void {
           s.setSettings({ depthCm: s.settings.depthCm + 1 });
           break;
         case '-':
-          nudgeActiveGain(s, -1);
+          if (!examClosed(s)) nudgeActiveGain(s, -1);
           break;
         case '+':
         case '=':
-          nudgeActiveGain(s, 1);
+          if (!examClosed(s)) nudgeActiveGain(s, 1);
           break;
         case 'o':
         case 'O': {
@@ -393,8 +431,7 @@ export function useShortcuts(): void {
           s.setUi({ shortcutsOpen: !s.ui.shortcutsOpen });
           break;
         case 'Escape':
-          if (s.ui.shortcutsOpen) s.setUi({ shortcutsOpen: false });
-          else if (s.activeMeasurementId) s.setActiveMeasurement(null);
+          if (s.activeMeasurementId) s.setActiveMeasurement(null);
           else if (s.activeTool !== 'none') s.setActiveTool('none');
           else if (s.teachingPointerOn) s.setTeachingPointer(false);
           else if (s.teachingArrows.length > 0) s.clearTeachingArrows();

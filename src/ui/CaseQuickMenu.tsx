@@ -155,6 +155,7 @@ export function CaseQuickMenu(props: {
                 <button
                   type="button"
                   className="ghost"
+                  autoFocus
                   onClick={() => setPendingCaseId(null)}
                 >
                   Cancelar
