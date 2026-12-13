@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import { deriveCalculations } from '@/education/report';
-import { derivedCopyText, derivedRangeFlags, MeasureList } from './MeasureTab';
+import { derivedCopyText, derivedRangeFlags, MeasureList, OneClickAutoHub } from './MeasureTab';
 
 const sector = { width: 40, height: 30, apexX: 20, apexY: 0, pxPerCm: 5, depthCm: 16, sectorRad: 1.4, invertLR: false } as SectorMapping;
 const row = (id: string, measurementId: string | null, label: string, extra: Partial<Measurement> = {}): Measurement => ({
@@ -70,5 +70,54 @@ describe('Capturas derived values', () => {
     const none = derivedRangeFlags(normal, { sex: 'male', ageYears: 50 }, false);
     assert.equal(none.get('la-volume-index'), null);
     assert.doesNotMatch(derivedCopyText(normal, none), /alto|bajo/);
+  });
+});
+
+describe('OneClickAutoHub console E/e′ suppression in mitral stenosis', () => {
+  const renderHub = (measurements: Measurement[]) =>
+    renderToStaticMarkup(createElement(OneClickAutoHub, {
+      measurements,
+      modality: '2d',
+      currentViewId: 'a4c',
+      displayedFrameId: null,
+      cineWindow: null,
+      showViewFeedback: true,
+      showIdentity: true,
+      measureAtSample: false,
+      truth: null,
+      closed: false,
+      runningActionId: null,
+      onRun: () => {},
+      onInspect: () => {},
+      onSelectView: () => {},
+    }));
+
+  const filling = () => [
+    row('e', 'mitral-e', 'E mitral', { kind: 'velocity', modality: 'pw', value: 1.9, units: 'm/s', sourceViewId: 'a4c' }),
+    row('es', 'e-prime-septal', 'e′ septal', { kind: 'velocity', modality: 'tdi', value: 8, units: 'cm/s', sourceViewId: 'a4c' }),
+    row('el', 'e-prime-lateral', 'e′ lateral', { kind: 'velocity', modality: 'tdi', value: 10, units: 'cm/s', sourceViewId: 'a4c' }),
+  ];
+
+  it('suppresses console E/e′ when valid mitral-pht yields MVA ≤ 1.5 cm² and ignores invalid mitral-pht', () => {
+    // Without PHT or with non-stenotic PHT (220/100 = 2.2 cm²): E/e′ is shown in header KPI and footer
+    const baseHtml = renderHub(filling());
+    assert.match(baseHtml, /<span class="auto-group-kpi">E\/e′ 21\.1<\/span>/);
+    assert.match(baseHtml, /<span>E\/e′ prom 21\.1<\/span>/);
+    const nonStenoticPht = row('p1', 'mitral-pht', 'PHT mitral', { kind: 'time', modality: 'cw', value: 100, units: 'ms', sourceViewId: 'a4c' });
+    assert.match(renderHub([...filling(), nonStenoticPht]), /<span class="auto-group-kpi">E\/e′ 21\.1<\/span>/);
+
+    // Valid stenotic PHT (220/200 = 1.1 cm² ≤ 1.5): E/e′ suppressed in both header KPI and footer
+    const stenoticPht = row('p2', 'mitral-pht', 'PHT mitral', { kind: 'time', modality: 'cw', value: 200, units: 'ms', sourceViewId: 'a4c' });
+    const msHtml = renderHub([...filling(), stenoticPht]);
+    assert.doesNotMatch(msHtml, /E\/e′ (?:prom )?\d/);
+
+    // Invalid stenotic PHT must NOT suppress console E/e′ (matches report.ts)
+    const invalidPht = row('p3', 'mitral-pht', 'PHT mitral', {
+      kind: 'time', modality: 'cw', value: 200, units: 'ms', sourceViewId: 'a4c',
+      technique: { score: 0.2, findings: [{ code: 'view', level: 'invalid', message: 'Vista no válida.' }] },
+    });
+    const invalidHtml = renderHub([...filling(), invalidPht]);
+    assert.match(invalidHtml, /<span class="auto-group-kpi">E\/e′ 21\.1<\/span>/);
+    assert.match(invalidHtml, /<span>E\/e′ prom 21\.1<\/span>/);
   });
 });

@@ -564,9 +564,9 @@ export function computeGroundTruth(
       esvMl: exp.esvMl,
       efPct: ef,
       strokeVolumeMl: sv,
-      // what reaches the aorta, not what leaves the ventricle: with mitral regurgitation the total stroke volume overstated
-      // the output by the regurgitant volume and hid a forward flow that had collapsed (decision 297)
-      cardiacOutputLpm: cardiacOutput(m.forwardSvMl, effectiveHrBpm),
+      // Net forward systemic output: subtract both mitral (already excluded from forwardSvMl) and aortic regurgitant
+      // volumes, matching pulmonaryStrokeVolumeMl (`sv - rvolAr`), while `lvot.strokeVolumeMl` keeps total LVOT SV.
+      cardiacOutputLpm: cardiacOutput(Math.max(0, m.forwardSvMl - m.arVolumeMl), effectiveHrBpm),
       mapseCm: c.physiology.mapseCm,
     },
     lvot: {

@@ -309,7 +309,7 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     const a = t.aorticValve;
     const R = AORTIC_STENOSIS_RULES;
     const g = gradeAorticStenosis(aorticStenosisInput(t));
-    const vals = `Vmax ${num(a.vmaxMps, 2, ['≥', R.severeVmax.value], ['≥', R.moderateVmax.value.lo], ['>', 2.5])} m/s · GM ${num(a.meanGradientMmHg, 0, ['≥', R.severeMeanGradient.value], ['≥', R.moderateMeanGradient.value.lo])} mmHg · AVA ${num(a.continuityAvaCm2, 2, ['≤', R.severeAva.value], ['≤', R.moderateAva.value.hi])} cm²`;
+    const vals = `Vmax ${num(a.vmaxMps, 2, ['≥', R.severeVmax.value], ['≥', R.moderateVmax.value.lo], ['>', 2.5])} m/s · GM ${num(a.meanGradientMmHg, 0, ['≥', R.severeMeanGradient.value], ['≥', R.moderateMeanGradient.value.lo])} mmHg · AVA ${num(a.continuityAvaCm2, 2, ['≤', R.severeAva.value], ['≤', R.moderateAva.value.hi], ['>', 2])} cm²`;
     if (g.pattern === 'high-gradient') return `${vals} (severa: ≥ 4 m/s o ≥ 40 mmHg)`;
     if (g.pattern) {
       const svi = t.lvot.strokeVolumeMl / t.bsaM2;
@@ -318,6 +318,7 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     }
     if (g.grade === 'moderate') return `${vals} (moderada: 3–3,9 m/s o 20–39 mmHg)`;
     if (g.grade === 'mild') return `${vals} (leve: 2,6–2,9 m/s)`;
+    if (a.vmaxMps > 2.5) return `${vals} (alto flujo sin estenosis: AVA > 2,0 cm²)`;
     return `${vals} (estenosis: Vmax > 2,5)`;
   }
   if (id.startsWith('mr-')) {

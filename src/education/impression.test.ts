@@ -206,6 +206,26 @@ describe('the basis of a corrected finding', () => {
     assert.equal(why('as-none', ['ef-normal']), null); // a blank «Sin …» group stays silent
     assert.equal(why('rwma'), null); // neither ticked nor expected
   });
+
+  it('explains high-flow non-stenotic aortic Vmax > 2.5 m/s without contradicting itself', () => {
+    const base = cases.find((x) => x.id === 'aortic-regurgitation-severe')!.t;
+    const highFlow = {
+      ...base,
+      aorticValve: {
+        ...base.aorticValve,
+        vmaxMps: 2.65,
+        meanGradientMmHg: 14,
+        continuityAvaCm2: 2.5,
+        velocityRatio: 0.72,
+      },
+    };
+    const exp = expectedFindings(highFlow);
+    assert.ok(exp.includes('as-none'));
+    assert.ok(!exp.includes('as-mild'));
+    const basis = findingBasis('as-none', highFlow)!;
+    assert.match(basis, /alto flujo sin estenosis: AVA > 2,0 cm²/);
+    assert.doesNotMatch(basis, /\(estenosis: Vmax > 2,5\)/);
+  });
 });
 
 describe('free-breathing stability of clinical grading', () => {
