@@ -190,9 +190,8 @@ export function computeSpectralTicks(
       ? `${Math.round(val)}`
       : Math.abs(val) < 1e-6
         ? '0'
-        : Number.isInteger(val)
-          ? `${val.toFixed(0)}`
-          : `${val.toFixed(1)}`;
+        : // up to two decimals, so the 0.25 m/s step reads 0.25 / 0.75, not 0.3 / 0.8
+          String(Number(val.toFixed(2)));
     ticks.push({ valueMps, frac: Math.max(0, Math.min(1, frac)), label: text });
   }
   if (ticks.length > 0) {
