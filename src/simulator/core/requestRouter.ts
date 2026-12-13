@@ -10,10 +10,12 @@ import { focusAnalyticRightVentricle, focusRightAtrium, focusRightVentricle } fr
 import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
 import { heartToTorso, heartDirToTorso } from '@/simulator/anatomy/heartFrame';
 import { anchorsCached } from '@/simulator/anatomy/anchors';
-import { beamFrameFromPose, contactQuality, controlAimingAt, poseFromControl } from '@/simulator/probe/pose';
+import { beamFrameFromPose, contactQuality, controlAimingAt, poseFromControl, type BeamFrame } from '@/simulator/probe/pose';
 import { framePlaxAtrium } from '@/simulator/windows/plaxAtrialFraming';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { classifyHeart, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
+import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
+import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { computeAutoChamberVolume } from '@/simulator/measurements/autoVolume';
@@ -30,7 +32,7 @@ import { aimTrWindow, trCursorInPlane } from '@/simulator/measurements/tricuspid
 import { findDopplerTargetFromPolar, lvotDopplerTarget } from '@/simulator/measurements/autoDopplerTarget';
 import { computeAutoOpt, computeAutoOptOverBeat } from '@/simulator/renderer/postprocess/autoOpt';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
-import { allocPolarFrame, polarSpecFor, type PolarFrame, type Scene } from '@/simulator/renderer/types';
+import { allocPolarFrame, polarSpecFor, type PolarFrame, type PolarFrameSpec, type Scene } from '@/simulator/renderer/types';
 import { analyzeView, shadowMask } from '@/simulator/view-recognition/viewQuality';
 import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
@@ -48,6 +50,42 @@ import { stripCineFrame } from './stripCineBound';
 function withinDopplerWindow(a: ProbeControl, b: ProbeControl): boolean {
   const d = probeAngleDifferences(a, b);
   return Math.abs(a.u - b.u) < 0.2 && Math.abs(a.v - b.v) < 0.2 && d.twist < 3 && d.fan < 3 && d.rock < 3;
+}
+
+/** Classify a structure-only polar map along `beam` (matching ProceduralSliceRenderer lung shadowing). */
+function classifyStructurePolar(
+  scene: Parameters<typeof sceneClassifier>[0],
+  beam: BeamFrame,
+  spec: PolarFrameSpec,
+): Uint8Array {
+  const { lines, samples, sectorRad, depthCm } = spec;
+  const dr = depthCm / samples;
+  const out = new Uint8Array(lines * samples);
+  const classifyAt = sceneClassifier(scene);
+  const q = makeSample();
+  const ox = beam.origin.x,
+    oy = beam.origin.y,
+    oz = beam.origin.z;
+  for (let li = 0; li < lines; li++) {
+    const theta = -sectorRad / 2 + (sectorRad * (li + 0.5)) / lines;
+    const ct = Math.cos(theta),
+      sn = Math.sin(theta);
+    const dx = beam.forward.x * ct + beam.lateral.x * sn;
+    const dy = beam.forward.y * ct + beam.lateral.y * sn;
+    const dz = beam.forward.z * ct + beam.lateral.z * sn;
+    const base = li * samples;
+    for (let si = 0; si < samples; si++) {
+      const r = (si + 0.5) * dr;
+      const kind = classifyAt(ox + dx * r, oy + dy * r, oz + dz * r, q);
+      if (kind === 0) continue;
+      out[base + si] = q.structure;
+      if (q.tissue === Tissue.Lung) {
+        out.fill(Structure.Lung, base + si + 1, base + samples);
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 export interface RequestRouterCtx {
@@ -418,7 +456,40 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     const dist = cand
       ? Math.min(Math.abs(cand.phase - desiredPhase), 1 - Math.abs(cand.phase - desiredPhase))
       : 1;
-    const chosen = cand && dist <= 0.14 ? cand : refFrame;
+    const hasDesired = Boolean(cand && dist <= 0.14);
+    if (req.target === 'mitral-inflow' && !hasDesired) {
+      // Cine has no diastolic frame at this pose yet (e.g. systolic click right after entering A4C):
+      // classify a low-tier structure-only polar map at early diastole from refFrame's own beat/pose
+      // so leaflet tips are open and mitralGateInterference AR-jet dodge stays intact.
+      const rPm = refFrame.acquisition.phaseMarks;
+      const diaPhase = rPm.mitralOpen + 0.42 * (Math.min(rPm.eEnd, rPm.aStart, 1) - rPm.mitralOpen);
+      const diaPose = computeHeartPose(
+        refFrame.scene.heart,
+        cycleStateAt(refFrame.tables, diaPhase, refFrame.flow.flowPeaks),
+      );
+      const rodero = refFrame.scene.heartClassifier
+        ? ctx.experimental.roderoHeart('rodero', ctx.heart, refFrame.tables, refFrame.scene.thorax)
+        : null;
+      const heartClassifier =
+        rodero && rodero.vh.referenceHeart === refFrame.scene.heart
+          ? rodero.vh.classifier({
+              apparatus: diaPose,
+              motion: { pose: diaPose, endDiastole: rodero.endDiastole },
+            })
+          : undefined;
+      const diaSpec = polarSpecFor(refFrame.acquisition.settings, 'low');
+      const diaStructure = classifyStructurePolar(
+        { ...refFrame.scene, heartPose: diaPose, heartClassifier },
+        refFrame.beam,
+        diaSpec,
+      );
+      const result = findDopplerTargetFromPolar(diaStructure, diaSpec, req.target, {
+        systolicFrame: false,
+        mitralGateInterference: mitralGateInterference(refFrame),
+      });
+      return { kind: 'autoDopplerTarget', result };
+    }
+    const chosen = hasDesired ? cand! : refFrame;
     const isSystolic =
       chosen.phase >= pm.ejectionStart && chosen.phase <= pm.ejectionEnd + 0.05;
     const tisular = req.target === 'tdi-septal' || req.target === 'tdi-lateral' || req.target === 'rv-s-prime';
