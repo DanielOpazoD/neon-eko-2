@@ -59,6 +59,31 @@ export function techniqueQuality(m: Measurement) {
   return { level: problem?.level ?? 'ok', label, detail: findings.filter(f => f.level !== 'ok').map(f => f.message).join(' ') };
 }
 
+/** How long after «Volver a la muestra» the «Medir en esta muestra» button still takes the focus when it appears. */
+const RESUME_FOCUS_MS = 2000;
+let measureAtSampleFocusUntil = 0;
+
+/**
+ * Ask for the focus on «Medir en esta muestra» after the sample is restored. The button shows only once a frame of the
+ * restored sample reaches the HUD (gate in the outflow or an A5C/A3C image), which can be after the next animation
+ * frame: if it is not there yet, its ref takes the focus when it mounts, within `RESUME_FOCUS_MS`.
+ */
+export function requestMeasureAtSampleFocus(now: number, find: () => { focus(): void } | null): void {
+  measureAtSampleFocusUntil = now + RESUME_FOCUS_MS;
+  const el = find();
+  if (el) {
+    measureAtSampleFocusUntil = 0;
+    el.focus();
+  }
+}
+
+/** Ref of «Medir en esta muestra»: takes a focus `requestMeasureAtSampleFocus` asked for and did not find it to give. */
+export function focusMeasureAtSampleOnMount(el: { focus(): void } | null, now = performance.now()): void {
+  if (!el || now > measureAtSampleFocusUntil) return;
+  measureAtSampleFocusUntil = 0;
+  el.focus();
+}
+
 export function ResumeSample({ measurement, onResume }: { measurement: Measurement; onResume?: () => void }) {
   const allowed = useSimStore(s => s.mode !== 'exam' && !!measurement.acquisition &&
     s.caseId === measurement.acquisition.caseId && s.sessionEpoch === measurement.acquisition.sessionEpoch);
@@ -67,7 +92,9 @@ export function ResumeSample({ measurement, onResume }: { measurement: Measureme
     cancelGuidedAutoMeasure();
     if (useSimStore.getState().resumePwSample(measurement)) {
       onResume?.();
-      requestAnimationFrame(() => document.getElementById('measure-at-sample')?.focus());
+      requestAnimationFrame(() =>
+        requestMeasureAtSampleFocus(performance.now(), () => document.getElementById('measure-at-sample')),
+      );
     }
   }}>Volver a la muestra</button>;
 }

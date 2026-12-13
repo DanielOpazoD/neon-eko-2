@@ -11,7 +11,7 @@ import {
   type SpectralModality,
 } from '@/simulator/doppler/spectral/spectrum';
 import { DEFAULT_QUALITY } from '@/simulator/core/protocol';
-import { easeInOut, lerpControl, presetDurationMs } from '@/simulator/probe/interpolate';
+import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { frameBus } from '../frameBus';
@@ -371,7 +371,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             from,
             to,
             startMs: performance.now(),
-            durationMs: presetDurationMs(from, to),
+            durationMs: presetGlideMs(from, to, opts?.byLearner === true),
             viewId,
           },
           targetViewId: viewId,
