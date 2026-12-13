@@ -280,7 +280,8 @@ export class FrameCompositor {
     }
 
     const view = cf ? cf.analysis : ctx.lastAnalysis;
-    const tutorView = cf ? cf.analysis : ctx.tutorAnalysis;
+    // live, the composite is handed the newest cine frame, whose analysis is the raw one: the tutor's is the core's
+    const tutorView = frozen && cf ? cf.analysis : ctx.tutorAnalysis;
     const c = ctx.clockCurrent;
     const structure = cf ? cf.structure : ctx.frame ? ctx.frame.structure : new Uint8Array(0);
     const segment = cf ? cf.segment : ctx.frame ? ctx.frame.segment : new Uint8Array(0);
@@ -327,7 +328,8 @@ export class FrameCompositor {
       ecg: ecgTail,
       ecgHead: ctx.timeS,
       view,
-      tutorView,
+      // only when it differs from `view` (the UI falls back to it): a second analysis cloned in every message otherwise
+      ...(tutorView !== view ? { tutorView } : {}),
       spectrumColumn: frozen && cf ? cf.spectrumColumn : ctx.strips.spectrumColumn,
       spectralRange:
         frozen && cf

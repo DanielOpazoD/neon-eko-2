@@ -258,7 +258,8 @@ export interface SimOutput {
   view: ViewAnalysis | null;
   /**
    * The analysis the tutor shows: at a still acquisition, once per beat, the beat's median-score analysis, so the score
-   * ring, hints and «Por qué» do not change with the cardiac phase. Absent in saves from earlier versions.
+   * ring, hints and «Por qué» do not change with the cardiac phase. Absent when it is `view` itself, and in saves from
+   * earlier versions. Scoring and the readers of `bestViewId` (measurements, phase bar) keep reading `view`.
    */
   tutorView?: ViewAnalysis | null;
   spectrumColumn: Float32Array | null;

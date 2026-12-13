@@ -170,7 +170,7 @@ function ViewLine({
     useShallow((h) => ({
       hasView: h.hud?.view != null,
       measuredStrip: h.hud?.frozen && h.hud.acquisition?.modality === 'cw' ? h.hud.acquisition : null,
-      bestViewId: (h.hud?.tutorView ?? h.hud?.view)?.bestViewId ?? null,
+      bestViewId: h.hud?.view?.bestViewId ?? null,
       score: (h.hud?.tutorView ?? h.hud?.view)?.score ?? 0,
     })),
   );

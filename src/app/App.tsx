@@ -436,8 +436,9 @@ function usePageVisible(): boolean {
 function RailMini() {
   const { score, bestViewName } = useHudStore(
     useShallow((h) => ({
-      score: h.hud?.view?.score ?? null,
-      bestViewName: h.hud?.view?.bestViewName ?? '',
+      // the tutor's analysis, as the HUD ring: at a still probe it changes once per beat
+      score: (h.hud?.tutorView ?? h.hud?.view)?.score ?? null,
+      bestViewName: (h.hud?.tutorView ?? h.hud?.view)?.bestViewName ?? '',
     })),
   );
   const showsScore = useSimStore((s) => railStripShowsScore(s.mode, s.ui.showHud));

@@ -180,6 +180,8 @@ export class SimulatorCore {
   private analysisKey = '';
   private analysisBeat = -1;
   private analysisFresh = true;
+  /** Experimental assets arrived so far: each changes what the beam meets, so the tutor's analysis starts over. */
+  private assetVersion = 0;
   /** The learner's session the frames are acquired in (`SimInput.sessionEpoch`). */
   private sessionEpoch = 0;
   private ecgRing = new EcgRing();
@@ -232,6 +234,7 @@ export class SimulatorCore {
     // pose and the strip's caches by ray and bin were formed without it
     this.experimental = new ExperimentalLoaders(options.fetchAsset ?? fetchFromAppBase, () => {
       if (this.disposed) return;
+      this.assetVersion++;
       this.flow = this.buildFlow();
       this.rememberBeat();
       this.atlas.invalidate();
@@ -841,7 +844,9 @@ export class SimulatorCore {
     } else {
       this.dopplerOnGpu = false;
     }
-    const key = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${acquisitionSettingsKey(inp.settings)}#${inp.modality}#${inp.hintViewId ?? ''}`;
+    const key = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${acquisitionSettingsKey(inp.settings)}#${inp.modality}#${
+      inp.hintViewId ?? ''}#${this.artifactKey}#${inp.anatomy ?? 'analytic'}#${inp.imageFormation ?? 'lattice'}#${
+      inp.rendererBackend ?? ''}#${this.tier}#${this.assetVersion}`;
     const beat = this.clock.current.beatIndex;
     if (key !== this.analysisKey) {
       this.analysisKey = key;
