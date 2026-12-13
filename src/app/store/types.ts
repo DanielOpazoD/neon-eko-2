@@ -186,7 +186,8 @@ export interface AcquisitionSlice {
   setArtifactLab: (v: ArtifactLabOverrides | null) => void;
   /**
    * Start moving the probe to a predefined view (disabled in exam mode). `byLearner`: pressed on a view button, which
-   * also brings a depth the learner did not choose into the view's recommended range; the auto-measure jumps leave it.
+   * also brings a depth the learner did not choose into the view's recommended range and glides at the full
+   * `presetDurationMs`; the auto-measure jumps leave it, and glide in at most `AUTO_PRESET_GLIDE_MAX_MS`.
    */
   startPresetView: (
     viewId: string,

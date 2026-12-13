@@ -19,6 +19,7 @@ import { frameOfSession } from './store/helpers';
 import { frameBus } from './frameBus';
 import { buildInput } from './useSimulation';
 import { nudgedControl } from '@/simulator/probe/pose';
+import { AUTO_PRESET_GLIDE_MAX_MS, presetDurationMs } from '@/simulator/probe/interpolate';
 import type { Measurement } from '@/simulator/measurements/types';
 import { allTasks, evaluateTasks, openedTaskLine } from '@/education/curriculum';
 
@@ -270,6 +271,37 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     sim.setSettings({ depthCm: DEFAULT_ACQUISITION.depthCm, focusCm: 15 });
     assert.equal(await depthAfter('psax-apex'), 14);
     assert.equal(useSimStore.getState().settings.focusCm, 14);
+  });
+
+  it('a one-click jump glides in at most 1 s; a pressed preset keeps its full glide', async (t) => {
+    const far = { ...START_PROBE, u: START_PROBE.u + 5, v: START_PROBE.v + 4, rotationDeg: 115, tiltDeg: 20 };
+    t.mock.method(frameBus, 'request', async (request: SimRequest) => request.kind === 'canonicalControl'
+      ? { kind: 'canonicalControl', control: far }
+      : null);
+    const sim = useSimStore.getState();
+    const glide = async (from: typeof far, byLearner: boolean) => {
+      sim.resetProbe();
+      sim.setProbe(from);
+      await sim.startPresetView('psax-mv', byLearner ? { byLearner } : undefined);
+      const anim = useSimStore.getState().presetAnim!;
+      sim.tickPresetAnimation(Infinity);
+      return { ms: anim.durationMs, full: presetDurationMs(anim.from, anim.to) };
+    };
+    // a long jump: the learner's press keeps today's glide (here 2.8 s), the one-click jump takes 1 s
+    const pressed = await glide(START_PROBE, true);
+    assert.ok(pressed.full > 2500, String(pressed.full));
+    assert.equal(pressed.ms, pressed.full);
+    const auto = await glide(START_PROBE, false);
+    assert.equal(auto.full, pressed.full);
+    assert.equal(auto.ms, AUTO_PRESET_GLIDE_MAX_MS);
+    // a short jump keeps its own glide either way, never a teleport
+    const near = { ...far, tiltDeg: far.tiltDeg - 2 };
+    for (const byLearner of [true, false]) {
+      const short = await glide(near, byLearner);
+      assert.ok(short.full < AUTO_PRESET_GLIDE_MAX_MS, String(short.full));
+      assert.equal(short.ms, short.full);
+    }
+    assert.equal(useSimStore.getState().probe.u, far.u);
   });
 
   it('opens the papillary preset at the console frequency, aortic regurgitation included, and returns to the same PLAX', async (t) => {

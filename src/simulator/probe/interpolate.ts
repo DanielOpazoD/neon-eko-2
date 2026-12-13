@@ -51,3 +51,16 @@ export function presetDurationMs(a: ProbeControl, b: ProbeControl): number {
     Math.abs(b.rockDeg - a.rockDeg);
   return Math.max(800, Math.min(3500, 500 + dist * 220 + ang * 9));
 }
+
+/** Longest glide of a jump the learner did not press (the one-click measurements' view changes). */
+export const AUTO_PRESET_GLIDE_MAX_MS = 1000;
+
+/**
+ * Glide of a preset jump. A view the learner pressed keeps the full `presetDurationMs`, which shows the manipulation on
+ * the torso. A one-click measurement's jump is only waiting (3.3-3.5 s of a 4.9-11.4 s run): it still moves, never
+ * teleports, but in at most `AUTO_PRESET_GLIDE_MAX_MS`.
+ */
+export function presetGlideMs(a: ProbeControl, b: ProbeControl, byLearner: boolean): number {
+  const ms = presetDurationMs(a, b);
+  return byLearner ? ms : Math.min(ms, AUTO_PRESET_GLIDE_MAX_MS);
+}
