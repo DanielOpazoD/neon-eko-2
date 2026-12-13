@@ -149,9 +149,16 @@ export function focusOwnsKey(target: EventTarget | null, key: string, altKey = f
 /**
  * `onMouseDown` of a tab button: a click selects the tab without focusing it (as Safari does), so the arrows keep stepping
  * the cine or the probe instead of cycling the tabs. Keyboard users still reach the tab with Tab and move with the arrows.
+ * The focus the click would have taken away goes too: a select picked just before kept Space and the arrows, and a tab
+ * focused from the keyboard kept its ring once another was clicked.
  */
-export function keepFocusOffTab(e: { preventDefault(): void }): void {
+export function keepFocusOffTab(
+  e: { preventDefault(): void },
+  doc: { activeElement: unknown; body: unknown } | undefined = globalThis.document,
+): void {
   e.preventDefault();
+  const a = doc?.activeElement as { blur?: () => void } | null | undefined;
+  if (a && a !== doc?.body && typeof a.blur === 'function') a.blur();
 }
 
 /** Input types that hold no typed text: Space on them is not a character (a slider, a checkbox, a button). */

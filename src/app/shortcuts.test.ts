@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   autoKeyAction,
   focusOwnsKey,
+  keepFocusOffTab,
   freezeKeyApplies,
   frozenArrowStep,
   frozenKeyDead,
@@ -101,6 +102,19 @@ describe('keyboard shortcuts', () => {
     assert.equal(focusOwnsKey(el('DIV', { role: 'tab' }), 'ArrowRight'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'Enter'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'c'), false);
+  });
+
+  it('a clicked tab takes no focus and releases the one held before (a select, a keyboard-focused tab)', () => {
+    let prevented = false;
+    let blurred = 0;
+    const body = { blur: () => { blurred += 100; } };
+    const select = { blur: () => { blurred++; } };
+    keepFocusOffTab({ preventDefault: () => { prevented = true; } }, { activeElement: select, body });
+    assert.equal(prevented, true);
+    assert.equal(blurred, 1, 'the focused select lets go');
+    keepFocusOffTab({ preventDefault: () => {} }, { activeElement: body, body });
+    assert.equal(blurred, 1, 'the body is left alone');
+    keepFocusOffTab({ preventDefault: () => {} }, undefined);
   });
 
   it('lets Alt+arrows (rock and tilt) through a focused tab', () => {
