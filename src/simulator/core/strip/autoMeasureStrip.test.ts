@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { evaluateCapture } from '@/app/measurementCapture';
 import { loadCaseById } from '@/cases';
 import type { CaseDefinition } from '@/cases/schema';
 import { makeAfTestCase } from '@/cases/testFixtures';
@@ -332,6 +333,9 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           `${caseId} ${target} measured ${measuredCmps.toFixed(2)} cm/s vs truth ${truthCmps.toFixed(2)} cm/s`,
         );
 
+        // the θ badge and the e′ grade read the same angle: the wall's motion after mitral opening
+        assert.ok(out.gate?.phaseAngleDeg?.diastole != null, `${caseId} ${target}: no diastolic wall angle`);
+        assert.equal(out.gate.flowAngleDeg, out.gate.phaseAngleDeg.diastole);
         const tq = evaluateTechnique(specById(specId), {
           modality: 'tdi',
           viewId: out.view?.bestViewId ?? 'a4c',
@@ -566,6 +570,79 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
       } finally {
         core.dispose();
       }
+    }
+  });
+
+  it('grades a CW diastolic measurement on the inflow, not on the faster systolic jet the line also crosses', () => {
+    // MVP A4C mitral line: the MR jet runs ~38° off the beam in systole, the inflow ~4° in diastole
+    const { core, inp } = coreAtView('mvp-primary-mr', 'a4c');
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-cw' });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      core.setInput({
+        ...inp,
+        modality: 'cw',
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: spectralDefaultsFor('cw'),
+      });
+      let out = core.step(0.05);
+      for (let i = 0; i < 5; i++) out = core.step(0.05) ?? out;
+      assert.ok(out);
+      const halves = out.gate?.phaseAngleDeg;
+      assert.ok(
+        halves?.diastole != null && halves.systole != null && halves.diastole < 10 && halves.systole > 30,
+        JSON.stringify(halves),
+      );
+      const alignment = (id: string) =>
+        evaluateCapture(specById(id), out, 'cw', null, {})?.findings.find((f) => f.code === 'alignment')?.level;
+      for (const id of ['mitral-e', 'mitral-pht', 'mitral-vti']) assert.equal(alignment(id), 'ok', id);
+      assert.equal(alignment('mr-vmax'), 'invalid');
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('still catches a deliberately misaligned TDI e′ and CW inflow after a probe slide', () => {
+    // normal A4C with the probe slid 3.5 cm: each one-click aim re-finds its target on a worse line
+    const { core, inp } = coreAtView('normal-excellent-window', 'a4c');
+    try {
+      const probe = { ...inp.probe, u: inp.probe.u - 3.5 };
+      delete probe.grip;
+      const aim = (target: 'tdi-lateral' | 'mitral-cw') => {
+        core.setInput({ ...inp, probe });
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target });
+        assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok, `${target}: ${JSON.stringify(tgt)}`);
+        return tgt.result;
+      };
+      const run = (modality: 'tdi' | 'cw', thetaRad: number, rCm: number) => {
+        core.setInput({ ...inp, probe, modality, cursorThetaRad: thetaRad, gateDepthCm: rCm, spectral: spectralDefaultsFor(modality) });
+        let out = core.step(0.05);
+        for (let i = 0; i < 5; i++) out = core.step(0.05) ?? out;
+        assert.ok(out?.gate?.phaseAngleDeg);
+        return out;
+      };
+      const level = (id: string, out: NonNullable<ReturnType<typeof run>>, modality: string) =>
+        evaluateCapture(specById(id), out, modality, null, {})?.findings.find((f) => f.code === 'alignment')?.level;
+
+      // lateral e′: the wall moves ~26° off the beam (the strip reads ~12 % low)
+      const tdi = aim('tdi-lateral');
+      const e = run('tdi', tdi.thetaRad, tdi.rCm);
+      const eAngle = e.gate!.phaseAngleDeg!.diastole!;
+      assert.ok(eAngle > 20 && eAngle <= 32, `e′ wall angle ${eAngle.toFixed(1)}°`);
+      assert.equal(level('e-prime-lateral', e, 'tdi'), 'warn');
+
+      // CW mitral line turned 8° off the re-aimed inflow: graded on the inflow (~28°), not hidden by the half split
+      const cw = aim('mitral-cw');
+      const m = run('cw', cw.thetaRad + (8 * Math.PI) / 180, cw.rCm);
+      const inflow = m.gate!.phaseAngleDeg!.diastole!;
+      assert.ok(inflow > 20 && inflow <= 32, `inflow angle ${inflow?.toFixed(1)}°`);
+      assert.equal(level('mitral-e', m, 'cw'), 'warn');
+      assert.equal(level('mitral-pht', m, 'cw'), 'warn');
+    } finally {
+      core.dispose();
     }
   });
 

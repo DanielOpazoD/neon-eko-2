@@ -37,7 +37,7 @@ import {
 } from '../display/autoMeasureOrchestrator';
 import { MeasurementPanel } from '../MeasurementPanel';
 import { CaptureLightbox } from '../CaptureLightbox';
-import { chipLabel, velocityPeakGradientMmHg } from '../display/overlayDraw';
+import { chipLabel, cwPeakGradientMmHg } from '../display/overlayDraw';
 import {
   computeQuickStudySteps,
   isFreeToolCompatible,
@@ -117,7 +117,7 @@ const TOOLS_2D: { id: MeasurementTool; label: string; title: string }[] = [
 ];
 
 const TOOLS_STRIP: { id: MeasurementTool; label: string; title: string }[] = [
-  { id: 'velocity', label: 'Velocidad', title: 'Velocidad pico y gradiente en PW/CW/TDI' },
+  { id: 'velocity', label: 'Velocidad', title: 'Velocidad pico (gradiente en CW)' },
   { id: 'auto-vti', label: 'VTI auto', title: 'Envolvente automática entre dos instantes' },
   { id: 'vti', label: 'VTI manual', title: 'Trazado manual de la envolvente espectral' },
   { id: 'slope', label: 'TD / PHT', title: 'Tiempo de desaceleración o hemipresión (pico → pendiente)' },
@@ -129,7 +129,8 @@ const ALL_TOOLS = [...TOOLS_2D, ...TOOLS_STRIP];
 
 function secondaryMeta(m: SimStore['measurements'][number]): string {
   const parts: string[] = [];
-  const gradientMmHg = velocityPeakGradientMmHg(m);
+  // peak ΔP only on a CW velocity, as on the image chip (none on PW inflow or TDI); a VTI keeps its ΔPm below
+  const gradientMmHg = cwPeakGradientMmHg(m);
   if (gradientMmHg !== undefined) {
     parts.push(`ΔP ${gradientMmHg.toFixed(0)} mmHg`);
   }
@@ -1604,7 +1605,6 @@ export function MeasureList({
                 </button>
               ) : m.evidence && <TraceLink row={m} label="Ver trazado" />}
               {tracked && !m.evidence && !canInspect && <small>Imagen no disponible</small>}
-              {m.measurementId === 'lvot-vti' && <ResumeSample measurement={m} />}
             </span>
             <button
               type="button"

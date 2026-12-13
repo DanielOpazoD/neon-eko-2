@@ -16,6 +16,7 @@ import {
   type BeamMarks,
   boneShadow,
   computeStructureStats,
+  AIR_SHADOW_LABEL,
   CUT_AIR_SHADOW,
   cutMapHoverText,
   cutMapLabelFloor,
@@ -313,7 +314,10 @@ export function CutMapView() {
       // pointed at on the image: the structure lights up here and the hover line names it
       const line = hoverRef.current;
       if (line && next.source === 'image')
-        line.textContent = cutMapHoverText(STRUCTURE_LABELS[next.id!] ?? '', next.bone);
+        line.textContent = cutMapHoverText(
+          next.id === CUT_AIR_SHADOW ? AIR_SHADOW_LABEL : (STRUCTURE_LABELS[next.id!] ?? ''),
+          next.bone,
+        );
       else if (line && prev.source === 'image') line.textContent = '';
       schedule();
     });
@@ -382,7 +386,7 @@ export function CutMapView() {
       const id = k >= 0 ? (structuresNow(out)[k] ?? 0) : -1;
       if (id === CUT_AIR_SHADOW) {
         useStructureHover.getState().setHover(null, 'cut');
-        hover.textContent = 'Zona oculta por aire';
+        hover.textContent = AIR_SHADOW_LABEL;
         return;
       }
       // the structure under the pointer lights up here and is outlined on the image (decision 202); with the segment

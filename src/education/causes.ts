@@ -5,7 +5,7 @@ import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 // the modality table is a leaf (types only behind it) that the console UI already loads
 import { isSpectralModality } from '@/simulator/renderer/modality';
 // the view definitions are data the UI already loads (audit B7)
-import { apexForeshortened, FORESHORTENING_REMEDY, SHADOW_CAUSE_FRACTION } from '@/simulator/windows/viewDefinitions';
+import { apexForeshortened, FORESHORTENING_REMEDY, SHADOW_CAUSE_FRACTION, VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 
 /**
  * Causal explanations (spec 91): every hint the tutor gives is tied to a physical cause and the effect
@@ -16,6 +16,11 @@ export interface CausalExplanation {
   cause: string;
   effect: string;
   remedy: string;
+}
+
+/** A landmark's name as the analysis read it; its id on analyses from saved reports. */
+export function landmarkName(v: Pick<ViewAnalysis, 'landmarkLabels'>, id: string): string {
+  return v.landmarkLabels?.[id] ?? id;
 }
 
 /**
@@ -31,7 +36,8 @@ export function explainAnalysis(
 ): CausalExplanation[] {
   const out: CausalExplanation[] = [];
   const c = v.components;
-  if (c.plane < 0.7 || v.planeAngleDeg > 12) {
+  // with no view recognised there is no canonical plane nor recommended depth: the placeholder components read 0
+  if (v.bestViewId && (c.plane < 0.7 || v.planeAngleDeg > 12)) {
     out.push({
       code: 'oblique-plane',
       cause: `El plano de corte está ${v.planeAngleDeg.toFixed(0)}° fuera del plano canónico de la vista.`,
@@ -53,7 +59,7 @@ export function explainAnalysis(
   if (c.landmarks < 0.6 && v.missingLandmarks.length) {
     out.push({
       code: 'missing-landmarks',
-      cause: `Faltan referencias de la vista: ${v.missingLandmarks.slice(0, 3).join(', ')}.`,
+      cause: `Faltan referencias de la vista: ${v.missingLandmarks.slice(0, 3).map((id) => landmarkName(v, id)).join(', ')}.`,
       effect:
         'Sin ellas la vista no es reconocible ni reproducible y las mediciones pierden su punto de referencia.',
       remedy:
@@ -107,7 +113,7 @@ export function explainAnalysis(
               ? `A ${frequencyText(settings.frequencyMHz)} el haz se atenúa más: los ecos del miocardio quedan bajo el umbral de la escala.`
               : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
         effect: over
-          ? 'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.'
+          ? 'La sangre se aclara hacia el gris del miocardio y el borde endocárdico se pierde: las paredes parecen más gruesas y la cavidad más pequeña.'
           : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
         remedy: clutter
           ? clutterAndGain
@@ -117,20 +123,21 @@ export function explainAnalysis(
             ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
             : attenuated
               ? PENETRATION_REMEDY
-              : 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
+              : 'Sube la ganancia o la TGC en la zona oscura.',
       });
     }
   }
   if (raisesGain && shadow) shadow.remedy = shadow.remedy.replace(NO_MORE_GAIN, '');
-  if (c.depth < 0.7) {
+  // too deep or too shallow for the recognised view's range, as the hint reads it: a fixed 18 cm told the PSAX apex
+  // (10-14 cm) at 17 cm its depth was insufficient while the hint said too deep
+  const target = v.bestViewId ? VIEW_TARGETS.find((t) => t.id === v.bestViewId) : undefined;
+  if (target && c.depth < 0.7) {
+    const deep = settings.depthCm > target.recommendedDepthRangeCm[1];
     out.push({
       code: 'depth',
-      cause:
-        settings.depthCm > 18
-          ? 'Profundidad excesiva para la vista.'
-          : 'Profundidad insuficiente para la vista.',
+      cause: deep ? 'Profundidad excesiva para la vista.' : 'Profundidad insuficiente para la vista.',
       effect:
-        settings.depthCm > 18
+        deep
           ? 'La imagen útil ocupa una fracción pequeña de la pantalla y el frame rate baja (más tiempo por línea).'
           : 'Las estructuras posteriores (aurícula, pericardio) quedan fuera del sector.',
       remedy:

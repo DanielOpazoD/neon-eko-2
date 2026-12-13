@@ -2,7 +2,17 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { listCases, loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
-import { expectedFindings, FINDINGS, getFinding, scoreImpression } from './impression';
+import { pulmonaryHypertensionEvidence } from '@/clinical/guidelines/pulmonaryHypertension';
+import { efCategory } from '@/clinical/guidelines/valveGrading';
+import {
+  correctionBasis,
+  expectedFindings,
+  FINDINGS,
+  findingBasis,
+  getFinding,
+  scoreImpression,
+} from './impression';
+import { modelDiastolicAssessment } from './modelInterpretation';
 
 /** A label that names a rhythm, or the algorithm of one (ASE 2025 has one for sinus rhythm and one for AF). */
 const NAMES_AF = /\bFA\b|fibrilaci/i;
@@ -73,5 +83,125 @@ describe('mitral valve prolapse', () => {
     const exp = expectedFindings(computeGroundTruth(loadCaseById('mvp-primary-mr')));
     assert.equal(scoreImpression(exp, exp).score, 100);
     assert.deepEqual(scoreImpression(exp, exp).wrong, []);
+  });
+});
+
+/** «4,9 cm (> 4,1)» → each shown value against the cut-off in the parenthesis after it. */
+function shownCriteria(line: string): boolean[] {
+  return [...line.matchAll(/(\d+(?:,\d+)?)[^()·\d]*\((≥|>|<|≤) (\d+(?:,\d+)?)\)/g)].map(([, v, op, c]) => {
+    const x = Number(v!.replace(',', '.'));
+    const cut = Number(c!.replace(',', '.'));
+    return op === '>' ? x > cut : op === '≥' ? x >= cut : op === '<' ? x < cut : x <= cut;
+  });
+}
+const num = (line: string, re: RegExp) => Number(re.exec(line)![1]!.replace(',', '.'));
+const GRADE: Record<string, string> = { none: 'sin estenosis', mild: 'leve', moderate: 'moderada', severe: 'severa' };
+const VERDICT = { elevated: 'elevada', normal: 'normal', indeterminate: 'indeterminada' } as const;
+
+describe('the basis of a corrected finding', () => {
+  const cases = listCases().map(({ id }) => {
+    const t = computeGroundTruth(loadCaseById(id));
+    return { id, t, exp: expectedFindings(t) };
+  });
+
+  it('agrees with the answer key in every case and finding, on the shown (rounded) numbers', () => {
+    for (const { id, t, exp } of cases) {
+      for (const f of FINDINGS) {
+        const line = findingBasis(f.id, t);
+        const where = `${id} ${f.id}: «${line}»`;
+        if (['lvh', 'tamponade', 'af', 'mvp', 'normal-study'].includes(f.id)) {
+          assert.equal(line, null, where);
+          continue;
+        }
+        assert.ok(line, where);
+        assert.doesNotMatch(line, /NaN|undefined|Infinity/, where);
+        assert.ok(line.length <= 90, where);
+        const expected = exp.includes(f.id);
+        const groupExpected = exp.find((e) => f.exclusive && getFinding(e)?.exclusive === f.exclusive);
+        if (f.exclusive === 'ef')
+          assert.equal(`ef-${efCategory(num(line, /FEVI ([\d,]+)/), t.sex)}`, groupExpected, where);
+        else if (f.exclusive === 'as') {
+          const grade = groupExpected!.slice(3);
+          if (grade === 'none') assert.ok(num(line, /Vmax ([\d,]+)/) <= 2.5 && /Vmax > 2,5/.test(line), where);
+          else assert.match(line, new RegExp(GRADE[grade]!), where);
+        } else if (f.exclusive === 'mr' || f.exclusive === 'ar') {
+          const grade = groupExpected?.slice(3);
+          if (grade && grade !== 'none') assert.ok(line.endsWith(`→ ${GRADE[grade]}`), where);
+          else assert.match(line, /^Sin chorro|trivial/, where);
+        } else if (f.id === 'diastolic-dysfunction' || f.exclusive === 'filling-pressure') {
+          if (t.mitral.effectiveAreaCm2 <= 1.5) assert.equal(line, 'No aplica: estenosis mitral', where);
+          else if (f.id === 'diastolic-dysfunction')
+            assert.ok(line.endsWith(expected ? '→ disfunción' : '→ normal'), where);
+          else {
+            const fp = modelDiastolicAssessment(t).fillingPressure as keyof typeof VERDICT;
+            assert.ok(line.endsWith(`→ ${VERDICT[fp]}`), where);
+            assert.equal(fp === 'normal' ? undefined : `filling-pressure-${fp}`, groupExpected, where);
+          }
+        } else if (f.id === 'rwma') assert.equal(/segmentos alterados/.test(line), expected, where);
+        else if (f.id === 'effusion') assert.equal(line !== 'Sin derrame', expected, where);
+        else if (f.id === 'ph-probable') {
+          const shown = pulmonaryHypertensionEvidence({
+            trVelocityMps: num(line, /IT ([\d,]+)/),
+            rvBasalDiameterCm: t.rv.basalDiameterCm,
+            ivcDiameterCm: t.rightHeart.ivcCm,
+          });
+          assert.equal(shown.suggestive, expected, where);
+          assert.ok(line.endsWith(expected ? '→ sugestiva' : '→ no sugestiva'), where);
+        } else if (f.id === 'tr-significant' && !t.regurgitation.tr) assert.equal(expected, false, where);
+        else {
+          // one value or several against their cut-offs: the dilated LV takes either criterion, the others all
+          const met = shownCriteria(line);
+          assert.ok(met.length > 0, where);
+          assert.equal(f.id === 'lv-dilated' ? met.some(Boolean) : met.every(Boolean), expected, where);
+          // and the verdict it ends with
+          assert.equal(!/→ (normal|no |sin )/.test(line), expected, where);
+        }
+      }
+    }
+  });
+
+  it('names the deciding criteria of the filling pressure, and is silent on LV hypertrophy', () => {
+    const line = (c: string, f: string) => findingBasis(f, cases.find((x) => x.id === c)!.t)!;
+    assert.match(line('mvp-primary-mr', 'filling-pressure-elevated'), /IVAI no válida \(IM\): 1 de 2 positivos → indeterminada/);
+    assert.match(line('hfref-severe-mr', 'filling-pressure-elevated'), /^E\/A 2,4 con e′ reducida → elevada$/);
+    assert.match(line('aortic-stenosis-severe', 'filling-pressure-elevated'), /2 de 3 positivos → elevada$/);
+    assert.match(line('hocm-sam', 'filling-pressure-elevated'), /1 de 3 positivos → normal$/);
+    assert.doesNotMatch(line('aortic-regurgitation-severe', 'diastolic-dysfunction'), /engrosad|hipertrofia/);
+    // a wrong «Disfunción diastólica» in MVP: the count against the rule, and the LA volume excluded by the MR
+    assert.equal(
+      line('mvp-primary-mr', 'diastolic-dysfunction'),
+      'e′ normal 9,0/12,0 cm/s · 1 de 2 marcadores (E/A 2,2) · IVAI no válida (IM) → normal',
+    );
+    assert.equal(line('hfref-severe-mr', 'diastolic-dysfunction'), 'e′ reducida 4,0/5,0 cm/s · FEVI < 50 % → disfunción');
+    assert.match(line('hfref-severe-mr', 'rwma'), /global/);
+    assert.doesNotMatch(line('pulmonary-hypertension-rv', 'rv-dysfunction'), /S′/);
+    // EDVi 73.5 against > 74: never «74»
+    assert.match(line('inferior-rwma', 'lv-dilated'), /VTDVI 73,5 mL\/m² \(> 74\)/);
+    for (const { t } of cases) assert.equal(findingBasis('lvh', t), null);
+  });
+
+  it('prints the decimals that keep a value on its side of the cut-off', () => {
+    const t = cases.find((x) => x.id === 'normal-excellent-window')!.t;
+    const lv = (patch: Partial<typeof t.lv>) => ({ ...t, lv: { ...t.lv, ...patch } });
+    assert.match(findingBasis('ef-normal', lv({ efPct: 51.6 }))!, /^FEVI 51,6 %/);
+    assert.match(findingBasis('ef-normal', lv({ efPct: 52 }))!, /^FEVI 52 %/);
+    assert.match(findingBasis('ef-normal', lv({ efPct: 40.96 }))!, /^FEVI 40,96 %/);
+    const tapse = { ...t, rightHeart: { ...t.rightHeart, tapseCm: 1.66 } };
+    assert.match(findingBasis('rv-dysfunction', tapse)!, /^TAPSE 1,66 cm/);
+  });
+
+  it('is shown under a missed or wrongly ticked item, once per group, never under a blank «Sin …» item', () => {
+    const { t, exp } = cases.find((x) => x.id === 'hocm-sam')!;
+    const sel = ['ef-normal', 'lvh', 'filling-pressure-elevated', 'as-moderate'];
+    const why = (id: string, s = sel) => correctionBasis(id, s, exp, t);
+    assert.equal(why('ef-normal'), null); // correct
+    assert.equal(why('lvh'), null); // wrong, but its criterion is pending
+    assert.match(why('filling-pressure-elevated')!, /→ normal$/); // wrong, nothing missed in its group
+    assert.match(why('as-none')!, /Vmax > 2,5/); // missed, its group ticked
+    assert.equal(why('as-moderate'), null); // wrong, its group's missed item carries the reason
+    assert.equal(why('mr-mild'), why('mr-mild', [])); // missed, not a «Sin …» item
+    assert.ok(why('mr-mild'));
+    assert.equal(why('as-none', ['ef-normal']), null); // a blank «Sin …» group stays silent
+    assert.equal(why('rwma'), null); // neither ticked nor expected
   });
 });

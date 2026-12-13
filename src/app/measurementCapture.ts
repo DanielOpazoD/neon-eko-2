@@ -111,8 +111,15 @@ export function evaluateCapture(
   extras: CaptureExtras,
 ): Measurement['technique'] {
   if (!spec) return null;
-  const gate = hud.gate;
-  const ejection = spec.id === 'lvot-vti' && modality === 'pw' ? gate?.pwEjection : null;
+  const ejection =
+    (spec.id === 'lvot-vti' || spec.id === 'lvot-peak-velocity') && modality === 'pw' ? hud.gate?.pwEjection : null;
+  // CW and TDI are judged against the jet (or wall motion) of the measurement's own half of the beat, not the
+  // fastest one of the whole beat; the CW mitral VTI traces the diastolic inflow
+  const mitralVti = spec.id === 'mitral-vti';
+  const halves =
+    (modality === 'cw' || modality === 'tdi') && (spec.phase !== 'any' || mitralVti) ? hud.gate?.phaseAngleDeg : undefined;
+  const halfAngle = halves ? (/diastole/.test(spec.phase) || mitralVti ? halves.diastole : halves.systole) : null;
+  const gate = hud.gate && halfAngle != null ? { ...hud.gate, flowPresent: true, flowAngleDeg: halfAngle } : hud.gate;
   const ctx: MeasurementContext = {
     lvotPwSamSite: ejection?.samSite,
     modality,
