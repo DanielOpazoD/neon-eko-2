@@ -750,21 +750,39 @@ describe('Pose hints: the way round', () => {
 
   it('never suggests sliding beyond the skin bounds [-14, 14] × [-12, 11]', () => {
     const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
-    const view = getViewTarget('suprasternal-arch');
-    const canon = canonicalBeam(view, heart, thorax);
-    // probe sitting on the upper skin boundary (v = 11) with a target slightly higher than the current pose
-    const atTop: ProbeControl = { ...canonicalControl(view, heart, thorax), v: 11 };
-    const topHints = poseHints(view, heart, thorax, atTop, 10, 0, 2, {
-      ...canon,
-      origin: { ...canon.origin, y: canon.origin.y + 3 },
+    const arch = getViewTarget('suprasternal-arch');
+    const archCanon = canonicalBeam(arch, heart, thorax);
+    const archPreset = canonicalControl(arch, heart, thorax);
+    // upper skin boundary (v = 11) with target above it
+    const atTop: ProbeControl = { ...archPreset, v: 11 };
+    const topHints = poseHints(arch, heart, thorax, atTop, 10, 0, 2, {
+      ...archCanon,
+      origin: { ...archCanon.origin, y: archCanon.origin.y + 3 },
     });
     assert.ok(!topHints.some((h) => /Desliza .* hacia la cabeza/.test(h)), topHints.join(' | '));
-    const atLeft: ProbeControl = { ...canonicalControl(view, heart, thorax), u: 14 };
-    const leftHints = poseHints(view, heart, thorax, atLeft, 10, 0, 2, {
-      ...canon,
-      origin: { ...canon.origin, x: canon.origin.x + 3 },
+    // left skin boundary (u = 14) with target further left
+    const atLeft: ProbeControl = { ...archPreset, u: 14 };
+    const leftHints = poseHints(arch, heart, thorax, atLeft, 10, 0, 2, {
+      ...archCanon,
+      origin: { ...archCanon.origin, x: archCanon.origin.x + 3 },
     });
     assert.ok(!leftHints.some((h) => /Desliza .* hacia la izquierda/.test(h)), leftHints.join(' | '));
+    // lower skin boundary (v = -12) and right skin boundary (u = -14)
+    const sc4c = getViewTarget('subcostal-4c');
+    const sc4cCanon = canonicalBeam(sc4c, heart, thorax);
+    const sc4cPreset = canonicalControl(sc4c, heart, thorax);
+    const atBottom: ProbeControl = { ...sc4cPreset, v: -12 };
+    const bottomHints = poseHints(sc4c, heart, thorax, atBottom, 10, 0, 2, {
+      ...sc4cCanon,
+      origin: { ...sc4cCanon.origin, y: sc4cCanon.origin.y - 3 },
+    });
+    assert.ok(!bottomHints.some((h) => /Desliza .* hacia los pies/.test(h)), bottomHints.join(' | '));
+    const atRight: ProbeControl = { ...sc4cPreset, u: -14 };
+    const rightHints = poseHints(sc4c, heart, thorax, atRight, 10, 0, 2, {
+      ...sc4cCanon,
+      origin: { ...sc4cCanon.origin, x: sc4cCanon.origin.x - 3 },
+    });
+    assert.ok(!rightHints.some((h) => /Desliza .* hacia (el esternón|la derecha)/.test(h)), rightHints.join(' | '));
   });
 });
 
