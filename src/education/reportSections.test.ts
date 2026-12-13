@@ -4,7 +4,7 @@ import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
-import { getFinding } from './impression';
+import { expectedFindings, FINDINGS, getFinding } from './impression';
 import {
   buildEducationalReport,
   deriveCalculations,
@@ -876,5 +876,182 @@ describe('LV EDV index (VTDVI) and derived rounding-edge pill precision', () => 
     assert.equal(eeSeptal.num, undefined);
     const eeLine = reportSections([], singleSite, female, false)[0]!.lines[0]!;
     assert.deepEqual([eeLine.range, eeLine.flag], ['≤ 15', 'alto']);
+  });
+});
+
+describe('conclusion supporting-value anti-contradiction guards', () => {
+  it('never cites normal measurements on any of the 20 abnormal findings, nor reduced EF on ef-normal', () => {
+    const normal = perfectStudy('normal-excellent-window');
+    const extraDerived: DerivedRow[] = [
+      ...normal.report.derived,
+      derivedRow('lvot-dynamic-gradient', 'Gradiente pico dinámico del TSVI', '8 mmHg', 8),
+      derivedRow('mitral-mean-gradient', 'Gradiente medio transmitral (CW)', '2.0 mmHg', 2),
+      derivedRow('mva-pht', 'Área valvular mitral (PHT)', '3.50 cm²', 3.5),
+      derivedRow('rv-lv-basal-ratio', 'Relación VD/VI basal', '0.74', 0.74),
+      derivedRow('rv-fac', 'CAF', '48 %', 48),
+      derivedRow('mitral-e-variation', 'Variación respiratoria E mitral', '16 %', 16),
+      derivedRow('mr-rf', 'Fracción regurgitante IM', '5 %', 5),
+      derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', '0.05 cm²', 0.05),
+    ];
+    const extraMs: Measurement[] = [
+      ...normal.ms,
+      meas('pericardial-effusion', 0, { sourceViewId: 'plax' }),
+      meas('mr-vena-contracta', 0, { modality: 'color' }),
+      meas('ar-vena-contracta', 0, { modality: 'color' }),
+      meas('ar-pht', 0, { modality: 'cw' }),
+    ];
+    // ef-normal DOES cite the normal EF
+    assert.equal(conclusionLine('ef-normal', extraDerived, extraMs, normal.t), 'FEVI conservada (63 %)');
+    // Every abnormal finding must omit parenthetical values on a normal study
+    const abnormalFindings = [
+      'ef-mild', 'ef-moderate', 'ef-severe',
+      'lv-dilated', 'lvh', 'asymmetric-septal-hypertrophy', 'lvot-obstruction',
+      'as-mild', 'as-moderate', 'as-severe',
+      'mr-mild', 'mr-moderate', 'mr-severe',
+      'ar-mild', 'ar-moderate', 'ar-severe',
+      'ms-present', 'rv-dilated', 'rv-dysfunction', 'ph-probable',
+      'la-dilated', 'effusion', 'tamponade', 'diastolic-dysfunction', 'filling-pressure-elevated',
+    ];
+    for (const id of abnormalFindings) {
+      const f = getFinding(id)!;
+      const bare = f.reportLabel ?? f.label;
+      assert.equal(
+        conclusionLine(id, extraDerived, extraMs, normal.t),
+        bare,
+        `normal study must not attach a supporting value to ${id}`,
+      );
+    }
+    // Conversely, ef-normal must never cite a reduced EF (and ef-mild must never cite severe EF)
+    const hfref = perfectStudy('hfref-severe-mr');
+    assert.equal(conclusionLine('ef-normal', hfref.report.derived, hfref.ms, hfref.t), 'FEVI conservada');
+    assert.equal(conclusionLine('ef-mild', hfref.report.derived, hfref.ms, hfref.t), 'Disfunción sistólica leve del VI');
+    assert.equal(conclusionLine('ef-severe', hfref.report.derived, hfref.ms, hfref.t), 'Disfunción sistólica severa del VI (FEVI 24 %)');
+  });
+
+  it('preserves true supporting values across all 10 clinical cases and supports secondary & HOCM/HFrEF/AF rules', () => {
+    const alwaysMeasured = new Set([
+      'ef-normal', 'ef-mild', 'ef-moderate', 'ef-severe',
+      'lv-dilated', 'lvh', 'asymmetric-septal-hypertrophy',
+      'as-mild', 'as-moderate', 'as-severe',
+      'mr-mild', 'mr-moderate', 'mr-severe',
+      'ar-mild', 'ar-moderate', 'ar-severe',
+      'ms-present', 'rv-dilated', 'rv-dysfunction', 'ph-probable',
+      'la-dilated', 'effusion', 'diastolic-dysfunction', 'filling-pressure-elevated',
+    ]);
+    for (const { id } of CASE_INPUTS) {
+      const study = perfectStudy(id);
+      for (const fid of expectedFindings(study.t)) {
+        if (!alwaysMeasured.has(fid)) continue;
+        const line = conclusionLine(fid, study.report.derived, study.ms, study.t);
+        assert.match(line, /\(.+\)$/, `${id} ${fid}: expected supporting value, got «${line}»`);
+      }
+    }
+
+    // HOCM with mild MR (ORE 0.15 cm², VC 0.43 cm) and dynamic obstruction (no volumetric FR):
+    // 1) mr-mild preserves ORE 0,15 cm²; 2) filling-pressure-elevated does NOT exclude IVAI (mild MR only)
+    const hocmT = computeGroundTruth(loadCaseById('hocm-sam'));
+    const hocmDerived = [
+      derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', '0.15 cm²', 0.15),
+      derivedRow('la-volume-index', 'Índice de volumen de la AI', '37 mL/m²', 37),
+    ];
+    const hocmMs = [meas('mr-vena-contracta', 0.43, { modality: 'color' })];
+    assert.equal(conclusionLine('mr-mild', hocmDerived, hocmMs, hocmT), 'Insuficiencia mitral leve (ORE 0,15 cm²)');
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', hocmDerived, hocmMs, hocmT),
+      'Presión de llenado izquierda elevada (IVAI 37 mL/m²)',
+    );
+    // Even without EROA/RF, VC 0.43 (< 0.50) does not exclude IVAI, whereas MVP's VC 0.76 (>= 0.50) does
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!], hocmMs, hocmT),
+      'Presión de llenado izquierda elevada (IVAI 37 mL/m²)',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!], [meas('mr-vena-contracta', 0.76, { modality: 'color' })], hocmT),
+      'Presión de llenado izquierda elevada',
+    );
+    // Significant MR (RF >= 30 or EROA >= 0.20) or AF excludes IVAI from filling-pressure-elevated
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!, derivedRow('mr-rf', 'FR', '35 %', 35)], [], hocmT),
+      'Presión de llenado izquierda elevada',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!, derivedRow('mr-eroa-pisa', 'ORE', '0.25 cm²', 0.25)], [], hocmT),
+      'Presión de llenado izquierda elevada',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [hocmDerived[1]!], [], { sex: 'male', ageYears: 70, rhythm: 'atrial-fibrillation' }),
+      'Presión de llenado izquierda elevada',
+    );
+
+    // Secondary supports when primary is absent: VTDVI (HFrEF), S′/CAF, VD/VI, MR VC, mitral mean gradient
+    const hfrefT = computeGroundTruth(loadCaseById('hfref-severe-mr'));
+    const hfrefEdvOnly = deriveCalculations([meas('lv-edv-simpson', 260, { sourceViewId: 'a4c' })], hfrefT.bsaM2);
+    assert.match(
+      conclusionLine('lv-dilated', hfrefEdvOnly, [], hfrefT),
+      /^Ventrículo izquierdo dilatado \(VTDVI \d+ mL\/m²\)$/,
+    );
+    assert.equal(
+      conclusionLine('rv-dysfunction', [], [meas('rv-s-prime', 8.5, { modality: 'tdi' })], male),
+      'Disfunción sistólica del VD (S′ 9 cm/s)',
+    );
+    assert.equal(
+      conclusionLine('rv-dysfunction', [derivedRow('rv-fac', 'CAF', '30 %', 30)], [], male),
+      'Disfunción sistólica del VD (CAF 30 %)',
+    );
+    assert.equal(
+      conclusionLine('rv-dilated', [derivedRow('rv-lv-basal-ratio', 'Relación VD/VI basal', '1.24', 1.24)], [], male),
+      'Ventrículo derecho dilatado (VD/VI 1,24)',
+    );
+    assert.equal(
+      conclusionLine('mr-severe', [], [meas('mr-vena-contracta', 0.72, { modality: 'color' })], male),
+      'Insuficiencia mitral severa (VC 0,72 cm)',
+    );
+    assert.equal(
+      conclusionLine('mr-severe', [], [meas('mr-vena-contracta', 0.22, { modality: 'color' })], male),
+      'Insuficiencia mitral severa',
+    );
+    assert.equal(
+      conclusionLine('ms-present', [derivedRow('mitral-mean-gradient', 'GM', '10.0 mmHg', 10)], [], male),
+      'Estenosis mitral severa (gradiente medio 10,0 mmHg)',
+    );
+    assert.equal(
+      conclusionLine('ms-present', [derivedRow('mva-pht', 'AVM', '1.50 cm²', 1.5)], [], male),
+      'Estenosis mitral severa (AVM 1,50 cm²)',
+    );
+
+    // LVH sex-specific ASE 2015 thresholds (> 115 M / > 95 F) and symmetric vs asymmetric septal hypertrophy
+    const female = { sex: 'female' as const, ageYears: 50 };
+    assert.equal(
+      conclusionLine('lvh', [derivedRow('lv-mass-index', 'IMVI', '105 g/m²', 105)], [], male),
+      'Hipertrofia ventricular izquierda',
+    );
+    assert.equal(
+      conclusionLine('lvh', [derivedRow('lv-mass-index', 'IMVI', '105 g/m²', 105)], [], female),
+      'Hipertrofia ventricular izquierda (IMVI 105 g/m²)',
+    );
+    assert.equal(
+      conclusionLine('asymmetric-septal-hypertrophy', [], [meas('ivsd', 1.5), meas('lvpwd', 1.4)], male),
+      'Hipertrofia septal asimétrica',
+    );
+    assert.equal(
+      conclusionLine('asymmetric-septal-hypertrophy', [], [meas('ivsd', 2.0), meas('lvpwd', 1.1)], male),
+      'Hipertrofia septal asimétrica (SIV 2,0 cm)',
+    );
+
+    // Borderline derived precision propagates into conclusions (matches the report table)
+    assert.equal(
+      conclusionLine('ef-mild', [derivedRow('ef-simpson', 'FEVI', '54 %', 53.6)], [], female),
+      'Disfunción sistólica leve del VI (FEVI 53,6 %)',
+    );
+    assert.equal(
+      conclusionLine('la-dilated', [derivedRow('la-volume-index', 'IVAI', '34 mL/m²', 34.4)], [], male),
+      'Aurícula izquierda dilatada (34,4 mL/m²)',
+    );
+    // And invalid measurements are ignored in conclusions
+    const badIvs = meas('ivsd', 2.2, {
+      technique: { score: 0.2, findings: [{ code: 'view', level: 'invalid', message: 'Vista no válida.' }] },
+    });
+    assert.equal(conclusionLine('asymmetric-septal-hypertrophy', [], [badIvs], male), 'Hipertrofia septal asimétrica');
+    assert.equal(FINDINGS.length > 0, true);
   });
 });

@@ -1,4 +1,5 @@
 import { rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
+import { efCategory } from '@/clinical/guidelines/valveGrading';
 import { REPORT_PRECISION } from '@/clinical/reference-values';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import {
@@ -334,9 +335,13 @@ export function sectionsText(sections: readonly ReportSection[]): string[] {
   return out;
 }
 
+function stripComment(text: string): string {
+  return text.replace(/\s*\(.*\)\s*$/, '').split(' · ')[0]!;
+}
+
 /** The value a derived row reads, without its inline comment: «0,44 (concéntrico)» → «0,44». */
 function quantity(row: DerivedRow | undefined): string | null {
-  return row ? esDecimal(row.value.replace(/\s*\(.*\)\s*$/, '').split(' · ')[0]!) : null;
+  return row ? stripComment(esDecimal(row.value)) : null;
 }
 
 /** One line under the title instead of a wall of tiles: «FEVI 63 % · VS 79 mL · E/e′ prom. 6,4 · PSVD 27 mmHg». */
@@ -356,71 +361,155 @@ export function reportHeadline(derived: readonly DerivedRow[]): string {
     .join(' · ');
 }
 
-/** The learner's own value behind a conclusion, when the study has it, printed as the report's table prints it. */
+export type ConclusionTruth = Pick<StructuredEchoTruth, 'sex' | 'ageYears'> & { rhythm?: string };
+
+/** The learner's own value behind a conclusion, when the study has it and it agrees with the finding. */
 function supportingValue(
   id: string,
   derived: readonly DerivedRow[],
   measurements: Measurement[],
-  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
+  truth: ConclusionTruth | null,
 ): string | null {
+  const sex: Sex = truth?.sex ?? 'male';
+  const age = truth?.ageYears;
   const by = (d: string) => derived.find((r) => r.id === d);
+  const validMeasure = (mid: string) => aggregateValidProtocolMeasurement(measurements, mid);
   const flaggedMeasure = (mid: string) => {
-    const a = aggregateValidProtocolMeasurement(measurements, mid);
-    return a ? formatFlaggedReportValue(a.value, a.units, mid, a.kind, truth?.sex ?? null, truth?.ageYears) : null;
+    const a = validMeasure(mid);
+    return a ? formatFlaggedReportValue(a.value, a.units, mid, a.kind, sex, age) : null;
   };
-  const measured = (mid: string) => flaggedMeasure(mid)?.text ?? null;
   /** The learner's value only when its report flag is the abnormal one: a normal value never supports a finding. */
   const abnormal = (mid: string, flag: 'alto' | 'bajo') => {
     const v = flaggedMeasure(mid);
     return v?.flag === flag ? v.text : null;
   };
-  /**
-   * A derived row flagged as the report's table flags it (a septal or lateral E/e′ against its own site's limit). The
-   * ranges read here (PSVD, E/e′, IVAI) are the same for both sexes, so a study without a patient reads them too.
-   */
-  const derivedHigh = (row: DerivedRow | undefined, rangeId: string) => {
-    const shown = row ? Number.parseFloat(row.value) : NaN;
-    return Number.isFinite(shown) && reportFlag(rangeId, truth?.sex ?? 'male', shown, truth?.ageYears) === 'alto'
-      ? quantity(row)
-      : null;
+  /** Valid protocol measurement when it satisfies an explicit clinical threshold. */
+  const measureIf = (mid: string, pred: (v: number) => boolean) => {
+    const a = validMeasure(mid);
+    if (!a || !Number.isFinite(a.value) || !pred(a.value)) return null;
+    return formatFlaggedReportValue(a.value, a.units, mid, a.kind, sex, age).text;
+  };
+  const derivedExact = (row: DerivedRow | undefined): number => {
+    if (!row) return NaN;
+    if (row.num !== undefined && Number.isFinite(row.num)) return row.num;
+    return Number.parseFloat(row.value.replace(',', '.'));
+  };
+  /** Derived value formatted with report pill precision, returned only when its flag matches the abnormal direction. */
+  const derivedFlagged = (row: DerivedRow | undefined, rangeId: string, flag: 'alto' | 'bajo') => {
+    if (!row) return null;
+    const v = formatFlaggedDerivedValue(row, rangeId, sex, age);
+    return v.flag === flag ? stripComment(v.text) : null;
+  };
+  /** Derived value formatted with optional pill precision, returned only when its exact value satisfies `pred`. */
+  const derivedIf = (row: DerivedRow | undefined, pred: (v: number) => boolean, rangeId?: string) => {
+    if (!row) return null;
+    const exact = derivedExact(row);
+    if (!Number.isFinite(exact) || !pred(exact)) return null;
+    return stripComment(formatFlaggedDerivedValue(row, rangeId, sex, age).text);
   };
   const named = (name: string, v: string | null) => (v ? `${name} ${v}` : null);
-  if (id === 'ef-normal') return quantity(by('ef-biplane') ?? by('ef-simpson'));
-  if (id.startsWith('ef-')) return named('FEVI', quantity(by('ef-biplane') ?? by('ef-simpson')));
-  if (id === 'rv-dysfunction') return named('TAPSE', measured('tapse'));
-  if (id === 'la-dilated') return quantity(by('la-volume-index'));
+
+  const ef = by('ef-biplane') ?? by('ef-simpson');
+  if (id === 'ef-normal') return derivedIf(ef, (v) => efCategory(v, sex) === 'normal', 'ef-simpson');
+  if (id === 'ef-mild' || id === 'ef-moderate' || id === 'ef-severe')
+    return named('FEVI', derivedIf(ef, (v) => efCategory(v, sex) === id.slice(3), 'ef-simpson'));
+  if (id === 'rv-dysfunction')
+    return (
+      named('TAPSE', abnormal('tapse', 'bajo')) ??
+      named('S′', abnormal('rv-s-prime', 'bajo')) ??
+      named('CAF', derivedFlagged(by('rv-fac'), 'rv-fac', 'bajo'))
+    );
+  if (id === 'la-dilated') return derivedFlagged(by('la-volume-index'), 'la-volume-index', 'alto');
   // the PSVD needs the cava; the peak TR velocity is the key echo variable (ESC/ERS 2022, ASE 2025)
-  if (id === 'ph-probable') return named('PSVD', derivedHigh(by('rvsp'), 'rvsp')) ?? named('IT', abnormal('tr-vmax', 'alto'));
-  if (id === 'lv-dilated') return named('DTDVI', abnormal('lv-edd', 'alto'));
+  if (id === 'ph-probable')
+    return (
+      named('PSVD', derivedFlagged(by('rvsp'), 'rvsp', 'alto')) ??
+      named('IT', abnormal('tr-vmax', 'alto'))
+    );
+  if (id === 'lv-dilated')
+    return (
+      named('DTDVI', abnormal('lv-edd', 'alto')) ??
+      named('VTDVI', derivedFlagged(by('lv-edv-index'), 'lv-edv-index', 'alto'))
+    );
   if (id === 'diastolic-dysfunction')
-    return named('e′ septal', abnormal('e-prime-septal', 'bajo')) ?? named('e′ lateral', abnormal('e-prime-lateral', 'bajo'));
+    return (
+      named('e′ septal', abnormal('e-prime-septal', 'bajo')) ??
+      named('e′ lateral', abnormal('e-prime-lateral', 'bajo'))
+    );
   // the first positive LAP criterion in the algorithm's order (ASE 2025); E/A ≥ 2 counts only with reduced e′, so it is
-  // not quoted
+  // not quoted; LAVI is excluded in AF and in moderate/severe MR (not mild MR such as HOCM)
   if (id === 'filling-pressure-elevated') {
     const ee = by('e-eprime');
     const eeRange =
       ee?.num === undefined && ee ? (ee.label.endsWith('septal') ? 'e-eprime-septal' : 'e-eprime-lateral') : 'e-eprime';
+    const mrRf = derivedExact(by('mr-rf'));
+    const mrEroa = derivedExact(by('mr-eroa-pisa'));
+    const mrVc = validMeasure('mr-vena-contracta')?.value;
+    const hasQuantMr = Number.isFinite(mrRf) || Number.isFinite(mrEroa);
+    const significantMr =
+      (Number.isFinite(mrRf) && mrRf >= 30) ||
+      (Number.isFinite(mrEroa) && mrEroa >= 0.2) ||
+      (!hasQuantMr && mrVc !== undefined && Number.isFinite(mrVc) && mrVc >= 0.5);
+    const laReliable = truth?.rhythm !== 'atrial-fibrillation' && !significantMr;
     return (
-      named('E/e′', derivedHigh(ee, eeRange)) ??
+      named('E/e′', derivedFlagged(ee, eeRange, 'alto')) ??
       named('IT', abnormal('tr-vmax', 'alto')) ??
-      named('IVAI', derivedHigh(by('la-volume-index'), 'la-volume-index'))
+      (laReliable ? named('IVAI', derivedFlagged(by('la-volume-index'), 'la-volume-index', 'alto')) : null)
     );
   }
-  if (id === 'lvh') return named('IMVI', quantity(by('lv-mass-index')));
+  if (id === 'lvh')
+    return named('IMVI', derivedIf(by('lv-mass-index'), (v) => v > (sex === 'female' ? 95 : 115)));
   if (id === 'as-mild' || id === 'as-moderate' || id === 'as-severe')
-    return named('AVA', quantity(by('ava-continuity'))) ?? named('Vmáx', measured('av-vmax'));
-  if (id === 'mr-mild' || id === 'mr-moderate' || id === 'mr-severe')
-    return named('FR', quantity(by('mr-rf'))) ?? named('ORE', quantity(by('mr-eroa-pisa')));
+    return (
+      named('AVA', derivedFlagged(by('ava-continuity'), 'ava-continuity', 'bajo')) ??
+      named('Vmáx', abnormal('av-vmax', 'alto'))
+    );
+  if (id === 'mr-mild')
+    return (
+      named('FR', derivedIf(by('mr-rf'), (v) => v >= 10)) ??
+      named('ORE', derivedIf(by('mr-eroa-pisa'), (v) => v >= 0.1)) ??
+      named('VC', measureIf('mr-vena-contracta', (v) => v > 0))
+    );
+  if (id === 'mr-moderate' || id === 'mr-severe')
+    return (
+      named('FR', derivedIf(by('mr-rf'), (v) => v >= 30)) ??
+      named('ORE', derivedIf(by('mr-eroa-pisa'), (v) => v >= 0.2)) ??
+      named('VC', measureIf('mr-vena-contracta', (v) => v >= 0.3))
+    );
   // the colour sign ASE 2017 reads first, then the load-dependent PHT; the grade itself rests on the model's orifice,
   // volume and fraction, never on a VC, which is that orifice again (valveGrading.ts)
-  if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe')
-    return named('VC', measured('ar-vena-contracta')) ?? named('PHT', measured('ar-pht'));
-  if (id === 'ms-present') return named('AVM', quantity(by('mva-pht')));
-  if (id === 'lvot-obstruction') return named('gradiente pico', quantity(by('lvot-dynamic-gradient')));
-  if (id === 'asymmetric-septal-hypertrophy') return named('SIV', measured('ivsd'));
-  if (id === 'rv-dilated') return named('diámetro basal', measured('rv-basal'));
-  if (id === 'effusion') return measured('pericardial-effusion');
-  if (id === 'tamponade') return named('variación E mitral', quantity(by('mitral-e-variation')));
+  if (id === 'ar-mild')
+    return (
+      named('VC', measureIf('ar-vena-contracta', (v) => v > 0)) ??
+      named('PHT', measureIf('ar-pht', (v) => v > 0))
+    );
+  if (id === 'ar-moderate' || id === 'ar-severe')
+    return (
+      named('VC', measureIf('ar-vena-contracta', (v) => v >= 0.3)) ??
+      named('PHT', measureIf('ar-pht', (v) => v > 0 && v <= 500))
+    );
+  if (id === 'ms-present')
+    return (
+      named('AVM', derivedIf(by('mva-pht'), (v) => v <= 1.5, 'mva-pht')) ??
+      named('gradiente medio', derivedIf(by('mitral-mean-gradient'), (v) => v >= 5, 'mitral-mean-gradient'))
+    );
+  if (id === 'lvot-obstruction')
+    return named('gradiente pico', derivedFlagged(by('lvot-dynamic-gradient'), 'lvot-dynamic-gradient', 'alto'));
+  if (id === 'asymmetric-septal-hypertrophy') {
+    const ivs = validMeasure('ivsd');
+    const pw = validMeasure('lvpwd');
+    if (!ivs || ivs.value < 1.5) return null;
+    if (pw && pw.value > 0 && ivs.value / pw.value < 1.3) return null;
+    return named('SIV', flaggedMeasure('ivsd')?.text ?? null);
+  }
+  if (id === 'rv-dilated')
+    return (
+      named('diámetro basal', abnormal('rv-basal', 'alto')) ??
+      named('VD/VI', derivedFlagged(by('rv-lv-basal-ratio'), 'rv-lv-basal-ratio', 'alto'))
+    );
+  if (id === 'effusion') return measureIf('pericardial-effusion', (v) => v > 0);
+  if (id === 'tamponade')
+    return named('variación E mitral', derivedFlagged(by('mitral-e-variation'), 'mitral-e-variation', 'alto'));
   return null;
 }
 
@@ -432,7 +521,7 @@ export function conclusionLine(
   id: string,
   derived: readonly DerivedRow[],
   measurements: Measurement[],
-  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null = null,
+  truth: ConclusionTruth | null = null,
 ): string {
   const f = getFinding(id);
   const label = f?.reportLabel ?? f?.label ?? id;
