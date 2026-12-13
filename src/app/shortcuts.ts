@@ -12,7 +12,7 @@ import { examClosed, modePolicy } from './modePolicy';
  * Keyboard accelerators (spec 4.2). Every shortcut has a visible UI equivalent.
  * Q/E rotate · W/S pressure · arrows slide · Alt+arrows rock/tilt · Space freeze · C colour · M M-mode · P PW · X CW · 2 2D · T TDI · H hide/show torso
  * · O Auto · −/+ gain of the active mode · Enter / Backspace close a caliper trace / undo its last point. On a frozen image
- * ← → step the cine and the probe, depth and gain keys rest. A `devOnly` row (R, review mode) acts only with the developer
+ * ← → step the cine, probe and depth keys rest, and −/+ still adjust gain on 2D/M-mode/PW/CW/TDI (not Color/CMM or a closed exam). A `devOnly` row (R, review mode) acts only with the developer
  * tools on, so the sheet lists it only then.
  */
 export const SHORTCUTS: { keys: string; action: string; devOnly?: boolean }[] = [

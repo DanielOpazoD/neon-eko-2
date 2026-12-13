@@ -619,11 +619,16 @@ describe('1-click guided auto-measurement orchestrator', () => {
       flowAngleDeg: 10,
       lineStructures,
     });
-    const sampleGate = (structure: number, peakFlowStructure?: number): SimOutput['gate'] => ({
+    const sampleGate = (
+      structure: number,
+      peakFlowStructure?: number,
+      pwEjection?: NonNullable<SimOutput['gate']>['pwEjection'],
+    ): SimOutput['gate'] => ({
       thetaRad: 0,
       depthCm: 8,
       structure,
       peakFlowStructure,
+      pwEjection,
       tissue: 0,
       flowPresent: true,
       flowAngleDeg: 10,
@@ -668,9 +673,36 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { gate: vpLine }), true), false, 'cmm-vp blocked');
     assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused'), true), false, 'CMM without gate blocked');
 
-    // 5. Secondary A3C PW for lvot-vti requires LVOT gate
+    // 5. Secondary A3C PW for lvot-vti requires LVOT gate (honoring pwEjection.structure like evaluateCapture)
     assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c', { gate: sampleGate(Structure.Lvot) }), true), true);
     assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c', { gate: sampleGate(Structure.LvCavity, Structure.Lvot) }), true), true);
+    assert.equal(
+      measuresAcquiredImage(
+        spec['lvot-vti'],
+        frame('pw', 'a3c', { gate: sampleGate(Structure.LvCavity, Structure.LvCavity, { structure: Structure.Lvot, flowAngleDeg: 12 }) }),
+        true,
+      ),
+      true,
+      'pwEjection.structure === Lvot accepted even when structure/peakFlowStructure are LvCavity',
+    );
+    assert.equal(
+      measuresAcquiredImage(
+        spec['lvot-vti'],
+        frame('pw', 'a3c', { gate: sampleGate(Structure.LvCavity, Structure.LvCavity, { structure: Structure.LvCavity, flowAngleDeg: 12 }) }),
+        true,
+      ),
+      false,
+      'pwEjection.structure !== Lvot rejected',
+    );
+    assert.equal(
+      measuresAcquiredImage(
+        spec['lvot-vti'],
+        frame('pw', 'a3c', { gate: sampleGate(Structure.Lvot, Structure.Lvot, { structure: Structure.MitralAnterior, flowAngleDeg: 12 }) }),
+        true,
+      ),
+      false,
+      'pwEjection.structure overrides raw structure when non-LVOT',
+    );
     assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c', { gate: sampleGate(Structure.MitralAnterior) }), true), false);
     assert.equal(measuresAcquiredImage(spec['lvot-vti'], frame('pw', 'a3c'), true), false);
 

@@ -388,7 +388,15 @@ export function measuresAcquiredImage(
   if (targetSpecId) {
     const protocolSpec = specFor(targetSpecId);
     if (!protocolSpec || !hud.gate) return false;
-    if (gateOnTarget(protocolSpec, hud.gate, modality) !== true) return false;
+    const gate =
+      spec.id === 'lvot-vti' && modality === 'pw' && hud.gate.pwEjection
+        ? {
+            ...hud.gate,
+            structure: hud.gate.pwEjection.structure,
+            peakFlowStructure: hud.gate.pwEjection.structure,
+          }
+        : hud.gate;
+    if (gateOnTarget(protocolSpec, gate, modality) !== true) return false;
     // On A3C CW (e.g. HOCM-SAM), an aortic ray can graze the anterior mitral leaflet; never treat an aortic ray as mitral.
     if (spec.id === 'mitral-mean-gradient' && modality === 'cw') {
       const avSpec = specFor('av-vti');
