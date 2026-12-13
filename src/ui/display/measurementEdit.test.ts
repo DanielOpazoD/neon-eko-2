@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
+import { evaluateCapture, specFor } from '@/app/measurementCapture';
 import {
   editableVertexCount,
   hitTestMeasurementVertex,
@@ -297,5 +298,30 @@ describe('direct drag-to-edit on frozen measurements', () => {
     // 40 px = 4 cm over 24 columns = 120 ms => 33.3 cm/s
     assert.ok(Math.abs((vpEdit.patch.value ?? 0) - 100 / 3) < 1e-6, `got ${vpEdit.patch.value}`);
     assert.equal(recomputeEditedMeasurement(vpMs, 1, { x: 120, y: 250 }, cmmHud, OPTS), null);
+  });
+
+  it('re-judges the Nyquist-edge aliasing warn when a PW velocity or VTI point is dragged off or onto the edge', () => {
+    // PW strip +1.25..-0.75 m/s over 200 px: y=200 is the top edge, y=290 is +0.8 m/s
+    const strip = { ...makeHud().strip, kind: 'spectral' as const, aliasing: true, height: 200, topValue: 1.25, bottomValue: -0.75 };
+    const hud = makeHud({ strip });
+    const aliasing = (t: Measurement['technique']) => t?.findings.some((f) => f.code === 'aliasing');
+    const atEdge = [{ x: 150, y: 200 }];
+    const velMs = makeMeasurement({ id: 'e1', kind: 'velocity', measurementId: 'mitral-e', modality: 'pw', units: 'm/s',
+      value: 1.25, captureSector: undefined, captureStrip: strip, geometry: atEdge,
+      technique: evaluateCapture(specFor('mitral-e'), hud, 'pw', null, { stripPoints: atEdge }) });
+    assert.equal(aliasing(velMs.technique), true);
+    const down = recomputeEditedMeasurement(velMs, 0, { x: 150, y: 290 }, hud, OPTS)!;
+    assert.equal(aliasing(down.patch.technique), false);
+    assert.ok(down.patch.technique!.score > velMs.technique!.score);
+    const back = recomputeEditedMeasurement({ ...velMs, ...down.patch }, 0, { x: 150, y: 200 }, hud, OPTS)!;
+    assert.equal(aliasing(back.patch.technique), true);
+
+    const trace = [{ x: 100, y: 330 }, { x: 140, y: 201 }, { x: 180, y: 330 }];
+    const vtiMs = makeMeasurement({ id: 'l1', kind: 'vti', measurementId: 'lvot-vti', modality: 'pw', units: 'cm',
+      captureSector: undefined, captureStrip: strip, geometry: trace,
+      technique: evaluateCapture(specFor('lvot-vti'), hud, 'pw', null, { stripPoints: trace }) });
+    assert.equal(aliasing(vtiMs.technique), true);
+    const lowered = recomputeEditedMeasurement(vtiMs, 1, { x: 140, y: 260 }, hud, OPTS)!;
+    assert.equal(aliasing(lowered.patch.technique), false);
   });
 });

@@ -12,8 +12,8 @@ import { skinZ, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import {
   beamFrameFromPose,
   manipulateProbe,
-  nudgedControl,
   poseFromControl,
+  stepProbe,
   type ProbeControl,
 } from '@/simulator/probe/pose';
 import { segmentCss, segmentIdOf, segmentNames } from '../segmentMap';
@@ -94,10 +94,7 @@ export function fanTipStepPx(
 ): { x: number; y: number } {
   camera.updateMatrixWorld();
   const tip = (deg: number) => {
-    const k =
-      axis === 'tilt'
-        ? nudgedControl(control, deg, 0)
-        : manipulateProbe(control, { ...control, rockDeg: control.rockDeg + deg });
+    const k = stepProbe(control, axis === 'tilt' ? { tiltDeg: deg } : { rockDeg: deg });
     const b = beamFrameFromPose(poseFromControl(thorax, k));
     return new THREE.Vector3(
       b.origin.x + FAN_TIP_CM * b.forward.x,

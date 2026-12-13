@@ -43,6 +43,7 @@ import { computeLivePreview } from './display/measurementPreview';
 import {
   drawOverlay,
   hitTestMeasurementChipDelete,
+  registerOverlayRedraw,
   type MeasurementChipDeleteTarget,
 } from './display/overlayDraw';
 import { frameSizeForBox } from './display/frameSize';
@@ -278,6 +279,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       frameBus.diag.frames++;
     });
     redrawOverlayRef.current = redrawOverlay;
+    const unregisterRedraw = registerOverlayRedraw(redrawOverlay);
     pendingSession.register({
       undo: () => {
         if (pendingRef.current.points.length > 0) {
@@ -333,6 +335,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       unsubStore();
       unsubHover();
       unsubStructHover();
+      unregisterRedraw();
       useStructureHover.getState().setHover(null, 'image');
     };
   }, []);

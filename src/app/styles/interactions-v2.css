@@ -789,6 +789,13 @@
   color: #ffffff;
   background: color-mix(in srgb, var(--accent, #0284c7) 75%, transparent);
 }
+/* the armed measurement's phase is on the other side of this button: a static amber outline, unlike the filled
+   «active» Simpson phase; it goes once the frame is in the window */
+.modebar .cine button.cine-phase.cue {
+  color: var(--warn);
+  border-color: var(--warn);
+  box-shadow: 0 0 0 1px var(--warn);
+}
 /* the torso's legend sits in the torso (it was placed at 50 % of the split, which the cut map's 6:5 height no longer
    is), and the two halves keep a usable height when the open guide takes the rail (decision 197) */
 .torso-wrap.split .torso-3d > .torso-help {
@@ -982,6 +989,12 @@
   top: -7px;
   left: var(--arrow-at, 22px);
   transform: rotate(45deg);
+}
+.tutorial.arrow-down::before {
+  display: block;
+  bottom: -7px;
+  left: var(--arrow-at, 22px);
+  transform: rotate(225deg);
 }
 /* the spotlit control is not dimmed by room mode while the tour runs */
 .app.room:has(.tour-hole) .topbar,

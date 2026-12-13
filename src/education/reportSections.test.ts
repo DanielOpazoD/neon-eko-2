@@ -328,6 +328,54 @@ describe('derived values against their cut-offs', () => {
     assert.equal(ra(18.9).flag, null);
   });
 
+  it('reads the RV/LV basal ratio from one A4C study only, and flags it above 1.0 only in pulmonary hypertension', () => {
+    // RV and LV basal calipers on the rendered A4C at ED, technique ok (clinical-impl/ratio.mts, low and high tier)
+    const RENDERED: Record<string, [number, number]> = {
+      'normal-excellent-window': [3.58, 4.82],
+      'hfref-severe-mr': [3.95, 6.8],
+      'inferior-rwma': [3.55, 5.3],
+      'aortic-stenosis-severe': [3.48, 4.95],
+      'hocm-sam': [3.33, 4.67],
+      'mvp-primary-mr': [3.38, 6.0],
+      'pulmonary-hypertension-rv': [4.95, 4.0],
+      'pericardial-effusion-tamponade': [3.48, 4.35],
+      'aortic-regurgitation-severe': [3.43, 6.42],
+      'mitral-stenosis-severe': [3.78, 4.35],
+    };
+    const ratioLine = (ms: Measurement[]) =>
+      reportSections(ms, deriveCalculations(ms), male, false).flatMap((s) => s.lines).find((l) => l.id === 'rv-lv-basal-ratio');
+    const flagged = CASE_INPUTS.flatMap(({ id }) => {
+      const [rv, lv] = RENDERED[id]!;
+      const line = ratioLine([meas('rv-basal', rv), meas('lv-basal-a4c', lv)]);
+      assert.ok(line, id);
+      return line.flag ? [[id, line.value, line.range, line.flag]] : [];
+    });
+    assert.deepEqual(flagged, [['pulmonary-hypertension-rv', '1,24', '≤ 1,0', 'alto']]);
+    // an LV caliper on the end-systolic frame (phase invalid) read normal 3.58/3.30, MS 3.78/3.15 and HOCM 3.33/3.15,
+    // all above 1.0: an invalid caliper forms no ratio, on either side
+    const invalid = { technique: { score: 0.4, findings: [{ code: 'phase', level: 'invalid' as const, message: 'fase' }] } };
+    for (const [rv, lv] of [[3.58, 3.3], [3.78, 3.15], [3.33, 3.15]] as const) {
+      assert.equal(ratioLine([meas('rv-basal', rv), meas('lv-basal-a4c', lv, invalid)]), undefined, `${rv}/${lv}`);
+      assert.equal(ratioLine([meas('rv-basal', rv, invalid), meas('lv-basal-a4c', lv)]), undefined, `${rv}/${lv}`);
+    }
+    // a valid end-diastolic caliper beside an invalid one: the ratio reads the valid one
+    assert.equal(ratioLine([meas('rv-basal', 3.58), meas('lv-basal-a4c', 4.82), meas('lv-basal-a4c', 3.3, invalid)])?.value, '0,74');
+    const ph = ratioLine([meas('rv-basal', 4.95), meas('lv-basal-a4c', 4.0)])!;
+    assert.equal(ph.inputs, 'VD 4,95 cm, VI 4,00 cm');
+    // the RV-focused view cuts the LV short (MS 3.80 / 3.72 = 1.02 there); a PLAX DTDVI is not an A4C basal diameter
+    assert.equal(ratioLine([meas('rv-basal', 3.8, { sourceViewId: 'rv-focused' }), meas('lv-basal-a4c', 4.35)]), undefined);
+    assert.equal(ratioLine([meas('rv-basal', 3.8), meas('lv-edd', 4.4, { sourceViewId: 'plax' })]), undefined);
+    // a newer A4C caliper of another study is not paired with the old one
+    const study = (sessionEpoch: number) => ({ acquisition: { caseId: 'pulmonary-hypertension-rv', sessionEpoch } as Measurement['acquisition'] });
+    assert.equal(ratioLine([meas('rv-basal', 4.95, study(1)), meas('lv-basal-a4c', 4.0, study(2))]), undefined);
+    assert.equal(ratioLine([meas('rv-basal', 4.95, study(2)), meas('lv-basal-a4c', 4.0, study(2))])?.flag, 'alto');
+    // the LV caliper itself: A4C only, unscored, under «Corazón derecho» after the RV basal diameter
+    const spec = getMeasurementSpec('lv-basal-a4c')!;
+    assert.deepEqual([spec.views, truthFor('lv-basal-a4c', computeGroundTruth(loadCaseById('pulmonary-hypertension-rv')))], [['a4c'], null]);
+    const right = reportSections([meas('lv-basal-a4c', 4.0), meas('rv-basal', 4.95)], [], male, false)[0]!;
+    assert.deepEqual([right.title, right.lines.map((l) => l.id)], ['Corazón derecho', ['rv-basal', 'lv-basal-a4c']]);
+  });
+
   it('reads a septal or lateral E/e′ against its own site\'s limit, and FEVI the limit of the patient\'s sex', () => {
     const site = (label: string, value: string) => {
       const line = reportSections([], [derivedRow('e-eprime', label, value)], male, false)[0]!.lines[0]!;

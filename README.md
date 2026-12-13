@@ -196,6 +196,16 @@ El corte muestra siempre el sector completo con la sonda en el vértice; con zoo
 
 **Informe y corrección.** Tras «Corregir», cada hallazgo omitido o marcado por error muestra una línea gris con el valor y el criterio que lo decidió (p. ej. «VTDVI 64 mL/m² (> 74) · DTDVI 4,6 cm (> 5,8) → normal»); no se imprime ni cambia la nota, y la hipertrofia VI queda sin línea mientras se decide su criterio. Las conclusiones de HTP, VI dilatado, disfunción diastólica y presión de llenado citan el valor decisivo del alumno, nunca uno normal. «Siguiente caso» pregunta antes de descartar un estudio sin corregir; la lista Estudio muestra ΔP solo en velocidades CW, ocupa menos alto sin cortar etiquetas, y el PDF sale sin pestañas y con el caso y la fecha en el nombre.
 
+**Sonda sin callejones.** Los límites de inclinación y balanceo (±70°/±60°) se aplican al ángulo real de la sonda y no a la suma de diales, que se desviaba con el uso: al cambiar de ventana siguiendo la guía se llega a la vista en 100/100 ensayos (antes la guía se callaba en 39 de 100 con la vista aún pobre). La imagen nunca salta (≤ 3,1° por pulsación de 3°) y los deslizadores mueven exactamente lo que se desplazan. El tutor reconoce los vasos por su luz iluminada: el arco suprasternal ya no dice «Faltan referencias: Aorta descendente proximal» (83 → 99) ni el subcostal de la VCI en el taponamiento la pierde (85 → 100).
+
+**Sector estrecho.** Si al estrechar el sector quedan fuera referencias que con 80° se verían desde la misma posición, la guía dice «Sector estrecho: amplíalo para incluir …» y «Por qué» indica ampliarlo; con la sonda desplazada o al sector por defecto sigue diciendo «Faltan referencias».
+
+**Doppler.** Un pico o VTI medido a mano en PW o TDI justo en el borde de la escala avisa «Pico en el límite de Nyquist (aliasing)» con el remedio del sitio (en el TSVI nunca propone CW); el aviso se recalcula al arrastrar el punto y no aparece con técnica correcta en ninguno de los 10 casos. La niebla de fondo del PW en el TSVI ya no se enciende y apaga dentro de cada latido: se decide por la geometría del tracto de salida, con el mismo brillo medio.
+
+**Medir con menos fricción.** Una medida con técnica inválida o dudosa lleva un punto rojo o ámbar junto a su valor en la imagen (Libre y Guiado; no en el examen ni en las imágenes guardadas). Si la medida armada necesita telediástole o telesístole y el cuadro está fuera, TD o TS se resalta; un clic lo corrige. Tras hacer clic en una pestaña, las flechas siguen moviendo la sonda y el cine, y Alt+flechas siempre balancean. El tutorial ya no tapa sus botones con la barra inferior.
+
+**Relación VD/VI basal.** En A4C hay un calibre de diámetro basal del VI (no puntuado); con el VD basal de la misma A4C, el informe muestra la relación VD/VI basal y la marca por encima de 1,0. Solo la forma con calibres de técnica válida y nunca desde la vista centrada en el VD: lee 1,24 en la hipertensión pulmonar y 0,53–0,87 en los demás casos.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.

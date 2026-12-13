@@ -63,6 +63,8 @@ export interface MeasurementContext {
   trueLongAxisCm?: number;
   /** user assisted (auto-trace) */
   userAssisted?: boolean;
+  /** PW/TDI: a measured point (velocity click, VTI trace point) sits at the scale edge, where a pulsed spectrum wraps */
+  atNyquistEdge?: boolean;
 }
 
 /** Canonical clinical beam–flow angle thresholds (ASE): ≤20° green (≤6% cos θ error), 21–32° amber, >32° red. */
@@ -82,7 +84,7 @@ export function classifyDopplerAngle(
   return 'invalid';
 }
 
-const LEVEL_FACTOR: Record<FindingLevel, number> = { ok: 1, warn: 0.75, invalid: 0.3 };
+export const LEVEL_FACTOR: Record<FindingLevel, number> = { ok: 1, warn: 0.75, invalid: 0.3 };
 
 const BLOOD_STRUCTURES = new Set<number>([
   Structure.LvCavity,
@@ -109,6 +111,25 @@ const BLOOD_STRUCTURES = new Set<number>([
 ]);
 
 const STRIP_TOOLS: readonly MeasurementSpec['tool'][] = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
+/** Strip tools whose value is the envelope's height, judged against the Nyquist edge of a PW/TDI strip. */
+const NYQUIST_EDGE_TOOLS = new Set<MeasurementSpec['tool']>(['velocity', 'vti', 'auto-vti']);
+
+/** LVOT PW sites: CW there records the aortic jet, so the aliasing remedy moves the sample instead. */
+const LVOT_PW_IDS = new Set(['lvot-vti', 'lvot-peak-velocity']);
+
+/**
+ * The warn for a PW/TDI velocity or VTI point measured at the scale edge (aliasing), or null when the spec and modality
+ * are not judged on it. CW is named only where it records the same flow (a PW/CW spec such as mitral E).
+ */
+export function nyquistEdgeFinding(spec: MeasurementSpec, modality: string): TechniqueFinding | null {
+  if ((modality !== 'pw' && modality !== 'tdi') || !NYQUIST_EDGE_TOOLS.has(spec.tool)) return null;
+  const remedy = LVOT_PW_IDS.has(spec.id)
+    ? 'Coloca la muestra antes de la aceleración y ajusta la escala o la línea de base.'
+    : modality === 'pw' && spec.modalities.includes('cw')
+      ? 'Sube la escala o desplaza la línea de base; si no basta, usa CW.'
+      : 'Sube la escala o desplaza la línea de base.';
+  return { code: 'aliasing', level: 'warn', message: `Pico en el límite de Nyquist (aliasing). ${remedy}` };
+}
 
 /** Aortic CW jets, whose misalignment warning names the slide that aligns them. */
 const AORTIC_CW_IDS = new Set(['av-vmax', 'av-vti', 'ar-vmax']);
@@ -391,6 +412,10 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         );
     }
   }
+
+  // a pulsed spectrum wraps at Nyquist and never clips: a peak measured at the scale edge may be cut by aliasing
+  const edge = ctx.atNyquistEdge ? nyquistEdgeFinding(spec, ctx.modality) : null;
+  if (edge) findings.push(edge);
 
   // the chamber cut by the depth of the sector (Simpson, decision 180)
   if (spec.tool === 'simpson' && ctx.cutByDepth) {

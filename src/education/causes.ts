@@ -62,8 +62,10 @@ export function explainAnalysis(
       cause: `Faltan referencias de la vista: ${v.missingLandmarks.slice(0, 3).map((id) => landmarkName(v, id)).join(', ')}.`,
       effect:
         'Sin ellas la vista no es reconocible ni reproducible y las mediciones pierden su punto de referencia.',
-      remedy:
-        'Ajusta la profundidad y el ángulo hasta incluir las referencias; comprueba que no queden bajo una sombra.',
+      // a sector narrowed below the default that alone leaves them out (`ViewAnalysis.sectorLimitedLandmarks`)
+      remedy: v.sectorLimitedLandmarks?.length
+        ? 'Amplía el sector hasta incluirlas; estrecharlo solo sube el frame rate.'
+        : 'Ajusta la profundidad y el ángulo hasta incluir las referencias; comprueba que no queden bajo una sombra.',
     });
   }
   // a diffuse loss between the ribs ends on «Penetración», which answers the dark myocardium as well: one remedy

@@ -602,6 +602,32 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'right',
   },
   {
+    // The LV side of the RV/LV basal ratio (> 1.0 is a pulmonary hypertension sign, ESC/ERS 2022, ASE 2025), A4C only:
+    // the RV-focused view cuts the LV short (PH 3.42, MS 3.72 cm there). No model value and no score: the model's LV
+    // diameter is the PLAX DTDVI, and the rendered A4C basal width at ED is the slice's own (PH 4.00, MS 4.35, normal
+    // 4.82 cm; 4.40 for PH in the model's geometry). The tolerance is never applied.
+    id: 'lv-basal-a4c',
+    label: 'Diámetro basal del VI (A4C)',
+    shortLabel: 'VI basal',
+    kind: 'linear',
+    units: 'cm',
+    tool: 'caliper',
+    modalities: ['2d'],
+    views: ['a4c'],
+    phase: 'ed',
+    placement: {
+      structures: LV_CAVITY,
+      segment: 'cavity',
+      label: 'tercio basal del VI, del septo a la pared lateral',
+    },
+    instruction:
+      'A4C en telediástole, en el mismo cuadro que el VD basal: caliper en el tercio basal del VI, del septo a la pared lateral, paralelo al anillo mitral.',
+    truth: () => null,
+    tolerancePct: 10,
+    referenceIds: ['ase-right-heart-2025'],
+    group: 'right',
+  },
+  {
     // decision 175
     id: 'ivc-diameter',
     label: 'Diámetro de la vena cava inferior',

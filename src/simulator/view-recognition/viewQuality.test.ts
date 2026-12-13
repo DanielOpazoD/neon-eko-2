@@ -16,6 +16,7 @@ import {
   nudgedControl,
   poseFromControl,
   steerSectorInPlane,
+  stepProbe,
   type BeamFrame,
   type ProbeControl,
 } from '@/simulator/probe/pose';
@@ -562,14 +563,14 @@ describe('Pose hints: the way round', () => {
       inPlane: radToDeg(Math.acos(Math.min(1, Math.max(-1, dot(rp, beam.lateral))))),
     };
   };
-  /** The move a hint names, as the learner makes it. */
+  /** The move a hint names, as the learner makes it (the store's nudge). */
   const follow = (c: ProbeControl, h: string): ProbeControl => {
     let m: RegExpExecArray | null;
     if ((m = /^Rota (\d+)° en sentido (horario|antihorario)/.exec(h)))
-      return nudgedControl(c, 0, (m[2] === 'horario' ? 1 : -1) * +m[1]!);
-    if ((m = /^Abanica el haz (\d+)° .*\(Alt\+(↑|↓)\)/.exec(h))) return nudgedControl(c, (m[2] === '↑' ? 1 : -1) * +m[1]!, 0);
+      return stepProbe(c, { rotationDeg: (m[2] === 'horario' ? 1 : -1) * +m[1]! });
+    if ((m = /^Abanica el haz (\d+)° .*\(Alt\+(↑|↓)\)/.exec(h))) return stepProbe(c, { tiltDeg: (m[2] === '↑' ? 1 : -1) * +m[1]! });
     if ((m = /^Rockea (\d+)° (hacia el lado|en contra)/.exec(h)))
-      return manipulateProbe(c, { ...c, rockDeg: c.rockDeg + (m[2] === 'hacia el lado' ? 1 : -1) * +m[1]! });
+      return stepProbe(c, { rockDeg: (m[2] === 'hacia el lado' ? 1 : -1) * +m[1]! });
     if ((m = /^Desliza ([\d.]+) cm hacia (la izquierda del paciente|el esternón|la derecha del paciente|la cabeza|los pies)/.exec(h))) {
       const d = +m[1]!;
       if (/izquierda/.test(m[2]!)) return { ...c, u: c.u + d };
@@ -614,6 +615,29 @@ describe('Pose hints: the way round', () => {
           }
           assert.ok(m.plane < 5 && m.inPlane < 10, `${id} ${view.id} ${rot}/${tilt}/${du}/${dv}: ${m.plane.toFixed(1)}° ${m.inPlane.toFixed(1)}°`);
         }
+      }
+    }
+  });
+
+  it('slid to another window with the hand still holding the last view, following them reaches the view', () => {
+    // the tilt and rock dials sum the hand's gestures: from the PLAX hand at the A4C point the tilt dial reached its
+    // 70° limit on a shaft 23-26° off the skin normal, the move the hint needed was cut off and the tutor went quiet
+    // off the view (PLAX→A4C and PSAX-PM→A4C 10/10 cases, A4C→PLAX 8/10)
+    for (const id of CASES) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      for (const [from, to] of [['plax', 'a4c'], ['psax-pm', 'a4c'], ['a4c', 'plax']] as const) {
+        const view = getViewTarget(to);
+        const canon = canonicalBeam(view, heart, thorax);
+        const target = canonicalControl(view, heart, thorax);
+        let c: ProbeControl = { ...canonicalControl(getViewTarget(from), heart, thorax), u: target.u, v: target.v };
+        let m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+        for (let k = 0; k < 40; k++) {
+          const [h] = poseHints(view, heart, thorax, c, m.plane, m.inPlane, 0, canon);
+          if (!h) break;
+          for (const part of h.split(' y ').map((x, i) => (i ? x.replace(/^./, (ch) => ch.toUpperCase()) : x))) c = follow(c, part);
+          m = angles(canon, beamFrameFromPose(poseFromControl(thorax, c)));
+        }
+        assert.ok(m.plane < 5 && m.inPlane < 10, `${id} ${from}→${to}: ${m.plane.toFixed(1)}° ${m.inPlane.toFixed(1)}°`);
       }
     }
   });
@@ -680,6 +704,93 @@ describe('Missing-landmarks hint', () => {
       const off = run('psax-pm', -8);
       assert.ok(off.some((s) => s.hint), JSON.stringify(off));
       for (const s of off.filter((q) => q.hint && q.best === 'psax-pm')) assert.ok(s.landmarks < 0.6, JSON.stringify(s));
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe('Vessel landmarks', () => {
+  it('sees the descending aorta and the cava by their lit lumen at their presets, and loses them 10° off the plane', () => {
+    // one sample at the landmark centre fell in lung beside the arch's descending limb (the arch preset said «Faltan
+    // referencias: Aorta descendente proximal» in 10/10 cases, 83-84) and near the shadow line behind the liver (the
+    // plethoric cava of tamponade, the case's key sign, read as missing)
+    const missing = (caseId: string, viewId: string, tilts: number[]) => {
+      const input = baseInput({ quality: 'low', patient: REST_PATIENT });
+      const patient = viewId.startsWith('subcostal') ? { ...REST_PATIENT, position: 'subcostal-supine' as const } : REST_PATIENT;
+      const core = new SimulatorCore(loadCaseById(caseId), { ...input, patient });
+      try {
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId });
+        assert.ok(res?.kind === 'canonicalControl');
+        return tilts.map((tilt) => {
+          const probe = tilt ? nudgedControl(res.control, tilt, 0) : res.control;
+          core.setInput({ ...input, patient, settings: { ...input.settings, depthCm: 16 }, probe, hintViewId: viewId });
+          for (let i = 0; i < 12; i++) core.step(1 / 30);
+          const a = core.lastView!;
+          assert.equal(a.bestViewId, viewId, `${caseId} ${viewId} ${tilt}`);
+          return [...a.missingLandmarks.filter((l) => l === 'ivc' || l === 'arch-descending-junction'),
+            ...a.hints.filter((h) => h.startsWith('Faltan referencias'))];
+        });
+      } finally {
+        core.dispose();
+      }
+    };
+    for (const caseId of CASE_INPUTS.map((c) => c.id)) {
+      const [atPreset] = missing(caseId, 'suprasternal-arch', [0]);
+      assert.deepEqual(atPreset, [], caseId);
+    }
+    assert.deepEqual(missing('pericardial-effusion-tamponade', 'subcostal-ivc', [0]), [[]]);
+    for (const [caseId, viewId, id] of [['normal-excellent-window', 'suprasternal-arch', 'arch-descending-junction'],
+      ['pericardial-effusion-tamponade', 'subcostal-ivc', 'ivc']] as const)
+      for (const off of missing(caseId, viewId, [-10, 10])) assert.ok(off.includes(id), `${caseId} ${viewId}: ${off.join(' | ')}`);
+  });
+});
+
+describe('Narrowed-sector hint', () => {
+  it('names the sector when a narrowed sector alone left the landmarks out, and keeps «Faltan referencias» otherwise', () => {
+    // narrowed to 30° at the normal A4C preset the fan loses the TV (27° off the centre line), the RA and the RV: the hint
+    // said «Faltan referencias» and the cause «Ajusta la profundidad y el ángulo», while the probe was right
+    const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+      assert.ok(res?.kind === 'canonicalControl');
+      const run = (rockDeg: number, sectorDeg: number) => {
+        const probe = rockDeg ? manipulateProbe(res.control, { ...res.control, rockDeg: res.control.rockDeg + rockDeg }) : res.control;
+        const settings = { ...input.settings, sectorDeg };
+        core.setInput({ ...input, probe, settings });
+        const seen: { sector?: string; missing: boolean; remedy?: string }[] = [];
+        let last = core.lastView;
+        for (let i = 0; i < 36; i++) {
+          core.step(0.033);
+          const a = core.lastView!;
+          if (a === last || i < 8) {
+            last = a;
+            continue;
+          }
+          last = a;
+          seen.push({
+            sector: a.hints.find((h) => h.startsWith('Sector estrecho')),
+            missing: a.hints.some((h) => h.startsWith('Faltan referencias')),
+            remedy: explainAnalysis(a, settings).find((c) => c.code === 'missing-landmarks')?.remedy,
+          });
+        }
+        return seen;
+      };
+      const narrow = run(0, 30);
+      assert.ok(narrow.length >= 4);
+      for (const s of narrow) {
+        assert.match(s.sector ?? '', /^Sector estrecho: amplíalo para incluir Válvula tricúspide/, JSON.stringify(s));
+        assert.ok(!s.missing && /^Amplía el sector/.test(s.remedy ?? ''), JSON.stringify(s));
+      }
+      // never at the default sector
+      for (const rock of [0, 15, 20]) assert.ok(!run(rock, 80).some((s) => s.sector), `rock ${rock}`);
+      // rocked 15° the TV lies beyond the default fan: rocking back is the remedy, not the sector
+      const rocked = run(15, 30);
+      assert.ok(rocked.some((s) => s.missing) && !rocked.some((s) => s.sector), JSON.stringify(rocked));
+      assert.ok(rocked.every((s) => !/^Amplía el sector/.test(s.remedy ?? '')), JSON.stringify(rocked));
     } finally {
       core.dispose();
     }

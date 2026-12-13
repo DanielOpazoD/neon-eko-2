@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   autoKeyAction,
   focusOwnsKey,
+  keepFocusOffTab,
   freezeKeyApplies,
   frozenArrowStep,
   frozenKeyDead,
@@ -101,6 +102,27 @@ describe('keyboard shortcuts', () => {
     assert.equal(focusOwnsKey(el('DIV', { role: 'tab' }), 'ArrowRight'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'Enter'), true);
     assert.equal(focusOwnsKey(el('BUTTON'), 'c'), false);
+  });
+
+  it('a clicked tab takes no focus and releases the one held before (a select, a keyboard-focused tab)', () => {
+    let prevented = false;
+    let blurred = 0;
+    const body = { blur: () => { blurred += 100; } };
+    const select = { blur: () => { blurred++; } };
+    keepFocusOffTab({ preventDefault: () => { prevented = true; } }, { activeElement: select, body });
+    assert.equal(prevented, true);
+    assert.equal(blurred, 1, 'the focused select lets go');
+    keepFocusOffTab({ preventDefault: () => {} }, { activeElement: body, body });
+    assert.equal(blurred, 1, 'the body is left alone');
+    keepFocusOffTab({ preventDefault: () => {} }, undefined);
+  });
+
+  it('lets Alt+arrows (rock and tilt) through a focused tab', () => {
+    for (const role of ['tab', 'tablist'])
+      for (const k of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+        assert.equal(focusOwnsKey(el('BUTTON', { role }), k, true), false, `${role} yields Alt+${k}`);
+    assert.equal(focusOwnsKey(el('BUTTON', { role: 'tab' }), 'ArrowLeft', false), true, 'plain arrows still cycle the tabs');
+    assert.equal(focusOwnsKey(el('INPUT', { type: 'range' }), 'ArrowLeft', true), true, 'a slider keeps its arrows');
   });
 
   it('gives the letters and Esc back to the scanner after a slider is dragged; text fields keep every key', () => {

@@ -1,7 +1,8 @@
 import { acquisitionSettingsKey, patientKey } from '@/simulator/core/acquisitionKeys';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
-import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
-import { nudgedControl, type ProbeControl } from '@/simulator/probe/pose';
+import { qAngleBetween, qConjugate, qFromAxisAngle, qMul } from '@/core/quat';
+import { radToDeg, v3 } from '@/core/vec3';
+import { shaftAtSkin, type ProbeControl } from '@/simulator/probe/pose';
 import { sameCineProbePosition } from './acquisitionPose';
 
 /** Bounds of actual inner-edge readings in different beats of one stationary cut. */
@@ -35,18 +36,21 @@ export interface LvotSweep {
   wider?: LvotCut;
 }
 
-function sameFan(a: ProbeControl, b: ProbeControl) {
-  const tilt = b.tiltDeg - a.tiltDeg;
-  // Electronic in-plane steering means a pure handle tilt can include apparent twist in sector coordinates.
-  const residual = probeAngleDifferences(nudgedControl(a, tilt, 0), b);
-  const twist = residual.twist % 360;
-  return Math.hypot(a.u - b.u, a.v - b.v) <= 0.10 && Math.abs(a.pressure - b.pressure) <= 0.025 &&
-    Math.abs(tilt) <= 9 && Math.hypot(Math.min(twist, 360 - twist), residual.rock, residual.fan) <= 0.8;
+/**
+ * The handle tilt (degrees) from `a` to `b` when they are cuts of one fan, else null: the shaft of `b` is the shaft of
+ * `a` turned about its marker axis. Read on the shafts, not the dials, which a dial limit may have read again between
+ * the two (`stepProbe`); electronic in-plane steering is left out with the shaft.
+ */
+function fanTilt(a: ProbeControl, b: ProbeControl): number | null {
+  if (Math.hypot(a.u - b.u, a.v - b.v) > 0.10 || Math.abs(a.pressure - b.pressure) > 0.025) return null;
+  const turn = qMul(qConjugate(shaftAtSkin(a)), shaftAtSkin(b));
+  const tilt = 2 * Math.atan2(Math.sign(turn.w || 1) * turn.x, Math.abs(turn.w));
+  const residual = radToDeg(qAngleBetween(qFromAxisAngle(v3(1, 0, 0), tilt), turn));
+  return Math.abs(radToDeg(tilt)) <= 9 && residual <= 0.8 ? radToDeg(tilt) : null;
 }
 
 export function comparableLvotCuts(a: LvotCut, b: LvotCut): boolean {
-  return a.acquisitionKey === b.acquisitionKey && a.beats >= 2 && b.beats >= 2 && sameFan(a.probe, b.probe) &&
-    Math.abs(a.probe.tiltDeg - b.probe.tiltDeg) >= 2 &&
+  return a.acquisitionKey === b.acquisitionKey && a.beats >= 2 && b.beats >= 2 && Math.abs(fanTilt(a.probe, b.probe) ?? 0) >= 2 &&
     Math.min(a.minRrS, b.minRrS) >= 0.88 * Math.max(a.maxRrS, b.maxRrS);
 }
 
@@ -62,7 +66,7 @@ export function compareLvotCuts(sweep: LvotSweep, peers: LvotCut[]): LvotSweep {
   let {lowerTilt, higherTilt, wider} = sweep;
   for (const peer of peers) {
     if (!comparableLvotCuts(peer, sweep.cut)) continue;
-    if (peer.probe.tiltDeg < sweep.cut.probe.tiltDeg) lowerTilt = true;
+    if (fanTilt(peer.probe, sweep.cut.probe)! > 0) lowerTilt = true;
     else higherTilt = true;
     if (widerLvotCut(peer, sweep.cut) && (!wider || peer.lowerRepeatCm > wider.lowerRepeatCm)) wider = peer;
   }
@@ -123,7 +127,7 @@ export function assessLvotSweep(cine: CineBuffer, displayed: CineFrame, mid: Cin
   for (let i = anchor?.offset ?? -cine.length; i > -cine.length; i--) {
     const f = cine.select(i)!;
     const a = f.acquisition;
-    if (comparisonKey(f) !== scope || !sameFan(a.probe, ref.probe)) break;
+    if (comparisonKey(f) !== scope || fanTilt(a.probe, ref.probe) === null) break;
     const group = groups.at(-1);
     if (group && sameCineProbePosition(group[0]!.acquisition.probe, a.probe, true)) group.push(f);
     else groups.push([f]);
@@ -135,7 +139,8 @@ export function assessLvotSweep(cine: CineBuffer, displayed: CineFrame, mid: Cin
   if (!current || cut.beats < 2) return result;
   const peers: LvotCut[] = [];
   for (const group of groups) {
-    if (group === current || group.length < 3 || Math.abs(cut.probe.tiltDeg - group[0]!.acquisition.probe.tiltDeg) < 2) continue;
+    const g = group[0]!.acquisition.probe;
+    if (group === current || group.length < 3 || Math.abs(fanTilt(g, cut.probe) ?? cut.probe.tiltDeg - g.tiltDeg) < 2) continue;
     const peer = sampleCut(group, read, mid);
     if (peer) peers.push(peer);
   }

@@ -12,6 +12,8 @@ export interface NormalRange {
   low?: number;
   high?: number;
   referenceId: string;
+  /** Decimals the range text keeps, when the guideline writes the limit with them («≤ 1,0»). */
+  decimals?: number;
 }
 
 const same = (r: NormalRange): Record<Sex, NormalRange> => ({ male: r, female: r });
@@ -87,6 +89,9 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'e-eprime-lateral': same({ high: 13, referenceId: 'ase-diastolic-2025' }),
   // the long-standing 35 mmHg; the 2025 algorithms read the TR velocity, flagged above
   rvsp: same({ high: 35, referenceId: 'ase-right-heart-2025' }),
+  // RV/LV basal ratio in A4C > 1.0 (ESC/ERS 2022 PH sign): calipers on the rendered A4C at ED read PH 1.24, the other
+  // nine 0.53-0.87 (MS)
+  'rv-lv-basal-ratio': same({ high: 1.0, referenceId: 'ase-right-heart-2025', decimals: 1 }),
   'rv-fac': same({ low: RIGHT_HEART_RULES.facAbnormal.value, referenceId: 'ase-right-heart-2025' }),
   'rv-s-prime': same({ low: RIGHT_HEART_RULES.sPrimeAbnormal.value, referenceId: 'ase-right-heart-2025' }),
   // < 105 ms is a pulmonary hypertension sign (ESC/ERS 2022, ASE 2025)
@@ -150,7 +155,8 @@ export function rangeFlag(
 export function rangeText(id: string, sex: Sex, ageYears?: number): string | null {
   const r = rangeFor(id, sex, ageYears);
   if (!r) return null;
-  const f = (v: number) => v.toLocaleString('es-ES', { maximumFractionDigits: 2 });
+  const f = (v: number) =>
+    v.toLocaleString('es-ES', { minimumFractionDigits: r.decimals ?? 0, maximumFractionDigits: Math.max(2, r.decimals ?? 0) });
   if (r.low !== undefined && r.high !== undefined) return `${f(r.low)}–${f(r.high)}`;
   return r.high !== undefined ? `≤ ${f(r.high)}` : `≥ ${f(r.low!)}`;
 }

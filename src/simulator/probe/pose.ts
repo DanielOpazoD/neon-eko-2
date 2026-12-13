@@ -91,6 +91,69 @@ export function manipulateProbe(from: ProbeControl, to: ProbeControl): ProbeCont
   return { ...to, grip: rebase ? gripAt(from) : g };
 }
 
+/** The tilt and rock dial limits (`clampProbe` in the store). */
+export const TILT_LIMIT_DEG = 70;
+export const ROCK_LIMIT_DEG = 60;
+/** Dials this far (degrees) from the probe as held are re-read before a limit stops a gesture (`stepProbe`). */
+const DIAL_DRIFT_DEG = 0.5;
+
+/** The shaft's orientation relative to the skin: the held orientation without the sector's in-plane steering. */
+export function shaftAtSkin(c: ProbeControl): Quat {
+  const q = orientationAtSkin(c);
+  const steer = sectorSteering(c.grip, c.rotationDeg);
+  return steer ? qMul(q, qFromAxisAngle(Y, -steer)) : q;
+}
+
+/**
+ * The probe as held, its tilt and rock dials read again from where the shaft points. The dials sum the hand's
+ * gestures, and 3D turns do not commute: after a change of window they can read 70° on a shaft 13-26° off the skin
+ * normal. Tilt and rock come from the skin-normal row of R = Rz(rotation)·Rx(tilt)·Ry(rock), which does not depend on
+ * the rotation, so the rotation dial and the steering stay and the orientation is exactly the same. Of the readings of
+ * that row (tilt or 180° − tilt, rock + 180°, rock ± 360°) the one nearest the dials is kept, so a dial does not wrap.
+ */
+export function reheldDials(c: ProbeControl): ProbeControl {
+  const shaft = shaftAtSkin(c);
+  const e0 = qRotate(shaft, X).z, e1 = qRotate(shaft, Y).z, e2 = qRotate(shaft, Z).z;
+  const tilt = (Math.asin(Math.max(-1, Math.min(1, e1))) * 180) / Math.PI;
+  const rock = (Math.atan2(-e0, e2) * 180) / Math.PI;
+  const near = (k: number) => k - 360 * Math.round((k - c.rockDeg) / 360);
+  let tiltDeg = tilt, rockDeg = near(rock);
+  for (const t of [180 - tilt, -180 - tilt]) {
+    const k = near(rock + 180);
+    if (Math.abs(t - c.tiltDeg) + Math.abs(k - c.rockDeg) < Math.abs(tiltDeg - c.tiltDeg) + Math.abs(rockDeg - c.rockDeg))
+      [tiltDeg, rockDeg] = [t, k];
+  }
+  const grip = gripAt(c);
+  return { ...c, tiltDeg, rockDeg, grip: { ...grip, tiltDeg, rockDeg } };
+}
+
+/**
+ * A hand gesture (degrees) on the probe as held: the store's nudge and the hints' candidate moves. When the pressed
+ * dial would cross its limit and the dials have drifted from the probe, they are read again (`reheldDials`) and the
+ * limit is checked on that reading, so a dial sum cannot stop a probe that is well inside it. The orientation never
+ * jumps: a dial the gesture does not move is left as it is, and the moved one only stops short of its limit, never
+ * turns back. A press the limit stops leaves the probe as it was.
+ */
+export function stepProbe(
+  from: ProbeControl,
+  delta: Partial<Pick<ProbeControl, 'rotationDeg' | 'tiltDeg' | 'rockDeg'>>,
+): ProbeControl {
+  const limits = [['tiltDeg', TILT_LIMIT_DEG], ['rockDeg', ROCK_LIMIT_DEG]] as const;
+  let base = from;
+  if (limits.some(([k, lim]) => delta[k] && Math.abs(from[k] + delta[k]) > lim)) {
+    const held = reheldDials(from);
+    if (limits.some(([k]) => Math.abs(held[k] - from[k]) > DIAL_DRIFT_DEG)) base = held;
+  }
+  const rotation = base.rotationDeg + (delta.rotationDeg ?? 0);
+  const to = { ...base, rotationDeg: ((((rotation + 180) % 360) + 360) % 360) - 180 };
+  for (const [k, lim] of limits) {
+    const d = delta[k] ?? 0, b = base[k];
+    if (d) to[k] = d > 0 ? Math.max(b, Math.min(lim, b + d)) : Math.min(b, Math.max(-lim, b + d));
+  }
+  if (base !== from && !delta.rotationDeg && limits.every(([k]) => to[k] === base[k])) return from;
+  return manipulateProbe(base, to);
+}
+
 /** A control moved by a tilt and a rotation (degrees), within the app's limits (`clampProbe` in the store). */
 export function nudgedControl(
   base: ProbeControl,
