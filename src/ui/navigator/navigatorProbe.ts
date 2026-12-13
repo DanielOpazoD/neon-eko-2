@@ -5,6 +5,9 @@ import { beamFrameFromPose, type BeamFrame, type ProbePose } from '@/simulator/p
 
 /** The transducer of the 3D navigator and the imaging sector it casts. */
 
+/** The marker dot in the probe's own frame (cm): +x is the marker side, -z up the shaft. A marker drag follows it. */
+export const MARKER_DOT_LOCAL = { x: 1.34, y: 0, z: -2.15 } as const;
+
 /**
  * Phased-array cardiac transducer (GE M5S-D / 3S-RS proportions: 2.85 × 1.90 cm footprint).
  * Local frame: x lateral (marker side), y elevation, z ALONG THE BEAM into the patient
@@ -131,7 +134,7 @@ export function buildProbe(): { probe: THREE.Group; marker: THREE.Group } {
       roughness: 0.25,
     }),
   );
-  dot.position.set(1.34, 0, -2.15);
+  dot.position.set(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y, MARKER_DOT_LOCAL.z);
   // Subtle wrap-around cyan collar stripe on the +x hemisphere of the barrel so orientation reads from straight-on views
   const stripe = new THREE.Mesh(
     new THREE.TorusGeometry(1.06, 0.085, 8, 24, Math.PI * 0.58),

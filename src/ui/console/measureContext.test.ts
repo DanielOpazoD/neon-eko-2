@@ -913,6 +913,13 @@ describe('measurements offered on a frozen image and their sequence', () => {
       ['ar-vena-contracta', 'mr-vena-contracta', 'mr-pisa-radius'],
     );
     assert.deepEqual(ids(contextualSpecs('a5c', 'color', [])), []);
+    // the effusion caliper is never a chip (the panel offers it), however many calipers are already on the image
+    const psax = contextualSpecs('psax-pm', '2d', [taken('ivsd'), taken('lv-edd')]);
+    assert.ok(!ids(psax).includes('pericardial-effusion'), ids(psax).join());
+    const plax = contextualSpecs('plax', '2d', ['ivsd', 'lv-edd', 'lvpwd', 'aortic-root', 'lv-esd'].map((id) => taken(id)));
+    assert.deepEqual(ids(plax), ['la-ap', 'lvot-diameter']);
+    assert.deepEqual(ids(contextualSpecs('psax-pm', 'color', [])), []);
+    assert.deepEqual(ids(contextualSpecs('subcostal-4c', '2d', [])), []);
   });
 
   it('skips what is already on the image, and offers the first three again once all are taken', () => {

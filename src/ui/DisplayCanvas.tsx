@@ -46,7 +46,7 @@ import {
   type MeasurementChipDeleteTarget,
 } from './display/overlayDraw';
 import { frameSizeForBox } from './display/frameSize';
-import { pendingAcquisitionKey } from './display/measurementPlacement';
+import { pendingAcquisitionKey, pendingStripPoints } from './display/measurementPlacement';
 import { pendingSession } from './display/pendingSession';
 import { isCompatMouseEvent, isTouchLikePointer, tapCount, touchHitRadiusPx } from './display/pointerInput';
 import {
@@ -206,10 +206,13 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         const seed = state.activeTool === 'slope' ? slopeSeedPoint(state.activeMeasurementId, state.measurements, out) : null;
         pending.points = seed ? [seed] : [];
         pending.captureSector = undefined;
+        pending.captureStrip = seed ? { ...out.strip } : undefined;
         pending.context = context;
       }
       pendingSession.setCount(pending.points.length);
-      const pendingReproj = reprojectGeometry(pending.points, pending.captureSector, out.sector);
+      const pendingReproj = pending.captureStrip
+        ? pendingStripPoints(pending.points, pending.captureStrip, out.strip)
+        : reprojectGeometry(pending.points, pending.captureSector, out.sector);
       // the free slope reads as the PHT it will be stored as, so the number under the cursor does not change on the click
       const previewSpecId = state.activeMeasurementId ?? (state.activeTool === 'slope'
         ? (freeSlopePhtSpec(out, out.acquisition?.modality ?? state.modality, modePolicy(state.mode).showViewFeedback)?.id ?? null)

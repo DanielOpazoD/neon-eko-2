@@ -28,7 +28,7 @@ import {
   type WindowId,
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
-import { apexForeshortened, FORESHORTENING_REMEDY } from '@/simulator/windows/viewDefinitions';
+import { apexForeshortened, FORESHORTENING_REMEDY, SHADOW_CAUSE_FRACTION } from '@/simulator/windows/viewDefinitions';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings, type ImagingModality, type PolarFrame } from '@/simulator/renderer/types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
@@ -41,6 +41,7 @@ import {
 import { bmodeEchoGain, clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
+import { AUTO_OPT_MIN_MYOCARDIUM_SHARE, autoOptLines } from '@/simulator/renderer/postprocess/autoOpt';
 import { hiddenSegmentCodes, segmentCoverage, type SegmentCoverage } from './segmentCoverage';
 
 /**
@@ -50,6 +51,12 @@ import { hiddenSegmentCodes, segmentCoverage, type SegmentCoverage } from './seg
  * darkest) tenth of those images. It replaced a check calibrated on textbook "anechoic blood" (blood mean above 22%
  * of white was overgain), which flagged half of the clinical optimal-window images — and the calibrated default — as
  * overgained.
+ *
+ * Above the shadow fraction at which the tutor names a shadow (`SHADOW_CAUSE_FRACTION`), the gain is judged on the
+ * myocardium and blood the beam reaches: gain cannot bring back echo a rib or the lung stopped, and the shadow has its
+ * own hint and score. Read with the shadow, rib-shadowed poses were told «Sube la ganancia» at the default gain (118 of
+ * 400 poses of 10 cases × 5 views, probe moved 1-1.5 cm, one frame each at the high tier; 10 now). Below the threshold
+ * the diffuse loss of the far walls, which the CAMUS medians include, stays in the check.
  */
 const GOOD = Object.values(CAMUS_GOOD);
 const BLOOD_OK = Math.max(...GOOD.map((q) => q.cavityGrey.p75)) / 255;
@@ -64,6 +71,11 @@ const GAIN_PENALTY_AT_FENCE = 0.3;
  * the LV myocardium the reference measured, so undergain is not judged (it flagged the subcostal IVC at −6 dB).
  */
 const MIN_LV_SAMPLES = 30;
+/**
+ * A sample is in shadow below this share of the transmission expected through soft tissue at its depth
+ * (`expectedTransmission`): the landmark test, the shadow fraction and Auto-Opt read the same line.
+ */
+export const SHADOW_TRANSMISSION_SHARE = 0.2;
 
 /**
  * Least echo loss (dB) of a power cut that the tutor names as a cause of a dark image. A smaller cut barely changes the
@@ -113,6 +125,8 @@ export function powerDbText(db: number): string {
 
 /** Above this gain (dB) THI alone does not clear a bright cavity: HFrEF A4C with THI on passes the check at +3 dB (0.96). */
 const THI_CLEARS_GAIN_DB = 3;
+/** Least TGC cut (dB) over the LV myocardium that the gain hint names. */
+const TGC_HINT_MIN_CUT_DB = 3;
 
 /** A transmit frequency as the tutor's prose writes it («3,5 MHz»). */
 export function frequencyText(mhz: number): string {
@@ -130,6 +144,9 @@ export function frequencyText(mhz: number): string {
  * clutter at any gain (HFrEF A4C: overgain from 0 to −6 dB, a gain check of 1.00 with THI on at −3 dB). Above the
  * default frequency the myocardium darkens by attenuation and the mid-field stays noise-limited at any gain (normal
  * A4C, myocardium against blood at 6-8 cm: AUC 0.74 at 3.5 MHz, 0.96 at 2.5 MHz): «Penetración» is the remedy.
+ * In 2D, TGC bands lowered over the LV (`lvTgcDb`, the mean TGC on its myocardium), by at least as much as the gain sits
+ * below the default, are the TGC's: more gain brightens every depth and leaves the image uneven (HFrEF A2C, near TGC −12 and
+ * +6 dB of gain: near and far LV myocardium 0.28 and 0.52).
  */
 export function gainHint(
   overgain: boolean,
@@ -137,6 +154,7 @@ export function gainHint(
   reducedPowerDb: number | null | undefined,
   modality?: ImagingModality,
   acquisition?: Pick<AcquisitionSettings, 'harmonics' | 'frequencyMHz' | 'gainDb'>,
+  lvTgcDb?: number,
 ): string {
   const power = darkMyocardium ? reducedPowerDb : null;
   if (power !== null && power !== undefined) {
@@ -149,15 +167,25 @@ export function gainHint(
     return acquisition && !acquisition.harmonics
       ? `Sin armónicos, el clutter aclara la cavidad: activa THI${acquisition.gainDb > THI_CLEARS_GAIN_DB ? ' y baja la ganancia' : ''}.`
       : 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
-  return acquisition && acquisition.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz
-    ? `Miocardio oscuro: a ${frequencyText(acquisition.frequencyMHz)} el haz se atenúa más. Usa Penetración (frecuencia más baja).`
-    : 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
+  if (acquisition && acquisition.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz)
+    return `Miocardio oscuro: a ${frequencyText(acquisition.frequencyMHz)} el haz se atenúa más. Usa Penetración (frecuencia más baja).`;
+  // the TGC bands and their «Reset» are on the 2D console only
+  if (
+    acquisition &&
+    (modality === undefined || modality === '2d') &&
+    lvTgcDb !== undefined &&
+    lvTgcDb <= -TGC_HINT_MIN_CUT_DB &&
+    -lvTgcDb >= DEFAULT_ACQUISITION.gainDb - acquisition.gainDb
+  )
+    return 'Miocardio oscuro: la TGC está bajada a esa profundidad. Sube esas bandas o pulsa Reset en TGC.';
+  return 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
 }
 
-function histogramMedian(h: Uint32Array, n: number): number {
+/** Median grey of a histogram whose upper 256 bins count the shadowed samples, read with or without them. */
+function histogramMedian(h: Uint32Array, n: number, withShadow: boolean): number {
   let acc = 0;
-  for (let g = 0; g < h.length; g++) {
-    acc += h[g]!;
+  for (let g = 0; g < 256; g++) {
+    acc += h[g]! + (withShadow ? h[g + 256]! : 0);
     if (acc * 2 >= n) return g / 255;
   }
   return 0;
@@ -293,6 +321,28 @@ export function expectedTransmission(
   return base * wallLoss;
 }
 
+/**
+ * 1 on the samples of a frame in shadow (`SHADOW_TRANSMISSION_SHARE` of `expectedTransmission`), 0 elsewhere: the
+ * samples Auto-Opt leaves out, as the gain check does once a shadow is named.
+ */
+export function shadowMask(
+  frame: Pick<PolarFrame, 'spec' | 'transmission'>,
+  frequencyMHz: number,
+  harmonics: boolean,
+  windowAttenuation = 0,
+  chestWallCm = 0,
+): Uint8Array {
+  const { lines, samples, depthCm } = frame.spec;
+  const floor = new Float64Array(samples);
+  for (let si = 0; si < samples; si++) {
+    const r = ((si + 0.5) * depthCm) / samples;
+    floor[si] = SHADOW_TRANSMISSION_SHARE * expectedTransmission(r, frequencyMHz, harmonics, windowAttenuation, chestWallCm);
+  }
+  const mask = new Uint8Array(lines * samples);
+  for (let i = 0; i < mask.length; i++) mask[i] = (frame.transmission[i] ?? 0) < floor[i % samples]! ? 1 : 0;
+  return mask;
+}
+
 function testLandmark(
   p: Vec3,
   radius: number,
@@ -324,7 +374,7 @@ function testLandmark(
   const tol = landmarkReachCm(radius);
   // shadow test is relative to the expected soft-tissue + habitus chest-wall attenuation at this depth
   const expected = expectedTransmission(r, frequencyMHz, harmonics, windowAttenuation, chestWallCm);
-  const lit = transmission > 0.2 * expected;
+  const lit = transmission > SHADOW_TRANSMISSION_SHARE * expected;
   return {
     id: '',
     visible: inSector && planeDist < tol && lit,
@@ -418,13 +468,18 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     tricuspidSamples = 0;
   let rightAtrialRadialSum = 0;
   // grey histograms of the post-console display: LV cavity and LV walls, as CAMUS labels them, and all cardiac
-  // blood for views without the LV
-  const hLvBlood = new Uint32Array(256),
-    hLvMyo = new Uint32Array(256),
-    hBlood = new Uint32Array(256);
-  let lvBloodN = 0,
-    lvMyoN = 0,
-    bloodN = 0;
+  // blood for views without the LV. Shadowed samples count in the upper 256 bins, the lit ones in the lower; the
+  // counts and the TGC on the LV myocardium are kept as [lit, shadowed]
+  const hLvBlood = new Uint32Array(512),
+    hLvMyo = new Uint32Array(512),
+    hBlood = new Uint32Array(512);
+  const lvBloodN = [0, 0],
+    lvMyoN = [0, 0],
+    bloodN = [0, 0],
+    lvMyoTgc = [0, 0];
+  // lit myocardium on the lines Auto-Opt reads
+  let litMyocardium = 0;
+  const [readFrom, readTo] = autoOptLines(lines);
   const n = lines * samples;
   const dr = frame.spec.depthCm / samples;
   // the first obstacle sample of each line, then the nearest of the line and its two neighbours on either side
@@ -462,7 +517,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       if (st === Structure.RaCavity) rightAtrialRadialSum += r;
       const shadow =
         (frame.transmission[i] ?? 0) <
-        0.2 *
+        SHADOW_TRANSMISSION_SHARE *
           expectedTransmission(r, settings.frequencyMHz, settings.harmonics, windowAtten, chestWallCm);
       if (shadow) {
         shadowed++;
@@ -478,19 +533,23 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         const dp = (pm!.x - x) ** 2 + (pm!.y - y) ** 2;
         (da < dp ? al! : pm!).samples++;
       }
+      const li = (i - si) / samples;
+      if (t === Tissue.Myocardium && !shadow && li >= readFrom && li < readTo) litMyocardium++;
       if (input.display) {
-        const g = input.display[i] ?? 0;
+        const k = shadow ? 1 : 0;
+        const g = (input.display[i] ?? 0) + 256 * k;
         if (t === Tissue.Blood) {
           hBlood[g]!++;
-          bloodN++;
+          bloodN[k]!++;
           if (st === Structure.LvCavity) {
             hLvBlood[g]!++;
-            lvBloodN++;
+            lvBloodN[k]!++;
           }
         } else if (t === Tissue.Myocardium) {
           if (st >= Structure.LvWallSeptal && st <= Structure.LvApex) {
             hLvMyo[g]!++;
-            lvMyoN++;
+            lvMyoN[k]!++;
+            lvMyoTgc[k]! += tgcAtDepth(settings, r);
           }
         }
       }
@@ -506,13 +565,23 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const heartCoverage = cardiac / (n / 3);
   const shadowFraction = cardiac ? shadowed / cardiac : 1;
   const diffuseShadow = shadowed > 0 && obstacleShadowed / shadowed < DIFFUSE_SHADOW_SHARE;
-  const bloodMedian =
-    lvBloodN >= MIN_LV_SAMPLES
-      ? histogramMedian(hLvBlood, lvBloodN)
-      : bloodN
-        ? histogramMedian(hBlood, bloodN)
+  // where a shadow is named, the gain is judged on the samples the beam reaches
+  const withShadow = shadowFraction <= SHADOW_CAUSE_FRACTION;
+  const count = (c: number[], all = withShadow): number => c[0]! + (all ? c[1]! : 0);
+  const bloodMedianOf = (all: boolean): number =>
+    count(lvBloodN, all) >= MIN_LV_SAMPLES
+      ? histogramMedian(hLvBlood, count(lvBloodN, all), all)
+      : count(bloodN, all)
+        ? histogramMedian(hBlood, count(bloodN, all), all)
         : 0;
-  const myoMedian = lvMyoN >= MIN_LV_SAMPLES ? histogramMedian(hLvMyo, lvMyoN) : 1;
+  const bloodMedian = bloodMedianOf(withShadow);
+  // nor where so little myocardium is lit that Auto-Opt asks for nothing: the shadow hint says to move first (normal
+  // A4C one space up, 88 % in shadow: «Sube la ganancia» while a press of Auto-Opt changed nothing)
+  const judgeMyocardium =
+    count(lvMyoN) >= MIN_LV_SAMPLES && (withShadow || litMyocardium >= (AUTO_OPT_MIN_MYOCARDIUM_SHARE * (readTo - readFrom) * samples) / 3);
+  const myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN), withShadow) : 1;
+  /** Mean TGC (dB) on the LV myocardium the gain check read: the hint names lowered bands (`gainHint`). */
+  const lvTgcDb = count(lvMyoN) ? count(lvMyoTgc) / count(lvMyoN) : 0;
   let gainScore = 1;
   const overgain = bloodMedian > BLOOD_OK;
   const darkMyocardium = myoMedian < MYO_OK;
@@ -709,8 +778,8 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const hints: string[] = [];
   // whatever the view, the segments come from the tissue in the frame; their border visibility from the displayed image
   const shown =
-    input.display && bloodN > 0
-      ? { grey: input.display, cavityGrey: Math.round(bloodMedian * 255) }
+    input.display && count(bloodN, true) > 0
+      ? { grey: input.display, cavityGrey: Math.round((withShadow ? bloodMedian : bloodMedianOf(true)) * 255) }
       : undefined;
   const hidden = input.heartPose
     ? hiddenSegmentCodes(frame, heart, input.heartPose, beam)
@@ -819,7 +888,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     !(poorContact && !overgain && !reducedPowerDark) &&
     !(penetrationHint && !overgain && !reducedPowerDark)
   )
-    hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality, settings));
+    hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality, settings, lvTgcDb));
   return {
     window,
     bestViewId: view.id,

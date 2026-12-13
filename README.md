@@ -178,6 +178,16 @@ El corte muestra siempre el sector completo con la sonda en el vértice; con zoo
 
 **Tutor de imagen.** Una sombra difusa (profundidad y miocardio, sin costilla ni pulmón delante) ya no se atribuye a una costilla: el tutor propone Penetración. Con THI apagado propone activarlo, y a frecuencia alta, bajarla, en lugar de culpar a la ganancia; con la consola por defecto el texto no cambia.
 
+**Sonda en el navegador 3D.** La rueda y el pellizco avanzan según el recorrido del gesto: un clic suelto de ratón sigue girando 3°, pero un deslizamiento del trackpad gira ≈ 20–27° en lugar de 135°. Un deslizamiento lateral ya no detiene la transición de un preset, y Shift + rueda funciona también en macOS. Arrastrar el marcador cian gira la sonda 0,5° por píxel en la dirección en que se mueve el marcador en pantalla (antes, entre −62° y +106° por el mismo gesto, y al revés en A3C, VCI y en «Mirar plano de frente»). Un clic en el número del dial ya no cambia la rotación.
+
+**Medir en tablet.** En pantallas estrechas (tablet apaisada, teléfono) las mediciones de dos clics sobre un trazo congelado (TD, PHT, VTI, intervalos, TAPSE, Vp) ya se completan: el primer punto se conserva en segundos y m/s cuando la barra inferior hace más pequeña la imagen. La tarjeta «Midiendo» ya no repite los botones de esa barra.
+
+**Imagen y tutor.** Con una sombra nombrada (> 20 % del sector), la ganancia se juzga sobre el miocardio al que llega el haz, y **Auto-Opt** deja fuera las muestras en sombra (tras una costilla subía 6–8 dB y aclaraba la sangre). «Por qué» ya no dice «Sube la ganancia» junto a «no subas la ganancia»; una ganancia realmente baja sigue avisándose. Si la TGC está bajada sobre el VI, el consejo la nombra («Sube esas bandas o pulsa Reset en TGC»).
+
+**Doppler.** El CW recibe a lo largo de todo el haz (≥ 24 cm), no solo hasta la profundidad mostrada: al reducir a 10 cm, la EAo severa sigue en ≈ 4,2 m/s y la IT de la HTP en 3,7 m/s (antes 1,85 m/s y sin señal), y el ángulo del CW describe el chorro del trazo. Las marcas de 0,25 m/s del eje se rotulan exactas (0.25, no 0.3).
+
+**Informe.** Vmax, gradiente medio, AVA y cociente de velocidades aórticos, el AVM y el gradiente mitral, la velocidad y el gradiente del TSVI en reposo y el área de la AD (> 19 cm², ASE 2025) llevan su píldora «alto/bajo». Nuevo caliper telediastólico de derrame pericárdico (PLAX, PSAX pap.) cuyo valor cita la conclusión, sin chip sobre la imagen ni puntuación. En el taponamiento, la variación respiratoria de la E mitral se marca por encima del 25 % y se cita («Signos de taponamiento (variación E mitral 35 %)»); con respiración libre la media usa hasta 8 latidos, una respiración completa.
+
 ## Referencias de investigación
 
 - [Resultados y límites del paso 1](docs/paso-1/RESULTADOS.md). El estudio del reflector en PyMUST se puede repetir con Python y `python -m pip install pymust==0.1.9`, seguido de `python scripts/referencias/punto_pymust.py` y `python scripts/referencias/comparar_perfiles.py`. Las versiones de la ejecución constan en el JSON de resultados.

@@ -183,6 +183,21 @@ describe('Auto-Opt (iScan)', () => {
     assert.ok(computeAutoOpt(shown, arc, SPEC, s).gainDb > s.gainDb + 12);
   });
 
+  it('leaves the samples in shadow unread: a rib shadow does not lift the gain, and a sector all in shadow asks nothing', () => {
+    const lit = phantom(-24, 20, 0.6);
+    const s = settingsWith(-3);
+    const target = apply(s, press(lit, s));
+    // half the lines behind a rib: 40 dB of echo lost on every depth
+    const shadowed = { ...lit, level: lit.level.map((l, i) => (Math.floor(i / SAMPLES) < LINES / 2 ? l - 40 : l)) };
+    const mask = Uint8Array.from(lit.level, (_, i) => (Math.floor(i / SAMPLES) < LINES / 2 ? 1 : 0));
+    const shown = render(shadowed, target);
+    const read = computeAutoOpt(shown, lit.tissue, SPEC, target, mask);
+    assert.ok(maxBandDiff(read, press(lit, target)) <= 1, `${totals(read)} vs ${totals(press(lit, target))}`);
+    assert.ok(computeAutoOpt(shown, lit.tissue, SPEC, target).gainDb >= target.gainDb + 4, 'read whole, the shadow lifts the gain');
+    const all = new Uint8Array(LINES * SAMPLES).fill(1);
+    assert.deepEqual(computeAutoOpt(shown, lit.tissue, SPEC, target, all), { gainDb: target.gainDb, tgcDb: target.tgcDb });
+  });
+
   describe('over the last beat', () => {
     const diastole = phantom(-22, 20, 1.2);
     const systole = phantom(-28, 20, 1.2); // the same heart 6 dB darker in systole
@@ -302,6 +317,32 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
       assert.ok(maxBandDiff(results[0]!, results[1]!) <= 2, `${totals(results[0]!)} vs ${totals(results[1]!)}`);
     });
   }
+
+  it('behind a rib: reads the lit heart only, and keeps the console when almost nothing is lit', () => {
+    // the A4C preset slid 1.5 cm up: read with the rib shadow, one press asked +7 dB (1 cm toward the sternum too, 74 %
+    // in shadow) and +8 dB (88 %), and the lit cavity greyed to 0.31; the lit heart alone asks +1 dB
+    const press = (du: number): AutoOptResult => {
+      const inp = baseInput();
+      const core = new SimulatorCore(caseDef, inp);
+      try {
+        core.step(0.02);
+        const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+        assert.ok(res?.kind === 'canonicalControl');
+        core.setInput({ ...inp, probe: { ...res.control, v: res.control.v + 1.5, u: res.control.u + du } });
+        const rr = core.models.tables.rrS;
+        for (let k = 0; k < 24; k++) core.step(rr / 12);
+        const o = core.request({ kind: 'autoOpt' });
+        assert.ok(o?.kind === 'autoOpt');
+        return { gainDb: o.gainDb, tgcDb: o.tgcDb };
+      } finally {
+        core.dispose();
+      }
+    };
+    const partial = press(-1);
+    assert.ok(partial.gainDb <= 3, `gain ${partial.gainDb}`);
+    const dflt = baseInput().settings;
+    assert.deepEqual(press(0), { gainDb: dflt.gainDb, tgcDb: dflt.tgcDb });
+  });
 
   it('suprasternal arch: almost no heart in the sector, one press keeps the gain and TGC', () => {
     const probe = controlThroughCrux(getViewTarget('suprasternal-arch'), models.heart, models.thorax, null);

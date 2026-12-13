@@ -15,6 +15,17 @@ import type { Measurement } from './types';
 
 const AR_CASE = 'aortic-regurgitation-severe';
 
+test('the pericardial effusion is an end-diastolic 2D caliper on PLAX and PSAX, scored only where there is one', () => {
+  const spec = getMeasurementSpec('pericardial-effusion')!;
+  assert.deepEqual([spec.tool, spec.phase, spec.placement?.segment, spec.group], ['caliper', 'ed', 'space', 'pericardium']);
+  assert.deepEqual(spec.modalities, ['2d']);
+  assert.deepEqual(spec.views, ['plax', 'psax-pm']);
+  assert.equal(spec.truth(computeGroundTruth(loadCaseById('pericardial-effusion-tamponade'))), 2.2);
+  assert.equal(spec.truth(computeGroundTruth(loadCaseById('normal-excellent-window'))), null);
+  // not a required item of any case (a user decision)
+  for (const c of CASE_INPUTS) assert.ok(!loadCaseById(c.id).requiredMeasurements.some((r) => r.measurementId === spec.id), c.id);
+});
+
 test('the AR vena contracta is a colour caliper on PLAX against the neck the jet is built from', () => {
   const spec = getMeasurementSpec('ar-vena-contracta')!;
   assert.ok(spec);
