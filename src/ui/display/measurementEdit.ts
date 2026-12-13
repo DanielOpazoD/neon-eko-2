@@ -1,4 +1,4 @@
-import { evaluateCapture, specFor } from '@/app/measurementCapture';
+import { evaluateCapture, regradeNyquistEdge, specFor } from '@/app/measurementCapture';
 import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import type { PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
@@ -252,6 +252,7 @@ export function recomputeEditedMeasurement(
         captureStrip: { ...hud.strip },
         value: vMps * scale,
         derived: { ...ms.derived, gradientMmHg: 4 * vMps * vMps },
+        technique: regradeNyquistEdge(ms.technique, spec, hud, acquiredMode, [pt]),
       },
     };
   }
@@ -307,6 +308,7 @@ export function recomputeEditedMeasurement(
           meanGradientMmHg: summary.meanGradientMmHg,
           peakGradientMmHg: summary.peakGradientMmHg,
         },
+        technique: regradeNyquistEdge(ms.technique, spec, hud, acquiredMode, sorted),
       },
     };
   }

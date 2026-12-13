@@ -3,7 +3,7 @@ import type { SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec, type MeasurementSpec } from '@/simulator/measurements/protocol';
 import { cutBySectorDepth } from '@/simulator/measurements/simpson';
-import { evaluateTechnique, type MeasurementContext } from '@/education/technique';
+import { evaluateTechnique, LEVEL_FACTOR, nyquistEdgeFinding, type MeasurementContext } from '@/education/technique';
 import { pixelToPolar } from '@/simulator/renderer/scanConvert';
 import type { PhaseMarks } from '@/simulator/core/protocol';
 
@@ -104,8 +104,8 @@ export interface CaptureExtras {
   stripPoints?: { x: number; y: number }[];
 }
 
-/** Share of the velocity span (4 of 256 bins, the band the aliasing detector reads) counted as the scale edge. */
-const NYQUIST_EDGE_FRACTION = 0.015;
+/** Share of the velocity span (2 of 256 bins) counted as the scale edge: every wrapped peak in the case sweep sits there. */
+const NYQUIST_EDGE_FRACTION = 0.008;
 
 /**
  * Whether a point placed on a pulsed (PW/TDI) strip sits at its top or bottom scale edge, where the spectrum wraps: the
@@ -120,6 +120,28 @@ export function atNyquistEdge(strip: SimOutput['strip'], pts: readonly { x: numb
     const v = strip.topValue - ((p.y - strip.y) / strip.height) * span;
     return Math.abs(v) > 0.1 * span && (strip.topValue - v <= tol || v - strip.bottomValue <= tol);
   });
+}
+
+/**
+ * The technique of a strip velocity/VTI whose points were dragged: only the Nyquist-edge finding depends on where the
+ * points sit, so it alone is re-judged; the rest keeps what the capture saw (a one-click envelope, its view).
+ */
+export function regradeNyquistEdge(
+  technique: Measurement['technique'],
+  spec: MeasurementSpec | undefined,
+  hud: SimOutput,
+  modality: string,
+  pts: readonly { x: number; y: number }[],
+): Measurement['technique'] {
+  if (!technique || !spec) return technique;
+  const was = technique.findings.find((f) => f.code === 'aliasing');
+  const now = atNyquistEdge(hud.strip, pts) ? nyquistEdgeFinding(spec, modality) : null;
+  if (!was && !now) return technique;
+  const findings = was
+    ? technique.findings.flatMap((f) => (f === was ? (now ? [now] : []) : [f]))
+    : [...technique.findings, now!];
+  const score = (technique.score / (was ? LEVEL_FACTOR[was.level] : 1)) * (now ? LEVEL_FACTOR[now.level] : 1);
+  return { score, findings };
 }
 
 /** Technique evaluation for a measurement taken on `hud`; null when the measurement has no protocol id. */

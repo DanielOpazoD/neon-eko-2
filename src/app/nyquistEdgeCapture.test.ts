@@ -8,7 +8,7 @@ import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { effectiveSpectralSettings } from '@/simulator/core/strip/stripCalibration';
 import { envelopeThreshold, isClickColumn, SPECTRAL_BINS, spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
-import { atNyquistEdge, evaluateCapture, specFor } from './measurementCapture';
+import { atNyquistEdge, evaluateCapture, regradeNyquistEdge, specFor } from './measurementCapture';
 
 const pwStrip = (over: Partial<StripInfo> = {}) =>
   ({ kind: 'spectral', aliasing: true, x: 0, y: 100, width: 480, height: 200, topValue: 1.25, bottomValue: -0.75, ...over }) as StripInfo;
@@ -20,8 +20,10 @@ describe('manual PW/TDI peak at the Nyquist edge', () => {
   it('flags a point at either scale edge of a pulsed strip, not inside it, near zero, or on CW', () => {
     const s = pwStrip();
     assert.equal(atNyquistEdge(s, [{ x: 0, y: s.y }]), true);
-    assert.equal(atNyquistEdge(s, [{ x: 0, y: yAt(s, 1.23) }]), true);
-    assert.equal(atNyquistEdge(s, [{ x: 0, y: yAt(s, -0.74) }]), true);
+    assert.equal(atNyquistEdge(s, [{ x: 0, y: yAt(s, 1.24) }]), true);
+    assert.equal(atNyquistEdge(s, [{ x: 0, y: yAt(s, -0.745) }]), true);
+    // 2 of 256 bins: a peak 1 % under the edge (HFrEF E 0.95 on a 0.97 scale) is not flagged
+    assert.equal(atNyquistEdge(s, [{ x: 0, y: yAt(s, 1.23) }]), false);
     assert.equal(atNyquistEdge(s, [{ x: 0, y: yAt(s, 1.18) }, { x: 0, y: yAt(s, 0.4) }]), false);
     assert.equal(atNyquistEdge(pwStrip({ aliasing: false }), [{ x: 0, y: s.y }]), false);
     // the baseline moved to the edge: the start of a trace there is not a wrapped peak
@@ -35,14 +37,35 @@ describe('manual PW/TDI peak at the Nyquist edge', () => {
     const top = [{ x: 0, y: strip.y + 1 }];
     const pw = aliasingFinding(hud, 'mitral-e', 'pw', top);
     assert.equal(pw?.level, 'warn');
-    assert.match(pw?.message ?? '', /Nyquist \(aliasing\).*escala.*línea de base.*continuo/);
-    assert.equal(aliasingFinding(hud, 'lvot-vti', 'pw', top)?.level, 'warn');
+    assert.match(pw?.message ?? '', /Nyquist \(aliasing\).*escala.*línea de base.*usa CW/);
+    // PW-only sites: CW there records another flow (the aortic jet at the LVOT), so it is not offered
+    const lvot = aliasingFinding(hud, 'lvot-vti', 'pw', top);
+    assert.equal(lvot?.level, 'warn');
+    assert.match(lvot?.message ?? '', /muestra antes de la aceleración/);
+    assert.doesNotMatch(lvot?.message ?? '', /CW/);
+    assert.doesNotMatch(aliasingFinding(hud, 'lvot-peak-velocity', 'pw', top)?.message ?? '', /CW/);
+    assert.doesNotMatch(aliasingFinding(hud, 'mitral-a', 'pw', top)?.message ?? 'x', /CW/);
     assert.equal(aliasingFinding(hud, 'mitral-e', 'pw', [{ x: 0, y: yAt(strip, 0.8) }]), undefined);
     assert.equal(aliasingFinding(hud, 'mitral-e', 'cw', top), undefined);
     assert.equal(aliasingFinding(hud, 'mitral-dt', 'pw', top), undefined);
     const tdi = aliasingFinding(hud, 'e-prime-septal', 'tdi', top);
     assert.equal(tdi?.level, 'warn');
-    assert.doesNotMatch(tdi?.message ?? '', /continuo/);
+    assert.doesNotMatch(tdi?.message ?? '', /CW/);
+  });
+
+  it('re-judges only the edge finding when a point is dragged, on and off the edge', () => {
+    const strip = pwStrip();
+    const hud = { phase: 0.65, strip, gate: null, view: { bestViewId: 'a4c', score: 85 } } as unknown as SimOutput;
+    const spec = specFor('mitral-e');
+    const onEdge = evaluateCapture(spec, hud, 'pw', null, { stripPoints: [{ x: 0, y: strip.y }] })!;
+    const offEdge = evaluateCapture(spec, hud, 'pw', null, { stripPoints: [{ x: 0, y: yAt(strip, 0.8) }] })!;
+    const down = regradeNyquistEdge(onEdge, spec, hud, 'pw', [{ x: 0, y: yAt(strip, 0.8) }])!;
+    assert.deepEqual(down.findings, offEdge.findings);
+    assert.ok(Math.abs(down.score - offEdge.score) < 1e-12);
+    const up = regradeNyquistEdge(offEdge, spec, hud, 'pw', [{ x: 0, y: strip.y }])!;
+    assert.equal(up.findings.filter((f) => f.code === 'aliasing').length, 1);
+    assert.ok(Math.abs(up.score - onEdge.score) < 1e-12);
+    assert.equal(regradeNyquistEdge(offEdge, spec, hud, 'pw', [{ x: 0, y: yAt(strip, 0.7) }]), offEdge);
   });
 
   // the point a learner clicks as the peak: the outermost envelope bin of the strip (click columns aside)
