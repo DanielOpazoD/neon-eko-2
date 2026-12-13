@@ -324,16 +324,45 @@ function supportingValue(
   truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
 ): string | null {
   const by = (d: string) => derived.find((r) => r.id === d);
-  const measured = (mid: string) => {
+  const flaggedMeasure = (mid: string) => {
     const a = aggregateProtocolMeasurement(measurements, mid);
-    return a ? formatFlaggedReportValue(a.value, a.units, mid, a.kind, truth?.sex ?? null, truth?.ageYears).text : null;
+    return a ? formatFlaggedReportValue(a.value, a.units, mid, a.kind, truth?.sex ?? null, truth?.ageYears) : null;
+  };
+  const measured = (mid: string) => flaggedMeasure(mid)?.text ?? null;
+  /** The learner's value only when its report flag is the abnormal one: a normal value never supports a finding. */
+  const abnormal = (mid: string, flag: 'alto' | 'bajo') => {
+    const v = flaggedMeasure(mid);
+    return v?.flag === flag ? v.text : null;
+  };
+  /** A derived row flagged as the report's table flags it (a septal or lateral E/e′ against its own site's limit). */
+  const derivedHigh = (row: DerivedRow | undefined, rangeId: string) => {
+    const shown = row ? Number.parseFloat(row.value) : NaN;
+    return truth && Number.isFinite(shown) && reportFlag(rangeId, truth.sex, shown, truth.ageYears) === 'alto'
+      ? quantity(row)
+      : null;
   };
   const named = (name: string, v: string | null) => (v ? `${name} ${v}` : null);
   if (id === 'ef-normal') return quantity(by('ef-biplane') ?? by('ef-simpson'));
   if (id.startsWith('ef-')) return named('FEVI', quantity(by('ef-biplane') ?? by('ef-simpson')));
   if (id === 'rv-dysfunction') return named('TAPSE', measured('tapse'));
   if (id === 'la-dilated') return quantity(by('la-volume-index'));
-  if (id === 'ph-probable') return named('PSVD', quantity(by('rvsp')));
+  // the PSVD needs the cava; the peak TR velocity is the key echo variable (ESC/ERS 2022, ASE 2025)
+  if (id === 'ph-probable') return named('PSVD', quantity(by('rvsp'))) ?? named('IT', abnormal('tr-vmax', 'alto'));
+  if (id === 'lv-dilated') return named('DTDVI', abnormal('lv-edd', 'alto'));
+  if (id === 'diastolic-dysfunction')
+    return named('e′ septal', abnormal('e-prime-septal', 'bajo')) ?? named('e′ lateral', abnormal('e-prime-lateral', 'bajo'));
+  // the first positive LAP criterion in the algorithm's order (ASE 2025); E/A ≥ 2 counts only with reduced e′, so it is
+  // not quoted
+  if (id === 'filling-pressure-elevated') {
+    const ee = by('e-eprime');
+    const eeRange =
+      ee?.num === undefined && ee ? (ee.label.endsWith('septal') ? 'e-eprime-septal' : 'e-eprime-lateral') : 'e-eprime';
+    return (
+      named('E/e′', derivedHigh(ee, eeRange)) ??
+      named('IT', abnormal('tr-vmax', 'alto')) ??
+      named('IVAI', derivedHigh(by('la-volume-index'), 'la-volume-index'))
+    );
+  }
   if (id === 'lvh') return named('IMVI', quantity(by('lv-mass-index')));
   if (id === 'as-mild' || id === 'as-moderate' || id === 'as-severe')
     return named('AVA', quantity(by('ava-continuity'))) ?? named('Vmáx', measured('av-vmax'));
