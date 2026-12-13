@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { annularRelaxationLimits } from './normalRanges';
 import { gradeAorticRegurgitation, gradeAorticStenosis, SCLEROSIS_MAX_VMAX_MPS } from './valveGrading';
 
 const normalFlow = { strokeVolumeIndexMlM2: 42, efPct: 60 };
 
 test('aortic sclerosis up to 2.5 m/s is not a stenosis; mild starts at 2.6 m/s (ASE/EACVI 2017)', () => {
-  const grade = (vmaxMps: number, meanGradientMmHg: number, avaCm2: number) =>
-    gradeAorticStenosis({ vmaxMps, meanGradientMmHg, avaCm2, ...normalFlow });
+  const grade = (vmaxMps: number, meanGradientMmHg: number, avaCm2: number, velocityRatio?: number) =>
+    gradeAorticStenosis({ vmaxMps, meanGradientMmHg, avaCm2, velocityRatio, ...normalFlow });
 
   assert.equal(SCLEROSIS_MAX_VMAX_MPS, 2.5);
   assert.equal(grade(1.3, 3, 3.0).grade, 'none');
@@ -20,6 +21,32 @@ test('aortic sclerosis up to 2.5 m/s is not a stenosis; mild starts at 2.6 m/s (
   const severe = grade(4.3, 45, 0.8);
   assert.equal(severe.grade, 'severe');
   assert.equal(severe.pattern, 'high-gradient');
+
+  // High-flow guard: Vmax 2.6–2.9 m/s across a wide non-stenotic valve (AVA > 2.0 cm², DVI > 0.65 or absent)
+  // returns early as grade 'none' with a high-flow rationale (never falling through to 2.0–2.5 m/s sclerosis text)
+  for (const vr of [undefined, 0.72]) {
+    const hf = grade(2.65, 14, 2.5, vr);
+    assert.equal(hf.grade, 'none');
+    assert.equal(hf.pattern, null);
+    assert.match(hf.rationale, /flujo aumentado.*AVA > 2,0/);
+    assert.doesNotMatch(hf.rationale, /2,0–2,5/);
+  }
+  // Stenotic if AVA <= 2.0, velocityRatio <= 0.65, or AVA is non-finite/missing
+  assert.equal(grade(2.65, 14, 2.0, 0.75).grade, 'mild');
+  assert.equal(grade(2.65, 14, 2.3, 0.65).grade, 'mild');
+  assert.equal(grade(2.65, 14, Number.NaN, 0.75).grade, 'mild');
+});
+
+test('annularRelaxationLimits guards finite positive age < 40 and falls back on invalid/non-positive ages', () => {
+  for (const age of [18, 19, 25, 39]) {
+    assert.deepEqual(annularRelaxationLimits(age), { septal: 7, lateral: 10, average: 9 }, `age ${age}`);
+  }
+  for (const age of [40, 55, 65]) {
+    assert.deepEqual(annularRelaxationLimits(age), { septal: 6, lateral: 8, average: 7 }, `age ${age}`);
+  }
+  for (const age of [undefined, 0, -5, Number.NaN, Number.POSITIVE_INFINITY, 70]) {
+    assert.deepEqual(annularRelaxationLimits(age), { septal: 6, lateral: 7, average: 6.5 }, `age ${age}`);
+  }
 });
 
 test('chronic AR is graded two of three on EROA, regurgitant volume and fraction (ASE 2017)', () => {

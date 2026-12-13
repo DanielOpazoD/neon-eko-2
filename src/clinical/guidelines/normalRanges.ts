@@ -128,9 +128,9 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
  * This differs deliberately from the inclusive all-age cutoffs drawn in Figure 2.
  */
 export function annularRelaxationLimits(ageYears?: number) {
-  if (ageYears !== undefined && ageYears >= 20 && ageYears < 40)
+  if (ageYears !== undefined && Number.isFinite(ageYears) && ageYears > 0 && ageYears < 40)
     return { septal: 7, lateral: 10, average: 9 };
-  if (ageYears !== undefined && ageYears >= 40 && ageYears <= 65)
+  if (ageYears !== undefined && Number.isFinite(ageYears) && ageYears >= 40 && ageYears <= 65)
     return { septal: 6, lateral: 8, average: 7 };
   return {
     septal: DIASTOLIC_RULES.septalEPrimeAbnormal.value,

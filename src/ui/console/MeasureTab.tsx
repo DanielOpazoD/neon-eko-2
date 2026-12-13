@@ -4,7 +4,7 @@ import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
 import { keepFocusOffTab } from '@/app/shortcuts';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
-import { rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
+import { mvaFromPht, rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
 import { measuredMitralGradient, measuredDynamicLvot, aggregateProtocolMeasurement, aggregateValidProtocolMeasurement, deriveCalculations, lvotVtiForFlow, measuredRightAtrialPressure } from '@/education/report';
 import type { DerivedRow } from '@/education/report';
 import { reportSections } from '@/education/reportSections';
@@ -491,7 +491,7 @@ function MeasureWorkspace() {
 }
 
 /** Unified 5-group 1-click auto-measurement hub for Practice & Guided modes. */
-function OneClickAutoHub({
+export function OneClickAutoHub({
   measurements,
   modality,
   currentViewId,
@@ -543,6 +543,7 @@ function OneClickAutoHub({
       avVti: aggregateProtocolMeasurement(measurements, 'av-vti'),
       lvotDiam: aggregateProtocolMeasurement(measurements, 'lvot-diameter'),
       mitralGradient: measuredMitralGradient(measurements),
+      mitralPht: aggregateValidProtocolMeasurement(measurements, 'mitral-pht'),
       mitralE: aggregateProtocolMeasurement(measurements, 'mitral-e'),
       mitralA: aggregateProtocolMeasurement(measurements, 'mitral-a'),
       mitralDt: aggregateProtocolMeasurement(measurements, 'mitral-dt'),
@@ -578,12 +579,14 @@ function OneClickAutoHub({
     agg.mitralE && agg.mitralA && agg.mitralA.value > 0
       ? agg.mitralE.value / agg.mitralA.value
       : null;
+  const mitralStenosis =
+    agg.mitralPht !== null && agg.mitralPht.value > 0 && mvaFromPht(agg.mitralPht.value) <= 1.5;
   const ePrimeAvgCmps =
     agg.epSept && agg.epLat
       ? 0.5 * (agg.epSept.value + agg.epLat.value)
       : (agg.epSept?.value ?? agg.epLat?.value ?? null);
   const eOverEPrime =
-    agg.mitralE && ePrimeAvgCmps && ePrimeAvgCmps > 0
+    !mitralStenosis && agg.mitralE && ePrimeAvgCmps && ePrimeAvgCmps > 0
       ? (agg.mitralE.value * 100) / ePrimeAvgCmps
       : null;
 

@@ -432,11 +432,26 @@ describe('stroke volume index and cardiac output from the LVOT flow', () => {
     assert.deepEqual(rows(flow(0.882), null).map((d) => [d.id, d.inputs]), [['cardiac-output', 'VS 78 mL × FC 68 lpm']]);
   });
 
-  it('reads none without a recorded RR or across an obstruction, and notes the aortic regurgitant volume', () => {
+  it('reads none without a recorded RR or across an obstruction, and notes the aortic regurgitant volume on SV, SVi and CO', () => {
     assert.deepEqual(rows(flow(undefined)), []);
     assert.deepEqual(rows(flow(0.882, meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
-    const ar = rows(flow(0.882, meas('ar-pht', 185, { modality: 'cw' })));
-    assert.equal(ar.find((d) => d.id === 'cardiac-output')!.qualityNote, 'Incluye el volumen regurgitante aórtico.');
+    const arAll = deriveCalculations(flow(0.882, meas('ar-pht', 185, { modality: 'cw' })), 1.92);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output']) {
+      assert.equal(arAll.find((d) => d.id === id)!.qualityNote, 'Incluye el volumen regurgitante aórtico.', id);
+    }
+    const noArAll = deriveCalculations(flow(0.882), 1.92);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output']) {
+      assert.equal(noArAll.find((d) => d.id === id)!.qualityNote, undefined, id);
+    }
+    // an invalid AR capture does not add the aortic regurgitation flow note
+    const invalidAr = meas('ar-pht', 185, {
+      modality: 'cw',
+      technique: { score: 0.2, findings: [{ code: 'view', level: 'invalid', message: 'Vista incorrecta.' }] },
+    });
+    const invalidArAll = deriveCalculations(flow(0.882, invalidAr), 1.92);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output']) {
+      assert.equal(invalidArAll.find((d) => d.id === id)!.qualityNote, undefined, id);
+    }
   });
 });
 

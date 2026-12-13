@@ -368,6 +368,8 @@ export function deriveCalculations(
     });
   }
   if (lvotArea !== null && lvotVti !== null) {
+    // the LVOT carries the aortic regurgitant volume too: AR reads total systolic, not net forward, flow
+    const arFlowNote = assessed('ar-') ? 'Incluye el volumen regurgitante aórtico.' : undefined;
     rows.push({
       id: 'sv-doppler',
       label: 'Volumen sistólico (Doppler)',
@@ -375,6 +377,7 @@ export function deriveCalculations(
       num: lvotArea * lvotVti,
       formula: 'Área TSVI × VTI TSVI',
       inputs: `${lvotArea.toFixed(2)} cm² × ${lvotVti.toFixed(1)} cm${beatNote(lvotVtiAgg)}`,
+      qualityNote: arFlowNote,
     });
     // SVi is the flow step of the AS grading (< 35 mL/m² low flow, ASE/EACVI 2017), and output the heart rate of the
     // LVOT beats away: their recorded RR reads the case HR within 2 %, the output the model's within 2.5 %. Perfect
@@ -392,6 +395,7 @@ export function deriveCalculations(
           value: `${(sv / bsa).toFixed(0)} mL/m²`,
           formula: 'VS Doppler / SC (flujo bajo < 35 mL/m²)',
           inputs: `${sv.toFixed(0)} mL / ${bsa.toFixed(2)} m²`,
+          qualityNote: arFlowNote,
         });
       rows.push({
         id: 'cardiac-output',
@@ -399,8 +403,7 @@ export function deriveCalculations(
         value: `${co.toFixed(1)} L/min`,
         formula: 'VS Doppler × FC',
         inputs: `VS ${sv.toFixed(0)} mL × FC ${hr.toFixed(0)} lpm${bsa ? ` · IC ${(co / bsa).toFixed(1)} L/min/m²` : ''}`,
-        // the LVOT carries the aortic regurgitant volume too: AR reads 9.5 L/min of total, not forward, flow
-        qualityNote: assessed('ar-') ? 'Incluye el volumen regurgitante aórtico.' : undefined,
+        qualityNote: arFlowNote,
       });
     }
   }
