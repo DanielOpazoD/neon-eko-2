@@ -77,6 +77,8 @@ export {
 export interface PendingMeasurement {
   points: { x: number; y: number }[];
   captureSector?: SectorMapping;
+  /** The strip the points of a strip tool were placed on: redrawn at another size, they follow their seconds and m/s. */
+  captureStrip?: StripInfo;
   context?: string;
 }
 
@@ -228,7 +230,13 @@ export function handleMeasurementToolClick(
   if (sectorTool) {
     pend.points = reprojectGeometry(pend.points, pend.captureSector, m);
     pend.captureSector = { ...m };
-  } else pend.captureSector = undefined;
+    pend.captureStrip = undefined;
+  } else {
+    // the image bar wrapping after the first click, or a rotated tablet, redraws the strip at another size
+    if (pend.captureStrip) pend.points = reprojectStripGeometry(pend.points, pend.captureStrip, strip) ?? [];
+    pend.captureSector = undefined;
+    pend.captureStrip = { ...strip };
+  }
   const acquiredMode = hud.acquisition?.modality ?? st.modality;
   const armedSpec = specFor(st.activeMeasurementId);
   const spec =
@@ -665,8 +673,12 @@ export function finalizePendingMeasurement(
     return true;
   }
 
-  if (st.activeTool === 'vti' && strip.kind === 'spectral' && pend.points.length >= 2) {
-    const { sorted, summary: s } = summarizeManualVti(pend.points, strip, spec?.id === 'mitral-vti');
+  const vtiPts =
+    st.activeTool === 'vti' && pend.captureStrip
+      ? (reprojectStripGeometry(pend.points, pend.captureStrip, strip) ?? [])
+      : pend.points;
+  if (st.activeTool === 'vti' && strip.kind === 'spectral' && vtiPts.length >= 2) {
+    const { sorted, summary: s } = summarizeManualVti(vtiPts, strip, spec?.id === 'mitral-vti');
     commitMulti(false, {
       kind: 'vti',
       label: 'VTI',

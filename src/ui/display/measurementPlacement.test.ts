@@ -163,14 +163,20 @@ describe('measurements stay on the acquisition they were taken on', () => {
       pendingAcquisitionKey(hud({ frameId: 40 }), true),
       pendingAcquisitionKey(hud({ frameId: 41 }), true),
     );
-    // a strip tool keeps its points across the cine frames of one strip, not across a redraw at another size
+    // a strip tool keeps its points across the cine frames of one strip and across a redraw at another size (its
+    // points follow their seconds and m/s), not onto another sweep
     assert.equal(
       pendingAcquisitionKey(hud({ frameId: 40 }), false),
       pendingAcquisitionKey(hud({ frameId: 41 }), false),
     );
+    assert.equal(
+      pendingAcquisitionKey(hud({}), false),
+      pendingAcquisitionKey(hud({ width: 600, strip: NARROW }), false),
+    );
     assert.notEqual(
       pendingAcquisitionKey(hud({}), false),
-      pendingAcquisitionKey(hud({ width: 600 }), false),
+      pendingAcquisitionKey(hud({ strip: { ...STRIP, acquisitionId: 8 } }), false),
     );
+    assert.notEqual(pendingAcquisitionKey(hud({}), false), pendingAcquisitionKey(hud({ frozen: false }), false));
   });
 });

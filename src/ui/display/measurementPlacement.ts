@@ -80,8 +80,10 @@ export function measurementGeometryOn(ms: Measurement, hud: SimOutput): Point[] 
 
 /**
  * The acquisition the points of a measurement in progress belong to: the frozen cine frame for a sector tool, the
- * frozen strip at its size for a strip tool. When it changes (another frame scrubbed to, the image resumed, the strip
- * redrawn) the points start over: each end of a two-click measurement would otherwise come from another image.
+ * frozen strip for a strip tool. When it changes (another frame scrubbed to, the image resumed, another sweep frozen)
+ * the points start over: each end of a two-click measurement would otherwise come from another image. The strip's size
+ * is not part of it: redrawn at another size (the image bar wrapping after the first click, a rotated tablet), its
+ * points follow their seconds and m/s (PendingMeasurement.captureStrip), as a saved strip measurement does.
  */
 export function pendingAcquisitionKey(hud: SimOutput, sectorTool: boolean): string {
   if (!hud.frozen) return 'live';
@@ -89,6 +91,6 @@ export function pendingAcquisitionKey(hud: SimOutput, sectorTool: boolean): stri
   const study = JSON.stringify([acquisition?.caseId, acquisition?.sessionEpoch, acquisition?.anatomy]);
   const image = sectorTool
     ? `frame ${hud.frameId}`
-    : `strip ${hud.strip.acquisitionId ?? '-'} ${hud.width}x${hud.height}`;
+    : `strip ${hud.strip.acquisitionId ?? '-'}`;
   return `${study} ${image}`;
 }
