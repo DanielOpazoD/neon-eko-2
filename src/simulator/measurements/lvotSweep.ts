@@ -1,8 +1,8 @@
 import { acquisitionSettingsKey, patientKey } from '@/simulator/core/acquisitionKeys';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
-import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
-import { qConjugate, qMul } from '@/core/quat';
-import { shaftAtSkin, stepProbe, type ProbeControl } from '@/simulator/probe/pose';
+import { qAngleBetween, qConjugate, qFromAxisAngle, qMul } from '@/core/quat';
+import { radToDeg, v3 } from '@/core/vec3';
+import { shaftAtSkin, type ProbeControl } from '@/simulator/probe/pose';
 import { sameCineProbePosition } from './acquisitionPose';
 
 /** Bounds of actual inner-edge readings in different beats of one stationary cut. */
@@ -37,21 +37,16 @@ export interface LvotSweep {
 }
 
 /**
- * The handle tilt (degrees) from `a` to `b` when they are cuts of one fan, else null: read on the dials, or on the shaft
- * where a dial limit read the dials again between the two (`stepProbe`).
+ * The handle tilt (degrees) from `a` to `b` when they are cuts of one fan, else null: the shaft of `b` is the shaft of
+ * `a` turned about its marker axis. Read on the shafts, not the dials, which a dial limit may have read again between
+ * the two (`stepProbe`); electronic in-plane steering is left out with the shaft.
  */
 function fanTilt(a: ProbeControl, b: ProbeControl): number | null {
   if (Math.hypot(a.u - b.u, a.v - b.v) > 0.10 || Math.abs(a.pressure - b.pressure) > 0.025) return null;
   const turn = qMul(qConjugate(shaftAtSkin(a)), shaftAtSkin(b));
-  const shaftTilt = (2 * Math.atan2(Math.sign(turn.w || 1) * turn.x, Math.abs(turn.w)) * 180) / Math.PI;
-  for (const tilt of [b.tiltDeg - a.tiltDeg, shaftTilt]) {
-    if (Math.abs(tilt) > 9) continue;
-    // Electronic in-plane steering means a pure handle tilt can include apparent twist in sector coordinates.
-    const residual = probeAngleDifferences(stepProbe(a, { tiltDeg: tilt }), b);
-    const twist = residual.twist % 360;
-    if (Math.hypot(Math.min(twist, 360 - twist), residual.rock, residual.fan) <= 0.8) return tilt;
-  }
-  return null;
+  const tilt = 2 * Math.atan2(Math.sign(turn.w || 1) * turn.x, Math.abs(turn.w));
+  const residual = radToDeg(qAngleBetween(qFromAxisAngle(v3(1, 0, 0), tilt), turn));
+  return Math.abs(radToDeg(tilt)) <= 9 && residual <= 0.8 ? radToDeg(tilt) : null;
 }
 
 export function comparableLvotCuts(a: LvotCut, b: LvotCut): boolean {

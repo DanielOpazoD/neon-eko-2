@@ -237,6 +237,12 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     const slid = useSimStore.getState().probe;
     const d = probeAngleDifferences(tilted, slid);
     assert.ok(d.twist + d.fan + d.rock < 1e-9, JSON.stringify(d));
+    // the rock slider shows 60: a 1° step down turns the probe 1°, it does not snap the dial into range
+    sim.setProbe({ rockDeg: 59 });
+    const rocked1 = useSimStore.getState().probe;
+    const r = probeAngleDifferences(slid, rocked1);
+    assert.ok(Math.abs(Math.hypot(r.twist, r.fan, r.rock) - 1) < 1e-6, JSON.stringify(r));
+    assert.ok(rocked1.rockDeg > 60, `${rocked1.rockDeg}`);
     sim.resetProbe();
   });
 

@@ -1,4 +1,11 @@
-import { manipulateProbe, nudgedControl, steerSectorInPlane, stepProbe } from '@/simulator/probe/pose';
+import {
+  manipulateProbe,
+  nudgedControl,
+  ROCK_LIMIT_DEG,
+  steerSectorInPlane,
+  stepProbe,
+  TILT_LIMIT_DEG,
+} from '@/simulator/probe/pose';
 import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
@@ -91,7 +98,25 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
 
   // a frozen image holds the probe, as the navigator does: a move would go unseen and jump the view on resume. Presets and
   // a resumed PW sample unfreeze in the same update; the guided PLAX sweep runs only live
-  setProbe: (p) => set((s) => (s.frozen ? s : moveProbe(s, { ...s.probe, ...p }))),
+  setProbe: (p) =>
+    set((s) => {
+      if (s.frozen) return s;
+      // a dial read again past its limit (`stepProbe`) shows at the limit: a slider input there turns the probe by what
+      // the slider moved, from the value it shows, and never snaps the dial into range
+      const { tiltDeg, rockDeg, ...rest } = p;
+      const turn: { tiltDeg?: number; rockDeg?: number } = {};
+      const absolute = { ...rest } as typeof p;
+      for (const [k, v, lim] of [['tiltDeg', tiltDeg, TILT_LIMIT_DEG], ['rockDeg', rockDeg, ROCK_LIMIT_DEG]] as const) {
+        if (v === undefined) continue;
+        if (Math.abs(s.probe[k]) > lim) turn[k] = v - Math.max(-lim, Math.min(lim, s.probe[k]));
+        else absolute[k] = v;
+      }
+      if (turn.tiltDeg === undefined && turn.rockDeg === undefined) return moveProbe(s, { ...s.probe, ...p });
+      const moved = Object.keys(absolute).length
+        ? manipulateProbe(s.probe, clampProbe({ ...s.probe, ...absolute }, s.probe))
+        : s.probe;
+      return placeProbe(s, stepProbe(moved, turn));
+    }),
   nudgeProbe: (p) =>
     set((s) => {
       if (s.frozen) return s;

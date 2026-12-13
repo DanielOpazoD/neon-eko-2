@@ -12,6 +12,11 @@ test('two cuts of one fan compare across a tilt limit that read the dials again'
   const cut = (probe: ProbeControl, lowerRepeatCm: number): LvotCut => ({ acquisitionKey: 'k', minCm: 1.9, maxCm: 2.1,
     lowerRepeatCm, upperRepeatCm: 1.95, measuredCm: 2, cellCm: 0.05, minRrS: 0.9, maxRrS: 0.95, beats: 3, probe });
   assert.ok(comparableLvotCuts(cut(a, 2), cut(b, 2)));
+  assert.ok(comparableLvotCuts(cut(b, 2), cut(a, 2)));
+  // the same fan both ways also where a dial reads past its limit: b' is b tilted back from 72 toward its limit
+  const past = { ...b, tiltDeg: 75, grip: { ...b.grip!, tiltDeg: 75 } };
+  const back = stepProbe(past, { tiltDeg: -3 });
+  assert.ok(comparableLvotCuts(cut(past, 2), cut(back, 2)) && comparableLvotCuts(cut(back, 2), cut(past, 2)));
   const sweep = compareLvotCuts({ status: 'single', cut: cut(b, 2) }, [cut(a, 2)]);
   assert.equal(sweep.lowerTilt, true);
   assert.equal(sweep.status, 'partial');

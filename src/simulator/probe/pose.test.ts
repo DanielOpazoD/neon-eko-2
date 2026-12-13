@@ -173,6 +173,8 @@ describe('The tilt and rock limits hold the probe as held, not a drifted dial su
     }
   });
 
+  const plainAt = (tiltDeg: number, rockDeg: number): ProbeControl => ({ u: 3, v: 0, rotationDeg: 0, tiltDeg, rockDeg, pressure: 0.6 });
+  const rockQ = (deg: number) => ({ x: 0, y: Math.sin((deg * Math.PI) / 360), z: 0, w: Math.cos((deg * Math.PI) / 360) });
   test('a dial that drifted to its limit still turns the probe, and the limits stand where they did', () => {
     // a grip whose tilt dial reads 69 on a probe held square to the skin
     const drifted: ProbeControl = { u: 3, v: 0, rotationDeg: 0, tiltDeg: 69, rockDeg: 0, pressure: 0.6,
@@ -181,6 +183,12 @@ describe('The tilt and rock limits hold the probe as held, not a drifted dial su
     for (let i = 0; i < 10; i++) c = stepProbe(c, { tiltDeg: 3 });
     assert.ok(Math.abs(turn(drifted, c) - 30) < 1e-6, `${turn(drifted, c)}°`);
     assert.ok(Math.abs(c.tiltDeg - 30) < 1e-6);
+    // a press the limit stops leaves the probe as it was, dials and grip included
+    const past: ProbeControl = { ...drifted, grip: { ...drifted.grip!, orientation: { x: Math.sin((75 * Math.PI) / 360), y: 0, z: 0, w: Math.cos((75 * Math.PI) / 360) } } };
+    assert.equal(stepProbe(past, { tiltDeg: 3 }), past);
+    // read again, a dial keeps the reading nearest its value: a rock dial at 170 on a probe rocked 200° reads 200, not -160
+    const over: ProbeControl = { ...plainAt(0, 170), grip: { rotationDeg: 0, tiltDeg: 0, rockDeg: 160, orientation: rockQ(190) } };
+    assert.ok(Math.abs(reheldDials(over).rockDeg - 200) < 1e-6, `${reheldDials(over).rockDeg}`);
     // the dials of a probe that has not drifted stop at the limits as before
     const plain: ProbeControl = { u: 3, v: 0, rotationDeg: 170, tiltDeg: 60, rockDeg: 55, pressure: 0.6 };
     assert.equal(stepProbe(plain, { tiltDeg: 25 }).tiltDeg, 70);
