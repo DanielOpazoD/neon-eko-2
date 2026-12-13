@@ -8,7 +8,8 @@ import { measuredRightAtrialPressure } from '@/education/report';
 import { gateOnTarget, type GateContext } from '@/education/technique';
 import { rvVolumeStudy } from '@/education/rvVolumeStudy';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy, type SimpsonPlane } from '@/education/simpsonStudy';
-import type { SimOutput } from '@/simulator/core/protocol';
+import { Structure } from '@/simulator/anatomy/tissue';
+import type { GateInfo, SimOutput } from '@/simulator/core/protocol';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import {
   getMeasurementSpec,
@@ -262,6 +263,27 @@ export function isTimeInCineWindow(
   if (timeS == null || !cineWindow) return false;
   if (!(cineWindow.endS >= cineWindow.startS)) return false;
   return timeS >= cineWindow.startS - 0.02 && timeS <= cineWindow.endS + 0.02;
+}
+
+/** The views the LVOT PW is recorded from (ASE): apical five-chamber and apical long axis. */
+const LVOT_PW_VIEWS: ReadonlySet<string> = new Set(['a5c', 'a3c']);
+
+/**
+ * Whether «Medir en esta muestra» (the LVOT VTI on the current PW sample) applies: the frozen or live gate is in the
+ * LVOT (the measurement's placement target; by its structure, peak-flow structure or ejection structure), or the image
+ * is recognised as A5C/A3C. A mitral or other default gate in A4C, A2C, RV, PSAX or subcostal views only gave an error
+ * line; the PSAX-AV default gate sits in the aortic root and fails too. A gate in the LVOT keeps it in a view
+ * recognised as something else (a poor A5C), and the subaortic acceleration coaching, set only on an LVOT ejection.
+ */
+export function showsMeasureAtSample(
+  modality: ImagingModality,
+  gate: Pick<GateInfo, 'structure' | 'peakFlowStructure' | 'pwEjection'> | null | undefined,
+  viewId: string | null | undefined,
+): boolean {
+  if (modality !== 'pw') return false;
+  if (viewId && LVOT_PW_VIEWS.has(viewId)) return true;
+  if (!gate) return false;
+  return [gate.structure, gate.peakFlowStructure, gate.pwEjection?.structure].includes(Structure.Lvot);
 }
 
 export interface PlaneSimpsonSummary {

@@ -96,6 +96,8 @@ export interface UiPrefs {
   showHud: boolean;
   /** Left navigation rail collapsed to the mini strip (score + expander). */
   railMini: boolean;
+  /** The user's own collapse choice, the only rail state saved; absent, the rail follows the width at load. */
+  railChoice?: boolean;
   /** Clean-interface mode: the whole left rail hides so only the image and console remain. */
   minimal: boolean;
   /** Room mode (decision 205): the chrome dims and only the image keeps its light, as in a dark echo room. */
@@ -186,7 +188,8 @@ export interface AcquisitionSlice {
   setArtifactLab: (v: ArtifactLabOverrides | null) => void;
   /**
    * Start moving the probe to a predefined view (disabled in exam mode). `byLearner`: pressed on a view button, which
-   * also brings a depth the learner did not choose into the view's recommended range; the auto-measure jumps leave it.
+   * also brings a depth the learner did not choose into the view's recommended range and glides at the full
+   * `presetDurationMs`; the auto-measure jumps leave it, and glide in at most `AUTO_PRESET_GLIDE_MAX_MS`.
    */
   startPresetView: (
     viewId: string,

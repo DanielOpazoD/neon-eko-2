@@ -44,4 +44,48 @@ describe('app columns', () => {
     const order = readFileSync(path.resolve(STYLES, '../styles.css'), 'utf8');
     assert.ok(order.indexOf('tokens-base.css') < order.indexOf('navigator-panels.css'), order);
   });
+
+  it('stacks the image over the console only up to 1000 px, and keeps the frozen mode bar on one row above it', () => {
+    const blocks = mediaBlocks('rail-responsive-report.css');
+    const maxWidth = (q: string) => Number(/max-width: (\d+)px/.exec(q)?.[1] ?? NaN);
+    const stacked = blocks.find((b) => b.rules.some((r) => r.selector === '.mobile-panels'));
+    assert.ok(stacked, 'the stacked block');
+    assert.equal(maxWidth(stacked.query), 1000);
+    assert.ok(blocks.every((b) => !/1040px/.test(b.query)), 'no rule left at the old 1040 px breakpoint');
+    // the frozen bar's words are hidden from view only (screen readers keep them), only frozen, up to just under 1280 px
+    const narrow = blocks.find((b) => b.rules.some((r) => r.selector === '.modebar.frozen .btn-label'));
+    assert.ok(narrow && maxWidth(narrow.query) >= 1100 && maxWidth(narrow.query) < 1280, narrow?.query);
+    const hidden = narrow.rules.find((r) => r.selector === '.modebar.frozen .btn-label')!.body;
+    assert.match(hidden, /clip-path: inset\(50%\)/);
+    assert.doesNotMatch(hidden, /display: none/);
+    assert.ok(!narrow.rules.some((r) => r.selector === '.modebar .btn-label'), 'the live bar keeps its words');
+    // a save's result stays visible while the words are hidden
+    assert.ok(narrow.rules.some((r) => r.selector === '.modebar.frozen .store-btn[data-flash] .btn-label'));
+    // the cine never wraps onto a second row in the side-by-side layout, so freezing keeps the image size
+    assert.ok(!narrow.rules.some((r) => /\.cine$/.test(r.selector) && /flex: 1 0 100%/.test(r.body)));
+    const modeBar = readFileSync(path.resolve(STYLES, '../../ui/ModeBar.tsx'), 'utf8');
+    assert.equal(modeBar.match(/className="btn-label"/g)?.length, 3);
+    assert.match(modeBar, /aria-live="polite"/);
+  });
 });
+
+/** The `@media` blocks of a stylesheet, comments removed: the query and the rules inside it. */
+function mediaBlocks(file: string): { query: string; rules: { selector: string; body: string }[] }[] {
+  const css = readFileSync(path.join(STYLES, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const out: { query: string; rules: { selector: string; body: string }[] }[] = [];
+  for (const m of css.matchAll(/@media ([^{]+)\{/g)) {
+    let depth = 1;
+    let i = m.index! + m[0].length;
+    const from = i;
+    for (; i < css.length && depth > 0; i++) depth += css[i] === '{' ? 1 : css[i] === '}' ? -1 : 0;
+    const inner = css.slice(from, i - 1);
+    out.push({
+      query: m[1]!.trim(),
+      rules: [...inner.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((r) => ({
+        selector: r[1]!.trim(),
+        body: r[2]!.replace(/\s+/g, ' ').trim(),
+      })),
+    });
+  }
+  return out;
+}

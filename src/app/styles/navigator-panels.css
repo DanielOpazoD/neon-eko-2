@@ -81,9 +81,16 @@
   padding: 5px 10px;
   background: #090d14;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  min-height: 28px;
+  /* fixed height: naming a structure on hover never reflows the header or rescales the map below */
+  height: 28px;
+  flex-wrap: nowrap;
+  overflow: hidden;
   flex-shrink: 0;
   z-index: 3;
+}
+/* while a name shows, it takes the whole line; the caption returns on leave */
+.cut-map-head:has(.cut-map-hover:not(:empty)) .torso-caption {
+  display: none;
 }
 .cut-map-head .torso-caption.bottom {
   position: static;
@@ -99,10 +106,15 @@
   border-radius: 0;
   pointer-events: none;
   text-shadow: none;
+  white-space: nowrap;
 }
 .cut-map-head .cut-map-hover {
   position: static;
-  font-family: var(--mono);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font);
   font-size: 11.5px;
   font-weight: 600;
   color: #5cc8ff;

@@ -29,7 +29,7 @@ import {
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
 import { apexForeshortened, FORESHORTENING_REMEDY } from '@/simulator/windows/viewDefinitions';
-import type { AcquisitionSettings, ImagingModality, PolarFrame } from '@/simulator/renderer/types';
+import { DEFAULT_ACQUISITION, type AcquisitionSettings, type ImagingModality, type PolarFrame } from '@/simulator/renderer/types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
 import {
@@ -111,18 +111,32 @@ export function powerDbText(db: number): string {
   return `${v === 0 ? '0' : `−${String(v).replace('.', ',')}`} dB`;
 }
 
+/** Above this gain (dB) THI alone does not clear a bright cavity: HFrEF A4C with THI on passes the check at +3 dB (0.96). */
+const THI_CLEARS_GAIN_DB = 3;
+
+/** A transmit frequency as the tutor's prose writes it («3,5 MHz»). */
+export function frequencyText(mhz: number): string {
+  return `${String(Math.round(mhz * 100) / 100).replace('.', ',')} MHz`;
+}
+
 /**
  * The hint of an image whose gain check failed. With the power lowered (`reducedPowerDb`), a dark myocardium is the
  * weaker echo: gain amplifies echo and noise alike, so ALARA raises the gain first and the power only if the myocardium
  * stays near the noise. A bright cavity as well means the noise already fills it, and only the power separates the
  * walls from it. At full power the hints are the gain's alone. In PW, TDI and CW the power that darkens the 2D is the
  * slider «Potencia 2D» (the HUD's «Pot 2D»), beside the Doppler beam's own: the hint names it so.
+ *
+ * With `acquisition`, the hint names the console setting behind the greys. THI off fills the cavity with fundamental
+ * clutter at any gain (HFrEF A4C: overgain from 0 to −6 dB, a gain check of 1.00 with THI on at −3 dB). Above the
+ * default frequency the myocardium darkens by attenuation and the mid-field stays noise-limited at any gain (normal
+ * A4C, myocardium against blood at 6-8 cm: AUC 0.74 at 3.5 MHz, 0.96 at 2.5 MHz): «Penetración» is the remedy.
  */
 export function gainHint(
   overgain: boolean,
   darkMyocardium: boolean,
   reducedPowerDb: number | null | undefined,
   modality?: ImagingModality,
+  acquisition?: Pick<AcquisitionSettings, 'harmonics' | 'frequencyMHz' | 'gainDb'>,
 ): string {
   const power = darkMyocardium ? reducedPowerDb : null;
   if (power !== null && power !== undefined) {
@@ -131,8 +145,12 @@ export function gainHint(
       ? `Potencia${twoD} reducida (${powerDbText(power)}): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`
       : `Potencia${twoD} reducida (${powerDbText(power)}): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia${twoD}.`;
   }
-  return overgain
-    ? 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.'
+  if (overgain)
+    return acquisition && !acquisition.harmonics
+      ? `Sin armónicos, el clutter aclara la cavidad: activa THI${acquisition.gainDb > THI_CLEARS_GAIN_DB ? ' y baja la ganancia' : ''}.`
+      : 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
+  return acquisition && acquisition.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz
+    ? `Miocardio oscuro: a ${frequencyText(acquisition.frequencyMHz)} el haz se atenúa más. Usa Penetración (frecuencia más baja).`
     : 'Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.';
 }
 
@@ -209,7 +227,27 @@ export interface ViewAnalysis {
    * their place. Absent with full contact and on analyses from saved reports.
    */
   poorContact?: boolean;
+  /**
+   * The shadow is diffuse loss, not an obstacle: under 15 % of the shadowed cardiac samples have bone, cartilage, lung,
+   * calcium or spine in front of them on their line (± 2 lines). Myocardium and chest-wall muscle attenuate more than the
+   * soft-tissue baseline of the shadow test, the more so at higher frequency: HOCM A4C at the defaults reads 27 % in
+   * shadow with 2 % of it behind an obstacle, the normal A4C 22-27 % at 3.5-5 MHz (1-3 %), and «Penetración» clears it.
+   * Real obstacles read 0.6-1.00 (ribs, the sternum, costal cartilage), the lung edge of the A3C 0.23-0.36 (3 cases ×
+   * 5 views, the probe moved and the frequency raised). The hints name it only in DLI and expiration (`shadowHint`).
+   * Absent when the shadow has an obstacle, and on analyses from saved reports.
+   */
+  diffuseShadow?: boolean;
 }
+
+/**
+ * The tissues that cast a focal shadow (`ViewAnalysis.diffuseShadow`). Not the valves: the normal mitral and tricuspid
+ * leaflets lie in front of the atria in A4C. Calcified leaflets attenuate without a Calcium label in the frame, but their
+ * shadow was at most 4 % of the shadowed samples at the aortic stenosis presets.
+ */
+const SHADOW_OBSTACLE = new Uint8Array(256);
+for (const t of [Tissue.Bone, Tissue.Cartilage, Tissue.Lung, Tissue.Calcium, Tissue.Spine]) SHADOW_OBSTACLE[t] = 1;
+/** Below this share of obstacle-backed shadow the shadow is diffuse (pure diffuse 0.01-0.07, the A3C lung edge 0.23+). */
+const DIFFUSE_SHADOW_SHARE = 0.15;
 
 const WEIGHTS: Record<keyof ViewComponentScores, number> = {
   plane: 0.2,
@@ -375,6 +413,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const { lines, samples } = frame.spec;
   let cardiac = 0,
     shadowed = 0,
+    obstacleShadowed = 0,
     outflowSamples = 0,
     tricuspidSamples = 0;
   let rightAtrialRadialSum = 0;
@@ -388,6 +427,20 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     bloodN = 0;
   const n = lines * samples;
   const dr = frame.spec.depthCm / samples;
+  // the first obstacle sample of each line, then the nearest of the line and its two neighbours on either side
+  const firstObstacle = new Int32Array(lines).fill(samples);
+  for (let li = 0; li < lines; li++)
+    for (let si = 0, o = li * samples; si < samples; si++)
+      if (SHADOW_OBSTACLE[frame.tissue[o + si] ?? 0]) {
+        firstObstacle[li] = si;
+        break;
+      }
+  const nearObstacle = new Int32Array(lines);
+  for (let li = 0; li < lines; li++) {
+    let m = samples;
+    for (let k = Math.max(0, li - 2); k <= Math.min(lines - 1, li + 2); k++) m = Math.min(m, firstObstacle[k]!);
+    nearObstacle[li] = m;
+  }
   // A papillary muscle can cross a short-axis slice several millimetres away from its landmark
   // centre, particularly in a dilated LV. Attribute illuminated papillary tissue in the acquired
   // slice to the nearest projected head; require repeated samples to exclude an isolated pixel.
@@ -404,14 +457,17 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       (st >= Structure.AscendingAorta && st <= Structure.LeftSubclavian)
     ) {
       cardiac++;
-      const r = ((i % samples) + 0.5) * dr;
+      const si = i % samples;
+      const r = (si + 0.5) * dr;
       if (st === Structure.RaCavity) rightAtrialRadialSum += r;
       const shadow =
         (frame.transmission[i] ?? 0) <
         0.2 *
           expectedTransmission(r, settings.frequencyMHz, settings.harmonics, windowAtten, chestWallCm);
-      if (shadow) shadowed++;
-      else if (st === Structure.Lvot || st === Structure.AorticValve) outflowSamples++;
+      if (shadow) {
+        shadowed++;
+        if (nearObstacle[(i - si) / samples]! < si) obstacleShadowed++;
+      } else if (st === Structure.Lvot || st === Structure.AorticValve) outflowSamples++;
       else if (st === Structure.TricuspidValve) tricuspidSamples++;
       else if (st === Structure.PapillaryMuscle && papillaryHeads.length) {
         const theta = frame.spec.sectorRad * ((Math.floor(i / samples) + 0.5) / lines - 0.5);
@@ -449,6 +505,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   if (window === 'apical' && tricuspid && tricuspidSamples >= 3) tricuspid.visible = true;
   const heartCoverage = cardiac / (n / 3);
   const shadowFraction = cardiac ? shadowed / cardiac : 1;
+  const diffuseShadow = shadowed > 0 && obstacleShadowed / shadowed < DIFFUSE_SHADOW_SHARE;
   const bloodMedian =
     lvBloodN >= MIN_LV_SAMPLES
       ? histogramMedian(hLvBlood, lvBloodN)
@@ -468,6 +525,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const imageRecord = {
     ...(reducedPowerDb !== null ? { reducedPowerDb } : {}),
     ...(poorContact ? { poorContact } : {}),
+    ...(diffuseShadow ? { diffuseShadow } : {}),
   };
   if (overgain)
     gainScore -= Math.min(
@@ -725,9 +783,12 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       ),
     );
   }
+  // a diffuse loss between the ribs ends on «Penetración», which also answers the dark myocardium: one line, not two
+  let penetrationHint = false;
   if (shadowFraction > 0.35 && !poorContact) {
-    const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ, input.patient);
+    const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ, input.patient, diffuseShadow);
     if (hint) hints.push(hint);
+    penetrationHint = hint === DIFFUSE_SHADOW_HINT;
   }
   if (heartCoverage < 0.08)
     hints.push('Casi no hay tejido cardíaco en el sector: reposiciona la sonda sobre la ventana.');
@@ -753,8 +814,12 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     hints.push('Profundidad insuficiente: las estructuras posteriores quedan fuera del sector.');
   // poor contact explains a dark image, but not a transmit power the learner lowered: that hint stays, as its cause does
   const reducedPowerDark = darkMyocardium && reducedPowerDb !== null && reducedPowerDb !== undefined;
-  if (gainScore < 0.7 && !(poorContact && !overgain && !reducedPowerDark))
-    hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality));
+  if (
+    gainScore < 0.7 &&
+    !(poorContact && !overgain && !reducedPowerDark) &&
+    !(penetrationHint && !overgain && !reducedPowerDark)
+  )
+    hints.push(gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality, settings));
   return {
     window,
     bestViewId: view.id,
@@ -790,6 +855,8 @@ function viewCentre(target: Vec3, canon: BeamFrame): Vec3 {
 
 /** The «Penetración» preset's transmit frequency (causes.ts keeps the same value). */
 const PENETRATION_MHZ = 1.75;
+const DIFFUSE_SHADOW_HINT =
+  'Gran parte del corazón está en sombra: la profundidad y el miocardio atenúan el haz. Usa Penetración (frecuencia más baja).';
 
 /**
  * The hint of a sector mostly in shadow, as its window makes it: ribs and lung only between the ribs. Below the xiphoid
@@ -800,8 +867,17 @@ const PENETRATION_MHZ = 1.75;
  * DLI-expiration, the probe held), turning a supine patient back to DLI took the view from 27 to 93 where expiration
  * gave 26 (the patient already in it) and the next space 16; in supine inspiration DLI gave 72, expiration 37. The hint
  * asked for expiration in every one of them and never named DLI; it no longer asks for it once the patient is in it.
+ * A `diffuse` shadow there has no rib or lung in its path: the depth and the myocardium absorb the beam, as subcostally.
+ * It is named so only in DLI: supine, the shadow follows the posture (the normal A4C supine reads 37 % in shadow with 4 %
+ * of it behind a labelled obstacle, 12 % once in DLI) and DLI comes first. The breath does not change it (HOCM A4C 25, 26
+ * and 27 % in expiration, free breathing and inspiration, all diffuse). Without the patient the old wording stays.
  */
-function shadowHint(window: WindowId | 'none', penetrating: boolean, patient?: PatientState): string | null {
+function shadowHint(
+  window: WindowId | 'none',
+  penetrating: boolean,
+  patient?: PatientState,
+  diffuse = false,
+): string | null {
   // already at the penetration frequency, the subcostal hint has nothing left to suggest
   if (window === 'subcostal')
     return penetrating
@@ -814,6 +890,7 @@ function shadowHint(window: WindowId | 'none', penetrating: boolean, patient?: P
     // once turned to DLI, so the intercostal move stays next to it
     return 'Gran parte del corazón está en sombra: gira al paciente a DLI o desplaza la sonda al espacio intercostal.';
   const breathing = !patient || patient.respiration === 'inspiration' || patient.respiration === 'free-breathing';
+  if (diffuse && patient) return penetrating ? null : DIFFUSE_SHADOW_HINT;
   return `Gran parte del corazón está en sombra: probablemente hay costilla o pulmón en el trayecto. Desplaza la sonda al espacio intercostal${breathing ? ' o pide espiración' : ''}.`;
 }
 

@@ -110,6 +110,8 @@ const BLOOD_STRUCTURES = new Set<number>([
 
 const STRIP_TOOLS: readonly MeasurementSpec['tool'][] = ['velocity', 'vti', 'auto-vti', 'slope', 'tapse', 'time'];
 
+/** Aortic CW jets, whose misalignment warning names the slide that aligns them. */
+const AORTIC_CW_IDS = new Set(['av-vmax', 'av-vti', 'ar-vmax']);
 /** LV linear measurements an M-mode line must cut along the minor axis, and the obliquity (deg) beyond which it warns. */
 const LV_MMODE_LINEAR = new Set(['lv-edd', 'lv-esd', 'ivsd', 'lvpwd']);
 export const MMODE_LV_OBLIQUITY_WARN_DEG = 15;
@@ -371,7 +373,9 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         add(
           'alignment',
           'warn',
-          `Ángulo haz–flujo ${angle}°: la velocidad se subestima un ${((1 - Math.cos((a * Math.PI) / 180)) * 100).toFixed(0)} % (cos θ).`,
+          `Ángulo haz–flujo ${angle}°: la velocidad se subestima un ${((1 - Math.cos((a * Math.PI) / 180)) * 100).toFixed(0)} % (cos θ).` +
+            // the aortic jet leaves the chest below the apex: sliding down within the apical plane brings it under 20°
+            (AORTIC_CW_IDS.has(spec.id) ? ' Desliza la sonda hacia abajo sin perder el plano apical.' : ''),
         );
       else
         add(

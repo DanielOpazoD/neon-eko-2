@@ -10,10 +10,12 @@ import { modePolicy } from './modePolicy';
 
 /**
  * Keyboard accelerators (spec 4.2). Every shortcut has a visible UI equivalent.
- * Q/E rotate · W/S pressure · arrows slide · Shift+arrows rock/tilt · Space freeze · C colour · M M-mode · P PW · X CW · 2 2D · T TDI · H hide/show torso
- * · O Auto · −/+ gain of the active mode. On a frozen image ← → step the cine and the probe, depth and gain keys rest.
+ * Q/E rotate · W/S pressure · arrows slide · Alt+arrows rock/tilt · Space freeze · C colour · M M-mode · P PW · X CW · 2 2D · T TDI · H hide/show torso
+ * · O Auto · −/+ gain of the active mode · Enter / Backspace close a caliper trace / undo its last point. On a frozen image
+ * ← → step the cine and the probe, depth and gain keys rest. A `devOnly` row (R, review mode) acts only with the developer
+ * tools on, so the sheet lists it only then.
  */
-export const SHORTCUTS: { keys: string; action: string }[] = [
+export const SHORTCUTS: { keys: string; action: string; devOnly?: boolean }[] = [
   { keys: 'Q / E', action: 'Rotar sonda −/+ 3° (Shift: 15°)' },
   { keys: '← → ↑ ↓', action: 'Deslizar sonda 2 mm (Shift: 1 cm) · congelada: cuadro ← →' },
   { keys: 'Alt + ← →', action: 'Rock −/+ 3°' },
@@ -28,15 +30,18 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'H', action: 'Mostrar/ocultar torso 3D' },
   { keys: 'F', action: 'Modo clase / proyector (imagen maximizada y sala oscura)' },
   { keys: 'L', action: 'Mostrar/ocultar etiquetas anatómicas 2D' },
-  { keys: 'R', action: 'Modo revisión: marcar la imagen para un informe' },
-  {
-    keys: 'Supr / Retroceso',
-    action: 'Revisión: borrar el marcador seleccionado (Ctrl+Z deshace)',
-  },
+  { keys: 'R', action: 'Modo revisión: marcar la imagen para un informe', devOnly: true },
+  { keys: 'Enter', action: 'Medición: cerrar el trazado' },
+  { keys: 'Supr / Retroceso', action: 'Medición: deshacer el último punto' },
   { keys: '. / ,', action: 'Cine: cuadro siguiente/anterior (congelada)' },
   { keys: 'Esc', action: 'Cancelar la medición o el puntero docente' },
   { keys: '?', action: 'Mostrar u ocultar esta lista de atajos' },
 ];
+
+/** The rows a user can act on: the developer-only ones appear only with the developer tools on. */
+export function visibleShortcuts(devTools: boolean): typeof SHORTCUTS {
+  return SHORTCUTS.filter((s) => devTools || !s.devOnly);
+}
 
 /**
  * What the O key runs, as the quick bar's Auto button on the live image: Auto-Opt (gain and TGC) in 2D and M-mode,
