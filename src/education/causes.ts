@@ -93,12 +93,14 @@ export function explainAnalysis(
     // Analyses from saved reports carry no flags; there the gain's sign decides, as it did
     const over = v.overgain ?? settings.gainDb > 0;
     const dark = v.darkMyocardium ?? !over;
+    const noiseLimited = v.noiseLimitedPower === true;
     // the analysis records the power only where its echo loss is a meaningful part of the darkness
     // (`echoWeakeningPowerDb`): a trivial cut beside a low gain leaves the cause to the gain
-    if (dark && v.reducedPowerDb !== undefined) {
+    if ((dark || noiseLimited) && v.reducedPowerDb !== undefined) {
       const spectral = modality !== undefined && isSpectralModality(modality);
-      out.push(reducedPowerCause(v.reducedPowerDb, over, settings.harmonics, spectral));
-      raisesGain = !over;
+      const noisy = over || noiseLimited;
+      out.push(reducedPowerCause(v.reducedPowerDb, noisy, settings.harmonics, spectral));
+      raisesGain = !noisy;
     } else if (!(v.poorContact && !over) && !(penetrationCause && !over)) {
       // the console setting behind the greys, as viewQuality's `gainHint` names it: THI off, a frequency above the default
       const clutter = over && !settings.harmonics;
