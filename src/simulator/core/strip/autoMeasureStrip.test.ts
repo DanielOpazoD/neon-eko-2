@@ -569,6 +569,85 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     }
   });
 
+  it('keeps the CW jet when the display depth is cut above it: CW has no range gate', () => {
+    // PH TR through the apical window: the aimed jet lies at ~11 cm, below a 10 cm image.
+    {
+      const { core, inp } = coreAtView('pulmonary-hypertension-rv', 'a4c');
+      try {
+        for (let i = 0; i < 18; i++) core.step(0.05);
+        const aim = core.request({ kind: 'trWindow', window: 'apical' });
+        assert.ok(aim?.kind === 'trWindow');
+        const aligned = { ...inp, probe: aim.aim.control };
+        core.setInput(aligned);
+        for (let i = 0; i < 20; i++) core.step(0.05, false);
+        core.step(0.1);
+        const gate = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
+        assert.ok(gate?.kind === 'autoDopplerTarget' && gate.result.ok);
+        const { thetaRad, rCm } = gate.result;
+        const trAt = (depthCm: number) => {
+          core.setInput({
+            ...aligned,
+            modality: 'cw',
+            cursorThetaRad: thetaRad,
+            gateDepthCm: Math.min(rCm, depthCm),
+            settings: { ...aligned.settings, depthCm },
+            spectral: { ...spectralDefaultsFor('cw'), scaleMps: 3, baselineShiftMps: -1.5 },
+          });
+          for (let i = 0; i < 40; i++) core.step(0.05, false);
+          const res = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
+          assert.ok(res?.kind === 'autoMeasureStrip');
+          assert.ok(
+            res.result.ok && res.result.target === 'tr-vmax',
+            `depth ${depthCm}: ${JSON.stringify(res.result)}`,
+          );
+          return Math.abs(res.result.vmax.velocityMps);
+        };
+        const deep = trAt(16);
+        const shallow = trAt(10);
+        assert.ok(
+          Math.abs(shallow / deep - 1) < 0.02,
+          `TR Vmax ${shallow.toFixed(2)} m/s at 10 cm vs ${deep.toFixed(2)} at 16 cm`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // Severe AS through A5C: the aortic CW peak survives a 10 cm depth.
+    {
+      const { core, inp } = coreAtView('aortic-stenosis-severe', 'a5c');
+      try {
+        for (let i = 0; i < 24; i++) core.step(0.05);
+        const target = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
+        assert.ok(target?.kind === 'autoDopplerTarget' && target.result.ok);
+        const { thetaRad, rCm } = target.result;
+        const vmaxAt = (depthCm: number) => {
+          core.setInput({
+            ...inp,
+            modality: 'cw',
+            cursorThetaRad: thetaRad,
+            gateDepthCm: Math.min(rCm, depthCm),
+            settings: { ...inp.settings, depthCm },
+            spectral: { ...spectralDefaultsFor('cw'), scaleMps: 6 },
+          });
+          for (let i = 0; i < 48; i++) core.step(0.05, false);
+          const ao = core.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
+          assert.ok(ao?.kind === 'autoTraceBeat');
+          assert.ok(ao.result.ok, `depth ${depthCm}: ${JSON.stringify(ao.result)}`);
+          return ao.result.vmaxMps;
+        };
+        const deep = vmaxAt(16);
+        const shallow = vmaxAt(10);
+        assert.ok(
+          Math.abs(shallow / deep - 1) < 0.03,
+          `AS Vmax ${shallow.toFixed(2)} m/s at 10 cm vs ${deep.toFixed(2)} at 16 cm`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
   it('preserves Grade I E < A separation, flags PW aliasing honestly, and measures MS PHT, AR PHT, and holosystolic MR', () => {
     // 1. Grade I impaired relaxation (pulmonary-hypertension-rv: E = 0.60, A = 0.70, DT = 220 ms)
     {

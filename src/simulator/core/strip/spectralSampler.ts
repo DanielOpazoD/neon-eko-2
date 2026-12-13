@@ -78,6 +78,18 @@ export function spectralFocusCm(inp: Pick<StripCtx['input'], 'modality' | 'gateD
   return inp.modality === 'cw' ? Math.max(1, Math.min(spec.depthCm, inp.gateDepthCm)) : spec.focusCm;
 }
 
+/**
+ * CW has no range gate: it receives wherever the transmit and receive halves of the beam overlap, whatever depth the 2D
+ * image shows. Display depth (max 30 cm) only frames the image, so CW integrates to at least 24 cm; path attenuation
+ * handles the loss. Bounded by the display depth, a 10 cm depth used to lose the severe AS jet (visible edge 4.24 ->
+ * 1.85 m/s) and the PH TR Vmax (3.72 m/s -> no signal).
+ */
+export const CW_RECEIVE_RANGE_CM = 24;
+
+function cwReceiveRangeCm(spec: PolarFrameSpec): number {
+  return Math.max(spec.depthCm, CW_RECEIVE_RANGE_CM);
+}
+
 export interface GateFlowCache {
   ejection?: GateInfo['pwEjection'];
   key: string;
@@ -420,13 +432,15 @@ export function sampleSpectralColumn(
 
   const tQuad = timing ? performance.now() : 0;
   if (isCw) {
-    // CW integrates along the entire focused beam with jittered 0.24 cm axial stations and 5-tap
-    // 3D cross-beam quadrature (center + lateral + elevation) so narrow vena contractas (AS, MR,
-    // HOCM SAM) are resolved smoothly on every column without axial aliasing.
+    // CW integrates along the entire focused beam, not bounded by the display depth
+    // (`cwReceiveRangeCm`), with jittered 0.24 cm axial stations and 5-tap 3D cross-beam quadrature
+    // (center + lateral + elevation) so narrow vena contractas (AS, MR, HOCM SAM) are resolved
+    // smoothly on every column without axial aliasing.
     const rng = createRng(ctx.caseDef.seed ^ (col * 104729));
     const drStep = 0.24;
     const rJitter = rng.next() * drStep;
-    for (let r = 1.0 + rJitter; r < spec.depthCm; r += drStep) {
+    const cwRangeCm = cwReceiveRangeCm(spec);
+    for (let r = 1.0 + rJitter; r < cwRangeCm; r += drStep) {
       if (received(r) === 0) break;
       const wl = beamHalfWidthCm(r, focusCm);
       const we = sliceHalfWidthCm(r);
@@ -642,6 +656,8 @@ export function computeGateInfo(
     const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
     const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${spec.depthCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
     if (gateFlow.key !== cwKey) {
+      // Same receive range as the strip, so the angle badge and the technique check see its flow.
+      const cwRangeCm = cwReceiveRangeCm(spec);
       let best = 0;
       let bx = 0,
         by = 0,
@@ -663,7 +679,7 @@ export function computeGateInfo(
         const sc = ctx.scene(ph);
         const cls = sceneClassifier(sc);
         const hp = sc.heartPose;
-        for (let rr = 1.5; rr <= spec.depthCm - 0.5; rr += 0.4) {
+        for (let rr = 1.5; rr <= cwRangeCm - 0.5; rr += 0.4) {
           const rx = beam.origin.x + dx * rr;
           const ry = beam.origin.y + dy * rr;
           const rz = beam.origin.z + dz * rr;
