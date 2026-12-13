@@ -215,6 +215,8 @@ export interface ViewAnalysis {
   components: ViewComponentScores;
   visibleLandmarks: string[];
   missingLandmarks: string[];
+  /** The names of the visible and missing landmarks, by id, for the «Detalles» list and the tutor's causes. Absent on analyses from saved reports. */
+  landmarkLabels?: Record<string, string>;
   penaltyLandmarksPresent: string[];
   foreshorteningDeg: number;
   planeAngleDeg: number;
@@ -897,6 +899,12 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     components: a.components,
     visibleLandmarks: a.visibleLandmarks ?? [],
     missingLandmarks: a.missingLandmarks ?? [],
+    landmarkLabels: Object.fromEntries(
+      [...(a.visibleLandmarks ?? []), ...(a.missingLandmarks ?? [])].map((id) => [
+        id,
+        landmarks.find((l) => l.id === id)?.label ?? id,
+      ]),
+    ),
     penaltyLandmarksPresent: a.penaltyLandmarksPresent ?? [],
     foreshorteningDeg: a.foreshorteningDeg ?? 0,
     planeAngleDeg: a.planeAngleDeg ?? 0,

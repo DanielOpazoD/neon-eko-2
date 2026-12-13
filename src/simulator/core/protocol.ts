@@ -256,7 +256,14 @@ export interface SimOutput {
    */
   ecg: Float64Array;
   ecgHead: number;
+  /** Every analysis, as scored. */
   view: ViewAnalysis | null;
+  /**
+   * The analysis the tutor shows: at a still acquisition, once per beat, the beat's median-score analysis, so the score
+   * ring, hints and «Por qué» do not change with the cardiac phase. Absent when it is `view` itself, and in saves from
+   * earlier versions. Scoring and the readers of `bestViewId` (measurements, phase bar) keep reading `view`.
+   */
+  tutorView?: ViewAnalysis | null;
   spectrumColumn: Float32Array | null;
   /**
    * The valve click the Doppler sound strikes with this frame (0..1, `stripClickStrike`): the loudest click run that

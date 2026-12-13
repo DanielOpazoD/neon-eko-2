@@ -64,7 +64,7 @@ const OVER_GAIN: CausalExplanation = {
   code: 'over-gain',
   cause: 'Ganancia global excesiva: se amplifica también el ruido electrónico.',
   effect:
-    'La sangre se aclara hasta acercarse al gris del miocardio, los bordes endocárdicos se pierden y las medidas de borde interno crecen.',
+    'La sangre se aclara hacia el gris del miocardio y el borde endocárdico se pierde: las paredes parecen más gruesas y la cavidad más pequeña.',
   remedy:
     'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.',
 };
@@ -72,7 +72,7 @@ const UNDER_GAIN: CausalExplanation = {
   code: 'under-gain',
   cause: 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
   effect: 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
-  remedy: 'Sube la ganancia o la TGC en la zona oscura; usa armónicos para mejorar la relación señal/ruido.',
+  remedy: 'Sube la ganancia o la TGC en la zona oscura.',
 };
 
 /** Server rendering reads a zustand store's initial state (its server snapshot): stage a state there for one render. */
@@ -736,5 +736,37 @@ describe('Diffuse loss between the ribs and the console setting behind the greys
         rib.v.hints.join(' / '),
       );
     }
+  });
+});
+
+describe('Depth and plane causes follow the recognised view', () => {
+  const at = (bestViewId: string | null, depth: number, depthCm: number, plane = 1): CausalExplanation[] =>
+    explainAnalysis(
+      { ...gainFailing({}), bestViewId, components: { plane, landmarks: 1, geometry: 1, centering: 1, depth, gain: 1, artifacts: 1 } },
+      settings({ depthCm }),
+    );
+  const depthCause = (cs: CausalExplanation[]) => cs.find((c) => c.code === 'depth')?.cause;
+
+  it('reads the direction from the view’s recommended range, as the hint does', () => {
+    // PSAX apex 10-14 cm: 17 cm is too deep, as its hint says (a fixed 18 cm called it insufficient)
+    assert.equal(depthCause(at('psax-apex', 0.63, 17)), 'Profundidad excesiva para la vista.');
+    assert.equal(depthCause(at('subcostal-4c', 0.6, 16)), 'Profundidad insuficiente para la vista.');
+    assert.equal(depthCause(at('a4c', 0.5, 22)), 'Profundidad excesiva para la vista.');
+  });
+
+  it('names neither the depth nor the plane when no view is recognised', () => {
+    const codes = at(null, 0, 16, 0).map((c) => c.code);
+    assert.ok(!codes.includes('depth') && !codes.includes('oblique-plane'), codes.join());
+  });
+
+  it('names the missing landmarks by their labels; by id on analyses from saved reports', () => {
+    const v: ViewAnalysis = {
+      ...gainFailing({}),
+      components: { plane: 1, landmarks: 0.4, geometry: 1, centering: 1, depth: 1, gain: 1, artifacts: 1 },
+      missingLandmarks: ['pap-pm'],
+    };
+    const cause = (a: ViewAnalysis) => explainAnalysis(a, settings()).find((c) => c.code === 'missing-landmarks')?.cause;
+    assert.equal(cause({ ...v, landmarkLabels: { 'pap-pm': 'Papilar posteromedial' } }), 'Faltan referencias de la vista: Papilar posteromedial.');
+    assert.equal(cause(v), 'Faltan referencias de la vista: pap-pm.');
   });
 });
