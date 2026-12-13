@@ -792,31 +792,33 @@
   opacity: 1;
 }
 
-/* derived KPI grid inside Capturas */
+/* derived values inside Estudio: one line per parameter (name · value), as a scanner's calc sheet */
 .derived-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: 1fr;
+  gap: 0;
 }
 .derived-kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--panel-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 8px;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--hairline);
 }
 .derived-kpi-label {
+  min-width: 0;
   font-size: 11px;
   color: var(--muted);
   line-height: 1.25;
 }
 .derived-kpi-val {
   font-family: var(--mono);
-  font-size: var(--fs-md);
+  font-size: 12px;
   font-weight: 700;
   color: var(--text);
+  white-space: nowrap;
+  text-align: right;
 }
 .measure-empty {
   padding: 22px 14px;

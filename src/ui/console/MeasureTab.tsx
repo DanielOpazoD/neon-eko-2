@@ -1605,7 +1605,6 @@ export function MeasureList({
                 </button>
               ) : m.evidence && <TraceLink row={m} label="Ver trazado" />}
               {tracked && !m.evidence && !canInspect && <small>Imagen no disponible</small>}
-              {m.measurementId === 'lvot-vti' && <ResumeSample measurement={m} />}
             </span>
             <button
               type="button"
