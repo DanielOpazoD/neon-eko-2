@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -280,6 +280,42 @@ describe('derived values against their cut-offs', () => {
     const normal = perfectStudy('normal-excellent-window').lines;
     assert.deepEqual(normal.filter((l) => l.source === 'derived' && l.flag).map((l) => l.id), []);
     assert.equal(normal.find((l) => l.id === 'ef-simpson')?.range, '≥ 52');
+  });
+
+  it('flags the stenosis and obstruction values only in AS, MS and HOCM', () => {
+    const VALVE = ['av-vmax', 'av-mean-gradient', 'ava-continuity', 'velocity-ratio', 'mva-pht', 'mitral-mean-gradient',
+      'lvot-peak-velocity', 'lvot-dynamic-gradient'];
+    const flagged = Object.fromEntries(CASE_INPUTS.map(({ id }) => {
+      const study = perfectStudy(id);
+      // the perfect study leaves the LVOT CW peak out (it would stand for the LVOT VTI): read it on its own
+      const lvot = reportSections([meas('lvot-peak-velocity', study.t.lvot.vmaxMps, { modality: 'cw' })], [], study.t, false);
+      const lines = [...study.lines, ...lvot.flatMap((s) => s.lines)];
+      return [id, Object.fromEntries(lines.filter((l) => VALVE.includes(l.id) && l.flag).map((l) => [l.id, [l.value, l.range, l.flag]]))];
+    }));
+    assert.deepEqual(flagged['aortic-stenosis-severe'], {
+      'av-vmax': ['4,48 m/s', '≤ 2,5', 'alto'],
+      'ava-continuity': ['0,78 cm²', '≥ 1,5', 'bajo'],
+      'velocity-ratio': ['0,23', '≥ 0,5', 'bajo'],
+    });
+    assert.deepEqual(flagged['mitral-stenosis-severe'], { 'mva-pht': ['1,10 cm²', '≥ 1,5', 'bajo'] });
+    assert.deepEqual(flagged['hocm-sam'], { 'lvot-peak-velocity': ['4,00 m/s', '≤ 2,7', 'alto'] });
+    for (const id of Object.keys(flagged).filter((c) => !['aortic-stenosis-severe', 'mitral-stenosis-severe', 'hocm-sam'].includes(c)))
+      assert.deepEqual(flagged[id], {}, id);
+    // the gradients flag from the guideline's integer threshold: MG 20 is moderate AS, 30 mmHg LVOT obstruction
+    const flag = (id: string, value: string) =>
+      reportSections([], [derivedRow(id, id, value)], male, false)[0]!.lines[0]!.flag;
+    assert.equal(flag('av-mean-gradient', '20 mmHg'), 'alto');
+    assert.equal(flag('av-mean-gradient', '19 mmHg'), null);
+    assert.equal(flag('lvot-dynamic-gradient', '30 mmHg'), 'alto');
+    assert.equal(flag('lvot-dynamic-gradient', '29 mmHg'), null);
+    assert.equal(flag('mitral-mean-gradient', '10.0 mmHg'), 'alto');
+    assert.equal(flag('mitral-mean-gradient', '1.6 mmHg'), null);
+  });
+
+  it('flags an RA area above 19 cm² (ASE 2025)', () => {
+    const ra = (v: number) => reportSections([meas('ra-area', v)], [], male, false)[0]!.lines[0]!;
+    assert.deepEqual([ra(22.7).range, ra(22.7).flag], ['≤ 19', 'alto']);
+    assert.equal(ra(18.9).flag, null);
   });
 
   it('reads a septal or lateral E/e′ against its own site\'s limit, and FEVI the limit of the patient\'s sex', () => {

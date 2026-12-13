@@ -16,6 +16,7 @@ export interface NormalRange {
 
 const same = (r: NormalRange): Record<Sex, NormalRange> => ({ male: r, female: r });
 const CHAMBER = 'ase-eacvi-chamber-2015';
+const AS = 'ase-eacvi-aortic-stenosis-2017';
 
 export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> = {
   'lv-edd': {
@@ -90,6 +91,20 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'rv-s-prime': same({ low: RIGHT_HEART_RULES.sPrimeAbnormal.value, referenceId: 'ase-right-heart-2025' }),
   // < 105 ms is a pulmonary hypertension sign (ESC/ERS 2022, ASE 2025)
   'rvot-acceleration-time': same({ low: 105, referenceId: 'ase-right-heart-2025' }),
+  // RA area < 19 cm² (A4C, end-systole; ASE 2025 right heart): PH reads 22.7, the other nine 15.1-18.9
+  'ra-area': same({ high: 19, referenceId: 'ase-right-heart-2025' }),
+  // Valve and LVOT values: the guideline severity cut-offs, not population normals. A perfect study flags only AS,
+  // MS and HOCM. The Vmax limit is SCLEROSIS_MAX_VMAX_MPS (valveGrading.ts imports this file, so it stays a literal);
+  // the gradient limits are one below the integer threshold because the flag is strict (MG 20 is moderate AS).
+  'av-vmax': same({ high: 2.5, referenceId: AS }),
+  'av-mean-gradient': same({ high: 19, referenceId: AS }),
+  'ava-continuity': same({ low: 1.5, referenceId: AS }),
+  'velocity-ratio': same({ low: 0.5, referenceId: AS }),
+  'mva-pht': same({ low: 1.5, referenceId: 'ase-rheumatic-2023' }),
+  'mitral-mean-gradient': same({ high: 5, referenceId: 'ase-rheumatic-2023' }),
+  // LVOT obstruction ≥ 30 mmHg at rest (≈ 2.7 m/s); the case has no provocation manoeuvre
+  'lvot-peak-velocity': same({ high: 2.7, referenceId: 'ase-hcm-2022' }),
+  'lvot-dynamic-gradient': same({ high: 29, referenceId: 'ase-hcm-2022' }),
 };
 
 /** ASE 2025 Table 6 uses strict '<' limits by age. Without age use its all-age Key Point 2 limits.
