@@ -386,9 +386,9 @@ export class SimulatorCore {
       if (anatomyChanged) {
         this.flow = this.buildFlow(input.anatomy ?? 'analytic');
         this.rememberBeat();
-        // another heart: a new acquisition, or the strip's caches keyed by ray (anatomy is not in the key) kept serving
-        // CW columns traced through the other one
+        // another heart: a new acquisition, or the strip's caches keyed by ray kept serving columns traced through the other one
         this.atlas.invalidate();
+        this.modelVersion++;
         this.restartStrips(input.frozen);
       }
     }
