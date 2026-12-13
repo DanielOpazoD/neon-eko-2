@@ -5,9 +5,9 @@ import { InfoTip } from './controls';
 type Preset = { id: string; label: string; title: string };
 
 /** The 8 core clinical windows arranged in a compact 4×2 grid. */
-const CORE_VIEWS: Preset[] = [
+export const CORE_VIEWS: Preset[] = [
   { id: 'plax', label: 'PLAX', title: 'Paraesternal eje largo' },
-  { id: 'psax-av', label: 'PSAX', title: 'Paraesternal eje corto, válvula aórtica' },
+  { id: 'psax-av', label: 'PSAX Ao', title: 'Paraesternal eje corto, válvula aórtica' },
   { id: 'a4c', label: 'A4C', title: 'Apical cuatro cámaras' },
   { id: 'a5c', label: 'A5C', title: 'A4C con tilt anterior hasta ver el TSVI y las cuatro cavidades' },
   { id: 'a2c', label: 'A2C', title: 'Apical dos cámaras' },
@@ -17,9 +17,9 @@ const CORE_VIEWS: Preset[] = [
 ];
 
 /** Less-frequent complementary windows folded under «Más vistas». */
-const EXTRA_VIEWS: Preset[] = [
+export const EXTRA_VIEWS: Preset[] = [
   { id: 'psax-mv', label: 'PSAX MV', title: 'Paraesternal eje corto, nivel mitral' },
-  { id: 'psax-pm', label: 'PSAX PM', title: 'Desde PLAX gira 90° en sentido horario hasta el eje corto papilar' },
+  { id: 'psax-pm', label: 'PSAX pap.', title: 'Desde PLAX gira 90° en sentido horario hasta el eje corto papilar' },
   { id: 'psax-apex', label: 'PSAX ápex', title: 'Paraesternal eje corto, nivel apical' },
   { id: 'subcostal-4c', label: 'SC 4C', title: 'Subcostal cuatro cámaras' },
   { id: 'suprasternal-arch', label: 'SSN', title: 'Supraesternal arco aórtico' },
