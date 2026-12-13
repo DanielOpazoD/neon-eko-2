@@ -102,7 +102,10 @@ export interface GateFlowCache {
   by: number;
   bz: number;
   peakStructure?: number;
-  /** CW: fastest blood velocity vector of each half of the beat, [speed, vx, vy, vz] (systole, then diastole). */
+  /**
+   * Fastest velocity vector of each half of the beat, [speed, vx, vy, vz] (systole, then diastole):
+   * CW blood along the line, or TDI wall motion at the gate (s′ in ejection, e′ after mitral opening).
+   */
   phaseVec?: [number[], number[]];
 }
 
@@ -751,14 +754,30 @@ export function computeGateInfo(
     if (gateFlow.key !== tdiKey) {
       const counts = new Map<number, number>();
       let hits = 0;
+      const halves: [number[], number[]] = [[0, 0, 0, 0], [0, 0, 0, 0]];
+      const { ejectionStartS, ejectionEndS, mitralOpenS } = ctx.tables.timings;
       for (let k = 0; k < 16; k++) {
         const sc = ctx.scene(k / 16);
         const inPh = sceneClassifier(sc)(px, py, pz, tissueSample) !== 0;
         if (inPh && tissueSample.tissue === Tissue.Myocardium) {
           hits++;
           counts.set(tissueSample.structure, (counts.get(tissueSample.structure) ?? 0) + 1);
+          // the wall's own motion, s′ in ejection and e′ after mitral opening (not the isovolumic transients)
+          const tS = (k / 16) * ctx.tables.rrS;
+          const half = tS >= ejectionStartS && tS <= ejectionEndS ? halves[0] : tS >= mitralOpenS ? halves[1] : null;
+          if (half) {
+            const tv = sampleTissueVelocity(ctx.heart, ctx.tables, k / 16, hx, hy, hz, tissueSample.structure, sc.heartPose.swingX);
+            const sp = Math.hypot(tv.vx, tv.vy, tv.vz);
+            if (sp > half[0]!) {
+              half[0] = sp;
+              half[1] = tv.vx;
+              half[2] = tv.vy;
+              half[3] = tv.vz;
+            }
+          }
         }
       }
+      gateFlow.phaseVec = halves;
       let dominant = 0;
       let maxCount = 0;
       for (const [stId, cnt] of counts) {
@@ -775,8 +794,21 @@ export function computeGateInfo(
     const onMyoNow = inScene && tissueSample.tissue === Tissue.Myocardium;
     if (onMyoNow || (gateFlow.best >= 4 && gateFlow.peakStructure !== undefined)) {
       flowPresent = true;
+      const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
+      const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
       const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
-      flowAngleDeg = (Math.acos(Math.min(1, Math.abs(dhz))) * 180) / Math.PI;
+      const halfAngle = (h: number[] | undefined): number | null =>
+        h && h[0]! > 0.005
+          ? (Math.acos(Math.min(1, Math.abs((h[1]! * dhx + h[2]! * dhy + h[3]! * dhz) / h[0]!))) * 180) / Math.PI
+          : null;
+      phaseAngleDeg = { systole: halfAngle(gateFlow.phaseVec?.[0]), diastole: halfAngle(gateFlow.phaseVec?.[1]) };
+      // the badge follows the site's own measurement: S′ at the right-heart annulus, e′ elsewhere; else the LV long axis
+      const st = gateFlow.peakStructure;
+      const rvSite =
+        st === Structure.RvWall || st === Structure.TricuspidAnnulus || st === Structure.RvPapillary || st === Structure.RaWall;
+      flowAngleDeg =
+        (rvSite ? phaseAngleDeg.systole ?? phaseAngleDeg.diastole : phaseAngleDeg.diastole ?? phaseAngleDeg.systole) ??
+        (Math.acos(Math.min(1, Math.abs(dhz))) * 180) / Math.PI;
     }
   } else if (inp.modality === 'pw' || (inScene && tissueSample.tissue === Tissue.Blood)) {
     // A frozen PW frame can show a cusp at the gate. Evaluate the actual site over the

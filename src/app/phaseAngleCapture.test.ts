@@ -30,3 +30,22 @@ test('CW grades each measurement on the jet of its own half of the beat', () => 
   gate.phaseAngleDeg = { systole: 38.5, diastole: null };
   assert.equal(alignment('mitral-e', hud, 'cw')?.level, 'invalid');
 });
+
+test('TDI grades S′ on the wall motion in ejection and e′ on the motion after mitral opening', () => {
+  const gate: GateInfo = {
+    thetaRad: 0,
+    depthCm: 14,
+    tissue: Tissue.Myocardium,
+    structure: Structure.RvWall,
+    peakFlowStructure: Structure.RvWall,
+    flowPresent: true,
+    flowAngleDeg: 35,
+    phaseAngleDeg: { systole: 18, diastole: 36 },
+    lineStructures: [],
+  };
+  const hud = { phase: 0.2, gate, view: { bestViewId: 'rv-focused', score: 85 } } as SimOutput;
+  assert.equal(alignment('rv-s-prime', hud, 'tdi')?.level, 'ok');
+  gate.structure = gate.peakFlowStructure = Structure.LvWallLateral;
+  gate.phaseAngleDeg = { systole: 5, diastole: 25 };
+  assert.equal(alignment('e-prime-lateral', hud, 'tdi')?.level, 'warn');
+});

@@ -333,6 +333,9 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           `${caseId} ${target} measured ${measuredCmps.toFixed(2)} cm/s vs truth ${truthCmps.toFixed(2)} cm/s`,
         );
 
+        // the θ badge and the e′ grade read the same angle: the wall's motion after mitral opening
+        assert.ok(out.gate?.phaseAngleDeg?.diastole != null, `${caseId} ${target}: no diastolic wall angle`);
+        assert.equal(out.gate.flowAngleDeg, out.gate.phaseAngleDeg.diastole);
         const tq = evaluateTechnique(specById(specId), {
           modality: 'tdi',
           viewId: out.view?.bestViewId ?? 'a4c',

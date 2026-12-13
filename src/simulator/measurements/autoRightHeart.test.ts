@@ -480,7 +480,6 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
           userAssisted: true,
         });
         // Modality, view, and lateral tricuspid annulus placement must all be strictly ok
-        // (canonical RV-focused preset naturally has ~33° beam angle to lateral free wall until slid medially)
         for (const code of ['modality', 'view', 'placement'] as const) {
           const f = tech.findings.find((x) => x.code === code);
           assert.equal(
@@ -489,6 +488,14 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
             `${caseId} rv-s-prime expected ${code}=ok, got ${JSON.stringify(f)}`,
           );
         }
+        // the angle is to the free wall's own motion in ejection (longitudinal plus its inward component), not to the
+        // LV long axis (~35° at this preset): the S′ the strip reads is within a few % of the truth
+        const gate = lastOut.gate;
+        assert.ok(gate?.phaseAngleDeg?.systole != null, `${caseId}: no systolic wall angle`);
+        assert.equal(gate.flowAngleDeg, gate.phaseAngleDeg.systole);
+        assert.ok(gate.phaseAngleDeg.systole < 27, `${caseId}: RV S′ wall angle ${gate.phaseAngleDeg.systole.toFixed(1)}°`);
+        const alignment = tech.findings.find((x) => x.code === 'alignment');
+        assert.notEqual(alignment?.level, 'invalid', `${caseId} rv-s-prime: ${alignment?.message}`);
       } finally {
         core.dispose();
       }
