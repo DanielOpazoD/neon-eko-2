@@ -334,10 +334,13 @@ function supportingValue(
     const v = flaggedMeasure(mid);
     return v?.flag === flag ? v.text : null;
   };
-  /** A derived row flagged as the report's table flags it (a septal or lateral E/e′ against its own site's limit). */
+  /**
+   * A derived row flagged as the report's table flags it (a septal or lateral E/e′ against its own site's limit). The
+   * ranges read here (PSVD, E/e′, IVAI) are the same for both sexes, so a study without a patient reads them too.
+   */
   const derivedHigh = (row: DerivedRow | undefined, rangeId: string) => {
     const shown = row ? Number.parseFloat(row.value) : NaN;
-    return truth && Number.isFinite(shown) && reportFlag(rangeId, truth.sex, shown, truth.ageYears) === 'alto'
+    return Number.isFinite(shown) && reportFlag(rangeId, truth?.sex ?? 'male', shown, truth?.ageYears) === 'alto'
       ? quantity(row)
       : null;
   };
@@ -347,7 +350,7 @@ function supportingValue(
   if (id === 'rv-dysfunction') return named('TAPSE', measured('tapse'));
   if (id === 'la-dilated') return quantity(by('la-volume-index'));
   // the PSVD needs the cava; the peak TR velocity is the key echo variable (ESC/ERS 2022, ASE 2025)
-  if (id === 'ph-probable') return named('PSVD', quantity(by('rvsp'))) ?? named('IT', abnormal('tr-vmax', 'alto'));
+  if (id === 'ph-probable') return named('PSVD', derivedHigh(by('rvsp'), 'rvsp')) ?? named('IT', abnormal('tr-vmax', 'alto'));
   if (id === 'lv-dilated') return named('DTDVI', abnormal('lv-edd', 'alto'));
   if (id === 'diastolic-dysfunction')
     return named('e′ septal', abnormal('e-prime-septal', 'bajo')) ?? named('e′ lateral', abnormal('e-prime-lateral', 'bajo'));

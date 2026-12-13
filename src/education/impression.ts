@@ -245,18 +245,14 @@ function num(x: number, d: number, ...cuts: Cut[]): string {
   for (let k = 1; k <= 2 && hides(f); k++) f = x.toFixed(d + k);
   return es(f);
 }
+/** « → yes» when the finding holds, « → no» when it does not. */
+const then = (holds: boolean, yes: string, no: string) => ` → ${holds ? yes : no}`;
 const GRADE_WORD = { none: 'sin estenosis', mild: 'leve', moderate: 'moderada', severe: 'severa' } as const;
 const VERDICT = { elevated: 'elevada', normal: 'normal', indeterminate: 'indeterminada', 'not-assessed': 'no valorada' };
-const DIASTOLIC_MARKER: Record<string, string> = {
-  'average-e-over-e-prime': 'E/e′ > 14',
-  'mitral-e-over-a': 'E/A ≤ 0,8 o ≥ 2',
-  'la-volume': 'IVAI > 34',
-  'la-reservoir-strain': 'strain AI ≤ 18 %',
-};
 const AF_CRITERION: Record<string, string> = {
   'mitral-e': 'E ≥ 1 m/s',
   'septal-e-over-e-prime': 'E/e′ septal > 11',
-  'tr-or-pasp': 'IT > 2,8 m/s',
+  'tr-or-pasp': 'IT > 2,8 m/s o PSVD > 35',
   'deceleration-time': 'TD ≤ 160 ms',
 };
 
@@ -287,16 +283,19 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
   const female = t.sex === 'female';
   if (id.startsWith('ef-')) {
     const lln = female ? 54 : 52;
-    return `FEVI ${num(t.lv.efPct, 0, ['≥', lln], ['≥', 41], ['≥', 30])} % (normal ≥ ${lln}; leve ≥ 41; moderada ≥ 30)`;
+    const word = { normal: 'normal', mild: 'leve', moderate: 'moderada', severe: 'severa' }[efCategory(t.lv.efPct, t.sex)];
+    return `FEVI ${num(t.lv.efPct, 0, ['≥', lln], ['≥', 41], ['≥', 30])} % (normal ≥ ${lln}; leve ≥ 41; moderada ≥ 30) → ${word}`;
   }
   if (id === 'lv-dilated') {
     const vi = female ? 61 : 74;
     const dd = female ? 5.2 : 5.8;
-    return `VTDVI ${num(t.lv.edvMl / t.bsaM2, 0, ['>', vi])} mL/m² (> ${vi}) · DTDVI ${num(t.lv.eddCm, 1, ['>', dd])} cm (> ${es(dd)})`;
+    const dilated = t.lv.edvMl / t.bsaM2 > vi || rangeFlag('lv-edd', t.sex, t.lv.eddCm) === 'high';
+    return `VTDVI ${num(t.lv.edvMl / t.bsaM2, 0, ['>', vi])} mL/m² (> ${vi}) · DTDVI ${num(t.lv.eddCm, 1, ['>', dd])} cm (> ${es(dd)})${then(dilated, 'dilatado', 'normal')}`;
   }
   if (id === 'asymmetric-septal-hypertrophy') {
     const ratio = t.lv.ivsdCm / Math.max(0.5, t.lv.lvpwdCm);
-    return `SIV ${num(t.lv.ivsdCm, 1, ['≥', 1.5])} cm (≥ 1,5) · SIV/PP ${num(ratio, 1, ['≥', 1.3])} (≥ 1,3)`;
+    const asym = t.lv.ivsdCm >= 1.5 && ratio >= 1.3;
+    return `SIV ${num(t.lv.ivsdCm, 1, ['≥', 1.5])} cm (≥ 1,5) · SIV/PP ${num(ratio, 1, ['≥', 1.3])} (≥ 1,3)${then(asym, 'asimétrica', 'no asimétrica')}`;
   }
   if (id === 'rwma') {
     const w = t.wallMotion;
@@ -305,7 +304,7 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     return w.wmsi > 1 ? `Hipocinesia global, no segmentaria (${index})` : 'Motilidad segmentaria normal';
   }
   if (id === 'lvot-obstruction')
-    return `Gradiente pico TSVI ${num(t.lvot.peakGradientMmHg, 0, ['≥', 30])} mmHg (≥ 30)`;
+    return `Gradiente pico TSVI ${num(t.lvot.peakGradientMmHg, 0, ['≥', 30])} mmHg (≥ 30)${then(t.lvot.peakGradientMmHg >= 30, 'obstrucción', 'sin obstrucción')}`;
   if (id.startsWith('as-')) {
     const a = t.aorticValve;
     const R = AORTIC_STENOSIS_RULES;
@@ -330,25 +329,30 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     return m ? regurgitationBasis(m, gradeAorticRegurgitation(m), 0.3, 0.1) : 'Sin chorro de IAo';
   }
   if (id === 'ms-present') {
+    const small = t.mitral.effectiveAreaCm2 <= 1.5;
     const area = `AVM ${num(t.mitral.effectiveAreaCm2, 2, ['≤', 1.5])} cm² (≤ 1,5)`;
-    return t.mitral.effectiveAreaCm2 <= 1.5
-      ? `${area} · TD ${num(t.mitral.decelerationTimeMs, 0, ['≥', 350])} ms (≥ 350)`
-      : area;
+    const dt = small ? ` · TD ${num(t.mitral.decelerationTimeMs, 0, ['≥', 350])} ms (≥ 350)` : '';
+    return `${area}${dt}${then(small && t.mitral.decelerationTimeMs >= 350, 'severa', 'no severa')}`;
   }
-  if (id === 'rv-dilated') return `Diámetro basal VD ${num(t.rv.basalDiameterCm, 1, ['>', 4.1])} cm (> 4,1)`;
-  if (id === 'rv-dysfunction') return `TAPSE ${num(t.rightHeart.tapseCm, 1, ['<', 1.7])} cm (< 1,7)`;
+  if (id === 'rv-dilated')
+    return `Diámetro basal VD ${num(t.rv.basalDiameterCm, 1, ['>', 4.1])} cm (> 4,1)${then(t.rv.basalDiameterCm > 4.1, 'dilatado', 'normal')}`;
+  if (id === 'rv-dysfunction')
+    return `TAPSE ${num(t.rightHeart.tapseCm, 1, ['<', 1.7])} cm (< 1,7)${then(t.rightHeart.tapseCm < 1.7, 'disfunción', 'normal')}`;
   if (id === 'ph-probable') {
     const p = modelPulmonaryAssessment(t);
     const tr = t.rightHeart.trVmaxMps;
     if (!p.applicable || tr === null) return 'IT no valorable';
     const signs = p.adjunctiveSigns.map((x) => (x === 'dilated-ivc' ? ' · VCI dilatada' : ' · VD dilatado'));
-    return `Vmax IT ${num(tr, 2, ['≥', 2.9], ['≥', 2.8])} m/s (≥ 2,9; o ≥ 2,8 con 2 signos)${signs.join('')}`;
+    return `IT ${num(tr, 2, ['≥', 2.9], ['≥', 2.8])} m/s (≥ 2,9; o ≥ 2,8 con 2 signos)${signs.join('')}${then(p.suggestive, 'sugestiva', 'no sugestiva')}`;
   }
   if (id === 'tr-significant') {
     const tr = t.regurgitation.tr;
-    return tr ? `ORE IT ${num(tr.eroaCm2, 2, ['≥', 0.2])} cm² (≥ 0,20)` : 'Sin chorro de IT';
+    return tr
+      ? `ORE IT ${num(tr.eroaCm2, 2, ['≥', 0.2])} cm² (≥ 0,20)${then(tr.eroaCm2 >= 0.2, 'significativa', 'no significativa')}`
+      : 'Sin chorro de IT';
   }
-  if (id === 'la-dilated') return `IVAI ${num(t.la.volumeIndexMlM2, 0, ['>', 34])} mL/m² (> 34)`;
+  if (id === 'la-dilated')
+    return `IVAI ${num(t.la.volumeIndexMlM2, 0, ['>', 34])} mL/m² (> 34)${then(t.la.volumeIndexMlM2 > 34, 'dilatada', 'normal')}`;
   if (id === 'effusion')
     return t.pericardium.effusionCm > 0 ? `Derrame ${num(t.pericardium.effusionCm, 1)} cm` : 'Sin derrame';
   if (id !== 'diastolic-dysfunction' && !id.startsWith('filling-pressure-')) return null;
@@ -356,10 +360,22 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
   const d = modelDiastolicAssessment(t);
   if (t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350) return 'No aplica: estenosis mitral';
   if (id === 'diastolic-dysfunction') {
+    // ASE 2025 Figure 2: myocardial disease is dysfunction; otherwise 1 marker with reduced e′, 2 with a normal one
     const lim = annularRelaxationLimits(t.ageYears);
+    const ePrime = `e′ ${d.reducedRelaxation ? 'reducida' : 'normal'} ${num(t.mitral.ePrimeSeptalCmps, 1, ['<', lim.septal])}/${num(t.mitral.ePrimeLateralCmps, 1, ['<', lim.lateral])} cm/s`;
+    const verdict = then(d.dysfunctionPresent, 'disfunción', 'normal');
     const myo = modelMyocardialDisease(t);
-    const extra = myo ?? (d.dysfunctionMarkers.map((x) => DIASTOLIC_MARKER[x]).join(' · ') || 'sin marcadores');
-    return `e′ septal/lateral ${num(t.mitral.ePrimeSeptalCmps, 1, ['<', lim.septal])}/${num(t.mitral.ePrimeLateralCmps, 1, ['<', lim.lateral])} cm/s (< ${lim.septal}/< ${lim.lateral}) · ${extra} → ${d.dysfunctionPresent ? 'disfunción' : 'sin disfunción'}`;
+    if (myo) return `${ePrime} · ${myo}${verdict}`;
+    const avg = (t.mitral.ePrimeSeptalCmps + t.mitral.ePrimeLateralCmps) / 2;
+    const value: Record<string, string> = {
+      'average-e-over-e-prime': `E/e′ ${num((100 * t.mitral.ePeakMps) / avg, 1, ['>', 14])}`,
+      'mitral-e-over-a': `E/A ${num(t.mitral.eOverA ?? 0, 1, ['≤', 0.8], ['≥', 2])}`,
+      'la-volume': `IVAI ${num(t.la.volumeIndexMlM2, 0, ['>', 34])}`,
+      'la-reservoir-strain': 'strain AI',
+    };
+    const found = d.dysfunctionMarkers.map((x) => value[x] ?? x);
+    const markers = `${found.length} de ${d.reducedRelaxation ? 1 : 2} marcadores${found.length ? ` (${found.join(', ')})` : ''}`;
+    return `${ePrime} · ${markers}${modelLaSizeReliable(t) ? '' : ' · IVAI no válida (IM)'}${verdict}`;
   }
   const verdict = VERDICT[d.fillingPressure];
   if (t.rhythm === 'atrial-fibrillation')

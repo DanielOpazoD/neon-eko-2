@@ -572,6 +572,10 @@ describe('report headline and conclusion', () => {
     assert.equal(conclusionLine('ph-probable', [], [tr(2.5)], male), ph);
     const rvsp = [derivedRow('rvsp', 'PSVD estimada (PAD 8 mmHg)', '51 mmHg')];
     assert.equal(conclusionLine('ph-probable', rvsp, [tr(3.5)], male), `${ph} (PSVD 51 mmHg)`);
+    // a normal PSVD is not quoted: the TR velocity when it is high, else nothing
+    const rvspNormal = [derivedRow('rvsp', 'PSVD estimada (PAD 3 mmHg)', '30 mmHg')];
+    assert.equal(conclusionLine('ph-probable', rvspNormal, [tr(3.5)], male), `${ph} (IT 3,50 m/s)`);
+    assert.equal(conclusionLine('ph-probable', rvspNormal, [], male), ph);
     assert.equal(
       conclusionLine('lv-dilated', [], [meas('lv-edd', 6.2, { sourceViewId: 'plax' })], male),
       'Ventrículo izquierdo dilatado (DTDVI 6,2 cm)',

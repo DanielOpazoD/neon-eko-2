@@ -131,7 +131,7 @@ describe('the basis of a corrected finding', () => {
         } else if (f.id === 'diastolic-dysfunction' || f.exclusive === 'filling-pressure') {
           if (t.mitral.effectiveAreaCm2 <= 1.5) assert.equal(line, 'No aplica: estenosis mitral', where);
           else if (f.id === 'diastolic-dysfunction')
-            assert.ok(line.endsWith(expected ? '→ disfunción' : '→ sin disfunción'), where);
+            assert.ok(line.endsWith(expected ? '→ disfunción' : '→ normal'), where);
           else {
             const fp = modelDiastolicAssessment(t).fillingPressure as keyof typeof VERDICT;
             assert.ok(line.endsWith(`→ ${VERDICT[fp]}`), where);
@@ -146,12 +146,15 @@ describe('the basis of a corrected finding', () => {
             ivcDiameterCm: t.rightHeart.ivcCm,
           });
           assert.equal(shown.suggestive, expected, where);
+          assert.ok(line.endsWith(expected ? '→ sugestiva' : '→ no sugestiva'), where);
         } else if (f.id === 'tr-significant' && !t.regurgitation.tr) assert.equal(expected, false, where);
         else {
           // one value or several against their cut-offs: the dilated LV takes either criterion, the others all
           const met = shownCriteria(line);
           assert.ok(met.length > 0, where);
           assert.equal(f.id === 'lv-dilated' ? met.some(Boolean) : met.every(Boolean), expected, where);
+          // and the verdict it ends with
+          assert.equal(!/→ (normal|no |sin )/.test(line), expected, where);
         }
       }
     }
@@ -164,6 +167,12 @@ describe('the basis of a corrected finding', () => {
     assert.match(line('aortic-stenosis-severe', 'filling-pressure-elevated'), /2 de 3 positivos → elevada$/);
     assert.match(line('hocm-sam', 'filling-pressure-elevated'), /1 de 3 positivos → normal$/);
     assert.doesNotMatch(line('aortic-regurgitation-severe', 'diastolic-dysfunction'), /engrosad|hipertrofia/);
+    // a wrong «Disfunción diastólica» in MVP: the count against the rule, and the LA volume excluded by the MR
+    assert.equal(
+      line('mvp-primary-mr', 'diastolic-dysfunction'),
+      'e′ normal 9,0/12,0 cm/s · 1 de 2 marcadores (E/A 2,2) · IVAI no válida (IM) → normal',
+    );
+    assert.equal(line('hfref-severe-mr', 'diastolic-dysfunction'), 'e′ reducida 4,0/5,0 cm/s · FEVI < 50 % → disfunción');
     assert.match(line('hfref-severe-mr', 'rwma'), /global/);
     assert.doesNotMatch(line('pulmonary-hypertension-rv', 'rv-dysfunction'), /S′/);
     // EDVi 73.5 against > 74: never «74»

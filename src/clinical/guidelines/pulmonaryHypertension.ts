@@ -9,8 +9,9 @@ export function pulmonaryHypertensionEvidence(input: {
   rvotObstruction?: boolean;
 }) {
   const signs: string[] = [];
-  // Table 2: basal RV diameter >=4.1 cm is enlarged. Do not substitute a PLAX LV diameter for an A4C basal ratio.
-  if (Number.isFinite(input.rvBasalDiameterCm) && input.rvBasalDiameterCm >= 4.1)
+  // basal RV diameter > 4.1 cm is enlarged, the limit of «VD dilatado» (expectedFindings). Do not substitute a PLAX LV
+  // diameter for an A4C basal ratio.
+  if (Number.isFinite(input.rvBasalDiameterCm) && input.rvBasalDiameterCm > 4.1)
     signs.push('rv-enlargement');
   if (Number.isFinite(input.ivcDiameterCm) && input.ivcDiameterCm > 2.1) signs.push('dilated-ivc');
   const tr = input.trVelocityMps;
