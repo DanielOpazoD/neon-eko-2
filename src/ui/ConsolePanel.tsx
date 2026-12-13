@@ -1,4 +1,5 @@
 import { modePolicy } from '@/app/modePolicy';
+import { keepFocusOffTab } from '@/app/shortcuts';
 import { useSimStore, type ConsoleTab } from '@/app/store';
 import { type KeyboardEvent, type ReactNode, lazy, Suspense, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/shallow';
@@ -84,6 +85,7 @@ export function ConsolePanel() {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const onTabsKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.altKey) return; // Alt+arrows rock and tilt the probe (shortcuts.ts)
     const i = visible.findIndex((t) => t.id === active);
     let n = -1;
     if (e.key === 'ArrowRight') n = (i + 1) % visible.length;
@@ -116,6 +118,7 @@ export function ConsolePanel() {
             aria-controls={`console-panel-${t.id}`}
             tabIndex={t.id === active ? 0 : -1}
             className={t.id === active ? 'on' : ''}
+            onMouseDown={keepFocusOffTab}
             onClick={() => s.setUi({ consoleTab: t.id })}
           >
             {t.icon}

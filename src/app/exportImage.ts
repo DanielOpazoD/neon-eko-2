@@ -1,3 +1,5 @@
+import { withExportOverlay } from '@/ui/display/overlayDraw';
+
 /**
  * Export the current display as PNG with a mandatory synthetic-training watermark (spec 42, 69).
  * No patient data exists in the app; the watermark makes the provenance explicit anyway.
@@ -14,7 +16,7 @@ export function composeDisplay(): HTMLCanvasElement | null {
   const ctx = out.getContext('2d');
   if (!ctx) return null;
   ctx.drawImage(img, 0, 0);
-  if (ov) ctx.drawImage(ov, 0, 0, out.width, out.height);
+  if (ov) withExportOverlay(() => ctx.drawImage(ov, 0, 0, out.width, out.height));
   ctx.font = 'bold 14px system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255,200,87,0.9)';
   ctx.fillText('SYNTHETIC TRAINING — EchoTwin TTE — no diagnóstico', 10, out.height - 10);

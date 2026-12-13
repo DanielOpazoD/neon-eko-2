@@ -1,6 +1,7 @@
 import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
 import { formatAtrialSize } from '../format';
 import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
+import { keepFocusOffTab } from '@/app/shortcuts';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import { rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
@@ -347,12 +348,14 @@ function MeasureWorkspace() {
           role="tab"
           aria-selected={subTab === 'medir'}
           className={subTab === 'medir' ? 'active' : ''}
+          onMouseDown={keepFocusOffTab}
           onClick={() => setSubTab('medir')}
         >
           Medir
         </button>
         <button type="button" role="tab" aria-selected={subTab === 'motilidad'}
-          className={subTab === 'motilidad' ? 'active' : ''} onClick={() => setSubTab('motilidad')}>
+          className={subTab === 'motilidad' ? 'active' : ''} onMouseDown={keepFocusOffTab}
+          onClick={() => setSubTab('motilidad')}>
           Motilidad VI
         </button>
         <button
@@ -361,6 +364,7 @@ function MeasureWorkspace() {
           aria-selected={subTab === 'capturas'}
           id="study-tab"
           className={subTab === 'capturas' ? 'active' : ''}
+          onMouseDown={keepFocusOffTab}
           onClick={() => setSubTab('capturas')}
         >
           Estudio

@@ -4,8 +4,11 @@ import { computeSectorMapping, polarToPixel } from '@/simulator/renderer/scanCon
 import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import {
   chipLabel,
+  chipTechniqueDot,
   computeMmodeDepthTicks,
   computeValueChipLayout,
+  registerOverlayRedraw,
+  withExportOverlay,
   cwFocusDiamond,
   geometryJoined,
   hitTestMeasurementChipDelete,
@@ -210,5 +213,39 @@ describe('strip header', () => {
     for (const text of [stripHeaderText(pulsed, 'pw'), stripHeaderText({ kind: 'm-mode' }, 'm-mode')]) {
       assert.doesNotMatch(text, /ms\/div|±|gate|M-MODE/);
     }
+  });
+});
+
+describe('technique dot on the value chip', () => {
+  const tech = (...levels: ('ok' | 'warn' | 'invalid')[]) => ({
+    technique: { score: 1, findings: levels.map((level) => ({ code: 'x', level, message: '' })) },
+  });
+
+  it('is red when a check rejects the measurement and amber when one warns, in practice modes', () => {
+    assert.equal(chipTechniqueDot(tech('ok', 'ok', 'invalid', 'warn'), true), '#f87171');
+    assert.equal(chipTechniqueDot(tech('ok', 'warn'), true), '#fbbf24');
+  });
+
+  it('is absent for adequate or ungraded technique', () => {
+    assert.equal(chipTechniqueDot(tech('ok', 'ok'), true), null);
+    assert.equal(chipTechniqueDot({ technique: null }, true), null);
+    assert.equal(chipTechniqueDot({}, true), null);
+  });
+
+  it('is absent in the exam, which grades no technique on screen', () => {
+    assert.equal(chipTechniqueDot(tech('invalid'), false), null);
+    assert.equal(chipTechniqueDot(tech('warn'), false), null);
+  });
+});
+
+describe('overlay composed for a saved image', () => {
+  it('redraws the overlay before composing and again after, and gives back what the composition returns', () => {
+    const calls: string[] = [];
+    const off = registerOverlayRedraw(() => calls.push('redraw'));
+    assert.equal(withExportOverlay(() => (calls.push('compose'), 7)), 7);
+    assert.deepEqual(calls, ['redraw', 'compose', 'redraw']);
+    off();
+    assert.equal(withExportOverlay(() => 1), 1, 'no display: it just composes');
+    assert.deepEqual(calls, ['redraw', 'compose', 'redraw']);
   });
 });
