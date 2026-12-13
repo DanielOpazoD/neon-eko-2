@@ -24,7 +24,7 @@ import { scoreAcquisition } from '@/education/scoring/scoring';
 import { modalityLabel } from '@/simulator/renderer/modality';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { CaptureLightbox } from './CaptureLightbox';
-import { nextCatalogCase } from './caseCatalogHelpers';
+import { nextCatalogCase, studyLossNotice } from './caseCatalogHelpers';
 import { MeasurementReview } from './console/MeasurementReview';
 import { IconPrinter } from './icons';
 
@@ -37,6 +37,9 @@ const DOMAINS: { id: FindingDomain; label: string }[] = [
   { id: 'pericardium', label: 'Pericardio' },
   { id: 'rhythm-diastole', label: 'Ritmo y diástole' },
 ];
+
+/** The page's own title, restored after a print renamed it for the PDF (kept once, so a missed afterprint cannot stick). */
+let appTitle: string | null = null;
 
 function FinishExam({ onFinish }: { onFinish: () => void }) {
   const [asking, setAsking] = useState(false);
@@ -100,11 +103,21 @@ export function ReportScreen() {
   const [copied, setCopied] = useState<string | null>(null);
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
-  const [confirmRestart, setConfirmRestart] = useState(false);
+  // what a confirm waits on before clearing the study; the case is resolved on «Sí», and a case or mode change drops it
+  const [pending, setPending] = useState<'restart' | 'next' | null>(null);
+  const restartBtn = useRef<HTMLButtonElement>(null);
+  const nextBtn = useRef<HTMLButtonElement>(null);
+  const refocus = useRef<'restart' | 'next' | null>(null);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => window.clearTimeout(copyTimer.current ?? undefined), []);
   const cases = useMemo(() => listCases(), []);
   const nextCase = useMemo(() => nextCatalogCase(cases, s.caseId), [cases, s.caseId]);
+  useEffect(() => setPending(null), [s.caseId, s.mode]);
+  useEffect(() => {
+    if (pending || !refocus.current) return;
+    (refocus.current === 'next' ? nextBtn : restartBtn).current?.focus();
+    refocus.current = null;
+  }, [pending]);
   const reviewMeasurement = reviewId
     ? s.measurements.find((m) => m.id === reviewId && Boolean(m.evidence))
     : undefined;
@@ -124,6 +137,21 @@ export function ReportScreen() {
   const isExam = s.mode === 'exam';
   const motion = wallMotionStudy(s.wallMotionReadings);
   const hasStudyData = report.rows.length > 0 || s.captures.length > 0 || motion.rows.length > 0;
+  // the same counts and wording as the case picker
+  const loss = studyLossNotice({
+    measurements: s.measurements.length,
+    captures: s.captures.length,
+    wallMotion: s.wallMotionReadings.length,
+  });
+  const cancelPending = () => {
+    refocus.current = pending;
+    setPending(null);
+  };
+  const load = (caseId: string) => {
+    setPending(null);
+    s.loadCase(caseId);
+    s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
+  };
   const sections = reportSections(s.measurements, report.derived, s.truth, !revealed);
   const headline = reportHeadline(report.derived);
   // a study without a conclusion opens the impression form; read once, so ticking the first finding keeps it open
@@ -170,6 +198,16 @@ export function ReportScreen() {
     copyTimer.current = window.setTimeout(() => setCopied(null), 2200);
   };
 
+  // the browser names the saved PDF after the page title: the case (anonymous in the exam) and the local date
+  const printReport = () => {
+    appTitle ??= document.title;
+    const d = new Date();
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    document.title = `Informe ETT · ${revealed ? caseDef.title : EXAM_CASE_NAME} · ${ymd}`;
+    window.addEventListener('afterprint', () => { document.title = appTitle ?? document.title; }, { once: true });
+    window.print();
+  };
+
   return (
     <div className="screen report-clean">
       <div className="cr-top-row no-print">
@@ -192,7 +230,7 @@ export function ReportScreen() {
           <button
             type="button"
             className="btn-primary-soft cr-print-btn"
-            onClick={() => window.print()}
+            onClick={printReport}
             data-tip="Imprimir o guardar como PDF limpio"
           >
             <IconPrinter size={14} />
@@ -571,51 +609,58 @@ export function ReportScreen() {
           )
         ) : (
           <>
-            {confirmRestart ? (
-              <div className="cr-restart-confirm" role="alertdialog" aria-label="Confirmar reinicio">
-                <span className="small">¿Borrar estudio actual y reiniciar este caso?</span>
+            {pending ? (
+              <div
+                className="cr-restart-confirm"
+                role="alertdialog"
+                aria-label={pending === 'restart' ? 'Confirmar reinicio' : 'Confirmar cambio de caso'}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') cancelPending();
+                }}
+              >
+                <span className="small">
+                  {pending === 'restart'
+                    ? '¿Borrar estudio actual y reiniciar este caso?'
+                    : `¿Cambiar a «${nextCase?.title ?? ''}»? ${loss ?? ''}`}
+                </span>
                 <button
                   type="button"
                   className="btn-primary-soft"
-                  onClick={() => {
-                    setConfirmRestart(false);
-                    s.loadCase(s.caseId);
-                    s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
+                  onClick={(e) => {
+                    // the second click of a double click on the opener lands here: it is not a confirmation
+                    if (e.detail > 1) return;
+                    const target = pending === 'restart' ? s.caseId : nextCase?.id;
+                    if (target) load(target);
                   }}
                 >
-                  Sí, reiniciar
+                  {pending === 'restart' ? 'Sí, reiniciar' : 'Sí, cambiar'}
                 </button>
-                <button type="button" className="ghost" onClick={() => setConfirmRestart(false)}>
+                <button type="button" className="ghost" onClick={cancelPending} autoFocus>
                   Cancelar
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => {
-                  if (hasStudyData) setConfirmRestart(true);
-                  else {
-                    s.loadCase(s.caseId);
-                    s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
-                  }
-                }}
-              >
-                Reiniciar caso
-              </button>
-            )}
-            {nextCase && (
-              <button
-                type="button"
-                className="btn-primary-soft"
-                onClick={() => {
-                  setConfirmRestart(false);
-                  s.loadCase(nextCase.id);
-                  s.setUi({ screen: 'simulator', consoleTab: 'adquirir' });
-                }}
-              >
-                Siguiente caso: {nextCase.title} →
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="ghost"
+                  ref={restartBtn}
+                  onClick={() => (loss ? setPending('restart') : load(s.caseId))}
+                >
+                  Reiniciar caso
+                </button>
+                {nextCase && (
+                  <button
+                    type="button"
+                    className="btn-primary-soft"
+                    ref={nextBtn}
+                    // a corrected study is graded and logged, so moving on stays one click; an uncorrected one asks
+                    onClick={() => (loss && !corrected ? setPending('next') : load(nextCase.id))}
+                  >
+                    Siguiente caso: {nextCase.title} →
+                  </button>
+                )}
+              </>
             )}
           </>
         )}

@@ -24,6 +24,14 @@ const titles = (html: string) =>
     .map(m => [m[2], m[1] ?? null]);
 
 describe('study measurement list', () => {
+  it('prints the peak ΔP under a CW velocity only, not under PW inflow or TDI', () => {
+    const v = (id: string, measurementId: string, modality: Measurement['modality'], mps: number) =>
+      row(id, measurementId, id, { kind: 'velocity', modality, value: mps, units: 'm/s', derived: { gradientMmHg: 4 * mps * mps } });
+    const html = render([v('e', 'mitral-e', 'pw', 0.8), v('es', 'e-prime-septal', 'tdi', 0.107), v('tr', 'tr-vmax', 'cw', 2.5)]);
+    assert.match(html, /ΔP 25 mmHg/);
+    assert.equal(html.match(/ΔP \d/g)?.length, 1);
+  });
+
   it('titles rows with the image chip abbreviation and keeps the full name on hover', () => {
     const html = render([
       row('a', 'lv-edd', 'Diámetro telediastólico del VI (DTDVI)'),
