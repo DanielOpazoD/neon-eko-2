@@ -83,6 +83,11 @@ describe('the case conclusions cite the model', () => {
     assert.ok(cited >= 12, `${cited} values cited`);
   });
 
+  it('never teaches «E/A < 1» as a relaxation criterion (ASE: E/A ≤ 0,8 with E ≤ 50 cm/s)', () => {
+    for (const c of cases)
+      for (const line of [...c.impressionTruth, ...c.learningObjectives]) assert.doesNotMatch(line, /E\/A < 1/, c.id);
+  });
+
   it('names the systolic pulmonary-vein reversal exactly where the model reverses the S wave', () => {
     for (const c of cases) {
       const s = computeGroundTruth(c).pulmonaryVein.sMps;

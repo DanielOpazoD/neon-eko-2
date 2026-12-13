@@ -61,7 +61,7 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
   learningObjectives: [
     'Identificar acinesia de los segmentos inferior e inferolateral en PSAX papilar, A2C y A3C usando el modelo de 16 segmentos.',
     'Estimar la FEVI por Simpson biplano cuando la disfunción es regional (la FE global subestima la magnitud del daño).',
-    'Reconocer el patrón de alteración de la relajación (E/A < 1, e′ reducida) asociado.',
+    'Reconocer la disfunción diastólica por e′ reducida y concluir la presión de llenado con E/e′, IT e IVAI.',
   ],
   requiredViews: [
     { viewId: 'plax', minScore: 65 },
@@ -84,7 +84,7 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
   impressionTruth: [
     'Acinesia inferior basal y media e inferolateral basal, con hipocinesia inferolateral media e inferior apical (índice de motilidad ≈ 1,50), compatible con infarto inferior antiguo.',
     'Función sistólica global levemente reducida (FEVI ≈ 46 %); ventrículo izquierdo de tamaño normal.',
-    'Alteración de la relajación (E/A < 1).',
+    'Disfunción diastólica con presión de llenado normal: e′ reducida (septal 5,5 y lateral 7 cm/s); E/e′ 11, IT ≈ 2,7 m/s e IVAI 28 mL/m² (0 de 3 criterios).',
   ],
   expectedDeviations: ['lv-esv', 'lv-ef'],
 };
