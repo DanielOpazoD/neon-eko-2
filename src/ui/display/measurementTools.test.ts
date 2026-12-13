@@ -27,7 +27,9 @@ import {
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
+  type PendingMeasurement,
 } from './measurementTools';
+import { reprojectStripGeometry } from './measurementPlacement';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
 import {
@@ -575,6 +577,67 @@ describe('measurement tools on the live image', () => {
       'an AR line that reaches the atrium stays aortic',
     );
     assert.equal(mitralSlope(null, { gate: null } as unknown as SimOutput, 'pw'), false);
+  });
+
+  it('keeps the first strip point when the strip is redrawn at another size between the clicks', () => {
+    // the image bar wrapping after the first click (1024 px landscape) shrank the strip: TD E and VTI read the same
+    // seconds and m/s as without the resize. +1.5 m/s at the top, -0.5 at the bottom, 2 s across, head at 10 s
+    const st = useSimStore.getState();
+    st.setMode('sandbox');
+    st.loadCase('normal-excellent-window');
+    st.setModality('pw');
+    const base = spectralHud('pw', 'a4c');
+    const wide = { ...base.strip, width: 400, columns: 400, headColumn: 200, headTimeS: 10 };
+    const small = { ...wide, y: 288, height: 176, width: 300, columns: 300, headColumn: 150, secondsPerColumn: 2 / 300 };
+    const onA = { ...base, strip: wide } as SimOutput;
+    const onB = { ...base, strip: small } as SimOutput;
+    const toB = (p: { x: number; y: number }) => reprojectStripGeometry([p], wide, small)![0]!;
+    const last = () => useSimStore.getState().measurements.at(-1)!;
+    try {
+      // TD E: the E peak (0.8 m/s), then the slope end 150 ms later (0.4 m/s)
+      const peak = { x: 100, y: 370 };
+      const end = { x: 130, y: 410 };
+      st.setActiveMeasurement('mitral-dt');
+      const pend: PendingMeasurement = { points: [] };
+      handleMeasurementToolClick(peak, 1, onA, pend, () => {});
+      handleMeasurementToolClick(end, 1, onA, pend, () => {});
+      const dtNoResize = last().value;
+      useSimStore.getState().clearMeasurements();
+      useSimStore.getState().setActiveMeasurement('mitral-dt');
+      handleMeasurementToolClick(peak, 1, onA, pend, () => {});
+      handleMeasurementToolClick(toB(end), 1, onB, pend, () => {});
+      assert.equal(last().measurementId, 'mitral-dt');
+      assert.ok(Math.abs(last().value - dtNoResize) < 1e-6, `DT ${last().value} vs ${dtNoResize} ms`);
+      // the raw first pixel on the smaller strip is another time and velocity: no DT, or another one
+      const raw = computeDecelerationTime(peak, toB(end), small)?.dtMs;
+      assert.ok(raw === undefined || Math.abs(raw - dtNoResize) > 5, `raw ${raw} vs ${dtNoResize} ms`);
+
+      // free manual VTI: two points on each strip, finished (Enter) after the resize
+      const trace = [{ x: 100, y: 450 }, { x: 110, y: 370 }, { x: 130, y: 410 }, { x: 140, y: 450 }];
+      useSimStore.getState().clearMeasurements();
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().setActiveTool('vti');
+      const vti: PendingMeasurement = { points: [] };
+      for (const p of trace) handleMeasurementToolClick(p, 1, onA, vti, () => {});
+      assert.equal(finalizePendingMeasurement(onA, vti, () => {}), true);
+      const vtiNoResize = last().value;
+      useSimStore.getState().setActiveTool('vti');
+      handleMeasurementToolClick(trace[0]!, 1, onA, vti, () => {});
+      handleMeasurementToolClick(trace[1]!, 1, onA, vti, () => {});
+      handleMeasurementToolClick(toB(trace[2]!), 1, onB, vti, () => {});
+      handleMeasurementToolClick(toB(trace[3]!), 1, onB, vti, () => {});
+      assert.equal(finalizePendingMeasurement(onB, vti, () => {}), true);
+      assert.ok(Math.abs(last().value - vtiNoResize) < 1e-6, `VTI ${last().value} vs ${vtiNoResize} cm`);
+      // all four on the larger strip, Enter once it is smaller
+      useSimStore.getState().setActiveTool('vti');
+      for (const p of trace) handleMeasurementToolClick(p, 1, onA, vti, () => {});
+      assert.equal(finalizePendingMeasurement(onB, vti, () => {}), true);
+      assert.ok(Math.abs(last().value - vtiNoResize) < 1e-6, `VTI ${last().value} vs ${vtiNoResize} cm`);
+    } finally {
+      useSimStore.getState().setActiveTool('none');
+      useSimStore.getState().setActiveMeasurement(null);
+      useSimStore.getState().clearMeasurements();
+    }
   });
 
   it('records AV Vmax from a two-click AV VTI trace, so the sequence asks for nothing more', async () => {

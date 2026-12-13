@@ -37,10 +37,8 @@ import {
 } from '../display/autoMeasureOrchestrator';
 import { MeasurementPanel } from '../MeasurementPanel';
 import { CaptureLightbox } from '../CaptureLightbox';
-import { pendingSession, usePendingPointCount } from '../display/pendingSession';
 import { chipLabel, velocityPeakGradientMmHg } from '../display/overlayDraw';
 import {
-  captureModalityCheck,
   computeQuickStudySteps,
   isFreeToolCompatible,
   isTimeInCineWindow,
@@ -218,7 +216,6 @@ function MeasureWorkspace() {
       closed: examClosed(st),
     })),
   );
-  const pendingPoints = usePendingPointCount();
   const subTab = s.measureSection ?? 'medir';
   const setSubTab = (measureSection: MeasureSubTab) => s.setUi({ measureSection });
   const [progress, setProgress] = useState<OrchestratorProgress | null>(null);
@@ -307,9 +304,6 @@ function MeasureWorkspace() {
       ? MEASUREMENT_SPECS.find((m) => m.id === s.activeMeasurementId)
       : undefined;
     const tool = ALL_TOOLS.find((t) => t.id === s.activeTool);
-    const modCheck = captureModalityCheck(spec, s.activeTool, s.modality);
-    const canFinishTrace =
-      pendingPoints >= 3 && (s.activeTool === 'simpson' || s.activeTool === 'vti');
     return (
       <>
         <Section title="Midiendo">
@@ -328,47 +322,6 @@ function MeasureWorkspace() {
               <p className="capture-hint">{spec.instruction}</p>
             </>
           )}
-          {!modCheck.ok && modCheck.suggestedModality && (
-            <div className="capture-assist-row" role="status">
-              <span className="small">
-                Esta medida requiere {modalityLabel(modCheck.suggestedModality)}.
-              </span>
-              <button
-                type="button"
-                className="btn-primary-soft"
-                onClick={() => s.setModality(modCheck.suggestedModality!)}
-              >
-                Cambiar a {modalityLabel(modCheck.suggestedModality)}
-              </button>
-            </div>
-          )}
-          <div className="capture-actions-row">
-            {modCheck.ok && !s.frozen && !s.closed && (
-              <button type="button" className="ghost" onClick={() => s.toggleFreeze()}>
-                Congelar cuadro
-              </button>
-            )}
-            {pendingPoints > 0 && (
-              <button type="button" className="ghost" onClick={() => pendingSession.undo()}>
-                Deshacer punto ({pendingPoints})
-              </button>
-            )}
-            {canFinishTrace && (
-              <button type="button" className="btn-primary-soft" onClick={() => pendingSession.finish()}>
-                Finalizar trazado
-              </button>
-            )}
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => {
-                s.setActiveMeasurement(null);
-                s.setActiveTool('none');
-              }}
-            >
-              Cancelar
-            </button>
-          </div>
         </Section>
         {s.measurements.length > 0 && (
           <Section title={`Mediciones (${s.measurements.length})`}>

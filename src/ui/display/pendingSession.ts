@@ -14,9 +14,9 @@ function emit(): void {
 }
 
 /**
- * Tiny imperative bridge so the active capture bar and MeasureTab reflect the pending vertex count
- * and can trigger "Deshacer punto" / "Finalizar trazado" without storing transient mouse clicks in
- * the main simulation store or triggering re-renders during live frames.
+ * Tiny imperative bridge so the capture bar under the image reflects the pending vertex count and
+ * can trigger «Deshacer» / «Finalizar» without storing transient mouse clicks in the main
+ * simulation store or triggering re-renders during live frames.
  */
 export const pendingSession = {
   getCount: (): number => pendingCount,

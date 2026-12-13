@@ -6,6 +6,7 @@ import { ecgTimeAtX, ecgLayoutOf } from '../ecgTrace';
 import {
   measurementGeometryOn,
   pendingAcquisitionKey,
+  pendingStripPoints,
   reprojectStripGeometry,
 } from './measurementPlacement';
 
@@ -163,14 +164,39 @@ describe('measurements stay on the acquisition they were taken on', () => {
       pendingAcquisitionKey(hud({ frameId: 40 }), true),
       pendingAcquisitionKey(hud({ frameId: 41 }), true),
     );
-    // a strip tool keeps its points across the cine frames of one strip, not across a redraw at another size
+    // a strip tool keeps its points across the cine frames of one strip and across a redraw at another size (its
+    // points follow their seconds and m/s), not onto another sweep
     assert.equal(
       pendingAcquisitionKey(hud({ frameId: 40 }), false),
       pendingAcquisitionKey(hud({ frameId: 41 }), false),
     );
+    assert.equal(
+      pendingAcquisitionKey(hud({}), false),
+      pendingAcquisitionKey(hud({ width: 600, strip: NARROW }), false),
+    );
     assert.notEqual(
       pendingAcquisitionKey(hud({}), false),
-      pendingAcquisitionKey(hud({ width: 600 }), false),
+      pendingAcquisitionKey(hud({ strip: { ...STRIP, acquisitionId: 8 } }), false),
     );
+    assert.notEqual(pendingAcquisitionKey(hud({}), false), pendingAcquisitionKey(hud({ frozen: false }), false));
+    // another of the sweeps kept with the frozen image: the same acquisition, another head time
+    assert.notEqual(
+      pendingAcquisitionKey(hud({}), false),
+      pendingAcquisitionKey(hud({ strip: { ...STRIP, headTimeS: 8 } }), false),
+    );
+  });
+
+  it('keeps the points of a measurement in progress as they are on an unchanged strip, even at the sweep’s edges', () => {
+    // head at column 500: the right half of the newest column is after the head time, and x = 0 wraps in a round trip
+    for (const x of [499.6, 500, 0, 799.9]) {
+      const points = [{ x, y: 350 }, { x: 120, y: 400 }];
+      assert.deepEqual(pendingStripPoints(points, STRIP, { ...STRIP }), points, `x = ${x}`);
+    }
+    // redrawn at another size: the points follow their seconds and m/s
+    const [p] = pendingStripPoints([{ x: 100, y: 350 }], STRIP, NARROW);
+    assert.ok(Math.abs(timeOn(NARROW, p!.x) - timeOn(STRIP, 100)) < 1e-9);
+    assert.ok(Math.abs(valueOn(NARROW, p!.y) - valueOn(STRIP, 350)) < 1e-9);
+    // a sweep that has written over them: none left
+    assert.deepEqual(pendingStripPoints([{ x: 100, y: 350 }], STRIP, { ...NARROW, headTimeS: 13 }), []);
   });
 });
