@@ -5,7 +5,7 @@ import { keepFocusOffTab } from '@/app/shortcuts';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import { rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
-import { measuredMitralGradient, measuredDynamicLvot, aggregateProtocolMeasurement, deriveCalculations, lvotVtiForFlow, measuredRightAtrialPressure } from '@/education/report';
+import { measuredMitralGradient, measuredDynamicLvot, aggregateProtocolMeasurement, aggregateValidProtocolMeasurement, deriveCalculations, lvotVtiForFlow, measuredRightAtrialPressure } from '@/education/report';
 import type { DerivedRow } from '@/education/report';
 import { reportSections } from '@/education/reportSections';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
@@ -550,7 +550,7 @@ function OneClickAutoHub({
       epLat: aggregateProtocolMeasurement(measurements, 'e-prime-lateral'),
       rvSPrime: aggregateProtocolMeasurement(measurements, 'rv-s-prime'),
       rvotAt: aggregateProtocolMeasurement(measurements, 'rvot-acceleration-time'),
-      trVmax: aggregateProtocolMeasurement(measurements, 'tr-vmax'),
+      trVmax: aggregateValidProtocolMeasurement(measurements, 'tr-vmax'),
       raArea: aggregateProtocolMeasurement(measurements, 'ra-area'),
       tapse: aggregateProtocolMeasurement(measurements, 'tapse'),
     }),

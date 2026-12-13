@@ -359,6 +359,7 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
 
   const d = modelDiastolicAssessment(t);
   if (t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350) return 'No aplica: estenosis mitral';
+  const ePeakMps = t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps;
   if (id === 'diastolic-dysfunction') {
     // ASE 2025 Figure 2: myocardial disease is dysfunction; otherwise 1 marker with reduced e′, 2 with a normal one
     const lim = annularRelaxationLimits(t.ageYears);
@@ -368,7 +369,7 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     if (myo) return `${ePrime} · ${myo}${verdict}`;
     const avg = (t.mitral.ePrimeSeptalCmps + t.mitral.ePrimeLateralCmps) / 2;
     const value: Record<string, string> = {
-      'average-e-over-e-prime': `E/e′ ${num((100 * t.mitral.ePeakMps) / avg, 1, ['>', 14])}`,
+      'average-e-over-e-prime': `E/e′ ${num((100 * ePeakMps) / avg, 1, ['>', 14])}`,
       'mitral-e-over-a': `E/A ${num(t.mitral.eOverA ?? 0, 1, ['≤', 0.8], ['≥', 2])}`,
       'la-volume': `IVAI ${num(t.la.volumeIndexMlM2, 0, ['>', 34])}`,
       'la-reservoir-strain': 'strain AI',
@@ -381,12 +382,12 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
   if (t.rhythm === 'atrial-fibrillation')
     return `${d.pressureEvidence.map((x) => AF_CRITERION[x] ?? x).join(' · ') || 'Ningún criterio FA'} → ${verdict}`;
   const ea = t.mitral.eOverA;
-  const e = t.mitral.ePeakMps * 100;
+  const e = ePeakMps * 100;
   if (ea !== null && ea <= 0.8 && e <= 50)
     return `E/A ${num(ea, 2, ['≤', 0.8])} con E ${num(e, 0, ['≤', 50])} cm/s → ${verdict}`;
   if (d.pressureEvidence.includes('mitral-e-over-a'))
     return `E/A ${num(ea!, 1, ['≥', 2])} con e′ reducida → ${verdict}`;
-  const ee = (100 * t.mitral.ePeakMps) / ((t.mitral.ePrimeSeptalCmps + t.mitral.ePrimeLateralCmps) / 2);
+  const ee = (100 * ePeakMps) / ((t.mitral.ePrimeSeptalCmps + t.mitral.ePrimeLateralCmps) / 2);
   const tr = t.rightHeart.trVmaxMps;
   const pasp = t.rightHeart.rvspMmHg;
   const trPart =

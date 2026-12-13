@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { listCases, loadCaseById } from '@/cases';
+import { makeAfTestCase } from '@/cases/testFixtures';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { pulmonaryHypertensionEvidence } from '@/clinical/guidelines/pulmonaryHypertension';
 import { efCategory } from '@/clinical/guidelines/valveGrading';
@@ -13,6 +14,7 @@ import {
   scoreImpression,
 } from './impression';
 import { modelDiastolicAssessment } from './modelInterpretation';
+import { pathologyImpressions } from './report';
 
 /** A label that names a rhythm, or the algorithm of one (ASE 2025 has one for sinus rhythm and one for AF). */
 const NAMES_AF = /\bFA\b|fibrilaci/i;
@@ -203,5 +205,60 @@ describe('the basis of a corrected finding', () => {
     assert.ok(why('mr-mild'));
     assert.equal(why('as-none', ['ef-normal']), null); // a blank «Sin …» group stays silent
     assert.equal(why('rwma'), null); // neither ticked nor expected
+  });
+});
+
+describe('free-breathing stability of clinical grading', () => {
+  const stableFindingIds = FINDINGS.map((f) => f.id).filter(
+    (id) =>
+      id.startsWith('ef-') ||
+      id === 'lv-dilated' ||
+      id === 'diastolic-dysfunction' ||
+      id.startsWith('filling-pressure-') ||
+      id.startsWith('mr-') ||
+      id.startsWith('ar-'),
+  );
+
+  it('keeps expectedFindings, diastolic grading, LV metrics, and LV/diastolic/regurgitation basis identical across breathing modes', () => {
+    const allCases = [...listCases().map(({ id }) => loadCaseById(id)), makeAfTestCase()];
+    for (const c of allCases) {
+      const fixed = computeGroundTruth(c, undefined, { breathing: false });
+      const free = computeGroundTruth(c, undefined, { breathing: true });
+      assert.deepEqual(expectedFindings(free), expectedFindings(fixed), `${c.id}: expectedFindings`);
+      assert.deepEqual(
+        modelDiastolicAssessment(free),
+        modelDiastolicAssessment(fixed),
+        `${c.id}: modelDiastolicAssessment`,
+      );
+      assert.ok(
+        Math.abs(free.lv.strokeVolumeMl - (free.lv.edvMl - free.lv.esvMl)) < 1e-9,
+        `${c.id}: lv.strokeVolumeMl === lv.edvMl - lv.esvMl`,
+      );
+      assert.equal(free.lv.edvMl, fixed.lv.edvMl, `${c.id}: lv.edvMl`);
+      assert.equal(free.lv.esvMl, fixed.lv.esvMl, `${c.id}: lv.esvMl`);
+      assert.equal(free.lv.efPct, fixed.lv.efPct, `${c.id}: lv.efPct`);
+      assert.equal(free.lv.strokeVolumeMl, fixed.lv.strokeVolumeMl, `${c.id}: lv.strokeVolumeMl`);
+      assert.equal(free.lv.eddCm, fixed.lv.eddCm, `${c.id}: lv.eddCm`);
+      assert.equal(free.lv.esdCm, fixed.lv.esdCm, `${c.id}: lv.esdCm`);
+      assert.equal(free.mitral.eOverA, fixed.mitral.eOverA, `${c.id}: mitral.eOverA`);
+      for (const id of stableFindingIds) {
+        assert.equal(findingBasis(id, free), findingBasis(id, fixed), `${c.id} ${id}`);
+      }
+    }
+  });
+
+  it('keeps archived truth objects without ePeakEndExpiratoryMps compatible', () => {
+    for (const id of ['pericardial-effusion-tamponade', 'mitral-stenosis-severe', 'hfref-severe-mr']) {
+      const fixed = computeGroundTruth(loadCaseById(id));
+      const archived = { ...fixed, mitral: { ...fixed.mitral, ePeakEndExpiratoryMps: undefined } };
+      assert.deepEqual(modelDiastolicAssessment(archived), modelDiastolicAssessment(fixed), id);
+      assert.equal(findingBasis('diastolic-dysfunction', archived), findingBasis('diastolic-dysfunction', fixed), id);
+      assert.equal(
+        findingBasis('filling-pressure-elevated', archived),
+        findingBasis('filling-pressure-elevated', fixed),
+        id,
+      );
+      assert.deepEqual(pathologyImpressions(archived), pathologyImpressions(fixed), id);
+    }
   });
 });

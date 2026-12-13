@@ -5,7 +5,14 @@ import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getFinding } from './impression';
-import { buildEducationalReport, deriveCalculations, type DerivedRow } from './report';
+import {
+  buildEducationalReport,
+  deriveCalculations,
+  lvotVtiForFlow,
+  measuredAorticMeanGradient,
+  measuredRightAtrialPressure,
+  type DerivedRow,
+} from './report';
 import {
   conclusionLine,
   esDecimal,
@@ -646,5 +653,130 @@ describe('report headline and conclusion', () => {
     assert.equal(conclusionLine('filling-pressure-elevated', [septal('14.5')], [], male), lap);
     const laviNormal = derivedRow('la-volume-index', 'Índice de volumen de la AI', '28 mL/m²');
     assert.equal(conclusionLine('filling-pressure-elevated', [avg('10.4'), laviNormal], [tr(2.5)], male), lap);
+  });
+});
+
+describe('invalid-technique guards in derived calculations and conclusions', () => {
+  const invalidTech = (code = 'view', message = 'Técnica no válida.') => ({
+    technique: { score: 0.25, findings: [{ code, level: 'invalid' as const, message }] },
+  });
+  const warnTech = {
+    technique: { score: 0.75, findings: [{ code: 'alignment', level: 'warn' as const, message: 'Ángulo 25°' }] },
+  };
+  const contour = (rxCm: number, ryCm: number) => ({
+    geometry: Array.from({ length: 48 }, (_, i) => {
+      const a = (i / 48) * Math.PI * 2;
+      return { x: 200 + rxCm * 20 * Math.cos(a), y: 200 + ryCm * 20 * Math.sin(a) };
+    }),
+    captureSector: {
+      width: 400, height: 400, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false,
+    },
+  });
+
+  it('excludes invalid TR Vmax from RVSP, multi-beat averages, and conclusion citations while keeping its report row', () => {
+    const ivcExp = meas('ivc-diameter', 2.4, { sourceViewId: 'subcostal-ivc' });
+    const ivcInsp = meas('ivc-diameter-inspiration', 1.9, { sourceViewId: 'subcostal-ivc' });
+    const badTr1 = meas('tr-vmax', 3.8, { modality: 'cw', beatIndex: 1, ...invalidTech('placement', 'Chorro incorrecto.') });
+    const badTr2 = meas('tr-vmax', 3.9, { modality: 'cw', beatIndex: 2, ...invalidTech('placement', 'Chorro incorrecto.') });
+    const ms = [ivcExp, ivcInsp, badTr1, badTr2];
+    const derived = deriveCalculations(ms);
+    assert.ok(derived.some((d) => d.id === 'rap-ivc'));
+    assert.ok(!derived.some((d) => d.id === 'rvsp'));
+    assert.ok(!derived.some((d) => d.id === 'avg-tr-vmax'));
+
+    // Conclusion citations ignore invalid TR Vmax (never leaking after the scoring fallback)
+    assert.equal(
+      conclusionLine('ph-probable', derived, ms, male),
+      'Hallazgos ecográficos sugestivos de hipertensión pulmonar',
+    );
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', derived, ms, male),
+      'Presión de llenado izquierda elevada',
+    );
+
+    // The measurement row itself stays visible in the report with its invalid technique badge
+    const trLine = reportSections(ms, derived, male, false).flatMap((s) => s.lines).find((l) => l.id === 'tr-vmax');
+    assert.ok(trLine);
+    assert.equal(trLine!.technique, 'invalid');
+  });
+
+  it('guards IVC RAP/collapse, aortic mean gradient, LVOT VTI, mitral PHT, PV reversal, and RV/LV/LA volumes against invalid captures', () => {
+    // IVC: invalid expiration or inspiration suppresses RAP and RVSP; invalid trailing caliper does not corrupt collapsePct
+    const ivcExpValid = meas('ivc-diameter', 1.8, { sourceViewId: 'subcostal-ivc' });
+    const ivcInspValid = meas('ivc-diameter-inspiration', 0.6, { sourceViewId: 'subcostal-ivc' });
+    const ivcInspInvalid = meas('ivc-diameter-inspiration', 1.7, { sourceViewId: 'subcostal-ivc', ...invalidTech('phase') });
+    const validTr = meas('tr-vmax', 3.2, { modality: 'cw' });
+    assert.equal(measuredRightAtrialPressure([ivcExpValid, ivcInspInvalid]), null);
+    assert.ok(!deriveCalculations([ivcExpValid, ivcInspInvalid, validTr]).some((d) => d.id === 'rap-ivc' || d.id === 'rvsp'));
+    const rapWithTrailingInvalid = deriveCalculations([ivcExpValid, ivcInspValid, ivcInspInvalid]).find((d) => d.id === 'rap-ivc');
+    assert.equal(rapWithTrailingInvalid?.value, '3 mmHg · colapso 67 %');
+
+    // Aortic mean gradient: invalid av-vti is excluded
+    const badAvVti = meas('av-vti', 100, { modality: 'cw', derived: { meanGradientMmHg: 50 }, ...invalidTech('alignment') });
+    assert.equal(measuredAorticMeanGradient([badAvVti]), null);
+    assert.ok(!deriveCalculations([badAvVti]).some((d) => d.id === 'av-mean-gradient'));
+
+    // LVOT VTI with non-placement invalid finding is excluded from report flow while lvotVtiForFlow stays placement-specific
+    const lvotD = meas('lvot-diameter', 2.1, { sourceViewId: 'plax' });
+    const badViewLvotVti = meas('lvot-vti', 22, { modality: 'pw', sourceViewId: 'plax', rrS: 0.85, ...invalidTech('view') });
+    const avVti = meas('av-vti', 90, { modality: 'cw', derived: { meanGradientMmHg: 42 } });
+    assert.ok(lvotVtiForFlow([badViewLvotVti]) !== null);
+    const badFlowDerived = deriveCalculations([lvotD, badViewLvotVti, avVti], 1.9);
+    for (const id of ['sv-doppler', 'sv-index', 'cardiac-output', 'ava-continuity', 'velocity-ratio']) {
+      assert.ok(!badFlowDerived.some((d) => d.id === id), `invalid lvot-vti must not produce ${id}`);
+    }
+
+    // Invalid mitral-pht must neither emit mva-pht nor suppress E/e′ or E/Vp
+    const filling = [
+      meas('mitral-e', 1.2, { modality: 'pw' }),
+      meas('e-prime-septal', 8, { modality: 'tdi' }),
+      meas('e-prime-lateral', 10, { modality: 'tdi' }),
+      meas('cmm-vp', 40, { modality: 'cmm' }),
+      meas('mitral-pht', 200, { modality: 'cw', ...invalidTech('view') }),
+    ];
+    const fillingDerived = deriveCalculations(filling);
+    assert.ok(!fillingDerived.some((d) => d.id === 'mva-pht'));
+    assert.ok(fillingDerived.some((d) => d.id === 'e-eprime'));
+    assert.ok(fillingDerived.some((d) => d.id === 'e-vp'));
+
+    // Invalid PV S wave with opposite sign must not trigger systolic flow reversal
+    const strip: NonNullable<Measurement['captureStrip']> = {
+      x: 0, y: 0, width: 300, height: 100, secondsPerColumn: 0.01, headColumn: 100, columns: 300,
+      topValue: 1, bottomValue: -1, kind: 'spectral', acquisitionId: 7,
+    };
+    const pvSValid = meas('pv-s', 0.6, { modality: 'pw', captureStrip: strip, geometry: [{ x: 10, y: 20 }] });
+    const pvDValid = meas('pv-d', 0.5, { modality: 'pw', captureStrip: strip, geometry: [{ x: 20, y: 25 }] });
+    const pvSInvalidNeg = meas('pv-s', 0.4, {
+      modality: 'pw', captureStrip: strip, geometry: [{ x: 30, y: 80 }], ...invalidTech('placement'),
+    });
+    assert.equal(deriveCalculations([pvSValid, pvDValid, pvSInvalidNeg]).find((d) => d.id === 'pv-sd-ratio')?.value, '1.20');
+    assert.equal(deriveCalculations([pvDValid, pvSInvalidNeg]).find((d) => d.id === 'pv-sd-ratio'), undefined);
+
+    // Non-depth invalid LV Simpson / LA biplane / RV volume traces are excluded from derived calculations
+    const badLvEdv = meas('lv-edv-simpson', 140, { sourceViewId: 'a4c', ...contour(2.2, 4.0), ...invalidTech('foreshortening') });
+    const goodLvEsv = meas('lv-esv-simpson', 50, { sourceViewId: 'a4c', ...contour(1.6, 3.4) });
+    const goodLvEdvA2c = meas('lv-edv-simpson', 135, { sourceViewId: 'a2c', ...contour(2.1, 4.0) });
+    const goodLvEsvA2c = meas('lv-esv-simpson', 48, { sourceViewId: 'a2c', ...contour(1.5, 3.4) });
+    const lvDerived = deriveCalculations([badLvEdv, goodLvEsv, goodLvEdvA2c, goodLvEsvA2c]);
+    assert.ok(!lvDerived.some((d) => d.id === 'lv-edv-biplane' || d.id === 'ef-biplane'));
+    assert.ok(lvDerived.some((d) => d.id === 'ef-simpson')); // A2C valid pair still works
+
+    const badLa = meas('la-volume', 85, { sourceViewId: 'a4c', ...contour(2.2, 3.0), ...invalidTech('foreshortening') });
+    assert.ok(!deriveCalculations([badLa], 1.9).some((d) => d.id === 'la-volume-index' || d.id === 'la-volume-biplane'));
+
+    const rvEd = meas('rv-edv', 115, { sourceViewId: 'rv-focused', derived: { areaCm2: 17.2 } });
+    const rvEsInvalid = meas('rv-esv', 40, { sourceViewId: 'rv-focused', derived: { areaCm2: 8.0 }, ...invalidTech('phase') });
+    assert.ok(!deriveCalculations([rvEd, rvEsInvalid]).some((d) => d.id === 'ef-rv' || d.id === 'sv-rv' || d.id === 'rv-fac'));
+
+    // Measurements with technique: undefined, null, or level: 'warn' remain valid
+    const warnOnly = [
+      meas('lv-edd', 5.0, { sourceViewId: 'plax', technique: undefined }),
+      meas('lv-esd', 3.2, { sourceViewId: 'plax', technique: null }),
+      meas('ivsd', 1.0, { sourceViewId: 'plax', ...warnTech }),
+      meas('lvpwd', 1.0, { sourceViewId: 'plax', ...warnTech }),
+    ];
+    const okDerived = deriveCalculations(warnOnly, 1.9);
+    assert.ok(okDerived.some((d) => d.id === 'lv-fs'));
+    assert.ok(okDerived.some((d) => d.id === 'lv-mass-index'));
   });
 });
