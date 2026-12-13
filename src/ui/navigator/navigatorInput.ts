@@ -127,10 +127,19 @@ export function angleDragSign(step: { x: number; y: number }, axis: 'tilt' | 'ro
 /** Degrees of probe rotation per px of a drag along the marker's own screen motion (90° = 180 px). */
 export const MARKER_DRAG_DEG_PER_PX = 0.5;
 
+/** A point of the probe (cm, in its own frame) where the probe `control` puts it in the torso, before projection. */
+function probePoint(thorax: ThoraxModel, control: ProbeControl, local: { x: number; y: number; z: number }) {
+  const pose = poseFromControl(thorax, control);
+  const q = pose.shaftOrientation;
+  return new THREE.Vector3(local.x, local.y, local.z)
+    .applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w))
+    .add(new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z));
+}
+
 /**
- * Screen travel (px, x right, y down) of the probe's marker dot per degree of rotation on the probe `control`, through
- * `camera` on a `width` × `height` panel: half the travel between -1° and +1°, rotated as the store does. The chest-wall
- * lift of the drawn probe is a common shift and is left out, as `fanTipStepPx` does.
+ * Screen travel (px, x right, y down) of a probe point (`local`, the marker dot by default) per degree of rotation on
+ * the probe `control`, through `camera` on a `width` × `height` panel: half the travel between -1° and +1°, rotated as
+ * the store does. The chest-wall lift of the drawn probe is a common shift and is left out, as `fanTipStepPx` does.
  */
 export function markerStepPx(
   thorax: ThoraxModel,
@@ -138,28 +147,53 @@ export function markerStepPx(
   camera: THREE.Camera,
   width: number,
   height: number,
+  local: { x: number; y: number; z: number } = MARKER_DOT_LOCAL,
 ): { x: number; y: number } {
   camera.updateMatrixWorld();
-  const dot = (deg: number) => {
-    const pose = poseFromControl(thorax, manipulateProbe(control, { ...control, rotationDeg: control.rotationDeg + deg }));
-    const q = pose.shaftOrientation;
-    return new THREE.Vector3(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y, MARKER_DOT_LOCAL.z)
-      .applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w))
-      .add(new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z))
-      .project(camera);
-  };
-  const a = dot(-1),
-    b = dot(1);
+  const at = (deg: number) =>
+    probePoint(thorax, manipulateProbe(control, { ...control, rotationDeg: control.rotationDeg + deg }), local).project(
+      camera,
+    );
+  const a = at(-1),
+    b = at(1);
   return { x: ((b.x - a.x) / 4) * width, y: (-(b.y - a.y) / 4) * height };
 }
 
+/** Below this share of the barrel front's screen speed, the marker dot moves mostly toward or away from the camera. */
+export const MARKER_STEP_MIN_SHARE = 0.4;
+
 /**
- * The screen direction a marker drag turns the probe along: the unit of the marker's own travel for +1° (`markerStepPx`),
- * or rightward when the marker barely moves on screen (under 0.05 px per degree, pointing at the camera).
+ * The screen travel per degree a marker drag follows: the marker dot's (`markerStepPx`), unless it moves at under
+ * MARKER_STEP_MIN_SHARE of the barrel's front, the point a quarter turn round the shaft from the dot that faces the
+ * camera; then that front's travel, which is what the eye sees turn. In «Mirar plano de frente» the dot swings straight
+ * at the camera and only drifts in perspective (0.1 px/°, upward for every preset), while the front slides sideways.
+ */
+export function markerDragStepPx(
+  thorax: ThoraxModel,
+  control: ProbeControl,
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+): { x: number; y: number } {
+  const dot = markerStepPx(thorax, control, camera, width, height);
+  camera.updateMatrixWorld();
+  const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  const r = Math.hypot(MARKER_DOT_LOCAL.x, MARKER_DOT_LOCAL.y);
+  const sides = [1, -1].map((k) => ({ x: 0, y: k * r, z: MARKER_DOT_LOCAL.z }));
+  const front = sides.reduce((a, b) =>
+    probePoint(thorax, control, b).distanceTo(eye) < probePoint(thorax, control, a).distanceTo(eye) ? b : a,
+  );
+  const frontStep = markerStepPx(thorax, control, camera, width, height, front);
+  return Math.hypot(dot.x, dot.y) >= MARKER_STEP_MIN_SHARE * Math.hypot(frontStep.x, frontStep.y) ? dot : frontStep;
+}
+
+/**
+ * The screen direction a marker drag turns the probe along: the unit of `step` (`markerDragStepPx`), or rightward when
+ * it barely moves on screen (under 0.05 px per degree) or cannot be computed.
  */
 export function markerDragUnit(step: { x: number; y: number }): { x: number; y: number } {
   const n = Math.hypot(step.x, step.y);
-  return n < 0.05 ? { x: 1, y: 0 } : { x: step.x / n, y: step.y / n };
+  return !(n >= 0.05) ? { x: 1, y: 0 } : { x: step.x / n, y: step.y / n };
 }
 
 /** Wheel events closer than this (ms) are one gesture: a trackpad swipe or pinch, its momentum, or a fast spin. */
@@ -169,9 +203,12 @@ export const WHEEL_STEP_PX = 40;
 
 /**
  * A wheel event's travel in px: the vertical delta, or with Shift and no vertical delta the horizontal one (macOS turns
- * Shift+wheel into it); lines count 16 px and pages 100 px. A purely sideways swipe is 0.
+ * Shift+wheel into it); lines count 16 px and pages 100 px. A sideways swipe (vertical delta of 1 or less, under the
+ * horizontal one) is 0.
  */
 export function wheelDeltaPx(e: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>): number {
+  // a sideways swipe with a pixel of vertical jitter is still sideways
+  if (!e.shiftKey && Math.abs(e.deltaY) <= 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
   const d = e.deltaY || (e.shiftKey ? e.deltaX : 0);
   return d * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
 }
@@ -267,7 +304,7 @@ export function attachNavigatorInput({
   const markerUnit = (r: DOMRect) => {
     const { thorax } = body();
     if (!thorax) return { x: 1, y: 0 };
-    return markerDragUnit(markerStepPx(thorax, useSimStore.getState().probe, camera, r.width, r.height));
+    return markerDragUnit(markerDragStepPx(thorax, useSimStore.getState().probe, camera, r.width, r.height));
   };
   // a press that does not move is a click: in review mode it marks the model (decision 135)
   let down = { x: 0, y: 0, t: 0, button: -1 };
@@ -349,7 +386,6 @@ export function attachNavigatorInput({
       drag = { mode: 'orbit', x: e.clientX, y: e.clientY };
       return;
     }
-    if (useHudStore.getState().hud?.frozen) return;
     if (dragAction.current === 'angle') {
       // «Ángulo»: the probe stays put and the drag tilts or rocks it (Shift and Alt still pick the axis outright)
       const mode = e.shiftKey ? 'rock' : e.altKey ? 'tilt' : 'angle';
@@ -438,7 +474,8 @@ export function attachNavigatorInput({
     // a sideways swipe neither turns nor zooms, and so never stops a glide to a preset
     const px = wheelDeltaPx(e);
     if (!px) return;
-    const t = performance.now();
+    // the input's own time, so a busy main thread does not split or merge gestures
+    const t = e.timeStamp || performance.now();
     const f = wheelStepFraction(px, t - lastWheelMs);
     lastWheelMs = t;
     if (
