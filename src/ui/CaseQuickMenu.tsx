@@ -99,6 +99,14 @@ export function CaseQuickMenu(props: {
       className={`view-picker case-picker ${surface === 'dark' ? 'dark' : 'light'}`}
       ref={wrap}
       onKeyDown={(e) => {
+        if (pendingCase) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+          }
+          return;
+        }
         if (e.target instanceof HTMLInputElement) {
           if (e.key === 'Escape') {
             e.preventDefault();
@@ -155,6 +163,7 @@ export function CaseQuickMenu(props: {
                 <button
                   type="button"
                   className="ghost"
+                  autoFocus
                   onClick={() => setPendingCaseId(null)}
                 >
                   Cancelar

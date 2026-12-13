@@ -7,8 +7,10 @@ import {
   freezeKeyApplies,
   frozenArrowStep,
   frozenKeyDead,
+  MODAL_SELECTOR,
   SHORTCUTS,
   shortcutApplies,
+  shortcutsSheetKeyAction,
   spaceToggles,
   typesText,
   visibleShortcuts,
@@ -35,11 +37,42 @@ const key = (k: string, mods: { ctrl?: boolean; meta?: boolean; alt?: boolean } 
   altKey: mods.alt ?? false,
 });
 
+const closestMatches = (...matched: string[]) => ({
+  closest: (selector: string) =>
+    selector.split(',').some((clause) => matched.includes(clause.trim())) ? {} : null,
+});
+
 describe('keyboard shortcuts', () => {
-  it('leaves Space, Escape and probe controls to the open measurement dialog', () => {
-    const button = Object.assign(el('BUTTON'), { closest: (selector: string) => selector === 'dialog[open]' ? {} : null });
-    assert.equal(freezeKeyApplies(button, 'simulator'), false);
-    for (const key of ['Escape', 'ArrowLeft', 'c']) assert.equal(focusOwnsKey(button, key), true);
+  it('leaves Space, Escape and probe controls to open modals and alertdialogs, without blocking non-modal dialogs', () => {
+    for (const modalClause of ['dialog[open]', '[role="dialog"][aria-modal="true"]', '[role="alertdialog"]']) {
+      const button = Object.assign(el('BUTTON'), closestMatches(modalClause));
+      assert.equal(freezeKeyApplies(button, 'simulator'), false, `${modalClause} blocks Space freeze`);
+      for (const k of ['Escape', 'ArrowLeft', 'c']) {
+        assert.equal(focusOwnsKey(button, k), true, `${modalClause} owns ${k}`);
+      }
+    }
+    // Non-modal Tutorial uses role="dialog" without aria-modal="true" and must NOT block scanner shortcuts
+    assert.ok(!MODAL_SELECTOR.split(',').some((c) => c.trim() === '[role="dialog"]'));
+    const tutorialBtn = Object.assign(el('BUTTON'), closestMatches('[role="dialog"]'));
+    assert.equal(freezeKeyApplies(tutorialBtn, 'simulator'), true, 'non-modal Tutorial leaves Space freeze active');
+    assert.equal(focusOwnsKey(tutorialBtn, 'c'), false, 'non-modal Tutorial leaves scanner letters active');
+    assert.equal(focusOwnsKey(tutorialBtn, 'Enter'), true, 'button inside Tutorial still presses with Enter');
+  });
+
+  it('closes ShortcutsDialog on plain Escape or ? while blocking Space freeze and all other scanner keys', () => {
+    // Even with focus on document.body (outside the dialog), shortcutsOpen blocks Space freeze
+    assert.equal(freezeKeyApplies(el('BODY'), 'simulator', true), false);
+    assert.equal(freezeKeyApplies(el('BUTTON'), 'simulator', true), false);
+    assert.equal(freezeKeyApplies(el('BODY'), 'simulator', false), true);
+
+    assert.equal(shortcutsSheetKeyAction(key('Escape')), 'close');
+    assert.equal(shortcutsSheetKeyAction(key('?')), 'close');
+    assert.equal(shortcutsSheetKeyAction(key('Escape', { ctrl: true })), 'ignore');
+    assert.equal(shortcutsSheetKeyAction(key('?', { meta: true })), 'ignore');
+    assert.equal(shortcutsSheetKeyAction(key('?', { alt: true })), 'ignore');
+    for (const k of ['c', 'p', '2', 'ArrowLeft', 'Enter', ' ', 'q', '-', '+']) {
+      assert.equal(shortcutsSheetKeyAction(key(k)), 'ignore', `${k} stays blocked while shortcuts sheet is open`);
+    }
   });
   it('leaves Space to text fields and to the checkboxes and radios it alone toggles', () => {
     assert.equal(typesText(el('INPUT', { type: 'text' })), true);
@@ -157,11 +190,26 @@ describe('keyboard shortcuts', () => {
     assert.equal(frozenArrowStep(arrow('.'), 0), null);
   });
 
-  it('leaves the probe, depth and gain keys dead on a frozen image and the modality keys alive', () => {
-    for (const k of ['q', 'E', 'w', 'S', 'ArrowUp', 'ArrowLeft', '[', ']', '-', '+', '='])
-      assert.equal(frozenKeyDead(k), true, `${k} is dead while frozen`);
+  it('leaves probe and depth keys dead on a frozen image, gain alive only on modalities that repaint live, and modality keys alive', () => {
+    const probeAndDepth = ['q', 'E', 'w', 'S', 'ArrowUp', 'ArrowLeft', '[', ']'];
+    const gainKeys = ['-', '+', '='];
+    // Without a modality (or when examClosed passes undefined), gain keys stay dead for safety/backwards-compat
+    for (const k of [...probeAndDepth, ...gainKeys])
+      assert.equal(frozenKeyDead(k), true, `${k} is dead while frozen without modality`);
+    // Color and CMM do not repaint colour gain while frozen -> gain keys stay dead
+    for (const mod of ['color', 'cmm'] as const) {
+      for (const k of [...probeAndDepth, ...gainKeys])
+        assert.equal(frozenKeyDead(k, mod), true, `${k} is dead while frozen on ${mod}`);
+    }
+    // 2D, M-mode, PW, CW, TDI repaint gain live while frozen -> gain keys stay alive, probe/depth stay dead
+    for (const mod of ['2d', 'm-mode', 'pw', 'cw', 'tdi'] as const) {
+      for (const k of probeAndDepth)
+        assert.equal(frozenKeyDead(k, mod), true, `${k} stays dead while frozen on ${mod}`);
+      for (const k of gainKeys)
+        assert.equal(frozenKeyDead(k, mod), false, `${k} repaints live while frozen on ${mod}`);
+    }
     for (const k of ['2', 'c', 'M', 'p', 'x', 't', 'k', '.', ',', 'o', 'Escape', '?'])
-      assert.equal(frozenKeyDead(k), false, `${k} still acts while frozen`);
+      assert.equal(frozenKeyDead(k, '2d'), false, `${k} still acts while frozen`);
     assert.ok(SHORTCUTS.some((s) => s.keys === '← → ↑ ↓' && /congelada: cuadro ← →/.test(s.action)));
   });
 

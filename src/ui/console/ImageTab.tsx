@@ -80,6 +80,15 @@ export function ImageTab() {
         onChange={(v) => s.setSettings({ gainDb: v })}
         title={tip('Exceso: la sangre se aclara hacia el gris del miocardio y sube el ruido.')}
       />
+      <Slider
+        label="Sector"
+        value={s.settings.sectorDeg}
+        min={30}
+        max={100}
+        unit="°"
+        onChange={(v) => s.setSettings({ sectorDeg: v })}
+        title={tip('Más amplitud incluye bordes laterales (VD/AD); menos sector aumenta el frame rate.')}
+      />
       <div className="row">
         <label>Zoom HD</label>
         <Segmented
@@ -198,14 +207,6 @@ export function ImageTab() {
           unit=" dB"
           onChange={(v) => s.setSettings({ dynamicRangeDb: v })}
           title={tip('Menor RD = imagen más contrastada.')}
-        />
-        <Slider
-          label="Sector"
-          value={s.settings.sectorDeg}
-          min={30}
-          max={100}
-          unit="°"
-          onChange={(v) => s.setSettings({ sectorDeg: v })}
         />
         <div className="row">
           <label>Densidad de líneas</label>
