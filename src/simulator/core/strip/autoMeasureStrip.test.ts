@@ -613,7 +613,8 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
       }
     }
 
-    // Severe AS through A5C: the aortic CW peak survives a 10 cm depth.
+    // Severe AS through A5C: the aortic CW peak survives a 10 cm depth, and the CW angle badge
+    // still reports the jet past the image bottom (not the LVOT above it).
     {
       const { core, inp } = coreAtView('aortic-stenosis-severe', 'a5c');
       try {
@@ -631,16 +632,22 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
             spectral: { ...spectralDefaultsFor('cw'), scaleMps: 6 },
           });
           for (let i = 0; i < 48; i++) core.step(0.05, false);
+          const angleDeg = core.step(0.05)?.gate?.flowAngleDeg;
+          assert.ok(typeof angleDeg === 'number', `depth ${depthCm}: no CW angle badge`);
           const ao = core.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
           assert.ok(ao?.kind === 'autoTraceBeat');
           assert.ok(ao.result.ok, `depth ${depthCm}: ${JSON.stringify(ao.result)}`);
-          return ao.result.vmaxMps;
+          return { vmax: ao.result.vmaxMps, angleDeg };
         };
         const deep = vmaxAt(16);
         const shallow = vmaxAt(10);
         assert.ok(
-          Math.abs(shallow / deep - 1) < 0.03,
-          `AS Vmax ${shallow.toFixed(2)} m/s at 10 cm vs ${deep.toFixed(2)} at 16 cm`,
+          Math.abs(shallow.vmax / deep.vmax - 1) < 0.03,
+          `AS Vmax ${shallow.vmax.toFixed(2)} m/s at 10 cm vs ${deep.vmax.toFixed(2)} at 16 cm`,
+        );
+        assert.ok(
+          Math.abs(shallow.angleDeg - deep.angleDeg) < 1,
+          `CW angle ${shallow.angleDeg.toFixed(1)}° at 10 cm vs ${deep.angleDeg.toFixed(1)}° at 16 cm`,
         );
       } finally {
         core.dispose();
