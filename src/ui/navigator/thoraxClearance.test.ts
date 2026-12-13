@@ -131,6 +131,28 @@ describe('3D navigator chest wall stays put when posture or breathing change', (
       );
     }
   });
+
+  it('matches skinCrossSection z to skinZ below y = -8 in subcostal-supine (relaxed abdomenSlope)', () => {
+    for (const meta of listCases()) {
+      const caseDef = loadCaseById(meta.id);
+      for (const patient of [
+        { position: 'subcostal-supine' as const, respiration: 'expiration' as const, headElevationDeg: 0 },
+        REST_PATIENT,
+      ]) {
+        const thorax = createThoraxModel(caseDef.bodyHabitus, caseDef.acousticWindow, patient);
+        for (const y of [-9, -11, -14]) {
+          for (const theta of [-1.0, -0.5, 0, 0.5, 1.0]) {
+            const p = skinCrossSection(thorax, theta, y);
+            const expectedZ = skinZ(thorax, p.x, y);
+            assert.ok(
+              Math.abs(p.z - expectedZ) < 1e-6,
+              `${meta.id} ${patient.position} y=${y} theta=${theta}: crossSection.z=${p.z} vs skinZ=${expectedZ}`,
+            );
+          }
+        }
+      }
+    }
+  });
 });
 
 describe('3D navigator ribs drawn where the image has them', () => {

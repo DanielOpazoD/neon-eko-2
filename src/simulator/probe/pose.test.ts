@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { loadCaseById } from '@/cases';
 import { qAngleBetween } from '@/core/quat';
 import { cross, dot, length, normalize, radToDeg, sub, v3 } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { createThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import { poseHints } from '@/simulator/view-recognition/viewQuality';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
-import { canonicalControl } from '@/simulator/windows/viewTargets';
+import { canonicalBeam, canonicalControl } from '@/simulator/windows/viewTargets';
+import { Slider } from '@/ui/controls';
 import {
   beamFrameFromPose,
   contactQuality,
@@ -194,5 +198,146 @@ describe('The tilt and rock limits hold the probe as held, not a drifted dial su
     assert.equal(stepProbe(plain, { tiltDeg: 25 }).tiltDeg, 70);
     assert.equal(stepProbe(plain, { rockDeg: 9 }).rockDeg, 60);
     assert.equal(stepProbe(plain, { rotationDeg: 25 }).rotationDeg, -165);
+  });
+
+  test('pressing one dial never jumps an unpressed dial, and a small 0.28° drift still turns across the limit', () => {
+    for (const preset of presets) {
+      for (let run = 0; run < 40; run++) {
+        let c = preset;
+        for (let g = 0; g < 40; g++) {
+          const key = (['rotationDeg', 'tiltDeg', 'rockDeg'] as const)[Math.floor(rnd() * 3)]!;
+          const sign = rnd() < 0.5 ? -1 : 1;
+          for (let n = 1 + Math.floor(rnd() * 10); n > 0; n--) {
+            const next = stepProbe(c, { [key]: 3 * sign });
+            assert.ok(turn(c, next) <= 3.1, `${key} ${turn(c, next).toFixed(3)}°`);
+            if (key === 'tiltDeg') assert.equal(next.rockDeg, c.rockDeg, `rock jumped on tilt: ${c.rockDeg} -> ${next.rockDeg}`);
+            if (key === 'rockDeg') assert.equal(next.tiltDeg, c.tiltDeg, `tilt jumped on rock: ${c.tiltDeg} -> ${next.tiltDeg}`);
+            if (key === 'rotationDeg') {
+              assert.equal(next.tiltDeg, c.tiltDeg);
+              assert.equal(next.rockDeg, c.rockDeg);
+            }
+            const limit = key === 'tiltDeg' ? 70 : key === 'rockDeg' ? 60 : 0;
+            if (limit && Math.abs(c[key] + 3 * sign) > limit && sign * reheldDials(c)[key] < limit - 1)
+              assert.ok(turn(c, next) > 0.99, `${key} ${c[key]} -> ${next[key]}`);
+            c = next;
+          }
+        }
+      }
+    }
+    // a 0.28° drift right below the 60° rock limit (rockDeg 59.25, reheld 58.97) still turns > 0.99°
+    const smallDrift: ProbeControl = {
+      ...plainAt(0, 59.25),
+      grip: { rotationDeg: 0, tiltDeg: 0, rockDeg: 59.25, orientation: rockQ(58.97) },
+    };
+    const turned = stepProbe(smallDrift, { rockDeg: 3 });
+    assert.ok(turn(smallDrift, turned) > 0.99, `small drift turned only ${turn(smallDrift, turned).toFixed(3)}°`);
+    assert.equal(turned.tiltDeg, smallDrift.tiltDeg);
+  });
+
+  test('multi-axis calls freeze a stopped axis without jumping it, and early-return compares against base', () => {
+    const tiltQ = (deg: number) => ({ x: Math.sin((deg * Math.PI) / 360), y: 0, z: 0, w: Math.cos((deg * Math.PI) / 360) });
+    // tilt dial reads 69 while the shaft is physically at 75° (stopped past limit): moving rock or rotation never jumps tilt
+    const stoppedTilt: ProbeControl = {
+      ...plainAt(69, 10),
+      grip: { rotationDeg: 0, tiltDeg: 69, rockDeg: 10, orientation: tiltQ(75) },
+    };
+    const diag = stepProbe(stoppedTilt, { tiltDeg: 3, rockDeg: 3 });
+    assert.equal(diag.tiltDeg, 69, `stopped tilt jumped to ${diag.tiltDeg}`);
+    assert.equal(diag.rockDeg, 13);
+    assert.ok(Math.abs(turn(stoppedTilt, diag) - 3) < 1e-6, `${turn(stoppedTilt, diag)}°`);
+
+    const withRot = stepProbe(stoppedTilt, { tiltDeg: 3, rotationDeg: 10 });
+    assert.equal(withRot.tiltDeg, 69, `stopped tilt jumped on rotation to ${withRot.tiltDeg}`);
+    assert.equal(withRot.rotationDeg, 10);
+    assert.ok(Math.abs(turn(stoppedTilt, withRot) - 10) < 1e-6, `${turn(stoppedTilt, withRot)}°`);
+
+    // rock=59, held=56, delta=+3 -> to.rockDeg=59 === from.rockDeg, yet the probe legitimately turns +3° from base=56
+    const returnToSameDial: ProbeControl = {
+      ...plainAt(0, 59),
+      grip: { rotationDeg: 0, tiltDeg: 0, rockDeg: 59, orientation: rockQ(56) },
+    };
+    const stepped = stepProbe(returnToSameDial, { rockDeg: 3 });
+    assert.equal(stepped.rockDeg, 59);
+    assert.ok(Math.abs(turn(returnToSameDial, stepped) - 3) < 1e-6, `expected 3° turn, got ${turn(returnToSameDial, stepped)}°`);
+
+    // past-limit return toward zero moves smoothly by the requested step without jumping the unpressed dial
+    const pastLimit: ProbeControl = {
+      ...plainAt(75, 12),
+      grip: { rotationDeg: 0, tiltDeg: 75, rockDeg: 12, orientation: tiltQ(75) },
+    };
+    const back = stepProbe(pastLimit, { tiltDeg: -3 });
+    assert.equal(back.tiltDeg, 72);
+    assert.equal(back.rockDeg, 12);
+    assert.ok(Math.abs(turn(pastLimit, back) - 3) < 1e-6, `${turn(pastLimit, back)}°`);
+  });
+
+  test('guided plax -> subcostal-4c walk never jumps an unpressed dial and keeps each 3° step <= 3.1°', () => {
+    const view = getViewTarget('subcostal-4c');
+    const canon = canonicalBeam(view, heart, restThorax);
+    const target = canonicalControl(view, heart, restThorax);
+    let c: ProbeControl = { ...canonicalControl(getViewTarget('plax'), heart, restThorax), u: target.u, v: target.v };
+    const angles = (p: ProbeControl) => {
+      const bf = beamFrameFromPose(poseFromControl(restThorax, p));
+      const k = dot(canon.lateral, bf.normal);
+      const rp = normalize(sub(canon.lateral, v3(bf.normal.x * k, bf.normal.y * k, bf.normal.z * k)));
+      return {
+        plane: radToDeg(Math.acos(Math.min(1, Math.abs(dot(canon.normal, bf.normal))))),
+        inPlane: radToDeg(Math.acos(Math.min(1, Math.max(-1, dot(rp, bf.lateral))))),
+      };
+    };
+    let m = angles(c);
+    for (let i = 0; i < 60; i++) {
+      const [h] = poseHints(view, heart, restThorax, c, m.plane, m.inPlane, 0, canon);
+      if (!h) break;
+      let key: 'rotationDeg' | 'tiltDeg' | 'rockDeg' | null = null;
+      let deg = 0;
+      let rx: RegExpExecArray | null;
+      if ((rx = /^Rota (\d+)° en sentido (horario|antihorario)/.exec(h))) {
+        key = 'rotationDeg';
+        deg = (rx[2] === 'horario' ? 1 : -1) * +rx[1]!;
+      } else if ((rx = /^Abanica el haz (\d+)° .*\(Alt\+(↑|↓)\)/.exec(h))) {
+        key = 'tiltDeg';
+        deg = (rx[2] === '↑' ? 1 : -1) * +rx[1]!;
+      } else if ((rx = /^Rockea (\d+)° (hacia el lado|en contra)/.exec(h))) {
+        key = 'rockDeg';
+        deg = (rx[2] === 'hacia el lado' ? 1 : -1) * +rx[1]!;
+      } else if (/^Marcador al revés/.test(h)) {
+        key = 'rotationDeg';
+        deg = 180;
+      } else {
+        break;
+      }
+      // execute the suggested move in 3° increments (just like repeated key presses)
+      const sign = Math.sign(deg);
+      let rem = Math.abs(deg);
+      while (rem > 0) {
+        const chunk = Math.min(3, rem);
+        const next = stepProbe(c, { [key]: sign * chunk });
+        assert.ok(turn(c, next) <= 3.1, `plax->sc4c step ${key} ${sign * chunk}° turned ${turn(c, next).toFixed(3)}°`);
+        if (key === 'tiltDeg') assert.equal(next.rockDeg, c.rockDeg);
+        if (key === 'rockDeg') assert.equal(next.tiltDeg, c.tiltDeg);
+        if (key === 'rotationDeg') {
+          assert.equal(next.tiltDeg, c.tiltDeg);
+          assert.equal(next.rockDeg, c.rockDeg);
+        }
+        c = next;
+        rem -= chunk;
+      }
+      m = angles(c);
+    }
+    assert.ok(m.plane < 5 && m.inPlane < 10, `plax->sc4c ended at plane=${m.plane.toFixed(1)}° inPlane=${m.inPlane.toFixed(1)}°`);
+  });
+
+  test('Slider clamps --fill percentage to [0, 100]% when a re-read dial stands past its range', () => {
+    const fillOf = (value: number, min: number, max: number) => {
+      const html = renderToStaticMarkup(createElement(Slider, { label: 'Dial', value, min, max, onChange: () => {} }));
+      const m = /--fill:([^;"]+)/.exec(html);
+      assert.ok(m, html);
+      return m[1]!;
+    };
+    assert.equal(fillOf(-63.1, -60, 60), '0%');
+    assert.equal(fillOf(75, -70, 70), '100%');
+    assert.equal(fillOf(0, -60, 60), '50%');
+    assert.equal(fillOf(10, 10, 10), '0%');
   });
 });

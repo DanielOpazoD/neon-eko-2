@@ -1081,10 +1081,7 @@ function poseError(
   const beam = beamFrameFromPose(poseFromControl(thorax, c));
   // signed: a plane turned 180° (marker reversed) is the farthest pose, not the same one
   const e1 = Math.acos(Math.min(1, Math.max(-1, dot(canon.normal, beam.normal))));
-  const rightProj = normalize(
-    sub(canon.lateral, scaleV(beam.normal, dot(canon.lateral, beam.normal))),
-  );
-  const e2 = Math.acos(Math.min(1, Math.max(-1, dot(rightProj, beam.lateral))));
+  const e2 = Math.acos(Math.min(1, Math.max(-1, dot(canon.lateral, beam.lateral))));
   // where the probe sits, not where the beam points: a slide and a re-aim no longer cancel
   const off = Math.hypot(beam.origin.x - canon.origin.x, beam.origin.y - canon.origin.y, beam.origin.z - canon.origin.z);
   return e1 * 1.2 + e2 * 0.8 + off * 0.25;
@@ -1116,7 +1113,10 @@ function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxMode
   const H = (x: number, y: number, z: number) => heartDirToTorso(heart.frame, v3(x, y, z));
   // torso frame: +x the patient's left, +y the head, +z anterior
   const hip = v3(-Math.SQRT1_2, -Math.SQRT1_2, 0);
-  if (view.id === 'plax') return dot(sweep, hip) > 0 ? 'la cadera derecha' : 'el hombro izquierdo';
+  if (view.id === 'plax') {
+    const word = named(hip, 0.5, 'la cadera derecha', 'el hombro izquierdo');
+    if (word) return word;
+  }
   const axis: [Vec3, string, string] | null = view.id.startsWith('psax')
     ? [H(0, 0, 1), 'el ápex', 'la base']
     : view.id === 'a4c' || view.id === 'a5c' || view.id === 'rv-focused' || view.id === 'subcostal-4c'
@@ -1161,11 +1161,22 @@ export function poseHints(
   // the plane is right and the image mirrored: the marker points the other way (only within ~25° of a half turn)
   if (inPlaneDeg >= 135 && planeAngleDeg < 25) return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
   const base = poseError(view, heart, thorax, c, canon);
+  // even when tilted or rocked past 25°, a pure ~180° twist about the beam axis is a reversed marker
+  const beam = beamFrameFromPose(poseFromControl(thorax, c));
+  const df = dot(canon.forward, beam.forward);
+  if (df > 0.5) {
+    const cosTwist = (dot(canon.lateral, beam.lateral) + dot(canon.normal, beam.normal)) / (1 + df);
+    if (cosTwist <= -0.819 && poseError(view, heart, thorax, stepProbe(c, { rotationDeg: 180 }), canon) < base - 0.5) {
+      return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
+    }
+  }
   // A slide up or down changes the intercostal space only between the ribs, and only there is the sternum to the
   // patient's right: below the xiphoid it is cranial and at the notch caudal («hacia el esternón» in 100 of 540 poses
   // around the subcostal and suprasternal presets over 10 cases)
   const betweenRibs = view.window === 'parasternal' || view.window === 'apical';
   const space = betweenRibs ? ' (otro espacio intercostal)' : '';
+  const clampSlide = (x: number, d: number, lo: number, hi: number): number =>
+    d > 0 ? Math.max(x, Math.min(hi, x + d)) : Math.min(x, Math.max(lo, x + d));
   const moves: {
     label: (d: number) => string;
     apply: (d: number) => ProbeControl;
@@ -1192,7 +1203,7 @@ export function poseHints(
     {
       label: (d) =>
         `Desliza ${Math.abs(d).toFixed(1)} cm hacia ${d > 0 ? 'la izquierda del paciente' : betweenRibs ? 'el esternón' : 'la derecha del paciente'}`,
-      apply: (d) => ({ ...c, u: c.u + d }),
+      apply: (d) => ({ ...c, u: clampSlide(c.u, d, -14, 14) }),
       step: 1,
     },
     {
@@ -1201,7 +1212,7 @@ export function poseHints(
         `Desliza ${Math.abs(d).toFixed(1)} cm ${d > 0 ? 'hacia la cabeza' : 'hacia los pies'}${
           Math.abs(d) >= 1 ? space : ''
         }`,
-      apply: (d) => ({ ...c, v: c.v + d }),
+      apply: (d) => ({ ...c, v: clampSlide(c.v, d, -12, 11) }),
       step: 1,
     },
   ];

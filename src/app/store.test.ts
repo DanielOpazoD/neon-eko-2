@@ -230,12 +230,20 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     for (let i = 0; i < 5; i++) sim.nudgeProbe({ tiltDeg: 3 });
     const tilted = useSimStore.getState().probe;
     assert.ok(Math.abs(probeAngleDifferences(start, tilted).fan - 15) < 1e-6);
-    // the dials now read the probe: tilt 15, rock 65, past its limit and left there
-    assert.ok(Math.abs(tilted.tiltDeg - 15) < 1e-6 && Math.abs(tilted.rockDeg - 65) < 1e-6, JSON.stringify(tilted));
-    sim.setProbe({ u: tilted.u + 1 });
+    // only the pressed tilt dial is re-read (15); the unpressed rock dial stays 0
+    assert.ok(Math.abs(tilted.tiltDeg - 15) < 1e-6 && tilted.rockDeg === 0, JSON.stringify(tilted));
+    // a genuinely pressed dial re-read past ±60° (rock -59 -> re-read 65 -> stepped -3° to 62) stays past its limit
+    // on slide and steps 1° from the slider without snapping back into range
+    const pastStart = { ...START_PROBE, rotationDeg: 0, tiltDeg: 0, rockDeg: -59,
+      grip: { rotationDeg: 0, tiltDeg: 0, rockDeg: -59, orientation: rocked } };
+    useSimStore.setState({ probe: pastStart });
+    sim.nudgeProbe({ rockDeg: -3 });
+    const past = useSimStore.getState().probe;
+    assert.ok(Math.abs(past.rockDeg - 62) < 1e-6 && past.tiltDeg === 0, JSON.stringify(past));
+    sim.setProbe({ u: past.u + 1 });
     sim.nudgeProbe({ v: 0.5 });
     const slid = useSimStore.getState().probe;
-    const d = probeAngleDifferences(tilted, slid);
+    const d = probeAngleDifferences(past, slid);
     assert.ok(d.twist + d.fan + d.rock < 1e-9, JSON.stringify(d));
     // the rock slider shows 60: a 1° step down turns the probe 1°, it does not snap the dial into range
     sim.setProbe({ rockDeg: 59 });
