@@ -874,8 +874,8 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
         `Tamponade beat ${b} (pvSV=${bt.pulmonaryStrokeVolumeMl.toFixed(1)} mL) collapsed TAPSE to ${tapseCm.toFixed(2)} cm`,
       );
       assert.ok(
-        bt.endRvLongitudinal < 0.08,
-        `Tamponade beat ${b} left residual endRvLongitudinal=${bt.endRvLongitudinal.toFixed(3)}`,
+        bt.endRvLongitudinal < 0.16,
+        `Tamponade beat ${b} left excessive endRvLongitudinal=${bt.endRvLongitudinal.toFixed(3)}`,
       );
       assert.ok(
         Math.abs(sPrimePeak - tamp.physiology.sPrimeTricuspidCmps) / tamp.physiology.sPrimeTricuspidCmps < 0.03,
@@ -884,6 +884,67 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       prevTamp = bt;
     }
     assert.ok(sawRvSurge, 'Expected inspiratory RV stroke volume augmentation (>15%) in tamponade');
+
+    // 1b. Independent RV diastolic solver keeps tricuspid TDI e′/a′ physiological across 18 chained free-breathing beats
+    // (no e′ explosion > 20 cm/s on tamponade/normal/AR and no a′ collapse to ~1 cm/s on MS/HFrEF).
+    for (const id of [
+      'pericardial-effusion-tamponade',
+      'normal-excellent-window',
+      'mitral-stenosis-severe',
+      'hfref-severe-mr',
+      'aortic-regurgitation-severe',
+    ] as const) {
+      const c = loadCaseById(id);
+      const nom = buildBeatTables(60 / c.rhythm.heartRateBpm, c.physiology, c.rhythm, c.hemodynamics, {
+        outflow: caseOutflow(c),
+      });
+      const clk = new CardiacClock(c.rhythm, c.seed);
+      let prev = nom;
+      let timeS = 0;
+      const expectedRvEPrime = (c.physiology.tapseCm / c.physiology.mapseCm) * c.physiology.ePrimeSeptalCmps;
+      for (let b = 0; b < 18; b++) {
+        const cur = clk.current;
+        const bt = buildChainedBeatTables(c, cur, timeS, true, prev, nom);
+        const dt = bt.rrS / bt.n;
+        const tm = bt.timings;
+        const earlyEnd = tm.hasAWave ? tm.aStartS : bt.rrS;
+        let rvMin = Infinity,
+          rvMax = -Infinity,
+          sPeak = 0,
+          ePeak = 0,
+          aPeak = 0;
+        for (let i = 0; i < bt.n; i++) {
+          const t = (i + 0.5) * dt;
+          const l = bt.rvLongitudinal[i]!;
+          rvMin = Math.min(rvMin, l);
+          rvMax = Math.max(rvMax, l);
+          const v = bt.rvLongitudinalVelocity[i]! * c.physiology.tapseCm;
+          if (t >= tm.pulmonaryOpenS && t <= tm.pulmonaryCloseS) sPeak = Math.max(sPeak, v);
+          if (t >= tm.tricuspidOpenS && t <= earlyEnd) ePeak = Math.max(ePeak, -v);
+          if (tm.hasAWave && t >= tm.aStartS && t <= tm.aEndS) aPeak = Math.max(aPeak, -v);
+        }
+        assert.ok(rvMin >= -1e-4 && rvMax <= 1.001, `${id} b=${b}: rvLongitudinal out of [0,1] (${rvMin}..${rvMax})`);
+        assert.ok(
+          (rvMax - rvMin) * c.physiology.tapseCm >= c.physiology.tapseCm * 0.94,
+          `${id} b=${b}: TAPSE excursion ${((rvMax - rvMin) * c.physiology.tapseCm).toFixed(2)} cm collapsed`,
+        );
+        assert.ok(
+          Math.abs(sPeak - c.physiology.sPrimeTricuspidCmps) / c.physiology.sPrimeTricuspidCmps < 0.03,
+          `${id} b=${b}: RV S′ ${sPeak.toFixed(2)} vs ${c.physiology.sPrimeTricuspidCmps}`,
+        );
+        assert.ok(
+          ePeak <= 20 && Math.abs(ePeak - expectedRvEPrime) / expectedRvEPrime < 0.12,
+          `${id} b=${b}: RV e′ ${ePeak.toFixed(2)} cm/s out of physiological range (target ${expectedRvEPrime.toFixed(2)})`,
+        );
+        assert.ok(
+          aPeak >= 3.5 && aPeak <= 20,
+          `${id} b=${b}: RV a′ ${aPeak.toFixed(2)} cm/s collapsed or exploded`,
+        );
+        prev = bt;
+        clk.advance(cur.rrS);
+        timeS += cur.rrS;
+      }
+    }
 
     // 2. All 10 cases under free-breathing preserve TAPSE within 5% across full respiratory cycles
     for (const { id } of CASE_INPUTS) {

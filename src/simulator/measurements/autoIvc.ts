@@ -479,7 +479,8 @@ function sampleSegmentOnFrame(
   };
 }
 
-const FREE_BREATHING_EXPIRATORY_DEPTH_MAX = 0.35;
+const FREE_BREATHING_EXPIRATORY_DEPTH_MAX = 0.2;
+const FREE_BREATHING_EXPIRATORY_NADIR_MAX = 0.15;
 const FREE_BREATHING_INSPIRATORY_DEPTH_MIN = 0.5;
 
 // Use repeatable inner-wall positions near the largest expiratory or smallest sniff diameter.
@@ -498,7 +499,10 @@ function respiratoryIvcSample(cine: CineBuffer, reference: CineFrame) {
     const expFrames = runFrames.filter(
       (f) => respiratoryDepth(f.timeS) <= FREE_BREATHING_EXPIRATORY_DEPTH_MAX,
     );
-    if (runFrames.length < 5 || expFrames.length < 2) return null;
+    const hasExpiratoryNadir = expFrames.some(
+      (f) => respiratoryDepth(f.timeS) <= FREE_BREATHING_EXPIRATORY_NADIR_MAX,
+    );
+    if (runFrames.length < 5 || expFrames.length < 2 || !hasExpiratoryNadir) return null;
 
     // Sample the full available cine run (ensuring expiratory frames are well represented)
     // so an inspiratory reference frame still recovers the true end-expiratory IVC diameter.
@@ -528,7 +532,13 @@ function respiratoryIvcSample(cine: CineBuffer, reference: CineFrame) {
         expCandidates.push(item);
       }
     }
-    if (candidates.length < 5 || expCandidates.length < 2) return null;
+    if (
+      candidates.length < 5 ||
+      expCandidates.length < 2 ||
+      !expCandidates.some((c) => respiratoryDepth(c.frame.timeS) <= FREE_BREATHING_EXPIRATORY_NADIR_MAX)
+    ) {
+      return null;
+    }
     expCandidates.sort((a, b) => a.edges.valueCm - b.edges.valueCm);
     return expCandidates[Math.max(0, expCandidates.length - 2)]!;
   }
@@ -606,11 +616,23 @@ export function computeAutoIvc(
   if (cropped) return { ok: false, ...cropped };
   const sampled = sampleSegmentOnFrame(cf, sector, aPx, bPx);
   const respiration = cf.acquisition.patient.respiration;
+  const freeBreathDepth =
+    respiration === 'free-breathing' && !respiratoryCine ? respiratoryDepth(cf.timeS) : null;
+  if (
+    freeBreathDepth !== null &&
+    freeBreathDepth > FREE_BREATHING_EXPIRATORY_DEPTH_MAX &&
+    freeBreathDepth < FREE_BREATHING_INSPIRATORY_DEPTH_MIN
+  ) {
+    return {
+      ok: false,
+      reason: 'no-frame',
+      message:
+        'Cuadro en fase respiratoria intermedia; espera al final de la espiración o al pico inspiratorio para medir la VCI en respiración libre.',
+    };
+  }
   const measurementId: IvcMeasurementId =
     respiration === 'inspiration' ||
-    (respiration === 'free-breathing' &&
-      !respiratoryCine &&
-      respiratoryDepth(cf.timeS) >= FREE_BREATHING_INSPIRATORY_DEPTH_MIN)
+    (freeBreathDepth !== null && freeBreathDepth >= FREE_BREATHING_INSPIRATORY_DEPTH_MIN)
       ? 'ivc-diameter-inspiration'
       : 'ivc-diameter';
 

@@ -669,21 +669,21 @@ export function computeAutoChamberVolume(
   // retaining an older inspiratory beat purely for a slightly smaller millisecond phase error.
   type CinePick = { offset: number; frame: CineFrame };
   type FramingResult = ReturnType<typeof checkSectorFraming>;
-  const framingCache = new Map<number, FramingResult>();
-  const traceCache = new Map<number, ChamberContourTrace>();
+  const framingCache = new Map<CineFrame, FramingResult>();
+  const traceCache = new Map<CineFrame, ChamberContourTrace>();
   const framingOf = (f: CineFrame): FramingResult => {
-    let res = framingCache.get(f.frameId);
-    if (res === undefined && !framingCache.has(f.frameId)) {
+    let res = framingCache.get(f);
+    if (res === undefined && !framingCache.has(f)) {
       res = checkSectorFraming(f, chamber);
-      framingCache.set(f.frameId, res);
+      framingCache.set(f, res);
     }
     return res ?? null;
   };
   const traceOf = (f: CineFrame): ChamberContourTrace => {
-    let res = traceCache.get(f.frameId);
+    let res = traceCache.get(f);
     if (!res) {
       res = traceChamberContour(f.structure, f.spec, chamber);
-      traceCache.set(f.frameId, res);
+      traceCache.set(f, res);
     }
     return res;
   };
@@ -748,20 +748,31 @@ export function computeAutoChamberVolume(
         }
       }
 
-      // Valid (framed & shadow-free contour) ED/ES pair within this beat
+      // Valid (fully unclipped across ED/ES windows & shadow-free contour) ED/ES pair within this beat.
+      // Keeping beat-level framing symmetric with the intra-beat refinement loop guarantees phasePair
+      // prefers a completely unclipped beat over one containing a clipped neighbor frame, while falling
+      // back to rawPair (reporting sector-clipped / insufficient-depth honestly) when every beat is clipped.
+      let beatHasClipped = false;
       const validEds: { pick: CinePick; shadow: number }[] = [];
       for (const ed of bucket.eds) {
-        if (framingOf(ed.frame)) continue;
+        if (framingOf(ed.frame)) {
+          beatHasClipped = true;
+          break;
+        }
         const tr = traceOf(ed.frame);
         if (tr.ok) validEds.push({ pick: ed, shadow: tr.contour.shadowFraction });
       }
+      if (beatHasClipped) continue;
       const validEss: { pick: CinePick; shadow: number }[] = [];
       for (const es of bucket.ess) {
-        if (framingOf(es.frame)) continue;
+        if (framingOf(es.frame)) {
+          beatHasClipped = true;
+          break;
+        }
         const tr = traceOf(es.frame);
         if (tr.ok) validEss.push({ pick: es, shadow: tr.contour.shadowFraction });
       }
-      if (validEds.length === 0 || validEss.length === 0) continue;
+      if (beatHasClipped || validEds.length === 0 || validEss.length === 0) continue;
       let bestBeatPair: ValidBeat | undefined;
       for (const ed of validEds) {
         for (const es of validEss) {
@@ -884,7 +895,7 @@ export function computeAutoChamberVolume(
     const isEd = frame.phase <= MAX_PHASE_DIST;
     if (!isEd && Math.abs(frame.phase - systolicPhase(frame)) > MAX_PHASE_DIST) continue;
     const clipped = framingOf(frame);
-    if (clipped) return { ok: false, chamber, ...clipped };
+    if (clipped) continue;
     const tr = traceOf(frame);
     if (!tr.ok) continue;
     const ext = tr.contour;
