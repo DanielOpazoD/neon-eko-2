@@ -611,6 +611,17 @@ export function deriveCalculations(
       formula: '(E esp − E insp) / E esp',
       inputs: `E ${eAgg.max.toFixed(2)} → ${eAgg.min.toFixed(2)} m/s (${eAgg.beatCount} lat.)`,
     });
+  // tricuspid E inspiratory rise (> 60 % supports tamponade, ASE pericardial / TTE 2019): 68 % there, 20 % normal
+  const trEAgg = agg('tricuspid-e');
+  if (trEAgg?.respiratoryVariationPct !== undefined)
+    rows.push({
+      id: 'tricuspid-e-variation',
+      label: 'Variación respiratoria E tricuspídea',
+      value: `${trEAgg.respiratoryVariationPct.toFixed(0)} %`,
+      num: trEAgg.respiratoryVariationPct,
+      formula: '(E insp − E esp) / E esp',
+      inputs: `E ${trEAgg.min.toFixed(2)} → ${trEAgg.max.toFixed(2)} m/s (${trEAgg.beatCount} lat.)`,
+    });
   const esAgg = agg('e-prime-septal'),
     elAgg = agg('e-prime-lateral');
   const es = esAgg?.value ?? null,
@@ -733,7 +744,9 @@ export function deriveCalculations(
       id: `avg-${mb.measurementId}`,
       label: `${mb.label} (${expiratory ? 'espiración,' : 'prom.'} ${mb.beatCount} lat.)`,
       value: `${formatAggregateValue(mb.kind, mb.units, mb.value)} ${mb.units}`,
-      formula: expiratory ? `Máximo de ${mb.beatCount} latidos en respiración libre` : `Promedio ASE (${mb.beatCount} latidos)`,
+      formula: expiratory
+        ? `${mb.measurementId === 'tricuspid-e' ? 'Mínimo' : 'Máximo'} de ${mb.beatCount} latidos en respiración libre`
+        : `Promedio ASE (${mb.beatCount} latidos)`,
       inputs: `rango ${formatAggregateValue(mb.kind, mb.units, mb.min)}–${formatAggregateValue(mb.kind, mb.units, mb.max)} ${mb.units}`,
     });
   }

@@ -35,8 +35,9 @@ export interface MeasurementAggregate {
   latest: Measurement;
   beats: Measurement[];
   /**
-   * Mitral E or pulmonary venous D over ≥ 2 free-breathing beats: `value` is the end-expiratory (largest) peak, and this
-   * its fall, 100·(max − min)/max.
+   * Free-breathing early diastolic inflow over ≥ 2 beats:
+   * - Mitral E and pulmonary venous D fall in inspiration: `value` is end-expiratory `max`, variation `100·(max − min)/max`.
+   * - Tricuspid E rises in inspiration: `value` is end-expiratory `min`, variation `100·(max − min)/min`.
    */
   respiratoryVariationPct?: number;
 }
@@ -180,7 +181,9 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
   // beats read its fall at 22-35 %. A run with a held beat among the last eight keeps the usual five.
   const ordered = Array.from(byBeat.values());
   const caseId = ordered[ordered.length - 1]!.acquisition?.caseId;
-  const freeBreathing = (bs: Measurement[]) => (id === 'mitral-e' || id === 'pv-d') && bs.length >= 2 &&
+  const freeBreathing = (bs: Measurement[]) =>
+    (id === 'mitral-e' || id === 'pv-d' || id === 'tricuspid-e') &&
+    bs.length >= 2 &&
     bs.every((b) => b.acquisition?.patient?.respiration === 'free-breathing') &&
     !(caseId && loadCaseById(caseId).rhythm.type === 'atrial-fibrillation');
   const wide = ordered.slice(-MAX_RESPIRATORY_BEATS);
@@ -195,19 +198,28 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
     if (b.value > max) max = b.value;
   }
   const newest = beats[beats.length - 1]!;
+  const risesInInspiration = id === 'tricuspid-e';
+  const respiratoryValue = risesInInspiration ? min : max;
+  const respiratoryVariationPct = risesInInspiration
+    ? min > 0
+      ? (100 * (max - min)) / min
+      : 0
+    : max > 0
+      ? (100 * (max - min)) / max
+      : 0;
   return {
     measurementId: id,
     label: newest.label,
     units: newest.units,
     kind: newest.kind,
-    value: respiratory ? max : sum / beats.length,
+    value: respiratory ? respiratoryValue : sum / beats.length,
     beatCount: beats.length,
     isAveraged: beats.length >= 2,
     min,
     max,
     latest: newest,
     beats,
-    ...(respiratory ? { respiratoryVariationPct: (100 * (max - min)) / max } : {}),
+    ...(respiratory ? { respiratoryVariationPct } : {}),
   };
 }
 

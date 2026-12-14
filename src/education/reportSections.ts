@@ -184,7 +184,7 @@ const DERIVED_SECTION: Record<string, ReportSectionId> = {
   'mr-rf': 'mitral', 'mitral-mean-gradient': 'mitral',
   'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'mitral-e-variation': 'mitral', 'e-eprime': 'mitral',
   'e-vp': 'mitral',
-  'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right', 'rv-lv-basal-ratio': 'right',
+  'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right', 'rv-lv-basal-ratio': 'right', 'tricuspid-e-variation': 'right',
   'rap-ivc': 'pressures', rvsp: 'pressures',
 };
 
@@ -509,7 +509,10 @@ function supportingValue(
     );
   if (id === 'effusion') return measureIf('pericardial-effusion', (v) => v > 0);
   if (id === 'tamponade')
-    return named('variación E mitral', derivedFlagged(by('mitral-e-variation'), 'mitral-e-variation', 'alto'));
+    return (
+      named('variación E mitral', derivedFlagged(by('mitral-e-variation'), 'mitral-e-variation', 'alto')) ??
+      named('variación E tricuspídea', derivedFlagged(by('tricuspid-e-variation'), 'tricuspid-e-variation', 'alto'))
+    );
   return null;
 }
 

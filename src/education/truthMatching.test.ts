@@ -218,6 +218,21 @@ describe('matching measurements with the model truth', () => {
       beats(values, respiration).map((m) => ({ ...m, measurementId: 'pv-d' }));
     assert.equal(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'free-breathing'), 'pv-d')!.value, 0.54);
     assert.ok(Math.abs(aggregateProtocolMeasurement(pvD([0.54, 0.36], 'expiration'), 'pv-d')!.value - 0.45) < 1e-9);
+    // tricuspid E rises on inspiration: end-expiratory value is the minimum, variation is 100·(max − min)/min (> 60 % in tamponade)
+    const tvE = (values: number[], respiration: string) =>
+      beats(values, respiration).map((m) => ({ ...m, measurementId: 'tricuspid-e', label: 'Onda E tricuspídea' }));
+    const tvPair = tvE([0.75, 1.26], 'free-breathing');
+    const tvAgg = aggregateProtocolMeasurement(tvPair, 'tricuspid-e')!;
+    assert.equal(tvAgg.value, 0.75);
+    assert.ok(Math.abs(tvAgg.respiratoryVariationPct! - 68) < 0.1);
+    const tvVar = deriveCalculations(tvPair).find((d) => d.id === 'tricuspid-e-variation')!;
+    assert.equal(tvVar.value, '68 %');
+    assert.equal(tvVar.formula, '(E insp − E esp) / E esp');
+    assert.equal(tvVar.inputs, 'E 0.75 → 1.26 m/s (2 lat.)');
+    // held expiration averages tricuspid E with no variation row
+    const tvHeld = tvE([0.75, 1.26], 'expiration');
+    assert.ok(Math.abs(aggregateProtocolMeasurement(tvHeld, 'tricuspid-e')!.value - 1.005) < 1e-9);
+    assert.ok(!deriveCalculations(tvHeld).some((d) => d.id === 'tricuspid-e-variation'));
   });
 
   it('keeps a whole free-breathing breath, up to 8 beats, and the usual 5 when a held beat is among them', () => {

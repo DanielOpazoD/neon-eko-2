@@ -163,6 +163,11 @@ export interface StructuredEchoTruth {
     ivcCm: number;
     ivcCollapsePct: number;
     rvotAccelerationTimeMs: number;
+    /**
+     * End-expiratory early diastolic tricuspid E-wave peak velocity (m/s) from the nominal beat table.
+     * Optional for archived reports predating it.
+     */
+    tricuspidEPeakEndExpiratoryMps?: number;
   };
   la: { volumeMl: number; volumeIndexMlM2: number; apDiameterCm: number };
   aorta: { annulusCm: number; sinusCm: number; ascendingCm: number };
@@ -485,6 +490,26 @@ function ensembleMetrics(
   };
 }
 
+function tricuspidEPeakFromTable(t: BeatTables): number {
+  if (t.timings.tricuspidOpenS >= t.rrS || !(t.tvEffectiveAreaCm2 > 0)) return 0;
+  const dt = t.rrS / t.n;
+  const tStart = t.timings.tricuspidOpenS;
+  const eWindowEnd = t.timings.tricuspidOpenS + t.timings.eAccelS + t.timings.eDecelS;
+  const tEnd =
+    t.timings.hasAWave && Number.isFinite(t.timings.aStartS)
+      ? Math.min(t.timings.aStartS, eWindowEnd)
+      : Math.min(t.rrS, eWindowEnd);
+  let peakFlow = 0;
+  for (let i = 0; i < t.n; i++) {
+    const time = (i + 0.5) * dt;
+    if (time >= tStart && time <= tEnd) {
+      const q = t.tricuspidFlowMlps[i] ?? 0;
+      if (q > peakFlow) peakFlow = q;
+    }
+  }
+  return peakFlow / t.tvEffectiveAreaCm2 / 100;
+}
+
 export function computeGroundTruth(
   c: CaseDefinition,
   tables?: BeatTables,
@@ -664,6 +689,7 @@ export function computeGroundTruth(
       ivcCm: c.anatomy.ivc.diameterCm,
       ivcCollapsePct: c.anatomy.ivc.collapsePct,
       rvotAccelerationTimeMs: m.rvotAtMs,
+      tricuspidEPeakEndExpiratoryMps: tricuspidEPeakFromTable(t),
     },
     la: {
       volumeMl: c.anatomy.la.volumeMl,
