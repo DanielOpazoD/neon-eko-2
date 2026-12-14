@@ -742,7 +742,7 @@ export class StripEngine {
     }
     const maxTraces =
       this.mmode.traceMs > 0 ? Math.max(1, Math.floor(traceBudgetMs / this.mmode.traceMs)) : 1;
-    for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion)) {
+    for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion, tablesVersions)) {
       const t0 = performance.now();
       this.mmode.set(b, this.traceMmodeLine(beam, spec, b, theta, cmm, ctx), ctx.tablesVersion);
       this.mmode.measure(performance.now() - t0);
@@ -750,8 +750,8 @@ export class StripEngine {
     const pulses = mmodePulsesPerColumn(cps);
     for (let i = 0; i < n; i++) {
       const src =
-        columnSource(this.mmode, phases[i]!, bins >> 2) ??
-        columnSource(this.mmode, phases[i]!, bins >> 1);
+        columnSource(this.mmode, phases[i]!, bins >> 2, tablesVersions[i]!) ??
+        columnSource(this.mmode, phases[i]!, bins >> 1, tablesVersions[i]!);
       const col = this.stripHead % this.stripCols;
       if (src) {
         this.writeMmodeColumn(col, src, phases[i]!, pulses, spec, ctx);

@@ -5,7 +5,7 @@ import { makeAfTestCase, makeDifficultWindowTestCase } from '@/cases/testFixture
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
-import { binsToTrace, MmodeLineCache } from '@/simulator/core/mmodeStrip';
+import { binsToTrace, columnSource, MmodeLineCache } from '@/simulator/core/mmodeStrip';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import type { StripCtx, StripEngine } from '@/simulator/core/stripEngine';
 import { computeDopplerAudioFrame } from '@/simulator/doppler/audio/dopplerAudioModel';
@@ -33,6 +33,7 @@ import {
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import { attenuationFrequencyMHz, softTissueTransmission } from '@/simulator/renderer/acoustic/acoustics';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import { spectralPrfStatusText } from '@/ui/console/DopplerTab';
 import { captureStepPrompt } from '@/ui/display/measurementPreview';
 import { detectSpectralAliasing } from './autoTrace';
 import { writeCmmColumn } from './cmmColumn';
@@ -76,6 +77,25 @@ describe('R23 G2 Block 1: shifted-baseline PW & low-scale TDI aliasing detection
         `low-scale TDI (${scaleMps} m/s) must reject single-side signal`,
       );
     }
+
+    // 3. Same-sign extreme shift ([+0.05, +2.05]) and near-zero edge inside wallFilterMps must stay false
+    const sameSignPw = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 1.05 };
+    assert.equal(
+      detectSpectralAliasing(wrappedPw, cols, 0, cols - 1, sameSignPw),
+      false,
+      'same-sign extreme shift must not flag bilateral wrap',
+    );
+    const insideWfPw = {
+      ...spectralDefaultsFor('pw'),
+      scaleMps: 1.0,
+      baselineShiftMps: -0.94, // [-1.94, +0.06], top edge (+0.06) < wallFilterMps (0.08)
+      wallFilterMps: 0.08,
+    };
+    assert.equal(
+      detectSpectralAliasing(wrappedPw, cols, 0, cols - 1, insideWfPw),
+      false,
+      'near-zero edge inside wallFilterMps must not flag aliasing',
+    );
   });
 
   it('dopplerAudioModel detects bilateral wrap across near-zero shifted boundaries while keeping clutter/silence at 0', () => {
@@ -149,6 +169,67 @@ describe('R23 G2 Block 1: shifted-baseline PW & low-scale TDI aliasing detection
         signalPower,
       });
       assert.equal(frLvotClutter.aliasingIntensity, 0, 'unidirectional near-zero LVOT clutter must stay 0');
+
+      // Shifted false-positive guards: unaliased jet + slow opposite flow near 0, and same-sign windows
+      const sMs = { ...spectralDefaultsFor('pw'), scaleMps: 1.45, baselineShiftMps: 1.13 }; // [-0.32, +2.58]
+      const rMs = spectralRange(sMs);
+      const colMsUnaliasedPlusSlow = normCol(
+        [
+          { v: 2.35, weight: 1, dispersion: 0.04 },
+          { v: -0.1, weight: 0.4, dispersion: 0.03 },
+        ],
+        sMs,
+      );
+      assert.equal(
+        computeDopplerAudioFrame(colMsUnaliasedPlusSlow, rMs.vMin, rMs.vMax, f0, {
+          aliasing: true,
+          prfHz: 9400,
+          wallFilterMps: sMs.wallFilterMps,
+          signalPower,
+        }).aliasingIntensity,
+        0,
+        `unaliased +2.35 with slow -0.10 in [-0.32, +2.58] (signalPower=${signalPower}) must stay 0`,
+      );
+
+      const sLowShift = { ...spectralDefaultsFor('pw'), scaleMps: 0.5, baselineShiftMps: -0.4 }; // [-0.90, +0.10]
+      const rLowShift = spectralRange(sLowShift);
+      const colLowUnaliasedPlusClutter = normCol(
+        [
+          { v: -0.82, weight: 1, dispersion: 0.04 },
+          { v: 0.09, weight: 0.4, dispersion: 0.02 },
+        ],
+        sLowShift,
+      );
+      assert.equal(
+        computeDopplerAudioFrame(colLowUnaliasedPlusClutter, rLowShift.vMin, rLowShift.vMax, f0, {
+          aliasing: true,
+          prfHz: 3250,
+          wallFilterMps: sLowShift.wallFilterMps,
+          signalPower,
+        }).aliasingIntensity,
+        0,
+        `unaliased -0.82 with slow +0.09 in [-0.90, +0.10] (signalPower=${signalPower}) must stay 0`,
+      );
+
+      const sSameSign = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 1.05 }; // [+0.05, +2.05]
+      const rSameSign = spectralRange(sSameSign);
+      const colSameSign = normCol(
+        [
+          { v: 1.95, weight: 1, dispersion: 0.04 },
+          { v: 0.12, weight: 0.5, dispersion: 0.03 },
+        ],
+        sSameSign,
+      );
+      assert.equal(
+        computeDopplerAudioFrame(colSameSign, rSameSign.vMin, rSameSign.vMax, f0, {
+          aliasing: true,
+          prfHz: 6500,
+          wallFilterMps: sSameSign.wallFilterMps,
+          signalPower,
+        }).aliasingIntensity,
+        0,
+        `same-sign window [+0.05, +2.05] (signalPower=${signalPower}) must stay 0`,
+      );
     }
   });
 });
@@ -165,6 +246,23 @@ describe('R23 G2 Block 2: HPRF modal range isolation, dead-zone removal, accumul
     assert.equal(deadZoneHprf.hprfActive, true, 'HPRF must report hprfActive=true whenever prfHz > unambiguous maxPrfHz');
     assert.equal(standbyHprf.hprfActive, false, 'HPRF below unambiguous maxScaleMps remains standby');
     assert.deepEqual(standbyHprf.ghostDepthsCm, []);
+
+    // DopplerTab status banner must handle hprfActive=true with ghostDepthsCm=[] without truncated text or "0 gate"
+    const deadZoneUnclamped = spectralPrfStatusText(false, deadZoneHprf);
+    assert.ok(deadZoneUnclamped && !deadZoneUnclamped.endsWith('a '), `truncated HPRF status: ${deadZoneUnclamped}`);
+    assert.match(deadZoneUnclamped, /ambigüedad proximal/);
+    const deadZoneClamped = spectralPrfStatusText(true, deadZoneHprf);
+    assert.ok(deadZoneClamped && !deadZoneClamped.includes('0 gate'), `bad 0-gate HPRF status: ${deadZoneClamped}`);
+    assert.match(deadZoneClamped, /ambigüedad proximal/);
+    assert.equal(
+      spectralPrfStatusText(false, { maxScaleMps: 2.5, hprfActive: true, ghostDepthsCm: [5.0, 2.5] }),
+      'HPRF activo · ambigüedad de rango a 5.0 cm, 2.5 cm',
+    );
+    assert.equal(
+      spectralPrfStatusText(true, { maxScaleMps: 2.16, hprfActive: true, ghostDepthsCm: [5.0] }),
+      'HPRF activo · vN máx ±216 cm/s (1 gate fantasma)',
+    );
+    assert.equal(spectralPrfStatusText(false, standbyHprf), null);
   });
 
   it('accumulateSpectrum honors s.hprf when computing depth-limited Nyquist scale', () => {
@@ -530,6 +628,79 @@ describe('R23 G2 Block 4: M-mode per-bin versioning (zero AF/free-breathing thra
     assert.equal(cache.version(stale[0]!), 2);
   });
 
+  it('columnSource eliminates V-1/V sawtooth oscillation when maxTraces < stale.length (M-mode amp & CMM velocity)', () => {
+    const v1 = { amp: new Float32Array([100]), velocity: new Float32Array([1.0]) };
+    const v2 = { amp: new Float32Array([200]), velocity: new Float32Array([0.6]) };
+    const countTransitions = (tags: number[]): number => {
+      let changes = 0;
+      for (let i = 1; i < tags.length; i++) if (tags[i] !== tags[i - 1]) changes++;
+      return changes;
+    };
+
+    // Reviewer scenario: bins=256, 12 columns across consecutive bins, maxTraces=4 (and tighter budgets 2, 1)
+    for (const maxTraces of [4, 2, 1] as const) {
+      const cache = new MmodeLineCache();
+      cache.reset('geom', 256);
+      for (let b = 0; b < 256; b++) cache.set(b, v1, 1);
+
+      const phases = Array.from({ length: 12 }, (_, i) => (i + 0.5) / 256);
+      const toTrace = binsToTrace(cache, phases, maxTraces, 2);
+      assert.equal(toTrace.length, maxTraces);
+      for (const b of toTrace) cache.set(b, v2, 2);
+
+      const ampTags: number[] = [];
+      const velTags: number[] = [];
+      for (const ph of phases) {
+        const src = columnSource(cache, ph, 64, 2);
+        assert.ok(src);
+        const amp = src.lo.amp[0]! + (src.hi.amp[0]! - src.lo.amp[0]!) * src.t;
+        const nearest = src.t < 0.5 ? src.lo : src.hi;
+        const vel = nearest.velocity![0]!;
+        assert.ok(amp === 100 || amp === 200, `maxTraces=${maxTraces}: unexpected mixed V1/V2 amp ${amp}`);
+        ampTags.push(amp === 200 ? 2 : 1);
+        velTags.push(Math.abs(vel - 0.6) < 1e-4 ? 2 : 1);
+      }
+      assert.ok(
+        countTransitions(ampTags) <= 1,
+        `maxTraces=${maxTraces}: M-mode amp sawtooth detected [${ampTags.join(',')}]`,
+      );
+      assert.ok(
+        countTransitions(velTags) <= 1,
+        `maxTraces=${maxTraces}: CMM velocity sawtooth detected [${velTags.join(',')}]`,
+      );
+      if (maxTraces >= 2) {
+        assert.ok(
+          ampTags.every((t) => t === 2) && velTags.every((t) => t === 2),
+          `maxTraces=${maxTraces}: expected all 12 columns smoothly in V2, got amp=[${ampTags.join(',')}]`,
+        );
+      }
+    }
+
+    // Even with arbitrarily spaced sparse V2 updates ([0, 3, 6, 9]), columnSource stays 100% V2 (0 sawtooth)
+    const sparse = new MmodeLineCache();
+    sparse.reset('geom', 256);
+    for (let b = 0; b < 256; b++) sparse.set(b, v1, 1);
+    for (const b of [0, 3, 6, 9]) sparse.set(b, v2, 2);
+    for (let i = 0; i < 12; i++) {
+      const src = columnSource(sparse, (i + 0.5) / 256, 64, 2)!;
+      assert.equal(src.lo, v2, `sparse col ${i}: lo must be V2`);
+      assert.equal(src.hi, v2, `sparse col ${i}: hi must be V2`);
+    }
+
+    // Beat-straddling tick (phaseVersions switches 1 -> 2 mid-tick): exact single monotonic V1 -> V2 boundary
+    const straddle = new MmodeLineCache();
+    straddle.reset('geom', 256);
+    for (let b = 0; b < 256; b++) straddle.set(b, v1, 1);
+    const straddlePhases = [252.5, 253.5, 254.5, 255.5, 0.5, 1.5, 2.5, 3.5].map((x) => x / 256);
+    const straddleVers = [1, 1, 1, 1, 2, 2, 2, 2];
+    for (const b of binsToTrace(straddle, straddlePhases, 3, 2, straddleVers)) straddle.set(b, v2, 2);
+    const seq = straddlePhases.map((ph, i) => {
+      const src = columnSource(straddle, ph, 64, straddleVers[i]!)!;
+      return src.lo === v2 && src.hi === v2 ? 2 : src.lo === v1 && src.hi === v1 ? 1 : 0;
+    });
+    assert.deepEqual(seq, [1, 1, 1, 1, 2, 2, 2, 2], 'beat-straddling tick must keep exact V1 -> V2 boundary');
+  });
+
   it('populates stripBeatIndex and avoids MmodeLineCache thrashing across AF and free-breathing beats at 100 mm/s', () => {
     for (const [label, caseDef, respiration] of [
       ['AF', makeAfTestCase(), 'expiration' as const],
@@ -595,8 +766,8 @@ describe('R23 G2 Block 4: M-mode per-bin versioning (zero AF/free-breathing thra
           `${label}: cache should reach >= 90% full and stay warm across beat boundaries (traced=${mm.traced}/${mm.bins}, stepsAfterFull=${stepsAfterFull}, beatsWhileWarm=${beatsWhileWarm.size})`,
         );
         assert.ok(
-          maxSpanAfterFull <= 4,
-          `${label}: expected low interpolation span after cache warms up (<= 4 bins, not 129/256), got ${maxSpanAfterFull}`,
+          maxSpanAfterFull <= 8,
+          `${label}: expected low same-version interpolation span after cache warms up (<= 8 bins, not 129/256), got ${maxSpanAfterFull}`,
         );
       } finally {
         core.dispose();
