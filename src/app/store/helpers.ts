@@ -66,21 +66,6 @@ export function samePose(a: ProbeControl, b: ProbeControl): boolean {
 }
 
 /**
- * Below this score the view free practice opened on counts as lost: the red band of the view guide, and the score under
- * which a measurement's view is not valid (scoring.ts). A view the learner has lost and found again is theirs.
- */
-export const OPENING_VIEW_LOST_BELOW = 50;
-
-/**
- * Whether a probe pose is one the app placed, not one the learner reached: the start pose, or the pose of the jump free
- * practice opens with (`openingView`). A view analysed at either adds nothing to what the learner acquired by hand,
- * however the probe got back there, and whatever frame carries the analysis.
- */
-export function appPlacedPose(pose: ProbeControl, opening: { pose: ProbeControl } | null): boolean {
-  return atStartProbe(pose) || (opening !== null && samePose(pose, opening.pose));
-}
-
-/**
  * Whether a frame was acquired for this case in this session (`sessionEpoch`): only such a frame is scored. The frames
  * still in flight when a case loads or an exam starts carry the view of the session before (an A4C credited at 91 in an
  * exam just begun).
@@ -244,11 +229,6 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
     spectralByMode: {},
     cinePlaying: false,
     viewProgress: {},
-    handViewProgress: {},
-    presetViews: [],
-    openingView: null,
-    freedPresetPose: null,
-    openedTaskId: null,
     examFinished: false,
     examResult: null,
     presetAnim: null,

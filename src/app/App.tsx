@@ -12,7 +12,6 @@ import { useShallow } from 'zustand/shallow';
 import { useHudStore, useSimStore } from './store';
 import { frameOfSession } from './store/helpers';
 import { modePolicy, railStripShowsScore, screenInMode, showsExamNotice } from './modePolicy';
-import { correctedImpressionScore } from './examSummary';
 import { useSimulation } from './useSimulation';
 import { useShortcuts } from './shortcuts';
 import { DisplayCanvas } from '@/ui/DisplayCanvas';
@@ -21,11 +20,9 @@ import { ConsolePanel } from '@/ui/ConsolePanel';
 import { TopBar } from '@/ui/TopBar';
 import { ModeBar } from '@/ui/ModeBar';
 import { ErrorBoundary, firstLine } from '@/ui/ErrorBoundary';
-import { evaluateTasks, type LearnerSnapshot } from '@/education/curriculum';
 import { IconChevronRight } from '@/ui/icons';
 import { TooltipLayer } from '@/ui/Tooltip';
 import { Splash } from '@/ui/Splash';
-import { isReportSection, ReportSections, type ReportSectionId } from '@/ui/ReportSections';
 import { studyAtRisk } from '@/ui/caseCatalogHelpers';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { DopplerAudio } from '@/simulator/doppler/audio/dopplerAudio';
@@ -42,12 +39,6 @@ const ReferencesScreen = lazy(() =>
 const ReportScreen = lazy(() =>
   import('@/ui/ReportScreen').then((m) => ({ default: m.ReportScreen })),
 );
-const CurriculumScreen = lazy(() =>
-  import('@/ui/CurriculumScreen').then((m) => ({ default: m.CurriculumScreen })),
-);
-const ProgressScreen = lazy(() =>
-  import('@/ui/ProgressScreen').then((m) => ({ default: m.ProgressScreen })),
-);
 const SegmentPanel = lazy(() =>
   import('@/ui/SegmentPanel').then((m) => ({ default: m.SegmentPanel })),
 );
@@ -63,18 +54,12 @@ const ShortcutsDialog = lazy(() =>
 );
 const Tutorial = lazy(() => import('@/ui/Tutorial').then((m) => ({ default: m.Tutorial })));
 const screenFallback = <div className="screen small">Cargando…</div>;
-const SECTION_LABEL: Record<ReportSectionId, string> = {
-  report: 'El informe',
-  curriculum: 'El currículo',
-  progress: 'El progreso',
-};
 
 export function App() {
   const [size, setSize] = useState({ width: 640, height: 520 });
   const [mobilePanel, setMobilePanel] = useState<'navigation' | 'console' | null>('console');
   const audioRef = useRef<DopplerAudio | null>(null);
   const setHud = useHudStore((s) => s.setHud);
-  const lastFrameRef = useRef<SimOutput | null>(null);
   const ui = useSimStore(
     useShallow((s) => ({
       screen: s.ui.screen,
@@ -108,48 +93,18 @@ export function App() {
   const pageVisible = usePageVisible();
   useShortcuts();
 
-  // the HUD, the view score and the curriculum's checks follow the newest frame at ≈ 8 Hz; frozen, the worker sends a
+  // the HUD and the view score follow the newest frame at ≈ 8 Hz; frozen, the worker sends a
   // frame only when it changes, so the newest is published when the interval ends rather than skipped
   const hudPublisher = useMemo(
     () =>
       throttleLatest<SimOutput>(120, (out) => {
         setHud(out);
         const st = useSimStore.getState();
-        // only a frame acquired for this case in this session is scored, and a view is judged at the pose it was
-        // analysed at (an analysis rides on the next frames, which may show another pose)
+        // only a frame acquired for this case in this session is scored
         const thisSession = frameOfSession(out.acquisition, st);
         const view = out.view;
-        if (thisSession && !out.frozen) {
-          st.observeView(view?.bestViewId ?? null, view?.score ?? 0, view?.probe);
-          if (view?.bestViewId) st.recordViewScore(view.bestViewId, view.score, view.probe);
-        }
-        // curriculum: evaluate the automatic task checks against the learner's current state (≈ 8 Hz)
-        if (thisSession && modePolicy(st.mode).evaluateCurriculum) {
-          const snapshot: LearnerSnapshot = {
-            caseId: st.caseId,
-            mode: st.mode,
-            viewProgress: st.viewProgress,
-            handViewProgress: st.handViewProgress,
-            bestView: out.view?.bestViewId
-              ? { id: out.view.bestViewId, score: out.view.score }
-              : null,
-            modality: st.modality,
-            colorScaleMps: st.color.scaleMps,
-            colorGainDb: st.color.gainDb,
-            gateStructure: out.gate?.structure ?? null,
-            gateFlowAngleDeg: out.gate?.flowAngleDeg ?? null,
-            measurements: st.measurements,
-            impressionScore: correctedImpressionScore(st),
-            settings: {
-              depthCm: st.settings.depthCm,
-              gainDb: st.settings.gainDb,
-              frequencyMHz: st.settings.frequencyMHz,
-              harmonics: st.settings.harmonics,
-            },
-          };
-          // a task completes only after the ones it builds on (decision 260)
-          const done = evaluateTasks(snapshot, st.progress.completedTasks);
-          if (done.length) st.completeTasks(done);
+        if (thisSession && !out.frozen && view?.bestViewId) {
+          st.recordViewScore(view.bestViewId, view.score);
         }
       }),
     [setHud],
@@ -175,21 +130,11 @@ export function App() {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
-  // a measurement taken on a frozen image is judged at once: no frame comes until the image changes
-  useEffect(
-    () =>
-      useSimStore.subscribe((next, prev) => {
-        if (next.measurements !== prev.measurements && lastFrameRef.current)
-          hudPublisher.push(lastFrameRef.current);
-      }),
-    [hudPublisher],
-  );
 
   const onFrame = useCallback(
     (out: SimOutput) => {
       frameBus.latest = out;
       frameBus.emit(out);
-      lastFrameRef.current = out;
       hudPublisher.push(out);
       const audio = audioRef.current;
       // the newest column of a live strip, heard at the Doppler power its acquisition transmitted (decision 361)
@@ -247,21 +192,12 @@ export function App() {
             <ReferencesScreen />
           </Suspense>
         </ErrorBoundary>
-      ) : isReportSection(screen) ? (
-        // the case report, the curriculum and the progress: sections of one tab (decision 244)
-        <ReportSections>
-          <ErrorBoundary key={screen} label={SECTION_LABEL[screen]}>
-            <Suspense fallback={screenFallback}>
-              {screen === 'report' ? (
-                <ReportScreen />
-              ) : screen === 'curriculum' ? (
-                <CurriculumScreen />
-              ) : (
-                <ProgressScreen />
-              )}
-            </Suspense>
-          </ErrorBoundary>
-        </ReportSections>
+      ) : screen === 'report' ? (
+        <ErrorBoundary key="report" label="El informe">
+          <Suspense fallback={screenFallback}>
+            <ReportScreen />
+          </Suspense>
+        </ErrorBoundary>
       ) : (
         <>
           <div className="mobile-panels" role="group" aria-label="Paneles de adquisición">

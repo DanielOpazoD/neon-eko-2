@@ -48,7 +48,7 @@ describe('Product mode policy & blind exam guards', () => {
   });
 
   it('never shows a learning screen in the exam: it gives way to the simulator', () => {
-    for (const screen of ['references', 'curriculum', 'progress'] as const) {
+    for (const screen of ['references'] as const) {
       assert.equal(screenInMode(screen, 'exam'), 'simulator', screen);
       assert.equal(screenInMode(screen, 'sandbox'), screen);
       assert.equal(screenInMode(screen, 'guided'), screen);

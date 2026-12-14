@@ -4,7 +4,6 @@ import { listCases } from '@/cases';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
 import {
-  completedCaseScores,
   filterCaseList,
   studyLossNotice,
   type CaseCategory,
@@ -34,7 +33,6 @@ export function CaseQuickMenu(props: {
       caseId: st.caseId,
       examFinished: st.examFinished,
       loadCase: st.loadCase,
-      progress: st.progress,
       measurementCount: st.measurements.length,
       captureCount: st.captures.length,
       wallMotionCount: st.wallMotionReadings.length,
@@ -54,7 +52,6 @@ export function CaseQuickMenu(props: {
   }, [open]);
 
   const cases = useMemo(() => listCases(), []);
-  const completedScores = useMemo(() => completedCaseScores(s.progress), [s.progress]);
   const filteredCases = useMemo(
     () => filterCaseList(cases, query, category),
     [cases, query, category],
@@ -203,7 +200,6 @@ export function CaseQuickMenu(props: {
                 ) : (
                   filteredCases.map((c) => {
                     const active = c.id === s.caseId;
-                    const score = completedScores[c.id];
                     return (
                       <button
                         key={c.id}
@@ -214,18 +210,7 @@ export function CaseQuickMenu(props: {
                         className={active ? 'active' : ''}
                         onClick={() => pickCase(c.id)}
                       >
-                        <span className="case-picker-name">
-                          {score !== undefined && (
-                            <span
-                              className="case-picker-done"
-                              title={`Evaluado · mejor puntuación ${score}/100`}
-                              aria-label={`Evaluado ${score} de 100`}
-                            >
-                              ✓
-                            </span>
-                          )}
-                          {c.title}
-                        </span>
+                        <span className="case-picker-name">{c.title}</span>
                         <span
                           className="case-picker-diff"
                           aria-label={`Dificultad ${c.difficulty} de 5`}

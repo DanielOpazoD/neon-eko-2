@@ -46,4 +46,26 @@ describe('the reason under a corrected impression finding', () => {
     // never in the printed report: only inside the no-print evaluation block
     assert.ok(corrected.indexOf('finding-why') > corrected.indexOf('cr-eval-details no-print'));
   });
+
+  it('keeps impression checkboxes enabled after «Corregir» in practice and locks them only in a finished exam', () => {
+    const checkboxes = (html: string) => [...html.matchAll(/<input[^>]*type="checkbox"[^>]*>/g)].map((m) => m[0]);
+
+    for (const mode of ['sandbox', 'guided'] as const) {
+      const html = render({ ...base, mode, impressionChecked: true, examFinished: false });
+      const inputs = checkboxes(html);
+      assert.ok(inputs.length > 0, `${mode}: renders impression checkboxes`);
+      assert.ok(
+        inputs.every((tag) => !/\bdisabled\b/.test(tag)),
+        `${mode}: practice checkboxes stay editable after «Corregir»`,
+      );
+    }
+
+    const runningExam = checkboxes(render({ ...base, mode: 'exam', impressionChecked: false, examFinished: false }));
+    assert.ok(runningExam.length > 0);
+    assert.ok(runningExam.every((tag) => !/\bdisabled\b/.test(tag)), 'running exam checkboxes stay editable');
+
+    const finishedExam = checkboxes(render({ ...base, mode: 'exam', impressionChecked: false, examFinished: true }));
+    assert.ok(finishedExam.length > 0);
+    assert.ok(finishedExam.every((tag) => /\bdisabled\b/.test(tag)), 'finished exam locks every checkbox');
+  });
 });
