@@ -464,6 +464,7 @@ uniform sampler2D uSideB;   // pass A side (sigma, specular, lungFlag, inBody) o
 uniform sampler2D uDead;    // pass L: (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
 uniform float uWallPhasePerCm;
 uniform sampler2D uPassD;   // second look and myocardial travel along the beam
+uniform sampler2D uPsf;     // PSF table: row 1 + si, col PSF_LATERAL_RADIUS, channel .b holds speckleScale[si]
 layout(location = 0) out vec4 outSig;   // complex signal of the first look re, transmission, im, 1
 layout(location = 1) out vec4 outIds;   // structure/255, tissue/255, extra, LV segment code/255
 layout(location = 2) out vec4 outSig2;  // complex signal of the second look re, im, 0, 1
@@ -744,6 +745,10 @@ void main() {
     sigma += 0.65 * tScaled;
     specular += 0.35 * tScaled;
   }
+  // Per-depth grid-density speckle scale (uPsf .b): normalizes coherent summation of neighbouring scatterer
+  // phasors relative to the calibrated HIGH grid without altering specular interfaces or receiver noise.
+  float spScale = texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS, si + 1), 0).b;
+  sigma *= spScale;
   // the parenchymal grains: their coefficient from pass A over the σ of the slice (decision 145)
   float grain = sigma * GRAIN_GAIN * c.w;
   // near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe position

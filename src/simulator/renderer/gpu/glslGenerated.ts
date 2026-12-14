@@ -445,9 +445,9 @@ float steeringGain(float sinTheta, float kTx, float kRx) {
   float ob = 0.5 + 0.5 * c;
   float ut = kTx * sinTheta;
   float ur = kRx * sinTheta;
-  float et = abs(ut) < 1e-6 ? 1.0 : sin(ut) / ut;
-  float er = abs(ur) < 1e-6 ? 1.0 : sin(ur) / ur;
-  return ob * ob * et * er;
+  float et = max(0.0, abs(ut) < 1e-6 ? 1.0 : sin(ut) / ut);
+  float er = max(0.0, abs(ur) < 1e-6 ? 1.0 : sin(ur) / ur);
+  return max(0.0, ob * ob * et * er);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: chestWallDiffuseHaze
 float chestWallDiffuseHaze(float rCm, float chestWallCm, float harm) {

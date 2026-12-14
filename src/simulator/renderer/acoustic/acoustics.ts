@@ -552,9 +552,17 @@ export function focusingGain(rCm: number, focusCm: number): number {
  * measured probe). Only the echo is weakened; the receiver noise added after it is not, as on a scanner.
  */
 export const ELEMENT_WIDTH_MM = 0.22;
-/** π·w/λ of an element at `frequencyMHz` (λ = c / f): the argument of its directivity per unit sin θ. */
-export function elementPhaseK(frequencyMHz: number): number {
-  return (Math.PI * ELEMENT_WIDTH_MM * frequencyMHz) / (SPEED_OF_SOUND_MPS / 1000);
+/**
+ * π·w/λ of an element at `frequencyMHz` (λ = c / f): the argument of its directivity per unit sin θ.
+ * The physical element width depends on the probe's transmit frequency `txFrequencyMHz` (not on `fRx = 2·fTx`):
+ * at `txFrequencyMHz <= 2.5 MHz` (adult cardiac phased array, fundamental or THI 2.5→5.0 MHz) width stays
+ * bit-for-bit `ELEMENT_WIDTH_MM`; higher-frequency probes (3.5–5.0 MHz) use proportionally narrower elements so
+ * harmonic receive at 2·fTx never crosses the first element-factor null (`sinc = 0`) or inverts sign.
+ */
+export function elementPhaseK(frequencyMHz: number, txFrequencyMHz = 2.5): number {
+  const wEff =
+    ELEMENT_WIDTH_MM * Math.min(1, Math.pow(2.5 / Math.max(2.5, txFrequencyMHz), 0.7));
+  return (Math.PI * wEff * frequencyMHz) / (SPEED_OF_SOUND_MPS / 1000);
 }
 /** Two-way amplitude of a line steered to sin θ = `sinTheta`: transmit and receive element factors, each with obliquity. */
 export function steeringGain(sinTheta: number, kTx: number, kRx: number): number {
@@ -562,9 +570,9 @@ export function steeringGain(sinTheta: number, kTx: number, kRx: number): number
   const ob = 0.5 + 0.5 * c;
   const ut = kTx * sinTheta;
   const ur = kRx * sinTheta;
-  const et = Math.abs(ut) < 1e-6 ? 1 : Math.sin(ut) / ut;
-  const er = Math.abs(ur) < 1e-6 ? 1 : Math.sin(ur) / ur;
-  return ob * ob * et * er;
+  const et = Math.max(0, Math.abs(ut) < 1e-6 ? 1 : Math.sin(ut) / ut);
+  const er = Math.max(0, Math.abs(ur) < 1e-6 ? 1 : Math.sin(ur) / ur);
+  return Math.max(0, ob * ob * et * er);
 }
 /**
  * Thickness of a valve leaflet as the slice sees it (cm; aortic cusps 0.8–1 mm, mitral leaflets 1–2 mm). A leaflet is a

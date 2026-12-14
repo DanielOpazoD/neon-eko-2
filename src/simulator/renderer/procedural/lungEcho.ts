@@ -75,11 +75,12 @@ export function pleuraEcho(
   re: Float32Array,
   im: Float32Array,
   steerG = 1,
+  lateralGain = 1,
 ): void {
   const lk = ctx.line ? ctx.line.kernels : null;
   const nFrame = ctx.spec.lines * ctx.spec.samples;
   let pleura = pleuraAmplitude(ctx, li, r, entryT, coherence, steerG);
-  if (lk) pleura *= lk.single;
+  if (lk) pleura *= lk.single * lateralGain;
   for (let k = 0; k < looks; k++) {
     re[k * nFrame + idx] = pleura;
     im[k * nFrame + idx] = 0;

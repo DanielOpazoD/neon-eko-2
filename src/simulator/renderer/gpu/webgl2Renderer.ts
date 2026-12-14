@@ -242,6 +242,7 @@ export class Webgl2Renderer implements RendererBackend {
       ['uPassC', 6],
       ['uDead', 7],
       ['uPassD', 8],
+      ['uPsf', 10],
     ] as const) {
       gl.uniform1i(gl.getUniformLocation(this.progB, name), unit);
     }
@@ -631,6 +632,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(6, t.texA2);
     this.bindAt(7, t.texL0);
     this.bindAt(8, t.texA3);
+    this.bindAt(10, this.psfTex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // Pass C: axial PSF
@@ -650,6 +652,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(4, t.texC1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     for (let u = 2; u <= 8; u++) this.bindAt(u, null);
+    this.bindAt(10, null);
     // Polar G-Buffer (texD0 exact transmission + texB1 structure/tissue IDs) is now fresh on GPU
     this.gbufferReady = true;
     this.gbufferVersion++;
