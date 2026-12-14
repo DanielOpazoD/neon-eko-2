@@ -34,7 +34,8 @@ export function focusArCw(
   const phase = Math.min(0.95, (tables.timings.ejectionEndS + 0.06) / tables.rrS);
   const pose = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
   const arFrame = aorticRegurgitantFrame(flow, pose);
-  const valve = arFrame ? arFrame.centre : flow.avCenter;
+  const valveBase = arFrame ? arFrame.centre : flow.avCenter;
+  const valve = { x: valveBase.x + pose.swingX, y: valveBase.y, z: valveBase.z };
   const axisHeart = arFrame ? arFrame.axis : flow.avAxis;
   const target = heartToTorso(heart.frame, valve);
   const axis = heartDirToTorso(heart.frame, axisHeart);

@@ -325,7 +325,7 @@ const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
   'tdi-lateral',
 ]);
 
-export type OneClickAimFocus = 'default' | 'la' | 'ra';
+export type OneClickAimFocus = 'default' | 'la' | 'ra' | 'ar';
 export interface OneClickAim {
   pose: ProbeControl;
   focus: OneClickAimFocus;
@@ -334,15 +334,17 @@ export interface OneClickAim {
 function aimFocusForAction(actionId: AutoMeasureActionId): OneClickAimFocus {
   if (actionId === 'la-a4c' || actionId === 'la-a2c') return 'la';
   if (actionId === 'ra-area') return 'ra';
+  if (actionId === 'ar-pht') return 'ar';
   return 'default';
 }
 
 /**
- * The pose the last one-click acquisition moved the probe to, and which chamber focus it aimed for (`'default'` view
- * preset, `'la'`-focused, or `'ra'`-focused). An image acquired there is the app's, not the learner's: after «FEVI A4C»
- * the LA was traced on the frozen LV preset (HOCM biplane LAVI 33.1 for 36.8 mL/m², under the 34 cut-off), after
- * «AI A4C» the LV on the frozen LA-focused plane (normal EDV 110 for 120 mL), and after «VD 2D + basal» the RA on the
- * RV-focused preset (-24 % area foreshortening on severe MS).
+ * The pose the last one-click acquisition moved the probe to, and which chamber/jet focus it aimed for (`'default'`
+ * view preset, `'la'`-focused, `'ra'`-focused, or `'ar'`-aligned). An image acquired there is the app's, not the
+ * learner's: after «FEVI A4C» the LA was traced on the frozen LV preset (HOCM biplane LAVI 33.1 for 36.8 mL/m², under
+ * the 34 cut-off), after «AI A4C» the LV on the frozen LA-focused plane (normal EDV 110 for 120 mL), after «VD 2D +
+ * basal» the RA on the RV-focused preset (-24 % area foreshortening on severe MS), and after «VTI / Vmáx VAo» the AR
+ * CW jet was read on the wider-angle ejection pose instead of sliding to the AR-aligned intercostal window.
  */
 let oneClickAim: OneClickAim | null = null;
 
@@ -787,6 +789,7 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
   }
   if (!current()) return false;
   useSimStore.getState().setModality('2d');
+  oneClickAim = { pose: { ...best.probe }, focus: forAr ? 'ar' : 'default' };
   positionOutflowProbe(best.view, best.probe);
   return acquireFramedBeat(token, 'expiration', 1.4);
 }

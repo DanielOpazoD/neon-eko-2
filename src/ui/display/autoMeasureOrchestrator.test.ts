@@ -1169,6 +1169,24 @@ describe('1-click guided auto-measurement orchestrator', () => {
           setup: { scaleMps: 2.85, baselineShiftMps: 2.2, frequencyMHz: 2.5, fits: true, currentFits: true },
         };
       }
+      if (req.kind === 'autoTraceBeat') {
+        const view = useSimStore.getState().targetViewId ?? 'a5c';
+        return {
+          kind: req.kind,
+          result: {
+            ok: true,
+            beatIndex: 3,
+            vtiCm: 21,
+            vmaxMps: view === 'a5c' ? 1.85 : 1.72,
+            meanGradientMmHg: 7,
+            peakGradientMmHg: 14,
+            x0: 10,
+            pixelsPerColumn: 1,
+            secondsPerColumn: 0.01,
+            velocitiesMps: [0, 1.85, 0],
+          },
+        };
+      }
       if (req.kind === 'autoMeasureStrip' && req.target === 'ar-pht') {
         const view = useSimStore.getState().targetViewId ?? 'a5c';
         arChecks.push(view);
@@ -1252,8 +1270,61 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.ok(calls.includes('runAutoDopplerTarget:av-cw'));
       assert.ok(calls.includes('measure:ar-pht:a3c'), `expected A3C winner, got ${JSON.stringify(calls)}`);
       assert.equal(res.message, 'IAo CW: Vmáx 3.96 m/s · PHT 180 ms.');
+
+      // Sequential workflow guard: ar-pht records focus='ar', so clicking av-vti next re-acquires instead of reusing
+      // the ar-cw slid plane; conversely, after av-vti (focus='default'), ar-pht re-acquires via focusArCw; a
+      // learner-positioned frozen A5C/A3C CW strip at another pose is still reused by both.
+      const avLine = {
+        thetaRad: 0,
+        depthCm: 8.5,
+        structure: 0,
+        tissue: 0,
+        flowPresent: true,
+        flowAngleDeg: 18,
+        lineStructures: [Structure.LvCavity, Structure.Lvot, Structure.AorticValve, Structure.AorticRoot],
+      };
+      const frozenCw = (probe: typeof original.probe, viewId: 'a5c' | 'a3c' = 'a3c') =>
+        ({
+          acquisition: { modality: 'cw', probe },
+          view: { bestViewId: viewId },
+          gate: avLine,
+        }) as unknown as SimOutput;
+
+      const arPose = probeFor('a3c');
+      const avPose = probeFor('a5c');
+      const learnerPose = { ...original.probe, u: original.probe.u + 0.35 };
+
+      // Right after 1-click ar-pht (oneClickAim = { pose: arPose, focus: 'ar' }):
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['ar-pht'], frozenCw(arPose), true), true);
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['av-vti'], frozenCw(arPose), true),
+        false,
+        'av-vti must not reuse ar-pht one-click ar-cw plane',
+      );
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['av-vti'], frozenCw(learnerPose), true),
+        true,
+        'av-vti still reuses learner-acquired frozen A3C CW strip',
+      );
+
+      // Right after 1-click av-vti (records oneClickAim = { pose: avPose, focus: 'default' } inside acquireAorticCwWindow):
+      useSimStore.setState({ modality: '2d', frozen: false });
+      const avRes = await runGuidedAutoMeasure('av-vti', undefined, deps);
+      assert.equal(avRes.ok, true, avRes.message);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['av-vti'], frozenCw(avPose, 'a5c'), true), true);
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['ar-pht'], frozenCw(avPose, 'a5c'), true),
+        false,
+        'ar-pht must not reuse av-vti one-click ejection pose',
+      );
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['ar-pht'], frozenCw(learnerPose, 'a5c'), true),
+        true,
+        'ar-pht still reuses learner-acquired frozen A5C CW strip',
+      );
     } finally {
       clearInterval(pump);
+      resetOneClickAim();
       useSimStore.setState(original);
     }
   });
