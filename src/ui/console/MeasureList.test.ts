@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { FrameAcquisition } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import { deriveCalculations } from '@/education/report';
@@ -62,6 +63,49 @@ describe('study measurement list', () => {
     const after = render([kept], { startS: 5, endS: 8 });
     assert.match(after, />Ver trazado</);
     assert.doesNotMatch(render([{ ...kept, evidence: undefined }], { startS: 5, endS: 8 }), /Ver/);
+  });
+
+  it('switches from «Ver» to «Ver trazado» when active modality or study no longer matches the measurement', () => {
+    const acq2d = { caseId: 'normal-excellent-window', sessionEpoch: 1, anatomy: 'analytic', modality: '2d' } as FrameAcquisition;
+    const kept = row('a', 'lv-edd', 'DTDVI', {
+      modality: '2d',
+      captureSector: sector,
+      acquisition: acq2d,
+      evidence: { png: 'data:image/jpeg;base64,AA==', sector },
+    });
+    const renderWith = (
+      modality: '2d' | 'pw' | 'color',
+      hudAcquisition?: FrameAcquisition,
+      displayedFrameId: number | null = null,
+    ) =>
+      renderToStaticMarkup(createElement(MeasureList, {
+        s: { measurements: [kept], removeMeasurement: () => {}, clearMeasurements: () => {}, closed: false, modality },
+        showView: true,
+        displayedFrameId,
+        cineWindow: { startS: 0, endS: 3 },
+        hudAcquisition,
+        onInspect: () => {},
+      }));
+
+    // Same study & modality -> live «Ver» (or «En vista» on the displayed frame)
+    assert.match(renderWith('2d', acq2d), />Ver</);
+    assert.match(renderWith('2d', acq2d, kept.frameId), />En vista</);
+
+    // Modality changed to PW or Color -> inoperative «Ver» is replaced by «Ver trazado», and row is not «on-screen»
+    const switchedPw = renderWith('pw', { ...acq2d, modality: 'pw' } as FrameAcquisition, kept.frameId);
+    assert.match(switchedPw, />Ver trazado</);
+    assert.doesNotMatch(switchedPw, />Ver</);
+    assert.doesNotMatch(switchedPw, />En vista</);
+    assert.doesNotMatch(switchedPw, /class="measure-row on-screen"/);
+
+    const switchedColor = renderWith('color', { ...acq2d, modality: 'color' } as FrameAcquisition);
+    assert.match(switchedColor, />Ver trazado</);
+    assert.doesNotMatch(switchedColor, />Ver</);
+
+    // Different study (sessionEpoch or caseId) -> falls back to «Ver trazado»
+    const otherSession = renderWith('2d', { ...acq2d, sessionEpoch: 2 } as FrameAcquisition, kept.frameId);
+    assert.match(otherSession, />Ver trazado</);
+    assert.doesNotMatch(otherSession, />Ver</);
   });
 });
 
@@ -176,5 +220,115 @@ describe('OneClickAutoHub console E/e′ suppression in mitral stenosis', () => 
     assert.match(withAr, /data-auto-action="ar-pht"[\s\S]*?182 ms/);
     assert.match(withAr, /Vmáx IAo 3\.96 m\/s/);
     assert.match(withAr, /PHT IAo 182 ms/);
+  });
+
+  it('ignores invalid protocol rows in derived KPIs and averages multi-beat aortic mean gradient matching report.ts', () => {
+    const invalidTech = {
+      score: 0.2,
+      findings: [{ code: 'view', level: 'invalid' as const, message: 'Vista incorrecta.' }],
+    };
+
+    // Invalid LVOT diameter & invalid AV VTI must NOT yield VS, AVA, DVI, or ΔPm
+    const invalidContinuityHtml = renderHub([
+      row('d-bad', 'lvot-diameter', 'TSVI', { value: 2.2, technique: invalidTech }),
+      row('v1', 'lvot-vti', 'VTI TSVI', { kind: 'vti', modality: 'pw', value: 20, units: 'cm' }),
+      row('av-bad', 'av-vti', 'VTI VAo', {
+        kind: 'vti',
+        modality: 'cw',
+        value: 95,
+        units: 'cm',
+        derived: { vmaxMps: 4.5, meanGradientMmHg: 48 },
+        technique: invalidTech,
+      }),
+    ]);
+    assert.doesNotMatch(invalidContinuityHtml, /AVA \d/);
+    assert.doesNotMatch(invalidContinuityHtml, /VS \d+ mL/);
+    assert.doesNotMatch(invalidContinuityHtml, /DVI \d/);
+    assert.doesNotMatch(invalidContinuityHtml, /ΔPm \d/);
+
+    // Invalid mitral E/A/e′ must NOT yield E/A or E/e′
+    const invalidDiastoleHtml = renderHub([
+      row('e-bad', 'mitral-e', 'E mitral', { kind: 'velocity', modality: 'pw', value: 1.5, units: 'm/s', technique: invalidTech }),
+      row('a-ok', 'mitral-a', 'A mitral', { kind: 'velocity', modality: 'pw', value: 0.6, units: 'm/s' }),
+      row('es-ok', 'e-prime-septal', 'e′ septal', { kind: 'velocity', modality: 'tdi', value: 6, units: 'cm/s' }),
+    ]);
+    assert.doesNotMatch(invalidDiastoleHtml, /E\/A \d/);
+    assert.doesNotMatch(invalidDiastoleHtml, /E\/e′ (?:prom )?\d/);
+
+    // Multi-beat valid AV VTI averages ΔPm across beats (36 & 48 -> 42 mmHg, NOT latest 48 mmHg) and ignores invalid beat
+    const multiBeatAvHtml = renderHub([
+      row('av1', 'av-vti', 'VTI VAo', {
+        kind: 'vti',
+        modality: 'cw',
+        value: 80,
+        units: 'cm',
+        beatIndex: 1,
+        derived: { vmaxMps: 4.0, meanGradientMmHg: 36 },
+      }),
+      row('av2', 'av-vti', 'VTI VAo', {
+        kind: 'vti',
+        modality: 'cw',
+        value: 100,
+        units: 'cm',
+        beatIndex: 2,
+        derived: { vmaxMps: 4.6, meanGradientMmHg: 48 },
+      }),
+      row('av3-bad', 'av-vti', 'VTI VAo', {
+        kind: 'vti',
+        modality: 'cw',
+        value: 140,
+        units: 'cm',
+        beatIndex: 3,
+        derived: { vmaxMps: 5.5, meanGradientMmHg: 72 },
+        technique: invalidTech,
+      }),
+    ]);
+    assert.match(multiBeatAvHtml, /<span>ΔPm 42 mmHg<\/span>/);
+    assert.doesNotMatch(multiBeatAvHtml, /ΔPm (?:48|72) mmHg/);
+  });
+
+  it('requires study and modality compatibility for OneClickAutoHub live phase jump buttons', () => {
+    const acq2d = { caseId: 'normal-excellent-window', sessionEpoch: 1, anatomy: 'analytic', modality: '2d' } as FrameAcquisition;
+    const simpsonPair = [
+      row('ed', 'lv-edv-simpson', 'VTD VI', {
+        kind: 'volume', modality: '2d', value: 120, units: 'mL', sourceViewId: 'a4c',
+        frameId: 10, timeS: 1.0, captureSector: sector, acquisition: acq2d,
+        evidence: { png: 'data:image/png;base64,AA==', sector },
+      }),
+      row('es', 'lv-esv-simpson', 'VTS VI', {
+        kind: 'volume', modality: '2d', value: 48, units: 'mL', sourceViewId: 'a4c',
+        frameId: 20, timeS: 1.3, captureSector: sector, acquisition: acq2d,
+        evidence: { png: 'data:image/png;base64,AA==', sector },
+      }),
+    ];
+    const renderAt = (modality: '2d' | 'pw', hudAcquisition: FrameAcquisition) =>
+      renderToStaticMarkup(createElement(OneClickAutoHub, {
+        measurements: simpsonPair,
+        modality,
+        currentViewId: 'a4c',
+        displayedFrameId: 10,
+        cineWindow: { startS: 0, endS: 2 },
+        hudAcquisition,
+        showViewFeedback: true,
+        showIdentity: true,
+        measureAtSample: false,
+        truth: null,
+        closed: false,
+        runningActionId: null,
+        onRun: () => {},
+        onInspect: () => {},
+        onSelectView: () => {},
+      }));
+
+    // In 2D same study: live frame jump tooltip & active highlight on displayed TD frame
+    const in2d = renderAt('2d', acq2d);
+    assert.match(in2d, /Mostrar fotograma y volumen telediastólico \(TD\) en pantalla/);
+    assert.match(in2d, /class="ghost active" aria-pressed="true" data-review-id="ed"/);
+
+    // Switched to PW: falls back to saved trace modal tooltip & clears active state
+    const inPw = renderAt('pw', { ...acq2d, modality: 'pw' } as FrameAcquisition);
+    assert.match(inPw, /Revisar trazado guardado/);
+    assert.doesNotMatch(inPw, /Mostrar fotograma y volumen telediastólico/);
+    assert.doesNotMatch(inPw, /data-review-id="ed"[^>]*aria-pressed="true"/);
   });
 });

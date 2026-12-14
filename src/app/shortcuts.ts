@@ -73,6 +73,20 @@ export function frozenArrowStep(
 }
 
 /**
+ * The cine frame step of «.» (next) and «,» (previous) on a frozen image. Blocked while a
+ * multi-point trace (VTI / Simpson) or caliper has pending points placed, so scrubbing never
+ * destroys an in-progress trace.
+ */
+export function frozenCineStepKey(
+  key: string,
+  frozen: boolean,
+  pendingPoints: number,
+): -1 | 1 | null {
+  if (!frozen || pendingPoints > 0) return null;
+  return key === '.' ? 1 : key === ',' ? -1 : null;
+}
+
+/**
  * The acquisition knobs always dead on a frozen image: probe (arrows, Q E W S) and depth (`[`, `]`).
  */
 const FROZEN_DEAD_KEYS = new Set([
@@ -458,11 +472,11 @@ export function useShortcuts(): void {
           captureCurrentStudyStill();
           break;
         case '.':
-          if (s.frozen) s.setCineOffset(s.cineOffset + 1);
+        case ',': {
+          const cineStep = frozenCineStepKey(e.key, s.frozen, pendingSession.getCount());
+          if (cineStep !== null) s.setCineOffset(s.cineOffset + cineStep);
           break;
-        case ',':
-          if (s.frozen) s.setCineOffset(s.cineOffset - 1);
-          break;
+        }
         case '?':
           s.setUi({ shortcutsOpen: !s.ui.shortcutsOpen });
           break;

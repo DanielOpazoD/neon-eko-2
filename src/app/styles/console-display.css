@@ -343,9 +343,9 @@
 .color-box-notice {
   position: absolute;
   left: 10px;
-  bottom: 58px;
+  bottom: 84px;
   z-index: 4;
-  max-width: calc(100% - 20px);
+  max-width: calc(100% - 170px);
   font-size: var(--fs-sm);
 }
 /* a single quiet control at the image's edge: the reason is its tooltip */

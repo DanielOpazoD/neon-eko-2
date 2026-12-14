@@ -1,4 +1,8 @@
-import { SPECTRAL_SCALE_RANGE, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import {
+  PW_HPRF_MAX_SCALE_MPS,
+  SPECTRAL_SCALE_RANGE,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectrum';
 import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
 
@@ -85,11 +89,15 @@ export function stepSpectralScale(
   currentBaselineMps: number,
   maxScaleMps: number,
   dir: -1 | 1,
+  hprf = false,
 ): { scaleMps: number; baselineShiftMps: number } {
   const range = SPECTRAL_SCALE_RANGE[modality];
   const step = modality === 'cw' ? 0.5 : modality === 'tdi' ? 0.04 : 0.1;
   const lo = modality === 'cw' ? range.min : Math.min(range.min, maxScaleMps);
-  const hi = modality === 'cw' ? range.max : Math.min(range.max, maxScaleMps);
+  const hi =
+    modality === 'cw'
+      ? range.max
+      : Math.min(modality === 'pw' && hprf ? PW_HPRF_MAX_SCALE_MPS : range.max, maxScaleMps);
   const next = Math.round(Math.max(lo, Math.min(hi, currentScaleMps + dir * step)) * 100) / 100;
   const maxShift = Math.round(next * 80) / 100;
   const baselineShiftMps = Math.max(-maxShift, Math.min(maxShift, currentBaselineMps));

@@ -7,6 +7,7 @@ import {
   keepFocusOffTab,
   freezeKeyApplies,
   frozenArrowStep,
+  frozenCineStepKey,
   frozenKeyDead,
   MODAL_SELECTOR,
   SHORTCUTS,
@@ -195,6 +196,16 @@ describe('keyboard shortcuts', () => {
     assert.equal(frozenArrowStep(arrow('ArrowLeft', false, true), 0), null, 'Alt+← is rock, dead while frozen');
     assert.equal(frozenArrowStep(arrow('ArrowRight'), 1), null, 'the frame stays under a half-placed caliper');
     assert.equal(frozenArrowStep(arrow('.'), 0), null);
+  });
+
+  it('guards «.» and «,» cine frame stepping against destroying an in-progress multi-point trace', () => {
+    assert.equal(frozenCineStepKey('.', true, 0), 1);
+    assert.equal(frozenCineStepKey(',', true, 0), -1);
+    assert.equal(frozenCineStepKey('.', false, 0), null, 'live image ignores cine dot keys');
+    assert.equal(frozenCineStepKey(',', false, 0), null);
+    assert.equal(frozenCineStepKey('.', true, 1), null, 'blocked while VTI/Simpson/caliper trace has pending points');
+    assert.equal(frozenCineStepKey(',', true, 3), null);
+    assert.equal(frozenCineStepKey('x', true, 0), null);
   });
 
   it('leaves probe and depth keys dead on a frozen image, gain alive only on modalities that repaint live, and modality keys alive', () => {

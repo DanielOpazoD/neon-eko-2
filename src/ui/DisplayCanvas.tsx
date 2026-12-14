@@ -9,6 +9,7 @@ import {
   useSimStore,
   useStructureHover,
 } from '@/app/store';
+import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { hasCursorDepth, isStripModality } from '@/simulator/renderer/modality';
@@ -689,7 +690,9 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         const edited = recomputeEditedMeasurement(ms, dragRef.current.vertexIndex, p, hud, {
           phaseMarks: hud.acquisition?.phaseMarks ?? st.phaseMarks,
           lvLengthCm: st.lvLengthCm,
-          color: hud.acquisition?.color ?? st.color,
+          color: hud.acquisition?.color
+            ? resolveFrozenColorSettings(hud.acquisition.color, st.color)
+            : st.color,
         });
         if (edited) {
           dragRef.current.vertexIndex = edited.vertexIndex;

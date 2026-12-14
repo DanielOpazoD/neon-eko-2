@@ -183,7 +183,15 @@ export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
           }
         }
         savePrefs(ui);
-        return u.reviewMode ? { ui, cinePlaying: false, teachingPointerOn: false } : { ui };
+        return u.reviewMode && ui.reviewMode
+          ? {
+              ui,
+              cinePlaying: false,
+              teachingPointerOn: false,
+              activeTool: 'none' as const,
+              activeMeasurementId: null,
+            }
+          : { ui };
       }),
     setCycleInfo: (marks, lvLengthCm) => set({ phaseMarks: marks, lvLengthCm }),
     setError: (e) => set({ error: e }),

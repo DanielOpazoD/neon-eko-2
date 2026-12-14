@@ -3,6 +3,8 @@ import { ROCK_LIMIT_DEG, TILT_LIMIT_DEG, type ProbeControl } from '@/simulator/p
 import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '@/simulator/renderer/types';
+import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import { DEFAULT_SPECTRAL } from '@/simulator/doppler/spectral/spectrum';
 import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { listCases } from '@/cases';
 import { modePolicy } from '../modePolicy';
@@ -209,24 +211,50 @@ export function restorePresetFrequency(s: Pick<SimStore, 'settings' | 'presetFre
 }
 
 /** What a session starts from, when a case is loaded and when an exam begins (decision 235). */
-export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) {
+export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral' | 'ui'>) {
   cancelPendingPresets();
   return {
-    ...restorePresetFrequency(s),
+    settings: {
+      ...DEFAULT_ACQUISITION,
+      tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
+      // Visual display preferences survive patient switches; acquisition/case parameters reset cleanly
+      grayMap: s.settings.grayMap,
+      tintMap: s.settings.tintMap,
+    },
+    presetFrequency: null,
+    presetDepthCm: null,
     sessionEpoch: ++sessionCounter,
     measurements: [],
     wallMotionReadings: [],
     captures: [],
     frozen: false,
     cineOffset: 0,
+    cineSpeed: 1 as const,
     probe: { ...START_PROBE },
     // a new patient, in 2D: the one-click IVC left the last case subcostal-supine in inspiration (the next PLAX opened
     // black behind the lung) and a study ended in CW opened the next case in CW
     patient: { ...DEFAULT_PATIENT },
     modality: '2d' as const,
+    // Keep machine-level Color preferences (palette, asked wallFilterMps, scaleMps) while clearing case/ROI state
+    color: {
+      ...DEFAULT_COLOR,
+      scaleMps: s.color.scaleMps,
+      wallFilterMps: s.color.wallFilterMps,
+      palette: s.color.palette ?? DEFAULT_COLOR.palette,
+    },
+    colorBoxCustom: false,
+    // Keep audio & strip tint preferences while clearing per-case spectral setup (invert, HPRF, power, gate, sweep)
+    spectral: {
+      ...DEFAULT_SPECTRAL,
+      audioOn: s.spectral.audioOn,
+      volume: s.spectral.volume,
+      stripTintMap: s.spectral.stripTintMap ?? DEFAULT_SPECTRAL.stripTintMap,
+    },
     // and each Doppler mode opens at its default scale: the reset skips setModality's save, so the memory held an
     // older setup of the last case, neither its last nor the default
     spectralByMode: {},
+    cursorThetaRad: 0.05,
+    gateDepthCm: 9,
     cinePlaying: false,
     viewProgress: {},
     examFinished: false,
@@ -236,13 +264,20 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'presetFrequency'>) 
     impressionSelection: [],
     impressionChecked: false,
     artifactLab: null,
-    colorBoxCustom: false,
+    error: null,
     // a tool armed in the last session put down, as «Finalizar» puts it down: the LVOT VTI armed on one case stayed
     // armed on the next case and in the exam
     activeTool: 'none' as const,
     activeMeasurementId: null,
     teachingPointerOn: false,
     teachingArrows: [],
+    reviewMarkers: [],
+    reviewNote: '',
+    reviewSelectedId: null,
+    reviewLinkParentId: null,
+    reviewSource: null,
+    reviewUndo: [],
+    ui: { ...s.ui, reviewMode: false },
   };
 }
 

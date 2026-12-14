@@ -1,6 +1,7 @@
 import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
 import { renumberMarkers } from '../review';
 import { modePolicy } from '../modePolicy';
+import { cancelPendingPresets } from './helpers';
 import type { ReviewSlice, SimSliceCreator } from './types';
 
 export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
@@ -71,6 +72,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
   loadReviewReport: (r) => {
     const s = get();
     if (!modePolicy(s.mode).devToolsAllowed) return;
+    cancelPendingPresets();
     if (r.caseId !== s.caseId) s.loadCase(r.caseId);
     const i = constrainAcquisition(r.input);
     // reports saved at the old aortic-regurgitation papillary preset carry a harmonic elevation the app no longer sets
@@ -85,6 +87,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       color: { ...i.color },
       colorBoxCustom: true,
       spectral: { ...i.spectral },
+      spectralByMode: {},
       cursorThetaRad: i.cursorThetaRad,
       gateDepthCm: i.gateDepthCm,
       quality: i.quality,
@@ -94,12 +97,20 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       // a frozen cine cannot be restored: the frame is replayed live at the report's probe and console
       frozen: false,
       cineOffset: 0,
+      cinePlaying: false,
       artifactLab: i.artifactOverrides,
       presetAnim: null,
+      targetViewId: null,
+      activeTool: 'none',
+      activeMeasurementId: null,
+      error: null,
+      teachingPointerOn: false,
+      teachingArrows: [],
       reviewMarkers: renumberMarkers(r.markers),
       reviewNote: r.note,
       reviewSelectedId: null,
       reviewLinkParentId: null,
+      reviewUndo: [],
       reviewSource: { author: r.author, createdAt: r.createdAt },
     });
     get().setUi({ reviewMode: true, consoleTab: 'revisar' });

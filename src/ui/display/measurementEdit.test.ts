@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { mvaFromPht } from '@/clinical/formulas';
+import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
+import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { Structure } from '@/simulator/anatomy/tissue';
-import type { SimOutput } from '@/simulator/core/protocol';
+import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { evaluateCapture, specFor } from '@/app/measurementCapture';
 import {
+  clampEditPoint,
   editableVertexCount,
   hitTestMeasurementVertex,
   recomputeEditedMeasurement,
 } from './measurementEdit';
+import { stripColumnBeforeMove } from './measurementGeometry';
 
 function makeHud(overrides: Partial<SimOutput> = {}): SimOutput {
   return {
@@ -552,5 +557,232 @@ describe('direct drag-to-edit on frozen measurements', () => {
       );
       assert.equal(excEdit.patch.technique, undefined);
     }
+  });
+
+  it('recomputes mr-pisa-radius aliasing velocity from effective frozen color settings and keeps acquisition color coherent', () => {
+    const acquiredColor = { ...DEFAULT_COLOR, scaleMps: 0.68, baselineShiftMps: 0.28, invert: false };
+    const liveColor = { ...acquiredColor, baselineShiftMps: 0.38, invert: false };
+    const effectiveFrozenColor = resolveFrozenColorSettings(acquiredColor, liveColor);
+    const acq = { modality: 'color', color: acquiredColor } as unknown as FrameAcquisition;
+    const hud = makeHud({ acquisition: acq });
+    const pisa = makeMeasurement({
+      id: 'pisa-1',
+      kind: 'linear',
+      measurementId: 'mr-pisa-radius',
+      label: specFor('mr-pisa-radius')!.label,
+      modality: 'color',
+      value: 0.8,
+      geometry: [
+        { x: 200, y: 120 },
+        { x: 216, y: 120 },
+      ],
+      acquisition: acq,
+      derived: { aliasingVelocityMps: 0.4 }, // stale v_a from before frozen baseline shift
+    });
+
+    const edited = recomputeEditedMeasurement(pisa, 1, { x: 220, y: 120 }, hud, {
+      ...OPTS,
+      color: effectiveFrozenColor,
+    })!;
+    assert.ok(edited);
+    assert.ok(Math.abs((edited.patch.value ?? 0) - 1.0) < 1e-6);
+    // Must recompute v_a = 0.68 - 0.38 = 0.30 m/s instead of retaining stale 0.40 m/s
+    assert.ok(
+      Math.abs((edited.patch.derived?.aliasingVelocityMps ?? 0) - 0.3) < 1e-6,
+      `Expected v_a = 0.30, got ${edited.patch.derived?.aliasingVelocityMps}`,
+    );
+    assert.equal(edited.patch.acquisition?.color.baselineShiftMps, 0.38);
+    assert.equal(edited.patch.acquisition?.color.scaleMps, 0.68);
+  });
+
+  it('updates mitral-pht mvaCm2 and strips stale meanGradientMmHg without touching ar-pht', () => {
+    const strip = {
+      ...makeHud().strip,
+      kind: 'spectral' as const,
+      topValue: 2.0,
+      bottomValue: -2.0,
+      secondsPerColumn: 0.005,
+    };
+    const hud = makeHud({ strip });
+
+    // Mitral PHT: drag slope from DT 200ms (PHT 58ms) -> DT 400ms (PHT 116ms)
+    const mitralPht = makeMeasurement({
+      id: 'mp1',
+      kind: 'time',
+      measurementId: 'mitral-pht',
+      modality: 'cw',
+      units: 'ms',
+      value: 58,
+      captureSector: undefined,
+      captureStrip: strip,
+      geometry: [
+        { x: 100, y: 245 }, // v = 1.0 m/s
+        { x: 120, y: 267.5 }, // v = 0.5 m/s
+        { x: 140, y: 290 },
+      ],
+      derived: { dtMs: 200, mvaCm2: mvaFromPht(58), meanGradientMmHg: 11.4 },
+    });
+    const editedMitral = recomputeEditedMeasurement(mitralPht, 1, { x: 140, y: 267.5 }, hud, OPTS)!;
+    assert.ok(editedMitral);
+    const expectedPht = 400 * 0.29;
+    assert.ok(Math.abs((editedMitral.patch.value ?? 0) - expectedPht) < 1e-4);
+    assert.ok(Math.abs((editedMitral.patch.derived?.mvaCm2 ?? 0) - mvaFromPht(expectedPht)) < 1e-6);
+    assert.equal(editedMitral.patch.derived?.meanGradientMmHg, undefined);
+    assert.equal('meanGradientMmHg' in (editedMitral.patch.derived ?? {}), false);
+
+    // AR PHT: must NOT attach mvaCm2
+    const arPht = makeMeasurement({
+      ...mitralPht,
+      id: 'arp1',
+      measurementId: 'ar-pht',
+      derived: { dtMs: 200, peakMps: 1.0 },
+    });
+    const editedAr = recomputeEditedMeasurement(arPht, 1, { x: 140, y: 267.5 }, hud, OPTS)!;
+    assert.ok(editedAr);
+    assert.ok(Math.abs((editedAr.patch.value ?? 0) - expectedPht) < 1e-4);
+    assert.equal(editedAr.patch.derived?.mvaCm2, undefined);
+    assert.equal('mvaCm2' in (editedAr.patch.derived ?? {}), false);
+  });
+
+  it('recomputes rvot-acceleration-time vmaxMps from edited vertices and clears stale vtiCm', () => {
+    const strip = {
+      ...makeHud().strip,
+      kind: 'spectral' as const,
+      y: 200,
+      height: 200,
+      topValue: 1.0,
+      bottomValue: -1.0,
+      secondsPerColumn: 0.005,
+    };
+    const hud = makeHud({ strip });
+    const rvotAt = makeMeasurement({
+      id: 'at1',
+      kind: 'time',
+      measurementId: 'rvot-acceleration-time',
+      modality: 'pw',
+      units: 'ms',
+      value: 100,
+      captureSector: undefined,
+      captureStrip: strip,
+      geometry: [
+        { x: 100, y: 300 }, // 0 m/s
+        { x: 120, y: 360 }, // -0.6 m/s
+      ],
+      derived: { vmaxMps: 0.6, vtiCm: 18.5 },
+    });
+
+    // Drag peak vertex to x=130 (150 ms) and y=390 (-0.9 m/s)
+    const edited = recomputeEditedMeasurement(rvotAt, 1, { x: 130, y: 390 }, hud, OPTS)!;
+    assert.ok(edited);
+    assert.ok(Math.abs((edited.patch.value ?? 0) - 150) < 1e-4);
+    assert.ok(Math.abs((edited.patch.derived?.vmaxMps ?? 0) - 0.9) < 1e-6);
+    assert.equal(edited.patch.derived?.vtiCm, undefined);
+    assert.equal('vtiCm' in (edited.patch.derived ?? {}), false);
+  });
+
+  it('recomputes beatIndex across strip branches and blocks dragging into pre-move strip columns', () => {
+    // 480-column strip at 5 ms/col (2.4 s sweep), rrS = 0.80 s (160 cols/beat), headColumn=350, phase=0.5 (0.4s into beat 5)
+    // Columns 270..350 -> beat 5; columns 110..269 -> beat 4; columns 0..109 -> beat 3.
+    const spc = 0.005;
+    const baseStrip = {
+      kind: 'spectral' as const,
+      x: 0,
+      y: 200,
+      width: 480,
+      height: 200,
+      topValue: 2.0,
+      bottomValue: -2.0,
+      secondsPerColumn: spc,
+      columns: 480,
+      headColumn: 350,
+      headTimeS: 5.0,
+      acquisitionId: 7,
+    };
+    const hud = makeHud({ phase: 0.5, timeS: 5.0, rrS: 0.8, beatIndex: 5, strip: baseStrip });
+
+    // Spectral velocity dragged from beat 5 (x=320) to beat 4 (x=180)
+    const vel = makeMeasurement({
+      id: 'v-beat',
+      kind: 'velocity',
+      modality: 'pw',
+      units: 'm/s',
+      value: 1.0,
+      beatIndex: 5,
+      captureSector: undefined,
+      captureStrip: baseStrip,
+      geometry: [{ x: 320, y: 250 }],
+    });
+    const velEdit = recomputeEditedMeasurement(vel, 0, { x: 180, y: 250 }, hud, OPTS)!;
+    assert.equal(velEdit.patch.beatIndex, 4);
+
+    // Strip time dragged to beat 4
+    const timeMs = makeMeasurement({
+      id: 't-beat',
+      kind: 'time',
+      modality: 'pw',
+      units: 'ms',
+      value: 100,
+      beatIndex: 5,
+      captureSector: undefined,
+      captureStrip: baseStrip,
+      geometry: [
+        { x: 300, y: 300 },
+        { x: 320, y: 300 },
+      ],
+    });
+    const timeEdit = recomputeEditedMeasurement(timeMs, 0, { x: 160, y: 300 }, hud, OPTS)!;
+    assert.equal(timeEdit.patch.beatIndex, 4);
+
+    // Manual VTI dragged into beat 4
+    const vtiMs = makeMeasurement({
+      id: 'vti-beat',
+      kind: 'vti',
+      modality: 'pw',
+      units: 'cm',
+      value: 10,
+      beatIndex: 5,
+      captureSector: undefined,
+      captureStrip: baseStrip,
+      geometry: [
+        { x: 160, y: 300 },
+        { x: 180, y: 250 },
+        { x: 200, y: 300 },
+      ],
+    });
+    const vtiEdit = recomputeEditedMeasurement(vtiMs, 1, { x: 185, y: 240 }, hud, OPTS)!;
+    assert.equal(vtiEdit.patch.beatIndex, 4);
+
+    // Non-wrapped strip with positionSinceS covering only columns 250..350 (100 cols)
+    const movedStrip = { ...baseStrip, positionSinceS: 5.0 - 99.5 * spc };
+    const movedHud = makeHud({ ...hud, strip: movedStrip });
+    const clampedLeft = clampEditPoint({ x: 180, y: 250 }, 'strip', movedHud);
+    assert.equal(stripColumnBeforeMove(movedStrip, clampedLeft.x), false, 'clamped left stays valid');
+    assert.ok(Math.abs(clampedLeft.x - 250) < 0.05, `expected near x=250, got ${clampedLeft.x}`);
+
+    const clampedRight = clampEditPoint({ x: 365, y: 250 }, 'strip', movedHud);
+    assert.equal(stripColumnBeforeMove(movedStrip, clampedRight.x), false, 'clamped right stays valid');
+    assert.ok(Math.abs(clampedRight.x - 350) < 0.05, `expected near head x=350, got ${clampedRight.x}`);
+
+    // Dragging a velocity vertex into pre-move territory clamps safely inside valid region
+    const velMoved = makeMeasurement({ ...vel, captureStrip: movedStrip, geometry: [{ x: 300, y: 250 }] });
+    const safeEdit = recomputeEditedMeasurement(velMoved, 0, { x: 120, y: 250 }, movedHud, OPTS)!;
+    assert.ok(safeEdit);
+    assert.equal(stripColumnBeforeMove(movedStrip, safeEdit.patch.geometry![0]!.x), false);
+
+    // Wrapped valid arc: headColumn=40, validCols=100 -> valid [0..40) U [420..480), invalid (40..420)
+    const wrappedStrip = { ...baseStrip, headColumn: 40, positionSinceS: 5.0 - 99.5 * spc };
+    const wrappedHud = makeHud({ ...hud, strip: wrappedStrip });
+    const wrapNearSince = clampEditPoint({ x: 400, y: 250 }, 'strip', wrappedHud);
+    assert.equal(stripColumnBeforeMove(wrappedStrip, wrapNearSince.x), false);
+    assert.ok(Math.abs(wrapNearSince.x - 420) < 0.05, `expected near x=420, got ${wrapNearSince.x}`);
+    const wrapNearHead = clampEditPoint({ x: 55, y: 250 }, 'strip', wrappedHud);
+    assert.equal(stripColumnBeforeMove(wrappedStrip, wrapNearHead.x), false);
+    assert.ok(Math.abs(wrapNearHead.x - 40) < 0.05, `expected near head x=40, got ${wrapNearHead.x}`);
+
+    // Entire strip pre-move (positionSinceS after headTimeS + 0.5*spc): reject safely with null
+    const allPreMoveStrip = { ...baseStrip, positionSinceS: 5.1 };
+    const allPreMoveHud = makeHud({ ...hud, strip: allPreMoveStrip });
+    const velPre = makeMeasurement({ ...vel, captureStrip: allPreMoveStrip, geometry: [{ x: 300, y: 250 }] });
+    assert.equal(recomputeEditedMeasurement(velPre, 0, { x: 310, y: 250 }, allPreMoveHud, OPTS), null);
   });
 });
