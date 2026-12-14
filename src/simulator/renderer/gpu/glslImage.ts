@@ -600,7 +600,7 @@ void main() {
         float breakthrough = (bt00 * w00 + bt10 * w10 + bt01 * w01 + bt11 * w11) / wSum;
         float scale = max(1e-3, uColorMap.x);
         float baseline = uColorMap.z;
-        float v = baseline + (scale / 3.141592653589793) * atan(ph.y, ph.x);
+        float v = baseline + (scale / 3.141592653589793) * ((abs(ph.x) + abs(ph.y) > 1e-12) ? atan(ph.y, ph.x) : 0.0);
         float edgeAlpha = smoothstep(0.18, 0.72, wSum);
         float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
         float tissuePrio = 1.0 - smoothstep(COLOR_TISSUE_PRIO_LO, COLOR_TISSUE_PRIO_HI, lum);

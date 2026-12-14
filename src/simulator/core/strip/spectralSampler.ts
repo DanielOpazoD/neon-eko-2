@@ -337,6 +337,7 @@ export function sampleSpectralColumn(
     dv: number,
     tapNorm: number,
     inLvotGate = false,
+    isPrimaryGate = true,
   ): number => {
     const px = beam.origin.x + dx * r + lx * du + beam.normal.x * dv;
     const py = beam.origin.y + dy * r + ly * du + beam.normal.y * dv;
@@ -507,7 +508,7 @@ export function sampleSpectralColumn(
       focusCm,
       gateLengthCm: gateLenOrNull,
       frequencyMHz: f0MHz,
-      accelMps2: aliasing && !isTdi ? gateAccelMps2 : undefined,
+      accelMps2: aliasing && !isTdi && isPrimaryGate ? gateAccelMps2 : undefined,
     });
     return cls;
   };
@@ -545,6 +546,7 @@ export function sampleSpectralColumn(
       )
     : null;
 
+  let primarySampleCount = -1;
   const tQuad = timing ? performance.now() : 0;
   if (isCw) {
     // CW integrates along the entire focused beam, not bounded by the display depth
@@ -605,7 +607,8 @@ export function sampleSpectralColumn(
     const elSpan = isTdi ? 1.8 : 1.05 + 0.75 * gateWiden;
     for (let gi = 0; gi < gateDepths.length; gi++) {
       const gDepth = gateDepths[gi]!;
-      const gateInLvot = pwLvotCenter && gi === 0;
+      const isPrimary = gi === 0;
+      const gateInLvot = pwLvotCenter && isPrimary;
       if (inp.modality === 'pw') for (const k of [-0.5, 0, 0.5]) clickPoint(gDepth + k * g);
       for (let ia = 0; ia < nAx; ia++) {
         const dr = ((ia + rng.next()) / nAx - 0.5) * 1.4 * g;
@@ -616,10 +619,11 @@ export function sampleSpectralColumn(
           const du = ((il + rng.next()) / nLat - 0.5) * latSpan * wl;
           for (let ie = 0; ie < nEl; ie++) {
             const dv = ((ie + rng.next()) / nEl - 0.5) * elSpan * we;
-            classify(r, dr, du, dv, invN, gateInLvot);
+            classify(r, dr, du, dv, invN, gateInLvot, isPrimary);
           }
         }
       }
+      if (isPrimary && gateDepths.length > 1) primarySampleCount = samples.length;
     }
   }
   if (timing) {
@@ -628,7 +632,8 @@ export function sampleSpectralColumn(
     timing.columns += 1;
   }
 
-  const range = receivedVelocityRange(samples, inp.modality === 'pw');
+  const rangeSamples = primarySampleCount >= 0 ? samples.slice(0, primarySampleCount) : samples;
+  const range = receivedVelocityRange(rangeSamples, inp.modality === 'pw');
   const column = options?.outColumn ?? new Float32Array(SPECTRAL_BINS);
   const display = options?.outDisplay ?? new Float32Array(SPECTRAL_BINS);
   const tClicks = timing ? performance.now() : 0;

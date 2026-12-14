@@ -175,7 +175,7 @@ export function depthLimitedPulsedAcquisition(
     nyquistHz: prfHz / 2,
     depthLimited: requestedScaleMps > maxScaleMps + 1e-4,
     effectiveDepthCm,
-    hprfActive: ghostDepthsCm.length > 0,
+    hprfActive: prfHz > acq.maxPrfHz + 1e-3,
     ghostDepthsCm,
   };
 }

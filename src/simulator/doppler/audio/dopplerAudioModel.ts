@@ -135,10 +135,11 @@ function aliasingEdgeFloorMps(wfMps: number, scaleMps: number): number {
 
 /**
  * Compute audio aliasing intensity (0..1) from top and bottom Nyquist-edge power.
- * - Ignores boundaries within `aliasingEdgeFloorMps` of 0 m/s.
- * - Requires bilateral wrap (`2·√(top·bot)/total`) when the baseline is shifted, dropping
- *   unidirectional unaliased shifted-baseline false positives to 0 while preserving true wrap.
- * - Keeps single-edge detection on unshifted ranges (where both edges sit at ±scaleMps).
+ * - On unshifted ranges (both edges at ±scaleMps), ignores boundaries within `aliasingEdgeFloorMps`
+ *   of 0 m/s and allows single-edge detection.
+ * - On shifted baselines, requires the far boundary to clear `aliasingEdgeFloorMps` and uses the
+ *   bilateral geometric mean (`2·√(top·bot)/total`), keeping unidirectional near-zero clutter at 0
+ *   while still detecting genuine wrap across the near-zero boundary (above the wall filter).
  */
 function computeAliasingIntensity(
   aliasing: boolean,
@@ -152,12 +153,15 @@ function computeAliasingIntensity(
 ): number {
   if (!aliasing || !(totalPower > 1e-5)) return 0;
   const edgeFloor = aliasingEdgeFloorMps(wfMps, scaleMps);
+  const shifted = Math.abs(vMax + vMin) > 1e-6 * scaleMps;
+  if (shifted) {
+    if (Math.max(Math.abs(vMax), Math.abs(vMin)) <= edgeFloor) return 0;
+    const raw = (2 * Math.sqrt(topEdgePower * botEdgePower)) / totalPower;
+    return Math.max(0, Math.min(1, raw));
+  }
   const topP = Math.abs(vMax) > edgeFloor ? topEdgePower : 0;
   const botP = Math.abs(vMin) > edgeFloor ? botEdgePower : 0;
-  const shifted = Math.abs(vMax + vMin) > 1e-6 * scaleMps;
-  const raw = shifted
-    ? (2 * Math.sqrt(topP * botP)) / totalPower
-    : (topP + botP) / totalPower;
+  const raw = (topP + botP) / totalPower;
   return Math.max(0, Math.min(1, raw));
 }
 
@@ -258,6 +262,7 @@ export function computeDopplerAudioFrame(
     const noiseFloor = audioFloor(binMax);
     const noiseCeiling = envelopeNoiseCeiling({ gainDb: opts.gainDb ?? 0 });
     const edgeFloor = aliasingEdgeFloorMps(wfMps, scaleMps);
+    const shifted = Math.abs(vMax + vMin) > 1e-6 * scaleMps;
 
     for (let b = 0; b < nBins; b++) {
       const amp = column![b] ?? 0;
@@ -273,10 +278,11 @@ export function computeDopplerAudioFrame(
       if (isEcho) {
         echoPower += p;
         activeBins++;
-        // In PW/TDI, energy hugging the top/bottom Nyquist fold (away from zero clutter) indicates wrap.
-        if (aliasing && Math.abs(v) > edgeFloor) {
-          if (vMax - v < 0.18 * scaleMps) topEdgePower += p;
-          if (v - vMin < 0.18 * scaleMps) botEdgePower += p;
+        // In PW/TDI, energy hugging the top/bottom Nyquist fold indicates wrap; shifted ranges
+        // allow the near-zero edge above the wall filter and rely on bilateral geometric mean.
+        if (aliasing && (shifted || Math.abs(v) > edgeFloor)) {
+          if (vMax - v < 0.18 * scaleMps && (vMax <= 0 || v > 0)) topEdgePower += p;
+          if (v - vMin < 0.18 * scaleMps && (vMin >= 0 || v < 0)) botEdgePower += p;
         }
         bands.deposit(flowPos, flowNeg, v, p);
       } else {
@@ -418,6 +424,7 @@ function reducedPowerFrame(
   const scaleMps = span / 2;
   const vMin = vMax - span;
   const edgeFloor = aliasingEdgeFloorMps(wfMps, scaleMps);
+  const shifted = Math.abs(vMax + vMin) > 1e-6 * scaleMps;
 
   const flowPos = new Float64Array(AUDIO_BANDS);
   const flowNeg = new Float64Array(AUDIO_BANDS);
@@ -433,9 +440,9 @@ function reducedPowerFrame(
   for (let b = 0; b < nBins; b++) {
     const v = vMax - ((b + 0.5) / nBins) * span;
     if (Math.abs(v) < wfMps * 0.85) continue;
-    const farFromZero = aliasing && Math.abs(v) > edgeFloor;
-    const atTop = farFromZero && vMax - v < 0.18 * scaleMps;
-    const atBot = farFromZero && v - vMin < 0.18 * scaleMps;
+    const canEdge = aliasing && (shifted || Math.abs(v) > edgeFloor);
+    const atTop = canEdge && vMax - v < 0.18 * scaleMps && (vMax <= 0 || v > 0);
+    const atBot = canEdge && v - vMin < 0.18 * scaleMps && (vMin >= 0 || v < 0);
     // the full-power column as the calibrated sound reads it: occupancy, aliasing, compression and the flow's bands
     if (full[b]! > fullFloor) {
       const excess = (full[b]! - fullFloor) / Math.max(1e-4, 1 - fullFloor);

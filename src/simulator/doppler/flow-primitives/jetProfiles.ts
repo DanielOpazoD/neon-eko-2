@@ -48,15 +48,15 @@ export const INFLOW_CORE_CM = 1.8;
 /**
  * Distance (cm) beyond the tips over which the inflow core falls to half its velocity. The conventional Vp follows the
  * contour at half the maximal inflow velocity for 4 cm into the ventricle (Garcia et al., J Am Coll Cardiol 1998; 32:865–875,
- * as described by Chakraborty et al. 2019), so the core keeps at least half its velocity there; 5 cm is a declared value
- * above that bound.
+ * as described by Chakraborty et al. 2019), so the core keeps ≥ 0.55·vTips at +4 cm even in short ventricles
+ * (8.0–8.5 cm LV in severe AS / PH) after accounting for annular recoil.
  */
-const INFLOW_DECAY_CM = 5;
+const INFLOW_DECAY_CM = 7.4;
 
-/** Fraction of the core velocity left `zr` cm beyond the annulus, fading over the last centimetre before the apex. */
+/** Fraction of the core velocity left `zr` cm beyond the annulus, fading gently over the last 0.65 cm before the apex. */
 export function inflowAxial(zr: number, lengthNow: number): number {
   return (
-    smoothstep(0.2, 1.2, lengthNow - zr) / (1 + Math.max(0, zr - INFLOW_CORE_CM) / INFLOW_DECAY_CM)
+    smoothstep(0.2, 0.85, lengthNow - zr) / (1 + Math.max(0, zr - INFLOW_CORE_CM) / INFLOW_DECAY_CM)
   );
 }
 

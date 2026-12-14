@@ -481,6 +481,7 @@ export class StripEngine {
     grey: Uint8ClampedArray;
     phase: Float32Array;
     span: Uint16Array;
+    beatIndex: Uint32Array;
     bins: number;
     traced: number;
   } | null {
@@ -492,6 +493,7 @@ export class StripEngine {
       grey: this.stripMmode,
       phase: this.stripPhase,
       span: this.stripSpan,
+      beatIndex: this.stripBeatIndex,
       bins: this.mmode.bins,
       traced: this.mmode.filled,
     };
@@ -612,7 +614,7 @@ export class StripEngine {
     const times = this.timeline.advance(ctx.timeS, dt, cps);
     if (kind === 'm-mode') {
       const tMm = cmm ? performance.now() : 0;
-      this.advanceMmode(times, cps, ctx.rrS, ctx.phaseNow, traceBudgetMs, beam, spec, ctx);
+      this.advanceMmode(times, cps, traceBudgetMs, beam, spec, ctx);
       if (cmm) {
         this.cmmColorMs += performance.now() - tMm;
         this.stepTiming.columns += times.length;
@@ -687,8 +689,6 @@ export class StripEngine {
   private advanceMmode(
     times: readonly number[],
     cps: number,
-    rr: number,
-    phaseNow: number,
     traceBudgetMs: number,
     beam: BeamFrame,
     spec: PolarFrameSpec,
@@ -699,10 +699,15 @@ export class StripEngine {
     const inp = ctx.input;
     const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
     const cmm = inp.modality === 'cmm';
-    const bins = mmodePhaseBins(cps, ctx.tables.rrS);
+    // Size phase bins from the case's nominal RR rather than beat-to-beat RR so AF variability never
+    // flips bin count between 128 and 256 and wipes the cache on R-waves.
+    const nominalRrS = 60 / Math.max(20, ctx.caseDef.rhythm.heartRateBpm);
+    const bins = mmodePhaseBins(cps, nominalRrS);
     const ph = ctx.physics();
     const v3 = (v: { x: number; y: number; z: number }): string =>
       `${v.x.toFixed(6)},${v.y.toFixed(6)},${v.z.toFixed(6)}`;
+    // Omit ctx.tablesVersion from the cache key: per-bin versioning incrementally refreshes bins on
+    // each AF / free-breathing beat without clearing existing bins and causing half-cycle spans.
     const key = [
       v3(beam.origin),
       v3(beam.forward),
@@ -724,19 +729,22 @@ export class StripEngine {
       cmm,
       inp.anatomy ?? 'analytic',
       ctx.modelVersion,
-      ctx.tablesVersion,
     ].join('|');
     if (this.mmode.key !== key || this.mmode.bins !== bins) this.mmode.reset(key, bins);
     const phases = new Float64Array(n);
+    const beatIndices = new Uint32Array(n);
+    const tablesVersions = new Uint32Array(n);
     for (let i = 0; i < n; i++) {
-      const tBack = ctx.timeS - times[i]!;
-      phases[i] = (((phaseNow - tBack / rr) % 1) + 1) % 1;
+      const m = ctx.moment(times[i]!);
+      phases[i] = m.phase;
+      beatIndices[i] = m.beatIndex;
+      tablesVersions[i] = m.tablesVersion;
     }
     const maxTraces =
       this.mmode.traceMs > 0 ? Math.max(1, Math.floor(traceBudgetMs / this.mmode.traceMs)) : 1;
-    for (const b of binsToTrace(this.mmode, phases, maxTraces)) {
+    for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion)) {
       const t0 = performance.now();
-      this.mmode.set(b, this.traceMmodeLine(beam, spec, b, theta, cmm, ctx));
+      this.mmode.set(b, this.traceMmodeLine(beam, spec, b, theta, cmm, ctx), ctx.tablesVersion);
       this.mmode.measure(performance.now() - t0);
     }
     const pulses = mmodePulsesPerColumn(cps);
@@ -748,6 +756,8 @@ export class StripEngine {
       if (src) {
         this.writeMmodeColumn(col, src, phases[i]!, pulses, spec, ctx);
         this.stripSampleTime[col] = times[i]!;
+        this.stripBeatIndex[col] = beatIndices[i]!;
+        this.stripTablesVersion[col] = tablesVersions[i]!;
       } else this.blankMmodeColumn(col);
       this.headTimeS = times[i]!;
       this.stripHead++;
@@ -768,6 +778,7 @@ export class StripEngine {
     if (this.stripCmmPow) for (let s = 0, n = this.stripCmmPow.length / cols; s < n; s++) this.stripCmmPow[s * cols + col] = 0;
     this.stripSampleTime[col] = 0;
     this.stripBeatIndex[col] = 0;
+    this.stripTablesVersion[col] = 0;
     this.stripSpan[col] = 0;
     if (this.stripRgba && this.rowMap) {
       const o = this.rowMap.rows;
@@ -833,6 +844,7 @@ export class StripEngine {
       powerHeadroom: cmmData ? cmmData.powerHeadroom : null,
       wallVelocity: cmmData ? cmmData.wallVelocity : null,
       tissue: cmmData ? cmmData.tissue : null,
+      shadowGated: cmmData ? true : undefined,
     };
     return line;
   }

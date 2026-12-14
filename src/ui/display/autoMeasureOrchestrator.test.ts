@@ -4,7 +4,7 @@ import { frameBus } from '@/app/frameBus';
 import { runAutoIvc, runAutoPlax, runAutoStripMeasure } from './autoMeasurementRunners';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { useHudStore, useSimStore } from '@/app/store';
-import type { SimOutput } from '@/simulator/core/protocol';
+import type { SimOutput, SimRequest } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -1703,5 +1703,106 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(isDesiredPhase('early-diastole', 0.72, undefined), true);
     assert.equal(isDesiredPhase('early-diastole', 0.42, null), false);
     assert.equal(isDesiredPhase('early-diastole', 0.74, null), false);
+  });
+
+  it('requests autoStripScale with hprf:false when disabling HPRF ghosts during PW auto-measurement', async (t) => {
+    const original = useSimStore.getState();
+    const scaleReqs: Array<{ target: string; hprf?: boolean }> = [];
+    let acqId = 10;
+    const reqSpy = t.mock.method(frameBus, 'request', async (req: SimRequest) => {
+      if (req.kind === 'autoStripScale') {
+        scaleReqs.push({ target: req.target, hprf: req.hprf });
+        if (req.hprf === false) {
+          return {
+            kind: 'autoStripScale' as const,
+            setup: { scaleMps: 1.35, baselineShiftMps: 0.95, frequencyMHz: 1.5, fits: true, currentFits: false },
+          };
+        }
+        return {
+          kind: 'autoStripScale' as const,
+          setup: { scaleMps: 1.35, baselineShiftMps: 0.95, frequencyMHz: 1.5, fits: true, currentFits: true },
+        };
+      }
+      return null;
+    });
+
+    const st0 = useSimStore.getState();
+    useSimStore.setState({
+      ...original,
+      mode: 'sandbox',
+      modality: 'pw',
+      frozen: true,
+      settings: { ...st0.settings, frequencyMHz: 2.5 },
+      spectral: { ...st0.spectral, hprf: true, scaleMps: 2.0, baselineShiftMps: 0, sweepSpeedMmPerS: 50 },
+    });
+
+    let frameId = 1;
+    const pump = setInterval(() => {
+      frameId++;
+      const s = useSimStore.getState();
+      if (!s.spectral.hprf && acqId === 10) acqId = 11;
+      const base = makeHud({
+        frameId,
+        timeS: frameId * 0.08,
+        phase: (frameId % 10) / 10,
+        beatIndex: Math.floor(frameId / 10),
+        frozen: s.frozen,
+      });
+      useHudStore.getState().setHud({
+        ...base,
+        view: { ...base.view!, bestViewId: 'a4c' },
+        strip: {
+          ...base.strip,
+          kind: 'spectral',
+          acquisitionId: acqId,
+          topValue: s.spectral.scaleMps + s.spectral.baselineShiftMps,
+          bottomValue: -s.spectral.scaleMps + s.spectral.baselineShiftMps,
+          sweepSpeedMmPerS: s.spectral.sweepSpeedMmPerS,
+          hprfActive: Boolean(s.spectral.hprf),
+        },
+        acquisition: {
+          ...base.acquisition!,
+          modality: 'pw',
+          probe: s.probe,
+          settings: s.settings,
+          spectral: s.spectral,
+          cursorThetaRad: s.cursorThetaRad,
+          gateDepthCm: s.gateDepthCm,
+          stripAcquisitionId: acqId,
+        },
+      });
+    }, 5);
+
+    try {
+      const deps: OrchestratorDeps = {
+        ...stubDeps([]),
+        runAutoStripMeasure: async () =>
+          ({
+            ok: true,
+            target: 'mitral-inflow',
+            beatIndex: 2,
+            e: { xPx: 40, velocityMps: 1.75 },
+            a: { xPx: 80, velocityMps: 0.7 },
+            dt: { peakXPx: 40, peakVelocityMps: 1.75, slopeXPx: 60, slopeVelocityMps: 1.1, dtMs: 180 },
+          }) as never,
+      };
+      // Wait for initial HUD with hprfActive=true, then measure the current HPRF PW strip
+      await new Promise((r) => setTimeout(r, 20));
+      const res = await runGuidedAutoMeasure('mitral-ea', undefined, deps, 'current');
+      assert.equal(res.ok, true, res.message);
+      assert.ok(scaleReqs.length >= 1, 'expected at least one autoStripScale request');
+      assert.equal(
+        scaleReqs[0]!.hprf,
+        false,
+        `first autoStripScale when disabling HPRF must request hprf:false, got ${JSON.stringify(scaleReqs[0])}`,
+      );
+      assert.equal(useSimStore.getState().spectral.hprf, false, 'HPRF must be disabled on store');
+      assert.equal(useSimStore.getState().settings.frequencyMHz, 1.5, 'f0 must drop to 1.5 MHz from hprf:false recommendation');
+    } finally {
+      clearInterval(pump);
+      reqSpy.mock.restore();
+      cancelGuidedAutoMeasure();
+      useSimStore.setState(original);
+    }
   });
 });

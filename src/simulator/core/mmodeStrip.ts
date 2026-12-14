@@ -56,6 +56,8 @@ export interface MmodeLine {
   wallVelocity?: Float32Array | null;
   /** Polar tissue ID per frame sample for CMM gain-driven blooming and blood/clutter class gating; colour M-mode only. */
   tissue?: Uint8Array | null;
+  /** True when `relTrans` was already shadow-gated against `DOPPLER_SHADOW_TRANSMISSION` before depth SNR/steering. */
+  shadowGated?: boolean;
 }
 
 /** Lines traced for one probe pose, cursor and imaging settings, one per phase bin. */
@@ -66,22 +68,29 @@ export class MmodeLineCache {
   /** Moving average of the time to trace one line (ms); −1 until measured. */
   traceMs = -1;
   private lines: (MmodeLine | undefined)[] = [];
+  private versions = new Int32Array(0);
 
   reset(key: string, bins: number): void {
     this.key = key;
     this.bins = bins;
     this.filled = 0;
     this.lines = new Array<MmodeLine | undefined>(bins);
+    this.versions = new Int32Array(bins).fill(-1);
   }
 
   get(bin: number): MmodeLine | undefined {
     return this.lines[((bin % this.bins) + this.bins) % this.bins];
   }
 
-  set(bin: number, line: MmodeLine): void {
+  version(bin: number): number {
+    return this.versions[((bin % this.bins) + this.bins) % this.bins] ?? -1;
+  }
+
+  set(bin: number, line: MmodeLine, version = 0): void {
     const b = ((bin % this.bins) + this.bins) % this.bins;
     if (!this.lines[b]) this.filled++;
     this.lines[b] = line;
+    this.versions[b] = version;
   }
 
   measure(ms: number): void {
@@ -135,16 +144,20 @@ export function columnSource(
 }
 
 /**
- * Bins to trace this step so that every due column has its two neighbouring bins: all of them when the budget allows,
- * otherwise `maxTraces` spread evenly over the missing ones, so the columns in between interpolate across short gaps.
+ * Bins to trace this step so that every due column has its two neighbouring bins: empty bins are
+ * prioritized first, and when `version` is provided any cached bins from an earlier beat table
+ * version (`cache.version(b) !== version`) are incrementally refreshed within the remaining budget
+ * without clearing the cache.
  */
 export function binsToTrace(
   cache: MmodeLineCache,
   phases: ArrayLike<number>,
   maxTraces: number,
+  version?: number,
 ): number[] {
   const B = cache.bins;
   const missing: number[] = [];
+  const stale: number[] = [];
   const seen = new Set<number>();
   for (let i = 0; i < phases.length; i++) {
     const b0 = Math.floor((((phases[i]! % 1) + 1) % 1) * B);
@@ -152,13 +165,19 @@ export function binsToTrace(
       if (seen.has(b)) continue;
       seen.add(b);
       if (!cache.get(b)) missing.push(b);
+      else if (version !== undefined && cache.version(b) !== version) stale.push(b);
     }
   }
-  if (missing.length <= maxTraces) return missing;
-  const out: number[] = [];
-  for (let i = 0; i < maxTraces; i++)
-    out.push(missing[Math.floor(((i + 0.5) * missing.length) / maxTraces)]!);
-  return out;
+  const pick = (list: number[], limit: number): number[] => {
+    if (list.length <= limit) return list;
+    const out: number[] = [];
+    for (let i = 0; i < limit; i++)
+      out.push(list[Math.floor(((i + 0.5) * list.length) / limit)]!);
+    return out;
+  };
+  if (missing.length >= maxTraces) return pick(missing, maxTraces);
+  if (stale.length === 0) return missing;
+  return [...missing, ...pick(stale, maxTraces - missing.length)];
 }
 
 /**

@@ -519,7 +519,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'el llenado mitral',
     },
     instruction:
-      'Modo M color en A4C alineado con el llenado mitral, barrido 100 mm/s. Baja la escala hasta ver el borde de aliasing y marca su pendiente: clic en el plano mitral y clic unos 4 cm hacia el ápex.',
+      'Modo M color en A4C alineado con el llenado mitral, barrido 100 mm/s. Baja la escala hasta ver el borde de aliasing y marca su pendiente: clic en las puntas de los velos mitrales y clic unos 4 cm hacia el ápex.',
     truth: (t) => t.mitral.vpCmps,
     // the slope depends on the isovelocity the learner follows: on a beat with the M-mode line cache full, two clicks
     // from the mitral plane to 4 cm read about +10 % at half E (normal and HFrEF), the normal front -1 % at 0.6·E and

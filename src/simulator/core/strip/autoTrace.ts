@@ -334,11 +334,13 @@ export function detectSpectralAliasing(
   const span = vMax - vMin;
   if (!(span > 0) || cols <= 0) return false;
   const edgeBins = 4;
-  const wfGuard = spectral.wallFilterMps + 0.15;
-  // Verify top and bottom edges are genuinely far from the baseline clutter band
+  const wfGuard = spectral.wallFilterMps + Math.min(0.15, 0.25 * (span / 2));
+  // Verify the far Nyquist edge clears the baseline clutter band; because the loop requires
+  // simultaneous hitTop && hitBot, unidirectional near-zero clutter stays rejected while shifted
+  // PW baselines and low-scale TDI (<= 0.16 m/s) detect true wrap-around.
   const vTop = vMax - ((edgeBins - 0.5) / SPECTRAL_BINS) * span;
   const vBot = vMax - ((SPECTRAL_BINS - edgeBins + 0.5) / SPECTRAL_BINS) * span;
-  if (Math.abs(vTop) <= wfGuard || Math.abs(vBot) <= wfGuard) return false;
+  if (Math.max(Math.abs(vTop), Math.abs(vBot)) <= wfGuard) return false;
 
   const start = Math.max(0, Math.min(cols - 1, c0));
   const end = Math.max(start, Math.min(cols - 1, c1));
