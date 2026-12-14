@@ -186,7 +186,7 @@ function ModeSelect() {
   );
 }
 
-/** Single unified secondary menu: Informe, Referencias, Currículo, Calidad, Pantalla, Exportar y Desarrollo. */
+/** Single unified secondary menu: Informe, Referencias, Calidad, Pantalla, Exportar y Desarrollo. */
 function TopMenu({ studyItems }: { studyItems: number }) {
   const { open, setOpen, wrap } = usePopover();
   const [recording, setRecording] = useState(false);
@@ -243,7 +243,7 @@ function TopMenuContent({
   const policy = modePolicy(s.mode);
   const devOn = policy.devToolsAllowed && s.ui.devMode;
   const activeOutside = s.ui.screen !== 'simulator';
-  const go = (target: 'simulator' | 'report' | 'curriculum' | 'progress' | 'references') => {
+  const go = (target: 'simulator' | 'report' | 'references') => {
     s.setUi({ screen: target });
     close();
   };
@@ -257,11 +257,7 @@ function TopMenuContent({
         onClick={() => go('report')}
       />
       {policy.learningScreensEnabled && (
-        <>
-          <ActionItem label="Currículo" onClick={() => go('curriculum')} />
-          <ActionItem label="Progreso" onClick={() => go('progress')} />
-          <ActionItem label="Referencias clínicas" onClick={() => go('references')} />
-        </>
+        <ActionItem label="Referencias clínicas" onClick={() => go('references')} />
       )}
 
       <div className="menu-sep" />

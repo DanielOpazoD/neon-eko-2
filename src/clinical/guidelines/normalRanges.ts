@@ -82,12 +82,16 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   // cases with a reduced e′
   'cmm-vp': same({ low: 50, referenceId: 'ase-diastolic-2025' }),
   // Derived values and the right-heart systolic indices. A perfect study flags exactly the cases expecting the finding:
-  // FEVI in HFrEF 24 % and RWMA 46 %; IVAI in the five 'la-dilated' cases (37-60 mL/m²); PSVD, and the RVOT
-  // acceleration time (71-100 ms), in the 'ph-probable' ones; S′ in the two 'rv-dysfunction' ones (9 and 7 cm/s). No LV
-  // mass index range: severe AR (129 g/m²) and MVP (102 g/m², female) would read «alto» without an expected 'lvh'.
+  // FEVI in HFrEF 24 % and RWMA 46 %; IMVI in the three 'lvh' cases (severe AS 130, severe AR 129, MVP 102 g/m²) and
+  // HOCM (143 g/m²); IVAI in the five 'la-dilated' cases (37-60 mL/m²); PSVD, and the RVOT acceleration time
+  // (71-100 ms), in the 'ph-probable' ones; S′ in the two 'rv-dysfunction' ones (9 and 7 cm/s).
   'ef-simpson': {
     male: { low: 52, referenceId: CHAMBER },
     female: { low: 54, referenceId: CHAMBER },
+  },
+  'lv-mass-index': {
+    male: { high: 115, referenceId: CHAMBER },
+    female: { high: 95, referenceId: CHAMBER },
   },
   'la-volume-index': same({ high: 34, referenceId: CHAMBER }),
   // the average E/e′; when only one annulus is measured the report reads it against that site's own limit, septal > 15

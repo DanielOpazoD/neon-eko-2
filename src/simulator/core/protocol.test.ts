@@ -13,7 +13,7 @@ import type {
 import type { BeamFrame } from '@/simulator/probe/pose';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import { baseInput } from './baseInput';
-import { frameTransferList } from './protocol';
+import { frameTransferList, trimTutorViewForWire, type SimOutput } from './protocol';
 import { SimulatorCore } from './simulatorCore';
 
 describe('Worker protocol conditional structure/segment transfer', () => {
@@ -172,5 +172,65 @@ describe('Session identity of the frames', () => {
     assert.notEqual(exam.view, practice.view, 'the view attached is analysed in the new session');
     assert.equal(exam.cineLength, 1, 'the practice frames are not in the exam’s cine to scroll back to');
     core.dispose();
+  });
+});
+
+describe('trimTutorViewForWire', () => {
+  it('strips redundant tutorView.segments (~40%+ smaller view JSON) while preserving all other fields and core.tutorView', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const core = new SimulatorCore(caseDef, inp);
+    try {
+      const res = core.request({ kind: 'canonicalControl', viewId: 'psax-pm' });
+      assert.ok(res?.kind === 'canonicalControl');
+      core.setInput({ ...inp, probe: { ...res.control, v: res.control.v - 1 } });
+
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 60; i++) {
+        const stepOut = core.step(1 / 27);
+        if (stepOut && stepOut.tutorView && stepOut.tutorView !== stepOut.view) {
+          out = stepOut;
+          break;
+        }
+      }
+      assert.ok(out && out.view && out.tutorView, 'expected a live frame with distinct tutorView');
+      assert.equal(out.tutorView.segments.aha17.length, 17);
+      assert.equal(out.tutorView.segments.lv16.length, 16);
+
+      const rawBytes = JSON.stringify({ view: out.view, tutorView: out.tutorView }).length;
+      const wire = trimTutorViewForWire(out);
+      assert.notEqual(wire, out);
+      assert.ok(wire.tutorView);
+      assert.equal(wire.view, out.view);
+      assert.equal(wire.view?.segments.aha17.length, 17);
+      assert.equal(wire.view?.segments.lv16.length, 16);
+      assert.deepEqual(wire.tutorView.segments, { aha17: [], lv16: [] });
+
+      // Original core.tutorView and out.tutorView remain untouched
+      assert.equal(out.tutorView, core.tutorView);
+      assert.equal(out.tutorView.segments.aha17.length, 17);
+      assert.equal(out.tutorView.segments.lv16.length, 16);
+
+      // Every non-segment field of tutorView is preserved verbatim
+      const { segments: _origSeg, ...origRest } = out.tutorView;
+      const { segments: _wireSeg, ...wireRest } = wire.tutorView;
+      assert.deepEqual(wireRest, origRest);
+
+      // Payload shrinks by >= 40% (~6.3 KB saved per frame)
+      const wireBytes = JSON.stringify({ view: wire.view, tutorView: wire.tutorView }).length;
+      const reduction = (rawBytes - wireBytes) / rawBytes;
+      assert.ok(
+        reduction >= 0.4,
+        `expected >= 40% JSON reduction, got ${(reduction * 100).toFixed(1)}% (${rawBytes} -> ${wireBytes} B)`,
+      );
+
+      // Transferables unchanged, idempotent when already trimmed, and no-op when tutorView absent
+      assert.deepEqual(frameTransferList(wire), frameTransferList(out));
+      assert.equal(trimTutorViewForWire(wire), wire);
+      const noTutor: SimOutput = { ...out, tutorView: undefined };
+      assert.equal(trimTutorViewForWire(noTutor), noTutor);
+    } finally {
+      core.dispose();
+    }
   });
 });

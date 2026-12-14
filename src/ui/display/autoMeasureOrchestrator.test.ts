@@ -229,10 +229,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(s.ui.reviewMode, false);
   });
 
-  it('places no outflow window and marks no view when its aim arrives in a new session', async (t) => {
+  it('places no outflow window when its aim arrives in a new session', async (t) => {
     const original = useSimStore.getState();
     for (const actionId of ['av-vti', 'lvot-vti'] as const) {
-      useSimStore.setState({ presetViews: [] });
       const before = useSimStore.getState().probe;
       let asked = 0;
       t.mock.method(frameBus, 'request', async (request: Parameters<typeof frameBus.request>[0]) => {
@@ -252,7 +251,6 @@ describe('1-click guided auto-measurement orchestrator', () => {
         assert.equal(result.ok, false, actionId);
         assert.equal(asked, 1, actionId);
         assert.deepEqual(useSimStore.getState().probe, before, actionId);
-        assert.deepEqual(useSimStore.getState().presetViews, [], actionId);
       } finally {
         clearInterval(pump);
         t.mock.restoreAll();
@@ -266,7 +264,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     const deps = stubDeps(calls);
     let presetRequested: string | null = null;
 
-    useSimStore.setState({ modality: 'color', presetViews: [], handViewProgress: {} });
+    useSimStore.setState({ modality: 'color' });
     t.mock.method(
       frameBus,
       'request',
@@ -344,18 +342,12 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(presetRequested, 'a5c');
       assert.equal(useSimStore.getState().modality, 'pw');
       assert.deepEqual(calls, ['runAutoLvotGate', 'runAutoSpectralVti:lvot-vti']);
-      // the window the button placed the probe at counts as its preset: no hand credit (decision 174)
-      const st = useSimStore.getState();
-      assert.deepEqual(st.presetViews, ['a5c']);
-      st.recordViewScore('a5c', 95, st.probe);
-      assert.equal(useSimStore.getState().handViewProgress.a5c, undefined);
     } finally {
       clearInterval(pump);
     }
   });
 
   it('waits for each acquired apical plane and chooses the source-confirmed CW over a stronger mixed spectrum', async (t) => {
-    useSimStore.setState({ presetViews: [] });
     const initialProbe = useSimStore.getState().probe;
     const views: string[] = [];
     const deps = stubDeps([]);
@@ -397,7 +389,6 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.deepEqual(views, ['a5c', 'a3c']);
       assert.deepEqual(cursorRequests, ['a5c', 'a3c']);
       assert.equal(finalView, 'a3c');
-      assert.deepEqual(useSimStore.getState().presetViews, ['a5c', 'a3c']);
     } finally { clearInterval(pump); }
   });
 
@@ -1038,16 +1029,294 @@ describe('1-click guided auto-measurement orchestrator', () => {
     }
   });
 
-  it('defines all 19 clinical 1-click measurement specs with valid views and modality badges', () => {
+  it('defines all 20 clinical 1-click measurement specs with valid views and modality badges', () => {
     const ids = Object.keys(AUTO_MEASURE_SPECS);
-    assert.equal(ids.length, 19);
+    assert.equal(ids.length, 20);
     assert.equal(AUTO_MEASURE_SPECS['ra-area'].targetViewId, 'rv-focused');
     assert.equal(AUTO_MEASURE_SPECS['mitral-mean-gradient'].targetModality, 'cw');
+    assert.equal(AUTO_MEASURE_SPECS['ar-pht'].targetModality, 'cw');
+    assert.deepEqual(AUTO_MEASURE_SPECS['ar-pht'].acceptedViews, ['a5c', 'a3c']);
     assert.equal(AUTO_MEASURE_SPECS['lvot-peak-velocity'].targetModality, 'cw');
     for (const spec of Object.values(AUTO_MEASURE_SPECS)) {
       assert.ok(spec.label.length > 0);
       assert.ok(spec.targetViewId.length > 0);
       assert.ok(['2D', 'PW', 'CW', 'TDI', 'M'].includes(spec.modalityBadge));
+    }
+  });
+
+  it('guards frozen A5C/A3C CW reuse for ar-pht on aortic/LVOT rays and blocks mitral/RV rays', () => {
+    const spec = AUTO_MEASURE_SPECS['ar-pht'];
+    const frame = (modality: ImagingModality, bestViewId: string, lineStructures?: number[]) =>
+      ({
+        acquisition: { modality },
+        view: { bestViewId },
+        gate: lineStructures
+          ? { thetaRad: 0, depthCm: 8, structure: 0, tissue: 0, flowPresent: true, flowAngleDeg: 15, lineStructures }
+          : null,
+      }) as unknown as SimOutput;
+    const avLine = [Structure.LvCavity, Structure.Lvot, Structure.AorticValve, Structure.AorticRoot];
+    const hocmAvLine = [Structure.LvCavity, Structure.MitralAnterior, Structure.Lvot, Structure.AorticRoot];
+    const mvLine = [Structure.LvCavity, Structure.MitralAnterior, Structure.LaCavity];
+    const rvLine = [Structure.RvCavity, Structure.TricuspidValve, Structure.RaCavity];
+
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a5c', avLine), true), true);
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a3c', avLine), true), true);
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a3c', hocmAvLine), true), true);
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a5c', avLine), false), false, 'live');
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a5c', mvLine), true), false, 'mitral ray on A5C blocked');
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a3c', mvLine), true), false, 'mitral ray on A3C blocked');
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a5c', rvLine), true), false, 'RV ray blocked');
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a5c'), true), false, 'missing gate blocked');
+    assert.equal(measuresAcquiredImage(spec, frame('cw', 'a4c', avLine), true), false, 'wrong view blocked');
+    assert.equal(measuresAcquiredImage(spec, frame('pw', 'a5c', avLine), true), false, 'wrong modality blocked');
+  });
+
+  it('runs 1-click ar-pht cleanly in exam mode and propagates honest refusal without commits', async (t) => {
+    const original = useSimStore.getState();
+    try {
+      let presetCalled = false;
+      t.mock.method(frameBus, 'request', async () => null);
+      useSimStore.setState({
+        mode: 'exam',
+        modality: 'cw',
+        frozen: true,
+        startPresetView: () => {
+          presetCalled = true;
+        },
+      });
+      const base = makeHud();
+      useHudStore.getState().setHud(
+        makeHud({
+          frozen: true,
+          view: { ...base.view!, bestViewId: 'a3c' },
+          strip: { ...base.strip, kind: 'spectral', topValue: 5.0, bottomValue: -0.6 },
+        }),
+      );
+
+      // 1. Complete AR jet + PHT
+      const calls: string[] = [];
+      const deps = stubDeps(calls);
+      deps.runAutoStripMeasure = async (target) => {
+        calls.push(target);
+        return {
+          ok: true,
+          target: 'ar-pht',
+          beatIndex: 2,
+          vmax: { xPx: 40, velocityMps: 3.96, peakGradientMmHg: 62.7 },
+          pht: { peakXPx: 40, peakVelocityMps: 3.96, slopeXPx: 70, slopeVelocityMps: 2.8, dtMs: 620, phtMs: 180 },
+        } as never;
+      };
+      const okRes = await runGuidedAutoMeasure('ar-pht', undefined, deps);
+      assert.equal(okRes.ok, true, okRes.message);
+      assert.equal(presetCalled, false);
+      assert.deepEqual(calls, ['ar-pht']);
+      assert.equal(okRes.message, 'IAo CW: Vmáx 3.96 m/s · PHT 180 ms.');
+
+      // 2. Honest refusal on non-AR / mitral contamination
+      deps.runAutoStripMeasure = async () => ({
+        ok: false,
+        target: 'ar-pht',
+        reason: 'unconfirmed-aortic-regurgitation',
+        message: 'El pico diastólico no corresponde con claridad al chorro de insuficiencia aórtica.',
+      });
+      const refused = await runGuidedAutoMeasure('ar-pht', undefined, deps);
+      assert.equal(refused.ok, false);
+      assert.match(refused.message, /insuficiencia aórtica/);
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
+
+  it('acquires ar-pht in practice via ar-cw focus, selects best AR window, and measures ar-pht', async (t) => {
+    const original = useSimStore.getState();
+    const focusedViews: Array<{ viewId: string; focus?: string }> = [];
+    const arChecks: string[] = [];
+    const probeFor = (viewId: string) => ({
+      ...original.probe,
+      u: viewId === 'a3c' ? original.probe.u + 1.5 : original.probe.u + 1.0,
+    });
+    t.mock.method(frameBus, 'request', async (req: Parameters<typeof frameBus.request>[0]) => {
+      if (req.kind === 'canonicalControl') {
+        focusedViews.push({ viewId: req.viewId, focus: req.focus });
+        return { kind: req.kind, control: probeFor(req.viewId), minDepthCm: 16 };
+      }
+      if (req.kind === 'autoDopplerTarget') {
+        return {
+          kind: req.kind,
+          result: {
+            ok: true,
+            target: 'av-cw',
+            modality: 'cw',
+            thetaRad: 0.04,
+            rCm: 8.5,
+            aorticEjection: { angleDeg: 18.8, signalMps: 1.75 },
+            summary: 'OK',
+          },
+        };
+      }
+      if (req.kind === 'autoStripScale') {
+        return {
+          kind: req.kind,
+          setup: { scaleMps: 2.85, baselineShiftMps: 2.2, frequencyMHz: 2.5, fits: true, currentFits: true },
+        };
+      }
+      if (req.kind === 'autoTraceBeat') {
+        const view = useSimStore.getState().targetViewId ?? 'a5c';
+        return {
+          kind: req.kind,
+          result: {
+            ok: true,
+            beatIndex: 3,
+            vtiCm: 21,
+            vmaxMps: view === 'a5c' ? 1.85 : 1.72,
+            meanGradientMmHg: 7,
+            peakGradientMmHg: 14,
+            x0: 10,
+            pixelsPerColumn: 1,
+            secondsPerColumn: 0.01,
+            velocitiesMps: [0, 1.85, 0],
+          },
+        };
+      }
+      if (req.kind === 'autoMeasureStrip' && req.target === 'ar-pht') {
+        const view = useSimStore.getState().targetViewId ?? 'a5c';
+        arChecks.push(view);
+        return {
+          kind: req.kind,
+          result:
+            view === 'a3c'
+              ? {
+                  ok: true,
+                  target: 'ar-pht',
+                  beatIndex: 3,
+                  vmax: { xPx: 40, velocityMps: 3.96, peakGradientMmHg: 62.7 },
+                  pht: { peakXPx: 40, peakVelocityMps: 3.96, slopeXPx: 70, slopeVelocityMps: 2.8, dtMs: 620, phtMs: 180 },
+                }
+              : {
+                  ok: true,
+                  target: 'ar-pht',
+                  beatIndex: 3,
+                  vmax: { xPx: 40, velocityMps: 3.7, peakGradientMmHg: 54.8 },
+                  pht: null,
+                },
+        };
+      }
+      return null;
+    });
+
+    const calls: string[] = [];
+    const deps = stubDeps(calls);
+    deps.runAutoStripMeasure = async (target) => {
+      calls.push(`measure:${target}:${useSimStore.getState().targetViewId}`);
+      return {
+        ok: true,
+        target: 'ar-pht',
+        beatIndex: 4,
+        vmax: { xPx: 40, velocityMps: 3.96, peakGradientMmHg: 62.7 },
+        pht: { peakXPx: 40, peakVelocityMps: 3.96, slopeXPx: 70, slopeVelocityMps: 2.8, dtMs: 620, phtMs: 180 },
+      } as never;
+    };
+
+    let n = 10;
+    const pump = setInterval(() => {
+      n++;
+      const st = useSimStore.getState();
+      const base = makeHud({
+        frameId: n,
+        timeS: n * 0.08,
+        phase: (n % 10) / 10,
+        beatIndex: Math.floor(n / 10),
+        frozen: st.frozen,
+      });
+      useHudStore.getState().setHud({
+        ...base,
+        view: { ...base.view!, bestViewId: st.targetViewId ?? 'a5c' },
+        strip: {
+          ...base.strip,
+          kind: st.modality === 'cw' ? 'spectral' : null,
+          topValue: 5.05,
+          bottomValue: -0.65,
+          sweepSpeedMmPerS: 50,
+        },
+        acquisition: {
+          ...base.acquisition!,
+          modality: st.modality,
+          probe: st.probe,
+          cursorThetaRad: st.cursorThetaRad,
+          gateDepthCm: st.gateDepthCm,
+          stripAcquisitionId: st.modality === 'cw' ? 2 : 1,
+        },
+      });
+    }, 5);
+
+    try {
+      useSimStore.setState({ mode: 'sandbox', modality: '2d', frozen: false });
+      const res = await runGuidedAutoMeasure('ar-pht', undefined, deps);
+      assert.equal(res.ok, true, res.message);
+      assert.deepEqual(focusedViews, [
+        { viewId: 'a5c', focus: 'ar-cw' },
+        { viewId: 'a3c', focus: 'ar-cw' },
+      ]);
+      assert.deepEqual(arChecks, ['a5c', 'a3c']);
+      assert.ok(calls.includes('runAutoDopplerTarget:av-cw'));
+      assert.ok(calls.includes('measure:ar-pht:a3c'), `expected A3C winner, got ${JSON.stringify(calls)}`);
+      assert.equal(res.message, 'IAo CW: Vmáx 3.96 m/s · PHT 180 ms.');
+
+      // Sequential workflow guard: ar-pht records focus='ar', so clicking av-vti next re-acquires instead of reusing
+      // the ar-cw slid plane; conversely, after av-vti (focus='default'), ar-pht re-acquires via focusArCw; a
+      // learner-positioned frozen A5C/A3C CW strip at another pose is still reused by both.
+      const avLine = {
+        thetaRad: 0,
+        depthCm: 8.5,
+        structure: 0,
+        tissue: 0,
+        flowPresent: true,
+        flowAngleDeg: 18,
+        lineStructures: [Structure.LvCavity, Structure.Lvot, Structure.AorticValve, Structure.AorticRoot],
+      };
+      const frozenCw = (probe: typeof original.probe, viewId: 'a5c' | 'a3c' = 'a3c') =>
+        ({
+          acquisition: { modality: 'cw', probe },
+          view: { bestViewId: viewId },
+          gate: avLine,
+        }) as unknown as SimOutput;
+
+      const arPose = probeFor('a3c');
+      const avPose = probeFor('a5c');
+      const learnerPose = { ...original.probe, u: original.probe.u + 0.35 };
+
+      // Right after 1-click ar-pht (oneClickAim = { pose: arPose, focus: 'ar' }):
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['ar-pht'], frozenCw(arPose), true), true);
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['av-vti'], frozenCw(arPose), true),
+        false,
+        'av-vti must not reuse ar-pht one-click ar-cw plane',
+      );
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['av-vti'], frozenCw(learnerPose), true),
+        true,
+        'av-vti still reuses learner-acquired frozen A3C CW strip',
+      );
+
+      // Right after 1-click av-vti (records oneClickAim = { pose: avPose, focus: 'default' } inside acquireAorticCwWindow):
+      useSimStore.setState({ modality: '2d', frozen: false });
+      const avRes = await runGuidedAutoMeasure('av-vti', undefined, deps);
+      assert.equal(avRes.ok, true, avRes.message);
+      assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['av-vti'], frozenCw(avPose, 'a5c'), true), true);
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['ar-pht'], frozenCw(avPose, 'a5c'), true),
+        false,
+        'ar-pht must not reuse av-vti one-click ejection pose',
+      );
+      assert.equal(
+        measuresAcquiredImage(AUTO_MEASURE_SPECS['ar-pht'], frozenCw(learnerPose, 'a5c'), true),
+        true,
+        'ar-pht still reuses learner-acquired frozen A5C CW strip',
+      );
+    } finally {
+      clearInterval(pump);
+      resetOneClickAim();
+      useSimStore.setState(original);
     }
   });
 });

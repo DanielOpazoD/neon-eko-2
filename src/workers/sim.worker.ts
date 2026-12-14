@@ -1,6 +1,7 @@
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import {
   frameTransferList,
+  trimTutorViewForWire,
   type MainToWorker,
   type SimInput,
   type WorkerToMain,
@@ -100,7 +101,8 @@ function tick(): void {
       };
       outstanding++;
       const tp = performance.now();
-      post({ type: 'frame', output: out }, frameTransferList(out));
+      const wire = trimTutorViewForWire(out);
+      post({ type: 'frame', output: wire }, frameTransferList(wire));
       lastPostMs = performance.now() - tp;
     }
     // pace at the cadence the core forms frames at (at least STRIP_TICK_HZ with a strip) against an absolute schedule: a

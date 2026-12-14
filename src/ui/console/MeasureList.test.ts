@@ -5,7 +5,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import { deriveCalculations } from '@/education/report';
-import { derivedCopyText, derivedRangeFlags, MeasureList, OneClickAutoHub } from './MeasureTab';
+import {
+  CapturasWorksheet,
+  derivedCopyText,
+  derivedPresentationMap,
+  derivedRangeFlags,
+  MeasureList,
+  OneClickAutoHub,
+} from './MeasureTab';
 
 const sector = { width: 40, height: 30, apexX: 20, apexY: 0, pxPerCm: 5, depthCm: 16, sectorRad: 1.4, invertLR: false } as SectorMapping;
 const row = (id: string, measurementId: string | null, label: string, extra: Partial<Measurement> = {}): Measurement => ({
@@ -71,6 +78,43 @@ describe('Capturas derived values', () => {
     assert.equal(none.get('la-volume-index'), null);
     assert.doesNotMatch(derivedCopyText(normal, none), /alto|bajo/);
   });
+
+  it('displays report-consistent precision for borderline derived values in Capturas and derivedCopyText', () => {
+    // 61.92 mL / 1.8 m² = 34.4 mL/m² (borderline > 34 threshold): raw d.value rounds to "34 mL/m²",
+    // whereas reportSections shows "34,4 mL/m²" so the number agrees with its "alto" pill.
+    const la = row('a', 'la-volume', 'Volumen AI', { kind: 'volume', value: 61.92, units: 'mL', sourceViewId: 'a4c' });
+    const derived = deriveCalculations([la], 1.8);
+    const lavi = derived.find((d) => d.id === 'la-volume-index')!;
+    assert.equal(lavi.value, '34 mL/m²');
+
+    const truth = { sex: 'male' as const, ageYears: 50, bsaM2: 1.8 };
+    const presentation = derivedPresentationMap(derived, truth, false);
+    assert.deepEqual(presentation.get('la-volume-index'), { value: '34,4 mL/m²', flag: 'alto' });
+    assert.match(derivedCopyText(derived, presentation), /: 34,4 mL\/m² \(alto\)/);
+
+    const html = renderToStaticMarkup(
+      createElement(CapturasWorksheet, {
+        s: {
+          captures: [],
+          measurements: [la],
+          removeCapture: () => {},
+          removeMeasurement: () => {},
+          clearMeasurements: () => {},
+          truth: truth as never,
+          closed: false,
+        },
+        showView: true,
+        showIdentity: true,
+        displayedFrameId: null,
+        cineWindow: null,
+        onInspect: () => {},
+        onBackToMeasure: () => {},
+        onOpenReport: () => {},
+      }),
+    );
+    assert.match(html, /34,4 mL\/m².*<span class="pill warn">alto<\/span>/);
+    assert.doesNotMatch(html, />34 mL\/m²\s*<span class="pill warn">alto<\/span>/);
+  });
 });
 
 describe('OneClickAutoHub console E/e′ suppression in mitral stenosis', () => {
@@ -119,5 +163,18 @@ describe('OneClickAutoHub console E/e′ suppression in mitral stenosis', () => 
     const invalidHtml = renderHub([...filling(), invalidPht]);
     assert.match(invalidHtml, /<span class="auto-group-kpi">E\/e′ 21\.1<\/span>/);
     assert.match(invalidHtml, /<span>E\/e′ prom 21\.1<\/span>/);
+  });
+
+  it('exposes the 1-click ar-pht tile alongside av-vti and displays measured AR PHT / Vmax', () => {
+    const emptyHtml = renderHub([]);
+    assert.match(emptyHtml, /data-auto-action="ar-pht"/);
+    assert.match(emptyHtml, /PHT \/ Vmáx IAo/);
+    const withAr = renderHub([
+      row('arv', 'ar-vmax', 'Vmax IAo', { kind: 'velocity', modality: 'cw', value: 3.96, units: 'm/s', sourceViewId: 'a3c' }),
+      row('arp', 'ar-pht', 'PHT IAo', { kind: 'time', modality: 'cw', value: 182, units: 'ms', sourceViewId: 'a3c' }),
+    ]);
+    assert.match(withAr, /data-auto-action="ar-pht"[\s\S]*?182 ms/);
+    assert.match(withAr, /Vmáx IAo 3\.96 m\/s/);
+    assert.match(withAr, /PHT IAo 182 ms/);
   });
 });

@@ -458,7 +458,7 @@ function supportingValue(
     );
   }
   if (id === 'lvh')
-    return named('IMVI', derivedIf(by('lv-mass-index'), (v) => v > (sex === 'female' ? 95 : 115)));
+    return named('IMVI', derivedFlagged(by('lv-mass-index'), 'lv-mass-index', 'alto'));
   if (id === 'as-mild' || id === 'as-moderate' || id === 'as-severe')
     return (
       named('AVA', derivedFlagged(by('ava-continuity'), 'ava-continuity', 'bajo')) ??

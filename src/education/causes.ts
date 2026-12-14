@@ -295,7 +295,7 @@ export function subcostalPostureHint(
   return 'Sugerencia de postura: con la sonda subcostal, pulsa «Supino» para relajar el abdomen y abrir mejor la ventana.';
 }
 
-/** Physical causes of each Doppler and console effect, used by the artifact lab and the curriculum. */
+/** Physical causes of each Doppler and console effect, used by the artifact lab. */
 export const DOPPLER_CAUSES: Record<string, CausalExplanation> = {
   aliasing: {
     code: 'aliasing',

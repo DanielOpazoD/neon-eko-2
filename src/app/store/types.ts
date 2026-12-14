@@ -20,7 +20,6 @@ import type {
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { ReviewMarker, ReviewReport } from '../review';
-import type { ProgressState } from '@/education/progress';
 import type { ExamSummary } from '@/education/scoring/scoring';
 import type { ProductMode } from '../modePolicy';
 
@@ -104,7 +103,7 @@ export interface UiPrefs {
   roomMode: boolean;
   consoleTab: ConsoleTab;
   measureSection?: 'medir' | 'motilidad' | 'capturas';
-  screen: 'simulator' | 'references' | 'report' | 'curriculum' | 'progress';
+  screen: 'simulator' | 'references' | 'report';
 }
 
 export interface PresetAnimationState {
@@ -197,8 +196,7 @@ export interface AcquisitionSlice {
   ) => void | Promise<void>;
   /**
    * Free practice opens on the canonical parasternal long axis (decision 343): when a case has loaded in sandbox mode and
-   * the probe is still at START_PROBE, it goes there at once. It does not count as acquired by hand until the learner
-   * has lost the view and found it again (`openingView`). Guided practice and the exam keep the imperfect pose the
+   * the probe is still at START_PROBE, it goes there at once. Guided practice and the exam keep the imperfect pose the
    * learner starts from.
    */
   openOnStartView: () => void;
@@ -235,61 +233,26 @@ export interface EducationSlice {
     | 'tapse';
   /** Semantic measurement being captured (protocol id) or null for a free measurement. */
   activeMeasurementId: string | null;
-  /** Local learning progress (events + completed curriculum tasks), persisted in localStorage. */
-  progress: ProgressState;
   /** Structured impression selected by the learner for the current case. */
   impressionSelection: string[];
   /** The learner pressed «Corregir» on the impression (practice; the exam corrects it when finished, decision 257). */
   impressionChecked: boolean;
   /** Best view-quality score reached per view id during this case (drives acquisition scoring). */
   viewProgress: Record<string, number>;
-  /**
-   * Best score of each view reached by moving the probe (decision 174): a view whose preset the learner used in this case
-   * keeps its score in `viewProgress` but adds nothing here until the case is loaded again. The curriculum reads this.
-   */
-  handViewProgress: Record<string, number>;
-  /** Views whose preset was used since the case was loaded. */
-  presetViews: string[];
-  /**
-   * The view free practice opened on (decision 343) and the pose the jump left the probe at. The learner pressed no
-   * preset, so the view is not in `presetViews`, but its score is the app's: it adds nothing to `handViewProgress` until
-   * `released`, when the learner, moving the probe, has lost that view (another view recognised, or below
-   * OPENING_VIEW_LOST_BELOW) or has reset the probe to the start pose. Found again from there, it counts like any other.
-   * A view analysed at the jump's pose itself never counts by hand (`appPlacedPose`). A new session clears it.
-   */
-  openingView: { viewId: string; pose: ProbeControl; released: boolean } | null;
-  /**
-   * The pose the probe left when «Abrir tarea» freed views whose preset was used. The view analysis made there before the
-   * task opened still rides on the next frames, and once the view was freed it completed the task with no hand movement
-   * (A4C ≥ 70 at 91 the instant the task opened). A view analysed at this pose never counts by hand. A new session clears it.
-   */
-  freedPresetPose: ProbeControl | null;
-  /** The curriculum task last opened with «Abrir tarea»: once done, the view guide says so and offers the next. A new session clears it. */
-  openedTaskId: string | null;
-  /** When `openedTaskId` was opened (ms): a task completed before, opened again to practise, is not «hecha» at once. */
-  openedTaskAt: number;
   examFinished: boolean;
   /**
    * The exam's summary as it was when the learner finished, the one recorded for the teacher and the one the report shows
    * (decision 236): recomputed from the live session, it drifted from the record as soon as anything changed after.
    */
   examResult: ExamSummary | null;
-  completeTasks: (taskIds: string[]) => void;
-  resetLearningProgress: () => void;
   toggleFinding: (id: string) => void;
-  /** «Corregir»: shows which findings were right; the sheet stays closed until «Rehacer». */
+  /** «Corregir»: shows which findings were right; toggling a finding in practice re-opens the sheet for a new check. */
   checkImpression: () => void;
   /** «Rehacer»: an empty sheet, not yet corrected. */
   redoImpression: () => void;
   /** `examCaseId` fixes the case an exam starts on; without it the exam draws one at random (`modePolicy.assignsCase`). */
   setMode: (m: ProductMode, examCaseId?: string) => void;
   setTargetView: (id: string | null) => void;
-  /**
-   * «Abrir tarea» of the curriculum: the task's case (loaded only when it is not the current one, so the session is kept)
-   * and its view as the target of the guided mode, with the view guide open on the simulator. Its hand views whose preset
-   * was used are freed, with the probe at the start pose (`Task.handViews`).
-   */
-  openTask: (task: { id: string; caseId?: string; viewId?: string; handViews?: string[] }) => void;
   /**
    * The truth of the case on screen, from its core's `ready`. It never sets the case: the store's case is the learner's
    * choice, and a `ready` that set it moved the store back to a case already left while it loaded.
@@ -316,19 +279,9 @@ export interface EducationSlice {
   setActiveTool: (t: EducationSlice['activeTool']) => void;
   /** Start capturing a protocol measurement: selects its tool and remembers the semantic id. */
   setActiveMeasurement: (id: string | null) => void;
-  /**
-   * The best view of a live frame of this session and its score, with the pose it was analysed at (`ViewAnalysis.probe`):
-   * a score analysed at a pose the app placed the probe at counts in `viewProgress` only.
-   */
-  recordViewScore: (viewId: string, score: number, pose?: ProbeControl) => void;
-  /**
-   * One analysed live frame of this session (`viewId` null when no view is recognised), with the pose the analysis was
-   * made at: it releases `openingView` once that view is lost at a pose the learner reached. Analyses at the opening
-   * pose or at START_PROBE say nothing about the learner.
-   */
-  observeView: (viewId: string | null, score: number, pose: ProbeControl | undefined) => void;
+  /** Records the best view-quality score reached for `viewId` in this session. */
+  recordViewScore: (viewId: string, score: number) => void;
   finishExam: () => void;
-  resetProgress: () => void;
   loadCase: (id: string) => void;
 }
 

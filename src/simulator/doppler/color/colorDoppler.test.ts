@@ -2260,3 +2260,62 @@ test('view-aware Color ROI presets cover all canonical views, clamp safely, and 
   assert.equal(fb.boxThetaMinRad, DEFAULT_COLOR.boxThetaMinRad);
   assert.equal(fb.boxThetaMaxRad, DEFAULT_COLOR.boxThetaMaxRad);
 });
+
+test('colorDoppler blooming stays within each scan line and never wraps from far end of line li-1 into near end of line li', () => {
+  const lines = 8;
+  const samples = 32;
+  const depthCm = 8;
+  const frame = makeBloodFrame(lines, samples, depthCm);
+  frame.tissue.fill(Tissue.Muscle);
+  // Blood at the very far end of line 2 (si = samples - 1) and symmetrically at the very near end of line 6 (si = 0)
+  frame.tissue[2 * samples + (samples - 1)] = Tissue.Blood;
+  frame.tissue[6 * samples + 0] = Tissue.Blood;
+
+  const out = allocColorField(lines * samples);
+  // gainDb = 8 -> bloomSamples = round((8 - 2) * 0.6) = 4, while colorGainNoiseProbability(8) === 0
+  const highGainBox: ColorSettings = {
+    ...FULL_BOX,
+    boxRMinCm: 0,
+    boxRMaxCm: depthCm,
+    gainDb: 8,
+    smoothing: 0,
+  };
+  const queried = new Set<string>();
+  computeColorField(
+    frame,
+    highGainBox,
+    null,
+    (_idx, li, si, res) => {
+      queried.add(`${li},${si}`);
+      res.v = 0.45;
+      res.disp = 0.05;
+      res.present = 1;
+    },
+    out,
+    ACQ,
+    { realization: 0, seed: 1 },
+  );
+
+  // Far end of line 2 (si = samples - 1) must NOT wrap into near end of line 3 (si = 0..3)
+  for (let si = 0; si < 4; si++) {
+    assert.equal(queried.has(`3,${si}`), false, `line 3 near sample si=${si} should not bloom from line 2 far end`);
+    assert.ok(Number.isNaN(out.vel[3 * samples + si]!), `line 3 si=${si} velocity must stay NaN`);
+    assert.equal(out.power[3 * samples + si], 0, `line 3 si=${si} power must stay 0`);
+  }
+  // Symmetrically, near end of line 6 (si = 0) must NOT wrap into far end of line 5 (si = samples - 4..samples - 1)
+  for (let si = samples - 4; si < samples; si++) {
+    assert.equal(queried.has(`5,${si}`), false, `line 5 far sample si=${si} should not bloom from line 6 near end`);
+    assert.ok(Number.isNaN(out.vel[5 * samples + si]!), `line 5 si=${si} velocity must stay NaN`);
+    assert.equal(out.power[5 * samples + si], 0, `line 5 si=${si} power must stay 0`);
+  }
+
+  // Genuine within-line blooming still triggers along the same scan line
+  assert.equal(queried.has(`2,${samples - 2}`), true, 'same-line inward neighbor of (2, far) should bloom');
+  assert.ok(Number.isFinite(out.vel[2 * samples + (samples - 2)]!), 'same-line inward neighbor should carry flow');
+  assert.equal(queried.has('6,1'), true, 'same-line outward neighbor of (6, near) should bloom');
+  assert.ok(Number.isFinite(out.vel[6 * samples + 1]!), 'same-line outward neighbor should carry flow');
+
+  // Genuine adjacent-line blooming at the same depth still triggers
+  assert.equal(queried.has(`3,${samples - 1}`), true, 'adjacent line at same far depth should bloom');
+  assert.equal(queried.has('5,0'), true, 'adjacent line at same near depth should bloom');
+});

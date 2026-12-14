@@ -351,6 +351,32 @@ describe('measurement context & compatibility helpers', () => {
     // Exam privacy hides IVC view readiness
     const sExam = summarizeAutoEf([mkIvc('ivc-diameter', 1.7, 10)], 'subcostal-ivc', '2d', false);
     assert.equal(sExam.ivc.viewReady, null);
+
+    // Trailing invalid IVC caliper must be ignored so console collapse % matches measuredRightAtrialPressure (RAP)
+    const invalidInsp: Measurement = {
+      ...mkIvc('ivc-diameter-inspiration', 1.65, 25),
+      technique: { score: 0.3, findings: [{ code: 'view', level: 'invalid', message: 'Vista no válida.' }] },
+    };
+    const sAfterInvalid = summarizeAutoEf(
+      [mkIvc('ivc-diameter', 1.7, 10), mkIvc('ivc-diameter-inspiration', 0.5, 20), invalidInsp],
+      'subcostal-ivc',
+      '2d',
+      true,
+    );
+    assert.equal(sAfterInvalid.ivc.rapMmHg, 3);
+    assert.equal(sAfterInvalid.ivc.expCm, 1.7);
+    assert.equal(sAfterInvalid.ivc.inspCm, 0.5);
+    assert.ok(
+      Math.abs((sAfterInvalid.ivc.collapsePct ?? 0) - (1 - 0.5 / 1.7) * 100) < 1e-6,
+      `Expected ~70.6% collapse from valid pair, got ${sAfterInvalid.ivc.collapsePct}`,
+    );
+
+    // Only invalid IVC calipers yield no IVC summary
+    const sOnlyInvalid = summarizeAutoEf([invalidInsp], 'subcostal-ivc', '2d', true);
+    assert.equal(sOnlyInvalid.ivc.hasResult, false);
+    assert.equal(sOnlyInvalid.ivc.inspCm, null);
+    assert.equal(sOnlyInvalid.ivc.collapsePct, null);
+    assert.equal(sOnlyInvalid.ivc.rapMmHg, null);
   });
 
   it('summarizes PLAX linear dimensions (with Devereux mass/RWT/FS) and LA monoplane/biplane progression', () => {

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { lvMassDevereuxG } from '@/clinical/formulas';
+import { expectedFindings } from '@/education/impression';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { inflowRespiratoryVariation } from '@/simulator/cardiac-cycle/respiration';
 import { computeGroundTruth, type StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
@@ -48,6 +50,11 @@ const CITED: { label: string; pattern: RegExp; truth: (t: StructuredEchoTruth, l
     truth: (t) => t.rightHeart.rvotAccelerationTimeMs,
   },
   { label: 'índice de motilidad', pattern: /índice de motilidad ≈ (\d+(?:,\d+)?)/g, truth: (t) => t.wallMotion.wmsi },
+  {
+    label: 'IMVI',
+    pattern: /IMVI ≈ (\d+(?:,\d+)?)/g,
+    truth: (t) => lvMassDevereuxG(t.lv.eddCm, t.lv.ivsdCm, t.lv.lvpwdCm) / t.bsaM2,
+  },
 ];
 
 describe('the case conclusions cite the model', () => {
@@ -129,5 +136,22 @@ describe('the case conclusions cite the model', () => {
     const v = inflowRespiratoryVariation(c.anatomy.pericardium.tamponade);
     assert.equal(num(mitral!), Math.round(v.mitral * 100));
     assert.equal(num(tricuspid!), Math.round(v.tricuspid * 100));
+  });
+
+  it('describes concentric or eccentric LVH in impressionTruth for every case expecting lvh', () => {
+    const lvhIds: string[] = [];
+    for (const c of cases) {
+      const exp = expectedFindings(computeGroundTruth(c));
+      if (!exp.includes('lvh')) continue;
+      lvhIds.push(c.id);
+      assert.ok(
+        c.impressionTruth.some((l) => /hipertrofia (concéntrica|excéntrica)/i.test(l)),
+        `${c.id}: expected concentric/eccentric LVH in impressionTruth`,
+      );
+    }
+    assert.deepEqual(
+      lvhIds.sort(),
+      ['aortic-regurgitation-severe', 'aortic-stenosis-severe', 'mvp-primary-mr'],
+    );
   });
 });

@@ -768,7 +768,7 @@ export async function runAutoStripMeasure(
   }
   if (!res.result.ok) return res.result;
   if (useSimStore.getState().sessionEpoch !== st.sessionEpoch || (opts?.current && !opts.current()) ||
-      ((target === 'mitral-mean-gradient' || target === 'mitral-pht' || target === 'tr-vmax' || target === 'lvot-peak-velocity') && initialHud?.acquisition && useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== initialHud.acquisition.stripAcquisitionId)) {
+      ((target === 'mitral-mean-gradient' || target === 'mitral-pht' || target === 'tr-vmax' || target === 'lvot-peak-velocity' || target === 'ar-pht') && initialHud?.acquisition && useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== initialHud.acquisition.stripAcquisitionId)) {
     return {ok:false, target, reason:'incomplete-beat', message:'La adquisición cambió durante la medición.'};
   }
 

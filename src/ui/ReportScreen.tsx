@@ -453,7 +453,7 @@ export function ReportScreen() {
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={corrected}
+                        disabled={s.closed}
                         onChange={() => s.toggleFinding(f.id)}
                       />
                       {f.label}

@@ -304,10 +304,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
 
   startPresetView: (viewId, opts) => {
     if (get().mode === 'exam') return;
-    // from now on this view's score is the preset's, not the learner's (decision 174). The opening jump is not a preset
-    // the learner used: it holds its view back only until the learner loses it (`openingView`), or free practice, which
-    // makes the jump on every case it opens, left the first view of the curriculum out of reach for good.
-    // Recording targetViewId synchronously also prevents an in-flight caseReady -> openOnStartView() from overriding
+    // Recording targetViewId synchronously prevents an in-flight caseReady -> openOnStartView() from overriding
     // a preset view the learner just clicked immediately after switching cases.
     let postureChanged = false;
     if (!opts?.instant) {
@@ -329,7 +326,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         ...(postureChanged
           ? { patient: { ...s.patient, position: nextPos, ...(endSniff ? { respiration: 'expiration' as const } : {}) } }
           : {}),
-        ...(!s.presetViews.includes(viewId) ? { presetViews: [...s.presetViews, viewId] } : {}),
       }));
     }
     const token = nextPresetToken();
@@ -389,7 +385,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 presetAnim: null,
                 targetViewId: viewId,
                 frozen: false,
-                openingView: { viewId, pose: to, released: false },
                 ...(!s.colorBoxCustom ? { color: { ...s.color, ...box } } : {}),
               })
             : s;
@@ -463,15 +458,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         : { probe };
     }),
   resetProbe: () => {
-    // a preset pose still on its way does not undo the reset. From the start pose any view reached is the learner's, the
-    // one free practice opened on included; analyses made at the opening pose still do not count (`appPlacedPose`), and
-    // the frames on their way carry them
+    // a preset pose still on its way does not undo the reset.
     cancelPendingPresets();
     set((s) => ({
       ...restorePresetFrequency(s),
       probe: { ...START_PROBE },
       presetAnim: null,
-      openingView: s.openingView && { ...s.openingView, released: true },
     }));
   },
   openOnStartView: () => {

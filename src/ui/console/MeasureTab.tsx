@@ -541,6 +541,8 @@ export function OneClickAutoHub({
       lvotVti: aggregateProtocolMeasurement(measurements, 'lvot-vti'),
       flowVti: lvotVtiForFlow(measurements),
       avVti: aggregateProtocolMeasurement(measurements, 'av-vti'),
+      arVmax: aggregateValidProtocolMeasurement(measurements, 'ar-vmax'),
+      arPht: aggregateValidProtocolMeasurement(measurements, 'ar-pht'),
       lvotDiam: aggregateProtocolMeasurement(measurements, 'lvot-diameter'),
       mitralGradient: measuredMitralGradient(measurements),
       mitralPht: aggregateValidProtocolMeasurement(measurements, 'mitral-pht'),
@@ -963,6 +965,13 @@ export function OneClickAutoHub({
                 : `${agg.avVti.value.toFixed(1)} cm`
               : null,
           })}
+          {renderTile('ar-pht', {
+            value: agg.arPht
+              ? `${Math.round(agg.arPht.value)} ms`
+              : agg.arVmax
+                ? `${agg.arVmax.value.toFixed(2)} m/s`
+                : null,
+          })}
         </div>
         {lastPw && <div className="pw-result">
           {pwQuality?.detail && <p id="pw-technique-note" className="small">{pwQuality.detail}</p>}
@@ -982,7 +991,7 @@ export function OneClickAutoHub({
             <p className="small">{describeLvotWindows(agg.lvotPeak.lvotSurvey)}</p>
           </div>
         )}
-        {(agg.lvotVti || agg.avVti) && (
+        {(agg.lvotVti || agg.avVti || agg.arVmax || agg.arPht) && (
           <div className="auto-group-foot">
             {reviewLvotPlacement && (
               <p id="lvot-placement-note" className="small" role="status">
@@ -996,6 +1005,8 @@ export function OneClickAutoHub({
                 <span>ΔPm {agg.avVti.latest.derived.meanGradientMmHg.toFixed(0)} mmHg</span>
               )}
               {velocityRatio !== null && <span>DVI {velocityRatio.toFixed(2)}</span>}
+              {agg.arVmax && <span>Vmáx IAo {agg.arVmax.value.toFixed(2)} m/s</span>}
+              {agg.arPht && <span>PHT IAo {Math.round(agg.arPht.value)} ms</span>}
             </div>
           </div>
         )}
@@ -1199,6 +1210,7 @@ function ExamAutoRow({
         : modality === 'cw'
           ? [
               { id: 'av-vti', label: 'Auto VTI VAo' },
+              { id: 'ar-pht', label: 'Auto PHT / Vmáx IAo' },
               { id: 'mitral-mean-gradient', label: 'Auto gradiente / PHT mitral' },
               { id: 'lvot-peak-velocity', label: 'Auto gradiente TSVI' },
               { id: 'tr-vmax', label: 'Auto Vmáx IT' },
@@ -1294,6 +1306,28 @@ function FreeToolsSection({
 }
 
 /** Dedicated «Capturas» worksheet: live derived KPIs + clickable measurement rows + copy/report actions. */
+export interface DerivedPresentation {
+  value: string;
+  flag: 'alto' | 'bajo' | null;
+}
+
+/**
+ * Report-consistent formatted value and range pill for each derived calculation (so borderline values such as
+ * LAVI 34,4 mL/m² show the exact precision that explains their «alto»/«bajo» pill, matching the report).
+ * Rows dropped by the report (beat averages, replaced single planes) are absent and fall back to raw `d.value`.
+ */
+export function derivedPresentationMap(
+  derived: readonly DerivedRow[],
+  truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
+  hideTruth: boolean,
+): Map<string, DerivedPresentation> {
+  return new Map(
+    reportSections([], derived, truth, hideTruth).flatMap((sec) =>
+      sec.lines.map((l) => [l.id, { value: l.value, flag: l.flag }] as const),
+    ),
+  );
+}
+
 /**
  * The report's range pill on each derived value (a dilated LAVI, a high E/e′): the report's rows built without the
  * measurements carry exactly these flags. A row the report drops (a beat average, a replaced single plane) has none.
@@ -1303,23 +1337,27 @@ export function derivedRangeFlags(
   truth: Pick<StructuredEchoTruth, 'sex' | 'ageYears'> | null,
   hideTruth: boolean,
 ): Map<string, 'alto' | 'bajo' | null> {
-  return new Map(reportSections([], derived, truth, hideTruth).flatMap((sec) => sec.lines.map((l) => [l.id, l.flag])));
+  return new Map(
+    [...derivedPresentationMap(derived, truth, hideTruth)].map(([id, entry]) => [id, entry.flag]),
+  );
 }
 
 /** The derived values for «Copiar», one per line: «LAVI: 41 mL/m² (alto)». */
 export function derivedCopyText(
   derived: readonly DerivedRow[],
-  flags: ReadonlyMap<string, 'alto' | 'bajo' | null>,
+  presentation: ReadonlyMap<string, DerivedPresentation | 'alto' | 'bajo' | null>,
 ): string {
   return derived
     .map((d) => {
-      const flag = flags.get(d.id);
-      return [`${d.label}: ${d.value}${flag ? ` (${flag})` : ''}`, d.qualityNote].filter(Boolean).join(' · ');
+      const entry = presentation.get(d.id);
+      const value = entry && typeof entry === 'object' ? entry.value : d.value;
+      const flag = entry && typeof entry === 'object' ? entry.flag : entry;
+      return [`${d.label}: ${value}${flag ? ` (${flag})` : ''}`, d.qualityNote].filter(Boolean).join(' · ');
     })
     .join('\n');
 }
 
-function CapturasWorksheet({
+export function CapturasWorksheet({
   s,
   showView,
   showIdentity,
@@ -1345,7 +1383,10 @@ function CapturasWorksheet({
     () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView),
     [s.measurements, s.truth?.bsaM2, showView],
   );
-  const derivedFlags = useMemo(() => derivedRangeFlags(derived, s.truth, !showView), [derived, s.truth, showView]);
+  const derivedPresentation = useMemo(
+    () => derivedPresentationMap(derived, s.truth, !showView),
+    [derived, s.truth, showView],
+  );
   const showAfTip = showIdentity && s.truth?.rhythm === 'atrial-fibrillation';
 
   if (!s.measurements.length && !s.captures.length) {
@@ -1431,16 +1472,21 @@ function CapturasWorksheet({
       {derived.length > 0 && (
         <Section title="Cálculos derivados">
           <div className="derived-kpi-grid">
-            {derived.map((d) => (
-              <div key={d.id} className="derived-kpi" data-tip={`${d.formula} (${d.inputs})`}
-                aria-describedby={d.qualityNote ? `hoja-nota-${d.id}` : undefined}>
-                <span className="derived-kpi-label">{d.label}</span>
-                <span className="derived-kpi-val">
-                  {d.value}
-                  {derivedFlags.get(d.id) && <> <span className="pill warn">{derivedFlags.get(d.id)}</span></>}
-                </span>
-              </div>
-            ))}
+            {derived.map((d) => {
+              const shown = derivedPresentation.get(d.id);
+              const value = shown?.value ?? d.value;
+              const flag = shown?.flag ?? null;
+              return (
+                <div key={d.id} className="derived-kpi" data-tip={`${d.formula} (${d.inputs})`}
+                  aria-describedby={d.qualityNote ? `hoja-nota-${d.id}` : undefined}>
+                  <span className="derived-kpi-label">{d.label}</span>
+                  <span className="derived-kpi-val">
+                    {value}
+                    {flag && <> <span className="pill warn">{flag}</span></>}
+                  </span>
+                </div>
+              );
+            })}
           </div>
           {derived.map(d => d.qualityNote && <p className="small" key={d.id} id={`hoja-nota-${d.id}`}>{d.qualityNote}</p>)}
         </Section>
@@ -1453,7 +1499,7 @@ function CapturasWorksheet({
             displayedFrameId={displayedFrameId}
             cineWindow={cineWindow}
             onInspect={onInspect}
-            derivedText={derivedCopyText(derived, derivedFlags)}
+            derivedText={derivedCopyText(derived, derivedPresentation)}
             onOpenReport={onOpenReport}
           />
         </Section>

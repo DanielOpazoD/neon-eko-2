@@ -416,8 +416,7 @@
   .rail-strip {
     display: none;
   }
-  .app .screen,
-  .app .screen-group {
+  .app .screen {
     order: 2;
     min-height: 400px;
   }
@@ -437,8 +436,7 @@
     width: 36px;
     height: 36px;
   }
-  .screen,
-  .screen-group-head {
+  .screen {
     padding-left: 12px;
     padding-right: 12px;
   }

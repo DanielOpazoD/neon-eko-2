@@ -46,10 +46,9 @@ function studyPlugin(models) {
       if (id === path.join(root, 'src/ui/TopBar.tsx')) return "export { TopBar } from '/scripts/piloto/TopBar.tsx'";
       if (id === path.join(root, 'src/ui/GuidancePanel.tsx'))
         return 'export function GuidancePanel(){ return null } export function ExamNotice(){ return null }';
-      const inactiveScreen = ['CurriculumScreen','ProgressScreen','ReferencesScreen','ReportScreen','DevPanel','ReviewPanel']
+      const inactiveScreen = ['ReferencesScreen','ReportScreen','DevPanel','ReviewPanel']
         .find((name) => id === path.join(root, 'src/ui', name + '.tsx'));
       if (inactiveScreen) return 'export function ' + inactiveScreen + '(){return null}';
-      if (id === path.join(root, 'src/education/curriculum.ts')) return 'export function evaluateTasks(){return []}';
       if (id === path.join(root, 'src/app/store/educationSlice.ts')) {
         const initial = "caseId: 'normal-excellent-window'";
         assert.ok(source.includes(initial), 'Revisar el caso inicial del simulador');

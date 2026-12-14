@@ -9,6 +9,7 @@ const ALIASES: Partial<Record<AutoMeasureActionId, string>> = {
   'ra-area': 'tamaño aurícula derecha volumen auricular',
   'lvot-vti': 'integral velocidad tiempo tracto de salida ventrículo izquierdo doppler pulsado',
   'av-vti': 'válvula aórtica estenosis gradiente medio continuo',
+  'ar-pht': 'insuficiencia regurgitación aórtica IAo IA hemipresión PHT Vmáx continuo diastólico',
   'mitral-mean-gradient': 'estenosis mitral presión gradiente hemipresión área valvular AVM',
   'mitral-ea': 'llenado mitral onda E onda A relación E/A',
   'tdi-septal': 'e primo e prima e′ tisular septal',

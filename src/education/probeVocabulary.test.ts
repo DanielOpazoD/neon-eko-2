@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
-import { allTasks } from './curriculum';
 
 /**
  * One word per probe motion (ASE 2019, Key Points #1): tilt changes the plane and is «abanica», like the «Tilt (abanico)»
@@ -14,11 +13,9 @@ import { allTasks } from './curriculum';
 const MOTION_VERB = /\bangul(a|ar|ando)\b/i;
 
 describe('probe motion vocabulary', () => {
-  it('asks for a tilt as «abanica» in the view hints and the curriculum, never «angula»', () => {
+  it('asks for a tilt as «abanica» in the view hints, never «angula»', () => {
     const hints = VIEW_TARGETS.flatMap((v) => v.hints.map((h) => `${v.id}: ${h}`));
     assert.deepEqual(hints.filter((h) => MOTION_VERB.test(h)), []);
-    const tasks = allTasks().flatMap((t) => [`${t.id}: ${t.title}`, `${t.id}: ${t.why}`]);
-    assert.deepEqual(tasks.filter((s) => MOTION_VERB.test(s)), []);
     assert.ok(hints.some((h) => h.startsWith('a5c:') && /abanica ligeramente anterior/.test(h)));
   });
 

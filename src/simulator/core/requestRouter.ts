@@ -1,5 +1,5 @@
 import { focusLvotPw, gateFromEjectionCine, pwViewInEjection } from '@/simulator/measurements/lvotPwAcquisition';
-import { aorticCwCursorFromCine } from '@/simulator/measurements/aorticCwAcquisition';
+import { aorticCwCursorFromCine, focusArCw } from '@/simulator/measurements/aorticCwAcquisition';
 import { aimLvotSurvey } from '@/simulator/measurements/lvotSurvey';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
@@ -228,6 +228,11 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;
       return { kind: 'canonicalControl', ...focusLvotPw(frame, control, req.focus === 'lvot-pw-intercostal') };
+    }
+    if (req.focus === 'ar-cw' && (view.id === 'a5c' || view.id === 'a3c')) {
+      const frame = ctx.displayedFrame ?? ctx.cine.newest;
+      if (!frame) return null;
+      return { kind: 'canonicalControl', ...focusArCw(frame, control) };
     }
     if (view.id === 'rv-focused' && req.focus !== 'ra') {
       if (rodero) {
@@ -468,7 +473,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         cycleStateAt(refFrame.tables, diaPhase, refFrame.flow.flowPeaks),
       );
       const rodero = refFrame.scene.heartClassifier
-        ? ctx.experimental.roderoHeart('rodero', ctx.heart, refFrame.tables, refFrame.scene.thorax)
+        ? ctx.experimental.roderoHeart('rodero', ctx.heart, ctx.tables, ctx.thorax)
         : null;
       const heartClassifier =
         rodero && rodero.vh.referenceHeart === refFrame.scene.heart

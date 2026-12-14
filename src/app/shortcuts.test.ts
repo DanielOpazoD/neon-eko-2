@@ -123,7 +123,7 @@ describe('keyboard shortcuts', () => {
   });
 
   it('acts off the scanner screen only for the shortcuts sheet and Esc', () => {
-    for (const screen of ['report', 'curriculum', 'progress', 'references']) {
+    for (const screen of ['report', 'references']) {
       assert.equal(shortcutApplies(key('ArrowDown'), screen), false, `${screen}: the page scrolls`);
       assert.equal(shortcutApplies(key('p'), screen), false, `${screen}: no modality change unseen`);
       assert.equal(shortcutApplies(key('?'), screen), true);

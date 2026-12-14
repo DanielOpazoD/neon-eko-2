@@ -409,13 +409,16 @@ export function computeColorField(
       const depthSnr = colorDepthSnrFactor(r, attenFreqMHz);
       let isBlood = tissue === Tissue.Blood;
       if (!isBlood && bloomSamples > 0) {
-        // blooming: colour bleeds onto adjacent tissue when gain is high
+        // blooming: colour bleeds onto adjacent tissue when gain is high (bounded per scan line, matching glslDoppler.ts)
         for (let d = 1; d <= bloomSamples && !isBlood; d++) {
-          if (frame.tissue[idx - d] === Tissue.Blood || frame.tissue[idx + d] === Tissue.Blood)
+          if (
+            (si >= d && frame.tissue[idx - d] === Tissue.Blood) ||
+            (si + d < samples && frame.tissue[idx + d] === Tissue.Blood)
+          )
             isBlood = true;
-          if (li > 0 && frame.tissue[idx - samples] === Tissue.Blood) isBlood = true;
-          if (li < lines - 1 && frame.tissue[idx + samples] === Tissue.Blood) isBlood = true;
         }
+        if (!isBlood && li > 0 && frame.tissue[idx - samples] === Tissue.Blood) isBlood = true;
+        if (!isBlood && li < lines - 1 && frame.tissue[idx + samples] === Tissue.Blood) isBlood = true;
       }
       const isClutterTissue = tissue === Tissue.Myocardium || tissue === Tissue.Valve;
       if (!isBlood && !isClutterTissue) continue;

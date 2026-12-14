@@ -105,7 +105,7 @@ export interface SimInput {
   /**
    * Nobody is looking: the learner is on another screen or the tab is hidden. The simulator stops stepping until an
    * input wakes it, and simulated time stands still meanwhile. It traced, analysed and transferred frames at full
-   * cadence while the learner read the report or the curriculum, and kept the Doppler audio going.
+   * cadence while the learner read the report or references, and kept the Doppler audio going.
    */
   paused?: boolean;
   /**
@@ -329,7 +329,7 @@ export type SimRequest =
   | { kind: 'autoStripScale'; target: ScaleTarget }
   | { kind: 'autoTrace'; x0: number; x1: number; outflow?: SpectralTraceTarget }
   /** The probe control that reaches a canonical view from the window, computed on the worker's own models (B7). */
-  | { kind: 'canonicalControl'; viewId: string; focus?: 'ra' | 'la' | 'mr' | 'lvot-pw' | 'lvot-pw-intercostal' }
+  | { kind: 'canonicalControl'; viewId: string; focus?: 'ra' | 'la' | 'mr' | 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw' }
   | { kind: 'lvotSurvey'; view: LvotView }
   | { kind: 'trWindow'; window: TrWindow }
   /** What the model holds at one point of the displayed frame — polar in the image, or a torso point of the 3D
@@ -491,4 +491,19 @@ export function frameTransferList(out: SimOutput): Transferable[] {
   if (out.ecg.byteLength > 0) list.push(out.ecg.buffer);
   if (out.bitmap) list.push(out.bitmap);
   return list;
+}
+
+/**
+ * Strips the per-segment LV coverage arrays from `tutorView` before structured-cloning a worker frame message:
+ * UI consumers of `tutorView` (`ImageHud`, `GuidancePanel`, `App`) never read `tutorView.segments` (all segment
+ * overlays read `view.segments`), so cloning both when `tutorView !== view` duplicates ~6.3 KB/frame.
+ * Returns `out` untouched when `tutorView` is absent or already empty, and never mutates `out.tutorView`.
+ */
+export function trimTutorViewForWire(out: SimOutput): SimOutput {
+  const tv = out.tutorView;
+  if (!tv || (tv.segments.aha17.length === 0 && tv.segments.lv16.length === 0)) return out;
+  return {
+    ...out,
+    tutorView: { ...tv, segments: { aha17: [], lv16: [] } },
+  };
 }

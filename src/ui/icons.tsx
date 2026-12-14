@@ -281,7 +281,7 @@ export function IconArrowPointer({ size }: { size?: number }) {
   );
 }
 
-/** Hamburger menu icon: secondary navigation (Informe, Referencias, Currículo). */
+/** Hamburger menu icon: secondary navigation (Informe, Referencias). */
 export function IconMenu({ size }: { size?: number }) {
   return (
     <I size={size}>

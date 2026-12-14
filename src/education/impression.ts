@@ -4,15 +4,15 @@ import {
   modelMyocardialDisease,
   modelPulmonaryAssessment,
 } from './modelInterpretation';
+import { lvMassDevereuxG } from '@/clinical/formulas';
 import { AORTIC_STENOSIS_RULES } from '@/clinical/reference-values';
-import { annularRelaxationLimits, rangeFlag } from '@/clinical/guidelines/normalRanges';
+import { annularRelaxationLimits, NORMAL_RANGES, rangeFlag } from '@/clinical/guidelines/normalRanges';
 import {
   efCategory,
   gradeAorticRegurgitation,
   gradeAorticStenosis,
   gradeMitralRegurgitation,
   LOW_FLOW_SVI_ML_M2,
-  wallThickened,
 } from '@/clinical/guidelines/valveGrading';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 
@@ -164,6 +164,14 @@ export function aorticStenosisInput(t: StructuredEchoTruth) {
   };
 }
 
+function isAsymmetricSeptalHypertrophy(t: StructuredEchoTruth): boolean {
+  return t.lv.ivsdCm >= 1.5 && t.lv.ivsdCm / Math.max(0.5, t.lv.lvpwdCm) >= 1.3;
+}
+
+function lvMassIndexGm2(t: StructuredEchoTruth): number {
+  return lvMassDevereuxG(t.lv.eddCm, t.lv.ivsdCm, t.lv.lvpwdCm) / t.bsaM2;
+}
+
 /** Expected findings for a case, derived from its structured truth with the thresholds of the guidelines used in the app. */
 export function expectedFindings(t: StructuredEchoTruth): string[] {
   const out = new Set<string>();
@@ -174,11 +182,9 @@ export function expectedFindings(t: StructuredEchoTruth): string[] {
   const edviHigh = t.sex === 'female' ? 61 : 74;
   if (t.lv.edvMl / t.bsaM2 > edviHigh || rangeFlag('lv-edd', t.sex, t.lv.eddCm) === 'high')
     out.add('lv-dilated');
-  if (t.lv.ivsdCm >= 1.5 && t.lv.ivsdCm / Math.max(0.5, t.lv.lvpwdCm) >= 1.3)
-    out.add('asymmetric-septal-hypertrophy');
-  // walls above the sex's upper limit (1.0 cm men, 0.9 cm women): a 1.1 cm limit for everyone missed the mild
-  // concentric hypertrophy the moderate stenosis and the AF case describe in their women
-  else if (wallThickened(t.lv.ivsdCm, t.lv.lvpwdCm, t.sex)) out.add('lvh');
+  if (isAsymmetricSeptalHypertrophy(t)) out.add('asymmetric-septal-hypertrophy');
+  // ASE/EACVI 2015 chamber quantification: LVH by indexed Devereux LV mass (> 115 g/m² men, > 95 g/m² women)
+  else if (rangeFlag('lv-mass-index', t.sex, lvMassIndexGm2(t)) === 'high') out.add('lvh');
   if (t.wallMotion.abnormalSegments.length) out.add('rwma');
   if (t.lvot.peakGradientMmHg >= 30) out.add('lvot-obstruction');
   // integrative grading (valveGrading.ts): the flow decides a discordant stenosis, and two of three criteria the regurgitation
@@ -276,8 +282,7 @@ function regurgitationBasis(
  * Why a finding is or is not expected, in one short line of model values and the cut-off that decided (shown under a
  * missed or wrongly ticked item once the impression is corrected). Built from the predicates `expectedFindings` uses, so
  * it never contradicts the key; a value that rounds onto the other side of its cut-off gets one or two more decimals.
- * Null where no single value decides: LV hypertrophy (its criterion, wall thickness or mass, is pending), tamponade,
- * AF, prolapse and the normal study.
+ * Null where no single value decides: tamponade, AF, prolapse and the normal study.
  */
 export function findingBasis(id: string, t: StructuredEchoTruth): string | null {
   const female = t.sex === 'female';
@@ -292,9 +297,19 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     const dilated = t.lv.edvMl / t.bsaM2 > vi || rangeFlag('lv-edd', t.sex, t.lv.eddCm) === 'high';
     return `VTDVI ${num(t.lv.edvMl / t.bsaM2, 0, ['>', vi])} mL/m² (> ${vi}) · DTDVI ${num(t.lv.eddCm, 1, ['>', dd])} cm (> ${es(dd)})${then(dilated, 'dilatado', 'normal')}`;
   }
+  if (id === 'lvh') {
+    const lim = NORMAL_RANGES['lv-mass-index']![t.sex].high!;
+    const imvi = lvMassIndexGm2(t);
+    const val = `IMVI ${num(imvi, 0, ['>', lim])} g/m² (> ${lim})`;
+    if (isAsymmetricSeptalHypertrophy(t)) {
+      const ratio = t.lv.ivsdCm / Math.max(0.5, t.lv.lvpwdCm);
+      return `${val} · SIV/PP ${num(ratio, 1, ['≥', 1.3])} → hipertrofia septal asimétrica`;
+    }
+    return `${val}${then(imvi > lim, 'HVI', 'normal')}`;
+  }
   if (id === 'asymmetric-septal-hypertrophy') {
     const ratio = t.lv.ivsdCm / Math.max(0.5, t.lv.lvpwdCm);
-    const asym = t.lv.ivsdCm >= 1.5 && ratio >= 1.3;
+    const asym = isAsymmetricSeptalHypertrophy(t);
     return `SIV ${num(t.lv.ivsdCm, 1, ['≥', 1.5])} cm (≥ 1,5) · SIV/PP ${num(ratio, 1, ['≥', 1.3])} (≥ 1,3)${then(asym, 'asimétrica', 'no asimétrica')}`;
   }
   if (id === 'rwma') {

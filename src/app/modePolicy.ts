@@ -7,10 +7,8 @@ export interface ModePolicy {
   presetsEnabled: boolean;
   /** Hints toggle and hint content. */
   hintsEnabled: boolean;
-  /** Curriculum / progress / references screens reachable. */
+  /** References screen reachable. */
   learningScreensEnabled: boolean;
-  /** Automatic curriculum task evaluation runs on each frame. */
-  evaluateCurriculum: boolean;
   /** Physics overlay and dev panel may be shown. */
   devToolsAllowed: boolean;
   /**
@@ -81,7 +79,6 @@ export function modePolicy(mode: ProductMode): ModePolicy {
     presetsEnabled: !exam,
     hintsEnabled: !exam,
     learningScreensEnabled: !exam,
-    evaluateCurriculum: !exam,
     devToolsAllowed: !exam,
     freeMeasurementsScored: !exam,
     navigatorAnatomy: !exam,
@@ -91,12 +88,10 @@ export function modePolicy(mode: ProductMode): ModePolicy {
 }
 
 /** The screens that teach (decision 244): closed while the exam runs (`learningScreensEnabled`). */
-const LEARNING_SCREENS: readonly string[] = ['references', 'curriculum', 'progress'];
+const LEARNING_SCREENS: readonly string[] = ['references'];
 
 /**
- * The screen a mode shows for the one asked: a learning screen the mode closes gives way to the simulator. The exam
- * disabled their buttons, but an exam started from the progress screen kept it open, and its export listed the event
- * that names the case drawn.
+ * The screen a mode shows for the one asked: a learning screen the mode closes gives way to the simulator.
  */
 export function screenInMode<S extends string>(screen: S, mode: ProductMode): S | 'simulator' {
   return !modePolicy(mode).learningScreensEnabled && LEARNING_SCREENS.includes(screen)
