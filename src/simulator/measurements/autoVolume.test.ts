@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { biplaneVolume, deriveCalculations } from '@/education/report';
 import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
@@ -487,5 +487,166 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
     const degenerate = extractChamberContour(noBloodBasal, SPEC, 'rv');
     assert.ok(degenerate, 'RV contour still traces because ModeratorBand is inside RV_CAVITY_SET');
     assert.equal(degenerate.rvBasalCm, undefined, 'rvBasal must require >= 10 RvCavity samples');
+  });
+
+  it('measures rv-basal parallel to the tricuspid plane within ±10% of truth across all 10 cases, preventing HFrEF false positive and keeping PH dilated', () => {
+    const rdr = new ProceduralSliceRenderer();
+    let evaluated = 0;
+
+    for (const viewId of ['rv-focused', 'a4c'] as const) {
+      const sectorDeg = viewId === 'a4c' ? 100 : 80;
+      const spec = { ...SPEC, sectorRad: (sectorDeg * Math.PI) / 180 };
+      for (const ci of CASE_INPUTS) {
+        const c = loadCaseById(ci.id);
+        const truth = computeGroundTruth(c);
+        const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+        const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+        const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+        const pose = computeHeartPose(heart, cycleStateAt(tables, 0));
+        const frame = allocPolarFrame(spec);
+        rdr.render(
+          { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) },
+          beam,
+          spec,
+          0,
+          frame,
+        );
+        const rv = extractChamberContour(frame.structure, spec, 'rv');
+        assert.ok(rv?.rvBasalCm, `${ci.id} (${viewId}): expected rvBasalCm`);
+        const measured = rv.rvBasalCm.valueCm;
+        const ref = truth.rv.basalDiameterCm;
+        const relErr = Math.abs(measured - ref) / ref;
+        assert.ok(
+          relErr <= 0.1,
+          `${ci.id} (${viewId}): rvBasal ${measured.toFixed(2)} cm vs truth ${ref.toFixed(2)} cm (${(relErr * 100).toFixed(1)}%)`,
+        );
+        evaluated++;
+
+        if (ci.id === 'hfref-severe-mr') {
+          assert.ok(
+            measured <= 4.0,
+            `hfref-severe-mr (${viewId}) rv-basal must stay normal (<= 4.0 cm, no >4.1 false positive), got ${measured.toFixed(2)} cm`,
+          );
+        }
+        if (ci.id === 'pulmonary-hypertension-rv') {
+          assert.ok(
+            measured > 4.1,
+            `pulmonary-hypertension-rv (${viewId}) rv-basal must stay dilated (> 4.1 cm), got ${measured.toFixed(2)} cm`,
+          );
+          if (viewId === 'a4c') {
+            const mkA4c = (measurementId: string, value: number): Measurement => ({
+              id: measurementId,
+              measurementId,
+              kind: 'linear',
+              label: measurementId,
+              value,
+              units: 'cm',
+              modality: '2d',
+              sourceViewId: 'a4c',
+              viewScore: 95,
+              frameId: 1,
+              phase: 0,
+              timeS: 0,
+              geometry: [
+                { x: 100, y: 100 },
+                { x: 200, y: 100 },
+              ],
+              imageQualityScore: 90,
+              userAssisted: true,
+              referenceGuidelineIds: ['ase-right-heart-2025'],
+              createdAt: '2026-01-01T00:00:00Z',
+            });
+            const derived = deriveCalculations([
+              mkA4c('rv-basal', measured),
+              mkA4c('lv-basal-a4c', truth.lv.eddCm),
+            ]);
+            const ratioRow = derived.find((d) => d.id === 'rv-lv-basal-ratio');
+            assert.ok(
+              ratioRow && ratioRow.num !== undefined && ratioRow.num > 1.0,
+              `PH A4C rv-lv-basal-ratio must exceed 1.0, got ${JSON.stringify(ratioRow)}`,
+            );
+          }
+        }
+      }
+    }
+    assert.equal(evaluated, CASE_INPUTS.length * 2);
+
+    // End-to-end SimulatorCore check on HFrEF RV-focused: stays <= 4.0 cm (no > 4.1 cm false positive)
+    const hfref = loadCaseById('hfref-severe-mr');
+    const { heart, thorax } = buildCaseModels(hfref, REST_PATIENT);
+    const core = new SimulatorCore(hfref, {
+      ...baseInput(),
+      probe: canonicalControl(getViewTarget('rv-focused'), heart, thorax),
+      modality: '2d',
+      quality: 'low',
+      rendererBackend: 'procedural',
+      display: { width: 640, height: 480 },
+    });
+    try {
+      for (let i = 0; i < 40; i++) core.step(0.032);
+      const resp = core.request({ kind: 'autoChamberVolume', chamber: 'rv' });
+      assert.ok(resp?.kind === 'autoChamberVolume' && resp.result.ok && resp.result.rvBasal);
+      assert.ok(
+        resp.result.rvBasal.valueCm <= 4.0,
+        `HFrEF SimulatorCore rv-basal must stay <= 4.0 cm, got ${resp.result.rvBasal.valueCm.toFixed(2)} cm`,
+      );
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('still emits rvBasalCm on a small/shortened RV with longAxisCm ≈ 3.8 cm (below 4.41 cm)', () => {
+    const st = new Uint8Array(SPEC.lines * SPEC.samples);
+    const dr = SPEC.depthCm / SPEC.samples;
+    const dth = SPEC.sectorRad / SPEC.lines;
+    const apexY = 5.0;
+    const baseY = 8.8;
+    const height = baseY - apexY;
+    const halfBase = 1.25;
+
+    for (let li = 0; li < SPEC.lines; li++) {
+      const th = -0.5 * SPEC.sectorRad + (li + 0.5) * dth;
+      const sinTh = Math.sin(th);
+      const cosTh = Math.cos(th);
+      for (let si = 0; si < SPEC.samples; si++) {
+        const r = (si + 0.5) * dr;
+        const x = r * sinTh;
+        const y = r * cosTh;
+        const idx = li * SPEC.samples + si;
+        if (y >= apexY && y <= baseY) {
+          const w = halfBase * Math.sqrt((y - apexY) / height);
+          if (Math.abs(x) <= w) {
+            st[idx] = Structure.RvCavity;
+          } else if (x < -w && x >= -w - 0.5) {
+            st[idx] = Structure.RvWall;
+          } else if (x > w && x <= w + 0.5) {
+            st[idx] = Structure.LvWallSeptal;
+          }
+        } else if (y > baseY && y <= baseY + 1.8 && Math.abs(x) <= halfBase) {
+          st[idx] = Structure.RaCavity;
+        }
+        if (
+          Math.hypot(x + halfBase, y - baseY) <= 0.22 ||
+          Math.hypot(x - halfBase, y - baseY) <= 0.22
+        ) {
+          st[idx] = Structure.TricuspidAnnulus;
+        }
+      }
+    }
+
+    const rv = extractChamberContour(st, SPEC, 'rv');
+    assert.ok(rv, 'Small RV (~3.8 cm long axis) should extract a valid contour');
+    assert.ok(
+      rv.longAxisCm >= 3.2 && rv.longAxisCm <= 4.3,
+      `Expected small RV longAxisCm ≈ 3.8 cm (< 4.41 cm), got ${rv.longAxisCm.toFixed(2)} cm`,
+    );
+    assert.ok(
+      rv.rvBasalCm !== undefined,
+      'Small RV with longAxisCm < 4.41 cm must still compute rvBasalCm (tLo <= tHi)',
+    );
+    assert.ok(
+      rv.rvBasalCm.valueCm >= 1.7 && rv.rvBasalCm.valueCm <= 2.6,
+      `Expected plausible basal chord for small RV, got ${rv.rvBasalCm.valueCm.toFixed(2)} cm`,
+    );
   });
 });

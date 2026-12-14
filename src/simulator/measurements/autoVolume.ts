@@ -62,7 +62,7 @@ export interface ExtractedChamberContour {
   /** Ordered open endocardial contour in un-inverted sector cm: hinge1 -> left wall -> apex -> right wall -> hinge2. */
   contourCm: { x: number; y: number }[];
   cutByDepth: boolean;
-  /** For RV at ED: ASE basal third maximal transverse cavity diameter (cm), parallel to the tricuspid plane. */
+  /** For RV at ED: ASE basal third median transverse cavity diameter (cm), parallel to the tricuspid plane. */
   rvBasalCm?: {
     a: { x: number; y: number };
     b: { x: number; y: number };
@@ -475,19 +475,27 @@ export function traceChamberContour(
       st === Structure.TricuspidValve ||
       st === Structure.ModeratorBand ||
       st === Structure.RvPapillary;
-    const tLo = Math.max(1.2, longAxisCm * 0.18);
-    const tHi = Math.min(longAxisCm * 0.38, Math.max(tLo + 1.0, 3.2));
-    let bestSpan = 0;
+    const tx = (h2.x - h1.x) / baseSpanCm;
+    const ty = (h2.y - h1.y) / baseSpanCm;
+    let nx = -ty;
+    let ny = tx;
+    if (nx * (apex.x - bx) + ny * (apex.y - by) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    const tLo = Math.min(Math.max(1.5, longAxisCm * 0.22), longAxisCm * 0.28);
+    const tHi = Math.min(longAxisCm * 0.34, Math.max(tLo + 0.6, 2.5));
     const stepCm = 0.025;
-    for (let t = tLo; t <= tHi; t += 0.12) {
-      const ox = bx + ax * t;
-      const oy = by + ay * t;
+    const chords: NonNullable<ExtractedChamberContour['rvBasalCm']>[] = [];
+    for (let t = tLo; t <= tHi + 1e-6; t += 0.1) {
+      const ox = bx + nx * t;
+      const oy = by + ny * t;
       let inRun = false;
       let r0 = 0;
       let cavSamples = 0;
       let widest: { s0: number; s1: number } | null = null;
       for (let s = -4.5; s <= 4.5; s += stepCm) {
-        const st = sampleSt(ox + px * s, oy + py * s);
+        const st = sampleSt(ox + tx * s, oy + ty * s);
         if (isRvLumen(st)) {
           if (!inRun) {
             inRun = true;
@@ -508,17 +516,18 @@ export function traceChamberContour(
       if (!widest) continue;
       const len = widest.s1 - widest.s0;
       if (len < 1.5 || len > 7.5) continue;
-      const e0 = sampleSt(ox + px * (widest.s0 - 0.14), oy + py * (widest.s0 - 0.14));
-      const e1 = sampleSt(ox + px * (widest.s1 + 0.14), oy + py * (widest.s1 + 0.14));
+      const e0 = sampleSt(ox + tx * (widest.s0 - 0.14), oy + ty * (widest.s0 - 0.14));
+      const e1 = sampleSt(ox + tx * (widest.s1 + 0.14), oy + ty * (widest.s1 + 0.14));
       if (!isWall(e0) || !isWall(e1)) continue;
-      if (len > bestSpan) {
-        bestSpan = len;
-        rvBasalCm = {
-          a: { x: ox + px * widest.s0, y: oy + py * widest.s0 },
-          b: { x: ox + px * widest.s1, y: oy + py * widest.s1 },
-          valueCm: len,
-        };
-      }
+      chords.push({
+        a: { x: ox + tx * widest.s0, y: oy + ty * widest.s0 },
+        b: { x: ox + tx * widest.s1, y: oy + ty * widest.s1 },
+        valueCm: len,
+      });
+    }
+    if (chords.length > 0) {
+      chords.sort((u, v) => u.valueCm - v.valueCm);
+      rvBasalCm = chords[Math.floor(chords.length / 2)];
     }
   }
 
