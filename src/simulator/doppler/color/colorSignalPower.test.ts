@@ -37,7 +37,7 @@ const close = (a: number, b: number, tol = 1e-9): boolean => Math.abs(a - b) <= 
 // counts, sums and samples on the HEAD snapshot. A comparison of `signalPower` 1 with no power at all only compares the
 // new code with itself. The gain-8 fields were re-pinned when the incoherent-blood gate stopped scaling with gain, so
 // colour gain reveals weak turbulent blood (a few more coloured samples), and again when radial blooming stopped wrapping
-// across scan lines (`si >= d` / `si + d < samples`, matching `glslDoppler.ts`, removing 20 false near-field wrap cells
+// across scan lines (`si >= d` / `si + d < samples`, matching `glslDoppler.ts`, removing 20–21 false near-field wrap cells
 // at `si = 3`); the gain-0 fields did not change.
 
 const PIN_SPEC: PolarFrameSpec = { lines: 24, samples: 72, sectorRad: 1.0, depthCm: 15, focusCm: 8, elevationSamples: 1 };

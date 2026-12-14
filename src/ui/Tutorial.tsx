@@ -8,7 +8,7 @@ import { useSimStore } from '@/app/store';
  */
 function prepareImageControl(): void {
   const st = useSimStore.getState();
-  if (st.modality !== '2d') st.setModality('2d');
+  if (st.modality !== '2d' && !st.frozen && st.mode !== 'exam') st.setModality('2d');
   st.setUi({ consoleTab: 'imagen' });
 }
 
@@ -38,7 +38,7 @@ const STEPS: {
   },
   {
     title: 'Profundidad',
-    body: 'Ajusta la profundidad con [ y ], en la barra inferior o desde Ajustes. Más profundidad muestra estructuras posteriores pero baja el frame rate y la resolución.',
+    body: 'Ajusta la profundidad con [ y ], en la barra rápida al pasar el ratón sobre la imagen o desde Ajustes. Más profundidad muestra estructuras posteriores pero baja el frame rate y la resolución.',
     target: 'depth',
     prepare: prepareImageControl,
   },
