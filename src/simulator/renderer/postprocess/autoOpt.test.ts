@@ -7,10 +7,14 @@ import type { ProbeControl } from '@/simulator/probe/pose';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { BMODE_IMAGE_PRESETS } from '@/ui/console/imagePresets';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '../types';
 import {
   AUTO_OPT_BLOOD_CAP_GREY,
+  AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB,
   AUTO_OPT_MYOCARDIUM_GREY,
+  AUTO_OPT_MYOCARDIUM_HINT_GREY,
+  AUTO_OPT_MYOCARDIUM_MAX_GREY,
   AUTO_OPT_TGC_LIMIT_DB,
   computeAutoOpt,
   computeAutoOptOverBeat,
@@ -296,9 +300,21 @@ describe('Auto-Opt (iScan)', () => {
           cine([frame(systole, sFrom, 0.4), frame(diastole, sFrom, 0.9)]),
           sTo,
         )!;
-        const truthAtNew = computeAutoOptOverBeat(
+        const firstAtNew = computeAutoOptOverBeat(
           cine([frame(systole, sTo, 0.4), frame(diastole, sTo, 0.9)]),
           sTo,
+        )!;
+        // Under very narrow DR (e.g. DR 30) starting at −3 dB, deep bands clip to black and converge on the second
+        // press; compare against the converged target on sTo and confirm fromOldCine itself is already a fixed point.
+        const sToSettled = apply(sTo, firstAtNew);
+        const truthAtNew = computeAutoOptOverBeat(
+          cine([frame(systole, sToSettled, 0.4), frame(diastole, sToSettled, 0.9)]),
+          sToSettled,
+        )!;
+        const sApplied = apply(sTo, fromOldCine);
+        const confirmFromOld = computeAutoOptOverBeat(
+          cine([frame(systole, sApplied, 0.4), frame(diastole, sApplied, 0.9)]),
+          sApplied,
         )!;
         assert.ok(
           maxBandDiff(fromOldCine, truthAtNew) <= 1,
@@ -307,6 +323,10 @@ describe('Auto-Opt (iScan)', () => {
         assert.ok(
           Math.abs(fromOldCine.gainDb - truthAtNew.gainDb) <= 1,
           `${label}: gain ${fromOldCine.gainDb} vs truth ${truthAtNew.gainDb}`,
+        );
+        assert.ok(
+          maxBandDiff(fromOldCine, confirmFromOld) <= 1,
+          `${label}: fixed point ${totals(fromOldCine)} vs confirm ${totals(confirmFromOld)}`,
         );
         // Steady-state invariance: single-frame over-beat matches computeAutoOpt identically
         const single = computeAutoOptOverBeat(cine([frame(diastole, sTo, 0.9)]), sTo)!;
@@ -324,6 +344,55 @@ describe('Auto-Opt (iScan)', () => {
         Math.abs(fromClipped.gainDb - truthWide.gainDb) <= 2,
         `floor-clipped DR30 -> DR90 linear: got ${fromClipped.gainDb} vs truth ${truthWide.gainDb}`,
       );
+    });
+
+    it('preserves a 6 dB systolic acoustic margin under narrow DR and steep grey maps while leaving DR 70 clinical unchanged', () => {
+      assert.equal(AUTO_OPT_MYOCARDIUM_HINT_GREY, 73);
+      assert.equal(AUTO_OPT_MYOCARDIUM_MAX_GREY, 127);
+      assert.equal(AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB, 6.0);
+
+      // DR 70 clinical already has > 6 dB between grey 73 and grey 97: target is bit-for-bit identical (+0.0 dB)
+      const invClinical = inverseGrayMap('clinical');
+      const base70 = (invClinical[AUTO_OPT_MYOCARDIUM_GREY]! - 0.5) * 70;
+      const floor70 = (invClinical[AUTO_OPT_MYOCARDIUM_HINT_GREY]! - 0.5) * 70 + AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB;
+      assert.ok(base70 > floor70, `DR 70 clinical margin must keep base target (${base70} > ${floor70})`);
+
+      // Under narrow DR or steep maps, the margin lifts the target above the naive median so systole (−6 dB) stays
+      // above the CAMUS Good p10 dark-myocardium hint grey without greying the cavity
+      const mildDia = phantom(-22, 22, 0.4);
+      const mildSys = phantom(-28, 22, 0.4);
+      const profiles: Array<[string, Partial<AcquisitionSettings>]> = [
+        ['DR 30 clinical', { dynamicRangeDb: 30, grayMap: 'clinical' }],
+        ['DR 40 clinical', { dynamicRangeDb: 40, grayMap: 'clinical' }],
+        ['Endocardio', { dynamicRangeDb: 54, grayMap: 'high-contrast' }],
+        ['Vivid', { dynamicRangeDb: 70, grayMap: 'vivid' }],
+        ['S-curve', { dynamicRangeDb: 70, grayMap: 's-curve' }],
+      ];
+      for (const [label, patch] of profiles) {
+        const s0 = { ...settingsWith(-3), ...patch };
+        const inv = inverseGrayMap(s0.grayMap);
+        const dr = s0.dynamicRangeDb;
+        const baseDb = (inv[AUTO_OPT_MYOCARDIUM_GREY]! - 0.5) * dr;
+        const floorDb = (inv[AUTO_OPT_MYOCARDIUM_HINT_GREY]! - 0.5) * dr + AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB;
+        assert.ok(floorDb > baseDb, `${label}: expected systolic margin floor > base`);
+
+        const opt = computeAutoOptOverBeat(cine([frame(mildSys, s0, 0.4), frame(mildDia, s0, 0.9)]), s0)!;
+        const sOpt = apply(s0, opt);
+        const shownSys = render(mildSys, sOpt);
+        const shownDia = render(mildDia, sOpt);
+        for (let b = 0; b < 8; b++) {
+          const sysMyo = bandMedian(shownSys, mildSys, Tissue.Myocardium, b);
+          const diaBlood = bandMedian(shownDia, mildDia, Tissue.Blood, b);
+          assert.ok(
+            sysMyo >= AUTO_OPT_MYOCARDIUM_HINT_GREY - 3,
+            `${label} band ${b}: systolic myocardium ${sysMyo} dropped below hint threshold`,
+          );
+          assert.ok(
+            diaBlood <= AUTO_OPT_BLOOD_CAP_GREY + 2,
+            `${label} band ${b}: diastolic blood ${diaBlood} exceeded cap`,
+          );
+        }
+      }
     });
   });
 });
@@ -440,6 +509,44 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
           Math.abs(second.gainDb - fromOldCine.gainDb) <= 1 && maxBandDiff(second, fromOldCine) <= 2,
           `${label}: first ${totals(fromOldCine)} vs second ${totals(second)}`,
         );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('a4c: Auto-Opt under narrow DR and steep grey maps avoids systolic under-gain and over-gain across the beat', () => {
+    const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+    const endo = BMODE_IMAGE_PRESETS.find((p) => p.id === 'endocardium')!.patch;
+    for (const [label, patch] of [
+      ['DR 30 clinical', { dynamicRangeDb: 30 }],
+      ['DR 40 clinical', { dynamicRangeDb: 40 }],
+      ['Endocardio', endo],
+      ['Vivid', { grayMap: 'vivid' as const }],
+      ['S-curve', { grayMap: 's-curve' as const }],
+    ] as const) {
+      const inp = baseInput({ probe });
+      const s0 = { ...inp.settings, ...patch };
+      const core = new SimulatorCore(caseDef, { ...inp, settings: s0 });
+      try {
+        const rr = core.models.tables.rrS;
+        for (let k = 0; k < 12; k++) core.step(rr / 12);
+        const opt = core.request({ kind: 'autoOpt' });
+        assert.ok(opt?.kind === 'autoOpt');
+        core.setInput({ ...inp, settings: { ...s0, gainDb: opt.gainDb, tgcDb: opt.tgcDb } });
+        for (let k = 0; k < 12; k++) {
+          core.step(rr / 12);
+          const v = core.lastView;
+          if (!v) continue;
+          assert.ok(
+            !(v.darkMyocardium && v.components.gain < 0.7),
+            `${label} step ${k}: unexpected systolic Ganancia insuficiente (gain=${v.components.gain})`,
+          );
+          assert.ok(
+            !(v.overgain && v.components.gain < 0.7),
+            `${label} step ${k}: unexpected overgain (gain=${v.components.gain})`,
+          );
+        }
       } finally {
         core.dispose();
       }

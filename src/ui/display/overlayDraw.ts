@@ -10,7 +10,7 @@ import {
   type SimStore,
 } from '@/app/store';
 import { classifyDopplerAngle, type DopplerAngleQuality } from '@/education/technique';
-import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
+import { resolveFrozenColorSettings, resolveFrozenDisplaySettings } from '@/simulator/core/acquisitionKeys';
 import type { GateInfo, SimOutput, StripInfo } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
@@ -361,6 +361,8 @@ export function drawOverlay(
   } = hud.frozen && hud.acquisition ? hud.acquisition : st;
   const color =
     hud.frozen && hud.acquisition ? resolveFrozenColorSettings(acqColor, st.color) : acqColor;
+  const displaySettings =
+    hud.frozen && hud.acquisition ? resolveFrozenDisplaySettings(settings, st.settings) : settings;
   const dpr = window.devicePixelRatio || 1;
   const W = hud.width,
     H = hud.height;
@@ -450,20 +452,20 @@ export function drawOverlay(
   ctx.stroke();
   ctx.restore();
   if (modality === '2d' || modality === 'color') {
-    drawGrayscaleBar(ctx, m, W, sectorH, settings);
+    drawGrayscaleBar(ctx, m, W, sectorH, displaySettings);
   }
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, W, sectorH);
   ctx.clip();
   // A zero TGC curve carries no information about gain compensation.
-  if (settings.tgcDb.some((db) => db !== 0)) {
+  if (displaySettings.tgcDb.some((db) => db !== 0)) {
     ctx.strokeStyle = 'rgba(92,200,255,0.5)';
     ctx.beginPath();
     for (let i = 0; i <= 20; i++) {
       const d = (i / 20) * m.depthCm;
       const y = m.apexY + d * m.pxPerCm;
-      const db = tgcAtDepth(settings, d);
+      const db = tgcAtDepth(displaySettings, d);
       const x = 14 + (db / 15) * 10;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);

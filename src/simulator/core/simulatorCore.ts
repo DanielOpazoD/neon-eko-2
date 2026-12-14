@@ -62,7 +62,13 @@ import {
 import { analyzeView, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { constrainAcquisition } from './acquisitionInput';
-import { analysisSettingsKey, artifactOverridesKey, patientKey, probeKey } from './acquisitionKeys';
+import {
+  analysisSettingsKey,
+  artifactOverridesKey,
+  patientKey,
+  persistenceSettingsKey,
+  probeKey,
+} from './acquisitionKeys';
 import { buildChainedBeatTables, computePhaseMarks } from './beatChaining';
 import { BeatHistory } from './beatHistory';
 import { CineBuffer, type CineFrame, type FrameFormation } from './cineBuffer';
@@ -167,6 +173,7 @@ export class SimulatorCore {
   private frameIntervalS = 1 / 30;
   private lastFrameTimeS = NaN;
   private lastPersistence = 0;
+  private prevPersistenceKey = '';
   private lastAnalysis: ViewAnalysis | null = null;
   private analysisCounter = 0;
   /**
@@ -178,8 +185,10 @@ export class SimulatorCore {
   private tutorAnalysis: ViewAnalysis | null = null;
   private beatAnalyses: ViewAnalysis[] = [];
   private analysisKey = '';
+  private analysisPoseKey = '';
   private analysisBeat = -1;
   private analysisFresh = true;
+  private analysisSettling = false;
   /** Experimental assets arrived so far: each changes what the beam meets, so the tutor's analysis starts over. */
   private assetVersion = 0;
   /** The learner's session the frames are acquired in (`SimInput.sessionEpoch`). */
@@ -410,7 +419,11 @@ export class SimulatorCore {
       this.tutorAnalysis = null;
       this.beatAnalyses = [];
       this.analysisKey = '';
+      this.analysisPoseKey = '';
+      this.analysisFresh = true;
+      this.analysisSettling = false;
       this.analysisCounter = 0;
+      this.prevPersistenceKey = '';
       this.cine.clear();
       // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
       this.rvFocusedPreset = null;
@@ -757,6 +770,7 @@ export class SimulatorCore {
       this.consoleState = createConsoleState(this.caseDef.seed);
       this.colorDriver.resize(spec.lines * spec.samples);
       this.lastFrameTimeS = NaN;
+      this.prevPersistenceKey = '';
     }
     this.frame.spec = spec;
     const elapsed = Number.isFinite(this.lastFrameTimeS)
@@ -766,13 +780,16 @@ export class SimulatorCore {
     const phase = this.clock.current.phase;
     const scene = this.scene(phase);
     const previous = this.cine.newest;
-    // An abrupt move between windows must not mix echoes from different planes.
+    const pKey = persistenceSettingsKey(inp.settings);
+    // An abrupt move between windows or a pre-grayMap console/echo edit must not mix echoes from different planes or calibrations.
     const historyFits = previous && previous.acquisition.modelVersion === this.modelVersion
       && !!previous.scene.heartClassifier === !!scene.heartClassifier
       && previous.scene.imageFormation === scene.imageFormation
+      && pKey === this.prevPersistenceKey
       && distance(previous.beam.origin, beam.origin) <= PERSISTENCE_JUMP_CM
       && dot(previous.beam.forward, beam.forward) >= PERSISTENCE_JUMP_COS
       && dot(previous.beam.lateral, beam.lateral) >= PERSISTENCE_JUMP_COS;
+    this.prevPersistenceKey = pKey;
     // The setting weighs the history per acquired frame, not per formed one: at the 27.3 Hz high-tier cadence the history
     // lasted 35 ms instead of the scanner's 14 (68.6 Hz), and leaflets left +14 grey afterimages in the cavity (now +3).
     const acquiredIntervalS =
@@ -791,15 +808,19 @@ export class SimulatorCore {
       budgetMs: this.frameBudgetMs,
       sceneAtPhase: (ph) => this.scene(ph),
     };
-    const key = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${analysisSettingsKey(inp.settings)}#${inp.modality}#${
+    const poseKey = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${inp.modality}#${
       inp.hintViewId ?? ''}#${this.artifactKey}#${inp.anatomy ?? 'analytic'}#${inp.imageFormation ?? 'lattice'}#${
       inp.rendererBackend ?? ''}#${this.tier}#${this.assetVersion}`;
+    const key = `${poseKey}#${analysisSettingsKey(inp.settings)}`;
     const beat = this.clock.current.beatIndex;
     if (key !== this.analysisKey) {
+      const samePose = poseKey === this.analysisPoseKey && this.tutorAnalysis !== null;
       this.analysisKey = key;
+      this.analysisPoseKey = poseKey;
       this.beatAnalyses = [];
       this.analysisBeat = beat;
       this.analysisFresh = true;
+      this.analysisSettling = samePose;
       this.analysisCounter = 0;
     } else if (beat !== this.analysisBeat) {
       if (this.beatAnalyses.length) {
@@ -808,6 +829,7 @@ export class SimulatorCore {
       }
       this.beatAnalyses = [];
       this.analysisBeat = beat;
+      this.analysisSettling = false;
     }
     const rrS = this.clock.current.rrS;
     const framesPerBeat =
@@ -909,6 +931,9 @@ export class SimulatorCore {
       if (this.analysisFresh || !this.tutorAnalysis) {
         this.tutorAnalysis = this.lastAnalysis;
         this.analysisFresh = false;
+      } else if (this.analysisSettling && this.beatAnalyses.length >= 2) {
+        const byScore = [...this.beatAnalyses].sort((a, b) => a.score - b.score);
+        this.tutorAnalysis = byScore[byScore.length >> 1]!;
       }
     }
     const tCine = performance.now();

@@ -53,6 +53,11 @@ function sameEcho(a: AcquisitionSettings, b: AcquisitionSettings): boolean {
 
 /** CAMUS Good apical 4-chamber end-diastole median greys: the myocardium aimed at, the cavity not to exceed. */
 export const AUTO_OPT_MYOCARDIUM_GREY = CAMUS_GOOD['4CH-ED'].myocardiumGrey.median;
+export const AUTO_OPT_MYOCARDIUM_HINT_GREY = Math.min(
+  ...Object.values(CAMUS_GOOD).map((q) => q.myocardiumGrey.p10),
+);
+export const AUTO_OPT_MYOCARDIUM_MAX_GREY = CAMUS_GOOD['4CH-ED'].myocardiumGrey.p90;
+export const AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB = 6.0;
 export const AUTO_OPT_BLOOD_CAP_GREY = CAMUS_GOOD['4CH-ED'].cavityGrey.median;
 /** Fewest myocardium (or blood) samples of a frame whose median a band trusts. */
 const MIN_BAND_SAMPLES = 24;
@@ -215,8 +220,13 @@ function voteFrame(
   const invTgt = inverseGrayMap(target.grayMap ?? 'clinical');
   // Log compression pivots at mid grey (y = 0.5 → DR_PIVOT_DB), so echo level relative to DR_PIVOT_DB is (y − 0.5)·DR.
   // Inverting the frame with its acquired DR/grey map and aiming at target's DR/grey map keeps Auto-Opt accurate right
-  // after switching dynamic range or grey map (live or frozen).
-  const dbRelMyoTgt = (invTgt[AUTO_OPT_MYOCARDIUM_GREY]! - 0.5) * tgtDr;
+  // after switching dynamic range or grey map (live or frozen). Under narrow DR or steep grey maps, guarantee at least
+  // AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB above the dark-myocardium hint grey (capped at CAMUS p90) so systole stays clear.
+  const dbRelMyoBase = (invTgt[AUTO_OPT_MYOCARDIUM_GREY]! - 0.5) * tgtDr;
+  const dbRelMyoFloor =
+    (invTgt[AUTO_OPT_MYOCARDIUM_HINT_GREY]! - 0.5) * tgtDr + AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB;
+  const dbRelMyoCap = (invTgt[AUTO_OPT_MYOCARDIUM_MAX_GREY]! - 0.5) * tgtDr;
+  const dbRelMyoTgt = Math.min(dbRelMyoCap, Math.max(dbRelMyoBase, dbRelMyoFloor));
   const dbRelBloodTgt = (invTgt[AUTO_OPT_BLOOD_CAP_GREY]! - 0.5) * tgtDr;
   for (let b = 0; b < BAND_COUNT; b++) {
     const count = myoN[b]!;

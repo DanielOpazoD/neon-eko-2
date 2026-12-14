@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { useSimStore } from '@/app/store';
+import type { SimOutput } from '@/simulator/core/protocol';
 import { computeSectorMapping, polarToPixel } from '@/simulator/renderer/scanConvert';
 import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
+import { computeGrayscaleBarGeometry, sampleGrayscaleRamp } from './grayscaleBar';
 import {
   chipLabel,
   chipTechniqueDot,
   computeMmodeDepthTicks,
   computeValueChipLayout,
+  drawOverlay,
   registerOverlayRedraw,
   resolveFlowAngleBadge,
   withExportOverlay,
@@ -349,5 +353,206 @@ describe('live flow-angle HUD badge', () => {
       null,
     );
     assert.equal(resolveFlowAngleBadge(practiceSt('mitral-e'), '2d', mvpCwGate), null);
+  });
+});
+
+describe('frozen overlay live display settings sync', () => {
+  interface RecordedDraw {
+    texts: Array<{ text: string; x: number; y: number }>;
+    rects: Array<{ x: number; y: number; w: number; h: number; fillStyle: string }>;
+    paths: Array<{ kind: 'fill' | 'stroke'; style: string; points: Array<{ x: number; y: number }> }>;
+  }
+
+  function makeMockCanvas(): { canvas: HTMLCanvasElement; log: RecordedDraw } {
+    const log: RecordedDraw = { texts: [], rects: [], paths: [] };
+    let currentPts: Array<{ x: number; y: number }> = [];
+    const ctx = {
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      globalAlpha: 1,
+      lineJoin: 'miter',
+      lineCap: 'butt',
+      setTransform() {},
+      clearRect() {},
+      save() {},
+      restore() {},
+      clip() {},
+      setLineDash() {},
+      rect() {},
+      arc() {},
+      closePath() {},
+      strokeRect() {},
+      strokeText() {},
+      measureText(t: string) {
+        return { width: t.length * 6 };
+      },
+      beginPath() {
+        currentPts = [];
+      },
+      moveTo(x: number, y: number) {
+        currentPts.push({ x, y });
+      },
+      lineTo(x: number, y: number) {
+        currentPts.push({ x, y });
+      },
+      fill() {
+        log.paths.push({ kind: 'fill', style: String(this.fillStyle), points: [...currentPts] });
+      },
+      stroke() {
+        log.paths.push({ kind: 'stroke', style: String(this.strokeStyle), points: [...currentPts] });
+      },
+      fillRect(x: number, y: number, w: number, h: number) {
+        log.rects.push({ x, y, w, h, fillStyle: String(this.fillStyle) });
+      },
+      fillText(text: string, x: number, y: number) {
+        log.texts.push({ text, x, y });
+      },
+    };
+    const canvas = {
+      width: 0,
+      height: 0,
+      parentElement: null,
+      getContext() {
+        return ctx;
+      },
+    } as unknown as HTMLCanvasElement;
+    return { canvas, log };
+  }
+
+  function runFrozenOverlay(
+    acquiredPatch: Partial<typeof DEFAULT_ACQUISITION>,
+    livePatch: Partial<typeof DEFAULT_ACQUISITION>,
+    showPhysics = false,
+  ): { log: RecordedDraw; sector: ReturnType<typeof computeSectorMapping> } {
+    const baseSt = useSimStore.getInitialState();
+    const acquiredSettings = {
+      ...DEFAULT_ACQUISITION,
+      tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
+      ...acquiredPatch,
+    };
+    const liveSettings = {
+      ...DEFAULT_ACQUISITION,
+      tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
+      ...livePatch,
+    };
+    const W = 792;
+    const H = 640;
+    const spec = polarSpecFor(acquiredSettings, 'medium');
+    const sector = computeSectorMapping(spec, W, H, false, 1);
+    const hud = {
+      width: W,
+      height: H,
+      frozen: true,
+      sector: { ...sector, x: 0, y: 0 },
+      strip: { kind: null, x: 0, y: H, width: W, height: 0, columns: 0, topValue: 0, bottomValue: 0, secondsPerColumn: 0 },
+      ecg: [],
+      cineWindow: { startS: 0, endS: 0, frameS: 0 },
+      stats: { lines: spec.lines },
+      acquisition: {
+        modality: '2d' as const,
+        settings: acquiredSettings,
+        color: baseSt.color,
+        spectral: baseSt.spectral,
+        cursorThetaRad: 0,
+        gateDepthCm: 8,
+        patient: baseSt.patient,
+      },
+    } as unknown as SimOutput;
+    const st = {
+      ...baseSt,
+      modality: '2d' as const,
+      settings: liveSettings,
+      measurements: [],
+      reviewMarkers: [],
+      teachingArrows: [],
+      ui: {
+        ...baseSt.ui,
+        showEcg: false,
+        showSegments: false,
+        showAnatomyLabels: false,
+        showPhysics,
+        reviewMode: false,
+      },
+    };
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = { devicePixelRatio: 1 };
+    const { canvas, log } = makeMockCanvas();
+    try {
+      drawOverlay(canvas, hud, st, []);
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWindow;
+    }
+    return { log, sector };
+  }
+
+  it('uses live DR, grayMap, and tintMap for the frozen grayscale bar while keeping focal caret and physics focal zone locked to acquired focus', () => {
+    const { log, sector } = runFrozenOverlay(
+      { dynamicRangeDb: 70, grayMap: 'clinical', tintMap: 'gray', focusCm: 9, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] },
+      { dynamicRangeDb: 45, grayMap: 'vivid', tintMap: 'sepia', focusCm: 14, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] },
+      true,
+    );
+    // Grayscale bar reflects live DR (45 dB), not acquired DR (70 dB)
+    assert.ok(log.texts.some((t) => t.text === '45 dB'), `expected '45 dB' label, got ${JSON.stringify(log.texts)}`);
+    assert.ok(!log.texts.some((t) => t.text === '70 dB'), 'stale acquired DR must not be drawn');
+
+    // Grayscale bar ramp pixels reflect live vivid + sepia transfer curve
+    const geom = computeGrayscaleBarGeometry(sector, 792, 640, false, 45);
+    assert.equal(geom.visible, true);
+    const expectedRamp = sampleGrayscaleRamp(geom.bh, 'vivid', 'sepia');
+    const midIdx = Math.floor(geom.bh / 2);
+    const barRects = log.rects.filter((r) => r.x === geom.bx && r.w === geom.bw && r.h === 1);
+    assert.equal(barRects.length, geom.bh);
+    const expectedMid = expectedRamp[geom.bh - 1 - midIdx]!;
+    assert.equal(barRects[midIdx]!.fillStyle, `rgb(${expectedMid[0]},${expectedMid[1]},${expectedMid[2]})`);
+
+    // Focal caret and physics 'zona focal' label remain locked to acquired focusCm (9 cm, not live 14 cm)
+    const caret = log.paths.find((p) => p.kind === 'fill' && p.style === '#ffc857');
+    assert.ok(caret, 'expected focal caret fill');
+    const acquiredFy = sector.apexY + 9 * sector.pxPerCm;
+    assert.ok(
+      Math.abs(caret.points[0]!.y - acquiredFy) < 1e-6,
+      `focal caret y=${caret.points[0]!.y} must stay at acquired focus y=${acquiredFy}`,
+    );
+    const focalLabel = log.texts.find((t) => t.text === 'zona focal');
+    assert.ok(focalLabel);
+    const acquiredLabelY = sector.apexY + (9 + 2.2) * sector.pxPerCm;
+    assert.ok(
+      Math.abs(focalLabel.y - acquiredLabelY) < 1e-6,
+      `zona focal label y=${focalLabel.y} must stay at acquired focus`,
+    );
+  });
+
+  it('syncs the left-edge TGC curve (and grayscale bar hide/show) with live TGC edits while frozen', () => {
+    // Acquired TGC was flat (0), live TGC is non-zero -> grayscale bar hides and TGC curve draws with live values
+    const withLiveTgc = runFrozenOverlay(
+      { dynamicRangeDb: 70, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] },
+      { dynamicRangeDb: 50, tgcDb: [6, 6, 3, 0, 0, -3, -6, -6] },
+    );
+    assert.ok(!withLiveTgc.log.texts.some((t) => /dB$/.test(t.text)), 'grayscale bar must hide when live TGC is active');
+    const tgcStroke = withLiveTgc.log.paths.find((p) => p.kind === 'stroke' && p.style === 'rgba(92,200,255,0.5)');
+    assert.ok(tgcStroke && tgcStroke.points.length === 21, 'expected 21-point live TGC curve');
+    assert.ok(tgcStroke.points[0]!.x > 14, `near-field +6 dB TGC x=${tgcStroke.points[0]!.x} should shift right`);
+    assert.ok(tgcStroke.points[20]!.x < 14, `far-field -6 dB TGC x=${tgcStroke.points[20]!.x} should shift left`);
+
+    // Acquired TGC was non-zero, live TGC reset to 0 -> TGC curve hides and grayscale bar reappears with live DR
+    const resetTgc = runFrozenOverlay(
+      { dynamicRangeDb: 70, tgcDb: [6, 6, 0, 0, 0, 0, -6, -6] },
+      { dynamicRangeDb: 50, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] },
+    );
+    assert.equal(
+      resetTgc.log.paths.find((p) => p.kind === 'stroke' && p.style === 'rgba(92,200,255,0.5)'),
+      undefined,
+      'TGC curve must disappear when live TGC is reset to zero',
+    );
+    assert.ok(
+      resetTgc.log.texts.some((t) => t.text === '50 dB'),
+      'grayscale bar must reappear with live DR label when live TGC is reset',
+    );
   });
 });
