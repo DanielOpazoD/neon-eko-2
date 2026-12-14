@@ -23,6 +23,7 @@ import {
   lvotAliasFailure,
   type AutoTraceBeatFailure,
 } from './autoTrace';
+import { SPECTRAL_BINS } from '@/simulator/doppler/spectral/spectrum';
 import { effectiveSpectralSettings, type AcquiredStripCalibration } from './stripCalibration';
 
 export interface StripRequestState {
@@ -70,6 +71,67 @@ const SPECTRAL_AUTO_MEASURERS: Record<SpectralMeasureTarget, SpectralAutoMeasure
   'mitral-mean-gradient': autoMeasureMitralGradient,
 };
 
+function stripWindowAliased(
+  state: StripRequestState,
+  marks: PhaseMarks,
+  target: Parameters<typeof recommendStripScale>[0],
+  start?: number,
+  end?: number,
+): boolean {
+  const strip = state.stripSpectral;
+  const acq = state.acquired;
+  if (!strip || !acq || state.stripCols < 2 || strip.length < state.stripCols * SPECTRAL_BINS) return false;
+  const spectral = effectiveSpectralSettings(acq);
+  const explicitRange = start !== undefined && end !== undefined;
+  const colStart = start !== undefined ? Math.max(0, Math.min(state.stripCols - 1, start)) : 0;
+  const colEnd = end !== undefined ? Math.max(colStart, Math.min(state.stripCols - 1, end)) : state.stripCols - 1;
+  const filterPhase = acq.modality !== 'tdi' && target !== 'all';
+  const diastolic =
+    target === 'mitral-inflow' ||
+    target === 'mitral-pht' ||
+    target === 'mitral-mean-gradient' ||
+    target === 'ar-pht';
+  // For LVOT PW, trim 0.02 off each systolic boundary so severe diastolic AR jets bleeding
+  // at valve opening/closure edges never falsely flag LVOT ejection as aliased.
+  const lvotTrim = target === 'lvot' && marks.ejectionEnd - marks.ejectionStart > 0.06 ? 0.02 : 0;
+  const from = diastolic
+    ? target === 'ar-pht'
+      ? marks.ejectionEnd
+      : marks.mitralOpen
+    : marks.ejectionStart + lvotTrim;
+  const to = diastolic ? 1 : marks.ejectionEnd - lvotTrim;
+  let newest = 0;
+  if (!explicitRange) {
+    for (let c = colStart; c <= colEnd; c++) {
+      const t = state.stripSampleTime[c] ?? 0;
+      if (t > newest) newest = t;
+    }
+  }
+  const headCol = ((state.stripHead % state.stripCols) + state.stripCols) % state.stripCols;
+  let runStart = -1;
+  for (let c = colStart; c <= colEnd + 1; c++) {
+    const inBounds = c <= colEnd;
+    const t = inBounds ? (state.stripSampleTime[c] ?? 0) : 0;
+    const atSweep = inBounds && (c === headCol || c === (headCol + 1) % state.stripCols);
+    const ph = inBounds ? (state.stripPhase[c] ?? 0) : -1;
+    const active =
+      inBounds &&
+      t > 0 &&
+      (explicitRange || newest - t <= 2.5) &&
+      !atSweep &&
+      (!filterPhase || (ph >= from && ph <= to));
+    if (active) {
+      if (runStart < 0) runStart = c;
+    } else if (runStart >= 0) {
+      if (c - runStart >= 2 && detectSpectralAliasing(strip, state.stripCols, runStart, c - 1, spectral)) {
+        return true;
+      }
+      runStart = -1;
+    }
+  }
+  return false;
+}
+
 function scaleOnStrip(
   state: StripRequestState,
   marks: PhaseMarks | undefined,
@@ -77,8 +139,26 @@ function scaleOnStrip(
   start?: number,
   end?: number,
 ) {
-  return state.acquired && state.velocityRanges && marks
-    ? recommendStripScale(
+  if (!state.acquired || !state.velocityRanges || !marks) return null;
+  const setup = recommendStripScale(
+    target,
+    state.acquired,
+    state.velocityRanges,
+    state.stripPhase,
+    state.stripSampleTime,
+    marks,
+    start,
+    end,
+    state.cwOrigins,
+  );
+  if (
+    state.acquired.aliasing &&
+    setup?.currentFits &&
+    state.stripSpectral &&
+    stripWindowAliased(state, marks, target, start, end)
+  ) {
+    return (
+      recommendStripScale(
         target,
         state.acquired,
         state.velocityRanges,
@@ -88,8 +168,11 @@ function scaleOnStrip(
         start,
         end,
         state.cwOrigins,
-      )
-    : null;
+        true,
+      ) ?? { ...setup, currentFits: false }
+    );
+  }
+  return setup;
 }
 
 function outflowModalityFailure(

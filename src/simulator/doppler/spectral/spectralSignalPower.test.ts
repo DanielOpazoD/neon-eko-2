@@ -101,7 +101,9 @@ test('at full power the column, its click and its backscatter are presented exac
  * the screen: below 0 dB the envelope and its audio are those of 0 dB (17f45c4 scaled the envelope by the gain there),
  * and the screen is pinned as painted, the gain added to the stored 0 dB level. The audio of "pw inverted, shifted" now
  * reaches the displayed peak of its shifted range, past PRF/2 (its gain sum), and requires bilateral Nyquist wrap on a
- * shifted baseline (its Q sum and aliasing intensity).
+ * shifted baseline (its Q sum and aliasing intensity). Thermal noise bins (amp ≤ noiseCeiling) are excluded from
+ * turbulence and aliasing occupancy while keeping HISS_POWER in band deposit/compression with broadband qHiss ≈ 4.3
+ * ('pw noise only' and 'tdi weak' Q sum, turbulence and aliasing intensity).
  */
 type PinRaw = 'pw' | 'tdi' | 'tdi-weak' | 'cw' | 'none';
 interface PinCase {
@@ -284,15 +286,16 @@ const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audi
     audio: [1.9771739387226333, 0.16231743503190368, 181.80431707220018, 1, 1, 0.11406009669419187],
   },
   // the audio of 'pw noise only' and 'tdi weak' plays the receiver hiss at HISS_POWER (dopplerAudioModel.ts) since round 10
+  // and excludes thermal noise bins (amp <= noiseCeiling) from turbulence/aliasing since round 22
   'pw noise only': {
     envelope: [17.949001693865284, 1.512941701381486, 0, 135, 0.0769495815038681, 0.08625873178243637, 0.07935170084238052, 0.12256082892417908],
     display: [3.6855598617112264, 0.2599067913872178, 0, 0, 0, 0, 0],
-    audio: [0.11772455437544677, 0.0006348885666030697, 176.03303942708538, 1, 0, 0.18627328044187452],
+    audio: [0.11772455437544677, 0.0006348885666030697, 190.91999999999996, 0, 0, 0],
   },
   'tdi weak': {
     envelope: [29.693342609272804, 6.689756403603931, 28, 138, 0.05581628531217575, 0.05557853728532791, 0.39268767833709717, 0.0996193215250969],
     display: [22.246774974802975, 6.886314205256213, 3, 0, 0, 0.4799441993236542, 0.012117976322770119],
-    audio: [0.8712308085114674, 0.09536293630464242, 190.89222128442785, 1, 0, 0.00034758152617758796],
+    audio: [0.8712308085114674, 0.09536293630464242, 230.29939268631293, 0.24151785714285717, 0, 0],
   },
   'tdi 0 dB, tissue at 30 dB': {
     envelope: [47.00132792885415, 22.4982919145604, 44, 149, 0.03569376468658447, 0.11119536310434341, 0.9535207748413086, 0.059865519404411316],

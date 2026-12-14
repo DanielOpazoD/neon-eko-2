@@ -51,17 +51,28 @@ export function denseWaveRim(
     const intensity = (b: number) =>
       (at(base + Math.max(0, b - 1)) + 2 * at(base + b) + at(base + Math.min(SPECTRAL_BINS - 1, b + 1))) / 4;
     let crest = intensity(mode);
+    let crestBin = mode;
     // Find the brightest part of this same spectral band, including its baseline side.
-    for (const dir of [-1, 1]) {
-      for (let b = mode + dir; valid(b) && col[b]! >= floor; b += dir)
-        crest = Math.max(crest, intensity(b));
+    for (const dir of [step, -step]) {
+      for (let b = mode + dir; valid(b) && col[b]! >= floor; b += dir) {
+        const level = intensity(b);
+        if (level > crest) {
+          crest = level;
+          crestBin = b;
+        }
+      }
     }
     const threshold = display
       ? Math.max(0.28, (tissue ? 0.82 : 0.65) * crest)
       : Math.max(floor, 0.58 * power);
+    // In TDI, a stochastic Rayleigh speckle dip right at `mode` (`intensity(mode) < threshold`)
+    // would abort an outward sweep at bin 0 and zero out the column; start from `crestBin` within
+    // `col[b] >= floor` and allow crossing a 1-bin dip inside `floor`. Pure noise (`crest < 0.28`)
+    // still fails `dense >= threshold` everywhere and returns 0.
+    const startBin = tissue && display && intensity(mode) < threshold ? crestBin : mode;
     let outer = -1;
     let gap = 0;
-    for (let b = mode; valid(b); b += step) {
+    for (let b = startBin; valid(b); b += step) {
       let dense = intensity(b);
       if (!tissue && display && c > first && c < last) {
         // Short holes in a textured PW band can disappear in adjacent pulses. Its
@@ -75,7 +86,10 @@ export function denseWaveRim(
       if (col[b]! >= (tissue ? floor : 0.8 * floor) && supportedPower >= floor && dense >= threshold) {
         outer = b;
         gap = 0;
-      } else if (++gap > (tissue ? 0 : Math.min(6, Math.ceil(0.04 / dv)))) break;
+      } else {
+        const maxGap = tissue ? (col[b]! >= floor ? 1 : 0) : Math.min(6, Math.ceil(0.04 / dv));
+        if (++gap > maxGap) break;
+      }
     }
     velocities.push(outer < 0 ? 0 : vMax - (outer + 0.5) * dv);
   }

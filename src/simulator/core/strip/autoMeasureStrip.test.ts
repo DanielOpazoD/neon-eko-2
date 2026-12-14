@@ -19,7 +19,15 @@ import {
   sampleFlow,
   sampleTissueVelocity,
 } from '@/simulator/doppler/flow-primitives/flowField';
-import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
+import {
+  spectralDefaultsFor,
+  SPECTRAL_BINS,
+} from '@/simulator/doppler/spectral/spectrum';
+import { CineBuffer, type CineFrame } from '@/simulator/core/cineBuffer';
+import { routeSimRequest, type RequestRouterCtx } from '@/simulator/core/requestRouter';
+import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import { scaleForRange } from './autoScale';
+import { handleStripRequest, type StripRequestState } from './stripRequestHandler';
 import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
@@ -1134,6 +1142,343 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         assert.ok(
           mvHprf?.kind === 'autoMeasureStrip' && mvHprf.result.ok,
           `HPRF PW should unwrap mitral stenosis inflow without aliasing: ${JSON.stringify(mvHprf)}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('prevents autoStripScale / detectSpectralAliasing deadlock near Nyquist in pulsed modes', () => {
+    const pwAcq = {
+      modality: 'pw' as const,
+      gateDepthCm: 9,
+      depthCm: 16,
+      frequencyMHz: 2.5,
+      aliasing: true,
+      color: DEFAULT_COLOR,
+      spectral: { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 0 },
+    };
+    const bin = (2 * pwAcq.spectral.scaleMps) / SPECTRAL_BINS;
+    // 1. scaleForRange uses a 4-bin interior margin for pulsed modes (while CW keeps +bin)
+    const nearNyquistPw = scaleForRange('pw', 0.1, 1.0 - 2 * bin, pwAcq)!;
+    assert.equal(
+      nearNyquistPw.currentFits,
+      false,
+      'PW peak within 4 edge bins of Nyquist must report currentFits=false',
+    );
+    const comfortablePw = scaleForRange('pw', 0.1, 1.0 - 6 * bin, pwAcq)!;
+    assert.equal(
+      comfortablePw.currentFits,
+      true,
+      'PW peak cleanly inside the 4-bin Nyquist margin should report currentFits=true',
+    );
+    const cwAcq = { ...pwAcq, modality: 'cw' as const, aliasing: false };
+    assert.equal(scaleForRange('cw', 0.1, 1.0 + 0.5 * bin, cwAcq)!.currentFits, true);
+
+    // 2. scaleOnStrip verifies detectSpectralAliasing over the rendered target window, forces currentFits=false,
+    //    AND expands the recommended setup to genuinely open Nyquist on the aliased side.
+    const cols = 60;
+    const strip = new Float32Array(cols * SPECTRAL_BINS);
+    const phase = new Float32Array(cols);
+    const beat = new Uint32Array(cols).fill(1);
+    const time = new Float64Array(cols);
+    const ranges = new Float32Array(cols * 2);
+    const marks = {
+      ejectionStart: 0.1,
+      ejectionEnd: 0.4,
+      endSystole: 0.4,
+      mitralOpen: 0.5,
+      eEnd: 0.78,
+      aStart: 0.84,
+      aEnd: 0.98,
+      hasAWave: true,
+    };
+    for (let c = 0; c < cols; c++) {
+      phase[c] = c / cols;
+      time[c] = 1 + c * 0.015;
+      // Unfolded velocityRanges stays well inside scaleMps - 4*bin so recommendStripScale alone reports currentFits=true
+      ranges[2 * c] = -0.2;
+      ranges[2 * c + 1] = 0.8;
+      // Inject genuine bilateral Nyquist wrap strictly inside the diastolic mitral window (ph in [0.55, 0.70])
+      if (phase[c]! >= 0.55 && phase[c]! <= 0.7) {
+        for (let b = 0; b < 4; b++) strip[c * SPECTRAL_BINS + b] = 0.9;
+        for (let b = SPECTRAL_BINS - 4; b < SPECTRAL_BINS; b++) strip[c * SPECTRAL_BINS + b] = 0.9;
+      }
+    }
+    const state: StripRequestState = {
+      stripKind: 'spectral',
+      acquired: pwAcq,
+      velocityRanges: ranges,
+      stripSpectral: strip,
+      stripMmode: null,
+      mmodeSamples: 0,
+      stripCols: cols,
+      displayCols: cols,
+      stripHead: cols - 2,
+      stripPhase: phase,
+      stripBeatIndex: beat,
+      stripSampleTime: time,
+    };
+    const mitralScale = handleStripRequest(state, { kind: 'autoStripScale', target: 'mitral-inflow' }, marks);
+    assert.ok(mitralScale?.kind === 'autoStripScale' && mitralScale.setup);
+    assert.equal(
+      mitralScale.setup.currentFits,
+      false,
+      'rendered bilateral aliasing in mitral window must force autoStripScale currentFits=false',
+    );
+    assert.ok(
+      mitralScale.setup.scaleMps + mitralScale.setup.baselineShiftMps >
+        pwAcq.spectral.scaleMps + pwAcq.spectral.baselineShiftMps + 0.15,
+      `expanded aliased setup must open positive Nyquist above current +1.0 m/s, got ${JSON.stringify(mitralScale.setup)}`,
+    );
+
+    // When baseline is already shifted maximally (+0.78*scale) and still aliases, scaleMps itself must grow
+    // (scaleMps=1.3, shift=+1.014 keeps |vMin|=0.286 above detectSpectralAliasing's 0.23 m/s clutter guard).
+    const shiftedAcq = {
+      ...pwAcq,
+      gateDepthCm: 5.5,
+      spectral: { ...pwAcq.spectral, scaleMps: 1.3, baselineShiftMps: 1.014 },
+    };
+    const shiftedRanges = new Float32Array(cols * 2);
+    for (let c = 0; c < cols; c++) {
+      shiftedRanges[2 * c] = -0.1;
+      shiftedRanges[2 * c + 1] = 2.0;
+    }
+    const shiftedMitral = handleStripRequest(
+      { ...state, acquired: shiftedAcq, velocityRanges: shiftedRanges },
+      { kind: 'autoStripScale', target: 'mitral-inflow' },
+      marks,
+    );
+    assert.ok(shiftedMitral?.kind === 'autoStripScale' && shiftedMitral.setup);
+    assert.equal(shiftedMitral.setup.currentFits, false);
+    assert.ok(
+      shiftedMitral.setup.scaleMps > shiftedAcq.spectral.scaleMps,
+      `maximally shifted aliased PW must raise scaleMps > ${shiftedAcq.spectral.scaleMps}, got ${shiftedMitral.setup.scaleMps}`,
+    );
+
+    // Diastolic wrap must NOT invalidate systolic LVOT fit (e.g. AR wrap outside ejection)
+    const lvotScale = handleStripRequest(state, { kind: 'autoStripScale', target: 'lvot' }, marks);
+    assert.ok(lvotScale?.kind === 'autoStripScale' && lvotScale.setup);
+    assert.equal(
+      lvotScale.setup.currentFits,
+      true,
+      'diastolic wrap outside systolic window must not falsely force LVOT currentFits=false',
+    );
+
+    // 3. Exact phase guards: IVRT wrap (< mitralOpen) must NOT flag mitral-inflow; severe AR edge wrap
+    //    at ejectionStart/ejectionEnd (within ±0.02 trim) must NOT falsely reject LVOT even with explicit start/end.
+    const edgeStrip = new Float32Array(cols * SPECTRAL_BINS);
+    const lvotRanges = new Float32Array(cols * 2);
+    for (let c = 0; c < cols; c++) {
+      const ph = phase[c]!;
+      lvotRanges[2 * c] = -0.75;
+      lvotRanges[2 * c + 1] = 0.1;
+      // Paint clean LVOT systolic ejection below baseline (-0.75 m/s) across [0.10, 0.40]
+      if (ph >= marks.ejectionStart && ph <= marks.ejectionEnd) {
+        const bLo = Math.round(((1.0 - -0.12) / 2.0) * SPECTRAL_BINS);
+        const bHi = Math.round(((1.0 - -0.75) / 2.0) * SPECTRAL_BINS);
+        for (let b = bLo; b <= bHi; b++) edgeStrip[c * SPECTRAL_BINS + b] = 0.85;
+      }
+      // Inject AR wrap strictly on ejection border/pre-post edges (ph <= 0.105 or ph >= 0.395) and IVRT (0.45..0.495)
+      if (
+        (ph >= 0.06 && ph <= marks.ejectionStart + 0.005) ||
+        (ph >= marks.ejectionEnd - 0.005 && ph <= 0.495)
+      ) {
+        for (let b = 0; b < 4; b++) edgeStrip[c * SPECTRAL_BINS + b] = 0.9;
+        for (let b = SPECTRAL_BINS - 4; b < SPECTRAL_BINS; b++) edgeStrip[c * SPECTRAL_BINS + b] = 0.9;
+      }
+    }
+    const edgeState: StripRequestState = { ...state, stripSpectral: edgeStrip, velocityRanges: lvotRanges };
+    const mitralIvrtOnly = handleStripRequest(edgeState, { kind: 'autoStripScale', target: 'mitral-inflow' }, marks);
+    assert.ok(mitralIvrtOnly?.kind === 'autoStripScale' && mitralIvrtOnly.setup);
+    assert.equal(
+      mitralIvrtOnly.setup.currentFits,
+      true,
+      'IVRT wrap strictly before marks.mitralOpen must not falsely invalidate mitral-inflow',
+    );
+    const lvotEdgeAr = handleStripRequest(edgeState, { kind: 'autoStripScale', target: 'lvot' }, marks);
+    assert.ok(lvotEdgeAr?.kind === 'autoStripScale' && lvotEdgeAr.setup);
+    assert.equal(
+      lvotEdgeAr.setup.currentFits,
+      true,
+      'AR edge wrap within ±0.02 of ejection bounds must not falsely invalidate LVOT',
+    );
+    // Explicit start/end path (autoTraceBeat with outflow:'lvot') with pre-ejection/post-closure AR wrap
+    // outside [ejStart+0.02, ejEnd-0.02] must NOT falsely trigger scaleOnStrip aliasing.
+    const padArStrip = new Float32Array(cols * SPECTRAL_BINS);
+    for (let c = 0; c < cols; c++) {
+      const ph = phase[c]!;
+      if (ph >= marks.ejectionStart && ph <= marks.ejectionEnd) {
+        const bLo = Math.round(((1.0 - -0.12) / 2.0) * SPECTRAL_BINS);
+        const bHi = Math.round(((1.0 - -0.75) / 2.0) * SPECTRAL_BINS);
+        for (let b = bLo; b <= bHi; b++) padArStrip[c * SPECTRAL_BINS + b] = 0.85;
+      }
+      // 1 border col inside ejection (c=6, ph=0.10) + pre/post AR wrap at c=5 (ph=0.083) & c=25 (ph=0.417):
+      // autoTraceBeat pads ±1 col into [5..25], which has 3 wrapped cols outside [ejStart+0.02, ejEnd-0.02].
+      if (ph >= 0.08 && ph <= marks.ejectionStart + 0.005 || (ph > marks.ejectionEnd && ph <= 0.44)) {
+        for (let b = 0; b < 4; b++) padArStrip[c * SPECTRAL_BINS + b] = 0.9;
+        for (let b = SPECTRAL_BINS - 4; b < SPECTRAL_BINS; b++) padArStrip[c * SPECTRAL_BINS + b] = 0.9;
+      }
+    }
+    const lvotTraceClean = handleStripRequest(
+      { ...edgeState, stripSpectral: padArStrip },
+      { kind: 'autoTraceBeat', outflow: 'lvot' },
+      marks,
+    );
+    assert.ok(
+      lvotTraceClean?.kind === 'autoTraceBeat' && lvotTraceClean.result.ok,
+      `LVOT autoTraceBeat with edge AR wrap only should succeed cleanly: ${JSON.stringify(lvotTraceClean)}`,
+    );
+  });
+
+  it('synthesizes target phase in requestRouter for TDI without prior full-beat cine and guards mitral-inflow against closed IVRT leaflets', () => {
+    // 1. Mitral inflow requested when cine stops in IVRT (mitral valve still closed, dist <= 0.14)
+    for (const caseId of ['normal-excellent-window', 'hfref-severe-mr'] as const) {
+      const { core, inp, truth } = coreAtView(caseId, 'a4c');
+      try {
+        const pm = core.phaseMarks();
+        let out = core.step(0.03);
+        while (out && out.phase < pm.mitralOpen - 0.04) out = core.step(0.03);
+        assert.ok(out && out.phase < pm.mitralOpen, `${caseId}: expected IVRT phase before mitralOpen`);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+        assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok, `${caseId} IVRT mitral-inflow target failed`);
+        core.setInput({
+          ...inp,
+          modality: 'pw',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: { ...spectralDefaultsFor('pw'), baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25 },
+        });
+        for (let i = 0; i < 48; i++) core.step(0.05, false);
+        const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+        assert.ok(
+          res?.kind === 'autoMeasureStrip' && res.result.ok && res.result.target === 'mitral-inflow',
+          `${caseId} IVRT mitral-inflow measure failed: ${JSON.stringify(res)}`,
+        );
+        const err = Math.abs(Math.abs(res.result.e.velocityMps) / truth.mitral.ePeakMps - 1);
+        assert.ok(err < 0.12, `${caseId} IVRT mitral E error ${(err * 100).toFixed(1)}%`);
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 2. AF phaseMarks with hasAWave:false & aStart:0, plus IVRT frame closer to desiredPhase must NOT shadow a valid open-diastole frame
+    {
+      const { core, inp } = coreAtView(makeAfTestCase(), 'a4c');
+      try {
+        for (let i = 0; i < 20; i++) core.step(0.05, false);
+        core.step(0.05);
+        const rawPm = core.phaseMarks();
+        const afZeroAStart = { ...rawPm, hasAWave: false, aStart: 0, aEnd: 0 };
+        const realCine = (core as unknown as { cine: CineBuffer }).cine;
+        const frames: CineFrame[] = [];
+        for (let off = -(realCine.length - 1); off <= 0; off++) {
+          const f = realCine.select(off);
+          if (f) frames.push(f);
+        }
+        const desiredAf =
+          afZeroAStart.mitralOpen + 0.42 * (Math.min(afZeroAStart.eEnd, 1) - afZeroAStart.mitralOpen);
+        const openFrame = frames.find(
+          (f) => f.phase >= afZeroAStart.mitralOpen + 0.04 && f.phase <= Math.min(afZeroAStart.eEnd, 0.96),
+        );
+        const ivrtBase = frames[0]!;
+        assert.ok(openFrame, 'AF cine should have an open-diastole frame');
+
+        // Put openFrame farther from desiredAf (~0.10 away) and a synthetic IVRT frame closer (~0.02 past mitralOpen, closer to desiredAf)
+        const shadowedCine = new CineBuffer(8);
+        const openClone: CineFrame = {
+          ...openFrame,
+          phase: Math.min(afZeroAStart.eEnd - 0.01, desiredAf + 0.09),
+          acquisition: { ...openFrame.acquisition, phaseMarks: afZeroAStart },
+        };
+        const ivrtClone: CineFrame = {
+          ...ivrtBase,
+          // Corrupted structure (all zeros) so if IVRT shadowed openFrame, targeting would fail
+          structure: new Uint8Array(ivrtBase.structure.length),
+          phase: afZeroAStart.mitralOpen + 0.01,
+          acquisition: { ...ivrtBase.acquisition, phaseMarks: afZeroAStart },
+        };
+        shadowedCine.capture(openClone);
+        shadowedCine.capture(ivrtClone);
+        const routerCtx = {
+          flow: openClone.flow,
+          input: inp,
+          displayedFrame: ivrtClone,
+          display: null,
+          frame: null,
+          heart: openClone.scene.heart,
+          thorax: openClone.scene.thorax,
+          tables: openClone.tables,
+          experimental: null as never,
+          mirrorLevel: 0,
+          cine: shadowedCine,
+          strips: null as never,
+          prepareFrozenColor: () => {},
+          phaseMarks: () => afZeroAStart,
+          sceneAt: () => openClone.scene,
+          getExplainTracer: () => null as never,
+        } satisfies RequestRouterCtx;
+        for (const target of ['mitral-inflow', 'tdi-septal', 'tdi-lateral'] as const) {
+          const resp = routeSimRequest({ kind: 'autoDopplerTarget', target }, routerCtx);
+          assert.ok(
+            resp?.kind === 'autoDopplerTarget' && resp.result.ok,
+            `AF aStart=0 with IVRT frame in cine must select openFrame for ${target}: ${JSON.stringify(resp)}`,
+          );
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 3. TDI (septal, lateral, RV S') requested after a single 2D frame (no full-beat cine)
+    for (const [caseId, viewId, target, measureTarget] of [
+      ['pericardial-effusion-tamponade', 'a4c', 'tdi-septal', 'tdi-e-prime'],
+      ['pericardial-effusion-tamponade', 'a4c', 'tdi-lateral', 'tdi-e-prime'],
+      ['hocm-sam', 'a4c', 'tdi-lateral', 'tdi-e-prime'],
+      ['hocm-sam', 'rv-focused', 'rv-s-prime', 'rv-s-prime'],
+      ['aortic-regurgitation-severe', 'a4c', 'tdi-lateral', 'tdi-e-prime'],
+      ['mitral-stenosis-severe', 'rv-focused', 'rv-s-prime', 'rv-s-prime'],
+      ['aortic-stenosis-severe', 'rv-focused', 'rv-s-prime', 'rv-s-prime'],
+    ] as const) {
+      const { core, inp, truth } = coreAtView(caseId, viewId);
+      try {
+        core.step(0.05);
+        const tgt = core.request({ kind: 'autoDopplerTarget', target });
+        assert.ok(
+          tgt?.kind === 'autoDopplerTarget' && tgt.result.ok,
+          `${caseId} ${target} single-frame target failed`,
+        );
+        core.setInput({
+          ...inp,
+          modality: 'tdi',
+          cursorThetaRad: tgt.result.thetaRad,
+          gateDepthCm: tgt.result.rCm,
+          spectral: spectralDefaultsFor('tdi'),
+        });
+        for (let i = 0; i < 46; i++) core.step(0.05, false);
+        const res = core.request({ kind: 'autoMeasureStrip', target: measureTarget });
+        assert.ok(
+          res?.kind === 'autoMeasureStrip' && res.result.ok,
+          `${caseId} ${target} single-frame TDI measure failed: ${JSON.stringify(res)}`,
+        );
+        const vMps =
+          res.result.target === 'tdi-e-prime'
+            ? res.result.ePrime.velocityMps
+            : res.result.target === 'rv-s-prime'
+              ? res.result.sPrime.velocityMps
+              : 0;
+        const measuredCmps = Math.abs(vMps) * 100;
+        const truthCmps =
+          target === 'tdi-septal'
+            ? truth.mitral.ePrimeSeptalCmps
+            : target === 'tdi-lateral'
+              ? truth.mitral.ePrimeLateralCmps
+              : truth.rightHeart.sPrimeCmps;
+        const relErr = Math.abs(measuredCmps / truthCmps - 1);
+        assert.ok(
+          relErr < 0.15,
+          `${caseId} ${target} single-frame TDI ${measuredCmps.toFixed(2)} vs truth ${truthCmps.toFixed(2)} cm/s (${(relErr * 100).toFixed(1)}%)`,
         );
       } finally {
         core.dispose();
