@@ -448,8 +448,8 @@ export function packScene(
   set('SEC_LV', sec.secLv);
   set('SEC_SHEAR', sec.shear);
   // the elements' directivity as each line is steered: transmit at f, receive at f or, in harmonic, at 2f
-  set('STEER_K_TX', elementPhaseK(f));
-  set('STEER_K_RX', elementPhaseK(harm ? 2 * f : f));
+  set('STEER_K_TX', elementPhaseK(f, f));
+  set('STEER_K_RX', elementPhaseK(harm ? 2 * f : f, f));
   const lv = heart.lv;
   set('BOUND_CX', heart.boundCenter.x);
   set('BOUND_CY', heart.boundCenter.y);

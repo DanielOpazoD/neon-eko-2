@@ -47,10 +47,12 @@ import {
   steeringGain,
   CALCIUM_AMP,
   calciumAttenDb,
+  CALCIUM_ATTEN_THRESHOLD,
   CALCIUM_BASE,
   CALCIUM_FREQ,
   CALCIUM_GAIN,
   CALCIUM_OFFSET,
+  CALC_TAIL_GAIN,
   CLUTTER_FREQ,
   LV_WALL_CLUTTER_DECAY_CM,
   chestWallDiffuseHaze,
@@ -84,6 +86,9 @@ import {
   PHASOR_IM_B,
   PHASOR_NORM,
   PHASOR_RE_B,
+  PLEURA_SLOPE_WINDOW_CM,
+  pleuralCoherence,
+  pleuralIncidenceCos,
   RINGDOWN_CM,
   RINGDOWN_GAIN,
   focusingGain,
@@ -101,6 +106,8 @@ import {
   SPECULAR_GAIN,
   SPECULAR_HARMONIC,
   SPEC_TAIL_DECAY_CM,
+  SPEC_TAIL_GAIN,
+  SPEC_TAIL_THRESHOLD,
   interfaceEcho,
   interfaceTailSource,
   contactCoupling,
@@ -115,6 +122,7 @@ import {
 } from '../acoustic/acoustics';
 import {
   beamMarch,
+  beamWindowHalfLines,
   chestWallClutter,
   clutterLoss,
   grainCoef,
@@ -256,6 +264,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     this.clutRe.fill(0);
     this.clutIm.fill(0);
     this.heartFlag.fill(0);
+    const kernels = this.kernels(scene, spec);
     const ctx = this.prepare(scene, beam, spec);
     if (this.lungEntry.length !== spec.lines) {
       this.lungEntry = new Int32Array(spec.lines);
@@ -280,6 +289,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         this.clutRe,
         this.clutIm,
         this.heartFlag,
+        kernels.speckleScale,
       );
     }
     drawLungFrame(
@@ -295,7 +305,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
       this.clutIm,
       this.lungCoh,
     );
-    const kernels = this.kernels(scene, spec);
     // the march of the beam, not of the pencil line (decision 144): the echoes scaled by its transmission
     beamMarch(
       this.re,
@@ -386,7 +395,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
     const k = this.lineKernels(scene, frame, samples);
     const ctx = this.prepare(scene, beam, spec);
     ctx.line = this.mmode.prepare(samples, k, beam, scene.heart.frame, theta, pulse);
-    const li = Math.round(((theta + frame.sectorRad / 2) / frame.sectorRad) * frame.lines);
+    const li = Math.max(
+      0,
+      Math.min(
+        frame.lines - 1,
+        Math.floor(((theta + frame.sectorRad / 2) / frame.sectorRad) * frame.lines),
+      ),
+    );
     this.renderLine(ctx, theta, li, 0, this.mmode.re, this.mmode.im, st, tr, ti);
     synthesizeMmodeLine(this.mmode, ctx, k, frame.depthCm, samples, st, ti, amp);
   }
@@ -425,8 +440,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       secLa: sec.secLa,
       secLv: sec.secLv,
       secShear: sec.shear,
-      steerKTx: elementPhaseK(f),
-      steerKRx: elementPhaseK(harm ? 2 * f : f),
+      steerKTx: elementPhaseK(f, f),
+      steerKRx: elementPhaseK(harm ? 2 * f : f, f),
       ...speckleLattices(physics.seed),
       line: null,
     };
@@ -447,6 +462,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     clutRe: Float32Array | null = null,
     clutIm: Float32Array | null = null,
     heartFlag: Uint8Array | null = null,
+    speckleScale: Float32Array | null = null,
   ): void {
     const {
       beam,
@@ -467,7 +483,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
     } = ctx;
     // M-mode line scales (decision 84); a frame line uses 1, which leaves its arithmetic unchanged
     const lk = line ? line.kernels : null;
-    const inc = lk ? lk.incoherent : 1;
     const incAxial = lk ? lk.incoherentAxial : 1;
     const { heart } = ctx.scene;
     // the elements' directivity as this line is steered, from the angle the GPU reads packed in float (acoustics.ts)
@@ -562,6 +577,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     let clutterWall = -1;
     let lungEntryR = -1;
     let lungEntryT = 0;
+    let lungCoherence = 1;
     let dead = false;
     /** Classify a torso point into `q`: 0 outside the body, 1 thorax, 2 heart (anterior lung wins over the heart). */
     const classifyAt = sceneClassifier(ctx.scene);
@@ -585,7 +601,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         ndP = q.tissue === Tissue.Chordae ? cordAlignment(ndP0) : ndP0;
         ndM = q.tissue === Tissue.Chordae ? cordAlignment(ndM0) : ndM0;
       }
-      const cardiacB = inH && !line;
+      const cardiacB = inH;
       let sigma = props.reflect;
       let reflection = props.specular;
       if (q.tissue === Tissue.Blood && harm) sigma *= BLOOD_HARMONIC_SIGMA;
@@ -711,15 +727,39 @@ export class ProceduralSliceRenderer implements RendererBackend {
     let tail0 = 0,
       tail1 = 0,
       tail2 = 0;
+    let lineTailSpec = 0,
+      lineTailCalc = 0;
     const td1 = Math.exp(-dr / SPEC_TAIL_DECAY_CM),
       td2 = td1 * td1,
       td3 = td2 * td1;
+    // Steady-state calcium tail weighting matching 2D's 3-sample FIR over drFrame when M-mode samples finer
+    const tdF = lk ? Math.exp(-lk.frameDr / SPEC_TAIL_DECAY_CM) : td1;
+    const lineCalcTailScale = lk
+      ? tdF * (1 + tdF + tdF * tdF) * ((1 - td1) / Math.max(1e-6, td1))
+      : 1;
     for (let si = 0; si < samples; si++) {
       const r = (si + 0.5) * dr;
       const idx = base + si;
       if (dead) {
-        // an M-mode line: its pleura faces the beam (a frame's lines wait for their neighbours, decision 221)
-        lungEcho(ctx, li, idx, r, lungEntryR, lungEntryT, 1, looks, re, im, lungEntryT, 1, null, steer);
+        // M-mode lung zone: calibrated pleural incidence coherence & chest-wall clutter loss via clutterWall
+        const softR = lineDrop * Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * r);
+        const clutLoss = clutterLoss(lungEntryT, softR, clutterWall);
+        lungEcho(
+          ctx,
+          li,
+          idx,
+          r,
+          lungEntryR,
+          lungEntryT,
+          lungCoherence,
+          looks,
+          re,
+          im,
+          clutLoss,
+          1,
+          null,
+          steer,
+        );
         st[idx] = Structure.Lung;
         tr[idx] = 0;
         ti[idx] = Tissue.Lung;
@@ -743,6 +783,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         tail2 = tail1;
         tail1 = tail0;
         tail0 = 0;
+        lineTailSpec = 0;
+        lineTailCalc = 0;
         continue;
       }
       const inHeart = kind === 2;
@@ -790,7 +832,91 @@ export class ProceduralSliceRenderer implements RendererBackend {
           }
           break;
         }
-        pleuraEcho(ctx, li, idx, r, lungEntryT, 1, looks, re, im, steer * entryEcho);
+        // M-mode lung entry: probe neighbouring rays once to match 2D pleural slope coherence & finite-aperture penumbra
+        let entryShare = 1;
+        let pleuraLatGain = lk ? lk.lateralCoherent[si]! : 1;
+        if (lk) {
+          const drF = lk.frameDr;
+          const wMax = Math.floor(PLEURA_SLOPE_WINDOW_CM / drF + 0.5);
+          const isLungAt = (th: number, rr: number): number => {
+            const c = Math.cos(th),
+              snQ = Math.sin(th);
+            const qx = ox + (beam.forward.x * c + beam.lateral.x * snQ) * rr;
+            const qy = oy + (beam.forward.y * c + beam.lateral.y * snQ) * rr;
+            const qz = oz + (beam.forward.z * c + beam.lateral.z * snQ) * rr;
+            const kk = classifyAt(qx, qy, qz, s2);
+            if (kk === 0) return -1;
+            return s2.tissue === Tissue.Lung ? 1 : 0;
+          };
+          const probeEntry = (th: number): number => {
+            if (isLungAt(th, r) === 1) {
+              let lastLung = r;
+              for (let step = 1; step <= wMax; step++) {
+                const rr = r - step * drF;
+                if (rr <= 0 || isLungAt(th, rr) !== 1) break;
+                lastLung = rr;
+              }
+              return lastLung;
+            }
+            for (let step = 1; step <= wMax; step++) {
+              const rr = r + step * drF;
+              if (rr >= spec.depthCm) break;
+              if (isLungAt(th, rr) === 1) return rr;
+            }
+            return r + wMax * drF;
+          };
+          let dEntry = 0,
+            span = 1;
+          if (li > 0 && li < spec.lines - 1) {
+            dEntry = probeEntry(theta + dTheta) - probeEntry(theta - dTheta);
+            span = 2;
+          } else if (li > 0) {
+            dEntry = r - probeEntry(theta - dTheta);
+          } else if (li < spec.lines - 1) {
+            dEntry = probeEntry(theta + dTheta) - r;
+          }
+          const incCos = pleuralIncidenceCos(dEntry, span * r * dTheta);
+          lungCoherence = pleuralCoherence(incCos);
+          // Finite-aperture lung-curtain penumbra matching 2D beamMarch at entry
+          const K = beamWindowHalfLines(r, focus, dTheta, ctx.spatialCompound);
+          const rPrev = Math.max(0.5 * drF, r - drF);
+          let nBodyPrev = 0,
+            nLungPrev = 0,
+            nBodyNow = 0,
+            nLungNow = 0;
+          for (let j = -K; j <= K; j++) {
+            const q = li + j;
+            if (q < 0 || q >= spec.lines) continue;
+            const thQ = theta + j * dTheta;
+            const pFlag = isLungAt(thQ, rPrev);
+            if (pFlag >= 0) {
+              nBodyPrev++;
+              if (pFlag === 1) nLungPrev++;
+            }
+            const nFlag = isLungAt(thQ, r);
+            if (nFlag >= 0) {
+              nBodyNow++;
+              if (nFlag === 1) nLungNow++;
+            }
+          }
+          const openFrac = nBodyPrev > 0 ? Math.max(0.15, (nBodyPrev - nLungPrev) / nBodyPrev) : 1;
+          entryShare = nBodyNow > 0 ? nLungNow / nBodyNow : 1;
+          lungEntryT = Math.max(TRANSMISSION_FLOOR, transmission * openFrac);
+          pleuraLatGain = 1 + (lk.lateralCoherent[si]! - 1) * incCos * incCos;
+        }
+        pleuraEcho(
+          ctx,
+          li,
+          idx,
+          r,
+          lungEntryT,
+          lungCoherence,
+          looks,
+          re,
+          im,
+          steer * entryEcho * entryShare,
+          pleuraLatGain,
+        );
         dead = true;
         continue;
       }
@@ -811,7 +937,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
           : membraneWeight(nn, halfWidth);
         // This central sample replaces the elevation sum. Diffuse amplitude in the basal
         // tissue, including its mineral scatterers, follows the square root of occupied volume.
-        const mitral = !line && (s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior);
+        const mitral =
+          s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior;
         const diffuseFill = mitral ? w + mitralInsertionShare(s.mz) * (Math.sqrt(w) - w) : w;
         sigma *= diffuseFill;
         specular *= w;
@@ -968,6 +1095,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const fg = focusingGain(r, focus) * steer;
       sigma *= fg;
       specular *= fg;
+      let tailCoh = 0;
       if (!line) {
         const tail = tail0 * td1 + tail1 * td2 + tail2 * td3;
         if (tail > 0) {
@@ -979,7 +1107,27 @@ export class ProceduralSliceRenderer implements RendererBackend {
         tail2 = tail1;
         tail1 = tail0;
         tail0 = interfaceTailSource(specCentral, extraQ) + valveSnapTrail(tissue, vSnap, specCentral);
+      } else {
+        lineTailSpec *= td1;
+        lineTailCalc *= td1;
+        const tail = lineTailSpec + lineTailCalc;
+        if (tail > 0) {
+          const tScaled = tail * fg;
+          sigma += 0.65 * tScaled;
+          tailCoh = 0.35 * tScaled;
+        }
+        const extraQ = Math.round(Math.max(0, Math.min(1, s.extraReflect)) * 255) / 255;
+        const spTail = Math.max(0, specCentral - SPEC_TAIL_THRESHOLD) * SPEC_TAIL_GAIN;
+        const caTail = Math.min(
+          CALC_TAIL_GAIN,
+          Math.max(0, (extraQ - CALCIUM_ATTEN_THRESHOLD) / (1 - CALCIUM_ATTEN_THRESHOLD)) *
+            CALC_TAIL_GAIN,
+        );
+        lineTailSpec += spTail;
+        lineTailCalc += caTail * lineCalcTailScale;
       }
+      // Per-depth grid-density speckle normalization in 2D frames (exact mirror of GLSL_PASS_B_MAIN uPsf .b)
+      if (!line && speckleScale) sigma *= speckleScale[si]!;
       // complex scatterer phasor of the central plane, anchored in tissue coordinates (moves with the tissue). Across the
       // plane its lattice cell is the slice thickness, as for an M-mode line (decision 99): at the scatterer cell (0.4 mm)
       // a probe tilt that moved the plane by 0.31 mm at 9 cm left the myocardial speckle with a correlation of 0.71, for a
@@ -1003,10 +1151,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const gf = props.grain;
       const parenchyma =
         tissue === Tissue.Myocardium || tissue === Tissue.Muscle || tissue === Tissue.Liver;
+      const latCoh = lk ? lk.lateralCoherent[si]! : 1;
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356)
       if (parenchyma && !field) {
         if (line && lk) {
-          line.grainScale[si] = sigma * GRAIN_GAIN * transmission * lk.smooth;
+          line.grainScale[si] =
+            sigma * GRAIN_GAIN * transmission * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
           line.grainCells[si] = gf;
         } else {
           const ga = gf - Math.min(gf, scatterElevFreq);
@@ -1037,8 +1187,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         line.elevation[si] =
           (s.mx * a[6]! + s.my * a[7]! + s.mz * a[8]!) * lk.elevationCells[si]! +
           (tissue === Tissue.Blood ? line.bloodCells : 0);
-        line.sigma[si] = sigma * inc * transmission;
-        sRe = specular * lk.specular;
+        line.sigma[si] = sigma * lk.incoherentAt[si]! * transmission;
+        sRe = (specular * lk.specular + tailCoh * lk.smooth) * latCoh;
         sIm = 0;
       }
       let cm = 0;
@@ -1081,7 +1231,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           sRe += cm * clutterRe * incAxial;
           sIm += cm * clutterIm * incAxial;
         }
-        if (ringDown > 0) sRe += ringDown * lk.smooth;
+        if (ringDown > 0) sRe += ringDown * lk.smooth * latCoh;
         // an M-mode line scales its echoes by its own transmission (no lateral neighbours)
         re[idx] = sRe * transmission;
         im[idx] = sIm * transmission;

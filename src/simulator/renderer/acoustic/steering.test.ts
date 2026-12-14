@@ -10,7 +10,9 @@ import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { Tissue } from '@/simulator/anatomy/tissue';
-import { elementPhaseK, steeringGain } from './acoustics';
+import { SPEED_OF_SOUND_MPS } from '@/core/units';
+import { allocPacked, packScene, PARAM_OFFSET } from '@/simulator/renderer/gpu/paramLayout';
+import { ELEMENT_WIDTH_MM, elementPhaseK, steeringGain } from './acoustics';
 import { buildPsfKernels, filterComplex, formEnvelope } from './psf';
 
 const db = (a: number): number => 20 * Math.log10(a);
@@ -154,4 +156,62 @@ test('element directivity: the same tissue reads darker on the steep lines of th
   const middle = meanOf(Math.round(0.4 * L), Math.round(0.6 * L));
   assert.ok(Number.isFinite(edge) && Number.isFinite(middle));
   assert.ok(edge < 0.85 * middle, `edge ${edge.toFixed(4)} against middle ${middle.toFixed(4)}`);
+});
+
+test('high-frequency THI directivity avoids null band and sign inversion at 4.5–5.0 MHz while staying bit-identical at <= 2.5 MHz', () => {
+  const rawPhaseK = (freqMHz: number) =>
+    (Math.PI * ELEMENT_WIDTH_MM * freqMHz) / (SPEED_OF_SOUND_MPS / 1000);
+
+  // Bit-for-bit preservation for adult cardiac probe fTx <= 2.5 MHz (fundamental & THI 2.5 -> 5.0 MHz)
+  for (const fTx of [1.8, 2.0, 2.5]) {
+    assert.equal(elementPhaseK(fTx), rawPhaseK(fTx), `1-arg elementPhaseK(${fTx})`);
+    assert.equal(elementPhaseK(fTx, fTx), rawPhaseK(fTx), `2-arg Tx elementPhaseK(${fTx}, ${fTx})`);
+    assert.equal(
+      elementPhaseK(2 * fTx, fTx),
+      rawPhaseK(2 * fTx),
+      `2-arg THI Rx elementPhaseK(${2 * fTx}, ${fTx})`,
+    );
+  }
+  assert.equal(elementPhaseK(5), rawPhaseK(5), '1-arg elementPhaseK(5) defaults txFrequencyMHz=2.5');
+
+  // 3.5–5.0 MHz THI: strictly positive, smooth monotonic falloff out to ±45° (no sinc=0 null or sign flip)
+  for (const fTx of [3.5, 4.0, 4.5, 5.0]) {
+    const kTx = elementPhaseK(fTx, fTx);
+    const kRx = elementPhaseK(2 * fTx, fTx);
+    assert.ok(kRx * Math.sin(Math.PI / 4) < Math.PI * 0.75, `${fTx} MHz THI ur@45° stays well below π`);
+    let prev = 1;
+    for (let deg = 5; deg <= 45; deg += 5) {
+      const s = Math.sin((deg * Math.PI) / 180);
+      const g = steeringGain(s, kTx, kRx);
+      assert.ok(g > 0.25 && g < prev, `${fTx} MHz THI at ${deg}°: g=${g.toFixed(4)}, prev=${prev.toFixed(4)}`);
+      assert.equal(g, steeringGain(-s, kTx, kRx));
+      prev = g;
+    }
+  }
+
+  // Non-negativity guard in steeringGain even for extreme out-of-range kTx/kRx (prevents negative lobes & double-negative)
+  const s45 = Math.sin(Math.PI / 4);
+  assert.equal(steeringGain(s45, rawPhaseK(5), rawPhaseK(10)), 0, 'negative Rx sinc clamps to 0');
+  assert.equal(steeringGain(s45, rawPhaseK(10), rawPhaseK(10)), 0, 'both-negative Tx & Rx sinc clamp to 0');
+
+  // CPU <-> GPU paramLayout packing parity at 5.0 MHz THI
+  const c = loadCaseById('normal-excellent');
+  const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+  const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget('plax'), heart, thorax)), 1);
+  const acq5 = { ...DEFAULT_ACQUISITION, frequencyMHz: 5.0, harmonics: true };
+  const spec = polarSpecFor(acq5, 'low');
+  const packed = allocPacked();
+  packScene(
+    {
+      heart,
+      thorax,
+      heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)),
+      physics: scenePhysicsFor(c, acq5),
+    },
+    beam,
+    spec,
+    packed,
+  );
+  assert.equal(packed.data[PARAM_OFFSET['STEER_K_TX']!], Math.fround(elementPhaseK(5.0, 5.0)));
+  assert.equal(packed.data[PARAM_OFFSET['STEER_K_RX']!], Math.fround(elementPhaseK(10.0, 5.0)));
 });
