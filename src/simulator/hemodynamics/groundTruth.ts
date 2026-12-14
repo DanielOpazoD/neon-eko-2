@@ -349,7 +349,12 @@ function summarizeBeat(c: CaseDefinition, t: BeatTables, lvotArea: number): Beat
     const idx = Math.min(t.n - 1, Math.max(0, Math.floor(tPeak / dt)));
     ePeakMps = (t.mitralFlowMlps[idx] ?? 0) / t.mvEffectiveAreaCm2 / 100;
   }
-  const aPeakMps = t.timings.hasAWave ? c.physiology.aPeakMps : 0;
+  let aPeakMps = 0;
+  if (t.timings.hasAWave && t.mvEffectiveAreaCm2 > 0) {
+    const aPeakTime = Math.min(t.rrS - 0.5 * dt, 0.5 * (t.timings.aStartS + t.timings.aEndS));
+    const idx = Math.min(t.n - 1, Math.max(0, Math.floor(aPeakTime / dt)));
+    aPeakMps = (t.mitralFlowMlps[idx] ?? 0) / (t.mvEffectiveAreaCm2 * 100);
+  }
   return {
     rrS: t.rrS,
     edvMl: edv,

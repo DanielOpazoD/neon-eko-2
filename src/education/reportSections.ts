@@ -459,35 +459,65 @@ function supportingValue(
   }
   if (id === 'lvh')
     return named('IMVI', derivedFlagged(by('lv-mass-index'), 'lv-mass-index', 'alto'));
-  if (id === 'as-mild' || id === 'as-moderate' || id === 'as-severe')
+  if (id === 'as-mild')
     return (
-      named('AVA', derivedFlagged(by('ava-continuity'), 'ava-continuity', 'bajo')) ??
-      named('Vmáx', abnormal('av-vmax', 'alto'))
+      named('AVA', derivedIf(by('ava-continuity'), (v) => v > 1.5 && v <= 2.0, 'ava-continuity')) ??
+      named('Vmáx', measureIf('av-vmax', (v) => v > 2.5 && v < 3.0))
     );
-  if (id === 'mr-mild')
+  if (id === 'as-moderate')
     return (
-      named('FR', derivedIf(by('mr-rf'), (v) => v >= 10)) ??
-      named('ORE', derivedIf(by('mr-eroa-pisa'), (v) => v >= 0.1)) ??
-      named('VC', measureIf('mr-vena-contracta', (v) => v > 0))
+      named('AVA', derivedIf(by('ava-continuity'), (v) => v > 1.0 && v <= 1.5, 'ava-continuity')) ??
+      named('gradiente medio', derivedIf(by('av-mean-gradient'), (v) => v >= 20 && v < 40, 'av-mean-gradient')) ??
+      named('Vmáx', measureIf('av-vmax', (v) => v >= 3.0 && v < 4.0))
     );
-  if (id === 'mr-moderate' || id === 'mr-severe')
+  if (id === 'as-severe')
     return (
-      named('FR', derivedIf(by('mr-rf'), (v) => v >= 30)) ??
-      named('ORE', derivedIf(by('mr-eroa-pisa'), (v) => v >= 0.2)) ??
-      named('VC', measureIf('mr-vena-contracta', (v) => v >= 0.3))
+      named('AVA', derivedIf(by('ava-continuity'), (v) => v > 0 && v <= 1.0, 'ava-continuity')) ??
+      named('gradiente medio', derivedIf(by('av-mean-gradient'), (v) => v >= 40, 'av-mean-gradient')) ??
+      named('Vmáx', measureIf('av-vmax', (v) => v >= 4.0))
     );
+  if (id === 'mr-mild' || id === 'mr-moderate' || id === 'mr-severe') {
+    const mrRf = by('mr-rf');
+    if (mrRf && Number.isFinite(derivedExact(mrRf)))
+      return named(
+        'FR',
+        derivedIf(mrRf, (v) =>
+          id === 'mr-mild' ? v >= 10 && v < 30 : id === 'mr-moderate' ? v >= 30 && v < 50 : v >= 50,
+        ),
+      );
+    const mrEroa = by('mr-eroa-pisa');
+    if (mrEroa && Number.isFinite(derivedExact(mrEroa)))
+      return named(
+        'ORE',
+        derivedIf(mrEroa, (v) =>
+          id === 'mr-mild' ? v >= 0.1 && v < 0.2 : id === 'mr-moderate' ? v >= 0.2 && v < 0.4 : v >= 0.4,
+        ),
+      );
+    return named(
+      'VC',
+      measureIf('mr-vena-contracta', (v) =>
+        id === 'mr-mild' ? v > 0 && v < 0.3 : id === 'mr-moderate' ? v >= 0.3 && v < 0.7 : v >= 0.7,
+      ),
+    );
+  }
   // the colour sign ASE 2017 reads first, then the load-dependent PHT; the grade itself rests on the model's orifice,
   // volume and fraction, never on a VC, which is that orifice again (valveGrading.ts)
-  if (id === 'ar-mild')
-    return (
-      named('VC', measureIf('ar-vena-contracta', (v) => v > 0)) ??
-      named('PHT', measureIf('ar-pht', (v) => v > 0))
+  if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe') {
+    const arVc = validMeasure('ar-vena-contracta');
+    if (arVc && Number.isFinite(arVc.value))
+      return named(
+        'VC',
+        measureIf('ar-vena-contracta', (v) =>
+          id === 'ar-mild' ? v > 0 && v < 0.3 : id === 'ar-moderate' ? v >= 0.3 && v <= 0.6 : v > 0.6,
+        ),
+      );
+    return named(
+      'PHT',
+      measureIf('ar-pht', (v) =>
+        id === 'ar-mild' ? v > 500 : id === 'ar-moderate' ? v >= 200 && v <= 500 : v > 0 && v < 200,
+      ),
     );
-  if (id === 'ar-moderate' || id === 'ar-severe')
-    return (
-      named('VC', measureIf('ar-vena-contracta', (v) => v >= 0.3)) ??
-      named('PHT', measureIf('ar-pht', (v) => v > 0 && v <= 500))
-    );
+  }
   if (id === 'ms-present')
     return (
       named('AVM', derivedIf(by('mva-pht'), (v) => v <= 1.5, 'mva-pht')) ??

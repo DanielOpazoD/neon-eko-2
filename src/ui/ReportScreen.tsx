@@ -124,15 +124,21 @@ export function ReportScreen() {
     : undefined;
 
   const revealed = showsCaseIdentity(s.mode, s.examFinished);
+  const conclusionTruth = revealed
+    ? s.truth
+    : s.truth
+      ? { sex: s.truth.sex, ageYears: s.truth.ageYears }
+      : null;
   const report = buildEducationalReport(s.measurements, s.truth, !revealed);
   const caseDef = loadCaseById(s.caseId);
   const expected = s.truth ? expectedFindings(s.truth) : [];
-  const impression = s.impressionSelection.length
-    ? scoreImpression(s.impressionSelection, expected)
-    : null;
+  const corrected = impressionCorrected(s);
+  const impression =
+    s.truth && (s.impressionSelection.length || corrected)
+      ? scoreImpression(s.impressionSelection, expected)
+      : null;
   const summary = s.mode === 'exam' ? s.examResult : examSummaryOf(s);
   const acquisition = summary?.acquisition ?? scoreAcquisition(caseDef, s.viewProgress);
-  const corrected = impressionCorrected(s);
   // the learner's FEVI, VS, AVA… beside the model's, once corrected (decision 257): in the exam once it is finished
   const modelRows = corrected && s.truth ? modelComparisonRows(report.derived, s.truth) : [];
   const isExam = s.mode === 'exam';
@@ -187,7 +193,7 @@ export function ReportScreen() {
     if (s.impressionSelection.length) {
       lines.push('', 'Conclusión:');
       for (const id of s.impressionSelection)
-        lines.push(`- ${conclusionLine(id, report.derived, s.measurements, s.truth)}`);
+        lines.push(`- ${conclusionLine(id, report.derived, s.measurements, conclusionTruth)}`);
     }
     try {
       await navigator.clipboard.writeText(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd());
@@ -401,7 +407,7 @@ export function ReportScreen() {
             <h3>Conclusión</h3>
             <ol>
               {s.impressionSelection.map((id) => (
-                <li key={id}>{conclusionLine(id, report.derived, s.measurements, s.truth)}</li>
+                <li key={id}>{conclusionLine(id, report.derived, s.measurements, conclusionTruth)}</li>
               ))}
             </ol>
           </section>
@@ -433,16 +439,15 @@ export function ReportScreen() {
                 {FINDINGS.filter((f) => f.domain === d.id).map((f) => {
                   const checked = s.impressionSelection.includes(f.id);
                   const isExpected = expected.includes(f.id);
-                  const cls =
-                    corrected && s.impressionSelection.length
-                      ? checked && isExpected
-                        ? 'ok'
-                        : checked && !isExpected
-                          ? 'bad'
-                          : !checked && isExpected
-                            ? 'missed'
-                            : ''
-                      : '';
+                  const cls = corrected && s.truth
+                    ? checked && isExpected
+                      ? 'ok'
+                      : checked && !isExpected
+                        ? 'bad'
+                        : !checked && isExpected
+                          ? 'missed'
+                          : ''
+                    : '';
                   // why, once corrected (in the exam once finished): one grey line, never printed or copied
                   const why =
                     cls && s.truth
@@ -494,7 +499,7 @@ export function ReportScreen() {
               omitidos {impression.missed.length} · sobrantes {impression.wrong.length}
             </p>
           )}
-          {impression && !revealed && (
+          {s.impressionSelection.length > 0 && !revealed && (
             <p className="small">
               {s.impressionSelection.length} hallazgos registrados; se evalúan al finalizar el
               examen.
