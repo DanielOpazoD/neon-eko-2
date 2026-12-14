@@ -410,6 +410,7 @@ export class SimulatorCore {
         this.rememberBeat();
         // another heart: a new acquisition, or the strip's caches keyed by ray kept serving columns traced through the other one
         this.atlas.invalidate();
+        this.measurementAims.clear();
         this.modelVersion++;
         this.restartStrips(input.frozen);
       }

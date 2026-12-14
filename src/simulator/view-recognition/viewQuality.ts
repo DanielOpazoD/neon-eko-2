@@ -1056,22 +1056,21 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       const guided = input.hintViewId ? perView.find((p) => p.id === input.hintViewId) : undefined;
       const guidedView = guided ? VIEW_TARGETS.find((v) => v.id === guided.id) : undefined;
       if (poorContact) hints.push('Poco contacto: apoya la sonda con más presión (W).');
-      if (guided && guidedView) {
-        const g = guided.analysis;
-        hints.push(
-          ...poseHints(
-            guidedView,
-            heart,
-            input.thorax,
-            control,
-            g.planeAngleDeg ?? 0,
-            g.inPlaneRotationDeg ?? 0,
-            g.offsetCm ?? 0,
-            referenceBeam(guidedView),
-            true,
-          ),
-        );
-      }
+      const guidedHints =
+        guided && guidedView
+          ? poseHints(
+              guidedView,
+              heart,
+              input.thorax,
+              control,
+              guided.analysis.planeAngleDeg ?? 0,
+              guided.analysis.inPlaneRotationDeg ?? 0,
+              guided.analysis.offsetCm ?? 0,
+              referenceBeam(guidedView),
+              true,
+            )
+          : [];
+      if (guidedHints.length) hints.push(...guidedHints);
       let shadowAdded = false;
       let penetrationHint = false;
       if (shadowFraction > 0.35 && !poorContact) {
@@ -1082,7 +1081,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         }
         penetrationHint = hint === DIFFUSE_SHADOW_HINT;
       }
-      if (!guidedView && !poorContact && !shadowAdded) {
+      if (guidedHints.length === 0 && !poorContact && !shadowAdded) {
         hints.push(
           'Dos planos apicales tienen la misma puntuación baja. Abanica la sonda hasta distinguir sus válvulas y cámaras.',
         );
