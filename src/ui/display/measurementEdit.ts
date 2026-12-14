@@ -1,11 +1,11 @@
 import { evaluateCapture, regradeNyquistEdge, specFor } from '@/app/measurementCapture';
-import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
-import type { PhaseMarks, SimOutput } from '@/simulator/core/protocol';
+import { circularArea, mvaFromPht, rvVolumeFromAreaMl } from '@/clinical/formulas';
+import type { FrameAcquisition, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { ImagingModality } from '@/simulator/renderer/types';
-import { stripColumnPhase } from './measurementGeometry';
+import { estimateStripBeatIndex, stripColumnBeforeMove, stripColumnPhase } from './measurementGeometry';
 import { measurementGeometryOn } from './measurementPlacement';
 import {
   colorPisaAliasingVelocityMps,
@@ -72,10 +72,32 @@ export function clampEditPoint(
 ): { x: number; y: number } {
   if (space === 'strip') {
     const s = hud.strip;
-    return {
-      x: Math.max(s.x, Math.min(s.x + s.width, p.x)),
-      y: Math.max(s.y, Math.min(s.y + s.height, p.y)),
-    };
+    // Stay strictly inside the open strip interval so periodic wrap at c = 0 / c = columns never
+    // aliases one screen edge onto the opposite boundary across pre-move columns.
+    const edgeEps =
+      s.columns > 0 && s.width > 0 ? Math.min(s.width * 0.25, (1e-3 / s.columns) * s.width) : 0;
+    let x = Math.max(s.x + edgeEps, Math.min(s.x + s.width - edgeEps, p.x));
+    const y = Math.max(s.y, Math.min(s.y + s.height, p.y));
+    if (
+      stripColumnBeforeMove(s, x) &&
+      s.positionSinceS !== undefined &&
+      s.headTimeS !== undefined &&
+      s.columns > 0 &&
+      s.width > 0 &&
+      s.secondsPerColumn > 0
+    ) {
+      const validCols = (s.headTimeS - s.positionSinceS) / s.secondsPerColumn + 0.5;
+      if (validCols >= 0 && validCols < s.columns) {
+        // Pull edges slightly inward so floating-point round-trip through stripTimeAtX never wraps into pre-move columns.
+        const eps = Math.min(1e-3, validCols * 0.5);
+        const cHead = (((s.headColumn - eps) % s.columns) + s.columns) % s.columns;
+        const cSince = (((s.headColumn - (validCols - eps)) % s.columns) + s.columns) % s.columns;
+        const xHead = s.x + (cHead / s.columns) * s.width;
+        const xSince = s.x + (cSince / s.columns) * s.width;
+        x = Math.abs(x - xSince) <= Math.abs(x - xHead) ? xSince : xHead;
+      }
+    }
+    return { x, y };
   }
   return {
     x: Math.max(2, Math.min(hud.width - 2, p.x)),
@@ -144,6 +166,7 @@ export function recomputeEditedMeasurement(
 
   const space: 'sector' | 'strip' = ms.captureStrip ? 'strip' : 'sector';
   const clamped = clampEditPoint(nextScreenPt, space, hud);
+  if (space === 'strip' && stripColumnBeforeMove(hud.strip, clamped.x)) return null;
   const pts = currentPts.map((q) => ({ ...q }));
   pts[vertexIndex] = clamped;
 
@@ -155,9 +178,22 @@ export function recomputeEditedMeasurement(
     const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
     const cm = computeLinearCm(a, b, hud.sector.pxPerCm);
     let derived = ms.derived;
+    let acquisition: FrameAcquisition | undefined;
     if (spec?.id === 'lvot-diameter') derived = { ...derived, areaCm2: circularArea(cm) };
     if (spec?.id === 'mr-pisa-radius') {
-      derived = { ...derived, aliasingVelocityMps: derived?.aliasingVelocityMps ?? colorPisaAliasingVelocityMps(ms.acquisition?.color ?? hud.acquisition?.color ?? opts.color) };
+      derived = { ...derived, aliasingVelocityMps: colorPisaAliasingVelocityMps(opts.color) };
+      const baseAcq = ms.acquisition ?? hud.acquisition;
+      if (baseAcq?.color) {
+        acquisition = {
+          ...baseAcq,
+          color: {
+            ...baseAcq.color,
+            scaleMps: opts.color.scaleMps,
+            baselineShiftMps: opts.color.baselineShiftMps,
+            ...(opts.color.invert !== undefined ? { invert: opts.color.invert } : {}),
+          },
+        };
+      }
     }
     const technique = evaluateCapture(spec, hud, acquiredMode, opts.phaseMarks, {
       segment: [a, b],
@@ -172,6 +208,7 @@ export function recomputeEditedMeasurement(
         technique,
         ...(ms.lvotDiameterPlane ? {lvotDiameterPlane: 'single' as const} : {}),
         ...(derived ? { derived } : {}),
+        ...(acquisition ? { acquisition } : {}),
       },
     };
   }
@@ -240,6 +277,7 @@ export function recomputeEditedMeasurement(
       patch: {
         geometry: [a, b],
         captureStrip: { ...hud.strip },
+        beatIndex: estimateStripBeatIndex(hud, [a, b]),
         value: cm,
         ...(technique !== undefined ? { technique } : {}),
       },
@@ -251,7 +289,15 @@ export function recomputeEditedMeasurement(
     const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
     const vp = computeMModeSlopeCmps(a, b, hud.strip);
     if (vp === null) return null;
-    return { vertexIndex, patch: { geometry: [a, b], captureStrip: { ...hud.strip }, value: vp } };
+    return {
+      vertexIndex,
+      patch: {
+        geometry: [a, b],
+        captureStrip: { ...hud.strip },
+        beatIndex: estimateStripBeatIndex(hud, [a, b]),
+        value: vp,
+      },
+    };
   }
 
   // 4. Spectral velocity peak (single point)
@@ -264,6 +310,7 @@ export function recomputeEditedMeasurement(
       patch: {
         geometry: [pt],
         captureStrip: { ...hud.strip },
+        beatIndex: estimateStripBeatIndex(hud, [pt]),
         value: vMps * scale,
         derived: { ...ms.derived, gradientMmHg: 4 * vMps * vMps },
         technique: regradeNyquistEdge(ms.technique, spec, hud, acquiredMode, [pt]),
@@ -275,12 +322,23 @@ export function recomputeEditedMeasurement(
   if (ms.captureStrip && ms.kind === 'time' && pts.length === 2 && hud.strip.kind !== null) {
     const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
     const msVal = Math.abs(stripDeltaS(a, b, hud.strip)) * 1000;
+    let derived = ms.derived;
+    if (ms.measurementId === 'rvot-acceleration-time' && hud.strip.kind === 'spectral') {
+      const { vtiCm: _staleVti, ...restDerived } = ms.derived ?? {};
+      const vmaxMps = Math.max(
+        Math.abs(stripVelocityAtY(a.y, hud.strip)),
+        Math.abs(stripVelocityAtY(b.y, hud.strip)),
+      );
+      derived = { ...restDerived, vmaxMps };
+    }
     return {
       vertexIndex,
       patch: {
         geometry: [a, b],
         captureStrip: { ...hud.strip },
+        beatIndex: estimateStripBeatIndex(hud, [a, b]),
         value: msVal,
+        ...(derived !== ms.derived ? { derived } : {}),
       },
     };
   }
@@ -292,15 +350,30 @@ export function recomputeEditedMeasurement(
     const dt = computeDecelerationTime(a, b, hud.strip);
     if (!dt) return null;
     const isPht = isPhtMeasurementId(ms.measurementId);
+    const value = isPht ? pressureHalfTimeFromDtMs(dt.dtMs) : dt.dtMs;
+    const nextGeom = [a, b, dt.intercept];
+    let derived: Record<string, number>;
+    if (ms.measurementId === 'mitral-pht') {
+      const { meanGradientMmHg: _staleMg, ...restDerived } = ms.derived ?? {};
+      derived = {
+        ...restDerived,
+        peakMps: dt.peakMps,
+        dtMs: dt.dtMs,
+        mvaCm2: mvaFromPht(value),
+      };
+    } else if (isPht) {
+      derived = { ...ms.derived, peakMps: dt.peakMps, dtMs: dt.dtMs };
+    } else {
+      derived = { ...ms.derived, peakMps: dt.peakMps };
+    }
     return {
       vertexIndex,
       patch: {
-        geometry: [a, b, dt.intercept],
+        geometry: nextGeom,
         captureStrip: { ...hud.strip },
-        value: isPht ? pressureHalfTimeFromDtMs(dt.dtMs) : dt.dtMs,
-        derived: isPht
-          ? { ...ms.derived, peakMps: dt.peakMps, dtMs: dt.dtMs }
-          : { ...ms.derived, peakMps: dt.peakMps },
+        beatIndex: estimateStripBeatIndex(hud, nextGeom),
+        value,
+        derived,
       },
     };
   }
@@ -315,6 +388,7 @@ export function recomputeEditedMeasurement(
       patch: {
         geometry: sorted,
         captureStrip: { ...hud.strip },
+        beatIndex: estimateStripBeatIndex(hud, sorted),
         value: summary.vtiCm,
         derived: {
           ...ms.derived,

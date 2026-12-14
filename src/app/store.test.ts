@@ -12,8 +12,11 @@ import {
   useSimStore,
 } from './store';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
-import { SPECTRAL_MODE_DEFAULTS } from '@/simulator/doppler/spectral/spectrum';
+import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import { DEFAULT_SPECTRAL, SPECTRAL_MODE_DEFAULTS } from '@/simulator/doppler/spectral/spectrum';
+import { baseInput } from '@/simulator/core/baseInput';
 import type { FrameAcquisition, PhaseMarks, SimOutput, SimRequest } from '@/simulator/core/protocol';
+import type { ReviewMarker, ReviewReport } from './review';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { frameOfSession } from './store/helpers';
 import { frameBus } from './frameBus';
@@ -761,5 +764,263 @@ describe('SimStore case identity, view progress and impression editing', () => {
     // openOnStartView must stand down instead of overriding A5C with the opening PLAX jump
     assert.equal(get().targetViewId, 'a5c');
     get().resetProbe();
+  });
+
+  it('resets per-case acquisition, Doppler, cine, error and review state on loadCase and exam start while keeping visual/audio preferences', () => {
+    const mkMarker = (id: string, note: string): ReviewMarker => ({
+      id,
+      n: 1,
+      space: 'image',
+      x: 100,
+      y: 120,
+      captureSector: null,
+      torso: null,
+      group: null,
+      rCm: 6,
+      thetaRad: 0,
+      strip: null,
+      frameId: 1,
+      phase: 0,
+      modality: '2d',
+      structure: 0,
+      point: null,
+      note,
+      category: 'anatomia',
+      parentId: null,
+    });
+    const dirtySession = () => {
+      get().setMode('sandbox');
+      get().setSettings({
+        zoom: 2,
+        depthCm: 24,
+        sectorDeg: 55,
+        invertLR: true,
+        powerDb: -12,
+        frequencyMHz: 3.5,
+        gainDb: 14,
+        grayMap: 'vivid',
+        tintMap: 'sepia',
+      });
+      useSimStore.setState({ presetDepthCm: 18 });
+      get().setModality('color');
+      get().setColor({
+        scaleMps: 0.45,
+        wallFilterMps: 0.12,
+        baselineShiftMps: 0.25,
+        invert: true,
+        gainDb: 11,
+        palette: 'ice-fire',
+        boxRMinCm: 3.5,
+        boxRMaxCm: 9.5,
+        boxThetaMinRad: -0.15,
+        boxThetaMaxRad: 0.18,
+      });
+      get().setModality('pw');
+      get().setSpectral({
+        invert: true,
+        hprf: true,
+        powerDb: -8,
+        gateLengthCm: 0.9,
+        sweepSpeedMmPerS: 100,
+        audioOn: true,
+        volume: 0.85,
+        stripTintMap: 'amber',
+      });
+      get().setCursor(0.32, 12.5);
+      get().setCineSpeed(0.25);
+      get().setError('Error de la sesión anterior');
+      get().setUi({ devMode: true, reviewMode: true, consoleTab: 'revisar' });
+      get().addReviewMarker(mkMarker('mk-1', 'marca previa'));
+      get().setReviewNote('nota de revisión previa');
+      get().removeReviewMarker('mk-1');
+      get().addReviewMarker(mkMarker('mk-2', 'otra marca'));
+      assert.equal(get().colorBoxCustom, true);
+      assert.equal(get().reviewUndo.length, 1);
+      assert.equal(get().ui.reviewMode, true);
+    };
+
+    const assertClean = () => {
+      const s = get();
+      // Acquisition reset, keeping visual display preferences
+      assert.equal(s.settings.zoom, DEFAULT_ACQUISITION.zoom);
+      assert.equal(s.settings.depthCm, DEFAULT_ACQUISITION.depthCm);
+      assert.equal(s.settings.sectorDeg, DEFAULT_ACQUISITION.sectorDeg);
+      assert.equal(s.settings.invertLR, DEFAULT_ACQUISITION.invertLR);
+      assert.equal(s.settings.powerDb, DEFAULT_ACQUISITION.powerDb);
+      assert.equal(s.settings.frequencyMHz, DEFAULT_ACQUISITION.frequencyMHz);
+      assert.equal(s.settings.gainDb, DEFAULT_ACQUISITION.gainDb);
+      assert.equal(s.presetDepthCm, null);
+      assert.equal(s.presetFrequency, null);
+      assert.equal(s.settings.grayMap, 'vivid');
+      assert.equal(s.settings.tintMap, 'sepia');
+
+      // Color case/ROI params cleared; machine preferences (palette, wallFilterMps, scaleMps) preserved
+      assert.equal(s.color.baselineShiftMps, DEFAULT_COLOR.baselineShiftMps);
+      assert.equal(s.color.invert, DEFAULT_COLOR.invert);
+      assert.equal(s.color.gainDb, DEFAULT_COLOR.gainDb);
+      assert.equal(s.color.boxRMinCm, DEFAULT_COLOR.boxRMinCm);
+      assert.equal(s.color.boxRMaxCm, DEFAULT_COLOR.boxRMaxCm);
+      assert.equal(s.color.boxThetaMinRad, DEFAULT_COLOR.boxThetaMinRad);
+      assert.equal(s.color.boxThetaMaxRad, DEFAULT_COLOR.boxThetaMaxRad);
+      assert.equal(s.colorBoxCustom, false);
+      assert.equal(s.color.palette, 'ice-fire');
+      assert.equal(s.color.wallFilterMps, 0.12);
+      assert.equal(s.color.scaleMps, 0.45);
+
+      // Spectral case params cleared; audio/strip tint preferences preserved
+      assert.equal(s.spectral.invert, DEFAULT_SPECTRAL.invert);
+      assert.equal(s.spectral.hprf, DEFAULT_SPECTRAL.hprf);
+      assert.equal(s.spectral.powerDb, DEFAULT_SPECTRAL.powerDb);
+      assert.equal(s.spectral.gateLengthCm, DEFAULT_SPECTRAL.gateLengthCm);
+      assert.equal(s.spectral.sweepSpeedMmPerS, DEFAULT_SPECTRAL.sweepSpeedMmPerS);
+      assert.equal(s.spectral.audioOn, true);
+      assert.equal(s.spectral.volume, 0.85);
+      assert.equal(s.spectral.stripTintMap, 'amber');
+
+      // Cursor, cine speed, error and review state cleared
+      assert.equal(s.cursorThetaRad, 0.05);
+      assert.equal(s.gateDepthCm, 9);
+      assert.equal(s.cineSpeed, 1);
+      assert.equal(s.error, null);
+      assert.deepEqual(s.reviewMarkers, []);
+      assert.equal(s.reviewNote, '');
+      assert.deepEqual(s.reviewUndo, []);
+      assert.equal(s.reviewSelectedId, null);
+      assert.equal(s.reviewLinkParentId, null);
+      assert.equal(s.reviewSource, null);
+      assert.equal(s.ui.reviewMode, false);
+      assert.equal(s.ui.consoleTab, 'adquirir');
+    };
+
+    dirtySession();
+    get().loadCase('hfref-severe-mr');
+    assertClean();
+
+    dirtySession();
+    get().setMode('exam', 'aortic-stenosis-severe');
+    assertClean();
+
+    // Restore clean defaults for subsequent tests
+    get().setMode('sandbox');
+    get().setSettings({ ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] });
+    get().setColor({ ...DEFAULT_COLOR });
+    get().setSpectral({ ...DEFAULT_SPECTRAL });
+    get().setUi({ devMode: false });
+  });
+
+  it('cancels pending presets and clears transient tool, teaching, spectral memory and reviewUndo in loadReviewReport even on the same case', async (t) => {
+    let resolvePreset!: (v: { kind: 'canonicalControl'; control: typeof START_PROBE }) => void;
+    t.mock.method(frameBus, 'request', (req: SimRequest) => {
+      if (req.kind === 'canonicalControl') {
+        return new Promise((resolve) => {
+          resolvePreset = resolve as typeof resolvePreset;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    get().setMode('sandbox');
+    get().loadCase('normal-excellent-window');
+    get().setUi({ devMode: true });
+    get().setModality('pw');
+    get().setSpectral({ scaleMps: 0.8 });
+    get().setModality('cw'); // populates spectralByMode.pw
+    assert.ok(get().spectralByMode.pw);
+
+    get().toggleFreeze();
+    get().setTeachingPointer(true);
+    get().addTeachingArrow({ x0: 10, y0: 20, x1: 80, y1: 90, onStrip: false });
+    get().setActiveMeasurement('lv-edd');
+    get().setError('stale error');
+    get().addReviewMarker({
+      id: 'old-mk',
+      n: 1,
+      space: 'image',
+      x: 100,
+      y: 120,
+      captureSector: null,
+      torso: null,
+      group: null,
+      rCm: 5,
+      thetaRad: 0,
+      strip: null,
+      frameId: 1,
+      phase: 0,
+      modality: '2d',
+      structure: 0,
+      point: null,
+      note: 'old',
+      category: 'anatomia',
+      parentId: null,
+    });
+    get().removeReviewMarker('old-mk');
+    assert.equal(get().reviewUndo.length, 1);
+
+    // Start an in-flight preset on the SAME caseId as the incoming report and flush to frameBus.request
+    const pendingPreset = get().startPresetView('a4c');
+    await Promise.resolve();
+    assert.equal(get().targetViewId, 'a4c');
+    assert.equal(typeof resolvePreset, 'function', 'canonicalControl request is in flight');
+
+    const reportProbe = { ...START_PROBE, u: 5.5, v: -2.5, rotationDeg: -40 };
+    const report: ReviewReport = {
+      format: 'echotwin-review',
+      version: 2,
+      createdAt: '2026-12-14T10:00:00.000Z',
+      author: 'usuario',
+      app: { url: '' },
+      caseId: 'normal-excellent-window', // same caseId!
+      caseTitle: 'Normal',
+      mode: 'sandbox',
+      workerMode: 'worker',
+      input: baseInput({ modality: '2d', probe: reportProbe }),
+      frame: null,
+      note: 'hallazgo en informe',
+      markers: [],
+    };
+    get().loadReviewReport(report);
+
+    // Resolving the stale preset must NOT overwrite the loaded report's probe or targetViewId
+    resolvePreset({ kind: 'canonicalControl', control: { ...START_PROBE, u: -9, v: 9 } });
+    await pendingPreset;
+
+    const after = get();
+    assert.deepEqual(after.probe, reportProbe);
+    assert.equal(after.presetAnim, null);
+    assert.equal(after.activeTool, 'none');
+    assert.equal(after.activeMeasurementId, null);
+    assert.equal(after.targetViewId, null);
+    assert.equal(after.error, null);
+    assert.deepEqual(after.spectralByMode, {});
+    assert.equal(after.teachingPointerOn, false);
+    assert.deepEqual(after.teachingArrows, []);
+    assert.deepEqual(after.reviewUndo, []);
+    assert.equal(after.ui.reviewMode, true);
+
+    get().setUi({ devMode: false });
+  });
+
+  it('disarms active measurement tools when enabling reviewMode via setUi', () => {
+    get().setMode('sandbox');
+    get().loadCase('normal-excellent-window');
+    get().setUi({ devMode: true });
+    get().setActiveMeasurement('lv-edd');
+    assert.equal(get().activeTool, 'caliper');
+    assert.equal(get().activeMeasurementId, 'lv-edd');
+
+    get().setUi({ reviewMode: true });
+    assert.equal(get().ui.reviewMode, true);
+    assert.equal(get().activeTool, 'none');
+    assert.equal(get().activeMeasurementId, null);
+
+    // Also works for free tools
+    get().setUi({ reviewMode: false });
+    get().setActiveTool('simpson');
+    assert.equal(get().activeTool, 'simpson');
+    get().setUi({ reviewMode: true });
+    assert.equal(get().activeTool, 'none');
+    assert.equal(get().activeMeasurementId, null);
+
+    get().setUi({ devMode: false });
   });
 });

@@ -4,7 +4,12 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useSimStore } from '@/app/store';
 import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
-import { spectralDefaultsFor, spectralRange, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import {
+  PW_HPRF_MAX_SCALE_MPS,
+  spectralDefaultsFor,
+  spectralRange,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectrum';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { computeColorBarGeometry } from './display/colorBarOverlay';
@@ -57,6 +62,55 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
     const tdi = stepSpectralScale('tdi', 0.2, 0, 0.5, 1);
     assert.equal(tdi.scaleMps, 0.24);
     assert.equal(stepSpectralBaseline('tdi', 0.2, 0, -1), -0.02);
+  });
+
+  it('raises PW HPRF scale above 2.5 m/s up to PW_HPRF_MAX_SCALE_MPS instead of clamping down to 2.5', () => {
+    // Without HPRF: PW caps at SPECTRAL_SCALE_RANGE.pw.max (2.5 m/s)
+    assert.equal(stepSpectralScale('pw', 2.5, 0, 3.2, 1, false).scaleMps, 2.5);
+    // With HPRF: stepping up from 2.5 and 2.8 raises scale up to min(PW_HPRF_MAX_SCALE_MPS, maxScaleMps)
+    assert.equal(stepSpectralScale('pw', 2.5, 0, 3.2, 1, true).scaleMps, 2.6);
+    assert.equal(stepSpectralScale('pw', 2.8, 0, 3.0, 1, true).scaleMps, 2.9);
+    assert.equal(stepSpectralScale('pw', 3.0, 0, 3.0, 1, true).scaleMps, 3.0);
+    assert.equal(stepSpectralScale('pw', 3.2, 0, 4.0, 1, true).scaleMps, PW_HPRF_MAX_SCALE_MPS);
+    // TDI never uses PW HPRF cap even if hprf flag is passed
+    assert.equal(stepSpectralScale('tdi', 0.4, 0, 3.2, 1, true).scaleMps, 0.4);
+
+    // End-to-end through ImageQuickBarView: clicking + in PW HPRF at 2.5 m/s steps UP to 2.6 m/s
+    const collectButtons = (
+      node: unknown,
+      out: Array<{ label: string; onClick: () => void }> = [],
+    ) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) {
+        for (const child of node) collectButtons(child, out);
+        return out;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (typeof el.type === 'function') return collectButtons((el.type as (p: unknown) => unknown)(el.props), out);
+      if (el.type === 'button' && el.props) {
+        out.push({ label: String(el.props['aria-label'] ?? ''), onClick: el.props.onClick as () => void });
+      }
+      if (el.props?.children) collectButtons(el.props.children, out);
+      return out;
+    };
+
+    const original = useSimStore.getState();
+    try {
+      useSimStore.setState({
+        ...original,
+        modality: 'pw',
+        frozen: false,
+        gateDepthCm: 6,
+        spectral: { ...spectralDefaultsFor('pw'), hprf: true, scaleMps: 2.5, baselineShiftMps: 0 },
+      });
+      const moreBtn = collectButtons(ImageQuickBarView({ s: useSimStore.getState() })).find(
+        (b) => b.label === 'Subir escala espectral',
+      )!;
+      moreBtn.onClick();
+      assert.equal(useSimStore.getState().spectral.scaleMps, 2.6);
+    } finally {
+      useSimStore.setState(original);
+    }
   });
 
   it('toggles 1-click HD Write-Zoom cleanly between 1× and 2×', () => {

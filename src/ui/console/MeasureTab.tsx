@@ -5,10 +5,21 @@ import { keepFocusOffTab } from '@/app/shortcuts';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import { mvaFromPht, rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
-import { measuredMitralGradient, measuredDynamicLvot, aggregateProtocolMeasurement, aggregateValidProtocolMeasurement, deriveCalculations, lvotVtiForFlow, measuredRightAtrialPressure } from '@/education/report';
+import {
+  measuredAorticMeanGradient,
+  measuredMitralGradient,
+  measuredDynamicLvot,
+  aggregateProtocolMeasurement,
+  aggregateValidProtocolMeasurement,
+  deriveCalculations,
+  lvotVtiForFlow,
+  measuredRightAtrialPressure,
+} from '@/education/report';
 import type { DerivedRow } from '@/education/report';
 import { reportSections } from '@/education/reportSections';
+import type { FrameAcquisition } from '@/simulator/core/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
+import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import {
   MEASUREMENT_SPECS,
   type MeasurementTool,
@@ -258,6 +269,14 @@ function MeasureWorkspace() {
     const h = useHudStore.getState().hud;
     return h && h.cineLength > 0 ? h.cineWindow : null;
   }, [cineBucket]);
+  const hudAcquisitionKey = useHudStore((h) => {
+    const a = h.hud?.acquisition;
+    return a ? `${a.caseId ?? ''}|${a.sessionEpoch ?? ''}|${a.anatomy ?? ''}|${a.modality}` : '';
+  });
+  const hudAcquisition = useMemo(() => {
+    void hudAcquisitionKey;
+    return useHudStore.getState().hud?.acquisition;
+  }, [hudAcquisitionKey]);
 
   const runAction = async (actionId: AutoMeasureActionId, source: AutoMeasureSource = 'preset') => {
     if (s.closed) return;
@@ -325,6 +344,7 @@ function MeasureWorkspace() {
               showView={showView}
               displayedFrameId={displayedFrameId}
               cineWindow={cineWindow}
+              hudAcquisition={hudAcquisition}
               onInspect={inspectFrame}
             />
           </Section>
@@ -407,6 +427,7 @@ function MeasureWorkspace() {
                   currentViewId={currentViewId}
                   displayedFrameId={displayedFrameId}
                   cineWindow={cineWindow}
+                  hudAcquisition={hudAcquisition}
                   showViewFeedback={showView}
                   showIdentity={showIdentity}
                   measureAtSample={measureAtSample}
@@ -455,6 +476,7 @@ function MeasureWorkspace() {
           showIdentity={showIdentity}
           displayedFrameId={displayedFrameId}
           cineWindow={cineWindow}
+          hudAcquisition={hudAcquisition}
           onInspect={inspectFrame}
           onBackToMeasure={() => setSubTab('medir')}
           onOpenReport={() => s.setUi({ screen: 'report' })}
@@ -471,6 +493,7 @@ export function OneClickAutoHub({
   currentViewId,
   displayedFrameId,
   cineWindow,
+  hudAcquisition,
   showViewFeedback,
   showIdentity,
   measureAtSample,
@@ -486,6 +509,7 @@ export function OneClickAutoHub({
   currentViewId: string | null;
   displayedFrameId: number | null;
   cineWindow: { startS: number; endS: number } | null;
+  hudAcquisition?: FrameAcquisition;
   showViewFeedback: boolean;
   showIdentity: boolean;
   /** «Medir en esta muestra» applies: PW with the gate in the outflow or an A5C/A3C image (`showsMeasureAtSample`). */
@@ -514,17 +538,18 @@ export function OneClickAutoHub({
       lvotPeak: measuredDynamicLvot(measurements),
       lvotVti: aggregateProtocolMeasurement(measurements, 'lvot-vti'),
       flowVti: lvotVtiForFlow(measurements),
-      avVti: aggregateProtocolMeasurement(measurements, 'av-vti'),
+      avVti: aggregateValidProtocolMeasurement(measurements, 'av-vti'),
+      avMeanGradient: measuredAorticMeanGradient(measurements),
       arVmax: aggregateValidProtocolMeasurement(measurements, 'ar-vmax'),
       arPht: aggregateValidProtocolMeasurement(measurements, 'ar-pht'),
-      lvotDiam: aggregateProtocolMeasurement(measurements, 'lvot-diameter'),
+      lvotDiam: aggregateValidProtocolMeasurement(measurements, 'lvot-diameter'),
       mitralGradient: measuredMitralGradient(measurements),
       mitralPht: aggregateValidProtocolMeasurement(measurements, 'mitral-pht'),
-      mitralE: aggregateProtocolMeasurement(measurements, 'mitral-e'),
-      mitralA: aggregateProtocolMeasurement(measurements, 'mitral-a'),
+      mitralE: aggregateValidProtocolMeasurement(measurements, 'mitral-e'),
+      mitralA: aggregateValidProtocolMeasurement(measurements, 'mitral-a'),
       mitralDt: aggregateProtocolMeasurement(measurements, 'mitral-dt'),
-      epSept: aggregateProtocolMeasurement(measurements, 'e-prime-septal'),
-      epLat: aggregateProtocolMeasurement(measurements, 'e-prime-lateral'),
+      epSept: aggregateValidProtocolMeasurement(measurements, 'e-prime-septal'),
+      epLat: aggregateValidProtocolMeasurement(measurements, 'e-prime-lateral'),
       rvSPrime: aggregateProtocolMeasurement(measurements, 'rv-s-prime'),
       rvotAt: aggregateProtocolMeasurement(measurements, 'rvot-acceleration-time'),
       trVmax: aggregateValidProtocolMeasurement(measurements, 'tr-vmax'),
@@ -570,8 +595,22 @@ export function OneClickAutoHub({
   const psvdMmHg = agg.trVmax && measuredPad ? rvspFromTr(agg.trVmax.value, measuredPad.rapMmHg) : null;
   const trStudy = agg.trVmax?.latest.trComparison;
 
-  const inCine = (frameId: number | null, timeS: number | null) =>
-    frameId !== null && (displayedFrameId === frameId || isTimeInCineWindow(timeS, cineWindow));
+  const activeModality = hudAcquisition?.modality ?? modality;
+  const inCine = (m: Measurement | null | undefined) => {
+    if (!m || !m.captureSector || !(m.frameId > 0)) return false;
+    if (!sameAcquisitionStudy(m.acquisition, hudAcquisition)) return false;
+    const measuredModality = m.acquisition?.modality ?? m.modality;
+    if (measuredModality !== activeModality) return false;
+    return displayedFrameId === m.frameId || isTimeInCineWindow(m.timeS, cineWindow);
+  };
+  const latestForFrame = (frameId: number | null, ids: readonly string[]): Measurement | null => {
+    if (frameId === null) return null;
+    for (let i = measurements.length - 1; i >= 0; i--) {
+      const m = measurements[i]!;
+      if (m.frameId === frameId && m.measurementId && ids.includes(m.measurementId)) return m;
+    }
+    return null;
+  };
 
   const showAfHint = showIdentity && truth?.rhythm === 'atrial-fibrillation';
   const [query, setQuery] = useState('');
@@ -618,12 +657,14 @@ export function OneClickAutoHub({
 
   const laValue = (plane: typeof summary.la.a4c) => plane ? formatAtrialSize(plane.areaCm2, plane.volumeMl) : null;
 
-  const plaxEdReady = inCine(summary.plax.edFrameId, summary.plax.edTimeS);
-  const plaxMidReady = inCine(summary.plax.midSysFrameId, summary.plax.midSysTimeS);
-  const plaxEsReady = inCine(summary.plax.esFrameId, summary.plax.esTimeS);
-  const laEsReady = inCine(summary.la.esFrameId, summary.la.esTimeS);
-  const ivcExpReady = inCine(summary.ivc.expFrameId, summary.ivc.expTimeS);
-  const ivcInspReady = inCine(summary.ivc.inspFrameId, summary.ivc.inspTimeS);
+  const plaxEdReady = inCine(
+    latestForFrame(summary.plax.edFrameId, ['lv-edd', 'ivsd', 'lvpwd', 'aortic-root']),
+  );
+  const plaxMidReady = inCine(latestForFrame(summary.plax.midSysFrameId, ['lvot-diameter']));
+  const plaxEsReady = inCine(latestForFrame(summary.plax.esFrameId, ['lv-esd', 'la-ap']));
+  const laEsReady = inCine(latestForFrame(summary.la.esFrameId, ['la-volume']));
+  const ivcExpReady = inCine(latestForFrame(summary.ivc.expFrameId, ['ivc-diameter']));
+  const ivcInspReady = inCine(latestForFrame(summary.ivc.inspFrameId, ['ivc-diameter-inspiration']));
 
   return (
     <div className="auto-hub" data-auto-hub="one-click" data-filtered={filtering}>
@@ -757,7 +798,7 @@ export function OneClickAutoHub({
                 {summary.plax.edFrameId !== null && (
                   <button
                     type="button"
-                    className={`ghost${displayedFrameId === summary.plax.edFrameId ? ' active' : ''}`}
+                    className={`ghost${plaxEdReady && displayedFrameId === summary.plax.edFrameId ? ' active' : ''}`}
                     disabled={closed || !plaxEdReady}
                     onClick={() => onInspect(summary.plax.edFrameId!, 'ed')}
                   >
@@ -767,7 +808,7 @@ export function OneClickAutoHub({
                 {summary.plax.midSysFrameId !== null && (
                   <button
                     type="button"
-                    className={`ghost${displayedFrameId === summary.plax.midSysFrameId ? ' active' : ''}`}
+                    className={`ghost${plaxMidReady && displayedFrameId === summary.plax.midSysFrameId ? ' active' : ''}`}
                     disabled={closed || !plaxMidReady}
                     onClick={() => onInspect(summary.plax.midSysFrameId!, 'ed')}
                   >
@@ -777,7 +818,7 @@ export function OneClickAutoHub({
                 {summary.plax.esFrameId !== null && (
                   <button
                     type="button"
-                    className={`ghost${displayedFrameId === summary.plax.esFrameId ? ' active' : ''}`}
+                    className={`ghost${plaxEsReady && displayedFrameId === summary.plax.esFrameId ? ' active' : ''}`}
                     disabled={closed || !plaxEsReady}
                     onClick={() => onInspect(summary.plax.esFrameId!, 'es')}
                   >
@@ -829,8 +870,8 @@ export function OneClickAutoHub({
           {(['a4c', 'a2c'] as const).map(view => {
             const pair = summary.lv[view];
             if (!pair) return null;
-            const edInCine = inCine(pair.edFrameId, pair.edTimeS);
-            const esInCine = inCine(pair.esFrameId, pair.esTimeS);
+            const edInCine = inCine(pair.ed);
+            const esInCine = inCine(pair.es);
             return <div key={view}>
               <strong>{view.toUpperCase()}</strong>
               <PhaseTraceButton
@@ -838,7 +879,7 @@ export function OneClickAutoHub({
                 label={`TD · ${pair.edvMl.toFixed(0)} mL`}
                 phase="ed"
                 inCine={edInCine}
-                onScreen={displayedFrameId === pair.edFrameId}
+                onScreen={edInCine && displayedFrameId === pair.edFrameId}
                 closed={closed}
                 onInspect={onInspect}
               />
@@ -847,7 +888,7 @@ export function OneClickAutoHub({
                 label={`TS · ${pair.esvMl.toFixed(0)} mL`}
                 phase="es"
                 inCine={esInCine}
-                onScreen={displayedFrameId === pair.esFrameId}
+                onScreen={esInCine && displayedFrameId === pair.esFrameId}
                 closed={closed}
                 onInspect={onInspect}
               />
@@ -965,7 +1006,7 @@ export function OneClickAutoHub({
             <p className="small">{describeLvotWindows(agg.lvotPeak.lvotSurvey)}</p>
           </div>
         )}
-        {(agg.lvotVti || agg.avVti || agg.arVmax || agg.arPht) && (
+        {(agg.lvotVti || agg.avVti || agg.avMeanGradient || agg.arVmax || agg.arPht) && (
           <div className="auto-group-foot">
             {reviewLvotPlacement && (
               <p id="lvot-placement-note" className="small" role="status">
@@ -975,8 +1016,8 @@ export function OneClickAutoHub({
             <div className="auto-ef-metrics">
               {dopplerSvMl !== null && <span>VS {dopplerSvMl.toFixed(0)} mL</span>}
               {agg.avVti && <span>VTI VAo {agg.avVti.value.toFixed(1)} cm</span>}
-              {agg.avVti?.latest.derived?.meanGradientMmHg !== undefined && (
-                <span>ΔPm {agg.avVti.latest.derived.meanGradientMmHg.toFixed(0)} mmHg</span>
+              {agg.avMeanGradient && (
+                <span>ΔPm {agg.avMeanGradient.value.toFixed(0)} mmHg</span>
               )}
               {velocityRatio !== null && <span>DVI {velocityRatio.toFixed(2)}</span>}
               {agg.arVmax && <span>Vmáx IAo {agg.arVmax.value.toFixed(2)} m/s</span>}
@@ -1066,28 +1107,34 @@ export function OneClickAutoHub({
               : null,
           })}
         </div>
-        {(summary.rv.ed || summary.rv.es) && <div className="trace-links" aria-label="Trazados de la FAC del VD">
-          <div>
-            {summary.rv.ed && <PhaseTraceButton
-              row={summary.rv.ed}
-              label={summary.rv.edAreaCm2 !== null ? `TD · ${summary.rv.edAreaCm2.toFixed(1)} cm²` : 'Telediástole'}
-              phase="ed"
-              inCine={inCine(summary.rv.edFrameId, summary.rv.edTimeS)}
-              onScreen={displayedFrameId === summary.rv.edFrameId}
-              closed={closed}
-              onInspect={onInspect}
-            />}
-            {summary.rv.es && <PhaseTraceButton
-              row={summary.rv.es}
-              label={summary.rv.esAreaCm2 !== null ? `TS · ${summary.rv.esAreaCm2.toFixed(1)} cm²` : 'Telesístole'}
-              phase="es"
-              inCine={inCine(summary.rv.esFrameId, summary.rv.esTimeS)}
-              onScreen={displayedFrameId === summary.rv.esFrameId}
-              closed={closed}
-              onInspect={onInspect}
-            />}
-          </div>
-        </div>}
+        {(summary.rv.ed || summary.rv.es) && (() => {
+          const rvEdInCine = inCine(summary.rv.ed);
+          const rvEsInCine = inCine(summary.rv.es);
+          return (
+            <div className="trace-links" aria-label="Trazados de la FAC del VD">
+              <div>
+                {summary.rv.ed && <PhaseTraceButton
+                  row={summary.rv.ed}
+                  label={summary.rv.edAreaCm2 !== null ? `TD · ${summary.rv.edAreaCm2.toFixed(1)} cm²` : 'Telediástole'}
+                  phase="ed"
+                  inCine={rvEdInCine}
+                  onScreen={rvEdInCine && displayedFrameId === summary.rv.edFrameId}
+                  closed={closed}
+                  onInspect={onInspect}
+                />}
+                {summary.rv.es && <PhaseTraceButton
+                  row={summary.rv.es}
+                  label={summary.rv.esAreaCm2 !== null ? `TS · ${summary.rv.esAreaCm2.toFixed(1)} cm²` : 'Telesístole'}
+                  phase="es"
+                  inCine={rvEsInCine}
+                  onScreen={rvEsInCine && displayedFrameId === summary.rv.esFrameId}
+                  closed={closed}
+                  onInspect={onInspect}
+                />}
+              </div>
+            </div>
+          );
+        })()}
         {summary.rv.needsPair && summary.rv.pairNote && (
           <p className="small" role="status">
             {summary.rv.pairNote}
@@ -1341,17 +1388,20 @@ export function CapturasWorksheet({
   showIdentity,
   displayedFrameId,
   cineWindow,
+  hudAcquisition,
   onInspect,
   onBackToMeasure,
   onOpenReport,
 }: {
   s: Pick<SimStore, 'captures' | 'measurements' | 'removeCapture' | 'removeMeasurement' | 'clearMeasurements' | 'truth'> & {
     closed: boolean;
+    modality?: SimStore['modality'];
   };
   showView: boolean;
   showIdentity: boolean;
   displayedFrameId: number | null;
   cineWindow: { startS: number; endS: number } | null;
+  hudAcquisition?: FrameAcquisition;
   onInspect: (frameId: number, target?: 'ed' | 'es') => void;
   onBackToMeasure: () => void;
   onOpenReport: () => void;
@@ -1476,6 +1526,7 @@ export function CapturasWorksheet({
             showView={showView}
             displayedFrameId={displayedFrameId}
             cineWindow={cineWindow}
+            hudAcquisition={hudAcquisition}
             onInspect={onInspect}
             derivedText={derivedCopyText(derived, derivedPresentation)}
             onOpenReport={onOpenReport}
@@ -1497,14 +1548,19 @@ export function MeasureList({
   showView,
   displayedFrameId,
   cineWindow,
+  hudAcquisition,
   onInspect,
   derivedText,
   onOpenReport,
 }: {
-  s: Pick<SimStore, 'measurements' | 'removeMeasurement' | 'clearMeasurements'> & { closed: boolean };
+  s: Pick<SimStore, 'measurements' | 'removeMeasurement' | 'clearMeasurements'> & {
+    closed: boolean;
+    modality?: SimStore['modality'];
+  };
   showView: boolean;
   displayedFrameId: number | null;
   cineWindow: { startS: number; endS: number } | null;
+  hudAcquisition?: FrameAcquisition;
   onInspect: (frameId: number, target?: 'ed' | 'es') => void;
   derivedText?: string;
   onOpenReport?: () => void;
@@ -1591,8 +1647,14 @@ export function MeasureList({
         const badge = techniqueBadge(m, showView);
         const tracked = hasEvidenceProtocol(m);
         const quality = tracked && showView && techniqueQuality(m);
-        const onScreen = displayedFrameId !== null && displayedFrameId === m.frameId;
+        const currentModality = hudAcquisition?.modality ?? s.modality;
+        const measuredModality = m.acquisition?.modality ?? m.modality;
+        const compatible =
+          sameAcquisitionStudy(m.acquisition, hudAcquisition) &&
+          (currentModality === undefined || measuredModality === currentModality);
+        const onScreen = compatible && displayedFrameId !== null && displayedFrameId === m.frameId;
         const canInspect =
+          compatible &&
           Boolean(m.captureSector) &&
           m.frameId > 0 &&
           !s.closed &&

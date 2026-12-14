@@ -39,6 +39,8 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
       const caseId = policy.assignsCase ? loadCaseById(examCaseId ?? drawExamCase()).id : s.caseId;
       // an exam starts from scratch, as a case load does: the pose, the impression, the preset and the artifact lab left
       // behind by the practice would otherwise be scored as the learner's (A4C scored 97 the instant the exam began)
+      const fresh = m === 'exam' ? freshSession(s) : null;
+      const baseUi = fresh ? fresh.ui : s.ui;
       return {
         mode: m,
         caseId,
@@ -46,15 +48,15 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
         ...(caseId !== s.caseId ? { truth: null } : {}),
         examFinished: false,
         examResult: null,
-        ...(m === 'exam' ? freshSession(s) : {}),
+        ...(fresh ?? {}),
         ui: {
-          ...s.ui,
+          ...baseUi,
           ...(m === 'exam' ? { measureSection: 'medir' as const } : {}),
-          screen: screenInMode(s.ui.screen, m),
+          screen: screenInMode(baseUi.screen, m),
           showHints: policy.hintsEnabled,
-          showPhysics: policy.devToolsAllowed ? s.ui.showPhysics : false,
-          devPanel: policy.devToolsAllowed ? s.ui.devPanel : false,
-          reviewMode: policy.devToolsAllowed ? s.ui.reviewMode : false,
+          showPhysics: policy.devToolsAllowed ? baseUi.showPhysics : false,
+          devPanel: policy.devToolsAllowed ? baseUi.devPanel : false,
+          reviewMode: policy.devToolsAllowed ? baseUi.reviewMode : false,
         },
       };
     }),
@@ -193,10 +195,11 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
     set((s) => {
       // the case the simulator draws: an unknown id loads the normal case (`loadCaseById`), and the store says so
       const caseId = loadCaseById(id).id;
+      const fresh = freshSession(s);
       return {
         caseId,
-        ...freshSession(s),
-        ui: { ...s.ui, measureSection: 'medir' },
+        ...fresh,
+        ui: { ...fresh.ui, measureSection: 'medir' as const },
         // another case's truth waits for its own core's `ready`
         ...(caseId !== s.caseId ? { truth: null } : {}),
       };

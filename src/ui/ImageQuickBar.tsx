@@ -145,12 +145,26 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
           more="Subir escala espectral"
           onLess={() =>
             s.setSpectral(
-              stepSpectralScale(mod, s.spectral.scaleMps, base, limits.spectral.maxScaleMps, -1),
+              stepSpectralScale(
+                mod,
+                s.spectral.scaleMps,
+                base,
+                limits.spectral.maxScaleMps,
+                -1,
+                Boolean(s.spectral.hprf),
+              ),
             )
           }
           onMore={() =>
             s.setSpectral(
-              stepSpectralScale(mod, s.spectral.scaleMps, base, limits.spectral.maxScaleMps, 1),
+              stepSpectralScale(
+                mod,
+                s.spectral.scaleMps,
+                base,
+                limits.spectral.maxScaleMps,
+                1,
+                Boolean(s.spectral.hprf),
+              ),
             )
           }
         />
