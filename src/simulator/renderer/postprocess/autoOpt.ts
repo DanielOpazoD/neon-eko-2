@@ -16,7 +16,7 @@ import {
  * myocardium median, as far as the median grey of the band's blood stays at or below the CAMUS Good cavity median, so
  * a weak wall is not bought with a grey cavity. A grey difference becomes a dB difference through the inverse of the
  * active grey map (the log compression is linear in dB: ΔdB = Δy·DR). The gain takes the mean of the band totals and
- * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC, and a frame with almost no
+ * each band's TGC the rest, within ±6 dB; a band with too little myocardium keeps its TGC clamped to ±6 dB, and a frame with almost no
  * heart in it (the suprasternal arch) asks for nothing. Samples in shadow are not read: a rib shadow read as dark
  * myocardium never met the target, and the press overgained the lit heart (normal A4C, probe 1.5 cm up: +8 dB, lit
  * myocardium 0.54 for a target of 0.38). A sector almost all in shadow asks for nothing; the shadow hint says to move.
@@ -300,7 +300,7 @@ const newVotes = (): BandVotes => ({
 });
 const whole = (x: number): number => Math.round(x) + 0; // + 0 turns −0 into 0
 
-/** Gain = mean of the voted band totals; TGC = the rest within ±6 dB; a band without a vote keeps its TGC. */
+/** Gain = mean of the voted band totals; TGC = the rest within ±6 dB; unvoted bands are clamped to ±AUTO_OPT_TGC_LIMIT_DB. */
 function settle(votes: BandVotes, current: AutoOptSettings): AutoOptResult {
   let sum = 0;
   let valid = 0;

@@ -88,6 +88,8 @@ test('Rodero CT populates AHA17 segment, transmural depth across all LV walls, a
   assert.equal(normScarAny, 0, 'normal heart must have zero scar in Rodero CT');
 
   // Verify GLSL_VOLUME_HEART mirrors segment, transmural, and scar for all l == 1 using compiled lvSegmentCode/lvMotionAt
+  assert.match(GLSL_VOLUME_HEART, /float phi = dot\(a\.xy, a\.xy\) > 1e-12 \? atan\(a\.y, a\.x\) : 0\.0;/);
+  assert.match(GLSL_VOLUME_HEART, /float angle = dot\(d, d\) > 1e-12 \? atan\(d\.y, d\.x\) : 0\.0;/);
   assert.match(GLSL_VOLUME_HEART, /if \(l == 1\) \{[\s\S]*s\.transmural = clamp\(depth, 0\.0, 1\.0\);/);
   assert.match(GLSL_VOLUME_HEART, /s\.segment = int\(lvSegmentCode\(angle, levelFrac, RV_AZA, RV_AZP\) \+ 0\.5\);/);
   assert.match(GLSL_VOLUME_HEART, /float motion = lvMotionAt\(angle, levelFrac\);[\s\S]*s\.scar = clamp\(\(0\.5 - motion\) \/ 0\.4, 0\.0, 1\.0\);/);

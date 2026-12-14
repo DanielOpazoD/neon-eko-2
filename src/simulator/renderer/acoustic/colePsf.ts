@@ -166,6 +166,7 @@ export function buildColeKernels(
   }
   const speckleScale = new Float32Array(spec.samples).fill(1);
   const k: PsfKernels = { key, axialRadius, axial, lateralRadius, lateral, speckleScale };
+  if (cache.size >= 32) cache.clear();
   cache.set(key, k);
   return k;
 }

@@ -405,7 +405,7 @@ bool classifyVolumeHeart(vec3 pH, inout Sample s) {
   int structure = ts.y;
   if (l == 1) {
     // the LV wall by its sector around the long axis, the apex beyond its share of the length
-    float phi = atan(a.y, a.x);
+    float phi = dot(a.xy, a.xy) > 1e-12 ? atan(a.y, a.x) : 0.0;
     structure = a.z > uVolTwistProfile.w * uVolFar ? S_LV_APEX
       : abs(phi) < PI / 4.0 ? S_LV_LAT
       : abs(phi) > 3.0 * PI / 4.0 ? S_LV_SEPT
@@ -417,7 +417,7 @@ bool classifyVolumeHeart(vec3 pH, inout Sample s) {
   if (l == 1) {
     float z = a.z * uVolK;
     vec2 d = a.xy * uVolK - vec2(volSlice(z, 0), volSlice(z, 1));
-    float angle = atan(d.y, d.x);
+    float angle = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
     float inner = volSector(z, angle, 5);
     float thickness = volSector(z, angle, 5 + uVolSectors) - inner;
     if (thickness > 0.0) {
