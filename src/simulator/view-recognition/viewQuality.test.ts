@@ -1465,6 +1465,40 @@ describe('Reversed marker priority and physical hints under uncertainApical', ()
     }
   });
 
+  it('never hijacks an upright on-plane A3C or rv-focused view rotated ±10° under low gain or supine shadow', () => {
+    const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    for (const id of ['normal-excellent-window', 'hocm-sam', 'hfref-severe-mr']) {
+      const core = new SimulatorCore(loadCaseById(id), input);
+      try {
+        core.step(0.02);
+        const aim = (viewId: string) => {
+          const r = core.request({ kind: 'canonicalControl', viewId });
+          assert.ok(r?.kind === 'canonicalControl');
+          return r.control;
+        };
+        for (const viewId of ['a3c', 'rv-focused'] as const) {
+          for (const rot of [10, -10]) {
+            const probe = stepProbe(aim(viewId), { rotationDeg: rot });
+            for (const [cond, over] of [
+              ['low-gain', { settings: { ...input.settings, gainDb: -25 } }],
+              ['supine', { patient: { ...REST_PATIENT, position: 'supine' as const } }],
+            ] as const) {
+              core.setInput({ ...input, probe, ...over });
+              for (let i = 0; i < 8; i++) core.step(0.05);
+              const v = core.lastView!;
+              assert.ok(
+                !v.hints.some((h) => h.startsWith('Marcador al revés')),
+                `${id} ${viewId} rot=${rot} (${cond}): spurious reversed-marker hint (${v.bestViewId}, score=${v.score}, hints=${JSON.stringify(v.hints)})`,
+              );
+            }
+          }
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
   it('preserves DLI shadow, poor-contact and gain hints under uncertainApical and suppresses fanning when contact/shadow dominates', () => {
     const c = loadCaseById('normal-excellent-window');
     const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
@@ -1528,7 +1562,7 @@ describe('Reversed marker priority and physical hints under uncertainApical', ()
   });
 });
 
-describe('Symmetric A5C vs A4C recognition on outflowSamples', () => {
+describe('Symmetric A5C vs A4C recognition on physical outflowCm2', () => {
   it('recognizes the A5C preset (-4.25°) across all 10 cases (including mvp-primary-mr) without affecting true A4C', () => {
     const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
     for (const { id } of CASE_INPUTS) {
@@ -1575,6 +1609,53 @@ describe('Symmetric A5C vs A4C recognition on outflowSamples', () => {
         }
       } finally {
         core.dispose();
+      }
+    }
+  });
+
+  it('keeps physical outflowCm2 gating consistent across quality low and high without flickering slight A4C tilt', () => {
+    const rdr = new ProceduralSliceRenderer();
+    for (const id of ['mvp-primary-mr', 'mitral-stenosis-severe']) {
+      const c = loadCaseById(id);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const a4c = canonicalControl(getViewTarget('a4c'), heart, thorax);
+      const a4cTilt2 = nudgedControl(a4c, 2, 0);
+      const a5cPreset = nudgedControl(canonicalControl(getViewTarget('a5c'), heart, thorax), -4.25, 0);
+      for (const quality of ['low', 'high'] as const) {
+        const spec = polarSpecFor(DEFAULT_ACQUISITION, quality);
+        const frame = allocPolarFrame(spec);
+        for (const [label, probe, expected] of [
+          ['a5cPreset', a5cPreset, 'a5c'],
+          ['a4c', a4c, 'a4c'],
+          ['a4c+2°', a4cTilt2, 'a4c'],
+        ] as const) {
+          const beam = beamFrameFromPose(poseFromControl(thorax, probe), 1);
+          for (const phase of [0.15, 0.45, 0.75]) {
+            const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+            rdr.render(
+              { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) },
+              beam,
+              spec,
+              phase,
+              frame,
+            );
+            const v = analyzeView({
+              heart,
+              thorax,
+              control: probe,
+              beam,
+              frame,
+              display: null,
+              settings: DEFAULT_ACQUISITION,
+              heartPose: pose,
+            });
+            assert.equal(
+              v.bestViewId,
+              expected,
+              `${id} ${quality} ${label} phase=${phase}: got ${v.bestViewId} (${JSON.stringify(v.perView.slice(0, 3))})`,
+            );
+          }
+        }
       }
     }
   });

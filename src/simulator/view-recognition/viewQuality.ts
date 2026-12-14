@@ -534,6 +534,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     shadowed = 0,
     obstacleShadowed = 0,
     outflowSamples = 0,
+    outflowRadialSum = 0,
     tricuspidSamples = 0;
   let rightAtrialRadialSum = 0;
   // grey histograms of the post-console display: LV cavity and LV walls, as CAMUS labels them, and all cardiac
@@ -601,8 +602,10 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       if (shadow) {
         shadowed++;
         if (nearObstacle[(i - si) / samples]! < si) obstacleShadowed++;
-      } else if (st === Structure.Lvot || st === Structure.AorticValve) outflowSamples++;
-      else if (st === Structure.TricuspidValve) tricuspidSamples++;
+      } else if (st === Structure.Lvot || st === Structure.AorticValve) {
+        outflowSamples++;
+        outflowRadialSum += r;
+      } else if (st === Structure.TricuspidValve) tricuspidSamples++;
       else if (st === Structure.PapillaryMuscle && papillaryHeads.length) {
         const theta = frame.spec.sectorRad * ((Math.floor(i / samples) + 0.5) / lines - 0.5);
         const x = r * Math.sin(theta);
@@ -736,6 +739,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     presetBeam && view.id === preset?.viewId
       ? presetBeam
       : canonicalBeam(view, heart, input.thorax, input.presetGeometry);
+  const outflowCm2 = (outflowRadialSum * 3 * dr * frame.spec.sectorRad) / lines;
   const perView: {
     id: string;
     score: number;
@@ -855,10 +859,11 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     const seesTricuspidInTwoChamber = view.id === 'a2c' && tricuspidSamples >= 3;
     if (lacksOutflow || seesTricuspidInTwoChamber)
       score *= planeScore;
-    // Symmetric gate: when the cut clearly images the LVOT / aortic valve, penalise A4C smoothly so the A5C preset
-    // wins across all 10 cases; true A4C cuts carry outflowSamples === 0 in 10/10 cases.
-    if (view.id === 'a4c' && outflowSamples >= 8)
-      score *= 1 - Math.min(0.28, 0.08 + (outflowSamples - 8) * 0.015);
+    // Symmetric gate on physical LVOT/AV cross-section area (cm²), invariant to quality tier and sector width:
+    // continuous ramp from 0% at 0.25 cm² up to 28% at 0.95 cm² so the A5C preset wins across all 10 cases
+    // without touching true A4C cuts (0 cm² in 10/10 cases) or creating a cliff on slight anterior tilt.
+    if (view.id === 'a4c' && outflowCm2 > 0.25)
+      score *= 1 - Math.min(0.28, (outflowCm2 - 0.25) * 0.4);
     if (landmarkScore < 0.4) score *= 0.5 + landmarkScore;
     perView.push({
       id: view.id,
@@ -892,31 +897,73 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   let best = perView[0];
   let reversedMatch = false;
   if (best && best.score < 50) {
-    const reversed = perView
-      .map((entry) => {
-        const vt = VIEW_TARGETS.find((v) => v.id === entry.id)!;
-        return { entry, vt, planeAngle: entry.analysis.planeAngleDeg ?? 180 };
-      })
-      .filter(({ entry, vt, planeAngle }) =>
-        isReversedMarker(
-          vt,
-          heart,
-          input.thorax,
-          control,
-          beam,
-          planeAngle,
-          entry.analysis.inPlaneRotationDeg ?? 0,
-          referenceBeam(vt),
-        ),
-      );
-    if (reversed.length) {
-      reversed.sort((a, b) =>
-        Math.abs(a.planeAngle - b.planeAngle) < 0.5
-          ? b.entry.score - a.entry.score || a.planeAngle - b.planeAngle
-          : a.planeAngle - b.planeAngle,
-      );
-      best = reversed[0]!.entry;
-      reversedMatch = true;
+    const bestPlane = best.analysis.planeAngleDeg ?? 180;
+    const bestInPlane = best.analysis.inPlaneRotationDeg ?? 180;
+    const apicalTie = window === 'apical' && best.score === perView[1]?.score;
+    const bestUprightOnPlane = bestInPlane < 90 && bestPlane < 25;
+    // Never let a spurious reversed-marker match on another view (e.g. rv-focused vs A3C, 136.7° apart)
+    // hijack an already upright on-plane winner. When tied/uncertain, a reversed candidate must still beat
+    // every upright on-plane candidate in both planeAngle and 180°-flipped poseError.
+    if (!bestUprightOnPlane || apicalTie) {
+      const uprightCandidates = perView
+        .map((entry) => {
+          const vt = VIEW_TARGETS.find((v) => v.id === entry.id)!;
+          return {
+            entry,
+            vt,
+            planeAngle: entry.analysis.planeAngleDeg ?? 180,
+            inPlane: entry.analysis.inPlaneRotationDeg ?? 180,
+          };
+        })
+        .filter((c) => c.inPlane < 90 && c.planeAngle < 25)
+        .map((c) => ({
+          ...c,
+          err: poseError(c.vt, heart, input.thorax, control, referenceBeam(c.vt)),
+        }));
+      const flippedControl = stepProbe(control, { rotationDeg: 180 });
+      const reversed = perView
+        .map((entry) => {
+          const vt = VIEW_TARGETS.find((v) => v.id === entry.id)!;
+          const canon = referenceBeam(vt);
+          return { entry, vt, canon, planeAngle: entry.analysis.planeAngleDeg ?? 180 };
+        })
+        .filter(({ entry, vt, canon, planeAngle }) => {
+          if (
+            !isReversedMarker(
+              vt,
+              heart,
+              input.thorax,
+              control,
+              beam,
+              planeAngle,
+              entry.analysis.inPlaneRotationDeg ?? 0,
+              canon,
+            )
+          ) {
+            return false;
+          }
+          if (uprightCandidates.length) {
+            const err180 = poseError(vt, heart, input.thorax, flippedControl, canon);
+            return uprightCandidates.every((u) => planeAngle < u.planeAngle && err180 < u.err);
+          }
+          return true;
+        });
+      if (reversed.length) {
+        const minPlane = Math.min(...reversed.map((r) => r.planeAngle));
+        const nearMin = reversed.filter((r) => r.planeAngle <= minPlane + 0.5);
+        let chosen = nearMin[0]!;
+        for (let i = 1; i < nearMin.length; i++) {
+          const cand = nearMin[i]!;
+          if (
+            cand.entry.score > chosen.entry.score ||
+            (cand.entry.score === chosen.entry.score && cand.planeAngle < chosen.planeAngle)
+          ) {
+            chosen = cand;
+          }
+        }
+        best = chosen.entry;
+        reversedMatch = true;
+      }
     }
   }
   const view = best ? VIEW_TARGETS.find((v) => v.id === best.id)! : null;

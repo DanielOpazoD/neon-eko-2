@@ -27,6 +27,7 @@ import {
   type ProbeControl,
 } from './pose';
 import { useSimStore } from '@/app/store';
+import { lerpControl } from './interpolate';
 
 const normalCase = loadCaseById('normal-excellent');
 const thorax = createThoraxModel(normalCase.bodyHabitus, normalCase.acousticWindow, {
@@ -451,5 +452,25 @@ describe('Residual grip.steering cleanup on manual slide', () => {
 
     // Direct helper check: clearResidualSteering is a no-op when unsteered or within 1.5 cm in the same window.
     assert.equal(clearResidualSteering(plax), plax);
+
+    // lerpControl preserves/stamps steering anchor even when interpolating legacy grips without an anchor.
+    const legacyFrom: ProbeControl = {
+      ...plax,
+      grip: { ...plax.grip!, steering: { at0: plax.grip.steering.at0, at90: plax.grip.steering.at90 } },
+    };
+    const midFromLegacy = lerpControl(legacyFrom, a4c, 0.5);
+    assert.deepEqual(midFromLegacy.grip?.steering?.anchor, { u: plax.u, v: plax.v });
+    const legacyTo: ProbeControl = {
+      ...a4c,
+      grip: {
+        rotationDeg: a4c.rotationDeg,
+        tiltDeg: a4c.tiltDeg,
+        rockDeg: a4c.rockDeg,
+        orientation: orientationAtSkin(a4c),
+        steering: { at0: -6, at90: 0 },
+      },
+    };
+    const midToLegacy = lerpControl(plax, legacyTo, 0.5);
+    assert.deepEqual(midToLegacy.grip?.steering?.anchor, { u: a4c.u, v: a4c.v });
   });
 });

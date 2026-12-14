@@ -600,8 +600,12 @@ export function placeLabels(
     .sort((a, b) => (rank ? rank(a.id) - rank(b.id) : 0) || b.count - a.count);
   if (!wanted.length) return [];
   const height = lut.length / width;
-  const avStat = wanted.find((s) => s.id === Structure.AorticValve);
-  const aoStat = wanted.find((s) => s.id === Structure.AorticRoot);
+  // Guard by label text so AHA segment IDs 15/17 (which collide numerically with AorticValve/AorticRoot)
+  // never trigger concentric Ao/VAo pairing when `placeLabels` runs on `segIds`.
+  const isAvAoMap =
+    labelOf(Structure.AorticValve) === 'VAo' && labelOf(Structure.AorticRoot) === 'Ao';
+  const avStat = isAvAoMap ? wanted.find((s) => s.id === Structure.AorticValve) : undefined;
+  const aoStat = isAvAoMap ? wanted.find((s) => s.id === Structure.AorticRoot) : undefined;
   const aoW = aoStat && aoStat.minX !== undefined && aoStat.maxX !== undefined ? aoStat.maxX - aoStat.minX : 0;
   const aoH = aoStat ? aoStat.maxY - aoStat.minY : 0;
   // Concentric aortic valve inside the circular aortic root (frozen PSAX-AV): VAo's centroid sits within the inner
@@ -719,7 +723,11 @@ export function placeLabels(
     const aoText = labelOf(aoStat.id)!;
     const avSize = measure(avText);
     const aoSize = measure(aoText);
+    const seenAv = new Set<number>();
     for (const aAv of anchors.get(avStat.id)!) {
+      const avKey = Math.round(aAv.y) * width + Math.round(aAv.x);
+      if (seenAv.has(avKey)) continue;
+      seenAv.add(avKey);
       const avBox = boxOf(aAv.x, aAv.y, avSize.w, avSize.h);
       if (!free(avBox) || !inBounds(avBox)) continue;
       // Try Ao's precomputed anchors first, then scan Ao's bounding box for any free rim pixel.
@@ -747,19 +755,32 @@ export function placeLabels(
     placeOne(aoStat);
     placeOne(avStat);
   };
-  const aoRank = aoStat && rank ? rank(aoStat.id) : 0;
-  let avAoDone = !concentricAvAo;
-  for (const s of wanted) {
-    if (concentricAvAo && (s === aoStat || s === avStat)) continue;
-    // Place the concentric (Ao, VAo) pair right after all other rank-0/rank-1 structures so VAo never
-    // displaces a chamber or another great vessel / outflow tract (e.g. TSVD in suprasternal arch).
-    if (!avAoDone && (rank ? rank(s.id) : 0) > aoRank) {
-      placeConcentricAvAo();
-      avAoDone = true;
+  if (!rank) {
+    // Without a rank function (e.g. on-image anatomy pills sorted by size), resolve the concentric pair
+    // right at aoStat's natural position in `wanted` rather than deferring it behind smaller regions.
+    for (const s of wanted) {
+      if (concentricAvAo && s === avStat) continue;
+      if (concentricAvAo && s === aoStat) {
+        placeConcentricAvAo();
+        continue;
+      }
+      placeOne(s);
     }
-    placeOne(s);
+  } else {
+    const aoRank = aoStat ? rank(aoStat.id) : 0;
+    let avAoDone = !concentricAvAo;
+    for (const s of wanted) {
+      if (concentricAvAo && (s === aoStat || s === avStat)) continue;
+      // Place the concentric (Ao, VAo) pair right after all other rank-0/rank-1 structures so VAo never
+      // displaces a chamber or another great vessel / outflow tract (e.g. TSVD in suprasternal arch).
+      if (!avAoDone && rank(s.id) > aoRank) {
+        placeConcentricAvAo();
+        avAoDone = true;
+      }
+      placeOne(s);
+    }
+    if (!avAoDone) placeConcentricAvAo();
   }
-  if (!avAoDone) placeConcentricAvAo();
   return out;
 }
 

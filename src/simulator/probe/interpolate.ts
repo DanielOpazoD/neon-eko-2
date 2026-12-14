@@ -36,11 +36,13 @@ export function lerpControl(a: ProbeControl, b: ProbeControl, t: number): ProbeC
     orientation: qSlerp(orientationAtSkin(a), orientationAtSkin(b), k),
   };
   if (c.grip && (a.grip?.steering || b.grip?.steering)) {
-    const anchor = b.grip?.steering?.anchor ?? a.grip?.steering?.anchor;
+    const anchor = b.grip?.steering
+      ? (b.grip.steering.anchor ?? { u: b.u, v: b.v })
+      : (a.grip?.steering?.anchor ?? { u: a.u, v: a.v });
     c.grip.steering = {
       at0: (1 - k) * (a.grip?.steering?.at0 ?? 0) + k * (b.grip?.steering?.at0 ?? 0),
       at90: (1 - k) * (a.grip?.steering?.at90 ?? 0) + k * (b.grip?.steering?.at90 ?? 0),
-      ...(anchor ? { anchor } : {}),
+      anchor,
     };
   }
   return c;
