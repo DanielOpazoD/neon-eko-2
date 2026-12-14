@@ -302,14 +302,25 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     const normalExp = expectedFindings(computeGroundTruth(loadCaseById('normal-excellent-window')));
     assert.ok(normalExp.includes('normal-study'));
     assert.ok(normalExp.includes('ef-normal'));
+    assert.ok(!normalExp.includes('lvh'));
 
     const asExp = expectedFindings(computeGroundTruth(loadCaseById('aortic-stenosis-severe')));
     assert.ok(asExp.includes('as-severe'));
+    assert.ok(asExp.includes('lvh'));
     assert.ok(!asExp.includes('normal-study'));
 
     const hfExp = expectedFindings(computeGroundTruth(loadCaseById('hfref-severe-mr')));
     assert.ok(hfExp.includes('lv-dilated'));
+    assert.ok(!hfExp.includes('lvh'));
     assert.ok(hfExp.some((f) => f === 'ef-moderate' || f === 'ef-severe'));
+
+    const arExp = expectedFindings(computeGroundTruth(loadCaseById('aortic-regurgitation-severe')));
+    assert.ok(arExp.includes('lvh'));
+    const mvpExp = expectedFindings(computeGroundTruth(loadCaseById('mvp-primary-mr')));
+    assert.ok(mvpExp.includes('lvh'));
+    const hocmExp = expectedFindings(computeGroundTruth(loadCaseById('hocm-sam')));
+    assert.ok(hocmExp.includes('asymmetric-septal-hypertrophy'));
+    assert.ok(!hocmExp.includes('lvh'));
 
     const tampTruth = computeGroundTruth(loadCaseById('pericardial-effusion-tamponade'));
     const tampExp = expectedFindings(tampTruth);

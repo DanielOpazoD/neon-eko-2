@@ -35,12 +35,13 @@ describe('the reason under a corrected impression finding', () => {
     assert.deepEqual(whyIds(render({ ...base, mode: 'guided', impressionChecked: false })), []);
     assert.deepEqual(whyIds(render({ ...base, mode: 'exam', impressionChecked: false, examFinished: false })), []);
     const corrected = render({ ...base, mode: 'guided', impressionChecked: true });
-    // the wrong filling pressure and the missed findings; not the correct FEVI, not LV hypertrophy, not the blank
-    // «Sin estenosis aórtica» group
+    // the wrong filling pressure, wrong generic LVH (HOCM is asymmetric septal hypertrophy) and the missed findings;
+    // not the correct FEVI, not the blank «Sin estenosis aórtica» group
     const ids = whyIds(corrected);
     assert.ok(ids.includes('filling-pressure-elevated'));
+    assert.ok(ids.includes('lvh'));
     assert.ok(ids.includes('lvot-obstruction'));
-    for (const silent of ['ef-normal', 'lvh', 'as-none']) assert.ok(!ids.includes(silent), silent);
+    for (const silent of ['ef-normal', 'as-none']) assert.ok(!ids.includes(silent), silent);
     assert.deepEqual(whyIds(render({ ...base, mode: 'exam', examFinished: true })), ids);
     // never in the printed report: only inside the no-print evaluation block
     assert.ok(corrected.indexOf('finding-why') > corrected.indexOf('cr-eval-details no-print'));

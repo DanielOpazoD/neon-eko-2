@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { listCases, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
+import { lvMassDevereuxG } from '@/clinical/formulas';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { pulmonaryHypertensionEvidence } from '@/clinical/guidelines/pulmonaryHypertension';
 import { efCategory } from '@/clinical/guidelines/valveGrading';
@@ -111,7 +112,7 @@ describe('the basis of a corrected finding', () => {
       for (const f of FINDINGS) {
         const line = findingBasis(f.id, t);
         const where = `${id} ${f.id}: «${line}»`;
-        if (['lvh', 'tamponade', 'af', 'mvp', 'normal-study'].includes(f.id)) {
+        if (['tamponade', 'af', 'mvp', 'normal-study'].includes(f.id)) {
           assert.equal(line, null, where);
           continue;
         }
@@ -150,7 +151,10 @@ describe('the basis of a corrected finding', () => {
           assert.equal(shown.suggestive, expected, where);
           assert.ok(line.endsWith(expected ? '→ sugestiva' : '→ no sugestiva'), where);
         } else if (f.id === 'tr-significant' && !t.regurgitation.tr) assert.equal(expected, false, where);
-        else {
+        else if (f.id === 'lvh' && exp.includes('asymmetric-septal-hypertrophy')) {
+          assert.equal(expected, false, where);
+          assert.ok(line.endsWith('→ hipertrofia septal asimétrica'), where);
+        } else {
           // one value or several against their cut-offs: the dilated LV takes either criterion, the others all
           const met = shownCriteria(line);
           assert.ok(met.length > 0, where);
@@ -162,7 +166,7 @@ describe('the basis of a corrected finding', () => {
     }
   });
 
-  it('names the deciding criteria of the filling pressure, and is silent on LV hypertrophy', () => {
+  it('names the deciding criteria of the filling pressure and LV hypertrophy by IMVI', () => {
     const line = (c: string, f: string) => findingBasis(f, cases.find((x) => x.id === c)!.t)!;
     assert.match(line('mvp-primary-mr', 'filling-pressure-elevated'), /IVAI no válida \(IM\): 1 de 2 positivos → indeterminada/);
     assert.match(line('hfref-severe-mr', 'filling-pressure-elevated'), /^E\/A 2,4 con e′ reducida → elevada$/);
@@ -179,7 +183,21 @@ describe('the basis of a corrected finding', () => {
     assert.doesNotMatch(line('pulmonary-hypertension-rv', 'rv-dysfunction'), /S′/);
     // EDVi 73.5 against > 74: never «74»
     assert.match(line('inferior-rwma', 'lv-dilated'), /VTDVI 73,5 mL\/m² \(> 74\)/);
-    for (const { t } of cases) assert.equal(findingBasis('lvh', t), null);
+    // LVH by IMVI (ASE/EACVI 2015: > 115 men, > 95 women), while HOCM clarifies asymmetric septal hypertrophy
+    assert.deepEqual(
+      cases.filter(({ exp }) => exp.includes('lvh')).map(({ id }) => id).sort(),
+      ['aortic-regurgitation-severe', 'aortic-stenosis-severe', 'mvp-primary-mr'],
+    );
+    assert.deepEqual(
+      cases.filter(({ exp }) => exp.includes('asymmetric-septal-hypertrophy')).map(({ id }) => id),
+      ['hocm-sam'],
+    );
+    assert.equal(line('aortic-stenosis-severe', 'lvh'), 'IMVI 130 g/m² (> 115) → HVI');
+    assert.equal(line('aortic-regurgitation-severe', 'lvh'), 'IMVI 129 g/m² (> 115) → HVI');
+    assert.equal(line('mvp-primary-mr', 'lvh'), 'IMVI 102 g/m² (> 95) → HVI');
+    assert.equal(line('hocm-sam', 'lvh'), 'IMVI 143 g/m² (> 115) · SIV/PP 1,9 → hipertrofia septal asimétrica');
+    assert.equal(line('normal-excellent-window', 'lvh'), 'IMVI 73 g/m² (> 115) → normal');
+    assert.equal(line('hfref-severe-mr', 'lvh'), 'IMVI 98 g/m² (> 115) → normal');
   });
 
   it('prints the decimals that keep a value on its side of the cut-off', () => {
@@ -190,6 +208,11 @@ describe('the basis of a corrected finding', () => {
     assert.match(findingBasis('ef-normal', lv({ efPct: 40.96 }))!, /^FEVI 40,96 %/);
     const tapse = { ...t, rightHeart: { ...t.rightHeart, tapseCm: 1.66 } };
     assert.match(findingBasis('rv-dysfunction', tapse)!, /^TAPSE 1,66 cm/);
+    const mass = lvMassDevereuxG(t.lv.eddCm, t.lv.ivsdCm, t.lv.lvpwdCm);
+    assert.equal(findingBasis('lvh', { ...t, sex: 'male', bsaM2: mass / 115.4 }), 'IMVI 115,4 g/m² (> 115) → HVI');
+    assert.equal(findingBasis('lvh', { ...t, sex: 'male', bsaM2: mass / 115 }), 'IMVI 115 g/m² (> 115) → normal');
+    assert.equal(findingBasis('lvh', { ...t, sex: 'female', bsaM2: mass / 95.4 }), 'IMVI 95,4 g/m² (> 95) → HVI');
+    assert.equal(findingBasis('lvh', { ...t, sex: 'female', bsaM2: mass / 94.6 }), 'IMVI 94,6 g/m² (> 95) → normal');
   });
 
   it('is shown under a missed or wrongly ticked item, once per group, never under a blank «Sin …» item', () => {
@@ -197,7 +220,7 @@ describe('the basis of a corrected finding', () => {
     const sel = ['ef-normal', 'lvh', 'filling-pressure-elevated', 'as-moderate'];
     const why = (id: string, s = sel) => correctionBasis(id, s, exp, t);
     assert.equal(why('ef-normal'), null); // correct
-    assert.equal(why('lvh'), null); // wrong, but its criterion is pending
+    assert.match(why('lvh')!, /→ hipertrofia septal asimétrica$/); // wrong: HOCM is asymmetric septal hypertrophy
     assert.match(why('filling-pressure-elevated')!, /→ normal$/); // wrong, nothing missed in its group
     assert.match(why('as-none')!, /Vmax > 2,5/); // missed, its group ticked
     assert.equal(why('as-moderate'), null); // wrong, its group's missed item carries the reason
@@ -233,6 +256,7 @@ describe('free-breathing stability of clinical grading', () => {
     (id) =>
       id.startsWith('ef-') ||
       id === 'lv-dilated' ||
+      id === 'lvh' ||
       id === 'diastolic-dysfunction' ||
       id.startsWith('filling-pressure-') ||
       id.startsWith('mr-') ||

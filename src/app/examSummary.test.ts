@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
+import { lvMassDevereuxG } from '@/clinical/formulas';
 import { deriveCalculations, type DerivedRow } from '@/education/report';
 import { scoreMeasurements } from '@/education/scoring/scoring';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
@@ -327,6 +328,23 @@ describe('«Otras medidas»: the learner\'s calculations beside the model', () =
     assert.ok(Math.abs(vtdvi!.measured! - 220 / ar.bsaM2) < 1e-9);
     assert.equal(vtdvi?.points, null);
     assert.match(scoreRowCells(vtdvi!).measured, /mL\/m²$/);
+  });
+
+  it('compares lv-mass-index (IMVI) with the model value', () => {
+    const ar = computeGroundTruth(loadCaseById('aortic-regurgitation-severe'));
+    const plax = [
+      taken('lv-edd', ar.lv.eddCm, 'cm', { sourceViewId: 'plax' }),
+      taken('ivsd', ar.lv.ivsdCm, 'cm', { sourceViewId: 'plax' }),
+      taken('lvpwd', ar.lv.lvpwdCm, 'cm', { sourceViewId: 'plax' }),
+    ];
+    const [imvi] = modelComparisonRows(deriveCalculations(plax, ar.bsaM2), ar);
+    const expected = lvMassDevereuxG(ar.lv.eddCm, ar.lv.ivsdCm, ar.lv.lvpwdCm) / ar.bsaM2;
+    assert.equal(imvi?.measurementId, 'lv-mass-index');
+    assert.equal(imvi?.units, 'g/m²');
+    assert.ok(Math.abs(imvi!.truth - expected) < 1e-9);
+    assert.ok(Math.abs(imvi!.measured! - expected) < 1e-9);
+    assert.equal(imvi?.points, null);
+    assert.deepEqual(scoreRowCells(imvi!), { measured: '129 g/m²', model: '129 g/m²', delta: '0 %', note: null });
   });
 
   it('compares nothing the learner did not calculate: no study, or a free caliper, gives no row', () => {
