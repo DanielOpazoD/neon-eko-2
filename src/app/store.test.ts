@@ -829,7 +829,7 @@ describe('SimStore case identity, view progress and impression editing', () => {
       get().setCursor(0.32, 12.5);
       get().setCineSpeed(0.25);
       get().setError('Error de la sesión anterior');
-      get().setUi({ devMode: true, reviewMode: true });
+      get().setUi({ devMode: true, reviewMode: true, consoleTab: 'revisar' });
       get().addReviewMarker(mkMarker('mk-1', 'marca previa'));
       get().setReviewNote('nota de revisión previa');
       get().removeReviewMarker('mk-1');
@@ -889,6 +889,7 @@ describe('SimStore case identity, view progress and impression editing', () => {
       assert.equal(s.reviewLinkParentId, null);
       assert.equal(s.reviewSource, null);
       assert.equal(s.ui.reviewMode, false);
+      assert.equal(s.ui.consoleTab, 'adquirir');
     };
 
     dirtySession();

@@ -107,6 +107,52 @@ describe('study measurement list', () => {
     assert.match(otherSession, />Ver trazado</);
     assert.doesNotMatch(otherSession, />Ver</);
   });
+
+  it('matches a 2D/free caliper captured on a frozen Color frame against acquisition.modality (true in Color, false in 2D/PW)', () => {
+    const acqColor = {
+      caseId: 'normal-excellent-window',
+      sessionEpoch: 1,
+      anatomy: 'analytic',
+      modality: 'color',
+    } as FrameAcquisition;
+    // measurementTools collapses 2D/free calipers taken on a Color frame to modality: '2d' while keeping acquisition.modality: 'color'
+    const caliperOnColor = row('c-on-color', 'lv-edd', 'DTDVI', {
+      modality: '2d',
+      captureSector: sector,
+      acquisition: acqColor,
+      evidence: { png: 'data:image/jpeg;base64,AA==', sector },
+    });
+    const renderAt = (
+      modality: 'color' | '2d' | 'pw',
+      hudAcquisition: FrameAcquisition,
+      displayedFrameId: number | null,
+    ) =>
+      renderToStaticMarkup(createElement(MeasureList, {
+        s: { measurements: [caliperOnColor], removeMeasurement: () => {}, clearMeasurements: () => {}, closed: false, modality },
+        showView: true,
+        displayedFrameId,
+        cineWindow: { startS: 0, endS: 3 },
+        hudAcquisition,
+        onInspect: () => {},
+      }));
+
+    // On the Color frame where it was captured: onScreen & canInspect are true
+    const onColorSameFrame = renderAt('color', acqColor, caliperOnColor.frameId);
+    assert.match(onColorSameFrame, /class="measure-row on-screen"/);
+    assert.match(onColorSameFrame, />En vista</);
+    const onColorOtherFrame = renderAt('color', acqColor, caliperOnColor.frameId + 1);
+    assert.match(onColorOtherFrame, />Ver</);
+    assert.doesNotMatch(onColorOtherFrame, /Ver trazado/);
+
+    // Switched to 2D or PW: falls back to «Ver trazado» and never highlights as on-screen
+    for (const otherMod of ['2d', 'pw'] as const) {
+      const html = renderAt(otherMod, { ...acqColor, modality: otherMod } as FrameAcquisition, caliperOnColor.frameId);
+      assert.match(html, />Ver trazado</, `${otherMod}: falls back to Ver trazado`);
+      assert.doesNotMatch(html, />Ver</, `${otherMod}: no inoperative Ver`);
+      assert.doesNotMatch(html, />En vista</, `${otherMod}: no stale En vista`);
+      assert.doesNotMatch(html, /class="measure-row on-screen"/, `${otherMod}: not on-screen`);
+    }
+  });
 });
 
 describe('Capturas derived values', () => {
@@ -330,5 +376,35 @@ describe('OneClickAutoHub console E/e′ suppression in mitral stenosis', () => 
     assert.match(inPw, /Revisar trazado guardado/);
     assert.doesNotMatch(inPw, /Mostrar fotograma y volumen telediastólico/);
     assert.doesNotMatch(inPw, /data-review-id="ed"[^>]*aria-pressed="true"/);
+
+    // Simpson pair captured on a frozen Color frame (modality collapsed to '2d', acquisition.modality === 'color')
+    const acqColor = { ...acq2d, modality: 'color' } as FrameAcquisition;
+    const simpsonOnColor = simpsonPair.map((m) => ({ ...m, modality: '2d', acquisition: acqColor }));
+    const renderColorPair = (modality: 'color' | '2d' | 'pw', hudAcquisition: FrameAcquisition) =>
+      renderToStaticMarkup(createElement(OneClickAutoHub, {
+        measurements: simpsonOnColor,
+        modality,
+        currentViewId: 'a4c',
+        displayedFrameId: 10,
+        cineWindow: { startS: 0, endS: 2 },
+        hudAcquisition,
+        showViewFeedback: true,
+        showIdentity: true,
+        measureAtSample: false,
+        truth: null,
+        closed: false,
+        runningActionId: null,
+        onRun: () => {},
+        onInspect: () => {},
+        onSelectView: () => {},
+      }));
+
+    const colorLive = renderColorPair('color', acqColor);
+    assert.match(colorLive, /Mostrar fotograma y volumen telediastólico \(TD\) en pantalla/);
+    assert.match(colorLive, /class="ghost active" aria-pressed="true" data-review-id="ed"/);
+
+    const colorIn2d = renderColorPair('2d', acq2d);
+    assert.match(colorIn2d, /Revisar trazado guardado/);
+    assert.doesNotMatch(colorIn2d, /Mostrar fotograma y volumen telediastólico/);
   });
 });

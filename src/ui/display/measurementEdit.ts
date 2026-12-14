@@ -72,7 +72,11 @@ export function clampEditPoint(
 ): { x: number; y: number } {
   if (space === 'strip') {
     const s = hud.strip;
-    let x = Math.max(s.x, Math.min(s.x + s.width, p.x));
+    // Stay strictly inside the open strip interval so periodic wrap at c = 0 / c = columns never
+    // aliases one screen edge onto the opposite boundary across pre-move columns.
+    const edgeEps =
+      s.columns > 0 && s.width > 0 ? Math.min(s.width * 0.25, (1e-3 / s.columns) * s.width) : 0;
+    let x = Math.max(s.x + edgeEps, Math.min(s.x + s.width - edgeEps, p.x));
     const y = Math.max(s.y, Math.min(s.y + s.height, p.y));
     if (
       stripColumnBeforeMove(s, x) &&

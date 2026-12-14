@@ -779,6 +779,38 @@ describe('direct drag-to-edit on frozen measurements', () => {
     assert.equal(stripColumnBeforeMove(wrappedStrip, wrapNearHead.x), false);
     assert.ok(Math.abs(wrapNearHead.x - 40) < 0.05, `expected near head x=40, got ${wrapNearHead.x}`);
 
+    // Periodic wrap exact-edge regressions:
+    // 1) headColumn === 0, validCols = 100 -> valid [380..480), invalid [0..380).
+    // Dragging to p.x = 0 (or < 0) must NOT alias c = 0 onto headColumn and stay at x = 0; it must clamp to xSince ≈ 380.
+    const headZeroStrip = { ...baseStrip, headColumn: 0, positionSinceS: 5.0 - 99.5 * spc };
+    const headZeroHud = makeHud({ ...hud, strip: headZeroStrip });
+    for (const px of [0, -10]) {
+      const pt = clampEditPoint({ x: px, y: 250 }, 'strip', headZeroHud);
+      assert.equal(stripColumnBeforeMove(headZeroStrip, pt.x), false, `headColumn=0, px=${px} stays valid`);
+      assert.ok(Math.abs(pt.x - 380) < 0.05, `headColumn=0, px=${px} clamps to xSince≈380, got ${pt.x}`);
+    }
+    const velHeadZero = makeMeasurement({ ...vel, captureStrip: headZeroStrip, geometry: [{ x: 420, y: 250 }] });
+    const editHeadZero = recomputeEditedMeasurement(velHeadZero, 0, { x: 0, y: 250 }, headZeroHud, OPTS)!;
+    assert.ok(editHeadZero);
+    assert.equal(stripColumnBeforeMove(headZeroStrip, editHeadZero.patch.geometry![0]!.x), false);
+    assert.ok(Math.abs(editHeadZero.patch.geometry![0]!.x - 380) < 0.05);
+
+    // 2) validCols === headColumn (headColumn = 100, validCols = 100 -> valid [0..100), invalid [100..480)).
+    // Dragging to p.x = s.x + s.width (480) must NOT alias c = columns onto c = 0 (t === positionSinceS) and jump to 480;
+    // it must clamp to xHead ≈ 100.
+    const edgeMatchStrip = { ...baseStrip, headColumn: 100, positionSinceS: 5.0 - 99.5 * spc };
+    const edgeMatchHud = makeHud({ ...hud, strip: edgeMatchStrip });
+    for (const px of [edgeMatchStrip.x + edgeMatchStrip.width, edgeMatchStrip.x + edgeMatchStrip.width + 20]) {
+      const pt = clampEditPoint({ x: px, y: 250 }, 'strip', edgeMatchHud);
+      assert.equal(stripColumnBeforeMove(edgeMatchStrip, pt.x), false, `validCols===headColumn, px=${px} stays valid`);
+      assert.ok(Math.abs(pt.x - 100) < 0.05, `validCols===headColumn, px=${px} clamps to xHead≈100, got ${pt.x}`);
+    }
+    const velEdgeMatch = makeMeasurement({ ...vel, captureStrip: edgeMatchStrip, geometry: [{ x: 50, y: 250 }] });
+    const editEdgeMatch = recomputeEditedMeasurement(velEdgeMatch, 0, { x: 480, y: 250 }, edgeMatchHud, OPTS)!;
+    assert.ok(editEdgeMatch);
+    assert.equal(stripColumnBeforeMove(edgeMatchStrip, editEdgeMatch.patch.geometry![0]!.x), false);
+    assert.ok(Math.abs(editEdgeMatch.patch.geometry![0]!.x - 100) < 0.05);
+
     // Entire strip pre-move (positionSinceS after headTimeS + 0.5*spc): reject safely with null
     const allPreMoveStrip = { ...baseStrip, positionSinceS: 5.1 };
     const allPreMoveHud = makeHud({ ...hud, strip: allPreMoveStrip });

@@ -599,7 +599,8 @@ export function OneClickAutoHub({
   const inCine = (m: Measurement | null | undefined) => {
     if (!m || !m.captureSector || !(m.frameId > 0)) return false;
     if (!sameAcquisitionStudy(m.acquisition, hudAcquisition)) return false;
-    if (m.modality !== activeModality) return false;
+    const measuredModality = m.acquisition?.modality ?? m.modality;
+    if (measuredModality !== activeModality) return false;
     return displayedFrameId === m.frameId || isTimeInCineWindow(m.timeS, cineWindow);
   };
   const latestForFrame = (frameId: number | null, ids: readonly string[]): Measurement | null => {
@@ -1647,9 +1648,10 @@ export function MeasureList({
         const tracked = hasEvidenceProtocol(m);
         const quality = tracked && showView && techniqueQuality(m);
         const currentModality = hudAcquisition?.modality ?? s.modality;
+        const measuredModality = m.acquisition?.modality ?? m.modality;
         const compatible =
           sameAcquisitionStudy(m.acquisition, hudAcquisition) &&
-          (currentModality === undefined || m.modality === currentModality);
+          (currentModality === undefined || measuredModality === currentModality);
         const onScreen = compatible && displayedFrameId !== null && displayedFrameId === m.frameId;
         const canInspect =
           compatible &&

@@ -277,7 +277,11 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     reviewLinkParentId: null,
     reviewSource: null,
     reviewUndo: [],
-    ui: { ...s.ui, reviewMode: false },
+    ui: {
+      ...s.ui,
+      reviewMode: false,
+      ...(s.ui.consoleTab === 'revisar' ? { consoleTab: 'adquirir' as const } : {}),
+    },
   };
 }
 

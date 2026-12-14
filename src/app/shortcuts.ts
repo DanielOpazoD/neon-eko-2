@@ -473,7 +473,8 @@ export function useShortcuts(): void {
           break;
         case '.':
         case ',': {
-          const cineStep = frozenCineStepKey(e.key, s.frozen, pendingSession.getCount());
+          const pending = s.activeTool !== 'none' ? pendingSession.getCount() : 0;
+          const cineStep = frozenCineStepKey(e.key, s.frozen, pending);
           if (cineStep !== null) s.setCineOffset(s.cineOffset + cineStep);
           break;
         }
