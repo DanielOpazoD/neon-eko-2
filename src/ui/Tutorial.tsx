@@ -6,6 +6,12 @@ import { useSimStore } from '@/app/store';
  * of the step, which is framed, and the card sits beside it with an arrow, instead of a card that covered the image.
  * Can be skipped and restarted; completion is the only thing persisted. It never moves the probe for the user.
  */
+function prepareImageControl(): void {
+  const st = useSimStore.getState();
+  if (st.modality !== '2d' && !st.frozen && st.mode !== 'exam') st.setModality('2d');
+  st.setUi({ consoleTab: 'imagen' });
+}
+
 const STEPS: {
   title: string;
   body: string;
@@ -32,15 +38,15 @@ const STEPS: {
   },
   {
     title: 'Profundidad',
-    body: 'Ajusta la profundidad con [ y ] o con los pasos que aparecen al pasar el ratón por la imagen. Más profundidad muestra estructuras posteriores pero baja el frame rate y la resolución.',
+    body: 'Ajusta la profundidad con [ y ], en la barra rápida al pasar el ratón sobre la imagen o desde Ajustes. Más profundidad muestra estructuras posteriores pero baja el frame rate y la resolución.',
     target: 'depth',
-    prepare: () => useSimStore.getState().setUi({ consoleTab: 'imagen' }),
+    prepare: prepareImageControl,
   },
   {
     title: 'Ganancia y TGC',
     body: 'La ganancia (- / +) aclara toda la imagen; con exceso, la sangre se aclara hacia el gris del miocardio y sube el ruido. Los deslizadores TGC compensan por profundidad.',
     target: 'gain',
-    prepare: () => useSimStore.getState().setUi({ consoleTab: 'imagen' }),
+    prepare: prepareImageControl,
   },
   {
     title: 'Color y escala',

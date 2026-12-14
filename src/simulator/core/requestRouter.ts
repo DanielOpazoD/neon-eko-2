@@ -468,7 +468,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         cycleStateAt(refFrame.tables, diaPhase, refFrame.flow.flowPeaks),
       );
       const rodero = refFrame.scene.heartClassifier
-        ? ctx.experimental.roderoHeart('rodero', ctx.heart, refFrame.tables, refFrame.scene.thorax)
+        ? ctx.experimental.roderoHeart('rodero', ctx.heart, ctx.tables, ctx.thorax)
         : null;
       const heartClassifier =
         rodero && rodero.vh.referenceHeart === refFrame.scene.heart
