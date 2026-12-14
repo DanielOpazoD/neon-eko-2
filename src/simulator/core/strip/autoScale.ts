@@ -51,6 +51,8 @@ export function receivedVelocityRange(
   return [low, high];
 }
 
+const PULSED_EDGE_BINS = 4;
+
 export function scaleForRange(
   mode: SpectralModality,
   below: number,
@@ -62,7 +64,14 @@ export function scaleForRange(
   const padding = mode === 'tdi' ? 0.012 : 0.075;
   const neg = 1.25 * below + padding,
     pos = 1.25 * above + padding;
-  const needed = Math.max((neg + pos) / 2, Math.max(neg, pos) / 1.78);
+  // In pulsed modes, reserve the same 4-bin interior margin on each Nyquist edge that
+  // detectSpectralAliasing checks (4 * 2*scale/SPECTRAL_BINS = 8/SPECTRAL_BINS * scale)
+  // consistently across scale sizing, baseline shift, fits, and currentFits so fits => currentFits.
+  const edgeFrac = mode === 'cw' ? 0 : (2 * PULSED_EDGE_BINS) / SPECTRAL_BINS;
+  const needed = Math.max(
+    (neg + pos) / (2 * (1 - edgeFrac)),
+    Math.max(neg, pos) / (1.78 - edgeFrac),
+  );
   const step = mode === 'tdi' ? 0.02 : 0.05;
   const range = SPECTRAL_SCALE_RANGE[mode];
   const hprf = mode === 'pw' && Boolean(acq.spectral.hprf);
@@ -93,28 +102,42 @@ export function scaleForRange(
     }
   }
   const scaleMps = Math.min(maxScale, Math.max(range.min, Math.ceil(needed / step - 1e-8) * step));
-  const shift = Math.max(-0.78 * scaleMps, Math.min(0.78 * scaleMps, (pos - neg) / 2));
+  const recSlack = mode === 'cw' ? 0 : -edgeFrac * scaleMps;
+  let shift = Math.max(-0.78 * scaleMps, Math.min(0.78 * scaleMps, (pos - neg) / 2));
+  if (mode !== 'cw') {
+    // Keep shift inside the feasible 4-bin interior window whenever one exists at this scaleMps,
+    // so clamping at ±0.78*scaleMps never pushes the opposite side past its 4-bin Nyquist margin.
+    const usable = scaleMps + recSlack;
+    const minShift =
+      measuredSide === 'below' ? -0.78 * scaleMps : Math.max(-0.78 * scaleMps, above * 1.03 - usable);
+    const maxShift =
+      measuredSide === 'above' ? 0.78 * scaleMps : Math.min(0.78 * scaleMps, usable - below * 1.03);
+    if (minShift <= maxShift) shift = Math.max(minShift, Math.min(maxShift, shift));
+  }
   const baselineShiftMps = Math.round(shift * 1000) / 1000;
   const current = effectiveSpectralSettings(acq);
   const bin = (2 * current.scaleMps) / SPECTRAL_BINS;
   // Keep returns on both sides in the recommended display. A transmitral CW
   // tracing only requires the incoming side to fit, including when inverted.
-  // For pulsed modes, require a 4-bin interior margin matching detectSpectralAliasing's
-  // 4 Nyquist edge bins so near-Nyquist flows do not deadlock with currentFits=true.
-  const slack = mode === 'cw' ? bin : -4 * bin;
+  const curSlack = mode === 'cw' ? bin : -PULSED_EDGE_BINS * bin;
   const within = (negativeLimit: number, positiveLimit: number, margin = 1) =>
     (measuredSide === 'above' || below * margin <= negativeLimit) &&
     (measuredSide === 'below' || above * margin <= positiveLimit);
   const currentFits = within(
-    current.scaleMps - current.baselineShiftMps + slack,
-    current.scaleMps + current.baselineShiftMps + slack,
+    current.scaleMps - current.baselineShiftMps + curSlack,
+    current.scaleMps + current.baselineShiftMps + curSlack,
+  );
+  const fits = within(
+    scaleMps - baselineShiftMps + recSlack,
+    scaleMps + baselineShiftMps + recSlack,
+    1.03,
   );
   return {
     scaleMps,
     baselineShiftMps,
     frequencyMHz,
     currentFits,
-    fits: within(scaleMps - baselineShiftMps, scaleMps + baselineShiftMps, 1.03),
+    fits,
   };
 }
 
@@ -128,6 +151,7 @@ export function recommendStripScale(
   start = 0,
   end = times.length - 1,
   origins?: CwOrigins,
+  aliased = false,
 ): AutoStripScale | null {
   const mode = acq.modality;
   if (mode !== 'pw' && mode !== 'cw' && mode !== 'tdi') return null;
@@ -200,5 +224,21 @@ export function recommendStripScale(
   }
   const mitralCw = mode === 'cw' && (target === 'mitral-mean-gradient' || target === 'mitral-pht');
   const measuredSide = mitralCw ? (acq.spectral.invert ? 'below' : 'above') : 'both';
-  return scaleForRange(mode, peak(lows), peak(highs), acq, measuredSide);
+  const below = peak(lows);
+  const above = peak(highs);
+  if (aliased && mode !== 'cw') {
+    // The rendered strip aliased even though the unfolded range fit marginally inside Nyquist:
+    // expand the aliased-side envelope beyond the current Nyquist limit (+18%) so the new setup
+    // genuinely widens scaleMps and/or shifts the baseline toward the wrapped flow.
+    const cur = effectiveSpectralSettings(acq);
+    const negCap = Math.max(0, cur.scaleMps - cur.baselineShiftMps);
+    const posCap = Math.max(0, cur.scaleMps + cur.baselineShiftMps);
+    const negFrac = negCap > 1e-6 ? below / negCap : 0;
+    const posFrac = posCap > 1e-6 ? above / posCap : 0;
+    const expBelow = (negFrac >= 0.65 * posFrac ? Math.max(below, negCap) : below) * 1.18;
+    const expAbove = (posFrac >= 0.65 * negFrac ? Math.max(above, posCap) : above) * 1.18;
+    const expanded = scaleForRange(mode, expBelow, expAbove, acq, measuredSide);
+    return expanded ? { ...expanded, currentFits: false } : null;
+  }
+  return scaleForRange(mode, below, above, acq, measuredSide);
 }

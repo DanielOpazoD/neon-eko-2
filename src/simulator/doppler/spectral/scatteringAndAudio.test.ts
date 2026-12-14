@@ -516,13 +516,52 @@ test('Doppler audio excludes thermal noise bins (amp <= noiseCeiling) from turbu
   assert.equal(cutNoise.turbulence, 0);
   assert.equal(cutNoise.aliasingIntensity, 0);
   assert.equal(cutNoise.clickLevel, 0);
-  const hissGainSum = [...fullNoise.toward, ...fullNoise.away].reduce((s, b) => s + b.gain, 0);
+  const allNoiseBands = [...fullNoise.toward, ...fullNoise.away];
+  const hissGainSum = allNoiseBands.reduce((s, b) => s + b.gain, 0);
+  const hissQSum = allNoiseBands.reduce((s, b) => s + b.q, 0);
   assert.ok(hissGainSum > 0.05, `receiver hiss should still deposit into bands, got gain sum ${hissGainSum}`);
+  // Silent receiver hiss keeps broadband Q ≈ 4.3 (qSum ≈ 190.92 across 48 bands), avoiding comb-filter ringing
+  assert.ok(
+    Math.abs(hissQSum - 190.92) < 0.05,
+    `silent thermal hiss must keep broadband qSum ≈ 190.92 (no comb resonance), got ${hissQSum.toFixed(2)}`,
+  );
+  for (const b of allNoiseBands) {
+    assert.ok(b.q >= 3.0 && b.q <= 5.0, `silent hiss band Q must stay broadband [3, 5], got ${b.q.toFixed(2)}`);
+  }
   for (let i = 0; i < AUDIO_BANDS; i++) {
     assert.ok(Math.abs(fullNoise.toward[i]!.gain - cutNoise.toward[i]!.gain) < 1e-12);
     assert.ok(Math.abs(fullNoise.toward[i]!.q - cutNoise.toward[i]!.q) < 1e-12);
     assert.ok(Math.abs(fullNoise.away[i]!.gain - cutNoise.away[i]!.gain) < 1e-12);
     assert.ok(Math.abs(fullNoise.away[i]!.q - cutNoise.away[i]!.q) < 1e-12);
+  }
+
+  // 1b. Weak laminar echo over thermal noise blends tonal flow Q (> 7) on active bands with broadband hiss Q (~4)
+  //     on empty bands, and stays continuous as signalPower -> 1.
+  const mixedCol = noiseCol.slice();
+  for (let b = 60; b <= 66; b++) mixedCol[b] = 0.45 * Math.exp(-0.5 * ((b - 63) / 2.2) ** 2) + 0.1;
+  const mixedFull = computeDopplerAudioFrame(mixedCol, vMin, vMax, f0, {
+    aliasing: true,
+    prfHz,
+    wallFilterMps: sPw.wallFilterMps,
+    signalPower: 1,
+  });
+  const mixedNear = computeDopplerAudioFrame(mixedCol, vMin, vMax, f0, {
+    aliasing: true,
+    prfHz,
+    wallFilterMps: sPw.wallFilterMps,
+    signalPower: 0.999,
+  });
+  assert.ok(mixedFull.turbulence < 0.1, `narrow weak laminar echo should stay laminar, got ${mixedFull.turbulence}`);
+  assert.equal(mixedFull.aliasingIntensity, 0);
+  const loudestMixed = mixedFull.toward.reduce((a, b) => (b.gain > a.gain ? b : a));
+  const quietMixed = mixedFull.away[12]!;
+  assert.ok(loudestMixed.q > 7.0, `flow-carrying band should stay tonal (Q > 7), got ${loudestMixed.q.toFixed(2)}`);
+  assert.ok(quietMixed.q < 5.0, `hiss-only opposite channel band should stay broadband (Q < 5), got ${quietMixed.q.toFixed(2)}`);
+  for (let i = 0; i < AUDIO_BANDS; i++) {
+    assert.ok(Math.abs(mixedFull.toward[i]!.gain - mixedNear.toward[i]!.gain) < 2e-3);
+    assert.ok(Math.abs(mixedFull.toward[i]!.q - mixedNear.toward[i]!.q) < 2e-2);
+    assert.ok(Math.abs(mixedFull.away[i]!.gain - mixedNear.away[i]!.gain) < 2e-3);
+    assert.ok(Math.abs(mixedFull.away[i]!.q - mixedNear.away[i]!.q) < 2e-2);
   }
 
   // 2. Real SimulatorCore laminar PW flows (Mitral inflow A4C & LVOT A5C):

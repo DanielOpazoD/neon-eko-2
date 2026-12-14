@@ -450,34 +450,56 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     // - mid-systole for LVOT/AV CW/RV S'
     // - early-diastole for mitral/TDI e'
     // - ED for TAPSE/RVOT PW (closed pulmonary valve orifice is crisply delineated at ED on PSAX-AV)
-    const desiredPhase =
-      req.target === 'lvot' || req.target === 'av-cw' || req.target === 'rv-s-prime'
-        ? pm.ejectionStart + 0.4 * (pm.ejectionEnd - pm.ejectionStart)
-        : req.target === 'mitral-inflow' || req.target === 'tdi-septal' || req.target === 'tdi-lateral'
-          ? pm.mitralOpen + 0.42 * (Math.min(pm.eEnd, pm.aStart, 1) - pm.mitralOpen)
-          : 0;
-    const found = ctx.cine.findNearestPhaseOffsetMatching(desiredPhase, samePose);
-    const cand = found ? ctx.cine.select(found.offset) : undefined;
-    const dist = cand
-      ? Math.min(Math.abs(cand.phase - desiredPhase), 1 - Math.abs(cand.phase - desiredPhase))
-      : 1;
+    const earlyDiastolicTarget =
+      req.target === 'mitral-inflow' || req.target === 'tdi-septal' || req.target === 'tdi-lateral';
     const tisular = req.target === 'tdi-septal' || req.target === 'tdi-lateral' || req.target === 'rv-s-prime';
-    const mitralOpen =
-      req.target !== 'mitral-inflow' ||
-      (cand !== undefined &&
-        cand.phase >= pm.mitralOpen + 0.03 &&
-        cand.phase <= Math.min(pm.eEnd, pm.aStart, 1));
-    const hasDesired = Boolean(cand && dist <= 0.14 && mitralOpen);
+    const earlyDiastoleBounds = (marks: PhaseMarks) => {
+      const aEnd =
+        marks.hasAWave !== false && Number.isFinite(marks.aStart) && marks.aStart > marks.mitralOpen
+          ? marks.aStart
+          : 1;
+      const hi = Math.min(marks.eEnd, aEnd, 0.96);
+      const span = Math.max(0, hi - marks.mitralOpen);
+      const lo = marks.mitralOpen + Math.min(0.03, 0.35 * span);
+      return { lo, hi, aEnd };
+    };
+    const desiredPhaseFor = (marks: PhaseMarks) => {
+      if (req.target === 'lvot' || req.target === 'av-cw' || req.target === 'rv-s-prime') {
+        return marks.ejectionStart + 0.4 * (marks.ejectionEnd - marks.ejectionStart);
+      }
+      if (earlyDiastolicTarget) {
+        const { aEnd } = earlyDiastoleBounds(marks);
+        return marks.mitralOpen + 0.42 * (Math.min(marks.eEnd, aEnd, 1) - marks.mitralOpen);
+      }
+      return 0;
+    };
+    const desiredPhase = desiredPhaseFor(pm);
+    // Evaluate the active phase window inside the cine predicate using each frame's own beat marks
+    // (critical in AF) so an IVRT/IVCT frame never shadows a valid open-diastole or systolic frame.
+    const inTargetPhaseWindow = (f: CineFrame): boolean => {
+      const fPm = f.acquisition.phaseMarks ?? pm;
+      if (earlyDiastolicTarget) {
+        const { lo, hi } = earlyDiastoleBounds(fPm);
+        return f.phase >= lo && f.phase <= hi;
+      }
+      if (req.target === 'rv-s-prime') {
+        return f.phase >= fPm.ejectionStart && f.phase <= fPm.ejectionEnd;
+      }
+      return true;
+    };
+    const found = ctx.cine.findNearestPhaseOffsetMatching(
+      (f) => desiredPhaseFor(f.acquisition.phaseMarks ?? pm),
+      (f) => samePose(f) && inTargetPhaseWindow(f),
+    );
+    const cand = found ? ctx.cine.select(found.offset) : undefined;
+    const hasDesired = Boolean(cand && found && found.distance <= 0.14);
     if ((req.target === 'mitral-inflow' || tisular) && !hasDesired) {
-      // Cine has no frame near the target phase at this pose yet (e.g. clicking right after entering
-      // A4C/RV-focused or while mitral leaflets are still closed in IVRT): classify low-tier
+      // Cine has no frame inside the target phase window at this pose yet (e.g. clicking right after
+      // entering A4C/RV-focused or while mitral leaflets are still closed in IVRT): classify low-tier
       // structure-only polar map(s) from refFrame's own beat/pose at the target phase (plus ±0.045
       // adjacent walls for TDI targets) so mitral tips are open and annular walls avoid dropout.
-      const rPm = refFrame.acquisition.phaseMarks;
-      const synthPhase =
-        req.target === 'rv-s-prime'
-          ? rPm.ejectionStart + 0.4 * (rPm.ejectionEnd - rPm.ejectionStart)
-          : rPm.mitralOpen + 0.42 * (Math.min(rPm.eEnd, rPm.aStart, 1) - rPm.mitralOpen);
+      const rPm = refFrame.acquisition.phaseMarks ?? pm;
+      const synthPhase = desiredPhaseFor(rPm);
       const rodero = refFrame.scene.heartClassifier
         ? ctx.experimental.roderoHeart('rodero', ctx.heart, ctx.tables, ctx.thorax)
         : null;

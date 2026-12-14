@@ -82,36 +82,42 @@ function stripWindowAliased(
   const acq = state.acquired;
   if (!strip || !acq || state.stripCols < 2 || strip.length < state.stripCols * SPECTRAL_BINS) return false;
   const spectral = effectiveSpectralSettings(acq);
-  if (start !== undefined && end !== undefined) {
-    return detectSpectralAliasing(strip, state.stripCols, start, end, spectral);
-  }
+  const explicitRange = start !== undefined && end !== undefined;
+  const colStart = start !== undefined ? Math.max(0, Math.min(state.stripCols - 1, start)) : 0;
+  const colEnd = end !== undefined ? Math.max(colStart, Math.min(state.stripCols - 1, end)) : state.stripCols - 1;
   const filterPhase = acq.modality !== 'tdi' && target !== 'all';
   const diastolic =
     target === 'mitral-inflow' ||
     target === 'mitral-pht' ||
     target === 'mitral-mean-gradient' ||
     target === 'ar-pht';
+  // For LVOT PW, trim 0.02 off each systolic boundary so severe diastolic AR jets bleeding
+  // at valve opening/closure edges never falsely flag LVOT ejection as aliased.
+  const lvotTrim = target === 'lvot' && marks.ejectionEnd - marks.ejectionStart > 0.06 ? 0.02 : 0;
   const from = diastolic
     ? target === 'ar-pht'
       ? marks.ejectionEnd
-      : Math.max(0.25, marks.mitralOpen - 0.02)
-    : marks.ejectionStart;
-  const to = diastolic ? 1 : marks.ejectionEnd;
+      : marks.mitralOpen
+    : marks.ejectionStart + lvotTrim;
+  const to = diastolic ? 1 : marks.ejectionEnd - lvotTrim;
   let newest = 0;
-  for (let c = 0; c < state.stripCols; c++) {
-    const t = state.stripSampleTime[c] ?? 0;
-    if (t > newest) newest = t;
+  if (!explicitRange) {
+    for (let c = colStart; c <= colEnd; c++) {
+      const t = state.stripSampleTime[c] ?? 0;
+      if (t > newest) newest = t;
+    }
   }
   const headCol = ((state.stripHead % state.stripCols) + state.stripCols) % state.stripCols;
   let runStart = -1;
-  for (let c = 0; c <= state.stripCols; c++) {
-    const t = c < state.stripCols ? (state.stripSampleTime[c] ?? 0) : 0;
-    const atSweep = c === headCol || c === (headCol + 1) % state.stripCols;
-    const ph = c < state.stripCols ? (state.stripPhase[c] ?? 0) : -1;
+  for (let c = colStart; c <= colEnd + 1; c++) {
+    const inBounds = c <= colEnd;
+    const t = inBounds ? (state.stripSampleTime[c] ?? 0) : 0;
+    const atSweep = inBounds && (c === headCol || c === (headCol + 1) % state.stripCols);
+    const ph = inBounds ? (state.stripPhase[c] ?? 0) : -1;
     const active =
-      c < state.stripCols &&
+      inBounds &&
       t > 0 &&
-      newest - t <= 2.5 &&
+      (explicitRange || newest - t <= 2.5) &&
       !atSweep &&
       (!filterPhase || (ph >= from && ph <= to));
     if (active) {
@@ -151,7 +157,20 @@ function scaleOnStrip(
     state.stripSpectral &&
     stripWindowAliased(state, marks, target, start, end)
   ) {
-    return { ...setup, currentFits: false };
+    return (
+      recommendStripScale(
+        target,
+        state.acquired,
+        state.velocityRanges,
+        state.stripPhase,
+        state.stripSampleTime,
+        marks,
+        start,
+        end,
+        state.cwOrigins,
+        true,
+      ) ?? { ...setup, currentFits: false }
+    );
   }
   return setup;
 }

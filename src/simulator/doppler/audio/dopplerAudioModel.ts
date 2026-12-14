@@ -93,8 +93,10 @@ const audioFloor = (binMax: number): number => Math.max(0.06, binMax * 0.14);
  * the E and A waves, between two jets) it fell under the noise ceiling and the hiss passed as flow, with the most gain of
  * the soft compression: it played about 8 dB under the flow, where the strip, the periodogram of the same Doppler signal,
  * draws it 18–28 dB under (0.1 dB at −10 dB of Doppler power, the flow lost in the hiss). With it the hiss sits about
- * 21 dB under the flow at full power and 11 dB at −10 dB, still rising toward the flow as the power falls. Flow bins,
- * occupancy (turbulence, Q, the valve click) are untouched.
+ * 21 dB under the flow at full power and 11 dB at −10 dB, still rising toward the flow as the power falls. Only echo
+ * bins above `envelopeNoiseCeiling` drive occupancy (`turbulence`, `aliasingIntensity`, `occupancyClick`); thermal noise
+ * bins keep `HISS_POWER` in band deposit and compression with broadband `qHiss = bandQ(baseBandQ(1, 0), i)` blended by
+ * power so silent receiver hiss stays smooth rather than ringing with high-Q comb resonance.
  */
 const HISS_POWER = 0.05;
 const occupancyTurbulence = (occupancy: number): number =>
@@ -234,8 +236,10 @@ export function computeDopplerAudioFrame(
       opts.clickWeight,
     );
 
-  const posPower = new Float64Array(AUDIO_BANDS);
-  const negPower = new Float64Array(AUDIO_BANDS);
+  const flowPos = new Float64Array(AUDIO_BANDS);
+  const flowNeg = new Float64Array(AUDIO_BANDS);
+  const hissPos = new Float64Array(AUDIO_BANDS);
+  const hissNeg = new Float64Array(AUDIO_BANDS);
 
   let totalPower = 0;
   let echoPower = 0;
@@ -274,9 +278,10 @@ export function computeDopplerAudioFrame(
           if (vMax - v < 0.18 * scaleMps) topEdgePower += p;
           if (v - vMin < 0.18 * scaleMps) botEdgePower += p;
         }
+        bands.deposit(flowPos, flowNeg, v, p);
+      } else {
+        bands.deposit(hissPos, hissNeg, v, p);
       }
-
-      bands.deposit(posPower, negPower, v, p);
     }
   }
 
@@ -299,27 +304,32 @@ export function computeDopplerAudioFrame(
   );
 
   // Laminar flows get sharper, more musical bandpass Q; turbulent jets & aliased edges widen Q for
-  // authentic harsh blood-scatterer hiss.
-  const baseQ = baseBandQ(turbulence, aliasingIntensity);
+  // authentic harsh blood-scatterer hiss, while thermal receiver hiss keeps broadband Q (~4.3).
+  const flowBaseQ = baseBandQ(turbulence, aliasingIntensity);
+  const hissBaseQ = baseBandQ(1, 0);
   const toward: DopplerAudioBand[] = new Array(AUDIO_BANDS);
   const away: DopplerAudioBand[] = new Array(AUDIO_BANDS);
 
   // Soft power compression preserves quiet diastolic waves while preventing stenotic jets clipping.
   const gainScale = compressionGain(totalPower);
+  const scale2 = gainScale * gainScale;
+
+  const band = (i: number, flowP: number, hissP: number): DopplerAudioBand => {
+    const wFlow = flowP * scale2;
+    const wHiss = hissP * scale2;
+    const qFlow = bandQ(flowBaseQ, i);
+    const qHiss = bandQ(hissBaseQ, i);
+    const w = wFlow + wHiss;
+    return {
+      freqHz: bandCenters[i]!,
+      q: w > 0 ? (wFlow * qFlow + wHiss * qHiss) / w : activeBins > 0 ? qFlow : qHiss,
+      gain: Math.min(0.45, Math.sqrt(w)),
+    };
+  };
 
   for (let i = 0; i < AUDIO_BANDS; i++) {
-    const freqHz = bandCenters[i]!;
-    const q = bandQ(baseQ, i);
-    toward[i] = {
-      freqHz,
-      q,
-      gain: Math.min(0.45, Math.sqrt(posPower[i]!) * gainScale),
-    };
-    away[i] = {
-      freqHz,
-      q,
-      gain: Math.min(0.45, Math.sqrt(negPower[i]!) * gainScale),
-    };
+    toward[i] = band(i, flowPos[i]!, hissPos[i]!);
+    away[i] = band(i, flowNeg[i]!, hissNeg[i]!);
   }
 
   return {
@@ -419,10 +429,6 @@ function reducedPowerFrame(
   let fullTopEdge = 0;
   let fullBotEdge = 0;
   let receivedTotal = 0;
-  let receivedEchoPower = 0;
-  let receivedActive = 0;
-  let receivedTopEdge = 0;
-  let receivedBotEdge = 0;
   let echoes = 0;
   for (let b = 0; b < nBins; b++) {
     const v = vMax - ((b + 0.5) / nBins) * span;
@@ -452,14 +458,7 @@ function reducedPowerFrame(
       const excess = (presented - receivedFloor) / Math.max(1e-4, 1 - receivedFloor);
       const p = excess * excess * (isEcho[b] ? signalPower : HISS_POWER);
       receivedTotal += p;
-      if (isEcho[b]) {
-        receivedEchoPower += p;
-        receivedActive++;
-        if (atTop) receivedTopEdge += p;
-        if (atBot) receivedBotEdge += p;
-      } else {
-        bands.deposit(hissPos, hissNeg, v, p);
-      }
+      if (!isEcho[b]) bands.deposit(hissPos, hissNeg, v, p);
     }
   }
 
@@ -475,18 +474,8 @@ function reducedPowerFrame(
     scaleMps,
     wfMps,
   );
-  const receivedAliasing = computeAliasingIntensity(
-    aliasing,
-    receivedTopEdge,
-    receivedBotEdge,
-    receivedEchoPower,
-    vMin,
-    vMax,
-    scaleMps,
-    wfMps,
-  );
   const flowBaseQ = baseBandQ(turbulence, aliasingIntensity);
-  const hissBaseQ = baseBandQ(occupancyTurbulence(receivedActive / SPECTRAL_BINS), receivedAliasing);
+  const hissBaseQ = baseBandQ(1, 0);
   const flowScale = compressionGain(fullTotal);
   const hissScale = compressionGain(receivedTotal);
   // echo power reaches the probe at signalPower of its full-power value: the sound, an amplitude, at its square root
