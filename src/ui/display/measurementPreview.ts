@@ -255,7 +255,7 @@ export function captureStepPrompt(
     case 'tapse':
       if (activeMeasurementId === CMM_VP_ID)
         return pendingCount === 0
-          ? 'Paso 1/2: clic en el borde de aliasing en el plano mitral.'
+          ? 'Paso 1/2: clic en el borde de aliasing en las puntas de los velos mitrales.'
           : 'Paso 2/2: clic en el mismo borde unos 4 cm hacia el ápex.';
       return pendingCount === 0
         ? 'Paso 1/2: marca el valle telediastólico en el modo M.'

@@ -103,7 +103,9 @@ export function sampleCmmLineVelocity(
     ctx.flow.flowPeaks,
   );
   for (let si = 0; si < F; si++) {
-    if (relTrans[si]! < DOPPLER_SHADOW_TRANSMISSION) continue;
+    // Acoustic shadow (< DOPPLER_SHADOW_TRANSMISSION) was already gated above on raw transmission
+    // `rel` (yielding relTrans[si] === 0); do not re-apply it after multiplying depthSnr * steerPow.
+    if (!(relTrans[si]! > 0)) continue;
     const tId = tissue[si]!;
     const isBlood = tId === Tissue.Blood;
     const isClutter = tId === Tissue.Myocardium || tId === Tissue.Valve;

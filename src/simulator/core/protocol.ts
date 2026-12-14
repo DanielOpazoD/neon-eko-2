@@ -328,7 +328,7 @@ export interface PhaseMarks {
 export type SimRequest =
   | { kind: 'measurementSector'; caseId: string; sessionEpoch: number; frameId: number; timeS: number; sector: SectorMapping }
   | { kind: 'wallMotionBeat' }
-  | { kind: 'autoStripScale'; target: ScaleTarget }
+  | { kind: 'autoStripScale'; target: ScaleTarget; hprf?: boolean }
   | { kind: 'autoTrace'; x0: number; x1: number; outflow?: SpectralTraceTarget }
   /** The probe control that reaches a canonical view from the window, computed on the worker's own models (B7). */
   | { kind: 'canonicalControl'; viewId: string; focus?: 'ra' | 'la' | 'mr' | 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw' }

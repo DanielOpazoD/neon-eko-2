@@ -138,11 +138,18 @@ function scaleOnStrip(
   target: Parameters<typeof recommendStripScale>[0],
   start?: number,
   end?: number,
+  hprfOverride?: boolean,
 ) {
   if (!state.acquired || !state.velocityRanges || !marks) return null;
+  const acq =
+    hprfOverride !== undefined &&
+    state.acquired.modality === 'pw' &&
+    Boolean(state.acquired.spectral.hprf) !== hprfOverride
+      ? { ...state.acquired, spectral: { ...state.acquired.spectral, hprf: hprfOverride } }
+      : state.acquired;
   const setup = recommendStripScale(
     target,
-    state.acquired,
+    acq,
     state.velocityRanges,
     state.stripPhase,
     state.stripSampleTime,
@@ -160,7 +167,7 @@ function scaleOnStrip(
     return (
       recommendStripScale(
         target,
-        state.acquired,
+        acq,
         state.velocityRanges,
         state.stripPhase,
         state.stripSampleTime,
@@ -260,7 +267,7 @@ export function handleStripRequest(
   annulus?: AnnularDepthAt,
 ): SimResponse | null {
   if (req.kind === 'autoStripScale') {
-    const setup = scaleOnStrip(state, phaseMarks, req.target);
+    const setup = scaleOnStrip(state, phaseMarks, req.target, undefined, undefined, req.hprf);
     return { kind: 'autoStripScale', setup };
   }
   if (req.kind === 'autoTrace') {

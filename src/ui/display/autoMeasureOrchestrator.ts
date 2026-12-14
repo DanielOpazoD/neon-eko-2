@@ -1366,8 +1366,17 @@ async function adaptStripForMeasurement(
       return null;
     const oldId = hud.acquisition.stripAcquisitionId;
     const sweep = target === 'tr-vmax' || target === 'lvot-peak-velocity' || hud.rrS > 1.25 ? 25 : hud.rrS < 0.55 ? 100 : 50;
+    const disableGhosts =
+      pipe.expectedModality === 'pw' &&
+      (!!state.spectral.hprf || !!hud.acquisition.spectral?.hprf || !!hud.strip.hprfActive);
     const recommendation =
-      target === 'tapse' ? null : await frameBus.request({ kind: 'autoStripScale', target });
+      target === 'tapse'
+        ? null
+        : await frameBus.request({
+            kind: 'autoStripScale',
+            target,
+            ...(disableGhosts ? { hprf: false } : {}),
+          });
     if (!current() || useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== oldId)
       return 'La adquisición cambió durante el ajuste. Repite la medición.';
     const setup = recommendation?.kind === 'autoStripScale' ? recommendation.setup : null;
@@ -1392,8 +1401,6 @@ async function adaptStripForMeasurement(
         (tight ? 0.001 : Math.max(0.006, 0.08 * setup.scaleMps));
     const freqChanged =
       setup && Math.abs(setup.frequencyMHz - hud.acquisition.settings.frequencyMHz) > 0.01;
-    const disableGhosts =
-      pipe.expectedModality === 'pw' && (!!state.spectral.hprf || !!hud.strip.hprfActive);
     const change =
       widthChanged ||
       baselineChanged ||

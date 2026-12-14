@@ -457,23 +457,39 @@ describe('Guided LVOT PW in severe AR', () => {
         return [phase[first]!, phase[first + r.velocitiesMps.length - 1]!] as const;
       };
 
+      // Without outflow:'lvot', the generic systolic beat window includes pre-ejection/post-closure
+      // diastolic AR wrap, which shifted-baseline detectSpectralAliasing now honestly rejects.
       const generic = core.request({ kind: 'autoTraceBeat' });
       assert.equal(generic?.kind, 'autoTraceBeat');
-      assert.equal(generic.result.ok, true);
-      if (!generic.result.ok) return;
-      // Scenario: before ejection the untrimmed trace runs along the wrapped AR jet, not just a zero pad.
-      const g0 = Math.floor(generic.result.x0 / generic.result.pixelsPerColumn);
-      const aliasMps = Math.max(
-        0,
-        ...generic.result.velocitiesMps.filter((_, i) => phase[g0 + i]! < marks.ejectionStart).map(Math.abs),
-      );
-      assert.ok(aliasMps > 1, `scenario: untrimmed trace before ejection peaks at ${aliasMps.toFixed(2)} m/s, no aliased jet`);
+      assert.equal(generic.result.ok, false);
+      if (!generic.result.ok) assert.equal(generic.result.reason, 'aliased');
 
       const res = core.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
       assert.equal(res?.kind, 'autoTraceBeat');
       assert.equal(res.result.ok, true, res.result.ok ? '' : res.result.message);
       if (!res.result.ok) return;
       const trace = res.result;
+
+      // Scenario check: raw untrimmed envelope on the same beat (starting 0.03 before ejection)
+      // runs along the wrapped AR jet (> 1 m/s) before ejection begins.
+      const beatStart = Math.floor(trace.x0 / trace.pixelsPerColumn);
+      let preCol = beatStart;
+      while (preCol > 0 && phase[preCol - 1]! >= Math.max(0, marks.ejectionStart - 0.03) && phase[preCol - 1]! <= phase[preCol]!) {
+        preCol--;
+      }
+      const raw = core.request({
+        kind: 'autoTrace',
+        x0: (preCol + 0.5) * trace.pixelsPerColumn,
+        x1: trace.x0 + (trace.velocitiesMps.length - 1) * trace.pixelsPerColumn,
+      });
+      assert.equal(raw?.kind, 'autoTrace');
+      const r0 = Math.floor(raw.x0 / raw.pixelsPerColumn);
+      const aliasMps = Math.max(
+        0,
+        ...raw.velocitiesMps.filter((_, i) => phase[r0 + i]! < marks.ejectionStart).map(Math.abs),
+      );
+      assert.ok(aliasMps > 1, `scenario: untrimmed trace before ejection peaks at ${aliasMps.toFixed(2)} m/s, no aliased jet`);
+
       const [from, to] = span(trace);
       assert.ok(from >= marks.ejectionStart, `first traced phase ${from.toFixed(3)} precedes ejection ${marks.ejectionStart.toFixed(3)}`);
       assert.ok(to <= marks.ejectionEnd, `last traced phase ${to.toFixed(3)} follows ejection ${marks.ejectionEnd.toFixed(3)}`);

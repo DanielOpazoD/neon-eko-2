@@ -56,6 +56,8 @@ export interface MmodeLine {
   wallVelocity?: Float32Array | null;
   /** Polar tissue ID per frame sample for CMM gain-driven blooming and blood/clutter class gating; colour M-mode only. */
   tissue?: Uint8Array | null;
+  /** True when `relTrans` was already shadow-gated against `DOPPLER_SHADOW_TRANSMISSION` before depth SNR/steering. */
+  shadowGated?: boolean;
 }
 
 /** Lines traced for one probe pose, cursor and imaging settings, one per phase bin. */
@@ -66,31 +68,41 @@ export class MmodeLineCache {
   /** Moving average of the time to trace one line (ms); −1 until measured. */
   traceMs = -1;
   private lines: (MmodeLine | undefined)[] = [];
+  private versions = new Int32Array(0);
 
   reset(key: string, bins: number): void {
     this.key = key;
     this.bins = bins;
     this.filled = 0;
     this.lines = new Array<MmodeLine | undefined>(bins);
+    this.versions = new Int32Array(bins).fill(-1);
   }
 
   get(bin: number): MmodeLine | undefined {
     return this.lines[((bin % this.bins) + this.bins) % this.bins];
   }
 
-  set(bin: number, line: MmodeLine): void {
+  version(bin: number): number {
+    return this.versions[((bin % this.bins) + this.bins) % this.bins] ?? -1;
+  }
+
+  set(bin: number, line: MmodeLine, version = 0): void {
     const b = ((bin % this.bins) + this.bins) % this.bins;
     if (!this.lines[b]) this.filled++;
     this.lines[b] = line;
+    this.versions[b] = version;
   }
 
   measure(ms: number): void {
     this.traceMs = this.traceMs < 0 ? ms : this.traceMs + 0.25 * (ms - this.traceMs);
   }
 
-  /** Steps d ≥ 0 from `bin` in direction `dir` to the first traced bin, within `reach` steps; −1 if none. */
-  distance(bin: number, dir: 1 | -1, reach: number): number {
-    for (let d = 0; d <= reach; d++) if (this.get(bin + dir * d)) return d;
+  /** Steps d ≥ 0 from `bin` in direction `dir` to the first traced bin (optionally matching `version`), within `reach` steps; −1 if none. */
+  distance(bin: number, dir: 1 | -1, reach: number, version?: number): number {
+    for (let d = 0; d <= reach; d++) {
+      const idx = bin + dir * d;
+      if (this.get(idx) && (version === undefined || this.version(idx) === version)) return d;
+    }
     return -1;
   }
 }
@@ -106,17 +118,44 @@ export interface ColumnSource {
 
 /**
  * The traced lines a column at `phase` is formed from: the nearest bin at or before its instant and the nearest after it,
- * weighted by phase — the pulses of a column fall between them. With only one side within `reach`, that line alone.
+ * weighted by phase — the pulses of a column fall between them. When `targetVersion` is provided, prefers interpolating
+ * between nearby bins of that same beat version (within a short reach) so partial incremental refreshes never produce
+ * sawtooth V−1 / V oscillation between adjacent columns; falls back to earlier cached versions when `targetVersion`
+ * has no nearby coverage.
  */
 export function columnSource(
   cache: MmodeLineCache,
   phase: number,
   reach: number,
+  targetVersion?: number,
 ): ColumnSource | null {
   const B = cache.bins;
   const pos = (((phase % 1) + 1) % 1) * B;
   const b0 = Math.floor(pos);
   const frac = pos - b0;
+  if (targetVersion !== undefined) {
+    const vReach = Math.min(reach, 8);
+    const vLo = cache.distance(b0, -1, vReach, targetVersion);
+    const vHi = cache.distance(b0 + 1, 1, vReach, targetVersion);
+    if (vLo >= 0 && vHi >= 0) {
+      const span = vLo + 1 + vHi;
+      return {
+        lo: cache.get(b0 - vLo)!,
+        hi: cache.get(b0 + 1 + vHi)!,
+        t: (vLo + frac) / span,
+        span,
+      };
+    }
+    const nearSingle = Math.min(vReach, 4);
+    if (vLo >= 0 && vLo <= nearSingle) {
+      const l = cache.get(b0 - vLo)!;
+      return { lo: l, hi: l, t: 0, span: vLo + 1 };
+    }
+    if (vHi >= 0 && vHi <= nearSingle) {
+      const l = cache.get(b0 + 1 + vHi)!;
+      return { lo: l, hi: l, t: 0, span: vHi + 1 };
+    }
+  }
   const dLo = cache.distance(b0, -1, reach);
   const dHi = cache.distance(b0 + 1, 1, reach);
   if (dLo >= 0 && dHi >= 0) {
@@ -135,30 +174,50 @@ export function columnSource(
 }
 
 /**
- * Bins to trace this step so that every due column has its two neighbouring bins: all of them when the budget allows,
- * otherwise `maxTraces` spread evenly over the missing ones, so the columns in between interpolate across short gaps.
+ * Bins to trace this step so that every due column has its two neighbouring bins: empty bins are
+ * prioritized first, and when `version` is provided any cached bins from an earlier beat table
+ * version (`cache.version(b) !== version`) are incrementally refreshed within the remaining budget
+ * without clearing the cache. Stale refreshes include the span endpoints when `limit >= 2` so
+ * `columnSource(..., version)` brackets the entire tick smoothly in the new version without sawtooth.
  */
 export function binsToTrace(
   cache: MmodeLineCache,
   phases: ArrayLike<number>,
   maxTraces: number,
+  version?: number,
+  phaseVersions?: ArrayLike<number>,
 ): number[] {
   const B = cache.bins;
   const missing: number[] = [];
+  const stale: number[] = [];
   const seen = new Set<number>();
   for (let i = 0; i < phases.length; i++) {
     const b0 = Math.floor((((phases[i]! % 1) + 1) % 1) * B);
+    const refreshStale =
+      version !== undefined && (phaseVersions === undefined || phaseVersions[i] === version);
     for (const b of [b0, (b0 + 1) % B]) {
       if (seen.has(b)) continue;
       seen.add(b);
       if (!cache.get(b)) missing.push(b);
+      else if (refreshStale && cache.version(b) !== version) stale.push(b);
     }
   }
-  if (missing.length <= maxTraces) return missing;
-  const out: number[] = [];
-  for (let i = 0; i < maxTraces; i++)
-    out.push(missing[Math.floor(((i + 0.5) * missing.length) / maxTraces)]!);
-  return out;
+  const pick = (list: number[], limit: number, anchorEnds: boolean): number[] => {
+    if (list.length <= limit) return list;
+    if (limit <= 0) return [];
+    if (limit === 1) return [list[anchorEnds ? list.length - 1 : Math.floor(list.length / 2)]!];
+    const out: number[] = [];
+    for (let i = 0; i < limit; i++) {
+      const idx = anchorEnds
+        ? Math.round((i * (list.length - 1)) / (limit - 1))
+        : Math.floor(((i + 0.5) * list.length) / limit);
+      out.push(list[idx]!);
+    }
+    return out;
+  };
+  if (missing.length >= maxTraces) return pick(missing, maxTraces, false);
+  if (stale.length === 0) return missing;
+  return [...missing, ...pick(stale, maxTraces - missing.length, true)];
 }
 
 /**
