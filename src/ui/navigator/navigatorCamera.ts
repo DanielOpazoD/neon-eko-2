@@ -154,14 +154,15 @@ export function createCameraRig(
       update();
     },
     center: () => {
-      freeUp = false;
-      camera.up.set(0, 1, 0);
       const t = thorax();
       if (!t) return;
+      freeUp = false;
+      camera.up.set(0, 1, 0);
       const p = poseFromControl(t, navigatorState().probe).position;
       orbit.tx = p.x;
       orbit.ty = p.y;
       orbit.tz = p.z - 5;
+      orbit.el = Math.max(-0.7, Math.min(0.9, orbit.el));
       orbit.r = 30;
       update();
     },
