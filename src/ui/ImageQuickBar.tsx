@@ -56,7 +56,7 @@ export function ImageQuickBar() {
     })),
   );
   if (s.frozen) return null;
-  return ImageQuickBarView({ s });
+  return <ImageQuickBarView s={s} />;
 }
 
 /** Pure presenter for `ImageQuickBar` (exported so unit tests can inspect and invoke button handlers directly). */

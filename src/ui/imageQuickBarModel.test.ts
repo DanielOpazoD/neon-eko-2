@@ -187,79 +187,84 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
 
     const original = useSimStore.getState();
     try {
-      // Color and CMM: ↓ Bajar increases baselineShiftMps and moves color bar yZero downward; ↑ Subir moves it upward.
+      // Color and CMM (normal and inverted): ↓ Bajar increases baselineShiftMps and moves color bar yZero downward; ↑ Subir moves it upward.
       for (const mod of ['color', 'cmm'] as const) {
-        const patch = {
-          modality: mod,
-          frozen: false,
-          color: { ...DEFAULT_COLOR, scaleMps: 0.6, baselineShiftMps: 0 },
-        };
-        useSimStore.setState({ ...original, ...patch });
-        staged(useSimStore, patch, () => {
-          const html = renderToStaticMarkup(createElement(ImageQuickBar));
-          assert.match(html, /aria-label="Bajar línea base color[^"]*"[^>]*>.*↓/);
-          assert.match(html, /aria-label="Subir línea base color[^"]*"[^>]*>.*↑/);
-        });
+        for (const invert of [false, true] as const) {
+          const baseColor = { ...DEFAULT_COLOR, scaleMps: 0.6, baselineShiftMps: 0, invert };
+          const patch = { modality: mod, frozen: false, color: baseColor };
+          useSimStore.setState({ ...original, ...patch });
+          if (!invert) {
+            staged(useSimStore, patch, () => {
+              const html = renderToStaticMarkup(createElement(ImageQuickBar));
+              assert.match(html, /aria-label="Bajar línea base color[^"]*"[^>]*>.*↓/);
+              assert.match(html, /aria-label="Subir línea base color[^"]*"[^>]*>.*↑/);
+            });
+          }
 
-        const y0 = computeColorBarGeometry(mod, useSimStore.getState().color, sector, 640, 480, 620, false).yZero;
-        const buttons = collectButtons(ImageQuickBarView({ s: useSimStore.getState() }));
-        const downBtn = buttons.find((b) => b.label.startsWith('Bajar línea base color'))!;
-        const upBtn = buttons.find((b) => b.label.startsWith('Subir línea base color'))!;
-        assert.equal(downBtn.text, '↓');
-        assert.equal(downBtn.tip, downBtn.label);
-        assert.equal(upBtn.text, '↑');
-        assert.equal(upBtn.tip, upBtn.label);
+          const y0 = computeColorBarGeometry(mod, useSimStore.getState().color, sector, 640, 480, 620, false).yZero;
+          const buttons = collectButtons(ImageQuickBarView({ s: useSimStore.getState() }));
+          const downBtn = buttons.find((b) => b.label.startsWith('Bajar línea base color'))!;
+          const upBtn = buttons.find((b) => b.label.startsWith('Subir línea base color'))!;
+          assert.equal(downBtn.text, '↓');
+          assert.equal(downBtn.tip, downBtn.label);
+          assert.equal(upBtn.text, '↑');
+          assert.equal(upBtn.tip, upBtn.label);
 
-        downBtn.onClick();
-        const afterDown = useSimStore.getState().color;
-        assert.ok(afterDown.baselineShiftMps > 0, `${mod}: Bajar increments baselineShiftMps`);
-        const yDown = computeColorBarGeometry(mod, afterDown, sector, 640, 480, 620, false).yZero;
-        assert.ok(yDown > y0, `${mod}: Bajar increases yZero (${yDown} > ${y0})`);
+          downBtn.onClick();
+          const afterDown = useSimStore.getState().color;
+          assert.ok(afterDown.baselineShiftMps > 0, `${mod} (invert=${invert}): Bajar increments baselineShiftMps`);
+          const yDown = computeColorBarGeometry(mod, afterDown, sector, 640, 480, 620, false).yZero;
+          assert.ok(yDown > y0, `${mod} (invert=${invert}): Bajar increases yZero (${yDown} > ${y0})`);
 
-        useSimStore.setState({ color: { ...DEFAULT_COLOR, scaleMps: 0.6, baselineShiftMps: 0 } });
-        collectButtons(ImageQuickBarView({ s: useSimStore.getState() }))
-          .find((b) => b.label.startsWith('Subir línea base color'))!
-          .onClick();
-        const afterUp = useSimStore.getState().color;
-        assert.ok(afterUp.baselineShiftMps < 0, `${mod}: Subir decrements baselineShiftMps`);
-        const yUp = computeColorBarGeometry(mod, afterUp, sector, 640, 480, 620, false).yZero;
-        assert.ok(yUp < y0, `${mod}: Subir decreases yZero (${yUp} < ${y0})`);
+          useSimStore.setState({ color: baseColor });
+          collectButtons(ImageQuickBarView({ s: useSimStore.getState() }))
+            .find((b) => b.label.startsWith('Subir línea base color'))!
+            .onClick();
+          const afterUp = useSimStore.getState().color;
+          assert.ok(afterUp.baselineShiftMps < 0, `${mod} (invert=${invert}): Subir decrements baselineShiftMps`);
+          const yUp = computeColorBarGeometry(mod, afterUp, sector, 640, 480, 620, false).yZero;
+          assert.ok(yUp < y0, `${mod} (invert=${invert}): Subir decreases yZero (${yUp} < ${y0})`);
+        }
       }
 
-      // PW, CW and TDI: ↓ Bajar increases baselineShiftMps and spectral zeroY; ↑ Subir decreases them.
+      // PW, CW and TDI (normal and inverted): ↓ Bajar increases baselineShiftMps and spectral zeroY; ↑ Subir decreases them.
       for (const mod of ['pw', 'cw', 'tdi'] as SpectralModality[]) {
-        const def = { ...spectralDefaultsFor(mod), baselineShiftMps: 0 };
-        const patch = { modality: mod, frozen: false, spectral: def };
-        useSimStore.setState({ ...original, ...patch });
-        staged(useSimStore, patch, () => {
-          const html = renderToStaticMarkup(createElement(ImageQuickBar));
-          assert.match(html, /aria-label="Bajar línea base espectral[^"]*"[^>]*>.*↓/);
-          assert.match(html, /aria-label="Subir línea base espectral[^"]*"[^>]*>.*↑/);
-        });
+        for (const invert of [false, true] as const) {
+          const def = { ...spectralDefaultsFor(mod), baselineShiftMps: 0, invert };
+          const patch = { modality: mod, frozen: false, spectral: def };
+          useSimStore.setState({ ...original, ...patch });
+          if (!invert) {
+            staged(useSimStore, patch, () => {
+              const html = renderToStaticMarkup(createElement(ImageQuickBar));
+              assert.match(html, /aria-label="Bajar línea base espectral[^"]*"[^>]*>.*↓/);
+              assert.match(html, /aria-label="Subir línea base espectral[^"]*"[^>]*>.*↑/);
+            });
+          }
 
-        const z0 = spectralZeroY(def.scaleMps, 0);
-        const buttons = collectButtons(ImageQuickBarView({ s: useSimStore.getState() }));
-        const downBtn = buttons.find((b) => b.label.startsWith('Bajar línea base espectral'))!;
-        const upBtn = buttons.find((b) => b.label.startsWith('Subir línea base espectral'))!;
-        assert.equal(downBtn.text, '↓');
-        assert.equal(downBtn.tip, downBtn.label);
-        assert.equal(upBtn.text, '↑');
-        assert.equal(upBtn.tip, upBtn.label);
+          const z0 = spectralZeroY(def.scaleMps, 0);
+          const buttons = collectButtons(ImageQuickBarView({ s: useSimStore.getState() }));
+          const downBtn = buttons.find((b) => b.label.startsWith('Bajar línea base espectral'))!;
+          const upBtn = buttons.find((b) => b.label.startsWith('Subir línea base espectral'))!;
+          assert.equal(downBtn.text, '↓');
+          assert.equal(downBtn.tip, downBtn.label);
+          assert.equal(upBtn.text, '↑');
+          assert.equal(upBtn.tip, upBtn.label);
 
-        downBtn.onClick();
-        const afterDown = useSimStore.getState().spectral;
-        assert.ok(afterDown.baselineShiftMps > 0, `${mod}: Bajar increments spectral baselineShiftMps`);
-        const zDown = spectralZeroY(afterDown.scaleMps, afterDown.baselineShiftMps);
-        assert.ok(zDown > z0, `${mod}: Bajar increases spectral zeroY (${zDown} > ${z0})`);
+          downBtn.onClick();
+          const afterDown = useSimStore.getState().spectral;
+          assert.ok(afterDown.baselineShiftMps > 0, `${mod} (invert=${invert}): Bajar increments spectral baselineShiftMps`);
+          const zDown = spectralZeroY(afterDown.scaleMps, afterDown.baselineShiftMps);
+          assert.ok(zDown > z0, `${mod} (invert=${invert}): Bajar increases spectral zeroY (${zDown} > ${z0})`);
 
-        useSimStore.setState({ spectral: def });
-        collectButtons(ImageQuickBarView({ s: useSimStore.getState() }))
-          .find((b) => b.label.startsWith('Subir línea base espectral'))!
-          .onClick();
-        const afterUp = useSimStore.getState().spectral;
-        assert.ok(afterUp.baselineShiftMps < 0, `${mod}: Subir decrements spectral baselineShiftMps`);
-        const zUp = spectralZeroY(afterUp.scaleMps, afterUp.baselineShiftMps);
-        assert.ok(zUp < z0, `${mod}: Subir decreases spectral zeroY (${zUp} < ${z0})`);
+          useSimStore.setState({ spectral: def });
+          collectButtons(ImageQuickBarView({ s: useSimStore.getState() }))
+            .find((b) => b.label.startsWith('Subir línea base espectral'))!
+            .onClick();
+          const afterUp = useSimStore.getState().spectral;
+          assert.ok(afterUp.baselineShiftMps < 0, `${mod} (invert=${invert}): Subir decrements spectral baselineShiftMps`);
+          const zUp = spectralZeroY(afterUp.scaleMps, afterUp.baselineShiftMps);
+          assert.ok(zUp < z0, `${mod} (invert=${invert}): Subir decreases spectral zeroY (${zUp} < ${z0})`);
+        }
       }
     } finally {
       useSimStore.setState(original);

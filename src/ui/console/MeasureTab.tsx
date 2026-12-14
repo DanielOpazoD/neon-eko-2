@@ -443,7 +443,7 @@ function MeasureWorkspace() {
                 modality={s.modality}
                 closed={s.closed}
                 tip={tip}
-                onArmTool={(t) => s.setActiveTool(t)}
+                onArmTool={(t) => armFreeTool(t)}
               />
             </>
           )}

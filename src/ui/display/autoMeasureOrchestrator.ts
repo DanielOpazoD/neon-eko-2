@@ -396,7 +396,11 @@ export function measuresAcquiredImage(
   const isSecondary = viewId !== spec.targetViewId || modality !== spec.targetModality;
   if (!isSecondary && spec.id !== 'ar-pht') return true;
 
-  if ((spec.id === 'rv-2d' || spec.id === 'ra-area' || spec.id === 'tapse') && viewId === 'a4c') {
+  const needsWideA4c =
+    spec.id === 'rv-2d' ||
+    spec.id === 'ra-area' ||
+    (spec.id === 'tapse' && (modality === '2d' || modality === 'color'));
+  if (needsWideA4c && viewId === 'a4c') {
     if (hud.acquisition.settings?.sectorDeg === undefined || hud.acquisition.settings.sectorDeg < 100) {
       return false;
     }
@@ -1105,7 +1109,7 @@ async function ensureViewReady(
 export function isDesiredPhase(
   desiredPhase: 'ed' | 'mid-systole' | 'early-diastole' | 'any' | undefined,
   ph: number,
-  pm?: Pick<PhaseMarks, 'mitralOpen' | 'eEnd'> & Partial<Pick<PhaseMarks, 'aStart'>> | null,
+  pm?: Pick<PhaseMarks, 'mitralOpen' | 'eEnd'> & Partial<Pick<PhaseMarks, 'aStart' | 'hasAWave'>> | null,
 ): boolean {
   switch (desiredPhase) {
     case 'ed':
@@ -1114,10 +1118,15 @@ export function isDesiredPhase(
       return ph >= 0.1 && ph <= 0.34;
     case 'early-diastole':
       if (pm && Number.isFinite(pm.mitralOpen) && Number.isFinite(pm.eEnd)) {
-        const aStart = Number.isFinite(pm.aStart) ? pm.aStart! : 1;
+        const aStart =
+          pm.hasAWave !== false && Number.isFinite(pm.aStart) && pm.aStart! > pm.mitralOpen
+            ? pm.aStart!
+            : 1;
         const lo = pm.mitralOpen + 0.03;
-        const hi = Math.min(pm.eEnd, aStart, 0.85);
-        return hi >= lo ? ph >= lo && ph <= hi : ph >= pm.mitralOpen && ph <= Math.max(pm.mitralOpen, hi);
+        const hi = Math.min(pm.eEnd, aStart, 0.96);
+        return hi >= lo
+          ? ph >= lo && ph <= hi
+          : ph >= pm.mitralOpen && ph <= Math.min(1, Math.max(hi, pm.mitralOpen + 0.08));
       }
       return ph >= 0.44 && ph <= 0.72;
     default:

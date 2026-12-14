@@ -743,21 +743,21 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.MitralAnnulus) }), true), false, 'mitral annulus blocked');
     assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c'), true), false, 'missing gate blocked');
 
-    // 4. TAPSE on secondary A4C requires wide sector (>=100°) AND tricuspid structures (blocks narrow A4C, MAPSE, and cmm-vp)
+    // 4. TAPSE on secondary A4C: 2D/Color re-acquires (80° cuts lateral annulus); frozen M-mode/CMM trusts tricuspid gateOnTarget even at 80° (while blocking MAPSE and cmm-vp)
     const tricuspidLine = lineGate([Structure.RvWall, Structure.TricuspidAnnulus, Structure.RaWall]);
     const mapseLine = lineGate([Structure.LvCavity, Structure.LvWallLateral, Structure.MitralAnnulus, Structure.LaCavity]);
     const vpLine = lineGate([Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior, Structure.LaCavity]);
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('2d', 'a4c', { sectorDeg: 80 }), true), false, 'A4C 2D 80° re-acquires');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('2d', 'a4c', { sectorDeg: 100 }), true), false, 'A4C 2D 100° re-acquires (not a strip)');
     assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'rv-focused', { sectorDeg: 80 }), true), true, 'primary rv-focused M-mode at 80°');
     assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused', { sectorDeg: 80, gate: tricuspidLine }), true), true, 'primary rv-focused CMM at 80°');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 80, gate: tricuspidLine }), true), false, 'A4C 80° rejected for TAPSE');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 95, gate: tricuspidLine }), true), false, 'A4C 95° rejected for TAPSE');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { gate: tricuspidLine }), true), false, 'A4C unknown sector rejected for TAPSE');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { sectorDeg: 80, gate: tricuspidLine }), true), false, 'A4C CMM 80° rejected for TAPSE');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 100, gate: tricuspidLine }), true), true, 'A4C 100° with tricuspid line accepted');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { sectorDeg: 100, gate: tricuspidLine }), true), true, 'A4C CMM 100° with tricuspid line accepted');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 100, gate: mapseLine }), true), false, 'MAPSE blocked even at 100°');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { sectorDeg: 100, gate: vpLine }), true), false, 'cmm-vp blocked even at 100°');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 100 }), true), false, 'A4C 100° without gate blocked');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 80, gate: tricuspidLine }), true), true, 'A4C M-mode 80° with valid tricuspid gate reuses strip');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { sectorDeg: 80, gate: tricuspidLine }), true), true, 'A4C CMM 80° with valid tricuspid gate reuses strip');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 100, gate: tricuspidLine }), true), true, 'A4C M-mode 100° with tricuspid gate accepted');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 80, gate: mapseLine }), true), false, 'MAPSE blocked at 80°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 100, gate: mapseLine }), true), false, 'MAPSE blocked at 100°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { sectorDeg: 80, gate: vpLine }), true), false, 'cmm-vp blocked at 80°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 80 }), true), false, 'A4C M-mode without gate blocked');
     assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused'), true), false, 'CMM without gate blocked');
 
     // 5. Secondary A3C PW for lvot-vti requires LVOT gate (honoring pwEjection.structure like evaluateCapture)
@@ -1668,14 +1668,33 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(isDesiredPhase('early-diastole', 0.78, prolongedIvrt), true, 'eEnd inclusive');
     assert.equal(isDesiredPhase('early-diastole', 0.82, prolongedIvrt), false, 'after eEnd');
 
-    // Atrial fibrillation / no A wave: aStart = 1, upper bound capped at 0.85
-    const afMarks = { mitralOpen: 0.48, eEnd: 0.92, aStart: 1 };
-    assert.equal(isDesiredPhase('early-diastole', 0.51, afMarks), true);
-    assert.equal(isDesiredPhase('early-diastole', 0.85, afMarks), true);
-    assert.equal(isDesiredPhase('early-diastole', 0.88, afMarks), false, 'capped at 0.85');
+    // Atrial fibrillation / no A wave: aStart = 0 or hasAWave = false still yields a wide early-diastole window capped at 0.96
+    const afZeroAStart = { mitralOpen: 0.48, eEnd: 0.92, aStart: 0, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.47, afZeroAStart), false, 'AF before mitralOpen');
+    assert.equal(isDesiredPhase('early-diastole', 0.51, afZeroAStart), true, 'AF early diastole accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.88, afZeroAStart), true, 'AF late E wave accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.92, afZeroAStart), true, 'AF eEnd inclusive');
+    assert.equal(isDesiredPhase('early-diastole', 0.95, afZeroAStart), false, 'AF past eEnd');
 
-    // Early A-wave fusion: capped by aStart
-    const fusedMarks = { mitralOpen: 0.52, eEnd: 0.82, aStart: 0.72 };
+    const afLongE = { mitralOpen: 0.48, eEnd: 0.99, aStart: 1, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.96, afLongE), true, 'AF capped at 0.96');
+    assert.equal(isDesiredPhase('early-diastole', 0.98, afLongE), false, 'AF past 0.96 cap');
+
+    // Tachycardia / short AF beat where mitralOpen >= 0.85 keeps a positive-width window (never collapses to a point)
+    const tachyMarks = { mitralOpen: 0.88, eEnd: 0.98, aStart: 0, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.86, tachyMarks), false, 'tachycardia IVRT rejected');
+    assert.equal(isDesiredPhase('early-diastole', 0.91, tachyMarks), true, 'tachycardia E start accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.95, tachyMarks), true, 'tachycardia E mid accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.97, tachyMarks), false, 'tachycardia past 0.96 cap');
+
+    // Extreme tachycardia fallback (hi < lo) still retains positive width [mitralOpen, min(1, max(hi, mitralOpen + 0.08))]
+    const extremeTachy = { mitralOpen: 0.94, eEnd: 0.98, aStart: 0, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.93, extremeTachy), false);
+    assert.equal(isDesiredPhase('early-diastole', 0.94, extremeTachy), true);
+    assert.equal(isDesiredPhase('early-diastole', 0.98, extremeTachy), true);
+
+    // Early A-wave fusion: capped by aStart when hasAWave is true
+    const fusedMarks = { mitralOpen: 0.52, eEnd: 0.82, aStart: 0.72, hasAWave: true };
     assert.equal(isDesiredPhase('early-diastole', 0.70, fusedMarks), true);
     assert.equal(isDesiredPhase('early-diastole', 0.75, fusedMarks), false, 'capped by aStart');
 
