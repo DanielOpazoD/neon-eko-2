@@ -140,4 +140,131 @@ describe('3D navigator plane view', () => {
       useHudStore.setState({ hud: beforeHud });
     }
   });
+
+  it('orbitBy after plane() moves smoothly (< 1° per px) with no elevation snap, no inversion, and |ray · up| < 1e-5', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById(CASE_INPUTS[0]!.id), REST_PATIENT);
+    const before = useSimStore.getState();
+    const pxRad = 0.006; // 1 px drag in navigatorInput
+    const rayOf = (cam: THREE.PerspectiveCamera, o: { tx: number; ty: number; tz: number }) =>
+      new THREE.Vector3(cam.position.x - o.tx, cam.position.y - o.ty, cam.position.z - o.tz).normalize();
+    try {
+      for (const id of ['a4c', 'rv-focused', 'subcostal-4c'] as const) {
+        const control = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        for (const invertLR of [false, true]) {
+          useSimStore.setState({ probe: control, settings: { ...before.settings, invertLR } });
+          const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+          const rig = createCameraRig(camera, () => thorax, () => {});
+          rig.zoom.plane();
+          camera.updateMatrixWorld();
+
+          const r0 = rayOf(camera, rig.orbit);
+          const screenRight0 = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+          const screenUp0 = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+
+          // 1-px horizontal orbit: moves < 1° along camera screen-right and stays orthogonal to up
+          rig.orbitBy(pxRad, 0);
+          const r1 = rayOf(camera, rig.orbit);
+          const azStepDeg = (r0.angleTo(r1) * 180) / Math.PI;
+          assert.ok(azStepDeg > 0.1 && azStepDeg < 1, `${id} inv=${invertLR} azStep=${azStepDeg.toFixed(3)}°`);
+          assert.ok(
+            r1.clone().sub(r0).dot(screenRight0) > 0,
+            `${id} inv=${invertLR}: +dAz must move camera toward screen-right`,
+          );
+          assert.ok(
+            Math.abs(r1.dot(camera.up.clone().normalize())) < 1e-5,
+            `${id} inv=${invertLR}: |ray·up| after az=${Math.abs(r1.dot(camera.up.clone().normalize()))}`,
+          );
+
+          // 1-px vertical orbit (+dEl = drag up): moves < 1° along camera screen-up (no 31° snap or inversion)
+          rig.orbitBy(0, pxRad);
+          const r2 = rayOf(camera, rig.orbit);
+          const elStepDeg = (r1.angleTo(r2) * 180) / Math.PI;
+          assert.ok(elStepDeg > 0.1 && elStepDeg < 1, `${id} inv=${invertLR} elStep=${elStepDeg.toFixed(3)}°`);
+          assert.ok(
+            r2.clone().sub(r1).dot(screenUp0) > 0,
+            `${id} inv=${invertLR}: +dEl must move camera toward screen-up`,
+          );
+          assert.ok(
+            Math.abs(r2.dot(camera.up.clone().normalize())) < 1e-5,
+            `${id} inv=${invertLR}: |ray·up| after el=${Math.abs(r2.dot(camera.up.clone().normalize()))}`,
+          );
+
+          // Scene rebuild carries over non-default up -> freeUp remains true (no snap on rebuild)
+          const saved = rig.state();
+          const camRebuilt = new THREE.PerspectiveCamera(35, 1, 1, 300);
+          const rebuilt = createCameraRig(camRebuilt, () => thorax, () => {}, saved);
+          const rBeforeRebuild = rayOf(camRebuilt, rebuilt.orbit);
+          rebuilt.orbitBy(pxRad, -pxRad);
+          const rAfterRebuild = rayOf(camRebuilt, rebuilt.orbit);
+          const rebuiltStepDeg = (rBeforeRebuild.angleTo(rAfterRebuild) * 180) / Math.PI;
+          assert.ok(rebuiltStepDeg > 0.1 && rebuiltStepDeg < 1, `${id} rebuilt step=${rebuiltStepDeg.toFixed(3)}°`);
+          assert.ok(Math.abs(rAfterRebuild.dot(camRebuilt.up.clone().normalize())) < 1e-5);
+
+          // overview() and center() reset freeUp to false (clamped world-Y orbit)
+          rebuilt.zoom.overview();
+          rebuilt.orbitBy(0, -5);
+          assert.equal(rebuilt.orbit.el, -0.7);
+          assert.deepEqual([camRebuilt.up.x, camRebuilt.up.y, camRebuilt.up.z], [0, 1, 0]);
+
+          rebuilt.zoom.plane();
+          rebuilt.zoom.center();
+          rebuilt.orbitBy(0, 5);
+          assert.equal(rebuilt.orbit.el, 0.9);
+          assert.deepEqual([camRebuilt.up.x, camRebuilt.up.y, camRebuilt.up.z], [0, 1, 0]);
+        }
+      }
+    } finally {
+      useSimStore.setState({ probe: before.probe, settings: before.settings });
+    }
+  });
+
+  it('center() clamps elevation after plane() so subsequent orbitBy never snaps, and is a no-op when thorax is null', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById(CASE_INPUTS[0]!.id), REST_PATIENT);
+    const before = useSimStore.getState();
+    const pxRad = 0.006;
+    const rayOf = (cam: THREE.PerspectiveCamera, o: { tx: number; ty: number; tz: number }) =>
+      new THREE.Vector3(cam.position.x - o.tx, cam.position.y - o.ty, cam.position.z - o.tz).normalize();
+    try {
+      for (const id of ['rv-focused', 'a4c', 'a5c', 'psax-av', 'subcostal-4c'] as const) {
+        const control = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        for (const invertLR of [false, true]) {
+          useSimStore.setState({ probe: control, settings: { ...before.settings, invertLR } });
+          const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+          const rig = createCameraRig(camera, () => thorax, () => {});
+          rig.zoom.plane();
+          rig.zoom.center();
+          assert.ok(rig.orbit.el >= -0.7 && rig.orbit.el <= 0.9, `${id} inv=${invertLR}: el=${rig.orbit.el}`);
+          assert.deepEqual([camera.up.x, camera.up.y, camera.up.z], [0, 1, 0]);
+          const r0 = rayOf(camera, rig.orbit);
+          rig.orbitBy(pxRad, 0);
+          const r1 = rayOf(camera, rig.orbit);
+          const stepDeg = (r0.angleTo(r1) * 180) / Math.PI;
+          assert.ok(stepDeg > 0.05 && stepDeg < 1, `${id} inv=${invertLR}: plane->center->orbitBy moved ${stepDeg.toFixed(3)}°`);
+        }
+      }
+
+      // When thorax() is null, center() leaves orbit, camera.up, and freeUp completely untouched
+      const rv = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'rv-focused')!, heart, thorax);
+      useSimStore.setState({ probe: rv, settings: { ...before.settings, invertLR: false } });
+      let currentThorax: typeof thorax | null = thorax;
+      const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+      const rig = createCameraRig(camera, () => currentThorax, () => {});
+      rig.zoom.plane();
+      const stateBefore = rig.state();
+      const rayBefore = rayOf(camera, rig.orbit);
+
+      currentThorax = null;
+      rig.zoom.center();
+      assert.deepEqual(rig.state(), stateBefore, 'center() with null thorax must not mutate orbit or up');
+
+      // freeUp must still be true, so a 1-px orbitBy still moves < 1° with no snap
+      rig.orbitBy(pxRad, 0);
+      const rayAfter = rayOf(camera, rig.orbit);
+      const stepDeg = (rayBefore.angleTo(rayAfter) * 180) / Math.PI;
+      assert.ok(stepDeg > 0.1 && stepDeg < 1, `null-thorax center() broke freeUp: moved ${stepDeg.toFixed(3)}°`);
+      assert.ok(Math.abs(rayAfter.dot(camera.up.clone().normalize())) < 1e-5);
+    } finally {
+      useSimStore.setState({ probe: before.probe, settings: before.settings });
+    }
+  });
 });

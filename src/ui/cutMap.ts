@@ -678,8 +678,8 @@ export function withoutOverlaps<T extends { text: string; x: number; y: number }
 
 /**
  * Stabilization is a preference for a location, not an anatomical assignment.
- * Keep its centre on the observed structure and clear of `obstacles`, or hide the label if that structure
- * moved farther than a short local correction could explain.
+ * Keep its centre on the observed structure and clear of `obstacles` and already-placed labels, or hide the label if
+ * that structure moved farther than a short local correction could explain.
  */
 export function labelsOnCurrentSection(
   labels: readonly CutMapLabel[],
@@ -692,12 +692,15 @@ export function labelsOnCurrentSection(
 ): CutMapLabel[] {
   const height = lut.length / width;
   const radius = Math.min(14, Math.max(2, Math.ceil(0.7 * pixelsPerCm)));
+  const blockers: MapBox[] = [...obstacles];
   const placed: CutMapLabel[] = [];
   for (const label of labels) {
     const box = measure(label.text);
-    const left = Math.ceil(box.w / 2 + 2);
+    const halfW = box.w / 2 + 2;
+    const halfH = box.h / 2 + 1;
+    const left = Math.ceil(halfW);
     const right = width - 1 - left;
-    const top = Math.ceil(box.h / 2 + 1);
+    const top = Math.ceil(halfH);
     const bottom = height - 1 - top;
     const x = Math.round(label.x);
     const y = Math.round(label.y);
@@ -705,20 +708,29 @@ export function labelsOnCurrentSection(
       const sample = lut[py * width + px]!;
       return sample >= 0 && ids[sample] === label.id;
     };
-    const clearOfObstacles = (cx: number, cy: number) => {
-      if (!obstacles.length) return true;
-      const x0 = cx - box.w / 2 - 2;
-      const y0 = cy - box.h / 2 - 1;
-      const x1 = cx + box.w / 2 + 2;
-      const y1 = cy + box.h / 2 + 1;
-      for (let i = 0; i < obstacles.length; i++) {
-        const o = obstacles[i]!;
+    const clearOfBlockers = (cx: number, cy: number) => {
+      if (!blockers.length) return true;
+      const x0 = cx - halfW;
+      const y0 = cy - halfH;
+      const x1 = cx + halfW;
+      const y1 = cy + halfH;
+      for (let i = 0; i < blockers.length; i++) {
+        const o = blockers[i]!;
         if (x0 < o.x1 && x1 > o.x0 && y0 < o.y1 && y1 > o.y0) return false;
       }
       return true;
     };
-    if (x >= left && x <= right && y >= top && y <= bottom && contains(x, y) && clearOfObstacles(label.x, label.y)) {
-      placed.push(label);
+    const accept = (chosen: CutMapLabel) => {
+      placed.push(chosen);
+      blockers.push({
+        x0: chosen.x - halfW,
+        y0: chosen.y - halfH,
+        x1: chosen.x + halfW,
+        y1: chosen.y + halfH,
+      });
+    };
+    if (x >= left && x <= right && y >= top && y <= bottom && contains(x, y) && clearOfBlockers(label.x, label.y)) {
+      accept(label);
       continue;
     }
     let closest = radius * radius + 1;
@@ -726,14 +738,14 @@ export function labelsOnCurrentSection(
     for (let py = Math.max(top, y - radius); py <= Math.min(bottom, y + radius); py++) {
       for (let px = Math.max(left, x - radius); px <= Math.min(right, x + radius); px++) {
         const d = (px - x) ** 2 + (py - y) ** 2;
-        if (d >= closest || !contains(px, py) || !clearOfObstacles(px, py)) continue;
+        if (d >= closest || !contains(px, py) || !clearOfBlockers(px, py)) continue;
         closest = d;
         anchor = { ...label, x: px, y: py };
       }
     }
-    if (anchor) placed.push(anchor);
+    if (anchor) accept(anchor);
   }
-  return withoutOverlaps(placed, measure);
+  return placed;
 }
 
 export interface MapPoint {

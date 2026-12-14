@@ -328,6 +328,38 @@ describe('The tilt and rock limits hold the probe as held, not a drifted dial su
     assert.ok(m.plane < 5 && m.inPlane < 10, `plax->sc4c ended at plane=${m.plane.toFixed(1)}° inPlane=${m.inPlane.toFixed(1)}°`);
   });
 
+  test('reheldDials stays on the principal branch when dials drifted inside ±90° so stepProbe never freezes an in-limit shaft', () => {
+    // Shaft physically at (tilt=-4.5, rock=-56.8) with drifted dials (66.2, 60.0):
+    // over-the-pole (184.5, 123.2) had smaller L1 distance (181.5 vs 187.5) and falsely froze stepProbe
+    const drifted: ProbeControl = {
+      ...plainAt(66.2, 60.0),
+      grip: {
+        rotationDeg: 0,
+        tiltDeg: 66.2,
+        rockDeg: 60.0,
+        orientation: orientationAtSkin(plainAt(-4.5, -56.8)),
+      },
+    };
+    const re = reheldDials(drifted);
+    assert.ok(Math.abs(re.tiltDeg - -4.5) < 1e-6, `tilt ${re.tiltDeg}`);
+    assert.ok(Math.abs(re.rockDeg - -56.8) < 1e-6, `rock ${re.rockDeg}`);
+    assert.ok(turn(drifted, re) < 1e-4, `orientation drift ${turn(drifted, re)}°`);
+
+    // Pressing +rock past the 60° dial limit re-reads rock on the principal branch and turns smoothly by +3°
+    const rocked = stepProbe(drifted, { rockDeg: 3 });
+    assert.notEqual(rocked, drifted);
+    assert.ok(Math.abs(rocked.rockDeg - -53.8) < 1e-6, `rocked ${rocked.rockDeg}`);
+    assert.equal(rocked.tiltDeg, drifted.tiltDeg);
+    assert.ok(Math.abs(turn(drifted, rocked) - 3) < 1e-6, `rock turn ${turn(drifted, rocked)}°`);
+
+    // Pressing +tilt past the 70° dial limit re-reads tilt on the principal branch and turns smoothly by +5°
+    const tilted = stepProbe(drifted, { tiltDeg: 5 });
+    assert.notEqual(tilted, drifted);
+    assert.ok(Math.abs(tilted.tiltDeg - 0.5) < 1e-6, `tilted ${tilted.tiltDeg}`);
+    assert.equal(tilted.rockDeg, drifted.rockDeg);
+    assert.ok(Math.abs(turn(drifted, tilted) - 5) < 1e-6, `tilt turn ${turn(drifted, tilted)}°`);
+  });
+
   test('Slider clamps --fill percentage to [0, 100]% when a re-read dial stands past its range', () => {
     const fillOf = (value: number, min: number, max: number) => {
       const html = renderToStaticMarkup(createElement(Slider, { label: 'Dial', value, min, max, onChange: () => {} }));

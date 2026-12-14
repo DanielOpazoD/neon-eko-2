@@ -109,7 +109,9 @@ export function shaftAtSkin(c: ProbeControl): Quat {
  * gestures, and 3D turns do not commute: after a change of window they can read 70° on a shaft 13-26° off the skin
  * normal. Tilt and rock come from the skin-normal row of R = Rz(rotation)·Rx(tilt)·Ry(rock), which does not depend on
  * the rotation, so the rotation dial and the steering stay and the orientation is exactly the same. Of the readings of
- * that row (tilt or 180° − tilt, rock + 180°, rock ± 360°) the one nearest the dials is kept, so a dial does not wrap.
+ * that row (tilt or 180° − tilt, rock + 180°, rock ± 360°) the one nearest the dials is kept only when that dial
+ * itself lies past 90°, so an over-the-pole dial does not wrap while an in-limit shaft with drifted dials stays on the
+ * principal branch.
  */
 export function reheldDials(c: ProbeControl): ProbeControl {
   const shaft = shaftAtSkin(c);
@@ -117,11 +119,14 @@ export function reheldDials(c: ProbeControl): ProbeControl {
   const tilt = (Math.asin(Math.max(-1, Math.min(1, e1))) * 180) / Math.PI;
   const rock = (Math.atan2(-e0, e2) * 180) / Math.PI;
   const near = (k: number) => k - 360 * Math.round((k - c.rockDeg) / 360);
-  let tiltDeg = tilt, rockDeg = near(rock);
-  for (const t of [180 - tilt, -180 - tilt]) {
-    const k = near(rock + 180);
-    if (Math.abs(t - c.tiltDeg) + Math.abs(k - c.rockDeg) < Math.abs(tiltDeg - c.tiltDeg) + Math.abs(rockDeg - c.rockDeg))
-      [tiltDeg, rockDeg] = [t, k];
+  let tiltDeg = tilt;
+  let rockDeg = Math.abs(c.rockDeg) > 90 ? near(rock) : rock;
+  if (Math.abs(c.tiltDeg) > 90) {
+    for (const t of [180 - tilt, -180 - tilt]) {
+      const k = near(rock + 180);
+      if (Math.abs(t - c.tiltDeg) + Math.abs(k - c.rockDeg) < Math.abs(tiltDeg - c.tiltDeg) + Math.abs(rockDeg - c.rockDeg))
+        [tiltDeg, rockDeg] = [t, k];
+    }
   }
   const grip = gripAt(c);
   return { ...c, tiltDeg, rockDeg, grip: { ...grip, tiltDeg, rockDeg } };

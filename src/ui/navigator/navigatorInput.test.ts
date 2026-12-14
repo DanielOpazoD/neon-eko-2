@@ -728,3 +728,72 @@ describe('the wheel on the 3D navigator', () => {
     }
   });
 });
+
+describe('orbit drag after «Mirar plano de frente» on the 3D navigator', () => {
+  it('a 1-px orbit drag after plane() on A4C, RV-focused and Subcostal-4C moves < 1° with |ray · up| < 1e-5', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), baseInput().patient);
+    const before = useSimStore.getState();
+    const fakeEl = () => {
+      const children: unknown[] = [];
+      return { children, style: {}, setAttribute: () => {}, append: (...c: unknown[]) => children.push(...c) };
+    };
+    const dom = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      setPointerCapture: () => {},
+    });
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    const rig = createCameraRig(camera, () => thorax, () => {}, null);
+    Object.assign(globalThis, { window: new EventTarget(), document: { createElement: fakeEl } });
+    const detach = attachNavigatorInput({
+      el: { appendChild: () => {}, removeChild: () => {} } as unknown as HTMLDivElement,
+      dom: dom as unknown as HTMLCanvasElement,
+      camera,
+      rig,
+      dragAction: { current: 'camera' },
+      marker: new THREE.Object3D(),
+      probe: new THREE.Object3D(),
+      heart: { meshByGroup: new Map(), lvSegmentsByGeom: new Map() } as unknown as HeartMeshes,
+      cutPlane: new THREE.Plane(),
+      body: () => ({ thorax, heartFrame: null, skin: null, skeleton: null, ghost: null }),
+    });
+    const at = (target: EventTarget, type: string, x: number, y: number) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type), {
+          clientX: x,
+          clientY: y,
+          isPrimary: true,
+          pointerId: 1,
+          button: 0,
+          shiftKey: false,
+          altKey: false,
+        }),
+      );
+    const rayOf = () =>
+      new THREE.Vector3(
+        camera.position.x - rig.orbit.tx,
+        camera.position.y - rig.orbit.ty,
+        camera.position.z - rig.orbit.tz,
+      ).normalize();
+    try {
+      for (const id of ['a4c', 'rv-focused', 'subcostal-4c'] as const) {
+        const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
+        useSimStore.setState({ probe: { ...c }, presetAnim: null, frozen: false });
+        rig.zoom.plane();
+        const r0 = rayOf();
+        at(dom, 'pointerdown', 200, 200);
+        at(window, 'pointermove', 201, 201);
+        at(window, 'pointerup', 201, 201);
+        const r1 = rayOf();
+        const deg = (r0.angleTo(r1) * 180) / Math.PI;
+        const rayDotUp = Math.abs(r1.dot(camera.up.clone().normalize()));
+        assert.ok(deg > 0.1 && deg < 1, `${id}: 1-px orbit moved ${deg.toFixed(3)}°`);
+        assert.ok(rayDotUp < 1e-5, `${id}: |ray · up| = ${rayDotUp}`);
+      }
+    } finally {
+      detach();
+      useSimStore.setState({ probe: before.probe, settings: before.settings, frozen: before.frozen });
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});

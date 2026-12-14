@@ -293,9 +293,12 @@ export function CutMapView() {
             null,
           );
         marks = beamMarks(mapping, out.acquisition, out.gate, box, out);
-        // the gate's name goes first: a structure name it would cover is dropped
+        // the gate's name goes first: a structure name it would cover is dropped; rank-0 chambers place ahead of lower-rank labels
+        const orderedLabels = [...structAnchors.view().labels].sort(
+          (a, b) => cutMapLabelRank(a.id) - cutMapLabelRank(b.id),
+        );
         const labelsShown = labelsClearOf(
-          labelsOnCurrentSection(structAnchors.view().labels, lut, labelIds, cssW, mapping.pxPerCm, box, obstacles),
+          labelsOnCurrentSection(orderedLabels, lut, labelIds, cssW, mapping.pxPerCm, box, obstacles),
           marks.tag,
           box,
         );

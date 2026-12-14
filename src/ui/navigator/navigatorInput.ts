@@ -445,9 +445,7 @@ export function attachNavigatorInput({
       useSimStore.getState().nudgeProbe('tiltDeg' in d ? { tiltDeg: sign * d.tiltDeg } : { rockDeg: sign * d.rockDeg });
       drag = { ...drag, x: e.clientX, y: e.clientY };
     } else if (drag.mode === 'orbit') {
-      rig.orbit.az += dx * 0.006;
-      rig.orbit.el = Math.max(-0.7, Math.min(0.9, rig.orbit.el - dy * 0.006));
-      rig.update();
+      rig.orbitBy(dx * 0.006, -dy * 0.006);
       drag = { ...drag, x: e.clientX, y: e.clientY };
     }
   };
