@@ -366,6 +366,11 @@ describe('M-mode vs 2D HIGH acoustic calibration', () => {
         tier: 'high' as const,
         acq: { ...DEFAULT_ACQUISITION, depthCm: 8, zoom: 2, lineDensity: 'high' as const, persistence: 0 },
       },
+      {
+        label: 'HIGH d=16 z=1 low',
+        tier: 'high' as const,
+        acq: { ...DEFAULT_ACQUISITION, lineDensity: 'low' as const, persistence: 0 },
+      },
       { label: 'LOW d=16 z=1 med', tier: 'low' as const, acq: { ...DEFAULT_ACQUISITION, persistence: 0 } },
     ];
 
@@ -379,8 +384,10 @@ describe('M-mode vs 2D HIGH acoustic calibration', () => {
         assert.equal(lk.speckleScaleAt[midSi], 1, 'calibrated HIGH speckleScaleAt must be 1');
       } else if (cfg.label === 'HIGH d=8 z=2 hi') {
         assert.ok(lk.speckleScaleAt[midSi]! < 0.65, `expected HD Zoom speckleScaleAt < 0.65, got ${lk.speckleScaleAt[midSi]}`);
+      } else if (cfg.label === 'HIGH d=16 z=1 low') {
+        assert.ok(lk.speckleScaleAt[midSi]! > 1.0, `expected HIGH lowDens speckleScaleAt > 1.0, got ${lk.speckleScaleAt[midSi]}`);
       } else {
-        assert.ok(lk.speckleScaleAt[midSi]! > 1.0, `expected LOW tier speckleScaleAt > 1.0, got ${lk.speckleScaleAt[midSi]}`);
+        assert.equal(lk.speckleScaleAt[midSi], 1, `expected LOW baseline speckleScaleAt === 1.0, got ${lk.speckleScaleAt[midSi]}`);
       }
 
       const rays = [

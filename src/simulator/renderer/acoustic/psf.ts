@@ -192,7 +192,7 @@ export function psfKey(
   beamWidthBoost: number,
   sideLobeDb: number | null = SIDE_LOBE_DB,
 ): string {
-  return `${spec.lines}x${spec.samples}|${spec.depthCm}|${spec.sectorRad.toFixed(5)}|${spec.focusCm}|${frequencyMHz}|${harmonics ? 1 : 0}|${beamWidthBoost.toFixed(3)}|${sideLobeDb === null ? 'none' : sideLobeDb.toFixed(2)}`;
+  return `${spec.lines}x${spec.samples}|e${spec.elevationSamples}|${spec.depthCm}|${spec.sectorRad.toFixed(5)}|${spec.focusCm}|${frequencyMHz}|${harmonics ? 1 : 0}|${beamWidthBoost.toFixed(3)}|${sideLobeDb === null ? 'none' : sideLobeDb.toFixed(2)}`;
 }
 
 /**
@@ -314,7 +314,10 @@ export function buildPsfKernels(
         refLatBuf.subarray(MAX_LATERAL_RADIUS - refR, MAX_LATERAL_RADIUS + refR + 1),
         r * refDTheta,
       );
-      speckleScale[si] = Math.sqrt((pAxRef * pLatRef) / (pAx * pLat));
+      const rawScale = Math.sqrt((pAxRef * pLatRef) / (pAx * pLat));
+      // Keep LOW/MEDIUM default grids (elevationSamples < 3) at their calibrated baseline (<= 1.0)
+      // while attenuating oversampling drift across all tiers and normalizing HIGH bidirectionally.
+      speckleScale[si] = spec.elevationSamples >= 3 ? rawScale : Math.min(1, rawScale);
     }
   }
   return {

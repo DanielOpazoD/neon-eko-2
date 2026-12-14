@@ -1117,7 +1117,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
           tailCoh = 0.35 * tScaled;
         }
         const extraQ = Math.round(Math.max(0, Math.min(1, s.extraReflect)) * 255) / 255;
-        const spTail = Math.max(0, specCentral - SPEC_TAIL_THRESHOLD) * SPEC_TAIL_GAIN;
+        const spTail =
+          Math.max(0, specCentral - SPEC_TAIL_THRESHOLD) *
+          SPEC_TAIL_GAIN *
+          (lk ? Math.min(1, dr / lk.frameDr) : 1);
         const caTail = Math.min(
           CALC_TAIL_GAIN,
           Math.max(0, (extraQ - CALCIUM_ATTEN_THRESHOLD) / (1 - CALCIUM_ATTEN_THRESHOLD)) *

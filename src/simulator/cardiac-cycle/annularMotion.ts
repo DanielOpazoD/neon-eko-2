@@ -109,7 +109,7 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     }
     const rvRefStroke = Math.max(rvNominalStrokeVolumeMl ?? rvBeatOutflow, 1e-6);
     const rvSysScale = Math.max(rvRefStroke, rvBeatOutflow);
-    const rvDiaScale = Math.max(rvRefStroke, rvPeakAboveEsv);
+    const rvDiaScale = Math.max(rvPeakAboveEsv, 1e-6);
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) * dt;
       const rvAboveEsv = Math.max(0, rvBeatOutflow + (rvVolumeChangeMl![i] ?? 0));

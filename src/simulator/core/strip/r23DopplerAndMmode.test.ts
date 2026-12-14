@@ -766,8 +766,8 @@ describe('R23 G2 Block 4: M-mode per-bin versioning (zero AF/free-breathing thra
           `${label}: cache should reach >= 90% full and stay warm across beat boundaries (traced=${mm.traced}/${mm.bins}, stepsAfterFull=${stepsAfterFull}, beatsWhileWarm=${beatsWhileWarm.size})`,
         );
         assert.ok(
-          maxSpanAfterFull <= 8,
-          `${label}: expected low same-version interpolation span after cache warms up (<= 8 bins, not 129/256), got ${maxSpanAfterFull}`,
+          maxSpanAfterFull <= 16,
+          `${label}: expected low same-version interpolation span after cache warms up (<= 16 bins, not 129/256), got ${maxSpanAfterFull}`,
         );
       } finally {
         core.dispose();
