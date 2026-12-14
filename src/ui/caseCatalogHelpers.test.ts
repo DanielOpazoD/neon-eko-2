@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  completedCaseScores,
   filterCaseList,
   modeSwitchPrompt,
   nextCatalogCase,
@@ -9,7 +8,6 @@ import {
   studyLossNotice,
   studyLossSummary,
 } from './caseCatalogHelpers';
-import { emptyProgress } from '@/education/progress';
 
 const SAMPLE_CASES = [
   { id: 'normal-excellent-window', title: 'Corazón normal · ventana óptima', difficulty: 1 },
@@ -43,30 +41,6 @@ test('filterCaseList matches accent-insensitively across titles and clinical key
     rightPeri.map((c) => c.id),
     ['pericardial-effusion-tamponade'],
   );
-});
-
-test('completedCaseScores picks best score from exam and impression events', () => {
-  const progress = {
-    ...emptyProgress(),
-    events: [
-      { t: 1, kind: 'case' as const, caseId: 'normal-excellent-window' },
-      { t: 2, kind: 'impression' as const, caseId: 'aortic-stenosis-severe', score: 75 },
-      {
-        t: 3,
-        kind: 'exam' as const,
-        caseId: 'aortic-stenosis-severe',
-        total: 92,
-        acquisition: 90,
-        measurements: 95,
-        impression: 90,
-      },
-      { t: 4, kind: 'impression' as const, caseId: 'inferior-rwma', score: 80 },
-    ],
-  };
-  const scores = completedCaseScores(progress);
-  assert.equal(scores['normal-excellent-window'], undefined);
-  assert.equal(scores['aortic-stenosis-severe'], 92);
-  assert.equal(scores['inferior-rwma'], 80);
 });
 
 test('studyLossSummary returns null when empty and Spanish summary when populated', () => {

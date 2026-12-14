@@ -155,7 +155,7 @@ describe('View recognition & canonical window classification', () => {
       hfCore.dispose();
     }
 
-    // 2. Difficult-window curriculum targets (PLAX & A4C >= 55) are achievable in expiration + left-lateral,
+    // 2. Difficult-window quality targets (PLAX & A4C >= 55) are achievable in expiration + left-lateral,
     //    while genuine focal lung/rib shadowing (PSAX-PM) is still flagged with high shadowFraction
     const diff = makeDifficultWindowTestCase();
     const diffCore = new SimulatorCore(diff, inp);
@@ -176,7 +176,7 @@ describe('View recognition & canonical window classification', () => {
         assert.equal(a.bestViewId, viewId);
         assert.ok(
           a.score >= 55,
-          `Difficult-window ${viewId} should reach curriculum target >= 55, got ${a.score}`,
+          `Difficult-window ${viewId} should reach quality target >= 55, got ${a.score}`,
         );
       }
       const pmVt = getViewTarget('psax-pm');

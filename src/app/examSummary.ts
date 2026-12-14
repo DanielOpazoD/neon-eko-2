@@ -6,7 +6,6 @@ import { buildExamSummary, type ExamSummary, type ViewProgress } from '@/educati
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { Measurement } from '@/simulator/measurements/types';
 import { modePolicy, type ProductMode } from './modePolicy';
-import { firstImpressionScore, type ProgressState } from '@/education/progress';
 import { modelDiastolicAssessment } from '@/education/modelInterpretation';
 
 export interface ExamInputs {
@@ -21,8 +20,9 @@ export interface ExamInputs {
 
 /**
  * Whether the impression has been corrected (decision 257): in practice when the learner pressed «Corregir», in the exam
- * when it was finished. Until then nothing says which findings are right — no colours, no score, no model impression —
- * and the sheet stays open; afterwards it is closed until «Rehacer».
+ * when it was finished. Until then nothing says which findings are right — no colours, no score, no model impression.
+ * In practice the sheet stays editable after «Corregir» (toggling a finding clears `impressionChecked` so the learner
+ * can re-check); only a finished exam locks the sheet definitively.
  */
 export function impressionCorrected(s: {
   mode: ProductMode;
@@ -41,23 +41,6 @@ export function impressionCorrected(s: {
  */
 export function showsScoredTruth(row: { measured: number | null }, corrected: boolean): boolean {
   return corrected || row.measured !== null;
-}
-
-/**
- * The impression score the curriculum sees: none until the impression is corrected, so that a task cannot complete
- * while the learner toggles findings until it does — that would tell which ones are right (decision 257). In practice it
- * is the first impression ever corrected on the case: «Corregir» reveals the key and «Rehacer» clears the sheet, so a
- * second attempt copied the key and completed the task.
- */
-export function correctedImpressionScore(
-  s: Pick<ExamInputs, 'caseId' | 'truth' | 'impressionSelection' | 'mode' | 'impressionChecked'> & {
-    examFinished: boolean;
-    progress: ProgressState;
-  },
-): number | null {
-  if (!s.truth || !s.impressionSelection.length || !impressionCorrected(s)) return null;
-  if (s.mode !== 'exam') return firstImpressionScore(s.progress, s.caseId);
-  return scoreImpression(s.impressionSelection, expectedFindings(s.truth)).score;
 }
 
 /**

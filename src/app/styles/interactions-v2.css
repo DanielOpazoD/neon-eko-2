@@ -1334,15 +1334,6 @@ canvas.overlay.pointer {
   border-color: #38bdf8;
   color: #ffffff;
 }
-.case-picker-done {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 5px;
-  color: var(--ok, #16a34a);
-  font-weight: 800;
-  font-size: 11px;
-}
 .case-picker-empty {
   margin: 8px 6px;
   font-size: 11.5px;

@@ -22,7 +22,6 @@ import { nudgedControl } from '@/simulator/probe/pose';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import { AUTO_PRESET_GLIDE_MAX_MS, presetDurationMs } from '@/simulator/probe/interpolate';
 import type { Measurement } from '@/simulator/measurements/types';
-import { allTasks, evaluateTasks, openedTaskLine } from '@/education/curriculum';
 
 describe('UI preferences schema (prefs.ts)', () => {
   it('accepts valid keys, strips unknown keys, and drops wrong-typed entries without throwing', () => {
@@ -545,10 +544,8 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
   });
 });
 
-describe('SimStore case identity and the views acquired by hand', () => {
+describe('SimStore case identity, view progress and impression editing', () => {
   const get = () => useSimStore.getState();
-  /** Stands for the canonical PLAX the opening jump puts the probe on. */
-  const OPENING_POSE = { u: 1.1, v: 2.3, rotationDeg: 118, tiltDeg: 4, rockDeg: 2, pressure: 0.6 };
   beforeEach(() => {
     get().setMode('sandbox');
     get().loadCase('normal-excellent-window');
@@ -592,11 +589,11 @@ describe('SimStore case identity and the views acquired by hand', () => {
 
   it('starts every session with its own number, and an exam started from a learning screen leaves it', () => {
     const practice = get().sessionEpoch;
-    get().setUi({ screen: 'progress' });
+    get().setUi({ screen: 'references' });
     get().setMode('exam', 'normal-excellent-window');
     const exam = get();
     assert.notEqual(exam.sessionEpoch, practice, 'an exam on the same case is a new session');
-    assert.equal(exam.ui.screen, 'simulator', 'the progress screen lists the event naming the case drawn');
+    assert.equal(exam.ui.screen, 'simulator', 'references screen is closed during the exam');
     get().loadCase('hocm-sam');
     assert.notEqual(get().sessionEpoch, exam.sessionEpoch);
     get().setMode('sandbox');
@@ -631,135 +628,62 @@ describe('SimStore case identity and the views acquired by hand', () => {
     get().setMode('sandbox');
   });
 
-  it('the opening jump is not a preset the learner used; a pressed preset is', () => {
-    get().startPresetView('plax', { instant: true });
-    assert.deepEqual(get().presetViews, []);
-    get().startPresetView('a4c');
-    assert.deepEqual(get().presetViews, ['a4c']);
-    get().resetProbe(); // the poses still on their way are cancelled
+  it('tracks the best view score per view in viewProgress without decreasing', () => {
+    get().recordViewScore('plax', 72);
+    assert.equal(get().viewProgress.plax, 72);
+    get().recordViewScore('plax', 55);
+    assert.equal(get().viewProgress.plax, 72);
+    get().recordViewScore('plax', 94);
+    assert.equal(get().viewProgress.plax, 94);
   });
 
-  /** The store right after the opening jump of free practice put the probe on PLAX. */
-  const afterOpeningJump = () =>
-    useSimStore.setState({
-      probe: { ...OPENING_POSE },
-      openingView: { viewId: 'plax', pose: { ...OPENING_POSE }, released: false },
-    });
+  it('keeps practice impression checkboxes editable after «Corregir» and clears impressionChecked on toggle, while locking finished exams', () => {
+    for (const mode of ['sandbox', 'guided'] as const) {
+      get().setMode(mode);
+      get().loadCase('hocm-sam');
+      get().toggleFinding('ef-normal');
+      get().toggleFinding('lvh');
+      assert.deepEqual(get().impressionSelection, ['ef-normal', 'lvh']);
+      assert.equal(get().impressionChecked, false);
 
-  it('the view free practice opens on counts by hand once the learner has lost it and found it again', () => {
-    afterOpeningJump();
-    // at the opening pose the score is the app's: overall progress, not the learner's
-    get().observeView('plax', 98, { ...OPENING_POSE });
-    get().recordViewScore('plax', 98, { ...OPENING_POSE });
-    assert.equal(get().viewProgress.plax, 98);
-    assert.equal(get().handViewProgress.plax, undefined);
-    // analyses made at the start pose before the jump arrived say nothing about the learner
-    get().observeView('psax-mv', 20, { ...START_PROBE });
-    assert.equal(get().openingView?.released, false);
-    // a nudge that keeps the view is still the opening pose's view
-    const near = { ...OPENING_POSE, u: 1.4 };
-    get().observeView('plax', 86, near);
-    get().recordViewScore('plax', 86, near);
-    assert.equal(get().openingView?.released, false);
-    assert.equal(get().handViewProgress.plax, undefined);
-    // lost by moving the probe away: from here PLAX is the learner's to find
-    get().observeView('plax', 41, { ...OPENING_POSE, rotationDeg: 160 });
-    assert.equal(get().openingView?.released, true);
-    get().observeView('plax', 90, near);
-    get().recordViewScore('plax', 90, near);
-    assert.equal(get().handViewProgress.plax, 90);
-  });
+      get().checkImpression();
+      assert.equal(get().impressionChecked, true, `${mode}: «Corregir» checks impression`);
 
-  it('never credits by hand an analysis made where the app put the probe, whatever frame carries it', () => {
-    afterOpeningJump();
-    // «Abrir tarea» on this case keeps the pose and the session: the opening view is still to be lost and found
-    get().openTask({ id: 'lv-edd-ok', caseId: 'normal-excellent-window', viewId: 'plax' });
-    assert.equal(get().mode, 'guided');
-    assert.deepEqual(get().probe, OPENING_POSE, 'a measurement task keeps the image the learner had');
-    assert.equal(get().openingView?.released, false);
-    // «Reiniciar sonda» releases it, but the frames still on their way carry the PLAX analysed at the opening pose, and
-    // the first frames at the start pose may carry it too (one frame in five is analysed): neither counts by hand
-    get().resetProbe();
-    assert.deepEqual(get().probe, START_PROBE);
-    assert.equal(get().openingView?.released, true);
-    get().observeView('plax', 100, { ...OPENING_POSE });
-    get().recordViewScore('plax', 100, { ...OPENING_POSE });
-    get().recordViewScore('plax', 38, { ...START_PROBE });
-    assert.equal(get().handViewProgress.plax, undefined);
-    assert.equal(get().viewProgress.plax, 100, 'overall progress counts every frame');
-    // found from the start pose by the learner: theirs
-    const found = { ...OPENING_POSE, tiltDeg: 6 };
-    get().recordViewScore('plax', 92, found);
-    assert.equal(get().handViewProgress.plax, 92);
-  });
+      // Toggling a finding after «Corregir» in practice keeps the rest of the selection and unlocks for a fresh check
+      get().toggleFinding('lvot-obstruction');
+      assert.deepEqual(get().impressionSelection, ['ef-normal', 'lvh', 'lvot-obstruction']);
+      assert.equal(get().impressionChecked, false, `${mode}: toggling after check clears impressionChecked`);
 
-  it('«Abrir tarea» frees a view whose preset was used for a task done by hand; a measurement task keeps the image', () => {
-    const task = (id: string) => allTasks().find((t) => t.id === id)!;
-    const handPose = { u: 1.0, v: 2.0, rotationDeg: 115, tiltDeg: 3, rockDeg: 1, pressure: 0.6 };
-    get().resetLearningProgress();
-    get().startPresetView('a4c', { byLearner: true });
-    get().setProbe({ u: 7.7 });
-    const image = get().probe;
-    // TAPSE is measured on the A4C the preset gave: the probe and the preset record stay
-    get().openTask(task('tapse-ok'));
-    assert.deepEqual(get().probe, image);
-    assert.deepEqual(get().presetViews, ['a4c']);
-    // A4C ≥ 70 can only be reached by hand: the view is freed and the probe starts over
-    get().openTask(task('a4c-70'));
-    assert.deepEqual(get().presetViews, []);
-    assert.deepEqual(get().probe, START_PROBE);
-    get().recordViewScore('a4c', 90, { ...START_PROBE });
-    assert.equal(get().handViewProgress.a4c, undefined, 'the start pose is the app’s');
-    // the analysis made at the preset before the task opened still rides on the next frames: it is not the learner's
-    get().recordViewScore('a4c', 91, image);
-    assert.equal(get().handViewProgress.a4c, undefined, 'the pose the freed preset left');
-    get().recordViewScore('a4c', 90, handPose);
-    assert.equal(get().handViewProgress.a4c, 90);
-    const st = get();
-    const done = evaluateTasks(
-      { caseId: st.caseId, mode: st.mode, viewProgress: st.viewProgress, handViewProgress: st.handViewProgress,
-        bestView: null, modality: st.modality, colorScaleMps: st.color.scaleMps, colorGainDb: st.color.gainDb,
-        gateStructure: null, gateFlowAngleDeg: null, measurements: st.measurements, impressionScore: null,
-        settings: { depthCm: st.settings.depthCm, gainDb: st.settings.gainDb, frequencyMHz: st.settings.frequencyMHz,
-          harmonics: st.settings.harmonics } },
-      st.progress.completedTasks,
-    );
-    assert.ok(done.includes('a4c-70'));
-    // a view not preset-used leaves the probe where it is, the view free practice opened on included
-    afterOpeningJump();
-    get().openTask(task('plax-70'));
-    assert.deepEqual(get().probe, OPENING_POSE);
-    assert.equal(get().openingView?.released, false);
-    get().resetLearningProgress();
-  });
+      // Re-checking and removing a finding also stays editable
+      get().checkImpression();
+      assert.equal(get().impressionChecked, true);
+      get().toggleFinding('lvh');
+      assert.deepEqual(get().impressionSelection, ['ef-normal', 'lvot-obstruction']);
+      assert.equal(get().impressionChecked, false);
 
-  it('«Abrir tarea» remembers the task for the guide until a new session', () => {
-    const task = (id: string) => allTasks().find((t) => t.id === id)!;
-    const line = () => openedTaskLine(get().openedTaskId, get().progress.completedTasks,
-      { openedAt: get().openedTaskAt, targetViewId: get().targetViewId });
-    get().resetLearningProgress();
-    get().loadCase('normal-excellent-window');
-    get().openTask(task('plax-70'));
-    assert.equal(get().openedTaskId, 'plax-70');
-    assert.equal(line(), null, 'pending: the guide shows the target line');
-    get().completeTasks(['plax-70']);
-    assert.equal(line()?.next?.id, 'psax-mv-60');
-    // another target (a preset, the E/e′ pill, «Vista objetivo»): its «Objetivo» line is back
-    get().setTargetView('a4c');
-    assert.equal(line(), null);
-    get().setTargetView('plax');
-    assert.equal(line()?.next?.id, 'psax-mv-60');
-    // a done task opened again to practise guides as a pending one until it is done again
-    useSimStore.setState((s) => ({ progress: { ...s.progress, completedTasks: { ...s.progress.completedTasks, 'plax-70': 1 } } }));
-    get().openTask(task('plax-70'));
-    assert.equal(line(), null);
-    // a task on another case: set after the case load, whose fresh session forgets the one opened before
-    get().openTask(task('opt-a4c-penetration'));
-    assert.equal(get().caseId, 'hfref-severe-mr');
-    assert.equal(get().openedTaskId, 'opt-a4c-penetration');
-    get().loadCase('normal-excellent-window');
-    assert.equal(get().openedTaskId, null);
-    get().resetLearningProgress();
+      // Exclusive groups still replace cleanly after checking
+      get().checkImpression();
+      get().toggleFinding('ef-mild');
+      assert.deepEqual(get().impressionSelection, ['lvot-obstruction', 'ef-mild']);
+      assert.equal(get().impressionChecked, false);
+
+      // «Rehacer» still wipes selection cleanly
+      get().checkImpression();
+      get().redoImpression();
+      assert.deepEqual(get().impressionSelection, []);
+      assert.equal(get().impressionChecked, false);
+    }
+
+    // Exam mode: editable while running, strictly locked once finished
+    get().setMode('exam', 'hocm-sam');
+    get().toggleFinding('ef-normal');
+    assert.deepEqual(get().impressionSelection, ['ef-normal']);
+    get().finishExam();
+    assert.equal(get().examFinished, true);
+    get().toggleFinding('lvh');
+    get().toggleFinding('ef-normal');
+    get().redoImpression();
+    assert.deepEqual(get().impressionSelection, ['ef-normal'], 'finished exam locks impression definitively');
   });
 
   it('pauses the simulator wherever the scanner is not on screen', () => {
@@ -836,8 +760,6 @@ describe('SimStore case identity and the views acquired by hand', () => {
 
     // openOnStartView must stand down instead of overriding A5C with the opening PLAX jump
     assert.equal(get().targetViewId, 'a5c');
-    assert.equal(get().openingView, null);
-    assert.deepEqual(get().presetViews, ['a5c']);
     get().resetProbe();
   });
 });

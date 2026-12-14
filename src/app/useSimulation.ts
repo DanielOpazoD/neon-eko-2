@@ -165,7 +165,7 @@ export function buildInput(display: { width: number; height: number }): SimInput
     sessionEpoch: s.sessionEpoch,
     // Guided mode only: free practice also records the last preset pressed as its target, which must not pin the hints
     hintViewId: s.mode === 'guided' ? s.targetViewId : null,
-    // nobody is looking at the scanner: the report, the curriculum, the references, or a hidden tab
+    // nobody is looking at the scanner: the report, the references, or a hidden tab
     paused:
       screenInMode(s.ui.screen, s.mode) !== 'simulator' ||
       (typeof document !== 'undefined' && document.hidden),

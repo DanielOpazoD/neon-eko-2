@@ -22,9 +22,9 @@ const near = (a: number, b: number, label: string) =>
 /**
  * The colour wall filter through the store's own actions (setColor, setSettings, setModality, loadCase, setMode,
  * loadReviewReport). The store keeps what the learner asked for; Nyquist bounds what filters. Bounded in the store
- * (constrainAcquisition), a scale lowered once lowered the filter for the rest of the session: the curriculum's
- * colour-low-scale (0.35 m/s) then colour-normal-scale (0.68 m/s) left the 20 cm/s default at 11.2 cm/s, and the
- * moving myocardium flashed in the very task that asks for no colour over tissue.
+ * (constrainAcquisition), a scale lowered once lowered the filter for the rest of the session: lowering scale to
+ * 0.35 m/s and raising it back to 0.68 m/s left the 20 cm/s default at 11.2 cm/s, and the
+ * moving myocardium flashed even after restoring normal scale.
  */
 describe('the colour wall filter the learner asks for survives the changes of Nyquist', () => {
   beforeEach(() => {

@@ -3,8 +3,6 @@ import { useHudStore, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import { apexForeshortened, getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { explainAnalysis, landmarkName, subcostalPostureHint } from '@/education/causes';
-import { openedTaskLine, type Task } from '@/education/curriculum';
-import { studyLossNotice } from './caseCatalogHelpers';
 import { ReferenceEchoLightbox } from './ReferenceEchoLightbox';
 import { resolveViewReference, type ReferenceEchoId } from './viewReferenceAtlas';
 
@@ -18,21 +16,6 @@ export function ExamNotice() {
       <div className="small">Examen: sin ayudas. La nota, al final.</div>
     </div>
   );
-}
-
-/**
- * «Siguiente →»: the next task opens at once when it keeps the case or the study is empty; a case change that would clear
- * the study goes to the curriculum, whose «Abrir tarea» asks first.
- */
-function openNextTask(next: Task) {
-  const st = useSimStore.getState();
-  const loss = studyLossNotice({
-    measurements: st.measurements.length,
-    captures: st.captures.length,
-    wallMotion: st.wallMotionReadings.length,
-  });
-  if (next.caseId && next.caseId !== st.caseId && loss) st.setUi({ screen: 'curriculum' });
-  else st.openTask(next);
 }
 
 /**
@@ -59,10 +42,6 @@ export function GuidancePanel() {
   const liveModality = useSimStore((s) => s.modality);
   const livePatient = useSimStore((s) => s.patient);
   const patientPosition = livePatient.position;
-  const openedTaskId = useSimStore((s) => s.openedTaskId);
-  const openedTaskAt = useSimStore((s) => s.openedTaskAt);
-  // a new object only when a task completes: events (measurements, case loads) keep it
-  const completedTasks = useSimStore((s) => s.progress.completedTasks);
   const [lightboxId, setLightboxId] = useState<ReferenceEchoId | null>(null);
   // the console of the image the analysis read: the frozen frame's while frozen
   const settings = frozenSettings ?? liveSettings;
@@ -90,8 +69,6 @@ export function GuidancePanel() {
     ? subcostalPostureHint(targetId, v.bestViewId, patientPosition)
     : null;
   const viewRef = resolveViewReference(targetId, v.bestViewId);
-  const taskLine = openedTaskLine(openedTaskId, completedTasks, { openedAt: openedTaskAt, targetViewId: targetId });
-  const next = taskLine?.next ?? null;
 
   return (
     <div className="guidance" aria-live="polite">
@@ -119,23 +96,11 @@ export function GuidancePanel() {
           </span>
         </span>
       </div>
-      {/* the ring already draws the score; the target line only when it names another view (decision 189). Once the task
-          opened from the curriculum is done, its slot says so and opens the next one */}
-      {taskLine ? (
-        <div className="small target task-done">
-          <span>✓ Tarea hecha</span>
-          {next && (
-            <button type="button" className="ghost" data-tip={next.title} onClick={() => openNextTask(next)}>
-              Siguiente →
-            </button>
-          )}
+      {/* the ring already draws the score; the target line only when it names another view (decision 189) */}
+      {targetId && targetId !== v.bestViewId && (
+        <div className="small target">
+          Objetivo: {getViewTarget(targetId).name} · {targetScore ?? '—'}/100
         </div>
-      ) : (
-        targetId && targetId !== v.bestViewId && (
-          <div className="small target">
-            Objetivo: {getViewTarget(targetId).name} · {targetScore ?? '—'}/100
-          </div>
-        )
       )}
       {viewRef && (
         <div className="ref-echo-card">

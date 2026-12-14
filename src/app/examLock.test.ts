@@ -82,6 +82,18 @@ describe('a finished exam is closed, as its confirmation says', () => {
     assert.equal(row?.measured, 4.4, 'the list is the one the recorded score was computed on');
   });
 
+  it('locks the structured impression definitively once the exam is finished', () => {
+    get().setMode('exam', 'aortic-stenosis-severe');
+    get().setTruth(computeGroundTruth(loadCaseById('aortic-stenosis-severe')));
+    get().toggleFinding('as-severe');
+    assert.deepEqual(get().impressionSelection, ['as-severe']);
+    get().finishExam();
+    get().toggleFinding('ef-normal');
+    get().toggleFinding('as-severe');
+    get().redoImpression();
+    assert.deepEqual(get().impressionSelection, ['as-severe']);
+  });
+
   it('closes nothing before the finish, and a mode change reopens the case for practice', () => {
     get().setMode('exam', 'aortic-stenosis-severe');
     get().toggleFreeze();

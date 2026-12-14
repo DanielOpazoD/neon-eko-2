@@ -1,5 +1,4 @@
 import type { ProductMode } from '@/app/modePolicy';
-import type { ProgressState } from '@/education/progress';
 
 export type CaseCategory = 'all' | 'valves' | 'lv' | 'right-peri';
 
@@ -67,21 +66,6 @@ export function filterCaseList<T extends CaseCatalogEntry>(
 }
 
 /**
- * Best recorded evaluation score (0..100) per case from finished exams or corrected impressions.
- */
-export function completedCaseScores(progress: ProgressState): Record<string, number> {
-  const best: Record<string, number> = {};
-  for (const ev of progress.events) {
-    if (ev.kind === 'exam') {
-      best[ev.caseId] = Math.max(best[ev.caseId] ?? -1, Math.round(ev.total));
-    } else if (ev.kind === 'impression') {
-      best[ev.caseId] = Math.max(best[ev.caseId] ?? -1, Math.round(ev.score));
-    }
-  }
-  return best;
-}
-
-/**
  * Human-readable summary of unsaved study items that would be cleared on case switch/reset,
  * or null when the active study is empty.
  */
@@ -138,9 +122,9 @@ export function modeSwitchPrompt(
 }
 
 /**
- * Whether a reload or a closed tab would lose work: the study lives only in memory (localStorage keeps the preferences
- * and the progress events, not the measurements, images, readings or an exam under way). The same rule the switches
- * above follow: a study with something in it, or an exam not yet finished. A finished exam has its grade recorded.
+ * Whether a reload or a closed tab would lose work: the study lives only in memory (localStorage keeps only UI
+ * preferences, not measurements, images, readings or an exam under way). The same rule the switches above follow:
+ * a study with something in it, or an exam not yet finished. A finished exam has its grade recorded.
  */
 export function studyAtRisk(s: StudyCounts & { mode: ProductMode; examFinished: boolean }): boolean {
   if (s.mode === 'exam') return !s.examFinished;

@@ -105,7 +105,7 @@ export interface SimInput {
   /**
    * Nobody is looking: the learner is on another screen or the tab is hidden. The simulator stops stepping until an
    * input wakes it, and simulated time stands still meanwhile. It traced, analysed and transferred frames at full
-   * cadence while the learner read the report or the curriculum, and kept the Doppler audio going.
+   * cadence while the learner read the report or references, and kept the Doppler audio going.
    */
   paused?: boolean;
   /**

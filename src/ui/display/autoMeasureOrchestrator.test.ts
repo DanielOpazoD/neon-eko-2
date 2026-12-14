@@ -229,10 +229,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(s.ui.reviewMode, false);
   });
 
-  it('places no outflow window and marks no view when its aim arrives in a new session', async (t) => {
+  it('places no outflow window when its aim arrives in a new session', async (t) => {
     const original = useSimStore.getState();
     for (const actionId of ['av-vti', 'lvot-vti'] as const) {
-      useSimStore.setState({ presetViews: [] });
       const before = useSimStore.getState().probe;
       let asked = 0;
       t.mock.method(frameBus, 'request', async (request: Parameters<typeof frameBus.request>[0]) => {
@@ -252,7 +251,6 @@ describe('1-click guided auto-measurement orchestrator', () => {
         assert.equal(result.ok, false, actionId);
         assert.equal(asked, 1, actionId);
         assert.deepEqual(useSimStore.getState().probe, before, actionId);
-        assert.deepEqual(useSimStore.getState().presetViews, [], actionId);
       } finally {
         clearInterval(pump);
         t.mock.restoreAll();
@@ -266,7 +264,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     const deps = stubDeps(calls);
     let presetRequested: string | null = null;
 
-    useSimStore.setState({ modality: 'color', presetViews: [], handViewProgress: {} });
+    useSimStore.setState({ modality: 'color' });
     t.mock.method(
       frameBus,
       'request',
@@ -344,18 +342,12 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(presetRequested, 'a5c');
       assert.equal(useSimStore.getState().modality, 'pw');
       assert.deepEqual(calls, ['runAutoLvotGate', 'runAutoSpectralVti:lvot-vti']);
-      // the window the button placed the probe at counts as its preset: no hand credit (decision 174)
-      const st = useSimStore.getState();
-      assert.deepEqual(st.presetViews, ['a5c']);
-      st.recordViewScore('a5c', 95, st.probe);
-      assert.equal(useSimStore.getState().handViewProgress.a5c, undefined);
     } finally {
       clearInterval(pump);
     }
   });
 
   it('waits for each acquired apical plane and chooses the source-confirmed CW over a stronger mixed spectrum', async (t) => {
-    useSimStore.setState({ presetViews: [] });
     const initialProbe = useSimStore.getState().probe;
     const views: string[] = [];
     const deps = stubDeps([]);
@@ -397,7 +389,6 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.deepEqual(views, ['a5c', 'a3c']);
       assert.deepEqual(cursorRequests, ['a5c', 'a3c']);
       assert.equal(finalView, 'a3c');
-      assert.deepEqual(useSimStore.getState().presetViews, ['a5c', 'a3c']);
     } finally { clearInterval(pump); }
   });
 

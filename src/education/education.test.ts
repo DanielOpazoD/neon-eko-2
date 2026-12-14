@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { CASE_INPUTS, loadCaseById } from '@/cases';
+import { loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { getMeasurementSpec, MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
-import { getViewTarget } from '@/simulator/windows/viewTargets';
-import { allTasks, evaluateTasks, isUnlocked, type LearnerSnapshot } from './curriculum';
 import { subcostalPostureHint } from './causes';
 import { expectedFindings, scoreImpression } from './impression';
-import { loadProgress, PROGRESS_KEY, summarizeProgress } from './progress';
 import {
   aggregateProtocolMeasurement,
   biplaneVolume,
@@ -67,7 +64,7 @@ function fakeSimpsonMeasurement(
   };
 }
 
-describe('Educational grading, ASE clinical rules & curriculum', () => {
+describe('Educational grading & ASE clinical rules', () => {
   it('uses the confirmed LVOT sweep for the report when a shorter isolated attempt was also saved', () => {
     const diameter: Measurement = {...fakeSimpsonMeasurement('lvot-diameter', 'a4c', 1, 1),
       kind:'linear', sourceViewId:'plax', units:'cm', value:1.42, beatIndex:1, lvotDiameterPlane:'single'};
@@ -328,7 +325,7 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     assert.deepEqual(partial.missed, ['c', 'd']);
   });
 
-  it('computes biplane Simpson volume from A4C + A2C contours and gates curriculum tasks on prerequisites', () => {
+  it('computes biplane Simpson volume from A4C + A2C contours', () => {
     // Prolate ellipsoid with a=4 cm (long axis 8 cm), b=2.5 cm (A4C), c=2.0 cm (A2C)
     // Theoretical volume = (4/3) * pi * a * b * c = (4/3) * pi * 4 * 2.5 * 2.0 ≈ 83.78 mL
     const m4 = fakeSimpsonMeasurement('lv-edv', 'a4c', 2.5, 4.0);
@@ -341,58 +338,6 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
       Math.abs(bp.volumeMl - expectedMl) / expectedMl < 0.03,
       `Expected biplane volume ~${expectedMl.toFixed(1)} mL, got ${bp.volumeMl.toFixed(1)} mL`,
     );
-
-    const tasks = allTasks();
-    assert.ok(tasks.length >= 10, 'Expected populated curriculum task catalogue');
-    const rootTask = tasks.find((t) => !t.requires || t.requires.length === 0);
-    const gatedTask = tasks.find((t) => t.requires && t.requires.length > 0);
-    assert.ok(rootTask, 'Expected at least one root curriculum task');
-    assert.equal(isUnlocked(rootTask, {}), true);
-    if (gatedTask) {
-      assert.equal(isUnlocked(gatedTask, {}), false);
-      const completed = Object.fromEntries(gatedTask.requires!.map((id) => [id, true]));
-      assert.equal(isUnlocked(gatedTask, completed), true);
-    }
-  });
-
-  it('recovers valid learner progress while individually dropping malformed events from localStorage', () => {
-    const store = new Map<string, string>();
-    const storage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-    };
-
-    // Corrupt JSON -> empty fallback
-    store.set(PROGRESS_KEY, '{not-json');
-    assert.deepEqual(loadProgress(storage), { version: 1, completedTasks: {}, events: [] });
-
-    // Mixed valid and malformed events -> only valid events survive
-    store.set(
-      PROGRESS_KEY,
-      JSON.stringify({
-        version: 1,
-        completedTasks: { 'task-1': 1700000000000 },
-        events: [
-          { t: 100, kind: 'view', caseId: 'normal-excellent', viewId: 'plax', score: 92 },
-          { t: 101, kind: 'view', caseId: 'normal-excellent', viewId: 'plax', score: 'bad' },
-          { t: 102, kind: 'measurement', caseId: 'normal-excellent', measurementId: 'lv-edd', techniqueScore: null, value: 4.8 },
-          { t: 103, kind: 'exam', caseId: 'aortic-stenosis-severe', total: 88, acquisition: 90, measurements: 85, impression: null },
-          { t: 104, kind: 'unknown-legacy-kind', payload: 123 },
-          null,
-        ],
-      }),
-    );
-
-    const loaded = loadProgress(storage);
-    assert.equal(loaded.events.length, 3);
-    assert.deepEqual(loaded.completedTasks, { 'task-1': 1700000000000 });
-    const summary = summarizeProgress(loaded);
-    assert.equal(summary.bestViewScores.plax, 92);
-    assert.equal(summary.measurementsCount, 1);
-    assert.equal(summary.exams.length, 1);
-    assert.equal(summary.completedTasks, 1);
   });
 
   it('enforces Color-only modality, jet caliper rules, aortic blood-pool structures, and regurgitation protocol truths', () => {
@@ -615,139 +560,6 @@ describe('Educational grading, ASE clinical rules & curriculum', () => {
     assert.ok(subcostalPostureHint(null, 'subcostal-4c', 'supine')?.includes('«Supino»'));
     assert.equal(subcostalPostureHint('subcostal-ivc', 'subcostal-ivc', 'subcostal-supine'), null);
     assert.equal(subcostalPostureHint('plax', 'plax', 'left-lateral'), null);
-  });
-
-  it('validates curriculum graph integrity and unlocks/completes valvular and pulmonary venous tasks', () => {
-    const tasks = allTasks();
-    const ids = new Set(tasks.map((t) => t.id));
-    assert.equal(ids.size, tasks.length, 'Curriculum task ids must be unique');
-    const caseIds = new Set(CASE_INPUTS.map((c) => c.id));
-    for (const t of tasks) {
-      for (const req of t.requires ?? []) {
-        assert.ok(ids.has(req), `Task ${t.id} requires unknown task ${req}`);
-      }
-      if (t.caseId) assert.ok(caseIds.has(t.caseId), `Task ${t.id} points to unknown case ${t.caseId}`);
-      if (t.viewId) assert.ok(getViewTarget(t.viewId), `Task ${t.id} points to unknown view ${t.viewId}`);
-    }
-
-    const mkMeas = (measurementId: string, score = 0.9): Measurement => ({
-      id: `m-${measurementId}`,
-      measurementId,
-      kind: 'velocity',
-      label: measurementId,
-      value: 1,
-      units: 'm/s',
-      modality: 'cw',
-      createdAt: '2026-01-01T00:00:00Z',
-      frameId: 1,
-      phase: 0.2,
-      timeS: 0.2,
-      sourceViewId: 'a4c',
-      viewScore: 90,
-      imageQualityScore: 90,
-      userAssisted: false,
-      referenceGuidelineIds: ['ase-tte-2019'],
-      geometry: [],
-      technique: { score, findings: [] },
-    });
-
-    const baseSnap = (overrides: Partial<LearnerSnapshot>): LearnerSnapshot => ({
-      caseId: 'normal-excellent-window',
-      mode: 'guided',
-      viewProgress: {},
-      handViewProgress: {},
-      bestView: null,
-      modality: '2d',
-      colorScaleMps: 0.62,
-      colorGainDb: 0,
-      gateStructure: null,
-      gateFlowAngleDeg: null,
-      measurements: [],
-      impressionScore: null,
-      settings: { depthCm: 16, gainDb: 0, frequencyMHz: 2.5, harmonics: true },
-      ...overrides,
-    });
-
-    // 1. MR VC/PISA + CW task requires colour-normal-scale
-    const mrSnap = baseSnap({
-      caseId: 'mvp-primary-mr',
-      measurements: [mkMeas('mr-pisa-radius'), mkMeas('mr-vmax')],
-    });
-    assert.deepEqual(evaluateTasks(mrSnap, {}), []);
-    assert.ok(evaluateTasks(mrSnap, { 'colour-normal-scale': true }).includes('mr-vc-pisa'));
-
-    // 2. Pulmonary venous S & D task requires mitral-e-ok and both waves with adequate technique
-    const pvPartial = baseSnap({ measurements: [mkMeas('pv-s')] });
-    assert.deepEqual(evaluateTasks(pvPartial, { 'mitral-e-ok': true }), []);
-    const pvFull = baseSnap({ measurements: [mkMeas('pv-s'), mkMeas('pv-d')] });
-    assert.ok(evaluateTasks(pvFull, { 'mitral-e-ok': true }).includes('pv-flow-ok'));
-
-    // 3. Severe AR task requires cw-as-vmax, ar-pht/ar-vmax, and impression >= 70
-    const arSnap = baseSnap({
-      caseId: 'aortic-regurgitation-severe',
-      measurements: [mkMeas('ar-pht')],
-      impressionScore: 85,
-    });
-    assert.deepEqual(evaluateTasks(arSnap, {}), []);
-    assert.ok(evaluateTasks(arSnap, { 'cw-as-vmax': true }).includes('impression-ar'));
-
-    // 4. Severe MS task requires mitral-e-ok, mitral-pht, and impression >= 70
-    const msSnap = baseSnap({
-      caseId: 'mitral-stenosis-severe',
-      measurements: [mkMeas('mitral-pht')],
-      impressionScore: 80,
-    });
-    assert.deepEqual(evaluateTasks(msSnap, {}), []);
-    assert.ok(evaluateTasks(msSnap, { 'mitral-e-ok': true }).includes('impression-ms'));
-  });
-
-  it('marks exactly the tasks whose check needs their views reached by hand (handViews)', () => {
-    const all = Object.fromEntries(
-      ['plax', 'psax-mv', 'psax-pm', 'psax-av', 'psax-apex', 'a4c', 'a2c', 'a5c', 'a3c', 'rv-focused',
-        'subcostal-4c', 'subcostal-ivc'].map((v) => [v, 100]),
-    );
-    // settings and an impression that meet every non-view condition of the view tasks (THI at 15 cm, ≤ 2.2 MHz, ≥ 70)
-    const snap = (caseId: string, hand: Record<string, number>): LearnerSnapshot => ({
-      caseId, mode: 'guided', viewProgress: all, handViewProgress: hand, bestView: null, modality: '2d',
-      colorScaleMps: 0.62, colorGainDb: 0, gateStructure: null, gateFlowAngleDeg: null, measurements: [],
-      impressionScore: 100, settings: { depthCm: 15, gainDb: 0, frequencyMHz: 2, harmonics: true },
-    });
-    const marked: string[] = [];
-    for (const t of allTasks()) {
-      if (!t.viewId) continue;
-      const caseId = t.caseId ?? 'normal-excellent-window';
-      const needsHand = t.check(snap(caseId, all)) && !t.check(snap(caseId, {}));
-      assert.equal(Boolean(t.handViews), needsHand, t.id);
-      if (!t.handViews) continue;
-      marked.push(t.id);
-      assert.ok(t.handViews.includes(t.viewId), t.id);
-      // each view listed is needed: without it by hand the task stays open
-      for (const v of t.handViews) assert.equal(t.check(snap(caseId, { ...all, [v]: 0 })), false, `${t.id} ${v}`);
-    }
-    // the 13 fundamentals, plus the optimisation, artifact and wall-motion tasks that read a view by hand
-    assert.equal(marked.length, 17);
-    // measurement tasks keep their preset image: TAPSE, Simpson and the LVOT diameter are not marked
-    for (const id of ['tapse-ok', 'simpson-edv', 'lvot-diameter-ok']) {
-      assert.equal(allTasks().find((t) => t.id === id)?.handViews, undefined, id);
-    }
-  });
-
-  it('completes the Simpson tasks only with a trace in A4C and technique ≥ 0.75, as the biplane task after them', () => {
-    const snap = (measurements: Partial<Measurement>[]): LearnerSnapshot => ({
-      caseId: 'normal-excellent-window', mode: 'guided', viewProgress: {}, handViewProgress: {}, bestView: null,
-      modality: '2d', colorScaleMps: 0.62, colorGainDb: 0, gateStructure: null, gateFlowAngleDeg: null,
-      measurements: measurements as Measurement[], impressionScore: null,
-      settings: { depthCm: 15, gainDb: 0, frequencyMHz: 2, harmonics: true },
-    });
-    const task = (id: string) => allTasks().find((t) => t.id === id)!;
-    const trace = (measurementId: string, sourceViewId: string, score: number) =>
-      ({ measurementId, sourceViewId, technique: { score, findings: [] } });
-    const edv = task('simpson-edv'), esv = task('simpson-esv');
-    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'a4c', 1)])), true);
-    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'a2c', 1)])), false, 'an A2C trace is not «trazado en A4C»');
-    assert.equal(edv.check(snap([trace('lv-edv-simpson', 'plax', 0.3)])), false);
-    assert.equal(esv.check(snap([trace('lv-esv-simpson', 'a4c', 1)])), true);
-    assert.equal(esv.check(snap([trace('lv-esv-simpson', 'a4c', 0.3)])), false, 'a VTS traced out of end-systole');
   });
 
   it('averages multi-beat ASE measurements in AF across distinct beats while deduplicating same-beat re-captures', () => {
