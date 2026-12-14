@@ -1,4 +1,5 @@
 import { loadCaseById } from '@/cases';
+import { lvMassDevereuxG } from '@/clinical/formulas';
 import { expectedFindings, scoreImpression } from '@/education/impression';
 import type { DerivedRow } from '@/education/report';
 import { esDecimal, reportDecimals } from '@/education/reportSections';
@@ -153,6 +154,11 @@ const MODEL_VALUES: Record<string, ModelValue> = {
   'ef-biplane': { units: '%', decimals: 0, truth: (t) => t.lv.efPct },
   'ef-simpson': { units: '%', decimals: 0, truth: (t) => t.lv.efPct },
   'lv-edv-index': { units: 'mL/m²', decimals: 0, truth: (t) => (t.bsaM2 > 0 ? t.lv.edvMl / t.bsaM2 : null) },
+  'lv-mass-index': {
+    units: 'g/m²',
+    decimals: 0,
+    truth: (t) => (t.bsaM2 > 0 ? lvMassDevereuxG(t.lv.eddCm, t.lv.ivsdCm, t.lv.lvpwdCm) / t.bsaM2 : null),
+  },
   'sv-biplane': { units: 'mL', decimals: 0, truth: (t) => t.lv.strokeVolumeMl },
   'sv-simpson': { units: 'mL', decimals: 0, truth: (t) => t.lv.strokeVolumeMl },
   'sv-doppler': { units: 'mL', decimals: 0, truth: (t) => t.lvot.strokeVolumeMl },
@@ -180,6 +186,7 @@ export function modelComparisonRows(
   const picked = [
     by('ef-biplane') ?? by('ef-simpson'),
     by('lv-edv-index'),
+    by('lv-mass-index'),
     by('sv-biplane') ?? by('sv-simpson'),
     by('sv-doppler'),
     by('ava-continuity'),

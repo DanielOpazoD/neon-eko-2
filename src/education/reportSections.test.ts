@@ -877,6 +877,12 @@ describe('LV EDV index (VTDVI) and derived rounding-edge pill precision', () => 
     assert.deepEqual([mitralMg.text, mitralMg.flag], ['4,96 mmHg', null]);
     const fac = formatFlaggedDerivedValue(derivedRow('rv-fac', 'CAF', '35 %', 34.6), 'rv-fac', 'male');
     assert.deepEqual([fac.text, fac.flag], ['34,6 %', 'bajo']);
+    const imviMale = formatFlaggedDerivedValue(derivedRow('lv-mass-index', 'IMVI', '115 g/m²', 115.4), 'lv-mass-index', 'male');
+    assert.deepEqual([imviMale.text, imviMale.flag], ['115,4 g/m²', 'alto']);
+    const imviFemale = formatFlaggedDerivedValue(derivedRow('lv-mass-index', 'IMVI', '95 g/m²', 95.4), 'lv-mass-index', 'female');
+    assert.deepEqual([imviFemale.text, imviFemale.flag], ['95,4 g/m²', 'alto']);
+    const imviFemaleEq = formatFlaggedDerivedValue(derivedRow('lv-mass-index', 'IMVI', '95 g/m²', 95), 'lv-mass-index', 'female');
+    assert.deepEqual([imviFemaleEq.text, imviFemaleEq.flag], ['95 g/m²', null]);
     // Non-borderline derived rows keep their original base precision (never corrupted to 2 decimals)
     const normalLavi = formatFlaggedDerivedValue(derivedRow('la-volume-index', 'IVAI', '49 mL/m²', 49.1), 'la-volume-index', 'male');
     assert.deepEqual([normalLavi.text, normalLavi.flag], ['49 mL/m²', 'alto']);
@@ -891,6 +897,23 @@ describe('LV EDV index (VTDVI) and derived rounding-edge pill precision', () => 
     assert.equal(eeSeptal.num, undefined);
     const eeLine = reportSections([], singleSite, female, false)[0]!.lines[0]!;
     assert.deepEqual([eeLine.range, eeLine.flag], ['≤ 15', 'alto']);
+  });
+
+  it('flags lv-mass-index (IMVI) in the LV section on the 3 LVH cases plus HOCM, with sex-specific ASE 2015 limits', () => {
+    const highImviCases = new Set([
+      'aortic-stenosis-severe',
+      'aortic-regurgitation-severe',
+      'mvp-primary-mr',
+      'hocm-sam',
+    ]);
+    for (const { id } of CASE_INPUTS) {
+      const study = perfectStudy(id);
+      const lvSection = reportSections(study.ms, study.report.derived, study.t, false).find((s) => s.id === 'lv')!;
+      const line = lvSection.lines.find((l) => l.id === 'lv-mass-index');
+      assert.ok(line, `${id}: lv-mass-index must appear in lv section`);
+      assert.equal(line!.range, study.t.sex === 'female' ? '≤ 95' : '≤ 115', id);
+      assert.equal(line!.flag, highImviCases.has(id) ? 'alto' : null, `${id}: ${line!.value}`);
+    }
   });
 });
 
@@ -1043,6 +1066,10 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     assert.equal(
       conclusionLine('lvh', [derivedRow('lv-mass-index', 'IMVI', '105 g/m²', 105)], [], female),
       'Hipertrofia ventricular izquierda (IMVI 105 g/m²)',
+    );
+    assert.equal(
+      conclusionLine('lvh', [derivedRow('lv-mass-index', 'IMVI', '115 g/m²', 115.4)], [], male),
+      'Hipertrofia ventricular izquierda (IMVI 115,4 g/m²)',
     );
     assert.equal(
       conclusionLine('asymmetric-septal-hypertrophy', [], [meas('ivsd', 1.5), meas('lvpwd', 1.4)], male),

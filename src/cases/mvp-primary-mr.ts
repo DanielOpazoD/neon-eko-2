@@ -98,7 +98,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
   ],
   impressionTruth: [
     'Prolapso de la valva posterior mitral con insuficiencia mitral primaria excéntrica (dirigida anteromedialmente) severa: ORE ≈ 0,45 cm², volumen regurgitante ≈ 78 mL y fracción regurgitante ≈ 65 % (umbrales de severidad 0,40 cm², 60 mL y 50 %), con inversión sistólica del flujo venoso pulmonar.',
-    'Ventrículo izquierdo dilatado por sobrecarga de volumen, aún sin disfunción (FEVI ≈ 67 %, DTSVI ≈ 3,6 cm; umbrales ≤ 60 % y ≥ 4,0 cm); aurícula izquierda severamente dilatada.',
+    'Ventrículo izquierdo dilatado con hipertrofia excéntrica por sobrecarga crónica de volumen (IMVI ≈ 102 g/m²), aún sin disfunción (FEVI ≈ 67 %, DTSVI ≈ 3,6 cm; umbrales ≤ 60 % y ≥ 4,0 cm); aurícula izquierda severamente dilatada.',
     'Presión sistólica pulmonar levemente elevada; presión de llenado indeterminada (con IM severa el tamaño de la AI no la refleja).',
   ],
   expectedDeviations: [

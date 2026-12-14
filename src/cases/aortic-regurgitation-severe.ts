@@ -101,7 +101,7 @@ export const aorticRegurgitationSevereCase: CaseDefinitionInput = {
   ],
   impressionTruth: [
     'Insuficiencia aórtica crónica severa (vena contracta ≈ 0,77 cm, PHT ≈ 185 ms, ORE ≈ 0,47 cm², volumen regurgitante ≈ 68 mL) con inversión holodiastólica en la aorta descendente.',
-    'Ventrículo izquierdo dilatado por sobrecarga crónica de volumen: FEVI ≈ 56 %, en el límite quirúrgico (≤ 55 %), y DTSVI ≈ 4,4 cm (umbral > 5,0 cm).',
+    'Ventrículo izquierdo dilatado con hipertrofia excéntrica por sobrecarga crónica de volumen (IMVI ≈ 129 g/m²): FEVI ≈ 56 %, en el límite quirúrgico (≤ 55 %), y DTSVI ≈ 4,4 cm (umbral > 5,0 cm).',
     'Dilatación de la raíz aórtica y aorta ascendente sin estenosis aórtica significativa.',
   ],
   expectedDeviations: [
