@@ -9,6 +9,7 @@ import {
   DESC_AORTA_X,
   DESC_AORTA_Z,
   DESC_AORTA_MAX_OUTER_R,
+  effusionPosteriorShiftCm,
   neckSkinZ,
   NOTCH_V_CM,
   STERNUM_DEPTH_FRACTION,
@@ -254,6 +255,10 @@ function designCourse(
 ): CourseDesign {
   const cached = courseCache.get(heart);
   if (cached) return cached;
+  // the back of the sternum over the midline: the chest wall is the reference wall less the chest-wall share of columnShiftCm (decision 273)
+  const chestWall =
+    COLUMN_REFERENCE_CHEST_WALL_CM -
+    (heart.columnShiftCm + effusionPosteriorShiftCm(heart.anatomy.pericardium.effusionCm));
   const r3 = (v: Vec3) => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
   const key = [
     r3(rest),
@@ -262,6 +267,7 @@ function designCourse(
     stjRadius.toFixed(4),
     ascR.toFixed(4),
     heart.columnShiftCm.toFixed(4),
+    chestWall.toFixed(4),
     r3(heartToTorso(heart.frame, A.paStj)),
     r3(heartToTorso(heart.frame, A.paEnd)),
     A.paR.toFixed(4),
@@ -292,8 +298,6 @@ function designCourse(
     rest.y + (dir.y * ASCENDING_LENGTH_CM) / 2 + ASCENDING_LENGTH_CM / 2 + ARCH_HEIGHT_CM;
   const apexMax = Math.max(apexAt, NOTCH_V_CM - CT_MEDIASTINUM.archApexBelowNotch.p10);
   const apexStep = Math.max(0.05, (apexMax - apexAt) / 4);
-  // the back of the sternum over the midline: the chest wall is the reference wall less the column shift (decision 273)
-  const chestWall = COLUMN_REFERENCE_CHEST_WALL_CM - heart.columnShiftCm;
   const descZ = DESC_AORTA_Z + heart.columnShiftCm;
   const up: Vec3 = { x: 0, y: 1, z: 0 };
   const descR = DESC_AORTA_MAX_OUTER_R;

@@ -298,7 +298,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       const centre = read();
       assert.equal(centre.lvotSweep?.status, 'single');
       const original = centre.calipers.find(c => c.measurementId === 'lvot-diameter')!;
-      acquire(4, 37);
+      acquire(3, 37);
       const chord = read();
       assert.equal(chord.lvotLimit, 'eccentric');
       assert((chord.lvotSweep?.cut.beats ?? 0) >= 2 && (chord.lvotSweep?.wider?.beats ?? 0) >= 2);
@@ -309,7 +309,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert.equal(returned.lvotSweep?.status, 'partial');
       const restored = returned.calipers.find(c => c.measurementId === 'lvot-diameter')!;
       assert(restored.frameId > original.frameId && Math.abs(restored.valueCm - original.valueCm) < 0.13);
-      acquire(4, 37, 1);
+      acquire(3, 37, 1);
       const isolated = read();
       assert.equal(isolated.lvotSweep?.status, 'single');
       assert(isolated.calipers.some(c => c.measurementId === 'lvot-diameter'));

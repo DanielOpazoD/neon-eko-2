@@ -1,5 +1,13 @@
 import { classifyHeart } from '@/simulator/anatomy/heartModel';
-import { classifyThorax, descAortaScale, isAnteriorLung, leftPosteriorPleuralRecess } from '@/simulator/anatomy/thoraxModel';
+import {
+  classifyThorax,
+  descAortaScale,
+  EFFUSION_CHEST_WALL_SHARE,
+  isAnteriorLung,
+  leftPosteriorPleuralRecess,
+  skinZ,
+} from '@/simulator/anatomy/thoraxModel';
+import { PERICARDIUM_CM } from '@/simulator/anatomy/classify/pericardium';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import type { HeartModel, HeartPose } from './heartModel';
 import type { ThoraxModel } from './thoraxModel';
@@ -42,12 +50,33 @@ export function sceneClassifier(scene: {
       (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z;
     const hz =
       (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z;
+    let inHeart = heartClassifier
+      ? heartClassifier(hx, hy, hz, q)
+      : classifyHeart(heart, heartPose, hx, hy, hz, q);
     if (
-      heartClassifier
-        ? heartClassifier(hx, hy, hz, q)
-        : classifyHeart(heart, heartPose, hx, hy, hz, q)
-    )
-      return 2;
+      inHeart &&
+      heartPose.effusion > 0 &&
+      (q.structure === Structure.PericardialEffusion || q.structure === Structure.Pericardium)
+    ) {
+      const wallCap = thorax.chestWall * EFFUSION_CHEST_WALL_SHARE;
+      const dSkin = skinZ(thorax, px, py) - pz;
+      if (dSkin < wallCap) {
+        q.sdf = wallCap - dSkin;
+        inHeart = false;
+      } else if (q.structure === Structure.PericardialEffusion && dSkin < wallCap + PERICARDIUM_CM) {
+        const t = dSkin - wallCap;
+        q.tissue = Tissue.Pericardium;
+        q.structure = Structure.Pericardium;
+        q.sdf = -Math.min(t, PERICARDIUM_CM - t);
+        q.nx = hf.ex.z;
+        q.ny = hf.ey.z;
+        q.nz = hf.ez.z;
+        q.mx = hx;
+        q.my = hy;
+        q.mz = hz;
+      }
+    }
+    if (inHeart) return 2;
     const recess = leftPosteriorPleuralRecess(hx, hy, hz, heart.lv.lengthCm);
     return classifyThorax(thorax, px, py, pz, q, q.sdf, daScale, recess) ? 1 : 0;
   };

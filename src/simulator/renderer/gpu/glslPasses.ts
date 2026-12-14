@@ -207,6 +207,21 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
     inHeart = classifyHeart(pH, s);
     if (inHeart) joinMitralHinge(pH - vec3(SWING_X, 0.0, 0.0), s);
 #endif
+    if (inHeart && EFFUSION > 0.0 && (s.structure == S_EFFUSION || s.structure == S_PERI)) {
+      float wallCap = TH_CHESTWALL * EFFUSION_CHEST_WALL_SHARE;
+      float dSkin = skinZ(pT.x, pT.y) - pT.z;
+      if (dSkin < wallCap) {
+        s.sdf = wallCap - dSkin;
+        inHeart = false;
+      } else if (s.structure == S_EFFUSION && dSkin < wallCap + PERICARDIUM_CM) {
+        float tWall = dSkin - wallCap;
+        s.tissue = T_PERI;
+        s.structure = S_PERI;
+        s.sdf = -min(tWall, PERICARDIUM_CM - tWall);
+        s.n = vec3(ex.z, ey.z, ez.z);
+        s.m = pH;
+      }
+    }
     if (!inHeart) {
       float heartDist = s.sdf;
       recess = leftPosteriorPleuralRecess(pH);

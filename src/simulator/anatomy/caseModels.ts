@@ -48,6 +48,7 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
     caseDef.acousticWindow,
     patient,
     caseDef.anatomy.ivc.collapsePct,
+    caseDef.anatomy.pericardium.effusionCm,
   );
   const heart = createHeartModel(
     caseDef.anatomy,
