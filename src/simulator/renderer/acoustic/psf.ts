@@ -226,6 +226,7 @@ export function buildPsfKernels(
   harmonics: boolean,
   beamWidthBoost = 0,
   sideLobeDb: number | null = SIDE_LOBE_DB,
+  computeSpeckleScale = true,
 ): PsfKernels {
   const dr = spec.depthCm / spec.samples;
   const dTheta = spec.sectorRad / spec.lines;
@@ -264,6 +265,7 @@ export function buildPsfKernels(
   const refDr = CALIBRATED_SPEC.depthCm / CALIBRATED_SPEC.samples;
   const refDTheta = CALIBRATED_SPEC.sectorRad / CALIBRATED_SPEC.lines;
   if (
+    !computeSpeckleScale ||
     spec.lines <= 1 ||
     (Math.abs(dr - refDr) <= 1e-9 && Math.abs(dTheta - refDTheta) <= 1e-9)
   ) {
@@ -505,6 +507,8 @@ export interface LineKernels extends PsfKernels {
   incoherentAt: Float32Array;
   /** Per M-mode sample: 2D lateral coherent PSF gain Σ w_lat(r) for coherent echoes (specular, grain, ringDown, pleura). */
   lateralCoherent: Float32Array;
+  /** Per M-mode sample: 2D frame speckleScale interpolated to M-mode depth (applied only to parenchymal grainScale). */
+  speckleScaleAt: Float32Array;
   specular: number;
   single: number;
   smooth: number;
@@ -569,6 +573,7 @@ export function buildLineKernels(
   const lateralCells = new Float32Array(samples);
   const elevationCells = new Float32Array(samples);
   const lateralCoherent = new Float32Array(samples);
+  const speckleScaleAt = new Float32Array(samples);
   const incoherentAt = new Float32Array(samples);
   for (let si = 0; si < samples; si++) {
     const r = (si + 0.5) * dr;
@@ -580,6 +585,8 @@ export function buildLineKernels(
     const i1 = Math.min(frame.samples - 1, i0 + 1);
     const t = Math.max(0, Math.min(1, pos - i0));
     lateralCoherent[si] = refLatSum[i0]! + (refLatSum[i1]! - refLatSum[i0]!) * t;
+    speckleScaleAt[si] =
+      ref.speckleScale[i0]! + (ref.speckleScale[i1]! - ref.speckleScale[i0]!) * t;
     const p2d = refSpecPower[i0]! + (refSpecPower[i1]! - refSpecPower[i0]!) * t;
     incoherentAt[si] = Math.sqrt(p2d / pLinePath);
   }
@@ -596,6 +603,7 @@ export function buildLineKernels(
     incoherentAxial: Math.sqrt(pAxFrame / pLineAxial),
     incoherentAt,
     lateralCoherent,
+    speckleScaleAt,
     specular: peak(ref.axial, ref.axialRadius, 2) / peak(axial, axialRadius, 2),
     single: peak(ref.axial, ref.axialRadius, 1) / peak(axial, axialRadius, 1),
     smooth: sum(ref.axial) / sum(axial),
@@ -638,7 +646,7 @@ export function buildNoiseKernels(
   // the receive response without side lobes (decision 155): the noise's lateral correlation is the main lobe's
   if (spec.lines > 1)
     return {
-      ...buildPsfKernels(spec, frequencyMHz, harmonics, 0, null),
+      ...buildPsfKernels(spec, frequencyMHz, harmonics, 0, null, false),
       key: `noise|${psfKey(spec, frequencyMHz, harmonics, 0, null)}`,
     };
   const dr = spec.depthCm / spec.samples;

@@ -395,7 +395,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
     const k = this.lineKernels(scene, frame, samples);
     const ctx = this.prepare(scene, beam, spec);
     ctx.line = this.mmode.prepare(samples, k, beam, scene.heart.frame, theta, pulse);
-    const li = Math.round(((theta + frame.sectorRad / 2) / frame.sectorRad) * frame.lines);
+    const li = Math.max(
+      0,
+      Math.min(
+        frame.lines - 1,
+        Math.floor(((theta + frame.sectorRad / 2) / frame.sectorRad) * frame.lines),
+      ),
+    );
     this.renderLine(ctx, theta, li, 0, this.mmode.re, this.mmode.im, st, tr, ti);
     synthesizeMmodeLine(this.mmode, ctx, k, frame.depthCm, samples, st, ti, amp);
   }
@@ -729,7 +735,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     // Steady-state calcium tail weighting matching 2D's 3-sample FIR over drFrame when M-mode samples finer
     const tdF = lk ? Math.exp(-lk.frameDr / SPEC_TAIL_DECAY_CM) : td1;
     const lineCalcTailScale = lk
-      ? ((tdF * (1 - tdF * tdF * tdF)) / (1 - tdF)) * ((1 - td1) / Math.max(1e-6, td1))
+      ? tdF * (1 + tdF + tdF * tdF) * ((1 - td1) / Math.max(1e-6, td1))
       : 1;
     for (let si = 0; si < samples; si++) {
       const r = (si + 0.5) * dr;
@@ -1149,7 +1155,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356)
       if (parenchyma && !field) {
         if (line && lk) {
-          line.grainScale[si] = sigma * GRAIN_GAIN * transmission * lk.smooth * latCoh;
+          line.grainScale[si] =
+            sigma * GRAIN_GAIN * transmission * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
           line.grainCells[si] = gf;
         } else {
           const ga = gf - Math.min(gf, scatterElevFreq);
