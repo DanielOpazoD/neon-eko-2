@@ -1,5 +1,7 @@
 import { Tissue } from '@/simulator/anatomy/tissue';
 import {
+  COLOR_GAIN_MAX_DB,
+  colorBloomSamples,
   colorDepthSnrFactor,
   colorPowerHeadroom,
   DOPPLER_SHADOW_TRANSMISSION,
@@ -93,8 +95,8 @@ export function sampleCmmLineVelocity(
         : 0;
     powerHeadroom[si] = colorPowerHeadroom(rel, r, attenFreqMHz);
   }
-  // Maximum blooming reach along the line (gain up to +12 dB -> 6 samples) so changing gain never re-traces lines
-  const maxBloom = 6;
+  // Maximum blooming reach along the line (gain up to +20 dB -> 11 samples) so changing gain never re-traces lines
+  const maxBloom = colorBloomSamples(COLOR_GAIN_MAX_DB);
   const clutterCtx = prepareClutterContext(
     ctx.heart,
     ctx.tables,

@@ -19,6 +19,7 @@ import {
 } from '@/simulator/doppler/flow-primitives/flowField';
 import {
   allocColorField,
+  colorBloomSamples,
   colorSpectralWidthMps,
   computeColorField,
   type ColorField,
@@ -423,7 +424,7 @@ export class ColorFieldDriver {
     );
 
     const box = computeDopplerBoxBounds(ctx.spec, ctx.color);
-    const bloomSamples = Math.max(0, Math.round((ctx.color.gainDb - 2) * 0.6));
+    const bloomSamples = colorBloomSamples(ctx.color.gainDb);
     let rawFlowBox: Float32Array | undefined;
     if (!box.empty) {
       const needed = box.boxW * box.boxH * 4;
@@ -462,7 +463,7 @@ export class ColorFieldDriver {
     this.gpuSettingsKey = sKey;
 
     const box = computeDopplerBoxBounds(ctx.spec, ctx.color);
-    const bloomSamples = Math.max(0, Math.round((ctx.color.gainDb - 2) * 0.6));
+    const bloomSamples = colorBloomSamples(ctx.color.gainDb);
     const needBloomNeighbors = bloomSamples > 0 && !this.rawFlowHasNeighbors;
     let rawFlowBox: Float32Array | undefined;
     if (geometryChanged || needBloomNeighbors || !gpu.canReshadeDoppler) {
@@ -555,7 +556,7 @@ export class ColorFieldDriver {
       segment: cf.segment,
     };
     const out = allocColorField(n);
-    const bloomSamples = Math.max(0, Math.round((cf.acquisition.color.gainDb - 2) * 0.6));
+    const bloomSamples = colorBloomSamples(cf.acquisition.color.gainDb);
     // the frame's own sweep, from the console it was acquired with
     const cineBox = computeDopplerBoxBounds(spec, cf.acquisition.color);
     const cinePhases = this.phasesFor(
@@ -628,7 +629,7 @@ export class ColorFieldDriver {
       ? ctx.timeS - this._lastTimeS
       : ctx.frameIntervalS;
     this._lastTimeS = ctx.timeS;
-    const bloomSamples = Math.max(0, Math.round((ctx.color.gainDb - 2) * 0.6));
+    const bloomSamples = colorBloomSamples(ctx.color.gainDb);
     const box = computeDopplerBoxBounds(spec, ctx.color);
     const phases = this.phasesFor(phase, box.liMin, box.liMax, ctx.sweepS, tables.rrS, ctx.color);
     const phaseAt = (li: number): number =>

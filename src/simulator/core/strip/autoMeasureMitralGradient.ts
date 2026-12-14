@@ -9,7 +9,7 @@ import type { PhaseMarks } from '../protocol';
 import type { AutoMitralGradientSuccess, AutoStripMeasureFailure } from './autoMeasureStrip';
 import { autoTraceSpectralEnvelope } from './autoTrace';
 import { CwSite, type CwOrigins } from './outflowQuality';
-import { findSpectralBeatSpans } from './stripBeatSpans';
+import { findSpectralBeatSpans, spanColAt, spanLength } from './stripBeatSpans';
 
 export function autoMeasureMitralGradient(
   strip: Float32Array,
@@ -41,16 +41,19 @@ export function autoMeasureMitralGradient(
   const bin = (vMax - vMin) / SPECTRAL_BINS;
   const sign = settings.invert ? -1 : 1;
   for (const span of spans) {
-    if (span.c1 - span.c0 < 8 || span.maxPhase <= span.minPhase) continue;
+    const totalLen = spanLength(span, cols);
+    if (totalLen < 9 || span.maxPhase <= span.minPhase) continue;
     const rrS = (times[span.c1]! - times[span.c0]!) / (span.maxPhase - span.minPhase);
-    const dPhase = (span.maxPhase - span.minPhase) / (span.c1 - span.c0);
+    const dPhase = (span.maxPhase - span.minPhase) / (totalLen - 1);
     const open = origins[span.c0]?.[CwSite.MitralOpenPhase];
     if (open === undefined || span.minPhase > open + dPhase || span.maxPhase < 1 - 1.6 * dPhase)
       continue;
-    let first = span.c0;
-    while (first < span.c1 && phases[first]! < open) first++;
-    const last = span.c1;
-    if (last - first < 7) continue;
+    let firstOff = 0;
+    while (firstOff < totalLen - 1 && phases[spanColAt(span, firstOff, cols)]! < open) firstOff++;
+    const lastOff = totalLen - 1;
+    if (lastOff - firstOff < 7) continue;
+    const first = spanColAt(span, firstOff, cols);
+    const last = spanColAt(span, lastOff, cols);
     const trace = autoTraceSpectralEnvelope(
       strip,
       cols,
@@ -72,7 +75,7 @@ export function autoMeasureMitralGradient(
       crestPressure = 0;
     const crestFloor = Math.max(tissueFloor, 0.4 * peak);
     for (const [i, v] of speeds.entries()) {
-      const site = origins[first + i];
+      const site = origins[(first + i) % cols];
       const mv = site?.[CwSite.Mitral + 1] ?? 0;
       const ar = site?.[CwSite.AorticRegurgitation + 1] ?? 0;
       corePeak = Math.max(corePeak, mv);
@@ -113,7 +116,7 @@ export function autoMeasureMitralGradient(
     for (let i = 1; i < speeds.length; i++) {
       const a = speeds[i - 1]!,
         b = speeds[i]!,
-        dt = times[first + i]! - times[first + i - 1]!;
+        dt = times[(first + i) % cols]! - times[(first + i - 1) % cols]!;
       distance += 0.5 * (a + b) * dt;
       gradientTime += meanGradientOnSegment(a, b) * dt;
     }

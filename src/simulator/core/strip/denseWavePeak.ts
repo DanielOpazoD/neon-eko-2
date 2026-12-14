@@ -18,12 +18,17 @@ export function denseWaveRim(
   settings: SpectralSettings,
   sign: number,
   tissue = false,
+  neighborSmooth = true,
 ): number[] {
   const { vMin, vMax } = spectralRange(settings);
   const dv = (vMax - vMin) / SPECTRAL_BINS;
   const step = sign > 0 ? -1 : 1;
+  const cols = Math.floor(signal.length / SPECTRAL_BINS);
+  const wrapped = first > last && cols > 0;
+  const len = wrapped ? cols - first + last + 1 : last - first + 1;
   const velocities: number[] = [];
-  for (let c = first; c <= last; c++) {
+  for (let i = 0; i < len; i++) {
+    const c = wrapped ? (first + i) % cols : first + i;
     const base = c * SPECTRAL_BINS;
     const col = signal.subarray(base, base + SPECTRAL_BINS);
     if (isClickColumn(col, settings)) {
@@ -72,17 +77,19 @@ export function denseWaveRim(
     const startBin = tissue && display && intensity(mode) < threshold ? crestBin : mode;
     let outer = -1;
     let gap = 0;
+    const hasNeighbors = !tissue && neighborSmooth && display && i > 0 && i < len - 1;
+    const prevBase = hasNeighbors ? (wrapped ? (first + i - 1) % cols : c - 1) * SPECTRAL_BINS : 0;
+    const nextBase = hasNeighbors ? (wrapped ? (first + i + 1) % cols : c + 1) * SPECTRAL_BINS : 0;
     for (let b = startBin; valid(b); b += step) {
       let dense = intensity(b);
-      if (!tissue && display && c > first && c < last) {
+      if (hasNeighbors) {
         // Short holes in a textured PW band can disappear in adjacent pulses. Its
         // outer bin must still carry measured power in the actual marked column.
-        dense = (2 * dense + at(base - SPECTRAL_BINS + b) + at(base + SPECTRAL_BINS + b)) / 4;
+        dense = (2 * dense + at(prevBase + b) + at(nextBase + b)) / 4;
       }
-      const supportedPower =
-        !tissue && display && c > first && c < last
-          ? (signal[base - SPECTRAL_BINS + b]! + 2 * col[b]! + signal[base + SPECTRAL_BINS + b]!) / 4
-          : col[b]!;
+      const supportedPower = hasNeighbors
+        ? (signal[prevBase + b]! + 2 * col[b]! + signal[nextBase + b]!) / 4
+        : col[b]!;
       if (col[b]! >= (tissue ? floor : 0.8 * floor) && supportedPower >= floor && dense >= threshold) {
         outer = b;
         gap = 0;
@@ -103,12 +110,20 @@ export function denseWaveRim(
  * skirt and 0.3–0.8 cm/s outside the tissue velocity: the automatic e′ read +11 to +15 % on the 4–6 cm/s of the HFrEF
  * and pulmonary hypertension septum.
  */
-export function denseBandVelocity(signal: Float32Array, c: number, settings: SpectralSettings, sign: number): number {
+export function denseBandVelocity(
+  signal: Float32Array,
+  c: number,
+  settings: SpectralSettings,
+  sign: number,
+  radius = 1,
+  wrapCols = 0,
+): number {
   const { vMin, vMax } = spectralRange(settings);
   const dv = (vMax - vMin) / SPECTRAL_BINS;
   let sum = 0,
     count = 0;
-  for (let k = c - 1; k <= c + 1; k++) {
+  for (let d = -radius; d <= radius; d++) {
+    const k = wrapCols > 0 ? (((c + d) % wrapCols) + wrapCols) % wrapCols : c + d;
     const base = k * SPECTRAL_BINS;
     if (k < 0 || base + SPECTRAL_BINS > signal.length) continue;
     const col = signal.subarray(base, base + SPECTRAL_BINS);
@@ -129,7 +144,13 @@ export function denseBandVelocity(signal: Float32Array, c: number, settings: Spe
 
 /** Return a measured column, never a value borrowed from a neighbour. An isolated spike
  * has no support on the two shoulders. A broad flat crest is marked near its centre. */
-export function supportedWavePeak(values: readonly number[], start: number, end: number, binWidth: number) {
+export function supportedWavePeak(
+  values: readonly number[],
+  start: number,
+  end: number,
+  binWidth: number,
+  maxDropFrac = 0.18,
+) {
   let best = -1,
     bestValue = 0,
     bestSupport = 0;
@@ -138,7 +159,7 @@ export function supportedWavePeak(values: readonly number[], start: number, end:
     const left = Math.abs(values[i - 1]!),
       right = Math.abs(values[i + 1]!);
     const support = Math.min(left, right);
-    if (support <= 0 || v - support > Math.max(3 * binWidth, 0.18 * v)) continue;
+    if (support <= 0 || v - support > Math.max(3 * binWidth, maxDropFrac * v)) continue;
     if (v > bestValue || (v === bestValue && left + right > bestSupport)) {
       best = i;
       bestValue = v;

@@ -48,9 +48,10 @@ export function checkAorticEnvelope(
     proximalCount = 0,
     atrialCount = 0,
     unsupportedCount = 0;
+  const cols = Math.floor(strip.length / SPECTRAL_BINS);
   for (let i = 0; i < velocities.length; i++) {
     const v = velocities[i]!;
-    const col = start + i;
+    const col = cols > 0 ? (start + i) % cols : start + i;
     const signal = strip.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS);
     if (!v || isClickColumn(signal, settings, true)) {
       borderRun = 0;
@@ -131,10 +132,11 @@ export function checkMitralRegurgitationEnvelope(
   let evaluable = 0,
     supported = 0,
     clipped = 0;
+  const cols = Math.floor(strip.length / SPECTRAL_BINS);
   for (let j = 0; j < velocities.length; j++) {
     const v = velocities[j]!,
       speed = Math.abs(v),
-      col = start + j;
+      col = cols > 0 ? (start + j) % cols : start + j;
     const signal = strip.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS);
     if (!v || isClickColumn(signal, settings, true)) {
       clipped = 0;

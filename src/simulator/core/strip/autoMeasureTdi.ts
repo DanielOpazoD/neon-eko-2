@@ -1,9 +1,11 @@
+import { aseSweepDurationS } from '@/clinical/formulas';
 import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from '@/simulator/doppler/spectral/spectrum';
 import { denseBandVelocity, denseWaveRim, supportedWavePeak } from './denseWavePeak';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import type { PhaseMarks } from '../protocol';
 import type { AutoStripMeasureResult } from './autoMeasureStrip';
-import { findSpectralBeatSpans, type BeatSpan } from './stripBeatSpans';
+import { STRIP_MM_WIDTH } from './autoTrace';
+import { findSpectralBeatSpans, spanColAt, spanLength, type BeatSpan } from './stripBeatSpans';
 
 interface TdiPeakHit {
   beatIndex: number;
@@ -15,10 +17,12 @@ interface TdiPeakHit {
 function findTdiPeak(
   strip: Float32Array,
   display: Float32Array | null | undefined,
+  cols: number,
   candidates: readonly BeatSpan[],
   phase: Float32Array,
   spectral: SpectralSettings,
   pixelsPerColumn: number,
+  spc: number,
   start: number,
   end: number,
   direction: number,
@@ -27,28 +31,46 @@ function findTdiPeak(
   overrun = 0,
   /** Report the velocity of the dense band at the crest column (`denseBandVelocity`) instead of its rim. */
   band = false,
+  /** At slow sweep (`25 mm/s`) on a narrow atrial-cut wave, read the crest column alone instead of 3-col averaging. */
+  singleColBand = false,
 ): TdiPeakHit | null {
   const { vMin, vMax } = spectralRange(spectral);
+  const safeSpc = Math.max(1e-6, spc);
+  const minSpanCols = Math.max(2, Math.round(0.02 / safeSpc));
+  const maxDropFrac = Math.min(0.45, 0.18 * Math.max(1, safeSpc / 0.005));
   for (const beat of candidates) {
-    let first = beat.c0,
-      last = beat.c1;
-    while (first <= last && phase[first]! < start) first++;
-    while (last >= first && phase[last]! > end) last--;
-    if (last - first < 4) continue;
+    const totalLen = spanLength(beat, cols);
+    let firstOff = 0,
+      lastOff = totalLen - 1;
+    while (firstOff <= lastOff && phase[spanColAt(beat, firstOff, cols)]! < start) firstOff++;
+    while (lastOff >= firstOff && phase[spanColAt(beat, lastOff, cols)]! > end) lastOff--;
+    if (lastOff - firstOff < minSpanCols) continue;
     // the peak needs a column on each side (supportedWavePeak): one past the end lets the last column of a cut wave
     // stand as its crest, and cannot be marked itself
-    const lean = Math.min(overrun, beat.c1 - last);
-    last += lean;
+    const lean = Math.min(overrun, totalLen - 1 - lastOff);
+    lastOff += lean;
+    const firstCol = spanColAt(beat, firstOff, cols);
+    const lastCol = spanColAt(beat, lastOff, cols);
     // Tissue Doppler has a narrow high-power band and broad low-power spectral skirts.
     const sign = spectral.invert ? -direction : direction;
-    const rim = denseWaveRim(strip, display, first, last, spectral, sign, true);
-    const index = supportedWavePeak(rim, 0, rim.length - 1 - lean, (vMax - vMin) / SPECTRAL_BINS);
-    if (index >= 0 && Math.abs(rim[index]!) >= minimum)
+    const rim = denseWaveRim(strip, display, firstCol, lastCol, spectral, sign, true);
+    const index = supportedWavePeak(
+      rim,
+      0,
+      rim.length - 1 - lean,
+      (vMax - vMin) / SPECTRAL_BINS,
+      maxDropFrac,
+    );
+    if (index >= 0 && Math.abs(rim[index]!) >= minimum) {
+      const crestCol = (firstCol + index) % cols;
       return {
         beatIndex: beat.beatIndex,
-        xPx: (first + index + 0.5) * pixelsPerColumn,
-        velocityMps: band ? denseBandVelocity(strip, first + index, spectral, sign) : rim[index]!,
+        xPx: (crestCol + 0.5) * pixelsPerColumn,
+        velocityMps: band
+          ? denseBandVelocity(strip, crestCol, spectral, sign, singleColBand ? 0 : 1, beat.wrapped ? cols : 0)
+          : rim[index]!,
       };
+    }
   }
   return null;
 }
@@ -85,6 +107,7 @@ export function autoMeasureTdiEPrime(
   }
 
   const pixelsPerColumn = (displayCols || cols) / cols;
+  const spc = aseSweepDurationS(spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH) / cols;
   const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
   const reqEnd = Math.min(phaseMarks.aStart, phaseMarks.eEnd, 0.98);
   const candidates = spans
@@ -113,16 +136,19 @@ export function autoMeasureTdiEPrime(
   const hit = findTdiPeak(
     strip,
     display,
+    cols,
     candidates,
     stripPhase,
     spectral,
     pixelsPerColumn,
+    spc,
     wStart,
     wEnd,
     -1,
     0.022,
     cutByAtrium ? 1 : 0,
     true,
+    cutByAtrium && spc > 0.007,
   );
   if (hit) {
     return {
@@ -172,6 +198,7 @@ export function autoMeasureRvSPrime(
   }
 
   const pixelsPerColumn = (displayCols || cols) / cols;
+  const spc = aseSweepDurationS(spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH) / cols;
   const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
   const wStart = phaseMarks.ejectionStart;
   const wEnd = phaseMarks.ejectionEnd;
@@ -191,10 +218,12 @@ export function autoMeasureRvSPrime(
   const hit = findTdiPeak(
     strip,
     display,
+    cols,
     candidates,
     stripPhase,
     spectral,
     pixelsPerColumn,
+    spc,
     wStart,
     wEnd,
     1,

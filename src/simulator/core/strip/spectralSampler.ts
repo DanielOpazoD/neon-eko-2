@@ -776,11 +776,24 @@ export function computeGateInfo(
     const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
     const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
     const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
-    // Same receive range as the strip, so the angle badge and the technique check see its flow.
+    const lx = beam.lateral.x * ct - beam.forward.x * sn,
+      ly = beam.lateral.y * ct - beam.forward.y * sn,
+      lz = beam.lateral.z * ct - beam.forward.z * sn;
+    const lhx = lx * hf.ex.x + ly * hf.ex.y + lz * hf.ex.z;
+    const lhy = lx * hf.ey.x + ly * hf.ey.y + lz * hf.ey.z;
+    const lhz = lx * hf.ez.x + ly * hf.ez.y + lz * hf.ez.z;
+    const nhx = beam.normal.x * hf.ex.x + beam.normal.y * hf.ex.y + beam.normal.z * hf.ex.z;
+    const nhy = beam.normal.x * hf.ey.x + beam.normal.y * hf.ey.y + beam.normal.z * hf.ey.z;
+    const nhz = beam.normal.x * hf.ez.x + beam.normal.y * hf.ez.y + beam.normal.z * hf.ez.z;
+    const focusCm = spectralFocusCm(inp, spec);
+    // Same receive range and 5-tap cross-beam footprint as sampleSpectralColumn, maximizing
+    // projected axial speed |v·d| so the angle badge and technique checks match the jet that
+    // actually drives the CW envelope.
     const cwRangeCm = cwReceiveRangeCm(spec);
-    const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${cwRangeCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
+    const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${lhx.toFixed(4)},${lhy.toFixed(4)},${lhz.toFixed(4)}|${focusCm.toFixed(2)}|${cwRangeCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
     if (gateFlow.key !== cwKey) {
       let best = 0;
+      let bestAxial = -1;
       let bx = 0,
         by = 0,
         bz = 0;
@@ -798,51 +811,87 @@ export function computeGateInfo(
         (beam.origin.y - hf.origin.y) * hf.ez.y +
         (beam.origin.z - hf.origin.z) * hf.ez.z;
       const halves: [number[], number[]] = [[0, 0, 0, 0], [0, 0, 0, 0]];
+      const halfAxial: [number, number] = [-1, -1];
       // Pure spatial intersection probe (dz = 1 bypasses sampleFlow's 20° envelope angle cutoff so
       // placement is decoupled from beam–flow alignment, which evaluateTechnique grades via phaseAngleDeg).
       const ray = { dx: 0, dy: 0, dz: 1, mitral: 0, aorticRegurgitation: 0 };
-      for (let k = 0; k < 12; k++) {
-        const ph = k / 12;
+      for (let k = 0; k < 16; k++) {
+        const ph = k / 16;
         const tS = ph * ctx.tables.rrS;
         // mitral closure to opening holds the systolic jets (AS, MR, TR, LVOT) and the isovolumic AR, collinear with
         // the aortic jet; the rest of the beat holds the filling and the diastolic AR (which can outrun the forward
         // jet on an off-axis line: the systolic specs are then graded on the forward jet)
-        const half = halves[tS >= SYSTOLIC_CLOSURE_S && tS < ctx.tables.timings.mitralOpenS ? 0 : 1];
+        const halfIdx = tS >= SYSTOLIC_CLOSURE_S && tS < ctx.tables.timings.mitralOpenS ? 0 : 1;
+        const half = halves[halfIdx]!;
         const diastolicRay = tS >= ctx.tables.timings.ejectionEndS ? ray : undefined;
         const sc = ctx.scene(ph);
         const cls = sceneClassifier(sc);
         const hp = sc.heartPose;
-        for (let rr = 1.5; rr <= cwRangeCm - 0.5; rr += 0.4) {
-          const rx = beam.origin.x + dx * rr;
-          const ry = beam.origin.y + dy * rr;
-          const rz = beam.origin.z + dz * rr;
-          if (cls(rx, ry, rz, tissueSample) === 0 || tissueSample.tissue !== Tissue.Blood) continue;
+        const probeTap = (rr: number, du: number, dv: number, isCenter: boolean): number => {
+          const rx = beam.origin.x + dx * rr + lx * du + beam.normal.x * dv;
+          const ry = beam.origin.y + dy * rr + ly * du + beam.normal.y * dv;
+          const rz = beam.origin.z + dz * rr + lz * du + beam.normal.z * dv;
+          const hit = cls(rx, ry, rz, tissueSample);
+          if (hit === 0 || tissueSample.tissue !== Tissue.Blood) return hit;
+          const tapDiastolicRay = isCenter ? diastolicRay : undefined;
           sampleFlow(
             ctx.flow,
             ctx.tables,
             hp,
             ph,
-            oxH + dhx * rr,
-            oyH + dhy * rr,
-            ozH + dhz * rr,
+            oxH + dhx * rr + lhx * du + nhx * dv,
+            oyH + dhy * rr + lhy * du + nhy * dv,
+            ozH + dhz * rr + lhz * du + nhz * dv,
             flowSample,
             tissueSample.structure,
-            diastolicRay,
+            tapDiastolicRay,
           );
-          if (!flowSample.present) continue;
-          if (diastolicRay) mitralCore = Math.max(mitralCore, Math.abs(diastolicRay.mitral));
-          const sp = Math.hypot(flowSample.vx, flowSample.vy, flowSample.vz);
-          if (sp > best) {
+          if (!flowSample.present) return hit;
+          if (tapDiastolicRay) mitralCore = Math.max(mitralCore, Math.abs(tapDiastolicRay.mitral));
+          const vx = flowSample.vx;
+          const vy = flowSample.vy;
+          const vz = flowSample.vz;
+          const sp = Math.hypot(vx, vy, vz);
+          const axial = Math.abs(vx * dhx + vy * dhy + vz * dhz);
+          if (axial > bestAxial || (axial === bestAxial && sp > best)) {
+            bestAxial = axial;
             best = sp;
-            bx = flowSample.vx;
-            by = flowSample.vy;
-            bz = flowSample.vz;
+            bx = vx;
+            by = vy;
+            bz = vz;
           }
-          if (sp > half[0]!) {
+          if (
+            sp >= CW_PHASE_FLOW_MIN_MPS &&
+            (axial > halfAxial[halfIdx]! || (axial === halfAxial[halfIdx]! && sp > half[0]!))
+          ) {
+            halfAxial[halfIdx] = axial;
             half[0] = sp;
-            half[1] = flowSample.vx;
-            half[2] = flowSample.vy;
-            half[3] = flowSample.vz;
+            half[1] = vx;
+            half[2] = vy;
+            half[3] = vz;
+          }
+          return hit;
+        };
+        for (let rr = 1.5; rr <= cwRangeCm - 0.5; rr += 0.25) {
+          const wl = beamHalfWidthCm(rr, focusCm);
+          const we = sliceHalfWidthCm(rr);
+          const centerCls = probeTap(rr, 0, 0, true);
+          if (
+            centerCls === 2 ||
+            (centerCls === 1 &&
+              (tissueSample.tissue === Tissue.Blood ||
+                tissueSample.structure === Structure.DescendingAorta ||
+                tissueSample.structure === Structure.PosteriorMediastinum ||
+                tissueSample.structure === Structure.SuperiorMediastinum ||
+                tissueSample.structure === Structure.PericardialFat ||
+                tissueSample.structure === Structure.Diaphragm ||
+                (tissueSample.structure === Structure.ChestWall &&
+                  tissueSample.sdf > -Math.max(0.55 * wl, 0.5 * we) - 0.1)))
+          ) {
+            probeTap(rr, -0.55 * wl, 0, false);
+            probeTap(rr, 0.55 * wl, 0, false);
+            probeTap(rr, 0, -0.5 * we, false);
+            probeTap(rr, 0, 0.5 * we, false);
           }
         }
       }
