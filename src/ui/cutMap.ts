@@ -476,6 +476,22 @@ const FROZEN_LANDMARK_LABEL: Partial<Record<Structure, string>> = {
   [Structure.TricuspidValve]: 'VT',
   [Structure.CoronarySinus]: 'SC',
 };
+/**
+ * Landmarks that use the reduced frozen-frame area floor (0.04%, min 15 px): the merged mitral/tricuspid valves and
+ * coronary sinus plus the defining anatomical landmarks (papillary muscles, hepatic vein, interatrial septum, LVOT,
+ * aortic valve and pulmonary valve).
+ */
+const FROZEN_LANDMARKS = new Set<Structure>([
+  Structure.MitralAnterior,
+  Structure.TricuspidValve,
+  Structure.CoronarySinus,
+  Structure.PapillaryMuscle,
+  Structure.HepaticVein,
+  Structure.InteratrialSeptum,
+  Structure.Lvot,
+  Structure.AorticValve,
+  Structure.PulmonaryValve,
+]);
 
 /** The name the cut map writes over a structure of `frozenLabelIds` on a frozen frame. */
 export function frozenCutMapLabel(id: Structure): string | undefined {
@@ -507,7 +523,7 @@ export function cutMapLabelFloor(
   const floor = Math.max(60, 0.004 * width * height);
   if (!frozen) return floor;
   const landmark = Math.max(15, 0.0004 * width * height);
-  return (id) => (FROZEN_LANDMARK_LABEL[id as Structure] !== undefined ? landmark : floor);
+  return (id) => (FROZEN_LANDMARKS.has(id as Structure) ? landmark : floor);
 }
 
 export interface CutMapLabel {
@@ -583,6 +599,26 @@ export function placeLabels(
     )
     .sort((a, b) => (rank ? rank(a.id) - rank(b.id) : 0) || b.count - a.count);
   if (!wanted.length) return [];
+  const height = lut.length / width;
+  // Guard by label text so AHA segment IDs 15/17 (which collide numerically with AorticValve/AorticRoot)
+  // never trigger concentric Ao/VAo pairing when `placeLabels` runs on `segIds`.
+  const isAvAoMap =
+    labelOf(Structure.AorticValve) === 'VAo' && labelOf(Structure.AorticRoot) === 'Ao';
+  const avStat = isAvAoMap ? wanted.find((s) => s.id === Structure.AorticValve) : undefined;
+  const aoStat = isAvAoMap ? wanted.find((s) => s.id === Structure.AorticRoot) : undefined;
+  const aoW = aoStat && aoStat.minX !== undefined && aoStat.maxX !== undefined ? aoStat.maxX - aoStat.minX : 0;
+  const aoH = aoStat ? aoStat.maxY - aoStat.minY : 0;
+  // Concentric aortic valve inside the circular aortic root (frozen PSAX-AV): VAo's centroid sits within the inner
+  // core of Ao on all four sides (never true in long-axis PLAX/A5C/A3C, where the valve sits at one end of the root).
+  // Resolving the pair together lets Ao slide around VAo onto a clear rim pixel so VAo is visible alongside Ao.
+  const concentricAvAo =
+    !!avStat &&
+    !!aoStat &&
+    aoW > 0 &&
+    aoH > 0 &&
+    Math.abs(avStat.cx - aoStat.cx) <= aoW * 0.2 &&
+    Math.abs(avStat.cy - aoStat.cy) <= aoH * 0.2;
+
   // one pass over the map: for every wanted region, the pixels nearest to its centroid and to the centroid
   // shifted a third of the region's height up and down, of its width left and right, and both (the fallbacks when the
   // first spot is taken). Without the diagonals, keeping clear of the index dot and the depth numbers cost names: the
@@ -598,6 +634,11 @@ export function placeLabels(
     if (s.minX !== undefined && s.maxX !== undefined) {
       const dx = (s.maxX - s.minX) / 3;
       offsets.push([-dx, 0], [dx, 0], [-dx, -dy], [dx, -dy], [-dx, dy], [dx, dy]);
+      if (concentricAvAo && (s === aoStat || s === avStat)) {
+        const rx = (s.maxX - s.minX) / 2;
+        const ry = (s.maxY - s.minY) / 2;
+        offsets.push([0, -ry], [0, ry], [-rx, 0], [rx, 0], [-rx, -ry], [rx, -ry], [-rx, ry], [rx, ry]);
+      }
     }
     anchors.set(
       s.id,
@@ -629,22 +670,116 @@ export function placeLabels(
   }
   const placed: MapBox[] = [...obstacles];
   const out: CutMapLabel[] = [];
-  for (const s of wanted) {
+  const boxOf = (x: number, y: number, w: number, h: number): MapBox => ({
+    x0: x - w / 2 - 2,
+    y0: y - h / 2 - 1,
+    x1: x + w / 2 + 2,
+    y1: y + h / 2 + 1,
+  });
+  const collides = (a: MapBox, b: MapBox) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  const free = (box: MapBox) => !placed.some((p) => collides(box, p));
+  const inBounds = (box: MapBox) => box.x0 >= 0 && box.x1 <= width - 1 && box.y0 >= 0 && box.y1 <= height - 1;
+  /** Nearest pixel of `stat` whose box clears `placed`, canvas bounds, and an optional companion box. */
+  const nearestFreePixel = (
+    stat: RegionStat,
+    w: number,
+    h: number,
+    avoid?: MapBox,
+  ): { x: number; y: number; box: MapBox } | null => {
+    const x0 = Math.max(0, stat.minX ?? 0);
+    const x1 = Math.min(width - 1, stat.maxX ?? width - 1);
+    const y0 = Math.max(0, stat.minY);
+    const y1 = Math.min(height - 1, stat.maxY);
+    let best: { x: number; y: number; box: MapBox; d: number } | null = null;
+    for (let y = y0; y <= y1; y++) {
+      const row = y * width;
+      for (let x = x0; x <= x1; x++) {
+        const k = lut[row + x]!;
+        if (k < 0 || ids[k] !== stat.id) continue;
+        const d = (x - stat.cx) ** 2 + (y - stat.cy) ** 2;
+        if (best && d >= best.d) continue;
+        const box = boxOf(x, y, w, h);
+        if (!inBounds(box) || !free(box) || (avoid && collides(box, avoid))) continue;
+        best = { x, y, box, d };
+      }
+    }
+    return best ? { x: best.x, y: best.y, box: best.box } : null;
+  };
+  const placeOne = (s: RegionStat) => {
     const text = labelOf(s.id)!;
     const { w, h } = measure(text);
     for (const a of anchors.get(s.id)!) {
-      const box = {
-        x0: a.x - w / 2 - 2,
-        y0: a.y - h / 2 - 1,
-        x1: a.x + w / 2 + 2,
-        y1: a.y + h / 2 + 1,
-      };
-      if (placed.some((p) => box.x0 < p.x1 && box.x1 > p.x0 && box.y0 < p.y1 && box.y1 > p.y0))
-        continue;
+      const box = boxOf(a.x, a.y, w, h);
+      if (!free(box)) continue;
       placed.push(box);
       out.push({ id: s.id, text, x: a.x, y: a.y });
-      break;
+      return true;
     }
+    return false;
+  };
+  const placeConcentricAvAo = () => {
+    if (!aoStat || !avStat) return;
+    const avText = labelOf(avStat.id)!;
+    const aoText = labelOf(aoStat.id)!;
+    const avSize = measure(avText);
+    const aoSize = measure(aoText);
+    const seenAv = new Set<number>();
+    for (const aAv of anchors.get(avStat.id)!) {
+      const avKey = Math.round(aAv.y) * width + Math.round(aAv.x);
+      if (seenAv.has(avKey)) continue;
+      seenAv.add(avKey);
+      const avBox = boxOf(aAv.x, aAv.y, avSize.w, avSize.h);
+      if (!free(avBox) || !inBounds(avBox)) continue;
+      // Try Ao's precomputed anchors first, then scan Ao's bounding box for any free rim pixel.
+      for (const aAo of anchors.get(aoStat.id)!) {
+        const aoBox = boxOf(aAo.x, aAo.y, aoSize.w, aoSize.h);
+        if (!free(aoBox) || !inBounds(aoBox) || collides(avBox, aoBox)) continue;
+        placed.push(avBox, aoBox);
+        out.push(
+          { id: aoStat.id, text: aoText, x: aAo.x, y: aAo.y },
+          { id: avStat.id, text: avText, x: aAv.x, y: aAv.y },
+        );
+        return;
+      }
+      const aoSpot = nearestFreePixel(aoStat, aoSize.w, aoSize.h, avBox);
+      if (aoSpot) {
+        placed.push(avBox, aoSpot.box);
+        out.push(
+          { id: aoStat.id, text: aoText, x: aoSpot.x, y: aoSpot.y },
+          { id: avStat.id, text: avText, x: aAv.x, y: aAv.y },
+        );
+        return;
+      }
+    }
+    // When only one fits in a narrow concentric cut, keep the root label (rank 1) unless VAo alone fits.
+    placeOne(aoStat);
+    placeOne(avStat);
+  };
+  if (!rank) {
+    // Without a rank function (e.g. on-image anatomy pills sorted by size), resolve the concentric pair
+    // right at aoStat's natural position in `wanted` rather than deferring it behind smaller regions.
+    for (const s of wanted) {
+      if (concentricAvAo && s === avStat) continue;
+      if (concentricAvAo && s === aoStat) {
+        placeConcentricAvAo();
+        continue;
+      }
+      placeOne(s);
+    }
+  } else {
+    const aoRank = aoStat ? rank(aoStat.id) : 0;
+    let avAoDone = !concentricAvAo;
+    for (const s of wanted) {
+      if (concentricAvAo && (s === aoStat || s === avStat)) continue;
+      // Place the concentric (Ao, VAo) pair right after all other rank-0/rank-1 structures so VAo never
+      // displaces a chamber or another great vessel / outflow tract (e.g. TSVD in suprasternal arch).
+      if (!avAoDone && rank(s.id) > aoRank) {
+        placeConcentricAvAo();
+        avAoDone = true;
+      }
+      placeOne(s);
+    }
+    if (!avAoDone) placeConcentricAvAo();
   }
   return out;
 }

@@ -13,16 +13,21 @@ import { canonicalBeam, canonicalControl } from '@/simulator/windows/viewTargets
 import { Slider } from '@/ui/controls';
 import {
   beamFrameFromPose,
+  clearResidualSteering,
   contactQuality,
   controlAimingAt,
+  manipulateProbe,
   nudgedControl,
   orientationAtSkin,
   poseFromControl,
   probeCompressionCm,
   reheldDials,
+  steerSectorInPlane,
   stepProbe,
   type ProbeControl,
 } from './pose';
+import { useSimStore } from '@/app/store';
+import { lerpControl } from './interpolate';
 
 const normalCase = loadCaseById('normal-excellent');
 const thorax = createThoraxModel(normalCase.bodyHabitus, normalCase.acousticWindow, {
@@ -371,5 +376,101 @@ describe('The tilt and rock limits hold the probe as held, not a drifted dial su
     assert.equal(fillOf(75, -70, 70), '100%');
     assert.equal(fillOf(0, -60, 60), '50%');
     assert.equal(fillOf(10, 10, 10), '0%');
+  });
+});
+
+describe('Residual grip.steering cleanup on manual slide', () => {
+  const { heart, thorax: restThorax } = buildCaseModels(normalCase, REST_PATIENT);
+
+  test('sliding manually > 1.5 cm or across windows clears PLAX/A4C steering without jumping orientation or dials, eliminating phantom rock on A4C -> A2C', () => {
+    const plax = canonicalControl(getViewTarget('plax'), heart, restThorax);
+    const a4c = canonicalControl(getViewTarget('a4c'), heart, restThorax);
+    assert.ok(plax.grip?.steering, 'PLAX preset carries electronic steering');
+    assert.deepEqual(plax.grip.steering.anchor, { u: plax.u, v: plax.v });
+
+    // Local slide (<= 1.5 cm inside parasternal) and local rotation (PLAX -> PSAX-PM) keep steering intact.
+    const smallSlide = manipulateProbe(plax, { ...plax, u: plax.u + 0.5, v: plax.v });
+    assert.deepEqual(smallSlide.grip?.steering, plax.grip.steering);
+    const psaxPm = nudgedControl(plax, 0, 90);
+    assert.deepEqual(psaxPm.grip?.steering, plax.grip.steering);
+
+    // Manual store slide from PLAX to the apical window clears residual steering cleanly.
+    const saved = useSimStore.getState();
+    try {
+      useSimStore.setState({ probe: plax, frozen: false });
+      useSimStore.getState().setProbe({ u: a4c.u, v: a4c.v });
+      const atApex = useSimStore.getState().probe;
+      assert.equal(atApex.grip?.steering, undefined, 'steering cleared on cross-window slide');
+      assert.deepEqual(orientationAtSkin(atApex), orientationAtSkin(plax), '2D beam orientation is preserved bit-for-bit');
+      assert.ok(
+        radToDeg(qAngleBetween(orientationAtSkin(plax), orientationAtSkin(atApex))) < 1e-4,
+        '2D beam orientation does not jump when clearing steering',
+      );
+      assert.equal(atApex.rotationDeg, plax.rotationDeg);
+      assert.equal(atApex.tiltDeg, plax.tiltDeg);
+      assert.equal(atApex.rockDeg, plax.rockDeg);
+
+      // Shaft orientation is realigned with the acoustic beam once steering is cleared.
+      const poseAtApex = poseFromControl(restThorax, atApex);
+      assert.deepEqual(poseAtApex.shaftOrientation, poseAtApex.orientation, 'shaftOrientation realigns with beam orientation');
+
+      // Rotating -60° (manual A4C -> A2C) turns purely about the beam axis with zero phantom rock.
+      const before = beamFrameFromPose(poseAtApex);
+      useSimStore.getState().nudgeProbe({ rotationDeg: -60 });
+      const rotated = useSimStore.getState().probe;
+      const after = beamFrameFromPose(poseFromControl(restThorax, rotated));
+      const rockErrDeg = radToDeg(Math.acos(Math.min(1, Math.max(-1, dot(before.forward, after.forward)))));
+      assert.ok(rockErrDeg < 1e-6, `expected zero phantom rock on -60° rotation, got ${rockErrDeg}°`);
+
+      // A4C overview steering (-6°) stays on local turns, clears on >1.5 cm slide via nudgeProbe.
+      const a4cOverview = steerSectorInPlane(a4c, -6);
+      assert.ok(a4cOverview.grip?.steering);
+      useSimStore.setState({ probe: a4cOverview, frozen: false });
+      useSimStore.getState().nudgeProbe({ tiltDeg: 4 });
+      assert.ok(useSimStore.getState().probe.grip?.steering, 'local tilt keeps A4C overview steering');
+      const beforeSlide = useSimStore.getState().probe;
+      useSimStore.getState().nudgeProbe({ u: 2.0 });
+      const slidFar = useSimStore.getState().probe;
+      assert.equal(slidFar.grip?.steering, undefined, 'slide > 1.5 cm releases A4C steering');
+      assert.deepEqual(orientationAtSkin(slidFar), orientationAtSkin(beforeSlide), 'A4C slide preserves beam orientation without jump');
+
+      // Legacy steering without an anchor releases once cumulative small slides exceed 1.5 cm.
+      const legacy: ProbeControl = {
+        ...plax,
+        grip: { ...plax.grip!, steering: { at0: plax.grip.steering.at0, at90: plax.grip.steering.at90 } },
+      };
+      useSimStore.setState({ probe: legacy, frozen: false });
+      useSimStore.getState().nudgeProbe({ u: 0.6 });
+      assert.ok(useSimStore.getState().probe.grip?.steering?.anchor, 'first small slide stamps anchor');
+      useSimStore.getState().nudgeProbe({ u: 0.6 });
+      assert.ok(useSimStore.getState().probe.grip?.steering, '1.2 cm still inside threshold');
+      useSimStore.getState().nudgeProbe({ u: 0.6 });
+      assert.equal(useSimStore.getState().probe.grip?.steering, undefined, '1.8 cm clears legacy steering');
+    } finally {
+      useSimStore.setState({ probe: saved.probe, frozen: saved.frozen });
+    }
+
+    // Direct helper check: clearResidualSteering is a no-op when unsteered or within 1.5 cm in the same window.
+    assert.equal(clearResidualSteering(plax), plax);
+
+    // lerpControl preserves/stamps steering anchor even when interpolating legacy grips without an anchor.
+    const legacyFrom: ProbeControl = {
+      ...plax,
+      grip: { ...plax.grip!, steering: { at0: plax.grip.steering.at0, at90: plax.grip.steering.at90 } },
+    };
+    const midFromLegacy = lerpControl(legacyFrom, a4c, 0.5);
+    assert.deepEqual(midFromLegacy.grip?.steering?.anchor, { u: plax.u, v: plax.v });
+    const legacyTo: ProbeControl = {
+      ...a4c,
+      grip: {
+        rotationDeg: a4c.rotationDeg,
+        tiltDeg: a4c.tiltDeg,
+        rockDeg: a4c.rockDeg,
+        orientation: orientationAtSkin(a4c),
+        steering: { at0: -6, at90: 0 },
+      },
+    };
+    const midToLegacy = lerpControl(plax, legacyTo, 0.5);
+    assert.deepEqual(midToLegacy.grip?.steering?.anchor, { u: a4c.u, v: a4c.v });
   });
 });

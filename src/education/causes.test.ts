@@ -21,7 +21,10 @@ import { GuidancePanel } from '@/ui/GuidancePanel';
 import { explainAnalysis, type CausalExplanation } from './causes';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 
-type GainReading = Pick<ViewAnalysis, 'overgain' | 'darkMyocardium' | 'reducedPowerDb' | 'noiseLimitedPower'>;
+type GainReading = Pick<
+  ViewAnalysis,
+  'overgain' | 'darkMyocardium' | 'reducedPowerDb' | 'noiseLimitedPower' | 'lvTgcDb' | 'lvBloodTgcDb'
+>;
 
 /** A recognised view whose only failing component is the gain, with what the gain check read. */
 function gainFailing(reading: GainReading): ViewAnalysis {
@@ -312,22 +315,23 @@ describe('Causal explanation of the gain, with the transmit power (decision 361)
       const codes = reduced.causes.map((c) => c.code);
       assert.ok(codes.includes('reduced-power') && !codes.includes('over-gain'), codes.join(', '));
 
-      // at full power the analysis records no power, the hint names the lowered TGC (gain +3 dB, every band −10 dB),
-      // and the explanation is the under-gain one, whose remedy names the TGC (TGC −10 with gain +3 read as over-gain
-      // from the gain's sign)
+      // at full power the analysis records no power, and both the hint and «Por qué» name the lowered TGC
+      // (gain +3 dB, every band −10 dB) instead of blaming global gain
       const full = look({ powerDb: 0, gainDb: 3, tgcDb: inp.settings.tgcDb.map(() => -10) });
       assert.ok(full.v.components.gain < 0.7, `gain component ${full.v.components.gain}`);
       assert.equal(full.v.reducedPowerDb, undefined);
       assert.ok(!('reducedPowerDb' in full.v), 'absent at full power');
+      assert.ok((full.v.lvTgcDb ?? 0) <= -9, `expected lvTgcDb <= -9, got ${full.v.lvTgcDb}`);
       assert.deepEqual(full.gainHints, []);
       assert.ok(
         full.v.hints.includes('Miocardio oscuro: la TGC está bajada a esa profundidad. Sube esas bandas o pulsa Reset en TGC.'),
         full.v.hints.join(' | '),
       );
-      assert.deepEqual(
-        full.causes.filter((c) => /gain|power/.test(c.code)),
-        [UNDER_GAIN],
-      );
+      const fullCauses = full.causes.filter((c) => /gain|power/.test(c.code));
+      assert.equal(fullCauses.length, 1);
+      assert.equal(fullCauses[0]!.code, 'under-gain');
+      assert.match(fullCauses[0]!.cause, /La TGC está bajada/);
+      assert.match(fullCauses[0]!.remedy, /Sube las bandas de TGC.*Reset en TGC/);
 
       // the finding's dark A4C at gain −20 dB: a 1 dB cut (2 dB of echo) is not what darkens it, and is not named
       const trivial = look({ powerDb: -1, gainDb: -20 });
@@ -890,5 +894,90 @@ describe('Depth and plane causes follow the recognised view', () => {
       'Amplía el sector para incluir Aurícula derecha; para Válvula tricúspide, Ventrículo derecho, ajusta la profundidad y el ángulo y comprueba que no queden bajo una sombra.',
     );
     assert.match(remedy(v) ?? '', /^Ajusta la profundidad y el ángulo/);
+  });
+});
+
+describe('Tutor TGC coherence between hints and «Por qué»', () => {
+  it('diagnoses lowered and raised TGC bands coherently in gainHint and explainAnalysis without blaming global gain', () => {
+    const def = settings({ gainDb: -3 });
+    // Lowered TGC over LV myocardium: both hint and «Por qué» name TGC, never global gain
+    const lowTgcV = gainFailing({ overgain: false, darkMyocardium: true, lvTgcDb: -8 });
+    const [lowCause] = explainAnalysis(lowTgcV, def, '2d');
+    assert.equal(lowCause!.code, 'under-gain');
+    assert.match(lowCause!.cause, /La TGC está bajada/);
+    assert.match(lowCause!.remedy, /Sube las bandas de TGC.*Reset en TGC/);
+    assert.doesNotMatch(lowCause!.cause, /Ganancia insuficiente/);
+    assert.equal(
+      gainHint(false, true, null, '2d', def, -8),
+      'Miocardio oscuro: la TGC está bajada a esa profundidad. Sube esas bandas o pulsa Reset en TGC.',
+    );
+
+    // Raised TGC over LV cavity: both hint and «Por qué» name TGC, never global gain
+    const highTgcV = gainFailing({ overgain: true, darkMyocardium: false, lvBloodTgcDb: 10 });
+    const [highCause] = explainAnalysis(highTgcV, def, '2d');
+    assert.equal(highCause!.code, 'over-gain');
+    assert.match(highCause!.cause, /La TGC está subida/);
+    assert.match(highCause!.remedy, /Baja las bandas de TGC.*Reset en TGC/);
+    assert.doesNotMatch(highCause!.cause, /Ganancia global excesiva/);
+    assert.equal(
+      gainHint(true, false, null, '2d', def, 0, false, 10),
+      'Sobreganancia por profundidad: la TGC está subida en la cavidad. Baja esas bandas o pulsa Reset en TGC.',
+    );
+
+    // When global gain is the larger cut/boost, global gain stays the cause
+    assert.deepEqual(
+      explainAnalysis(gainFailing({ overgain: false, darkMyocardium: true, lvTgcDb: -4 }), settings({ gainDb: -15 }), '2d'),
+      [UNDER_GAIN],
+    );
+    assert.deepEqual(
+      explainAnalysis(gainFailing({ overgain: true, darkMyocardium: false, lvBloodTgcDb: 4 }), settings({ gainDb: 15 }), '2d'),
+      [OVER_GAIN],
+    );
+
+    // Non-2D modalities (no TGC sliders on console) keep the standard gain wording
+    for (const modality of ['color', 'pw', 'm-mode'] as const) {
+      assert.deepEqual(explainAnalysis(lowTgcV, def, modality), [UNDER_GAIN]);
+      assert.deepEqual(explainAnalysis(highTgcV, def, modality), [OVER_GAIN]);
+      assert.equal(
+        gainHint(true, false, null, modality, def, 0, false, 10),
+        'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.',
+      );
+    }
+
+    // THI off and raised frequency keep precedence over TGC
+    assert.match(explainAnalysis(highTgcV, settings({ harmonics: false }), '2d')[0]!.cause, /THI apagado/);
+    assert.match(explainAnalysis(lowTgcV, settings({ frequencyMHz: 3.5 }), '2d')[0]!.cause, /3,5 MHz/);
+  });
+
+  it('in the simulator, lowered and raised TGC bands expose lvTgcDb/lvBloodTgcDb and keep hints and «Por qué» aligned', () => {
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp);
+    try {
+      core.step(0.02);
+      const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
+      assert.ok(res?.kind === 'canonicalControl');
+
+      // 1. Lowered TGC over near/mid LV
+      const lowSettings = { ...inp.settings, gainDb: -3, tgcDb: [-12, -12, -12, -6, 0, 0, 0, 0] };
+      core.setInput({ ...inp, probe: res.control, settings: lowSettings });
+      for (let i = 0; i < 10; i++) core.step(0.033);
+      const lowV = core.lastView!;
+      assert.ok((lowV.lvTgcDb ?? 0) <= -3, `expected lvTgcDb <= -3, got ${lowV.lvTgcDb}`);
+      assert.ok(lowV.hints.some((h) => /TGC está bajada/.test(h)), lowV.hints.join(' | '));
+      const lowCause = explainAnalysis(lowV, lowSettings, '2d', inp.patient).find((c) => c.code === 'under-gain');
+      assert.ok(lowCause && /TGC está bajada/.test(lowCause.cause), JSON.stringify(lowCause));
+
+      // 2. Raised focal TGC over LV cavity
+      const highSettings = { ...inp.settings, gainDb: 3, tgcDb: [0, 15, 15, 15, 15, 0, 0, 0] };
+      core.setInput({ ...inp, probe: res.control, settings: highSettings });
+      for (let i = 0; i < 10; i++) core.step(0.033);
+      const highV = core.lastView!;
+      assert.ok((highV.lvBloodTgcDb ?? 0) >= 6, `expected lvBloodTgcDb >= 6, got ${highV.lvBloodTgcDb}`);
+      assert.ok(highV.hints.some((h) => /TGC está subida/.test(h)), highV.hints.join(' | '));
+      const highCause = explainAnalysis(highV, highSettings, '2d', inp.patient).find((c) => c.code === 'over-gain');
+      assert.ok(highCause && /TGC está subida/.test(highCause.cause), JSON.stringify(highCause));
+    } finally {
+      core.dispose();
+    }
   });
 });

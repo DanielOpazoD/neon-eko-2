@@ -3,6 +3,7 @@ import { qFromAxisAngle, qFromBasis, qMul, qRotate } from '@/core/quat';
 import type { Vec3 } from '@/core/vec3';
 import { add, cross, degToRad, dot, normalize, scale, sub, v3 } from '@/core/vec3';
 import { skinNormal, skinZ, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 
 /**
  * Probe pose model (spec 4.3, 33, 58). The user manipulates a ProbeControl (skin position u,v +
@@ -23,11 +24,19 @@ export interface ProbeControl {
 }
 
 export type ProbeDials = Omit<ProbeControl, 'grip'>;
+export type ProbeSteering = {
+  at0: number;
+  at90: number;
+  /** Skin point (cm) where this in-plane electronic steering was established. */
+  anchor?: { u: number; v: number };
+};
 export type ProbeGrip = Pick<ProbeControl, 'rotationDeg' | 'tiltDeg' | 'rockDeg'> & {
   orientation: Quat;
   /** Lateral offsets of the sector centre at dial 0° and 90°, expressed in degrees. */
-  steering?: { at0: number; at90: number };
+  steering?: ProbeSteering;
 };
+/** Distance (cm) from a steering anchor beyond which a manual slide releases residual electronic steering. */
+export const STEERING_ANCHOR_MAX_CM = 1.5;
 const X = v3(1, 0, 0), Y = v3(0, 1, 0), Z = v3(0, 0, 1);
 
 /** Project the long-axis steering direction onto the current imaging plane. */
@@ -77,18 +86,60 @@ export function steerSectorInPlane(probe: ProbeControl, shiftDeg: number): Probe
       steering: {
         at0: (grip.steering?.at0 ?? 0) + shiftDeg * Math.cos(rotation),
         at90: (grip.steering?.at90 ?? 0) + shiftDeg * Math.sin(rotation),
+        anchor: grip.steering?.anchor ?? { u: probe.u, v: probe.v },
       },
+    },
+  };
+}
+
+/**
+ * Release residual in-plane electronic steering (`grip.steering`) once a manual slide moves the probe
+ * more than `STEERING_ANCHOR_MAX_CM` (1.5 cm) from the steering anchor or crosses into another acoustic
+ * window (`windowFromSkin`). Preserves `orientationAtSkin(probe)` exactly and keeps the dials continuous
+ * so the 2D image never jumps while `shaftOrientation` realigns with the beam and subsequent rotations
+ * (e.g. A4C → A2C) do not inject phantom rock.
+ */
+export function clearResidualSteering(probe: ProbeControl, from?: ProbeControl): ProbeControl {
+  const steering = probe.grip?.steering;
+  if (!steering) return probe;
+  const anchor = steering.anchor ?? (from ? { u: from.u, v: from.v } : undefined);
+  if (!anchor) return probe;
+  const movedFar = Math.hypot(probe.u - anchor.u, probe.v - anchor.v) > STEERING_ANCHOR_MAX_CM;
+  const changedWindow = windowFromSkin(probe.u, probe.v) !== windowFromSkin(anchor.u, anchor.v);
+  if (!movedFar && !changedWindow) {
+    if (!steering.anchor && from && (probe.u !== from.u || probe.v !== from.v)) {
+      return {
+        ...probe,
+        grip: {
+          ...probe.grip!,
+          steering: { ...steering, anchor },
+        },
+      };
+    }
+    return probe;
+  }
+  return {
+    ...probe,
+    grip: {
+      rotationDeg: probe.rotationDeg,
+      tiltDeg: probe.tiltDeg,
+      rockDeg: probe.rockDeg,
+      orientation: orientationAtSkin(probe),
     },
   };
 }
 
 /** A new angular gesture acts on the probe as currently held. Repeated ticks on one dial keep the same origin. */
 export function manipulateProbe(from: ProbeControl, to: ProbeControl): ProbeControl {
+  const base = clearResidualSteering(
+    from.u === to.u && from.v === to.v ? from : { ...from, u: to.u, v: to.v },
+    from,
+  );
   const keys = ['rotationDeg', 'tiltDeg', 'rockDeg'] as const;
-  if (keys.every(k => from[k] === to[k])) return to;
-  const g = from.grip;
-  const rebase = !g || keys.some(k => from[k] === to[k] && from[k] !== g[k]);
-  return { ...to, grip: rebase ? gripAt(from) : g };
+  if (keys.every(k => base[k] === to[k])) return base.grip === to.grip ? to : { ...to, grip: base.grip };
+  const g = base.grip;
+  const rebase = !g || keys.some(k => base[k] === to[k] && base[k] !== g[k]);
+  return { ...to, grip: rebase ? gripAt(base) : g };
 }
 
 /** The tilt and rock dial limits (`clampProbe` in the store). */
@@ -148,7 +199,7 @@ export function stepProbe(
   delta: Partial<Pick<ProbeControl, 'rotationDeg' | 'tiltDeg' | 'rockDeg'>>,
 ): ProbeControl {
   const limits = [['tiltDeg', TILT_LIMIT_DEG], ['rockDeg', ROCK_LIMIT_DEG]] as const;
-  let base = from;
+  let base = clearResidualSteering(from);
   let baseGrip: ProbeGrip | undefined;
   let held: ProbeControl | undefined;
   const next: Partial<Pick<ProbeControl, 'tiltDeg' | 'rockDeg'>> = {};
@@ -156,18 +207,18 @@ export function stepProbe(
     const d = delta[k] ?? 0;
     if (!d) continue;
     if (Math.abs(from[k] + d) > lim) {
-      held ??= reheldDials(from);
+      held ??= reheldDials(base);
       if (Math.abs(held[k] - from[k]) > DIAL_DRIFT_DEG) {
         const movedFromHeld = clampDialMove(held[k], d, lim);
         if (movedFromHeld === held[k]) {
           next[k] = from[k];
         } else {
-          if (base === from) {
-            baseGrip = gripAt(from);
-            base = { ...from, grip: baseGrip };
+          if (!baseGrip) {
+            baseGrip = gripAt(base);
+            base = { ...base, grip: baseGrip };
           }
           base[k] = held[k];
-          baseGrip![k] = held[k];
+          baseGrip[k] = held[k];
           next[k] = movedFromHeld;
         }
         continue;
@@ -177,7 +228,7 @@ export function stepProbe(
   }
   const rotation = base.rotationDeg + (delta.rotationDeg ?? 0);
   const to: ProbeControl = { ...base, rotationDeg: ((((rotation + 180) % 360) + 360) % 360) - 180, ...next };
-  if (!delta.rotationDeg && limits.every(([k]) => to[k] === base[k])) return from;
+  if (!delta.rotationDeg && limits.every(([k]) => to[k] === base[k])) return base === from ? from : base;
   return manipulateProbe(base, to);
 }
 

@@ -771,3 +771,167 @@ test('labelsOnCurrentSection searches around already-placed labels and keeps Der
     }
   }
 });
+
+test('frozen cut map uses the reduced floor for defining landmarks (MP, V. hep, TIA, TSVI, VAo, VP) and shows VAo alongside Ao in PSAX-AV', () => {
+  const W = 295,
+    H = 215;
+  const frozenFloor = cutMapLabelFloor(W, H, true);
+  assert.equal(typeof frozenFloor, 'function');
+  const floorFn = frozenFloor as (id: number) => number;
+  const landmarkMin = Math.max(15, 0.0004 * W * H);
+  const regularMin = Math.max(60, 0.004 * W * H);
+  for (const id of [
+    Structure.PapillaryMuscle,
+    Structure.HepaticVein,
+    Structure.InteratrialSeptum,
+    Structure.Lvot,
+    Structure.AorticValve,
+    Structure.PulmonaryValve,
+  ]) {
+    assert.equal(floorFn(id), landmarkMin, `frozen floor for structure ${id}`);
+  }
+  assert.equal(floorFn(Structure.LvCavity), regularMin);
+  assert.equal(cutMapLabelFloor(W, H, false), regularMin);
+
+  const live = baseInput();
+  const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
+  try {
+    // Defining landmarks in their canonical frozen views
+    for (const [viewId, expected] of [
+      ['subcostal-ivc', ['VCI', 'V. hep']],
+      ['subcostal-4c', ['VI', 'VD', 'AI', 'AD', 'TIA']],
+      ['a5c', ['VI', 'TSVI']],
+      ['psax-pm', ['VI', 'MP']],
+    ] as const) {
+      const pos = viewId.startsWith('subcostal-') ? 'subcostal-supine' : 'left-lateral';
+      const out = canonicalFrame(core, live, viewId, { patient: { ...live.patient, position: pos } });
+      const { labels } = shownLabels(out, W, H);
+      const shown = labels.map((l) => l.text);
+      for (const name of expected)
+        assert.ok(shown.includes(name), `${viewId}: expected «${name}» in (${shown.join(', ')})`);
+      core.recycle(out.rgba);
+    }
+
+    // PSAX-AV at diastole (closed tricuspid cusps): VAo and Ao both visible with 0 overlap, alongside VP & TIA
+    const preset = core.request({ kind: 'canonicalControl', viewId: 'psax-av' });
+    assert.ok(preset?.kind === 'canonicalControl');
+    core.setInput({ ...live, patient: { ...live.patient, position: 'left-lateral' }, probe: preset.control });
+    let peakOut: SimOutput | null = null;
+    let maxAv = -1;
+    for (let i = 0; i < 35; i++) {
+      const o = core.step(1 / 30);
+      if (!o) continue;
+      if (i >= 5 && o.structure.length) {
+        let count = 0;
+        for (let k = 0; k < o.structure.length; k++) if (o.structure[k] === Structure.AorticValve) count++;
+        if (count > maxAv) {
+          if (peakOut) core.recycle(peakOut.rgba);
+          peakOut = o;
+          maxAv = count;
+          continue;
+        }
+      }
+      core.recycle(o.rgba);
+    }
+    assert.ok(peakOut && maxAv > 0, 'diastolic PSAX-AV frame with AorticValve');
+    for (const [w, h] of [
+      [295, 215],
+      [245, 176],
+    ] as const) {
+      const { labels } = shownLabels(peakOut, w, h);
+      const shown = labels.map((l) => l.text);
+      assert.ok(shown.includes('VAo'), `psax-av ${w}×${h}: VAo visible (${shown.join(', ')})`);
+      assert.ok(shown.includes('Ao'), `psax-av ${w}×${h}: Ao visible alongside VAo (${shown.join(', ')})`);
+      if (w >= 295) assert.ok(shown.includes('TIA'), `psax-av ${w}×${h}: TIA visible (${shown.join(', ')})`);
+      for (let i = 0; i < labels.length; i++) {
+        const bi = labelBoxOf(labels[i]!, measure11);
+        for (let j = i + 1; j < labels.length; j++) {
+          assert.ok(
+            !overlaps(bi, labelBoxOf(labels[j]!, measure11)),
+            `psax-av ${w}×${h}: «${labels[i]!.text}» overlaps «${labels[j]!.text}»`,
+          );
+        }
+      }
+    }
+    core.recycle(peakOut.rgba);
+  } finally {
+    core.dispose();
+  }
+
+  // Dilated pulmonary artery (PH) leaves room between VD and AP for the pulmonary valve («VP») alongside «VAo» and «Ao»
+  const phCore = new SimulatorCore(loadCaseById('pulmonary-hypertension-rv'), live);
+  try {
+    const preset = phCore.request({ kind: 'canonicalControl', viewId: 'psax-av' });
+    assert.ok(preset?.kind === 'canonicalControl');
+    phCore.setInput({ ...live, probe: preset.control });
+    let sawVp = false;
+    for (let i = 0; i < 30; i++) {
+      const o = phCore.step(1 / 30);
+      if (!o) continue;
+      if (i >= 5 && o.structure.length) {
+        const { labels } = shownLabels(o, W, H);
+        if (labels.some((l) => l.text === 'VP')) sawVp = true;
+      }
+      phCore.recycle(o.rgba);
+    }
+    assert.ok(sawVp, 'pulmonary-hypertension-rv psax-av: «VP» visible on frozen frames');
+  } finally {
+    phCore.dispose();
+  }
+});
+
+test('placeLabels guards concentric Ao/VAo against AHA segment IDs 15/17 and keeps natural order when rank is undefined', () => {
+  const W = 120;
+  const H = 100;
+  const lut = Int32Array.from({ length: W * H }, (_, i) => i);
+  const measure = (t: string) => ({ w: t.length * 6.2 + 5, h: 17 });
+  const cx = 60,
+    cy = 50;
+
+  // 1. Segment map with IDs 15 & 17 sharing centroid (same numeric values as AorticValve & AorticRoot):
+  // must NOT trigger concentric Ao/VAo pairing, so segment 17 keeps its own centre first.
+  const segIds = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const r = Math.hypot(x - cx, y - cy);
+      if (r <= 4) segIds[y * W + x] = 15;
+      else if (r <= 24) segIds[y * W + x] = 17;
+    }
+  }
+  const segStats = computeStructureStats(lut, segIds, W);
+  const segLabels = placeLabels(segStats, lut, segIds, W, 10, measure, undefined, (id) => String(id));
+  const seg17 = segLabels.find((l) => l.id === 17);
+  assert.ok(seg17, 'segment 17 placed');
+  // Placed near the centre of segment 17 (within the inner ring radius ~5 px), NOT pushed to the outer rim ~20 px away
+  assert.ok(Math.hypot(seg17.x - cx, seg17.y - cy) <= 7, `segment 17 displaced to (${seg17.x}, ${seg17.y})`);
+
+  // 2. Structure map with rank === undefined (like on-image anatomy pills): concentric (Ao, VAo) runs at Ao's
+  // natural size-ordered position rather than being deferred behind smaller regions that would crowd Ao's rim.
+  const structIds = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const r = Math.hypot(x - cx, y - cy);
+      if (r <= 5) structIds[y * W + x] = Structure.AorticValve;
+      else if (r <= 24) structIds[y * W + x] = Structure.AorticRoot;
+      else if (r <= 34) structIds[y * W + x] = Structure.LvWallSeptal;
+    }
+  }
+  // Verify AorticRoot is larger than LvWallSeptal, or place a medium obstacle ring outside Ao:
+  // shrink LvWallSeptal to a patch right on top/bottom rim so Ao (count ~1700) > Septo (count ~400)
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (structIds[y * W + x] === Structure.LvWallSeptal && Math.abs(x - cx) > 12) {
+        structIds[y * W + x] = 0;
+      }
+    }
+  }
+  const stStats = computeStructureStats(lut, structIds, W);
+  const aoCount = stStats.find((s) => s.id === Structure.AorticRoot)!.count;
+  const septoCount = stStats.find((s) => s.id === Structure.LvWallSeptal)!.count;
+  assert.ok(aoCount > septoCount, `expected Ao (${aoCount}) > Septo (${septoCount})`);
+  const stLabels = placeLabels(stStats, lut, structIds, W, 10, measure, undefined, cutMapLabel, undefined);
+  const ao = stLabels.find((l) => l.id === Structure.AorticRoot);
+  const vao = stLabels.find((l) => l.id === Structure.AorticValve);
+  assert.ok(ao && vao, `expected both Ao and VAo placed with rank=undefined (${stLabels.map((l) => l.text).join(', ')})`);
+  assert.ok(!overlaps(labelBoxOf(ao, measure), labelBoxOf(vao, measure)));
+});

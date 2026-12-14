@@ -776,7 +776,11 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
   const mid = sub(heartToTorso(heart.frame, v3(0, 0, level)), beam.origin);
   const steerDeg = -radToDeg(Math.atan2(dot(mid, beam.lateral), dot(mid, beam.forward)));
   const rotation = degToRad(control.rotationDeg);
-  const steering = { at0: steerDeg * Math.cos(rotation), at90: steerDeg * Math.sin(rotation) };
+  const steering = {
+    at0: steerDeg * Math.cos(rotation),
+    at90: steerDeg * Math.sin(rotation),
+    anchor: { u: control.u, v: control.v },
+  };
   const plax = { ...control, grip: { ...gripAt(control), steering } };
   return framePlaxAtrium(plax, heart, thorax, heart, () =>
     [false, true].map((systole): HeartClassifier => {
