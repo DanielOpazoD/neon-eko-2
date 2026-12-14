@@ -99,6 +99,8 @@ export interface ChainedBeat {
   ejectMl: number;
   /** Pulmonary forward ejection (mL): prior tricuspid filling minus quantified TR. */
   rvEjectMl?: number;
+  /** Nominal end-expiratory RV total stroke volume (pulmonary + TR, mL) anchoring diastolic return. */
+  rvNominalStrokeVolumeMl?: number;
   mvAreaCm2: number;
   tvAreaCm2: number;
   previousRrS: number;

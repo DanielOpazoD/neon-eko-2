@@ -1098,4 +1098,243 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
       `Expected inclined TAPSE on lateral annulus (${latAnn.x.toFixed(2)}, ${latAnn.y.toFixed(2)}), got (${tx.toFixed(2)}, ${ty.toFixed(2)})`,
     );
   });
+
+  it('recovers expiratory IVC diameter across free-breathing cines, tags inspiratory single-frame captures, and unlocks free-breathing RAP/RVSP', () => {
+    for (const { caseId, expectedRap } of [
+      { caseId: 'normal-excellent-window', expectedRap: 3 },
+      { caseId: 'pericardial-effusion-tamponade', expectedRap: 15 },
+    ] as const) {
+      const c = loadCaseById(caseId);
+      const truth = computeGroundTruth(c);
+      const patient = {
+        ...REST_PATIENT,
+        position: 'subcostal-supine' as const,
+        respiration: 'free-breathing' as const,
+      };
+      const { heart, thorax } = buildCaseModels(c, patient);
+      const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+      const plaxCtrl = canonicalControl(getViewTarget('plax'), heart, thorax);
+      const baseInp = {
+        ...baseInput(),
+        patient,
+        probe: plaxCtrl,
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
+      };
+      const core = new SimulatorCore(c, baseInp);
+      try {
+        // Advance into peak inspiration (~1.25s) on PLAX, then land on subcostal-ivc during inspiration only
+        for (let i = 0; i < 25; i++) core.step(0.05);
+        core.setInput({ ...baseInp, probe: ctrl });
+        for (let i = 0; i < 12; i++) core.step(0.05); // t ≈ 1.3..1.85s (same-run subcostal-ivc inspiratory only)
+        const inspOnly = core.request({ kind: 'autoIvc', respiratoryCine: true });
+        assert.ok(
+          inspOnly?.kind === 'autoIvc' && !inspOnly.result.ok && inspOnly.result.reason === 'no-frame',
+          `${caseId}: inspiratory-only free-breathing cine must reject instead of saving collapse as ivc-diameter, got ${JSON.stringify(inspOnly)}`,
+        );
+
+        // Single-frame capture at peak inspiration classifies as ivc-diameter-inspiration
+        const singleInsp = core.request({ kind: 'autoIvc', respiratoryCine: false });
+        assert.ok(
+          singleInsp?.kind === 'autoIvc' && singleInsp.result.ok,
+          `${caseId}: single-frame inspiratory autoIvc should succeed`,
+        );
+        assert.equal(singleInsp.result.measurementId, 'ivc-diameter-inspiration');
+
+        // Continue across expiration into next peak inspiration (t ≈ 5.6s) so cine holds a full breath
+        for (let i = 0; i < 74; i++) core.step(0.05);
+        const fullBreath = core.request({ kind: 'autoIvc', respiratoryCine: true });
+        assert.ok(
+          fullBreath?.kind === 'autoIvc' && fullBreath.result.ok,
+          `${caseId}: full-breath free-breathing autoIvc should succeed, got ${JSON.stringify(fullBreath)}`,
+        );
+        assert.equal(fullBreath.result.measurementId, 'ivc-diameter');
+        const expErrPct = (Math.abs(fullBreath.result.valueCm - truth.rightHeart.ivcCm) / truth.rightHeart.ivcCm) * 100;
+        assert.ok(
+          expErrPct <= 15,
+          `${caseId}: free-breathing expiratory IVC ${fullBreath.result.valueCm.toFixed(2)} vs truth ${truth.rightHeart.ivcCm.toFixed(2)} cm (${expErrPct.toFixed(1)}%)`,
+        );
+
+        // Coherent free-breathing exp + insp pair unlocks RAP and RVSP in report
+        const mk = (id: string, value: number, acq: Measurement['acquisition']): Measurement => ({
+          id,
+          measurementId: id,
+          kind: 'linear',
+          label: id,
+          value,
+          units: 'cm',
+          modality: '2d',
+          sourceViewId: 'subcostal-ivc',
+          viewScore: 95,
+          frameId: 1,
+          phase: 0.4,
+          timeS: 2,
+          geometry: [
+            { x: 100, y: 100 },
+            { x: 100, y: 140 },
+          ],
+          imageQualityScore: 90,
+          userAssisted: true,
+          referenceGuidelineIds: ['ase-right-heart-2025'],
+          createdAt: '2026-01-01T00:00:00Z',
+          acquisition: acq,
+        });
+        const expM = mk('ivc-diameter', fullBreath.result.valueCm, fullBreath.result.acquisition);
+        const inspM = mk('ivc-diameter-inspiration', singleInsp.result.valueCm, singleInsp.result.acquisition);
+        const trM: Measurement = {
+          ...expM,
+          id: 'tr',
+          measurementId: 'tr-vmax',
+          kind: 'velocity',
+          modality: 'cw',
+          units: 'm/s',
+          value: 2.8,
+        };
+        const rap = measuredRightAtrialPressure([expM, inspM]);
+        assert.ok(rap && rap.rapMmHg === expectedRap, `${caseId}: expected free-breathing RAP ${expectedRap}, got ${JSON.stringify(rap)}`);
+        const derived = deriveCalculations([expM, inspM, trM]);
+        assert.ok(derived.some((r) => r.id === 'rap-ivc'), `${caseId}: expected rap-ivc row in free-breathing`);
+        assert.ok(derived.some((r) => r.id === 'rvsp'), `${caseId}: expected rvsp row in free-breathing`);
+
+        // Fixed plethoric IVC with tiny caliper noise (e.g. tamponade 2.52 vs 2.56 cm) must STILL unlock RAP=15 & RVSP
+        const fixedPlethora = [
+          { ...expM, value: 2.52 },
+          { ...inspM, value: 2.56 },
+        ];
+        const fixedRap = measuredRightAtrialPressure(fixedPlethora);
+        assert.ok(
+          fixedRap && fixedRap.rapMmHg === 15,
+          `${caseId}: fixed plethoric IVC (2.52 vs 2.56 cm) must yield RAP=15, got ${JSON.stringify(fixedRap)}`,
+        );
+        assert.ok(
+          deriveCalculations([...fixedPlethora, trM]).some((r) => r.id === 'rvsp'),
+          `${caseId}: fixed plethoric IVC must still unlock RVSP`,
+        );
+
+        // True inverted pair (exp << insp) in free-breathing must be rejected
+        const inverted = [
+          { ...expM, value: 1.2 },
+          { ...inspM, value: 1.8 },
+        ];
+        assert.equal(measuredRightAtrialPressure(inverted), null);
+
+        // Cross-respiration pairing: expiration + free-breathing inspiration must be rejected,
+        // while free-breathing expiration + held inspiration is accepted.
+        const heldExp = {
+          ...expM,
+          acquisition: {
+            ...expM.acquisition!,
+            patient: { ...expM.acquisition!.patient, respiration: 'expiration' as const },
+          },
+        };
+        const heldInsp = {
+          ...inspM,
+          acquisition: {
+            ...inspM.acquisition!,
+            patient: { ...inspM.acquisition!.patient, respiration: 'inspiration' as const },
+          },
+        };
+        assert.equal(measuredRightAtrialPressure([heldExp, inspM]), null);
+        assert.ok(measuredRightAtrialPressure([expM, heldInsp]));
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 60 Hz 1.60 s free-breathing cine touching only depth ∈ [0.26, 1.0] (never reaching true expiratory nadir <= 0.15)
+    // must reject instead of saving ~22%-collapsed IVC as ivc-diameter, and transitional single-frame (0.20 < depth < 0.50)
+    // must also reject instead of mislabeling partial collapse as end-expiratory ivc-diameter.
+    {
+      const c = loadCaseById('normal-excellent-window');
+      const patient = {
+        ...REST_PATIENT,
+        position: 'subcostal-supine' as const,
+        respiration: 'free-breathing' as const,
+      };
+      const { heart, thorax } = buildCaseModels(c, patient);
+      const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+      const plaxCtrl = canonicalControl(getViewTarget('plax'), heart, thorax);
+      const baseInp = {
+        ...baseInput(),
+        patient,
+        probe: plaxCtrl,
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
+      };
+      const core = new SimulatorCore(c, baseInp);
+      try {
+        // Advance to t = 0.55 s (respiratoryDepth ≈ 0.264) on PLAX, then capture 1.60 s at 60 Hz on subcostal-ivc
+        for (let i = 0; i < 33; i++) core.step(1 / 60);
+        core.setInput({ ...baseInp, probe: ctrl });
+        // Step to t ≈ 0.70 s (depth ≈ 0.40, transitional mid-breath) -> single-frame must reject
+        for (let i = 0; i < 9; i++) core.step(1 / 60);
+        const midBreath = core.request({ kind: 'autoIvc', respiratoryCine: false });
+        assert.ok(
+          midBreath?.kind === 'autoIvc' && !midBreath.result.ok && midBreath.result.reason === 'no-frame',
+          `Transitional mid-breath single-frame (depth ≈ 0.40) must reject, got ${JSON.stringify(midBreath)}`,
+        );
+        // Complete the 1.60 s 60 Hz window (t ∈ [0.55, 2.15 s], depth ∈ [0.264, 1.000], no nadir <= 0.15)
+        for (let i = 0; i < 87; i++) core.step(1 / 60);
+        const partialExpCine = core.request({ kind: 'autoIvc', respiratoryCine: true });
+        assert.ok(
+          partialExpCine?.kind === 'autoIvc' &&
+            !partialExpCine.result.ok &&
+            partialExpCine.result.reason === 'no-frame',
+          `60 Hz 1.60 s cine without true expiratory nadir (min depth 0.26) must reject, got ${JSON.stringify(partialExpCine)}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('measures M-mode TAPSE accurately in free-breathing across tamponade, HFrEF, PH, and normal without inspiratory collapse', () => {
+    for (const caseId of [
+      'normal-excellent-window',
+      'hfref-severe-mr',
+      'pulmonary-hypertension-rv',
+      'pericardial-effusion-tamponade',
+    ] as const) {
+      const c = loadCaseById(caseId);
+      const truth = computeGroundTruth(c);
+      const patient = { ...REST_PATIENT, respiration: 'free-breathing' as const };
+      const { heart, thorax } = buildCaseModels(c, patient);
+      const ctrl = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
+      const inp = {
+        ...baseInput(),
+        patient,
+        probe: ctrl,
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
+      };
+      const core = new SimulatorCore(c, inp);
+      try {
+        core.step(0.032);
+        const dop = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
+        assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok, `${caseId}: tapse aim failed`);
+        core.setInput({
+          ...inp,
+          modality: 'm-mode',
+          cursorThetaRad: dop.result.thetaRad,
+          gateDepthCm: dop.result.rCm,
+        });
+        for (let s = 0; s < 280; s++) core.step(0.016);
+        const mRes = core.request({ kind: 'autoMeasureStrip', target: 'tapse' });
+        assert.ok(
+          mRes?.kind === 'autoMeasureStrip' && mRes.result.ok && mRes.result.target === 'tapse',
+          `${caseId}: free-breathing TAPSE failed: ${JSON.stringify(mRes)}`,
+        );
+        const errPct = (Math.abs(mRes.result.tapseCm - truth.rightHeart.tapseCm) / truth.rightHeart.tapseCm) * 100;
+        assert.ok(
+          errPct <= 15,
+          `${caseId} free-breathing TAPSE ${mRes.result.tapseCm.toFixed(2)} cm vs truth ${truth.rightHeart.tapseCm.toFixed(2)} cm (${errPct.toFixed(1)}%)`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
 });

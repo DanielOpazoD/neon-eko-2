@@ -40,6 +40,9 @@ export interface AnnularMotionInput {
   edvRef: number;
   esvRef: number;
   minV: number;
+  rvVolumeChangeMl?: Float32Array;
+  pulmonaryStrokeVolumeMl?: number;
+  rvNominalStrokeVolumeMl?: number;
   af?: ChainedBeat;
 }
 
@@ -57,7 +60,22 @@ export interface AnnularMotionResult {
  * and tricuspid S′ while stopping systolic shortening at aortic closure.
  */
 export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResult {
-  const { n, dt, rrS, timings, physiology, vol, mrFlow, edvRef, esvRef, minV, af } = input;
+  const {
+    n,
+    dt,
+    rrS,
+    timings,
+    physiology,
+    vol,
+    mrFlow,
+    edvRef,
+    esvRef,
+    minV,
+    rvVolumeChangeMl,
+    pulmonaryStrokeVolumeMl,
+    rvNominalStrokeVolumeMl,
+    af,
+  } = input;
   // Longitudinal annular displacement: follows the contraction fraction with a first-order lag — close in systole and
   // during atrial contraction, limited by relaxation in early diastole. The early-diastolic time constant is solved so
   // that the annulus recoils at the case's e′ (peak MAPSE·d(long)/dt), because tissue Doppler reads this very curve.
@@ -74,16 +92,42 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
       1,
       (edvRef - (vol[i] ?? edvRef)) / Math.max(edvRef - esvAnnulus, 1e-6),
     );
+  // Right ventricular contraction driven by RV volume change (pulmonary + TR outflow minus tricuspid inflow),
+  // anchored to nominal RV stroke volume in systole and the beat's effective diastolic filling peak in diastole
+  // so inspiratory RV preload augmentation never collapses TAPSE with the LV, beats returning from an inspiratory
+  // surge still relax fully to end-diastole, and rvContraction never saturates at 0 before atrial contraction.
+  const useRvCurve = Boolean(rvVolumeChangeMl && rvVolumeChangeMl.length >= n);
+  const rvContraction = new Float32Array(n);
+  if (useRvCurve) {
+    const closeIdx = Math.min(n - 1, Math.floor(timings.pulmonaryCloseS / dt));
+    const rvAtClose = rvVolumeChangeMl![closeIdx] ?? -(pulmonaryStrokeVolumeMl ?? 0);
+    const rvBeatOutflow = Math.max(-rvAtClose, pulmonaryStrokeVolumeMl ?? 0, 1e-6);
+    let rvPeakAboveEsv = 0;
+    for (let i = closeIdx; i < n; i++) {
+      const above = rvBeatOutflow + (rvVolumeChangeMl![i] ?? 0);
+      if (above > rvPeakAboveEsv) rvPeakAboveEsv = above;
+    }
+    const rvRefStroke = Math.max(rvNominalStrokeVolumeMl ?? rvBeatOutflow, 1e-6);
+    const rvSysScale = Math.max(rvRefStroke, rvBeatOutflow);
+    const rvDiaScale = Math.max(rvRefStroke, rvPeakAboveEsv);
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) * dt;
+      const rvAboveEsv = Math.max(0, rvBeatOutflow + (rvVolumeChangeMl![i] ?? 0));
+      const scale = t <= timings.pulmonaryCloseS ? rvSysScale : rvDiaScale;
+      rvContraction[i] = Math.min(1, Math.max(0, 1 - rvAboveEsv / scale));
+    }
+  }
   const longitudinal = new Float32Array(n);
   const longVel = new Float32Array(n);
   const eWaveEnd = timings.mitralOpenS + timings.eAccelS + timings.eDecelS;
+  const rvEWaveEnd = timings.tricuspidOpenS + timings.eAccelS + timings.eDecelS;
   // without atrial contraction (AF) the recoil runs with the filling until the next beat
   const earlyEnd = timings.hasAWave ? timings.aStartS : rrS;
-  const contractionAt = (time: number): number => {
+  const curveAt = (curve: Float32Array, time: number): number => {
     const f = (((time / dt - 0.5) % n) + n) % n;
     const i0 = Math.floor(f);
     const w = f - i0;
-    return (contraction[i0] ?? 0) * (1 - w) + (contraction[(i0 + 1) % n] ?? 0) * w;
+    return (curve[i0] ?? 0) * (1 - w) + (curve[(i0 + 1) % n] ?? 0) * w;
   };
   // atrialSpeed > 1 compresses the course during atrial contraction the same way (decision 162), solved below for a′
   let atrialSpeed = 1;
@@ -123,13 +167,31 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
   let fused = timings.hasAWave && timings.aStartS < timings.mitralOpenS + timings.eAccelS;
   let fallBack = 0;
   let steadiness = 0;
+  // Independent RV diastolic parameters used when `useRvCurve` is active so LV inspiratory E-drop
+  // never inflates tricuspid e′/a′ velocity or triggers spurious fused-E/A overdrive on the right heart.
+  let rvAtrialSpeed = 1;
+  let rvEarlyCap = Math.min(rvEWaveEnd, earlyEnd);
+  let rvFused = timings.hasAWave && timings.aStartS < timings.tricuspidOpenS + timings.eAccelS;
+  let rvFallBack = 0;
+  let rvSteadiness = 0;
   const simulate = (
     tauE: number,
     speed: number,
     sysSpeed = 1,
     into: Float32Array = longitudinal,
   ): void => {
-    const start = af ? (into === longitudinal ? af.startLongitudinal : af.startRvLongitudinal) : 0;
+    const isRv = into !== longitudinal;
+    const rvDriven = isRv && useRvCurve;
+    const curve = rvDriven ? rvContraction : contraction;
+    const ejStart = rvDriven ? timings.pulmonaryOpenS : timings.ejectionStartS;
+    const ejEnd = rvDriven ? timings.pulmonaryCloseS : timings.ejectionEndS;
+    const openS = rvDriven ? timings.tricuspidOpenS : timings.mitralOpenS;
+    const cap = rvDriven ? rvEarlyCap : earlyCap;
+    const isFused = rvDriven ? rvFused : fused;
+    const aSpeed = rvDriven ? rvAtrialSpeed : atrialSpeed;
+    const fb = rvDriven ? rvFallBack : fallBack;
+    const st = rvDriven ? rvSteadiness : steadiness;
+    const start = af ? (isRv ? af.startRvLongitudinal : af.startLongitudinal) : 0;
     let l = start;
     // The atrial course of a fused beat (decision 162). Once the cap is lifted the early course stands past atrial onset,
     // and the target cannot fall back to the volume at onset, behind an annulus that has already recoiled past it: that
@@ -146,9 +208,9 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     // the E filling still running under the atrial contraction, spreads `steadiness` of it evenly over the contraction.
     // The time constant hands over from relaxation to atrial contraction over the same third: switched at onset, it cut
     // the velocity by 14 % in one sample.
-    const earlyReach = Math.min(earlyCap, timings.mitralOpenS + (earlyEnd - timings.mitralOpenS) * speed);
-    const reached = contractionAt(earlyReach);
-    const filled = contractionAt(timings.aEndS);
+    const earlyReach = Math.min(cap, openS + (earlyEnd - openS) * speed);
+    const reached = curveAt(curve, earlyReach);
+    const filled = curveAt(curve, timings.aEndS);
     const aDur = timings.aEndS - timings.aStartS;
     const aCrest = timings.aStartS + aDur / 2;
     let atOnset = start;
@@ -156,51 +218,45 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     for (let pass = 0; pass < (af ? 1 : 2); pass++) {
       for (let i = 0; i < n; i++) {
         const t = (i + 0.5) * dt;
-        const early = t > timings.mitralOpenS && t <= earlyEnd;
-        const ejecting = t >= timings.ejectionStartS && t < timings.ejectionEndS;
+        const early = t > openS && t <= earlyEnd;
+        const ejecting = t >= ejStart && t < ejEnd;
         const atrialKick = timings.hasAWave && t > timings.aStartS;
-        const third = fused && atrialKick ? Math.min(1, (3 * (t - timings.aStartS)) / aDur) : 0;
+        const third = isFused && atrialKick ? Math.min(1, (3 * (t - timings.aStartS)) / aDur) : 0;
         const handover = third * third * (3 - 2 * third);
         let target: number;
         if (early)
-          target = contractionAt(
-            Math.min(earlyCap, timings.mitralOpenS + (t - timings.mitralOpenS) * speed),
-          );
+          target = curveAt(curve, Math.min(cap, openS + (t - openS) * speed));
         else if (ejecting)
-          target = contractionAt(
-            Math.min(
-              timings.ejectionEndS,
-              timings.ejectionStartS + (t - timings.ejectionStartS) * sysSpeed,
-            ),
-          );
-        else if (atrialKick && fused) {
-          const from = reached + (atOnset - reached) * fallBack;
+          target = curveAt(curve, Math.min(ejEnd, ejStart + (t - ejStart) * sysSpeed));
+        else if (atrialKick && isFused) {
+          const from = reached + (atOnset - reached) * fb;
           target =
             reached +
             (from - reached) * handover +
             (filled - from) *
-              ((1 - steadiness) * atrialShareDelivered(0.5 + ((t - aCrest) * atrialSpeed) / aDur) +
-                steadiness * Math.min(1, (t - timings.aStartS) / aDur));
+              ((1 - st) * atrialShareDelivered(0.5 + ((t - aCrest) * aSpeed) / aDur) +
+                st * Math.min(1, (t - timings.aStartS) / aDur));
         } else if (atrialKick)
-          target = contractionAt(
-            Math.min(timings.aEndS, timings.aStartS + (t - timings.aStartS) * atrialSpeed),
+          target = curveAt(
+            curve,
+            Math.min(timings.aEndS, timings.aStartS + (t - timings.aStartS) * aSpeed),
           );
-        else target = contraction[i] ?? 0;
+        else target = curve[i] ?? 0;
         const tau =
-          t < timings.ejectionEndS
+          t < ejEnd
             ? SYSTOLIC_TAU_S
             : t > earlyEnd
-              ? fused
+              ? isFused
                 ? tauE + (ATRIAL_TAU_S - tauE) * handover
                 : ATRIAL_TAU_S
               : tauE;
-        // past aortic closure the annulus only recoils: the myocardium has stopped shortening, and a follower still short of
+        // past semilunar closure the annulus only recoils: the myocardium has stopped shortening, and a follower still short of
         // its target kept shortening through isovolumic relaxation and into early diastole (7–14 % of s′ in every case,
         // 22 % with a regurgitant mitral valve, decision 245)
         const step = ((target - l) * dt) / tau;
-        if (t < timings.ejectionEndS || step < 0) l += step;
+        if (t < ejEnd || step < 0) l += step;
         into[i] = l;
-        if (fused && t <= timings.aStartS) atOnset = l;
+        if (isFused && t <= timings.aStartS) atOnset = l;
       }
     }
   };
@@ -353,15 +409,17 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
   const rvLongVel = new Float32Array(n);
   const peakSystolicCmps = (): number => {
     derivative(rvLongitudinal, rvLongVel, af?.startRvLongitudinal);
+    const rvStart = useRvCurve ? timings.pulmonaryOpenS : timings.ejectionStartS;
+    const rvEnd = useRvCurve ? timings.pulmonaryCloseS : timings.ejectionEndS;
     let peak = 0;
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) * dt;
-      if (t >= timings.ejectionStartS && t <= timings.ejectionEndS)
+      if (t >= rvStart && t <= rvEnd)
         peak = Math.max(peak, (rvLongVel[i] ?? 0) * physiology.tapseCm);
     }
     return peak;
   };
-  {
+  if (!useRvCurve) {
     let lo = 0.5,
       hi = 3;
     for (let it = 0; it < 24; it++) {
@@ -371,6 +429,134 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
       else hi = mid;
     }
     simulate(tauEarly, earlySpeed, Math.sqrt(lo * hi), rvLongitudinal);
+    derivative(rvLongitudinal, rvLongVel, af?.startRvLongitudinal);
+  } else {
+    // 1. Solve RV systolic compression independently for S′ over pulmonary ejection
+    let lo = 0.5,
+      hi = 3;
+    for (let it = 0; it < 24; it++) {
+      const mid = Math.sqrt(lo * hi);
+      simulate(0.03, 1, mid, rvLongitudinal);
+      if (peakSystolicCmps() < physiology.sPrimeTricuspidCmps) lo = mid;
+      else hi = mid;
+    }
+    const rvSysSpeed = Math.sqrt(lo * hi);
+
+    // 2. Solve RV early diastolic recoil independently (matching nominal TAPSE/MAPSE-scaled e′)
+    const rvEPrimeTarget =
+      (physiology.tapseCm / Math.max(physiology.mapseCm, 1e-6)) * physiology.ePrimeSeptalCmps;
+    const peakRvRecoilCmps = (): number => {
+      let peak = 0;
+      for (let i = 1; i < n - 1; i++) {
+        const t = (i + 0.5) * dt;
+        if (t - dt < timings.tricuspidOpenS || (rvFused ? t : t + dt) > earlyEnd) continue;
+        peak = Math.max(
+          peak,
+          (-((rvLongitudinal[i + 1] ?? 0) - (rvLongitudinal[i - 1] ?? 0)) / (2 * dt)) *
+            physiology.tapseCm,
+        );
+      }
+      return peak;
+    };
+    let rvTauEarly = 0.03,
+      rvEarlySpeed = 1;
+    const solveRvEarly = (): void => {
+      rvTauEarly = 0.03;
+      rvEarlySpeed = 1;
+      simulate(0.03, 1, rvSysSpeed, rvLongitudinal);
+      if (peakRvRecoilCmps() < rvEPrimeTarget) {
+        let eLo = 1,
+          eHi = 3;
+        for (let it = 0; it < 20; it++) {
+          const mid = (eLo + eHi) / 2;
+          simulate(0.03, mid, rvSysSpeed, rvLongitudinal);
+          if (peakRvRecoilCmps() < rvEPrimeTarget) eLo = mid;
+          else eHi = mid;
+        }
+        rvEarlySpeed = eHi;
+      } else {
+        let tLo = 0.03,
+          tHi = 1.5;
+        for (let it = 0; it < 24; it++) {
+          const mid = Math.sqrt(tLo * tHi);
+          simulate(mid, 1, rvSysSpeed, rvLongitudinal);
+          if (peakRvRecoilCmps() > rvEPrimeTarget) tLo = mid;
+          else tHi = mid;
+        }
+        rvTauEarly = tHi;
+      }
+      simulate(rvTauEarly, rvEarlySpeed, rvSysSpeed, rvLongitudinal);
+    };
+    solveRvEarly();
+    if (timings.hasAWave && rvEarlyCap < rvEWaveEnd && peakRvRecoilCmps() < 0.99 * rvEPrimeTarget) {
+      rvEarlyCap = Math.min(rvEWaveEnd, rrS);
+      rvFused = true;
+      solveRvEarly();
+    }
+
+    // 3. Solve RV atrial recoil independently for a′ = (A/E)·e′_RV
+    if (timings.hasAWave && physiology.ePeakMps > 0) {
+      const rvAPrimeTarget = (physiology.aPeakMps * rvEPrimeTarget) / physiology.ePeakMps;
+      const peakRvAtrialCmps = (): number => {
+        let peak = 0;
+        for (let i = 1; i < n - 1; i++) {
+          const t = (i + 0.5) * dt;
+          if (t - dt < timings.aStartS || t + dt > timings.aEndS) continue;
+          peak = Math.max(
+            peak,
+            (-((rvLongitudinal[i + 1] ?? 0) - (rvLongitudinal[i - 1] ?? 0)) / (2 * dt)) *
+              physiology.tapseCm,
+          );
+        }
+        return peak;
+      };
+      const peakRvPastTroughCmps = (): number => {
+        let peak = 0,
+          previous = Infinity,
+          falling = true;
+        for (let i = 1; i < n - 1; i++) {
+          const t = (i + 0.5) * dt;
+          if (t - dt < timings.aStartS || t + dt > timings.aEndS) continue;
+          const v =
+            (-((rvLongitudinal[i + 1] ?? 0) - (rvLongitudinal[i - 1] ?? 0)) / (2 * dt)) *
+            physiology.tapseCm;
+          if (v > previous) falling = false;
+          if (!falling) peak = Math.max(peak, v);
+          previous = v;
+        }
+        return peak;
+      };
+      if (!rvFused && peakRvAtrialCmps() < rvAPrimeTarget) {
+        let aLo = 1,
+          aHi = 6;
+        for (let it = 0; it < 20; it++) {
+          rvAtrialSpeed = (aLo + aHi) / 2;
+          simulate(rvTauEarly, rvEarlySpeed, rvSysSpeed, rvLongitudinal);
+          if (peakRvAtrialCmps() < rvAPrimeTarget) aLo = rvAtrialSpeed;
+          else aHi = rvAtrialSpeed;
+        }
+        rvAtrialSpeed = aHi;
+        simulate(rvTauEarly, rvEarlySpeed, rvSysSpeed, rvLongitudinal);
+      }
+      if (rvFused) {
+        const driveRv = (d: number): void => {
+          rvSteadiness = Math.max(0, -d);
+          rvFallBack = Math.min(1, Math.max(0, d));
+          rvAtrialSpeed = Math.max(1, d);
+          simulate(rvTauEarly, rvEarlySpeed, rvSysSpeed, rvLongitudinal);
+        };
+        const above = peakRvPastTroughCmps() >= rvAPrimeTarget;
+        let aLo = above ? -1 : 0,
+          aHi = above ? 0 : 6;
+        for (let it = 0; it < 24; it++) {
+          const mid = (aLo + aHi) / 2;
+          driveRv(mid);
+          if (peakRvPastTroughCmps() < rvAPrimeTarget) aLo = mid;
+          else aHi = mid;
+        }
+        driveRv(aHi);
+      }
+    }
     derivative(rvLongitudinal, rvLongVel, af?.startRvLongitudinal);
   }
 

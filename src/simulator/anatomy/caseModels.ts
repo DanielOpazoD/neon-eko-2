@@ -57,6 +57,7 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
     caseDef.seed,
     thorax.ivcCollapse,
     thorax.columnShiftCm,
+    thorax.posturalColumnShiftCm,
   );
   // the descending aorta pulses as much as the patient's age lets it (decision 272)
   thorax.descAortaAreaStrain = descendingAortaAreaStrain(caseDef.demographics.ageYears);

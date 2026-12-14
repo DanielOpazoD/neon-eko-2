@@ -258,7 +258,9 @@ function designCourse(
   // the back of the sternum over the midline: the chest wall is the reference wall less the chest-wall share of columnShiftCm (decision 273)
   const chestWall =
     COLUMN_REFERENCE_CHEST_WALL_CM -
-    (heart.columnShiftCm + effusionPosteriorShiftCm(heart.anatomy.pericardium.effusionCm));
+    (heart.columnShiftCm -
+      (heart.posturalColumnShiftCm ?? 0) +
+      effusionPosteriorShiftCm(heart.anatomy.pericardium.effusionCm));
   const r3 = (v: Vec3) => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
   const key = [
     r3(rest),

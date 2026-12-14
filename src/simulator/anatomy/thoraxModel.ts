@@ -48,6 +48,8 @@ export interface ThoraxModel {
    * mediastinum — from where decisions 150 and 213 placed it for the normal case's chest wall (decision 273).
    */
   columnShiftCm: number;
+  /** Postural/respiratory share of `columnShiftCm` relative to left-lateral expiration (0 in left-lateral expiration). */
+  posturalColumnShiftCm: number;
 }
 
 /**
@@ -171,11 +173,14 @@ export function createThoraxModel(
   // started at the sector apex and could only be told apart when contraction pulled it away. Both were
   // reported from the app by a cardiologist ("the heart is too anterior", "the near field is missing").
   const effShift = effusionPosteriorShiftCm(effusionCm);
+  const posturalColumnShiftCm = heartOffset.z - COLUMN_REFERENCE_HEART_Z_CM;
   heartOffset.z -= Math.max(0, chestWall - 0.8) + effShift;
-  // the same thicker wall (and anterior effusion expansion) pushes the vertebral body and the descending aorta back with the heart (decision 273)
-  const columnShiftCm = -(
+  // the same thicker wall, anterior effusion expansion, and postural/respiratory shift move the posterior column with the heart (decision 273)
+  const baseColumnShiftCm = -(
     Math.max(0, chestWall - 0.8) - Math.max(0, COLUMN_REFERENCE_CHEST_WALL_CM - 0.8) + effShift
   );
+  const columnShiftCm =
+    posturalColumnShiftCm === 0 ? baseColumnShiftCm : baseColumnShiftCm + posturalColumnShiftCm;
   return {
     habitus,
     window,
@@ -196,6 +201,7 @@ export function createThoraxModel(
     descAortaAreaStrain: 0,
     descAortaTopY: 6,
     columnShiftCm,
+    posturalColumnShiftCm,
   };
 }
 
@@ -427,6 +433,8 @@ export const DESC_AORTA_MAX_OUTER_R = DESC_AORTA_R * Math.sqrt(1.33) + DESC_AORT
  * through the aorta.
  */
 export const COLUMN_REFERENCE_CHEST_WALL_CM = 2.08;
+/** Reference anterior-posterior heart offset (cm) in left-lateral decubitus at expiration before chest-wall/effusion shifts. */
+export const COLUMN_REFERENCE_HEART_Z_CM = 0.4;
 /** Vertebral body: a vertical cylinder in the midline. */
 export const SPINE_Z = -17.3;
 export const SPINE_R = 2.2;
