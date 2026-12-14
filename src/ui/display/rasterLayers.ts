@@ -17,15 +17,17 @@ import {
   imageAnatomyLabel,
 } from '@/simulator/anatomy/structurePalette';
 import type { SimOutput } from '@/simulator/core/protocol';
+import { orientationMarker } from '@/simulator/renderer/scanConvert';
 import { canvasFont } from '../canvasFonts';
 import {
   computeStructureStats,
+  cutMapLabelRank,
   labelsOnCurrentSection,
   nearestSampleLut,
   paintStructureOutline,
   placeLabels,
   sectionStructures,
-  withoutOverlaps,
+  type MapBox,
 } from '../cutMap';
 import { imageUpOnPolarMap, rvInsertionPoints, SegmentAnchors, type RvInsertions } from '../segmentAnchors';
 import { paintSegmentOverlay, segmentIds } from '../segmentMap';
@@ -258,6 +260,11 @@ export function drawSegmentLayer(ctx: CanvasRenderingContext2D, hud: SimOutput, 
   // and the kept numbers and RV insertions then sat 0.9 cm off the new section (as the anatomy pills' key below)
   const acq = hud.acquisition;
   const layoutKey = `${key}|${model}|${st.caseId}|${acq?.anatomy}|${acq?.modelVersion}|${acq?.sessionEpoch}|${probeKey(pr)}`;
+  const segMeasure = (t: string) => ({ w: ctx.measureText(t).width + 6, h: 16 });
+  const segDot = orientationMarker(m);
+  const segObstacles: MapBox[] = [
+    { x0: segDot.x - 8, y0: segDot.y - 8, x1: segDot.x + 8, y1: segDot.y + 8 },
+  ];
   const anchors = segLayer.anchors;
   if (anchors.wants(layoutKey, hud)) {
     const shown = hud.frozen ? undefined : new Set(anchors.view().labels.map((l) => l.id));
@@ -267,17 +274,28 @@ export function drawSegmentLayer(ctx: CanvasRenderingContext2D, hud: SimOutput, 
       segLayer.ids,
       w,
       Math.max(30, 0.0005 * w * h),
-      (t) => ({ w: ctx.measureText(t).width + 6, h: 16 }),
+      segMeasure,
       shown,
       (id) => String(id),
+      undefined,
+      segObstacles,
     );
     anchors.add(layoutKey, hud, labels, rvInsertionPoints(lut, segLayer.ids, w, stats));
   }
   const view = anchors.view();
+  const labelsShown = labelsOnCurrentSection(
+    view.labels,
+    lut,
+    segLayer.ids,
+    w,
+    m.pxPerCm,
+    segMeasure,
+    segObstacles,
+  );
   useSegmentOrientation.getState().set(imageUpOnPolarMap(view.labels), view.insertions !== null);
   // where the numbers and the insertions were drawn, rounded to the pixel, for the E2E that checks they hold still
   const placed = JSON.stringify({
-    labels: view.labels.map((l) => [l.id, Math.round(l.x), Math.round(l.y)]),
+    labels: labelsShown.map((l) => [l.id, Math.round(l.x), Math.round(l.y)]),
     insertions:
       view.insertions &&
       [view.insertions.anterior, view.insertions.inferior].map((q) => [
@@ -289,7 +307,7 @@ export function drawSegmentLayer(ctx: CanvasRenderingContext2D, hud: SimOutput, 
   if (view.insertions) drawRvInsertions(ctx, m, stats, view.insertions);
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3;
-  for (const l of view.labels) {
+  for (const l of labelsShown) {
     const x = m.x + l.x,
       y = m.y + l.y;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
@@ -343,9 +361,12 @@ export function drawAnatomyLabelsLayer(
   ctx.textBaseline = 'middle';
   const measure = (text: string) => ({ w: ctx.measureText(text).width + 12, h: 18 });
   const labelOf = (id: Structure): string | undefined => {
+    if (id === Structure.Pericardium || id === Structure.Diaphragm) return undefined;
     if (segOn && (LV_WALL_STRUCTURES.has(id) || id === IMAGE_INFEROLATERAL_ID)) return undefined;
     return imageAnatomyLabel(id);
   };
+  const dot = orientationMarker(m);
+  const obstacles: MapBox[] = [{ x0: dot.x - 8, y0: dot.y - 8, x1: dot.x + 8, y1: dot.y + 8 }];
   // the wall facing the septum in PLAX/A3C is inferolateral (AHA 5, 11), not inferior: named from the segment channel
   const ids = imageAnatomyIds(hud.structure, hud.segment, anatomyIdsBuf);
   if (ids !== hud.structure) anatomyIdsBuf = ids; // never keep the frame's own map as the buffer
@@ -362,11 +383,16 @@ export function drawAnatomyLabelsLayer(
       measure,
       shown,
       labelOf,
+      cutMapLabelRank,
+      obstacles,
     );
     anatomyAnchors.add(layoutKey, hud, labels, null);
   }
 
-  const labelsShown = labelsOnCurrentSection(anatomyAnchors.view().labels, lut, ids, w, m.pxPerCm, measure);
+  const orderedLabels = [...anatomyAnchors.view().labels].sort(
+    (a, b) => cutMapLabelRank(a.id) - cutMapLabelRank(b.id),
+  );
+  const labelsShown = labelsOnCurrentSection(orderedLabels, lut, ids, w, m.pxPerCm, measure, obstacles);
   const padX = 5;
   const pillH = 16;
   const r = 4;

@@ -935,3 +935,35 @@ test('placeLabels guards concentric Ao/VAo against AHA segment IDs 15/17 and kee
   assert.ok(ao && vao, `expected both Ao and VAo placed with rank=undefined (${stLabels.map((l) => l.text).join(', ')})`);
   assert.ok(!overlaps(labelBoxOf(ao, measure), labelBoxOf(vao, measure)));
 });
+
+test('labelsOnCurrentSection honours 0.7 cm search reach up to 48 px at DisplayCanvas pixel densities', () => {
+  const width = 160;
+  const height = 140;
+  const lut = Int32Array.from({ length: width * height }, (_, i) => i);
+  const ids = new Uint8Array(lut.length).fill(Structure.LaCavity);
+  const measure = () => ({ w: 20, h: 14 });
+  const fixed = { id: Structure.PericardialEffusion, text: 'Derrame', x: 50, y: 70 };
+
+  // At 60 px/cm (typical DisplayCanvas), 0.7 cm = 42 px (> old 14 px cap); a 28 px shift must re-anchor cleanly
+  for (let py = 66; py <= 74; py++) {
+    for (let px = 76; px <= 82; px++) {
+      ids[py * width + px] = fixed.id;
+    }
+  }
+  const placed = labelsOnCurrentSection([fixed], lut, ids, width, 60, measure);
+  assert.equal(placed.length, 1, 'label shifted 28 px (0.47 cm at 60 px/cm) stays anchored');
+  assert.ok(Math.abs(placed[0]!.x - 76) <= 2 && Math.abs(placed[0]!.y - 70) <= 2, JSON.stringify(placed[0]));
+
+  // Beyond the 48 px cap (even at 80 px/cm where 0.7 * 80 = 56 > 48), the label is hidden instead of leaping across the sector
+  ids.fill(Structure.LaCavity);
+  for (let py = 66; py <= 74; py++) {
+    for (let px = 102; px <= 108; px++) {
+      ids[py * width + px] = fixed.id;
+    }
+  }
+  assert.deepEqual(
+    labelsOnCurrentSection([fixed], lut, ids, width, 80, measure),
+    [],
+    'shift past 48 px cap must hide the stale anchor',
+  );
+});

@@ -3,14 +3,12 @@ import { aorticCwCursorFromCine, focusArCw } from '@/simulator/measurements/aort
 import { aimLvotSurvey } from '@/simulator/measurements/lvotSurvey';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
-import { add, dot, normalize, scale, sub, v3 } from '@/core/vec3';
+import { dot, v3 } from '@/core/vec3';
 import { focusMitralRegurgitation } from '@/simulator/windows/mitralRegurgitationFocus';
 import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
 import { focusAnalyticRightVentricle, focusRightAtrium, focusRightVentricle } from '@/simulator/windows/rightAtrialFocus';
 import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
-import { heartToTorso, heartDirToTorso } from '@/simulator/anatomy/heartFrame';
-import { anchorsCached } from '@/simulator/anatomy/anchors';
-import { beamFrameFromPose, contactQuality, controlAimingAt, poseFromControl, type BeamFrame } from '@/simulator/probe/pose';
+import { beamFrameFromPose, contactQuality, poseFromControl, type BeamFrame } from '@/simulator/probe/pose';
 import { framePlaxAtrium } from '@/simulator/windows/plaxAtrialFraming';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { classifyHeart, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
@@ -246,17 +244,6 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       } else {
         control = focusAnalyticRightVentricle(control, ctx.heart, ctx.thorax, ctx.tables);
       }
-    }
-    if (view.id === 'subcostal-ivc' && rodero?.vh.ivcOffset) {
-      const a = anchorsCached(ctx.heart),
-        axis = normalize(sub(a.ivcB, a.ivcA));
-      const mouth = add(a.ivcA, v3(...rodero.vh.ivcOffset));
-      const target = heartToTorso(ctx.heart.frame, add(mouth, scale(axis, 1.7)));
-      const right = heartDirToTorso(
-        ctx.heart.frame,
-        dot(axis, view.planeRight) < 0 ? scale(axis, -1) : axis,
-      );
-      control = controlAimingAt(ctx.thorax, control.u, control.v, target, right, control.pressure);
     }
     if ((view.id === 'rv-focused' && req.focus === 'ra') || (view.id === 'subcostal-4c' && rodero)) {
       control = focusRightAtrium(control, ctx.heart, ctx.thorax, rodero?.vh ?? ctx.heart, () => {

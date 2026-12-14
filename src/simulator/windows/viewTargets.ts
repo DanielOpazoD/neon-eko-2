@@ -50,7 +50,8 @@ export {
 } from './viewDefinitions';
 import { getViewTarget, REFERENCE_LV_LENGTH_CM, type ViewTarget } from './viewDefinitions';
 
-export type PresetImagingGeometry = MitralImagingGeometry & Partial<Pick<VolumeHeart, 'aorticTipFrame' | 'crux'>>;
+export type PresetImagingGeometry = MitralImagingGeometry &
+  Partial<Pick<VolumeHeart, 'aorticTipFrame' | 'crux' | 'ivcOffset' | 'leftAtrialCentre' | 'rightAtrialCentre'>>;
 
 export function skinPointOnPlane(
   thorax: ThoraxModel,
@@ -737,7 +738,29 @@ export function canonicalControl(
   }
   if (view.id === 'plax') return plaxControl(heart, thorax, true);
   const control = aimedControl(view, heart, thorax);
-  return { ...control, grip: gripAt(control) };
+  const adjusted =
+    view.id === 'subcostal-ivc' && volume?.ivcOffset
+      ? shiftSubcostalIvcControl(view, heart, thorax, control, volume.ivcOffset)
+      : control;
+  return { ...adjusted, grip: gripAt(adjusted) };
+}
+
+function shiftSubcostalIvcControl(
+  view: ViewTarget,
+  heart: HeartModel,
+  thorax: ThoraxModel,
+  control: ProbeControl,
+  ivcOffset: readonly [number, number, number],
+): ProbeControl {
+  const a = anchorsCached(heart);
+  const axis = normalize(sub(a.ivcB, a.ivcA));
+  const mouth = add(a.ivcA, v3(...ivcOffset));
+  const target = heartToTorso(heart.frame, add(mouth, scale(axis, 1.7)));
+  const right = heartDirToTorso(
+    heart.frame,
+    dot(axis, view.planeRight) < 0 ? scale(axis, -1) : axis,
+  );
+  return controlAimingAt(thorax, control.u, control.v, target, right, control.pressure);
 }
 
 /**
@@ -861,7 +884,8 @@ export function canonicalBeam(
   view: ViewTarget, heart: HeartModel, thorax: ThoraxModel, volume?: PresetImagingGeometry,
 ): BeamFrame {
   const crux = volume?.crux && (view.id === 'a4c' || view.id === 'a2c' || view.id === 'a5c') ? volume.crux() : null;
-  const key = view.id === 'psax-mv' || view.id === 'psax-av' || crux ? volume ?? heart : heart;
+  const ivcShift = view.id === 'subcostal-ivc' ? (volume?.ivcOffset ?? null) : null;
+  const key = view.id === 'psax-mv' || view.id === 'psax-av' || crux || ivcShift ? volume ?? heart : heart;
   return canonicalSolution(key, thorax, `beam|${view.id}`, () =>
     beamFrameFromPose(
       poseFromControl(
@@ -976,6 +1000,9 @@ export function controlThroughCrux(
   crux: Vec3 | null,
   volume?: PresetImagingGeometry,
 ): ProbeControl {
+  if (view.id === 'a2c' && !apicalSkinPoint(heart, thorax).onAxis) {
+    return canonicalControl(view, heart, thorax, volume);
+  }
   if (crux && (view.id === 'a2c' || view.id === 'a5c')) {
     const onAxis = view.id === 'a5c' ? apicalSkinPoint(heart, thorax).onAxis : true;
     return turnFromApicalFour(view.id, controlThroughCrux(getViewTarget('a4c'), heart, thorax, crux), onAxis);

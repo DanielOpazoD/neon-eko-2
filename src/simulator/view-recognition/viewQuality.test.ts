@@ -1806,3 +1806,137 @@ describe('Canonical non-apical false warnings (PSAX-MV landmarks & suprasternal 
     }
   });
 });
+
+describe('Guided view transitions under uncertainApical and tightened switching deadband', () => {
+  const isMove = (h: string) => /^(Rota|Abanica|Rockea|Desliza)/.test(h);
+
+  it('replaces generic uncertainApical text with guided poseHints toward hintViewId while preserving unguided fallback', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const a4c = canonicalControl(getViewTarget('a4c'), heart, thorax);
+    const spec = polarSpecFor(DEFAULT_ACQUISITION, 'low');
+    const clearFrame = allocPolarFrame(spec);
+    clearFrame.transmission.fill(1);
+    clearFrame.tissue.fill(Tissue.Blood);
+    clearFrame.structure.fill(Structure.LvCavity);
+    const farProbe: ProbeControl = { ...a4c, rotationDeg: a4c.rotationDeg + 20, tiltDeg: a4c.tiltDeg + 60 };
+    const farBeam = beamFrameFromPose(poseFromControl(thorax, farProbe), 1);
+
+    // 1. Guided to another apical view ('a2c'): emits active poseHints and omits generic text
+    const guided = analyzeView({
+      heart,
+      thorax,
+      control: farProbe,
+      beam: farBeam,
+      frame: clearFrame,
+      display: null,
+      settings: DEFAULT_ACQUISITION,
+      patient: REST_PATIENT,
+      hintViewId: 'a2c',
+    });
+    assert.equal(guided.bestViewId, null);
+    assert.equal(guided.bestViewName, 'Apical indeterminada');
+    assert.ok(guided.hints.some(isMove), `expected guided pose hint, got ${JSON.stringify(guided.hints)}`);
+    assert.ok(
+      !guided.hints.some((h) => h.startsWith('Dos planos apicales')),
+      `unexpected generic uncertainApical hint: ${JSON.stringify(guided.hints)}`,
+    );
+
+    // 2. Hint in a different window ('plax'): falls back to generic uncertainApical text
+    const otherWindow = analyzeView({
+      heart,
+      thorax,
+      control: farProbe,
+      beam: farBeam,
+      frame: clearFrame,
+      display: null,
+      settings: DEFAULT_ACQUISITION,
+      patient: REST_PATIENT,
+      hintViewId: 'plax',
+    });
+    assert.ok(otherWindow.hints.some((h) => h.startsWith('Dos planos apicales')));
+    assert.ok(!otherWindow.hints.some(isMove));
+
+    // 3. Full transitions a4c -> a2c and a4c -> a3c across cases emit 0 generic uncertainApical texts
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    let genericCount = 0;
+    let uncertainGuidedMoves = 0;
+    for (const id of ['normal-excellent-window', 'hfref-severe-mr', 'hocm-sam'] as const) {
+      const core = new SimulatorCore(loadCaseById(id), inp);
+      try {
+        const start = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
+        for (const targetId of ['a2c', 'a3c'] as const) {
+          const to = canonicalControl(getViewTarget(targetId), core.models.heart, core.models.thorax);
+          for (let step = 1; step <= 9; step++) {
+            const t = step / 10;
+            const probe: ProbeControl = {
+              ...start,
+              u: start.u + (to.u - start.u) * t,
+              v: start.v + (to.v - start.v) * t,
+              rotationDeg: start.rotationDeg + (to.rotationDeg - start.rotationDeg) * t,
+              tiltDeg: start.tiltDeg + (to.tiltDeg - start.tiltDeg) * t,
+              rockDeg: start.rockDeg + (to.rockDeg - start.rockDeg) * t,
+            };
+            core.setInput({ ...inp, probe, hintViewId: targetId });
+            for (let i = 0; i < 6; i++) core.step(0.05);
+            const v = core.lastView!;
+            if (v.hints.some((h) => h.startsWith('Dos planos apicales'))) genericCount++;
+            if (v.bestViewId === null && v.hints.some(isMove)) uncertainGuidedMoves++;
+          }
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+    assert.equal(genericCount, 0, 'guided apical transitions must emit zero generic uncertainApical hints');
+    assert.ok(uncertainGuidedMoves > 0, 'expected at least one uncertainApical transition frame with guided pose hints');
+  });
+
+  it('tightens the poseHints deadband while switching views so psax-pm -> psax-apex does not go silent early', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const apexView = getViewTarget('psax-apex');
+    const apexCtrl = canonicalControl(apexView, heart, thorax);
+    const canon = canonicalBeam(apexView, heart, thorax);
+    // 3.5° off psax-apex (inside the regular 5° deadband, outside the 2° switching deadband)
+    const nearApex = nudgedControl(apexCtrl, -3.5, 0);
+    assert.deepEqual(
+      poseHints(apexView, heart, thorax, nearApex, 3.5, 2, 0.2, canon, false),
+      [],
+      'steady same-view deadband (<5°, <10°, <1.2 cm) stays silent',
+    );
+    const switching = poseHints(apexView, heart, thorax, nearApex, 3.5, 2, 0.2, canon, true);
+    assert.ok(
+      switching.some(isMove),
+      `switchingView=true must keep guiding within 2–5°, got ${JSON.stringify(switching)}`,
+    );
+    assert.deepEqual(
+      poseHints(apexView, heart, thorax, apexCtrl, 1.5, 3, 0.3, canon, true),
+      [],
+      'switchingView=true goes silent once inside <2°, <4°, <0.4 cm',
+    );
+
+    // End-to-end psax-pm -> psax-apex: any frame still classified as psax-pm while targeting psax-apex keeps guiding
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    const core = new SimulatorCore(c, inp);
+    try {
+      const pm = canonicalControl(getViewTarget('psax-pm'), core.models.heart, core.models.thorax);
+      const apex = canonicalControl(apexView, core.models.heart, core.models.thorax);
+      const tiltDelta = apex.tiltDeg - pm.tiltDeg;
+      for (const frac of [0, 0.25, 0.5, 0.75, 0.85]) {
+        const probe = nudgedControl(pm, tiltDelta * frac, 0);
+        core.setInput({ ...inp, probe, hintViewId: 'psax-apex' });
+        for (let i = 0; i < 6; i++) core.step(0.05);
+        const v = core.lastView!;
+        if (v.bestViewId !== 'psax-apex') {
+          assert.ok(
+            v.hints.some(isMove),
+            `psax-pm->psax-apex frac=${frac} (best=${v.bestViewId}) went silent: ${JSON.stringify(v.hints)}`,
+          );
+        }
+      }
+    } finally {
+      core.dispose();
+    }
+  });
+});
