@@ -809,14 +809,22 @@ describe('measurement tools on the live image', () => {
     assert.equal(wrappedBeat, 9);
 
     // Severe mitral stenosis slope: peak at x=300 (t=9.69 s -> beat 10), slope at x=340 (t=9.81 s -> beat 10),
-    // extrapolated intercept at x=540 (crosses headColumn=400 -> t=8.44 s, 2 beats earlier!).
-    // Excluding p[2] keeps beat 10 both directly and through recomputeEditedMeasurement.
+    // extrapolated intercept at x=460 (crosses headColumn=400 -> t=8.19 s, 2 beats earlier!).
+    // With kind='time', excluding p[2] keeps beat 10 both directly and through recomputeEditedMeasurement.
     const msSlopePts = [
       { x: 300, y: 220 }, // 1.6 m/s
       { x: 340, y: 240 }, // 1.2 m/s (drops 0.4 over 40 cols -> extra 120 cols -> intercept x=460 across headColumn!)
       { x: 460, y: 300 },
     ];
-    assert.equal(estimateStripBeatIndex(hud, msSlopePts), 10);
+    assert.equal(estimateStripBeatIndex(hud, msSlopePts, 'time'), 10);
+    // Without kind='time' (e.g. a 3-point VTI caller omitting kind), all 3 points are averaged (never truncated)
+    const threePtVti = [
+      { x: 250, y: 300 }, // t ≈ 9.53 s (beat 9)
+      { x: 270, y: 220 }, // t ≈ 9.59 s (beat 10)
+      { x: 290, y: 300 }, // t ≈ 9.66 s (beat 10) -> mean(all 3)=9.59 s (beat 10), whereas mean(first 2)=9.56 s (beat 9)
+    ];
+    assert.equal(estimateStripBeatIndex(hud, threePtVti), 10);
+    assert.equal(estimateStripBeatIndex(hud, threePtVti, 'vti'), 10);
     const edited = recomputeEditedMeasurement(
       {
         id: 'ms-pht-1',

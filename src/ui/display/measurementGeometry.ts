@@ -294,6 +294,12 @@ export interface AutoVtiRange {
   crossesHead: boolean;
 }
 
+function forwardArcCrossesHead(startX: number, endX: number, headX: number): boolean {
+  return startX <= endX
+    ? startX < headX && headX < endX
+    : headX > startX || headX < endX;
+}
+
 export function resolveAutoVtiRange(
   a: { x: number; y: number },
   b: { x: number; y: number },
@@ -314,15 +320,19 @@ export function resolveAutoVtiRange(
     const dtS = Math.abs(tb - ta);
     const wrapped = start.x > end.x;
     const sweepS = strip.columns * strip.secondsPerColumn;
-    const crossesHead = wrapped
-      ? dtS > sweepS * 0.5
-      : headCol > 0 && start.x < headX && end.x > headX;
+    // Allow long single-beat wrapped flows (e.g. 550 ms mitral/MR at 100 mm/s -> up to 75% / 750 ms)
+    // while still rejecting clicks that straddle headColumn directly (wrap complement > 75% of sweep)
+    // and checking explicitly whether headX falls inside the forward circular arc [start.x → end.x].
+    const maxWrappedS = Math.min(sweepS * 0.75, Math.max(sweepS * 0.5, 0.75));
+    const crossesHead =
+      (headCol > 0 && forwardArcCrossesHead(start.x, end.x, headX)) ||
+      (wrapped && dtS > maxWrappedS);
     return { start, end, dtS, wrapped: wrapped && !crossesHead, crossesHead };
   }
   const start = a.x <= b.x ? a : b;
   const end = a.x <= b.x ? b : a;
   const dtS = Math.abs(stripDeltaS(start, end, strip));
-  const crossesHead = hasSweep && headCol > 0 && start.x < headX && end.x > headX;
+  const crossesHead = hasSweep && headCol > 0 && forwardArcCrossesHead(start.x, end.x, headX);
   return { start, end, dtS, wrapped: false, crossesHead };
 }
 
@@ -346,7 +356,12 @@ export function splitWrappedStripSegments(
     strip.headColumn !== undefined &&
     strip.columns! > 0 &&
     strip.secondsPerColumn! > 0;
+  const headCol = hasSweepTime
+    ? ((strip.headColumn! % strip.columns!) + strip.columns!) % strip.columns!
+    : 0;
+  const headX = hasSweepTime ? left + (headCol / strip.columns!) * width : 0;
   const sweepS = hasSweepTime ? strip.columns! * strip.secondsPerColumn! : 0;
+  const maxWrapS = hasSweepTime ? Math.min(sweepS * 0.75, Math.max(sweepS * 0.5, 0.75)) : 0;
 
   const segments: { x: number; y: number }[][] = [[{ ...pts[0]! }]];
   for (let i = 1; i < pts.length; i++) {
@@ -360,13 +375,23 @@ export function splitWrappedStripSegments(
         const ta = stripTimeAtX(strip, a.x);
         const tb = stripTimeAtX(strip, b.x);
         if (ta !== null && tb !== null) {
-          if (b.x < a.x && ta < tb) {
+          if (
+            b.x < a.x &&
+            ta < tb &&
+            tb - ta <= maxWrapS &&
+            !(headCol > 0 && forwardArcCrossesHead(a.x, b.x, headX))
+          ) {
             forwardWrap = true;
-          } else if (!chronological && b.x > a.x && tb < ta && ta - tb <= sweepS * 0.5) {
+          } else if (
+            b.x > a.x &&
+            tb < ta &&
+            ta - tb <= maxWrapS &&
+            !(headCol > 0 && forwardArcCrossesHead(b.x, a.x, headX))
+          ) {
             reverseWrap = true;
           }
         }
-      } else if (b.x < a.x && (chronological || a.x - b.x > width * 0.5)) {
+      } else if (b.x < a.x && a.x - b.x > width * 0.5) {
         forwardWrap = true;
       } else if (!chronological && b.x > a.x && b.x - a.x > width * 0.5) {
         reverseWrap = true;
@@ -414,10 +439,7 @@ export function estimateStripBeatIndex(
   ) {
     return hud.beatIndex;
   }
-  const sample =
-    geometry.length === 3 && (kind === undefined || kind === 'time')
-      ? geometry.slice(0, 2)
-      : geometry;
+  const sample = geometry.length === 3 && kind === 'time' ? geometry.slice(0, 2) : geometry;
   let ageS: number;
   if (strip.headTimeS !== undefined) {
     let timeSum = 0;

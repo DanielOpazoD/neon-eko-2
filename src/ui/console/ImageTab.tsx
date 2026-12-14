@@ -53,7 +53,7 @@ export function ImageTab() {
             type="button"
             className={activePreset === preset.id ? 'active' : ''}
             aria-pressed={activePreset === preset.id}
-            disabled={s.closed}
+            disabled={s.closed || s.frozen}
             data-tip={tip(preset.description)}
             onClick={() => s.setSettings(preset.patch)}
           >
@@ -114,7 +114,7 @@ export function ImageTab() {
         <button
           type="button"
           className="tgc-btn"
-          disabled={s.closed || isDefaultImage}
+          disabled={s.closed || s.frozen || isDefaultImage}
           onClick={() =>
             s.setSettings({
               ...DEFAULT_ACQUISITION,

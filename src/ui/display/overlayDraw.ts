@@ -958,6 +958,7 @@ export function drawOverlay(
       '#5cc8ff',
       activeTool === 'vti' ? stripBaselineY : undefined,
       pendingOnStrip ? hud.strip : undefined,
+      false,
     );
   }
   if (livePreview) drawLivePreview(ctx, livePreview, hud.strip);
@@ -1292,6 +1293,7 @@ function drawGeometry(
   color: string,
   baselineY?: number,
   strip?: StripSweep,
+  chronological = kind === 'vti',
 ): void {
   if (!pts.length) return;
   const denseVti = kind === 'vti' && pts.length > 24;
@@ -1321,7 +1323,7 @@ function drawGeometry(
     caliperPts = [pts[0]!, pts[Math.floor(pts.length / 2)]!, pts[pts.length - 1]!];
   }
   const segments = strip
-    ? splitWrappedStripSegments(drawPts, strip, kind === 'vti')
+    ? splitWrappedStripSegments(drawPts, strip, chronological)
     : [drawPts];
   // Dense auto-traced spectral envelopes draw a sleek clinical curve + translucent area fill to the
   // zero baseline, placing caliper crosses only at the active flow boundaries instead of every column.

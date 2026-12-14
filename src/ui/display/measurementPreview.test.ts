@@ -230,6 +230,28 @@ describe('live measurement rubber-band preview & step prompts', () => {
       [0, 30],
     ]);
 
+    // Long 550 ms wrapped flow at 100 mm/s (sweepS = 1.0 s, 2 ms/col, headColumn = 250):
+    // [375..500] U [0..150] = 275 cols = 550 ms (> 50% of sweep, still a single-beat mitral/MR flow -> valid!)
+    const fastSweepHud = {
+      ...MOCK_SPECTRAL_HUD,
+      strip: { ...MOCK_SPECTRAL_HUD.strip, secondsPerColumn: 0.002, headTimeS: 10 },
+    };
+    const longWrapped = computeLivePreview(
+      'auto-vti',
+      'mitral-vti',
+      [{ x: 375, y: 300 }],
+      { x: 150, y: 310 },
+      fastSweepHud,
+      'cw',
+    );
+    assert.equal(longWrapped?.shape, 'span');
+    assert.equal(longWrapped?.invalid, undefined);
+    assert.equal(longWrapped?.label, 'Ventana 550 ms');
+    assert.deepEqual(longWrapped?.spans, [
+      [375, 500],
+      [0, 150],
+    ]);
+
     // Crossing headColumn (x=250): [210..290] straddles sweep bar -> marked invalid
     const headCross = computeLivePreview(
       'auto-vti',

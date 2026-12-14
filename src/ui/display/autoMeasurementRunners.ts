@@ -802,6 +802,12 @@ export async function runAutoStripMeasure(
         message: 'Señal diastólica interferida por otro flujo; recoloca el volumen de muestra y repite.',
       };
     }
+    if (blindExam && res.result.reason === 'mixed-lvot') {
+      return {
+        ...res.result,
+        message: 'Señal sistólica interferida por otro flujo; revisa la alineación del haz y repite.',
+      };
+    }
     return res.result;
   }
   if (useSimStore.getState().sessionEpoch !== st.sessionEpoch || (opts?.current && !opts.current()) ||

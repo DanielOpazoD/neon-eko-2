@@ -371,7 +371,7 @@ export function recomputeEditedMeasurement(
       patch: {
         geometry: nextGeom,
         captureStrip: { ...hud.strip },
-        beatIndex: estimateStripBeatIndex(hud, nextGeom),
+        beatIndex: estimateStripBeatIndex(hud, nextGeom, 'time'),
         value,
         derived,
       },

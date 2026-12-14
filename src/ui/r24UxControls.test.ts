@@ -170,18 +170,28 @@ describe('R24 G3 — blind exam privacy in oblique chamber and strip runners', (
       useHudStore.getState().setHud(cwHud);
 
       const requested: string[] = [];
+      let lvotFailureReason: 'no-signal' | 'mixed-lvot' = 'no-signal';
       frameBus.request = async (req) => {
         if (req.kind === 'autoMeasureStrip') {
           requested.push(req.target);
           if (req.target === 'lvot-peak-velocity') {
             return {
               kind: 'autoMeasureStrip',
-              result: {
-                ok: false,
-                target: 'lvot-peak-velocity',
-                reason: 'no-signal',
-                message: 'Sin señal sistólica clara en la tira.',
-              },
+              result:
+                lvotFailureReason === 'mixed-lvot'
+                  ? {
+                      ok: false,
+                      target: 'lvot-peak-velocity',
+                      reason: 'mixed-lvot',
+                      message:
+                        'Gradiente del TSVI no estimable. La línea CW recoge insuficiencia mitral en la aurícula izquierda.',
+                    }
+                  : {
+                      ok: false,
+                      target: 'lvot-peak-velocity',
+                      reason: 'no-signal',
+                      message: 'Sin señal sistólica clara en la tira.',
+                    },
             };
           }
           return {
@@ -202,6 +212,17 @@ describe('R24 G3 — blind exam privacy in oblique chamber and strip runners', (
       assert.deepEqual(requested, ['lvot-peak-velocity']);
       assert.equal(lvotRes.ok, false);
       assert.doesNotMatch(lvotRes.message, /A5C|A3C/i);
+
+      // 1b) mixed-lvot in exam: sanitized without naming insuficiencia mitral / aurícula izquierda
+      lvotFailureReason = 'mixed-lvot';
+      const mixedExam = await runAutoStripMeasure('lvot-peak-velocity');
+      assert.equal(mixedExam.ok, false);
+      assert.equal(
+        mixedExam.message,
+        'Señal sistólica interferida por otro flujo; revisa la alineación del haz y repite.',
+      );
+      assert.doesNotMatch(mixedExam.message, /insuficiencia mitral|aurícula izquierda|flujo aórtico/i);
+      lvotFailureReason = 'no-signal';
 
       // 2) mitral-inflow with aortic-regurgitation reason in exam: sanitized without IAo spoiler
       const mitralExam = await runAutoStripMeasure('mitral-inflow');
@@ -238,10 +259,21 @@ describe('R24 G3 — blind exam privacy in oblique chamber and strip runners', (
 describe('R24 G3 — frozen acquisition-only disables vs postprocess controls and closed-exam total lock', () => {
   it('disables acquisition-only controls while frozen and keeps real postprocess editable until exam closes', () => {
     const sim = useSimStore.getInitialState();
-    const frozenPatch: Partial<Sim> = { mode: 'sandbox', examFinished: false, frozen: true, modality: '2d' };
+    const frozenPatch: Partial<Sim> = {
+      mode: 'sandbox',
+      examFinished: false,
+      frozen: true,
+      modality: '2d',
+      settings: { ...sim.settings, gainDb: 6 },
+    };
     staged(useSimStore, frozenPatch, () => {
       const img = renderToStaticMarkup(createElement(ImageTab));
-      // Acquisition-only -> disabled while frozen
+      // Acquisition-only -> disabled while frozen (including texture presets & Restablecer)
+      const presetGroup = /<div class="preset-grid image-preset-grid" role="group" aria-label="Perfil de textura 2D">(.*?)<\/div>/.exec(img);
+      assert.ok(presetGroup, 'BMODE_IMAGE_PRESETS rendered');
+      const presetBtns = [...presetGroup[1]!.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
+      assert.ok(presetBtns.length >= 4 && presetBtns.every((b) => /\bdisabled=""/.test(b)), 'ImageTab frozen must disable BMODE_IMAGE_PRESETS');
+      assert.match(img, /<button[^>]*disabled=""[^>]*>Restablecer<\/button>/, 'ImageTab frozen must disable Restablecer');
       for (const lbl of [
         'Profundidad',
         'Sector',
