@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 import { frameBus } from '@/app/frameBus';
-import { runAutoPlax, runAutoStripMeasure } from './autoMeasurementRunners';
+import { runAutoIvc, runAutoPlax, runAutoStripMeasure } from './autoMeasurementRunners';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { useHudStore, useSimStore } from '@/app/store';
 import type { SimOutput } from '@/simulator/core/protocol';
@@ -14,6 +14,7 @@ import {
   cancelGuidedAutoMeasure,
   examChamberWarning,
   getAutoMeasureProgress,
+  isDesiredPhase,
   isGuidedAutoMeasureRunning,
   measuresAcquiredImage,
   prepareCleanAcquisition,
@@ -742,15 +743,21 @@ describe('1-click guided auto-measurement orchestrator', () => {
     assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c', { gate: sampleGate(Structure.MitralAnnulus) }), true), false, 'mitral annulus blocked');
     assert.equal(measuresAcquiredImage(spec['rv-s-prime'], frame('tdi', 'a4c'), true), false, 'missing gate blocked');
 
-    // 4. TAPSE on secondary A4C or CMM requires tricuspid structures (blocks MAPSE and cmm-vp)
+    // 4. TAPSE on secondary A4C: 2D/Color re-acquires (80° cuts lateral annulus); frozen M-mode/CMM trusts tricuspid gateOnTarget even at 80° (while blocking MAPSE and cmm-vp)
     const tricuspidLine = lineGate([Structure.RvWall, Structure.TricuspidAnnulus, Structure.RaWall]);
     const mapseLine = lineGate([Structure.LvCavity, Structure.LvWallLateral, Structure.MitralAnnulus, Structure.LaCavity]);
     const vpLine = lineGate([Structure.LvCavity, Structure.MitralAnterior, Structure.MitralPosterior, Structure.LaCavity]);
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { gate: tricuspidLine }), true), true);
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused', { gate: tricuspidLine }), true), true);
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { gate: tricuspidLine }), true), true);
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { gate: mapseLine }), true), false, 'MAPSE blocked');
-    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { gate: vpLine }), true), false, 'cmm-vp blocked');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('2d', 'a4c', { sectorDeg: 80 }), true), false, 'A4C 2D 80° re-acquires');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('2d', 'a4c', { sectorDeg: 100 }), true), false, 'A4C 2D 100° re-acquires (not a strip)');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'rv-focused', { sectorDeg: 80 }), true), true, 'primary rv-focused M-mode at 80°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused', { sectorDeg: 80, gate: tricuspidLine }), true), true, 'primary rv-focused CMM at 80°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 80, gate: tricuspidLine }), true), true, 'A4C M-mode 80° with valid tricuspid gate reuses strip');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { sectorDeg: 80, gate: tricuspidLine }), true), true, 'A4C CMM 80° with valid tricuspid gate reuses strip');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 100, gate: tricuspidLine }), true), true, 'A4C M-mode 100° with tricuspid gate accepted');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 80, gate: mapseLine }), true), false, 'MAPSE blocked at 80°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 100, gate: mapseLine }), true), false, 'MAPSE blocked at 100°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'a4c', { sectorDeg: 80, gate: vpLine }), true), false, 'cmm-vp blocked at 80°');
+    assert.equal(measuresAcquiredImage(spec.tapse, frame('m-mode', 'a4c', { sectorDeg: 80 }), true), false, 'A4C M-mode without gate blocked');
     assert.equal(measuresAcquiredImage(spec.tapse, frame('cmm', 'rv-focused'), true), false, 'CMM without gate blocked');
 
     // 5. Secondary A3C PW for lvot-vti requires LVOT gate (honoring pwEjection.structure like evaluateCapture)
@@ -1494,5 +1501,207 @@ describe('1-click guided auto-measurement orchestrator', () => {
       cancelGuidedAutoMeasure();
       useSimStore.setState(original);
     }
+  });
+
+  it('passes current to IVC/strip runners and returns cancelled:true without committing on cancel in exam/own-image mode', async (t) => {
+    const original = useSimStore.getState();
+    try {
+      // 1. Exam IVC passes (false, current) and discards late worker result on cancel
+      useSimStore.setState({ ...original, mode: 'exam', modality: '2d', frozen: false, measurements: [] });
+      let resolveIvc!: () => void;
+      const ivcSpy = t.mock.method(
+        frameBus,
+        'request',
+        () =>
+          new Promise((resolve) => {
+            resolveIvc = () =>
+              resolve({
+                kind: 'autoIvc',
+                result: {
+                  ok: true,
+                  measurementId: 'ivc-diameter',
+                  valueCm: 1.8,
+                  acquisition: { ...makeHud().acquisition!, caseId: original.caseId, anatomy: original.anatomy },
+                  frameId: 5,
+                  beatIndex: 1,
+                  phase: 0,
+                  timeS: 0.5,
+                  viewId: 'subcostal-ivc',
+                  viewScore: 95,
+                  sector: makeHud().sector,
+                  aPx: { x: 100, y: 100 },
+                  bPx: { x: 100, y: 136 },
+                },
+              });
+          }),
+      );
+      const ivcRun = runGuidedAutoMeasure('ivc-full', undefined, { ...stubDeps([]), runAutoIvc });
+      cancelGuidedAutoMeasure();
+      resolveIvc();
+      const ivcRes = await ivcRun;
+      assert.equal(ivcRes.ok, false);
+      assert.equal(ivcRes.cancelled, true);
+      assert.equal(useSimStore.getState().measurements.length, 0, 'cancelled exam IVC must not commit');
+      ivcSpy.mock.restore();
+
+      // 2. Exam/own-image strip actions pass current (preserving tdiSite when set, omitting when unset) and cancel cleanly
+      for (const [actionId, mod, kind, expectTdiSite] of [
+        ['tapse', 'm-mode', 'm-mode', undefined],
+        ['tdi-septal', 'tdi', 'spectral', 'septal'],
+      ] as const) {
+        useSimStore.setState({
+          ...original,
+          mode: 'exam',
+          modality: mod,
+          frozen: true,
+          gateDepthCm: 9,
+          settings: { ...original.settings, depthCm: 12 },
+          measurements: [],
+        });
+        const base = makeHud();
+        useHudStore.getState().setHud(
+          makeHud({ frozen: true, strip: { ...base.strip, kind, sweepSpeedMmPerS: 50 } }),
+        );
+        let gotOpts: Parameters<OrchestratorDeps['runAutoStripMeasure']>[1];
+        let finishStrip!: () => void;
+        const reqSpy = t.mock.method(frameBus, 'request', async () => null);
+        const deps = stubDeps([]);
+        deps.runAutoStripMeasure = (_target, opts) => {
+          gotOpts = opts;
+          return new Promise((resolve) => {
+            finishStrip = () => resolve({ ok: false, target: _target, reason: 'incomplete-beat', message: 'Error tardío' });
+          });
+        };
+        const run = runGuidedAutoMeasure(actionId, undefined, deps);
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(typeof gotOpts?.current, 'function', `${actionId} passes current guard`);
+        assert.equal(gotOpts?.current?.(), true);
+        if (expectTdiSite) {
+          assert.equal(gotOpts?.tdiSite, expectTdiSite);
+        } else {
+          assert.equal('tdiSite' in (gotOpts ?? {}), false, 'tdiSite omitted when undefined');
+        }
+        cancelGuidedAutoMeasure();
+        assert.equal(gotOpts?.current?.(), false, 'current() flips false on cancel');
+        finishStrip();
+        const res = await run;
+        assert.equal(res.ok, false);
+        assert.equal(res.cancelled, true, `${actionId} returns cancelled:true instead of red error banner`);
+        reqSpy.mock.restore();
+      }
+
+      // 3. Cancellation during live waitForCompleteStripBeat and during adaptStripForMeasurement returns cancelled:true
+      useSimStore.setState({ ...original, mode: 'exam', modality: 'pw', frozen: false });
+      const basePw = makeHud();
+      useHudStore.getState().setHud(makeHud({ frozen: false, strip: { ...basePw.strip, kind: 'spectral' } }));
+      const liveRun = runGuidedAutoMeasure('mitral-ea', undefined, stubDeps([]));
+      await new Promise((r) => setTimeout(r, 5));
+      cancelGuidedAutoMeasure();
+      const liveRes = await liveRun;
+      assert.equal(liveRes.ok, false);
+      assert.equal(liveRes.cancelled, true, 'cancel during waitForCompleteStripBeat returns cancelled:true');
+
+      useSimStore.setState({ ...original, mode: 'exam', modality: 'pw', frozen: true });
+      useHudStore.getState().setHud(makeHud({ frozen: true, strip: { ...basePw.strip, kind: 'spectral' } }));
+      let finishScale!: () => void;
+      const scaleSpy = t.mock.method(
+        frameBus,
+        'request',
+        () =>
+          new Promise((resolve) => {
+            finishScale = () => resolve(null);
+          }),
+      );
+      const adaptRun = runGuidedAutoMeasure('mitral-ea', undefined, stubDeps([]));
+      await new Promise((r) => setTimeout(r, 5));
+      cancelGuidedAutoMeasure();
+      finishScale();
+      const adaptRes = await adaptRun;
+      assert.equal(adaptRes.ok, false);
+      assert.equal(adaptRes.cancelled, true, 'cancel during adaptStripForMeasurement returns cancelled:true');
+      scaleSpy.mock.restore();
+
+      // 4. Chamber / VTI / mitral-mean-gradient exam actions also return cancelled:true when cancelled mid-flight
+      for (const actionId of ['lv-a4c', 'la-a4c', 'ra-area', 'rv-2d', 'lvot-vti', 'mitral-mean-gradient'] as const) {
+        const mod: ImagingModality = actionId === 'lvot-vti' ? 'pw' : actionId === 'mitral-mean-gradient' ? 'cw' : '2d';
+        useSimStore.setState({ ...original, mode: 'exam', modality: mod, frozen: true });
+        const b = makeHud();
+        useHudStore.getState().setHud(
+          makeHud({ frozen: true, strip: { ...b.strip, kind: mod === '2d' ? null : 'spectral' } }),
+        );
+        const reqSpy = t.mock.method(frameBus, 'request', async () => null);
+        let release!: () => void;
+        const waitPromise = () =>
+          new Promise<never>((resolve) => {
+            release = () => resolve({ ok: false, reason: 'no-frame', message: 'Late error' } as never);
+          });
+        const deps: OrchestratorDeps = {
+          ...stubDeps([]),
+          runAutoChamberVolume: waitPromise,
+          runAutoLaVolume: waitPromise,
+          runAutoRaArea: waitPromise,
+          runAutoSpectralVti: waitPromise,
+          runAutoStripMeasure: waitPromise,
+        };
+        const run = runGuidedAutoMeasure(actionId, undefined, deps);
+        await new Promise((r) => setTimeout(r, 5));
+        cancelGuidedAutoMeasure();
+        release();
+        const res = await run;
+        assert.equal(res.ok, false);
+        assert.equal(res.cancelled, true, `${actionId} returns cancelled:true on mid-flight cancel`);
+        reqSpy.mock.restore();
+      }
+    } finally {
+      cancelGuidedAutoMeasure();
+      useSimStore.setState(original);
+    }
+  });
+
+  it('uses phaseMarks for early-diastole in ensureViewReady so prolonged IVRT is skipped until mitral opening', () => {
+    // Prolonged IVRT (e.g. impaired relaxation / HOCM): mitral opens late at 0.56
+    const prolongedIvrt = { mitralOpen: 0.56, eEnd: 0.78, aStart: 0.84 };
+    assert.equal(isDesiredPhase('early-diastole', 0.46, prolongedIvrt), false, '0.46 is still in IVRT');
+    assert.equal(isDesiredPhase('early-diastole', 0.55, prolongedIvrt), false, '0.55 is still before mitralOpen');
+    assert.equal(isDesiredPhase('early-diastole', 0.58, prolongedIvrt), false, 'within 0.03 opening margin');
+    assert.equal(isDesiredPhase('early-diastole', 0.62, prolongedIvrt), true, '0.62 is well inside E wave');
+    assert.equal(isDesiredPhase('early-diastole', 0.78, prolongedIvrt), true, 'eEnd inclusive');
+    assert.equal(isDesiredPhase('early-diastole', 0.82, prolongedIvrt), false, 'after eEnd');
+
+    // Atrial fibrillation / no A wave: aStart = 0 or hasAWave = false still yields a wide early-diastole window capped at 0.96
+    const afZeroAStart = { mitralOpen: 0.48, eEnd: 0.92, aStart: 0, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.47, afZeroAStart), false, 'AF before mitralOpen');
+    assert.equal(isDesiredPhase('early-diastole', 0.51, afZeroAStart), true, 'AF early diastole accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.88, afZeroAStart), true, 'AF late E wave accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.92, afZeroAStart), true, 'AF eEnd inclusive');
+    assert.equal(isDesiredPhase('early-diastole', 0.95, afZeroAStart), false, 'AF past eEnd');
+
+    const afLongE = { mitralOpen: 0.48, eEnd: 0.99, aStart: 1, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.96, afLongE), true, 'AF capped at 0.96');
+    assert.equal(isDesiredPhase('early-diastole', 0.98, afLongE), false, 'AF past 0.96 cap');
+
+    // Tachycardia / short AF beat where mitralOpen >= 0.85 keeps a positive-width window (never collapses to a point)
+    const tachyMarks = { mitralOpen: 0.88, eEnd: 0.98, aStart: 0, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.86, tachyMarks), false, 'tachycardia IVRT rejected');
+    assert.equal(isDesiredPhase('early-diastole', 0.91, tachyMarks), true, 'tachycardia E start accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.95, tachyMarks), true, 'tachycardia E mid accepted');
+    assert.equal(isDesiredPhase('early-diastole', 0.97, tachyMarks), false, 'tachycardia past 0.96 cap');
+
+    // Extreme tachycardia fallback (hi < lo) still retains positive width [mitralOpen, min(1, max(hi, mitralOpen + 0.08))]
+    const extremeTachy = { mitralOpen: 0.94, eEnd: 0.98, aStart: 0, hasAWave: false };
+    assert.equal(isDesiredPhase('early-diastole', 0.93, extremeTachy), false);
+    assert.equal(isDesiredPhase('early-diastole', 0.94, extremeTachy), true);
+    assert.equal(isDesiredPhase('early-diastole', 0.98, extremeTachy), true);
+
+    // Early A-wave fusion: capped by aStart when hasAWave is true
+    const fusedMarks = { mitralOpen: 0.52, eEnd: 0.82, aStart: 0.72, hasAWave: true };
+    assert.equal(isDesiredPhase('early-diastole', 0.70, fusedMarks), true);
+    assert.equal(isDesiredPhase('early-diastole', 0.75, fusedMarks), false, 'capped by aStart');
+
+    // Fallback to fixed 0.44..0.72 when phaseMarks is absent
+    assert.equal(isDesiredPhase('early-diastole', 0.44, null), true);
+    assert.equal(isDesiredPhase('early-diastole', 0.72, undefined), true);
+    assert.equal(isDesiredPhase('early-diastole', 0.42, null), false);
+    assert.equal(isDesiredPhase('early-diastole', 0.74, null), false);
   });
 });

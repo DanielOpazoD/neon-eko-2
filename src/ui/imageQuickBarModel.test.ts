@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { useSimStore } from '@/app/store';
+import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import { spectralDefaultsFor, spectralRange, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import type { ImagingModality } from '@/simulator/renderer/types';
+import { computeColorBarGeometry } from './display/colorBarOverlay';
+import { ImageQuickBar, ImageQuickBarView } from './ImageQuickBar';
 import {
   cycleSweepSpeed,
   nudgeActiveGain,
@@ -12,7 +21,6 @@ import {
   stepSpectralScale,
   toggleHdZoom,
 } from './imageQuickBarModel';
-import type { ImagingModality } from '@/simulator/renderer/types';
 
 describe('contextual ImageQuickBar modality stepping & clamping', () => {
   it('maps each modality to its clinical quick-bar control family', () => {
@@ -113,5 +121,153 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
     assert.equal(stepActiveGain(st('pw', 20), 1).gainDb, 20);
     assert.equal(stepActiveGain(st('tdi', -19), -1).gainDb, -20);
     assert.equal(stepActiveGain(st('cw', 0), -1).gainDb, -2);
+  });
+
+  it('wires Doppler baseline buttons coherently so «Bajar» (↓) increases yZero/zeroY and «Subir» (↑) decreases them', () => {
+    const extractText = (node: unknown): string => {
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(extractText).join('');
+      if (node && typeof node === 'object' && 'props' in node) {
+        return extractText((node as { props?: { children?: unknown } }).props?.children);
+      }
+      return '';
+    };
+    const collectButtons = (
+      node: unknown,
+      out: Array<{ label: string; tip: string; text: string; onClick: () => void }> = [],
+    ) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) {
+        for (const child of node) collectButtons(child, out);
+        return out;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (typeof el.type === 'function') {
+        return collectButtons((el.type as (p: unknown) => unknown)(el.props), out);
+      }
+      if (el.type === 'button' && el.props) {
+        out.push({
+          label: String(el.props['aria-label'] ?? ''),
+          tip: String(el.props['data-tip'] ?? ''),
+          text: extractText(el.props.children),
+          onClick: el.props.onClick as () => void,
+        });
+      }
+      if (el.props?.children) collectButtons(el.props.children, out);
+      return out;
+    };
+
+    const sector: SectorMapping = {
+      apexX: 320,
+      apexY: 20,
+      pxPerCm: 26,
+      depthCm: 16,
+      sectorRad: Math.PI / 2,
+      invertLR: false,
+      width: 640,
+      height: 480,
+    };
+    const spectralZeroY = (scaleMps: number, baselineShiftMps: number, y = 360, height = 120): number => {
+      const { vMin, vMax } = spectralRange({ ...spectralDefaultsFor('pw'), scaleMps, baselineShiftMps });
+      const span = vMax - vMin;
+      return y + Math.max(0, Math.min(1, vMax / span)) * height;
+    };
+
+    const staged = <T extends object>(store: { getInitialState: () => T }, patch: Partial<T>, run: () => void) => {
+      const initial = store.getInitialState();
+      const saved: Partial<T> = {};
+      for (const k of Object.keys(patch) as (keyof T)[]) saved[k] = initial[k];
+      Object.assign(initial, patch);
+      try {
+        run();
+      } finally {
+        Object.assign(initial, saved);
+      }
+    };
+
+    const original = useSimStore.getState();
+    try {
+      // Color and CMM (normal and inverted): ↓ Bajar increases baselineShiftMps and moves color bar yZero downward; ↑ Subir moves it upward.
+      for (const mod of ['color', 'cmm'] as const) {
+        for (const invert of [false, true] as const) {
+          const baseColor = { ...DEFAULT_COLOR, scaleMps: 0.6, baselineShiftMps: 0, invert };
+          const patch = { modality: mod, frozen: false, color: baseColor };
+          useSimStore.setState({ ...original, ...patch });
+          if (!invert) {
+            staged(useSimStore, patch, () => {
+              const html = renderToStaticMarkup(createElement(ImageQuickBar));
+              assert.match(html, /aria-label="Bajar línea base color[^"]*"[^>]*>.*↓/);
+              assert.match(html, /aria-label="Subir línea base color[^"]*"[^>]*>.*↑/);
+            });
+          }
+
+          const y0 = computeColorBarGeometry(mod, useSimStore.getState().color, sector, 640, 480, 620, false).yZero;
+          const buttons = collectButtons(ImageQuickBarView({ s: useSimStore.getState() }));
+          const downBtn = buttons.find((b) => b.label.startsWith('Bajar línea base color'))!;
+          const upBtn = buttons.find((b) => b.label.startsWith('Subir línea base color'))!;
+          assert.equal(downBtn.text, '↓');
+          assert.equal(downBtn.tip, downBtn.label);
+          assert.equal(upBtn.text, '↑');
+          assert.equal(upBtn.tip, upBtn.label);
+
+          downBtn.onClick();
+          const afterDown = useSimStore.getState().color;
+          assert.ok(afterDown.baselineShiftMps > 0, `${mod} (invert=${invert}): Bajar increments baselineShiftMps`);
+          const yDown = computeColorBarGeometry(mod, afterDown, sector, 640, 480, 620, false).yZero;
+          assert.ok(yDown > y0, `${mod} (invert=${invert}): Bajar increases yZero (${yDown} > ${y0})`);
+
+          useSimStore.setState({ color: baseColor });
+          collectButtons(ImageQuickBarView({ s: useSimStore.getState() }))
+            .find((b) => b.label.startsWith('Subir línea base color'))!
+            .onClick();
+          const afterUp = useSimStore.getState().color;
+          assert.ok(afterUp.baselineShiftMps < 0, `${mod} (invert=${invert}): Subir decrements baselineShiftMps`);
+          const yUp = computeColorBarGeometry(mod, afterUp, sector, 640, 480, 620, false).yZero;
+          assert.ok(yUp < y0, `${mod} (invert=${invert}): Subir decreases yZero (${yUp} < ${y0})`);
+        }
+      }
+
+      // PW, CW and TDI (normal and inverted): ↓ Bajar increases baselineShiftMps and spectral zeroY; ↑ Subir decreases them.
+      for (const mod of ['pw', 'cw', 'tdi'] as SpectralModality[]) {
+        for (const invert of [false, true] as const) {
+          const def = { ...spectralDefaultsFor(mod), baselineShiftMps: 0, invert };
+          const patch = { modality: mod, frozen: false, spectral: def };
+          useSimStore.setState({ ...original, ...patch });
+          if (!invert) {
+            staged(useSimStore, patch, () => {
+              const html = renderToStaticMarkup(createElement(ImageQuickBar));
+              assert.match(html, /aria-label="Bajar línea base espectral[^"]*"[^>]*>.*↓/);
+              assert.match(html, /aria-label="Subir línea base espectral[^"]*"[^>]*>.*↑/);
+            });
+          }
+
+          const z0 = spectralZeroY(def.scaleMps, 0);
+          const buttons = collectButtons(ImageQuickBarView({ s: useSimStore.getState() }));
+          const downBtn = buttons.find((b) => b.label.startsWith('Bajar línea base espectral'))!;
+          const upBtn = buttons.find((b) => b.label.startsWith('Subir línea base espectral'))!;
+          assert.equal(downBtn.text, '↓');
+          assert.equal(downBtn.tip, downBtn.label);
+          assert.equal(upBtn.text, '↑');
+          assert.equal(upBtn.tip, upBtn.label);
+
+          downBtn.onClick();
+          const afterDown = useSimStore.getState().spectral;
+          assert.ok(afterDown.baselineShiftMps > 0, `${mod} (invert=${invert}): Bajar increments spectral baselineShiftMps`);
+          const zDown = spectralZeroY(afterDown.scaleMps, afterDown.baselineShiftMps);
+          assert.ok(zDown > z0, `${mod} (invert=${invert}): Bajar increases spectral zeroY (${zDown} > ${z0})`);
+
+          useSimStore.setState({ spectral: def });
+          collectButtons(ImageQuickBarView({ s: useSimStore.getState() }))
+            .find((b) => b.label.startsWith('Subir línea base espectral'))!
+            .onClick();
+          const afterUp = useSimStore.getState().spectral;
+          assert.ok(afterUp.baselineShiftMps < 0, `${mod} (invert=${invert}): Subir decrements spectral baselineShiftMps`);
+          const zUp = spectralZeroY(afterUp.scaleMps, afterUp.baselineShiftMps);
+          assert.ok(zUp < z0, `${mod} (invert=${invert}): Subir decreases spectral zeroY (${zUp} < ${z0})`);
+        }
+      }
+    } finally {
+      useSimStore.setState(original);
+    }
   });
 });

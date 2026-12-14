@@ -5,7 +5,7 @@ import { specFor } from '@/app/measurementCapture';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AutoLvotGateSuccess } from '@/simulator/measurements/autoLvotGate';
 import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotSurveyAim, type LvotPwSample } from '@/simulator/measurements/lvotSurvey';
-import { ANATOMY_LOAD_FAILED, type FrameAcquisition, type SimOutput } from '@/simulator/core/protocol';
+import { ANATOMY_LOAD_FAILED, type FrameAcquisition, type PhaseMarks, type SimOutput } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { loadCaseById } from '@/cases';
 import { rvspFromTr } from '@/clinical/formulas';
@@ -396,8 +396,14 @@ export function measuresAcquiredImage(
   const isSecondary = viewId !== spec.targetViewId || modality !== spec.targetModality;
   if (!isSecondary && spec.id !== 'ar-pht') return true;
 
-  if ((spec.id === 'rv-2d' || spec.id === 'ra-area') && viewId === 'a4c') {
-    return hud.acquisition.settings?.sectorDeg !== undefined && hud.acquisition.settings.sectorDeg >= 100;
+  const needsWideA4c =
+    spec.id === 'rv-2d' ||
+    spec.id === 'ra-area' ||
+    (spec.id === 'tapse' && (modality === '2d' || modality === 'color'));
+  if (needsWideA4c && viewId === 'a4c') {
+    if (hud.acquisition.settings?.sectorDeg === undefined || hud.acquisition.settings.sectorDeg < 100) {
+      return false;
+    }
   }
 
   const targetSpecId = STRIP_TARGET_SPEC_ID[spec.id];
@@ -1083,31 +1089,49 @@ async function ensureViewReady(
   }
 
   // Wait for at least 3 settled frames at the target view AND (when requested) the ideal anatomical phase
-  const phaseOk = (ph: number): boolean => {
-    switch (opts.desiredPhase) {
-      case 'ed':
-        return ph <= 0.12 || ph >= 0.88;
-      case 'mid-systole':
-        return ph >= 0.1 && ph <= 0.34;
-      case 'early-diastole':
-        return ph >= 0.44 && ph <= 0.72;
-      default:
-        return true;
-    }
-  };
   let seenDesiredPhase = false;
   return waitUntil(
     () => {
       const h = useHudStore.getState().hud;
       if (!h || h.frozen) return false;
       if (h.frameId < arrivedFrameId + 3) return false;
-      if (phaseOk(h.phase)) seenDesiredPhase = true;
+      const pm = h.acquisition?.phaseMarks ?? useSimStore.getState().phaseMarks;
+      if (isDesiredPhase(opts.desiredPhase, h.phase, pm)) seenDesiredPhase = true;
       return seenDesiredPhase || h.timeS - arrivedTimeS >= Math.max(0.9, rr * 1.05);
     },
     2800,
     token,
     liveTime,
   );
+}
+
+/** Whether cardiac phase `ph` matches the requested 2D anatomical phase (using `phaseMarks` for early diastole when available). */
+export function isDesiredPhase(
+  desiredPhase: 'ed' | 'mid-systole' | 'early-diastole' | 'any' | undefined,
+  ph: number,
+  pm?: Pick<PhaseMarks, 'mitralOpen' | 'eEnd'> & Partial<Pick<PhaseMarks, 'aStart' | 'hasAWave'>> | null,
+): boolean {
+  switch (desiredPhase) {
+    case 'ed':
+      return ph <= 0.12 || ph >= 0.88;
+    case 'mid-systole':
+      return ph >= 0.1 && ph <= 0.34;
+    case 'early-diastole':
+      if (pm && Number.isFinite(pm.mitralOpen) && Number.isFinite(pm.eEnd)) {
+        const aStart =
+          pm.hasAWave !== false && Number.isFinite(pm.aStart) && pm.aStart! > pm.mitralOpen
+            ? pm.aStart!
+            : 1;
+        const lo = pm.mitralOpen + 0.03;
+        const hi = Math.min(pm.eEnd, aStart, 0.96);
+        return hi >= lo
+          ? ph >= lo && ph <= hi
+          : ph >= pm.mitralOpen && ph <= Math.min(1, Math.max(hi, pm.mitralOpen + 0.08));
+      }
+      return ph >= 0.44 && ph <= 0.72;
+    default:
+      return true;
+  }
 }
 
 /**
@@ -2017,23 +2041,27 @@ export async function runGuidedAutoMeasure(
       }
       if (actionId === 'lv-a4c' || actionId === 'lv-a2c') {
         const res = await deps.runAutoChamberVolume('lv', current, actionId === 'lv-a2c' ? 'a2c' : undefined);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
           ? { ok: true, message: `VI trazado (FEVI ${res.efPct.toFixed(0)} %).` }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'la-a4c' || actionId === 'la-a2c') {
         const res = await deps.runAutoLaVolume(current);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
           ? { ok: true, message: `AI: ${formatAtrialSize(res.areaCm2, res.volumeMl)}.` }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'ra-area') {
         const res = await deps.runAutoRaArea(current);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok ? { ok: true, message: `Área AD ${res.areaCm2.toFixed(1)} cm².` }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'rv-2d') {
         const res = await deps.runAutoChamberVolume('rv', current);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
           ? {
               ok: true,
@@ -2042,7 +2070,8 @@ export async function runGuidedAutoMeasure(
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'ivc-full') {
-        const res = await deps.runAutoIvc();
+        const res = await deps.runAutoIvc(false, current);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
           ? { ok: true, message: `VCI medida: ${res.valueCm.toFixed(2)} cm.` }
           : { ok: false, message: res.message };
@@ -2050,26 +2079,33 @@ export async function runGuidedAutoMeasure(
       const pipe = STRIP_PIPELINES[actionId]!;
       if (actionId === 'lvot-peak-velocity' || actionId === 'mitral-mean-gradient') {
         const r = await deps.runAutoStripMeasure(actionId, { current });
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         if (!r.ok) return {ok:false, message:r.message};
         const message = formatStripSuccess(pipe, r);
-        return {ok:true, message: actionId === 'mitral-mean-gradient' ? await addMitralPht(deps, current, message) : message};
+        const finalMessage = actionId === 'mitral-mean-gradient' ? await addMitralPht(deps, current, message) : message;
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+        return { ok: true, message: finalMessage };
       }
       const live = useSimStore.getState();
       if (live.modality === pipe.expectedModality && !live.frozen) {
         await waitForCompleteStripBeat(pipe.expectedModality, pipe.expectedKind, pipe.needsDiastole, token);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       }
       const warning = await adaptStripForMeasurement(pipe, token, current, emit);
+      if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       if (warning) return {ok:false, message:warning};
       if (pipe.stripAction.kind === 'vti') {
         const res = await deps.runAutoSpectralVti(pipe.stripAction.id, current);
+        if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
           ? { ok: true, message: formatStripSuccess(pipe, res) }
           : { ok: false, message: res.message };
       }
       const res = await deps.runAutoStripMeasure(
         pipe.stripAction.target,
-        pipe.stripAction.tdiSite ? { tdiSite: pipe.stripAction.tdiSite } : undefined,
+        { ...(pipe.stripAction.tdiSite ? { tdiSite: pipe.stripAction.tdiSite } : {}), current },
       );
+      if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       return res.ok
         ? { ok: true, message: formatStripSuccess(pipe, res) }
         : { ok: false, message: res.message };

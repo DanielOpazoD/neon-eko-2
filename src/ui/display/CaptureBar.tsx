@@ -85,12 +85,17 @@ export function CaptureBar() {
   const cancel = () =>
     s.activeMeasurementId ? s.setActiveMeasurement(null) : s.setActiveTool('none');
 
+  const toolTitle =
+    s.activeTool === 'caliper' && (s.modality === 'm-mode' || s.modality === 'cmm')
+      ? 'Caliper (modo M)'
+      : (TOOL_TITLE[s.activeTool] ?? s.activeTool);
+
   return (
     <div className="capture-bar" role="group" aria-label="Captura de medición">
       <div className="capture-bar-main">
         <span className="capture-dot" aria-hidden="true" />
         <b className="capture-bar-title">
-          {spec ? spec.shortLabel : (TOOL_TITLE[s.activeTool] ?? s.activeTool)}
+          {spec ? spec.shortLabel : toolTitle}
         </b>
         <span className="capture-bar-step" role="status">{prompt}</span>
       </div>
