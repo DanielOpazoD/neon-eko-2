@@ -1,6 +1,10 @@
 import { useEffect } from 'react';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { autoOptimizeSpectralScale } from '@/ui/console/spectralAutoOpt';
+import {
+  cancelGuidedAutoMeasure,
+  isGuidedAutoMeasureRunning,
+} from '@/ui/display/autoMeasureOrchestrator';
 import { minPointsToFinish } from '@/ui/display/measurementPreview';
 import { pendingSession } from '@/ui/display/pendingSession';
 import { nudgeActiveGain, quickBarGroupFor } from '@/ui/imageQuickBarModel';
@@ -287,6 +291,38 @@ function useFreezeKey(): void {
   }, []);
 }
 
+/** Executes Escape priority order: running 1-click auto-measure first, then manual measurement/pointer/review state. */
+export function handleEscapeShortcut(
+  s: Pick<
+    ReturnType<typeof useSimStore.getState>,
+    | 'activeMeasurementId'
+    | 'activeTool'
+    | 'teachingPointerOn'
+    | 'teachingArrows'
+    | 'reviewLinkParentId'
+    | 'reviewSelectedId'
+    | 'setActiveMeasurement'
+    | 'setActiveTool'
+    | 'setTeachingPointer'
+    | 'clearTeachingArrows'
+    | 'armReviewLink'
+    | 'selectReviewMarker'
+  >,
+): boolean {
+  if (isGuidedAutoMeasureRunning()) {
+    cancelGuidedAutoMeasure();
+    return true;
+  }
+  if (s.activeMeasurementId) s.setActiveMeasurement(null);
+  else if (s.activeTool !== 'none') s.setActiveTool('none');
+  else if (s.teachingPointerOn) s.setTeachingPointer(false);
+  else if (s.teachingArrows.length > 0) s.clearTeachingArrows();
+  else if (s.reviewLinkParentId) s.armReviewLink(null);
+  else if (s.reviewSelectedId) s.selectReviewMarker(null);
+  else return false;
+  return true;
+}
+
 export function useShortcuts(): void {
   useFreezeKey();
   useEffect(() => {
@@ -431,12 +467,7 @@ export function useShortcuts(): void {
           s.setUi({ shortcutsOpen: !s.ui.shortcutsOpen });
           break;
         case 'Escape':
-          if (s.activeMeasurementId) s.setActiveMeasurement(null);
-          else if (s.activeTool !== 'none') s.setActiveTool('none');
-          else if (s.teachingPointerOn) s.setTeachingPointer(false);
-          else if (s.teachingArrows.length > 0) s.clearTeachingArrows();
-          else if (s.reviewLinkParentId) s.armReviewLink(null);
-          else if (s.reviewSelectedId) s.selectReviewMarker(null);
+          handleEscapeShortcut(s);
           break;
         case 'Enter':
           if (

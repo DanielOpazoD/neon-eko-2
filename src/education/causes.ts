@@ -57,15 +57,22 @@ export function explainAnalysis(
     });
   }
   if (c.landmarks < 0.6 && v.missingLandmarks.length) {
+    const shownMissing = v.missingLandmarks.slice(0, 3);
+    const sectorSet = new Set(v.sectorLimitedLandmarks ?? []);
+    const recoverable = shownMissing.filter((id) => sectorSet.has(id));
+    const remaining = shownMissing.filter((id) => !sectorSet.has(id));
+    const remedy = !recoverable.length
+      ? 'Ajusta la profundidad y el ángulo hasta incluir las referencias; comprueba que no queden bajo una sombra.'
+      : remaining.length === 0
+        ? 'Amplía el sector hasta incluirlas; estrecharlo solo sube el frame rate.'
+        : `Amplía el sector para incluir ${recoverable.map((id) => landmarkName(v, id)).join(', ')}; para ${remaining.map((id) => landmarkName(v, id)).join(', ')}, ajusta la profundidad y el ángulo y comprueba que no ${remaining.length === 1 ? 'quede' : 'queden'} bajo una sombra.`;
     out.push({
       code: 'missing-landmarks',
-      cause: `Faltan referencias de la vista: ${v.missingLandmarks.slice(0, 3).map((id) => landmarkName(v, id)).join(', ')}.`,
+      cause: `Faltan referencias de la vista: ${shownMissing.map((id) => landmarkName(v, id)).join(', ')}.`,
       effect:
         'Sin ellas la vista no es reconocible ni reproducible y las mediciones pierden su punto de referencia.',
-      // a sector narrowed below the default that alone leaves them out (`ViewAnalysis.sectorLimitedLandmarks`)
-      remedy: v.sectorLimitedLandmarks?.length
-        ? 'Amplía el sector hasta incluirlas; estrecharlo solo sube el frame rate.'
-        : 'Ajusta la profundidad y el ángulo hasta incluir las referencias; comprueba que no queden bajo una sombra.',
+      // a sector narrowed below the default that alone leaves recoverable landmarks out (`ViewAnalysis.sectorLimitedLandmarks`)
+      remedy,
     });
   }
   // a diffuse loss between the ribs ends on «Penetración», which answers the dark myocardium as well: one remedy

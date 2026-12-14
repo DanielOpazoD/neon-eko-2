@@ -43,6 +43,12 @@ describe('A frozen strip bounds the cine it is reviewed on (cineFirst)', () => {
     const f0 = c.show(0);
     const first = f0.cineFirst;
     assert.ok(first !== undefined && first < 0 && first > 1 - f0.cineLength, `bound ${first}`);
+    const oldestReviewable = c.show(first);
+    assert.equal(f0.cineWindow.reviewStartS, oldestReviewable.timeS, 'reviewStartS matches cineFirst frame time');
+    assert.ok(
+      f0.cineWindow.startS < f0.cineWindow.reviewStartS!,
+      'startS stays at the full cine oldest frame so isTimeInCineWindow stays intact',
+    );
     const head = f0.strip.headTimeS!;
     const span = f0.strip.secondsPerColumn * f0.strip.columns;
     for (let off = first; off <= 0; off++) {
@@ -70,6 +76,14 @@ describe('A frozen strip bounds the cine it is reviewed on (cineFirst)', () => {
     // three kept 1 s sweeps and the live one: 3-4 s of the 5.3 s cine
     assert.ok(first > 1 - f0.cineLength, `bound ${first} of ${f0.cineLength}`);
     const oldest = c.show(first);
+    assert.equal(f0.cineWindow.reviewStartS, oldest.timeS, 'PW 100 mm/s reviewStartS matches oldest reviewable frame');
+    assert.ok(f0.cineWindow.startS < f0.cineWindow.reviewStartS!, 'PW 100 mm/s startS remains full cine start');
+    // Spectral cine playback uses reviewable frames over reviewStartS..endS (not full cineLength over startS..endS)
+    const reviewable = 1 - first;
+    const reviewSpanS = f0.cineWindow.endS - f0.cineWindow.reviewStartS!;
+    const actualDt = reviewSpanS / (reviewable - 1);
+    const frame2 = c.show(first + 1);
+    assert.ok(Math.abs(actualDt - (frame2.timeS - oldest.timeS)) < 0.02, `review frame spacing ${actualDt}`);
     // a sweep shows the instants after one sweep back plus half a column, where its time wraps on the marker
     const edge = oldest.strip.headTimeS! - span + oldest.strip.secondsPerColumn / 2;
     assert.ok(oldest.strip.kind === 'spectral' && oldest.timeS > edge);
@@ -81,7 +95,9 @@ describe('A frozen strip bounds the cine it is reviewed on (cineFirst)', () => {
     }
     c.set({ ...c.input(), modality: '2d' });
     c.tick(40);
-    assert.equal(c.show(0).cineFirst, undefined);
+    const f2d = c.show(0);
+    assert.equal(f2d.cineFirst, undefined);
+    assert.equal(f2d.cineWindow.reviewStartS, undefined);
     c.core.dispose();
   });
 });

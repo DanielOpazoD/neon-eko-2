@@ -15,8 +15,20 @@ import {
   IconPresentation,
   IconTorso,
 } from './icons';
+import type { SimOutput } from '@/simulator/core/protocol';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import { MODALITY_LIST } from '@/simulator/renderer/modality';
+
+/** Milliseconds per cine step over the reviewable cine window, or null when < 2 frames are reviewable. */
+export function cinePlaybackFrameMs(
+  hud: Pick<SimOutput, 'cineLength' | 'cineFirst' | 'cineWindow'>,
+  speed: 0.25 | 0.5 | 1,
+): number | null {
+  const reviewable = 1 - reviewableCineFirst(hud);
+  if (reviewable < 2) return null;
+  const spanS = hud.cineWindow.endS - (hud.cineWindow.reviewStartS ?? hud.cineWindow.startS);
+  return (1000 * Math.max(0.1, spanS)) / (reviewable - 1) / speed;
+}
 
 const PRIMARY_MODES = MODALITY_LIST.filter((m) => m.id !== 'cmm');
 
@@ -223,8 +235,12 @@ function CineControls() {
   );
   const hud = useHudStore((h) => h.hud);
   if (!hud || hud.cineLength < 1) return null;
-  const cineLength = hud.cineLength;
-  const spanS = hud.cineWindow.endS - hud.cineWindow.startS;
+  // over a frozen strip, only the frames the strip shows (`SimOutput.cineFirst`)
+  const first = reviewableCineFirst(hud);
+  const offset = Math.max(first, Math.min(0, s.cineOffset));
+  const reviewable = 1 - first;
+  const current = offset - first + 1;
+  const spanS = hud.cineWindow.endS - (hud.cineWindow.reviewStartS ?? hud.cineWindow.startS);
   const showView = modePolicy(s.mode).showViewFeedback;
   const pair = activeChamberPhasePair(s.measurements, hud, showView);
   // the armed measurement's phase, while the frame is outside it: an outline on the button that jumps there
@@ -241,14 +257,9 @@ function CineControls() {
   // with the outline on, the button jumps by phase: a chamber pair's traced frame may itself be outside the window
   const edPair = cue === 'ed' ? null : pair;
   const esPair = cue === 'es' ? null : pair;
-  // over a frozen strip, only the frames the strip shows (`SimOutput.cineFirst`)
-  const first = reviewableCineFirst(hud);
-  const offset = Math.max(first, Math.min(0, s.cineOffset));
-  const reviewable = 1 - first;
-  const current = offset - first + 1;
   return (
     <div className="cine" role="group" aria-label="Revisión del cine">
-      <CinePlay length={cineLength} spanS={spanS} speed={s.cineSpeed} />
+      <CinePlay length={reviewable} spanS={spanS} speed={s.cineSpeed} />
       <button
         type="button"
         className={`cine-chip cine-phase${pair?.activePhase === 'ed' ? ' active' : ''}${cue === 'ed' ? ' cue' : ''}`}
@@ -259,7 +270,7 @@ function CineControls() {
             ? `Saltar a telediástole (${edPair.edLabel})`
             : 'Saltar a telediástole (TD · onda R)'
         }
-        disabled={cineLength < 2}
+        disabled={reviewable < 2}
         onClick={() =>
           edPair ? s.jumpCinePhase('ed', edPair.ed.frameId, true) : s.jumpCinePhase('ed')
         }
@@ -276,7 +287,7 @@ function CineControls() {
             ? `Saltar a telesístole (${esPair.esLabel})`
             : 'Saltar a telesístole (TS · volumen mínimo VI)'
         }
-        disabled={cineLength < 2}
+        disabled={reviewable < 2}
         onClick={() =>
           esPair ? s.jumpCinePhase('es', esPair.es.frameId, true) : s.jumpCinePhase('es')
         }
@@ -329,11 +340,15 @@ function CinePlay({
   const setPlaying = useSimStore((st) => st.setCinePlaying);
   const stepCine = useSimStore((st) => st.stepCine);
   useEffect(() => {
-    if (!playing || length < 2) return;
+    if (!playing) return;
+    if (length < 2) {
+      setPlaying(false);
+      return;
+    }
     const frameMs = (1000 * Math.max(0.1, spanS)) / (length - 1) / speed;
     const id = setInterval(stepCine, frameMs);
     return () => clearInterval(id);
-  }, [playing, length, spanS, speed, stepCine]);
+  }, [playing, length, spanS, speed, stepCine, setPlaying]);
   return (
     <button
       className={`icon-btn${playing ? ' active' : ''}`}

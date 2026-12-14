@@ -30,3 +30,27 @@ test('a narrow apical sector can miss the entire atrium while its ventricle reac
     assert.equal(checkSectorFraming(frame, side)?.reason, 'insufficient-depth');
   }
 });
+
+test('sector-clipped messages contract «de el» into «del» for LV and RV while keeping «de la» for atria', () => {
+  const lines = 20;
+  const samples = 100;
+  const structure = new Uint8Array(lines * samples);
+  const frame = {
+    structure,
+    spec: { lines, samples, depthCm: 20, sectorRad: Math.PI / 2 },
+  } as CineFrame;
+
+  for (const [chamber, id, expectedPrefix] of [
+    ['rv', Structure.RvCavity, 'Un borde del ventrículo derecho '],
+    ['lv', Structure.LvCavity, 'Un borde del ventrículo izquierdo '],
+    ['la', Structure.LaCavity, 'Un borde de la aurícula izquierda '],
+    ['ra', Structure.RaCavity, 'Un borde de la aurícula derecha '],
+  ] as const) {
+    structure.fill(0);
+    structure.fill(id, 40, 60);
+    const res = checkSectorFraming(frame, chamber);
+    assert.equal(res?.reason, 'sector-clipped');
+    assert.ok(res?.message.startsWith(expectedPrefix), `${chamber}: ${res?.message}`);
+    assert.doesNotMatch(res?.message ?? '', /\bde el\b/);
+  }
+});

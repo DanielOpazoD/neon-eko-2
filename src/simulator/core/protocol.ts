@@ -294,8 +294,10 @@ export interface SimOutput {
   /**
    * The cine buffer on the ECG's clock (decision 190): the times of its oldest and newest frames and of the frame
    * shown, so the ECG strip draws where the frozen frame sits in the beat and the learner can scrub along it.
+   * Over a frozen strip bounded by `cineFirst`, `reviewStartS` is the time of the oldest reviewable frame so cine
+   * playback paces over the reviewable span without narrowing `startS` (used by `isTimeInCineWindow`).
    */
-  cineWindow: { startS: number; endS: number; frameS: number };
+  cineWindow: { startS: number; endS: number; frameS: number; reviewStartS?: number };
   stats: Record<string, number | string>;
   /** Per-frame Doppler performance breakdown & spectral bottleneck diagnostics (present on Doppler modalities). */
   dopplerPerf?: DopplerPerfFrame;

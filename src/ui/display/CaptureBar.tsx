@@ -5,6 +5,11 @@ import { modalityLabel } from '@/simulator/renderer/modality';
 import { useShallow } from 'zustand/shallow';
 import { captureModalityCheck } from '../console/measureContext';
 import { captureStepPrompt, minPointsToFinish } from './measurementPreview';
+import {
+  AUTO_MEASURE_SPECS,
+  cancelGuidedAutoMeasure,
+  useAutoMeasureProgress,
+} from './autoMeasureOrchestrator';
 import { pendingSession, usePendingPointCount } from './pendingSession';
 
 const TOOL_TITLE: Record<string, string> = {
@@ -34,6 +39,28 @@ export function CaptureBar() {
     })),
   );
   const pendingCount = usePendingPointCount();
+  const autoProgress = useAutoMeasureProgress();
+
+  if (autoProgress !== null) {
+    return (
+      <div className="capture-bar capture-bar-auto" role="status" aria-live="polite">
+        <div className="capture-bar-main">
+          <span className="capture-dot" aria-hidden="true" />
+          <b className="capture-bar-title">{AUTO_MEASURE_SPECS[autoProgress.actionId].shortLabel}</b>
+          <span className="capture-bar-step">{autoProgress.phaseLabel}</span>
+        </div>
+        <div className="capture-bar-actions">
+          <button
+            type="button"
+            onClick={cancelGuidedAutoMeasure}
+            title="Cancelar automedición (Esc)"
+          >
+            Cancelar
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (s.activeTool === 'none') return null;
 

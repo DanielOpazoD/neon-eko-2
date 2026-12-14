@@ -72,8 +72,11 @@ export function checkSectorFraming(frame: CineFrame, chamber: Chamber) {
     const valveOnRim = avJunctionAtRim(rim);
     const ventricleOnRim = ventricularRim(rim);
     if (rim.includes(id) || valveOnRim || ventricleOnRim) {
-      const subject = valveOnRim ? 'La unión auriculoventricular' :
-        ventricleOnRim ? 'El ventrículo contiguo' : 'Un borde de ' + NAME[chamber];
+      const subject = valveOnRim
+        ? 'La unión auriculoventricular'
+        : ventricleOnRim
+          ? 'El ventrículo contiguo'
+          : 'Un borde ' + (NAME[chamber].startsWith('el ') ? 'del ' + NAME[chamber].slice(3) : 'de ' + NAME[chamber]);
       return {
         reason: 'sector-clipped' as const,
         message: subject + ' llega al lateral del sector. Centra la cavidad o amplía el ángulo del sector y adquiere otro latido.',
