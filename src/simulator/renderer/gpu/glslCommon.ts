@@ -43,6 +43,7 @@ import {
   DESC_AORTA_WALL,
   DESC_AORTA_X,
   DESC_AORTA_Z,
+  EFFUSION_CHEST_WALL_SHARE,
   ESOPHAGUS_MUCOSA,
   ESOPHAGUS_RX,
   ESOPHAGUS_RZ,
@@ -209,6 +210,7 @@ const float LAA_WALL_CM = ${gf(LAA_WALL_CM)};
 const float RAA_PASSIVE_SHARE = ${gf(RAA_PASSIVE_SHARE)};
 const float RAA_BOOSTER_GAIN = ${gf(RAA_BOOSTER_GAIN)};
 const float PERICARDIUM_CM = ${gf(PERICARDIUM_CM)};
+const float EFFUSION_CHEST_WALL_SHARE = ${gf(EFFUSION_CHEST_WALL_SHARE)};
 const float PA_ANTERIOR_FAT_CM = ${gf(PA_ANTERIOR_FAT_CM)};
 // the left ventricle's epicardium ends at its base for the sac (decision 380)
 const float LV_SAC_ABOVE_HINGE_CM = ${gf(LV_SAC_ABOVE_HINGE_CM)};

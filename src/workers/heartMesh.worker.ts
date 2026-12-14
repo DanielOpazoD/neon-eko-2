@@ -148,7 +148,13 @@ async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: Mes
         heart,
         thorax,
         [edPose, sysPose],
-        createThoraxModel(caseDef.bodyHabitus, caseDef.acousticWindow, REST_PATIENT).heartOffset,
+        createThoraxModel(
+          caseDef.bodyHabitus,
+          caseDef.acousticWindow,
+          REST_PATIENT,
+          caseDef.anatomy.ivc.collapsePct,
+          caseDef.anatomy.pericardium.effusionCm,
+        ).heartOffset,
       );
   const model: NavigatorModel = {
     kind: 'model',

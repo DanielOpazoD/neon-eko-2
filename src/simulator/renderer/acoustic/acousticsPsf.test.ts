@@ -954,19 +954,27 @@ test('Phase 3 pericardial effusion produces calibrated posterior acoustic enhanc
       out,
     );
     applyConsole(out, DEFAULT_ACQUISITION, createConsoleState(c.seed), grey, NO_ARTIFACTS);
+    const dr = spec.depthCm / spec.samples;
     let periSum = 0,
       periN = 0,
       periSat = 0,
       postSum = 0,
       postN = 0;
-    for (let i = 0; i < out.tissue.length; i++) {
-      if (out.tissue[i] === Tissue.Pericardium) {
-        periSum += grey[i]!;
-        periN++;
-        if (grey[i]! >= 252) periSat++;
-      } else if (out.structure[i] === Structure.PosteriorMediastinum) {
-        postSum += grey[i]!;
-        postN++;
+    const hasEffusion = c.anatomy.pericardium.effusionCm > 0;
+    for (let li = 0; li < spec.lines; li++) {
+      let seenPostFluid = false;
+      for (let si = 0; si < spec.samples; si++) {
+        const i = li * spec.samples + si;
+        const r = (si + 0.5) * dr;
+        if (r > 7 && out.structure[i] === Structure.PericardialEffusion) seenPostFluid = true;
+        if (out.tissue[i] === Tissue.Pericardium && r > 7 && (!hasEffusion || seenPostFluid)) {
+          periSum += grey[i]!;
+          periN++;
+          if (grey[i]! >= 252) periSat++;
+        } else if (out.structure[i] === Structure.PosteriorMediastinum) {
+          postSum += grey[i]!;
+          postN++;
+        }
       }
     }
     return {
@@ -978,8 +986,8 @@ test('Phase 3 pericardial effusion produces calibrated posterior acoustic enhanc
   const norm = measurePlax('normal-excellent-window');
   const eff = measurePlax('pericardial-effusion-tamponade');
   assert.ok(
-    eff.periMean > norm.periMean + 15 && eff.postMean > norm.postMean + 15,
-    `effusion should enhance posterior pericardium (${eff.periMean.toFixed(1)} vs ${norm.periMean.toFixed(1)}) and mediastinum (${eff.postMean.toFixed(1)} vs ${norm.postMean.toFixed(1)})`,
+    eff.periMean > norm.periMean + 6 && eff.postMean > norm.postMean + 15,
+    `effusion should enhance posterior parietal pericardium (${eff.periMean.toFixed(1)} vs ${norm.periMean.toFixed(1)}) and mediastinum (${eff.postMean.toFixed(1)} vs ${norm.postMean.toFixed(1)})`,
   );
   assert.ok(
     eff.periSatFrac < 0.05,

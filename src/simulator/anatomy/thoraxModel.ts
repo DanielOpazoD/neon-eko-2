@@ -111,11 +111,26 @@ export const LIVER_LEFT_EXTENT_CM = 8.5;
  */
 export const LLD_NOTCH_WIDENING_CM = 1.6;
 
+/**
+ * Posterior shift (cm) applied to the heart and posterior column when a pericardial effusion expands the parietal sac,
+ * paired with `EFFUSION_CHEST_WALL_SHARE` (the inner chest-wall face behind which the parietal effusion sac stops in
+ * `sceneClassifier.ts` / `glslPasses.ts`). Together they restore the anterior chest wall and ribs in parasternal and
+ * apical windows (and its two-way attenuation) while preserving a prominent anterior & posterior circumferential
+ * effusion, heart-to-column geometry (decision 273), and zero change for non-effusion cases.
+ */
+export const EFFUSION_POSTERIOR_SHIFT_RATIO = 0.58;
+export const EFFUSION_CHEST_WALL_SHARE = 0.85;
+
+export function effusionPosteriorShiftCm(effusionCm: number): number {
+  return Math.max(0, effusionCm) * EFFUSION_POSTERIOR_SHIFT_RATIO;
+}
+
 export function createThoraxModel(
   habitus: BodyHabitusConfig,
   window: AcousticWindowConfig,
   patient: PatientState,
   ivcCollapsePct = 0,
+  effusionCm = 0,
 ): ThoraxModel {
   const ribRadius = Math.max(0.35, (habitus.ribSpacingCm - habitus.intercostalWidthCm) / 2);
   let lungShift = window.lungOverlapCm;
@@ -155,10 +170,11 @@ export function createThoraxModel(
   // PLAX only 0.36 cm of tissue preceded the heart in diastole and none in systole, so the RV free wall
   // started at the sector apex and could only be told apart when contraction pulled it away. Both were
   // reported from the app by a cardiologist ("the heart is too anterior", "the near field is missing").
-  heartOffset.z -= Math.max(0, chestWall - 0.8);
-  // the same thicker wall pushes the vertebral body and the descending aorta back with the heart (decision 273)
+  const effShift = effusionPosteriorShiftCm(effusionCm);
+  heartOffset.z -= Math.max(0, chestWall - 0.8) + effShift;
+  // the same thicker wall (and anterior effusion expansion) pushes the vertebral body and the descending aorta back with the heart (decision 273)
   const columnShiftCm = -(
-    Math.max(0, chestWall - 0.8) - Math.max(0, COLUMN_REFERENCE_CHEST_WALL_CM - 0.8)
+    Math.max(0, chestWall - 0.8) - Math.max(0, COLUMN_REFERENCE_CHEST_WALL_CM - 0.8) + effShift
   );
   return {
     habitus,

@@ -106,7 +106,13 @@ describe('3D navigator chest wall stays put when posture or breathing change', (
   it('lifts the chest wall by one amount in every state, so DLI brings the drawn heart as close as the image does', () => {
     for (const id of ['normal-excellent-window', 'hfref-severe-mr', 'aortic-regurgitation-severe']) {
       const caseDef = loadCaseById(id);
-      const restOffset = createThoraxModel(caseDef.bodyHabitus, caseDef.acousticWindow, REST_PATIENT).heartOffset;
+      const restOffset = createThoraxModel(
+        caseDef.bodyHabitus,
+        caseDef.acousticWindow,
+        REST_PATIENT,
+        caseDef.anatomy.ivc.collapsePct,
+        caseDef.anatomy.pericardium.effusionCm,
+      ).heartOffset;
       const lifts: number[] = [];
       const gaps: { acoustic: number; drawn: number }[] = [];
       for (const [name, patient] of STATES) {
