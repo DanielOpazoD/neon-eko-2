@@ -219,11 +219,12 @@ test('the PW and CW audio follow the Doppler power as a receiver: the flow fades
   // step sounds louder than it did at full power or than the hiss alone: the calibrated sound hides the hiss under any
   // flow, so a faint flow can sound quieter than the hiss at full power, and such a step rises to the hiss as its flow
   // fades.
-  // Now: PW RSS −5.3/−7.0/−8.0 dB and output −4.7/−5.2/−5.1 dB at −6/−10/−20 dB, turbulence 0.48 → 0.47/0.46 and the
-  // loudest band's Q 7.0 → 7.0/7.2 down to −10 dB; CW RSS −5.3/−7.9/−9.3 dB, output −4.2/−5.6/−5.1 dB, turbulence
-  // 0.43 → 0.43/0.43; no step more than 0.12 dB over its full-power level or the hiss. The envelope read as it stands
-  // (the first model): PW output +0.3/−0.6/−4.3 dB, turbulence 0.48 → 0.85/0.98. The hiss masked by the full-power column
-  // scaled by the power (the second): CW flow steps 2–9 dB louder from −6 dB on under an envelope still at 0.9.
+  // Now (excluding thermal noise bins ≤ noiseCeiling from occupancy): PW RSS −6.0/−9.9/−17.6 dB and output
+  // −6.1/−9.9/−18.1 dB at −6/−10/−20 dB, turbulence 0.17 → 0.14/0.12 and loudest-band Q 8.4 → 8.7/8.9 down to −10 dB;
+  // CW RSS −6.0/−9.9/−18.1 dB, output −6.1/−9.9/−18.0 dB, turbulence 0.14 → 0.14/0.14; no step over its full-power
+  // level or the hiss. The envelope read as it stands (the first model): PW output +0.3/−0.6/−4.3 dB, turbulence
+  // 0.48 → 0.85/0.98. The hiss masked by the full-power column scaled by the power (the second): CW flow steps 2–9 dB
+  // louder from −6 dB on under an envelope still at 0.9.
   const POWERS = [0, -6, -10, -20] as const;
   const minFall = {
     pw: { rss: [4.5, 6.3, 7.3], output: [4, 4.7] },
@@ -267,10 +268,11 @@ test('the PW and CW audio follow the Doppler power as a receiver: the flow fades
         // the output too, while the flow stands over the hiss
         assert.ok(outFall > lastOut && outFall >= minFall[modality].output[k]!, msg);
         lastOut = outFall;
-        // the laminar inflow keeps its occupancy while it stands above the noise
-        assert.ok(Math.abs(turb - turb0) <= 0.05, msg);
+        // the laminar inflow keeps its narrow occupancy while it stands above the noise (faint fringes dropping below
+        // noiseCeiling gently narrow it rather than turning it into broadband hiss)
+        assert.ok(turb <= turb0 + 0.05 && turb >= turb0 - 0.08, msg);
         // and the PW inflow its tone: the loudest band stays the flow's narrow band, not a broadband hiss
-        if (modality === 'pw') assert.ok(Math.abs(at(r, flowSteps, loudestQ) - q0) <= 0.5, msg);
+        if (modality === 'pw') assert.ok(Math.abs(at(r, flowSteps, loudestQ) - q0) <= 0.7, msg);
       } else {
         // −20 dB: the flow steps have come down to the hiss, within a few dB of it, below their full-power loudness
         assert.ok(outFall >= 4.5 && Math.abs(dB(at(r, flowSteps, outputPower) / hiss)) <= 3.5, msg);

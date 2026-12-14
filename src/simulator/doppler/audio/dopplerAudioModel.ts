@@ -238,6 +238,7 @@ export function computeDopplerAudioFrame(
   const negPower = new Float64Array(AUDIO_BANDS);
 
   let totalPower = 0;
+  let echoPower = 0;
   let activeBins = 0;
   let topEdgePower = 0;
   let botEdgePower = 0;
@@ -261,14 +262,18 @@ export function computeDopplerAudioFrame(
       if (Math.abs(v) < wfMps * 0.85) continue;
 
       const excess = (amp - noiseFloor) / Math.max(1e-4, 1 - noiseFloor);
-      const p = excess * excess * (amp <= noiseCeiling ? HISS_POWER : 1);
+      const isEcho = amp > noiseCeiling;
+      const p = excess * excess * (isEcho ? 1 : HISS_POWER);
       totalPower += p;
-      activeBins++;
 
-      // In PW/TDI, energy hugging the top/bottom Nyquist fold (away from zero clutter) indicates wrap.
-      if (aliasing && Math.abs(v) > edgeFloor) {
-        if (vMax - v < 0.18 * scaleMps) topEdgePower += p;
-        if (v - vMin < 0.18 * scaleMps) botEdgePower += p;
+      if (isEcho) {
+        echoPower += p;
+        activeBins++;
+        // In PW/TDI, energy hugging the top/bottom Nyquist fold (away from zero clutter) indicates wrap.
+        if (aliasing && Math.abs(v) > edgeFloor) {
+          if (vMax - v < 0.18 * scaleMps) topEdgePower += p;
+          if (v - vMin < 0.18 * scaleMps) botEdgePower += p;
+        }
       }
 
       bands.deposit(posPower, negPower, v, p);
@@ -286,7 +291,7 @@ export function computeDopplerAudioFrame(
     aliasing,
     topEdgePower,
     botEdgePower,
-    totalPower,
+    echoPower,
     vMin,
     vMax,
     scaleMps,
@@ -409,10 +414,12 @@ function reducedPowerFrame(
   const hissPos = new Float64Array(AUDIO_BANDS);
   const hissNeg = new Float64Array(AUDIO_BANDS);
   let fullTotal = 0;
+  let fullEchoPower = 0;
   let fullActive = 0;
   let fullTopEdge = 0;
   let fullBotEdge = 0;
   let receivedTotal = 0;
+  let receivedEchoPower = 0;
   let receivedActive = 0;
   let receivedTopEdge = 0;
   let receivedBotEdge = 0;
@@ -426,13 +433,14 @@ function reducedPowerFrame(
     // the full-power column as the calibrated sound reads it: occupancy, aliasing, compression and the flow's bands
     if (full[b]! > fullFloor) {
       const excess = (full[b]! - fullFloor) / Math.max(1e-4, 1 - fullFloor);
-      // a non-echo bin is hiss, counted at HISS_POWER as the full-power path counts it, so the two paths meet at 1
+      // a non-echo bin is hiss, counted at HISS_POWER in compression/bands only, never in turbulence or aliasing
       const p = excess * excess * (isEcho[b] ? 1 : HISS_POWER);
       fullTotal += p;
-      fullActive++;
-      if (atTop) fullTopEdge += p;
-      if (atBot) fullBotEdge += p;
       if (isEcho[b]) {
+        fullEchoPower += p;
+        fullActive++;
+        if (atTop) fullTopEdge += p;
+        if (atBot) fullBotEdge += p;
         echoes++;
         bands.deposit(flowPos, flowNeg, v, p);
       }
@@ -444,10 +452,14 @@ function reducedPowerFrame(
       const excess = (presented - receivedFloor) / Math.max(1e-4, 1 - receivedFloor);
       const p = excess * excess * (isEcho[b] ? signalPower : HISS_POWER);
       receivedTotal += p;
-      receivedActive++;
-      if (atTop) receivedTopEdge += p;
-      if (atBot) receivedBotEdge += p;
-      if (!isEcho[b]) bands.deposit(hissPos, hissNeg, v, p);
+      if (isEcho[b]) {
+        receivedEchoPower += p;
+        receivedActive++;
+        if (atTop) receivedTopEdge += p;
+        if (atBot) receivedBotEdge += p;
+      } else {
+        bands.deposit(hissPos, hissNeg, v, p);
+      }
     }
   }
 
@@ -457,7 +469,7 @@ function reducedPowerFrame(
     aliasing,
     fullTopEdge,
     fullBotEdge,
-    fullTotal,
+    fullEchoPower,
     vMin,
     vMax,
     scaleMps,
@@ -467,7 +479,7 @@ function reducedPowerFrame(
     aliasing,
     receivedTopEdge,
     receivedBotEdge,
-    receivedTotal,
+    receivedEchoPower,
     vMin,
     vMax,
     scaleMps,

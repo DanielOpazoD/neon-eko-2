@@ -99,11 +99,16 @@ export function scaleForRange(
   const bin = (2 * current.scaleMps) / SPECTRAL_BINS;
   // Keep returns on both sides in the recommended display. A transmitral CW
   // tracing only requires the incoming side to fit, including when inverted.
+  // For pulsed modes, require a 4-bin interior margin matching detectSpectralAliasing's
+  // 4 Nyquist edge bins so near-Nyquist flows do not deadlock with currentFits=true.
+  const slack = mode === 'cw' ? bin : -4 * bin;
   const within = (negativeLimit: number, positiveLimit: number, margin = 1) =>
     (measuredSide === 'above' || below * margin <= negativeLimit) &&
     (measuredSide === 'below' || above * margin <= positiveLimit);
-  const currentFits = within(current.scaleMps - current.baselineShiftMps + bin,
-    current.scaleMps + current.baselineShiftMps + bin);
+  const currentFits = within(
+    current.scaleMps - current.baselineShiftMps + slack,
+    current.scaleMps + current.baselineShiftMps + slack,
+  );
   return {
     scaleMps,
     baselineShiftMps,

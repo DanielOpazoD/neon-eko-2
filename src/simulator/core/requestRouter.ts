@@ -461,43 +461,60 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     const dist = cand
       ? Math.min(Math.abs(cand.phase - desiredPhase), 1 - Math.abs(cand.phase - desiredPhase))
       : 1;
-    const hasDesired = Boolean(cand && dist <= 0.14);
-    if (req.target === 'mitral-inflow' && !hasDesired) {
-      // Cine has no diastolic frame at this pose yet (e.g. systolic click right after entering A4C):
-      // classify a low-tier structure-only polar map at early diastole from refFrame's own beat/pose
-      // so leaflet tips are open and mitralGateInterference AR-jet dodge stays intact.
+    const tisular = req.target === 'tdi-septal' || req.target === 'tdi-lateral' || req.target === 'rv-s-prime';
+    const mitralOpen =
+      req.target !== 'mitral-inflow' ||
+      (cand !== undefined &&
+        cand.phase >= pm.mitralOpen + 0.03 &&
+        cand.phase <= Math.min(pm.eEnd, pm.aStart, 1));
+    const hasDesired = Boolean(cand && dist <= 0.14 && mitralOpen);
+    if ((req.target === 'mitral-inflow' || tisular) && !hasDesired) {
+      // Cine has no frame near the target phase at this pose yet (e.g. clicking right after entering
+      // A4C/RV-focused or while mitral leaflets are still closed in IVRT): classify low-tier
+      // structure-only polar map(s) from refFrame's own beat/pose at the target phase (plus ±0.045
+      // adjacent walls for TDI targets) so mitral tips are open and annular walls avoid dropout.
       const rPm = refFrame.acquisition.phaseMarks;
-      const diaPhase = rPm.mitralOpen + 0.42 * (Math.min(rPm.eEnd, rPm.aStart, 1) - rPm.mitralOpen);
-      const diaPose = computeHeartPose(
-        refFrame.scene.heart,
-        cycleStateAt(refFrame.tables, diaPhase, refFrame.flow.flowPeaks),
-      );
+      const synthPhase =
+        req.target === 'rv-s-prime'
+          ? rPm.ejectionStart + 0.4 * (rPm.ejectionEnd - rPm.ejectionStart)
+          : rPm.mitralOpen + 0.42 * (Math.min(rPm.eEnd, rPm.aStart, 1) - rPm.mitralOpen);
       const rodero = refFrame.scene.heartClassifier
         ? ctx.experimental.roderoHeart('rodero', ctx.heart, ctx.tables, ctx.thorax)
         : null;
-      const heartClassifier =
-        rodero && rodero.vh.referenceHeart === refFrame.scene.heart
-          ? rodero.vh.classifier({
-              apparatus: diaPose,
-              motion: { pose: diaPose, endDiastole: rodero.endDiastole },
-            })
-          : undefined;
-      const diaSpec = polarSpecFor(refFrame.acquisition.settings, 'low');
-      const diaStructure = classifyStructurePolar(
-        { ...refFrame.scene, heartPose: diaPose, heartClassifier },
-        refFrame.beam,
-        diaSpec,
-      );
-      const result = findDopplerTargetFromPolar(diaStructure, diaSpec, req.target, {
-        systolicFrame: false,
-        mitralGateInterference: mitralGateInterference(refFrame),
+      const synthSpec = polarSpecFor(refFrame.acquisition.settings, 'low');
+      const classifyAtPhase = (phase: number): Uint8Array => {
+        const ph = ((phase % 1) + 1) % 1;
+        const pose = computeHeartPose(
+          refFrame.scene.heart,
+          cycleStateAt(refFrame.tables, ph, refFrame.flow.flowPeaks),
+        );
+        const heartClassifier =
+          rodero && rodero.vh.referenceHeart === refFrame.scene.heart
+            ? rodero.vh.classifier({
+                apparatus: pose,
+                motion: { pose, endDiastole: rodero.endDiastole },
+              })
+            : undefined;
+        return classifyStructurePolar(
+          { ...refFrame.scene, heartPose: pose, heartClassifier },
+          refFrame.beam,
+          synthSpec,
+        );
+      };
+      const synthStructure = classifyAtPhase(synthPhase);
+      const adjacentWalls = tisular
+        ? [classifyAtPhase(synthPhase - 0.045), classifyAtPhase(synthPhase + 0.045)]
+        : undefined;
+      const result = findDopplerTargetFromPolar(synthStructure, synthSpec, req.target, {
+        systolicFrame: req.target === 'rv-s-prime',
+        mitralGateInterference: req.target === 'mitral-inflow' ? mitralGateInterference(refFrame) : undefined,
+        adjacentWalls,
       });
       return { kind: 'autoDopplerTarget', result };
     }
     const chosen = hasDesired ? cand! : refFrame;
     const isSystolic =
       chosen.phase >= pm.ejectionStart && chosen.phase <= pm.ejectionEnd + 0.05;
-    const tisular = req.target === 'tdi-septal' || req.target === 'tdi-lateral' || req.target === 'rv-s-prime';
     const neighbours: CineFrame[] = [];
     if (tisular) for (const delta of [-0.045, 0.045]) {
       const pos = ctx.cine.findNearestPhaseOffsetMatching(desiredPhase + delta, samePose);
