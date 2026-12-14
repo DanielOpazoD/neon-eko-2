@@ -307,7 +307,7 @@ export function SegmentPanel() {
                 data-tip={`En el plano, sin evaluar: ${partial
                   .map(
                     (p) =>
-                      `${p.segmentId} (${(REASON_ES[p.reason ?? ''] ?? '').replace(/^en el plano, /, '')})`,
+                      `${p.segmentId} (${(p.reason ? REASON_ES[p.reason] : '').replace(/^en el plano(?:,\s*|\s+)/, '')})`,
                   )
                   .join(', ')}`}
               >

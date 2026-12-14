@@ -109,7 +109,7 @@ export function fanTipStepPx(
 
 /**
  * The sign an angle drag applies to `angleFromDrag` on `axis`, given the fan tip's screen travel per degree on that
- * axis (`fanTipStepPx`): -1 when the tip moves at least 0.45 px per degree and at least 60 % of that travel goes
+ * axis (`fanTipStepPx`): -1 when the tip moves at least 0.45 px per degree and at least 50 % of that travel goes
  * against the axis's own drag direction (up for tilt, right for rock), else 1. Using the direction ratio keeps small
  * split panels and zoomed-out cameras scale-invariant while the 0.45 px/° floor avoids perspective-drift sign flips
  * when tilting along the camera ray (e.g. «Mirar plano de frente»). Only the component along the axis counts, so where
@@ -119,7 +119,7 @@ export function fanTipStepPx(
 export function angleDragSign(step: { x: number; y: number }, axis: 'tilt' | 'rock'): 1 | -1 {
   const along = axis === 'tilt' ? -step.y : step.x;
   const mag = Math.hypot(step.x, step.y);
-  return mag >= 0.45 && along / mag <= -0.6 ? -1 : 1;
+  return mag >= 0.45 && along / mag <= -0.5 ? -1 : 1;
 }
 
 /** Degrees of probe rotation per px of a drag along the marker's own screen motion (90° = 180 px). */

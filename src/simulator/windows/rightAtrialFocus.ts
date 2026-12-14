@@ -1,5 +1,12 @@
-import { add, dot, scale, type Vec3 } from '@/core/vec3';
-import { classifyHeart, computeHeartPose, torsoToHeart, type HeartModel } from '@/simulator/anatomy/heartModel';
+import { add, dot, radToDeg, scale, sub, v3, type Vec3 } from '@/core/vec3';
+import {
+  classifyHeart,
+  computeHeartPose,
+  heartDirToTorso,
+  heartToTorso,
+  torsoToHeart,
+  type HeartModel,
+} from '@/simulator/anatomy/heartModel';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleState';
 import type { HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
@@ -25,6 +32,26 @@ const caches = {
   apical: new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>(),
   subcostal: new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>(),
 };
+
+/** Maximum apical foreshortening (deg) accepted when focusing right-heart views (below viewQuality's 15° warning). */
+export const MAX_FOCUS_FORESHORTENING_DEG = 14;
+
+/**
+ * Apical foreshortening angle (deg) matching `viewQuality.ts`:
+ * angle between the LV long axis and the imaging plane + 12°/cm of apex out-of-plane distance.
+ */
+export function apicalForeshorteningDeg(
+  heart: HeartModel,
+  thorax: ThoraxModel,
+  control: ProbeControl,
+): number {
+  const beam = beamFrameFromPose(poseFromControl(thorax, control));
+  const lvAxis = heartDirToTorso(heart.frame, v3(0, 0, 1));
+  const axisPlaneAngle = radToDeg(Math.asin(Math.min(1, Math.abs(dot(lvAxis, beam.normal)))));
+  const apex = heartToTorso(heart.frame, v3(0, 0, heart.lv.lengthCm - 0.3));
+  const apexDist = Math.abs(dot(sub(apex, beam.origin), beam.normal));
+  return axisPlaneAngle + apexDist * 12;
+}
 
 /** A coarse structure-only apical or subcostal fan (no echo), to compare candidate planes. */
 export function heartSectionSampler(heart: HeartModel, thorax: ThoraxModel, window: 'apical' | 'subcostal', diaphragm?: DiaphragmMap) {
@@ -126,28 +153,55 @@ export function focusRightAtrium(
     const { ra, la, rv, lv } = measure(labels);
     return Math.min(1, la / 5, rv / 7, lv / 8) * (ra + 0.35 * Math.min(16, la, rv, lv));
   };
-  const rotations = window === 'apical' ? [0, -8, 8, -16, 16] : [0, -9, 9, -18, 18, -27, 27];
+  const rotations = window === 'apical' ? [0, -4, 4, -8, 8] : [0, -9, 9, -18, 18, -27, 27];
   const tilts =
-    window === 'apical' ? [0, -4, 4, -8, 8, -12, 12] : [0, -5, 5, -10, 10, -15, 15, -20, 20];
+    window === 'apical' ? [0, -2, 2, -4, 4] : [0, -5, 5, -10, 10, -15, 15, -20, 20];
+  const anglePenalty = window === 'apical' ? 0.04 : 0.012;
   const search = (score: (c: ProbeControl) => number) => {
-    let best = base;
-    let bestScore = score(base);
+    const apical = window === 'apical';
+    let best: ProbeControl | null = null;
+    let bestScore = -Infinity;
+    let fallback = base;
+    let fallbackForeshortening = Infinity;
+    let fallbackScore = -Infinity;
     const consider = (c: ProbeControl, penalty: number) => {
+      if (apical) {
+        const foreshortening = apicalForeshorteningDeg(heart, thorax, c);
+        if (foreshortening > MAX_FOCUS_FORESHORTENING_DEG) {
+          if (best === null) {
+            if (foreshortening < fallbackForeshortening - 1e-6) {
+              fallback = c;
+              fallbackForeshortening = foreshortening;
+              fallbackScore = score(c) - penalty;
+            } else if (Math.abs(foreshortening - fallbackForeshortening) <= 1e-6) {
+              const value = score(c) - penalty;
+              if (value > fallbackScore) {
+                fallback = c;
+                fallbackForeshortening = foreshortening;
+                fallbackScore = value;
+              }
+            }
+          }
+          return;
+        }
+      }
       const value = score(c) - penalty;
       if (value > bestScore) {
         best = c;
         bestScore = value;
       }
     };
+    consider(base, 0);
     for (const rotation of rotations) {
       for (const tilt of tilts) {
         if (!rotation && !tilt) continue;
-        consider(nudgedControl(base, tilt, rotation), 0.012 * (Math.abs(tilt) + Math.abs(rotation)));
+        consider(nudgedControl(base, tilt, rotation), anglePenalty * (Math.abs(tilt) + Math.abs(rotation)));
       }
     }
+    const chosen = best ?? fallback;
     if (window === 'subcostal') {
       // Slide through the liver and re-aim at the same intracardiac target.
-      const beam = beamFrameFromPose(poseFromControl(thorax, best));
+      const beam = beamFrameFromPose(poseFromControl(thorax, chosen));
       const target = add(beam.origin, scale(beam.forward, 10));
       for (const du of [-2, 0, 2]) {
         for (const dv of [0, -1.5]) {
@@ -167,7 +221,7 @@ export function focusRightAtrium(
         }
       }
     }
-    return best;
+    return best ?? fallback;
   };
   let best = search(previousScore);
   const phases = subcostalPhases?.();
@@ -265,8 +319,12 @@ export function focusRightVentricle(
       septum: analytic ? septalSupport(systolicLabels, spec, empty.contourCm) : 1,
     };
   };
-  let best = base, bestScore = -Infinity;
-  const turns = analytic ? [0, -6, 6, -12, 12] : [0, -6, 6];
+  let best: ProbeControl | null = null;
+  let bestScore = -Infinity;
+  let fallback: ProbeControl | null = null;
+  let fallbackForeshortening = Infinity;
+  let fallbackScore = -Infinity;
+  const turns = [0, -6, 6];
   for (const turn of turns) {
     const plane = (tilt: number) => nudgedControl(base, tilt, turn);
     const tilts = [-12, -8, -4, 0, 4, 8, 12];
@@ -294,9 +352,23 @@ export function focusRightVentricle(
         score *= 0.45 + 0.55 * Math.min(1, support / 0.6);
       }
       score -= 0.035 * (Math.abs(tilt) + Math.abs(turn));
-      if (score > bestScore) { best = plane(tilt); bestScore = score; }
+      const candidate = plane(tilt);
+      const foreshortening = apicalForeshorteningDeg(heart, thorax, candidate);
+      if (foreshortening > MAX_FOCUS_FORESHORTENING_DEG) {
+        if (
+          foreshortening < fallbackForeshortening - 1e-6 ||
+          (Math.abs(foreshortening - fallbackForeshortening) <= 1e-6 && score > fallbackScore)
+        ) {
+          fallback = candidate;
+          fallbackForeshortening = foreshortening;
+          fallbackScore = score;
+        }
+        continue;
+      }
+      if (score > bestScore) { best = candidate; bestScore = score; }
     }
   }
-  rvCache.set(anatomy, { thorax, control: best });
-  return best;
+  const chosen = best ?? fallback ?? base;
+  rvCache.set(anatomy, { thorax, control: chosen });
+  return chosen;
 }

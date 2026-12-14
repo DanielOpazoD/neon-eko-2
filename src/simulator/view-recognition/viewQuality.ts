@@ -56,6 +56,7 @@ import { bmodeEchoGain, clampPowerDb } from '@/simulator/renderer/acoustic/acous
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
 import { AUTO_OPT_MIN_MYOCARDIUM_SHARE, autoOptLines } from '@/simulator/renderer/postprocess/autoOpt';
+import { lv16FromCode } from '@/simulator/anatomy/lvSegments';
 import { hiddenSegmentCodes, segmentCoverage, type SegmentCoverage } from './segmentCoverage';
 
 /**
@@ -335,6 +336,15 @@ for (const t of [Tissue.Bone, Tissue.Cartilage, Tissue.Lung, Tissue.Calcium, Tis
 /** A vessel landmark is seen by this many lit lumen samples (stride 3) within this reach of its centre in the slice. */
 const VESSEL_REACH_CM = 3;
 const VESSEL_MIN_SAMPLES = 10;
+/**
+ * Parasternal basal landmarks (`rv-basal`, `wall-inferolateral-basal`) in PSAX-MV: the mitral short axis is slightly
+ * oblique from the sternal edge so the single landmark point can sit just outside the 80° sector edge or ~1.2–1.9 cm
+ * off the plane while the illuminated basal RV cavity and basal inferolateral wall (segment 5) are plainly in the cut.
+ */
+const RV_BASAL_REACH_CM = 2.5;
+const RV_BASAL_MAX_ELEV_CM = 1.8;
+const RV_BASAL_MIN_SAMPLES = 10;
+const WALL_INFEROLATERAL_BASAL_MIN_SAMPLES = 6;
 /** Below this share of obstacle-backed shadow the shadow is diffuse (pure diffuse 0.01-0.07, the A3C lung edge 0.23+). */
 const DIFFUSE_SHADOW_SHARE = 0.15;
 
@@ -576,6 +586,22 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     return { landmark, x: landmark.rCm * Math.sin(landmark.thetaRad),
       y: landmark.rCm * Math.cos(landmark.thetaRad), samples: 0 };
   }) : [];
+  const rvBasalLm = window === 'parasternal' ? lmTests.get('rv-basal') : undefined;
+  const rvBasal =
+    rvBasalLm && !rvBasalLm.visible && rvBasalLm.planeDistCm < RV_BASAL_MAX_ELEV_CM
+      ? {
+          landmark: rvBasalLm,
+          x: rvBasalLm.rCm * Math.sin(rvBasalLm.thetaRad),
+          y: rvBasalLm.rCm * Math.cos(rvBasalLm.thetaRad),
+          samples: 0,
+        }
+      : null;
+  const wallInferolateralBasalLm =
+    window === 'parasternal' ? lmTests.get('wall-inferolateral-basal') : undefined;
+  const wallInferolateralBasal =
+    wallInferolateralBasalLm && !wallInferolateralBasalLm.visible
+      ? { landmark: wallInferolateralBasalLm, samples: 0 }
+      : null;
   // A vessel landmark is the centre of a lumen: its one sample sits near the shadow line behind 5-7 cm of liver (subcostal
   // IVC) or beside the limb the image draws (the arch's descending limb, in lung at the SSN preset). Its lit lumen near
   // it shows it as the image does; the elevation test still gates it.
@@ -620,6 +646,13 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         const y = r * Math.cos(theta);
         for (const v of vesselLandmarks)
           if ((v.id === 'ivc') === (st === Structure.Ivc) && (v.x - x) ** 2 + (v.y - y) ** 2 < VESSEL_REACH_CM ** 2) v.samples++;
+      } else if (rvBasal && st === Structure.RvCavity) {
+        const theta = frame.spec.sectorRad * ((Math.floor(i / samples) + 0.5) / lines - 0.5);
+        const x = r * Math.sin(theta);
+        const y = r * Math.cos(theta);
+        if ((rvBasal.x - x) ** 2 + (rvBasal.y - y) ** 2 < RV_BASAL_REACH_CM ** 2) rvBasal.samples++;
+      } else if (wallInferolateralBasal && lv16FromCode(frame.segment[i] ?? 0) === 5) {
+        wallInferolateralBasal.samples++;
       }
       const li = (i - si) / samples;
       if (t === Tissue.Myocardium && !shadow && li >= readFrom && li < readTo) litMyocardium++;
@@ -649,6 +682,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   for (const head of papillaryHeads) {
     if (head.samples >= 3) head.landmark.visible = true;
   }
+  if (rvBasal && rvBasal.samples >= RV_BASAL_MIN_SAMPLES) rvBasal.landmark.visible = true;
+  if (wallInferolateralBasal && wallInferolateralBasal.samples >= WALL_INFEROLATERAL_BASAL_MIN_SAMPLES)
+    wallInferolateralBasal.landmark.visible = true;
   for (const v of vesselLandmarks)
     if (v.samples >= VESSEL_MIN_SAMPLES && v.landmark.planeDistCm < landmarkReachCm(lmTorso.get(v.id)!.radius))
       v.landmark.visible = true;
@@ -670,9 +706,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         : 0;
   const bloodMedian = bloodMedianOf(withShadow);
   // nor where so little myocardium is lit that Auto-Opt asks for nothing: the shadow hint says to move first (normal
-  // A4C one space up, 88 % in shadow: «Sube la ganancia» while a press of Auto-Opt changed nothing)
+  // A4C one space up, 88 % in shadow: «Sube la ganancia» while a press of Auto-Opt changed nothing). Also require an LV
+  // cavity outside the suprasternal arch so far-field LV myocardium grazing the bottom of SSN (or PSAX-AV) never flags
+  // «Ganancia insuficiente».
   const judgeMyocardium =
-    count(lvMyoN) >= MIN_LV_SAMPLES && (withShadow || litMyocardium >= (AUTO_OPT_MIN_MYOCARDIUM_SHARE * (readTo - readFrom) * samples) / 3);
+    window !== 'suprasternal' &&
+    count(lvBloodN) >= MIN_LV_SAMPLES &&
+    count(lvMyoN) >= MIN_LV_SAMPLES &&
+    (withShadow || litMyocardium >= (AUTO_OPT_MIN_MYOCARDIUM_SHARE * (readTo - readFrom) * samples) / 3);
   const myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN), withShadow) : 1;
   /** Mean TGC (dB) on the LV myocardium the gain check read: the hint and causes name lowered bands (`gainHint`). */
   const lvTgcDb = count(lvMyoN) ? count(lvMyoTgc) / count(lvMyoN) : undefined;

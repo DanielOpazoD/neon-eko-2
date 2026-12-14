@@ -1,4 +1,4 @@
-import type { SegmentCoverage } from '@/simulator/view-recognition/segmentCoverage';
+import type { CoverageReason, SegmentCoverage } from '@/simulator/view-recognition/segmentCoverage';
 
 /**
  * The LV segments of a window, steady (decision 342). The view analysis reads each frame on its own, and in an off-axis
@@ -35,14 +35,16 @@ export function summariseBeat(frames: readonly SegmentCoverage[][]): SegmentCove
     const inPlane = all.filter((c) => c.inPlane);
     const assessableShare = all.filter((c) => c.assessable).length / all.length;
     const assessable = assessableShare >= STEADY_ASSESSABLE_SHARE;
-    const reasons = new Map<string, number>();
+    const reasons = new Map<CoverageReason, number>();
     for (const c of all)
       if (!c.assessable && c.reason) reasons.set(c.reason, (reasons.get(c.reason) ?? 0) + 1);
-    const reason = assessable
+    const dominantReason: CoverageReason | null = assessable
       ? null
-      : (([...reasons.entries()].sort(
-          (a, b) => b[1] - a[1],
-        )[0]?.[0] as SegmentCoverage['reason']) ?? c0.reason);
+      : ([...reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? c0.reason);
+    const reason: CoverageReason | null =
+      !assessable && inPlane.length > 0 && dominantReason === 'not_in_plane'
+        ? 'intermittent_plane'
+        : dominantReason;
     const mean = (pick: (c: SegmentCoverage) => number): number =>
       inPlane.length ? inPlane.reduce((m, c) => m + pick(c), 0) / inPlane.length : 0;
     const contrasts = inPlane.map((c) => c.borderContrast).filter((v): v is number => v !== null);

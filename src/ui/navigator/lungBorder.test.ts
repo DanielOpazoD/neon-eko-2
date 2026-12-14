@@ -10,7 +10,9 @@ import {
   skinZ,
   type PatientState,
 } from '@/simulator/anatomy/thoraxModel';
-import { buildLungBorder } from './navigatorBody';
+import { BREATH_PERIOD_S, FREE_BREATHING_LUNG_SHIFT_CM, INSPIRATION_FRACTION, respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
+import { thoraxAtTime } from '@/simulator/core/coreSceneBuilder';
+import { buildLungBorder, updateLungBorder } from './navigatorBody';
 import { leftLungBorderOnSkin, visualSkinZ } from './thoraxClearance';
 
 const caseDef = loadCaseById('normal-excellent-window');
@@ -75,5 +77,43 @@ describe('left lung border drawn on the skin («Ventanas» layer)', () => {
       const off = (pos.getX(i) - p.x) * n.x + (pos.getY(i) - p.y) * n.y + (pos.getZ(i) - p.z) * n.z;
       assert.ok(Math.abs(off - 0.08) < 1e-4, `y=${p.y}: ${off.toFixed(4)} cm off the skin`);
     });
+  });
+
+  it('updates in-place for free-breathing medial shift matching thoraxAtTime and restores delta 0 cleanly', () => {
+    const t = thoraxFor('left-lateral', 'expiration');
+    const line = buildLungBorder(t, 0.6);
+    const geom = line.geometry;
+    const pos = geom.getAttribute('position') as THREE.BufferAttribute;
+    const baseline = Float32Array.from(pos.array as Float32Array);
+    const version0 = pos.version;
+
+    // Peak inspiration in free breathing (t = BREATH_PERIOD_S * INSPIRATION_FRACTION => respiratoryDepth === 1)
+    const peakTimeS = BREATH_PERIOD_S * INSPIRATION_FRACTION;
+    const shift = FREE_BREATHING_LUNG_SHIFT_CM * respiratoryDepth(peakTimeS);
+    assert.ok(Math.abs(shift - 1.15) < 1e-9);
+    updateLungBorder(line, t, 0.6, shift);
+
+    // Same geometry & BufferAttribute updated in-place
+    assert.equal(line.geometry, geom);
+    assert.equal(line.geometry.getAttribute('position'), pos);
+    assert.ok(pos.version > version0, 'position attribute needsUpdate should increment version');
+    const distAttr = line.geometry.getAttribute('lineDistance') as THREE.BufferAttribute;
+    assert.ok(distAttr && distAttr.count === pos.count, 'dashed line distances updated');
+
+    const expectedThorax = thoraxAtTime(t, 'free-breathing', peakTimeS);
+    const expectedPts = leftLungBorderOnSkin(expectedThorax, 0.6);
+    expectedPts.forEach((p, i) => {
+      const n = skinNormal(t, p.x, p.y);
+      assert.ok(Math.abs(pos.getX(i) - (p.x + n.x * 0.08)) < 1e-5, `x[${i}]`);
+      assert.ok(Math.abs(pos.getY(i) - (p.y + n.y * 0.08)) < 1e-5, `y[${i}]`);
+      assert.ok(Math.abs(pos.getZ(i) - (p.z + n.z * 0.08)) < 1e-5, `z[${i}]`);
+      assert.ok(pos.getX(i) < baseline[i * 3]! - 0.5, `y=${p.y}: peak inspiration shifts border medially`);
+    });
+
+    // Restoring delta 0 recovers the exact baseline expiratory curve in-place
+    updateLungBorder(line, t, 0.6, 0);
+    for (let i = 0; i < baseline.length; i++) {
+      assert.ok(Math.abs((pos.array as Float32Array)[i]! - baseline[i]!) < 1e-6, `restored idx=${i}`);
+    }
   });
 });

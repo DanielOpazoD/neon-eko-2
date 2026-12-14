@@ -285,6 +285,30 @@ export function buildLungBorder(t: ThoraxModel, clearanceCm = 0): THREE.Line {
   return line;
 }
 
+/**
+ * Updates `line` in-place for an additional medial lung shift (`extraLungShiftCm`, e.g. free-breathing inspiration)
+ * without rebuilding geometry, scene, or worker. Pass `0` to restore the base thorax border.
+ */
+export function updateLungBorder(
+  line: THREE.Line,
+  t: ThoraxModel,
+  clearanceCm = 0,
+  extraLungShiftCm = 0,
+): void {
+  const shifted =
+    extraLungShiftCm === 0 ? t : { ...t, lungShiftCm: t.lungShiftCm + extraLungShiftCm };
+  const pts = leftLungBorderOnSkin(shifted, clearanceCm);
+  const pos = line.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!pos || pos.count !== pts.length) return;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const n = skinNormal(t, p.x, p.y);
+    pos.setXYZ(i, p.x + n.x * 0.08, p.y + n.y * 0.08, p.z + n.z * 0.08);
+  }
+  pos.needsUpdate = true;
+  if (line.material instanceof THREE.LineDashedMaterial) line.computeLineDistances();
+}
+
 /** A small text label that always faces the camera (canvas texture on a sprite, used by review markers). */
 export function textSprite(text: string, color: number): THREE.Sprite {
   const canvas = document.createElement('canvas');
