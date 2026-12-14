@@ -538,7 +538,7 @@ export function mountNavigatorScene(
       windowMarks.group.visible = layers.windows;
       if (layers.windows) windowMarks.setActiveProbe(visualProbePos);
     }
-    if (lungBorder && Math.abs(lungShiftNow - shownLungShiftCm) > 1e-6) {
+    if (lungBorder && layers.windows && Math.abs(lungShiftNow - shownLungShiftCm) > 1e-6) {
       updateLungBorder(lungBorder, thorax, ribClearanceCm, lungShiftNow);
       shownLungShiftCm = lungShiftNow;
     }

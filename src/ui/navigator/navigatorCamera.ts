@@ -19,7 +19,7 @@ export function navigatorState() {
     ? {
         ...state,
         ...hud.acquisition,
-        settings: { ...hud.acquisition.settings, invertLR: state.settings.invertLR },
+        settings: { ...(hud.acquisition.settings ?? state.settings), invertLR: state.settings.invertLR },
       }
     : state;
 }

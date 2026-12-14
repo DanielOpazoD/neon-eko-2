@@ -84,8 +84,11 @@ describe('left lung border drawn on the skin («Ventanas» layer)', () => {
     const line = buildLungBorder(t, 0.6);
     const geom = line.geometry;
     const pos = geom.getAttribute('position') as THREE.BufferAttribute;
+    const distBefore = geom.getAttribute('lineDistance') as THREE.BufferAttribute;
     const baseline = Float32Array.from(pos.array as Float32Array);
     const version0 = pos.version;
+    const distVersion0 = distBefore.version;
+    assert.equal(line.frustumCulled, false, 'dynamic border disables stale frustum culling');
 
     // Peak inspiration in free breathing (t = BREATH_PERIOD_S * INSPIRATION_FRACTION => respiratoryDepth === 1)
     const peakTimeS = BREATH_PERIOD_S * INSPIRATION_FRACTION;
@@ -93,12 +96,25 @@ describe('left lung border drawn on the skin («Ventanas» layer)', () => {
     assert.ok(Math.abs(shift - 1.15) < 1e-9);
     updateLungBorder(line, t, 0.6, shift);
 
-    // Same geometry & BufferAttribute updated in-place
+    // Same geometry, position & lineDistance BufferAttribute instances updated in-place (zero GPU VBO leaks)
     assert.equal(line.geometry, geom);
     assert.equal(line.geometry.getAttribute('position'), pos);
     assert.ok(pos.version > version0, 'position attribute needsUpdate should increment version');
-    const distAttr = line.geometry.getAttribute('lineDistance') as THREE.BufferAttribute;
-    assert.ok(distAttr && distAttr.count === pos.count, 'dashed line distances updated');
+    const distAfter = line.geometry.getAttribute('lineDistance') as THREE.BufferAttribute;
+    assert.equal(distAfter, distBefore, 'lineDistance BufferAttribute must be reused in-place');
+    assert.ok(distAfter.version > distVersion0, 'lineDistance attribute needsUpdate should increment version');
+    assert.equal(distAfter.count, pos.count);
+
+    // Verify accumulated distances match Three.js computeLineDistances()
+    const refLine = new THREE.Line(geom.clone(), line.material);
+    refLine.computeLineDistances();
+    const refDist = refLine.geometry.getAttribute('lineDistance') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      assert.ok(
+        Math.abs(distAfter.getX(i) - refDist.getX(i)) < 1e-5,
+        `lineDistance[${i}]: ${distAfter.getX(i)} vs ${refDist.getX(i)}`,
+      );
+    }
 
     const expectedThorax = thoraxAtTime(t, 'free-breathing', peakTimeS);
     const expectedPts = leftLungBorderOnSkin(expectedThorax, 0.6);

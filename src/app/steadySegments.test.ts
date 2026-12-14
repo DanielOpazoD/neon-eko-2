@@ -81,7 +81,7 @@ describe('SteadySegments & summariseBeat intermittent_plane invariant', () => {
     assert.equal(summary[0]!.inPlane, true);
     assert.equal(summary[0]!.assessable, false);
     assert.equal(summary[0]!.reason, 'intermittent_plane');
-    assert.equal(coverageText(summary[0]), 'en el plano solo parte del ciclo (sale en sístole/diástole)');
+    assert.equal(coverageText(summary[0]), 'en el plano solo parte del ciclo: sale en sístole/diástole');
 
     assert.equal(summary[1]!.inPlane, false);
     assert.equal(summary[1]!.reason, 'not_in_plane');
@@ -139,7 +139,7 @@ describe('SteadySegments & summariseBeat intermittent_plane invariant', () => {
     for (const r of allReasons) {
       assert.ok(REASON_ES[r].length > 0, `missing Spanish text for ${r}`);
     }
-    assert.equal(REASON_ES.intermittent_plane, 'en el plano solo parte del ciclo (sale en sístole/diástole)');
+    assert.equal(REASON_ES.intermittent_plane, 'en el plano solo parte del ciclo: sale en sístole/diástole');
 
     const aha17 = Array.from({ length: 17 }, (_, idx) => {
       const id = idx + 1;
@@ -163,8 +163,8 @@ describe('SteadySegments & summariseBeat intermittent_plane invariant', () => {
           },
           () => {
             const html = renderToStaticMarkup(createElement(SegmentPanel));
-            assert.match(html, /en el plano solo parte del ciclo \(sale en sístole\/diástole\)/);
-            assert.match(html, /5 \(solo parte del ciclo \(sale en sístole\/diástole\)\)/);
+            assert.match(html, /en el plano solo parte del ciclo: sale en sístole\/diástole/);
+            assert.match(html, /5 \(solo parte del ciclo: sale en sístole\/diástole\)/);
             assert.doesNotMatch(html, /5 \(fuera del plano\)/);
           },
         );

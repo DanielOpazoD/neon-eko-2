@@ -2,7 +2,7 @@ import type { CoverageReason, SegmentCoverage } from '@/simulator/view-recogniti
 
 export const REASON_ES: Record<CoverageReason, string> = {
   not_in_plane: 'fuera del plano',
-  intermittent_plane: 'en el plano solo parte del ciclo (sale en sístole/diástole)',
+  intermittent_plane: 'en el plano solo parte del ciclo: sale en sístole/diástole',
   shadowed: 'en el plano, en sombra acústica',
   insufficient_extent: 'en el plano, corte demasiado pequeño o tangencial',
   insufficient_border_visibility: 'en el plano, borde endocárdico poco visible',
