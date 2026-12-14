@@ -130,6 +130,7 @@ export function recommendStripScale(
     highs: number[] = [];
   const newest = times.reduce((a, b) => Math.max(a, b), 0);
   const aorticCw = mode === 'cw' && target === 'aortic';
+  const arCw = mode === 'cw' && target === 'ar-pht';
   const rootSpeed: [number, number] = [0, 0];
   const regurgitation: [number, number] = [0, 0];
   let rootColumns = 0;
@@ -137,16 +138,16 @@ export function recommendStripScale(
   for (let i = start; i <= end; i++) {
     if (!times[i] || newest - times[i]! > 2.5) continue;
     const ph = phases[i]!;
-    const source = aorticCw && origins?.[i];
+    const source = (aorticCw || arCw) && origins?.[i];
     if (source) {
       // Determine ejection direction from mid-systolic root blood, away from valve transitions.
       const central = ph >= marks.ejectionStart + margin && ph <= marks.ejectionEnd - margin;
       for (const side of [0, 1] as const) {
-        if (central) rootSpeed[side] += source[CwSite.Aorta + side] ?? 0;
-        if (ph > marks.ejectionEnd)
+        if (aorticCw && central) rootSpeed[side] += source[CwSite.Aorta + side] ?? 0;
+        if (ph >= marks.ejectionEnd)
           regurgitation[side] = Math.max(regurgitation[side], source[CwSite.AorticRegurgitation + side] ?? 0);
       }
-      if (central && Math.max(source[CwSite.Aorta]!, source[CwSite.Aorta + 1]!) > acq.spectral.wallFilterMps)
+      if (aorticCw && central && Math.max(source[CwSite.Aorta]!, source[CwSite.Aorta + 1]!) > acq.spectral.wallFilterMps)
         rootColumns++;
     }
     if (mode !== 'tdi' && target !== 'all') {
@@ -181,6 +182,16 @@ export function recommendStripScale(
     // An independently sampled reverse AR jet must not size the display or invalidate its fit.
     const below = (forward === 0) !== acq.spectral.invert;
     return scaleForRange(mode, below ? peak(lows) : 0, below ? 0 : peak(highs), acq, below ? 'below' : 'above');
+  }
+  if (arCw) {
+    const arSide: 0 | 1 = regurgitation[0] >= regurgitation[1] ? 0 : 1;
+    const other: 0 | 1 = arSide === 0 ? 1 : 0;
+    if (regurgitation[arSide] > acq.spectral.wallFilterMps && regurgitation[arSide] > 2 * regurgitation[other]) {
+      // Size and validate strictly on the diastolic AR jet side so an opposite systolic tail at ejectionEnd
+      // (e.g. mixed AS+AR) never inflates scale or invalidates fit.
+      const below = (arSide === 0) !== acq.spectral.invert;
+      return scaleForRange(mode, below ? peak(lows) : 0, below ? 0 : peak(highs), acq, below ? 'below' : 'above');
+    }
   }
   const mitralCw = mode === 'cw' && (target === 'mitral-mean-gradient' || target === 'mitral-pht');
   const measuredSide = mitralCw ? (acq.spectral.invert ? 'below' : 'above') : 'both';

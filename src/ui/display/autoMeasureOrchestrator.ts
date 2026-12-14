@@ -83,6 +83,7 @@ export type AutoMeasureActionId =
   | 'lvot-peak-velocity'
   | 'lvot-vti'
   | 'av-vti'
+  | 'ar-pht'
   | 'mitral-ea'
   | 'mitral-mean-gradient'
   | 'tdi-septal'
@@ -182,6 +183,17 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     targetModality: 'cw',
     posture: 'left-lateral',
     tip: 'Cambia a A5C, alinea Doppler continuo (CW) sobre la válvula aórtica, adquiere 1 latido y mide VTI, Vmáx y ΔPm.',
+  },
+  'ar-pht': {
+    id: 'ar-pht',
+    label: 'PHT / Vmáx IAo',
+    shortLabel: 'PHT IAo',
+    modalityBadge: 'CW',
+    targetViewId: 'a5c',
+    acceptedViews: ['a5c', 'a3c'],
+    targetModality: 'cw',
+    posture: 'left-lateral',
+    tip: 'Alinea Doppler continuo (CW) sobre el chorro diastólico de IAo en A5C o A3C y mide Vmáx y tiempo de hemipresión (PHT).',
   },
   'mitral-mean-gradient': {
     id: 'mitral-mean-gradient', label: 'Gradiente medio / PHT mitral', shortLabel: 'Gradiente / PHT mitral',
@@ -313,7 +325,7 @@ const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
   'tdi-lateral',
 ]);
 
-export type OneClickAimFocus = 'default' | 'la' | 'ra';
+export type OneClickAimFocus = 'default' | 'la' | 'ra' | 'ar';
 export interface OneClickAim {
   pose: ProbeControl;
   focus: OneClickAimFocus;
@@ -322,15 +334,17 @@ export interface OneClickAim {
 function aimFocusForAction(actionId: AutoMeasureActionId): OneClickAimFocus {
   if (actionId === 'la-a4c' || actionId === 'la-a2c') return 'la';
   if (actionId === 'ra-area') return 'ra';
+  if (actionId === 'ar-pht') return 'ar';
   return 'default';
 }
 
 /**
- * The pose the last one-click acquisition moved the probe to, and which chamber focus it aimed for (`'default'` view
- * preset, `'la'`-focused, or `'ra'`-focused). An image acquired there is the app's, not the learner's: after «FEVI A4C»
- * the LA was traced on the frozen LV preset (HOCM biplane LAVI 33.1 for 36.8 mL/m², under the 34 cut-off), after
- * «AI A4C» the LV on the frozen LA-focused plane (normal EDV 110 for 120 mL), and after «VD 2D + basal» the RA on the
- * RV-focused preset (-24 % area foreshortening on severe MS).
+ * The pose the last one-click acquisition moved the probe to, and which chamber/jet focus it aimed for (`'default'`
+ * view preset, `'la'`-focused, `'ra'`-focused, or `'ar'`-aligned). An image acquired there is the app's, not the
+ * learner's: after «FEVI A4C» the LA was traced on the frozen LV preset (HOCM biplane LAVI 33.1 for 36.8 mL/m², under
+ * the 34 cut-off), after «AI A4C» the LV on the frozen LA-focused plane (normal EDV 110 for 120 mL), after «VD 2D +
+ * basal» the RA on the RV-focused preset (-24 % area foreshortening on severe MS), and after «VTI / Vmáx VAo» the AR
+ * CW jet was read on the wider-angle ejection pose instead of sliding to the AR-aligned intercostal window.
  */
 let oneClickAim: OneClickAim | null = null;
 
@@ -353,6 +367,7 @@ export function resetOneClickAim(aim: OneClickAim | null = null): void {
 const STRIP_TARGET_SPEC_ID: Partial<Record<AutoMeasureActionId, string>> = {
   'lvot-vti': 'lvot-vti',
   'av-vti': 'av-vti',
+  'ar-pht': 'ar-vmax',
   'mitral-mean-gradient': 'mitral-vti',
   tapse: 'tapse',
   'rv-s-prime': 'rv-s-prime',
@@ -378,7 +393,7 @@ export function measuresAcquiredImage(
   if (aimedForOtherPlane(spec.id, hud.acquisition.probe)) return false;
 
   const isSecondary = viewId !== spec.targetViewId || modality !== spec.targetModality;
-  if (!isSecondary) return true;
+  if (!isSecondary && spec.id !== 'ar-pht') return true;
 
   if ((spec.id === 'rv-2d' || spec.id === 'ra-area') && viewId === 'a4c') {
     return hud.acquisition.settings?.sectorDeg !== undefined && hud.acquisition.settings.sectorDeg >= 100;
@@ -397,6 +412,11 @@ export function measuresAcquiredImage(
           }
         : hud.gate;
     if (gateOnTarget(protocolSpec, gate, modality) !== true) return false;
+    // On A5C/A3C CW, ar-vmax placement includes LvCavity (crossed by every apical line); confirm an aortic/LVOT ray.
+    if (spec.id === 'ar-pht' && modality === 'cw') {
+      const avSpec = specFor('av-vti');
+      if (avSpec && gateOnTarget(avSpec, hud.gate, modality) !== true) return false;
+    }
     // On A3C CW (e.g. HOCM-SAM), an aortic ray can graze the anterior mitral leaflet; never treat an aortic ray as mitral.
     if (spec.id === 'mitral-mean-gradient' && modality === 'cw') {
       const avSpec = specFor('av-vti');
@@ -684,7 +704,7 @@ async function measureFramedChamber<T extends { ok: true } | { ok: false; reason
   return { ok: false, message: 'Medición cancelada.' };
 }
 
-type OutflowFocus = 'lvot-pw' | 'lvot-pw-intercostal';
+type OutflowFocus = 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw';
 
 async function outflowProbe(viewId: string, focus?: OutflowFocus) {
   const aim = await frameBus.request({ kind: 'canonicalControl', viewId, focus });
@@ -699,17 +719,20 @@ function positionOutflowProbe(viewId: string, probe: ProbeControl, minDepthCm?: 
   placeAppProbe(probe, [viewId], viewId);
 }
 
-async function acquireAorticCwWindow(token: number, emit: (label: string) => void) {
+async function acquireAorticCwWindow(token: number, emit: (label: string) => void, forAr = false) {
   type Candidate = { view: string; probe: ProbeControl; thetaRad: number; depthCm: number; signal: number };
   const candidates: Candidate[] = [];
   const current = ownsSession(token);
+  const focuses: readonly (OutflowFocus | undefined)[] = forAr
+    ? ['ar-cw', 'lvot-pw-intercostal', 'lvot-pw', undefined]
+    : ['lvot-pw-intercostal', 'lvot-pw', undefined];
   for (const view of ['a5c', 'a3c']) {
     let best: Candidate | undefined;
-    for (const focus of ['lvot-pw-intercostal', 'lvot-pw', undefined] as const) {
+    for (const focus of focuses) {
       const aim = await outflowProbe(view, focus);
       if (!aim || !current()) return false;
       positionOutflowProbe(view, aim.probe, aim.minDepthCm);
-      emit('Siguiendo la eyección aórtica en ' + view.toUpperCase() + '…');
+      emit((forAr ? 'Alineando el chorro aórtico en ' : 'Siguiendo la eyección aórtica en ') + view.toUpperCase() + '…');
       if (!(await acquireFramedBeat(token, 'expiration', 1.4))) continue;
       const read = await frameBus.request({ kind: 'autoDopplerTarget', target: 'av-cw', ejectionCine: true });
       if (!current()) return false;
@@ -723,7 +746,7 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
     if (best) candidates.push(best);
   }
   if (!candidates.length || !current()) return false;
-  const pipe = STRIP_PIPELINES['av-vti']!;
+  const pipe = STRIP_PIPELINES[forAr ? 'ar-pht' : 'av-vti']!;
   // Continuous wave can collect two jets on the same ray. Compare the received,
   // source-verified spectra before choosing which window to return to the learner.
   let best = candidates.reduce((a, b) => a.signal >= b.signal ? a : b);
@@ -743,17 +766,30 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
         Math.abs(frame.acquisition.gateDepthCm - candidate.depthCm) < 0.02;
     }, 7000, token);
     if (!reachedRay) continue;
-    if (!(await waitForCompleteStripBeat('cw', 'spectral', false, token))) continue;
+    if (!(await waitForCompleteStripBeat('cw', 'spectral', forAr, token))) continue;
     if (await adaptStripForMeasurement(pipe, token, current, emit)) continue;
-    const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
-    if (!current()) return false;
-    if (trace?.kind === 'autoTraceBeat' && trace.result.ok && trace.result.vmaxMps > peak) {
-      peak = trace.result.vmaxMps;
-      best = candidate;
+    if (forAr) {
+      const ar = await frameBus.request({ kind: 'autoMeasureStrip', target: 'ar-pht', checkScale: true });
+      if (!current()) return false;
+      if (ar?.kind === 'autoMeasureStrip' && ar.result.ok && ar.result.target === 'ar-pht') {
+        const score = Math.abs(ar.result.vmax.velocityMps) + (ar.result.pht ? 10 : 0);
+        if (score > peak) {
+          peak = score;
+          best = candidate;
+        }
+      }
+    } else {
+      const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
+      if (!current()) return false;
+      if (trace?.kind === 'autoTraceBeat' && trace.result.ok && trace.result.vmaxMps > peak) {
+        peak = trace.result.vmaxMps;
+        best = candidate;
+      }
     }
   }
   if (!current()) return false;
   useSimStore.getState().setModality('2d');
+  oneClickAim = { pose: { ...best.probe }, focus: forAr ? 'ar' : 'default' };
   positionOutflowProbe(best.view, best.probe);
   return acquireFramedBeat(token, 'expiration', 1.4);
 }
@@ -822,7 +858,7 @@ async function ensureViewReady(
   opts: {
     needsFullBeat?: boolean;
     lvotPw?: (gate:AutoLvotGateSuccess) => void;
-    aorticCw?: boolean;
+    aorticCw?: boolean | 'ar';
     desiredPhase?: 'ed' | 'mid-systole' | 'early-diastole' | 'any';
     /** The action measuring here: the LA-focused plane a one-click LA volume left is not this view's for the others. */
     actionId?: AutoMeasureActionId;
@@ -922,7 +958,7 @@ async function ensureViewReady(
     if (!settled || isCancelled(token)) return false;
   }
 
-  if (opts.aorticCw) return acquireAorticCwWindow(token, emit);
+  if (opts.aorticCw) return acquireAorticCwWindow(token, emit, opts.aorticCw === 'ar');
   if (opts.lvotPw) {
     const gate = await acquireLvotPwWindow(targetViewId,token,emit);
     if (!gate) return false;
@@ -1107,6 +1143,16 @@ const STRIP_PIPELINES: Partial<Record<AutoMeasureActionId, StripPipelineConfig>>
     placingLabel: 'Alineando CW sobre válvula aórtica…',
     capturingLabel: 'Capturando espectro CW (1 latido)…',
   },
+  'ar-pht': {
+    dopplerTarget: 'av-cw',
+    desired2dPhase: 'early-diastole',
+    expectedModality: 'cw',
+    expectedKind: 'spectral',
+    needsDiastole: true,
+    stripAction: { kind: 'strip', target: 'ar-pht' },
+    placingLabel: 'Alineando CW sobre el chorro de IAo…',
+    capturingLabel: 'Capturando diástole en CW (1 latido)…',
+  },
   'mitral-mean-gradient': {
     dopplerTarget: 'mitral-cw', desired2dPhase: 'early-diastole', expectedModality: 'cw',
     expectedKind: 'spectral', needsDiastole: true, stripAction: {kind: 'strip', target: 'mitral-mean-gradient'},
@@ -1250,7 +1296,7 @@ async function adaptStripForMeasurement(
     if (!setup && target !== 'tapse') return null;
     // Once a calibrated sweep contains the target envelope, an opposite
     // regurgitant return on the next beat must not restart the adjustment.
-    if ((target === 'mitral-mean-gradient' || target === 'aortic') && attempt > 0 && setup?.fits && setup.currentFits) return null;
+    if ((target === 'mitral-mean-gradient' || target === 'aortic' || target === 'ar-pht') && attempt > 0 && setup?.fits && setup.currentFits) return null;
     const spatialDepth =
       target === 'tapse'
         ? clampSettings({ ...state.settings, depthCm: 2 * Math.ceil((state.gateDepthCm + 2.5) / 2) })
@@ -2097,7 +2143,7 @@ export async function runGuidedAutoMeasure(
       viewId,
       spec.posture,
       'expiration',
-      { aorticCw: actionId === 'av-vti', lvotPw: actionId === 'lvot-vti' ? gate => { selectedPwGate = gate; } : undefined, needsFullBeat: ['mitral-ea', 'tdi-septal', 'tdi-lateral', 'rv-s-prime', 'tapse'].includes(actionId),
+      { aorticCw: actionId === 'ar-pht' ? 'ar' : actionId === 'av-vti', lvotPw: actionId === 'lvot-vti' ? gate => { selectedPwGate = gate; } : undefined, needsFullBeat: ['mitral-ea', 'tdi-septal', 'tdi-lateral', 'rv-s-prime', 'tapse'].includes(actionId),
         desiredPhase: pipe.desired2dPhase },
       token,
       emit,
@@ -2106,7 +2152,7 @@ export async function runGuidedAutoMeasure(
     if (!ready2d) {
       return {
         ok: false,
-        message: actionId === 'lvot-vti' ? 'No se identificó una muestra subaórtica estable en el cine de A5C ni de A3C. Revisa la ventana y la profundidad.' : actionId === 'av-vti' ? 'No se identificó una eyección transaórtica alineada en A5C ni A3C.' : `No se pudo estabilizar ${viewLabel(viewId)} para colocar el cursor.`,
+        message: actionId === 'lvot-vti' ? 'No se identificó una muestra subaórtica estable en el cine de A5C ni de A3C. Revisa la ventana y la profundidad.' : actionId === 'av-vti' || actionId === 'ar-pht' ? 'No se identificó una eyección transaórtica alineada en A5C ni A3C.' : `No se pudo estabilizar ${viewLabel(viewId)} para colocar el cursor.`,
       };
     }
 
@@ -2134,7 +2180,7 @@ export async function runGuidedAutoMeasure(
     const place = () =>
       pipe.dopplerTarget === 'lvot'
         ? deps.runAutoLvotGate(true, false, selectedPwGate)
-        : deps.runAutoDopplerTarget(pipe.dopplerTarget, actionId === 'av-vti');
+        : deps.runAutoDopplerTarget(pipe.dopplerTarget, actionId === 'av-vti' || actionId === 'ar-pht');
     let gateRes = await place();
     while (
       !gateRes.ok &&

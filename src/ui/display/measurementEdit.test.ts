@@ -326,6 +326,52 @@ describe('direct drag-to-edit on frozen measurements', () => {
     assert.equal(aliasing(lowered.patch.technique), false);
   });
 
+  it('recomputes a manual VTI polyline accurately when dragging vertices across the sweep wrap', () => {
+    // 480-column strip, headColumn=200: columns 460..479 are immediately before columns 0..20 in acquisition time
+    const strip = {
+      ...makeHud().strip,
+      kind: 'spectral' as const,
+      x: 0,
+      y: 200,
+      width: 480,
+      height: 200,
+      columns: 480,
+      headColumn: 200,
+      headTimeS: 2.0,
+      secondsPerColumn: 0.005, // 5 ms/col
+      topValue: 1.0,
+      bottomValue: -1.0,
+    };
+    const hud = makeHud({ strip });
+    // Triangle spanning 40 cols (200 ms): x=470 (0 m/s) -> x=10 (peak, +1.0 m/s at y=200) -> x=30 (0 m/s)
+    // Exact VTI = 0.5 * 1.0 m/s * 0.20 s * 100 = 10.0 cm
+    const vtiMs = makeMeasurement({
+      id: 'vti-wrap',
+      kind: 'vti',
+      measurementId: 'lvot-vti',
+      modality: 'pw',
+      units: 'cm',
+      value: 10.0,
+      captureSector: undefined,
+      captureStrip: strip,
+      geometry: [
+        { x: 470, y: 300 },
+        { x: 10, y: 200 },
+        { x: 30, y: 300 },
+      ],
+    });
+    // Drag end vertex from x=30 to x=50 => total span 60 cols (300 ms), VTI = 0.5 * 1.0 * 0.30 * 100 = 15.0 cm
+    const edited = recomputeEditedMeasurement(vtiMs, 2, { x: 50, y: 300 }, hud, OPTS)!;
+    assert.ok(edited);
+    assert.equal(edited.vertexIndex, 2);
+    assert.deepEqual(
+      edited.patch.geometry?.map((p) => p.x),
+      [470, 10, 50],
+    );
+    assert.ok(Math.abs((edited.patch.value ?? 0) - 15.0) < 1e-6, `Expected 15.0 cm, got ${edited.patch.value}`);
+    assert.ok(Math.abs((edited.patch.derived?.meanGradientMmHg ?? 0) - 4 / 3) < 1e-6);
+  });
+
   it('keeps M-mode calipers vertical and re-grades phase on drag, while keeping TAPSE/MAPSE multi-column', () => {
     const phaseMarks = {
       endSystole: 0.36,

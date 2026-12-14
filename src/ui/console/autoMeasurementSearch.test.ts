@@ -7,6 +7,8 @@ test('automeasure search resolves clinical names, abbreviations and prime varian
   assert.deepEqual(matchingAutoMeasurements('regurgitacion tricuspidea PSAP'), ['tr-vmax']);
   assert.deepEqual(matchingAutoMeasurements("s' VD"), ['rv-s-prime']);
   assert.deepEqual(matchingAutoMeasurements('LAVI'), ['la-a4c', 'la-a2c']);
-  assert.deepEqual(matchingAutoMeasurements('PHT'), ['mitral-mean-gradient']);
+  assert.deepEqual(matchingAutoMeasurements('PHT'), ['ar-pht', 'mitral-mean-gradient']);
+  assert.deepEqual(matchingAutoMeasurements('insuficiencia aortica'), ['ar-pht']);
+  assert.deepEqual(matchingAutoMeasurements('PHT IAo'), ['ar-pht']);
   assert.deepEqual(matchingAutoMeasurements('sin coincidencias'), []);
 });
