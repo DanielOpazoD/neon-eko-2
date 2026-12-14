@@ -227,10 +227,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
   /** PSF kernels for this frame geometry and probe settings (also uploaded by the GPU port). */
   kernels(scene: Scene, spec: PolarFrameSpec): PsfKernels {
     const f = scene.imageFormation ?? this.formation;
-    if (f.kernels) return f.kernels(spec, scene.physics.frequencyMHz, scene.physics.harmonics);
     const { frequencyMHz, harmonics, windowAttenuation } = scene.physics;
     const bw = effectiveBeamWidthBoost(scene.physics.beamWidth, windowAttenuation, harmonics);
     const lobes = effectiveSideLobeDb(scene.physics.sideLobe, windowAttenuation, harmonics);
+    if (f.kernels) return f.kernels(spec, frequencyMHz, harmonics, bw, lobes);
     if (!this.psf || this.psf.key !== psfKey(spec, frequencyMHz, harmonics, bw, lobes))
       this.psf = buildPsfKernels(spec, frequencyMHz, harmonics, bw, lobes);
     return this.psf;

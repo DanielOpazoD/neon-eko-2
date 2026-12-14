@@ -125,12 +125,11 @@ export function scattererPhasor(
         sr += a * Math.cos(ph);
         si += a * Math.sin(ph);
       }
-  // unit mean power: the expected Σ a² is the density times ∫ (1 − |x|/Δ)² dx = 2Δ/3 along and across, times
-  // ∫ exp(−e²/σ²) de = √π σ across the plane
-  // the strong scatterers' share of it: E[g²] = 1 − p + p·A²
-  const n =
-    (((2 / 3) * drCm * (2 / 3) * widthCm * Math.sqrt(Math.PI) * elevSigmaCm) / (c * c * c)) *
-    (1 - strong + strong * STRONG_SCATTERER_GAIN * STRONG_SCATTERER_GAIN);
+  // unit mean power of the dense weak background: the expected Σ a² is the density times ∫ (1 − |x|/Δ)² dx = 2Δ/3
+  // along and across, times ∫ exp(−e²/σ²) de = √π σ across the plane. Sparse strong scatterers (decision 356) add
+  // isolated bright grains on top without dividing the 99.8 % weak background down, keeping parenchyma median grey
+  // calibrated with the lattice formation while leaving blood (strong = 0) unchanged.
+  const n = ((2 / 3) * drCm * (2 / 3) * widthCm * Math.sqrt(Math.PI) * elevSigmaCm) / (c * c * c);
   const norm = n > 0 ? 1 / Math.sqrt(n) : 0;
   out.re = sr * norm;
   out.im = si * norm;

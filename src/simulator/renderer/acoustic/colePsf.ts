@@ -24,6 +24,9 @@ import {
   MAX_AXIAL_RADIUS,
   MAX_LATERAL_RADIUS,
   psfKey,
+  SIDE_LOBE_COUNT,
+  SIDE_LOBE_DB,
+  sideLobePeriodRad,
   type PsfKernels,
 } from './psf';
 
@@ -51,13 +54,17 @@ export function coleArray(frequencyMHz: number, focusCm: number): ArrayParams {
 
 const cache = new Map<string, PsfKernels>();
 
-/** The convolution kernels for a frame geometry at the console's frequency and harmonic setting. */
+/** The convolution kernels for a frame geometry at the console's frequency, harmonic setting, and optional PSF artifact/aberration parameters. */
 export function buildColeKernels(
   spec: PolarFrameSpec,
   frequencyMHz: number,
   harmonics: boolean,
+  beamWidthBoost = 0,
+  sideLobeDb: number | null = SIDE_LOBE_DB,
 ): PsfKernels {
-  const key = `${psfKey(spec, frequencyMHz, harmonics, 0, null)}|cole`;
+  const bw = Math.max(0, beamWidthBoost);
+  const effLobeDb = sideLobeDb !== null && sideLobeDb > SIDE_LOBE_DB ? sideLobeDb : null;
+  const key = `${psfKey(spec, frequencyMHz, harmonics, bw, effLobeDb)}|cole`;
   const kept = cache.get(key);
   if (kept) return kept;
   const p = coleArray(frequencyMHz, spec.focusCm);
@@ -109,18 +116,49 @@ export function buildColeKernels(
   };
   const lateral = new Float32Array(spec.samples * LATERAL_TAPS);
   const lateralRadius = new Uint8Array(spec.samples);
+  const lobePeriod = sideLobePeriodRad(frequencyMHz, harmonics) / dTheta;
+  const excessLobeAmp =
+    effLobeDb !== null
+      ? Math.pow(10, effLobeDb / 20) - Math.pow(10, SIDE_LOBE_DB / 20)
+      : 0;
   for (let si = 0; si < spec.samples; si++) {
     const r = (si + 0.5) * (spec.depthCm / spec.samples);
     const pr = profileAt(r);
     const spacing = r * 10 * dTheta;
+    const widthScale =
+      bw > 0 ? 1 + 1.6 * bw * Math.min(1, Math.abs(r - spec.focusCm) / 6) : 1;
     const centre = si * LATERAL_TAPS + MAX_LATERAL_RADIUS;
     const peak = Math.abs(sample(pr, 0)) || 1;
     let R = 0;
     for (let j = 0; j <= MAX_LATERAL_RADIUS; j++) {
-      const w = sample(pr, j * spacing);
+      const w = sample(pr, (j * spacing) / widthScale);
       lateral[centre + j] = w;
       lateral[centre - j] = w;
       if (Math.abs(w) >= TAP_FLOOR * peak) R = j;
+    }
+    if (excessLobeAmp > 0) {
+      let mainRadius = 1;
+      while (
+        mainRadius < MAX_LATERAL_RADIUS &&
+        lateral[centre + mainRadius + 1]! > 0 &&
+        lateral[centre + mainRadius + 1]! <= lateral[centre + mainRadius]!
+      ) {
+        mainRadius++;
+      }
+      const span = SIDE_LOBE_COUNT * lobePeriod;
+      const lobeR = Math.min(MAX_LATERAL_RADIUS, mainRadius + Math.ceil(span));
+      const sgn = mainRadius < MAX_LATERAL_RADIUS && lateral[centre + mainRadius + 1]! < 0 ? -1 : 1;
+      const amp = sgn * peak * excessLobeAmp;
+      for (let j = mainRadius + 1; j <= lobeR; j++) {
+        const u = j - mainRadius;
+        if (u >= span) break;
+        const w =
+          lateral[centre + j]! +
+          amp * Math.sin((Math.PI * u) / lobePeriod) * Math.cos((Math.PI / 2) * (u / span));
+        lateral[centre + j] = w;
+        lateral[centre - j] = w;
+        if (Math.abs(w) >= TAP_FLOOR * peak && j > R) R = j;
+      }
     }
     for (let j = R + 1; j <= MAX_LATERAL_RADIUS; j++) lateral[centre + j] = lateral[centre - j] = 0;
     unitEnergy(lateral, centre - R, centre + R + 1);

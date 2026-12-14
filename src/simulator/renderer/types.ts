@@ -177,7 +177,13 @@ export interface ImageFormation {
   /** Point scatterers anchored in tissue in place of the lattice phasor; the engine brings their code. */
   scatterers?: ScatterField;
   /** PSF kernels for a frame geometry at the console's frequency and harmonic setting; the closed-form ones when absent. */
-  kernels?: (spec: PolarFrameSpec, frequencyMHz: number, harmonics: boolean) => PsfKernels;
+  kernels?: (
+    spec: PolarFrameSpec,
+    frequencyMHz: number,
+    harmonics: boolean,
+    beamWidthBoost?: number,
+    sideLobeDb?: number | null,
+  ) => PsfKernels;
 }
 
 /**
@@ -190,7 +196,13 @@ export interface ScatterFieldGpu {
   readonly glsl: string;
   /** The looks whose envelopes are averaged: the second look of the port is left out with one. */
   readonly looks: number;
-  kernels(spec: PolarFrameSpec, frequencyMHz: number, harmonics: boolean): PsfKernels;
+  kernels(
+    spec: PolarFrameSpec,
+    frequencyMHz: number,
+    harmonics: boolean,
+    beamWidthBoost?: number,
+    sideLobeDb?: number | null,
+  ): PsfKernels;
   /** Set the frame's wavenumber, seed and the scatterers' constants on pass A, in use. */
   frame(
     gl: WebGL2RenderingContext,

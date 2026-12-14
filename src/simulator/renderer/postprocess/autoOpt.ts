@@ -76,6 +76,8 @@ const MIN_BAND_SAMPLES = 24;
 export const AUTO_OPT_MIN_MYOCARDIUM_SHARE = 0.02;
 /** Largest TGC Auto-Opt leaves on a band relative to the gain (dB). */
 export const AUTO_OPT_TGC_LIMIT_DB = 6;
+/** Calibrated offset (dB) from p95/p05 back to band median when the band median clips at 0 or 255. */
+const CLIP_TAIL_DB = 9;
 const GAIN_LIMIT_DB = 24;
 const BAND_COUNT = 8;
 /** Compressed level, before the soft knee, at which the knee reaches white. */
@@ -155,12 +157,12 @@ export function inverseGrayMap(grayMap: AcquisitionSettings['grayMap']): Float64
   return inv;
 }
 
-function medianFromHist(hist: Uint32Array, offset: number, total: number): number {
-  const half = total * 0.5;
+function quantileFromHist(hist: Uint32Array, offset: number, total: number, q: number): number {
+  const target = total * q;
   let acc = 0;
   for (let g = 0; g < 256; g++) {
     acc += hist[offset + g]!;
-    if (acc >= half) return g;
+    if (acc >= target) return g;
   }
   return 255;
 }
@@ -251,18 +253,37 @@ function voteFrame(
   const dbRelMyoCap = (invTgt[AUTO_OPT_MYOCARDIUM_MAX_GREY]! - 0.5) * tgtDr;
   const dbRelMyoTgt = Math.min(dbRelMyoCap, Math.max(dbRelMyoBase, dbRelMyoFloor));
   const dbRelBloodTgt = (invTgt[AUTO_OPT_BLOOD_CAP_GREY]! - 0.5) * tgtDr;
+  const dbRelObs = (g: number): number => (invObs[g]! - 0.5) * obsDr;
   for (let b = 0; b < BAND_COUNT; b++) {
     const count = myoN[b]!;
     if (count < MIN_BAND_SAMPLES) continue;
-    const dbRelMyoObs = (invObs[medianFromHist(myo, b * 256, count)]! - 0.5) * obsDr;
+    const myoMed = quantileFromHist(myo, b * 256, count, 0.5);
+    let dbRelMyoObs = dbRelObs(myoMed);
+    if (myoMed === 0) {
+      dbRelMyoObs = Math.min(
+        dbRelMyoObs,
+        dbRelObs(quantileFromHist(myo, b * 256, count, 0.95)) - CLIP_TAIL_DB,
+      );
+    } else if (myoMed === 255) {
+      dbRelMyoObs = Math.max(
+        dbRelMyoObs,
+        dbRelObs(quantileFromHist(myo, b * 256, count, 0.05)) + CLIP_TAIL_DB,
+      );
+    }
     const myoTgcDb = myoTgcSum[b]! / count;
     let targetTotalDb = acquired.gainDb + myoTgcDb + (dbRelMyoTgt - dbRelMyoObs);
     if (bloodN[b]! >= MIN_BAND_SAMPLES) {
-      const bloodMed = medianFromHist(blood, b * 256, bloodN[b]!);
-      const dbRelBloodObs = (invObs[bloodMed]! - 0.5) * obsDr;
-      // If blood is clipped at black under a narrower DR whose floor lies above target's blood cap, true blood dB is
-      // unknown (≤ dbRelBloodObs); skip capDb so a dark floor-clipped cavity does not falsely pull gain down.
-      if (!(bloodMed === 0 && dbRelBloodTgt < dbRelBloodObs)) {
+      const bloodMed = quantileFromHist(blood, b * 256, bloodN[b]!, 0.5);
+      // When blood is clipped at black, its true dB is unknown (≤ floor); skip the blood cap so a
+      // floor-clipped cavity does not falsely limit the gain jump (e.g. narrow DR at very low gain).
+      if (bloodMed > 0) {
+        let dbRelBloodObs = dbRelObs(bloodMed);
+        if (bloodMed === 255) {
+          dbRelBloodObs = Math.max(
+            dbRelBloodObs,
+            dbRelObs(quantileFromHist(blood, b * 256, bloodN[b]!, 0.05)) + CLIP_TAIL_DB,
+          );
+        }
         const bloodTgcDb = bloodTgcSum[b]! / bloodN[b]!;
         const capTotalDb = acquired.gainDb + bloodTgcDb + (dbRelBloodTgt - dbRelBloodObs);
         targetTotalDb = Math.min(targetTotalDb, capTotalDb);
@@ -290,13 +311,13 @@ function settle(votes: BandVotes, current: AutoOptSettings): AutoOptResult {
   }
   if (valid === 0) return { gainDb: current.gainDb, tgcDb: [...current.tgcDb] };
   const gainDb = Math.max(-GAIN_LIMIT_DB, Math.min(GAIN_LIMIT_DB, whole(sum / valid)));
+  const clampTgc = (db: number): number =>
+    Math.max(-AUTO_OPT_TGC_LIMIT_DB, Math.min(AUTO_OPT_TGC_LIMIT_DB, db));
   const tgcDb: number[] = [];
   for (let b = 0; b < BAND_COUNT; b++) {
     const w = votes.weight[b]!;
     tgcDb.push(
-      w > 0
-        ? Math.max(-AUTO_OPT_TGC_LIMIT_DB, Math.min(AUTO_OPT_TGC_LIMIT_DB, whole(votes.sum[b]! / w - gainDb)))
-        : (current.tgcDb[b] ?? 0),
+      clampTgc(w > 0 ? whole(votes.sum[b]! / w - gainDb) : (current.tgcDb[b] ?? 0)),
     );
   }
   return { gainDb, tgcDb };

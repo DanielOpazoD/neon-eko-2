@@ -38,7 +38,7 @@ export class GlPresentUploads {
   }
 
   ensureCompensation(s: AcquisitionSettings, spec: PolarFrameSpec): void {
-    const key = `${spec.samples}|${spec.depthCm}|${spec.focusCm}|${s.frequencyMHz}|${s.gainDb}|${s.depthCompensationDbPerCmMHz ?? ''}|${s.tgcDb.join(',')}`;
+    const key = `${spec.samples}|${spec.depthCm}|${spec.focusCm}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.gainDb}|${s.depthCompensationDbPerCmMHz ?? ''}|${s.tgcDb.join(',')}`;
     if (key === this.compKey) return;
     if (this.compData.length !== spec.samples) this.compData = new Float32Array(spec.samples);
     consoleCompensation(s, spec, this.compData);

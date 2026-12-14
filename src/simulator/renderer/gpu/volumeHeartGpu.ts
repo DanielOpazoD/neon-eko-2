@@ -209,7 +209,6 @@ export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVo
         gl.uniform3f(u(gl, prog, 'uVolAoN'), w.axis[0], w.axis[1], w.axis[2]);
         gl.uniform3f(u(gl, prog, 'uVolAoO'), w.o[0], w.o[1], w.o[2]);
         gl.uniformMatrix3fv(u(gl, prog, 'uVolAoM'), true, w.m);
-        gl.uniform2f(u(gl, prog, 'uVolAoReach'), AORTIC_CUSP_REACH_CM[0], AORTIC_CUSP_REACH_CM[1]);
       }
       // the analytic pulmonary cusps over the CT's pulmonary valve plane (decision 375)
       const pw = vh.pulmonaryWarp(pose);
@@ -219,6 +218,9 @@ export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVo
         gl.uniform3f(u(gl, prog, 'uVolPvN'), pw.axis[0], pw.axis[1], pw.axis[2]);
         gl.uniform3f(u(gl, prog, 'uVolPvO'), pw.o[0], pw.o[1], pw.o[2]);
         gl.uniformMatrix3fv(u(gl, prog, 'uVolPvM'), true, pw.m);
+      }
+      if (w || pw) {
+        gl.uniform2f(u(gl, prog, 'uVolAoReach'), AORTIC_CUSP_REACH_CM[0], AORTIC_CUSP_REACH_CM[1]);
       }
       // the mitral leaflets carried onto the CT's annulus (decision 374)
       const mw = vh.mitralWarp(pose);
