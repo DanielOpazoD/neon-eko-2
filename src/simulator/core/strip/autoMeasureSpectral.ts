@@ -54,7 +54,7 @@ function median3(arr: readonly number[], i: number): number {
   const a = arr[Math.max(0, i - 1)]!;
   const b = arr[i]!;
   const c = arr[Math.min(arr.length - 1, i + 1)]!;
-  return a + b + c - Math.min(a, b, c) - Math.max(a, b, c);
+  return a <= b ? (b <= c ? b : a <= c ? c : a) : a <= c ? a : b <= c ? c : b;
 }
 
 /**
@@ -275,11 +275,14 @@ export function autoMeasureMitralInflow(
     // 3. A-wave peak in late diastole — strictly signal-driven (naturally null in atrial fibrillation)
     let a: AutoMitralInflowSuccess['a'] = null;
     const aMinPhase = Math.max(aWinStart, ePeakPhase + 0.06);
+    const aProminence = Math.max(0.015, 2 * bin);
     let valley = eAbs;
-    const late = signedRaw.map((v, i) => {
+    const late = signedSm.map((v, i) => {
       if (i <= eIdx + 2) return 0;
       if (v > 0) valley = Math.min(valley, v);
-      return hasExpectedA && stripPhase[cStart + i]! >= aMinPhase && v >= valley + 0.015 ? v : 0;
+      return hasExpectedA && stripPhase[cStart + i]! >= aMinPhase && v - valley >= aProminence - 1e-6
+        ? signedRaw[i]!
+        : 0;
     });
     const aIdx = supportedWavePeak(late, eIdx + 4, late.length - 1, bin);
     if (aIdx >= 0 && late[aIdx]! >= 0.2)

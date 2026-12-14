@@ -62,7 +62,7 @@ export interface ExtractedChamberContour {
   /** Ordered open endocardial contour in un-inverted sector cm: hinge1 -> left wall -> apex -> right wall -> hinge2. */
   contourCm: { x: number; y: number }[];
   cutByDepth: boolean;
-  /** For RV at ED: ASE basal third maximal transverse cavity diameter (cm), parallel to the tricuspid plane. */
+  /** For RV at ED: ASE basal third median transverse cavity diameter (cm), parallel to the tricuspid plane. */
   rvBasalCm?: {
     a: { x: number; y: number };
     b: { x: number; y: number };
@@ -483,7 +483,7 @@ export function traceChamberContour(
       nx = -nx;
       ny = -ny;
     }
-    const tLo = Math.max(1.5, longAxisCm * 0.22);
+    const tLo = Math.min(Math.max(1.5, longAxisCm * 0.22), longAxisCm * 0.28);
     const tHi = Math.min(longAxisCm * 0.34, Math.max(tLo + 0.6, 2.5));
     const stepCm = 0.025;
     const chords: NonNullable<ExtractedChamberContour['rvBasalCm']>[] = [];

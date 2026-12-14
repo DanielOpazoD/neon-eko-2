@@ -536,12 +536,30 @@ export function findDopplerTargetFromPolar(
         message: 'No se identifica el anillo tricuspídeo lateral en este corte. Usa A4C o vista enfocada en VD.',
       };
     }
-    const septC = areaCentroid(collectCells(structure, lut, (s) => s === Structure.LvWallSeptal));
+    const ux = rx / rDist;
+    const uy = ry / rDist;
+    let lx = -uy;
+    let ly = ux;
+    const septC =
+      areaCentroid(collectCells(structure, lut, (s) => s === Structure.LvWallSeptal)) ??
+      areaCentroid(
+        collectCells(
+          structure,
+          lut,
+          (s) =>
+            s === Structure.LvCavity ||
+            s === Structure.LaCavity ||
+            s === Structure.InteratrialSeptum,
+        ),
+      );
     const rvWallC = areaCentroid(rvWallCells);
     const latSign =
-      (septC ? Math.sign(rvC.x - septC.x) : 0) ||
-      (rvWallC ? Math.sign(rvWallC.x - rvC.x) : 0);
-    const isLateral = (c: { x: number }) => (c.x - rvC.x) * latSign > 0.2;
+      (septC ? Math.sign((rvC.x - septC.x) * lx + (rvC.y - septC.y) * ly) : 0) ||
+      (rvWallC ? Math.sign((rvWallC.x - rvC.x) * lx + (rvWallC.y - rvC.y) * ly) : 0);
+    lx *= latSign;
+    ly *= latSign;
+    const isLateral = (c: { x: number; y: number }) =>
+      (c.x - rvC.x) * lx + (c.y - rvC.y) * ly > 0.2;
 
     // Find the basal junction of the RV free wall meeting RA / Tricuspid valve / Tricuspid annulus
     const basalRvWall = rvWallCells.filter(

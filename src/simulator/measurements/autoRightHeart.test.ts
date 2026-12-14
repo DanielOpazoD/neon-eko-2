@@ -822,22 +822,16 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
         },
       }) as unknown as CineFrame;
 
-    // 3 outlier frames at 0.15, 0.20, 0.25 leave a 0.20 s gap (0.10 -> 0.30, <= 0.22 s: bridged);
-    // final frame at 0.80 leaves a 0.30 s gap (0.50 -> 0.80, > 0.22 s: not bridged).
-    const frames: CineFrame[] = [
-      makeFrame(0.0, frame.structure),
-      makeFrame(0.05, frame.structure),
-      makeFrame(0.1, frame.structure),
-      makeFrame(0.15, outlierStructure),
-      makeFrame(0.2, outlierStructure),
-      makeFrame(0.25, outlierStructure),
-      makeFrame(0.3, frame.structure),
-      makeFrame(0.35, frame.structure),
-      makeFrame(0.4, frame.structure),
-      makeFrame(0.45, frame.structure),
-      makeFrame(0.5, frame.structure),
-      makeFrame(0.8, frame.structure),
-    ];
+    // Realistic 1.5 s cine (30 frames at 20 Hz) with 3 consecutive radial outliers at 0.15, 0.20, 0.25 (<10%):
+    // dropping them leaves a 0.20 s gap (0.10 -> 0.30, <= 0.22 s: bridged);
+    // final frame at 1.75 leaves a 0.30 s gap (1.45 -> 1.75, > 0.22 s: not bridged).
+    const outlierTimes = new Set([0.15, 0.2, 0.25]);
+    const frames: CineFrame[] = [];
+    for (let k = 0; k < 30; k++) {
+      const t = Number((k * 0.05).toFixed(2));
+      frames.push(makeFrame(t, outlierTimes.has(t) ? outlierStructure : frame.structure));
+    }
+    frames.push(makeFrame(1.75, frame.structure));
     const mockCine = {
       length: frames.length,
       newest: frames[frames.length - 1],
@@ -853,9 +847,255 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
       `Expected outlier at t=0.20 to be rejected and 0.20 s gap bridged near ${baseHinge.rCm.toFixed(2)} cm, got ${bridged}`,
     );
     assert.equal(
-      guide(0.65),
+      guide(1.6),
       undefined,
-      'Gaps exceeding 0.22 s (0.50..0.80 = 0.30 s) must still return undefined',
+      'Gaps exceeding 0.22 s (1.45..1.75 = 0.30 s) must still return undefined',
+    );
+  });
+
+  it('preserves 100% of end-systolic frames on an asymmetric hyperdynamic 3.2 cm TAPSE curve while filtering a +4 cm outlier', () => {
+    const spec = {
+      lines: 112,
+      samples: 220,
+      sectorRad: (80 * Math.PI) / 180,
+      depthCm: 20,
+      focusCm: 10,
+      elevationSamples: 1,
+    };
+    const dr = spec.depthCm / spec.samples;
+    const norm = loadCaseById('normal-excellent-window');
+    const { heart, thorax, tables } = buildCaseModels(norm, REST_PATIENT);
+    const beam = beamFrameFromPose(
+      poseFromControl(thorax, canonicalControl(getViewTarget('rv-focused'), heart, thorax)),
+    );
+    const rdr = new ProceduralSliceRenderer();
+    const frame = allocPolarFrame(spec);
+    rdr.render(
+      {
+        heart,
+        thorax,
+        heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)),
+        physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION),
+      },
+      beam,
+      spec,
+      0,
+      frame,
+    );
+    const baseHinge = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+    assert.ok(baseHinge.ok, 'Expected baseline lateral TAPSE hinge');
+
+    const shiftRadial = (deltaCm: number) => {
+      const shift = Math.round(deltaCm / dr);
+      const out = new Uint8Array(frame.structure.length);
+      for (let li = 0; li < spec.lines; li++) {
+        for (let si = 0; si < spec.samples; si++) {
+          const dst = si + shift;
+          if (dst >= 0 && dst < spec.samples) {
+            out[li * spec.samples + dst] = frame.structure[li * spec.samples + si]!;
+          }
+        }
+      }
+      return out;
+    };
+
+    const edStruct = frame.structure;
+    const midStruct = shiftRadial(-1.6);
+    const esStruct = shiftRadial(-3.2);
+    const outlierStruct = shiftRadial(4.0);
+
+    const esHinge = findDopplerTargetFromPolar(esStruct, spec, 'tapse');
+    const outlierHinge = findDopplerTargetFromPolar(outlierStruct, spec, 'tapse');
+    assert.ok(
+      esHinge.ok && Math.abs(baseHinge.rCm - esHinge.rCm - 3.2) < 0.25,
+      `Expected ES hinge shifted by -3.2 cm, got ${JSON.stringify(esHinge)}`,
+    );
+    assert.ok(
+      outlierHinge.ok && outlierHinge.rCm - baseHinge.rCm > 3.5,
+      `Expected outlier hinge shifted by +4.0 cm, got ${JSON.stringify(outlierHinge)}`,
+    );
+
+    const acqId = 77;
+    const makeFrame = (timeS: number, structure: Uint8Array) =>
+      ({
+        timeS,
+        structure,
+        spec,
+        acquisition: {
+          stripAcquisitionId: acqId,
+          modality: 'm-mode',
+          cursorThetaRad: baseHinge.thetaRad,
+        },
+      }) as unknown as CineFrame;
+
+    // 20 frames (1 beat at 60 bpm, 20 Hz): 65% diastolic (13 ED frames), 20% transition (4 mid),
+    // 15% end-systolic (3 ES frames at -3.2 cm), plus 1 corrupted +4.0 cm outlier frame at t=0.60 s.
+    const frames: CineFrame[] = [];
+    const esTimes: number[] = [];
+    for (let k = 0; k < 20; k++) {
+      const t = Number((k * 0.05).toFixed(2));
+      let st = edStruct;
+      if (k === 2 || k === 3 || k === 7 || k === 8) st = midStruct;
+      else if (k === 4 || k === 5 || k === 6) {
+        st = esStruct;
+        esTimes.push(t);
+      } else if (k === 12) {
+        st = outlierStruct;
+      }
+      frames.push(makeFrame(t, st));
+    }
+    const mockCine = {
+      length: frames.length,
+      newest: frames[frames.length - 1],
+      select: (offset: number) => frames[frames.length - 1 + offset],
+    } as unknown as CineBuffer;
+
+    const guide = tapseCine(mockCine, acqId);
+    assert.ok(guide, 'Expected tapseCine to emit guide for 3.2 cm asymmetric hyperdynamic curve');
+
+    for (const tEs of esTimes) {
+      const d = guide(tEs);
+      assert.ok(
+        d !== undefined && Math.abs(d - esHinge.rCm) < 0.15,
+        `ES frame at t=${tEs} must be preserved at ${esHinge.rCm.toFixed(2)} cm (3.2 cm TAPSE), got ${d}`,
+      );
+    }
+    const atOutlier = guide(0.6);
+    assert.ok(
+      atOutlier !== undefined && Math.abs(atOutlier - baseHinge.rCm) < 0.15,
+      `+4 cm outlier at t=0.60 must be filtered out and bridged near ${baseHinge.rCm.toFixed(2)} cm, got ${atOutlier}`,
+    );
+  });
+
+  it('keeps lateral TAPSE targeting accurate when LvWallSeptal is absent and when the RV-RA axis is inclined ~38°', () => {
+    const spec = {
+      lines: 112,
+      samples: 180,
+      sectorRad: (80 * Math.PI) / 180,
+      depthCm: 16,
+      focusCm: 9,
+      elevationSamples: 1,
+    };
+    const dr = spec.depthCm / spec.samples;
+    const dth = spec.sectorRad / spec.lines;
+
+    // 1. Missing LvWallSeptal: uses LvCavity / LaCavity / InteratrialSeptum as septal reference
+    const norm = loadCaseById('normal-excellent-window');
+    const { heart, thorax, tables } = buildCaseModels(norm, REST_PATIENT);
+    const beam = beamFrameFromPose(
+      poseFromControl(thorax, canonicalControl(getViewTarget('a4c'), heart, thorax)),
+    );
+    const rdr = new ProceduralSliceRenderer();
+    const frame = allocPolarFrame(spec);
+    rdr.render(
+      {
+        heart,
+        thorax,
+        heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)),
+        physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION),
+      },
+      beam,
+      spec,
+      0,
+      frame,
+    );
+    const baseTapse = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+    assert.ok(baseTapse.ok);
+
+    // Erase LvWallSeptal completely while keeping LvCavity / LaCavity / InteratrialSeptum
+    const noSeptWall = frame.structure.slice();
+    for (let i = 0; i < noSeptWall.length; i++) {
+      if (noSeptWall[i] === Structure.LvWallSeptal) noSeptWall[i] = Structure.None;
+    }
+    const resNoSept = findDopplerTargetFromPolar(noSeptWall, spec, 'tapse');
+    assert.ok(resNoSept.ok, 'Expected TAPSE to succeed when LvWallSeptal is absent but LV/LA/IAS remain');
+    const baseX = baseTapse.rCm * Math.sin(baseTapse.thetaRad);
+    const noSeptX = resNoSept.rCm * Math.sin(resNoSept.thetaRad);
+    assert.ok(
+      Math.abs(noSeptX - baseX) < 0.4,
+      `Expected lateral hinge without LvWallSeptal (${noSeptX.toFixed(2)}) to match baseline (${baseX.toFixed(2)})`,
+    );
+
+    // Also erase lateral RV wall/annulus (leaving only septal side + LV/LA/IAS): must NOT flip to septum
+    const noSeptNoLat = noSeptWall.slice();
+    for (let li = 0; li < spec.lines; li++) {
+      const th = -0.5 * spec.sectorRad + (li + 0.5) * dth;
+      for (let si = 0; si < spec.samples; si++) {
+        const idx = li * spec.samples + si;
+        const x = (si + 0.5) * dr * Math.sin(th);
+        if (
+          x < baseX + 2.0 &&
+          (noSeptNoLat[idx] === Structure.RvWall || noSeptNoLat[idx] === Structure.TricuspidAnnulus)
+        ) {
+          noSeptNoLat[idx] = Structure.None;
+        }
+      }
+    }
+    const rejected = findDopplerTargetFromPolar(noSeptNoLat, spec, 'tapse');
+    assert.ok(
+      !rejected.ok && rejected.reason === 'structure-not-visible',
+      `Without LvWallSeptal and lateral RV wall, LV/LA/IAS fallback must reject instead of jumping to septum: ${JSON.stringify(rejected)}`,
+    );
+
+    // 2. Synthetic RV inclined ~38° rightward (rvC -> raC tilted by +38°, ry/rDist = cos(38°) ≈ 0.788 >= 0.65)
+    // Lateral tricuspid annulus has c.x > rvC.x (so x-only projection would wrongly reject it!),
+    // while perpendicular projection onto the RV->RA normal places it clearly on the lateral side (+1.5 cm).
+    const tiltRad = (38 * Math.PI) / 180;
+    const ux = Math.sin(tiltRad);
+    const uy = Math.cos(tiltRad);
+    const lx = -uy; // lateral (left) normal to rvC -> raC
+    const ly = ux;
+    const rvC = { x: -2.0, y: 6.0 };
+    const raC = { x: rvC.x + 4.8 * ux, y: rvC.y + 4.8 * uy };
+    const mid = { x: 0.5 * (rvC.x + raC.x), y: 0.5 * (rvC.y + raC.y) };
+    const latAnn = { x: mid.x + 1.5 * lx, y: mid.y + 1.5 * ly };
+    const septAnn = { x: mid.x - 1.5 * lx, y: mid.y - 1.5 * ly };
+    assert.ok(
+      latAnn.x > rvC.x,
+      `Test geometry check: inclined lateral annulus x (${latAnn.x.toFixed(2)}) must exceed rvC.x (${rvC.x.toFixed(2)})`,
+    );
+
+    const inclined = new Uint8Array(spec.lines * spec.samples);
+    for (let li = 0; li < spec.lines; li++) {
+      const th = -0.5 * spec.sectorRad + (li + 0.5) * dth;
+      const sinTh = Math.sin(th);
+      const cosTh = Math.cos(th);
+      for (let si = 0; si < spec.samples; si++) {
+        const r = (si + 0.5) * dr;
+        const x = r * sinTh;
+        const y = r * cosTh;
+        const idx = li * spec.samples + si;
+        // Coordinates in (rvC -> raC, lateral normal) frame
+        const along = (x - rvC.x) * ux + (y - rvC.y) * uy;
+        const lat = (x - rvC.x) * lx + (y - rvC.y) * ly;
+
+        if (along >= -1.6 && along <= 2.2 && Math.abs(lat) <= 1.2) {
+          inclined[idx] = Structure.RvCavity;
+        } else if (along >= 2.6 && along <= 6.2 && Math.abs(lat) <= 1.2) {
+          inclined[idx] = Structure.RaCavity;
+        } else if (along >= -1.6 && along <= 2.6 && lat > 1.2 && lat <= 1.9) {
+          inclined[idx] = Structure.RvWall;
+        } else if (along >= -1.6 && along <= 3.0 && lat < -1.2 && lat >= -2.0) {
+          inclined[idx] = Structure.LvWallSeptal;
+        }
+        if (Math.hypot(x - latAnn.x, y - latAnn.y) <= 0.3) {
+          inclined[idx] = Structure.TricuspidAnnulus;
+        } else if (Math.hypot(x - septAnn.x, y - septAnn.y) <= 0.3) {
+          inclined[idx] = Structure.TricuspidAnnulus;
+        }
+      }
+    }
+
+    const resInclined = findDopplerTargetFromPolar(inclined, spec, 'tapse');
+    assert.ok(
+      resInclined.ok,
+      `Inclined 38° RV must not reject its own lateral TricuspidAnnulus: ${JSON.stringify(resInclined)}`,
+    );
+    const tx = resInclined.rCm * Math.sin(resInclined.thetaRad);
+    const ty = resInclined.rCm * Math.cos(resInclined.thetaRad);
+    assert.ok(
+      Math.hypot(tx - latAnn.x, ty - latAnn.y) < 0.55,
+      `Expected inclined TAPSE on lateral annulus (${latAnn.x.toFixed(2)}, ${latAnn.y.toFixed(2)}), got (${tx.toFixed(2)}, ${ty.toFixed(2)})`,
     );
   });
 });

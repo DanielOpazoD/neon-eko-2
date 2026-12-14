@@ -26,12 +26,14 @@ export function tapseCine(cine: CineBuffer, acquisitionId: number): AnnularDepth
   }
   if (rawPoints.length < 5) return;
   const sortedDepths = rawPoints.map((p) => p.depthCm).sort((a, b) => a - b);
-  const mid = sortedDepths.length >> 1;
-  const med =
-    sortedDepths.length % 2 === 1
-      ? sortedDepths[mid]!
-      : 0.5 * (sortedDepths[mid - 1]! + sortedDepths[mid]!);
-  const points = rawPoints.filter((p) => Math.abs(p.depthCm - med) <= 2.2);
+  const quantile = (q: number) => {
+    const pos = q * (sortedDepths.length - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    return sortedDepths[lo]! + (sortedDepths[hi]! - sortedDepths[lo]!) * (pos - lo);
+  };
+  const mid = 0.5 * (quantile(0.1) + quantile(0.9));
+  const points = rawPoints.filter((p) => Math.abs(p.depthCm - mid) <= 2.5);
   if (points.length < 5) return;
   return (timeS) => {
     let a = 0,

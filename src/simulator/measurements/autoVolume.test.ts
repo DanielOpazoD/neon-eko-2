@@ -594,4 +594,59 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       core.dispose();
     }
   });
+
+  it('still emits rvBasalCm on a small/shortened RV with longAxisCm ≈ 3.8 cm (below 4.41 cm)', () => {
+    const st = new Uint8Array(SPEC.lines * SPEC.samples);
+    const dr = SPEC.depthCm / SPEC.samples;
+    const dth = SPEC.sectorRad / SPEC.lines;
+    const apexY = 5.0;
+    const baseY = 8.8;
+    const height = baseY - apexY;
+    const halfBase = 1.25;
+
+    for (let li = 0; li < SPEC.lines; li++) {
+      const th = -0.5 * SPEC.sectorRad + (li + 0.5) * dth;
+      const sinTh = Math.sin(th);
+      const cosTh = Math.cos(th);
+      for (let si = 0; si < SPEC.samples; si++) {
+        const r = (si + 0.5) * dr;
+        const x = r * sinTh;
+        const y = r * cosTh;
+        const idx = li * SPEC.samples + si;
+        if (y >= apexY && y <= baseY) {
+          const w = halfBase * Math.sqrt((y - apexY) / height);
+          if (Math.abs(x) <= w) {
+            st[idx] = Structure.RvCavity;
+          } else if (x < -w && x >= -w - 0.5) {
+            st[idx] = Structure.RvWall;
+          } else if (x > w && x <= w + 0.5) {
+            st[idx] = Structure.LvWallSeptal;
+          }
+        } else if (y > baseY && y <= baseY + 1.8 && Math.abs(x) <= halfBase) {
+          st[idx] = Structure.RaCavity;
+        }
+        if (
+          Math.hypot(x + halfBase, y - baseY) <= 0.22 ||
+          Math.hypot(x - halfBase, y - baseY) <= 0.22
+        ) {
+          st[idx] = Structure.TricuspidAnnulus;
+        }
+      }
+    }
+
+    const rv = extractChamberContour(st, SPEC, 'rv');
+    assert.ok(rv, 'Small RV (~3.8 cm long axis) should extract a valid contour');
+    assert.ok(
+      rv.longAxisCm >= 3.2 && rv.longAxisCm <= 4.3,
+      `Expected small RV longAxisCm ≈ 3.8 cm (< 4.41 cm), got ${rv.longAxisCm.toFixed(2)} cm`,
+    );
+    assert.ok(
+      rv.rvBasalCm !== undefined,
+      'Small RV with longAxisCm < 4.41 cm must still compute rvBasalCm (tLo <= tHi)',
+    );
+    assert.ok(
+      rv.rvBasalCm.valueCm >= 1.7 && rv.rvBasalCm.valueCm <= 2.6,
+      `Expected plausible basal chord for small RV, got ${rv.rvBasalCm.valueCm.toFixed(2)} cm`,
+    );
+  });
 });

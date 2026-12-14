@@ -30,8 +30,8 @@ function coreAtA4c(caseOrId: string | CaseDefinition) {
 }
 
 describe('Restrictive Grade III sinus mitral A-wave recovery (hfref-severe-mr)', () => {
-  it('detects the small sinus A wave and E/A >= 2.0 on hfref-severe-mr across sweep speeds', () => {
-    for (const sweepSpeedMmPerS of [50, 100] as const) {
+  it('detects the small sinus A wave and E/A >= 2.0 on hfref-severe-mr across 25/50/100 mm/s sweep speeds', () => {
+    for (const sweepSpeedMmPerS of [25, 50, 100] as const) {
       const { core, inp, truth } = coreAtA4c('hfref-severe-mr');
       try {
         for (let i = 0; i < 18; i++) core.step(0.05);
@@ -234,5 +234,72 @@ describe('Restrictive Grade III sinus mitral A-wave recovery (hfref-severe-mr)',
       fusedSignal,
     );
     assert.ok(!fused.ok && fused.reason === 'fused-waves', JSON.stringify(fused));
+  });
+
+  it('rejects speckle jitter on a slow decaying tail or plateau at 2.0 m/s scale without false A waves', () => {
+    const cols = 220;
+    const phases = Float32Array.from({ length: cols }, (_, i) => i / cols);
+    const times = Float64Array.from(phases, (p) => 1 + p);
+    const beats = new Uint32Array(cols).fill(4);
+    const settings = { ...spectralDefaultsFor('pw'), scaleMps: 2.0, baselineShiftMps: 0.4 };
+    const { vMax, vMin } = spectralRange(settings);
+    const bin = (vMax - vMin) / SPECTRAL_BINS; // 0.015625 m/s -> 2 * bin = 0.03125 m/s
+    const bump = (x: number, mu: number, sigma: number) =>
+      Math.exp(-((x - mu) ** 2) / (2 * sigma ** 2));
+
+    const sinusMarks = {
+      ejectionStart: 0.08,
+      ejectionEnd: 0.42,
+      endSystole: 0.48,
+      mitralOpen: 0.54,
+      eEnd: 0.84,
+      aStart: 0.82,
+      aEnd: 0.99,
+      hasAWave: true,
+    };
+
+    // Smoothly decaying E wave into a monotonic slow tail / plateau (~0.36 m/s) with 1-bin
+    // speckle/quantization jitter (+bin on alternating columns) and isolated single-column
+    // spikes (+0.05 m/s), but NO true atrial contraction wave.
+    const signal = new Float32Array(cols * SPECTRAL_BINS);
+    for (let c = 0; c < cols; c++) {
+      const p = phases[c]!;
+      let vel = 0;
+      if (p >= 0.53 && p <= 0.96) {
+        const base =
+          p < 0.62
+            ? 1.1 * bump(p, 0.62, 0.04)
+            : 0.36 + 0.74 * Math.exp(-((p - 0.62) ** 2) / (2 * 0.055 ** 2));
+        // 1-bin jitter across the late plateau + isolated single-column spikes that median3 + 2*bin must reject
+        const jitter =
+          p >= 0.80 ? (c % 2 === 0 ? bin : 0) + (c === 196 || c === 204 ? 0.05 : 0) : 0;
+        vel = base + jitter;
+      }
+      if (vel < 0.05) continue;
+      for (let b = 0; b < SPECTRAL_BINS; b++) {
+        const v = vMax - ((b + 0.5) * (vMax - vMin)) / SPECTRAL_BINS;
+        signal[c * SPECTRAL_BINS + b] = bump(v, vel, 0.06);
+      }
+    }
+
+    const res = autoMeasureMitralInflow(
+      signal,
+      cols,
+      cols,
+      cols,
+      phases,
+      beats,
+      times,
+      settings,
+      sinusMarks,
+      'pw',
+      signal,
+    );
+    assert.ok(res.ok && res.target === 'mitral-inflow', JSON.stringify(res));
+    assert.equal(
+      res.a,
+      null,
+      `Speckle/1-bin jitter on a 2.0 m/s plateau must not trigger a false A wave, got ${JSON.stringify(res.a)}`,
+    );
   });
 });
