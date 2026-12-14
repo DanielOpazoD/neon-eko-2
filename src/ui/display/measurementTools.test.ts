@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   aseSweepDurationS,
+  circularArea,
   dopplerShiftHz,
   dopplerVelocityFromShiftHz,
   vtiFromCmpsAndMs,
@@ -21,6 +22,7 @@ import {
   freeSlopePhtSpec,
   handleMeasurementToolClick,
   mitralSlope,
+  OBLIQUE_BLIND_MESSAGE,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
   slopeSeedPoint,
@@ -29,6 +31,7 @@ import {
   toolActsAt,
   type PendingMeasurement,
 } from './measurementTools';
+import { recomputeEditedMeasurement } from './measurementEdit';
 import { reprojectStripGeometry } from './measurementPlacement';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
@@ -678,6 +681,237 @@ describe('measurement tools on the live image', () => {
       useSimStore.getState().setActiveMeasurement(null);
       useSimStore.getState().clearMeasurements();
       if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+    }
+  });
+
+  it('orders wrapped auto-vti clicks chronologically (x0 > x1), wraps returned polyline x into strip, and rejects headColumn crossings', async () => {
+    const previous = useSimStore.getState();
+    const request = frameBus.request;
+    const spc = 2 / 640;
+    const wrappedStrip = {
+      kind: 'spectral' as const,
+      x: 10,
+      y: 300,
+      width: 640,
+      height: 200,
+      columns: 640,
+      headColumn: 400,
+      headTimeS: 10,
+      secondsPerColumn: spc,
+      topValue: 2.0,
+      bottomValue: -2.0,
+      acquisitionId: 12,
+    };
+    const sent: Array<{ x0: number; x1: number }> = [];
+    try {
+      useSimStore.getState().setMode('sandbox');
+      useSimStore.getState().loadCase('normal-excellent-window');
+      useSimStore.getState().setModality('pw');
+      if (!useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+      const st = useSimStore.getState();
+      const hud = {
+        frozen: true,
+        frameId: 50,
+        phase: 0.5,
+        timeS: 10,
+        beatIndex: 10,
+        rrS: 0.85,
+        sector: { width: 660, height: 300, apexX: 330, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+        strip: wrappedStrip,
+        view: { bestViewId: 'a5c', score: 92, components: { gain: 0.9 } },
+        gate: null,
+        acquisition: { modality: 'pw', stripAcquisitionId: 12, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
+      } as unknown as SimOutput;
+      useHudStore.getState().setHud(hud);
+
+      frameBus.request = (req) => {
+        if (req.kind === 'autoTrace') {
+          sent.push({ x0: req.x0, x1: req.x1 });
+          return Promise.resolve({
+            kind: 'autoTrace',
+            velocitiesMps: [0, -0.8, -1.1, -0.7, 0],
+            secondsPerColumn: spc * 16,
+            x0: 620,
+            pixelsPerColumn: 16,
+          });
+        }
+        return Promise.resolve(null);
+      };
+
+      // 1) Clicks crossing headColumn (x = 410 -> headX = 410): x = 370 (left) and x = 450 (right) -> rejected
+      useSimStore.getState().setActiveMeasurement('lvot-vti');
+      const pend: PendingMeasurement = { points: [] };
+      handleMeasurementToolClick({ x: 370, y: 400 }, 1, hud, pend, () => {});
+      handleMeasurementToolClick({ x: 450, y: 400 }, 1, hud, pend, () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(sent.length, 0, 'selection straddling headColumn must not invoke autoTrace');
+      assert.equal(pend.points.length, 0);
+
+      // 2) Wrapped beat across W -> 0 clicked in reverse order (end x=40 first, start x=630 second)
+      handleMeasurementToolClick({ x: 40, y: 400 }, 1, hud, pend, () => {});
+      handleMeasurementToolClick({ x: 630, y: 400 }, 1, hud, pend, () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(sent, [{ x0: 620, x1: 30 }], 'x0 > x1 must be sent in chronological order');
+      const vti = useSimStore.getState().measurements.at(-1)!;
+      assert.equal(vti.measurementId, 'lvot-vti');
+      // res.x0=620, step=16 -> raw 620, 636, 652->12, 668->28, 684->44 -> + strip.x (10)
+      assert.deepEqual(
+        vti.geometry.map((p) => p.x),
+        [630, 646, 22, 38, 54],
+      );
+      assert.ok(
+        vti.geometry.every((p) => p.x >= wrappedStrip.x && p.x < wrappedStrip.x + wrappedStrip.width),
+        'wrapped polyline x coordinates must stay inside [strip.x, strip.x + strip.width)',
+      );
+      assert.equal(vti.beatIndex, 9, 'wrapped trace beatIndex must use mean stripTimeAtX, not linear pixel average');
+    } finally {
+      frameBus.request = request;
+      useSimStore.setState(previous, true);
+    }
+  });
+
+  it('estimates strip beatIndex from mean stripTimeAtX on wrapped traces and excludes extrapolated slope intercepts', () => {
+    const spc = 2 / 640; // 2 s sweep
+    const strip = {
+      kind: 'spectral' as const,
+      x: 0,
+      y: 200,
+      width: 640,
+      height: 200,
+      columns: 640,
+      headColumn: 400,
+      headTimeS: 10,
+      secondsPerColumn: spc,
+      topValue: 2.0,
+      bottomValue: -2.0,
+      acquisitionId: 4,
+    };
+    // rrS = 0.85 s, phase = 0.5 => current beat 10 started at 9.575 s, beat 9 is [8.725, 9.575), beat 8 is [7.875, 8.725)
+    const hud = {
+      frozen: true,
+      frameId: 30,
+      phase: 0.5,
+      timeS: 10,
+      rrS: 0.85,
+      beatIndex: 10,
+      strip,
+      sector: { width: 640, height: 200, apexX: 320, apexY: 0, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+      acquisition: { modality: 'cw', stripAcquisitionId: 4 },
+    } as unknown as SimOutput;
+
+    // Wrapped trace across W -> 0: x = 630, 638, 6, 20 => mean time ≈ 8.76 s => beat 9 (linear average x=323.5 would give beat 10!)
+    const wrappedBeat = estimateStripBeatIndex(hud, [
+      { x: 630, y: 300 },
+      { x: 638, y: 250 },
+      { x: 6, y: 210 },
+      { x: 20, y: 300 },
+    ]);
+    assert.equal(wrappedBeat, 9);
+
+    // Severe mitral stenosis slope: peak at x=300 (t=9.69 s -> beat 10), slope at x=340 (t=9.81 s -> beat 10),
+    // extrapolated intercept at x=540 (crosses headColumn=400 -> t=8.44 s, 2 beats earlier!).
+    // Excluding p[2] keeps beat 10 both directly and through recomputeEditedMeasurement.
+    const msSlopePts = [
+      { x: 300, y: 220 }, // 1.6 m/s
+      { x: 340, y: 240 }, // 1.2 m/s (drops 0.4 over 40 cols -> extra 120 cols -> intercept x=460 across headColumn!)
+      { x: 460, y: 300 },
+    ];
+    assert.equal(estimateStripBeatIndex(hud, msSlopePts), 10);
+    const edited = recomputeEditedMeasurement(
+      {
+        id: 'ms-pht-1',
+        kind: 'time',
+        label: 'PHT mitral',
+        measurementId: 'mitral-pht',
+        technique: null,
+        value: 200,
+        units: 'ms',
+        modality: 'cw',
+        sourceViewId: 'a4c',
+        viewScore: 90,
+        frameId: 30,
+        phase: 0.5,
+        timeS: 10,
+        beatIndex: 8,
+        geometry: msSlopePts,
+        captureStrip: strip,
+        acquisition: hud.acquisition,
+        imageQualityScore: 90,
+        userAssisted: false,
+        referenceGuidelineIds: [],
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+      1,
+      { x: 345, y: 240 },
+      hud,
+      { phaseMarks: null, lvLengthCm: null, color: { scaleMps: 0.68, baselineShiftMps: 0 } },
+    );
+    assert.ok(edited);
+    assert.equal(edited.patch.beatIndex, 10, 'measurementEdit.ts:374 must keep beat 10 even when intercept crosses headColumn');
+  });
+
+  it('uses a blind neutral oblique-plane error in active exam mode without naming A2C, LVOT, or aortic root', () => {
+    const previous = useSimStore.getState();
+    try {
+      useSimStore.getState().setMode('exam', 'normal-excellent-window');
+      useSimStore.getState().setActiveMeasurement('lv-edv-simpson');
+      const polar = { lines: 32, samples: 64, sectorRad: 1.4, depthCm: 16 };
+      const structure = new Uint8Array(polar.lines * polar.samples);
+      for (let line = 12; line < 16; line++) {
+        const start = line * polar.samples;
+        structure.fill(Structure.LvCavity, start + 20, start + 28);
+        structure.fill(Structure.Lvot, start + 28, start + 34);
+        structure.fill(Structure.AorticRoot, start + 34, start + 42);
+      }
+      const hud = { ...pwFrame(true), view: { bestViewId: 'a2c' }, polar, structure } as SimOutput;
+      const pend = { points: [] as { x: number; y: number }[] };
+      handleMeasurementToolClick({ x: 50, y: 70 }, 1, hud, pend, () => {});
+      const err = useSimStore.getState().error ?? '';
+      assert.equal(err, OBLIQUE_BLIND_MESSAGE);
+      assert.doesNotMatch(err, /A2C|TSVI|raíz aórtica/i);
+      structure.fill(Structure.LvCavity);
+      handleMeasurementToolClick({ x: 50, y: 70 }, 1, hud, pend, () => {});
+      assert.equal(useSimStore.getState().error, null, 'recentering clears the blind oblique error');
+    } finally {
+      useSimStore.setState(previous, true);
+    }
+  });
+
+  it('populates derived.areaCm2 when placing lvot-diameter manually with the 2D caliper', () => {
+    const previous = useSimStore.getState();
+    try {
+      useSimStore.getState().setMode('sandbox');
+      useSimStore.getState().loadCase('normal-excellent-window');
+      useSimStore.getState().setModality('2d');
+      useSimStore.getState().setActiveMeasurement('lvot-diameter');
+      const hud = {
+        frozen: true,
+        frameId: 12,
+        phase: 0.2,
+        timeS: 0.2,
+        beatIndex: 2,
+        rrS: 0.85,
+        sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+        polar: { lines: 8, samples: 8, depthCm: 16, sectorRad: 1.4 },
+        structure: new Uint8Array(64).fill(Structure.Lvot),
+        strip: { kind: null, x: 0, y: 300, width: 400, height: 0, topValue: 0, bottomValue: 0, secondsPerColumn: 0.005 },
+        view: { bestViewId: 'plax', score: 92, components: { gain: 0.9 } },
+        gate: null,
+        acquisition: { modality: '2d' },
+      } as unknown as SimOutput;
+      const pend: PendingMeasurement = { points: [] };
+      // 42 px at 20 px/cm = 2.10 cm -> area = pi * (2.1/2)^2
+      handleMeasurementToolClick({ x: 200, y: 100 }, 1, hud, pend, () => {});
+      handleMeasurementToolClick({ x: 200, y: 142 }, 1, hud, pend, () => {});
+      const lvot = useSimStore.getState().measurements.at(-1)!;
+      assert.equal(lvot.measurementId, 'lvot-diameter');
+      assert.ok(Math.abs(lvot.value - 2.1) < 1e-9);
+      assert.ok(
+        Math.abs((lvot.derived?.areaCm2 ?? 0) - circularArea(2.1)) < 1e-9,
+        `expected areaCm2=${circularArea(2.1)}, got ${lvot.derived?.areaCm2}`,
+      );
+    } finally {
+      useSimStore.setState(previous, true);
     }
   });
 });

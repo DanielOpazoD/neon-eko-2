@@ -324,4 +324,59 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
       useSimStore.setState(original);
     }
   });
+
+  it('mirrors spectral baselineShiftMps when toggling Inv on ImageQuickBarView', () => {
+    const collect = (
+      node: unknown,
+      out: Array<{ text: string; onClick: () => void }> = [],
+    ) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) {
+        for (const child of node) collect(child, out);
+        return out;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (typeof el.type === 'function') return collect((el.type as (p: unknown) => unknown)(el.props), out);
+      if (el.type === 'button' && el.props) {
+        out.push({
+          text: typeof el.props.children === 'string' ? el.props.children : '',
+          onClick: el.props.onClick as () => void,
+        });
+      }
+      if (el.props?.children) collect(el.props.children, out);
+      return out;
+    };
+    const original = useSimStore.getState();
+    try {
+      useSimStore.setState({
+        ...original,
+        modality: 'pw',
+        frozen: false,
+        spectral: { ...original.spectral, scaleMps: 1.0, baselineShiftMps: -0.35, invert: false },
+      });
+      const invBtn = collect(ImageQuickBarView({ s: useSimStore.getState() })).find(
+        (b) => b.text === 'Inv',
+      )!;
+      invBtn.onClick();
+      assert.equal(useSimStore.getState().spectral.invert, true);
+      assert.equal(useSimStore.getState().spectral.baselineShiftMps, 0.35);
+
+      collect(ImageQuickBarView({ s: useSimStore.getState() }))
+        .find((b) => b.text === 'Inv')!
+        .onClick();
+      assert.equal(useSimStore.getState().spectral.invert, false);
+      assert.equal(useSimStore.getState().spectral.baselineShiftMps, -0.35);
+
+      // Zero stays +0 (never -0)
+      useSimStore.setState({
+        spectral: { ...useSimStore.getState().spectral, baselineShiftMps: 0, invert: false },
+      });
+      collect(ImageQuickBarView({ s: useSimStore.getState() }))
+        .find((b) => b.text === 'Inv')!
+        .onClick();
+      assert.ok(Object.is(useSimStore.getState().spectral.baselineShiftMps, 0));
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
 });

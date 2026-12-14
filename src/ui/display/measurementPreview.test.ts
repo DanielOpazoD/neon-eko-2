@@ -208,6 +208,40 @@ describe('live measurement rubber-band preview & step prompts', () => {
     );
     assert.equal(span?.shape, 'span');
     assert.equal(span?.label, 'Ventana 300 ms');
+
+    // Wrapped auto-vti across W -> 0 (headColumn=250, width=500, 5 ms/col): [470..500] U [0..30] = 60 cols = 300 ms
+    const sweepHud = {
+      ...MOCK_SPECTRAL_HUD,
+      strip: { ...MOCK_SPECTRAL_HUD.strip, headTimeS: 10 },
+    };
+    const wrappedSpan = computeLivePreview(
+      'auto-vti',
+      'lvot-vti',
+      [{ x: 470, y: 300 }],
+      { x: 30, y: 310 },
+      sweepHud,
+      'pw',
+    );
+    assert.equal(wrappedSpan?.shape, 'span');
+    assert.equal(wrappedSpan?.invalid, undefined);
+    assert.equal(wrappedSpan?.label, 'Ventana 300 ms');
+    assert.deepEqual(wrappedSpan?.spans, [
+      [470, 500],
+      [0, 30],
+    ]);
+
+    // Crossing headColumn (x=250): [210..290] straddles sweep bar -> marked invalid
+    const headCross = computeLivePreview(
+      'auto-vti',
+      'lvot-vti',
+      [{ x: 210, y: 300 }],
+      { x: 290, y: 310 },
+      sweepHud,
+      'pw',
+    );
+    assert.equal(headCross?.shape, 'span');
+    assert.equal(headCross?.invalid, true);
+    assert.match(headCross?.label ?? '', /barra de barrido/i);
   });
 
   it('computes live Simpson LV and RV contour volume readouts once 5 vertices exist', () => {

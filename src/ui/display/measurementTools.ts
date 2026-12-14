@@ -24,9 +24,11 @@ import {
   envelopePeakIndex,
   estimateStripBeatIndex,
   isPhtMeasurementId,
+  OBLIQUE_BLIND_MESSAGE,
   PHT_FROM_DT_FACTOR,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
+  resolveAutoVtiRange,
   stripColumnPhase,
   stripDeltaS,
   stripVelocityAtY,
@@ -49,9 +51,12 @@ export {
   computeMModeExcursionCm,
   computeMModeSlopeCmps,
   isPhtMeasurementId,
+  OBLIQUE_BLIND_MESSAGE,
   PHT_FROM_DT_FACTOR,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
+  resolveAutoVtiRange,
+  splitWrappedStripSegments,
   stripDeltaS,
   stripVelocityAtY,
   stripYForValue,
@@ -101,6 +106,27 @@ const SLOPE_PEAK_SPEC: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The peak measurement (id + reprojected point) an armed slope spec starts from when already measured
+ * on this frozen strip. Returning the measurement id lets `DisplayCanvas` invalidate a stale seed if
+ * the learner deletes `mitral-e` or `ar-vmax` while the slope tool stays armed.
+ */
+export function slopeSeedMeasurement(
+  specId: string | null,
+  measurements: readonly Measurement[],
+  hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'strip' | 'frameId' | 'cineWindow'>,
+): { id: string; point: { x: number; y: number } } | null {
+  const peakId = specId ? SLOPE_PEAK_SPEC[specId] : undefined;
+  if (!peakId || !hud.frozen || hud.strip.kind !== 'spectral') return null;
+  for (let i = measurements.length - 1; i >= 0; i--) {
+    const m = measurements[i]!;
+    if (m.measurementId !== peakId || !m.captureStrip || !m.geometry[0] || !measuredOnImage(m, hud)) continue;
+    const point = reprojectStripGeometry([m.geometry[0]], m.captureStrip, hud.strip)?.[0];
+    if (point) return { id: m.id, point };
+  }
+  return null;
+}
+
+/**
  * The first point of an armed slope spec when its peak is already measured on this frozen strip: the newest E (or AR
  * Vmax) moved onto the strip on screen. After E and A the sequence armed TD E and asked for the E peak again (strip
  * clicks for E/A/TD 4, AR Vmax + PHT 3); seeded, the learner clicks only the slope end (3 and 2), and DT is read from
@@ -111,14 +137,7 @@ export function slopeSeedPoint(
   measurements: readonly Measurement[],
   hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'strip' | 'frameId' | 'cineWindow'>,
 ): { x: number; y: number } | null {
-  const peakId = specId ? SLOPE_PEAK_SPEC[specId] : undefined;
-  if (!peakId || !hud.frozen || hud.strip.kind !== 'spectral') return null;
-  for (let i = measurements.length - 1; i >= 0; i--) {
-    const m = measurements[i]!;
-    if (m.measurementId !== peakId || !m.captureStrip || !m.geometry[0] || !measuredOnImage(m, hud)) continue;
-    return reprojectStripGeometry([m.geometry[0]], m.captureStrip, hud.strip)?.[0] ?? null;
-  }
-  return null;
+  return slopeSeedMeasurement(specId, measurements, hud)?.point ?? null;
 }
 
 /**
@@ -191,13 +210,14 @@ function rejectObliqueSimpson(hud: SimOutput, pend: PendingMeasurement, redraw: 
   const st = useSimStore.getState();
   const id = st.activeMeasurementId;
   if (id && id !== 'lv-edv-simpson' && id !== 'lv-esv-simpson') return false;
+  const msg = modePolicy(st.mode).showViewFeedback ? OBLIQUE_A2C.message : OBLIQUE_BLIND_MESSAGE;
   if (hud.view?.bestViewId === 'a2c' && showsAorticOutflow(hud.structure, hud.polar)) {
     pend.points = [];
-    st.setError(OBLIQUE_A2C.message);
+    st.setError(msg);
     redraw();
     return true;
   }
-  if (st.error === OBLIQUE_A2C.message) st.setError(null);
+  if (st.error === OBLIQUE_A2C.message || st.error === OBLIQUE_BLIND_MESSAGE) st.setError(null);
   return false;
 }
 
@@ -278,13 +298,15 @@ export function handleMeasurementToolClick(
     // with the points still pending their cyan crosses covered the measurement's yellow ones until the next frozen
     // frame (80 ms), which the caliper E2E read as a crosshair drawn elsewhere
     pend.points = [];
+    pend.captureSector = undefined;
+    pend.captureStrip = undefined;
     st.addMeasurement({
       ...ms,
       captureSector: sectorTool ? { ...m } : undefined,
       captureStrip: sectorTool ? undefined : { ...strip },
       acquisition: hud.acquisition,
       beatIndex:
-        ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry)),
+        ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry, ms.kind)),
       rrS: hud.rrS,
       label: as ? as.label : ms.label,
       measurementId: as ? as.id : null,
@@ -336,13 +358,15 @@ export function handleMeasurementToolClick(
       const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
       const cm = computeLinearCm(a, b, m.pxPerCm);
       // the frozen colour map re-wraps at the live baseline: read v_a where the drawn aliasing boundary is
-      const colorAcq = hud.frozen && hud.acquisition
+      const colorAcq = hud.frozen && hud.acquisition?.color
         ? resolveFrozenColorSettings(hud.acquisition.color, st.color)
         : (hud.acquisition?.color ?? st.color);
-      const derived =
+      const derived: Record<string, number> | undefined =
         spec?.id === 'mr-pisa-radius'
           ? { aliasingVelocityMps: colorPisaAliasingVelocityMps(colorAcq) }
-          : undefined;
+          : spec?.id === 'lvot-diameter'
+            ? { areaCm2: circularArea(cm) }
+            : undefined;
       commit(
         {
           kind: 'linear',
@@ -467,15 +491,22 @@ export function handleMeasurementToolClick(
     if (pend.points.length === 2) {
       const [a, b] = pend.points as [{ x: number; y: number }, { x: number; y: number }];
       pend.points = [];
-      const x0 = Math.min(a.x, b.x),
-        x1 = Math.max(a.x, b.x);
+      pend.captureSector = undefined;
+      pend.captureStrip = undefined;
+      const range = resolveAutoVtiRange(a, b, strip);
+      if (range.crossesHead || !(range.dtS > 0)) {
+        redraw();
+        return;
+      }
+      const x0 = Math.round(range.start.x - strip.x);
+      const x1 = Math.round(range.end.x - strip.x);
       void frameBus
         .request({
           kind: 'autoTrace',
           outflow: spec?.id === 'mr-vti' ? 'mitral-regurgitation' :
             spec?.id === 'av-vti' ? 'aortic' : spec?.id === 'lvot-vti' ? 'lvot' : undefined,
-          x0: Math.round(x0 - strip.x),
-          x1: Math.round(x1 - strip.x),
+          x0,
+          x1,
         })
         .then((res) => {
           const now = useSimStore.getState();
@@ -497,11 +528,17 @@ export function handleMeasurementToolClick(
           }
           if (res.velocitiesMps.length < 2) return;
           const s = summarizeEnvelope(res.velocitiesMps, res.secondsPerColumn);
-          const geometry = res.velocitiesMps.map((v, i) => ({
-            x: strip.x + res.x0 + i * res.pixelsPerColumn,
-            y: strip.y + ((v - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height,
-          }));
-          const beatIndex = estimateStripBeatIndex(hud, geometry);
+          const geometry = res.velocitiesMps.map((v, i) => {
+            const rawX = res.x0 + i * res.pixelsPerColumn;
+            return {
+              x:
+                strip.width > 0
+                  ? strip.x + (((rawX % strip.width) + strip.width) % strip.width)
+                  : strip.x + rawX,
+              y: strip.y + ((v - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height,
+            };
+          });
+          const beatIndex = estimateStripBeatIndex(hud, geometry, 'vti');
           record(
             {
               kind: 'vti',
@@ -599,13 +636,15 @@ export function finalizePendingMeasurement(
     extras: CaptureExtras = {},
   ) => {
     pend.points = [];
+    pend.captureSector = undefined;
+    pend.captureStrip = undefined;
     st.addMeasurement({
       ...ms,
       captureSector: sectorTool ? { ...m } : undefined,
       captureStrip: sectorTool ? undefined : { ...strip },
       acquisition: hud.acquisition,
       beatIndex:
-        ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry)),
+        ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry, ms.kind)),
       rrS: hud.rrS,
       label: spec ? spec.label : ms.label,
       measurementId: spec ? spec.id : null,

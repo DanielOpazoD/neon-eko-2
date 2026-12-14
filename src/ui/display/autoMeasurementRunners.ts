@@ -38,7 +38,12 @@ import type {
 } from '@/simulator/measurements/autoVolume';
 import type { Measurement } from '@/simulator/measurements/types';
 import { isSpectralModality } from '@/simulator/renderer/modality';
-import { computeDecelerationTime, envelopePeakIndex, stripYForValue } from './measurementGeometry';
+import {
+  computeDecelerationTime,
+  envelopePeakIndex,
+  OBLIQUE_BLIND_MESSAGE,
+  stripYForValue,
+} from './measurementGeometry';
 
 /** The worker and throttled HUD may take several animation frames to acknowledge freezing. */
 async function freezeAndAwaitStripSync(st: ReturnType<typeof useSimStore.getState>): Promise<void> {
@@ -63,7 +68,7 @@ async function freezeAndAwaitStripSync(st: ReturnType<typeof useSimStore.getStat
 export function commitAutoChamberVolume(res: AutoChamberVolumeSuccess): void {
   const st = useSimStore.getState();
   const isLv = res.chamber === 'lv';
-  if (isLv && st.error === OBLIQUE_A2C.message) st.setError(null);
+  if (isLv && (st.error === OBLIQUE_A2C.message || st.error === OBLIQUE_BLIND_MESSAGE)) st.setError(null);
   const edSpec = specFor(isLv ? 'lv-edv-simpson' : 'rv-edv');
   const esSpec = specFor(isLv ? 'lv-esv-simpson' : 'rv-esv');
   const now = new Date().toISOString();
@@ -494,10 +499,16 @@ export async function runAutoLvotGate(
       useSimStore.getState().setSpectral({ gateLengthCm: LVOT_GATE_LENGTH_CM, hprf: false });
     // Shift the PW velocity window downward (`baselineShiftMps = -0.25`, raising the zero line)
     // so negative apical LVOT ejection (~1.0–1.2 m/s away from probe) clears Nyquist without aliasing.
+    // Mirror the shift direction when the spectrum is inverted so headroom stays on the ejection side.
     const after = useSimStore.getState();
     const maxShift = Math.round(after.spectral.scaleMps * 80) / 100;
-    const shift = Math.max(-maxShift, Math.min(maxShift, -0.25));
-    if (after.spectral.baselineShiftMps > shift + 0.02) {
+    const sign = after.spectral.invert ? -1 : 1;
+    const shift = Math.max(-maxShift, Math.min(maxShift, sign * -0.25));
+    if (
+      sign > 0
+        ? after.spectral.baselineShiftMps > shift + 0.02
+        : after.spectral.baselineShiftMps < shift - 0.02
+    ) {
       after.setSpectral({ baselineShiftMps: shift });
     }
   }
@@ -531,7 +542,8 @@ export async function runAutoDopplerTarget(
     if (r.recommendedBaselineShiftMps !== undefined && isSpectralModality(r.modality)) {
       const after = useSimStore.getState();
       const maxShift = Math.round(after.spectral.scaleMps * 80) / 100;
-      const shift = Math.max(-maxShift, Math.min(maxShift, r.recommendedBaselineShiftMps));
+      const sign = after.spectral.invert ? -1 : 1;
+      const shift = Math.max(-maxShift, Math.min(maxShift, sign * r.recommendedBaselineShiftMps)) || 0;
       after.setSpectral({ baselineShiftMps: shift });
     }
   }
@@ -620,10 +632,16 @@ export async function runAutoSpectralVti(
   const strip = hud.strip;
   const spec = specFor(measurementId);
   const modeNow = hud.acquisition?.modality ?? useSimStore.getState().modality;
-  const geometry = traced.velocitiesMps.map((v, i) => ({
-    x: strip.x + traced.x0 + i * traced.pixelsPerColumn,
-    y: stripYForValue(v, strip),
-  }));
+  const geometry = traced.velocitiesMps.map((v, i) => {
+    const rawX = traced.x0 + i * traced.pixelsPerColumn;
+    return {
+      x:
+        strip.width > 0
+          ? strip.x + (((rawX % strip.width) + strip.width) % strip.width)
+          : strip.x + rawX,
+      y: stripYForValue(v, strip),
+    };
+  });
   const stateNow = useSimStore.getState();
   const baseId = Date.now().toString(36);
   const nowIso = new Date().toISOString();
@@ -751,8 +769,19 @@ export async function runAutoStripMeasure(
     };
   }
 
-  if (target === 'lvot-peak-velocity' && !opts?.lvotSurvey && !['a5c','a3c'].includes(initialHud?.view?.bestViewId ?? '')) {
-    return {ok:false, target, reason:'no-signal', message:'Gradiente del TSVI no estimable. Adquiere un CW subaórtico desde A5C o A3C.'};
+  const blindExam = !modePolicy(st.mode).showViewFeedback;
+  if (
+    !blindExam &&
+    target === 'lvot-peak-velocity' &&
+    !opts?.lvotSurvey &&
+    !['a5c', 'a3c'].includes(initialHud?.view?.bestViewId ?? '')
+  ) {
+    return {
+      ok: false,
+      target,
+      reason: 'no-signal',
+      message: 'Gradiente del TSVI no estimable. Adquiere un CW subaórtico desde A5C o A3C.',
+    };
   }
 
   await freezeAndAwaitStripSync(st);
@@ -766,7 +795,15 @@ export async function runAutoStripMeasure(
       message: 'El simulador no respondió a la medición automática de la tira.',
     };
   }
-  if (!res.result.ok) return res.result;
+  if (!res.result.ok) {
+    if (blindExam && res.result.reason === 'aortic-regurgitation') {
+      return {
+        ...res.result,
+        message: 'Señal diastólica interferida por otro flujo; recoloca el volumen de muestra y repite.',
+      };
+    }
+    return res.result;
+  }
   if (useSimStore.getState().sessionEpoch !== st.sessionEpoch || (opts?.current && !opts.current()) ||
       ((target === 'mitral-mean-gradient' || target === 'mitral-pht' || target === 'tr-vmax' || target === 'lvot-peak-velocity' || target === 'ar-pht') && initialHud?.acquisition && useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== initialHud.acquisition.stripAcquisitionId)) {
     return {ok:false, target, reason:'incomplete-beat', message:'La adquisición cambió durante la medición.'};

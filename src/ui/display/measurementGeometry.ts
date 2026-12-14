@@ -53,6 +53,10 @@ export function stripDeltaS(a: { x: number }, b: { x: number }, strip: StripSwee
 /** Protocol id of the colour M-mode flow propagation velocity, measured with the two-click M-mode caliper. */
 export const CMM_VP_ID = 'cmm-vp';
 
+/** Neutral oblique-plane message used during a blind exam (omits view & landmark spoilers). */
+export const OBLIQUE_BLIND_MESSAGE =
+  'Plano oblicuo para cuantificar el volumen del VI; centra el eje longitudinal y adquiere otro latido.';
+
 /**
  * Slope (cm/s) of a line between two M-mode strip pixels: depth travelled over the time between them. On colour M-mode
  * it is the flow propagation velocity (Vp) of the aliasing front. Null when both points fall in the same column.
@@ -277,12 +281,129 @@ export function stripColumnPhase(hud: Pick<SimOutput, 'strip' | 'phase' | 'rrS' 
 }
 
 /**
+ * Resolved chronological range for a two-click spectral `auto-vti` selection on a circular strip.
+ * When the two clicks bracket a beat wrapping across the right/left border (`W → 0`) without
+ * crossing `headColumn`, `wrapped` is true and `start.x > end.x`. When the two clicks straddle
+ * `headColumn` (the discontinuity between newest and oldest columns), `crossesHead` is true.
+ */
+export interface AutoVtiRange {
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+  dtS: number;
+  wrapped: boolean;
+  crossesHead: boolean;
+}
+
+export function resolveAutoVtiRange(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  strip: Pick<StripInfo, 'x' | 'width' | 'columns' | 'headColumn' | 'secondsPerColumn'> & StripSweep,
+): AutoVtiRange {
+  const hasSweep =
+    strip.width > 0 &&
+    strip.columns > 0 &&
+    strip.headColumn !== undefined &&
+    strip.secondsPerColumn > 0;
+  const headCol = hasSweep ? ((strip.headColumn % strip.columns) + strip.columns) % strip.columns : 0;
+  const headX = hasSweep ? strip.x + (headCol / strip.columns) * strip.width : 0;
+  const ta = stripTimeAtX(strip, a.x);
+  const tb = stripTimeAtX(strip, b.x);
+  if (ta !== null && tb !== null) {
+    const start = ta <= tb ? a : b;
+    const end = ta <= tb ? b : a;
+    const dtS = Math.abs(tb - ta);
+    const wrapped = start.x > end.x;
+    const sweepS = strip.columns * strip.secondsPerColumn;
+    const crossesHead = wrapped
+      ? dtS > sweepS * 0.5
+      : headCol > 0 && start.x < headX && end.x > headX;
+    return { start, end, dtS, wrapped: wrapped && !crossesHead, crossesHead };
+  }
+  const start = a.x <= b.x ? a : b;
+  const end = a.x <= b.x ? b : a;
+  const dtS = Math.abs(stripDeltaS(start, end, strip));
+  const crossesHead = hasSweep && headCol > 0 && start.x < headX && end.x > headX;
+  return { start, end, dtS, wrapped: false, crossesHead };
+}
+
+/**
+ * Splits a strip-space polyline into contiguous screen segments whenever consecutive vertices wrap
+ * across the strip's right/left sweep border (`strip.x + strip.width → strip.x`), interpolating the
+ * crossing `y` at both edges so neither strokes nor VTI area fills draw a flyback across the sweep bar.
+ */
+export function splitWrappedStripSegments(
+  pts: readonly { x: number; y: number }[],
+  strip?: StripSweep | null,
+  chronological = false,
+): { x: number; y: number }[][] {
+  if (!pts.length) return [];
+  if (!strip || !(strip.width! > 0) || pts.length < 2) return [pts.map((p) => ({ ...p }))];
+  const left = strip.x ?? 0;
+  const width = strip.width!;
+  const right = left + width;
+  const hasSweepTime =
+    strip.headTimeS !== undefined &&
+    strip.headColumn !== undefined &&
+    strip.columns! > 0 &&
+    strip.secondsPerColumn! > 0;
+  const sweepS = hasSweepTime ? strip.columns! * strip.secondsPerColumn! : 0;
+
+  const segments: { x: number; y: number }[][] = [[{ ...pts[0]! }]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    const bothInside = a.x >= left && a.x <= right && b.x >= left && b.x <= right;
+    let forwardWrap = false;
+    let reverseWrap = false;
+    if (bothInside) {
+      if (hasSweepTime) {
+        const ta = stripTimeAtX(strip, a.x);
+        const tb = stripTimeAtX(strip, b.x);
+        if (ta !== null && tb !== null) {
+          if (b.x < a.x && ta < tb) {
+            forwardWrap = true;
+          } else if (!chronological && b.x > a.x && tb < ta && ta - tb <= sweepS * 0.5) {
+            reverseWrap = true;
+          }
+        }
+      } else if (b.x < a.x && (chronological || a.x - b.x > width * 0.5)) {
+        forwardWrap = true;
+      } else if (!chronological && b.x > a.x && b.x - a.x > width * 0.5) {
+        reverseWrap = true;
+      }
+    }
+    if (forwardWrap) {
+      const dRight = right - a.x;
+      const dLeft = b.x - left;
+      const span = dRight + dLeft;
+      const yEdge = span > 0 ? a.y + ((b.y - a.y) * dRight) / span : (a.y + b.y) / 2;
+      segments[segments.length - 1]!.push({ x: right, y: yEdge });
+      segments.push([{ x: left, y: yEdge }, { ...b }]);
+    } else if (reverseWrap) {
+      const dLeft = a.x - left;
+      const dRight = right - b.x;
+      const span = dLeft + dRight;
+      const yEdge = span > 0 ? a.y + ((b.y - a.y) * dLeft) / span : (a.y + b.y) / 2;
+      segments[segments.length - 1]!.push({ x: left, y: yEdge });
+      segments.push([{ x: right, y: yEdge }, { ...b }]);
+    } else {
+      segments[segments.length - 1]!.push({ ...b });
+    }
+  }
+  return segments;
+}
+
+/**
  * Estimate which cardiac beat on a frozen Doppler/M-mode strip was clicked so measuring
  * 3–5 consecutive beats in atrial fibrillation assigns distinct beatIndex values for ASE averaging.
+ * Averages real acquisition time (`stripTimeAtX`) rather than linear pixel `x` so traces wrapping
+ * across `W → 0` never land on `headColumn`, and ignores the extrapolated baseline intercept (`p[2]`)
+ * of 3-point deceleration/PHT slopes so long slopes never pull the beat 1–2 cycles backward.
  */
 export function estimateStripBeatIndex(
   hud: SimOutput,
   geometry: { x: number; y: number }[],
+  kind?: string,
 ): number {
   const { strip } = hud;
   if (
@@ -293,9 +414,29 @@ export function estimateStripBeatIndex(
   ) {
     return hud.beatIndex;
   }
-  const cx = geometry.reduce((acc, p) => acc + p.x, 0) / geometry.length;
-  // counted from the frame on screen, which the cine may have moved back from the strip's head
-  const ageS = stripAgeFromFrameS(hud, cx);
+  const sample =
+    geometry.length === 3 && (kind === undefined || kind === 'time')
+      ? geometry.slice(0, 2)
+      : geometry;
+  let ageS: number;
+  if (strip.headTimeS !== undefined) {
+    let timeSum = 0;
+    let timeCount = 0;
+    for (const p of sample) {
+      const t = stripTimeAtX(strip, p.x);
+      if (t !== null) {
+        timeSum += t;
+        timeCount++;
+      }
+    }
+    if (timeCount === 0) return hud.beatIndex;
+    const meanTimeS = timeSum / timeCount;
+    const refTimeS = Number.isFinite(hud.timeS) ? hud.timeS : strip.headTimeS;
+    ageS = refTimeS - meanTimeS;
+  } else {
+    // Without headTimeS, average circular per-point strip age rather than linear pixel x.
+    ageS = sample.reduce((acc, p) => acc + stripAgeFromFrameS(hud, p.x), 0) / sample.length;
+  }
   const rr = Math.max(0.35, hud.rrS);
   const elapsedInBeatS = Math.max(0, Math.min(1, hud.phase)) * rr;
   if (ageS <= elapsedInBeatS + 0.08) {

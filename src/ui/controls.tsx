@@ -56,6 +56,7 @@ export function Segmented<T extends string>(props: {
   value: T;
   onChange: (v: T) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="seg" role="group" aria-label={props.ariaLabel}>
@@ -63,6 +64,7 @@ export function Segmented<T extends string>(props: {
         <button
           key={o.id}
           className={o.id === props.value ? 'active' : ''}
+          disabled={props.disabled}
           onClick={() => props.onChange(o.id)}
           data-tip={o.title}
           aria-pressed={o.id === props.value}
@@ -82,6 +84,7 @@ export function Toggle(props: {
   tour?: string;
   /** The switch's accessible name when the visible label is a shortened one. */
   ariaLabel?: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="row" data-tip={props.title} data-tour={props.tour}>
@@ -90,6 +93,7 @@ export function Toggle(props: {
         className={`switch${props.value ? ' on' : ''}`}
         aria-label={props.ariaLabel ?? props.label}
         aria-pressed={props.value}
+        disabled={props.disabled}
         onClick={() => props.onChange(!props.value)}
       >
         <span className="knob" />

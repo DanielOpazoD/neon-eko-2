@@ -31,6 +31,7 @@ import { drawColorBar } from './colorBarOverlay';
 import { drawGrayscaleBar } from './grayscaleBar';
 import { colorBoxCornerPixels, type ColorBoxHandleId } from './colorBoxHandles';
 import { editableVertexCount } from './measurementEdit';
+import { splitWrappedStripSegments, type StripSweep } from './measurementGeometry';
 import { measurementGeometryOn } from './measurementPlacement';
 import type { LivePreview } from './measurementPreview';
 import {
@@ -831,7 +832,14 @@ export function drawOverlay(
     const dimmed = focusedId !== null && focusedId !== ms.id;
     ctx.save();
     if (dimmed) ctx.globalAlpha = 0.45;
-    drawGeometry(ctx, geometry, ms.kind, '#ffc857', ms.kind === 'vti' ? stripBaselineY : undefined);
+    drawGeometry(
+      ctx,
+      geometry,
+      ms.kind,
+      '#ffc857',
+      ms.kind === 'vti' ? stripBaselineY : undefined,
+      ms.captureStrip ? hud.strip : undefined,
+    );
     if (showEditCues) {
       const count = editableVertexCount(ms);
       if (count > 0) {
@@ -930,7 +938,15 @@ export function drawOverlay(
       ctx.restore();
     }
   }
-  if (pending.length)
+  if (pending.length) {
+    const pendingOnStrip =
+      hud.strip.kind !== null &&
+      (activeTool === 'vti' ||
+        activeTool === 'auto-vti' ||
+        activeTool === 'slope' ||
+        activeTool === 'time' ||
+        activeTool === 'tapse' ||
+        (activeTool === 'caliper' && hud.strip.kind === 'm-mode' && pending[0]!.y >= hud.strip.y));
     drawGeometry(
       ctx,
       pending,
@@ -941,8 +957,10 @@ export function drawOverlay(
           : 'time',
       '#5cc8ff',
       activeTool === 'vti' ? stripBaselineY : undefined,
+      pendingOnStrip ? hud.strip : undefined,
     );
-  if (livePreview) drawLivePreview(ctx, livePreview);
+  }
+  if (livePreview) drawLivePreview(ctx, livePreview, hud.strip);
   if (hud.frozen && (st.teachingArrows.length > 0 || arrowDraft)) {
     for (const arrow of st.teachingArrows) {
       let x0 = arrow.x0;
@@ -1273,6 +1291,7 @@ function drawGeometry(
   kind: string,
   color: string,
   baselineY?: number,
+  strip?: StripSweep,
 ): void {
   if (!pts.length) return;
   const denseVti = kind === 'vti' && pts.length > 24;
@@ -1301,16 +1320,22 @@ function drawGeometry(
     // Auto-traced endocardial contours highlight only the 3 anatomical landmarks (2 annular hinges + apex).
     caliperPts = [pts[0]!, pts[Math.floor(pts.length / 2)]!, pts[pts.length - 1]!];
   }
+  const segments = strip
+    ? splitWrappedStripSegments(drawPts, strip, kind === 'vti')
+    : [drawPts];
   // Dense auto-traced spectral envelopes draw a sleek clinical curve + translucent area fill to the
   // zero baseline, placing caliper crosses only at the active flow boundaries instead of every column.
   if (kind === 'vti' && drawPts.length >= 2 && baselineY !== undefined) {
-    ctx.beginPath();
-    ctx.moveTo(drawPts[0]!.x, baselineY);
-    for (const p of drawPts) ctx.lineTo(p.x, p.y);
-    ctx.lineTo(drawPts[drawPts.length - 1]!.x, baselineY);
-    ctx.closePath();
     ctx.fillStyle = color === '#ffc857' ? 'rgba(255, 200, 87, 0.14)' : 'rgba(92, 200, 255, 0.14)';
-    ctx.fill();
+    for (const seg of segments) {
+      if (seg.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(seg[0]!.x, baselineY);
+      for (const p of seg) ctx.lineTo(p.x, p.y);
+      ctx.lineTo(seg[seg.length - 1]!.x, baselineY);
+      ctx.closePath();
+      ctx.fill();
+    }
   } else if (denseVolume && drawPts.length >= 5) {
     ctx.beginPath();
     ctx.moveTo(drawPts[0]!.x, drawPts[0]!.y);
@@ -1334,8 +1359,11 @@ function drawGeometry(
   const joined = geometryJoined(kind, drawPts.length);
   const line = () => {
     ctx.beginPath();
-    ctx.moveTo(drawPts[0]!.x, drawPts[0]!.y);
-    for (const p of drawPts.slice(1)) ctx.lineTo(p.x, p.y);
+    for (const seg of segments) {
+      if (seg.length < 2) continue;
+      ctx.moveTo(seg[0]!.x, seg[0]!.y);
+      for (let i = 1; i < seg.length; i++) ctx.lineTo(seg[i]!.x, seg[i]!.y);
+    }
     if (isContour && !denseVolume) ctx.closePath();
     ctx.stroke();
   };
@@ -1529,25 +1557,35 @@ function drawAngleBadge(
 }
 
 /** Real-time cyan rubber-band guide and live clinical value chip while placing a measurement. */
-function drawLivePreview(ctx: CanvasRenderingContext2D, preview: LivePreview): void {
+function drawLivePreview(
+  ctx: CanvasRenderingContext2D,
+  preview: LivePreview,
+  strip?: StripInfo,
+): void {
   const pts = preview.points;
   if (!pts.length) return;
+  const accent = preview.invalid ? '#f87171' : '#5cc8ff';
   ctx.save();
   if (preview.shape === 'span' && pts.length >= 2) {
-    const x0 = Math.min(pts[0]!.x, pts[1]!.x);
-    const x1 = Math.max(pts[0]!.x, pts[1]!.x);
     const y0 = pts[0]!.y;
     const h = pts[1]!.y - y0;
-    ctx.fillStyle = 'rgba(92, 200, 255, 0.14)';
-    ctx.fillRect(x0, y0, Math.max(1, x1 - x0), h);
-    ctx.strokeStyle = 'rgba(92, 200, 255, 0.85)';
+    const ranges: readonly [number, number][] = preview.spans?.length
+      ? preview.spans
+      : [[Math.min(pts[0]!.x, pts[1]!.x), Math.max(pts[0]!.x, pts[1]!.x)]];
+    ctx.fillStyle = preview.invalid ? 'rgba(248, 113, 113, 0.14)' : 'rgba(92, 200, 255, 0.14)';
+    for (const [rx0, rx1] of ranges) {
+      const x0 = Math.min(rx0, rx1);
+      const x1 = Math.max(rx0, rx1);
+      ctx.fillRect(x0, y0, Math.max(1, x1 - x0), h);
+    }
+    ctx.strokeStyle = preview.invalid ? 'rgba(248, 113, 113, 0.85)' : 'rgba(92, 200, 255, 0.85)';
     ctx.lineWidth = 1.2;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.lineTo(x0, y0 + h);
-    ctx.moveTo(x1, y0);
-    ctx.lineTo(x1, y0 + h);
+    ctx.moveTo(pts[0]!.x, y0);
+    ctx.lineTo(pts[0]!.x, y0 + h);
+    ctx.moveTo(pts[1]!.x, y0);
+    ctx.lineTo(pts[1]!.x, y0 + h);
     ctx.stroke();
   } else if (preview.shape === 'guide' && pts.length >= 2) {
     ctx.strokeStyle = 'rgba(92, 200, 255, 0.52)';
@@ -1558,21 +1596,32 @@ function drawLivePreview(ctx: CanvasRenderingContext2D, preview: LivePreview): v
     ctx.lineTo(pts[1]!.x, pts[1]!.y);
     ctx.stroke();
   } else if (pts.length >= 2) {
+    const onStrip =
+      strip &&
+      strip.kind !== null &&
+      preview.shape !== 'contour' &&
+      pts.every((p) => p.y >= strip.y);
+    const segments = onStrip
+      ? splitWrappedStripSegments(pts, strip, preview.shape === 'ray')
+      : [pts];
+    const strokeSegments = () => {
+      ctx.beginPath();
+      for (const seg of segments) {
+        if (seg.length < 2) continue;
+        ctx.moveTo(seg[0]!.x, seg[0]!.y);
+        for (let i = 1; i < seg.length; i++) ctx.lineTo(seg[i]!.x, seg[i]!.y);
+      }
+      ctx.stroke();
+    };
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
     ctx.lineWidth = 3;
     ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(pts[0]!.x, pts[0]!.y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i]!.x, pts[i]!.y);
-    ctx.stroke();
-    ctx.strokeStyle = '#5cc8ff';
+    strokeSegments();
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(pts[0]!.x, pts[0]!.y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i]!.x, pts[i]!.y);
-    ctx.stroke();
+    strokeSegments();
     const target = preview.anchor;
     ctx.setLineDash([]);
     ctx.beginPath();
@@ -1583,6 +1632,6 @@ function drawLivePreview(ctx: CanvasRenderingContext2D, preview: LivePreview): v
     ctx.stroke();
   }
   ctx.setLineDash([]);
-  drawValueChip(ctx, preview.label, preview.anchor.x, preview.anchor.y, '#5cc8ff');
+  drawValueChip(ctx, preview.label, preview.anchor.x, preview.anchor.y, accent);
   ctx.restore();
 }

@@ -5,6 +5,8 @@ import type { SimOutput } from '@/simulator/core/protocol';
 import { computeSectorMapping, polarToPixel } from '@/simulator/renderer/scanConvert';
 import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { computeGrayscaleBarGeometry, sampleGrayscaleRamp } from './grayscaleBar';
+import { splitWrappedStripSegments } from './measurementGeometry';
+import { computeLivePreview } from './measurementPreview';
 import {
   chipLabel,
   chipTechniqueDot,
@@ -384,6 +386,7 @@ describe('frozen overlay live display settings sync', () => {
       setLineDash() {},
       rect() {},
       arc() {},
+      roundRect() {},
       closePath() {},
       strokeRect() {},
       strokeText() {},
@@ -420,6 +423,7 @@ describe('frozen overlay live display settings sync', () => {
         return ctx;
       },
     } as unknown as HTMLCanvasElement;
+    Object.assign(ctx, { canvas });
     return { canvas, log };
   }
 
@@ -553,6 +557,145 @@ describe('frozen overlay live display settings sync', () => {
     assert.ok(
       resetTgc.log.texts.some((t) => t.text === '50 dB'),
       'grayscale bar must reappear with live DR label when live TGC is reset',
+    );
+  });
+
+  it('splits wrapped strip VTI fills, polylines, slopes, and 2-span auto-vti previews across W → 0 without flybacks', () => {
+    const spc = 2 / 640;
+    const strip = {
+      kind: 'spectral' as const,
+      x: 0,
+      y: 260,
+      width: 640,
+      height: 200,
+      columns: 640,
+      headColumn: 400,
+      headTimeS: 10,
+      secondsPerColumn: spc,
+      topValue: 2,
+      bottomValue: -2,
+      acquisitionId: 5,
+    };
+
+    // Pure segment splitting: wrapped VTI splits at x=640 -> x=0 with matching interpolated yEdge
+    const segs = splitWrappedStripSegments(
+      [
+        { x: 620, y: 360 },
+        { x: 636, y: 300 },
+        { x: 4, y: 280 },
+        { x: 24, y: 360 },
+      ],
+      strip,
+      true,
+    );
+    assert.equal(segs.length, 2);
+    assert.equal(segs[0]!.at(-1)!.x, 640);
+    assert.equal(segs[1]![0]!.x, 0);
+    assert.equal(segs[0]!.at(-1)!.y, 290);
+    assert.equal(segs[1]![0]!.y, 290);
+
+    // Non-wrapped right-to-left 2-point strip segment on the same side of headColumn stays 1 segment
+    const revLocal = splitWrappedStripSegments(
+      [
+        { x: 200, y: 320 },
+        { x: 150, y: 340 },
+      ],
+      strip,
+    );
+    assert.equal(revLocal.length, 1);
+
+    // End-to-end drawOverlay: wrapped VTI draws 2 translucent area fills (never spanning headColumn=400)
+    // and wrapped auto-vti livePreview draws 2 cyan span rects [600..640] and [0..40].
+    const baseSt = useSimStore.getInitialState();
+    const spec = polarSpecFor(DEFAULT_ACQUISITION, 'medium');
+    const sector = computeSectorMapping(spec, 640, 260, false, 1);
+    const hud = {
+      width: 640,
+      height: 460,
+      frozen: true,
+      frameId: 10,
+      sector: { ...sector, x: 0, y: 0 },
+      strip,
+      ecg: [],
+      cineWindow: { startS: 8, endS: 10, frameS: 10 },
+      stats: { lines: spec.lines },
+      acquisition: {
+        modality: 'pw' as const,
+        settings: DEFAULT_ACQUISITION,
+        color: baseSt.color,
+        spectral: baseSt.spectral,
+        cursorThetaRad: 0,
+        gateDepthCm: 8,
+        patient: baseSt.patient,
+        stripAcquisitionId: 5,
+      },
+    } as unknown as SimOutput;
+    const wrappedVti = {
+      id: 'vti-wrap',
+      kind: 'vti' as const,
+      label: 'VTI',
+      measurementId: 'lvot-vti',
+      technique: null,
+      value: 20,
+      units: 'cm',
+      modality: 'pw' as const,
+      sourceViewId: 'a5c',
+      viewScore: 90,
+      frameId: 10,
+      phase: 0.2,
+      timeS: 10,
+      geometry: [
+        { x: 620, y: 360 },
+        { x: 636, y: 300 },
+        { x: 4, y: 280 },
+        { x: 24, y: 360 },
+      ],
+      captureStrip: strip,
+      acquisition: hud.acquisition,
+      imageQualityScore: 90,
+      userAssisted: false,
+      referenceGuidelineIds: [],
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    const preview = computeLivePreview('auto-vti', 'lvot-vti', [{ x: 600, y: 320 }], { x: 40, y: 320 }, hud, 'pw');
+    const st = {
+      ...baseSt,
+      modality: 'pw' as const,
+      activeTool: 'auto-vti' as const,
+      measurements: [wrappedVti],
+      reviewMarkers: [],
+      teachingArrows: [],
+      ui: { ...baseSt.ui, showEcg: false, showSegments: false, showAnatomyLabels: false, reviewMode: false },
+    };
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = { devicePixelRatio: 1 };
+    const { canvas, log } = makeMockCanvas();
+    try {
+      drawOverlay(canvas, hud, st, [], [], preview);
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWindow;
+    }
+
+    const vtiFills = log.paths.filter((p) => p.kind === 'fill' && p.style === 'rgba(255, 200, 87, 0.14)');
+    assert.equal(vtiFills.length, 2, 'wrapped VTI must draw 2 separate fill polygons');
+    assert.ok(
+      vtiFills[0]!.points.every((p) => p.x >= 620 - 1e-6 && p.x <= 640 + 1e-6),
+      `first fill must stay on right edge: ${JSON.stringify(vtiFills[0]!.points)}`,
+    );
+    assert.ok(
+      vtiFills[1]!.points.every((p) => p.x >= -1e-6 && p.x <= 24 + 1e-6),
+      `second fill must stay on left edge: ${JSON.stringify(vtiFills[1]!.points)}`,
+    );
+    const spanRects = log.rects.filter((r) => r.fillStyle === 'rgba(92, 200, 255, 0.14)');
+    assert.deepEqual(
+      spanRects.map((r) => [r.x, r.w]),
+      [
+        [600, 40],
+        [0, 40],
+      ],
+      'wrapped auto-vti preview must paint 2 spans [600..640] and [0..40]',
     );
   });
 });
