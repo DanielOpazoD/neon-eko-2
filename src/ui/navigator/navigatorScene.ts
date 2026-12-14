@@ -13,6 +13,7 @@ import {
 } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import type { MeshError, MeshReply, MeshRequest, NavigatorModel } from '@/workers/heartMesh.worker';
 import { poseFromControl } from '@/simulator/probe/pose';
@@ -29,6 +30,7 @@ import {
   buildSkeleton,
   buildSkin,
   buildWindowMarks,
+  updateLungBorder,
   updateSkeletonStyle,
   updateSkinOpacity,
   type WindowBadgeAnchor,
@@ -157,6 +159,8 @@ export function mountNavigatorScene(
   let skeleton: THREE.Group | null = null;
   let ghost: THREE.Group | null = null;
   let windowMarks: WindowMarksRig | null = null;
+  let lungBorder: THREE.Line | null = null;
+  let shownLungShiftCm = 0;
   const cutPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
   const rebuildBadges = (anchors: WindowBadgeAnchor[]) => {
@@ -187,7 +191,9 @@ export function mountNavigatorScene(
     ghost = buildHeartGhost(model);
     scene.add(ghost);
     windowMarks = buildWindowMarks(model.thorax, model.windows, ribClearanceCm);
-    windowMarks.group.add(buildLungBorder(model.thorax, ribClearanceCm));
+    lungBorder = buildLungBorder(model.thorax, ribClearanceCm);
+    shownLungShiftCm = 0;
+    windowMarks.group.add(lungBorder);
     scene.add(windowMarks.group);
     rebuildBadges(windowMarks.badges);
     probe.visible = true;
@@ -436,7 +442,22 @@ export function mountNavigatorScene(
     if (contextLost) return;
     const st = navigatorState();
     const anatomy = modePolicy(st.mode).navigatorAnatomy;
-    const hudPhaseNow = useHudStore.getState().hud?.phase ?? 0;
+    const layers = navigatorLayers(st);
+    const hud = useHudStore.getState().hud;
+    const hudPhaseNow = hud?.phase ?? 0;
+    const lungShiftNow =
+      st.patient.respiration === 'free-breathing' && hud
+        ? FREE_BREATHING_LUNG_SHIFT_CM * respiratoryDepth(hud.timeS)
+        : 0;
+    if (
+      lungBorder &&
+      layers.windows &&
+      (lungShiftNow === 0
+        ? shownLungShiftCm !== 0
+        : Math.abs(lungShiftNow - shownLungShiftCm) >= 0.015)
+    ) {
+      dirty = true;
+    }
     // the slot the heart shows (the nearest filled one), so a phase change that keeps the same slot draws nothing
     const phaseIdxNow = heart.slotFor(hudPhaseNow);
     const phasesReady = heart.phasesReady();
@@ -484,7 +505,6 @@ export function mountNavigatorScene(
     );
     orientCutPlane(cutPlane, beam, camera.position);
 
-    const layers = navigatorLayers(st);
     const heartVisible = anatomy && (layers.heart || layers.chambers || layers.vessels);
     heart.update({
       beam,
@@ -517,6 +537,10 @@ export function mountNavigatorScene(
     if (windowMarks) {
       windowMarks.group.visible = layers.windows;
       if (layers.windows) windowMarks.setActiveProbe(visualProbePos);
+    }
+    if (lungBorder && layers.windows && Math.abs(lungShiftNow - shownLungShiftCm) > 1e-6) {
+      updateLungBorder(lungBorder, thorax, ribClearanceCm, lungShiftNow);
+      shownLungShiftCm = lungShiftNow;
     }
     if (skin) {
       skin.visible = layers.skin;

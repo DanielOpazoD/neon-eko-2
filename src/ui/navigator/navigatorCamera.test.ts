@@ -10,7 +10,7 @@ import type { SimOutput } from '@/simulator/core/protocol';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { canonicalControl } from '@/simulator/windows/viewTargets';
-import { createCameraRig, narrowPanelFovDeg } from './navigatorCamera';
+import { createCameraRig, narrowPanelFovDeg, navigatorState } from './navigatorCamera';
 import { orientCutPlane } from './navigatorHeart';
 import { anteriorLiftAt } from './thoraxClearance';
 
@@ -135,6 +135,62 @@ describe('3D navigator plane view', () => {
       assert.ok(Math.abs(rig.orbit.tx - livePos.x) < 1e-9, `live tx ${rig.orbit.tx} vs ${livePos.x}`);
       assert.ok(Math.abs(rig.orbit.ty - livePos.y) < 1e-9, `live ty ${rig.orbit.ty} vs ${livePos.y}`);
       assert.ok(Math.abs(rig.orbit.tz - (livePos.z - 5)) < 1e-9, `live tz ${rig.orbit.tz} vs ${livePos.z - 5}`);
+    } finally {
+      useSimStore.setState({ probe: beforeSim.probe, settings: beforeSim.settings });
+      useHudStore.setState({ hud: beforeHud });
+    }
+  });
+
+  it('keeps live invertLR over hud.acquisition.settings while frozen so zoom.plane() faces the flipped side', () => {
+    const { heart, thorax } = buildCaseModels(loadCaseById(CASE_INPUTS[0]!.id), REST_PATIENT);
+    const plax = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'plax')!, heart, thorax);
+    const a4c = canonicalControl(VIEW_TARGETS.find((v) => v.id === 'a4c')!, heart, thorax);
+    const beamA4c = beamFrameFromPose(poseFromControl(thorax, a4c));
+    const beforeSim = useSimStore.getState();
+    const beforeHud = useHudStore.getState().hud;
+    try {
+      // Frozen cine frame acquired at A4C with depthCm=18 and invertLR=false, while live store has PLAX & invertLR=true
+      useSimStore.setState({
+        probe: plax,
+        settings: { ...beforeSim.settings, depthCm: 14, invertLR: true },
+      });
+      useHudStore.setState({
+        hud: {
+          frozen: true,
+          acquisition: {
+            probe: a4c,
+            settings: { ...beforeSim.settings, depthCm: 18, invertLR: false },
+          },
+        } as unknown as SimOutput,
+      });
+
+      const st = navigatorState();
+      assert.equal(st.probe, a4c);
+      assert.equal(st.settings.depthCm, 18);
+      assert.equal(st.settings.invertLR, true);
+
+      const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+      const rig = createCameraRig(camera, () => thorax, () => {});
+      rig.zoom.plane();
+      camera.updateMatrixWorld();
+      const rightFlipped = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+      const latFlipped =
+        rightFlipped.x * beamA4c.lateral.x +
+        rightFlipped.y * beamA4c.lateral.y +
+        rightFlipped.z * beamA4c.lateral.z;
+      assert.ok(Math.abs(latFlipped - -1) < 1e-6, `frozen invertLR=true: right·lateral ${latFlipped}`);
+      assert.equal(rig.orbit.r, Math.max(30, 18 * 2.5));
+
+      // Toggling live invertLR back to false while still frozen flips the plane camera to +lateral
+      useSimStore.setState({ settings: { ...beforeSim.settings, depthCm: 14, invertLR: false } });
+      rig.zoom.plane();
+      camera.updateMatrixWorld();
+      const rightNormal = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+      const latNormal =
+        rightNormal.x * beamA4c.lateral.x +
+        rightNormal.y * beamA4c.lateral.y +
+        rightNormal.z * beamA4c.lateral.z;
+      assert.ok(Math.abs(latNormal - 1) < 1e-6, `frozen invertLR=false: right·lateral ${latNormal}`);
     } finally {
       useSimStore.setState({ probe: beforeSim.probe, settings: beforeSim.settings });
       useHudStore.setState({ hud: beforeHud });

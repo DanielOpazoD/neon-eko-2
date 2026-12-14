@@ -4,6 +4,8 @@
  */
 export const BREATH_PERIOD_S = 4;
 export const INSPIRATION_FRACTION = 0.4;
+/** Peak medial shift (cm) of the left lung border during free-breathing inspiration. */
+export const FREE_BREATHING_LUNG_SHIFT_CM = 1.15;
 
 /** Depth of inspiration at `timeS`: 0 at end-expiration, 1 at end-inspiration, rising and falling as half cosines. */
 export function respiratoryDepth(timeS: number): number {

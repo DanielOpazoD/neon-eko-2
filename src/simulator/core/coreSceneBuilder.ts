@@ -3,7 +3,7 @@ import { diaphragmAtRvScale } from '@/simulator/anatomy/diaphragm';
 import { computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
-import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
+import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
 import type { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import type { Scene, ScenePhysics } from '@/simulator/renderer/types';
@@ -33,7 +33,7 @@ export function thoraxAtTime(
   const d = respiratoryDepth(timeS);
   return {
     ...base,
-    lungShiftCm: base.lungShiftCm + 1.15 * d,
+    lungShiftCm: base.lungShiftCm + FREE_BREATHING_LUNG_SHIFT_CM * d,
     diaphragmRiseCm: base.diaphragmRiseCm - 0.5 * d,
   };
 }

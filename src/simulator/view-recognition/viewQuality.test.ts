@@ -1191,8 +1191,8 @@ describe('Target-aware pose hints (guided mode)', () => {
 
 describe('RV-focused preset reference', () => {
   it('scores and hints the RV-focused view against the plane its preset sets, for this session only', () => {
-    // the preset turns 12° from the canonical plane toward the RV (MS also tilts 4°): scored against the canonical one,
-    // HOCM's preset read 35 against 47 and was told «Rota 10° en sentido horario», MS's 57 against 88 with a slide too
+    // the preset turns 6° from the canonical plane toward the RV: scored against the canonical one,
+    // both HOCM and MS drop in score and ask to rotate back until the session-held preset reference applies
     for (const id of ['hocm-sam', 'mitral-stenosis-severe']) {
       const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
       const core = new SimulatorCore(loadCaseById(id), input);
@@ -1216,7 +1216,7 @@ describe('RV-focused preset reference', () => {
         assert.ok(back.v.planeAngleDeg < 1, `${id}: plane ${back.v.planeAngleDeg} after a posture round trip`);
         // a new session (an exam) clears the held preset reference on the same core
         const afterSession = hold(res.control, 1);
-        assert.ok(afterSession.v.planeAngleDeg > 10, `${id}: plane ${afterSession.v.planeAngleDeg} in a new session`);
+        assert.ok(afterSession.v.planeAngleDeg > 5, `${id}: plane ${afterSession.v.planeAngleDeg} in a new session`);
         // compare the preset-reference score gain at the same cardiac phase so improved RV free-wall illumination in
         // diastole does not confound the plane-reference delta
         const freshCore = new SimulatorCore(loadCaseById(id), input);
@@ -1230,7 +1230,7 @@ describe('RV-focused preset reference', () => {
         } finally {
           freshCore.dispose();
         }
-        assert.ok(preset.own > fresh.own + 10, `${id}: preset ${preset.own} against ${fresh.own} on the canonical plane`);
+        assert.ok(preset.own > fresh.own + 5, `${id}: preset ${preset.own} against ${fresh.own} on the canonical plane`);
       } finally {
         core.dispose();
       }
@@ -1657,6 +1657,152 @@ describe('Symmetric A5C vs A4C recognition on physical outflowCm2', () => {
           }
         }
       }
+    }
+  });
+});
+
+describe('Canonical non-apical false warnings (PSAX-MV landmarks & suprasternal gain)', () => {
+  it('recognizes illuminated basal RV and basal inferolateral wall in PSAX-MV across all 10 cases without false positives in other parasternal views or shadowed slices', () => {
+    const rdr = new ProceduralSliceRenderer();
+    const psaxMv = getViewTarget('psax-mv');
+    const mvSettings = { ...DEFAULT_ACQUISITION, depthCm: 14 };
+    const mvSpec = polarSpecFor(mvSettings, 'low');
+    const mvFrame = allocPolarFrame(mvSpec);
+
+    for (const ci of CASE_INPUTS) {
+      const c = loadCaseById(ci.id);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const physics = scenePhysicsFor(c, mvSettings);
+      const ctrl = canonicalControl(psaxMv, heart, thorax);
+      const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+
+      for (const phase of [0, 0.35]) {
+        const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+        rdr.render({ heart, thorax, heartPose: pose, physics }, beam, mvSpec, phase, mvFrame);
+        const va = analyzeView({
+          heart,
+          thorax,
+          control: ctrl,
+          beam,
+          frame: mvFrame,
+          display: null,
+          settings: mvSettings,
+          heartPose: pose,
+          windowAttenuation: physics.windowAttenuation,
+        });
+        assert.equal(va.bestViewId, 'psax-mv', `${ci.id} phase=${phase}: best=${va.bestViewId}`);
+        assert.ok(
+          !va.hints.some((h) => h.startsWith('Faltan referencias')),
+          `${ci.id} phase=${phase}: unexpected missing-landmarks hint ${JSON.stringify(va.hints)}`,
+        );
+        if (phase === 0) {
+          assert.ok(va.visibleLandmarks.includes('rv-basal'), `${ci.id} ED: rv-basal should be visible`);
+          assert.ok(
+            va.visibleLandmarks.includes('wall-inferolateral-basal'),
+            `${ci.id} ED: wall-inferolateral-basal should be visible`,
+          );
+        }
+      }
+
+      // Shadowing the whole frame must prevent tissue fallback from marking basal landmarks visible
+      const shadowedFrame = { ...mvFrame, transmission: new Float32Array(mvFrame.transmission.length) };
+      const poseEd = computeHeartPose(heart, cycleStateAt(tables, 0));
+      const vaShadowed = analyzeView({
+        heart,
+        thorax,
+        control: ctrl,
+        beam,
+        frame: shadowedFrame,
+        display: null,
+        settings: mvSettings,
+        heartPose: poseEd,
+        windowAttenuation: physics.windowAttenuation,
+      });
+      assert.ok(!vaShadowed.visibleLandmarks.includes('rv-basal'), `${ci.id}: shadowed rv-basal must stay missing`);
+      assert.ok(
+        !vaShadowed.visibleLandmarks.includes('wall-inferolateral-basal'),
+        `${ci.id}: shadowed wall-inferolateral-basal must stay missing`,
+      );
+    }
+
+    // Zero false positives / misclassifications across plax, psax-av, psax-pm, psax-apex (canonical + nudged)
+    for (const vid of ['plax', 'psax-av', 'psax-pm', 'psax-apex'] as const) {
+      const vt = getViewTarget(vid);
+      const midDepth = Math.round((vt.recommendedDepthRangeCm[0] + vt.recommendedDepthRangeCm[1]) / 2);
+      const settings = { ...DEFAULT_ACQUISITION, depthCm: midDepth };
+      const spec = polarSpecFor(settings, 'low');
+      const frame = allocPolarFrame(spec);
+      for (const id of ['normal-excellent-window', 'hfref-severe-mr', 'aortic-regurgitation-severe'] as const) {
+        const c = loadCaseById(id);
+        const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+        const physics = scenePhysicsFor(c, settings);
+        const base = canonicalControl(vt, heart, thorax);
+        const pose = computeHeartPose(heart, cycleStateAt(tables, 0));
+        for (const [dt, dr] of [[0, 0], [4, 0], [-4, 0]] as const) {
+          const ctrl = nudgedControl(base, dt, dr);
+          const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+          rdr.render({ heart, thorax, heartPose: pose, physics }, beam, spec, 0, frame);
+          const va = analyzeView({
+            heart,
+            thorax,
+            control: ctrl,
+            beam,
+            frame,
+            display: null,
+            settings,
+            heartPose: pose,
+            windowAttenuation: physics.windowAttenuation,
+          });
+          assert.equal(va.bestViewId, vid, `${id} ${vid} (${dt},${dr}): hijacked by ${va.bestViewId}`);
+        }
+      }
+    }
+  });
+
+  it('never flags darkMyocardium or "Ganancia insuficiente" in suprasternal-arch while still catching low gain in LV views', () => {
+    const archTarget = getViewTarget('suprasternal-arch');
+    for (const id of ['hocm-sam', 'pericardial-effusion-tamponade'] as const) {
+      const c = loadCaseById(id);
+      const inp = baseInput({ quality: 'low', rendererBackend: 'procedural', patient: REST_PATIENT });
+      const core = new SimulatorCore(c, inp);
+      try {
+        const ctrl = canonicalControl(archTarget, core.models.heart, core.models.thorax);
+        for (const depthCm of [16, 17, 18, 20]) {
+          core.setInput({ ...inp, probe: ctrl, settings: { ...inp.settings, depthCm } });
+          for (let i = 0; i < 15; i++) {
+            core.step(0.05);
+            const va = core.lastView;
+            if (!va) continue;
+            assert.equal(va.darkMyocardium, false, `${id} depth=${depthCm}: false darkMyocardium in suprasternal-arch`);
+            assert.ok(
+              !va.hints.some((h) => h.includes('Ganancia insuficiente')),
+              `${id} depth=${depthCm}: false gain hint ${JSON.stringify(va.hints)}`,
+            );
+          }
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // Views WITH an LV cavity (A4C, PLAX) must still flag dark myocardium when gain is too low
+    const norm = loadCaseById('normal-excellent-window');
+    const inp = baseInput({ quality: 'low', rendererBackend: 'procedural', patient: REST_PATIENT });
+    const core = new SimulatorCore(norm, inp);
+    try {
+      for (const vid of ['a4c', 'plax'] as const) {
+        const ctrl = canonicalControl(getViewTarget(vid), core.models.heart, core.models.thorax);
+        core.setInput({ ...inp, probe: ctrl, settings: { ...inp.settings, gainDb: -16 } });
+        for (let i = 0; i < 6; i++) core.step(0.1);
+        const va = core.lastView!;
+        assert.equal(va.darkMyocardium, true, `${vid} at -16 dB must still flag darkMyocardium`);
+        assert.ok(
+          va.hints.some((h) => h.includes('Ganancia insuficiente')),
+          `${vid} at -16 dB must still emit Ganancia insuficiente, got ${JSON.stringify(va.hints)}`,
+        );
+      }
+    } finally {
+      core.dispose();
     }
   });
 });

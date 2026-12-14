@@ -281,8 +281,56 @@ export function buildLungBorder(t: ThoraxModel, clearanceCm = 0): THREE.Line {
     }),
   );
   line.computeLineDistances();
+  line.frustumCulled = false;
   line.renderOrder = 3;
   return line;
+}
+
+/**
+ * Updates `line` in-place for an additional medial lung shift (`extraLungShiftCm`, e.g. free-breathing inspiration)
+ * without rebuilding geometry, allocating GPU VBOs, or restarting the scene/worker. Pass `0` to restore the base thorax border.
+ */
+export function updateLungBorder(
+  line: THREE.Line,
+  t: ThoraxModel,
+  clearanceCm = 0,
+  extraLungShiftCm = 0,
+): void {
+  const shifted =
+    extraLungShiftCm === 0 ? t : { ...t, lungShiftCm: t.lungShiftCm + extraLungShiftCm };
+  const pts = leftLungBorderOnSkin(shifted, clearanceCm);
+  const pos = line.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!pos || pos.count !== pts.length) return;
+  const dashed = line.material instanceof THREE.LineDashedMaterial;
+  const dist = dashed
+    ? (line.geometry.getAttribute('lineDistance') as THREE.BufferAttribute | undefined)
+    : undefined;
+  const updateDistInPlace = dist !== undefined && dist.count === pts.length;
+  let acc = 0;
+  let prevX = 0;
+  let prevY = 0;
+  let prevZ = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const n = skinNormal(t, p.x, p.y);
+    const x = p.x + n.x * 0.08;
+    const y = p.y + n.y * 0.08;
+    const z = p.z + n.z * 0.08;
+    pos.setXYZ(i, x, y, z);
+    if (updateDistInPlace) {
+      if (i > 0) acc += Math.hypot(x - prevX, y - prevY, z - prevZ);
+      dist.setX(i, acc);
+      prevX = x;
+      prevY = y;
+      prevZ = z;
+    }
+  }
+  pos.needsUpdate = true;
+  if (updateDistInPlace) {
+    dist.needsUpdate = true;
+  } else if (dashed) {
+    line.computeLineDistances();
+  }
 }
 
 /** A small text label that always faces the camera (canvas texture on a sprite, used by review markers). */
