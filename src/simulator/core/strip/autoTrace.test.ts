@@ -294,6 +294,52 @@ describe('LVOT auto-trace keeps only the ejection hump', () => {
     assert.deepEqual(singleHumpBounds([0.3, 0.2, 0.6, 1.0, 0.7], 2, 4), [0, 4], 'a rise of 0.1·peak is kept');
     assert.deepEqual(singleHumpBounds([0.6, 0.2, 1.0], 5, 9), [0, 2], 'no column in the peak range');
   });
+
+  it('bounds LVOT PW aliasing detection to [ejStart, ejEnd] so post-closure AR wrap does not falsely reject clean ejection', () => {
+    const { vMin, vMax } = spectralRange(spectral);
+    const bin = (v: number) =>
+      Math.max(0, Math.min(SPECTRAL_BINS - 1, Math.round(((vMax - v) / (vMax - vMin)) * SPECTRAL_BINS)));
+    const makeStrip = (wrapPhaseRange: [number, number]) => {
+      const strip = new Float32Array(cols * SPECTRAL_BINS);
+      const phase = new Float32Array(cols);
+      const beat = new Uint32Array(cols).fill(3);
+      const time = new Float64Array(cols);
+      for (let c = 0; c < cols; c++) {
+        phase[c] = c / cols;
+        time[c] = 1 + c * 0.008;
+        const v = ejection(phase[c]!);
+        if (v > 0.15) {
+          for (let b = bin(-0.12); b <= bin(-v); b++) strip[c * SPECTRAL_BINS + b] = 0.85;
+        }
+        // Bilateral Nyquist wrap (hits both top & bottom edge bins without looking like a click column)
+        if (phase[c]! >= wrapPhaseRange[0] && phase[c]! <= wrapPhaseRange[1]) {
+          for (let b = 0; b < 4; b++) strip[c * SPECTRAL_BINS + b] = 0.9;
+          for (let b = SPECTRAL_BINS - 4; b < SPECTRAL_BINS; b++) strip[c * SPECTRAL_BINS + b] = 0.9;
+        }
+      }
+      return { strip, phase, beat, time };
+    };
+
+    // Post-closure AR jet bleed inside the +0.06 tracing pad (ph ∈ [0.46, 0.50] > ejEnd=0.45): LVOT succeeds cleanly
+    const postClosure = makeStrip([0.46, 0.5]);
+    const cleanLvot = autoTraceBestSystolicBeat(
+      postClosure.strip, cols, cols, cols - 2, postClosure.phase, postClosure.beat, postClosure.time,
+      spectral, marks, true, 'ejection', 'lvot',
+    );
+    assert.equal(cleanLvot.ok, true, cleanLvot.ok ? '' : cleanLvot.message);
+    if (cleanLvot.ok) {
+      assert.ok(cleanLvot.vmaxMps > 1.0 && cleanLvot.vmaxMps < 1.35, `clean LVOT Vmax ${cleanLvot.vmaxMps}`);
+    }
+
+    // Genuine systolic LVOT aliasing inside [ejStart, ejEnd] (ph ∈ [0.25, 0.30]) is still rejected as aliased
+    const inEjection = makeStrip([0.25, 0.3]);
+    const aliasedLvot = autoTraceBestSystolicBeat(
+      inEjection.strip, cols, cols, cols - 2, inEjection.phase, inEjection.beat, inEjection.time,
+      spectral, marks, true, 'ejection', 'lvot',
+    );
+    assert.equal(aliasedLvot.ok, false);
+    if (!aliasedLvot.ok) assert.equal(aliasedLvot.reason, 'aliased');
+  });
 });
 
 describe('RVOT acceleration time on a painted PW strip', () => {

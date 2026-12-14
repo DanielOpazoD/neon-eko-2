@@ -649,3 +649,124 @@ test('the gate names its structure on the map in A5C (LVOT), at the lateral annu
     core.dispose();
   }
 });
+
+test('labelsOnCurrentSection searches around already-placed labels and keeps Derrame (tamponade psax-mv) and rank-0 VD (AS psax-av) visible with 0 overlaps', () => {
+  // Synthetic check: two stabilized labels whose boxes collide slide the second onto a free pixel of its own structure
+  // instead of dropping it via a post-pass overlap filter
+  {
+    const W = 70, H = 40;
+    const lut = Int32Array.from({ length: W * H }, (_, i) => i);
+    const ids = new Uint8Array(lut.length).fill(Structure.LaCavity);
+    const measure = () => ({ w: 12, h: 10 }); // padded half-extents: 8 x 6
+    ids[20 * W + 25] = Structure.LvCavity;
+    ids[20 * W + 30] = Structure.PericardialEffusion;
+    ids[20 * W + 41] = Structure.PericardialEffusion; // 41 - 25 = 16 >= 8 + 8 -> clear within radius
+    const res = labelsOnCurrentSection(
+      [
+        { id: Structure.LvCavity, text: 'VI', x: 25, y: 20 },
+        { id: Structure.PericardialEffusion, text: 'Derrame', x: 30, y: 20 },
+      ],
+      lut,
+      ids,
+      W,
+      20,
+      measure,
+    );
+    assert.equal(res.length, 2, 'second label slides clear instead of being dropped');
+    assert.deepEqual(res[1], { id: Structure.PericardialEffusion, text: 'Derrame', x: 41, y: 20 });
+    assert.ok(!overlaps(labelBoxOf(res[0]!, measure), labelBoxOf(res[1]!, measure)));
+  }
+
+  // Real live views matching CutMapView: stable rank sort before labelsOnCurrentSection, with obstacles
+  for (const [caseId, viewId, targetId, targetName] of [
+    ['pericardial-effusion-tamponade', 'psax-mv', Structure.PericardialEffusion, 'Derrame'],
+    ['aortic-stenosis-severe', 'psax-av', Structure.RvCavity, 'VD'],
+  ] as const) {
+    const live = baseInput();
+    const core = new SimulatorCore(loadCaseById(caseId), live);
+    try {
+      const preset = core.request({ kind: 'canonicalControl', viewId });
+      assert.ok(preset?.kind === 'canonicalControl');
+      core.setInput({ ...live, probe: preset.control });
+      for (let i = 0; i < 4; i++) {
+        const o = core.step(1 / 30);
+        if (o) core.recycle(o.rgba);
+      }
+      const runs = ([
+        [245, 176],
+        [295, 215],
+      ] as const).map(([W, H]) => ({
+        W,
+        H,
+        anchors: new SegmentAnchors(),
+        geom: null as null | { lut: Int32Array; pxPerCm: number; obs: MapBox[] },
+        settled: 0,
+        shown: 0,
+      }));
+      let t0 = -1;
+      let frameId = 0;
+      for (let i = 0; i < 80; i++) {
+        const out = core.step(1 / 30);
+        if (!out) continue;
+        if (t0 < 0) t0 = out.timeS;
+        const p = out.polar;
+        const section = sectionStructures(out.structure, p.samples);
+        const frame = { frameId: ++frameId, timeS: out.timeS, rrS: out.rrS, frozen: false };
+        for (const r of runs) {
+          if (!r.geom) {
+            const m = computeSectorMapping({ ...p, elevationSamples: 1, focusCm: 0 }, r.W, r.H, false);
+            r.geom = {
+              lut: nearestSampleLut(p, m),
+              pxPerCm: m.pxPerCm,
+              obs: labelObstacles(m, p.depthCm),
+            };
+          }
+          const { lut, pxPerCm, obs } = r.geom;
+          if (r.anchors.wants('rest', frame)) {
+            const keep = new Set(r.anchors.view().labels.map((l) => l.id));
+            const stats = computeStructureStats(lut, section, r.W);
+            r.anchors.add(
+              'rest',
+              frame,
+              placeLabels(
+                stats, lut, section, r.W, cutMapLabelFloor(r.W, r.H, false), measure11, keep, undefined, cutMapLabelRank,
+                obs,
+              ),
+              null,
+            );
+          }
+          const view = r.anchors.view();
+          if (!view.settled) continue;
+          r.settled++;
+          const ordered = [...view.labels].sort((a, b) => cutMapLabelRank(a.id) - cutMapLabelRank(b.id));
+          const placed = labelsOnCurrentSection(ordered, lut, section, r.W, pxPerCm, measure11, obs);
+          if (placed.some((l) => l.id === targetId && l.text === targetName)) r.shown++;
+          for (let j = 0; j < placed.length; j++) {
+            const bj = labelBoxOf(placed[j]!, measure11);
+            assert.ok(
+              !obs.some((o) => overlaps(bj, o)),
+              `${caseId} ${viewId} ${r.W}×${r.H}: «${placed[j]!.text}» overlaps obstacle`,
+            );
+            for (let k = j + 1; k < placed.length; k++) {
+              assert.ok(
+                !overlaps(bj, labelBoxOf(placed[k]!, measure11)),
+                `${caseId} ${viewId} ${r.W}×${r.H}: «${placed[j]!.text}» overlaps «${placed[k]!.text}»`,
+              );
+            }
+          }
+        }
+        core.recycle(out.rgba);
+        if (out.timeS - t0 > 2.2 * out.rrS) break;
+      }
+      for (const r of runs) {
+        assert.ok(r.settled >= 10, `${caseId} ${viewId} ${r.W}×${r.H}: settled ${r.settled}`);
+        assert.ok(
+          r.shown >= 0.9 * r.settled,
+          `${caseId} ${viewId} ${r.W}×${r.H}: «${targetName}» shown ${r.shown}/${r.settled}`,
+        );
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+});

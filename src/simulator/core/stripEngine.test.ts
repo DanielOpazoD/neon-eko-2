@@ -61,6 +61,8 @@ import { computeHeartPose } from '@/simulator/anatomy/heartPose';
 import { atrialScale } from '@/simulator/anatomy/classify/atria';
 import { heartAnchors } from '@/simulator/anatomy/heartModel';
 import { pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
+import { evaluateTechnique } from '@/education/technique';
+import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { SimInput, SimOutput } from './protocol';
 
 function baseInput(overrides: Partial<SimInput> = {}): SimInput {
@@ -1530,5 +1532,218 @@ describe('CW depth-invariant cache and strip', () => {
       coreA.dispose();
       coreB.dispose();
     }
+  });
+});
+
+describe('A4C RUPV ostial inflow plume alignment', () => {
+  it('achieves angle <= 25° and pv-s / pv-d velocities within ±15 % of truth across normal and dilated-LA cases', () => {
+    const pvSSpec = getMeasurementSpec('pv-s')!;
+    const pvDSpec = getMeasurementSpec('pv-d')!;
+    for (const caseId of [
+      'normal-excellent-window',
+      'hfref-severe-mr',
+      'mvp-primary-mr',
+      'aortic-stenosis-severe',
+      'mitral-stenosis-severe',
+    ] as const) {
+      const c = loadCaseById(caseId);
+      const probeInit = baseInput({ modality: 'pw', settings: { ...DEFAULT_ACQUISITION, depthCm: 20, frequencyMHz: 1.75 } });
+      const core = new SimulatorCore(c, probeInit);
+      try {
+        const { heart, thorax, tables } = core.models;
+        const baseProbe = canonicalControl(getViewTarget('a4c'), heart, thorax);
+        const A = heartAnchors(heart);
+        const ostiumAt = (ph: number) => {
+          const hp = computeHeartPose(heart, cycleStateAt(tables, ph));
+          const zTop = A.laCenter.z - A.laR.z;
+          const zBottom = hp.zAnn + 0.25;
+          const bo = atrialScale(hp.laBooster, A.laReservoir, hp.state.contraction);
+          const seg = new Float64Array(6);
+          pulmonaryVeinSegment(0, A.laCenter, A.laR, bo, 0.5 * (zTop + zBottom), 0.5 * (zBottom - zTop), seg, {
+            nx: A.laPostN.x,
+            ny: A.laPostN.y,
+            nz: A.laPostN.z,
+            d: A.laPostD,
+          });
+          return seg;
+        };
+        const sS = ostiumAt(0.28);
+        const sD = ostiumAt(0.65);
+        const oxT = heartToTorso(heart.frame, {
+          x: 0.5 * (sS[0]! + sD[0]!),
+          y: 0.5 * (sS[1]! + sD[1]!),
+          z: 0.5 * (sS[2]! + sD[2]!),
+        });
+        let bestTilt = 0;
+        let bestDist = Infinity;
+        for (let tilt = -10; tilt <= 10; tilt += 0.5) {
+          const p = { ...baseProbe, tiltDeg: baseProbe.tiltDeg + tilt };
+          const bm = beamFrameFromPose(poseFromControl(thorax, p));
+          const dist = Math.abs(dot(sub(oxT, bm.origin), bm.normal));
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestTilt = tilt;
+          }
+        }
+        const probe = { ...baseProbe, tiltDeg: baseProbe.tiltDeg + bestTilt };
+        const bm = beamFrameFromPose(poseFromControl(thorax, probe));
+        const toOst = sub(oxT, bm.origin);
+        const rCm = Math.hypot(toOst.x, toOst.y, toOst.z);
+        const thetaRad = Math.atan2(dot(toOst, bm.lateral), dot(toOst, bm.forward));
+        const spectral = {
+          ...spectralDefaultsFor('pw'),
+          scaleMps: 1.0,
+          baselineShiftMps: 0.2,
+          gateLengthCm: 0.3,
+          wallFilterMps: 0.04,
+        };
+        core.setInput(
+          baseInput({
+            probe,
+            modality: 'pw',
+            settings: { ...DEFAULT_ACQUISITION, depthCm: rCm > 15 ? 20 : 18, frequencyMHz: 1.75 },
+            spectral,
+            cursorThetaRad: thetaRad,
+            gateDepthCm: rCm,
+            display: { width: 480, height: 380 },
+          }),
+        );
+        let out: SimOutput | null = null;
+        for (let i = 0; i < 48; i++) out = core.step(0.05) ?? out;
+        assert.ok(out && out.gate && out.view, `${caseId} output`);
+        assert.equal(out.view.bestViewId, 'a4c', `${caseId} stays A4C`);
+        assert.ok(
+          out.gate.flowAngleDeg !== null && out.gate.flowAngleDeg <= 25,
+          `${caseId} RUPV angle=${out.gate.flowAngleDeg?.toFixed(1)}° must be <= 25°`,
+        );
+        const marks = core.phaseMarks();
+        const techS = evaluateTechnique(pvSSpec, {
+          modality: 'pw',
+          viewId: out.view.bestViewId,
+          viewScore: out.view.score,
+          phase: 0.5 * (marks.ejectionStart + marks.ejectionEnd),
+          phaseMarks: marks,
+          gate: out.gate,
+        });
+        const techD = evaluateTechnique(pvDSpec, {
+          modality: 'pw',
+          viewId: out.view.bestViewId,
+          viewScore: out.view.score,
+          phase: marks.mitralOpen + 0.06,
+          phaseMarks: marks,
+          gate: out.gate,
+        });
+        assert.equal(techS.findings.find((f) => f.code === 'alignment')?.level, 'ok', `${caseId} pv-s alignment`);
+        assert.equal(techD.findings.find((f) => f.code === 'alignment')?.level, 'ok', `${caseId} pv-d alignment`);
+        assert.equal(techS.findings.find((f) => f.code === 'placement')?.level, 'ok', `${caseId} pv-s placement`);
+
+        // Verify strip peak velocities for S and D against model truth (±15 %)
+        const st = core.spectralStrip;
+        const { vMin, vMax } = out.spectralRange;
+        const span = vMax - vMin;
+        let sPeak = 0;
+        let dPeak = 0;
+        for (let col = 0; col < Math.min(st.cols, st.head); col++) {
+          const ph = st.phase[col]!;
+          const inSys = ph >= marks.ejectionStart && ph <= marks.ejectionEnd;
+          const inEarlyDia = ph >= marks.mitralOpen && ph <= Math.min(marks.eEnd, marks.hasAWave ? marks.aStart : 1);
+          if (!inSys && !inEarlyDia) continue;
+          const base = col * SPECTRAL_BINS;
+          let colMax = 0;
+          let peakBin = -1;
+          for (let b = 0; b < SPECTRAL_BINS; b++) {
+            const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+            if (Math.abs(v) < spectral.wallFilterMps + 0.015) continue;
+            const amp = st.data![base + b]!;
+            if (amp > colMax) {
+              colMax = amp;
+              peakBin = b;
+            }
+          }
+          if (peakBin < 0 || colMax <= envelopeThreshold(colMax, spectral)) continue;
+          const vPeak = vMax - ((peakBin + 0.5) / SPECTRAL_BINS) * span;
+          if (inSys && Math.abs(vPeak) > Math.abs(sPeak)) sPeak = vPeak;
+          if (inEarlyDia && Math.abs(vPeak) > Math.abs(dPeak)) dPeak = vPeak;
+        }
+        const truthS = core.truth.pulmonaryVein.sMps;
+        const truthD = core.truth.pulmonaryVein.dMps;
+        assert.ok(
+          Math.abs(sPeak - truthS) <= 0.15 * Math.abs(truthS),
+          `${caseId} pv-s ${sPeak.toFixed(2)} vs truth ${truthS.toFixed(2)} m/s`,
+        );
+        assert.ok(
+          Math.abs(dPeak - truthD) <= 0.15 * Math.abs(truthD),
+          `${caseId} pv-d ${dPeak.toFixed(2)} vs truth ${truthD.toFixed(2)} m/s`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('preserves end-expiratory PV D velocity in free breathing when A > E (aortic-stenosis-severe)', () => {
+    const asCase = loadCaseById('aortic-stenosis-severe');
+    const measureOstialD = (respiration: 'expiration' | 'free-breathing', seconds: number): number => {
+      const core = new SimulatorCore(
+        asCase,
+        baseInput({
+          modality: '2d',
+          patient: { position: 'left-lateral', respiration, headElevationDeg: 0 },
+          display: { width: 96, height: 96 },
+        }),
+      );
+      const internals = core as unknown as { flow: FlowFieldParams; tablesVersion: number };
+      const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+      const seg = new Float64Array(6);
+      let version = -1;
+      let maxBeatD = 0;
+      try {
+        for (let t = 0; t < seconds; t += 0.05) {
+          core.step(0.05);
+          if (internals.tablesVersion === version) continue;
+          version = internals.tablesVersion;
+          const { heart, tables } = core.models;
+          const flow = internals.flow;
+          const tm = tables.timings;
+          const pv = flow.pulmonaryVeins;
+          const A = heartAnchors(heart);
+          const ePhase = (tm.mitralOpenS + tm.eAccelS) / tables.rrS;
+          const hp = computeHeartPose(heart, cycleStateAt(tables, ePhase, flow.flowPeaks));
+          const zTop = pv.laCenter.z - pv.laR.z;
+          const zBottom = hp.zAnn + 0.25;
+          const bo = atrialScale(hp.laBooster, pv.laReservoir, hp.state.contraction);
+          pulmonaryVeinSegment(0, pv.laCenter, pv.laR, bo, 0.5 * (zTop + zBottom), 0.5 * (zBottom - zTop), seg, {
+            nx: A.laPostN.x,
+            ny: A.laPostN.y,
+            nz: A.laPostN.z,
+            d: A.laPostD,
+          });
+          fs.vx = fs.vy = fs.vz = fs.dispersion = fs.present = 0;
+          samplePulmonaryVeins(flow, tables, hp, ePhase, seg[0]!, seg[1]!, seg[2]!, fs);
+          maxBeatD = Math.max(maxBeatD, Math.hypot(fs.vx, fs.vy, fs.vz));
+        }
+      } finally {
+        core.dispose();
+      }
+      return maxBeatD;
+    };
+
+    const heldD = measureOstialD('expiration', 1.2);
+    const freeExpD = measureOstialD('free-breathing', 6.0);
+    const coreTruth = new SimulatorCore(asCase, baseInput({ modality: '2d', display: { width: 96, height: 96 } }));
+    const truthD = coreTruth.truth.pulmonaryVein.dMps;
+    coreTruth.dispose();
+    assert.ok(
+      Math.abs(heldD - truthD) <= 0.15 * truthD,
+      `held AS pv-d ${heldD.toFixed(3)} vs truth ${truthD.toFixed(3)} m/s`,
+    );
+    assert.ok(
+      Math.abs(freeExpD - truthD) <= 0.15 * truthD,
+      `free-breathing end-expiratory AS pv-d ${freeExpD.toFixed(3)} vs truth ${truthD.toFixed(3)} m/s`,
+    );
+    assert.ok(
+      Math.abs(freeExpD - heldD) <= 0.05 * heldD,
+      `free-breathing end-expiratory AS pv-d (${freeExpD.toFixed(3)}) must match held expiration (${heldD.toFixed(3)})`,
+    );
   });
 });

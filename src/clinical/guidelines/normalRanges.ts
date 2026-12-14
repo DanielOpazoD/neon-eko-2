@@ -126,6 +126,8 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'lvot-dynamic-gradient': same({ high: 30, highExclusive: true, referenceId: 'ase-hcm-2022' }),
   // mitral E respiratory fall: > 25 % sensitive, > 30 % specific for tamponade; the model gives 35 % there, 16 % elsewhere
   'mitral-e-variation': same({ high: 25, referenceId: 'ase-tte-2019' }),
+  // tricuspid E inspiratory rise: > 60 % supports tamponade (ASE pericardial / TTE 2019); model gives 68 % there, 20 % normal
+  'tricuspid-e-variation': same({ high: 60, referenceId: 'ase-tte-2019' }),
 };
 
 /** ASE 2025 Table 6 uses strict '<' limits by age. Without age use its all-age Key Point 2 limits.

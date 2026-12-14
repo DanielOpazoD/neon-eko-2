@@ -502,3 +502,39 @@ test('LV EDD and ESD ground truth match the PLAX anteroseptal-inferolateral SDF 
   }
 });
 
+test('transmitral aPeakMps ground truth derives directly from actual beat tables across all 10 cases and AF', () => {
+  for (const { id } of CASE_INPUTS) {
+    const c = loadCaseById(id);
+    const { tables } = buildCaseModels(c, REST_PATIENT);
+    const truth = computeGroundTruth(c, tables);
+    const dt = tables.rrS / tables.n;
+    const aPeakTime = Math.min(tables.rrS - 0.5 * dt, 0.5 * (tables.timings.aStartS + tables.timings.aEndS));
+    const idx = Math.min(tables.n - 1, Math.max(0, Math.floor(aPeakTime / dt)));
+    const expectedA =
+      tables.timings.hasAWave && tables.mvEffectiveAreaCm2 > 0
+        ? (tables.mitralFlowMlps[idx] ?? 0) / (tables.mvEffectiveAreaCm2 * 100)
+        : 0;
+    assert.ok(
+      Math.abs(truth.mitral.aPeakMps - expectedA) < 1e-6,
+      `${id}: mitral.aPeakMps (${truth.mitral.aPeakMps.toFixed(4)}) must match beat table (${expectedA.toFixed(4)})`,
+    );
+    assert.ok(
+      truth.mitral.eOverA !== null &&
+        Math.abs(truth.mitral.eOverA - (truth.mitral.ePeakEndExpiratoryMps ?? truth.mitral.ePeakMps) / truth.mitral.aPeakMps) < 1e-6,
+      `${id}: mitral.eOverA must stay consistent with beat-table E and A`,
+    );
+  }
+
+  // Severe rheumatic MS preserves presystolic accentuation above the holodiastolic gradient (~1.722 m/s vs declared 1.60 m/s)
+  const sevMs = truthFor('mitral-stenosis-severe');
+  assert.ok(
+    Math.abs(sevMs.mitral.aPeakMps - 1.7224) < 0.01,
+    `severe MS beat-table A peak expected ~1.722 m/s, got ${sevMs.mitral.aPeakMps.toFixed(4)}`,
+  );
+
+  // AF loses organized atrial contraction (aPeakMps === 0, eOverA === null)
+  const af = truthFor(makeAfTestCase());
+  assert.equal(af.mitral.aPeakMps, 0);
+  assert.equal(af.mitral.eOverA, null);
+});
+

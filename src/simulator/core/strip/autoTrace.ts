@@ -530,16 +530,26 @@ export function autoTraceBestSystolicBeat(
   for (const cand of candidates) {
     let sys0 = -1;
     let sys1 = -1;
+    let ej0 = -1;
+    let ej1 = -1;
     for (let c = cand.c0; c <= cand.c1; c++) {
       const ph = stripPhase[c] ?? 0;
       if (ph >= winStartPhase && ph <= winEndPhase) {
         if (sys0 < 0) sys0 = c;
         sys1 = c;
       }
+      if (ph >= ejStart && ph <= ejEnd) {
+        if (ej0 < 0) ej0 = c;
+        ej1 = c;
+      }
     }
     if (sys0 < 0 || sys1 - sys0 < 4) continue;
 
-    if (modal && detectSpectralAliasing(strip, cols, sys0, sys1, spectral)) {
+    // For LVOT PW ejection, bound the aliasing check strictly to [ejStart, ejEnd] so post-closure
+    // diastolic AR jet bleed inside the +0.06 tracing pad does not falsely reject a clean ejection.
+    const aliasC0 = outflow === 'lvot' && !holo && ej0 >= 0 && ej1 > ej0 ? ej0 : sys0;
+    const aliasC1 = outflow === 'lvot' && !holo && ej0 >= 0 && ej1 > ej0 ? ej1 : sys1;
+    if (modal && detectSpectralAliasing(strip, cols, aliasC0, aliasC1, spectral)) {
       if (outflow === 'lvot') { rejected ??= lvotAliasFailure; continue; }
       return {
         ok: false,

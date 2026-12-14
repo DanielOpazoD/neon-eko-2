@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   autoKeyAction,
   focusOwnsKey,
+  handleEscapeShortcut,
   keepFocusOffTab,
   freezeKeyApplies,
   frozenArrowStep,
@@ -15,6 +16,12 @@ import {
   typesText,
   visibleShortcuts,
 } from './shortcuts';
+import {
+  cancelGuidedAutoMeasure,
+  isGuidedAutoMeasureRunning,
+  runGuidedAutoMeasure,
+} from '@/ui/display/autoMeasureOrchestrator';
+import { useSimStore } from './store';
 
 /** A focus target as the handlers read it: tag, input type, role, aria-disabled and editability. */
 function el(
@@ -237,5 +244,51 @@ describe('keyboard shortcuts', () => {
     assert.ok(learner.some((s) => s.keys === 'Supr / Retroceso' && /deshacer el último punto/.test(s.action)));
     assert.deepEqual(visibleShortcuts(true), SHORTCUTS);
     assert.equal(new Set(SHORTCUTS.map((s) => s.keys)).size, SHORTCUTS.length, 'keys are unique (React keys)');
+  });
+
+  it('Escape cancels an in-flight 1-click guided auto-measurement before manual tool cleanup', async () => {
+    const original = useSimStore.getState();
+    let release!: () => void;
+    try {
+      useSimStore.setState({
+        mode: 'exam',
+        examFinished: false,
+        ui: { ...original.ui, screen: 'simulator' },
+      });
+      const pending = runGuidedAutoMeasure('rv-2d', undefined, {
+        runAutoChamberVolume: () =>
+          new Promise((resolve) => {
+            release = () => resolve({ ok: false, chamber: 'rv', reason: 'no-frame', message: '' });
+          }),
+      } as never);
+      assert.equal(isGuidedAutoMeasureRunning(), true);
+      let clearedManual = false;
+      const handled = handleEscapeShortcut({
+        activeMeasurementId: 'lv-edd',
+        activeTool: 'caliper',
+        teachingPointerOn: false,
+        teachingArrows: [],
+        reviewLinkParentId: null,
+        reviewSelectedId: null,
+        setActiveMeasurement: () => {
+          clearedManual = true;
+        },
+        setActiveTool: () => {
+          clearedManual = true;
+        },
+        setTeachingPointer: () => {},
+        clearTeachingArrows: () => {},
+        armReviewLink: () => {},
+        selectReviewMarker: () => {},
+      });
+      assert.equal(handled, true);
+      assert.equal(isGuidedAutoMeasureRunning(), false);
+      assert.equal(clearedManual, false, 'Escape prioritizes cancelling the running auto-measurement');
+      release();
+      await pending;
+    } finally {
+      cancelGuidedAutoMeasure();
+      useSimStore.setState(original);
+    }
   });
 });

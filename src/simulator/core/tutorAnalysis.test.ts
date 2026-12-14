@@ -105,27 +105,31 @@ it('does not reset or flash tutorAnalysis on tintMap or invertLR toggles, and re
     const settledBeat = out.beatIndex;
     const settledTutor = core.tutorView;
 
-    // Pure presentation toggles (tintMap, invertLR) must not restart tutorAnalysis or flash mid-beat
+    // Pure presentation toggles (tintMap, invertLR) and smoothing/filter controls (sri, edgeEnhance, persistence)
+    // must not restart tutorAnalysis or flash mid-beat
     let checkedSameBeat = 0;
     for (const patch of [
       { tintMap: 'sepia' as const },
       { invertLR: true },
       { tintMap: 'cool-blue' as const, invertLR: false },
+      { sri: 0.8 },
+      { edgeEnhance: 0.4 },
+      { persistence: 0.6 },
     ]) {
       current = { ...current, settings: { ...current.settings, ...patch } };
       core.setInput(current);
       const next = core.step(dt);
       assert.ok(next);
-      assert.equal(next.beatIndex, settledBeat, 'expected presentation toggles to execute within settledBeat');
+      assert.equal(next.beatIndex, settledBeat, 'expected presentation/filter toggles to execute within settledBeat');
       assert.equal(
         shown(next),
         settledTutor,
-        `presentation toggle ${JSON.stringify(patch)} flashed tutorAnalysis mid-beat`,
+        `presentation/filter toggle ${JSON.stringify(patch)} flashed tutorAnalysis mid-beat`,
       );
       assert.equal(core.tutorView, settledTutor);
       checkedSameBeat++;
     }
-    assert.equal(checkedSameBeat, 3);
+    assert.equal(checkedSameBeat, 6);
 
     // HD Write-Zoom alters the polar grid: must reset analysisCounter and refresh immediately on frame 0
     const beforeZoom = core.tutorView;
@@ -220,4 +224,115 @@ it('adapts analysis stride to formed cadence in Color Doppler HIGH (tamponade 11
   );
   assert.ok(hocm.tutorChanges >= 2, `expected beat-boundary tutor updates in hocm-sam, got ${hocm.tutorChanges}`);
   assert.ok(hocm.finalTutor && hocm.finalTutor.score > 0);
+});
+
+it('settles a same-pose console setting change via running beat median during the initial partial beat, then returns to once-per-beat updates', () => {
+  const input = baseInput({ quality: 'low', rendererBackend: 'procedural' });
+  const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
+  try {
+    const res = core.request({ kind: 'canonicalControl', viewId: 'psax-pm' });
+    assert.ok(res?.kind === 'canonicalControl');
+    // Slight caudal offset produces measurable beat-phase score variation so we can verify settling directly
+    const probe = { ...res.control, v: res.control.v - 1 };
+    let current: SimInput = { ...input, probe };
+    core.setInput(current);
+    const dt = 1 / 27;
+
+    // Advance into early beat 1 so tutorAnalysis is settled and we have plenty of beat 1 left for multiple analyses
+    let out: SimOutput | null = null;
+    for (let i = 0; i < 40; i++) {
+      out = core.step(dt) ?? out;
+      if (out && out.beatIndex >= 1 && core.tutorView) break;
+    }
+    assert.ok(out && out.beatIndex >= 1 && core.tutorView);
+    const changeBeat = out.beatIndex;
+
+    // Trigger a same-pose console edit (DR + grayMap) early in changeBeat: frame 0 shows immediately,
+    // subsequent analyses within changeBeat track the running median-by-score of beatAnalyses,
+    // and once beat index advances, tutorAnalysis returns strictly to once-per-beat updates.
+    current = {
+      ...current,
+      settings: { ...current.settings, dynamicRangeDb: 54, grayMap: 'high-contrast' },
+    };
+    core.setInput(current);
+
+    const frame0 = core.step(dt);
+    assert.ok(frame0 && frame0.view);
+    assert.equal(frame0.beatIndex, changeBeat);
+    assert.equal(shown(frame0), frame0.view, 'frame 0 after console edit must show immediate analysis');
+
+    const partialBeatAnalyses: ViewAnalysis[] = [frame0.view];
+    let prevRaw = frame0.view;
+    let settledMidBeatChecks = 0;
+    let prevTutorAfterBeat: ViewAnalysis | null = null;
+    let prevBeatAfter = changeBeat;
+    let postSettleBeats = new Set<number>();
+
+    for (let i = 0; i < 80; i++) {
+      const next = core.step(dt);
+      if (!next || !next.view) continue;
+      if (next.beatIndex === changeBeat) {
+        if (next.view !== prevRaw) {
+          partialBeatAnalyses.push(next.view);
+          prevRaw = next.view;
+          const sorted = [...partialBeatAnalyses].sort((a, b) => a.score - b.score);
+          const expectedMedian = sorted[sorted.length >> 1]!;
+          assert.equal(
+            shown(next),
+            expectedMedian,
+            `during settling beat (${partialBeatAnalyses.length} analyses), tutorView must match running median-by-score`,
+          );
+          settledMidBeatChecks++;
+        }
+      } else {
+        postSettleBeats.add(next.beatIndex);
+        const t = shown(next);
+        if (prevTutorAfterBeat !== null && t !== prevTutorAfterBeat) {
+          assert.notEqual(
+            next.beatIndex,
+            prevBeatAfter,
+            `after settling beat ended, tutorView must not change mid-beat ${next.beatIndex}`,
+          );
+        }
+        prevTutorAfterBeat = t;
+        prevBeatAfter = next.beatIndex;
+      }
+    }
+    assert.ok(settledMidBeatChecks >= 2, `expected >= 2 settling updates in initial partial beat, got ${settledMidBeatChecks}`);
+    assert.ok(postSettleBeats.size >= 2, `expected >= 2 post-settle beats verified, got ${postSettleBeats.size}`);
+
+    // Moving the probe (pose change) must NOT enable settling: tutorView stays fixed after frame 0 until the next beat
+    const movedBeat = prevBeatAfter;
+    // Step to the start of a fresh beat so multiple analyses happen in that beat
+    let startBeat = movedBeat;
+    for (let i = 0; i < 35; i++) {
+      const next = core.step(dt);
+      if (next && next.beatIndex > movedBeat) {
+        startBeat = next.beatIndex;
+        break;
+      }
+    }
+    const moved = { ...probe, u: probe.u + 0.35 };
+    core.setInput({ ...current, probe: moved });
+    const poseFrame0 = core.step(dt);
+    assert.ok(poseFrame0 && poseFrame0.view);
+    assert.equal(poseFrame0.beatIndex, startBeat);
+    const poseTutor0 = shown(poseFrame0);
+    assert.equal(poseTutor0, poseFrame0.view);
+    let poseAnalysesInBeat = 1;
+    let lastPoseRaw = poseFrame0.view;
+    for (let i = 0; i < 35; i++) {
+      const next = core.step(dt);
+      if (!next || !next.view) continue;
+      if (next.beatIndex !== startBeat) break;
+      if (next.view !== lastPoseRaw) {
+        poseAnalysesInBeat++;
+        lastPoseRaw = next.view;
+      }
+      assert.equal(shown(next), poseTutor0, 'pose change must keep frame-0 tutorAnalysis steady until beat boundary');
+    }
+    assert.ok(poseAnalysesInBeat >= 2, `expected >= 2 analyses during pose-change beat, got ${poseAnalysesInBeat}`);
+  } finally {
+    core.dispose();
+  }
 });

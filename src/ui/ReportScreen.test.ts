@@ -4,7 +4,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useSimStore } from '@/app/store';
 import { loadCaseById } from '@/cases';
+import { makeAfTestCase } from '@/cases/testFixtures';
+import { expectedFindings } from '@/education/impression';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import type { Measurement } from '@/simulator/measurements/types';
 import { ReportScreen } from './ReportScreen';
 
 type Sim = ReturnType<typeof useSimStore.getInitialState>;
@@ -67,5 +70,118 @@ describe('the reason under a corrected impression finding', () => {
     const finishedExam = checkboxes(render({ ...base, mode: 'exam', impressionChecked: false, examFinished: true }));
     assert.ok(finishedExam.length > 0);
     assert.ok(finishedExam.every((tag) => /\bdisabled\b/.test(tag)), 'finished exam locks every checkbox');
+  });
+
+  it('reveals full missed-finding debrief on a finished blank exam while keeping a running blank exam blind', () => {
+    const expected = expectedFindings(truth);
+    const activeBlank = render({
+      caseId: 'hocm-sam',
+      truth,
+      mode: 'exam',
+      examFinished: false,
+      impressionChecked: false,
+      impressionSelection: [],
+    });
+    assert.match(activeBlank, /data-impression-score=""/);
+    assert.doesNotMatch(activeBlank, /data-impression-result="1"/);
+    assert.doesNotMatch(activeBlank, /class="finding (?:ok|bad|missed)"/);
+    assert.deepEqual(whyIds(activeBlank), []);
+    assert.doesNotMatch(activeBlank, /hallazgos registrados/);
+
+    const finishedBlank = render({
+      caseId: 'hocm-sam',
+      truth,
+      mode: 'exam',
+      examFinished: true,
+      impressionChecked: false,
+      impressionSelection: [],
+    });
+    assert.match(finishedBlank, /data-impression-score="0"/);
+    assert.match(finishedBlank, /data-impression-result="1"/);
+    assert.match(finishedBlank, new RegExp(`Impresión: <b>0/100</b> · correctos 0 · omitidos ${expected.length} · sobrantes 0`));
+    const missedIds = [...finishedBlank.matchAll(/class="finding missed" data-finding="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(new Set(missedIds), new Set(expected));
+    const ids = whyIds(finishedBlank);
+    for (const id of ['ef-normal', 'asymmetric-septal-hypertrophy', 'lvot-obstruction', 'mr-mild', 'la-dilated']) {
+      assert.ok(ids.includes(id), `expected data-finding-why for ${id}`);
+    }
+    assert.ok(!ids.includes('as-none'), '-none group left blank stays silenced by correctionBasis');
+  });
+
+  it('does not leak hidden AF rhythm through conclusion supporting values before the exam is finished', () => {
+    const afCase = makeAfTestCase();
+    const afTruth = computeGroundTruth(afCase);
+    const laDilated: Measurement = {
+      id: 'la1',
+      measurementId: 'la-volume',
+      kind: 'volume',
+      label: 'Volumen de la AI',
+      value: 80,
+      units: 'mL',
+      modality: '2d',
+      sourceViewId: 'a4c',
+      viewScore: 90,
+      frameId: 1,
+      phase: 0.35,
+      timeS: 0.35,
+      geometry: [],
+      imageQualityScore: 90,
+      userAssisted: true,
+      referenceGuidelineIds: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      technique: { score: 1, findings: [] },
+    };
+    const afBase = {
+      caseId: 'normal-excellent-window',
+      truth: afTruth,
+      measurements: [laDilated],
+      impressionSelection: ['filling-pressure-elevated'],
+    } satisfies Partial<Sim>;
+
+    const activeExam = render({ ...afBase, mode: 'exam', examFinished: false });
+    const activeConclusion = activeExam.match(/<section class="cr-section cr-conclusion">[\s\S]*?<\/section>/)?.[0] ?? '';
+    assert.match(activeConclusion, /Presión de llenado izquierda elevada \(IVAI \d+ mL\/m²\)/);
+
+    const finishedExam = render({ ...afBase, mode: 'exam', examFinished: true });
+    const finishedConclusion = finishedExam.match(/<section class="cr-section cr-conclusion">[\s\S]*?<\/section>/)?.[0] ?? '';
+    assert.match(finishedConclusion, /<li>Presión de llenado izquierda elevada<\/li>/);
+    assert.doesNotMatch(finishedConclusion, /IVAI/);
+  });
+
+  it('does not score 100/100 or grade findings when truth is null on a finished exam, while keeping active-exam count', () => {
+    const finishedNullBlank = render({
+      caseId: 'hocm-sam',
+      truth: null,
+      mode: 'exam',
+      examFinished: true,
+      impressionChecked: false,
+      impressionSelection: [],
+    });
+    assert.match(finishedNullBlank, /data-impression-score=""/);
+    assert.doesNotMatch(finishedNullBlank, /data-impression-result="1"/);
+    assert.doesNotMatch(finishedNullBlank, /100\/100/);
+    assert.doesNotMatch(finishedNullBlank, /class="finding (?:ok|bad|missed)"/);
+
+    const finishedNullSelected = render({
+      caseId: 'hocm-sam',
+      truth: null,
+      mode: 'exam',
+      examFinished: true,
+      impressionChecked: false,
+      impressionSelection: ['ef-normal'],
+    });
+    assert.match(finishedNullSelected, /data-impression-score=""/);
+    assert.doesNotMatch(finishedNullSelected, /data-impression-result="1"/);
+    assert.doesNotMatch(finishedNullSelected, /class="finding (?:ok|bad|missed)"/);
+
+    const activeNullSelected = render({
+      caseId: 'hocm-sam',
+      truth: null,
+      mode: 'exam',
+      examFinished: false,
+      impressionChecked: false,
+      impressionSelection: ['ef-normal'],
+    });
+    assert.match(activeNullSelected, /1 hallazgos registrados; se evalúan al finalizar el examen\./);
   });
 });

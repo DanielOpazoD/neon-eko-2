@@ -43,9 +43,9 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
       if (s.measurements[i]!.measurementId === id) return s.measurements[i]!;
     return null;
   };
-  // the technique grade names the view the image shows («Vista A2C: … se mide en A4C»): not during an exam (decision 154)
+  // the technique grade names the view the image shows («Vista A2C: … se mide en A4C»): hidden while an exam runs, shown once finished (decision 154)
   const policy = modePolicy(s.mode);
-  const gradeTechnique = policy.showViewFeedback;
+  const gradeTechnique = showsCaseIdentity(s.mode, s.examFinished);
   const closed = examClosed(s);
 
   const row = (spec: MeasurementSpec) => {

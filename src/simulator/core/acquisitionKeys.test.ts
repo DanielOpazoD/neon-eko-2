@@ -22,7 +22,9 @@ import {
   colorCpuAcquisitionKey,
   colorGeometryKey,
   patientKey,
+  persistenceSettingsKey,
   resolveFrozenColorSettings,
+  resolveFrozenDisplaySettings,
   simInputKey,
   stripAcquisitionKey,
 } from './acquisitionKeys';
@@ -306,7 +308,7 @@ test('a PW high-PRF toggle reaches the worker and starts a newly calibrated stri
   );
 });
 
-test('analysisSettingsKey omits pure presentation tintMap and invertLR while keeping HD Write-Zoom and acquisition settings', () => {
+test('analysisSettingsKey omits tintMap, invertLR, sri, edgeEnhance, and persistence while keeping HD Write-Zoom and acquisition settings', () => {
   const base = { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] };
   const baseAnalysis = analysisSettingsKey(base);
   const baseAcq = acquisitionSettingsKey(base);
@@ -328,18 +330,25 @@ test('analysisSettingsKey omits pure presentation tintMap and invertLR while kee
     }
   }
 
-  const flipped = { ...base, invertLR: !base.invertLR };
-  assert.equal(
-    analysisSettingsKey(flipped),
-    baseAnalysis,
-    'toggling invertLR must not invalidate analysisSettingsKey',
-  );
-  assert.notEqual(
-    acquisitionSettingsKey(flipped),
-    baseAcq,
-    'toggling invertLR must still change acquisitionSettingsKey',
-  );
-  assert.notEqual(simInputKey(makeInput({ settings: base })), simInputKey(makeInput({ settings: flipped })));
+  for (const patch of [
+    { invertLR: !base.invertLR },
+    { sri: 0.9 },
+    { edgeEnhance: 0.6 },
+    { persistence: 0.75 },
+  ]) {
+    const next = { ...base, ...patch };
+    assert.equal(
+      analysisSettingsKey(next),
+      baseAnalysis,
+      `toggling ${JSON.stringify(patch)} must not invalidate analysisSettingsKey`,
+    );
+    assert.notEqual(
+      acquisitionSettingsKey(next),
+      baseAcq,
+      `toggling ${JSON.stringify(patch)} must still change acquisitionSettingsKey`,
+    );
+    assert.notEqual(simInputKey(makeInput({ settings: base })), simInputKey(makeInput({ settings: next })));
+  }
 
   // HD Write-Zoom alters the polar grid (`polarSpecFor`) and must stay in analysisSettingsKey
   for (const zoom of [1.5, 2.0]) {
@@ -357,7 +366,6 @@ test('analysisSettingsKey omits pure presentation tintMap and invertLR while kee
     { dynamicRangeDb: 50 },
     { grayMap: 'vivid' as const },
     { harmonics: !base.harmonics },
-    { sri: 0.9 },
     { spatialCompound: 0 },
     { powerDb: -6 },
     { tgcDb: [3, 0, 0, 0, 0, 0, 0, 0] },
@@ -368,6 +376,91 @@ test('analysisSettingsKey omits pure presentation tintMap and invertLR while kee
       `acquisition change ${JSON.stringify(patch)} must invalidate analysisSettingsKey`,
     );
   }
+});
+
+test('persistenceSettingsKey tracks pre-grayMap console/echo settings and excludes grayMap, tintMap, invertLR, and persistence', () => {
+  const base = { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] };
+  const baseKey = persistenceSettingsKey(base);
+
+  for (const patch of [
+    { grayMap: 'vivid' as const },
+    { grayMap: 'high-contrast' as const },
+    { tintMap: 'sepia' as const },
+    { invertLR: !base.invertLR },
+    { persistence: 0.8 },
+  ]) {
+    assert.equal(
+      persistenceSettingsKey({ ...base, ...patch }),
+      baseKey,
+      `post-persistence change ${JSON.stringify(patch)} must not invalidate persistenceSettingsKey`,
+    );
+  }
+
+  for (const patch of [
+    { gainDb: base.gainDb + 6 },
+    { tgcDb: [4, 0, 0, 0, 0, 0, 0, 0] },
+    { dynamicRangeDb: 45 },
+    { powerDb: -6 },
+    { frequencyMHz: 1.75 },
+    { harmonics: !base.harmonics },
+    { focusCm: 12 },
+    { sri: 0.8 },
+    { spatialCompound: 0.9 },
+    { edgeEnhance: 0.5 },
+    { depthCompensationDbPerCmMHz: 0.9 },
+    { harmonicScatterElevation: true },
+  ]) {
+    assert.notEqual(
+      persistenceSettingsKey({ ...base, ...patch }),
+      baseKey,
+      `pre-grayMap change ${JSON.stringify(patch)} must invalidate persistenceSettingsKey`,
+    );
+  }
+});
+
+test('resolveFrozenDisplaySettings keeps acquisition controls locked while applying live gain, TGC, DR, grayMap, and tintMap', () => {
+  const acquired = {
+    ...DEFAULT_ACQUISITION,
+    depthCm: 16,
+    sectorDeg: 80,
+    focusCm: 9,
+    frequencyMHz: 2.5,
+    harmonics: true,
+    powerDb: -6,
+    gainDb: -3,
+    tgcDb: [0, 0, 0, 0, 0, 0, 0, 0],
+    dynamicRangeDb: 70,
+    grayMap: 'clinical' as const,
+    tintMap: 'gray' as const,
+  };
+  const live = {
+    ...acquired,
+    depthCm: 22,
+    sectorDeg: 60,
+    focusCm: 14,
+    frequencyMHz: 1.75,
+    harmonics: false,
+    powerDb: 0,
+    gainDb: 6,
+    tgcDb: [4, 2, 0, 0, -2, -4, 0, 0],
+    dynamicRangeDb: 45,
+    grayMap: 'vivid' as const,
+    tintMap: 'sepia' as const,
+  };
+  const resolved = resolveFrozenDisplaySettings(acquired, live);
+  assert.equal(resolved.depthCm, 16);
+  assert.equal(resolved.sectorDeg, 80);
+  assert.equal(resolved.focusCm, 9);
+  assert.equal(resolved.frequencyMHz, 2.5);
+  assert.equal(resolved.harmonics, true);
+  assert.equal(resolved.powerDb, -6);
+
+  assert.equal(resolved.gainDb, 6);
+  assert.deepEqual(resolved.tgcDb, [4, 2, 0, 0, -2, -4, 0, 0]);
+  assert.notEqual(resolved.tgcDb, live.tgcDb, 'tgcDb should be defensively cloned');
+  assert.equal(resolved.dynamicRangeDb, 45);
+  assert.equal(resolved.grayMap, 'vivid');
+  assert.equal(resolved.tintMap, 'sepia');
 });
 
 test('stripAcquisitionKey makes CW depth-invariant within 24 cm while preserving focus, range, Track 3 power, and non-CW sensitivity', () => {

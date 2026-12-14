@@ -123,6 +123,43 @@ const bandQ = (baseQ: number, i: number): number =>
   Math.max(2.2, baseQ * (0.75 + 0.35 * (i / (AUDIO_BANDS - 1))));
 
 /**
+ * Velocity distance from 0 m/s below which a Nyquist boundary is ignored for audio aliasing
+ * detection: on shifted baselines (e.g. mitral PW [-0.13, +1.07] or LVOT PW [-1.51, +0.19]),
+ * the boundary near zero sits right on slow cavity flow / baseline clutter.
+ */
+function aliasingEdgeFloorMps(wfMps: number, scaleMps: number): number {
+  return Math.min((wfMps > 0 ? wfMps : 0.15) + 0.12, 0.75 * scaleMps);
+}
+
+/**
+ * Compute audio aliasing intensity (0..1) from top and bottom Nyquist-edge power.
+ * - Ignores boundaries within `aliasingEdgeFloorMps` of 0 m/s.
+ * - Requires bilateral wrap (`2·√(top·bot)/total`) when the baseline is shifted, dropping
+ *   unidirectional unaliased shifted-baseline false positives to 0 while preserving true wrap.
+ * - Keeps single-edge detection on unshifted ranges (where both edges sit at ±scaleMps).
+ */
+function computeAliasingIntensity(
+  aliasing: boolean,
+  topEdgePower: number,
+  botEdgePower: number,
+  totalPower: number,
+  vMin: number,
+  vMax: number,
+  scaleMps: number,
+  wfMps: number,
+): number {
+  if (!aliasing || !(totalPower > 1e-5)) return 0;
+  const edgeFloor = aliasingEdgeFloorMps(wfMps, scaleMps);
+  const topP = Math.abs(vMax) > edgeFloor ? topEdgePower : 0;
+  const botP = Math.abs(vMin) > edgeFloor ? botEdgePower : 0;
+  const shifted = Math.abs(vMax + vMin) > 1e-6 * scaleMps;
+  const raw = shifted
+    ? (2 * Math.sqrt(topP * botP)) / totalPower
+    : (topP + botP) / totalPower;
+  return Math.max(0, Math.min(1, raw));
+}
+
+/**
  * Pure spectral-to-audio quadrature filterbank mapper.
  * Integrates EVERY bin of the 128-bin spectral column (no skipped narrow laminar peaks), maps
  * positive velocities to the forward (left) channel and negative velocities to the reverse (right)
@@ -202,8 +239,10 @@ export function computeDopplerAudioFrame(
 
   let totalPower = 0;
   let activeBins = 0;
-  let edgePower = 0;
+  let topEdgePower = 0;
+  let botEdgePower = 0;
   let binMax = 0;
+  const scaleMps = span / 2;
 
   if (hasColumn) {
     const nBins = Math.min(SPECTRAL_BINS, column!.length);
@@ -213,7 +252,7 @@ export function computeDopplerAudioFrame(
     }
     const noiseFloor = audioFloor(binMax);
     const noiseCeiling = envelopeNoiseCeiling({ gainDb: opts.gainDb ?? 0 });
-    const scaleMps = span / 2;
+    const edgeFloor = aliasingEdgeFloorMps(wfMps, scaleMps);
 
     for (let b = 0; b < nBins; b++) {
       const amp = column![b] ?? 0;
@@ -226,10 +265,10 @@ export function computeDopplerAudioFrame(
       totalPower += p;
       activeBins++;
 
-      // In PW/TDI, energy hugging the top/bottom Nyquist fold indicates active aliasing wrap.
-      if (aliasing) {
-        const edgeDist = Math.min(Math.abs(vMax - v), Math.abs(v - vMin));
-        if (edgeDist < 0.18 * scaleMps) edgePower += p;
+      // In PW/TDI, energy hugging the top/bottom Nyquist fold (away from zero clutter) indicates wrap.
+      if (aliasing && Math.abs(v) > edgeFloor) {
+        if (vMax - v < 0.18 * scaleMps) topEdgePower += p;
+        if (v - vMin < 0.18 * scaleMps) botEdgePower += p;
       }
 
       bands.deposit(posPower, negPower, v, p);
@@ -243,8 +282,16 @@ export function computeDopplerAudioFrame(
       ? weightToClickLevel(opts.clickWeight, signalPower)
       : occupancyClick(occupancy, binMax);
   const turbulence = occupancyTurbulence(occupancy);
-  const aliasingIntensity =
-    aliasing && totalPower > 1e-5 ? Math.max(0, Math.min(1, edgePower / totalPower)) : 0;
+  const aliasingIntensity = computeAliasingIntensity(
+    aliasing,
+    topEdgePower,
+    botEdgePower,
+    totalPower,
+    vMin,
+    vMax,
+    scaleMps,
+    wfMps,
+  );
 
   // Laminar flows get sharper, more musical bandpass Q; turbulent jets & aliased edges widen Q for
   // authentic harsh blood-scatterer hiss.
@@ -354,6 +401,8 @@ function reducedPowerFrame(
   const fullFloor = audioFloor(fullMax);
   const receivedFloor = audioFloor(binMax);
   const scaleMps = span / 2;
+  const vMin = vMax - span;
+  const edgeFloor = aliasingEdgeFloorMps(wfMps, scaleMps);
 
   const flowPos = new Float64Array(AUDIO_BANDS);
   const flowNeg = new Float64Array(AUDIO_BANDS);
@@ -361,16 +410,19 @@ function reducedPowerFrame(
   const hissNeg = new Float64Array(AUDIO_BANDS);
   let fullTotal = 0;
   let fullActive = 0;
-  let fullEdge = 0;
+  let fullTopEdge = 0;
+  let fullBotEdge = 0;
   let receivedTotal = 0;
   let receivedActive = 0;
-  let receivedEdge = 0;
+  let receivedTopEdge = 0;
+  let receivedBotEdge = 0;
   let echoes = 0;
   for (let b = 0; b < nBins; b++) {
     const v = vMax - ((b + 0.5) / nBins) * span;
     if (Math.abs(v) < wfMps * 0.85) continue;
-    const edge =
-      aliasing && Math.min(Math.abs(vMax - v), Math.abs(v - (vMax - span))) < 0.18 * scaleMps;
+    const farFromZero = aliasing && Math.abs(v) > edgeFloor;
+    const atTop = farFromZero && vMax - v < 0.18 * scaleMps;
+    const atBot = farFromZero && v - vMin < 0.18 * scaleMps;
     // the full-power column as the calibrated sound reads it: occupancy, aliasing, compression and the flow's bands
     if (full[b]! > fullFloor) {
       const excess = (full[b]! - fullFloor) / Math.max(1e-4, 1 - fullFloor);
@@ -378,7 +430,8 @@ function reducedPowerFrame(
       const p = excess * excess * (isEcho[b] ? 1 : HISS_POWER);
       fullTotal += p;
       fullActive++;
-      if (edge) fullEdge += p;
+      if (atTop) fullTopEdge += p;
+      if (atBot) fullBotEdge += p;
       if (isEcho[b]) {
         echoes++;
         bands.deposit(flowPos, flowNeg, v, p);
@@ -392,17 +445,34 @@ function reducedPowerFrame(
       const p = excess * excess * (isEcho[b] ? signalPower : HISS_POWER);
       receivedTotal += p;
       receivedActive++;
-      if (edge) receivedEdge += p;
+      if (atTop) receivedTopEdge += p;
+      if (atBot) receivedBotEdge += p;
       if (!isEcho[b]) bands.deposit(hissPos, hissNeg, v, p);
     }
   }
 
   const fullOccupancy = fullActive / SPECTRAL_BINS;
   const turbulence = occupancyTurbulence(fullOccupancy);
-  const aliasingIntensity =
-    aliasing && fullTotal > 1e-5 ? Math.max(0, Math.min(1, fullEdge / fullTotal)) : 0;
-  const receivedAliasing =
-    aliasing && receivedTotal > 1e-5 ? Math.max(0, Math.min(1, receivedEdge / receivedTotal)) : 0;
+  const aliasingIntensity = computeAliasingIntensity(
+    aliasing,
+    fullTopEdge,
+    fullBotEdge,
+    fullTotal,
+    vMin,
+    vMax,
+    scaleMps,
+    wfMps,
+  );
+  const receivedAliasing = computeAliasingIntensity(
+    aliasing,
+    receivedTopEdge,
+    receivedBotEdge,
+    receivedTotal,
+    vMin,
+    vMax,
+    scaleMps,
+    wfMps,
+  );
   const flowBaseQ = baseBandQ(turbulence, aliasingIntensity);
   const hissBaseQ = baseBandQ(occupancyTurbulence(receivedActive / SPECTRAL_BINS), receivedAliasing);
   const flowScale = compressionGain(fullTotal);

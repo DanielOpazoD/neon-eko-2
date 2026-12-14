@@ -32,9 +32,9 @@ import {
   cancelGuidedAutoMeasure,
   measuresAcquiredImage,
   runGuidedAutoMeasure,
+  useAutoMeasureProgress,
   type AutoMeasureActionId,
   type AutoMeasureSource,
-  type OrchestratorProgress,
 } from '../display/autoMeasureOrchestrator';
 import { MeasurementPanel } from '../MeasurementPanel';
 import { CaptureLightbox } from '../CaptureLightbox';
@@ -220,7 +220,7 @@ function MeasureWorkspace() {
   );
   const subTab = s.measureSection ?? 'medir';
   const setSubTab = (measureSection: MeasureSubTab) => s.setUi({ measureSection });
-  const [progress, setProgress] = useState<OrchestratorProgress | null>(null);
+  const progress = useAutoMeasureProgress();
   const [notice, setNotice] = useState<{ kind: 'ok' | 'review' | 'err'; text: string } | null>(null);
   // a result that went well is on the image already: its line goes by itself; a review or an error stays until closed
   useEffect(() => {
@@ -234,15 +234,11 @@ function MeasureWorkspace() {
   const showView = policy.showViewFeedback;
   const showIdentity = showsCaseIdentity(s.mode, s.examFinished);
 
-  // Cancel any running guided auto-measurement on unmount or exam closure
+  // Clear local notice on session or mode change; in-flight auto-measurement cancellation lives in the orchestrator
+  // so switching right-console tabs (Vistas / Ajustes / Estudio / Motilidad) keeps the run alive.
   useEffect(() => {
-    setProgress(null);
     setNotice(null);
-    return cancelGuidedAutoMeasure;
   }, [s.sessionEpoch, s.mode]);
-  useEffect(() => {
-    if (s.closed) cancelGuidedAutoMeasure();
-  }, [s.closed]);
 
   // Narrow Zustand HUD selectors: only re-render when view, frozen frameId, or 0.5 s quantized cine window changes.
   const currentViewId = useHudStore((h) => (showView ? (h.hud?.view?.bestViewId ?? null) : null));
@@ -268,8 +264,7 @@ function MeasureWorkspace() {
     setNotice(null);
     // the learner's frozen image of this view and modality is measured as acquired, not acquired again
     const own = measuresAcquiredImage(AUTO_MEASURE_SPECS[actionId], useHudStore.getState().hud, useSimStore.getState().frozen);
-    const res = await runGuidedAutoMeasure(actionId, setProgress, undefined, own ? 'current' : source);
-    setProgress(null);
+    const res = await runGuidedAutoMeasure(actionId, undefined, undefined, own ? 'current' : source);
     if (!res.cancelled) {
       const m = res.ok && showView && actionId === 'lvot-vti'
         ? latestByMeasurementId(useSimStore.getState().measurements, 'lvot-vti') : undefined;
@@ -282,7 +277,6 @@ function MeasureWorkspace() {
   const armFreeTool = (tool: MeasurementTool, freezeCurrentFrame = false) => {
     if (s.closed) return;
     cancelGuidedAutoMeasure();
-    setProgress(null);
     const st = useSimStore.getState();
     const frame = useHudStore.getState().hud;
     if (freezeCurrentFrame && !st.frozen && frame?.acquisition?.caseId === st.caseId &&
@@ -295,7 +289,6 @@ function MeasureWorkspace() {
   const inspectFrame = (frameId: number, target: 'ed' | 'es' = 'ed') => {
     if (s.closed) return;
     cancelGuidedAutoMeasure();
-    setProgress(null);
     if (!s.frozen) s.toggleFreeze();
     s.jumpCinePhase(target, frameId, true);
   };
@@ -373,25 +366,6 @@ function MeasureWorkspace() {
 
       {subTab === 'motilidad' ? <WallMotionWorksheet key={s.sessionEpoch} /> : subTab === 'medir' ? (
         <>
-          {progress && (
-            <div className="auto-run-bar" role="status" aria-live="polite">
-              <span className="auto-run-main">
-                <span className="capture-dot" aria-hidden="true" />
-                <span className="auto-run-text">{progress.phaseLabel}</span>
-              </span>
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => {
-                  cancelGuidedAutoMeasure();
-                  setProgress(null);
-                }}
-              >
-                Cancelar
-              </button>
-            </div>
-          )}
-
           {notice && !progress && (
             <div
               className={`auto-ef-notice auto-notice-row ${notice.kind}`}
@@ -477,7 +451,7 @@ function MeasureWorkspace() {
       ) : (
         <CapturasWorksheet
           s={s}
-          showView={showView}
+          showView={showIdentity}
           showIdentity={showIdentity}
           displayedFrameId={displayedFrameId}
           cineWindow={cineWindow}

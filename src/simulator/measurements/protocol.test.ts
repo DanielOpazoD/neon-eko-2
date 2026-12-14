@@ -161,3 +161,27 @@ test('the LV basal diameter is an unscored end-diastolic A4C caliper, invalid on
   assert.equal(finding('rv-focused', lv, 'view'), 'invalid');
   assert.equal(finding('a4c', Array<number>(24).fill(Structure.RvCavity), 'placement'), 'invalid');
 });
+
+test('tricuspid-e is an early-diastolic A4C PW velocity with end-expiratory truth across all cases and outside MEASURE_CHAINS', () => {
+  const spec = getMeasurementSpec('tricuspid-e')!;
+  assert.ok(spec);
+  assert.deepEqual([spec.kind, spec.units, spec.tool, spec.phase, spec.group], ['velocity', 'm/s', 'velocity', 'early-diastole', 'right']);
+  assert.deepEqual(spec.modalities, ['pw']);
+  assert.deepEqual(spec.views, ['a4c']);
+  assert.deepEqual(spec.placement?.structures, [Structure.RvCavity, Structure.TricuspidValve]);
+  assert.equal(spec.maxAngleDeg, 25);
+  assert.equal(spec.tolerancePct, 15);
+  for (const c of CASE_INPUTS) {
+    const def = loadCaseById(c.id);
+    const fixed = computeGroundTruth(def);
+    const free = computeGroundTruth(def, undefined, { breathing: true });
+    const tvE = fixed.rightHeart.tricuspidEPeakEndExpiratoryMps;
+    assert.ok(tvE !== undefined && Number.isFinite(tvE) && tvE > 0.3 && tvE < 1.5, `${c.id}: tvE=${tvE}`);
+    assert.equal(free.rightHeart.tricuspidEPeakEndExpiratoryMps, tvE, `${c.id}: end-expiratory truth invariant to breathing`);
+    assert.equal(truthFor('tricuspid-e', fixed)?.value, tvE, c.id);
+    assert.ok(!def.requiredMeasurements.some((r) => r.measurementId === 'tricuspid-e'), `${c.id} requires tricuspid-e`);
+  }
+  assert.equal(rangeFlag('tricuspid-e-variation', 'male', 68), 'high');
+  assert.equal(rangeFlag('tricuspid-e-variation', 'female', 60), 'normal');
+  assert.equal(rangeFlag('tricuspid-e-variation', 'male', 20), 'normal');
+});

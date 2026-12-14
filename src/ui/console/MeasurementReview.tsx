@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useSimStore } from '@/app/store';
-import { examClosed, modePolicy } from '@/app/modePolicy';
+import { examClosed, showsCaseIdentity } from '@/app/modePolicy';
 import { polarToPixel } from '@/simulator/renderer/scanConvert';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -153,7 +153,7 @@ export function MeasurementReview({
   const measurements = useSimStore(s => s.measurements);
   const closed = useSimStore(examClosed);
   const removeMeasurement = useSimStore(s => s.removeMeasurement);
-  const feedback = useSimStore(s => modePolicy(s.mode).showViewFeedback);
+  const feedback = useSimStore((s) => showsCaseIdentity(s.mode, s.examFinished));
   useLayoutEffect(() => {
     const dialog = ref.current;
     const invoker = document.activeElement;

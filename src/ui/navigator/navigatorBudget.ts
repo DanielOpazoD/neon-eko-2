@@ -120,6 +120,7 @@ export function shouldRenderNavigatorFrame(
 export interface NavigatorStoreSlice {
   probe: unknown;
   mode: unknown;
+  frozen: boolean;
   settings: { depthCm: number; sectorDeg: number };
   reviewMarkers: unknown;
   reviewSelectedId: unknown;
@@ -152,6 +153,7 @@ export function navigatorStoreChanged(
   if (
     prev.probe !== next.probe ||
     prev.mode !== next.mode ||
+    prev.frozen !== next.frozen ||
     prev.settings.depthCm !== next.settings.depthCm ||
     prev.settings.sectorDeg !== next.settings.sectorDeg ||
     prev.reviewMarkers !== next.reviewMarkers ||
@@ -180,6 +182,25 @@ export function navigatorStoreChanged(
     a.reviewMode !== b.reviewMode ||
     a.showHints !== b.showHints
   );
+}
+
+/** Minimal slice of `useHudStore` that can invalidate the 3D navigator on frozen toggle or frozen cine scrub. */
+export interface NavigatorHudSlice {
+  hud: { frozen: boolean; frameId: number } | null;
+}
+
+/**
+ * Returns true only when frozen state toggles or a new frozen cine frame arrives — zero extra redraws during live
+ * playback (live heart motion is already driven by `shouldRenderNavigatorFrame` phase slots).
+ */
+export function navigatorHudChanged(
+  prev: NavigatorHudSlice,
+  next: NavigatorHudSlice,
+): boolean {
+  const prevFrozen = prev.hud?.frozen ?? false;
+  const nextFrozen = next.hud?.frozen ?? false;
+  if (nextFrozen !== prevFrozen) return true;
+  return nextFrozen && next.hud?.frameId !== prev.hud?.frameId;
 }
 
 /**
