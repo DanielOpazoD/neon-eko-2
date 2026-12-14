@@ -109,32 +109,58 @@ export function explainAnalysis(
       out.push(reducedPowerCause(v.reducedPowerDb, noisy, settings.harmonics, spectral));
       raisesGain = !noisy;
     } else if (!(v.poorContact && !over) && !(penetrationCause && !over)) {
-      // the console setting behind the greys, as viewQuality's `gainHint` names it: THI off, a frequency above the default
+      // the console setting behind the greys, as viewQuality's `gainHint` names it: THI off, a frequency above the default,
+      // or TGC bands lowered/raised over the LV in 2D
+      const twoDConsole = modality === undefined || modality === '2d';
       const clutter = over && !settings.harmonics;
       const clutterAndGain = clutter && settings.gainDb > THI_CLEARS_GAIN_DB;
+      const tgcHigh =
+        over &&
+        !clutter &&
+        twoDConsole &&
+        v.lvBloodTgcDb !== undefined &&
+        v.lvBloodTgcDb >= TGC_HINT_MIN_CUT_DB &&
+        v.lvBloodTgcDb >= settings.gainDb - DEFAULT_ACQUISITION.gainDb;
       const attenuated = !over && settings.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz;
-      raisesGain = !over && !attenuated;
+      const tgcLow =
+        !over &&
+        !attenuated &&
+        twoDConsole &&
+        v.lvTgcDb !== undefined &&
+        v.lvTgcDb <= -TGC_HINT_MIN_CUT_DB &&
+        -v.lvTgcDb >= DEFAULT_ACQUISITION.gainDb - settings.gainDb;
+      raisesGain = !over && !attenuated && !tgcLow;
       out.push({
         code: over ? 'over-gain' : 'under-gain',
         cause: clutter
           ? 'Sin armónicos (THI apagado), el clutter y el eco de la sangre aclaran la cavidad.'
-          : over
-            ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
-            : attenuated
-              ? `A ${frequencyText(settings.frequencyMHz)} el haz se atenúa más: los ecos del miocardio quedan bajo el umbral de la escala.`
-              : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
+          : tgcHigh
+            ? 'La TGC está subida a la profundidad de la cavidad: se amplifican los ecos débiles y el ruido en esa zona.'
+            : over
+              ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
+              : attenuated
+                ? `A ${frequencyText(settings.frequencyMHz)} el haz se atenúa más: los ecos del miocardio quedan bajo el umbral de la escala.`
+                : tgcLow
+                  ? 'La TGC está bajada a la profundidad del miocardio: los ecos de esa zona quedan bajo el umbral de la escala.'
+                  : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
         effect: over
           ? 'La sangre se aclara hacia el gris del miocardio y el borde endocárdico se pierde: las paredes parecen más gruesas y la cavidad más pequeña.'
-          : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
+          : tgcLow
+            ? 'Las paredes se ven oscuras y discontinuas a esa profundidad; subir la ganancia global aclararía de más el resto del sector.'
+            : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
         remedy: clutter
           ? clutterAndGain
             ? 'Activa THI y baja la ganancia.'
             : 'Activa THI.'
-          : over
-            ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
-            : attenuated
-              ? PENETRATION_REMEDY
-              : 'Sube la ganancia o la TGC en la zona oscura.',
+          : tgcHigh
+            ? 'Baja las bandas de TGC de la zona brillante o pulsa Reset en TGC.'
+            : over
+              ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
+              : attenuated
+                ? PENETRATION_REMEDY
+                : tgcLow
+                  ? 'Sube las bandas de TGC de la zona oscura o pulsa Reset en TGC.'
+                  : 'Sube la ganancia o la TGC en la zona oscura.',
       });
     }
   }
@@ -163,6 +189,8 @@ const PENETRATION_MHZ = 1.75;
 const PENETRATION_REMEDY = 'Usa Penetración (frecuencia más baja).';
 /** viewQuality's: above this gain (dB) THI alone does not clear a bright cavity (HFrEF A4C with THI on: 0.96 at +3 dB). */
 const THI_CLEARS_GAIN_DB = 3;
+/** viewQuality's: least TGC cut or boost (dB) over the LV that the tutor names instead of global gain. */
+const TGC_HINT_MIN_CUT_DB = 3;
 
 /** viewQuality's `frequencyText`, copied because this module may import only its types (see above). */
 function frequencyText(mhz: number): string {
