@@ -40,13 +40,17 @@ import { add, cross, dot, normalize, scale, sub, v3 } from '@/core/vec3';
  * the atrium (1.2 % of the sector). Over twenty healthy hearts of a four-chamber CT atlas (Rodero et al., PLoS Comput Biol
  * 2021) the cava 3 cm from the atrium lies 3.8 cm right of the aortic valve, 1.3 cm above it and 1.0 cm behind, and its
  * direction there (the normal of the ring where the atlas cut it) is up and back, (0.08, 0.62, −0.78) in the torso.
- * The junction is now the atrium's surface in the torso direction SVC_JUNCTION_TORSO from its centre, SVC_JUNCTION_INSET_CM
- * inside it; an entry segment SVC_ENTRY_CM long takes the atlas direction, and the rest rises.
+ * The junction is now the atrium's surface in the torso direction SVC_JUNCTION_TORSO from its centre (superior-posterior
+ * roof), SVC_JUNCTION_INSET_CM inside it; an entry segment SVC_ENTRY_CM long leaves up and back along SVC_ENTRY_TORSO
+ * (close to the Rodero CT atlas direction) before rising vertically along `tSup`, keeping the cava clear of the apical
+ * five-chamber plane without a sharp elbow.
  */
-export const SVC_JUNCTION_TORSO: readonly [number, number, number] = [-0.15, 1, -0.15];
+export const SVC_JUNCTION_TORSO: readonly [number, number, number] = [-0.3, 0.62, -0.73];
 export const SVC_JUNCTION_INSET_CM = 1.0;
-export const SVC_ENTRY_TORSO: readonly [number, number, number] = [0.08, 0.62, -0.78];
+export const SVC_ENTRY_TORSO: readonly [number, number, number] = [0.08, 0.55, -0.83];
 export const SVC_ENTRY_CM = 1.5;
+const SVC_JUNCTION_REF_TORSO: readonly [number, number, number] = [-0.15, 1, -0.15];
+const SVC_ENTRY_REF_TORSO: readonly [number, number, number] = [0.08, 0.62, -0.78];
 /**
  * The right atrial appendage leaves the atrium's anterosuperior face (decisions 323-324), in front of the cava's junction,
  * the crista terminalis between them: its base is the atrium's surface in the torso direction RAA_BASE_TORSO from its
@@ -222,11 +226,13 @@ export function anchors(m: HeartModel): Anchors {
   // venae cavae: SVC from the RA's top (decision 324), IVC from the posterior RA floor downward and back
   const tvZ0 = 0.7;
   // the cava joins the atrium at its top in the torso, and leaves it up and back before it rises (decision 324)
-  const svcUp = normalize(dirH(v3(...SVC_JUNCTION_TORSO)));
+  const svcJuncTorso = m.atrialVolumeReference ? SVC_JUNCTION_REF_TORSO : SVC_JUNCTION_TORSO;
+  const svcEntryTorso = m.atrialVolumeReference ? SVC_ENTRY_REF_TORSO : SVC_ENTRY_TORSO;
+  const svcUp = normalize(dirH(v3(...svcJuncTorso)));
   const svcReach =
     1 / Math.hypot(svcUp.x / raRx, svcUp.y / raRy, svcUp.z / raRz) - SVC_JUNCTION_INSET_CM;
   const svcA = add(raCenter, scale(svcUp, svcReach));
-  const svcM = add(svcA, scale(normalize(dirH(v3(...SVC_ENTRY_TORSO))), SVC_ENTRY_CM));
+  const svcM = add(svcA, scale(normalize(dirH(v3(...svcEntryTorso))), SVC_ENTRY_CM));
   const raaU = normalize(dirH(v3(...RAA_BASE_TORSO)));
   const raaBase = add(
     raCenter,
@@ -315,7 +321,7 @@ export function anchors(m: HeartModel): Anchors {
     raaBase,
     svcM,
     svcB: add(svcM, scale(tSup, 4.2 - SVC_ENTRY_CM)),
-    svcR: 0.9,
+    svcR: m.atrialVolumeReference ? 0.9 : 0.76,
     ivcA,
     ivcB: add(ivcA, scale(ivcDir, 5.0)),
     ivcR: a.ivc.diameterCm / 2,
@@ -528,7 +534,7 @@ export function heartLandmarks(m: HeartModel): Landmark[] {
       id: 'svc',
       label: 'Vena cava superior',
       p: add(A.svcA, scale(sub(A.svcB, A.svcA), 0.4)),
-      radius: 0.9,
+      radius: A.svcR,
     },
     {
       id: 'ivc',

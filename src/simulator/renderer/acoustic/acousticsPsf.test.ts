@@ -421,7 +421,9 @@ test('lung reaches the posterolateral sac and the precordial fat keeps its subco
     { ...REST_PATIENT, position: 'subcostal-supine' });
   classifyThorax(subcostal, 5.95, -4.68, -4.33, sample, 0.1);
   assert.equal(sample.structure, Structure.Liver);
-  classifyThorax(subcostal, 5.95, -3.5, -4.33, sample, 0.1);
+  // Smooth RV epicardium places diaphragmY at -3.477 cm here (was -3.509 cm under ±2.5 mm noise), so probe
+  // the precordial fat layer cleanly above the dome at y = -3.40 cm.
+  classifyThorax(subcostal, 5.95, -3.4, -4.33, sample, 0.1);
   assert.equal(sample.structure, Structure.PericardialFat);
 });
 

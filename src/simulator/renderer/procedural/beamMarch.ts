@@ -20,6 +20,9 @@ import {
   contactCoupling,
   GRAIN_THRESHOLD,
   refractionEdgeLossNp,
+  REFRACT_COMP_SUPPRESS,
+  REFRACT_DECAY_NP_PER_CM,
+  REFRACT_MAX_TOTAL_NP,
   SOFT_TISSUE_ATTEN_DB,
   TRANSMISSION_FLOOR,
 } from '../acoustic/acoustics';
@@ -168,9 +171,12 @@ export function beamMarch(
   const n = lines * samples;
   const dr = spec.depthCm / samples;
   const dTheta = spec.sectorRad / lines;
+  const comp = Math.max(0, Math.min(1, spatialCompound));
+  const refCap = REFRACT_MAX_TOTAL_NP * (1 - REFRACT_COMP_SUPPRESS * comp);
   // 1. each line's pencil: the transmission reaching each body-tissue sample, without the probe's coupling, kept in `tr`
   for (let li = 0; li < lines; li++) {
     let t = 1;
+    let refAcc = 0;
     const liL = li > 0 ? li - 1 : 0;
     const liR = li < lines - 1 ? li + 1 : lines - 1;
     for (let si = 0; si < samples; si++) {
@@ -185,7 +191,14 @@ export function beamMarch(
         dr,
         spatialCompound,
       );
-      t *= Math.exp(-(atten[i]! + refNp));
+      let refStep = 0;
+      if (refNp > 0) {
+        refStep = Math.min(refNp, Math.max(0, refCap - refAcc));
+        refAcc += refStep;
+      } else if (refAcc > 0) {
+        refAcc = Math.max(0, refAcc - REFRACT_DECAY_NP_PER_CM * dr);
+      }
+      t *= Math.exp(-(atten[i]! + refStep));
       if (t < TRANSMISSION_FLOOR) t = TRANSMISSION_FLOOR;
     }
   }

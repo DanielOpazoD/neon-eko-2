@@ -836,13 +836,29 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const kk = classifyAt(px + nX * k * e, py + nY * k * e, pz + nZ * k * e, s2);
           if (kk > 0 && s2.tissue !== Tissue.Lung) {
             acoustic(s2, kk === 2, acB);
-            if (endOn > 0 && tissue === Tissue.Blood && (s.structure === Structure.AorticRoot || s.structure === Structure.Lvot)
-                && s2.tissue === Tissue.VesselWall && s2.structure === Structure.AorticRoot) {
-              const axial = (spec.depthCm / spec.samples) * (s2.nx * dhx + s2.ny * dhy + s2.nz * dhz);
-              const lateral = Math.max(r * dTheta, beamHalfWidthCm(r, focus)) * (s2.nx * pxH + s2.ny * pyH + s2.nz * pzH);
-              const cell = Math.max(0.0001, Math.hypot(axial, lateral));
-              const parallax = e * Math.abs(s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z);
-              const detached = endOn * smoothstep(cell, 2 * cell, parallax);
+            const isAoSide =
+              kk === 2 &&
+              endOn > 0 &&
+              (s.structure === Structure.AorticRoot || s.structure === Structure.Lvot) &&
+              s2.tissue === Tissue.VesselWall &&
+              s2.structure === Structure.AorticRoot;
+            const isLaSide =
+              !ctx.scene.heartClassifier &&
+              kk === 2 &&
+              s.structure === Structure.LaCavity &&
+              s2.tissue === Tissue.Myocardium &&
+              s2.structure === Structure.LaWall;
+            if (tissue === Tissue.Blood && (isAoSide || isLaSide)) {
+              const outOfPlane = Math.abs(s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z);
+              let detached: number;
+              if (isAoSide) {
+                const axial = (spec.depthCm / spec.samples) * (s2.nx * dhx + s2.ny * dhy + s2.nz * dhz);
+                const lateral = Math.max(r * dTheta, beamHalfWidthCm(r, focus)) * (s2.nx * pxH + s2.ny * pyH + s2.nz * pzH);
+                const cell = Math.max(0.0001, Math.hypot(axial, lateral));
+                detached = endOn * smoothstep(cell, 2 * cell, e * outOfPlane);
+              } else {
+                detached = smoothstep(0.5, 0.68, outOfPlane);
+              }
               acB.sigma += detached * (sigma - acB.sigma);
               acB.spec += detached * (specular - acB.spec);
             }

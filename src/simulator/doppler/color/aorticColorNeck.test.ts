@@ -88,7 +88,8 @@ test('PLAX colour shows the AR neck within the 20 % its vena contracta is scored
   const median = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]!;
   const widths: number[] = [];
   let last = -1;
-  for (let i = 0; i < 140; i++) {
+  // Sample ~6 beats at low tier (~12 high-flow diastolic frames) so single-pixel 1 mm grid flips do not skew the median.
+  for (let i = 0; i < 260; i++) {
     core.step(0.025);
     const f = cine.newest;
     if (i < 8 || !f?.colorVel || f.frameId === last) continue;

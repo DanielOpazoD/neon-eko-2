@@ -221,7 +221,7 @@ function heartEnvelope(
   const czL = (la.z - lr.z + m.physiology.mapseCm + 0.25) / 2;
   const dAppendages = smin(
     leftAppendageDistance(la, lr, czL, 1, 0, x, y, z) - LAA_WALL_CM,
-    rightAppendageLumen(A.raaBase, A.avCenter, 1, x, y, z) - LAA_WALL_CM,
+    rightAppendageLumen(A.raaBase, A.avCenter, 1, x, y, z, Boolean(m.atrialVolumeReference)) - LAA_WALL_CM,
     0.8,
   );
   return smin(

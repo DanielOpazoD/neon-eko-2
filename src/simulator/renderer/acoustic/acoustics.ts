@@ -693,6 +693,10 @@ export function myoCvibGain(contraction: number, segMotion: number): number {
 export const REFRACT_EDGE_NP_PER_CM = 7.5;
 export const REFRACT_MAX_DELTA = 0.16;
 export const REFRACT_COMP_SUPPRESS = 0.5;
+/** Physical saturation ceiling (Np; 0.46 Np ≈ 4.0 dB at comp=0, halved at comp=1) for one grazing interface. */
+export const REFRACT_MAX_TOTAL_NP = 0.46;
+/** Relaxation rate (Np/cm) of the per-interface refractive budget across non-grazing homogeneous tissue. */
+export const REFRACT_DECAY_NP_PER_CM = 0.16;
 
 /** Relative acoustic wave speed (km/s) for soft/collagenous refracting tissues; 0 for non-refracting or shadowed classes. */
 export function tissueSpeedRel(tissue: number): number {
@@ -916,6 +920,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   REFRACT_EDGE_NP_PER_CM,
   REFRACT_MAX_DELTA,
   REFRACT_COMP_SUPPRESS,
+  REFRACT_MAX_TOTAL_NP,
+  REFRACT_DECAY_NP_PER_CM,
   VALVE_SNAP_SPEC_DROP,
   VALVE_SNAP_DIFFUSE_BOOST,
   VALVE_SNAP_TRAIL_GAIN,

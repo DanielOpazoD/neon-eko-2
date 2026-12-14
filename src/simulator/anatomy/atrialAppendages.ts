@@ -14,8 +14,11 @@ interface Point3 {
 
 /** The right atrial appendage (decisions 323, 388, 389): its tip from the aortic valve's centre and its radii (cm). */
 export const RAA_TIP_FROM_AV: readonly [number, number, number] = [-2.7, 1.6, -2.4];
-export const RAA_BASE_R_CM = 1.1;
-export const RAA_TIP_R_CM = 1;
+export const RAA_BASE_R_CM = 0.85;
+export const RAA_TIP_R_CM = 0.55;
+/** Calibrated RAA radii (cm) preserved for `atrialVolumeReference` (Rodero CT atrial volume fit). */
+export const RAA_BASE_R_REF_CM = 1.1;
+export const RAA_TIP_R_REF_CM = 1.0;
 
 /**
  * Distance (cm) to the right atrial appendage's lumen at radial scale `bo` (decision 323): a round cone from its base on
@@ -28,6 +31,7 @@ export function rightAppendageLumen(
   x: number,
   y: number,
   z: number,
+  ref = false,
 ): number {
   return sdRoundCone(
     x,
@@ -39,10 +43,20 @@ export function rightAppendageLumen(
     av.x + RAA_TIP_FROM_AV[0],
     av.y + RAA_TIP_FROM_AV[1],
     av.z + RAA_TIP_FROM_AV[2],
-    RAA_BASE_R_CM * bo,
-    RAA_TIP_R_CM * bo,
+    (ref ? RAA_BASE_R_REF_CM : RAA_BASE_R_CM) * bo,
+    (ref ? RAA_TIP_R_REF_CM : RAA_TIP_R_CM) * bo,
   );
 }
+
+/**
+ * Left atrial appendage origin and axis fractions in LA semi-axis units: anchored at √(0.72² + 0.48²) = 0.865 < 1.0
+ * of the radial scale `bo` so the ostium remains open into the cavity throughout diastole even in dilated atria, while
+ * angling anterolaterally (Rodero CT atlas x ∈ [0.75, 1.25]) clear of the A5C cut.
+ */
+export const LAA_BASE_X_FRAC = 0.72;
+export const LAA_BASE_Y_FRAC = 0.48;
+export const LAA_TIP_DX_FRAC = 0.45;
+export const LAA_TIP_DY_CM = 2.0;
 
 /**
  * Distance (cm) to the left atrial appendage's pouch at radial scale `bo`, its lobes adding `lobe` to the radius: a
@@ -59,15 +73,17 @@ export function leftAppendageDistance(
   y: number,
   z: number,
 ): number {
+  const x0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
+  const y0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
   return sdCapsule(
     x,
     y,
     z,
-    la.x + lr.x * 0.55,
-    la.y + lr.y * 0.55,
+    x0,
+    y0,
     czL + 0.4,
-    la.x + lr.x * 0.95,
-    la.y + lr.y * 0.55 + 2.0,
+    x0 + lr.x * LAA_TIP_DX_FRAC,
+    y0 + LAA_TIP_DY_CM,
     czL + 0.9,
     0.55 * bo + lobe,
   );

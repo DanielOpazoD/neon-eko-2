@@ -8,6 +8,7 @@ import {
   atrialQuadrature,
   ATRIAL_QUADRATURE_POINTS,
   LA_LATERAL_HINGE_CM,
+  LA_LATERAL_WALL_FRONT_FREE_CM,
   sizedLeftAtrium,
 } from './laGeometry';
 
@@ -33,9 +34,14 @@ function measureLa(
   // the wall's distance from the centre along its normal (and nothing behind the wall)
   const n = a.laPostN;
   const ahead = Math.max(0, a.laPostD - (a.laCenter.x * n.x + a.laCenter.y * n.y + cz * n.z));
+  const free = 1 / (1 + 2 * m.anatomy.pericardium.effusionCm);
+  const domeFreedom = free * free;
   const latReach = hp.valves.mitral.cx + hp.valves.mitral.R + LA_LATERAL_HINGE_CM - a.laCenter.x;
   const ex = Math.max(a.laR.x, latReach) + Math.max(0, n.x) * ahead,
-    ey = a.laR.y + Math.max(0, n.y) * ahead,
+    ey =
+      a.laR.y +
+      (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom) +
+      Math.max(0, n.y) * ahead,
     ez = rz + Math.max(0, n.z) * ahead;
   const sx = a.laR.x + Math.max(0, -n.x) * ahead,
     sy = a.laR.y + Math.max(0, -n.y) * ahead,

@@ -171,6 +171,8 @@ export const LA_LATERAL_WALL_HALF_AP_CM = 0.8;
  * 1-2 cm of wall cut obliquely and fat between the atrium and the aortic root in the five-chamber view.
  */
 export const LA_LATERAL_WALL_FRONT_CM = 0.4;
+/** Additional anterior reach (cm) of the unobstructed lateral LA wall (faded out under pericardial effusion compression). */
+export const LA_LATERAL_WALL_FRONT_FREE_CM = 0.2;
 export const LA_LATERAL_WALL_FRONT_RAMP_CM = 1;
 /** The band's centre lies this far (cm) in front of the lateral hinge's depth, where the four-chamber plane crosses the ring. */
 export const LA_LATERAL_WALL_AHEAD_CM = 0.2;

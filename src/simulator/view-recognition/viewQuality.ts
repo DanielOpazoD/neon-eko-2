@@ -45,6 +45,9 @@ import {
   CHEST_WALL_ATTEN_DB,
   contactCoupling,
   refractionEdgeLossNp,
+  REFRACT_COMP_SUPPRESS,
+  REFRACT_DECAY_NP_PER_CM,
+  REFRACT_MAX_TOTAL_NP,
   softTissueTransmission,
   TRANSMISSION_FLOOR,
 } from '@/simulator/renderer/acoustic/acoustics';
@@ -1137,6 +1140,8 @@ export function litAtDefaultSector(
       }
     }
 
+    const comp = Math.max(0, Math.min(1, spatialCompound));
+    const refCap = REFRACT_MAX_TOTAL_NP * (1 - REFRACT_COMP_SUPPRESS * comp);
     // Pencil transmission for lines [winA..winB]
     const nWin = winB - winA + 1;
     const pencil = new Float32Array(nWin * nSteps);
@@ -1147,6 +1152,7 @@ export function litAtDefaultSector(
       const baseR = (li < defaultLines - 1 ? j + 1 : j) * nSteps;
       const pBase = (li - winA) * nSteps;
       let t = 1;
+      let refAcc = 0;
       for (let si = 0; si < nSteps; si++) {
         const tis = tisGrid[base + si]!;
         if (tis === Tissue.None || tis === Tissue.Lung) continue;
@@ -1158,7 +1164,14 @@ export function litAtDefaultSector(
           dr,
           spatialCompound,
         );
-        t *= Math.exp(-(attenGrid[base + si]! + refNp));
+        let refStep = 0;
+        if (refNp > 0) {
+          refStep = Math.min(refNp, Math.max(0, refCap - refAcc));
+          refAcc += refStep;
+        } else if (refAcc > 0) {
+          refAcc = Math.max(0, refAcc - REFRACT_DECAY_NP_PER_CM * dr);
+        }
+        t *= Math.exp(-(attenGrid[base + si]! + refStep));
         if (t < TRANSMISSION_FLOOR) t = TRANSMISSION_FLOOR;
       }
     }
