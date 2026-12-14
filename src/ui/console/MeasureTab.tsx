@@ -109,7 +109,7 @@ function PhaseTraceButton({
 }
 
 const TOOLS_2D: { id: MeasurementTool; label: string; title: string }[] = [
-  { id: 'caliper', label: 'Caliper', title: 'Distancia lineal sobre imagen 2D' },
+  { id: 'caliper', label: 'Caliper', title: 'Distancia lineal sobre imagen 2D, Color o modo M' },
   {
     id: 'simpson',
     label: 'Simpson',
@@ -443,7 +443,7 @@ function MeasureWorkspace() {
                 modality={s.modality}
                 closed={s.closed}
                 tip={tip}
-                onArmTool={(t) => s.setActiveTool(t)}
+                onArmTool={(t) => armFreeTool(t)}
               />
             </>
           )}
@@ -1241,7 +1241,11 @@ function FreeToolsSection({
                 key={t.id}
                 type="button"
                 className={compat ? '' : 'tool-dim'}
-                data-tip={compat ? t.title : `${t.title} · óptima en 2D`}
+                data-tip={
+                  compat
+                    ? t.title
+                    : `${t.title} · óptima en ${t.id === 'caliper' ? '2D / Color / Modo M' : '2D'}`
+                }
                 onClick={() => onArmTool(t.id)}
                 disabled={closed}
               >

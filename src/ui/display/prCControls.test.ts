@@ -9,9 +9,11 @@ import {
   COLOR_BOX_MIN_R_CM,
   COLOR_BOX_MIN_SPAN_CM,
   COLOR_BOX_MIN_SPAN_RAD,
+  centerColorBoxAt,
   colorBoxCornerPixels,
   colorBoxHandleCursor,
   hitTestColorBoxHandle,
+  moveColorBox,
   resizeColorBoxFromHandle,
 } from './colorBoxHandles';
 
@@ -77,6 +79,61 @@ describe('PR C: 2D texture presets, Color box corner handles, and frozen teachin
     const pBr = polarToPixel(MOCK_SECTOR, box.r1, box.t1);
     const brCorner = corners.find((c) => c.id === 'br')!;
     assert.ok(Math.hypot(brCorner.x - pBr.x, brCorner.y - pBr.y) < 1e-6);
+  });
+
+  it('keeps Color ROI box valid, non-inverted, and size-preserving inside sector on move, click-center, and Shift+drag resize', () => {
+    const half = MOCK_SECTOR.sectorRad / 2;
+    const startBox = { t0: -0.25, t1: 0.25, r0: 4.0, r1: 10.0 };
+    const spanT = startBox.t1 - startBox.t0;
+    const spanR = startBox.r1 - startBox.r0;
+
+    // Moving past right & deep boundaries preserves exact angular width and radial height without inverting r0 > r1
+    const movedRightDeep = moveColorBox(startBox, 2.5, 25, MOCK_SECTOR);
+    assert.ok(Math.abs(movedRightDeep.boxThetaMaxRad - half) < 1e-9);
+    assert.ok(Math.abs(movedRightDeep.boxThetaMaxRad - movedRightDeep.boxThetaMinRad - spanT) < 1e-9);
+    assert.ok(Math.abs(movedRightDeep.boxRMaxCm - MOCK_SECTOR.depthCm) < 1e-9);
+    assert.ok(Math.abs(movedRightDeep.boxRMaxCm - movedRightDeep.boxRMinCm - spanR) < 1e-9);
+    assert.ok(movedRightDeep.boxRMinCm < movedRightDeep.boxRMaxCm);
+
+    // Moving past left & shallow boundaries preserves exact dimensions too
+    const movedLeftTop = moveColorBox(startBox, -3.0, -20, MOCK_SECTOR);
+    assert.ok(Math.abs(movedLeftTop.boxThetaMinRad - -half) < 1e-9);
+    assert.ok(Math.abs(movedLeftTop.boxThetaMaxRad - movedLeftTop.boxThetaMinRad - spanT) < 1e-9);
+    assert.ok(Math.abs(movedLeftTop.boxRMinCm - COLOR_BOX_MIN_R_CM) < 1e-9);
+    assert.ok(Math.abs(movedLeftTop.boxRMaxCm - movedLeftTop.boxRMinCm - spanR) < 1e-9);
+
+    // Centering on clicks outside the sector fan or past depth/near apex clamps center without squashing or inverting
+    const clickFarRightDeep = centerColorBoxAt({ thetaRad: 1.8, rCm: 22 }, 0.25, 3, MOCK_SECTOR);
+    assert.ok(clickFarRightDeep.boxThetaMinRad >= -half - 1e-9 && clickFarRightDeep.boxThetaMaxRad <= half + 1e-9);
+    assert.ok(Math.abs(clickFarRightDeep.boxThetaMaxRad - clickFarRightDeep.boxThetaMinRad - 0.5) < 1e-9);
+    assert.ok(clickFarRightDeep.boxRMinCm >= COLOR_BOX_MIN_R_CM - 1e-9 && clickFarRightDeep.boxRMaxCm <= MOCK_SECTOR.depthCm + 1e-9);
+    assert.ok(Math.abs(clickFarRightDeep.boxRMaxCm - clickFarRightDeep.boxRMinCm - 6) < 1e-9);
+
+    const clickApexLeft = centerColorBoxAt({ thetaRad: -1.5, rCm: 0.2 }, 0.25, 3, MOCK_SECTOR);
+    assert.ok(Math.abs(clickApexLeft.boxThetaMinRad - -half) < 1e-9);
+    assert.ok(Math.abs(clickApexLeft.boxThetaMaxRad - clickApexLeft.boxThetaMinRad - 0.5) < 1e-9);
+    assert.ok(Math.abs(clickApexLeft.boxRMinCm - COLOR_BOX_MIN_R_CM) < 1e-9);
+    assert.ok(Math.abs(clickApexLeft.boxRMaxCm - clickApexLeft.boxRMinCm - 6) < 1e-9);
+
+    // Narrow/shallow sector gracefully clamps spans to full available sector without inversion
+    const tinySector = { depthCm: 4, sectorRad: 0.3 };
+    const tinyCentered = centerColorBoxAt({ thetaRad: 1.0, rCm: 9.0 }, 0.25, 3, tinySector);
+    assert.ok(Math.abs(tinyCentered.boxThetaMinRad - -0.15) < 1e-9);
+    assert.ok(Math.abs(tinyCentered.boxThetaMaxRad - 0.15) < 1e-9);
+    assert.ok(Math.abs(tinyCentered.boxRMinCm - COLOR_BOX_MIN_R_CM) < 1e-9);
+    assert.ok(Math.abs(tinyCentered.boxRMaxCm - 4) < 1e-9);
+
+    // Shift+drag resize (br) clamps inside [-half, half] and [COLOR_BOX_MIN_R_CM, depthCm] while keeping min span even if startBox exceeded a reduced sector
+    const resizedPastEdge = resizeColorBoxFromHandle(
+      'br',
+      { t0: 0.65, t1: 0.9, r0: 15.5, r1: 18 },
+      { thetaRad: 2.5, rCm: 30 },
+      MOCK_SECTOR,
+    );
+    assert.ok(resizedPastEdge.boxThetaMinRad >= -half - 1e-9 && resizedPastEdge.boxThetaMaxRad <= half + 1e-9);
+    assert.ok(resizedPastEdge.boxRMinCm >= COLOR_BOX_MIN_R_CM - 1e-9 && resizedPastEdge.boxRMaxCm <= MOCK_SECTOR.depthCm + 1e-9);
+    assert.ok(resizedPastEdge.boxThetaMaxRad - resizedPastEdge.boxThetaMinRad >= COLOR_BOX_MIN_SPAN_RAD - 1e-9);
+    assert.ok(resizedPastEdge.boxRMaxCm - resizedPastEdge.boxRMinCm >= COLOR_BOX_MIN_SPAN_CM - 1e-9);
   });
 
   it('enforces ephemeral lifecycle and exam privacy for frozen-frame teaching pointer arrows', () => {

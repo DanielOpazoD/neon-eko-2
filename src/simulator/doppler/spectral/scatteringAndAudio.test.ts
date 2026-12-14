@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { loadCaseById } from '@/cases';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { baseInput } from '@/simulator/core/baseInput';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import {
   AUDIO_BANDS,
   AUDIO_MAX_HZ,
   computeDopplerAudioFrame,
+  dopplerAudioInput,
   mapAudibleDopplerHz,
 } from '../audio/dopplerAudioModel';
 import { accumulatePulsedSpectrum, pulsedPacketTiming } from './pulsedIq';
@@ -479,5 +485,147 @@ test('PW audio aliasing guard eliminates shifted-baseline false positives while 
       frame.aliasingIntensity > 0.25,
       `shifted bilateral wrap at signalPower=${signalPower} must detect aliasing, got ${frame.aliasingIntensity}`,
     );
+  }
+});
+
+test('Doppler audio excludes thermal noise bins (amp <= noiseCeiling) from turbulence/aliasing while preserving laminar PW Q > 7 and quiet hiss', () => {
+  const sPw = spectralDefaultsFor('pw');
+  const { vMin, vMax } = spectralRange(sPw);
+  const f0 = 2.5e6;
+  const prfHz = 4000;
+
+  // 1. Pure thermal noise column (every bin <= 0.12 < noiseCeiling ≈ 0.1228) has zero turbulence/aliasing/click
+  //    and identical band gains/Qs across full and reduced transmit power.
+  const noiseCol = new Float32Array(SPECTRAL_BINS);
+  for (let b = 0; b < SPECTRAL_BINS; b++) noiseCol[b] = 0.07 + 0.045 * ((b * 37) % 11) / 10;
+  const fullNoise = computeDopplerAudioFrame(noiseCol, vMin, vMax, f0, {
+    aliasing: true,
+    prfHz,
+    wallFilterMps: sPw.wallFilterMps,
+    signalPower: 1,
+  });
+  const cutNoise = computeDopplerAudioFrame(noiseCol, vMin, vMax, f0, {
+    aliasing: true,
+    prfHz,
+    wallFilterMps: sPw.wallFilterMps,
+    signalPower: 0.25,
+  });
+  assert.equal(fullNoise.turbulence, 0);
+  assert.equal(fullNoise.aliasingIntensity, 0);
+  assert.equal(fullNoise.clickLevel, 0);
+  assert.equal(cutNoise.turbulence, 0);
+  assert.equal(cutNoise.aliasingIntensity, 0);
+  assert.equal(cutNoise.clickLevel, 0);
+  const allNoiseBands = [...fullNoise.toward, ...fullNoise.away];
+  const hissGainSum = allNoiseBands.reduce((s, b) => s + b.gain, 0);
+  const hissQSum = allNoiseBands.reduce((s, b) => s + b.q, 0);
+  assert.ok(hissGainSum > 0.05, `receiver hiss should still deposit into bands, got gain sum ${hissGainSum}`);
+  // Silent receiver hiss keeps broadband Q ≈ 4.3 (qSum ≈ 190.92 across 48 bands), avoiding comb-filter ringing
+  assert.ok(
+    Math.abs(hissQSum - 190.92) < 0.05,
+    `silent thermal hiss must keep broadband qSum ≈ 190.92 (no comb resonance), got ${hissQSum.toFixed(2)}`,
+  );
+  for (const b of allNoiseBands) {
+    assert.ok(b.q >= 3.0 && b.q <= 5.0, `silent hiss band Q must stay broadband [3, 5], got ${b.q.toFixed(2)}`);
+  }
+  for (let i = 0; i < AUDIO_BANDS; i++) {
+    assert.ok(Math.abs(fullNoise.toward[i]!.gain - cutNoise.toward[i]!.gain) < 1e-12);
+    assert.ok(Math.abs(fullNoise.toward[i]!.q - cutNoise.toward[i]!.q) < 1e-12);
+    assert.ok(Math.abs(fullNoise.away[i]!.gain - cutNoise.away[i]!.gain) < 1e-12);
+    assert.ok(Math.abs(fullNoise.away[i]!.q - cutNoise.away[i]!.q) < 1e-12);
+  }
+
+  // 1b. Weak laminar echo over thermal noise blends tonal flow Q (> 7) on active bands with broadband hiss Q (~4)
+  //     on empty bands, and stays continuous as signalPower -> 1.
+  const mixedCol = noiseCol.slice();
+  for (let b = 60; b <= 66; b++) mixedCol[b] = 0.45 * Math.exp(-0.5 * ((b - 63) / 2.2) ** 2) + 0.1;
+  const mixedFull = computeDopplerAudioFrame(mixedCol, vMin, vMax, f0, {
+    aliasing: true,
+    prfHz,
+    wallFilterMps: sPw.wallFilterMps,
+    signalPower: 1,
+  });
+  const mixedNear = computeDopplerAudioFrame(mixedCol, vMin, vMax, f0, {
+    aliasing: true,
+    prfHz,
+    wallFilterMps: sPw.wallFilterMps,
+    signalPower: 0.999,
+  });
+  assert.ok(mixedFull.turbulence < 0.1, `narrow weak laminar echo should stay laminar, got ${mixedFull.turbulence}`);
+  assert.equal(mixedFull.aliasingIntensity, 0);
+  const loudestMixed = mixedFull.toward.reduce((a, b) => (b.gain > a.gain ? b : a));
+  const quietMixed = mixedFull.away[12]!;
+  assert.ok(loudestMixed.q > 7.0, `flow-carrying band should stay tonal (Q > 7), got ${loudestMixed.q.toFixed(2)}`);
+  assert.ok(quietMixed.q < 5.0, `hiss-only opposite channel band should stay broadband (Q < 5), got ${quietMixed.q.toFixed(2)}`);
+  for (let i = 0; i < AUDIO_BANDS; i++) {
+    assert.ok(Math.abs(mixedFull.toward[i]!.gain - mixedNear.toward[i]!.gain) < 2e-3);
+    assert.ok(Math.abs(mixedFull.toward[i]!.q - mixedNear.toward[i]!.q) < 2e-2);
+    assert.ok(Math.abs(mixedFull.away[i]!.gain - mixedNear.away[i]!.gain) < 2e-3);
+    assert.ok(Math.abs(mixedFull.away[i]!.q - mixedNear.away[i]!.q) < 2e-2);
+  }
+
+  // 2. Real SimulatorCore laminar PW flows (Mitral inflow A4C & LVOT A5C):
+  //    laminar flow frames have turbulence < 0.35 and loudest-band Q > 7.0; silent frames have aliasingIntensity === 0.
+  const c = loadCaseById('normal-excellent-window');
+  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+  for (const [label, viewId, target] of [
+    ['Mitral PW', 'a4c', 'mitral-inflow'],
+    ['LVOT PW', 'a5c', 'lvot'],
+  ] as const) {
+    const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+    const inp = {
+      ...baseInput(),
+      probe: ctrl,
+      modality: '2d' as const,
+      quality: 'low' as const,
+      rendererBackend: 'procedural' as const,
+      display: { width: 480, height: 380 },
+    };
+    const core = new SimulatorCore(c, inp);
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05, false);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok, `${label}: target failed`);
+      core.setInput({
+        ...inp,
+        modality: 'pw',
+        cursorThetaRad: tgt.result.thetaRad,
+        gateDepthCm: tgt.result.rCm,
+        spectral: {
+          ...spectralDefaultsFor('pw'),
+          baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0,
+        },
+      });
+      const flowTurbs: number[] = [];
+      const flowQs: number[] = [];
+      let silentFrames = 0;
+      for (let i = 0; i < 40; i++) {
+        const out = core.step(0.05);
+        if (!out?.spectrumColumn) continue;
+        const peak = Math.max(...out.spectrumColumn);
+        const ai = dopplerAudioInput(out);
+        const fr = computeDopplerAudioFrame(ai.column, ai.vMin, ai.vMax, ai.f0Hz, ai.opts);
+        const loudest = [...fr.toward, ...fr.away].reduce((a, b) => (b.gain > a.gain ? b : a));
+        if (peak > 0.35 && (ai.opts.clickWeight ?? 0) < 0.05) {
+          flowTurbs.push(fr.turbulence);
+          flowQs.push(loudest.q);
+        } else if (peak <= 0.123) {
+          silentFrames++;
+          assert.equal(
+            fr.aliasingIntensity,
+            0,
+            `${label}: silent column must have aliasingIntensity === 0, got ${fr.aliasingIntensity}`,
+          );
+        }
+      }
+      assert.ok(flowTurbs.length >= 8, `${label}: expected >= 8 laminar flow frames, got ${flowTurbs.length}`);
+      assert.ok(silentFrames >= 4, `${label}: expected >= 4 silent frames, got ${silentFrames}`);
+      const avgTurb = flowTurbs.reduce((a, b) => a + b, 0) / flowTurbs.length;
+      const avgQ = flowQs.reduce((a, b) => a + b, 0) / flowQs.length;
+      assert.ok(avgTurb < 0.35, `${label}: expected laminar turbulence < 0.35, got ${avgTurb.toFixed(3)}`);
+      assert.ok(avgQ > 7.0, `${label}: expected laminar Q > 7.0, got ${avgQ.toFixed(2)}`);
+    } finally {
+      core.dispose();
+    }
   }
 });

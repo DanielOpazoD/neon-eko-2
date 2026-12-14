@@ -1,4 +1,5 @@
 import {
+  clearResidualSteering,
   manipulateProbe,
   nudgedControl,
   ROCK_LIMIT_DEG,
@@ -58,6 +59,7 @@ function moveProbe(s: SimStore, control: ProbeControl) {
 /** The probe moved by hand, as the hand now holds it (`manipulateProbe`, `stepProbe`). */
 function placeProbe(s: SimStore, probe: ProbeControl) {
   cancelPendingPresets();
+  probe = clearResidualSteering(probe, s.probe);
   const anchor = s.presetFrequency?.pose;
   if (anchor) {
     const angle = probeAngleDifferences(anchor, probe);
@@ -123,8 +125,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       const { rotationDeg, tiltDeg, rockDeg, ...slide } = p;
       const n = { ...s.probe };
       for (const k of Object.keys(slide) as (keyof typeof slide)[]) n[k] = n[k] + (slide[k] ?? 0);
+      // Release residual electronic steering before stepping angles if the slide crossed >1.5 cm or changed window.
+      const slid = clearResidualSteering(clampProbe(n, s.probe), s.probe);
       // the angles turn the probe as held: a dial limit holds the real angle, not a drifted dial sum
-      return placeProbe(s, stepProbe(clampProbe(n, s.probe), { rotationDeg, tiltDeg, rockDeg }));
+      return placeProbe(s, stepProbe(slid, { rotationDeg, tiltDeg, rockDeg }));
     }),
   setPatient: (p) => set((s) => ({
     patient: { ...s.patient, ...p },

@@ -178,6 +178,7 @@ export function gainHint(
   acquisition?: Pick<AcquisitionSettings, 'harmonics' | 'frequencyMHz' | 'gainDb'>,
   lvTgcDb?: number,
   noiseLimitedPower = false,
+  lvBloodTgcDb?: number,
 ): string {
   const power = darkMyocardium || noiseLimitedPower ? reducedPowerDb : null;
   if (power !== null && power !== undefined) {
@@ -186,10 +187,19 @@ export function gainHint(
       ? `Potencia${twoD} reducida (${powerDbText(power)}): el eco del miocardio está cerca del ruido y la ganancia aclara la sangre hacia el gris del miocardio. Sube la potencia${twoD} y luego baja la ganancia.`
       : `Potencia${twoD} reducida (${powerDbText(power)}): el miocardio se ve oscuro. Sube primero la ganancia o la TGC (ALARA); si sigue cerca del ruido, sube la potencia${twoD}.`;
   }
-  if (overgain)
-    return acquisition && !acquisition.harmonics
-      ? `Sin armónicos, el clutter aclara la cavidad: activa THI${acquisition.gainDb > THI_CLEARS_GAIN_DB ? ' y baja la ganancia' : ''}.`
-      : 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
+  if (overgain) {
+    if (acquisition && !acquisition.harmonics)
+      return `Sin armónicos, el clutter aclara la cavidad: activa THI${acquisition.gainDb > THI_CLEARS_GAIN_DB ? ' y baja la ganancia' : ''}.`;
+    if (
+      acquisition &&
+      (modality === undefined || modality === '2d') &&
+      lvBloodTgcDb !== undefined &&
+      lvBloodTgcDb >= TGC_HINT_MIN_CUT_DB &&
+      lvBloodTgcDb >= acquisition.gainDb - DEFAULT_ACQUISITION.gainDb
+    )
+      return 'Sobreganancia por profundidad: la TGC está subida en la cavidad. Baja esas bandas o pulsa Reset en TGC.';
+    return 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
+  }
   if (acquisition && acquisition.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz)
     return `Miocardio oscuro: a ${frequencyText(acquisition.frequencyMHz)} el haz se atenúa más. Usa Penetración (frecuencia más baja).`;
   // the TGC bands and their «Reset» are on the 2D console only
@@ -302,6 +312,17 @@ export interface ViewAnalysis {
    * (`sectorCutLandmarks`). The hint and the cause then name the sector. Absent otherwise and on saved reports.
    */
   sectorLimitedLandmarks?: string[];
+  /**
+   * Mean TGC (dB) over the LV myocardium samples read by the gain check: lets «Por qué» align with `hints` when lowered
+   * TGC bands darken the myocardium. Absent without display samples or on analyses from saved reports.
+   */
+  lvTgcDb?: number;
+  /**
+   * Mean TGC (dB) over the cardiac blood samples read by the gain check (LV cavity, falling back to all cardiac blood):
+   * lets `gainHint` and «Por qué» diagnose focal TGC overgain instead of blaming global gain. Absent without display
+   * samples or on analyses from saved reports.
+   */
+  lvBloodTgcDb?: number;
 }
 
 /**
@@ -513,6 +534,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     shadowed = 0,
     obstacleShadowed = 0,
     outflowSamples = 0,
+    outflowRadialSum = 0,
     tricuspidSamples = 0;
   let rightAtrialRadialSum = 0;
   // grey histograms of the post-console display: LV cavity and LV walls, as CAMUS labels them, and all cardiac
@@ -524,7 +546,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const lvBloodN = [0, 0],
     lvMyoN = [0, 0],
     bloodN = [0, 0],
-    lvMyoTgc = [0, 0];
+    lvMyoTgc = [0, 0],
+    lvBloodTgc = [0, 0],
+    bloodTgc = [0, 0];
   // lit myocardium on the lines Auto-Opt reads
   let litMyocardium = 0;
   const [readFrom, readTo] = autoOptLines(lines);
@@ -578,8 +602,10 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       if (shadow) {
         shadowed++;
         if (nearObstacle[(i - si) / samples]! < si) obstacleShadowed++;
-      } else if (st === Structure.Lvot || st === Structure.AorticValve) outflowSamples++;
-      else if (st === Structure.TricuspidValve) tricuspidSamples++;
+      } else if (st === Structure.Lvot || st === Structure.AorticValve) {
+        outflowSamples++;
+        outflowRadialSum += r;
+      } else if (st === Structure.TricuspidValve) tricuspidSamples++;
       else if (st === Structure.PapillaryMuscle && papillaryHeads.length) {
         const theta = frame.spec.sectorRad * ((Math.floor(i / samples) + 0.5) / lines - 0.5);
         const x = r * Math.sin(theta);
@@ -601,11 +627,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         const k = shadow ? 1 : 0;
         const g = (input.display[i] ?? 0) + 256 * k;
         if (t === Tissue.Blood) {
+          const tgc = tgcAtDepth(settings, r);
           hBlood[g]!++;
           bloodN[k]!++;
+          bloodTgc[k]! += tgc;
           if (st === Structure.LvCavity) {
             hLvBlood[g]!++;
             lvBloodN[k]!++;
+            lvBloodTgc[k]! += tgc;
           }
         } else if (t === Tissue.Myocardium) {
           if (st >= Structure.LvWallSeptal && st <= Structure.LvApex) {
@@ -645,8 +674,15 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const judgeMyocardium =
     count(lvMyoN) >= MIN_LV_SAMPLES && (withShadow || litMyocardium >= (AUTO_OPT_MIN_MYOCARDIUM_SHARE * (readTo - readFrom) * samples) / 3);
   const myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN), withShadow) : 1;
-  /** Mean TGC (dB) on the LV myocardium the gain check read: the hint names lowered bands (`gainHint`). */
-  const lvTgcDb = count(lvMyoN) ? count(lvMyoTgc) / count(lvMyoN) : 0;
+  /** Mean TGC (dB) on the LV myocardium the gain check read: the hint and causes name lowered bands (`gainHint`). */
+  const lvTgcDb = count(lvMyoN) ? count(lvMyoTgc) / count(lvMyoN) : undefined;
+  /** Mean TGC (dB) on the blood cavity the gain check read: the hint and causes name raised bands (`gainHint`). */
+  const lvBloodTgcDb =
+    count(lvBloodN) >= MIN_LV_SAMPLES
+      ? count(lvBloodTgc) / count(lvBloodN)
+      : count(bloodN)
+        ? count(bloodTgc) / count(bloodN)
+        : undefined;
   let gainScore = 1;
   const overgain = bloodMedian > BLOOD_OK;
   const darkMyocardium = myoMedian < MYO_OK;
@@ -669,6 +705,8 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     ...(noiseLimitedPower ? { noiseLimitedPower } : {}),
     ...(poorContact ? { poorContact } : {}),
     ...(diffuseShadow ? { diffuseShadow } : {}),
+    ...(lvTgcDb !== undefined ? { lvTgcDb } : {}),
+    ...(lvBloodTgcDb !== undefined ? { lvBloodTgcDb } : {}),
   };
   if (overgain)
     gainScore -= Math.min(
@@ -701,6 +739,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     presetBeam && view.id === preset?.viewId
       ? presetBeam
       : canonicalBeam(view, heart, input.thorax, input.presetGeometry);
+  const outflowCm2 = (outflowRadialSum * 3 * dr * frame.spec.sectorRad) / lines;
   const perView: {
     id: string;
     score: number;
@@ -820,6 +859,11 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     const seesTricuspidInTwoChamber = view.id === 'a2c' && tricuspidSamples >= 3;
     if (lacksOutflow || seesTricuspidInTwoChamber)
       score *= planeScore;
+    // Symmetric gate on physical LVOT/AV cross-section area (cm²), invariant to quality tier and sector width:
+    // continuous ramp from 0% at 0.25 cm² up to 28% at 0.95 cm² so the A5C preset wins across all 10 cases
+    // without touching true A4C cuts (0 cm² in 10/10 cases) or creating a cliff on slight anterior tilt.
+    if (view.id === 'a4c' && outflowCm2 > 0.25)
+      score *= 1 - Math.min(0.28, (outflowCm2 - 0.25) * 0.4);
     if (landmarkScore < 0.4) score *= 0.5 + landmarkScore;
     perView.push({
       id: view.id,
@@ -850,11 +894,83 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       four.score = Math.round(four.score * (1 - 0.5 * framing));
   }
   perView.sort((a, b) => b.score - a.score);
-  const best = perView[0];
+  let best = perView[0];
+  let reversedMatch = false;
+  if (best && best.score < 50) {
+    const bestPlane = best.analysis.planeAngleDeg ?? 180;
+    const bestInPlane = best.analysis.inPlaneRotationDeg ?? 180;
+    const apicalTie = window === 'apical' && best.score === perView[1]?.score;
+    const bestUprightOnPlane = bestInPlane < 90 && bestPlane < 25;
+    // Never let a spurious reversed-marker match on another view (e.g. rv-focused vs A3C, 136.7° apart)
+    // hijack an already upright on-plane winner. When tied/uncertain, a reversed candidate must still beat
+    // every upright on-plane candidate in both planeAngle and 180°-flipped poseError.
+    if (!bestUprightOnPlane || apicalTie) {
+      const uprightCandidates = perView
+        .map((entry) => {
+          const vt = VIEW_TARGETS.find((v) => v.id === entry.id)!;
+          return {
+            entry,
+            vt,
+            planeAngle: entry.analysis.planeAngleDeg ?? 180,
+            inPlane: entry.analysis.inPlaneRotationDeg ?? 180,
+          };
+        })
+        .filter((c) => c.inPlane < 90 && c.planeAngle < 25)
+        .map((c) => ({
+          ...c,
+          err: poseError(c.vt, heart, input.thorax, control, referenceBeam(c.vt)),
+        }));
+      const flippedControl = stepProbe(control, { rotationDeg: 180 });
+      const reversed = perView
+        .map((entry) => {
+          const vt = VIEW_TARGETS.find((v) => v.id === entry.id)!;
+          const canon = referenceBeam(vt);
+          return { entry, vt, canon, planeAngle: entry.analysis.planeAngleDeg ?? 180 };
+        })
+        .filter(({ entry, vt, canon, planeAngle }) => {
+          if (
+            !isReversedMarker(
+              vt,
+              heart,
+              input.thorax,
+              control,
+              beam,
+              planeAngle,
+              entry.analysis.inPlaneRotationDeg ?? 0,
+              canon,
+            )
+          ) {
+            return false;
+          }
+          if (uprightCandidates.length) {
+            const err180 = poseError(vt, heart, input.thorax, flippedControl, canon);
+            return uprightCandidates.every((u) => planeAngle < u.planeAngle && err180 < u.err);
+          }
+          return true;
+        });
+      if (reversed.length) {
+        const minPlane = Math.min(...reversed.map((r) => r.planeAngle));
+        const nearMin = reversed.filter((r) => r.planeAngle <= minPlane + 0.5);
+        let chosen = nearMin[0]!;
+        for (let i = 1; i < nearMin.length; i++) {
+          const cand = nearMin[i]!;
+          if (
+            cand.entry.score > chosen.entry.score ||
+            (cand.entry.score === chosen.entry.score && cand.planeAngle < chosen.planeAngle)
+          ) {
+            chosen = cand;
+          }
+        }
+        best = chosen.entry;
+        reversedMatch = true;
+      }
+    }
+  }
   const view = best ? VIEW_TARGETS.find((v) => v.id === best.id)! : null;
   // Below the teaching score of 50, a tie has no anatomical winner. In a
   // shadowed apical cut the declaration order used to present A2C as certain.
-  const uncertainApical = window === 'apical' && best && best.score < 50 && best.score === perView[1]?.score;
+  const uncertainApical =
+    !reversedMatch && window === 'apical' && best && best.score < 50 && best.score === perView[1]?.score;
   const hints: string[] = [];
   // whatever the view, the segments come from the tissue in the frame; their border visibility from the displayed image
   const shown =
@@ -869,13 +985,50 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     lv16: segmentCoverage(frame, 'LV_16', shown, hidden),
   };
   if (!best || !view || uncertainApical) {
-    hints.push(
-      uncertainApical
-        ? 'Dos planos apicales tienen la misma puntuación baja. Abanica la sonda hasta distinguir sus válvulas y cámaras.'
-        : window === 'none'
-        ? 'Sonda fuera de una ventana acústica útil: acércate al borde esternal izquierdo o al ápex.'
-        : 'Ventana sin vistas definidas en esta versión.',
-    );
+    if (uncertainApical) {
+      if (poorContact) hints.push('Poco contacto: apoya la sonda con más presión (W).');
+      let shadowAdded = false;
+      let penetrationHint = false;
+      if (shadowFraction > 0.35 && !poorContact) {
+        const hint = shadowHint(window, settings.frequencyMHz <= PENETRATION_MHZ, input.patient, diffuseShadow);
+        if (hint) {
+          hints.push(hint);
+          shadowAdded = true;
+        }
+        penetrationHint = hint === DIFFUSE_SHADOW_HINT;
+      }
+      if (!poorContact && !shadowAdded) {
+        hints.push(
+          'Dos planos apicales tienen la misma puntuación baja. Abanica la sonda hasta distinguir sus válvulas y cámaras.',
+        );
+      }
+      const reducedPowerDark =
+        (darkMyocardium || noiseLimitedPower) && reducedPowerDb !== null && reducedPowerDb !== undefined;
+      if (
+        gainScore < 0.7 &&
+        !(poorContact && !overgain && !reducedPowerDark) &&
+        !(penetrationHint && !overgain && !reducedPowerDark)
+      ) {
+        hints.push(
+          gainHint(
+            overgain,
+            darkMyocardium,
+            reducedPowerDb,
+            input.modality,
+            settings,
+            lvTgcDb,
+            noiseLimitedPower,
+            lvBloodTgcDb,
+          ),
+        );
+      }
+    } else {
+      hints.push(
+        window === 'none'
+          ? 'Sonda fuera de una ventana acústica útil: acércate al borde esternal izquierdo o al ápex.'
+          : 'Ventana sin vistas definidas en esta versión.',
+      );
+    }
     return {
       window,
       bestViewId: null,
@@ -995,7 +1148,16 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     !(penetrationHint && !overgain && !reducedPowerDark)
   )
     hints.push(
-      gainHint(overgain, darkMyocardium, reducedPowerDb, input.modality, settings, lvTgcDb, noiseLimitedPower),
+      gainHint(
+        overgain,
+        darkMyocardium,
+        reducedPowerDb,
+        input.modality,
+        settings,
+        lvTgcDb,
+        noiseLimitedPower,
+        lvBloodTgcDb,
+      ),
     );
   return {
     window,
@@ -1418,6 +1580,33 @@ function tiltDestination(view: ViewTarget, heart: HeartModel, thorax: ThoraxMode
   return s > 0 ? plus : minus;
 }
 
+/** Whether `c` sits on the plane of `view` with its index marker turned ~180° the wrong way. */
+function isReversedMarker(
+  view: ViewTarget,
+  heart: HeartModel,
+  thorax: ThoraxModel,
+  c: ProbeControl,
+  beam: BeamFrame,
+  planeAngleDeg: number,
+  inPlaneDeg: number,
+  canon: BeamFrame,
+): boolean {
+  // the plane is right and the image mirrored: the marker points the other way (only within ~25° of a half turn)
+  if (inPlaneDeg >= 135 && planeAngleDeg < 25) return true;
+  // even when tilted or rocked past 25°, a pure ~180° twist about the beam axis is a reversed marker
+  const df = dot(canon.forward, beam.forward);
+  if (df > 0.5) {
+    const cosTwist = (dot(canon.lateral, beam.lateral) + dot(canon.normal, beam.normal)) / (1 + df);
+    if (cosTwist <= -0.819) {
+      const base = poseError(view, heart, thorax, c, canon);
+      if (poseError(view, heart, thorax, stepProbe(c, { rotationDeg: 180 }), canon) < base - 0.5) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Deterministic manipulation hints: try small moves, report the ones that reduce the pose error most. */
 export function poseHints(
   view: ViewTarget,
@@ -1435,18 +1624,11 @@ export function poseHints(
   // gate adds took the median score from 74 to 88 (439 of 449 poses better, 2 worse). The presets stay silent: the A5C
   // one is tilted 4.25° and the A4C overview steered 6° in plane, 1.11 cm off, inside the other two gates.
   if (planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
-  // the plane is right and the image mirrored: the marker points the other way (only within ~25° of a half turn)
-  if (inPlaneDeg >= 135 && planeAngleDeg < 25) return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
-  const base = poseError(view, heart, thorax, c, canon);
-  // even when tilted or rocked past 25°, a pure ~180° twist about the beam axis is a reversed marker
   const beam = beamFrameFromPose(poseFromControl(thorax, c));
-  const df = dot(canon.forward, beam.forward);
-  if (df > 0.5) {
-    const cosTwist = (dot(canon.lateral, beam.lateral) + dot(canon.normal, beam.normal)) / (1 + df);
-    if (cosTwist <= -0.819 && poseError(view, heart, thorax, stepProbe(c, { rotationDeg: 180 }), canon) < base - 0.5) {
-      return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
-    }
+  if (isReversedMarker(view, heart, thorax, c, beam, planeAngleDeg, inPlaneDeg, canon)) {
+    return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];
   }
+  const base = poseError(view, heart, thorax, c, canon);
   // A slide up or down changes the intercostal space only between the ribs, and only there is the sternum to the
   // patient's right: below the xiphoid it is cranial and at the notch caudal («hacia el esternón» in 100 of 540 poses
   // around the subcostal and suprasternal presets over 10 cases)

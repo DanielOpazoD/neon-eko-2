@@ -35,10 +35,16 @@ export function lerpControl(a: ProbeControl, b: ProbeControl, t: number): ProbeC
     rotationDeg: c.rotationDeg, tiltDeg: c.tiltDeg, rockDeg: c.rockDeg,
     orientation: qSlerp(orientationAtSkin(a), orientationAtSkin(b), k),
   };
-  if (c.grip && (a.grip?.steering || b.grip?.steering)) c.grip.steering = {
-    at0: (1 - k) * (a.grip?.steering?.at0 ?? 0) + k * (b.grip?.steering?.at0 ?? 0),
-    at90: (1 - k) * (a.grip?.steering?.at90 ?? 0) + k * (b.grip?.steering?.at90 ?? 0),
-  };
+  if (c.grip && (a.grip?.steering || b.grip?.steering)) {
+    const anchor = b.grip?.steering
+      ? (b.grip.steering.anchor ?? { u: b.u, v: b.v })
+      : (a.grip?.steering?.anchor ?? { u: a.u, v: a.v });
+    c.grip.steering = {
+      at0: (1 - k) * (a.grip?.steering?.at0 ?? 0) + k * (b.grip?.steering?.at0 ?? 0),
+      at90: (1 - k) * (a.grip?.steering?.at90 ?? 0) + k * (b.grip?.steering?.at90 ?? 0),
+      anchor,
+    };
+  }
   return c;
 }
 

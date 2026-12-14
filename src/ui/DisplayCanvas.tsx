@@ -33,8 +33,10 @@ import {
 import { ColorBoxNotice, useColorBoxFeedback } from './display/ColorBoxNotice';
 import { FrozenMeasureStrip } from './display/FrozenMeasureStrip';
 import {
+  centerColorBoxAt,
   colorBoxHandleCursor,
   hitTestColorBoxHandle,
+  moveColorBox,
   resizeColorBoxFromHandle,
   type ColorBoxHandleId,
 } from './display/colorBoxHandles';
@@ -472,13 +474,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         box,
       };
       if (!inside && !e.shiftKey) {
-        // start a new box centred on the click
-        st.setColor({
-          boxThetaMinRad: thetaRad - 0.25,
-          boxThetaMaxRad: thetaRad + 0.25,
-          boxRMinCm: Math.max(0.5, rCm - 3),
-          boxRMaxCm: Math.min(m.depthCm, rCm + 3),
-        });
+        // start a new box centred on the click, clamped cleanly inside the sector
+        st.setColor(centerColorBoxAt({ rCm, thetaRad }, 0.25, 3, m));
         dragRef.current.kind = 'none';
       }
       return;
@@ -759,20 +756,10 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       const b = pixelToPolar(m, p.x, p.y);
       const dt = b.thetaRad - a.thetaRad,
         dr = b.rCm - a.rCm;
-      const bx = dragRef.current.box;
-      st.setColor({
-        boxThetaMinRad: bx.t0 + dt,
-        boxThetaMaxRad: bx.t1 + dt,
-        boxRMinCm: Math.max(0.5, bx.r0 + dr),
-        boxRMaxCm: Math.min(m.depthCm, bx.r1 + dr),
-      });
+      st.setColor(moveColorBox(dragRef.current.box, dt, dr, m));
     } else if (dragRef.current.kind === 'box-resize' && dragRef.current.box) {
       const b = pixelToPolar(m, p.x, p.y);
-      const bx = dragRef.current.box;
-      st.setColor({
-        boxThetaMaxRad: Math.max(bx.t0 + 0.08, b.thetaRad),
-        boxRMaxCm: Math.max(bx.r0 + 1, Math.min(m.depthCm, b.rCm)),
-      });
+      st.setColor(resizeColorBoxFromHandle('br', dragRef.current.box, b, m));
     }
   };
 

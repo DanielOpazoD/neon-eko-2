@@ -230,3 +230,53 @@ test('AR CW auto-scale sizes strictly to the diastolic regurgitant jet side acro
     );
   }
 });
+
+test('pulsed scaleForRange satisfies fits => currentFits across shifted baselines (±0.78*scale) and depth limits', () => {
+  const scenarios: Array<{
+    mode: 'pw' | 'tdi';
+    depthCm: number;
+    hprf?: boolean;
+    below: number;
+    above: number;
+    side?: 'both' | 'above' | 'below';
+  }> = [
+    // Asymmetric shifted-baseline edge cases where 4-bin interior margin must hold on both sides
+    { mode: 'pw', depthCm: 10, below: 0.21, above: 1.45 },
+    { mode: 'pw', depthCm: 10, below: 1.45, above: 0.21 },
+    { mode: 'pw', depthCm: 12, below: 0.18, above: 1.35 },
+    { mode: 'pw', depthCm: 14, below: 0.12, above: 1.55 },
+    { mode: 'pw', depthCm: 8.5, hprf: true, below: 4.5, above: 0.1 },
+    { mode: 'pw', depthCm: 9, below: 0.05, above: 1.7 },
+    { mode: 'pw', depthCm: 9, below: 1.7, above: 0.05 },
+    { mode: 'pw', depthCm: 7, below: 0.95, above: 0.95 },
+    { mode: 'tdi', depthCm: 10, below: 0.025, above: 0.16 },
+    { mode: 'tdi', depthCm: 10, below: 0.16, above: 0.025 },
+    { mode: 'tdi', depthCm: 10, below: 0.12, above: 0.11 },
+  ];
+  for (const sc of scenarios) {
+    const base = capture(sc.mode, sc.mode === 'tdi' ? 0.12 : 0.6, sc.depthCm);
+    const acq: AcquiredStripCalibration = {
+      ...base,
+      spectral: { ...base.spectral, ...(sc.hprf ? { hprf: true } : {}) },
+    };
+    const rec = scaleForRange(sc.mode, sc.below, sc.above, acq, sc.side ?? 'both');
+    assert.ok(rec, JSON.stringify(sc));
+    if (rec.fits) {
+      const applied: AcquiredStripCalibration = {
+        ...acq,
+        frequencyMHz: rec.frequencyMHz,
+        spectral: {
+          ...acq.spectral,
+          scaleMps: rec.scaleMps,
+          baselineShiftMps: rec.baselineShiftMps,
+        },
+      };
+      const recheck = scaleForRange(sc.mode, sc.below, sc.above, applied, sc.side ?? 'both')!;
+      assert.equal(
+        recheck.currentFits,
+        true,
+        `fits => currentFits violated for ${JSON.stringify(sc)} -> rec=${JSON.stringify(rec)}`,
+      );
+    }
+  }
+});
