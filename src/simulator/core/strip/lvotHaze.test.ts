@@ -208,4 +208,94 @@ describe('LVOT PW background haze', () => {
       }
     }
   });
+
+  it('keeps MS A5C mitral PW free of late-systolic LVOT haze at r = 8.78, 9.00, 9.20 cm and keeps 1-click LVOT PW stable across cases', () => {
+    const ms = loadCaseById('mitral-stenosis-severe');
+    const { heart, thorax } = buildCaseModels(ms, REST_PATIENT);
+    const msBase: SimInput = {
+      ...baseInput(),
+      probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+      modality: '2d',
+      quality: 'low',
+      rendererBackend: 'procedural',
+      display: { width: 480, height: 380 },
+    };
+    const msCore = new SimulatorCore(ms, msBase);
+    try {
+      for (let i = 0; i < 18; i++) msCore.step(0.05);
+      const res = msCore.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'MS A5C mitral target');
+      const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 0.4 };
+      for (const rCm of [8.78, 9.0, 9.2]) {
+        msCore.setInput({
+          ...msBase,
+          modality: 'pw',
+          spectral,
+          cursorThetaRad: res.result.thetaRad,
+          gateDepthCm: rCm,
+        });
+        for (let i = 0; i < 64; i++) msCore.step(0.05);
+        const sysCols = bandGreyByColumn(msCore, spectral, 0.4, 0.7);
+        const lateSys = phaseMean(sysCols, 0.25, 0.45);
+        const diaNeg = phaseMean(bandGreyByColumn(msCore, spectral, -0.5, -0.2), 0.55, 0.9);
+        assert.ok(
+          lateSys < 3 && diaNeg < 3,
+          `MS A5C r=${rCm.toFixed(2)} cm must have no late-systolic LVOT haze (lateSys=${lateSys.toFixed(1)}, diaNeg=${diaNeg.toFixed(1)} /255)`,
+        );
+      }
+    } finally {
+      msCore.dispose();
+    }
+
+    // 1-click LVOT PW haze remains stable across representative cases (no mid-beat step from moving pose)
+    for (const caseId of [
+      'mitral-stenosis-severe',
+      'mvp-primary-mr',
+      'inferior-rwma',
+      'aortic-stenosis-severe',
+    ] as const) {
+      const c = loadCaseById(caseId);
+      const inp: SimInput = {
+        ...baseInput(),
+        modality: '2d',
+        quality: 'low',
+        rendererBackend: 'procedural',
+        display: { width: 480, height: 380 },
+      };
+      const core = new SimulatorCore(c, inp);
+      try {
+        core.step(0.05);
+        const aim = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'lvot-pw' });
+        assert.ok(aim?.kind === 'canonicalControl', `${caseId} canonical A5C lvot-pw aim`);
+        const depthCm =
+          aim.minDepthCm && inp.settings.depthCm < aim.minDepthCm
+            ? Math.min(30, 2 * Math.ceil(aim.minDepthCm / 2))
+            : inp.settings.depthCm;
+        const viewInp: SimInput = { ...inp, probe: aim.control, settings: { ...inp.settings, depthCm } };
+        core.setInput(viewInp);
+        for (let i = 0; i < 36; i++) core.step(0.05);
+        const gate = core.request({ kind: 'autoLvotGate', ejectionCine: true });
+        assert.ok(gate?.kind === 'autoLvotGate' && gate.result.ok, `${caseId} 1-click LVOT gate`);
+        const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: -0.4 };
+        core.setInput({
+          ...viewInp,
+          modality: 'pw',
+          spectral,
+          cursorThetaRad: gate.result.thetaRad,
+          gateDepthCm: gate.result.rCm,
+        });
+        for (let i = 0; i < 64; i++) core.step(0.05);
+        const cols = bandGreyByColumn(core, spectral, 0.2, 0.5);
+        const early = phaseMean(cols, 0.12, 0.22);
+        const mid = phaseMean(cols, 0.3, 0.55);
+        const late = phaseMean(cols, 0.7, 0.9);
+        assert.ok(
+          early > 8 && mid > 8 && late > 8 && Math.abs(early - late) < 18 && Math.abs(mid - late) < 18,
+          `${caseId} 1-click LVOT PW haze must stay stable (early=${early.toFixed(1)}, mid=${mid.toFixed(1)}, late=${late.toFixed(1)})`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
 });

@@ -402,3 +402,82 @@ test('PW audio pitch follows the displayed velocity past PRF/2 on a shifted base
   assert.ok(Math.abs(pitch(0.75) / fd - 1) < 0.05, `0.75 m/s heard at ${pitch(0.75).toFixed(0)} Hz, shift ${fd.toFixed(0)} Hz`);
   assert.ok(pitch(0.65) < pitch(0.75), `0.65 m/s at ${pitch(0.65).toFixed(0)} Hz, 0.75 m/s at ${pitch(0.75).toFixed(0)} Hz`);
 });
+
+test('PW audio aliasing guard eliminates shifted-baseline false positives while preserving bilateral wrap', () => {
+  const f0 = 2.5e6;
+  const normCol = (samples: { v: number; weight: number; dispersion: number }[], s: ReturnType<typeof spectralDefaultsFor>) => {
+    const col = new Float32Array(SPECTRAL_BINS);
+    accumulateSpectrum(samples, s, true, col);
+    let mx = 0;
+    for (let i = 0; i < SPECTRAL_BINS; i++) mx = Math.max(mx, col[i]!);
+    for (let i = 0; i < SPECTRAL_BINS; i++) col[i] = col[i]! / Math.max(1e-6, mx);
+    return col;
+  };
+
+  // 1. Shifted mitral PW ([-0.13, +1.07]): slow negative clutter near vMin=-0.13 must NOT flag aliasing
+  const sMitral = { ...spectralDefaultsFor('pw'), scaleMps: 0.6, baselineShiftMps: 0.47 };
+  const rMitral = spectralRange(sMitral);
+  const colMitralClutter = normCol([{ v: -0.1, weight: 1, dispersion: 0.03 }], sMitral);
+  for (const signalPower of [1, 0.25]) {
+    const frame = computeDopplerAudioFrame(colMitralClutter, rMitral.vMin, rMitral.vMax, f0, {
+      aliasing: true,
+      prfHz: 3900,
+      wallFilterMps: sMitral.wallFilterMps,
+      signalPower,
+    });
+    assert.equal(
+      frame.aliasingIntensity,
+      0,
+      `shifted mitral near-zero clutter at signalPower=${signalPower} must yield 0 aliasing, got ${frame.aliasingIntensity}`,
+    );
+  }
+
+  // 2. Shifted LVOT PW ([-1.51, +0.19]): slow positive flow near vMax=+0.19 must NOT flag aliasing
+  const sLvot = { ...spectralDefaultsFor('pw'), scaleMps: 0.85, baselineShiftMps: -0.66 };
+  const rLvot = spectralRange(sLvot);
+  const colLvotClutter = normCol([{ v: 0.14, weight: 1, dispersion: 0.03 }], sLvot);
+  assert.equal(
+    computeDopplerAudioFrame(colLvotClutter, rLvot.vMin, rLvot.vMax, f0, {
+      aliasing: true,
+      prfHz: 5500,
+      wallFilterMps: sLvot.wallFilterMps,
+    }).aliasingIntensity,
+    0,
+  );
+
+  // 3. Shifted MS mitral PW ([-0.32, +2.58]): unaliased single-edge peak near +2.45 (no bottom wrap) stays 0
+  const sMs = { ...spectralDefaultsFor('pw'), scaleMps: 1.45, baselineShiftMps: 1.13 };
+  const rMs = spectralRange(sMs);
+  const colMsUnaliased = normCol([{ v: 2.42, weight: 1, dispersion: 0.04 }], sMs);
+  assert.equal(
+    computeDopplerAudioFrame(colMsUnaliased, rMs.vMin, rMs.vMax, f0, {
+      aliasing: true,
+      prfHz: 9400,
+      wallFilterMps: sMs.wallFilterMps,
+    }).aliasingIntensity,
+    0,
+  );
+
+  // 4. Shifted genuine bilateral wrap ([-0.50, +1.50] with flow hugging both +1.45 and -0.45) detects aliasing
+  const sShift = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 0.5 };
+  const rShift = spectralRange(sShift);
+  const colWrapped = normCol(
+    [
+      { v: 1.45, weight: 1, dispersion: 0.05 },
+      { v: -0.45, weight: 1, dispersion: 0.05 },
+    ],
+    sShift,
+  );
+  for (const signalPower of [1, 0.25]) {
+    const frame = computeDopplerAudioFrame(colWrapped, rShift.vMin, rShift.vMax, f0, {
+      aliasing: true,
+      prfHz: 6500,
+      wallFilterMps: sShift.wallFilterMps,
+      signalPower,
+    });
+    assert.ok(
+      frame.aliasingIntensity > 0.25,
+      `shifted bilateral wrap at signalPower=${signalPower} must detect aliasing, got ${frame.aliasingIntensity}`,
+    );
+  }
+});

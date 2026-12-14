@@ -1,14 +1,15 @@
 import { createRng } from '@/core/random';
 import { smoothstep } from '@/core/vec3';
-import { computeHeartPose, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel';
+import { classifyHeart, computeHeartPose, ROOT_EXCURSION, type HeartModel } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
-import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
-import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { makeSample, Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
+import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   sampleFlow,
   sampleTissueVelocity,
+  type FlowFieldParams,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
 import {
@@ -48,11 +49,93 @@ import { receivedVelocityRange } from './autoScale';
 import { CwSite } from './outflowQuality';
 
 // Relative powers calibrated against the displayed LVOT PW strips in EchoXFlow (step 4). The diffuse haze is gated by
-// the geometric LVOT section (the grading test), not the segmentation label: the label flips under the fixed gate as
-// the heart moves, which switched a +12 dB band on mid-ejection and off in early diastole. Being on all beat now, the
+// the geometric LVOT section at fixed mid-ejection (the grading test), not on the instantaneous moving pose or label:
+// evaluating per-column against the moving pose flipped a late-systolic haze band on inside adjacent mitral gates as
+// the root descended. Cached per gate/beam/beat-tables so there is zero per-column overhead. Being on all beat now, the
 // power is 0.002 (was 0.01 for ~37 % of the beat), which keeps the strip's beat-mean grey (log display).
 const LVOT_PERIPHERAL_POWER_FRACTION = 0.08;
 const LVOT_DIFFUSE_DISPLAY_POWER = 0.002;
+
+const pwLvotSample = makeSample();
+const pwLvotCache: {
+  heart: HeartModel | null;
+  tables: BeatTables | null;
+  flow: FlowFieldParams | null;
+  hasCt: boolean;
+  hx0: number;
+  hy0: number;
+  hz0: number;
+  result: boolean;
+} = {
+  heart: null,
+  tables: null,
+  flow: null,
+  hasCt: false,
+  hx0: Number.NaN,
+  hy0: Number.NaN,
+  hz0: Number.NaN,
+  result: false,
+};
+
+function isPwGateInLvotAtMidEjection(
+  ctx: StripCtx,
+  hasCt: boolean,
+  hx0: number,
+  hy0: number,
+  hz0: number,
+): boolean {
+  if (
+    pwLvotCache.heart === ctx.heart &&
+    pwLvotCache.tables === ctx.tables &&
+    pwLvotCache.flow === ctx.flow &&
+    pwLvotCache.hasCt === hasCt &&
+    pwLvotCache.hx0 === hx0 &&
+    pwLvotCache.hy0 === hy0 &&
+    pwLvotCache.hz0 === hz0
+  ) {
+    return pwLvotCache.result;
+  }
+  const midEjPhase =
+    (0.5 * (ctx.tables.timings.ejectionStartS + ctx.tables.timings.ejectionEndS)) / ctx.tables.rrS;
+  const midEjPose = computeHeartPose(
+    ctx.heart,
+    cycleStateAt(ctx.tables, midEjPhase, ctx.flow.flowPeaks),
+  );
+  const ct =
+    hasCt && ctx.flow.anatomy?.classifier
+      ? ctx.flow.anatomy.classifier({
+          apparatus: midEjPose,
+          motion: {
+            pose: midEjPose,
+            endDiastole: computeHeartPose(
+              ctx.heart,
+              cycleStateAt(ctx.tables, 0, ctx.flow.flowPeaks),
+            ),
+          },
+        })
+      : null;
+  const inHeart = ct
+    ? ct(hx0, hy0, hz0, pwLvotSample)
+    : classifyHeart(ctx.heart, midEjPose, hx0, hy0, hz0, pwLvotSample);
+  const midEjStructure =
+    inHeart && pwLvotSample.tissue === Tissue.Blood ? pwLvotSample.structure : undefined;
+  const result =
+    midEjStructure !== undefined &&
+    ventricularBlood(midEjStructure) &&
+    insideLvot(
+      lvotSectionAt(ctx.flow, midEjPose, { x: hx0, y: hy0, z: hz0 }),
+      Boolean(ctx.flow.lvotObstruction?.dynamic),
+    );
+  pwLvotCache.heart = ctx.heart;
+  pwLvotCache.tables = ctx.tables;
+  pwLvotCache.flow = ctx.flow;
+  pwLvotCache.hasCt = hasCt;
+  pwLvotCache.hx0 = hx0;
+  pwLvotCache.hy0 = hy0;
+  pwLvotCache.hz0 = hz0;
+  pwLvotCache.result = result;
+  return result;
+}
 
 /**
  * Echo power of the myocardium in the TDI sample volume, against the blood weight (1) of the PW and CW paths: 30 dB,
@@ -233,12 +316,7 @@ export function sampleSpectralColumn(
       gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
     pwLvotCenter =
       inp.modality === 'pw' &&
-      gateStructure !== undefined &&
-      ventricularBlood(gateStructure) &&
-      insideLvot(
-        lvotSectionAt(ctx.flow, hp, { x: hx0, y: hy0, z: hz0 }),
-        Boolean(ctx.flow.lvotObstruction?.dynamic),
-      );
+      isPwGateInLvotAtMidEjection(ctx, Boolean(scene.heartClassifier), hx0, hy0, hz0);
     sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
     const vPrev = flowSample.present
       ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)

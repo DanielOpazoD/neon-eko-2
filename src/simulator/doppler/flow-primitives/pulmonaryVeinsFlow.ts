@@ -36,12 +36,18 @@ export function samplePulmonaryVeins(
   // S: during ventricular systole (annular descent pulls blood into the LA; reverses in severe MR)
   const uS = (t - tm.ejectionStartS + 0.03) / (tm.ejectionEndS - tm.ejectionStartS + 0.08);
   const sWave = uS > 0 && uS < 1 ? Math.pow(Math.sin(Math.PI * uS), 0.9) : 0;
-  // D: mirrors the mitral E wave (conduit), read against the nominal beat's peak so it keeps this beat's respiratory
-  // variation, in phase with mitral E; Ar: atrial contraction reversal
+  // D: mirrors the mitral E wave (conduit), read against the nominal beat's E-wave peak so it keeps this beat's
+  // respiratory variation in phase with mitral E without being damped when A > E (e.g. impaired relaxation in severe AS).
   const qmvMax = (p.venousReferencePeaks ?? p.flowPeaks).mitral;
+  const ePeakPhase = Math.min(0.999, (tm.mitralOpenS + tm.eAccelS) / tables.rrS);
+  const qmvE =
+    !p.venousReferencePeaks && tm.mitralOpenS < tables.rrS
+      ? sampleTable(tables.mitralFlowMlps, ePeakPhase)
+      : 0;
+  const qmvRef = qmvE > 1e-3 && qmvE < 0.98 * qmvMax ? qmvE : qmvMax;
   const inE = t > tm.mitralOpenS && t < tm.mitralOpenS + tm.eAccelS + tm.eDecelS + 0.02;
-  const dWave = inE ? sampleTable(tables.mitralFlowMlps, phase) / qmvMax : 0;
   const inA = tm.hasAWave && t > tm.aStartS && t < tm.aEndS + 0.03;
+  const dWave = inE ? sampleTable(tables.mitralFlowMlps, phase) / (inA ? qmvMax : qmvRef) : 0;
   const arWave = inA ? Math.sin((Math.PI * (t - tm.aStartS)) / (tm.aEndS + 0.03 - tm.aStartS)) : 0;
   const vAlong = pv.sMps * sWave + pv.dMps * dWave - pv.arMps * arWave; // + = into the LA, − = reversal
   if (Math.abs(vAlong) < 0.02) return;
@@ -74,6 +80,64 @@ export function samplePulmonaryVeins(
       dy = y - ey,
       dz = z - ez;
     const along = dx * ux + dy * uy + dz * uz;
+    if (i === 0) {
+      // RUPV: keep distal hilar flow along (ux, uy, uz), but at the ostium entering the LA roof
+      // (along >= L - 0.6 through 1.45 cm into the roof) smoothly turn the inflow plume centerline
+      // and direction toward the LA-roof / septal inflow axis (0, 0, +1) inside the A4C plane (y ≈ la.y).
+      let wTube = 0;
+      let fxTube = ux,
+        fyTube = uy,
+        fzTube = uz;
+      if (along >= 0 && along <= L) {
+        const qx = dx - ux * along,
+          qy = dy - uy * along,
+          qz = dz - uz * along;
+        const rhoTube = Math.sqrt(qx * qx + qy * qy + qz * qz);
+        const rTube = PV_RADIUS - 0.02;
+        if (rhoTube < jetReach(0.84 * rTube, 0)) {
+          wTube = jetProfile(rhoTube, 0.84 * rTube, 0) * smoothstep(0, 0.4, along);
+          const turn = smoothstep(L - 0.6, L - 0.05, along);
+          if (turn > 0) {
+            const tx = ux * (1 - turn),
+              ty = uy * (1 - turn),
+              tz = uz * (1 - turn) + turn;
+            const tn = Math.hypot(tx, ty, tz);
+            fxTube = tx / tn;
+            fyTube = ty / tn;
+            fzTube = tz / tn;
+          }
+        }
+      }
+      let wPlume = 0;
+      const sZ = z - oz;
+      if (sZ >= -0.35 && sZ <= 1.45) {
+        const sOut = Math.max(0, sZ);
+        const cx = ox + 0.12 * smoothstep(0, 0.7, sOut);
+        const cy = oy + (la.y - oy) * smoothstep(0, 0.55, sOut);
+        const rhoPlume = Math.hypot(x - cx, y - cy);
+        const rPlume = PV_RADIUS - 0.02 + sOut * 0.55;
+        if (rhoPlume < jetReach(0.84 * rPlume, sOut)) {
+          const coreDecay = 1 / (1 + Math.max(0, sOut - 0.55) / 0.85);
+          wPlume =
+            jetProfile(rhoPlume, 0.84 * rPlume, sOut) *
+            coreDecay *
+            smoothstep(-0.35, -0.05, sZ) *
+            fadeOut(sOut, 0.65, 1.45);
+        }
+      }
+      if (wPlume <= 0 && wTube <= 0) continue;
+      if (wPlume >= wTube) {
+        out.vz += vAlong * wPlume;
+      } else {
+        const v = vAlong * wTube;
+        out.vx += fxTube * v;
+        out.vy += fyTube * v;
+        out.vz += fzTube * v;
+      }
+      out.dispersion = Math.max(out.dispersion, disp);
+      out.present = 1;
+      continue;
+    }
     if (along < 0 || along > L + 1.45) continue;
     const qx = dx - ux * along,
       qy = dy - uy * along,

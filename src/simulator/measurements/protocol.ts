@@ -744,6 +744,28 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'right',
   },
   {
+    id: 'tricuspid-e',
+    label: 'Onda E tricuspídea',
+    shortLabel: 'E tric',
+    kind: 'velocity',
+    units: 'm/s',
+    tool: 'velocity',
+    modalities: ['pw'],
+    views: ['a4c'],
+    phase: 'early-diastole',
+    placement: {
+      structures: [Structure.RvCavity, Structure.TricuspidValve],
+      label: 'las puntas tricuspídeas en A4C',
+    },
+    maxAngleDeg: 25,
+    instruction:
+      'A4C, Doppler pulsado con el volumen de muestra en las puntas de las valvas tricuspídeas: marca el pico de la onda E en espiración y en inspiración en respiración libre (> 60 % de aumento inspiratorio apoya taponamiento).',
+    truth: (t) => t.rightHeart.tricuspidEPeakEndExpiratoryMps ?? null,
+    tolerancePct: 15,
+    referenceIds: ['ase-tte-2019', 'ase-right-heart-2025'],
+    group: 'right',
+  },
+  {
     id: 'rv-edv',
     label: 'Volumen telediastólico del VD (2D)',
     shortLabel: 'VTD VD',

@@ -631,12 +631,24 @@ describe('report headline and conclusion', () => {
     assert.equal(conclusionLine('effusion', [], []), 'Derrame pericárdico');
     const other = reportSections(effusion, [], male, false);
     assert.deepEqual(other.map((s) => [s.id, s.lines[0]!.range, s.lines[0]!.flag]), [['other', null, null]]);
-    // tamponade: the mitral E respiratory fall, flagged above 25 %
+    // tamponade: the mitral E respiratory fall (> 25 %) and tricuspid E inspiratory rise (> 60 %, in right section)
     const variation = (v: string) => [derivedRow('mitral-e-variation', 'Variación respiratoria E mitral', v)];
+    const tvVariation = (v: string, num?: number) => [
+      derivedRow('tricuspid-e-variation', 'Variación respiratoria E tricuspídea', v, num),
+    ];
     const evar = (v: string) => reportSections([], variation(v), male, false)[0]!.lines[0]!;
     assert.deepEqual([evar('35 %').range, evar('35 %').flag], ['≤ 25', 'alto']);
     assert.equal(evar('16 %').flag, null);
+    const tvSec = reportSections([], tvVariation('68 %', 68), male, false)[0]!;
+    assert.equal(tvSec.id, 'right');
+    assert.deepEqual([tvSec.lines[0]!.range, tvSec.lines[0]!.flag], ['≤ 60', 'alto']);
+    assert.equal(reportSections([], tvVariation('20 %', 20), male, false)[0]!.lines[0]!.flag, null);
     assert.equal(conclusionLine('tamponade', variation('35 %'), []), 'Signos de taponamiento (variación E mitral 35 %)');
+    assert.equal(
+      conclusionLine('tamponade', tvVariation('68 %', 68), []),
+      'Signos de taponamiento (variación E tricuspídea 68 %)',
+    );
+    assert.equal(conclusionLine('tamponade', tvVariation('20 %', 20), []), 'Signos de taponamiento');
     assert.equal(conclusionLine('tamponade', [], []), 'Signos de taponamiento');
     // the checklist keeps its criterion as a teaching aid
     assert.match(getFinding('ef-normal')!.label, /≥ 52 %/);
