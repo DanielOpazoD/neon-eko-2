@@ -1078,23 +1078,22 @@ export function litAtDefaultSector(
   const marchStrip = (
     evalA: number,
     evalB: number,
-    siMax: number,
+    siLo: number,
+    siHi: number,
     recordStructure: boolean,
   ) => {
-    // At any depth <= siMax, the aperture half-width K is largest near the shallowest depth where we evaluate;
-    // for the single-point check we evaluate only at siTarget, and for leaflets within [siLo..siMax].
-    const kMax = beamWindowHalfLines(
-      Math.max(dr, (recordStructure ? Math.max(0, siTarget - Math.ceil(2.0 / dr)) : siTarget) + 0.5) * dr,
-      spec.focusCm,
-      dTheta,
-      spatialCompound,
+    // Beam half-width in lines is widest at either end of [siLo..siHi] (narrowest near focusCm, widening both
+    // shallower and deeper past focus). Take the max of both endpoints so the aperture strip is never truncated.
+    const kMax = Math.max(
+      beamWindowHalfLines((siLo + 0.5) * dr, spec.focusCm, dTheta, spatialCompound),
+      beamWindowHalfLines((siHi + 0.5) * dr, spec.focusCm, dTheta, spatialCompound),
     );
     const winA = Math.max(0, evalA - kMax);
     const winB = Math.min(defaultLines - 1, evalB + kMax);
     const padA = Math.max(0, winA - 1);
     const padB = Math.min(defaultLines - 1, winB + 1);
     const nLines = padB - padA + 1;
-    const nSteps = siMax + 1;
+    const nSteps = siHi + 1;
 
     const tisGrid = new Uint8Array(nLines * nSteps);
     const stGrid = recordStructure ? new Uint8Array(nLines * nSteps) : null;
@@ -1187,7 +1186,7 @@ export function litAtDefaultSector(
   };
 
   // 1. Primary landmark point check (bit-exact with beamMarch at 80°).
-  const center = marchStrip(liCenter, liCenter, siTarget, false);
+  const center = marchStrip(liCenter, liCenter, siTarget, siTarget, false);
   const tr = center.transmissionAt(liCenter, siTarget);
   const expected = expectedTransmission(
     rCm,
@@ -1206,7 +1205,7 @@ export function litAtDefaultSector(
   const evalB = Math.min(defaultLines - 1, liCenter + lineReach);
   const siLo = Math.max(0, siTarget - sampleReach);
   const siHi = Math.min(samples - 1, siTarget + sampleReach);
-  const patch = marchStrip(evalA, evalB, siHi, true);
+  const patch = marchStrip(evalA, evalB, siLo, siHi, true);
   let litTv = 0;
   for (let li = evalA; li <= evalB; li++) {
     const base = (li - patch.padA) * patch.nSteps;

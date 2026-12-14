@@ -1980,18 +1980,6 @@ export async function runGuidedAutoMeasure(
   };
 
   prepareCleanAcquisition();
-  unsubGuard = useSimStore.subscribe((st) => {
-    if (
-      !isCancelled(token) &&
-      (st.sessionEpoch !== st0.sessionEpoch ||
-        st.mode !== st0.mode ||
-        st.examFinished !== st0.examFinished ||
-        st.ui.screen !== 'simulator')
-    ) {
-      cancelGuidedAutoMeasure();
-    }
-  });
-  emit(`Preparando ${spec.shortLabel}…`);
   const presetsEnabled = modePolicy(st0.mode).presetsEnabled;
   const current = () => {
     const st = useSimStore.getState();
@@ -2005,6 +1993,18 @@ export async function runGuidedAutoMeasure(
   };
 
   try {
+    unsubGuard = useSimStore.subscribe((st) => {
+      if (
+        !isCancelled(token) &&
+        (st.sessionEpoch !== st0.sessionEpoch ||
+          st.mode !== st0.mode ||
+          st.examFinished !== st0.examFinished ||
+          st.ui.screen !== 'simulator')
+      ) {
+        cancelGuidedAutoMeasure();
+      }
+    });
+    emit(`Preparando ${spec.shortLabel}…`);
     // Exam mode, or the learner's own image: measure the acquired frame/strip — zero navigation or auto-gating.
     if (!presetsEnabled || source !== 'preset') {
       emit('Analizando imagen actual…');
@@ -2078,9 +2078,9 @@ export async function runGuidedAutoMeasure(
     // ---- Practice / Guided 1-click pipelines ----
 
     // 1. Subcostal IVC full expiratory + inspiratory sniff collapse workflow
-    if (actionId === 'ivc-full') return acquireIvc(deps, token, current, emit);
-    if (actionId === 'lvot-peak-velocity') return compareLvotWindows(deps, token, current, emit);
-    if (actionId === 'tr-vmax') return compareTrWindows(deps, token, current, emit);
+    if (actionId === 'ivc-full') return await acquireIvc(deps, token, current, emit);
+    if (actionId === 'lvot-peak-velocity') return await compareLvotWindows(deps, token, current, emit);
+    if (actionId === 'tr-vmax') return await compareTrWindows(deps, token, current, emit);
 
     // 2. Pure-2D full-beat pipelines (PLAX, LV Simpson, LA Volume, RV 2D + basal)
     if (

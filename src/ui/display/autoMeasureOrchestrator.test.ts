@@ -440,8 +440,91 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(useSimStore.getState().modality, '2d');
       assert.deepEqual(calls, ['runAutoIvc:expiration', 'runAutoIvc:inspiration']);
       assert.match(res.message, /colapso 68 %/);
+      assert.equal(isGuidedAutoMeasureRunning(), false, 'ivc-full clears shared running state on completion');
+      assert.equal(getAutoMeasureProgress(), null, 'ivc-full clears shared progress on completion');
     } finally {
       clearInterval(pump);
+    }
+  });
+
+  it('awaits delegated pipelines (ivc-full, lvot-peak-velocity, tr-vmax) so finally clears progress and unsubGuard cancels mid-flight', async (t) => {
+    const original = useSimStore.getState();
+    try {
+      // 1. Synchronous throw inside initial onProgress still cleans up unsubGuard and activeProgress via try/finally
+      useSimStore.setState({
+        mode: 'exam',
+        examFinished: false,
+        ui: { ...original.ui, screen: 'simulator' },
+      });
+      const throwRes = await runGuidedAutoMeasure(
+        'rv-2d',
+        (p) => {
+          if (p !== null) throw new Error('boom-progress');
+        },
+        stubDeps([]),
+      );
+      assert.equal(throwRes.ok, false);
+      assert.match(throwRes.message, /boom-progress/);
+      assert.equal(isGuidedAutoMeasureRunning(), false);
+      assert.equal(getAutoMeasureProgress(), null);
+
+      // 2. Delegated pipelines (ivc-full, lvot-peak-velocity, tr-vmax) stay guarded mid-flight and clear progress on finish/cancel
+      for (const actionId of ['ivc-full', 'lvot-peak-velocity', 'tr-vmax'] as const) {
+        let releaseReq!: () => void;
+        const reqSpy = t.mock.method(
+          frameBus,
+          'request',
+          () =>
+            new Promise((resolve) => {
+              releaseReq = () => resolve(null);
+            }),
+        );
+        useSimStore.setState({
+          mode: 'sandbox',
+          examFinished: false,
+          modality: '2d',
+          frozen: false,
+          ui: { ...original.ui, screen: 'simulator', consoleTab: 'medir' },
+          startPresetView: () => {
+            useSimStore.setState({
+              presetAnim: {
+                from: useSimStore.getState().probe,
+                to: useSimStore.getState().probe,
+                startMs: 0,
+                durationMs: 5000,
+                viewId: 'a5c',
+              },
+            });
+          },
+        });
+        const pending = runGuidedAutoMeasure(actionId, undefined, stubDeps([]));
+        // Let microtasks settle so delegated async pipeline enters its first await
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(
+          isGuidedAutoMeasureRunning(),
+          true,
+          `${actionId} must remain running while delegated async pipeline is in flight`,
+        );
+        assert.equal(getAutoMeasureProgress()?.actionId, actionId);
+
+        // Switching to ReportScreen mid-flight must auto-cancel via unsubGuard
+        useSimStore.setState({ ui: { ...useSimStore.getState().ui, screen: 'report' } });
+        assert.equal(
+          isGuidedAutoMeasureRunning(),
+          false,
+          `${actionId} must auto-cancel on screen switch mid-flight`,
+        );
+        assert.equal(getAutoMeasureProgress(), null);
+        releaseReq?.();
+        const res = await pending;
+        assert.equal(res.ok, false, `${actionId} cancelled cleanly`);
+        assert.equal(isGuidedAutoMeasureRunning(), false);
+        assert.equal(getAutoMeasureProgress(), null);
+        reqSpy.mock.restore();
+      }
+    } finally {
+      cancelGuidedAutoMeasure();
+      useSimStore.setState(original);
     }
   });
 

@@ -1073,6 +1073,88 @@ describe('Narrowed-sector hint', () => {
     });
     assert.equal(classifyCalls, 0, 'litAtDefaultSector must not run at sectorDeg >= 80');
   });
+
+  it('litAtDefaultSector sizes the apical tricuspid aperture strip for both shallow and far-field widening at shallow focus (focusCm = 5)', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const probe = canonicalControl(getViewTarget('a4c'), heart, thorax);
+    const beam = beamFrameFromPose(poseFromControl(thorax, probe), 1);
+    const shallowFocus30 = { ...DEFAULT_ACQUISITION, sectorDeg: 30, focusCm: 5 };
+    const shallowFocus80 = { ...DEFAULT_ACQUISITION, sectorDeg: 80, focusCm: 5 };
+    const spec30 = polarSpecFor(shallowFocus30, 'low');
+    const spec80 = polarSpecFor(shallowFocus80, 'low');
+    const pose = computeHeartPose(heart, cycleStateAt(tables, 0.9));
+    const rdr = new ProceduralSliceRenderer();
+    const frame30 = allocPolarFrame(spec30);
+    const frame80 = allocPolarFrame(spec80);
+    const scene = { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, shallowFocus30) };
+    rdr.render(scene, beam, spec30, 0.9, frame30);
+    rdr.render({ ...scene, physics: scenePhysicsFor(c, shallowFocus80) }, beam, spec80, 0.9, frame80);
+
+    const a30 = analyzeView({
+      heart,
+      thorax,
+      control: probe,
+      beam,
+      frame: frame30,
+      display: null,
+      settings: shallowFocus30,
+      heartPose: pose,
+      scene,
+    });
+    const a80 = analyzeView({
+      heart,
+      thorax,
+      control: probe,
+      beam,
+      frame: frame80,
+      display: null,
+      settings: shallowFocus80,
+      heartPose: pose,
+    });
+    assert.ok(a30.sectorLimitedLandmarks?.includes('tv'), `expected tv recoverable at focusCm=5: ${JSON.stringify(a30.sectorLimitedLandmarks)}`);
+    assert.ok(a80.visibleLandmarks.includes('tv'), 'tv is genuinely visible at 80° with focusCm=5');
+    for (const id of a30.sectorLimitedLandmarks ?? []) {
+      assert.ok(a80.visibleLandmarks.includes(id), `${id} promised at 30° (focusCm=5) must be visible at 80°`);
+    }
+
+    // Direct far-field widening test at focusCm = 5: with lung at the center point (r = 11 cm) and lit TricuspidValve
+    // leaflets deeper at r = 12.5 cm, far-field beam widening past focusCm = 5 includes lung lines in the outer aperture.
+    const leafClassify = (px: number, py: number, pz: number, q: TissueSample) => {
+      const dx = px - beam.origin.x,
+        dy = py - beam.origin.y,
+        dz = pz - beam.origin.z;
+      const depth = dx * beam.forward.x + dy * beam.forward.y + dz * beam.forward.z;
+      const lat = dx * beam.lateral.x + dy * beam.lateral.y + dz * beam.lateral.z;
+      const th = Math.atan2(lat, depth);
+      const r = Math.hypot(depth, lat);
+      // Center ray shadowed by lung, while leaflets offset laterally by 0.08 rad at r=12..13 cm are unobstructed
+      if (Math.abs(th - -0.45) < 0.025 && r > 3) {
+        q.tissue = Tissue.Lung;
+        q.structure = Structure.Lung;
+        q.extraReflect = 0;
+        return 1;
+      }
+      if (Math.abs(th - -0.37) < 0.04 && r >= 11.8 && r <= 12.8) {
+        q.tissue = Tissue.Valve;
+        q.structure = Structure.TricuspidValve;
+        q.extraReflect = 0;
+        return 2;
+      }
+      q.tissue = Tissue.Blood;
+      q.structure = Structure.RvCavity;
+      q.extraReflect = 0;
+      return 2;
+    };
+    assert.equal(
+      litAtDefaultSector(-0.45, 11, beam, spec30, shallowFocus30, 0, thorax.chestWall, leafClassify, false),
+      false,
+    );
+    assert.equal(
+      litAtDefaultSector(-0.45, 11, beam, spec30, shallowFocus30, 0, thorax.chestWall, leafClassify, true),
+      true,
+    );
+  });
 });
 
 describe('Target-aware pose hints (guided mode)', () => {
