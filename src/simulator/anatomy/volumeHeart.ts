@@ -23,6 +23,8 @@ import { rootRadiusAt, ROOT_STJ_T, ROOT_ASC_T } from './aorticValve';
 import { registerAorticExtension, type AorticExtension } from './aorticExtension';
 import { ROOT_EXCURSION } from './heartFrame';
 import { hingeHeight, MITRAL_ANNULUS_CALCIUM_SHARE } from './mitralValve';
+import { lvRegionalMotion } from './lvGeometry';
+import { lvSegmentCode, RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD } from './lvSegments';
 import { makeSample } from './tissue';
 import { parietalSacDistance, parietalSdf, PERICARDIUM_CM, posteriorColumnDistance } from './classify/pericardium';
 import { classifyGreatVessels } from './greatVessels';
@@ -428,6 +430,7 @@ export function volumeHeart(
   /** Material coordinates: where the tissue lay at end diastole, so the speckle moves with it. */
   const setMaterial = (q: TissueSample, x: number, y: number, z: number): void => {
     q.segment = 0;
+    q.scar = 0;
     q.transmural = -1;
     q.mx = x;
     q.my = y;
@@ -1252,6 +1255,7 @@ export function volumeHeart(
         j = Math.floor(fj),
         kk = Math.floor(fk);
       q.segment = 0;
+      q.scar = 0;
       q.membraneCm = 0;
       q.transmural = -1;
       q.ctSeptalWeight = 0;
@@ -1383,7 +1387,7 @@ export function volumeHeart(
                 ? q.structure === Structure.PulmonaryValve
                 : LEAFLETS.has(q.structure))
           ) {
-            if (aortic) {
+            if (semilunar) {
               // The inverse registration maps CT positions to analytic valve positions.
               // Transform the surface normal back into the frame of the insonating beam.
               const nx = w[0]! * q.nx + w[3]! * q.ny + w[6]! * q.nz;
@@ -1421,9 +1425,7 @@ export function volumeHeart(
                 : phi > 0
                   ? Structure.LvWallAnterior
                   : Structure.LvWallInferior;
-      }
-      if (q.structure === Structure.LvWallSeptal) {
-        // The CT motion tables describe both septal surfaces in the reference anatomy (cm).
+        // The CT motion tables describe both LV surfaces in the reference anatomy (cm).
         const z = az * k;
         const dx = ax * k - slice(z, lvSlices.cx);
         const dy = ay * k - slice(z, lvSlices.cy);
@@ -1432,8 +1434,12 @@ export function volumeHeart(
         const thickness = sector(z, angle, lvSlices.rEpi) - inner;
         if (thickness > 0) {
           const depth = (Math.hypot(dx, dy) - inner) / thickness;
-          if (depth > 0.5) q.transmural = Math.min(1, depth);
+          q.transmural = Math.min(1, Math.max(0, depth));
         }
+        const levelFrac = Math.min(1, Math.max(0, z / Math.max(zTip, 1)));
+        q.segment = lvSegmentCode(angle, levelFrac, RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD);
+        const motion = heart.regionalMeanFrac > 0 ? lvRegionalMotion(heart.segAmp, angle, levelFrac) : 1;
+        q.scar = Math.min(1, Math.max(0, (0.5 - motion) / 0.4));
       }
       q.sdf = -dIf[v]! * k;
       classNormal(i, j, kk, q);

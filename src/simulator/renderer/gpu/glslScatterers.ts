@@ -57,8 +57,7 @@ vec2 scatterPhasor(vec3 p, float cosT, float sinT, float r, float dr, float widt
         float ph = -base - 2.0 * uScatK * da;
         sum += a * vec2(cos(ph), sin(ph));
       }
-  float n = ((2.0 / 3.0) * dr * (2.0 / 3.0) * width * sqrt(3.141592653589793) * sigmaE) / (c * c * c)
-    * (1.0 - strong + strong * uScatStrongGain * uScatStrongGain);
+  float n = ((2.0 / 3.0) * dr * (2.0 / 3.0) * width * sqrt(3.141592653589793) * sigmaE) / (c * c * c);
   return n > 0.0 ? sum / sqrt(n) : vec2(0.0);
 }
 `;

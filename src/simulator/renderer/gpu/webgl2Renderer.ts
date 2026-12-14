@@ -478,16 +478,16 @@ export class Webgl2Renderer implements RendererBackend {
 
   private ensurePsf(scene: Scene, spec: PolarFrameSpec): void {
     const { frequencyMHz, harmonics, windowAttenuation } = scene.physics;
+    const bw = effectiveBeamWidthBoost(scene.physics.beamWidth, windowAttenuation, harmonics);
+    const lobes = effectiveSideLobeDb(scene.physics.sideLobe, windowAttenuation, harmonics);
     const sg = scene.scatterGpu;
     if (sg) {
-      const k = sg.kernels(spec, frequencyMHz, harmonics);
+      const k = sg.kernels(spec, frequencyMHz, harmonics, bw, lobes);
       if (this.psfKeyUploaded === k.key) return;
       uploadKernelTable(this.gl, this.psfTex, k, spec);
       this.psfKeyUploaded = k.key;
       return;
     }
-    const bw = effectiveBeamWidthBoost(scene.physics.beamWidth, windowAttenuation, harmonics);
-    const lobes = effectiveSideLobeDb(scene.physics.sideLobe, windowAttenuation, harmonics);
     const key = psfKey(spec, frequencyMHz, harmonics, bw, lobes);
     if (this.psfKeyUploaded === key) return;
     uploadKernelTable(

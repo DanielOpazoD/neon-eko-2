@@ -139,7 +139,7 @@ test('the CT septum carries a reference layer on the RV side at diastole and sys
     for (let z = 0; z < 10; z += 0.33) for (let y = -5; y < 6; y += 0.33) for (let x = -8; x < 3; x += 0.33) {
       if (!classify(x, y, z, hit) || hit.structure !== Structure.LvWallSeptal) continue;
       if (hit.transmural > 0.5 && hit.transmural < 1) outer++;
-      if (hit.transmural === -1) inner++;
+      if (hit.transmural >= 0 && hit.transmural <= 0.5) inner++;
     }
     assert.ok(outer > 10 && inner > 10, 'both septal layers at phase ' + phase);
   }
