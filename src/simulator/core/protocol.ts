@@ -492,3 +492,18 @@ export function frameTransferList(out: SimOutput): Transferable[] {
   if (out.bitmap) list.push(out.bitmap);
   return list;
 }
+
+/**
+ * Strips the per-segment LV coverage arrays from `tutorView` before structured-cloning a worker frame message:
+ * UI consumers of `tutorView` (`ImageHud`, `GuidancePanel`, `App`) never read `tutorView.segments` (all segment
+ * overlays read `view.segments`), so cloning both when `tutorView !== view` duplicates ~6.3 KB/frame.
+ * Returns `out` untouched when `tutorView` is absent or already empty, and never mutates `out.tutorView`.
+ */
+export function trimTutorViewForWire(out: SimOutput): SimOutput {
+  const tv = out.tutorView;
+  if (!tv || (tv.segments.aha17.length === 0 && tv.segments.lv16.length === 0)) return out;
+  return {
+    ...out,
+    tutorView: { ...tv, segments: { aha17: [], lv16: [] } },
+  };
+}
