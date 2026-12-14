@@ -1136,3 +1136,53 @@ describe('Gain check under a named shadow, and the TGC it names', () => {
     assert.ok(analyse('a4c', -12).v.hints.includes(UNDER));
   });
 });
+
+describe('Off-axis A5C canonical plane', () => {
+  it('keeps lld-exp bit-for-bit at 8.5° tilt and reaches 10/10 A5C recognition in supine and inspiration', () => {
+    const a4cView = getViewTarget('a4c');
+    const a5cView = getViewTarget('a5c');
+    const midDepth = Math.round(
+      (a5cView.recommendedDepthRangeCm[0] + a5cView.recommendedDepthRangeCm[1]) / 2,
+    );
+
+    // 1. lld-exp stays bit-for-bit identical (8.5° tilt from A4C)
+    for (const { id } of CASE_INPUTS) {
+      const { heart, thorax } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const a4c = canonicalControl(a4cView, heart, thorax);
+      const a5c = canonicalControl(a5cView, heart, thorax);
+      assert.deepEqual(a5c, nudgedControl(a4c, 8.5, 0), `${id} lld-exp a5c unchanged`);
+    }
+
+    // 2. supine and inspiration use the 10.25° off-axis tilt and reach 10/10 A5C recognition
+    const offAxisStates = [
+      ['supine', { ...REST_PATIENT, position: 'supine' as const, respiration: 'expiration' as const }],
+      ['inspiration', { ...REST_PATIENT, position: 'left-lateral' as const, respiration: 'inspiration' as const }],
+    ] as const;
+    for (const [label, patient] of offAxisStates) {
+      for (const { id } of CASE_INPUTS) {
+        const inp = baseInput({ rendererBackend: 'procedural', quality: 'low', patient });
+        const core = new SimulatorCore(loadCaseById(id), inp);
+        try {
+          const a4c = canonicalControl(a4cView, core.models.heart, core.models.thorax);
+          const a5c = canonicalControl(a5cView, core.models.heart, core.models.thorax);
+          assert.deepEqual(a5c, nudgedControl(a4c, 10.25, 0), `${id} ${label} off-axis tilt`);
+          core.setInput({
+            ...inp,
+            probe: a5c,
+            settings: { ...inp.settings, depthCm: midDepth },
+          });
+          for (let i = 0; i < 6; i++) core.step(0.1);
+          const v = core.lastView;
+          assert.ok(v, `${id} ${label}: expected ViewAnalysis`);
+          assert.equal(
+            v.bestViewId,
+            'a5c',
+            `${id} ${label}: expected a5c, got ${v.bestViewId} (score ${v.score})`,
+          );
+        } finally {
+          core.dispose();
+        }
+      }
+    }
+  });
+});

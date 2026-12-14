@@ -7,6 +7,7 @@ import {
   isSoftwareWebglRenderer,
   MESH_PHASE_ORDER,
   MIN_BEATING_PHASES,
+  navigatorHudChanged,
   navigatorScenePatient,
   navigatorStoreChanged,
   nearestFilledSlot,
@@ -41,6 +42,7 @@ function baseSlice(): NavigatorStoreSlice {
   return {
     probe: { x: 0 },
     mode: 'free',
+    frozen: false,
     settings: { depthCm: 16, sectorDeg: 80 },
     reviewMarkers: [],
     reviewSelectedId: null,
@@ -217,6 +219,58 @@ describe('Torso 3D navigator render budget & invalidation', () => {
     );
     // «Ayudas de vista» shows or hides the intercostal tag beside the probe
     assert.equal(navigatorStoreChanged(a, { ...a, ui: { ...a.ui, showHints: false } }), true);
+    // Freeze toggle invalidates the navigator so probe/fan sync immediately on freeze and unfreeze
+    assert.equal(navigatorStoreChanged(a, { ...a, frozen: true }), true);
+    assert.equal(navigatorStoreChanged({ ...a, frozen: true }, a), true);
+  });
+
+  it('triggers redraws on frozen toggle and frozen cine scrubs in both Exam and Practice without extra live renders', () => {
+    const live1 = { hud: { frozen: false, frameId: 10 } };
+    const live2 = { hud: { frozen: false, frameId: 11 } };
+    const frozen1 = { hud: { frozen: true, frameId: 10 } };
+    const frozen2 = { hud: { frozen: true, frameId: 9 } };
+    const empty = { hud: null };
+
+    // Live playback: zero extra redraws from HUD stream
+    assert.equal(navigatorHudChanged(empty, live1), false);
+    assert.equal(navigatorHudChanged(live1, live2), false);
+
+    // Freeze toggle, frozen cine scrub, and unfreeze toggle all mark dirty
+    assert.equal(navigatorHudChanged(live1, frozen1), true);
+    assert.equal(navigatorHudChanged(frozen1, frozen2), true);
+    assert.equal(navigatorHudChanged(frozen2, live2), true);
+    assert.equal(navigatorHudChanged(frozen2, empty), true);
+
+    // Same frozen frame (e.g., storeFlash update on useHudStore) does not mark dirty
+    assert.equal(navigatorHudChanged(frozen1, { hud: { frozen: true, frameId: 10 } }), false);
+
+    // Verify end-to-end render decision for both Exam (anatomy: false) and Practice (anatomy: true)
+    // even when the cardiac phase slot has not changed (e.g. probe swept across frames at matching phase)
+    for (const anatomy of [false, true]) {
+      const liveDirty = navigatorHudChanged(live1, live2);
+      assert.equal(
+        shouldRenderNavigatorFrame(baseBudget({ anatomy, dirty: liveDirty, phaseIdx: 3, shownPhaseIdx: 3 }))
+          .shouldRender,
+        false,
+        `anatomy=${anatomy}: live playback should not trigger extra render`,
+      );
+
+      const scrubDirty = navigatorHudChanged(frozen1, frozen2);
+      assert.equal(
+        shouldRenderNavigatorFrame(baseBudget({ anatomy, dirty: scrubDirty, phaseIdx: 3, shownPhaseIdx: 3 }))
+          .shouldRender,
+        true,
+        `anatomy=${anatomy}: frozen cine scrub must trigger redraw`,
+      );
+
+      const unfreezeDirty = navigatorStoreChanged({ ...baseSlice(), frozen: true }, baseSlice());
+      assert.equal(
+        shouldRenderNavigatorFrame(baseBudget({ anatomy, dirty: unfreezeDirty, phaseIdx: 3, shownPhaseIdx: 3 }))
+          .shouldRender,
+        true,
+        `anatomy=${anatomy}: unfreeze toggle must trigger redraw`,
+      );
+    }
   });
 
   it('builds the expiratory scene for free breathing, so Esp ↔ Libre does not rebuild the 3D', () => {

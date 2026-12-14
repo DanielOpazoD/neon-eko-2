@@ -660,8 +660,8 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
   return { control, target: aim, right: beam.lateral, down: beam.forward, normal: beam.normal };
 }
 
-function turnFromApicalFour(viewId: 'a2c' | 'a5c', apical: ProbeControl): ProbeControl {
-  return viewId === 'a2c' ? nudgedControl(apical, 0, -64) : nudgedControl(apical, 8.5, 0);
+function turnFromApicalFour(viewId: 'a2c' | 'a5c', apical: ProbeControl, onAxis = true): ProbeControl {
+  return viewId === 'a2c' ? nudgedControl(apical, 0, -64) : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
 }
 
 function centrePlax(control: ProbeControl, heart: HeartModel, thorax: ThoraxModel, maxRock: number): ProbeControl {
@@ -726,7 +726,8 @@ export function canonicalControl(
   }
   if (view.id === 'a2c' || view.id === 'a5c') {
     const apical = canonicalControl(getViewTarget('a4c'), heart, thorax);
-    return turnFromApicalFour(view.id, apical);
+    const onAxis = view.id === 'a5c' ? apicalSkinPoint(heart, thorax).onAxis : true;
+    return turnFromApicalFour(view.id, apical, onAxis);
   }
   if (view.id === 'psax-pm') {
     // The papillary ring turns from the PLAX in its own space. When the PLAX climbs to keep a dilated root in the sector,
@@ -972,7 +973,8 @@ export function controlThroughCrux(
   volume?: PresetImagingGeometry,
 ): ProbeControl {
   if (crux && (view.id === 'a2c' || view.id === 'a5c')) {
-    return turnFromApicalFour(view.id, controlThroughCrux(getViewTarget('a4c'), heart, thorax, crux));
+    const onAxis = view.id === 'a5c' ? apicalSkinPoint(heart, thorax).onAxis : true;
+    return turnFromApicalFour(view.id, controlThroughCrux(getViewTarget('a4c'), heart, thorax, crux), onAxis);
   }
   const declared = canonicalControl(view, heart, thorax, volume);
   if (!crux || view.id !== 'a4c') return declared;

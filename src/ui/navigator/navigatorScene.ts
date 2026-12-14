@@ -19,6 +19,7 @@ import { poseFromControl } from '@/simulator/probe/pose';
 import {
   isSoftwareWebglContext,
   MESH_PHASE_ORDER,
+  navigatorHudChanged,
   navigatorStoreChanged,
   shouldRenderNavigatorFrame,
 } from './navigatorBudget';
@@ -342,6 +343,9 @@ export function mountNavigatorScene(
   const unsubDirty = useSimStore.subscribe((next, prev) => {
     if (navigatorStoreChanged(prev, next)) dirty = true;
   });
+  const unsubHud = useHudStore.subscribe((next, prev) => {
+    if (navigatorHudChanged(prev, next)) dirty = true;
+  });
   const setAxisEndpoints = (
     line: THREE.Line,
     dir: { x: number; y: number; z: number },
@@ -546,6 +550,7 @@ export function mountNavigatorScene(
     dom.removeEventListener('webglcontextlost', onContextLost);
     dom.removeEventListener('webglcontextrestored', onContextRestored);
     unsubDirty();
+    unsubHud();
     unsubHover();
     unsubStructureHover();
     detachInput();
