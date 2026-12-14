@@ -11,11 +11,17 @@ export interface NavigatorZoom {
   plane: () => void;
 }
 
-/** The acquisition the navigator shows: the frozen one while frozen, the live controls otherwise. */
+/** The acquisition the navigator shows: the frozen one while frozen (keeping live L/R flip), the live controls otherwise. */
 export function navigatorState() {
   const state = useSimStore.getState();
   const hud = useHudStore.getState().hud;
-  return hud?.frozen && hud.acquisition ? { ...state, ...hud.acquisition } : state;
+  return hud?.frozen && hud.acquisition
+    ? {
+        ...state,
+        ...hud.acquisition,
+        settings: { ...(hud.acquisition.settings ?? state.settings), invertLR: state.settings.invertLR },
+      }
+    : state;
 }
 
 /** Vertical field of view of the navigator: 35°, widened below an aspect of 0.5 to keep the horizontal field. */

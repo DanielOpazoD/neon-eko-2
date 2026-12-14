@@ -141,8 +141,9 @@ export function measuredAorticMeanGradient(ms: Measurement[]) {
 
 /** A gradient belongs to the single CW beat whose subaortic crest was verified and marked. */
 export function measuredDynamicLvot(ms: readonly Measurement[]): Measurement | null {
-  for (let i = ms.length - 1; i >= 0; i--) {
-    const m = ms[i]!;
+  const inStudy = currentStudy(ms);
+  for (let i = inStudy.length - 1; i >= 0; i--) {
+    const m = inStudy[i]!;
     if (
       m.measurementId !== 'lvot-peak-velocity' ||
       m.modality !== 'cw' ||
@@ -185,14 +186,30 @@ export function measuredRightAtrialPressure(
     return null;
   const a = exp.acquisition,
     b = insp.acquisition;
+  const aResp = a?.patient?.respiration;
+  const bResp = b?.patient?.respiration;
+  const freeBreathingPair = aResp === 'free-breathing' || bResp === 'free-breathing';
+  // Explicit valid respiratory pairings:
+  // - held expiration/breath-hold + held inspiration (classic sniff test)
+  // - free-breathing + free-breathing (expiratory max + inspiratory nadir within same study)
+  // - free-breathing + held inspiration (never held expiration + free-breathing inspiration)
+  const validRespPair =
+    aResp && bResp
+      ? ((aResp === 'expiration' || aResp === 'breath-hold') && bResp === 'inspiration') ||
+        (aResp === 'free-breathing' && (bResp === 'free-breathing' || bResp === 'inspiration'))
+      : (!aResp || aResp === 'expiration' || aResp === 'breath-hold' || aResp === 'free-breathing') &&
+        (!bResp || bResp === 'inspiration' || bResp === 'free-breathing');
+  // Allow modest caliper noise (~1 mm / 5 %) on plethoric non-collapsing IVCs (e.g. tamponade 2.52 vs 2.56 cm)
+  // while rejecting true inverted pairs (e.g. 1.2 vs 1.8 cm) in free breathing.
+  const maxInspNoiseCm = Math.max(0.1, exp.value * 0.05);
   if (
     !sameAcquisitionStudy(a, b) || !sameAcquisitionStudy(a, reference) || !sameAcquisitionStudy(b, reference) ||
     (a?.patient &&
       b?.patient &&
       (a.patient.position !== b.patient.position ||
         Math.abs(a.patient.headElevationDeg - b.patient.headElevationDeg) > 1)) ||
-    (a?.patient && !['expiration', 'breath-hold'].includes(a.patient.respiration)) ||
-    (b?.patient && b.patient.respiration !== 'inspiration') ||
+    !validRespPair ||
+    (freeBreathingPair && insp.value > exp.value + maxInspNoiseCm) ||
     (a?.probe && b?.probe && !sameCineProbePosition(a.probe, b.probe))
   )
     return null;

@@ -43,6 +43,7 @@ function baseSlice(): NavigatorStoreSlice {
     probe: { x: 0 },
     mode: 'free',
     frozen: false,
+    patient: { respiration: 'expiration' },
     settings: { depthCm: 16, sectorDeg: 80 },
     reviewMarkers: [],
     reviewSelectedId: null,
@@ -222,6 +223,15 @@ describe('Torso 3D navigator render budget & invalidation', () => {
     // Freeze toggle invalidates the navigator so probe/fan sync immediately on freeze and unfreeze
     assert.equal(navigatorStoreChanged(a, { ...a, frozen: true }), true);
     assert.equal(navigatorStoreChanged({ ...a, frozen: true }, a), true);
+    // Switching expiration <-> free-breathing invalidates in-place lung border without rebuilding the 3D scene
+    assert.equal(
+      navigatorStoreChanged(a, { ...a, patient: { respiration: 'free-breathing' } }),
+      true,
+    );
+    assert.equal(
+      navigatorStoreChanged({ ...a, patient: { respiration: 'free-breathing' } }, a),
+      true,
+    );
   });
 
   it('triggers redraws on frozen toggle and frozen cine scrubs in both Exam and Practice without extra live renders', () => {

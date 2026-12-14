@@ -29,6 +29,35 @@ import { SWEEP_SPEED_STEPS } from '../imageQuickBarModel';
 import { useTip } from './useTip';
 import { wallFilterControl, wallFilterRequestFor, wallFilterText } from './wallFilterControl';
 
+/**
+ * Formats the PW/HPRF PRF status notice shown under the spectral scale slider.
+ * Handles HPRF active both with visible ghost gates (>= 1.2 cm) and with proximal
+ * range ambiguity (< 1.2 cm, where `ghostDepthsCm` is empty).
+ */
+export function spectralPrfStatusText(
+  prfLimited: boolean,
+  limits: { maxScaleMps: number; hprfActive: boolean; ghostDepthsCm: readonly number[] },
+): string | null {
+  const maxCmps = Math.round(limits.maxScaleMps * 100);
+  const nGhosts = limits.ghostDepthsCm.length;
+  if (prfLimited) {
+    if (!limits.hprfActive) {
+      return `Límite PRF por profundidad (vN máx ±${maxCmps} cm/s)`;
+    }
+    const ghostNote =
+      nGhosts > 0
+        ? ` (${nGhosts} gate${nGhosts > 1 ? 's' : ''} fantasma)`
+        : ' (ambigüedad proximal < 1,2 cm)';
+    return `HPRF activo · vN máx ±${maxCmps} cm/s${ghostNote}`;
+  }
+  if (limits.hprfActive) {
+    return nGhosts > 0
+      ? `HPRF activo · ambigüedad de rango a ${limits.ghostDepthsCm.map((d) => `${d.toFixed(1)} cm`).join(', ')}`
+      : 'HPRF activo · ambigüedad proximal (< 1,2 cm)';
+  }
+  return null;
+}
+
 /** The colour wall filter's slider (`wallFilterControl`): shows the effective cutoff and sets the request. */
 function WallFilterSlider(props: {
   requestMps: number;
@@ -254,6 +283,7 @@ export function DopplerTab() {
   }
 
   if (isSpectralModality(mod)) {
+    const prfStatus = spectralPrfStatusText(prfLimitedSpectral, limits.spectral);
     return (
       <Section
         title={MODALITIES[mod].name}
@@ -291,17 +321,9 @@ export function DopplerTab() {
             s.setSpectral({ scaleMps: v, baselineShiftMps: clampedBase });
           }}
         />
-        {prfLimitedSpectral && (
+        {prfStatus && (
           <p className="small" role="status">
-            {limits.spectral.hprfActive
-              ? `HPRF activo · vN máx ±${Math.round(limits.spectral.maxScaleMps * 100)} cm/s (${limits.spectral.ghostDepthsCm.length} gate${limits.spectral.ghostDepthsCm.length > 1 ? 's' : ''} fantasma)`
-              : `Límite PRF por profundidad (vN máx ±${Math.round(limits.spectral.maxScaleMps * 100)} cm/s)`}
-          </p>
-        )}
-        {!prfLimitedSpectral && limits.spectral.hprfActive && (
-          <p className="small" role="status">
-            HPRF activo · ambigüedad de rango a{' '}
-            {limits.spectral.ghostDepthsCm.map((d) => `${d.toFixed(1)} cm`).join(', ')}
+            {prfStatus}
           </p>
         )}
         <Slider

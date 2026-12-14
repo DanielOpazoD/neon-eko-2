@@ -30,6 +30,15 @@ export interface CmmLine extends MmodeLine {
   powerHeadroom?: Float32Array | null;
 }
 
+interface CmmPrevBloodState {
+  col: number;
+  serial: number;
+  /** Un-encoded base blood power (0..1) of the previous column (0 for clutter/empty) so gainDb > 4 dB keeps smoothing. */
+  bloodPow: Float32Array;
+}
+
+const prevBloodPowByStrip = new WeakMap<Float32Array, CmmPrevBloodState>();
+
 /**
  * Writes column `col` of the colour M-mode strip ([sample × cols + col]) from the traced line using the
  * full 8-pulse Kasai estimator (`kasaiEstimate`), identical in physics to 2D Color Doppler: acoustic shadow
@@ -67,9 +76,10 @@ export function writeCmmColumn(
   const cellRel = colorScratch('cmmCellRel', samples).fill(0);
   const cellClass = colorScratch('cmmCellClass', samples).fill(0);
 
+  const minRel = line.shadowGated ? 0 : DOPPLER_SHADOW_TRANSMISSION;
   for (let si = 0; si < samples; si++) {
     const rel = tr ? tr[si]! : 1;
-    if (rel < DOPPLER_SHADOW_TRANSMISSION) continue;
+    if (!(rel > 0) || rel < minRel) continue;
 
     let isBlood: boolean;
     let isClutterTissue: boolean;
@@ -129,7 +139,17 @@ export function writeCmmColumn(
   const kPhi = Math.PI / scale;
   const invKPhi = scale / Math.PI;
 
+  let prevState = prevBloodPowByStrip.get(cmm);
+  if (!prevState || prevState.bloodPow.length !== samples) {
+    prevState = { col: -1, serial: -1, bloodPow: new Float32Array(samples) };
+    prevBloodPowByStrip.set(cmm, prevState);
+  }
+  const hasPrevBloodPow =
+    usePrevCol && prevState.col === prevCol && prevState.serial === columnSerial - 1;
+  const bloodPowBuf = prevState.bloodPow;
+
   for (let si = 0; si < samples; si++) {
+    const prevBloodPow = hasPrevBloodPow ? bloodPowBuf[si]! : -1;
     const idx = si * cols + col;
     const cls = cellClass[si]!;
     const kv = kasai.velocity[si]!;
@@ -138,12 +158,21 @@ export function writeCmmColumn(
       if (pow >= COLOR_THRESHOLD) {
         let vOut = aliasVelocity(kv, scale, color.baselineShiftMps);
         let varOut = kasai.variance[si]!;
-        // Gentle aliasing-safe circular inter-column smoothing on continuous blood pools for crisp CMM Vp slopes
+        // Gentle aliasing-safe circular inter-column smoothing on continuous blood pools for crisp CMM Vp slopes.
+        // Uses un-encoded previous blood power so gainDb > 4 dB breakthrough (> 1.0) never disables smoothing
+        // while still excluding wall/valve clutter (stored as 0 in bloodPowBuf).
         if (usePrevCol && cls >= 0.75) {
           const prevIdx = si * cols + prevCol;
           const prevV = cmm[prevIdx]!;
-          const prevPow = cmmPow ? cmmPow[prevIdx]! : 1;
-          if (prevV === prevV && prevPow > 0 && prevPow <= 1.0) {
+          const prevPow =
+            prevBloodPow >= 0
+              ? prevBloodPow
+              : cmmPow
+                ? cmmPow[prevIdx]! <= 1.0
+                  ? cmmPow[prevIdx]!
+                  : 0
+                : 1;
+          if (prevV === prevV && prevPow > 0) {
             const a1 = (vOut - color.baselineShiftMps) * kPhi;
             const a0 = (prevV - color.baselineShiftMps) * kPhi;
             const re = (1 - pCmm) * pow * Math.cos(a1) + pCmm * prevPow * Math.cos(a0);
@@ -159,14 +188,18 @@ export function writeCmmColumn(
             pow = pow * (1 - pCmm) + prevPow * pCmm;
           }
         }
+        bloodPowBuf[si] = cls >= 0.75 ? pow : 0;
         cmm[idx] = vOut;
         if (cmmVar) cmmVar[idx] = varOut;
         if (cmmPow) cmmPow[idx] = encodeColorBreakthroughPower(pow, cls < 0.75, color.gainDb);
         continue;
       }
     }
+    bloodPowBuf[si] = 0;
     cmm[idx] = NaN;
     if (cmmVar) cmmVar[idx] = 0;
     if (cmmPow) cmmPow[idx] = 0;
   }
+  prevState.col = col;
+  prevState.serial = columnSerial;
 }

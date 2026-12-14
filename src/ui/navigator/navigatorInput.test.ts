@@ -2,8 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { useSimStore } from '@/app/store';
-import { loadCaseById } from '@/cases';
-import { buildCaseModels } from '@/simulator/anatomy/caseModels';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { skinZ } from '@/simulator/anatomy/thoraxModel';
 import { baseInput } from '@/simulator/core/baseInput';
 import {
@@ -208,8 +208,10 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
     assert.equal(angleDragSign({ x: 0, y: 0.4 }, 'tilt'), 1);
     assert.equal(angleDragSign({ x: -0.4, y: 0 }, 'rock'), 1);
     assert.equal(angleDragSign({ x: NaN, y: 0 }, 'tilt'), 1);
-    // below the 60 % direction share along the axis it stays +1 (-0.92 / 1.544 = -0.5958 > -0.6)
-    assert.equal(angleDragSign({ x: -0.92, y: -1.24 }, 'rock'), 1);
+    // at or above the 50 % direction share along the axis it turns round (-0.92 / 1.544 = -0.5958 <= -0.5, i.e. A3C rock)
+    assert.equal(angleDragSign({ x: -0.92, y: -1.24 }, 'rock'), -1);
+    // below the 50 % direction share along the axis it stays +1 (-0.74 / 1.548 = -0.478 > -0.5)
+    assert.equal(angleDragSign({ x: -0.74, y: -1.36 }, 'rock'), 1);
   });
 
   it('in the overview camera the PLAX and A3C fans follow the hand; A4C keeps the key signs', () => {
@@ -245,7 +247,8 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
     for (const [id, dx, dy] of [
       ['plax', 0, -20], // up: tilt
       ['plax', 20, 0], // right: rock
-      ['a3c', 0, 20],
+      ['a3c', 0, 20], // down: tilt
+      ['a3c', 20, 0], // right: rock
     ] as const) {
       // with the key signs the tip went against the hand
       assert.ok(follow(id, dx, dy, false).along < 0, `${id} (${dx}, ${dy}) before`);
@@ -278,6 +281,7 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
           ['plax', 'tilt'],
           ['plax', 'rock'],
           ['a3c', 'tilt'],
+          ['a3c', 'rock'],
         ] as const) {
           const c = canonicalControl(VIEW_TARGETS.find((v) => v.id === id)!, heart, thorax);
           const step = fanTipStepPx(thorax, c, axis, camera, W, H);
@@ -309,6 +313,24 @@ describe('«Ángulo» drag mode on the 3D navigator', () => {
       }
     } finally {
       useSimStore.setState({ probe: before.probe, settings: before.settings });
+    }
+  });
+
+  it('aligns A3C rock with the hand across all 10 cases in overview without flipping any other view among all 13 presets', () => {
+    const camera = new THREE.PerspectiveCamera(35, 1, 1, 300);
+    createCameraRig(camera, () => null, () => {}, null);
+    camera.updateMatrixWorld(true);
+    for (const vt of VIEW_TARGETS) {
+      for (const ci of CASE_INPUTS) {
+        const { heart, thorax } = buildCaseModels(loadCaseById(ci.id), REST_PATIENT);
+        const c = canonicalControl(vt, heart, thorax);
+        const tiltSign = angleDragSign(fanTipStepPx(thorax, c, 'tilt', camera, 400, 400), 'tilt');
+        const rockSign = angleDragSign(fanTipStepPx(thorax, c, 'rock', camera, 400, 400), 'rock');
+        const expectedTilt = vt.id === 'plax' || vt.id === 'a3c' ? -1 : 1;
+        const expectedRock = vt.id === 'plax' || vt.id === 'a3c' ? -1 : 1;
+        assert.equal(tiltSign, expectedTilt, `${ci.id} ${vt.id} tilt`);
+        assert.equal(rockSign, expectedRock, `${ci.id} ${vt.id} rock`);
+      }
     }
   });
 

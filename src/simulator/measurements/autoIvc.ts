@@ -1,4 +1,5 @@
 import { Structure } from '@/simulator/anatomy/tissue';
+import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
 import { checkDisplayFraming } from './chamberFraming';
@@ -478,11 +479,69 @@ function sampleSegmentOnFrame(
   };
 }
 
+const FREE_BREATHING_EXPIRATORY_DEPTH_MAX = 0.2;
+const FREE_BREATHING_EXPIRATORY_NADIR_MAX = 0.15;
+const FREE_BREATHING_INSPIRATORY_DEPTH_MIN = 0.5;
+
 // Use repeatable inner-wall positions near the largest expiratory or smallest sniff diameter.
 // Keeping the second extreme suppresses a single speckle or segmentation outlier.
 function respiratoryIvcSample(cine: CineBuffer, reference: CineFrame) {
   const inRun = chamberCineRun(cine, reference);
   const respiration = reference.acquisition.patient.respiration;
+  if (respiration === 'free-breathing') {
+    const runFrames: CineFrame[] = [];
+    for (let offset = 1 - cine.length; offset <= 0; offset++) {
+      const f = cine.select(offset)!;
+      if (f.timeS <= reference.timeS && f.acquisition.patient.respiration === respiration && inRun(f)) {
+        runFrames.push(f);
+      }
+    }
+    const expFrames = runFrames.filter(
+      (f) => respiratoryDepth(f.timeS) <= FREE_BREATHING_EXPIRATORY_DEPTH_MAX,
+    );
+    const hasExpiratoryNadir = expFrames.some(
+      (f) => respiratoryDepth(f.timeS) <= FREE_BREATHING_EXPIRATORY_NADIR_MAX,
+    );
+    if (runFrames.length < 5 || expFrames.length < 2 || !hasExpiratoryNadir) return null;
+
+    // Sample the full available cine run (ensuring expiratory frames are well represented)
+    // so an inspiratory reference frame still recovers the true end-expiratory IVC diameter.
+    const toSample = new Map<number, CineFrame>();
+    const addEvenly = (pool: readonly CineFrame[], maxCount: number) => {
+      if (pool.length <= maxCount) {
+        for (const f of pool) toSample.set(f.frameId, f);
+        return;
+      }
+      for (let i = 0; i < maxCount; i++) {
+        const idx = Math.round((i * (pool.length - 1)) / (maxCount - 1));
+        const f = pool[idx]!;
+        toSample.set(f.frameId, f);
+      }
+    };
+    addEvenly(runFrames, 16);
+    addEvenly(expFrames, 12);
+
+    const candidates: { frame: CineFrame; edges: NonNullable<ReturnType<typeof extractIvcDiameter>> }[] = [];
+    const expCandidates: { frame: CineFrame; edges: NonNullable<ReturnType<typeof extractIvcDiameter>> }[] = [];
+    for (const frame of toSample.values()) {
+      const edges = extractIvcDiameter(frame.structure, frame.spec, frame.display);
+      if (!edges) continue;
+      const item = { frame, edges };
+      candidates.push(item);
+      if (respiratoryDepth(frame.timeS) <= FREE_BREATHING_EXPIRATORY_DEPTH_MAX) {
+        expCandidates.push(item);
+      }
+    }
+    if (
+      candidates.length < 5 ||
+      expCandidates.length < 2 ||
+      !expCandidates.some((c) => respiratoryDepth(c.frame.timeS) <= FREE_BREATHING_EXPIRATORY_NADIR_MAX)
+    ) {
+      return null;
+    }
+    expCandidates.sort((a, b) => a.edges.valueCm - b.edges.valueCm);
+    return expCandidates[Math.max(0, expCandidates.length - 2)]!;
+  }
   const sampled = new Set<number>();
   const candidates = [];
   for (let bin = 0; bin < 8; bin++) {
@@ -532,7 +591,9 @@ export function computeAutoIvc(
   const sample = respiratoryCine ? respiratoryIvcSample(cine, cf) : null;
   if (respiratoryCine && !sample) return {
     ok: false, reason: 'no-frame',
-    message: 'Se necesita un ciclo de cava visible con la sonda y la fase respiratoria estables.',
+    message: cf.acquisition.patient.respiration === 'free-breathing'
+      ? 'Se necesita cubrir la fase espiratoria del ciclo respiratorio con la cava visible y la sonda estable.'
+      : 'Se necesita un ciclo de cava visible con la sonda y la fase respiratoria estables.',
   };
   if (sample) cf = sample.frame;
   const ext = sample?.edges ?? extractIvcDiameter(cf.structure, cf.spec, cf.display);
@@ -555,8 +616,25 @@ export function computeAutoIvc(
   if (cropped) return { ok: false, ...cropped };
   const sampled = sampleSegmentOnFrame(cf, sector, aPx, bPx);
   const respiration = cf.acquisition.patient.respiration;
+  const freeBreathDepth =
+    respiration === 'free-breathing' && !respiratoryCine ? respiratoryDepth(cf.timeS) : null;
+  if (
+    freeBreathDepth !== null &&
+    freeBreathDepth > FREE_BREATHING_EXPIRATORY_DEPTH_MAX &&
+    freeBreathDepth < FREE_BREATHING_INSPIRATORY_DEPTH_MIN
+  ) {
+    return {
+      ok: false,
+      reason: 'no-frame',
+      message:
+        'Cuadro en fase respiratoria intermedia; espera al final de la espiración o al pico inspiratorio para medir la VCI en respiración libre.',
+    };
+  }
   const measurementId: IvcMeasurementId =
-    respiration === 'inspiration' ? 'ivc-diameter-inspiration' : 'ivc-diameter';
+    respiration === 'inspiration' ||
+    (freeBreathDepth !== null && freeBreathDepth >= FREE_BREATHING_INSPIRATORY_DEPTH_MIN)
+      ? 'ivc-diameter-inspiration'
+      : 'ivc-diameter';
 
   const found = cine.findFrameOffset(cf.frameId);
   return {

@@ -324,3 +324,6 @@ export function polarSpecFor(
     focusCm: settings.focusCm,
   };
 }
+
+/** Reference polar frame of `CALIBRATED_TIER` at `DEFAULT_ACQUISITION` (16 cm, 80°, medium density, zoom 1). */
+export const CALIBRATED_SPEC: PolarFrameSpec = polarSpecFor(DEFAULT_ACQUISITION, CALIBRATED_TIER);

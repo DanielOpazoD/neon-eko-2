@@ -23,7 +23,11 @@ import type { PolarFrame } from '@/simulator/renderer/types';
  */
 export type SegmentCoverageModel = 'LV_AHA17' | 'LV_16';
 export type CoverageReason =
-  'not_in_plane' | 'shadowed' | 'insufficient_extent' | 'insufficient_border_visibility';
+  | 'not_in_plane'
+  | 'intermittent_plane'
+  | 'shadowed'
+  | 'insufficient_extent'
+  | 'insufficient_border_visibility';
 
 export interface SegmentCoverage {
   model: SegmentCoverageModel;

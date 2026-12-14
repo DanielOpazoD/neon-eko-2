@@ -74,6 +74,8 @@ export interface HeartModel {
   ivcCollapse: number;
   /** Torso-z shift of the posterior column (vertebral body, descending aorta) behind this heart (decision 273). */
   columnShiftCm: number;
+  /** Postural/respiratory share of `columnShiftCm` (cm, 0 in left-lateral expiration) so aorticArch recovers true sternum depth. */
+  posturalColumnShiftCm?: number;
   /** Shared age-dependent descending-aortic area strain, assigned by the case model builder. */
   descAortaAreaStrain: number;
   /**
@@ -92,6 +94,7 @@ export function createHeartModel(
   seed = 1,
   ivcCollapse = 0,
   columnShiftCm = 0,
+  posturalColumnShiftCm = 0,
 ): HeartModel {
   const lv = lvGeometryFromVolume(
     physiology.edvMl,
@@ -114,6 +117,7 @@ export function createHeartModel(
     regionalMeanFrac: regionalMeanFraction(segAmp, lv.shape),
     ivcCollapse: Math.min(0.95, Math.max(0, ivcCollapse)),
     columnShiftCm,
+    posturalColumnShiftCm,
     descAortaAreaStrain: 0,
     aorticOpening: 1,
     aorticClosureOpening: 0,

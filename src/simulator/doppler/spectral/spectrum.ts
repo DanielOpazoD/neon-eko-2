@@ -200,6 +200,8 @@ export function accumulateSpectrum(
             s.gateLengthCm,
             frequencyMHz,
             s.scaleMps,
+            undefined,
+            Boolean(s.hprf),
           ).effectiveScaleMps,
         }
       : s;

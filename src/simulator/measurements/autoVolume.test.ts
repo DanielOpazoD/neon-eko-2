@@ -8,7 +8,7 @@ import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
-import type { CineBuffer } from '@/simulator/core/cineBuffer';
+import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
@@ -17,7 +17,13 @@ import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { allocPolarFrame, DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { focusAnalyticRightVentricle } from '@/simulator/windows/rightAtrialFocus';
-import { extractChamberContour, polygonAreaCm2, traceChamberContour, type ChamberId } from './autoVolume';
+import {
+  computeAutoChamberVolume,
+  extractChamberContour,
+  polygonAreaCm2,
+  traceChamberContour,
+  type ChamberId,
+} from './autoVolume';
 import { getMeasurementSpec } from './protocol';
 import type { Measurement } from './types';
 
@@ -648,5 +654,146 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       rv.rvBasalCm.valueCm >= 1.7 && rv.rvBasalCm.valueCm <= 2.6,
       `Expected plausible basal chord for small RV, got ${rv.rvBasalCm.valueCm.toFixed(2)} cm`,
     );
+  });
+
+  it('rejects lung-shadowed inspiratory beats as acoustic-shadow and prefers recent clean expiratory beats in free-breathing', () => {
+    for (const caseId of ['hfref-severe-mr', 'mvp-primary-mr'] as const) {
+      const c = loadCaseById(caseId);
+      const truth = computeGroundTruth(c);
+      const patient = { ...REST_PATIENT, respiration: 'free-breathing' as const };
+      const { heart, thorax } = buildCaseModels(c, patient);
+
+      for (const viewId of ['a4c', 'a2c'] as const) {
+        const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+        const core = new SimulatorCore(c, {
+          ...baseInput(),
+          patient,
+          probe: ctrl,
+          modality: '2d',
+          quality: 'low',
+          rendererBackend: 'procedural',
+        });
+        try {
+          // Step into a full breath (5.5 s) so the cine spans inspiration + clean expiration
+          let sawClean = false;
+          for (let s = 1; s <= 110; s++) {
+            core.step(0.05);
+            if (s === 40 || s === 90 || s === 110) {
+              const res = core.request({ kind: 'autoChamberVolume', chamber: 'lv', expectedView: viewId });
+              assert.ok(res?.kind === 'autoChamberVolume');
+              if (res.result.ok) {
+                sawClean = true;
+                const edvErrPct = (Math.abs(res.result.edvMl - truth.lv.edvMl) / truth.lv.edvMl) * 100;
+                const efDiff = Math.abs(res.result.efPct - truth.lv.efPct);
+                assert.ok(
+                  edvErrPct <= 18,
+                  `${caseId} ${viewId} s=${s} free-breathing EDV ${res.result.edvMl.toFixed(0)} vs truth ${truth.lv.edvMl} mL (${edvErrPct.toFixed(1)}%)`,
+                );
+                assert.ok(
+                  efDiff <= 7,
+                  `${caseId} ${viewId} s=${s} free-breathing EF ${res.result.efPct.toFixed(1)}% vs truth ${truth.lv.efPct.toFixed(1)}%`,
+                );
+              } else {
+                // Only honest rejections (acoustic-shadow or incomplete-cycle during peak inspiration)
+                assert.ok(
+                  res.result.reason === 'acoustic-shadow' || res.result.reason === 'incomplete-cycle',
+                  `${caseId} ${viewId} s=${s} unexpected failure reason: ${res.result.reason}`,
+                );
+              }
+            }
+          }
+          assert.ok(sawClean, `${caseId} ${viewId} must recover a clean shadow-free expiratory beat over a full breath`);
+        } finally {
+          core.dispose();
+        }
+      }
+    }
+  });
+
+  it('prefers a completely unclipped beat over a lower-phase-error beat with a clipped neighbor frame and keys caches by CineFrame identity', () => {
+    const edRender = renderSlice('normal-excellent-window', 'a4c', 0);
+    const esPhase = edRender.tables.endSystoleS / edRender.tables.rrS;
+    const esRender = renderSlice('normal-excellent-window', 'a4c', esPhase);
+
+    // Build a clipped copy of the ED slice where LvCavity touches the deepest sector row (insufficient-depth)
+    const clippedStruct = edRender.frame.structure.slice();
+    for (let li = 40; li < 65; li++) {
+      clippedStruct[li * SPEC.samples + (SPEC.samples - 1)] = Structure.LvCavity;
+    }
+
+    const probe = canonicalControl(getViewTarget('a4c'), edRender.heart, edRender.thorax);
+    const phaseMarks = {
+      ejectionStart: edRender.tables.timings.ejectionStartS / edRender.tables.rrS,
+      ejectionEnd: edRender.tables.timings.ejectionEndS / edRender.tables.rrS,
+      endSystole: esPhase,
+      mitralOpen: edRender.tables.timings.mitralOpenS / edRender.tables.rrS,
+      tricuspidOpen: edRender.tables.timings.tricuspidOpenS / edRender.tables.rrS,
+      eEnd: (edRender.tables.timings.mitralOpenS + edRender.tables.timings.eAccelS + edRender.tables.timings.eDecelS) / edRender.tables.rrS,
+      aStart: edRender.tables.timings.aStartS / edRender.tables.rrS,
+      aEnd: edRender.tables.timings.aEndS / edRender.tables.rrS,
+      hasAWave: true,
+    };
+    const acq = {
+      modality: '2d' as const,
+      probe,
+      patient: REST_PATIENT,
+      settings: { depthCm: SPEC.depthCm, sectorDeg: 80, invertLR: false, zoom: 1 },
+      phaseMarks,
+      anatomy: 'analytic' as const,
+      caseId: 'normal-excellent-window',
+      sessionEpoch: 0,
+    };
+    const mkFrame = (
+      frameId: number,
+      beatIndex: number,
+      phase: number,
+      timeS: number,
+      structure: Uint8Array,
+    ): CineFrame =>
+      ({
+        frameId,
+        beatIndex,
+        phase,
+        timeS,
+        rrS: edRender.tables.rrS,
+        spec: SPEC,
+        structure,
+        acquisition: acq,
+        formation: { anatomy: 'analytic' },
+        analysis: { bestViewId: 'a4c', score: 95, probe, components: { gain: 0.95 } },
+      }) as unknown as CineFrame;
+
+    // Beat 1: better phase error (0.00 / esPhase), clean ED+ES, BUT has one clipped neighbor frame at ph=0.04
+    // (also shares frameId=10 with a clean frame to prove Map<CineFrame, ...> avoids frameId collisions).
+    // Beat 2: slightly larger phase error (0.02 / esPhase + 0.02), ZERO clipped frames.
+    const frames: CineFrame[] = [
+      mkFrame(10, 1, 0.0, 0.0, edRender.frame.structure),
+      mkFrame(10, 1, 0.04, 0.03, clippedStruct),
+      mkFrame(12, 1, esPhase, 0.35, esRender.frame.structure),
+      mkFrame(20, 2, 0.02, 0.92, edRender.frame.structure),
+      mkFrame(21, 2, esPhase + 0.02, 1.27, esRender.frame.structure),
+    ];
+    const mockCine = {
+      length: frames.length,
+      newest: frames[frames.length - 1],
+      select: (offset: number) => frames[frames.length - 1 + offset],
+      findFrameOffset: (frameId: number) => {
+        const idx = frames.findIndex((f) => f.frameId === frameId);
+        return idx >= 0 ? { offset: idx - (frames.length - 1) } : null;
+      },
+    } as unknown as CineBuffer;
+
+    const res = computeAutoChamberVolume(
+      mockCine,
+      frames[frames.length - 1],
+      phaseMarks,
+      { width: 640, height: 480 },
+      { invertLR: false, zoom: 1 },
+      'lv',
+      'a4c',
+    );
+    assert.ok(res.ok, `Expected clean Beat 2 to succeed instead of aborting on Beat 1's clipped neighbor, got ${JSON.stringify(res)}`);
+    assert.equal(res.ed.beatIndex, 2);
+    assert.equal(res.es.beatIndex, 2);
   });
 });

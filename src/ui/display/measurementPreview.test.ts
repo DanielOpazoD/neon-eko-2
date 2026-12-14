@@ -234,7 +234,7 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.match(captureStepPrompt('caliper', 0, true, true, null, null, 'cmm'), /en el modo M/);
     assert.match(captureStepPrompt('simpson', 5, true, true, null), /Enter/);
     assert.match(captureStepPrompt('tapse', 0, true, true, null), /telediastólico/);
-    assert.match(captureStepPrompt('tapse', 0, true, true, null, 'cmm-vp'), /aliasing en el plano mitral/);
+    assert.match(captureStepPrompt('tapse', 0, true, true, null, 'cmm-vp'), /aliasing en las puntas de los velos mitrales/);
     assert.match(captureStepPrompt('tapse', 1, true, true, null, 'cmm-vp'), /4 cm hacia el ápex/);
     assert.equal(minPointsToFinish('simpson'), 5);
     assert.equal(minPointsToFinish('vti'), 2);

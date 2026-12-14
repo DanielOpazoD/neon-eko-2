@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { useSimStore } from '@/app/store';
+import { useHudStore, useSimStore } from '@/app/store';
 
 /**
  * On-screen index-marker dial (spec 4.3): shows where the probe marker points as seen from the
@@ -38,7 +38,11 @@ export function dialRotationAt(x: number, y: number, rotationDeg: number): numbe
 }
 
 export function RotationDial() {
-  const rotation = useSimStore((s) => s.probe.rotationDeg);
+  const liveRotation = useSimStore((s) => s.probe.rotationDeg);
+  const frozenRotation = useHudStore((s) =>
+    s.hud?.frozen && s.hud.acquisition ? s.hud.acquisition.probe.rotationDeg : null,
+  );
+  const rotation = frozenRotation ?? liveRotation;
   const setProbe = useSimStore((s) => s.setProbe);
   const nudge = useSimStore((s) => s.nudgeProbe);
   // a frozen image holds the probe (the store ignores the moves): the dial is shown disabled and takes no key or drag

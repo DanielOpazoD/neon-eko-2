@@ -1,4 +1,4 @@
-import type { PolarFrameSpec } from '../types';
+import { CALIBRATED_SPEC, type PolarFrameSpec } from '../types';
 import {
   SCATTER_FREQ,
   SCATTER_FREQ_RATIO,
@@ -159,6 +159,11 @@ export interface PsfKernels {
   lateralRadius: Uint8Array;
   /** Per sample index: LATERAL_TAPS weights centred on MAX_LATERAL_RADIUS (zeros beyond its radius). */
   lateral: Float32Array;
+  /**
+   * Per sample index: incoherent speckle amplitude scale relative to `CALIBRATED_SPEC` (HIGH d=16, z=1, medDens),
+   * preventing coherent scatterer-phasor summation drift when `dr` or `r·dθ` falls below the scatterer cell.
+   */
+  speckleScale: Float32Array;
 }
 
 /** Unit-energy Gaussian taps for offsets −R..R written at `offset` (centre = offset + centre); returns R. */
@@ -187,7 +192,7 @@ export function psfKey(
   beamWidthBoost: number,
   sideLobeDb: number | null = SIDE_LOBE_DB,
 ): string {
-  return `${spec.lines}x${spec.samples}|${spec.depthCm}|${spec.sectorRad.toFixed(5)}|${spec.focusCm}|${frequencyMHz}|${harmonics ? 1 : 0}|${beamWidthBoost.toFixed(3)}|${sideLobeDb === null ? 'none' : sideLobeDb.toFixed(2)}`;
+  return `${spec.lines}x${spec.samples}|e${spec.elevationSamples}|${spec.depthCm}|${spec.sectorRad.toFixed(5)}|${spec.focusCm}|${frequencyMHz}|${harmonics ? 1 : 0}|${beamWidthBoost.toFixed(3)}|${sideLobeDb === null ? 'none' : sideLobeDb.toFixed(2)}`;
 }
 
 /**
@@ -221,6 +226,7 @@ export function buildPsfKernels(
   harmonics: boolean,
   beamWidthBoost = 0,
   sideLobeDb: number | null = SIDE_LOBE_DB,
+  computeSpeckleScale = true,
 ): PsfKernels {
   const dr = spec.depthCm / spec.samples;
   const dTheta = spec.sectorRad / spec.lines;
@@ -253,12 +259,74 @@ export function buildPsfKernels(
   }
   // shift the axial taps so index 0 is offset −R (compact)
   const compact = axial.slice(MAX_AXIAL_RADIUS - axialRadius, MAX_AXIAL_RADIUS + axialRadius + 1);
+  // Per-depth incoherent speckle amplitude scale relative to the calibrated HIGH grid (d=16, z=1, medDens),
+  // compensating coherent summation of neighbouring value-noise phasors when dr or r·dθ < 2/SCATTER_FREQ.
+  const speckleScale = new Float32Array(spec.samples);
+  const refDr = CALIBRATED_SPEC.depthCm / CALIBRATED_SPEC.samples;
+  const refDTheta = CALIBRATED_SPEC.sectorRad / CALIBRATED_SPEC.lines;
+  if (
+    !computeSpeckleScale ||
+    spec.lines <= 1 ||
+    (Math.abs(dr - refDr) <= 1e-9 && Math.abs(dTheta - refDTheta) <= 1e-9)
+  ) {
+    speckleScale.fill(1);
+  } else {
+    const refAxialBuf = new Float32Array(2 * MAX_AXIAL_RADIUS + 1);
+    const refAxialSigma = (axialFwhmMm(frequencyMHz, harmonics) / 10 / refDr) * FWHM_TO_SIGMA;
+    const refAxialRadius = gaussianTaps(
+      refAxialSigma,
+      MAX_AXIAL_RADIUS,
+      refAxialBuf,
+      MAX_AXIAL_RADIUS,
+    );
+    const refAxial = refAxialBuf.subarray(
+      MAX_AXIAL_RADIUS - refAxialRadius,
+      MAX_AXIAL_RADIUS + refAxialRadius + 1,
+    );
+    const pAxRef = filteredScattererPower(refAxial, refDr);
+    const pAx = filteredScattererPower(compact, dr);
+    const refLatBuf = new Float32Array(LATERAL_TAPS);
+    const refLobePeriod = sideLobePeriodRad(frequencyMHz, harmonics) / refDTheta;
+    for (let si = 0; si < spec.samples; si++) {
+      const r = (si + 0.5) * dr;
+      const R = lateralRadius[si]!;
+      const centre = si * LATERAL_TAPS + MAX_LATERAL_RADIUS;
+      const pLat = filteredScattererPower(
+        lateral.subarray(centre - R, centre + R + 1),
+        r * dTheta,
+      );
+      refLatBuf.fill(0);
+      const refSigmaLines =
+        (lateralFwhmMm(r, spec.focusCm, frequencyMHz, harmonics, beamWidthBoost) /
+          10 /
+          (r * refDTheta)) *
+        FWHM_TO_SIGMA;
+      let refR = gaussianTaps(refSigmaLines, MAIN_LOBE_MAX_RADIUS, refLatBuf, MAX_LATERAL_RADIUS);
+      if (sideLobeDb !== null) {
+        refR = addSideLobes(refLatBuf, MAX_LATERAL_RADIUS, refR, refLobePeriod, sideLobeDb);
+        let e = 0;
+        for (let j = -refR; j <= refR; j++) e += refLatBuf[MAX_LATERAL_RADIUS + j]! ** 2;
+        const inv = 1 / Math.sqrt(e);
+        for (let j = -refR; j <= refR; j++)
+          refLatBuf[MAX_LATERAL_RADIUS + j] = refLatBuf[MAX_LATERAL_RADIUS + j]! * inv;
+      }
+      const pLatRef = filteredScattererPower(
+        refLatBuf.subarray(MAX_LATERAL_RADIUS - refR, MAX_LATERAL_RADIUS + refR + 1),
+        r * refDTheta,
+      );
+      const rawScale = Math.sqrt((pAxRef * pLatRef) / (pAx * pLat));
+      // Keep LOW/MEDIUM default grids (elevationSamples < 3) at their calibrated baseline (<= 1.0)
+      // while attenuating oversampling drift across all tiers and normalizing HIGH bidirectionally.
+      speckleScale[si] = spec.elevationSamples >= 3 ? rawScale : Math.min(1, rawScale);
+    }
+  }
   return {
     key: psfKey(spec, frequencyMHz, harmonics, beamWidthBoost, sideLobeDb),
     axialRadius,
     axial: compact,
     lateralRadius,
     lateral,
+    speckleScale,
   };
 }
 
@@ -365,22 +433,19 @@ export const MAX_LINE_AXIAL_RADIUS = 16;
 /**
  * Normalised autocorrelation of value noise with smoothstep interpolation at a lag of `u` lattice cells, averaged over
  * the position inside the cell: ∫φ(t)φ(t+u)dt / ∫φ²(t)dt with φ(t) = 1 − 3t² + 2|t|³ on |t| ≤ 1 (zero from two cells).
+ * Closed-form piecewise degree-7 polynomial (exact integral divided by ∫φ² = 26/35).
  */
 export function valueNoiseCorrelation(u: number): number {
   const a = Math.abs(u);
   if (a >= 2) return 0;
-  const N = 256;
-  const phi = (t: number): number => {
-    const x = Math.abs(t);
-    return x >= 1 ? 0 : 1 - x * x * (3 - 2 * x);
-  };
-  let s = 0;
-  for (let i = 0; i < N; i++) {
-    const t = -1 + (2 * (i + 0.5)) / N;
-    s += phi(t) * phi(t + a);
+  if (a >= 1) {
+    const t = 2 - a;
+    const t2 = t * t;
+    return (t2 * t2 * t * (21 - 14 * t + 2 * t2)) / 52;
   }
-  // ∫φ² over [−1, 1] = 26/35 = 1 − 2·E[s(1−s)], the per-axis variance factor behind PHASOR_NORM
-  return (s * (2 / N)) / (26 / 35);
+  const a2 = a * a;
+  const a4 = a2 * a2;
+  return (52 - 84 * a2 + a4 * (70 - 21 * a - 14 * a2 + 6 * a * a2)) / 52;
 }
 
 /**
@@ -437,8 +502,16 @@ export function filteredScattererPower(
  */
 export interface LineKernels extends PsfKernels {
   samples: number;
+  /** Radial sample spacing (cm) of the reference 2D frame. */
+  frameDr: number;
   incoherent: number;
   incoherentAxial: number;
+  /** Per M-mode sample: incoherent speckle scale matching 2D calibrated axial × lateral scatterer power. */
+  incoherentAt: Float32Array;
+  /** Per M-mode sample: 2D lateral coherent PSF gain Σ w_lat(r) for coherent echoes (specular, grain, ringDown, pleura). */
+  lateralCoherent: Float32Array;
+  /** Per M-mode sample: 2D frame speckleScale interpolated to M-mode depth (applied only to parenchymal grainScale). */
+  speckleScaleAt: Float32Array;
   specular: number;
   single: number;
   smooth: number;
@@ -465,6 +538,7 @@ export function buildLineKernels(
 ): LineKernels {
   const ref = buildPsfKernels(frame, frequencyMHz, harmonics, beamWidthBoost);
   const drFrame = frame.depthCm / frame.samples;
+  const dThetaFrame = frame.sectorRad / frame.lines;
   const dr = frame.depthCm / samples;
   const taps = new Float32Array(2 * MAX_LINE_AXIAL_RADIUS + 1);
   const sigma = (axialFwhmMm(frequencyMHz, harmonics) / 10 / dr) * FWHM_TO_SIGMA;
@@ -479,28 +553,60 @@ export function buildLineKernels(
     return s;
   };
   const sum = (k: Float32Array): number => k.reduce((a, b) => a + b, 0);
+  const pAxFrame = filteredScattererPower(ref.axial, drFrame);
+  const pLinePath = filteredScattererPower(axial, dr, LINE_LATTICE_PATH);
+  const pLineAxial = filteredScattererPower(axial, dr);
+  // Precompute per-frame-sample lateral coherent sum Σ w_lat(r) and calibrated 2D speckle power (P_ax·P_lat·speckleScale²)
+  const refLatSum = new Float32Array(frame.samples);
+  const refSpecPower = new Float32Array(frame.samples);
+  for (let k = 0; k < frame.samples; k++) {
+    const r = (k + 0.5) * drFrame;
+    const R = ref.lateralRadius[k]!;
+    const centre = k * LATERAL_TAPS + MAX_LATERAL_RADIUS;
+    let sLat = 0;
+    for (let j = -R; j <= R; j++) sLat += ref.lateral[centre + j]!;
+    refLatSum[k] = sLat;
+    const pLat = filteredScattererPower(
+      ref.lateral.subarray(centre - R, centre + R + 1),
+      r * dThetaFrame,
+    );
+    const sc = ref.speckleScale[k]!;
+    refSpecPower[k] = pAxFrame * pLat * sc * sc;
+  }
   const lateralCells = new Float32Array(samples);
   const elevationCells = new Float32Array(samples);
+  const lateralCoherent = new Float32Array(samples);
+  const speckleScaleAt = new Float32Array(samples);
+  const incoherentAt = new Float32Array(samples);
   for (let si = 0; si < samples; si++) {
     const r = (si + 0.5) * dr;
     lateralCells[si] =
       10 / lateralFwhmMm(r, frame.focusCm, frequencyMHz, harmonics, beamWidthBoost);
     elevationCells[si] = 1 / (2 * sliceHalfWidthCm(r));
+    const pos = r / drFrame - 0.5;
+    const i0 = Math.max(0, Math.min(frame.samples - 1, Math.floor(pos)));
+    const i1 = Math.min(frame.samples - 1, i0 + 1);
+    const t = Math.max(0, Math.min(1, pos - i0));
+    lateralCoherent[si] = refLatSum[i0]! + (refLatSum[i1]! - refLatSum[i0]!) * t;
+    speckleScaleAt[si] =
+      ref.speckleScale[i0]! + (ref.speckleScale[i1]! - ref.speckleScale[i0]!) * t;
+    const p2d = refSpecPower[i0]! + (refSpecPower[i1]! - refSpecPower[i0]!) * t;
+    incoherentAt[si] = Math.sqrt(p2d / pLinePath);
   }
   return {
     key: lineKernelKey(frame, samples, frequencyMHz, harmonics, beamWidthBoost),
     samples,
+    frameDr: drFrame,
     axialRadius,
     axial,
     lateralRadius: new Uint8Array(0),
     lateral: new Float32Array(0),
-    incoherent: Math.sqrt(
-      filteredScattererPower(ref.axial, drFrame) /
-        filteredScattererPower(axial, dr, LINE_LATTICE_PATH),
-    ),
-    incoherentAxial: Math.sqrt(
-      filteredScattererPower(ref.axial, drFrame) / filteredScattererPower(axial, dr),
-    ),
+    speckleScale: new Float32Array(0),
+    incoherent: Math.sqrt(pAxFrame / pLinePath),
+    incoherentAxial: Math.sqrt(pAxFrame / pLineAxial),
+    incoherentAt,
+    lateralCoherent,
+    speckleScaleAt,
     specular: peak(ref.axial, ref.axialRadius, 2) / peak(axial, axialRadius, 2),
     single: peak(ref.axial, ref.axialRadius, 1) / peak(axial, axialRadius, 1),
     smooth: sum(ref.axial) / sum(axial),
@@ -543,7 +649,7 @@ export function buildNoiseKernels(
   // the receive response without side lobes (decision 155): the noise's lateral correlation is the main lobe's
   if (spec.lines > 1)
     return {
-      ...buildPsfKernels(spec, frequencyMHz, harmonics, 0, null),
+      ...buildPsfKernels(spec, frequencyMHz, harmonics, 0, null, false),
       key: `noise|${psfKey(spec, frequencyMHz, harmonics, 0, null)}`,
     };
   const dr = spec.depthCm / spec.samples;
@@ -560,6 +666,7 @@ export function buildNoiseKernels(
     axial: taps.slice(MAX_LINE_AXIAL_RADIUS - axialRadius, MAX_LINE_AXIAL_RADIUS + axialRadius + 1),
     lateralRadius: new Uint8Array(0),
     lateral: new Float32Array(0),
+    speckleScale: new Float32Array(0),
   };
 }
 

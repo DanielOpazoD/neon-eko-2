@@ -121,6 +121,7 @@ export interface NavigatorStoreSlice {
   probe: unknown;
   mode: unknown;
   frozen: boolean;
+  patient?: { respiration: PatientState['respiration'] };
   settings: { depthCm: number; sectorDeg: number };
   reviewMarkers: unknown;
   reviewSelectedId: unknown;
@@ -154,6 +155,7 @@ export function navigatorStoreChanged(
     prev.probe !== next.probe ||
     prev.mode !== next.mode ||
     prev.frozen !== next.frozen ||
+    prev.patient?.respiration !== next.patient?.respiration ||
     prev.settings.depthCm !== next.settings.depthCm ||
     prev.settings.sectorDeg !== next.settings.sectorDeg ||
     prev.reviewMarkers !== next.reviewMarkers ||

@@ -143,24 +143,24 @@ export function aggregateProtocolMeasurement(
 }
 
 function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
-  const lastAll = all[all.length - 1]!;
-  if (NON_BEAT_AVERAGED_IDS.has(id)) {
-    return {
-      measurementId: id,
-      label: lastAll.label,
-      units: lastAll.units,
-      kind: lastAll.kind,
-      value: lastAll.value,
-      beatCount: 1,
-      isAveraged: false,
-      min: lastAll.value,
-      max: lastAll.value,
-      latest: lastAll,
-      beats: [lastAll],
-    };
-  }
   const valid = all.filter((m) => !hasInvalidTechnique(m));
   const candidates = valid.length > 0 ? valid : all;
+  if (NON_BEAT_AVERAGED_IDS.has(id)) {
+    const last = candidates[candidates.length - 1]!;
+    return {
+      measurementId: id,
+      label: last.label,
+      units: last.units,
+      kind: last.kind,
+      value: last.value,
+      beatCount: 1,
+      isAveraged: false,
+      min: last.value,
+      max: last.value,
+      latest: last,
+      beats: [last],
+    };
+  }
   // Keep isolated attempts in the worksheet. An earlier short chord must not dilute a later measured sweep.
   const pool = id === 'lvot-diameter' && candidates.some(m => m.lvotDiameterPlane === 'compared')
     ? candidates.filter(m => !m.lvotDiameterPlane || m.lvotDiameterPlane === 'compared')

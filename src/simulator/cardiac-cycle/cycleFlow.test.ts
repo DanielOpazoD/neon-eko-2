@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { heartAnchors, computeHeartPose, createHeartModel } from '@/simulator/anatomy/heartModel';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { CardiacClock } from './clock';
+import { caseOutflow } from './outflow';
 import { tricuspidRegurgitation } from './rightHeartFlow';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
+import { buildChainedBeatTables } from '@/simulator/core/beatChaining';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { autoTraceSpectralEnvelope } from '@/simulator/core/strip/autoTrace';
 import { sampleSpectralColumn } from '@/simulator/core/strip/spectralSampler';
@@ -836,5 +839,171 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
     ).raReservoir;
     assert.equal(bigLa, baseRa, 'Changing LA volume must not alter RA reservoir');
     assert.ok(bigRa > baseRa + 0.05, `Dilating RA volume must raise RA reservoir (${baseRa} -> ${bigRa})`);
+  });
+
+  it('drives tricuspid excursion (rvLongitudinal / TAPSE) from RV volume in free-breathing and AF without inspiratory collapse', () => {
+    // 1. Tamponade inspiration: RV SV rises (50 -> 60 mL) while LV SV drops; TAPSE must NOT collapse with LV contraction
+    const tamp = loadCaseById('pericardial-effusion-tamponade');
+    const tampRr = 60 / tamp.rhythm.heartRateBpm;
+    const tampNom = buildBeatTables(tampRr, tamp.physiology, tamp.rhythm, tamp.hemodynamics, {
+      outflow: caseOutflow(tamp),
+    });
+    let prevTamp = tampNom;
+    let sawRvSurge = false;
+    for (let b = 0; b < 10; b++) {
+      const bt = buildChainedBeatTables(
+        tamp,
+        { beatIndex: b, rrS: tampRr, previousRrS: tampRr, timeInBeatS: 0, phase: 0, timeS: b * tampRr },
+        b * tampRr,
+        true,
+        prevTamp,
+        tampNom,
+      );
+      if (bt.pulmonaryStrokeVolumeMl > tampNom.pulmonaryStrokeVolumeMl * 1.15) sawRvSurge = true;
+      let rvMin = Infinity,
+        rvMax = -Infinity,
+        sPrimePeak = 0;
+      for (let i = 0; i < bt.n; i++) {
+        rvMin = Math.min(rvMin, bt.rvLongitudinal[i]!);
+        rvMax = Math.max(rvMax, bt.rvLongitudinal[i]!);
+        sPrimePeak = Math.max(sPrimePeak, bt.rvLongitudinalVelocity[i]! * tamp.physiology.tapseCm);
+      }
+      const tapseCm = (rvMax - rvMin) * tamp.physiology.tapseCm;
+      assert.ok(
+        tapseCm >= tamp.physiology.tapseCm * 0.94,
+        `Tamponade beat ${b} (pvSV=${bt.pulmonaryStrokeVolumeMl.toFixed(1)} mL) collapsed TAPSE to ${tapseCm.toFixed(2)} cm`,
+      );
+      assert.ok(
+        bt.endRvLongitudinal < 0.16,
+        `Tamponade beat ${b} left excessive endRvLongitudinal=${bt.endRvLongitudinal.toFixed(3)}`,
+      );
+      assert.ok(
+        Math.abs(sPrimePeak - tamp.physiology.sPrimeTricuspidCmps) / tamp.physiology.sPrimeTricuspidCmps < 0.03,
+        `Tamponade beat ${b} RV S′ ${sPrimePeak.toFixed(2)} vs declared ${tamp.physiology.sPrimeTricuspidCmps}`,
+      );
+      prevTamp = bt;
+    }
+    assert.ok(sawRvSurge, 'Expected inspiratory RV stroke volume augmentation (>15%) in tamponade');
+
+    // 1b. Independent RV diastolic solver keeps tricuspid TDI e′/a′ physiological across 18 chained free-breathing beats
+    // (no e′ explosion > 20 cm/s on tamponade/normal/AR and no a′ collapse to ~1 cm/s on MS/HFrEF).
+    for (const id of [
+      'pericardial-effusion-tamponade',
+      'normal-excellent-window',
+      'mitral-stenosis-severe',
+      'hfref-severe-mr',
+      'aortic-regurgitation-severe',
+    ] as const) {
+      const c = loadCaseById(id);
+      const nom = buildBeatTables(60 / c.rhythm.heartRateBpm, c.physiology, c.rhythm, c.hemodynamics, {
+        outflow: caseOutflow(c),
+      });
+      const clk = new CardiacClock(c.rhythm, c.seed);
+      let prev = nom;
+      let timeS = 0;
+      const expectedRvEPrime = (c.physiology.tapseCm / c.physiology.mapseCm) * c.physiology.ePrimeSeptalCmps;
+      for (let b = 0; b < 18; b++) {
+        const cur = clk.current;
+        const bt = buildChainedBeatTables(c, cur, timeS, true, prev, nom);
+        const dt = bt.rrS / bt.n;
+        const tm = bt.timings;
+        const earlyEnd = tm.hasAWave ? tm.aStartS : bt.rrS;
+        let rvMin = Infinity,
+          rvMax = -Infinity,
+          sPeak = 0,
+          ePeak = 0,
+          aPeak = 0;
+        for (let i = 0; i < bt.n; i++) {
+          const t = (i + 0.5) * dt;
+          const l = bt.rvLongitudinal[i]!;
+          rvMin = Math.min(rvMin, l);
+          rvMax = Math.max(rvMax, l);
+          const v = bt.rvLongitudinalVelocity[i]! * c.physiology.tapseCm;
+          if (t >= tm.pulmonaryOpenS && t <= tm.pulmonaryCloseS) sPeak = Math.max(sPeak, v);
+          if (t >= tm.tricuspidOpenS && t <= earlyEnd) ePeak = Math.max(ePeak, -v);
+          if (tm.hasAWave && t >= tm.aStartS && t <= tm.aEndS) aPeak = Math.max(aPeak, -v);
+        }
+        assert.ok(rvMin >= -1e-4 && rvMax <= 1.001, `${id} b=${b}: rvLongitudinal out of [0,1] (${rvMin}..${rvMax})`);
+        assert.ok(
+          (rvMax - rvMin) * c.physiology.tapseCm >= c.physiology.tapseCm * 0.94,
+          `${id} b=${b}: TAPSE excursion ${((rvMax - rvMin) * c.physiology.tapseCm).toFixed(2)} cm collapsed`,
+        );
+        assert.ok(
+          Math.abs(sPeak - c.physiology.sPrimeTricuspidCmps) / c.physiology.sPrimeTricuspidCmps < 0.03,
+          `${id} b=${b}: RV S′ ${sPeak.toFixed(2)} vs ${c.physiology.sPrimeTricuspidCmps}`,
+        );
+        assert.ok(
+          ePeak <= 20 && Math.abs(ePeak - expectedRvEPrime) / expectedRvEPrime < 0.12,
+          `${id} b=${b}: RV e′ ${ePeak.toFixed(2)} cm/s out of physiological range (target ${expectedRvEPrime.toFixed(2)})`,
+        );
+        assert.ok(
+          aPeak >= 3.5 && aPeak <= 20,
+          `${id} b=${b}: RV a′ ${aPeak.toFixed(2)} cm/s collapsed or exploded`,
+        );
+        prev = bt;
+        clk.advance(cur.rrS);
+        timeS += cur.rrS;
+      }
+    }
+
+    // 2. All 10 cases under free-breathing preserve TAPSE within 5% across full respiratory cycles
+    for (const { id } of CASE_INPUTS) {
+      const c = loadCaseById(id);
+      const rrS = 60 / c.rhythm.heartRateBpm;
+      const nom = buildBeatTables(rrS, c.physiology, c.rhythm, c.hemodynamics, {
+        outflow: caseOutflow(c),
+      });
+      let prev = nom;
+      for (let b = 0; b < 8; b++) {
+        const bt = buildChainedBeatTables(
+          c,
+          { beatIndex: b, rrS, previousRrS: rrS, timeInBeatS: 0, phase: 0, timeS: b * rrS },
+          b * rrS,
+          true,
+          prev,
+          nom,
+        );
+        let rvMin = Infinity,
+          rvMax = -Infinity;
+        for (let i = 0; i < bt.n; i++) {
+          rvMin = Math.min(rvMin, bt.rvLongitudinal[i]!);
+          rvMax = Math.max(rvMax, bt.rvLongitudinal[i]!);
+        }
+        const spanCm = (rvMax - rvMin) * c.physiology.tapseCm;
+        const errPct = (Math.abs(spanCm - c.physiology.tapseCm) / c.physiology.tapseCm) * 100;
+        assert.ok(
+          errPct <= 5,
+          `${id} beat ${b}: free-breathing rvLongitudinal excursion ${spanCm.toFixed(2)} vs ${c.physiology.tapseCm} cm`,
+        );
+        prev = bt;
+      }
+    }
+
+    // 3. AF chained beats preserve finite smooth RV longitudinal motion and Starling modulation
+    const af = makeAfTestCase();
+    const nomAf = buildBeatTables(60 / af.rhythm.heartRateBpm, af.physiology, af.rhythm, af.hemodynamics, {
+      outflow: caseOutflow(af),
+    });
+    const clock = new CardiacClock(af.rhythm, af.seed);
+    let prevAf = nomAf;
+    let tAf = 0;
+    const afSpans: number[] = [];
+    for (let b = 0; b < 6; b++) {
+      const cur = clock.current;
+      const bt = buildChainedBeatTables(af, cur, tAf, false, prevAf, nomAf);
+      let rvMin = Infinity,
+        rvMax = -Infinity;
+      for (let i = 0; i < bt.n; i++) {
+        rvMin = Math.min(rvMin, bt.rvLongitudinal[i]!);
+        rvMax = Math.max(rvMax, bt.rvLongitudinal[i]!);
+      }
+      const span = (rvMax - rvMin) * af.physiology.tapseCm;
+      assert.ok(Number.isFinite(span) && span > 1.2 && span <= af.physiology.tapseCm * 1.05);
+      afSpans.push(span);
+      prevAf = bt;
+      clock.advance(cur.rrS);
+      tAf += cur.rrS;
+    }
+    assert.ok(Math.max(...afSpans) > Math.min(...afSpans), 'AF RV longitudinal excursion should vary with RR');
   });
 });

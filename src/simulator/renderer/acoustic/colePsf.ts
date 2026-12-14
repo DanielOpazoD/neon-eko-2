@@ -126,7 +126,8 @@ export function buildColeKernels(
     unitEnergy(lateral, centre - R, centre + R + 1);
     lateralRadius[si] = R;
   }
-  const k: PsfKernels = { key, axialRadius, axial, lateralRadius, lateral };
+  const speckleScale = new Float32Array(spec.samples).fill(1);
+  const k: PsfKernels = { key, axialRadius, axial, lateralRadius, lateral, speckleScale };
   cache.set(key, k);
   return k;
 }
