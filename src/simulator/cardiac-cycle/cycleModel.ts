@@ -384,6 +384,9 @@ export function buildBeatTables(
   const edvRef = af ? physiology.edvMl : edv;
   const esvRef = af ? physiology.esvMl : minV;
 
+  // Chained beats (free-breathing ventricular interdependence and atrial fibrillation) drive tricuspid
+  // excursion from RV volume so inspiratory RV preload augmentation never collapses TAPSE with the LV.
+  // Unchained resting beats keep the nominal steady-state calibration (preserving exact Rodero CT hashes).
   const annular = solveAnnularMotion({
     n,
     dt,
@@ -395,6 +398,13 @@ export function buildBeatTables(
     edvRef,
     esvRef,
     minV,
+    ...(af
+      ? {
+          rvVolumeChangeMl,
+          pulmonaryStrokeVolumeMl,
+          rvNominalStrokeVolumeMl: af.rvNominalStrokeVolumeMl,
+        }
+      : {}),
     af,
   });
 

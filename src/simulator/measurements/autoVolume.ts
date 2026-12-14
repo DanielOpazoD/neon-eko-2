@@ -1,5 +1,12 @@
 import { connectRvApex } from './rvContour';
-import { checkDisplayFraming, checkSectorFraming, type FramingReason } from './chamberFraming';
+import {
+  acousticShadowFailure,
+  cavityShadowFraction,
+  checkDisplayFraming,
+  checkSectorFraming,
+  MAX_CAVITY_SHADOW_FRACTION,
+  type FramingReason,
+} from './chamberFraming';
 import { endocardialBoundary } from './endocardialBoundary';
 import { chamberCineRun, sameCineProbePosition } from './acquisitionPose';
 import { fractionalAreaChange, rvVolumeFromAreaMl } from '@/clinical/formulas';
@@ -62,6 +69,8 @@ export interface ExtractedChamberContour {
   /** Ordered open endocardial contour in un-inverted sector cm: hinge1 -> left wall -> apex -> right wall -> hinge2. */
   contourCm: { x: number; y: number }[];
   cutByDepth: boolean;
+  /** Fraction of the non-base cavity perimeter directly bordering lung or rib/sternum shadow (0..1). */
+  shadowFraction: number;
   /** For RV at ED: ASE basal third median transverse cavity diameter (cm), parallel to the tricuspid plane. */
   rvBasalCm?: {
     a: { x: number; y: number };
@@ -94,7 +103,9 @@ export type ChamberContourGap =
   /** The wall interface cannot be followed from hinge to hinge through the apex, or encloses no volume. */
   | 'outline'
   /** The traced cavity is under 0.8 cm wide or wider than long. */
-  | 'proportions';
+  | 'proportions'
+  /** Lung air or rib/sternum shadow borders a substantial fraction of the non-base cavity perimeter. */
+  | 'acoustic-shadow';
 
 /** One pass over a frame: its contour, or the guard that stopped it. */
 export type ChamberContourTrace =
@@ -340,6 +351,8 @@ export function traceChamberContour(
   // even when it also fails to reach the base.
   if (maskCm2 < MIN_CAVITY_AREA_CM2) return stoppedAt('small-section');
   if (basePts.length < 2) return stoppedAt('base-contact');
+  const shadowFraction = cavityShadowFraction(structure, spec, bestCells, baseSet);
+  if (shadowFraction >= MAX_CAVITY_SHADOW_FRACTION) return stoppedAt('acoustic-shadow');
 
   // The open leaflets extend down the cavity. A leaflet tip is not an annular
   // insertion: choose opposite lateral margins at the ventricular wall and atrial junction.
@@ -541,6 +554,7 @@ export function traceChamberContour(
       baseSpanCm,
       contourCm,
       cutByDepth: cutBySectorDepth({ structure, polar: spec }, [chamber === 'lv' ? Structure.LvCavity : Structure.RvCavity]),
+      shadowFraction,
       ...(rvBasalCm ? { rvBasalCm } : {}),
     },
   };
@@ -557,6 +571,7 @@ const rvGapDescription: Record<ChamberContourGap, string> = {
   'base-tilt': 'el plano del anillo queda oblicuo',
   outline: 'el endocardio no forma un contorno completo',
   proportions: 'el corte está acortado o es demasiado estrecho',
+  'acoustic-shadow': 'la sombra pulmonar o costal oculta parte del endocardio',
 };
 
 function rvTraceGuidance({ ed, es }: ChamberTraceGaps, viewId: string | null): string {
@@ -649,34 +664,146 @@ export function computeAutoChamberVolume(
   }
 
   // Pair the onset of contraction with the end of that same systole, in acquisition order.
-  // Among complete pairs prefer the best phase resolution, with the newest winning ties.
+  // Exclude shadowed/untraceable frames whenever a clean complete beat exists; in free breathing
+  // prefer the most recent shadow-free (expiratory) complete beat within the phase window instead of
+  // retaining an older inspiratory beat purely for a slightly smaller millisecond phase error.
   type CinePick = { offset: number; frame: CineFrame };
+  type FramingResult = ReturnType<typeof checkSectorFraming>;
+  const framingCache = new Map<number, FramingResult>();
+  const traceCache = new Map<number, ChamberContourTrace>();
+  const framingOf = (f: CineFrame): FramingResult => {
+    let res = framingCache.get(f.frameId);
+    if (res === undefined && !framingCache.has(f.frameId)) {
+      res = checkSectorFraming(f, chamber);
+      framingCache.set(f.frameId, res);
+    }
+    return res ?? null;
+  };
+  const traceOf = (f: CineFrame): ChamberContourTrace => {
+    let res = traceCache.get(f.frameId);
+    if (!res) {
+      res = traceChamberContour(f.structure, f.spec, chamber);
+      traceCache.set(f.frameId, res);
+    }
+    return res;
+  };
   const systolicPhase = (frame: CineFrame) => {
     const marks = frame.acquisition.phaseMarks ?? phaseMarks;
     return chamber === 'rv' ? marks.ejectionEnd : marks.endSystole;
   };
+  const inPhase = (f: CineFrame, req: 'ed' | 'es') =>
+    inPhaseWindow(req, f.phase, f.acquisition.phaseMarks ?? phaseMarks) === true;
+  const freeBreathing = displayed.acquisition.patient.respiration === 'free-breathing';
+
   const phasePair = (matches: (f: CineFrame) => boolean) => {
-    let diastole: CinePick | undefined;
-    let pair: { ed: CinePick; es: CinePick } | undefined;
-    let bestDistance = Infinity;
+    type BeatBucket = { beatIndex: number; eds: CinePick[]; ess: CinePick[] };
+    const buckets: BeatBucket[] = [];
+    const byBeat = new Map<number, BeatBucket>();
     for (let offset = 1 - cine.length; offset <= 0; offset++) {
       const frame = cine.select(offset)!;
       if (!matches(frame) || (expectedView && frame.analysis?.bestViewId !== expectedView)) continue;
       // Recognition runs every fifth frame. A score carried from a moving probe belongs to the earlier cut.
       if (expectedView && frame.analysis?.probe &&
           !sameCineProbePosition(frame.analysis.probe, frame.acquisition.probe, true)) continue;
-      if (frame.phase <= MAX_PHASE_DIST && (!diastole || diastole.frame.beatIndex !== frame.beatIndex || frame.phase < diastole.frame.phase)) {
-        diastole = { offset, frame };
+      const isEd = frame.phase <= MAX_PHASE_DIST;
+      const isEs = Math.abs(frame.phase - systolicPhase(frame)) <= MAX_PHASE_DIST;
+      if (!isEd && !isEs) continue;
+      let bucket = byBeat.get(frame.beatIndex);
+      if (!bucket) {
+        bucket = { beatIndex: frame.beatIndex, eds: [], ess: [] };
+        byBeat.set(frame.beatIndex, bucket);
+        buckets.push(bucket);
       }
-      const distance = Math.abs(frame.phase - systolicPhase(frame));
-      if (!diastole || diastole.frame.beatIndex !== frame.beatIndex || diastole.offset >= offset || distance > MAX_PHASE_DIST) continue;
-      const score = diastole.frame.phase + distance;
-      if (score <= bestDistance) {
-        bestDistance = score;
-        pair = { ed: diastole, es: { offset, frame } };
-      }
+      if (isEd) bucket.eds.push({ offset, frame });
+      if (isEs) bucket.ess.push({ offset, frame });
     }
-    return pair;
+
+    // Raw best pair (preserving exact legacy phase-error ranking as fallback for error reporting)
+    let rawPair: { ed: CinePick; es: CinePick } | undefined;
+    let rawBestDist = Infinity;
+    type ValidBeat = {
+      ed: CinePick;
+      es: CinePick;
+      phaseErr: number;
+      shadow: number;
+      bothInPhase: boolean;
+    };
+    const validBeats: ValidBeat[] = [];
+
+    for (const bucket of buckets) {
+      if (bucket.eds.length === 0 || bucket.ess.length === 0) continue;
+      // Legacy best raw pair within this beat
+      let rawEd: CinePick | undefined;
+      for (const ed of bucket.eds) {
+        if (!rawEd || ed.frame.phase < rawEd.frame.phase) rawEd = ed;
+      }
+      if (rawEd) {
+        for (const es of bucket.ess) {
+          if (rawEd.offset >= es.offset) continue;
+          const score = rawEd.frame.phase + Math.abs(es.frame.phase - systolicPhase(es.frame));
+          if (score <= rawBestDist) {
+            rawBestDist = score;
+            rawPair = { ed: rawEd, es };
+          }
+        }
+      }
+
+      // Valid (framed & shadow-free contour) ED/ES pair within this beat
+      const validEds: { pick: CinePick; shadow: number }[] = [];
+      for (const ed of bucket.eds) {
+        if (framingOf(ed.frame)) continue;
+        const tr = traceOf(ed.frame);
+        if (tr.ok) validEds.push({ pick: ed, shadow: tr.contour.shadowFraction });
+      }
+      const validEss: { pick: CinePick; shadow: number }[] = [];
+      for (const es of bucket.ess) {
+        if (framingOf(es.frame)) continue;
+        const tr = traceOf(es.frame);
+        if (tr.ok) validEss.push({ pick: es, shadow: tr.contour.shadowFraction });
+      }
+      if (validEds.length === 0 || validEss.length === 0) continue;
+      let bestBeatPair: ValidBeat | undefined;
+      for (const ed of validEds) {
+        for (const es of validEss) {
+          if (ed.pick.offset >= es.pick.offset) continue;
+          const phaseErr = ed.pick.frame.phase + Math.abs(es.pick.frame.phase - systolicPhase(es.pick.frame));
+          const shadow = Math.max(ed.shadow, es.shadow);
+          const bothInPhase = inPhase(ed.pick.frame, 'ed') && inPhase(es.pick.frame, 'es');
+          if (
+            !bestBeatPair ||
+            (freeBreathing && shadow + 0.03 < bestBeatPair.shadow) ||
+            (!(freeBreathing && bestBeatPair.shadow + 0.03 < shadow) &&
+              (bothInPhase !== bestBeatPair.bothInPhase
+                ? bothInPhase
+                : phaseErr <= bestBeatPair.phaseErr))
+          ) {
+            bestBeatPair = { ed: ed.pick, es: es.pick, phaseErr, shadow, bothInPhase };
+          }
+        }
+      }
+      if (bestBeatPair) validBeats.push(bestBeatPair);
+    }
+
+    if (validBeats.length === 0) return rawPair;
+
+    if (freeBreathing) {
+      const minShadow = Math.min(...validBeats.map((b) => b.shadow));
+      const cleanBand =
+        minShadow <= 0.01
+          ? validBeats.filter((b) => b.shadow <= 0.01)
+          : validBeats.filter((b) => b.shadow <= minShadow + 0.03);
+      const inWindow = cleanBand.filter((b) => b.bothInPhase);
+      const pool = inWindow.length > 0 ? inWindow : cleanBand;
+      const chosen = pool[pool.length - 1]!;
+      return { ed: chosen.ed, es: chosen.es };
+    }
+
+    let best = validBeats[0]!;
+    for (let i = 1; i < validBeats.length; i++) {
+      const cur = validBeats[i]!;
+      if (cur.phaseErr <= best.phaseErr) best = cur;
+    }
+    return { ed: best.ed, es: best.es };
   };
   // A well-sampled beat after the probe has stopped takes precedence over a
   // better-timed ED acquired during the last degree of the approach.
@@ -710,11 +837,14 @@ export function computeAutoChamberVolume(
 
   let edFrame = pair.ed.frame;
   let esFrame = pair.es.frame;
-  const framing = checkSectorFraming(edFrame, chamber) ?? checkSectorFraming(esFrame, chamber);
+  const framing = framingOf(edFrame) ?? framingOf(esFrame);
   if (framing) return { ok: false, chamber, ...framing };
-  const edTrace = traceChamberContour(edFrame.structure, edFrame.spec, chamber);
-  const esTrace = traceChamberContour(esFrame.structure, esFrame.spec, chamber);
+  const edTrace = traceOf(edFrame);
+  const esTrace = traceOf(esFrame);
   if (!edTrace.ok || !esTrace.ok) {
+    if ((!edTrace.ok && edTrace.gap === 'acoustic-shadow') || (!esTrace.ok && esTrace.gap === 'acoustic-shadow')) {
+      return { ok: false, chamber, ...acousticShadowFailure(chamber) };
+    }
     // Same pair, same rejection. Each pass already knows which guard stopped it and in which phase.
     const missing: ChamberTraceGaps = {
       ...(edTrace.ok ? {} : { ed: edTrace.gap }),
@@ -741,19 +871,23 @@ export function computeAutoChamberVolume(
   // smallest cavity, ±0.05): the AR ventricle keeps filling through isovolumic contraction, so its largest trace fell
   // at 0.08 and was told to use the cine. Size ranks within each group. Auto LV traces graded out of phase, 10 cases
   // A4C/A2C ED/ES: 10/40 -> 0/40 at 30 and 60 Hz, EDV/ESV changing by 4 mL or less.
-  const inPhase = (f: CineFrame, req: 'ed' | 'es') => inPhaseWindow(req, f.phase, f.acquisition.phaseMarks ?? phaseMarks) === true;
-  const ranksAbove = (f: CineFrame, ext: ExtractedChamberContour, cur: CineFrame, curExt: ExtractedChamberContour, req: 'ed' | 'es') =>
-    inPhase(f, req) !== inPhase(cur, req) ? inPhase(f, req)
+  const ranksAbove = (f: CineFrame, ext: ExtractedChamberContour, cur: CineFrame, curExt: ExtractedChamberContour, req: 'ed' | 'es') => {
+    if (freeBreathing && ext.shadowFraction > curExt.shadowFraction + 0.03) return false;
+    if (freeBreathing && curExt.shadowFraction > ext.shadowFraction + 0.03 && inPhase(f, req) === inPhase(cur, req)) return true;
+    return inPhase(f, req) !== inPhase(cur, req)
+      ? inPhase(f, req)
       : req === 'ed' ? size(ext) > size(curExt) : size(ext) < size(curExt);
+  };
   for (let offset = 1 - cine.length; offset <= 0; offset++) {
     const frame = cine.select(offset)!;
     if (frame.beatIndex !== edFrame.beatIndex || !matcher(frame) || frame === edFrame || frame === esFrame) continue;
     const isEd = frame.phase <= MAX_PHASE_DIST;
     if (!isEd && Math.abs(frame.phase - systolicPhase(frame)) > MAX_PHASE_DIST) continue;
-    const clipped = checkSectorFraming(frame, chamber);
+    const clipped = framingOf(frame);
     if (clipped) return { ok: false, chamber, ...clipped };
-    const ext = extractChamberContour(frame.structure, frame.spec, chamber);
-    if (!ext) continue;
+    const tr = traceOf(frame);
+    if (!tr.ok) continue;
+    const ext = tr.contour;
     if (isEd && ranksAbove(frame, ext, edFrame, edExt, 'ed')) { edExt = ext; edFrame = frame; pair.ed = { frame, offset }; }
     if (!isEd && ranksAbove(frame, ext, esFrame, esExt, 'es')) { esExt = ext; esFrame = frame; pair.es = { frame, offset }; }
   }

@@ -829,3 +829,106 @@ describe('pulmonary-vein S reversal in the report', () => {
     assert.equal(sd(376, 455, 2), '0.44');
   });
 });
+
+describe('Report integrity for non-beat-averaged validity and study isolation', () => {
+  it('prefers an earlier valid non-beat-averaged measurement (lv-edv-simpson) over a later invalid capture', () => {
+    const c = loadCaseById('hfref-severe-mr');
+    const truth = computeGroundTruth(c);
+    const validEdv: Measurement = {
+      ...fakeSimpsonMeasurement('lv-edv-simpson', 'a4c', 3.4, 5.2),
+      id: 'edv-valid',
+      value: truth.lv.edvMl,
+      beatIndex: 1,
+      technique: {
+        score: 1,
+        findings: [{ code: 'phase', level: 'ok', message: 'Telediástole correcta.' }],
+      },
+    };
+    const invalidEdv: Measurement = {
+      ...validEdv,
+      id: 'edv-invalid',
+      value: 90,
+      beatIndex: 2,
+      technique: {
+        score: 0,
+        findings: [{ code: 'phase', level: 'invalid', message: 'Capturado en sístole.' }],
+      },
+    };
+
+    const agg = aggregateProtocolMeasurement([validEdv, invalidEdv], 'lv-edv-simpson');
+    assert.ok(agg);
+    assert.equal(agg.value, truth.lv.edvMl);
+    assert.equal(agg.latest.id, 'edv-valid');
+
+    const caseDef = {
+      ...c,
+      requiredMeasurements: [{ measurementId: 'lv-edv-simpson', tolerancePct: 15 }],
+    };
+    const scored = scoreMeasurements(caseDef, truth, [validEdv, invalidEdv]);
+    assert.equal(scored.rows[0]?.measured, truth.lv.edvMl);
+    assert.equal(scored.rows[0]?.points, 100);
+
+    // When only invalid captures exist, fall back to the latest invalid capture
+    const invalidOnly = aggregateProtocolMeasurement(
+      [{ ...invalidEdv, id: 'inv-1', value: 110 }, invalidEdv],
+      'lv-edv-simpson',
+    );
+    assert.equal(invalidOnly?.value, 90);
+    assert.equal(invalidOnly?.latest.id, 'edv-invalid');
+  });
+
+  it('scopes measuredDynamicLvot to the current study so an analytic CW gradient never leaks into a rodero study', () => {
+    const analyticAcq = {
+      caseId: 'hocm-sam',
+      sessionEpoch: 0,
+      anatomy: 'analytic',
+    } as NonNullable<Measurement['acquisition']>;
+    const roderoAcq = {
+      caseId: 'hocm-sam',
+      sessionEpoch: 0,
+      anatomy: 'rodero',
+    } as NonNullable<Measurement['acquisition']>;
+    const lvotCw: Measurement = {
+      ...fakeSimpsonMeasurement('lvot-peak-velocity', 'a4c', 10, 20),
+      id: 'cw-analytic',
+      sourceViewId: 'a5c',
+      kind: 'velocity',
+      modality: 'cw',
+      units: 'm/s',
+      value: 4.1,
+      derived: { peakEjectionFraction: 0.8 },
+      acquisition: analyticAcq,
+    };
+    const roderoOther: Measurement = {
+      ...fakeSimpsonMeasurement('lv-edd', 'a4c', 10, 20),
+      id: 'edd-rodero',
+      sourceViewId: 'plax',
+      kind: 'linear',
+      units: 'cm',
+      value: 4.4,
+      acquisition: roderoAcq,
+    };
+
+    // Active analytic study shows the dynamic LVOT gradient
+    const inAnalytic = deriveCalculations([lvotCw]).find((r) => r.id === 'lvot-dynamic-gradient');
+    assert.equal(inAnalytic?.value, '67 mmHg');
+
+    // Switching to rodero study suppresses the stale analytic dynamic LVOT gradient
+    const afterSwitch = deriveCalculations([lvotCw, roderoOther]).find(
+      (r) => r.id === 'lvot-dynamic-gradient',
+    );
+    assert.equal(afterSwitch, undefined);
+
+    // A fresh verified CW capture in the rodero study restores the row with the rodero value
+    const roderoCw: Measurement = {
+      ...lvotCw,
+      id: 'cw-rodero',
+      value: 3.5,
+      acquisition: roderoAcq,
+    };
+    const inRodero = deriveCalculations([lvotCw, roderoOther, roderoCw]).find(
+      (r) => r.id === 'lvot-dynamic-gradient',
+    );
+    assert.equal(inRodero?.value, '49 mmHg');
+  });
+});

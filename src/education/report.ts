@@ -141,8 +141,9 @@ export function measuredAorticMeanGradient(ms: Measurement[]) {
 
 /** A gradient belongs to the single CW beat whose subaortic crest was verified and marked. */
 export function measuredDynamicLvot(ms: readonly Measurement[]): Measurement | null {
-  for (let i = ms.length - 1; i >= 0; i--) {
-    const m = ms[i]!;
+  const inStudy = currentStudy(ms);
+  for (let i = inStudy.length - 1; i >= 0; i--) {
+    const m = inStudy[i]!;
     if (
       m.measurementId !== 'lvot-peak-velocity' ||
       m.modality !== 'cw' ||
@@ -185,14 +186,20 @@ export function measuredRightAtrialPressure(
     return null;
   const a = exp.acquisition,
     b = insp.acquisition;
+  const aResp = a?.patient?.respiration;
+  const bResp = b?.patient?.respiration;
+  const freeBreathingPair = aResp === 'free-breathing' || bResp === 'free-breathing';
+  const validExpResp = !aResp || aResp === 'expiration' || aResp === 'breath-hold' || aResp === 'free-breathing';
+  const validInspResp = !bResp || bResp === 'inspiration' || bResp === 'free-breathing';
   if (
     !sameAcquisitionStudy(a, b) || !sameAcquisitionStudy(a, reference) || !sameAcquisitionStudy(b, reference) ||
     (a?.patient &&
       b?.patient &&
       (a.patient.position !== b.patient.position ||
         Math.abs(a.patient.headElevationDeg - b.patient.headElevationDeg) > 1)) ||
-    (a?.patient && !['expiration', 'breath-hold'].includes(a.patient.respiration)) ||
-    (b?.patient && b.patient.respiration !== 'inspiration') ||
+    !validExpResp ||
+    !validInspResp ||
+    (freeBreathingPair && exp.value < insp.value) ||
     (a?.probe && b?.probe && !sameCineProbePosition(a.probe, b.probe))
   )
     return null;

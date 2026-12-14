@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { baseInput } from '@/simulator/core/baseInput';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
 import { classifyHeart } from './classify';
 import { torsoToHeart } from './heartFrame';
+import { heartAnchors } from './heartModel';
 import { computeHeartPose } from './heartPose';
 import { makeSample, Structure, Tissue } from './tissue';
-import { classifyThorax, diaphragmY, leftPosteriorPleuralRecess, skinZ } from './thoraxModel';
+import {
+  classifyThorax,
+  diaphragmY,
+  leftPosteriorPleuralRecess,
+  skinZ,
+} from './thoraxModel';
 
 test('gastric gas has a bounded curved front behind the liver in apical two chambers', () => {
   const { thorax } = buildCaseModels(loadCaseById('pulmonary-hypertension-rv'), REST_PATIENT);
@@ -150,5 +158,102 @@ test('far-field rays behind LA and Ao in PLAX, A4C, A2C, and A3C are occluded by
     } else if (viewId === 'a4c' || viewId === 'a2c') {
       assert.equal(postMed, 0, `${viewId} must occlude all posterior mediastinum with lung air (got ${postMed})`);
     }
+  }
+});
+
+test('columnShiftCm tracks posterior heart shift in supine, subcostal-supine, and inspiration without altering REST_PATIENT', () => {
+  for (const { id } of CASE_INPUTS) {
+    const c = loadCaseById(id);
+    const rest = buildCaseModels(c, REST_PATIENT);
+    assert.equal(rest.thorax.posturalColumnShiftCm, 0, `${id} REST_PATIENT must have zero postural shift`);
+    assert.equal(rest.heart.posturalColumnShiftCm, 0);
+    const baseLaPostD = heartAnchors(rest.heart).laPostD;
+
+    for (const respiration of ['breath-hold', 'free-breathing'] as const) {
+      const same = buildCaseModels(c, { ...REST_PATIENT, respiration });
+      assert.equal(same.thorax.posturalColumnShiftCm, 0);
+      assert.equal(same.thorax.columnShiftCm, rest.thorax.columnShiftCm);
+    }
+
+    for (const patient of [
+      { ...REST_PATIENT, position: 'supine' as const },
+      { ...REST_PATIENT, position: 'subcostal-supine' as const },
+      { ...REST_PATIENT, respiration: 'inspiration' as const },
+      { ...REST_PATIENT, position: 'supine' as const, respiration: 'inspiration' as const },
+    ]) {
+      const m = buildCaseModels(c, patient);
+      const expectedDelta = m.thorax.heartOffset.z - rest.thorax.heartOffset.z;
+      assert.ok(
+        Math.abs(m.thorax.posturalColumnShiftCm - expectedDelta) < 1e-12,
+        `${id} (${patient.position}/${patient.respiration}) posturalColumnShiftCm ${m.thorax.posturalColumnShiftCm} vs ${expectedDelta}`,
+      );
+      assert.ok(
+        Math.abs(heartAnchors(m.heart).laPostD - baseLaPostD) < 1e-9,
+        `${id} (${patient.position}/${patient.respiration}) collapsed laPostD: ${heartAnchors(m.heart).laPostD} vs ${baseLaPostD}`,
+      );
+    }
+  }
+
+  // Verify supine autoLaVolume and PLAX la-ap stay faithful to REST_PATIENT (no postural LA collapse)
+  for (const id of ['normal-excellent-window', 'hfref-severe-mr', 'hocm-sam', 'mitral-stenosis-severe'] as const) {
+    const c = loadCaseById(id);
+    const supine = { ...REST_PATIENT, position: 'supine' as const };
+    const measurePlaxLaAp = (patient: typeof REST_PATIENT) => {
+      const { heart, thorax } = buildCaseModels(c, patient);
+      const core = new SimulatorCore(c, {
+        ...baseInput(),
+        patient,
+        probe: canonicalControl(getViewTarget('plax'), heart, thorax),
+        modality: '2d',
+        quality: 'low',
+        rendererBackend: 'procedural',
+      });
+      try {
+        for (let i = 0; i < 36; i++) core.step(0.032);
+        const plax = core.request({ kind: 'autoPlax' });
+        assert.ok(plax?.kind === 'autoPlax' && plax.result.ok, `${id} ${patient.position} autoPlax failed`);
+        const laAp = plax.result.calipers.find((cal) => cal.measurementId === 'la-ap');
+        assert.ok(laAp, `${id} ${patient.position} autoPlax missing la-ap`);
+        return laAp.valueCm;
+      } finally {
+        core.dispose();
+      }
+    };
+    const restAp = measurePlaxLaAp(REST_PATIENT);
+    const supineAp = measurePlaxLaAp(supine);
+    const apDeltaPct = (Math.abs(supineAp - restAp) / restAp) * 100;
+    assert.ok(
+      apDeltaPct <= 6,
+      `${id} supine la-ap ${supineAp.toFixed(2)} cm drifted from DLI ${restAp.toFixed(2)} cm (${apDeltaPct.toFixed(1)}%)`,
+    );
+
+    const measureLaVol = (patient: typeof REST_PATIENT) => {
+      const { heart, thorax } = buildCaseModels(c, patient);
+      const laBase = baseInput();
+      const core = new SimulatorCore(c, {
+        ...laBase,
+        patient,
+        probe: canonicalControl(getViewTarget('a4c'), heart, thorax),
+        settings: { ...laBase.settings, depthCm: 20 },
+        modality: '2d',
+        quality: 'low',
+        rendererBackend: 'procedural',
+      });
+      try {
+        for (let i = 0; i < 40; i++) core.step(0.032);
+        const la = core.request({ kind: 'autoLaVolume' });
+        assert.ok(la?.kind === 'autoLaVolume' && la.result.ok, `${id} ${patient.position} autoLaVolume failed: ${JSON.stringify(la)}`);
+        return la.result.volumeMl;
+      } finally {
+        core.dispose();
+      }
+    };
+    const restVol = measureLaVol(REST_PATIENT);
+    const supineVol = measureLaVol(supine);
+    const volDeltaPct = (Math.abs(supineVol - restVol) / restVol) * 100;
+    assert.ok(
+      volDeltaPct <= 20,
+      `${id} supine LA vol ${supineVol.toFixed(1)} mL drifted from DLI ${restVol.toFixed(1)} mL (${volDeltaPct.toFixed(1)}%)`,
+    );
   }
 });

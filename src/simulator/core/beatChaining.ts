@@ -55,6 +55,7 @@ export function buildChainedBeatTables(
       rvEjectMl: first
         ? nominal.pulmonaryStrokeVolumeMl
         : clampSv(prev.tricuspidFillMl - prev.regurgitation.trVolumeMl),
+      rvNominalStrokeVolumeMl: nominal.pulmonaryStrokeVolumeMl + nominal.regurgitation.trVolumeMl,
       mvAreaCm2: nominal.mvEffectiveAreaCm2,
       tvAreaCm2: nominal.tvEffectiveAreaCm2,
       previousRrS: beat.previousRrS,

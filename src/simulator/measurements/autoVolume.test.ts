@@ -649,4 +649,58 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       `Expected plausible basal chord for small RV, got ${rv.rvBasalCm.valueCm.toFixed(2)} cm`,
     );
   });
+
+  it('rejects lung-shadowed inspiratory beats as acoustic-shadow and prefers recent clean expiratory beats in free-breathing', () => {
+    for (const caseId of ['hfref-severe-mr', 'mvp-primary-mr'] as const) {
+      const c = loadCaseById(caseId);
+      const truth = computeGroundTruth(c);
+      const patient = { ...REST_PATIENT, respiration: 'free-breathing' as const };
+      const { heart, thorax } = buildCaseModels(c, patient);
+
+      for (const viewId of ['a4c', 'a2c'] as const) {
+        const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+        const core = new SimulatorCore(c, {
+          ...baseInput(),
+          patient,
+          probe: ctrl,
+          modality: '2d',
+          quality: 'low',
+          rendererBackend: 'procedural',
+        });
+        try {
+          // Step into a full breath (5.5 s) so the cine spans inspiration + clean expiration
+          let sawClean = false;
+          for (let s = 1; s <= 110; s++) {
+            core.step(0.05);
+            if (s === 40 || s === 90 || s === 110) {
+              const res = core.request({ kind: 'autoChamberVolume', chamber: 'lv', expectedView: viewId });
+              assert.ok(res?.kind === 'autoChamberVolume');
+              if (res.result.ok) {
+                sawClean = true;
+                const edvErrPct = (Math.abs(res.result.edvMl - truth.lv.edvMl) / truth.lv.edvMl) * 100;
+                const efDiff = Math.abs(res.result.efPct - truth.lv.efPct);
+                assert.ok(
+                  edvErrPct <= 18,
+                  `${caseId} ${viewId} s=${s} free-breathing EDV ${res.result.edvMl.toFixed(0)} vs truth ${truth.lv.edvMl} mL (${edvErrPct.toFixed(1)}%)`,
+                );
+                assert.ok(
+                  efDiff <= 7,
+                  `${caseId} ${viewId} s=${s} free-breathing EF ${res.result.efPct.toFixed(1)}% vs truth ${truth.lv.efPct.toFixed(1)}%`,
+                );
+              } else {
+                // Only honest rejections (acoustic-shadow or incomplete-cycle during peak inspiration)
+                assert.ok(
+                  res.result.reason === 'acoustic-shadow' || res.result.reason === 'incomplete-cycle',
+                  `${caseId} ${viewId} s=${s} unexpected failure reason: ${res.result.reason}`,
+                );
+              }
+            }
+          }
+          assert.ok(sawClean, `${caseId} ${viewId} must recover a clean shadow-free expiratory beat over a full breath`);
+        } finally {
+          core.dispose();
+        }
+      }
+    }
+  });
 });
