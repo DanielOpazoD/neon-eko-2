@@ -549,3 +549,92 @@ test('frozen HUD frame rate, cadence and color rate stay locked to the displayed
   core.recycle(frozenEarlier.rgba);
   core.dispose();
 });
+
+test('B-mode invalidates persistence history on pre-grayMap setting changes and preserves it on post-persistence changes (CPU & GPU)', () => {
+  const runChecks = (backend: SimInput['rendererBackend'], createGpu?: ReturnType<typeof simulatedGpuFactory>['create']) => {
+    const live = baseInput({ modality: '2d', rendererBackend: backend, quality: 'low' });
+    let settings = { ...live.settings, persistence: 0.7, gainDb: 12 };
+    const core = new SimulatorCore(caseDef, { ...live, settings }, createGpu ? { createGpu } : undefined);
+    try {
+      stepLive(core, 5);
+      assert.ok(internals(core).cine.newest!.formation.persistence > 0, `${backend}: settled persistence > 0`);
+
+      // Pre-grayMap edits reset persistence to 0 on frame 0 so stale log-buffer brightness/filters never bleed through,
+      // then resume temporal persistence on frame 1.
+      const preGrayMapEdits: Array<[string, Partial<SimInput['settings']>]> = [
+        ['gainDb', { gainDb: -12 }],
+        ['tgcDb', { tgcDb: [4, 2, 0, 0, 0, 0, -2, -4] }],
+        ['dynamicRangeDb', { dynamicRangeDb: 45 }],
+        ['powerDb', { powerDb: -6 }],
+        ['frequencyMHz', { frequencyMHz: 1.75 }],
+        ['harmonics', { harmonics: false }],
+        ['sri', { sri: 0.8 }],
+        ['edgeEnhance', { edgeEnhance: 0.5 }],
+      ];
+      for (const [label, patch] of preGrayMapEdits) {
+        settings = { ...settings, ...patch };
+        core.setInput({ ...live, settings });
+        stepLive(core, 1);
+        assert.equal(
+          internals(core).cine.newest!.formation.persistence,
+          0,
+          `${backend}: ${label} change must reset persistence on frame 0`,
+        );
+        stepLive(core, 1);
+        assert.ok(
+          internals(core).cine.newest!.formation.persistence > 0,
+          `${backend}: ${label} persistence must resume on frame 1`,
+        );
+      }
+
+      // Post-persistence / presentation edits keep persistence history intact on frame 0.
+      for (const [label, patch] of [
+        ['grayMap', { grayMap: 'vivid' as const }],
+        ['tintMap', { tintMap: 'sepia' as const }],
+        ['invertLR', { invertLR: true }],
+        ['persistence', { persistence: 0.5 }],
+      ] as const) {
+        settings = { ...settings, ...patch };
+        core.setInput({ ...live, settings });
+        stepLive(core, 1);
+        assert.ok(
+          internals(core).cine.newest!.formation.persistence > 0,
+          `${backend}: ${label} must preserve persistence history`,
+        );
+      }
+    } finally {
+      core.dispose();
+    }
+  };
+
+  runChecks('procedural');
+  runChecks('webgl2', simulatedGpuFactory().create);
+
+  // Verify zero stale ghosting in actual frame-0 pixels after a large gain drop with high persistence.
+  const base = baseInput({ modality: '2d', rendererBackend: 'procedural', quality: 'low' });
+  const meanDisplay = (arr: Uint8ClampedArray) => {
+    let s = 0;
+    for (let i = 0; i < arr.length; i++) s += arr[i]!;
+    return s / arr.length;
+  };
+  const hot = new SimulatorCore(caseDef, { ...base, settings: { ...base.settings, persistence: 0.85, gainDb: 18 } });
+  const cold = new SimulatorCore(caseDef, { ...base, settings: { ...base.settings, persistence: 0.85, gainDb: -18 } });
+  try {
+    stepLive(hot, 6);
+    stepLive(cold, 6);
+    const hotBefore = meanDisplay(internals(hot).cine.newest!.display);
+    hot.setInput({ ...base, settings: { ...base.settings, persistence: 0.85, gainDb: -18 } });
+    stepLive(hot, 1);
+    stepLive(cold, 1);
+    const hotAfter = meanDisplay(internals(hot).cine.newest!.display);
+    const coldNow = meanDisplay(internals(cold).cine.newest!.display);
+    assert.ok(hotBefore > coldNow + 30, `fixture bright (${hotBefore}) vs dark (${coldNow})`);
+    assert.ok(
+      Math.abs(hotAfter - coldNow) < 2,
+      `frame 0 after +18→−18 dB drop must match cold dark frame without ghosting (${hotAfter} vs ${coldNow})`,
+    );
+  } finally {
+    hot.dispose();
+    cold.dispose();
+  }
+});

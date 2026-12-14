@@ -45,19 +45,34 @@ export function artifactOverridesKey(o: SimInput['artifactOverrides']): string {
 
 /**
  * Deterministic key for B-mode console & acquisition settings that affect `analyzeView`.
- * Omits pure presentation-only controls (`tintMap`, `invertLR`) so toggling them never resets
- * or flashes the tutor analysis, while keeping `zoom` because HD Write-Zoom scales the polar grid.
+ * Omits pure presentation-only and temporal/spatial smoothing controls (`tintMap`, `invertLR`,
+ * `sri`, `edgeEnhance`, `persistence`) so toggling them never resets or flashes the tutor analysis,
+ * while keeping `zoom` because HD Write-Zoom scales the polar grid.
  */
 export function analysisSettingsKey(s: AcquisitionSettings): string {
   const tgc = s.tgcDb;
   const tgcStr = `${tgc[0] ?? 0},${tgc[1] ?? 0},${tgc[2] ?? 0},${tgc[3] ?? 0},${tgc[4] ?? 0},${tgc[5] ?? 0},${tgc[6] ?? 0},${tgc[7] ?? 0}`;
   const scatter = s.harmonics && s.harmonicScatterElevation === true ? '|harmonic-elevation' : '';
-  return `${s.depthCm}|${s.sectorDeg}|${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.lineDensity}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.spatialCompound ?? ''}|${s.grayMap}|${s.zoom}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}${s.powerDb ? `|power${s.powerDb}` : ''}`;
+  return `${s.depthCm}|${s.sectorDeg}|${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.lineDensity}|${s.spatialCompound ?? ''}|${s.grayMap}|${s.zoom}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}${s.powerDb ? `|power${s.powerDb}` : ''}`;
 }
 
-/** Deterministic key for B-mode console & acquisition settings (including presentation-only controls). */
+/**
+ * Deterministic key for B-mode console & echo settings that shape the pre-grayMap log buffer
+ * held in temporal persistence history (`state.prev` / GPU `texHist`). Changing any of these
+ * invalidates persistence for one frame so stale history never blends across a console edit.
+ * Post-persistence / presentation controls (`grayMap`, `tintMap`, `invertLR`, `persistence`) are
+ * deliberately excluded.
+ */
+export function persistenceSettingsKey(s: AcquisitionSettings): string {
+  const tgc = s.tgcDb;
+  const tgcStr = `${tgc[0] ?? 0},${tgc[1] ?? 0},${tgc[2] ?? 0},${tgc[3] ?? 0},${tgc[4] ?? 0},${tgc[5] ?? 0},${tgc[6] ?? 0},${tgc[7] ?? 0}`;
+  const scatter = s.harmonics && s.harmonicScatterElevation === true ? '|harmonic-elevation' : '';
+  return `${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.powerDb ?? 0}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.sri ?? 0}|${s.spatialCompound ?? 0}|${s.edgeEnhance}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}`;
+}
+
+/** Deterministic key for B-mode console & acquisition settings (including filter & presentation-only controls). */
 export function acquisitionSettingsKey(s: AcquisitionSettings): string {
-  return `${analysisSettingsKey(s)}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}`;
+  return `${analysisSettingsKey(s)}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}`;
 }
 
 /**
@@ -94,6 +109,27 @@ export function colorCpuAcquisitionKey(
   signalPower = 1,
 ): string {
   return `${colorGeometryKey(probe, color, frequencyMHz, harmonics, modelVersion, spec)}|${colorAcquisitionKey(color, signalPower)}`;
+}
+
+/**
+ * Resolve B-mode display settings while frozen: acquisition-time controls (`depthCm`, `sectorDeg`,
+ * `focusCm`, `frequencyMHz`, `harmonics`, `powerDb`, etc.) remain locked to the captured frame
+ * (`acquired`), while postprocess display controls (`gainDb`, `tgcDb`, `dynamicRangeDb`, `grayMap`,
+ * `tintMap`) respond immediately to live console changes (`live`), matching `FrameCompositor.frozenGrey`
+ * and `ImageHud`.
+ */
+export function resolveFrozenDisplaySettings(
+  acquired: AcquisitionSettings,
+  live: AcquisitionSettings,
+): AcquisitionSettings {
+  return {
+    ...acquired,
+    gainDb: live.gainDb,
+    tgcDb: [...live.tgcDb],
+    dynamicRangeDb: live.dynamicRangeDb,
+    grayMap: live.grayMap,
+    tintMap: live.tintMap ?? acquired.tintMap,
+  };
 }
 
 /**
