@@ -6,7 +6,7 @@ export type AnnularDepthAt = (timeS: number) => number | undefined;
 /** Project the visible lateral insertion onto the M-line at the time of each acquired image.
  * Its movement distinguishes the annular band from coexisting free-wall and atrial echoes. */
 export function tapseCine(cine: CineBuffer, acquisitionId: number): AnnularDepthAt | undefined {
-  const points: { timeS: number; depthCm: number }[] = [];
+  const rawPoints: { timeS: number; depthCm: number }[] = [];
   const latest = cine.newest;
   if (!latest) return;
   for (let offset = 1 - cine.length; offset <= 0; offset++) {
@@ -22,8 +22,16 @@ export function tapseCine(cine: CineBuffer, acquisitionId: number): AnnularDepth
     if (!hinge.ok) continue;
     const angle = hinge.thetaRad - f.acquisition.cursorThetaRad;
     if (Math.abs(hinge.rCm * Math.sin(angle)) > 1.25) continue;
-    points.push({ timeS: f.timeS, depthCm: hinge.rCm * Math.cos(angle) });
+    rawPoints.push({ timeS: f.timeS, depthCm: hinge.rCm * Math.cos(angle) });
   }
+  if (rawPoints.length < 5) return;
+  const sortedDepths = rawPoints.map((p) => p.depthCm).sort((a, b) => a - b);
+  const mid = sortedDepths.length >> 1;
+  const med =
+    sortedDepths.length % 2 === 1
+      ? sortedDepths[mid]!
+      : 0.5 * (sortedDepths[mid - 1]! + sortedDepths[mid]!);
+  const points = rawPoints.filter((p) => Math.abs(p.depthCm - med) <= 2.2);
   if (points.length < 5) return;
   return (timeS) => {
     let a = 0,
@@ -35,7 +43,7 @@ export function tapseCine(cine: CineBuffer, acquisitionId: number): AnnularDepth
     }
     const lo = points[a]!,
       hi = points[b]!;
-    if (hi.timeS - lo.timeS > 0.16 || timeS < lo.timeS - 0.035 || timeS > hi.timeS + 0.035) return;
+    if (hi.timeS - lo.timeS > 0.22 || timeS < lo.timeS - 0.035 || timeS > hi.timeS + 0.035) return;
     const t = Math.max(0, Math.min(1, (timeS - lo.timeS) / (hi.timeS - lo.timeS || 1)));
     return lo.depthCm + t * (hi.depthCm - lo.depthCm);
   };

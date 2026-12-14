@@ -536,39 +536,48 @@ export function findDopplerTargetFromPolar(
         message: 'No se identifica el anillo tricuspídeo lateral en este corte. Usa A4C o vista enfocada en VD.',
       };
     }
+    const septC = areaCentroid(collectCells(structure, lut, (s) => s === Structure.LvWallSeptal));
+    const rvWallC = areaCentroid(rvWallCells);
+    const latSign =
+      (septC ? Math.sign(rvC.x - septC.x) : 0) ||
+      (rvWallC ? Math.sign(rvWallC.x - rvC.x) : 0);
+    const isLateral = (c: { x: number }) => (c.x - rvC.x) * latSign > 0.2;
+
     // Find the basal junction of the RV free wall meeting RA / Tricuspid valve / Tricuspid annulus
-    const basalRvWall = rvWallCells.filter((c) =>
-      hasNeighbor(
-        structure,
-        lut,
-        c.li,
-        c.si,
-        6,
-        (s) =>
-          s === Structure.RaCavity ||
-          s === Structure.TricuspidAnnulus ||
-          s === Structure.TricuspidValve ||
-          s === Structure.RaWall,
-      ),
+    const basalRvWall = rvWallCells.filter(
+      (c) =>
+        isLateral(c) &&
+        hasNeighbor(
+          structure,
+          lut,
+          c.li,
+          c.si,
+          6,
+          (s) =>
+            s === Structure.RaCavity ||
+            s === Structure.TricuspidAnnulus ||
+            s === Structure.TricuspidValve ||
+            s === Structure.RaWall,
+        ),
     );
     // Both TAPSE and RV S' strictly anchor to the lateral RV free wall (`RvWall`) meeting the
     // tricuspid annulus / RA (never the septal tricuspid hinge adjacent to LvWallSeptal).
-    const rvPool = basalRvWall.length >= 4 ? basalRvWall : rvWallCells;
-    if (!rvPool.length) {
-      return {
-        ok: false,
-        target,
-        reason: 'structure-not-visible',
-        message:
-          'No se identifica la pared libre basal del VD en este corte. Usa A4C o vista enfocada en VD.',
-      };
-    }
-    let maxY = -Infinity;
-    for (const c of rvPool) if (c.y > maxY) maxY = c.y;
-
     if (target === 'rv-s-prime') {
+      const lateralRvWall = rvWallCells.filter(isLateral);
+      const rvPool = basalRvWall.length >= 4 ? basalRvWall : lateralRvWall;
+      if (!rvPool.length) {
+        return {
+          ok: false,
+          target,
+          reason: 'structure-not-visible',
+          message:
+            'No se identifica la pared libre basal del VD en este corte. Usa A4C o vista enfocada en VD.',
+        };
+      }
+      let maxY = -Infinity;
+      for (const c of rvPool) if (c.y > maxY) maxY = c.y;
       const desiredY = maxY - 0.35;
-      const band = rvWallCells.filter((c) => c.y >= maxY - 0.9 && c.y <= maxY - 0.05);
+      const band = lateralRvWall.filter((c) => c.y >= maxY - 0.9 && c.y <= maxY - 0.05);
       const candPool = band.length >= 3 ? band : rvPool;
       const bandC = areaCentroid(candPool);
       const midWallX = bandC ? bandC.x : candPool[0]!.x;
@@ -608,10 +617,19 @@ export function findDopplerTargetFromPolar(
     // (excludes septal TricuspidAnnulus cells adjacent to LvWallSeptal).
     const lateralTvAnn = tvAnnCells.filter(
       (c) =>
+        isLateral(c) &&
         hasNeighbor(structure, lut, c.li, c.si, 4, (s) => s === Structure.RvWall) &&
         !hasNeighbor(structure, lut, c.li, c.si, 3, (s) => s === Structure.LvWallSeptal),
     );
-    const tapsePool = lateralTvAnn.length > 0 ? lateralTvAnn : rvPool;
+    const tapsePool = lateralTvAnn.length > 0 ? lateralTvAnn : basalRvWall;
+    if (!tapsePool.length) {
+      return {
+        ok: false,
+        target,
+        reason: 'structure-not-visible',
+        message: 'No se identifica el anillo tricuspídeo lateral en este corte. Usa A4C o vista enfocada en VD.',
+      };
+    }
     let bestTapse = tapsePool[0]!;
     let bestTapseScore = -Infinity;
     for (const c of tapsePool) {

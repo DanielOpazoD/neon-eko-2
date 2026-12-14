@@ -1,16 +1,26 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { loadCaseById } from '@/cases';
+import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
 import { deriveCalculations, measuredRightAtrialPressure, rightAtrialPressure } from '@/education/report';
 import { evaluateTechnique } from '@/education/technique';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { Structure } from '@/simulator/anatomy/tissue';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
+import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
+import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
+import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
+import { allocPolarFrame, DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import { findDopplerTargetFromPolar } from './autoDopplerTarget';
 import { MEASUREMENT_SPECS } from './protocol';
+import { tapseCine } from './tapseCine';
 import type { Measurement } from './types';
 
 function specById(id: string) {
@@ -624,5 +634,228 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     } finally {
       core.dispose();
     }
+  });
+
+  it('keeps TAPSE targeting strictly on the lateral tricuspid annulus with 0 septal jumps across all 10 cases on A4C', () => {
+    const spec = {
+      lines: 112,
+      samples: 180,
+      sectorRad: (80 * Math.PI) / 180,
+      depthCm: 16,
+      focusCm: 9,
+      elevationSamples: 1,
+    };
+    const dr = spec.depthCm / spec.samples;
+    const dth = spec.sectorRad / spec.lines;
+    const rdr = new ProceduralSliceRenderer();
+    let septalHits = 0;
+
+    for (const ci of CASE_INPUTS) {
+      const c = loadCaseById(ci.id);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
+      const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+      const frame = allocPolarFrame(spec);
+      const xs: number[] = [];
+
+      for (let step = 0; step < 20; step++) {
+        const phase = step / 20;
+        const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+        rdr.render(
+          { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) },
+          beam,
+          spec,
+          phase,
+          frame,
+        );
+        const res = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+        if (!res.ok) {
+          assert.equal(res.reason, 'structure-not-visible', `${ci.id} phase ${phase}: unexpected reason ${res.reason}`);
+          continue;
+        }
+        let rvX = 0,
+          rvN = 0,
+          septX = 0,
+          septN = 0;
+        for (let li = 0; li < spec.lines; li++) {
+          const th = -0.5 * spec.sectorRad + (li + 0.5) * dth;
+          const sinTh = Math.sin(th);
+          for (let si = 0; si < spec.samples; si++) {
+            const st = frame.structure[li * spec.samples + si]!;
+            if (st === Structure.RvCavity) {
+              rvX += (si + 0.5) * dr * sinTh;
+              rvN++;
+            } else if (st === Structure.LvWallSeptal) {
+              septX += (si + 0.5) * dr * sinTh;
+              septN++;
+            }
+          }
+        }
+        assert.ok(rvN > 0 && septN > 0, `${ci.id}: expected visible RV cavity and septum on A4C`);
+        const rvCx = rvX / rvN;
+        const latSign = Math.sign(rvCx - septX / septN);
+        const x = res.rCm * Math.sin(res.thetaRad);
+        if ((x - rvCx) * latSign <= 0.2) septalHits++;
+        xs.push(x);
+      }
+
+      assert.ok(xs.length >= 10, `${ci.id}: expected >= 10 valid TAPSE frames on A4C, got ${xs.length}`);
+      const span = Math.max(...xs) - Math.min(...xs);
+      assert.ok(
+        span < 1.8,
+        `${ci.id}: TAPSE x-span ${span.toFixed(2)} cm suggests a septal jump (range ${Math.min(...xs).toFixed(2)}..${Math.max(...xs).toFixed(2)})`,
+      );
+    }
+    assert.equal(septalHits, 0, 'TAPSE must never jump to the septal side on A4C');
+
+    // Removing the lateral annulus + lateral basal RV wall must return structure-not-visible instead of jumping to septum
+    const norm = loadCaseById('normal-excellent-window');
+    const { heart, thorax, tables } = buildCaseModels(norm, REST_PATIENT);
+    const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget('a4c'), heart, thorax)));
+    const frame = allocPolarFrame(spec);
+    rdr.render(
+      { heart, thorax, heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)), physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION) },
+      beam,
+      spec,
+      0,
+      frame,
+    );
+    const clipped = frame.structure.slice();
+    let rvX = 0,
+      rvN = 0,
+      septX = 0,
+      septN = 0;
+    for (let li = 0; li < spec.lines; li++) {
+      const th = -0.5 * spec.sectorRad + (li + 0.5) * dth;
+      for (let si = 0; si < spec.samples; si++) {
+        const st = clipped[li * spec.samples + si]!;
+        const x = (si + 0.5) * dr * Math.sin(th);
+        if (st === Structure.RvCavity) {
+          rvX += x;
+          rvN++;
+        } else if (st === Structure.LvWallSeptal) {
+          septX += x;
+          septN++;
+        }
+      }
+    }
+    const rvCx = rvX / rvN;
+    const latSign = Math.sign(rvCx - septX / septN);
+    for (let li = 0; li < spec.lines; li++) {
+      const th = -0.5 * spec.sectorRad + (li + 0.5) * dth;
+      for (let si = 0; si < spec.samples; si++) {
+        const idx = li * spec.samples + si;
+        const st = clipped[idx]!;
+        const x = (si + 0.5) * dr * Math.sin(th);
+        if (
+          (x - rvCx) * latSign > 0.2 &&
+          (st === Structure.RvWall || st === Structure.TricuspidAnnulus)
+        ) {
+          clipped[idx] = Structure.None;
+        }
+      }
+    }
+    const noLateral = findDopplerTargetFromPolar(clipped, spec, 'tapse');
+    assert.ok(
+      !noLateral.ok && noLateral.reason === 'structure-not-visible',
+      `Expected structure-not-visible when lateral RV wall/annulus are clipped, got ${JSON.stringify(noLateral)}`,
+    );
+  });
+
+  it('filters radial outliers (> 2.2 cm from median) in tapseCine and bridges brief gaps up to 0.22 s', () => {
+    const spec = {
+      lines: 112,
+      samples: 180,
+      sectorRad: (80 * Math.PI) / 180,
+      depthCm: 16,
+      focusCm: 9,
+      elevationSamples: 1,
+    };
+    const dr = spec.depthCm / spec.samples;
+    const norm = loadCaseById('normal-excellent-window');
+    const { heart, thorax, tables } = buildCaseModels(norm, REST_PATIENT);
+    const beam = beamFrameFromPose(
+      poseFromControl(thorax, canonicalControl(getViewTarget('rv-focused'), heart, thorax)),
+    );
+    const rdr = new ProceduralSliceRenderer();
+    const frame = allocPolarFrame(spec);
+    rdr.render(
+      {
+        heart,
+        thorax,
+        heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)),
+        physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION),
+      },
+      beam,
+      spec,
+      0,
+      frame,
+    );
+    const baseHinge = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+    assert.ok(baseHinge.ok, 'Expected baseline lateral TAPSE hinge on rv-focused');
+
+    // Create an outlier slice shifted radially inward by 3.5 cm (> 2.2 cm median filter threshold)
+    const shiftSamples = Math.round(3.5 / dr);
+    const outlierStructure = new Uint8Array(frame.structure.length);
+    for (let li = 0; li < spec.lines; li++) {
+      for (let si = shiftSamples; si < spec.samples; si++) {
+        outlierStructure[li * spec.samples + (si - shiftSamples)] =
+          frame.structure[li * spec.samples + si]!;
+      }
+    }
+    const outlierHinge = findDopplerTargetFromPolar(outlierStructure, spec, 'tapse');
+    assert.ok(
+      outlierHinge.ok && Math.abs(outlierHinge.rCm - baseHinge.rCm) > 2.2,
+      `Expected shifted slice to produce a valid radial outlier (>2.2 cm), got ${JSON.stringify(outlierHinge)}`,
+    );
+
+    const acqId = 42;
+    const makeFrame = (timeS: number, structure: Uint8Array) =>
+      ({
+        timeS,
+        structure,
+        spec,
+        acquisition: {
+          stripAcquisitionId: acqId,
+          modality: 'm-mode',
+          cursorThetaRad: baseHinge.thetaRad,
+        },
+      }) as unknown as CineFrame;
+
+    // 3 outlier frames at 0.15, 0.20, 0.25 leave a 0.20 s gap (0.10 -> 0.30, <= 0.22 s: bridged);
+    // final frame at 0.80 leaves a 0.30 s gap (0.50 -> 0.80, > 0.22 s: not bridged).
+    const frames: CineFrame[] = [
+      makeFrame(0.0, frame.structure),
+      makeFrame(0.05, frame.structure),
+      makeFrame(0.1, frame.structure),
+      makeFrame(0.15, outlierStructure),
+      makeFrame(0.2, outlierStructure),
+      makeFrame(0.25, outlierStructure),
+      makeFrame(0.3, frame.structure),
+      makeFrame(0.35, frame.structure),
+      makeFrame(0.4, frame.structure),
+      makeFrame(0.45, frame.structure),
+      makeFrame(0.5, frame.structure),
+      makeFrame(0.8, frame.structure),
+    ];
+    const mockCine = {
+      length: frames.length,
+      newest: frames[frames.length - 1],
+      select: (offset: number) => frames[frames.length - 1 + offset],
+    } as unknown as CineBuffer;
+
+    const guide = tapseCine(mockCine, acqId);
+    assert.ok(guide, 'tapseCine should build a valid guide after dropping radial outliers');
+
+    const bridged = guide(0.2);
+    assert.ok(
+      bridged !== undefined && Math.abs(bridged - baseHinge.rCm) < 0.15,
+      `Expected outlier at t=0.20 to be rejected and 0.20 s gap bridged near ${baseHinge.rCm.toFixed(2)} cm, got ${bridged}`,
+    );
+    assert.equal(
+      guide(0.65),
+      undefined,
+      'Gaps exceeding 0.22 s (0.50..0.80 = 0.30 s) must still return undefined',
+    );
   });
 });

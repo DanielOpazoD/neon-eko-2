@@ -279,7 +279,7 @@ export function autoMeasureMitralInflow(
     const late = signedRaw.map((v, i) => {
       if (i <= eIdx + 2) return 0;
       if (v > 0) valley = Math.min(valley, v);
-      return hasExpectedA && stripPhase[cStart + i]! >= aMinPhase && v >= valley + 0.025 ? v : 0;
+      return hasExpectedA && stripPhase[cStart + i]! >= aMinPhase && v >= valley + 0.015 ? v : 0;
     });
     const aIdx = supportedWavePeak(late, eIdx + 4, late.length - 1, bin);
     if (aIdx >= 0 && late[aIdx]! >= 0.2)
