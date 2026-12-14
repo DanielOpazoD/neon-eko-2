@@ -477,7 +477,7 @@ function MeasureWorkspace() {
       ) : (
         <CapturasWorksheet
           s={s}
-          showView={showView}
+          showView={showIdentity}
           showIdentity={showIdentity}
           displayedFrameId={displayedFrameId}
           cineWindow={cineWindow}

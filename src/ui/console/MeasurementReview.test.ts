@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { useSimStore } from '@/app/store';
 import type { Measurement } from '@/simulator/measurements/types';
+import { MeasurementPanel } from '../MeasurementPanel';
+import { MeasureTab } from './MeasureTab';
 import {
   findPairedPhaseMeasurement,
   focusMeasureAtSampleOnMount,
+  MeasurementReview,
   requestMeasureAtSampleFocus,
   reviewLayout,
 } from './MeasurementReview';
@@ -132,4 +138,91 @@ test('«Volver a la muestra» focuses «Medir en esta muestra» now, or when it 
   requestMeasureAtSampleFocus(9000, () => null);
   focusMeasureAtSampleOnMount(button, 12000);
   assert.equal(focused, 2);
+});
+
+type Sim = ReturnType<typeof useSimStore.getInitialState>;
+
+function renderWithStore(node: ReturnType<typeof createElement>, patch: Partial<Sim>): string {
+  const initial = useSimStore.getInitialState();
+  const saved: Partial<Sim> = {};
+  for (const k of Object.keys(patch) as (keyof Sim)[]) Object.assign(saved, { [k]: initial[k] });
+  Object.assign(initial, patch);
+  try {
+    return renderToStaticMarkup(node);
+  } finally {
+    Object.assign(initial, saved);
+  }
+}
+
+test('MeasurementReview, MeasurementPanel and Capturas keep view & technique hidden during an active exam and reveal them once finished', () => {
+  const badViewTrace: Measurement = {
+    ...makeSimpson('bad-1', 'lv-edv-simpson', 'a2c', 1, true),
+    measurementId: 'tapse',
+    label: 'TAPSE',
+    kind: 'linear',
+    value: 1.5,
+    units: 'cm',
+    modality: 'm-mode',
+    technique: {
+      score: 0.25,
+      findings: [{ code: 'view', level: 'invalid', message: 'Vista A2C: TAPSE se mide en A4C.' }],
+    },
+  };
+  const basePatch = {
+    caseId: 'pulmonary-hypertension-rv',
+    measurements: [badViewTrace],
+    ui: { ...useSimStore.getInitialState().ui, measureSection: 'capturas' as const },
+  };
+
+  // MeasurementReview («Ver trazado»): blind while exam runs, full view + technique debrief once finished
+  const reviewRunning = renderWithStore(
+    createElement(MeasurementReview, { measurement: badViewTrace, onClose: () => {} }),
+    { ...basePatch, mode: 'exam', examFinished: false },
+  );
+  assert.doesNotMatch(reviewRunning, /A2C/);
+  assert.doesNotMatch(reviewRunning, /measurement-quality/);
+  assert.doesNotMatch(reviewRunning, /Técnica no válida/);
+
+  const reviewFinished = renderWithStore(
+    createElement(MeasurementReview, { measurement: badViewTrace, onClose: () => {} }),
+    { ...basePatch, mode: 'exam', examFinished: true },
+  );
+  assert.match(reviewFinished, /TAPSE · A2C/);
+  assert.match(reviewFinished, /class="measurement-quality invalid"/);
+  assert.match(reviewFinished, /Técnica no válida · Vista A2C: TAPSE se mide en A4C\./);
+
+  // MeasurementPanel: technique pills hidden during active exam, revealed once finished
+  const panelRunning = renderWithStore(createElement(MeasurementPanel), {
+    ...basePatch,
+    mode: 'exam',
+    examFinished: false,
+  });
+  assert.doesNotMatch(panelRunning, /inválida/);
+  assert.doesNotMatch(panelRunning, /Vista A2C/);
+
+  const panelFinished = renderWithStore(createElement(MeasurementPanel), {
+    ...basePatch,
+    mode: 'exam',
+    examFinished: true,
+  });
+  assert.match(panelFinished, /<span class="pill bad"[^>]*>inválida<\/span>/);
+  assert.match(panelFinished, /Vista A2C: TAPSE se mide en A4C\./);
+
+  // MeasureTab -> CapturasWorksheet: view & technique hidden during active exam, revealed once finished
+  const capturasRunning = renderWithStore(createElement(MeasureTab), {
+    ...basePatch,
+    mode: 'exam',
+    examFinished: false,
+  });
+  assert.doesNotMatch(capturasRunning, /A2C/);
+  assert.doesNotMatch(capturasRunning, /m-tech-dot/);
+
+  const capturasFinished = renderWithStore(createElement(MeasureTab), {
+    ...basePatch,
+    mode: 'exam',
+    examFinished: true,
+  });
+  assert.match(capturasFinished, /M · A2C/);
+  assert.match(capturasFinished, /m-tech-dot bad/);
+  assert.match(capturasFinished, /Vista A2C: TAPSE se mide en A4C\./);
 });

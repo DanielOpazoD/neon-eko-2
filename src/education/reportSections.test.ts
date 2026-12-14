@@ -1096,4 +1096,95 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     assert.equal(conclusionLine('asymmetric-septal-hypertrophy', [], [badIvs], male), 'Hipertrofia septal asimétrica');
     assert.equal(FINDINGS.length > 0, true);
   });
+
+  it('enforces ASE/EACVI 2017 severity bands and hierarchy for AS, MR and AR conclusions, including av-mean-gradient', () => {
+    // Aortic stenosis: mild (1.5 < AVA <= 2.0, else 2.5 < Vmax < 3.0),
+    // moderate (1.0 < AVA <= 1.5, else 20 <= GM < 40, else 3.0 <= Vmax < 4.0),
+    // severe (0 < AVA <= 1.0, else GM >= 40, else Vmax >= 4.0)
+    const ava = (v: number) => derivedRow('ava-continuity', 'AVA por continuidad', `${v.toFixed(2)} cm²`, v);
+    const gm = (v: number) => derivedRow('av-mean-gradient', 'Gradiente medio aórtico', `${v.toFixed(0)} mmHg`, v);
+    const vmax = (v: number) => meas('av-vmax', v, { modality: 'cw' });
+
+    // Severe AS measurements never attach to mild or moderate conclusions
+    const severeAsDerived = [ava(0.78), gm(50)];
+    const severeAsMs = [vmax(4.48)];
+    assert.equal(conclusionLine('as-severe', severeAsDerived, severeAsMs, male), 'Estenosis aórtica severa (AVA 0,78 cm²)');
+    assert.equal(conclusionLine('as-moderate', severeAsDerived, severeAsMs, male), 'Estenosis aórtica moderada');
+    assert.equal(conclusionLine('as-mild', severeAsDerived, severeAsMs, male), 'Estenosis aórtica leve');
+
+    // av-mean-gradient chosen cleanly when AVA is absent or discordant
+    assert.equal(conclusionLine('as-severe', [gm(45)], [vmax(4.3)], male), 'Estenosis aórtica severa (gradiente medio 45 mmHg)');
+    assert.equal(conclusionLine('as-severe', [ava(1.08), gm(45)], [vmax(4.3)], male), 'Estenosis aórtica severa (gradiente medio 45 mmHg)');
+    assert.equal(conclusionLine('as-moderate', [gm(28)], [vmax(3.4)], male), 'Estenosis aórtica moderada (gradiente medio 28 mmHg)');
+    assert.equal(conclusionLine('as-moderate', [ava(0.95), gm(28)], [vmax(3.4)], male), 'Estenosis aórtica moderada (gradiente medio 28 mmHg)');
+    assert.equal(conclusionLine('as-moderate', [gm(40)], [], male), 'Estenosis aórtica moderada');
+    assert.equal(conclusionLine('as-severe', [gm(39)], [], male), 'Estenosis aórtica severa');
+
+    // Exact AS boundaries for AVA and Vmax
+    assert.equal(conclusionLine('as-mild', [ava(1.8)], [], male), 'Estenosis aórtica leve (AVA 1,80 cm²)');
+    assert.equal(conclusionLine('as-mild', [ava(2.0)], [], male), 'Estenosis aórtica leve (AVA 2,00 cm²)');
+    assert.equal(conclusionLine('as-mild', [ava(1.5)], [], male), 'Estenosis aórtica leve');
+    assert.equal(conclusionLine('as-mild', [], [vmax(2.7)], male), 'Estenosis aórtica leve (Vmáx 2,70 m/s)');
+    assert.equal(conclusionLine('as-mild', [], [vmax(2.5)], male), 'Estenosis aórtica leve');
+    assert.equal(conclusionLine('as-mild', [], [vmax(3.0)], male), 'Estenosis aórtica leve');
+    assert.equal(conclusionLine('as-moderate', [ava(1.5)], [], male), 'Estenosis aórtica moderada (AVA 1,50 cm²)');
+    assert.equal(conclusionLine('as-moderate', [ava(1.0)], [], male), 'Estenosis aórtica moderada');
+    assert.equal(conclusionLine('as-moderate', [], [vmax(3.0)], male), 'Estenosis aórtica moderada (Vmáx 3,00 m/s)');
+    assert.equal(conclusionLine('as-moderate', [], [vmax(4.0)], male), 'Estenosis aórtica moderada');
+    assert.equal(conclusionLine('as-severe', [ava(1.0)], [], male), 'Estenosis aórtica severa (AVA 1,00 cm²)');
+    assert.equal(conclusionLine('as-severe', [ava(0)], [], male), 'Estenosis aórtica severa');
+    assert.equal(conclusionLine('as-severe', [], [vmax(4.0)], male), 'Estenosis aórtica severa (Vmáx 4,00 m/s)');
+
+    // Mitral regurgitation: hierarchical (mr-rf -> mr-eroa-pisa -> mr-vena-contracta) with strict ASE 2017 bands
+    const rf = (v: number) => derivedRow('mr-rf', 'Fracción regurgitante IM', `${v.toFixed(0)} %`, v);
+    const ore = (v: number) => derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', `${v.toFixed(2)} cm²`, v);
+    const mrVc = (v: number) => meas('mr-vena-contracta', v, { modality: 'color' });
+
+    // HFrEF pattern: RF 38% (moderate) + PISA EROA 0.13 (mild) + VC 0.40 -> RF governs, never falls through to ORE on mr-mild
+    assert.equal(conclusionLine('mr-moderate', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral moderada (FR 38 %)');
+    assert.equal(conclusionLine('mr-mild', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral leve');
+    assert.equal(conclusionLine('mr-severe', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral severa');
+
+    // HOCM pattern: no RF, PISA EROA 0.15 (mild) + VC 0.43 (moderate) -> ORE governs, never falls through to VC on mr-moderate
+    assert.equal(conclusionLine('mr-mild', [ore(0.15)], [mrVc(0.43)], male), 'Insuficiencia mitral leve (ORE 0,15 cm²)');
+    assert.equal(conclusionLine('mr-moderate', [ore(0.15)], [mrVc(0.43)], male), 'Insuficiencia mitral moderada');
+    assert.equal(conclusionLine('mr-severe', [ore(0.15)], [mrVc(0.43)], male), 'Insuficiencia mitral severa');
+
+    // Severe MR never attaches to mild or moderate
+    assert.equal(conclusionLine('mr-severe', [rf(65)], [], male), 'Insuficiencia mitral severa (FR 65 %)');
+    assert.equal(conclusionLine('mr-moderate', [rf(65)], [], male), 'Insuficiencia mitral moderada');
+    assert.equal(conclusionLine('mr-mild', [rf(65)], [], male), 'Insuficiencia mitral leve');
+
+    // MR VC fallback when neither RF nor EROA is present
+    assert.equal(conclusionLine('mr-mild', [], [mrVc(0.22)], male), 'Insuficiencia mitral leve (VC 0,22 cm)');
+    assert.equal(conclusionLine('mr-moderate', [], [mrVc(0.22)], male), 'Insuficiencia mitral moderada');
+    assert.equal(conclusionLine('mr-moderate', [], [mrVc(0.5)], male), 'Insuficiencia mitral moderada (VC 0,50 cm)');
+    assert.equal(conclusionLine('mr-severe', [], [mrVc(0.5)], male), 'Insuficiencia mitral severa');
+    assert.equal(conclusionLine('mr-severe', [], [mrVc(0.7)], male), 'Insuficiencia mitral severa (VC 0,70 cm)');
+    assert.equal(conclusionLine('mr-moderate', [], [mrVc(0.7)], male), 'Insuficiencia mitral moderada');
+
+    // Aortic regurgitation: hierarchical (ar-vena-contracta -> ar-pht) with strict ASE 2017 bands
+    const arVc = (v: number) => meas('ar-vena-contracta', v, { modality: 'color' });
+    const arPht = (v: number) => meas('ar-pht', v, { modality: 'cw' });
+
+    // VC present governs over PHT: VC 0.77 (severe) + PHT 350 (moderate) never falls through to PHT on ar-moderate
+    assert.equal(conclusionLine('ar-severe', [], [arVc(0.77), arPht(350)], male), 'Insuficiencia aórtica severa (VC 0,77 cm)');
+    assert.equal(conclusionLine('ar-moderate', [], [arVc(0.77), arPht(350)], male), 'Insuficiencia aórtica moderada');
+    assert.equal(conclusionLine('ar-mild', [], [arVc(0.77), arPht(350)], male), 'Insuficiencia aórtica leve');
+
+    // AR VC boundaries: (0, 0.30) mild, [0.30, 0.60] moderate, > 0.60 severe
+    assert.equal(conclusionLine('ar-mild', [], [arVc(0.25)], male), 'Insuficiencia aórtica leve (VC 0,25 cm)');
+    assert.equal(conclusionLine('ar-moderate', [], [arVc(0.3)], male), 'Insuficiencia aórtica moderada (VC 0,30 cm)');
+    assert.equal(conclusionLine('ar-moderate', [], [arVc(0.6)], male), 'Insuficiencia aórtica moderada (VC 0,60 cm)');
+    assert.equal(conclusionLine('ar-severe', [], [arVc(0.6)], male), 'Insuficiencia aórtica severa');
+
+    // AR PHT fallback when VC is absent: > 500 mild, [200, 500] moderate, (0, 200) severe
+    assert.equal(conclusionLine('ar-mild', [], [arPht(550)], male), 'Insuficiencia aórtica leve (PHT 550 ms)');
+    assert.equal(conclusionLine('ar-moderate', [], [arPht(550)], male), 'Insuficiencia aórtica moderada');
+    assert.equal(conclusionLine('ar-moderate', [], [arPht(500)], male), 'Insuficiencia aórtica moderada (PHT 500 ms)');
+    assert.equal(conclusionLine('ar-moderate', [], [arPht(200)], male), 'Insuficiencia aórtica moderada (PHT 200 ms)');
+    assert.equal(conclusionLine('ar-severe', [], [arPht(200)], male), 'Insuficiencia aórtica severa');
+    assert.equal(conclusionLine('ar-severe', [], [arPht(185)], male), 'Insuficiencia aórtica severa (PHT 185 ms)');
+    assert.equal(conclusionLine('ar-mild', [], [arPht(185)], male), 'Insuficiencia aórtica leve');
+  });
 });
