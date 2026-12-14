@@ -277,13 +277,19 @@ export function rvCrescent(
   const zApex = A.rvApexFrac * L;
   const zBase = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, skirtOffsetAt(hp.valves.tv, x, y));
   let t = rvRad[3]!;
-  // trabeculae: longitudinal ridges that coarsen toward the apex, where the mesh narrows the cavity
+  // Smooth apical tapering of the RV outer contour; coarse trabeculae live strictly inside the endocardial lumen
+  // (`rvTrabecularDepth` in classify/rightVentricle.ts) so the epicardial RV free wall and pericardium stay smooth.
+  // Keep the calibrated profile when atrialVolumeReference is set (Rodero CT apparatus baking).
   if (z > 0.25 * L) {
     const w = Math.min(1, (z - 0.25 * L) / (0.35 * L));
-    const rs = 1 - 0.3 * hp.state.contraction;
-    const n =
-      latticeNoise3((x / rs) * 1.4 + 3.1, (y / rs) * 1.4 + 9.7, z * 0.9 + 5.3, m.wallNoise) - 0.5;
-    t += (0.25 + 0.25 * w) * n - 0.12 * w * w;
+    if (m.atrialVolumeReference) {
+      const rs = 1 - 0.3 * hp.state.contraction;
+      const n =
+        latticeNoise3((x / rs) * 1.4 + 3.1, (y / rs) * 1.4 + 9.7, z * 0.9 + 5.3, m.wallNoise) - 0.5;
+      t += (0.25 + 0.25 * w) * n - 0.12 * w * w;
+    } else {
+      t -= 0.12 * w * w;
+    }
   }
   const rOut = rIn + Math.max(0, t);
   const r = Math.hypot(x, y);

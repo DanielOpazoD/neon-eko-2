@@ -408,9 +408,11 @@ ${GLSL_PASS_A_CLASSIFY}
     return;
   }
 ${GLSL_PASS_A_ECHO}
-  // For a laminar root wall, compare elevation parallax against one on-plane resolution cell.
-  // Positive z still marks lung. A negative value flags a separated off-plane wall return.
+  // For a laminar root wall, compare elevation parallax against one on-plane resolution cell; for an analytic
+  // en-face atrial wall (smoothstep(0.5, 0.68, |n · nrm|)), tag outSide.w = 3.0 so Pass B suppresses it strictly
+  // inside LaCavity without cross-coupling with AorticRoot/Lvot or altering Rodero CT (VOLUME_HEART).
   float detached = 0.0;
+  float sideTag = inHeart ? 2.0 : 1.0;
   if (inHeart && s.structure == S_AO_ROOT && s.tissue == T_VESSEL) {
     float axial = dr * dot(s.n, dirH);
     float lateral = max(r * SECTOR / LINES, beamHalfWidthCm(r, FOCUS)) * dot(s.n, perpH);
@@ -421,7 +423,13 @@ ${GLSL_PASS_A_ECHO}
     float endOn = smoothstep(0.5, 0.75, alongRoot * alongRoot);
     detached = endOn * smoothstep(cell, 2.0 * cell, e * abs(dot(s.n, nrm)));
   }
-  outSide = vec4(sigma, specular, -detached, inHeart ? 2.0 : 1.0);
+#ifndef VOLUME_HEART
+  else if (inHeart && s.structure == S_LA_WALL && s.tissue == T_MYO) {
+    detached = smoothstep(0.5, 0.68, abs(dot(s.n, nrm)));
+    sideTag = 3.0;
+  }
+#endif
+  outSide = vec4(sigma, specular, -detached, sideTag);
 }
 `;
 
@@ -621,8 +629,12 @@ void main() {
     int sid = int(b.x * 255.0 + 0.5);
     if (tid == T_BLOOD && (sid == S_AO_ROOT || sid == S_LVOT)) {
       vec2 central = vec2(sigma, specular);
-      sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
-      sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+      if (sa.w < 2.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+      if (sb.w < 2.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+    } else if (tid == T_BLOOD && sid == S_LA_CAV) {
+      vec2 central = vec2(sigma, specular);
+      if (sa.w > 2.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+      if (sb.w > 2.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
     }
     float wSide = elevSideWeight(HARM);
     float wCenter = 1.0 - 2.0 * wSide;
@@ -854,6 +866,8 @@ void main() {
   float dr = DEPTH / SAMPLES;
   float dead = 0.0;
   float pencil = 1.0;
+  float refAcc = 0.0;
+  float refCap = REFRACT_MAX_TOTAL_NP * (1.0 - REFRACT_COMP_SUPPRESS * clamp(SPATIAL_COMP, 0.0, 1.0));
   float lungEntryK = -1.0;
   float bodyCount = 0.0;
   int lastLvWall = -1;
@@ -876,7 +890,14 @@ void main() {
     int tLeft = deadL ? T_LUNG : (aL.w < 0.5 ? T_NONE : int(texelFetch(uPassB, ivec2(k, liL), 0).y * 255.0 + 0.5));
     int tRight = deadR ? T_LUNG : (aR.w < 0.5 ? T_NONE : int(texelFetch(uPassB, ivec2(k, liR), 0).y * 255.0 + 0.5));
     float refNp = refractionEdgeLossNp(tCur, tLeft, tRight, dr, SPATIAL_COMP);
-    pencil *= exp(-(a.y + refNp));
+    float refStep = 0.0;
+    if (refNp > 0.0) {
+      refStep = min(refNp, max(0.0, refCap - refAcc));
+      refAcc += refStep;
+    } else if (refAcc > 0.0) {
+      refAcc = max(0.0, refAcc - REFRACT_DECAY_NP_PER_CM * dr);
+    }
+    pencil *= exp(-(a.y + refStep));
     if (pencil < TRANSMISSION_FLOOR) pencil = TRANSMISSION_FLOOR;
     bodyCount += 1.0;
   }

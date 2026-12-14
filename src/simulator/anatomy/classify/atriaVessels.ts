@@ -8,7 +8,13 @@ import { IVC_HEPATIC_SEGMENT_CM, type AnchorsCached } from '../anchors';
 import { PV_RADIUS, PV_WALL_CM, pulmonaryVeinSegment } from '../pulmonaryVeins';
 import { leftAppendageDistance, rightAppendageLumen } from '../atrialAppendages';
 
-export { RAA_BASE_R_CM, RAA_TIP_FROM_AV, RAA_TIP_R_CM } from '../atrialAppendages';
+export {
+  RAA_BASE_R_CM,
+  RAA_BASE_R_REF_CM,
+  RAA_TIP_FROM_AV,
+  RAA_TIP_R_CM,
+  RAA_TIP_R_REF_CM,
+} from '../atrialAppendages';
 
 /** Scratch for the pulmonary vein segment of the sample being classified (no allocation per sample). */
 const PV_SEG = new Float64Array(6);
@@ -34,7 +40,9 @@ export const RA_ROOF_DESCENT_SHARE = 0.5;
  * RA_LATERAL_WALL_HOLD (a fraction of the body's half length about its centre, below it) and eases back into the body
  * by RA_LATERAL_WALL_TOP, above which it adds nothing.
  */
-export const RA_LATERAL_HINGE_CM = 0.5;
+export const RA_LATERAL_HINGE_CM = 0.0;
+/** Calibrated lateral overhang (cm) preserved for `atrialVolumeReference` (Rodero CT atrial volume fit). */
+export const RA_LATERAL_HINGE_REF_CM = 0.5;
 export const RA_LATERAL_WALL_HOLD = -0.3;
 export const RA_LATERAL_WALL_TOP = 0.9;
 
@@ -341,7 +349,7 @@ export function rightAppendageDistance(
   y: number,
   z: number,
 ): number {
-  return rightAppendageLumen(c.A.raaBase, c.A.avCenter, bo, x, y, z);
+  return rightAppendageLumen(c.A.raaBase, c.A.avCenter, bo, x, y, z, Boolean(c.m.atrialVolumeReference));
 }
 
 /** Radial scale of the atria: reservoir/conduit/booster with the LV contraction, shrunk by the atrial kick and its hold. */

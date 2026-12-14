@@ -340,7 +340,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dFreeLa = smax(smax(dEllLa, la.y - LA_POSTERIOR_RATIO * lr.y * boL - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
     // the body at the scale of the moment, without the hold: what the right atrium's release reads (decision 341)
     float dFreeLaNow = boL == bo ? dFreeLa : smax(smax(sdEllipsoid(bodyP, vec3(la.x, la.y, czL), vec3(lr.x * bo, lr.y * bo, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * bo - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
-    laEpi = sdCapsule(p, vec3(la.x + lr.x * 0.55, la.y + lr.y * 0.55, czL + 0.4), vec3(la.x + lr.x * 0.95, la.y + lr.y * 0.55 + 2.0, czL + 0.9), 0.55 * bo) - LAA_WALL_CM; // the body's face below (decision 378)
+    vec3 laaA0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
+    laEpi = sdCapsule(p, laaA0, vec3(laaA0.x + lr.x * LAA_TIP_DX_FRAC, laaA0.y + LAA_TIP_DY_CM, czL + 0.9), 0.55 * bo) - LAA_WALL_CM; // the body's face below (decision 378)
     // the septal corner above the annulus belongs to the atrium (decision 318)
     // only toward the septum, where the atrium's own section reaches at this height
     vec3 pc = vec3(la.x, y, bodyP.z);
@@ -415,7 +416,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float frontClear = min(rootClearFaceLine, xFace + RA_LA_MIN_CM * holdShare - x);
     float faceKeep = rootClearFaceLine > 0.0 ? xFace - x : -1e3;
     // decision 366: the lateral wall stands on the lateral hinge; above its top it adds nothing (decision 381)
-    float dLatWall = max(laLateralWallSdf(x, y, zHinge - z, (czL - z) / rzL, la.x, MVL_CX + MVL_R + LA_LATERAL_HINGE_CM, MVL_CY + LA_LATERAL_WALL_AHEAD_CM, LA_LATERAL_WALL_HOLD, LA_LATERAL_WALL_TOP, LA_LATERAL_WALL_FRONT_CM), czL - LA_LATERAL_WALL_TOP * rzL - z);
+    float dLatWall = max(laLateralWallSdf(x, y, zHinge - z, (czL - z) / rzL, la.x, MVL_CX + MVL_R + LA_LATERAL_HINGE_CM, MVL_CY + LA_LATERAL_WALL_AHEAD_CM, LA_LATERAL_WALL_HOLD, LA_LATERAL_WALL_TOP, LA_LATERAL_WALL_FRONT_CM + LA_FREE_WALL_CURVE * LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom), czL - LA_LATERAL_WALL_TOP * rzL - z);
     float lateralBlend = laLateralWallBlend(zHinge - z) + 1.1 * compression * shoulder;
     float dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend);
     float dLaBody = max(max(max(smax(min(min(dBodyPost, dCorner), min(dFossaLa, dFlat)), dome, roofBlend), tPost), frontClear), faceKeep);
@@ -454,7 +455,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dFreeRa = smax(dEllRa, ra.y - 0.8 * rar.y * boR - y, 0.6);
     // decision 367: the lateral wall rises from the lateral tricuspid hinge (the ring shortens about its septal edge)
     float tvRNow = TV_R * (1.0 - tvShortening(CONTRACTION, RV_RADIAL_SCALE));
-    float tvLat = TV_CX + TV_R - 2.0 * tvRNow - RA_LATERAL_HINGE_CM;
+    float tvLat = TV_CX + TV_R - 2.0 * tvRNow - mix(RA_LATERAL_HINGE_REF_CM, RA_LATERAL_HINGE_CM, LA_FREE_WALL_CURVE);
     float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, (czR - z) / rzR, -ra.x, -tvLat, TV_CY, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
     dFreeRa = smin(dFreeRa, dLatR, laLateralWallBlend(zBotR - z));
     raBody = dFreeRa;
@@ -511,7 +512,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // decision 323
     // decision 389: its own emptying, and against the ascending aorta and the root only its wall
     float boA = appendageScale(LA_BOOSTER, RA_RESERVOIR, CONTRACTION);
-    float dRaa = sdRoundCone(p, vec3(RAA_BX, RAA_BY, RAA_BZ), vec3(AV_CX + RAA_TIP_FROM_AV_X, AV_CY + RAA_TIP_FROM_AV_Y, AV_CZ + RAA_TIP_FROM_AV_Z), RAA_BASE_R_CM * boA, RAA_TIP_R_CM * boA);
+    float dRaa = sdRoundCone(p, vec3(RAA_BX, RAA_BY, RAA_BZ), vec3(AV_CX + RAA_TIP_FROM_AV_X, AV_CY + RAA_TIP_FROM_AV_Y, AV_CZ + RAA_TIP_FROM_AV_Z), mix(RAA_BASE_R_REF_CM, RAA_BASE_R_CM, LA_FREE_WALL_CURVE) * boA, mix(RAA_TIP_R_REF_CM, RAA_TIP_R_CM, LA_FREE_WALL_CURVE) * boA);
     dRaa = max(max(smax(dRaa, z - (zBotR - RAA_ABOVE_FLOOR_CM), 0.2), LAA_WALL_CM - vascularDistance), rootT > -90.0 ? LAA_WALL_CM - rootOuter : -1e3);
     raaEpi = dRaa - LAA_WALL_CM;
     // decision 219
@@ -563,8 +564,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     }
     // appendage
     {
-      vec3 a0 = vec3(la.x + lr.x * 0.55, la.y + lr.y * 0.55, czL + 0.4);
-      vec3 a1 = vec3(la.x + lr.x * 0.95, a0.y + 2.0, czL + 0.9);
+      vec3 a0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
+      vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + LAA_TIP_DY_CM, czL + 0.9);
       float lob = 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
       float dApp = sdCapsule(p, a0, a1, 0.55 * bo + lob);
       if (dApp < 0.0) {

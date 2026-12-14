@@ -25,7 +25,7 @@ import { makeSample, Structure, Tissue } from './tissue';
 
 test('the dilated mitral hinge reaches the native wall across chamber blood and leaves the outflow patent', () => {
   const { heart, tables } = buildCaseModels(loadCaseById('hfref-severe-mr'), REST_PATIENT);
-  const native = makeSample(), acquired = makeSample(), reference = makeSample();
+  const native = makeSample(), nativeRef = makeSample(), acquired = makeSample(), reference = makeSample();
   const registrationHeart = { ...heart, atrialVolumeReference: true };
   for (const phase of [0.08, 0.38, 0.63, 0.78, 0.92]) {
     const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
@@ -44,9 +44,10 @@ test('the dilated mitral hinge reaches the native wall across chamber blood and 
         const px = x + dx * radial + pose.swingX, py = y + dy * radial;
         const pz = hinge - radial * mv.saddle / mv.R;
         assert.ok(classifyChambers(heart, pose, px, py, pz, native));
+        assert.ok(classifyChambers(registrationHeart, pose, px, py, pz, nativeRef));
         assert.ok(classifyHeart(heart, pose, px, py, pz, acquired));
         assert.ok(classifyHeart(registrationHeart, pose, px, py, pz, reference));
-        assert.equal(reference.structure, native.structure, 'CT registration sampled a reconstructed structure');
+        assert.equal(reference.structure, nativeRef.structure, 'CT registration sampled a reconstructed structure');
         if (i === 0) assert.equal(acquired.tissue, Tissue.Valve);
         if (degrees === 0 && radial >= 0.2 && radial <= 0.6) assert.equal(acquired.structure, Structure.Lvot);
         if (native.tissue === Tissue.Myocardium || (native.tissue === Tissue.Fibrous && native.structure !== Structure.MitralAnnulus)) {

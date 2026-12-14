@@ -24,6 +24,12 @@ import {
 import { LV_WALL_BASAL_OVERHANG_CM } from '@/simulator/anatomy/heartFrame';
 import { IVC_HEPATIC_SEGMENT_CM } from '@/simulator/anatomy/anchors';
 import {
+  LAA_BASE_X_FRAC,
+  LAA_BASE_Y_FRAC,
+  LAA_TIP_DX_FRAC,
+  LAA_TIP_DY_CM,
+} from '@/simulator/anatomy/atrialAppendages';
+import {
   FOSSA_REACH,
   LA_CORNER_HEIGHT_CM,
   CS_ABOVE_ANNULUS_CM,
@@ -48,7 +54,9 @@ import {
   PV_SVC_CLEARANCE_CM,
   RAA_TIP_FROM_AV,
   RAA_BASE_R_CM,
+  RAA_BASE_R_REF_CM,
   RAA_TIP_R_CM,
+  RAA_TIP_R_REF_CM,
   RAA_ABOVE_FLOOR_CM,
   RA_SEPTAL_RELEASE_CM,
   LA_ROOT_GAP_CM,
@@ -59,6 +67,7 @@ import {
   RA_SEPTAL_RELEASE_RAMP_CM,
   RA_ROOF_DESCENT_SHARE,
   RA_LATERAL_HINGE_CM,
+  RA_LATERAL_HINGE_REF_CM,
   RA_LATERAL_WALL_HOLD,
   RA_LATERAL_WALL_TOP,
   RA_SLEEVE_MARGIN_CM,
@@ -181,6 +190,11 @@ const float RA_ROOF_DESCENT_SHARE = ${f(RA_ROOF_DESCENT_SHARE)};
 const float RV_HINGE_INNER_CM = ${f(RV_HINGE_INNER_CM)};
 const float RV_HINGE_REACH_CM = ${f(RV_HINGE_REACH_CM)};
 const float RA_LATERAL_HINGE_CM = ${f(RA_LATERAL_HINGE_CM)};
+const float RA_LATERAL_HINGE_REF_CM = ${f(RA_LATERAL_HINGE_REF_CM)};
+const float LAA_BASE_X_FRAC = ${f(LAA_BASE_X_FRAC)};
+const float LAA_BASE_Y_FRAC = ${f(LAA_BASE_Y_FRAC)};
+const float LAA_TIP_DX_FRAC = ${f(LAA_TIP_DX_FRAC)};
+const float LAA_TIP_DY_CM = ${f(LAA_TIP_DY_CM)};
 const float RA_LATERAL_WALL_HOLD = ${f(RA_LATERAL_WALL_HOLD)};
 const float RA_LATERAL_WALL_TOP = ${f(RA_LATERAL_WALL_TOP)};
 const float RA_SLEEVE_MARGIN_CM = ${f(RA_SLEEVE_MARGIN_CM)};
@@ -205,7 +219,9 @@ const float RAA_TIP_FROM_AV_X = ${f(RAA_TIP_FROM_AV[0])};
 const float RAA_TIP_FROM_AV_Y = ${f(RAA_TIP_FROM_AV[1])};
 const float RAA_TIP_FROM_AV_Z = ${f(RAA_TIP_FROM_AV[2])};
 const float RAA_BASE_R_CM = ${f(RAA_BASE_R_CM)};
+const float RAA_BASE_R_REF_CM = ${f(RAA_BASE_R_REF_CM)};
 const float RAA_TIP_R_CM = ${f(RAA_TIP_R_CM)};
+const float RAA_TIP_R_REF_CM = ${f(RAA_TIP_R_REF_CM)};
 const float RAA_ABOVE_FLOOR_CM = ${f(RAA_ABOVE_FLOOR_CM)};
 const float CS_ABOVE_ANNULUS_CM = ${f(CS_ABOVE_ANNULUS_CM)};
 const float CS_LATERAL_X_CM = ${f(CS_LATERAL_X_CM)};

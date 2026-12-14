@@ -1214,10 +1214,22 @@ describe('RV-focused preset reference', () => {
         hold(res.control, 0, { ...input.patient, position: 'supine' });
         const back = hold(res.control);
         assert.ok(back.v.planeAngleDeg < 1, `${id}: plane ${back.v.planeAngleDeg} after a posture round trip`);
-        // a new session (an exam) pressed no preset: the canonical plane is the reference again, and the same pose
-        // reads as it did before (the gain the preset reference brings)
-        const fresh = hold(res.control, 1);
-        assert.ok(fresh.v.planeAngleDeg > 10, `${id}: plane ${fresh.v.planeAngleDeg} in a new session`);
+        // a new session (an exam) clears the held preset reference on the same core
+        const afterSession = hold(res.control, 1);
+        assert.ok(afterSession.v.planeAngleDeg > 10, `${id}: plane ${afterSession.v.planeAngleDeg} in a new session`);
+        // compare the preset-reference score gain at the same cardiac phase so improved RV free-wall illumination in
+        // diastole does not confound the plane-reference delta
+        const freshCore = new SimulatorCore(loadCaseById(id), input);
+        let fresh: ReturnType<typeof hold>;
+        try {
+          freshCore.step(0.02);
+          freshCore.setInput({ ...input, probe: res.control, sessionEpoch: 1 });
+          for (let i = 0; i < 10; i++) freshCore.step(0.033);
+          const v = freshCore.lastView!;
+          fresh = { v, own: v.perView.find((p) => p.id === 'rv-focused')!.score };
+        } finally {
+          freshCore.dispose();
+        }
         assert.ok(preset.own > fresh.own + 10, `${id}: preset ${preset.own} against ${fresh.own} on the canonical plane`);
       } finally {
         core.dispose();

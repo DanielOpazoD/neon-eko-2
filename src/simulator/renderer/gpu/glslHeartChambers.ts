@@ -239,9 +239,13 @@ vec3 rvCrescent(vec3 p, float az) {
   float t = rr.w;
   if (p.z > 0.25 * L) {
     float w = min(1.0, (p.z - 0.25 * L) / (0.35 * L));
-    float rs = 1.0 - 0.3 * CONTRACTION;
-    float n = lat(vec3((p.x / rs) * 1.4 + 3.1, (p.y / rs) * 1.4 + 9.7, p.z * 0.9 + 5.3), 3) - 0.5;
-    t += (0.25 + 0.25 * w) * n - 0.12 * w * w;
+    if (LA_FREE_WALL_CURVE < 0.5) {
+      float rs = 1.0 - 0.3 * CONTRACTION;
+      float n = lat(vec3((p.x / rs) * 1.4 + 3.1, (p.y / rs) * 1.4 + 9.7, p.z * 0.9 + 5.3), 3) - 0.5;
+      t += (0.25 + 0.25 * w) * n - 0.12 * w * w;
+    } else {
+      t -= 0.12 * w * w;
+    }
   }
   float rOut = rIn + max(0.0, t);
   float r = length(p.xy);
@@ -363,8 +367,8 @@ float veinOstiumAngle(float t, vec3 la, float a, float b, float oz) {
 }
 float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist) {
   float x = p.x, y = p.y, z = p.z;
-  vec3 a0 = vec3(la.x + lr.x * 0.55, la.y + lr.y * 0.55, czL + 0.4);
-  vec3 a1 = vec3(la.x + lr.x * 0.95, a0.y + 2.0, czL + 0.9);
+  vec3 a0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
+  vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + LAA_TIP_DY_CM, czL + 0.9);
   float d = sdCapsule(p, a0, a1, 0.55 * bo + 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
   for (int i = 0; i < 4; i++) {
     float sx = (i == 0 || i == 2) ? -1.0 : 1.0;

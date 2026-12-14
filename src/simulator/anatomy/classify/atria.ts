@@ -14,6 +14,7 @@ import {
   LA_LATERAL_HINGE_CM,
   LA_LATERAL_WALL_AHEAD_CM,
   LA_LATERAL_WALL_FRONT_CM,
+  LA_LATERAL_WALL_FRONT_FREE_CM,
   laLateralWallBlend,
   LA_CORNER_FLAT_CM,
   LA_FLOOR_Y_CM,
@@ -66,6 +67,7 @@ import {
   RA_ANTEROMEDIAL_TO,
   RA_CREST_REACH_CM,
   RA_LATERAL_HINGE_CM,
+  RA_LATERAL_HINGE_REF_CM,
   RA_LATERAL_WALL_HOLD,
   RA_LATERAL_WALL_TOP,
   RA_MEMBRANOUS_R_CM,
@@ -117,6 +119,7 @@ export {
   RA_ANTEROMEDIAL_TO,
   RA_CREST_REACH_CM,
   RA_LATERAL_HINGE_CM,
+  RA_LATERAL_HINGE_REF_CM,
   RA_LATERAL_WALL_HOLD,
   RA_LATERAL_WALL_TOP,
   RA_MEMBRANOUS_R_CM,
@@ -132,10 +135,12 @@ export {
   RA_VESTIBULE_UNION_CM,
   RAA_ABOVE_FLOOR_CM,
   RAA_BASE_R_CM,
+  RAA_BASE_R_REF_CM,
   RAA_BOOSTER_GAIN,
   RAA_PASSIVE_SHARE,
   RAA_TIP_FROM_AV,
   RAA_TIP_R_CM,
+  RAA_TIP_R_REF_CM,
   raFreeWallDisplacement,
   rightAppendageDistance,
   rightVeinDistance,
@@ -334,7 +339,8 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       mvA.cy + LA_LATERAL_WALL_AHEAD_CM,
       LA_LATERAL_WALL_HOLD,
       LA_LATERAL_WALL_TOP,
-      LA_LATERAL_WALL_FRONT_CM,
+      LA_LATERAL_WALL_FRONT_CM +
+        (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom),
     ),
     czL - LA_LATERAL_WALL_TOP * rzL - z,
   );
@@ -415,7 +421,8 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   let dFreeRa = smax(dEllRa, ra.y - 0.8 * rr.y * boR - y, 0.6);
   // the lateral wall rises from the lateral tricuspid hinge as the left atrium's does from the mitral one (decision 367)
   {
-    const tvLat = V.tv.cx - V.tv.R - RA_LATERAL_HINGE_CM;
+    const tvLat =
+      V.tv.cx - V.tv.R - (m.atrialVolumeReference ? RA_LATERAL_HINGE_REF_CM : RA_LATERAL_HINGE_CM);
     const hR = zBotR - z;
     const dLatR = Math.max(
       laLateralWallSdf(
