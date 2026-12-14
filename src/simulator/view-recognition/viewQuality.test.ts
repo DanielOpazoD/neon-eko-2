@@ -25,13 +25,21 @@ import { canonicalBeam, canonicalControl } from '@/simulator/windows/viewTargets
 import { explainAnalysis } from '@/education/causes';
 import {
   amplificationShortfallDb,
+  analyzeView,
   echoWeakeningPowerDb,
   expectedTransmission,
   gainHint,
+  litAtDefaultSector,
   poseHints,
   powerDbText,
   windowFromSkin,
 } from './viewQuality';
+import { computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
+import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
+import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
+import { allocPolarFrame, polarSpecFor } from '@/simulator/renderer/types';
 
 describe('View recognition & canonical window classification', () => {
   it('classifies canonical acoustic skin coordinates into parasternal, apical, subcostal and suprasternal windows', () => {
@@ -928,6 +936,142 @@ describe('Narrowed-sector hint', () => {
     } finally {
       core.dispose();
     }
+  });
+
+  it('litAtDefaultSector enforces center Tissue.Lung guard, blocks rib shadows, and has zero classifier calls at >= 80°', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const probe = canonicalControl(getViewTarget('a4c'), heart, thorax);
+    const beam = beamFrameFromPose(poseFromControl(thorax, probe), 1);
+    const narrowSettings = { ...DEFAULT_ACQUISITION, sectorDeg: 30 };
+    const spec = polarSpecFor(narrowSettings, 'low');
+
+    // Unobstructed cardiac blood/soft-tissue path -> illuminated at 80°
+    const softClassify = (_x: number, _y: number, _z: number, q: TissueSample) => {
+      q.tissue = Tissue.Blood;
+      q.structure = Structure.LvCavity;
+      q.extraReflect = 0;
+      return 2;
+    };
+    assert.equal(litAtDefaultSector(-0.45, 10, beam, spec, narrowSettings, 0, thorax.chestWall, softClassify), true);
+
+    // Center Tissue.Lung guard: even when adjacent aperture lines are clear soft tissue, a lung center returns false
+    const centerLungOnly = (px: number, py: number, pz: number, q: TissueSample) => {
+      const dx = px - beam.origin.x,
+        dy = py - beam.origin.y,
+        dz = pz - beam.origin.z;
+      const depth = dx * beam.forward.x + dy * beam.forward.y + dz * beam.forward.z;
+      const lat = dx * beam.lateral.x + dy * beam.lateral.y + dz * beam.lateral.z;
+      const th = Math.atan2(lat, depth);
+      const r = Math.hypot(depth, lat);
+      if (Math.abs(th - -0.45) < 0.008 && r > 3) {
+        q.tissue = Tissue.Lung;
+        q.structure = Structure.Lung;
+        q.extraReflect = 0;
+        return 1;
+      }
+      return softClassify(px, py, pz, q);
+    };
+    assert.equal(litAtDefaultSector(-0.45, 10, beam, spec, narrowSettings, 0, thorax.chestWall, centerLungOnly), false);
+
+    // Superficial rib bone obstacle along the local aperture -> shadowed at 80°
+    const ribShadow = (px: number, py: number, pz: number, q: TissueSample) => {
+      const dx = px - beam.origin.x,
+        dy = py - beam.origin.y,
+        dz = pz - beam.origin.z;
+      const r = Math.hypot(
+        dx * beam.forward.x + dy * beam.forward.y + dz * beam.forward.z,
+        dx * beam.lateral.x + dy * beam.lateral.y + dz * beam.lateral.z,
+      );
+      if (r >= 2 && r <= 3.5) {
+        q.tissue = Tissue.Bone;
+        q.structure = Structure.Rib;
+        q.extraReflect = 0;
+        return 1;
+      }
+      return softClassify(px, py, pz, q);
+    };
+    assert.equal(litAtDefaultSector(-0.45, 10, beam, spec, narrowSettings, 0, thorax.chestWall, ribShadow), false);
+
+    // analyzeView with narrowed 30° sector filters out shadowed landmarks and invokes classifyAt 0 times at 80°
+    const pose = computeHeartPose(heart, cycleStateAt(tables, 0.35));
+    const rdr = new ProceduralSliceRenderer();
+    const frame30 = allocPolarFrame(spec);
+    rdr.render({ heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, narrowSettings) }, beam, spec, 0.35, frame30);
+
+    // All sector-cut landmarks behind lung at 80° -> falls back to «Faltan referencias» (never «Sector estrecho»)
+    const allLung = (_x: number, _y: number, _z: number, q: TissueSample) => {
+      q.tissue = Tissue.Lung;
+      q.structure = Structure.Lung;
+      q.extraReflect = 0;
+      return 1;
+    };
+    const shadowedAll = analyzeView({
+      heart,
+      thorax,
+      control: probe,
+      beam,
+      frame: frame30,
+      display: null,
+      settings: narrowSettings,
+      heartPose: pose,
+      classifyAt: allLung,
+    });
+    assert.equal(shadowedAll.sectorLimitedLandmarks, undefined);
+    assert.ok(!shadowedAll.hints.some((h) => h.startsWith('Sector estrecho')), shadowedAll.hints.join(' | '));
+    assert.ok(shadowedAll.hints.some((h) => h.startsWith('Faltan referencias')), shadowedAll.hints.join(' | '));
+
+    // Proper subset: only landmarks closer to center (|theta| < 22°, e.g. RA) lit; lateral ones (TV/RV) shadowed by lung
+    const partialLung = (px: number, py: number, pz: number, q: TissueSample) => {
+      const dx = px - beam.origin.x,
+        dy = py - beam.origin.y,
+        dz = pz - beam.origin.z;
+      const depth = dx * beam.forward.x + dy * beam.forward.y + dz * beam.forward.z;
+      const lat = dx * beam.lateral.x + dy * beam.lateral.y + dz * beam.lateral.z;
+      const thDeg = Math.abs((Math.atan2(lat, depth) * 180) / Math.PI);
+      if (thDeg > 22) return allLung(px, py, pz, q);
+      return softClassify(px, py, pz, q);
+    };
+    const partial = analyzeView({
+      heart,
+      thorax,
+      control: probe,
+      beam,
+      frame: frame30,
+      display: null,
+      settings: narrowSettings,
+      heartPose: pose,
+      classifyAt: partialLung,
+    });
+    assert.deepEqual(partial.sectorLimitedLandmarks, ['ra']);
+    const secHint = partial.hints.find((h) => h.startsWith('Sector estrecho'));
+    assert.equal(secHint, 'Sector estrecho: amplíalo para incluir Aurícula derecha.');
+    const remedy = explainAnalysis(partial, narrowSettings).find((x) => x.code === 'missing-landmarks')?.remedy ?? '';
+    assert.match(remedy, /^Amplía el sector para incluir Aurícula derecha;/);
+    assert.match(remedy, /Válvula tricúspide/);
+    assert.match(remedy, /bajo una sombra\.$/);
+
+    // At sectorDeg >= 80, classifyAt must never be called (0 ms overhead)
+    const wideSettings = { ...DEFAULT_ACQUISITION, sectorDeg: 80 };
+    const spec80 = polarSpecFor(wideSettings, 'low');
+    const frame80 = allocPolarFrame(spec80);
+    rdr.render({ heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, wideSettings) }, beam, spec80, 0.35, frame80);
+    let classifyCalls = 0;
+    analyzeView({
+      heart,
+      thorax,
+      control: probe,
+      beam,
+      frame: frame80,
+      display: null,
+      settings: wideSettings,
+      heartPose: pose,
+      classifyAt: (x, y, z, q) => {
+        classifyCalls++;
+        return softClassify(x, y, z, q);
+      },
+    });
+    assert.equal(classifyCalls, 0, 'litAtDefaultSector must not run at sectorDeg >= 80');
   });
 });
 

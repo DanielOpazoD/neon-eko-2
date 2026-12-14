@@ -28,15 +28,27 @@ import {
   landmarkReachCm,
 } from '@/simulator/windows/viewTargets';
 import { apexForeshortened, FORESHORTENING_REMEDY, SHADOW_CAUSE_FRACTION } from '@/simulator/windows/viewDefinitions';
-import { DEFAULT_ACQUISITION, type AcquisitionSettings, type ImagingModality, type PolarFrame } from '@/simulator/renderer/types';
-import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import {
+  DEFAULT_ACQUISITION,
+  polarSpecFor,
+  type AcquisitionSettings,
+  type ImagingModality,
+  type PolarFrame,
+} from '@/simulator/renderer/types';
+import { makeSample, Structure, Tissue, TISSUE_PROPS, type TissueSample } from '@/simulator/anatomy/tissue';
+import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
 import {
   ATTEN_NP_PER_DB,
   attenuationFrequencyMHz,
+  calciumAttenDb,
   CHEST_WALL_ATTEN_DB,
+  contactCoupling,
+  refractionEdgeLossNp,
   softTissueTransmission,
+  TRANSMISSION_FLOOR,
 } from '@/simulator/renderer/acoustic/acoustics';
+import { beamWindowHalfLines } from '@/simulator/renderer/procedural/beamMarch';
 import { bmodeEchoGain, clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
@@ -458,6 +470,14 @@ export interface AnalyzeInput {
    * patient still lacks (DLI when supine, expiration when breathing in). Absent, it names both moves, as it did.
    */
   patient?: PatientState;
+  /**
+   * Active frame scene (`heart`, `heartPose`, `thorax`, optional `heartClassifier`) used lazily ONLY when
+   * `settings.sectorDeg < 80` and missing landmarks pass the geometric sector-cut check, to verify whether widening back
+   * to 80° actually illuminates them (`litAtDefaultSector`). Zero overhead at `sectorDeg >= 80`.
+   */
+  scene?: Parameters<typeof sceneClassifier>[0];
+  /** Optional point classifier overriding `scene` for the narrowed-sector illumination check (useful in unit tests). */
+  classifyAt?: (px: number, py: number, pz: number, q: TissueSample) => number;
 }
 
 export function analyzeView(input: AnalyzeInput): ViewAnalysis {
@@ -885,8 +905,25 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     };
   }
   const a = best.analysis;
+  let lazyClassify: ((px: number, py: number, pz: number, q: TissueSample) => number) | null | undefined;
+  const getClassifyAt = () => {
+    if (lazyClassify !== undefined) return lazyClassify;
+    lazyClassify = input.classifyAt ?? (input.scene ? sceneClassifier(input.scene) : null);
+    return lazyClassify;
+  };
   const sectorCut = (missing?: string[]): string[] | null =>
-    sectorCutLandmarks(missing?.slice(0, 3) ?? [], lmTests, lmTorso, frame.spec, settings.sectorDeg);
+    sectorCutLandmarks(
+      missing?.slice(0, 3) ?? [],
+      lmTests,
+      lmTorso,
+      frame.spec,
+      settings,
+      beam,
+      window,
+      windowAtten,
+      chestWallCm,
+      getClassifyAt,
+    );
   const sectorLimited = sectorCut(a.missingLandmarks);
   // the contact first, in place of the shadow and the dark myocardium it causes (an overgain is still the gain's)
   if (poorContact) hints.push('Poco contacto: apoya la sonda con más presión (W).');
@@ -929,14 +966,15 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     (g.planeAngleDeg ?? 0) < 12 &&
     g.components.landmarks < 0.6
   ) {
-    const names = g
-      .missingLandmarks!.slice(0, 3)
-      .map((id) => landmarks.find((l) => l.id === id)?.label ?? id);
-    hints.push(
-      sectorCut(g.missingLandmarks)
-        ? `Sector estrecho: amplíalo para incluir ${names.join(', ')}.`
-        : `Faltan referencias: ${names.join(', ')}.`,
-    );
+    const labelOf = (id: string) => landmarks.find((l) => l.id === id)?.label ?? id;
+    const recoverable = g === a ? sectorLimited : sectorCut(g.missingLandmarks);
+    if (recoverable?.length) {
+      const recoverableNames = recoverable.map(labelOf);
+      hints.push(`Sector estrecho: amplíalo para incluir ${recoverableNames.join(', ')}.`);
+    } else {
+      const names = g.missingLandmarks!.slice(0, 3).map(labelOf);
+      hints.push(`Faltan referencias: ${names.join(', ')}.`);
+    }
   }
   if (apexForeshortened(window, a.foreshorteningDeg ?? 0)) hints.push(`El ápex está acortado. ${FORESHORTENING_REMEDY}`);
   if (settings.depthCm > view.recommendedDepthRangeCm[1])
@@ -987,20 +1025,230 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   };
 }
 
+function defaultSectorLines(spec: PolarFrame['spec'], settings: AcquisitionSettings): number {
+  const defaultSettings = { ...settings, sectorDeg: DEFAULT_ACQUISITION.sectorDeg };
+  for (const tier of ['low', 'medium', 'high'] as const) {
+    const cur = polarSpecFor(settings, tier);
+    if (cur.lines === spec.lines && cur.samples === spec.samples) {
+      return polarSpecFor(defaultSettings, tier).lines;
+    }
+  }
+  return Math.max(
+    32,
+    Math.min(320, Math.round((spec.lines * DEFAULT_ACQUISITION.sectorDeg) / Math.max(1, settings.sectorDeg))),
+  );
+}
+
 /**
- * `ids` when the learner narrowed the sector below the default and that alone left every one of them out: each lies in
- * the plane (within its reach), inside the depth, beside the narrow fan and inside the default one, so widening back to
- * 80° at the same pose brings it in. A landmark beyond ±40° is the pose's to fix (a rock of 15° put the TV at 42-47°),
- * and so is one off the plane: then null, and the tutor keeps «Faltan referencias». At the default sector, never.
+ * Whether a landmark at `(theta, rCm)` outside a narrowed sector would actually be illuminated (not shadowed by a rib,
+ * lung, calcium, or poor contact) if the sector were widened back to the default 80°. Matches `beamMarch.ts`'s local
+ * aperture march, `refractionEdgeLossNp`, and center `Tissue.Lung` guard over only the local aperture strip around the
+ * landmark. Called ONLY when `settings.sectorDeg < 80` and geometric sector-cut passes (`0 ms` overhead at `>= 80°`).
+ */
+export function litAtDefaultSector(
+  theta: number,
+  rCm: number,
+  beam: BeamFrame,
+  spec: PolarFrame['spec'],
+  settings: AcquisitionSettings,
+  windowAttenuation: number,
+  chestWallCm: number,
+  classifyAt: (px: number, py: number, pz: number, q: TissueSample) => number,
+  /** Optional apical tricuspid-leaflet check matching `analyzeView`'s `tricuspidSamples >= 3` rule at 80°. */
+  checkApicalTricuspid = false,
+): boolean {
+  const defaultSectorRad = (DEFAULT_ACQUISITION.sectorDeg * Math.PI) / 180;
+  const defaultLines = defaultSectorLines(spec, settings);
+  const dTheta = defaultSectorRad / defaultLines;
+  const samples = spec.samples;
+  const dr = spec.depthCm / samples;
+  const siTarget = Math.min(samples - 1, Math.max(0, Math.floor((rCm / spec.depthCm) * samples)));
+  const rTarget = (siTarget + 0.5) * dr;
+  const liCenter = Math.min(
+    defaultLines - 1,
+    Math.max(0, Math.floor(((theta + defaultSectorRad / 2) / defaultSectorRad) * defaultLines)),
+  );
+  const spatialCompound = Math.max(0, Math.min(1, settings.spatialCompound ?? 0));
+  const fAtten = attenuationFrequencyMHz(settings.frequencyMHz, settings.harmonics);
+  const drop = contactCoupling(beam.contact);
+  const ox = beam.origin.x,
+    oy = beam.origin.y,
+    oz = beam.origin.z;
+
+  const marchStrip = (
+    evalA: number,
+    evalB: number,
+    siMax: number,
+    recordStructure: boolean,
+  ) => {
+    // At any depth <= siMax, the aperture half-width K is largest near the shallowest depth where we evaluate;
+    // for the single-point check we evaluate only at siTarget, and for leaflets within [siLo..siMax].
+    const kMax = beamWindowHalfLines(
+      Math.max(dr, (recordStructure ? Math.max(0, siTarget - Math.ceil(2.0 / dr)) : siTarget) + 0.5) * dr,
+      spec.focusCm,
+      dTheta,
+      spatialCompound,
+    );
+    const winA = Math.max(0, evalA - kMax);
+    const winB = Math.min(defaultLines - 1, evalB + kMax);
+    const padA = Math.max(0, winA - 1);
+    const padB = Math.min(defaultLines - 1, winB + 1);
+    const nLines = padB - padA + 1;
+    const nSteps = siMax + 1;
+
+    const tisGrid = new Uint8Array(nLines * nSteps);
+    const stGrid = recordStructure ? new Uint8Array(nLines * nSteps) : null;
+    const attenGrid = new Float32Array(nLines * nSteps);
+    const q = makeSample();
+
+    for (let j = 0; j < nLines; j++) {
+      const li = padA + j;
+      const th = -defaultSectorRad / 2 + (defaultSectorRad * (li + 0.5)) / defaultLines;
+      const ct = Math.cos(th),
+        sn = Math.sin(th);
+      const dx = beam.forward.x * ct + beam.lateral.x * sn;
+      const dy = beam.forward.y * ct + beam.lateral.y * sn;
+      const dz = beam.forward.z * ct + beam.lateral.z * sn;
+      const base = j * nSteps;
+      for (let si = 0; si < nSteps; si++) {
+        const r = (si + 0.5) * dr;
+        const kind = classifyAt(ox + dx * r, oy + dy * r, oz + dz * r, q);
+        const idx = base + si;
+        if (kind === 0) {
+          tisGrid[idx] = Tissue.None;
+          continue;
+        }
+        const tis = q.tissue;
+        tisGrid[idx] = tis;
+        if (stGrid) stGrid[idx] = q.structure;
+        if (tis === Tissue.Lung) {
+          tisGrid.fill(Tissue.Lung, idx, base + nSteps);
+          break;
+        }
+        const props = TISSUE_PROPS[tis]!;
+        const wallExtraDb =
+          kind !== 2 && (tis === Tissue.Fat || tis === Tissue.Muscle)
+            ? CHEST_WALL_ATTEN_DB * windowAttenuation
+            : 0;
+        attenGrid[idx] =
+          ATTEN_NP_PER_DB *
+          (props.attenuation + wallExtraDb + calciumAttenDb(q.extraReflect)) *
+          fAtten *
+          dr;
+      }
+    }
+
+    // Pencil transmission for lines [winA..winB]
+    const nWin = winB - winA + 1;
+    const pencil = new Float32Array(nWin * nSteps);
+    for (let li = winA; li <= winB; li++) {
+      const j = li - padA;
+      const base = j * nSteps;
+      const baseL = (li > 0 ? j - 1 : j) * nSteps;
+      const baseR = (li < defaultLines - 1 ? j + 1 : j) * nSteps;
+      const pBase = (li - winA) * nSteps;
+      let t = 1;
+      for (let si = 0; si < nSteps; si++) {
+        const tis = tisGrid[base + si]!;
+        if (tis === Tissue.None || tis === Tissue.Lung) continue;
+        pencil[pBase + si] = t;
+        const refNp = refractionEdgeLossNp(
+          tis,
+          tisGrid[baseL + si]!,
+          tisGrid[baseR + si]!,
+          dr,
+          spatialCompound,
+        );
+        t *= Math.exp(-(attenGrid[base + si]! + refNp));
+        if (t < TRANSMISSION_FLOOR) t = TRANSMISSION_FLOOR;
+      }
+    }
+
+    const transmissionAt = (li: number, si: number): number => {
+      const tis = tisGrid[(li - padA) * nSteps + si]!;
+      // Center Tissue.Lung guard: behind the pleura, beamMarch zeros transmission regardless of adjacent open lines.
+      if (tis === Tissue.Lung || tis === Tissue.None) return 0;
+      const K = beamWindowHalfLines((si + 0.5) * dr, spec.focusCm, dTheta, spatialCompound);
+      const a = Math.max(winA, li - K);
+      const b = Math.min(winB, li + K);
+      let acc = 0;
+      let nBody = 0;
+      for (let l = a; l <= b; l++) {
+        const lt = tisGrid[(l - padA) * nSteps + si]!;
+        if (lt === Tissue.None) continue;
+        nBody++;
+        if (lt !== Tissue.Lung) acc += pencil[(l - winA) * nSteps + si]!;
+      }
+      if (nBody === 0) return 0;
+      return Math.max(TRANSMISSION_FLOOR, drop * (acc / nBody));
+    };
+
+    return { padA, nSteps, tisGrid, stGrid, transmissionAt };
+  };
+
+  // 1. Primary landmark point check (bit-exact with beamMarch at 80°).
+  const center = marchStrip(liCenter, liCenter, siTarget, false);
+  const tr = center.transmissionAt(liCenter, siTarget);
+  const expected = expectedTransmission(
+    rCm,
+    settings.frequencyMHz,
+    settings.harmonics,
+    windowAttenuation,
+    chestWallCm,
+  );
+  if (tr > SHADOW_TRANSMISSION_SHARE * expected) return true;
+
+  // 2. Apical tricuspid valve mirrors `analyzeView`: visible when >= 3 stride-3 lit TricuspidValve samples exist at 80°.
+  if (!checkApicalTricuspid) return false;
+  const lineReach = Math.ceil(2.5 / Math.max(0.2, rTarget * dTheta));
+  const sampleReach = Math.ceil(2.0 / dr);
+  const evalA = Math.max(0, liCenter - lineReach);
+  const evalB = Math.min(defaultLines - 1, liCenter + lineReach);
+  const siLo = Math.max(0, siTarget - sampleReach);
+  const siHi = Math.min(samples - 1, siTarget + sampleReach);
+  const patch = marchStrip(evalA, evalB, siHi, true);
+  let litTv = 0;
+  for (let li = evalA; li <= evalB; li++) {
+    const base = (li - patch.padA) * patch.nSteps;
+    for (let si = siLo; si <= siHi; si++) {
+      if ((li * samples + si) % 3 !== 0) continue;
+      if (patch.stGrid![base + si] !== Structure.TricuspidValve) continue;
+      const rr = (si + 0.5) * dr;
+      const exp = expectedTransmission(
+        rr,
+        settings.frequencyMHz,
+        settings.harmonics,
+        windowAttenuation,
+        chestWallCm,
+      );
+      if (patch.transmissionAt(li, si) >= SHADOW_TRANSMISSION_SHARE * exp) {
+        if (++litTv >= 3) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The subset of `ids` recoverable by widening a narrowed sector back to the default 80°: all `ids` must pass the
+ * geometric sector-cut check (in the plane within reach, inside the depth, beside the narrow fan and inside the default
+ * 80°), and when a classifier is supplied, each landmark is further verified to be illuminated at 80°
+ * (`litAtDefaultSector`) so «Sector estrecho» never promises landmarks still hidden behind ribs or lung. At the default
+ * sector (`>= 80°`), returns null immediately with zero overhead.
  */
 function sectorCutLandmarks(
   ids: string[],
   tests: Map<string, { planeDistCm: number; thetaRad: number; rCm: number }>,
   landmarks: Map<string, { radius: number }>,
   spec: PolarFrame['spec'],
-  sectorDeg: number,
+  settings: AcquisitionSettings,
+  beam: BeamFrame,
+  window: WindowId | 'none',
+  windowAttenuation: number,
+  chestWallCm: number,
+  getClassifyAt: () => ((px: number, py: number, pz: number, q: TissueSample) => number) | null,
 ): string[] | null {
-  if (!(sectorDeg < DEFAULT_ACQUISITION.sectorDeg) || !ids.length) return null;
+  if (!(settings.sectorDeg < DEFAULT_ACQUISITION.sectorDeg) || !ids.length) return null;
   const defaultHalfRad = (DEFAULT_ACQUISITION.sectorDeg * Math.PI) / 360 - 0.02;
   const cut = ids.every((id) => {
     const t = tests.get(id);
@@ -1009,7 +1257,24 @@ function sectorCutLandmarks(
     return !!t && !!l && t.planeDistCm < landmarkReachCm(l.radius) && t.rCm < spec.depthCm - 0.3 &&
       th >= spec.sectorRad / 2 - 0.02 && th < defaultHalfRad;
   });
-  return cut ? ids : null;
+  if (!cut) return null;
+  const classifyAt = getClassifyAt();
+  if (!classifyAt) return ids;
+  const recoverable = ids.filter((id) => {
+    const t = tests.get(id)!;
+    return litAtDefaultSector(
+      t.thetaRad,
+      t.rCm,
+      beam,
+      spec,
+      settings,
+      windowAttenuation,
+      chestWallCm,
+      classifyAt,
+      id === 'tv' && window === 'apical',
+    );
+  });
+  return recoverable.length ? recoverable : null;
 }
 
 /**

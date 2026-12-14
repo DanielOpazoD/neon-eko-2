@@ -433,4 +433,59 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       core.dispose();
     }
   });
+
+  it('bridges intraluminal TricuspidValve, ModeratorBand, and RvPapillary across the RV basal scanline while requiring >= 10 RvCavity samples', () => {
+    const { frame } = renderSlice('normal-excellent-window', 'rv-focused', 0);
+    const baseline = extractChamberContour(frame.structure, SPEC, 'rv');
+    assert.ok(baseline?.rvBasalCm, 'expected baseline RV basal caliper');
+
+    // Paint an intraluminal vertical stripe of TricuspidValve / ModeratorBand / RvPapillary splitting the RV basal band
+    for (const intraluminal of [Structure.TricuspidValve, Structure.ModeratorBand, Structure.RvPapillary] as const) {
+      const st = frame.structure.slice();
+      const midX = 0.5 * (baseline.rvBasalCm.a.x + baseline.rvBasalCm.b.x);
+      const midY = 0.5 * (baseline.rvBasalCm.a.y + baseline.rvBasalCm.b.y);
+      const dr = SPEC.depthCm / SPEC.samples;
+      const dth = SPEC.sectorRad / SPEC.lines;
+      for (let li = 0; li < SPEC.lines; li++) {
+        const th = -0.5 * SPEC.sectorRad + (li + 0.5) * dth;
+        for (let si = 0; si < SPEC.samples; si++) {
+          const r = (si + 0.5) * dr;
+          const x = r * Math.sin(th),
+            y = r * Math.cos(th);
+          if (
+            st[li * SPEC.samples + si] === Structure.RvCavity &&
+            Math.abs(x - midX) < 0.25 &&
+            Math.abs(y - midY) < 1.2
+          ) {
+            st[li * SPEC.samples + si] = intraluminal;
+          }
+        }
+      }
+      const bridged = extractChamberContour(st, SPEC, 'rv');
+      assert.ok(bridged?.rvBasalCm, `expected RV basal caliper bridged across intraluminal structure ${intraluminal}`);
+      assert.ok(
+        Math.abs(bridged.rvBasalCm.valueCm - baseline.rvBasalCm.valueCm) <= 0.15,
+        `structure ${intraluminal}: bridged ${bridged.rvBasalCm.valueCm.toFixed(2)} cm vs baseline ${baseline.rvBasalCm.valueCm.toFixed(2)} cm`,
+      );
+    }
+
+    // A degenerate RV basal band with almost no RvCavity blood (< 10 samples) must NOT emit a false rvBasal caliper
+    const noBloodBasal = frame.structure.slice();
+    const dr = SPEC.depthCm / SPEC.samples;
+    const dth = SPEC.sectorRad / SPEC.lines;
+    const midY = 0.5 * (baseline.rvBasalCm.a.y + baseline.rvBasalCm.b.y);
+    for (let li = 0; li < SPEC.lines; li++) {
+      const th = -0.5 * SPEC.sectorRad + (li + 0.5) * dth;
+      for (let si = 0; si < SPEC.samples; si++) {
+        const r = (si + 0.5) * dr;
+        const y = r * Math.cos(th);
+        if (noBloodBasal[li * SPEC.samples + si] === Structure.RvCavity && Math.abs(y - midY) < 2.2) {
+          noBloodBasal[li * SPEC.samples + si] = Structure.ModeratorBand;
+        }
+      }
+    }
+    const degenerate = extractChamberContour(noBloodBasal, SPEC, 'rv');
+    assert.ok(degenerate, 'RV contour still traces because ModeratorBand is inside RV_CAVITY_SET');
+    assert.equal(degenerate.rvBasalCm, undefined, 'rvBasal must require >= 10 RvCavity samples');
+  });
 });

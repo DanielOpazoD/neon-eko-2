@@ -470,6 +470,11 @@ export function traceChamberContour(
       st === Structure.LvWallInferior ||
       st === Structure.LvWallAnterior ||
       st === Structure.Pericardium;
+    const isRvLumen = (st: number) =>
+      st === Structure.RvCavity ||
+      st === Structure.TricuspidValve ||
+      st === Structure.ModeratorBand ||
+      st === Structure.RvPapillary;
     const tLo = Math.max(1.2, longAxisCm * 0.18);
     const tHi = Math.min(longAxisCm * 0.38, Math.max(tLo + 1.0, 3.2));
     let bestSpan = 0;
@@ -479,22 +484,25 @@ export function traceChamberContour(
       const oy = by + ay * t;
       let inRun = false;
       let r0 = 0;
+      let cavSamples = 0;
       let widest: { s0: number; s1: number } | null = null;
       for (let s = -4.5; s <= 4.5; s += stepCm) {
         const st = sampleSt(ox + px * s, oy + py * s);
-        if (st === Structure.RvCavity) {
+        if (isRvLumen(st)) {
           if (!inRun) {
             inRun = true;
             r0 = s;
+            cavSamples = 0;
           }
+          if (st === Structure.RvCavity) cavSamples++;
         } else if (inRun) {
-          if (!widest || s - stepCm - r0 > widest.s1 - widest.s0) {
+          if (cavSamples >= 10 && (!widest || s - stepCm - r0 > widest.s1 - widest.s0)) {
             widest = { s0: r0, s1: s - stepCm };
           }
           inRun = false;
         }
       }
-      if (inRun && (!widest || 4.5 - r0 > widest.s1 - widest.s0)) {
+      if (inRun && cavSamples >= 10 && (!widest || 4.5 - r0 > widest.s1 - widest.s0)) {
         widest = { s0: r0, s1: 4.5 };
       }
       if (!widest) continue;

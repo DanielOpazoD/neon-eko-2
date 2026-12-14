@@ -867,14 +867,28 @@ describe('Depth and plane causes follow the recognised view', () => {
     assert.equal(cause(v), 'Faltan referencias de la vista: pap-pm.');
   });
 
-  it('names the sector as the remedy only when a narrowed sector alone left the landmarks out', () => {
+  it('names the sector as the remedy only when a narrowed sector alone left the landmarks out, and splits partial subsets', () => {
     const v: ViewAnalysis = {
       ...gainFailing({}),
       components: { plane: 1, landmarks: 0.4, geometry: 1, centering: 1, depth: 1, gain: 1, artifacts: 1 },
-      missingLandmarks: ['tv', 'ra'],
+      missingLandmarks: ['tv', 'ra', 'rv'],
+      landmarkLabels: { tv: 'Válvula tricúspide', ra: 'Aurícula derecha', rv: 'Ventrículo derecho' },
     };
     const remedy = (a: ViewAnalysis) => explainAnalysis(a, settings()).find((c) => c.code === 'missing-landmarks')?.remedy;
-    assert.match(remedy({ ...v, sectorLimitedLandmarks: ['tv', 'ra'] }) ?? '', /^Amplía el sector/);
+    assert.equal(
+      remedy({ ...v, sectorLimitedLandmarks: ['tv', 'ra', 'rv'] }),
+      'Amplía el sector hasta incluirlas; estrecharlo solo sube el frame rate.',
+    );
+    // Proper subset with 1 remaining shadowed landmark -> singular «quede»
+    assert.equal(
+      remedy({ ...v, sectorLimitedLandmarks: ['tv', 'ra'] }),
+      'Amplía el sector para incluir Válvula tricúspide, Aurícula derecha; para Ventrículo derecho, ajusta la profundidad y el ángulo y comprueba que no quede bajo una sombra.',
+    );
+    // Proper subset with 2 remaining shadowed landmarks -> plural «queden»
+    assert.equal(
+      remedy({ ...v, sectorLimitedLandmarks: ['ra'] }),
+      'Amplía el sector para incluir Aurícula derecha; para Válvula tricúspide, Ventrículo derecho, ajusta la profundidad y el ángulo y comprueba que no queden bajo una sombra.',
+    );
     assert.match(remedy(v) ?? '', /^Ajusta la profundidad y el ángulo/);
   });
 });

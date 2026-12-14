@@ -292,6 +292,7 @@ export class FrameCompositor {
         : null;
     // frozen over a strip, the cine is reviewed only on the frames the strip shows (`stripCineFirst`)
     const cineFirst = frozen && isStrip ? stripCineFirst(ctx.cine, ctx.strips.coverage) : undefined;
+    const reviewStartS = cineFirst !== undefined ? ctx.cine.select(cineFirst)?.timeS : undefined;
     const ecgTail = ctx.ecgRing.extractTail(frozen, ctx.timeS, ctx.cine.oldest?.timeS);
     const sector = { ...mapping, x: 0, y: 0 };
     const displayedFrame = cf ?? ctx.cine.newest;
@@ -346,6 +347,7 @@ export class FrameCompositor {
         startS: ctx.cine.oldest?.timeS ?? ctx.timeS,
         endS: ctx.cine.newest?.timeS ?? ctx.timeS,
         frameS: cf ? cf.timeS : ctx.timeS,
+        ...(reviewStartS !== undefined ? { reviewStartS } : {}),
       },
       // the stats speak of the frame shown, frozen as it was formed (`FrameFormation`); only the port's state now and
       // what composes and presents this output are live

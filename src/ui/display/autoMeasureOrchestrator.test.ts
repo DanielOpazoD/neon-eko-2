@@ -6,14 +6,20 @@ import { Structure } from '@/simulator/anatomy/tissue';
 import { useHudStore, useSimStore } from '@/app/store';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { CaptureBar } from './CaptureBar';
 import {
   AUTO_MEASURE_SPECS,
   cancelGuidedAutoMeasure,
   examChamberWarning,
+  getAutoMeasureProgress,
+  isGuidedAutoMeasureRunning,
   measuresAcquiredImage,
   prepareCleanAcquisition,
   resetOneClickAim,
   runGuidedAutoMeasure,
+  subscribeAutoMeasureProgress,
   type OrchestratorDeps,
 } from './autoMeasureOrchestrator';
 
@@ -1316,6 +1322,93 @@ describe('1-click guided auto-measurement orchestrator', () => {
     } finally {
       clearInterval(pump);
       resetOneClickAim();
+      useSimStore.setState(original);
+    }
+  });
+
+  it('publishes shared progress across console tabs, renders CaptureBar pill, and auto-cancels on screen/mode/epoch/examFinished changes', async () => {
+    const original = useSimStore.getState();
+    const seen: Array<ReturnType<typeof getAutoMeasureProgress>> = [];
+    const unsub = subscribeAutoMeasureProgress(() => seen.push(getAutoMeasureProgress()));
+    try {
+      const makeWaiter = () => {
+        let resolve!: () => void;
+        const deps = stubDeps([]);
+        deps.runAutoChamberVolume = () =>
+          new Promise((res) => {
+            resolve = () =>
+              res({
+                ok: true,
+                chamber: 'rv',
+                efPct: 58,
+                facPct: 44,
+                ed: { volumeMl: 110 },
+                es: { volumeMl: 46 },
+                rvBasal: { valueCm: 3.4 },
+              } as never);
+          });
+        return { deps, resolve: () => resolve() };
+      };
+
+      // 1. Switching right-console tabs (Vistas / Ajustes / Estudio / Motilidad) keeps the run alive and CaptureBar visible
+      useSimStore.setState({ mode: 'exam', examFinished: false, ui: { ...original.ui, screen: 'simulator', consoleTab: 'medir', measureSection: 'medir' } });
+      const w1 = makeWaiter();
+      const run1 = runGuidedAutoMeasure('rv-2d', undefined, w1.deps);
+      assert.equal(isGuidedAutoMeasureRunning(), true);
+      assert.equal(getAutoMeasureProgress()?.actionId, 'rv-2d');
+      const barHtml = renderToStaticMarkup(createElement(CaptureBar));
+      assert.match(barHtml, /capture-bar-auto/);
+      assert.match(barHtml, /VD 2D \+ basal/);
+      assert.match(barHtml, /Cancelar/);
+
+      // Switch right-console tabs and sub-tabs — must NOT cancel!
+      useSimStore.setState({ ui: { ...useSimStore.getState().ui, consoleTab: 'adquirir' } });
+      useSimStore.setState({ ui: { ...useSimStore.getState().ui, consoleTab: 'imagen' } });
+      useSimStore.setState({ ui: { ...useSimStore.getState().ui, consoleTab: 'medir', measureSection: 'capturas' } });
+      useSimStore.setState({ ui: { ...useSimStore.getState().ui, measureSection: 'motilidad' } });
+      assert.equal(isGuidedAutoMeasureRunning(), true, 'switching right-console tabs must keep auto-measure running');
+
+      w1.resolve();
+      const res1 = await run1;
+      assert.equal(res1.ok, true);
+      // Task 5: own-image / exam rv-2d toast includes rvBasal when present
+      assert.equal(res1.message, 'VD trazado (FEVD 58 %, CAF 44 %, basal 3.4 cm).');
+      assert.equal(isGuidedAutoMeasureRunning(), false);
+      assert.equal(getAutoMeasureProgress(), null);
+      assert.ok(seen.some((p) => p?.actionId === 'rv-2d') && seen.at(-1) === null);
+
+      // Without rvBasal, exam rv-2d toast cleanly omits basal
+      const depsNoBasal = stubDeps([]);
+      depsNoBasal.runAutoChamberVolume = async () =>
+        ({ ok: true, chamber: 'rv', efPct: 58, facPct: 44, ed: { volumeMl: 110 }, es: { volumeMl: 46 } }) as never;
+      const resNoBasal = await runGuidedAutoMeasure('rv-2d', undefined, depsNoBasal);
+      assert.equal(resNoBasal.message, 'VD trazado (FEVD 58 %, CAF 44 %).');
+
+      // 2. Switching to ReportScreen / References, changing mode, bumping sessionEpoch, or finishing exam auto-cancels
+      for (const trigger of [
+        () => useSimStore.setState({ ui: { ...useSimStore.getState().ui, screen: 'report' } }),
+        () => useSimStore.setState({ ui: { ...useSimStore.getState().ui, screen: 'references' } }),
+        () => useSimStore.setState({ mode: 'sandbox' }),
+        () => useSimStore.setState({ sessionEpoch: useSimStore.getState().sessionEpoch + 1 }),
+        () => useSimStore.setState({ examFinished: true }),
+      ]) {
+        useSimStore.setState({
+          mode: 'exam',
+          examFinished: false,
+          ui: { ...original.ui, screen: 'simulator', consoleTab: 'medir' },
+        });
+        const w = makeWaiter();
+        const pending = runGuidedAutoMeasure('rv-2d', undefined, w.deps);
+        assert.equal(isGuidedAutoMeasureRunning(), true);
+        trigger();
+        assert.equal(isGuidedAutoMeasureRunning(), false);
+        assert.equal(getAutoMeasureProgress(), null);
+        w.resolve();
+        await pending;
+      }
+    } finally {
+      unsub();
+      cancelGuidedAutoMeasure();
       useSimStore.setState(original);
     }
   });

@@ -900,6 +900,8 @@ export class SimulatorCore {
           heldAimViewId: this.heldAimViewId(inp.probe),
           // the shadow hint ends on the remedy the patient lacks (DLI when supine, expiration when breathing in)
           patient: inp.patient,
+          // active frame scene for narrowed-sector illumination filtering (`litAtDefaultSector`, only used when sectorDeg < 80)
+          scene,
         }),
         // the next frames carry this analysis too, possibly at other poses: the score is this pose's
         probe: { ...inp.probe },

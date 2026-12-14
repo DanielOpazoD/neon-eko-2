@@ -106,8 +106,9 @@ export function studyLossNotice(counts: StudyCounts): string | null {
 
 /**
  * What the «Modo» select asks before a switch that loses work, or null to switch at once. Starting an exam clears the
- * study and draws a case, as a case change clears it; leaving an exam before «Finalizar» records no grade and names the
- * case drawn. Libre and Guiado share the study, and a finished exam has its grade, so neither asks.
+ * study and draws a case, as a case change clears it; leaving an exam before «Finalizar» discards the in-progress exam
+ * and reveals the case drawn. Libre and Guiado share the study, and a finished exam allows leaving deliberately, so
+ * neither asks.
  */
 export function modeSwitchPrompt(
   s: StudyCounts & { mode: ProductMode; examFinished: boolean },
@@ -115,7 +116,10 @@ export function modeSwitchPrompt(
 ): { title: string; body: string } | null {
   if (target === s.mode) return null;
   if (s.mode === 'exam' && !s.examFinished) {
-    return { title: '¿Abandonar el examen?', body: 'No se guardará la nota.' };
+    return {
+      title: '¿Abandonar el examen?',
+      body: 'Se perderá el examen en curso y se revelará el caso.',
+    };
   }
   const loss = target === 'exam' ? studyLossNotice(s) : null;
   return loss ? { title: '¿Empezar un examen?', body: loss } : null;
@@ -123,11 +127,11 @@ export function modeSwitchPrompt(
 
 /**
  * Whether a reload or a closed tab would lose work: the study lives only in memory (localStorage keeps only UI
- * preferences, not measurements, images, readings or an exam under way). The same rule the switches above follow:
- * a study with something in it, or an exam not yet finished. A finished exam has its grade recorded.
+ * preferences, not measurements, images, readings, or an exam report/grade). A study with something in it or any
+ * exam — in progress or finished with an unexported report/grade — is protected before reload/tab-close.
  */
 export function studyAtRisk(s: StudyCounts & { mode: ProductMode; examFinished: boolean }): boolean {
-  if (s.mode === 'exam') return !s.examFinished;
+  if (s.mode === 'exam') return true;
   return studyLossSummary(s) !== null;
 }
 

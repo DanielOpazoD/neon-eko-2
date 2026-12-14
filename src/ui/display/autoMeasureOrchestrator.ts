@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { PLAX_DIMENSION_IDS } from '@/simulator/measurements/protocol';
 import type { AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
 import { specFor } from '@/app/measurementCapture';
@@ -462,11 +463,58 @@ const DEFAULT_DEPS: OrchestratorDeps = {
 };
 
 let activeToken = 0;
+let activeProgress: OrchestratorProgress | null = null;
+const progressListeners = new Set<() => void>();
 const cancelWaiters = new Set<() => void>();
+let unsubGuard: (() => void) | null = null;
+
+function emitProgress(next: OrchestratorProgress | null): void {
+  if (
+    activeProgress === next ||
+    (activeProgress !== null &&
+      next !== null &&
+      activeProgress.actionId === next.actionId &&
+      activeProgress.phaseLabel === next.phaseLabel)
+  ) {
+    return;
+  }
+  activeProgress = next;
+  for (const fn of progressListeners) fn();
+}
+
+/** Current in-flight 1-click auto-measurement progress snapshot (for `useSyncExternalStore`). */
+export function getAutoMeasureProgress(): OrchestratorProgress | null {
+  return activeProgress;
+}
+
+/** Subscribe to 1-click auto-measurement progress changes (mirrors `pendingSession.subscribe`). */
+export function subscribeAutoMeasureProgress(listener: () => void): () => void {
+  progressListeners.add(listener);
+  return () => {
+    progressListeners.delete(listener);
+  };
+}
+
+/** True while a 1-click guided auto-measurement is actively running. */
+export function isGuidedAutoMeasureRunning(): boolean {
+  return activeProgress !== null;
+}
+
+/** React hook subscribing to active 1-click auto-measurement progress across console tabs. */
+export function useAutoMeasureProgress(): OrchestratorProgress | null {
+  return useSyncExternalStore(
+    subscribeAutoMeasureProgress,
+    getAutoMeasureProgress,
+    getAutoMeasureProgress,
+  );
+}
 
 /** Cancel any in-flight 1-click guided auto-measurement immediately. */
 export function cancelGuidedAutoMeasure(): void {
   activeToken++;
+  unsubGuard?.();
+  unsubGuard = null;
+  emitProgress(null);
   for (const fn of [...cancelWaiters]) fn();
   cancelWaiters.clear();
 }
@@ -480,10 +528,16 @@ function isCancelled(token: number): boolean {
  * own `current`. A frameBus reply arriving after a new case or session must not place the probe or mark its views.
  */
 function ownsSession(token: number): () => boolean {
-  const { sessionEpoch, mode } = useSimStore.getState();
+  const { sessionEpoch, mode, examFinished } = useSimStore.getState();
   return () => {
     const s = useSimStore.getState();
-    return !isCancelled(token) && s.sessionEpoch === sessionEpoch && s.mode === mode;
+    return (
+      !isCancelled(token) &&
+      s.sessionEpoch === sessionEpoch &&
+      s.mode === mode &&
+      s.examFinished === examFinished &&
+      s.ui.screen === 'simulator'
+    );
   };
 }
 
@@ -1910,18 +1964,45 @@ export async function runGuidedAutoMeasure(
   if (examClosed(st0)) {
     return { ok: false, message: 'El examen ha finalizado.' };
   }
+  if (st0.ui.screen !== 'simulator') {
+    return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+  }
 
   cancelGuidedAutoMeasure();
   const token = activeToken;
+  const spec = AUTO_MEASURE_SPECS[actionId];
   const emit = (phaseLabel: string) => {
-    if (!isCancelled(token)) onProgress?.({ actionId, phaseLabel });
+    if (!isCancelled(token)) {
+      const next: OrchestratorProgress = { actionId, phaseLabel };
+      emitProgress(next);
+      onProgress?.(next);
+    }
   };
 
   prepareCleanAcquisition();
-  const spec = AUTO_MEASURE_SPECS[actionId];
+  unsubGuard = useSimStore.subscribe((st) => {
+    if (
+      !isCancelled(token) &&
+      (st.sessionEpoch !== st0.sessionEpoch ||
+        st.mode !== st0.mode ||
+        st.examFinished !== st0.examFinished ||
+        st.ui.screen !== 'simulator')
+    ) {
+      cancelGuidedAutoMeasure();
+    }
+  });
+  emit(`Preparando ${spec.shortLabel}…`);
   const presetsEnabled = modePolicy(st0.mode).presetsEnabled;
-  const current = () => !isCancelled(token) && useSimStore.getState().sessionEpoch === st0.sessionEpoch &&
-    useSimStore.getState().mode === st0.mode;
+  const current = () => {
+    const st = useSimStore.getState();
+    return (
+      !isCancelled(token) &&
+      st.sessionEpoch === st0.sessionEpoch &&
+      st.mode === st0.mode &&
+      st.examFinished === st0.examFinished &&
+      st.ui.screen === 'simulator'
+    );
+  };
 
   try {
     // Exam mode, or the learner's own image: measure the acquired frame/strip — zero navigation or auto-gating.
@@ -1954,7 +2035,10 @@ export async function runGuidedAutoMeasure(
       if (actionId === 'rv-2d') {
         const res = await deps.runAutoChamberVolume('rv', current);
         return res.ok
-          ? { ok: true, message: `VD trazado (FEVD ${res.efPct.toFixed(0)} %, CAF ${res.facPct.toFixed(0)} %).` }
+          ? {
+              ok: true,
+              message: `VD trazado (FEVD ${res.efPct.toFixed(0)} %, CAF ${res.facPct.toFixed(0)} %${res.rvBasal ? `, basal ${res.rvBasal.valueCm.toFixed(1)} cm` : ''}).`,
+            }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'ivc-full') {
@@ -2296,6 +2380,11 @@ export async function runGuidedAutoMeasure(
       message: e instanceof Error ? e.message : 'Error durante la automedición.',
     };
   } finally {
-    if (!isCancelled(token)) onProgress?.(null);
+    if (!isCancelled(token)) {
+      unsubGuard?.();
+      unsubGuard = null;
+      emitProgress(null);
+      onProgress?.(null);
+    }
   }
 }

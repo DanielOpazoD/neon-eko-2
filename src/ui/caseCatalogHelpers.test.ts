@@ -84,15 +84,18 @@ test('modeSwitchPrompt asks only before a switch that clears the study or abando
     title: '¿Empezar un examen?',
     body: 'Se borrarán 6 mediciones y 2 imágenes del estudio actual.',
   });
-  // leaving an unfinished exam records no grade, even with nothing measured yet
-  const abandon = { title: '¿Abandonar el examen?', body: 'No se guardará la nota.' };
+  // leaving an unfinished exam discards the in-progress exam and reveals the case, even with nothing measured yet
+  const abandon = {
+    title: '¿Abandonar el examen?',
+    body: 'Se perderá el examen en curso y se revelará el caso.',
+  };
   assert.deepEqual(modeSwitchPrompt({ ...study, mode: 'exam' }, 'sandbox'), abandon);
   assert.deepEqual(modeSwitchPrompt({ ...empty, mode: 'exam' }, 'guided'), abandon);
-  // a finished exam has its grade
+  // a finished exam allows switching modes deliberately
   assert.equal(modeSwitchPrompt({ ...study, mode: 'exam', examFinished: true }, 'sandbox'), null);
 });
 
-test('studyAtRisk: a reload asks only while a study or an unfinished exam would be lost', () => {
+test('studyAtRisk: a reload asks while any study or exam (in progress or finished in memory) would be lost', () => {
   const empty = { measurements: 0, captures: 0, wallMotion: 0, examFinished: false };
   assert.equal(studyAtRisk({ ...empty, mode: 'sandbox' }), false);
   assert.equal(studyAtRisk({ ...empty, mode: 'guided' }), false);
@@ -100,7 +103,16 @@ test('studyAtRisk: a reload asks only while a study or an unfinished exam would 
   assert.equal(studyAtRisk({ ...empty, mode: 'guided', captures: 1 }), true);
   assert.equal(studyAtRisk({ ...empty, mode: 'sandbox', wallMotion: 1 }), true);
   assert.equal(studyAtRisk({ ...empty, mode: 'exam' }), true, 'an exam under way');
-  assert.equal(studyAtRisk({ ...empty, mode: 'exam', measurements: 4, examFinished: true }), false, 'graded');
+  assert.equal(
+    studyAtRisk({ ...empty, mode: 'exam', measurements: 4, examFinished: true }),
+    true,
+    'finished exam report/grade lives only in memory',
+  );
+  assert.equal(
+    studyAtRisk({ ...empty, mode: 'exam', examFinished: true }),
+    true,
+    'finished exam with 0 measurements still holds unexported grade in memory',
+  );
 });
 
 test('nextCatalogCase cycles cleanly through cases', () => {
