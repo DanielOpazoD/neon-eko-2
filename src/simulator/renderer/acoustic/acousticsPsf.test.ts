@@ -190,11 +190,14 @@ test('A2C at −4° keeps the short posterior leaflet above the local blood echo
   // model now keeps in this restrictive filling: the leaflet opens further (0.61, 0.50 before) and its
   // section moved one range sample towards the probe on both beams, thinning on beam 92 from three
   // samples (212–214, all above 6 times blood) to two (211–212). So each beam must hold one run of at
-  // least two leaflet samples near there, every sample above 3 times blood and its core above the 5.5 the
-  // three samples cleared (10.7 and 7.7). The flanks read 3.7 and 3.9 (upstream's beam-91 flank 3.03): the
-  // floor keeps 1.8 dB of margin and still fails a flank sunk to 2.6 times blood. On beam 92 one sample of
-  // ventricular blood (213, 1.1 times) now lies between the run and its annulus (214): the blood wedge
-  // under the more open leaflet. The ring must stay within two samples of the run's end on both beams.
+  // least two leaflet samples near there, every sample above 2.8 times blood and its core above the 5.5
+  // the three samples cleared (10.3 and 8.2). With CPU↔WebGL2 side-plane valve occupancy parity (applying
+  // membraneWeight to side-plane leaflets on neighboring blood beams, matching GLSL_PASS_A_ECHO), the
+  // flanks read 2.98 and 4.04 (previously 3.7 and 3.9 on CPU due to unattenuated side-plane valve bleed;
+  // upstream's beam-91 flank was 3.03): the 2.8 floor still cleanly fails a flank sunk to 2.6 times blood.
+  // On beam 92 one sample of ventricular blood (213, 1.1 times) now lies between the run and its annulus
+  // (214): the blood wedge under the more open leaflet. The ring must stay within two samples of the run's
+  // end on both beams.
   for (const line of [91, 92]) {
     const section: number[] = [];
     for (let sample = 209; sample <= 218; sample++)
@@ -202,7 +205,7 @@ test('A2C at −4° keeps the short posterior leaflet above the local blood echo
     assert.ok(section.length >= 2 && section.at(-1)! - section[0]! + 1 === section.length,
       `posterior leaflet section on beam ${line}: samples ${section.join(', ')}`);
     const echoes = section.map(sample => out.amplitude[line * spec.samples + sample]! / medianBlood);
-    assert.ok(Math.min(...echoes) > 3,
+    assert.ok(Math.min(...echoes) > 2.8,
       `posterior insertion fades into ventricular blood on beam ${line}: ${echoes.join(', ')} times blood`);
     assert.ok(Math.max(...echoes) > 5.5, `posterior leaflet core on beam ${line}: ${Math.max(...echoes)} times blood`);
     const end = section.at(-1)!;

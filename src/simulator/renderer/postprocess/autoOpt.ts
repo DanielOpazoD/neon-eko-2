@@ -3,7 +3,13 @@ import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AcquisitionSettings, PolarFrameSpec } from '../types';
-import { grayMapByte, LOG_KNEE_SPAN, LOG_KNEE_START, softKneeCompress } from './consolePipeline';
+import {
+  grayMapByte,
+  LOG_KNEE_SPAN,
+  LOG_KNEE_START,
+  softKneeCompress,
+  tgcAtDepth,
+} from './consolePipeline';
 
 /**
  * One-touch Auto-Opt (iScan). Per TGC band it moves the median grey of the myocardium toward the CAMUS Good
@@ -28,7 +34,7 @@ export interface AutoOptResult {
 }
 
 type AutoOptSettings = Pick<AcquisitionSettings, 'gainDb' | 'tgcDb' | 'dynamicRangeDb'> &
-  Partial<Pick<AcquisitionSettings, 'grayMap'>>;
+  Partial<Pick<AcquisitionSettings, 'grayMap' | 'depthCm'>>;
 
 /** A frame of the cine as Auto-Opt reads it (`CineFrame` fits): its grey, its structures and how it was acquired. */
 export interface AutoOptCineFrame {
@@ -176,7 +182,7 @@ function voteFrame(
   display: Uint8ClampedArray,
   labels: Uint8Array,
   classOf: Uint8Array,
-  spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
+  spec: Pick<PolarFrameSpec, 'lines' | 'samples'> & Partial<Pick<PolarFrameSpec, 'depthCm'>>,
   acquired: AutoOptSettings,
   target: AutoOptSettings,
   votes: BandVotes,
@@ -190,10 +196,25 @@ function voteFrame(
   const blood = new Uint32Array(BAND_COUNT * 256);
   const myoN = new Uint32Array(BAND_COUNT);
   const bloodN = new Uint32Array(BAND_COUNT);
+  const myoTgcSum = new Float64Array(BAND_COUNT);
+  const bloodTgcSum = new Float64Array(BAND_COUNT);
+  const depthCm =
+    spec.depthCm && spec.depthCm > 0
+      ? spec.depthCm
+      : acquired.depthCm && acquired.depthCm > 0
+        ? acquired.depthCm
+        : 1;
+  const dr = depthCm / samples;
+  const tgcSettings = {
+    tgcDb: acquired.tgcDb,
+    depthCm: acquired.depthCm && acquired.depthCm > 0 ? acquired.depthCm : depthCm,
+  };
   // each sample belongs to its nearest TGC knot (tgcAtDepth puts knot b at depth b/(BAND_COUNT − 1) of the image)
   const bandOf = new Uint8Array(samples);
+  const tgcOf = new Float64Array(samples);
   for (let si = 0; si < samples; si++) {
     bandOf[si] = Math.round(((si + 0.5) / samples) * (BAND_COUNT - 1));
+    tgcOf[si] = tgcAtDepth(tgcSettings, (si + 0.5) * dr);
   }
   const [lStart, lEnd] = autoOptLines(lines);
   for (let li = lStart; li < lEnd; li++) {
@@ -205,9 +226,11 @@ function voteFrame(
       if (c === MYOCARDIUM) {
         myo[b * 256 + display[row + si]!]!++;
         myoN[b]!++;
+        myoTgcSum[b]! += tgcOf[si]!;
       } else {
         blood[b * 256 + display[row + si]!]!++;
         bloodN[b]!++;
+        bloodTgcSum[b]! += tgcOf[si]!;
       }
     }
   }
@@ -232,18 +255,20 @@ function voteFrame(
     const count = myoN[b]!;
     if (count < MIN_BAND_SAMPLES) continue;
     const dbRelMyoObs = (invObs[medianFromHist(myo, b * 256, count)]! - 0.5) * obsDr;
-    let deltaDb = dbRelMyoTgt - dbRelMyoObs;
+    const myoTgcDb = myoTgcSum[b]! / count;
+    let targetTotalDb = acquired.gainDb + myoTgcDb + (dbRelMyoTgt - dbRelMyoObs);
     if (bloodN[b]! >= MIN_BAND_SAMPLES) {
       const bloodMed = medianFromHist(blood, b * 256, bloodN[b]!);
       const dbRelBloodObs = (invObs[bloodMed]! - 0.5) * obsDr;
       // If blood is clipped at black under a narrower DR whose floor lies above target's blood cap, true blood dB is
       // unknown (≤ dbRelBloodObs); skip capDb so a dark floor-clipped cavity does not falsely pull gain down.
       if (!(bloodMed === 0 && dbRelBloodTgt < dbRelBloodObs)) {
-        const capDb = dbRelBloodTgt - dbRelBloodObs;
-        deltaDb = Math.min(deltaDb, capDb);
+        const bloodTgcDb = bloodTgcSum[b]! / bloodN[b]!;
+        const capTotalDb = acquired.gainDb + bloodTgcDb + (dbRelBloodTgt - dbRelBloodObs);
+        targetTotalDb = Math.min(targetTotalDb, capTotalDb);
       }
     }
-    votes.sum[b]! += (acquired.gainDb + (acquired.tgcDb[b] ?? 0) + deltaDb) * count;
+    votes.sum[b]! += targetTotalDb * count;
     votes.weight[b]! += count;
   }
 }
@@ -281,7 +306,7 @@ function settle(votes: BandVotes, current: AutoOptSettings): AutoOptResult {
 export function computeAutoOpt(
   display: Uint8ClampedArray,
   tissue: Uint8Array,
-  spec: Pick<PolarFrameSpec, 'lines' | 'samples'>,
+  spec: Pick<PolarFrameSpec, 'lines' | 'samples'> & Partial<Pick<PolarFrameSpec, 'depthCm'>>,
   current: AutoOptSettings,
   skip?: Uint8Array,
 ): AutoOptResult {

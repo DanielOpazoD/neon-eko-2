@@ -835,24 +835,65 @@ export class ProceduralSliceRenderer implements RendererBackend {
         for (let k = -1; k <= 1; k += 2) {
           const kk = classifyAt(px + nX * k * e, py + nY * k * e, pz + nZ * k * e, s2);
           if (kk > 0 && s2.tissue !== Tissue.Lung) {
-            acoustic(s2, kk === 2, acB);
+            const inH2 = kk === 2;
+            acoustic(s2, inH2, acB);
+            // Match GLSL_PASS_A_ECHO on elevation side planes (uElevK != 0): apply membrane/cord slice occupancy
+            // without centralMitral so side-plane leaflets and chordae match WebGL2 1:1.
+            if (s2.tissue === Tissue.Valve) {
+              const nn = inH2
+                ? s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z
+                : s2.nx * nX + s2.ny * nY + s2.nz * nZ;
+              const wm =
+                s2.membraneCm && s2.membraneCm > 0
+                  ? coaptationWeight(
+                      s2.membraneCm,
+                      2 * e,
+                      nn,
+                      s2.nx * dhx + s2.ny * dhy + s2.nz * dhz,
+                      dr,
+                      r * dTheta,
+                    )
+                  : membraneWeight(nn, e);
+              acB.sigma *= wm;
+              acB.spec *= wm;
+            } else if (s2.tissue === Tissue.Chordae) {
+              const nn = inH2
+                ? s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z
+                : s2.nx * nX + s2.ny * nY + s2.nz * nZ;
+              const wc = cordWeight(nn, e);
+              acB.sigma *= wc;
+              acB.spec *= wc;
+            }
             const isAoSide =
-              kk === 2 &&
+              inH2 &&
               endOn > 0 &&
-              (s.structure === Structure.AorticRoot || s.structure === Structure.Lvot) &&
+              (s.structure === Structure.AorticRoot ||
+                s.structure === Structure.Lvot ||
+                s.structure === Structure.LaAppendage) &&
               s2.tissue === Tissue.VesselWall &&
               s2.structure === Structure.AorticRoot;
             const isLaSide =
               !ctx.scene.heartClassifier &&
-              kk === 2 &&
-              s.structure === Structure.LaCavity &&
+              inH2 &&
+              (s.structure === Structure.LaCavity || s.structure === Structure.LaAppendage) &&
               s2.tissue === Tissue.Myocardium &&
               s2.structure === Structure.LaWall;
-            if (tissue === Tissue.Blood && (isAoSide || isLaSide)) {
+            const isRaSide =
+              !ctx.scene.heartClassifier &&
+              inH2 &&
+              s.structure === Structure.RaCavity &&
+              s2.tissue === Tissue.Myocardium &&
+              s2.structure === Structure.RaWall;
+            const isAscAoSide =
+              inH2 &&
+              s.structure === Structure.AscendingAorta &&
+              s2.tissue === Tissue.VesselWall &&
+              s2.structure === Structure.AscendingAorta;
+            if (tissue === Tissue.Blood && (isAoSide || isLaSide || isRaSide || isAscAoSide)) {
               const outOfPlane = Math.abs(s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z);
               let detached: number;
               if (isAoSide) {
-                const axial = (spec.depthCm / spec.samples) * (s2.nx * dhx + s2.ny * dhy + s2.nz * dhz);
+                const axial = dr * (s2.nx * dhx + s2.ny * dhy + s2.nz * dhz);
                 const lateral = Math.max(r * dTheta, beamHalfWidthCm(r, focus)) * (s2.nx * pxH + s2.ny * pyH + s2.nz * pzH);
                 const cell = Math.max(0.0001, Math.hypot(axial, lateral));
                 detached = endOn * smoothstep(cell, 2 * cell, e * outOfPlane);
