@@ -428,7 +428,10 @@ export function consoleCompensation(
   }
 }
 
-export function tgcAtDepth(settings: AcquisitionSettings, r: number): number {
+export function tgcAtDepth(
+  settings: Pick<AcquisitionSettings, 'tgcDb' | 'depthCm'>,
+  r: number,
+): number {
   const bands = settings.tgcDb;
   const pos = (r / settings.depthCm) * (bands.length - 1);
   const i0 = Math.max(0, Math.min(bands.length - 1, Math.floor(pos)));

@@ -408,9 +408,13 @@ ${GLSL_PASS_A_CLASSIFY}
     return;
   }
 ${GLSL_PASS_A_ECHO}
-  // For a laminar root wall, compare elevation parallax against one on-plane resolution cell; for an analytic
-  // en-face atrial wall (smoothstep(0.5, 0.68, |n · nrm|)), tag outSide.w = 3.0 so Pass B suppresses it strictly
-  // inside LaCavity without cross-coupling with AorticRoot/Lvot or altering Rodero CT (VOLUME_HEART).
+  // For a laminar root wall, compare elevation parallax against one on-plane resolution cell; for en-face
+  // out-of-plane walls (smoothstep(0.5, 0.68, |n · nrm|)), tag outSide.w so Pass B suppresses each pair strictly
+  // without cross-coupling:
+  //   sideTag = 2.0: S_AO_ROOT vessel wall -> consumed by S_AO_ROOT / S_LVOT / S_LAA
+  //   sideTag = 3.0 (#ifndef VOLUME_HEART): S_LA_WALL myocardium -> consumed by S_LA_CAV / S_LAA
+  //   sideTag = 4.0 (#ifndef VOLUME_HEART): S_RA_WALL myocardium -> consumed by S_RA_CAV
+  //   sideTag = 5.0: S_ASC_AO vessel wall -> consumed by S_ASC_AO
   float detached = 0.0;
   float sideTag = inHeart ? 2.0 : 1.0;
   if (inHeart && s.structure == S_AO_ROOT && s.tissue == T_VESSEL) {
@@ -422,11 +426,17 @@ ${GLSL_PASS_A_ECHO}
     // Only the end-on lumen is vulnerable to a second sinus rim. A transverse beam resolves its two wall transitions.
     float endOn = smoothstep(0.5, 0.75, alongRoot * alongRoot);
     detached = endOn * smoothstep(cell, 2.0 * cell, e * abs(dot(s.n, nrm)));
+  } else if (inHeart && s.structure == S_ASC_AO && s.tissue == T_VESSEL) {
+    detached = smoothstep(0.5, 0.68, abs(dot(s.n, nrm)));
+    sideTag = 5.0;
   }
 #ifndef VOLUME_HEART
   else if (inHeart && s.structure == S_LA_WALL && s.tissue == T_MYO) {
     detached = smoothstep(0.5, 0.68, abs(dot(s.n, nrm)));
     sideTag = 3.0;
+  } else if (inHeart && s.structure == S_RA_WALL && s.tissue == T_MYO) {
+    detached = smoothstep(0.5, 0.68, abs(dot(s.n, nrm)));
+    sideTag = 4.0;
   }
 #endif
   outSide = vec4(sigma, specular, -detached, sideTag);
@@ -627,14 +637,28 @@ void main() {
     vec4 sa = texelFetch(uSideA, ivec2(si, li), 0);
     vec4 sb = texelFetch(uSideB, ivec2(si, li), 0);
     int sid = int(b.x * 255.0 + 0.5);
-    if (tid == T_BLOOD && (sid == S_AO_ROOT || sid == S_LVOT)) {
-      vec2 central = vec2(sigma, specular);
-      if (sa.w < 2.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
-      if (sb.w < 2.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
-    } else if (tid == T_BLOOD && sid == S_LA_CAV) {
-      vec2 central = vec2(sigma, specular);
-      if (sa.w > 2.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
-      if (sb.w > 2.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+    if (tid == T_BLOOD) {
+      if (sid == S_AO_ROOT || sid == S_LVOT) {
+        vec2 central = vec2(sigma, specular);
+        if (sa.w < 2.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+        if (sb.w < 2.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+      } else if (sid == S_LA_CAV) {
+        vec2 central = vec2(sigma, specular);
+        if (sa.w > 2.5 && sa.w < 3.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+        if (sb.w > 2.5 && sb.w < 3.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+      } else if (sid == S_LAA) {
+        vec2 central = vec2(sigma, specular);
+        if (sa.w < 3.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+        if (sb.w < 3.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+      } else if (sid == S_RA_CAV) {
+        vec2 central = vec2(sigma, specular);
+        if (sa.w > 3.5 && sa.w < 4.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+        if (sb.w > 3.5 && sb.w < 4.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+      } else if (sid == S_ASC_AO) {
+        vec2 central = vec2(sigma, specular);
+        if (sa.w > 4.5) sa.xy = mix(sa.xy, central, max(0.0, -sa.z));
+        if (sb.w > 4.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
+      }
     }
     float wSide = elevSideWeight(HARM);
     float wCenter = 1.0 - 2.0 * wSide;

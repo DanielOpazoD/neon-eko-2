@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { buildCaseModels } from '@/simulator/anatomy/caseModels';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
-import type { ProbeControl } from '@/simulator/probe/pose';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { beamFrameFromPose, poseFromControl, type ProbeControl } from '@/simulator/probe/pose';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import { BMODE_IMAGE_PRESETS } from '@/ui/console/imagePresets';
-import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '../types';
+import { ProceduralSliceRenderer } from '../procedural/sliceRenderer';
+import { scenePhysicsFor } from '../scenePhysics';
+import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type AcquisitionSettings } from '../types';
 import {
   AUTO_OPT_BLOOD_CAP_GREY,
   AUTO_OPT_MIN_SYSTOLIC_MARGIN_DB,
@@ -22,7 +26,7 @@ import {
   type AutoOptCineFrame,
   type AutoOptResult,
 } from './autoOpt';
-import { dynamicRangeOffsetDb, grayMapByte, softKneeCompress, tgcAtDepth } from './consolePipeline';
+import { applyConsole, dynamicRangeOffsetDb, grayMapByte, softKneeCompress, tgcAtDepth } from './consolePipeline';
 
 const LINES = 60;
 const SAMPLES = 128;
@@ -200,6 +204,52 @@ describe('Auto-Opt (iScan)', () => {
     assert.ok(computeAutoOpt(shown, lit.tissue, SPEC, target).gainDb >= target.gainDb + 4, 'read whole, the shadow lifts the gain');
     const all = new Uint8Array(LINES * SAMPLES).fill(1);
     assert.deepEqual(computeAutoOpt(shown, lit.tissue, SPEC, target, all), { gainDb: target.gainDb, tgcDb: target.tgcDb });
+  });
+
+  it('converges identically under stepped TGC when myocardium and blood sit off the TGC knots (both myocardium-target and blood-cap regimes)', () => {
+    const buildOffKnotPhantom = (contrastDb: number): Phantom => {
+      const n = LINES * SAMPLES;
+      const level = new Float64Array(n);
+      const tissue = new Uint8Array(n);
+      const structure = new Uint8Array(n);
+      const grain = speckle(n, 19);
+      for (let li = 0; li < LINES; li++) {
+        for (let si = 0; si < SAMPLES; si++) {
+          const i = li * SAMPLES + si;
+          const pos = ((si + 0.5) / SAMPLES) * 7;
+          const band = Math.round(pos);
+          const frac = pos - band; // [-0.5, +0.5] relative to nearest knot
+          // Place myocardium on the deeper half of each interior band and blood on the shallower half,
+          // so interpolated tgcAtDepth differs sharply from the raw knot tgcDb[band] under stepped TGC.
+          const wall = li % 5 >= 3 && (band === 0 || band === 7 ? true : frac >= 0.15);
+          const cav = li % 5 < 3 && (band === 0 || band === 7 ? true : frac <= -0.15);
+          tissue[i] = wall ? Tissue.Myocardium : cav ? Tissue.Blood : Tissue.None;
+          structure[i] = wall ? Structure.LvWallSeptal : cav ? Structure.LvCavity : Structure.None;
+          level[i] = -24 - 0.5 * ((si + 0.5) / SAMPLES) * SPEC.depthCm - (wall ? 0 : contrastDb) + grain[i]!;
+        }
+      }
+      return { level, tissue, structure };
+    };
+
+    const stepped = [-6, 6, -6, 6, -6, 6, -6, 6];
+    for (const [label, contrastDb] of [
+      ['myocardium target', 22],
+      ['blood cap active', 7],
+    ] as const) {
+      const p = buildOffKnotPhantom(contrastDb);
+      const fromFlat = press(p, settingsWith(0));
+      const fromStepped = press(p, settingsWith(0, stepped));
+      assert.ok(
+        maxBandDiff(fromStepped, fromFlat) <= 1,
+        `${label}: stepped ${totals(fromStepped)} diverged from flat ${totals(fromFlat)}`,
+      );
+      const after = apply(settingsWith(0, stepped), fromStepped);
+      const second = press(p, after);
+      assert.ok(
+        maxBandDiff(second, fromStepped) <= 1 && Math.abs(second.gainDb - fromStepped.gainDb) <= 1,
+        `${label}: 2nd press drifted: ${totals(second)} vs ${totals(fromStepped)}`,
+      );
+    }
   });
 
   describe('over the last beat', () => {
@@ -551,5 +601,127 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
         core.dispose();
       }
     }
+  });
+});
+
+describe('Auto-Opt convergence with interpolated TGC in HIGH tier', () => {
+  const caseDef = loadCaseById('normal-excellent-window');
+  const { heart, thorax, tables } = buildCaseModels(caseDef, REST_PATIENT);
+  const renderer = new ProceduralSliceRenderer();
+
+  it('is idempotent on a 2nd press and invariant to stepped TGC across HIGH-tier views', () => {
+    const steppedTgc = [-6, 6, -6, 6, -6, 6, -6, 6];
+    const hp = computeHeartPose(heart, cycleStateAt(tables, 0.0));
+    for (const viewId of ['a4c', 'a5c', 'psax-av', 'psax-mv'] as const) {
+      const probe = canonicalControl(getViewTarget(viewId), heart, thorax);
+      const bm = beamFrameFromPose(poseFromControl(thorax, probe), 1);
+      const sFlat: AcquisitionSettings = { ...DEFAULT_ACQUISITION, gainDb: 0, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] };
+      const sStepped: AcquisitionSettings = { ...sFlat, tgcDb: [...steppedTgc] };
+      const spec = polarSpecFor(sFlat, 'high');
+      const polar = allocPolarFrame(spec);
+      renderer.render(
+        { heart, heartPose: hp, thorax, physics: scenePhysicsFor(caseDef, sFlat, { bloodFrame: 0 }) },
+        bm,
+        spec,
+        0.0,
+        polar,
+      );
+      const evalPress = (s: AcquisitionSettings): AutoOptResult => {
+        const disp = new Uint8ClampedArray(spec.lines * spec.samples);
+        applyConsole(polar, s, { prev: null, gpuHistory: false, frameIndex: 0, seed: caseDef.seed }, disp);
+        return computeAutoOpt(disp, polar.tissue, spec, s);
+      };
+
+      const first = evalPress(sFlat);
+      const second = evalPress(apply(sFlat, first));
+      assert.ok(
+        Math.abs(second.gainDb - first.gainDb) <= 1 && maxBandDiff(second, first) <= 1,
+        `${viewId} HIGH 2nd press drifted: first=${first.gainDb}/${first.tgcDb} second=${second.gainDb}/${second.tgcDb}`,
+      );
+
+      const fromStepped = evalPress(sStepped);
+      const secondFromStepped = evalPress(apply(sStepped, fromStepped));
+      assert.ok(
+        Math.abs(secondFromStepped.gainDb - fromStepped.gainDb) <= 1 &&
+          maxBandDiff(secondFromStepped, fromStepped) <= 1,
+        `${viewId} HIGH stepped 2nd press drifted: ${totals(secondFromStepped)} vs ${totals(fromStepped)}`,
+      );
+      // Compare voted bands (where myocardium is present, so TGC is actively solved rather than preserved from input)
+      const myoPerBand = new Uint32Array(8);
+      const lStart = Math.floor(spec.lines * 0.08);
+      const lEnd = Math.max(lStart + 1, Math.ceil(spec.lines * 0.92));
+      for (let li = lStart; li < lEnd; li++) {
+        for (let si = 0; si < spec.samples; si++) {
+          if (polar.tissue[li * spec.samples + si] === Tissue.Myocardium) {
+            const b = Math.round(((si + 0.5) / spec.samples) * 7);
+            myoPerBand[b]!++;
+          }
+        }
+      }
+      for (let b = 0; b < 8; b++) {
+        if (myoPerBand[b]! < 24) continue;
+        const tFlat = first.gainDb + first.tgcDb[b]!;
+        const tStep = fromStepped.gainDb + fromStepped.tgcDb[b]!;
+        assert.ok(
+          Math.abs(tStep - tFlat) <= 1,
+          `${viewId} HIGH band ${b}: stepped start (${tStep} dB) diverged from flat start (${tFlat} dB)`,
+        );
+      }
+    }
+  });
+
+  it('a4c HIGH beat: 2nd Auto-Opt press after stepped TGC converges within 1 dB over a full beat', () => {
+    const probe = canonicalControl(getViewTarget('a4c'), heart, thorax);
+    const s0: AcquisitionSettings = {
+      ...DEFAULT_ACQUISITION,
+      gainDb: -4,
+      tgcDb: [-6, 6, -6, 6, -6, 6, -6, 6],
+    };
+    const spec = polarSpecFor(s0, 'high');
+    const rrS = tables.rrS;
+    const framesPerBeat = 6;
+    const polarBeat = Array.from({ length: framesPerBeat }, (_, k) => {
+      const phase = k / framesPerBeat;
+      const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
+      const bm = beamFrameFromPose(poseFromControl(thorax, probe), 1);
+      const polar = allocPolarFrame(spec);
+      renderer.render(
+        { heart, heartPose: hp, thorax, physics: scenePhysicsFor(caseDef, s0, { bloodFrame: k }) },
+        bm,
+        spec,
+        phase,
+        polar,
+      );
+      return { polar, phase };
+    });
+
+    const buildCine = (settings: AcquisitionSettings) => {
+      const frames: AutoOptCineFrame[] = polarBeat.map(({ polar }, k) => {
+        const display = new Uint8ClampedArray(spec.lines * spec.samples);
+        applyConsole(polar, settings, { prev: null, gpuHistory: false, frameIndex: k, seed: caseDef.seed }, display);
+        return {
+          display,
+          structure: polar.structure,
+          spec,
+          timeS: (k * rrS) / framesPerBeat,
+          rrS,
+          acquisition: { settings, probe },
+        };
+      });
+      return {
+        length: frames.length,
+        select: (offset: number) => frames[frames.length - 1 + offset],
+      };
+    };
+
+    const first = computeAutoOptOverBeat(buildCine(s0), s0)!;
+    assert.ok(first);
+    const s1 = apply(s0, first);
+    const second = computeAutoOptOverBeat(buildCine(s1), s1)!;
+    assert.ok(second);
+    assert.ok(
+      Math.abs(second.gainDb - first.gainDb) <= 1 && maxBandDiff(second, first) <= 1,
+      `a4c HIGH over-beat 2nd press drifted: first=${first.gainDb}/${first.tgcDb} second=${second.gainDb}/${second.tgcDb}`,
+    );
   });
 });
