@@ -1,11 +1,97 @@
-import { add, dot, radToDeg, scale } from '@/core/vec3';
-import { heartDirToTorso, torsoToHeart } from '@/simulator/anatomy/heartFrame';
+import { add, cross, distance, dot, normalize, radToDeg, scale, sub } from '@/core/vec3';
+import { heartDirToTorso, heartToTorso, torsoToHeart } from '@/simulator/anatomy/heartFrame';
+import { computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { clampToIntercostal } from '@/simulator/anatomy/thoraxModel';
 import { Structure } from '@/simulator/anatomy/tissue';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
+import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import { sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
+import { aorticRegurgitantFrame } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import { lvotSectionAt, ventricularBlood } from '@/simulator/doppler/lvotSection';
+import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
+import {
+  beamFrameFromPose,
+  controlAimingAt,
+  poseFromControl,
+  type ProbeControl,
+} from '@/simulator/probe/pose';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import type { AutoDopplerTargetResult } from './autoDopplerTarget';
 import { outflowEjectionFrames } from './lvotPwAcquisition';
+
+/**
+ * Intercostal apical slide for continuous-wave aortic regurgitation alignment: moves the probe
+ * down/laterally within the apical window so the CW beam aligns within ASE's 20° threshold along
+ * the aortic valve / AR jet axis while keeping the apical view recognizable and unshadowed.
+ */
+export function focusArCw(
+  frame: CineFrame,
+  canonical: ProbeControl,
+): { control: ProbeControl; minDepthCm: number } {
+  const { flow, tables, scene } = frame;
+  const { heart, thorax } = scene;
+  const phase = Math.min(0.95, (tables.timings.ejectionEndS + 0.06) / tables.rrS);
+  const pose = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
+  const arFrame = aorticRegurgitantFrame(flow, pose);
+  const valve = arFrame ? arFrame.centre : flow.avCenter;
+  const axisHeart = arFrame ? arFrame.axis : flow.avAxis;
+  const target = heartToTorso(heart.frame, valve);
+  const axis = heartDirToTorso(heart.frame, axisHeart);
+  const baseBeam = beamFrameFromPose(poseFromControl(thorax, canonical));
+  const centre = add(baseBeam.origin, scale(baseBeam.forward, distance(baseBeam.origin, target)));
+  const apex = heartToTorso(heart.frame, { x: 0, y: 0, z: heart.lv.lengthCm });
+
+  let bestCost = Infinity;
+  let bestSkin = { u: canonical.u, v: canonical.v };
+  for (let i = -12; i <= 12; i++) {
+    for (let j = -12; j <= 8; j++) {
+      const u = canonical.u + i * 0.25;
+      const v = canonical.v + j * 0.25;
+      const skin = clampToIntercostal(thorax, u, v, 0.15);
+      if (windowFromSkin(skin.u, skin.v) !== 'apical' || Math.abs(skin.u) > 14) continue;
+      const origin = poseFromControl(thorax, { ...canonical, ...skin }).position;
+      const ray = normalize(sub(target, origin));
+      const ang = radToDeg(Math.acos(Math.min(1, Math.abs(dot(ray, axis)))));
+      const plane = radToDeg(Math.asin(Math.min(1, Math.abs(dot(ray, baseBeam.normal)))));
+      const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
+      const foreshortening = Math.abs(dot(sub(apex, origin), normal));
+      const dist = distance(baseBeam.origin, origin);
+      // Prioritize bringing the CW ray inside 20° while keeping the apical plane well-scored (>=55).
+      const cost =
+        3.2 * Math.max(0, ang - 19.0) +
+        0.18 * ang +
+        0.3 * plane +
+        1.45 * dist +
+        0.95 * foreshortening;
+      if (cost >= bestCost) continue;
+      const echo = relativeEchoAmplitude(scene, origin, ray, 1, 0.14, RAYLEIGH_REF_MHZ)(
+        distance(origin, target),
+      );
+      if (echo < 0.55) continue;
+      const total = cost + 30 * Math.max(0, 0.8 - echo);
+      if (total < bestCost) {
+        bestCost = total;
+        bestSkin = skin;
+      }
+    }
+  }
+  const origin = poseFromControl(thorax, { ...canonical, ...bestSkin }).position;
+  const ray = normalize(sub(target, origin));
+  const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
+  const d = sub(centre, origin);
+  const forward = normalize(sub(d, scale(normal, dot(d, normal))));
+  const right = normalize(cross(normal, forward));
+  const control = controlAimingAt(
+    thorax,
+    bestSkin.u,
+    bestSkin.v,
+    add(origin, scale(forward, 12)),
+    right,
+    canonical.pressure,
+  );
+  return { control, minDepthCm: distance(origin, target) + 3 };
+}
 
 /** Rank whole CW rays passing from ventricular blood through the acquired aortic root.
  * A native CT can label subannular blood as LV cavity. Its registered hinge still

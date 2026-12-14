@@ -4,6 +4,7 @@ import {
   lvMassDevereuxG,
   relativeWallThickness,
 } from '@/clinical/formulas';
+import { currentStudy, hasInvalidTechnique } from '@/education/multiBeat';
 import { measuredRightAtrialPressure } from '@/education/report';
 import { gateOnTarget, type GateContext } from '@/education/technique';
 import { rvVolumeStudy } from '@/education/rvVolumeStudy';
@@ -525,8 +526,16 @@ export function summarizeAutoEf(
       ? fractionalAreaChange(rvEdArea, rvEsArea)
       : null;
 
-  const ivcExpM = latestByMeasurementId(measurements, 'ivc-diameter');
-  const ivcInspM = latestByMeasurementId(measurements, 'ivc-diameter-inspiration');
+  const studyMs = currentStudy(measurements);
+  const latestValidIvc = (id: 'ivc-diameter' | 'ivc-diameter-inspiration') => {
+    for (let i = studyMs.length - 1; i >= 0; i--) {
+      const m = studyMs[i]!;
+      if (m.measurementId === id && !hasInvalidTechnique(m) && !isTruncatedAutoVolume(m)) return m;
+    }
+    return null;
+  };
+  const ivcExpM = latestValidIvc('ivc-diameter');
+  const ivcInspM = latestValidIvc('ivc-diameter-inspiration');
   const ivcExp = ivcExpM?.value ?? null;
   const ivcInsp = ivcInspM?.value ?? null;
   const compatibleRap = measuredRightAtrialPressure(measurements);

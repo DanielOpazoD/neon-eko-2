@@ -862,6 +862,48 @@ describe('Display measurement tools math', () => {
     }
   });
 
+  it('orders and integrates manual VTI vertices by acquisition time when a beat crosses the sweep wrap', () => {
+    // 640-column 2 s sweep, sweep marker after column 400: column 630 -> 638 -> wrap -> 6 -> 20 spans 30 columns
+    const spc = 2 / 640;
+    const sweepStrip = {
+      x: 0,
+      y: 200,
+      width: 640,
+      height: 200,
+      columns: 640,
+      headColumn: 400,
+      headTimeS: 10,
+      secondsPerColumn: spc,
+      topValue: 1.0,
+      bottomValue: -1.0,
+    };
+    // y=300 => 0 m/s, y=200 => +1.0 m/s; scrambled click order across the right/left sweep wrap
+    const wrappedPts = [
+      { x: 6.5, y: 200 },   // 3rd chronologically (+16 cols from start)
+      { x: 630.5, y: 300 }, // 1st chronologically (start)
+      { x: 20.5, y: 300 },  // 4th chronologically (+30 cols from start)
+      { x: 638.5, y: 250 }, // 2nd chronologically (+8 cols from start, +0.5 m/s)
+    ];
+    const contiguousPts = [
+      { x: 100.5, y: 300 },
+      { x: 108.5, y: 250 },
+      { x: 116.5, y: 200 },
+      { x: 130.5, y: 300 },
+    ];
+    const wrapped = summarizeManualVti(wrappedPts, sweepStrip);
+    const contiguous = summarizeManualVti(contiguousPts, sweepStrip);
+
+    assert.deepEqual(
+      wrapped.sorted.map((p) => p.x),
+      [630.5, 638.5, 6.5, 20.5],
+      'vertices must sort in chronological acquisition order across the wrap edge',
+    );
+    assert.ok(Math.abs(wrapped.summary.vtiCm - contiguous.summary.vtiCm) < 1e-9, `VTI ${wrapped.summary.vtiCm} vs ${contiguous.summary.vtiCm}`);
+    assert.ok(Math.abs(wrapped.summary.vmaxMps - 1.0) < 1e-9);
+    assert.ok(Math.abs(wrapped.summary.meanGradientMmHg - contiguous.summary.meanGradientMmHg) < 1e-9);
+    assert.ok(Math.abs(wrapped.summary.peakGradientMmHg - 4.0) < 1e-9);
+  });
+
   it('computes ASE baseline-anchored velocity ticks in cm/s (PW/TDI) and m/s (CW)', () => {
     // Symmetric PW ±100 cm/s => +100 cm/s, 50, 0, -50, -100 with 0 dead-on frac 0.5
     const pwSym = computeSpectralTicks(1.0, -1.0, true);

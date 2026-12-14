@@ -146,15 +146,20 @@ export function resampleManualVti(
 
 /**
  * Exact continuous piecewise-linear ASE VTI & gradient summary directly over manually clicked
- * spectral vertices `(x, y)`. Avoids 1-pixel endpoint truncation when `x1 - x0` is non-integer
- * and guarantees `VTI (cm) = ∫ |v(cm/s)| · dt(ms) / 1000` is invariant to sweep speed.
+ * spectral vertices `(x, y)`. Avoids 1-pixel endpoint truncation when `x1 - x0` is non-integer,
+ * guarantees `VTI (cm) = ∫ |v(cm/s)| · dt(ms) / 1000` is invariant to sweep speed, and orders/integrates
+ * vertices by acquisition time via `stripDeltaS` when sweep metadata is present so traces spanning
+ * the live sweep wrap remain exact.
  */
 export function summarizeManualVti(
   points: readonly { x: number; y: number }[],
-  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'>,
+  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'> & StripSweep,
   includeDiastasis = false,
 ): { sorted: { x: number; y: number }[]; summary: VtiSummary } {
-  const sorted = [...points].sort((a, b) => a.x - b.x);
+  const sorted = [...points].sort((a, b) => {
+    const dt = stripDeltaS(b, a, strip);
+    return dt !== 0 ? dt : a.x - b.x;
+  });
   if (sorted.length < 2) {
     return {
       sorted,
@@ -168,7 +173,7 @@ export function summarizeManualVti(
   let gradTimeSum = 0;
   let flowTimeS = 0;
   for (let i = 1; i < sorted.length; i++) {
-    const dtS = (sorted[i]!.x - sorted[i - 1]!.x) * strip.secondsPerColumn;
+    const dtS = stripDeltaS(sorted[i - 1]!, sorted[i]!, strip);
     if (!(dtS > 0)) continue;
     const va = vSigned[i - 1]!;
     const vb = vSigned[i]!;

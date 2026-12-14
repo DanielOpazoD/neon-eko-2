@@ -186,3 +186,47 @@ test('PW auto-scale honors HPRF ceiling up to PW_HPRF_MAX_SCALE_MPS without wast
   const sTdi = scaleForRange('tdi', 0.12, 0.1, tdiWithHprf)!;
   assert.ok(sTdi.scaleMps <= 0.4);
 });
+
+test('AR CW auto-scale sizes strictly to the diastolic regurgitant jet side across polarities despite opposite systolic tails', () => {
+  const phases = Float32Array.from([0.38, 0.40, 0.44, 0.50, 0.56, 0.62, 0.68, 0.74, 0.80, 0.86, 0.92, 0.96]);
+  const times = Float64Array.from(phases, (_, i) => 1 + 0.02 * i);
+  const marks = {
+    ejectionStart: 0.08,
+    ejectionEnd: 0.38,
+    endSystole: 0.38,
+    mitralOpen: 0.44,
+    eEnd: 0.72,
+    aStart: 0.8,
+    aPeak: 0.86,
+    aEnd: 0.99,
+    hasAWave: true,
+  };
+  // Positive AR jet (+4.1 m/s) plus a strong opposite-side negative systolic tail (-4.8 m/s) at ejectionEnd
+  const ranges = Float32Array.from({ length: 2 * phases.length }, (_, idx) => {
+    const col = Math.floor(idx / 2);
+    const isHigh = idx % 2 === 1;
+    if (isHigh) return Math.max(1.2, 4.1 - col * 0.2);
+    return col < 3 ? -4.8 : -0.2;
+  });
+  const sites = Array.from(phases, (_, col) => {
+    const s = new Float32Array(17);
+    s[CwSite.AorticRegurgitation + 1] = Math.max(1.2, 4.1 - col * 0.2);
+    return s;
+  });
+  for (const invert of [false, true]) {
+    const c = capture('cw', 2.95);
+    c.spectral = { ...c.spectral, invert, baselineShiftMps: invert ? -2.25 : 2.25 };
+    const fit = recommendStripScale('ar-pht', c, ranges, phases, times, marks, 0, times.length - 1, sites)!;
+    assert.ok(fit);
+    assert.equal(fit.currentFits, true, `invert=${invert}: opposite systolic tail must not invalidate AR fit`);
+    assert.equal(fit.fits, true);
+    assert.ok(fit.scaleMps <= 3.1, `invert=${invert}: scale should fit +4.1 m/s one-sided (got ${fit.scaleMps})`);
+    assert.equal(fit.baselineShiftMps > 0, !invert);
+    // Clipped AR jet (e.g. left over from systolic av-vti scale) must report currentFits=false
+    c.spectral = { ...c.spectral, scaleMps: 1.25, baselineShiftMps: invert ? 0.95 : -0.95 };
+    assert.equal(
+      recommendStripScale('ar-pht', c, ranges, phases, times, marks, 0, times.length - 1, sites)?.currentFits,
+      false,
+    );
+  }
+});
