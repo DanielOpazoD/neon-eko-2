@@ -826,7 +826,8 @@ export function labelsOnCurrentSection(
   obstacles: readonly MapBox[] = [],
 ): CutMapLabel[] {
   const height = lut.length / width;
-  const radius = Math.min(14, Math.max(2, Math.ceil(0.7 * pixelsPerCm)));
+  const radius = Math.min(48, Math.max(2, Math.ceil(0.7 * pixelsPerCm)));
+  const step = radius > 16 ? 2 : 1;
   const blockers: MapBox[] = [...obstacles];
   const placed: CutMapLabel[] = [];
   for (const label of labels) {
@@ -870,8 +871,14 @@ export function labelsOnCurrentSection(
     }
     let closest = radius * radius + 1;
     let anchor: CutMapLabel | undefined;
-    for (let py = Math.max(top, y - radius); py <= Math.min(bottom, y + radius); py++) {
-      for (let px = Math.max(left, x - radius); px <= Math.min(right, x + radius); px++) {
+    const pyStart = Math.max(top, y - radius);
+    const pxStart = Math.max(left, x - radius);
+    const py0 = step === 2 && ((pyStart - y) & 1) !== 0 ? pyStart + 1 : pyStart;
+    const px0 = step === 2 && ((pxStart - x) & 1) !== 0 ? pxStart + 1 : pxStart;
+    const pyEnd = Math.min(bottom, y + radius);
+    const pxEnd = Math.min(right, x + radius);
+    for (let py = py0; py <= pyEnd; py += step) {
+      for (let px = px0; px <= pxEnd; px += step) {
         const d = (px - x) ** 2 + (py - y) ** 2;
         if (d >= closest || !contains(px, py) || !clearOfBlockers(px, py)) continue;
         closest = d;

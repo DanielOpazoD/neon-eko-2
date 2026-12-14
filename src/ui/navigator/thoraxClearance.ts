@@ -295,11 +295,12 @@ export function navigatorRibClearanceCm(
   thorax: ThoraxModel,
   poses: HeartPose[],
   restHeartOffset: Vec3,
+  classifierFor?: (pose: HeartPose) => HeartClassifier,
 ): number {
   const o = thorax.heartOffset;
   const toRest = { x: restHeartOffset.x - o.x, y: restHeartOffset.y - o.y, z: restHeartOffset.z - o.z };
   const atRest = toRest.x === 0 && toRest.y === 0 && toRest.z === 0;
-  return computeAnteriorRibClearanceCm(heart, thorax, poses, undefined, atRest ? [] : [toRest]);
+  return computeAnteriorRibClearanceCm(heart, thorax, poses, classifierFor, atRest ? [] : [toRest]);
 }
 
 /**

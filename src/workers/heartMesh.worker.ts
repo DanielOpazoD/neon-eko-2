@@ -17,7 +17,7 @@ import { heartToTorso } from '@/simulator/anatomy/heartFrame';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import { createThoraxModel, type PatientState, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { canonicalControl, VIEW_TARGETS, type WindowId } from '@/simulator/windows/viewTargets';
-import { computeAnteriorRibClearanceCm, navigatorRibClearanceCm } from '@/ui/navigator/thoraxClearance';
+import { navigatorRibClearanceCm } from '@/ui/navigator/thoraxClearance';
 
 /**
  * Builds the navigator's heart surfaces off the UI thread (decision 57). Extraction samples the implicit
@@ -59,8 +59,8 @@ export interface NavigatorModel {
   /** Named points of the anatomy (torso cm) the cut view labels when the plane passes near them (decision 137). */
   landmarks: { id: string; label: string; p: { x: number; y: number; z: number } }[];
   /**
-   * Anterior clearance lift (cm, >= 0) so the 3D rib cage never clips the beating heart. With the analytic anatomy it
-   * also clears the heart of the rest posture, so it is the same in every patient state (`navigatorRibClearanceCm`).
+   * Anterior clearance lift (cm, >= 0) so the 3D rib cage never clips the beating heart. Clears both the current state
+   * and the rest posture for analytic and Rodero anatomies alike, so the drawn chest wall stays put across posture changes.
    */
   ribClearanceCm: number;
 }
@@ -142,20 +142,19 @@ async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: Mes
   const sysPose = computeHeartPose(heart, cycleStateAt(tables, 0.28));
   const classifierFor = ct && ((pose: HeartPose) =>
     ct.classifier({ apparatus: pose, motion: { pose, endDiastole: edPose } }));
-  const ribClearanceCm = ct
-    ? computeAnteriorRibClearanceCm(heart, thorax, [edPose, sysPose], classifierFor)
-    : navigatorRibClearanceCm(
-        heart,
-        thorax,
-        [edPose, sysPose],
-        createThoraxModel(
-          caseDef.bodyHabitus,
-          caseDef.acousticWindow,
-          REST_PATIENT,
-          caseDef.anatomy.ivc.collapsePct,
-          caseDef.anatomy.pericardium.effusionCm,
-        ).heartOffset,
-      );
+  const ribClearanceCm = navigatorRibClearanceCm(
+    heart,
+    thorax,
+    [edPose, sysPose],
+    createThoraxModel(
+      caseDef.bodyHabitus,
+      caseDef.acousticWindow,
+      REST_PATIENT,
+      caseDef.anatomy.ivc.collapsePct,
+      caseDef.anatomy.pericardium.effusionCm,
+    ).heartOffset,
+    classifierFor,
+  );
   const model: NavigatorModel = {
     kind: 'model',
     caseId,

@@ -180,6 +180,7 @@ export function gainHint(
   lvTgcDb?: number,
   noiseLimitedPower = false,
   lvBloodTgcDb?: number,
+  clutterLimitedFundamental = false,
 ): string {
   const power = darkMyocardium || noiseLimitedPower ? reducedPowerDb : null;
   if (power !== null && power !== undefined) {
@@ -201,6 +202,8 @@ export function gainHint(
       return 'Sobreganancia por profundidad: la TGC está subida en la cavidad. Baja esas bandas o pulsa Reset en TGC.';
     return 'Exceso de ganancia: la sangre se aclara hacia el gris del miocardio. Baja la ganancia o ajusta TGC.';
   }
+  if (clutterLimitedFundamental && (!acquisition || !acquisition.harmonics))
+    return 'Sin armónicos, el clutter limita el contraste entre miocardio y cavidad: activa THI en lugar de subir la ganancia.';
   if (acquisition && acquisition.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz)
     return `Miocardio oscuro: a ${frequencyText(acquisition.frequencyMHz)} el haz se atenúa más. Usa Penetración (frecuencia más baja).`;
   // the TGC bands and their «Reset» are on the 2D console only
@@ -291,6 +294,12 @@ export interface ViewAnalysis {
    * cause tell the learner to raise power before lowering gain. Absent otherwise and on analyses from saved reports.
    */
   noiseLimitedPower?: boolean;
+  /**
+   * Fundamental imaging (`!settings.harmonics`) whose myocardium is dark while cavity clutter keeps blood bright and
+   * collapses wall-to-cavity contrast (`bloodMedian >= BLOOD_NOISE_FLOOR - 6/255`, `contrast < CONTRAST_NOISE_OK`):
+   * raising gain only brightens clutter, so the tutor directs the learner to enable THI instead.
+   */
+  clutterLimitedFundamental?: boolean;
   /**
    * The probe pressed too lightly to couple fully (`contactQuality` below 1, pressure under 0.35): every line loses echo
    * alike, which the analysis reads as shadow and dark myocardium. The hint and the tutor's causes name the contact in
@@ -520,9 +529,16 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const chestWallCm = input.thorax.chestWall;
   const window = windowFromSkin(control.u, control.v);
   const landmarks = heartLandmarks(heart);
+  const geom = input.presetGeometry;
+  const ivcShift = geom?.ivcOffset ? v3(...geom.ivcOffset) : null;
   const lmTorso = new Map<string, { p: Vec3; radius: number }>();
-  for (const l of landmarks)
-    lmTorso.set(l.id, { p: heartToTorso(heart.frame, l.p), radius: l.radius });
+  for (const l of landmarks) {
+    let p = l.p;
+    if (l.id === 'la' && geom?.leftAtrialCentre) p = v3(...geom.leftAtrialCentre);
+    else if (l.id === 'ra' && geom?.rightAtrialCentre) p = v3(...geom.rightAtrialCentre);
+    else if ((l.id === 'ivc' || l.id === 'hepatic-vein') && ivcShift) p = add(l.p, ivcShift);
+    lmTorso.set(l.id, { p: heartToTorso(heart.frame, p), radius: l.radius });
+  }
   const lmTests = new Map<string, ReturnType<typeof testLandmark>>();
   for (const [id, l] of lmTorso) {
     const t = testLandmark(
@@ -741,9 +757,19 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     bloodMedian >= BLOOD_NOISE_FLOOR &&
     contrast < CONTRAST_NOISE_HINT &&
     (settings.harmonics || darkMyocardium);
+  const clutterLimitedFundamental =
+    !settings.harmonics &&
+    judgeMyocardium &&
+    darkMyocardium &&
+    !overgain &&
+    !poorContact &&
+    reducedPowerDb === null &&
+    bloodMedian >= BLOOD_NOISE_FLOOR - 6 / 255 &&
+    contrast < CONTRAST_NOISE_OK;
   const imageRecord = {
     ...(reducedPowerDb !== null ? { reducedPowerDb } : {}),
     ...(noiseLimitedPower ? { noiseLimitedPower } : {}),
+    ...(clutterLimitedFundamental ? { clutterLimitedFundamental } : {}),
     ...(poorContact ? { poorContact } : {}),
     ...(diffuseShadow ? { diffuseShadow } : {}),
     ...(lvTgcDb !== undefined ? { lvTgcDb } : {}),
@@ -1027,7 +1053,25 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   };
   if (!best || !view || uncertainApical) {
     if (uncertainApical) {
+      const guided = input.hintViewId ? perView.find((p) => p.id === input.hintViewId) : undefined;
+      const guidedView = guided ? VIEW_TARGETS.find((v) => v.id === guided.id) : undefined;
       if (poorContact) hints.push('Poco contacto: apoya la sonda con más presión (W).');
+      if (guided && guidedView) {
+        const g = guided.analysis;
+        hints.push(
+          ...poseHints(
+            guidedView,
+            heart,
+            input.thorax,
+            control,
+            g.planeAngleDeg ?? 0,
+            g.inPlaneRotationDeg ?? 0,
+            g.offsetCm ?? 0,
+            referenceBeam(guidedView),
+            true,
+          ),
+        );
+      }
       let shadowAdded = false;
       let penetrationHint = false;
       if (shadowFraction > 0.35 && !poorContact) {
@@ -1038,7 +1082,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         }
         penetrationHint = hint === DIFFUSE_SHADOW_HINT;
       }
-      if (!poorContact && !shadowAdded) {
+      if (!guidedView && !poorContact && !shadowAdded) {
         hints.push(
           'Dos planos apicales tienen la misma puntuación baja. Abanica la sonda hasta distinguir sus válvulas y cámaras.',
         );
@@ -1060,6 +1104,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
             lvTgcDb,
             noiseLimitedPower,
             lvBloodTgcDb,
+            clutterLimitedFundamental,
           ),
         );
       }
@@ -1143,6 +1188,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         g.inPlaneRotationDeg ?? 0,
         g.offsetCm ?? 0,
         referenceBeam(guidedView),
+        guided.id !== best.id,
       ),
     );
   }
@@ -1198,6 +1244,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         lvTgcDb,
         noiseLimitedPower,
         lvBloodTgcDb,
+        clutterLimitedFundamental,
       ),
     );
   return {
@@ -1658,13 +1705,21 @@ export function poseHints(
   inPlaneDeg: number,
   offsetCm: number,
   canon = canonicalBeam(view, heart, thorax),
+  switchingView = false,
 ): string[] {
   const hints: string[] = [];
   // Silent once the plane is within 5°. At 8° the tutor went quiet on poses that still lost their landmarks (PSAX-PM
   // tilted 7° loses both papillary muscles, 52): over 10 cases × 9 views at ±6-7° of tilt or rotation, the hint this
   // gate adds took the median score from 74 to 88 (439 of 449 poses better, 2 worse). The presets stay silent: the A5C
   // one is tilted 4.25° and the A4C overview steered 6° in plane, 1.11 cm off, inside the other two gates.
-  if (planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2) return hints;
+  // While transitioning toward a different target view (`switchingView`), tighten the deadband so guidance does not go
+  // quiet while the image still reads as the previous view (e.g. psax-pm → psax-apex).
+  if (
+    switchingView
+      ? planeAngleDeg < 2 && inPlaneDeg < 4 && offsetCm < 0.4
+      : planeAngleDeg < 5 && inPlaneDeg < 10 && offsetCm < 1.2
+  )
+    return hints;
   const beam = beamFrameFromPose(poseFromControl(thorax, c));
   if (isReversedMarker(view, heart, thorax, c, beam, planeAngleDeg, inPlaneDeg, canon)) {
     return ['Marcador al revés: rota la sonda 180° (Shift+Q/E).'];

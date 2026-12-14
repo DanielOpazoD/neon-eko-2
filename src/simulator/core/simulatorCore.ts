@@ -59,7 +59,7 @@ import {
   type Scene,
   type ScenePhysics,
 } from '@/simulator/renderer/types';
-import { analyzeView, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
+import { analyzeView, windowFromSkin, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { constrainAcquisition } from './acquisitionInput';
 import {
@@ -99,8 +99,19 @@ import { resolveQualityTier } from './quality';
 import { routeSimRequest } from './requestRouter';
 import { StripEngine, type StripCtx } from './stripEngine';
 
-const PERSISTENCE_JUMP_COS = Math.cos(25 * Math.PI / 180);
-const PERSISTENCE_JUMP_CM = 1.2;
+const PERSISTENCE_JUMP_COS = Math.cos((7 * Math.PI) / 180);
+const PERSISTENCE_JUMP_CM = 0.45;
+const RODERO_CANONICAL_VIEWS = new Set([
+  'plax',
+  'psax-mv',
+  'psax-av',
+  'a4c',
+  'a5c',
+  'a2c',
+  'rv-focused',
+  'subcostal-4c',
+  'subcostal-ivc',
+]);
 
 /**
  * Headless simulator (spec 32 data flow). Runs in a Web Worker in the app and directly in tests.
@@ -174,6 +185,7 @@ export class SimulatorCore {
   private lastFrameTimeS = NaN;
   private lastPersistence = 0;
   private prevPersistenceKey = '';
+  private prevArtifactKey = '';
   private lastAnalysis: ViewAnalysis | null = null;
   private analysisCounter = 0;
   /**
@@ -202,15 +214,16 @@ export class SimulatorCore {
   private compositor = new FrameCompositor();
   private modelVersion = 0;
   /**
-   * The RV-focused preset as the router last aimed it on the analytic heart, with the patient state it was aimed in. The
-   * preset turns 6-12° from the canonical plane toward the RV (MS also tilts 4°); scored against the canonical plane, the
-   * app's own preset lost 10-31 points in 9 of 10 cases, and HOCM and MS were told to rotate back. Kept for this patient
-   * state (whose models `buildCaseModels` rebuilds identical after a breath-hold or posture round trip) and this session
-   * only. The native (Rodero) heart keeps the canonical reference: its analysis reads the analytic landmarks, and its
-   * focused preset (tilted up to 8°) held fewer of them, HOCM's reading 43 against itself while the canonical pose fell
-   * from 88 to 65.
+   * Session-held preset references whose clinical framing departs from their canonical pose, by view id:
+   * - `rv-focused` on the analytic heart (`focusAnalyticRightVentricle`, turned 6–12° toward the RV)
+   * - `plax` (`framePlaxAtrium`) and `subcostal-4c` (`focusRightAtrium`) on the native Rodero heart,
+   *   once `la`/`ra`/`ivc` landmarks are aligned with the CT volume.
+   * Kept for the matching patient state and anatomy in this session only; cleared on `newSession`.
    */
-  private rvFocusedPreset: { control: ProbeControl; patientKey: string } | null = null;
+  private presetReferences = new Map<
+    string,
+    { control: ProbeControl; patientKey: string; rodero: boolean }
+  >();
   /**
    * The planes the router last aimed for a one-click chamber measurement, by view, with the patient state they were
    * aimed in: the LA-focused A4C/A2C of the LA volume (`focus: 'la'`) and the RV-focused plane of the RA area
@@ -424,9 +437,10 @@ export class SimulatorCore {
       this.analysisSettling = false;
       this.analysisCounter = 0;
       this.prevPersistenceKey = '';
+      this.prevArtifactKey = '';
       this.cine.clear();
       // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
-      this.rvFocusedPreset = null;
+      this.presetReferences.clear();
       this.measurementAims.clear();
     }
     if (newSession || (!input.frozen && input.modality !== this.acquisitionModality)) {
@@ -771,6 +785,7 @@ export class SimulatorCore {
       this.colorDriver.resize(spec.lines * spec.samples);
       this.lastFrameTimeS = NaN;
       this.prevPersistenceKey = '';
+      this.prevArtifactKey = '';
     }
     this.frame.spec = spec;
     const elapsed = Number.isFinite(this.lastFrameTimeS)
@@ -781,15 +796,17 @@ export class SimulatorCore {
     const scene = this.scene(phase);
     const previous = this.cine.newest;
     const pKey = persistenceSettingsKey(inp.settings);
-    // An abrupt move between windows or a pre-grayMap console/echo edit must not mix echoes from different planes or calibrations.
+    // An abrupt move between windows/presets or a pre-grayMap console/artifact edit must not mix echoes from different planes or calibrations.
     const historyFits = previous && previous.acquisition.modelVersion === this.modelVersion
       && !!previous.scene.heartClassifier === !!scene.heartClassifier
       && previous.scene.imageFormation === scene.imageFormation
       && pKey === this.prevPersistenceKey
+      && this.artifactKey === this.prevArtifactKey
       && distance(previous.beam.origin, beam.origin) <= PERSISTENCE_JUMP_CM
       && dot(previous.beam.forward, beam.forward) >= PERSISTENCE_JUMP_COS
       && dot(previous.beam.lateral, beam.lateral) >= PERSISTENCE_JUMP_COS;
     this.prevPersistenceKey = pKey;
+    this.prevArtifactKey = this.artifactKey;
     // The setting weighs the history per acquired frame, not per formed one: at the 27.3 Hz high-tier cadence the history
     // lasted 35 ms instead of the scanner's 14 (68.6 Hz), and leaflets left +14 grey afterimages in the cavity (now +3).
     const acquiredIntervalS =
@@ -917,7 +934,7 @@ export class SimulatorCore {
           modality: inp.modality,
           heartPose: scene.heartPose,
           windowAttenuation: scene.physics.windowAttenuation,
-          presetReference: this.presetReference(),
+          presetReference: this.presetReference(inp.probe),
           hintViewId: inp.hintViewId,
           heldAimViewId: this.heldAimViewId(inp.probe),
           // the shadow hint ends on the remedy the patient lacks (DLI when supine, expiration when breathing in)
@@ -1055,9 +1072,11 @@ export class SimulatorCore {
 
   /** Compute fitted teaching planes from the native anatomy that will be displayed. */
   async requestForDisplay(req: SimRequest): Promise<SimResponse | null> {
-    if (req.kind === 'canonicalControl' &&
-        ['psax-mv', 'psax-av', 'subcostal-4c'].includes(req.viewId) &&
-        this.input.anatomy === 'rodero') {
+    if (
+      req.kind === 'canonicalControl' &&
+      (RODERO_CANONICAL_VIEWS.has(req.viewId) || req.focus === 'mr') &&
+      this.input.anatomy === 'rodero'
+    ) {
       const session = this.sessionEpoch;
       await this.roderoReady();
       if (this.disposed || this.sessionEpoch !== session) return null;
@@ -1065,11 +1084,22 @@ export class SimulatorCore {
     return this.request(req);
   }
 
-  /** The RV-focused preset, while the analytic models it was aimed on are the ones the frames are traced from. */
-  private presetReference(): { viewId: string; control: ProbeControl } | undefined {
-    const p = this.rvFocusedPreset;
-    return p && p.patientKey === this.patientKey && !this.flow.anatomy
-      ? { viewId: 'rv-focused', control: p.control }
+  /** The active window's session-held preset reference, when it matches the patient state and anatomy. */
+  private presetReference(probe: ProbeControl): { viewId: string; control: ProbeControl } | undefined {
+    const win = windowFromSkin(probe.u, probe.v);
+    const rodero = Boolean(this.flow.anatomy);
+    const viewId =
+      win === 'apical' && !rodero
+        ? 'rv-focused'
+        : win === 'parasternal' && rodero
+          ? 'plax'
+          : win === 'subcostal' && rodero
+            ? 'subcostal-4c'
+            : null;
+    if (!viewId) return undefined;
+    const p = this.presetReferences.get(viewId);
+    return p && p.patientKey === this.patientKey && p.rodero === rodero
+      ? { viewId, control: p.control }
       : undefined;
   }
 
@@ -1084,12 +1114,26 @@ export class SimulatorCore {
   request(req: SimRequest): SimResponse | null {
     if (req.kind === 'gpuContext') return this.forceGpuContext(req.action);
     const res = this.route(req);
-    if (req.kind === 'canonicalControl' && (req.focus === 'la' || req.focus === 'ra') && res?.kind === 'canonicalControl')
+    if (
+      req.kind === 'canonicalControl' &&
+      (req.focus === 'la' || req.focus === 'ra' || req.focus === 'mr') &&
+      res?.kind === 'canonicalControl'
+    ) {
       this.measurementAims.set(req.viewId, { control: res.control, patientKey: this.patientKey });
-    // the right-atrial focus («ra») is a measurement's plane, not the view's preset
-    if (req.kind === 'canonicalControl' && req.viewId === 'rv-focused' && req.focus !== 'ra' &&
-        res?.kind === 'canonicalControl' && !this.flow.anatomy) {
-      this.rvFocusedPreset = { control: res.control, patientKey: this.patientKey };
+    }
+    // Measurement-focused planes («la», «ra», «mr») are not the view's own preset reference.
+    if (req.kind === 'canonicalControl' && res?.kind === 'canonicalControl') {
+      const rodero = Boolean(this.flow.anatomy);
+      if (
+        (!rodero && req.viewId === 'rv-focused' && req.focus !== 'ra') ||
+        (rodero && !req.focus && (req.viewId === 'plax' || req.viewId === 'subcostal-4c'))
+      ) {
+        this.presetReferences.set(req.viewId, {
+          control: res.control,
+          patientKey: this.patientKey,
+          rodero,
+        });
+      }
     }
     return res;
   }
