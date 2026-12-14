@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useSimStore } from '@/app/store';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import type { SpectralModality } from '@/simulator/doppler/spectral/spectrum';
@@ -15,6 +16,21 @@ import {
   stepSpectralScale,
   toggleHdZoom,
 } from './imageQuickBarModel';
+
+type ImageQuickBarState = Pick<
+  ReturnType<typeof useSimStore.getState>,
+  | 'autoOptimize'
+  | 'color'
+  | 'cursorThetaRad'
+  | 'frozen'
+  | 'gateDepthCm'
+  | 'modality'
+  | 'setColor'
+  | 'setSettings'
+  | 'setSpectral'
+  | 'settings'
+  | 'spectral'
+>;
 
 /**
  * Minimal contextual hover bar over the bottom of the ultrasound image (only the core knobs of each mode):
@@ -40,7 +56,11 @@ export function ImageQuickBar() {
     })),
   );
   if (s.frozen) return null;
+  return ImageQuickBarView({ s });
+}
 
+/** Pure presenter for `ImageQuickBar` (exported so unit tests can inspect and invoke button handlers directly). */
+export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
   const group = quickBarGroupFor(s.modality);
   const limits = acquisitionLimits(s);
   const sweep = quickBarHasSweep(s.modality) && (
@@ -67,16 +87,19 @@ export function ImageQuickBar() {
           }
         />
         <i className="quick-sep" aria-hidden="true" />
+        {/* Positive baselineShiftMps lowers the zero line on screen (more positive velocity range); negative raises it. */}
         <Stepper
           label="Base"
           value={`${base >= 0 ? '+' : '−'}${Math.abs(base).toFixed(2)}`}
-          less="Bajar línea base color"
-          more="Subir línea base color"
+          less="Bajar línea base color (más rango positivo)"
+          more="Subir línea base color (más rango negativo)"
+          lessIcon={<span aria-hidden="true">↓</span>}
+          moreIcon={<span aria-hidden="true">↑</span>}
           onLess={() =>
-            s.setColor({ baselineShiftMps: stepColorBaseline(s.color.scaleMps, base, -1) })
+            s.setColor({ baselineShiftMps: stepColorBaseline(s.color.scaleMps, base, 1) })
           }
           onMore={() =>
-            s.setColor({ baselineShiftMps: stepColorBaseline(s.color.scaleMps, base, 1) })
+            s.setColor({ baselineShiftMps: stepColorBaseline(s.color.scaleMps, base, -1) })
           }
         />
         <i className="quick-sep" aria-hidden="true" />
@@ -132,19 +155,22 @@ export function ImageQuickBar() {
           }
         />
         <i className="quick-sep" aria-hidden="true" />
+        {/* Positive baselineShiftMps lowers the zero baseline on screen (more positive range); negative raises it. */}
         <Stepper
           label="Base"
           value={baseText}
-          less="Desplazar línea base abajo"
-          more="Desplazar línea base arriba"
+          less="Bajar línea base espectral (más rango positivo)"
+          more="Subir línea base espectral (más rango negativo)"
+          lessIcon={<span aria-hidden="true">↓</span>}
+          moreIcon={<span aria-hidden="true">↑</span>}
           onLess={() =>
             s.setSpectral({
-              baselineShiftMps: stepSpectralBaseline(mod, s.spectral.scaleMps, base, -1),
+              baselineShiftMps: stepSpectralBaseline(mod, s.spectral.scaleMps, base, 1),
             })
           }
           onMore={() =>
             s.setSpectral({
-              baselineShiftMps: stepSpectralBaseline(mod, s.spectral.scaleMps, base, 1),
+              baselineShiftMps: stepSpectralBaseline(mod, s.spectral.scaleMps, base, -1),
             })
           }
         />
@@ -262,6 +288,8 @@ function Stepper(props: {
   more: string;
   onLess: () => void;
   onMore: () => void;
+  lessIcon?: ReactNode;
+  moreIcon?: ReactNode;
 }) {
   return (
     <span className="quick-stepper">
@@ -273,7 +301,7 @@ function Stepper(props: {
         data-tip={props.less}
         onClick={props.onLess}
       >
-        <IconMinus size={13} />
+        {props.lessIcon ?? <IconMinus size={13} />}
       </button>
       <span className="quick-value" aria-live="polite">
         {props.value}
@@ -285,7 +313,7 @@ function Stepper(props: {
         data-tip={props.more}
         onClick={props.onMore}
       >
-        <IconPlus size={13} />
+        {props.moreIcon ?? <IconPlus size={13} />}
       </button>
     </span>
   );

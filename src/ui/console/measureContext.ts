@@ -53,6 +53,7 @@ export function isFreeToolCompatible(
 ): boolean {
   switch (tool) {
     case 'caliper':
+      return modality === '2d' || modality === 'color' || modality === 'm-mode' || modality === 'cmm';
     case 'simpson':
       return modality === '2d' || modality === 'color';
     case 'velocity':

@@ -71,39 +71,109 @@ export function colorBoxHandleCursor(
   return (invertLR ? !diag : diag) ? 'nwse-resize' : 'nesw-resize';
 }
 
+export interface ColorBoxPatch {
+  boxThetaMinRad: number;
+  boxThetaMaxRad: number;
+  boxRMinCm: number;
+  boxRMaxCm: number;
+}
+
+/**
+ * Translate the Color ROI box by `(dt, dr)` inside `[-half, half]` and `[COLOR_BOX_MIN_R_CM, depthCm]`,
+ * preserving its angular width and radial height without squashing or inverting bounds at sector edges.
+ */
+export function moveColorBox(
+  startBox: ColorBoxBounds,
+  dt: number,
+  dr: number,
+  sector: Pick<SectorMapping, 'depthCm' | 'sectorRad'>,
+): ColorBoxPatch {
+  const half = Math.max(0, sector.sectorRad / 2);
+  const loT = Math.min(startBox.t0, startBox.t1);
+  const hiT = Math.max(startBox.t0, startBox.t1);
+  const spanT = Math.min(hiT - loT, 2 * half);
+  const t0 = Math.max(-half, Math.min(half - spanT, loT + dt));
+  const t1 = t0 + spanT;
+
+  const minR = COLOR_BOX_MIN_R_CM;
+  const maxR = Math.max(minR, sector.depthCm);
+  const loR = Math.min(startBox.r0, startBox.r1);
+  const hiR = Math.max(startBox.r0, startBox.r1);
+  const spanR = Math.min(hiR - loR, maxR - minR);
+  const r0 = Math.max(minR, Math.min(maxR - spanR, loR + dr));
+  const r1 = r0 + spanR;
+
+  return {
+    boxThetaMinRad: t0,
+    boxThetaMaxRad: t1,
+    boxRMinCm: r0,
+    boxRMaxCm: r1,
+  };
+}
+
+/**
+ * Center a Color ROI box of size `(2 * halfSpanRad, 2 * halfSpanCm)` at `polar`, clamping the center
+ * so the box stays wholly inside `[-half, half]` and `[COLOR_BOX_MIN_R_CM, depthCm]` with its full size intact.
+ */
+export function centerColorBoxAt(
+  polar: { rCm: number; thetaRad: number },
+  halfSpanRad: number,
+  halfSpanCm: number,
+  sector: Pick<SectorMapping, 'depthCm' | 'sectorRad'>,
+): ColorBoxPatch {
+  const half = Math.max(0, sector.sectorRad / 2);
+  const effHalfRad = Math.min(Math.max(0, halfSpanRad), half);
+  const cTheta = Math.max(-half + effHalfRad, Math.min(half - effHalfRad, polar.thetaRad));
+
+  const minR = COLOR_BOX_MIN_R_CM;
+  const maxR = Math.max(minR, sector.depthCm);
+  const effHalfCm = Math.min(Math.max(0, halfSpanCm), (maxR - minR) / 2);
+  const cR = Math.max(minR + effHalfCm, Math.min(maxR - effHalfCm, polar.rCm));
+
+  return {
+    boxThetaMinRad: cTheta - effHalfRad,
+    boxThetaMaxRad: cTheta + effHalfRad,
+    boxRMinCm: cR - effHalfCm,
+    boxRMaxCm: cR + effHalfCm,
+  };
+}
+
 /** Resize the Color ROI box cleanly from any dragged polar corner while preserving min span and sector bounds. */
 export function resizeColorBoxFromHandle(
   handle: ColorBoxHandleId,
   startBox: ColorBoxBounds,
   curPolar: { rCm: number; thetaRad: number },
   sector: Pick<SectorMapping, 'depthCm' | 'sectorRad'>,
-): {
-  boxThetaMinRad: number;
-  boxThetaMaxRad: number;
-  boxRMinCm: number;
-  boxRMaxCm: number;
-} {
-  const half = sector.sectorRad / 2;
+): ColorBoxPatch {
+  const half = Math.max(0, sector.sectorRad / 2);
+  const minR = COLOR_BOX_MIN_R_CM;
+  const maxR = Math.max(minR, sector.depthCm);
+  const minSpanT = Math.min(COLOR_BOX_MIN_SPAN_RAD, 2 * half);
+  const minSpanR = Math.min(COLOR_BOX_MIN_SPAN_CM, maxR - minR);
   const clampTheta = (th: number) => Math.max(-half, Math.min(half, th));
-  const clampR = (r: number) => Math.max(COLOR_BOX_MIN_R_CM, Math.min(sector.depthCm, r));
+  const clampR = (r: number) => Math.max(minR, Math.min(maxR, r));
 
-  let t0 = startBox.t0;
-  let t1 = startBox.t1;
-  let r0 = startBox.r0;
-  let r1 = startBox.r1;
+  let t0 = Math.min(startBox.t0, startBox.t1);
+  let t1 = Math.max(startBox.t0, startBox.t1);
+  let r0 = Math.min(startBox.r0, startBox.r1);
+  let r1 = Math.max(startBox.r0, startBox.r1);
 
   const isLeft = handle === 'tl' || handle === 'bl';
   const isTop = handle === 'tl' || handle === 'tr';
 
   if (isLeft) {
-    t0 = clampTheta(Math.min(curPolar.thetaRad, t1 - COLOR_BOX_MIN_SPAN_RAD));
+    t1 = clampTheta(Math.max(t1, -half + minSpanT));
+    t0 = clampTheta(Math.min(curPolar.thetaRad, t1 - minSpanT));
   } else {
-    t1 = clampTheta(Math.max(curPolar.thetaRad, t0 + COLOR_BOX_MIN_SPAN_RAD));
+    t0 = clampTheta(Math.min(t0, half - minSpanT));
+    t1 = clampTheta(Math.max(curPolar.thetaRad, t0 + minSpanT));
   }
   if (isTop) {
-    r0 = clampR(Math.min(curPolar.rCm, r1 - COLOR_BOX_MIN_SPAN_CM));
+    r1 = clampR(Math.max(r1, minR + minSpanR));
+    r0 = clampR(Math.min(curPolar.rCm, r1 - minSpanR));
   } else {
-    r1 = clampR(Math.max(curPolar.rCm, r0 + COLOR_BOX_MIN_SPAN_CM));
+    r0 = clampR(Math.min(r0, maxR - minSpanR));
+    r1 = clampR(Math.max(curPolar.rCm, r0 + minSpanR));
   }
 
   return {

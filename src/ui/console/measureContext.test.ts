@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { useSimStore } from '@/app/store';
+import { CaptureBar } from '@/ui/display/CaptureBar';
 import { buildEducationalReport, deriveCalculations } from '@/education/report';
 import { rvVolumeStudy } from '@/education/rvVolumeStudy';
 import { Structure } from '@/simulator/anatomy/tissue';
@@ -111,11 +114,64 @@ describe('measurement context & compatibility helpers', () => {
       suggestedModality: 'm-mode',
     });
     assert.equal(isFreeToolCompatible('caliper', '2d'), true);
+    assert.equal(isFreeToolCompatible('caliper', 'color'), true);
+    assert.equal(isFreeToolCompatible('caliper', 'm-mode'), true);
+    assert.equal(isFreeToolCompatible('caliper', 'cmm'), true);
+    assert.equal(isFreeToolCompatible('caliper', 'pw'), false);
+    assert.equal(isFreeToolCompatible('caliper', 'cw'), false);
+    assert.equal(isFreeToolCompatible('caliper', 'tdi'), false);
+    assert.equal(isFreeToolCompatible('simpson', '2d'), true);
+    assert.equal(isFreeToolCompatible('simpson', 'color'), true);
+    assert.equal(isFreeToolCompatible('simpson', 'm-mode'), false);
+    assert.equal(isFreeToolCompatible('simpson', 'cmm'), false);
+    assert.deepEqual(captureModalityCheck(undefined, 'caliper', 'm-mode'), {
+      ok: true,
+      suggestedModality: null,
+    });
+    assert.deepEqual(captureModalityCheck(undefined, 'caliper', 'cmm'), {
+      ok: true,
+      suggestedModality: null,
+    });
     assert.equal(isFreeToolCompatible('velocity', 'cw'), true);
     assert.equal(isFreeToolCompatible('velocity', '2d'), false);
     assert.equal(isFreeToolCompatible('tapse', 'm-mode'), true);
     assert.equal(isFreeToolCompatible('time', 'pw'), true);
     assert.equal(isFreeToolCompatible('time', '2d'), false);
+  });
+
+  it('shows «Caliper (modo M)» in CaptureBar for M-mode and CMM without blocking with a 2D switch prompt', () => {
+    const staged = <T extends object>(store: { getInitialState: () => T }, patch: Partial<T>, run: () => void) => {
+      const initial = store.getInitialState();
+      const saved: Partial<T> = {};
+      for (const k of Object.keys(patch) as (keyof T)[]) saved[k] = initial[k];
+      Object.assign(initial, patch);
+      try {
+        run();
+      } finally {
+        Object.assign(initial, saved);
+      }
+    };
+    for (const mode of ['sandbox', 'exam'] as const) {
+      for (const modality of ['m-mode', 'cmm'] as const) {
+        staged(
+          useSimStore,
+          { mode, examFinished: false, modality, frozen: true, activeTool: 'caliper', activeMeasurementId: null },
+          () => {
+            const html = renderToStaticMarkup(createElement(CaptureBar));
+            assert.match(html, /Caliper \(modo M\)/, `${mode}/${modality} shows Caliper (modo M)`);
+            assert.doesNotMatch(html, /Cambia a 2D/, `${mode}/${modality} must not demand switching to 2D`);
+            assert.match(html, /en el modo M/, `${mode}/${modality} prompts to click on M-mode`);
+          },
+        );
+      }
+    }
+    staged(
+      useSimStore,
+      { mode: 'sandbox', modality: '2d', frozen: true, activeTool: 'caliper', activeMeasurementId: null },
+      () => {
+        assert.match(renderToStaticMarkup(createElement(CaptureBar)), /Caliper \(2D\)/);
+      },
+    );
   });
 
   it('orders view-matched measurements with active-modality specs first and required specs prioritized', () => {

@@ -5,6 +5,7 @@ import { loadCaseById } from '@/cases';
 import { MEASUREMENT_SPECS, type MeasurementSpec } from '@/simulator/measurements/protocol';
 import { modalityLabel } from '@/simulator/renderer/modality';
 import { phaseTag } from './console/measureContext';
+import { cancelGuidedAutoMeasure } from './display/autoMeasureOrchestrator';
 
 const GROUP_LABEL: Record<MeasurementSpec['group'], string> = {
   lv: 'Ventrículo izquierdo',
@@ -79,6 +80,7 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
                 s.setActiveMeasurement(null);
                 return;
               }
+              cancelGuidedAutoMeasure();
               if (policy.presetsEnabled && !modMatch && spec.modalities[0]) {
                 s.setModality(spec.modalities[0]);
               }

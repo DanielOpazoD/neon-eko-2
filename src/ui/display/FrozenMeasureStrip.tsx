@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/shallow';
 import { activeFrozenPhaseGroup } from '../ChamberPhaseBar';
 import { frozenImageSpecs } from '../console/measureContext';
 import { IconMeasure } from '../icons';
+import { cancelGuidedAutoMeasure } from './autoMeasureOrchestrator';
 
 /**
  * After Freeze, the next labelled measurements of the view and mode sit over the image, as on a scanner's measurement
@@ -61,7 +62,10 @@ export function FrozenMeasureStrip() {
           className="frozen-measure-btn"
           aria-label={`Medir ${spec.label}`}
           data-tip={spec.label}
-          onClick={() => s.setActiveMeasurement(spec.id)}
+          onClick={() => {
+            cancelGuidedAutoMeasure();
+            s.setActiveMeasurement(spec.id);
+          }}
         >
           {spec.shortLabel}
         </button>
