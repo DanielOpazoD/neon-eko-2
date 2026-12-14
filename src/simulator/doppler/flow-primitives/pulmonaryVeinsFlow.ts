@@ -38,12 +38,9 @@ export function samplePulmonaryVeins(
   const sWave = uS > 0 && uS < 1 ? Math.pow(Math.sin(Math.PI * uS), 0.9) : 0;
   // D: mirrors the mitral E wave (conduit), read against the nominal beat's E-wave peak so it keeps this beat's
   // respiratory variation in phase with mitral E without being damped when A > E (e.g. impaired relaxation in severe AS).
-  const qmvMax = (p.venousReferencePeaks ?? p.flowPeaks).mitral;
-  const ePeakPhase = Math.min(0.999, (tm.mitralOpenS + tm.eAccelS) / tables.rrS);
-  const qmvE =
-    !p.venousReferencePeaks && tm.mitralOpenS < tables.rrS
-      ? sampleTable(tables.mitralFlowMlps, ePeakPhase)
-      : 0;
+  const refPeaks = p.venousReferencePeaks ?? p.flowPeaks;
+  const qmvMax = refPeaks.mitral;
+  const qmvE = refPeaks.mitralE ?? 0;
   const qmvRef = qmvE > 1e-3 && qmvE < 0.98 * qmvMax ? qmvE : qmvMax;
   const inE = t > tm.mitralOpenS && t < tm.mitralOpenS + tm.eAccelS + tm.eDecelS + 0.02;
   const inA = tm.hasAWave && t > tm.aStartS && t < tm.aEndS + 0.03;

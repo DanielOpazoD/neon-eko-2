@@ -95,6 +95,7 @@ function isPwGateInLvotAtMidEjection(
   ) {
     return pwLvotCache.result;
   }
+  if (!(ctx.tables.rrS > 0)) return false;
   const midEjPhase =
     (0.5 * (ctx.tables.timings.ejectionStartS + ctx.tables.timings.ejectionEndS)) / ctx.tables.rrS;
   const midEjPose = computeHeartPose(

@@ -1680,4 +1680,70 @@ describe('A4C RUPV ostial inflow plume alignment', () => {
       }
     }
   });
+
+  it('preserves end-expiratory PV D velocity in free breathing when A > E (aortic-stenosis-severe)', () => {
+    const asCase = loadCaseById('aortic-stenosis-severe');
+    const measureOstialD = (respiration: 'expiration' | 'free-breathing', seconds: number): number => {
+      const core = new SimulatorCore(
+        asCase,
+        baseInput({
+          modality: '2d',
+          patient: { position: 'left-lateral', respiration, headElevationDeg: 0 },
+          display: { width: 96, height: 96 },
+        }),
+      );
+      const internals = core as unknown as { flow: FlowFieldParams; tablesVersion: number };
+      const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+      const seg = new Float64Array(6);
+      let version = -1;
+      let maxBeatD = 0;
+      try {
+        for (let t = 0; t < seconds; t += 0.05) {
+          core.step(0.05);
+          if (internals.tablesVersion === version) continue;
+          version = internals.tablesVersion;
+          const { heart, tables } = core.models;
+          const flow = internals.flow;
+          const tm = tables.timings;
+          const pv = flow.pulmonaryVeins;
+          const A = heartAnchors(heart);
+          const ePhase = (tm.mitralOpenS + tm.eAccelS) / tables.rrS;
+          const hp = computeHeartPose(heart, cycleStateAt(tables, ePhase, flow.flowPeaks));
+          const zTop = pv.laCenter.z - pv.laR.z;
+          const zBottom = hp.zAnn + 0.25;
+          const bo = atrialScale(hp.laBooster, pv.laReservoir, hp.state.contraction);
+          pulmonaryVeinSegment(0, pv.laCenter, pv.laR, bo, 0.5 * (zTop + zBottom), 0.5 * (zBottom - zTop), seg, {
+            nx: A.laPostN.x,
+            ny: A.laPostN.y,
+            nz: A.laPostN.z,
+            d: A.laPostD,
+          });
+          fs.vx = fs.vy = fs.vz = fs.dispersion = fs.present = 0;
+          samplePulmonaryVeins(flow, tables, hp, ePhase, seg[0]!, seg[1]!, seg[2]!, fs);
+          maxBeatD = Math.max(maxBeatD, Math.hypot(fs.vx, fs.vy, fs.vz));
+        }
+      } finally {
+        core.dispose();
+      }
+      return maxBeatD;
+    };
+
+    const heldD = measureOstialD('expiration', 1.2);
+    const freeExpD = measureOstialD('free-breathing', 6.0);
+    const coreTruth = new SimulatorCore(asCase, baseInput({ modality: '2d', display: { width: 96, height: 96 } }));
+    const truthD = coreTruth.truth.pulmonaryVein.dMps;
+    coreTruth.dispose();
+    assert.ok(
+      Math.abs(heldD - truthD) <= 0.15 * truthD,
+      `held AS pv-d ${heldD.toFixed(3)} vs truth ${truthD.toFixed(3)} m/s`,
+    );
+    assert.ok(
+      Math.abs(freeExpD - truthD) <= 0.15 * truthD,
+      `free-breathing end-expiratory AS pv-d ${freeExpD.toFixed(3)} vs truth ${truthD.toFixed(3)} m/s`,
+    );
+    assert.ok(
+      Math.abs(freeExpD - heldD) <= 0.05 * heldD,
+      `free-breathing end-expiratory AS pv-d (${freeExpD.toFixed(3)}) must match held expiration (${heldD.toFixed(3)})`,
+    );
+  });
 });
