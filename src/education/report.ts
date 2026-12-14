@@ -566,8 +566,10 @@ export function deriveCalculations(
   const mitralPhtAgg = agg('mitral-pht');
   const mitralPht = mitralPhtAgg?.value ?? null;
   // E/e′ does not estimate filling pressure across a stenotic mitral valve (ASE 2016/2025), the case text says so too.
-  // The learner's own MVA by PHT tells it: 1.10 cm² in severe MS, 3.2-5.4 cm² in the nine other cases.
-  const mitralStenosis = mitralPht !== null && mitralPht > 0 && mvaFromPht(mitralPht) <= 1.5;
+  // Detected from either MVA by PHT ≤ 1.5 cm² or CW transmitral mean gradient ≥ 5 mmHg.
+  const mitralStenosis =
+    (mitralPht !== null && mitralPht > 0 && mvaFromPht(mitralPht) <= 1.5) ||
+    (mitral !== null && mitral.value >= 5);
   if (mitralPht !== null && mitralPht > 0) {
     const mva = mvaFromPht(mitralPht);
     rows.push({
@@ -697,7 +699,7 @@ export function deriveCalculations(
       value: `${rvsp.toFixed(0)} mmHg`,
       num: rvsp,
       formula: '4·Vmax IT² + PAD',
-      inputs: `Vmax IT ${tr.toFixed(2)} m/s${window ? ' · ' + (window === 'apical' ? 'apical' : 'paraesternal') : ''}${beatNote(trAgg)}, PAD ${rap.rapMmHg} mmHg (${rap.basis})`,
+      inputs: `Vmax IT ${tr.toFixed(2)} m/s${showViewFeedback && window ? ' · ' + (window === 'apical' ? 'apical' : 'paraesternal') : ''}${beatNote(trAgg)}, PAD ${rap.rapMmHg} mmHg (${rap.basis})`,
     });
   }
   // RV/LV basal ratio > 1.0 (ESC/ERS 2022, ASE 2025): both diameters from A4C in one study. The RV-focused view cuts

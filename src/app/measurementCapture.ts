@@ -1,4 +1,4 @@
-import { venaContractaPlacement } from '@/simulator/measurements/mitralVenaContracta';
+import { pisaPlacement, venaContractaPlacement } from '@/simulator/measurements/mitralVenaContracta';
 import type { GateInfo, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec, type MeasurementSpec } from '@/simulator/measurements/protocol';
@@ -205,6 +205,13 @@ export function evaluateCapture(
     ctx.segmentEndsOutside = s.ends;
     if (spec.id === 'mr-vena-contracta')
       ctx.mitralNeckPlacement = venaContractaPlacement(
+        hud.mitralNeck,
+        extras.segment[0],
+        extras.segment[1],
+        hud.sector.pxPerCm,
+      );
+    if (spec.id === 'mr-pisa-radius')
+      ctx.mitralPisaPlacement = pisaPlacement(
         hud.mitralNeck,
         extras.segment[0],
         extras.segment[1],

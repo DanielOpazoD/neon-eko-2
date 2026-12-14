@@ -10,7 +10,7 @@ import {
 import type { Measurement, MeasurementKind } from '@/simulator/measurements/types';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { getFinding } from './impression';
-import { aggregateProtocolMeasurement, aggregateValidProtocolMeasurement } from './multiBeat';
+import { aggregateProtocolMeasurement, aggregateValidProtocolMeasurement, currentStudy } from './multiBeat';
 import type { DerivedRow } from './report';
 
 /**
@@ -253,13 +253,14 @@ export function reportSections(
     const i = MEASUREMENT_SPECS.findIndex((s) => s.id === id);
     return i < 0 ? MEASUREMENT_SPECS.length : i;
   };
-  const protocolIds = [...new Set(measurements.flatMap((m) => (m.measurementId ? [m.measurementId] : [])))]
+  const studyMs = currentStudy(measurements);
+  const protocolIds = [...new Set(studyMs.flatMap((m) => (m.measurementId ? [m.measurementId] : [])))]
     .sort((a, b) => protocolOrder(a) - protocolOrder(b));
   for (const id of protocolIds) {
     const spec = getMeasurementSpec(id);
     // the current study's beat average; a parameter with no usable beat still shows its latest value
-    const agg = aggregateProtocolMeasurement(measurements, id);
-    const latest = agg?.latest ?? measurements.findLast((m) => m.measurementId === id)!;
+    const agg = aggregateProtocolMeasurement(studyMs, id);
+    const latest = agg?.latest ?? studyMs.findLast((m) => m.measurementId === id)!;
     const shown = formatFlaggedReportValue(agg?.value ?? latest.value, latest.units, id, latest.kind, sex, age);
     const line: ReportLine = {
       id,
@@ -277,7 +278,7 @@ export function reportSections(
     if (replaced.has(id)) replacedTraces.set(id, line.traceId);
     else lines.get(spec ? sectionOfSpec(spec) : 'other')!.push(line);
   }
-  for (const m of measurements) {
+  for (const m of studyMs) {
     if (m.measurementId) continue;
     lines.get('other')!.push({
       id: m.id, source: 'measurement', label: m.label,
@@ -440,6 +441,37 @@ function supportingValue(
   // not quoted; LAVI is excluded in AF and in moderate/severe MR (not mild MR such as HOCM)
   if (id === 'filling-pressure-elevated') {
     const ee = by('e-eprime');
+    if (truth?.rhythm === 'atrial-fibrillation') {
+      // ASE 2025 Figure 8 (AF LAP): septal E/e′ > 11, E ≥ 1.0 m/s, TR > 2.8 m/s, DT ≤ 160 ms (LAVI excluded).
+      const mva = derivedExact(by('mva-pht'));
+      const mitralMg = derivedExact(by('mitral-mean-gradient'));
+      const msPresent =
+        (Number.isFinite(mva) && mva > 0 && mva <= 1.5) || (Number.isFinite(mitralMg) && mitralMg >= 5);
+      const eVal = validMeasure('mitral-e')?.value;
+      const esVal = validMeasure('e-prime-septal')?.value;
+      const septalEeRaw = msPresent
+        ? NaN
+        : eVal !== undefined && esVal !== undefined && esVal > 0
+          ? (eVal * 100) / esVal
+          : ee && ee.label.endsWith('septal')
+            ? derivedExact(ee)
+            : NaN;
+      const formatAbove = (v: number, limit: number) => {
+        if (!Number.isFinite(v) || v <= limit) return null;
+        let fixed = v.toFixed(1);
+        if (Number(fixed) <= limit) {
+          const two = v.toFixed(2);
+          if (Number(two) > limit) fixed = two;
+        }
+        return esDecimal(fixed);
+      };
+      return (
+        named('E/e′ septal', formatAbove(septalEeRaw, 11)) ??
+        named('E', measureIf('mitral-e', (v) => v >= 1.0)) ??
+        named('IT', abnormal('tr-vmax', 'alto')) ??
+        named('TD', measureIf('mitral-dt', (v) => v > 0 && v <= 160))
+      );
+    }
     const eeRange =
       ee?.num === undefined && ee ? (ee.label.endsWith('septal') ? 'e-eprime-septal' : 'e-eprime-lateral') : 'e-eprime';
     const mrRf = derivedExact(by('mr-rf'));
@@ -450,7 +482,7 @@ function supportingValue(
       (Number.isFinite(mrRf) && mrRf >= 30) ||
       (Number.isFinite(mrEroa) && mrEroa >= 0.2) ||
       (!hasQuantMr && mrVc !== undefined && Number.isFinite(mrVc) && mrVc >= 0.5);
-    const laReliable = truth?.rhythm !== 'atrial-fibrillation' && !significantMr;
+    const laReliable = !significantMr;
     return (
       named('E/e′', derivedFlagged(ee, eeRange, 'alto')) ??
       named('IT', abnormal('tr-vmax', 'alto')) ??

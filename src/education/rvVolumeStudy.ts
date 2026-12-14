@@ -1,6 +1,6 @@
 import { sameAcquisitionPose, sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
-import { hasInvalidTechnique } from './multiBeat';
+import { currentStudy, hasInvalidTechnique } from './multiBeat';
 
 /** What lets the two phases be read as one beat of one acquisition. */
 export type RvPairBasis = 'joint-capture' | 'same-beat' | 'legacy';
@@ -97,7 +97,7 @@ function comparePhases(
 export function rvVolumeStudy(measurements: readonly Measurement[]): RvVolumeStudy {
   let ed: Measurement | null = null;
   let es: Measurement | null = null;
-  for (const m of measurements) {
+  for (const m of currentStudy(measurements)) {
     if (isTruncatedAutoVolume(m) || hasInvalidTechnique(m)) continue;
     if (m.measurementId === 'rv-edv') ed = m;
     else if (m.measurementId === 'rv-esv') es = m;

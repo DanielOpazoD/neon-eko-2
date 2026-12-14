@@ -13,6 +13,7 @@ import {
 } from '@/simulator/renderer/scanConvert';
 import type { AcquisitionSettings, PolarFrameSpec } from '@/simulator/renderer/types';
 import { sectorCmToPixel } from './autoVolume';
+import { inPhaseWindow } from './phaseWindow';
 
 /**
  * Pure 2D polar Parasternal Long-Axis (PLAX) automatic linear measurements (ASE/EACVI 2015/2019):
@@ -1001,7 +1002,11 @@ export function extractPlaxLaAp(
     if (t < tMin) tMin = t;
     if (t > tMax) tMax = t;
   }
-  const aoT = ao.areaCm2 > 0 ? (ao.cx - la.cx) * uLv.ux + (ao.cy - la.cy) * uLv.uy : 0;
+  const rawAoT = ao.areaCm2 > 0 ? (ao.cx - la.cx) * uLv.ux + (ao.cy - la.cy) * uLv.uy : 0;
+  const aoT =
+    tMin + 0.4 <= tMax - 0.4
+      ? Math.max(tMin + 0.4, Math.min(tMax - 0.4, rawAoT))
+      : (tMin + tMax) / 2;
   const stepCm = 0.025;
   let best: { seg: CmSegment; score: number } | null = null;
 
@@ -1031,9 +1036,10 @@ export function extractPlaxLaAp(
     // Prefer rays whose anterior edge lies behind the aortic root wall (classic ASE LA AP station)
     const e0 = sampleAtCm(g, ox + pLv.px * (run.s0 - 0.16), oy + pLv.py * (run.s0 - 0.16));
     if (e0 === Structure.None) continue;
-    const behindAo = e0 === Structure.AorticRoot || e0 === Structure.LaWall;
+    const behindAo =
+      e0 === Structure.AorticRoot || e0 === Structure.AscendingAorta || e0 === Structure.LaWall;
 
-    const score = len * 0.45 + (behindAo ? 1.5 : 0) - Math.abs(t - aoT) * 0.9;
+    const score = len * 0.45 + (behindAo ? 1.5 : 0) - Math.abs(t - aoT) * 0.15;
     if (!best || score > best.score) {
       best = { seg: segFromRay(ox, oy, pLv.px, pLv.py, run.s0, run.s1), score };
     }
@@ -1075,32 +1081,126 @@ function sampleSegmentOnFrame(
   };
 }
 
-type PhasePick = { frame: CineFrame; offset: number; distance: number };
+type PhasePick = { frame: CineFrame; offset: number; distance: number; inWin: boolean };
 
 function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks, frozen: boolean) {
   const matches = chamberCineRun(cine, displayed);
-  const beats = new Map<number, { ed?: PhasePick; mid?: PhasePick; es?: PhasePick }>();
+  const beats = new Map<
+    number,
+    { edSame?: PhasePick; edPre?: PhasePick; mid?: PhasePick; es?: PhasePick }
+  >();
+  const betterPick = (cand: PhasePick, prev?: PhasePick) =>
+    !prev || (cand.inWin !== prev.inWin ? cand.inWin : cand.distance < prev.distance);
+
   for (let offset = 0; offset > -cine.length; offset--) {
     const frame = cine.select(offset)!;
-    if (!matches(frame) || (frozen && frame.beatIndex !== displayed.beatIndex)) continue;
+    if (!matches(frame)) continue;
     const marks = frame.acquisition.phaseMarks ?? fallback;
+    const p = frame.phase;
+
+    // Pre-QRS frames (phase >= 1 - MAX_PHASE_DIST) represent end-diastole for the next cycle (beatIndex + 1).
+    if (p >= 1 - MAX_PHASE_DIST) {
+      const nextBeat = frame.beatIndex + 1;
+      if (!frozen || nextBeat === displayed.beatIndex) {
+        const picks = beats.get(nextBeat) ?? {};
+        const cand: PhasePick = {
+          frame,
+          offset,
+          distance: 1 - p,
+          inWin: inPhaseWindow('ed', p, marks) === true,
+        };
+        if (betterPick(cand, picks.edPre)) picks.edPre = cand;
+        beats.set(nextBeat, picks);
+      }
+    }
+
+    if (frozen && frame.beatIndex !== displayed.beatIndex) continue;
     const mid = marks.ejectionStart + 0.42 * (marks.ejectionEnd - marks.ejectionStart);
     const picks = beats.get(frame.beatIndex) ?? {};
-    for (const [key, phase] of [['ed', 0], ['mid', mid], ['es', marks.endSystole]] as const) {
-      // Once the mitral valve opens, the LV can already be filling despite proximity to ES.
-      if (key === 'es' && frame.phase > marks.mitralOpen) continue;
-      const distance = Math.abs(frame.phase - phase);
-      if (distance <= MAX_PHASE_DIST && distance < (picks[key]?.distance ?? Infinity)) {
-        picks[key] = { frame, offset, distance };
+    if (p <= MAX_PHASE_DIST) {
+      const cand: PhasePick = {
+        frame,
+        offset,
+        distance: p,
+        inWin: inPhaseWindow('ed', p, marks) === true,
+      };
+      if (betterPick(cand, picks.edSame)) picks.edSame = cand;
+    }
+    const midDist = Math.abs(p - mid);
+    if (midDist <= MAX_PHASE_DIST) {
+      const cand: PhasePick = {
+        frame,
+        offset,
+        distance: midDist,
+        inWin: inPhaseWindow('mid-systole', p, marks) === true,
+      };
+      if (betterPick(cand, picks.mid)) picks.mid = cand;
+    }
+    // Once the mitral valve opens, the LV can already be filling despite proximity to ES.
+    if (p <= marks.mitralOpen) {
+      const esDist = Math.abs(p - marks.endSystole);
+      if (esDist <= MAX_PHASE_DIST) {
+        const cand: PhasePick = {
+          frame,
+          offset,
+          distance: esDist,
+          inWin: inPhaseWindow('es', p, marks) === true,
+        };
+        if (betterPick(cand, picks.es)) picks.es = cand;
       }
     }
     beats.set(frame.beatIndex, picks);
   }
-  for (const { ed, mid, es } of beats.values()) {
-    if (!ed || !es || ed.offset >= es.offset) continue;
-    return { ed, es, mid: mid && mid.offset > ed.offset && mid.offset < es.offset ? mid : undefined };
+
+  let best:
+    | {
+        ed: PhasePick;
+        es: PhasePick;
+        mid?: PhasePick;
+        inCount: number;
+        hasMid: boolean;
+        sameBeatEd: boolean;
+        totalDist: number;
+      }
+    | null = null;
+
+  for (const { edSame, edPre, mid, es } of beats.values()) {
+    if (!es) continue;
+    const validSame = edSame && edSame.offset < es.offset ? edSame : undefined;
+    const validPre = edPre && edPre.offset < es.offset ? edPre : undefined;
+    // Prefer a same-beat ED frame inside the ED window (<= 0.04); use a pre-QRS ED frame (>= 0.94)
+    // only when no same-beat frame falls inside the window (or when neither is in-window and pre-QRS is closer).
+    const ed =
+      validSame?.inWin
+        ? validSame
+        : validPre?.inWin
+          ? validPre
+          : validSame && validPre
+            ? validPre.distance < validSame.distance
+              ? validPre
+              : validSame
+            : validSame ?? validPre;
+    if (!ed) continue;
+    const validMid = mid && mid.offset > ed.offset && mid.offset < es.offset ? mid : undefined;
+    const inCount = (ed.inWin ? 1 : 0) + (validMid?.inWin ? 1 : 0) + (es.inWin ? 1 : 0);
+    const hasMid = validMid !== undefined;
+    const sameBeatEd = ed.frame.beatIndex === es.frame.beatIndex;
+    const totalDist = ed.distance + (validMid?.distance ?? MAX_PHASE_DIST) + es.distance;
+
+    const wins =
+      !best ||
+      inCount > best.inCount ||
+      (inCount === best.inCount &&
+        (hasMid !== best.hasMid
+          ? hasMid
+          : sameBeatEd !== best.sameBeatEd
+            ? sameBeatEd
+            : inCount < 3 && totalDist < best.totalDist));
+    if (wins) {
+      best = { ed, es, mid: validMid, inCount, hasMid, sameBeatEd, totalDist };
+    }
   }
-  return null;
+  return best ? { ed: best.ed, es: best.es, mid: best.mid } : null;
 }
 
 /**
@@ -1175,8 +1275,8 @@ export function computeAutoPlaxMeasurements(
       frameId: cf.frameId,
       phase: cf.phase,
       timeS: cf.timeS,
-      beatIndex: cf.beatIndex,
-      rrS: cf.rrS,
+      beatIndex: esFrame.beatIndex,
+      rrS: esFrame.rrS,
       sector,
       viewId: cf.analysis?.bestViewId ?? null,
       viewScore: cf.analysis?.score ?? null,

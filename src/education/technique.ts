@@ -45,6 +45,7 @@ export interface GateContext {
 export interface MeasurementContext {
   lvotPwSamSite?: 'proximal' | 'accelerating';
   mitralNeckPlacement?: 'ok' | 'unseen' | 'site' | 'angle';
+  mitralPisaPlacement?: 'ok' | 'unseen' | 'site' | 'side';
   aorticNeckPlacement?: 'ok' | 'unseen' | 'site' | 'angle';
   verifiedTrEnvelope?: boolean;
   verifiedMitralEnvelope?: boolean;
@@ -330,10 +331,22 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         }
       } else if (pl.segment === 'jet' || pl.segment === 'space') {
         const aortic = spec.id === 'ar-vena-contracta';
-        const neck = aortic ? ctx.aorticNeckPlacement : spec.id === 'mr-vena-contracta' ? ctx.mitralNeckPlacement : 'ok';
+        const pisa = spec.id === 'mr-pisa-radius';
+        const neck = aortic
+          ? ctx.aorticNeckPlacement
+          : pisa
+            ? ctx.mitralPisaPlacement
+            : spec.id === 'mr-vena-contracta'
+              ? ctx.mitralNeckPlacement
+              : 'ok';
         if (neck !== 'ok') {
-          const msg =
-            neck === 'angle'
+          const msg = pisa
+            ? neck === 'side'
+              ? 'Mide el radio PISA hacia el lado ventricular (VI) del orificio mitral, no hacia la aurícula izquierda.'
+              : neck === 'site'
+                ? 'Sitúa un extremo del cáliper en el orificio regurgitante mitral y el otro en el borde de aliasing.'
+                : 'Congela un cuadro sistólico con color visible en la insuficiencia mitral para medir el radio PISA.'
+            : neck === 'angle'
               ? 'Orienta el cáliper perpendicular al chorro en su cuello.'
               : neck === 'site'
                 ? aortic

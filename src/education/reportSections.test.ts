@@ -1200,3 +1200,133 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     assert.equal(conclusionLine('ar-mild', [], [arPht(185)], male), 'Insuficiencia aórtica leve');
   });
 });
+
+describe('MS gradient E/e′ suppression, RVSP exam privacy, AF ASE 2025 conclusions, and study isolation', () => {
+  it('suppresses E/e′ and E/Vp when CW mitral mean gradient >= 5 mmHg even without mitral-pht', () => {
+    const baseMs = [
+      meas('mitral-e', 1.8, { modality: 'cw', sourceViewId: 'a4c' }),
+      meas('e-prime-septal', 6.0, { modality: 'tdi', sourceViewId: 'a4c' }),
+      meas('e-prime-lateral', 8.0, { modality: 'tdi', sourceViewId: 'a4c' }),
+      meas('cmm-vp', 30, { modality: 'cmm', sourceViewId: 'a4c' }),
+    ];
+    // Without stenosis: E/e′ and E/Vp are derived
+    const clean = deriveCalculations(baseMs);
+    assert.ok(clean.some((d) => d.id === 'e-eprime'));
+    assert.ok(clean.some((d) => d.id === 'e-vp'));
+
+    // With CW transmitral mean gradient >= 5 mmHg (no mitral-pht): both E/e′ and E/Vp are suppressed
+    const msGradHigh = meas('mitral-vti', 80, {
+      modality: 'cw',
+      sourceViewId: 'a4c',
+      rrS: 0.8,
+      mitralCwRhythm: 'sinus',
+      derived: { meanGradientMmHg: 9.5 },
+    });
+    const suppressed = deriveCalculations([...baseMs, msGradHigh]);
+    assert.ok(suppressed.some((d) => d.id === 'mitral-mean-gradient'));
+    assert.ok(!suppressed.some((d) => d.id === 'e-eprime'));
+    assert.ok(!suppressed.some((d) => d.id === 'e-vp'));
+
+    // With CW transmitral mean gradient < 5 mmHg: E/e′ and E/Vp stay present
+    const msGradLow = meas('mitral-vti', 30, {
+      modality: 'cw',
+      sourceViewId: 'a4c',
+      rrS: 0.8,
+      mitralCwRhythm: 'sinus',
+      derived: { meanGradientMmHg: 3.0 },
+    });
+    const kept = deriveCalculations([...baseMs, msGradLow]);
+    assert.ok(kept.some((d) => d.id === 'e-eprime'));
+    assert.ok(kept.some((d) => d.id === 'e-vp'));
+  });
+
+  it('hides the TR acoustic window label in RVSP inputs during exam mode (showViewFeedback = false)', () => {
+    const tr = meas('tr-vmax', 3.4, {
+      modality: 'cw',
+      sourceViewId: 'psax-av',
+      trComparison: { window: 'parasternal', windows: { apical: null, parasternal: 3.4 }, beats: [{ beatIndex: 1, speedMps: 3.4 }] },
+    });
+    const ivcExp = meas('ivc-diameter', 2.4, { modality: '2d', sourceViewId: 'subcostal-ivc' });
+    const ivcInsp = meas('ivc-diameter-inspiration', 2.0, { modality: '2d', sourceViewId: 'subcostal-ivc' });
+    const visible = deriveCalculations([tr, ivcExp, ivcInsp], null, true).find((d) => d.id === 'rvsp')!;
+    const hidden = deriveCalculations([tr, ivcExp, ivcInsp], null, false).find((d) => d.id === 'rvsp')!;
+    assert.match(visible.inputs, /paraesternal/);
+    assert.doesNotMatch(hidden.inputs, /paraesternal|apical/i);
+  });
+
+  it('supports ASE 2025 Figure 8 AF criteria in conclusionLine for filling-pressure-elevated', () => {
+    const afTruth = { sex: 'female' as const, ageYears: 74, rhythm: 'atrial-fibrillation' };
+    // 1. Septal E/e′ > 11 (e.g. 12.5, below sinus cut-off 14/15) supports elevated LAP in AF
+    assert.equal(
+      conclusionLine(
+        'filling-pressure-elevated',
+        [],
+        [meas('mitral-e', 0.875, { modality: 'pw' }), meas('e-prime-septal', 7.0, { modality: 'tdi' })],
+        afTruth,
+      ),
+      'Presión de llenado izquierda elevada (E/e′ septal 12,5)',
+    );
+    // Also supports single-site derived septal E/e′ > 11
+    assert.equal(
+      conclusionLine(
+        'filling-pressure-elevated',
+        [derivedRow('e-eprime', 'E/e′ septal', '12.5')],
+        [],
+        afTruth,
+      ),
+      'Presión de llenado izquierda elevada (E/e′ septal 12,5)',
+    );
+    // 2. E >= 1.0 m/s
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [], [meas('mitral-e', 1.15, { modality: 'pw' })], afTruth),
+      'Presión de llenado izquierda elevada (E 1,15 m/s)',
+    );
+    // 3. TR > 2.8 m/s
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [], [meas('tr-vmax', 3.1, { modality: 'cw' })], afTruth),
+      'Presión de llenado izquierda elevada (IT 3,10 m/s)',
+    );
+    // 4. DT <= 160 ms
+    assert.equal(
+      conclusionLine('filling-pressure-elevated', [], [meas('mitral-dt', 145, { modality: 'pw' })], afTruth),
+      'Presión de llenado izquierda elevada (TD 145 ms)',
+    );
+    // Normal AF values and LAVI alone attach nothing
+    assert.equal(
+      conclusionLine(
+        'filling-pressure-elevated',
+        [derivedRow('la-volume-index', 'IVAI', '48 mL/m²', 48)],
+        [
+          meas('mitral-e', 0.8, { modality: 'pw' }),
+          meas('e-prime-septal', 8.0, { modality: 'tdi' }),
+          meas('tr-vmax', 2.5, { modality: 'cw' }),
+          meas('mitral-dt', 180, { modality: 'pw' }),
+        ],
+        afTruth,
+      ),
+      'Presión de llenado izquierda elevada',
+    );
+  });
+
+  it('isolates reportSections and RV volume derivations strictly to currentStudy', () => {
+    const epoch1 = { caseId: 'pulmonary-hypertension-rv', sessionEpoch: 1, anatomy: 'analytic' } as Measurement['acquisition'];
+    const epoch2 = { caseId: 'pulmonary-hypertension-rv', sessionEpoch: 2, anatomy: 'analytic' } as Measurement['acquisition'];
+    const oldRvEd = meas('rv-edv', 130, { sourceViewId: 'rv-focused', beatIndex: 3, derived: { areaCm2: 20 }, acquisition: epoch1 });
+    const oldRvEs = meas('rv-esv', 70, { sourceViewId: 'rv-focused', beatIndex: 3, derived: { areaCm2: 14 }, acquisition: epoch1 });
+    const oldFree = meas(null, 4.2, { label: 'Libre anterior', acquisition: epoch1 });
+    const oldInvalid = meas('aortic-root', 3.4, {
+      sourceViewId: 'plax',
+      acquisition: epoch1,
+      technique: { score: 0.3, findings: [{ code: 'phase', level: 'invalid', message: 'fase' }] },
+    });
+    const currentEdd = meas('lv-edd', 4.8, { sourceViewId: 'plax', acquisition: epoch2 });
+
+    const all = [oldRvEd, oldRvEs, oldFree, oldInvalid, currentEdd];
+    const derived = deriveCalculations(all);
+    assert.ok(!derived.some((d) => d.id === 'ef-rv' || d.id === 'sv-rv' || d.id === 'rv-fac'));
+
+    const sections = reportSections(all, derived, male, false);
+    const ids = sections.flatMap((s) => s.lines.map((l) => l.id));
+    assert.deepEqual(ids, ['lv-edd']);
+  });
+});

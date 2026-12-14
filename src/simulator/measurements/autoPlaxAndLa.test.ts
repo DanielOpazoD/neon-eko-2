@@ -677,4 +677,92 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       core.dispose();
     }
   });
+
+  it('uses circular pre-QRS ED phase window and avoids false phase warnings in tamponade at 20 Hz and 31.25 Hz', () => {
+    for (const { steps, stepS, label } of [
+      { steps: 42, stepS: 0.032, label: '31.25Hz' },
+      { steps: 50, stepS: 0.05, label: '20Hz' },
+    ]) {
+      const { core } = runCoreCine('pericardial-effusion-tamponade', 'plax', {
+        sectorDeg: 100,
+        steps,
+        stepS,
+      });
+      try {
+        const resp = core.request({ kind: 'autoPlax' });
+        assert.ok(resp?.kind === 'autoPlax' && resp.result.ok, `${label}: autoPlax should succeed`);
+        assert.equal(
+          new Set(resp.result.calipers.map((c) => c.beatIndex)).size,
+          1,
+          `${label}: unified cycle beatIndex`,
+        );
+        for (const cal of resp.result.calipers) {
+          const tech = evaluateTechnique(specById(cal.measurementId), {
+            modality: cal.acquisition.modality,
+            viewId: cal.viewId,
+            viewScore: cal.viewScore,
+            phase: cal.phase,
+            phaseMarks: cal.acquisition.phaseMarks,
+            gate: null,
+            segmentStructures: cal.segmentStructures,
+            segmentEndsOutside: cal.segmentEndsOutside,
+            userAssisted: true,
+          });
+          assert.equal(
+            tech.findings.find((f) => f.code === 'phase')?.level,
+            'ok',
+            `${label} ${cal.measurementId} phase=${cal.phase.toFixed(3)}`,
+          );
+        }
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('extractPlaxLaAp improves Rodero, MVP, and AF without causing false-positive dilation in normal, AR, or inferior RWMA', async () => {
+    // Analytic cases
+    const checkAnalytic = (
+      def: ReturnType<typeof loadCaseById>,
+      label: string,
+      pred: (v: number) => boolean,
+    ) => {
+      const { core } = runCoreCine(def, 'plax', { sectorDeg: 100 });
+      try {
+        const resp = core.request({ kind: 'autoPlax' });
+        assert.ok(resp?.kind === 'autoPlax' && resp.result.ok, label);
+        const la = resp.result.calipers.find((c) => c.measurementId === 'la-ap');
+        assert.ok(la, `${label}: missing la-ap`);
+        assert.ok(pred(la.valueCm), `${label}: unexpected la-ap=${la.valueCm.toFixed(2)} cm`);
+      } finally {
+        core.dispose();
+      }
+    };
+    checkAnalytic(loadCaseById('mvp-primary-mr'), 'mvp-primary-mr', (v) => v >= 4.3 && v <= 4.7);
+    checkAnalytic(makeAfTestCase(), 'fixture-af-diastolic', (v) => v > 3.85 && v <= 4.8);
+    checkAnalytic(loadCaseById('normal-excellent-window'), 'normal', (v) => v <= 4.0);
+    checkAnalytic(loadCaseById('aortic-regurgitation-severe'), 'ar', (v) => v <= 4.0);
+    checkAnalytic(loadCaseById('inferior-rwma'), 'inferior-rwma', (v) => v <= 4.0);
+
+    // Rodero anatomy
+    const c = loadCaseById('normal-excellent-window');
+    const input = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
+    input.settings = { ...input.settings, depthCm: 16, sectorDeg: 100 };
+    const core = new SimulatorCore(c, input, {
+      fetchAsset: async (path) => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
+    });
+    try {
+      await core.roderoReady();
+      const preset = core.request({ kind: 'canonicalControl', viewId: 'plax' });
+      assert(preset?.kind === 'canonicalControl');
+      core.setInput({ ...input, probe: preset.control });
+      for (let i = 0; i < 42; i++) core.step(0.032);
+      const resp = core.request({ kind: 'autoPlax' });
+      assert.ok(resp?.kind === 'autoPlax' && resp.result.ok);
+      const la = resp.result.calipers.find((cal) => cal.measurementId === 'la-ap');
+      assert.ok(la && la.valueCm >= 2.55, `Rodero LA AP expected >= 2.55 cm, got ${la?.valueCm.toFixed(2)}`);
+    } finally {
+      core.dispose();
+    }
+  });
 });
