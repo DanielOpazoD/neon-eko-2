@@ -707,7 +707,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     pvWidths,
     pvHalf: A.pvR * Math.sin(Math.PI / 3) * 0.95,
     pvSegLen,
-    pvThickness: 0.06,
+    pvThickness: 0.075,
     tvRing: [tv.cx, tv.cy, tv.cz, tv.R * 0.98],
   };
   return {

@@ -8,6 +8,7 @@ import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
 import { PA_WALL_CM } from '@/simulator/anatomy/greatVessels';
 import { WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
 import { WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '@/simulator/anatomy/lvGeometry';
+import { PV_LEFT_SUP_Y_ANALYTIC } from '@/simulator/anatomy/pulmonaryVeins';
 
 /**
  * GLSL chamber & great-vessel geometry helpers (LV bullet profile, wall thickness, RV crescent
@@ -232,9 +233,37 @@ float tvInflowSdf(vec3 p) {
 vec3 rvCrescent(vec3 p, float az) {
   vec4 rr = rvRadii(az, p.z, CONTRACTION, TVZ, RV_COLLAPSE);
   float rIn = rr.x, u = rr.y;
-  if (u <= 1e-6 || u >= 1.0 - 1e-6) return vec3(1e3, rIn, rIn);
   float L = LV_LEN;
   float zApex = RV_APEX_FRAC * L;
+  float r = length(p.xy);
+  if (u <= 1e-6 || u >= 1.0 - 1e-6) {
+    if (LA_FREE_WALL_CURVE < 0.5) return vec3(1e3, rIn, rIn);
+    float azN = az < 0.0 ? az + TWO_PI : az;
+    float dAngA = abs(azN - RV_AZA);
+    if (dAngA > PI) dAngA = TWO_PI - dAngA;
+    float dAngP = abs(azN - RV_AZP);
+    if (dAngP > PI) dAngP = TWO_PI - dAngP;
+    float tvOff = tvOffsetAt(p.xy);
+    float wT = p.z > 0.25 * L ? min(1.0, (p.z - 0.25 * L) / (0.35 * L)) : 0.0;
+    float apicalTaper = 0.12 * wT * wT;
+    bool firstIsA = dAngA <= dAngP;
+    float dOut = 1e3;
+    for (int step = 0; step < 2; step++) {
+      bool isA = step == 0 ? firstIsA : !firstIsA;
+      float dAng = isA ? dAngA : dAngP;
+      if (step == 1 && r * dAng + 2.5 * min(r * dAng, 0.35) >= dOut) break;
+      vec4 rrE = rvRadii(isA ? RV_AZA + 1e-4 : RV_AZP - 1e-4, p.z, CONTRACTION, TVZ, RV_COLLAPSE);
+      float rInE = rrE.x;
+      float rOutE = rInE + max(0.0, rrE.w - apicalTaper);
+      float dRad = max(max(rInE - r, r - rOutE), 0.0);
+      float arc = max(r, rInE) * dAng;
+      float dAz = arc + 2.5 * min(arc, 0.35);
+      float zBaseTip = rvFloorZ(TV_CZ, TVZ, PV_Z, isA ? 0.0 : 1.0, tvOff);
+      float dZ = max(0.0, max(zBaseTip - p.z, p.z - zApex));
+      dOut = min(dOut, max(length(vec2(dRad, dAz)), length(vec2(dZ, dAz))));
+    }
+    return vec3(dOut, rIn, rIn);
+  }
   float zBase = rvFloorZ(TV_CZ, TVZ, PV_Z, u, tvOffsetAt(p.xy));
   float t = rr.w;
   if (p.z > 0.25 * L) {
@@ -248,7 +277,6 @@ vec3 rvCrescent(vec3 p, float az) {
     }
   }
   float rOut = rIn + max(0.0, t);
-  float r = length(p.xy);
   float d = max(max(rIn - r, r - rOut), max(zBase - p.z, p.z - zApex));
   return vec3(d, rIn, rOut);
 }
@@ -307,7 +335,7 @@ float pulmonaryTrunkEpiDist(vec3 p) {
   vec3 rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ);
   vec3 paStj = vec3(PA_SX, PA_SY, PA_SZ);
   vec3 paEnd = vec3(PA_EX, PA_EY, PA_EZ);
-  return min(sdRoundCone(p, rvotB, paStj, PA_ROOT_R + 0.2, PA_R + 0.2), sdCapsule(p, paStj, paEnd, PA_R + 0.2));
+  return min(sdRoundCone(p, rvotB, paStj, PA_ROOT_R + PA_WALL_CM, PA_R + PA_WALL_CM), sdCapsule(p, paStj, paEnd, PA_R + PA_WALL_CM));
 }
 // signed distance to the full-effusion sac, tabulated around the bounding sphere's centre (pericardium.ts
 // parietalSacDistance, which pericardium.test.ts evaluates this text against): read at the point before the swing
@@ -365,7 +393,15 @@ float veinOstiumAngle(float t, vec3 la, float a, float b, float oz) {
   float rr = length(vec2(ca, cb));
   return rr > abs(lim) ? atan(cb, ca) - acos(lim / rr) : t;
 }
-float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist) {
+const float PV_LEFT_SUP_Y_ANALYTIC = ${PV_LEFT_SUP_Y_ANALYTIC.toFixed(8)};
+// Mirrors pulmonaryVeinCourseY (pulmonaryVeins.ts); verified via classifyAtria block parity
+float pulmonaryVeinCourseY(int i, float compression) {
+  float baseY = PV_COURSE[3 * i + 1];
+  if (i != 1 || LA_FREE_WALL_CURVE < 0.5) return baseY;
+  float effW = clamp(2.0 * compression, 0.0, 1.0);
+  return effW >= 1.0 ? baseY : PV_LEFT_SUP_Y_ANALYTIC + (baseY - PV_LEFT_SUP_Y_ANALYTIC) * effW;
+}
+float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist, float compression) {
   float x = p.x, y = p.y, z = p.z;
   vec3 a0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
   vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + LAA_TIP_DY_CM, czL + 0.9);
@@ -381,7 +417,8 @@ float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float 
     if (sx > 0.0) t = veinOstiumAngle(t, la, ea, eb, pz);
     // decisions 330 and 337: a left vein's ostium stays on the atrium in front of the posterior wall plane
     vec3 o = vec3(la.x + sx * ea * cos(t), la.y - eb * sin(t), pz);
-    d = min(d, smax(sdCapsule(p, o, o + vec3(PV_COURSE[3 * i], PV_COURSE[3 * i + 1], PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2));
+    float pvY = pulmonaryVeinCourseY(i, compression);
+    d = min(d, smax(sdCapsule(p, o, o + vec3(PV_COURSE[3 * i], pvY, PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2));
   }
   return d;
 }
