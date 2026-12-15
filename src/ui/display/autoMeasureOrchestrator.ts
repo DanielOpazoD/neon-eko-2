@@ -395,6 +395,7 @@ export function measuresAcquiredImage(
   const modalities = spec.acceptedModalities ?? [spec.targetModality];
   const views = spec.acceptedViews ?? [spec.targetViewId];
   if (!viewId || !modalities.includes(modality) || !views.includes(viewId)) return false;
+  if (spec.id === 'tapse' && hud.acquisition.anatomicalMmode?.enabled) return false;
   if (aimedForOtherPlane(spec.id, hud.acquisition.probe)) return false;
 
   const isSecondary = viewId !== spec.targetViewId || modality !== spec.targetModality;
@@ -2247,6 +2248,9 @@ export async function runGuidedAutoMeasure(
 
     // 3. Doppler & M-mode 1-click pipelines: 2D target view -> auto gate/cursor + modality -> 1 full beat -> auto measure
     const pipe = STRIP_PIPELINES[actionId]!;
+    if (pipe.expectedModality === 'm-mode' && !st0.frozen && st0.anatomicalMmode.enabled) {
+      st0.setAnatomicalMmode({ enabled: false });
+    }
     let viewId = spec.targetViewId;
     if (actionId === 'mitral-mean-gradient') {
       // An A3C preset moves asynchronously. The last HUD can still show the previous
@@ -2288,6 +2292,9 @@ export async function runGuidedAutoMeasure(
     }
 
     emit(pipe.placingLabel);
+    if (pipe.expectedModality === 'm-mode' && useSimStore.getState().anatomicalMmode.enabled) {
+      useSimStore.getState().setAnatomicalMmode({ enabled: false });
+    }
     if (actionId === 'mitral-mean-gradient') {
       const st = useSimStore.getState();
       // Centre the colour box on the anatomical tips. Only the subsequent colour survey selects a CW line.

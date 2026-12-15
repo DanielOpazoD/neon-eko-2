@@ -7,6 +7,7 @@ import {
   STRUCTURE_RGB,
   type Rgb,
 } from '@/simulator/anatomy/structurePalette';
+import { ammEndpointsPx } from '@/simulator/core/anatomicalMmode';
 import type { FrameAcquisition, GateInfo } from '@/simulator/core/protocol';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
@@ -908,7 +909,7 @@ export interface MapSegment {
  */
 export type BeamAcquisition = Pick<
   FrameAcquisition,
-  'modality' | 'cursorThetaRad' | 'gateDepthCm' | 'spectral' | 'color'
+  'modality' | 'cursorThetaRad' | 'gateDepthCm' | 'spectral' | 'color' | 'anatomicalMmode'
 > & { probe?: Pick<FrameAcquisition['probe'], 'u' | 'v'> };
 
 /** A name drawn on the map beside a mark, centred at `x, y` (map pixels). */
@@ -1044,7 +1045,10 @@ export function beamMarks(
   const mode = MODALITIES[acq.modality];
   if (!mode) return marks;
   const th = acq.cursorThetaRad;
-  if (mode.strip && Number.isFinite(th)) {
+  if (acq.modality === 'm-mode' && acq.anatomicalMmode?.enabled) {
+    const { p0, p1 } = ammEndpointsPx(m, acq.anatomicalMmode);
+    marks.line = { x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, kind: 'm-mode' };
+  } else if (mode.strip && Number.isFinite(th)) {
     const a = polarToPixel(m, 0.3, th);
     const b = polarToPixel(m, m.depthCm, th);
     marks.line = { x0: a.x, y0: a.y, x1: b.x, y1: b.y, kind: mode.strip };

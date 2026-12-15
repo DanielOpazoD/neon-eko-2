@@ -3,6 +3,7 @@ import { Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
 import {
   ATTEN_NP_PER_DB,
+  BLOOD_DECORRELATION_CELLS,
   LOOK_SHIFT,
   PHASOR_NORM,
   PLEURA_AMP,
@@ -55,11 +56,16 @@ function pleuraAmplitude(
   );
 }
 
-function reverbModulation(ctx: LineContext, li: number, r: number): number {
+function reverbModulation(ctx: LineContext, li: number, r: number, mPulse = 0): number {
   return (
     REVERB_MOD_BASE +
     REVERB_MOD_AMP *
-      latticeNoise3(li * REVERB_MOD_LINE_FREQ, r * REVERB_MOD_DEPTH_FREQ, REVERB_MOD_Z, ctx.latC)
+      latticeNoise3(
+        li * REVERB_MOD_LINE_FREQ + mPulse * 0.08,
+        r * REVERB_MOD_DEPTH_FREQ,
+        REVERB_MOD_Z + mPulse * 0.05,
+        ctx.latC,
+      )
   );
 }
 
@@ -106,19 +112,22 @@ export function lungEcho(
 ): void {
   const { latA, latB, latC } = ctx;
   const incAxial = ctx.line ? ctx.line.kernels.incoherentAxial : 1;
+  // M-mode-only smooth per-bin temporal drift on lung reverberation phasors (2D ctx.line === null stays bit-identical).
+  const mPulse = ctx.line ? ctx.line.bloodCells / BLOOD_DECORRELATION_CELLS : 0;
   const nFrame = ctx.spec.lines * ctx.spec.samples;
   const R = SCATTER_FREQ_RATIO;
-  const nn = reverbModulation(ctx, li, r);
+  const nn = reverbModulation(ctx, li, r, mPulse);
   const softT = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * ctx.fAtten * r);
   const cm = ctx.clutter > 0 ? chestWallClutter(ctx, li, r) : 0;
   const pleural = steerG * pleuralReverberation(r, entryR, entryT, nn, coherence, ctx.fAtten);
   const a = clut ? pleural : pleural + cm * Math.min(softT, clutterEntryT) * clutterScale;
-  const px2 = li * REVERB_PHASOR_LINE_FREQ,
-    pr = r * SCATTER_FREQ;
+  const px2 = li * REVERB_PHASOR_LINE_FREQ + mPulse * 0.24,
+    pr = r * SCATTER_FREQ,
+    driftZ = mPulse * 0.16;
   for (let k = 0; k < looks; k++) {
     const sx = LOOK_SHIFT[k]![0],
       sy = LOOK_SHIFT[k]![1],
-      sz = LOOK_SHIFT[k]![2];
+      sz = LOOK_SHIFT[k]![2] + driftZ;
     const zr =
       (latticeNoise3(px2 + sx, pr + sy, REVERB_PHASOR_RE_A_Z + sz, latA) +
         latticeNoise3(px2 + RRB_X + sx, pr * R + RRB_Y + sy, RRB_Z + sz, latB) -

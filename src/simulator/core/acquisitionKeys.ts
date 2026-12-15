@@ -3,6 +3,7 @@ import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AcquisitionSettings, PolarFrameSpec } from '@/simulator/renderer/types';
 import { dopplerSignalPowerGain } from './acousticOutputModes';
+import { anatomicalMmodeKey } from './anatomicalMmode';
 import type { SimInput } from './protocol';
 
 /**
@@ -162,11 +163,18 @@ export function resolveFrozenColorSettings(
  * `spectral.reject`, `spectral.gainDb`, the colour M-mode baseline and invert) do not wipe strip history. The spectral gain is applied when the
  * strip is painted, as on a raw-data scanner: a 2 dB step used to erase the strip, which took 2 s to refill at 50 mm/s.
  */
-export function stripAcquisitionKey(inp: Pick<SimInput, 'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm'>): string {
+export function stripAcquisitionKey(
+  inp: Pick<
+    SimInput,
+    'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm' | 'anatomicalMmode'
+  >,
+): string {
   const isCw = inp.modality === 'cw';
   const depthKey = isCw ? Math.max(inp.settings.depthCm, CW_RECEIVE_RANGE_CM) : inp.settings.depthCm;
   const base = `${inp.modality}|${inp.spectral.sweepSpeedMmPerS}|${depthKey}|${inp.settings.frequencyMHz}|${inp.cursorThetaRad}`;
-  if (inp.modality === 'm-mode') return base;
+  if (inp.modality === 'm-mode') {
+    return inp.anatomicalMmode?.enabled ? `${base}|${anatomicalMmodeKey(inp.anatomicalMmode)}` : base;
+  }
   if (inp.modality === 'cmm') {
     const c = inp.color;
     // the transmit power sets the colour line's echo against the noise, as the spectral Doppler power below
@@ -197,6 +205,7 @@ export function simInputKey(inp: SimInput): string {
     `${sp.scaleMps}|${sp.baselineShiftMps}|${sp.wallFilterMps}|${sp.gainDb}|${sp.sweepSpeedMmPerS}|${sp.gateLengthCm}|${sp.invert ? 1 : 0}|${sp.audioOn ? 1 : 0}|${sp.volume}|${sp.reject ?? 0}|${sp.stripTintMap ?? 'inherit'}|${sp.hprf ? 1 : 0}${sp.powerDb ? `|power${sp.powerDb}` : ''}`,
     inp.cursorThetaRad,
     inp.gateDepthCm,
+    anatomicalMmodeKey(inp.anatomicalMmode),
     inp.quality,
     `${inp.display.width}x${inp.display.height}`,
     inp.rendererBackend,

@@ -19,6 +19,10 @@ import {
   type SpectralModality,
 } from '@/simulator/doppler/spectral/spectrum';
 import { DEFAULT_QUALITY } from '@/simulator/core/protocol';
+import {
+  clampAnatomicalMmode,
+  DEFAULT_ANATOMICAL_MMODE,
+} from '@/simulator/core/anatomicalMmode';
 import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
@@ -92,6 +96,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   spectralByMode: {},
   cursorThetaRad: 0.05,
   gateDepthCm: 9,
+  anatomicalMmode: { ...DEFAULT_ANATOMICAL_MMODE },
   quality: DEFAULT_QUALITY,
   rendererBackend: 'atlas',
   anatomy: 'analytic',
@@ -321,6 +326,34 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     set((s) => {
       if (examClosed(s)) return s;
       return constrainAcquisition({ ...s, cursorThetaRad: theta, gateDepthCm: depth ?? s.gateDepthCm });
+    }),
+  setAnatomicalMmode: (patch) =>
+    set((s) => {
+      if (s.frozen || examClosed(s)) return s;
+      const sectorRad = (s.settings.sectorDeg * Math.PI) / 180;
+      return {
+        anatomicalMmode: clampAnatomicalMmode(
+          { ...s.anatomicalMmode, ...patch },
+          s.settings.depthCm,
+          sectorRad,
+        ),
+      };
+    }),
+  resetAnatomicalMmode: () =>
+    set((s) => {
+      if (s.frozen || examClosed(s)) return s;
+      const sectorRad = (s.settings.sectorDeg * Math.PI) / 180;
+      return {
+        anatomicalMmode: clampAnatomicalMmode(
+          {
+            ...DEFAULT_ANATOMICAL_MMODE,
+            enabled: s.anatomicalMmode.enabled,
+            yCm: Math.min(DEFAULT_ANATOMICAL_MMODE.yCm, Math.max(2, s.settings.depthCm * 0.47)),
+          },
+          s.settings.depthCm,
+          sectorRad,
+        ),
+      };
     }),
   setQuality: (q) => set({ quality: q }),
   setBackend: (b) => set({ rendererBackend: b }),

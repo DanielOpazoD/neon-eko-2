@@ -64,6 +64,19 @@ export type QualityTier = 'low' | 'medium' | 'high';
 export type QualityChoice = QualityTier | 'auto';
 export const DEFAULT_QUALITY: QualityChoice = 'auto';
 
+/** Adjustable Anatomical M-Mode (AMM) cursor line in sector-plane centimetres (x lateral, y depth). */
+export interface AnatomicalMmodeLine {
+  enabled: boolean;
+  /** Pivot lateral offset from sector centreline (cm; +x toward probe index / +θ). */
+  xCm: number;
+  /** Pivot depth below transducer apex (cm). */
+  yCm: number;
+  /** Rotation angle (deg ∈ [-90, +90]): 0° = vertical top→bottom, +° rotates clockwise. */
+  angleDeg: number;
+  /** Requested scan-line length centred at (xCm, yCm) (cm, clipped to active 2D sector). */
+  lengthCm: number;
+}
+
 /** Everything the UI can change, sent to the simulator every animation frame. */
 export interface SimInput {
   probe: ProbeControl;
@@ -78,6 +91,8 @@ export interface SimInput {
   /** Doppler / M-mode cursor: angle within the sector (rad) and gate depth (cm, PW/TDI). */
   cursorThetaRad: number;
   gateDepthCm: number;
+  /** Adjustable Anatomical M-Mode (AMM) cursor line (optional; disabled when absent). */
+  anatomicalMmode?: AnatomicalMmodeLine;
   quality: QualityChoice;
   display: { width: number; height: number };
   rendererBackend: RendererBackendChoice;
@@ -127,6 +142,8 @@ export interface FrameAcquisition {
   spectral: SpectralSettings;
   cursorThetaRad: number;
   gateDepthCm: number;
+  /** Adjustable Anatomical M-Mode (AMM) cursor active on this acquired frame (optional). */
+  anatomicalMmode?: AnatomicalMmodeLine;
   modelVersion: number;
   tablesVersion: number;
   phaseMarks: PhaseMarks;
@@ -185,6 +202,10 @@ export interface StripInfo {
   topValue: number;
   bottomValue: number;
   kind: 'spectral' | 'm-mode' | null;
+  /** True when an M-mode strip was acquired with Adjustable Anatomical M-Mode (AMM). */
+  anatomical?: boolean;
+  /** Acquired AMM cursor rotation angle (deg ∈ [-90, +90]) when `anatomical` is true. */
+  anatomicalAngleDeg?: number;
 }
 
 /** What sits at the Doppler/M-mode cursor this frame (for technique evaluation of measurements). */

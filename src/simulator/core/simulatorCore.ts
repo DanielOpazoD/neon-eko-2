@@ -349,24 +349,27 @@ export class SimulatorCore {
 
   private stripCtx(): StripCtx {
     const c = this.clock.current;
-    return buildStripCtx({
-      input: this.input,
-      caseDef: this.caseDef,
-      heart: this.heart,
-      tables: this.tables,
-      flow: this.flow,
-      timeS: this.timeS,
-      modelVersion: this.modelVersion,
-      tablesVersion: this.tablesVersion,
-      phaseNow: c.phase,
-      rrS: c.rrS,
-      procedural: this.procedural,
-      beatHistory: this.beatHistory,
-      poseCache: this.poseCache,
-      sceneAt: (h, hp, th, t) => this.sceneAt(h, hp, th, t),
-      scene: (ph) => this.scene(ph),
-      physics: () => this.physics(),
-    });
+    return {
+      ...buildStripCtx({
+        input: this.input,
+        caseDef: this.caseDef,
+        heart: this.heart,
+        tables: this.tables,
+        flow: this.flow,
+        timeS: this.timeS,
+        modelVersion: this.modelVersion,
+        tablesVersion: this.tablesVersion,
+        phaseNow: c.phase,
+        rrS: c.rrS,
+        procedural: this.procedural,
+        beatHistory: this.beatHistory,
+        poseCache: this.poseCache,
+        sceneAt: (h, hp, th, t) => this.sceneAt(h, hp, th, t),
+        scene: (ph) => this.scene(ph),
+        physics: () => this.physics(),
+      }),
+      polarFrame: this.frame,
+    };
   }
 
   setInput(input: SimInput): void {
@@ -968,6 +971,7 @@ export class SimulatorCore {
         spectral: inp.spectral,
         cursorThetaRad: inp.cursorThetaRad,
         gateDepthCm: inp.gateDepthCm,
+        ...(inp.anatomicalMmode ? { anatomicalMmode: { ...inp.anatomicalMmode } } : {}),
         modelVersion: this.modelVersion,
         tablesVersion: this.tablesVersion,
         phaseMarks: this.phaseMarks(),

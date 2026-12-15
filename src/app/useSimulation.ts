@@ -74,6 +74,7 @@ export function useSimulation(
         next.spectral === prev.spectral &&
         next.cursorThetaRad === prev.cursorThetaRad &&
         next.gateDepthCm === prev.gateDepthCm &&
+        next.anatomicalMmode === prev.anatomicalMmode &&
         next.quality === prev.quality &&
         next.rendererBackend === prev.rendererBackend &&
         next.anatomy === prev.anatomy &&
@@ -141,6 +142,7 @@ export function buildInput(display: { width: number; height: number }): SimInput
     spectral: s.spectral,
     cursorThetaRad: s.cursorThetaRad,
     gateDepthCm: s.gateDepthCm,
+    anatomicalMmode: s.anatomicalMmode,
     quality: s.quality,
     display,
     rendererBackend: s.rendererBackend,

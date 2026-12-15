@@ -19,12 +19,14 @@ import {
 
 type ImageQuickBarState = Pick<
   ReturnType<typeof useSimStore.getState>,
+  | 'anatomicalMmode'
   | 'autoOptimize'
   | 'color'
   | 'cursorThetaRad'
   | 'frozen'
   | 'gateDepthCm'
   | 'modality'
+  | 'setAnatomicalMmode'
   | 'setColor'
   | 'setSettings'
   | 'setSpectral'
@@ -42,12 +44,14 @@ type ImageQuickBarState = Pick<
 export function ImageQuickBar() {
   const s = useSimStore(
     useShallow((st) => ({
+      anatomicalMmode: st.anatomicalMmode,
       autoOptimize: st.autoOptimize,
       color: st.color,
       cursorThetaRad: st.cursorThetaRad,
       frozen: st.frozen,
       gateDepthCm: st.gateDepthCm,
       modality: st.modality,
+      setAnatomicalMmode: st.setAnatomicalMmode,
       setColor: st.setColor,
       setSettings: st.setSettings,
       setSpectral: st.setSpectral,
@@ -276,6 +280,38 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
       >
         {s.settings.zoom > 1.05 ? `HD ${s.settings.zoom.toFixed(1)}×` : 'Zoom 2×'}
       </button>
+      {s.modality === 'm-mode' && (
+        <>
+          <i className="quick-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`quick-auto${s.anatomicalMmode.enabled ? ' on' : ''}`}
+            aria-pressed={s.anatomicalMmode.enabled}
+            data-tip="Modo M Anatómico ajustable (AMM)"
+            onClick={() => s.setAnatomicalMmode({ enabled: !s.anatomicalMmode.enabled })}
+          >
+            Anatómico
+          </button>
+          {s.anatomicalMmode.enabled && (
+            <Stepper
+              label="Áng."
+              value={`${Math.round(s.anatomicalMmode.angleDeg) > 0 ? '+' : ''}${Math.round(s.anatomicalMmode.angleDeg)}°`}
+              less="Rotar AMM −5°"
+              more="Rotar AMM +5°"
+              onLess={() =>
+                s.setAnatomicalMmode({
+                  angleDeg: Math.max(-90, Math.round(s.anatomicalMmode.angleDeg) - 5),
+                })
+              }
+              onMore={() =>
+                s.setAnatomicalMmode({
+                  angleDeg: Math.min(90, Math.round(s.anatomicalMmode.angleDeg) + 5),
+                })
+              }
+            />
+          )}
+        </>
+      )}
       {sweep}
     </div>
   );
