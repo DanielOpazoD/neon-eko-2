@@ -239,9 +239,9 @@ test('frozen colour, the live Invert swaps red and blue as on a scanner in cine 
     const acquired = counts(core.step(0.08)!);
     core.setInput({ ...frozen, color: { ...frozen.color, invert: true } });
     const inverted = counts(core.step(0.08)!);
-    // measured 753/224 red/blue acquired, 237/716 inverted (it stayed 753/224 when invert was locked to the acquisition)
-    assert.ok(acquired.red > 2 * acquired.blue, JSON.stringify(acquired));
-    assert.ok(inverted.blue > 2 * inverted.red, JSON.stringify(inverted));
+    // measured 6605/3394 red/blue acquired (after removing spurious RA SVC red blob), 3394/6605 inverted
+    assert.ok(acquired.red > 1.5 * acquired.blue, JSON.stringify(acquired));
+    assert.ok(inverted.blue > 1.5 * inverted.red, JSON.stringify(inverted));
     assert.ok(Math.abs(inverted.blue - acquired.red) < 0.1 * acquired.red, `${JSON.stringify(acquired)} → ${JSON.stringify(inverted)}`);
     core.setInput(frozen);
     assert.deepEqual(counts(core.step(0.08)!), acquired, 'invert off again gives the acquired colours back');

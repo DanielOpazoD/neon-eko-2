@@ -374,8 +374,13 @@ describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () =
       'GLSL_THORAX must use valid edge0 < edge1 smoothstep ramp',
     );
     assert.ok(
-      GLSL_THORAX.includes('-(diaphragmY(x + dh, z) - diaphragmY(x - dh, z))'),
+      GLSL_THORAX.includes('-(diaphragmY(x + dh, z) - yDome)') &&
+        GLSL_THORAX.includes('-(diaphragmY(x, z + dh) - yDome)'),
       'GLSL_THORAX must mirror dome gradient normal',
+    );
+    assert.ok(
+      GLSL_THORAX.includes('smoothstep(0.0, 1.5, x) * smoothstep(-2.5, -1.0, y)'),
+      'GLSL_THORAX must scope anterior corridor fat boost to left parasternal corridor (x > 0, y > -2.5)',
     );
     assert.ok(
       GLSL_GENERATED.includes('float rx = DESC_AORTA_MAX_OUTER_R;') &&

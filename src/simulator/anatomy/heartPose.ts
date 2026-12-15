@@ -374,6 +374,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   const antAnnX = A.mvCenter.x + (A.mvR * (A.avCenter.x - A.mvCenter.x)) / toAv,
     antAnnY = A.mvCenter.y + (A.mvR * (A.avCenter.y - A.mvCenter.y)) / toAv,
     antAnnZ = ROOT_EXCURSION * zAnn;
+  const tetherTipAL = papTip(-0.5);
   const mitral = buildMitralValve(
     A.mvCenter.x,
     A.mvCenter.y,
@@ -385,7 +386,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     open,
     state.contraction,
     -(1 - ROOT_EXCURSION) * zAnn,
-    papillaryTether(tipAL[0], tipAL[1], tipAL[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
+    papillaryTether(tetherTipAL[0], tetherTipAL[1], tetherTipAL[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
     papillaryTether(tipPM[0], tipPM[1], tipPM[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
     state.ejectionProgress,
     state.mrEffectiveAreaCm2,

@@ -712,9 +712,9 @@ export function classifyThorax(
       out.sdf = fibrous ? -Math.min(dSurf, DIAPHRAGM_THICKNESS_CM - dSurf) : -1;
       if (fibrous) {
         const h = DIAPHRAGM_GRAD_STEP_CM;
-        const nx = -(diaphragmY(t, x + h, z) - diaphragmY(t, x - h, z));
-        const ny = 2 * h;
-        const nz = -(diaphragmY(t, x, z + h) - diaphragmY(t, x, z - h));
+        const nx = -(diaphragmY(t, x + h, z) - yDome);
+        const ny = h;
+        const nz = -(diaphragmY(t, x, z + h) - yDome);
         const inv = 1 / Math.hypot(nx, ny, nz);
         out.nx = nx * inv;
         out.ny = ny * inv;
@@ -791,7 +791,10 @@ export function classifyThorax(
   const medialMargin = Math.min(leftLungBorderX(t, y) - x, x - rightLungBorderX(t));
   const anteriorCorridor = x < 0.5 && y > 3.8 && heartDistCm > 1.0 ? 0.4 : ANTERIOR_CORRIDOR_CM;
   const corridorEnd = T + anteriorCorridor;
-  const corridorFade = 1 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth);
+  const corridorFade =
+    smoothstep(0, 1.5, x) *
+    smoothstep(-2.5, -1.0, y) *
+    (1 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth));
   const aroundHeart =
     depth > corridorEnd &&
     heartDistCm > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade) * (1 - recess);

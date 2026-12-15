@@ -231,38 +231,33 @@ float tvInflowSdf(vec3 p) {
 // RV crescent: returns [signed distance, rIn, rOut]
 // src/simulator/anatomy/rv.ts: rvCrescent
 vec3 rvCrescent(vec3 p, float az) {
-  vec4 rr = rvRadii(az, p.z, CONTRACTION, TVZ, RV_COLLAPSE);
-  float rIn = rr.x, u = rr.y;
   float L = LV_LEN;
   float zApex = RV_APEX_FRAC * L;
   float r = length(p.xy);
-  if (u <= 1e-6 || u >= 1.0 - 1e-6) {
+  float azN = az < 0.0 ? az + TWO_PI : az;
+  float u0 = (azN - RV_AZA) / (RV_AZP - RV_AZA);
+  bool outside = u0 <= 1e-6 || u0 >= 1.0 - 1e-6;
+  float dAngA = abs(azN - RV_AZA);
+  if (dAngA > PI) dAngA = TWO_PI - dAngA;
+  float dAngP = abs(azN - RV_AZP);
+  if (dAngP > PI) dAngP = TWO_PI - dAngP;
+  bool isA = dAngA <= dAngP;
+  float azEval = outside && LA_FREE_WALL_CURVE >= 0.5 ? (isA ? RV_AZA + 1e-4 : RV_AZP - 1e-4) : az;
+  vec4 rr = rvRadii(azEval, p.z, CONTRACTION, TVZ, RV_COLLAPSE);
+  float rIn = rr.x, u = rr.y;
+  if (outside) {
     if (LA_FREE_WALL_CURVE < 0.5) return vec3(1e3, rIn, rIn);
-    float azN = az < 0.0 ? az + TWO_PI : az;
-    float dAngA = abs(azN - RV_AZA);
-    if (dAngA > PI) dAngA = TWO_PI - dAngA;
-    float dAngP = abs(azN - RV_AZP);
-    if (dAngP > PI) dAngP = TWO_PI - dAngP;
     float tvOff = tvOffsetAt(p.xy);
     float wT = p.z > 0.25 * L ? min(1.0, (p.z - 0.25 * L) / (0.35 * L)) : 0.0;
     float apicalTaper = 0.12 * wT * wT;
-    bool firstIsA = dAngA <= dAngP;
-    float dOut = 1e3;
-    for (int step = 0; step < 2; step++) {
-      bool isA = step == 0 ? firstIsA : !firstIsA;
-      float dAng = isA ? dAngA : dAngP;
-      if (step == 1 && r * dAng + 2.5 * min(r * dAng, 0.35) >= dOut) break;
-      vec4 rrE = rvRadii(isA ? RV_AZA + 1e-4 : RV_AZP - 1e-4, p.z, CONTRACTION, TVZ, RV_COLLAPSE);
-      float rInE = rrE.x;
-      float rOutE = rInE + max(0.0, rrE.w - apicalTaper);
-      float dRad = max(max(rInE - r, r - rOutE), 0.0);
-      float arc = max(r, rInE) * dAng;
-      float dAz = arc + 2.5 * min(arc, 0.35);
-      float zBaseTip = rvFloorZ(TV_CZ, TVZ, PV_Z, isA ? 0.0 : 1.0, tvOff);
-      float dZ = max(0.0, max(zBaseTip - p.z, p.z - zApex));
-      dOut = min(dOut, max(length(vec2(dRad, dAz)), length(vec2(dZ, dAz))));
-    }
-    return vec3(dOut, rIn, rIn);
+    float dAng = isA ? dAngA : dAngP;
+    float rOutE = rIn + max(0.0, rr.w - apicalTaper);
+    float dRad = max(max(rIn - r, r - rOutE), 0.0);
+    float arc = max(r, rIn) * dAng;
+    float dAz = arc + 2.5 * min(arc, 0.35);
+    float zBaseTip = rvFloorZ(TV_CZ, TVZ, PV_Z, isA ? 0.0 : 1.0, tvOff);
+    float dZ = max(0.0, max(zBaseTip - p.z, p.z - zApex));
+    return vec3(max(length(vec2(dRad, dAz)), length(vec2(dZ, dAz))), rIn, rIn);
   }
   float zBase = rvFloorZ(TV_CZ, TVZ, PV_Z, u, tvOffsetAt(p.xy));
   float t = rr.w;

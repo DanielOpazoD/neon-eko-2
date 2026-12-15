@@ -10,7 +10,6 @@ import type { ChamberPose } from './heartPose';
 /** Scratch buffers shared by the RV helpers (single-threaded classifier). */
 /** Scratch of `rvCrescent` for the radii of `rvRadii` (single-threaded, never leaves this module). */
 const rvRad = new Float64Array(4);
-const rvRadEdge = new Float64Array(4);
 
 /** RV crescent azimuthal profile over u ∈ (0, 1) between the grooves: rounded tips, plateau, fullest at the inflow (A4C direction). */
 export function rvAzProfile(rvAzA: number, rvAzP: number, u: number): number {
@@ -250,6 +249,18 @@ export function rvCrescent(
   az: number,
   res: Float64Array,
 ): void {
+  const L = m.lv.lengthCm;
+  const zApex = A.rvApexFrac * L;
+  const r = Math.hypot(x, y);
+  const azN = az < 0 ? az + TWO_PI : az;
+  const u0 = (azN - A.rvAzA) / (A.rvAzP - A.rvAzA);
+  const outside = u0 <= 1e-6 || u0 >= 1 - 1e-6;
+  let dAngA = Math.abs(azN - A.rvAzA);
+  if (dAngA > Math.PI) dAngA = TWO_PI - dAngA;
+  let dAngP = Math.abs(azN - A.rvAzP);
+  if (dAngP > Math.PI) dAngP = TWO_PI - dAngP;
+  const isA = dAngA <= dAngP;
+  const azEval = outside && !m.atrialVolumeReference ? (isA ? A.rvAzA + 1e-4 : A.rvAzP - 1e-4) : az;
   rvRadii(
     m,
     A,
@@ -261,68 +272,34 @@ export function rvCrescent(
     hp.state.contraction,
     hp.septalShiftCm,
     hp.rvCollapse,
-    az,
+    azEval,
     z,
     rvRad,
     hp.rvRadialTvZ,
   );
   const rIn = rvRad[0]!,
     u = rvRad[1]!;
-  const L = m.lv.lengthCm;
-  const zApex = A.rvApexFrac * L;
-  const r = Math.hypot(x, y);
-  if (u <= 1e-6 || u >= 1 - 1e-6) {
+  if (outside) {
     if (m.atrialVolumeReference) {
       res[0] = 1e3;
       res[1] = rIn;
       res[2] = rIn;
       return;
     }
-    const azN = az < 0 ? az + TWO_PI : az;
-    let dAngA = Math.abs(azN - A.rvAzA);
-    if (dAngA > Math.PI) dAngA = TWO_PI - dAngA;
-    let dAngP = Math.abs(azN - A.rvAzP);
-    if (dAngP > Math.PI) dAngP = TWO_PI - dAngP;
     const tvOff = skirtOffsetAt(hp.valves.tv, x, y);
     const apicalTaper =
       z > 0.25 * L ? 0.12 * Math.min(1, (z - 0.25 * L) / (0.35 * L)) ** 2 : 0;
-    const firstIsA = dAngA <= dAngP;
-    let dOut = 1e3;
-    for (let step = 0; step < 2; step++) {
-      const isA = step === 0 ? firstIsA : !firstIsA;
-      const dAng = isA ? dAngA : dAngP;
-      // Fast lower bound: if even r * dAng + ramp exceeds the nearer tip's exact distance, skip the far rvRadii call.
-      if (step === 1 && r * dAng + 2.5 * Math.min(r * dAng, 0.35) >= dOut) break;
-      rvRadii(
-        m,
-        A,
-        hp.prof,
-        hp.thickK,
-        hp.zAnn,
-        hp.lengthNow,
-        hp.tvZ,
-        hp.state.contraction,
-        hp.septalShiftCm,
-        hp.rvCollapse,
-        isA ? A.rvAzA + 1e-4 : A.rvAzP - 1e-4,
-        z,
-        rvRadEdge,
-        hp.rvRadialTvZ,
-      );
-      const rInE = rvRadEdge[0]!;
-      const rOutE = rInE + Math.max(0, rvRadEdge[3]! - apicalTaper);
-      const dRad = Math.max(rInE - r, r - rOutE, 0);
-      const arc = Math.max(r, rInE) * dAng;
-      // Steep near-tip ramp (slope 3.5 for first 3.5 mm, unit slope beyond): continuous across both
-      // grooves and az = 0 (via min of both tips) while rounding RvWall tightly (~1.3 mm) without
-      // creeping over LV epicardium or letting smin(dRvU, dRvot, 0.6) bleed RvCavity in PSAX-AV.
-      const dAz = arc + 2.5 * Math.min(arc, 0.35);
-      const zBaseTip = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, isA ? 0 : 1, tvOff);
-      const dZ = Math.max(0, zBaseTip - z, z - zApex);
-      const dSide = Math.max(Math.hypot(dRad, dAz), Math.hypot(dZ, dAz));
-      if (dSide < dOut) dOut = dSide;
-    }
-    res[0] = dOut;
+    const dAng = isA ? dAngA : dAngP;
+    const rOutE = rIn + Math.max(0, rvRad[3]! - apicalTaper);
+    const dRad = Math.max(rIn - r, r - rOutE, 0);
+    const arc = Math.max(r, rIn) * dAng;
+    // Steep near-tip ramp (slope 3.5 for first 3.5 mm, unit slope beyond): single rvRadii evaluation at the
+    // nearest groove tip stays continuous across both grooves and az = 0 while rounding RvWall tightly (~1.3 mm)
+    // without creeping over LV epicardium or letting smin(dRvU, dRvot, 0.6) bleed RvCavity in PSAX-AV.
+    const dAz = arc + 2.5 * Math.min(arc, 0.35);
+    const zBaseTip = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, isA ? 0 : 1, tvOff);
+    const dZ = Math.max(0, zBaseTip - z, z - zApex);
+    res[0] = Math.max(Math.hypot(dRad, dAz), Math.hypot(dZ, dAz));
     res[1] = rIn;
     res[2] = rIn;
     return;

@@ -503,7 +503,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
             if (dClip > raSleeve) raSleeve += antF * (dClip - raSleeve);
           }
         }
-        if (z >= zFloorEd && z <= zFloorEs) raSleeveWall = raSleeve;
+        if (z >= zFloorEd) raSleeveWall = raSleeve;
       }
     }
     float dFreeRaNoSleeve = dFreeRa;

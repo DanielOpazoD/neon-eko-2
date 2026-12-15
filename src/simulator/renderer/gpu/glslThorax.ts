@@ -182,9 +182,9 @@ bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
       if (fibrous) {
         float dh = DIAPHRAGM_GRAD_STEP_CM;
         s.n = normalize(vec3(
-          -(diaphragmY(x + dh, z) - diaphragmY(x - dh, z)),
-          2.0 * dh,
-          -(diaphragmY(x, z + dh) - diaphragmY(x, z - dh))
+          -(diaphragmY(x + dh, z) - yDome),
+          dh,
+          -(diaphragmY(x, z + dh) - yDome)
         ));
       } else {
         s.n = vec3(0.0, 1.0, 0.0);
@@ -221,7 +221,7 @@ bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
   float medialMargin = min(leftLungBorderX(y) - x, x - rightLungBorderX());
   float anteriorCorridor = x < 0.5 && y > 3.8 && heartDist > 1.0 ? 0.4 : ANTERIOR_CORRIDOR_CM;
   float corridorEnd = T + anteriorCorridor;
-  float corridorFade = 1.0 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth);
+  float corridorFade = smoothstep(0.0, 1.5, x) * smoothstep(-2.5, -1.0, y) * (1.0 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth));
   bool aroundHeart = depth > corridorEnd &&
     heartDist > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade) * (1.0 - recess);
   if ((medialMargin < 0.0 || aroundHeart) && outsideMediastinum &&

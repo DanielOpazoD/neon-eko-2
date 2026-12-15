@@ -541,7 +541,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
           if (dClip > dSleeve) dSleeve += antF * (dClip - dSleeve);
         }
       }
-      if (z >= zFloorEd && z <= zFloorEs) dSleeveWall = dSleeve;
+      if (z >= zFloorEd) dSleeveWall = dSleeve;
     }
   }
   c.raSleeve = dSleeve;
@@ -552,9 +552,9 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     (fo - FOSSA_REACH) * 0.6,
   );
   dFreeRa = smax(dFreeRa, rightVeinClear, 0.2);
-  // Keep dSleeve's lateral wall watertight inside z ∈ [zFloorEd, zFloorEs] while excluding its horizontal
-  // basal roof (z < zFloorEd) and apical floor (z > zFloorEs) caps (eliminating both the 9 o'clock PSAX-AV
-  // wing and stationary basal-roof echo above the lateral tricuspid annulus in A4C TAPSE).
+  // Keep dSleeve's lateral wall and apical annular edge watertight for z >= zFloorEd while excluding its
+  // horizontal basal roof cap (z < zFloorEd), eliminating the 9 o'clock PSAX-AV wing and stationary basal-roof
+  // echo without shifting the end-systolic lateral tricuspid annulus in A4C TAPSE.
   const dFreeRaWall = m.atrialVolumeReference
     ? dFreeRa
     : smax(Math.min(dFreeRaNoSleeve, dSleeveWall), rightVeinClear, 0.2);
