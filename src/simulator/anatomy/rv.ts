@@ -249,6 +249,18 @@ export function rvCrescent(
   az: number,
   res: Float64Array,
 ): void {
+  const L = m.lv.lengthCm;
+  const zApex = A.rvApexFrac * L;
+  const r = Math.hypot(x, y);
+  const azN = az < 0 ? az + TWO_PI : az;
+  const u0 = (azN - A.rvAzA) / (A.rvAzP - A.rvAzA);
+  const outside = u0 <= 1e-6 || u0 >= 1 - 1e-6;
+  let dAngA = Math.abs(azN - A.rvAzA);
+  if (dAngA > Math.PI) dAngA = TWO_PI - dAngA;
+  let dAngP = Math.abs(azN - A.rvAzP);
+  if (dAngP > Math.PI) dAngP = TWO_PI - dAngP;
+  const isA = dAngA <= dAngP;
+  const azEval = outside && !m.atrialVolumeReference ? (isA ? A.rvAzA + 1e-4 : A.rvAzP - 1e-4) : az;
   rvRadii(
     m,
     A,
@@ -260,21 +272,38 @@ export function rvCrescent(
     hp.state.contraction,
     hp.septalShiftCm,
     hp.rvCollapse,
-    az,
+    azEval,
     z,
     rvRad,
     hp.rvRadialTvZ,
   );
   const rIn = rvRad[0]!,
     u = rvRad[1]!;
-  if (u <= 1e-6 || u >= 1 - 1e-6) {
-    res[0] = 1e3;
+  if (outside) {
+    if (m.atrialVolumeReference) {
+      res[0] = 1e3;
+      res[1] = rIn;
+      res[2] = rIn;
+      return;
+    }
+    const tvOff = skirtOffsetAt(hp.valves.tv, x, y);
+    const apicalTaper =
+      z > 0.25 * L ? 0.12 * Math.min(1, (z - 0.25 * L) / (0.35 * L)) ** 2 : 0;
+    const dAng = isA ? dAngA : dAngP;
+    const rOutE = rIn + Math.max(0, rvRad[3]! - apicalTaper);
+    const dRad = Math.max(rIn - r, r - rOutE, 0);
+    const arc = Math.max(r, rIn) * dAng;
+    // Steep near-tip ramp (slope 3.5 for first 3.5 mm, unit slope beyond): single rvRadii evaluation at the
+    // nearest groove tip stays continuous across both grooves and az = 0 while rounding RvWall tightly (~1.3 mm)
+    // without creeping over LV epicardium or letting smin(dRvU, dRvot, 0.6) bleed RvCavity in PSAX-AV.
+    const dAz = arc + 2.5 * Math.min(arc, 0.35);
+    const zBaseTip = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, isA ? 0 : 1, tvOff);
+    const dZ = Math.max(0, zBaseTip - z, z - zApex);
+    res[0] = Math.max(Math.hypot(dRad, dAz), Math.hypot(dZ, dAz));
     res[1] = rIn;
     res[2] = rIn;
     return;
   }
-  const L = m.lv.lengthCm;
-  const zApex = A.rvApexFrac * L;
   const zBase = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, skirtOffsetAt(hp.valves.tv, x, y));
   let t = rvRad[3]!;
   // Smooth apical tapering of the RV outer contour; coarse trabeculae live strictly inside the endocardial lumen
@@ -292,7 +321,6 @@ export function rvCrescent(
     }
   }
   const rOut = rIn + Math.max(0, t);
-  const r = Math.hypot(x, y);
   res[0] = Math.max(rIn - r, r - rOut, zBase - z, z - zApex);
   res[1] = rIn;
   res[2] = rOut;

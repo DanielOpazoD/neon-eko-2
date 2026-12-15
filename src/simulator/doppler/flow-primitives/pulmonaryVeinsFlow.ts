@@ -55,10 +55,12 @@ export function samplePulmonaryVeins(
   PV_WALL.ny = A.laPostN.y;
   PV_WALL.nz = A.laPostN.z;
   PV_WALL.d = A.laPostD;
+  const compression = 1 - 1 / (1 + 2 * p.heart.anatomy.pericardium.effusionCm);
+  const atrialRef = Boolean(p.heart.atrialVolumeReference);
   const disp = vAlong < -0.22 ? 0.12 : (p.turbulence['pulmonary-vein'] ?? 0.06);
   for (let i = 0; i < 4; i++) {
-    // exact same wall-clipped segment as classify/atriaVessels.ts (decisions 143, 330, 337)
-    pulmonaryVeinSegment(i, la, lr, bo, czL, rzL, PV_SEG, PV_WALL);
+    // exact same wall-clipped segment as classify/atria.ts & atriaVessels.ts (decisions 143, 330, 337)
+    pulmonaryVeinSegment(i, la, lr, bo, czL, rzL, PV_SEG, PV_WALL, atrialRef, compression);
     const ox = PV_SEG[0]!,
       oy = PV_SEG[1]!,
       oz = PV_SEG[2]!;
@@ -140,10 +142,11 @@ export function samplePulmonaryVeins(
       qy = dy - uy * along,
       qz = dz - uz * along;
     const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
-    const R = along <= L ? PV_RADIUS - 0.02 : PV_RADIUS - 0.02 + (along - L) * 0.55; // spreads into the atrium
+    // Blunt venous profile fills the full PV_RADIUS lumen inside the stub before spreading into the LA
+    const rHalf = along <= L ? PV_RADIUS : PV_RADIUS + (along - L) * 0.462;
     const sOut = Math.max(0, along - L);
-    if (rho >= jetReach(0.84 * R, sOut)) continue;
-    const prof = jetProfile(rho, 0.84 * R, sOut);
+    if (rho >= jetReach(rHalf, sOut)) continue;
+    const prof = jetProfile(rho, rHalf, sOut);
     const decay =
       (along <= L ? 1 : 1 / (1 + (along - L) / 0.72)) *
       smoothstep(0, 0.4, along) *

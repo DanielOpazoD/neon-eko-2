@@ -45,6 +45,7 @@ import { rvFloorZ, rvRadii } from '../rv';
 import { skirtOffsetAt, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
+import { pulmonaryVeinCourseY } from '../pulmonaryVeins';
 import { LA_WALL_CM, LAA_WALL_CM } from './pericardium';
 import { leftAppendageDistance } from '../atrialAppendages';
 import {
@@ -192,6 +193,9 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const free = 1 / (1 + 2 * m.anatomy.pericardium.effusionCm);
   const domeFreedom = free * free;
   const compression = 1 - free;
+  // Left superior PV (index 1) stays less anterior in analytic non-effusion hearts so it does not pop behind LaWall in
+  // A4C, while preserving its anterior clearance under Rodero CT reference and effusion posterior compression.
+  c.veinSeg[10] = c.veinSeg[7]! + pulmonaryVeinCourseY(1, Boolean(m.atrialVolumeReference), compression);
   const ux = (x - la.x) / lr.x, uy = (y - la.y) / lr.y;
   const arch = LA_DOME_TRANSVERSE * ux * ux + LA_DOME_AP * uy * uy;
   // Let the compressed roof round into its shoulders, giving back height near the centre.
@@ -298,6 +302,10 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const sPost = (x - la.x) * pn.x + (y - la.y) * pn.y + (z - czL) * pn.z;
   const sFront = (x - la.x) * pn.x + (y - la.y) * pn.y;
   const shoulder = Math.max(0, Math.min(1, (czL - z) / rzL));
+  const effAnalytic = !m.atrialVolumeReference && compression > 0;
+  // Restrict the basal effusion relief to the posterior LA (sFront > 0) where dPost meets dCorner/dLatWall,
+  // avoiding anterior expansion behind the aortic root (preserving PLAX LA-AP).
+  const postW = Math.min(1, Math.max(0, sFront / 0.8));
   let dPost: number;
   if (-sFront >= Math.max(dFreeLa, 0) + 0.6) dPost = dFreeLa + 0.6;
   else {
@@ -344,10 +352,21 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     ),
     czL - LA_LATERAL_WALL_TOP * rzL - z,
   );
-  const lateralBlend = laLateralWallBlend(c.zHinge - z) + 1.1 * compression * shoulder;
+  // When the compressed LA contracts/empties below end-systolic size (bo < 1.05), widen the posterior
+  // dLatWall↔dPost blend so PLAX never pinches into a detached lower cavity/LaWall spur while keeping
+  // the end-systolic envelope (ParietalSac and PLAX LA-AP) completely unchanged.
+  const shrinkW = Math.min(1, Math.max(0, (1.05 - bo) / 0.07));
+  const postBlend = (0.45 + 1.65 * shrinkW) * postW;
+  const lateralBlend =
+    laLateralWallBlend(c.zHinge - z) +
+    (effAnalytic
+      ? compression * Math.max(postBlend + (1.1 - Math.min(1.1, postBlend)) * shoulder, postBlend)
+      : 1.1 * compression * shoulder);
   const dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend);
+  const cornerK = effAnalytic ? 0.45 * compression * postW : 0;
+  const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaBody = Math.max(
-    smax(Math.min(dBodyPost, dCorner, dFossaLa, dFlat), dome, roofBlend),
+    smax(Math.min(dBodyCorner, dFossaLa, dFlat), dome, roofBlend),
     tPost,
     frontClear,
     faceKeep,
@@ -362,8 +381,11 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     laTouch < 0 ||
     (rootClearFace < 0 &&
       sdEllipsoid(xIas, y, z, la.x, la.y, czL, lr.x * bo, lr.y * bo, rzL) < 0.45);
+  const dBodyPostSep = smax(dBodyPost, xFace - x, 0.3);
+  const dBodySepCorner =
+    cornerK > 0 ? smin(dBodyPostSep, dCorner, cornerK) : Math.min(dBodyPostSep, dCorner);
   const d = Math.max(
-    smax(Math.min(smax(dBodyPost, xFace - x, 0.3), dCorner, dFossaLa, dFlat), dome, roofBlend),
+    smax(Math.min(dBodySepCorner, dFossaLa, dFlat), dome, roofBlend),
     tPost,
     frontClear,
     faceKeep,
@@ -487,6 +509,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     dFreeRa -= c.crestLoss * w;
   }
   let dSleeve = 1e3;
+  let dSleeveWall = 1e3;
   if (hp.tvZ > 0.05) {
     const rad = c.sleeveRad;
     rvRadii(m, A, hp.prof, hp.thickK, zAnn, hp.lengthNow, 0, 0, hp.septalShiftCm, 0, c.az, z, rad);
@@ -496,23 +519,45 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       const rhoT = Math.hypot(x - V.tv.cx, y - V.tv.cy);
       const tvOffEd =
         tvOff - V.tv.lift - (rhoT > 1e-6 ? (V.tv.tiltC * (x - V.tv.cx)) / rhoT : V.tv.tiltC);
+      const zFloorEd = rvFloorZ(A.tvCenter.z, 0, 0, u, tvOffEd);
+      const zFloorEs = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, tvOff);
       dSleeve = Math.max(
         rad[0]! + 0.1 - r,
         r - (rad[2]! - m.anatomy.rv.freeWallThicknessCm),
-        rvFloorZ(A.tvCenter.z, 0, 0, u, tvOffEd) - z,
-        z - rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, tvOff),
+        zFloorEd - z,
+        z - zFloorEs,
         Math.hypot(x - V.tv.cx, y - V.tv.cy) * skirtWarpScale(V.tv, x - V.tv.cx, y - V.tv.cy) -
           (V.tv.R + RA_SLEEVE_MARGIN_CM),
       );
+      if (!m.atrialVolumeReference) {
+        // Taper only the anterior vacated-annulus sleeve (y > V.tv.cy + 0.5) smoothly from dFreeRa at
+        // z = zFloorEd so it never projects a detached 9 o'clock wing/island in PSAX-AV while leaving
+        // the lateral tricuspid annulus (A4C TAPSE, including dilated PH) 100% untouched & watertight.
+        const antF =
+          Math.min(1, Math.max(0, (y - (V.tv.cy + 0.8)) / 0.5)) *
+          Math.min(1, Math.max(0, (0.45 - z) / 0.25));
+        if (antF > 0) {
+          const dClip = dFreeRa - Math.max(0, z - zFloorEd);
+          if (dClip > dSleeve) dSleeve += antF * (dClip - dSleeve);
+        }
+      }
+      if (z >= zFloorEd) dSleeveWall = dSleeve;
     }
   }
   c.raSleeve = dSleeve;
+  const dFreeRaNoSleeve = dFreeRa;
   dFreeRa = Math.min(dFreeRa, dSleeve);
   const rightVeinClear = Math.min(
     RA_RIGHT_VEIN_CLEARANCE_CM - rightVeinDistance(c, x, y, z),
     (fo - FOSSA_REACH) * 0.6,
   );
   dFreeRa = smax(dFreeRa, rightVeinClear, 0.2);
+  // Keep dSleeve's lateral wall and apical annular edge watertight for z >= zFloorEd while excluding its
+  // horizontal basal roof cap (z < zFloorEd), eliminating the 9 o'clock PSAX-AV wing and stationary basal-roof
+  // echo without shifting the end-systolic lateral tricuspid annulus in A4C TAPSE.
+  const dFreeRaWall = m.atrialVolumeReference
+    ? dFreeRa
+    : smax(Math.min(dFreeRaNoSleeve, dSleeveWall), rightVeinClear, 0.2);
   const xRaFace = xFace - tIas;
   const septumPlane = x - xRaFace - RA_SEPTAL_RELEASE_CM * relL;
   const uR = (y - ra.y) / (rr.y * boR),
@@ -560,7 +605,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dIvc = ivcDistance(A, hp.ivcCollapse, x, y, z);
   if (
     !inSeptum &&
-    dFreeRa < 0.22 &&
+    dFreeRaWall < 0.22 &&
     septumPlane < 0 &&
     dSvc >= 0 &&
     dIvc >= 0 &&
@@ -577,14 +622,14 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     );
     if (
       z > czR &&
-      smin(dFreeRa, dOrifice, 1e-3 + RA_VESTIBULE_UNION_CM * septalSide) < 0 &&
+      smin(dFreeRaWall, dOrifice, 1e-3 + RA_VESTIBULE_UNION_CM * septalSide) < 0 &&
       c.laCav > raLaMin
     ) {
       const past = z > A.tvCenter.z + hp.tvZ + tvOff;
       setSample(
         out,
         Tissue.Blood,
-        dFreeRa - 0.22,
+        dFreeRaWall - 0.22,
         (x - ra.x) / rr.x,
         (y - ra.y) / rr.y,
         (z - czR) / rzR,
@@ -599,7 +644,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     setSample(
       out,
       Tissue.Myocardium,
-      -Math.min(dFreeRa, 0.22 - dFreeRa),
+      -Math.min(dFreeRaWall, 0.22 - dFreeRaWall),
       (x - ra.x) / rr.x,
       (y - ra.y) / rr.y,
       (z - czR) / rzR,

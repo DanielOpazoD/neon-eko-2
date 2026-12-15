@@ -3,6 +3,12 @@ import {
   STERNUM_HALF_WIDTH_CM,
   STERNUM_THICKNESS_CM,
   ANTERIOR_CORRIDOR_CM,
+  ANTERIOR_CORRIDOR_BLEND_CM,
+  ANTERIOR_CORRIDOR_FAT_BOOST_CM,
+  DIAPHRAGM_THICKNESS_CM,
+  DIAPHRAGM_CONTACT_BAND_CM,
+  DIAPHRAGM_CONTACT_Z_CM,
+  DIAPHRAGM_GRAD_STEP_CM,
   GASTRIC_FUNDUS_CENTER_CM,
   GASTRIC_FUNDUS_RADII_CM,
   FASCIA_HALF_CM,
@@ -36,6 +42,10 @@ const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 export const GLSL_THORAX = /* glsl */ `
 const float PERICARDIAL_FAT_CM = ${f(PERICARDIAL_FAT_CM)};
 const float ANTERIOR_CORRIDOR_CM = ${f(ANTERIOR_CORRIDOR_CM)};
+const float ANTERIOR_CORRIDOR_BLEND_CM = ${f(ANTERIOR_CORRIDOR_BLEND_CM)};
+const float ANTERIOR_CORRIDOR_FAT_BOOST_CM = ${f(ANTERIOR_CORRIDOR_FAT_BOOST_CM)};
+const float DIAPHRAGM_THICKNESS_CM = ${f(DIAPHRAGM_THICKNESS_CM)};
+const float DIAPHRAGM_GRAD_STEP_CM = ${f(DIAPHRAGM_GRAD_STEP_CM)};
 const vec3 GASTRIC_FUNDUS_CENTER_CM = vec3(${f(GASTRIC_FUNDUS_CENTER_CM.x)}, ${f(GASTRIC_FUNDUS_CENTER_CM.y)}, ${f(GASTRIC_FUNDUS_CENTER_CM.z)});
 const vec3 GASTRIC_FUNDUS_RADII_CM = vec3(${f(GASTRIC_FUNDUS_RADII_CM.x)}, ${f(GASTRIC_FUNDUS_RADII_CM.y)}, ${f(GASTRIC_FUNDUS_RADII_CM.z)});
 const float SKIN_CM = ${f(SKIN_CM)};
@@ -158,12 +168,27 @@ bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
   if (recess < ${f(PLEURAL_RECESS_DIAPHRAGM_CUTOFF)} && x <= ${f(LIVER_LEFT_EXTENT_CM)}) {
     float yDome = diaphragmY(x, z);
     if (y < yDome && z > -14.0) {
-      float dSurf = yDome - y;
-      bool fibrous = dSurf < 0.25;
+      float dDome = yDome - y;
+      float dSurf = dDome;
+      if (heartDist > 1e-4) {
+        float contact = smoothstep(${f(DIAPHRAGM_CONTACT_Z_CM[0])}, ${f(DIAPHRAGM_CONTACT_Z_CM[1])}, z) *
+          (1.0 - smoothstep(${f(DIAPHRAGM_CONTACT_BAND_CM[0])}, ${f(DIAPHRAGM_CONTACT_BAND_CM[1])}, dDome));
+        dSurf = min(dDome, heartDist + DIAPHRAGM_THICKNESS_CM * (1.0 - contact));
+      }
+      bool fibrous = dSurf < DIAPHRAGM_THICKNESS_CM;
       vec3 gastric = (vec3(x, y - TH_DIAPH, z) - GASTRIC_FUNDUS_CENTER_CM) / GASTRIC_FUNDUS_RADII_CM;
       bool fundus = !fibrous && dot(gastric, gastric) < 1.0;
-      s.tissue = fibrous ? T_FIBROUS : (fundus ? T_LUNG : T_LIVER); s.structure = fibrous ? S_DIAPH : (fundus ? S_STOMACH : S_LIVER); s.sdf = fibrous ? -min(dSurf, 0.25 - dSurf) : -1.0;
-      s.n = vec3(0.0, 1.0, 0.0);
+      s.tissue = fibrous ? T_FIBROUS : (fundus ? T_LUNG : T_LIVER); s.structure = fibrous ? S_DIAPH : (fundus ? S_STOMACH : S_LIVER); s.sdf = fibrous ? -min(dSurf, DIAPHRAGM_THICKNESS_CM - dSurf) : -1.0;
+      if (fibrous) {
+        float dh = DIAPHRAGM_GRAD_STEP_CM;
+        s.n = normalize(vec3(
+          -(diaphragmY(x + dh, z) - yDome),
+          dh,
+          -(diaphragmY(x, z + dh) - yDome)
+        ));
+      } else {
+        s.n = vec3(0.0, 1.0, 0.0);
+      }
       return true;
     }
   }
@@ -195,7 +220,10 @@ bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
   }
   float medialMargin = min(leftLungBorderX(y) - x, x - rightLungBorderX());
   float anteriorCorridor = x < 0.5 && y > 3.8 && heartDist > 1.0 ? 0.4 : ANTERIOR_CORRIDOR_CM;
-  bool aroundHeart = heartDist > PERICARDIAL_FAT_CM * (1.0 - recess) && depth > T + anteriorCorridor;
+  float corridorEnd = T + anteriorCorridor;
+  float corridorFade = smoothstep(0.0, 1.5, x) * smoothstep(-2.5, -1.0, y) * (1.0 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth));
+  bool aroundHeart = depth > corridorEnd &&
+    heartDist > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade) * (1.0 - recess);
   if ((medialMargin < 0.0 || aroundHeart) && outsideMediastinum &&
       !isUnderHeart(x, y, z, recess, medialMargin, depth - T)) { s.tissue = T_LUNG; s.structure = S_LUNG; s.sdf = -1.0; s.n = vec3(0.0, 0.0, 1.0); return true; }
   // the soft tissue left, named by region (thoraxModel.ts): the mediastinum proper, or the pericardial fat

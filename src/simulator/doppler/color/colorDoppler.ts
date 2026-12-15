@@ -121,7 +121,7 @@ export const DEFAULT_COLOR: ColorSettings = {
  * capped at 15.2 cm depth so 2.5 MHz Color PRF sustains the default 0.68 m/s Nyquist limit.
  */
 export const VIEW_COLOR_BOX_PRESETS: Readonly<Record<string, ColorBoxBounds>> = {
-  plax: { boxRMinCm: 4.2, boxRMaxCm: 13.0, boxThetaMinRad: -0.42, boxThetaMaxRad: 0.42 },
+  plax: { boxRMinCm: 4.2, boxRMaxCm: 13.8, boxThetaMinRad: -0.38, boxThetaMaxRad: 0.64 },
   'psax-av': { boxRMinCm: 4.0, boxRMaxCm: 12.2, boxThetaMinRad: -0.54, boxThetaMaxRad: 0.5 },
   'psax-mv': { boxRMinCm: 3.2, boxRMaxCm: 11.4, boxThetaMinRad: -0.52, boxThetaMaxRad: 0.28 },
   'psax-pm': { boxRMinCm: 2.2, boxRMaxCm: 9.6, boxThetaMinRad: -0.5, boxThetaMaxRad: 0.34 },

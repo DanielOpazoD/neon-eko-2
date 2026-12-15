@@ -21,6 +21,7 @@ import {
 import { DEFAULT_QUALITY } from '@/simulator/core/protocol';
 import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
+import { loadCaseById } from '@/cases';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { frameBus } from '../frameBus';
 import { examClosed } from '../modePolicy';
@@ -329,6 +330,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
 
   startPresetView: (viewId, opts) => {
     if (get().mode === 'exam') return;
+    const prevViewId = get().targetViewId;
     // Recording targetViewId synchronously prevents an in-flight caseReady -> openOnStartView() from overriding
     // a preset view the learner just clicked immediately after switching cases.
     let postureChanged = false;
@@ -370,13 +372,29 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist.
         // The guided aortic measurement continues along the same fan to the outflow-aligned plane.
         if (viewId === 'a5c' && !opts?.aorticOutflow) to = nudgedControl(canonical, -4.25, 0);
+        const hasEffusion = loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
+        const effusionPlax = viewId === 'plax' && hasEffusion;
+        // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
+        // jumps (e.g. autoMeasureOrchestrator -> psax-av/psax-pm) back to the target view's range,
+        // while preserving manual learner depths (presetDepthCm === null) and non-effusion retries.
+        const leavingEffusionPlax =
+          prevViewId === 'plax' && viewId !== 'plax' && hasEffusion && s.settings.depthCm === s.presetDepthCm;
         // A depth the learner did not choose: the default, or, for a preset the learner pressed, one a preset set.
         const presetDepth = s.settings.depthCm === DEFAULT_ACQUISITION.depthCm ||
-          (opts?.byLearner === true && s.settings.depthCm === s.presetDepthCm);
-        // Leave room for the atrial roofs as they fill, including the dilated heart.
-        let depthCm = overview && presetDepth ? 18 : s.settings.depthCm;
-        // A pressed preset replaces such a depth with its own: the default (18 for the A4C overview) brought into the
-        // view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
+          (opts?.byLearner === true && s.settings.depthCm === s.presetDepthCm) ||
+          leavingEffusionPlax;
+        // Leave room for the atrial roofs as they fill, including the dilated heart, and for the
+        // descending aorta behind a significant posterior pericardial effusion in PLAX.
+        let depthCm = (overview || effusionPlax) && presetDepth
+          ? 18
+          : leavingEffusionPlax
+            ? (() => {
+                const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
+                return Math.max(lo, Math.min(hi, DEFAULT_ACQUISITION.depthCm));
+              })()
+            : s.settings.depthCm;
+        // A pressed preset replaces such a depth with its own: the default (18 for the A4C overview
+        // and significant-effusion PLAX) brought into the view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
         // subcostal 4C opened too shallow at 16 (18-24): the tutor flagged a depth its own button set, 2-4 points off the
         // score (depth component 0.50-0.75; the landmarks the same at the range's edge in the 10 cases). Each view starts
         // from the default rather than from the depth the last preset left, or the PSAX apex's 14 cm carried into the
@@ -384,7 +402,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         // every case). The auto-measure jumps leave `byLearner` unset, so they keep the depth their retries raised.
         if (opts?.byLearner && presetDepth) {
           const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
-          depthCm = Math.max(lo, Math.min(hi, overview ? 18 : DEFAULT_ACQUISITION.depthCm));
+          depthCm = Math.max(lo, Math.min(hi, overview || effusionPlax ? 18 : DEFAULT_ACQUISITION.depthCm));
         }
         const settings = overview || depthCm !== s.settings.depthCm ? {
           ...s.settings,

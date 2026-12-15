@@ -78,7 +78,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         A.avCenter.x + rootQx * ur * aorticHit.restR + ax.x * aorticHit.restT,
         A.avCenter.y + rootQy * ur * aorticHit.restR + ax.y * aorticHit.restT,
         A.avCenter.z + rootQz * ur * aorticHit.restR + ax.z * aorticHit.restT,
-        calcium * (0.5 + 0.5 * deposit),
+        calcium * (0.26 + 0.74 * deposit),
         Structure.AorticValve,
       );
       return true;
@@ -131,9 +131,9 @@ export function classifyValves(c: ClassifyCtx): boolean {
       x,
       y,
       z,
-      A.rvotM.x,
-      A.rvotM.y,
-      A.rvotM.z + hp.pvZ,
+      A.rvotB.x,
+      A.rvotB.y,
+      A.rvotB.z + hp.pvZ,
       A.paEnd.x,
       A.paEnd.y,
       A.paEnd.z,

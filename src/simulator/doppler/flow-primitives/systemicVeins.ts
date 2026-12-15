@@ -23,7 +23,11 @@ import { fadeOut, type FlowSample } from './jetProfiles';
 const HV_RADIUS_CM = 0.4;
 /** Reach (cm) of the gentle caval inflow confluence plumes inside the right atrium. */
 const IVC_RA_CONFLUENCE_CM = 1.25;
-const SVC_RA_CONFLUENCE_CM = 1.2;
+const SVC_RA_CONFLUENCE_CM = 0.55;
+/** Smooth structure-independent SVC axial deceleration along svcM → svcA (full speed through svcMid, reservoir drop into RA). */
+const SVC_TAPER_START_U = 0.45;
+const SVC_TAPER_END_U = 0.85;
+const SVC_TAPER_END_SCALE = 0.25;
 
 /** Zero-allocation scratch accumulator for smooth junction-blended caval/hepatic flow. */
 const VEIN_ACC = {
@@ -135,6 +139,11 @@ function accumulateVeinSegment(
   axialVelMps: number,
   disp: number,
   outletReachCm: number,
+  parabolic = false,
+  taperStartU = 1,
+  taperEndU = 1,
+  taperEndScale = 1,
+  capFadePastEnd = false,
 ): void {
   const dx = bx - ax;
   const dy = by - ay;
@@ -160,13 +169,20 @@ function accumulateVeinSegment(
   if (outletReachCm > 0 && t > L) {
     const past = t - L;
     rLocal = radiusCm + past * 0.42;
-    axialFade = (1 / (1 + past / 0.85)) * fadeOut(past, outletReachCm * 0.35, outletReachCm);
+    axialFade =
+      taperEndScale * (1 / (1 + past / 0.85)) * fadeOut(past, outletReachCm * 0.35, outletReachCm);
     const qx = px - ux * t;
     const qy = py - uy * t;
     const qz = pz - uz * t;
     rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
   } else {
     const tc = t < 0 ? 0 : t > L ? L : t;
+    if (taperEndScale < 1 && taperEndU > taperStartU) {
+      const u = tc / L;
+      axialFade = 1 - (1 - taperEndScale) * smoothstep(taperStartU, taperEndU, u);
+    } else if (capFadePastEnd && t > L) {
+      axialFade = fadeOut(t - L, 0, radiusCm * 0.45);
+    }
     const qx = px - ux * tc;
     const qy = py - uy * tc;
     const qz = pz - uz * tc;
@@ -177,9 +193,9 @@ function accumulateVeinSegment(
   if (dNorm >= 1.08) return;
 
   const rNorm = Math.min(1, dNorm / 1.05);
-  // Blunt venous velocity profile (zero slip at intima, rich core filling across the subcostal IVC/HV lumen)
+  // Parabolic Poiseuille laminar profile for SVC; blunt profile across IVC/hepatic vein lumen
   const r2 = rNorm * rNorm;
-  const prof = (1 - r2 * r2) * axialFade;
+  const prof = (parabolic ? 1 - r2 : 1 - r2 * r2) * axialFade;
   const v = axialVelMps * prof;
   if (Math.abs(v) < 0.005) return;
 
@@ -354,9 +370,9 @@ export function sampleSvcAndCoronarySinusFlow(
 
   const A = heartAnchors(p.heart);
 
-  // ---- Superior vena cava (svcB → svcM → svcA + RA roof confluence) ----
+  // ---- Superior vena cava (svcB → svcM → svcA + smooth structure-independent RA confluence) ----
   if (inSvc || inRa) {
-    const vSvc = cavalVenousVelocityMps(p, tables, hp, phase) * 1.04;
+    const vSvc = cavalVenousVelocityMps(p, tables, hp, phase) * 0.73;
     if (Math.abs(vSvc) >= 0.015) {
       const baseDisp = vSvc < -0.22 ? 0.14 : 0.05;
       VEIN_ACC.wSum = 0;
@@ -365,23 +381,28 @@ export function sampleSvcAndCoronarySinusFlow(
       VEIN_ACC.vzSum = 0;
       VEIN_ACC.dispMax = 0;
 
-      if (inSvc) {
-        accumulateVeinSegment(
-          x,
-          y,
-          z,
-          A.svcB.x,
-          A.svcB.y,
-          A.svcB.z,
-          A.svcM.x,
-          A.svcM.y,
-          A.svcM.z,
-          A.svcR,
-          vSvc,
-          baseDisp,
-          0,
-        );
-      }
+      // Both segments evaluate identically for Structure.Svc, Structure.RaCavity, and unclassified callers:
+      // zero velocity step cliff across the moving SVC ↔ RA roof ostium and exact classified/unclassified parity.
+      accumulateVeinSegment(
+        x,
+        y,
+        z,
+        A.svcB.x,
+        A.svcB.y,
+        A.svcB.z,
+        A.svcM.x,
+        A.svcM.y,
+        A.svcM.z,
+        A.svcR,
+        vSvc,
+        baseDisp,
+        0,
+        true,
+        1,
+        1,
+        1,
+        true,
+      );
       accumulateVeinSegment(
         x,
         y,
@@ -395,7 +416,11 @@ export function sampleSvcAndCoronarySinusFlow(
         A.svcR,
         vSvc,
         baseDisp,
-        inRa ? SVC_RA_CONFLUENCE_CM : 0,
+        SVC_RA_CONFLUENCE_CM,
+        true,
+        SVC_TAPER_START_U,
+        SVC_TAPER_END_U,
+        SVC_TAPER_END_SCALE,
       );
 
       if (VEIN_ACC.wSum > 0) {

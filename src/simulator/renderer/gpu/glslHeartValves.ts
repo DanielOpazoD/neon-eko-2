@@ -268,10 +268,20 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
 
 // src/simulator/anatomy/aorticValve.ts: cuspCalciumPatch
 float cuspCalciumPatch(float frac, float phi, float cuspCount) {
-  float axial = (frac - 0.39) / 0.28;
+  float axial = (frac - 0.38) / 0.29;
   float belly = max(0.0, 1.0 - axial * axial);
-  float azimuth = 0.5 + 0.5 * cos(cuspCount * phi + 0.65 * sin(phi));
-  return belly * belly * azimuth * azimuth * (0.75 + 0.25 * cos(phi - 0.4));
+  if (belly <= 0.0) return 0.0;
+  float env = belly * (2.0 - belly);
+  float p = cuspCount * (phi - AV_PHI0);
+  float a1 = 0.5 + 0.5 * cos(p + 0.45 * sin(phi + 0.4));
+  float f1 = 0.5 + 0.5 * cos(12.5 * frac - 2.4 + 0.6 * sin(phi));
+  float a2 = 0.5 + 0.5 * cos(2.0 * p - 1.2 + 0.5 * cos(phi - 0.7));
+  float f2 = 0.5 + 0.5 * cos(16.5 * frac - 6.6 - 0.5 * cos(phi));
+  float a3 = 0.5 + 0.5 * cos(p + 2.1 - 0.6 * sin(2.0 * phi));
+  float f3 = 0.5 + 0.5 * cos(14.0 * frac - 4.7 + 0.4 * sin(2.0 * phi));
+  float peak = max(a1 * f1 * f1, max(0.92 * a2 * f2 * f2, 0.85 * a3 * f3 * f3));
+  float cuspBias = 0.85 + 0.15 * cos(phi - 0.3);
+  return min(1.0, env * peak * cuspBias * 1.15);
 }
 
 // ---- aortic root profile and cusps (aorticValve.ts) ----
