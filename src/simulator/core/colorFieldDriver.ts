@@ -192,15 +192,30 @@ export interface ColorSamplingInput {
   phase: number;
 }
 
-const MR_ELEV_MAX_STEP_CM = 0.65;
-const MR_ELEV_SLICE_MULT = 2.2;
+const MR_ELEV_MAX_STEP_CM = 0.58;
+const MR_ELEV_SLICE_MULT = 2.0;
+/** Short-axis guard: skip elevation integration when the plane normal aligns with the LV long axis (e.g. PSAX). */
+const MR_ELEV_MAX_ABS_NHZ = 0.65;
+/** Distance behind mitral annulus (cm) over which off-plane LA elevation smoothly fades to preserve focused-view area. */
+const MR_ELEV_LA_FADE_START_CM = 1.2;
+const MR_ELEV_LA_FADE_END_CM = 2.28;
+/** Depth-invariant Gaussian beam weights at ±0.5·eStep and ±1.0·eStep (monotonic off-plane decay). */
+const MR_ELEV_LA_W1 = Math.exp(-0.5 * (1.0 / 1.14) ** 2);
+const MR_ELEV_LA_W2 = Math.exp(-0.5 * (2.0 / 1.14) ** 2);
+const MR_ELEV_LV_W1 = Math.exp(-0.5 * (1.0 / 2.2) ** 2);
+const MR_ELEV_LV_W2 = Math.exp(-0.5 * (2.0 / 2.2) ** 2);
+const MR_ELEV_LA_MAX_DIST_SQ = 6.5 * 6.5;
+
+/** Module-scope scratch sample reused across all elevation queries (zero per-frame / per-call allocation). */
+const MR_ELEV_TMP: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 
 /**
- * Fundamental-frequency Color Doppler elevational slice integration for systolic MR jets and PISA.
- * Shared by CPU `colorSampler` and GPU `sampleColorFlowBox` so CPU, WebGL2 deferred Doppler, and
- * `reconstructCineColor` remain 1:1 identical. Evaluates `sampleRegurgitantJets` at ±eStep along the
- * beam elevation normal and retains the faster regurgitant sample while strictly preserving chamber
- * containment (`FLOW_MASK_MR_PISA` only in LvCavity; `FLOW_MASK_MR_JET` + prolapse-pocket PISA in LaCavity).
+ * Fundamental-frequency Color Doppler Gaussian-weighted multi-step elevational slice integration for
+ * systolic MR jets and PISA. Shared by CPU `colorSampler` and GPU `sampleColorFlowBox` so CPU,
+ * WebGL2 deferred Doppler, and `reconstructCineColor` stay 1:1 identical. Evaluates `sampleRegurgitantJets`
+ * at ±0.5·eStep and ±1.0·eStep along the beam elevation normal with Gaussian amplitude weighting for
+ * monotonic off-plane decay, fast squared-distance & upper-bound pruning, and strict chamber containment
+ * (`FLOW_MASK_MR_PISA` only in LvCavity; `FLOW_MASK_MR_JET` + gated prolapse-pocket PISA in LaCavity).
  */
 function integrateMrElevationSlice(
   flow: FlowFieldParams,
@@ -214,44 +229,99 @@ function integrateMrElevationSlice(
   hb: HeartFrameBeam,
   bloodStructure: Structure.LvCavity | Structure.LaCavity,
   orig: Vec3,
+  hasMrOrifice: boolean,
+  mrQ: number,
+  mrV: number,
+  mrPisaRMax: number,
   fs: FlowSample,
-  tmp: FlowSample,
 ): void {
-  const eStep = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r));
   const ux = hx - hp.swingX;
+  const dx0 = ux - orig.x;
+  const dy0 = hy - orig.y;
+  const dz0 = hz - orig.z;
+  const d2 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
   const isLa = bloodStructure === Structure.LaCavity;
-  let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
 
-  for (let s = -1; s <= 1; s += 2) {
-    const off = s * eStep;
-    const ex = ux + hb.nhx * off;
-    const ey = hy + hb.nhy * off;
-    const ez = hz + hb.nhz * off;
-    let mask = isLa ? FLOW_MASK_MR_JET : FLOW_MASK_MR_PISA;
-    if (
-      isLa &&
-      Math.abs(ez - orig.z) < 1.1 &&
-      Math.hypot(ex - orig.x, ey - orig.y) < 0.75
-    ) {
-      mask |= FLOW_MASK_MR_PISA;
+  let zScale = 1;
+  if (isLa) {
+    const dzAnn = hp.zAnn - hz;
+    if (hz > orig.z + 1.2 || dzAnn >= MR_ELEV_LA_FADE_END_CM || d2 > MR_ELEV_LA_MAX_DIST_SQ) return;
+    if (dzAnn > MR_ELEV_LA_FADE_START_CM) {
+      const u = (dzAnn - MR_ELEV_LA_FADE_START_CM) / (MR_ELEV_LA_FADE_END_CM - MR_ELEV_LA_FADE_START_CM);
+      zScale = 1 - u * u * (3 - 2 * u);
     }
-    tmp.vx = 0;
-    tmp.vy = 0;
-    tmp.vz = 0;
-    tmp.dispersion = 0;
-    tmp.mixingWidthMps = 0;
-    tmp.present = 0;
-    sampleRegurgitantJets(flow, tables, hp, phase, ex, ey, ez, tmp, mask);
-    if (!tmp.present) continue;
-    const speedSq = tmp.vx * tmp.vx + tmp.vy * tmp.vy + tmp.vz * tmp.vz;
-    if (speedSq > bestSpeedSq) {
-      bestSpeedSq = speedSq;
-      fs.vx = tmp.vx;
-      fs.vy = tmp.vy;
-      fs.vz = tmp.vz;
-      fs.dispersion = tmp.dispersion;
-      fs.mixingWidthMps = tmp.mixingWidthMps;
-      fs.present = 1;
+  } else {
+    const coarseBound = mrPisaRMax + MR_ELEV_MAX_STEP_CM;
+    if (d2 > coarseBound * coarseBound || hz < orig.z - MR_ELEV_MAX_STEP_CM) return;
+  }
+
+  let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
+  const w1 = (isLa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
+  const maxV1 = w1 * mrV;
+  if (w1 <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
+
+  const eStep = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r));
+  if (!isLa) {
+    const tightBound = mrPisaRMax + eStep;
+    if (d2 > tightBound * tightBound || hz < orig.z - eStep) return;
+  }
+  const w2 = (isLa ? MR_ELEV_LA_W2 : MR_ELEV_LV_W2) * zScale;
+  const pisaRMaxSq = mrPisaRMax * mrPisaRMax;
+  const pisaK = mrQ / (200 * Math.PI);
+  const tmp = MR_ELEV_TMP;
+
+  for (let k = 0; k < 2; k++) {
+    const offAbs = k === 0 ? 0.5 * eStep : eStep;
+    const w = k === 0 ? w1 : w2;
+    if (w <= 0.01) continue;
+    const maxV = w * mrV;
+    if (maxV * maxV <= bestSpeedSq) continue;
+
+    for (let s = -1; s <= 1; s += 2) {
+      const off = s * offAbs;
+      const ex = ux + hb.nhx * off;
+      const ey = hy + hb.nhy * off;
+      const ez = hz + hb.nhz * off;
+      let mask: number;
+      if (isLa) {
+        const dex = ex - orig.x;
+        const dey = ey - orig.y;
+        const inPocket =
+          hasMrOrifice && Math.abs(ez - orig.z) < 1.1 && dex * dex + dey * dey < 0.75 * 0.75;
+        if (ez > orig.z && !inPocket) continue;
+        mask = inPocket ? FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA : FLOW_MASK_MR_JET;
+      } else {
+        if (ez <= orig.z) continue;
+        const dex = ex - orig.x;
+        const dey = ey - orig.y;
+        const dez = ez - orig.z;
+        const de2 = dex * dex + dey * dey + dez * dez;
+        if (de2 >= pisaRMaxSq || de2 <= 0.0025) continue;
+        const vPisaCap = w * Math.min(0.85 * mrV, pisaK / de2);
+        if (vPisaCap * vPisaCap <= bestSpeedSq || vPisaCap <= 0.03 * w) continue;
+        mask = FLOW_MASK_MR_PISA;
+      }
+      tmp.vx = 0;
+      tmp.vy = 0;
+      tmp.vz = 0;
+      tmp.dispersion = 0;
+      tmp.mixingWidthMps = 0;
+      tmp.present = 0;
+      sampleRegurgitantJets(flow, tables, hp, phase, ex, ey, ez, tmp, mask);
+      if (!tmp.present) continue;
+      const wx = tmp.vx * w;
+      const wy = tmp.vy * w;
+      const wz = tmp.vz * w;
+      const speedSq = wx * wx + wy * wy + wz * wz;
+      if (speedSq > bestSpeedSq) {
+        bestSpeedSq = speedSq;
+        fs.vx = wx;
+        fs.vy = wy;
+        fs.vz = wz;
+        fs.dispersion = tmp.dispersion * w;
+        fs.mixingWidthMps = (tmp.mixingWidthMps ?? 0) * w;
+        fs.present = 1;
+      }
     }
   }
 }
@@ -272,17 +342,31 @@ function colorSampler(
   const dr = spec.depthCm / spec.samples;
   const hb = new HeartFrameBeam(heart, beam, spec, input.color);
   const clutterCtx = prepareClutterContext(heart, tables, hp, phase, flow.flowPeaks);
-  const hasMr = flow.mrEroCm2 > 0 && flow.enabled['mr-jet'] !== false;
+  const hasMr =
+    flow.mrEroCm2 > 0 &&
+    flow.enabled['mr-jet'] !== false &&
+    Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
   const mrOrigin = hasMr ? mitralRegurgitantOrigin(flow, hp) : null;
-  const elevFs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  const hasMrOrifice = (hp.state.mrEffectiveAreaCm2 ?? 0) > 0;
   let cachedLi = -1;
   let cachedPhase = phase;
   let cachedMrActive = false;
+  let cachedMrQ = 0;
+  let cachedMrV = 0;
+  let cachedMrPisaRMax = 0;
   return (idx, li, si, o) => {
     if (li !== cachedLi) {
       cachedLi = li;
       cachedPhase = phaseAt(li);
-      cachedMrActive = hasMr && sampleTable(tables.mrFlowMlps, cachedPhase) > 1;
+      cachedMrQ = hasMr ? sampleTable(tables.mrFlowMlps, cachedPhase) : 0;
+      cachedMrActive = hasMr && cachedMrQ > 1;
+      if (cachedMrActive) {
+        cachedMrV = Math.max(1e-3, sampleTable(tables.mrVelocityMps, cachedPhase));
+        cachedMrPisaRMax = Math.min(2.6, Math.max(1.8, Math.sqrt(cachedMrQ / (2 * Math.PI * 30)) * 1.9));
+      } else {
+        cachedMrV = 0;
+        cachedMrPisaRMax = 0;
+      }
     }
     hb.line(li);
     const r = (si + 0.5) * dr;
@@ -326,8 +410,11 @@ function colorSampler(
         hb,
         bloodStructure,
         mrOrigin!,
+        hasMrOrifice,
+        cachedMrQ,
+        cachedMrV,
+        cachedMrPisaRMax,
         fs,
-        elevFs,
       );
     }
     const vAxial = -(fs.vx * hb.ax + fs.vy * hb.ay + fs.vz * hb.az); // + = toward the transducer
@@ -367,13 +454,21 @@ export function sampleColorFlowBox(
   const hasTissueMap = tissue.length === lines * samples;
   const filterByBlood = bloomSamples === 0 && hasTissueMap;
   const clutterCtx = prepareClutterContext(heart, tables, hp, phase, flow.flowPeaks);
-  const hasMr = flow.mrEroCm2 > 0 && flow.enabled['mr-jet'] !== false;
+  const hasMr =
+    flow.mrEroCm2 > 0 &&
+    flow.enabled['mr-jet'] !== false &&
+    Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
   const mrOrigin = hasMr ? mitralRegurgitantOrigin(flow, hp) : null;
-  const elevFs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  const hasMrOrifice = (hp.state.mrEffectiveAreaCm2 ?? 0) > 0;
 
   for (let li = liMin; li <= liMax; li++) {
     const phaseLi = phases[li - liMin]!;
-    const mrLineActive = hasMr && sampleTable(tables.mrFlowMlps, phaseLi) > 1;
+    const mrQ = hasMr ? sampleTable(tables.mrFlowMlps, phaseLi) : 0;
+    const mrLineActive = hasMr && mrQ > 1;
+    const mrV = mrLineActive ? Math.max(1e-3, sampleTable(tables.mrVelocityMps, phaseLi)) : 0;
+    const mrPisaRMax = mrLineActive
+      ? Math.min(2.6, Math.max(1.8, Math.sqrt(mrQ / (2 * Math.PI * 30)) * 1.9))
+      : 0;
     hb.line(li);
     const rowOff = (li - liMin) * boxW;
     const polarRow = li * samples;
@@ -414,8 +509,11 @@ export function sampleColorFlowBox(
             hb,
             bloodStructure,
             mrOrigin!,
+            hasMrOrifice,
+            mrQ,
+            mrV,
+            mrPisaRMax,
             fs,
-            elevFs,
           );
         }
         if (fs.present) {
