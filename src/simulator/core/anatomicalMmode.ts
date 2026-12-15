@@ -294,19 +294,20 @@ export function hitTestAmmHandle(
 /**
  * Compute updated AMM rotation angle (deg ∈ [-90, +90]) while dragging either endpoint handle
  * around `centerCm` in sector centimetres. Always keeps `p0 -> p1` oriented top→bottom.
+ * Returns `null` when dragging within 0.25 cm of the pivot so the previous angle is preserved.
  */
 export function ammAngleFromDrag(
   centerCm: SectorPointCm,
   dragCm: SectorPointCm,
   handle: 'p0' | 'p1',
-): number {
+): number | null {
   let vx = dragCm.xCm - centerCm.xCm;
   let vy = dragCm.yCm - centerCm.yCm;
   if (handle === 'p0') {
     vx = -vx;
     vy = -vy;
   }
-  if (Math.hypot(vx, vy) < 0.25) return 0;
+  if (Math.hypot(vx, vy) < 0.25) return null;
   // Keep dir pointing top -> bottom (vy >= 0) so rotating past ±90° flips cleanly through horizontal
   if (vy < 0) {
     vx = -vx;

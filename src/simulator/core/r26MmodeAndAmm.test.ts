@@ -7,10 +7,18 @@ import { useSimStore } from '@/app/store';
 import { buildInput } from '@/app/useSimulation';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
-import { Structure } from '@/simulator/anatomy/tissue';
+import { evaluateTechnique } from '@/education/technique';
+import { MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { buildLineKernels } from '@/simulator/renderer/acoustic/psf';
+import {
+  applyConsole,
+  consoleCompensationAtDepths,
+  createConsoleState,
+  NO_ARTIFACTS,
+} from '@/simulator/renderer/postprocess/consolePipeline';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
@@ -270,9 +278,16 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
         assert.equal(hitTestAmmHandle({ x: 2, y: 2 }, m, line), null);
         // Dragging p1 onto its own pixel recovers exact +30° regardless of invertLR/zoom
         const dragCm = pixelToSectorCm(m, p1.x, p1.y);
-        assert.ok(Math.abs(ammAngleFromDrag({ xCm: line.xCm, yCm: line.yCm }, dragCm, 'p1') - 30) <= 0.5);
+        const angP1 = ammAngleFromDrag({ xCm: line.xCm, yCm: line.yCm }, dragCm, 'p1');
+        assert.ok(angP1 !== null && Math.abs(angP1 - 30) <= 0.5);
         const dragP0 = pixelToSectorCm(m, p0.x, p0.y);
-        assert.ok(Math.abs(ammAngleFromDrag({ xCm: line.xCm, yCm: line.yCm }, dragP0, 'p0') - 30) <= 0.5);
+        const angP0 = ammAngleFromDrag({ xCm: line.xCm, yCm: line.yCm }, dragP0, 'p0');
+        assert.ok(angP0 !== null && Math.abs(angP0 - 30) <= 0.5);
+        // Dragging within 0.25 cm of pivot returns null instead of snapping to 0° (M1)
+        assert.equal(
+          ammAngleFromDrag({ xCm: line.xCm, yCm: line.yCm }, { xCm: line.xCm + 0.1, yCm: line.yCm - 0.1 }, 'p1'),
+          null,
+        );
       }
     }
     // Mirroring invertLR mirrors x symmetrically around apexX
@@ -544,11 +559,419 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
       assert.equal(exported.anatomicalMmode?.enabled, true);
       assert.equal(exported.anatomicalMmode?.angleDeg, 25);
 
+      // Shrinking depthCm or sectorDeg in the store re-clamps anatomicalMmode pivot (M3)
+      useSimStore.getState().setAnatomicalMmode({ enabled: true, xCm: 5.5, yCm: 14.5, angleDeg: 15, lengthCm: 12 });
+      useSimStore.getState().setSettings({ depthCm: 10, sectorDeg: 50 });
+      const reClamped = useSimStore.getState().anatomicalMmode;
+      assert.ok(reClamped.yCm <= 9.0 + 1e-6, `expected yCm <= 9.0 after depthCm=10, got ${reClamped.yCm}`);
+      const maxXAt50 = Math.tan(((50 * Math.PI) / 180 / 2) * 0.92) * reClamped.yCm;
+      assert.ok(Math.abs(reClamped.xCm) <= maxXAt50 + 0.05, `expected |xCm| <= ${maxXAt50.toFixed(2)}, got ${reClamped.xCm}`);
+
       // Fresh session (loadCase) resets AMM to disabled default
       useSimStore.getState().loadCase('normal-excellent-window');
       assert.deepEqual(useSimStore.getState().anatomicalMmode, DEFAULT_ANATOMICAL_MMODE);
     } finally {
       useSimStore.setState(saved, true);
+    }
+  });
+
+  it('B1: never poisons AMM cache with stale polarFrame after jumping from lung/rib-shadowed pose to PLAX', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+    const shadowedPose = { ...plax, u: plax.u + 4.5, v: plax.v - 3.5, tiltDeg: plax.tiltDeg + 22 };
+    const amm: AnatomicalMmodeLine = { enabled: true, xCm: 0, yCm: 7.5, angleDeg: 20, lengthCm: 10 };
+    const baseOpts = {
+      modality: 'm-mode' as const,
+      anatomicalMmode: amm,
+      quality: 'low' as const,
+      display: { width: 220, height: 220 },
+    };
+
+    // Reference: fresh core directly at canonical PLAX
+    const refCore = new SimulatorCore(c, baseInput({ ...baseOpts, probe: plax }), {
+      fetchAsset: () => new Promise(() => {}),
+    });
+    // Moved core: starts at a lung/rib-shadowed pose, then jumps to canonical PLAX
+    const movedCore = new SimulatorCore(c, baseInput({ ...baseOpts, probe: shadowedPose }), {
+      fetchAsset: () => new Promise(() => {}),
+    });
+    try {
+      for (let i = 0; i < 6; i++) movedCore.step(1 / 30);
+      movedCore.setInput(baseInput({ ...baseOpts, probe: plax }));
+      for (let i = 0; i < 45; i++) {
+        refCore.step(1 / 30);
+        movedCore.step(1 / 30);
+      }
+      const refMm = refCore.mmodeStrip!;
+      const movMm = movedCore.mmodeStrip!;
+      assert.ok(refMm && movMm && movMm.head >= 40);
+      const S = movMm.samples;
+      const cols = movMm.cols;
+      const colMeans = (mm: typeof movMm, startCol: number, endCol: number): number[] => {
+        const out: number[] = [];
+        for (let col = startCol; col < endCol; col++) {
+          let sum = 0;
+          for (let si = 0; si < S; si++) sum += mm.grey[si * cols + col]!;
+          out.push(sum / S);
+        }
+        return out;
+      };
+      // Inspect the last 35 columns (written after settling on PLAX)
+      const refMeans = colMeans(refMm, Math.max(0, refMm.head - 35), Math.min(refMm.head, cols));
+      const movMeans = colMeans(movMm, Math.max(0, movMm.head - 35), Math.min(movMm.head, cols));
+      const refMin = Math.min(...refMeans);
+      const movMin = Math.min(...movMeans);
+      const refAvg = refMeans.reduce((a, b) => a + b, 0) / refMeans.length;
+      const movAvg = movMeans.reduce((a, b) => a + b, 0) / movMeans.length;
+      assert.ok(
+        movMin >= refMin - 15 && movMin > 25,
+        `expected zero shadowed dark vertical stripes on PLAX after jump: movMin=${movMin.toFixed(1)}, refMin=${refMin.toFixed(1)}`,
+      );
+      assert.ok(
+        Math.abs(movAvg - refAvg) < 12,
+        `moved AMM mean brightness (${movAvg.toFixed(1)}) must match fresh PLAX (${refAvg.toFixed(1)})`,
+      );
+    } finally {
+      refCore.dispose();
+      movedCore.dispose();
+    }
+  });
+
+  it('B2: eliminates 4.0 MHz horizontal AMM noise ramp (< 2 grey drift) and applies symmetric frozen TGC remap', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+    const horizAmm: AnatomicalMmodeLine = { enabled: true, xCm: 0, yCm: 8.5, angleDeg: 90, lengthCm: 10 };
+    const highFreqSettings = {
+      ...DEFAULT_ACQUISITION,
+      frequencyMHz: 4.0,
+      depthCm: 16,
+      gainDb: 0,
+      tgcDb: [0, 0, 0, 0, 0, 0, 0, 0],
+    };
+    const inp = baseInput({
+      probe: plax,
+      modality: 'm-mode',
+      anatomicalMmode: horizAmm,
+      settings: highFreqSettings,
+      quality: 'low',
+      display: { width: 220, height: 220 },
+    });
+    const core = new SimulatorCore(c, inp, { fetchAsset: () => new Promise(() => {}) });
+    try {
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 18; i++) out = core.step(1 / 30) ?? out;
+      assert.ok(out && out.strip.kind === 'm-mode');
+
+      // Direct applyConsole check on a pure-zero (receiver-noise-only) horizontal AMM line at 4.0 MHz:
+      // top half vs bottom half must be symmetric (< 2 grey drift, vs +30.7 grey with pre-scale hack!)
+      const mm = core.mmodeStrip!;
+      const S = mm.samples;
+      const seg = resolveAnatomicalMmodeSegment(
+        horizAmm,
+        highFreqSettings.depthCm,
+        (highFreqSettings.sectorDeg * Math.PI) / 180,
+      );
+      const spec = polarSpecFor(highFreqSettings, 'low');
+      const depths = new Float64Array(S);
+      for (let s = 0; s < S; s++) {
+        const frac = (s + 0.5) / S;
+        const x = seg.p0.xCm + (seg.p1.xCm - seg.p0.xCm) * frac;
+        const y = seg.p0.yCm + (seg.p1.yCm - seg.p0.yCm) * frac;
+        depths[s] = Math.hypot(x, y);
+      }
+      const comp = new Float64Array(S);
+      consoleCompensationAtDepths(highFreqSettings, depths, S, comp);
+      const zeroFrame = {
+        spec: { ...spec, lines: 1, samples: S, depthCm: seg.spanCm },
+        amplitude: new Float32Array(S),
+        structure: new Uint8Array(S),
+        transmission: new Float32Array(S),
+        tissue: new Uint8Array(S),
+        segment: new Uint8Array(S),
+      };
+      const sumGrey = new Float64Array(S);
+      const N_RUNS = 24;
+      for (let k = 0; k < N_RUNS; k++) {
+        const u8 = new Uint8ClampedArray(S);
+        applyConsole(zeroFrame, highFreqSettings, createConsoleState(100 + k), u8, NO_ARTIFACTS, {
+          noisePulses: 5,
+          edgeStep: S / spec.samples,
+          compensationOverride: comp,
+        });
+        for (let s = 0; s < S; s++) sumGrey[s]! += u8[s]!;
+      }
+      let topSum = 0,
+        botSum = 0;
+      const band = Math.floor(S * 0.2);
+      for (let s = 0; s < band; s++) {
+        topSum += sumGrey[s]! / N_RUNS;
+        botSum += sumGrey[S - 1 - s]! / N_RUNS;
+      }
+      const topMean = topSum / band;
+      const botMean = botSum / band;
+      assert.ok(
+        Math.abs(botMean - topMean) < 2.0,
+        `4.0 MHz horizontal AMM noise top (${topMean.toFixed(2)}) vs bottom (${botMean.toFixed(2)}) drift must be < 2.0 grey`,
+      );
+
+      // Frozen TGC remap on horizontal AMM must boost near/far TGC symmetrically at each sample's true rBeam (~8.5-9.8 cm),
+      // NOT as a fake top=0cm vs bottom=10cm ramp!
+      const tgcNearHigh = [15, 15, 0, 0, 0, 0, 0, 0];
+      const tgcMidHigh = [0, 0, 0, 0, 12, 12, 0, 0];
+      core.setInput({ ...inp, frozen: true, settings: highFreqSettings });
+      const baseFrozen = core.step(1 / 30)!;
+      core.setInput({ ...inp, frozen: true, settings: { ...highFreqSettings, tgcDb: tgcNearHigh } });
+      const nearTgcFrozen = core.step(1 / 30)!;
+      core.setInput({ ...inp, frozen: true, settings: { ...highFreqSettings, tgcDb: tgcMidHigh } });
+      const midTgcFrozen = core.step(1 / 30)!;
+
+      const stripSliceMean = (o: SimOutput, yFrac0: number, yFrac1: number) => {
+        const s0 = o.strip;
+        const pixels = new Uint8ClampedArray(o.rgba);
+        const yA = s0.y + Math.floor(s0.height * yFrac0);
+        const yB = s0.y + Math.floor(s0.height * yFrac1);
+        let acc = 0,
+          cnt = 0;
+        for (let y = yA; y < yB; y++) {
+          for (let x = 2; x < Math.min(s0.width, s0.headColumn - 2); x++) {
+            acc += pixels[(y * o.width + x) * 4]!;
+            cnt++;
+          }
+        }
+        return acc / Math.max(1, cnt);
+      };
+      // Since horizontal AMM sits at yCm = 8.5 cm (rBeam ∈ [8.5, 9.8] cm, TGC bands 4-5),
+      // boosting near TGC bands 0-1 (+15 dB at 0..3 cm) must barely change the frozen horizontal AMM strip,
+      // while boosting mid TGC bands 4-5 (+12 dB at 8..11 cm) must brighten BOTH top and bottom halves symmetrically!
+      const baseTop = stripSliceMean(baseFrozen, 0.05, 0.25);
+      const baseBot = stripSliceMean(baseFrozen, 0.75, 0.95);
+      const nearTop = stripSliceMean(nearTgcFrozen, 0.05, 0.25);
+      const midTop = stripSliceMean(midTgcFrozen, 0.05, 0.25);
+      const midBot = stripSliceMean(midTgcFrozen, 0.75, 0.95);
+      assert.ok(
+        Math.abs(nearTop - baseTop) < 1.5,
+        `frozen horizontal AMM at rBeam>=8.5cm must ignore near TGC bands 0-1: delta=${(nearTop - baseTop).toFixed(2)}`,
+      );
+      assert.ok(
+        midTop - baseTop > 10 && midBot - baseBot > 10,
+        `frozen horizontal AMM must brighten symmetrically with mid TGC bands 4-5: dTop=${(midTop - baseTop).toFixed(1)}, dBot=${(midBot - baseBot).toFixed(1)}`,
+      );
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('B3: computeGateInfo uses AMM segment lineStructures and direction for lvAxisObliquityDeg & lv-edd technique', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+    const beam = beamFrameFromPose(poseFromControl(thorax, plax), 1);
+    const hf = heart.frame;
+    const ezf = hf.ez.x * beam.forward.x + hf.ez.y * beam.forward.y + hf.ez.z * beam.forward.z;
+    const ezl = hf.ez.x * beam.lateral.x + hf.ez.y * beam.lateral.y + hf.ez.z * beam.lateral.z;
+    // Perpendicular to projected LV long axis (ezf, ezl): dirF * ezf + dirL * ezl = 0 -> tan(alpha) = -ezf / ezl
+    let perpDeg = (Math.atan2(-ezf, ezl) * 180) / Math.PI;
+    if (perpDeg > 90) perpDeg -= 180;
+    if (perpDeg < -90) perpDeg += 180;
+
+    // Deliberately park hidden radial cursorThetaRad far off-axis (+0.45 rad ≈ 25.8°)
+    const inp = baseInput({
+      probe: plax,
+      modality: 'm-mode',
+      cursorThetaRad: 0.45,
+      anatomicalMmode: {
+        enabled: true,
+        xCm: 0.2,
+        yCm: 8.5,
+        angleDeg: perpDeg,
+        lengthCm: 12,
+      },
+      quality: 'low',
+      display: { width: 220, height: 220 },
+    });
+    const core = new SimulatorCore(c, inp, { fetchAsset: () => new Promise(() => {}) });
+    try {
+      let out: SimOutput | null = null;
+      for (let i = 0; i < 6; i++) out = core.step(1 / 30) ?? out;
+      assert.ok(out?.gate);
+      assert.ok(
+        out.gate.lvAxisObliquityDeg !== undefined && out.gate.lvAxisObliquityDeg < 1.5,
+        `expected AMM perpendicular lvAxisObliquityDeg < 1.5°, got ${out.gate.lvAxisObliquityDeg}`,
+      );
+      assert.ok(
+        out.gate.lineStructures.includes(Structure.LvCavity),
+        `expected AMM lineStructures to include LvCavity, got ${JSON.stringify(out.gate.lineStructures)}`,
+      );
+      const lvEddSpec = MEASUREMENT_SPECS.find((m) => m.id === 'lv-edd')!;
+      const tech = evaluateTechnique(lvEddSpec, {
+        modality: 'm-mode',
+        viewId: 'plax',
+        viewScore: 95,
+        phase: 0,
+        phaseMarks: out.acquisition?.phaseMarks ?? null,
+        gate: out.gate,
+      });
+      assert.ok(
+        !tech.findings.some((f) => f.level === 'invalid'),
+        `expected valid lv-edd technique on perpendicular PLAX AMM, got ${JSON.stringify(tech.findings)}`,
+      );
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('B4: rejects direct autoMeasureStrip(tapse) on an AMM strip cleanly', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const rv = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
+    const inp = baseInput({
+      probe: rv,
+      modality: 'm-mode',
+      anatomicalMmode: { enabled: true, xCm: -0.8, yCm: 9.5, angleDeg: 18, lengthCm: 10 },
+      quality: 'low',
+      display: { width: 220, height: 220 },
+    });
+    const core = new SimulatorCore(c, inp, { fetchAsset: () => new Promise(() => {}) });
+    try {
+      for (let i = 0; i < 45; i++) core.step(1 / 30);
+      const res = core.request({ kind: 'autoMeasureStrip', target: 'tapse' });
+      assert.ok(res && res.kind === 'autoMeasureStrip');
+      assert.equal(res.result.ok, false);
+      assert.equal(res.result.reason, 'wrong-modality');
+      assert.match(res.result.message, /AMM|anatómico/i);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('I5: renders behind-lung AMM curtain without pitch-black dropout and keeps lung amplitude within ±3 dB of 2D', () => {
+    const c = loadCaseById('normal-excellent-window');
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+    const beam = beamFrameFromPose(poseFromControl(thorax, plax), 1);
+    const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
+    const spec = polarSpecFor(acq, 'high');
+    const hp = computeHeartPose(heart, cycleStateAt(tables, 0.1));
+    const scene = { heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) };
+    const renderer = new ProceduralSliceRenderer();
+    const frame = allocPolarFrame(spec);
+    renderer.render(scene, beam, spec, 0.1, frame);
+
+    // Find a ray with substantial lung curtain in the 2D frame
+    let bestLi = -1;
+    let bestLungCount = 0;
+    for (let li = 0; li < spec.lines; li++) {
+      let cnt = 0;
+      for (let si = 0; si < spec.samples; si++) {
+        if (frame.tissue[li * spec.samples + si] === Tissue.Lung) cnt++;
+      }
+      if (cnt > bestLungCount) {
+        bestLungCount = cnt;
+        bestLi = li;
+      }
+    }
+    assert.ok(bestLi >= 0 && bestLungCount >= 20, 'expected a ray with lung in PLAX');
+    const theta = -spec.sectorRad / 2 + ((bestLi + 0.5) / spec.lines) * spec.sectorRad;
+    const p0 = { xCm: 1.5 * Math.sin(theta), yCm: 1.5 * Math.cos(theta) };
+    const p1 = { xCm: 15.0 * Math.sin(theta), yCm: 15.0 * Math.cos(theta) };
+    const S = mmodeLineSamples(13.5);
+    const ampWithFrame = new Float32Array(S);
+    const ampNoFrame = new Float32Array(S);
+    const stF = new Uint8Array(S),
+      trF = new Float32Array(S),
+      tiF = new Uint8Array(S);
+    const stN = new Uint8Array(S),
+      trN = new Float32Array(S),
+      tiN = new Uint8Array(S);
+    renderer.renderAnatomicalMmodeLine(scene, beam, spec, S, p0, p1, 0, frame, ampWithFrame, stF, trF, tiF);
+    renderer.renderAnatomicalMmodeLine(scene, beam, spec, S, p0, p1, 0, null, ampNoFrame, stN, trN, tiN);
+
+    let sum2d = 0,
+      n2d = 0;
+    for (let si = 0; si < spec.samples; si++) {
+      const r = ((si + 0.5) / spec.samples) * spec.depthCm;
+      if (r < 1.5 || r > 15.0) continue;
+      const idx = bestLi * spec.samples + si;
+      if (frame.tissue[idx] === Tissue.Lung) {
+        sum2d += frame.amplitude[idx]!;
+        n2d++;
+      }
+    }
+    let sumAmmF = 0,
+      nAmmF = 0,
+      sumBehind = 0,
+      nBehind = 0;
+    for (let si = 0; si < S; si++) {
+      if (tiF[si] === Tissue.Lung) {
+        sumAmmF += ampWithFrame[si]!;
+        nAmmF++;
+        // Samples where 2D polar frame is in the behind-lung curtain even though local classifyAt is not lung
+        if (tiN[si] !== Tissue.Lung) {
+          sumBehind += ampWithFrame[si]!;
+          nBehind++;
+        }
+      }
+    }
+    let sumAmmN = 0,
+      nAmmN = 0;
+    for (let si = 0; si < S; si++) {
+      if (tiN[si] === Tissue.Lung) {
+        sumAmmN += ampNoFrame[si]!;
+        nAmmN++;
+      }
+    }
+    assert.ok(n2d >= 10 && nAmmF >= 20, `expected lung samples: n2d=${n2d}, nAmmF=${nAmmF}`);
+    const mean2d = sum2d / n2d;
+    const meanAmmF = sumAmmF / nAmmF;
+    if (nBehind > 0) {
+      const meanBehind = sumBehind / nBehind;
+      assert.ok(
+        meanBehind > mean2d * 0.08,
+        `behind-lung AMM curtain (${nBehind} samples) must not drop to pitch-black: meanBehind=${meanBehind.toExponential(2)} vs mean2d=${mean2d.toExponential(2)}`,
+      );
+    }
+    const dbWithFrame = 20 * Math.log10((meanAmmF + 1e-7) / (mean2d + 1e-7));
+    assert.ok(
+      Math.abs(dbWithFrame) <= 3.0,
+      `AMM lung mean amplitude vs 2D drift ${dbWithFrame.toFixed(2)} dB must be within ±3.0 dB`,
+    );
+    if (nAmmN >= 10) {
+      const meanAmmN = sumAmmN / nAmmN;
+      const dbNoFrame = 20 * Math.log10((meanAmmN + 1e-7) / (mean2d + 1e-7));
+      assert.ok(
+        dbNoFrame <= 3.5,
+        `AMM lung without polarFrame must not blow out pleura (+12 dB): got ${dbNoFrame.toFixed(2)} dB`,
+      );
+    }
+
+    // Oblique grazing AMM crossing through lung must also stay free of pleura blowout
+    const segObl = resolveAnatomicalMmodeSegment(
+      { enabled: true, xCm: 0, yCm: 10.5, angleDeg: 65, lengthCm: 12 },
+      spec.depthCm,
+      spec.sectorRad,
+    );
+    const SObl = mmodeLineSamples(segObl.spanCm);
+    const ampObl = new Float32Array(SObl),
+      stO = new Uint8Array(SObl),
+      trO = new Float32Array(SObl),
+      tiO = new Uint8Array(SObl);
+    renderer.renderAnatomicalMmodeLine(scene, beam, spec, SObl, segObl.p0, segObl.p1, 0, frame, ampObl, stO, trO, tiO);
+    let sumObl = 0,
+      nObl = 0;
+    for (let si = 0; si < SObl; si++) {
+      if (tiO[si] === Tissue.Lung) {
+        sumObl += ampObl[si]!;
+        nObl++;
+      }
+    }
+    if (nObl >= 15) {
+      const dbObl = 20 * Math.log10((sumObl / nObl + 1e-7) / (mean2d + 1e-7));
+      assert.ok(
+        dbObl <= 4.0,
+        `oblique AMM lung crossing must not blow out pleura: got ${dbObl.toFixed(2)} dB`,
+      );
     }
   });
 });

@@ -581,11 +581,12 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       }
       const cm = pixelToSectorCm(m, p.x, p.y);
       st.setAnatomicalMmode({ xCm: cm.xCm, yCm: cm.yCm });
+      const clampedAmm = useSimStore.getState().anatomicalMmode;
       dragRef.current = {
         kind: 'amm-move',
         startX: p.x,
         startY: p.y,
-        ammCenter: cm,
+        ammCenter: { xCm: clampedAmm.xCm, yCm: clampedAmm.yCm },
       };
       return;
     }
@@ -884,9 +885,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     }
     if (dragRef.current.kind === 'amm-rotate' && dragRef.current.ammCenter && dragRef.current.ammHandle) {
       const cm = pixelToSectorCm(m, p.x, Math.min(p.y, m.height - 1));
-      st.setAnatomicalMmode({
-        angleDeg: ammAngleFromDrag(dragRef.current.ammCenter, cm, dragRef.current.ammHandle),
-      });
+      const nextAngle = ammAngleFromDrag(dragRef.current.ammCenter, cm, dragRef.current.ammHandle);
+      if (nextAngle !== null) st.setAnatomicalMmode({ angleDeg: nextAngle });
       return;
     }
     if (dragRef.current.kind === 'amm-move' && dragRef.current.ammCenter) {

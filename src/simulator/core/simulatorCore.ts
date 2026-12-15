@@ -97,7 +97,7 @@ import type {
 } from './protocol';
 import { resolveQualityTier } from './quality';
 import { routeSimRequest } from './requestRouter';
-import { StripEngine, type StripCtx } from './stripEngine';
+import { polarFrameMatchKey, StripEngine, type StripCtx } from './stripEngine';
 
 const PERSISTENCE_JUMP_COS = Math.cos((7 * Math.PI) / 180);
 const PERSISTENCE_JUMP_CM = 0.45;
@@ -249,6 +249,7 @@ export class SimulatorCore {
   private frameBudgetMs = 25;
   private disposed = false;
   private artifactKey = 'none';
+  private framePoseKey = '';
 
   constructor(caseDef: CaseDefinition, input: SimInput, options: SimulatorCoreOptions = {}) {
     this.caseDef = caseDef;
@@ -369,6 +370,7 @@ export class SimulatorCore {
         physics: () => this.physics(),
       }),
       polarFrame: this.frame,
+      polarFrameKey: this.framePoseKey,
     };
   }
 
@@ -565,25 +567,18 @@ export class SimulatorCore {
       this.clock.current.beatIndex,
       this.caseDef.seed,
     );
-    // the trace budget is a share of the step, which a strip takes at the 2D cadence or at the strip tick if faster
-    if (isStrip)
-      this.strips.advance(
-        dt,
-        beam,
-        spec,
-        (MMODE_TRACE_SHARE * 1000) / Math.max(fps, STRIP_TICK_HZ),
-        this.stripCtx(),
-      );
+    const ammActive = inp.modality === 'm-mode' && Boolean(inp.anatomicalMmode?.enabled);
+    const curFrameKey = ammActive
+      ? polarFrameMatchKey(beam, spec, this.physics(), inp.anatomy ?? 'analytic', this.modelVersion)
+      : '';
+    const needAmmFrame = ammActive && (!this.frame || this.framePoseKey !== curFrameKey);
     this.frameAccumulator += dt;
     const frameInterval = 1 / fps;
     this.frameIntervalS = frameInterval;
     this.frameBudgetMs = 600 * frameInterval;
     let produced = false;
     let bmodeRenderMs = 0;
-    const due = parallelColor
-      ? this.frameAccumulator + 1e-9 >= frameInterval
-      : this.frameAccumulator >= frameInterval * 0.85;
-    if (due || !this.frame || (present && this.probeFramePending)) {
+    const renderBmode = () => {
       this.frameAccumulator = Math.min(
         frameInterval,
         Math.max(0, this.frameAccumulator - frameInterval),
@@ -604,6 +599,27 @@ export class SimulatorCore {
       bmodeRenderMs = Math.max(0, this.timing.renderFrameMs - this.lastColorStepMs - gateInRender);
       if (present) this.probeFramePending = false;
       produced = true;
+    };
+    if (needAmmFrame) {
+      // Align strip historyId before capturing the fresh 2D frame, then render the 2D polar frame
+      // BEFORE AMM traces phase bins so a probe/spec change can never poison MmodeLineCache.
+      this.strips.syncAcquisition(dt, spec, this.stripCtx());
+      renderBmode();
+    }
+    // the trace budget is a share of the step, which a strip takes at the 2D cadence or at the strip tick if faster
+    if (isStrip)
+      this.strips.advance(
+        dt,
+        beam,
+        spec,
+        (MMODE_TRACE_SHARE * 1000) / Math.max(fps, STRIP_TICK_HZ),
+        this.stripCtx(),
+      );
+    const due = parallelColor
+      ? this.frameAccumulator + 1e-9 >= frameInterval
+      : this.frameAccumulator >= frameInterval * 0.85;
+    if (!produced && (due || !this.frame || (present && this.probeFramePending))) {
+      renderBmode();
     }
     // Independent Deferred Doppler Re-shading: if Doppler-only console settings changed between
     // B-mode acquisition ticks, re-shade Doppler directly on GPU against the resident Polar G-Buffer
@@ -868,6 +884,13 @@ export class SimulatorCore {
       onGpu = this.formDisplay(scene, beam, spec, phase, hints, settings, needSegments);
     }
     this.displayOnGpu = onGpu;
+    this.framePoseKey = polarFrameMatchKey(
+      beam,
+      spec,
+      scene.physics,
+      inp.anatomy ?? 'analytic',
+      this.modelVersion,
+    );
     // When GPU renderDisplay skips the second readPixels (non-analysis frames with segment overlay off),
     // reconstruct AHA segment codes from the already-read structure/tissue maps (~0.1 ms, bit-exact)
     // so every captured GPU cine frame carries a valid segment map when frozen or scrubbed.

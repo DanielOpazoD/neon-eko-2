@@ -556,7 +556,77 @@ export class ProceduralSliceRenderer implements RendererBackend {
         lineDrop * softTissueTransmission(rBeam, physics.frequencyMHz, harm),
       );
 
+      let liF = 0;
+      let siF = 0;
+      let frameIsLung = false;
+      if (hasFrame && fSpec && fTi && fTi.length === fLines * fSamples) {
+        liF = Math.max(
+          0,
+          Math.min(
+            fLines - 1,
+            Math.floor(((thetaBeam + fSpec.sectorRad / 2) / fSpec.sectorRad) * fLines),
+          ),
+        );
+        siF = Math.max(0, Math.min(fSamples - 1, Math.floor((rBeam / fSpec.depthCm) * fSamples)));
+        frameIsLung = fTi[liF * fSamples + siF] === Tissue.Lung;
+      }
+
       const kind = classifyAt(px, py, pz, s);
+      const localIsLung = kind > 0 && s.tissue === Tissue.Lung;
+
+      if (frameIsLung || localIsLung) {
+        let foundEntry = false;
+        let entryR = Math.max(0.4, Math.min(rBeam - 0.15, scene.thorax.chestWall + 0.3));
+        let entryT = Math.max(TRANSMISSION_FLOOR, Math.min(transmission, softR));
+        if (hasFrame && fSpec && fTr && fTi && fTi.length === fLines * fSamples) {
+          const baseF = liF * fSamples;
+          for (let j = 0; j <= siF; j++) {
+            if (fTi[baseF + j] === Tissue.Lung) {
+              entryR = ((j + 0.5) / fSamples) * fSpec.depthCm;
+              const trAtEntry =
+                fTr[baseF + j]! > TRANSMISSION_FLOOR
+                  ? fTr[baseF + j]!
+                  : j > 0
+                    ? fTr[baseF + j - 1]!
+                    : fTr[baseF + j]!;
+              entryT = Math.max(TRANSMISSION_FLOOR, trAtEntry);
+              foundEntry = true;
+              break;
+            }
+          }
+        }
+        st[si] = Structure.Lung;
+        tr[si] = 0;
+        ti[si] = Tissue.Lung;
+        if (foundEntry && Math.abs(rBeam - entryR) <= ds * 0.6) {
+          const radialCos = Math.abs(segUx * sn + segUy * ct);
+          const pleuraScale = Math.max(
+            kFrame.smooth / Math.max(1e-6, kFrame.single),
+            Math.min(1, radialCos),
+          );
+          const pleuraLatGain = 1 + (latCoh - 1) * 0.49;
+          pleuraEcho(ctx, li, si, rBeam, entryT, 0.7, 1, re, im, steer * pleuraScale, pleuraLatGain);
+        } else {
+          lungEcho(
+            ctx,
+            li,
+            si,
+            Math.max(rBeam, entryR + 0.05),
+            entryR,
+            entryT,
+            0.5,
+            1,
+            re,
+            im,
+            Math.min(entryT, softR),
+            1,
+            null,
+            steer,
+          );
+        }
+        continue;
+      }
+
       if (kind === 0) {
         re[si] = 0;
         im[si] = 0;
@@ -572,51 +642,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
       st[si] = s.structure;
       tr[si] = transmission;
       ti[si] = tissue;
-
-      if (tissue === Tissue.Lung) {
-        let entryR = rBeam;
-        let entryT = Math.max(TRANSMISSION_FLOOR, Math.min(transmission, softR));
-        if (hasFrame && fSpec && fTr && fTi && fTi.length === fLines * fSamples) {
-          const liF = Math.max(
-            0,
-            Math.min(
-              fLines - 1,
-              Math.floor(((thetaBeam + fSpec.sectorRad / 2) / fSpec.sectorRad) * fLines),
-            ),
-          );
-          const siMax = Math.min(fSamples - 1, Math.floor((rBeam / fSpec.depthCm) * fSamples));
-          const baseF = liF * fSamples;
-          for (let j = 0; j <= siMax; j++) {
-            if (fTi[baseF + j] === Tissue.Lung) {
-              entryR = ((j + 0.5) / fSamples) * fSpec.depthCm;
-              entryT = Math.max(TRANSMISSION_FLOOR, fTr[baseF + j]!);
-              break;
-            }
-          }
-        }
-        if (Math.abs(rBeam - entryR) <= kFrame.frameDr * 1.1) {
-          pleuraEcho(ctx, li, si, rBeam, entryT, 0.7, 1, re, im, steer, latCoh);
-        } else {
-          lungEcho(
-            ctx,
-            li,
-            si,
-            rBeam,
-            entryR,
-            entryT,
-            0.5,
-            1,
-            re,
-            im,
-            Math.min(entryT, softR),
-            1,
-            null,
-            steer,
-          );
-        }
-        tr[si] = 0;
-        continue;
-      }
 
       const nd0 = Math.abs(
         inHeart ? s.nx * dhx + s.ny * dhy + s.nz * dhz : s.nx * dx + s.ny * dy + s.nz * dz,
