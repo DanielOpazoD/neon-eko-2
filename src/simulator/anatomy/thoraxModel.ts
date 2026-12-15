@@ -515,6 +515,13 @@ export function descAortaScale(
   return Math.sqrt(1 + t.descAortaAreaStrain * aorticPressure);
 }
 export const ANTERIOR_CORRIDOR_CM = 2.5;
+/** Smooth transition width (cm) and peak extra fat clearance (cm) at the anterior corridor edge to prevent a flat lung shelf. */
+export const ANTERIOR_CORRIDOR_BLEND_CM = 1.0;
+export const ANTERIOR_CORRIDOR_FAT_BOOST_CM = 0.65;
+/** Diaphragmatic fibrous capsule thickness (cm), dome band (cm) for pericardial contact, and gradient finite-difference step (cm). */
+export const DIAPHRAGM_THICKNESS_CM = 0.25;
+export const DIAPHRAGM_PERICARDIAL_BAND_CM = 1.15;
+export const DIAPHRAGM_GRAD_STEP_CM = 0.1;
 /**
  * Gastric gas pocket posterior to the left liver lobe. A bounded ovoid in torso
  * coordinates gives a curved air interface independent of chest-wall depth.
@@ -545,7 +552,7 @@ export function mediastinumDistance(x: number, y: number, z: number): number {
  */
 export function posteriorMediastinumDistance(x: number, y: number, z: number): number {
   if (y > 0.2 || z < DESC_AORTA_Z) return 1;
-  const r = DESC_AORTA_R + DESC_AORTA_WALL;
+  const r = DESC_AORTA_MAX_OUTER_R;
   const ax = (x - DESC_AORTA_X) / r;
   const zClamped = Math.min(Math.max(z - DESC_AORTA_Z, 0), 2.0);
   const az = (z - DESC_AORTA_Z - zClamped) / (r * 0.85);
@@ -683,17 +690,32 @@ export function classifyThorax(
   if (recess < PLEURAL_RECESS_DIAPHRAGM_CUTOFF && x <= LIVER_LEFT_EXTENT_CM) {
     const yDome = diaphragmY(t, x, z);
     if (y < yDome && z > -14) {
-      const dSurf = yDome - y;
-      const fibrous = dSurf < 0.25;
+      const dDome = yDome - y;
+      const dSurf =
+        heartDistCm > 1e-4 && dDome < DIAPHRAGM_PERICARDIAL_BAND_CM
+          ? Math.min(dDome, heartDistCm)
+          : dDome;
+      const fibrous = dSurf < DIAPHRAGM_THICKNESS_CM;
       const gx = (x - GASTRIC_FUNDUS_CENTER_CM.x) / GASTRIC_FUNDUS_RADII_CM.x;
       const gy = (y - t.diaphragmRiseCm - GASTRIC_FUNDUS_CENTER_CM.y) / GASTRIC_FUNDUS_RADII_CM.y;
       const gz = (z - GASTRIC_FUNDUS_CENTER_CM.z) / GASTRIC_FUNDUS_RADII_CM.z;
       const fundus = !fibrous && gx * gx + gy * gy + gz * gz < 1;
       out.tissue = fibrous ? Tissue.Fibrous : fundus ? Tissue.Lung : Tissue.Liver;
       out.structure = fibrous ? Structure.Diaphragm : fundus ? Structure.Stomach : Structure.Liver;
-      out.sdf = fibrous ? -Math.min(dSurf, 0.25 - dSurf) : -1;
-      out.ny = 1;
-      out.nz = 0;
+      out.sdf = fibrous ? -Math.min(dSurf, DIAPHRAGM_THICKNESS_CM - dSurf) : -1;
+      if (fibrous) {
+        const h = DIAPHRAGM_GRAD_STEP_CM;
+        const nx = -(diaphragmY(t, x + h, z) - diaphragmY(t, x - h, z));
+        const ny = 2 * h;
+        const nz = -(diaphragmY(t, x, z + h) - diaphragmY(t, x, z - h));
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        out.nx = nx * inv;
+        out.ny = ny * inv;
+        out.nz = nz * inv;
+      } else {
+        out.ny = 1;
+        out.nz = 0;
+      }
       return true;
     }
   }
@@ -761,7 +783,11 @@ export function classifyThorax(
   // right behind the chest wall.
   const medialMargin = Math.min(leftLungBorderX(t, y) - x, x - rightLungBorderX(t));
   const anteriorCorridor = x < 0.5 && y > 3.8 && heartDistCm > 1.0 ? 0.4 : ANTERIOR_CORRIDOR_CM;
-  const aroundHeart = heartDistCm > PERICARDIAL_FAT_CM * (1 - recess) && depth > T + anteriorCorridor;
+  const corridorEnd = T + anteriorCorridor;
+  const corridorFade = 1 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth);
+  const aroundHeart =
+    depth > corridorEnd &&
+    heartDistCm > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade) * (1 - recess);
   if ((medialMargin < 0 || aroundHeart) && outsideMediastinum &&
       !isUnderHeart(t, x, y, z, recess, medialMargin, depth - T)) {
     out.tissue = Tissue.Lung;

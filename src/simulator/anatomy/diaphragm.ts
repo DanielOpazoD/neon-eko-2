@@ -125,6 +125,20 @@ export function fitDiaphragmMap(
         if (d > first + 0.5) break;
         resting = contacts.has(st);
       }
+      // When a pericardial effusion pushes the anterior parietal sac forward of the RV/RA floor,
+      // an anterior lip column can cross only lining vertically (first is NaN); probe posteriorly
+      // just above yb so the diaphragm follows the continuous underside of the effusion sac.
+      if (!resting && pose.effusion > 0 && Number.isNaN(first) && yb < cy) {
+        const maxD = pose.effusion + 1.5;
+        let firstZ = NaN;
+        for (let d = 0.2; d <= maxD && !resting; d += STEP_CM) {
+          const st = heartAt(x, yb + 0.25, z - d);
+          if (st < 0 || LINING.has(st)) continue;
+          if (Number.isNaN(firstZ)) firstZ = d;
+          if (d > firstZ + 0.5) break;
+          resting = contacts.has(st);
+        }
+      }
       if (resting) rest.push({ x, z, y: yb });
     }
   if (!rest.length) return NO_DIAPHRAGM_MAP;

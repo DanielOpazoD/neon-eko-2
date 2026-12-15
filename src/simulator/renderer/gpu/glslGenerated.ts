@@ -228,7 +228,7 @@ float posteriorMediastinumDistance(float x, float y, float z) {
   if (y > 0.2 || z < DESC_AORTA_Z) {
     return 1.0;
   }
-  float r = DESC_AORTA_R + DESC_AORTA_WALL;
+  float r = DESC_AORTA_MAX_OUTER_R;
   float ax = (x - DESC_AORTA_X) / r;
   float zClamped = min(max(z - DESC_AORTA_Z, 0.0), 2.0);
   float az = (z - DESC_AORTA_Z - zClamped) / (r * 0.85);
