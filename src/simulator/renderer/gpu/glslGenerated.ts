@@ -242,11 +242,11 @@ float superiorMediastinumDistance(float x, float y, float z) {
   float superior = 1.0;
   if (halfWidth > 0.05) {
     float sx = (x - 1.2) / halfWidth;
-    float sz = (z + 5.8) / 4.8;
+    float sz = (z + 8.6) / 7.2;
     superior = sx * sx + sz * sz - 1.0;
   }
   float v = min(1.0, max(0.0, (y - 2.2) / 1.2));
-  float w = min(1.0, max(0.0, (y - 5.0) / 0.3));
+  float w = min(1.0, max(0.0, (y - 5.4) / 0.4));
   float radius = 1.15 * v * v * (3.0 - 2.0 * v) * (1.0 - w * w * (3.0 - 2.0 * w));
   float bridge = 1.0;
   if (radius > 0.05) {
@@ -547,9 +547,37 @@ float rvTrabecularDepth(float z, float lengthCm, float az) {
   float m2 = 1.0 - u2 * u2 * (3.0 - 2.0 * u2);
   return w * (0.14 * max(0.0, c1) + 0.09 * w * m2);
 }
+// src/simulator/anatomy/mitralValve.ts: mitralCalciumPatch
+float mitralCalciumPatch(float frac, float q, float leaflet) {
+  float f = clamp(frac, 0.0, 1.0);
+  float qc = clamp(q, -1.0, 1.0);
+  float aq = abs(qc);
+  float isPost = leaflet > 0.5 ? 1.0 : 0.0;
+  float commSpan = (aq - 0.78) / 0.21;
+  float commQ = max(0.0, 1.0 - commSpan * commSpan);
+  float commFrac = 0.7 + 0.3 * clamp((f - 0.06) / 0.45, 0.0, 1.0);
+  float commAsym = 0.88 + 0.12 * sin(2.4 * qc + 0.9 + 1.3 * isPost);
+  float commissure = commQ * commQ * commFrac * commAsym;
+  float ph = isPost * 1.85;
+  float tipEnv = clamp((f - 0.62) / 0.28, 0.0, 1.0);
+  float tipSmooth = tipEnv * tipEnv * (3.0 - 2.0 * tipEnv);
+  float tipWave1 = 0.5 + 0.5 * cos(4.6 * qc + 0.35 + ph + 0.45 * sin(5.2 * f));
+  float tipWave2 = 0.5 + 0.5 * cos(7.2 * qc - 1.1 - 0.8 * ph + 3.8 * f);
+  float tipNodule = tipSmooth * (0.24 + 0.76 * max(tipWave1 * tipWave1, 0.85 * tipWave2 * tipWave2));
+  float midF = (f - (0.34 + 0.1 * isPost)) / 0.22;
+  float midEnv = max(0.0, 1.0 - midF * midF);
+  float n1q = (qc - (-0.32 + 0.68 * isPost)) / 0.2;
+  float n1f = (f - (0.38 + 0.08 * isPost)) / 0.16;
+  float n1 = max(0.0, 1.0 - n1q * n1q - n1f * n1f);
+  float n2q = (qc - (0.28 - 0.14 * isPost)) / 0.18;
+  float n2f = (f - (0.26 + 0.18 * isPost)) / 0.15;
+  float n2 = max(0.0, 1.0 - n2q * n2q - n2f * n2f);
+  float midPlaque = 0.9 * max(n1 * n1, 0.82 * n2 * n2) * (0.65 + 0.35 * midEnv);
+  return min(1.0, max(commissure, max(tipNodule, midPlaque)));
+}
 // src/simulator/anatomy/mitralValve.ts: mitralLeafletCalcium
-float mitralLeafletCalcium(float amount, float fraction, float leaflet, float basal) {
-  if (basal <= 0.5) return amount * (0.45 + 0.55 * fraction);
+float mitralLeafletCalcium(float amount, float fraction, float leaflet, float basal, float q) {
+  if (basal <= 0.5) return amount * (0.24 + 0.76 * mitralCalciumPatch(fraction, q, leaflet));
   float fade = clamp((fraction - 0.10) / 0.67, 0.0, 1.0);
   float basalWeight = 1.0 - fade * fade * (3.0 - 2.0 * fade);
   float posteriorWeight = 0.55 + 0.45 * leaflet;

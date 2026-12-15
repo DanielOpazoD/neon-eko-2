@@ -184,7 +184,7 @@ vec3 mvPointAtFan(float q, float along, bool anterior) {
 }
 // one leaflet (fan of fibres from its focus): updates the nearest hit
 void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, float axisSign, float halfSpan, int leaflet, float opening, float samBlend,
-               inout float best, inout float bestFrac, inout int bestLeaflet, inout float bestW, inout vec3 bestN, inout vec2 inset) {
+               inout float best, inout float bestFrac, inout int bestLeaflet, inout float bestW, inout float bestQ, inout vec3 bestN, inout vec2 inset) {
   float dv = v - focusV;
   float rho = length(vec2(dv, u));
   if (rho < 1e-6) return;
@@ -223,6 +223,7 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
       bestFrac = (float(i) + sg) / 3.0;
       bestLeaflet = leaflet;
       bestW = w;
+      bestQ = q;
       bestN = vec3(-ez * ix, -ez * iy, ex);
       inset = vec2(ix, iy) * (ax + sg * ex);
     }
@@ -231,10 +232,11 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   }
 }
 // distance to the mitral leaflets; returns the local half thickness
-float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletOut, out vec3 nOut, out vec2 inset) {
+float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletOut, out float qOut, out vec3 nOut, out vec2 inset) {
   dOut = 1e3;
   fracOut = 0.0;
   leafletOut = 0;
+  qOut = 0.0;
   nOut = vec3(0.0, 0.0, 1.0);
   inset = vec2(0.0);
   float dx = p.x - MVL_CX, dy = p.y - MVL_CY;
@@ -242,15 +244,16 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
   if (zr0 > 3.5 || zr0 < -2.5 || dx * dx + dy * dy > (MVL_R + 2.2) * (MVL_R + 2.2)) return 0.0;
   float v = dx * MVL_UX + dy * MVL_UY;
   float u = -dx * MVL_UY + dy * MVL_UX;
-  float best = 1e9, bestFrac = 0.0, bestW = 1.0;
+  float best = 1e9, bestFrac = 0.0, bestW = 1.0, bestQ = 0.0;
   int bestLeaflet = 0;
   vec3 bestN = vec3(0.0, 0.0, 1.0);
-  mvLeaflet(v, u, zr0, MVL_A_TAB_BASE, MVL_A_PROF_BASE, MVL_A_FOCUS, MVL_A_AXIS, MVL_A_HALF, 0, MVL_OPEN, MVL_SAM, best, bestFrac, bestLeaflet, bestW, bestN, inset);
-  mvLeaflet(v, u, zr0, MVL_P_TAB_BASE, MVL_P_PROF_BASE, MVL_P_FOCUS, MVL_P_AXIS, MVL_P_HALF, 1, MVL_OPEN, 0.0, best, bestFrac, bestLeaflet, bestW, bestN, inset);
+  mvLeaflet(v, u, zr0, MVL_A_TAB_BASE, MVL_A_PROF_BASE, MVL_A_FOCUS, MVL_A_AXIS, MVL_A_HALF, 0, MVL_OPEN, MVL_SAM, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
+  mvLeaflet(v, u, zr0, MVL_P_TAB_BASE, MVL_P_PROF_BASE, MVL_P_FOCUS, MVL_P_AXIS, MVL_P_HALF, 1, MVL_OPEN, 0.0, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
   if (best >= 1e8) return 0.0;
   dOut = best;
   fracOut = bestFrac;
   leafletOut = bestLeaflet;
+  qOut = bestQ;
   float halfWidth = mitralHalfThickness(MVL_T, bestFrac, bestW);
   if (best < halfWidth) {
     bool anterior = bestLeaflet == 0;

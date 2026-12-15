@@ -11,6 +11,8 @@ import {
   DIAPHRAGM_GRAD_STEP_CM,
   GASTRIC_FUNDUS_CENTER_CM,
   GASTRIC_FUNDUS_RADII_CM,
+  PORTAL_TRIAD_CUFF_CM,
+  PORTAL_TRIADS_CM,
   FASCIA_HALF_CM,
   FAT_FRACTION,
   PERICARDIAL_FAT_CM,
@@ -48,6 +50,10 @@ const float DIAPHRAGM_THICKNESS_CM = ${f(DIAPHRAGM_THICKNESS_CM)};
 const float DIAPHRAGM_GRAD_STEP_CM = ${f(DIAPHRAGM_GRAD_STEP_CM)};
 const vec3 GASTRIC_FUNDUS_CENTER_CM = vec3(${f(GASTRIC_FUNDUS_CENTER_CM.x)}, ${f(GASTRIC_FUNDUS_CENTER_CM.y)}, ${f(GASTRIC_FUNDUS_CENTER_CM.z)});
 const vec3 GASTRIC_FUNDUS_RADII_CM = vec3(${f(GASTRIC_FUNDUS_RADII_CM.x)}, ${f(GASTRIC_FUNDUS_RADII_CM.y)}, ${f(GASTRIC_FUNDUS_RADII_CM.z)});
+const float PORTAL_TRIAD_CUFF_CM = ${f(PORTAL_TRIAD_CUFF_CM)};
+const vec3 PORTAL_TRIAD_A[${PORTAL_TRIADS_CM.length}] = vec3[${PORTAL_TRIADS_CM.length}](${PORTAL_TRIADS_CM.map((t) => `vec3(${f(t[0])}, ${f(t[1])}, ${f(t[2])})`).join(', ')});
+const vec3 PORTAL_TRIAD_B[${PORTAL_TRIADS_CM.length}] = vec3[${PORTAL_TRIADS_CM.length}](${PORTAL_TRIADS_CM.map((t) => `vec3(${f(t[3])}, ${f(t[4])}, ${f(t[5])})`).join(', ')});
+const float PORTAL_TRIAD_R[${PORTAL_TRIADS_CM.length}] = float[${PORTAL_TRIADS_CM.length}](${PORTAL_TRIADS_CM.map((t) => f(t[6])).join(', ')});
 const float SKIN_CM = ${f(SKIN_CM)};
 const float FAT_FRACTION = ${f(FAT_FRACTION)};
 const float FASCIA_HALF_CM = ${f(FASCIA_HALF_CM)};
@@ -178,6 +184,39 @@ bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
       bool fibrous = dSurf < DIAPHRAGM_THICKNESS_CM;
       vec3 gastric = (vec3(x, y - TH_DIAPH, z) - GASTRIC_FUNDUS_CENTER_CM) / GASTRIC_FUNDUS_RADII_CM;
       bool fundus = !fibrous && dot(gastric, gastric) < 1.0;
+      if (!fibrous && !fundus && x >= -3.6 && x <= 2.2 && z >= -6.4 && z <= -3.1) {
+        float yl = y - TH_DIAPH;
+        if (yl >= -9.8 && yl <= -6.3) {
+          float bestD = PORTAL_TRIAD_CUFF_CM;
+          vec3 bestN = vec3(0.0, 1.0, 0.0);
+          vec3 pl = vec3(x, yl, z);
+          for (int i = 0; i < ${PORTAL_TRIADS_CM.length}; i++) {
+            vec3 ba = PORTAL_TRIAD_B[i] - PORTAL_TRIAD_A[i];
+            vec3 pa = pl - PORTAL_TRIAD_A[i];
+            float bb = dot(ba, ba);
+            float h = bb > 0.0 ? clamp(dot(pa, ba) / bb, 0.0, 1.0) : 0.0;
+            vec3 rv = pa - ba * h;
+            float len = length(rv);
+            float d = len - PORTAL_TRIAD_R[i];
+            if (d < bestD) {
+              bestD = d;
+              bestN = len > 1e-6 ? rv / len : vec3(0.0, 1.0, 0.0);
+            }
+          }
+          if (bestD < PORTAL_TRIAD_CUFF_CM) {
+            s.structure = S_LIVER;
+            s.n = bestN;
+            if (bestD < 0.0) {
+              s.tissue = T_BLOOD;
+              s.sdf = bestD;
+            } else {
+              s.tissue = T_FIBROUS;
+              s.sdf = -min(bestD, PORTAL_TRIAD_CUFF_CM - bestD);
+            }
+            return true;
+          }
+        }
+      }
       s.tissue = fibrous ? T_FIBROUS : (fundus ? T_LUNG : T_LIVER); s.structure = fibrous ? S_DIAPH : (fundus ? S_STOMACH : S_LIVER); s.sdf = fibrous ? -min(dSurf, DIAPHRAGM_THICKNESS_CM - dSurf) : -1.0;
       if (fibrous) {
         float dh = DIAPHRAGM_GRAD_STEP_CM;

@@ -30,7 +30,7 @@ bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
       if (dIvc < 0.0) { setSample(s, T_BLOOD, dIvc, vec3(0.0, 0.0, 1.0), p, 0.0, S_IVC); return true; }
       if (dIvc < 0.12 && dHv >= 0.0) { setSample(s, T_VESSEL, -min(dIvc, 0.12 - dIvc), vec3(0.0, 0.0, 1.0), p, 0.0, S_IVC); return true; }
       if (dHv < 0.0) { setSample(s, T_BLOOD, dHv, vec3(0.0, 0.0, 1.0), p, 0.0, S_HV); return true; }
-      if (dHv < 0.08) { setSample(s, T_VESSEL, -min(dHv, 0.08 - dHv), vec3(0.0, 0.0, 1.0), p, 0.0, S_HV); return true; }
+      if (dHv < 0.03) { setSample(s, T_LIVER, -min(dHv, 0.03 - dHv), vec3(0.0, 0.0, 1.0), p, 0.0, S_HV); return true; }
   return false;
 }
 bool classifyHeart(vec3 p0, out Sample s) {
@@ -80,16 +80,16 @@ bool classifyHeart(vec3 p0, out Sample s) {
 
   // ---------- valves ----------
   {
-    float dM, fr;
+    float dM, fr, qM;
     int lf;
     vec3 nM;
     vec2 inset;
-    float t = mitralDistance(p, dM, fr, lf, nM, inset);
+    float t = mitralDistance(p, dM, fr, lf, qM, nM, inset);
     if (dM < t) {
       int profile = lf == 0 ? MVL_A_PROF_BASE : MVL_P_PROF_BASE;
       float fibreLength = 3.0 * length(vec2(P(profile), P(profile + 1)));
       vec2 hinge = vec2(MV_CX, MV_CY) + (p.xy - vec2(MVL_CX, MVL_CY) - inset) * (MV_R / MVL_R);
-      float calcium = mitralLeafletCalcium(MV_CALC, fr, float(lf), MV_CALC_BASAL);
+      float calcium = mitralLeafletCalcium(MV_CALC, fr, float(lf), MV_CALC_BASAL, qM);
       setSample(s, T_VALVE, dM - t, nM, vec3(hinge, fibreLength * fr), calcium, lf == 0 ? S_MV_ANT : S_MV_POST);
       return true;
     }

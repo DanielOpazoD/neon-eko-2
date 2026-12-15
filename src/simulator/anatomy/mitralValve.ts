@@ -348,9 +348,9 @@ export function buildMitralValve(
   const postAngles =
     dome > 0
       ? [
-          -0.61 * openScale * (1 - 0.55 * dome),
+          -0.61 * openScale - 0.14 * dome,
           -0.79 * openScale * (1 - 0.65 * dome),
-          -0.96 * openScale * (1 - 0.75 * dome),
+          -0.96 * openScale * (1 - 0.75 * dome) + 0.06 * dome,
         ]
       : [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
   return {
@@ -432,8 +432,8 @@ export function papillaryTether(
   return beyond > 0 ? (beyond * dz) / dist : 0;
 }
 
-/** Result of the last query: distance, fraction hinge→free edge, leaflet (0 anterior, 1 posterior), weight, normal. */
-export const mitralHit = { d: 1e3, frac: 0, leaflet: 0, w: 1, nx: 0, ny: 0, nz: 1, insetX: 0, insetY: 0 };
+/** Result of the last query: distance, fraction hinge→free edge, leaflet (0 anterior, 1 posterior), weight, fan azimuth q, normal. */
+export const mitralHit = { d: 1e3, frac: 0, leaflet: 0, w: 1, q: 0, nx: 0, ny: 0, nz: 1, insetX: 0, insetY: 0 };
 
 const poly = new Float64Array(6);
 const fibreLeft = [0, 0, 0], fibreRight = [0, 0, 0];
@@ -523,6 +523,7 @@ function leafletDistance(
       mitralHit.frac = (i + s) / 3;
       mitralHit.leaflet = leaflet;
       mitralHit.w = w;
+      mitralHit.q = q;
       mitralHit.nx = -ez * ix;
       mitralHit.ny = -ez * iy;
       mitralHit.nz = ex;
@@ -536,14 +537,55 @@ function leafletDistance(
   return b;
 }
 
-/** Degenerative calcium extends from the annulus into the leaflet base, predominantly posteriorly. */
+/**
+ * Rheumatic mitral calcification field `deposit ∈ [0, 1]` at profile fraction `frac` (0 hinge → 1 free edge),
+ * fan azimuth `q ∈ [-1, 1]` (commissures near `±1`), and `leaflet` (0 anterior, 1 posterior).
+ * Combines commissural fusion calcification (`|q| ∈ [0.60, 0.95]`), asymmetric distal rough-zone tip nodules,
+ * and focal mid-body plaques so fibrous mid-body zones fall below `CALCIUM_ATTEN_THRESHOLD` (breaking up the
+ * flat uniform ring in PSAX-MV and removing blanket shadowing behind PML in PLAX) while commissures and
+ * nodules peak brightly with focal shadows. Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function mitralCalciumPatch(frac: number, q: number, leaflet: number): number {
+  const f = Math.max(0, Math.min(1, frac));
+  const qc = Math.max(-1, Math.min(1, q));
+  const aq = Math.abs(qc);
+  const isPost = leaflet > 0.5 ? 1 : 0;
+  // 1) Commissural fusion plaques peaking near |q| ∈ [0.60, 0.95] with mild medial/lateral asymmetry
+  const commSpan = (aq - 0.78) / 0.21;
+  const commQ = Math.max(0, 1 - commSpan * commSpan);
+  const commFrac = 0.7 + 0.3 * Math.min(1, Math.max(0, (f - 0.06) / 0.45));
+  const commAsym = 0.88 + 0.12 * Math.sin(2.4 * qc + 0.9 + 1.3 * isPost);
+  const commissure = commQ * commQ * commFrac * commAsym;
+  // 2) Distal rough-zone nodular plaques with distinct phases for AML (0) vs PML (1)
+  const ph = isPost * 1.85;
+  const tipEnv = Math.max(0, Math.min(1, (f - 0.62) / 0.28));
+  const tipSmooth = tipEnv * tipEnv * (3 - 2 * tipEnv);
+  const tipWave1 = 0.5 + 0.5 * Math.cos(4.6 * qc + 0.35 + ph + 0.45 * Math.sin(5.2 * f));
+  const tipWave2 = 0.5 + 0.5 * Math.cos(7.2 * qc - 1.1 - 0.8 * ph + 3.8 * f);
+  const tipNodule =
+    tipSmooth * (0.24 + 0.76 * Math.max(tipWave1 * tipWave1, 0.85 * tipWave2 * tipWave2));
+  // 3) Asymmetric mid-belly focal plaques breaking up the PSAX-MV ring while leaving fibrous troughs low
+  const midF = (f - (0.34 + 0.1 * isPost)) / 0.22;
+  const midEnv = Math.max(0, 1 - midF * midF);
+  const n1q = (qc - (-0.32 + 0.68 * isPost)) / 0.2;
+  const n1f = (f - (0.38 + 0.08 * isPost)) / 0.16;
+  const n1 = Math.max(0, 1 - n1q * n1q - n1f * n1f);
+  const n2q = (qc - (0.28 - 0.14 * isPost)) / 0.18;
+  const n2f = (f - (0.26 + 0.18 * isPost)) / 0.15;
+  const n2 = Math.max(0, 1 - n2q * n2q - n2f * n2f);
+  const midPlaque = 0.9 * Math.max(n1 * n1, 0.82 * n2 * n2) * (0.65 + 0.35 * midEnv);
+  return Math.min(1, Math.max(commissure, Math.max(tipNodule, midPlaque)));
+}
+
+/** Degenerative calcium extends from the annulus into the leaflet base, predominantly posteriorly; rheumatic calcium forms commissural and nodular plaques. */
 export function mitralLeafletCalcium(
   amount: number,
   fraction: number,
   leaflet: number,
   basal: number,
+  q: number,
 ): number {
-  if (basal <= 0.5) return amount * (0.45 + 0.55 * fraction);
+  if (basal <= 0.5) return amount * (0.24 + 0.76 * mitralCalciumPatch(fraction, q, leaflet));
   const fade = Math.max(0, Math.min(1, (fraction - 0.10) / 0.67));
   const basalWeight = 1 - fade * fade * (3 - 2 * fade);
   const posteriorWeight = 0.55 + 0.45 * leaflet;

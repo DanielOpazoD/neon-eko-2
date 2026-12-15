@@ -530,6 +530,27 @@ export const DIAPHRAGM_GRAD_STEP_CM = 0.1;
  */
 export const GASTRIC_FUNDUS_CENTER_CM = v3(5.3, -8.7, -10.1);
 export const GASTRIC_FUNDUS_RADII_CM = v3(3.2, 3.5, 2.7);
+/**
+ * Compact deterministic intrahepatic portal triads in the anterior/left liver lobe (torso cm,
+ * y relative to `diaphragmRiseCm` so they move with respiration). Each tuple is
+ * `[ax, ay, az, bx, by, bz, lumenRadiusCm]`, surrounded by a thin fibrous Glisson cuff
+ * (`PORTAL_TRIAD_CUFF_CM`), positioned well anterior of the IVC/hepatic-vein corridor.
+ */
+export const PORTAL_TRIAD_CUFF_CM = 0.065;
+export const PORTAL_TRIADS_CM: readonly (readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+])[] = [
+  [-2.6, -7.2, -4.3, 0.4, -7.5, -4.6, 0.2],
+  [-2.8, -9.4, -4.9, -0.2, -9.1, -5.3, 0.22],
+  [-3.2, -8.5, -5.7, -0.8, -8.2, -6.0, 0.18],
+  [0.3, -7.1, -3.5, 1.8, -6.7, -4.1, 0.17],
+];
 
 /**
  * Signed distance-like measure of the mediastinum around the heart (decision 150): negative inside. Beside the heart
@@ -574,11 +595,11 @@ export function superiorMediastinumDistance(x: number, y: number, z: number): nu
   let superior = 1;
   if (halfWidth > 0.05) {
     const sx = (x - 1.2) / halfWidth;
-    const sz = (z + 5.8) / 4.8;
+    const sz = (z + 8.6) / 7.2;
     superior = sx * sx + sz * sz - 1;
   }
   const v = Math.min(1, Math.max(0, (y - 2.2) / 1.2));
-  const w = Math.min(1, Math.max(0, (y - 5.0) / 0.3));
+  const w = Math.min(1, Math.max(0, (y - 5.4) / 0.4));
   const radius = 1.15 * v * v * (3 - 2 * v) * (1 - w * w * (3 - 2 * w));
   let bridge = 1;
   if (radius > 0.05) {
@@ -707,6 +728,60 @@ export function classifyThorax(
       const gy = (y - t.diaphragmRiseCm - GASTRIC_FUNDUS_CENTER_CM.y) / GASTRIC_FUNDUS_RADII_CM.y;
       const gz = (z - GASTRIC_FUNDUS_CENTER_CM.z) / GASTRIC_FUNDUS_RADII_CM.z;
       const fundus = !fibrous && gx * gx + gy * gy + gz * gz < 1;
+      if (!fibrous && !fundus && x >= -3.6 && x <= 2.2 && z >= -6.4 && z <= -3.1) {
+        const yl = y - t.diaphragmRiseCm;
+        if (yl >= -9.8 && yl <= -6.3) {
+          let bestD = PORTAL_TRIAD_CUFF_CM;
+          let bestNx = 0,
+            bestNy = 1,
+            bestNz = 0;
+          for (let i = 0; i < PORTAL_TRIADS_CM.length; i++) {
+            const tr = PORTAL_TRIADS_CM[i]!;
+            const bax = tr[3] - tr[0],
+              bay = tr[4] - tr[1],
+              baz = tr[5] - tr[2];
+            const pax = x - tr[0],
+              pay = yl - tr[1],
+              paz = z - tr[2];
+            const bb = bax * bax + bay * bay + baz * baz;
+            let h = bb > 0 ? (pax * bax + pay * bay + paz * baz) / bb : 0;
+            if (h < 0) h = 0;
+            else if (h > 1) h = 1;
+            const rx = pax - bax * h,
+              ry = pay - bay * h,
+              rz = paz - baz * h;
+            const len = Math.sqrt(rx * rx + ry * ry + rz * rz);
+            const d = len - tr[6];
+            if (d < bestD) {
+              bestD = d;
+              if (len > 1e-6) {
+                const inv = 1 / len;
+                bestNx = rx * inv;
+                bestNy = ry * inv;
+                bestNz = rz * inv;
+              } else {
+                bestNx = 0;
+                bestNy = 1;
+                bestNz = 0;
+              }
+            }
+          }
+          if (bestD < PORTAL_TRIAD_CUFF_CM) {
+            out.structure = Structure.Liver;
+            out.nx = bestNx;
+            out.ny = bestNy;
+            out.nz = bestNz;
+            if (bestD < 0) {
+              out.tissue = Tissue.Blood;
+              out.sdf = bestD;
+            } else {
+              out.tissue = Tissue.Fibrous;
+              out.sdf = -Math.min(bestD, PORTAL_TRIAD_CUFF_CM - bestD);
+            }
+            return true;
+          }
+        }
+      }
       out.tissue = fibrous ? Tissue.Fibrous : fundus ? Tissue.Lung : Tissue.Liver;
       out.structure = fibrous ? Structure.Diaphragm : fundus ? Structure.Stomach : Structure.Liver;
       out.sdf = fibrous ? -Math.min(dSurf, DIAPHRAGM_THICKNESS_CM - dSurf) : -1;

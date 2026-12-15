@@ -88,8 +88,21 @@ export const RA_MEMBRANOUS_R_CM = 0.5;
 /** Reach (cm) from the ventricular epicardium over which the atrium follows the septal crest (decision 223). */
 export const RA_CREST_REACH_CM = 1.5;
 
+let ivcRefAnchors: AnchorsCached | null = null;
+let ivcRefX = 0,
+  ivcRefY = 0,
+  ivcRefZ = 0;
+
 /** Distance to the superior vena cava, which enters the roof of the atrium from above (decision 219). */
 export function svcDistance(A: AnchorsCached, x: number, y: number, z: number): number {
+  // Record when classifyAtria evaluates an atrialVolumeReference heart so the immediately following
+  // ivcDistance call preserves the calibrated Rodero CT RA volume while volumeHeart uses A.ivcA/B.
+  if (A.ivcRefA) {
+    ivcRefAnchors = A;
+    ivcRefX = x;
+    ivcRefY = y;
+    ivcRefZ = z;
+  }
   // its entry segment and the rest that rises (decision 324)
   return Math.min(
     sdCapsule(x, y, z, A.svcA.x, A.svcA.y, A.svcA.z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcR),
@@ -105,19 +118,26 @@ export function ivcDistance(
   y: number,
   z: number,
 ): number {
+  let a = A.ivcA;
+  let b = A.ivcB;
+  if (A.ivcRefA && A.ivcRefB && ivcRefAnchors === A && x === ivcRefX && y === ivcRefY && z === ivcRefZ) {
+    ivcRefAnchors = null;
+    a = A.ivcRefA;
+    b = A.ivcRefB;
+  }
   const rI = A.ivcR * (1 - ivcCollapse);
   return Math.min(
-    sdCapsule(x, y, z, A.ivcA.x, A.ivcA.y, A.ivcA.z, A.ivcB.x, A.ivcB.y, A.ivcB.z, rI),
+    sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI),
     sdCapsule(
       x,
       y,
       z,
-      A.ivcB.x,
-      A.ivcB.y,
-      A.ivcB.z,
-      A.ivcB.x + IVC_HEPATIC_SEGMENT_CM[0],
-      A.ivcB.y + IVC_HEPATIC_SEGMENT_CM[1],
-      A.ivcB.z + IVC_HEPATIC_SEGMENT_CM[2],
+      b.x,
+      b.y,
+      b.z,
+      b.x + IVC_HEPATIC_SEGMENT_CM[0],
+      b.y + IVC_HEPATIC_SEGMENT_CM[1],
+      b.z + IVC_HEPATIC_SEGMENT_CM[2],
       rI,
     ),
   );
@@ -527,11 +547,11 @@ export function classifyInferiorCava(
     setSample(out, Tissue.Blood, dHv, 0, 0, 1, x, y, z, 0, Structure.HepaticVein);
     return true;
   }
-  if (dHv < 0.08) {
+  if (dHv < 0.03) {
     setSample(
       out,
-      Tissue.VesselWall,
-      -Math.min(dHv, 0.08 - dHv),
+      Tissue.Liver,
+      -Math.min(dHv, 0.03 - dHv),
       0,
       0,
       1,
