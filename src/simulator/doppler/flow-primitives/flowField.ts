@@ -674,8 +674,9 @@ export function sampleFlow(
       const asSev = isStenotic ? smoothstep(2.0, 0.65, p.avAreaCm2) : 0;
       const samActive = p.lvotObstruction ? smoothstep(0.12, 0.65, narrowPeak) : 0;
       const rSinus = p.avR * 1.42;
+      const rSamSinus = p.avR * 1.58;
       const inSinusPlume = isStenotic && tAv > 0.18 && tAv < 3.4 && rho < rSinus;
-      const rSamMax = rLvot * 1.15 + (rSinus - rLvot * 1.15) * smoothstep(0, 0.9, tAv);
+      const rSamMax = rLvot * 1.15 + (rSamSinus - rLvot * 1.15) * smoothstep(-0.15, 0.35, tAv);
       const inSamPlume =
         samActive > 0.05 && tAv > LVOT_OBSTRUCTION_T - 0.05 && tAv < 2.6 && rho < rSamMax;
       if (reach || vJet > 0 || inSinusPlume || inSamPlume) {
@@ -705,11 +706,18 @@ export function sampleFlow(
         let vSamEddy = 0;
         let samEnv = 0;
         if (inSamPlume) {
+          const sinusBlend = smoothstep(-0.1, 0.25, tAv);
+          const radialStart = rSamMax * (0.64 + 0.14 * sinusBlend);
           samEnv =
             smoothstep(LVOT_OBSTRUCTION_T - 0.05, LVOT_OBSTRUCTION_T + 0.28, tAv) *
             fadeOut(tAv, 1.3, 2.6) *
-            (1 - smoothstep(rSamMax * 0.64, rSamMax, rho));
-          vSamEddy = (qao / p.lvotAreaCm2 / 100) * (0.55 + 0.65 * samActive) * samEnv;
+            (1 - smoothstep(radialStart, rSamMax, rho));
+          const vBaseSam = (qao / p.lvotAreaCm2 / 100) * (0.55 + 0.65 * samActive);
+          const vJetScale =
+            narrowPeak > 0
+              ? 0.34 * samActive * sinusBlend * (qao / (p.lvotAreaCm2 * (1 - narrowPeak)) / 100)
+              : 0;
+          vSamEddy = Math.max(vBaseSam, vJetScale) * samEnv;
         }
         const vOut = Math.max(vTract, vJet, vEddy, vSamEddy);
         // Distal LVOT laminar proximal flow convergence beneath a stenotic AV (tAv in [-0.38, 0.14]) or
@@ -875,7 +883,7 @@ export function sampleFlow(
       (hp.state.mrEffectiveAreaCm2 ?? 0) > 0
     ) {
       const o = mitralRegurgitantOrigin(p, hp);
-      const samActive = hp.valves.mitral.samBlend > 0;
+      const samActive = hp.valves.mitral.samBlend > 0 && !p.anatomy;
       const zMin = samActive ? Math.min(o.z - 1.1, zAnn - 0.35) : o.z - 1.1;
       const zMax = o.z + 1.1;
       const rPocket = samActive ? 1.1 : 0.75;

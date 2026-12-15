@@ -293,8 +293,11 @@ function integrateMrElevationSlice(
       if (isLa) {
         const dex = ex - orig.x;
         const dey = ey - orig.y;
+        const samActive = hp.valves.mitral.samBlend > 0 && !flow.anatomy;
+        const zMinPocket = samActive ? Math.min(orig.z - 1.1, hp.zAnn - 0.35) : orig.z - 1.1;
+        const rPocketSq = samActive ? 1.1 * 1.1 : 0.75 * 0.75;
         const inPocket =
-          hasMrOrifice && Math.abs(ez - orig.z) < 1.1 && dex * dex + dey * dey < 0.75 * 0.75;
+          hasMrOrifice && ez > zMinPocket && ez < orig.z + 1.1 && dex * dex + dey * dey < rPocketSq;
         if (ez > orig.z && !inPocket) continue;
         mask = inPocket ? FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA : FLOW_MASK_MR_JET;
       } else {

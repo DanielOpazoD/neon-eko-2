@@ -407,7 +407,7 @@ export function mitralRegurgitantOrigin(p: FlowFieldParams, hp: HeartPose): Vec3
     b = tips[1]!;
   const samBlend = hp.valves.mitral.samBlend;
   let point: Vec3;
-  if (samBlend > 0) {
+  if (samBlend > 0 && !p.anatomy) {
     // During SAM, the anterior leaflet tip swings anteriorly/apically into the LVOT while the
     // posterior coaptation leak stays anchored near the posterior leaflet tip / annular plane.
     const samW = Math.min(1, samBlend);

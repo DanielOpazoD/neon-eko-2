@@ -988,6 +988,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
 
     // Color clutter velocity tracks swung myocardial wall identically
     const clutterCtx = prepareClutterContext(heart, tables, hpSys, phSys, flow.flowPeaks);
+    const clutterCtxRef = prepareClutterContext(heart, tables, { ...hpSys, swingX: 0 }, phSys, flow.flowPeaks);
     const vWallSwung = sampleClutterAxialVelocity(
       clutterCtx,
       heart,
@@ -1000,7 +1001,19 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
       0,
       -1,
     );
-    assert.ok(Math.abs(vWallSwung - tdiRef.vz) < 1e-3);
+    const vWallRef = sampleClutterAxialVelocity(
+      clutterCtxRef,
+      heart,
+      A.mvCenter.x + A.mvR,
+      A.mvCenter.y,
+      hpSys.zAnn + 0.3,
+      Tissue.Myocardium,
+      Structure.LvWallLateral,
+      0,
+      0,
+      -1,
+    );
+    assert.ok(Math.abs(vWallSwung - vWallRef) < 1e-6);
 
     // Valve click signal at aortic opening tracks hp.swingX identically to an un-swung heart
     const avOpenS = tables.timings.ejectionStartS;

@@ -519,10 +519,26 @@ export async function runAutoLvotGate(
 /**
  * Wait for any active probe preset glide animation to finish and for the HUD's acquired frame to
  * reflect the settled probe pose (bounded timeout), preventing mid-glide stale-frame targeting.
+ * Returns `false` if the study context changes (`caseId`, `sessionEpoch`, `mode`) or the user
+ * freezes mid-glide so the caller can abort cleanly without requesting or mutating state.
  */
-async function awaitPresetAnimAndProbeSync(): Promise<void> {
+async function awaitPresetAnimAndProbeSync(initial: {
+  caseId: string;
+  sessionEpoch: number;
+  mode: string;
+  frozen: boolean;
+}): Promise<boolean> {
   const initialAnim = useSimStore.getState().presetAnim;
-  if (initialAnim === null) return;
+  if (initialAnim === null) return true;
+  const aborted = () => {
+    const s = useSimStore.getState();
+    return (
+      s.caseId !== initial.caseId ||
+      s.sessionEpoch !== initial.sessionEpoch ||
+      s.mode !== initial.mode ||
+      (!initial.frozen && s.frozen)
+    );
+  };
   const settled = () => {
     const s = useSimStore.getState();
     if (s.presetAnim !== null) return false;
@@ -534,24 +550,28 @@ async function awaitPresetAnimAndProbeSync(): Promise<void> {
       sameCineProbePosition(h.acquisition.probe, s.probe)
     );
   };
-  if (settled()) return;
-  const timeoutMs = Math.min(6000, Math.max(1500, (initialAnim.durationMs ?? 1200) + 1500));
-  await new Promise<void>((resolve) => {
+  if (aborted()) return false;
+  if (settled()) return true;
+  const rawDur = initialAnim.durationMs;
+  const safeDur = Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : 1200;
+  const timeoutMs = Math.min(6000, Math.max(1500, safeDur + 1500));
+  return await new Promise<boolean>((resolve) => {
     let finished = false;
-    const done = () => {
+    const done = (ok: boolean) => {
       if (finished) return;
       finished = true;
       unsubSim();
       unsubHud();
       clearTimeout(deadline);
-      resolve();
+      resolve(ok);
     };
     const check = () => {
-      if (settled()) done();
+      if (aborted()) done(false);
+      else if (settled()) done(true);
     };
     const unsubSim = useSimStore.subscribe(check);
     const unsubHud = useHudStore.subscribe(check);
-    const deadline = setTimeout(done, timeoutMs);
+    const deadline = setTimeout(() => done(!aborted()), timeoutMs);
     check();
   });
 }
@@ -565,10 +585,42 @@ export async function runAutoDopplerTarget(
   target: DopplerTargetId,
   ejectionCine = false,
 ): Promise<AutoDopplerTargetResult> {
-  if (useSimStore.getState().presetAnim !== null) {
-    await awaitPresetAnimAndProbeSync();
+  const s0 = useSimStore.getState();
+  const snap = {
+    caseId: s0.caseId,
+    sessionEpoch: s0.sessionEpoch,
+    mode: s0.mode,
+    frozen: s0.frozen,
+  };
+  const contextValid = () => {
+    const cur = useSimStore.getState();
+    return (
+      cur.caseId === snap.caseId &&
+      cur.sessionEpoch === snap.sessionEpoch &&
+      cur.mode === snap.mode &&
+      (snap.frozen || !cur.frozen)
+    );
+  };
+  if (s0.presetAnim !== null) {
+    const ready = await awaitPresetAnimAndProbeSync(snap);
+    if (!ready || !contextValid()) {
+      return {
+        ok: false,
+        target,
+        reason: 'no-frame',
+        message: 'La adquisición cambió durante la transición de vista.',
+      };
+    }
   }
   const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine });
+  if (!contextValid()) {
+    return {
+      ok: false,
+      target,
+      reason: 'no-frame',
+      message: 'La adquisición cambió durante el posicionamiento del cursor.',
+    };
+  }
   if (!res || res.kind !== 'autoDopplerTarget') {
     return {
       ok: false,

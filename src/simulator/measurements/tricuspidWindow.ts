@@ -85,16 +85,21 @@ export function trCursorInPlane(frame: CineFrame): AutoDopplerTargetResult {
   const inPlane = planeOffsetCm <= 0.45;
   const aligned = alignCos >= Math.cos(Math.PI / 9);
   if (!jet.seen || !inPlane || !inSector || !aligned) {
-    const angleNote = jet.seen
-      ? !aligned
-        ? `Ángulo haz–chorro IT de ${Math.round(alignDeg)}° (> 20°): `
-        : `Chorro IT fuera de plano (${planeOffsetCm.toFixed(1)} cm, ángulo ${Math.round(alignDeg)}°): `
-      : '';
+    let reasonPrefix = '';
+    if (jet.seen) {
+      if (!aligned) {
+        reasonPrefix = `Ángulo haz–chorro IT de ${Math.round(alignDeg)}° (> 20°): `;
+      } else if (!inPlane) {
+        reasonPrefix = `Chorro IT fuera de plano (${planeOffsetCm.toFixed(1)} cm, ángulo ${Math.round(alignDeg)}°): `;
+      } else if (!inSector) {
+        reasonPrefix = `Chorro IT fuera del sector visible (${rCm.toFixed(1)} cm, ángulo ${Math.round(alignDeg)}°): `;
+      }
+    }
     return {
       ok: false,
       target: 'tr-cw',
       reason: 'misaligned-view',
-      message: `${angleNote}el plano no recoge el núcleo del chorro tricuspídeo en su dirección. Busca otra ventana con color.`,
+      message: `${reasonPrefix}el plano no recoge el núcleo del chorro tricuspídeo en su dirección. Busca otra ventana con color.`,
     };
   }
   return {

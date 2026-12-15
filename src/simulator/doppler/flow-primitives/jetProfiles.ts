@@ -56,7 +56,7 @@ const INFLOW_DECAY_CM = 7.4;
 /** Fraction of the core velocity left `zr` cm beyond the annulus, fading gently before the apex (longer fade for stenotic jets). */
 export function inflowAxial(zr: number, lengthNow: number, isStenotic = false): number {
   const apexFade = isStenotic
-    ? smoothstep(0.15, 1.45, lengthNow - zr)
+    ? smoothstep(0.12, 1.0, lengthNow - zr)
     : smoothstep(0.2, 0.85, lengthNow - zr);
   return apexFade / (1 + Math.max(0, zr - INFLOW_CORE_CM) / INFLOW_DECAY_CM);
 }
@@ -265,12 +265,12 @@ export function inflowJet(
   // zr = 0) to full orifice speed at the leaflet tips (zr >= 0.65 cm), preserving exact E/A/DT/VTI/Vp at the
   // leaflet-tip PW sampling plane while rounding off outer margins smoothly.
   // For stenotic AV inflow (e.g. rheumatic MS), smoothly narrow the distal candle-flame tip strictly past
-  // zr > 4.5 cm (leaving zr <= 4.5 cm and centerline rho = 0 bit-identical so E/A, PHT, and CMM Vp stay invariant).
+  // zr > 5.75 cm so leaflet tips, E/A, PHT, and real A4C CMM Vp (+4 cm beyond tips, zr <= 5.88 cm) stay invariant.
   const isStenoticAv = areaCm2 < 2.2;
-  const tipU = isStenoticAv && zr > 4.5 ? smoothstep(4.5, 6.8, zr) : 0;
+  const tipU = isStenoticAv && zr > 5.75 ? smoothstep(5.75, 7.1, zr) : 0;
   const baseRHalf = re + Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM)) * 0.16;
-  const rHalf = tipU > 0 ? baseRHalf * (1 - 0.58 * tipU) : baseRHalf;
-  const shearS = tipU > 0 ? zr * (1 - 0.55 * tipU) : zr;
+  const rHalf = tipU > 0 ? baseRHalf * (1 - 0.68 * tipU) : baseRHalf;
+  const shearS = tipU > 0 ? zr * (1 - 0.62 * tipU) : zr;
   const jetShear = isStenoticAv ? FAST_JET_SHEAR : SLOW_SHEAR;
   if (rho >= jetReach(rHalf, shearS, jetShear)) return;
   const q = inflowFlow(tables, phase, Math.hypot(zr, rho), waveCmps, table);
@@ -280,7 +280,7 @@ export function inflowJet(
   const distalTaper = 0.18 + 0.6 * smoothstep(INFLOW_CORE_CM, INFLOW_CORE_CM + 2.2, zr);
   const radialCore = isStenoticAv
     ? tipU > 0
-      ? 1 / (1 + 1.2 * tipU * rNorm2)
+      ? 1 / (1 + 1.5 * tipU * rNorm2)
       : 1
     : 1 / (1 + distalTaper * rNorm2 * rNorm2);
   const annulusAccel = 0.76 + 0.24 * smoothstep(0, 0.65, zr);
@@ -490,7 +490,7 @@ export function conventionalPropagation(
     if (zr < 0) return 0;
     return (
       (inflowFlow(tables, phase, zr, waveCmps) / mvAreaCm2 / 100) *
-      inflowAxial(zr, lvLengthCm - zAnn)
+      inflowAxial(zr, lvLengthCm - zAnn, mvAreaCm2 < 2.2)
     );
   };
   const t0 = tm.mitralOpenS;

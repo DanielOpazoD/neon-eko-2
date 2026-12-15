@@ -14,8 +14,11 @@ import {
   type ColorUpdateContext,
 } from '@/simulator/core/colorFieldDriver';
 import { baseInput } from '@/simulator/core/baseInput';
+import type { CineFrame } from '@/simulator/core/cineBuffer';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import type { SimInput } from '@/simulator/core/protocol';
+import { sampleCmmLineVelocity } from '@/simulator/core/strip/cmmVelocitySampler';
+import type { StripCtx } from '@/simulator/core/stripEngine';
 import {
   buildFlowParams,
   sampleFlow,
@@ -25,6 +28,7 @@ import {
 } from '@/simulator/doppler/flow-primitives/flowField';
 import {
   conventionalPropagation,
+  flowPropagationCmps,
   INFLOW_CORE_CM,
   inflowAxial,
 } from '@/simulator/doppler/flow-primitives/jetProfiles';
@@ -52,7 +56,7 @@ import { colorLinePhaseOffset, wrapPhase } from './colorSweep';
 import { computeDopplerBoxBounds } from '@/simulator/renderer/gpu/deferredDoppler';
 import { colorFrameTimeS, colorReceiveLines } from '@/simulator/renderer/frameRate';
 import { pulsedAcquisition } from '@/simulator/renderer/pulseTiming';
-import { beamFrameFromPose, poseFromControl, type BeamFrame, type ProbeControl } from '@/simulator/probe/pose';
+import { beamFrameFromPose, nudgedControl, poseFromControl, type BeamFrame, type ProbeControl } from '@/simulator/probe/pose';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import {
@@ -64,6 +68,7 @@ import {
 } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { findDopplerTargetFromPolar, type DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget';
+import { trCursorInPlane } from '@/simulator/measurements/tricuspidWindow';
 import { frameBus } from '@/app/frameBus';
 import { useHudStore, useSimStore } from '@/app/store';
 import { runAutoDopplerTarget } from '@/ui/display/autoMeasurementRunners';
@@ -554,7 +559,7 @@ test('R26 #7b: PH A4C lateral LV/LA red clutter drops to 0 px at default WF whil
   );
 });
 
-test('R26 #8a: MS A4C distal candle-flame tapers organically past zr > 4.5 cm while keeping zr <= 4.5 cm and CMM Vp invariant', () => {
+test('R26 #8a: MS A4C distal candle-flame tapers organically past zr > 5.75 cm while keeping real A4C CMM Vp (+4 cm) accurate', () => {
   assert.equal(VIEW_COLOR_BOX_PRESETS.a4c!.boxRMinCm, 2.6);
   const box = colorBoxForView('a4c', 16, (80 * Math.PI) / 180);
   assert.equal(box.boxRMinCm, 2.6);
@@ -565,7 +570,7 @@ test('R26 #8a: MS A4C distal candle-flame tapers organically past zr > 4.5 cm wh
   const hb = new HeartFrameBeam(ms.models.heart, ms.beam, SPEC, ms.color);
   const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 
-  // Check radial candle-flame narrowing across zr bins
+  // Check radial candle-flame narrowing across distal apical zr bins
   const counts = new Map<number, number>();
   let clippedByTop = 0;
   for (let li = 0; li < SPEC.lines; li++) {
@@ -585,21 +590,21 @@ test('R26 #8a: MS A4C distal candle-flame tapers organically past zr > 4.5 cm wh
       }
     }
   }
-  const c45 = counts.get(4.5) ?? 0;
   const c55 = counts.get(5.5) ?? 0;
   const c60 = counts.get(6.0) ?? 0;
   const c65 = counts.get(6.5) ?? 0;
+  const c70 = counts.get(7.0) ?? 0;
   assert.equal(clippedByTop, 0, `MS A4C apical flame tip must fade inside boxRMinCm=2.6 (clipped=${clippedByTop})`);
   assert.ok(
-    c45 > 350 && c55 < c45 && c60 < c55 * 0.5 && c65 <= c60,
-    `Expected organic MS flame taper past 4.5 cm: zr4.5=${c45}, zr5.5=${c55}, zr6.0=${c60}, zr6.5=${c65}`,
+    c55 > 400 && c60 < c55 && c65 < c55 * 0.3 && c70 <= c65,
+    `Expected organic MS flame taper past 5.75 cm: zr5.5=${c55}, zr6.0=${c60}, zr6.5=${c65}, zr7.0=${c70}`,
   );
 
-  // inflowAxial is bit-identical up to +4 cm beyond tips (zr <= 5.8 cm) and CMM Vp stays invariant
+  // inflowAxial is bit-identical up to +4 cm beyond tips (zr <= 5.8 cm) even in early diastole (lengthNow = 6.84 cm)
   assert.equal(
-    inflowAxial(INFLOW_CORE_CM + 4, hp.lengthNow, true),
-    inflowAxial(INFLOW_CORE_CM + 4, hp.lengthNow, false),
-    'inflowAxial(+4 cm beyond tips) must stay bit-identical for stenotic mitral inflow',
+    inflowAxial(INFLOW_CORE_CM + 4, 6.84, true),
+    inflowAxial(INFLOW_CORE_CM + 4, 6.84, false),
+    'inflowAxial(+4 cm beyond tips) must stay bit-identical for stenotic mitral inflow in early diastole',
   );
   const vp = conventionalPropagation(
     ms.models.tables,
@@ -610,8 +615,81 @@ test('R26 #8a: MS A4C distal candle-flame tapers organically past zr > 4.5 cm wh
   );
   assert.ok(
     Math.abs(vp - ms.flow.inflowPropagationCmps) < 1.5,
-    `MS CMM Vp must remain invariant (${vp.toFixed(1)} vs ${ms.flow.inflowPropagationCmps.toFixed(1)} cm/s)`,
+    `MS conventionalPropagation Vp must remain invariant (${vp.toFixed(1)} vs ${ms.flow.inflowPropagationCmps.toFixed(1)} cm/s)`,
   );
+
+  // Real A4C CMM cursor velocity ratio at +4 cm and measured Vp on mitral-stenosis-severe
+  {
+    const c = loadCaseById('mitral-stenosis-severe');
+    const { heart, tables, thorax } = buildCaseModels(c, REST_PATIENT);
+    const probe = canonicalControl(getViewTarget('a4c'), heart, thorax);
+    const inp = baseInput({ probe, modality: '2d', quality: 'low', display: { width: 480, height: 380 } });
+    const core = new SimulatorCore(c, inp);
+    try {
+      for (let i = 0; i < 18; i++) core.step(0.05, false);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      const rTips = tgt.result.rCm;
+      const theta = tgt.result.thetaRad;
+      core.setInput({ ...inp, modality: 'cmm', cursorThetaRad: theta, gateDepthCm: rTips });
+      core.step(1 / 30);
+      const internals = core as unknown as {
+        stripCtx(): StripCtx;
+        cine: { newest: { spec: typeof SPEC; beam: BeamFrame } };
+      };
+      const ctx = internals.stripCtx();
+      const { spec, beam } = internals.cine.newest;
+      const S = spec.samples;
+      const siTips = Math.max(0, Math.min(S - 1, Math.round((rTips / spec.depthCm) * S - 0.5)));
+      const si4 = Math.max(0, Math.min(S - 1, Math.round(((rTips - 4.0) / spec.depthCm) * S - 0.5)));
+      const lineAmp = new Float32Array(S);
+      const lineSt = new Uint8Array(S);
+      const lineTr = new Float32Array(S);
+      const lineTi = new Uint8Array(S);
+      const cmmFs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+      const tm = tables.timings;
+      const t0 = tm.mitralOpenS;
+      const eEnd = Math.min(tables.rrS, t0 + 0.5, tm.hasAWave ? Math.max(tm.aStartS, t0 + tm.eAccelS + 0.05) : Infinity);
+      const winEnd = Math.min(tables.rrS, tm.hasAWave ? tm.aStartS + 0.06 : tables.rrS);
+      let vTips = 0;
+      let v4 = 0;
+      const vTipsSeries: number[] = [];
+      const v4Series: number[] = [];
+      const ts: number[] = [];
+      for (let t = t0; t < winEnd; t += 0.002) {
+        const ph = t / tables.rrS;
+        const sc = ctx.scene(ph);
+        ctx.procedural.renderMmodeLine(sc, beam, spec, S, theta, 0, lineAmp, lineSt, lineTr, lineTi);
+        const cmm = sampleCmmLineVelocity(beam, spec, ph, theta, sc, S, lineSt, lineTr, lineTi, ctx, cmmFs);
+        const vt = Number.isFinite(cmm.velocity[siTips]) ? cmm.velocity[siTips]! : 0;
+        const v4c = Number.isFinite(cmm.velocity[si4]) ? cmm.velocity[si4]! : 0;
+        if (t <= eEnd) vTips = Math.max(vTips, vt);
+        v4 = Math.max(v4, v4c);
+        vTipsSeries.push(vt);
+        v4Series.push(v4c);
+        ts.push(t);
+      }
+      const iso = 0.5 * vTips;
+      let tTips50 = -1;
+      let t450 = -1;
+      for (let i = 0; i < ts.length; i++) {
+        if (tTips50 < 0 && vTipsSeries[i]! >= iso) tTips50 = ts[i]!;
+        if (t450 < 0 && v4Series[i]! >= iso) t450 = ts[i]!;
+      }
+      const measVp = tTips50 >= 0 && t450 > tTips50 ? 4.0 / (t450 - tTips50) : NaN;
+      const truthVp = flowPropagationCmps(c);
+      assert.ok(
+        vTips > 1.0 && v4 / vTips >= 0.53,
+        `MS A4C CMM beam must keep v4/vTips >= 0.53 at +4 cm, got ${(v4 / Math.max(1e-6, vTips)).toFixed(3)}`,
+      );
+      assert.ok(
+        Number.isFinite(measVp) && Math.abs(measVp - truthVp) / truthVp < 0.15,
+        `MS A4C CMM Vp (${measVp.toFixed(1)} cm/s) must sit within 15% of truth (${truthVp} cm/s)`,
+      );
+    } finally {
+      core.dispose();
+    }
+  }
 });
 
 test('R26 #8b: HOCM A5C carries LVOT->AorticRoot mosaic across the normal AV and anchors posterior SAM MR origin cleanly', () => {
@@ -658,7 +736,59 @@ test('R26 #8b: HOCM A5C carries LVOT->AorticRoot mosaic across the normal AV and
     `Expected HOCM A5C AorticRoot mosaic fill >= 80%, got colored=${rootColored}/${rootTotal}, mosaic=${rootMosaic}/${rootTotal}`,
   );
 
-  // 2. SAM MR origin clamped to zAnn + 0.85 cm and anchored posteriorly; non-SAM cases remain exact midpoint
+  // 1b. Live anatomical -4.25° A5C preset also carries crisp mosaic entering AorticRoot with zero LA bleed
+  for (const phase of [0.28, 0.34] as const) {
+    const a5cLive = renderCanonicalColor('hocm-sam', 'a5c', phase, (base) => nudgedControl(base, -4.25, 0));
+    const bndLive = computeDopplerBoxBounds(SPEC, a5cLive.color);
+    const rawLive = new Float32Array(bndLive.boxW * bndLive.boxH * 4);
+    const dispLive = new Float32Array(bndLive.boxW * bndLive.boxH);
+    const vPerpLive = new Float32Array(bndLive.boxW * bndLive.boxH);
+    sampleColorFlowBox(
+      {
+        frame: a5cLive.frame,
+        scene: a5cLive.scene,
+        heart: a5cLive.models.heart,
+        flow: a5cLive.flow,
+        tables: a5cLive.models.tables,
+        beam: a5cLive.beam,
+        spec: SPEC,
+        phase,
+        color: a5cLive.color,
+      },
+      bndLive,
+      0,
+      new Float64Array(bndLive.boxH).fill(phase),
+      rawLive,
+      undefined,
+      { disp: dispLive, vPerp: vPerpLive },
+    );
+    let liveRootTotal = 0;
+    let liveRootCol = 0;
+    let liveRootMosaic = 0;
+    let liveLaCol = 0;
+    for (let li = bndLive.liMin; li <= bndLive.liMax; li++) {
+      for (let si = bndLive.siMin; si <= bndLive.siMax; si++) {
+        const idx = li * SPEC.samples + si;
+        if (a5cLive.frame.tissue[idx] !== Tissue.Blood) continue;
+        const st = a5cLive.frame.structure[idx]!;
+        const g = (li - bndLive.liMin) * bndLive.boxW + (si - bndLive.siMin);
+        if (st === Structure.AorticRoot) {
+          liveRootTotal++;
+          if (Number.isFinite(a5cLive.vel[idx]!)) liveRootCol++;
+          if (rawLive[g * 4 + 2]! > 0 && dispLive[g]! >= 0.45) liveRootMosaic++;
+        } else if (st === Structure.LaCavity && Number.isFinite(a5cLive.vel[idx]!)) {
+          liveLaCol++;
+        }
+      }
+    }
+    assert.ok(
+      liveRootTotal > 200 && liveRootCol / liveRootTotal >= 0.85 && liveRootMosaic / liveRootTotal >= 0.9,
+      `HOCM live -4.25° A5C @${phase}: expected crisp AorticRoot mosaic (>= 85%), got col=${liveRootCol}/${liveRootTotal}, mosaic=${liveRootMosaic}/${liveRootTotal}`,
+    );
+    assert.equal(liveLaCol, 0, `HOCM live -4.25° A5C @${phase} must not bleed into LaCavity, got ${liveLaCol} px`);
+  }
+
+  // 2. SAM MR origin clamped to zAnn + 0.85 cm on analytic anatomy (skipped when p.anatomy / Rodero is set)
   const hpHocm = hocmA5c.scene.heartPose;
   assert.ok(hpHocm.valves.mitral.samBlend > 0.5);
   const samOrig = mitralRegurgitantOrigin(hocmA5c.flow, hpHocm);
@@ -667,6 +797,18 @@ test('R26 #8b: HOCM A5C carries LVOT->AorticRoot mosaic across the normal AV and
     `SAM MR origin z (${samOrig.z.toFixed(2)}) must stay <= zAnn + 0.85 (${(hpHocm.zAnn + 0.85).toFixed(2)})`,
   );
   assert.ok(samOrig.y < 0, `SAM MR origin should anchor posteriorly (y < 0), got y=${samOrig.y.toFixed(2)}`);
+  const roderoStubFlow: FlowFieldParams = {
+    ...hocmA5c.flow,
+    anatomy: {
+      mitralImagingPoint: (_hp, pt) => pt,
+      ivcOffset: [0, 0, 0],
+    },
+  };
+  const roderoOrig = mitralRegurgitantOrigin(roderoStubFlow, hpHocm);
+  assert.ok(
+    roderoOrig.z > hpHocm.zAnn + 0.85,
+    `Rodero CT anatomy must bypass analytic zAnn+0.85 clamp (got z=${roderoOrig.z.toFixed(2)})`,
+  );
 
   const mvpCase = loadCaseById('mvp-primary-mr');
   const mvpM = buildCaseModels(mvpCase, REST_PATIENT);
@@ -691,7 +833,7 @@ test('R26 #8b: HOCM A5C carries LVOT->AorticRoot mosaic across the normal AV and
     hocmA5c.models.tables,
     hpHocm,
     0.34,
-    samOrig.x + samDir.x * 0.4,
+    samOrig.x + samDir.x * 0.4 + hpHocm.swingX,
     samOrig.y + samDir.y * 0.4,
     samOrig.z + samDir.z * 0.4,
     fs,
@@ -756,6 +898,19 @@ test('R26 #9: Auto-Doppler target hygiene — unknown target rejection, presetAn
       assert.equal(synced?.acquisition?.probe.u, aim.aim.control.u);
       const ok = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
       assert.ok(ok?.kind === 'autoDopplerTarget' && ok.result.ok, `Aimed TR window must succeed: ${JSON.stringify(ok)}`);
+
+      // Distinct !inSector message: shallow depthCm clips the aligned in-plane jet without falsely claiming "fuera de plano"
+      const newestFrame = (core as unknown as { cine: { newest: CineFrame } }).cine.newest;
+      const shallowRes = trCursorInPlane({
+        ...newestFrame,
+        spec: { ...newestFrame.spec, depthCm: 5.0 },
+      });
+      assert.equal(shallowRes.ok, false);
+      if (!shallowRes.ok) {
+        assert.equal(shallowRes.reason, 'misaligned-view');
+        assert.match(shallowRes.message, /fuera del sector visible/i);
+        assert.doesNotMatch(shallowRes.message, /fuera de plano/i);
+      }
 
       // 3. SimulatorCore newSession clears stale displayedFrame before next step
       core.setInput({ ...baseInp, sessionEpoch: 2 });
@@ -857,6 +1012,32 @@ test('R26 #9: Auto-Doppler target hygiene — unknown target rejection, presetAn
       assert.equal(reqCount, 1);
       assert.equal(observedPresetAnim, null);
       assert.deepEqual(observedHudProbe, a4cProbe);
+
+      // 4b. Mid-glide freeze or sessionEpoch/case change aborts cleanly without issuing frameBus.request or unfreezing
+      reqCount = 0;
+      useSimStore.setState({
+        ...original,
+        caseId,
+        sessionEpoch,
+        modality: '2d',
+        probe: { ...plaxProbe },
+        presetAnim: {
+          from: { ...plaxProbe },
+          to: { ...a4cProbe },
+          startMs: Date.now(),
+          durationMs: Number.NaN, // non-finite durationMs guard
+          viewId: 'a4c',
+        },
+        frozen: false,
+      });
+      const abortedByFreeze = runAutoDopplerTarget('tapse');
+      await new Promise((r) => setTimeout(r, 15));
+      useSimStore.setState({ frozen: true });
+      const freezeRes = await abortedByFreeze;
+      assert.equal(freezeRes.ok, false);
+      assert.equal(reqCount, 0, 'Mid-glide freeze must abort before frameBus.request');
+      assert.equal(useSimStore.getState().frozen, true, 'Mid-glide freeze must never be unfrozen');
+      assert.equal(useSimStore.getState().modality, '2d', 'Aborted target must not mutate modality');
     } finally {
       frameBus.request = origReq;
       useHudStore.setState({ hud: origHud });
