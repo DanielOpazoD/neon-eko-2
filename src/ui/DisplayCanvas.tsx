@@ -11,6 +11,14 @@ import {
   type SimStore,
 } from '@/app/store';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
+import {
+  ammAngleFromDrag,
+  ammEndpointsPx,
+  hitTestAmmHandle,
+  pixelToSectorCm,
+  type AmmHandleId,
+  type SectorPointCm,
+} from '@/simulator/core/anatomicalMmode';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { hasCursorDepth, isStripModality } from '@/simulator/renderer/modality';
@@ -132,6 +140,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   const hoveredHandleRef = useRef<{ measurementId: string; vertexIndex: number } | null>(null);
   /** Hovered or dragged Color Doppler ROI corner handle (ref-only: zero React re-renders). */
   const hoveredColorHandleRef = useRef<ColorBoxHandleId | 'move' | null>(null);
+  /** Hovered or dragged Adjustable Anatomical M-Mode (AMM) handle (ref-only). */
+  const hoveredAmmHandleRef = useRef<AmmHandleId | null>(null);
   /** Screen-space hitboxes of the × delete buttons on visible measurement value chips. */
   const chipDeleteTargetsRef = useRef<MeasurementChipDeleteTarget[]>([]);
   /** Measurement id whose on-screen × delete button is currently hovered (ref-only). */
@@ -146,6 +156,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       | 'box-move'
       | 'box-resize'
       | 'box-handle'
+      | 'amm-rotate'
+      | 'amm-move'
       | 'cursor'
       | 'marker'
       | 'cine'
@@ -157,6 +169,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     startY: number;
     box?: { t0: number; t1: number; r0: number; r1: number };
     handleId?: ColorBoxHandleId;
+    ammHandle?: 'p0' | 'p1';
+    ammCenter?: SectorPointCm;
     /** review marker being dragged (decision 135) and whether it has moved */
     markerId?: string;
     /** measurement vertex being dragged on a frozen image */
@@ -232,6 +246,13 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         (hoveredColorHandleRef.current !== null ||
           dragRef.current.kind === 'box-handle' ||
           dragRef.current.kind === 'box-move');
+      const keepAmmCursor =
+        !out.frozen &&
+        state.modality === 'm-mode' &&
+        state.anatomicalMmode.enabled &&
+        (hoveredAmmHandleRef.current !== null ||
+          dragRef.current.kind === 'amm-rotate' ||
+          dragRef.current.kind === 'amm-move');
       const keepDeleteCursor =
         hoveredDeleteIdRef.current !== null &&
         !state.ui.reviewMode &&
@@ -243,7 +264,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         (state.activeTool !== 'none' ||
           state.ui.reviewMode ||
           state.teachingPointerOn ||
-          (!out.frozen && !keepColorCursor))
+          (!out.frozen && !keepColorCursor && !keepAmmCursor))
       )
         canvas.style.cursor = '';
       const pending = pendingRef.current;
@@ -290,6 +311,18 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
               ? 'move'
               : hoveredColorHandleRef.current
           : null;
+      const activeAmmHover: AmmHandleId | null =
+        !out.frozen &&
+        state.modality === 'm-mode' &&
+        state.anatomicalMmode.enabled &&
+        state.activeTool === 'none' &&
+        !state.ui.reviewMode
+          ? dragRef.current.kind === 'amm-rotate' && dragRef.current.ammHandle
+            ? dragRef.current.ammHandle
+            : dragRef.current.kind === 'amm-move'
+              ? 'center'
+              : hoveredAmmHandleRef.current
+          : null;
       drawOverlay(
         canvas,
         out,
@@ -302,6 +335,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         arrowDraftRef.current,
         hoveredDeleteIdRef.current,
         chipDeleteTargetsRef.current,
+        activeAmmHover,
       );
     };
     const unsubFrame = frameBus.subscribe((out) => {
@@ -346,6 +380,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         next.spectral === prev.spectral &&
         next.cursorThetaRad === prev.cursorThetaRad &&
         next.gateDepthCm === prev.gateDepthCm &&
+        next.anatomicalMmode === prev.anatomicalMmode &&
         next.activeTool === prev.activeTool &&
         next.activeMeasurementId === prev.activeMeasurementId &&
         next.measurements === prev.measurements &&
@@ -514,6 +549,45 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         st.setColor(centerColorBoxAt({ rCm, thetaRad }, 0.25, 3, m));
         dragRef.current.kind = 'none';
       }
+      return;
+    }
+    if (!hud.frozen && st.modality === 'm-mode' && st.anatomicalMmode.enabled && inSector) {
+      const hit = hitTestAmmHandle(p, m, st.anatomicalMmode, hitRadiusPx);
+      const { resolved } = ammEndpointsPx(m, st.anatomicalMmode);
+      if (hit === 'p0' || hit === 'p1') {
+        dragRef.current = {
+          kind: 'amm-rotate',
+          startX: p.x,
+          startY: p.y,
+          ammHandle: hit,
+          ammCenter: resolved.center,
+        };
+        hoveredAmmHandleRef.current = hit;
+        if (ovRef.current) ovRef.current.style.cursor = 'grabbing';
+        redrawOverlayRef.current();
+        return;
+      }
+      if (hit === 'center' || hit === 'body') {
+        dragRef.current = {
+          kind: 'amm-move',
+          startX: p.x,
+          startY: p.y,
+          ammCenter: resolved.center,
+        };
+        hoveredAmmHandleRef.current = hit;
+        if (ovRef.current) ovRef.current.style.cursor = 'grabbing';
+        redrawOverlayRef.current();
+        return;
+      }
+      const cm = pixelToSectorCm(m, p.x, p.y);
+      st.setAnatomicalMmode({ xCm: cm.xCm, yCm: cm.yCm });
+      const clampedAmm = useSimStore.getState().anatomicalMmode;
+      dragRef.current = {
+        kind: 'amm-move',
+        startX: p.x,
+        startY: p.y,
+        ammCenter: { xCm: clampedAmm.xCm, yCm: clampedAmm.yCm },
+      };
       return;
     }
     if (!hud.frozen && isStripModality(st.modality) && inSector) {
@@ -706,6 +780,32 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         hoveredColorHandleRef.current = null;
         redrawOverlayRef.current();
       }
+      // Highlight draggable AMM rotation handles and pivot on live M-mode frames
+      if (
+        hud &&
+        p &&
+        !hud.frozen &&
+        st.modality === 'm-mode' &&
+        st.anatomicalMmode.enabled &&
+        st.activeTool === 'none' &&
+        !st.ui.reviewMode &&
+        p.y < hud.sector.height
+      ) {
+        const hit = hitTestAmmHandle(p, hud.sector, st.anatomicalMmode);
+        if (hit !== hoveredAmmHandleRef.current) {
+          hoveredAmmHandleRef.current = hit;
+          redrawOverlayRef.current();
+        }
+        if (ovRef.current) {
+          ovRef.current.style.cursor =
+            hit === 'p0' || hit === 'p1' ? 'grab' : hit === 'center' || hit === 'body' ? 'move' : '';
+        }
+        return;
+      }
+      if (hoveredAmmHandleRef.current !== null) {
+        hoveredAmmHandleRef.current = null;
+        redrawOverlayRef.current();
+      }
       // the strip says it can be scrubbed; an armed tool keeps its crosshair from the stylesheet
       if (hud && p && ovRef.current)
         ovRef.current.style.cursor = cineOffsetOnEcg(p, hud, st) !== null ? 'ew-resize' : '';
@@ -783,6 +883,21 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       }
       return;
     }
+    if (dragRef.current.kind === 'amm-rotate' && dragRef.current.ammCenter && dragRef.current.ammHandle) {
+      const cm = pixelToSectorCm(m, p.x, Math.min(p.y, m.height - 1));
+      const nextAngle = ammAngleFromDrag(dragRef.current.ammCenter, cm, dragRef.current.ammHandle);
+      if (nextAngle !== null) st.setAnatomicalMmode({ angleDeg: nextAngle });
+      return;
+    }
+    if (dragRef.current.kind === 'amm-move' && dragRef.current.ammCenter) {
+      const a = pixelToSectorCm(m, dragRef.current.startX, dragRef.current.startY);
+      const b = pixelToSectorCm(m, p.x, Math.min(p.y, m.height - 1));
+      st.setAnatomicalMmode({
+        xCm: dragRef.current.ammCenter.xCm + (b.xCm - a.xCm),
+        yCm: dragRef.current.ammCenter.yCm + (b.yCm - a.yCm),
+      });
+      return;
+    }
     if (dragRef.current.kind === 'cursor') {
       const { rCm, thetaRad } = pixelToPolar(m, p.x, Math.min(p.y, m.height - 1));
       st.setCursor(
@@ -833,7 +948,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       redrawOverlayRef.current();
       return;
     }
-    if (d.kind === 'box-handle') {
+    if (d.kind === 'box-handle' || d.kind === 'amm-rotate' || d.kind === 'amm-move') {
       dragRef.current = { kind: 'none', startX: 0, startY: 0 };
       redrawOverlayRef.current();
       return;
@@ -861,6 +976,10 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     }
     if (hoveredColorHandleRef.current !== null) {
       hoveredColorHandleRef.current = null;
+      redrawOverlayRef.current();
+    }
+    if (hoveredAmmHandleRef.current !== null) {
+      hoveredAmmHandleRef.current = null;
       redrawOverlayRef.current();
     }
     if (hoveredDeleteIdRef.current !== null) {

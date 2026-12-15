@@ -544,8 +544,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     ctx.displayedFrame.acquisition.stripAcquisitionId !== ctx.strips.historyId
   )
     return null;
-  const annulus = req.kind === 'autoMeasureStrip' && req.target === 'tapse'
-    ? tapseCine(ctx.cine, ctx.strips.historyId) : undefined;
+  const annulus =
+    req.kind === 'autoMeasureStrip' && req.target === 'tapse' && !ctx.strips.isAnatomical
+      ? tapseCine(ctx.cine, ctx.strips.historyId)
+      : undefined;
   const response = ctx.strips.request(req, ctx.phaseMarks(), annulus);
   if (req.kind === 'autoTraceBeat' && req.outflow === 'lvot' && response?.kind === 'autoTraceBeat' &&
       response.result.ok && ctx.displayedFrame)

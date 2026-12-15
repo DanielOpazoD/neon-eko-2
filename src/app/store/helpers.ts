@@ -1,6 +1,7 @@
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import { ROCK_LIMIT_DEG, TILT_LIMIT_DEG, type ProbeControl } from '@/simulator/probe/pose';
 import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
+import { DEFAULT_ANATOMICAL_MMODE } from '@/simulator/core/anatomicalMmode';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '@/simulator/renderer/types';
 import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
@@ -255,6 +256,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     spectralByMode: {},
     cursorThetaRad: 0.05,
     gateDepthCm: 9,
+    anatomicalMmode: { ...DEFAULT_ANATOMICAL_MMODE },
     cinePlaying: false,
     viewProgress: {},
     examFinished: false,

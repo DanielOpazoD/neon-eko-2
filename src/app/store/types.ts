@@ -11,6 +11,7 @@ import type {
   SpectralVelocitySetup,
 } from '@/simulator/doppler/spectral/spectrum';
 import type {
+  AnatomicalMmodeLine,
   AnatomyChoice,
   ImageFormationChoice,
   PhaseMarks,
@@ -148,6 +149,8 @@ export interface AcquisitionSlice {
   spectralByMode: Partial<Record<SpectralModality, SpectralVelocitySetup>>;
   cursorThetaRad: number;
   gateDepthCm: number;
+  /** Adjustable Anatomical M-Mode (AMM) cursor line. */
+  anatomicalMmode: AnatomicalMmodeLine;
   quality: QualityChoice;
   rendererBackend: RendererBackendChoice;
   /** The heart the frames draw (decision 352): the analytic model or the experimental Rodero heart. */
@@ -180,6 +183,8 @@ export interface AcquisitionSlice {
   resetColorBox: () => void;
   setSpectral: (s: Partial<SpectralSettings>) => void;
   setCursor: (theta: number, depth?: number) => void;
+  setAnatomicalMmode: (patch: Partial<AnatomicalMmodeLine>) => void;
+  resetAnatomicalMmode: () => void;
   setQuality: (q: QualityChoice) => void;
   setBackend: (b: RendererBackendChoice) => void;
   setAnatomy: (a: AnatomyChoice) => void;

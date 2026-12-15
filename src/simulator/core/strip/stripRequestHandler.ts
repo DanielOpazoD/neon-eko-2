@@ -41,6 +41,7 @@ export interface StripRequestState {
   stripPhase: Float32Array;
   stripBeatIndex: Uint32Array;
   stripSampleTime: Float64Array;
+  anatomical?: boolean;
 }
 
 type SpectralMeasureTarget = Exclude<AutoStripMeasureTarget, 'tapse'>;
@@ -356,6 +357,17 @@ export function handleStripRequest(
       };
     }
     if (req.target === 'tapse') {
+      if (state.anatomical) {
+        return {
+          kind: 'autoMeasureStrip',
+          result: {
+            ok: false,
+            target: 'tapse',
+            reason: 'wrong-modality',
+            message: 'Desactiva el Modo M anatómico (AMM) para medir TAPSE automático en el haz radial.',
+          },
+        };
+      }
       if (state.stripKind !== 'm-mode' || !state.stripMmode) {
         return {
           kind: 'autoMeasureStrip',

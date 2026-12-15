@@ -1,5 +1,6 @@
 import { CALIBRATED_SPEC, type PolarFrameSpec } from '../types';
 import {
+  beamHalfWidthCm,
   SCATTER_FREQ,
   SCATTER_FREQ_RATIO,
   sliceHalfWidthCm,
@@ -578,10 +579,20 @@ export function buildLineKernels(
   const lateralCoherent = new Float32Array(samples);
   const speckleScaleAt = new Float32Array(samples);
   const incoherentAt = new Float32Array(samples);
+  const focusFwhm = lateralFwhmMm(
+    frame.focusCm,
+    frame.focusCm,
+    frequencyMHz,
+    harmonics,
+    beamWidthBoost,
+  );
   for (let si = 0; si < samples; si++) {
     const r = (si + 0.5) * dr;
-    lateralCells[si] =
-      10 / lateralFwhmMm(r, frame.focusCm, frequencyMHz, harmonics, beamWidthBoost);
+    const fwhm = lateralFwhmMm(r, frame.focusCm, frequencyMHz, harmonics, beamWidthBoost);
+    // Near-field phased-array beam floor: prevents lateralCells from blowing up to 18-20 cells/cm
+    // at r = 1-2 cm, eliminating RV anterior wall systolic speckle flicker on M-mode strips.
+    const effFwhm = Math.max(fwhm, focusFwhm, 0.35 * beamHalfWidthCm(r, frame.focusCm) * 20);
+    lateralCells[si] = 10 / effFwhm;
     elevationCells[si] = 1 / (2 * sliceHalfWidthCm(r));
     const pos = r / drFrame - 0.5;
     const i0 = Math.max(0, Math.min(frame.samples - 1, Math.floor(pos)));

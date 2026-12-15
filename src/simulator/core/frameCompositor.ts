@@ -277,6 +277,18 @@ export class FrameCompositor {
         inp.spectral,
         frozen ? inp.settings : undefined,
       );
+      if (
+        frozen &&
+        cf?.acquisition.modality === 'm-mode' &&
+        cf.acquisition.anatomicalMmode?.enabled &&
+        strip.kind === 'm-mode'
+      ) {
+        strip = {
+          ...strip,
+          anatomical: true,
+          anatomicalAngleDeg: Math.round(cf.acquisition.anatomicalMmode.angleDeg),
+        };
+      }
     }
 
     const view = cf ? cf.analysis : ctx.lastAnalysis;
