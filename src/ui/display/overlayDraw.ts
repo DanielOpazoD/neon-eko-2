@@ -15,6 +15,7 @@ import { ammEndpointsPx, type AmmHandleId } from '@/simulator/core/anatomicalMmo
 import type { AnatomicalMmodeLine, GateInfo, SimOutput, StripInfo } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
+import { spectralRange } from '@/simulator/doppler/spectral/spectrum';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import {
@@ -28,7 +29,15 @@ import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
 import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import { canvasFont } from '../canvasFonts';
 import { ecgLayoutOf, ecgTracePoints, ecgX, respirationTracePoints } from '../ecgTrace';
-import { drawColorBar } from './colorBarOverlay';
+import { drawColorBar, drawTransientPill } from './colorBarOverlay';
+import {
+  formatDopplerDragChip,
+  readHudTopClearY,
+  sectorDepthRulerEdge,
+  SPECTRAL_SCALE_COL_PX,
+  spectralZeroY,
+  type ActiveDopplerControl,
+} from './dopplerScaleHandles';
 import { drawGrayscaleBar } from './grayscaleBar';
 import { colorBoxCornerPixels, type ColorBoxHandleId } from './colorBoxHandles';
 import { editableVertexCount } from './measurementEdit';
@@ -361,8 +370,10 @@ export function drawOverlay(
   hoveredDeleteId: string | null = null,
   outDeleteTargets?: MeasurementChipDeleteTarget[],
   ammHover: AmmHandleId | null = null,
+  activeDopplerControl: ActiveDopplerControl | null = null,
 ): void {
   if (outDeleteTargets) outDeleteTargets.length = 0;
+  const dopplerControl = composingForExport ? null : activeDopplerControl;
   const { ui, activeTool, measurements, reviewMarkers } = st;
   const {
     modality,
@@ -399,9 +410,8 @@ export function drawOverlay(
   const half = m.sectorRad / 2;
   // Sub-pixel anti-aliased sector framing bevel + curved phased-array footprint cap
   drawSectorFrameBevel(ctx, m, W, sectorH);
-  const rightX = Math.min(W - 6, m.apexX + m.depthCm * m.pxPerCm * Math.sin(half) + 10);
+  const { rightX, inward } = sectorDepthRulerEdge(m, W);
   // Clinical depth ruler (decision 200/201): 0.5 cm micro-ticks, 1 cm minor ticks, 5 cm major ticks
-  const inward = rightX + 24 > W;
   const dir = inward ? -1 : 1;
   ctx.font = canvasFont(10, 'mono');
   ctx.textAlign = inward ? 'right' : 'left';
@@ -501,9 +511,13 @@ export function drawOverlay(
   }
   ctx.restore();
   if (modality === 'color' || modality === 'cmm') {
-    const rawHudBottom = canvas.parentElement?.style.getPropertyValue('--hud-tr-b');
-    const hudTopClearY = rawHudBottom ? Number(rawHudBottom) || 0 : 0;
-    drawColorBar(ctx, modality, color, m, W, sectorH, rightX, inward, hudTopClearY);
+    const hudTopClearY = readHudTopClearY(canvas);
+    const barControl =
+      dopplerControl &&
+      (dopplerControl.id === 'color-baseline' || dopplerControl.id === 'color-scale')
+        ? { id: dopplerControl.id, dragging: dopplerControl.dragging }
+        : null;
+    drawColorBar(ctx, modality, color, m, W, sectorH, rightX, inward, hudTopClearY, barControl);
   }
   if (isStripModality(modality)) {
     ctx.save();
@@ -601,7 +615,32 @@ export function drawOverlay(
     const strip = hud.strip;
     if (strip.kind === 'spectral') {
       const useCmpsAxis = Boolean(strip.aliasing);
-      const ticks = computeSpectralTicks(strip.topValue, strip.bottomValue, useCmpsAxis);
+      const specScaleLit = dopplerControl?.id === 'spectral-scale';
+      const specBaseLit = dopplerControl?.id === 'spectral-baseline';
+      const draggingSpectral = Boolean(
+        !hud.frozen && (specScaleLit || specBaseLit) && dopplerControl?.dragging,
+      );
+      const liveRange = draggingSpectral ? spectralRange(st.spectral) : null;
+      const stripTopVal = liveRange ? liveRange.vMax : strip.topValue;
+      const stripBotVal = liveRange ? liveRange.vMin : strip.bottomValue;
+      const ticks = computeSpectralTicks(stripTopVal, stripBotVal, useCmpsAxis);
+      const scaleLeft = strip.x + strip.width - SPECTRAL_SCALE_COL_PX;
+      if (specScaleLit) {
+        ctx.save();
+        ctx.fillStyle = dopplerControl.dragging
+          ? 'rgba(110, 231, 183, 0.12)'
+          : 'rgba(110, 231, 183, 0.06)';
+        ctx.fillRect(scaleLeft, strip.y, SPECTRAL_SCALE_COL_PX, strip.height);
+        ctx.strokeStyle = dopplerControl.dragging
+          ? 'rgba(110, 231, 183, 0.72)'
+          : 'rgba(110, 231, 183, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(scaleLeft + 0.5, strip.y);
+        ctx.lineTo(scaleLeft + 0.5, strip.y + strip.height);
+        ctx.stroke();
+        ctx.restore();
+      }
       // Subtle horizontal velocity calibration hairlines at major non-zero ticks (GE/Philips clinical style)
       ctx.save();
       ctx.setLineDash([2, 6]);
@@ -621,8 +660,13 @@ export function drawOverlay(
       for (const tick of ticks) {
         const y = strip.y + strip.height * tick.frac;
         // Right-edge calibration tick mark
-        ctx.strokeStyle =
-          Math.abs(tick.valueMps) < 1e-6 ? 'rgba(130,210,145,0.78)' : 'rgba(154,164,181,0.52)';
+        ctx.strokeStyle = specScaleLit
+          ? Math.abs(tick.valueMps) < 1e-6
+            ? 'rgba(167, 243, 208, 0.95)'
+            : 'rgba(167, 243, 208, 0.72)'
+          : Math.abs(tick.valueMps) < 1e-6
+            ? 'rgba(130,210,145,0.78)'
+            : 'rgba(154,164,181,0.52)';
         ctx.beginPath();
         ctx.moveTo(W - 5, y);
         ctx.lineTo(W, y);
@@ -633,7 +677,11 @@ export function drawOverlay(
         ctx.strokeStyle = 'rgba(0,0,0,0.82)';
         ctx.strokeText(tick.label, W - 7, labelY);
         ctx.lineWidth = 1;
-        ctx.fillStyle = Math.abs(tick.valueMps) < 1e-6 ? '#b7e4c2' : '#aeb8c7';
+        ctx.fillStyle = specScaleLit
+          ? '#e6fff3'
+          : Math.abs(tick.valueMps) < 1e-6
+            ? '#b7e4c2'
+            : '#aeb8c7';
         ctx.fillText(tick.label, W - 7, labelY);
       }
       ctx.textAlign = 'left';
@@ -648,11 +696,12 @@ export function drawOverlay(
       // ASE time-scale calibration ticks directly on the zero baseline (200 ms minor, 1000 ms major):
       // matches clinical echo monitors and keeps the bottom ECG strip completely unobstructed.
       const cols200ms = strip.secondsPerColumn > 0 ? 0.2 / strip.secondsPerColumn : 0;
-      const spanMps = strip.topValue - strip.bottomValue;
-      const zeroY =
-        spanMps > 1e-6
-          ? strip.y + Math.max(0, Math.min(1, strip.topValue / spanMps)) * strip.height
-          : strip.y + strip.height / 2;
+      const zeroY = spectralZeroY({
+        y: strip.y,
+        height: strip.height,
+        topValue: stripTopVal,
+        bottomValue: stripBotVal,
+      });
       if (cols200ms > 4) {
         for (let k = 1; k * cols200ms < strip.width; k++) {
           const x = strip.x + k * cols200ms;
@@ -664,6 +713,53 @@ export function drawOverlay(
           ctx.lineTo(x, zeroY + halfTick);
           ctx.stroke();
         }
+      }
+      if (specBaseLit) {
+        ctx.save();
+        ctx.strokeStyle = dopplerControl.dragging
+          ? 'rgba(110, 231, 183, 0.96)'
+          : 'rgba(134, 239, 172, 0.72)';
+        ctx.lineWidth = dopplerControl.dragging ? 2 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(strip.x, zeroY);
+        ctx.lineTo(scaleLeft, zeroY);
+        ctx.stroke();
+        // Minimalist vertical double-chevron grip centered on the baseline
+        const gx = strip.x + Math.round((scaleLeft - strip.x) * 0.5);
+        ctx.fillStyle = dopplerControl.dragging ? '#6ee7b7' : '#a7f3d0';
+        ctx.beginPath();
+        ctx.moveTo(gx, zeroY - 7);
+        ctx.lineTo(gx - 3.5, zeroY - 2.5);
+        ctx.lineTo(gx + 3.5, zeroY - 2.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(gx, zeroY + 7);
+        ctx.lineTo(gx - 3.5, zeroY + 2.5);
+        ctx.lineTo(gx + 3.5, zeroY + 2.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      if (draggingSpectral && dopplerControl) {
+        const pill = formatDopplerDragChip(
+          dopplerControl.id,
+          modality,
+          st.spectral.scaleMps,
+          st.spectral.baselineShiftMps,
+        );
+        const pillY = specBaseLit ? zeroY : strip.y + strip.height / 2;
+        const bottomClear = ui.showEcg ? 26 : 6;
+        drawTransientPill(
+          ctx,
+          pill,
+          scaleLeft - 8,
+          pillY,
+          'right',
+          W,
+          strip.y + 4,
+          strip.y + strip.height - bottomClear,
+        );
       }
       ctx.font = canvasFont(11);
     } else if (strip.kind === 'm-mode') {
