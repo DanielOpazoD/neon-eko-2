@@ -87,6 +87,9 @@ export const RIGHT_WALL_OBLIQUE = 0.85;
 export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
 // Smooth leaflets lose more of their distributed return at grazing incidence.
 export const LEAFLET_DIFFUSE_FLOOR = 0.48;
+// Open aortic cusps lie nearly parallel to the apical beam (A3C/A5C systole) where coherent
+// specular reflection vanishes; their fibrous bellies retain diffuse return at grazing incidence.
+export const AV_GRAZING_DIFFUSE_BOOST = 2.0;
 /** Coherent (specular) echo at the interface sample: two-regime Kirchhoff/Beckmann law × partition-of-unity tent. */
 export const SPECULAR_GAIN = 1.0;
 /** Harmonic imaging factor on the specular echo. */
@@ -836,6 +839,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   RIGHT_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
+  AV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
   SPECULAR_GAIN,
   SPECULAR_HARMONIC,

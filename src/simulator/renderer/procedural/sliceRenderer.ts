@@ -73,6 +73,7 @@ import {
   RIGHT_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
+  AV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
   heteroDb,
   MYO_ANISO_FLOOR,
@@ -582,7 +583,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
     /** Classify a torso point into `q`: 0 outside the body, 1 thorax, 2 heart (anterior lung wins over the heart). */
     const classifyAt = sceneClassifier(ctx.scene);
     /** Incoherent backscatter σ and coherent specular echo of a classified sample, before attenuation. */
-    const acoustic = (q: TissueSample, inH: boolean, a: { sigma: number; spec: number }): void => {
+    const acoustic = (
+      q: TissueSample,
+      inH: boolean,
+      centralPlane: boolean,
+      a: { sigma: number; spec: number },
+    ): void => {
       const props = TISSUE_PROPS[q.tissue]!;
       const nd0 = Math.abs(
         inH ? q.nx * dhx + q.ny * dhy + q.nz * dhz : q.nx * dx + q.ny * dy + q.nz * dz,
@@ -666,9 +672,16 @@ export class ProceduralSliceRenderer implements RendererBackend {
         if (q.structure === Structure.MitralPosterior) {
           incidence += mitralInsertionShare(q.mz) * softMitral * (1 - incidence);
         }
+        const grazing = Math.max(0, 1 - incidence);
+        const g2 = grazing * grazing;
+        const avOpen = Math.max(0, Math.min(1, ctx.scene.heartPose.state.avOpen));
+        const avGrazing =
+          centralPlane && q.structure === Structure.AorticValve
+            ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2
+            : 0;
         sigma *= rightWall
-          ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * (1 - incidence)
-          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence;
+          ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
+          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence + avGrazing;
         if (annulus) {
           const collar = mitralAnnulusBackscatter(q.sdf, TISSUE_PROPS[Tissue.Myocardium]!.reflect, props.reflect);
           sigma += softMitral * (collar - sigma);
@@ -920,7 +933,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         dead = true;
         continue;
       }
-      acoustic(s, inHeart, acA);
+      acoustic(s, inHeart, true, acA);
       let sigma = acA.sigma;
       let specular = acA.spec;
       if (tissue === Tissue.Valve) {
@@ -963,7 +976,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const kk = classifyAt(px + nX * k * e, py + nY * k * e, pz + nZ * k * e, s2);
           if (kk > 0 && s2.tissue !== Tissue.Lung) {
             const inH2 = kk === 2;
-            acoustic(s2, inH2, acB);
+            acoustic(s2, inH2, false, acB);
             // Match GLSL_PASS_A_ECHO on elevation side planes (uElevK != 0): apply membrane/cord slice occupancy
             // without centralMitral so side-plane leaflets and chordae match WebGL2 1:1.
             if (s2.tissue === Tissue.Valve) {
