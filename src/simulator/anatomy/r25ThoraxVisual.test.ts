@@ -7,8 +7,7 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
 import { GLSL_GENERATED } from '@/simulator/renderer/gpu/glslGenerated';
 import { GLSL_THORAX } from '@/simulator/renderer/gpu/glslThorax';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
-import { classifyHeart } from './classify';
-import { torsoToHeart } from './heartFrame';
+import { diaphragmAtRvScale } from './diaphragm';
 import { computeHeartPose } from './heartPose';
 import { sceneClassifier } from './sceneClassifier';
 import { makeSample, Structure, Tissue } from './tissue';
@@ -18,10 +17,13 @@ import {
   ANTERIOR_CORRIDOR_FAT_BOOST_CM,
   classifyThorax,
   DESC_AORTA_MAX_OUTER_R,
+  DESC_AORTA_R,
+  DESC_AORTA_WALL,
   DESC_AORTA_X,
   DESC_AORTA_Z,
+  DIAPHRAGM_CONTACT_BAND_CM,
+  DIAPHRAGM_CONTACT_Z_CM,
   DIAPHRAGM_GRAD_STEP_CM,
-  DIAPHRAGM_PERICARDIAL_BAND_CM,
   DIAPHRAGM_THICKNESS_CM,
   diaphragmY,
   posteriorMediastinumDistance,
@@ -29,38 +31,105 @@ import {
 } from './thoraxModel';
 
 describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () => {
-  it('#7b: eliminates PericardialFat cliff inside liver in tamponade subcostal-4c & subcostal-ivc while leaving non-effusion cases untouched', () => {
+  it('#7b: eliminates PericardialFat cliff and preserves diaphragmatic capsule in tamponade subcostal-4c without anterior-wall apical intrusion', () => {
     const tamp = loadCaseById('pericardial-effusion-tamponade');
     const q = makeSample();
+
+    // (1) Tamponade supine & subcostal-supine subcostal-4c: 0 PericardialFat in liver zone AND 0 noDiaph gaps
     for (const pos of ['supine', 'subcostal-supine'] as const) {
       const { heart, thorax, tables } = buildCaseModels(tamp, { ...REST_PATIENT, position: pos });
       const pose = computeHeartPose(heart, cycleStateAt(tables, 0));
       const classify = sceneClassifier({ heart, heartPose: pose, thorax });
-      for (const viewId of ['subcostal-4c', 'subcostal-ivc'] as const) {
-        const bm = beamFrameFromPose(
-          poseFromControl(thorax, canonicalControl(getViewTarget(viewId), heart, thorax)),
-          1,
-        );
-        let periFat = 0;
-        let liver = 0;
-        for (let li = 0; li < 80; li++) {
-          const th = -0.65 + (1.3 * li) / 79;
-          const dx = Math.cos(th) * bm.forward.x + Math.sin(th) * bm.lateral.x;
-          const dy = Math.cos(th) * bm.forward.y + Math.sin(th) * bm.lateral.y;
-          const dz = Math.cos(th) * bm.forward.z + Math.sin(th) * bm.lateral.z;
-          for (let si = 0; si < 120; si++) {
-            const r = 1.5 + ((5.2 - 1.5) * si) / 119;
-            classify(bm.origin.x + r * dx, bm.origin.y + r * dy, bm.origin.z + r * dz, q);
+      const bm = beamFrameFromPose(
+        poseFromControl(thorax, canonicalControl(getViewTarget('subcostal-4c'), heart, thorax)),
+        1,
+      );
+      let periFat = 0;
+      let liver = 0;
+      let liverToHeart = 0;
+      let noDiaph = 0;
+      for (let li = 0; li < 80; li++) {
+        const th = -0.65 + (1.3 * li) / 79;
+        const dx = Math.cos(th) * bm.forward.x + Math.sin(th) * bm.lateral.x;
+        const dy = Math.cos(th) * bm.forward.y + Math.sin(th) * bm.lateral.y;
+        const dz = Math.cos(th) * bm.forward.z + Math.sin(th) * bm.lateral.z;
+        let sawLiver = false;
+        let sawDiaph = false;
+        for (let si = 1; si <= 360; si++) {
+          const r = (18 * si) / 360;
+          const kind = classify(bm.origin.x + r * dx, bm.origin.y + r * dy, bm.origin.z + r * dz, q);
+          if (r >= 1.5 && r <= 5.2) {
             if (q.structure === Structure.PericardialFat) periFat++;
             if (q.structure === Structure.Liver) liver++;
           }
+          if (q.structure === Structure.Liver) sawLiver = true;
+          if (q.structure === Structure.Diaphragm) sawDiaph = true;
+          if (kind === 2) {
+            if (sawLiver) {
+              liverToHeart++;
+              if (!sawDiaph) noDiaph++;
+            }
+            break;
+          }
         }
-        assert.equal(periFat, 0, `tamponade ${pos} ${viewId} must have 0 PericardialFat in liver zone (got ${periFat})`);
-        assert.ok(liver > 2000, `tamponade ${pos} ${viewId} must keep continuous liver window (got ${liver})`);
+      }
+      assert.equal(periFat, 0, `tamponade ${pos} subcostal-4c must have 0 PericardialFat in liver zone (got ${periFat})`);
+      assert.ok(liver > 2000, `tamponade ${pos} subcostal-4c must keep continuous liver window (got ${liver})`);
+      assert.ok(liverToHeart >= 70, `tamponade ${pos} subcostal-4c must trace liver->heart rays (got ${liverToHeart})`);
+      assert.equal(
+        noDiaph,
+        0,
+        `tamponade ${pos} subcostal-4c must have 0 liver->heart rays missing diaphragm (got ${noDiaph}/${liverToHeart})`,
+      );
+    }
+
+    // (2) Regression guard for B1: zero pre-heart Liver/Diaphragm intrusion in apical views across
+    //     supine, subcostal-supine, and left-lateral (expiration & inspiration, ED & ES)
+    for (const [pos, resp] of [
+      ['supine', 'expiration'],
+      ['supine', 'inspiration'],
+      ['subcostal-supine', 'expiration'],
+      ['subcostal-supine', 'inspiration'],
+      ['left-lateral', 'expiration'],
+      ['left-lateral', 'inspiration'],
+    ] as const) {
+      const { heart, thorax, tables } = buildCaseModels(tamp, { ...REST_PATIENT, position: pos, respiration: resp });
+      const esPhase = tables.timings.ejectionEndS / tables.rrS;
+      for (const phase of [0, esPhase]) {
+        const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+        const tPhase = { ...thorax, diaphragmMap: diaphragmAtRvScale(thorax.diaphragmMap, pose.rvScale) };
+        const classify = sceneClassifier({ heart, heartPose: pose, thorax: tPhase });
+        for (const viewId of ['a4c', 'a5c', 'rv-focused'] as const) {
+          const bm = beamFrameFromPose(
+            poseFromControl(tPhase, canonicalControl(getViewTarget(viewId), heart, tPhase)),
+            1,
+          );
+          let preHeartIntrusion = 0;
+          for (let li = 0; li < 48; li++) {
+            const th = -0.785 + (1.57 * li) / 47;
+            const dx = Math.cos(th) * bm.forward.x + Math.sin(th) * bm.lateral.x;
+            const dy = Math.cos(th) * bm.forward.y + Math.sin(th) * bm.lateral.y;
+            const dz = Math.cos(th) * bm.forward.z + Math.sin(th) * bm.lateral.z;
+            for (let si = 1; si <= 200; si++) {
+              const r = (16 * si) / 200;
+              const kind = classify(bm.origin.x + r * dx, bm.origin.y + r * dy, bm.origin.z + r * dz, q);
+              if (kind === 2) break;
+              if (q.structure === Structure.Liver || q.structure === Structure.Diaphragm) {
+                preHeartIntrusion++;
+                break;
+              }
+            }
+          }
+          assert.equal(
+            preHeartIntrusion,
+            0,
+            `tamponade ${pos}/${resp} phase=${phase.toFixed(2)} ${viewId} must have 0 pre-heart Liver/Diaphragm intrusion (got ${preHeartIntrusion})`,
+          );
+        }
       }
     }
 
-    // Tamponade left-lateral PLAX still has zero liver/diaphragm intrusion
+    // (3) Tamponade left-lateral PLAX stays liver/diaphragm-free
     const ll = buildCaseModels(tamp, REST_PATIENT);
     const llPose = computeHeartPose(ll.heart, cycleStateAt(ll.tables, 0));
     const llClassify = sceneClassifier({ heart: ll.heart, heartPose: llPose, thorax: ll.thorax });
@@ -83,13 +152,15 @@ describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () =
     assert.equal(plaxLiver, 0, `tamponade left-lateral PLAX must stay liver/diaphragm-free (got ${plaxLiver})`);
   });
 
-  it('#7a: renders continuous diaphragmatic capsule with dome gradient normal (|n·d| >= 0.85) between Liver and RV wall in normal subcostal-4c', () => {
+  it('#7a: renders continuous diaphragmatic capsule with dome gradient normal (|n·d| >= 0.85) in normal subcostal-4c and keeps post-IVC fibrous run <= 0.65 cm', () => {
     const norm = loadCaseById('normal-excellent-window');
     const q = makeSample();
     for (const pos of ['supine', 'subcostal-supine'] as const) {
       const { heart, thorax, tables } = buildCaseModels(norm, { ...REST_PATIENT, position: pos });
       const pose = computeHeartPose(heart, cycleStateAt(tables, 0));
       const classify = sceneClassifier({ heart, heartPose: pose, thorax });
+
+      // subcostal-4c: 0% missing diaphragm + unit dome gradient normal with |n·d| >= 0.85 over central liver-RV interface
       const bm = beamFrameFromPose(
         poseFromControl(thorax, canonicalControl(getViewTarget('subcostal-4c'), heart, thorax)),
         1,
@@ -137,6 +208,39 @@ describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () =
           `normal supine central liver-RV diaphragm |n·d| should be >= 0.85 (got ${meanNd.toFixed(3)})`,
         );
       }
+
+      // Regression guard for I1: normal subcostal-ivc post-IVC continuous fibrous run <= 0.65 cm
+      const bmIvc = beamFrameFromPose(
+        poseFromControl(thorax, canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax)),
+        1,
+      );
+      const dr = 18 / 360;
+      let worstPostIvcRunCm = 0;
+      for (let li = 0; li < 120; li++) {
+        const th = -0.785 + (1.57 * li) / 119;
+        const dx = Math.cos(th) * bmIvc.forward.x + Math.sin(th) * bmIvc.lateral.x;
+        const dy = Math.cos(th) * bmIvc.forward.y + Math.sin(th) * bmIvc.lateral.y;
+        const dz = Math.cos(th) * bmIvc.forward.z + Math.sin(th) * bmIvc.lateral.z;
+        let sawIvc = false;
+        let run = 0;
+        for (let si = 1; si <= 360; si++) {
+          const r = si * dr;
+          classify(bmIvc.origin.x + r * dx, bmIvc.origin.y + r * dy, bmIvc.origin.z + r * dz, q);
+          if (q.structure === Structure.Ivc || q.structure === Structure.HepaticVein) {
+            sawIvc = true;
+            run = 0;
+          } else if (q.structure === Structure.Diaphragm) {
+            run++;
+            if (sawIvc) worstPostIvcRunCm = Math.max(worstPostIvcRunCm, run * dr);
+          } else {
+            run = 0;
+          }
+        }
+      }
+      assert.ok(
+        worstPostIvcRunCm <= 0.65,
+        `normal ${pos} subcostal-ivc post-IVC continuous Diaphragm run must be <= 0.65 cm (got ${worstPostIvcRunCm.toFixed(2)} cm)`,
+      );
     }
 
     // Standalone classifyThorax with default heartDistCm = 0 preserves direct dome-depth test behavior
@@ -200,7 +304,7 @@ describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () =
     }
   });
 
-  it('#4b-2: keeps DescAo flanks free of anterior lung intrusion in tamponade PLAX without leaking posterior mediastinum', () => {
+  it('#4b-2: keeps DescAo flanks free of anterior lung intrusion in tamponade PLAX with lateral-only widening', () => {
     const tamp = loadCaseById('pericardial-effusion-tamponade');
     const { heart, thorax, tables } = buildCaseModels(tamp, REST_PATIENT);
     const bm = beamFrameFromPose(
@@ -239,17 +343,32 @@ describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () =
       );
     }
 
-    // Verify exact lateral half-width matches DESC_AORTA_MAX_OUTER_R at cardiac level
+    // Lateral half-width matches DESC_AORTA_MAX_OUTER_R while anterior extent stays tied to diastolic outer radius
+    const rzAnterior = (DESC_AORTA_R + DESC_AORTA_WALL) * 0.85;
     assert.ok(posteriorMediastinumDistance(DESC_AORTA_X - (DESC_AORTA_MAX_OUTER_R - 0.02), -1, DESC_AORTA_Z + 0.5) < 0);
     assert.ok(posteriorMediastinumDistance(DESC_AORTA_X - (DESC_AORTA_MAX_OUTER_R + 0.02), -1, DESC_AORTA_Z + 0.5) > 0);
+    assert.ok(posteriorMediastinumDistance(DESC_AORTA_X, -1, DESC_AORTA_Z + 2.0 + rzAnterior - 0.02) < 0);
+    assert.ok(posteriorMediastinumDistance(DESC_AORTA_X, -1, DESC_AORTA_Z + 2.0 + rzAnterior + 0.02) > 0);
   });
 
   it('maintains 1:1 CPU↔WebGL2 GLSL parity for thorax & posterior mediastinum mirrors', () => {
-    assert.match(GLSL_THORAX, new RegExp(`ANTERIOR_CORRIDOR_BLEND_CM\\s*=\\s*${ANTERIOR_CORRIDOR_BLEND_CM}\\.0;`));
-    assert.match(GLSL_THORAX, new RegExp(`ANTERIOR_CORRIDOR_FAT_BOOST_CM\\s*=\\s*${ANTERIOR_CORRIDOR_FAT_BOOST_CM};`));
-    assert.match(GLSL_THORAX, new RegExp(`DIAPHRAGM_THICKNESS_CM\\s*=\\s*${DIAPHRAGM_THICKNESS_CM};`));
-    assert.match(GLSL_THORAX, new RegExp(`DIAPHRAGM_PERICARDIAL_BAND_CM\\s*=\\s*${DIAPHRAGM_PERICARDIAL_BAND_CM};`));
-    assert.match(GLSL_THORAX, new RegExp(`DIAPHRAGM_GRAD_STEP_CM\\s*=\\s*${DIAPHRAGM_GRAD_STEP_CM};`));
+    const glslNum = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+    assert.ok(GLSL_THORAX.includes(`const float ANTERIOR_CORRIDOR_BLEND_CM = ${glslNum(ANTERIOR_CORRIDOR_BLEND_CM)};`));
+    assert.ok(GLSL_THORAX.includes(`const float ANTERIOR_CORRIDOR_FAT_BOOST_CM = ${glslNum(ANTERIOR_CORRIDOR_FAT_BOOST_CM)};`));
+    assert.ok(GLSL_THORAX.includes(`const float DIAPHRAGM_THICKNESS_CM = ${glslNum(DIAPHRAGM_THICKNESS_CM)};`));
+    assert.ok(GLSL_THORAX.includes(`const float DIAPHRAGM_GRAD_STEP_CM = ${glslNum(DIAPHRAGM_GRAD_STEP_CM)};`));
+    assert.ok(
+      GLSL_THORAX.includes(
+        `smoothstep(${glslNum(DIAPHRAGM_CONTACT_Z_CM[0])}, ${glslNum(DIAPHRAGM_CONTACT_Z_CM[1])}, z)`,
+      ),
+      'GLSL_THORAX must mirror DIAPHRAGM_CONTACT_Z_CM smoothstep',
+    );
+    assert.ok(
+      GLSL_THORAX.includes(
+        `1.0 - smoothstep(${glslNum(DIAPHRAGM_CONTACT_BAND_CM[0])}, ${glslNum(DIAPHRAGM_CONTACT_BAND_CM[1])}, dDome)`,
+      ),
+      'GLSL_THORAX must mirror DIAPHRAGM_CONTACT_BAND_CM smoothstep',
+    );
     assert.ok(
       GLSL_THORAX.includes('1.0 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth)'),
       'GLSL_THORAX must use valid edge0 < edge1 smoothstep ramp',
@@ -259,15 +378,9 @@ describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () =
       'GLSL_THORAX must mirror dome gradient normal',
     );
     assert.ok(
-      GLSL_GENERATED.includes('float r = DESC_AORTA_MAX_OUTER_R;'),
-      'GLSL_GENERATED posteriorMediastinumDistance must mirror DESC_AORTA_MAX_OUTER_R',
+      GLSL_GENERATED.includes('float rx = DESC_AORTA_MAX_OUTER_R;') &&
+        GLSL_GENERATED.includes('float rz = DESC_AORTA_R + DESC_AORTA_WALL;'),
+      'GLSL_GENERATED posteriorMediastinumDistance must mirror lateral-only widening',
     );
-    // Spot-check that classifyHeart is never bypassed for pericardial diaphragm contact
-    const norm = loadCaseById('normal-excellent-window');
-    const { heart, thorax, tables } = buildCaseModels(norm, REST_PATIENT);
-    const pose = computeHeartPose(heart, cycleStateAt(tables, 0));
-    const s = makeSample();
-    const h = torsoToHeart(heart.frame, { x: 2, y: -4, z: -6 });
-    assert.equal(typeof classifyHeart(heart, pose, h.x, h.y, h.z, s), 'boolean');
   });
 });

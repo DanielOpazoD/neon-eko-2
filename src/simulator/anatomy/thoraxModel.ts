@@ -518,9 +518,10 @@ export const ANTERIOR_CORRIDOR_CM = 2.5;
 /** Smooth transition width (cm) and peak extra fat clearance (cm) at the anterior corridor edge to prevent a flat lung shelf. */
 export const ANTERIOR_CORRIDOR_BLEND_CM = 1.0;
 export const ANTERIOR_CORRIDOR_FAT_BOOST_CM = 0.65;
-/** Diaphragmatic fibrous capsule thickness (cm), dome band (cm) for pericardial contact, and gradient finite-difference step (cm). */
+/** Diaphragmatic fibrous capsule thickness (cm), smooth subcardiac pericardial-contact fade bands (cm), and gradient step (cm). */
 export const DIAPHRAGM_THICKNESS_CM = 0.25;
-export const DIAPHRAGM_PERICARDIAL_BAND_CM = 1.15;
+export const DIAPHRAGM_CONTACT_BAND_CM = [1.05, 1.2] as const;
+export const DIAPHRAGM_CONTACT_Z_CM = [-8.5, -7.5] as const;
 export const DIAPHRAGM_GRAD_STEP_CM = 0.1;
 /**
  * Gastric gas pocket posterior to the left liver lobe. A bounded ovoid in torso
@@ -546,16 +547,19 @@ export function mediastinumDistance(x: number, y: number, z: number): number {
 }
 
 /**
- * The posterior part of `mediastinumDistance`: only the tight anterior retro-atrial contact pad immediately in front of
- * the descending thoracic aorta at cardiac level (so PLAX keeps Ao desc visible while everything behind LA, behind Ao
- * desc, and in A4C/A2C/A3C far fields is occluded by lung air).
+ * The posterior part of `mediastinumDistance`: the tight anterior retro-atrial contact pad immediately in front of
+ * the descending thoracic aorta at cardiac level. Its lateral half-width matches `DESC_AORTA_MAX_OUTER_R` so lung
+ * air does not intrude ahead of the systolic aortic flanks in PLAX, while its anterior extent stays tied to the
+ * diastolic outer radius (`DESC_AORTA_R + DESC_AORTA_WALL`) so everything behind LA, behind Ao desc, and in
+ * A4C/A2C/A3C far fields stays occluded by lung air.
  */
 export function posteriorMediastinumDistance(x: number, y: number, z: number): number {
   if (y > 0.2 || z < DESC_AORTA_Z) return 1;
-  const r = DESC_AORTA_MAX_OUTER_R;
-  const ax = (x - DESC_AORTA_X) / r;
+  const rx = DESC_AORTA_MAX_OUTER_R;
+  const rz = DESC_AORTA_R + DESC_AORTA_WALL;
+  const ax = (x - DESC_AORTA_X) / rx;
   const zClamped = Math.min(Math.max(z - DESC_AORTA_Z, 0), 2.0);
-  const az = (z - DESC_AORTA_Z - zClamped) / (r * 0.85);
+  const az = (z - DESC_AORTA_Z - zClamped) / (rz * 0.85);
   return ax * ax + az * az - 1;
 }
 
@@ -691,10 +695,13 @@ export function classifyThorax(
     const yDome = diaphragmY(t, x, z);
     if (y < yDome && z > -14) {
       const dDome = yDome - y;
-      const dSurf =
-        heartDistCm > 1e-4 && dDome < DIAPHRAGM_PERICARDIAL_BAND_CM
-          ? Math.min(dDome, heartDistCm)
-          : dDome;
+      let dSurf = dDome;
+      if (heartDistCm > 1e-4) {
+        const contact =
+          smoothstep(...DIAPHRAGM_CONTACT_Z_CM, z) *
+          (1 - smoothstep(...DIAPHRAGM_CONTACT_BAND_CM, dDome));
+        dSurf = Math.min(dDome, heartDistCm + DIAPHRAGM_THICKNESS_CM * (1 - contact));
+      }
       const fibrous = dSurf < DIAPHRAGM_THICKNESS_CM;
       const gx = (x - GASTRIC_FUNDUS_CENTER_CM.x) / GASTRIC_FUNDUS_RADII_CM.x;
       const gy = (y - t.diaphragmRiseCm - GASTRIC_FUNDUS_CENTER_CM.y) / GASTRIC_FUNDUS_RADII_CM.y;

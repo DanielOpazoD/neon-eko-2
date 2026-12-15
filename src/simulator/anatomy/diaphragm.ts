@@ -81,7 +81,7 @@ const BELOW_CM = 8;
 const ABOVE_CM = 2;
 
 export function fitDiaphragmMap(
-  heart: HeartModel, state: CycleState, native?: HeartClassifier, contacts = RESTING,
+  heart: HeartModel, state: CycleState, native?: HeartClassifier, contacts = RESTING, thorax?: ThoraxModel,
 ): DiaphragmMap {
   const pose = computeHeartPose(heart, state);
   const s = makeSample();
@@ -102,6 +102,7 @@ export function fitDiaphragmMap(
   const cy = f.origin.y + f.ex.y * b.x + f.ey.y * b.y + f.ez.y * b.z;
   const cz = f.origin.z + f.ex.z * b.x + f.ey.z * b.y + f.ez.z * b.z;
   const rest: { x: number; z: number; y: number }[] = [];
+  const anteriorLip: { x: number; z: number; y: number }[] = [];
   for (let x = Math.round(cx - REACH_CM); x <= cx + REACH_CM; x++)
     for (let z = Math.round(cz - REACH_CM); z <= cz + REACH_CM; z++) {
       const h2 = R * R - (x - cx) ** 2 - (z - cz) ** 2;
@@ -125,22 +126,50 @@ export function fitDiaphragmMap(
         if (d > first + 0.5) break;
         resting = contacts.has(st);
       }
-      // When a pericardial effusion pushes the anterior parietal sac forward of the RV/RA floor,
-      // an anterior lip column can cross only lining vertically (first is NaN); probe posteriorly
-      // just above yb so the diaphragm follows the continuous underside of the effusion sac.
-      if (!resting && pose.effusion > 0 && Number.isNaN(first) && yb < cy) {
-        const maxD = pose.effusion + 1.5;
-        let firstZ = NaN;
-        for (let d = 0.2; d <= maxD && !resting; d += STEP_CM) {
-          const st = heartAt(x, yb + 0.25, z - d);
-          if (st < 0 || LINING.has(st)) continue;
-          if (Number.isNaN(firstZ)) firstZ = d;
-          if (d > firstZ + 0.5) break;
-          resting = contacts.has(st);
-        }
-      }
       if (resting) rest.push({ x, z, y: yb });
+      else if (pose.effusion > 0 && Number.isNaN(first) && z > cz && yb < cy) {
+        anteriorLip.push({ x, z, y: yb });
+      }
     }
+  // When a pericardial effusion pushes the parietal sac forward of the RV/RA floor, extend the floor
+  // anteriorly across lining-only lip columns while keeping heights clamped to the subcardiac floor
+  // and behind the chest wall so the dome never climbs the vertical anterior RV wall into apical views.
+  if (pose.effusion > 0 && rest.length && anteriorLip.length) {
+    const vertMap = new Map(rest.map((c) => [`${c.x},${c.z}`, c.y]));
+    const floorCap = cy - 3.45;
+    const behindWall = (x: number, y: number, z: number): boolean =>
+      !thorax || skinZ(thorax, x, y) - z >= thorax.chestWall;
+    const pass1Map = new Map<string, number>();
+    const remaining: typeof anteriorLip = [];
+    for (const c of anteriorLip) {
+      let nbY = vertMap.get(`${c.x},${c.z - 1}`);
+      if (nbY === undefined) {
+        const l = vertMap.get(`${c.x - 1},${c.z - 1}`);
+        const r = vertMap.get(`${c.x + 1},${c.z - 1}`);
+        if (l !== undefined && r !== undefined) nbY = Math.max(l, r);
+        else nbY = l ?? r;
+      }
+      if (nbY === undefined) {
+        remaining.push(c);
+        continue;
+      }
+      const y = Math.min(c.y + 0.1, nbY + 1.45, floorCap);
+      if (!behindWall(c.x, y, c.z)) continue;
+      rest.push({ x: c.x, z: c.z, y });
+      pass1Map.set(`${c.x},${c.z}`, y);
+    }
+    for (const c of remaining) {
+      let nbY: number | undefined;
+      for (const dx of [-1, 0, 1]) {
+        const v = pass1Map.get(`${c.x + dx},${c.z - 1}`);
+        if (v !== undefined && (nbY === undefined || v > nbY)) nbY = v;
+      }
+      if (nbY === undefined) continue;
+      const y = Math.min(c.y + 0.1, nbY + 0.35, floorCap);
+      if (!behindWall(c.x, y, c.z)) continue;
+      rest.push({ x: c.x, z: c.z, y });
+    }
+  }
   if (!rest.length) return NO_DIAPHRAGM_MAP;
   // the grid, centred on the resting columns, with their heights and the fall around them
   const N = DIAPHRAGM_MAP_N;
@@ -165,8 +194,8 @@ export function fitMovingDiaphragm(
   endSystole: HeartPose,
   classifierAt?: (pose: HeartPose) => HeartClassifier,
 ): DiaphragmMap {
-  const base = fitDiaphragmMap(heart, endDiastole.state, classifierAt?.(endDiastole));
-  const systolic = fitDiaphragmMap(heart, endSystole.state, classifierAt?.(endSystole), RV_RESTING);
+  const base = fitDiaphragmMap(heart, endDiastole.state, classifierAt?.(endDiastole), RESTING, thorax);
+  const systolic = fitDiaphragmMap(heart, endSystole.state, classifierAt?.(endSystole), RV_RESTING, thorax);
   const rvScaleEd = endDiastole.rvScale, rvScaleEs = endSystole.rvScale;
   if (base === NO_DIAPHRAGM_MAP || systolic === NO_DIAPHRAGM_MAP || rvScaleEd - rvScaleEs < 1e-3)
     return base;

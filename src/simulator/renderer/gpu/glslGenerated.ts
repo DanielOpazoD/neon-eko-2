@@ -228,10 +228,11 @@ float posteriorMediastinumDistance(float x, float y, float z) {
   if (y > 0.2 || z < DESC_AORTA_Z) {
     return 1.0;
   }
-  float r = DESC_AORTA_MAX_OUTER_R;
-  float ax = (x - DESC_AORTA_X) / r;
+  float rx = DESC_AORTA_MAX_OUTER_R;
+  float rz = DESC_AORTA_R + DESC_AORTA_WALL;
+  float ax = (x - DESC_AORTA_X) / rx;
   float zClamped = min(max(z - DESC_AORTA_Z, 0.0), 2.0);
-  float az = (z - DESC_AORTA_Z - zClamped) / (r * 0.85);
+  float az = (z - DESC_AORTA_Z - zClamped) / (rz * 0.85);
   return ax * ax + az * az - 1.0;
 }
 // src/simulator/anatomy/thoraxModel.ts: superiorMediastinumDistance
