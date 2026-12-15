@@ -499,10 +499,11 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
   // the cardiac silhouette is the smooth union of the epicardial surfaces: the grooves between chambers and
   // the space between outflow and root are filled with epicardial fat, and one pericardium wraps the whole heart
   // the sac lies against the descending aorta, esophagus and vertebral body and does not run into them (decision 273)
+  const outBlend = m.atrialVolumeReference ? 0.8 : 0.38;
   const rawEpi = smin(
     smin(smin(dLvSac, dRvEpi, 0.8), smin(dLaEpi, dRaEpi, 0.8), avGrooveBlend(c.zHinge - z)),
-    smin(dRvotEpi, dPaEpi, 0.8),
-    0.8,
+    smin(dRvotEpi, dPaEpi, outBlend),
+    outBlend,
   );
   c.rawEpi = rawEpi;
   const dEpi = smax(rawEpi, PERICARDIUM_CM - c.colDist, 0.2);

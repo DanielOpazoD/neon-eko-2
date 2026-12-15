@@ -39,6 +39,8 @@ export const PV_INF_Z = 0.25;
  * behind the superior vena cava, the inferior level instead of towards the base. The left ones were within the atlas
  * (33° and 23°, at its 85th and 45th percentiles; the superior 14° since decision 338). Lengths unchanged then.
  */
+/** Less anterior analytic course (cm) of the left superior vein so it stays clear of the A4C plane behind LaWall. */
+export const PV_LEFT_SUP_Y_ANALYTIC = 0.25;
 export const PV_COURSE: readonly number[] = [
   -1.49, 1.09, -1.45, 1.63, 0.81, 0.35, -1.0, -0.92, -1.8, 2.2, -0.5, 0.25,
 ];

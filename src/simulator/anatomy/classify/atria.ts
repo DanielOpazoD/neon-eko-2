@@ -45,6 +45,7 @@ import { rvFloorZ, rvRadii } from '../rv';
 import { skirtOffsetAt, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
+import { PV_COURSE, PV_LEFT_SUP_Y_ANALYTIC } from '../pulmonaryVeins';
 import { LA_WALL_CM, LAA_WALL_CM } from './pericardium';
 import { leftAppendageDistance } from '../atrialAppendages';
 import {
@@ -192,6 +193,13 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const free = 1 / (1 + 2 * m.anatomy.pericardium.effusionCm);
   const domeFreedom = free * free;
   const compression = 1 - free;
+  // Left superior PV (index 1) stays less anterior in analytic non-effusion hearts so it does not pop behind LaWall in
+  // A4C, while preserving its anterior clearance under Rodero CT reference and effusion posterior compression.
+  c.veinSeg[10] =
+    c.veinSeg[7]! +
+    (m.atrialVolumeReference
+      ? PV_COURSE[4]!
+      : PV_LEFT_SUP_Y_ANALYTIC + (PV_COURSE[4]! - PV_LEFT_SUP_Y_ANALYTIC) * compression);
   const ux = (x - la.x) / lr.x, uy = (y - la.y) / lr.y;
   const arch = LA_DOME_TRANSVERSE * ux * ux + LA_DOME_AP * uy * uy;
   // Let the compressed roof round into its shoulders, giving back height near the centre.
@@ -344,10 +352,20 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     ),
     czL - LA_LATERAL_WALL_TOP * rzL - z,
   );
-  const lateralBlend = laLateralWallBlend(c.zHinge - z) + 1.1 * compression * shoulder;
+  const effAnalytic = !m.atrialVolumeReference && compression > 0;
+  // Restrict the basal effusion blend to the posterior LA (sFront > 0) where dPost meets dCorner/dLatWall,
+  // avoiding anterior expansion behind the aortic root (preserving PLAX LA-AP).
+  const postW = Math.min(1, Math.max(0, sFront / 0.8));
+  const lateralBlend =
+    laLateralWallBlend(c.zHinge - z) +
+    (effAnalytic
+      ? compression * (0.45 * postW + (1.1 - 0.45 * postW) * shoulder)
+      : 1.1 * compression * shoulder);
   const dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend);
+  const cornerK = effAnalytic ? 0.35 * compression * postW : 0;
+  const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaBody = Math.max(
-    smax(Math.min(dBodyPost, dCorner, dFossaLa, dFlat), dome, roofBlend),
+    smax(Math.min(dBodyCorner, dFossaLa, dFlat), dome, roofBlend),
     tPost,
     frontClear,
     faceKeep,
@@ -362,8 +380,11 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     laTouch < 0 ||
     (rootClearFace < 0 &&
       sdEllipsoid(xIas, y, z, la.x, la.y, czL, lr.x * bo, lr.y * bo, rzL) < 0.45);
+  const dBodyPostSep = smax(dBodyPost, xFace - x, 0.3);
+  const dBodySepCorner =
+    cornerK > 0 ? smin(dBodyPostSep, dCorner, cornerK) : Math.min(dBodyPostSep, dCorner);
   const d = Math.max(
-    smax(Math.min(smax(dBodyPost, xFace - x, 0.3), dCorner, dFossaLa, dFlat), dome, roofBlend),
+    smax(Math.min(dBodySepCorner, dFossaLa, dFlat), dome, roofBlend),
     tPost,
     frontClear,
     faceKeep,
@@ -507,12 +528,18 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     }
   }
   c.raSleeve = dSleeve;
+  const dFreeRaNoSleeve = dFreeRa;
   dFreeRa = Math.min(dFreeRa, dSleeve);
   const rightVeinClear = Math.min(
     RA_RIGHT_VEIN_CLEARANCE_CM - rightVeinDistance(c, x, y, z),
     (fo - FOSSA_REACH) * 0.6,
   );
   dFreeRa = smax(dFreeRa, rightVeinClear, 0.2);
+  // Keep dSleeve in dR (atrial blood cavity over the vacated annulus) while excluding its horizontal roof/floor caps
+  // from the RaWall shell check (dLatR and dColumn already draw the lateral RA & vestibule walls down to the ring).
+  const dFreeRaWall = m.atrialVolumeReference
+    ? dFreeRa
+    : smax(dFreeRaNoSleeve, rightVeinClear, 0.2);
   const xRaFace = xFace - tIas;
   const septumPlane = x - xRaFace - RA_SEPTAL_RELEASE_CM * relL;
   const uR = (y - ra.y) / (rr.y * boR),
@@ -560,7 +587,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dIvc = ivcDistance(A, hp.ivcCollapse, x, y, z);
   if (
     !inSeptum &&
-    dFreeRa < 0.22 &&
+    dFreeRaWall < 0.22 &&
     septumPlane < 0 &&
     dSvc >= 0 &&
     dIvc >= 0 &&
@@ -577,14 +604,14 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     );
     if (
       z > czR &&
-      smin(dFreeRa, dOrifice, 1e-3 + RA_VESTIBULE_UNION_CM * septalSide) < 0 &&
+      smin(dFreeRaWall, dOrifice, 1e-3 + RA_VESTIBULE_UNION_CM * septalSide) < 0 &&
       c.laCav > raLaMin
     ) {
       const past = z > A.tvCenter.z + hp.tvZ + tvOff;
       setSample(
         out,
         Tissue.Blood,
-        dFreeRa - 0.22,
+        dFreeRaWall - 0.22,
         (x - ra.x) / rr.x,
         (y - ra.y) / rr.y,
         (z - czR) / rzR,
@@ -599,7 +626,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     setSample(
       out,
       Tissue.Myocardium,
-      -Math.min(dFreeRa, 0.22 - dFreeRa),
+      -Math.min(dFreeRaWall, 0.22 - dFreeRaWall),
       (x - ra.x) / rr.x,
       (y - ra.y) / rr.y,
       (z - czR) / rzR,

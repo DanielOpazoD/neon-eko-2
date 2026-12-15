@@ -267,14 +267,37 @@ export function rvCrescent(
   );
   const rIn = rvRad[0]!,
     u = rvRad[1]!;
+  const L = m.lv.lengthCm;
+  const zApex = A.rvApexFrac * L;
+  const r = Math.hypot(x, y);
   if (u <= 1e-6 || u >= 1 - 1e-6) {
-    res[0] = 1e3;
+    if (m.atrialVolumeReference) {
+      res[0] = 1e3;
+      res[1] = rIn;
+      res[2] = rIn;
+      return;
+    }
+    const dxA = x - rIn * Math.cos(A.rvAzA);
+    const dyA = y - rIn * Math.sin(A.rvAzA);
+    const d2A = dxA * dxA + dyA * dyA;
+    const dxP = x - rIn * Math.cos(A.rvAzP);
+    const dyP = y - rIn * Math.sin(A.rvAzP);
+    const d2P = dxP * dxP + dyP * dyP;
+    const nearA = d2A <= d2P;
+    const dXY = Math.sqrt(nearA ? d2A : d2P);
+    const zBaseTip = rvFloorZ(
+      A.tvCenter.z,
+      hp.tvZ,
+      hp.pvZ,
+      nearA ? 0 : 1,
+      skirtOffsetAt(hp.valves.tv, x, y),
+    );
+    const dZ = Math.max(0, zBaseTip - z, z - zApex);
+    res[0] = Math.hypot(dXY, dZ);
     res[1] = rIn;
     res[2] = rIn;
     return;
   }
-  const L = m.lv.lengthCm;
-  const zApex = A.rvApexFrac * L;
   const zBase = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, skirtOffsetAt(hp.valves.tv, x, y));
   let t = rvRad[3]!;
   // Smooth apical tapering of the RV outer contour; coarse trabeculae live strictly inside the endocardial lumen
@@ -292,7 +315,6 @@ export function rvCrescent(
     }
   }
   const rOut = rIn + Math.max(0, t);
-  const r = Math.hypot(x, y);
   res[0] = Math.max(rIn - r, r - rOut, zBase - z, z - zApex);
   res[1] = rIn;
   res[2] = rOut;

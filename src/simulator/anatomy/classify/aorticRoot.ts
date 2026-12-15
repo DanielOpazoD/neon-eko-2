@@ -58,8 +58,12 @@ export function classifyAorticRoot(c: ClassifyCtx): boolean {
   // faces and normal (decision 328): drawn as a block with its distance fixed at 1.5 mm and its normal along the beam of
   // the apical views, it read as a bright mass under the anterior hinge of the two-chamber view
   const inFront = (x - mv.cx) * mv.ux + (y - mv.cy) * mv.uy - (mv.D + LA_CORNER_ANTERIOR_MARGIN_CM);
+  // Bound the fibrous curtain laterally to the mitral D-edge trigone span so it does not sever the LAA mouth in A2C.
+  const latU = -(x - mv.cx) * mv.uy + (y - mv.cy) * mv.ux;
+  const inCurtainSpan =
+    Boolean(c.m.atrialVolumeReference) || latU * latU <= Math.max(0, mv.R * mv.R - mv.D * mv.D);
   if (inAnnularRegion && z > zAnn - 1.2) {
-    if (inFront > 0 && rootT > -90) {
+    if (inFront > 0 && rootT > -90 && inCurtainSpan) {
       const toLumen = rootRr - rootR - AORTIC_ROOT_WALL_CM;
       setSample(
         out,

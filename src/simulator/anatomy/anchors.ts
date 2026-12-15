@@ -333,9 +333,10 @@ export function anchors(m: HeartModel): Anchors {
       hvA,
       scale(normalize(add(add(scale(tAnt, 0.65), scale(tLeft, 0.3)), scale(tInf, 0.65))), 2.5),
     ),
-    // papillary azimuths (model frame = AHA − 28°): anterolateral at the lateral wall (AHA ≈ 0°, 3 o'clock in
-    // PSAX), posteromedial at the inferior / inferoseptal junction (AHA ≈ 250°, 7–8 o'clock)
-    papAzAL: -0.5,
+    // papillary azimuths (model frame = AHA − 28°): anterolateral in 12-MidAntLat (~3:34 o'clock in
+    // PSAX-PM, clear of PLAX/A4C), posteromedial at the inferior / inferoseptal junction (AHA ≈ 250°, 7–8 o'clock);
+    // keep −0.5 under atrialVolumeReference so Rodero CT apparatus baking stays bit-identical.
+    papAzAL: m.atrialVolumeReference ? -0.5 : 0.30,
     papAzPM: -2.4,
     papZetaBase: 0.6,
     papZetaTip: 0.33,

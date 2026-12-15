@@ -89,8 +89,8 @@ export function pulmonaryTrunkEpiDistance(A: Anchors, x: number, y: number, z: n
       A.paStj.x,
       A.paStj.y,
       A.paStj.z,
-      A.paRootR + 0.2,
-      A.paR + 0.2,
+      A.paRootR + PA_WALL_CM,
+      A.paR + PA_WALL_CM,
     ),
     sdCapsule(
       x,
@@ -102,7 +102,7 @@ export function pulmonaryTrunkEpiDistance(A: Anchors, x: number, y: number, z: n
       A.paEnd.x,
       A.paEnd.y,
       A.paEnd.z,
-      A.paR + 0.2,
+      A.paR + PA_WALL_CM,
     ),
   );
 }
