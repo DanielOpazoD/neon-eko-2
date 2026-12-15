@@ -139,12 +139,14 @@ export function columnSource(
     const vHi = cache.distance(b0 + 1, 1, vReach, targetVersion);
     if (vLo >= 0 && vHi >= 0) {
       const span = vLo + 1 + vHi;
-      return {
-        lo: cache.get(b0 - vLo)!,
-        hi: cache.get(b0 + 1 + vHi)!,
-        t: (vLo + frac) / span,
-        span,
-      };
+      if (span <= 16) {
+        return {
+          lo: cache.get(b0 - vLo)!,
+          hi: cache.get(b0 + 1 + vHi)!,
+          t: (vLo + frac) / span,
+          span,
+        };
+      }
     }
     // Only commit to a one-sided targetVersion hold once targetVersion is already established
     // nearby (>= 2 traced bins); on a brand-new R-wave with a single traced bin, fall back cleanly
@@ -175,16 +177,18 @@ export function columnSource(
           ? vAt1
           : -1;
     if (fallbackVer >= 0) {
-      const aLo = cache.distance(b0, -1, reach, fallbackVer);
-      const aHi = cache.distance(b0 + 1, 1, reach, fallbackVer);
+      const aLo = cache.distance(b0, -1, vReach, fallbackVer);
+      const aHi = cache.distance(b0 + 1, 1, vReach, fallbackVer);
       if (aLo >= 0 && aHi >= 0) {
         const span = aLo + 1 + aHi;
-        return {
-          lo: cache.get(b0 - aLo)!,
-          hi: cache.get(b0 + 1 + aHi)!,
-          t: (aLo + frac) / span,
-          span,
-        };
+        if (span <= 16) {
+          return {
+            lo: cache.get(b0 - aLo)!,
+            hi: cache.get(b0 + 1 + aHi)!,
+            t: (aLo + frac) / span,
+            span,
+          };
+        }
       }
     }
   }

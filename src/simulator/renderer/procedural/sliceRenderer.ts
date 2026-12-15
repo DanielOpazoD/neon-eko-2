@@ -732,7 +732,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         let hx = s.mx,
           hy = s.my,
           hz = s.mz;
-        if (tissue === Tissue.Myocardium) {
+        if (
+          tissue === Tissue.Myocardium &&
+          s.structure >= Structure.LvWallSeptal &&
+          s.structure <= Structure.LvApex
+        ) {
           const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
           const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
           hx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
@@ -875,14 +879,15 @@ export class ProceduralSliceRenderer implements RendererBackend {
           mix.re = 1;
           mix.im = 0;
           const isBlood = tissue === Tissue.Blood;
-          if (isBlood && mPulse !== 0) {
-            lvWallClutterMix(mPulse * 0.55 + rBeam * 2.1, 0.72, mix);
+          const nf = 1 - smoothstep(7, 9, rBeam);
+          if (isBlood && mPulse !== 0 && nf > 0) {
+            lvWallClutterMix(mPulse * 0.55 + rBeam * 2.1, 0.72 * nf, mix);
           }
           const cx = ox * CLUTTER_FREQ + li * CLUTTER_LINE_FREQ;
           const cy = oy * CLUTTER_FREQ + oz * CLUTTER_FREQ;
           const cz = rBeam * SCATTER_FREQ;
-          const sx = mPulse * (isBlood ? 0.34 : 0.18);
-          const sy = mPulse * (isBlood ? 0.23 : 0.12);
+          const sx = mPulse * nf * (isBlood ? 0.34 : 0.18);
+          const sy = mPulse * nf * (isBlood ? 0.23 : 0.12);
           const ar = latticeNoise3(cx + CLUTTER_RE_A_X + sx, cy + sy, cz, latA) - 0.5;
           const ai = latticeNoise3(cx + CIA_X + sx, cy + CIA_Y + sy, cz + CIA_Z, latC) - 0.5;
           const br = latticeNoise3(cx * R + CRB_X + sx, cy + CRB_Y + sy, cz * R, latB) - 0.5;
@@ -1205,7 +1210,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         let hx = q.mx,
           hy = q.my,
           hz = q.mz;
-        if (q.tissue === Tissue.Myocardium) {
+        if (
+          q.tissue === Tissue.Myocardium &&
+          q.structure >= Structure.LvWallSeptal &&
+          q.structure <= Structure.LvApex
+        ) {
           const mn = q.mx * q.nx + q.my * q.ny + q.mz * q.nz;
           const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
           hx = MYO_SHEET_TANG_SCALE * q.mx + dn * q.nx;
@@ -1705,7 +1714,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
           let gx = s.mx,
             gy = s.my,
             gz = s.mz;
-          if (tissue === Tissue.Myocardium) {
+          if (
+            tissue === Tissue.Myocardium &&
+            s.structure >= Structure.LvWallSeptal &&
+            s.structure <= Structure.LvApex
+          ) {
             const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
             const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
             gx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
@@ -1782,11 +1795,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (line && lk) {
         if (cm > 0) {
           const isBlood = tissue === Tissue.Blood;
-          if (isBlood && lastLvWall < 0 && mPulse !== 0) {
-            lvWallClutterMix(mPulse * 0.55 + r * 2.1, 0.72, mix);
+          const nf = 1 - smoothstep(7, 9, r);
+          if (isBlood && lastLvWall < 0 && mPulse !== 0 && nf > 0) {
+            lvWallClutterMix(mPulse * 0.55 + r * 2.1, 0.72 * nf, mix);
           }
-          const cxDrift = mPulse * (isBlood ? 0.34 : 0.18);
-          const cyDrift = mPulse * (isBlood ? 0.23 : 0.12);
+          const cxDrift = mPulse * nf * (isBlood ? 0.34 : 0.18);
+          const cyDrift = mPulse * nf * (isBlood ? 0.23 : 0.12);
           sampleClutter(cx, cy, cz, cxDrift, cyDrift, 0);
           sRe += cm * clutterRe * incAxial;
           sIm += cm * clutterIm * incAxial;

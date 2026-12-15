@@ -148,7 +148,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   float interfaceGain = 1.0;
   if (het > 0.0) {
     vec3 hm = m;
-    if (tissue == T_MYO) {
+    if (tissue == T_MYO && structure >= S_LV_SEPT && structure <= S_LV_APEX) {
       hm = MYO_SHEET_TANG_SCALE * m + (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * dot(m, sn) * sn;
     }
     float patchValue = lat(hm * HETERO_FREQ + HETERO_OFFSET, 2);
@@ -377,7 +377,7 @@ ${GLSL_PASS_A_ECHO}
   if (s.tissue == T_MYO || s.tissue == T_MUSCLE) {
     float gf = props.w;
     vec3 gMat = s.m;
-    if (s.tissue == T_MYO) {
+    if (s.tissue == T_MYO && s.structure >= S_LV_SEPT && s.structure <= S_LV_APEX) {
       gMat = MYO_SHEET_TANG_SCALE * s.m + (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * dot(s.m, s.n) * s.n;
     }
     vec3 gq = gMat * gf - (gf - min(gf, scatterElevFreq)) * dot(gMat, nrm) * nrm + GRAIN_OFFSET;

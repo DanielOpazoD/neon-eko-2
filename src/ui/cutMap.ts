@@ -547,6 +547,7 @@ const NAMED_FIRST = new Set<Structure>([
   Structure.PulmonaryArtery,
   Structure.Ivc,
   Structure.Svc,
+  Structure.HepaticVein,
   Structure.PericardialEffusion,
 ]);
 

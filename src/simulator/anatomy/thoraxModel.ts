@@ -546,10 +546,10 @@ export const PORTAL_TRIADS_CM: readonly (readonly [
   number,
   number,
 ])[] = [
-  [-2.6, -7.2, -4.3, 0.4, -7.5, -4.6, 0.2],
-  [-2.8, -9.4, -4.9, -0.2, -9.1, -5.3, 0.22],
-  [-3.2, -8.5, -5.7, -0.8, -8.2, -6.0, 0.18],
-  [-2.7, -7.7, -3.5, -0.5, -7.9, -3.8, 0.18],
+  [-2.8, -7.2, -4.3, -1.25, -7.5, -4.6, 0.2],
+  [-2.8, -9.4, -4.9, -1.25, -9.1, -5.3, 0.22],
+  [-3.2, -8.5, -5.7, -1.25, -8.2, -6.0, 0.18],
+  [-2.9, -7.7, -3.5, -1.25, -7.9, -3.8, 0.18],
 ];
 
 /**
@@ -595,7 +595,8 @@ export function superiorMediastinumDistance(x: number, y: number, z: number): nu
   let superior = 1;
   if (halfWidth > 0.05) {
     const sx = (x - 1.2) / halfWidth;
-    const sz = (z + 8.6) / 7.2;
+    const postZ = 10.0 - 0.6 * smoothstep(6.5, 8.0, y);
+    const sz = (z + 5.8) / (z < -5.8 ? postZ : 4.8);
     superior = sx * sx + sz * sz - 1;
   }
   const v = Math.min(1, Math.max(0, (y - 2.2) / 1.2));

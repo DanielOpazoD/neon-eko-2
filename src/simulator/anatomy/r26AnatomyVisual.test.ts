@@ -576,7 +576,7 @@ describe('R26 G2 3D anatomy visual fixes (#3b, #4, #5, #6)', () => {
       'GLSL_GENERATED must mirror 5-arg mitralLeafletCalcium',
     );
     assert.ok(
-      GLSL_GENERATED.includes('float sz = (z + 8.6) / 7.2;') &&
+      GLSL_GENERATED.includes('float postZ = 10.0 - 0.6 * smoothstep(6.5, 8.0, y);') &&
         GLSL_GENERATED.includes('float w = min(1.0, max(0.0, (y - 5.4) / 0.4));'),
       'GLSL_GENERATED must mirror extended superiorMediastinumDistance',
     );

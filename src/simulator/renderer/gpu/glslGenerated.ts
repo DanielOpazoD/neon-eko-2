@@ -242,7 +242,8 @@ float superiorMediastinumDistance(float x, float y, float z) {
   float superior = 1.0;
   if (halfWidth > 0.05) {
     float sx = (x - 1.2) / halfWidth;
-    float sz = (z + 8.6) / 7.2;
+    float postZ = 10.0 - 0.6 * smoothstep(6.5, 8.0, y);
+    float sz = (z + 5.8) / (z < -5.8 ? postZ : 4.8);
     superior = sx * sx + sz * sz - 1.0;
   }
   float v = min(1.0, max(0.0, (y - 2.2) / 1.2));
