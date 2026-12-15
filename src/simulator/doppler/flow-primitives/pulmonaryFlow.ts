@@ -1,5 +1,13 @@
 import { heartAnchors, type HeartPose } from '@/simulator/anatomy/heartModel';
-import { rvOutflowScale } from '@/simulator/anatomy/classify/rightVentricle';
+import {
+  RVOT_INWARD_A,
+  RVOT_INWARD_M,
+  RVOT_RADIAL_A,
+  RVOT_RADIAL_M,
+  rvotContractionScale,
+  rvOutflowScale,
+} from '@/simulator/anatomy/classify/rightVentricle';
+import { rvRadialState } from '@/simulator/anatomy/rv';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { meanPulmonaryPressureMmHg } from '@/simulator/cardiac-cycle/cycleState';
 import { sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
@@ -139,7 +147,13 @@ export function samplePulmonarySystolicFlow(
 
   const A = heartAnchors(p.heart);
   const pvZ = hp.pvZ;
-  const k = rvOutflowScale(hp.state.contraction);
+  const s = hp.state.contraction;
+  const sEff = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, s) * A.rvRadialScale;
+  const cA = rvotContractionScale(sEff, RVOT_INWARD_A);
+  const cM = rvotContractionScale(sEff, RVOT_INWARD_M);
+  const kA = rvotContractionScale(sEff, RVOT_RADIAL_A);
+  const kM = rvotContractionScale(sEff, RVOT_RADIAL_M);
+  const k = rvOutflowScale(s);
   const baseDisp = p.turbulence['rvot'] ?? 0.04;
   // Mild systolic swirling dispersion in dilated pulmonary trunks (e.g. pulmonary hypertension)
   const dilatedDisp = 0.08 * smoothstep(1.25, 1.65, A.paR);
@@ -155,19 +169,19 @@ export function samplePulmonarySystolicFlow(
   ACC.vzSum = 0;
   ACC.dispMax = 0;
 
-  // 1. Proximal RVOT infundibulum (rvotA → rvotM, moving with pvZ)
+  // 1. Proximal RVOT infundibulum (rvotA → rvotM, contracting homogeneously with anterior RV wall & moving with pvZ)
   accumulateSegment(
     x,
     y,
     z,
-    A.rvotA.x,
-    A.rvotA.y,
+    A.rvotA.x * cA,
+    A.rvotA.y * cA,
     A.rvotA.z + pvZ,
-    A.rvotM.x,
-    A.rvotM.y,
+    A.rvotM.x * cM,
+    A.rvotM.y * cM,
     A.rvotM.z + pvZ,
-    A.rvotRa * k,
-    A.rvotRm * k,
+    A.rvotRa * kA,
+    A.rvotRm * kM,
     A.rvotRa,
     A.rvotRm,
     qpv,
@@ -181,13 +195,13 @@ export function samplePulmonarySystolicFlow(
     x,
     y,
     z,
-    A.rvotM.x,
-    A.rvotM.y,
+    A.rvotM.x * cM,
+    A.rvotM.y * cM,
     A.rvotM.z + pvZ,
     A.rvotB.x,
     A.rvotB.y,
     A.rvotB.z + pvZ,
-    A.rvotRm * k,
+    A.rvotRm * kM,
     A.rvotR * k,
     A.rvotRm,
     A.rvotR,

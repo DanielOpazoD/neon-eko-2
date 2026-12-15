@@ -658,12 +658,17 @@ bool classifyHeart(vec3 p0, out Sample s) {
   {
     float sc = CONTRACTION;
     float fw = rvFreeWallNow(RV_FW, sc);
-    float k = rvOutflowScale(sc);
-    // the outflow tract and the pulmonary root move with the base; the bifurcation stays (decision 111)
-    vec3 rvotA = vec3(RVOT_AX, RVOT_AY, RVOT_AZ + PV_Z);
-    vec3 rvotM = vec3(RVOT_MX, RVOT_MY, RVOT_MZ + PV_Z);
+    float sEff = rvRadialState(TVZ, RV_TAPSE, sc) * RV_RADIAL_SCALE;
+    float kB = rvOutflowScale(sc);
+    float cA = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : rvotContractionScale(sEff, RVOT_INWARD_A);
+    float cM = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : rvotContractionScale(sEff, RVOT_INWARD_M);
+    float kA = LA_FREE_WALL_CURVE < 0.5 ? kB : rvotContractionScale(sEff, RVOT_RADIAL_A);
+    float kM = LA_FREE_WALL_CURVE < 0.5 ? kB : rvotContractionScale(sEff, RVOT_RADIAL_M);
+    // the outflow tract and the pulmonary root move with the base; proximal/mid muscular infundibulum contracts inward with the RV free wall
+    vec3 rvotA = vec3(RVOT_AX * cA, RVOT_AY * cA, RVOT_AZ + PV_Z);
+    vec3 rvotM = vec3(RVOT_MX * cM, RVOT_MY * cM, RVOT_MZ + PV_Z);
     vec3 rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ + PV_Z);
-    float dRvot = min(sdRoundCone(p, rvotA, rvotM, RVOT_RA * k, RVOT_RM * k), sdRoundCone(p, rvotM, rvotB, RVOT_RM * k, RVOT_R * k));
+    float dRvot = min(sdRoundCone(p, rvotA, rvotM, RVOT_RA * kA, RVOT_RM * kM), sdRoundCone(p, rvotM, rvotB, RVOT_RM * kM, RVOT_R * kB));
     float dTrunk = pulmonaryTrunkDist(p);
     vec3 v = p - rvotB;
     if (dTrunk < 0.0) {

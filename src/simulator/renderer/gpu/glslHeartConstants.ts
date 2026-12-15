@@ -133,6 +133,10 @@ import {
   RV_HINGE_INNER_CM,
   RV_HINGE_REACH_CM,
   RV_OUTFLOW_BLEND_CM,
+  RVOT_INWARD_A,
+  RVOT_INWARD_M,
+  RVOT_RADIAL_A,
+  RVOT_RADIAL_M,
 } from '@/simulator/anatomy/classify/rightVentricle';
 
 const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
@@ -256,6 +260,10 @@ const float PV_COURSE[12] = float[12](${PV_COURSE.map(f).join(', ')});
 const float PV_RADIUS = ${f(PV_RADIUS)};
 const float PV_WALL_CM = ${f(PV_WALL_CM)};
 const float RV_OUTFLOW_BLEND_CM = ${f(RV_OUTFLOW_BLEND_CM)};
+const float RVOT_INWARD_A = ${f(RVOT_INWARD_A)};
+const float RVOT_INWARD_M = ${f(RVOT_INWARD_M)};
+const float RVOT_RADIAL_A = ${f(RVOT_RADIAL_A)};
+const float RVOT_RADIAL_M = ${f(RVOT_RADIAL_M)};
 const float SKIRT_ABOVE_CM = ${f(SKIRT_ABOVE_CM)};
 const float TV_INFLOW_BULGE_CM = ${f(TV_INFLOW_BULGE_CM)};
 const float TV_BUMP_STEP_RAD = ${f(TV_BUMP_STEP_RAD)};

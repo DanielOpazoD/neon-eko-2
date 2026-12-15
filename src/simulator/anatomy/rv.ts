@@ -28,56 +28,56 @@ export function rvAzProfile(rvAzA: number, rvAzP: number, u: number): number {
  */
 export function rvFloorZ(tvCz: number, tvZ: number, pvZ: number, u: number, off: number): number {
   const uInf = 0.35;
-  if (u >= uInf) return tvCz + tvZ + off;
+  // Transition longitudinal basal descent smoothly from the pulmonary root (pvZ) across the
+  // infundibular junction (u ∈ [0.20, 0.60]) to the tricuspid annulus (tvZ) so PSAX-AV never
+  // carves an abrupt 1.4 cm axial step right beside rvotA while remaining bit-identical at ED.
+  const wd = Math.min(1, Math.max(0, (u - 0.2) / 0.4));
+  const descent = pvZ + (tvZ - pvZ) * wd * wd * (3 - 2 * wd);
+  if (u >= uInf) return tvCz + descent + off;
   const w = u / uInf;
-  return tvCz + pvZ + (tvZ + off - pvZ) * w - 2.6 * (1 - w);
+  return tvCz + descent + off * w - 2.6 * (1 - w);
 }
 
 /**
  * Fraction of the RV crescent's cavity thickness lost at full contraction by a normal right ventricle, at groove
- * fraction u: RV_BODY_RADIAL_CONTRACTION over the inflow and the body, falling smoothly toward the anterior groove to the
- * radial shortening of the outflow cones (0.15, `rvOutflowScale`), which run from u 0.38 to the pulmonary valve at u 0.03
- * (decision 214). The infundibulum contracts less than the sinus (fractional area change 28 ± 9 % against 42 ± 14 %; Geva
- * et al., Circulation 1998;98:339-345) and there is no clear boundary between the outlet and the rest of the ventricle
- * (Ho and Nihoyannopoulos, Heart 2006;92 Suppl 1:i2-13). `rvRadialScale` scales it by the case's systolic function.
+ * fraction u: tapering smoothly from RV_INFUNDIBULAR_RADIAL_CONTRACTION at the anterior infundibulum to
+ * RV_BODY_RADIAL_CONTRACTION across the body and inflow (homogeneous bellows-like contraction without focal
+ * pinching at the RVOT junction; Geva et al., Circulation 1998; Ho & Nihoyannopoulos, Heart 2006).
+ * `rvRadialScale` scales it by the case's systolic function.
  */
-export const RV_BODY_RADIAL_CONTRACTION = 0.9;
-/**
- * The body value: 0.42 until decision 220, when the tricuspid annulus descended by TAPSE all round. Once its septal hinge
- * descends with the mitral one, as the septal points of the atrioventricular plane do in healthy hearts (right-sided
- * displacement 22 ± 3 mm averaged over septal, outflow and lateral points against 16 ± 2 mm on the left, which shares the
- * septal ones; Lindholm et al., Int J Cardiovasc Imaging 2022;38:2235-2248), the normal case ejected 57 mL against the
- * left ventricle's 75. With 0.75 the right ventricle ejects what the left one does (74 mL, ejection fraction 57.8 %, normal
- * 3D 58 ± 6.5 %), its four-chamber fractional area change is 44 % (49 ± 7 %, Lang et al., JASE 2015) and its cavity in the
- * mid short axis shrinks 37 % in systole where it shrank 5 %. The value is a fraction of the crescent's thickness along
- * the LV radius, thin at its tips: what an image shows of it are those areas.
- */
+export const RV_INFUNDIBULAR_RADIAL_CONTRACTION = 0.3;
+export const RV_BODY_RADIAL_CONTRACTION = 0.52;
+
 export function rvRadialContraction(u: number): number {
-  const s = Math.min(1, Math.max(0, (u - 0.15) / 0.35));
-  return 0.15 + (RV_BODY_RADIAL_CONTRACTION - 0.15) * s * s * (3 - 2 * s);
+  const s = Math.min(1, Math.max(0, u / 0.5));
+  return (
+    RV_INFUNDIBULAR_RADIAL_CONTRACTION +
+    (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * s * s * (3 - 2 * s)
+  );
 }
 
-/** Height (cm) apical of the tricuspid plane down to which the free wall stays at the annulus (decision 243). */
+/** Height (cm) apical of the tricuspid plane down to which the free wall stays at the annulus at ED (decision 243). */
 export const RV_HINGE_PLATEAU_CM = 1;
-/** Height (cm) over which the free wall then leaves the annulus for the crescent (decision 243). */
+/** Height (cm) over which the free wall leaves the annulus for the crescent at ED (decision 243). */
 export const RV_HINGE_CM = 3;
-/** Azimuth (rad) beyond the edge of the tricuspid annulus over which the hanging of the free wall fades (decision 243). */
+/** Azimuth (rad) beyond the edge of the tricuspid annulus over which the hanging of the free wall fades at ED (decision 243). */
 export const RV_HINGE_FADE_RAD = 0.3;
 
 /**
  * How much of the free wall hangs from the tricuspid annulus (decision 243), at height h (cm) apical of the tricuspid
- * plane and `dAz` (rad) from the azimuth of the annulus centre, which spans ±`halfAz` around the LV axis: all of it down
- * to RV_HINGE_PLATEAU_CM, so the inlet keeps the annular width where the open leaflets hang, then none RV_HINGE_CM
- * further down (smoothly, so the wall leaves the annulus along the axis and joins the crescent without a corner), and
- * none away from the annulus. Until then the crescent pulled its free wall in up to the tricuspid plane, narrower than
- * the annulus even in diastole (6.2 against 6.6 cm from the LV axis in the normal case) and 2.5 cm inside it in systole,
- * while the inflow column, which does not contract, kept the annular width 1.6 cm below the hinges and closed by 3 cm:
- * in systole it stood out of the crescent and the free wall of the four-chamber views folded around it, and when the
- * annulus rose in early diastole the fold sprang open.
+ * plane, `dAz` (rad) from the azimuth of the annulus centre (spanning ±`halfAz`), and systolic radial state `sRad` ∈ [0, 1].
+ * At diastole (`sRad = 0`, open leaflets) it matches the calibrated end-diastolic inlet exactly (1 cm plateau, 3 cm ramp,
+ * 0.3 rad azimuthal fade); during systole (`sRad → 1`, closed leaflets), the collar shortens smoothly to the annular
+ * attachment (0.25 cm plateau, 2.0 cm ramp) and widens azimuthally (0.65 rad) so the basal free wall contracts
+ * homogeneously with the rest of the ventricle without a 4 cm rigid shelf or anterolateral cliff.
  */
-export function rvHingeWeight(dAz: number, halfAz: number, h: number): number {
-  const a = Math.min(1, Math.max(0, (halfAz + RV_HINGE_FADE_RAD - dAz) / RV_HINGE_FADE_RAD));
-  const g = Math.min(1, Math.max(0, (h - RV_HINGE_PLATEAU_CM) / RV_HINGE_CM));
+export function rvHingeWeight(dAz: number, halfAz: number, h: number, sRad: number): number {
+  const sc = Math.min(1, Math.max(0, sRad));
+  const fade = RV_HINGE_FADE_RAD + 0.35 * sc;
+  const plateau = RV_HINGE_PLATEAU_CM * (1 - 0.75 * sc);
+  const ramp = RV_HINGE_CM * (1 - 0.3333333333333333 * sc);
+  const a = Math.min(1, Math.max(0, (halfAz + fade - dAz) / fade));
+  const g = Math.min(1, Math.max(0, (h - plateau) / ramp));
   return a * a * (3 - 2 * a) * (1 - g * g * (3 - 2 * g));
 }
 
@@ -209,18 +209,26 @@ export function rvRadii(
     return;
   }
   const tvPlane = A.tvCenter.z + tvZ;
+  const sRad = rvRadialState(radialTvZ, A.rvTapseCm, contraction);
+  let rcU = rvRadialContraction(u);
+  let hingeS = sRad;
+  if (m.atrialVolumeReference) {
+    const sRef = Math.min(1, Math.max(0, (u - 0.15) / 0.35));
+    rcU = 0.15 + 0.75 * sRef * sRef * (3 - 2 * sRef);
+    hingeS = 0;
+  }
   let t =
     A.rvT *
     rvAzProfile(A.rvAzA, A.rvAzP, u) *
     rvAxialTaper(tvPlane, A.rvApexFrac * L, z) *
-    (1 - rvRadialContraction(u) * rvRadialState(radialTvZ, A.rvTapseCm, contraction) * A.rvRadialScale);
+    (1 - rcU * sRad * A.rvRadialScale);
   // the free wall hangs from the annulus, which shortens 20 % in systole about its septal edge (decision 243)
   const tvR = A.tvR * (1 - tvShortening(contraction, A.rvRadialScale));
   const tvCx = A.tvCenter.x + (A.tvR - tvR);
   const rc = Math.hypot(tvCx, A.tvCenter.y);
   let dAz = az - Math.atan2(A.tvCenter.y, tvCx);
   dAz = Math.abs(dAz - TWO_PI * Math.round(dAz / TWO_PI));
-  const wH = rvHingeWeight(dAz, Math.asin(Math.min(1, tvR / rc)), z - tvPlane);
+  const wH = rvHingeWeight(dAz, Math.asin(Math.min(1, tvR / rc)), z - tvPlane, hingeS);
   if (wH > 0) t += wH * Math.max(0, rvHingeRadius(rc, tvR, dAz) - rIn - crestLoss - t);
   // tamponade: early-diastolic inward collapse of the anterior/outflow free wall
   if (rvCollapse > 0) {
@@ -304,7 +312,14 @@ export function rvCrescent(
     res[2] = rIn;
     return;
   }
-  const zBase = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, skirtOffsetAt(hp.valves.tv, x, y));
+  const offTv = skirtOffsetAt(hp.valves.tv, x, y);
+  let zBase = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, offTv);
+  if (m.atrialVolumeReference) {
+    zBase =
+      u >= 0.35
+        ? A.tvCenter.z + hp.tvZ + offTv
+        : A.tvCenter.z + hp.pvZ + (hp.tvZ + offTv - hp.pvZ) * (u / 0.35) - 2.6 * (1 - u / 0.35);
+  }
   let t = rvRad[3]!;
   // Smooth apical tapering of the RV outer contour; coarse trabeculae live strictly inside the endocardial lumen
   // (`rvTrabecularDepth` in classify/rightVentricle.ts) so the epicardial RV free wall and pericardium stay smooth.

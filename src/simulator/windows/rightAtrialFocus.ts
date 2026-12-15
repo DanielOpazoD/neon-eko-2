@@ -307,9 +307,21 @@ export function focusRightVentricle(
   const { spec, scan } = heartSectionSampler(heart, thorax, 'apical');
   const analytic = anatomy === heart;
   const section = (control: ProbeControl) => {
-    const full = extractChamberContour(scan(control, ed), spec, 'rv');
+    const edLabels = scan(control, ed);
+    let avHits = 0;
+    if (analytic) {
+      for (let i = 0; i < edLabels.length; i++) {
+        if (edLabels[i] === Structure.AorticValve) avHits++;
+      }
+    }
+    const full = extractChamberContour(edLabels, spec, 'rv');
     if (!full || full.cutByDepth) return null;
     const systolicLabels = scan(control, es);
+    if (analytic) {
+      for (let i = 0; i < systolicLabels.length; i++) {
+        if (systolicLabels[i] === Structure.AorticValve) avHits++;
+      }
+    }
     const empty = extractChamberContour(systolicLabels, spec, 'rv');
     if (!empty || empty.cutByDepth) return null;
     return {
@@ -317,6 +329,7 @@ export function focusRightVentricle(
       es: empty.longAxisCm * Math.sqrt(empty.areaCm2),
       edArea: full.areaCm2, esArea: empty.areaCm2,
       septum: analytic ? septalSupport(systolicLabels, spec, empty.contourCm) : 1,
+      avHits,
     };
   };
   let best: ProbeControl | null = null;
@@ -336,6 +349,8 @@ export function focusRightVentricle(
       let score = centre.ed + 0.5 * Math.min(left?.ed ?? 0, right?.ed ?? 0);
       if (analytic) {
         if (!left || !right) continue;
+        // ASE RV-focused A4C stays in the four-chamber inflow plane with a ±4° tilt margin clear of the aortic valve (A5C).
+        if (left.avHits > 0 || centre.avHits > 0 || right.avHits > 0) continue;
         // In the analytic crescent, a tangential cut can still have a full
         // diastolic section while missing the systolic body on the next scan.
         // Compare physical extents within each phase across adjacent planes.

@@ -260,15 +260,12 @@ function voteFrame(
     const myoMed = quantileFromHist(myo, b * 256, count, 0.5);
     let dbRelMyoObs = dbRelObs(myoMed);
     if (myoMed === 0) {
-      dbRelMyoObs = Math.min(
-        dbRelMyoObs,
-        dbRelObs(quantileFromHist(myo, b * 256, count, 0.95)) - CLIP_TAIL_DB,
-      );
+      const p95 = quantileFromHist(myo, b * 256, count, 0.95);
+      // When p95 itself clips at 0 (≥95 % of myocardium black), the true 95th percentile lies below the floor.
+      dbRelMyoObs = Math.min(dbRelMyoObs, dbRelObs(p95) - (p95 === 0 ? CLIP_TAIL_DB + 2 : CLIP_TAIL_DB));
     } else if (myoMed === 255) {
-      dbRelMyoObs = Math.max(
-        dbRelMyoObs,
-        dbRelObs(quantileFromHist(myo, b * 256, count, 0.05)) + CLIP_TAIL_DB,
-      );
+      const p05 = quantileFromHist(myo, b * 256, count, 0.05);
+      dbRelMyoObs = Math.max(dbRelMyoObs, dbRelObs(p05) + (p05 === 255 ? CLIP_TAIL_DB + 2 : CLIP_TAIL_DB));
     }
     const myoTgcDb = myoTgcSum[b]! / count;
     let targetTotalDb = acquired.gainDb + myoTgcDb + (dbRelMyoTgt - dbRelMyoObs);
