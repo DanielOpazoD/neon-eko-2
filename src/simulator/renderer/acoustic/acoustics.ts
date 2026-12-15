@@ -86,17 +86,24 @@ export const LIVER_FINE_OFFSET: readonly [number, number, number] = [19.3, 7.1, 
 export const MYO_SHEET_TANG_SCALE = 0.55;
 export const MYO_SHEET_NORM_SCALE = 1.55;
 /**
- * Excess myocardial backscatter threshold (1.5 dB linear amplitude) above which hypertrophic/infiltrative myocardium
- * transitions from uniform elevation to patchy ground-glass myofiber disarray with mid-wall transmural emphasis.
+ * Excess myocardial backscatter thresholds (1.5 → 3.0 dB linear amplitude) over which hypertrophic/infiltrative
+ * myocardium transitions smoothly from uniform elevation to patchy ground-glass myofiber disarray with mid-wall emphasis.
  */
 export const MYO_DISARRAY_IB_MIN = Math.pow(10, 1.5 / 20);
+export const MYO_DISARRAY_IB_FULL = Math.pow(10, 3.0 / 20);
 export function myoDisarrayGain(myoIb: number, heteroNoise: number, transmural: number): number {
   if (myoIb <= MYO_DISARRAY_IB_MIN) return myoIb;
+  const r = Math.min(
+    1,
+    (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN),
+  );
+  const blend = r * r * (3 - 2 * r);
   const u = Math.max(0, Math.min(1, (heteroNoise - 0.25) / 0.6));
   const mod = 0.55 + 0.9 * u * u * (3 - 2 * u);
   const mid = transmural >= 0 ? Math.max(0, 1 - 4 * (transmural - 0.5) * (transmural - 0.5)) : 0.5;
   const tw = 0.78 + 0.52 * mid;
-  return 1 + (myoIb - 1) * mod * tw;
+  const patchy = 1 + (myoIb - 1) * mod * tw;
+  return myoIb + (patchy - myoIb) * blend;
 }
 /** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
 export const HETERO_DB_CARDIAC_FIBROUS = 12;
@@ -879,6 +886,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   MYO_SHEET_TANG_SCALE,
   MYO_SHEET_NORM_SCALE,
   MYO_DISARRAY_IB_MIN,
+  MYO_DISARRAY_IB_FULL,
   HETERO_DB_CARDIAC_FIBROUS,
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,

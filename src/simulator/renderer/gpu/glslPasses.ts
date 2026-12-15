@@ -349,8 +349,8 @@ ${GLSL_PASS_A_ECHO}
     vec3 la = inHeart ? vec3(dot(bL, ex), dot(bL, ey), dot(bL, ez)) : bL;
     vec3 sm = s.m;
     if (s.tissue == T_BLOOD) sm.x += BLOOD_SHIFT / SCATTER_FREQ;
-    // parenchyma holds strong scatterers too (decision 356)
-    bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE || s.tissue == T_LIVER;
+    // parenchyma holds strong scatterers too (decision 356); liver uses double-scale heterogeneity without bright spikes
+    bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE;
     vec2 z = scatterPhasor(vec3(dot(sm, fa), dot(sm, la), dot(sm, nrm)), ct, sn, r, dr, r * (SECTOR / LINES), e * uScatElev, parenchyma ? uScatStrong : 0.0);
     zr = z.x;
     zi = z.y;

@@ -603,11 +603,14 @@ float lungClutterDecay(float rCm, float entryCm, float steerG) {
 // src/simulator/renderer/acoustic/acoustics.ts: myoDisarrayGain
 float myoDisarrayGain(float myoIb, float heteroNoise, float transmural) {
   if (myoIb <= MYO_DISARRAY_IB_MIN) return myoIb;
+  float r = min(1.0, (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN));
+  float blend = r * r * (3.0 - 2.0 * r);
   float u = clamp((heteroNoise - 0.25) / 0.6, 0.0, 1.0);
   float modG = 0.55 + 0.9 * u * u * (3.0 - 2.0 * u);
   float mid = transmural >= 0.0 ? max(0.0, 1.0 - 4.0 * (transmural - 0.5) * (transmural - 0.5)) : 0.5;
   float tw = 0.78 + 0.52 * mid;
-  return 1.0 + (myoIb - 1.0) * modG * tw;
+  float patchy = 1.0 + (myoIb - 1.0) * modG * tw;
+  return myoIb + (patchy - myoIb) * blend;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: transducerRingdown
 float transducerRingdown(float rCm) {

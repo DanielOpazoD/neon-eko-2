@@ -18,6 +18,7 @@ import {
   LIVER_FINE_FREQ,
   LUNG_CLUTTER_DECAY_CM,
   lungClutterDecay,
+  MYO_DISARRAY_IB_FULL,
   MYO_DISARRAY_IB_MIN,
   MYO_SHEET_NORM_SCALE,
   MYO_SHEET_TANG_SCALE,
@@ -178,10 +179,19 @@ describe('R26 Group 1: 2D Image Realism & Liver Texture (#1, #2, #3a)', () => {
       `expected laminar transmural/tangential gradient ratio > 1.25 in PLAX septum, got ${anisoRatio.toFixed(2)}`,
     );
 
-    // HOCM patchy disarray helper: exact identity for normal/mild (<= 1.5 dB), patchy + mid-wall emphasis above 1.5 dB
+    // HOCM patchy disarray helper: exact identity <= 1.5 dB, C1 smooth ramp over 1.5 -> 3.0 dB, full patchy + mid-wall emphasis >= 3.0 dB
     assert.equal(myoDisarrayGain(1.0, 0.2, 0.5), 1.0);
     assert.equal(myoDisarrayGain(1.0, 0.9, 0.5), 1.0);
     assert.equal(myoDisarrayGain(MYO_DISARRAY_IB_MIN, 0.8, 0.5), MYO_DISARRAY_IB_MIN);
+    const justAbove = myoDisarrayGain(MYO_DISARRAY_IB_MIN + 1e-4, 0.85, 0.5);
+    assert.ok(
+      Math.abs(justAbove - (MYO_DISARRAY_IB_MIN + 1e-4)) < 1e-5,
+      `myoDisarrayGain must ramp smoothly at 1.5 dB without a jump: got ${justAbove}`,
+    );
+    const midRamp = 0.5 * (MYO_DISARRAY_IB_MIN + MYO_DISARRAY_IB_FULL);
+    const midRampLow = myoDisarrayGain(midRamp, 0.2, 0.5);
+    const midRampHigh = myoDisarrayGain(midRamp, 0.85, 0.5);
+    assert.ok(midRampHigh > midRamp && midRampLow < midRamp, 'smooth ramp at 2.25 dB should modulate smoothly around myoIb');
     const hocmIb = Math.pow(10, 6 / 20);
     const lowPatch = myoDisarrayGain(hocmIb, 0.2, 0.5);
     const highPatch = myoDisarrayGain(hocmIb, 0.85, 0.5);
@@ -257,7 +267,7 @@ describe('R26 Group 1: 2D Image Realism & Liver Texture (#1, #2, #3a)', () => {
     assert.equal(LIVER_FINE_DB, 6);
     assert.doesNotMatch(
       GLSL_PASS_A_MAIN,
-      /s\.tissue\s*==\s*T_MYO\s*\|\|\s*s\.tissue\s*==\s*T_MUSCLE\s*\|\|\s*s\.tissue\s*==\s*T_LIVER\)\s*\{\s*float gf/,
+      /s\.tissue\s*==\s*T_MYO\s*\|\|\s*s\.tissue\s*==\s*T_MUSCLE\s*\|\|\s*s\.tissue\s*==\s*T_LIVER/,
     );
     assert.match(GLSL_PASS_A_MAIN, /tissue\s*==\s*T_LIVER[\s\S]*?LIVER_FINE_FREQ/);
     assert.match(GLSL_PASS_A_SIDE_MAIN, /tissue\s*==\s*T_LIVER[\s\S]*?LIVER_FINE_FREQ/);

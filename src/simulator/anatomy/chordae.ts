@@ -25,7 +25,7 @@ export function buildChordae(
     segments[offset+6] = radius;
     offset += CHORD_STRIDE;
   }
-  const a = [0, 0, 0], b = [0, 0, 0], fork = [0, 0, 0];
+  const a = [0, 0, 0], b = [0, 0, 0], fork = [0, 0, 0], stem = [0, 0, 0];
   function bifurcate(pap: ArrayLike<number>, fused: number) {
     // In the restricted rheumatic apparatus the thicker common trunk extends
     // farther toward the leaflets and its separate distal branches are shorter.
@@ -41,19 +41,26 @@ export function buildChordae(
       mitralLeafletPoint(mv, leaflet, side * (leaflet === 0 ? 0.20 : 0.48), 1, a);
       mitralLeafletPoint(mv, leaflet, side * (leaflet === 0 ? 0.50 : 0.76), leaflet === 0 ? 0.79 : 1, b);
       bifurcate(pap, restriction);
+      // Central A2/P2 primary/strut chordae emerging just past the papillary tip cap (clear of
+      // papillary-tip voxels during CT apparatus baking, and staying ventricular of the annulus)
+      const qCentral = leaflet === 0 ? (side < 0 ? -0.04 : 0.08) : (side < 0 ? -0.08 : 0.12);
+      const alongCentral = leaflet === 0 ? (side < 0 ? 0.80 : 0.82) : 1;
+      const rCentral =
+        (leaflet === 0 ? (side < 0 ? 0.064 : 0.062) : (side < 0 ? 0.056 : 0.055)) +
+        0.008 * restriction;
+      mitralLeafletPoint(mv, leaflet, qCentral, alongCentral, a);
+      for (let k = 0; k < 3; k++) stem[k] = pap[k]! + 0.24 * (a[k]! - pap[k]!);
+      // Keep chordae on the ventricular side of the mitral annular plane during severe leaflet prolapse
+      const zMin = mv.cz + rCentral + 0.12;
+      if (a[2]! < zMin && stem[2]! > zMin) {
+        const t = (zMin - stem[2]!) / (a[2]! - stem[2]!);
+        a[0] = stem[0]! + t * (a[0]! - stem[0]!);
+        a[1] = stem[1]! + t * (a[1]! - stem[1]!);
+        a[2] = zMin;
+      }
+      segment(stem, a, rCentral);
     }
   }
-  // Central A2/P2 primary & strut chordae bridging AL/PM papillary tips to central leaflet body/margin
-  const papAL = paps.subarray(3);
-  const papPM = paps.subarray(11);
-  mitralLeafletPoint(mv, 0, -0.04, 0.80, a);
-  segment(papAL, a, 0.068 + 0.018 * restriction);
-  mitralLeafletPoint(mv, 1, -0.08, 1, a);
-  segment(papAL, a, 0.056 + 0.016 * restriction);
-  mitralLeafletPoint(mv, 0, 0.08, 0.82, a);
-  segment(papPM, a, 0.066 + 0.018 * restriction);
-  mitralLeafletPoint(mv, 1, 0.12, 1, a);
-  segment(papPM, a, 0.055 + 0.016 * restriction);
   skirtTip(tv, tv.zones[0]!, -0.50, a);
   skirtTip(tv, tv.zones[0]!, 0.40, b);
   bifurcate(rvPap.subarray(3), 0);

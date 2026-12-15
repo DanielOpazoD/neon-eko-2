@@ -1203,7 +1203,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
       let grain = 0;
       const gf = props.grain;
       const grainTissue = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
-      const parenchyma = grainTissue || tissue === Tissue.Liver;
       const latCoh = lk ? lk.lateralCoherent[si]! : 1;
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356);
       // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
@@ -1325,7 +1324,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
               sliceHalfWidthCm(r) * ELEVATION_SIGMA_PER_HALF_WIDTH,
               kWave,
               seed,
-              parenchyma ? STRONG_SCATTERER_FRACTION : 0,
+              grainTissue ? STRONG_SCATTERER_FRACTION : 0,
               ph,
             );
             zr = ph.re;
