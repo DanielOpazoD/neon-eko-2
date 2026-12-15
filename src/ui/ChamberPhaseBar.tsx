@@ -91,8 +91,11 @@ export function activeChamberPhasePair(
   if (mod !== '2d' && mod !== 'color') return null;
 
   const candidates: ActiveChamberPhasePair[] = [];
+  const studyMeasurements = measurements.filter((m) =>
+    sameAcquisitionStudy(m.acquisition, hud.acquisition),
+  );
 
-  const lv = lvSimpsonStudy(measurements);
+  const lv = lvSimpsonStudy(studyMeasurements);
   for (const view of ['a4c', 'a2c'] as const) {
     const plane = lv[view];
     if (!plane) continue;
@@ -118,7 +121,7 @@ export function activeChamberPhasePair(
     });
   }
 
-  const rv = rvVolumeStudy(measurements);
+  const rv = rvVolumeStudy(studyMeasurements);
   if (
     rv.pair &&
     isMeasurementInCurrentCine(rv.pair.ed, hud) &&

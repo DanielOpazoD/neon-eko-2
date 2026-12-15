@@ -14,6 +14,7 @@ import {
   isPhtMeasurementId,
   mitralSlope,
   pressureHalfTimeFromDtMs,
+  resolveAutoVtiRange,
   slopeEndTooHigh,
   stripDeltaS,
   stripVelocityAtY,
@@ -30,6 +31,10 @@ export interface LivePreview {
   label: string;
   /** Anchor pixel for the live readout chip. */
   anchor: { x: number; y: number };
+  /** Horizontal `[x0, x1]` bands for `span` previews (2 bands when wrapping across `W → 0`). */
+  spans?: readonly [number, number][];
+  /** True when the live selection is invalid (e.g. crossing `headColumn`) and will not commit. */
+  invalid?: boolean;
 }
 
 /**
@@ -161,13 +166,33 @@ export function computeLivePreview(
   if (tool === 'auto-vti') {
     if (pending.length !== 1) return null;
     const a = pending[0]!;
-    const ms = Math.abs(cursor.x - a.x) * strip.secondsPerColumn * 1000;
+    const range = resolveAutoVtiRange(a, cursor, strip);
+    if (range.crossesHead) {
+      return {
+        shape: 'span',
+        points: [
+          { x: a.x, y: strip.y },
+          { x: cursor.x, y: strip.y + strip.height },
+        ],
+        label: 'No cruces la barra de barrido',
+        anchor: cursor,
+        invalid: true,
+      };
+    }
+    const ms = range.dtS * 1000;
+    const spans: [number, number][] = range.wrapped
+      ? [
+          [range.start.x, strip.x + strip.width],
+          [strip.x, range.end.x],
+        ]
+      : [[range.start.x, range.end.x]];
     return {
       shape: 'span',
       points: [
-        { x: a.x, y: strip.y },
-        { x: cursor.x, y: strip.y + strip.height },
+        { x: range.start.x, y: strip.y },
+        { x: range.end.x, y: strip.y + strip.height },
       ],
+      spans,
       label: `Ventana ${Math.round(ms)} ms`,
       anchor: cursor,
     };

@@ -5,8 +5,11 @@ import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurement
 
 /**
  * Multi-beat ASE averaging (particularly essential in atrial fibrillation with variable R–R).
- * Biplane/chamber volume IDs are excluded because A4C and A2C captures represent orthogonal planes
- * combined by `biplaneVolume()`, not repeated single-plane beats.
+ * Excluded IDs use latest-valid resolution instead of multi-beat averaging:
+ * - Biplane/chamber volume IDs (`lv-edv-simpson`, `lv-esv-simpson`, `la-volume`, `rv-edv`, `rv-esv`),
+ *   where A4C and A2C captures represent orthogonal planes combined by `biplaneVolume()` or single-beat pairs.
+ * - `lvot-peak-velocity` (peak dynamic obstruction gradient from the representative beat).
+ * - `ivc-diameter` and `ivc-diameter-inspiration` (respiratory-phase measurements paired by `measuredRightAtrialPressure`).
  */
 export const NON_BEAT_AVERAGED_IDS = new Set([
   'lv-edv-simpson',
@@ -15,6 +18,8 @@ export const NON_BEAT_AVERAGED_IDS = new Set([
   'rv-edv',
   'rv-esv',
   'lvot-peak-velocity',
+  'ivc-diameter',
+  'ivc-diameter-inspiration',
 ]);
 
 /** ASE/EACVI guideline cap: average the most recent 3–5 representative consecutive beats. */

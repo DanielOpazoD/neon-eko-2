@@ -8,6 +8,7 @@ import {
   useSegmentHover,
   useSimStore,
   useStructureHover,
+  type SimStore,
 } from '@/app/store';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { SimOutput } from '@/simulator/core/protocol';
@@ -28,7 +29,7 @@ import {
   finalizePendingMeasurement,
   freeSlopePhtSpec,
   handleMeasurementToolClick,
-  slopeSeedPoint,
+  slopeSeedMeasurement,
   type PendingMeasurement,
 } from './display/measurementTools';
 import { ColorBoxNotice, useColorBoxFeedback } from './display/ColorBoxNotice';
@@ -68,6 +69,55 @@ import {
  */
 export interface DisplayHandle {
   pushFrame: (out: SimOutput) => void;
+}
+
+/**
+ * Reconciles pending in-progress measurement points against the current frame/tool context:
+ * - Includes the stable seed measurement id when `activeTool === 'slope'` so deleting `mitral-e`
+ *   or `ar-vmax` clears any ghost seed immediately, while Backspace keeps it dropped.
+ * - Uses `!pending.captureStrip && (caliper || simpson)` for `pendingAcquisitionKey` so scrubbing
+ *   2D cine frames never wipes an in-progress M-mode strip caliper, while preserving transitions
+ *   between sector and strip on the same frame.
+ */
+export function syncPendingMeasurementContext(
+  pending: PendingMeasurement,
+  state: Pick<SimStore, 'caseId' | 'modality' | 'activeTool' | 'activeMeasurementId' | 'measurements'>,
+  out: SimOutput,
+): void {
+  const slopeSeed =
+    state.activeTool === 'slope'
+      ? slopeSeedMeasurement(state.activeMeasurementId, state.measurements, out)
+      : null;
+  const baseContext = [
+    state.caseId,
+    state.modality,
+    state.activeTool,
+    state.activeMeasurementId ?? '',
+    slopeSeed?.id ?? '',
+  ].join('|');
+  const isSectorPending =
+    !pending.captureStrip && (state.activeTool === 'caliper' || state.activeTool === 'simpson');
+  const context = `${baseContext}|${pendingAcquisitionKey(out, isSectorPending)}`;
+  if (pending.context !== context) {
+    if (
+      state.activeTool === 'caliper' &&
+      pending.points.length > 0 &&
+      ((pending.captureStrip &&
+        pending.context === `${baseContext}|${pendingAcquisitionKey(out, true)}`) ||
+        (pending.captureSector &&
+          !pending.captureStrip &&
+          pending.context === `${baseContext}|${pendingAcquisitionKey(out, false)}`))
+    ) {
+      pending.context = context;
+      return;
+    }
+    // TD E / PHT start at the peak already measured on this strip; Backspace drops it, and it does not come back
+    // until the context changes
+    pending.points = slopeSeed ? [slopeSeed.point] : [];
+    pending.captureSector = undefined;
+    pending.captureStrip = slopeSeed ? { ...out.strip } : undefined;
+    pending.context = context;
+  }
 }
 
 export function DisplayCanvas(props: { onSize: (s: { width: number; height: number }) => void }) {
@@ -197,22 +247,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       )
         canvas.style.cursor = '';
       const pending = pendingRef.current;
-      const context = [
-        state.caseId,
-        state.modality,
-        state.activeTool,
-        state.activeMeasurementId ?? '',
-        pendingAcquisitionKey(out, state.activeTool === 'caliper' || state.activeTool === 'simpson'),
-      ].join('|');
-      if (pending.context !== context) {
-        // TD E / PHT start at the peak already measured on this strip; Backspace drops it, and it does not come back
-        // until the context changes
-        const seed = state.activeTool === 'slope' ? slopeSeedPoint(state.activeMeasurementId, state.measurements, out) : null;
-        pending.points = seed ? [seed] : [];
-        pending.captureSector = undefined;
-        pending.captureStrip = seed ? { ...out.strip } : undefined;
-        pending.context = context;
-      }
+      syncPendingMeasurementContext(pending, state, out);
       pendingSession.setCount(pending.points.length);
       const pendingReproj = pending.captureStrip
         ? pendingStripPoints(pending.points, pending.captureStrip, out.strip)

@@ -751,15 +751,15 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'm/s',
     tool: 'velocity',
     modalities: ['pw'],
-    views: ['a4c'],
+    views: ['a4c', 'rv-focused'],
     phase: 'early-diastole',
     placement: {
       structures: [Structure.RvCavity, Structure.TricuspidValve],
-      label: 'las puntas tricuspídeas en A4C',
+      label: 'las puntas tricuspídeas en A4C o vista enfocada en VD',
     },
     maxAngleDeg: 25,
     instruction:
-      'A4C, Doppler pulsado con el volumen de muestra en las puntas de las valvas tricuspídeas: marca el pico de la onda E en espiración y en inspiración en respiración libre (> 60 % de aumento inspiratorio apoya taponamiento).',
+      'A4C o vista enfocada en VD, Doppler pulsado con el volumen de muestra en las puntas de las valvas tricuspídeas: marca el pico de la onda E en espiración y en inspiración en respiración libre (> 60 % de aumento inspiratorio apoya taponamiento).',
     truth: (t) => t.rightHeart.tricuspidEPeakEndExpiratoryMps ?? null,
     tolerancePct: 15,
     referenceIds: ['ase-tte-2019', 'ase-right-heart-2025'],

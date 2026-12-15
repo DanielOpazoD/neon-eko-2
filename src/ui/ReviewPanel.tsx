@@ -17,7 +17,47 @@ import {
   type ReviewCategory,
 } from '@/app/review';
 import { listCases } from '@/cases';
+import {
+  resolveFrozenColorSettings,
+  resolveFrozenDisplaySettings,
+} from '@/simulator/core/acquisitionKeys';
+import type { SimInput, SimOutput } from '@/simulator/core/protocol';
 import { Section, Toggle } from './controls';
+
+/**
+ * Builds the `SimInput` embedded in a review report. While frozen, uses the displayed frame's
+ * `hud.acquisition` combined with the live postprocess controls visible on screen so replaying
+ * the JSON reproduces the exact frozen frame even if acquisition controls changed after freezing.
+ */
+export function reviewExportInput(liveInput: SimInput, hud: SimOutput | null): SimInput {
+  if (!hud?.frozen || !hud.acquisition) return liveInput;
+  const acq = hud.acquisition;
+  const frozenSettings = resolveFrozenDisplaySettings(acq.settings, liveInput.settings);
+  const frozenColor = resolveFrozenColorSettings(acq.color, liveInput.color);
+  const { flipSign: _flipSign, ...color } = frozenColor;
+  return {
+    ...liveInput,
+    modality: acq.modality,
+    probe: { ...acq.probe },
+    patient: { ...acq.patient },
+    anatomy: acq.anatomy ?? liveInput.anatomy,
+    cursorThetaRad: acq.cursorThetaRad,
+    gateDepthCm: acq.gateDepthCm,
+    settings: {
+      ...frozenSettings,
+      zoom: liveInput.settings.zoom,
+      invertLR: liveInput.settings.invertLR,
+      tintMap: liveInput.settings.tintMap ?? frozenSettings.tintMap,
+    },
+    color,
+    spectral: {
+      ...acq.spectral,
+      gainDb: liveInput.spectral.gainDb,
+      reject: liveInput.spectral.reject ?? acq.spectral.reject,
+      stripTintMap: liveInput.spectral.stripTintMap ?? acq.spectral.stripTintMap,
+    },
+  };
+}
 
 /**
  * Review mode console (decision 134): the markers placed on the image with what the model holds under each
@@ -67,7 +107,7 @@ export function ReviewPanel() {
       caseTitle,
       mode: s.mode,
       workerMode: s.workerMode,
-      input: buildInput(display),
+      input: reviewExportInput(buildInput(display), hud),
       hud,
       note: s.note,
       markers: s.markers,
@@ -109,11 +149,17 @@ export function ReviewPanel() {
   const load = () => {
     const r = parseReviewReport(pasted);
     if (!r) return setStatus('No reconozco un informe en el texto pegado (falta el bloque JSON).');
-    s.loadReviewReport(r);
-    setPasted('');
-    setStatus(
-      `Informe cargado: ${r.markers.length} marcador(es) de ${r.author === 'claude' ? 'revisión externa' : 'usuario'} sobre ${r.caseId}.`,
-    );
+    try {
+      s.loadReviewReport(r);
+      setPasted('');
+      setStatus(
+        `Informe cargado: ${r.markers.length} marcador(es) de ${r.author === 'claude' ? 'revisión externa' : 'usuario'} sobre ${r.caseId}.`,
+      );
+    } catch (e: unknown) {
+      setStatus(
+        `No se pudo cargar el informe: ${e instanceof Error ? e.message : 'formato inválido'}.`,
+      );
+    }
   };
 
   return (

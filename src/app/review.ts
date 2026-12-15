@@ -9,10 +9,11 @@ import type {
 import type { LassoPoint, RegionSummary } from './reviewRegion';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import { listCases } from '@/cases';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
-import { hasGate, isSpectralModality } from '@/simulator/renderer/modality';
+import { hasGate, isSpectralModality, MODALITIES } from '@/simulator/renderer/modality';
 import {
   colorWallFilterCutoffMps,
   colorWallFilterRangeMps,
@@ -570,6 +571,27 @@ export function legacyColorWallFilterMps(input: SimInput): number {
   return cut;
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isValidReviewInput(input: unknown): input is SimInput {
+  if (!isPlainObject(input)) return false;
+  const settings = input.settings;
+  if (!isPlainObject(settings) || !Array.isArray(settings.tgcDb)) return false;
+  if (!isPlainObject(input.probe)) return false;
+  if (!isPlainObject(input.patient)) return false;
+  if (!isPlainObject(input.color)) return false;
+  if (!isPlainObject(input.spectral)) return false;
+  if (
+    typeof input.modality !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(MODALITIES, input.modality)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Reads a report back from raw JSON or from a pasted markdown that carries it in a ```json block. A version 1 report is
  * migrated to version 2: its colour wall filter becomes the request that replays the filter main's 2D colour gave its
@@ -580,15 +602,17 @@ export function parseReviewReport(text: string): ReviewReport | null {
   const fenced = /```json\s*([\s\S]*?)```/g;
   let m: RegExpExecArray | null;
   while ((m = fenced.exec(text)) !== null) candidates.push(m[1]!.trim());
+  const validCaseIds = new Set(listCases().map((k) => k.id));
   for (const c of candidates) {
     try {
       const obj = JSON.parse(c) as Partial<ReviewReport>;
       if (
-        obj &&
+        isPlainObject(obj) &&
         obj.format === 'echotwin-review' &&
-        obj.input &&
         typeof obj.caseId === 'string' &&
-        Array.isArray(obj.markers)
+        validCaseIds.has(obj.caseId) &&
+        Array.isArray(obj.markers) &&
+        isValidReviewInput(obj.input)
       ) {
         // reports written before markers could sit on the 3D model carry image markers only
         const markers = (obj.markers as Partial<ReviewMarker>[]).map((mk) => ({

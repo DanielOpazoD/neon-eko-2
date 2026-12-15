@@ -114,6 +114,7 @@ export function explainAnalysis(
       const twoDConsole = modality === undefined || modality === '2d';
       const clutter = over && !settings.harmonics;
       const clutterAndGain = clutter && settings.gainDb > THI_CLEARS_GAIN_DB;
+      const fundamentalClutter = !over && v.clutterLimitedFundamental === true && !settings.harmonics;
       const tgcHigh =
         over &&
         !clutter &&
@@ -121,46 +122,53 @@ export function explainAnalysis(
         v.lvBloodTgcDb !== undefined &&
         v.lvBloodTgcDb >= TGC_HINT_MIN_CUT_DB &&
         v.lvBloodTgcDb >= settings.gainDb - DEFAULT_ACQUISITION.gainDb;
-      const attenuated = !over && settings.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz;
+      const attenuated = !over && !fundamentalClutter && settings.frequencyMHz > DEFAULT_ACQUISITION.frequencyMHz;
       const tgcLow =
         !over &&
+        !fundamentalClutter &&
         !attenuated &&
         twoDConsole &&
         v.lvTgcDb !== undefined &&
         v.lvTgcDb <= -TGC_HINT_MIN_CUT_DB &&
         -v.lvTgcDb >= DEFAULT_ACQUISITION.gainDb - settings.gainDb;
-      raisesGain = !over && !attenuated && !tgcLow;
+      raisesGain = !over && !fundamentalClutter && !attenuated && !tgcLow;
       out.push({
         code: over ? 'over-gain' : 'under-gain',
         cause: clutter
           ? 'Sin armónicos (THI apagado), el clutter y el eco de la sangre aclaran la cavidad.'
-          : tgcHigh
-            ? 'La TGC está subida a la profundidad de la cavidad: se amplifican los ecos débiles y el ruido en esa zona.'
-            : over
-              ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
-              : attenuated
-                ? `A ${frequencyText(settings.frequencyMHz)} el haz se atenúa más: los ecos del miocardio quedan bajo el umbral de la escala.`
-                : tgcLow
-                  ? 'La TGC está bajada a la profundidad del miocardio: los ecos de esa zona quedan bajo el umbral de la escala.'
-                  : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
+          : fundamentalClutter
+            ? 'Sin armónicos (THI apagado), el clutter limita el contraste entre el miocardio oscuro y la cavidad.'
+            : tgcHigh
+              ? 'La TGC está subida a la profundidad de la cavidad: se amplifican los ecos débiles y el ruido en esa zona.'
+              : over
+                ? 'Ganancia global excesiva: se amplifica también el ruido electrónico.'
+                : attenuated
+                  ? `A ${frequencyText(settings.frequencyMHz)} el haz se atenúa más: los ecos del miocardio quedan bajo el umbral de la escala.`
+                  : tgcLow
+                    ? 'La TGC está bajada a la profundidad del miocardio: los ecos de esa zona quedan bajo el umbral de la escala.'
+                    : 'Ganancia insuficiente: los ecos débiles del miocardio quedan bajo el umbral de la escala.',
         effect: over
           ? 'La sangre se aclara hacia el gris del miocardio y el borde endocárdico se pierde: las paredes parecen más gruesas y la cavidad más pequeña.'
-          : tgcLow
-            ? 'Las paredes se ven oscuras y discontinuas a esa profundidad; subir la ganancia global aclararía de más el resto del sector.'
-            : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
+          : fundamentalClutter
+            ? 'Subir la ganancia aclara también el clutter intracavitario y no recupera la definición del borde endocárdico.'
+            : tgcLow
+              ? 'Las paredes se ven oscuras y discontinuas a esa profundidad; subir la ganancia global aclararía de más el resto del sector.'
+              : 'Las paredes se ven oscuras y discontinuas; los bordes son difíciles de seguir.',
         remedy: clutter
           ? clutterAndGain
             ? 'Activa THI y baja la ganancia.'
             : 'Activa THI.'
-          : tgcHigh
-            ? 'Baja las bandas de TGC de la zona brillante o pulsa Reset en TGC.'
-            : over
-              ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
-              : attenuated
-                ? PENETRATION_REMEDY
-                : tgcLow
-                  ? 'Sube las bandas de TGC de la zona oscura o pulsa Reset en TGC.'
-                  : 'Sube la ganancia o la TGC en la zona oscura.',
+          : fundamentalClutter
+            ? 'Activa THI.'
+            : tgcHigh
+              ? 'Baja las bandas de TGC de la zona brillante o pulsa Reset en TGC.'
+              : over
+                ? 'Baja la ganancia hasta que la cavidad quede gris oscura, claramente más oscura que el miocardio, y ajusta la TGC por profundidad.'
+                : attenuated
+                  ? PENETRATION_REMEDY
+                  : tgcLow
+                    ? 'Sube las bandas de TGC de la zona oscura o pulsa Reset en TGC.'
+                    : 'Sube la ganancia o la TGC en la zona oscura.',
       });
     }
   }

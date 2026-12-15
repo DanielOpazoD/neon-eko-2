@@ -13,6 +13,7 @@ import {
 import { checkAorticEnvelope, checkMitralRegurgitationEnvelope, type CwOrigins, type SpectralTraceTarget } from './outflowQuality';
 import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import type { PhaseMarks, SimResponse } from '../protocol';
+import { findSpectralBeatSpans, spanColAt, spanLength } from './stripBeatSpans';
 
 export const STRIP_MM_WIDTH = 100; // physical width represented by the strip (mm)
 
@@ -50,8 +51,13 @@ export function autoTraceSpectralEnvelope(
   const pixelsPerColumn = (displayCols || cols) / cols;
   const secondsShown = aseSweepDurationS(spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH);
   const spc = cols ? secondsShown / cols : 0;
-  const x0 = Math.max(0, Math.min(cols - 1, Math.floor(Math.min(reqX0, reqX1) / pixelsPerColumn)));
-  const x1 = Math.max(0, Math.min(cols - 1, Math.floor(Math.max(reqX0, reqX1) / pixelsPerColumn)));
+  // Contract: reqX0 <= reqX1 traces contiguous [c0..c1]; reqX0 > reqX1 (with c0 > c1) traces
+  // chronologically across the circular strip wrap boundary [c0..cols-1, 0..c1].
+  const c0 = Math.max(0, Math.min(cols - 1, Math.floor(reqX0 / pixelsPerColumn)));
+  const c1 = Math.max(0, Math.min(cols - 1, Math.floor(reqX1 / pixelsPerColumn)));
+  const wrapped = reqX0 > reqX1 && c0 > c1;
+  const colCount = wrapped ? cols - c0 + (c1 + 1) : Math.max(0, c1 - c0) + 1;
+  const colAt = (k: number) => (wrapped ? (c0 + k) % cols : c0 + k);
   const baselineBin = Math.max(0, Math.min(SPECTRAL_BINS, (vMax / span) * SPECTRAL_BINS));
   const binScale = Math.max(1, Math.round(SPECTRAL_BINS / 128));
   const maxGap = (modal ? 1 : 2) * binScale;
@@ -204,13 +210,14 @@ export function autoTraceSpectralEnvelope(
   };
 
   // Valve clicks have no envelope: across a click the trace joins the columns on either side (decision 103).
-  const core = Array.from({ length: x1 - x0 + 1 }, (_, i) =>
-    isClickColumn(
-      strip.subarray((x0 + i) * SPECTRAL_BINS, (x0 + i + 1) * SPECTRAL_BINS),
+  const core = Array.from({ length: colCount }, (_, i) => {
+    const col = colAt(i);
+    return isClickColumn(
+      strip.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS),
       spectral,
       clicks === 'bilateral-cw' ? clicks : !modal,
-    ),
-  );
+    );
+  });
   // Bridge 2.5 click widths on each side for faint click tails
   const reach = Math.ceil((2.5 * CLICK_SIGMA_S) / Math.max(1e-6, spc));
   const click = core.map((_, i) =>
@@ -220,9 +227,10 @@ export function autoTraceSpectralEnvelope(
   // Pick one side for the whole selection: the side holding more flow outside valve clicks (decision 232)
   const up: number[] = [];
   const down: number[] = [];
-  for (let x = x0; x <= x1; x++) {
-    up.push(edgeOn(x, true));
-    down.push(edgeOn(x, false));
+  for (let i = 0; i < colCount; i++) {
+    const col = colAt(i);
+    up.push(edgeOn(col, true));
+    down.push(edgeOn(col, false));
   }
 
   // Suppress isolated single-column spikes (> SPIKE_MPS above both neighbours), single-column noise
@@ -298,8 +306,8 @@ export function autoTraceSpectralEnvelope(
     kind: 'autoTrace',
     velocitiesMps,
     secondsPerColumn: spc,
-    // Align trace sample i with the painted centre of column (x0 + i)
-    x0: (x0 + 0.5) * pixelsPerColumn,
+    // Align trace sample i with the painted centre of column ((c0 + i) % cols)
+    x0: (c0 + 0.5) * pixelsPerColumn,
     pixelsPerColumn,
   };
 }
@@ -345,9 +353,11 @@ export function detectSpectralAliasing(
   if (Math.max(Math.abs(vTop), Math.abs(vBot)) <= wfGuard) return false;
 
   const start = Math.max(0, Math.min(cols - 1, c0));
-  const end = Math.max(start, Math.min(cols - 1, c1));
+  const end = Math.max(0, Math.min(cols - 1, c1));
+  const len = start <= end ? end - start + 1 : cols - start + end + 1;
   let wrappedCols = 0;
-  for (let c = start; c <= end; c++) {
+  for (let k = 0; k < len; k++) {
+    const c = (start + k) % cols;
     const base = c * SPECTRAL_BINS;
     const slice = strip.subarray(base, base + SPECTRAL_BINS);
     if (isClickColumn(slice, spectral, false)) continue;
@@ -467,7 +477,6 @@ export function autoTraceBestSystolicBeat(
     };
   }
 
-  const headCol = ((head % cols) + cols) % cols;
   const pixelsPerColumn = (displayCols || cols) / cols;
   const ejStart = Math.max(0.01, phaseMarks.ejectionStart);
   const ejEnd = Math.min(0.85, Math.max(ejStart + 0.12, phaseMarks.ejectionEnd));
@@ -477,49 +486,11 @@ export function autoTraceBestSystolicBeat(
     ? Math.min(0.82, Math.max(ejEnd + 0.04, phaseMarks.mitralOpen - 0.01))
     : ejEnd + 0.03;
 
-  // Partition written columns into contiguous non-wrapping beat segments that do not cross the sweep head.
-  interface BeatSpan {
-    beatIndex: number;
-    c0: number;
-    c1: number;
-    maxTimeS: number;
-    minPhase: number;
-    maxPhase: number;
-  }
-  const spans: BeatSpan[] = [];
-  let cur: BeatSpan | null = null;
+  // Partition written columns in chronological order via findSpectralBeatSpans.
+  const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
+  const completeSpans = spans.filter((sp) => sp.minPhase <= reqMinPhase && sp.maxPhase >= reqMaxPhase);
 
-  for (let c = 0; c < cols; c++) {
-    const t = stripSampleTime[c] ?? 0;
-    // Skip unwritten columns and the 2-column sweep-marker gap so a beat never stitches old & new sweeps
-    const atSweep = c === headCol || c === (headCol + 1) % cols;
-    if (!(t > 0) || atSweep) {
-      if (cur) {
-        spans.push(cur);
-        cur = null;
-      }
-      continue;
-    }
-    const beat = stripBeatIndex[c] ?? 0;
-    const ph = stripPhase[c] ?? 0;
-    if (!cur || cur.beatIndex !== beat || Math.abs(t - cur.maxTimeS) > 0.15) {
-      if (cur) spans.push(cur);
-      cur = { beatIndex: beat, c0: c, c1: c, maxTimeS: t, minPhase: ph, maxPhase: ph };
-    } else {
-      cur.c1 = c;
-      if (t > cur.maxTimeS) cur.maxTimeS = t;
-      if (ph < cur.minPhase) cur.minPhase = ph;
-      if (ph > cur.maxPhase) cur.maxPhase = ph;
-    }
-  }
-  if (cur) spans.push(cur);
-
-  // Filter for complete systolic windows and test newest first.
-  const candidates = spans
-    .filter((sp) => sp.minPhase <= reqMinPhase && sp.maxPhase >= reqMaxPhase)
-    .sort((a, b) => b.maxTimeS - a.maxTimeS);
-
-  if (!candidates.length) {
+  if (!completeSpans.length) {
     return {
       ok: false,
       reason: 'incomplete-beat',
@@ -532,29 +503,44 @@ export function autoTraceBestSystolicBeat(
     ? Math.min(0.88, Math.max(ejEnd + 0.08, phaseMarks.mitralOpen - 0.005))
     : Math.min(0.95, ejEnd + 0.06);
 
+  // Extract systolic window bounds for each candidate beat; prioritize beats whose systolic window
+  // is contiguous (`sys0 <= sys1`, newest first), falling back to circularly wrapped systolic
+  // windows (`sys0 > sys1`, crossing `cols - 1 -> 0`) when no contiguous systole exists.
+  const candidates = completeSpans
+    .map((cand) => {
+      let sys0 = -1;
+      let sys1 = -1;
+      let sysLen = 0;
+      let ej0 = -1;
+      let ej1 = -1;
+      let ejLen = 0;
+      const totalLen = spanLength(cand, cols);
+      for (let k = 0; k < totalLen; k++) {
+        const c = spanColAt(cand, k, cols);
+        const ph = stripPhase[c] ?? 0;
+        if (ph >= winStartPhase && ph <= winEndPhase) {
+          if (sys0 < 0) sys0 = c;
+          sys1 = c;
+          sysLen++;
+        }
+        if (ph >= ejStart && ph <= ejEnd) {
+          if (ej0 < 0) ej0 = c;
+          ej1 = c;
+          ejLen++;
+        }
+      }
+      return { cand, sys0, sys1, sysLen, ej0, ej1, ejLen, sysWrapped: sys0 > sys1 };
+    })
+    .filter((w) => w.sys0 >= 0 && w.sysLen >= 5)
+    .sort((a, b) => Number(a.sysWrapped) - Number(b.sysWrapped) || b.cand.maxTimeS - a.cand.maxTimeS);
+
   let rejected: AutoTraceBeatFailure | undefined;
-  for (const cand of candidates) {
-    let sys0 = -1;
-    let sys1 = -1;
-    let ej0 = -1;
-    let ej1 = -1;
-    for (let c = cand.c0; c <= cand.c1; c++) {
-      const ph = stripPhase[c] ?? 0;
-      if (ph >= winStartPhase && ph <= winEndPhase) {
-        if (sys0 < 0) sys0 = c;
-        sys1 = c;
-      }
-      if (ph >= ejStart && ph <= ejEnd) {
-        if (ej0 < 0) ej0 = c;
-        ej1 = c;
-      }
-    }
-    if (sys0 < 0 || sys1 - sys0 < 4) continue;
+  for (const { cand, sys0, sys1, ej0, ej1, ejLen } of candidates) {
 
     // For LVOT PW ejection, bound the aliasing check strictly to [ejStart, ejEnd] so post-closure
     // diastolic AR jet bleed inside the +0.06 tracing pad does not falsely reject a clean ejection.
-    const aliasC0 = outflow === 'lvot' && !holo && ej0 >= 0 && ej1 > ej0 ? ej0 : sys0;
-    const aliasC1 = outflow === 'lvot' && !holo && ej0 >= 0 && ej1 > ej0 ? ej1 : sys1;
+    const aliasC0 = outflow === 'lvot' && !holo && ej0 >= 0 && ejLen > 1 ? ej0 : sys0;
+    const aliasC1 = outflow === 'lvot' && !holo && ej0 >= 0 && ejLen > 1 ? ej1 : sys1;
     if (modal && detectSpectralAliasing(strip, cols, aliasC0, aliasC1, spectral)) {
       if (outflow === 'lvot') { rejected ??= lvotAliasFailure; continue; }
       return {
@@ -596,7 +582,7 @@ export function autoTraceBestSystolicBeat(
       let from = -1;
       let to = -1;
       for (let i = i0; i <= i1; i++) {
-        const ph = stripPhase[sys0 + i] ?? 0;
+        const ph = stripPhase[(sys0 + i) % cols] ?? 0;
         if (ph > lo && ph < hi) {
           if (from < 0) from = i - i0;
           to = i - i0;
@@ -609,6 +595,7 @@ export function autoTraceBestSystolicBeat(
       }
     }
     const trimmed = vels.slice(i0, i1 + 1);
+    const startCol = (sys0 + i0) % cols;
     const summary = summarizeEnvelope(trimmed, traced.secondsPerColumn);
     if (summary.vtiCm >= MIN_AUTO_BEAT_VTI_CM && summary.vmaxMps >= MIN_AUTO_BEAT_VMAX_MPS) {
       if (outflow === 'aortic' || outflow === 'mitral-regurgitation') {
@@ -616,7 +603,7 @@ export function autoTraceBestSystolicBeat(
         const error = check(
           strip,
           origins,
-          sys0 + i0,
+          startCol,
           trimmed,
           spectral,
           traced.secondsPerColumn,
@@ -630,7 +617,7 @@ export function autoTraceBestSystolicBeat(
         ok: true,
         velocitiesMps: trimmed,
         secondsPerColumn: traced.secondsPerColumn,
-        x0: traced.x0 + i0 * traced.pixelsPerColumn,
+        x0: (startCol + 0.5) * traced.pixelsPerColumn,
         pixelsPerColumn: traced.pixelsPerColumn,
         beatIndex: cand.beatIndex,
         vtiCm: summary.vtiCm,

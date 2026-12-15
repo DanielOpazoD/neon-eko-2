@@ -83,8 +83,12 @@ function stripWindowAliased(
   if (!strip || !acq || state.stripCols < 2 || strip.length < state.stripCols * SPECTRAL_BINS) return false;
   const spectral = effectiveSpectralSettings(acq);
   const explicitRange = start !== undefined && end !== undefined;
-  const colStart = start !== undefined ? Math.max(0, Math.min(state.stripCols - 1, start)) : 0;
-  const colEnd = end !== undefined ? Math.max(colStart, Math.min(state.stripCols - 1, end)) : state.stripCols - 1;
+  const cols = state.stripCols;
+  const headCol = ((state.stripHead % cols) + cols) % cols;
+  const fullStrip = start === undefined && end === undefined;
+  const colStart = fullStrip ? (headCol + 2) % cols : start !== undefined ? Math.max(0, Math.min(cols - 1, start)) : 0;
+  const colEnd = fullStrip ? (headCol - 1 + cols) % cols : end !== undefined ? Math.max(0, Math.min(cols - 1, end)) : cols - 1;
+  const totalCols = fullStrip ? Math.max(0, cols - 2) : colStart <= colEnd ? colEnd - colStart + 1 : cols - colStart + colEnd + 1;
   const filterPhase = acq.modality !== 'tdi' && target !== 'all';
   const diastolic =
     target === 'mitral-inflow' ||
@@ -102,17 +106,18 @@ function stripWindowAliased(
   const to = diastolic ? 1 : marks.ejectionEnd - lvotTrim;
   let newest = 0;
   if (!explicitRange) {
-    for (let c = colStart; c <= colEnd; c++) {
-      const t = state.stripSampleTime[c] ?? 0;
+    for (let k = 0; k < totalCols; k++) {
+      const t = state.stripSampleTime[(colStart + k) % cols] ?? 0;
       if (t > newest) newest = t;
     }
   }
-  const headCol = ((state.stripHead % state.stripCols) + state.stripCols) % state.stripCols;
-  let runStart = -1;
-  for (let c = colStart; c <= colEnd + 1; c++) {
-    const inBounds = c <= colEnd;
+  let runStartCol = -1;
+  let runLen = 0;
+  for (let k = 0; k <= totalCols; k++) {
+    const inBounds = k < totalCols;
+    const c = inBounds ? (colStart + k) % cols : -1;
     const t = inBounds ? (state.stripSampleTime[c] ?? 0) : 0;
-    const atSweep = inBounds && (c === headCol || c === (headCol + 1) % state.stripCols);
+    const atSweep = inBounds && (c === headCol || c === (headCol + 1) % cols);
     const ph = inBounds ? (state.stripPhase[c] ?? 0) : -1;
     const active =
       inBounds &&
@@ -121,12 +126,19 @@ function stripWindowAliased(
       !atSweep &&
       (!filterPhase || (ph >= from && ph <= to));
     if (active) {
-      if (runStart < 0) runStart = c;
-    } else if (runStart >= 0) {
-      if (c - runStart >= 2 && detectSpectralAliasing(strip, state.stripCols, runStart, c - 1, spectral)) {
+      if (runStartCol < 0) {
+        runStartCol = c;
+        runLen = 1;
+      } else {
+        runLen++;
+      }
+    } else if (runStartCol >= 0) {
+      const runEndCol = (runStartCol + runLen - 1) % cols;
+      if (runLen >= 2 && detectSpectralAliasing(strip, cols, runStartCol, runEndCol, spectral)) {
         return true;
       }
-      runStart = -1;
+      runStartCol = -1;
+      runLen = 0;
     }
   }
   return false;
@@ -206,18 +218,21 @@ function checkOutflowInterval(
 ): AutoTraceBeatFailure | null {
   const modality = outflowModalityFailure(target, state.acquired?.modality);
   if (modality) return modality;
+  const cols = state.stripCols;
   const start = Math.floor(trace.x0 / trace.pixelsPerColumn);
-  const end = start + trace.velocitiesMps.length - 1;
-  const head = state.stripHead % state.stripCols;
+  const len = trace.velocitiesMps.length;
+  const end = (start + Math.max(0, len - 1)) % cols;
+  const head = ((state.stripHead % cols) + cols) % cols;
   const beat = state.stripBeatIndex[start];
   let ejectionSignal = 0,
     totalSignal = 0;
-  for (let col = start; col <= end; col++) {
+  for (let i = 0; i < len; i++) {
+    const col = (start + i) % cols;
     if (
       state.stripBeatIndex[col] !== beat ||
       !(state.stripSampleTime[col]! > 0) ||
       col === head ||
-      col === (head + 1) % state.stripCols
+      col === (head + 1) % cols
     ) {
       return {
         ok: false,
@@ -225,7 +240,7 @@ function checkOutflowInterval(
         message: target === 'mitral-regurgitation' ? 'Marca la señal sistólica de un solo latido.' : 'Marca el inicio y el fin de una sola eyección completa en la tira.',
       };
     }
-    const speed = Math.abs(trace.velocitiesMps[col - start]!);
+    const speed = Math.abs(trace.velocitiesMps[i]!);
     totalSignal += speed;
     const phase = state.stripPhase[col]!;
     if (phaseMarks) {
@@ -320,9 +335,9 @@ export function handleStripRequest(
     );
     if (result.ok && req.outflow === 'lvot') {
       const start = Math.floor(result.x0 / result.pixelsPerColumn);
+      const end = (start + result.velocitiesMps.length - 1) % state.stripCols;
       if (
-        scaleOnStrip(state, phaseMarks, 'lvot', start, start + result.velocitiesMps.length - 1)
-          ?.currentFits === false
+        scaleOnStrip(state, phaseMarks, 'lvot', start, end)?.currentFits === false
       )
         return { kind: 'autoTraceBeat', result: lvotAliasFailure };
     }

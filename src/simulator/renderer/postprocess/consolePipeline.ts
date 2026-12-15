@@ -16,6 +16,7 @@ import {
 import {
   COMPOUND_LOOKS,
   ELEVATION_FOCUS_CM,
+  HARMONIC_ATTEN_FACTOR,
   elevationFocusRatio,
   lateralFocusRatio,
 } from '../acoustic/acoustics';
@@ -404,6 +405,13 @@ export const DEFAULT_COMPENSATION_CAP_DB = defaultCompensationDb(
 );
 
 /**
+ * Depth (cm) over the chest wall where 2nd-harmonic energy builds up in THI: below this depth fundamental and THI
+ * share the same near-field baseline compensation, and beyond it fundamental uses `1 / HARMONIC_ATTEN_FACTOR` of the
+ * THI slope so deep echoes are not over-amplified while mid-cavity fundamental clutter keeps its calibrated contrast.
+ */
+const HARMONIC_BUILDUP_CM = 2.0;
+
+/**
  * Per-sample amplification of the console: default depth compensation (up to DEFAULT_COMPENSATION_CAP_DB) plus the
  * TGC curve, capped at 60 dB, times the overall gain. The CPU console uses it in float64, the GPU console as a texture.
  */
@@ -416,13 +424,13 @@ export function consoleCompensation(
   const baselineDbPerCm =
     (settings.depthCompensationDbPerCmMHz ?? DEPTH_COMPENSATION_DB_PER_CM_MHZ) *
     settings.frequencyMHz;
+  const fundSlopeDiff = settings.harmonics ? 0 : baselineDbPerCm * (1 - 1 / HARMONIC_ATTEN_FACTOR);
   const gainLin = Math.pow(10, settings.gainDb / 20);
   for (let si = 0; si < spec.samples; si++) {
     const r = (si + 0.5) * dr;
-    const defaultDb = Math.min(
-      defaultCompensationDb(baselineDbPerCm, r),
-      DEFAULT_COMPENSATION_CAP_DB,
-    );
+    const rawDb =
+      defaultCompensationDb(baselineDbPerCm, r) - fundSlopeDiff * Math.max(0, r - HARMONIC_BUILDUP_CM);
+    const defaultDb = Math.min(rawDb, DEFAULT_COMPENSATION_CAP_DB);
     const compDb = defaultDb + tgcAtDepth(settings, r);
     out[si] = Math.pow(10, Math.min(compDb, 60) / 20) * gainLin;
   }
@@ -514,7 +522,7 @@ export function frozenGreyRemap(
   if (unchanged) return null;
   const key = [
     acq.gainDb, acq.dynamicRangeDb, acq.grayMap, acq.tgcDb.join(','), acq.depthCm, acq.frequencyMHz,
-    acq.depthCompensationDbPerCmMHz, now.gainDb, now.dynamicRangeDb, now.grayMap, now.tgcDb.join(','),
+    acq.harmonics ? 1 : 0, acq.depthCompensationDbPerCmMHz, now.gainDb, now.dynamicRangeDb, now.grayMap, now.tgcDb.join(','),
     spec.samples, spec.depthCm, spec.focusCm,
   ].join('|');
   if (lastGreyRemap?.key === key) return lastGreyRemap.lut;

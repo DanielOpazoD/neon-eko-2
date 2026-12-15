@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type AcquisitionSettings } from '../types';
-import { ELEVATION_FOCUS_CM, elevationFocusRatio, focusingGain, lateralFocusRatio } from '../acoustic/acoustics';
+import { ELEVATION_FOCUS_CM, HARMONIC_ATTEN_FACTOR, elevationFocusRatio, focusingGain, lateralFocusRatio } from '../acoustic/acoustics';
+import { GlPresentUploads } from '../gpu/glPresentUploads';
 import {
   applyConsole,
   consoleCompensation,
@@ -505,4 +506,76 @@ test('a frozen frame re-displayed at a new gain, range, grey map or TGC reads as
     // up to 0.65 % here (+12 dB lifts speckle nulls stored as black); ≤ 0.23 % on a core A4C frame
     assert.ok(off / n < 0.01, `${label}: ${((100 * off) / n).toFixed(2)} % of samples > 3 grey off`);
   }
+});
+
+test('fundamental mode scales deep compensation by 1 / HARMONIC_ATTEN_FACTOR while THI stays bit-for-bit unchanged', () => {
+  const flatTgc = [0, 0, 0, 0, 0, 0, 0, 0];
+  const sThi: AcquisitionSettings = { ...DEFAULT_ACQUISITION, gainDb: 0, tgcDb: flatTgc, harmonics: true };
+  const sFund: AcquisitionSettings = { ...sThi, harmonics: false };
+  const spec = polarSpecFor(sThi, 'high');
+  const outThi = new Float64Array(spec.samples);
+  const outFund = new Float64Array(spec.samples);
+  consoleCompensation(sThi, spec, outThi);
+  consoleCompensation(sFund, spec, outFund);
+
+  // Near-field buildup zone (<= 2 cm) matches; deeper field uses 1 / HARMONIC_ATTEN_FACTOR of the THI slope
+  const dr = spec.depthCm / spec.samples;
+  for (let si = 1; si < spec.samples; si++) {
+    assert.ok(outFund[si]! >= outFund[si - 1]!, `fundamental compensation monotonic at sample ${si}`);
+  }
+  const deepIdx = spec.samples - 1;
+  const rDeep = (deepIdx + 0.5) * dr;
+  const expectedDropDb = DEPTH_COMPENSATION_DB_PER_CM_MHZ * sFund.frequencyMHz * (1 - 1 / HARMONIC_ATTEN_FACTOR) * (rDeep - 2);
+  const actualDropDb = 20 * Math.log10(outThi[deepIdx]! / outFund[deepIdx]!);
+  assert.ok(Math.abs(actualDropDb - expectedDropDb) < 1e-6, `deep drop ${actualDropDb.toFixed(3)} vs ${expectedDropDb.toFixed(3)} dB`);
+
+  // GPU GlPresentUploads.ensureCompensation invalidates its cache when harmonics toggles and matches CPU float32
+  const uploads: Float32Array[] = [];
+  const fakeGl = {
+    TEXTURE0: 0x84c0,
+    TEXTURE_2D: 0x0de1,
+    R32F: 0x822e,
+    RED: 0x1903,
+    FLOAT: 0x1406,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    NEAREST: 0x2600,
+    CLAMP_TO_EDGE: 0x812f,
+    createTexture: () => ({}),
+    activeTexture: () => {},
+    bindTexture: () => {},
+    texParameteri: () => {},
+    deleteTexture: () => {},
+    texImage2D: (_t: number, _l: number, _i: number, _w: number, _h: number, _b: number, _f: number, _ty: number, data: Float32Array) => {
+      uploads.push(new Float32Array(data));
+    },
+  } as unknown as WebGL2RenderingContext;
+  const glUploads = new GlPresentUploads(fakeGl);
+  glUploads.ensureCompensation(sThi, spec);
+  glUploads.ensureCompensation(sThi, spec);
+  assert.equal(uploads.length, 1, 'identical THI settings hit compensation cache');
+  glUploads.ensureCompensation(sFund, spec);
+  assert.equal(uploads.length, 2, 'toggling THI -> Fundamental must re-upload compTex');
+  glUploads.ensureCompensation(sThi, spec);
+  assert.equal(uploads.length, 3, 'toggling Fundamental -> THI must re-upload compTex');
+  for (let si = 0; si < spec.samples; si++) {
+    assert.equal(uploads[0]![si], Math.fround(outThi[si]!), `GPU THI sample ${si}`);
+    assert.equal(uploads[1]![si], Math.fround(outFund[si]!), `GPU Fundamental sample ${si}`);
+  }
+
+  // frozenGreyRemap cache key distinguishes THI vs Fundamental acquisitions when TGC hits the 60 dB ceiling
+  const highTgc = [0, 0, 0, 0, 0, 0, 26, 26];
+  const acqThi: AcquisitionSettings = { ...sThi, tgcDb: flatTgc };
+  const acqFund: AcquisitionSettings = { ...sFund, tgcDb: flatTgc };
+  const lutThi = frozenGreyRemap(acqThi, { ...acqThi, tgcDb: highTgc }, spec)!;
+  const lutFund = frozenGreyRemap(acqFund, { ...acqFund, tgcDb: highTgc }, spec)!;
+  assert.ok(lutThi.length === spec.samples * 256 && lutFund.length === spec.samples * 256);
+  // At deep samples THI hits the 60 dB cap sooner (36.9 + 26 = 62.9 -> capped to 60, +23.1 dB shift) than
+  // Fundamental (32.8 + 26 = 58.8 -> uncapped, +26.0 dB shift), so their remaps must differ
+  let diffCount = 0;
+  const rowBase = (spec.samples - 1) * 256;
+  for (let b = 0; b < 256; b++) if (lutThi[rowBase + b] !== lutFund[rowBase + b]) diffCount++;
+  assert.ok(diffCount > 20, `expected distinct deep LUT rows for THI vs Fundamental, got ${diffCount} differing bytes`);
 });

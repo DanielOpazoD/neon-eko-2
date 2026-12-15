@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { listCases, loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
 import { heartToTorso } from '@/simulator/anatomy/heartFrame';
 import { buildHeartMeshes } from '@/simulator/anatomy/heartMesh';
+import { loadRoderoVolume } from '@/simulator/anatomy/roderoAsset';
+import { volumeHeart } from '@/simulator/anatomy/volumeHeart';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import {
   createThoraxModel,
@@ -135,6 +138,60 @@ describe('3D navigator chest wall stays put when posture or breathing change', (
         Math.abs(drawn - acoustic) < 0.1,
         `${id}: DLI → supine moves the drawn heart ${drawn.toFixed(2)} cm from the skin, the image ${acoustic.toFixed(2)} cm`,
       );
+    }
+  });
+
+  it('keeps the Rodero 3D chest-wall clearance identical across postures with zero rib collision', async () => {
+    const fetchAsset = async (path: string) =>
+      Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer;
+    const vol = await loadRoderoVolume(fetchAsset);
+    const caseDef = loadCaseById('normal-excellent-window');
+    const restOffset = createThoraxModel(
+      caseDef.bodyHabitus,
+      caseDef.acousticWindow,
+      REST_PATIENT,
+      caseDef.anatomy.ivc.collapsePct,
+      caseDef.anatomy.pericardium.effusionCm,
+    ).heartOffset;
+    const lifts: number[] = [];
+    for (const [name, patient] of STATES) {
+      const { heart: caseHeart, thorax, tables } = buildCaseModels(caseDef, patient);
+      const caseEd = computeHeartPose(caseHeart, cycleStateAt(tables, 0));
+      const ct = volumeHeart(vol, caseHeart, caseEd);
+      const heart = ct.referenceHeart;
+      const ed = ct.endDiastole;
+      const sys = computeHeartPose(heart, cycleStateAt(tables, 0.28));
+      const classifierFor = (pose: HeartPose) =>
+        ct.classifier({ apparatus: pose, motion: { pose, endDiastole: ed } });
+      const lift = navigatorRibClearanceCm(heart, thorax, [ed, sys], restOffset, classifierFor);
+      lifts.push(lift);
+      // Verify no Rodero epicardial vertex clips the lifted anterior ribs in any posture
+      const groups = buildHeartMeshes(heart, ed, {
+        stepCm: 0.48,
+        heartClassifier: classifierFor(ed),
+        thorax,
+        includeAorta: false,
+        includeCoronaries: false,
+      });
+      for (const g of groups) {
+        if (g.id === 'lv-cavity' || g.id === 'rv-cavity' || g.id === 'la-cavity' || g.id === 'ra-cavity' || g.id === 'valves') continue;
+        for (let i = 0; i < g.positions.length; i += 3) {
+          const p = heartToTorso(heart.frame, {
+            x: g.positions[i]!,
+            y: g.positions[i + 1]!,
+            z: g.positions[i + 2]!,
+          });
+          const innerZ = visualRibInnerZ(thorax, p.x, p.y, lift);
+          assert.ok(
+            p.z < innerZ - 0.15,
+            `Rodero ${name} (${g.id}) clipped anterior rib: heartZ=${p.z.toFixed(2)} vs ribInnerZ=${innerZ.toFixed(2)}`,
+          );
+        }
+      }
+    }
+    assert.ok(lifts[0]! > 0, `expected positive Rodero lift at rest, got ${lifts[0]}`);
+    for (let i = 1; i < STATES.length; i++) {
+      assert.equal(lifts[i], lifts[0], `Rodero ${STATES[i]![0]} lift ${lifts[i]} vs DLI ${lifts[0]}`);
     }
   });
 

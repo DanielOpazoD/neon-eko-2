@@ -226,3 +226,73 @@ test('MeasurementReview, MeasurementPanel and Capturas keep view & technique hid
   assert.match(capturasFinished, /m-tech-dot bad/);
   assert.match(capturasFinished, /Vista A2C: TAPSE se mide en A4C\./);
 });
+
+test('MeasurementReview splits wrapped strip traces across W → 0 into disconnected SVG path subpaths', () => {
+  const spc = 2 / 640;
+  const strip = {
+    kind: 'spectral' as const,
+    x: 0,
+    y: 100,
+    width: 640,
+    height: 200,
+    columns: 640,
+    headColumn: 400,
+    headTimeS: 10,
+    secondsPerColumn: spc,
+    topValue: 2,
+    bottomValue: -2,
+    acquisitionId: 3,
+  };
+  const baseVti: Measurement = {
+    ...makeSimpson('vti-wrap-rev', 'lv-edv-simpson', 'a5c', 2, false),
+    measurementId: 'lvot-vti',
+    label: 'VTI TSVI',
+    kind: 'vti',
+    value: 20,
+    units: 'cm',
+    modality: 'pw',
+    captureStrip: strip,
+    geometry: [
+      { x: 620, y: 200 },
+      { x: 636, y: 140 },
+      { x: 4, y: 120 },
+      { x: 24, y: 200 },
+    ],
+    evidence: {
+      png: MOCK_EVIDENCE.png,
+      sector: { ...MOCK_EVIDENCE.sector, width: 640 },
+      strip,
+    },
+  };
+  const wrappedHtml = renderWithStore(
+    createElement(MeasurementReview, { measurement: baseVti, onClose: () => {} }),
+    { measurements: [baseVti] },
+  );
+  const dMatch = /<path data-trace="" d="([^"]+)"/.exec(wrappedHtml);
+  assert.ok(dMatch, `expected wrapped <path data-trace>, got ${wrappedHtml}`);
+  const subpaths = dMatch[1]!.split(' M ');
+  assert.equal(subpaths.length, 2, 'wrapped strip trace must split into 2 disconnected SVG subpaths');
+  const parseCoords = (s: string) =>
+    [...s.matchAll(/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
+  const seg0 = parseCoords(subpaths[0]!);
+  const seg1 = parseCoords(subpaths[1]!);
+  assert.ok(Math.abs(seg0.at(-1)![0] - 640) < 1e-6 && Math.abs(seg0.at(-1)![1] - 130) < 1e-6);
+  assert.ok(Math.abs(seg1[0]![0] - 0) < 1e-6 && Math.abs(seg1[0]![1] - 130) < 1e-6);
+  assert.doesNotMatch(wrappedHtml, /<polyline data-trace=/);
+
+  // Non-wrapped strip trace keeps <polyline data-trace="">
+  const plainVti: Measurement = {
+    ...baseVti,
+    id: 'vti-plain-rev',
+    geometry: [
+      { x: 100, y: 200 },
+      { x: 140, y: 140 },
+      { x: 180, y: 200 },
+    ],
+  };
+  const plainHtml = renderWithStore(
+    createElement(MeasurementReview, { measurement: plainVti, onClose: () => {} }),
+    { measurements: [plainVti] },
+  );
+  assert.match(plainHtml, /<polyline data-trace="" points="[^"]+"/);
+});

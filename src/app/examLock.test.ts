@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
+import { frameBus } from '@/app/frameBus';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -114,5 +115,61 @@ describe('a finished exam is closed, as its confirmation says', () => {
     assert.equal(examClosed({ mode: 'guided', examFinished: true }), false);
     assert.equal(examClosed({ mode: 'exam', examFinished: false }), false);
     assert.equal(examClosed({ mode: 'exam', examFinished: true }), true);
+  });
+
+  it('keeps all acquisition setters immutable once the exam is finished and blocks resetProbe while frozen', async () => {
+    // 1) In practice/live, moving the probe works; freezing holds resetProbe as well as setProbe/nudgeProbe
+    get().setMode('sandbox');
+    get().setProbe({ u: 5, rotationDeg: 25, tiltDeg: 10 });
+    const movedProbe = get().probe;
+    get().toggleFreeze();
+    assert.equal(get().frozen, true);
+    get().resetProbe();
+    assert.deepEqual(get().probe, movedProbe, 'resetProbe must be a no-op while frozen');
+    get().toggleFreeze();
+
+    // 2) Finished exam locks EVERY acquisition setter (settings, TGC, autoOpt, color, spectral, cursor, patient, probe)
+    finishedExam();
+    const snap = {
+      settings: get().settings,
+      color: get().color,
+      spectral: get().spectral,
+      cursorThetaRad: get().cursorThetaRad,
+      gateDepthCm: get().gateDepthCm,
+      patient: get().patient,
+      probe: get().probe,
+    };
+    const origReq = frameBus.request;
+    let autoOptCalls = 0;
+    frameBus.request = (req) => {
+      if (req.kind === 'autoOpt') autoOptCalls++;
+      return Promise.resolve({ kind: 'autoOpt', gainDb: 12, tgcDb: [5, 5, 0, 0, 0, 0, 0, 0] });
+    };
+    try {
+      get().setSettings({ depthCm: 24, gainDb: 15, dynamicRangeDb: 45, zoom: 2 });
+      get().setTgc(0, 12);
+      get().resetTgc();
+      get().autoOptimize();
+      await new Promise((r) => setTimeout(r, 0));
+      get().setColor({ scaleMps: 0.4, baselineShiftMps: 0.2, invert: true, boxRMaxCm: 10 });
+      get().resetColorBox();
+      get().setSpectral({ scaleMps: 6, baselineShiftMps: -1, gainDb: 10, invert: true });
+      get().setCursor(0.3, 12);
+      get().setPatient({ respiration: 'inspiration', position: 'supine' });
+      get().setProbe({ u: 8 });
+      get().nudgeProbe({ rotationDeg: 15 });
+      get().resetProbe();
+
+      assert.equal(autoOptCalls, 0, 'autoOptimize must not dispatch while exam is closed');
+      assert.deepEqual(get().settings, snap.settings);
+      assert.deepEqual(get().color, snap.color);
+      assert.deepEqual(get().spectral, snap.spectral);
+      assert.equal(get().cursorThetaRad, snap.cursorThetaRad);
+      assert.equal(get().gateDepthCm, snap.gateDepthCm);
+      assert.deepEqual(get().patient, snap.patient);
+      assert.deepEqual(get().probe, snap.probe);
+    } finally {
+      frameBus.request = origReq;
+    }
   });
 });

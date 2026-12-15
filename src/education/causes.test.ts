@@ -23,7 +23,7 @@ import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 
 type GainReading = Pick<
   ViewAnalysis,
-  'overgain' | 'darkMyocardium' | 'reducedPowerDb' | 'noiseLimitedPower' | 'lvTgcDb' | 'lvBloodTgcDb'
+  'overgain' | 'darkMyocardium' | 'reducedPowerDb' | 'noiseLimitedPower' | 'clutterLimitedFundamental' | 'lvTgcDb' | 'lvBloodTgcDb'
 >;
 
 /** A recognised view whose only failing component is the gain, with what the gain check read. */
@@ -978,6 +978,83 @@ describe('Tutor TGC coherence between hints and «Por qué»', () => {
       assert.ok(highCause && /TGC está subida/.test(highCause.cause), JSON.stringify(highCause));
     } finally {
       core.dispose();
+    }
+  });
+});
+
+describe('Fundamental clutter-limited contrast tutor (no gain/THI infinite loop)', () => {
+  it('directs the learner to enable THI instead of raising gain when clutterLimitedFundamental is set', () => {
+    const fundamental = settings({ harmonics: false, gainDb: -14 });
+    const v = gainFailing({ overgain: false, darkMyocardium: true, clutterLimitedFundamental: true });
+
+    const hint = gainHint(false, true, null, '2d', fundamental, 0, false, 0, true);
+    assert.match(hint, /activa THI/i);
+    assert.doesNotMatch(hint, /[Ss]ube la ganancia\./);
+
+    const [cause] = explainAnalysis(v, fundamental, '2d');
+    assert.equal(cause?.code, 'under-gain');
+    assert.equal(cause?.remedy, 'Activa THI.');
+    assert.match(cause?.cause ?? '', /THI apagado/);
+    assert.doesNotMatch(cause?.remedy ?? '', /[Ss]ube la ganancia/);
+
+    // Under a shadow, does not strip «; no subas la ganancia» because the remedy is THI, not raising gain
+    const withShadow = explainAnalysis({ ...v, shadowFraction: 0.4 }, fundamental, '2d');
+    assert.match(withShadow.find((c) => c.code === 'shadowing')!.remedy, /; no subas la ganancia\.$/);
+
+    // Reduced transmit power keeps precedence over clutterLimitedFundamental
+    const lowPower = settings({ harmonics: false, powerDb: -10, gainDb: -3 });
+    const [rp] = explainAnalysis({ ...v, reducedPowerDb: -10 }, lowPower, '2d');
+    assert.equal(rp?.code, 'reduced-power');
+    assert.match(gainHint(false, true, -10, '2d', lowPower, 0, false, 0, true), /^Potencia reducida/);
+
+    // Without clutterLimitedFundamental (or with THI already on), UNDER_GAIN stays unchanged
+    assert.deepEqual(explainAnalysis(gainFailing({ overgain: false, darkMyocardium: true }), fundamental, '2d'), [UNDER_GAIN]);
+    assert.deepEqual(explainAnalysis(v, settings({ harmonics: true }), '2d'), [UNDER_GAIN]);
+  });
+
+  it('in the simulator, fundamental mode after Auto-Opt directs to THI while severe −20 dB undergain still asks to raise gain', () => {
+    const inp = baseInput({ rendererBackend: 'procedural', quality: 'low' });
+    for (const caseId of ['normal-excellent-window', 'hfref-severe-mr'] as const) {
+      const core = new SimulatorCore(loadCaseById(caseId), inp);
+      try {
+        const a4c = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
+        const s0 = { ...inp.settings, harmonics: false };
+        core.setInput({ ...inp, probe: a4c, settings: s0 });
+        for (let i = 0; i < 6; i++) core.step(0.05);
+        const opt = core.request({ kind: 'autoOpt' });
+        assert.ok(opt?.kind === 'autoOpt');
+
+        const sAuto = { ...s0, gainDb: opt.gainDb, tgcDb: opt.tgcDb };
+        core.setInput({ ...inp, probe: a4c, settings: sAuto });
+        for (let i = 0; i < 6; i++) core.step(0.05);
+        const vAuto = core.lastView!;
+        assert.equal(vAuto.overgain, false, `${caseId} autoOpt overgain`);
+        assert.equal(vAuto.darkMyocardium, true, `${caseId} autoOpt darkMyocardium`);
+        assert.equal(vAuto.clutterLimitedFundamental, true, `${caseId} autoOpt clutterLimitedFundamental`);
+        assert.ok(
+          vAuto.hints.some((h) => /activa THI/i.test(h)),
+          `${caseId} hints: ${JSON.stringify(vAuto.hints)}`,
+        );
+        assert.ok(
+          !vAuto.hints.some((h) => /Sube la ganancia\./.test(h)),
+          `${caseId} must not loop back to Sube la ganancia: ${JSON.stringify(vAuto.hints)}`,
+        );
+        const autoCause = explainAnalysis(vAuto, sAuto, '2d', inp.patient).find((c) => c.code === 'under-gain');
+        assert.equal(autoCause?.remedy, 'Activa THI.', `${caseId} cause: ${JSON.stringify(autoCause)}`);
+
+        // Severe genuine undergain (−20 dB) keeps standard «Ganancia insuficiente»
+        const sLow = { ...s0, gainDb: -20 };
+        core.setInput({ ...inp, probe: a4c, settings: sLow });
+        for (let i = 0; i < 6; i++) core.step(0.05);
+        const vLow = core.lastView!;
+        assert.equal(vLow.clutterLimitedFundamental, undefined, `${caseId} −20 dB must not set clutterLimitedFundamental`);
+        assert.ok(
+          vLow.hints.includes('Ganancia insuficiente: el miocardio se ve oscuro. Sube la ganancia.'),
+          `${caseId} −20 dB hints: ${JSON.stringify(vLow.hints)}`,
+        );
+      } finally {
+        core.dispose();
+      }
     }
   });
 });

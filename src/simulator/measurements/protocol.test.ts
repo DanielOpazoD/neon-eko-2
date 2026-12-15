@@ -162,15 +162,33 @@ test('the LV basal diameter is an unscored end-diastolic A4C caliper, invalid on
   assert.equal(finding('a4c', Array<number>(24).fill(Structure.RvCavity), 'placement'), 'invalid');
 });
 
-test('tricuspid-e is an early-diastolic A4C PW velocity with end-expiratory truth across all cases and outside MEASURE_CHAINS', () => {
+test('tricuspid-e is an early-diastolic A4C/RV-focused PW velocity with end-expiratory truth across all cases and outside MEASURE_CHAINS', () => {
   const spec = getMeasurementSpec('tricuspid-e')!;
   assert.ok(spec);
   assert.deepEqual([spec.kind, spec.units, spec.tool, spec.phase, spec.group], ['velocity', 'm/s', 'velocity', 'early-diastole', 'right']);
   assert.deepEqual(spec.modalities, ['pw']);
-  assert.deepEqual(spec.views, ['a4c']);
+  assert.deepEqual(spec.views, ['a4c', 'rv-focused']);
   assert.deepEqual(spec.placement?.structures, [Structure.RvCavity, Structure.TricuspidValve]);
   assert.equal(spec.maxAngleDeg, 25);
   assert.equal(spec.tolerancePct, 15);
+  for (const viewId of ['a4c', 'rv-focused'] as const) {
+    const t = evaluateTechnique(spec, {
+      modality: 'pw',
+      viewId,
+      viewScore: 90,
+      phase: 0.55,
+      phaseMarks: null,
+      gate: {
+        structure: Structure.TricuspidValve,
+        tissue: 1,
+        flowPresent: true,
+        flowAngleDeg: 10,
+        lineStructures: [Structure.RvCavity, Structure.TricuspidValve],
+      },
+    });
+    assert.equal(t.findings.find((f) => f.code === 'view')?.level, 'ok', viewId);
+    assert.equal(t.score, 1, viewId);
+  }
   for (const c of CASE_INPUTS) {
     const def = loadCaseById(c.id);
     const fixed = computeGroundTruth(def);

@@ -725,3 +725,75 @@ describe('Auto-Opt convergence with interpolated TGC in HIGH tier', () => {
     );
   });
 });
+
+describe('Auto-Opt clipping recovery (0/255) and unvoted TGC clamping', () => {
+  it('clamps extreme unvoted TGC bands to ±AUTO_OPT_TGC_LIMIT_DB while preserving bands already inside ±6 dB', () => {
+    const p = phantom(-20, 20, 0.8, [0, 7]); // bands 0 and 7 have zero myocardium samples
+    const s = settingsWith(0, [-15, 0, 0, 0, 0, 0, 0, 15]);
+    const o = press(p, s);
+    assert.equal(o.tgcDb[0], -AUTO_OPT_TGC_LIMIT_DB, 'unvoted -15 dB clamped to -6 dB');
+    assert.equal(o.tgcDb[7], AUTO_OPT_TGC_LIMIT_DB, 'unvoted +15 dB clamped to +6 dB');
+
+    const sMild = settingsWith(0, [-4, 0, 0, 0, 0, 0, 0, 4]);
+    const oMild = press(p, sMild);
+    assert.equal(oMild.tgcDb[0], -4, 'unvoted -4 dB within ±6 dB is preserved');
+    assert.equal(oMild.tgcDb[7], 4, 'unvoted +4 dB within ±6 dB is preserved');
+  });
+
+  it('recovers in one press from extreme low and high gain under narrow DR 30 without false floor-clip capping', () => {
+    const caseDef = loadCaseById('normal-excellent-window');
+    const models = buildCaseModels(caseDef, REST_PATIENT);
+    const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+    for (const g0 of [-30, -20, 20] as const) {
+      const inp = baseInput({ probe });
+      inp.settings = { ...inp.settings, dynamicRangeDb: 30, gainDb: g0 };
+      const core = new SimulatorCore(caseDef, inp);
+      try {
+        const rr = core.models.tables.rrS;
+        for (let k = 0; k < 12; k++) core.step(rr / 12);
+        const opt = core.request({ kind: 'autoOpt' });
+        assert.ok(opt?.kind === 'autoOpt');
+        core.setInput({ ...inp, settings: { ...inp.settings, gainDb: opt.gainDb, tgcDb: opt.tgcDb } });
+        let badHints = 0;
+        for (let k = 0; k < 20; k++) {
+          core.step(rr / 20);
+          const v = core.lastView;
+          if (v && (v.darkMyocardium || v.overgain) && v.components.gain < 0.7) badHints++;
+        }
+        assert.equal(badHints, 0, `DR30 gain=${g0} -> opt gain=${opt.gainDb} left ${badHints}/20 bad gain hints`);
+      } finally {
+        core.dispose();
+      }
+    }
+  });
+
+  it('uses p05 tail estimation when both myocardium and blood clip at 255', () => {
+    // Non-saturated p05 while both medians saturate at 255: first press pulls blood below overgain (<= 74) and unclips myocardium
+    const pPartial = phantom(-16, 12, 0.3);
+    const sWhite = { ...settingsWith(24), dynamicRangeDb: 30 };
+    const shownPartial = render(pPartial, sWhite);
+    assert.equal(bandMedian(shownPartial, pPartial, Tissue.Myocardium, 2), 255, 'myocardium clipped at 255');
+    assert.equal(bandMedian(shownPartial, pPartial, Tissue.Blood, 2), 255, 'blood clipped at 255');
+    const optPartial = computeAutoOpt(shownPartial, pPartial.tissue, SPEC, sWhite);
+    const sAfter1 = apply(sWhite, optPartial);
+    const afterPartial = render(pPartial, sAfter1);
+    assert.ok(bandMedian(afterPartial, pPartial, Tissue.Myocardium, 2) < 255, 'first press unclips myocardium');
+    assert.ok(
+      bandMedian(afterPartial, pPartial, Tissue.Blood, 2) <= 74,
+      `first press pulls blood below overgain fence (got ${bandMedian(afterPartial, pPartial, Tissue.Blood, 2)})`,
+    );
+    const afterPartial2 = render(pPartial, apply(sAfter1, computeAutoOpt(afterPartial, pPartial.tissue, SPEC, sAfter1)));
+    assert.ok(
+      bandMedian(afterPartial2, pPartial, Tissue.Blood, 2) <= AUTO_OPT_BLOOD_CAP_GREY + 2,
+      'second press settles blood at cap',
+    );
+
+    // Total whiteout (even p05 clipped at 255): still drops gain aggressively by an extra tail step
+    const pFull = phantom(-10, 12, 0.3);
+    const shownFull = render(pFull, sWhite);
+    const optFull = computeAutoOpt(shownFull, pFull.tissue, SPEC, sWhite);
+    const afterFull = render(pFull, apply(sWhite, optFull));
+    assert.ok(optFull.gainDb <= -9, `expected aggressive pull-down from +24 dB, got ${optFull.gainDb}`);
+    assert.ok(bandMedian(afterFull, pFull, Tissue.Blood, 2) < 90, 'total whiteout unclips blood on first press');
+  });
+});
