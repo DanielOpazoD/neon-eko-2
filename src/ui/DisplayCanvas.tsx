@@ -10,6 +10,7 @@ import {
   useStructureHover,
   type SimStore,
 } from '@/app/store';
+import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import {
   ammAngleFromDrag,
@@ -20,9 +21,11 @@ import {
   type SectorPointCm,
 } from '@/simulator/core/anatomicalMmode';
 import type { SimOutput } from '@/simulator/core/protocol';
+import type { SpectralModality } from '@/simulator/doppler/spectral/spectrum';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { hasCursorDepth, isStripModality } from '@/simulator/renderer/modality';
 import { pixelToPolar, polarToPixel } from '@/simulator/renderer/scanConvert';
+import type { ImagingModality } from '@/simulator/renderer/types';
 import { paintedFrames } from '@/app/measurementEvidence';
 import { useCallback, useEffect, useRef } from 'react';
 import { cineOffsetAtX, cineOffsetOnEcg, ecgLayoutOf } from './ecgTrace';
@@ -50,6 +53,18 @@ import {
   resizeColorBoxFromHandle,
   type ColorBoxHandleId,
 } from './display/colorBoxHandles';
+import {
+  colorBaselineFromDrag,
+  colorScaleFromDrag,
+  dopplerScaleCursor,
+  hitTestDopplerScaleControl,
+  readHudTopClearY,
+  spectralBaselineFromDrag,
+  spectralScaleFromDrag,
+  type ActiveDopplerControl,
+  type DopplerScaleControlId,
+  type DopplerScaleHit,
+} from './display/dopplerScaleHandles';
 import { hitTestMeasurementVertex, recomputeEditedMeasurement } from './display/measurementEdit';
 import { computeLivePreview } from './display/measurementPreview';
 import {
@@ -142,6 +157,10 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   const hoveredColorHandleRef = useRef<ColorBoxHandleId | 'move' | null>(null);
   /** Hovered or dragged Adjustable Anatomical M-Mode (AMM) handle (ref-only). */
   const hoveredAmmHandleRef = useRef<AmmHandleId | null>(null);
+  /** Hovered or dragged Doppler baseline / velocity scale control (ref-only). */
+  const hoveredDopplerRef = useRef<DopplerScaleHit | null>(null);
+  /** Cleanup closure for active window-level mouse listeners during edge-safe Doppler drags. */
+  const cleanupWindowDragRef = useRef<(() => void) | null>(null);
   /** Screen-space hitboxes of the × delete buttons on visible measurement value chips. */
   const chipDeleteTargetsRef = useRef<MeasurementChipDeleteTarget[]>([]);
   /** Measurement id whose on-screen × delete button is currently hovered (ref-only). */
@@ -164,6 +183,10 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       | 'lasso'
       | 'measure-vertex'
       | 'teach-arrow'
+      | 'spectral-baseline'
+      | 'spectral-scale'
+      | 'color-baseline'
+      | 'color-scale'
       | 'none';
     startX: number;
     startY: number;
@@ -171,6 +194,11 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     handleId?: ColorBoxHandleId;
     ammHandle?: 'p0' | 'p1';
     ammCenter?: SectorPointCm;
+    dopplerStartScale?: number;
+    dopplerStartBaseline?: number;
+    dopplerBarSpanPx?: number;
+    dopplerHorizontal?: boolean;
+    dopplerModality?: ImagingModality;
     /** review marker being dragged (decision 135) and whether it has moved */
     markerId?: string;
     /** measurement vertex being dragged on a frozen image */
@@ -253,6 +281,16 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         (hoveredAmmHandleRef.current !== null ||
           dragRef.current.kind === 'amm-rotate' ||
           dragRef.current.kind === 'amm-move');
+      const keepDopplerCursor =
+        state.activeTool === 'none' &&
+        !state.ui.reviewMode &&
+        !examClosed(state) &&
+        !(out.frozen && state.teachingPointerOn) &&
+        (hoveredDopplerRef.current !== null ||
+          dragRef.current.kind === 'spectral-baseline' ||
+          dragRef.current.kind === 'spectral-scale' ||
+          dragRef.current.kind === 'color-baseline' ||
+          dragRef.current.kind === 'color-scale');
       const keepDeleteCursor =
         hoveredDeleteIdRef.current !== null &&
         !state.ui.reviewMode &&
@@ -264,7 +302,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         (state.activeTool !== 'none' ||
           state.ui.reviewMode ||
           state.teachingPointerOn ||
-          (!out.frozen && !keepColorCursor && !keepAmmCursor))
+          (!out.frozen && !keepColorCursor && !keepAmmCursor && !keepDopplerCursor))
       )
         canvas.style.cursor = '';
       const pending = pendingRef.current;
@@ -323,6 +361,22 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
               ? 'center'
               : hoveredAmmHandleRef.current
           : null;
+      const canInteractDoppler =
+        state.activeTool === 'none' &&
+        !state.ui.reviewMode &&
+        !examClosed(state) &&
+        !(out.frozen && state.teachingPointerOn);
+      const dragKind = dragRef.current.kind;
+      const activeDopplerControl: ActiveDopplerControl | null = !canInteractDoppler
+        ? null
+        : dragKind === 'spectral-baseline' ||
+            dragKind === 'spectral-scale' ||
+            dragKind === 'color-baseline' ||
+            dragKind === 'color-scale'
+          ? { id: dragKind, dragging: true }
+          : hoveredDopplerRef.current
+            ? { id: hoveredDopplerRef.current.id, dragging: false }
+            : null;
       drawOverlay(
         canvas,
         out,
@@ -336,6 +390,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         hoveredDeleteIdRef.current,
         chipDeleteTargetsRef.current,
         activeAmmHover,
+        activeDopplerControl,
       );
     };
     const unsubFrame = frameBus.subscribe((out) => {
@@ -402,6 +457,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       if (outlinedStructure(next) !== outlinedStructure(prev)) redrawOverlay();
     });
     return () => {
+      cleanupWindowDragRef.current?.();
+      cleanupWindowDragRef.current = null;
       pendingSession.register(null);
       pendingSession.setCount(0);
       unsubFrame();
@@ -424,6 +481,150 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     const y = Math.max(0, Math.min(r.height, e.clientY - r.top));
     return { x: x * sx, y: y * sy };
   }, []);
+
+  const toLocalUnclamped = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } => {
+      const r = ovRef.current!.getBoundingClientRect();
+      const out = lastOutRef.current;
+      const sx = (out?.width ?? r.width) / (r.width || 1);
+      const sy = (out?.height ?? r.height) / (r.height || 1);
+      return { x: (clientX - r.left) * sx, y: (clientY - r.top) * sy };
+    },
+    [],
+  );
+
+  const isDopplerDragKind = (kind: string): kind is DopplerScaleControlId =>
+    kind === 'spectral-baseline' ||
+    kind === 'spectral-scale' ||
+    kind === 'color-baseline' ||
+    kind === 'color-scale';
+
+  const setDopplerHover = (next: DopplerScaleHit | null) => {
+    const prev = hoveredDopplerRef.current;
+    const changed =
+      (next?.id ?? null) !== (prev?.id ?? null) ||
+      Boolean(next?.horizontal) !== Boolean(prev?.horizontal);
+    hoveredDopplerRef.current = next;
+    if (changed) redrawOverlayRef.current();
+  };
+
+  const stopWindowDopplerDrag = () => {
+    cleanupWindowDragRef.current?.();
+    cleanupWindowDragRef.current = null;
+  };
+
+  const applyDopplerDrag = (p: { x: number; y: number }) => {
+    const hud = lastOutRef.current;
+    const d = dragRef.current;
+    if (!hud || !isDopplerDragKind(d.kind)) return;
+    const st = useSimStore.getState();
+    if (examClosed(st)) return;
+    const dx = p.x - d.startX;
+    const dy = p.y - d.startY;
+    const startScale = d.dopplerStartScale ?? 1;
+    const startBaseline = d.dopplerStartBaseline ?? 0;
+
+    if (d.kind === 'spectral-baseline') {
+      if (hud.frozen) return;
+      const mod = (d.dopplerModality ?? st.modality) as SpectralModality;
+      const nextBase = spectralBaselineFromDrag(
+        mod,
+        startBaseline,
+        dy,
+        hud.strip.height,
+        startScale,
+      );
+      if (nextBase !== st.spectral.baselineShiftMps) {
+        st.setSpectral({ baselineShiftMps: nextBase });
+      }
+      return;
+    }
+
+    if (d.kind === 'spectral-scale') {
+      if (hud.frozen) return;
+      const mod = (d.dopplerModality ?? st.modality) as SpectralModality;
+      const limits = acquisitionLimits(st);
+      const next = spectralScaleFromDrag(
+        mod,
+        startScale,
+        startBaseline,
+        dy,
+        limits.spectral.maxScaleMps,
+        Boolean(st.spectral.hprf),
+      );
+      if (
+        next.scaleMps !== st.spectral.scaleMps ||
+        next.baselineShiftMps !== st.spectral.baselineShiftMps
+      ) {
+        st.setSpectral(next);
+      }
+      return;
+    }
+
+    if (d.kind === 'color-baseline') {
+      const horizontal = Boolean(d.dopplerHorizontal);
+      const nextBase = colorBaselineFromDrag(
+        startBaseline,
+        horizontal ? dx : dy,
+        d.dopplerBarSpanPx ?? 100,
+        startScale,
+        horizontal,
+      );
+      if (nextBase !== st.color.baselineShiftMps) {
+        st.setColor({ baselineShiftMps: nextBase });
+      }
+      return;
+    }
+
+    if (d.kind === 'color-scale') {
+      if (hud.frozen) return;
+      const horizontal = Boolean(d.dopplerHorizontal);
+      const limits = acquisitionLimits(st);
+      const next = colorScaleFromDrag(
+        startScale,
+        startBaseline,
+        horizontal ? dx : dy,
+        limits.color.maxScaleMps,
+        horizontal,
+      );
+      if (
+        next.scaleMps !== st.color.scaleMps ||
+        next.baselineShiftMps !== st.color.baselineShiftMps
+      ) {
+        st.setColor(next);
+      }
+    }
+  };
+
+  const startWindowDopplerDrag = () => {
+    stopWindowDopplerDrag();
+    const onWinMove = (ev: MouseEvent) => {
+      if (isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) return;
+      if (!ovRef.current) return;
+      applyDopplerDrag(toLocalUnclamped(ev.clientX, ev.clientY));
+    };
+    const onWinUp = (ev: MouseEvent) => {
+      stopWindowDopplerDrag();
+      const r = ovRef.current?.getBoundingClientRect();
+      const outside =
+        !r ||
+        ev.clientX < r.left ||
+        ev.clientX > r.right ||
+        ev.clientY < r.top ||
+        ev.clientY > r.bottom;
+      if (outside) {
+        hoveredDopplerRef.current = null;
+        if (ovRef.current) ovRef.current.style.cursor = '';
+      }
+      onMouseUp();
+    };
+    window.addEventListener('mousemove', onWinMove);
+    window.addEventListener('mouseup', onWinUp);
+    cleanupWindowDragRef.current = () => {
+      window.removeEventListener('mousemove', onWinMove);
+      window.removeEventListener('mouseup', onWinUp);
+    };
+  };
 
   /**
    * A press on the image. `detail` is the click count (2 finishes a trace: a mouse double click or a finger double tap);
@@ -514,6 +715,55 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       st.setCineOffset(cineOffset);
       dragRef.current = { kind: 'cine', startX: p.x, startY: p.y };
       return;
+    }
+    // Direct drag of Doppler zero baseline & velocity scale (Spectral strip and Color/CMM bar)
+    if (!examClosed(st)) {
+      const dopplerHit = hitTestDopplerScaleControl(
+        p,
+        hud,
+        st.modality,
+        st.color,
+        readHudTopClearY(ovRef.current),
+        hitRadiusPx,
+      );
+      if (dopplerHit) {
+        if (detail === 2 && dopplerHit.id === 'spectral-baseline') {
+          st.setSpectral({ baselineShiftMps: 0 });
+          return;
+        }
+        if (detail === 2 && dopplerHit.id === 'color-baseline') {
+          st.setColor({ baselineShiftMps: 0 });
+          return;
+        }
+        const acq = hud.frozen && hud.acquisition ? hud.acquisition : null;
+        const resolvedColor = acq ? resolveFrozenColorSettings(acq.color, st.color) : st.color;
+        const resolvedModality = acq ? acq.modality : st.modality;
+        const isColorCtrl =
+          dopplerHit.id === 'color-baseline' || dopplerHit.id === 'color-scale';
+        const barSpanPx = dopplerHit.bar
+          ? dopplerHit.horizontal
+            ? dopplerHit.bar.bw
+            : dopplerHit.bar.bh
+          : 100;
+        dragRef.current = {
+          kind: dopplerHit.id,
+          startX: p.x,
+          startY: p.y,
+          dopplerStartScale: isColorCtrl ? resolvedColor.scaleMps : st.spectral.scaleMps,
+          dopplerStartBaseline: isColorCtrl
+            ? resolvedColor.baselineShiftMps
+            : st.spectral.baselineShiftMps,
+          dopplerBarSpanPx: barSpanPx,
+          dopplerHorizontal: dopplerHit.horizontal,
+          dopplerModality: resolvedModality,
+        };
+        hoveredDopplerRef.current = dopplerHit;
+        if (hoveredColorHandleRef.current !== null) hoveredColorHandleRef.current = null;
+        if (ovRef.current) ovRef.current.style.cursor = dopplerScaleCursor(dopplerHit);
+        if (touchPointerRef.current === null) startWindowDopplerDrag();
+        redrawOverlayRef.current();
+        return;
+      }
     }
     if (!hud.frozen && st.modality === 'color' && inSector) {
       const { rCm, thetaRad } = pixelToPolar(m, p.x, p.y);
@@ -693,6 +943,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
           redrawOverlayRef.current();
         }
         if (hitDelete) {
+          setDopplerHover(null);
           if (ovRef.current) ovRef.current.style.cursor = 'pointer';
           return;
         }
@@ -701,12 +952,13 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         redrawOverlayRef.current();
       }
       if (hud && p && st.activeTool !== 'none') {
+        setDopplerHover(null);
         hoverPtRef.current = p;
         if (hud.frozen) redrawOverlayRef.current();
       } else if (hoverPtRef.current !== null) {
         hoverPtRef.current = null;
       }
-      // Highlight draggable caliper handles on frozen images (zero React re-renders)
+      // Highlight draggable caliper handles (and frozen Color/CMM baseline) on frozen images (zero React re-renders)
       if (
         hud &&
         p &&
@@ -725,18 +977,62 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
           ? { measurementId: handle.measurementId, vertexIndex: handle.vertexIndex }
           : null;
         if (changed) redrawOverlayRef.current();
+        const onEcg = !handle && cineOffsetOnEcg(p, hud, st) !== null;
+        const dopplerHit =
+          !handle && !onEcg
+            ? hitTestDopplerScaleControl(
+                p,
+                hud,
+                st.modality,
+                st.color,
+                readHudTopClearY(ovRef.current),
+              )
+            : null;
+        setDopplerHover(dopplerHit);
         if (ovRef.current) {
           ovRef.current.style.cursor = handle
             ? 'grab'
-            : cineOffsetOnEcg(p, hud, st) !== null
+            : onEcg
               ? 'ew-resize'
-              : '';
+              : dopplerScaleCursor(dopplerHit);
         }
         return;
       }
       if (hoveredHandleRef.current !== null) {
         hoveredHandleRef.current = null;
         redrawOverlayRef.current();
+      }
+      // Highlight draggable Doppler baseline & velocity scale controls on live frames (takes priority over ROI/cursor)
+      if (
+        hud &&
+        p &&
+        !hud.frozen &&
+        st.activeTool === 'none' &&
+        !st.ui.reviewMode &&
+        !examClosed(st)
+      ) {
+        const dopplerHit = hitTestDopplerScaleControl(
+          p,
+          hud,
+          st.modality,
+          st.color,
+          readHudTopClearY(ovRef.current),
+        );
+        setDopplerHover(dopplerHit);
+        if (dopplerHit) {
+          if (hoveredColorHandleRef.current !== null) {
+            hoveredColorHandleRef.current = null;
+            redrawOverlayRef.current();
+          }
+          if (hoveredAmmHandleRef.current !== null) {
+            hoveredAmmHandleRef.current = null;
+            redrawOverlayRef.current();
+          }
+          if (ovRef.current) ovRef.current.style.cursor = dopplerScaleCursor(dopplerHit);
+          return;
+        }
+      } else {
+        setDopplerHover(null);
       }
       // Highlight draggable Color Doppler ROI box corners and body on live color frames
       if (
@@ -812,6 +1108,11 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       return;
     }
     if (!hud) return;
+    if (isDopplerDragKind(dragRef.current.kind)) {
+      if (cleanupWindowDragRef.current !== null) return;
+      applyDopplerDrag(toLocalUnclamped(e.clientX, e.clientY));
+      return;
+    }
     const p = toLocal(e);
     const st = useSimStore.getState();
     const m = hud.sector;
@@ -917,7 +1218,14 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   };
 
   const onMouseUp = () => {
+    stopWindowDopplerDrag();
     const d = dragRef.current;
+    if (isDopplerDragKind(d.kind)) {
+      dragRef.current = { kind: 'none', startX: 0, startY: 0 };
+      if (ovRef.current) ovRef.current.style.cursor = dopplerScaleCursor(hoveredDopplerRef.current);
+      redrawOverlayRef.current();
+      return;
+    }
     if (d.kind === 'marker' && d.moved && d.markerId) {
       // moved: ask the worker again for what lies under the new position, and outline the piece there
       const mk = useSimStore.getState().reviewMarkers.find((m) => m.id === d.markerId);
@@ -982,6 +1290,10 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       hoveredAmmHandleRef.current = null;
       redrawOverlayRef.current();
     }
+    if (hoveredDopplerRef.current !== null) {
+      hoveredDopplerRef.current = null;
+      redrawOverlayRef.current();
+    }
     if (hoveredDeleteIdRef.current !== null) {
       hoveredDeleteIdRef.current = null;
       redrawOverlayRef.current();
@@ -1038,6 +1350,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         }}
         onMouseUp={onMouseUp}
         onMouseLeave={() => {
+          if (cleanupWindowDragRef.current !== null) return;
           onMouseUp();
           clearHover();
         }}

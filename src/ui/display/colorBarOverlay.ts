@@ -87,6 +87,55 @@ export function computeColorBarGeometry(
   };
 }
 
+export interface ColorBarControlState {
+  id: 'color-baseline' | 'color-scale';
+  dragging: boolean;
+}
+
+export function drawTransientPill(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  anchorX: number,
+  anchorY: number,
+  align: 'left' | 'right' | 'center',
+  canvasW: number,
+  minY: number,
+  maxY: number,
+): void {
+  ctx.save();
+  ctx.font = canvasFont(10, 'mono');
+  const tw = ctx.measureText(text).width;
+  const padX = 6;
+  const w = Math.ceil(tw) + padX * 2;
+  const h = 18;
+  const r = 4;
+  let left =
+    align === 'right' ? anchorX - w : align === 'center' ? anchorX - w / 2 : anchorX;
+  left = Math.max(4, Math.min(canvasW - w - 4, left));
+  const top = Math.max(minY, Math.min(maxY - h, Math.round(anchorY - h / 2)));
+  ctx.fillStyle = 'rgba(10, 16, 24, 0.9)';
+  ctx.strokeStyle = 'rgba(110, 231, 183, 0.72)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(left + r, top);
+  ctx.lineTo(left + w - r, top);
+  ctx.quadraticCurveTo(left + w, top, left + w, top + r);
+  ctx.lineTo(left + w, top + h - r);
+  ctx.quadraticCurveTo(left + w, top + h, left + w - r, top + h);
+  ctx.lineTo(left + r, top + h);
+  ctx.quadraticCurveTo(left, top + h, left, top + h - r);
+  ctx.lineTo(left, top + r);
+  ctx.quadraticCurveTo(left, top, left + r, top);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#e6fff3';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, left + padX, top + h / 2 + 0.5);
+  ctx.restore();
+}
+
 /** Draw the physical Color Doppler / CMM velocity & variance legend bar directly from `colorMap`. */
 export function drawColorBar(
   ctx: CanvasRenderingContext2D,
@@ -98,6 +147,7 @@ export function drawColorBar(
   rightX: number,
   inward: boolean,
   hudTopClearY = 0,
+  activeControl: ColorBarControlState | null = null,
 ): void {
   const g = computeColorBarGeometry(
     modality,
@@ -110,6 +160,9 @@ export function drawColorBar(
     hudTopClearY,
   );
   const rgb: [number, number, number] = [0, 0, 0];
+  const scaleLit = activeControl?.id === 'color-scale';
+  const baseLit = activeControl?.id === 'color-baseline';
+  const dragging = Boolean(activeControl?.dragging);
   if (g.horizontal) {
     // Keep the signed Nyquist limits in the narrow margin above the M-mode strip.
     // A short second row, when enabled, still shows the variance palette.
@@ -124,10 +177,21 @@ export function drawColorBar(
         ctx.fillRect(g.bx + x, g.by + 7, 1, g.bh - 7);
       }
     }
+    if (scaleLit) {
+      ctx.strokeStyle = dragging ? '#6ee7b7' : 'rgba(110, 231, 183, 0.78)';
+      ctx.lineWidth = dragging ? 1.5 : 1;
+      ctx.strokeRect(g.bx - 1, g.by - 1, g.bw + 2, g.bh + 2);
+      ctx.lineWidth = 1;
+    }
     const zeroX = g.bx + g.bw * (-g.vBot / (2 * g.scale));
-    ctx.fillStyle = '#06080c';
-    ctx.fillRect(zeroX - 0.5, g.by, 1.5, g.bh);
-    ctx.fillStyle = '#cfd8e4';
+    ctx.fillStyle = baseLit ? (dragging ? '#6ee7b7' : '#a7f3d0') : '#06080c';
+    ctx.fillRect(
+      zeroX - (baseLit ? 1 : 0.5),
+      baseLit ? g.by - 3 : g.by,
+      baseLit ? 2 : 1.5,
+      baseLit ? g.bh + 6 : g.bh,
+    );
+    ctx.fillStyle = scaleLit ? '#ecfdf5' : '#cfd8e4';
     ctx.font = canvasFont(9, 'mono');
     ctx.textBaseline = 'middle';
     const labelsY = g.by + g.bh + 6;
@@ -138,6 +202,13 @@ export function drawColorBar(
     ctx.textAlign = 'center';
     ctx.fillText('m/s', g.bx + g.bw / 2, labelsY);
     ctx.textAlign = 'left';
+    if (dragging) {
+      const sign = g.baseline >= 0 ? '+' : '−';
+      const pill = scaleLit
+        ? `Nyquist ±${g.scale.toFixed(2)} m/s`
+        : `Base ${sign}${Math.abs(g.baseline).toFixed(2)} m/s`;
+      drawTransientPill(ctx, pill, g.bx + g.bw / 2, g.by - 12, 'center', width, 4, sectorH - 4);
+    }
     return;
   }
 
@@ -159,24 +230,42 @@ export function drawColorBar(
     }
   }
 
-  ctx.strokeStyle = 'rgba(185, 195, 208, 0.35)';
+  ctx.strokeStyle = scaleLit
+    ? dragging
+      ? '#6ee7b7'
+      : 'rgba(110, 231, 183, 0.8)'
+    : 'rgba(185, 195, 208, 0.35)';
+  ctx.lineWidth = scaleLit && dragging ? 1.5 : 1;
   ctx.strokeRect(g.bx - 0.5, g.by - 0.5, g.bw + 1, g.bh + 1);
-  ctx.strokeStyle = '#d7e0ea';
+  ctx.strokeStyle = baseLit ? (dragging ? '#6ee7b7' : '#a7f3d0') : '#d7e0ea';
+  ctx.lineWidth = baseLit ? 2 : 1;
   ctx.beginPath();
-  ctx.moveTo(g.bx - 3, g.yZero);
-  ctx.lineTo(g.bx + g.bw + 2, g.yZero);
+  ctx.moveTo(g.bx - (baseLit ? 6 : 3), g.yZero);
+  ctx.lineTo(g.bx + g.bw + (baseLit ? 5 : 2), g.yZero);
   ctx.stroke();
+  if (baseLit) {
+    // Minimalist tactile grip triangle on the outer right side (clear of left velocity/direction labels)
+    const tx = g.bx + g.bw + 6;
+    ctx.fillStyle = dragging ? '#6ee7b7' : '#a7f3d0';
+    ctx.beginPath();
+    ctx.moveTo(tx - 3, g.yZero);
+    ctx.lineTo(tx + 2, g.yZero - 3.5);
+    ctx.lineTo(tx + 2, g.yZero + 3.5);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.lineWidth = 1;
 
   const prevBase = ctx.textBaseline;
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#cfd8e4';
+  ctx.fillStyle = scaleLit ? '#ecfdf5' : '#cfd8e4';
   ctx.font = canvasFont(10, 'mono');
   const labelX = g.bx - 6;
   ctx.textAlign = 'right';
   ctx.fillText(g.topLabel, labelX, g.by + 5);
   ctx.fillText(g.botLabel, labelX, g.by + g.bh - 5);
   if (g.showZeroLabel) {
-    ctx.fillStyle = '#9aa8ba';
+    ctx.fillStyle = baseLit ? '#a7f3d0' : '#9aa8ba';
     ctx.fillText('0', labelX, g.yZero);
   }
   ctx.fillStyle = '#7f8a9a';
@@ -192,6 +281,14 @@ export function drawColorBar(
     ctx.font = canvasFont(8.5, 'mono');
     ctx.textAlign = 'center';
     ctx.fillText('V', g.bx + g.velW + (g.bw - g.velW) / 2, g.by - 7);
+  }
+  if (dragging) {
+    const sign = g.baseline >= 0 ? '+' : '−';
+    const pill = scaleLit
+      ? `Nyquist ±${g.scale.toFixed(2)} m/s`
+      : `Base ${sign}${Math.abs(g.baseline).toFixed(2)} m/s`;
+    const pillY = scaleLit ? g.by + g.bh / 2 : g.yZero;
+    drawTransientPill(ctx, pill, g.bx - 50, pillY, 'right', width, 6, sectorH - 6);
   }
   ctx.textBaseline = prevBase;
   ctx.textAlign = 'left';
