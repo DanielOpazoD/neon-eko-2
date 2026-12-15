@@ -236,21 +236,22 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
 }
 
 /** Relative strength of a focal deposit in cusp material coordinates. Restrict
- * the footprint to the basal/middle belly (`frac ∈ [0.06, 0.78]`, strictly 0 at
- * and beyond 0.78 so free-edge planimetry GOA is untouched). Aligned to AV_PHI0
- * with multi-frequency phase-offset nodules across belly and azimuth. */
+ * the footprint to the basal/middle belly (`frac ∈ [0.09, 0.67]`, strictly 0 at
+ * and beyond 0.67 so free-edge planimetry GOA and diastolic AR orifice are
+ * untouched). Aligned to AV_PHI0 with multi-frequency phase-offset nodules
+ * across belly and azimuth. */
 export function cuspCalciumPatch(frac: number, phi: number, cuspCount: number): number {
-  const axial = (frac - 0.42) / 0.36;
+  const axial = (frac - 0.38) / 0.29;
   const belly = Math.max(0, 1 - axial * axial);
   if (belly <= 0) return 0;
   const env = belly * (2 - belly);
   const p = cuspCount * (phi - AV_PHI0);
   const a1 = 0.5 + 0.5 * Math.cos(p + 0.45 * Math.sin(phi + 0.4));
-  const f1 = 0.5 + 0.5 * Math.cos(10.5 * frac - 2.6 + 0.6 * Math.sin(phi));
+  const f1 = 0.5 + 0.5 * Math.cos(12.5 * frac - 2.4 + 0.6 * Math.sin(phi));
   const a2 = 0.5 + 0.5 * Math.cos(2 * p - 1.2 + 0.5 * Math.cos(phi - 0.7));
-  const f2 = 0.5 + 0.5 * Math.cos(14.5 * frac - 6.8 - 0.5 * Math.cos(phi));
+  const f2 = 0.5 + 0.5 * Math.cos(16.5 * frac - 6.6 - 0.5 * Math.cos(phi));
   const a3 = 0.5 + 0.5 * Math.cos(p + 2.1 - 0.6 * Math.sin(2 * phi));
-  const f3 = 0.5 + 0.5 * Math.cos(12.0 * frac - 4.8 + 0.4 * Math.sin(2 * phi));
+  const f3 = 0.5 + 0.5 * Math.cos(14.0 * frac - 4.7 + 0.4 * Math.sin(2 * phi));
   const peak = Math.max(a1 * f1 * f1, 0.92 * a2 * f2 * f2, 0.85 * a3 * f3 * f3);
   const cuspBias = 0.85 + 0.15 * Math.cos(phi - 0.3);
   return Math.min(1, env * peak * cuspBias * 1.15);

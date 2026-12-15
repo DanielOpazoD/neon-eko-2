@@ -224,6 +224,7 @@ function heartEnvelope(
     rightAppendageLumen(A.raaBase, A.avCenter, 1, x, y, z, Boolean(m.atrialVolumeReference)) - LAA_WALL_CM,
     0.8,
   );
+  const outBlend = m.atrialVolumeReference ? 0.8 : 0.5;
   return smin(
     smin(
       smin(dLvEpi, dRvEpi, 0.8),
@@ -238,8 +239,8 @@ function heartEnvelope(
       ),
       0.8,
     ),
-    smin(rvotEpiDistance(A, fw, x, y, z), pulmonaryTrunkEpiDistance(A, x, y, z), 0.8),
-    0.8,
+    smin(rvotEpiDistance(A, fw, x, y, z), pulmonaryTrunkEpiDistance(A, x, y, z), outBlend),
+    outBlend,
   );
 }
 
@@ -499,7 +500,7 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
   // the cardiac silhouette is the smooth union of the epicardial surfaces: the grooves between chambers and
   // the space between outflow and root are filled with epicardial fat, and one pericardium wraps the whole heart
   // the sac lies against the descending aorta, esophagus and vertebral body and does not run into them (decision 273)
-  const outBlend = m.atrialVolumeReference ? 0.8 : 0.38;
+  const outBlend = m.atrialVolumeReference ? 0.8 : 0.5;
   const rawEpi = smin(
     smin(smin(dLvSac, dRvEpi, 0.8), smin(dLaEpi, dRaEpi, 0.8), avGrooveBlend(c.zHinge - z)),
     smin(dRvotEpi, dPaEpi, outBlend),

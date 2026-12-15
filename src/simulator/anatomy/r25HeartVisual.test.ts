@@ -11,7 +11,9 @@ import { PA_WALL_CM, pulmonaryTrunkEpiDistance } from './greatVessels';
 import { ROOT_EXCURSION, torsoToHeart } from './heartFrame';
 import { classifyHeart, computeHeartPose } from './heartModel';
 import { lvSegmentCode } from './lvSegments';
-import { PV_COURSE, PV_LEFT_SUP_Y_ANALYTIC } from './pulmonaryVeins';
+import { PV_COURSE, PV_LEFT_SUP_Y_ANALYTIC, pulmonaryVeinCourseY, pulmonaryVeinSegment } from './pulmonaryVeins';
+import { atrialScale } from './classify/atria';
+import { buildFlowParams, sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import { rvCrescent } from './rv';
 import { makeSample, Structure, Tissue } from './tissue';
 
@@ -79,9 +81,11 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
     const { heart } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
     const A = heartAnchors(heart);
     const Aref = heartAnchors(atrialReferenceHeart(heart));
-    assert.equal(A.papAzAL, 0.30);
+    assert.equal(A.papAzAL, 0.26);
     assert.equal(A.papAzPM, -2.4);
+    assert.equal(A.papR, 0.62);
     assert.equal(Aref.papAzAL, -0.5);
+    assert.equal(Aref.papR, 0.55);
     assert.equal(lvSegmentCode(A.papAzAL, 0.5, A.rvAzA, A.rvAzP), 12);
 
     const psaxPm = sampleSector('normal-excellent-window', 'psax-pm', 0.0);
@@ -110,7 +114,7 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
     const r = 3.2;
     const resIn = new Float64Array(3);
     const resOut = new Float64Array(3);
-    const eps = 0.005;
+    const eps = 0.0005;
 
     for (const grooveAz of [A.rvAzA, A.rvAzP]) {
       const sign = grooveAz === A.rvAzA ? -1 : 1;
@@ -120,8 +124,8 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
       rvCrescent(heart, hp, A, r * Math.cos(azIn), r * Math.sin(azIn), z, norm(azIn), resIn);
       rvCrescent(heart, hp, A, r * Math.cos(azOut), r * Math.sin(azOut), z, norm(azOut), resOut);
       assert.ok(
-        Math.abs(resOut[0]! - resIn[0]!) < 0.08,
-        `Groove az=${grooveAz.toFixed(2)} jump too large: in=${resIn[0]!.toFixed(3)}, out=${resOut[0]!.toFixed(3)}`,
+        Math.abs(resOut[0]! - resIn[0]!) < 0.01,
+        `Groove az=${grooveAz.toFixed(2)} jump too large: in=${resIn[0]!.toFixed(4)}, out=${resOut[0]!.toFixed(4)}`,
       );
       assert.ok(resOut[0]! >= 0, 'RV cavity (dRv < 0) must never extend past interventricular grooves');
       // Rodero CT reference retains the 1e3 sentinel outside the groove span
@@ -135,51 +139,84 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
     assert.ok(Math.abs(resIn[0]! - resOut[0]!) < 0.03, 'rvCrescent must be continuous across az = 0');
   });
 
-  it('#4a suppresses the vertical LaWall spur at the bottom of tamponade PLAX LA while keeping non-effusion LA untouched', () => {
+  it('#4a eliminates pure interior LaWall spur in tamponade PLAX across diastole & systole while keeping non-effusion LA untouched', () => {
     const c = loadCaseById('pericardial-effusion-tamponade');
     const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
     const bm = canonicalBeam(getViewTarget('plax')!, heart, thorax);
     const s = makeSample();
-    const countInteriorSpur = (phase: number) => {
+    // Measure pure LaCavity -> LaWall+ -> LaCavity interior spur pixels (both lateral and radial) on the full 160x160 PLAX sector.
+    // Prior to R25 I2, tamponade PLAX had 18 lat / 11 rad pure spur pixels at ph=0.00 and 0 lat / 34 rad at ph=0.75.
+    const countPureInteriorSpur = (phase: number) => {
       const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
-      let spur = 0;
-      for (let row = 0; row < 40; row++) {
-        const r = 11.5 + (2.5 * row) / 39;
-        let seen = false;
-        let run = 0;
-        for (let col = 0; col < 80; col++) {
-          const th = ((-5 + (30 * col) / 79) * Math.PI) / 180;
+      const L = 160;
+      const S = 160;
+      const grid: Structure[][] = Array.from({ length: L }, () => new Array(S).fill(Structure.None));
+      for (let li = 0; li < L; li++) {
+        const th = ((-45 + (90 * (li + 0.5)) / L) * Math.PI) / 180;
+        const cf = Math.cos(th);
+        const sl = Math.sin(th);
+        for (let si = 0; si < S; si++) {
+          const r = (18 * (si + 0.5)) / S;
           const h = torsoToHeart(heart.frame, {
-            x: bm.origin.x + r * (bm.forward.x * Math.cos(th) + bm.lateral.x * Math.sin(th)),
-            y: bm.origin.y + r * (bm.forward.y * Math.cos(th) + bm.lateral.y * Math.sin(th)),
-            z: bm.origin.z + r * (bm.forward.z * Math.cos(th) + bm.lateral.z * Math.sin(th)),
+            x: bm.origin.x + r * (bm.forward.x * cf + bm.lateral.x * sl),
+            y: bm.origin.y + r * (bm.forward.y * cf + bm.lateral.y * sl),
+            z: bm.origin.z + r * (bm.forward.z * cf + bm.lateral.z * sl),
           });
-          const st = classifyHeart(heart, hp, h.x, h.y, h.z, s) ? s.structure : Structure.None;
-          if (st === Structure.LaCavity || st === Structure.PulmonaryVein) {
-            if (seen && run > 0) spur += run;
-            seen = true;
+          grid[li]![si] = classifyHeart(heart, hp, h.x, h.y, h.z, s) ? s.structure : Structure.None;
+        }
+      }
+      let latSpur = 0;
+      for (let si = 0; si < S; si++) {
+        let state = 0;
+        let run = 0;
+        for (let li = 0; li < L; li++) {
+          const st = grid[li]![si]!;
+          if (st === Structure.LaCavity) {
+            if (state === 2) latSpur += run;
+            state = 1;
             run = 0;
-          } else if (seen && st === Structure.LaWall) {
-            run++;
+          } else if (st === Structure.LaWall) {
+            if (state >= 1) {
+              state = 2;
+              run++;
+            }
           } else {
+            state = 0;
             run = 0;
           }
         }
       }
-      return spur;
+      let radSpur = 0;
+      for (let li = 0; li < L; li++) {
+        let state = 0;
+        let run = 0;
+        for (let si = 0; si < S; si++) {
+          const st = grid[li]![si]!;
+          if (st === Structure.LaCavity) {
+            if (state === 2) radSpur += run;
+            state = 1;
+            run = 0;
+          } else if (st === Structure.LaWall) {
+            if (state >= 1) {
+              state = 2;
+              run++;
+            }
+          } else {
+            state = 0;
+            run = 0;
+          }
+        }
+      }
+      return { latSpur, radSpur };
     };
 
-    // Baseline HEAD had 77 interior LaWall spur samples at ph=0.55 and 62 at ph=0.00
-    const spur55 = countInteriorSpur(0.55);
-    const spur00 = countInteriorSpur(0.0);
-    assert.ok(
-      spur55 <= 42,
-      `Expected tamponade PLAX ph=0.55 interior LaWall spur <= 42 (was 77), got ${spur55}`,
-    );
-    assert.ok(
-      spur00 <= 55,
-      `Expected tamponade PLAX ph=0.00 interior LaWall spur <= 55 (was 62), got ${spur00}`,
-    );
+    for (const ph of [0.0, 0.25, 0.55, 0.75]) {
+      const { latSpur, radSpur } = countPureInteriorSpur(ph);
+      assert.ok(
+        latSpur <= 5 && radSpur <= 5,
+        `Expected tamponade PLAX ph=${ph.toFixed(2)} pure interior LaWall spur <= 5 (lat & rad), got lat=${latSpur}, rad=${radSpur}`,
+      );
+    }
 
     // Non-effusion heart has compression === 0 so #4a effusion smoothing is strictly inactive
     const norm = loadCaseById('normal-excellent-window');
@@ -213,9 +250,12 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
     );
     assert.ok(Math.abs(dAtWall) < 1e-6, `Expected pulmonaryTrunkEpiDistance=0 at PA_WALL_CM, got ${dAtWall}`);
 
-    // 3. A4C PV[1] walled-off pocket eliminated while right superior PV[0] stays intact
+    // 3. A4C PV[1] walled-off pocket eliminated while right superior PV[0] stays intact, and Doppler flow stays synced
     assert.equal(PV_LEFT_SUP_Y_ANALYTIC, 0.25);
     assert.equal(PV_COURSE[4], 0.81);
+    assert.equal(pulmonaryVeinCourseY(1, false, 0), 0.25);
+    assert.equal(pulmonaryVeinCourseY(1, true, 0), 0.81);
+    assert.equal(pulmonaryVeinCourseY(1, false, 5 / 6), 0.81);
     const a4c = sampleSector('normal-excellent-window', 'a4c', 0.35);
     const leftPv = a4c.hits.filter(
       (h) => h.structure === Structure.PulmonaryVein && h.x > A.laCenter.x,
@@ -225,6 +265,56 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
     );
     assert.equal(leftPv.length, 0, `Normal A4C ES should have 0 isolated left PV[1] pocket hits, got ${leftPv.length}`);
     assert.ok(rightPv.length >= 15, `Normal A4C ES must keep right superior PV[0], got ${rightPv.length}`);
+
+    // Drawn LUPV (frac=0.75) carries full centerline systolic venous velocity (B3 geometry<->Doppler sync)
+    const normDef = loadCaseById('normal-excellent-window');
+    const normModels = buildCaseModels(normDef, REST_PATIENT);
+    const normFlow = buildFlowParams(normDef, normModels.heart, normModels.tables, normModels.thorax);
+    const phaseSys = 0.2;
+    const hpSys = computeHeartPose(
+      normModels.heart,
+      cycleStateAt(normModels.tables, phaseSys, normFlow.flowPeaks),
+    );
+    const seg = new Float64Array(6);
+    const zTop = A.laCenter.z - A.laR.z;
+    const zBottom = hpSys.zAnn + 0.25;
+    const bo = atrialScale(hpSys.laBooster, A.laReservoir, hpSys.state.contraction);
+    pulmonaryVeinSegment(
+      1,
+      A.laCenter,
+      A.laR,
+      bo,
+      0.5 * (zTop + zBottom),
+      0.5 * (zBottom - zTop),
+      seg,
+      { nx: A.laPostN.x, ny: A.laPostN.y, nz: A.laPostN.z, d: A.laPostD },
+      false,
+      0,
+    );
+    const x75 = seg[0]! + 0.75 * (seg[3]! - seg[0]!);
+    const y75 = seg[1]! + 0.75 * (seg[4]! - seg[1]!);
+    const z75 = seg[2]! + 0.75 * (seg[5]! - seg[2]!);
+    const sp = makeSample();
+    assert.ok(classifyHeart(normModels.heart, hpSys, x75 + hpSys.swingX, y75, z75, sp));
+    assert.equal(sp.structure, Structure.PulmonaryVein);
+    assert.equal(sp.tissue, Tissue.Blood);
+    const fs75 = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    const fs25 = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    sampleFlow(normFlow, normModels.tables, hpSys, phaseSys, x75, y75, z75, fs75, sp.structure);
+    sampleFlow(
+      normFlow,
+      normModels.tables,
+      hpSys,
+      phaseSys,
+      seg[0]! + 0.25 * (seg[3]! - seg[0]!),
+      seg[1]! + 0.25 * (seg[4]! - seg[1]!),
+      seg[2]! + 0.25 * (seg[5]! - seg[2]!),
+      fs25,
+      Structure.LaCavity,
+    );
+    const v75 = Math.hypot(fs75.vx, fs75.vy, fs75.vz);
+    const v25 = Math.hypot(fs25.vx, fs25.vy, fs25.vz);
+    assert.ok(fs75.present === 1 && v75 > 0.35 && v75 >= 0.95 * v25, `LUPV frac=0.75 velocity mismatch: ${v75.toFixed(3)} vs ${v25.toFixed(3)}`);
   });
 
   it('#9 restores in-plane PV cusp in PSAX-AV systole and removes the 9 o-clock systolic RaWall wing', () => {
@@ -244,23 +334,69 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
       floatingRaWall.length <= 20,
       `PSAX-AV systole 9 o'clock floating RaWall wing should be eliminated (<=20 hits), got ${floatingRaWall.length}`,
     );
-    // RaCavity blood remains intact
+    // RaCavity blood remains intact AND watertight (0 sleeve-zone holes across views & cases)
     const raCav = psaxSys.hits.filter((h) => h.structure === Structure.RaCavity);
     assert.ok(raCav.length > 500, `PSAX-AV systole must keep RaCavity intact, got ${raCav.length}`);
+
+    const ext = new Set([
+      Structure.EpicardialFat,
+      Structure.Pericardium,
+      Structure.None,
+      Structure.PericardialEffusion,
+    ]);
+    const sp = makeSample();
+    let sleeveExtraHoles = 0;
+    for (const cid of ['normal-excellent-window', 'pericardial-effusion-tamponade', 'hocm-sam', 'aortic-regurgitation-severe'] as const) {
+      const { heart: hCase, thorax: tCase, tables: tabCase } = buildCaseModels(loadCaseById(cid), REST_PATIENT);
+      const refCase = atrialReferenceHeart(hCase);
+      const hpA = computeHeartPose(hCase, cycleStateAt(tabCase, 0.35));
+      const hpR = computeHeartPose(refCase, cycleStateAt(tabCase, 0.35));
+      for (const vw of ['psax-av', 'a4c', 'a5c', 'rv-focused', 'subcostal-4c'] as const) {
+        const bm = canonicalBeam(getViewTarget(vw)!, hCase, tCase);
+        for (let li = 0; li < 64; li++) {
+          const th = ((-45 + (90 * (li + 0.5)) / 64) * Math.PI) / 180;
+          const cf = Math.cos(th);
+          const sl = Math.sin(th);
+          for (let si = 0; si < 96; si++) {
+            const rRay = (18 * (si + 0.5)) / 96;
+            const px = bm.origin.x + rRay * (bm.forward.x * cf + bm.lateral.x * sl);
+            const py = bm.origin.y + rRay * (bm.forward.y * cf + bm.lateral.y * sl);
+            const pz = bm.origin.z + rRay * (bm.forward.z * cf + bm.lateral.z * sl);
+            const h = torsoToHeart(hCase.frame, { x: px, y: py, z: pz });
+            if (h.z <= -1.0) continue;
+            if (!classifyHeart(hCase, hpA, h.x, h.y, h.z, sp) || sp.structure !== Structure.RaCavity) continue;
+            let hitA = false;
+            let hitR = false;
+            for (const [dr, dl] of [[0.04, 0], [-0.04, 0], [0, 0.04], [0, -0.04]] as const) {
+              const nh = torsoToHeart(hCase.frame, {
+                x: px + dr * (bm.forward.x * cf + bm.lateral.x * sl) + dl * (-bm.forward.x * sl + bm.lateral.x * cf),
+                y: py + dr * (bm.forward.y * cf + bm.lateral.y * sl) + dl * (-bm.forward.y * sl + bm.lateral.y * cf),
+                z: pz + dr * (bm.forward.z * cf + bm.lateral.z * sl) + dl * (-bm.forward.z * sl + bm.lateral.z * cf),
+              });
+              if (!hitA && ext.has(classifyHeart(hCase, hpA, nh.x, nh.y, nh.z, sp) ? sp.structure : Structure.None)) hitA = true;
+              if (!hitR && ext.has(classifyHeart(refCase, hpR, nh.x, nh.y, nh.z, sp) ? sp.structure : Structure.None)) hitR = true;
+            }
+            if (hitA && !hitR) sleeveExtraHoles++;
+          }
+        }
+      }
+    }
+    assert.equal(sleeveExtraHoles, 0, `Expected 0 systolic RA sleeve-zone holes, got ${sleeveExtraHoles}`);
   });
 
-  it('#8 produces organic multi-nodular calcific AS texture with strict zero free-edge footprint and zero normal change', () => {
-    // Strictly 0 for frac >= 0.78 and frac <= 0.06 across all azimuths (bit-exact GOA planimetry)
+  it('#8 produces organic multi-nodular calcific AS texture with strict zero distal-third footprint (frac >= 0.67) and zero normal change', () => {
+    // Strictly 0 for frac >= 0.67 and frac <= 0.09 across all azimuths (bit-exact GOA planimetry & AR orifice)
     for (let k = 0; k < 36; k++) {
       const phi = -Math.PI + (2 * Math.PI * k) / 36;
-      assert.equal(cuspCalciumPatch(0.06, phi, 3), 0);
+      assert.equal(cuspCalciumPatch(0.09, phi, 3), 0);
+      assert.equal(cuspCalciumPatch(0.67, phi, 3), 0);
       assert.equal(cuspCalciumPatch(0.78, phi, 3), 0);
       assert.equal(cuspCalciumPatch(0.95, phi, 3), 0);
-      const mid = cuspCalciumPatch(0.42, phi, 3);
+      const mid = cuspCalciumPatch(0.38, phi, 3);
       assert.ok(mid >= 0 && mid <= 1, `cuspCalciumPatch out of [0,1]: ${mid}`);
     }
-    // Aligned around AV_PHI0 = 0.5 with nodular contrast along frac
-    const along = Array.from({ length: 15 }, (_, i) => cuspCalciumPatch(0.1 + i * 0.045, AV_PHI0, 3));
+    // Aligned around AV_PHI0 = 0.5 with nodular contrast along frac in [0.09, 0.67]
+    const along = Array.from({ length: 15 }, (_, i) => cuspCalciumPatch(0.11 + i * 0.038, AV_PHI0, 3));
     assert.ok(Math.max(...along) > 0.65, `Expected bright nodular peak at AV_PHI0, got ${Math.max(...along)}`);
     assert.ok(Math.min(...along) < 0.2, `Expected fibrous trough at AV_PHI0, got ${Math.min(...along)}`);
 
