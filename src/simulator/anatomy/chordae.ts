@@ -1,7 +1,7 @@
 import { mitralLeafletPoint, type MitralValve } from './mitralValve';
 import { skirtTip, type SkirtDesc } from './valveSkirt';
 
-export const CHORD_SEGMENTS = 15;
+export const CHORD_SEGMENTS = 19;
 export const CHORD_STRIDE = 7; // papillary end xyz, leaflet end xyz, radius (cm)
 
 /** Four mitral fans (both leaflets supplied by each papillary) and one anterior
@@ -43,6 +43,17 @@ export function buildChordae(
       bifurcate(pap, restriction);
     }
   }
+  // Central A2/P2 primary & strut chordae bridging AL/PM papillary tips to central leaflet body/margin
+  const papAL = paps.subarray(3);
+  const papPM = paps.subarray(11);
+  mitralLeafletPoint(mv, 0, -0.04, 0.80, a);
+  segment(papAL, a, 0.068 + 0.018 * restriction);
+  mitralLeafletPoint(mv, 1, -0.08, 1, a);
+  segment(papAL, a, 0.056 + 0.016 * restriction);
+  mitralLeafletPoint(mv, 0, 0.08, 0.82, a);
+  segment(papPM, a, 0.066 + 0.018 * restriction);
+  mitralLeafletPoint(mv, 1, 0.12, 1, a);
+  segment(papPM, a, 0.055 + 0.016 * restriction);
   skirtTip(tv, tv.zones[0]!, -0.50, a);
   skirtTip(tv, tv.zones[0]!, 0.40, b);
   bifurcate(rvPap.subarray(3), 0);

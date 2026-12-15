@@ -64,6 +64,10 @@ import {
   CLUTTER_RE_B,
   HETERO_FREQ,
   HETERO_DB_CARDIAC_FIBROUS,
+  LIVER_FINE_DB,
+  LIVER_FINE_FREQ,
+  LIVER_FINE_OFFSET,
+  lungClutterDecay,
   MITRAL_ANNULUS_BLOOD_SPECULAR,
   mitralAnnulusBackscatter,
   mitralInsertionShare,
@@ -78,7 +82,10 @@ import {
   heteroDb,
   MYO_ANISO_FLOOR,
   MYO_ANISO_RADIAL_EPS,
+  MYO_SHEET_NORM_SCALE,
+  MYO_SHEET_TANG_SCALE,
   myoCvibGain,
+  myoDisarrayGain,
   myoHelixGain,
   rvSeptalDiffuseGain,
   RV_CROSS_FIBRE_POWER,
@@ -90,8 +97,7 @@ import {
   PLEURA_SLOPE_WINDOW_CM,
   pleuralCoherence,
   pleuralIncidenceCos,
-  RINGDOWN_CM,
-  RINGDOWN_GAIN,
+  transducerRingdown,
   focusingGain,
   membraneWeight,
   coaptationWeight,
@@ -140,6 +146,7 @@ const [PRB_X, PRB_Y, PRB_Z] = PHASOR_RE_B;
 const [PIA_X, PIA_Y, PIA_Z] = PHASOR_IM_A;
 const [PIB_X, PIB_Y, PIB_Z] = PHASOR_IM_B;
 const [HET_X, HET_Y, HET_Z] = HETERO_OFFSET;
+const [LIVER_FX, LIVER_FY, LIVER_FZ] = LIVER_FINE_OFFSET;
 const [GR_X, GR_Y, GR_Z] = GRAIN_OFFSET;
 const [CAL_X, CAL_Y, CAL_Z] = CALCIUM_OFFSET;
 const [CRB_X, CRB_Y] = CLUTTER_RE_B;
@@ -317,7 +324,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
       ctx.contact,
       this.prefix,
       looks,
-      { re: this.clutRe, im: this.clutIm, heart: this.heartFlag, fAtten: ctx.fAtten },
+      {
+        re: this.clutRe,
+        im: this.clutIm,
+        heart: this.heartFlag,
+        fAtten: ctx.fAtten,
+        steerKTx: ctx.steerKTx,
+        steerKRx: ctx.steerKRx,
+      },
       ctx.spatialCompound,
       this.lungShare,
     );
@@ -610,6 +624,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const cardiacB = inH;
       let sigma = props.reflect;
       let reflection = props.specular;
+      let applyMyoIb = false;
       if (q.tissue === Tissue.Blood && harm) sigma *= BLOOD_HARMONIC_SIGMA;
       if (q.tissue === Tissue.Myocardium) {
         if (
@@ -636,7 +651,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             gMyo = Math.sqrt(gMyo * gMyo + RV_CROSS_FIBRE_POWER * Math.max(0, 1 - incidence));
           }
           sigma *= gMyo;
-          if (q.structure !== Structure.RvWall) sigma *= myoIb;
+          if (q.structure !== Structure.RvWall) applyMyoIb = true;
           // old infarct: the fibrotic, akinetic compact myocardium scatters more (only its reflectivity changes)
           if (scarDb > 0 && q.segment > 0 && q.scar > 0) sigma *= Math.pow(10, (scarDb * q.scar) / 20);
         } else if (
@@ -651,7 +666,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
               0.25 * papillaryFibreGain(dhzM);
           }
           sigma *= gPap;
-          if (q.structure === Structure.PapillaryMuscle) sigma *= myoIb;
+          if (q.structure === Structure.PapillaryMuscle) applyMyoIb = true;
         } else if (
           !inH ||
           (q.structure !== Structure.LaWall &&
@@ -698,16 +713,38 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (het > 0) {
         // Use the existing material patch for both tissue brightness and its reflection. The
         // angular law and distance tent still locate the echo. Additive calcium stays independent.
+        let hx = q.mx,
+          hy = q.my,
+          hz = q.mz;
+        if (q.tissue === Tissue.Myocardium) {
+          const mn = q.mx * q.nx + q.my * q.ny + q.mz * q.nz;
+          const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
+          hx = MYO_SHEET_TANG_SCALE * q.mx + dn * q.nx;
+          hy = MYO_SHEET_TANG_SCALE * q.my + dn * q.ny;
+          hz = MYO_SHEET_TANG_SCALE * q.mz + dn * q.nz;
+        }
         const patch = latticeNoise3(
-          q.mx * HETERO_FREQ + HET_X,
-          q.my * HETERO_FREQ + HET_Y,
-          q.mz * HETERO_FREQ + HET_Z,
+          hx * HETERO_FREQ + HET_X,
+          hy * HETERO_FREQ + HET_Y,
+          hz * HETERO_FREQ + HET_Z,
           latC,
         );
-        const contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
+        let contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
+        if (q.tissue === Tissue.Liver) {
+          const fine = latticeNoise3(
+            hx * LIVER_FINE_FREQ + LIVER_FX,
+            hy * LIVER_FINE_FREQ + LIVER_FY,
+            hz * LIVER_FINE_FREQ + LIVER_FZ,
+            latB,
+          );
+          contrastDb += (fine - 0.5) * LIVER_FINE_DB;
+        }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= materialGain;
+        if (applyMyoIb) sigma *= myoDisarrayGain(myoIb, patch, q.transmural);
         if (cardiacB && (connective || q.tissue === Tissue.Myocardium)) interfaceGain = materialGain;
+      } else if (applyMyoIb) {
+        sigma *= myoIb;
       }
       if (q.extraReflect > 0)
         sigma +=
@@ -769,7 +806,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           re,
           im,
           clutLoss,
-          1,
+          lungClutterDecay(r, lungEntryR, steer),
           null,
           steer,
         );
@@ -957,9 +994,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         specular *= w;
       } else if (tissue === Tissue.Chordae) {
         // a cord thinner than the slice reads by the fraction of the slice it fills, and takes no elevation average
-        // either (decision 227)
+        // either (decision 227); center elevation plane scales incoherent scatter by sqrt(w)
         const w = cordWeight(s.nx * nrmH.x + s.ny * nrmH.y + s.nz * nrmH.z, sliceHalfWidthCm(r));
-        sigma *= w;
+        sigma *= Math.sqrt(w);
         specular *= w;
       }
       const specCentral = specular;
@@ -1165,25 +1202,36 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // the march (`renderMmodeLine`), like its scatterers
       let grain = 0;
       const gf = props.grain;
-      const parenchyma =
-        tissue === Tissue.Myocardium || tissue === Tissue.Muscle || tissue === Tissue.Liver;
+      const grainTissue = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
+      const parenchyma = grainTissue || tissue === Tissue.Liver;
       const latCoh = lk ? lk.lateralCoherent[si]! : 1;
-      // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356)
-      if (parenchyma && !field) {
+      // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356);
+      // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
+      if (grainTissue && !field) {
         if (line && lk) {
           line.grainScale[si] =
             sigma * GRAIN_GAIN * transmission * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
           line.grainCells[si] = gf;
         } else {
+          let gx = s.mx,
+            gy = s.my,
+            gz = s.mz;
+          if (tissue === Tissue.Myocardium) {
+            const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
+            const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
+            gx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
+            gy = MYO_SHEET_TANG_SCALE * s.my + dn * s.ny;
+            gz = MYO_SHEET_TANG_SCALE * s.mz + dn * s.nz;
+          }
           const ga = gf - Math.min(gf, scatterElevFreq);
-          const gm = (s.mx * nhx + s.my * nhy + s.mz * nhz) * ga;
+          const gm = (gx * nhx + gy * nhy + gz * nhz) * ga;
           grain =
             sigma *
             GRAIN_GAIN *
             grainCoef(
-              s.mx * gf - gm * nhx + GR_X,
-              s.my * gf - gm * nhy + GR_Y,
-              s.mz * gf - gm * nhz + GR_Z,
+              gx * gf - gm * nhx + GR_X,
+              gy * gf - gm * nhy + GR_Y,
+              gz * gf - gm * nhz + GR_Z,
               latA,
               latB,
               latC,
@@ -1240,7 +1288,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const cx = ox * CLUTTER_FREQ + li * CLUTTER_LINE_FREQ,
         cy = oy * CLUTTER_FREQ + oz * CLUTTER_FREQ,
         cz = r * SCATTER_FREQ;
-      const ringDown = r < RINGDOWN_CM ? RINGDOWN_GAIN * (1 - r / RINGDOWN_CM) : 0; // transducer ring-down
+      const ringDown = transducerRingdown(r); // concentric near-field transducer ring-down
       if (line && lk) {
         if (cm > 0) {
           sampleClutter(cx, cy, cz, 0, 0, 0);

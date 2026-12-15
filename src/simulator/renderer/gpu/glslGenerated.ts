@@ -458,7 +458,7 @@ float chestWallDiffuseHaze(float rCm, float chestWallCm, float harm) {
   float envelope = 1.0 - loss * delay / (wall + delay);
   if (harm <= 0.5) return CLUTTER_HAZE * envelope;
   float knee = 0.05;
-  float excess = max(0.0, envelope - (CLUTTER_THI_NEAR_SCALE - knee));
+  float excess = max(0.0, envelope - (CLUTTER_HAZE_THI_CAP - knee));
   return CLUTTER_HAZE * (envelope - excess * excess / (knee + excess));
 }
 
@@ -595,5 +595,26 @@ float myoCvibGain(float contraction, float segMotion) {
   float m = clamp(segMotion, 0.0, 1.0);
   float db = MYO_CVIB_DB * (0.5 - c) * m;
   return pow(10.0, db / 20.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: lungClutterDecay
+float lungClutterDecay(float rCm, float entryCm, float steerG) {
+  return steerG * exp(-max(0.0, rCm - entryCm) / LUNG_CLUTTER_DECAY_CM);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoDisarrayGain
+float myoDisarrayGain(float myoIb, float heteroNoise, float transmural) {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return myoIb;
+  float u = clamp((heteroNoise - 0.25) / 0.6, 0.0, 1.0);
+  float modG = 0.55 + 0.9 * u * u * (3.0 - 2.0 * u);
+  float mid = transmural >= 0.0 ? max(0.0, 1.0 - 4.0 * (transmural - 0.5) * (transmural - 0.5)) : 0.5;
+  float tw = 0.78 + 0.52 * mid;
+  return 1.0 + (myoIb - 1.0) * modG * tw;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: transducerRingdown
+float transducerRingdown(float rCm) {
+  if (rCm < 0.0 || rCm >= RINGDOWN_CM) return 0.0;
+  float fade = 1.0 - rCm / RINGDOWN_CM;
+  float env = exp(-rCm / RINGDOWN_DECAY_CM) * fade * fade;
+  float wave = cos((PI * rCm) / RINGDOWN_PERIOD_CM);
+  return RINGDOWN_GAIN * env * (0.28 + 0.72 * wave * wave);
 }
 `;
