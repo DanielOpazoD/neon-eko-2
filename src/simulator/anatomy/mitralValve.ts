@@ -348,9 +348,9 @@ export function buildMitralValve(
   const postAngles =
     dome > 0
       ? [
-          -0.61 * openScale - 0.14 * dome,
-          -0.79 * openScale * (1 - 0.65 * dome),
-          -0.96 * openScale * (1 - 0.75 * dome) + 0.06 * dome,
+          -0.61 * openScale * (1 - 0.46 * dome),
+          -0.79 * openScale * (1 - 0.7 * dome),
+          -0.96 * openScale * (1 - 0.85 * dome),
         ]
       : [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
   return {

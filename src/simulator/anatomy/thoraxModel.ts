@@ -536,7 +536,7 @@ export const GASTRIC_FUNDUS_RADII_CM = v3(3.2, 3.5, 2.7);
  * `[ax, ay, az, bx, by, bz, lumenRadiusCm]`, surrounded by a thin fibrous Glisson cuff
  * (`PORTAL_TRIAD_CUFF_CM`), positioned well anterior of the IVC/hepatic-vein corridor.
  */
-export const PORTAL_TRIAD_CUFF_CM = 0.065;
+export const PORTAL_TRIAD_CUFF_CM = 0.055;
 export const PORTAL_TRIADS_CM: readonly (readonly [
   number,
   number,
@@ -549,7 +549,7 @@ export const PORTAL_TRIADS_CM: readonly (readonly [
   [-2.6, -7.2, -4.3, 0.4, -7.5, -4.6, 0.2],
   [-2.8, -9.4, -4.9, -0.2, -9.1, -5.3, 0.22],
   [-3.2, -8.5, -5.7, -0.8, -8.2, -6.0, 0.18],
-  [0.3, -7.1, -3.5, 1.8, -6.7, -4.1, 0.17],
+  [-2.7, -7.7, -3.5, -0.5, -7.9, -3.8, 0.18],
 ];
 
 /**
@@ -728,7 +728,7 @@ export function classifyThorax(
       const gy = (y - t.diaphragmRiseCm - GASTRIC_FUNDUS_CENTER_CM.y) / GASTRIC_FUNDUS_RADII_CM.y;
       const gz = (z - GASTRIC_FUNDUS_CENTER_CM.z) / GASTRIC_FUNDUS_RADII_CM.z;
       const fundus = !fibrous && gx * gx + gy * gy + gz * gz < 1;
-      if (!fibrous && !fundus && x >= -3.6 && x <= 2.2 && z >= -6.4 && z <= -3.1) {
+      if (!fibrous && !fundus && x >= -3.6 && x <= 0.7 && z >= -6.4 && z <= -3.1) {
         const yl = y - t.diaphragmRiseCm;
         if (yl >= -9.8 && yl <= -6.3) {
           let bestD = PORTAL_TRIAD_CUFF_CM;

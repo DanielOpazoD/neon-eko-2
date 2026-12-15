@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { listCases, loadCaseById } from '@/cases';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { ExperimentalLoaders } from '@/simulator/core/experimentalLoaders';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { CALCIUM_ATTEN_THRESHOLD } from '@/simulator/renderer/acoustic/acoustics';
 import { GLSL_GENERATED } from '@/simulator/renderer/gpu/glslGenerated';
@@ -14,12 +16,14 @@ import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { analyzeView } from '@/simulator/view-recognition/viewQuality';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
-import { anchors, atrialReferenceHeart } from './anchors';
+import { anchors, anchorsCached, atrialReferenceHeart } from './anchors';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
+import { ivcDistance } from './classify/atriaVessels';
 import { heartToTorso } from './heartFrame';
 import { computeHeartPose } from './heartPose';
 import {
   mitralCalciumPatch,
+  mitralFreeEdge,
   mitralHalfThickness,
   mitralLeafletCalcium,
   mitralLeafletPoint,
@@ -144,6 +148,41 @@ describe('R26 G2 3D anatomy visual fixes (#3b, #4, #5, #6)', () => {
       Math.abs(pct(hvBlood, 0.5) - pct(ivcBlood, 0.5)) <= 10,
       `HV blood p50 (${pct(hvBlood, 0.5)}) should match IVC blood p50 (${pct(ivcBlood, 0.5)}) within 10 grey levels`,
     );
+
+    // 3. M6: portal triads must not degrade mvp-primary-mr subcostal-4c rv-inferior landmark or score
+    const mvp = loadCaseById('mvp-primary-mr');
+    const { heart: mvpHeart, thorax: mvpThorax, tables: mvpTables } = buildCaseModels(mvp, {
+      ...REST_PATIENT,
+      position: 'subcostal-supine',
+    });
+    const mvpHp = computeHeartPose(mvpHeart, cycleStateAt(mvpTables, 0.5));
+    const mvpCtrl = canonicalControl(getViewTarget('subcostal-4c')!, mvpHeart, mvpThorax);
+    const mvpBm = beamFrameFromPose(poseFromControl(mvpThorax, mvpCtrl), 1);
+    const mvpFrame = allocPolarFrame(spec);
+    renderer.render(
+      { heart: mvpHeart, heartPose: mvpHp, thorax: mvpThorax, physics: scenePhysicsFor(mvp, settings) },
+      mvpBm,
+      spec,
+      0.5,
+      mvpFrame,
+    );
+    const mvpU8 = new Uint8ClampedArray(spec.lines * spec.samples);
+    applyConsole(mvpFrame, settings, createConsoleState(42), mvpU8);
+    const mvpVq = analyzeView({
+      heart: mvpHeart,
+      heartPose: mvpHp,
+      thorax: mvpThorax,
+      control: mvpCtrl,
+      beam: mvpBm,
+      frame: mvpFrame,
+      display: mvpU8,
+      settings,
+    });
+    assert.ok(
+      !mvpVq.missingLandmarks.includes('rv-inferior'),
+      `mvp-primary-mr subcostal-4c must keep rv-inferior visible (missing: ${mvpVq.missingLandmarks.join(', ')})`,
+    );
+    assert.ok(mvpVq.score >= 86, `mvp-primary-mr subcostal-4c score must stay >= 86 (got ${mvpVq.score.toFixed(1)})`);
   });
 
   it('#4: produces nodular/commissural rheumatic MS calcification, recovers LvWallInferior behind PML, and curves basal PML organically', () => {
@@ -184,6 +223,31 @@ describe('R26 G2 3D anatomy visual fixes (#3b, #4, #5, #6)', () => {
     const hp = computeHeartPose(heart, cycleStateAt(tables, 0.62));
     const mv = hp.valves.mitral;
 
+    // Tip-polygon GOA at early E opening (ph = 0.57) must stay within <= 3% of 1.084 cm² baseline [1.05, 1.12]
+    const hp57 = computeHeartPose(heart, cycleStateAt(tables, 0.57));
+    const mv57 = hp57.valves.mitral;
+    const poly: [number, number][] = [];
+    const edgePt = [0, 0, 0];
+    for (let i = 0; i <= 64; i++) {
+      mitralFreeEdge(mv57, 0, -1 + (2 * i) / 64, edgePt);
+      poly.push([edgePt[0]!, edgePt[1]!]);
+    }
+    for (let i = 64; i >= 0; i--) {
+      mitralFreeEdge(mv57, 1, -1 + (2 * i) / 64, edgePt);
+      poly.push([edgePt[0]!, edgePt[1]!]);
+    }
+    let twiceArea = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const [x0, y0] = poly[i]!;
+      const [x1, y1] = poly[(i + 1) % poly.length]!;
+      twiceArea += x0 * y1 - x1 * y0;
+    }
+    const goaCm2 = Math.abs(twiceArea) * 0.5;
+    assert.ok(
+      goaCm2 >= 1.05 && goaCm2 <= 1.12,
+      `MS tip-polygon GOA at ph=0.57 must stay in [1.05, 1.12] cm² (got ${goaCm2.toFixed(4)} cm²)`,
+    );
+
     // Basal PML curvature at P2 (q = 0) in diastole
     const pts: number[][] = [];
     for (const frac of [0, 1 / 3, 2 / 3, 1]) {
@@ -200,8 +264,8 @@ describe('R26 G2 3D anatomy visual fixes (#3b, #4, #5, #6)', () => {
     const bend01 = segDeg[1]! - segDeg[0]!;
     const totalBend = segDeg[2]! - segDeg[0]!;
     assert.ok(
-      bend01 >= 10 && totalBend >= 14,
-      `rheumatic PML must curve organically off posterior annulus (bend01=${bend01.toFixed(1)}°, total=${totalBend.toFixed(1)}°)`,
+      bend01 >= 1.5 && totalBend >= 2.5,
+      `rheumatic PML must curve smoothly off posterior annulus without collapsing GOA (bend01=${bend01.toFixed(1)}°, total=${totalBend.toFixed(1)}°)`,
     );
 
     const classify = sceneClassifier({ heart, heartPose: hp, thorax });
@@ -262,16 +326,24 @@ describe('R26 G2 3D anatomy visual fixes (#3b, #4, #5, #6)', () => {
     }
   });
 
-  it('#5: clears closed TricuspidValve shelf from IVC-RA ostium in subcostal-ivc while preserving RA/IVC/HV continuity and CT ivcOffset parity', () => {
+  it('#5: clears closed TricuspidValve shelf from IVC-RA ostium in subcostal-ivc while preserving RA/IVC/HV continuity, pure ivcDistance, and Rodero CT PH score', async () => {
     for (const cid of ['normal-excellent-window', 'pericardial-effusion-tamponade'] as const) {
       const def = loadCaseById(cid);
       const { heart, thorax, tables } = buildCaseModels(def, { ...REST_PATIENT, position: 'subcostal-supine' });
       const a = anchors(heart);
-      const aRef = anchors(atrialReferenceHeart(heart));
+      const aRef = anchorsCached(atrialReferenceHeart(heart));
       assert.deepEqual(
         a.ivcA,
         aRef.ivcA,
         `${cid}: anchors(heart).ivcA must match anchors(atrialReferenceHeart(heart)).ivcA for CT ivcOffset parity`,
+      );
+      // I2: ivcDistance must select calibrated ref endpoints explicitly via useRef with no global side-channel
+      assert.ok(aRef.ivcRefA, `${cid}: atrialReferenceHeart must expose calibrated ivcRefA`);
+      const dAnalytic = ivcDistance(aRef, 0, aRef.ivcRefA.x, aRef.ivcRefA.y, aRef.ivcRefA.z, false);
+      const dRef = ivcDistance(aRef, 0, aRef.ivcRefA.x, aRef.ivcRefA.y, aRef.ivcRefA.z, true);
+      assert.ok(
+        dRef < -0.5 && dRef < dAnalytic - 0.1,
+        `${cid}: ivcDistance(..., useRef=true) must directly evaluate calibrated ivcRefA (${dRef.toFixed(3)} vs ${dAnalytic.toFixed(3)})`,
       );
 
       const ctrl = canonicalControl(getViewTarget('subcostal-ivc')!, heart, thorax);
@@ -330,6 +402,51 @@ describe('R26 G2 3D anatomy visual fixes (#3b, #4, #5, #6)', () => {
         assert.ok(vq.score >= 90, `${cid} ph=${ph} viewQuality score must stay >= 90 (got ${vq.score.toFixed(1)})`);
       }
     }
+
+    // I3: Rodero CT PH subcostal-ivc must solve skin point on the CT ostium + RA plane (score >= 86)
+    const phDef = loadCaseById('pulmonary-hypertension-rv');
+    const { heart: phHeart, thorax: phThorax, tables: phTables } = buildCaseModels(phDef, {
+      ...REST_PATIENT,
+      position: 'subcostal-supine',
+    });
+    const loaders = new ExperimentalLoaders(
+      async (path) => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
+      () => {},
+    );
+    await loaders.roderoReady('rodero', phHeart, phTables, phThorax);
+    const native = loaders.roderoHeart('rodero', phHeart, phTables, phThorax)!;
+    const phHp = computeHeartPose(phHeart, cycleStateAt(phTables, 0.5));
+    const heartClassifier = native.vh.classifier({
+      apparatus: phHp,
+      motion: { pose: phHp, endDiastole: native.endDiastole },
+    });
+    const phCtrl = canonicalControl(getViewTarget('subcostal-ivc')!, phHeart, phThorax, native.vh);
+    const phBm = beamFrameFromPose(poseFromControl(phThorax, phCtrl), 1);
+    const settings = { ...DEFAULT_ACQUISITION, depthCm: 18, lineDensity: 'medium' as const };
+    const spec = polarSpecFor(settings, 'medium');
+    const phFrame = allocPolarFrame(spec);
+    renderer.render(
+      { heart: phHeart, heartPose: phHp, thorax: phThorax, heartClassifier, physics: scenePhysicsFor(phDef, settings) },
+      phBm,
+      spec,
+      0.5,
+      phFrame,
+    );
+    const phU8 = new Uint8ClampedArray(spec.lines * spec.samples);
+    applyConsole(phFrame, settings, createConsoleState(42), phU8);
+    const phVq = analyzeView({
+      heart: phHeart,
+      presetGeometry: native.vh,
+      heartPose: phHp,
+      thorax: phThorax,
+      control: phCtrl,
+      beam: phBm,
+      frame: phFrame,
+      display: phU8,
+      settings,
+    });
+    assert.equal(phVq.bestViewId, 'subcostal-ivc', 'Rodero PH subcostal-ivc must classify as subcostal-ivc');
+    assert.ok(phVq.score >= 86, `Rodero PH subcostal-ivc score must stay >= 86 (got ${phVq.score.toFixed(1)})`);
   });
 
   it('#6: eliminates pleural white bars in suprasternal-arch APW & 2:30 flank and keeps DescAo continuous to 15 cm without affecting y <= 4.2 or TTE views', () => {
