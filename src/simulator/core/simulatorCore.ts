@@ -440,6 +440,7 @@ export class SimulatorCore {
       this.prevPersistenceKey = '';
       this.prevArtifactKey = '';
       this.cine.clear();
+      this.displayedFrame = undefined;
       // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
       this.presetReferences.clear();
       this.measurementAims.clear();

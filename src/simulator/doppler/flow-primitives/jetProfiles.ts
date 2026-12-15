@@ -53,11 +53,12 @@ export const INFLOW_CORE_CM = 1.8;
  */
 const INFLOW_DECAY_CM = 7.4;
 
-/** Fraction of the core velocity left `zr` cm beyond the annulus, fading gently over the last 0.65 cm before the apex. */
-export function inflowAxial(zr: number, lengthNow: number): number {
-  return (
-    smoothstep(0.2, 0.85, lengthNow - zr) / (1 + Math.max(0, zr - INFLOW_CORE_CM) / INFLOW_DECAY_CM)
-  );
+/** Fraction of the core velocity left `zr` cm beyond the annulus, fading gently before the apex (longer fade for stenotic jets). */
+export function inflowAxial(zr: number, lengthNow: number, isStenotic = false): number {
+  const apexFade = isStenotic
+    ? smoothstep(0.12, 1.0, lengthNow - zr)
+    : smoothstep(0.2, 0.85, lengthNow - zr);
+  return apexFade / (1 + Math.max(0, zr - INFLOW_CORE_CM) / INFLOW_DECAY_CM);
 }
 
 const SHEAR_ORIFICE_CM = 0.25;
@@ -263,19 +264,28 @@ export function inflowJet(
   // Sculpted transmitral/tricuspid filling flame: accelerates physiologically from the wider annulus (0.76x at
   // zr = 0) to full orifice speed at the leaflet tips (zr >= 0.65 cm), preserving exact E/A/DT/VTI/Vp at the
   // leaflet-tip PW sampling plane while rounding off outer margins smoothly.
+  // For stenotic AV inflow (e.g. rheumatic MS), smoothly narrow the distal candle-flame tip strictly past
+  // zr > 5.75 cm so leaflet tips, E/A, PHT, and real A4C CMM Vp (+4 cm beyond tips, zr <= 5.88 cm) stay invariant.
   const isStenoticAv = areaCm2 < 2.2;
-  const rHalf = re + Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM)) * 0.16;
+  const tipU = isStenoticAv && zr > 5.75 ? smoothstep(5.75, 7.1, zr) : 0;
+  const baseRHalf = re + Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM)) * 0.16;
+  const rHalf = tipU > 0 ? baseRHalf * (1 - 0.68 * tipU) : baseRHalf;
+  const shearS = tipU > 0 ? zr * (1 - 0.62 * tipU) : zr;
   const jetShear = isStenoticAv ? FAST_JET_SHEAR : SLOW_SHEAR;
-  if (rho >= jetReach(rHalf, zr, jetShear)) return;
+  if (rho >= jetReach(rHalf, shearS, jetShear)) return;
   const q = inflowFlow(tables, phase, Math.hypot(zr, rho), waveCmps, table);
   if (q <= 1) return;
   const rNorm = Math.min(1.5, rho / Math.max(0.25, rHalf));
   const rNorm2 = rNorm * rNorm;
   const distalTaper = 0.18 + 0.6 * smoothstep(INFLOW_CORE_CM, INFLOW_CORE_CM + 2.2, zr);
-  const radialCore = isStenoticAv ? 1 : 1 / (1 + distalTaper * rNorm2 * rNorm2);
+  const radialCore = isStenoticAv
+    ? tipU > 0
+      ? 1 / (1 + 1.5 * tipU * rNorm2)
+      : 1
+    : 1 / (1 + distalTaper * rNorm2 * rNorm2);
   const annulusAccel = 0.76 + 0.24 * smoothstep(0, 0.65, zr);
   out.vz +=
-    (q / areaCm2 / 100) * annulusAccel * radialCore * jetProfile(rho, rHalf, zr, jetShear) * axial(zr);
+    (q / areaCm2 / 100) * annulusAccel * radialCore * jetProfile(rho, rHalf, shearS, jetShear) * axial(zr);
   // Subtle transmitral/tricuspid vortex-ring roll-up during E deceleration stays well inside the laminar
   // regime so healthy leaflets never trigger false green variance turbulence.
   let decelShear = 0;
@@ -480,7 +490,7 @@ export function conventionalPropagation(
     if (zr < 0) return 0;
     return (
       (inflowFlow(tables, phase, zr, waveCmps) / mvAreaCm2 / 100) *
-      inflowAxial(zr, lvLengthCm - zAnn)
+      inflowAxial(zr, lvLengthCm - zAnn, mvAreaCm2 < 2.2)
     );
   };
   const t0 = tm.mitralOpenS;

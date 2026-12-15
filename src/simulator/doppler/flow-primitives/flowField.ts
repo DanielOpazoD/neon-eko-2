@@ -293,6 +293,126 @@ export function flowMaskForStructure(structure?: number): number {
 /** Reusable scratch sample for aortic-network blending (zero per-sample allocation). */
 const AORTA_TMP: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 
+/**
+ * Systolic TR regurgitant orifice x-coordinate (unswung heart frame): tracks the closed tricuspid
+ * valve centre (`hp.valves.tv.cx`) when significant TR is present, falling back to `p.tvCenter.x`
+ * when absent, on Rodero CT anatomy, or for trace TR (preserving trace CW core alignment).
+ */
+export function trRegurgitantOriginX(p: FlowFieldParams, hp: HeartPose): number {
+  const trEro = p.trEroCm2 ?? 0;
+  return trEro > 0 && !p.anatomy && hp.valves?.tv ? hp.valves.tv.cx : p.tvCenter.x;
+}
+
+/**
+ * Sample systolic TR jet (vena contracta neck + septal-curving RA jet) and 3D hemispheric RV PISA
+ * at unswung heart-frame point (x, y, z). Shared by `sampleFlow` and `colorFieldDriver.ts`
+ * (`integrateTrElevationSlice`) so on-plane and elevational-slice TR evaluation stay 1:1 identical.
+ */
+export function sampleTrFlow(
+  p: FlowFieldParams,
+  tables: BeatTables,
+  hp: HeartPose,
+  phase: number,
+  x: number,
+  y: number,
+  z: number,
+  out: FlowSample,
+  mask = FLOW_MASK_ALL,
+  structure?: number,
+  vmaxOverride?: number,
+): void {
+  let allowTrJet = (mask & FLOW_MASK_TR_JET) !== 0;
+  let allowTrPisa = (mask & FLOW_MASK_TR_PISA) !== 0;
+  if (!(allowTrJet || allowTrPisa) || p.enabled['tr-jet'] === false || !p.trVmaxMps) return;
+  const vmax = vmaxOverride ?? sampleTable(tables.trVelocityMps, phase);
+  if (!(vmax > 0.02 * p.trVmaxMps)) return;
+  // A TR without a regurgitant EROA (undeclared, or declared at 0) is trivial at any PASP: pressure raises its
+  // velocity, not its orifice. It stays compact right behind coaptation, so it never paints false mid-RA pathology
+  // or a dense CW core, while keeping the full CW peak velocity across the beam slice (PASP still reads right). The
+  // spectral sampler sizes the same trace core (0.16 cm).
+  const trEro = p.trEroCm2 ?? 0;
+  const isTraceTr = trEro <= 0;
+  const ox = trRegurgitantOriginX(p, hp);
+  const oy = p.tvCenter.y;
+  const oz = p.tvCenter.z + hp.tvZ + 0.3;
+  const dx = x - ox;
+  const dy = y - oy;
+  const dz = z - oz;
+  // Mirror MR coaptation pocket: closed TV leaflets tent apically into blood labeled RvCavity,
+  // so allow both sides of the orifice inside the immediate TV tenting pocket for significant TR.
+  if (
+    !isTraceTr &&
+    (structure === Structure.RvCavity || structure === Structure.RaCavity) &&
+    Math.abs(dz) < 1.1 &&
+    Math.hypot(dx, dy) < Math.max(0.75, p.tvR * 0.55)
+  ) {
+    allowTrJet = true;
+    allowTrPisa = true;
+  }
+  const dzj = -dz; // + into RA, − into RV
+  const rVc = isTraceTr ? 0.16 : Math.sqrt(trEro / Math.PI);
+  const r0 = rVc * 1.1;
+  const maxReach = isTraceTr ? 1.6 : 4.6;
+  const fadeStart = isTraceTr ? 0.7 : 3.4;
+
+  if (dzj >= 0 && dzj < maxReach && allowTrJet) {
+    // Significant functional TR curves subtly medially (+x toward the IAS) past the vena contracta neck
+    // while keeping the orifice neck straight along −z so CW Vmax stays exact.
+    const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.15 : 0.06;
+    const bendProgress = smoothstep(0.35, 2.4, dzj);
+    const centerX = ox + septalBend * bendProgress * Math.max(0, dzj - 0.35);
+    const rhoJet = Math.hypot(x - centerX, dy);
+    const expandAlong = isTraceTr ? dzj : Math.max(0, dzj - 0.35);
+    const spreadSlope = isTraceTr
+      ? 0.16
+      : 0.26 * (1 - 0.055 * Math.min(4, expandAlong));
+    const Rj = (isTraceTr ? r0 : rVc) + expandAlong * spreadSlope;
+    const rHalf = 0.84 * Rj;
+    if (rhoJet < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
+      const prof = jetProfile(rhoJet, rHalf, expandAlong, FAST_JET_SHEAR);
+      const decay =
+        freeJetCentreline(dzj, 2 * rVc) * fadeOut(dzj, fadeStart, maxReach);
+      const v = vmax * prof * decay;
+      const tx = septalBend * bendProgress;
+      const tz = -Math.sqrt(Math.max(0, 1 - tx * tx));
+      out.vx += tx * v;
+      out.vz += tz * v;
+      const neckBlend = isTraceTr ? 1 : smoothstep(0.15, 0.7, dzj);
+      const baseTurb =
+        (isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.25)) * (0.4 + 0.6 * neckBlend);
+      const rawDisp =
+        baseTurb +
+        (isTraceTr ? 0.08 : 0.22 * neckBlend) *
+          Math.min(1, rhoJet / Math.max(0.08, Rj));
+      // Keep the ventricular-side leaflet tenting pocket (RvCavity) laminar inside the vena contracta
+      // before post-orifice turbulent mixing erupts in the RA receiving chamber.
+      const disp = structure === Structure.RvCavity ? Math.min(rawDisp, 0.08) : rawDisp;
+      out.dispersion = Math.max(out.dispersion, disp);
+      out.present = 1;
+    }
+  } else if (dz > 0 && allowTrPisa && !isTraceTr) {
+    // True 3D hemispheric TR PISA on the RV side: v(d) = Q_TR / (2·π·d²·100), radial vectors toward orifice
+    const d = Math.hypot(dx, dy, dz);
+    const qTr = vmax * 100 * trEro;
+    const rShell30 = Math.sqrt(qTr / (2 * Math.PI * 30));
+    const rMax = Math.min(2.4, Math.max(1.6, rShell30 * 1.9));
+    if (d > 0.05 && d < rMax) {
+      const vHemisphere = qTr / (2 * Math.PI * d * d * 100);
+      const rhoAnn = Math.hypot(dx, dy);
+      const hemiWeight = convergenceWeight(rhoAnn, dz, r0, 0.12, 0.38);
+      const v =
+        Math.min(vmax * 0.85, vHemisphere) * fadeOut(d, rMax * 0.78, rMax) * hemiWeight;
+      if (v > 0.03) {
+        out.vx += (-dx / d) * v;
+        out.vy += (-dy / d) * v;
+        out.vz += (-dz / d) * v;
+        out.dispersion = Math.max(out.dispersion, 0.06);
+        out.present = 1;
+      }
+    }
+  }
+}
+
 /** Sample the flow field at heart-frame point (x,y,z) for the given phase, gated to `structure` when known. */
 export function sampleFlow(
   p: FlowFieldParams,
@@ -379,7 +499,7 @@ export function sampleFlow(
       zrMv,
       p.mvR * 1.05,
       p.mvAreaCm2,
-      (zr) => inflowAxial(zr, hp.lengthNow),
+      (zr) => inflowAxial(zr, hp.lengthNow, p.mvAreaCm2 < 2.2),
       p.turbulence['mitral-inflow'] ?? 0.04,
       out,
     );
@@ -554,9 +674,11 @@ export function sampleFlow(
       const asSev = isStenotic ? smoothstep(2.0, 0.65, p.avAreaCm2) : 0;
       const samActive = p.lvotObstruction ? smoothstep(0.12, 0.65, narrowPeak) : 0;
       const rSinus = p.avR * 1.42;
+      const rSamSinus = p.avR * 1.58;
       const inSinusPlume = isStenotic && tAv > 0.18 && tAv < 3.4 && rho < rSinus;
+      const rSamMax = rLvot * 1.15 + (rSamSinus - rLvot * 1.15) * smoothstep(-0.15, 0.35, tAv);
       const inSamPlume =
-        samActive > 0.05 && tAv > LVOT_OBSTRUCTION_T - 0.05 && tAv < 1.2 && rho < rLvot * 1.15;
+        samActive > 0.05 && tAv > LVOT_OBSTRUCTION_T - 0.05 && tAv < 2.6 && rho < rSamMax;
       if (reach || vJet > 0 || inSinusPlume || inSamPlume) {
         const v = qao / area / 100;
         // Physiologic radial shear for laminar LVOT/AV (= 1.00 on centerline rho = 0, so PW/CW Vmax is exact)
@@ -578,14 +700,24 @@ export function sampleFlow(
             (1 - smoothstep(rSinus * 0.68, rSinus, rho));
           vEddy = (qao / areaAsc / 100) * (0.45 + 0.55 * asSev) * eddyEnv;
         }
-        // Post-SAM subaortic turbulent shear envelope filling the distal LVOT beneath the normal aortic cusps
+        // Post-SAM turbulent shear envelope carrying mosaic from the subaortic LVOT across the normal
+        // aortic cusps into the proximal sinuses of Valsalva (strictly slower than centerline vJet so
+        // CW Vmax/VTI at rho = 0 remains 100% invariant).
         let vSamEddy = 0;
+        let samEnv = 0;
         if (inSamPlume) {
-          const samEnv =
+          const sinusBlend = smoothstep(-0.1, 0.25, tAv);
+          const radialStart = rSamMax * (0.64 + 0.14 * sinusBlend);
+          samEnv =
             smoothstep(LVOT_OBSTRUCTION_T - 0.05, LVOT_OBSTRUCTION_T + 0.28, tAv) *
-            fadeOut(tAv, 0.55, 1.2) *
-            (1 - smoothstep(rLvot * 0.72, rLvot * 1.15, rho));
-          vSamEddy = (qao / p.lvotAreaCm2 / 100) * (0.55 + 0.65 * samActive) * samEnv;
+            fadeOut(tAv, 1.3, 2.6) *
+            (1 - smoothstep(radialStart, rSamMax, rho));
+          const vBaseSam = (qao / p.lvotAreaCm2 / 100) * (0.55 + 0.65 * samActive);
+          const vJetScale =
+            narrowPeak > 0
+              ? 0.34 * samActive * sinusBlend * (qao / (p.lvotAreaCm2 * (1 - narrowPeak)) / 100)
+              : 0;
+          vSamEddy = Math.max(vBaseSam, vJetScale) * samEnv;
         }
         const vOut = Math.max(vTract, vJet, vEddy, vSamEddy);
         // Distal LVOT laminar proximal flow convergence beneath a stenotic AV (tAv in [-0.38, 0.14]) or
@@ -647,7 +779,7 @@ export function sampleFlow(
           vEddy > vTract && inSinusPlume
             ? 0.42 + 0.3 * asSev
             : vSamEddy > 0 && inSamPlume
-              ? 0.48 + 0.26 * samActive
+              ? (0.48 + 0.26 * samActive) * smoothstep(0.05, 0.35, samEnv)
               : 0;
         // Valvular AS turbulence starts above the cusps (tAv > 0); subaortic SAM erupts inside the LVOT (tAv >= -0.6 cm)
         const stenoticGain = isStenotic ? (tAv > 0 ? 1 : 0.35) : 1;
@@ -735,90 +867,14 @@ export function sampleFlow(
   }
 
   // ---- TR jet (systole: vena contracta neck + septal-curving RA jet + true 3D hemispheric RV PISA) ----
-  const allowTrJet = (mask & FLOW_MASK_TR_JET) !== 0;
-  const allowTrPisa = (mask & FLOW_MASK_TR_PISA) !== 0;
-  if ((allowTrJet || allowTrPisa) && p.enabled['tr-jet'] !== false && p.trVmaxMps) {
-    const vmax = sampleTable(tables.trVelocityMps, phase);
-    if (vmax > 0.02 * p.trVmaxMps) {
-      const ox = p.tvCenter.x,
-        oy = p.tvCenter.y,
-        oz = p.tvCenter.z + hp.tvZ + 0.3;
-      const dx = x - ox,
-        dy = y - oy,
-        dz = z - oz;
-      const dzj = -dz; // + into RA, − into RV
-      // A TR without a regurgitant EROA (undeclared, or declared at 0) is trivial at any PASP: pressure raises its
-      // velocity, not its orifice. It stays compact right behind coaptation, so it never paints false mid-RA pathology
-      // or a dense CW core, while keeping the full CW peak velocity across the beam slice (PASP still reads right). The
-      // spectral sampler sizes the same trace core (0.16 cm).
-      const trEro = p.trEroCm2 ?? 0;
-      const isTraceTr = trEro <= 0;
-      const rVc = isTraceTr ? 0.16 : Math.sqrt(trEro / Math.PI);
-      const r0 = rVc * 1.1;
-      const maxReach = isTraceTr ? 1.6 : 4.6;
-      const fadeStart = isTraceTr ? 0.7 : 3.4;
-
-      if (dzj >= 0 && dzj < maxReach && allowTrJet) {
-        // Significant functional TR curves subtly medially (+x toward the IAS) past the vena contracta neck
-        // while keeping the orifice neck straight along −z so CW Vmax stays exact.
-        const septalBend = isTraceTr ? 0 : p.trEroCm2 && p.trEroCm2 >= 0.2 ? 0.15 : 0.06;
-        const bendProgress = smoothstep(0.35, 2.4, dzj);
-        const centerX = ox + septalBend * bendProgress * Math.max(0, dzj - 0.35);
-        const rhoJet = Math.hypot(x - centerX, dy);
-        const expandAlong = isTraceTr ? dzj : Math.max(0, dzj - 0.35);
-        const spreadSlope = isTraceTr
-          ? 0.16
-          : 0.26 * (1 - 0.055 * Math.min(4, expandAlong));
-        const Rj = (isTraceTr ? r0 : rVc) + expandAlong * spreadSlope;
-        const rHalf = 0.84 * Rj;
-        if (rhoJet < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
-          const prof = jetProfile(rhoJet, rHalf, expandAlong, FAST_JET_SHEAR);
-          const decay =
-            freeJetCentreline(dzj, 2 * rVc) * fadeOut(dzj, fadeStart, maxReach);
-          const v = vmax * prof * decay;
-          const tx = septalBend * bendProgress;
-          const tz = -Math.sqrt(Math.max(0, 1 - tx * tx));
-          out.vx += tx * v;
-          out.vz += tz * v;
-          const neckBlend = isTraceTr ? 1 : smoothstep(0.15, 0.7, dzj);
-          const baseTurb =
-            (isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.25)) * (0.4 + 0.6 * neckBlend);
-          out.dispersion = Math.max(
-            out.dispersion,
-            baseTurb +
-              (isTraceTr ? 0.08 : 0.22 * neckBlend) *
-                Math.min(1, rhoJet / Math.max(0.08, Rj)),
-          );
-          out.present = 1;
-        }
-      } else if (dz > 0 && allowTrPisa && !isTraceTr) {
-        // True 3D hemispheric TR PISA on the RV side: v(d) = Q_TR / (2·π·d²·100), radial vectors toward orifice
-        const d = Math.hypot(dx, dy, dz);
-        const qTr = vmax * 100 * (p.trEroCm2 ?? Math.PI * rVc * rVc);
-        const rShell30 = Math.sqrt(qTr / (2 * Math.PI * 30));
-        const rMax = Math.min(2.4, Math.max(1.6, rShell30 * 1.9));
-        if (d > 0.05 && d < rMax) {
-          const vHemisphere = qTr / (2 * Math.PI * d * d * 100);
-          const rhoAnn = Math.hypot(dx, dy);
-          const hemiWeight = convergenceWeight(rhoAnn, dz, r0, 0.12, 0.38);
-          const v =
-            Math.min(vmax * 0.85, vHemisphere) * fadeOut(d, rMax * 0.78, rMax) * hemiWeight;
-          if (v > 0.03) {
-            out.vx += (-dx / d) * v;
-            out.vy += (-dy / d) * v;
-            out.vz += (-dz / d) * v;
-            out.dispersion = Math.max(out.dispersion, 0.06);
-            out.present = 1;
-          }
-        }
-      }
-    }
+  if ((mask & (FLOW_MASK_TR_JET | FLOW_MASK_TR_PISA)) !== 0) {
+    sampleTrFlow(p, tables, hp, phase, x, y, z, out, mask, structure);
   }
   if (
     (mask & (FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA | FLOW_MASK_AR_JET | FLOW_MASK_AR_PISA)) !== 0
   ) {
     let localMask = mask;
-    // The chamber labels meet near the annulus. A tethered or prolapsing coaptation can lie
+    // The chamber labels meet near the annulus. A tethered, prolapsing, or SAM coaptation can lie
     // to either side of that plane. Only blood in the immediate orifice pocket can carry
     // both sides of the flow; the sampler splits convergence and jet at the moving tips.
     if (
@@ -827,7 +883,11 @@ export function sampleFlow(
       (hp.state.mrEffectiveAreaCm2 ?? 0) > 0
     ) {
       const o = mitralRegurgitantOrigin(p, hp);
-      if (Math.abs(z - o.z) < 1.1 && Math.hypot(x - o.x, y - o.y) < 0.75) {
+      const samActive = hp.valves.mitral.samBlend > 0 && !p.anatomy;
+      const zMin = samActive ? Math.min(o.z - 1.1, zAnn - 0.35) : o.z - 1.1;
+      const zMax = o.z + 1.1;
+      const rPocket = samActive ? 1.1 : 0.75;
+      if (z > zMin && z < zMax && Math.hypot(x - o.x, y - o.y) < rPocket) {
         localMask |= FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA;
       }
     }

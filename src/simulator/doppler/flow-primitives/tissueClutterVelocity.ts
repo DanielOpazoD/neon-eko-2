@@ -17,6 +17,8 @@ import { RA_ROOF_DESCENT_SHARE } from '@/simulator/anatomy/classify/atria';
 
 /** The right atrial vestibule (cm above the tricuspid annulus): the smooth muscle the ring carries whole (decision 367). */
 export const RA_VESTIBULE_CM = 1.5;
+/** Share of mitral annular longitudinal descent kept at the fixed LA roof under the pulmonary bifurcation. */
+const LA_ROOF_DESCENT_SHARE = 0.15;
 
 /** Structures of the right ventricle, whose tissue moves with the tricuspid annulus. */
 const RV_TISSUE = new Set<number>([
@@ -373,6 +375,7 @@ export interface ClutterContext {
   pvAz: number;
   pvR: number;
   raRz: number;
+  laRz: number;
 }
 
 /**
@@ -402,15 +405,20 @@ export function prepareClutterContext(
   const mapse = heart.physiology.mapseCm;
   const tapse = heart.physiology.tapseCm;
   const [lvSeptalShare, lvLateralShare] = lvSiteShares(heart);
+  const wallRatioDelta = heart.physiology.ePrimeLateralCmps / heart.physiology.ePrimeSeptalCmps - 1;
+  // Color wall clutter uses true physical MAPSE longitudinal motion (without spectral-TDI LV_SYSTOLIC_TDI_GAIN),
+  // mean-centered over the septal→lateral gradient so lateral walls preserve the physiological ratio without
+  // overshooting MAPSE and triggering spurious default-WF red wall streaks.
+  const lvClutterNorm = Math.max(0.5, 1 + 0.5 * wallRatioDelta);
   return {
     swingX: hp.swingX,
     annulusZ: mapse * sampleTable(tables.longitudinal, phase),
-    lvLongVelCmps: mapse * lvTdiLongVel(tables, phase),
+    lvLongVelCmps: (mapse * sampleTable(tables.longitudinalVelocity, phase)) / lvClutterNorm,
     lvSeptalShare,
     lvLateralShare,
     lvIsoCmps: lvIsoTransientCmps(heart, tables, phase),
     lvRadialRateCmps: lvRadialRateCmps(heart, tables, phase),
-    wallRatioDelta: heart.physiology.ePrimeLateralCmps / heart.physiology.ePrimeSeptalCmps - 1,
+    wallRatioDelta,
     rvAnnulusZ: A.tvCenter.z + tapse * sampleTable(tables.rvLongitudinal, phase),
     rvApexZ: A.rvApexFrac * heart.lv.lengthCm,
     rvLongVelCmps: tapse * sampleTable(tables.rvLongitudinalVelocity, phase),
@@ -447,6 +455,7 @@ export function prepareClutterContext(
     pvAz: A.paDir.z,
     pvR: A.pvR,
     raRz: A.raR.z,
+    laRz: A.laR.z,
   };
 }
 
@@ -592,6 +601,23 @@ export function sampleClutterAxialVelocity(
   let vx = 0;
   let vy = 0;
   let vz = 0;
+
+  if (structure === Structure.LaWall) {
+    const above = Math.min(1, Math.max(0, (ctx.annulusZ - z) / Math.max(1, 2 * ctx.laRz)));
+    const lat = mvLateralness(x, y, ctx.mvCx, ctx.mvCy);
+    const wall = lvLongWall(
+      heart,
+      lat,
+      ctx.wallRatioDelta,
+      Math.atan2(y, x),
+      0,
+      ctx.lvSeptalShare,
+      ctx.lvLateralShare,
+    );
+    const vAnn = ((ctx.lvLongVelCmps + ctx.lvIsoCmps) * wall) / 100;
+    vz = vAnn * (1 - (1 - LA_ROOF_DESCENT_SHARE) * above);
+    return -(vz * dhz);
+  }
 
   if (structure === Structure.RaWall) {
     const free = Math.min(1, Math.max(0, (ctx.tvCx + 0.5 * ctx.tvR - x) / ctx.tvR));

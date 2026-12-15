@@ -2,7 +2,7 @@ import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotSection';
 
 import { loadCaseById } from '@/cases';
 import { displayedUltrasound } from '@/app/measurementEvidence';
-import { sameAcquisitionPose } from '@/simulator/measurements/acquisitionPose';
+import { sameAcquisitionPose, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { OBLIQUE_A2C } from '@/simulator/measurements/simpsonPlane';
 import { compareLvotCuts, type LvotCut } from '@/simulator/measurements/lvotSweep';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
@@ -517,6 +517,66 @@ export async function runAutoLvotGate(
 }
 
 /**
+ * Wait for any active probe preset glide animation to finish and for the HUD's acquired frame to
+ * reflect the settled probe pose (bounded timeout), preventing mid-glide stale-frame targeting.
+ * Returns `false` if the study context changes (`caseId`, `sessionEpoch`, `mode`) or the user
+ * freezes mid-glide so the caller can abort cleanly without requesting or mutating state.
+ */
+async function awaitPresetAnimAndProbeSync(initial: {
+  caseId: string;
+  sessionEpoch: number;
+  mode: string;
+  frozen: boolean;
+}): Promise<boolean> {
+  const initialAnim = useSimStore.getState().presetAnim;
+  if (initialAnim === null) return true;
+  const aborted = () => {
+    const s = useSimStore.getState();
+    return (
+      s.caseId !== initial.caseId ||
+      s.sessionEpoch !== initial.sessionEpoch ||
+      s.mode !== initial.mode ||
+      (!initial.frozen && s.frozen)
+    );
+  };
+  const settled = () => {
+    const s = useSimStore.getState();
+    if (s.presetAnim !== null) return false;
+    const h = useHudStore.getState().hud;
+    if (!h?.acquisition) return false;
+    return (
+      h.acquisition.caseId === s.caseId &&
+      h.acquisition.sessionEpoch === s.sessionEpoch &&
+      sameCineProbePosition(h.acquisition.probe, s.probe)
+    );
+  };
+  if (aborted()) return false;
+  if (settled()) return true;
+  const rawDur = initialAnim.durationMs;
+  const safeDur = Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : 1200;
+  const timeoutMs = Math.min(6000, Math.max(1500, safeDur + 1500));
+  return await new Promise<boolean>((resolve) => {
+    let finished = false;
+    const done = (ok: boolean) => {
+      if (finished) return;
+      finished = true;
+      unsubSim();
+      unsubHud();
+      clearTimeout(deadline);
+      resolve(ok);
+    };
+    const check = () => {
+      if (aborted()) done(false);
+      else if (settled()) done(true);
+    };
+    const unsubSim = useSimStore.subscribe(check);
+    const unsubHud = useHudStore.subscribe(check);
+    const deadline = setTimeout(() => done(!aborted()), timeoutMs);
+    check();
+  });
+}
+
+/**
  * Pure-2D guided placement for clinical Doppler and M-mode targets (LVOT PW, Mitral E/A PW,
  * TDI septal/lateral e′, TAPSE M-mode, TR CW): snaps cursor/gate from the rendered 2D polar frame,
  * activates the target modality live, and sets a sensible baseline shift for aliasing headroom.
@@ -525,7 +585,42 @@ export async function runAutoDopplerTarget(
   target: DopplerTargetId,
   ejectionCine = false,
 ): Promise<AutoDopplerTargetResult> {
+  const s0 = useSimStore.getState();
+  const snap = {
+    caseId: s0.caseId,
+    sessionEpoch: s0.sessionEpoch,
+    mode: s0.mode,
+    frozen: s0.frozen,
+  };
+  const contextValid = () => {
+    const cur = useSimStore.getState();
+    return (
+      cur.caseId === snap.caseId &&
+      cur.sessionEpoch === snap.sessionEpoch &&
+      cur.mode === snap.mode &&
+      (snap.frozen || !cur.frozen)
+    );
+  };
+  if (s0.presetAnim !== null) {
+    const ready = await awaitPresetAnimAndProbeSync(snap);
+    if (!ready || !contextValid()) {
+      return {
+        ok: false,
+        target,
+        reason: 'no-frame',
+        message: 'La adquisición cambió durante la transición de vista.',
+      };
+    }
+  }
   const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine });
+  if (!contextValid()) {
+    return {
+      ok: false,
+      target,
+      reason: 'no-frame',
+      message: 'La adquisición cambió durante el posicionamiento del cursor.',
+    };
+  }
   if (!res || res.kind !== 'autoDopplerTarget') {
     return {
       ok: false,
