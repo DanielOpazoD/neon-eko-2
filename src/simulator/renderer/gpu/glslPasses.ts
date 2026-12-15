@@ -124,10 +124,10 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     // diffusely even when the laminar free leaflet turns away from the beam.
     if (structure == S_MV_POST)
       incidence = mix(incidence, 1.0, mitralInsertionShare(m.z) * softMitralAnnulusShare(MV_CALC));
-    float grazing = 1.0 - incidence;
+    float grazing = max(0.0, 1.0 - incidence);
     float g2 = grazing * grazing;
     float avGrazing = uElevK == 0.0 && structure == S_AV
-      ? AV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
+      ? AV_GRAZING_DIFFUSE_BOOST * clamp(AV_OPEN, 0.0, 1.0) * g2 * g2 : 0.0;
     sigma *= rightWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
                        : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing;
     if (annulus) {

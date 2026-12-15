@@ -89,7 +89,7 @@ export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
 export const LEAFLET_DIFFUSE_FLOOR = 0.48;
 // Open aortic cusps lie nearly parallel to the apical beam (A3C/A5C systole) where coherent
 // specular reflection vanishes; their fibrous bellies retain diffuse return at grazing incidence.
-export const AV_GRAZING_DIFFUSE_BOOST = 2.4;
+export const AV_GRAZING_DIFFUSE_BOOST = 2.0;
 /** Coherent (specular) echo at the interface sample: two-regime Kirchhoff/Beckmann law × partition-of-unity tent. */
 export const SPECULAR_GAIN = 1.0;
 /** Harmonic imaging factor on the specular echo. */

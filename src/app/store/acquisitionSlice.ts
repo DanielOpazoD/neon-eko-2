@@ -330,6 +330,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
 
   startPresetView: (viewId, opts) => {
     if (get().mode === 'exam') return;
+    const prevViewId = get().targetViewId;
     // Recording targetViewId synchronously prevents an in-flight caseReady -> openOnStartView() from overriding
     // a preset view the learner just clicked immediately after switching cases.
     let postureChanged = false;
@@ -365,21 +366,33 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100) &&
           s.settings.zoom === 1;
         // Widening alone can still clip the RV free wall. Aim the array toward it in
-        // the same slice (-6° for the 100° overview, -4° for 80° / non-overview A4C),
-        // keeping the shaft centered on the LV axis for pure A2C/A5C turns and tilts.
+        // the same slice, keeping the shaft available for a pure anterior tilt or turn.
         let to = canonical;
-        if (viewId === 'a4c') to = steerSectorInPlane(canonical, overview ? -6 : -4);
+        if (overview) to = steerSectorInPlane(canonical, -6);
         // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist.
         // The guided aortic measurement continues along the same fan to the outflow-aligned plane.
         if (viewId === 'a5c' && !opts?.aorticOutflow) to = nudgedControl(canonical, -4.25, 0);
+        const hasEffusion = loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
+        const effusionPlax = viewId === 'plax' && hasEffusion;
+        // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
+        // jumps (e.g. autoMeasureOrchestrator -> psax-av/psax-pm) back to the target view's range,
+        // while preserving manual learner depths (presetDepthCm === null) and non-effusion retries.
+        const leavingEffusionPlax =
+          prevViewId === 'plax' && viewId !== 'plax' && hasEffusion && s.settings.depthCm === s.presetDepthCm;
         // A depth the learner did not choose: the default, or, for a preset the learner pressed, one a preset set.
         const presetDepth = s.settings.depthCm === DEFAULT_ACQUISITION.depthCm ||
-          (opts?.byLearner === true && s.settings.depthCm === s.presetDepthCm);
-        const effusionPlax =
-          viewId === 'plax' && loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
+          (opts?.byLearner === true && s.settings.depthCm === s.presetDepthCm) ||
+          leavingEffusionPlax;
         // Leave room for the atrial roofs as they fill, including the dilated heart, and for the
         // descending aorta behind a significant posterior pericardial effusion in PLAX.
-        let depthCm = (overview || effusionPlax) && presetDepth ? 18 : s.settings.depthCm;
+        let depthCm = (overview || effusionPlax) && presetDepth
+          ? 18
+          : leavingEffusionPlax
+            ? (() => {
+                const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
+                return Math.max(lo, Math.min(hi, DEFAULT_ACQUISITION.depthCm));
+              })()
+            : s.settings.depthCm;
         // A pressed preset replaces such a depth with its own: the default (18 for the A4C overview
         // and significant-effusion PLAX) brought into the view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
         // subcostal 4C opened too shallow at 16 (18-24): the tutor flagged a depth its own button set, 2-4 points off the

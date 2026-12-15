@@ -351,7 +351,6 @@ export function buildViewTargets(): ViewTarget[] {
       planeRight: R(v3(-0.5, 0.866, 0)), // screen right = anteroseptal/LVOT side
       planeDown: R(v3(0, 0, -1)),
       target: v3(-0.4, 0.6, 1.5),
-      sectorAimDeg: -12,
       skin: { u: 6.8, v: -2.8 },
       requiredLandmarks: [
         { landmarkId: 'lv-apex', weight: 1.3, required: true },

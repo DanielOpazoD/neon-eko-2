@@ -672,11 +672,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
         if (q.structure === Structure.MitralPosterior) {
           incidence += mitralInsertionShare(q.mz) * softMitral * (1 - incidence);
         }
-        const grazing = 1 - incidence;
+        const grazing = Math.max(0, 1 - incidence);
         const g2 = grazing * grazing;
+        const avOpen = Math.max(0, Math.min(1, ctx.scene.heartPose.state.avOpen));
         const avGrazing =
           centralPlane && q.structure === Structure.AorticValve
-            ? AV_GRAZING_DIFFUSE_BOOST * g2 * g2
+            ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2
             : 0;
         sigma *= rightWall
           ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
