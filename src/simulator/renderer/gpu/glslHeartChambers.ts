@@ -193,14 +193,22 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   float rIn = rEpi - septalShiftAt(SEPTAL_SHIFT, az, levelFrac) + 0.05;
   if (u <= 1e-6 || u >= 1.0 - 1e-6) return vec4(rIn, u, rIn, 0.0);
   float tvPlane = TV_CZ + tvZ;
-  float t = RV_T * rvAzProfile(RV_AZA, RV_AZP, u) * rvAxialTaper(tvPlane, RV_APEX_FRAC * L, z) * (1.0 - rvRadialContraction(u) * rvRadialState(tvZ, RV_TAPSE, contraction) * RV_RADIAL_SCALE);
+  float sRad = rvRadialState(tvZ, RV_TAPSE, contraction);
+  float rcU = rvRadialContraction(u);
+  float hingeS = sRad;
+  if (LA_FREE_WALL_CURVE < 0.5) {
+    float sRef = clamp((u - 0.15) / 0.35, 0.0, 1.0);
+    rcU = 0.15 + 0.75 * sRef * sRef * (3.0 - 2.0 * sRef);
+    hingeS = 0.0;
+  }
+  float t = RV_T * rvAzProfile(RV_AZA, RV_AZP, u) * rvAxialTaper(tvPlane, RV_APEX_FRAC * L, z) * (1.0 - rcU * sRad * RV_RADIAL_SCALE);
   // decision 243: the free wall hangs from the annulus, which shortens about its septal edge
   float tvR = TV_R * (1.0 - tvShortening(contraction, RV_RADIAL_SCALE));
   float tvCx = TV_CX + (TV_R - tvR);
   float rc = length(vec2(tvCx, TV_CY));
   float dAz = az - atan(TV_CY, tvCx);
   dAz = abs(dAz - TWO_PI * floor(dAz / TWO_PI + 0.5));
-  float wH = rvHingeWeight(dAz, asin(min(1.0, tvR / rc)), z - tvPlane);
+  float wH = rvHingeWeight(dAz, asin(min(1.0, tvR / rc)), z - tvPlane, hingeS);
   if (wH > 0.0) t += wH * max(0.0, rvHingeRadius(rc, tvR, dAz) - rIn - crestLossR - t);
   if (rvCollapse > 0.0) {
     float freeWall = sin(PI * u);
@@ -259,7 +267,11 @@ vec3 rvCrescent(vec3 p, float az) {
     float dZ = max(0.0, max(zBaseTip - p.z, p.z - zApex));
     return vec3(max(length(vec2(dRad, dAz)), length(vec2(dZ, dAz))), rIn, rIn);
   }
-  float zBase = rvFloorZ(TV_CZ, TVZ, PV_Z, u, tvOffsetAt(p.xy));
+  float offTv = tvOffsetAt(p.xy);
+  float zBase = rvFloorZ(TV_CZ, TVZ, PV_Z, u, offTv);
+  if (LA_FREE_WALL_CURVE < 0.5) {
+    zBase = u >= 0.35 ? TV_CZ + TVZ + offTv : TV_CZ + PV_Z + (TVZ + offTv - PV_Z) * (u / 0.35) - 2.6 * (1.0 - u / 0.35);
+  }
   float t = rr.w;
   if (p.z > 0.25 * L) {
     float w = min(1.0, (p.z - 0.25 * L) / (0.35 * L));

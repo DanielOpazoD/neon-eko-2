@@ -60,6 +60,7 @@ import {
 } from '@/simulator/anatomy/thoraxModel';
 import {
   RV_BODY_RADIAL_CONTRACTION,
+  RV_INFUNDIBULAR_RADIAL_CONTRACTION,
   RV_INFLOW_REACH_CM,
   RV_HINGE_CM,
   RV_HINGE_PLATEAU_CM,
@@ -234,7 +235,8 @@ const float SUPERIOR_MEDIASTINUM_FROM_Y = ${gf(SUPERIOR_MEDIASTINUM_FROM_Y)};
 const float SUPERIOR_MEDIASTINUM_RISE_CM = ${gf(SUPERIOR_MEDIASTINUM_RISE_CM)};
 const float SUPERIOR_MEDIASTINUM_FADE_FROM_Y = ${gf(SUPERIOR_MEDIASTINUM_FADE_FROM_Y)};
 const float SUPERIOR_MEDIASTINUM_FADE_CM = ${gf(SUPERIOR_MEDIASTINUM_FADE_CM)};
-// right ventricular body contraction (rv.ts, decision 220): read by the generated rvRadialContraction
+// right ventricular body & infundibular radial contraction (rv.ts): read by the generated rvRadialContraction
+const float RV_INFUNDIBULAR_RADIAL_CONTRACTION = ${gf(RV_INFUNDIBULAR_RADIAL_CONTRACTION)};
 const float RV_BODY_RADIAL_CONTRACTION = ${gf(RV_BODY_RADIAL_CONTRACTION)};
 // free wall hung from the tricuspid annulus and reach of the inflow column (rv.ts, decision 243)
 const float RV_HINGE_PLATEAU_CM = ${gf(RV_HINGE_PLATEAU_CM)};

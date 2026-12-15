@@ -1,7 +1,7 @@
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdRoundCone, smin } from '../sdf';
 import { skirtOffsetAt } from '../valveSkirt';
-import { rvCrescent, rvInflowSdf, rvTrabecularDepth } from '../rv';
+import { rvCrescent, rvInflowSdf, rvRadialState, rvTrabecularDepth } from '../rv';
 import { setSample, type ClassifyCtx } from './context';
 import { LV_WALL_BASAL_OVERHANG_CM } from '../heartFrame';
 import { PA_WALL_CM, pulmonaryTrunkDistance } from '../greatVessels';
@@ -17,6 +17,11 @@ export function rvFreeWallNow(freeWallCm: number, contraction: number): number {
  * lumens, and in systole, when the body pulled in, a band of wall a centimetre thick between them in the long axis.
  */
 export const RV_OUTFLOW_BLEND_CM = 0.6;
+/** Systolic inward radial shift (XY center fraction) & lumen shortening of the muscular proximal/mid RVOT cones. */
+export const RVOT_INWARD_A = 0.14;
+export const RVOT_INWARD_M = 0.08;
+export const RVOT_RADIAL_A = 0.24;
+export const RVOT_RADIAL_M = 0.2;
 
 /**
  * Where the free wall stops at the annulus plane (decision 367): from RV_HINGE_INNER_CM inside the tricuspid ring to
@@ -30,6 +35,11 @@ export const RV_HINGE_REACH_CM = 1.5;
 /** Radial scale of the outflow tract and pulmonary root with the contraction. */
 export function rvOutflowScale(contraction: number): number {
   return 0.85 + 0.15 * (1 - contraction);
+}
+
+/** Homogeneous systolic scale factor (center inward shift or lumen shortening) for the muscular proximal/mid RVOT. */
+export function rvotContractionScale(sEff: number, factor: number): number {
+  return 1 - factor * Math.max(0, Math.min(1.2, sEff));
 }
 
 /** Invert longitudinal shortening from the moving tricuspid hinge to the fixed apex. */
@@ -53,9 +63,16 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   const dRv = rvTmp[0]!;
   const dRvU = smin(dRv, rvInflowSdf(x, y, z, V.tv, hp.tvZ, rvTmp[2]!), 0.3);
   const fw = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, s);
-  const k = rvOutflowScale(s);
+  const sEff = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, s) * A.rvRadialScale;
+  const kB = rvOutflowScale(s);
+  const cA = m.atrialVolumeReference ? 1 : rvotContractionScale(sEff, RVOT_INWARD_A);
+  const cM = m.atrialVolumeReference ? 1 : rvotContractionScale(sEff, RVOT_INWARD_M);
+  const kA = m.atrialVolumeReference ? kB : rvotContractionScale(sEff, RVOT_RADIAL_A);
+  const kM = m.atrialVolumeReference ? kB : rvotContractionScale(sEff, RVOT_RADIAL_M);
   // outflow: infundibulum → subpulmonary region as two tapering segments bowed anteriorly over the aortic root
-  // the outflow tract and the pulmonary root move with the base (pvZ, decision 111): evaluated at the point shifted back
+  // the outflow tract and the pulmonary root move with the base (pvZ, decision 111); proximal/mid muscular
+  // infundibulum (rvotA/rvotM) contracts homogeneously inward with the anterior RV free wall while rvotB stays
+  // anchored to the fibrous pulmonary annulus and trunk.
   const pvZ = hp.pvZ;
   const zo = z - pvZ;
   const dRvot = Math.min(
@@ -63,27 +80,27 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
       x,
       y,
       zo,
-      A.rvotA.x,
-      A.rvotA.y,
+      A.rvotA.x * cA,
+      A.rvotA.y * cA,
       A.rvotA.z,
-      A.rvotM.x,
-      A.rvotM.y,
+      A.rvotM.x * cM,
+      A.rvotM.y * cM,
       A.rvotM.z,
-      A.rvotRa * k,
-      A.rvotRm * k,
+      A.rvotRa * kA,
+      A.rvotRm * kM,
     ),
     sdRoundCone(
       x,
       y,
       zo,
-      A.rvotM.x,
-      A.rvotM.y,
+      A.rvotM.x * cM,
+      A.rvotM.y * cM,
       A.rvotM.z,
       A.rvotB.x,
       A.rvotB.y,
       A.rvotB.z,
-      A.rvotRm * k,
-      A.rvotR * k,
+      A.rvotRm * kM,
+      A.rvotR * kB,
     ),
   );
   // pulmonary trunk from the valve to the bifurcation; right branch behind the ascending aorta, left branch

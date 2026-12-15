@@ -71,25 +71,31 @@ float rvAzProfile(float rvAzA, float rvAzP, float u) {
 // src/simulator/anatomy/rv.ts: rvFloorZ
 float rvFloorZ(float tvCz, float tvZ, float pvZ, float u, float off) {
   float uInf = 0.35;
+  float wd = min(1.0, max(0.0, (u - 0.2) / 0.4));
+  float descent = pvZ + (tvZ - pvZ) * wd * wd * (3.0 - 2.0 * wd);
   if (u >= uInf) {
-    return tvCz + tvZ + off;
+    return tvCz + descent + off;
   }
   float w = u / uInf;
-  return tvCz + pvZ + (tvZ + off - pvZ) * w - 2.6 * (1.0 - w);
+  return tvCz + descent + off * w - 2.6 * (1.0 - w);
 }
 // src/simulator/anatomy/rv.ts: rvRadialContraction
 float rvRadialContraction(float u) {
-  float s = min(1.0, max(0.0, (u - 0.15) / 0.35));
-  return 0.15 + (RV_BODY_RADIAL_CONTRACTION - 0.15) * s * s * (3.0 - 2.0 * s);
+  float s = min(1.0, max(0.0, u / 0.5));
+  return RV_INFUNDIBULAR_RADIAL_CONTRACTION + (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * s * s * (3.0 - 2.0 * s);
 }
 // src/simulator/anatomy/rv.ts: rvRadialState
 float rvRadialState(float tvZ, float tapseCm, float contraction) {
   return tapseCm > 0.0 ? min(contraction, max(0.0, tvZ / tapseCm)) : contraction;
 }
 // src/simulator/anatomy/rv.ts: rvHingeWeight
-float rvHingeWeight(float dAz, float halfAz, float h) {
-  float a = min(1.0, max(0.0, (halfAz + RV_HINGE_FADE_RAD - dAz) / RV_HINGE_FADE_RAD));
-  float g = min(1.0, max(0.0, (h - RV_HINGE_PLATEAU_CM) / RV_HINGE_CM));
+float rvHingeWeight(float dAz, float halfAz, float h, float sRad) {
+  float sc = min(1.0, max(0.0, sRad));
+  float fade = RV_HINGE_FADE_RAD + 0.35 * sc;
+  float plateau = RV_HINGE_PLATEAU_CM * (1.0 - 0.75 * sc);
+  float ramp = RV_HINGE_CM * (1.0 - 0.3333333333333333 * sc);
+  float a = min(1.0, max(0.0, (halfAz + fade - dAz) / fade));
+  float g = min(1.0, max(0.0, (h - plateau) / ramp));
   return a * a * (3.0 - 2.0 * a) * (1.0 - g * g * (3.0 - 2.0 * g));
 }
 // src/simulator/anatomy/rv.ts: rvHingeRadius
@@ -385,6 +391,10 @@ float rvFreeWallNow(float freeWallCm, float contraction) {
 // src/simulator/anatomy/classify/rightVentricle.ts: rvOutflowScale
 float rvOutflowScale(float contraction) {
   return 0.85 + 0.15 * (1.0 - contraction);
+}
+// src/simulator/anatomy/classify/rightVentricle.ts: rvotContractionScale
+float rvotContractionScale(float sEff, float factor) {
+  return 1.0 - factor * max(0.0, min(1.2, sEff));
 }
 // src/simulator/renderer/acoustic/acoustics.ts: myoHelixGain
 float myoHelixGain(float dphi, float dz, float u) {
