@@ -621,11 +621,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const pleuraLatGain = 1 + (latCoh - 1) * 0.49;
           pleuraEcho(ctx, li, si, rBeam, entryT, 0.7, 1, re, im, steer * pleuraScale, pleuraLatGain);
         } else {
+          const rLung = Math.max(rBeam, entryR + 0.05);
           lungEcho(
             ctx,
             li,
             si,
-            Math.max(rBeam, entryR + 0.05),
+            rLung,
             entryR,
             entryT,
             0.5,
@@ -633,7 +634,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             re,
             im,
             Math.min(entryT, softR),
-            1,
+            lungClutterDecay(rLung, entryR, steer),
             null,
             steer,
           );
@@ -664,6 +665,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       let sigma = props.reflect;
       let reflection = props.specular;
       if (tissue === Tissue.Blood && harm) sigma *= BLOOD_HARMONIC_SIGMA;
+      let applyMyoIb = false;
       if (tissue === Tissue.Myocardium) {
         if (
           inHeart &&
@@ -680,14 +682,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
             gMyo = Math.sqrt(gMyo * gMyo + RV_CROSS_FIBRE_POWER * Math.max(0, 1 - nd * nd));
           }
           sigma *= gMyo;
-          if (s.structure !== Structure.RvWall) sigma *= myoIb;
+          if (s.structure !== Structure.RvWall) applyMyoIb = true;
           if (scarDb > 0 && s.segment > 0 && s.scar > 0) sigma *= Math.pow(10, (scarDb * s.scar) / 20);
         } else if (
           inHeart &&
           (s.structure === Structure.PapillaryMuscle || s.structure === Structure.RvPapillary)
         ) {
           sigma *= papillaryFibreGain(dhz);
-          if (s.structure === Structure.PapillaryMuscle) sigma *= myoIb;
+          if (s.structure === Structure.PapillaryMuscle) applyMyoIb = true;
         } else if (
           !inHeart ||
           (s.structure !== Structure.LaWall &&
@@ -727,16 +729,38 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const het = connective ? HETERO_DB_CARDIAC_FIBROUS : heteroDb(tissue);
       let interfaceGain = 1;
       if (het > 0) {
+        let hx = s.mx,
+          hy = s.my,
+          hz = s.mz;
+        if (tissue === Tissue.Myocardium) {
+          const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
+          const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
+          hx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
+          hy = MYO_SHEET_TANG_SCALE * s.my + dn * s.ny;
+          hz = MYO_SHEET_TANG_SCALE * s.mz + dn * s.nz;
+        }
         const patch = latticeNoise3(
-          s.mx * HETERO_FREQ + HET_X,
-          s.my * HETERO_FREQ + HET_Y,
-          s.mz * HETERO_FREQ + HET_Z,
+          hx * HETERO_FREQ + HET_X,
+          hy * HETERO_FREQ + HET_Y,
+          hz * HETERO_FREQ + HET_Z,
           latC,
         );
-        const contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
+        let contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
+        if (tissue === Tissue.Liver) {
+          const fine = latticeNoise3(
+            hx * LIVER_FINE_FREQ + LIVER_FX,
+            hy * LIVER_FINE_FREQ + LIVER_FY,
+            hz * LIVER_FINE_FREQ + LIVER_FZ,
+            latB,
+          );
+          contrastDb += (fine - 0.5) * LIVER_FINE_DB;
+        }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= materialGain;
+        if (applyMyoIb) sigma *= myoDisarrayGain(myoIb, patch, s.transmural);
         if (inHeart && (connective || tissue === Tissue.Myocardium)) interfaceGain = materialGain;
+      } else if (applyMyoIb) {
+        sigma *= myoIb;
       }
       if (s.extraReflect > 0) {
         sigma +=
@@ -779,7 +803,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         specular *= w;
       } else if (tissue === Tissue.Chordae) {
         const w = cordWeight(s.nx * nrmH.x + s.ny * nrmH.y + s.nz * nrmH.z, sliceHalfWidthCm(rBeam));
-        sigma *= w;
+        sigma *= Math.sqrt(w);
         specular *= w;
       }
       if (tissue === Tissue.Blood && (ctx.secLa > 0 || ctx.secLv > 0)) {
@@ -826,8 +850,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       sigma *= fg;
       specular *= fg;
 
-      const parenchyma =
-        tissue === Tissue.Myocardium || tissue === Tissue.Muscle || tissue === Tissue.Liver;
+      const parenchyma = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
       if (parenchyma) {
         line.grainScale[si] =
           sigma * GRAIN_GAIN * transmission * kFrame.smooth * latCoh * specScaleAt;
@@ -870,7 +893,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           sIm += cm * ci * incAxial;
         }
       }
-      const ringDown = rBeam < RINGDOWN_CM ? RINGDOWN_GAIN * (1 - rBeam / RINGDOWN_CM) : 0;
+      const ringDown = transducerRingdown(rBeam);
       if (ringDown > 0) sRe += ringDown * kFrame.smooth * latCoh * transmission;
 
       re[si] = sRe;
