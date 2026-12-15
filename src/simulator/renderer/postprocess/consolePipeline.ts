@@ -107,7 +107,7 @@ export const MIRROR_MAX_RANGE_CM = 5.5;
 export const MIRROR_DIAPH_LOOK_CM = 0.6;
 export const MIRROR_REFL_LO = 0.2;
 export const MIRROR_REFL_HI = 0.95;
-export const MIRROR_BASE_LEVEL = 0.14;
+export const MIRROR_BASE_LEVEL = 0.08;
 export const MIRROR_ART_GAIN = 0.36;
 export const MIRROR_THI_FACTOR = 0.72;
 export const MIRROR_DECAY_BASE_CM = 3.0;
@@ -220,16 +220,16 @@ const HIGH_CONTRAST_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) 
 });
 /**
  * Strictly monotonic C¹ Vivid HD tonal transfer curve (GE Vivid / Philips EPIQ cardiac style):
- * suppresses washed-out blood-pool noise below VIVID_TOE_LO into rich dark charcoal while smoothly
- * lifting myocardial midtones and preserving gleaming specular pericardial/valvular highlights.
+ * suppresses washed-out blood-pool noise below VIVID_TOE_LO into rich dark charcoal, lifts myocardial
+ * mid-low contrast steeply across grey 73–120, and transitions smoothly to linear highlight headroom above
+ * VIVID_TOE_HI so bright septa and calcific/pericardial highlights retain internal texture without clipping.
  */
 export function vividGrayCurve(y: number): number {
   const c = y <= 0 ? 0 : y >= 1 ? 1 : y;
   const t = Math.max(0, Math.min(1, (c - VIVID_TOE_LO) / (VIVID_TOE_HI - VIVID_TOE_LO)));
   const w = t * t * (3 - 2 * t);
-  const s = c * c * (3 - 2 * c);
   const toe = c * c;
-  return toe + (s - toe) * w;
+  return toe + (c - toe) * w;
 }
 const S_CURVE_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
   const y = i / GRAY_LUT_SIZE;

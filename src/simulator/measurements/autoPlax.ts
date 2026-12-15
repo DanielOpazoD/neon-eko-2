@@ -346,7 +346,7 @@ export function detectPlaxFrameAxes(
   pAo: { px: number; py: number };
 } | null {
   const g = makeGrid(structure, spec, display);
-  const lv = collectPoints(g, (s) => s === Structure.LvCavity);
+  const lv = collectPoints(g, (s) => s === Structure.LvCavity || s === Structure.Chordae);
   const la = collectPoints(g, (s) => s === Structure.LaCavity);
   const ao = collectPoints(g, (s) => s === Structure.AorticRoot);
   const ascAo = collectPoints(g, (s) => s === Structure.AscendingAorta);
@@ -598,7 +598,7 @@ export function extractPlaxLvEsAtTransect(
   transect: LvTransect,
 ): CmSegment | null {
   const g = makeGrid(structure, spec);
-  const lv = collectPoints(g, s => s === Structure.LvCavity);
+  const lv = collectPoints(g, (s) => s === Structure.LvCavity || s === Structure.Chordae);
   if (!lv.pts.length) return null;
   const { ox, oy, uLv, pLv } = transect;
   const toCentre = Math.max(0, (ox - lv.cx) * uLv.ux + (oy - lv.cy) * uLv.uy);

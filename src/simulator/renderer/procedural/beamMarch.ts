@@ -19,11 +19,13 @@ import {
   chestWallNearEnvelope,
   contactCoupling,
   GRAIN_THRESHOLD,
+  lungClutterDecay,
   refractionEdgeLossNp,
   REFRACT_COMP_SUPPRESS,
   REFRACT_DECAY_NP_PER_CM,
   REFRACT_MAX_TOTAL_NP,
   SOFT_TISSUE_ATTEN_DB,
+  steeringGain,
   TRANSMISSION_FLOOR,
 } from '../acoustic/acoustics';
 
@@ -163,6 +165,8 @@ export function beamMarch(
     im: Float32Array;
     heart: Uint8Array;
     fAtten: number;
+    steerKTx?: number;
+    steerKRx?: number;
   } | null = null,
   spatialCompound = 0,
   lungShare: Float32Array | null = null,
@@ -262,8 +266,16 @@ export function beamMarch(
     const base = li * samples;
     let transmission = drop;
     let lungScale = -1;
+    let lungEntryR = -1;
     let soft = drop;
     let wall = -1;
+    const sinT = Math.fround(
+      Math.sin(-spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / lines),
+    );
+    const steerG =
+      clutter && clutter.steerKTx !== undefined && clutter.steerKRx !== undefined
+        ? steeringGain(sinT, clutter.steerKTx, clutter.steerKRx)
+        : 1;
     const softStep = clutter
       ? Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * clutter.fAtten * dr)
       : 1;
@@ -275,16 +287,20 @@ export function beamMarch(
         continue;
       }
       if (t === Tissue.Lung) {
+        const r = (si + 0.5) * dr;
         if (lungScale < 0) {
           lungScale = transmission;
+          lungEntryR = r;
           tr[i] = transmission;
         } else tr[i] = 0;
         let loss = 0;
         if (clutter) {
           const softR = Math.exp(
-            -ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * clutter.fAtten * (si + 0.5) * dr,
+            -ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * clutter.fAtten * r,
           );
-          loss = wall < 0 ? Math.min(softR, lungScale) : drop * softR * wall;
+          loss =
+            (wall < 0 ? Math.min(softR, lungScale) : drop * softR * wall) *
+            lungClutterDecay(r, lungEntryR, steerG);
         }
         const scale = lungScale * (lungShare ? lungShare[i]! : 1);
         for (let k = 0; k < looks; k++) {
