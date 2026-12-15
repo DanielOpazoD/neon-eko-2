@@ -25,6 +25,8 @@ import {
   OBLIQUE_BLIND_MESSAGE,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
+  runAutoSpectralVti,
+  runAutoStripMeasure,
   slopeSeedPoint,
   stripVelocityAtY,
   summarizeManualVti,
@@ -919,6 +921,126 @@ describe('measurement tools on the live image', () => {
         `expected areaCm2=${circularArea(2.1)}, got ${lvot.derived?.areaCm2}`,
       );
     } finally {
+      useSimStore.setState(previous, true);
+    }
+  });
+
+  it('wraps auto-traced beat envelopes (av-vti + av-vmax peakPt and mitral-vti) inside [strip.x, strip.x + strip.width)', async () => {
+    const previous = useSimStore.getState();
+    const origHud = useHudStore.getState().hud;
+    const origReq = frameBus.request;
+    try {
+      useSimStore.getState().setMode('sandbox');
+      useSimStore.getState().loadCase('aortic-stenosis-severe');
+      useSimStore.getState().setModality('cw');
+      if (!useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+      const st = useSimStore.getState();
+      const spc = 2 / 400;
+      const strip = {
+        kind: 'spectral' as const,
+        x: 12,
+        y: 260,
+        width: 400,
+        height: 200,
+        columns: 400,
+        headColumn: 200,
+        headTimeS: 10,
+        secondsPerColumn: spc,
+        topValue: 5.0,
+        bottomValue: -5.0,
+        acquisitionId: 15,
+      };
+      const hud = {
+        frozen: true,
+        frameId: 60,
+        phase: 0.4,
+        timeS: 10,
+        beatIndex: 8,
+        rrS: 0.85,
+        sector: { width: 424, height: 260, apexX: 212, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+        strip,
+        view: { bestViewId: 'a5c', score: 92, components: { gain: 0.9 } },
+        gate: null,
+        acquisition: { modality: 'cw', stripAcquisitionId: 15, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
+      } as unknown as SimOutput;
+      useHudStore.getState().setHud(hud);
+
+      // Envelope of length 80 starting at x0 = 360 on width = 400: wraps 40 px past right edge; peak at i = 60 (raw 420 -> wrapped 20 + strip.x = 32)
+      const velocitiesMps = Array.from({ length: 80 }, (_, i) => (i === 60 ? -4.5 : -2.0));
+      frameBus.request = async (req) => {
+        if (req.kind === 'autoTraceBeat') {
+          return {
+            kind: 'autoTraceBeat',
+            result: {
+              ok: true,
+              velocitiesMps,
+              secondsPerColumn: spc,
+              x0: 360,
+              pixelsPerColumn: 1,
+              beatIndex: 7,
+              vtiCm: 92,
+              vmaxMps: 4.5,
+              meanGradientMmHg: 48,
+              peakGradientMmHg: 81,
+            },
+          };
+        }
+        if (req.kind === 'autoMeasureStrip' && req.target === 'mitral-mean-gradient') {
+          return {
+            kind: 'autoMeasureStrip',
+            result: {
+              ok: true,
+              target: 'mitral-mean-gradient',
+              beatIndex: 7,
+              rrS: 0.85,
+              fillingTimeS: 0.4,
+              meanGradientMmHg: 11.2,
+              vtiCm: 64,
+              x0: 360,
+              pixelsPerColumn: 1,
+              velocitiesMps,
+            },
+          };
+        }
+        return null;
+      };
+
+      const avRes = await runAutoSpectralVti('av-vti');
+      assert.equal(avRes.ok, true);
+      const avVti = useSimStore.getState().measurements.find((m) => m.measurementId === 'av-vti')!;
+      const avVmax = useSimStore.getState().measurements.find((m) => m.measurementId === 'av-vmax')!;
+      assert.equal(avVti.geometry.length, 80);
+      assert.ok(
+        avVti.geometry.every((p) => p.x >= strip.x && p.x < strip.x + strip.width),
+        'every wrapped av-vti vertex must lie inside [strip.x, strip.x + strip.width)',
+      );
+      assert.equal(avVti.geometry[0]!.x, 372);
+      assert.equal(avVti.geometry[40]!.x, 12);
+      assert.equal(avVti.geometry[60]!.x, 32);
+      assert.equal(avVmax.geometry[0]!.x, 32, 'av-vmax peakPt must wrap inside strip bounds');
+      assert.ok(
+        reprojectStripGeometry(avVmax.geometry, strip, strip) !== null,
+        'wrapped av-vmax peakPt must survive reprojectStripGeometry',
+      );
+
+      const mvRes = await runAutoStripMeasure('mitral-mean-gradient');
+      assert.equal(mvRes.ok, true);
+      const mvVti = useSimStore.getState().measurements.find((m) => m.measurementId === 'mitral-vti')!;
+      assert.equal(mvVti.geometry.length, 80);
+      assert.ok(
+        mvVti.geometry.every((p) => p.x >= strip.x && p.x < strip.x + strip.width),
+        'every wrapped mitral-vti vertex must lie inside [strip.x, strip.x + strip.width)',
+      );
+      assert.equal(mvVti.geometry[0]!.x, 372);
+      assert.equal(mvVti.geometry[40]!.x, 12);
+      assert.equal(mvVti.geometry[79]!.x, 51);
+      assert.ok(
+        reprojectStripGeometry(mvVti.geometry, strip, strip) !== null,
+        'wrapped mitral-vti geometry must survive reprojectStripGeometry',
+      );
+    } finally {
+      frameBus.request = origReq;
+      useHudStore.getState().setHud(origHud);
       useSimStore.setState(previous, true);
     }
   });

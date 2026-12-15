@@ -43,6 +43,7 @@ import {
   envelopePeakIndex,
   OBLIQUE_BLIND_MESSAGE,
   stripYForValue,
+  wrapStripX,
 } from './measurementGeometry';
 
 /** The worker and throttled HUD may take several animation frames to acknowledge freezing. */
@@ -632,16 +633,10 @@ export async function runAutoSpectralVti(
   const strip = hud.strip;
   const spec = specFor(measurementId);
   const modeNow = hud.acquisition?.modality ?? useSimStore.getState().modality;
-  const geometry = traced.velocitiesMps.map((v, i) => {
-    const rawX = traced.x0 + i * traced.pixelsPerColumn;
-    return {
-      x:
-        strip.width > 0
-          ? strip.x + (((rawX % strip.width) + strip.width) % strip.width)
-          : strip.x + rawX,
-      y: stripYForValue(v, strip),
-    };
-  });
+  const geometry = traced.velocitiesMps.map((v, i) => ({
+    x: wrapStripX(strip.x + traced.x0 + i * traced.pixelsPerColumn, strip),
+    y: stripYForValue(v, strip),
+  }));
   const stateNow = useSimStore.getState();
   const baseId = Date.now().toString(36);
   const nowIso = new Date().toISOString();
@@ -995,7 +990,8 @@ export async function runAutoStripMeasure(
 
   if (out.target === 'mitral-mean-gradient') {
     const points = out.velocitiesMps.map((v, i) => ({
-      x: strip.x + out.x0 + i * out.pixelsPerColumn, y: stripYForValue(v, strip),
+      x: wrapStripX(strip.x + out.x0 + i * out.pixelsPerColumn, strip),
+      y: stripYForValue(v, strip),
     }));
     pushRecord('mv', 'mitral-vti', 'vti', out.vtiCm, 'cm', points, out.beatIndex,
       {meanGradientMmHg: out.meanGradientMmHg, fillingTimeS: out.fillingTimeS});

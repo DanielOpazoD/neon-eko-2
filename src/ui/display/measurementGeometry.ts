@@ -469,6 +469,13 @@ export function estimateStripBeatIndex(
   return Math.max(0, hud.beatIndex - beatsAgo);
 }
 
+/** Wraps an absolute strip x coordinate into `[strip.x, strip.x + strip.width)` when `strip.width > 0`. */
+export function wrapStripX(x: number, strip: Pick<StripInfo, 'x' | 'width'>): number {
+  return strip.width > 0
+    ? strip.x + ((((x - strip.x) % strip.width) + strip.width) % strip.width)
+    : x;
+}
+
 /** The column of a traced envelope with the highest speed: where AV Vmax sits on an AV VTI trace. */
 export function envelopePeakIndex(velocitiesMps: readonly number[]): number {
   let peakIdx = 0;

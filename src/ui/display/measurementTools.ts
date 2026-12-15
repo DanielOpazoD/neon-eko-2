@@ -34,6 +34,7 @@ import {
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
+  wrapStripX,
   type StripSweep,
 } from './measurementGeometry';
 
@@ -528,16 +529,10 @@ export function handleMeasurementToolClick(
           }
           if (res.velocitiesMps.length < 2) return;
           const s = summarizeEnvelope(res.velocitiesMps, res.secondsPerColumn);
-          const geometry = res.velocitiesMps.map((v, i) => {
-            const rawX = res.x0 + i * res.pixelsPerColumn;
-            return {
-              x:
-                strip.width > 0
-                  ? strip.x + (((rawX % strip.width) + strip.width) % strip.width)
-                  : strip.x + rawX,
-              y: strip.y + ((v - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height,
-            };
-          });
+          const geometry = res.velocitiesMps.map((v, i) => ({
+            x: wrapStripX(strip.x + res.x0 + i * res.pixelsPerColumn, strip),
+            y: strip.y + ((v - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height,
+          }));
           const beatIndex = estimateStripBeatIndex(hud, geometry, 'vti');
           record(
             {
