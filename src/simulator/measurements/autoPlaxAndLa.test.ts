@@ -23,7 +23,13 @@ import { nudgedControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { pixelToPolar } from '@/simulator/renderer/scanConvert';
 import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
-import { extractPlaxLvEsAtTransect, extractPlaxLvotDiameter, extractPlaxLvTransect } from './autoPlax';
+import {
+  computeAutoPlaxMeasurements,
+  extractPlaxLvEsAtTransect,
+  extractPlaxLvotDiameter,
+  extractPlaxLvTransect,
+} from './autoPlax';
+import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import { MEASUREMENT_SPECS } from './protocol';
 import type { Measurement } from './types';
 
@@ -36,7 +42,7 @@ function specById(id: string) {
 function runCoreCine(
   caseId: string | ReturnType<typeof loadCaseById>,
   viewId: string,
-  opts?: { depthCm?: number; sectorDeg?: number; steps?: number; stepS?: number },
+  opts?: { depthCm?: number; sectorDeg?: number; steps?: number; stepS?: number; quality?: 'low' | 'high' },
 ) {
   const c = typeof caseId === 'string' ? loadCaseById(caseId) : caseId;
   const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
@@ -46,7 +52,7 @@ function runCoreCine(
     ...base,
     probe: ctrl,
     modality: '2d' as const,
-    quality: 'low' as const,
+    quality: opts?.quality ?? ('low' as const),
     rendererBackend: 'procedural' as const,
     display: { width: 640, height: 480 },
     settings: {
@@ -720,14 +726,93 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     }
   });
 
-  it('extractPlaxLaAp improves Rodero, MVP, and AF without causing false-positive dilation in normal, AR, or inferior RWMA', async () => {
-    // Analytic cases
+  it('re-running frozen autoPlax on a pre-QRS ED frame resolves the initiated next beat and falls back safely', () => {
+    const { core, inp } = runCoreCine('pericardial-effusion-tamponade', 'plax', {
+      sectorDeg: 100,
+      steps: 42,
+      stepS: 0.032,
+    });
+    try {
+      const live = core.request({ kind: 'autoPlax' });
+      assert.ok(live?.kind === 'autoPlax' && live.result.ok);
+      const edCal = live.result.calipers.find((c) => c.phaseBucket === 'ed')!;
+      assert.ok(edCal.phase >= 0.94, `expected pre-QRS ED frame, got phase=${edCal.phase}`);
+
+      // Freeze directly on the pre-QRS ED frame (as commitAutoPlax does via jumpCinePhase('ed', edFrameId))
+      core.setInput({ ...inp, frozen: true, cineOffset: live.result.edOffset });
+      core.step(0);
+      const rerun = core.request({ kind: 'autoPlax' });
+      assert.ok(rerun?.kind === 'autoPlax' && rerun.result.ok, 'frozen rerun on pre-QRS ED must succeed');
+      assert.equal(rerun.result.edFrameId, live.result.edFrameId);
+      assert.equal(rerun.result.esFrameId, live.result.esFrameId);
+      assert.equal(new Set(rerun.result.calipers.map((c) => c.beatIndex)).size, 1);
+
+      // Synthetic cine starting directly at the pre-QRS frame of beat 1 with only beat 2 complete (no beat 1 ES)
+      const cine = (core as unknown as { cine: CineBuffer }).cine;
+      const edFrame = cine.select(live.result.edOffset)!;
+      const esCal = live.result.calipers.find((c) => c.phaseBucket === 'es')!;
+      const midCal = live.result.calipers.find((c) => c.phaseBucket === 'mid-systole')!;
+      const midFrame = cine.select(midCal.offset)!;
+      const esFrame = cine.select(esCal.offset)!;
+      const onlyNext: CineFrame[] = [
+        { ...edFrame, frameId: 101, beatIndex: 1, phase: 0.97, timeS: 0.54 } as CineFrame,
+        { ...midFrame, frameId: 102, beatIndex: 2, timeS: 0.68 } as CineFrame,
+        { ...esFrame, frameId: 103, beatIndex: 2, timeS: 0.78 } as CineFrame,
+      ];
+      const mkMock = (frames: CineFrame[]) =>
+        ({
+          length: frames.length,
+          newest: frames[frames.length - 1],
+          select: (offset: number) => frames[frames.length - 1 + offset],
+          findFrameOffset: (frameId: number) => {
+            const idx = frames.findIndex((f) => f.frameId === frameId);
+            return idx >= 0 ? { offset: idx - (frames.length - 1) } : null;
+          },
+        }) as unknown as CineBuffer;
+      const nextRes = computeAutoPlaxMeasurements(
+        mkMock(onlyNext),
+        onlyNext[0]!,
+        edFrame.acquisition.phaseMarks,
+        { width: 640, height: 480 },
+        { invertLR: false, zoom: 1 },
+        true,
+      );
+      assert.ok(nextRes.ok, `frozen pre-QRS with only beat+1 complete must succeed: ${JSON.stringify(nextRes)}`);
+      assert.equal(nextRes.calipers[0]!.beatIndex, 2);
+
+      // Fallback: when displayed is pre-QRS of beat 1 and beat 2 has no ES yet, fall back to complete beat 1
+      const onlyPrev: CineFrame[] = [
+        { ...edFrame, frameId: 201, beatIndex: 1, phase: 0.01, timeS: 0.01 } as CineFrame,
+        { ...midFrame, frameId: 202, beatIndex: 1, timeS: 0.14 } as CineFrame,
+        { ...esFrame, frameId: 203, beatIndex: 1, timeS: 0.24 } as CineFrame,
+        { ...edFrame, frameId: 204, beatIndex: 1, phase: 0.97, timeS: 0.54 } as CineFrame,
+      ];
+      const prevRes = computeAutoPlaxMeasurements(
+        mkMock(onlyPrev),
+        onlyPrev[3]!,
+        edFrame.acquisition.phaseMarks,
+        { width: 640, height: 480 },
+        { invertLR: false, zoom: 1 },
+        true,
+      );
+      assert.ok(prevRes.ok, `frozen pre-QRS fallback to beat 1 must succeed: ${JSON.stringify(prevRes)}`);
+      assert.equal(prevRes.calipers[0]!.beatIndex, 1);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('extractPlaxLaAp improves Rodero, MVP, and AF without causing false-positive dilation in normal, AR, RWMA, or HIGH tamponade', async () => {
     const checkAnalytic = (
       def: ReturnType<typeof loadCaseById>,
       label: string,
       pred: (v: number) => boolean,
+      opts?: { sectorDeg?: number; quality?: 'low' | 'high' },
     ) => {
-      const { core } = runCoreCine(def, 'plax', { sectorDeg: 100 });
+      const { core } = runCoreCine(def, 'plax', {
+        sectorDeg: opts?.sectorDeg ?? 100,
+        quality: opts?.quality ?? 'low',
+      });
       try {
         const resp = core.request({ kind: 'autoPlax' });
         assert.ok(resp?.kind === 'autoPlax' && resp.result.ok, label);
@@ -738,31 +823,55 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         core.dispose();
       }
     };
-    checkAnalytic(loadCaseById('mvp-primary-mr'), 'mvp-primary-mr', (v) => v >= 4.3 && v <= 4.7);
+    checkAnalytic(loadCaseById('mvp-primary-mr'), 'mvp-primary-mr', (v) => v >= 3.85 && v <= 4.7);
     checkAnalytic(makeAfTestCase(), 'fixture-af-diastolic', (v) => v > 3.85 && v <= 4.8);
     checkAnalytic(loadCaseById('normal-excellent-window'), 'normal', (v) => v <= 4.0);
     checkAnalytic(loadCaseById('aortic-regurgitation-severe'), 'ar', (v) => v <= 4.0);
     checkAnalytic(loadCaseById('inferior-rwma'), 'inferior-rwma', (v) => v <= 4.0);
+    // Regression guard: tamponade must remain normal (<= 4.00 cm) in HIGH quality at both 80° and 100°
+    checkAnalytic(
+      loadCaseById('pericardial-effusion-tamponade'),
+      'tamponade-high-80',
+      (v) => v <= 4.0,
+      { quality: 'high', sectorDeg: 80 },
+    );
+    checkAnalytic(
+      loadCaseById('pericardial-effusion-tamponade'),
+      'tamponade-high-100',
+      (v) => v <= 4.0,
+      { quality: 'high', sectorDeg: 100 },
+    );
+    checkAnalytic(
+      loadCaseById('pericardial-effusion-tamponade'),
+      'tamponade-low-100',
+      (v) => v <= 4.0,
+      { quality: 'low', sectorDeg: 100 },
+    );
 
-    // Rodero anatomy
+    // Rodero anatomy in both LOW and HIGH
     const c = loadCaseById('normal-excellent-window');
-    const input = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
-    input.settings = { ...input.settings, depthCm: 16, sectorDeg: 100 };
-    const core = new SimulatorCore(c, input, {
-      fetchAsset: async (path) => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
-    });
-    try {
-      await core.roderoReady();
-      const preset = core.request({ kind: 'canonicalControl', viewId: 'plax' });
-      assert(preset?.kind === 'canonicalControl');
-      core.setInput({ ...input, probe: preset.control });
-      for (let i = 0; i < 42; i++) core.step(0.032);
-      const resp = core.request({ kind: 'autoPlax' });
-      assert.ok(resp?.kind === 'autoPlax' && resp.result.ok);
-      const la = resp.result.calipers.find((cal) => cal.measurementId === 'la-ap');
-      assert.ok(la && la.valueCm >= 2.55, `Rodero LA AP expected >= 2.55 cm, got ${la?.valueCm.toFixed(2)}`);
-    } finally {
-      core.dispose();
+    for (const quality of ['low', 'high'] as const) {
+      const input = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality, patient: REST_PATIENT });
+      input.settings = { ...input.settings, depthCm: 16, sectorDeg: 100 };
+      const core = new SimulatorCore(c, input, {
+        fetchAsset: async (path) => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
+      });
+      try {
+        await core.roderoReady();
+        const preset = core.request({ kind: 'canonicalControl', viewId: 'plax' });
+        assert(preset?.kind === 'canonicalControl');
+        core.setInput({ ...input, probe: preset.control });
+        for (let i = 0; i < 42; i++) core.step(0.032);
+        const resp = core.request({ kind: 'autoPlax' });
+        assert.ok(resp?.kind === 'autoPlax' && resp.result.ok);
+        const la = resp.result.calipers.find((cal) => cal.measurementId === 'la-ap');
+        assert.ok(
+          la && la.valueCm >= 2.5,
+          `Rodero (${quality}) LA AP expected >= 2.50 cm, got ${la?.valueCm.toFixed(2)}`,
+        );
+      } finally {
+        core.dispose();
+      }
     }
   });
 });

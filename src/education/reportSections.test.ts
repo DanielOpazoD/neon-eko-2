@@ -1306,6 +1306,20 @@ describe('MS gradient E/e′ suppression, RVSP exam privacy, AF ASE 2025 conclus
       ),
       'Presión de llenado izquierda elevada',
     );
+    // In AF with concomitant mitral stenosis (mean gradient >= 5 mmHg), E and DT are confounded and not cited
+    assert.equal(
+      conclusionLine(
+        'filling-pressure-elevated',
+        [derivedRow('mitral-mean-gradient', 'GM', '8.0 mmHg', 8.0)],
+        [
+          meas('mitral-e', 1.8, { modality: 'cw' }),
+          meas('e-prime-septal', 6.0, { modality: 'tdi' }),
+          meas('mitral-dt', 140, { modality: 'cw' }),
+        ],
+        afTruth,
+      ),
+      'Presión de llenado izquierda elevada',
+    );
   });
 
   it('isolates reportSections and RV volume derivations strictly to currentStudy', () => {

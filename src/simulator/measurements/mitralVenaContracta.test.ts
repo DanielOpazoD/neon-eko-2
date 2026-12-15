@@ -17,6 +17,7 @@ import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import { encodeTransmission } from '@/simulator/renderer/transmissionCode';
 import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
 import { evaluateCapture } from '@/app/measurementCapture';
+import { evaluateTechnique } from '@/education/technique';
 import { getMeasurementSpec } from './protocol';
 import { pisaPlacement, venaContractaPlacement, visibleMitralNeck } from './mitralVenaContracta';
 test('vena contracta requires the visible systolic neck and a transverse caliper', () => {
@@ -110,6 +111,21 @@ test('pisaPlacement requires a visible MR neck, an orifice endpoint within 0.45 
   assert.equal(pisaPlacement(n, { x: 80, y: 56 }, { x: 100, y: 56 }, ppc), 'side');
   // Both points inside LA even when pointing back toward orifice -> side
   assert.equal(pisaPlacement(n, { x: 80, y: 64 }, { x: 80, y: 58 }, ppc), 'side');
+  // Structure guard: distal end in LaCavity or segment never touching LvCavity -> side
+  assert.equal(
+    pisaPlacement(n, { x: 80, y: 56 }, { x: 80, y: 38 }, ppc, {
+      ends: [Structure.MitralPosterior, Structure.LaCavity],
+      along: [Structure.MitralPosterior, Structure.LaCavity, Structure.LaCavity],
+    }),
+    'side',
+  );
+  assert.equal(
+    pisaPlacement(n, { x: 80, y: 38 }, { x: 80, y: 56 }, ppc, {
+      ends: [Structure.LvCavity, Structure.MitralPosterior],
+      along: [Structure.LvCavity, Structure.LvCavity, Structure.MitralPosterior],
+    }),
+    'ok',
+  );
 });
 
 test('mr-pisa-radius technique accepts valid LV-side PISA across MVP, HFrEF, and HOCM and rejects LA roof, LV apex, and normal heart', () => {
@@ -211,4 +227,106 @@ test('mr-pisa-radius technique accepts valid LV-side PISA across MVP, HFrEF, and
   } finally {
     core.dispose();
   }
+});
+
+test('mr-pisa-radius validates PLAX/A3C, invertLR + zoom, and rejects posterior-LA calipers in eccentric MVP PLAX', () => {
+  const spec = getMeasurementSpec('mr-pisa-radius')!;
+  const configs: {
+    caseId: 'mvp-primary-mr' | 'hfref-severe-mr' | 'hocm-sam';
+    view: 'plax' | 'a3c';
+    invertLR: boolean;
+    zoom: number;
+  }[] = [
+    { caseId: 'mvp-primary-mr', view: 'plax', invertLR: false, zoom: 1 },
+    { caseId: 'mvp-primary-mr', view: 'plax', invertLR: true, zoom: 1.6 },
+    { caseId: 'mvp-primary-mr', view: 'a3c', invertLR: false, zoom: 1 },
+    { caseId: 'hfref-severe-mr', view: 'a3c', invertLR: true, zoom: 1.6 },
+    { caseId: 'hocm-sam', view: 'plax', invertLR: false, zoom: 1 },
+  ];
+
+  for (const cfg of configs) {
+    const c = loadCaseById(cfg.caseId);
+    const base = baseInput({ modality: 'color', quality: 'low', rendererBackend: 'procedural' });
+    base.settings = { ...base.settings, invertLR: cfg.invertLR, zoom: cfg.zoom };
+    const box = colorBoxForView(cfg.view, base.settings.depthCm, (base.settings.sectorDeg * Math.PI) / 180);
+    const core = new SimulatorCore(c, base);
+    try {
+      const preset = core.request({ kind: 'canonicalControl', viewId: cfg.view, focus: 'mr' });
+      assert.ok(preset?.kind === 'canonicalControl');
+      const inp = { ...base, probe: preset.control, color: { ...base.color, ...box, baselineShiftMps: 0.28 } };
+      core.setInput(inp);
+      for (let i = 0; i < 22; i++) core.step(0.04);
+
+      let hud: ReturnType<SimulatorCore['step']> = null;
+      for (let off = 0; off > -22; off--) {
+        core.setInput({ ...inp, frozen: true, cineOffset: off });
+        const h = core.step(0);
+        if (
+          h?.mitralNeck &&
+          h.phase >= (h.acquisition?.phaseMarks?.ejectionStart ?? 0.08) &&
+          h.phase <= (h.acquisition?.phaseMarks?.ejectionEnd ?? 0.4)
+        ) {
+          hud = h;
+          break;
+        }
+      }
+      const tag = `${cfg.caseId} ${cfg.view} inv=${cfg.invertLR} z=${cfg.zoom}`;
+      assert.ok(hud && hud.mitralNeck, `${tag}: expected visible mitralNeck`);
+      const frameHud = hud;
+      const neck = frameHud.mitralNeck!;
+      const ppc = frameHud.sector.pxPerCm;
+      const ox = neck.x - 0.2 * ppc * neck.dx;
+      const oy = neck.y - 0.2 * ppc * neck.dy;
+      const rPx = 0.8 * ppc;
+
+      // Valid ventricular-side PISA passes in both click orders
+      const validSegments: [{ x: number; y: number }, { x: number; y: number }][] = [
+        [{ x: ox, y: oy }, { x: ox - neck.dx * rPx, y: oy - neck.dy * rPx }],
+        [{ x: ox - neck.dx * rPx, y: oy - neck.dy * rPx }, { x: ox, y: oy }],
+      ];
+      for (const seg of validSegments) {
+        const okRes = evaluateCapture(spec, frameHud, 'color', frameHud.acquisition?.phaseMarks ?? null, {
+          segment: seg,
+        })!;
+        assert.equal(okRes.findings.find((f) => f.code === 'placement')?.level, 'ok', `${tag}: valid PISA`);
+        assert.equal(okRes.score, 1, `${tag}: ${JSON.stringify(okRes.findings)}`);
+      }
+
+      // Adversarial check on MVP PLAX (horizontal eccentric jet): caliper angled 105°–135° downward into posterior LA
+      // passes dot-product orientation alone but sits purely in LaCavity/MitralPosterior without entering LvCavity -> invalid!
+      if (cfg.caseId === 'mvp-primary-mr' && cfg.view === 'plax' && !cfg.invertLR) {
+        for (const deg of [105, 120, 135]) {
+          const rad = (deg * Math.PI) / 180;
+          const vx = neck.dx * Math.cos(rad) - neck.dy * Math.sin(rad);
+          const vy = neck.dx * Math.sin(rad) + neck.dy * Math.cos(rad);
+          const bad = evaluateCapture(spec, frameHud, 'color', frameHud.acquisition?.phaseMarks ?? null, {
+            segment: [
+              { x: ox, y: oy },
+              { x: ox + vx * rPx, y: oy + vy * rPx },
+            ],
+          })!;
+          assert.equal(
+            bad.findings.find((f) => f.code === 'placement')?.level,
+            'invalid',
+            `${tag} deg=${deg} posterior LA must be invalid`,
+          );
+        }
+      }
+    } finally {
+      core.dispose();
+    }
+  }
+
+  // Defense-in-depth in evaluateTechnique: even if mitralPisaPlacement is 'ok', pure LaCavity segment is rejected
+  const pureLa = evaluateTechnique(spec, {
+    modality: 'color',
+    viewId: 'plax',
+    viewScore: 92,
+    phase: 0.2,
+    phaseMarks: null,
+    gate: null,
+    mitralPisaPlacement: 'ok',
+    segmentStructures: Array<number>(12).fill(Structure.LaCavity),
+  });
+  assert.equal(pureLa.findings.find((f) => f.code === 'placement')?.level, 'invalid');
 });

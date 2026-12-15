@@ -467,9 +467,9 @@ function supportingValue(
       };
       return (
         named('E/e′ septal', formatAbove(septalEeRaw, 11)) ??
-        named('E', measureIf('mitral-e', (v) => v >= 1.0)) ??
+        (!msPresent ? named('E', measureIf('mitral-e', (v) => v >= 1.0)) : null) ??
         named('IT', abnormal('tr-vmax', 'alto')) ??
-        named('TD', measureIf('mitral-dt', (v) => v > 0 && v <= 160))
+        (!msPresent ? named('TD', measureIf('mitral-dt', (v) => v > 0 && v <= 160)) : null)
       );
     }
     const eeRange =

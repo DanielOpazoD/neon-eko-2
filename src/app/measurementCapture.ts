@@ -216,6 +216,13 @@ export function evaluateCapture(
         extras.segment[0],
         extras.segment[1],
         hud.sector.pxPerCm,
+        {
+          ends: [
+            structureAtPixel(hud, extras.segment[0].x, extras.segment[0].y),
+            structureAtPixel(hud, extras.segment[1].x, extras.segment[1].y),
+          ],
+          along: s.along,
+        },
       );
     if (spec.id === 'ar-vena-contracta')
       ctx.aorticNeckPlacement = venaContractaPlacement(

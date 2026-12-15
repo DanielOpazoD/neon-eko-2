@@ -1002,11 +1002,28 @@ export function extractPlaxLaAp(
     if (t < tMin) tMin = t;
     if (t > tMax) tMax = t;
   }
-  const rawAoT = ao.areaCm2 > 0 ? (ao.cx - la.cx) * uLv.ux + (ao.cy - la.cy) * uLv.uy : 0;
-  const aoT =
-    tMin + 0.4 <= tMax - 0.4
-      ? Math.max(tMin + 0.4, Math.min(tMax - 0.4, rawAoT))
-      : (tMin + tMax) / 2;
+  // Anchor aoT to the portion of the aortic root overlying the LA interior so wide sectors that include
+  // long distal ascending-aorta segments (e.g. Rodero 100°) do not pull the station onto the tapered LA tip.
+  const tLo = tMin + 0.4;
+  const tHi = tMax - 0.4;
+  let aoOverSum = 0;
+  let aoOverN = 0;
+  if (tLo <= tHi) {
+    for (const p of ao.pts) {
+      const t = (p.x - la.cx) * uLv.ux + (p.y - la.cy) * uLv.uy;
+      if (t >= tLo && t <= tHi) {
+        aoOverSum += t;
+        aoOverN++;
+      }
+    }
+  }
+  const rawAoT =
+    aoOverN > 0
+      ? aoOverSum / aoOverN
+      : ao.areaCm2 > 0
+        ? (ao.cx - la.cx) * uLv.ux + (ao.cy - la.cy) * uLv.uy
+        : 0;
+  const aoT = tLo <= tHi ? Math.max(tLo, Math.min(tHi, rawAoT)) : (tMin + tMax) / 2;
   const stepCm = 0.025;
   let best: { seg: CmSegment; score: number } | null = null;
 
@@ -1039,7 +1056,7 @@ export function extractPlaxLaAp(
     const behindAo =
       e0 === Structure.AorticRoot || e0 === Structure.AscendingAorta || e0 === Structure.LaWall;
 
-    const score = len * 0.45 + (behindAo ? 1.5 : 0) - Math.abs(t - aoT) * 0.15;
+    const score = len * 0.45 + (behindAo ? 1.5 : 0) - Math.abs(t - aoT) * 0.6;
     if (!best || score > best.score) {
       best = { seg: segFromRay(ox, oy, pLv.px, pLv.py, run.s0, run.s1), score };
     }
@@ -1085,6 +1102,11 @@ type PhasePick = { frame: CineFrame; offset: number; distance: number; inWin: bo
 
 function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks, frozen: boolean) {
   const matches = chamberCineRun(cine, displayed);
+  const displayedIsPreQrs = frozen && displayed.phase >= 1 - MAX_PHASE_DIST;
+  const allowedBeat = (beatIndex: number) =>
+    !frozen ||
+    beatIndex === displayed.beatIndex ||
+    (displayedIsPreQrs && beatIndex === displayed.beatIndex + 1);
   const beats = new Map<
     number,
     { edSame?: PhasePick; edPre?: PhasePick; mid?: PhasePick; es?: PhasePick }
@@ -1101,7 +1123,7 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
     // Pre-QRS frames (phase >= 1 - MAX_PHASE_DIST) represent end-diastole for the next cycle (beatIndex + 1).
     if (p >= 1 - MAX_PHASE_DIST) {
       const nextBeat = frame.beatIndex + 1;
-      if (!frozen || nextBeat === displayed.beatIndex) {
+      if (allowedBeat(nextBeat)) {
         const picks = beats.get(nextBeat) ?? {};
         const cand: PhasePick = {
           frame,
@@ -1114,7 +1136,7 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
       }
     }
 
-    if (frozen && frame.beatIndex !== displayed.beatIndex) continue;
+    if (!allowedBeat(frame.beatIndex)) continue;
     const mid = marks.ejectionStart + 0.42 * (marks.ejectionEnd - marks.ejectionStart);
     const picks = beats.get(frame.beatIndex) ?? {};
     if (p <= MAX_PHASE_DIST) {
@@ -1157,6 +1179,7 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
         ed: PhasePick;
         es: PhasePick;
         mid?: PhasePick;
+        preferredBeat: boolean;
         inCount: number;
         hasMid: boolean;
         sameBeatEd: boolean;
@@ -1166,8 +1189,10 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
 
   for (const { edSame, edPre, mid, es } of beats.values()) {
     if (!es) continue;
-    const validSame = edSame && edSame.offset < es.offset ? edSame : undefined;
-    const validPre = edPre && edPre.offset < es.offset ? edPre : undefined;
+    const validSame =
+      edSame && edSame.offset < es.offset && edSame.frame.timeS < es.frame.timeS ? edSame : undefined;
+    const validPre =
+      edPre && edPre.offset < es.offset && edPre.frame.timeS < es.frame.timeS ? edPre : undefined;
     // Prefer a same-beat ED frame inside the ED window (<= 0.04); use a pre-QRS ED frame (>= 0.94)
     // only when no same-beat frame falls inside the window (or when neither is in-window and pre-QRS is closer).
     const ed =
@@ -1181,23 +1206,30 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
               : validSame
             : validSame ?? validPre;
     if (!ed) continue;
-    const validMid = mid && mid.offset > ed.offset && mid.offset < es.offset ? mid : undefined;
+    const validMid =
+      mid &&
+      mid.offset > ed.offset &&
+      mid.offset < es.offset &&
+      mid.frame.timeS > ed.frame.timeS &&
+      mid.frame.timeS < es.frame.timeS
+        ? mid
+        : undefined;
+    const preferredBeat = displayedIsPreQrs && es.frame.beatIndex === displayed.beatIndex + 1;
     const inCount = (ed.inWin ? 1 : 0) + (validMid?.inWin ? 1 : 0) + (es.inWin ? 1 : 0);
     const hasMid = validMid !== undefined;
     const sameBeatEd = ed.frame.beatIndex === es.frame.beatIndex;
     const totalDist = ed.distance + (validMid?.distance ?? MAX_PHASE_DIST) + es.distance;
 
-    const wins =
-      !best ||
-      inCount > best.inCount ||
-      (inCount === best.inCount &&
-        (hasMid !== best.hasMid
-          ? hasMid
-          : sameBeatEd !== best.sameBeatEd
-            ? sameBeatEd
-            : inCount < 3 && totalDist < best.totalDist));
+    let wins = false;
+    if (!best) wins = true;
+    else if (preferredBeat !== best.preferredBeat) wins = preferredBeat;
+    else if (inCount !== best.inCount) wins = inCount > best.inCount;
+    else if (hasMid !== best.hasMid) wins = hasMid;
+    else if (sameBeatEd !== best.sameBeatEd) wins = sameBeatEd;
+    else if (inCount < 3) wins = totalDist < best.totalDist;
+
     if (wins) {
-      best = { ed, es, mid: validMid, inCount, hasMid, sameBeatEd, totalDist };
+      best = { ed, es, mid: validMid, preferredBeat, inCount, hasMid, sameBeatEd, totalDist };
     }
   }
   return best ? { ed: best.ed, es: best.es, mid: best.mid } : null;

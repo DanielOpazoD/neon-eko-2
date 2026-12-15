@@ -356,6 +356,12 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
                   ? 'Congela un cuadro diastólico con color visible en el cuello de la insuficiencia aórtica.'
                   : 'Congela un cuadro sistólico con color visible en el cuello de la insuficiencia mitral.';
           add('placement', 'invalid', msg);
+        } else if (pisa && !seg.includes(Structure.LvCavity)) {
+          add(
+            'placement',
+            'invalid',
+            'Mide el radio PISA hacia el lado ventricular (VI) del orificio mitral, no hacia la aurícula izquierda.',
+          );
         } else if (inTarget < (pl.segment === 'space' ? 0.8 : 0.5))
           add(
             'placement',
