@@ -143,6 +143,9 @@ export interface Anchors {
   ivcA: Vec3;
   ivcB: Vec3;
   ivcR: number;
+  /** Calibrated reference IVC endpoints preserved only for `atrialVolumeReference` RA volume calibration. */
+  ivcRefA?: Vec3;
+  ivcRefB?: Vec3;
   hvA: Vec3;
   hvB: Vec3;
   /** Papillary muscles: azimuth of each, level fractions of the wall root and of the tip, tip radius fraction, radius. */
@@ -238,9 +241,16 @@ export function anchors(m: HeartModel): Anchors {
     raCenter,
     scale(raaU, 1 / Math.hypot(raaU.x / raRx, raaU.y / raRy, raaU.z / raRz) - RAA_BASE_INSET_CM),
   );
-  const ivcA = v3(raCenter.x + 0.3, raCenter.y - 0.45 * raRy, tvZ0 + 0.25 - 0.4);
+  // Shift the IVC ostium basally and rightward into the true inferior-posterior RA (aligned with the
+  // Rodero CT cavo-atrial ostium) so the closed tricuspid leaflet never projects across the IVC–RA
+  // ostium in subcostal-ivc, keeping ivcB - ivcA parallel and volumeHeart ivcOffset self-consistent.
+  const ivcA = v3(raCenter.x - 0.6, raCenter.y - 0.45 * raRy, tvZ0 - 1.05);
   const ivcDir = normalize(add(tInf, scale(tPost, 0.25)));
   const hvA = add(ivcA, scale(ivcDir, 2.4));
+  const ivcRefA = m.atrialVolumeReference
+    ? v3(raCenter.x + 0.3, raCenter.y - 0.45 * raRy, tvZ0 + 0.25 - 0.4)
+    : undefined;
+  const ivcRefB = ivcRefA ? add(ivcRefA, scale(ivcDir, 5.0)) : undefined;
   return {
     mvCenter: v3(MITRAL_CENTRE_X, MITRAL_CENTRE_Y, 0),
     mvR: a.mitral.annulusDiameterCm / 2,
@@ -325,6 +335,7 @@ export function anchors(m: HeartModel): Anchors {
     ivcA,
     ivcB: add(ivcA, scale(ivcDir, 5.0)),
     ivcR: a.ivc.diameterCm / 2,
+    ...(ivcRefA && ivcRefB ? { ivcRefA, ivcRefB } : {}),
     hvA,
     // the middle hepatic vein reaches the cava from the liver parenchyma in front of and below the junction, a little to
     // the left: the course the subcostal long axis of the cava contains. Until 2026-09-16 it ran posterior and to the

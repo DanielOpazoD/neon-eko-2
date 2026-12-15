@@ -104,20 +104,23 @@ export function ivcDistance(
   x: number,
   y: number,
   z: number,
+  useRef = false,
 ): number {
+  const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
+  const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
   const rI = A.ivcR * (1 - ivcCollapse);
   return Math.min(
-    sdCapsule(x, y, z, A.ivcA.x, A.ivcA.y, A.ivcA.z, A.ivcB.x, A.ivcB.y, A.ivcB.z, rI),
+    sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI),
     sdCapsule(
       x,
       y,
       z,
-      A.ivcB.x,
-      A.ivcB.y,
-      A.ivcB.z,
-      A.ivcB.x + IVC_HEPATIC_SEGMENT_CM[0],
-      A.ivcB.y + IVC_HEPATIC_SEGMENT_CM[1],
-      A.ivcB.z + IVC_HEPATIC_SEGMENT_CM[2],
+      b.x,
+      b.y,
+      b.z,
+      b.x + IVC_HEPATIC_SEGMENT_CM[0],
+      b.y + IVC_HEPATIC_SEGMENT_CM[1],
+      b.z + IVC_HEPATIC_SEGMENT_CM[2],
       rI,
     ),
   );
@@ -527,11 +530,11 @@ export function classifyInferiorCava(
     setSample(out, Tissue.Blood, dHv, 0, 0, 1, x, y, z, 0, Structure.HepaticVein);
     return true;
   }
-  if (dHv < 0.08) {
+  if (dHv < 0.03) {
     setSample(
       out,
-      Tissue.VesselWall,
-      -Math.min(dHv, 0.08 - dHv),
+      Tissue.Liver,
+      -Math.min(dHv, 0.03 - dHv),
       0,
       0,
       1,
