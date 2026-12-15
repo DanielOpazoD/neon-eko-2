@@ -12,6 +12,7 @@ import {
   aggregateProtocolMeasurement,
   aggregateValidProtocolMeasurement,
   hasInvalidTechnique,
+  NON_BEAT_AVERAGED_IDS,
 } from './multiBeat';
 import { deriveCalculations, pathologyImpressions } from './report';
 import { biplanePlanes, biplaneVolume, lvSimpsonStudy } from './simpsonStudy';
@@ -561,5 +562,93 @@ describe('the measurement a score row scored', () => {
       viewScore: 90, technicallyValid: true, points: 100, comment: 'Dentro de tolerancia.', note: null,
     };
     assert.equal(archived.sourceId, undefined);
+  });
+});
+
+describe('biplane validity alignment, IVC non-averaging, and study isolation in scoring', () => {
+  const trace = (measurementId: string, view: 'a4c' | 'a2c', rxCm: number, ryCm: number, value: number): Measurement => {
+    const pxPerCm = 20;
+    return measurement({
+      id: `${measurementId}-${view}-${value}`, measurementId, kind: 'volume', value, units: 'mL', modality: '2d',
+      sourceViewId: view,
+      geometry: Array.from({ length: 48 }, (_, i) => {
+        const a = (i / 48) * Math.PI * 2;
+        return { x: 200 + rxCm * pxPerCm * Math.cos(a), y: 200 + ryCm * pxPerCm * Math.sin(a) };
+      }),
+      captureSector: { width: 400, height: 400, apexX: 200, apexY: 10, pxPerCm, depthCm: 16, sectorRad: 1.4, invertLR: false },
+    });
+  };
+
+  it('prefers valid biplane volumes over a later invalid plane so scoring matches the report', () => {
+    const base = loadCaseById('hfref-severe-mr');
+    const t = computeGroundTruth(base);
+    const ids = ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume'] as const;
+    const caseDef: typeof base = { ...base, requiredMeasurements: ids.map((measurementId) => ({ measurementId, tolerancePct: 1000 })) };
+    const invalid = { code: 'foreshortening', level: 'invalid' as const, message: 'Ápex acortado.' };
+
+    for (const id of ids) {
+      const goodA4c = { ...trace(id, 'a4c', 2.6, 4.4, 240), technique: { score: 1, findings: [] }, viewScore: 92 };
+      const goodA2c = { ...trace(id, 'a2c', 2.2, 4.2, 220), technique: { score: 1, findings: [] }, viewScore: 90 };
+      const badLaterA4c = { ...trace(id, 'a4c', 1.4, 2.5, 90), technique: { score: 0.3, findings: [invalid] }, viewScore: 55 };
+      const ms = [goodA4c, goodA2c, badLaterA4c];
+      const reportBi = biplaneVolume(ms, id)!;
+      assert.ok(reportBi);
+      const row = scoreMeasurements(caseDef, t, ms).rows.find((r) => r.measurementId === id)!;
+      assert.equal(row.measured, reportBi.volumeMl, id);
+      assert.equal(row.technicallyValid, true, id);
+      assert.equal(row.points, 100, id);
+      assert.equal(row.note, null, id);
+    }
+  });
+
+  it('does not beat-average ivc-diameter or ivc-diameter-inspiration (latest valid wins)', () => {
+    assert.equal(NON_BEAT_AVERAGED_IDS.has('ivc-diameter'), true);
+    assert.equal(NON_BEAT_AVERAGED_IDS.has('ivc-diameter-inspiration'), true);
+    for (const id of ['ivc-diameter', 'ivc-diameter-inspiration'] as const) {
+      const m1 = measurement({ id: `${id}-1`, measurementId: id, kind: 'linear', value: 1.6, units: 'cm', modality: '2d', beatIndex: 1 });
+      const m2 = measurement({ id: `${id}-2`, measurementId: id, kind: 'linear', value: 2.3, units: 'cm', modality: '2d', beatIndex: 2 });
+      const agg = aggregateProtocolMeasurement([m1, m2], id)!;
+      assert.equal(agg.isAveraged, false, id);
+      assert.equal(agg.beatCount, 1, id);
+      assert.equal(agg.value, 2.3, id);
+      assert.equal(agg.latest.id, m2.id, id);
+    }
+  });
+
+  it('scopes free measurements and exam-free notes in scoring to currentStudy only', () => {
+    const base = loadCaseById('normal-excellent-window');
+    const t = computeGroundTruth(base);
+    const caseDef: typeof base = {
+      ...base,
+      requiredMeasurements: [{ measurementId: 'tapse', tolerancePct: 10 }],
+    };
+    const epoch1 = { caseId: base.id, sessionEpoch: 1, anatomy: 'analytic' } as Measurement['acquisition'];
+    const epoch2 = { caseId: base.id, sessionEpoch: 2, anatomy: 'analytic' } as Measurement['acquisition'];
+    const oldFreeTapse = measurement({
+      id: 'free-old',
+      measurementId: null,
+      kind: 'linear',
+      value: t.rightHeart.tapseCm,
+      units: 'cm',
+      modality: 'm-mode',
+      sourceViewId: 'a4c',
+      acquisition: epoch1,
+    });
+    const newUnrelated = measurement({
+      id: 'new-edd',
+      measurementId: 'lv-edd',
+      kind: 'linear',
+      value: t.lv.eddCm,
+      units: 'cm',
+      modality: '2d',
+      sourceViewId: 'plax',
+      acquisition: epoch2,
+    });
+    const practiceRow = scoreMeasurements(caseDef, t, [oldFreeTapse, newUnrelated], { freeMeasurements: true }).rows[0]!;
+    assert.equal(practiceRow.measured, null);
+    assert.equal(practiceRow.points, 0);
+    const examRow = scoreMeasurements(caseDef, t, [oldFreeTapse, newUnrelated], { freeMeasurements: false }).rows[0]!;
+    assert.equal(examRow.measured, null);
+    assert.equal(examRow.note, null);
   });
 });

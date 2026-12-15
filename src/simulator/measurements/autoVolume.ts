@@ -695,27 +695,40 @@ export function computeAutoChamberVolume(
     inPhaseWindow(req, f.phase, f.acquisition.phaseMarks ?? phaseMarks) === true;
   const freeBreathing = displayed.acquisition.patient.respiration === 'free-breathing';
 
+  const edDist = (phase: number) => Math.min(phase, 1 - phase);
+
   const phasePair = (matches: (f: CineFrame) => boolean) => {
     type BeatBucket = { beatIndex: number; eds: CinePick[]; ess: CinePick[] };
     const buckets: BeatBucket[] = [];
     const byBeat = new Map<number, BeatBucket>();
+    const bucketFor = (beatIndex: number) => {
+      let bucket = byBeat.get(beatIndex);
+      if (!bucket) {
+        bucket = { beatIndex, eds: [], ess: [] };
+        byBeat.set(beatIndex, bucket);
+        buckets.push(bucket);
+      }
+      return bucket;
+    };
     for (let offset = 1 - cine.length; offset <= 0; offset++) {
       const frame = cine.select(offset)!;
       if (!matches(frame) || (expectedView && frame.analysis?.bestViewId !== expectedView)) continue;
       // Recognition runs every fifth frame. A score carried from a moving probe belongs to the earlier cut.
       if (expectedView && frame.analysis?.probe &&
           !sameCineProbePosition(frame.analysis.probe, frame.acquisition.probe, true)) continue;
-      const isEd = frame.phase <= MAX_PHASE_DIST;
+      const isSameEd = frame.phase <= MAX_PHASE_DIST;
+      const isPreEd = frame.phase >= 1 - MAX_PHASE_DIST;
       const isEs = Math.abs(frame.phase - systolicPhase(frame)) <= MAX_PHASE_DIST;
-      if (!isEd && !isEs) continue;
-      let bucket = byBeat.get(frame.beatIndex);
-      if (!bucket) {
-        bucket = { beatIndex: frame.beatIndex, eds: [], ess: [] };
-        byBeat.set(frame.beatIndex, bucket);
-        buckets.push(bucket);
+      if (!isSameEd && !isPreEd && !isEs) continue;
+      if (isPreEd) {
+        // Pre-QRS frames (phase >= 1 - MAX_PHASE_DIST) initiate the next cardiac cycle (beatIndex + 1).
+        bucketFor(frame.beatIndex + 1).eds.push({ offset, frame });
       }
-      if (isEd) bucket.eds.push({ offset, frame });
-      if (isEs) bucket.ess.push({ offset, frame });
+      if (isSameEd || isEs) {
+        const bucket = bucketFor(frame.beatIndex);
+        if (isSameEd) bucket.eds.push({ offset, frame });
+        if (isEs) bucket.ess.push({ offset, frame });
+      }
     }
 
     // Raw best pair (preserving exact legacy phase-error ranking as fallback for error reporting)
@@ -735,12 +748,12 @@ export function computeAutoChamberVolume(
       // Legacy best raw pair within this beat
       let rawEd: CinePick | undefined;
       for (const ed of bucket.eds) {
-        if (!rawEd || ed.frame.phase < rawEd.frame.phase) rawEd = ed;
+        if (!rawEd || edDist(ed.frame.phase) < edDist(rawEd.frame.phase)) rawEd = ed;
       }
       if (rawEd) {
         for (const es of bucket.ess) {
-          if (rawEd.offset >= es.offset) continue;
-          const score = rawEd.frame.phase + Math.abs(es.frame.phase - systolicPhase(es.frame));
+          if (rawEd.offset >= es.offset || rawEd.frame.timeS >= es.frame.timeS) continue;
+          const score = edDist(rawEd.frame.phase) + Math.abs(es.frame.phase - systolicPhase(es.frame));
           if (score <= rawBestDist) {
             rawBestDist = score;
             rawPair = { ed: rawEd, es };
@@ -776,8 +789,8 @@ export function computeAutoChamberVolume(
       let bestBeatPair: ValidBeat | undefined;
       for (const ed of validEds) {
         for (const es of validEss) {
-          if (ed.pick.offset >= es.pick.offset) continue;
-          const phaseErr = ed.pick.frame.phase + Math.abs(es.pick.frame.phase - systolicPhase(es.pick.frame));
+          if (ed.pick.offset >= es.pick.offset || ed.pick.frame.timeS >= es.pick.frame.timeS) continue;
+          const phaseErr = edDist(ed.pick.frame.phase) + Math.abs(es.pick.frame.phase - systolicPhase(es.pick.frame));
           const shadow = Math.max(ed.shadow, es.shadow);
           const bothInPhase = inPhase(ed.pick.frame, 'ed') && inPhase(es.pick.frame, 'es');
           if (
@@ -812,7 +825,13 @@ export function computeAutoChamberVolume(
     let best = validBeats[0]!;
     for (let i = 1; i < validBeats.length; i++) {
       const cur = validBeats[i]!;
-      if (cur.phaseErr <= best.phaseErr) best = cur;
+      if (
+        cur.bothInPhase !== best.bothInPhase
+          ? cur.bothInPhase
+          : cur.phaseErr <= best.phaseErr
+      ) {
+        best = cur;
+      }
     }
     return { ed: best.ed, es: best.es };
   };
@@ -829,9 +848,10 @@ export function computeAutoChamberVolume(
     if (showsAorticOutflow(displayed.structure, displayed.spec)) return { ok: false, chamber, ...OBLIQUE_A2C };
     // The outlet can open into the slice in mid-ejection even if both contour frames look like two chambers.
     if (pair) {
+      const cycleBeat = pair.es.frame.beatIndex;
       for (let offset = 1 - cine.length; offset <= 0; offset++) {
         const f = cine.select(offset)!;
-        if (f !== displayed && f.beatIndex === pair.ed.frame.beatIndex && matcher(f) && showsAorticOutflow(f.structure, f.spec)) {
+        if (f !== displayed && f.beatIndex === cycleBeat && matcher(f) && showsAorticOutflow(f.structure, f.spec)) {
           return { ok: false, chamber, ...OBLIQUE_A2C };
         }
       }
@@ -889,18 +909,28 @@ export function computeAutoChamberVolume(
       ? inPhase(f, req)
       : req === 'ed' ? size(ext) > size(curExt) : size(ext) < size(curExt);
   };
+  const cycleBeat = esFrame.beatIndex;
   for (let offset = 1 - cine.length; offset <= 0; offset++) {
     const frame = cine.select(offset)!;
-    if (frame.beatIndex !== edFrame.beatIndex || !matcher(frame) || frame === edFrame || frame === esFrame) continue;
-    const isEd = frame.phase <= MAX_PHASE_DIST;
-    if (!isEd && Math.abs(frame.phase - systolicPhase(frame)) > MAX_PHASE_DIST) continue;
+    if (!matcher(frame) || frame === edFrame || frame === esFrame) continue;
+    const isEd =
+      ((frame.beatIndex === cycleBeat && frame.phase <= MAX_PHASE_DIST) ||
+        (frame.beatIndex === cycleBeat - 1 && frame.phase >= 1 - MAX_PHASE_DIST)) &&
+      offset < pair.es.offset &&
+      frame.timeS < esFrame.timeS;
+    const isEs =
+      frame.beatIndex === cycleBeat &&
+      Math.abs(frame.phase - systolicPhase(frame)) <= MAX_PHASE_DIST &&
+      offset > pair.ed.offset &&
+      frame.timeS > edFrame.timeS;
+    if (!isEd && !isEs) continue;
     const clipped = framingOf(frame);
     if (clipped) continue;
     const tr = traceOf(frame);
     if (!tr.ok) continue;
     const ext = tr.contour;
     if (isEd && ranksAbove(frame, ext, edFrame, edExt, 'ed')) { edExt = ext; edFrame = frame; pair.ed = { frame, offset }; }
-    if (!isEd && ranksAbove(frame, ext, esFrame, esExt, 'es')) { esExt = ext; esFrame = frame; pair.es = { frame, offset }; }
+    if (isEs && ranksAbove(frame, ext, esFrame, esExt, 'es')) { esExt = ext; esFrame = frame; pair.es = { frame, offset }; }
   }
   if (!(edExt.volumeMl > 0) || !(esExt.volumeMl >= 0)) {
     return {
@@ -928,7 +958,7 @@ export function computeAutoChamberVolume(
       frameId: cf.frameId,
       phase: cf.phase,
       timeS: cf.timeS,
-      beatIndex: cf.beatIndex,
+      beatIndex: cycleBeat,
       volumeMl: ext.volumeMl,
       areaCm2: ext.areaCm2,
       longAxisCm: ext.longAxisCm,
@@ -995,7 +1025,7 @@ export function computeAutoChamberVolume(
     edAreaCm2: ed.areaCm2,
     esAreaCm2: es.areaCm2,
     facPct,
-    rrS: edFrame.rrS,
+    rrS: esFrame.rrS,
     ed,
     es,
     ...(rvBasal ? { rvBasal } : {}),

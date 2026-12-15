@@ -116,3 +116,49 @@ export function venaContractaPlacement(
     return 'angle' as const;
   return 'ok' as const;
 }
+
+export interface PisaStructureSample {
+  /** Structure ids at the two caliper endpoints `[a, b]`. */
+  ends: readonly [number, number];
+  /** Structure ids sampled along the caliper segment. */
+  along: readonly number[];
+}
+
+/**
+ * Grade a mitral PISA radius caliper against the visible systolic regurgitant neck:
+ * - Requires a visible systolic MR jet (`unseen` when absent, e.g. normal heart or diastolic frame).
+ * - At least one endpoint must sit near the regurgitant orifice (`<= 0.45 cm`, located 0.2 cm upstream of `neck`).
+ * - The far endpoint must extend toward the LV convergence hemisphere (opposite the LA jet direction `(dx, dy)`,
+ *   on the ventricular side of the orifice, and never lying purely inside `LaCavity` without reaching `LvCavity`),
+ *   rejecting calipers in the LA roof, posterior LA (e.g. horizontal eccentric PLAX jets), LV apex, or along the LA jet.
+ */
+export function pisaPlacement(
+  neck: MitralNeck | null | undefined,
+  a: Pt,
+  b: Pt,
+  ppc: number,
+  structures?: PisaStructureSample,
+) {
+  if (!neck) return 'unseen' as const;
+  const ox = neck.x - 0.2 * ppc * neck.dx;
+  const oy = neck.y - 0.2 * ppc * neck.dy;
+  const da = Math.hypot(a.x - ox, a.y - oy) / ppc;
+  const db = Math.hypot(b.x - ox, b.y - oy) / ppc;
+  if (Math.min(da, db) > 0.45) return 'site' as const;
+  const near = da <= db ? a : b;
+  const far = da <= db ? b : a;
+  const vx = far.x - near.x;
+  const vy = far.y - near.y;
+  const len = Math.hypot(vx, vy);
+  if (len < 1) return 'site' as const;
+  const alongJet = (vx * neck.dx + vy * neck.dy) / len;
+  const farAlongJet = ((far.x - ox) * neck.dx + (far.y - oy) * neck.dy) / ppc;
+  if (alongJet > -0.2 || farAlongJet >= 0) return 'side' as const;
+  if (structures) {
+    const farStructure = da <= db ? structures.ends[1] : structures.ends[0];
+    if (farStructure === Structure.LaCavity || !structures.along.includes(Structure.LvCavity)) {
+      return 'side' as const;
+    }
+  }
+  return 'ok' as const;
+}

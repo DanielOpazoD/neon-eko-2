@@ -685,9 +685,6 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
       ['beat', { ...es, beatIndex: 8 }, /latidos distintos/],
       ['window', { ...es, acquisition: movedProbe }, /sonda o el sector/],
       ['window', { ...es, acquisition: otherDepth }, /sonda o el sector/],
-      ['study', { ...es, acquisition: rvAcquisition({ caseId: 'normal-excellent-window' }) }, /estudios distintos/],
-      ['study', { ...es, acquisition: rvAcquisition({ sessionEpoch: 4 }) }, /estudios distintos/],
-      ['study', { ...es, acquisition: rvAcquisition({ anatomy: 'rodero' }) }, /estudios distintos/],
     ];
     for (const [conflict, otherEs, note] of mismatched) {
       const ms = [ed, otherEs];
@@ -716,6 +713,31 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
       const step = quickStep(ms, 'rv');
       assert.equal(step.status, 'partial');
       assert.equal(step.detail, 'Revisar pareja');
+    }
+
+    // Cross-study traces (different caseId, sessionEpoch, or anatomy) are isolated to the current study:
+    // earlier study traces never leak into rvVolumeStudy, the RV panel, or derived report metrics.
+    const crossStudyEs = [
+      { ...es, acquisition: rvAcquisition({ caseId: 'normal-excellent-window' }) },
+      { ...es, acquisition: rvAcquisition({ sessionEpoch: 4 }) },
+      { ...es, acquisition: rvAcquisition({ anatomy: 'rodero' }) },
+    ];
+    for (const otherEs of crossStudyEs) {
+      const ms = [ed, otherEs];
+      const study = rvVolumeStudy(ms);
+      assert.equal(study.ed, null);
+      assert.equal(study.es, otherEs);
+      assert.equal(study.pair, null);
+      assert.equal(study.conflict, null);
+
+      const rv = rvPanel(ms);
+      assert.equal(rv.efPct, null);
+      assert.equal(rv.svMl, null);
+      assert.equal(rv.facPct, null);
+      assert.equal(rv.edvMl, null);
+      assert.equal(rv.esvMl, 36);
+      assert.equal(rv.needsPair, true);
+      assert.deepEqual(buildEducationalReport(ms, null, false).derived, []);
     }
 
     // Earlier records carry no beat or acquisition: the recognised views are then the available evidence.

@@ -796,4 +796,143 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
     assert.equal(res.ed.beatIndex, 2);
     assert.equal(res.es.beatIndex, 2);
   });
+
+  it('prioritizes bothInPhase in non-free-breathing beats and associates pre-QRS ED frames (phase >= 0.94) with the next cycle', () => {
+    const edRender = renderSlice('normal-excellent-window', 'a4c', 0);
+    const esPhase = edRender.tables.endSystoleS / edRender.tables.rrS;
+    const esRender = renderSlice('normal-excellent-window', 'a4c', esPhase);
+    const probe = canonicalControl(getViewTarget('a4c'), edRender.heart, edRender.thorax);
+    const phaseMarks = {
+      ejectionStart: edRender.tables.timings.ejectionStartS / edRender.tables.rrS,
+      ejectionEnd: edRender.tables.timings.ejectionEndS / edRender.tables.rrS,
+      endSystole: esPhase,
+      mitralOpen: edRender.tables.timings.mitralOpenS / edRender.tables.rrS,
+      tricuspidOpen: edRender.tables.timings.tricuspidOpenS / edRender.tables.rrS,
+      eEnd: (edRender.tables.timings.mitralOpenS + edRender.tables.timings.eAccelS + edRender.tables.timings.eDecelS) / edRender.tables.rrS,
+      aStart: edRender.tables.timings.aStartS / edRender.tables.rrS,
+      aEnd: edRender.tables.timings.aEndS / edRender.tables.rrS,
+      hasAWave: true,
+    };
+    const acq = {
+      modality: '2d' as const,
+      probe,
+      patient: REST_PATIENT,
+      settings: { depthCm: SPEC.depthCm, sectorDeg: 80, invertLR: false, zoom: 1 },
+      phaseMarks,
+      anatomy: 'analytic' as const,
+      caseId: 'normal-excellent-window',
+      sessionEpoch: 0,
+    };
+    const mkFrame = (
+      frameId: number,
+      beatIndex: number,
+      phase: number,
+      timeS: number,
+      structure: Uint8Array,
+    ): CineFrame =>
+      ({
+        frameId,
+        beatIndex,
+        phase,
+        timeS,
+        rrS: edRender.tables.rrS,
+        spec: SPEC,
+        structure,
+        acquisition: acq,
+        formation: { anatomy: 'analytic' },
+        analysis: { bestViewId: 'a4c', score: 95, probe, components: { gain: 0.95 } },
+      }) as unknown as CineFrame;
+
+    const runMock = (frames: CineFrame[]) => {
+      const mockCine = {
+        length: frames.length,
+        newest: frames[frames.length - 1],
+        select: (offset: number) => frames[frames.length - 1 + offset],
+        findFrameOffset: (frameId: number) => {
+          const idx = frames.findIndex((f) => f.frameId === frameId);
+          return idx >= 0 ? { offset: idx - (frames.length - 1) } : null;
+        },
+      } as unknown as CineBuffer;
+      return computeAutoChamberVolume(
+        mockCine,
+        frames[frames.length - 1],
+        phaseMarks,
+        { width: 640, height: 480 },
+        { invertLR: false, zoom: 1 },
+        'lv',
+        'a4c',
+      );
+    };
+
+    // 1. bothInPhase beats lower raw phaseErr in non-free-breathing mode:
+    // Beat 1: ed=0.045 (outside ED <=0.04), es=esPhase -> phaseErr=0.045, bothInPhase=false
+    // Beat 2: ed=0.025 (inside ED), es=esPhase+0.03 (inside ES) -> phaseErr=0.055, bothInPhase=true
+    const resBoth = runMock([
+      mkFrame(1, 1, 0.045, 0.04, edRender.frame.structure),
+      mkFrame(2, 1, esPhase, 0.35, esRender.frame.structure),
+      mkFrame(3, 2, 0.025, 0.94, edRender.frame.structure),
+      mkFrame(4, 2, esPhase + 0.03, 1.30, esRender.frame.structure),
+    ]);
+    assert.ok(resBoth.ok);
+    assert.equal(resBoth.ed.beatIndex, 2);
+    assert.equal(resBoth.es.beatIndex, 2);
+    assert.equal(resBoth.ed.phase, 0.025);
+
+    // 2. Pre-QRS ED frame (beat 1, phase 0.97) initiates beat 2 when beat 2's first frame is outside ED (0.05)
+    const resPre = runMock([
+      mkFrame(10, 1, 0.97, 0.89, edRender.frame.structure),
+      mkFrame(11, 2, 0.05, 0.96, edRender.frame.structure),
+      mkFrame(12, 2, esPhase, 1.27, esRender.frame.structure),
+    ]);
+    assert.ok(resPre.ok);
+    assert.equal(resPre.ed.frameId, 10);
+    assert.equal(resPre.ed.phase, 0.97);
+    assert.equal(resPre.ed.beatIndex, 2);
+    assert.equal(resPre.es.beatIndex, 2);
+    const edTech = evaluateTechnique(getMeasurementSpec('lv-edv-simpson')!, {
+      modality: '2d',
+      viewId: 'a4c',
+      viewScore: 95,
+      phase: resPre.ed.phase,
+      phaseMarks,
+      gate: null,
+    });
+    assert.equal(edTech.findings.find((f) => f.code === 'phase')?.level, 'ok');
+
+    // 3. End-to-end tamponade at 31.25 Hz (previously warned at ED phase 0.043)
+    const tamp = loadCaseById('pericardial-effusion-tamponade');
+    const { heart, thorax } = buildCaseModels(tamp, REST_PATIENT);
+    for (const [view, chamber, edSpec] of [
+      ['a4c', 'lv', 'lv-edv-simpson'],
+      ['rv-focused', 'rv', 'rv-edv'],
+    ] as const) {
+      const inp = {
+        ...baseInput({ quality: 'low', rendererBackend: 'procedural' }),
+        probe: canonicalControl(getViewTarget(view), heart, thorax),
+        settings: { ...baseInput().settings, depthCm: 18 },
+      };
+      const core = new SimulatorCore(tamp, inp);
+      try {
+        for (let i = 0; i < 42; i++) core.step(0.032);
+        const r = core.request({ kind: 'autoChamberVolume', chamber });
+        assert.ok(r?.kind === 'autoChamberVolume' && r.result.ok, view);
+        assert.equal(r.result.ed.beatIndex, r.result.es.beatIndex, view);
+        const tech = evaluateTechnique(getMeasurementSpec(edSpec)!, {
+          modality: '2d',
+          viewId: r.result.ed.viewId,
+          viewScore: r.result.ed.viewScore,
+          phase: r.result.ed.phase,
+          phaseMarks: r.result.ed.acquisition.phaseMarks,
+          gate: null,
+        });
+        assert.equal(
+          tech.findings.find((f) => f.code === 'phase')?.level,
+          'ok',
+          `${view} ED phase=${r.result.ed.phase.toFixed(3)}`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+  });
 });

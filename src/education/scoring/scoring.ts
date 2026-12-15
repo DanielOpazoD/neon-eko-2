@@ -2,7 +2,7 @@ import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { CaseDefinition } from '@/cases/schema';
-import { aggregateProtocolMeasurement } from '../multiBeat';
+import { aggregateProtocolMeasurement, currentStudy } from '../multiBeat';
 import { biplanePlanes, biplaneVolume } from '../simpsonStudy';
 import { colorPisaAliasingVelocityMps, pisaRadiusCm } from '@/clinical/formulas';
 
@@ -205,10 +205,12 @@ function bestMatch(
   const agg = aggregateProtocolMeasurement(ms, id);
   if (agg) {
     const sourceId = (agg.beats.length ? agg.beats : [agg.latest]).findLast((b) => b.evidence)?.id ?? agg.latest.id;
-    // with A4C and A2C traced, the biplane volume the report shows stands for the parameter, whichever plane was last
-    const biplane = BIPLANE_IDS.has(id) ? biplaneVolume(ms, id, { includeInvalid: true }) : null;
+    // with A4C and A2C traced, the biplane volume the report shows stands for the parameter, whichever plane was last.
+    // Prefer a valid biplane pair (matching the report) before falling back to includeInvalid.
+    const validBiplane = BIPLANE_IDS.has(id) ? biplaneVolume(ms, id) : null;
+    const biplane = validBiplane ?? (BIPLANE_IDS.has(id) ? biplaneVolume(ms, id, { includeInvalid: true }) : null);
     if (biplane) {
-      const traceMap = biplanePlanes(ms, id, { includeInvalid: true });
+      const traceMap = biplanePlanes(ms, id, { includeInvalid: !validBiplane });
       const planes = [traceMap.a4c, traceMap.a2c]
         .filter((m): m is Measurement => m !== null)
         .sort((a, b) => ms.lastIndexOf(a) - ms.lastIndexOf(b));
@@ -258,7 +260,7 @@ function bestMatch(
   }
   if (!freeMeasurements) return null;
   let best: Measurement | null = null;
-  for (const m of ms) {
+  for (const m of currentStudy(ms)) {
     if (!canStandFor(m, truth)) continue;
     if (!best || Math.abs(m.value - truth.value) < Math.abs(best.value - truth.value)) best = m;
   }
@@ -287,11 +289,12 @@ export function scoreMeasurements(
   measurements: Measurement[],
   { freeMeasurements = true, freeMeasurementsPending = false }: MeasurementScoringOptions = {},
 ): MeasurementScore {
+  const studyMs = currentStudy(measurements);
   const rows: MeasurementScoreRow[] = [];
   for (const req of caseDef.requiredMeasurements) {
     let t = truthFor(req.measurementId, truth);
     if (!t) continue;
-    const matched = bestMatch(req.measurementId, t, measurements, freeMeasurements);
+    const matched = bestMatch(req.measurementId, t, studyMs, freeMeasurements);
     if (!matched) {
       rows.push({
         measurementId: req.measurementId,
@@ -307,7 +310,7 @@ export function scoreMeasurements(
         sourceId: null,
         // the exam only: practice before «Corregir» scores no free value either, but will
         note:
-          !freeMeasurements && !freeMeasurementsPending && measurements.some((m) => canStandFor(m, t!))
+          !freeMeasurements && !freeMeasurementsPending && studyMs.some((m) => canStandFor(m, t!))
             ? EXAM_FREE_NOTE
             : null,
         comment: freeMeasurements
