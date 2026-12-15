@@ -8,7 +8,7 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineFrame } from '@/simulator/core/cineBuffer';
 import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
-import { sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
+import { sampleFlow, trRegurgitantOriginX } from '@/simulator/doppler/flow-primitives/flowField';
 import {
   beamFrameFromPose,
   controlAimingAt,
@@ -33,7 +33,8 @@ function systolicTrColour(frame: CineFrame) {
   const phase = (0.55 * tables.timings.ejectionStartS + 0.45 * tables.timings.ejectionEndS) / tables.rrS;
   const pose = computeHeartPose(scene.heart, cycleStateAt(tables, phase, flow.flowPeaks));
   const tv = flow.tvCenter;
-  const centre = v3(tv.x + pose.swingX, tv.y, tv.z + pose.tvZ);
+  const tvX = trRegurgitantOriginX(flow, pose);
+  const centre = v3(tvX + pose.swingX, tv.y, tv.z + pose.tvZ);
   const tissue = makeSample();
   const blood = { vx: 0, vy: 0, vz: 0, present: 0, dispersion: 0 };
   const samples = [];
@@ -77,20 +78,25 @@ export function trCursorInPlane(frame: CineFrame): AutoDopplerTargetResult {
   const offset = sub(jet.position, frame.beam.origin);
   const thetaRad = Math.atan2(dot(offset, frame.beam.lateral), dot(offset, frame.beam.forward));
   const rCm = distance(jet.position, frame.beam.origin);
-  if (
-    !jet.seen ||
-    Math.abs(dot(offset, frame.beam.normal)) > 0.45 ||
-    rCm > frame.spec.depthCm ||
-    Math.abs(thetaRad) > frame.spec.sectorRad / 2 ||
-    Math.abs(dot(normalize(offset), jet.direction)) < Math.cos(Math.PI / 9)
-  )
+  const planeOffsetCm = Math.abs(dot(offset, frame.beam.normal));
+  const alignCos = Math.min(1, Math.abs(dot(normalize(offset), jet.direction)));
+  const alignDeg = (Math.acos(alignCos) * 180) / Math.PI;
+  const inSector = rCm <= frame.spec.depthCm && Math.abs(thetaRad) <= frame.spec.sectorRad / 2;
+  const inPlane = planeOffsetCm <= 0.45;
+  const aligned = alignCos >= Math.cos(Math.PI / 9);
+  if (!jet.seen || !inPlane || !inSector || !aligned) {
+    const angleNote = jet.seen
+      ? !aligned
+        ? `Ángulo haz–chorro IT de ${Math.round(alignDeg)}° (> 20°): `
+        : `Chorro IT fuera de plano (${planeOffsetCm.toFixed(1)} cm, ángulo ${Math.round(alignDeg)}°): `
+      : '';
     return {
       ok: false,
       target: 'tr-cw',
       reason: 'misaligned-view',
-      message:
-        'El plano no recoge el núcleo del chorro tricuspídeo en su dirección. Busca otra ventana con color.',
+      message: `${angleNote}el plano no recoge el núcleo del chorro tricuspídeo en su dirección. Busca otra ventana con color.`,
     };
+  }
   return {
     ok: true,
     target: 'tr-cw',

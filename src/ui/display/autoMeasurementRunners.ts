@@ -2,7 +2,7 @@ import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotSection';
 
 import { loadCaseById } from '@/cases';
 import { displayedUltrasound } from '@/app/measurementEvidence';
-import { sameAcquisitionPose } from '@/simulator/measurements/acquisitionPose';
+import { sameAcquisitionPose, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { OBLIQUE_A2C } from '@/simulator/measurements/simpsonPlane';
 import { compareLvotCuts, type LvotCut } from '@/simulator/measurements/lvotSweep';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
@@ -517,6 +517,46 @@ export async function runAutoLvotGate(
 }
 
 /**
+ * Wait for any active probe preset glide animation to finish and for the HUD's acquired frame to
+ * reflect the settled probe pose (bounded timeout), preventing mid-glide stale-frame targeting.
+ */
+async function awaitPresetAnimAndProbeSync(): Promise<void> {
+  const initialAnim = useSimStore.getState().presetAnim;
+  if (initialAnim === null) return;
+  const settled = () => {
+    const s = useSimStore.getState();
+    if (s.presetAnim !== null) return false;
+    const h = useHudStore.getState().hud;
+    if (!h?.acquisition) return false;
+    return (
+      h.acquisition.caseId === s.caseId &&
+      h.acquisition.sessionEpoch === s.sessionEpoch &&
+      sameCineProbePosition(h.acquisition.probe, s.probe)
+    );
+  };
+  if (settled()) return;
+  const timeoutMs = Math.min(6000, Math.max(1500, (initialAnim.durationMs ?? 1200) + 1500));
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      unsubSim();
+      unsubHud();
+      clearTimeout(deadline);
+      resolve();
+    };
+    const check = () => {
+      if (settled()) done();
+    };
+    const unsubSim = useSimStore.subscribe(check);
+    const unsubHud = useHudStore.subscribe(check);
+    const deadline = setTimeout(done, timeoutMs);
+    check();
+  });
+}
+
+/**
  * Pure-2D guided placement for clinical Doppler and M-mode targets (LVOT PW, Mitral E/A PW,
  * TDI septal/lateral e′, TAPSE M-mode, TR CW): snaps cursor/gate from the rendered 2D polar frame,
  * activates the target modality live, and sets a sensible baseline shift for aliasing headroom.
@@ -525,6 +565,9 @@ export async function runAutoDopplerTarget(
   target: DopplerTargetId,
   ejectionCine = false,
 ): Promise<AutoDopplerTargetResult> {
+  if (useSimStore.getState().presetAnim !== null) {
+    await awaitPresetAnimAndProbeSync();
+  }
   const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine });
   if (!res || res.kind !== 'autoDopplerTarget') {
     return {

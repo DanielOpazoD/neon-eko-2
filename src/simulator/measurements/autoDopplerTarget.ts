@@ -492,7 +492,15 @@ export function findDopplerTargetFromPolar(
     };
   }
 
-  // --- Right-heart targets (TAPSE M-mode, TR CW) ---
+  // --- Right-heart targets (TAPSE M-mode, RV S′, TR CW) ---
+  if (target !== 'tapse' && target !== 'rv-s-prime' && target !== 'tr-cw') {
+    return {
+      ok: false,
+      target,
+      reason: 'structure-not-visible',
+      message: 'Objetivo Doppler no reconocido.',
+    };
+  }
   const rvCells = collectCells(structure, lut, (s) => s === Structure.RvCavity);
   const raCells = collectCells(structure, lut, (s) => s === Structure.RaCavity);
   const rvC = areaCentroid(rvCells);
@@ -681,27 +689,35 @@ export function findDopplerTargetFromPolar(
     };
   }
 
-  // target === 'tr-cw'
-  if (align < 0.62) {
+  if (target === 'tr-cw') {
+    if (align < 0.62) {
+      return {
+        ok: false,
+        target,
+        reason: 'misaligned-view',
+        message: 'El eje VD–AD no está alineado con el haz. Usa A4C, apical enfocada en VD o PSAX aórtico.',
+      };
+    }
+    const tvCells = collectCells(structure, lut, (s) => s === Structure.TricuspidValve);
+    const tvC = areaCentroid(tvCells);
+    const tx = tvC ? tvC.x : midX;
+    const ty = tvC ? tvC.y : midY;
+    const p = clampPolar(lut, tx, ty);
     return {
-      ok: false,
+      ok: true,
       target,
-      reason: 'misaligned-view',
-      message: 'El eje VD–AD no está alineado con el haz. Usa A4C, apical enfocada en VD o PSAX aórtico.',
+      modality: 'cw',
+      rCm: p.rCm,
+      thetaRad: p.thetaRad,
+      recommendedBaselineShiftMps: -0.5,
+      summary: `Cursor CW alineado a través de la válvula tricúspide (${Math.round((p.thetaRad * 180) / Math.PI)}°) para Vmax IT.`,
     };
   }
-  const tvCells = collectCells(structure, lut, (s) => s === Structure.TricuspidValve);
-  const tvC = areaCentroid(tvCells);
-  const tx = tvC ? tvC.x : midX;
-  const ty = tvC ? tvC.y : midY;
-  const p = clampPolar(lut, tx, ty);
+
   return {
-    ok: true,
+    ok: false,
     target,
-    modality: 'cw',
-    rCm: p.rCm,
-    thetaRad: p.thetaRad,
-    recommendedBaselineShiftMps: -0.5,
-    summary: `Cursor CW alineado a través de la válvula tricúspide (${Math.round((p.thetaRad * 180) / Math.PI)}°) para Vmax IT.`,
+    reason: 'structure-not-visible',
+    message: 'Objetivo Doppler no reconocido.',
   };
 }
