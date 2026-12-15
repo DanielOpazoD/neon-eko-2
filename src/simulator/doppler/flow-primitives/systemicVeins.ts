@@ -23,7 +23,7 @@ import { fadeOut, type FlowSample } from './jetProfiles';
 const HV_RADIUS_CM = 0.4;
 /** Reach (cm) of the gentle caval inflow confluence plumes inside the right atrium. */
 const IVC_RA_CONFLUENCE_CM = 1.25;
-const SVC_RA_CONFLUENCE_CM = 1.2;
+const SVC_RA_CONFLUENCE_CM = 0.6;
 
 /** Zero-allocation scratch accumulator for smooth junction-blended caval/hepatic flow. */
 const VEIN_ACC = {
@@ -354,9 +354,9 @@ export function sampleSvcAndCoronarySinusFlow(
 
   const A = heartAnchors(p.heart);
 
-  // ---- Superior vena cava (svcB → svcM → svcA + RA roof confluence) ----
+  // ---- Superior vena cava (svcB → svcM → svcA + ostium-anchored RA roof confluence) ----
   if (inSvc || inRa) {
-    const vSvc = cavalVenousVelocityMps(p, tables, hp, phase) * 1.04;
+    const vSvc = cavalVenousVelocityMps(p, tables, hp, phase) * 0.78;
     if (Math.abs(vSvc) >= 0.015) {
       const baseDisp = vSvc < -0.22 ? 0.14 : 0.05;
       VEIN_ACC.wSum = 0;
@@ -382,21 +382,44 @@ export function sampleSvcAndCoronarySinusFlow(
           0,
         );
       }
-      accumulateVeinSegment(
-        x,
-        y,
-        z,
-        A.svcM.x,
-        A.svcM.y,
-        A.svcM.z,
-        A.svcA.x,
-        A.svcA.y,
-        A.svcA.z,
-        A.svcR,
-        vSvc,
-        baseDisp,
-        inRa ? SVC_RA_CONFLUENCE_CM : 0,
-      );
+      if (structure === Structure.RaCavity) {
+        // svcA sits ~1 cm inset inside the RA cavity; anchor confluence decay at the anatomical
+        // RA roof ostium (tOst = 0.45 * L along svcM → svcA) with atrial-reservoir velocity drop.
+        const ostX = A.svcM.x + 0.45 * (A.svcA.x - A.svcM.x);
+        const ostY = A.svcM.y + 0.45 * (A.svcA.y - A.svcM.y);
+        const ostZ = A.svcM.z + 0.45 * (A.svcA.z - A.svcM.z);
+        accumulateVeinSegment(
+          x,
+          y,
+          z,
+          A.svcM.x,
+          A.svcM.y,
+          A.svcM.z,
+          ostX,
+          ostY,
+          ostZ,
+          A.svcR,
+          vSvc * 0.4,
+          baseDisp,
+          SVC_RA_CONFLUENCE_CM,
+        );
+      } else {
+        accumulateVeinSegment(
+          x,
+          y,
+          z,
+          A.svcM.x,
+          A.svcM.y,
+          A.svcM.z,
+          A.svcA.x,
+          A.svcA.y,
+          A.svcA.z,
+          A.svcR,
+          vSvc,
+          baseDisp,
+          inRa ? SVC_RA_CONFLUENCE_CM : 0,
+        );
+      }
 
       if (VEIN_ACC.wSum > 0) {
         const invW = 1 / VEIN_ACC.wSum;

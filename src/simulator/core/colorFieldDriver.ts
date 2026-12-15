@@ -1,7 +1,9 @@
-import type { HeartModel } from '@/simulator/anatomy/heartModel';
-import { Tissue } from '@/simulator/anatomy/tissue';
-import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
+import type { Vec3 } from '@/core/vec3';
+import type { HeartModel, HeartPose } from '@/simulator/anatomy/heartModel';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import type { BeamFrame, ProbeControl } from '@/simulator/probe/pose';
+import { sliceHalfWidthCm } from '@/simulator/renderer/acoustic/acoustics';
 import {
   computeDopplerBoxBounds,
   type DeferredDopplerRequest,
@@ -11,12 +13,16 @@ import { TRANS_DECODE } from '@/simulator/renderer/transmissionCode';
 import type { PolarFrame, PolarFrameSpec, Scene } from '@/simulator/renderer/types';
 import { persistenceOverTime } from '@/simulator/renderer/postprocess/consolePipeline';
 import {
+  FLOW_MASK_MR_JET,
+  FLOW_MASK_MR_PISA,
   prepareClutterContext,
   sampleClutterAxialVelocity,
   sampleFlow,
+  sampleRegurgitantJets,
   type FlowFieldParams,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
+import { mitralRegurgitantOrigin } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import {
   allocColorField,
   colorBloomSamples,
@@ -89,6 +95,10 @@ export class HeartFrameBeam {
   readonly ox: number;
   readonly oy: number;
   readonly oz: number;
+  /** Beam elevation plane normal in heart-frame coordinates (unit vector). */
+  readonly nhx: number;
+  readonly nhy: number;
+  readonly nhz: number;
   dx = 0;
   dy = 0;
   dz = 0;
@@ -122,6 +132,9 @@ export class HeartFrameBeam {
     this.ox = ox * hf.ex.x + oy * hf.ex.y + oz * hf.ex.z;
     this.oy = ox * hf.ey.x + oy * hf.ey.y + oz * hf.ey.z;
     this.oz = ox * hf.ez.x + oy * hf.ez.y + oz * hf.ez.z;
+    this.nhx = beam.normal.x * hf.ex.x + beam.normal.y * hf.ex.y + beam.normal.z * hf.ex.z;
+    this.nhy = beam.normal.x * hf.ey.x + beam.normal.y * hf.ey.y + beam.normal.z * hf.ey.z;
+    this.nhz = beam.normal.x * hf.ez.x + beam.normal.y * hf.ez.y + beam.normal.z * hf.ez.z;
   }
 
   /** Point the direction along polar line `li` (cached: a no-op when it already is). */
@@ -179,6 +192,70 @@ export interface ColorSamplingInput {
   phase: number;
 }
 
+const MR_ELEV_MAX_STEP_CM = 0.65;
+const MR_ELEV_SLICE_MULT = 2.2;
+
+/**
+ * Fundamental-frequency Color Doppler elevational slice integration for systolic MR jets and PISA.
+ * Shared by CPU `colorSampler` and GPU `sampleColorFlowBox` so CPU, WebGL2 deferred Doppler, and
+ * `reconstructCineColor` remain 1:1 identical. Evaluates `sampleRegurgitantJets` at ±eStep along the
+ * beam elevation normal and retains the faster regurgitant sample while strictly preserving chamber
+ * containment (`FLOW_MASK_MR_PISA` only in LvCavity; `FLOW_MASK_MR_JET` + prolapse-pocket PISA in LaCavity).
+ */
+function integrateMrElevationSlice(
+  flow: FlowFieldParams,
+  tables: BeatTables,
+  hp: HeartPose,
+  phase: number,
+  hx: number,
+  hy: number,
+  hz: number,
+  r: number,
+  hb: HeartFrameBeam,
+  bloodStructure: Structure.LvCavity | Structure.LaCavity,
+  orig: Vec3,
+  fs: FlowSample,
+  tmp: FlowSample,
+): void {
+  const eStep = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r));
+  const ux = hx - hp.swingX;
+  const isLa = bloodStructure === Structure.LaCavity;
+  let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
+
+  for (let s = -1; s <= 1; s += 2) {
+    const off = s * eStep;
+    const ex = ux + hb.nhx * off;
+    const ey = hy + hb.nhy * off;
+    const ez = hz + hb.nhz * off;
+    let mask = isLa ? FLOW_MASK_MR_JET : FLOW_MASK_MR_PISA;
+    if (
+      isLa &&
+      Math.abs(ez - orig.z) < 1.1 &&
+      Math.hypot(ex - orig.x, ey - orig.y) < 0.75
+    ) {
+      mask |= FLOW_MASK_MR_PISA;
+    }
+    tmp.vx = 0;
+    tmp.vy = 0;
+    tmp.vz = 0;
+    tmp.dispersion = 0;
+    tmp.mixingWidthMps = 0;
+    tmp.present = 0;
+    sampleRegurgitantJets(flow, tables, hp, phase, ex, ey, ez, tmp, mask);
+    if (!tmp.present) continue;
+    const speedSq = tmp.vx * tmp.vx + tmp.vy * tmp.vy + tmp.vz * tmp.vz;
+    if (speedSq > bestSpeedSq) {
+      bestSpeedSq = speedSq;
+      fs.vx = tmp.vx;
+      fs.vy = tmp.vy;
+      fs.vz = tmp.vz;
+      fs.dispersion = tmp.dispersion;
+      fs.mixingWidthMps = tmp.mixingWidthMps;
+      fs.present = 1;
+    }
+  }
+}
+
 /**
  * The per-sample colour input of a polar frame for computeColorField: the moving wall's axial velocity where the tissue is
  * myocardium or valve, and the blood's flow at its line's instant (`phaseAt`) gated to the structure it is in. Without
@@ -195,7 +272,18 @@ function colorSampler(
   const dr = spec.depthCm / spec.samples;
   const hb = new HeartFrameBeam(heart, beam, spec, input.color);
   const clutterCtx = prepareClutterContext(heart, tables, hp, phase, flow.flowPeaks);
+  const hasMr = flow.mrEroCm2 > 0 && flow.enabled['mr-jet'] !== false;
+  const mrOrigin = hasMr ? mitralRegurgitantOrigin(flow, hp) : null;
+  const elevFs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  let cachedLi = -1;
+  let cachedPhase = phase;
+  let cachedMrActive = false;
   return (idx, li, si, o) => {
+    if (li !== cachedLi) {
+      cachedLi = li;
+      cachedPhase = phaseAt(li);
+      cachedMrActive = hasMr && sampleTable(tables.mrFlowMlps, cachedPhase) > 1;
+    }
     hb.line(li);
     const r = (si + 0.5) * dr;
     const hx = hb.ox + hb.dx * r;
@@ -221,7 +309,27 @@ function colorSampler(
       }
     }
     const bloodStructure = tId === Tissue.Blood ? frame.structure[idx] : undefined;
-    sampleFlow(flow, tables, hp, phaseAt(li), hx, hy, hz, fs, bloodStructure);
+    sampleFlow(flow, tables, hp, cachedPhase, hx, hy, hz, fs, bloodStructure);
+    if (
+      cachedMrActive &&
+      (bloodStructure === Structure.LvCavity || bloodStructure === Structure.LaCavity)
+    ) {
+      integrateMrElevationSlice(
+        flow,
+        tables,
+        hp,
+        cachedPhase,
+        hx,
+        hy,
+        hz,
+        r,
+        hb,
+        bloodStructure,
+        mrOrigin!,
+        fs,
+        elevFs,
+      );
+    }
     const vAxial = -(fs.vx * hb.ax + fs.vy * hb.ay + fs.vz * hb.az); // + = toward the transducer
     const vSq = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
     o.v = vAxial;
@@ -259,9 +367,13 @@ export function sampleColorFlowBox(
   const hasTissueMap = tissue.length === lines * samples;
   const filterByBlood = bloomSamples === 0 && hasTissueMap;
   const clutterCtx = prepareClutterContext(heart, tables, hp, phase, flow.flowPeaks);
+  const hasMr = flow.mrEroCm2 > 0 && flow.enabled['mr-jet'] !== false;
+  const mrOrigin = hasMr ? mitralRegurgitantOrigin(flow, hp) : null;
+  const elevFs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 
   for (let li = liMin; li <= liMax; li++) {
     const phaseLi = phases[li - liMin]!;
+    const mrLineActive = hasMr && sampleTable(tables.mrFlowMlps, phaseLi) > 1;
     hb.line(li);
     const rowOff = (li - liMin) * boxW;
     const polarRow = li * samples;
@@ -286,6 +398,26 @@ export function sampleColorFlowBox(
       if (!(filterByBlood && tId !== Tissue.Blood)) {
         const bloodStructure = tId === Tissue.Blood ? structure[pIdx] : undefined;
         sampleFlow(flow, tables, hp, phaseLi, hx, hy, hz, fs, bloodStructure);
+        if (
+          mrLineActive &&
+          (bloodStructure === Structure.LvCavity || bloodStructure === Structure.LaCavity)
+        ) {
+          integrateMrElevationSlice(
+            flow,
+            tables,
+            hp,
+            phaseLi,
+            hx,
+            hy,
+            hz,
+            r,
+            hb,
+            bloodStructure,
+            mrOrigin!,
+            fs,
+            elevFs,
+          );
+        }
         if (fs.present) {
           const vAxial = -(fs.vx * hb.ax + fs.vy * hb.ay + fs.vz * hb.az);
           const vSq = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
