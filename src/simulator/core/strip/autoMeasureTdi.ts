@@ -38,19 +38,27 @@ function findTdiPeak(
   const safeSpc = Math.max(1e-6, spc);
   const minSpanCols = Math.max(2, Math.round(0.02 / safeSpc));
   const maxDropFrac = Math.min(0.45, 0.18 * Math.max(1, safeSpc / 0.005));
-  for (const beat of candidates) {
-    const totalLen = spanLength(beat, cols);
-    let firstOff = 0,
-      lastOff = totalLen - 1;
-    while (firstOff <= lastOff && phase[spanColAt(beat, firstOff, cols)]! < start) firstOff++;
-    while (lastOff >= firstOff && phase[spanColAt(beat, lastOff, cols)]! > end) lastOff--;
-    if (lastOff - firstOff < minSpanCols) continue;
-    // the peak needs a column on each side (supportedWavePeak): one past the end lets the last column of a cut wave
-    // stand as its crest, and cannot be marked itself
-    const lean = Math.min(overrun, totalLen - 1 - lastOff);
-    lastOff += lean;
-    const firstCol = spanColAt(beat, firstOff, cols);
-    const lastCol = spanColAt(beat, lastOff, cols);
+  // Prioritize beats whose TDI measurement window [firstCol..lastCol] is contiguous (newest first),
+  // falling back to wrapped windows only when no contiguous window exists.
+  const windows = candidates
+    .flatMap((beat) => {
+      const totalLen = spanLength(beat, cols);
+      let firstOff = 0,
+        lastOff = totalLen - 1;
+      while (firstOff <= lastOff && phase[spanColAt(beat, firstOff, cols)]! < start) firstOff++;
+      while (lastOff >= firstOff && phase[spanColAt(beat, lastOff, cols)]! > end) lastOff--;
+      if (lastOff - firstOff < minSpanCols) return [];
+      // the peak needs a column on each side (supportedWavePeak): one past the end lets the last column of a cut wave
+      // stand as its crest, and cannot be marked itself
+      const lean = Math.min(overrun, totalLen - 1 - lastOff);
+      lastOff += lean;
+      const firstCol = spanColAt(beat, firstOff, cols);
+      const lastCol = spanColAt(beat, lastOff, cols);
+      return [{ beat, lean, firstCol, lastCol, winWrapped: firstCol > lastCol }];
+    })
+    .sort((a, b) => Number(a.winWrapped) - Number(b.winWrapped) || b.beat.maxTimeS - a.beat.maxTimeS);
+
+  for (const { beat, lean, firstCol, lastCol } of windows) {
     // Tissue Doppler has a narrow high-power band and broad low-power spectral skirts.
     const sign = spectral.invert ? -direction : direction;
     const rim = denseWaveRim(strip, display, firstCol, lastCol, spectral, sign, true);

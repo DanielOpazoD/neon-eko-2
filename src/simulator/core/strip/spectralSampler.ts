@@ -872,27 +872,24 @@ export function computeGateInfo(
           }
           return hit;
         };
-        for (let rr = 1.5; rr <= cwRangeCm - 0.5; rr += 0.25) {
+        for (let rr = 1.5; rr <= cwRangeCm - 0.5; ) {
           const wl = beamHalfWidthCm(rr, focusCm);
           const we = sliceHalfWidthCm(rr);
+          const maxTapOffset = Math.max(0.55 * wl, 0.5 * we);
           const centerCls = probeTap(rr, 0, 0, true);
           if (
             centerCls === 2 ||
             (centerCls === 1 &&
               (tissueSample.tissue === Tissue.Blood ||
                 tissueSample.structure === Structure.DescendingAorta ||
-                tissueSample.structure === Structure.PosteriorMediastinum ||
-                tissueSample.structure === Structure.SuperiorMediastinum ||
-                tissueSample.structure === Structure.PericardialFat ||
-                tissueSample.structure === Structure.Diaphragm ||
-                (tissueSample.structure === Structure.ChestWall &&
-                  tissueSample.sdf > -Math.max(0.55 * wl, 0.5 * we) - 0.1)))
+                tissueSample.sdf > -(maxTapOffset + 0.1)))
           ) {
             probeTap(rr, -0.55 * wl, 0, false);
             probeTap(rr, 0.55 * wl, 0, false);
             probeTap(rr, 0, -0.5 * we, false);
             probeTap(rr, 0, 0.5 * we, false);
           }
+          rr += centerCls === 2 ? 0.25 : 0.5;
         }
       }
       gateFlow.phaseVec = halves;

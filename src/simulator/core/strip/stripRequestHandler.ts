@@ -84,9 +84,11 @@ function stripWindowAliased(
   const spectral = effectiveSpectralSettings(acq);
   const explicitRange = start !== undefined && end !== undefined;
   const cols = state.stripCols;
-  const colStart = start !== undefined ? Math.max(0, Math.min(cols - 1, start)) : 0;
-  const colEnd = end !== undefined ? Math.max(0, Math.min(cols - 1, end)) : cols - 1;
-  const totalCols = colStart <= colEnd ? colEnd - colStart + 1 : cols - colStart + colEnd + 1;
+  const headCol = ((state.stripHead % cols) + cols) % cols;
+  const fullStrip = start === undefined && end === undefined;
+  const colStart = fullStrip ? (headCol + 2) % cols : start !== undefined ? Math.max(0, Math.min(cols - 1, start)) : 0;
+  const colEnd = fullStrip ? (headCol - 1 + cols) % cols : end !== undefined ? Math.max(0, Math.min(cols - 1, end)) : cols - 1;
+  const totalCols = fullStrip ? Math.max(0, cols - 2) : colStart <= colEnd ? colEnd - colStart + 1 : cols - colStart + colEnd + 1;
   const filterPhase = acq.modality !== 'tdi' && target !== 'all';
   const diastolic =
     target === 'mitral-inflow' ||
@@ -109,7 +111,6 @@ function stripWindowAliased(
       if (t > newest) newest = t;
     }
   }
-  const headCol = ((state.stripHead % cols) + cols) % cols;
   let runStartCol = -1;
   let runLen = 0;
   for (let k = 0; k <= totalCols; k++) {

@@ -22,7 +22,7 @@ import {
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
-import { autoMeasureMitralInflow, autoMeasureRvotAt, autoMeasureTrVmax } from './autoMeasureSpectral';
+import { autoMeasureArPht, autoMeasureMitralInflow, autoMeasureRvotAt, autoMeasureTrVmax } from './autoMeasureSpectral';
 import { autoMeasureTdiEPrime } from './autoMeasureTdi';
 import {
   autoTraceBestSystolicBeat,
@@ -281,6 +281,71 @@ describe('R24 G2 Block 2: sweep-speed temporal thresholds at 25 mm/s (TDI tampon
     } finally {
       core.dispose();
     }
+  });
+
+  it('rejects a 1-column speckle dip on a flat plateau at 25 mm/s (no false A wave) and honors hasAWave:false', () => {
+    const cols = 400; // 25 mm/s -> spc = 0.010 s (> 0.007)
+    const phases = new Float32Array(cols);
+    const times = new Float64Array(cols);
+    const beats = new Uint32Array(cols);
+    const settings = { ...spectralDefaultsFor('pw'), sweepSpeedMmPerS: 25, scaleMps: 1.0, baselineShiftMps: 0.25 };
+    const { vMin, vMax } = spectralRange(settings);
+    const bump = (x: number, mu: number, sigma: number) => Math.exp(-((x - mu) ** 2) / (2 * sigma ** 2));
+
+    // One complete beat spanning 80 columns (0.80 s) at cols 20..99
+    const dipMarks: PhaseMarks = {
+      ejectionStart: 0.1,
+      ejectionEnd: 0.4,
+      endSystole: 0.44,
+      mitralOpen: 0.54,
+      eEnd: 0.84,
+      aStart: 0.82,
+      aEnd: 0.98,
+      hasAWave: true,
+    };
+    const signal = new Float32Array(cols * SPECTRAL_BINS);
+    for (let k = 0; k < 80; k++) {
+      const c = 20 + k;
+      const p = k / 79;
+      beats[c] = 2;
+      phases[c] = p;
+      times[c] = 1 + k * 0.01;
+      let vel = 0;
+      if (p >= 0.54 && p <= 0.98) {
+        // Early E wave decaying smoothly into a flat 0.40 m/s plateau with an isolated 1-column dip to 0.35 m/s
+        if (p < 0.78) {
+          vel = 0.4 + 0.55 * bump(p, 0.63, 0.045);
+        } else {
+          vel = k === 68 ? 0.35 : 0.4; // [..., 0.40, 0.40, 0.35, 0.40, 0.40, ...]
+        }
+      }
+      if (vel > 0.05) {
+        for (let b = 0; b < SPECTRAL_BINS; b++) {
+          const v = vMax - ((b + 0.5) * (vMax - vMin)) / SPECTRAL_BINS;
+          signal[c * SPECTRAL_BINS + b] = bump(v, vel, 0.025);
+        }
+      }
+    }
+
+    const res = autoMeasureMitralInflow(signal, cols, cols, 120, phases, beats, times, settings, dipMarks, 'pw', signal);
+    assert.ok(res.ok && res.target === 'mitral-inflow', JSON.stringify(res));
+    assert.equal(res.a, null, `Isolated 1-column dip [0.40,0.40,0.35,0.40,0.40] at 25 mm/s must not emit false A wave, got ${JSON.stringify(res.a)}`);
+
+    // Even when a genuine A crest exists and aStart < 0.96, hasAWave: false must suppress A
+    const withA = new Float32Array(signal);
+    for (let k = 65; k <= 75; k++) {
+      const c = 20 + k;
+      const vel = 0.4 + 0.2 * bump(k, 70, 2.2);
+      for (let b = 0; b < SPECTRAL_BINS; b++) {
+        const v = vMax - ((b + 0.5) * (vMax - vMin)) / SPECTRAL_BINS;
+        withA[c * SPECTRAL_BINS + b] = bump(v, vel, 0.025);
+      }
+    }
+    const noA = autoMeasureMitralInflow(
+      withA, cols, cols, 120, phases, beats, times, settings, { ...dipMarks, hasAWave: false }, 'pw', withA,
+    );
+    assert.ok(noA.ok && noA.target === 'mitral-inflow', JSON.stringify(noA));
+    assert.equal(noA.a, null, 'hasAWave: false must suppress A wave even when aStart < 0.96');
   });
 });
 
@@ -610,6 +675,230 @@ describe('R24 G2 Block 3: circular sweep cols-1 -> 0 in beat spans, autoTrace, a
         core.dispose();
       }
     }
+  });
+
+  it('prioritizes contiguous measurement windows over wrapped windows across mitral, AR PHT, and TDI, wraps slopeXPx into [0, displayCols), and detects seam-crossing aliasing', () => {
+    const cols = 200;
+    const displayCols = 400; // pixelsPerColumn = 2
+    const head = 45;
+    const ppc = displayCols / cols;
+
+    // 1. Contiguous-window priority (Beat 10 contiguous vs newer Beat 11 whose diastolic window wraps 199 -> 0)
+    const pwMitral = { ...spectralDefaultsFor('pw'), scaleMps: 1.5, baselineShiftMps: 0.25 };
+    const { vMin: mMin, vMax: mMax } = spectralRange(pwMitral);
+    const mBin = (v: number) =>
+      Math.max(0, Math.min(SPECTRAL_BINS - 1, Math.round(((mMax - v) / (mMax - mMin)) * SPECTRAL_BINS)));
+    const phase = new Float32Array(cols);
+    const beat = new Uint32Array(cols);
+    const time = new Float64Array(cols);
+    const strip = new Float32Array(cols * SPECTRAL_BINS);
+    const origins: Array<Float32Array | undefined> = new Array(cols);
+
+    const paintMitralBeat = (cStart: number, beatIdx: number, tBase: number) => {
+      for (let k = 0; k < 72; k++) {
+        const c = (cStart + k) % cols;
+        const ph = k / 71;
+        beat[c] = beatIdx;
+        phase[c] = ph;
+        time[c] = tBase + k * 0.01;
+        const v =
+          ph >= 0.52
+            ? 0.95 * Math.exp(-(((ph - 0.62) / 0.06) ** 2)) + 0.55 * Math.exp(-(((ph - 0.9) / 0.04) ** 2))
+            : 0;
+        const src = new Float32Array(CwSite.MitralOpenPhase + 1);
+        src[CwSite.MitralOpenPhase] = marks.mitralOpen;
+        if (v > 0.12) {
+          src[CwSite.Mitral + 1] = v;
+          for (let b = mBin(v); b <= mBin(0.1); b++) strip[c * SPECTRAL_BINS + b] = 0.85;
+        }
+        origins[c] = src;
+      }
+    };
+    paintMitralBeat(60, 10, 1.0); // contiguous diastole: cols 97..131
+    paintMitralBeat(152, 11, 2.0); // wrapped diastole: cols 189..199, 0..23
+
+    const miPref = autoMeasureMitralInflow(strip, cols, displayCols, head, phase, beat, time, pwMitral, marks, 'pw', strip, origins);
+    assert.ok(miPref.ok && miPref.target === 'mitral-inflow');
+    assert.equal(miPref.beatIndex, 10, 'autoMeasureMitralInflow must prefer contiguous beat 10 over newer wrapped beat 11');
+
+    const mgPref = autoMeasureMitralGradient(strip, cols, displayCols, head, phase, beat, time, { ...pwMitral, wallFilterMps: 0.1 }, marks, 'cw', null, origins);
+    assert.ok(mgPref.ok && mgPref.target === 'mitral-mean-gradient');
+    assert.equal(mgPref.beatIndex, 10, 'autoMeasureMitralGradient must prefer contiguous beat 10 over newer wrapped beat 11');
+
+    // TDI e′ contiguous priority
+    const tdiSettings = spectralDefaultsFor('tdi');
+    const { vMin: tMin, vMax: tMax } = spectralRange(tdiSettings);
+    const tBin = (v: number) =>
+      Math.max(0, Math.min(SPECTRAL_BINS - 1, Math.round(((tMax - v) / (tMax - tMin)) * SPECTRAL_BINS)));
+    const tdiStrip = new Float32Array(cols * SPECTRAL_BINS);
+    for (const cStart of [60, 152]) {
+      for (let k = 0; k < 72; k++) {
+        const c = (cStart + k) % cols;
+        const ph = k / 71;
+        const v = ph >= 0.52 && ph <= 0.78 ? -0.11 * Math.sin((Math.PI * (ph - 0.52)) / 0.26) : 0;
+        if (v < -0.015) {
+          const bc = tBin(v);
+          for (let b = Math.max(0, bc - 2); b <= Math.min(SPECTRAL_BINS - 1, bc + 2); b++) tdiStrip[c * SPECTRAL_BINS + b] = 0.9;
+        }
+      }
+    }
+    const tdiPref = autoMeasureTdiEPrime(tdiStrip, cols, displayCols, head, phase, beat, time, tdiSettings, marks, 'tdi', tdiStrip);
+    assert.ok(tdiPref.ok && tdiPref.target === 'tdi-e-prime');
+    assert.equal(tdiPref.beatIndex, 10, 'autoMeasureTdiEPrime must prefer contiguous beat 10 over newer wrapped beat 11');
+
+    // 2. Wrapped mitral DT slopeXPx must stay strictly in [0, displayCols)
+    const wStrip = new Float32Array(cols * SPECTRAL_BINS);
+    const wPhase = new Float32Array(cols);
+    const wBeat = new Uint32Array(cols);
+    const wTime = new Float64Array(cols);
+    const wOrigins: Array<Float32Array | undefined> = new Array(cols);
+    for (let k = 0; k < 72; k++) {
+      const c = (154 + k) % cols; // E peak lands right at cols 197..199 -> slopeXPx crosses displayCols!
+      const ph = k / 71;
+      wBeat[c] = 12;
+      wPhase[c] = ph;
+      wTime[c] = 2.0 + k * 0.01;
+      const v =
+        ph >= 0.52
+          ? 0.95 * Math.exp(-(((ph - 0.62) / 0.07) ** 2)) + 0.5 * Math.exp(-(((ph - 0.9) / 0.04) ** 2))
+          : 0;
+      const src = new Float32Array(CwSite.MitralOpenPhase + 1);
+      src[CwSite.MitralOpenPhase] = marks.mitralOpen;
+      if (v > 0.12) {
+        src[CwSite.Mitral + 1] = v;
+        for (let b = mBin(v); b <= mBin(0.1); b++) wStrip[c * SPECTRAL_BINS + b] = 0.85;
+      }
+      wOrigins[c] = src;
+    }
+    const miWrap = autoMeasureMitralInflow(wStrip, cols, displayCols, 45, wPhase, wBeat, wTime, pwMitral, marks, 'pw', wStrip, wOrigins);
+    assert.ok(miWrap.ok && miWrap.target === 'mitral-inflow' && miWrap.dt, JSON.stringify(miWrap));
+    assert.ok(
+      miWrap.dt.slopeXPx >= 0 && miWrap.dt.slopeXPx < displayCols,
+      `wrapped mitral DT slopeXPx (${miWrap.dt.slopeXPx}) must stay in [0, ${displayCols})`,
+    );
+
+    // 3. Wrapped AR PHT: both half-gradient crossing at col = cols - 1 with fraction >= 0.5 AND slope-fallback branch
+    const cwAr = { ...spectralDefaultsFor('cw'), scaleMps: 5.0, baselineShiftMps: 0 };
+    const { vMin: aMin, vMax: aMax } = spectralRange(cwAr);
+    const aBin = (v: number) =>
+      Math.max(0, Math.min(SPECTRAL_BINS - 1, Math.round(((aMax - v) / (aMax - aMin)) * SPECTRAL_BINS)));
+    for (const mode of ['crossing-at-seam', 'slope-only'] as const) {
+      const arStrip = new Float32Array(cols * SPECTRAL_BINS);
+      const arPhase = new Float32Array(cols);
+      const arBeat = new Uint32Array(cols);
+      const arTime = new Float64Array(cols);
+      const arOrigins: Array<Float32Array | undefined> = new Array(cols);
+      // Place peak at col 185 (k = 40 -> c = (145 + 40) % 200 = 185).
+      // In 'crossing-at-seam', half = 4.0 * 0.7071 = 2.8284 crosses between col 199 (v=2.92) and col 0 (v=2.78)
+      // with fraction = (2.92 - 2.8284) / (2.92 - 2.78) ≈ 0.65 >= 0.5 (tests + 0.5 inside % cols!).
+      // In 'slope-only', slow decay stays > 2.95 m/s so crossing never triggers and slope branch wraps peakXPx + slopeCols*ppc.
+      for (let k = 0; k < 85; k++) {
+        const c = (145 + k) % cols;
+        const ph = k / 84;
+        arBeat[c] = 15;
+        arPhase[c] = ph;
+        arTime[c] = 1.0 + k * 0.01;
+        let v = 0;
+        if (ph >= marks.ejectionEnd - 0.01 && ph <= 0.985) {
+          const dk = k - 40;
+          if (dk < 0) v = 4.0 * Math.max(0, 1 + dk * 0.15);
+          else if (mode === 'crossing-at-seam') {
+            // Reaches ~2.92 at dk = 14 (col 199) and ~2.78 at dk = 15 (col 0) -> fraction ~0.65 at col 199!
+            v = Math.max(1.2, 4.0 - dk * 0.077 - (dk >= 15 ? 0.06 : 0));
+          } else {
+            // Slow AR decay staying above 4.0 * SQRT1_2 = 2.83 m/s so slope branch sets slopeXPx past col 199
+            v = 4.0 - dk * 0.022;
+          }
+        }
+        const src = new Float32Array(CwSite.MitralOpenPhase + 1);
+        src[CwSite.MitralOpenPhase] = marks.mitralOpen;
+        if (v > 0.2) {
+          src[CwSite.AorticRegurgitation + 1] = v;
+          for (let b = aBin(v); b <= aBin(0.2); b++) arStrip[c * SPECTRAL_BINS + b] = 0.85;
+        }
+        arOrigins[c] = src;
+      }
+      const arRes = autoMeasureArPht(arStrip, cols, displayCols, 45, arPhase, arBeat, arTime, cwAr, marks, 'cw', null, arOrigins);
+      assert.ok(arRes.ok && arRes.target === 'ar-pht' && arRes.pht, `${mode}: ${JSON.stringify(arRes)}`);
+      assert.ok(
+        arRes.pht.slopeXPx >= 0 && arRes.pht.slopeXPx < displayCols,
+        `AR PHT (${mode}): slopeXPx ${arRes.pht.slopeXPx} must lie strictly in [0, ${displayCols})`,
+      );
+      if (mode === 'crossing-at-seam') {
+        assert.ok(
+          arRes.pht.slopeXPx < 5 * ppc,
+          `AR PHT crossing at col=cols-1 with fraction>=0.5 must wrap past 0 (got ${arRes.pht.slopeXPx})`,
+        );
+        // Also verify autoMeasureArPht prefers an older contiguous beat (beat 14) over newer wrapped beat 15
+        for (let k = 0; k < 85; k++) {
+          const c = 52 + k; // cols 52..136, fully contiguous (head=45 -> gap 45, 46)
+          const ph = k / 84;
+          arBeat[c] = 14;
+          arPhase[c] = ph;
+          arTime[c] = 0.2 + k * 0.01;
+          let v = 0;
+          if (ph >= marks.ejectionEnd - 0.01 && ph <= 0.985) {
+            const dk = k - 40;
+            v = dk < 0 ? 3.8 * Math.max(0, 1 + dk * 0.15) : Math.max(1.2, 3.8 - dk * 0.075);
+          }
+          const src = new Float32Array(CwSite.MitralOpenPhase + 1);
+          src[CwSite.MitralOpenPhase] = marks.mitralOpen;
+          if (v > 0.2) {
+            src[CwSite.AorticRegurgitation + 1] = v;
+            for (let b = aBin(v); b <= aBin(0.2); b++) arStrip[c * SPECTRAL_BINS + b] = 0.85;
+          }
+          arOrigins[c] = src;
+        }
+        const arPref = autoMeasureArPht(arStrip, cols, displayCols, 45, arPhase, arBeat, arTime, cwAr, marks, 'cw', null, arOrigins);
+        assert.ok(arPref.ok && arPref.target === 'ar-pht');
+        assert.equal(arPref.beatIndex, 14, 'autoMeasureArPht must prefer contiguous beat 14 over newer wrapped beat 15');
+      }
+    }
+
+    // 4. Nit #1: stripWindowAliased (via autoStripScale) detects a 2-column aliased run split across cols-1 | 0
+    const alCols = 60;
+    const alStrip = new Float32Array(alCols * SPECTRAL_BINS);
+    const alPhase = new Float32Array(alCols);
+    const alBeat = new Uint32Array(alCols).fill(3);
+    const alTime = new Float64Array(alCols);
+    const alRanges = new Float32Array(alCols * 2);
+    const alPw = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 0 };
+    for (let k = 0; k < alCols - 2; k++) {
+      const c = (22 + k) % alCols; // head = 20 -> gap at 20, 21; seam 59 -> 0 is intact
+      alPhase[c] = 0.65; // inside mitral-inflow diastolic window
+      alTime[c] = 1.0 + k * 0.01;
+      alRanges[2 * c] = -0.3;
+      alRanges[2 * c + 1] = 0.7; // fits within ±1.0 m/s unless stripWindowAliased catches the wrap
+    }
+    for (const c of [alCols - 1, 0]) {
+      for (let b = 0; b < 4; b++) alStrip[c * SPECTRAL_BINS + b] = 0.9;
+      for (let b = SPECTRAL_BINS - 4; b < SPECTRAL_BINS; b++) alStrip[c * SPECTRAL_BINS + b] = 0.9;
+    }
+    const alState: StripRequestState = {
+      velocityRanges: alRanges,
+      stripKind: 'spectral',
+      acquired: {
+        modality: 'pw',
+        spectral: alPw,
+        color: { ...DEFAULT_COLOR },
+        depthCm: 14,
+        gateDepthCm: 8,
+        frequencyMHz: 2.5,
+        aliasing: true,
+      },
+      stripSpectral: alStrip,
+      stripMmode: null,
+      mmodeSamples: 0,
+      stripCols: alCols,
+      displayCols: alCols,
+      stripHead: 20,
+      stripPhase: alPhase,
+      stripBeatIndex: alBeat,
+      stripSampleTime: alTime,
+    };
+    const scaleRes = handleStripRequest(alState, { kind: 'autoStripScale', target: 'mitral-inflow' }, marks);
+    assert.ok(scaleRes?.kind === 'autoStripScale' && scaleRes.setup);
+    assert.equal(scaleRes.setup.currentFits, false, 'stripWindowAliased must detect a 2-col aliased run split across cols-1 | 0');
   });
 });
 

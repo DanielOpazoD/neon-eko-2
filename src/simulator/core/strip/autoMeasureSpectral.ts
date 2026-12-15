@@ -61,6 +61,11 @@ function median3(arr: readonly number[], i: number): number {
   return a <= b ? (b <= c ? b : a <= c ? c : a) : a <= c ? a : b <= c ? c : b;
 }
 
+/** Wrap a strip x coordinate (px) cleanly into `[0, displayWidth)`. */
+function wrapXPx(xPx: number, displayWidth: number): number {
+  return ((xPx % displayWidth) + displayWidth) % displayWidth;
+}
+
 /**
  * Pure strip-signal detector for Mitral E wave, A wave (omitted automatically in AF when absent),
  * and E-wave deceleration time (TD E) from the rendered PW/CW spectral strip.
@@ -98,16 +103,20 @@ export function autoMeasureMitralInflow(
   }
 
   const pixelsPerColumn = (displayCols || cols) / cols;
+  const displayWidth = cols * pixelsPerColumn;
   const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
-  const hasExpectedA = phaseMarks.aStart < 0.96;
+  const hasExpectedA = phaseMarks.hasAWave !== false && phaseMarks.aStart < 0.96;
   const completeMaxPhase = hasExpectedA
     ? Math.min(0.97, Math.max(0.93, phaseMarks.aStart + 0.08))
     : 0.9;
-  const candidates = spans
-    .filter(sp => (selectedBeat === undefined || sp.beatIndex === selectedBeat) && sp.minPhase <= phaseMarks.mitralOpen + 0.02 && sp.maxPhase >= completeMaxPhase)
-    .sort((a, b) => b.maxTimeS - a.maxTimeS);
+  const completeSpans = spans.filter(
+    (sp) =>
+      (selectedBeat === undefined || sp.beatIndex === selectedBeat) &&
+      sp.minPhase <= phaseMarks.mitralOpen + 0.02 &&
+      sp.maxPhase >= completeMaxPhase,
+  );
 
-  if (!candidates.length) {
+  if (!completeSpans.length) {
     return {
       ok: false,
       target: 'mitral-inflow',
@@ -130,21 +139,29 @@ export function autoMeasureMitralInflow(
     ? Math.max(dStart + 0.1, phaseMarks.aStart - 0.03)
     : Math.max(eWinEnd - 0.02, 0.85);
 
-  for (const cand of candidates) {
-    let cStart = -1;
-    let cEnd = -1;
-    let winLen = 0;
-    const totalLen = spanLength(cand, cols);
-    for (let k = 0; k < totalLen; k++) {
-      const c = spanColAt(cand, k, cols);
-      const ph = stripPhase[c] ?? 0;
-      if (ph >= dStart && ph <= 0.995) {
-        if (cStart < 0) cStart = c;
-        cEnd = c;
-        winLen++;
+  // Prioritize beats whose diastolic measurement window is contiguous (cStart <= cEnd, newest first),
+  // falling back to wrapped diastolic windows (cStart > cEnd) only when no contiguous window exists.
+  const candidates = completeSpans
+    .map((cand) => {
+      let cStart = -1;
+      let cEnd = -1;
+      let winLen = 0;
+      const totalLen = spanLength(cand, cols);
+      for (let k = 0; k < totalLen; k++) {
+        const c = spanColAt(cand, k, cols);
+        const ph = stripPhase[c] ?? 0;
+        if (ph >= dStart && ph <= 0.995) {
+          if (cStart < 0) cStart = c;
+          cEnd = c;
+          winLen++;
+        }
       }
-    }
-    if (cStart < 0 || winLen < 7) continue;
+      return { cand, cStart, cEnd, winLen, winWrapped: cStart > cEnd };
+    })
+    .filter((w) => w.cStart >= 0 && w.winLen >= 7)
+    .sort((a, b) => Number(a.winWrapped) - Number(b.winWrapped) || b.cand.maxTimeS - a.cand.maxTimeS);
+
+  for (const { cand, cStart, cEnd } of candidates) {
     const colAt = (i: number) => (cStart + i) % cols;
 
     if (modal && detectSpectralAliasing(strip, cols, cStart, cEnd, spectral)) {
@@ -275,7 +292,7 @@ export function autoMeasureMitralInflow(
           const dropFrac = 0.45;
           const dtSlopeS = dtS * dropFrac;
           const slopeCols = dtSlopeS / Math.max(1e-6, traced.secondsPerColumn);
-          const slopeXPx = eXPx + slopeCols * traced.pixelsPerColumn;
+          const slopeXPx = wrapXPx(eXPx + slopeCols * traced.pixelsPerColumn, displayWidth);
           const slopeVelocityMps = eSign * eAbs * (1 - dropFrac);
           dt = {
             peakXPx: eXPx,
@@ -295,16 +312,37 @@ export function autoMeasureMitralInflow(
     let valley = eAbs;
     const late = signedSm.map((v, i) => {
       if (i <= eIdx + aValleySkip) return 0;
+      const raw = signedRaw[i]!;
+      // Evaluate prominence BEFORE updating `valley` on column `i` and require both the smoothed
+      // and raw samples to clear `valley + aProminence`, so a depressed single-column dip cannot
+      // trigger prominence on itself or on a flat plateau behind it.
+      const out =
+        hasExpectedA &&
+        stripPhase[colAt(i)]! >= aMinPhase &&
+        Math.min(v, raw) - valley >= aProminence - 1e-6
+          ? raw
+          : 0;
       if (v > 0) {
         valley = Math.min(valley, v);
-        // At slow sweep (25 mm/s, 8–12.5 ms/col), median3 spans 25–37 ms and can clip a narrow
-        // 1-column V-notch between E and a small restrictive A wave. Track the raw sample when it
-        // stays continuous (> 75 % of median3, excluding speckle dropouts).
-        if (spc > 0.007 && signedRaw[i]! > 0.75 * v) valley = Math.min(valley, signedRaw[i]!);
+        // At slow sweep (25 mm/s, 8–12.5 ms/col), median3 spans 25–37 ms and can clip a genuine
+        // 1-column E-A V-notch. Only lower `valley` to `raw` when it is continuous (> 75% of v),
+        // arrived via monotonic E-limb descent, and is followed by a multi-column A-limb ascent
+        // (rejecting isolated speckle dips on flat or decaying plateaus).
+        if (
+          spc > 0.007 &&
+          raw > 0.75 * v &&
+          v > raw &&
+          i >= 2 &&
+          signedRaw[i - 2]! > signedRaw[i - 1]! &&
+          signedRaw[i - 1]! > raw &&
+          i + 2 < signedRaw.length &&
+          raw < signedRaw[i + 1]! &&
+          signedRaw[i + 1]! < signedRaw[i + 2]!
+        ) {
+          valley = Math.min(valley, raw);
+        }
       }
-      return hasExpectedA && stripPhase[colAt(i)]! >= aMinPhase && v - valley >= aProminence - 1e-6
-        ? signedRaw[i]!
-        : 0;
+      return out;
     });
     let aIdx = supportedWavePeak(late, eIdx + aGap, late.length - 1, bin, peakDropFrac);
     if (aIdx < 0 && spc > 0.007) {
@@ -650,13 +688,12 @@ export function autoMeasureArPht(
   }
 
   const pixelsPerColumn = (displayCols || cols) / cols;
+  const displayWidth = cols * pixelsPerColumn;
   const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
   const dStart = Math.max(0.25, phaseMarks.ejectionEnd - 0.01);
-  const candidates = spans
-    .filter((sp) => sp.minPhase <= dStart + 0.03 && sp.maxPhase >= 0.88)
-    .sort((a, b) => b.maxTimeS - a.maxTimeS);
+  const completeSpans = spans.filter((sp) => sp.minPhase <= dStart + 0.03 && sp.maxPhase >= 0.88);
 
-  if (!candidates.length) {
+  if (!completeSpans.length) {
     return {
       ok: false,
       target: 'ar-pht',
@@ -665,21 +702,29 @@ export function autoMeasureArPht(
     };
   }
 
-  for (const cand of candidates) {
-    let cStart = -1;
-    let cEnd = -1;
-    let winLen = 0;
-    const totalLen = spanLength(cand, cols);
-    for (let k = 0; k < totalLen; k++) {
-      const c = spanColAt(cand, k, cols);
-      const ph = stripPhase[c] ?? 0;
-      if (ph >= dStart && ph <= 0.985) {
-        if (cStart < 0) cStart = c;
-        cEnd = c;
-        winLen++;
+  // Prioritize beats whose diastolic AR window is contiguous (cStart <= cEnd, newest first),
+  // falling back to wrapped diastolic AR windows only when no contiguous window exists.
+  const candidates = completeSpans
+    .map((cand) => {
+      let cStart = -1;
+      let cEnd = -1;
+      let winLen = 0;
+      const totalLen = spanLength(cand, cols);
+      for (let k = 0; k < totalLen; k++) {
+        const c = spanColAt(cand, k, cols);
+        const ph = stripPhase[c] ?? 0;
+        if (ph >= dStart && ph <= 0.985) {
+          if (cStart < 0) cStart = c;
+          cEnd = c;
+          winLen++;
+        }
       }
-    }
-    if (cStart < 0 || winLen < 7) continue;
+      return { cand, cStart, cEnd, winLen, winWrapped: cStart > cEnd };
+    })
+    .filter((w) => w.cStart >= 0 && w.winLen >= 7)
+    .sort((a, b) => Number(a.winWrapped) - Number(b.winWrapped) || b.cand.maxTimeS - a.cand.maxTimeS);
+
+  for (const { cand, cStart, cEnd } of candidates) {
     const colAt = (i: number) => (cStart + i) % cols;
 
     const traced = autoTraceSpectralEnvelope(
@@ -792,7 +837,7 @@ export function autoMeasureArPht(
           pht = {
             peakXPx,
             peakVelocityMps: peakVel,
-            slopeXPx: peakXPx + slopeCols * traced.pixelsPerColumn,
+            slopeXPx: wrapXPx(peakXPx + slopeCols * traced.pixelsPerColumn, displayWidth),
             slopeVelocityMps: sign * peakAbs * (1 - dropFrac),
             dtMs,
             phtMs,
@@ -815,7 +860,7 @@ export function autoMeasureArPht(
         const phtMs = 1000 * (left + fraction * (right - left) - start);
         if (phtMs >= 60 && phtMs <= 1200) {
           pht = { peakXPx, peakVelocityMps: peakVel,
-            slopeXPx: (((colAt(i - 1) + fraction) % cols) + 0.5) * traced.pixelsPerColumn,
+            slopeXPx: wrapXPx((colAt(i - 1) + 0.5 + fraction) * traced.pixelsPerColumn, displayWidth),
             slopeVelocityMps: sign * half, phtMs, dtMs: phtMs / (1 - Math.SQRT1_2) };
         }
         break;

@@ -33,27 +33,33 @@ export function autoMeasureMitralGradient(
     message: 'Gradiente mitral no estimable. ' + cause,
   });
   if (modality !== 'cw') return fail('wrong-modality', 'Adquiere el llenado en Doppler continuo.');
-  const spans = findSpectralBeatSpans(cols, head, phases, beats, times).sort(
-    (a, b) => b.maxTimeS - a.maxTimeS,
-  );
+  const spans = findSpectralBeatSpans(cols, head, phases, beats, times);
   const pixel = (width || cols) / cols;
   const { vMin, vMax } = spectralRange(settings);
   const bin = (vMax - vMin) / SPECTRAL_BINS;
   const sign = settings.invert ? -1 : 1;
-  for (const span of spans) {
-    const totalLen = spanLength(span, cols);
-    if (totalLen < 9 || span.maxPhase <= span.minPhase) continue;
-    const rrS = (times[span.c1]! - times[span.c0]!) / (span.maxPhase - span.minPhase);
-    const dPhase = (span.maxPhase - span.minPhase) / (totalLen - 1);
-    const open = origins[span.c0]?.[CwSite.MitralOpenPhase];
-    if (open === undefined || span.minPhase > open + dPhase || span.maxPhase < 1 - 1.6 * dPhase)
-      continue;
-    let firstOff = 0;
-    while (firstOff < totalLen - 1 && phases[spanColAt(span, firstOff, cols)]! < open) firstOff++;
-    const lastOff = totalLen - 1;
-    if (lastOff - firstOff < 7) continue;
-    const first = spanColAt(span, firstOff, cols);
-    const last = spanColAt(span, lastOff, cols);
+  // Prioritize beats whose filling window [first..last] is contiguous (first <= last, newest first),
+  // falling back to wrapped filling windows only when no contiguous window exists.
+  const candidates = spans
+    .flatMap((span) => {
+      const totalLen = spanLength(span, cols);
+      if (totalLen < 9 || span.maxPhase <= span.minPhase) return [];
+      const rrS = (times[span.c1]! - times[span.c0]!) / (span.maxPhase - span.minPhase);
+      const dPhase = (span.maxPhase - span.minPhase) / (totalLen - 1);
+      const open = origins[span.c0]?.[CwSite.MitralOpenPhase];
+      if (open === undefined || span.minPhase > open + dPhase || span.maxPhase < 1 - 1.6 * dPhase)
+        return [];
+      let firstOff = 0;
+      while (firstOff < totalLen - 1 && phases[spanColAt(span, firstOff, cols)]! < open) firstOff++;
+      const lastOff = totalLen - 1;
+      if (lastOff - firstOff < 7) return [];
+      const first = spanColAt(span, firstOff, cols);
+      const last = spanColAt(span, lastOff, cols);
+      return [{ span, rrS, first, last, winWrapped: first > last }];
+    })
+    .sort((a, b) => Number(a.winWrapped) - Number(b.winWrapped) || b.span.maxTimeS - a.span.maxTimeS);
+
+  for (const { span, rrS, first, last } of candidates) {
     const trace = autoTraceSpectralEnvelope(
       strip,
       cols,
