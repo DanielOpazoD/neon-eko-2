@@ -371,7 +371,7 @@ export function recomputeEditedMeasurement(
       patch: {
         geometry: nextGeom,
         captureStrip: { ...hud.strip },
-        beatIndex: estimateStripBeatIndex(hud, nextGeom),
+        beatIndex: estimateStripBeatIndex(hud, nextGeom, 'time'),
         value,
         derived,
       },
@@ -388,7 +388,7 @@ export function recomputeEditedMeasurement(
       patch: {
         geometry: sorted,
         captureStrip: { ...hud.strip },
-        beatIndex: estimateStripBeatIndex(hud, sorted),
+        beatIndex: estimateStripBeatIndex(hud, sorted, 'vti'),
         value: summary.vtiCm,
         derived: {
           ...ms.derived,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   aseSweepDurationS,
+  circularArea,
   dopplerShiftHz,
   dopplerVelocityFromShiftHz,
   vtiFromCmpsAndMs,
@@ -21,14 +22,18 @@ import {
   freeSlopePhtSpec,
   handleMeasurementToolClick,
   mitralSlope,
+  OBLIQUE_BLIND_MESSAGE,
   pressureHalfTimeFromDtMs,
   resampleManualVti,
+  runAutoSpectralVti,
+  runAutoStripMeasure,
   slopeSeedPoint,
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
   type PendingMeasurement,
 } from './measurementTools';
+import { recomputeEditedMeasurement } from './measurementEdit';
 import { reprojectStripGeometry } from './measurementPlacement';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
@@ -678,6 +683,365 @@ describe('measurement tools on the live image', () => {
       useSimStore.getState().setActiveMeasurement(null);
       useSimStore.getState().clearMeasurements();
       if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+    }
+  });
+
+  it('orders wrapped auto-vti clicks chronologically (x0 > x1), wraps returned polyline x into strip, and rejects headColumn crossings', async () => {
+    const previous = useSimStore.getState();
+    const request = frameBus.request;
+    const spc = 2 / 640;
+    const wrappedStrip = {
+      kind: 'spectral' as const,
+      x: 10,
+      y: 300,
+      width: 640,
+      height: 200,
+      columns: 640,
+      headColumn: 400,
+      headTimeS: 10,
+      secondsPerColumn: spc,
+      topValue: 2.0,
+      bottomValue: -2.0,
+      acquisitionId: 12,
+    };
+    const sent: Array<{ x0: number; x1: number }> = [];
+    try {
+      useSimStore.getState().setMode('sandbox');
+      useSimStore.getState().loadCase('normal-excellent-window');
+      useSimStore.getState().setModality('pw');
+      if (!useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+      const st = useSimStore.getState();
+      const hud = {
+        frozen: true,
+        frameId: 50,
+        phase: 0.5,
+        timeS: 10,
+        beatIndex: 10,
+        rrS: 0.85,
+        sector: { width: 660, height: 300, apexX: 330, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+        strip: wrappedStrip,
+        view: { bestViewId: 'a5c', score: 92, components: { gain: 0.9 } },
+        gate: null,
+        acquisition: { modality: 'pw', stripAcquisitionId: 12, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
+      } as unknown as SimOutput;
+      useHudStore.getState().setHud(hud);
+
+      frameBus.request = (req) => {
+        if (req.kind === 'autoTrace') {
+          sent.push({ x0: req.x0, x1: req.x1 });
+          return Promise.resolve({
+            kind: 'autoTrace',
+            velocitiesMps: [0, -0.8, -1.1, -0.7, 0],
+            secondsPerColumn: spc * 16,
+            x0: 620,
+            pixelsPerColumn: 16,
+          });
+        }
+        return Promise.resolve(null);
+      };
+
+      // 1) Clicks crossing headColumn (x = 410 -> headX = 410): x = 370 (left) and x = 450 (right) -> rejected
+      useSimStore.getState().setActiveMeasurement('lvot-vti');
+      const pend: PendingMeasurement = { points: [] };
+      handleMeasurementToolClick({ x: 370, y: 400 }, 1, hud, pend, () => {});
+      handleMeasurementToolClick({ x: 450, y: 400 }, 1, hud, pend, () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(sent.length, 0, 'selection straddling headColumn must not invoke autoTrace');
+      assert.equal(pend.points.length, 0);
+
+      // 2) Wrapped beat across W -> 0 clicked in reverse order (end x=40 first, start x=630 second)
+      handleMeasurementToolClick({ x: 40, y: 400 }, 1, hud, pend, () => {});
+      handleMeasurementToolClick({ x: 630, y: 400 }, 1, hud, pend, () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(sent, [{ x0: 620, x1: 30 }], 'x0 > x1 must be sent in chronological order');
+      const vti = useSimStore.getState().measurements.at(-1)!;
+      assert.equal(vti.measurementId, 'lvot-vti');
+      // res.x0=620, step=16 -> raw 620, 636, 652->12, 668->28, 684->44 -> + strip.x (10)
+      assert.deepEqual(
+        vti.geometry.map((p) => p.x),
+        [630, 646, 22, 38, 54],
+      );
+      assert.ok(
+        vti.geometry.every((p) => p.x >= wrappedStrip.x && p.x < wrappedStrip.x + wrappedStrip.width),
+        'wrapped polyline x coordinates must stay inside [strip.x, strip.x + strip.width)',
+      );
+      assert.equal(vti.beatIndex, 9, 'wrapped trace beatIndex must use mean stripTimeAtX, not linear pixel average');
+    } finally {
+      frameBus.request = request;
+      useSimStore.setState(previous, true);
+    }
+  });
+
+  it('estimates strip beatIndex from mean stripTimeAtX on wrapped traces and excludes extrapolated slope intercepts', () => {
+    const spc = 2 / 640; // 2 s sweep
+    const strip = {
+      kind: 'spectral' as const,
+      x: 0,
+      y: 200,
+      width: 640,
+      height: 200,
+      columns: 640,
+      headColumn: 400,
+      headTimeS: 10,
+      secondsPerColumn: spc,
+      topValue: 2.0,
+      bottomValue: -2.0,
+      acquisitionId: 4,
+    };
+    // rrS = 0.85 s, phase = 0.5 => current beat 10 started at 9.575 s, beat 9 is [8.725, 9.575), beat 8 is [7.875, 8.725)
+    const hud = {
+      frozen: true,
+      frameId: 30,
+      phase: 0.5,
+      timeS: 10,
+      rrS: 0.85,
+      beatIndex: 10,
+      strip,
+      sector: { width: 640, height: 200, apexX: 320, apexY: 0, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+      acquisition: { modality: 'cw', stripAcquisitionId: 4 },
+    } as unknown as SimOutput;
+
+    // Wrapped trace across W -> 0: x = 630, 638, 6, 20 => mean time ≈ 8.76 s => beat 9 (linear average x=323.5 would give beat 10!)
+    const wrappedBeat = estimateStripBeatIndex(hud, [
+      { x: 630, y: 300 },
+      { x: 638, y: 250 },
+      { x: 6, y: 210 },
+      { x: 20, y: 300 },
+    ]);
+    assert.equal(wrappedBeat, 9);
+
+    // Severe mitral stenosis slope: peak at x=300 (t=9.69 s -> beat 10), slope at x=340 (t=9.81 s -> beat 10),
+    // extrapolated intercept at x=460 (crosses headColumn=400 -> t=8.19 s, 2 beats earlier!).
+    // With kind='time', excluding p[2] keeps beat 10 both directly and through recomputeEditedMeasurement.
+    const msSlopePts = [
+      { x: 300, y: 220 }, // 1.6 m/s
+      { x: 340, y: 240 }, // 1.2 m/s (drops 0.4 over 40 cols -> extra 120 cols -> intercept x=460 across headColumn!)
+      { x: 460, y: 300 },
+    ];
+    assert.equal(estimateStripBeatIndex(hud, msSlopePts, 'time'), 10);
+    // Without kind='time' (e.g. a 3-point VTI caller omitting kind), all 3 points are averaged (never truncated)
+    const threePtVti = [
+      { x: 250, y: 300 }, // t ≈ 9.53 s (beat 9)
+      { x: 270, y: 220 }, // t ≈ 9.59 s (beat 10)
+      { x: 290, y: 300 }, // t ≈ 9.66 s (beat 10) -> mean(all 3)=9.59 s (beat 10), whereas mean(first 2)=9.56 s (beat 9)
+    ];
+    assert.equal(estimateStripBeatIndex(hud, threePtVti), 10);
+    assert.equal(estimateStripBeatIndex(hud, threePtVti, 'vti'), 10);
+    const edited = recomputeEditedMeasurement(
+      {
+        id: 'ms-pht-1',
+        kind: 'time',
+        label: 'PHT mitral',
+        measurementId: 'mitral-pht',
+        technique: null,
+        value: 200,
+        units: 'ms',
+        modality: 'cw',
+        sourceViewId: 'a4c',
+        viewScore: 90,
+        frameId: 30,
+        phase: 0.5,
+        timeS: 10,
+        beatIndex: 8,
+        geometry: msSlopePts,
+        captureStrip: strip,
+        acquisition: hud.acquisition,
+        imageQualityScore: 90,
+        userAssisted: false,
+        referenceGuidelineIds: [],
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+      1,
+      { x: 345, y: 240 },
+      hud,
+      { phaseMarks: null, lvLengthCm: null, color: { scaleMps: 0.68, baselineShiftMps: 0 } },
+    );
+    assert.ok(edited);
+    assert.equal(edited.patch.beatIndex, 10, 'measurementEdit.ts:374 must keep beat 10 even when intercept crosses headColumn');
+  });
+
+  it('uses a blind neutral oblique-plane error in active exam mode without naming A2C, LVOT, or aortic root', () => {
+    const previous = useSimStore.getState();
+    try {
+      useSimStore.getState().setMode('exam', 'normal-excellent-window');
+      useSimStore.getState().setActiveMeasurement('lv-edv-simpson');
+      const polar = { lines: 32, samples: 64, sectorRad: 1.4, depthCm: 16 };
+      const structure = new Uint8Array(polar.lines * polar.samples);
+      for (let line = 12; line < 16; line++) {
+        const start = line * polar.samples;
+        structure.fill(Structure.LvCavity, start + 20, start + 28);
+        structure.fill(Structure.Lvot, start + 28, start + 34);
+        structure.fill(Structure.AorticRoot, start + 34, start + 42);
+      }
+      const hud = { ...pwFrame(true), view: { bestViewId: 'a2c' }, polar, structure } as SimOutput;
+      const pend = { points: [] as { x: number; y: number }[] };
+      handleMeasurementToolClick({ x: 50, y: 70 }, 1, hud, pend, () => {});
+      const err = useSimStore.getState().error ?? '';
+      assert.equal(err, OBLIQUE_BLIND_MESSAGE);
+      assert.doesNotMatch(err, /A2C|TSVI|raíz aórtica/i);
+      structure.fill(Structure.LvCavity);
+      handleMeasurementToolClick({ x: 50, y: 70 }, 1, hud, pend, () => {});
+      assert.equal(useSimStore.getState().error, null, 'recentering clears the blind oblique error');
+    } finally {
+      useSimStore.setState(previous, true);
+    }
+  });
+
+  it('populates derived.areaCm2 when placing lvot-diameter manually with the 2D caliper', () => {
+    const previous = useSimStore.getState();
+    try {
+      useSimStore.getState().setMode('sandbox');
+      useSimStore.getState().loadCase('normal-excellent-window');
+      useSimStore.getState().setModality('2d');
+      useSimStore.getState().setActiveMeasurement('lvot-diameter');
+      const hud = {
+        frozen: true,
+        frameId: 12,
+        phase: 0.2,
+        timeS: 0.2,
+        beatIndex: 2,
+        rrS: 0.85,
+        sector: { width: 400, height: 300, apexX: 200, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+        polar: { lines: 8, samples: 8, depthCm: 16, sectorRad: 1.4 },
+        structure: new Uint8Array(64).fill(Structure.Lvot),
+        strip: { kind: null, x: 0, y: 300, width: 400, height: 0, topValue: 0, bottomValue: 0, secondsPerColumn: 0.005 },
+        view: { bestViewId: 'plax', score: 92, components: { gain: 0.9 } },
+        gate: null,
+        acquisition: { modality: '2d' },
+      } as unknown as SimOutput;
+      const pend: PendingMeasurement = { points: [] };
+      // 42 px at 20 px/cm = 2.10 cm -> area = pi * (2.1/2)^2
+      handleMeasurementToolClick({ x: 200, y: 100 }, 1, hud, pend, () => {});
+      handleMeasurementToolClick({ x: 200, y: 142 }, 1, hud, pend, () => {});
+      const lvot = useSimStore.getState().measurements.at(-1)!;
+      assert.equal(lvot.measurementId, 'lvot-diameter');
+      assert.ok(Math.abs(lvot.value - 2.1) < 1e-9);
+      assert.ok(
+        Math.abs((lvot.derived?.areaCm2 ?? 0) - circularArea(2.1)) < 1e-9,
+        `expected areaCm2=${circularArea(2.1)}, got ${lvot.derived?.areaCm2}`,
+      );
+    } finally {
+      useSimStore.setState(previous, true);
+    }
+  });
+
+  it('wraps auto-traced beat envelopes (av-vti + av-vmax peakPt and mitral-vti) inside [strip.x, strip.x + strip.width)', async () => {
+    const previous = useSimStore.getState();
+    const origHud = useHudStore.getState().hud;
+    const origReq = frameBus.request;
+    try {
+      useSimStore.getState().setMode('sandbox');
+      useSimStore.getState().loadCase('aortic-stenosis-severe');
+      useSimStore.getState().setModality('cw');
+      if (!useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+      const st = useSimStore.getState();
+      const spc = 2 / 400;
+      const strip = {
+        kind: 'spectral' as const,
+        x: 12,
+        y: 260,
+        width: 400,
+        height: 200,
+        columns: 400,
+        headColumn: 200,
+        headTimeS: 10,
+        secondsPerColumn: spc,
+        topValue: 5.0,
+        bottomValue: -5.0,
+        acquisitionId: 15,
+      };
+      const hud = {
+        frozen: true,
+        frameId: 60,
+        phase: 0.4,
+        timeS: 10,
+        beatIndex: 8,
+        rrS: 0.85,
+        sector: { width: 424, height: 260, apexX: 212, apexY: 10, pxPerCm: 20, depthCm: 16, sectorRad: 1.4, invertLR: false },
+        strip,
+        view: { bestViewId: 'a5c', score: 92, components: { gain: 0.9 } },
+        gate: null,
+        acquisition: { modality: 'cw', stripAcquisitionId: 15, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
+      } as unknown as SimOutput;
+      useHudStore.getState().setHud(hud);
+
+      // Envelope of length 80 starting at x0 = 360 on width = 400: wraps 40 px past right edge; peak at i = 60 (raw 420 -> wrapped 20 + strip.x = 32)
+      const velocitiesMps = Array.from({ length: 80 }, (_, i) => (i === 60 ? -4.5 : -2.0));
+      frameBus.request = async (req) => {
+        if (req.kind === 'autoTraceBeat') {
+          return {
+            kind: 'autoTraceBeat',
+            result: {
+              ok: true,
+              velocitiesMps,
+              secondsPerColumn: spc,
+              x0: 360,
+              pixelsPerColumn: 1,
+              beatIndex: 7,
+              vtiCm: 92,
+              vmaxMps: 4.5,
+              meanGradientMmHg: 48,
+              peakGradientMmHg: 81,
+            },
+          };
+        }
+        if (req.kind === 'autoMeasureStrip' && req.target === 'mitral-mean-gradient') {
+          return {
+            kind: 'autoMeasureStrip',
+            result: {
+              ok: true,
+              target: 'mitral-mean-gradient',
+              beatIndex: 7,
+              rrS: 0.85,
+              fillingTimeS: 0.4,
+              meanGradientMmHg: 11.2,
+              vtiCm: 64,
+              x0: 360,
+              pixelsPerColumn: 1,
+              velocitiesMps,
+            },
+          };
+        }
+        return null;
+      };
+
+      const avRes = await runAutoSpectralVti('av-vti');
+      assert.equal(avRes.ok, true);
+      const avVti = useSimStore.getState().measurements.find((m) => m.measurementId === 'av-vti')!;
+      const avVmax = useSimStore.getState().measurements.find((m) => m.measurementId === 'av-vmax')!;
+      assert.equal(avVti.geometry.length, 80);
+      assert.ok(
+        avVti.geometry.every((p) => p.x >= strip.x && p.x < strip.x + strip.width),
+        'every wrapped av-vti vertex must lie inside [strip.x, strip.x + strip.width)',
+      );
+      assert.equal(avVti.geometry[0]!.x, 372);
+      assert.equal(avVti.geometry[40]!.x, 12);
+      assert.equal(avVti.geometry[60]!.x, 32);
+      assert.equal(avVmax.geometry[0]!.x, 32, 'av-vmax peakPt must wrap inside strip bounds');
+      assert.ok(
+        reprojectStripGeometry(avVmax.geometry, strip, strip) !== null,
+        'wrapped av-vmax peakPt must survive reprojectStripGeometry',
+      );
+
+      const mvRes = await runAutoStripMeasure('mitral-mean-gradient');
+      assert.equal(mvRes.ok, true);
+      const mvVti = useSimStore.getState().measurements.find((m) => m.measurementId === 'mitral-vti')!;
+      assert.equal(mvVti.geometry.length, 80);
+      assert.ok(
+        mvVti.geometry.every((p) => p.x >= strip.x && p.x < strip.x + strip.width),
+        'every wrapped mitral-vti vertex must lie inside [strip.x, strip.x + strip.width)',
+      );
+      assert.equal(mvVti.geometry[0]!.x, 372);
+      assert.equal(mvVti.geometry[40]!.x, 12);
+      assert.equal(mvVti.geometry[79]!.x, 51);
+      assert.ok(
+        reprojectStripGeometry(mvVti.geometry, strip, strip) !== null,
+        'wrapped mitral-vti geometry must survive reprojectStripGeometry',
+      );
+    } finally {
+      frameBus.request = origReq;
+      useHudStore.getState().setHud(origHud);
+      useSimStore.setState(previous, true);
     }
   });
 });

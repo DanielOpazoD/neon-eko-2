@@ -14,6 +14,7 @@ export function ImageTab() {
     useShallow((st) => ({
       autoOptimize: st.autoOptimize,
       closed: examClosed(st),
+      frozen: st.frozen,
       resetTgc: st.resetTgc,
       setSettings: st.setSettings,
       setTgc: st.setTgc,
@@ -52,7 +53,7 @@ export function ImageTab() {
             type="button"
             className={activePreset === preset.id ? 'active' : ''}
             aria-pressed={activePreset === preset.id}
-            disabled={s.closed}
+            disabled={s.closed || s.frozen}
             data-tip={tip(preset.description)}
             onClick={() => s.setSettings(preset.patch)}
           >
@@ -69,6 +70,7 @@ export function ImageTab() {
         min={6}
         max={30}
         unit=" cm"
+        disabled={s.closed || s.frozen}
         onChange={(v) => s.setSettings({ depthCm: v })}
         title={tip('Más profundidad = menos frame rate y resolución.')}
       />
@@ -80,6 +82,7 @@ export function ImageTab() {
         min={-30}
         max={30}
         unit=" dB"
+        disabled={s.closed}
         onChange={(v) => s.setSettings({ gainDb: v })}
         title={tip('Exceso: la sangre se aclara hacia el gris del miocardio y sube el ruido.')}
       />
@@ -89,6 +92,7 @@ export function ImageTab() {
         min={30}
         max={100}
         unit="°"
+        disabled={s.closed || s.frozen}
         onChange={(v) => s.setSettings({ sectorDeg: v })}
         title={tip('Más amplitud incluye bordes laterales (VD/AD); menos sector aumenta el frame rate.')}
       />
@@ -97,6 +101,7 @@ export function ImageTab() {
         <Segmented
           ariaLabel="Zoom HD"
           value={s.settings.zoom >= 1.85 ? '2' : s.settings.zoom >= 1.25 ? '1.5' : '1'}
+          disabled={s.closed}
           onChange={(v) => s.setSettings({ zoom: Number(v) })}
           options={[
             { id: '1', label: '1×' },
@@ -109,7 +114,7 @@ export function ImageTab() {
         <button
           type="button"
           className="tgc-btn"
-          disabled={s.closed || isDefaultImage}
+          disabled={s.closed || s.frozen || isDefaultImage}
           onClick={() =>
             s.setSettings({
               ...DEFAULT_ACQUISITION,
@@ -123,7 +128,7 @@ export function ImageTab() {
         <button
           type="button"
           className="tgc-btn tgc-btn-primary"
-          disabled={s.closed}
+          disabled={s.closed || s.frozen}
           onClick={() => s.autoOptimize()}
           data-tip={tip('Ajusta ganancia y TGC; cavidades oscuras.')}
         >
@@ -155,6 +160,7 @@ export function ImageTab() {
               max={15}
               step={1}
               value={db}
+              disabled={s.closed}
               onChange={(e) => s.setTgc(i, Number(e.target.value))}
             />
           ))}
@@ -171,12 +177,14 @@ export function ImageTab() {
           step={0.25}
           unit=" MHz"
           format={formatMHz}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSettings({ frequencyMHz: v })}
           title={tip('Mayor frecuencia = más resolución, menos penetración.')}
         />
         <Toggle
           label="Armónicos (THI)"
           value={s.settings.harmonics}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSettings({ harmonics: v })}
           title={tip('Reduce clutter y mejora bordes.')}
         />
@@ -188,6 +196,7 @@ export function ImageTab() {
           step={0.5}
           unit=" cm"
           format={(v) => `${v.toFixed(1)} cm`}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSettings({ focusCm: v })}
         />
         <Slider
@@ -197,11 +206,13 @@ export function ImageTab() {
           max={2.5}
           step={0.1}
           format={(v) => `${v.toFixed(1)}×`}
+          disabled={s.closed}
           onChange={(v) => s.setSettings({ zoom: v })}
         />
         <Toggle
           label="Invertir izq/der"
           value={s.settings.invertLR}
+          disabled={s.closed}
           onChange={(v) => s.setSettings({ invertLR: v })}
         />
         <Slider
@@ -210,6 +221,7 @@ export function ImageTab() {
           min={30}
           max={90}
           unit=" dB"
+          disabled={s.closed}
           onChange={(v) => s.setSettings({ dynamicRangeDb: v })}
           title={tip('Menor RD = imagen más contrastada.')}
         />
@@ -218,6 +230,7 @@ export function ImageTab() {
           <Segmented
             ariaLabel="Densidad de líneas"
             value={s.settings.lineDensity}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setSettings({ lineDensity: v })}
             options={[
               { id: 'low', label: 'Baja' },
@@ -232,6 +245,7 @@ export function ImageTab() {
           min={0}
           max={0.9}
           step={0.05}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSettings({ persistence: v })}
         />
         <Slider
@@ -240,6 +254,7 @@ export function ImageTab() {
           min={0}
           max={1}
           step={0.1}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSettings({ edgeEnhance: v })}
         />
         <Slider
@@ -248,6 +263,7 @@ export function ImageTab() {
           min={0}
           max={1}
           step={0.05}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSettings({ sri: v })}
         />
         <Slider
@@ -256,6 +272,7 @@ export function ImageTab() {
           min={0}
           max={1}
           step={0.05}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSettings({ spatialCompound: v })}
         />
         <div className="row">
@@ -263,6 +280,7 @@ export function ImageTab() {
           <Segmented
             ariaLabel="Mapa de grises"
             value={s.settings.grayMap}
+            disabled={s.closed}
             onChange={(v) => s.setSettings({ grayMap: v })}
             options={[
               { id: 'vivid', label: 'Vivid' },
@@ -278,6 +296,7 @@ export function ImageTab() {
           <Segmented
             ariaLabel="Tinte clínico"
             value={s.settings.tintMap ?? 'gray'}
+            disabled={s.closed}
             onChange={(v) => s.setSettings({ tintMap: v })}
             options={[...TINT_MAP_OPTIONS]}
           />

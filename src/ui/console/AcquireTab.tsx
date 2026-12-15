@@ -1,3 +1,4 @@
+import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
@@ -12,6 +13,7 @@ import { useTip } from './useTip';
 export function AcquireTab() {
   const s = useSimStore(
     useShallow((st) => ({
+      closed: examClosed(st),
       frozen: st.frozen,
       mode: st.mode,
       patient: st.patient,
@@ -50,6 +52,7 @@ export function AcquireTab() {
           <Segmented
             ariaLabel="Respiración"
             value={s.patient.respiration}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setPatient({ respiration: v })}
             options={[
               { id: 'expiration', label: 'Esp' },
@@ -64,6 +67,7 @@ export function AcquireTab() {
           <Segmented
             ariaLabel="Posición del paciente"
             value={postureChoiceOf(s.patient.position)}
+            disabled={s.closed || s.frozen}
             onChange={(c) => {
               // the probe stays where it is; on the subcostal window «Supino» bends the knees
               const position = postureFor(c, windowFromSkin(s.probe.u, s.probe.v));
@@ -95,7 +99,7 @@ export function AcquireTab() {
               max={180}
               unit="°"
               onChange={(v) => s.setProbe({ rotationDeg: v })}
-              disabled={s.frozen}
+              disabled={s.closed || s.frozen}
               title={tip('Gira la sonda sobre su eje largo (Q/E).')}
             />
             <Slider
@@ -106,7 +110,7 @@ export function AcquireTab() {
               max={70}
               unit="°"
               onChange={(v) => s.setProbe({ tiltDeg: v })}
-              disabled={s.frozen}
+              disabled={s.closed || s.frozen}
               title={tip('Abanica el plano hacia adelante/atrás (Alt+↑↓).')}
             />
             <Slider
@@ -117,7 +121,7 @@ export function AcquireTab() {
               max={60}
               unit="°"
               onChange={(v) => s.setProbe({ rockDeg: v })}
-              disabled={s.frozen}
+              disabled={s.closed || s.frozen}
               title={tip('Rockea dentro del plano, hacia el marcador o en contra (Alt+←→).')}
             />
             <Slider
@@ -128,11 +132,11 @@ export function AcquireTab() {
               max={1}
               step={0.05}
               onChange={(v) => s.setProbe({ pressure: v })}
-              disabled={s.frozen}
+              disabled={s.closed || s.frozen}
               title={tip('Poca presión = mal acoplamiento (imagen tenue).')}
             />
             <div className="row end">
-              <button type="button" className="ghost" disabled={s.frozen} onClick={() => s.resetProbe()}>
+              <button type="button" className="ghost" disabled={s.closed || s.frozen} onClick={() => s.resetProbe()}>
                 Reiniciar sonda
               </button>
             </div>

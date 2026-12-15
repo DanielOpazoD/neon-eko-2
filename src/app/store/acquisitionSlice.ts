@@ -102,7 +102,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   // a resumed PW sample unfreeze in the same update; the guided PLAX sweep runs only live
   setProbe: (p) =>
     set((s) => {
-      if (s.frozen) return s;
+      if (s.frozen || examClosed(s)) return s;
       // a dial read again past its limit (`stepProbe`) shows at the limit: a slider input there turns the probe by what
       // the slider moved, from the value it shows, and never snaps the dial into range
       const { tiltDeg, rockDeg, ...rest } = p;
@@ -121,7 +121,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     }),
   nudgeProbe: (p) =>
     set((s) => {
-      if (s.frozen) return s;
+      if (s.frozen || examClosed(s)) return s;
       const { rotationDeg, tiltDeg, rockDeg, ...slide } = p;
       const n = { ...s.probe };
       for (const k of Object.keys(slide) as (keyof typeof slide)[]) n[k] = n[k] + (slide[k] ?? 0);
@@ -130,33 +130,48 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // the angles turn the probe as held: a dial limit holds the real angle, not a drifted dial sum
       return placeProbe(s, stepProbe(slid, { rotationDeg, tiltDeg, rockDeg }));
     }),
-  setPatient: (p) => set((s) => ({
-    patient: { ...s.patient, ...p },
-    ...(p.position !== undefined && p.position !== s.patient.position ? restorePresetFrequency(s) : {}),
-  })),
+  setPatient: (p) =>
+    set((s) => {
+      if (examClosed(s)) return s;
+      return {
+        patient: { ...s.patient, ...p },
+        ...(p.position !== undefined && p.position !== s.patient.position ? restorePresetFrequency(s) : {}),
+      };
+    }),
   setSettings: (st) =>
-    set((s) => constrainAcquisition({
-      ...s,
-      settings: clampSettings({ ...s.settings, ...st }),
-      ...(st.frequencyMHz === undefined ? {} : { presetFrequency: null }),
-      ...(st.depthCm === undefined ? {} : { presetDepthCm: null }),
-    })),
+    set((s) => {
+      if (examClosed(s)) return s;
+      return constrainAcquisition({
+        ...s,
+        settings: clampSettings({ ...s.settings, ...st }),
+        ...(st.frequencyMHz === undefined ? {} : { presetFrequency: null }),
+        ...(st.depthCm === undefined ? {} : { presetDepthCm: null }),
+      });
+    }),
   setTgc: (band, db) =>
     set((s) => {
+      if (examClosed(s)) return s;
       const tgc = [...s.settings.tgcDb];
       tgc[band] = Math.max(-15, Math.min(15, db));
       return { settings: { ...s.settings, tgcDb: tgc } };
     }),
   resetTgc: () =>
-    set((s) => ({
-      settings: { ...s.settings, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] },
-    })),
+    set((s) => {
+      if (examClosed(s)) return s;
+      return {
+        settings: { ...s.settings, tgcDb: [0, 0, 0, 0, 0, 0, 0, 0] },
+      };
+    }),
   autoOptimize: () => {
+    const start = get();
+    if (examClosed(start)) return;
+    const epoch = start.sessionEpoch;
     void frameBus
       .request({ kind: 'autoOpt' })
       .then((res) => {
-        if (res && res.kind === 'autoOpt') {
-          get().setSettings({ gainDb: res.gainDb, tgcDb: res.tgcDb });
+        const now = get();
+        if (res && res.kind === 'autoOpt' && !examClosed(now) && now.sessionEpoch === epoch) {
+          now.setSettings({ gainDb: res.gainDb, tgcDb: res.tgcDb });
         }
       })
       .catch((e: unknown) => {
@@ -261,6 +276,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   },
   setColor: (c) =>
     set((s) => {
+      if (examClosed(s)) return s;
       const touchesBox =
         c.boxThetaMinRad !== undefined ||
         c.boxThetaMaxRad !== undefined ||
@@ -279,6 +295,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     }),
   resetColorBox: () =>
     set((s) => {
+      if (examClosed(s)) return s;
       const viewId =
         s.mode === 'exam'
           ? null
@@ -295,11 +312,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       });
     }),
   setSpectral: (sp) =>
-    set((s) => constrainAcquisition({ ...s, spectral: { ...s.spectral, ...sp } })),
+    set((s) => {
+      if (examClosed(s)) return s;
+      return constrainAcquisition({ ...s, spectral: { ...s.spectral, ...sp } });
+    }),
   setCursor: (theta, depth) =>
-    set((s) =>
-      constrainAcquisition({ ...s, cursorThetaRad: theta, gateDepthCm: depth ?? s.gateDepthCm }),
-    ),
+    set((s) => {
+      if (examClosed(s)) return s;
+      return constrainAcquisition({ ...s, cursorThetaRad: theta, gateDepthCm: depth ?? s.gateDepthCm });
+    }),
   setQuality: (q) => set({ quality: q }),
   setBackend: (b) => set({ rendererBackend: b }),
   setAnatomy: (a) => set({ anatomy: a }),
@@ -462,13 +483,18 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         : { probe };
     }),
   resetProbe: () => {
+    const cur = get();
+    if (cur.frozen || examClosed(cur)) return;
     // a preset pose still on its way does not undo the reset.
     cancelPendingPresets();
-    set((s) => ({
-      ...restorePresetFrequency(s),
-      probe: { ...START_PROBE },
-      presetAnim: null,
-    }));
+    set((s) => {
+      if (s.frozen || examClosed(s)) return s;
+      return {
+        ...restorePresetFrequency(s),
+        probe: { ...START_PROBE },
+        presetAnim: null,
+      };
+    });
   },
   openOnStartView: () => {
     const s = get();

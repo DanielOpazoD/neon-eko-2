@@ -8,6 +8,7 @@ import { viewLabel } from '@/simulator/windows/viewLabels';
 import { MODALITIES, modalityLabel } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { cancelGuidedAutoMeasure } from '../display/autoMeasureOrchestrator';
+import { splitWrappedStripSegments } from '../display/measurementGeometry';
 import { reprojectStripGeometry } from '../display/measurementPlacement';
 
 const PAIRED_PHASE_ID: Record<string, string> = {
@@ -178,7 +179,19 @@ export function MeasurementReview({
   const height = strip ? strip.y + strip.height : sector.height;
   const pts = strip && m.captureStrip ? reprojectStripGeometry(m.geometry, m.captureStrip, strip) :
     reprojectGeometry(m.geometry, m.captureSector, sector);
-  const path = pts?.map(p => p.x + ',' + p.y).join(' ');
+  const segments = pts && strip && m.captureStrip
+    ? splitWrappedStripSegments(pts, strip, m.kind === 'vti')
+    : pts
+      ? [pts]
+      : null;
+  const path = segments && segments.length === 1 ? segments[0]!.map(p => p.x + ',' + p.y).join(' ') : null;
+  const wrappedPathD =
+    segments && segments.length > 1
+      ? segments
+          .filter((seg) => seg.length >= 2)
+          .map((seg) => seg.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x},${p.y}`).join(' '))
+          .join(' ')
+      : null;
   const a = m.acquisition;
   const { name, value, rv, closedTrace, velocityAxis, details, gate: showGate } = reviewLayout(m, e);
   const phase = phases[m.measurementId ?? ''];
@@ -214,7 +227,13 @@ export function MeasurementReview({
           <text x="6" y={baseline-3}>0</text>
           <text x="6" y={height-5}>{velocityAxis(strip.bottomValue)}</text>
         </g>}
-        {traceOn && path && (closedTrace ? <polygon data-trace="" points={path} /> : <polyline data-trace="" points={path} />)}
+        {traceOn && (path || wrappedPathD) && (
+          closedTrace && path
+            ? <polygon data-trace="" points={path} />
+            : wrappedPathD
+              ? <path data-trace="" d={wrappedPathD} />
+              : <polyline data-trace="" points={path!} />
+        )}
         {/* a caliper's ends and a single velocity point show as dots; a traced envelope stays a plain line */}
         {traceOn && !closedTrace && pts && pts.length <= 4 && pts.map((p, i) => <circle key={i} data-trace-dot="" cx={p.x} cy={p.y} r="3" />)}
       </svg>

@@ -395,3 +395,48 @@ test('the readable report of an M-mode says its cursor and sweep, and no gate or
   for (const modality of ['2d', 'color'] as const)
     assert.equal(cursorLine(baseInput({ modality })), undefined, modality);
 });
+
+test('parseReviewReport rejects unknown caseId, invalid modality, or missing nested input structures', () => {
+  const validReport = buildReviewReport({
+    caseId: 'normal-excellent-window',
+    caseTitle: 'Normal',
+    mode: 'sandbox',
+    workerMode: 'worker',
+    input: baseInput({ modality: '2d' }),
+    hud: null,
+    note: '',
+    markers: [],
+  });
+  assert.ok(parseReviewReport(JSON.stringify(validReport)));
+
+  // Unknown caseId
+  assert.equal(parseReviewReport(JSON.stringify({ ...validReport, caseId: 'no-such-case' })), null);
+
+  // Invalid modality
+  assert.equal(
+    parseReviewReport(
+      JSON.stringify({ ...validReport, input: { ...validReport.input, modality: '3d-hologram' } }),
+    ),
+    null,
+  );
+
+  // Missing tgcDb array or settings/probe/patient/color/spectral
+  assert.equal(
+    parseReviewReport(
+      JSON.stringify({
+        ...validReport,
+        input: { ...validReport.input, settings: { ...validReport.input.settings, tgcDb: null } },
+      }),
+    ),
+    null,
+  );
+  for (const field of ['settings', 'probe', 'patient', 'color', 'spectral'] as const) {
+    const broken = { ...validReport.input } as Record<string, unknown>;
+    delete broken[field];
+    assert.equal(
+      parseReviewReport(JSON.stringify({ ...validReport, input: broken })),
+      null,
+      `missing input.${field} must return null`,
+    );
+  }
+});

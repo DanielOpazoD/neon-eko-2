@@ -213,7 +213,12 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
           className={`quick-auto${s.spectral.invert ? ' on' : ''}`}
           aria-pressed={s.spectral.invert}
           data-tip="Invertir polaridad del espectro"
-          onClick={() => s.setSpectral({ invert: !s.spectral.invert })}
+          onClick={() =>
+            s.setSpectral({
+              invert: !s.spectral.invert,
+              baselineShiftMps: -s.spectral.baselineShiftMps || 0,
+            })
+          }
         >
           Inv
         </button>

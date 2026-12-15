@@ -27,6 +27,7 @@ import type { DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import {
+  OBLIQUE_BLIND_MESSAGE,
   runAutoChamberVolume,
   runAutoDopplerTarget,
   runAutoIvc,
@@ -62,6 +63,9 @@ function pendingPlaxDimensions({ calipers, aorticRootClipped, lvotLimit, lvotSwe
 
 export function examChamberWarning(reason: AutoChamberFailureReason, message: string): string {
   const state = useSimStore.getState();
+  if (reason === 'oblique-a2c' && !modePolicy(state.mode).showViewFeedback) {
+    return OBLIQUE_BLIND_MESSAGE;
+  }
   const acquired = useHudStore.getState().hud?.acquisition?.settings;
   const depth = acquired?.depthCm;
   if (reason === 'insufficient-depth' && state.frozen && depth !== undefined && state.settings.depthCm > depth) {

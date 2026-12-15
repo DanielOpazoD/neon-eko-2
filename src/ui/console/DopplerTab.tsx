@@ -64,6 +64,7 @@ function WallFilterSlider(props: {
   scaleMps: number;
   onChange: (v: number) => void;
   title?: string;
+  disabled?: boolean;
 }) {
   const c = wallFilterControl(props.requestMps, props.scaleMps);
   return (
@@ -75,6 +76,7 @@ function WallFilterSlider(props: {
         max={c.max}
         step={c.step}
         format={wallFilterText}
+        disabled={props.disabled}
         onChange={(v) => props.onChange(wallFilterRequestFor(v, props.requestMps, props.scaleMps))}
         title={props.title}
       />
@@ -88,13 +90,14 @@ function WallFilterSlider(props: {
 }
 
 /** The strip sweep speed row (25 / 50 / 100 mm/s), up front in every strip mode as on the quick bar. */
-function SweepRow(props: { value: number; onChange: (mmPerS: number) => void }) {
+function SweepRow(props: { value: number; onChange: (mmPerS: number) => void; disabled?: boolean }) {
   return (
     <div className="row">
       <label>Barrido</label>
       <Segmented
         ariaLabel="Velocidad de barrido"
         value={String(props.value)}
+        disabled={props.disabled}
         onChange={(v) => props.onChange(Number(v))}
         options={SWEEP_SPEED_STEPS.map((n) => ({ id: String(n), label: String(n) }))}
       />
@@ -171,6 +174,7 @@ export function DopplerTab() {
           step={0.01}
           unit=" m/s"
           format={(v) => `${v.toFixed(2)} m/s`}
+          disabled={s.closed || s.frozen}
           onChange={(v) => {
             const maxShift = Math.round(v * 80) / 100;
             const clampedBase = Math.max(-maxShift, Math.min(maxShift, s.color.baselineShiftMps));
@@ -185,6 +189,7 @@ export function DopplerTab() {
           step={0.02}
           unit=" m/s"
           format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} m/s`}
+          disabled={s.closed}
           onChange={(v) => s.setColor({ baselineShiftMps: v })}
           title={tip('Desplaza la línea base en dirección del chorro (maniobra PISA).')}
         />
@@ -194,6 +199,7 @@ export function DopplerTab() {
           min={-20}
           max={20}
           unit=" dB"
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setColor({ gainDb: v })}
         />
         <Slider
@@ -202,12 +208,14 @@ export function DopplerTab() {
           min={-30}
           max={30}
           unit=" dB"
+          disabled={s.closed}
           onChange={(v) => s.setSettings({ gainDb: v })}
           title={tip('Si el 2D está sobreganado, el tejido tapa el color: bájala.')}
         />
         <Toggle
           label="Invertir mapa"
           value={s.color.invert}
+          disabled={s.closed}
           onChange={(v) => s.setColor({ invert: v })}
         />
         {s.colorBoxCustom && (
@@ -216,7 +224,7 @@ export function DopplerTab() {
               type="button"
               className="ghost"
               onClick={() => s.resetColorBox()}
-              disabled={s.closed}
+              disabled={s.closed || s.frozen}
             >
               Centrar caja
             </button>
@@ -227,6 +235,7 @@ export function DopplerTab() {
           <Toggle
             label="Recepción paralela de color"
             value={s.color.parallelReceive === true}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setColor({ parallelReceive: v })}
             title={tip('Recibe dos líneas por cada paquete de ocho pulsos para adquirir más cuadros por latido.')}
           />
@@ -235,6 +244,7 @@ export function DopplerTab() {
             <Segmented
               ariaLabel="Paleta Doppler color"
               value={s.color.palette ?? COLOR_PALETTE_DEFAULT}
+              disabled={s.closed}
               onChange={(v) => s.setColor({ palette: v as ColorPaletteId })}
               options={COLOR_PALETTE_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
             />
@@ -242,6 +252,7 @@ export function DopplerTab() {
           <Toggle
             label="Mapa de varianza"
             value={s.color.showVariance}
+            disabled={s.closed}
             onChange={(v) => s.setColor({ showVariance: v })}
           />
           <Slider
@@ -250,6 +261,7 @@ export function DopplerTab() {
             min={0}
             max={0.9}
             step={0.05}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setColor({ persistence: v })}
           />
           <Slider
@@ -259,11 +271,13 @@ export function DopplerTab() {
             max={1}
             step={0.05}
             format={(v) => `${Math.round(v * 100)}%`}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setColor({ smoothing: v })}
           />
           <WallFilterSlider
             requestMps={s.color.wallFilterMps}
             scaleMps={limits.color.scaleMps}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setColor({ wallFilterMps: v })}
           />
           <div className="row end">
@@ -312,6 +326,7 @@ export function DopplerTab() {
           }
           step={mod === 'tdi' ? 0.02 : 0.05}
           format={(v) => (mod === 'cw' ? `±${v.toFixed(2)} m/s` : `±${Math.round(v * 100)} cm/s`)}
+          disabled={s.closed || s.frozen}
           onChange={(v) => {
             const maxShift = Math.round(v * 80) / 100;
             const clampedBase = Math.max(
@@ -333,6 +348,7 @@ export function DopplerTab() {
           max={Math.max(0.02, Math.round(s.spectral.scaleMps * 80) / 100)}
           step={mod === 'tdi' ? 0.01 : mod === 'pw' ? 0.05 : 0.1}
           format={(v) => (mod === 'cw' ? `${v.toFixed(2)} m/s` : `${Math.round(v * 100)} cm/s`)}
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setSpectral({ baselineShiftMps: v })}
         />
         <div className="row end">
@@ -361,6 +377,7 @@ export function DopplerTab() {
           min={-20}
           max={20}
           unit=" dB"
+          disabled={s.closed}
           onChange={(v) => s.setSpectral({ gainDb: v })}
         />
         <Slider
@@ -370,17 +387,25 @@ export function DopplerTab() {
           max={0.5}
           step={0.02}
           format={(v) => `${Math.round(v * 100)}%`}
+          disabled={s.closed}
           onChange={(v) => s.setSpectral({ reject: v })}
         />
-        <SweepRow value={s.spectral.sweepSpeedMmPerS} onChange={setSweep} />
+        <SweepRow value={s.spectral.sweepSpeedMmPerS} disabled={s.closed || s.frozen} onChange={setSweep} />
         <Toggle
           label="Invertir espectro"
           value={s.spectral.invert}
-          onChange={(v) => s.setSpectral({ invert: v })}
+          disabled={s.closed || s.frozen}
+          onChange={(v) =>
+            s.setSpectral({
+              invert: v,
+              baselineShiftMps: -s.spectral.baselineShiftMps || 0,
+            })
+          }
         />
         <Toggle
           label="Audio Doppler"
           value={s.spectral.audioOn}
+          disabled={s.closed}
           onChange={(v) => s.setSpectral({ audioOn: v })}
         />
         {s.spectral.audioOn && (
@@ -390,6 +415,7 @@ export function DopplerTab() {
             min={0}
             max={1}
             step={0.05}
+            disabled={s.closed}
             onChange={(v) => s.setSpectral({ volume: v })}
           />
         )}
@@ -404,6 +430,7 @@ export function DopplerTab() {
                 max={1.5}
                 step={0.05}
                 format={(v) => `${(v * 10).toFixed(0)} mm`}
+                disabled={s.closed || s.frozen}
                 onChange={(v) => s.setSpectral({ gateLengthCm: v })}
               />
               <Slider
@@ -413,12 +440,14 @@ export function DopplerTab() {
                 max={s.settings.depthCm}
                 step={0.1}
                 format={(v) => `${v.toFixed(1)} cm`}
+                disabled={s.closed || s.frozen}
                 onChange={(v) => s.setCursor(s.cursorThetaRad, v)}
               />
               {mod === 'pw' && (
                 <Toggle
                   label="Alta PRF (HPRF)"
                   value={Boolean(s.spectral.hprf)}
+                  disabled={s.closed || s.frozen}
                   onChange={(v) => s.setSpectral({ hprf: v })}
                 />
               )}
@@ -430,6 +459,7 @@ export function DopplerTab() {
             min={-s.settings.sectorDeg / 2}
             max={s.settings.sectorDeg / 2}
             unit="°"
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setCursor((v * Math.PI) / 180)}
           />
           <Slider
@@ -439,6 +469,7 @@ export function DopplerTab() {
             max={0.4}
             step={0.01}
             format={(v) => `${Math.round(v * 100)} cm/s`}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setSpectral({ wallFilterMps: v })}
           />
           <div className="row">
@@ -446,6 +477,7 @@ export function DopplerTab() {
             <Segmented
               ariaLabel="Tinte independiente de la tira espectral"
               value={s.spectral.stripTintMap ?? STRIP_TINT_DEFAULT}
+              disabled={s.closed}
               onChange={(v) => s.setSpectral({ stripTintMap: v as StripTintMapChoice })}
               options={STRIP_TINT_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
             />
@@ -458,13 +490,14 @@ export function DopplerTab() {
   if (mod === 'm-mode') {
     return (
       <Section title="Modo M">
-        <SweepRow value={s.spectral.sweepSpeedMmPerS} onChange={setSweep} />
+        <SweepRow value={s.spectral.sweepSpeedMmPerS} disabled={s.closed || s.frozen} onChange={setSweep} />
         <Slider
           label="Ángulo del cursor"
           value={(s.cursorThetaRad * 180) / Math.PI}
           min={-s.settings.sectorDeg / 2}
           max={s.settings.sectorDeg / 2}
           unit="°"
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setCursor((v * Math.PI) / 180)}
         />
         <div className="row end">
@@ -485,6 +518,7 @@ export function DopplerTab() {
             <Segmented
               ariaLabel="Tinte independiente de la tira Modo M"
               value={s.spectral.stripTintMap ?? STRIP_TINT_DEFAULT}
+              disabled={s.closed}
               onChange={(v) => s.setSpectral({ stripTintMap: v as StripTintMapChoice })}
               options={STRIP_TINT_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
             />
@@ -508,6 +542,7 @@ export function DopplerTab() {
           step={0.01}
           unit=" m/s"
           format={(v) => `${v.toFixed(2)} m/s`}
+          disabled={s.closed || s.frozen}
           onChange={(v) => {
             const maxShift = Math.round(v * 80) / 100;
             const clampedBase = Math.max(-maxShift, Math.min(maxShift, s.color.baselineShiftMps));
@@ -522,6 +557,7 @@ export function DopplerTab() {
           step={0.02}
           unit=" m/s"
           format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} m/s`}
+          disabled={s.closed}
           onChange={(v) => s.setColor({ baselineShiftMps: v })}
         />
         <Slider
@@ -530,9 +566,10 @@ export function DopplerTab() {
           min={-20}
           max={20}
           unit=" dB"
+          disabled={s.closed || s.frozen}
           onChange={(v) => s.setColor({ gainDb: v })}
         />
-        <SweepRow value={s.spectral.sweepSpeedMmPerS} onChange={setSweep} />
+        <SweepRow value={s.spectral.sweepSpeedMmPerS} disabled={s.closed || s.frozen} onChange={setSweep} />
         <details className="adv">
           <summary>Avanzado</summary>
           <Slider
@@ -541,6 +578,7 @@ export function DopplerTab() {
             min={-s.settings.sectorDeg / 2}
             max={s.settings.sectorDeg / 2}
             unit="°"
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setCursor((v * Math.PI) / 180)}
           />
           <div className="row">
@@ -548,6 +586,7 @@ export function DopplerTab() {
             <Segmented
               ariaLabel="Paleta Modo M Color"
               value={s.color.palette ?? COLOR_PALETTE_DEFAULT}
+              disabled={s.closed}
               onChange={(v) => s.setColor({ palette: v as ColorPaletteId })}
               options={COLOR_PALETTE_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
             />
@@ -557,6 +596,7 @@ export function DopplerTab() {
             <Segmented
               ariaLabel="Tinte independiente de la tira Modo M Color"
               value={s.spectral.stripTintMap ?? STRIP_TINT_DEFAULT}
+              disabled={s.closed}
               onChange={(v) => s.setSpectral({ stripTintMap: v as StripTintMapChoice })}
               options={STRIP_TINT_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
             />
@@ -564,16 +604,19 @@ export function DopplerTab() {
           <Toggle
             label="Mapa de varianza"
             value={s.color.showVariance}
+            disabled={s.closed}
             onChange={(v) => s.setColor({ showVariance: v })}
           />
           <Toggle
             label="Invertir mapa"
             value={s.color.invert}
+            disabled={s.closed}
             onChange={(v) => s.setColor({ invert: v })}
           />
           <WallFilterSlider
             requestMps={s.color.wallFilterMps}
             scaleMps={limits.color.scaleMps}
+            disabled={s.closed || s.frozen}
             onChange={(v) => s.setColor({ wallFilterMps: v })}
           />
         </details>

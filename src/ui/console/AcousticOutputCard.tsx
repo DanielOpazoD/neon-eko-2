@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/shallow';
+import { examClosed } from '@/app/modePolicy';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import {
   acquisitionOutput,
@@ -276,6 +277,8 @@ export interface AcousticOutputViewProps {
   out: AcquisitionOutput;
   /** The indices are those of the frozen image (or of the cine frame scrolled to), not of the live console. */
   frozen: boolean;
+  /** Disables the transmit-power sliders (frozen image or closed exam). */
+  disabled?: boolean;
   /** The live console is in PW, TDI or CW: the duplex 2D and the Doppler beam have a power each. */
   spectralMode: boolean;
   /** Live console powers (dB re the full drive), which the sliders edit even while the image is frozen. */
@@ -290,6 +293,7 @@ export interface AcousticOutputViewProps {
 /** The card itself, free of the stores. */
 export function AcousticOutputView(props: AcousticOutputViewProps) {
   const { out, frozen, tip } = props;
+  const sliderDisabled = props.disabled ?? frozen;
   const notes = outputNotes(out);
   return (
     <Section title="Salida acústica · ALARA" tour="acoustic-output" tip={tip(SECTION_TIP)}>
@@ -302,6 +306,7 @@ export function AcousticOutputView(props: AcousticOutputViewProps) {
             max={POWER_DB_MAX}
             step={1}
             format={formatPowerDb}
+            disabled={sliderDisabled}
             onChange={props.onPower2d}
             title={tip(POWER_2D_TIP)}
           />
@@ -312,6 +317,7 @@ export function AcousticOutputView(props: AcousticOutputViewProps) {
             max={POWER_DB_MAX}
             step={1}
             format={formatPowerDb}
+            disabled={sliderDisabled}
             onChange={props.onPowerDoppler}
             title={tip(POWER_DOPPLER_TIP)}
           />
@@ -324,6 +330,7 @@ export function AcousticOutputView(props: AcousticOutputViewProps) {
           max={POWER_DB_MAX}
           step={1}
           format={formatPowerDb}
+          disabled={sliderDisabled}
           onChange={props.onPower2d}
           title={tip(POWER_TIP)}
         />
@@ -373,6 +380,8 @@ export function powerHandlers(
 export function AcousticOutputCard() {
   const s = useSimStore(
     useShallow((st) => ({
+      closed: examClosed(st),
+      frozen: st.frozen,
       settings: st.settings,
       color: st.color,
       spectral: st.spectral,
@@ -401,6 +410,7 @@ export function AcousticOutputCard() {
     <AcousticOutputView
       out={out}
       frozen={frozenAcq !== null}
+      disabled={s.closed || s.frozen || frozenAcq !== null}
       spectralMode={isSpectralModality(s.modality)}
       power2dDb={clampPowerDb(s.settings.powerDb)}
       powerDopplerDb={clampPowerDb(s.spectral.powerDb)}
