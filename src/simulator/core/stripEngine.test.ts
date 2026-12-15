@@ -880,30 +880,32 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
         return (Math.acos(Math.min(1, cos)) * 180) / Math.PI;
       };
 
-      // Center A5C ray intersects the stenotic AV jet and reports its exact geometric angle vs avAxis
+      // A5C ray steered through the aortic annulus intersects the stenotic AV jet and reports its exact geometric angle vs avAxis
+      const annulus = heartToTorso(hf, anchorsCached(core.models.heart).avCenter);
+      const avLine = sub(annulus, beam.origin);
+      const avTheta = Math.atan2(dot(avLine, beam.lateral), dot(avLine, beam.forward));
       core.setInput(
         baseInput({
           modality: 'cw',
           probe: a5cPose,
-          cursorThetaRad: 0,
+          cursorThetaRad: avTheta,
         }),
       );
       const outCenter = core.step(1 / 30);
       assert.ok(outCenter && outCenter.gate !== null, 'CW mode should emit GateInfo');
       assert.equal(outCenter.gate.flowPresent, true, 'CW ray in A5C should intersect blood flow');
-      const expectedCenter = expectedAngleAt(0);
+      const expectedCenter = expectedAngleAt(avTheta);
       assert.ok(
         outCenter.gate.flowAngleDeg !== null &&
           Number.isFinite(outCenter.gate.flowAngleDeg) &&
           Math.abs(outCenter.gate.flowAngleDeg - expectedCenter) < 2.5,
-        `Expected CW A5C center ray angle near geometric avAxis (${expectedCenter.toFixed(1)}°), got ${outCenter.gate.flowAngleDeg}`,
+        `Expected CW A5C AV jet ray angle near geometric avAxis (${expectedCenter.toFixed(1)}°), got ${outCenter.gate.flowAngleDeg}`,
       );
 
       // A CW cursor can steer only within the imaging plane. Tilt another two degrees
       // towards the outflow to reduce its elevational angle, then aim through the orifice.
       const optimizedProbe = nudgedControl(a5cPose, 2, 0);
       const optimizedBeam = beamFrameFromPose(poseFromControl(core.models.thorax, optimizedProbe));
-      const annulus = heartToTorso(hf, anchorsCached(core.models.heart).avCenter);
       const line = sub(annulus, optimizedBeam.origin);
       const steeredTheta = Math.atan2(dot(line, optimizedBeam.lateral), dot(line, optimizedBeam.forward));
       core.setInput(baseInput({ modality: 'cw', probe: optimizedProbe, cursorThetaRad: steeredTheta }));

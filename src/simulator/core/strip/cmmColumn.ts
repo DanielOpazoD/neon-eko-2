@@ -2,6 +2,7 @@ import { aliasVelocity } from '@/clinical/formulas';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import {
   COLOR_THRESHOLD,
+  colorBloomSamples,
   colorSignalPowerAt,
   DOPPLER_SHADOW_TRANSMISSION,
   type ColorSettings,
@@ -69,7 +70,7 @@ export function writeCmmColumn(
   const ti = line.tissue;
   const headroom = line.powerHeadroom;
   const gainLin = Math.pow(10, color.gainDb / 20);
-  const bloomSamples = Math.max(0, Math.round((color.gainDb - 2) * 0.6));
+  const bloomSamples = colorBloomSamples(color.gainDb);
 
   const cellV = colorScratch('cmmCellV', samples).fill(NaN);
   const cellSigmaV = colorScratch('cmmCellSigmaV', samples).fill(0);

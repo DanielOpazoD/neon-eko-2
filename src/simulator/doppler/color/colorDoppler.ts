@@ -89,6 +89,13 @@ export interface ColorBoxBounds {
   boxRMaxCm: number;
 }
 
+export const COLOR_GAIN_MAX_DB = 20;
+
+/** Radial blood-blooming dilation radius (polar samples) driven by console colour gain. */
+export function colorBloomSamples(gainDb: number): number {
+  return Math.max(0, Math.round((gainDb - 2) * 0.6));
+}
+
 export const DEFAULT_COLOR: ColorSettings = {
   boxThetaMinRad: -0.32,
   boxThetaMaxRad: 0.32,
@@ -376,7 +383,7 @@ export function computeColorField(
   const histPow = history ? (history.rawPower ?? history.power) : null;
   const smoothing = s.smoothing ?? DEFAULT_COLOR_SMOOTHING;
   const gainLin = Math.pow(10, s.gainDb / 20);
-  const bloomSamples = Math.max(0, Math.round((s.gainDb - 2) * 0.6)); // dilation radius grows with gain
+  const bloomSamples = colorBloomSamples(s.gainDb); // dilation radius grows with gain
   const nL = Math.max(0, liMax - liMin + 1);
   const nS = Math.max(0, siMax - siMin + 1);
   // the packets are sent and heard by the same steered elements as the 2D: a line's echo power falls with the square of

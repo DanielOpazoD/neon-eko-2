@@ -164,7 +164,12 @@ export function recommendStripScale(
   const regurgitation: [number, number] = [0, 0];
   let rootColumns = 0;
   const margin = 0.2 * (marks.ejectionEnd - marks.ejectionStart);
-  for (let i = start; i <= end; i++) {
+  const cols = times.length;
+  const c0 = cols > 0 ? Math.max(0, Math.min(cols - 1, start)) : 0;
+  const c1 = cols > 0 ? Math.max(0, Math.min(cols - 1, end)) : -1;
+  const count = cols > 0 && c1 >= 0 ? (c0 <= c1 ? c1 - c0 + 1 : cols - c0 + c1 + 1) : 0;
+  for (let k = 0; k < count; k++) {
+    const i = (c0 + k) % cols;
     if (!times[i] || newest - times[i]! > 2.5) continue;
     const ph = phases[i]!;
     const source = (aorticCw || arCw) && origins?.[i];

@@ -60,6 +60,7 @@ export function autoMeasureDynamicLvot(
     if (Math.abs(v) > Math.abs(trace.velocitiesMps[peakIndex]!)) peakIndex = i;
   }
   const peak = Math.abs(trace.velocitiesMps[peakIndex]!);
+  const peakCol = (first + peakIndex) % cols;
   for (const [i, v] of trace.velocitiesMps.entries()) {
     const speed = Math.abs(v);
     if (speed < 0.67 * peak) continue;
@@ -68,7 +69,8 @@ export function autoMeasureDynamicLvot(
         'no-signal',
         'Gradiente del TSVI no estimable. El pico alcanza el borde de la escala CW.',
       );
-    const at = origins[first + i];
+    const col = (first + i) % cols;
+    const at = origins[col];
     const dir = (settings.invert ? -v : v) < 0 ? 0 : 1;
     const local = at?.[CwSite.Proximal + dir] ?? 0;
     const goodAngle = at?.[CwSite.AlignedLvot + dir] ?? 0;
@@ -84,7 +86,7 @@ export function autoMeasureDynamicLvot(
       supports(goodAngle) &&
       supports(local) &&
       peak - speed <= bin &&
-      Math.abs(times[first + i]! - times[first + peakIndex]!) <= 0.018 &&
+      Math.abs(times[col]! - times[peakCol]!) <= 0.018 &&
       (supportedIndex < 0 || speed > Math.abs(trace.velocitiesMps[supportedIndex]!))
     )
       supportedIndex = i;
@@ -113,8 +115,9 @@ export function autoMeasureDynamicLvot(
       'Gradiente del TSVI no estimable. El haz no identifica una envolvente subvalvular.',
     );
   const measuredIndex = supportedIndex < 0 ? peakIndex : supportedIndex;
+  const measuredCol = (first + measuredIndex) % cols;
   const peakFraction =
-    (phases[first + measuredIndex]! - marks.ejectionStart) / (marks.ejectionEnd - marks.ejectionStart);
+    (phases[measuredCol]! - marks.ejectionStart) / (marks.ejectionEnd - marks.ejectionStart);
   if (peak < 1.5 || peakFraction < 0.55 || peakFraction > 1)
     return failure(
       'no-dynamic-pattern',
@@ -132,7 +135,7 @@ export function autoMeasureDynamicLvot(
     beatIndex: trace.beatIndex,
     peakFraction,
     vmax: {
-      xPx: trace.x0 + measuredIndex * trace.pixelsPerColumn,
+      xPx: (measuredCol + 0.5) * trace.pixelsPerColumn,
       velocityMps,
       peakGradientMmHg: simplifiedBernoulli(velocityMps),
     },
