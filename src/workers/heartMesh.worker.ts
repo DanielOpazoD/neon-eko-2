@@ -2,7 +2,6 @@ import { v3 } from '@/core/vec3';
 import type { AnatomyChoice } from '@/simulator/core/protocol';
 import type { HeartPose } from '@/simulator/anatomy/heartPose';
 import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
-import { fetchFromAppBase } from '@/simulator/anatomy/roderoAsset';
 import type { CaseDefinition } from '@/cases/schema';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
@@ -131,7 +130,7 @@ async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: Mes
   const caseEd = computeHeartPose(caseHeart, cycleStateAt(tables, 0));
   let ct: VolumeHeart | undefined;
   if (anatomy === 'rodero') {
-    const [{ loadRoderoVolume }, { volumeHeart }] = await Promise.all([
+    const [{ loadRoderoVolume, fetchFromAppBase }, { volumeHeart }] = await Promise.all([
       import('@/simulator/anatomy/roderoAsset'),
       import('@/simulator/anatomy/volumeHeart'),
     ]);
