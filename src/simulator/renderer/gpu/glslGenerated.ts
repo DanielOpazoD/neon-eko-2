@@ -242,11 +242,12 @@ float superiorMediastinumDistance(float x, float y, float z) {
   float superior = 1.0;
   if (halfWidth > 0.05) {
     float sx = (x - 1.2) / halfWidth;
-    float sz = (z + 5.8) / 4.8;
+    float postZ = 10.0 - 0.6 * smoothstep(6.5, 8.0, y);
+    float sz = (z + 5.8) / (z < -5.8 ? postZ : 4.8);
     superior = sx * sx + sz * sz - 1.0;
   }
   float v = min(1.0, max(0.0, (y - 2.2) / 1.2));
-  float w = min(1.0, max(0.0, (y - 5.0) / 0.3));
+  float w = min(1.0, max(0.0, (y - 5.4) / 0.4));
   float radius = 1.15 * v * v * (3.0 - 2.0 * v) * (1.0 - w * w * (3.0 - 2.0 * w));
   float bridge = 1.0;
   if (radius > 0.05) {
@@ -458,7 +459,7 @@ float chestWallDiffuseHaze(float rCm, float chestWallCm, float harm) {
   float envelope = 1.0 - loss * delay / (wall + delay);
   if (harm <= 0.5) return CLUTTER_HAZE * envelope;
   float knee = 0.05;
-  float excess = max(0.0, envelope - (CLUTTER_THI_NEAR_SCALE - knee));
+  float excess = max(0.0, envelope - (CLUTTER_HAZE_THI_CAP - knee));
   return CLUTTER_HAZE * (envelope - excess * excess / (knee + excess));
 }
 
@@ -547,9 +548,37 @@ float rvTrabecularDepth(float z, float lengthCm, float az) {
   float m2 = 1.0 - u2 * u2 * (3.0 - 2.0 * u2);
   return w * (0.14 * max(0.0, c1) + 0.09 * w * m2);
 }
+// src/simulator/anatomy/mitralValve.ts: mitralCalciumPatch
+float mitralCalciumPatch(float frac, float q, float leaflet) {
+  float f = clamp(frac, 0.0, 1.0);
+  float qc = clamp(q, -1.0, 1.0);
+  float aq = abs(qc);
+  float isPost = leaflet > 0.5 ? 1.0 : 0.0;
+  float commSpan = (aq - 0.78) / 0.21;
+  float commQ = max(0.0, 1.0 - commSpan * commSpan);
+  float commFrac = 0.7 + 0.3 * clamp((f - 0.06) / 0.45, 0.0, 1.0);
+  float commAsym = 0.88 + 0.12 * sin(2.4 * qc + 0.9 + 1.3 * isPost);
+  float commissure = commQ * commQ * commFrac * commAsym;
+  float ph = isPost * 1.85;
+  float tipEnv = clamp((f - 0.62) / 0.28, 0.0, 1.0);
+  float tipSmooth = tipEnv * tipEnv * (3.0 - 2.0 * tipEnv);
+  float tipWave1 = 0.5 + 0.5 * cos(4.6 * qc + 0.35 + ph + 0.45 * sin(5.2 * f));
+  float tipWave2 = 0.5 + 0.5 * cos(7.2 * qc - 1.1 - 0.8 * ph + 3.8 * f);
+  float tipNodule = tipSmooth * (0.24 + 0.76 * max(tipWave1 * tipWave1, 0.85 * tipWave2 * tipWave2));
+  float midF = (f - (0.34 + 0.1 * isPost)) / 0.22;
+  float midEnv = max(0.0, 1.0 - midF * midF);
+  float n1q = (qc - (-0.32 + 0.68 * isPost)) / 0.2;
+  float n1f = (f - (0.38 + 0.08 * isPost)) / 0.16;
+  float n1 = max(0.0, 1.0 - n1q * n1q - n1f * n1f);
+  float n2q = (qc - (0.28 - 0.14 * isPost)) / 0.18;
+  float n2f = (f - (0.26 + 0.18 * isPost)) / 0.15;
+  float n2 = max(0.0, 1.0 - n2q * n2q - n2f * n2f);
+  float midPlaque = 0.9 * max(n1 * n1, 0.82 * n2 * n2) * (0.65 + 0.35 * midEnv);
+  return min(1.0, max(commissure, max(tipNodule, midPlaque)));
+}
 // src/simulator/anatomy/mitralValve.ts: mitralLeafletCalcium
-float mitralLeafletCalcium(float amount, float fraction, float leaflet, float basal) {
-  if (basal <= 0.5) return amount * (0.45 + 0.55 * fraction);
+float mitralLeafletCalcium(float amount, float fraction, float leaflet, float basal, float q) {
+  if (basal <= 0.5) return amount * (0.24 + 0.76 * mitralCalciumPatch(fraction, q, leaflet));
   float fade = clamp((fraction - 0.10) / 0.67, 0.0, 1.0);
   float basalWeight = 1.0 - fade * fade * (3.0 - 2.0 * fade);
   float posteriorWeight = 0.55 + 0.45 * leaflet;
@@ -595,5 +624,29 @@ float myoCvibGain(float contraction, float segMotion) {
   float m = clamp(segMotion, 0.0, 1.0);
   float db = MYO_CVIB_DB * (0.5 - c) * m;
   return pow(10.0, db / 20.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: lungClutterDecay
+float lungClutterDecay(float rCm, float entryCm, float steerG) {
+  return steerG * exp(-max(0.0, rCm - entryCm) / LUNG_CLUTTER_DECAY_CM);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoDisarrayGain
+float myoDisarrayGain(float myoIb, float heteroNoise, float transmural) {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return myoIb;
+  float r = min(1.0, (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN));
+  float blend = r * r * (3.0 - 2.0 * r);
+  float u = clamp((heteroNoise - 0.25) / 0.6, 0.0, 1.0);
+  float modG = 0.55 + 0.9 * u * u * (3.0 - 2.0 * u);
+  float mid = transmural >= 0.0 ? max(0.0, 1.0 - 4.0 * (transmural - 0.5) * (transmural - 0.5)) : 0.5;
+  float tw = 0.78 + 0.52 * mid;
+  float patchy = 1.0 + (myoIb - 1.0) * modG * tw;
+  return myoIb + (patchy - myoIb) * blend;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: transducerRingdown
+float transducerRingdown(float rCm) {
+  if (rCm < 0.0 || rCm >= RINGDOWN_CM) return 0.0;
+  float fade = 1.0 - rCm / RINGDOWN_CM;
+  float env = exp(-rCm / RINGDOWN_DECAY_CM) * fade * fade;
+  float wave = cos((PI * rCm) / RINGDOWN_PERIOD_CM);
+  return RINGDOWN_GAIN * env * (0.28 + 0.72 * wave * wave);
 }
 `;

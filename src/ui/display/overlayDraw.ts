@@ -11,7 +11,8 @@ import {
 } from '@/app/store';
 import { classifyDopplerAngle, type DopplerAngleQuality } from '@/education/technique';
 import { resolveFrozenColorSettings, resolveFrozenDisplaySettings } from '@/simulator/core/acquisitionKeys';
-import type { GateInfo, SimOutput, StripInfo } from '@/simulator/core/protocol';
+import { ammEndpointsPx, type AmmHandleId } from '@/simulator/core/anatomicalMmode';
+import type { AnatomicalMmodeLine, GateInfo, SimOutput, StripInfo } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
@@ -162,11 +163,21 @@ export function cwFocusDiamond(
  * gate on the sector already show the time scale, the velocity scale and the gate depth.
  */
 export function stripHeaderText(
-  strip: Pick<StripInfo, 'kind' | 'sweepSpeedMmPerS' | 'prfHz' | 'wallFilterMps' | 'hprfActive'>,
+  strip: Pick<
+    StripInfo,
+    'kind' | 'sweepSpeedMmPerS' | 'prfHz' | 'wallFilterMps' | 'hprfActive' | 'anatomical' | 'anatomicalAngleDeg'
+  >,
   modality: string,
 ): string {
   const sweep = `${strip.sweepSpeedMmPerS ?? '—'} mm/s`;
-  if (strip.kind === 'm-mode') return `${modalityLabel(modality)}  ${sweep}`;
+  if (strip.kind === 'm-mode') {
+    if (strip.anatomical) {
+      const ang = Math.round(strip.anatomicalAngleDeg ?? 0);
+      const deg = ang > 0 ? `+${ang}°` : `${ang}°`;
+      return `AMM  ${sweep}  ${deg}`;
+    }
+    return `${modalityLabel(modality)}  ${sweep}`;
+  }
   const tag = strip.hprfActive ? 'HPRF' : modalityLabel(modality);
   const prf = strip.prfHz ? `  PRF ${(strip.prfHz / 1000).toFixed(1)} kHz` : '';
   const wf = strip.wallFilterMps === undefined ? '—' : Math.round(strip.wallFilterMps * 100);
@@ -349,6 +360,7 @@ export function drawOverlay(
   arrowDraft: { x0: number; y0: number; x1: number; y1: number } | null = null,
   hoveredDeleteId: string | null = null,
   outDeleteTargets?: MeasurementChipDeleteTarget[],
+  ammHover: AmmHandleId | null = null,
 ): void {
   if (outDeleteTargets) outDeleteTargets.length = 0;
   const { ui, activeTool, measurements, reviewMarkers } = st;
@@ -359,6 +371,7 @@ export function drawOverlay(
     cursorThetaRad: cursorTheta,
     gateDepthCm: gateDepth,
     spectral,
+    anatomicalMmode,
   } = hud.frozen && hud.acquisition ? hud.acquisition : st;
   const color =
     hud.frozen && hud.acquisition ? resolveFrozenColorSettings(acqColor, st.color) : acqColor;
@@ -497,15 +510,19 @@ export function drawOverlay(
     ctx.beginPath();
     ctx.rect(0, 0, W, sectorH);
     ctx.clip();
-    const p0 = polarToPixel(m, 0.3, cursorTheta);
-    const p1 = polarToPixel(m, m.depthCm, cursorTheta);
-    ctx.strokeStyle = MODALITIES[modality].strip === 'm-mode' ? '#5cc8ff' : '#ffc857';
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.lineTo(p1.x, p1.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (modality === 'm-mode' && anatomicalMmode?.enabled) {
+      drawAnatomicalMmodeCursor(ctx, m, anatomicalMmode, !hud.frozen, ammHover);
+    } else {
+      const p0 = polarToPixel(m, 0.3, cursorTheta);
+      const p1 = polarToPixel(m, m.depthCm, cursorTheta);
+      ctx.strokeStyle = MODALITIES[modality].strip === 'm-mode' ? '#5cc8ff' : '#ffc857';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     if (hasGate(modality)) {
       const g0 = polarToPixel(m, gateDepth - spectral.gateLengthCm / 2, cursorTheta);
       const g1 = polarToPixel(m, gateDepth + spectral.gateLengthCm / 2, cursorTheta);
@@ -1635,5 +1652,103 @@ function drawLivePreview(
   }
   ctx.setLineDash([]);
   drawValueChip(ctx, preview.label, preview.anchor.x, preview.anchor.y, accent);
+  ctx.restore();
+}
+
+/**
+ * Draws the Adjustable Anatomical M-Mode (AMM) cursor line `p0 -> p1` inside the 2D sector:
+ * cyan scan line, subtle 1 cm tick notches, proximal arrow at `p0` (strip top), center pivot ring,
+ * and interactive circular rotation handles at `p0`/`p1` when live.
+ */
+function drawAnatomicalMmodeCursor(
+  ctx: CanvasRenderingContext2D,
+  m: SectorMapping,
+  line: AnatomicalMmodeLine,
+  interactive: boolean,
+  hover: AmmHandleId | null,
+): void {
+  const { p0, p1, center, resolved } = ammEndpointsPx(m, line);
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const lenPx = Math.hypot(dx, dy);
+  if (lenPx < 2) return;
+  const ux = dx / lenPx;
+  const uy = dy / lenPx;
+  const nx = -uy;
+  const ny = ux;
+
+  // Main cyan AMM scan line
+  ctx.save();
+  ctx.strokeStyle = hover === 'body' ? 'rgba(148, 226, 255, 0.98)' : 'rgba(92, 200, 255, 0.92)';
+  ctx.lineWidth = hover === 'body' ? 1.8 : 1.4;
+  ctx.setLineDash([5, 3]);
+  ctx.beginPath();
+  ctx.moveTo(p0.x, p0.y);
+  ctx.lineTo(p1.x, p1.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Subtle 1 cm calibration notches along the scan line (5 cm slightly longer)
+  const maxCm = Math.floor(resolved.spanCm - 0.15);
+  for (let cm = 1; cm <= maxCm; cm++) {
+    const f = cm / resolved.spanCm;
+    const tx = p0.x + dx * f;
+    const ty = p0.y + dy * f;
+    const major = cm % 5 === 0;
+    const halfTick = major ? 4.5 : 2.6;
+    ctx.strokeStyle = major ? 'rgba(148, 226, 255, 0.85)' : 'rgba(92, 200, 255, 0.52)';
+    ctx.lineWidth = major ? 1.3 : 1;
+    ctx.beginPath();
+    ctx.moveTo(tx - nx * halfTick, ty - ny * halfTick);
+    ctx.lineTo(tx + nx * halfTick, ty + ny * halfTick);
+    ctx.stroke();
+  }
+
+  // Tiny proximal direction arrow near p0 indicating strip top (s = 0 cm)
+  const arrowDist = Math.min(lenPx * 0.25, 13);
+  const tipX = p0.x + ux * (arrowDist + 4);
+  const tipY = p0.y + uy * (arrowDist + 4);
+  const baseX = p0.x + ux * (arrowDist - 2);
+  const baseY = p0.y + uy * (arrowDist - 2);
+  ctx.fillStyle = '#7dd3fc';
+  ctx.beginPath();
+  ctx.moveTo(tipX, tipY);
+  ctx.lineTo(baseX + nx * 3.5, baseY + ny * 3.5);
+  ctx.lineTo(baseX - nx * 3.5, baseY - ny * 3.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Center pivot ring
+  const centerActive = hover === 'center';
+  ctx.strokeStyle = centerActive ? '#ffffff' : '#7dd3fc';
+  ctx.fillStyle = centerActive ? 'rgba(125, 211, 252, 0.35)' : 'rgba(8, 12, 18, 0.72)';
+  ctx.lineWidth = centerActive ? 2 : 1.5;
+  ctx.beginPath();
+  ctx.arc(center.x, center.y, centerActive ? 5.5 : 4.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Endpoint rotation handles (interactive live frames)
+  if (interactive) {
+    for (const [id, pt] of [
+      ['p0', p0],
+      ['p1', p1],
+    ] as const) {
+      const active = hover === id;
+      if (active) {
+        ctx.fillStyle = 'rgba(92, 200, 255, 0.28)';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = active ? '#ffffff' : '#0b1220';
+      ctx.strokeStyle = active ? '#7dd3fc' : '#5cc8ff';
+      ctx.lineWidth = active ? 2 : 1.6;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, active ? 5.2 : 4.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 }

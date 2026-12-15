@@ -53,7 +53,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         A.mvCenter.x + (x - mv.cx - mitralHit.insetX) * scale,
         A.mvCenter.y + (y - mv.cy - mitralHit.insetY) * scale,
         length * mitralHit.frac,
-        mitralLeafletCalcium(mitral.calcification, mitralHit.frac, mitralHit.leaflet, basal),
+        mitralLeafletCalcium(mitral.calcification, mitralHit.frac, mitralHit.leaflet, basal, mitralHit.q),
         mitralHit.leaflet === 0 ? Structure.MitralAnterior : Structure.MitralPosterior,
       );
       return true;

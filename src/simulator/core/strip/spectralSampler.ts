@@ -9,6 +9,7 @@ import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   sampleFlow,
   sampleTissueVelocity,
+  trRegurgitantOriginX,
   type FlowFieldParams,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
@@ -40,6 +41,7 @@ import { MODALITIES } from '@/simulator/renderer/modality';
 import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
 import { dopplerSignalPowerGain } from '../acousticOutputModes';
 import { CW_RECEIVE_RANGE_CM } from '../acquisitionKeys';
+import { resolveAnatomicalMmodeSegment } from '../anatomicalMmode';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
 import type { GateInfo } from '../protocol';
 import type { StripCtx } from '../stripEngine';
@@ -277,6 +279,7 @@ export function sampleSpectralColumn(
   const valveX = av.x + hp.swingX;
   const valveZ = av.z + hp.zAnn * ROOT_EXCURSION;
   const tv = ctx.flow.tvCenter;
+  const trX = trRegurgitantOriginX(ctx.flow, hp);
   const trCoreRadiusSq = ctx.flow.trEroCm2 ? ctx.flow.trEroCm2 / Math.PI : 0.16 ** 2;
   const classifyScene = sceneClassifier(scene);
   const tAcoustic = timing ? performance.now() : 0;
@@ -475,7 +478,7 @@ export function sampleSpectralColumn(
       }
       if (st === Structure.RaCavity && flowSample.vz < 0) {
         const intoAtrium = tv.z + hp.tvZ + 0.3 - hz;
-        const rx = hx - tv.x - hp.swingX;
+        const rx = hx - trX - hp.swingX;
         const ry = hy - tv.y;
         // Attribute the return to the resolved neck on the atrial side, before jet expansion.
         if (intoAtrium >= 0 && intoAtrium <= 1.25 && rx * rx + ry * ry <= trCoreRadiusSq && power > 1e-5) {
@@ -740,13 +743,53 @@ export function computeGateInfo(
   tissueSample: TissueSample,
 ): GateInfo {
   const inp = ctx.input;
+  const ammSeg =
+    inp.modality === 'm-mode' && inp.anatomicalMmode?.enabled
+      ? resolveAnatomicalMmodeSegment(inp.anatomicalMmode, spec.depthCm, spec.sectorRad)
+      : null;
   const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
   const li = Math.min(
     spec.lines - 1,
     Math.max(0, Math.round(((theta + spec.sectorRad / 2) / spec.sectorRad) * spec.lines - 0.5)),
   );
   const lineStructures: number[] = [];
-  if (structure.length === spec.lines * spec.samples) {
+  if (ammSeg) {
+    const nAmm = Math.max(64, Math.ceil(ammSeg.spanCm / 0.08));
+    if (structure.length === spec.lines * spec.samples) {
+      for (let i = 0; i < nAmm; i++) {
+        const frac = (i + 0.5) / nAmm;
+        const xCm = ammSeg.p0.xCm + (ammSeg.p1.xCm - ammSeg.p0.xCm) * frac;
+        const yCm = ammSeg.p0.yCm + (ammSeg.p1.yCm - ammSeg.p0.yCm) * frac;
+        const rB = Math.hypot(xCm, yCm);
+        const thB = Math.atan2(xCm, yCm);
+        const liA = Math.min(
+          spec.lines - 1,
+          Math.max(0, Math.round(((thB + spec.sectorRad / 2) / spec.sectorRad) * spec.lines - 0.5)),
+        );
+        const siA = Math.min(
+          spec.samples - 1,
+          Math.max(0, Math.floor((rB / spec.depthCm) * spec.samples)),
+        );
+        const st = structure[liA * spec.samples + siA]!;
+        if (st !== 0 && !lineStructures.includes(st)) lineStructures.push(st);
+      }
+    } else {
+      const cls = sceneClassifier(ctx.scene(phase));
+      for (let i = 0; i < nAmm; i++) {
+        const frac = (i + 0.5) / nAmm;
+        const xCm = ammSeg.p0.xCm + (ammSeg.p1.xCm - ammSeg.p0.xCm) * frac;
+        const yCm = ammSeg.p0.yCm + (ammSeg.p1.yCm - ammSeg.p0.yCm) * frac;
+        const pxA = beam.origin.x + beam.forward.x * yCm + beam.lateral.x * xCm;
+        const pyA = beam.origin.y + beam.forward.y * yCm + beam.lateral.y * xCm;
+        const pzA = beam.origin.z + beam.forward.z * yCm + beam.lateral.z * xCm;
+        if (cls(pxA, pyA, pzA, tissueSample) !== 0 && tissueSample.structure !== 0) {
+          if (!lineStructures.includes(tissueSample.structure)) {
+            lineStructures.push(tissueSample.structure);
+          }
+        }
+      }
+    }
+  } else if (structure.length === spec.lines * spec.samples) {
     for (let si = 0; si < spec.samples; si++) {
       const st = structure[li * spec.samples + si]!;
       if (st !== 0 && !lineStructures.includes(st)) lineStructures.push(st);
@@ -1074,7 +1117,12 @@ export function computeGateInfo(
     const ezf = hf.ez.x * beam.forward.x + hf.ez.y * beam.forward.y + hf.ez.z * beam.forward.z;
     const ezl = hf.ez.x * beam.lateral.x + hf.ez.y * beam.lateral.y + hf.ez.z * beam.lateral.z;
     const n = Math.hypot(ezf, ezl);
-    if (n > 1e-6) lvAxisObliquityDeg = (Math.asin(Math.min(1, Math.abs(ezf * ct + ezl * sn) / n)) * 180) / Math.PI;
+    if (n > 1e-6) {
+      const dirF = ammSeg ? ammSeg.dir.y : ct;
+      const dirL = ammSeg ? ammSeg.dir.x : sn;
+      lvAxisObliquityDeg =
+        (Math.asin(Math.min(1, Math.abs(ezf * dirF + ezl * dirL) / n)) * 180) / Math.PI;
+    }
   }
   return {
     thetaRad: theta,

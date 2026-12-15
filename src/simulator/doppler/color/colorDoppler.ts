@@ -126,7 +126,7 @@ export const VIEW_COLOR_BOX_PRESETS: Readonly<Record<string, ColorBoxBounds>> = 
   'psax-mv': { boxRMinCm: 3.2, boxRMaxCm: 11.4, boxThetaMinRad: -0.52, boxThetaMaxRad: 0.28 },
   'psax-pm': { boxRMinCm: 2.2, boxRMaxCm: 9.6, boxThetaMinRad: -0.5, boxThetaMaxRad: 0.34 },
   'psax-apex': { boxRMinCm: 3.2, boxRMaxCm: 8.4, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.34 },
-  a4c: { boxRMinCm: 3.5, boxRMaxCm: 14.8, boxThetaMinRad: -0.46, boxThetaMaxRad: 0.38 },
+  a4c: { boxRMinCm: 2.6, boxRMaxCm: 14.8, boxThetaMinRad: -0.46, boxThetaMaxRad: 0.38 },
   a5c: { boxRMinCm: 3.5, boxRMaxCm: 14.4, boxThetaMinRad: -0.3, boxThetaMaxRad: 0.46 },
   a2c: { boxRMinCm: 3.5, boxRMaxCm: 14.6, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.38 },
   a3c: { boxRMinCm: 3.5, boxRMaxCm: 14.4, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.4 },

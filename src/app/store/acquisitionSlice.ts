@@ -19,6 +19,10 @@ import {
   type SpectralModality,
 } from '@/simulator/doppler/spectral/spectrum';
 import { DEFAULT_QUALITY } from '@/simulator/core/protocol';
+import {
+  clampAnatomicalMmode,
+  DEFAULT_ANATOMICAL_MMODE,
+} from '@/simulator/core/anatomicalMmode';
 import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
@@ -73,6 +77,21 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
   return { probe, presetAnim: null };
 }
 
+function constrainWithAmm(s: SimStore): SimStore {
+  const next = constrainAcquisition(s);
+  const sectorRad = (next.settings.sectorDeg * Math.PI) / 180;
+  const clamped = clampAnatomicalMmode(next.anatomicalMmode, next.settings.depthCm, sectorRad);
+  if (
+    clamped.xCm === next.anatomicalMmode.xCm &&
+    clamped.yCm === next.anatomicalMmode.yCm &&
+    clamped.angleDeg === next.anatomicalMmode.angleDeg &&
+    clamped.lengthCm === next.anatomicalMmode.lengthCm
+  ) {
+    return next;
+  }
+  return { ...next, anatomicalMmode: clamped };
+}
+
 export { DEFAULT_PATIENT };
 
 export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
@@ -92,6 +111,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   spectralByMode: {},
   cursorThetaRad: 0.05,
   gateDepthCm: 9,
+  anatomicalMmode: { ...DEFAULT_ANATOMICAL_MMODE },
   quality: DEFAULT_QUALITY,
   rendererBackend: 'atlas',
   anatomy: 'analytic',
@@ -142,7 +162,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   setSettings: (st) =>
     set((s) => {
       if (examClosed(s)) return s;
-      return constrainAcquisition({
+      return constrainWithAmm({
         ...s,
         settings: clampSettings({ ...s.settings, ...st }),
         ...(st.frequencyMHz === undefined ? {} : { presetFrequency: null }),
@@ -214,7 +234,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.color = { ...s.color, ...box };
         }
       }
-      return constrainAcquisition({ ...s, ...out });
+      return constrainWithAmm({ ...s, ...out });
     }),
   resumePwSample: (measurement) => {
     const s = get();
@@ -226,7 +246,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     const memory = { ...s.spectralByMode };
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
-    set(constrainAcquisition<SimStore>({ ...s, modality: 'pw', anatomy: a.anatomy ?? s.anatomy,
+    set(constrainWithAmm({ ...s, modality: 'pw', anatomy: a.anatomy ?? s.anatomy,
       probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null,
       color: a.color, spectral: a.spectral,
       spectralByMode: memory, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm,
@@ -321,6 +341,34 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     set((s) => {
       if (examClosed(s)) return s;
       return constrainAcquisition({ ...s, cursorThetaRad: theta, gateDepthCm: depth ?? s.gateDepthCm });
+    }),
+  setAnatomicalMmode: (patch) =>
+    set((s) => {
+      if (s.frozen || examClosed(s)) return s;
+      const sectorRad = (s.settings.sectorDeg * Math.PI) / 180;
+      return {
+        anatomicalMmode: clampAnatomicalMmode(
+          { ...s.anatomicalMmode, ...patch },
+          s.settings.depthCm,
+          sectorRad,
+        ),
+      };
+    }),
+  resetAnatomicalMmode: () =>
+    set((s) => {
+      if (s.frozen || examClosed(s)) return s;
+      const sectorRad = (s.settings.sectorDeg * Math.PI) / 180;
+      return {
+        anatomicalMmode: clampAnatomicalMmode(
+          {
+            ...DEFAULT_ANATOMICAL_MMODE,
+            enabled: s.anatomicalMmode.enabled,
+            yCm: Math.min(DEFAULT_ANATOMICAL_MMODE.yCm, Math.max(2, s.settings.depthCm * 0.47)),
+          },
+          s.settings.depthCm,
+          sectorRad,
+        ),
+      };
     }),
   setQuality: (q) => set({ quality: q }),
   setBackend: (b) => set({ rendererBackend: b }),
@@ -419,7 +467,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         // the opening jump (decision 343) yields to a probe moved while its pose was on the way
         if (opts?.instant)
           return atStartProbe(s.probe)
-            ? constrainAcquisition({
+            ? constrainWithAmm({
                 ...s,
                 settings,
                 ...depthSet,
@@ -432,7 +480,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               })
             : s;
         const from = { ...s.probe };
-        return constrainAcquisition({
+        return constrainWithAmm({
           ...s,
           settings,
           ...depthSet,

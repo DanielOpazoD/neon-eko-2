@@ -107,7 +107,7 @@ export const MIRROR_MAX_RANGE_CM = 5.5;
 export const MIRROR_DIAPH_LOOK_CM = 0.6;
 export const MIRROR_REFL_LO = 0.2;
 export const MIRROR_REFL_HI = 0.95;
-export const MIRROR_BASE_LEVEL = 0.14;
+export const MIRROR_BASE_LEVEL = 0.08;
 export const MIRROR_ART_GAIN = 0.36;
 export const MIRROR_THI_FACTOR = 0.72;
 export const MIRROR_DECAY_BASE_CM = 3.0;
@@ -220,16 +220,16 @@ const HIGH_CONTRAST_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) 
 });
 /**
  * Strictly monotonic C¹ Vivid HD tonal transfer curve (GE Vivid / Philips EPIQ cardiac style):
- * suppresses washed-out blood-pool noise below VIVID_TOE_LO into rich dark charcoal while smoothly
- * lifting myocardial midtones and preserving gleaming specular pericardial/valvular highlights.
+ * suppresses washed-out blood-pool noise below VIVID_TOE_LO into rich dark charcoal, lifts myocardial
+ * mid-low contrast steeply across grey 73–120, and transitions smoothly to linear highlight headroom above
+ * VIVID_TOE_HI so bright septa and calcific/pericardial highlights retain internal texture without clipping.
  */
 export function vividGrayCurve(y: number): number {
   const c = y <= 0 ? 0 : y >= 1 ? 1 : y;
   const t = Math.max(0, Math.min(1, (c - VIVID_TOE_LO) / (VIVID_TOE_HI - VIVID_TOE_LO)));
   const w = t * t * (3 - 2 * t);
-  const s = c * c * (3 - 2 * c);
   const toe = c * c;
-  return toe + (s - toe) * w;
+  return toe + (c - toe) * w;
 }
 const S_CURVE_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
   const y = i / GRAY_LUT_SIZE;
@@ -508,10 +508,38 @@ let lastGreyRemap: { key: string; lut: Uint8Array } | null = null;
  * depth compensation, frequency and power stay the acquisition's. A LUT indexed by byte, or by sample × 256 + byte when
  * the shift varies with depth (TGC); null when nothing changed.
  */
+/**
+ * Per-sample linear console compensation evaluated at arbitrary physical depths `depthsCm` (cm).
+ * Used by Adjustable Anatomical M-Mode (AMM) so both echo and receiver noise follow each sample's
+ * true transducer depth `rBeam`, and frozen AMM TGC remaps match live AMM TGC identically.
+ */
+export function consoleCompensationAtDepths(
+  settings: AcquisitionSettings,
+  depthsCm: ArrayLike<number>,
+  count: number,
+  out: Float32Array | Float64Array,
+): void {
+  const baselineDbPerCm =
+    (settings.depthCompensationDbPerCmMHz ?? DEPTH_COMPENSATION_DB_PER_CM_MHZ) *
+    settings.frequencyMHz;
+  const fundSlopeDiff = settings.harmonics ? 0 : baselineDbPerCm * (1 - 1 / HARMONIC_ATTEN_FACTOR);
+  const gainLin = Math.pow(10, settings.gainDb / 20);
+  for (let si = 0; si < count; si++) {
+    const r = depthsCm[si]!;
+    const rawDb =
+      defaultCompensationDb(baselineDbPerCm, r) - fundSlopeDiff * Math.max(0, r - HARMONIC_BUILDUP_CM);
+    const defaultDb = Math.min(rawDb, DEFAULT_COMPENSATION_CAP_DB);
+    const compDb = defaultDb + tgcAtDepth(settings, r);
+    out[si] = Math.pow(10, Math.min(compDb, 60) / 20) * gainLin;
+  }
+}
+
 export function frozenGreyRemap(
   acq: AcquisitionSettings,
   now: AcquisitionSettings,
   spec: PolarFrameSpec,
+  depthsCm?: ArrayLike<number>,
+  depthsKey?: string,
 ): Uint8Array | null {
   const unchanged =
     now.gainDb === acq.gainDb &&
@@ -524,13 +552,19 @@ export function frozenGreyRemap(
     acq.gainDb, acq.dynamicRangeDb, acq.grayMap, acq.tgcDb.join(','), acq.depthCm, acq.frequencyMHz,
     acq.harmonics ? 1 : 0, acq.depthCompensationDbPerCmMHz, now.gainDb, now.dynamicRangeDb, now.grayMap, now.tgcDb.join(','),
     spec.samples, spec.depthCm, spec.focusCm,
+    ...(depthsCm ? [depthsKey ?? 'custom-depths'] : []),
   ].join('|');
   if (lastGreyRemap?.key === key) return lastGreyRemap.lut;
   const { samples } = spec;
   const acquired = new Float64Array(samples);
   const shifted = new Float64Array(samples);
-  consoleCompensation(acq, spec, acquired);
-  consoleCompensation({ ...acq, gainDb: now.gainDb, tgcDb: now.tgcDb }, spec, shifted);
+  if (depthsCm && depthsCm.length >= samples) {
+    consoleCompensationAtDepths(acq, depthsCm, samples, acquired);
+    consoleCompensationAtDepths({ ...acq, gainDb: now.gainDb, tgcDb: now.tgcDb }, depthsCm, samples, shifted);
+  } else {
+    consoleCompensation(acq, spec, acquired);
+    consoleCompensation({ ...acq, gainDb: now.gainDb, tgcDb: now.tgcDb }, spec, shifted);
+  }
   const shiftDb = new Float64Array(samples);
   let uniform = true;
   for (let si = 0; si < samples; si++) {
@@ -587,6 +621,8 @@ export const NO_ARTIFACTS: ArtifactSettings = { sideLobe: 0, mirror: 0, beamWidt
 export interface ConsoleLineOptions {
   noisePulses: number;
   edgeStep: number;
+  /** Optional per-sample linear console compensation override (e.g., AMM true transducer depth `rBeam`). */
+  compensationOverride?: Float64Array;
 }
 
 export function applyConsole(
@@ -604,9 +640,14 @@ export function applyConsole(
   const a = ensure(scratchA, n);
   const b = ensure(scratchB, n);
   const fi = state.frameIndex;
-  if (scratchComp.buf.length < samples) scratchComp.buf = new Float64Array(samples);
-  const compensation = scratchComp.buf;
-  consoleCompensation(settings, frame.spec, compensation);
+  let compensation: Float64Array;
+  if (line?.compensationOverride && line.compensationOverride.length >= samples) {
+    compensation = line.compensationOverride;
+  } else {
+    if (scratchComp.buf.length < samples) scratchComp.buf = new Float64Array(samples);
+    compensation = scratchComp.buf;
+    consoleCompensation(settings, frame.spec, compensation);
+  }
   const pulses = line ? Math.max(1, Math.round(line.noisePulses)) : 1;
   // 0) the console's transmit power scales the echo, not the receiver noise (decision 361): 1 at full power
   const tx = bmodeEchoGain(settings, line !== null);

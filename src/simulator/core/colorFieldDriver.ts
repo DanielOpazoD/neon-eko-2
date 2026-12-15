@@ -15,10 +15,14 @@ import { persistenceOverTime } from '@/simulator/renderer/postprocess/consolePip
 import {
   FLOW_MASK_MR_JET,
   FLOW_MASK_MR_PISA,
+  FLOW_MASK_TR_JET,
+  FLOW_MASK_TR_PISA,
   prepareClutterContext,
   sampleClutterAxialVelocity,
   sampleFlow,
   sampleRegurgitantJets,
+  sampleTrFlow,
+  trRegurgitantOriginX,
   type FlowFieldParams,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
@@ -205,6 +209,9 @@ const MR_ELEV_LA_W2 = Math.exp(-0.5 * (2.0 / 1.14) ** 2);
 const MR_ELEV_LV_W1 = Math.exp(-0.5 * (1.0 / 2.2) ** 2);
 const MR_ELEV_LV_W2 = Math.exp(-0.5 * (2.0 / 2.2) ** 2);
 const MR_ELEV_LA_MAX_DIST_SQ = 6.5 * 6.5;
+const TR_ELEV_RA_FADE_START_CM = 1.8;
+const TR_ELEV_RA_FADE_END_CM = 3.2;
+const TR_ELEV_RA_MAX_DIST_SQ = 5.6 * 5.6;
 
 /** Module-scope scratch sample reused across all elevation queries (zero per-frame / per-call allocation). */
 const MR_ELEV_TMP: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
@@ -286,8 +293,11 @@ function integrateMrElevationSlice(
       if (isLa) {
         const dex = ex - orig.x;
         const dey = ey - orig.y;
+        const samActive = hp.valves.mitral.samBlend > 0 && !flow.anatomy;
+        const zMinPocket = samActive ? Math.min(orig.z - 1.1, hp.zAnn - 0.35) : orig.z - 1.1;
+        const rPocketSq = samActive ? 1.1 * 1.1 : 0.75 * 0.75;
         const inPocket =
-          hasMrOrifice && Math.abs(ez - orig.z) < 1.1 && dex * dex + dey * dey < 0.75 * 0.75;
+          hasMrOrifice && ez > zMinPocket && ez < orig.z + 1.1 && dex * dex + dey * dey < rPocketSq;
         if (ez > orig.z && !inPocket) continue;
         mask = inPocket ? FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA : FLOW_MASK_MR_JET;
       } else {
@@ -308,6 +318,130 @@ function integrateMrElevationSlice(
       tmp.mixingWidthMps = 0;
       tmp.present = 0;
       sampleRegurgitantJets(flow, tables, hp, phase, ex, ey, ez, tmp, mask);
+      if (!tmp.present) continue;
+      const wx = tmp.vx * w;
+      const wy = tmp.vy * w;
+      const wz = tmp.vz * w;
+      const speedSq = wx * wx + wy * wy + wz * wz;
+      if (speedSq > bestSpeedSq) {
+        bestSpeedSq = speedSq;
+        fs.vx = wx;
+        fs.vy = wy;
+        fs.vz = wz;
+        fs.dispersion = tmp.dispersion * w;
+        fs.mixingWidthMps = (tmp.mixingWidthMps ?? 0) * w;
+        fs.present = 1;
+      }
+    }
+  }
+}
+
+/**
+ * Fundamental-frequency Color Doppler Gaussian-weighted multi-step elevational slice integration for
+ * significant systolic TR jets and RV PISA (`flow.trEroCm2 > 0`). Shared by CPU `colorSampler` and
+ * GPU `sampleColorFlowBox` so CPU, WebGL2 deferred Doppler, and `reconstructCineColor` stay 1:1
+ * identical. Mirrors `integrateMrElevationSlice` with strict right-heart chamber containment
+ * (`RvCavity` / `RaCavity`), short-axis guard (`|hb.nhz| <= MR_ELEV_MAX_ABS_NHZ`), zero heap
+ * allocations, fast distance/upper-bound pruning, and monotonic off-plane Gaussian fanning decay.
+ */
+function integrateTrElevationSlice(
+  flow: FlowFieldParams,
+  tables: BeatTables,
+  hp: HeartPose,
+  phase: number,
+  hx: number,
+  hy: number,
+  hz: number,
+  r: number,
+  hb: HeartFrameBeam,
+  bloodStructure: Structure.RvCavity | Structure.RaCavity,
+  ox: number,
+  oy: number,
+  oz: number,
+  tvAnnZ: number,
+  trV: number,
+  trQ: number,
+  trPisaRMax: number,
+  fs: FlowSample,
+): void {
+  const ux = hx - hp.swingX;
+  const dx0 = ux - ox;
+  const dy0 = hy - oy;
+  const dz0 = hz - oz;
+  const d2 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
+  const isRa = bloodStructure === Structure.RaCavity;
+
+  let zScale = 1;
+  if (isRa) {
+    const dzAnn = tvAnnZ - hz;
+    if (hz > oz + 1.2 || dzAnn >= TR_ELEV_RA_FADE_END_CM || d2 > TR_ELEV_RA_MAX_DIST_SQ) return;
+    if (dzAnn > TR_ELEV_RA_FADE_START_CM) {
+      const u =
+        (dzAnn - TR_ELEV_RA_FADE_START_CM) /
+        (TR_ELEV_RA_FADE_END_CM - TR_ELEV_RA_FADE_START_CM);
+      zScale = 1 - u * u * (3 - 2 * u);
+    }
+  } else {
+    const coarseBound = trPisaRMax + MR_ELEV_MAX_STEP_CM;
+    if (d2 > coarseBound * coarseBound || hz < oz - 1.1 - MR_ELEV_MAX_STEP_CM) return;
+  }
+
+  let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
+  const w1 = (isRa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
+  const maxV1 = w1 * trV;
+  if (w1 <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
+
+  const eStep = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r));
+  const rPocket = Math.max(0.75, flow.tvR * 0.55);
+  const rPocketSq = rPocket * rPocket;
+  if (!isRa) {
+    const tightBound = trPisaRMax + eStep;
+    if (d2 > tightBound * tightBound || hz < oz - 1.1 - eStep) return;
+  }
+  const w2 = (isRa ? MR_ELEV_LA_W2 : MR_ELEV_LV_W2) * zScale;
+  const pisaRMaxSq = trPisaRMax * trPisaRMax;
+  const pisaK = trQ / (200 * Math.PI);
+  const tmp = MR_ELEV_TMP;
+
+  for (let k = 0; k < 2; k++) {
+    const offAbs = k === 0 ? 0.5 * eStep : eStep;
+    const w = k === 0 ? w1 : w2;
+    if (w <= 0.01) continue;
+    const maxV = w * trV;
+    if (maxV * maxV <= bestSpeedSq) continue;
+
+    for (let s = -1; s <= 1; s += 2) {
+      const off = s * offAbs;
+      const ex = ux + hb.nhx * off;
+      const ey = hy + hb.nhy * off;
+      const ez = hz + hb.nhz * off;
+      const dex = ex - ox;
+      const dey = ey - oy;
+      const dez = ez - oz;
+      const inPocket = Math.abs(dez) < 1.1 && dex * dex + dey * dey < rPocketSq;
+      let mask: number;
+      if (isRa) {
+        if (ez > oz && !inPocket) continue;
+        mask = inPocket ? FLOW_MASK_TR_JET | FLOW_MASK_TR_PISA : FLOW_MASK_TR_JET;
+      } else {
+        if (ez <= oz) {
+          if (!inPocket) continue;
+          mask = FLOW_MASK_TR_JET;
+        } else {
+          const de2 = dex * dex + dey * dey + dez * dez;
+          if (de2 >= pisaRMaxSq || de2 <= 0.0025) continue;
+          const vPisaCap = w * Math.min(0.85 * trV, pisaK / de2);
+          if (vPisaCap * vPisaCap <= bestSpeedSq || vPisaCap <= 0.03 * w) continue;
+          mask = FLOW_MASK_TR_PISA;
+        }
+      }
+      tmp.vx = 0;
+      tmp.vy = 0;
+      tmp.vz = 0;
+      tmp.dispersion = 0;
+      tmp.mixingWidthMps = 0;
+      tmp.present = 0;
+      sampleTrFlow(flow, tables, hp, phase, ex, ey, ez, tmp, mask, bloodStructure, trV);
       if (!tmp.present) continue;
       const wx = tmp.vx * w;
       const wy = tmp.vy * w;
@@ -348,12 +482,26 @@ function colorSampler(
     Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
   const mrOrigin = hasMr ? mitralRegurgitantOrigin(flow, hp) : null;
   const hasMrOrifice = (hp.state.mrEffectiveAreaCm2 ?? 0) > 0;
+  const trEro = flow.trEroCm2 ?? 0;
+  const hasTr =
+    trEro > 0 &&
+    flow.enabled['tr-jet'] !== false &&
+    flow.trVmaxMps !== null &&
+    Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
+  const trOx = hasTr ? trRegurgitantOriginX(flow, hp) : 0;
+  const trOy = flow.tvCenter.y;
+  const tvAnnZ = flow.tvCenter.z + hp.tvZ;
+  const trOz = tvAnnZ + 0.3;
   let cachedLi = -1;
   let cachedPhase = phase;
   let cachedMrActive = false;
   let cachedMrQ = 0;
   let cachedMrV = 0;
   let cachedMrPisaRMax = 0;
+  let cachedTrActive = false;
+  let cachedTrV = 0;
+  let cachedTrQ = 0;
+  let cachedTrPisaRMax = 0;
   return (idx, li, si, o) => {
     if (li !== cachedLi) {
       cachedLi = li;
@@ -366,6 +514,15 @@ function colorSampler(
       } else {
         cachedMrV = 0;
         cachedMrPisaRMax = 0;
+      }
+      cachedTrV = hasTr ? sampleTable(tables.trVelocityMps, cachedPhase) : 0;
+      cachedTrActive = hasTr && cachedTrV > 0.02 * (flow.trVmaxMps ?? 0);
+      if (cachedTrActive) {
+        cachedTrQ = cachedTrV * 100 * trEro;
+        cachedTrPisaRMax = Math.min(2.4, Math.max(1.6, Math.sqrt(cachedTrQ / (2 * Math.PI * 30)) * 1.9));
+      } else {
+        cachedTrQ = 0;
+        cachedTrPisaRMax = 0;
       }
     }
     hb.line(li);
@@ -416,6 +573,30 @@ function colorSampler(
         cachedMrPisaRMax,
         fs,
       );
+    } else if (
+      cachedTrActive &&
+      (bloodStructure === Structure.RvCavity || bloodStructure === Structure.RaCavity)
+    ) {
+      integrateTrElevationSlice(
+        flow,
+        tables,
+        hp,
+        cachedPhase,
+        hx,
+        hy,
+        hz,
+        r,
+        hb,
+        bloodStructure,
+        trOx,
+        trOy,
+        trOz,
+        tvAnnZ,
+        cachedTrV,
+        cachedTrQ,
+        cachedTrPisaRMax,
+        fs,
+      );
     }
     const vAxial = -(fs.vx * hb.ax + fs.vy * hb.ay + fs.vz * hb.az); // + = toward the transducer
     const vSq = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
@@ -460,6 +641,16 @@ export function sampleColorFlowBox(
     Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
   const mrOrigin = hasMr ? mitralRegurgitantOrigin(flow, hp) : null;
   const hasMrOrifice = (hp.state.mrEffectiveAreaCm2 ?? 0) > 0;
+  const trEro = flow.trEroCm2 ?? 0;
+  const hasTr =
+    trEro > 0 &&
+    flow.enabled['tr-jet'] !== false &&
+    flow.trVmaxMps !== null &&
+    Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
+  const trOx = hasTr ? trRegurgitantOriginX(flow, hp) : 0;
+  const trOy = flow.tvCenter.y;
+  const tvAnnZ = flow.tvCenter.z + hp.tvZ;
+  const trOz = tvAnnZ + 0.3;
 
   for (let li = liMin; li <= liMax; li++) {
     const phaseLi = phases[li - liMin]!;
@@ -468,6 +659,12 @@ export function sampleColorFlowBox(
     const mrV = mrLineActive ? Math.max(1e-3, sampleTable(tables.mrVelocityMps, phaseLi)) : 0;
     const mrPisaRMax = mrLineActive
       ? Math.min(2.6, Math.max(1.8, Math.sqrt(mrQ / (2 * Math.PI * 30)) * 1.9))
+      : 0;
+    const trV = hasTr ? sampleTable(tables.trVelocityMps, phaseLi) : 0;
+    const trLineActive = hasTr && trV > 0.02 * (flow.trVmaxMps ?? 0);
+    const trQ = trLineActive ? trV * 100 * trEro : 0;
+    const trPisaRMax = trLineActive
+      ? Math.min(2.4, Math.max(1.6, Math.sqrt(trQ / (2 * Math.PI * 30)) * 1.9))
       : 0;
     hb.line(li);
     const rowOff = (li - liMin) * boxW;
@@ -513,6 +710,30 @@ export function sampleColorFlowBox(
             mrQ,
             mrV,
             mrPisaRMax,
+            fs,
+          );
+        } else if (
+          trLineActive &&
+          (bloodStructure === Structure.RvCavity || bloodStructure === Structure.RaCavity)
+        ) {
+          integrateTrElevationSlice(
+            flow,
+            tables,
+            hp,
+            phaseLi,
+            hx,
+            hy,
+            hz,
+            r,
+            hb,
+            bloodStructure,
+            trOx,
+            trOy,
+            trOz,
+            tvAnnZ,
+            trV,
+            trQ,
+            trPisaRMax,
             fs,
           );
         }

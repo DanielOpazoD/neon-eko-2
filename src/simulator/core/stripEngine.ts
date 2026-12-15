@@ -22,6 +22,7 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import {
   applyConsole,
+  consoleCompensationAtDepths,
   createConsoleState,
   frozenGreyRemap,
   NO_ARTIFACTS,
@@ -39,6 +40,10 @@ import type {
   ScenePhysics,
   TintMapId,
 } from '@/simulator/renderer/types';
+import {
+  resolveAnatomicalMmodeSegment,
+  type ResolvedAnatomicalMmode,
+} from './anatomicalMmode';
 import {
   binsToTrace,
   buildRowMap,
@@ -90,6 +95,10 @@ export interface StripCtx {
   phaseNow: number;
   rrS: number;
   procedural: ProceduralSliceRenderer;
+  /** Latest 2D polar frame for O(1) acoustic shadowing lookup along Anatomical M-Mode lines. */
+  polarFrame?: PolarFrame | null;
+  /** Pose/spec/physics stamp of `polarFrame` so AMM never reads or caches against a stale 2D frame. */
+  polarFrameKey?: string;
   moment(timeS: number): {
     phase: number;
     beatIndex: number;
@@ -109,12 +118,51 @@ export interface StripCtx {
  */
 function stripCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration): string | null {
   const kind = MODALITIES[inp.modality].strip;
-  if (kind === 'm-mode') return stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 });
+  if (kind === 'm-mode') {
+    const ammCal =
+      inp.modality === 'm-mode' && inp.anatomicalMmode?.enabled
+        ? `|amm:${acquired.depthCm.toFixed(2)}`
+        : '';
+    return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0, anatomicalMmode: undefined })}${ammCal}`;
+  }
   if (kind !== 'spectral') return null;
   const eff = effectiveSpectralSettings(acquired);
   // CW signal power can vary with 2D depth under Track 3 / TI budgets at reduced power and depends on the real focus depth.
   const cwSignal = inp.modality === 'cw' ? dopplerSignalPowerGain(inp) : 1;
-  return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0 })}|${eff.scaleMps}|${eff.baselineShiftMps}${cwSignal !== 1 ? `|signal${cwSignal}` : ''}`;
+  return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0, anatomicalMmode: undefined })}|${eff.scaleMps}|${eff.baselineShiftMps}${cwSignal !== 1 ? `|signal${cwSignal}` : ''}`;
+}
+
+/**
+ * Deterministic pose/spec/physics key identifying the 2D polar frame used by Anatomical M-Mode
+ * for O(1) two-way shadowing & lung-curtain lookup. Shared by `SimulatorCore` and `StripEngine`
+ * so a probe move or acquisition change can never poison `MmodeLineCache` with a stale 2D frame.
+ */
+export function polarFrameMatchKey(
+  beam: BeamFrame,
+  spec: PolarFrameSpec,
+  physics: Pick<ScenePhysics, 'frequencyMHz' | 'harmonics' | 'windowAttenuation'>,
+  anatomy: string,
+  modelVersion: number,
+): string {
+  const v3 = (v: { x: number; y: number; z: number }): string =>
+    `${v.x.toFixed(6)},${v.y.toFixed(6)},${v.z.toFixed(6)}`;
+  return [
+    v3(beam.origin),
+    v3(beam.forward),
+    v3(beam.lateral),
+    v3(beam.normal),
+    beam.contact.toFixed(4),
+    spec.lines,
+    spec.samples,
+    spec.depthCm,
+    spec.sectorRad.toFixed(6),
+    spec.focusCm,
+    physics.frequencyMHz,
+    physics.harmonics,
+    physics.windowAttenuation.toFixed(4),
+    anatomy,
+    modelVersion,
+  ].join('|');
 }
 
 const NO_GREY_REMAP = { key: 'none', lut: null } as const;
@@ -202,6 +250,10 @@ export class StripEngine {
   /** M-mode (decision 84): traced lines per phase bin, line samples, and the strip columns' instants and bin spans. */
   private mmode = new MmodeLineCache();
   private mmodeSamples = 0;
+  private mmodeAnatomical: ResolvedAnatomicalMmode | null = null;
+  private ammSampleDepths = new Float64Array(0);
+  private ammCompTrue = new Float64Array(0);
+  private mmodeGreyAmm: ResolvedAnatomicalMmode | null = null;
   private stripPhase = new Float32Array(0);
   private stripSpan = new Uint16Array(0);
   private mmodeColumn = new Float32Array(0);
@@ -256,6 +308,10 @@ export class StripEngine {
     return this.cmmColorMs;
   }
 
+  get isAnatomical(): boolean {
+    return this.stripKind === 'm-mode' && this.mmodeAnatomical !== null;
+  }
+
   /** Reset on a modality or acquisition-calibration change; old columns must not acquire new units. */
   reset(): void {
     this.dropKeptSweeps();
@@ -271,11 +327,13 @@ export class StripEngine {
     this.lastClickWeight = undefined;
     this.acquired = null;
     this.mmodeGreyAcq = null;
+    this.mmodeGreyAmm = null;
     this.mmodeGreyLut = null;
     this.spectralRgba = null;
     this.spectralRgbaKey = '';
     this.spectralCache.reset();
     this.mmode.reset('', 0);
+    this.mmodeAnatomical = null;
   }
 
   /**
@@ -524,22 +582,28 @@ export class StripEngine {
     };
   }
 
-  advance(
-    dt: number,
-    beam: BeamFrame,
-    spec: PolarFrameSpec,
-    traceBudgetMs: number,
-    ctx: StripCtx,
-  ): void {
+  /**
+   * Synchronize strip calibration, acquisitionId and backing buffers for the upcoming step.
+   * Idempotent within a step so `SimulatorCore` can align `historyId` before rendering a fresh
+   * 2D polar frame for Anatomical M-Mode.
+   */
+  syncAcquisition(dt: number, spec: PolarFrameSpec, ctx: StripCtx): void {
     this.showLive();
     const inp = ctx.input;
-    const key = stripAcquisitionKey(inp);
+    const ammSeg =
+      inp.modality === 'm-mode' && inp.anatomicalMmode?.enabled
+        ? resolveAnatomicalMmodeSegment(inp.anatomicalMmode, spec.depthCm, spec.sectorRad)
+        : null;
+    const stripDepthCm = ammSeg ? ammSeg.spanCm : spec.depthCm;
+    const key = ammSeg
+      ? `${stripAcquisitionKey(inp)}|span:${stripDepthCm.toFixed(3)}`
+      : stripAcquisitionKey(inp);
     if (key !== this.acquisitionKey || !this.acquired) {
       const next: AcquiredStripCalibration = {
         modality: inp.modality,
         spectral: { ...inp.spectral },
         color: { ...inp.color },
-        depthCm: spec.depthCm,
+        depthCm: stripDepthCm,
         gateDepthCm: inp.gateDepthCm,
         frequencyMHz: inp.settings.frequencyMHz,
         aliasing: MODALITIES[inp.modality].aliasing,
@@ -558,11 +622,10 @@ export class StripEngine {
       this.acquired = next;
       this.calibrationKey = calibration;
     }
+    this.mmodeAnatomical = ammSeg;
     const kind: 'spectral' | 'm-mode' = MODALITIES[inp.modality].strip ?? 'spectral';
     const stripWidth = Math.max(64, inp.display.width);
-    const secondsShown = aseSweepDurationS(inp.spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH);
-    const cps = stripWidth / secondsShown;
-    const lineSamples = mmodeLineSamples(spec.depthCm);
+    const lineSamples = mmodeLineSamples(stripDepthCm);
     const cmm = inp.modality === 'cmm';
     const needMmodeRealloc =
       kind === 'm-mode' &&
@@ -607,6 +670,22 @@ export class StripEngine {
       this.spectralRgbaKey = '';
       this.mmodeSamples = lineSamples;
     }
+  }
+
+  advance(
+    dt: number,
+    beam: BeamFrame,
+    spec: PolarFrameSpec,
+    traceBudgetMs: number,
+    ctx: StripCtx,
+  ): void {
+    this.syncAcquisition(dt, spec, ctx);
+    const inp = ctx.input;
+    const kind: 'spectral' | 'm-mode' = MODALITIES[inp.modality].strip ?? 'spectral';
+    const stripWidth = Math.max(64, inp.display.width);
+    const secondsShown = aseSweepDurationS(inp.spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH);
+    const cps = stripWidth / secondsShown;
+    const cmm = inp.modality === 'cmm';
     if (this.positionMovePending) {
       this.positionMovePending = false;
       this.positionSinceS = this.timeline.nextCellStartS(cps) ?? this.positionSinceS;
@@ -699,6 +778,7 @@ export class StripEngine {
     const inp = ctx.input;
     const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
     const cmm = inp.modality === 'cmm';
+    const amm = this.mmodeAnatomical;
     // Size phase bins from the case's nominal RR rather than beat-to-beat RR so AF variability never
     // flips bin count between 128 and 256 and wipes the cache on R-waves.
     const nominalRrS = 60 / Math.max(20, ctx.caseDef.rhythm.heartRateBpm);
@@ -708,13 +788,23 @@ export class StripEngine {
       `${v.x.toFixed(6)},${v.y.toFixed(6)},${v.z.toFixed(6)}`;
     // Omit ctx.tablesVersion from the cache key: per-bin versioning incrementally refreshes bins on
     // each AF / free-breathing beat without clearing existing bins and causing half-cycle spans.
+    const expectedFrameKey = amm
+      ? polarFrameMatchKey(beam, spec, ph, inp.anatomy ?? 'analytic', ctx.modelVersion)
+      : '';
+    const polarMatched =
+      Boolean(ctx.polarFrame && ctx.polarFrame.transmission.length > 0) &&
+      (ctx.polarFrameKey === undefined || ctx.polarFrameKey === expectedFrameKey);
+    const polarForAmm = polarMatched ? ctx.polarFrame! : null;
+    const cursorKey = amm
+      ? `amm:${amm.p0.xCm.toFixed(3)},${amm.p0.yCm.toFixed(3)},${amm.p1.xCm.toFixed(3)},${amm.p1.yCm.toFixed(3)}:${polarMatched ? 1 : 0}`
+      : theta.toFixed(6);
     const key = [
       v3(beam.origin),
       v3(beam.forward),
       v3(beam.lateral),
       v3(beam.normal),
       beam.contact.toFixed(4),
-      theta.toFixed(6),
+      cursorKey,
       spec.lines,
       spec.samples,
       spec.depthCm,
@@ -744,7 +834,11 @@ export class StripEngine {
       this.mmode.traceMs > 0 ? Math.max(1, Math.floor(traceBudgetMs / this.mmode.traceMs)) : 1;
     for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion, tablesVersions)) {
       const t0 = performance.now();
-      this.mmode.set(b, this.traceMmodeLine(beam, spec, b, theta, cmm, ctx), ctx.tablesVersion);
+      this.mmode.set(
+        b,
+        this.traceMmodeLine(beam, spec, b, theta, cmm, ctx, polarForAmm),
+        ctx.tablesVersion,
+      );
       this.mmode.measure(performance.now() - t0);
     }
     const pulses = mmodePulsesPerColumn(cps);
@@ -798,6 +892,7 @@ export class StripEngine {
     theta: number,
     cmm: boolean,
     ctx: StripCtx,
+    polarForAmm: PolarFrame | null,
   ): MmodeLine {
     const phase = bin / this.mmode.bins;
     const S = this.mmodeSamples;
@@ -808,18 +903,36 @@ export class StripEngine {
       this.lineTi = new Uint8Array(S);
     }
     const scene = ctx.scene(phase);
-    ctx.procedural.renderMmodeLine(
-      scene,
-      beam,
-      spec,
-      S,
-      theta,
-      bin,
-      this.lineAmp,
-      this.lineSt,
-      this.lineTr,
-      this.lineTi,
-    );
+    const amm = !cmm ? this.mmodeAnatomical : null;
+    if (amm) {
+      ctx.procedural.renderAnatomicalMmodeLine(
+        scene,
+        beam,
+        spec,
+        S,
+        amm.p0,
+        amm.p1,
+        bin,
+        polarForAmm,
+        this.lineAmp,
+        this.lineSt,
+        this.lineTr,
+        this.lineTi,
+      );
+    } else {
+      ctx.procedural.renderMmodeLine(
+        scene,
+        beam,
+        spec,
+        S,
+        theta,
+        bin,
+        this.lineAmp,
+        this.lineSt,
+        this.lineTr,
+        this.lineTi,
+      );
+    }
     const cmmData = cmm
       ? sampleCmmLineVelocity(
           beam,
@@ -849,6 +962,18 @@ export class StripEngine {
     return line;
   }
 
+  private fillAmmSampleDepths(amm: ResolvedAnatomicalMmode, samples: number): Float64Array {
+    if (this.ammSampleDepths.length !== samples) this.ammSampleDepths = new Float64Array(samples);
+    const { p0, p1 } = amm;
+    for (let s = 0; s < samples; s++) {
+      const frac = (s + 0.5) / samples;
+      const x = p0.xCm + (p1.xCm - p0.xCm) * frac;
+      const y = p0.yCm + (p1.yCm - p0.yCm) * frac;
+      this.ammSampleDepths[s] = Math.hypot(x, y);
+    }
+    return this.ammSampleDepths;
+  }
+
   /** Form an M-mode column from its traced lines, pass it through the console and store it. */
   private writeMmodeColumn(
     col: number,
@@ -864,13 +989,15 @@ export class StripEngine {
       this.mmodeColumn = new Float32Array(S);
       this.mmodeGrey = new Uint8ClampedArray(S);
     }
+    const amm = this.mmodeAnatomical;
+    const stripDepthCm = amm ? amm.spanCm : spec.depthCm;
     if (
       !this.mmodeFrame ||
       this.mmodeFrame.spec.samples !== S ||
-      this.mmodeFrame.spec.depthCm !== spec.depthCm
+      this.mmodeFrame.spec.depthCm !== stripDepthCm
     ) {
       this.mmodeFrame = {
-        spec: { ...spec, lines: 1, samples: S },
+        spec: { ...spec, lines: 1, samples: S, depthCm: stripDepthCm },
         amplitude: this.mmodeColumn,
         structure: new Uint8Array(S),
         transmission: new Float32Array(S),
@@ -883,6 +1010,15 @@ export class StripEngine {
       t = src.t;
     const column = this.mmodeColumn;
     for (let s = 0; s < S; s++) column[s] = a[s]! + (b[s]! - a[s]!) * t;
+    let compensationOverride: Float64Array | undefined;
+    if (amm) {
+      // Pass true-depth console compensation + TGC at each AMM sample's physical transducer range rBeam
+      // directly into applyConsole so BOTH echo and receiver noise share the same true-depth amplification.
+      const depths = this.fillAmmSampleDepths(amm, S);
+      if (this.ammCompTrue.length !== S) this.ammCompTrue = new Float64Array(S);
+      consoleCompensationAtDepths(inp.settings, depths, S, this.ammCompTrue);
+      compensationOverride = this.ammCompTrue;
+    }
     const st = this.mmodeConsole;
     st.seed = (ctx.caseDef.seed + this.stripHead) | 0;
     st.frameIndex = 0;
@@ -890,12 +1026,14 @@ export class StripEngine {
     applyConsole(this.mmodeFrame, inp.settings, st, this.mmodeGrey, NO_ARTIFACTS, {
       noisePulses: pulses,
       edgeStep: S / spec.samples,
+      ...(compensationOverride ? { compensationOverride } : {}),
     });
     const cols = this.stripCols;
     const strip = this.stripMmode!;
     const grey = this.mmodeGrey;
     for (let s = 0; s < S; s++) strip[s * cols + col] = grey[s]!;
     this.mmodeGreyAcq = inp.settings;
+    this.mmodeGreyAmm = amm;
     const effColor = this.acquired ? effectiveColorSettings(this.acquired) : inp.color;
     // the colour from the nearer of the two traced lines, through the full 8-pulse Kasai estimator
     if (this.stripCmm)
@@ -978,6 +1116,7 @@ export class StripEngine {
         stripPhase: v.phase,
         stripBeatIndex: v.beatIndex,
         stripSampleTime: v.sampleTime,
+        anatomical: this.isAnatomical,
       },
       req,
       phaseMarks,
@@ -1000,9 +1139,14 @@ export class StripEngine {
     const sig = (s: AcquisitionSettings) => `${s.gainDb}|${s.dynamicRangeDb}|${s.grayMap}|${s.tgcDb.join(',')}`;
     const { samples, depthCm, focusCm } = frame.spec;
     const acqKey = `${sig(acq)}|${acq.frequencyMHz}|${acq.depthCompensationDbPerCmMHz}`;
-    const cacheKey = `${acqKey}>${sig(now)}|${samples}|${depthCm}|${focusCm}`;
+    const amm = this.mmodeGreyAmm ?? this.mmodeAnatomical;
+    const ammKey = amm
+      ? `|amm:${amm.p0.xCm.toFixed(3)},${amm.p0.yCm.toFixed(3)},${amm.p1.xCm.toFixed(3)},${amm.p1.yCm.toFixed(3)}`
+      : '';
+    const cacheKey = `${acqKey}>${sig(now)}|${samples}|${depthCm}|${focusCm}${ammKey}`;
     if (this.mmodeGreyLut?.cacheKey !== cacheKey) {
-      const lut = frozenGreyRemap(acq, now, frame.spec);
+      const depths = amm ? this.fillAmmSampleDepths(amm, samples) : undefined;
+      const lut = frozenGreyRemap(acq, now, frame.spec, depths, ammKey || undefined);
       this.mmodeGreyLut = { cacheKey, key: lut ? cacheKey : 'none', lut };
     }
     return this.mmodeGreyLut;
@@ -1093,6 +1237,12 @@ export class StripEngine {
         topValue: 0,
         bottomValue: acquired.depthCm,
         kind: 'm-mode',
+        ...(this.mmodeAnatomical
+          ? {
+              anatomical: true,
+              anatomicalAngleDeg: Math.round(this.mmodeAnatomical.angleDeg),
+            }
+          : {}),
       };
     }
     if (kind === 'spectral' && v.display && acquired) {

@@ -134,26 +134,62 @@ export function columnSource(
   const b0 = Math.floor(pos);
   const frac = pos - b0;
   if (targetVersion !== undefined) {
-    const vReach = Math.min(reach, 8);
+    const vReach = Math.min(reach, 16);
     const vLo = cache.distance(b0, -1, vReach, targetVersion);
     const vHi = cache.distance(b0 + 1, 1, vReach, targetVersion);
     if (vLo >= 0 && vHi >= 0) {
       const span = vLo + 1 + vHi;
-      return {
-        lo: cache.get(b0 - vLo)!,
-        hi: cache.get(b0 + 1 + vHi)!,
-        t: (vLo + frac) / span,
-        span,
-      };
+      if (span <= 16) {
+        return {
+          lo: cache.get(b0 - vLo)!,
+          hi: cache.get(b0 + 1 + vHi)!,
+          t: (vLo + frac) / span,
+          span,
+        };
+      }
     }
+    // Only commit to a one-sided targetVersion hold once targetVersion is already established
+    // nearby (>= 2 traced bins); on a brand-new R-wave with a single traced bin, fall back cleanly
+    // to a smooth older-version bracket (or unversioned dLo/dHi) instead of freezing at t = 0.
     const nearSingle = Math.min(vReach, 4);
-    if (vLo >= 0 && vLo <= nearSingle) {
+    if (
+      vLo >= 0 &&
+      vLo <= nearSingle &&
+      cache.distance(b0 - vLo - 1, -1, vReach, targetVersion) >= 0
+    ) {
       const l = cache.get(b0 - vLo)!;
       return { lo: l, hi: l, t: 0, span: vLo + 1 };
     }
-    if (vHi >= 0 && vHi <= nearSingle) {
+    if (
+      vHi >= 0 &&
+      vHi <= nearSingle &&
+      cache.distance(b0 + 1 + vHi + 1, 1, vReach, targetVersion) >= 0
+    ) {
       const l = cache.get(b0 + 1 + vHi)!;
       return { lo: l, hi: l, t: 0, span: vHi + 1 };
+    }
+    const vAt0 = cache.get(b0) ? cache.version(b0) : -1;
+    const vAt1 = cache.get(b0 + 1) ? cache.version(b0 + 1) : -1;
+    const fallbackVer =
+      vAt0 >= 0 && vAt0 !== targetVersion
+        ? vAt0
+        : vAt1 >= 0 && vAt1 !== targetVersion
+          ? vAt1
+          : -1;
+    if (fallbackVer >= 0) {
+      const aLo = cache.distance(b0, -1, vReach, fallbackVer);
+      const aHi = cache.distance(b0 + 1, 1, vReach, fallbackVer);
+      if (aLo >= 0 && aHi >= 0) {
+        const span = aLo + 1 + aHi;
+        if (span <= 16) {
+          return {
+            lo: cache.get(b0 - aLo)!,
+            hi: cache.get(b0 + 1 + aHi)!,
+            t: (aLo + frac) / span,
+            span,
+          };
+        }
+      }
     }
   }
   const dLo = cache.distance(b0, -1, reach);

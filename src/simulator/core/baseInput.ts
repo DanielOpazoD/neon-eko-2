@@ -1,4 +1,5 @@
 import type { SimInput } from './protocol';
+import { DEFAULT_ANATOMICAL_MMODE } from './anatomicalMmode';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { spectralDefaultsFor, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
@@ -23,6 +24,7 @@ export function baseInput(over: Partial<SimInput> = {}): SimInput {
     spectral: spectralDefaultsFor(isSpectralModality(mode) ? (mode as SpectralModality) : 'pw'),
     cursorThetaRad: 0,
     gateDepthCm: 9,
+    anatomicalMmode: { ...DEFAULT_ANATOMICAL_MMODE },
     quality: 'low',
     display: { width: 320, height: 260 },
     rendererBackend: 'procedural',

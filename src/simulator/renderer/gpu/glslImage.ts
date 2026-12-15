@@ -485,9 +485,8 @@ void main() {
   else if (uGrayMap == 4) {
     float vt = clamp((g - VIVID_TOE_LO) / (VIVID_TOE_HI - VIVID_TOE_LO), 0.0, 1.0);
     float vw = vt * vt * (3.0 - 2.0 * vt);
-    float vs = g * g * (3.0 - 2.0 * g);
     float vtoe = g * g;
-    g = vtoe + (vs - vtoe) * vw;
+    g = vtoe + (g - vtoe) * vw;
   }
   vec4 ids = texelFetch(uIds, ivec2(si, li), 0);
   float t = clamp(texelFetch(uEnv, ivec2(si, li), 0).g, 1e-4, 1.0);

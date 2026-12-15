@@ -740,7 +740,7 @@ export function canonicalControl(
   const control = aimedControl(view, heart, thorax);
   const adjusted =
     view.id === 'subcostal-ivc' && volume?.ivcOffset
-      ? shiftSubcostalIvcControl(view, heart, thorax, control, volume.ivcOffset)
+      ? shiftSubcostalIvcControl(view, heart, thorax, control, volume.ivcOffset, volume.rightAtrialCentre)
       : control;
   return { ...adjusted, grip: gripAt(adjusted) };
 }
@@ -751,6 +751,7 @@ function shiftSubcostalIvcControl(
   thorax: ThoraxModel,
   control: ProbeControl,
   ivcOffset: readonly [number, number, number],
+  rightAtrialCentre?: readonly [number, number, number],
 ): ProbeControl {
   const a = anchorsCached(heart);
   const axis = normalize(sub(a.ivcB, a.ivcA));
@@ -760,7 +761,22 @@ function shiftSubcostalIvcControl(
     heart.frame,
     dot(axis, view.planeRight) < 0 ? scale(axis, -1) : axis,
   );
-  return controlAimingAt(thorax, control.u, control.v, target, right, control.pressure);
+  // Solve the subcostal skin point on the CT ostium + RA plane (clamped inside the rib-free subxiphoid
+  // corridor) instead of reusing the shifted analytic control.u, so Rodero CT framing stays invariant.
+  const basePlane = canonicalPlane(view, heart);
+  const raCentre = heartToTorso(
+    heart.frame,
+    rightAtrialCentre ? v3(...rightAtrialCentre) : a.raCenter,
+  );
+  const rawN = cross(right, sub(raCentre, target));
+  const normal =
+    Math.hypot(rawN.x, rawN.y, rawN.z) > 1e-3
+      ? normalize(dot(rawN, basePlane.normal) < 0 ? scale(rawN, -1) : rawN)
+      : basePlane.normal;
+  const onPlane = skinPointOnPlane(thorax, { target, normal }, view.skin, 2.0);
+  const u = Math.max(-0.5, Math.min(1.5, onPlane.u));
+  const v = Math.min(COSTAL_MARGIN_V, onPlane.v);
+  return controlAimingAt(thorax, u, v, target, right, control.pressure);
 }
 
 /**

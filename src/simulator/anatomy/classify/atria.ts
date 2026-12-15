@@ -602,7 +602,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   );
   c.raaEpi = dRaa - LAA_WALL_CM;
   const dSvc = svcDistance(A, x, y, z);
-  const dIvc = ivcDistance(A, hp.ivcCollapse, x, y, z);
+  const dIvc = ivcDistance(A, hp.ivcCollapse, x, y, z, Boolean(m.atrialVolumeReference));
   if (
     !inSeptum &&
     dFreeRaWall < 0.22 &&

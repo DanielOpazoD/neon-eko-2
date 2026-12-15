@@ -96,7 +96,7 @@ export const TISSUE_PROPS: Record<number, TissueProps> = {
     grain: 4,
     name: 'fibrous annulus',
   },
-  [Tissue.Chordae]: { reflect: 0.3, specular: 0.4, attenuation: 0.8, grain: 5, name: 'chordae' },
+  [Tissue.Chordae]: { reflect: 0.48, specular: 0.72, attenuation: 0.8, grain: 5, name: 'chordae' },
 };
 
 /**

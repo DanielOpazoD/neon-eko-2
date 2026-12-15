@@ -73,8 +73,38 @@ export function papillaryFibreGain(dz: number): number {
 /** Backscatter heterogeneity: spatial frequency (cycles/cm) and peak-to-peak depth (dB) per tissue. */
 export const HETERO_FREQ = 1.6;
 export const HETERO_DB_MYO = 6;
-export const HETERO_DB_LIVER = 4;
+export const HETERO_DB_LIVER = 6.5;
 export const HETERO_DB_MUSCLE = 4;
+/** Fine-scale lobular heterogeneity octave for homogeneous salt-and-pepper hepatic parenchyma (cycles/cm, peak-to-peak dB). */
+export const LIVER_FINE_FREQ = 4.5;
+export const LIVER_FINE_DB = 6;
+export const LIVER_FINE_OFFSET: readonly [number, number, number] = [19.3, 7.1, 13.7];
+/**
+ * Laminar myocardial fiber-sheet coordinate scaling: elongates heterogeneity and coherent grains along the local
+ * wall tangent (0.55×) and compresses them transmurally across the wall normal (1.55×) for fibrous striations.
+ */
+export const MYO_SHEET_TANG_SCALE = 0.55;
+export const MYO_SHEET_NORM_SCALE = 1.55;
+/**
+ * Excess myocardial backscatter thresholds (1.5 → 3.0 dB linear amplitude) over which hypertrophic/infiltrative
+ * myocardium transitions smoothly from uniform elevation to patchy ground-glass myofiber disarray with mid-wall emphasis.
+ */
+export const MYO_DISARRAY_IB_MIN = Math.pow(10, 1.5 / 20);
+export const MYO_DISARRAY_IB_FULL = Math.pow(10, 3.0 / 20);
+export function myoDisarrayGain(myoIb: number, heteroNoise: number, transmural: number): number {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return myoIb;
+  const r = Math.min(
+    1,
+    (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN),
+  );
+  const blend = r * r * (3 - 2 * r);
+  const u = Math.max(0, Math.min(1, (heteroNoise - 0.25) / 0.6));
+  const mod = 0.55 + 0.9 * u * u * (3 - 2 * u);
+  const mid = transmural >= 0 ? Math.max(0, 1 - 4 * (transmural - 0.5) * (transmural - 0.5)) : 0.5;
+  const tw = 0.78 + 0.52 * mid;
+  const patchy = 1 + (myoIb - 1) * mod * tw;
+  return myoIb + (patchy - myoIb) * blend;
+}
 /** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
 export const HETERO_DB_CARDIAC_FIBROUS = 12;
 export const FIBROUS_CENTRE_DB = -2;
@@ -148,8 +178,14 @@ export const REVERB_GAIN = 0.9;
  * 98, the far background beyond 8 mm from the heart at 79). Until then the floor followed the A-line period, which for
  * a pleura 8 cm deep meant a flat 0.011 for the whole far field: a black band beside the lateral wall.
  */
-export const REVERB_DIFFUSE = 0.35;
-export const REVERB_DIFFUSE_DECAY_CM = 1.5;
+export const REVERB_DIFFUSE = 0.19;
+export const REVERB_DIFFUSE_DECAY_CM = 1.15;
+/** Depth decay (cm) of chest-wall clutter past the pleural line inside the shadowed lung dead zone. */
+export const LUNG_CLUTTER_DECAY_CM = 2.5;
+/** Attenuation of chest-wall clutter behind the pleura: element directivity × smooth decay past lung entry. */
+export function lungClutterDecay(rCm: number, entryCm: number, steerG: number): number {
+  return steerG * Math.exp(-Math.max(0, rCm - entryCm) / LUNG_CLUTTER_DECAY_CM);
+}
 /** Noise that modulates the diffuse reverberation floor: base + amplitude · lattice(line·f, r·f, z). */
 export const REVERB_MOD_BASE = 0.4;
 export const REVERB_MOD_AMP = 0.6;
@@ -329,7 +365,7 @@ export function bloodShiftCells(frame: number): number {
  * lattice at each tissue's grain frequency (`TISSUE_PROPS.grain`, cycles/cm): where it rises above GRAIN_THRESHOLD a
  * coherent echo of up to GRAIN_GAIN × σ is added, the same in every compounding look.
  */
-export const GRAIN_GAIN = 4.8;
+export const GRAIN_GAIN = 4.5;
 export const GRAIN_THRESHOLD = 0.72;
 export const GRAIN_OFFSET: readonly [number, number, number] = [43.1, 17.7, 61.3];
 /** Lattice offsets of the two-term complex scatterer phasor (decision 52); the M-mode line uses the same. */
@@ -403,10 +439,11 @@ export function contactCoupling(contact: number): number {
 export const CLUTTER_MAX_CM = 4.5;
 export const CLUTTER_DECAY_CM = 0.8;
 export const CLUTTER_ARC_DECAY_CM = 1.8;
-export const CLUTTER_THI_NEAR_SCALE = 0.55;
+export const CLUTTER_THI_NEAR_SCALE = 0.38;
+export const CLUTTER_HAZE_THI_CAP = 0.55;
 export const CLUTTER_FUND_NEAR_SCALE = 1.15;
 export const CLUTTER_ARC_FUND_GAIN = 0.32;
-export const CLUTTER_ARC_THI_GAIN = 0.06;
+export const CLUTTER_ARC_THI_GAIN = 0.11;
 export const CLUTTER_ARC_WIDTH = 0.18;
 export const CLUTTER_BASE = 0.15;
 export const CLUTTER_AMP = 0.5;
@@ -458,7 +495,7 @@ export function chestWallDiffuseHaze(rCm: number, chestWallCm: number, harm: num
   const envelope = 1 - loss * delay / (wall + delay);
   if (harm <= 0.5) return CLUTTER_HAZE * envelope;
   const knee = 0.05;
-  const excess = Math.max(0, envelope - (CLUTTER_THI_NEAR_SCALE - knee));
+  const excess = Math.max(0, envelope - (CLUTTER_HAZE_THI_CAP - knee));
   return CLUTTER_HAZE * (envelope - excess * excess / (knee + excess));
 }
 // Assumed length scale for an unresolved secondary return beyond the LV endocardium.
@@ -758,9 +795,19 @@ export function valveSnapTrail(tissue: number, snap: number, specular: number): 
   return tissue === Tissue.Valve && snap > 0 ? VALVE_SNAP_TRAIL_GAIN * snap * specular : 0;
 }
 
-/** Transducer ring-down in the first samples: gain · (1 − r / extent). */
-export const RINGDOWN_CM = 0.35;
-export const RINGDOWN_GAIN = 0.05;
+/** Transducer piezoelectric ring-down in the near field: exponentially damped concentric arcs fading to 0 at RINGDOWN_CM. */
+export const RINGDOWN_CM = 0.95;
+export const RINGDOWN_GAIN = 0.15;
+export const RINGDOWN_DECAY_CM = 0.34;
+export const RINGDOWN_PERIOD_CM = 0.24;
+
+export function transducerRingdown(rCm: number): number {
+  if (rCm < 0 || rCm >= RINGDOWN_CM) return 0;
+  const fade = 1 - rCm / RINGDOWN_CM;
+  const env = Math.exp(-rCm / RINGDOWN_DECAY_CM) * fade * fade;
+  const wave = Math.cos((Math.PI * rCm) / RINGDOWN_PERIOD_CM);
+  return RINGDOWN_GAIN * env * (0.28 + 0.72 * wave * wave);
+}
 
 export function pleuralReverberation(
   rCm: number,
@@ -833,6 +880,13 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   HETERO_DB_MYO,
   HETERO_DB_LIVER,
   HETERO_DB_MUSCLE,
+  LIVER_FINE_FREQ,
+  LIVER_FINE_DB,
+  LIVER_FINE_OFFSET,
+  MYO_SHEET_TANG_SCALE,
+  MYO_SHEET_NORM_SCALE,
+  MYO_DISARRAY_IB_MIN,
+  MYO_DISARRAY_IB_FULL,
   HETERO_DB_CARDIAC_FIBROUS,
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,
@@ -856,6 +910,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   REVERB_GAIN,
   REVERB_DIFFUSE,
   REVERB_DIFFUSE_DECAY_CM,
+  LUNG_CLUTTER_DECAY_CM,
   REVERB_MOD_BASE,
   REVERB_MOD_AMP,
   REVERB_MOD_LINE_FREQ,
@@ -902,6 +957,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CLUTTER_DECAY_CM,
   CLUTTER_ARC_DECAY_CM,
   CLUTTER_THI_NEAR_SCALE,
+  CLUTTER_HAZE_THI_CAP,
   CLUTTER_FUND_NEAR_SCALE,
   CLUTTER_ARC_FUND_GAIN,
   CLUTTER_ARC_THI_GAIN,
@@ -920,6 +976,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CLUTTER_IM_B,
   RINGDOWN_CM,
   RINGDOWN_GAIN,
+  RINGDOWN_DECAY_CM,
+  RINGDOWN_PERIOD_CM,
   FOCUS_HALF_APERTURE_MM,
   COMPOUND_STEER_RAD,
   FOCUS_HALF_ELEVATION_MM,

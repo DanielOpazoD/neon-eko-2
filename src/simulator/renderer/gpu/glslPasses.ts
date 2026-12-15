@@ -78,9 +78,10 @@ float heteroDb(int t) {
 float grainAbove(float g) { return g > GRAIN_THRESHOLD ? (g - GRAIN_THRESHOLD) / (1.0 - GRAIN_THRESHOLD) : 0.0; }
 
 // incoherent backscatter σ and coherent interface echo of a classified sample, before attenuation
-void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float ctSeptalWeight, float sc, out float sigma, out float specular) {
+void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float ctSeptalWeight, float sc, out float sigma, out float specular) {
   vec4 props = uTissue[tissue];
   sigma = props.x;
+  bool applyMyoIb = false;
   if (tissue == T_BLOOD && HARM > 0.5) sigma *= BLOOD_HARMONIC_SIGMA;
   if (tissue == T_MYO) {
     if ((structure >= S_LV_SEPT && structure <= S_LV_APEX) || structure == S_RV_WALL) {
@@ -100,14 +101,14 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
         gMyo = sqrt(gMyo * gMyo + RV_CROSS_FIBRE_POWER * max(0.0, 1.0 - incidence));
       }
       sigma *= gMyo;
-      if (structure != S_RV_WALL) sigma *= MYO_IB;
+      if (structure != S_RV_WALL) applyMyoIb = true;
       // old infarct: the fibrotic, akinetic compact myocardium scatters more (sliceRenderer.ts acoustic)
       if (SCAR_IB_DB > 0.0 && scar > 0.0) sigma *= pow(10.0, SCAR_IB_DB * scar / 20.0);
     } else if (structure == S_PAP || structure == S_RV_PAP) {
       float gPap = papillaryFibreGain(dirH.z);
       if (sc > 0.0) gPap = 0.5 * gPap + 0.25 * papillaryFibreGain(dirHP.z) + 0.25 * papillaryFibreGain(dirHM.z);
       sigma *= gPap;
-      if (structure == S_PAP) sigma *= MYO_IB;
+      if (structure == S_PAP) applyMyoIb = true;
     } else if (structure != S_LA_WALL && structure != S_RA_WALL && structure != S_IAS) {
       float nd2 = sc > 0.0 ? 0.5 * nd * nd + 0.25 * ndP * ndP + 0.25 * ndM * ndM : nd * nd;
       sigma *= MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * nd2;
@@ -146,10 +147,22 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   float het = connective ? HETERO_DB_CARDIAC_FIBROUS : heteroDb(tissue);
   float interfaceGain = 1.0;
   if (het > 0.0) {
-    float patchValue = lat(m * HETERO_FREQ + HETERO_OFFSET, 2);
-    float materialGain = pow(10.0, ((patchValue - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0.0)) / 20.0);
+    vec3 hm = m;
+    if (tissue == T_MYO && structure >= S_LV_SEPT && structure <= S_LV_APEX) {
+      hm = MYO_SHEET_TANG_SCALE * m + (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * dot(m, sn) * sn;
+    }
+    float patchValue = lat(hm * HETERO_FREQ + HETERO_OFFSET, 2);
+    float contrastDb = (patchValue - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0.0);
+    if (tissue == T_LIVER) {
+      float fineValue = lat(hm * LIVER_FINE_FREQ + LIVER_FINE_OFFSET, 1);
+      contrastDb += (fineValue - 0.5) * LIVER_FINE_DB;
+    }
+    float materialGain = pow(10.0, contrastDb / 20.0);
     sigma *= materialGain;
+    if (applyMyoIb) sigma *= myoDisarrayGain(MYO_IB, patchValue, transmural);
     if (inHeart && (connective || tissue == T_MYO)) interfaceGain = materialGain;
+  } else if (applyMyoIb) {
+    sigma *= MYO_IB;
   }
   if (extra > 0.0) sigma += extra * CALCIUM_GAIN * (CALCIUM_BASE + CALCIUM_AMP * lat(m * CALCIUM_FREQ + CALCIUM_OFFSET, 1));
   specular = 0.0;
@@ -248,7 +261,7 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
   }
   float sigma, specular;
-  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, s.ctSeptalWeight, sc, sigma, specular);
+  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, s.ctSeptalWeight, sc, sigma, specular);
   // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
   vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
   // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills (decision 147)
@@ -265,10 +278,10 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     sigma *= diffuseFill;
     specular *= wm;
   }
-  // and a cord by the fraction it fills (decision 227)
+  // and a cord by the fraction it fills (decision 227); center elevation plane scales incoherent scatter by sqrt(wc)
   if (s.tissue == T_CHORDAE) {
     float wc = cordWeight(dot(s.n, nrm), e);
-    sigma *= wc;
+    sigma *= uElevK == 0.0 ? sqrt(wc) : wc;
     specular *= wc;
   }
 `;
@@ -336,8 +349,8 @@ ${GLSL_PASS_A_ECHO}
     vec3 la = inHeart ? vec3(dot(bL, ex), dot(bL, ey), dot(bL, ez)) : bL;
     vec3 sm = s.m;
     if (s.tissue == T_BLOOD) sm.x += BLOOD_SHIFT / SCATTER_FREQ;
-    // parenchyma holds strong scatterers too (decision 356)
-    bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE || s.tissue == T_LIVER;
+    // parenchyma holds strong scatterers too (decision 356); liver uses double-scale heterogeneity without bright spikes
+    bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE;
     vec2 z = scatterPhasor(vec3(dot(sm, fa), dot(sm, la), dot(sm, nrm)), ct, sn, r, dr, r * (SECTOR / LINES), e * uScatElev, parenchyma ? uScatStrong : 0.0);
     zr = z.x;
     zi = z.y;
@@ -359,10 +372,15 @@ ${GLSL_PASS_A_ECHO}
   // across the plane its cell is the slice thickness where that is coarser, as for the scatterer phasor
   float gcoef = 0.0;
 #ifndef SCATTER_FIELD
-  // point scatterers draw parenchyma's bright grains with their strong scatterers instead (decision 356)
-  if (s.tissue == T_MYO || s.tissue == T_MUSCLE || s.tissue == T_LIVER) {
+  // point scatterers draw parenchyma's bright grains with their strong scatterers instead (decision 356);
+  // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
+  if (s.tissue == T_MYO || s.tissue == T_MUSCLE) {
     float gf = props.w;
-    vec3 gq = s.m * gf - (gf - min(gf, scatterElevFreq)) * dot(s.m, nrm) * nrm + GRAIN_OFFSET;
+    vec3 gMat = s.m;
+    if (s.tissue == T_MYO && s.structure >= S_LV_SEPT && s.structure <= S_LV_APEX) {
+      gMat = MYO_SHEET_TANG_SCALE * s.m + (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * dot(s.m, s.n) * s.n;
+    }
+    vec3 gq = gMat * gf - (gf - min(gf, scatterElevFreq)) * dot(gMat, nrm) * nrm + GRAIN_OFFSET;
     // the slice holds two or three grain cells across, whose coherent echoes add: the mean (¼ ½ ¼) of three
     // independent grain fields, as in the CPU renderer (grainCoef)
     gcoef = 0.25 * grainAbove(lat(gq, 0)) + 0.5 * grainAbove(lat(gq, 1)) + 0.25 * grainAbove(lat(gq, 2));
@@ -606,7 +624,7 @@ void main() {
     // or past the heart's surface what it had there (decision 312)
     if (CLUTTER > 0.0) {
       float softR = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * F_ATTEN * r);
-      amp += chestWallClutter(li, r) * (clutterWall < 0.0 ? min(softR, lungEntryT) : drop * softR * clutterWall);
+      amp += chestWallClutter(li, r) * (clutterWall < 0.0 ? min(softR, lungEntryT) : drop * softR * clutterWall) * lungClutterDecay(r, lungEntryR, steerG);
     }
     vec4 zp = reverbPhasors(li, r);
     outSig = vec4(amp * zp.x, 0.0, amp * zp.y, 1.0);
@@ -766,7 +784,7 @@ void main() {
     cm *= (clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall) / transmission;
   }
   vec3 cc = vec3(B_OX * CLUTTER_FREQ + float(li) * CLUTTER_LINE_FREQ, B_OY * CLUTTER_FREQ + B_OZ * CLUTTER_FREQ, r * SCATTER_FREQ);
-  float ringDown = r < RINGDOWN_CM ? RINGDOWN_GAIN * (1.0 - r / RINGDOWN_CM) : 0.0; // transducer ring-down
+  float ringDown = transducerRingdown(r); // concentric near-field transducer ring-down
   // one complex signal per compounding look: the scatterer and clutter phasors differ, the coherent echoes (specular,
   // grain, ring-down) do not (decision 145)
   float coh = specular + grain + ringDown;

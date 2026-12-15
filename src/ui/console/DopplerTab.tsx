@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { autoOptimizeSpectralScale } from './spectralAutoOpt';
+import {
+  AMM_MAX_LENGTH_CM,
+  AMM_MIN_LENGTH_CM,
+  AMM_MIN_PIVOT_Y_CM,
+  AMM_PIVOT_THETA_FRAC,
+} from '@/simulator/core/anatomicalMmode';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import {
   PW_HPRF_MAX_SCALE_MPS,
@@ -112,14 +118,17 @@ function SweepRow(props: { value: number; onChange: (mmPerS: number) => void; di
 export function DopplerTab() {
   const s = useSimStore(
     useShallow((st) => ({
+      anatomicalMmode: st.anatomicalMmode,
       color: st.color,
       colorBoxCustom: st.colorBoxCustom,
       cursorThetaRad: st.cursorThetaRad,
       frozen: st.frozen,
       gateDepthCm: st.gateDepthCm,
       modality: st.modality,
+      resetAnatomicalMmode: st.resetAnatomicalMmode,
       resetColorBox: st.resetColorBox,
       sessionEpoch: st.sessionEpoch,
+      setAnatomicalMmode: st.setAnatomicalMmode,
       setColor: st.setColor,
       setCursor: st.setCursor,
       setModality: st.setModality,
@@ -488,18 +497,100 @@ export function DopplerTab() {
   }
 
   if (mod === 'm-mode') {
+    const amm = s.anatomicalMmode;
+    const halfRad = ((s.settings.sectorDeg * Math.PI) / 180) * 0.5 * AMM_PIVOT_THETA_FRAC;
+    const latMax = Math.max(
+      1,
+      Math.round(Math.max(2, amm.yCm) * Math.tan(halfRad) * 10) / 10,
+    );
+    const depthMax = Math.max(AMM_MIN_PIVOT_Y_CM + 0.5, s.settings.depthCm - 1);
     return (
-      <Section title="Modo M">
+      <Section
+        title="Modo M"
+        tip={
+          amm.enabled
+            ? tip('Arrastra los extremos para rotar la línea anatómica o el centro para trasladarla.')
+            : undefined
+        }
+      >
+        <div className="row">
+          <label>Cursor</label>
+          <Segmented
+            ariaLabel="Tipo de cursor Modo M"
+            value={amm.enabled ? 'amm' : 'standard'}
+            disabled={s.closed || s.frozen}
+            onChange={(v) => s.setAnatomicalMmode({ enabled: v === 'amm' })}
+            options={[
+              { id: 'standard', label: 'Estándar' },
+              { id: 'amm', label: 'Anatómico (AMM)' },
+            ]}
+          />
+        </div>
         <SweepRow value={s.spectral.sweepSpeedMmPerS} disabled={s.closed || s.frozen} onChange={setSweep} />
-        <Slider
-          label="Ángulo del cursor"
-          value={(s.cursorThetaRad * 180) / Math.PI}
-          min={-s.settings.sectorDeg / 2}
-          max={s.settings.sectorDeg / 2}
-          unit="°"
-          disabled={s.closed || s.frozen}
-          onChange={(v) => s.setCursor((v * Math.PI) / 180)}
-        />
+        {amm.enabled ? (
+          <>
+            <Slider
+              label="Ángulo"
+              value={amm.angleDeg}
+              min={-90}
+              max={90}
+              step={1}
+              format={(v) => `${Math.round(v) > 0 ? '+' : ''}${Math.round(v)}°`}
+              disabled={s.closed || s.frozen}
+              onChange={(v) => s.setAnatomicalMmode({ angleDeg: v })}
+            />
+            <Slider
+              label="Posición lateral"
+              value={amm.xCm}
+              min={-latMax}
+              max={latMax}
+              step={0.2}
+              format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} cm`}
+              disabled={s.closed || s.frozen}
+              onChange={(v) => s.setAnatomicalMmode({ xCm: v })}
+            />
+            <Slider
+              label="Profundidad"
+              value={amm.yCm}
+              min={AMM_MIN_PIVOT_Y_CM}
+              max={depthMax}
+              step={0.2}
+              format={(v) => `${v.toFixed(1)} cm`}
+              disabled={s.closed || s.frozen}
+              onChange={(v) => s.setAnatomicalMmode({ yCm: v })}
+            />
+            <Slider
+              label="Longitud"
+              value={amm.lengthCm}
+              min={AMM_MIN_LENGTH_CM}
+              max={AMM_MAX_LENGTH_CM}
+              step={0.5}
+              format={(v) => `${v.toFixed(1)} cm`}
+              disabled={s.closed || s.frozen}
+              onChange={(v) => s.setAnatomicalMmode({ lengthCm: v })}
+            />
+            <div className="row end">
+              <button
+                type="button"
+                className="ghost"
+                disabled={s.closed || s.frozen}
+                onClick={() => s.resetAnatomicalMmode()}
+              >
+                Centrar
+              </button>
+            </div>
+          </>
+        ) : (
+          <Slider
+            label="Ángulo del cursor"
+            value={(s.cursorThetaRad * 180) / Math.PI}
+            min={-s.settings.sectorDeg / 2}
+            max={s.settings.sectorDeg / 2}
+            unit="°"
+            disabled={s.closed || s.frozen}
+            onChange={(v) => s.setCursor((v * Math.PI) / 180)}
+          />
+        )}
         <div className="row end">
           <button
             type="button"

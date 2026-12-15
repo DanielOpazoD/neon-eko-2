@@ -1,4 +1,5 @@
 import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
+import { DEFAULT_ANATOMICAL_MMODE } from '@/simulator/core/anatomicalMmode';
 import { renumberMarkers } from '../review';
 import { modePolicy } from '../modePolicy';
 import { cancelPendingPresets } from './helpers';
@@ -90,6 +91,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       spectralByMode: {},
       cursorThetaRad: i.cursorThetaRad,
       gateDepthCm: i.gateDepthCm,
+      anatomicalMmode: i.anatomicalMmode ? { ...i.anatomicalMmode } : { ...DEFAULT_ANATOMICAL_MMODE },
       quality: i.quality,
       rendererBackend: i.rendererBackend,
       anatomy: i.anatomy ?? 'analytic',

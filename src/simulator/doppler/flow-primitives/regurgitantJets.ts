@@ -405,11 +405,26 @@ export function mitralRegurgitantOrigin(p: FlowFieldParams, hp: HeartPose): Vec3
   });
   const a = tips[0]!,
     b = tips[1]!;
-  const point = {
-    x: (a[0] + b[0]) * 0.5 - hp.swingX,
-    y: (a[1] + b[1]) * 0.5,
-    z: (a[2] + b[2]) * 0.5,
-  };
+  const samBlend = hp.valves.mitral.samBlend;
+  let point: Vec3;
+  if (samBlend > 0 && !p.anatomy) {
+    // During SAM, the anterior leaflet tip swings anteriorly/apically into the LVOT while the
+    // posterior coaptation leak stays anchored near the posterior leaflet tip / annular plane.
+    const samW = Math.min(1, samBlend);
+    const wPostXY = 0.5 + 0.12 * samW;
+    const wPostZ = 0.5 + 0.22 * samW;
+    point = {
+      x: a[0] * (1 - wPostXY) + b[0] * wPostXY - hp.swingX,
+      y: a[1] * (1 - wPostXY) + b[1] * wPostXY,
+      z: Math.min(hp.zAnn + 0.85, a[2] * (1 - wPostZ) + b[2] * wPostZ),
+    };
+  } else {
+    point = {
+      x: (a[0] + b[0]) * 0.5 - hp.swingX,
+      y: (a[1] + b[1]) * 0.5,
+      z: (a[2] + b[2]) * 0.5,
+    };
+  }
   orifices.set(hp, { anatomy: p.anatomy, point });
   return point;
 }
