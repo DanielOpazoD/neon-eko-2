@@ -50,6 +50,20 @@ export const NOISE_POWER_GATE = 2.5;
 /** Net post-filter blood power, relative to the receiver noise floor, for the colour write envelope. */
 export const BLOOD_SNR_KNEE = 6;
 export const BLOOD_SNR_RELIABLE = 10;
+/**
+ * 2D Color Doppler turbulent soft-entry bounds (mirrored 1:1 in `GLSL_DOPPLER_SHADE_FRAG`):
+ * broadband turbulent jets lose ~3/8 of packet power in the 3-basis Legendre wall filter and drop
+ * below `NOISE_COHERENCE`, so a hard cutoff at `BLOOD_SNR_RELIABLE * NOISE_POWER` (0.20) punches
+ * holes in the jet core. High-passband turbulent blood (`passband` across `[0.55, 0.65]`, effectively
+ * requiring `passband > 0.60` to reach `COLOR_THRESHOLD` at 0 dB) enters smoothly across
+ * `BLOOD_SNR_KNEE * NOISE_POWER` (0.12) to `TURB_SOFT_SNR_HI * NOISE_POWER` (0.16), gated on a
+ * pre-gain echo floor (`TURB_SOFT_RAW_FLOOR_SNR..BLOOD_SNR_KNEE`) so thermal noise stays zero even
+ * at +20 dB and stationary/slow tissue clutter (`passband = 0`) is strictly unaffected.
+ */
+export const TURB_SOFT_PASSBAND_LO = 0.55;
+export const TURB_SOFT_PASSBAND_HI = 0.65;
+export const TURB_SOFT_SNR_HI = 8;
+export const TURB_SOFT_RAW_FLOOR_SNR = 4;
 
 /** Receiver write strength from measured lag-zero power (already noise-subtracted) and lag-one coherence. */
 export function colorPacketStrength(
@@ -72,6 +86,40 @@ export function colorPacketStrength(
   const reliable = pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, rawPower);
   // The display uses amplitude gain. Enter the RMS envelope smoothly only for passband echoes above noise.
   return Math.min(1, gain * (rawPower + reliable * (Math.sqrt(rawPower) - rawPower)));
+}
+
+/**
+ * 2D Color Doppler receiver write strength (CPU mirror of `GLSL_DOPPLER_SHADE_FRAG`'s `colorPacketStrength2d`).
+ * Identical to `colorPacketStrength` for coherent flow (`coherence >= NOISE_COHERENCE`), tissue/valve clutter
+ * (`passband = 0`), wall-filtered slow blood (`passband <= TURB_SOFT_PASSBAND_LO`), and strong echoes
+ * (`gain * rawPower >= gate`), while replacing the discontinuous step at `rawPower = 0.20` with a smooth
+ * turbulent entry for high-passband broadband blood jets.
+ */
+export function colorPacketStrength2d(
+  rawPower: number,
+  coherence: number,
+  gain: number,
+  passband: number,
+  threshold: number,
+): number {
+  const safeRaw = Math.max(0, rawPower);
+  const pass = smoothstep(0.25, 0.5, passband);
+  const linear = gain * safeRaw;
+  const clutterGate = NOISE_POWER_GATE * threshold;
+  const noiseGate = BLOOD_SNR_RELIABLE * NOISE_POWER;
+  const gate = clutterGate + pass * (noiseGate - clutterGate);
+  const reliable =
+    pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, safeRaw);
+  const env = Math.min(1, gain * (safeRaw + reliable * (Math.sqrt(safeRaw) - safeRaw)));
+  if (coherence < NOISE_COHERENCE && linear < gate) {
+    const turbPass = smoothstep(TURB_SOFT_PASSBAND_LO, TURB_SOFT_PASSBAND_HI, passband);
+    const soft =
+      turbPass *
+      smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, TURB_SOFT_SNR_HI * NOISE_POWER, linear) *
+      smoothstep(TURB_SOFT_RAW_FLOOR_SNR * NOISE_POWER, BLOOD_SNR_KNEE * NOISE_POWER, safeRaw);
+    return env * soft;
+  }
+  return env;
 }
 
 /** 1 − |R1|/R0 of a strong laminar flow: the transit jitter and the receiver noise alone. */
