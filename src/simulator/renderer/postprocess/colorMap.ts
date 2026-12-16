@@ -157,7 +157,10 @@ export const COLOR_BLEND = 0.78;
 export const COLOR_TISSUE_PRIO_LO = 86;
 export const COLOR_TISSUE_PRIO_HI = 154;
 
-/** Share (0..1) of the palette's variance green mixed into a sample: 0 up to VARIANCE_MIN, 1 once saturated. */
+/**
+ * Base share (0..1) of the palette's variance green before high-speed (`|t| → 1`) peak tempering in `colorMap`:
+ * 0 up to VARIANCE_MIN, ramping linearly at VARIANCE_GAIN to 1 once saturated.
+ */
 export function colorVarianceBlend(
   variance: number,
   palette: ColorPaletteId = COLOR_PALETTE_DEFAULT,

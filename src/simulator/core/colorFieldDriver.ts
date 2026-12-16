@@ -203,8 +203,8 @@ const MR_ELEV_LV_SLICE_MULT = 3.0;
 /** Short-axis guard: skip elevation integration when the plane normal aligns with the LV long axis (e.g. PSAX). */
 const MR_ELEV_MAX_ABS_NHZ = 0.65;
 /** Distance behind mitral annulus (cm) over which off-plane LA elevation smoothly fades to preserve focused-view area. */
-const MR_ELEV_LA_FADE_START_CM = 1.2;
-const MR_ELEV_LA_FADE_END_CM = 2.28;
+const MR_ELEV_LA_FADE_START_CM = 1.1;
+const MR_ELEV_LA_FADE_END_CM = 2.1;
 /** Depth-invariant Gaussian beam weights at ±0.5·eStep and ±1.0·eStep (monotonic off-plane decay). */
 const MR_ELEV_LA_W1 = Math.exp(-0.5 * (1.0 / 1.14) ** 2);
 const MR_ELEV_LA_W2 = Math.exp(-0.5 * (2.0 / 1.14) ** 2);
@@ -266,19 +266,34 @@ function integrateMrElevationSlice(
     if (d2 > coarseBound * coarseBound || hz < orig.z - MR_ELEV_LV_MAX_STEP_CM) return;
   }
 
+  const samActive = isLa && hp.valves.mitral.samBlend > 0 && !flow.anatomy;
+  const rPocket = samActive ? 1.1 : 0.75;
+  const rPocketSq = rPocket * rPocket;
+  const zMinPocket = samActive ? Math.min(orig.z - 1.1, hp.zAnn - 0.35) : orig.z - 1.1;
+  const pocketReach = rPocket + MR_ELEV_LV_MAX_STEP_CM;
+  const nearPocketPisa =
+    isLa &&
+    hasMrOrifice &&
+    hz > orig.z - MR_ELEV_LV_MAX_STEP_CM &&
+    hz < orig.z + 1.1 + MR_ELEV_LV_MAX_STEP_CM &&
+    dx0 * dx0 + dy0 * dy0 < pocketReach * pocketReach;
+
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
   const w1 = (isLa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
-  const maxV1 = w1 * mrV;
-  if (w1 <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
+  const w1Bound = (isLa && !nearPocketPisa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
+  const maxV1 = w1Bound * mrV;
+  if (w1Bound <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
 
-  const eStep = isLa
-    ? Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r))
-    : Math.min(MR_ELEV_LV_MAX_STEP_CM, MR_ELEV_LV_SLICE_MULT * sliceHalfWidthCm(r));
+  const sliceHalf = sliceHalfWidthCm(r);
+  const eStepLa = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalf);
+  const eStepLv = Math.min(MR_ELEV_LV_MAX_STEP_CM, MR_ELEV_LV_SLICE_MULT * sliceHalf);
+  const eStep = !isLa || (nearPocketPisa && hz > orig.z) ? eStepLv : eStepLa;
   if (!isLa) {
     const tightBound = mrPisaRMax + eStep;
     if (d2 > tightBound * tightBound || hz < orig.z - eStep) return;
   }
   const w2 = (isLa ? MR_ELEV_LA_W2 : MR_ELEV_LV_W2) * zScale;
+  const w2Bound = (isLa && !nearPocketPisa ? MR_ELEV_LA_W2 : MR_ELEV_LV_W2) * zScale;
   const pisaRMaxSq = mrPisaRMax * mrPisaRMax;
   const pisaK = mrQ / (200 * Math.PI);
   const tmp = MR_ELEV_TMP;
@@ -286,8 +301,9 @@ function integrateMrElevationSlice(
   for (let k = 0; k < 2; k++) {
     const offAbs = k === 0 ? 0.5 * eStep : eStep;
     const w = k === 0 ? w1 : w2;
-    if (w <= 0.01) continue;
-    const maxV = w * mrV;
+    const wBound = k === 0 ? w1Bound : w2Bound;
+    if (wBound <= 0.01) continue;
+    const maxV = wBound * mrV;
     if (maxV * maxV <= bestSpeedSq) continue;
 
     for (let s = -1; s <= 1; s += 2) {
@@ -297,18 +313,17 @@ function integrateMrElevationSlice(
       const ez = hz + hb.nhz * off;
       let mask: number;
       let sampleW = w;
+      let isPocketPisa = false;
       if (isLa) {
         const dex = ex - orig.x;
         const dey = ey - orig.y;
-        const samActive = hp.valves.mitral.samBlend > 0 && !flow.anatomy;
-        const zMinPocket = samActive ? Math.min(orig.z - 1.1, hp.zAnn - 0.35) : orig.z - 1.1;
-        const rPocketSq = samActive ? 1.1 * 1.1 : 0.75 * 0.75;
         const inPocket =
           hasMrOrifice && ez > zMinPocket && ez < orig.z + 1.1 && dex * dex + dey * dey < rPocketSq;
         if (ez > orig.z && !inPocket) continue;
         // Inside the prolapse pocket on the proximal PISA side (ez > orig.z), keep weight continuous
         // with the adjacent LvCavity PISA elevation shell so the hourglass never splits at the leaflet seam.
         if (inPocket && ez > orig.z) {
+          isPocketPisa = true;
           sampleW = (k === 0 ? MR_ELEV_LV_W1 : MR_ELEV_LV_W2) * zScale;
         }
         mask = inPocket ? FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA : FLOW_MASK_MR_JET;
@@ -340,13 +355,13 @@ function integrateMrElevationSlice(
         fs.vx = wx;
         fs.vy = wy;
         fs.vz = wz;
-        if (isLa) {
+        if (isLa && !isPocketPisa) {
           const dispW = Math.sqrt(sampleW);
-          fs.dispersion = Math.max(fs.dispersion, tmp.dispersion * dispW);
-          fs.mixingWidthMps = Math.max(fs.mixingWidthMps ?? 0, (tmp.mixingWidthMps ?? 0) * dispW);
+          fs.dispersion = tmp.dispersion * dispW;
+          fs.mixingWidthMps = tmp.mixingWidthMps !== undefined ? tmp.mixingWidthMps * dispW : undefined;
         } else {
           fs.dispersion = tmp.dispersion * sampleW;
-          fs.mixingWidthMps = (tmp.mixingWidthMps ?? 0) * sampleW;
+          fs.mixingWidthMps = tmp.mixingWidthMps !== undefined ? tmp.mixingWidthMps * sampleW : undefined;
         }
         fs.present = 1;
       }

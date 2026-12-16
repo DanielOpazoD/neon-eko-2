@@ -19,7 +19,7 @@ import {
   FLOW_MASK_MR_PISA,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
-import { freeJetCentreline } from '@/simulator/doppler/flow-primitives/jetProfiles';
+import { fadeOut, freeJetCentreline } from '@/simulator/doppler/flow-primitives/jetProfiles';
 import {
   aorticRegurgitantFrame,
   mitralRegurgitantOrigin,
@@ -533,5 +533,192 @@ test('R29 #3: CPU colorMap matches colorMapGlsl expectations and avoids flat G=2
     const id = COLOR_PALETTE_IDS[i]!;
     const p = COLOR_PALETTES[id];
     assert.ok(glsl.includes(`varGreen = ${Number.isInteger(p.VARIANCE_GREEN) ? `${p.VARIANCE_GREEN}.0` : p.VARIANCE_GREEN};`));
+  }
+});
+
+test('R29 #5: MR & AR off-axis eddy velocities never exceed Bernoulli centreSpeed/vj, holodiastolic AR wraps continuously across phase 0.999 -> 0.001, and prolapse-pocket PISA stays laminar', () => {
+  // 1. MR dense off-axis Bernoulli cap + zero shear-layer mixingWidthMps holes
+  {
+    const c = loadCaseById('hfref-severe-mr');
+    const m = buildCaseModels(c, REST_PATIENT);
+    const flow = buildFlowParams(c, m.heart, m.tables, m.thorax);
+    const phase = 0.22;
+    const hp = computeHeartPose(m.heart, cycleStateAt(m.tables, phase, flow.flowPeaks));
+    const orig = mitralRegurgitantOrigin(flow, hp);
+    const dir = mrJetInitialDirection(flow.mrJetDirRad);
+    const q = sampleTable(m.tables.mrFlowMlps, phase);
+    const vj = Math.max(1e-3, sampleTable(m.tables.mrVelocityMps, phase));
+    const rVc = Math.sqrt(Math.min(flow.mrEroCm2, q / vj / 100) / Math.PI);
+
+    let maxOverCentre = -Infinity;
+    let maxOverVj = -Infinity;
+    let mixHoles = 0;
+    for (let along = 0.6; along <= 4.6; along += 0.25) {
+      const centreSpeed = vj * freeJetCentreline(along, 2 * rVc) * fadeOut(along, 3.6, 5.6);
+      const expandAlong = Math.max(0, along - 0.35);
+      const rHalf = 0.84 * (rVc + expandAlong * 0.28 * (1 - 0.055 * Math.min(4, expandAlong)));
+      for (const rhoFrac of [0.2, 0.35, 0.5, 0.7, 0.95, 1.2]) {
+        const rho = rhoFrac * rHalf;
+        for (let k = 0; k < 12; k++) {
+          const phi = (k * Math.PI) / 6;
+          const s = freshSample();
+          sampleRegurgitantJets(
+            flow,
+            m.tables,
+            hp,
+            phase,
+            orig.x + dir.x * along + rho * Math.cos(phi),
+            orig.y + dir.y * along + rho * Math.sin(phi),
+            orig.z + dir.z * along,
+            s,
+            FLOW_MASK_MR_JET,
+          );
+          const sp = Math.hypot(s.vx, s.vy, s.vz);
+          maxOverCentre = Math.max(maxOverCentre, sp - centreSpeed);
+          maxOverVj = Math.max(maxOverVj, sp - vj);
+          if (along >= 1.5 && sp > 0.3 * centreSpeed && sp < 0.85 * centreSpeed && (s.mixingWidthMps ?? 0) <= 0) {
+            mixHoles++;
+          }
+        }
+      }
+    }
+    assert.ok(
+      maxOverCentre <= 1e-6 && maxOverVj <= 1e-6,
+      `MR off-axis velocity exceeded Bernoulli peak (overCentre=${maxOverCentre}, overVj=${maxOverVj})`,
+    );
+    assert.equal(mixHoles, 0, `MR shear layer produced ${mixHoles} mixingWidthMps=0 holes`);
+  }
+
+  // 2. AR dense off-axis Bernoulli cap + beat-periodic wrap continuity across phase 0.999 -> 0.001
+  {
+    const c = loadCaseById('aortic-regurgitation-severe');
+    const m = buildCaseModels(c, REST_PATIENT);
+    const flow = buildFlowParams(c, m.heart, m.tables, m.thorax);
+    const phase = 0.56;
+    const hp = computeHeartPose(m.heart, cycleStateAt(m.tables, phase, flow.flowPeaks));
+    const frame = aorticRegurgitantFrame(flow, hp)!;
+    const ax = frame.axis;
+    const u1 = normalize(cross(ax, v3(0, 1, 0)));
+    const u2 = cross(ax, u1);
+    const vj = sampleTable(m.tables.arFlowMlps, phase) / (100 * flow.arEroCm2);
+    const rVc = Math.sqrt(flow.arEroCm2 / Math.PI);
+    const bendX = -ax.x * ax.y, bendY = 1 - ax.y * ax.y, bendZ = -ax.z * ax.y;
+
+    let maxOverCentre = -Infinity;
+    let maxOverVj = -Infinity;
+    for (let along = 0.6; along <= 5.0; along += 0.25) {
+      const uBend = Math.min(1, Math.max(0, (along - 0.35) / 1.85));
+      const amlBend = 0.11 * uBend * uBend * (3 - 2 * uBend);
+      const shiftY = -amlBend * Math.max(0, along - 0.35);
+      const cx = frame.centre.x - ax.x * along + bendX * shiftY;
+      const cy = frame.centre.y - ax.y * along + bendY * shiftY;
+      const cz = frame.centre.z - ax.z * along + bendZ * shiftY;
+      const sCentre = freshSample();
+      sampleRegurgitantJets(flow, m.tables, hp, phase, cx, cy, cz, sCentre, FLOW_MASK_AR_JET);
+      const centreSpeed = Math.hypot(sCentre.vx, sCentre.vy, sCentre.vz);
+      const expandAlong = Math.max(0, along - 0.35);
+      const rHalf = 0.84 * (rVc + expandAlong * 0.3 * (1 - 0.05 * Math.min(4, expandAlong)));
+      for (const rhoFrac of [0.2, 0.35, 0.5, 0.75, 1.0]) {
+        const rho = rhoFrac * rHalf;
+        for (let k = 0; k < 12; k++) {
+          const phi = (k * Math.PI) / 6;
+          const rx = rho * (Math.cos(phi) * u1.x + Math.sin(phi) * u2.x);
+          const ry = rho * (Math.cos(phi) * u1.y + Math.sin(phi) * u2.y);
+          const rz = rho * (Math.cos(phi) * u1.z + Math.sin(phi) * u2.z);
+          const s = freshSample();
+          sampleRegurgitantJets(flow, m.tables, hp, phase, cx + rx, cy + ry, cz + rz, s, FLOW_MASK_AR_JET);
+          const sp = Math.hypot(s.vx, s.vy, s.vz);
+          maxOverCentre = Math.max(maxOverCentre, sp - centreSpeed);
+          maxOverVj = Math.max(maxOverVj, sp - vj);
+        }
+      }
+    }
+    assert.ok(
+      maxOverCentre <= 1e-6 && maxOverVj <= 1e-6,
+      `AR off-axis velocity exceeded Bernoulli peak (overCentre=${maxOverCentre}, overVj=${maxOverVj})`,
+    );
+
+    // Holodiastolic AR wrap continuity across phase = 0.999 -> 0.001 in active shear layer (along = 2.0 cm)
+    const hp0 = computeHeartPose(m.heart, cycleStateAt(m.tables, 0, flow.flowPeaks));
+    const f0 = aorticRegurgitantFrame(flow, hp0)!;
+    const alongWrap = 2.0;
+    const uBendW = Math.min(1, Math.max(0, (alongWrap - 0.35) / 1.85));
+    const shiftYW = -0.11 * uBendW * uBendW * (3 - 2 * uBendW) * (alongWrap - 0.35);
+    const rhoWrap = 0.28;
+    const wx = f0.centre.x - f0.axis.x * alongWrap + bendX * shiftYW + rhoWrap * u1.x;
+    const wy = f0.centre.y - f0.axis.y * alongWrap + bendY * shiftYW + rhoWrap * u1.y;
+    const wz = f0.centre.z - f0.axis.z * alongWrap + bendZ * shiftYW + rhoWrap * u1.z;
+    const sBefore = freshSample();
+    const sAfter = freshSample();
+    sampleRegurgitantJets(flow, m.tables, hp0, 0.999, wx, wy, wz, sBefore, FLOW_MASK_AR_JET);
+    sampleRegurgitantJets(flow, m.tables, hp0, 0.001, wx, wy, wz, sAfter, FLOW_MASK_AR_JET);
+    const vBefore = Math.hypot(sBefore.vx, sBefore.vy, sBefore.vz);
+    const vAfter = Math.hypot(sAfter.vx, sAfter.vy, sAfter.vz);
+    assert.ok(vBefore > 0.3 && vAfter > 0.3, `Expected active holodiastolic AR shear velocity at beat wrap (${vBefore.toFixed(3)}, ${vAfter.toFixed(3)})`);
+    assert.ok(
+      Math.abs(vBefore - vAfter) < 0.015,
+      `Holodiastolic AR eddy must wrap smoothly across phase 0.999 -> 0.001 (${vBefore.toFixed(4)} vs ${vAfter.toFixed(4)} m/s)`,
+    );
+  }
+
+  // 3. MVP A4C prolapse-pocket PISA stays laminar (no stale turbulent dispersion leaked from losing samples)
+  {
+    const c = loadCaseById('mvp-primary-mr');
+    const m = buildCaseModels(c, REST_PATIENT);
+    const flow = buildFlowParams(c, m.heart, m.tables, m.thorax);
+    const ctrl = canonicalControl(getViewTarget('a4c'), m.heart, m.thorax);
+    const beam = beamFrameFromPose(poseFromControl(m.thorax, ctrl));
+    const phase = 0.22;
+    const hp = computeHeartPose(m.heart, cycleStateAt(m.tables, phase, flow.flowPeaks));
+    const spec = CALIBRATED_SPEC;
+    const frame = allocPolarFrame(spec);
+    const scene: Scene = {
+      heart: m.heart,
+      thorax: m.thorax,
+      heartPose: hp,
+      physics: scenePhysicsFor(c, DEFAULT_ACQUISITION),
+    };
+    new ProceduralSliceRenderer().render(scene, beam, spec, phase, frame);
+    const color: ColorSettings = { ...DEFAULT_COLOR, ...colorBoxForView('a4c', spec.depthCm, spec.sectorRad), persistence: 0 };
+    const bnd = computeDopplerBoxBounds(spec, color);
+    const nBox = bnd.boxW * bnd.boxH;
+    const raw = new Float32Array(nBox * 4);
+    const disp = new Float32Array(nBox);
+    const vPerp = new Float32Array(nBox);
+    sampleColorFlowBox(
+      { frame, scene, heart: m.heart, flow, tables: m.tables, beam, spec, phase, color },
+      bnd,
+      0,
+      new Float64Array(bnd.boxH).fill(phase),
+      raw,
+      undefined,
+      { disp, vPerp },
+    );
+    const hb = new HeartFrameBeam(m.heart, beam, spec);
+    const orig = mitralRegurgitantOrigin(flow, hp);
+    const dr = spec.depthCm / spec.samples;
+    let pocketPisaPx = 0;
+    let maxPocketDisp = 0;
+    for (let li = bnd.liMin; li <= bnd.liMax; li++) {
+      hb.line(li);
+      for (let si = bnd.siMin; si <= bnd.siMax; si++) {
+        const idx = li * spec.samples + si;
+        if (frame.tissue[idx] !== Tissue.Blood || frame.structure[idx] !== Structure.LaCavity) continue;
+        const r = (si + 0.5) * dr;
+        const hz = hb.oz + hb.dz * r;
+        if (hz > orig.z + 0.1) {
+          const g = (li - bnd.liMin) * bnd.boxW + (si - bnd.siMin);
+          if (raw[g * 4 + 2]! > 0) {
+            pocketPisaPx++;
+            maxPocketDisp = Math.max(maxPocketDisp, disp[g]!);
+          }
+        }
+      }
+    }
+    assert.ok(pocketPisaPx >= 20, `Expected visible MVP prolapse-pocket PISA samples, got ${pocketPisaPx}`);
+    assert.ok(
+      maxPocketDisp <= 0.15,
+      `Prolapse-pocket PISA must stay laminar without stale loser turbulence, got maxDisp=${maxPocketDisp.toFixed(3)}`,
+    );
   }
 });

@@ -488,16 +488,23 @@ function jetAzimuth(
   return Math.atan2(qx * u2x + qy * u2y + qz * u2z, qx * u1x + qy * u1y + qz * u1z);
 }
 
-/** Smooth phase-advected outer plume radius eddy in [-1, 1] (zero azimuthal mean, modes m=1,2). */
-function jetRadiusEddy(sAdv: number, phi: number): number {
-  return 0.58 * Math.sin(2.5 * sAdv + phi) + 0.42 * Math.cos(3.9 * sAdv - 2 * phi + 0.7);
+const TWO_PI = 2 * Math.PI;
+
+/** Smooth beat-periodic outer plume radius eddy in [-1, 1] (zero azimuthal mean, modes m=1,2). */
+function jetRadiusEddy(along: number, phase: number, phi: number): number {
+  const ph2 = TWO_PI * phase;
+  return (
+    0.58 * Math.sin(2.5 * along - ph2 + phi) +
+    0.42 * Math.cos(3.9 * along - 2 * ph2 - 2 * phi + 0.7)
+  );
 }
 
-/** Smooth phase-advected internal velocity eddy in [-1, 1] (zero azimuthal mean, modes m=3,4 orthogonal to eddyR). */
-function jetVelocityEddy(sAdv: number, phi: number, rhoNorm: number): number {
+/** Smooth beat-periodic internal velocity eddy in [-1, 1] (zero azimuthal mean, modes m=3,4 orthogonal to eddyR). */
+function jetVelocityEddy(along: number, phase: number, phi: number, rhoNorm: number): number {
+  const ph2 = TWO_PI * phase;
   return (
-    0.56 * Math.sin(3.1 * sAdv + 3 * phi + 2.9 * rhoNorm) +
-    0.44 * Math.cos(4.7 * sAdv - 4 * phi - 3.4 * rhoNorm + 1.3)
+    0.56 * Math.sin(3.1 * along - 2 * ph2 + 3 * phi + 2.9 * rhoNorm) +
+    0.44 * Math.cos(4.7 * along - 3 * ph2 - 4 * phi - 3.4 * rhoNorm + 1.3)
   );
 }
 
@@ -566,28 +573,34 @@ export function sampleRegurgitantJets(
         const shearRamp = smoothstep(0.45, 1.4, along);
         const distalPinch = 1 - 0.16 * smoothstep(3.6, 5.6, along);
         let phi = 0;
-        let sAdv = 0;
         let rHalf = baseRHalf * distalPinch;
         if (shearRamp > 0) {
-          sAdv = along - 3.6 * phase;
           phi = rho > 1e-5 ? jetAzimuth(dir.x, dir.y, dir.z, rx, ry, rz) : 0;
-          rHalf *= 1 + 0.17 * shearRamp * jetRadiusEddy(sAdv, phi);
+          rHalf *= 1 + 0.17 * shearRamp * jetRadiusEddy(along, phase, phi);
         }
         if (rho < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
           const rhoNorm = rho / Math.max(0.08, rHalf);
           const prof = jetProfile(rho, rHalf, expandAlong, FAST_JET_SHEAR);
           const wallFade = wall ? fadeOut(along, hitAlong - 0.25, hitAlong + 0.45) : 1;
           const centreDecay = freeJetCentreline(along, 2 * rVc) * wallFade;
+          const centreSpeed = vj * centreDecay * fadeOut(along, 3.6, 5.6);
           // Parabolic rounded distal plume taper (outer flank fades ahead of axis, zero flat horizontal cutoff)
           const rPar = Math.min(1, rhoNorm);
           const alongEff = along + 1.3 * shearRamp * rPar * rPar;
           const decay = centreDecay * fadeOut(alongEff, 3.6, 5.6);
-          let v = vj * prof * decay;
-          // Off-center turbulent eddy modulation breaks Nyquist zebra bands while keeping rho = 0 CW core exact
+          const vBase = vj * prof * decay;
+          let v = vBase;
+          // Off-center shear-layer eddy modulation breaks Nyquist zebra bands while keeping the potential core
+          // and Bernoulli peak (v <= centreSpeed <= vj) strictly uninflated.
           if (shearRamp > 0 && rhoNorm > 0.05) {
             const offCore = smoothstep(0.05, 0.35, rhoNorm);
-            const eddyV = jetVelocityEddy(sAdv, phi, rhoNorm);
-            v *= 1 + 0.22 * shearRamp * offCore * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
+            const shearLayer = smoothstep(0.92, 0.55, prof);
+            if (shearLayer > 0) {
+              const eddyV = jetVelocityEddy(along, phase, phi, rhoNorm);
+              const mod =
+                1 + 0.22 * shearRamp * offCore * shearLayer * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
+              v = Math.min(centreSpeed, vBase * mod);
+            }
           }
           // Local tangent follows the Coanda wall curve toward the LA roof (central-wall roll only without a wall jet)
           const roll = wall ? 0 : ecc * smoothstep(1.0, 3.2, along);
@@ -604,13 +617,12 @@ export function sampleRegurgitantJets(
           const neckBlend = smoothstep(0.15, 0.7, along);
           const baseTurb = mrTurb * (0.35 + 0.65 * neckBlend);
           fDisp = baseTurb + 0.22 * neckBlend * Math.min(1, rho / Math.max(0.08, rHalf / 0.84));
-          // Developing shear-layer spectral broadening (mirroring AR): unresolved mixing between core & entrained blood
+          // Developing shear-layer spectral broadening (mirroring AR): computed from unmodulated mean speed vBase
           const diameter = 2 * rVc;
           const shear = smoothstep(0, 2 * diameter, expandAlong);
-          if (shear > 0 && mrTurb > 0 && v > 0) {
-            const centreSpeed = vj * centreDecay * fadeOut(along, 3.6, 5.6);
-            const variance = Math.min(1, 2 * mrTurb) * shear * v * Math.max(0, centreSpeed - v);
-            const correlatedShare = smoothstep(0, mrTurb * centreSpeed, v);
+          if (shear > 0 && mrTurb > 0 && vBase > 0) {
+            const variance = Math.min(1, 2 * mrTurb) * shear * vBase * Math.max(0, centreSpeed - vBase);
+            const correlatedShare = smoothstep(0, mrTurb * centreSpeed, vBase);
             fMixWidth = Math.sqrt(variance * correlatedShare);
           }
         }
@@ -718,17 +730,15 @@ export function sampleRegurgitantJets(
         const neckHalf = neckScale * rVc;
         const spreadSlope = 0.3 * (1 - 0.05 * Math.min(4, expandAlong));
         const baseRHalf = neckScale * (rVc + expandAlong * spreadSlope);
-        // Shear-layer eddy modulation gated past along > 0.45 cm; distal radius pinch gated past 4.0 cm
-        // so both VC neck and transverse momentum conservation up to 4.0 cm stay strictly invariant.
+        // Shear-layer eddy modulation gated past along > 0.45 cm (gentler outer radius wave on AR so
+        // mitral-tip AR dodge stays faithful); distal radius pinch gated past 4.3 cm to preserve momentum <= 4 cm.
         const shearRamp = smoothstep(0.45, 1.4, along);
         const tipPinch = 1 - 0.12 * smoothstep(4.3, 5.9, along);
         let phi = 0;
-        let sAdv = 0;
         let radiusScale = tipPinch;
         if (shearRamp > 0) {
-          sAdv = along - 3.6 * phase;
           phi = rho > 1e-5 ? jetAzimuth(-ax.x, -ax.y, -ax.z, qx, qy, qz) : 0;
-          radiusScale *= 1 + 0.17 * shearRamp * jetRadiusEddy(sAdv, phi);
+          radiusScale *= 1 + 0.11 * shearRamp * jetRadiusEddy(along, phase, phi);
         }
         const rHalf = baseRHalf * radiusScale;
         const velocityRatio = neckHalf / baseRHalf;
@@ -774,12 +784,22 @@ export function sampleRegurgitantJets(
           const developingEnergy = mixing * developingWeight * developing * developing;
           const gaussianEnergy = mixing * mixedWeight * Math.exp(-radial * radial);
           const mixedEnergy = developingEnergy + gaussianEnergy;
-          let v = vj * Math.sqrt(coreEnergy + mixedEnergy) * taper;
-          if (v <= 0) return;
+          const vBase = vj * Math.sqrt(coreEnergy + mixedEnergy) * taper;
+          if (vBase <= 0) return;
+          const centreTaper = fadeOut(along, 4.0, 5.9);
+          const centreSpeed =
+            vj * Math.sqrt(1 - mixing + mixing * (developingWeight + mixedWeight)) * centreTaper;
+          let v = vBase;
           if (shearRamp > 0 && rhoNorm > 0.05) {
             const offCore = smoothstep(0.05, 0.35, rhoNorm);
-            const eddyV = jetVelocityEddy(sAdv, phi, rhoNorm);
-            v *= 1 + 0.22 * shearRamp * offCore * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
+            const profRatio = centreSpeed > 1e-6 ? vBase / centreSpeed : 0;
+            const shearLayer = smoothstep(0.92, 0.55, profRatio);
+            if (shearLayer > 0) {
+              const eddyV = jetVelocityEddy(along, phase, phi, rhoNorm);
+              const mod =
+                1 + 0.22 * shearRamp * offCore * shearLayer * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
+              v = Math.min(centreSpeed, vBase * mod);
+            }
           }
           const ambientSpeed2 = out.vx * out.vx + out.vy * out.vy + out.vz * out.vz;
           // A vanishing jet cannot broaden the spectrum of an unrelated crossing stream.
@@ -795,18 +815,15 @@ export function sampleRegurgitantJets(
           out.vy += (vyRaw / vLen) * v;
           out.vz += (vzRaw / vLen) * v;
           // A receive cell in the developing shear layer contains fast jet blood
-          // and entrained slower blood. For populations at 0 and U with mean v,
-          // their velocity variance is v(U-v). Only a share is resolved on a beam.
+          // and entrained slower blood. For populations at 0 and U with mean vBase,
+          // their velocity variance is vBase(U-vBase). Only a share is resolved on a beam.
           const turbulence = p.turbulence['ar-jet'] ?? 0.38;
           const shear = smoothstep(0, 2 * diameter, expandAlong);
           if (shear > 0 && turbulence > 0) {
-            const centreTaper = fadeOut(along, 4.0, 5.9);
-            const centreSpeed =
-              vj * Math.sqrt(1 - mixing + mixing * (developingWeight + mixedWeight)) * centreTaper;
-            const variance = Math.min(1, 2 * turbulence) * shear * v * Math.max(0, centreSpeed - v);
+            const variance = Math.min(1, 2 * turbulence) * shear * vBase * Math.max(0, centreSpeed - vBase);
             // In the dilute Gaussian tail the coherent spectral contribution
             // fades when the local mean falls below the turbulent velocity scale.
-            const correlatedShare = smoothstep(0, turbulence * centreSpeed, v);
+            const correlatedShare = smoothstep(0, turbulence * centreSpeed, vBase);
             const coherentEnergy = coreEnergy + developingEnergy + gaussianEnergy * correlatedShare;
             out.mixingWidthMps = Math.sqrt(variance * coherentEnergy / (coreEnergy + mixedEnergy));
           }

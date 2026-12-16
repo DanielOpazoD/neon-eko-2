@@ -116,9 +116,10 @@ export const DEFAULT_COLOR: ColorSettings = {
 };
 
 /**
- * Anatomically fitted default Color Doppler ROI bounds per canonical TTE view.
- * Derived from the polar footprint of each view's target chambers/valves/great vessels,
- * capped at 15.2 cm depth so 2.5 MHz Color PRF sustains the default 0.68 m/s Nyquist limit.
+ * Anatomically fitted default Color Doppler ROI bounds per canonical TTE view at standard depth (`depthCm <= 16`).
+ * Derived from the polar footprint of each view's target chambers/valves/great vessels, capped at 15.2 cm depth so
+ * 2.5 MHz Color PRF sustains the default 0.68 m/s Nyquist limit; `colorBoxForView` extends `boxRMaxCm` smoothly
+ * when `depthCm > 16` for dilated hearts.
  */
 export const VIEW_COLOR_BOX_PRESETS: Readonly<Record<string, ColorBoxBounds>> = {
   plax: { boxRMinCm: 4.2, boxRMaxCm: 13.8, boxThetaMinRad: -0.38, boxThetaMaxRad: 0.64 },
