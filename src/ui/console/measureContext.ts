@@ -372,11 +372,14 @@ export function contextualSpecs(
           ? inPhaseWindow('diastole', context.phase, marks)
           : null;
 
-      if (hasAorticNeck && !hasMitralNeck && inSystole !== true) {
+      if (hasAorticNeck && !hasMitralNeck && (inDiastole === true || inSystole !== true)) {
         // Diastolic AR frame with aortic neck & no mitral neck: surface VC IAo only (never VC IM / PISA IM).
         const arOnly = ordered.filter((spec) => COLOR_AR_IDS.has(spec.id));
         if (arOnly.length > 0) ordered = arOnly;
-      } else if ((hasMitralNeck && inDiastole !== true) || (pisaPrepared && !hasAorticNeck)) {
+      } else if (
+        (hasMitralNeck && !hasAorticNeck && (inSystole === true || inDiastole !== true)) ||
+        (pisaPrepared && !hasAorticNeck)
+      ) {
         // Systolic MR frame or explicitly prepared PISA: surface PISA IM & VC IM first without irrelevant Área AD / VC IAo.
         const mrOnly = COLOR_MR_PRIORITY
           .map((id) => ordered.find((spec) => spec.id === id))

@@ -68,13 +68,11 @@ export function FrozenMeasureStrip() {
     const vaCmS = Math.round(colorPisaAliasingVelocityMps(eff) * 100);
     const systolic = isSystolicPisaFrame(hud.phase, hud.acquisition.phaseMarks ?? s.phaseMarks);
     const needsVa = vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS;
-    const hasMitralSupport =
-      Boolean(hud.mitralNeck) || (hud.mitralNeck === undefined && !hud.aorticNeck);
     return {
       vaCmS,
       systolic,
       needsVa,
-      canPreparePisa: systolic && needsVa && !s.pisaPrepared && hasMitralSupport,
+      canPreparePisa: systolic && needsVa && !s.pisaPrepared && !hud.aorticNeck,
     };
   }, [imageKey, showView, specs, s.color, s.phaseMarks, s.pisaPrepared]);
 

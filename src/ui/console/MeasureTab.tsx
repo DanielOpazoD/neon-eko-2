@@ -878,7 +878,8 @@ export function OneClickAutoHub({
     const done = Boolean(value);
     const singlePlaneLvDone =
       !summary.lv.biplane &&
-      ((id === 'lv-a4c' && summary.lv.a4cDone) || (id === 'lv-a2c' && summary.lv.a2cDone));
+      (id === 'lv-a4c' || id === 'lv-a2c') &&
+      summary.lv.singleView === (id === 'lv-a4c' ? 'a4c' : 'a2c');
     const resultClass = opts.reviewNoticeId && (id !== 'lvot-vti' || pwQuality?.level !== 'ok') ? ' review' : done ? ' done' : '';
     return (
       <button

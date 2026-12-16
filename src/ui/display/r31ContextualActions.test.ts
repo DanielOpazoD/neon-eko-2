@@ -346,6 +346,40 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
       ['ar-vena-contracta'],
     );
 
+    // At the ejectionEnd boundary (0.38, where systole and diastole windows overlap), single-neck frames stay congruent
+    const boundaryAr = frozenImageSpecs(
+      [],
+      makeFrozenColorHud({
+        viewId: 'plax',
+        phase: 0.38,
+        aorticNeck: { x: 290, y: 175, dx: -0.6, dy: 0.8 },
+        mitralNeck: null,
+        caseId: 'aortic-regurgitation-severe',
+      }),
+      true,
+      [],
+    );
+    assert.deepEqual(
+      boundaryAr.map((s) => s.id),
+      ['ar-vena-contracta'],
+    );
+    const boundaryMr = frozenImageSpecs(
+      [],
+      makeFrozenColorHud({
+        viewId: 'plax',
+        phase: 0.38,
+        mitralNeck: { x: 300, y: 210, dx: 0, dy: 1 },
+        aorticNeck: null,
+        caseId: 'mvp-primary-mr',
+      }),
+      true,
+      [],
+    );
+    assert.deepEqual(
+      boundaryMr.map((s) => s.id),
+      ['mr-pisa-radius', 'mr-vena-contracta'],
+    );
+
     // FrozenMeasureStrip renders VC IAo only, and neither FrozenMeasureStrip nor DopplerTab renders Preparar PISA
     const origHud = useHudStore.getState().hud;
     try {
@@ -587,15 +621,47 @@ describe('R31.4 — Zero duplicate «Preparar PISA» triggers across DopplerTab 
         },
       );
 
-      // 4) Frozen PLAX Color systolic frame with mitralNeck === null (normal/no MR jet) -> total = 0
-      const frozenNoMr = makeFrozenColorHud({
-        viewId: 'plax',
+      // 4) Frozen systolic A4C Color with mitralNeck === null (off-plane commissural neck with visible MR PISA) & Va=66 -> ONLY FrozenMeasureStrip shows Preparar PISA (total = 1)
+      const frozenOffPlaneMrA4c = makeFrozenColorHud({
+        viewId: 'a4c',
         phase: 0.22,
         mitralNeck: null,
         aorticNeck: null,
-        caseId: 'normal-excellent-window',
+        caseId: 'hfref-severe-mr',
       });
-      useHudStore.getState().setHud(frozenNoMr);
+      useHudStore.getState().setHud(frozenOffPlaneMrA4c);
+      staged<Sim>(
+        useSimStore,
+        {
+          mode: 'sandbox',
+          examFinished: false,
+          modality: 'color',
+          frozen: true,
+          activeTool: 'none',
+          targetViewId: 'a4c',
+          caseId: 'hfref-severe-mr',
+          pisaPrepared: false,
+          measurements: [],
+          color: { ...DEFAULT_COLOR, scaleMps: 0.66, baselineShiftMps: 0 },
+        },
+        () => {
+          staged<HudState>(useHudStore, { hud: frozenOffPlaneMrA4c }, () => {
+            assert.equal(countPreparePisa(), 1);
+            assert.doesNotMatch(renderToStaticMarkup(createElement(DopplerTab)), /Preparar PISA/);
+            assert.match(renderToStaticMarkup(createElement(FrozenMeasureStrip)), /Preparar PISA/);
+          });
+        },
+      );
+
+      // 5) Frozen diastolic PLAX AR (aorticNeck present) -> total = 0 across both components
+      const frozenDiaArPlax = makeFrozenColorHud({
+        viewId: 'plax',
+        phase: 0.54,
+        mitralNeck: null,
+        aorticNeck: { x: 290, y: 175, dx: -0.6, dy: 0.8 },
+        caseId: 'aortic-regurgitation-severe',
+      });
+      useHudStore.getState().setHud(frozenDiaArPlax);
       staged<Sim>(
         useSimStore,
         {
@@ -605,13 +671,13 @@ describe('R31.4 — Zero duplicate «Preparar PISA» triggers across DopplerTab 
           frozen: true,
           activeTool: 'none',
           targetViewId: 'plax',
-          caseId: 'normal-excellent-window',
+          caseId: 'aortic-regurgitation-severe',
           pisaPrepared: false,
           measurements: [],
           color: { ...DEFAULT_COLOR, scaleMps: 0.66, baselineShiftMps: 0 },
         },
         () => {
-          staged<HudState>(useHudStore, { hud: frozenNoMr }, () => {
+          staged<HudState>(useHudStore, { hud: frozenDiaArPlax }, () => {
             assert.equal(countPreparePisa(), 0);
           });
         },
