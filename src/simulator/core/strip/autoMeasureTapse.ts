@@ -80,8 +80,17 @@ export function autoMeasureTapse(
     while (last + 1 <= cand.c1 && stripPhase[last + 1]! <= Math.min(0.72, esPhase + 0.055)) last++;
     const observed = annulus && Array.from({ length: last - first + 1 }, (_, x) =>
       annulus(stripSampleTime[first + x]!));
-    const hinge = observed?.every((r): r is number => r !== undefined && Number.isFinite(r))
-      ? observed : undefined;
+    const hingeInBounds =
+      observed !== undefined &&
+      observed.length > 0 &&
+      observed.every(
+        (r): r is number =>
+          r !== undefined && Number.isFinite(r) && r >= 3.0 && r <= depthCm - 0.4,
+      );
+    const hinge =
+      hingeInBounds && observed[0]! >= 5 && observed[0]! <= depthCm - 0.6
+        ? observed
+        : undefined;
 
     // Prefer co-acquired B-mode cine ED depth over a potentially stale manual gateDepthCm (e.g. 9.0 cm).
     let cineEdHint: number | undefined;
@@ -89,7 +98,7 @@ export function autoMeasureTapse(
       const edSamples: number[] = [];
       for (const c of edCols) {
         const d = annulus(stripSampleTime[c]!);
-        if (d !== undefined && Number.isFinite(d)) edSamples.push(d);
+        if (d !== undefined && Number.isFinite(d) && d >= 5 && d <= depthCm - 0.6) edSamples.push(d);
       }
       if (edSamples.length > 0) {
         edSamples.sort((a, b) => a - b);

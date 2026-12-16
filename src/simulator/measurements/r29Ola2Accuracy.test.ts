@@ -9,6 +9,7 @@ import { Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { autoMeasureTapse } from '@/simulator/core/strip/autoMeasureTapse';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
@@ -20,13 +21,97 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
 import { findDopplerTargetFromPolar } from './autoDopplerTarget';
 import { extractLaContour, extractRaContour } from './autoLaVolume';
 import { polygonAreaCm2, sectorCmToPixel } from './autoVolume';
+import { polygonHasSelfIntersection } from './endocardialBoundary';
 import { getMeasurementSpec } from './protocol';
 
 describe('Ronda 29 Ola 2 clinical & visual accuracy regressions', () => {
-  it('commits desktop 1200x850 PH IVC exp + insp with edges=ok (zero false warnings) while flagging genuinely short calipers', () => {
-    const c = loadCaseById('pulmonary-hypertension-rv');
-    for (const respiration of ['expiration', 'inspiration'] as const) {
-      const patient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration };
+  it('commits desktop 1200x850 PH & tamponade IVC exp + insp with edges=ok while flagging -45% short collapsed IVCs and 0.10 cm short LVOT calipers', () => {
+    for (const caseId of ['pulmonary-hypertension-rv', 'pericardial-effusion-tamponade'] as const) {
+      const c = loadCaseById(caseId);
+      for (const respiration of ['expiration', 'inspiration'] as const) {
+        const patient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration };
+        const { heart, thorax } = buildCaseModels(c, patient);
+        const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+        const inp = {
+          ...baseInput(),
+          probe: ctrl,
+          patient,
+          modality: '2d' as const,
+          quality: 'high' as const,
+          rendererBackend: 'procedural' as const,
+          display: { width: 1200, height: 850 },
+        };
+        const core = new SimulatorCore(c, inp);
+        try {
+          for (let i = 0; i < 6; i++) core.step(0.032);
+          const resp = core.request({ kind: 'autoIvc' });
+          assert.ok(
+            resp?.kind === 'autoIvc' && resp.result.ok,
+            `${caseId} (${respiration}) desktop autoIvc should succeed`,
+          );
+          const r = resp.result;
+          const spec = getMeasurementSpec(r.measurementId)!;
+
+          // Auto IVC path (`autoIvc.ts` length-scaled physical-cm probe) must report edges === 'ok'
+          const autoTech = evaluateTechnique(spec, {
+            modality: r.acquisition.modality,
+            viewId: r.viewId,
+            viewScore: r.viewScore,
+            phase: r.phase,
+            phaseMarks: r.acquisition.phaseMarks,
+            gate: null,
+            segmentStructures: r.segmentStructures,
+            segmentEndsOutside: r.segmentEndsOutside,
+            userAssisted: true,
+          });
+          assert.equal(
+            autoTech.findings.find((f) => f.code === 'edges')?.level,
+            'ok',
+            `${caseId} (${respiration}) autoIvc desktop 1200x850 false edges warning: ${JSON.stringify(autoTech.findings)}`,
+          );
+
+          // Manual capture path (`measurementCapture.ts`) on exact endpoints must also report edges === 'ok'
+          core.setInput({ ...inp, frozen: true, cineOffset: r.offset, needStructure: true });
+          const hud = core.step(0)!;
+          const manualExact = evaluateCapture(spec, hud, '2d', r.acquisition.phaseMarks, {
+            segment: [r.aPx, r.bPx],
+          })!;
+          assert.equal(
+            manualExact.findings.find((f) => f.code === 'edges')?.level,
+            'ok',
+            `${caseId} (${respiration}) manual IVC exact caliper false edges warning: ${JSON.stringify(manualExact.findings)}`,
+          );
+
+          // Pulling both endpoints 0.40 cm inside the IVC lumen must still emit edges === 'warn'
+          const dx = r.bPx.x - r.aPx.x;
+          const dy = r.bPx.y - r.aPx.y;
+          const len = Math.hypot(dx, dy);
+          const frac = (0.4 * r.sector.pxPerCm) / len;
+          assert.ok(
+            frac < 0.42,
+            `expected ${caseId} IVC wide enough for 0.40 cm inset test (len=${r.valueCm})`,
+          );
+          const manualShort = evaluateCapture(spec, hud, '2d', r.acquisition.phaseMarks, {
+            segment: [
+              { x: r.aPx.x + dx * frac, y: r.aPx.y + dy * frac },
+              { x: r.bPx.x - dx * frac, y: r.bPx.y - dy * frac },
+            ],
+          })!;
+          assert.equal(
+            manualShort.findings.find((f) => f.code === 'edges')?.level,
+            'warn',
+            `${caseId} (${respiration}) short manual IVC caliper (0.40 cm inside lumen) must warn on edges`,
+          );
+        } finally {
+          core.dispose();
+        }
+      }
+    }
+
+    // Collapsed inspiratory IVCs (`normal`, `inferior-rwma`): a -45% short manual caliper MUST still trigger [warn:edges]
+    for (const caseId of ['normal-excellent-window', 'inferior-rwma'] as const) {
+      const c = loadCaseById(caseId);
+      const patient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration: 'inspiration' as const };
       const { heart, thorax } = buildCaseModels(c, patient);
       const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
       const inp = {
@@ -34,7 +119,7 @@ describe('Ronda 29 Ola 2 clinical & visual accuracy regressions', () => {
         probe: ctrl,
         patient,
         modality: '2d' as const,
-        quality: 'high' as const,
+        quality: 'low' as const,
         rendererBackend: 'procedural' as const,
         display: { width: 1200, height: 850 },
       };
@@ -42,59 +127,75 @@ describe('Ronda 29 Ola 2 clinical & visual accuracy regressions', () => {
       try {
         for (let i = 0; i < 6; i++) core.step(0.032);
         const resp = core.request({ kind: 'autoIvc' });
-        assert.ok(
-          resp?.kind === 'autoIvc' && resp.result.ok,
-          `PH (${respiration}) desktop autoIvc should succeed`,
-        );
+        assert.ok(resp?.kind === 'autoIvc' && resp.result.ok, `${caseId} insp autoIvc should succeed`);
         const r = resp.result;
-        const spec = getMeasurementSpec(r.measurementId)!;
-
-        // Auto IVC path (`autoIvc.ts` physical-cm beyond probe) must report edges === 'ok'
-        const autoTech = evaluateTechnique(spec, {
-          modality: r.acquisition.modality,
-          viewId: r.viewId,
-          viewScore: r.viewScore,
-          phase: r.phase,
-          phaseMarks: r.acquisition.phaseMarks,
-          gate: null,
-          segmentStructures: r.segmentStructures,
-          segmentEndsOutside: r.segmentEndsOutside,
-          userAssisted: true,
-        });
-        assert.equal(
-          autoTech.findings.find((f) => f.code === 'edges')?.level,
-          'ok',
-          `PH (${respiration}) autoIvc desktop 1200x850 false edges warning: ${JSON.stringify(autoTech.findings)}`,
-        );
-
-        // Manual capture path (`measurementCapture.ts`) on exact endpoints must also report edges === 'ok'
+        assert.ok(r.valueCm < 0.85, `${caseId} expected collapsed inspiratory IVC, got ${r.valueCm}`);
         core.setInput({ ...inp, frozen: true, cineOffset: r.offset, needStructure: true });
         const hud = core.step(0)!;
-        const manualExact = evaluateCapture(spec, hud, '2d', r.acquisition.phaseMarks, {
-          segment: [r.aPx, r.bPx],
-        })!;
-        assert.equal(
-          manualExact.findings.find((f) => f.code === 'edges')?.level,
-          'ok',
-          `PH (${respiration}) manual IVC exact caliper false edges warning: ${JSON.stringify(manualExact.findings)}`,
-        );
-
-        // Pulling both endpoints 0.40 cm inside the IVC lumen must still emit edges === 'warn'
         const dx = r.bPx.x - r.aPx.x;
         const dy = r.bPx.y - r.aPx.y;
-        const len = Math.hypot(dx, dy);
-        const frac = (0.4 * r.sector.pxPerCm) / len;
-        assert.ok(frac < 0.42, `expected PH IVC wide enough for 0.40 cm inset test (len=${r.valueCm})`);
-        const manualShort = evaluateCapture(spec, hud, '2d', r.acquisition.phaseMarks, {
-          segment: [
-            { x: r.aPx.x + dx * frac, y: r.aPx.y + dy * frac },
-            { x: r.bPx.x - dx * frac, y: r.bPx.y - dy * frac },
-          ],
-        })!;
+        const short45 = evaluateCapture(
+          getMeasurementSpec(r.measurementId)!,
+          hud,
+          '2d',
+          r.acquisition.phaseMarks,
+          {
+            segment: [
+              { x: r.aPx.x + 0.225 * dx, y: r.aPx.y + 0.225 * dy },
+              { x: r.bPx.x - 0.225 * dx, y: r.bPx.y - 0.225 * dy },
+            ],
+          },
+        )!;
         assert.equal(
-          manualShort.findings.find((f) => f.code === 'edges')?.level,
+          short45.findings.find((f) => f.code === 'edges')?.level,
           'warn',
-          `PH (${respiration}) short manual IVC caliper (0.40 cm inside lumen) must warn on edges`,
+          `${caseId} -45% short caliper on collapsed inspiratory IVC must warn on edges`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // Tightened non-IVC beyond (0.08 cm): a 0.10 cm short lvot-diameter caliper still warns on desktop 1200x850
+    {
+      const c = loadCaseById('normal-excellent-window');
+      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+      const ctrl = canonicalControl(getViewTarget('plax'), heart, thorax);
+      const inp = {
+        ...baseInput(),
+        probe: ctrl,
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
+        display: { width: 1200, height: 850 },
+      };
+      const core = new SimulatorCore(c, inp);
+      try {
+        for (let i = 0; i < 42; i++) core.step(0.032);
+        const plax = core.request({ kind: 'autoPlax' });
+        assert.ok(plax?.kind === 'autoPlax' && plax.result.ok);
+        const cal = plax.result.calipers.find((x) => x.measurementId === 'lvot-diameter')!;
+        core.setInput({ ...inp, frozen: true, cineOffset: cal.offset, needStructure: true });
+        const hud = core.step(0)!;
+        const dx = cal.bPx.x - cal.aPx.x;
+        const dy = cal.bPx.y - cal.aPx.y;
+        const frac = (0.1 * cal.sector.pxPerCm) / Math.hypot(dx, dy);
+        const shortLvot = evaluateCapture(
+          getMeasurementSpec('lvot-diameter')!,
+          hud,
+          '2d',
+          cal.acquisition.phaseMarks,
+          {
+            segment: [
+              { x: cal.aPx.x + frac * dx, y: cal.aPx.y + frac * dy },
+              { x: cal.bPx.x - frac * dx, y: cal.bPx.y - frac * dy },
+            ],
+          },
+        )!;
+        assert.equal(
+          shortLvot.findings.find((f) => f.code === 'edges')?.level,
+          'warn',
+          '0.10 cm short lvot-diameter caliper on desktop 1200x850 must warn on edges',
         );
       } finally {
         core.dispose();
@@ -192,8 +293,8 @@ describe('Ronda 29 Ola 2 clinical & visual accuracy regressions', () => {
       );
     }
 
-    // 2. RA wall-hinge fallback when TricuspidAnnulus has 0 cells (sagging leaflet inside lumen)
-    {
+    // 2. RA wall-hinge fallback when TricuspidAnnulus is absent OR single-sided (2+ clustered cells on one hinge)
+    for (const singleSidedFragment of [false, true]) {
       const spec = { lines: 150, samples: 300, sectorRad: 1.4, depthCm: 16 };
       const labels = new Uint8Array(spec.lines * spec.samples);
       for (let l = 0; l < spec.lines; l++) {
@@ -208,18 +309,90 @@ describe('Ronda 29 Ola 2 clinical & visual accuracy regressions', () => {
           if (y >= 8.9 && y <= 12.6 && x <= -2.0 && x >= -2.35) labels[k] = Structure.RaWall;
           if (y >= 8.9 && y <= 12.6 && x >= 2.0 && x <= 2.35)
             labels[k] = Structure.InteratrialSeptum;
-          // Deeply sagging central tricuspid leaflet with 0 TricuspidAnnulus cells
+          // Deeply sagging central tricuspid leaflet
           if (Math.abs(x) < 1.95 && Math.abs(y - (9.0 + 0.7 * (1 - (x / 1.95) ** 2))) < 0.08)
             labels[k] = Structure.TricuspidValve;
+          if (singleSidedFragment && Math.abs(x + 2.0) < 0.14 && Math.abs(y - 9.0) < 0.1)
+            labels[k] = Structure.TricuspidAnnulus;
         }
       }
       const ra = extractRaContour(labels, spec);
-      assert.ok(ra, 'RA contour should succeed with 0 TricuspidAnnulus cells via wall hinges');
+      assert.ok(ra, `RA contour should succeed (singleSidedFragment=${singleSidedFragment})`);
+      assert.equal(polygonHasSelfIntersection(ra.contourCm), false);
       const h1 = ra.contourCm[0]!;
       const h2 = ra.contourCm[ra.contourCm.length - 1]!;
       assert.ok(
         Math.abs(h2.x - h1.x) > 3.7 && Math.max(h1.y, h2.y) < 9.3,
         `Wall-anchored RA hinges must sit at walls (y~9), got h1=${JSON.stringify(h1)} h2=${JSON.stringify(h2)}`,
+      );
+    }
+
+    // 2b. hfref-severe-mr subcostal-4c (high) RA contour has 0 self-intersections
+    {
+      const c = loadCaseById('hfref-severe-mr');
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const raPhase = (tables.timings.tricuspidOpenS - 0.004) / tables.rrS;
+      const raPose = computeHeartPose(heart, cycleStateAt(tables, raPhase));
+      const settings = { ...DEFAULT_ACQUISITION, depthCm: 18 };
+      const spec = polarSpecFor(settings, 'high');
+      const frame = allocPolarFrame(spec);
+      const ctrl = canonicalControl(getViewTarget('subcostal-4c'), heart, thorax);
+      rdr.render(
+        { heart, thorax, heartPose: raPose, physics: scenePhysicsFor(c, settings) },
+        beamFrameFromPose(poseFromControl(thorax, ctrl)),
+        spec,
+        raPhase,
+        frame,
+      );
+      const ra = extractRaContour(frame.structure, spec);
+      assert.ok(ra, 'hfref subcostal-4c RA contour should succeed');
+      assert.equal(
+        polygonHasSelfIntersection(ra.contourCm),
+        false,
+        `hfref subcostal-4c RA contour must have 0 self-intersections`,
+      );
+    }
+
+    // 2c. 180°-rotated (horizontally mirrored, IAS on -x) PH RA bridges the anatomical septal arm symmetrically
+    {
+      const c = loadCaseById('pulmonary-hypertension-rv');
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const raPhase = (tables.timings.tricuspidOpenS - 0.004) / tables.rrS;
+      const raPose = computeHeartPose(heart, cycleStateAt(tables, raPhase));
+      const settings = { ...DEFAULT_ACQUISITION, depthCm: 18 };
+      const base = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
+      const ctrl = focusRightAtrium(
+        base,
+        heart,
+        thorax,
+        heart,
+        () => (x, y, z, q) => classifyHeart(heart, raPose, x, y, z, q),
+        'apical',
+      );
+      const spec = polarSpecFor(settings, 'high');
+      const frame = allocPolarFrame(spec);
+      rdr.render(
+        { heart, thorax, heartPose: raPose, physics: scenePhysicsFor(c, settings) },
+        beamFrameFromPose(poseFromControl(thorax, ctrl)),
+        spec,
+        raPhase,
+        frame,
+      );
+      const mirrored = new Uint8Array(frame.structure.length);
+      for (let li = 0; li < spec.lines; li++) {
+        const mLi = spec.lines - 1 - li;
+        for (let si = 0; si < spec.samples; si++) {
+          mirrored[mLi * spec.samples + si] = frame.structure[li * spec.samples + si]!;
+        }
+      }
+      const raNorm = extractRaContour(frame.structure, spec);
+      const raMir = extractRaContour(mirrored, spec);
+      assert.ok(raNorm && raMir, 'Both normal and 180°-rotated PH RA contours should succeed');
+      assert.equal(polygonHasSelfIntersection(raNorm.contourCm), false);
+      assert.equal(polygonHasSelfIntersection(raMir.contourCm), false);
+      assert.ok(
+        Math.abs(raNorm.areaCm2 - raMir.areaCm2) < 1e-3,
+        `180°-rotated RA must bridge the anatomical septal arm identically: normal=${raNorm.areaCm2.toFixed(3)} vs mirrored=${raMir.areaCm2.toFixed(3)}`,
       );
     }
 
@@ -397,6 +570,67 @@ describe('Ronda 29 Ola 2 clinical & visual accuracy regressions', () => {
         }
       } finally {
         core.dispose();
+      }
+    }
+
+    // 4. Out-of-bounds finite annulus (e.g. () => 999 or () => 1.0) must fall back cleanly to annularBandSeeds
+    {
+      const cols = 220;
+      const samples = 500;
+      const depth = 16;
+      const ed = 12;
+      const excursion = 1.65;
+      const phases = Float32Array.from({ length: cols }, (_, i) => i / cols);
+      const times = Float64Array.from(phases, (p) => 1 + p);
+      const marks = {
+        ejectionStart: 0.08,
+        ejectionEnd: 0.42,
+        endSystole: 0.49,
+        mitralOpen: 0.54,
+        eEnd: 0.78,
+        aStart: 0.83,
+        aEnd: 0.99,
+        hasAWave: true,
+      };
+      const bump = (p: number, centre: number, width: number) =>
+        Math.exp(-((p - centre) ** 2) / (2 * width ** 2));
+      const ridge = (p: number) =>
+        ed -
+        excursion *
+          (p < 0.05
+            ? 0
+            : p < 0.32
+              ? 0.5 - 0.5 * Math.cos((Math.PI * (p - 0.05)) / 0.27)
+              : p <= 0.45
+                ? 1
+                : Math.max(0, 1 - (p - 0.45) / 0.25));
+      const grey = new Uint8ClampedArray(samples * cols);
+      for (let c = 0; c < cols; c++) {
+        for (let s = 0; s < samples; s++) {
+          const z = ((s + 0.5) * depth) / samples;
+          grey[s * cols + c] =
+            25 + 160 * bump(z, ridge(phases[c]!) + 0.09, 0.09) + 170 * bump(z, 12.6, 0.1);
+        }
+      }
+      for (const badDepth of [999, 1.0]) {
+        const r = autoMeasureTapse(
+          grey,
+          samples,
+          cols,
+          2 * cols,
+          cols,
+          depth,
+          ed,
+          phases,
+          times,
+          marks,
+          'm-mode',
+          () => badDepth,
+        );
+        assert.ok(
+          r.ok && r.target === 'tapse' && Math.abs(r.tapseCm - excursion) < 0.12,
+          `Out-of-bounds annulus (${badDepth}) must fall back to annularBandSeeds, got ${JSON.stringify(r)}`,
+        );
       }
     }
   });

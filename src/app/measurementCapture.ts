@@ -1,4 +1,5 @@
 import { Structure } from '@/simulator/anatomy/tissue';
+import { ivcProbeStepsCm } from '@/simulator/measurements/autoIvc';
 import { pisaPlacement, venaContractaPlacement } from '@/simulator/measurements/mitralVenaContracta';
 import type { GateInfo, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -43,10 +44,12 @@ export function segmentStructures(
     uy = (b.y - a.y) / L;
   const pxPerCm = hud.sector.pxPerCm || 0;
   if (specId === 'ivc-diameter' || specId === 'ivc-diameter-inspiration') {
+    const lenCm = pxPerCm > 0 ? L / pxPerCm : 0;
+    const steps = ivcProbeStepsCm(lenCm);
     const probeIvc = (x: number, y: number, dirX: number, dirY: number): number => {
       let last = Structure.None;
-      for (const cm of [0.12, 0.20, 0.26, 0.32]) {
-        const px = Math.max(3, Math.round(cm * pxPerCm));
+      for (const cm of steps) {
+        const px = pxPerCm > 0 ? Math.max(3, cm * pxPerCm) : 3;
         const s = structureAtPixel(hud, x + dirX * px, y + dirY * px);
         if (s !== Structure.Ivc && s !== Structure.None) return s;
         last = s;
@@ -58,7 +61,7 @@ export function segmentStructures(
       ends: [probeIvc(a.x, a.y, -ux, -uy), probeIvc(b.x, b.y, ux, uy)],
     };
   }
-  const beyond = Math.max(3, Math.round(0.12 * pxPerCm));
+  const beyond = Math.max(3, Math.round(0.08 * pxPerCm));
   return {
     along,
     ends: [

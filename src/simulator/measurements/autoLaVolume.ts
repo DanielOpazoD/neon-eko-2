@@ -1,5 +1,7 @@
 import {
   extractEndocardialWall,
+  laplacianSmoothOpen,
+  polygonHasSelfIntersection,
   simplifyOpenContour,
   taubinSmoothOpen,
   type Point,
@@ -287,9 +289,10 @@ function extractAtrialContour(
         anchoredByRing = true;
       }
     }
-    if (!anchoredByRing && ring.length < 2) {
+    if (!anchoredByRing) {
       // Anchor preferentially to inflow boundary cells touching the RA / septal walls
-      // so the septal hinge never stops inside the RA lumen on a sagging leaflet.
+      // so the septal hinge never stops inside the RA lumen on a sagging leaflet
+      // (including when a single-sided annulus fragment yields 2+ clustered cells).
       const wallBasePts = basePts.filter((p) => {
         for (let dl = -1; dl <= 1; dl++) {
           const nl = p.li + dl;
@@ -411,72 +414,179 @@ function extractAtrialContour(
     y: wby + u * ny + v * ty,
   });
 
+  const clipLaBasal = (src: Point[]): Point[] => {
+    const halfSpan = 0.5 * wallSpan;
+    const clipped: Point[] = [src[0]!];
+    for (let i = 1; i < src.length - 1; i++) {
+      const { u, v } = toUV(src[i]!);
+      if (u < 0.05) continue;
+      if (u < 0.5 && Math.abs(v) > halfSpan + 1.15 * u) continue;
+      clipped.push(src[i]!);
+    }
+    clipped.push(src[src.length - 1]!);
+    return clipped.length >= 5 ? clipped : src;
+  };
+
   let smoothed: Point[];
   if (side === 'ra') {
-    // Along the RA septal arm (between roof and h2 on the +v side), bridge local inward
-    // concavities up to 0.35 cm caused by the muscular-IAS limbus step before final smoothing.
+    // Identify the anatomical septal side from IAS / LA / IVS centroids relative to RA
+    // so both standard and 180°-rotated RA cuts bridge the true septal arm.
+    let raSx = 0,
+      raSy = 0;
+    for (let i = 0; i < pts.length; i++) {
+      raSx += pts[i]!.x;
+      raSy += pts[i]!.y;
+    }
+    const raV = toUV({ x: raSx / pts.length, y: raSy / pts.length }).v;
+    let iasSx = 0,
+      iasSy = 0,
+      iasN = 0;
+    let leftSx = 0,
+      leftSy = 0,
+      leftN = 0;
+    for (let li = 0; li < lines; li++) {
+      const sn = sinTable[li]!;
+      const cs = cosTable[li]!;
+      const row = li * samples;
+      for (let si = 0; si < samples; si++) {
+        const st = structure[row + si]!;
+        if (st === Structure.InteratrialSeptum) {
+          const r = (si + 0.5) * dr;
+          iasSx += r * sn;
+          iasSy += r * cs;
+          iasN++;
+        } else if (st === Structure.LaCavity || st === Structure.LvWallSeptal) {
+          const r = (si + 0.5) * dr;
+          leftSx += r * sn;
+          leftSy += r * cs;
+          leftN++;
+        }
+      }
+    }
+    let septalSign = 1;
+    const iasDelta = iasN > 0 ? toUV({ x: iasSx / iasN, y: iasSy / iasN }).v - raV : 0;
+    const leftDelta = leftN > 0 ? toUV({ x: leftSx / leftN, y: leftSy / leftN }).v - raV : 0;
+    if (Math.abs(iasDelta) > 0.25) {
+      septalSign = iasDelta >= 0 ? 1 : -1;
+    } else if (Math.abs(leftDelta) > 0.25) {
+      septalSign = leftDelta >= 0 ? 1 : -1;
+    }
+
+    // Along the anatomical RA septal arm (between hinge and roof), run an O(n) monotone
+    // upper-hull bridge in (u, septalSign * v) for local inward concavities up to 0.35 cm.
+    const uvs = wall.map(toUV);
     let roofIdx = 0;
     let maxU = -Infinity;
-    const uvs = wall.map(toUV);
     for (let i = 0; i < uvs.length; i++) {
       if (uvs[i]!.u > maxU) {
         maxU = uvs[i]!.u;
         roofIdx = i;
       }
     }
-    const armLen = wall.length - roofIdx;
-    if (armLen >= 4) {
-      const bridged = wall.slice();
-      for (let k = 1; k < armLen - 1; k++) {
-        const idx = roofIdx + k;
-        const ui = uvs[idx]!.u;
-        const vi = uvs[idx]!.v;
-        let hullV = vi;
-        for (let a = 0; a < k; a++) {
-          const ua = uvs[roofIdx + a]!.u;
-          if (ua <= ui) continue;
-          const va = uvs[roofIdx + a]!.v;
-          for (let b = k + 1; b < armLen; b++) {
-            const ub = uvs[roofIdx + b]!.u;
-            if (ub >= ui) continue;
-            const du = ua - ub;
-            if (du < 0.25 || du > 3.5) continue;
-            const vb = uvs[roofIdx + b]!.v;
-            if (Math.abs(va - vb) / du > 1.5) continue;
-            const t = (ui - ub) / du;
-            const vh = vb + t * (va - vb);
-            if (vh > hullV) hullV = vh;
-          }
-        }
-        const dip = hullV - vi;
-        if (dip > 0) {
-          bridged[idx] = fromUV(ui, vi + Math.min(0.35, dip));
+    const armIndices: number[] = [];
+    if (septalSign === 1) {
+      for (let i = wall.length - 1; i >= roofIdx; i--) armIndices.push(i);
+    } else {
+      for (let i = 0; i <= roofIdx; i++) armIndices.push(i);
+    }
+    let bridgedWall = wall;
+    const m = armIndices.length;
+    if (m >= 4) {
+      const uArr = new Float64Array(m);
+      const wArr = new Float64Array(m);
+      for (let k = 0; k < m; k++) {
+        const uv = uvs[armIndices[k]!]!;
+        uArr[k] = uv.u;
+        wArr[k] = septalSign * uv.v;
+      }
+      // Strictly increasing-u monotone subsequence in O(m)
+      const mono: number[] = [0];
+      for (let k = 1; k < m; k++) {
+        const last = mono[mono.length - 1]!;
+        if (uArr[k]! > uArr[last]! + 1e-4) {
+          mono.push(k);
+        } else if (uArr[k]! >= uArr[last]! - 1e-4 && wArr[k]! > wArr[last]!) {
+          mono[mono.length - 1] = k;
         }
       }
-      wall = bridged;
+      // Andrew's O(m) upper convex hull in (u, w)
+      const hull: number[] = [];
+      for (const idx of mono) {
+        while (hull.length >= 2) {
+          const a = hull[hull.length - 2]!;
+          const b = hull[hull.length - 1]!;
+          const cross =
+            (uArr[b]! - uArr[a]!) * (wArr[idx]! - wArr[a]!) -
+            (wArr[b]! - wArr[a]!) * (uArr[idx]! - uArr[a]!);
+          if (cross >= 0) hull.pop();
+          else break;
+        }
+        hull.push(idx);
+      }
+      const bridged = wall.slice();
+      for (let h = 0; h + 1 < hull.length; h++) {
+        const a = hull[h]!;
+        const b = hull[h + 1]!;
+        if (b - a < 2) continue;
+        const ua = uArr[a]!;
+        const ub = uArr[b]!;
+        const wa = wArr[a]!;
+        const wb = wArr[b]!;
+        const du = ub - ua;
+        if (du < 0.25 || du > 3.5 || Math.abs(wb - wa) / du > 1.5) continue;
+        // Require monotone axial progression inside the pocket so tight venous/basal pinches never fold
+        let monotonePocket = true;
+        let maxDip = 0;
+        for (let k = a + 1; k < b; k++) {
+          const uk = uArr[k]!;
+          if (uk < ua - 1e-4 || uk > ub + 1e-4 || uk < uArr[k - 1]! - 0.12) {
+            monotonePocket = false;
+            break;
+          }
+          const wh = wa + ((uk - ua) / du) * (wb - wa);
+          const dip = wh - wArr[k]!;
+          if (dip > maxDip) maxDip = dip;
+        }
+        if (!monotonePocket || maxDip <= 0) continue;
+        const scale = Math.min(1, 0.35 / maxDip);
+        for (let k = a + 1; k < b; k++) {
+          const uk = uArr[k]!;
+          const wh = wa + ((uk - ua) / du) * (wb - wa);
+          const dip = wh - wArr[k]!;
+          if (dip > 0) {
+            bridged[armIndices[k]!] = fromUV(uk, septalSign * (wArr[k]! + scale * dip));
+          }
+        }
+      }
+      bridgedWall = bridged;
     }
-    smoothed = taubinSmoothOpen(wall, 4, 0.45, -0.47);
+    smoothed = taubinSmoothOpen(bridgedWall, 4, 0.45, -0.47);
   } else {
     // Smooth the uniformly sampled polar wall first (keeping h1/h2 fixed) so Taubin has
     // uniform spacing, then drop points shallower than or flush with the mitral plane
     // (u < 0.05 cm) and overhanging basal-shelf points (0 < u < 0.50 cm: |v| > span/2 + 1.15 * u)
     // so the LA contour rises cleanly from h1/h2 without shooting horizontally across the basal septum.
-    smoothed = taubinSmoothOpen(wall, 4, 0.45, -0.47);
-    const halfSpan = 0.5 * wallSpan;
-    const clipped: Point[] = [smoothed[0]!];
-    for (let i = 1; i < smoothed.length - 1; i++) {
-      const { u, v } = toUV(smoothed[i]!);
-      if (u < 0.05) continue;
-      if (u < 0.5 && Math.abs(v) > halfSpan + 1.15 * u) continue;
-      clipped.push(smoothed[i]!);
-    }
-    clipped.push(smoothed[smoothed.length - 1]!);
-    if (clipped.length >= 5) smoothed = clipped;
+    smoothed = clipLaBasal(taubinSmoothOpen(wall, 4, 0.45, -0.47));
   }
 
   const rRoof = Math.hypot(roof.x, roof.y);
   const dpTol = Math.max(0.06, 0.33 * Math.max(dr, rRoof * dth));
-  const contourCm = simplifyOpenContour(smoothed, dpTol);
+  let contourCm = simplifyOpenContour(smoothed, dpTol);
+  if (polygonHasSelfIntersection(contourCm)) {
+    const fallbacks: Point[][] = [
+      ...(side === 'ra' ? [taubinSmoothOpen(wall, 4, 0.45, -0.47)] : []),
+      laplacianSmoothOpen(wall, 3, 0.35),
+      wall,
+    ];
+    for (const cand of fallbacks) {
+      const prepped = side === 'la' ? clipLaBasal(cand) : cand;
+      const simplified = simplifyOpenContour(prepped, dpTol);
+      if (!polygonHasSelfIntersection(simplified)) {
+        contourCm = simplified;
+        break;
+      }
+    }
+  }
   const prof = discProfileFromContour(contourCm, 1);
   if (!prof) return null;
 

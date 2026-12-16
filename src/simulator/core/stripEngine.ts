@@ -832,10 +832,10 @@ export class StripEngine {
     }
     const budgetTraces =
       this.mmode.traceMs > 0 ? Math.max(1, Math.floor(traceBudgetMs / this.mmode.traceMs)) : 4;
-    // During Beat-1 cold fill, guarantee a deterministic minimum of Math.min(missing.length, 4)
-    // bins per tick so cold-start JIT timing never collapses to 1 bin/tick and leaves a stepped curtain.
+    // During true cold-start (first ticks after cache reset), trace up to 4 missing bins per tick
+    // so Beat-1 never stalls at 1 bin/tick while still bounding total wall-clock work per step.
     let coldMin = 0;
-    if (this.mmode.filled < bins && budgetTraces < 4) {
+    if ((this.mmode.traceMs < 0 || this.mmode.filled < 16) && budgetTraces < 4) {
       const seen = new Set<number>();
       for (let i = 0; i < n; i++) {
         const b0 = Math.floor((((phases[i]! % 1) + 1) % 1) * bins);
@@ -848,7 +848,11 @@ export class StripEngine {
       if (coldMin > 4) coldMin = 4;
     }
     const maxTraces = Math.max(budgetTraces, coldMin);
+    const loopStart = performance.now();
+    const maxLoopMs = Math.max(traceBudgetMs, 16);
+    let tracedThisTick = 0;
     for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion, tablesVersions)) {
+      if (tracedThisTick > 0 && performance.now() - loopStart >= maxLoopMs) break;
       const t0 = performance.now();
       this.mmode.set(
         b,
@@ -856,6 +860,7 @@ export class StripEngine {
         ctx.tablesVersion,
       );
       this.mmode.measure(performance.now() - t0);
+      tracedThisTick++;
     }
     const pulses = mmodePulsesPerColumn(cps);
     for (let i = 0; i < n; i++) {

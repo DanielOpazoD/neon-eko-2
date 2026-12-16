@@ -108,6 +108,78 @@ export function taubinSmoothOpen(
   return cur;
 }
 
+/** Non-inverting open-polyline Laplacian smoothing (convex combination of neighbors), keeping endpoints fixed. */
+export function laplacianSmoothOpen(
+  points: readonly Point[],
+  iterations = 3,
+  weight = 0.35,
+): Point[] {
+  const n = points.length;
+  if (n < 3) return points.map((p) => ({ x: p.x, y: p.y }));
+  let cur = points.map((p) => ({ x: p.x, y: p.y }));
+  for (let iter = 0; iter < iterations; iter++) {
+    const dst = new Array<Point>(n);
+    dst[0] = cur[0]!;
+    dst[n - 1] = cur[n - 1]!;
+    for (let i = 1; i < n - 1; i++) {
+      const a = cur[i - 1]!,
+        p = cur[i]!,
+        b = cur[i + 1]!;
+      dst[i] = {
+        x: p.x + weight * (0.5 * (a.x + b.x) - p.x),
+        y: p.y + weight * (0.5 * (a.y + b.y) - p.y),
+      };
+    }
+    cur = dst;
+  }
+  return cur;
+}
+
+/** True if any two non-adjacent edges of the closed polygon `[...points, points[0]]` intersect. */
+export function polygonHasSelfIntersection(points: readonly Point[]): boolean {
+  const n = points.length;
+  if (n < 4) return false;
+  const eps = 1e-9;
+  const cross = (a: Point, b: Point, c: Point) =>
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const onSeg = (a: Point, b: Point, p: Point) =>
+    p.x >= Math.min(a.x, b.x) - eps &&
+    p.x <= Math.max(a.x, b.x) + eps &&
+    p.y >= Math.min(a.y, b.y) - eps &&
+    p.y <= Math.max(a.y, b.y) + eps;
+  for (let i = 0; i < n; i++) {
+    const a = points[i]!;
+    const b = points[(i + 1) % n]!;
+    const aMinX = Math.min(a.x, b.x) - eps;
+    const aMaxX = Math.max(a.x, b.x) + eps;
+    const aMinY = Math.min(a.y, b.y) - eps;
+    const aMaxY = Math.max(a.y, b.y) + eps;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const c = points[j]!;
+      const d = points[(j + 1) % n]!;
+      if (
+        Math.max(c.x, d.x) < aMinX ||
+        Math.min(c.x, d.x) > aMaxX ||
+        Math.max(c.y, d.y) < aMinY ||
+        Math.min(c.y, d.y) > aMaxY
+      ) {
+        continue;
+      }
+      const o1 = cross(a, b, c);
+      const o2 = cross(a, b, d);
+      const o3 = cross(c, d, a);
+      const o4 = cross(c, d, b);
+      if (o1 * o2 < -eps && o3 * o4 < -eps) return true;
+      if (Math.abs(o1) <= eps && onSeg(a, b, c)) return true;
+      if (Math.abs(o2) <= eps && onSeg(a, b, d)) return true;
+      if (Math.abs(o3) <= eps && onSeg(c, d, a)) return true;
+      if (Math.abs(o4) <= eps && onSeg(c, d, b)) return true;
+    }
+  }
+  return false;
+}
+
 /** Douglas-Peucker simplification on an open contour, preserving both endpoints. */
 export function simplifyOpenContour(wall: readonly Point[], tolerance: number): Point[] {
   if (wall.length <= 2) return wall.map((p) => ({ x: p.x, y: p.y }));
