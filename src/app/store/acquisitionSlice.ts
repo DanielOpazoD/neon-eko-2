@@ -7,18 +7,24 @@ import {
   stepProbe,
   TILT_LIMIT_DEG,
 } from '@/simulator/probe/pose';
-import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
+import { acquisitionLimits, constrainAcquisition } from '@/simulator/core/acquisitionInput';
+import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
-import { colorBoxForView, DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import {
+  colorBoxForView,
+  DEFAULT_COLOR,
+  type ColorBoxBounds,
+  type ColorSettings,
+} from '@/simulator/doppler/color/colorDoppler';
 import {
   DEFAULT_SPECTRAL,
   SPECTRAL_MODE_DEFAULTS,
   spectralVelocitySetup,
   type SpectralModality,
 } from '@/simulator/doppler/spectral/spectrum';
-import { DEFAULT_QUALITY } from '@/simulator/core/protocol';
+import { DEFAULT_QUALITY, type SimOutput } from '@/simulator/core/protocol';
 import {
   clampAnatomicalMmode,
   DEFAULT_ANATOMICAL_MMODE,
@@ -28,7 +34,7 @@ import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { frameBus } from '../frameBus';
-import { examClosed } from '../modePolicy';
+import { examClosed, modePolicy } from '../modePolicy';
 import {
   DEFAULT_PATIENT,
   START_PROBE,
@@ -93,6 +99,85 @@ function constrainWithAmm(s: SimStore): SimStore {
 }
 
 export { DEFAULT_PATIENT };
+
+export const PISA_TARGET_VA_MPS = 0.38;
+export const PISA_VA_MIN_CMPS = 25;
+export const PISA_VA_MAX_CMPS = 45;
+
+const PISA_VIEWS: ReadonlySet<string> = new Set(['a4c', 'a3c', 'a2c', 'plax']);
+
+/**
+ * Color Doppler baseline shift (m/s) placing mitral regurgitant PISA aliasing velocity near
+ * `targetVaMps` (~0.38 m/s, ASE 35–40 cm/s), respecting `invert` and strictly clamped to ±0.8·scaleMps.
+ */
+export function pisaBaselineShiftMps(
+  scaleMps: number,
+  invert = false,
+  targetVaMps = PISA_TARGET_VA_MPS,
+): number {
+  const safeScale = Math.max(0.05, scaleMps);
+  const maxShift = Math.floor(safeScale * 80 + 1e-9) / 100;
+  const desired = Math.round((safeScale - targetVaMps) * 100) / 100;
+  const clamped = Math.max(-maxShift, Math.min(maxShift, desired));
+  const signed = invert ? -clamped : clamped;
+  return signed === 0 ? 0 : signed;
+}
+
+/**
+ * Ensure a live PISA view's Color ROI box covers the canonical mitral plane preset without
+ * shrinking or jumping an already adequate box. Returns null when no bound needs widening.
+ */
+export function pisaLiveBoxPatch(
+  color: ColorSettings,
+  viewId: string | null | undefined,
+  depthCm: number,
+  sectorDeg: number,
+): Partial<ColorBoxBounds> | null {
+  if (!viewId || !PISA_VIEWS.has(viewId)) return null;
+  const preset = colorBoxForView(viewId, depthCm, (sectorDeg * Math.PI) / 180);
+  const patch: Partial<ColorBoxBounds> = {};
+  if (color.boxRMinCm > preset.boxRMinCm + 0.25) patch.boxRMinCm = preset.boxRMinCm;
+  if (color.boxRMaxCm < preset.boxRMaxCm - 0.25) patch.boxRMaxCm = preset.boxRMaxCm;
+  if (color.boxThetaMinRad > preset.boxThetaMinRad + 0.05) patch.boxThetaMinRad = preset.boxThetaMinRad;
+  if (color.boxThetaMaxRad < preset.boxThetaMaxRad - 0.05) patch.boxThetaMaxRad = preset.boxThetaMaxRad;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+/**
+ * Pure store transition for «Preparar PISA»:
+ * - Disabled in exam mode (`!modePolicy(mode).showViewFeedback`) or closed exams.
+ * - Live: widens clipped ROI edges to cover the mitral plane on PISA views and shifts baseline to Va ≈ 38 cm/s.
+ * - Frozen: adjusts ONLY postprocess `baselineShiftMps` against the frozen frame's effective scale
+ *   without touching acquired box geometry or depth.
+ */
+export function preparePisaState(
+  s: SimStore,
+  hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'view'> | null | undefined,
+): SimStore | null {
+  if (examClosed(s) || !modePolicy(s.mode).showViewFeedback) return null;
+  const frozenAcq = s.frozen && hud?.frozen ? hud.acquisition : undefined;
+  const effectiveModality = frozenAcq ? frozenAcq.modality : s.modality;
+  if (effectiveModality !== 'color') return null;
+  if (s.frozen) {
+    const effective = frozenAcq?.color
+      ? resolveFrozenColorSettings(frozenAcq.color, s.color)
+      : { ...s.color, scaleMps: acquisitionLimits(s).color.scaleMps };
+    const baselineShiftMps = pisaBaselineShiftMps(effective.scaleMps, effective.invert);
+    return {
+      ...s,
+      color: { ...s.color, baselineShiftMps },
+    };
+  }
+  const viewId = s.targetViewId ?? hud?.view?.bestViewId ?? null;
+  const boxPatch = pisaLiveBoxPatch(s.color, viewId, s.settings.depthCm, s.settings.sectorDeg);
+  const nextColor = boxPatch ? { ...s.color, ...boxPatch } : s.color;
+  const limits = acquisitionLimits({ ...s, color: nextColor });
+  const baselineShiftMps = pisaBaselineShiftMps(limits.color.scaleMps, nextColor.invert);
+  return constrainAcquisition({
+    ...s,
+    color: { ...nextColor, baselineShiftMps },
+  });
+}
 
 export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
   probe: { ...START_PROBE },
