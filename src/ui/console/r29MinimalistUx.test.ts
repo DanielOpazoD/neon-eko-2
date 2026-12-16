@@ -131,6 +131,13 @@ describe('R29 G4 — Collapsible Salida acústica · ALARA card', () => {
     );
     assert.match(lowDoppler, /<details class="adv ao-details" open="">/);
 
+    // In 2D / non-spectral mode, a previously lowered Doppler power does NOT force ALARA open
+    const staleDopplerIn2d = renderToStaticMarkup(
+      createElement(AcousticOutputView, aoProps({ spectralMode: false, powerDopplerDb: -6 })),
+    );
+    assert.match(staleDopplerIn2d, /<details class="adv ao-details">/);
+    assert.doesNotMatch(staleDopplerIn2d, /<details class="adv ao-details" open/);
+
     const warmTis = renderToStaticMarkup(
       createElement(AcousticOutputView, aoProps({ out: aoOutput({ tis: 2.3 }) })),
     );
@@ -173,6 +180,30 @@ describe('R29 G4 — Minimalist Medir hub (no quick-study-strip, universal view 
     // A3C also surfaces contextual outflow/valve chips via acceptedViews
     const a3c = renderHub({ currentViewId: 'a3c' });
     assert.match(a3c, /<span class="auto-view-suggest-label">En A3C<\/span>/);
+
+    // Off-target / invalid LVOT PW shows amber .review on En A5C chip (never green .done or ✓)
+    const badLvot = renderHub({
+      currentViewId: 'a5c',
+      modality: 'pw',
+      measurements: [
+        row('pw1', 'lvot-vti', 'VTI TSVI', {
+          kind: 'vti',
+          modality: 'pw',
+          value: 18.4,
+          units: 'cm',
+          sourceViewId: 'a5c',
+          technique: {
+            score: 0.25,
+            findings: [{ code: 'placement', level: 'invalid', message: 'Muestra fuera del TSVI.' }],
+          },
+        }),
+      ],
+    });
+    assert.match(
+      badLvot,
+      /class="ghost auto-view-chip review"[^>]*><span>VTI TSVI<\/span><span class="auto-tile-val">18\.4 cm<\/span>/,
+    );
+    assert.doesNotMatch(badLvot, /auto-view-chip done[^>]*><span>VTI TSVI<\/span>/);
   });
 
   it('auto-opens only the group(s) matching the active view, running action, sample prompt, or search filter', () => {

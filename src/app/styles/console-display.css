@@ -608,6 +608,9 @@ details.adv.ao-details > summary.ao-summary {
   letter-spacing: 0.06em;
   color: var(--muted);
 }
+details.adv.ao-details > summary.ao-summary:hover {
+  color: var(--text);
+}
 details.adv.ao-details[open] > summary.ao-summary {
   margin-bottom: 6px;
 }

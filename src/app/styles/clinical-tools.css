@@ -117,86 +117,6 @@
   color: var(--warn);
 }
 
-/* guided 5-step «Estudio rápido» clinical progress strip */
-.quick-study-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-radius: var(--r-md);
-  background: var(--card);
-  border: 1px solid var(--border-soft);
-}
-.quick-study-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-}
-.quick-study-count {
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--muted);
-}
-.quick-study-count.complete {
-  color: var(--ok);
-}
-.quick-study-pills {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 3px;
-}
-/*
- * Five pills in the 252 px console (≤1200 px), inside the «Automedición» card, keep 29-31 px of text each with this padding
- * and gap (0-11 px scrollbar): the widest label, «PLAX», is 27.9 px in Inter 600 at 10.5 px; «✓ PLAX» is 38.6 px, so a
- * done pill is shown by its colour alone. With 4 px padding and gaps «PLAX» had 24-26 px and was clipped.
- */
-.qs-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 3px 2px;
-  border-radius: var(--r-xs);
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  color: var(--text-muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.qs-pill:hover:not(:disabled) {
-  border-color: var(--accent-line);
-  color: var(--text);
-}
-.qs-pill.active {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-}
-.qs-pill.partial {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
-  background: color-mix(in srgb, var(--warn) 8%, var(--card));
-  color: var(--text);
-}
-.qs-pill.done {
-  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
-  background: color-mix(in srgb, var(--ok) 10%, var(--card));
-  color: var(--ok);
-}
-.qs-pill.done.active {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 55%, transparent);
-}
-.qs-detail {
-  font-family: var(--mono);
-  font-size: 9.5px;
-  opacity: 0.85;
-}
 .mod-chip {
   display: inline-flex;
   align-items: center;
@@ -1106,6 +1026,7 @@ details.adv > summary::before {
   content: '';
   width: 5px;
   height: 5px;
+  flex: none;
   border-right: 1.5px solid var(--muted);
   border-bottom: 1.5px solid var(--muted);
   transform: rotate(-45deg);
@@ -1383,6 +1304,12 @@ canvas.overlay.armed {
 .auto-view-chip.done {
   border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
   background: color-mix(in srgb, var(--ok) 8%, var(--card));
+}
+.auto-view-chip.review {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+}
+.auto-view-chip.review .auto-tile-val {
+  color: var(--warn);
 }
 .auto-view-chip.running {
   border-color: var(--accent);

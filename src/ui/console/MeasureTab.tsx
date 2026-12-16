@@ -177,9 +177,9 @@ function techniqueBadge(
 
 /**
  * Simplified 1-click clinical measurement workspace:
- * - «Medir»: compact context bar + unified 1-click «Automedición» hub (auto-switches window,
- *   posture, and modality while deactivating conflicting modes) + collapsible manual protocol/tools.
- * - «Capturas (N)»: live derived calculations + measurement worksheet with frame jump, copy & Informe.
+ * - «Medir»: compact manual tools + search + contextual «En [Vista]» chips + collapsible 1-click
+ *   measurement groups (auto-switches window, posture, and modality) + manual protocol drawer.
+ * - «Estudio»: live derived calculations + measurement worksheet with frame jump, copy & Informe.
  * - «Midiendo»: protocol reference while the viewer guides the capture.
  */
 
@@ -478,6 +478,8 @@ function MeasureWorkspace() {
 
 type AutoGroupId = 'plax' | 'lv' | 'lvot' | 'diastole' | 'rv';
 
+const ALL_AUTO_GROUPS: readonly AutoGroupId[] = ['plax', 'lv', 'lvot', 'diastole', 'rv'];
+
 const AUTO_GROUP_ACTIONS: Record<AutoGroupId, readonly AutoMeasureActionId[]> = {
   plax: ['plax-all'],
   lv: ['lv-a4c', 'lv-a2c', 'la-a4c', 'la-a2c'],
@@ -492,6 +494,22 @@ function defaultOpenAutoGroups(viewId: string | null): readonly AutoGroupId[] {
   if (viewId === 'a5c' || viewId === 'a3c') return ['lvot'];
   if (viewId === 'rv-focused' || viewId === 'psax-av' || viewId === 'subcostal-ivc') return ['rv'];
   return ['plax', 'lv'];
+}
+
+function initialGroupOpenState(
+  viewId: string | null,
+  runningActionId: AutoMeasureActionId | null,
+  measureAtSample: boolean,
+): Record<AutoGroupId, boolean> {
+  const defaults = defaultOpenAutoGroups(viewId);
+  const state = {} as Record<AutoGroupId, boolean>;
+  for (const g of ALL_AUTO_GROUPS) {
+    state[g] =
+      defaults.includes(g) ||
+      (runningActionId !== null && AUTO_GROUP_ACTIONS[g].includes(runningActionId)) ||
+      (g === 'lvot' && measureAtSample);
+  }
+  return state;
 }
 
 /** Unified 5-group 1-click auto-measurement hub for Practice & Guided modes. */
@@ -676,13 +694,46 @@ export function OneClickAutoHub({
       : null,
   };
 
-  const defaultOpen = defaultOpenAutoGroups(currentViewId);
+  const [openGroups, setOpenGroups] = useState<Record<AutoGroupId, boolean>>(() =>
+    initialGroupOpenState(currentViewId, runningActionId, measureAtSample),
+  );
+  const prevTriggers = useRef({ currentViewId, runningActionId, measureAtSample });
+  useEffect(() => {
+    const prev = prevTriggers.current;
+    prevTriggers.current = { currentViewId, runningActionId, measureAtSample };
+    if (prev.currentViewId !== currentViewId) {
+      setOpenGroups(initialGroupOpenState(currentViewId, runningActionId, measureAtSample));
+      return;
+    }
+    const toOpen: AutoGroupId[] = [];
+    if (runningActionId && runningActionId !== prev.runningActionId) {
+      const g = ALL_AUTO_GROUPS.find((id) => AUTO_GROUP_ACTIONS[id].includes(runningActionId));
+      if (g) toOpen.push(g);
+    }
+    if (measureAtSample && !prev.measureAtSample) {
+      toOpen.push('lvot');
+    }
+    if (toOpen.length > 0) {
+      setOpenGroups((cur) => {
+        if (toOpen.every((g) => cur[g])) return cur;
+        const next = { ...cur };
+        for (const g of toOpen) next[g] = true;
+        return next;
+      });
+    }
+  }, [currentViewId, runningActionId, measureAtSample]);
+
   const isGroupOpen = (group: AutoGroupId): boolean =>
     filtering
       ? AUTO_GROUP_ACTIONS[group].some((id) => matching.has(id))
-      : defaultOpen.includes(group) ||
-        (runningActionId !== null && AUTO_GROUP_ACTIONS[group].includes(runningActionId)) ||
-        (group === 'lvot' && measureAtSample);
+      : openGroups[group];
+
+  const handleGroupToggle = (group: AutoGroupId, isOpen: boolean) => {
+    if (filtering) return;
+    setOpenGroups((cur) => (cur[group] === isOpen ? cur : { ...cur, [group]: isOpen }));
+  };
+
+  const lvotNeedsReview = reviewLvotPlacement || Boolean(pwQuality && pwQuality.level !== 'ok');
 
   const renderTile = (
     id: AutoMeasureActionId,
@@ -778,19 +829,21 @@ export function OneClickAutoHub({
                 const running = runningActionId === id;
                 const val = tileValues[id];
                 const done = Boolean(val);
+                const review = id === 'lvot-vti' && done && lvotNeedsReview;
                 const compactVal = val ? val.split(' · ')[0] : null;
+                const chipClass = review ? ' review' : done ? ' done' : '';
                 return (
                   <button
                     key={id}
                     type="button"
-                    className={`ghost auto-view-chip${done ? ' done' : ''}${running ? ' running' : ''}`}
+                    className={`ghost auto-view-chip${chipClass}${running ? ' running' : ''}`}
                     disabled={closed || runningActionId !== null}
                     data-tip={spec.tip}
                     onClick={() => onRun(id)}
                   >
                     <span>{running ? 'Midiendo…' : spec.shortLabel}</span>
                     {done && !running ? (
-                      <span className="auto-tile-val">✓ {compactVal}</span>
+                      <span className="auto-tile-val">{review ? compactVal : `✓ ${compactVal}`}</span>
                     ) : (
                       <span className="mod-chip">{spec.modalityBadge}</span>
                     )}
@@ -803,7 +856,12 @@ export function OneClickAutoHub({
       })()}
 
       {/* 1. PLAX 2D */}
-      <details className="auto-group" data-auto-group="plax" open={isGroupOpen('plax') || undefined}>
+      <details
+        className="auto-group"
+        data-auto-group="plax"
+        open={isGroupOpen('plax')}
+        onToggle={(e) => handleGroupToggle('plax', e.currentTarget.open)}
+      >
         <summary className="auto-group-head">
           <span className="auto-group-title">PLAX · Dimensiones</span>
           {summary.plax.hasResult && summary.plax.lvEddCm !== null && (
@@ -871,7 +929,12 @@ export function OneClickAutoHub({
       </details>
 
       {/* 2. VI y AI Volúmenes (Apical) */}
-      <details className="auto-group" data-auto-group="lv" open={isGroupOpen('lv') || undefined}>
+      <details
+        className="auto-group"
+        data-auto-group="lv"
+        open={isGroupOpen('lv')}
+        onToggle={(e) => handleGroupToggle('lv', e.currentTarget.open)}
+      >
         <summary className="auto-group-head">
           <span className="auto-group-title">VI y AI · Volúmenes</span>
           {summary.lv.hasResult && summary.lv.efPct !== null ? (
@@ -988,7 +1051,12 @@ export function OneClickAutoHub({
       </details>
 
       {/* 3. TSVI y Válvula Aórtica (Continuidad A5C) */}
-      <details className="auto-group" data-auto-group="lvot" open={isGroupOpen('lvot') || undefined}>
+      <details
+        className="auto-group"
+        data-auto-group="lvot"
+        open={isGroupOpen('lvot')}
+        onToggle={(e) => handleGroupToggle('lvot', e.currentTarget.open)}
+      >
         <summary className="auto-group-head">
           <span className="auto-group-title">TSVI y aorta · A5C / A3C</span>
           {continuityAvaCm2 !== null ? (
@@ -1048,7 +1116,12 @@ export function OneClickAutoHub({
       </details>
 
       {/* 4. Diástole VI (A4C) */}
-      <details className="auto-group" data-auto-group="diastole" open={isGroupOpen('diastole') || undefined}>
+      <details
+        className="auto-group"
+        data-auto-group="diastole"
+        open={isGroupOpen('diastole')}
+        onToggle={(e) => handleGroupToggle('diastole', e.currentTarget.open)}
+      >
         <summary className="auto-group-head">
           <span className="auto-group-title">Llenado mitral y diástole del VI</span>
           {eOverEPrime !== null ? (
@@ -1076,7 +1149,12 @@ export function OneClickAutoHub({
       </details>
 
       {/* 5. VD, Pulmonar y VCI */}
-      <details className="auto-group" data-auto-group="rv" open={isGroupOpen('rv') || undefined}>
+      <details
+        className="auto-group"
+        data-auto-group="rv"
+        open={isGroupOpen('rv')}
+        onToggle={(e) => handleGroupToggle('rv', e.currentTarget.open)}
+      >
         <summary className="auto-group-head">
           <span className="auto-group-title">VD, Pulmonar y VCI</span>
           {psvdMmHg !== null ? (
