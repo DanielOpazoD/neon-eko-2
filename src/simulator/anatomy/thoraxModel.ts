@@ -264,7 +264,7 @@ export function isUnderHeart(
   const dome = liverDomeY(t, x, z);
   const contact = cardiacDiaphragmY(t, x, z, dome);
   if (x > LIVER_LEFT_EXTENT_CM && y < Math.max(dome, contact)) return false;
-  const floorY = x <= LIVER_LEFT_EXTENT_CM ? Math.max(dome, contact) : contact;
+  const floorY = x <= LIVER_LEFT_EXTENT_CM && z > -14 ? Math.max(dome, contact) : contact;
   const medial = smoothstep(0, CARDIOPHRENIC_MEDIAL_BLEND_CM, medialMarginCm);
   const anterior = 1 - smoothstep(...CARDIOPHRENIC_DEPTH_BLEND_CM, insideDepthCm);
   const fat = UNDERSIDE_FAT_CM + CARDIOPHRENIC_SUPPORT_CM * medial * anterior;

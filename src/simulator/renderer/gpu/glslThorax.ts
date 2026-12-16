@@ -107,7 +107,7 @@ bool isUnderHeart(float x, float y, float z, float recess, float medialMargin, f
   float dome = liverDomeY(x, z);
   float contact = cardiacDiaphragmY(x, z, dome);
   if (x > ${f(LIVER_LEFT_EXTENT_CM)} && y < max(dome, contact)) return false;
-  float floorY = x <= ${f(LIVER_LEFT_EXTENT_CM)} ? max(dome, contact) : contact;
+  float floorY = x <= ${f(LIVER_LEFT_EXTENT_CM)} && z > -14.0 ? max(dome, contact) : contact;
   float medial = smoothstep(0.0, ${f(CARDIOPHRENIC_MEDIAL_BLEND_CM)}, medialMargin);
   float anterior = 1.0 - smoothstep(${f(CARDIOPHRENIC_DEPTH_BLEND_CM[0])}, ${f(CARDIOPHRENIC_DEPTH_BLEND_CM[1])}, insideDepth);
   float fat = UNDERSIDE_FAT_CM + ${f(CARDIOPHRENIC_SUPPORT_CM)} * medial * anterior;

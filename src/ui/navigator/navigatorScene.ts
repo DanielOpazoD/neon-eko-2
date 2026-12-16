@@ -231,10 +231,20 @@ export function mountNavigatorScene(
 
   const onModel = (model: NavigatorModel) => {
     useSimStore.getState().setNavigatorReady(true);
+    const st = navigatorState();
+    const anatomy = modePolicy(st.mode).navigatorAnatomy;
+    const layers = navigatorLayers(st);
+    const heartVisible = anatomy && (layers.heart || layers.chambers || layers.vessels);
     thorax = model.thorax;
     heartFrame = model.frame;
     ribClearanceCm = model.ribClearanceCm ?? 0;
     skin = replaceInScene(skin, buildSkin(model.thorax, ribClearanceCm));
+    skin.visible = layers.skin;
+    updateSkinOpacity(
+      skin,
+      heartVisible ? 0.0 : !anatomy ? 0.26 : 0.62,
+      heartVisible ? 0.34 : !anatomy ? 0.56 : 0.82,
+    );
     if (
       !skeleton ||
       skeletonAbdomenSlope !== model.thorax.abdomenSlope ||
@@ -244,8 +254,10 @@ export function mountNavigatorScene(
       skeletonAbdomenSlope = model.thorax.abdomenSlope;
       skeletonClearanceCm = ribClearanceCm;
     }
+    skeleton.visible = layers.skeleton;
+    updateSkeletonStyle(skeleton, heartVisible);
     ghost = replaceInScene(ghost, buildHeartGhost(model));
-    ghost.visible = heart.phasesReady() === 0;
+    ghost.visible = anatomy && heart.phasesReady() === 0;
     if (windowMarks) {
       scene.remove(windowMarks.group);
       disposeObject3D(windowMarks.group);
@@ -254,6 +266,7 @@ export function mountNavigatorScene(
     lungBorder = buildLungBorder(model.thorax, ribClearanceCm);
     shownLungShiftCm = 0;
     windowMarks.group.add(lungBorder);
+    windowMarks.group.visible = layers.windows;
     scene.add(windowMarks.group);
     rebuildBadges(windowMarks.badges);
     heart.setFrame(model.frame);
@@ -651,6 +664,8 @@ export function mountNavigatorScene(
     unsubHover();
     unsubStructureHover();
     detachInput();
+    meshWorker.onmessage = null;
+    meshWorker.onerror = null;
     meshWorker.terminate();
     ro.disconnect();
     if (cameraStateRef) cameraStateRef.current = rig.state();

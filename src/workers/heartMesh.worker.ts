@@ -205,11 +205,16 @@ export function createHeartMeshWorkerHandler(
   post: (msg: NavigatorModel | MeshReply | MeshError, transfer?: Transferable[]) => void,
 ) {
   let cached: CachedCase | null = null;
+  let activeCaseId: string | null = null;
+  let activeAnatomy: AnatomyChoice | undefined;
   let pendingPatient: PatientState | null = null;
   let buildToken = 0;
 
   async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: MeshRequest): Promise<void> {
     const myToken = ++buildToken;
+    cached = null;
+    activeCaseId = caseDef.id;
+    activeAnatomy = anatomy;
     pendingPatient = null;
     const caseId = caseDef.id;
     const { heart: caseHeart, thorax, tables } = buildCaseModels(caseDef, patient);
@@ -289,7 +294,9 @@ export function createHeartMeshWorkerHandler(
       post(buildRepositionedModel(cached, caseDef, patient));
       return;
     }
-    pendingPatient = patient;
+    if (caseDef.id === activeCaseId && anatomy === activeAnatomy) {
+      pendingPatient = patient;
+    }
   }
 
   return async (req: HeartMeshWorkerRequest): Promise<void> => {

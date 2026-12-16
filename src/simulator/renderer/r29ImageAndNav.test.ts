@@ -11,6 +11,7 @@ import type { MeshGroup } from '@/simulator/anatomy/heartMesh';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import {
+  cardiacDiaphragmY,
   classifyThorax,
   diaphragmY,
   isAnteriorLung,
@@ -19,6 +20,7 @@ import {
   LIVER_LEFT_EXTENT_CM,
   liverDomeY,
   rightLungBorderX,
+  UNDERSIDE_FAT_CM,
   type PatientState,
 } from '@/simulator/anatomy/thoraxModel';
 import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
@@ -123,6 +125,8 @@ describe('R29 Group 1: Subcostal IVC Lung-Diaphragm Fix, 2D Image Fidelity & Sea
       let liverZoneLungHits = 0;
       let rightSideLiverHits = 0;
       let domeSliverLungHits = 0;
+      let retrohepaticLungHits = 0;
+      let retrohepaticPeriFatHits = 0;
       const rb = rightLungBorderX(thorax);
 
       for (let li = 0; li < 64; li++) {
@@ -144,11 +148,20 @@ describe('R29 Group 1: Subcostal IVC Lung-Diaphragm Fix, 2D Image Fidelity & Sea
             if (q.tissue === Tissue.Liver) rightSideLiverHits++;
             if (q.tissue === Tissue.Lung && q.structure === Structure.Lung) liverZoneLungHits++;
           }
+          if (x <= LIVER_LEFT_EXTENT_CM && z <= -14) {
+            const dome = liverDomeY(thorax, x, z);
+            const contact = cardiacDiaphragmY(thorax, x, z, dome);
+            if (y < dome && y >= contact + UNDERSIDE_FAT_CM) {
+              if (q.tissue === Tissue.Lung) retrohepaticLungHits++;
+              if (q.structure === Structure.PericardialFat) retrohepaticPeriFatHits++;
+            }
+          }
           // Verify no lung ray leaks in the 0.01–0.4 cm sliver between liverDomeY and RA pericardium
           const h = torsoToHeart(heart.frame, { x, y, z });
           if (
             r < 12 &&
             x <= LIVER_LEFT_EXTENT_CM &&
+            z > -14 &&
             !classifyHeart(heart, pose, h.x + pose.swingX, h.y, h.z, q)
           ) {
             const recess = leftPosteriorPleuralRecess(h.x + pose.swingX, h.y, h.z, heart.lv.lengthCm);
@@ -180,9 +193,18 @@ describe('R29 Group 1: Subcostal IVC Lung-Diaphragm Fix, 2D Image Fidelity & Sea
         0,
         `${sc.label}: isUnderHeart must seal the liverDomeY-to-RA sliver against lung leaks`,
       );
+      assert.equal(
+        retrohepaticPeriFatHits,
+        0,
+        `${sc.label}: retrohepatic far field (z <= -14) must not flip to PericardialFat (got ${retrohepaticPeriFatHits})`,
+      );
+      assert.ok(
+        retrohepaticLungHits > 50,
+        `${sc.label}: retrohepatic far field (z <= -14) must stay Tissue.Lung (got ${retrohepaticLungHits})`,
+      );
     }
 
-    // Direct isUnderHeart unit check when diaphragmMapY < liverDomeY
+    // Direct isUnderHeart unit check: seals z > -14 liver-RA sliver while keeping z <= -14 far field as Lung
     const { thorax } = buildCaseModels(c, {
       ...REST_PATIENT,
       position: 'subcostal-supine',
@@ -190,6 +212,10 @@ describe('R29 Group 1: Subcostal IVC Lung-Diaphragm Fix, 2D Image Fidelity & Sea
     });
     const dome = liverDomeY(thorax, -1.3, -2.65);
     assert.equal(isUnderHeart(thorax, -1.3, dome + 0.05, -2.65, 0, 0, 1.0), true);
+    const farDome = liverDomeY(thorax, -1.3, -17);
+    assert.equal(isUnderHeart(thorax, -1.3, farDome - 0.5, -17, 0, 0, 12.0), false);
+    assert.ok(classifyThorax(thorax, -1.3, farDome - 0.5, -17, q, 5.0, 1, 0));
+    assert.equal(q.tissue, Tissue.Lung, 'z <= -14 retrohepatic far field must classify as Lung, not PericardialFat');
 
     // 1:1 CPU <-> WebGL2 GLSL mirror check in GLSL_THORAX
     assert.ok(
@@ -200,9 +226,9 @@ describe('R29 Group 1: Subcostal IVC Lung-Diaphragm Fix, 2D Image Fidelity & Sea
     );
     assert.ok(
       GLSL_THORAX.includes(
-        `float floorY = x <= ${LIVER_LEFT_EXTENT_CM} ? max(dome, contact) : contact;`,
+        `float floorY = x <= ${LIVER_LEFT_EXTENT_CM} && z > -14.0 ? max(dome, contact) : contact;`,
       ),
-      'GLSL_THORAX isUnderHeart must mirror liverDomeY floor ceiling',
+      'GLSL_THORAX isUnderHeart must mirror liverDomeY floor ceiling with z > -14.0 guard',
     );
   });
 
