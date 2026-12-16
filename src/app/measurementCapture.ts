@@ -1,3 +1,4 @@
+import { Structure } from '@/simulator/anatomy/tissue';
 import { pisaPlacement, venaContractaPlacement } from '@/simulator/measurements/mitralVenaContracta';
 import type { GateInfo, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -30,6 +31,7 @@ export function segmentStructures(
   a: { x: number; y: number },
   b: { x: number; y: number },
   n = 24,
+  specId?: string,
 ): { along: number[]; ends: [number, number] } {
   const along: number[] = [];
   for (let i = 0; i < n; i++) {
@@ -39,7 +41,24 @@ export function segmentStructures(
   const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
   const ux = (b.x - a.x) / L,
     uy = (b.y - a.y) / L;
-  const beyond = 3; // px
+  const pxPerCm = hud.sector.pxPerCm || 0;
+  if (specId === 'ivc-diameter' || specId === 'ivc-diameter-inspiration') {
+    const probeIvc = (x: number, y: number, dirX: number, dirY: number): number => {
+      let last = Structure.None;
+      for (const cm of [0.12, 0.20, 0.26, 0.32]) {
+        const px = Math.max(3, Math.round(cm * pxPerCm));
+        const s = structureAtPixel(hud, x + dirX * px, y + dirY * px);
+        if (s !== Structure.Ivc && s !== Structure.None) return s;
+        last = s;
+      }
+      return last;
+    };
+    return {
+      along,
+      ends: [probeIvc(a.x, a.y, -ux, -uy), probeIvc(b.x, b.y, ux, uy)],
+    };
+  }
+  const beyond = Math.max(3, Math.round(0.12 * pxPerCm));
   return {
     along,
     ends: [
@@ -200,7 +219,7 @@ export function evaluateCapture(
     userAssisted: extras.userAssisted,
   };
   if (extras.segment) {
-    const s = segmentStructures(hud, extras.segment[0], extras.segment[1]);
+    const s = segmentStructures(hud, extras.segment[0], extras.segment[1], 24, spec.id);
     ctx.segmentStructures = s.along;
     ctx.segmentEndsOutside = s.ends;
     if (spec.id === 'mr-vena-contracta')

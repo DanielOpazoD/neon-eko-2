@@ -470,12 +470,23 @@ function sampleSegmentOnFrame(
   const dx = bPx.x - aPx.x;
   const dy = bPx.y - aPx.y;
   const len = Math.hypot(dx, dy) || 1;
-  // Probe slightly beyond the thin vessel wall (~6 px ≈ 0.25 cm) to confirm solid surrounding tissue
-  const ux = (dx / len) * 6;
-  const uy = (dy / len) * 6;
+  const ux = dx / len;
+  const uy = dy / len;
+  const pxPerCm = sector.pxPerCm;
+  // Structure.Ivc includes a 0.12 cm Tissue.VesselWall outside the blood lumen plus axial PSF bloom
+  // (maxTrim = 0.28 cm). Step physically beyond each endpoint to confirm surrounding tissue at any DPI.
+  const probeBeyond = (x: number, y: number, dirX: number, dirY: number): number => {
+    let last = Structure.None;
+    for (const cm of [0.10, 0.18, 0.26, 0.34]) {
+      const s = atPx(x + dirX * cm * pxPerCm, y + dirY * cm * pxPerCm);
+      if (s !== Structure.Ivc && s !== Structure.None) return s;
+      last = s;
+    }
+    return last;
+  };
   return {
     along,
-    ends: [atPx(aPx.x - ux, aPx.y - uy), atPx(bPx.x + ux, bPx.y + uy)],
+    ends: [probeBeyond(aPx.x, aPx.y, -ux, -uy), probeBeyond(bPx.x, bPx.y, ux, uy)],
   };
 }
 

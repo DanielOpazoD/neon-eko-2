@@ -1,8 +1,8 @@
-type Point = { x: number; y: number };
+export type Point = { x: number; y: number };
 
-/** Follow the tissue interface of one four-connected chamber component. The two hinges
- * delimit the valve edge that is replaced by a straight annular closure. */
-export function endocardialBoundary(
+/** Extract the dense 4-connected tissue interface between the two hinges through apex/roof,
+ * after one single-footprint smoothing pass around the perimeter. */
+export function extractEndocardialWall(
   cells: readonly number[],
   lines: number,
   samples: number,
@@ -74,9 +74,43 @@ export function endocardialBoundary(
     i = (i + (forward ? 1 : n - 1)) % n;
     wall.push(ring[i]!);
   }
+  return wall;
+}
 
-  // Keep editable vertices where curvature requires them; straight runs need two endpoints.
-  const tolerance = Math.min(maxDeviationCm ?? Infinity, Math.max(dr, Math.hypot(apexOrRoof.x, apexOrRoof.y) * dTheta) * 0.33);
+/** Area-preserving open-polyline Taubin smoothing (shrink λ + inflate μ), keeping endpoints fixed. */
+export function taubinSmoothOpen(
+  points: readonly Point[],
+  iterations = 4,
+  lambda = 0.45,
+  mu = -0.47,
+): Point[] {
+  const n = points.length;
+  if (n < 3) return points.map((p) => ({ x: p.x, y: p.y }));
+  let cur = points.map((p) => ({ x: p.x, y: p.y }));
+  const step = (src: Point[], weight: number): Point[] => {
+    const dst = new Array<Point>(n);
+    dst[0] = src[0]!;
+    dst[n - 1] = src[n - 1]!;
+    for (let i = 1; i < n - 1; i++) {
+      const a = src[i - 1]!,
+        p = src[i]!,
+        b = src[i + 1]!;
+      dst[i] = {
+        x: p.x + weight * (0.5 * (a.x + b.x) - p.x),
+        y: p.y + weight * (0.5 * (a.y + b.y) - p.y),
+      };
+    }
+    return dst;
+  };
+  for (let iter = 0; iter < iterations; iter++) {
+    cur = step(step(cur, lambda), mu);
+  }
+  return cur;
+}
+
+/** Douglas-Peucker simplification on an open contour, preserving both endpoints. */
+export function simplifyOpenContour(wall: readonly Point[], tolerance: number): Point[] {
+  if (wall.length <= 2) return wall.map((p) => ({ x: p.x, y: p.y }));
   const contour = [wall[0]!];
   function append(start: number, end: number) {
     const a = wall[start]!,
@@ -102,4 +136,23 @@ export function endocardialBoundary(
   }
   append(0, wall.length - 1);
   return contour;
+}
+
+/** Follow the tissue interface of one four-connected chamber component. The two hinges
+ * delimit the valve edge that is replaced by a straight annular closure. */
+export function endocardialBoundary(
+  cells: readonly number[],
+  lines: number,
+  samples: number,
+  dTheta: number,
+  dr: number,
+  hinges: [Point, Point],
+  apexOrRoof: Point,
+  maxDeviationCm?: number,
+): Point[] {
+  const wall = extractEndocardialWall(cells, lines, samples, dTheta, dr, hinges, apexOrRoof, maxDeviationCm);
+  if (wall.length < 2) return [];
+  // Keep editable vertices where curvature requires them; straight runs need two endpoints.
+  const tolerance = Math.min(maxDeviationCm ?? Infinity, Math.max(dr, Math.hypot(apexOrRoof.x, apexOrRoof.y) * dTheta) * 0.33);
+  return simplifyOpenContour(wall, tolerance);
 }

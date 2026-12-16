@@ -144,6 +144,39 @@ function hasNeighbor(
   return false;
 }
 
+function hasNeighborCm(
+  structure: Uint8Array,
+  lut: PolarLookup,
+  c: PolarCell,
+  radiusCm: number,
+  match: (st: number) => boolean,
+): boolean {
+  const dsMax = Math.max(1, Math.ceil(radiusCm / lut.dr));
+  const arcCm = Math.max(0.02, c.r * lut.dth);
+  const dlMax = Math.max(1, Math.ceil(radiusCm / arcCm));
+  const r2 = radiusCm * radiusCm;
+  for (let dl = -dlMax; dl <= dlMax; dl++) {
+    const nl = c.li + dl;
+    if (nl < 0 || nl >= lut.lines) continue;
+    const base = nl * lut.samples;
+    const dxArc = dl * arcCm;
+    const dxArc2 = dxArc * dxArc;
+    for (let ds = -dsMax; ds <= dsMax; ds++) {
+      const ns = c.si + ds;
+      if (ns < 0 || ns >= lut.samples) continue;
+      const drStep = ds * lut.dr;
+      if (
+        dxArc2 + drStep * drStep > r2 &&
+        (Math.abs(dl) > 1 || Math.abs(ds) > 1)
+      ) {
+        continue;
+      }
+      if (match(structure[base + ns]!)) return true;
+    }
+  }
+  return false;
+}
+
 function sameStructClearance(
   structure: Uint8Array,
   lut: PolarLookup,
@@ -594,12 +627,11 @@ export function findDopplerTargetFromPolar(
     const basalRvWall = rvWallCells.filter(
       (c) =>
         isLateral(c) &&
-        hasNeighbor(
+        hasNeighborCm(
           structure,
           lut,
-          c.li,
-          c.si,
-          6,
+          c,
+          0.55,
           (s) =>
             s === Structure.RaCavity ||
             s === Structure.TricuspidAnnulus ||
@@ -665,10 +697,11 @@ export function findDopplerTargetFromPolar(
     const lateralTvAnn = tvAnnCells.filter(
       (c) =>
         isLateral(c) &&
-        hasNeighbor(structure, lut, c.li, c.si, 4, (s) => s === Structure.RvWall) &&
-        !hasNeighbor(structure, lut, c.li, c.si, 3, (s) => s === Structure.LvWallSeptal),
+        hasNeighborCm(structure, lut, c, 0.4, (s) => s === Structure.RvWall) &&
+        !hasNeighborCm(structure, lut, c, 0.3, (s) => s === Structure.LvWallSeptal),
     );
-    const tapsePool = lateralTvAnn.length > 0 ? lateralTvAnn : basalRvWall;
+    const usingFallback = lateralTvAnn.length === 0;
+    const tapsePool = usingFallback ? basalRvWall : lateralTvAnn;
     if (!tapsePool.length) {
       return {
         ok: false,
@@ -677,28 +710,91 @@ export function findDopplerTargetFromPolar(
         message: 'No se identifica el anillo tricuspídeo lateral en este corte. Usa A4C o vista enfocada en VD.',
       };
     }
+    const latOffset = (c: { x: number; y: number }) =>
+      (c.x - rvC.x) * lx + (c.y - rvC.y) * ly;
     let bestTapse = tapsePool[0]!;
     let bestTapseScore = -Infinity;
     for (const c of tapsePool) {
-      const nearFat = hasNeighbor(
+      const nearFat = hasNeighborCm(
         structure,
         lut,
-        c.li,
-        c.si,
-        1,
+        c,
+        0.16,
         (s) => s === Structure.EpicardialFat || s === Structure.Pericardium,
       );
-      const score = c.y - (nearFat ? 0.45 : 0);
-      if (score > bestTapseScore) {
-        bestTapseScore = score;
-        bestTapse = c;
+      if (usingFallback) {
+        const nearEndo = hasNeighborCm(
+          structure,
+          lut,
+          c,
+          0.16,
+          (s) => s === Structure.RvCavity || s === Structure.TricuspidValve,
+        );
+        // Prefer the endocardial (blood-facing) inner edge of the basal RV free wall
+        // so the M-mode beam drops cleanly through RV blood onto the lateral tricuspid hinge
+        // instead of grazing the upper RV free wall / pericardium.
+        const score =
+          c.y +
+          (nearEndo ? 0.55 : 0) -
+          (nearFat ? 0.65 : 0) -
+          0.25 * latOffset(c);
+        if (score > bestTapseScore) {
+          bestTapseScore = score;
+          bestTapse = c;
+        }
+      } else {
+        const score = c.y - (nearFat ? 0.45 : 0);
+        if (score > bestTapseScore) {
+          bestTapseScore = score;
+          bestTapse = c;
+        }
       }
     }
-    // Centre the cursor on the basal lateral hinge across neighbouring scanlines. An
-    // single deep cell can sit on the hinge's edge and lose it in systole.
-    const hinge = areaCentroid(tapsePool.filter(c =>
-      Math.hypot(c.x - bestTapse.x, c.y - bestTapse.y) <= 0.3,
-    )) ?? bestTapse;
+    // Centre the cursor on the basal lateral hinge across neighbouring scanlines.
+    // When falling back to basalRvWall (no lateral TricuspidAnnulus cells), keep the 0.3 cm
+    // neighborhood anchored on the endocardial (blood-facing) edge with a gentle medial weight
+    // toward the inner tricuspid hinge (staying strictly on RvWall, never jumping onto the leaflet).
+    const nearBest = tapsePool.filter(
+      (c) => Math.hypot(c.x - bestTapse.x, c.y - bestTapse.y) <= 0.3,
+    );
+    let hinge: { x: number; y: number } = bestTapse;
+    if (usingFallback && nearBest.length > 0) {
+      const endoNear = nearBest.filter(
+        (c) =>
+          hasNeighborCm(
+            structure,
+            lut,
+            c,
+            0.18,
+            (s) => s === Structure.RvCavity || s === Structure.TricuspidValve,
+          ) &&
+          !hasNeighborCm(
+            structure,
+            lut,
+            c,
+            0.16,
+            (s) => s === Structure.EpicardialFat || s === Structure.Pericardium,
+          ),
+      );
+      const pool = endoNear.length > 0 ? endoNear : nearBest;
+      let minLat = Infinity;
+      for (const c of pool) {
+        const lat = latOffset(c);
+        if (lat < minLat) minLat = lat;
+      }
+      let sx = 0,
+        sy = 0,
+        sw = 0;
+      for (const c of pool) {
+        const w = c.area * Math.exp(-(latOffset(c) - minLat) / 0.15);
+        sx += c.x * w;
+        sy += c.y * w;
+        sw += w;
+      }
+      if (sw > 0) hinge = { x: sx / sw, y: sy / sw };
+    } else {
+      hinge = areaCentroid(nearBest) ?? bestTapse;
+    }
     const p = clampPolar(lut, hinge.x, hinge.y);
     return {
       ok: true,

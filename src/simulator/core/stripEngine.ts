@@ -830,8 +830,24 @@ export class StripEngine {
       beatIndices[i] = m.beatIndex;
       tablesVersions[i] = m.tablesVersion;
     }
-    const maxTraces =
-      this.mmode.traceMs > 0 ? Math.max(1, Math.floor(traceBudgetMs / this.mmode.traceMs)) : 1;
+    const budgetTraces =
+      this.mmode.traceMs > 0 ? Math.max(1, Math.floor(traceBudgetMs / this.mmode.traceMs)) : 4;
+    // During Beat-1 cold fill, guarantee a deterministic minimum of Math.min(missing.length, 4)
+    // bins per tick so cold-start JIT timing never collapses to 1 bin/tick and leaves a stepped curtain.
+    let coldMin = 0;
+    if (this.mmode.filled < bins && budgetTraces < 4) {
+      const seen = new Set<number>();
+      for (let i = 0; i < n; i++) {
+        const b0 = Math.floor((((phases[i]! % 1) + 1) % 1) * bins);
+        for (const b of [b0, (b0 + 1) % bins]) {
+          if (seen.has(b)) continue;
+          seen.add(b);
+          if (!this.mmode.get(b)) coldMin++;
+        }
+      }
+      if (coldMin > 4) coldMin = 4;
+    }
+    const maxTraces = Math.max(budgetTraces, coldMin);
     for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion, tablesVersions)) {
       const t0 = performance.now();
       this.mmode.set(

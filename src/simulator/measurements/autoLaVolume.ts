@@ -1,4 +1,9 @@
-import { endocardialBoundary } from './endocardialBoundary';
+import {
+  extractEndocardialWall,
+  simplifyOpenContour,
+  taubinSmoothOpen,
+  type Point,
+} from './endocardialBoundary';
 import { checkDisplayFraming, checkSectorFraming } from './chamberFraming';
 import { chamberCineRun } from './acquisitionPose';
 import { Structure } from '@/simulator/anatomy/tissue';
@@ -24,6 +29,11 @@ import { discProfileFromContour, volumeFromProfileMl } from './simpson';
  */
 
 const RA_BASE_SET = new Set<number>([Structure.TricuspidAnnulus, Structure.TricuspidValve, Structure.RvCavity]);
+const RA_WALL_SET = new Set<number>([
+  Structure.RaWall,
+  Structure.InteratrialSeptum,
+  Structure.LvWallSeptal,
+]);
 const LA_BASE_SET = new Set<number>([
   Structure.MitralAnnulus,
   Structure.MitralAnterior,
@@ -261,6 +271,7 @@ function extractAtrialContour(
       const span = Math.hypot(b.x-a.x, b.y-a.y);
       if (span > widest) { widest = span; pair = [a,b]; }
     }
+    let anchoredByRing = false;
     if (pair && widest > MIN_LA_BASE_SPAN_CM) {
       const edges = pair.map(hinge => {
         let nearest = pts[0]!, least = Infinity;
@@ -273,6 +284,37 @@ function extractAtrialContour(
       if (edges.every(e => e.gap < 0.75)) {
         basePts.length = 0;
         basePts.push(edges[0]!.p, edges[1]!.p);
+        anchoredByRing = true;
+      }
+    }
+    if (!anchoredByRing && ring.length < 2) {
+      // Anchor preferentially to inflow boundary cells touching the RA / septal walls
+      // so the septal hinge never stops inside the RA lumen on a sagging leaflet.
+      const wallBasePts = basePts.filter((p) => {
+        for (let dl = -1; dl <= 1; dl++) {
+          const nl = p.li + dl;
+          if (nl < 0 || nl >= lines) continue;
+          const row = nl * samples;
+          for (let ds = -1; ds <= 1; ds++) {
+            const ns = p.si + ds;
+            if (ns < 0 || ns >= samples) continue;
+            if (RA_WALL_SET.has(structure[row + ns]!)) return true;
+          }
+        }
+        return false;
+      });
+      let maxWallSpan = 0;
+      for (let i = 0; i < wallBasePts.length; i++) {
+        const a = wallBasePts[i]!;
+        for (let j = i + 1; j < wallBasePts.length; j++) {
+          const b = wallBasePts[j]!;
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d > maxWallSpan) maxWallSpan = d;
+        }
+      }
+      if (wallBasePts.length >= 2 && maxWallSpan >= MIN_LA_BASE_SPAN_CM) {
+        basePts.length = 0;
+        basePts.push(...wallBasePts);
       }
     }
   }
@@ -295,6 +337,7 @@ function extractAtrialContour(
     }
   }
   if (baseSpanCm < MIN_LA_BASE_SPAN_CM) return null;
+  if (h1.x > h2.x) [h1, h2] = [h2, h1];
 
   const bx = 0.5 * (h1.x + h2.x);
   const by = 0.5 * (h1.y + h2.y);
@@ -339,10 +382,101 @@ function extractAtrialContour(
   }
   if (lvShallowCount < 20) return null;
 
-  // The native polar samples can be much narrower in depth than across adjacent rays.
-  // Keep both smoothing and simplification inside a fraction of the narrowest cell at the annulus.
-  const edgeTolerance = 0.20 * Math.min(dr, Math.min(Math.hypot(h1.x, h1.y), Math.hypot(h2.x, h2.y)) * dth);
-  const contourCm = endocardialBoundary(bestCells, lines, samples, dth, dr, [h1, h2], roof, edgeTolerance);
+  // Extract the dense open endocardial wall without the 0.20*min(dr, r*dth) micro-clamp,
+  // apply atrial annular/septal geometry conditioning, smooth with area-preserving Taubin
+  // iterations (hinges fixed), and simplify with Douglas-Peucker to clean editable vertices.
+  let wall = extractEndocardialWall(bestCells, lines, samples, dth, dr, [h1, h2], roof);
+  if (wall.length < 5) return null;
+
+  const w0 = wall[0]!;
+  const w1 = wall[wall.length - 1]!;
+  const wallSpan = Math.hypot(w1.x - w0.x, w1.y - w0.y);
+  if (wallSpan < MIN_LA_BASE_SPAN_CM * 0.75) return null;
+  const wbx = 0.5 * (w0.x + w1.x);
+  const wby = 0.5 * (w0.y + w1.y);
+  const tx = (w1.x - w0.x) / wallSpan;
+  const ty = (w1.y - w0.y) / wallSpan;
+  let nx = -ty;
+  let ny = tx;
+  if (ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const toUV = (p: Point) => ({
+    u: (p.x - wbx) * nx + (p.y - wby) * ny,
+    v: (p.x - wbx) * tx + (p.y - wby) * ty,
+  });
+  const fromUV = (u: number, v: number): Point => ({
+    x: wbx + u * nx + v * tx,
+    y: wby + u * ny + v * ty,
+  });
+
+  let smoothed: Point[];
+  if (side === 'ra') {
+    // Along the RA septal arm (between roof and h2 on the +v side), bridge local inward
+    // concavities up to 0.35 cm caused by the muscular-IAS limbus step before final smoothing.
+    let roofIdx = 0;
+    let maxU = -Infinity;
+    const uvs = wall.map(toUV);
+    for (let i = 0; i < uvs.length; i++) {
+      if (uvs[i]!.u > maxU) {
+        maxU = uvs[i]!.u;
+        roofIdx = i;
+      }
+    }
+    const armLen = wall.length - roofIdx;
+    if (armLen >= 4) {
+      const bridged = wall.slice();
+      for (let k = 1; k < armLen - 1; k++) {
+        const idx = roofIdx + k;
+        const ui = uvs[idx]!.u;
+        const vi = uvs[idx]!.v;
+        let hullV = vi;
+        for (let a = 0; a < k; a++) {
+          const ua = uvs[roofIdx + a]!.u;
+          if (ua <= ui) continue;
+          const va = uvs[roofIdx + a]!.v;
+          for (let b = k + 1; b < armLen; b++) {
+            const ub = uvs[roofIdx + b]!.u;
+            if (ub >= ui) continue;
+            const du = ua - ub;
+            if (du < 0.25 || du > 3.5) continue;
+            const vb = uvs[roofIdx + b]!.v;
+            if (Math.abs(va - vb) / du > 1.5) continue;
+            const t = (ui - ub) / du;
+            const vh = vb + t * (va - vb);
+            if (vh > hullV) hullV = vh;
+          }
+        }
+        const dip = hullV - vi;
+        if (dip > 0) {
+          bridged[idx] = fromUV(ui, vi + Math.min(0.35, dip));
+        }
+      }
+      wall = bridged;
+    }
+    smoothed = taubinSmoothOpen(wall, 4, 0.45, -0.47);
+  } else {
+    // Smooth the uniformly sampled polar wall first (keeping h1/h2 fixed) so Taubin has
+    // uniform spacing, then drop points shallower than or flush with the mitral plane
+    // (u < 0.05 cm) and overhanging basal-shelf points (0 < u < 0.50 cm: |v| > span/2 + 1.15 * u)
+    // so the LA contour rises cleanly from h1/h2 without shooting horizontally across the basal septum.
+    smoothed = taubinSmoothOpen(wall, 4, 0.45, -0.47);
+    const halfSpan = 0.5 * wallSpan;
+    const clipped: Point[] = [smoothed[0]!];
+    for (let i = 1; i < smoothed.length - 1; i++) {
+      const { u, v } = toUV(smoothed[i]!);
+      if (u < 0.05) continue;
+      if (u < 0.5 && Math.abs(v) > halfSpan + 1.15 * u) continue;
+      clipped.push(smoothed[i]!);
+    }
+    clipped.push(smoothed[smoothed.length - 1]!);
+    if (clipped.length >= 5) smoothed = clipped;
+  }
+
+  const rRoof = Math.hypot(roof.x, roof.y);
+  const dpTol = Math.max(0.06, 0.33 * Math.max(dr, rRoof * dth));
+  const contourCm = simplifyOpenContour(smoothed, dpTol);
   const prof = discProfileFromContour(contourCm, 1);
   if (!prof) return null;
 
