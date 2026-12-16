@@ -1,6 +1,7 @@
 import type { AnnularDepthAt } from '@/simulator/measurements/tapseCine';
 import type { CaseDefinition } from '@/cases/schema';
 import { aseSweepDurationS } from '@/clinical/formulas';
+import { latticeNoise3, sceneLattice } from '@/core/noise';
 import type { HeartModel } from '@/simulator/anatomy/heartModel';
 import { makeSample } from '@/simulator/anatomy/tissue';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
@@ -26,6 +27,7 @@ import {
   createConsoleState,
   frozenGreyRemap,
   NO_ARTIFACTS,
+  NOISE_FLOOR,
 } from '@/simulator/renderer/postprocess/consolePipeline';
 import {
   resolveStripTint,
@@ -168,6 +170,57 @@ export function polarFrameMatchKey(
 const NO_GREY_REMAP = { key: 'none', lut: null } as const;
 
 /**
+ * Continuous-time, axially-bandlimited micro-decorrelation for M-mode envelope columns (`writeMmodeColumn`).
+ *
+ * Cached phase-bin M-mode lines repeat identically across beats and leave bright static/slow near-field
+ * walls (0.5–7 cm) with rigid horizontal "Venetian-blind" stripes because additive thermal receiver noise
+ * (~NOISE_FLOOR) sits 40–60 dB below tissue echoes. This unit-mean log-normal modulation uses two
+ * phase-staggered continuous-time lattice octaves (half-cell offset on `tFast` / `tSlow` to cancel
+ * smoothstep variance ripple), sampled along the monotonic strip coordinate `sCm` (~1.5 mm axial scale)
+ * so horizontal Anatomical M-Mode never forms mirror-symmetric slabs, gated smoothly above `NOISE_FLOOR`
+ * so dark blood cavities stay untouched, tapered down beyond 6.5 cm (in physical transducer radius) so
+ * deep moving landmarks (TAPSE annulus, valves) retain crisp high-SNR leading edges, and disabled on CMM
+ * so tissue-write-priority crossings stay at baseline.
+ */
+export function applyMmodeColumnDecorrelation(
+  column: Float32Array,
+  samples: number,
+  depthCm: number,
+  timeS: number,
+  seed: number,
+  depthsCm?: ArrayLike<number>,
+  strength = 1,
+): void {
+  if (!(strength > 0)) return;
+  const dr = depthCm / Math.max(1, samples);
+  const lat0 = sceneLattice(seed, 0);
+  const lat1 = sceneLattice(seed, 1);
+  const knee2 = 2.5 * NOISE_FLOOR * (2.5 * NOISE_FLOOR);
+  const tFast = timeS * 3.8;
+  const tSlow = timeS * 0.73;
+  for (let s = 0; s < samples; s++) {
+    const sig = column[s]!;
+    if (!(sig > 0)) continue;
+    const sCm = (s + 0.5) * dr;
+    const r = depthsCm ? depthsCm[s]! : sCm;
+    const uFar = Math.max(0, Math.min(1, (r - 6.5) / 2.8));
+    const farBlend = uFar * uFar * (3 - 2 * uFar);
+    const sigmaLn = (0.19 * (1 - farBlend) + 0.05 * farBlend) * strength;
+    const s2 = sig * sig;
+    const effSig = sigmaLn * (s2 / (s2 + knee2));
+    if (effSig > 1e-4) {
+      const rz = sCm * 6.5;
+      const g =
+        (latticeNoise3(rz, tFast, tSlow, lat0) +
+          latticeNoise3(rz * 1.137 + 19.3, tFast + 7.5, tSlow + 11.5, lat1) -
+          1) *
+        3.81;
+      column[s] = sig * Math.exp(effSig * g - 0.5 * effSig * effSig);
+    }
+  }
+}
+
+/**
  * One sweep of a spectral or grey M-mode strip as drawn and read: the live strip, or an earlier sweep kept for review
  * after Freeze (`StripEngine.showSweepAt`). A kept sweep was copied when its last column was written, so its head is a
  * whole number of sweeps (head column 0) and its columns run oldest to newest from left to right.
@@ -258,6 +311,7 @@ export class StripEngine {
   private stripSpan = new Uint16Array(0);
   private mmodeColumn = new Float32Array(0);
   private mmodeGrey = new Uint8ClampedArray(0);
+  private currentMmodeTimeS = 0;
   private mmodeFrame: PolarFrame | null = null;
   private mmodeConsole = createConsoleState(0);
   /**
@@ -334,6 +388,7 @@ export class StripEngine {
     this.spectralCache.reset();
     this.mmode.reset('', 0);
     this.mmodeAnatomical = null;
+    this.currentMmodeTimeS = 0;
   }
 
   /**
@@ -873,6 +928,7 @@ export class StripEngine {
         columnSource(this.mmode, phases[i]!, bins >> 1, tablesVersions[i]!);
       const col = this.stripHead % this.stripCols;
       if (src) {
+        this.currentMmodeTimeS = times[i]!;
         this.writeMmodeColumn(col, src, phases[i]!, pulses, spec, ctx);
         this.stripSampleTime[col] = times[i]!;
         this.stripBeatIndex[col] = beatIndices[i]!;
@@ -1036,13 +1092,24 @@ export class StripEngine {
     const column = this.mmodeColumn;
     for (let s = 0; s < S; s++) column[s] = a[s]! + (b[s]! - a[s]!) * t;
     let compensationOverride: Float64Array | undefined;
+    let ammDepths: Float64Array | undefined;
     if (amm) {
       // Pass true-depth console compensation + TGC at each AMM sample's physical transducer range rBeam
       // directly into applyConsole so BOTH echo and receiver noise share the same true-depth amplification.
-      const depths = this.fillAmmSampleDepths(amm, S);
+      ammDepths = this.fillAmmSampleDepths(amm, S);
       if (this.ammCompTrue.length !== S) this.ammCompTrue = new Float64Array(S);
-      consoleCompensationAtDepths(inp.settings, depths, S, this.ammCompTrue);
+      consoleCompensationAtDepths(inp.settings, ammDepths, S, this.ammCompTrue);
       compensationOverride = this.ammCompTrue;
+    }
+    if (!this.stripCmm) {
+      applyMmodeColumnDecorrelation(
+        column,
+        S,
+        stripDepthCm,
+        this.currentMmodeTimeS,
+        ctx.caseDef.seed,
+        ammDepths,
+      );
     }
     const st = this.mmodeConsole;
     st.seed = (ctx.caseDef.seed + this.stripHead) | 0;

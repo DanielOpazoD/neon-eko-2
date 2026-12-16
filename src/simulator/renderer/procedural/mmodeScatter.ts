@@ -1,5 +1,6 @@
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
 import { formEnvelopeLine, LINE_LATTICE_PATH, type LineKernels } from '../acoustic/psf';
 import {
@@ -26,6 +27,7 @@ const [, PATH_Y, PATH_Z] = LINE_LATTICE_PATH;
  * pulses incur zero typed-array allocations.
  */
 export class MmodeLineBuffers {
+  pulse = 0;
   re = new Float32Array(0);
   im = new Float32Array(0);
   tmpRe = new Float32Array(0);
@@ -58,6 +60,7 @@ export class MmodeLineBuffers {
       this.grainScale = new Float32Array(samples);
       this.grainCells = new Float32Array(samples);
     }
+    this.pulse = pulse;
     this.sigma.fill(0);
     this.grainScale.fill(0);
 
@@ -124,39 +127,78 @@ export function synthesizeMmodeLine(
   const { latA, latB, latC } = ctx;
   const R = SCATTER_FREQ_RATIO;
   const dr = depthCm / samples;
-  const { re, im, sigma, across, elevation: elev, along, grainScale, grainCells } = bufs;
+  const { re, im, sigma, across, elevation: elev, along, grainScale, grainCells, pulse } = bufs;
+
+  // Smooth C∞-periodic cross-beam micro-drift (period 128 divides every power-of-2 M-mode bin count in
+  // [128, 2048], exact 0 at pulse === 0 so standalone calibration pulses stay bit-identical). Breaks rigid
+  // horizontal "Venetian-blind" speckle slats in static thorax layers and slow near/mid-field walls
+  // without shifting any axial material coordinate or valve/annular leading edge.
+  let driftY = 0;
+  let driftZ = 0;
+  if (pulse !== 0) {
+    const a1 = (2 * Math.PI * (pulse & 127)) / 128;
+    driftY = 1.65 * (Math.cos(a1) - 1) + 0.85 * Math.sin(2 * a1);
+    driftZ = 1.65 * Math.sin(a1) + 0.85 * (Math.cos(3 * a1) - 1);
+  }
 
   for (let a = 0; a < samples; ) {
     let b = a + 1;
     while (b < samples && st[b] === st[a] && ti[b] === ti[a]) b++;
     const centre = (a + b) / 2;
-    const offset = st[a]! * 7.31 + ti[a]! * 3.17;
+    const stRun = st[a]!;
+    const tiRun = ti[a]!;
+    const offset = stRun * 7.31 + tiRun * 3.17;
+    const isValvularOrBlood =
+      tiRun === Tissue.Blood ||
+      tiRun === Tissue.Valve ||
+      stRun === Structure.TricuspidAnnulus ||
+      stRun === Structure.MitralAnnulus;
     for (let i = a; i < b; i++) {
       const sg = sigma[i]!;
       if (sg === 0) continue;
-      const uc = Number.isNaN(along[i]!) ? (i + 0.5 - centre) * dr : along[i]!;
+      const isStatic = !Number.isNaN(along[i]!);
+      const uc = isStatic ? along[i]! : (i + 0.5 - centre) * dr;
       const u = uc * SCATTER_FREQ;
+      let dy = 0;
+      let dz = 0;
+      if (pulse !== 0 && !isValvularOrBlood) {
+        if (isStatic) {
+          dy = driftY;
+          dz = driftZ;
+        } else {
+          const r = (i + 0.5) * dr;
+          const uNf = Math.max(0, Math.min(1, (r - 6.5) / 3.0));
+          const nf = 1 - uNf * uNf * (3 - 2 * uNf);
+          if (nf > 0) {
+            const w = 0.72 * nf;
+            dy = driftY * w;
+            dz = driftZ * w;
+          }
+        }
+      }
       const gs = grainScale[i]!;
       if (gs > 0) {
         // the grains of the run travel with it too; across the beam their cell is the beam width or the slice
         // thickness where those are coarser than the grain
         const gf = grainCells[i]!;
         const ug = uc * gf;
+        const gLat = Math.min(1, gf / kernels.lateralCells[i]!);
+        const gElv = Math.min(1, gf / kernels.elevationCells[i]!);
         re[i] =
           re[i]! +
           gs *
             grainCoef(
               ug + offset + GR_X,
-              across[i]! * Math.min(1, gf / kernels.lateralCells[i]!) + ug * PATH_Y + GR_Y,
-              elev[i]! * Math.min(1, gf / kernels.elevationCells[i]!) + ug * PATH_Z + GR_Z,
+              across[i]! * gLat + dy * 0.85 + ug * PATH_Y + GR_Y,
+              elev[i]! * gElv + dz * 0.85 + ug * PATH_Z + GR_Z,
               latA,
               latB,
               latC,
             );
       }
       const qx = u + offset;
-      const qy = across[i]! + u * PATH_Y;
-      const qz = elev[i]! + u * PATH_Z;
+      const qy = across[i]! + dy + u * PATH_Y;
+      const qz = elev[i]! + dz + u * PATH_Z;
       re[i] =
         re[i]! +
         sg *
