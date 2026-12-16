@@ -345,6 +345,10 @@
   left: 10px;
   bottom: 84px;
   z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   max-width: calc(100% - 170px);
   font-size: var(--fs-sm);
 }
@@ -358,6 +362,67 @@
   color: #fff2cd;
   background: rgba(23, 32, 43, 0.86);
   font-size: inherit;
+}
+.pisa-notice {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: var(--r-sm);
+  background: rgba(12, 18, 30, 0.88);
+  color: #e2e8f0;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.pisa-notice-va {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+.pisa-notice-va.warn {
+  color: #ffd670;
+}
+.pisa-notice-hint {
+  color: #cbd5e1;
+  font-size: var(--fs-xs);
+}
+.color-box-notice .pisa-notice-btn {
+  padding: 1px 7px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  border-radius: var(--r-xs);
+  background: rgba(56, 189, 248, 0.18);
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.color-box-notice .pisa-notice-btn:hover,
+.color-box-notice .pisa-notice-btn:focus-visible {
+  background: rgba(56, 189, 248, 0.34);
+  border-color: rgba(56, 189, 248, 0.8);
+  color: #ffffff;
+}
+.color-box-notice .pisa-notice-btn:focus-visible {
+  outline: 2px solid rgba(125, 211, 252, 0.85);
+  outline-offset: 1px;
+}
+.frozen-measure-btn.is-off-phase {
+  opacity: 0.68;
+}
+.frozen-measure-btn.is-pisa-prep {
+  border-color: rgba(255, 200, 87, 0.48);
+  background: rgba(255, 200, 87, 0.14);
+  color: #fde68a;
+}
+.frozen-measure-btn.is-pisa-prep:hover,
+.frozen-measure-btn.is-pisa-prep:focus-visible {
+  background: rgba(255, 200, 87, 0.28);
+  border-color: rgba(255, 200, 87, 0.8);
+  color: #fffbeb;
 }
 /* LV segments on the ultrasound image (decision 153): the toggle under the case title and the name beside the pointer */
 .img-seg {

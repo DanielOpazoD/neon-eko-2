@@ -17,6 +17,7 @@ import type {
   PhaseMarks,
   QualityChoice,
   RendererBackendChoice,
+  SimOutput,
 } from '@/simulator/core/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -143,6 +144,8 @@ export interface AcquisitionSlice {
   color: ColorSettings;
   /** Whether the learner manually moved or resized the Color ROI box since the last preset/reset. */
   colorBoxCustom: boolean;
+  /** Whether the learner explicitly prepared Color Doppler for MR PISA («Preparar PISA»). */
+  pisaPrepared: boolean;
   /** The spectral settings of the mode on screen; each spectral mode keeps its own velocity window (decision 230). */
   spectral: SpectralSettings;
   /** The velocity settings each spectral mode had when the learner left it, restored on return (decision 230). */
@@ -181,6 +184,8 @@ export interface AcquisitionSlice {
   fitPresetColorBox: (angles: Pick<ColorSettings, 'boxThetaMinRad' | 'boxThetaMaxRad'>) => void;
   /** Re-frame the Color ROI box to the active view's anatomical preset and clear manual override. */
   resetColorBox: () => void;
+  /** Prepare Color Doppler for mitral PISA (Va ≈ 38 cm/s; live ROI coverage; postprocess-only when frozen; no-op in exam). */
+  preparePisa: (hud?: Pick<SimOutput, 'frozen' | 'acquisition' | 'view'> | null) => boolean;
   setSpectral: (s: Partial<SpectralSettings>) => void;
   setCursor: (theta: number, depth?: number) => void;
   setAnatomicalMmode: (patch: Partial<AnatomicalMmodeLine>) => void;

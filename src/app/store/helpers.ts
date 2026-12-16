@@ -244,6 +244,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
       palette: s.color.palette ?? DEFAULT_COLOR.palette,
     },
     colorBoxCustom: false,
+    pisaPrepared: false,
     // Keep audio & strip tint preferences while clearing per-case spectral setup (invert, HPRF, power, gate, sweep)
     spectral: {
       ...DEFAULT_SPECTRAL,

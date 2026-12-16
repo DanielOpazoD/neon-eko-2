@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { examClosed } from '@/app/modePolicy';
-import { useSimStore } from '@/app/store';
+import { examClosed, modePolicy } from '@/app/modePolicy';
+import { useHudStore, useSimStore } from '@/app/store';
 import { autoOptimizeSpectralScale } from './spectralAutoOpt';
 import {
   AMM_MAX_LENGTH_CM,
@@ -126,6 +126,8 @@ export function DopplerTab() {
       frozen: st.frozen,
       gateDepthCm: st.gateDepthCm,
       modality: st.modality,
+      mode: st.mode,
+      preparePisa: st.preparePisa,
       resetAnatomicalMmode: st.resetAnatomicalMmode,
       resetColorBox: st.resetColorBox,
       sessionEpoch: st.sessionEpoch,
@@ -203,6 +205,23 @@ export function DopplerTab() {
           onChange={(v) => s.setColor({ baselineShiftMps: v })}
           title={tip('Desplaza la línea base en dirección del chorro (maniobra PISA).')}
         />
+        {modePolicy(s.mode).showViewFeedback && (
+          <div className="row end">
+            <button
+              type="button"
+              className="ghost"
+              disabled={s.closed}
+              onClick={() => s.preparePisa(useHudStore.getState().hud)}
+              data-tip={
+                s.frozen
+                  ? 'Desplaza la línea base en postproceso para PISA (Va ≈ 38 cm/s)'
+                  : 'Desplaza la línea base hacia el chorro mitral para PISA (Va ≈ 38 cm/s)'
+              }
+            >
+              Preparar PISA
+            </button>
+          </div>
+        )}
         <Slider
           label="Ganancia color"
           value={s.color.gainDb}
