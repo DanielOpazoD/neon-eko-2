@@ -175,10 +175,12 @@ const NO_GREY_REMAP = { key: 'none', lut: null } as const;
  * Cached phase-bin M-mode lines repeat identically across beats and leave bright static/slow near-field
  * walls (0.5–7 cm) with rigid horizontal "Venetian-blind" stripes because additive thermal receiver noise
  * (~NOISE_FLOOR) sits 40–60 dB below tissue echoes. This unit-mean log-normal modulation uses two
- * incommensurate continuous-time lattice scales (fast ~0.26 s micro-shimmer + slow ~1.4 s respiratory/hand
- * drift) correlated axially at the acoustic pulse scale (~1.5 mm), gated smoothly above `NOISE_FLOOR` so
- * dark blood cavities stay untouched, and tapered down beyond 6.5 cm so deep moving landmarks (TAPSE
- * annulus, valves) retain crisp high-SNR leading edges without depth displacement.
+ * phase-staggered continuous-time lattice octaves (half-cell offset on `tFast` / `tSlow` to cancel
+ * smoothstep variance ripple), sampled along the monotonic strip coordinate `sCm` (~1.5 mm axial scale)
+ * so horizontal Anatomical M-Mode never forms mirror-symmetric slabs, gated smoothly above `NOISE_FLOOR`
+ * so dark blood cavities stay untouched, tapered down beyond 6.5 cm (in physical transducer radius) so
+ * deep moving landmarks (TAPSE annulus, valves) retain crisp high-SNR leading edges, and disabled on CMM
+ * so tissue-write-priority crossings stay at baseline.
  */
 export function applyMmodeColumnDecorrelation(
   column: Float32Array,
@@ -187,7 +189,9 @@ export function applyMmodeColumnDecorrelation(
   timeS: number,
   seed: number,
   depthsCm?: ArrayLike<number>,
+  strength = 1,
 ): void {
+  if (!(strength > 0)) return;
   const dr = depthCm / Math.max(1, samples);
   const lat0 = sceneLattice(seed, 0);
   const lat1 = sceneLattice(seed, 1);
@@ -197,17 +201,18 @@ export function applyMmodeColumnDecorrelation(
   for (let s = 0; s < samples; s++) {
     const sig = column[s]!;
     if (!(sig > 0)) continue;
-    const r = depthsCm ? depthsCm[s]! : (s + 0.5) * dr;
+    const sCm = (s + 0.5) * dr;
+    const r = depthsCm ? depthsCm[s]! : sCm;
     const uFar = Math.max(0, Math.min(1, (r - 6.5) / 2.8));
     const farBlend = uFar * uFar * (3 - 2 * uFar);
-    const sigmaLn = 0.34 * (1 - farBlend) + 0.08 * farBlend;
+    const sigmaLn = (0.19 * (1 - farBlend) + 0.05 * farBlend) * strength;
     const s2 = sig * sig;
     const effSig = sigmaLn * (s2 / (s2 + knee2));
     if (effSig > 1e-4) {
-      const rz = r * 6.5;
+      const rz = sCm * 6.5;
       const g =
         (latticeNoise3(rz, tFast, tSlow, lat0) +
-          latticeNoise3(rz * 1.137 + 19.3, tFast * 0.71 + 7.1, tSlow * 1.37 + 11.7, lat1) -
+          latticeNoise3(rz * 1.137 + 19.3, tFast + 7.5, tSlow + 11.5, lat1) -
           1) *
         3.81;
       column[s] = sig * Math.exp(effSig * g - 0.5 * effSig * effSig);
@@ -1096,14 +1101,16 @@ export class StripEngine {
       consoleCompensationAtDepths(inp.settings, ammDepths, S, this.ammCompTrue);
       compensationOverride = this.ammCompTrue;
     }
-    applyMmodeColumnDecorrelation(
-      column,
-      S,
-      stripDepthCm,
-      this.currentMmodeTimeS,
-      ctx.caseDef.seed,
-      ammDepths,
-    );
+    if (!this.stripCmm) {
+      applyMmodeColumnDecorrelation(
+        column,
+        S,
+        stripDepthCm,
+        this.currentMmodeTimeS,
+        ctx.caseDef.seed,
+        ammDepths,
+      );
+    }
     const st = this.mmodeConsole;
     st.seed = (ctx.caseDef.seed + this.stripHead) | 0;
     st.frameIndex = 0;

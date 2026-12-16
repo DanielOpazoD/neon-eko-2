@@ -650,26 +650,26 @@ export function formEnvelopeLine(
  * Receiver thermal noise joins the receive chain after the transducer elements on each scanline
  * acquisition and is not broadened by two-way transmit divergence in the far field. Reusing the
  * full two-way lateral FWHM past the focal zone stretches receiver noise across 10+ horizontal
- * pixels as polar scanlines fan apart ("combed" far-field background). Smoothly tapering the
- * receiver noise kernel's lateral sigma past the mid field keeps near-field noise coherent over
- * densely packed lines while letting deep noise form compact, organic speckle grain (preserving
- * exact unit L2 energy Σw² = 1 on both CPU and WebGL2).
+ * pixels as polar scanlines fan apart ("combed" far-field background). Anchoring the smooth C¹
+ * taper to `max(8, focusCm)` and flooring at 0.58 prevents shallow transmit focus (4–5 cm) from
+ * collapsing mid-field LV noise and keeps the kernel well-sampled across all quality tiers while
+ * preserving exact unit L2 energy Σw² = 1 on both CPU and WebGL2.
  */
 export function noiseLateralScale(rCm: number, focusCm: number): number {
-  const f = Math.max(2, focusCm);
-  const lo = 0.6 * f;
-  const hi = 1.45 * f;
+  const refFocus = Math.max(8, focusCm);
+  const lo = 0.65 * refFocus;
+  const hi = 1.45 * refFocus;
   const u = Math.max(0, Math.min(1, (rCm - lo) / (hi - lo)));
   const s = u * u * (3 - 2 * u);
-  return 1 - 0.7 * s;
+  return 1 - 0.42 * s;
 }
 
 /**
  * Kernels of the receiver noise (decision 91). Thermal noise joins the echo after the transducer, so the receive chain
  * filters it and the transmitted pulse and beam do not. A frame uses the axial receive pulse and a side-lobe-free
- * lateral receive response whose width tapers smoothly beyond the focal zone (`noiseLateralScale`), keeping exact unit
- * L2 energy (Σw² = 1) so E|n|² and NOISE_FLOOR statistics stay unchanged on both CPU and WebGL2. An M-mode line has no
- * neighbours and takes the axial response at its own finer sampling (decision 84).
+ * lateral receive response whose width tapers smoothly beyond the focal zone (`noiseLateralScale`) with a 0.55-line
+ * sampling floor, keeping exact unit L2 energy (Σw² = 1) so E|n|² and NOISE_FLOOR statistics stay unchanged on both
+ * CPU and WebGL2. An M-mode line has no neighbours and takes the axial response at its own finer sampling (decision 84).
  */
 export function buildNoiseKernels(
   spec: PolarFrameSpec,
@@ -688,10 +688,11 @@ export function buildNoiseKernels(
     const lateralRadius = new Uint8Array(spec.samples);
     for (let si = 0; si < spec.samples; si++) {
       const r = (si + 0.5) * dr;
-      const sigmaLines =
+      const rawSigma =
         (lateralFwhmMm(r, spec.focusCm, frequencyMHz, harmonics, 0) / 10 / (r * dTheta)) *
-        FWHM_TO_SIGMA *
-        noiseLateralScale(r, spec.focusCm);
+        FWHM_TO_SIGMA;
+      const scale = noiseLateralScale(r, spec.focusCm);
+      const sigmaLines = rawSigma >= 0.55 ? Math.max(0.55, rawSigma * scale) : rawSigma;
       const centre = si * LATERAL_TAPS + MAX_LATERAL_RADIUS;
       lateralRadius[si] = gaussianTaps(sigmaLines, MAIN_LOBE_MAX_RADIUS, lateral, centre);
     }
