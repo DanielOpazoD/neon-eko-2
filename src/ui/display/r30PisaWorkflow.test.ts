@@ -17,9 +17,8 @@ import { DopplerTab } from '../console/DopplerTab';
 import {
   ColorBoxNotice,
   derivePisaCue,
+  frozenPisaFeedbackKey,
   isSystolicPisaFrame,
-  preparePisa,
-  resetPisaPrepared,
 } from './ColorBoxNotice';
 import { FrozenMeasureStrip } from './FrozenMeasureStrip';
 
@@ -125,11 +124,10 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
             `scale=${scale} invert=${invert}: expected Va ≈ 0.38, got ${va}`,
           );
         } else {
-          assert.ok(va >= 0.25 && va <= 0.40, `scale=${scale} invert=${invert}: expected clamped Va in [0.25,0.40], got ${va}`);
+          assert.ok(va >= 0.25 && va <= 0.4, `scale=${scale} invert=${invert}: expected clamped Va in [0.25,0.40], got ${va}`);
         }
       }
     }
-    // Verify sign direction explicitly against measurementTools.test.ts convention
     assert.equal(pisaBaselineShiftMps(0.68, false), 0.3);
     assert.equal(pisaBaselineShiftMps(0.68, true), -0.3);
     assert.equal(pisaBaselineShiftMps(0.66, false), 0.28);
@@ -137,16 +135,22 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
     assert.ok(Object.is(pisaBaselineShiftMps(0.38, true), 0), 'zero shift must never be -0');
   });
 
-  it('prepares PISA live on A4C/A3C/PLAX (widening clipped ROI box without jumping adequate boxes) and respects invert & deep PRF scale', () => {
+  it('prepares PISA live on A4C/A3C/PLAX, prefers live hud.view.bestViewId over stale targetViewId, and respects invert & deep PRF scale', () => {
     const orig = useSimStore.getState();
     const origHud = useHudStore.getState().hud;
     try {
-      resetPisaPrepared();
       useSimStore.getState().setMode('sandbox');
       useSimStore.getState().loadCase('hfref-severe-mr');
       useSimStore.getState().setModality('color');
+      // Learner started on PLAX (stale targetViewId='plax'), manually navigated probe to A4C (hud.view.bestViewId='a4c')
+      const liveA4cHud = {
+        frozen: false,
+        view: { bestViewId: 'a4c', score: 91, components: { gain: 0.9 } },
+      } as unknown as SimOutput;
+      useHudStore.getState().setHud(liveA4cHud);
       useSimStore.setState({
-        targetViewId: 'a4c',
+        targetViewId: 'plax',
+        presetAnim: null,
         settings: { ...useSimStore.getState().settings, depthCm: 18, sectorDeg: 80 },
         color: {
           ...DEFAULT_COLOR,
@@ -161,16 +165,21 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
         colorBoxCustom: true,
       });
 
-      assert.equal(preparePisa(), true);
+      assert.equal(useSimStore.getState().preparePisa(liveA4cHud), true);
       const after = useSimStore.getState();
-      const preset18 = colorBoxForView('a4c', 18, (80 * Math.PI) / 180);
-      assert.equal(after.color.boxRMinCm, preset18.boxRMinCm);
-      assert.equal(after.color.boxRMaxCm, preset18.boxRMaxCm);
-      assert.equal(after.color.boxThetaMinRad, preset18.boxThetaMinRad);
-      assert.equal(after.color.boxThetaMaxRad, preset18.boxThetaMaxRad);
+      assert.equal(after.pisaPrepared, true);
+      // Must apply A4C preset bounds (not stale PLAX bounds)
+      const a4cPreset18 = colorBoxForView('a4c', 18, (80 * Math.PI) / 180);
+      const plaxPreset18 = colorBoxForView('plax', 18, (80 * Math.PI) / 180);
+      assert.notEqual(a4cPreset18.boxThetaMaxRad, plaxPreset18.boxThetaMaxRad);
+      assert.equal(after.color.boxRMinCm, a4cPreset18.boxRMinCm);
+      assert.equal(after.color.boxRMaxCm, a4cPreset18.boxRMaxCm);
+      assert.equal(after.color.boxThetaMinRad, a4cPreset18.boxThetaMinRad);
+      assert.equal(after.color.boxThetaMaxRad, a4cPreset18.boxThetaMaxRad);
+
       const effScale = acquisitionLimits(after).color.scaleMps;
       const va = colorPisaAliasingVelocityMps({ ...after.color, scaleMps: effScale });
-      assert.ok(va >= 0.35 && va <= 0.40, `Expected live deep A4C Va in [0.35, 0.40], got ${va}`);
+      assert.ok(va >= 0.35 && va <= 0.4, `Expected live deep A4C Va in [0.35, 0.40], got ${va}`);
       assert.ok(after.color.baselineShiftMps > 0, 'uninverted MR PISA shift must be positive');
 
       // Already-wider box must not shrink or jump
@@ -187,16 +196,64 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
       useSimStore.setState({
         color: { ...after.color, baselineShiftMps: 0, invert: true },
       });
-      assert.equal(preparePisa(), true);
+      assert.equal(useSimStore.getState().preparePisa(liveA4cHud), true);
       const afterInv = useSimStore.getState();
       assert.ok(afterInv.color.baselineShiftMps < 0, 'inverted MR PISA shift must be negative');
       const vaInv = colorPisaAliasingVelocityMps({
         ...afterInv.color,
         scaleMps: acquisitionLimits(afterInv).color.scaleMps,
       });
-      assert.ok(vaInv >= 0.35 && vaInv <= 0.40, `Expected inverted live Va in [0.35, 0.40], got ${vaInv}`);
+      assert.ok(vaInv >= 0.35 && vaInv <= 0.4, `Expected inverted live Va in [0.35, 0.40], got ${vaInv}`);
     } finally {
-      resetPisaPrepared();
+      useHudStore.getState().setHud(origHud);
+      useSimStore.setState(orig, true);
+    }
+  });
+
+  it('resets pisaPrepared on modality switch, baseline reset to 0, startPresetView, setMode, and freshSession', () => {
+    const orig = useSimStore.getState();
+    const origHud = useHudStore.getState().hud;
+    try {
+      const prep = () => {
+        useSimStore.getState().setMode('sandbox');
+        useSimStore.getState().loadCase('hfref-severe-mr');
+        useSimStore.getState().setModality('color');
+        assert.equal(useSimStore.getState().preparePisa(null), true);
+        assert.equal(useSimStore.getState().pisaPrepared, true);
+      };
+
+      // 1) Modality switch: color -> 2d -> color clears pisaPrepared
+      prep();
+      useSimStore.getState().setModality('2d');
+      assert.equal(useSimStore.getState().pisaPrepared, false);
+      useSimStore.getState().setModality('color');
+      assert.equal(useSimStore.getState().pisaPrepared, false);
+
+      // 2) Baseline reset to 0 via setColor clears pisaPrepared
+      prep();
+      useSimStore.getState().setColor({ baselineShiftMps: 0 });
+      assert.equal(useSimStore.getState().pisaPrepared, false);
+
+      // Non-zero baseline tweak keeps pisaPrepared intact
+      prep();
+      useSimStore.getState().setColor({ baselineShiftMps: 0.26 });
+      assert.equal(useSimStore.getState().pisaPrepared, true);
+
+      // 3) startPresetView clears pisaPrepared synchronously
+      prep();
+      void useSimStore.getState().startPresetView('plax');
+      assert.equal(useSimStore.getState().pisaPrepared, false);
+
+      // 4) setMode('guided') clears pisaPrepared
+      prep();
+      useSimStore.getState().setMode('guided');
+      assert.equal(useSimStore.getState().pisaPrepared, false);
+
+      // 5) loadCase (freshSession) clears pisaPrepared
+      prep();
+      useSimStore.getState().loadCase('normal-excellent-window');
+      assert.equal(useSimStore.getState().pisaPrepared, false);
+    } finally {
       useHudStore.getState().setHud(origHud);
       useSimStore.setState(orig, true);
     }
@@ -206,7 +263,6 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
     const orig = useSimStore.getState();
     const origHud = useHudStore.getState().hud;
     try {
-      resetPisaPrepared();
       useSimStore.getState().setMode('sandbox');
       useSimStore.getState().loadCase('mvp-primary-mr');
       useSimStore.getState().setModality('color');
@@ -238,9 +294,9 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
       });
       useHudStore.getState().setHud(hud);
 
-      assert.equal(preparePisa(), true);
+      assert.equal(useSimStore.getState().preparePisa(hud), true);
       const next = useSimStore.getState();
-      // Box geometry and depth must stay bit-identical while frozen
+      assert.equal(next.pisaPrepared, true);
       assert.equal(next.color.boxRMinCm, narrowBox.boxRMinCm);
       assert.equal(next.color.boxRMaxCm, narrowBox.boxRMaxCm);
       assert.equal(next.color.boxThetaMinRad, narrowBox.boxThetaMinRad);
@@ -254,19 +310,18 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
 
       // Frozen with invert=true mirrors shift to -0.28 so Va stays 0.38
       useSimStore.setState({ color: { ...next.color, invert: true, baselineShiftMps: 0 } });
-      assert.equal(preparePisa(), true);
+      assert.equal(useSimStore.getState().preparePisa(hud), true);
       const nextInv = useSimStore.getState();
       assert.equal(nextInv.color.baselineShiftMps, -0.28);
       const resolvedInv = resolveFrozenColorSettings(hud.acquisition!.color, nextInv.color);
       assert.ok(Math.abs(colorPisaAliasingVelocityMps(resolvedInv) - 0.38) < 1e-6);
     } finally {
-      resetPisaPrepared();
       useHudStore.getState().setHud(origHud);
       useSimStore.setState(orig, true);
     }
   });
 
-  it('derives discreet contextual PISA HUD cues for Va range, systole vs diastole, and mitralNeck visibility', () => {
+  it('emits ZERO spurious PISA pills on passive baseline shifts (psax-av, subcostal-ivc, a4c, CMM->Color) and derives cues cleanly when armed or prepared', () => {
     const base = useSimStore.getInitialState();
     const colorState = {
       ...base,
@@ -275,33 +330,55 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
       modality: 'color' as const,
       frozen: false,
       activeMeasurementId: null as string | null,
+      pisaPrepared: false,
       phaseMarks: STANDARD_MARKS,
-      sessionEpoch: 7,
       color: { ...DEFAULT_COLOR, scaleMps: 0.68, baselineShiftMps: 0, invert: false },
       ui: { ...base.ui, reviewMode: false },
     };
 
-    // 1) Default symmetric Color with no PISA armed/prepared -> hidden
-    assert.equal(derivePisaCue(colorState, null, -1), null);
+    // 1) Default symmetric Color -> hidden
+    assert.equal(derivePisaCue(colorState, null), null);
 
-    // 2) Live Color with mr-pisa-radius armed at Va=68 -> Va + Adjust button, no frozen phase hint
-    const armedHigh = derivePisaCue({ ...colorState, activeMeasurementId: 'mr-pisa-radius' }, null, -1)!;
+    // 2) Passive manual baseline shifts (+0.05 or +0.20) on psax-av, subcostal-ivc, or a4c without Preparar PISA / arming -> null!
+    for (const viewId of ['psax-av', 'subcostal-ivc', 'a4c']) {
+      const liveHud = {
+        frozen: false,
+        phase: 0.22,
+        view: { bestViewId: viewId, score: 90 },
+      } as unknown as SimOutput;
+      for (const shift of [0.05, 0.2, 0.3, -0.2]) {
+        assert.equal(
+          derivePisaCue(
+            { ...colorState, color: { ...colorState.color, baselineShiftMps: shift } },
+            liveHud,
+          ),
+          null,
+          `passive baselineShift=${shift} on ${viewId} must not emit spurious PISA pill`,
+        );
+      }
+    }
+
+    // 3) Live Color with mr-pisa-radius armed at Va=68 -> Va + Adjust button, no frozen phase hint
+    const armedHigh = derivePisaCue({ ...colorState, activeMeasurementId: 'mr-pisa-radius' }, null)!;
     assert.equal(armedHigh.vaCmS, 68);
     assert.equal(armedHigh.vaOutOfRange, true);
     assert.equal(armedHigh.canAdjust, true);
     assert.equal(armedHigh.hint, null);
 
-    // 3) Live Color with baseline over-shifted (Va=18 < 25) -> Adjust button offered
+    // 4) Prepared PISA whose baseline was later over-shifted (Va=18 < 25) -> Adjust button offered
     const overShifted = derivePisaCue(
-      { ...colorState, color: { ...colorState.color, baselineShiftMps: 0.5 } },
+      {
+        ...colorState,
+        pisaPrepared: true,
+        color: { ...colorState.color, baselineShiftMps: 0.5 },
+      },
       null,
-      -1,
     )!;
     assert.equal(overShifted.vaCmS, 18);
     assert.equal(overShifted.vaOutOfRange, true);
     assert.equal(overShifted.canAdjust, true);
 
-    // 4) Frozen diastolic frame with mr-pisa-radius armed -> systolic frame hint + Va adjust
+    // 5) Frozen diastolic frame with mr-pisa-radius armed -> systolic frame hint + Va adjust
     const diastolicHud = makeFrozenColorHud({
       phase: 0.72,
       scaleMps: 0.66,
@@ -311,7 +388,6 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
     const diaCue = derivePisaCue(
       { ...colorState, frozen: true, activeMeasurementId: 'mr-pisa-radius' },
       diastolicHud,
-      -1,
     )!;
     assert.equal(diaCue.vaCmS, 66);
     assert.equal(diaCue.canAdjust, true);
@@ -320,7 +396,7 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
     assert.equal(isSystolicPisaFrame(0.22, STANDARD_MARKS), true);
     assert.equal(isSystolicPisaFrame(0.55, null), false);
 
-    // 5) Frozen systolic frame with Va=38 and mitralNeck === null -> no mitral neck hint
+    // 6) Frozen systolic frame with Va=38 and mitralNeck === null -> no mitral neck hint
     const noNeckHud = makeFrozenColorHud({
       phase: 0.22,
       scaleMps: 0.66,
@@ -332,21 +408,22 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
         ...colorState,
         frozen: true,
         activeMeasurementId: 'mr-pisa-radius',
+        pisaPrepared: true,
         color: { ...colorState.color, baselineShiftMps: 0.28 },
       },
       noNeckHud,
-      7,
     )!;
     assert.equal(noNeckCue.vaCmS, 38);
     assert.equal(noNeckCue.vaOutOfRange, false);
     assert.equal(noNeckCue.canAdjust, false);
     assert.equal(noNeckCue.hint, 'Sin cuello mitral visible en este cuadro');
 
-    // 6) Frozen systolic frame with Va=38 and visible mitralNeck -> minimal Va badge only
+    // 7) Frozen systolic frame with Va=38 and visible mitralNeck -> minimal Va badge only
     const readyHud = makeFrozenColorHud({
       phase: 0.22,
       scaleMps: 0.66,
       baselineShiftMps: 0,
+      viewId: 'a4c',
       mitralNeck: { x: 300, y: 210, dx: 0, dy: 1 },
     });
     const readyCue = derivePisaCue(
@@ -354,26 +431,38 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
         ...colorState,
         frozen: true,
         activeMeasurementId: 'mr-pisa-radius',
+        pisaPrepared: true,
         color: { ...colorState.color, baselineShiftMps: 0.28 },
       },
       readyHud,
-      7,
     )!;
     assert.equal(readyCue.vaCmS, 38);
     assert.equal(readyCue.vaOutOfRange, false);
     assert.equal(readyCue.canAdjust, false);
     assert.equal(readyCue.hint, null);
 
-    // 7) Review mode suppresses PISA overlay
+    // 8) frozenPisaFeedbackKey stays empty live and distinguishes frozen modality, scaleMps, and viewId
+    assert.equal(frozenPisaFeedbackKey({ ...readyHud, frozen: false }), '');
+    assert.equal(frozenPisaFeedbackKey(readyHud), 'color:0.66:a4c');
+    assert.notEqual(
+      frozenPisaFeedbackKey(readyHud),
+      frozenPisaFeedbackKey(makeFrozenColorHud({ phase: 0.22, scaleMps: 0.52, viewId: 'a4c' })),
+    );
+    assert.notEqual(
+      frozenPisaFeedbackKey(readyHud),
+      frozenPisaFeedbackKey(makeFrozenColorHud({ phase: 0.22, scaleMps: 0.66, viewId: 'plax' })),
+    );
+
+    // 9) Review mode suppresses PISA overlay
     assert.equal(
       derivePisaCue(
         {
           ...colorState,
           activeMeasurementId: 'mr-pisa-radius',
+          pisaPrepared: true,
           ui: { ...colorState.ui, reviewMode: true },
         },
         readyHud,
-        7,
       ),
       null,
     );
@@ -383,16 +472,17 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
     const orig = useSimStore.getState();
     const origHud = useHudStore.getState().hud;
     try {
-      resetPisaPrepared();
       // 1) preparePisa is a strict no-op in active and finished exam modes
       useSimStore.getState().setMode('exam', 'hfref-severe-mr');
       useSimStore.getState().setModality('color');
       const beforeExamColor = { ...useSimStore.getState().color };
-      assert.equal(preparePisa(), false);
+      assert.equal(useSimStore.getState().preparePisa(null), false);
+      assert.equal(useSimStore.getState().pisaPrepared, false);
       assert.deepEqual(useSimStore.getState().color, beforeExamColor);
 
       useSimStore.setState({ examFinished: true });
-      assert.equal(preparePisa(), false);
+      assert.equal(useSimStore.getState().preparePisa(null), false);
+      assert.equal(useSimStore.getState().pisaPrepared, false);
       assert.deepEqual(useSimStore.getState().color, beforeExamColor);
 
       // 2) DopplerTab shows «Preparar PISA» in sandbox (live & frozen) and hides it in exam
@@ -439,6 +529,7 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
           modality: 'color',
           frozen: true,
           activeMeasurementId: null,
+          pisaPrepared: false,
           color: { ...DEFAULT_COLOR, scaleMps: 0.66, baselineShiftMps: 0.28 },
         },
         () => {
@@ -455,6 +546,7 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
           modality: 'color',
           frozen: true,
           activeMeasurementId: 'mr-pisa-radius',
+          pisaPrepared: false,
           color: { ...DEFAULT_COLOR, scaleMps: 0.66, baselineShiftMps: 0 },
         },
         () => {
@@ -477,6 +569,7 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
           modality: 'color',
           frozen: true,
           activeMeasurementId: 'mr-pisa-radius',
+          pisaPrepared: false,
           color: { ...DEFAULT_COLOR, scaleMps: 0.66, baselineShiftMps: 0 },
         },
         () => {
@@ -519,7 +612,6 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
           });
         },
       );
-      // Once Va shifted to 38 cm/s -> Preparar PISA trigger disappears cleanly
       staged<Sim>(
         useSimStore,
         {
@@ -541,7 +633,6 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
           });
         },
       );
-      // Diastolic frame -> PISA IM is subtly off-phase with systolic guidance tooltip, no Preparar PISA trigger
       useHudStore.getState().setHud(diaNoNeckHud);
       staged<Sim>(
         useSimStore,
@@ -564,7 +655,6 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
           });
         },
       );
-      // Exam mode -> FrozenMeasureStrip renders nothing
       staged<Sim>(
         useSimStore,
         {
@@ -582,7 +672,6 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
         },
       );
     } finally {
-      resetPisaPrepared();
       useHudStore.getState().setHud(origHud);
       useSimStore.setState(orig, true);
     }

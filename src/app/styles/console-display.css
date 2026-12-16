@@ -400,10 +400,15 @@
   font-weight: 600;
   cursor: pointer;
 }
-.color-box-notice .pisa-notice-btn:hover {
+.color-box-notice .pisa-notice-btn:hover,
+.color-box-notice .pisa-notice-btn:focus-visible {
   background: rgba(56, 189, 248, 0.34);
   border-color: rgba(56, 189, 248, 0.8);
   color: #ffffff;
+}
+.color-box-notice .pisa-notice-btn:focus-visible {
+  outline: 2px solid rgba(125, 211, 252, 0.85);
+  outline-offset: 1px;
 }
 .frozen-measure-btn.is-off-phase {
   opacity: 0.68;

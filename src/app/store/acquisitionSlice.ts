@@ -166,9 +166,10 @@ export function preparePisaState(
     return {
       ...s,
       color: { ...s.color, baselineShiftMps },
+      pisaPrepared: true,
     };
   }
-  const viewId = s.targetViewId ?? hud?.view?.bestViewId ?? null;
+  const viewId = (!s.presetAnim ? hud?.view?.bestViewId : null) ?? s.targetViewId ?? null;
   const boxPatch = pisaLiveBoxPatch(s.color, viewId, s.settings.depthCm, s.settings.sectorDeg);
   const nextColor = boxPatch ? { ...s.color, ...boxPatch } : s.color;
   const limits = acquisitionLimits({ ...s, color: nextColor });
@@ -176,6 +177,7 @@ export function preparePisaState(
   return constrainAcquisition({
     ...s,
     color: { ...nextColor, baselineShiftMps },
+    pisaPrepared: true,
   });
 }
 
@@ -192,6 +194,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   cineSpeed: 1,
   color: { ...DEFAULT_COLOR },
   colorBoxCustom: false,
+  pisaPrepared: false,
   spectral: { ...DEFAULT_SPECTRAL },
   spectralByMode: {},
   cursorThetaRad: 0.05,
@@ -291,6 +294,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       const out: Partial<SimStore> = {
         ...(m === '2d' ? {} : restorePresetFrequency(s)),
         modality: m,
+        ...(m !== 'color' ? { pisaPrepared: false } : {}),
         frozen: false,
         cineOffset: 0,
         cinePlaying: false,
@@ -331,7 +335,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     const memory = { ...s.spectralByMode };
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
-    set(constrainWithAmm({ ...s, modality: 'pw', anatomy: a.anatomy ?? s.anatomy,
+    set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: a.anatomy ?? s.anatomy,
       probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null,
       color: a.color, spectral: a.spectral,
       spectralByMode: memory, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm,
@@ -388,10 +392,13 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         c.boxThetaMaxRad !== undefined ||
         c.boxRMinCm !== undefined ||
         c.boxRMaxCm !== undefined;
+      const resetsBaseline =
+        c.baselineShiftMps !== undefined && Math.abs(c.baselineShiftMps) < 1e-4;
       return constrainAcquisition({
         ...s,
         color: { ...s.color, ...c },
         ...(touchesBox ? { colorBoxCustom: true } : {}),
+        ...(resetsBaseline ? { pisaPrepared: false } : {}),
       });
     }),
   fitPresetColorBox: (angles) =>
@@ -417,6 +424,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         colorBoxCustom: false,
       });
     }),
+  preparePisa: (hud) => {
+    const next = preparePisaState(get(), hud === undefined ? useHudStore.getState().hud : hud);
+    if (!next) return false;
+    set(next);
+    return true;
+  },
   setSpectral: (sp) =>
     set((s) => {
       if (examClosed(s)) return s;
@@ -482,6 +495,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       const endSniff = postureChanged && curPos === 'subcostal-supine' && get().patient.respiration === 'inspiration';
       set((s) => ({
         targetViewId: viewId,
+        pisaPrepared: false,
         ...(viewId === s.presetFrequency?.viewId ? {} : restorePresetFrequency(s)),
         ...(postureChanged
           ? { patient: { ...s.patient, position: nextPos, ...(endSniff ? { respiration: 'expiration' as const } : {}) } }
@@ -560,6 +574,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 probe: to,
                 presetAnim: null,
                 targetViewId: viewId,
+                pisaPrepared: false,
                 frozen: false,
                 ...(!s.colorBoxCustom ? { color: { ...s.color, ...box } } : {}),
               })
@@ -577,6 +592,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             viewId,
           },
           targetViewId: viewId,
+          pisaPrepared: false,
           frozen: false,
           teachingPointerOn: false,
           teachingArrows: [],

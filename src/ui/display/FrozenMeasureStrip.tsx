@@ -10,7 +10,7 @@ import { activeFrozenPhaseGroup } from '../ChamberPhaseBar';
 import { frozenImageSpecs } from '../console/measureContext';
 import { IconMeasure } from '../icons';
 import { cancelGuidedAutoMeasure } from './autoMeasureOrchestrator';
-import { isSystolicPisaFrame, preparePisa } from './ColorBoxNotice';
+import { isSystolicPisaFrame } from './ColorBoxNotice';
 
 /**
  * After Freeze, the next labelled measurements of the view and mode sit over the image, as on a scanner's measurement
@@ -30,6 +30,7 @@ export function FrozenMeasureStrip() {
       examFinished: st.examFinished,
       closed: examClosed(st),
       measurements: st.measurements,
+      preparePisa: st.preparePisa,
       setActiveMeasurement: st.setActiveMeasurement,
     })),
   );
@@ -109,7 +110,7 @@ export function FrozenMeasureStrip() {
           className="frozen-measure-btn is-pisa-prep"
           aria-label="Preparar PISA (ajustar Va a ~38 cm/s)"
           data-tip={`Desplazar línea base para PISA (Va ${pisaInfo.vaCmS} → ~38 cm/s)`}
-          onClick={() => preparePisa()}
+          onClick={() => s.preparePisa(useHudStore.getState().hud)}
         >
           Preparar PISA
         </button>

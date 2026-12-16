@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { examClosed, modePolicy } from '@/app/modePolicy';
-import { useSimStore } from '@/app/store';
-import { preparePisa } from '../display/ColorBoxNotice';
+import { useHudStore, useSimStore } from '@/app/store';
 import { autoOptimizeSpectralScale } from './spectralAutoOpt';
 import {
   AMM_MAX_LENGTH_CM,
@@ -128,6 +127,7 @@ export function DopplerTab() {
       gateDepthCm: st.gateDepthCm,
       modality: st.modality,
       mode: st.mode,
+      preparePisa: st.preparePisa,
       resetAnatomicalMmode: st.resetAnatomicalMmode,
       resetColorBox: st.resetColorBox,
       sessionEpoch: st.sessionEpoch,
@@ -211,7 +211,7 @@ export function DopplerTab() {
               type="button"
               className="ghost"
               disabled={s.closed}
-              onClick={() => preparePisa()}
+              onClick={() => s.preparePisa(useHudStore.getState().hud)}
               data-tip={
                 s.frozen
                   ? 'Desplaza la línea base en postproceso para PISA (Va ≈ 38 cm/s)'

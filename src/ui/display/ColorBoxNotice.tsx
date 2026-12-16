@@ -1,12 +1,8 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
-import {
-  PISA_VA_MAX_CMPS,
-  PISA_VA_MIN_CMPS,
-  preparePisaState,
-} from '@/app/store/acquisitionSlice';
+import { PISA_VA_MAX_CMPS, PISA_VA_MIN_CMPS } from '@/app/store/acquisitionSlice';
 import { colorPisaAliasingVelocityMps } from '@/clinical/formulas';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import {
@@ -49,45 +45,6 @@ function acquisitionKey(s: Controls, ignoreAngularBox = false) {
 type BoxNotice = { key: string; edges: number; sector: SimOutput['sector']; fit: ColorBoxSample['angles'] };
 export type Notice = { box: BoxNotice | null; pisa: boolean };
 
-let pisaPreparedEpoch = -1;
-const pisaListeners = new Set<() => void>();
-function emitPisaPrepared() {
-  for (const l of pisaListeners) l();
-}
-function subscribePisaPrepared(cb: () => void) {
-  pisaListeners.add(cb);
-  return () => {
-    pisaListeners.delete(cb);
-  };
-}
-function getPisaPreparedEpoch() {
-  return pisaPreparedEpoch;
-}
-
-/** Reset session-local PISA prepared marker (for tests). */
-export function resetPisaPrepared(): void {
-  if (pisaPreparedEpoch !== -1) {
-    pisaPreparedEpoch = -1;
-    emitPisaPrepared();
-  }
-}
-
-/**
- * One-click «Preparar PISA» action: shifts Color baseline to Va ≈ 38 cm/s (live or frozen postprocess)
- * and ensures mitral ROI coverage when live on PISA views. No-op in exam mode or closed exams.
- */
-export function preparePisa(): boolean {
-  const cur = useSimStore.getState();
-  const next = preparePisaState(cur, useHudStore.getState().hud);
-  if (!next) return false;
-  useSimStore.setState(next);
-  if (pisaPreparedEpoch !== next.sessionEpoch) {
-    pisaPreparedEpoch = next.sessionEpoch;
-    emitPisaPrepared();
-  }
-  return true;
-}
-
 /** Whether `phase` lies within the systolic ejection window used for MR PISA grading. */
 export function isSystolicPisaFrame(
   phase: number,
@@ -119,9 +76,12 @@ export interface PisaCueState {
 }
 
 /**
- * Pure selector for the discreet PISA HUD pill over Color Doppler.
- * Obeys blind exam rules strictly: in exam mode (`!showViewFeedback`), returns only a neutral
- * `Va` readout if `mr-pisa-radius` is already armed, never phase/neck hints or adjust actions.
+ * Single source of truth for the discreet PISA HUD pill over Color Doppler (shared by both
+ * `useColorBoxFeedback` and `ColorBoxNotice`).
+ * - Shown ONLY when effective modality is `'color'` and either `activeMeasurementId === 'mr-pisa-radius'`
+ *   or `pisaPrepared` (explicitly activated via «Preparar PISA», never from passive baseline shifts).
+ * - Obeys blind exam rules strictly: in exam mode (`!showViewFeedback`), returns only a neutral
+ *   `Va` readout when `mr-pisa-radius` is already armed, never phase/neck hints or adjust actions.
  */
 export function derivePisaCue(
   s: Pick<
@@ -131,16 +91,15 @@ export function derivePisaCue(
     | 'modality'
     | 'frozen'
     | 'color'
+    | 'pisaPrepared'
     | 'settings'
     | 'spectral'
     | 'gateDepthCm'
     | 'activeMeasurementId'
     | 'phaseMarks'
-    | 'sessionEpoch'
     | 'ui'
   >,
   hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'phase' | 'mitralNeck'> | null | undefined,
-  preparedEpoch = pisaPreparedEpoch,
 ): PisaCueState | null {
   if (s.ui.reviewMode) return null;
   const frozenAcq = s.frozen && hud?.frozen ? hud.acquisition : undefined;
@@ -149,19 +108,19 @@ export function derivePisaCue(
 
   const armed = s.activeMeasurementId === 'mr-pisa-radius';
   const showFeedback = modePolicy(s.mode).showViewFeedback;
-  const effective = effectiveColorForPisa(s, hud);
-  const vaCmS = Math.round(colorPisaAliasingVelocityMps(effective) * 100);
-  const vaOutOfRange = vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS;
 
   if (!showFeedback) {
     if (!armed) return null;
+    const effective = effectiveColorForPisa(s, hud);
+    const vaCmS = Math.round(colorPisaAliasingVelocityMps(effective) * 100);
     return { vaCmS, vaOutOfRange: false, canAdjust: false, hint: null };
   }
 
-  const directedShift = effective.invert ? -effective.baselineShiftMps : effective.baselineShiftMps;
-  const baselineShiftedForPisa = directedShift >= 0.05;
-  const preparedActive = preparedEpoch === s.sessionEpoch && !vaOutOfRange;
-  if (!armed && !baselineShiftedForPisa && !preparedActive) return null;
+  if (!armed && !s.pisaPrepared) return null;
+
+  const effective = effectiveColorForPisa(s, hud);
+  const vaCmS = Math.round(colorPisaAliasingVelocityMps(effective) * 100);
+  const vaOutOfRange = vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS;
 
   let hint: string | null = null;
   if (s.frozen && hud?.frozen && armed) {
@@ -179,6 +138,15 @@ export function derivePisaCue(
     canAdjust: vaOutOfRange && !examClosed(s),
     hint,
   };
+}
+
+/** Primitive frozen-frame key so `useColorBoxFeedback` stays silent on 60 Hz live frames and re-evaluates on frozen scale/view/modality changes. */
+export function frozenPisaFeedbackKey(
+  hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'view'> | null | undefined,
+): string {
+  if (!hud?.frozen) return '';
+  const a = hud.acquisition;
+  return `${a?.modality ?? ''}:${a?.color?.scaleMps ?? ''}:${hud.view?.bestViewId ?? ''}`;
 }
 
 export function useColorBoxFeedback() {
@@ -261,29 +229,10 @@ export function useColorBoxFeedback() {
     }
   }, []);
 
-  const preparedEpoch = useSyncExternalStore(
-    subscribePisaPrepared,
-    getPisaPreparedEpoch,
-    getPisaPreparedEpoch,
-  );
-  const frozenModality = useHudStore((h) =>
-    h.hud?.frozen ? (h.hud.acquisition?.modality ?? null) : null,
-  );
+  const frozenKey = useHudStore((h) => frozenPisaFeedbackKey(h.hud));
   const pisaVisible = useSimStore((s) => {
-    if (s.ui.reviewMode) return false;
-    const mod = s.frozen && frozenModality ? frozenModality : s.modality;
-    if (mod !== 'color') return false;
-    const armed = s.activeMeasurementId === 'mr-pisa-radius';
-    if (!modePolicy(s.mode).showViewFeedback) return armed;
-    if (armed) return true;
-    const directedShift = s.color.invert ? -s.color.baselineShiftMps : s.color.baselineShiftMps;
-    if (directedShift >= 0.05) return true;
-    if (preparedEpoch === s.sessionEpoch) {
-      const eff = effectiveColorForPisa(s, s.frozen ? useHudStore.getState().hud : null);
-      const vaCmS = Math.round(colorPisaAliasingVelocityMps(eff) * 100);
-      return vaCmS >= PISA_VA_MIN_CMPS && vaCmS <= PISA_VA_MAX_CMPS;
-    }
-    return false;
+    void frozenKey;
+    return derivePisaCue(s, s.frozen ? useHudStore.getState().hud : null) !== null;
   });
 
   const notice = useMemo<Notice | null>(
@@ -306,6 +255,7 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
       modality: st.modality,
       frozen: st.frozen,
       color: st.color,
+      pisaPrepared: st.pisaPrepared,
       settings: st.settings,
       spectral: st.spectral,
       gateDepthCm: st.gateDepthCm,
@@ -322,14 +272,12 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
             phase: h.hud.phase,
             mitralNeck: h.hud.mitralNeck,
             acquisition: h.hud.acquisition,
+            acqScaleMps: h.hud.acquisition?.color?.scaleMps ?? null,
+            acqModality: h.hud.acquisition?.modality ?? null,
+            viewId: h.hud.view?.bestViewId ?? null,
           }
         : null,
     ),
-  );
-  const preparedEpoch = useSyncExternalStore(
-    subscribePisaPrepared,
-    getPisaPreparedEpoch,
-    getPisaPreparedEpoch,
   );
 
   const box = notice?.box ?? null;
@@ -339,7 +287,7 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
     s.mode !== 'exam' &&
     !s.ui.reviewMode &&
     acquisitionKey(s) === box.key;
-  const pisaCue = derivePisaCue(s, frozenHud, preparedEpoch);
+  const pisaCue = derivePisaCue(s, frozenHud);
 
   if (!boxVisible && !pisaCue) return null;
 
@@ -369,7 +317,7 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
             <button
               type="button"
               className="pisa-notice-btn"
-              onClick={() => preparePisa()}
+              onClick={() => useSimStore.getState().preparePisa(useHudStore.getState().hud)}
               title="Desplazar línea base para PISA (Va ≈ 38 cm/s)"
             >
               Ajustar Va (~38 cm/s)
