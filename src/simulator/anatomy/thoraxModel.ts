@@ -264,10 +264,11 @@ export function isUnderHeart(
   const dome = liverDomeY(t, x, z);
   const contact = cardiacDiaphragmY(t, x, z, dome);
   if (x > LIVER_LEFT_EXTENT_CM && y < Math.max(dome, contact)) return false;
+  const floorY = x <= LIVER_LEFT_EXTENT_CM && z > -14 ? Math.max(dome, contact) : contact;
   const medial = smoothstep(0, CARDIOPHRENIC_MEDIAL_BLEND_CM, medialMarginCm);
   const anterior = 1 - smoothstep(...CARDIOPHRENIC_DEPTH_BLEND_CM, insideDepthCm);
   const fat = UNDERSIDE_FAT_CM + CARDIOPHRENIC_SUPPORT_CM * medial * anterior;
-  return y < contact + fat * (1 - recess);
+  return y < floorY + fat * (1 - recess);
 }
 
 /** Anterior skin surface height z_s(x, y). */
@@ -367,16 +368,20 @@ export function isAnteriorLung(t: ThoraxModel, x: number, y: number, z: number):
   const depth = skinZ(t, x, y) - z;
   if (depth <= t.chestWall) return false;
   const border = leftLungBorderX(t, y);
+  let thick = 0;
   if (x > border) {
-    const thick = Math.min(5, (x - border) * 1.3 + 0.4);
-    return depth < t.chestWall + thick;
+    thick = Math.min(5, (x - border) * 1.3 + 0.4);
+  } else {
+    const rb = rightLungBorderX(t);
+    if (x < rb) {
+      thick = Math.min(5, (rb - x) * 1.3 + 0.4);
+    } else {
+      return false;
+    }
   }
-  const rb = rightLungBorderX(t);
-  if (x < rb) {
-    const thick = Math.min(5, (rb - x) * 1.3 + 0.4);
-    return depth < t.chestWall + thick;
-  }
-  return false;
+  if (depth >= t.chestWall + thick) return false;
+  if (x <= LIVER_LEFT_EXTENT_CM && z > -14 && y < diaphragmY(t, x, z)) return false;
+  return true;
 }
 
 /**

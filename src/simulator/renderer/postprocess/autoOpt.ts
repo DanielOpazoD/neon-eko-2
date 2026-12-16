@@ -40,6 +40,8 @@ type AutoOptSettings = Pick<AcquisitionSettings, 'gainDb' | 'tgcDb' | 'dynamicRa
 export interface AutoOptCineFrame {
   display: Uint8ClampedArray;
   structure: Uint8Array;
+  /** Optional per-frame acoustic shadow mask (1 = shadowed on this frame); falls back to beat-wide `skip`. */
+  shadow?: Uint8Array | null;
   spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'depthCm'>;
   timeS: number;
   rrS: number;
@@ -355,7 +357,16 @@ export function computeAutoOptOverBeat(
     if (f.spec.lines !== spec.lines || f.spec.samples !== spec.samples || f.spec.depthCm !== spec.depthCm) break;
     if (!sameEcho(f.acquisition.settings, newest.acquisition.settings)) break;
     if (!sameCineProbePosition(f.acquisition.probe, newest.acquisition.probe)) break;
-    voteFrame(f.display, f.structure, BY_STRUCTURE, f.spec, f.acquisition.settings, current, votes, skip);
+    voteFrame(
+      f.display,
+      f.structure,
+      BY_STRUCTURE,
+      f.spec,
+      f.acquisition.settings,
+      current,
+      votes,
+      f.shadow ?? skip,
+    );
   }
   return settle(votes, current);
 }

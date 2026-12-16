@@ -3,8 +3,8 @@ import type { AnatomyChoice } from '@/simulator/core/protocol';
 import type { HeartPose } from '@/simulator/anatomy/heartPose';
 import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
 import type { CaseDefinition } from '@/cases/schema';
-import { computeHeartPose } from '@/simulator/anatomy/heartModel';
-import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { buildHeartFrame, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
+import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { buildHeartMeshes, type MeshGroup } from '@/simulator/anatomy/heartMesh';
 import {
@@ -27,6 +27,7 @@ import { navigatorRibClearanceCm } from '@/ui/navigator/thoraxClearance';
  * set. A 3D heart standing still next to a beating image is the first thing that gives the model away.
  */
 export interface MeshRequest {
+  kind?: 'build';
   anatomy?: AnatomyChoice;
   caseDef: CaseDefinition;
   patient: PatientState;
@@ -34,6 +35,14 @@ export interface MeshRequest {
   /** Cycle phases to extract, in [0,1). The first one is rendered as soon as it arrives. */
   phases: number[];
 }
+/** Lightweight posture/respiration update for the active case: reuses cached rib clearance and heart meshes. */
+export interface UpdatePatientRequest {
+  kind: 'updatePatient';
+  anatomy?: AnatomyChoice;
+  caseDef: CaseDefinition;
+  patient: PatientState;
+}
+export type HeartMeshWorkerRequest = MeshRequest | UpdatePatientRequest;
 /** The worker could not build the surfaces: the navigator keeps its ghost and says why. */
 export interface MeshError {
   caseId: string;
@@ -110,51 +119,28 @@ export interface MeshReply {
   ms: number;
 }
 
-self.onmessage = async (ev: MessageEvent<MeshRequest>) => {
-  const { caseDef } = ev.data;
-  const caseId = caseDef.id;
-  try {
-    await buildAllPhases(ev.data);
-  } catch (e) {
-    const reply: MeshError = {
-      caseId,
-      error: e instanceof Error ? (e.stack ?? e.message) : String(e),
-    };
-    (self as unknown as Worker).postMessage(reply);
-  }
-};
+interface CachedCase {
+  caseId: string;
+  anatomy: AnatomyChoice | undefined;
+  heart: HeartModel;
+  tables: BeatTables;
+  ct: VolumeHeart | undefined;
+  ribClearanceCm: number;
+  modelsByPatient: Map<string, NavigatorModel>;
+}
 
-async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: MeshRequest): Promise<void> {
-  const caseId = caseDef.id;
-  const { heart: caseHeart, thorax, tables } = buildCaseModels(caseDef, patient);
-  const caseEd = computeHeartPose(caseHeart, cycleStateAt(tables, 0));
-  let ct: VolumeHeart | undefined;
-  if (anatomy === 'rodero') {
-    const [{ loadRoderoVolume, fetchFromAppBase }, { volumeHeart }] = await Promise.all([
-      import('@/simulator/anatomy/roderoAsset'),
-      import('@/simulator/anatomy/volumeHeart'),
-    ]);
-    ct = volumeHeart(await loadRoderoVolume(fetchFromAppBase), caseHeart, caseEd);
-  }
-  const heart = ct?.referenceHeart ?? caseHeart;
-  const edPose = ct?.endDiastole ?? caseEd;
-  const sysPose = computeHeartPose(heart, cycleStateAt(tables, 0.28));
-  const classifierFor = ct && ((pose: HeartPose) =>
-    ct.classifier({ apparatus: pose, motion: { pose, endDiastole: edPose } }));
-  const ribClearanceCm = navigatorRibClearanceCm(
-    heart,
-    thorax,
-    [edPose, sysPose],
-    createThoraxModel(
-      caseDef.bodyHabitus,
-      caseDef.acousticWindow,
-      REST_PATIENT,
-      caseDef.anatomy.ivc.collapsePct,
-      caseDef.anatomy.pericardium.effusionCm,
-    ).heartOffset,
-    classifierFor,
-  );
-  const model: NavigatorModel = {
+function patientCacheKey(p: PatientState): string {
+  return `${p.position}|${p.respiration}|${p.headElevationDeg}`;
+}
+
+function buildNavigatorModel(
+  caseId: string,
+  heart: HeartModel,
+  thorax: ThoraxModel,
+  ribClearanceCm: number,
+  ct: VolumeHeart | undefined,
+): NavigatorModel {
+  return {
     kind: 'model',
     caseId,
     thorax,
@@ -170,39 +156,173 @@ async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: Mes
       .map((l) => ({
         id: l.id,
         label: SHORT_LABELS[l.id] ?? l.label,
-        p: heartToTorso(heart.frame, ct && l.id === 'la' ? v3(...ct.leftAtrialCentre) : ct && l.id === 'ra' ? v3(...ct.rightAtrialCentre) : l.p),
+        p: heartToTorso(
+          heart.frame,
+          ct && l.id === 'la'
+            ? v3(...ct.leftAtrialCentre)
+            : ct && l.id === 'ra'
+              ? v3(...ct.rightAtrialCentre)
+              : l.p,
+        ),
       })),
     ribClearanceCm,
   };
-  (self as unknown as Worker).postMessage(model);
-  for (let i = 0; i < phases.length; i++) {
-    const phase = phases[i]!;
-    const t0 = performance.now();
-    const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
-    // Thoracic aorta moves minimally across the beat: extract once on phase 0 and reuse across phases
-    const meshPose = ct ? { ...pose, aorta: ct.aorticContinuation(pose) } : pose;
-    const groups = buildHeartMeshes(heart, meshPose, {
-      stepCm,
-      heartClassifier: classifierFor?.(pose),
-      thorax,
-      includeAorta: i === 0,
-      includeCoronaries: true,
-    });
-    const reply: MeshReply = {
-      caseId,
-      index: i,
-      total: phases.length,
-      phase,
-      groups,
-      ms: performance.now() - t0,
-    };
-    const transfer: Transferable[] = [];
-    for (const g of groups) {
-      transfer.push(g.positions.buffer, g.normals.buffer, g.indices.buffer);
-      if (g.ao) transfer.push(g.ao.buffer);
-      if (g.groove) transfer.push(g.groove.buffer);
-      if (g.segments) transfer.push(g.segments.buffer);
+}
+
+function buildRepositionedModel(
+  cached: CachedCase,
+  caseDef: CaseDefinition,
+  patient: PatientState,
+): NavigatorModel {
+  const key = patientCacheKey(patient);
+  const existing = cached.modelsByPatient.get(key);
+  if (existing) return existing;
+  const thorax = createThoraxModel(
+    caseDef.bodyHabitus,
+    caseDef.acousticWindow,
+    patient,
+    caseDef.anatomy.ivc.collapsePct,
+    caseDef.anatomy.pericardium.effusionCm,
+  );
+  thorax.descAortaAreaStrain = cached.heart.descAortaAreaStrain;
+  const heart: HeartModel = {
+    ...cached.heart,
+    frame: buildHeartFrame(cached.heart.anatomy, thorax.heartOffset),
+    ivcCollapse: Math.min(0.95, Math.max(0, thorax.ivcCollapse)),
+    columnShiftCm: thorax.columnShiftCm,
+    posturalColumnShiftCm: thorax.posturalColumnShiftCm,
+  };
+  const model = buildNavigatorModel(cached.caseId, heart, thorax, cached.ribClearanceCm, cached.ct);
+  cached.modelsByPatient.set(key, model);
+  return model;
+}
+
+/**
+ * Stateful worker request handler extracted so Node tests can exercise both full builds and fast
+ * `updatePatient` posture/respiration updates directly without spawning a browser Web Worker.
+ */
+export function createHeartMeshWorkerHandler(
+  post: (msg: NavigatorModel | MeshReply | MeshError, transfer?: Transferable[]) => void,
+) {
+  let cached: CachedCase | null = null;
+  let activeCaseId: string | null = null;
+  let activeAnatomy: AnatomyChoice | undefined;
+  let pendingPatient: PatientState | null = null;
+  let buildToken = 0;
+
+  async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: MeshRequest): Promise<void> {
+    const myToken = ++buildToken;
+    cached = null;
+    activeCaseId = caseDef.id;
+    activeAnatomy = anatomy;
+    pendingPatient = null;
+    const caseId = caseDef.id;
+    const { heart: caseHeart, thorax, tables } = buildCaseModels(caseDef, patient);
+    const caseEd = computeHeartPose(caseHeart, cycleStateAt(tables, 0));
+    let ct: VolumeHeart | undefined;
+    if (anatomy === 'rodero') {
+      const [{ loadRoderoVolume, fetchFromAppBase }, { volumeHeart }] = await Promise.all([
+        import('@/simulator/anatomy/roderoAsset'),
+        import('@/simulator/anatomy/volumeHeart'),
+      ]);
+      ct = volumeHeart(await loadRoderoVolume(fetchFromAppBase), caseHeart, caseEd);
     }
-    (self as unknown as Worker).postMessage(reply, transfer);
+    if (myToken !== buildToken) return;
+    const heart = ct?.referenceHeart ?? caseHeart;
+    const edPose = ct?.endDiastole ?? caseEd;
+    const sysPose = computeHeartPose(heart, cycleStateAt(tables, 0.28));
+    const classifierFor =
+      ct &&
+      ((pose: HeartPose) =>
+        ct.classifier({ apparatus: pose, motion: { pose, endDiastole: edPose } }));
+    const ribClearanceCm = navigatorRibClearanceCm(
+      heart,
+      thorax,
+      [edPose, sysPose],
+      createThoraxModel(
+        caseDef.bodyHabitus,
+        caseDef.acousticWindow,
+        REST_PATIENT,
+        caseDef.anatomy.ivc.collapsePct,
+        caseDef.anatomy.pericardium.effusionCm,
+      ).heartOffset,
+      classifierFor,
+    );
+    const initialModel = buildNavigatorModel(caseId, heart, thorax, ribClearanceCm, ct);
+    const modelsByPatient = new Map<string, NavigatorModel>([[patientCacheKey(patient), initialModel]]);
+    cached = { caseId, anatomy, heart, tables, ct, ribClearanceCm, modelsByPatient };
+    const latest = pendingPatient;
+    pendingPatient = null;
+    const model = latest ? buildRepositionedModel(cached, caseDef, latest) : initialModel;
+    post(model);
+    for (let i = 0; i < phases.length; i++) {
+      if (i > 0) await new Promise<void>((r) => setTimeout(r, 0));
+      if (myToken !== buildToken) return;
+      const phase = phases[i]!;
+      const t0 = performance.now();
+      const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+      // Thoracic aorta moves minimally across the beat: extract once on phase 0 and reuse across phases
+      const meshPose = ct ? { ...pose, aorta: ct.aorticContinuation(pose) } : pose;
+      const groups = buildHeartMeshes(heart, meshPose, {
+        stepCm,
+        heartClassifier: classifierFor?.(pose),
+        thorax,
+        includeAorta: i === 0,
+        includeCoronaries: true,
+      });
+      const reply: MeshReply = {
+        caseId,
+        index: i,
+        total: phases.length,
+        phase,
+        groups,
+        ms: performance.now() - t0,
+      };
+      const transfer: Transferable[] = [];
+      for (const g of groups) {
+        transfer.push(g.positions.buffer, g.normals.buffer, g.indices.buffer);
+        if (g.ao) transfer.push(g.ao.buffer);
+        if (g.groove) transfer.push(g.groove.buffer);
+        if (g.segments) transfer.push(g.segments.buffer);
+      }
+      post(reply, transfer);
+    }
   }
+
+  function updatePatient({ caseDef, patient, anatomy }: UpdatePatientRequest): void {
+    if (cached && cached.caseId === caseDef.id && cached.anatomy === anatomy) {
+      post(buildRepositionedModel(cached, caseDef, patient));
+      return;
+    }
+    if (caseDef.id === activeCaseId && anatomy === activeAnatomy) {
+      pendingPatient = patient;
+    }
+  }
+
+  return async (req: HeartMeshWorkerRequest): Promise<void> => {
+    const caseId = req.caseDef.id;
+    try {
+      if (req.kind === 'updatePatient') {
+        updatePatient(req);
+      } else {
+        await buildAllPhases(req);
+      }
+    } catch (e) {
+      const reply: MeshError = {
+        caseId,
+        error: e instanceof Error ? (e.stack ?? e.message) : String(e),
+      };
+      post(reply);
+    }
+  };
+}
+
+if (typeof self !== 'undefined') {
+  const handleRequest = createHeartMeshWorkerHandler((msg, transfer) => {
+    if (transfer) (self as unknown as Worker).postMessage(msg, transfer);
+    else (self as unknown as Worker).postMessage(msg);
+  });
+  self.onmessage = (ev: MessageEvent<HeartMeshWorkerRequest>) => {
+    void handleRequest(ev.data);
+  };
 }
