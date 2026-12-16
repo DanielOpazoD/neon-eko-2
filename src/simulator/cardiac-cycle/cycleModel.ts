@@ -320,12 +320,18 @@ export function buildBeatTables(
   const phNotch = Math.min(1, Math.max(0, (mPapMmHg - 36) / 14));
   const notchCenterU = Math.min(0.62, peakU + 0.25);
   const reboundCenterU = Math.min(0.84, notchCenterU + 0.22);
-  const pvExp = 1.8 + 0.45 * phNotch;
+  const pvWarp = Math.log(0.5) / Math.log(Math.max(0.08, Math.min(0.85, peakU)));
+  const pvExp = 2.0 + 0.25 * phNotch;
   const pvShape = (u: number): number => {
     if (u <= 0 || u >= 1) return 0;
-    // Exponent 1.80 rounds the normal pulmonary ejection dome vs a sharp linear V-triangle while
-    // ramping back to 2.25 as PH notching increases so the pre-notch peak timing stays locked.
-    const base = Math.pow(u, pvExp * peakU) * Math.pow(1 - u, pvExp * (1 - peakU));
+    // Blend the rounded phase-warped sine dome (65 %) with the beta ejection kernel (35 %) so the
+    // pulmonary apex is smoothly rounded (no sharp V-corner) while preserving exact peakU timing,
+    // PH flying-W pre-notch accuracy, and chained free-breathing RV volume excursion (tamponade TAPSE).
+    const w = Math.pow(u, pvWarp);
+    const dome = Math.pow(Math.sin(Math.PI * w), 1.6);
+    const beta = Math.pow(u, pvExp * peakU) * Math.pow(1 - u, pvExp * (1 - peakU));
+    const betaNorm = beta / Math.max(1e-6, Math.pow(peakU, pvExp * peakU) * Math.pow(1 - peakU, pvExp * (1 - peakU)));
+    const base = 0.65 * dome + 0.35 * betaNorm;
     if (phNotch <= 0) return base;
     const dip = 1 - 0.56 * phNotch * Math.exp(-0.5 * ((u - notchCenterU) / 0.085) ** 2);
     const rebound = 1 + 0.44 * phNotch * Math.exp(-0.5 * ((u - reboundCenterU) / 0.11) ** 2);

@@ -244,9 +244,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         (ctx.tables.timings.pulmonaryOpenS +
           0.4 * (ctx.tables.timings.pulmonaryCloseS - ctx.tables.timings.pulmonaryOpenS)) /
         ctx.tables.rrS;
+      const pvScene = ctx.sceneAt(pvPhase);
       return {
         kind: 'canonicalControl',
-        ...focusRvotPw(frame, control, viewScoreAt(ctx, 'psax-av', pvPhase)),
+        ...focusRvotPw(frame, control, viewScoreAt(ctx, 'psax-av', pvPhase), pvScene),
       };
     }
     if (view.id === 'rv-focused' && req.focus !== 'ra') {
@@ -468,7 +469,12 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       return { lo, hi, aEnd };
     };
     const desiredPhaseFor = (marks: PhaseMarks) => {
-      if (req.target === 'lvot' || req.target === 'av-cw' || req.target === 'rv-s-prime') {
+      if (
+        req.target === 'lvot' ||
+        req.target === 'av-cw' ||
+        req.target === 'rv-s-prime' ||
+        req.target === 'rvot-pw'
+      ) {
         return marks.ejectionStart + 0.4 * (marks.ejectionEnd - marks.ejectionStart);
       }
       if (earlyDiastolicTarget) {
@@ -486,7 +492,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         const { lo, hi } = earlyDiastoleBounds(fPm);
         return f.phase >= lo && f.phase <= hi;
       }
-      if (req.target === 'rv-s-prime') {
+      if (req.target === 'rv-s-prime' || req.target === 'rvot-pw') {
         return f.phase >= fPm.ejectionStart && f.phase <= fPm.ejectionEnd;
       }
       return true;

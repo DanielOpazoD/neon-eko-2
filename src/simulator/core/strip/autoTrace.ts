@@ -42,9 +42,11 @@ export function autoTraceSpectralEnvelope(
   spectral: SpectralSettings,
   reqX0: number,
   reqX1: number,
-  modal = false,
+  modal: boolean | 'pw-outer' = false,
   clicks: 'standard' | 'bilateral-cw' = 'standard',
 ): Extract<SimResponse, { kind: 'autoTrace' }> {
+  const isPulsed = modal === true || modal === 'pw-outer';
+  const useOuterEdge = modal === false || modal === 'pw-outer';
   const { vMin, vMax } = spectralRange(spectral);
   const span = vMax - vMin;
   const binWidthMps = span / SPECTRAL_BINS;
@@ -60,37 +62,68 @@ export function autoTraceSpectralEnvelope(
   const colAt = (k: number) => (wrapped ? (c0 + k) % cols : c0 + k);
   const baselineBin = Math.max(0, Math.min(SPECTRAL_BINS, (vMax / span) * SPECTRAL_BINS));
   const binScale = Math.max(1, Math.round(SPECTRAL_BINS / 128));
-  const maxGap = (modal ? 1 : 2) * binScale;
-  const wallMargin = (modal ? 0.5 : 1) * binScale * binWidthMps;
+  const maxGap = (isPulsed ? 1 : 2) * binScale;
+  const wallMargin = (isPulsed ? 0.5 : 1) * binScale * binWidthMps;
 
   /** Envelope velocity (m/s) of column x on one side of the baseline; 0 without signal there. */
   const edgeOn = (x: number, above: boolean): number => {
     const base = x * SPECTRAL_BINS;
     const wallCut = spectral.wallFilterMps + wallMargin;
     let max = 0;
-    if (modal) {
+    let modalMinVel = wallCut;
+    if (isPulsed) {
       // Compute PW/TDI peak amplitude strictly on the traced side outside the wall-filter band so
       // opposite-side myocardial wall-thump clutter never raises detectThr above real blood flow.
+      // For blood-velocity PW (scale >= 0.40 m/s, excluding TDI), also shield against +25 dB
+      // same-side near-baseline annular/wall motion (< 0.18 m/s) whenever >= 2 contiguous bins
+      // of real blood flow exist above 0.18 m/s.
+      const noiseThr = envelopeThreshold(0, spectral);
+      const clutterCut = spectral.scaleMps > 0.4 ? Math.max(wallCut, 0.18) : wallCut;
+      let flowMax = 0;
+      let flowRun = 0;
+      let hasBloodFlow = false;
       if (above) {
         for (let b = Math.floor(baselineBin) - 1; b >= 0; b--) {
           const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
           if (vBin <= wallCut) continue;
-          max = Math.max(max, strip[base + b] ?? 0);
+          const val = strip[base + b] ?? 0;
+          if (val > max) max = val;
+          if (clutterCut > wallCut && vBin >= clutterCut) {
+            if (val > flowMax) flowMax = val;
+            if (val > noiseThr) {
+              if (++flowRun >= 2) hasBloodFlow = true;
+            } else {
+              flowRun = 0;
+            }
+          }
         }
       } else {
         for (let b = Math.ceil(baselineBin); b < SPECTRAL_BINS; b++) {
           const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
           if (-vBin <= wallCut) continue;
-          max = Math.max(max, strip[base + b] ?? 0);
+          const val = strip[base + b] ?? 0;
+          if (val > max) max = val;
+          if (clutterCut > wallCut && -vBin >= clutterCut) {
+            if (val > flowMax) flowMax = val;
+            if (val > noiseThr) {
+              if (++flowRun >= 2) hasBloodFlow = true;
+            } else {
+              flowRun = 0;
+            }
+          }
         }
+      }
+      if (hasBloodFlow) {
+        max = flowMax;
+        modalMinVel = clutterCut;
       }
     } else {
       for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, strip[base + b] ?? 0);
     }
-    const detectThr = modal ? envelopeThreshold(max, spectral) : cwEnvelopeThreshold(max, spectral);
+    const detectThr = useOuterEdge ? cwEnvelopeThreshold(max, spectral) : envelopeThreshold(max, spectral);
     // Bin b is centred at (b + 0.5); linearly interpolate the exact sub-bin threshold crossing.
     let edgeBin = baselineBin;
-    if (!modal) {
+    if (useOuterEdge) {
       // CW ASE outer-envelope detector: scan inward from the highest-velocity edge for the
       // outermost contiguous spectral jet body (>= 2 consecutive bins above threshold, rejecting
       // independent single-bin noise while resolving razor-sharp HOCM SAM dagger tips at 256 bins).
@@ -170,7 +203,7 @@ export function autoTraceSpectralEnvelope(
       let peakVal = detectThr;
       for (let b = Math.floor(baselineBin) - 1; b >= 0; b--) {
         const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-        if (vBin <= wallCut) continue;
+        if (vBin <= modalMinVel) continue;
         const val = strip[base + b] ?? 0;
         if (val > peakVal) {
           peakVal = val;
@@ -201,7 +234,7 @@ export function autoTraceSpectralEnvelope(
       let peakVal = detectThr;
       for (let b = Math.ceil(baselineBin); b < SPECTRAL_BINS; b++) {
         const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-        if (-vBin <= wallCut) continue;
+        if (-vBin <= modalMinVel) continue;
         const val = strip[base + b] ?? 0;
         if (val > peakVal) {
           peakVal = val;
@@ -239,7 +272,7 @@ export function autoTraceSpectralEnvelope(
     return isClickColumn(
       strip.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS),
       spectral,
-      clicks === 'bilateral-cw' ? clicks : !modal,
+      clicks === 'bilateral-cw' ? clicks : !isPulsed,
     );
   });
   // Bridge 2.5 click widths on each side for faint click tails
@@ -488,7 +521,7 @@ export function autoTraceBestSystolicBeat(
   stripSampleTime: Float64Array,
   spectral: SpectralSettings,
   phaseMarks: PhaseMarks,
-  modal: boolean,
+  modal: boolean | 'pw-outer',
   window: SystolicBeatWindow = 'ejection',
   outflow?: SpectralTraceTarget,
   origins: CwOrigins = [],
@@ -597,9 +630,10 @@ export function autoTraceBestSystolicBeat(
     if (firstNonZero < 0 || lastNonZero - firstNonZero < 3) continue;
     let i0 = Math.max(0, firstNonZero - 1);
     let i1 = Math.min(vels.length - 1, lastNonZero + 1);
-    if (outflow === 'lvot' && !holo) {
-      // On the LVOT PW path an aliased AR jet wraps onto the ejection side just before and after
-      // ejection: keep only the ejection hump, whose peak lies in the middle 80 % of ejection.
+    if ((outflow === 'lvot' || outflow === 'aortic') && !holo) {
+      // Keep only the single systolic ejection hump (whose peak lies in the middle 80 % of ejection)
+      // so aliased AR wraps (LVOT PW) or post-closure diastolic clutter/inflow (aortic CW) never
+      // attach a protruding tail past aortic valve closure.
       const et = ejEnd - ejStart;
       const lo = ejStart + 0.1 * et;
       const hi = ejEnd - 0.1 * et;
@@ -613,7 +647,29 @@ export function autoTraceBestSystolicBeat(
         }
       }
       if (from >= 0) {
-        const [h0, h1] = singleHumpBounds(vels.slice(i0, i1 + 1), from, to);
+        const slice = vels.slice(i0, i1 + 1);
+        let [h0, h1] = singleHumpBounds(slice, from, to);
+        // Also stop at any complete return to baseline (|v| <= 1e-4) occurring outside [ejStart, ejEnd]
+        // so detached low-velocity wall clutter past valve closure (e.g. 0.2 m/s next to 4.3 m/s AS)
+        // never re-attaches a floating horizontal tail to the VTI curve.
+        let peakLocal = from;
+        for (let k = from; k <= to && k < slice.length; k++) {
+          if (Math.abs(slice[k]!) > Math.abs(slice[peakLocal]!)) peakLocal = k;
+        }
+        for (let k = peakLocal + 1; k <= h1; k++) {
+          const ph = stripPhase[(sys0 + i0 + k) % cols] ?? 0;
+          if (ph >= ejEnd - 0.02 && Math.abs(slice[k]!) <= 1e-4) {
+            h1 = k;
+            break;
+          }
+        }
+        for (let k = peakLocal - 1; k >= h0; k--) {
+          const ph = stripPhase[(sys0 + i0 + k) % cols] ?? 0;
+          if (ph <= ejStart + 0.02 && Math.abs(slice[k]!) <= 1e-4) {
+            h0 = k;
+            break;
+          }
+        }
         i1 = i0 + h1;
         i0 += h0;
       }

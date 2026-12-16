@@ -101,16 +101,16 @@ export function spectralDefaultsFor(m: SpectralModality): SpectralSettings {
 }
 
 /**
- * Scale-proportional high-pass wall filter (m/s) for a spectral Doppler acquisition (~3.2 % of CW
- * scale, ~5.5 % of PW scale, fixed 1 cm/s in TDI). Prevents a wide-scale default filter (e.g.
- * 20 cm/s for ±6 m/s CW) from carving a wide empty gap above/below the zero baseline once the
- * velocity scale is narrowed for lower-velocity spectra (normal transmitral CW, aortic CW, RVOT PW).
+ * Scale-proportional high-pass wall filter (m/s) for a spectral Doppler acquisition (~4.5 % of CW
+ * scale clamped to [5, 20] cm/s, ~8 % of PW scale clamped to [6, 8] cm/s, fixed 1 cm/s in TDI).
+ * Keeps narrowed CW/PW spectra connected cleanly to baseline 0 while remaining above valve-leaflet
+ * and low-velocity myocardial clutter so baseline clutter carpets cannot corrupt VTI or AT traces.
  */
 export function recommendedSpectralWallFilterMps(mode: SpectralModality, scaleMps: number): number {
   if (mode === 'tdi') return SPECTRAL_MODE_DEFAULTS.tdi.wallFilterMps;
   const safeScale = Math.max(0.1, scaleMps);
-  const raw = mode === 'cw' ? safeScale * 0.032 : safeScale * 0.055;
-  const minWf = mode === 'cw' ? 0.02 : 0.03;
+  const raw = mode === 'cw' ? safeScale * 0.045 : safeScale * 0.08;
+  const minWf = mode === 'cw' ? 0.05 : 0.06;
   const maxWf = mode === 'cw' ? SPECTRAL_MODE_DEFAULTS.cw.wallFilterMps : SPECTRAL_MODE_DEFAULTS.pw.wallFilterMps;
   return Math.max(minWf, Math.min(maxWf, Math.round(raw * 100) / 100));
 }
@@ -783,12 +783,12 @@ export function isClickColumn(
     n++;
     if ((col[b] ?? 0) > thr) bright++;
   }
-  // With a shifted baseline, a one-sided, filled regurgitant jet can occupy
-  // most of the display. A valve click also excites the opposite visible velocities.
+  // With a shifted baseline, a one-sided, filled flow (PW RVOT/LVOT or CW jet) can occupy
+  // more than 60 % of the display. A real valve click also excites the opposite visible band.
   const binW = span / SPECTRAL_BINS;
   const binScale = Math.max(1, Math.round(SPECTRAL_BINS / 128));
   const oppositeBand = Math.min(vMax, -vMin) - s.wallFilterMps;
-  const directional = cw === 'bilateral-cw' && Math.max(vMax, -vMin) > 0.6 * span &&
+  const directional = Math.max(vMax, -vMin) > 0.6 * span &&
     oppositeBand >= 4 * binScale * binW;
   if (!directional && bright > 0.6 * n) return true;
 
@@ -817,8 +817,9 @@ export function isClickColumn(
   }
   const symReachMps = Math.min(posRun, negRun) * binW;
   const minReachMps = Math.max(4 * binScale * binW, 0.25 * s.scaleMps);
+  const oppFrac = oppositeBand < 0.15 ? 0.92 : 0.85;
   const required = directional
-    ? Math.max(4 * binScale * binW, Math.min(minReachMps, 0.85 * oppositeBand))
+    ? Math.max(4 * binScale * binW, Math.min(minReachMps, oppFrac * oppositeBand))
     : minReachMps;
   return symReachMps >= required;
 }

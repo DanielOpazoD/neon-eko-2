@@ -259,38 +259,51 @@ export function findDopplerTargetFromPolar(
       };
     }
 
-    // Prefer the pulmonary valve orifice biased slightly toward the proximal PA root so the beam
-    // aligns with `paDir` rather than the nearly perpendicular distal RVOT infundibular bend.
+    // Place the PW sample volume on the proximal main PA lumen centerline (~0.65 cm distal to the
+    // pulmonary valve), maximizing physical distance from both medial and lateral PA walls rather
+    // than pulling laterally toward the distal PA bifurcation or hugging the wall at HIGH resolution.
     let targetCell: PolarCell | null = null;
+    const paWallClearanceCm = (c: PolarCell): number => {
+      const latStepCm = Math.max(0.01, c.r * lut.dth);
+      const maxLat = Math.ceil(1.5 / latStepCm);
+      let left = 0;
+      while (left < maxLat && c.li - left - 1 >= 0 && structure[(c.li - left - 1) * lut.samples + c.si] === Structure.PulmonaryArtery) left++;
+      let right = 0;
+      while (right < maxLat && c.li + right + 1 < lut.lines && structure[(c.li + right + 1) * lut.samples + c.si] === Structure.PulmonaryArtery) right++;
+      const maxRad = Math.ceil(1.5 / lut.dr);
+      let up = 0;
+      while (up < maxRad && c.si - up - 1 >= 0 && structure[c.li * lut.samples + (c.si - up - 1)] === Structure.PulmonaryArtery) up++;
+      let down = 0;
+      while (down < maxRad && c.si + down + 1 < lut.samples && structure[c.li * lut.samples + (c.si + down + 1)] === Structure.PulmonaryArtery) down++;
+      return Math.min(Math.min(left, right) * latStepCm, Math.min(up, down) * lut.dr);
+    };
     if (pvCells.length >= 2) {
       const pvC = areaCentroid(pvCells)!;
-      const paC = areaCentroid(paCells);
-      let aimX = pvC.x;
-      let aimY = pvC.y;
-      if (paC) {
-        const vx = paC.x - pvC.x;
-        const vy = paC.y - pvC.y;
-        const vl = Math.hypot(vx, vy);
-        if (vl > 0.3) {
-          aimX += (vx / vl) * 0.55;
-          aimY += (vy / vl) * 0.55;
+      if (paCells.length >= 4) {
+        const proximalPa = paCells.filter((c) => {
+          const d = Math.hypot(c.x - pvC.x, c.y - pvC.y);
+          return d >= 0.25 && d <= 1.35;
+        });
+        const pool = proximalPa.length >= 4 ? proximalPa : paCells;
+        let bestScore = -Infinity;
+        for (const c of pool) {
+          const dist = Math.hypot(c.x - pvC.x, c.y - pvC.y);
+          const clearCm = paWallClearanceCm(c);
+          const score = clearCm - 0.3 * Math.abs(dist - 0.65);
+          if (score > bestScore) {
+            bestScore = score;
+            targetCell = c;
+          }
         }
-      }
-      const interiorPa = paCells.filter(
-        (c) => sameStructClearance(structure, lut, c.li, c.si, Structure.PulmonaryArtery) >= 1,
-      );
-      const candidates =
-        interiorPa.length >= 4
-          ? interiorPa
-          : paCells.length >= 4
-            ? paCells
-            : [...pvCells, ...paCells, ...rvotCells];
-      let bestD = Infinity;
-      for (const c of candidates) {
-        const d = Math.hypot(c.x - aimX, c.y - aimY);
-        if (d < bestD) {
-          bestD = d;
-          targetCell = c;
+      } else {
+        const fallback = [...pvCells, ...paCells, ...rvotCells];
+        let bestD = Infinity;
+        for (const c of fallback) {
+          const d = Math.hypot(c.x - pvC.x, c.y - pvC.y);
+          if (d < bestD) {
+            bestD = d;
+            targetCell = c;
+          }
         }
       }
     } else {

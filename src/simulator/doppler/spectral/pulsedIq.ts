@@ -278,13 +278,13 @@ const PACKET = SPECTRAL_BINS;
  */
 const MAX_SLOW_TIME_WINDOW_S = 0.032;
 /**
- * Low-PRF tissue Doppler (`isTdi = true`) uses a longer slow-time dwell (~110 ms, ≥ 96 pulses)
- * paired with a Blackman window (-58 dB sidelobes vs Hann -31.5 dB) so myocardial velocity
- * resolution stays ~0.6–0.8 cm/s and high-amplitude (+30 dB) stationary diastasis tissue never
- * leaks spectral sidelobes past the 1 cm/s wall filter.
+ * Low-PRF tissue Doppler (`isTdi = true`) uses a Blackman slow-time window (-58 dB sidelobes vs
+ * Hann -31.5 dB) with ~95 ms max dwell (≥ 60 pulses; Blackman FWHM ~34 ms) so normal TDI keeps
+ * razor-narrow velocity resolution with zero diastasis leakage while low-PRF HFrEF (~650 Hz)
+ * stays under ~95 ms instead of over-smoothing e′ and a′ at 148 ms.
  */
-const TDI_MAX_SLOW_TIME_WINDOW_S = 0.11;
-const TDI_MIN_ACTIVE_PULSES = 96;
+const TDI_MAX_SLOW_TIME_WINDOW_S = 0.095;
+const TDI_MIN_ACTIVE_PULSES = 60;
 const MAX_ACTIVE_PULSES = SPECTRAL_PACKET_PULSES;
 const CW_MAX_ACTIVE_SAMPLES = 256;
 const MIN_ACTIVE_PULSES = 32;
