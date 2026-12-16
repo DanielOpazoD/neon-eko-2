@@ -570,8 +570,23 @@ function extractAtrialContour(
   }
 
   const rRoof = Math.hypot(roof.x, roof.y);
-  const dpTol = Math.max(0.06, 0.33 * Math.max(dr, rRoof * dth));
-  let contourCm = simplifyOpenContour(smoothed, dpTol);
+  const dpTol = Math.min(0.08, Math.max(0.045, 0.25 * Math.max(dr, rRoof * dth)));
+  const simplifyAnchored = (src: Point[]): Point[] => {
+    let bestIdx = 0;
+    let maxU = -Infinity;
+    for (let i = 1; i < src.length - 1; i++) {
+      const { u } = toUV(src[i]!);
+      if (u > maxU) {
+        maxU = u;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx <= 1 || bestIdx >= src.length - 2) return simplifyOpenContour(src, dpTol);
+    const left = simplifyOpenContour(src.slice(0, bestIdx + 1), dpTol);
+    const right = simplifyOpenContour(src.slice(bestIdx), dpTol);
+    return left.concat(right.slice(1));
+  };
+  let contourCm = simplifyAnchored(smoothed);
   if (polygonHasSelfIntersection(contourCm)) {
     const fallbacks: Point[][] = [
       ...(side === 'ra' ? [taubinSmoothOpen(wall, 4, 0.45, -0.47)] : []),
@@ -580,7 +595,7 @@ function extractAtrialContour(
     ];
     for (const cand of fallbacks) {
       const prepped = side === 'la' ? clipLaBasal(cand) : cand;
-      const simplified = simplifyOpenContour(prepped, dpTol);
+      const simplified = simplifyAnchored(prepped);
       if (!polygonHasSelfIntersection(simplified)) {
         contourCm = simplified;
         break;

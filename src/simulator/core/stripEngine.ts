@@ -835,7 +835,9 @@ export class StripEngine {
     // During true cold-start (first ticks after cache reset), trace up to 4 missing bins per tick
     // so Beat-1 never stalls at 1 bin/tick while still bounding total wall-clock work per step.
     let coldMin = 0;
-    if ((this.mmode.traceMs < 0 || this.mmode.filled < 16) && budgetTraces < 4) {
+    if (this.mmode.traceMs < 0) {
+      coldMin = 4;
+    } else if (this.mmode.filled < 16 && budgetTraces < 4) {
       const seen = new Set<number>();
       for (let i = 0; i < n; i++) {
         const b0 = Math.floor((((phases[i]! % 1) + 1) % 1) * bins);
@@ -852,7 +854,9 @@ export class StripEngine {
     const maxLoopMs = Math.max(traceBudgetMs, 16);
     let tracedThisTick = 0;
     for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion, tablesVersions)) {
-      if (tracedThisTick > 0 && performance.now() - loopStart >= maxLoopMs) break;
+      const elapsed = performance.now() - loopStart;
+      if (tracedThisTick >= Math.max(1, coldMin) && elapsed >= maxLoopMs) break;
+      if (tracedThisTick > 0 && elapsed >= 120) break;
       const t0 = performance.now();
       this.mmode.set(
         b,

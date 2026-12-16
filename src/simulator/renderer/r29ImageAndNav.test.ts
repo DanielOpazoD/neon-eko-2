@@ -361,8 +361,8 @@ describe('R29 Group 1: Subcostal IVC Lung-Diaphragm Fix, 2D Image Fidelity & Sea
     assert.ok(mE[24]! - mE[23]! > m0[24]! - m0[23]!, 'M-mode 1D axial unsharp must remain active');
 
     // 4) 1:1 GLSL shader mirror checks
-    assert.equal(REJECT_FLOOR, 0.55);
-    assert.equal(REJECT_KNEE_SCALE, 1.8);
+    assert.equal(REJECT_FLOOR, 0.62);
+    assert.equal(REJECT_KNEE_SCALE, 1.05);
     assert.equal(EDGE_GATE_LO, 0.18);
     assert.equal(EDGE_GATE_HI, 0.34);
     assert.equal(EDGE_AXIAL_WEIGHT, 0.325);

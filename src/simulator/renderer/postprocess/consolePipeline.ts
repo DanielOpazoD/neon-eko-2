@@ -53,8 +53,8 @@ export interface ConsoleState {
  */
 export const NOISE_FLOOR = 0.00045;
 /** Far-field receiver-noise rejection ("scanner reject") floor & knee multiplier (mirrored in GLSL_LOG_FRAG). */
-export const REJECT_FLOOR = 0.55;
-export const REJECT_KNEE_SCALE = 1.8;
+export const REJECT_FLOOR = 0.62;
+export const REJECT_KNEE_SCALE = 1.05;
 /** Noise-gated 2D endocardial edge enhancement parameters (mirrored in GLSL_CONSOLE_FRAG). */
 export const EDGE_GATE_LO = 0.18;
 export const EDGE_GATE_HI = 0.34;
