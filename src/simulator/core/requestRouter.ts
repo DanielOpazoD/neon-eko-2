@@ -45,6 +45,83 @@ import { overlayColorField } from '@/simulator/doppler/color/colorDoppler';
 import { resolveFrozenColorSettings } from './acquisitionKeys';
 import { stripCineFrame } from './stripCineBound';
 
+function medianOf(values: readonly number[]): number {
+  const s = [...values].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 === 1 ? s[m]! : 0.5 * (s[m - 1]! + s[m]!);
+}
+
+function madFilter<T>(items: T[], get: (x: T) => number, floor: number, minKeep = 1): T[] {
+  const med = medianOf(items.map(get));
+  const mad = medianOf(items.map((x) => Math.abs(get(x) - med)));
+  const lim = Math.max(2.5 * 1.4826 * mad, floor);
+  const kept = items.filter((x) => Math.abs(get(x) - med) <= lim);
+  return kept.length >= minKeep ? kept : items;
+}
+
+/**
+ * Multi-frame median TAPSE cursor placement over 3–5 near-end-diastolic cine frames.
+ * Discards laterally discordant polar-grid flickers (systolic alignment + MAD) and falls back
+ * to null when fewer than 3 near-ED frames exist in the cine buffer.
+ */
+function medianTapseCursorFromCine(
+  cine: CineBuffer,
+  samePose: (f: CineFrame) => boolean,
+  pm: PhaseMarks,
+) {
+  const edFrames: { frame: CineFrame; score: number }[] = [];
+  const sysFrames: { frame: CineFrame; dist: number }[] = [];
+  for (let offset = 0; offset > -cine.length; offset--) {
+    const f = cine.select(offset);
+    if (!f || !samePose(f)) continue;
+    const fPm = f.acquisition.phaseMarks ?? pm;
+    const dRaw = Math.abs(f.phase - Math.min(0.045, 0.45 * fPm.ejectionStart));
+    const dist = Math.min(dRaw, 1 - dRaw);
+    if ((f.phase <= Math.min(0.14, fPm.ejectionStart) || f.phase >= 0.94) && dist <= 0.12) {
+      edFrames.push({ frame: f, score: dist + (-offset / Math.max(1, cine.length)) * 0.012 });
+    }
+    if (f.phase >= fPm.ejectionStart + 0.15 && f.phase <= fPm.ejectionEnd + 0.05) {
+      const sysTarget = fPm.ejectionStart + 0.65 * (fPm.ejectionEnd - fPm.ejectionStart);
+      sysFrames.push({ frame: f, dist: Math.abs(f.phase - sysTarget) });
+    }
+  }
+  if (edFrames.length < 3) return null;
+  edFrames.sort((a, b) => a.score - b.score);
+  const cands = edFrames
+    .slice(0, 5)
+    .map((e) => findDopplerTargetFromPolar(e.frame.structure, e.frame.spec, 'tapse'))
+    .filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
+  if (cands.length < 3) return null;
+
+  let kept = cands;
+  const degRad = Math.PI / 180;
+  const spread = Math.max(...kept.map((c) => c.thetaRad)) - Math.min(...kept.map((c) => c.thetaRad));
+  if (spread > degRad && sysFrames.length > 0) {
+    sysFrames.sort((a, b) => a.dist - b.dist);
+    const sysThetas = sysFrames
+      .slice(0, 3)
+      .map((s) => findDopplerTargetFromPolar(s.frame.structure, s.frame.spec, 'tapse'))
+      .filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
+      .map((r) => r.thetaRad);
+    if (sysThetas.length > 0) {
+      const sysTheta = medianOf(sysThetas);
+      const minSysDist = Math.min(...kept.map((c) => Math.abs(c.thetaRad - sysTheta)));
+      const aligned = kept.filter((c) => Math.abs(c.thetaRad - sysTheta) <= minSysDist + degRad);
+      if (aligned.length > 0) kept = aligned;
+    }
+  }
+  kept = madFilter(kept, (c) => c.thetaRad, 0.75 * degRad, 2);
+  const rKept = madFilter(kept, (c) => c.rCm, 0.35);
+  const thetaRad = medianOf(kept.map((c) => c.thetaRad));
+  const rCm = medianOf(rKept.map((c) => c.rCm));
+  return {
+    ...kept[0]!,
+    thetaRad,
+    rCm,
+    summary: `Cursor Modo M alineado con anillo tricuspídeo lateral (${rCm.toFixed(1)} cm) para TAPSE.`,
+  };
+}
+
 function withinDopplerWindow(a: ProbeControl, b: ProbeControl): boolean {
   const d = probeAngleDifferences(a, b);
   return Math.abs(a.u - b.u) < 0.2 && Math.abs(a.v - b.v) < 0.2 && d.twist < 3 && d.fan < 3 && d.rock < 3;
@@ -468,6 +545,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       const lo = marks.mitralOpen + Math.min(0.03, 0.35 * span);
       return { lo, hi, aEnd };
     };
+    if (req.target === 'tapse') {
+      const medianTapse = medianTapseCursorFromCine(ctx.cine, samePose, pm);
+      if (medianTapse) return { kind: 'autoDopplerTarget', result: medianTapse };
+    }
     const desiredPhaseFor = (marks: PhaseMarks) => {
       if (
         req.target === 'lvot' ||
@@ -480,6 +561,9 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       if (earlyDiastolicTarget) {
         const { aEnd } = earlyDiastoleBounds(marks);
         return marks.mitralOpen + 0.42 * (Math.min(marks.eEnd, aEnd, 1) - marks.mitralOpen);
+      }
+      if (req.target === 'tapse') {
+        return Math.min(0.045, 0.45 * marks.ejectionStart);
       }
       return 0;
     };

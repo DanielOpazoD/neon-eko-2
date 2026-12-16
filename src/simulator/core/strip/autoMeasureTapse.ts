@@ -1,12 +1,39 @@
 import type { AnnularDepthAt } from '@/simulator/measurements/tapseCine';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import type { PhaseMarks } from '../protocol';
-import type { AutoStripMeasureResult } from './autoMeasureStrip';
+import type {
+  AutoStripMeasureFailure,
+  AutoTapseSuccess,
+} from './autoMeasureStrip';
 import { findMmodeBeatSpans } from './stripBeatSpans';
+
+export interface AutoTapseReview {
+  needsReview: boolean;
+  reason: 'beat-discrepancy' | 'ambiguous-trajectory';
+  message: string;
+  beatSpreadCm?: number;
+}
+
+export type AutoTapseSuccessResult = AutoTapseSuccess & {
+  review?: AutoTapseReview;
+};
+
+export type AutoTapseResult = AutoTapseSuccessResult | AutoStripMeasureFailure;
+
+interface EvaluatedBeat {
+  beatIndex: number;
+  ed: { column: number; depth: number };
+  es: { column: number; depth: number };
+  tapseCm: number;
+  score: number;
+  reliable: boolean;
+  ambiguous: boolean;
+}
 
 /**
  * Pure M-mode pixel leading-edge detector for TAPSE (tricuspid annular plane systolic excursion).
- * Tracks the blood-to-annulus leading edge moving apically from ED to ES inside the acquired M-mode strip.
+ * Evaluates all complete beats in the acquired M-mode strip and selects the cleanest,
+ * highest-scoring single-beat trajectory using physical observables only.
  */
 export function autoMeasureTapse(
   grey: Uint8ClampedArray,
@@ -21,7 +48,7 @@ export function autoMeasureTapse(
   phaseMarks: PhaseMarks,
   modality: ImagingModality,
   annulus?: AnnularDepthAt,
-): AutoStripMeasureResult {
+): AutoTapseResult {
   if (modality !== 'm-mode' && modality !== 'cmm') {
     return {
       ok: false,
@@ -43,8 +70,9 @@ export function autoMeasureTapse(
   const spans = findMmodeBeatSpans(cols, head, stripPhase, stripSampleTime);
   // TAPSE follows the right systolic excursion; severe MR may delay the LV volume minimum.
   const esPhase = phaseMarks.ejectionEnd;
+  const esEndPhase = Math.min(0.72, esPhase + 0.055);
   const candidates = spans
-    .filter((sp) => sp.minPhase <= 0.08 && sp.maxPhase >= Math.max(0.65, esPhase + 0.15))
+    .filter((sp) => sp.minPhase <= 0.08 && sp.maxPhase >= Math.min(0.72, esPhase + 0.015))
     .sort((a, b) => b.maxTimeS - a.maxTimeS);
 
   if (!candidates.length) {
@@ -59,8 +87,10 @@ export function autoMeasureTapse(
   const sampleCm = depthCm / samples;
   const fallbackHint = hintDepthCm >= 5 && hintDepthCm <= depthCm - 0.8 ? hintDepthCm : depthCm * 0.72;
   let hadValidBand = false;
+  const evaluated: EvaluatedBeat[] = [];
 
-  for (const cand of candidates) {
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const cand = candidates[idx]!;
     const edCols: number[] = [];
     const esCols: number[] = [];
     for (let c = cand.c0; c <= cand.c1; c++) {
@@ -77,7 +107,7 @@ export function autoMeasureTapse(
 
     const first = edCols[0]!;
     let last = first;
-    while (last + 1 <= cand.c1 && stripPhase[last + 1]! <= Math.min(0.72, esPhase + 0.055)) last++;
+    while (last + 1 <= cand.c1 && stripPhase[last + 1]! <= esEndPhase) last++;
     const observed = annulus && Array.from({ length: last - first + 1 }, (_, x) =>
       annulus(stripSampleTime[first + x]!));
     const hingeInBounds =
@@ -142,16 +172,53 @@ export function autoMeasureTapse(
       !seeds,
     );
     if (tracked) {
-      const { ed, es } = tracked;
-      return {
-        ok: true,
-        target: 'tapse',
+      const recencyBonus = Math.max(0, 1.5 - idx * 0.5);
+      const fullCycleBonus = cand.maxPhase >= 0.7 ? 2 : 0;
+      evaluated.push({
         beatIndex: cand.beatIndex,
-        ed: { xPx: (ed.column + 0.5) * pixelsPerColumn, depthCm: ed.depth },
-        es: { xPx: (es.column + 0.5) * pixelsPerColumn, depthCm: es.depth },
-        tapseCm: ed.depth - es.depth,
-      };
+        ed: tracked.ed,
+        es: tracked.es,
+        tapseCm: tracked.ed.depth - tracked.es.depth,
+        score: tracked.score + recencyBonus + fullCycleBonus,
+        reliable: tracked.reliable,
+        ambiguous: tracked.ambiguous,
+      });
     }
+  }
+
+  if (evaluated.length > 0) {
+    evaluated.sort((a, b) => b.score - a.score);
+    const best = evaluated[0]!;
+    const reliable = evaluated.filter((b) => b.reliable);
+    const beatSpreadCm =
+      reliable.length >= 2
+        ? Math.max(...reliable.map((b) => b.tapseCm)) - Math.min(...reliable.map((b) => b.tapseCm))
+        : undefined;
+    const review: AutoTapseReview | undefined =
+      beatSpreadCm !== undefined && beatSpreadCm > 0.15
+        ? {
+            needsReview: true,
+            reason: 'beat-discrepancy',
+            beatSpreadCm,
+            message: `Discrepancia entre latidos (${beatSpreadCm.toFixed(2)} cm): verifica la alineación del cursor Modo M sobre el anillo tricuspídeo lateral.`,
+          }
+        : best.ambiguous
+          ? {
+              needsReview: true,
+              reason: 'ambiguous-trajectory',
+              ...(beatSpreadCm !== undefined ? { beatSpreadCm } : {}),
+              message: 'Trayectoria anular ambigua o excéntrica: revisa la posición del cursor Modo M y los cáliperes TD/TS.',
+            }
+          : undefined;
+    return {
+      ok: true,
+      target: 'tapse',
+      beatIndex: best.beatIndex,
+      ed: { xPx: (best.ed.column + 0.5) * pixelsPerColumn, depthCm: best.ed.depth },
+      es: { xPx: (best.es.column + 0.5) * pixelsPerColumn, depthCm: best.es.depth },
+      tapseCm: best.tapseCm,
+      ...(review ? { review } : {}),
+    };
   }
 
   if (!hadValidBand && candidates.length > 0) {
@@ -316,9 +383,24 @@ function trackAnnularEdge(
     samplesAtDepth.sort((a, b) => a - b);
     stationary[k] = 0.7 * Math.max(0, samplesAtDepth[Math.floor(samplesAtDepth.length / 5)]!);
   }
+  const bloodVals: number[] = [];
+  const bgHi = Math.min(height - 1, Math.max(2, Math.floor(0.8 / spacing)));
+  const xStep = Math.max(1, Math.floor(width / 12));
+  for (let x = 0; x < width; x += xStep) {
+    for (let k = 0; k <= bgHi; k += 2) bloodVals.push(above[x * height + k]!);
+  }
+  bloodVals.sort((a, b) => a - b);
+  const bloodFloor = bloodVals.length ? bloodVals[Math.floor(bloodVals.length * 0.25)]! : 25;
+  const leadScore = (x: number, row: number) => {
+    const g = edge[x * height + row]! - stationary[row]!;
+    if (g <= 0) return Math.max(-20, g);
+    const excessAbove = Math.max(0, above[x * height + row]! - (bloodFloor + 18));
+    const darkWeight = Math.max(0.25, 1 - excessAbove / 80);
+    return Math.min(65, g) * darkWeight;
+  };
   let cineDepth: number[] | undefined;
   if (reference) {
-    const offset = leadingEdgeOffset(edge, above, stationary, height, spacing, top, reference);
+    const offset = leadingEdgeOffset(edge, above, stationary, height, spacing, top, reference, bloodFloor);
     cineDepth = reference.map((r) => r + offset);
     edSeed = cineDepth[0]!;
     esSeed = cineDepth[width - 1]!;
@@ -329,18 +411,20 @@ function trackAnnularEdge(
   for (let k = 0; k < height; k++)
     previous[k] =
       Math.abs(depth(k) - edSeed) <= 0.45
-        ? edge[k]! - stationary[k]! - 85 * Math.abs(depth(k) - edSeed)
+        ? leadScore(0, k) - 85 * Math.abs(depth(k) - edSeed)
         : -Infinity;
   for (let x = 1; x < width; x++) {
     const c = first + x;
     const reach = Math.max(1, Math.ceil((0.04 + 22 * (time[c]! - time[c - 1]!)) / spacing));
     const progress = Math.max(0, Math.min(1, (phase[c]! - 0.04) / Math.max(0.1, ejectionEnd - 0.08)));
     const guide = cineDepth?.[x] ?? edSeed + ((esSeed - edSeed) * (1 - Math.cos(Math.PI * progress))) / 2;
+    const inEjection = phase[c]! >= ejectionStart && phase[c]! <= ejectionEnd;
     for (let k = 0; k < height; k++) {
       let best = -Infinity,
         parent = k;
       for (let j = Math.max(0, k - reach); j <= Math.min(height - 1, k + reach); j++) {
-        const value = previous[j]! - 25 * spacing * Math.abs(k - j);
+        const movePenalty = inEjection && k > j ? 65 : 25;
+        const value = previous[j]! - movePenalty * spacing * Math.abs(k - j);
         if (value > best) {
           best = value;
           parent = j;
@@ -354,9 +438,8 @@ function trackAnnularEdge(
         (cineDepth && Math.abs(depth(k) - guide) > 0.46)
           ? -Infinity
           : best +
-            edge[x * height + k]! -
-            stationary[k]! -
-            (cineDepth ? 55 : 25) * Math.abs(depth(k) - guide);
+            leadScore(x, k) -
+            (cineDepth ? 65 : 25) * Math.abs(depth(k) - guide);
     }
     [previous, next] = [next, previous];
   }
@@ -377,26 +460,93 @@ function trackAnnularEdge(
     k = parents[x * height + k]!;
   }
   let supported = 0;
+  let gap = 0,
+    longestGap = 0;
+  let leadSum = 0,
+    excessJumpCm = 0,
+    backstepCm = 0;
   let ed = -1,
     es = -1;
   for (let x = 0; x < width; x++) {
-    const k = path[x]!,
+    const row = path[x]!,
       ph = phase[first + x]!;
-    const contrast = edge[x * height + k]!;
-    if (contrast < 5 || (requireMovingEdge && contrast - stationary[k]! < 5)) continue;
-    supported++;
-    if (ph <= ejectionStart && depth(k) - edSeed > 0.24) continue;
-    if (Math.abs(k - path[Math.max(0, x - 1)]!) > 2 || Math.abs(k - path[Math.min(width - 1, x + 1)]!) > 2)
+    const contrast = edge[x * height + row]!;
+    leadSum += leadScore(x, row);
+    if (x > 0) {
+      const stepCm = Math.abs(row - path[x - 1]!) * spacing;
+      const dt = Math.max(0.004, time[first + x]! - time[first + x - 1]!);
+      const physStep = 0.06 + 18 * dt;
+      if (stepCm > physStep) excessJumpCm += stepCm - physStep;
+      if (ph >= ejectionStart && ph <= ejectionEnd && row > path[x - 1]!) {
+        backstepCm += (row - path[x - 1]!) * spacing;
+      }
+    }
+    if (contrast < 5 || (requireMovingEdge && contrast - stationary[row]! < 5)) {
+      gap++;
+      if (gap > longestGap) longestGap = gap;
       continue;
-    if (ph <= ejectionStart && (ed < 0 || k > path[ed]!)) ed = x;
-    if (ph >= ejectionStart && (es < 0 || k < path[es]!)) es = x;
+    }
+    gap = 0;
+    supported++;
+    if (ph <= ejectionStart && depth(row) - edSeed > 0.24) continue;
+    if (
+      Math.abs(row - path[Math.max(0, x - 1)]!) > 2 ||
+      Math.abs(row - path[Math.min(width - 1, x + 1)]!) > 2
+    ) {
+      continue;
+    }
+    if (ph <= ejectionStart && (ed < 0 || row > path[ed]!)) ed = x;
+    if (ph >= ejectionStart && (es < 0 || row < path[es]!)) es = x;
   }
   if (ed < 0 || es <= ed || (requireMovingEdge && supported < width * 0.4)) return null;
   const excursion = (path[ed]! - path[es]!) * spacing;
   if (excursion < 0.15 || excursion > 3.8) return null;
+
+  const supportRatio = supported / width;
+  const meanLead = leadSum / width;
+  const minEndLead = Math.min(leadScore(ed, path[ed]!), leadScore(es, path[es]!));
+  let cineRmsCm: number | undefined;
+  let cineExcDiffCm: number | undefined;
+  if (cineDepth) {
+    let sqErr = 0;
+    let cineEd = -Infinity,
+      cineEs = Infinity;
+    for (let x = 0; x < width; x++) {
+      const d = depth(path[x]!);
+      const g = cineDepth[x]!;
+      sqErr += (d - g) * (d - g);
+      if (phase[first + x]! <= ejectionStart && g > cineEd) cineEd = g;
+      if (phase[first + x]! >= ejectionStart && g < cineEs) cineEs = g;
+    }
+    cineRmsCm = Math.sqrt(sqErr / width);
+    if (Number.isFinite(cineEd) && Number.isFinite(cineEs)) {
+      cineExcDiffCm = Math.abs(excursion - Math.max(0, cineEd - cineEs));
+    }
+  }
+  const clippedEnd =
+    path[ed]! <= 1 || path[ed]! >= height - 2 || path[es]! <= 1 || path[es]! >= height - 2 ||
+    Math.abs(depth(path[ed]!) - edSeed) >= 0.4 || Math.abs(depth(path[es]!) - esSeed) >= 0.4 ||
+    (cineDepth !== undefined &&
+      (Math.abs(depth(path[ed]!) - cineDepth[ed]!) >= 0.38 || Math.abs(depth(path[es]!) - cineDepth[es]!) >= 0.38));
+
+  const edDriftCm = Math.abs(depth(path[ed]!) - depth(path[0]!));
+  const score =
+    supportRatio * 30 + Math.min(35, Math.max(0, meanLead)) * 0.4 + Math.min(30, Math.max(0, minEndLead)) * 0.7 -
+    longestGap * 0.8 - excessJumpCm * 50 - backstepCm * 45 - edDriftCm * 35 - (clippedEnd ? 25 : 0) -
+    (cineRmsCm !== undefined ? cineRmsCm * 45 + (cineExcDiffCm ?? 0) * 35 : 0);
+
+  const endpointCollapse = minEndLead < 5 || (minEndLead < 10 && minEndLead < 0.3 * meanLead);
+  const reliable = supportRatio >= 0.7 && !clippedEnd && !endpointCollapse;
+  const ambiguous =
+    supportRatio < 0.72 || endpointCollapse || clippedEnd || backstepCm >= 0.2 ||
+    (cineExcDiffCm !== undefined && (cineExcDiffCm > 0.25 || (cineRmsCm ?? 0) > 0.24));
+
   return {
     ed: { column: first + ed, depth: depth(path[ed]!) },
     es: { column: first + es, depth: depth(path[es]!) },
+    score,
+    reliable,
+    ambiguous,
   };
 }
 
@@ -412,17 +562,9 @@ function leadingEdgeOffset(
   spacing: number,
   top: number,
   reference: number[],
+  bloodFloor: number,
 ) {
   const rows = reference.map((r) => Math.round(r / spacing - top - 0.5));
-  const bloodVals: number[] = [];
-  const bgHi = Math.min(height - 1, Math.max(2, Math.floor(0.8 / spacing)));
-  const xStep = Math.max(1, Math.floor(rows.length / 12));
-  for (let x = 0; x < rows.length; x += xStep) {
-    for (let k = 0; k <= bgHi; k += 2) bloodVals.push(above[x * height + k]!);
-  }
-  bloodVals.sort((a, b) => a - b);
-  const bloodFloor = bloodVals.length ? bloodVals[Math.floor(bloodVals.length * 0.25)]! : 25;
-
   let bestScore = -Infinity,
     offset = 0;
   for (let d = -Math.ceil(0.45 / spacing); d <= Math.ceil(0.16 / spacing); d++) {
