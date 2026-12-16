@@ -7,7 +7,9 @@ import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose } from '@/simulator/anatomy/heartPose';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { buildBeatTables, cycleStateAt, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
+import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
 import { baseInput } from '@/simulator/core/baseInput';
+import { buildChainedBeatTables } from '@/simulator/core/beatChaining';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import type { StripCtx } from '@/simulator/core/stripEngine';
 import { sampleCmmLineVelocity } from '@/simulator/core/strip/cmmVelocitySampler';
@@ -301,18 +303,23 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
     }
   });
 
-  it('eliminates vertical CMM strip wrap cliffs while keeping A4C beam Vp accurate (< 15% error) including HFrEF 100 bpm', () => {
+  it('eliminates vertical CMM strip wrap cliffs while keeping A4C beam Vp accurate (< 15% error) including HFrEF 100 bpm and extreme tachycardia', () => {
     const hfref = loadCaseById('hfref-severe-mr');
-    const hfref100 = normalizeCase({ ...hfref, rhythm: { ...hfref.rhythm, heartRateBpm: 100 } });
+    const asSevere = loadCaseById('aortic-stenosis-severe');
     const stripCases = [
-      { label: 'hfref-88bpm', c: hfref, checkCliff: true },
-      { label: 'hfref-100bpm', c: hfref100, checkCliff: false },
-      { label: 'normal-65bpm', c: loadCaseById('normal-excellent-window'), checkCliff: true },
-      { label: 'mitral-stenosis', c: loadCaseById('mitral-stenosis-severe'), checkCliff: true },
-      { label: 'tamponade-108bpm', c: loadCaseById('pericardial-effusion-tamponade'), checkCliff: true },
+      { label: 'hfref-88bpm', c: hfref, checkVp: true },
+      { label: 'hfref-100bpm', c: normalizeCase({ ...hfref, rhythm: { ...hfref.rhythm, heartRateBpm: 100 } }), checkVp: true },
+      { label: 'hfref-115bpm', c: normalizeCase({ ...hfref, rhythm: { ...hfref.rhythm, heartRateBpm: 115 } }), checkVp: false },
+      { label: 'hfref-125bpm', c: normalizeCase({ ...hfref, rhythm: { ...hfref.rhythm, heartRateBpm: 125 } }), checkVp: false },
+      { label: 'hfref-140bpm', c: normalizeCase({ ...hfref, rhythm: { ...hfref.rhythm, heartRateBpm: 140 } }), checkVp: false },
+      { label: 'as-100bpm', c: normalizeCase({ ...asSevere, rhythm: { ...asSevere.rhythm, heartRateBpm: 100 } }), checkVp: false },
+      { label: 'as-150bpm', c: normalizeCase({ ...asSevere, rhythm: { ...asSevere.rhythm, heartRateBpm: 150 } }), checkVp: false },
+      { label: 'normal-65bpm', c: loadCaseById('normal-excellent-window'), checkVp: true },
+      { label: 'mitral-stenosis', c: loadCaseById('mitral-stenosis-severe'), checkVp: true },
+      { label: 'tamponade-108bpm', c: loadCaseById('pericardial-effusion-tamponade'), checkVp: true },
     ] as const;
 
-    for (const { label, c, checkCliff } of stripCases) {
+    for (const { label, c, checkVp } of stripCases) {
       const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
       const probe = canonicalControl(getViewTarget('a4c')!, heart, thorax);
       const inp = baseInput({
@@ -336,7 +343,27 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
           gateDepthCm: rTips,
           spectral: { ...inp.spectral, sweepSpeedMmPerS: 100 },
         });
-        for (let i = 0; i < 110; i++) core.step(0.032);
+        // Warm the M-mode phase-bin cache (>= 95% traced) then record until a complete post-warmup
+        // beat wrap sits cleanly inside [120, written - 8] (immune to host CPU-budget & phase jitter).
+        const findCompleteWrapT = (st: NonNullable<SimulatorCore['mmodeStrip']>): number => {
+          const w = Math.min(st.cols, st.head);
+          const colAt = (t: number): number => (st.head >= st.cols ? (st.head + t) % st.cols : t);
+          let found = -1;
+          for (let t = 120; t <= w - 8; t++) {
+            if (st.phase[colAt(t)]! < st.phase[colAt(t - 1)]! - 0.5) found = t;
+          }
+          return found;
+        };
+        let warmed = false;
+        let postWarmSteps = 0;
+        const beatSteps = Math.ceil((60 / c.rhythm.heartRateBpm) / 0.032) + 8;
+        for (let i = 0; i < 600; i++) {
+          core.step(0.032, false);
+          const st = core.mmodeStrip;
+          if (!st) continue;
+          if (!warmed && st.traced >= st.bins) warmed = true;
+          else if (warmed && ++postWarmSteps >= beatSteps && findCompleteWrapT(st) >= 120) break;
+        }
 
         const strip = core.mmodeStrip!;
         const internals = core as unknown as {
@@ -346,99 +373,277 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
         };
         const cmmBuf = internals.strips.stripCmm!;
         const cmmSamples = Math.floor(cmmBuf.length / strip.cols);
-        const cols = Math.min(strip.cols, strip.head);
         const d = inp.settings.depthCm;
 
-        // 1. Check CMM strip edge columns across the beat wrap: zero vertical cliff
-        if (checkCliff) {
-          let wc = -1;
-          for (let col = 1; col < cols; col++) {
-            if (strip.phase[col]! < strip.phase[col - 1]! - 0.5) wc = col;
+        // 1. Check CMM strip edge columns across the latest complete beat wrap (ring-buffer safe)
+        const written = Math.min(strip.cols, strip.head);
+        const colAt = (t: number): number =>
+          strip.head >= strip.cols ? (strip.head + t) % strip.cols : t;
+        const wrapT = findCompleteWrapT(strip);
+        assert.ok(wrapT >= 120, `${label}: expected a complete beat wrap in CMM strip`);
+        const winStart = wrapT - 120;
+        const winEnd = Math.min(written - 1, wrapT + 6);
+        const sApex = Math.max(0, Math.floor(((rTips - 5.5) / d) * cmmSamples));
+        const sTips = Math.min(cmmSamples - 1, Math.floor((rTips / d) * cmmSamples));
+        const lastTCounts = new Map<number, number>();
+        let rowsWithFlow = 0;
+        let rowsEndingAtWrap = 0;
+        for (let s = sApex; s <= sTips; s++) {
+          let lastT = -1;
+          for (let t = winStart; t <= winEnd; t++) {
+            const v = cmmBuf[s * strip.cols + colAt(t)]!;
+            if (Number.isFinite(v) && v > 0.05) lastT = t;
           }
-          assert.ok(wc > 40, `${label}: expected a beat wrap in CMM strip`);
-          const winStart = Math.max(0, wc - 120);
-          const winEnd = Math.min(cols - 1, wc + 8);
-          const sApex = Math.max(0, Math.floor(((rTips - 5.5) / d) * cmmSamples));
-          const sTips = Math.min(cmmSamples - 1, Math.floor((rTips / d) * cmmSamples));
-          const lastColCounts = new Map<number, number>();
-          let rowsWithFlow = 0;
-          let rowsEndingAtWrap = 0;
-          for (let s = sApex; s <= sTips; s++) {
-            let lastCol = -1;
-            for (let col = winStart; col <= winEnd; col++) {
-              const v = cmmBuf[s * strip.cols + col]!;
-              if (Number.isFinite(v) && v > 0.05) lastCol = col;
-            }
-            if (lastCol >= 0) {
-              rowsWithFlow++;
-              lastColCounts.set(lastCol, (lastColCounts.get(lastCol) ?? 0) + 1);
-              if (Math.abs(lastCol - (wc - 1)) <= 1) rowsEndingAtWrap++;
-            }
+          if (lastT >= 0) {
+            rowsWithFlow++;
+            lastTCounts.set(lastT, (lastTCounts.get(lastT) ?? 0) + 1);
+            if (lastT === wrapT - 1 || lastT === wrapT) rowsEndingAtWrap++;
           }
-          assert.ok(rowsWithFlow >= 35, `${label}: expected populated LV inflow rows, got ${rowsWithFlow}`);
-          const maxSameCol = Math.max(...lastColCounts.values());
-          assert.ok(
-            maxSameCol / rowsWithFlow < 0.5,
-            `${label}: vertical cliff detected (${maxSameCol}/${rowsWithFlow} = ${((100 * maxSameCol) / rowsWithFlow).toFixed(1)}% rows end on same col)`,
-          );
-          assert.equal(
-            rowsEndingAtWrap,
-            0,
-            `${label}: expected 0 rows terminating at beat-wrap column ${wc - 1}, got ${rowsEndingAtWrap}`,
-          );
         }
-
-        // 2. Measure A4C CMM beam Vp (+4 cm beyond leaflet tips)
-        const ctx = internals.stripCtx();
-        const tBeat = ctx.tables;
-        const { spec, beam } = internals.cine.newest;
-        const S = spec.samples;
-        const siTips = Math.max(0, Math.min(S - 1, Math.round((rTips / spec.depthCm) * S - 0.5)));
-        const si4 = Math.max(0, Math.min(S - 1, Math.round(((rTips - 4.0) / spec.depthCm) * S - 0.5)));
-        const lineAmp = new Float32Array(S);
-        const lineSt = new Uint8Array(S);
-        const lineTr = new Float32Array(S);
-        const lineTi = new Uint8Array(S);
-        const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
-        const tm = tBeat.timings;
-        const t0 = tm.mitralOpenS;
-        const eEnd = Math.min(
-          tBeat.rrS,
-          t0 + 0.5,
-          tm.hasAWave ? Math.max(tm.aStartS, t0 + tm.eAccelS + 0.05) : Infinity,
-        );
-        const vTipsSeries: number[] = [];
-        const v4Series: number[] = [];
-        const ts: number[] = [];
-        let vTips = 0;
-        for (let t = t0; t < tBeat.rrS; t += 0.002) {
-          const ph = t / tBeat.rrS;
-          const scene = ctx.scene(ph);
-          ctx.procedural.renderMmodeLine(scene, beam, spec, S, theta, 0, lineAmp, lineSt, lineTr, lineTi);
-          const cmm = sampleCmmLineVelocity(beam, spec, ph, theta, scene, S, lineSt, lineTr, lineTi, ctx, fs);
-          const vt = Number.isFinite(cmm.velocity[siTips]) ? cmm.velocity[siTips]! : 0;
-          const v4c = Number.isFinite(cmm.velocity[si4]) ? cmm.velocity[si4]! : 0;
-          if (t <= eEnd) vTips = Math.max(vTips, vt);
-          vTipsSeries.push(vt);
-          v4Series.push(v4c);
-          ts.push(t);
-        }
-        const iso = 0.5 * vTips;
-        let tTips50 = -1;
-        let t450 = -1;
-        for (let i = 0; i < ts.length; i++) {
-          if (tTips50 < 0 && vTipsSeries[i]! >= iso) tTips50 = ts[i]!;
-          if (t450 < 0 && v4Series[i]! >= iso) t450 = ts[i]!;
-        }
-        const measVp = tTips50 >= 0 && t450 > tTips50 ? 4.0 / (t450 - tTips50) : Number.NaN;
-        const truthVp = flowPropagationCmps(c);
+        assert.ok(rowsWithFlow >= 35, `${label}: expected populated LV inflow rows, got ${rowsWithFlow}`);
+        const maxSameCol = Math.max(...lastTCounts.values());
         assert.ok(
-          Number.isFinite(measVp) && Math.abs(measVp - truthVp) / truthVp < 0.15,
-          `${label}: measured A4C CMM Vp (${measVp.toFixed(1)} cm/s) drifted >= 15% from truth (${truthVp} cm/s)`,
+          maxSameCol / rowsWithFlow < 0.5,
+          `${label}: vertical cliff detected (${maxSameCol}/${rowsWithFlow} = ${((100 * maxSameCol) / rowsWithFlow).toFixed(1)}% rows end on same col)`,
         );
+        assert.equal(
+          rowsEndingAtWrap,
+          0,
+          `${label}: expected 0 rows terminating at beat-wrap column ${colAt(wrapT - 1)}, got ${rowsEndingAtWrap}`,
+        );
+
+        // 2. Measure A4C CMM beam Vp (+4 cm beyond leaflet tips) where diastole fits a 4 cm Vp horizon
+        if (checkVp) {
+          const ctx = internals.stripCtx();
+          const tBeat = ctx.tables;
+          const { spec, beam } = internals.cine.newest;
+          const S = spec.samples;
+          const siTips = Math.max(0, Math.min(S - 1, Math.round((rTips / spec.depthCm) * S - 0.5)));
+          const si4 = Math.max(0, Math.min(S - 1, Math.round(((rTips - 4.0) / spec.depthCm) * S - 0.5)));
+          const lineAmp = new Float32Array(S);
+          const lineSt = new Uint8Array(S);
+          const lineTr = new Float32Array(S);
+          const lineTi = new Uint8Array(S);
+          const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+          const tm = tBeat.timings;
+          const t0 = tm.mitralOpenS;
+          const eEnd = Math.min(
+            tBeat.rrS,
+            t0 + 0.5,
+            tm.hasAWave ? Math.max(tm.aStartS, t0 + tm.eAccelS + 0.05) : Infinity,
+          );
+          const vTipsSeries: number[] = [];
+          const v4Series: number[] = [];
+          const ts: number[] = [];
+          let vTips = 0;
+          for (let t = t0; t < tBeat.rrS; t += 0.002) {
+            const ph = t / tBeat.rrS;
+            const scene = ctx.scene(ph);
+            ctx.procedural.renderMmodeLine(scene, beam, spec, S, theta, 0, lineAmp, lineSt, lineTr, lineTi);
+            const cmm = sampleCmmLineVelocity(beam, spec, ph, theta, scene, S, lineSt, lineTr, lineTi, ctx, fs);
+            const vt = Number.isFinite(cmm.velocity[siTips]) ? cmm.velocity[siTips]! : 0;
+            const v4c = Number.isFinite(cmm.velocity[si4]) ? cmm.velocity[si4]! : 0;
+            if (t <= eEnd) vTips = Math.max(vTips, vt);
+            vTipsSeries.push(vt);
+            v4Series.push(v4c);
+            ts.push(t);
+          }
+          const iso = 0.5 * vTips;
+          let tTips50 = -1;
+          let t450 = -1;
+          for (let i = 0; i < ts.length; i++) {
+            if (tTips50 < 0 && vTipsSeries[i]! >= iso) tTips50 = ts[i]!;
+            if (t450 < 0 && v4Series[i]! >= iso) t450 = ts[i]!;
+          }
+          const measVp = tTips50 >= 0 && t450 > tTips50 ? 4.0 / (t450 - tTips50) : Number.NaN;
+          const truthVp = flowPropagationCmps(c);
+          assert.ok(
+            Number.isFinite(measVp) && Math.abs(measVp - truthVp) / truthVp < 0.15,
+            `${label}: measured A4C CMM Vp (${measVp.toFixed(1)} cm/s) drifted >= 15% from truth (${truthVp} cm/s)`,
+          );
+        }
       } finally {
         core.dispose();
       }
     }
+  });
+
+  it('prevents fade-cap collapse across 40 chained AFib beats and intermediate tachycardic HFrEF/AS beats', () => {
+    // 1. 40 real chained AFib beats (CardiacClock + buildChainedBeatTables), including ultra-short beats (~391 ms)
+    const af = makeAfTestCase();
+    const { heart: afHeart, tables: nomAf, thorax: afThorax } = buildCaseModels(af, REST_PATIENT);
+    const clock = new CardiacClock(af.rhythm, af.seed);
+    let prev = nomAf;
+    let timeS = 0;
+    for (let beat = 0; beat < 40; beat++) {
+      const cur = clock.current;
+      const bt = buildChainedBeatTables(af, cur, timeS, false, prev, nomAf);
+      prev = bt;
+      const flow = buildFlowParams(af, afHeart, bt, afThorax);
+      const capMs = (flow.inflowTailFadeCapPhase ?? 0) * bt.rrS * 1000;
+      assert.ok(
+        capMs >= 7.9,
+        `AFib beat ${beat} (rr=${(bt.rrS * 1000).toFixed(0)}ms): fade cap collapsed to ${capMs.toFixed(2)} ms`,
+      );
+      const zAnn999 = af.physiology.mapseCm * sampleTable(bt.longitudinal, 0.999);
+      for (const zr of [2.8, 4.8, 5.8, 6.8]) {
+        const ax = inflowAxial(zr, afHeart.lv.lengthCm - zAnn999, flow.mvAreaCm2 < 2.2);
+        const v999 =
+          (inflowFlow(bt, 0.999, zr, flow.inflowWaveCmps, bt.mitralFlowMlps, flow.inflowTailFadeCapPhase) /
+            flow.mvAreaCm2) *
+          ax;
+        const v000 =
+          (inflowFlow(bt, 0.0, zr, flow.inflowWaveCmps, bt.mitralFlowMlps, flow.inflowTailFadeCapPhase) /
+            flow.mvAreaCm2) *
+          ax;
+        assert.equal(v000, 0, `AFib beat ${beat} zr=${zr}: expected 0 at phase 0.000`);
+        assert.ok(
+          v999 < 3.0,
+          `AFib beat ${beat} (rr=${(bt.rrS * 1000).toFixed(0)}ms) zr=${zr}: v999=${v999.toFixed(2)} cm/s >= 3 cm/s`,
+        );
+      }
+      // Verify analytical Vp invariance whenever faded Vp is defined
+      const vpFaded = conventionalPropagation(
+        bt,
+        af.physiology.mapseCm,
+        afHeart.lv.lengthCm,
+        flow.mvAreaCm2,
+        flow.inflowWaveCmps,
+        flow.inflowTailFadeCapPhase,
+      );
+      if (Number.isFinite(vpFaded)) {
+        const vpUnfaded = conventionalPropagation(
+          bt,
+          af.physiology.mapseCm,
+          afHeart.lv.lengthCm,
+          flow.mvAreaCm2,
+          flow.inflowWaveCmps,
+          0,
+        );
+        assert.ok(
+          Math.abs(vpFaded - vpUnfaded) / vpUnfaded < 0.03,
+          `AFib beat ${beat}: faded Vp (${vpFaded.toFixed(2)}) drifted from un-faded (${vpUnfaded.toFixed(2)})`,
+        );
+      }
+      // Verify tricuspid inflow uses RV diastole cap independently of mitral Vp cap
+      const hp999 = computeHeartPose(afHeart, cycleStateAt(bt, 0.999));
+      const hp000 = computeHeartPose(afHeart, cycleStateAt(bt, 0.0));
+      const tv999 = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+      const tv000 = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+      sampleFlow(
+        flow,
+        bt,
+        hp999,
+        0.999,
+        flow.tvCenter.x + hp999.swingX,
+        flow.tvCenter.y,
+        flow.tvCenter.z + hp999.tvZ + 3.0,
+        tv999,
+        Structure.RvCavity,
+      );
+      sampleFlow(
+        flow,
+        bt,
+        hp000,
+        0.0,
+        flow.tvCenter.x + hp000.swingX,
+        flow.tvCenter.y,
+        flow.tvCenter.z + hp000.tvZ + 3.0,
+        tv000,
+        Structure.RvCavity,
+      );
+      assert.ok(
+        Math.abs(tv999.vz - tv000.vz) * 100 < 3.0,
+        `AFib beat ${beat}: RV tricuspid wrap jump ${(Math.abs(tv999.vz - tv000.vz) * 100).toFixed(2)} cm/s >= 3 cm/s`,
+      );
+      timeS += cur.rrS + 1e-4;
+      clock.advance(cur.rrS + 1e-4);
+    }
+
+    // 2. Tachycardic HFrEF (100, 115, 125, 140 bpm) & AS (100, 150 bpm): zero cap collapse & < 1 cm/s wrap jump
+    const hfref = loadCaseById('hfref-severe-mr');
+    const asSevere = loadCaseById('aortic-stenosis-severe');
+    const tachyCases = [
+      ...[100, 115, 125, 140].map((hr) => ({
+        label: `hfref-${hr}bpm`,
+        c: normalizeCase({ ...hfref, rhythm: { ...hfref.rhythm, heartRateBpm: hr } }),
+      })),
+      ...[100, 150].map((hr) => ({
+        label: `as-${hr}bpm`,
+        c: normalizeCase({ ...asSevere, rhythm: { ...asSevere.rhythm, heartRateBpm: hr } }),
+      })),
+    ];
+    for (const { label, c } of tachyCases) {
+      const { heart, tables, thorax } = buildCaseModels(c, REST_PATIENT);
+      const flow = buildFlowParams(c, heart, tables, thorax);
+      const capMs = (flow.inflowTailFadeCapPhase ?? 0) * tables.rrS * 1000;
+      assert.ok(capMs >= 7.9, `${label}: fade cap collapsed to ${capMs.toFixed(2)} ms`);
+      const zAnn999 = c.physiology.mapseCm * sampleTable(tables.longitudinal, 0.999);
+      for (const zr of [2.8, 4.8, 5.8, 6.8]) {
+        const ax = inflowAxial(zr, heart.lv.lengthCm - zAnn999, flow.mvAreaCm2 < 2.2);
+        const v999 =
+          (inflowFlow(
+            tables,
+            0.999,
+            zr,
+            flow.inflowWaveCmps,
+            tables.mitralFlowMlps,
+            flow.inflowTailFadeCapPhase,
+          ) /
+            flow.mvAreaCm2) *
+          ax;
+        assert.ok(v999 < 1.0, `${label} zr=${zr}: v999=${v999.toFixed(2)} cm/s must be < 1 cm/s`);
+      }
+      const vpFaded = conventionalPropagation(
+        tables,
+        c.physiology.mapseCm,
+        heart.lv.lengthCm,
+        flow.mvAreaCm2,
+        flow.inflowWaveCmps,
+        flow.inflowTailFadeCapPhase,
+      );
+      if (Number.isFinite(vpFaded)) {
+        const vpTruth = flowPropagationCmps(c);
+        assert.ok(
+          Math.abs(vpFaded - vpTruth) / vpTruth < 0.03,
+          `${label}: faded Vp (${vpFaded.toFixed(2)}) drifted > 3% from truth (${vpTruth})`,
+        );
+      }
+    }
+  });
+
+  it('guards defensively against non-positive or non-finite waveCmps, rrS, phase, zr, and maxFadePhase', () => {
+    const c = loadCaseById('hfref-severe-mr');
+    const { heart, tables, thorax } = buildCaseModels(c, REST_PATIENT);
+    const flow = buildFlowParams(c, heart, tables, thorax);
+    const badRrTables = { ...tables, rrS: 0 };
+    const negRrTables = { ...tables, rrS: -0.5 };
+    const nanRrTables = { ...tables, rrS: Number.NaN };
+
+    for (const wave of [0, -20, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.equal(inflowFlow(tables, 0.75, 4.5, wave), 0);
+      assert.equal(inflowTailFadeCapPhase(tables, c.physiology.mapseCm, heart.lv.lengthCm, flow.mvAreaCm2, wave), 0);
+    }
+    for (const badTables of [badRrTables, negRrTables, nanRrTables]) {
+      assert.equal(inflowFlow(badTables, 0.75, 4.5, flow.inflowWaveCmps), 0);
+      assert.equal(
+        inflowTailFadeCapPhase(badTables, c.physiology.mapseCm, heart.lv.lengthCm, flow.mvAreaCm2, flow.inflowWaveCmps),
+        0,
+      );
+    }
+    assert.equal(inflowFlow(tables, Number.NaN, 4.5, flow.inflowWaveCmps), 0);
+    assert.equal(inflowFlow(tables, Number.POSITIVE_INFINITY, 4.5, flow.inflowWaveCmps), 0);
+    assert.equal(inflowFlow(tables, 0.75, Number.NaN, flow.inflowWaveCmps), 0);
+
+    // NaN / Infinity maxFadePhase falls back cleanly to default cap; negative clamps to 0 (un-faded, finite)
+    const qDefault = inflowFlow(tables, 0.999, 5.8, flow.inflowWaveCmps);
+    const qNanCap = inflowFlow(tables, 0.999, 5.8, flow.inflowWaveCmps, tables.mitralFlowMlps, Number.NaN);
+    const qInfCap = inflowFlow(tables, 0.999, 5.8, flow.inflowWaveCmps, tables.mitralFlowMlps, Number.POSITIVE_INFINITY);
+    const qNegCap = inflowFlow(tables, 0.999, 5.8, flow.inflowWaveCmps, tables.mitralFlowMlps, -0.5);
+    const qZeroCap = inflowFlow(tables, 0.999, 5.8, flow.inflowWaveCmps, tables.mitralFlowMlps, 0);
+    assert.equal(qNanCap, qDefault);
+    assert.equal(qInfCap, qDefault);
+    assert.equal(qNegCap, qZeroCap);
+    assert.ok(Number.isFinite(qNanCap) && Number.isFinite(qNegCap) && qNanCap < 1.0);
   });
 });

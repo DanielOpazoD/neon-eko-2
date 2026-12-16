@@ -60,6 +60,7 @@ import {
   type FlowSample,
   type DiastolicRay,
   INFLOW_CORE_CM,
+  INFLOW_TAIL_FADE_MAX_S,
 } from './jetProfiles';
 import { samplePulmonaryVeins } from './pulmonaryVeinsFlow';
 import { mitralRegurgitantOrigin, mrJetInitialDirection, sampleRegurgitantJets } from './regurgitantJets';
@@ -859,7 +860,14 @@ export function sampleFlow(
     p.enabled['tricuspid-inflow'] !== false &&
     zrTv > -FUNNEL_FADE_TO_CM &&
     zrTv < 5
-  )
+  ) {
+    // Tricuspid inflow has no 4 cm LV Vp measurement horizon; cap its late-cycle roll-off on RV diastole directly.
+    const tvOpenS = tables.timings.tricuspidOpenS;
+    const tvDiastoleS = Number.isFinite(tvOpenS) ? Math.max(0, tables.rrS - tvOpenS) : 0;
+    const tvFadeCapPhase =
+      tables.rrS > 0 && Number.isFinite(tables.rrS)
+        ? Math.min(INFLOW_TAIL_FADE_MAX_S, 0.35 * tvDiastoleS) / tables.rrS
+        : 0;
     inflowJet(
       tables,
       tables.tricuspidFlowMlps,
@@ -873,8 +881,9 @@ export function sampleFlow(
       (zr) => (zr < 1.2 ? 1 : 1 / (1 + (zr - 1.2) / 2.2)) * fadeOut(zr, 4, 5),
       p.turbulence['tricuspid-inflow'] ?? 0.04,
       out,
-      p.inflowTailFadeCapPhase,
+      tvFadeCapPhase,
     );
+  }
 
   // ---- RVOT / pulmonary trunk & branches (systolic ejection + diastolic PR) ----
   if ((mask & FLOW_MASK_RVOT_PA) !== 0 && p.enabled['rvot'] !== false) {

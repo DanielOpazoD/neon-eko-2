@@ -185,23 +185,34 @@ export function convergenceWeight(
 export const INFLOW_TAIL_FADE_MAX_S = 0.06;
 
 /**
+ * Minimum post-horizon cycle margin (s) required to preserve both an exact +4 cm Vp reading and
+ * smooth pre-QRS dissipation; narrower margins (extreme tachycardia / short AF beats where
+ * `solveInflowWave` sits on the rrS discontinuity) fall back to a diastole-anchored roll-off.
+ */
+const MIN_VP_TAIL_FADE_S = 0.008;
+
+/** Diastole-anchored fallback dissipation window (s), guaranteed >= 17.5 ms by `mitralOpenS <= rrS - 0.05`. */
+function inflowDiastoleFallbackS(tables: BeatTables): number {
+  const openS = tables.timings.mitralOpenS;
+  if (!Number.isFinite(openS)) return 0;
+  const diastoleS = Math.max(0, tables.rrS - openS);
+  return Math.min(0.025, 0.35 * diastoleS);
+}
+
+/**
  * O(1) conservative phase-duration cap for late-cycle distal inflow dissipation when callers invoke
  * `inflowFlow` directly without a precomputed per-beat horizon cap from `inflowTailFadeCapPhase`.
  */
 function defaultInflowTailFadeCapPhase(tables: BeatTables, waveCmps: number): number {
+  if (!(tables.rrS > 0) || !Number.isFinite(tables.rrS)) return 0;
   const tm = tables.timings;
-  const tPeakE = tm.mitralOpenS + tm.eAccelS;
   const approxHorizonS = tm.mitralOpenS + 0.85 * tm.eAccelS + 4.1 / Math.max(5, waveCmps);
-  let remS: number;
-  if (approxHorizonS < tables.rrS) {
-    remS = tables.rrS - approxHorizonS;
-  } else if (approxHorizonS < tables.rrS + 0.02) {
-    // Near the extreme tachycardia boundary where +4 cm just barely arrives before RR: keep fade compact.
-    remS = 0.008;
-  } else {
-    remS = Math.min(0.025, 0.5 * Math.max(0, tables.rrS - tPeakE));
-  }
-  return Math.max(0, Math.min(INFLOW_TAIL_FADE_MAX_S, remS)) / tables.rrS;
+  const remS = tables.rrS - approxHorizonS;
+  const capS =
+    Number.isFinite(remS) && remS >= MIN_VP_TAIL_FADE_S
+      ? Math.min(INFLOW_TAIL_FADE_MAX_S, remS)
+      : inflowDiastoleFallbackS(tables);
+  return Math.max(0, capS) / tables.rrS;
 }
 
 /**
@@ -220,16 +231,27 @@ export function inflowFlow(
   maxFadePhase?: number,
 ): number {
   const p = ((phase % 1) + 1) % 1;
+  if (!Number.isFinite(p) || !Number.isFinite(zr)) return 0;
   const distCm = zr - INFLOW_CORE_CM;
   if (distCm <= 0) return sampleTable(table, p);
+  if (!(waveCmps > 0) || !Number.isFinite(waveCmps) || !(tables.rrS > 0) || !Number.isFinite(tables.rrS)) {
+    return 0;
+  }
   const delayS = distCm / waveCmps;
   const delayed = p - delayS / tables.rrS;
   // Guard the first half-bin so short AF beats with nonzero end-diastolic inflow cannot wrap table[n - 1] into early systole.
   if (delayed <= 0.5 / table.length) return 0;
   const q = sampleTable(table, delayed);
   if (q <= 0) return 0;
-  const capPhase = maxFadePhase ?? defaultInflowTailFadeCapPhase(tables, waveCmps);
-  const fadePhase = Math.min(capPhase, Math.min(INFLOW_TAIL_FADE_MAX_S, delayS) / tables.rrS);
+  const capPhase =
+    maxFadePhase !== undefined && Number.isFinite(maxFadePhase)
+      ? Math.max(0, maxFadePhase)
+      : defaultInflowTailFadeCapPhase(tables, waveCmps);
+  if (capPhase <= 1e-6) return q;
+  // Shallower depths (distCm < 4 cm) finish their E-wave crossing at least (4 - distCm)/waveCmps earlier than the
+  // +4 cm Vp horizon, so they retain a wider smooth fade budget even at 100 bpm without touching any Vp station.
+  const localCapPhase = capPhase + Math.max(0, 4 / waveCmps - delayS) / tables.rrS;
+  const fadePhase = Math.min(localCapPhase, Math.min(INFLOW_TAIL_FADE_MAX_S, delayS) / tables.rrS);
   if (fadePhase <= 1e-6 || p <= 1 - fadePhase) return q;
   return q * (1 - smoothstep(1 - fadePhase, 1, p));
 }
@@ -585,6 +607,9 @@ export function inflowTailFadeCapPhase(
   mvAreaCm2: number,
   waveCmps: number,
 ): number {
+  if (!(tables.rrS > 0) || !Number.isFinite(tables.rrS) || !(waveCmps > 0) || !Number.isFinite(waveCmps)) {
+    return 0;
+  }
   const { horizonS } = analyzeConventionalPropagation(
     tables,
     mapseCm,
@@ -594,12 +619,12 @@ export function inflowTailFadeCapPhase(
     0,
   );
   if (Number.isFinite(horizonS)) {
-    const remS = Math.max(0, tables.rrS - horizonS);
-    return Math.min(INFLOW_TAIL_FADE_MAX_S, remS) / tables.rrS;
+    const remS = tables.rrS - horizonS;
+    if (remS >= MIN_VP_TAIL_FADE_S) {
+      return Math.min(INFLOW_TAIL_FADE_MAX_S, Math.max(0, remS - 1e-4)) / tables.rrS;
+    }
   }
-  const tPeakE = tables.timings.mitralOpenS + tables.timings.eAccelS;
-  const fallbackS = Math.min(0.025, 0.5 * Math.max(0, tables.rrS - tPeakE));
-  return Math.max(0, fallbackS) / tables.rrS;
+  return inflowDiastoleFallbackS(tables) / tables.rrS;
 }
 
 /**
