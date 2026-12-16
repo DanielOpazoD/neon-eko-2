@@ -183,8 +183,41 @@ function techniqueBadge(
  * - «Midiendo»: protocol reference while the viewer guides the capture.
  */
 
-/** How long the line of a measurement that went well stays: long enough to read, then the image carries it. */
-const OK_NOTICE_MS = 5000;
+export type AutoNoticeKind = 'ok' | 'review' | 'err';
+
+export interface AutoNotice {
+  kind: AutoNoticeKind;
+  text: string;
+}
+
+/** How long a pure success notice stays: long enough to read (~4.5 s), then the image & KPI carry it. */
+export const OK_NOTICE_MS = 4500;
+
+/** Returns the auto-dismiss delay for transient success notices, or `null` for errors/review caveats. */
+export function noticeAutoDismissMs(notice: AutoNotice | null): number | null {
+  return notice?.kind === 'ok' ? OK_NOTICE_MS : null;
+}
+
+/** Classify an auto-measurement outcome into error, persistent review caveat, or transient success. */
+export function classifyAutoActionNotice(
+  res: { ok: boolean; message: string },
+  technique?: { level: 'ok' | 'warn' | 'invalid'; label?: string; detail?: string } | null,
+  includeOkTechnique = false,
+): AutoNotice {
+  if (!res.ok) return { kind: 'err', text: res.message };
+  if (technique && technique.level !== 'ok') {
+    return {
+      kind: 'review',
+      text: [res.message, technique.label, technique.detail].filter(Boolean).join(' '),
+    };
+  }
+  return {
+    kind: 'ok',
+    text: includeOkTechnique
+      ? [res.message, technique?.label, technique?.detail].filter(Boolean).join(' ')
+      : res.message,
+  };
+}
 export function MeasureTab() {
   const [id, setId] = useState<string | null>(null);
   const selected = useSimStore(st => id ? st.measurements.find(m => m.id === id) : undefined);
@@ -230,12 +263,13 @@ function MeasureWorkspace() {
   const subTab = s.measureSection ?? 'medir';
   const setSubTab = (measureSection: MeasureSubTab) => s.setUi({ measureSection });
   const progress = useAutoMeasureProgress();
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'review' | 'err'; text: string } | null>(null);
-  // a result that went well is on the image already: its line goes by itself; a review or an error stays until closed
+  const [notice, setNotice] = useState<AutoNotice | null>(null);
+  // Pure success is already on the image & group KPI: auto-dismiss cleanly; errors and review caveats stay until closed.
   useEffect(() => {
-    if (notice?.kind !== 'ok') return;
+    const ms = noticeAutoDismissMs(notice);
+    if (ms === null) return;
     const shown = notice;
-    const t = window.setTimeout(() => setNotice((n) => (n === shown ? null : n)), OK_NOTICE_MS);
+    const t = window.setTimeout(() => setNotice((n) => (n === shown ? null : n)), ms);
     return () => window.clearTimeout(t);
   }, [notice]);
   const tip = useTip();
@@ -279,21 +313,33 @@ function MeasureWorkspace() {
   const runAction = async (actionId: AutoMeasureActionId, source: AutoMeasureSource = 'preset') => {
     if (s.closed) return;
     setNotice(null);
+    const beforeIds = new Set(useSimStore.getState().measurements.map((m) => m.id));
     // the learner's frozen image of this view and modality is measured as acquired, not acquired again
     const own = measuresAcquiredImage(AUTO_MEASURE_SPECS[actionId], useHudStore.getState().hud, useSimStore.getState().frozen);
     const res = await runGuidedAutoMeasure(actionId, undefined, undefined, own ? 'current' : source);
     if (!res.cancelled) {
-      const m = res.ok && showView && actionId === 'lvot-vti'
-        ? latestByMeasurementId(useSimStore.getState().measurements, 'lvot-vti') : undefined;
-      const q = m && techniqueQuality(m);
-      setNotice({ kind: !res.ok ? 'err' : q && q.level !== 'ok' ? 'review' : 'ok',
-        text: [res.message, q?.label, q?.detail].filter(Boolean).join(' ') });
+      let quality: ReturnType<typeof techniqueQuality> = null;
+      if (res.ok && showView) {
+        if (actionId === 'lvot-vti') {
+          const m = latestByMeasurementId(useSimStore.getState().measurements, 'lvot-vti');
+          quality = m ? techniqueQuality(m) : null;
+        } else {
+          for (const m of useSimStore.getState().measurements) {
+            if (beforeIds.has(m.id)) continue;
+            const q = techniqueQuality(m);
+            if (!q || q.level === 'ok') continue;
+            if (!quality || (quality.level !== 'invalid' && q.level === 'invalid')) quality = q;
+          }
+        }
+      }
+      setNotice(classifyAutoActionNotice(res, quality, actionId === 'lvot-vti'));
     }
   };
 
   const armFreeTool = (tool: MeasurementTool, freezeCurrentFrame = false) => {
     if (s.closed) return;
     cancelGuidedAutoMeasure();
+    setNotice((n) => (n?.kind === 'ok' ? null : n));
     const st = useSimStore.getState();
     const frame = useHudStore.getState().hud;
     if (freezeCurrentFrame && !st.frozen && frame?.acquisition?.caseId === st.caseId &&
@@ -476,7 +522,7 @@ function MeasureWorkspace() {
   );
 }
 
-type AutoGroupId = 'plax' | 'lv' | 'lvot' | 'diastole' | 'rv';
+export type AutoGroupId = 'plax' | 'lv' | 'lvot' | 'diastole' | 'rv';
 
 const ALL_AUTO_GROUPS: readonly AutoGroupId[] = ['plax', 'lv', 'lvot', 'diastole', 'rv'];
 
@@ -488,20 +534,31 @@ const AUTO_GROUP_ACTIONS: Record<AutoGroupId, readonly AutoMeasureActionId[]> = 
   rv: ['ra-area', 'rv-2d', 'tapse', 'rv-s-prime', 'tr-vmax', 'rvot-at', 'ivc-full'],
 };
 
-function defaultOpenAutoGroups(viewId: string | null): readonly AutoGroupId[] {
+/**
+ * View- and modality-aware default open auto-measurement group(s): opens only the single
+ * clinically pertinent group, or none (`[]`) on views without a direct 1-click group so manual
+ * tools stay cleanly unobstructed.
+ */
+export function defaultOpenAutoGroups(
+  viewId: string | null,
+  modality: SimStore['modality'] = '2d',
+): readonly AutoGroupId[] {
   if (viewId === 'plax') return ['plax'];
-  if (viewId === 'a4c' || viewId === 'a2c') return ['lv', 'diastole'];
+  if (viewId === 'a4c' || viewId === 'a2c') {
+    return modality === 'pw' || modality === 'tdi' || modality === 'cw' ? ['diastole'] : ['lv'];
+  }
   if (viewId === 'a5c' || viewId === 'a3c') return ['lvot'];
   if (viewId === 'rv-focused' || viewId === 'psax-av' || viewId === 'subcostal-ivc') return ['rv'];
-  return ['plax', 'lv'];
+  return [];
 }
 
-function initialGroupOpenState(
+export function initialGroupOpenState(
   viewId: string | null,
+  modality: SimStore['modality'],
   runningActionId: AutoMeasureActionId | null,
   measureAtSample: boolean,
 ): Record<AutoGroupId, boolean> {
-  const defaults = defaultOpenAutoGroups(viewId);
+  const defaults = defaultOpenAutoGroups(viewId, modality);
   const state = {} as Record<AutoGroupId, boolean>;
   for (const g of ALL_AUTO_GROUPS) {
     state[g] =
@@ -510,6 +567,46 @@ function initialGroupOpenState(
       (g === 'lvot' && measureAtSample);
   }
   return state;
+}
+
+export interface GroupOpenTrigger {
+  viewId: string | null;
+  modality: SimStore['modality'];
+  runningActionId: AutoMeasureActionId | null;
+  measureAtSample: boolean;
+}
+
+/**
+ * Reconcile open-group state across view/modality/action transitions while preserving manual user
+ * toggles whenever neither the view nor the clinically pertinent default group changed.
+ */
+export function nextGroupOpenState(
+  cur: Record<AutoGroupId, boolean>,
+  prev: GroupOpenTrigger,
+  next: GroupOpenTrigger,
+): Record<AutoGroupId, boolean> {
+  const prevDefaults = defaultOpenAutoGroups(prev.viewId, prev.modality).join(',');
+  const nextDefaults = defaultOpenAutoGroups(next.viewId, next.modality).join(',');
+  if (prev.viewId !== next.viewId || prevDefaults !== nextDefaults) {
+    return initialGroupOpenState(
+      next.viewId,
+      next.modality,
+      next.runningActionId,
+      next.measureAtSample,
+    );
+  }
+  const toOpen: AutoGroupId[] = [];
+  if (next.runningActionId && next.runningActionId !== prev.runningActionId) {
+    const g = ALL_AUTO_GROUPS.find((id) => AUTO_GROUP_ACTIONS[id].includes(next.runningActionId!));
+    if (g) toOpen.push(g);
+  }
+  if (next.measureAtSample && !prev.measureAtSample) {
+    toOpen.push('lvot');
+  }
+  if (toOpen.length === 0 || toOpen.every((g) => cur[g])) return cur;
+  const updated = { ...cur };
+  for (const g of toOpen) updated[g] = true;
+  return updated;
 }
 
 /** Unified 5-group 1-click auto-measurement hub for Practice & Guided modes. */
@@ -695,33 +792,25 @@ export function OneClickAutoHub({
   };
 
   const [openGroups, setOpenGroups] = useState<Record<AutoGroupId, boolean>>(() =>
-    initialGroupOpenState(currentViewId, runningActionId, measureAtSample),
+    initialGroupOpenState(currentViewId, activeModality, runningActionId, measureAtSample),
   );
-  const prevTriggers = useRef({ currentViewId, runningActionId, measureAtSample });
+  const prevTriggers = useRef<GroupOpenTrigger>({
+    viewId: currentViewId,
+    modality: activeModality,
+    runningActionId,
+    measureAtSample,
+  });
   useEffect(() => {
     const prev = prevTriggers.current;
-    prevTriggers.current = { currentViewId, runningActionId, measureAtSample };
-    if (prev.currentViewId !== currentViewId) {
-      setOpenGroups(initialGroupOpenState(currentViewId, runningActionId, measureAtSample));
-      return;
-    }
-    const toOpen: AutoGroupId[] = [];
-    if (runningActionId && runningActionId !== prev.runningActionId) {
-      const g = ALL_AUTO_GROUPS.find((id) => AUTO_GROUP_ACTIONS[id].includes(runningActionId));
-      if (g) toOpen.push(g);
-    }
-    if (measureAtSample && !prev.measureAtSample) {
-      toOpen.push('lvot');
-    }
-    if (toOpen.length > 0) {
-      setOpenGroups((cur) => {
-        if (toOpen.every((g) => cur[g])) return cur;
-        const next = { ...cur };
-        for (const g of toOpen) next[g] = true;
-        return next;
-      });
-    }
-  }, [currentViewId, runningActionId, measureAtSample]);
+    const next: GroupOpenTrigger = {
+      viewId: currentViewId,
+      modality: activeModality,
+      runningActionId,
+      measureAtSample,
+    };
+    prevTriggers.current = next;
+    setOpenGroups((cur) => nextGroupOpenState(cur, prev, next));
+  }, [currentViewId, activeModality, runningActionId, measureAtSample]);
 
   const isGroupOpen = (group: AutoGroupId): boolean =>
     filtering

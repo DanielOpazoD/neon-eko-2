@@ -297,11 +297,212 @@ export interface ChipBox {
   bottom: number;
 }
 
+export interface ValueChipBounds {
+  left?: number;
+  top?: number;
+  right?: number;
+  bottom?: number;
+}
+
+export interface ValueChipLayoutOptions {
+  /** Safe clamping box inside the canvas (e.g. reserving strip right-edge velocity scale & ECG). */
+  bounds?: ValueChipBounds;
+  /** Geometry/UI obstacle boxes to avoid covering (traced spectral VTI envelope, peak crosses, strip header). */
+  obstacles?: readonly ChipBox[];
+  /** Prefer placing the chip below the anchor first (e.g. downward spectral jets below zero baseline). */
+  preferBelow?: boolean;
+}
+
 export const VALUE_CHIP_HEIGHT = 20;
 export const VALUE_CHIP_CLOSE_WIDTH = 18;
+/** Right-hand margin reserved for strip axis scale ticks/labels (px). */
+export const SPECTRAL_CHIP_RIGHT_MARGIN_PX = SPECTRAL_SCALE_COL_PX + 6;
+export const MMODE_CHIP_RIGHT_MARGIN_PX = 46;
 /** The technique dot before a chip's value: 6 px across, then a 4 px gap to the text. */
 const CHIP_DOT_RADIUS = 3;
 const CHIP_DOT_SPACE = 2 * CHIP_DOT_RADIUS + 4;
+
+/** Right-edge pixel margin to keep strip measurement chips clear of velocity/depth axis ticks & labels. */
+export function stripRightScaleMargin(stripKind: StripInfo['kind']): number {
+  if (stripKind === 'spectral') return SPECTRAL_CHIP_RIGHT_MARGIN_PX;
+  if (stripKind === 'm-mode') return MMODE_CHIP_RIGHT_MARGIN_PX;
+  return 2;
+}
+
+function trimDenseVtiPoints(
+  pts: readonly { x: number; y: number }[],
+  baselineY: number | undefined,
+): readonly { x: number; y: number }[] {
+  if (pts.length <= 24 || baselineY === undefined) return pts;
+  const idxFirst = pts.findIndex((p) => Math.abs(p.y - baselineY) > 1.5);
+  if (idxFirst < 0) return pts;
+  const first = Math.max(0, idxFirst - 1);
+  let last = pts.length - 1;
+  for (let i = pts.length - 1; i >= idxFirst; i--) {
+    if (Math.abs(pts[i]!.y - baselineY) > 1.5) {
+      last = Math.min(pts.length - 1, i + 1);
+      break;
+    }
+  }
+  return pts.slice(first, last + 1);
+}
+
+/**
+ * Build tight avoidance boxes around a traced spectral VTI envelope (split into unwrapped strip
+ * segments and up to 3 vertical excursion bands per segment) so value chips land in free dark
+ * space beside or beyond the curve instead of covering the peak apex.
+ */
+export function buildSpectralEnvelopeObstacles(
+  geometry: readonly { x: number; y: number }[],
+  baselineY: number,
+  strip?: StripSweep,
+  padPx = 5,
+): ChipBox[] {
+  if (geometry.length < 2) return [];
+  const activePts = trimDenseVtiPoints(geometry, baselineY);
+  const segments = strip ? splitWrappedStripSegments(activePts, strip, true) : [activePts];
+  const boxes: ChipBox[] = [];
+  for (const seg of segments) {
+    if (seg.length < 2) continue;
+    let segXMin = Infinity;
+    let segXMax = -Infinity;
+    let segYMin = Infinity;
+    let segYMax = -Infinity;
+    for (const p of seg) {
+      if (p.x < segXMin) segXMin = p.x;
+      if (p.x > segXMax) segXMax = p.x;
+      if (p.y < segYMin) segYMin = p.y;
+      if (p.y > segYMax) segYMax = p.y;
+    }
+    const spanY = segYMax - segYMin;
+    if (spanY < 18) {
+      boxes.push({
+        left: segXMin - padPx,
+        top: segYMin - padPx,
+        right: segXMax + padPx,
+        bottom: segYMax + padPx,
+      });
+      continue;
+    }
+    const bands = 3;
+    for (let k = 0; k < bands; k++) {
+      const bTop = segYMin + (spanY * k) / bands;
+      const bBot = segYMin + (spanY * (k + 1)) / bands;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      for (const p of seg) {
+        if (p.y >= bTop - 1e-6 && p.y <= bBot + 1e-6) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+        }
+      }
+      for (let i = 0; i + 1 < seg.length; i++) {
+        const a = seg[i]!;
+        const b = seg[i + 1]!;
+        const dy = b.y - a.y;
+        if (Math.abs(dy) <= 1e-6) continue;
+        for (const yPlane of [bTop, bBot]) {
+          const t = (yPlane - a.y) / dy;
+          if (t >= 0 && t <= 1) {
+            const ix = a.x + t * (b.x - a.x);
+            if (ix < minX) minX = ix;
+            if (ix > maxX) maxX = ix;
+          }
+        }
+      }
+      if (Number.isFinite(minX)) {
+        boxes.push({
+          left: minX - padPx,
+          top: bTop - (k === 0 ? padPx : 0),
+          right: maxX + padPx,
+          bottom: bBot + (k === bands - 1 ? padPx : 0),
+        });
+      }
+    }
+  }
+  return boxes;
+}
+
+export interface VerticalExcursionCaliper {
+  /** Subtle horizontal level guide segments connecting endpoints to the vertical shaft. */
+  guides: { x: number; y: number }[][];
+  /** Vertical excursion caliper shaft at `x` spanning between `y0` and `y1`. */
+  shaft: { x: number; y0: number; y1: number };
+  /** Horizontal end-cap ticks at both vertical extremes of the shaft. */
+  caps: [{ x0: number; x1: number; y: number }, { x0: number; x1: number; y: number }];
+}
+
+/**
+ * Compute clinical vertical excursion caliper geometry for M-mode TAPSE / MAPSE measurements:
+ * preserves the two editable endpoints `(p0, p1)` while projecting them via horizontal guides
+ * onto a pure vertical excursion shaft (at `xMid`, or at `p1.x` if the beat wraps across the sweep).
+ */
+export function computeVerticalExcursionCaliper(
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  strip?: StripSweep,
+): VerticalExcursionCaliper {
+  const directSegs = strip ? splitWrappedStripSegments([p0, p1], strip, false) : [[p0, p1]];
+  const wrapped = directSegs.length > 1;
+  const guides: { x: number; y: number }[][] = [];
+  let xShaft: number;
+  if (wrapped && strip) {
+    xShaft = p1.x;
+    const guideSegs = splitWrappedStripSegments([p0, { x: p1.x, y: p0.y }], strip, false);
+    for (const seg of guideSegs) {
+      if (seg.length >= 2) guides.push(seg);
+    }
+  } else {
+    xShaft = (p0.x + p1.x) / 2;
+    if (Math.abs(p0.x - xShaft) >= 1) guides.push([p0, { x: xShaft, y: p0.y }]);
+    if (Math.abs(p1.x - xShaft) >= 1) guides.push([p1, { x: xShaft, y: p1.y }]);
+  }
+  const capHalf = 4.5;
+  return {
+    guides,
+    shaft: { x: xShaft, y0: p0.y, y1: p1.y },
+    caps: [
+      { x0: xShaft - capHalf, x1: xShaft + capHalf, y: p0.y },
+      { x0: xShaft - capHalf, x1: xShaft + capHalf, y: p1.y },
+    ],
+  };
+}
+
+function boxOverlapArea(a: ChipBox, b: ChipBox, pad = 0): number {
+  const ox = Math.min(a.right, b.right + pad) - Math.max(a.left, b.left - pad);
+  if (ox <= 0) return 0;
+  const oy = Math.min(a.bottom, b.bottom + pad) - Math.max(a.top, b.top - pad);
+  return oy > 0 ? ox * oy : 0;
+}
+
+function localObstacleSpanAtY(
+  obstacles: readonly ChipBox[],
+  anchorX: number,
+  yTop: number,
+  yBot: number,
+): { left: number; right: number } | null {
+  let clusterL = anchorX - 14;
+  let clusterR = anchorX + 14;
+  let found = false;
+  for (let pass = 0; pass < obstacles.length; pass++) {
+    let grew = false;
+    for (const o of obstacles) {
+      if (o.top >= yBot + 2 || o.bottom <= yTop - 2) continue;
+      if (o.left <= clusterR + 6 && o.right >= clusterL - 6) {
+        const nextL = found ? Math.min(clusterL, o.left) : o.left;
+        const nextR = found ? Math.max(clusterR, o.right) : o.right;
+        if (!found || nextL < clusterL - 1e-6 || nextR > clusterR + 1e-6) {
+          clusterL = nextL;
+          clusterR = nextR;
+          found = true;
+          grew = true;
+        }
+      }
+    }
+    if (!grew) break;
+  }
+  return found ? { left: clusterL, right: clusterR } : null;
+}
 
 /** Compute screen layout for a measurement value chip and its optional right-hand × delete button. */
 export function computeValueChipLayout(
@@ -312,25 +513,182 @@ export function computeValueChipLayout(
   canvasH: number,
   closable: boolean,
   placed?: ChipBox[],
+  options?: ValueChipLayoutOptions,
 ): { chip: ChipBox; close: ChipBox | null } {
   const closeW = closable ? VALUE_CHIP_CLOSE_WIDTH : 0;
   const w = Math.ceil(textWidth) + 12 + closeW;
   const h = VALUE_CHIP_HEIGHT;
-  const left = Math.max(2, Math.min(canvasW - w - 2, x + 8));
-  // above the point, or under it when the point is at the top edge (decision 201)
-  let top = y - h - 6 < 2 ? y + 8 : y - h - 6;
-  if (placed) {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const hit = placed.find(
-        (r) => left < r.right + 2 && left + w > r.left - 2 && top < r.bottom + 2 && top + h > r.top - 2,
-      );
-      if (!hit) break;
-      const below = hit.bottom + 3;
-      const above = hit.top - h - 3;
-      top = below + h <= canvasH - 2 ? below : Math.max(2, above);
+  const minLeft = options?.bounds?.left ?? 2;
+  const minTop = options?.bounds?.top ?? 2;
+  const maxRight = options?.bounds?.right ?? canvasW - 2;
+  const maxBottom = options?.bounds?.bottom ?? canvasH - 2;
+  const maxLeft = Math.max(minLeft, maxRight - w);
+  const maxTop = Math.max(minTop, maxBottom - h);
+  const hardPlaced = placed ?? [];
+  const obstacles = options?.obstacles ?? [];
+  const preferBelow = Boolean(options?.preferBelow);
+
+  const gap = 8;
+  const yAbove = y - h - 6;
+  const yBelow = y + 8;
+  const yMid = y - h / 2;
+  const primaryY = preferBelow
+    ? yBelow + h <= maxBottom
+      ? yBelow
+      : yAbove
+    : yAbove >= minTop
+      ? yAbove
+      : yBelow;
+  const secondaryY = primaryY === yAbove ? yBelow : yAbove;
+
+  const candidates: Array<{ rawLeft: number; rawTop: number; bias: number }> = [];
+  const seen = new Set<string>();
+  const addCandidate = (rawLeft: number, rawTop: number, bias: number) => {
+    const k = `${Math.round(rawLeft)},${Math.round(rawTop)}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    candidates.push({ rawLeft, rawTop, bias });
+  };
+
+  // Primary anchor slots (right, left flip, centered, middle-flank, opposite side)
+  addCandidate(x + gap, primaryY, 0);
+  addCandidate(x - gap - w, primaryY, 1.5);
+  addCandidate(x - w / 2, primaryY, 2.5);
+  addCandidate(x + gap, yMid, 3);
+  addCandidate(x - gap - w, yMid, 3.5);
+  addCandidate(x + gap, secondaryY, 5);
+  addCandidate(x - gap - w, secondaryY, 5.5);
+  addCandidate(x - w / 2, secondaryY, 6);
+
+  // Flank candidates around local obstacle clusters (e.g. traced spectral VTI envelope bands)
+  if (obstacles.length > 0) {
+    const yLevels: number[] = [primaryY, yMid, secondaryY];
+    if (preferBelow) {
+      yLevels.push(yBelow + h + 3);
+      for (let step = 1; step <= 5; step++) yLevels.push(y - step * (h + 4) - 4);
+    } else {
+      yLevels.push(yAbove - h - 3);
+      for (let step = 1; step <= 5; step++) yLevels.push(y + 8 + step * (h + 3));
+    }
+    for (let idx = 0; idx < yLevels.length; idx++) {
+      const yc = yLevels[idx]!;
+      if (yc < minTop - 2 || yc > maxTop + 2) continue;
+      const span = localObstacleSpanAtY(obstacles, x, yc, yc + h);
+      if (!span) continue;
+      const stepBias = 1.5 + idx * 0.4;
+      addCandidate(span.right + 6, yc, stepBias);
+      addCandidate(span.left - 6 - w, yc, stepBias + 0.5);
+    }
+    // Clear-sky fallback beyond the full vertical extent of the local obstacle column
+    // (e.g. narrow viewports where a wide CW VTI chip cannot fit beside either flank of a deep jet)
+    let colTop = Infinity;
+    let colBot = -Infinity;
+    for (const o of obstacles) {
+      if (o.left <= x + 40 && o.right >= x - 40 && o.bottom >= minTop && o.top <= maxBottom) {
+        if (o.top > minTop + 18 && o.top < colTop) colTop = o.top;
+        if (o.bottom > colBot) colBot = o.bottom;
+      }
+    }
+    const clearYs: number[] = [];
+    if (Number.isFinite(colTop) && colTop - h - 4 >= minTop) clearYs.push(colTop - h - 4);
+    if (Number.isFinite(colBot) && colBot + 4 <= maxTop) clearYs.push(colBot + 4);
+    if (minTop + 2 <= maxTop) clearYs.push(minTop + 2);
+    for (const cy of clearYs) {
+      addCandidate(x + gap, cy, 8);
+      addCandidate(x - gap - w, cy, 8.5);
+      addCandidate(maxLeft, cy, 9);
+      addCandidate(minLeft, cy, 9.5);
     }
   }
-  const chip: ChipBox = { left, top, right: left + w, bottom: top + h };
+
+  // Vertical & horizontal stack nudges around already-placed chips (and frozen quick-measure bar)
+  if (hardPlaced.length > 0) {
+    const baseCount = candidates.length;
+    for (let i = 0; i < baseCount; i++) {
+      const base = candidates[i]!;
+      const colLeft = Math.max(minLeft, Math.min(maxLeft, Math.round(base.rawLeft)));
+      let downTop = Math.max(minTop, Math.min(maxTop, Math.round(base.rawTop)));
+      let upTop = downTop;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const hitDown = hardPlaced.find(
+          (r) =>
+            colLeft < r.right + 2 &&
+            colLeft + w > r.left - 2 &&
+            downTop < r.bottom + 2 &&
+            downTop + h > r.top - 2,
+        );
+        if (hitDown) {
+          downTop = hitDown.bottom + 3;
+          if (downTop <= maxTop) {
+            addCandidate(colLeft, downTop, base.bias + 1 + attempt * 0.5);
+            if (obstacles.length > 0) {
+              const span = localObstacleSpanAtY(obstacles, x, downTop, downTop + h);
+              if (span) {
+                addCandidate(span.right + 6, downTop, base.bias + 1.2 + attempt * 0.5);
+                addCandidate(span.left - 6 - w, downTop, base.bias + 1.6 + attempt * 0.5);
+              }
+            }
+          }
+          addCandidate(hitDown.right + 4, base.rawTop, base.bias + 2 + attempt * 0.5);
+          addCandidate(hitDown.left - 4 - w, base.rawTop, base.bias + 2.4 + attempt * 0.5);
+        }
+        const hitUp = hardPlaced.find(
+          (r) =>
+            colLeft < r.right + 2 &&
+            colLeft + w > r.left - 2 &&
+            upTop < r.bottom + 2 &&
+            upTop + h > r.top - 2,
+        );
+        if (hitUp) {
+          upTop = hitUp.top - h - 3;
+          if (upTop >= minTop) {
+            addCandidate(colLeft, upTop, base.bias + 1.2 + attempt * 0.5);
+            if (obstacles.length > 0) {
+              const span = localObstacleSpanAtY(obstacles, x, upTop, upTop + h);
+              if (span) {
+                addCandidate(span.right + 6, upTop, base.bias + 1.4 + attempt * 0.5);
+                addCandidate(span.left - 6 - w, upTop, base.bias + 1.8 + attempt * 0.5);
+              }
+            }
+          }
+        }
+        if (!hitDown && !hitUp) break;
+      }
+    }
+  }
+
+  let bestBox: ChipBox | null = null;
+  let bestScore = Infinity;
+  for (const cand of candidates) {
+    const left = Math.max(minLeft, Math.min(maxLeft, Math.round(cand.rawLeft)));
+    const top = Math.max(minTop, Math.min(maxTop, Math.round(cand.rawTop)));
+    const box: ChipBox = { left, top, right: left + w, bottom: top + h };
+    let placedOverlap = 0;
+    for (const p of hardPlaced) placedOverlap += boxOverlapArea(box, p, 2);
+    let obstacleOverlap = 0;
+    for (const o of obstacles) obstacleOverlap += boxOverlapArea(box, o, 2);
+    const clampShift = Math.abs(left - cand.rawLeft) + Math.abs(top - cand.rawTop);
+    const nearestX = Math.max(box.left, Math.min(x, box.right));
+    const nearestY = Math.max(box.top, Math.min(y, box.bottom));
+    const anchorDist = Math.hypot(nearestX - x, nearestY - y);
+    const score =
+      placedOverlap * 10_000 +
+      obstacleOverlap * 2_000 +
+      clampShift * 4 +
+      anchorDist * 0.45 +
+      cand.bias;
+    if (score < bestScore) {
+      bestScore = score;
+      bestBox = box;
+    }
+  }
+
+  const chip: ChipBox = bestBox ?? {
+    left: Math.max(minLeft, Math.min(maxLeft, Math.round(x + gap))),
+    top: Math.max(minTop, Math.min(maxTop, Math.round(primaryY))),
+    right: Math.max(minLeft, Math.min(maxLeft, Math.round(x + gap))) + w,
+    bottom: Math.max(minTop, Math.min(maxTop, Math.round(primaryY))) + h,
+  };
   const close: ChipBox | null = closable
     ? { left: chip.right - closeW, top: chip.top, right: chip.right, bottom: chip.bottom }
     : null;
@@ -941,6 +1299,16 @@ export function drawOverlay(
     !ui.reviewMode &&
     !examClosed(st);
   const focusedId = activeHandle?.measurementId ?? null;
+  const isVerticalExcursionOf = (
+    ms: (typeof measurements)[number],
+    geomLen: number,
+  ): boolean =>
+    hud.strip.kind === 'm-mode' &&
+    ms.kind === 'linear' &&
+    geomLen === 2 &&
+    (ms.measurementId === 'tapse' ||
+      ms.measurementId === 'mapse' ||
+      ms.label === 'Excursión (modo M)');
   for (const { ms, geometry } of shown) {
     const dimmed = focusedId !== null && focusedId !== ms.id;
     ctx.save();
@@ -954,6 +1322,7 @@ export function drawOverlay(
       ms.captureStrip ? hud.strip : undefined,
       ms.kind === 'vti',
       ms.measurementId === 'rvot-acceleration-time',
+      isVerticalExcursionOf(ms, geometry.length),
     );
     if (showEditCues) {
       const count = editableVertexCount(ms);
@@ -1006,6 +1375,52 @@ export function drawOverlay(
       bottom: H,
     });
   }
+  const stripObstacles: ChipBox[] = [];
+  if (hud.strip.kind !== null) {
+    // Protect the top-left strip parameter header (`PW 50 mm/s ...`) from chip overlap
+    stripObstacles.push({
+      left: hud.strip.x,
+      top: hud.strip.y,
+      right: Math.min(hud.strip.x + hud.strip.width, hud.strip.x + 230),
+      bottom: hud.strip.y + 18,
+    });
+    for (const { ms, geometry } of shown) {
+      if (ms.kind === 'vti' && stripBaselineY !== undefined && geometry.length >= 2) {
+        stripObstacles.push(
+          ...buildSpectralEnvelopeObstacles(
+            geometry,
+            stripBaselineY,
+            ms.captureStrip ? hud.strip : undefined,
+            5,
+          ),
+        );
+      } else {
+        for (const pt of geometry) {
+          if (pt.y >= hud.strip.y) {
+            stripObstacles.push({
+              left: pt.x - 5,
+              top: pt.y - 5,
+              right: pt.x + 5,
+              bottom: pt.y + 5,
+            });
+          }
+        }
+        if (isVerticalExcursionOf(ms, geometry.length)) {
+          const cal = computeVerticalExcursionCaliper(
+            geometry[0]!,
+            geometry[1]!,
+            ms.captureStrip ? hud.strip : undefined,
+          );
+          stripObstacles.push({
+            left: cal.shaft.x - 5,
+            top: Math.min(cal.shaft.y0, cal.shaft.y1) - 5,
+            right: cal.shaft.x + 5,
+            bottom: Math.max(cal.shaft.y0, cal.shaft.y1) + 5,
+          });
+        }
+      }
+    }
+  }
   const allowChipDelete = !ui.reviewMode && !examClosed(st);
   const gradeTechnique = modePolicy(st.mode).showViewFeedback && !composingForExport;
   for (const { ms, geometry } of shown) {
@@ -1022,6 +1437,31 @@ export function drawOverlay(
     }
     if (anchor) {
       const dimmed = focusedId !== null && focusedId !== ms.id;
+      const onStrip =
+        hud.strip.kind !== null && (Boolean(ms.captureStrip) || anchor.y >= hud.strip.y);
+      let chipOptions: ValueChipLayoutOptions | undefined;
+      if (onStrip) {
+        const rightLimit =
+          Math.min(W, hud.strip.x + hud.strip.width) - stripRightScaleMargin(hud.strip.kind);
+        const topLimit = hud.strip.y + 2;
+        const bottomLimit = ui.showEcg && hud.ecg.length > 3 ? H - 38 : H - 2;
+        const preferBelow =
+          hud.strip.kind === 'spectral' && stripBaselineY !== undefined
+            ? Math.abs(anchor.y - stripBaselineY) > 6
+              ? anchor.y > stripBaselineY
+              : geometry.length >= 2 && geometry[0]!.y < stripBaselineY - 6
+            : false;
+        chipOptions = {
+          bounds: {
+            left: hud.strip.x + 2,
+            top: topLimit,
+            right: Math.max(hud.strip.x + 2, rightLimit),
+            bottom: Math.max(topLimit + VALUE_CHIP_HEIGHT, bottomLimit),
+          },
+          obstacles: stripObstacles,
+          preferBelow,
+        };
+      }
       const vmaxText =
         ms.kind === 'vti' && ms.derived?.vmaxMps !== undefined && ms.derived.vmaxMps > 0
           ? ms.modality === 'pw' || ms.modality === 'tdi'
@@ -1052,6 +1492,7 @@ export function drawOverlay(
         placedChips,
         allowChipDelete ? { hovered: hoveredDeleteId === ms.id } : undefined,
         chipTechniqueDot(ms, gradeTechnique),
+        chipOptions,
       );
       if (allowChipDelete && chipLayout.close && outDeleteTargets) {
         outDeleteTargets.push({
@@ -1426,35 +1867,23 @@ function drawGeometry(
   strip?: StripSweep,
   chronological = kind === 'vti',
   timeBracket = false,
+  verticalExcursion = false,
 ): void {
   if (!pts.length) return;
   const denseVti = kind === 'vti' && pts.length > 24;
   const isContour = kind === 'volume' || kind === 'area';
   const denseVolume = isContour && pts.length > 20;
-  let drawPts = pts;
-  let caliperPts = pts;
+  let drawPts: readonly { x: number; y: number }[] = pts;
+  let caliperPts: readonly { x: number; y: number }[] = pts;
   if (denseVti) {
-    let first = 0;
-    let last = pts.length - 1;
-    if (baselineY !== undefined) {
-      const idxFirst = pts.findIndex((p) => Math.abs(p.y - baselineY) > 1.5);
-      if (idxFirst >= 0) {
-        first = Math.max(0, idxFirst - 1);
-        for (let i = pts.length - 1; i >= idxFirst; i--) {
-          if (Math.abs(pts[i]!.y - baselineY) > 1.5) {
-            last = Math.min(pts.length - 1, i + 1);
-            break;
-          }
-        }
-        drawPts = pts.slice(first, last + 1);
-      }
-    }
+    drawPts = trimDenseVtiPoints(pts, baselineY);
     caliperPts = [drawPts[0]!, drawPts[drawPts.length - 1]!];
   } else if (denseVolume) {
     // Auto-traced endocardial contours highlight only the 3 anatomical landmarks (2 annular hinges + apex).
     caliperPts = [pts[0]!, pts[Math.floor(pts.length / 2)]!, pts[pts.length - 1]!];
   }
-  const isTimeBracket = timeBracket && drawPts.length === 2;
+  const isVerticalExcursion = verticalExcursion && drawPts.length === 2;
+  const isTimeBracket = !isVerticalExcursion && timeBracket && drawPts.length === 2;
   // Clinical AT time-interval caliper: expand [onset, peak] to a 3-point L-bracket BEFORE wrap
   // splitting so wrapped beats split cleanly across right → left at peak velocity without flybacks.
   const polyPts = isTimeBracket
@@ -1496,6 +1925,76 @@ function drawGeometry(
     }
     ctx.stroke();
   };
+  const cap = ctx.lineCap;
+  const join = ctx.lineJoin;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Clinical vertical excursion caliper (TAPSE / MAPSE): editable endpoint crosses at (p0, p1),
+  // subtle dashed horizontal level guides to a crisp solid vertical excursion shaft with end ticks/arrows.
+  if (isVerticalExcursion) {
+    const cal = computeVerticalExcursionCaliper(drawPts[0]!, drawPts[1]!, strip);
+    const strokeGuides = () => {
+      if (!cal.guides.length) return;
+      ctx.beginPath();
+      for (const seg of cal.guides) {
+        if (seg.length < 2) continue;
+        ctx.moveTo(seg[0]!.x, seg[0]!.y);
+        for (let i = 1; i < seg.length; i++) ctx.lineTo(seg[i]!.x, seg[i]!.y);
+      }
+      ctx.stroke();
+    };
+    const strokeVerticalShaft = () => {
+      const { x: sx, y0, y1 } = cal.shaft;
+      ctx.beginPath();
+      ctx.moveTo(sx, y0);
+      ctx.lineTo(sx, y1);
+      for (const tick of cal.caps) {
+        ctx.moveTo(tick.x0, tick.y);
+        ctx.lineTo(tick.x1, tick.y);
+      }
+      if (Math.abs(y1 - y0) >= 14) {
+        const yTop = Math.min(y0, y1);
+        const yBot = Math.max(y0, y1);
+        ctx.moveTo(sx - 3, yTop + 4.5);
+        ctx.lineTo(sx, yTop);
+        ctx.lineTo(sx + 3, yTop + 4.5);
+        ctx.moveTo(sx - 3, yBot - 4.5);
+        ctx.lineTo(sx, yBot);
+        ctx.lineTo(sx + 3, yBot - 4.5);
+      }
+      ctx.stroke();
+    };
+    // Subtle horizontal level guides (halo + muted dashed stroke)
+    if (cal.guides.length) {
+      const prevAlpha = ctx.globalAlpha;
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.lineWidth = 2.4;
+      strokeGuides();
+      ctx.globalAlpha = prevAlpha * 0.72;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.1;
+      strokeGuides();
+      ctx.globalAlpha = prevAlpha;
+      ctx.setLineDash([]);
+    }
+    // Crisp solid vertical excursion shaft + end caps/arrows + editable endpoint crosses
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.lineWidth = 3.5;
+    crosses();
+    ctx.lineWidth = 3.2;
+    strokeVerticalShaft();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    crosses();
+    ctx.lineWidth = 1.6;
+    strokeVerticalShaft();
+    ctx.lineCap = cap;
+    ctx.lineJoin = join;
+    return;
+  }
+
   const joined = geometryJoined(kind, drawPts.length);
   const line = () => {
     ctx.beginPath();
@@ -1514,10 +2013,6 @@ function drawGeometry(
     ctx.lineTo(drawPts[0]!.x, drawPts[0]!.y);
     ctx.stroke();
   };
-  const cap = ctx.lineCap;
-  const join = ctx.lineJoin;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
   ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
   ctx.lineWidth = denseVti || denseVolume ? 3.2 : 3.5;
   crosses();
@@ -1550,6 +2045,7 @@ function drawValueChip(
   placed?: ChipBox[],
   closeBtn?: { hovered: boolean },
   dotColor?: string | null,
+  options?: ValueChipLayoutOptions,
 ): { chip: ChipBox; close: ChipBox | null } {
   const font = ctx.font;
   ctx.font = canvasFont(10.5, 'mono');
@@ -1559,7 +2055,7 @@ function drawValueChip(
   const canvasW = ctx.canvas.width / dpr;
   const canvasH = ctx.canvas.height / dpr;
   const closable = Boolean(closeBtn);
-  const layout = computeValueChipLayout(textW, x, y, canvasW, canvasH, closable, placed);
+  const layout = computeValueChipLayout(textW, x, y, canvasW, canvasH, closable, placed, options);
   const { chip, close } = layout;
   const w = chip.right - chip.left;
   const h = chip.bottom - chip.top;
@@ -1772,7 +2268,31 @@ function drawLivePreview(
     ctx.stroke();
   }
   ctx.setLineDash([]);
-  drawValueChip(ctx, preview.label, preview.anchor.x, preview.anchor.y, accent);
+  const previewOnStrip = Boolean(strip && strip.kind !== null && preview.anchor.y >= strip.y);
+  const previewOptions: ValueChipLayoutOptions | undefined =
+    previewOnStrip && strip
+      ? {
+          bounds: {
+            left: strip.x + 2,
+            top: strip.y + 2,
+            right: Math.max(
+              strip.x + 2,
+              strip.x + strip.width - stripRightScaleMargin(strip.kind),
+            ),
+          },
+        }
+      : undefined;
+  drawValueChip(
+    ctx,
+    preview.label,
+    preview.anchor.x,
+    preview.anchor.y,
+    accent,
+    undefined,
+    undefined,
+    undefined,
+    previewOptions,
+  );
   ctx.restore();
 }
 
