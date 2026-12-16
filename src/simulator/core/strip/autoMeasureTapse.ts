@@ -3,22 +3,14 @@ import type { ImagingModality } from '@/simulator/renderer/types';
 import type { PhaseMarks } from '../protocol';
 import type {
   AutoStripMeasureFailure,
+  AutoTapseReview,
   AutoTapseSuccess,
 } from './autoMeasureStrip';
 import { findMmodeBeatSpans } from './stripBeatSpans';
 
-export interface AutoTapseReview {
-  needsReview: boolean;
-  reason: 'beat-discrepancy' | 'ambiguous-trajectory';
-  message: string;
-  beatSpreadCm?: number;
-}
-
-export type AutoTapseSuccessResult = AutoTapseSuccess & {
-  review?: AutoTapseReview;
-};
-
-export type AutoTapseResult = AutoTapseSuccessResult | AutoStripMeasureFailure;
+export type { AutoTapseReview };
+export type AutoTapseSuccessResult = AutoTapseSuccess;
+export type AutoTapseResult = AutoTapseSuccess | AutoStripMeasureFailure;
 
 interface EvaluatedBeat {
   beatIndex: number;
@@ -55,6 +47,14 @@ export function autoMeasureTapse(
       target: 'tapse',
       reason: 'wrong-modality',
       message: 'Activa Modo M sobre el anillo tricuspídeo lateral para medir TAPSE automáticamente.',
+    };
+  }
+  if (!(depthCm > 0) || !Number.isFinite(depthCm)) {
+    return {
+      ok: false,
+      target: 'tapse',
+      reason: 'no-signal',
+      message: 'Profundidad de Modo M inválida para medir TAPSE.',
     };
   }
   if (cols < 16 || samples < 32 || grey.length < samples * cols) {
@@ -489,6 +489,7 @@ function trackAnnularEdge(
     gap = 0;
     supported++;
     if (ph <= ejectionStart && depth(row) - edSeed > 0.24) continue;
+    if (ph > ejectionEnd + 0.015 && cineDepth && cineDepth[x]! - depth(row) > 0.22) continue;
     if (
       Math.abs(row - path[Math.max(0, x - 1)]!) > 2 ||
       Math.abs(row - path[Math.min(width - 1, x + 1)]!) > 2
@@ -525,7 +526,7 @@ function trackAnnularEdge(
   }
   const clippedEnd =
     path[ed]! <= 1 || path[ed]! >= height - 2 || path[es]! <= 1 || path[es]! >= height - 2 ||
-    Math.abs(depth(path[ed]!) - edSeed) >= 0.4 || Math.abs(depth(path[es]!) - esSeed) >= 0.4 ||
+    Math.abs(depth(path[0]!) - edSeed) >= 0.4 || Math.abs(depth(path[width - 1]!) - esSeed) >= 0.4 ||
     (cineDepth !== undefined &&
       (Math.abs(depth(path[ed]!) - cineDepth[ed]!) >= 0.38 || Math.abs(depth(path[es]!) - cineDepth[es]!) >= 0.38));
 
@@ -539,7 +540,7 @@ function trackAnnularEdge(
   const reliable = supportRatio >= 0.7 && !clippedEnd && !endpointCollapse;
   const ambiguous =
     supportRatio < 0.72 || endpointCollapse || clippedEnd || backstepCm >= 0.2 ||
-    (cineExcDiffCm !== undefined && (cineExcDiffCm > 0.25 || (cineRmsCm ?? 0) > 0.24));
+    (cineExcDiffCm !== undefined && (cineExcDiffCm > 0.22 || (cineRmsCm ?? 0) > 0.22));
 
   return {
     ed: { column: first + ed, depth: depth(path[ed]!) },

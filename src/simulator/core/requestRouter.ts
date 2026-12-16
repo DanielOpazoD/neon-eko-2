@@ -19,7 +19,7 @@ import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { computeAutoChamberVolume } from '@/simulator/measurements/autoVolume';
 import { computeAutoIvc } from '@/simulator/measurements/autoIvc';
 import { wallMotionBeat } from '@/simulator/measurements/wallMotionBeat';
-import { chamberCineRun, sameAcquisitionPose } from '@/simulator/measurements/acquisitionPose';
+import { chamberCineRun, sameAcquisitionPose, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { computeAutoLaVolume, computeAutoRaArea } from '@/simulator/measurements/autoLaVolume';
 import { computeAutoPlaxMeasurements } from '@/simulator/measurements/autoPlax';
 import { findLvotGateFromPolar } from '@/simulator/measurements/autoLvotGate';
@@ -59,26 +59,95 @@ function madFilter<T>(items: T[], get: (x: T) => number, floor: number, minKeep 
   return kept.length >= minKeep ? kept : items;
 }
 
+export interface TapsePolarCandidate {
+  thetaRad: number;
+  rCm: number;
+}
+
+/**
+ * Select the consensus TAPSE polar cursor from 3–5 near-ED candidates.
+ * Protects any >=3-frame ED consensus (<=0.75°) from being overruled by a systolic tie-breaker;
+ * only breaks genuinely split ED candidates using systolic alignment when minSysDist <= 3°
+ * and at least 2 ED candidates agree with the systolic cluster, followed by MAD filtering.
+ */
+export function selectMedianTapseCandidate(
+  cands: readonly TapsePolarCandidate[],
+  sysThetas: readonly number[] = [],
+): TapsePolarCandidate {
+  let kept = [...cands];
+  const degRad = Math.PI / 180;
+  const sortedTheta = kept.map((c) => c.thetaRad).sort((a, b) => a - b);
+  let hasEdMajority = false;
+  for (let i = 0; i + 2 < sortedTheta.length; i++) {
+    if (sortedTheta[i + 2]! - sortedTheta[i]! <= 0.75 * degRad) {
+      hasEdMajority = true;
+      break;
+    }
+  }
+  const spread = sortedTheta[sortedTheta.length - 1]! - sortedTheta[0]!;
+  if (!hasEdMajority && spread > degRad && sysThetas.length > 0) {
+    const sysTheta = medianOf(sysThetas);
+    const minSysDist = Math.min(...kept.map((c) => Math.abs(c.thetaRad - sysTheta)));
+    if (minSysDist <= 3 * degRad) {
+      const aligned = kept.filter((c) => Math.abs(c.thetaRad - sysTheta) <= minSysDist + degRad);
+      if (aligned.length >= 2) kept = aligned;
+    }
+  }
+  kept = madFilter(kept, (c) => c.thetaRad, 0.75 * degRad, 2);
+  const rKept = madFilter(kept, (c) => c.rCm, 0.35);
+  return {
+    thetaRad: medianOf(kept.map((c) => c.thetaRad)),
+    rCm: medianOf(rKept.map((c) => c.rCm)),
+  };
+}
+
+/** Restrict TAPSE cine pooling to an uninterrupted stationary acquisition run around `refFrame`. */
+function stationaryTapseRun(cine: CineBuffer, refFrame: CineFrame): (f: CineFrame) => boolean {
+  if (refFrame.acquisition.modality === '2d' || refFrame.acquisition.modality === 'color') {
+    return chamberCineRun(cine, refFrame, true);
+  }
+  const anchor = cine.findFrameOffset(refFrame.frameId);
+  if (!anchor) return () => false;
+  const matches = (f: CineFrame) =>
+    f.acquisition.modelVersion === refFrame.acquisition.modelVersion &&
+    f.acquisition.sessionEpoch === refFrame.acquisition.sessionEpoch &&
+    f.formation.anatomy === refFrame.formation.anatomy &&
+    f.acquisition.settings.zoom === refFrame.acquisition.settings.zoom &&
+    Math.abs(f.acquisition.settings.depthCm - refFrame.acquisition.settings.depthCm) <= 0.25 &&
+    Math.abs(f.acquisition.settings.sectorDeg - refFrame.acquisition.settings.sectorDeg) <= 1 &&
+    sameCineProbePosition(f.acquisition.probe, refFrame.acquisition.probe, true);
+  let first = anchor.offset;
+  let last = anchor.offset;
+  while (first > 1 - cine.length && matches(cine.select(first - 1)!)) first--;
+  while (last < 0 && matches(cine.select(last + 1)!)) last++;
+  const firstId = cine.select(first)!.frameId;
+  const lastId = cine.select(last)!.frameId;
+  return (f) => f.frameId >= firstId && f.frameId <= lastId;
+}
+
 /**
  * Multi-frame median TAPSE cursor placement over 3–5 near-end-diastolic cine frames.
- * Discards laterally discordant polar-grid flickers (systolic alignment + MAD) and falls back
- * to null when fewer than 3 near-ED frames exist in the cine buffer.
+ * Uses only an uninterrupted stationary run around `refFrame`, ranking recency relative to
+ * `refFrame`'s cine offset, and falls back to null when fewer than 3 near-ED frames exist.
  */
 function medianTapseCursorFromCine(
   cine: CineBuffer,
-  samePose: (f: CineFrame) => boolean,
+  refFrame: CineFrame,
+  inRun: (f: CineFrame) => boolean,
   pm: PhaseMarks,
 ) {
+  const refOffset = cine.findFrameOffset(refFrame.frameId)?.offset ?? 0;
   const edFrames: { frame: CineFrame; score: number }[] = [];
   const sysFrames: { frame: CineFrame; dist: number }[] = [];
   for (let offset = 0; offset > -cine.length; offset--) {
     const f = cine.select(offset);
-    if (!f || !samePose(f)) continue;
+    if (!f || !inRun(f)) continue;
     const fPm = f.acquisition.phaseMarks ?? pm;
     const dRaw = Math.abs(f.phase - Math.min(0.045, 0.45 * fPm.ejectionStart));
     const dist = Math.min(dRaw, 1 - dRaw);
     if ((f.phase <= Math.min(0.14, fPm.ejectionStart) || f.phase >= 0.94) && dist <= 0.12) {
-      edFrames.push({ frame: f, score: dist + (-offset / Math.max(1, cine.length)) * 0.012 });
+      const offsetDist = Math.abs(offset - refOffset);
+      edFrames.push({ frame: f, score: dist + (offsetDist / Math.max(1, cine.length)) * 0.012 });
     }
     if (f.phase >= fPm.ejectionStart + 0.15 && f.phase <= fPm.ejectionEnd + 0.05) {
       const sysTarget = fPm.ejectionStart + 0.65 * (fPm.ejectionEnd - fPm.ejectionStart);
@@ -93,29 +162,16 @@ function medianTapseCursorFromCine(
     .filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
   if (cands.length < 3) return null;
 
-  let kept = cands;
-  const degRad = Math.PI / 180;
-  const spread = Math.max(...kept.map((c) => c.thetaRad)) - Math.min(...kept.map((c) => c.thetaRad));
-  if (spread > degRad && sysFrames.length > 0) {
-    sysFrames.sort((a, b) => a.dist - b.dist);
-    const sysThetas = sysFrames
-      .slice(0, 3)
-      .map((s) => findDopplerTargetFromPolar(s.frame.structure, s.frame.spec, 'tapse'))
-      .filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
-      .map((r) => r.thetaRad);
-    if (sysThetas.length > 0) {
-      const sysTheta = medianOf(sysThetas);
-      const minSysDist = Math.min(...kept.map((c) => Math.abs(c.thetaRad - sysTheta)));
-      const aligned = kept.filter((c) => Math.abs(c.thetaRad - sysTheta) <= minSysDist + degRad);
-      if (aligned.length > 0) kept = aligned;
-    }
-  }
-  kept = madFilter(kept, (c) => c.thetaRad, 0.75 * degRad, 2);
-  const rKept = madFilter(kept, (c) => c.rCm, 0.35);
-  const thetaRad = medianOf(kept.map((c) => c.thetaRad));
-  const rCm = medianOf(rKept.map((c) => c.rCm));
+  sysFrames.sort((a, b) => a.dist - b.dist);
+  const sysThetas = sysFrames
+    .slice(0, 3)
+    .map((s) => findDopplerTargetFromPolar(s.frame.structure, s.frame.spec, 'tapse'))
+    .filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
+    .map((r) => r.thetaRad);
+
+  const { thetaRad, rCm } = selectMedianTapseCandidate(cands, sysThetas);
   return {
-    ...kept[0]!,
+    ...cands[0]!,
     thetaRad,
     rCm,
     summary: `Cursor Modo M alineado con anillo tricuspídeo lateral (${rCm.toFixed(1)} cm) para TAPSE.`,
@@ -545,8 +601,9 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       const lo = marks.mitralOpen + Math.min(0.03, 0.35 * span);
       return { lo, hi, aEnd };
     };
-    if (req.target === 'tapse') {
-      const medianTapse = medianTapseCursorFromCine(ctx.cine, samePose, pm);
+    const tapsePose = req.target === 'tapse' ? stationaryTapseRun(ctx.cine, refFrame) : undefined;
+    if (tapsePose) {
+      const medianTapse = medianTapseCursorFromCine(ctx.cine, refFrame, tapsePose, pm);
       if (medianTapse) return { kind: 'autoDopplerTarget', result: medianTapse };
     }
     const desiredPhaseFor = (marks: PhaseMarks) => {
@@ -583,7 +640,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     };
     const found = ctx.cine.findNearestPhaseOffsetMatching(
       (f) => desiredPhaseFor(f.acquisition.phaseMarks ?? pm),
-      (f) => samePose(f) && inTargetPhaseWindow(f),
+      (f) => (tapsePose ? tapsePose(f) : samePose(f)) && inTargetPhaseWindow(f),
     );
     const cand = found ? ctx.cine.select(found.offset) : undefined;
     const hasDesired = Boolean(cand && found && found.distance <= 0.14);

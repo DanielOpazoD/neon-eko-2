@@ -113,6 +113,13 @@ export interface AutoMitralPhtSuccess {
   } | null;
 }
 
+export interface AutoTapseReview {
+  needsReview: boolean;
+  reason: 'beat-discrepancy' | 'ambiguous-trajectory';
+  message: string;
+  beatSpreadCm?: number;
+}
+
 export interface AutoTapseSuccess {
   ok: true;
   target: 'tapse';
@@ -120,6 +127,7 @@ export interface AutoTapseSuccess {
   ed: { xPx: number; depthCm: number };
   es: { xPx: number; depthCm: number };
   tapseCm: number;
+  review?: AutoTapseReview;
 }
 
 export interface AutoStripMeasureFailure {
