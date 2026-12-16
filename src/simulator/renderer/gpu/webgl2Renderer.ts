@@ -774,12 +774,13 @@ export class Webgl2Renderer implements RendererBackend {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // Console pass 2: axial edge enhancement + persistence + grey map
+    // Console pass 2: noise-gated 2D edge enhancement + persistence + grey map
     const next = this.histCurrent === 0 ? 1 : 0;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbConsole[next]);
     gl.useProgram(this.progConsole);
     const u = this.uc;
     gl.uniform1i(u.uSamples, w);
+    gl.uniform1i(u.uLines, h);
     gl.uniform1f(u.uEdge, s.edgeEnhance > 0 ? s.edgeEnhance * 0.8 : 0);
     gl.uniform1f(u.uPersist, useHistory ? s.persistence : 0);
     gl.uniform1i(

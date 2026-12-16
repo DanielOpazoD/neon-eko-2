@@ -15,7 +15,13 @@ import { modePolicy } from '@/app/modePolicy';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
-import type { MeshError, MeshReply, MeshRequest, NavigatorModel } from '@/workers/heartMesh.worker';
+import type {
+  MeshError,
+  MeshReply,
+  MeshRequest,
+  NavigatorModel,
+  UpdatePatientRequest,
+} from '@/workers/heartMesh.worker';
 import { poseFromControl } from '@/simulator/probe/pose';
 import {
   isSoftwareWebglContext,
@@ -63,8 +69,40 @@ export interface NavigatorSceneOptions {
   camera?: { current: NavigatorCameraState | null };
 }
 
+export interface NavigatorSceneHandle {
+  /** Updates posture/respiration in place without tearing down the WebGL2 renderer or blanking the canvas. */
+  updatePatient: (patient: PatientState) => void;
+  dispose: () => void;
+}
+
+export function samePatientState(a: PatientState, b: PatientState): boolean {
+  return (
+    a.position === b.position &&
+    a.respiration === b.respiration &&
+    a.headElevationDeg === b.headElevationDeg
+  );
+}
+
+function disposeObject3D(root: THREE.Object3D): void {
+  const mats = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    if ('geometry' in obj && obj.geometry instanceof THREE.BufferGeometry) {
+      obj.geometry.dispose();
+    }
+    if ('material' in obj && obj.material) {
+      const m = obj.material;
+      if (Array.isArray(m)) {
+        for (const item of m) if (item instanceof THREE.Material) mats.add(item);
+      } else if (m instanceof THREE.Material) {
+        mats.add(m);
+      }
+    }
+  });
+  for (const m of mats) m.dispose();
+}
+
 /**
- * Builds the 3D navigator (torso, probe, fan, heart) in `el` and runs it until the returned cleanup:
+ * Builds the 3D navigator (torso, probe, fan, heart) in `el` and runs it until `handle.dispose()`:
  * WebGL2 renderer with studio PMREM environment lighting, sculpted X-ray rib cage, physiological
  * beating 3D heart meshes, safe-clamped acoustic window badges, and render-on-change budgeting.
  */
@@ -78,7 +116,7 @@ export function mountNavigatorScene(
     zoom: zoomRef,
     camera: cameraStateRef,
   }: NavigatorSceneOptions,
-): () => void {
+): NavigatorSceneHandle {
   let thorax: ThoraxModel | null = null;
   let heartFrame: HeartFrame | null = null;
   let ribClearanceCm = 0;
@@ -154,13 +192,16 @@ export function mountNavigatorScene(
   fill.position.set(24, -10, 26);
   scene.add(fill);
 
-  // ---- body (built when the navigator model arrives) ----
+  // ---- body (built when the navigator model arrives; updated in-place on posture/respiration changes) ----
   let skin: THREE.Mesh | null = null;
   let skeleton: THREE.Group | null = null;
   let ghost: THREE.Group | null = null;
   let windowMarks: WindowMarksRig | null = null;
   let lungBorder: THREE.Line | null = null;
   let shownLungShiftCm = 0;
+  let currentPatient: PatientState = patient;
+  let skeletonAbdomenSlope = NaN;
+  let skeletonClearanceCm = NaN;
   const cutPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
   const rebuildBadges = (anchors: WindowBadgeAnchor[]) => {
@@ -179,25 +220,59 @@ export function mountNavigatorScene(
     }
   };
 
+  const replaceInScene = <T extends THREE.Object3D>(prev: T | null, next: T): T => {
+    if (prev) {
+      scene.remove(prev);
+      disposeObject3D(prev);
+    }
+    scene.add(next);
+    return next;
+  };
+
   const onModel = (model: NavigatorModel) => {
     useSimStore.getState().setNavigatorReady(true);
+    const st = navigatorState();
+    const anatomy = modePolicy(st.mode).navigatorAnatomy;
+    const layers = navigatorLayers(st);
+    const heartVisible = anatomy && (layers.heart || layers.chambers || layers.vessels);
     thorax = model.thorax;
     heartFrame = model.frame;
     ribClearanceCm = model.ribClearanceCm ?? 0;
-    skin = buildSkin(model.thorax, ribClearanceCm);
-    scene.add(skin);
-    skeleton = buildSkeleton(model.thorax, ribClearanceCm);
-    scene.add(skeleton);
-    ghost = buildHeartGhost(model);
-    scene.add(ghost);
+    skin = replaceInScene(skin, buildSkin(model.thorax, ribClearanceCm));
+    skin.visible = layers.skin;
+    updateSkinOpacity(
+      skin,
+      heartVisible ? 0.0 : !anatomy ? 0.26 : 0.62,
+      heartVisible ? 0.34 : !anatomy ? 0.56 : 0.82,
+    );
+    if (
+      !skeleton ||
+      skeletonAbdomenSlope !== model.thorax.abdomenSlope ||
+      skeletonClearanceCm !== ribClearanceCm
+    ) {
+      skeleton = replaceInScene(skeleton, buildSkeleton(model.thorax, ribClearanceCm));
+      skeletonAbdomenSlope = model.thorax.abdomenSlope;
+      skeletonClearanceCm = ribClearanceCm;
+    }
+    skeleton.visible = layers.skeleton;
+    updateSkeletonStyle(skeleton, heartVisible);
+    ghost = replaceInScene(ghost, buildHeartGhost(model));
+    ghost.visible = anatomy && heart.phasesReady() === 0;
+    if (windowMarks) {
+      scene.remove(windowMarks.group);
+      disposeObject3D(windowMarks.group);
+    }
     windowMarks = buildWindowMarks(model.thorax, model.windows, ribClearanceCm);
     lungBorder = buildLungBorder(model.thorax, ribClearanceCm);
     shownLungShiftCm = 0;
     windowMarks.group.add(lungBorder);
+    windowMarks.group.visible = layers.windows;
     scene.add(windowMarks.group);
     rebuildBadges(windowMarks.badges);
+    heart.setFrame(model.frame);
     probe.visible = true;
     dirty = true;
+    forceImmediate = true;
   };
 
   // 16 cardiac phases (~19 Hz geometric beat): fluid contraction while staying fast via thoracic-aorta reuse; asked for
@@ -567,8 +642,19 @@ export function mountNavigatorScene(
     syncWindowBadges(layers.windows && anatomy, eic, visualProbePos);
     lastCostMs = performance.now() - now;
   };
+  const updatePatient = (next: PatientState) => {
+    if (samePatientState(currentPatient, next)) return;
+    currentPatient = next;
+    meshWorker.postMessage({
+      kind: 'updatePatient',
+      caseDef: loadCaseById(caseId),
+      anatomy: heartAnatomy,
+      patient: next,
+    } satisfies UpdatePatientRequest);
+  };
+
   tick();
-  return () => {
+  const dispose = () => {
     cancelAnimationFrame(raf);
     document.removeEventListener('visibilitychange', onVisibility);
     dom.removeEventListener('webglcontextlost', onContextLost);
@@ -578,9 +664,15 @@ export function mountNavigatorScene(
     unsubHover();
     unsubStructureHover();
     detachInput();
+    meshWorker.onmessage = null;
+    meshWorker.onerror = null;
     meshWorker.terminate();
     ro.disconnect();
     if (cameraStateRef) cameraStateRef.current = rig.state();
+    if (skin) disposeObject3D(skin);
+    if (skeleton) disposeObject3D(skeleton);
+    if (ghost) disposeObject3D(ghost);
+    if (windowMarks) disposeObject3D(windowMarks.group);
     envRT?.dispose();
     pmrem?.dispose();
     renderer.dispose();
@@ -588,4 +680,5 @@ export function mountNavigatorScene(
     if (badgeLayer.parentElement === el) el.removeChild(badgeLayer);
     el.removeChild(renderer.domElement);
   };
+  return { updatePatient, dispose };
 }

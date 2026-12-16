@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { examClosed } from '@/app/modePolicy';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
@@ -17,7 +17,7 @@ import {
   type OutputLimit,
 } from '@/simulator/renderer/acoustic/acousticOutput';
 import { isSpectralModality } from '@/simulator/renderer/modality';
-import { Section, Slider } from '../controls';
+import { Slider } from '../controls';
 import { formatOutputIndex, formatPowerDb } from '../format';
 import { useTip } from './useTip';
 
@@ -290,17 +290,93 @@ export interface AcousticOutputViewProps {
   tip: (t: string) => string | undefined;
 }
 
+/**
+ * Stateful `<details>` wrapper so `AcousticOutputView` stays a pure function of its props (walked directly by unit
+ * tests) while client renders keep `<details>` synced with React state and only auto-open on rising edges (never
+ * snapping shut when the user drags transmit power back to 0 dB).
+ */
+function AcousticOutputDetails({
+  autoOpen,
+  hasAlert,
+  summary,
+  children,
+}: {
+  autoOpen: boolean;
+  hasAlert: boolean;
+  summary: ReactNode;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(autoOpen);
+  const prev = useRef({ autoOpen, hasAlert });
+  useEffect(() => {
+    if ((autoOpen && !prev.current.autoOpen) || (hasAlert && !prev.current.hasAlert)) {
+      setOpen(true);
+    }
+    prev.current = { autoOpen, hasAlert };
+  }, [autoOpen, hasAlert]);
+  return (
+    <details
+      className="adv ao-details"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      {summary}
+      {children}
+    </details>
+  );
+}
+
 /** The card itself, free of the stores. */
 export function AcousticOutputView(props: AcousticOutputViewProps) {
   const { out, frozen, tip } = props;
   const sliderDisabled = props.disabled ?? frozen;
   const notes = outputNotes(out);
+  const tiles = outputTiles(out);
+  const hasAlert = notes.length > 0 || tiles.some((t) => t.lvl !== 'ok');
+  const autoOpen =
+    props.power2dDb < 0 || (props.spectralMode && props.powerDopplerDb < 0) || hasAlert;
   return (
-    <Section title="Salida acústica · ALARA" tour="acoustic-output" tip={tip(SECTION_TIP)}>
-      {props.spectralMode ? (
-        <>
+    <div className="section" data-tour="acoustic-output">
+      <AcousticOutputDetails
+        autoOpen={autoOpen}
+        hasAlert={hasAlert}
+        summary={
+          <summary className="ao-summary" data-tip={tip(SECTION_TIP)}>
+            <span>Salida acústica · ALARA</span>
+            <span className="ao-summary-meta">
+              MI {formatOutputIndex(out.mi)} · TIS {formatOutputIndex(out.tis)}
+            </span>
+          </summary>
+        }
+      >
+        {props.spectralMode ? (
+          <>
+            <Slider
+              label="Potencia 2D"
+              value={props.power2dDb}
+              min={POWER_DB_MIN}
+              max={POWER_DB_MAX}
+              step={1}
+              format={formatPowerDb}
+              disabled={sliderDisabled}
+              onChange={props.onPower2d}
+              title={tip(POWER_2D_TIP)}
+            />
+            <Slider
+              label="Potencia Doppler"
+              value={props.powerDopplerDb}
+              min={POWER_DB_MIN}
+              max={POWER_DB_MAX}
+              step={1}
+              format={formatPowerDb}
+              disabled={sliderDisabled}
+              onChange={props.onPowerDoppler}
+              title={tip(POWER_DOPPLER_TIP)}
+            />
+          </>
+        ) : (
           <Slider
-            label="Potencia 2D"
+            label="Potencia"
             value={props.power2dDb}
             min={POWER_DB_MIN}
             max={POWER_DB_MAX}
@@ -308,53 +384,30 @@ export function AcousticOutputView(props: AcousticOutputViewProps) {
             format={formatPowerDb}
             disabled={sliderDisabled}
             onChange={props.onPower2d}
-            title={tip(POWER_2D_TIP)}
+            title={tip(POWER_TIP)}
           />
-          <Slider
-            label="Potencia Doppler"
-            value={props.powerDopplerDb}
-            min={POWER_DB_MIN}
-            max={POWER_DB_MAX}
-            step={1}
-            format={formatPowerDb}
-            disabled={sliderDisabled}
-            onChange={props.onPowerDoppler}
-            title={tip(POWER_DOPPLER_TIP)}
-          />
-        </>
-      ) : (
-        <Slider
-          label="Potencia"
-          value={props.power2dDb}
-          min={POWER_DB_MIN}
-          max={POWER_DB_MAX}
-          step={1}
-          format={formatPowerDb}
-          disabled={sliderDisabled}
-          onChange={props.onPower2d}
-          title={tip(POWER_TIP)}
-        />
-      )}
-      {frozen ? (
-        // nothing transmits while frozen: the indices are those the frame was acquired with, as the HUD shows them
-        <p className="ao-frozen">Índices de la imagen congelada.</p>
-      ) : null}
-      <div
-        className="ao-indices"
-        role="group"
-        aria-label={frozen ? 'Índices de salida acústica de la imagen congelada' : 'Índices de salida acústica'}
-      >
-        {outputTiles(out).map((t) => (
-          <IndexTile key={t.label} tile={t} tip={tip(t.tip)} />
-        ))}
-      </div>
-      {/* static text: no live region here, or every step of a slider would re-read the changing TI; only when there is
-          something to do */}
-      {notes.length ? <p className="ao-notes">{notes.join(' ')}</p> : null}
-      <p className="ao-sr" role="status">
-        {outputAnnouncement(out)}
-      </p>
-    </Section>
+        )}
+        {frozen ? (
+          // nothing transmits while frozen: the indices are those the frame was acquired with, as the HUD shows them
+          <p className="ao-frozen">Índices de la imagen congelada.</p>
+        ) : null}
+        <div
+          className="ao-indices"
+          role="group"
+          aria-label={frozen ? 'Índices de salida acústica de la imagen congelada' : 'Índices de salida acústica'}
+        >
+          {tiles.map((t) => (
+            <IndexTile key={t.label} tile={t} tip={tip(t.tip)} />
+          ))}
+        </div>
+        {/* static text: no live region here, or every step of a slider would re-read the changing TI; only when there is
+            something to do */}
+        {notes.length ? <p className="ao-notes">{notes.join(' ')}</p> : null}
+        <p className="ao-sr" role="status">
+          {outputAnnouncement(out)}
+        </p>
+      </AcousticOutputDetails>
+    </div>
   );
 }
 

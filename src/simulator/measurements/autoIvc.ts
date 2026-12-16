@@ -444,6 +444,22 @@ export function extractIvcDiameter(
   };
 }
 
+/**
+ * Physical-cm outward probe steps beyond an IVC caliper endpoint to clear `Structure.Ivc`'s
+ * `0.12 cm` vessel wall plus axial PSF bloom, scaled by the measured segment length `lenCm`
+ * so dilated IVCs reach up to `0.34 cm` while short calipers on collapsed sub-centimeter
+ * inspiratory IVCs (`lenCm = 0.24–0.34 cm -> 0.15 cm`) stay inside `Structure.Ivc` and warn.
+ */
+export function ivcProbeStepsCm(lenCm: number): number[] {
+  const maxReachCm = Math.min(0.34, Math.max(0.15, 0.28 * lenCm));
+  const steps: number[] = [];
+  for (const cm of [0.1, 0.16, 0.24]) {
+    if (cm < maxReachCm - 0.015) steps.push(cm);
+  }
+  steps.push(maxReachCm);
+  return steps;
+}
+
 function sampleSegmentOnFrame(
   cf: CineFrame,
   sector: SectorMapping,
@@ -470,12 +486,22 @@ function sampleSegmentOnFrame(
   const dx = bPx.x - aPx.x;
   const dy = bPx.y - aPx.y;
   const len = Math.hypot(dx, dy) || 1;
-  // Probe slightly beyond the thin vessel wall (~6 px ≈ 0.25 cm) to confirm solid surrounding tissue
-  const ux = (dx / len) * 6;
-  const uy = (dy / len) * 6;
+  const ux = dx / len;
+  const uy = dy / len;
+  const pxPerCm = sector.pxPerCm || 1;
+  const steps = ivcProbeStepsCm(len / pxPerCm);
+  const probeBeyond = (x: number, y: number, dirX: number, dirY: number): number => {
+    let last = Structure.None;
+    for (const cm of steps) {
+      const s = atPx(x + dirX * cm * pxPerCm, y + dirY * cm * pxPerCm);
+      if (s !== Structure.Ivc && s !== Structure.None) return s;
+      last = s;
+    }
+    return last;
+  };
   return {
     along,
-    ends: [atPx(aPx.x - ux, aPx.y - uy), atPx(bPx.x + ux, bPx.y + uy)],
+    ends: [probeBeyond(aPx.x, aPx.y, -ux, -uy), probeBeyond(bPx.x, bPx.y, ux, uy)],
   };
 }
 

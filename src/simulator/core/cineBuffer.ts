@@ -72,6 +72,8 @@ export interface CineFrame {
   display: Uint8ClampedArray;
   structure: Uint8Array;
   segment: Uint8Array;
+  /** Per-frame acoustic shadow mask (1 = shadowed on this frame) so beat Auto-Opt never mixes ED/ES shadows. */
+  shadow?: Uint8Array | null;
   spec: PolarFrameSpec;
   frameId: number;
   rrS: number;
@@ -227,6 +229,7 @@ export class CineBuffer {
     const colorTransCode = frame.colorTransCode
       ? reuseU8(prev?.colorTransCode ?? undefined, frame.colorTransCode)
       : null;
+    const shadow = frame.shadow ? reuseU8(prev?.shadow ?? undefined, frame.shadow) : null;
 
     this.frames[this.head] = {
       ...frame,
@@ -245,6 +248,7 @@ export class CineBuffer {
       display,
       structure,
       segment,
+      shadow,
       spec: { ...frame.spec },
       beam: {
         ...frame.beam,

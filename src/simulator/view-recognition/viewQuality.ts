@@ -411,6 +411,7 @@ export function shadowMask(
   harmonics: boolean,
   windowAttenuation = 0,
   chestWallCm = 0,
+  out?: Uint8Array,
 ): Uint8Array {
   const { lines, samples, depthCm } = frame.spec;
   const floor = new Float64Array(samples);
@@ -418,8 +419,9 @@ export function shadowMask(
     const r = ((si + 0.5) * depthCm) / samples;
     floor[si] = SHADOW_TRANSMISSION_SHARE * expectedTransmission(r, frequencyMHz, harmonics, windowAttenuation, chestWallCm);
   }
-  const mask = new Uint8Array(lines * samples);
-  for (let i = 0; i < mask.length; i++) mask[i] = (frame.transmission[i] ?? 0) < floor[i % samples]! ? 1 : 0;
+  const n = lines * samples;
+  const mask = out && out.length === n ? out : new Uint8Array(n);
+  for (let i = 0; i < n; i++) mask[i] = (frame.transmission[i] ?? 0) < floor[i % samples]! ? 1 : 0;
   return mask;
 }
 

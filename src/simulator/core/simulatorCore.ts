@@ -59,7 +59,7 @@ import {
   type Scene,
   type ScenePhysics,
 } from '@/simulator/renderer/types';
-import { analyzeView, windowFromSkin, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
+import { analyzeView, shadowMask, windowFromSkin, type ViewAnalysis } from '@/simulator/view-recognition/viewQuality';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { constrainAcquisition } from './acquisitionInput';
 import {
@@ -173,6 +173,7 @@ export class SimulatorCore {
   private displayOnGpu = false;
   private dopplerOnGpu = false;
   private transCodeScratch: Uint8Array = new Uint8Array(0);
+  private shadowScratch: Uint8Array = new Uint8Array(0);
   private cine = new CineBuffer();
   private frameId = 0;
   private timeS = 0;
@@ -984,6 +985,14 @@ export class SimulatorCore {
       }
     }
     const tCine = performance.now();
+    this.shadowScratch = shadowMask(
+      this.frame,
+      inp.settings.frequencyMHz,
+      inp.settings.harmonics,
+      scene.physics.windowAttenuation,
+      this.thorax.chestWall,
+      this.shadowScratch,
+    );
     this.cine.capture({
       formation: this.formation(),
       acquisition: {
@@ -1020,6 +1029,7 @@ export class SimulatorCore {
       rrS: this.clock.current.rrS,
       structure: this.frame.structure,
       segment: this.frame.segment,
+      shadow: this.shadowScratch,
       display: this.display!,
       spec,
       phase,

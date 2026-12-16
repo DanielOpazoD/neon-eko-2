@@ -1059,6 +1059,11 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
   for (let i = 0; i < COLOR_PALETTE_IDS.length; i++) {
     assert.ok(GLSL_PRESENT_FRAG.includes(`paletteId == ${i}`), `GLSL_PRESENT_FRAG missing palette branch ${i}`);
   }
+  assert.ok(
+    GLSL_PRESENT_FRAG.includes('float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);') &&
+      GLSL_PRESENT_FRAG.includes('min(1.0, (variance - varMin) * varGain) * (1.0 - 0.45 * peakKeep)'),
+    'GLSL_PRESENT_FRAG missing high-speed variance tempering mirror',
+  );
 
   // Mirror of GLSL_PRESENT_FRAG colorMap() using the exact injected COLOR_PALETTES parameters
   const glslColorMapRef = (
@@ -1095,7 +1100,8 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
       b = dominant;
     }
     if (showVariance && variance > M.VARIANCE_MIN) {
-      const m = Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN);
+      const peakKeep = Math.min(1, Math.max(0, (a - 0.62) / 0.38));
+      const m = Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN) * (1 - 0.45 * peakKeep);
       g = g * (1 - m) + M.VARIANCE_GREEN * m;
       r = r * (1 - m * M.VARIANCE_FADE);
       b = b * (1 - m * M.VARIANCE_FADE);
@@ -1387,15 +1393,22 @@ test('2-pass GPU SRI + Console edge enhancement matches CPU console across all g
       cpuSri.set(logCpu);
       gpuSri.set(logGpu);
     }
-    // CPU axial edge enhancement (consolePipeline.ts:716-735)
+    // CPU noise-gated 2D 4-neighbor edge enhancement (consolePipeline.ts)
+    const invSpan = 1 / (0.34 - 0.18);
     for (let li = 0; li < lines; li++) {
       const base = li * samples;
+      const prevBase = (li > 0 ? li - 1 : 0) * samples;
+      const nextBase = (li < lines - 1 ? li + 1 : lines - 1) * samples;
       cpuEdge[base] = cpuSri[base]!;
       cpuEdge[base + samples - 1] = cpuSri[base + samples - 1]!;
       for (let si = 1; si < samples - 1; si++) {
         const c = cpuSri[base + si]!;
-        const m = 0.5 * (cpuSri[base + si - 1]! + cpuSri[base + si + 1]!);
-        const v = c + (c - m) * uEdge;
+        const m =
+          0.325 * (cpuSri[base + si - 1]! + cpuSri[base + si + 1]!) +
+          0.175 * (cpuSri[prevBase + si]! + cpuSri[nextBase + si]!);
+        const gt = c <= 0.18 ? 0 : c >= 0.34 ? 1 : (c - 0.18) * invSpan;
+        const gate = gt * gt * (3 - 2 * gt);
+        const v = c + (c - m) * uEdge * gate;
         cpuEdge[base + si] = v <= 0 ? 0 : v >= 1 ? 1 : v;
       }
     }
@@ -1412,6 +1425,7 @@ test('2-pass GPU SRI + Console edge enhancement matches CPU console across all g
       const consoleSrc =
         GLSL_CONSOLE_FRAG.slice(0, GLSL_CONSOLE_FRAG.indexOf('void main()'))
           .replace('uniform int uSamples;', `#define uSamples ${samples}`)
+          .replace('uniform int uLines;', `#define uLines ${lines}`)
           .replace('uniform float uEdge;', `#define uEdge ${glslFloat(uEdge)}`)
           .replace('uniform float uPersist;', '#define uPersist 0.0')
           .replace('uniform int uGrayMap;', `#define uGrayMap ${gmIdx}`) + fnBody;

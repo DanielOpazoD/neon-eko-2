@@ -52,6 +52,14 @@ export interface ConsoleState {
  * cavity keeps its 50 against 56 instead of falling with the noise.
  */
 export const NOISE_FLOOR = 0.00045;
+/** Far-field receiver-noise rejection ("scanner reject") floor & knee multiplier (mirrored in GLSL_LOG_FRAG). */
+export const REJECT_FLOOR = 0.62;
+export const REJECT_KNEE_SCALE = 1.05;
+/** Noise-gated 2D endocardial edge enhancement parameters (mirrored in GLSL_CONSOLE_FRAG). */
+export const EDGE_GATE_LO = 0.18;
+export const EDGE_GATE_HI = 0.34;
+export const EDGE_AXIAL_WEIGHT = 0.325;
+export const EDGE_LATERAL_WEIGHT = 0.175;
 /**
  * RMS of the white complex receiver noise before the receive response (decision 91). The response has unit energy, so it
  * keeps E|n|², and a complex Gaussian detects to a mean envelope of √π/2 times its RMS: noise alone reads NOISE_FLOOR.
@@ -740,9 +748,15 @@ export function applyConsole(
             }
           }
         }
-        const x = ampEff * tx + nRe[idx]!,
+        const sig = ampEff * tx;
+        const x = sig + nRe[idx]!,
           y = nIm[idx]!;
-        a[idx] = Math.sqrt(x * x + y * y) * (compensation[si] ?? 1);
+        const det = Math.sqrt(x * x + y * y);
+        const s2 = sig * sig;
+        const rej =
+          REJECT_FLOOR +
+          (1 - REJECT_FLOOR) * (s2 / (s2 + REJECT_KNEE_SCALE * NOISE_FLOOR * NOISE_FLOOR));
+        a[idx] = det * rej * (compensation[si] ?? 1);
       }
     }
   }
@@ -764,21 +778,45 @@ export function applyConsole(
     cur = b;
     tmp = a;
   }
-  // 5) edge enhancement (unsharp along samples, mild)
+  // 5) edge enhancement (noise-gated mild 2D 4-neighbor unsharp on 2D frames; 1D axial on M-mode columns)
   if (settings.edgeEnhance > 0) {
     const e = settings.edgeEnhance * 0.8;
-    const k = line ? Math.max(1, Math.round(line.edgeStep)) : 1;
-    for (let li = 0; li < lines; li++) {
-      const base = li * samples;
-      for (let si = k; si < samples - k; si++) {
-        const c = cur[base + si]!;
-        const m = (cur[base + si - k]! + cur[base + si + k]!) * 0.5;
-        const v = c + (c - m) * e;
-        tmp[base + si] = v <= 0 ? 0 : v >= 1 ? 1 : v;
+    if (line) {
+      const k = Math.max(1, Math.round(line.edgeStep));
+      for (let li = 0; li < lines; li++) {
+        const base = li * samples;
+        for (let si = k; si < samples - k; si++) {
+          const c = cur[base + si]!;
+          const m = (cur[base + si - k]! + cur[base + si + k]!) * 0.5;
+          const v = c + (c - m) * e;
+          tmp[base + si] = v <= 0 ? 0 : v >= 1 ? 1 : v;
+        }
+        for (let si = 0; si < k; si++) {
+          tmp[base + si] = cur[base + si]!;
+          tmp[base + samples - 1 - si] = cur[base + samples - 1 - si]!;
+        }
       }
-      for (let si = 0; si < k; si++) {
-        tmp[base + si] = cur[base + si]!;
-        tmp[base + samples - 1 - si] = cur[base + samples - 1 - si]!;
+    } else {
+      const invSpan = 1 / (EDGE_GATE_HI - EDGE_GATE_LO);
+      const lastLine = lines - 1;
+      for (let li = 0; li < lines; li++) {
+        const base = li * samples;
+        const prevBase = (li > 0 ? li - 1 : 0) * samples;
+        const nextBase = (li < lastLine ? li + 1 : lastLine) * samples;
+        if (samples > 0) {
+          tmp[base] = cur[base]!;
+          tmp[base + samples - 1] = cur[base + samples - 1]!;
+        }
+        for (let si = 1; si < samples - 1; si++) {
+          const c = cur[base + si]!;
+          const m =
+            EDGE_AXIAL_WEIGHT * (cur[base + si - 1]! + cur[base + si + 1]!) +
+            EDGE_LATERAL_WEIGHT * (cur[prevBase + si]! + cur[nextBase + si]!);
+          const gt = c <= EDGE_GATE_LO ? 0 : c >= EDGE_GATE_HI ? 1 : (c - EDGE_GATE_LO) * invSpan;
+          const gate = gt * gt * (3 - 2 * gt);
+          const v = c + (c - m) * e * gate;
+          tmp[base + si] = v <= 0 ? 0 : v >= 1 ? 1 : v;
+        }
       }
     }
     const swap = cur;
