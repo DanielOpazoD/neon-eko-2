@@ -6,12 +6,13 @@ import {
 } from '@/clinical/formulas';
 import { currentStudy, hasInvalidTechnique } from '@/education/multiBeat';
 import { measuredRightAtrialPressure } from '@/education/report';
-import { gateOnTarget, type GateContext } from '@/education/technique';
+import { CW_MITRAL_CORE_MIN_MPS, gateOnTarget, type GateContext } from '@/education/technique';
 import { rvVolumeStudy } from '@/education/rvVolumeStudy';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy, type SimpsonPlane } from '@/education/simpsonStudy';
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { GateInfo, SimOutput } from '@/simulator/core/protocol';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
+import { inPhaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
 import {
   getMeasurementSpec,
   MEASUREMENT_SPECS,
@@ -202,19 +203,123 @@ export function nextChainSpecId(
   return next;
 }
 
+export type ContextualGate = GateContext & {
+  phaseAngleDeg?: GateInfo['phaseAngleDeg'];
+};
+
+export interface FrozenContextEvidence {
+  /** False in blind exam mode — strictly disables all neck, phase, PISA, and signal-based filtering. */
+  showViewFeedback?: boolean;
+  /** Visible systolic MR jet neck on a frozen Color frame (`null` = evaluated & absent, `undefined` = unknown). */
+  mitralNeck?: SimOutput['mitralNeck'];
+  /** Visible diastolic AR jet neck on a frozen Color frame (`null` = evaluated & absent, `undefined` = unknown). */
+  aorticNeck?: SimOutput['aorticNeck'];
+  /** Frozen frame cardiac phase (0..1) and beat phase marks, for phase-congruent Color suggestions. */
+  phase?: number;
+  phaseMarks?: PhaseMarks | null;
+  /** Whether the learner explicitly prepared Color Doppler for MR PISA («Preparar PISA»). */
+  pisaPrepared?: boolean;
+}
+
+const COLOR_AR_IDS: ReadonlySet<string> = new Set(['ar-vena-contracta']);
+const COLOR_MR_PRIORITY = ['mr-pisa-radius', 'mr-vena-contracta'] as const;
+
+const CW_AORTIC_OUTFLOW_IDS: ReadonlySet<string> = new Set([
+  'av-vti',
+  'av-vmax',
+  'ar-vmax',
+  'ar-pht',
+  'lvot-peak-velocity',
+]);
+const CW_MR_IDS: ReadonlySet<string> = new Set(['mr-vmax', 'mr-vti']);
+const CW_MITRAL_INFLOW_IDS: ReadonlySet<string> = new Set(['mitral-e', 'mitral-vti', 'mitral-pht']);
+const CW_DIASTOLIC_IDS: ReadonlySet<string> = new Set([
+  'ar-vmax',
+  'ar-pht',
+  'mitral-e',
+  'mitral-vti',
+  'mitral-pht',
+  'ivrt',
+]);
+const CW_SYSTOLIC_IDS: ReadonlySet<string> = new Set([
+  'av-vti',
+  'av-vmax',
+  'lvot-peak-velocity',
+  'mr-vmax',
+  'mr-vti',
+  'tr-vmax',
+]);
+const AORTIC_OUTFLOW_STRUCTURES: ReadonlySet<number> = new Set([
+  Structure.AorticValve,
+  Structure.AorticRoot,
+  Structure.AscendingAorta,
+  Structure.Lvot,
+]);
+const AORTIC_VALVE_ROOT_STRUCTURES: ReadonlySet<number> = new Set([
+  Structure.AorticValve,
+  Structure.AorticRoot,
+  Structure.AscendingAorta,
+]);
+const MITRAL_STRUCTURES: ReadonlySet<number> = new Set([
+  Structure.MitralAnterior,
+  Structure.MitralPosterior,
+  Structure.MitralAnnulus,
+]);
+
 /**
- * At most three labelled measurements to offer on a frozen image: the case's required ones (`requiredIds`), then the
- * sequences of this view and modality, then the other measurements of the view on this modality, leaving out those
- * already on the image (`onImage`). Once all are taken it offers the first three again, for another beat.
+ * Anatomical CW ray compatibility: keeps aortic/outflow rays disjoint from mitral rays on A3C/A5C
+ * (where `LvCavity` or a grazed anterior mitral leaflet otherwise matched unrelated targets).
+ */
+function cwRayCompatible(spec: MeasurementSpec, gate: ContextualGate): boolean {
+  if (gateOnTarget(spec, gate, 'cw') === false) return false;
+  const line = gate.lineStructures;
+  if (line.length === 0) return true;
+  const hasAorticRay = line.some((s) => AORTIC_OUTFLOW_STRUCTURES.has(s));
+  const hasAorticValveOrRoot = line.some((s) => AORTIC_VALVE_ROOT_STRUCTURES.has(s));
+  const hasLa = line.includes(Structure.LaCavity);
+  const hasMitral = line.some((s) => MITRAL_STRUCTURES.has(s));
+
+  if (CW_AORTIC_OUTFLOW_IDS.has(spec.id) && !hasAorticRay) return false;
+  if (CW_MR_IDS.has(spec.id)) {
+    if (hasAorticValveOrRoot && !hasLa) return false;
+    if (!hasLa && !hasMitral) return false;
+  }
+  if (CW_MITRAL_INFLOW_IDS.has(spec.id)) {
+    if (hasAorticValveOrRoot && !hasLa) return false;
+    if (gate.cwMitralCoreMps !== undefined && gate.cwMitralCoreMps < CW_MITRAL_CORE_MIN_MPS) {
+      return false;
+    }
+  }
+  if (spec.id === 'ivrt' && (!hasAorticRay || !hasMitral)) return false;
+  return true;
+}
+
+/** Whether the CW ray carries spectral flow in the cardiac half required by `spec`. */
+function cwPhaseSignalCompatible(spec: MeasurementSpec, gate: ContextualGate): boolean {
+  const pa = gate.phaseAngleDeg;
+  if (!pa) return true;
+  if (CW_DIASTOLIC_IDS.has(spec.id) && pa.diastole === null) return false;
+  if (CW_SYSTOLIC_IDS.has(spec.id) && pa.systole === null) return false;
+  return true;
+}
+
+/**
+ * At most three labelled measurements to offer on a frozen image: clinically congruent with the
+ * acquired view, modality, Doppler ray/signal, and (on Color outside exam mode) visible regurgitant
+ * neck / cardiac phase / PISA state, leaving out those already on the image (`onImage`). Never pads
+ * with unrelated targets when fewer are pertinent; once all pertinent targets are taken, offers them
+ * again for another beat.
  */
 export function contextualSpecs(
   viewId: string | null,
   modality: ImagingModality,
   onImage: readonly Measurement[],
-  gate: GateContext | null = null,
+  gate: ContextualGate | null = null,
   requiredIds: readonly string[] = [],
+  context?: FrozenContextEvidence,
 ): MeasurementSpec[] {
   if (!viewId) return [];
+  const allowClinicalContext = context?.showViewFeedback !== false;
   const chained = MEASURE_CHAINS.flat()
     .map((id) => getMeasurementSpec(id))
     .filter((spec): spec is MeasurementSpec => spec !== undefined && fitsImage(spec, viewId, modality));
@@ -224,27 +329,98 @@ export function contextualSpecs(
     (spec) => spec.modalities.includes(modality) && spec.group !== 'pericardium' && spec.id !== 'lv-basal-a4c',
   );
   let ordered = [...new Set([...chained, ...rest])];
-  // the strip's cursor says which flow it recorded: on the MS case's A4C CW line through the mitral the chips offered
-  // Vmax IT and never the required PHT. Drop what the gate misses, unless that leaves nothing; required ones first
-  const onTarget = gate ? ordered.filter((spec) => gateOnTarget(spec, gate, modality) !== false) : ordered;
-  if (onTarget.length > 0) ordered = onTarget;
-  const required = new Set(requiredIds);
-  ordered = [...ordered.filter((spec) => required.has(spec.id)), ...ordered.filter((spec) => !required.has(spec.id))];
+
+  if (gate) {
+    // Drop measurements missed by the gate/ray (unless nothing matches); on CW outside exam mode,
+    // also separate aortic vs mitral rays and drop targets lacking flow in their cardiac half.
+    const onTarget =
+      modality === 'cw' && allowClinicalContext
+        ? ordered.filter((spec) => cwRayCompatible(spec, gate))
+        : ordered.filter((spec) => gateOnTarget(spec, gate, modality) !== false);
+    if (onTarget.length > 0) ordered = onTarget;
+    if (modality === 'cw' && allowClinicalContext && gate.phaseAngleDeg) {
+      const phaseMatched = ordered.filter((spec) => cwPhaseSignalCompatible(spec, gate));
+      if (phaseMatched.length > 0) ordered = phaseMatched;
+    }
+  }
+
+  if (allowClinicalContext && requiredIds.length > 0) {
+    const required = new Set(requiredIds);
+    ordered = [...ordered.filter((spec) => required.has(spec.id)), ...ordered.filter((spec) => !required.has(spec.id))];
+  }
+
+  if (modality === 'color') {
+    // Color-dedicated regurgitant specs precede dual 2D+Color planimetry (e.g. Área AD on A4C).
+    const isColorOnly = (spec: MeasurementSpec) =>
+      spec.modalities.length === 1 && spec.modalities[0] === 'color';
+    ordered = [
+      ...ordered.filter(isColorOnly),
+      ...ordered.filter((spec) => !isColorOnly(spec)),
+    ];
+
+    if (allowClinicalContext && context) {
+      const hasMitralNeck = Boolean(context.mitralNeck);
+      const hasAorticNeck = Boolean(context.aorticNeck);
+      const pisaPrepared = Boolean(context.pisaPrepared);
+      const marks = context.phaseMarks ?? null;
+      const inSystole =
+        context.phase !== undefined && marks
+          ? inPhaseWindow('systole', context.phase, marks)
+          : null;
+      const inDiastole =
+        context.phase !== undefined && marks
+          ? inPhaseWindow('diastole', context.phase, marks)
+          : null;
+
+      if (hasAorticNeck && !hasMitralNeck && inSystole !== true) {
+        // Diastolic AR frame with aortic neck & no mitral neck: surface VC IAo only (never VC IM / PISA IM).
+        const arOnly = ordered.filter((spec) => COLOR_AR_IDS.has(spec.id));
+        if (arOnly.length > 0) ordered = arOnly;
+      } else if ((hasMitralNeck && inDiastole !== true) || (pisaPrepared && !hasAorticNeck)) {
+        // Systolic MR frame or explicitly prepared PISA: surface PISA IM & VC IM first without irrelevant Área AD / VC IAo.
+        const mrOnly = COLOR_MR_PRIORITY
+          .map((id) => ordered.find((spec) => spec.id === id))
+          .filter((spec): spec is MeasurementSpec => spec !== undefined);
+        if (mrOnly.length > 0) ordered = mrOnly;
+      } else if (context.phase !== undefined && marks) {
+        ordered = [
+          ...ordered.filter((spec) => inPhaseWindow(spec.phase, context.phase!, marks) === true),
+          ...ordered.filter((spec) => inPhaseWindow(spec.phase, context.phase!, marks) !== true),
+        ];
+      }
+    }
+  }
+
   const taken = new Set(onImage.map((m) => m.measurementId));
   const pending = ordered.filter((spec) => !taken.has(spec.id));
   return (pending.length > 0 ? pending : ordered).slice(0, 3);
 }
 
-/** The chips over a frozen image: none in the exam, where they would name the view (decision 154). */
+/** The chips over a frozen image: none in the exam, where they would name the view or hint pathology (decision 154). */
 export function frozenImageSpecs(
   measurements: readonly Measurement[],
   hud: SimOutput | null,
   showViewFeedback: boolean,
   requiredIds: readonly string[] = [],
+  options?: { pisaPrepared?: boolean },
 ): MeasurementSpec[] {
   if (!showViewFeedback || !hud?.frozen || !hud.acquisition) return [];
   const onImage = measurements.filter((m) => measuredOnImage(m, hud));
-  return contextualSpecs(hud.view?.bestViewId ?? null, hud.acquisition.modality, onImage, hud.gate ?? null, requiredIds);
+  return contextualSpecs(
+    hud.view?.bestViewId ?? null,
+    hud.acquisition.modality,
+    onImage,
+    hud.gate ?? null,
+    requiredIds,
+    {
+      showViewFeedback,
+      mitralNeck: hud.mitralNeck,
+      aorticNeck: hud.aorticNeck,
+      phase: hud.phase,
+      phaseMarks: hud.acquisition.phaseMarks ?? null,
+      pisaPrepared: options?.pisaPrepared ?? false,
+    },
+  );
 }
 
 export interface AutoEfChamberSummary {
