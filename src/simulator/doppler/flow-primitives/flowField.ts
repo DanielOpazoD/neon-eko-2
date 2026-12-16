@@ -44,6 +44,7 @@ import {
   FUNNEL_FADE_TO_CM,
   inflowAxial,
   inflowJet,
+  inflowTailFadeCapPhase,
   jetMomentumRadius,
   jetProfile,
   jetReach,
@@ -77,6 +78,7 @@ export {
   conventionalPropagation,
   coronarySinusVelocityMps,
   flowPropagationCmps,
+  inflowTailFadeCapPhase,
   lvotNarrowing,
   mrJetInitialDirection,
   prepareClutterContext,
@@ -153,6 +155,8 @@ export interface FlowFieldParams {
   /** Colour M-mode flow propagation velocity (cm/s) the conventional slope reads, and the filling-wave speed that gives it. */
   inflowPropagationCmps: number;
   inflowWaveCmps: number;
+  /** Adaptive phase-duration cap for late-cycle distal inflow dissipation (preserves the 4 cm Vp horizon). */
+  inflowTailFadeCapPhase?: number;
 }
 
 export function buildFlowParams(
@@ -181,6 +185,21 @@ export function buildFlowParams(
       return hit && q.structure === Structure.LaCavity;
     };
   } : undefined;
+  const inflowPropagationCmps = flowPropagationCmps(c);
+  const inflowWaveCmps = solveInflowWave(
+    tables,
+    c.physiology.mapseCm,
+    heart.lv.lengthCm,
+    tables.mvEffectiveAreaCm2,
+    inflowPropagationCmps,
+  );
+  const inflowTailFadeCap = inflowTailFadeCapPhase(
+    tables,
+    c.physiology.mapseCm,
+    heart.lv.lengthCm,
+    tables.mvEffectiveAreaCm2,
+    inflowWaveCmps,
+  );
   return {
     anatomy,
     atrialBloodAt,
@@ -218,14 +237,9 @@ export function buildFlowParams(
       laReservoir: A.laReservoir,
       ...pulmonaryVeinPeaks(c),
     },
-    inflowPropagationCmps: flowPropagationCmps(c),
-    inflowWaveCmps: solveInflowWave(
-      tables,
-      c.physiology.mapseCm,
-      heart.lv.lengthCm,
-      tables.mvEffectiveAreaCm2,
-      flowPropagationCmps(c),
-    ),
+    inflowPropagationCmps,
+    inflowWaveCmps,
+    inflowTailFadeCapPhase: inflowTailFadeCap,
   };
 }
 
@@ -502,6 +516,7 @@ export function sampleFlow(
       (zr) => inflowAxial(zr, hp.lengthNow, p.mvAreaCm2 < 2.2),
       p.turbulence['mitral-inflow'] ?? 0.04,
       out,
+      p.inflowTailFadeCapPhase,
     );
     // Central leaflet-tip return, before adding the cavity vortex or regurgitation.
     // In this part of the inflow jet the vector is longitudinal in the heart frame.
@@ -858,6 +873,7 @@ export function sampleFlow(
       (zr) => (zr < 1.2 ? 1 : 1 / (1 + (zr - 1.2) / 2.2)) * fadeOut(zr, 4, 5),
       p.turbulence['tricuspid-inflow'] ?? 0.04,
       out,
+      p.inflowTailFadeCapPhase,
     );
 
   // ---- RVOT / pulmonary trunk & branches (systolic ejection + diastolic PR) ----
