@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useSimStore } from '@/app/store';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
-import type { SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
 import { useShallow } from 'zustand/shallow';
 import { autoOptimizeSpectralScale } from './console/spectralAutoOpt';
 import { IconMinus, IconPlus, IconVolume, IconVolumeOff } from './icons';
@@ -147,30 +147,40 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
           value={scaleText}
           less="Bajar escala espectral"
           more="Subir escala espectral"
-          onLess={() =>
-            s.setSpectral(
-              stepSpectralScale(
-                mod,
-                s.spectral.scaleMps,
-                base,
-                limits.spectral.maxScaleMps,
-                -1,
-                Boolean(s.spectral.hprf),
-              ),
-            )
-          }
-          onMore={() =>
-            s.setSpectral(
-              stepSpectralScale(
-                mod,
-                s.spectral.scaleMps,
-                base,
-                limits.spectral.maxScaleMps,
-                1,
-                Boolean(s.spectral.hprf),
-              ),
-            )
-          }
+          onLess={() => {
+            const next = stepSpectralScale(
+              mod,
+              s.spectral.scaleMps,
+              base,
+              limits.spectral.maxScaleMps,
+              -1,
+              Boolean(s.spectral.hprf),
+            );
+            const wf = adaptSpectralWallFilterMps(
+              mod,
+              next.scaleMps,
+              s.spectral.wallFilterMps,
+              s.spectral.scaleMps,
+            );
+            s.setSpectral(wf !== s.spectral.wallFilterMps ? { ...next, wallFilterMps: wf } : next);
+          }}
+          onMore={() => {
+            const next = stepSpectralScale(
+              mod,
+              s.spectral.scaleMps,
+              base,
+              limits.spectral.maxScaleMps,
+              1,
+              Boolean(s.spectral.hprf),
+            );
+            const wf = adaptSpectralWallFilterMps(
+              mod,
+              next.scaleMps,
+              s.spectral.wallFilterMps,
+              s.spectral.scaleMps,
+            );
+            s.setSpectral(wf !== s.spectral.wallFilterMps ? { ...next, wallFilterMps: wf } : next);
+          }}
         />
         <i className="quick-sep" aria-hidden="true" />
         {/* Positive baselineShiftMps lowers the zero baseline on screen (more positive range); negative raises it. */}

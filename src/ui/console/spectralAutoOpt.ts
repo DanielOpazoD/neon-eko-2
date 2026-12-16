@@ -1,5 +1,9 @@
 import { frameBus } from '@/app/frameBus';
 import { useSimStore } from '@/app/store';
+import {
+  adaptSpectralWallFilterMps,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectrum';
 
 /** Spectral Auto leaves a gain this close to 0 dB alone: the learner's own fine adjustment. */
 export const SPECTRAL_AUTO_GAIN_KEEP_DB = 6;
@@ -26,9 +30,21 @@ export async function autoOptimizeSpectralScale(): Promise<boolean> {
   if (st.modality !== 'cw' && Math.abs(setup.frequencyMHz - st.settings.frequencyMHz) > 0.05) {
     st.setSettings({ frequencyMHz: setup.frequencyMHz });
   }
+  const spectralMod: SpectralModality | null =
+    st.modality === 'pw' || st.modality === 'cw' || st.modality === 'tdi' ? st.modality : null;
+  const nextWf =
+    spectralMod && setup.wallFilterMps !== undefined
+      ? adaptSpectralWallFilterMps(
+          spectralMod,
+          setup.scaleMps,
+          st.spectral.wallFilterMps,
+          st.spectral.scaleMps,
+        )
+      : undefined;
   st.setSpectral({
     scaleMps: setup.scaleMps,
     baselineShiftMps: setup.baselineShiftMps,
+    ...(nextWf !== undefined ? { wallFilterMps: nextWf } : {}),
     gainDb: autoSpectralGainDb(st.spectral.gainDb),
   });
   return true;

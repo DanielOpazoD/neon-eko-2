@@ -100,6 +100,47 @@ export function spectralDefaultsFor(m: SpectralModality): SpectralSettings {
   return { ...DEFAULT_SPECTRAL, ...SPECTRAL_MODE_DEFAULTS[m] };
 }
 
+/**
+ * Scale-proportional high-pass wall filter (m/s) for a spectral Doppler acquisition (~3.2 % of CW
+ * scale, ~5.5 % of PW scale, fixed 1 cm/s in TDI). Prevents a wide-scale default filter (e.g.
+ * 20 cm/s for ±6 m/s CW) from carving a wide empty gap above/below the zero baseline once the
+ * velocity scale is narrowed for lower-velocity spectra (normal transmitral CW, aortic CW, RVOT PW).
+ */
+export function recommendedSpectralWallFilterMps(mode: SpectralModality, scaleMps: number): number {
+  if (mode === 'tdi') return SPECTRAL_MODE_DEFAULTS.tdi.wallFilterMps;
+  const safeScale = Math.max(0.1, scaleMps);
+  const raw = mode === 'cw' ? safeScale * 0.032 : safeScale * 0.055;
+  const minWf = mode === 'cw' ? 0.02 : 0.03;
+  const maxWf = mode === 'cw' ? SPECTRAL_MODE_DEFAULTS.cw.wallFilterMps : SPECTRAL_MODE_DEFAULTS.pw.wallFilterMps;
+  return Math.max(minWf, Math.min(maxWf, Math.round(raw * 100) / 100));
+}
+
+/**
+ * Keep the active wall filter proportional as the CW/PW velocity scale changes, without overriding
+ * a custom lower filter or an explicitly disabled (0 m/s) filter. When `prevScaleMps` is supplied:
+ * narrowing caps an oversized filter at the new recommendation, widening raises a filter that was
+ * tracking the previous recommendation (preventing a one-way downward ratchet back to high scales),
+ * and widening never lowers the filter.
+ */
+export function adaptSpectralWallFilterMps(
+  mode: SpectralModality,
+  nextScaleMps: number,
+  currentWallFilterMps: number,
+  prevScaleMps?: number,
+): number {
+  if (mode === 'tdi' || !(currentWallFilterMps > 0)) return currentWallFilterMps;
+  const rec = recommendedSpectralWallFilterMps(mode, nextScaleMps);
+  if (prevScaleMps !== undefined) {
+    if (Math.abs(nextScaleMps - prevScaleMps) < 1e-6) return currentWallFilterMps;
+    if (nextScaleMps > prevScaleMps) {
+      const prevRec = recommendedSpectralWallFilterMps(mode, prevScaleMps);
+      const wasTracking = Math.abs(currentWallFilterMps - prevRec) <= 0.015;
+      return wasTracking && rec > currentWallFilterMps ? rec : currentWallFilterMps;
+    }
+  }
+  return currentWallFilterMps > rec ? rec : currentWallFilterMps;
+}
+
 /** The per-mode part of a set of spectral settings. */
 export function spectralVelocitySetup(s: SpectralSettings): SpectralVelocitySetup {
   return {

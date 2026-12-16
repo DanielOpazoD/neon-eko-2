@@ -69,19 +69,44 @@ export function aimLvotSurvey(frame: CineFrame, view: LvotView): LvotSurveyAim {
   const distal = sites[2]!;
   let colourTarget = distal;
   const base = canonicalControl(getViewTarget(view), heart, thorax);
-  const lateral = beamFrameFromPose(poseFromControl(thorax, base)).lateral;
+  const baseBeam = beamFrameFromPose(poseFromControl(thorax, base));
+  const lateral = baseBeam.lateral;
+  const apex = heartToTorso(heart.frame, { x: 0, y: 0, z: heart.lv.lengthCm });
+  const mitral = heartToTorso(heart.frame, flow.mvCenter);
+  const nearby = [
+    add(distal, scale(lateral, -0.8)),
+    add(distal, scale(lateral, 0.8)),
+    mitral,
+    apex,
+  ];
   let contact = { u: base.u, v: base.v };
-  let bestScore = -Infinity;
-  for (let i = -5; i <= 5; i++) {
-    for (let j = -5; j <= 5; j++) {
-      const skin = clampToIntercostal(thorax, base.u + i * 0.7, base.v + j * 0.7, 0.15);
-      if (windowFromSkin(skin.u, skin.v) !== 'apical') continue;
+  let bestCost = Infinity;
+  // Slide within the apical intercostal window to align with the LVOT axis while penalizing
+  // sector-wide rib/lung shadows, plane tilt, and foreshortening so the survey never lands on a rib.
+  for (let i = -8; i <= 10; i++) {
+    for (let j = -8; j <= 6; j++) {
+      const skin = clampToIntercostal(thorax, base.u + i * 0.35, base.v + j * 0.35, 0.15);
+      if (windowFromSkin(skin.u, skin.v) !== 'apical' || Math.abs(skin.u) > 13.5) continue;
       const origin = poseFromControl(thorax, { ...base, ...skin }).position;
       const ray = normalize(sub(distal, origin));
-      const echo = relativeEchoAmplitude(scene, origin, ray, 1, 0.18, RAYLEIGH_REF_MHZ)(distance(origin, distal));
-      const score = dot(ray, axis) * Math.min(1, echo / 0.6) - 0.0002 * (i * i + j * j);
-      if (score > bestScore) {
-        bestScore = score;
+      const ang = (Math.acos(Math.min(1, Math.abs(dot(ray, axis)))) * 180) / Math.PI;
+      const plane = (Math.asin(Math.min(1, Math.abs(dot(ray, baseBeam.normal)))) * 180) / Math.PI;
+      const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
+      const fore = Math.abs(dot(sub(apex, origin), normal));
+      const dist = distance(baseBeam.origin, origin);
+      const geomCost =
+        2.8 * Math.max(0, ang - 19) + 0.2 * ang + 0.35 * plane + 1.1 * dist + 1.2 * fore;
+      if (geomCost >= bestCost) continue;
+      const transmission = (p: typeof distal) =>
+        relativeEchoAmplitude(scene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
+          distance(origin, p),
+        );
+      const echo = transmission(distal);
+      if (echo < 0.72) continue;
+      const shadow = nearby.reduce((sum, p) => sum + Math.max(0, 0.75 - transmission(p)), 0);
+      const total = geomCost + 25 * shadow + 30 * Math.max(0, 0.85 - echo);
+      if (total < bestCost) {
+        bestCost = total;
         contact = skin;
       }
     }

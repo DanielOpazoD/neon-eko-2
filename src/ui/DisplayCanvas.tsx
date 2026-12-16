@@ -21,7 +21,7 @@ import {
   type SectorPointCm,
 } from '@/simulator/core/anatomicalMmode';
 import type { SimOutput } from '@/simulator/core/protocol';
-import type { SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { hasCursorDepth, isStripModality } from '@/simulator/renderer/modality';
 import { pixelToPolar, polarToPixel } from '@/simulator/renderer/scanConvert';
@@ -556,7 +556,13 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         next.scaleMps !== st.spectral.scaleMps ||
         next.baselineShiftMps !== st.spectral.baselineShiftMps
       ) {
-        st.setSpectral(next);
+        const wf = adaptSpectralWallFilterMps(
+          mod,
+          next.scaleMps,
+          st.spectral.wallFilterMps,
+          st.spectral.scaleMps,
+        );
+        st.setSpectral(wf !== st.spectral.wallFilterMps ? { ...next, wallFilterMps: wf } : next);
       }
       return;
     }

@@ -192,14 +192,14 @@ export function lvIsoTransientCmps(heart: HeartModel, tables: BeatTables, phase:
   const ivcDur = Math.max(0.025, tm.ejectionStartS);
   if (t > 0.004 && t < tm.ejectionStartS - 0.002) {
     const u = (t - 0.004) / Math.max(0.015, ivcDur - 0.006);
-    const amp = Math.min(5.2, 0.44 * heart.physiology.ePrimeSeptalCmps);
+    const amp = Math.min(4.4, 0.4 * heart.physiology.ePrimeSeptalCmps);
     return amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
   }
   if (t > tm.ejectionEndS + 0.004 && t < tm.mitralOpenS - 0.006) {
     const ivrDur = tm.mitralOpenS - tm.ejectionEndS - 0.01;
     if (ivrDur > 0.016) {
       const u = (t - (tm.ejectionEndS + 0.004)) / ivrDur;
-      const amp = Math.min(3.8, 0.32 * heart.physiology.ePrimeSeptalCmps);
+      const amp = Math.min(3.2, 0.29 * heart.physiology.ePrimeSeptalCmps);
       return -amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
     }
   }
@@ -216,14 +216,14 @@ export function rvIsoTransientCmps(heart: HeartModel, tables: BeatTables, phase:
   const ivcDur = Math.max(0.022, tm.pulmonaryOpenS);
   if (t > 0.004 && t < tm.pulmonaryOpenS - 0.002) {
     const u = (t - 0.004) / Math.max(0.015, ivcDur - 0.006);
-    const amp = Math.min(5.4, 0.4 * heart.physiology.sPrimeTricuspidCmps);
+    const amp = Math.min(4.5, 0.35 * heart.physiology.sPrimeTricuspidCmps);
     return amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
   }
   if (t > tm.pulmonaryCloseS + 0.004 && t < tm.tricuspidOpenS - 0.006) {
     const ivrDur = tm.tricuspidOpenS - tm.pulmonaryCloseS - 0.01;
     if (ivrDur > 0.014) {
       const u = (t - (tm.pulmonaryCloseS + 0.004)) / ivrDur;
-      const amp = Math.min(3.4, 0.24 * heart.physiology.sPrimeTricuspidCmps);
+      const amp = Math.min(2.8, 0.21 * heart.physiology.sPrimeTricuspidCmps);
       return -amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
     }
   }

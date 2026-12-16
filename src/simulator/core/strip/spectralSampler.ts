@@ -671,6 +671,7 @@ export function sampleSpectralColumn(
       column,
       inp.gateDepthCm,
       focusCm,
+      isTdi,
     );
     if (timing) timing.spectrumSynthMs += performance.now() - tSynth;
     const tPres = timing ? performance.now() : 0;

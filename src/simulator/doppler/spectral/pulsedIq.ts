@@ -277,6 +277,14 @@ const PACKET = SPECTRAL_BINS;
  * FFT delivers 2× vertical spectral sharpness without blurring rapid accelerations or adding I/Q cost.
  */
 const MAX_SLOW_TIME_WINDOW_S = 0.032;
+/**
+ * Low-PRF tissue Doppler (`isTdi = true`) uses a longer slow-time dwell (~110 ms, ≥ 96 pulses)
+ * paired with a Blackman window (-58 dB sidelobes vs Hann -31.5 dB) so myocardial velocity
+ * resolution stays ~0.6–0.8 cm/s and high-amplitude (+30 dB) stationary diastasis tissue never
+ * leaks spectral sidelobes past the 1 cm/s wall filter.
+ */
+const TDI_MAX_SLOW_TIME_WINDOW_S = 0.11;
+const TDI_MIN_ACTIVE_PULSES = 96;
 const MAX_ACTIVE_PULSES = SPECTRAL_PACKET_PULSES;
 const CW_MAX_ACTIVE_SAMPLES = 256;
 const MIN_ACTIVE_PULSES = 32;
@@ -335,6 +343,7 @@ const cwMergedPool: VelocitySample[] = Array.from({ length: CW_STRATA }, () => (
 }));
 const tonePool: IqTone[] = [];
 const hannCache = new Map<number, { win: Float64Array; power: number }>();
+const blackmanCache = new Map<number, { win: Float64Array; power: number }>();
 function hannWindowFor(len: number): { win: Float64Array; power: number } {
   let entry = hannCache.get(len);
   if (!entry) {
@@ -349,9 +358,26 @@ function hannWindowFor(len: number): { win: Float64Array; power: number } {
   }
   return entry;
 }
+function blackmanWindowFor(len: number): { win: Float64Array; power: number } {
+  let entry = blackmanCache.get(len);
+  if (!entry) {
+    const win = Float64Array.from(
+      { length: len },
+      (_, i) =>
+        0.42 -
+        0.5 * Math.cos((2 * Math.PI * i) / len) +
+        0.08 * Math.cos((4 * Math.PI * i) / len),
+    );
+    let power = 0;
+    for (let i = 0; i < len; i++) power += win[i]! * win[i]!;
+    entry = { win, power };
+    blackmanCache.set(len, entry);
+  }
+  return entry;
+}
 
 /**
- * IQ → Hann window → FFT power → smooth high-pass sampled-frequency wall filter → displayed bins.
+ * IQ → Hann/Blackman window → FFT power → smooth high-pass sampled-frequency wall filter → displayed bins.
  * Depth-dependent PRF cap (`gateDepthCm`) enforces true physical Nyquist aliasing directly during
  * slow-time sampling, and finite sample-volume transit time broadens fast/short-gate echoes naturally.
  */
@@ -364,6 +390,7 @@ export function accumulatePulsedSpectrum(
   out: Float32Array,
   gateDepthCm?: number,
   focusCm = 9,
+  isTdi = false,
 ): void {
   const { prfHz, effectiveScaleMps } = pulsedPacketTiming(
     s.scaleMps,
@@ -374,11 +401,16 @@ export function accumulatePulsedSpectrum(
     Boolean(s.hprf),
   );
   const activePulses = Math.max(
-    MIN_ACTIVE_PULSES,
-    Math.min(MAX_ACTIVE_PULSES, Math.round(prfHz * MAX_SLOW_TIME_WINDOW_S)),
+    isTdi ? TDI_MIN_ACTIVE_PULSES : MIN_ACTIVE_PULSES,
+    Math.min(
+      MAX_ACTIVE_PULSES,
+      Math.round(prfHz * (isTdi ? TDI_MAX_SLOW_TIME_WINDOW_S : MAX_SLOW_TIME_WINDOW_S)),
+    ),
   );
   const activeDurationS = activePulses / prfHz;
-  const { win, power: activeWinPower } = hannWindowFor(activePulses);
+  const { win, power: activeWinPower } = isTdi
+    ? blackmanWindowFor(activePulses)
+    : hannWindowFor(activePulses);
   const activeRe = activePulses === PACKET ? re : re.subarray(0, activePulses);
   const activeIm = activePulses === PACKET ? im : im.subarray(0, activePulses);
   // Display mapping uses the physical Nyquist span when depth-limited so wrapped bins align with the scale.

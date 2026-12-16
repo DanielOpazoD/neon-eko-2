@@ -272,11 +272,19 @@ export function findDopplerTargetFromPolar(
         const vy = paC.y - pvC.y;
         const vl = Math.hypot(vx, vy);
         if (vl > 0.3) {
-          aimX += (vx / vl) * 0.25;
-          aimY += (vy / vl) * 0.25;
+          aimX += (vx / vl) * 0.55;
+          aimY += (vy / vl) * 0.55;
         }
       }
-      const candidates = [...pvCells, ...paCells, ...rvotCells];
+      const interiorPa = paCells.filter(
+        (c) => sameStructClearance(structure, lut, c.li, c.si, Structure.PulmonaryArtery) >= 1,
+      );
+      const candidates =
+        interiorPa.length >= 4
+          ? interiorPa
+          : paCells.length >= 4
+            ? paCells
+            : [...pvCells, ...paCells, ...rvotCells];
       let bestD = Infinity;
       for (const c of candidates) {
         const d = Math.hypot(c.x - aimX, c.y - aimY);

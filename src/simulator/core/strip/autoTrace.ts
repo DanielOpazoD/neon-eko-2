@@ -66,8 +66,27 @@ export function autoTraceSpectralEnvelope(
   /** Envelope velocity (m/s) of column x on one side of the baseline; 0 without signal there. */
   const edgeOn = (x: number, above: boolean): number => {
     const base = x * SPECTRAL_BINS;
+    const wallCut = spectral.wallFilterMps + wallMargin;
     let max = 0;
-    for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, strip[base + b] ?? 0);
+    if (modal) {
+      // Compute PW/TDI peak amplitude strictly on the traced side outside the wall-filter band so
+      // opposite-side myocardial wall-thump clutter never raises detectThr above real blood flow.
+      if (above) {
+        for (let b = Math.floor(baselineBin) - 1; b >= 0; b--) {
+          const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+          if (vBin <= wallCut) continue;
+          max = Math.max(max, strip[base + b] ?? 0);
+        }
+      } else {
+        for (let b = Math.ceil(baselineBin); b < SPECTRAL_BINS; b++) {
+          const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+          if (-vBin <= wallCut) continue;
+          max = Math.max(max, strip[base + b] ?? 0);
+        }
+      }
+    } else {
+      for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, strip[base + b] ?? 0);
+    }
     const detectThr = modal ? envelopeThreshold(max, spectral) : cwEnvelopeThreshold(max, spectral);
     // Bin b is centred at (b + 0.5); linearly interpolate the exact sub-bin threshold crossing.
     let edgeBin = baselineBin;
@@ -145,10 +164,13 @@ export function autoTraceSpectralEnvelope(
         }
       }
     } else if (above) {
-      // PW/TDI modal ridge: walk outward from the brightest bin on that side through contiguous signal.
+      // PW/TDI modal ridge: walk outward from the brightest flow bin outside the wall-filter band
+      // so near-baseline myocardial wall clutter never hijacks a hollow laminar PW spectrum.
       let peak = -1;
       let peakVal = detectThr;
       for (let b = Math.floor(baselineBin) - 1; b >= 0; b--) {
+        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+        if (vBin <= wallCut) continue;
         const val = strip[base + b] ?? 0;
         if (val > peakVal) {
           peakVal = val;
@@ -178,6 +200,8 @@ export function autoTraceSpectralEnvelope(
       let peak = -1;
       let peakVal = detectThr;
       for (let b = Math.ceil(baselineBin); b < SPECTRAL_BINS; b++) {
+        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+        if (-vBin <= wallCut) continue;
         const val = strip[base + b] ?? 0;
         if (val > peakVal) {
           peakVal = val;
