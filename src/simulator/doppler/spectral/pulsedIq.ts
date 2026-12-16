@@ -312,20 +312,30 @@ function cwBuffersFor(fftSize: number): { re: Float64Array; im: Float64Array } {
   return { re: r, im: i };
 }
 const CW_STRATA = 128;
-// Potential-core (q=0) plus 6-point midpoint quadrature of |N(0,1)| for the turbulent shear layer:
-// erythrocytes traversing a stenotic/regurgitant vena contracta potential core remain at peak
-// Bernoulli velocity (crisp outer spectral rim) while the surrounding shear layer fills toward zero.
-const CW_SHEAR_QUANTILES = [
-  0,
-  0.10463261332245658,
-  0.31863936396437514,
-  0.5485222845934818,
-  0.8122178056006126,
-  1.1503493803760079,
-  1.731664400668443,
-] as const;
-const CW_CORE_POWER_SHARE = 0.32;
-const CW_SHEAR_POWER_SHARE = (1 - CW_CORE_POWER_SHARE) / (CW_SHEAR_QUANTILES.length - 1);
+// Potential-core (k=0) plus 12-point uniform velocity-deficit quadrature for the turbulent shear
+// and entrainment layer of a CW jet inside a wider ultrasound beam. In a turbulent free jet sampled
+// across a continuous-wave beam, the narrow vena contracta potential core (u = 1) occupies a modest
+// cross-sectional fraction while the expanding radial shear and downstream entrainment zone
+// (u = v / Vc < 1) contributes monotonically greater beam-weighted scatterer volume toward lower
+// velocities (dA/dv ~ u^(alpha-1), alpha < 1). Energy is strictly conserved across all sub-scatterers.
+const CW_SHEAR_SUB_COUNT = 12;
+const CW_SHEAR_FRACS: readonly number[] = Array.from(
+  { length: CW_SHEAR_SUB_COUNT },
+  (_, i) => (i + 0.5) / CW_SHEAR_SUB_COUNT,
+);
+const CW_SHEAR_WEIGHTS: readonly number[] = (() => {
+  const raw = CW_SHEAR_FRACS.map((s) => 0.14 + 1.56 * Math.pow(s, 1.4));
+  const sum = raw.reduce((acc, w) => acc + w, 0);
+  return raw.map((w) => w / sum);
+})();
+// Potential-core share tapers smoothly from mildly disturbed flow (disp ~ 0.04) down to heavy
+// post-stenotic / regurgitant turbulence (disp >= 0.42), keeping the outer peak rim crisp and
+// auto-traceable while routing ~76% of turbulent backscatter into the physical shear-entrainment fill.
+function cwCorePowerShare(dispersion: number): number {
+  const u = Math.min(1, Math.max(0, (dispersion - 0.04) / 0.38));
+  const s = u * u * (3 - 2 * u);
+  return 0.4 - 0.16 * s; // 0.40 (mild) -> 0.24 (heavy turbulence)
+}
 const cwStrataW = new Float64Array(CW_STRATA);
 const cwStrataV = new Float64Array(CW_STRATA);
 const cwStrataDisp = new Float64Array(CW_STRATA);
@@ -649,14 +659,21 @@ export function accumulateContinuousWaveSpectrum(
       // Laminar blood strata (dispersion < 0.04) stay narrow within one FFT bin; synthesizing a
       // single scatterer per stratum eliminates unphysical multi-tone self-interference across
       // identical frequencies while turbulent strata expand across the potential-core + shear law.
-      const nSub = p.dispersion < 0.04 ? 1 : CW_SHEAR_QUANTILES.length;
+      const nSub = p.dispersion < 0.04 ? 1 : 1 + CW_SHEAR_SUB_COUNT;
+      const coreShare = nSub === 1 ? 1 : cwCorePowerShare(p.dispersion);
+      const shearTotal = 1 - coreShare;
+      // Maximum fractional velocity deficit stays inside (0, 0.88] so lower-velocity entrainment
+      // populates the physical passband rather than collapsing onto zero inside the wall filter.
+      const maxDeficitFrac = Math.min(0.88, 1.35 * p.dispersion);
       for (let k = 0; k < nSub; k++) {
-        const q = nSub === 1 ? 0 : CW_SHEAR_QUANTILES[k]!;
-        const turbulent = Math.min(absV, 0.9 * p.dispersion * absV * q);
+        const deficitFrac = k === 0 ? 0 : maxDeficitFrac * CW_SHEAR_FRACS[k - 1]!;
+        const turbulent = absV * deficitFrac;
         const geometric = aperture * (hash3(j, k, ensemble + 103, packetSeed) - 0.5);
         const v = p.v - signV * turbulent + geometric;
         const kPower =
-          nSub === 1 ? p.weight : p.weight * (k === 0 ? CW_CORE_POWER_SHARE : CW_SHEAR_POWER_SHARE);
+          nSub === 1
+            ? p.weight
+            : p.weight * (k === 0 ? coreShare : shearTotal * CW_SHEAR_WEIGHTS[k - 1]!);
         let slot = tonePool[toneCount];
         if (!slot) {
           slot = {

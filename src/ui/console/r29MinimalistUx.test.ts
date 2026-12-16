@@ -206,17 +206,19 @@ describe('R29 G4 — Minimalist Medir hub (no quick-study-strip, universal view 
     assert.doesNotMatch(badLvot, /auto-view-chip done[^>]*><span>VTI TSVI<\/span>/);
   });
 
-  it('auto-opens only the group(s) matching the active view, running action, sample prompt, or search filter', () => {
+  it('auto-opens only the group(s) matching the active view, modality, running action, sample prompt, or search filter', () => {
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'plax' })), ['plax']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a4c' })), ['lv', 'diastole']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a2c' })), ['lv', 'diastole']);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a4c', modality: '2d' })), ['lv']);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a4c', modality: 'pw' })), ['diastole']);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a2c', modality: '2d' })), ['lv']);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a2c', modality: 'tdi' })), ['diastole']);
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'a5c' })), ['lvot']);
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'a3c' })), ['lvot']);
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'rv-focused' })), ['rv']);
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'psax-av' })), ['rv']);
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'subcostal-ivc' })), ['rv']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: null })), ['plax', 'lv']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'psax-mid' })), ['plax', 'lv']);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: null })), []);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'psax-pm' })), []);
 
     // Active running action opens its group alongside the current view group
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'plax', runningActionId: 'tr-vmax' })), [
