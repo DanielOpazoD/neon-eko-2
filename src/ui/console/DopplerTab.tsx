@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { examClosed, modePolicy } from '@/app/modePolicy';
-import { useHudStore, useSimStore } from '@/app/store';
+import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import { autoOptimizeSpectralScale } from './spectralAutoOpt';
 import {
   AMM_MAX_LENGTH_CM,
@@ -112,6 +112,25 @@ function SweepRow(props: { value: number; onChange: (mmPerS: number) => void; di
   );
 }
 
+/** Views where mitral PISA preparation is clinically supported in live Color Doppler. */
+export const PISA_CAPABLE_VIEWS: ReadonlySet<string> = new Set(['a4c', 'a3c', 'a2c', 'plax']);
+
+/**
+ * Whether «Preparar PISA» is rendered in `DopplerTab`: strictly live Color on a PISA-capable view
+ * outside exam mode (frozen Color defers PISA preparation to `FrozenMeasureStrip` / `ColorBoxNotice`,
+ * avoiding duplicate triggers and keeping diastolic AR frames clean).
+ */
+export function showsDopplerTabPreparePisa(opts: {
+  mode: SimStore['mode'];
+  modality: SimStore['modality'];
+  frozen: boolean;
+  viewId: string | null;
+}): boolean {
+  if (!modePolicy(opts.mode).showViewFeedback) return false;
+  if (opts.modality !== 'color' || opts.frozen) return false;
+  return opts.viewId !== null && PISA_CAPABLE_VIEWS.has(opts.viewId);
+}
+
 /**
  * Streamlined contextual Doppler & M-mode controls rendered inside «Ajustes» whenever modality !== '2d'.
  * Keeps only the 3–5 clinical knobs used during acquisition up front; everything secondary lives in «Avanzado».
@@ -128,6 +147,7 @@ export function DopplerTab() {
       modality: st.modality,
       mode: st.mode,
       preparePisa: st.preparePisa,
+      presetAnim: st.presetAnim,
       resetAnatomicalMmode: st.resetAnatomicalMmode,
       resetColorBox: st.resetColorBox,
       sessionEpoch: st.sessionEpoch,
@@ -139,9 +159,15 @@ export function DopplerTab() {
       setSpectral: st.setSpectral,
       settings: st.settings,
       spectral: st.spectral,
+      targetViewId: st.targetViewId,
       closed: examClosed(st),
     })),
   );
+  const showViewFeedback = modePolicy(s.mode).showViewFeedback;
+  const hudViewId = useHudStore((h) => (showViewFeedback ? (h.hud?.view?.bestViewId ?? null) : null));
+  const effectiveViewId = showViewFeedback
+    ? ((!s.presetAnim ? hudViewId : null) ?? s.targetViewId ?? null)
+    : null;
   const [autoScaleNote, setAutoScaleNote] = useState<string | null>(null);
   useEffect(() => {
     setAutoScaleNote(null);
@@ -205,18 +231,19 @@ export function DopplerTab() {
           onChange={(v) => s.setColor({ baselineShiftMps: v })}
           title={tip('Desplaza la línea base en dirección del chorro (maniobra PISA).')}
         />
-        {modePolicy(s.mode).showViewFeedback && (
+        {showsDopplerTabPreparePisa({
+          mode: s.mode,
+          modality: mod,
+          frozen: s.frozen,
+          viewId: effectiveViewId,
+        }) && (
           <div className="row end">
             <button
               type="button"
               className="ghost"
               disabled={s.closed}
               onClick={() => s.preparePisa(useHudStore.getState().hud)}
-              data-tip={
-                s.frozen
-                  ? 'Desplaza la línea base en postproceso para PISA (Va ≈ 38 cm/s)'
-                  : 'Desplaza la línea base hacia el chorro mitral para PISA (Va ≈ 38 cm/s)'
-              }
+              data-tip="Desplaza la línea base hacia el chorro mitral para PISA (Va ≈ 38 cm/s)"
             >
               Preparar PISA
             </button>
@@ -691,6 +718,11 @@ export function DopplerTab() {
           onChange={(v) => s.setColor({ gainDb: v })}
         />
         <SweepRow value={s.spectral.sweepSpeedMmPerS} disabled={s.closed || s.frozen} onChange={setSweep} />
+        {showViewFeedback && !s.frozen && s.spectral.sweepSpeedMmPerS < 100 && (
+          <p className="small" role="note" data-testid="cmm-sweep-hint">
+            100 mm/s rec. para Vp
+          </p>
+        )}
         <details className="adv">
           <summary>Avanzado</summary>
           <Slider

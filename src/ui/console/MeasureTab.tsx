@@ -609,6 +609,46 @@ export function nextGroupOpenState(
   return updated;
 }
 
+const FOCUSED_STRIP_MODALITIES: ReadonlySet<SimStore['modality']> = new Set([
+  'pw',
+  'cw',
+  'tdi',
+  'm-mode',
+  'cmm',
+]);
+
+/**
+ * Contextual 1-click actions for the «En [Vista]» shortcut row:
+ * - In focused spectral/M-mode modalities (`tdi`, `pw`, `cw`, `m-mode`, `cmm`), keeps ONLY
+ *   actions matching that modality (never padding with unrelated 2D volume buttons).
+ * - In `2d` / `color`, keeps the clean view-relevant shortcuts prioritized by active modality (max 4).
+ */
+export function viewSuggestedAutoActions(
+  viewId: string | null,
+  modality: SimStore['modality'],
+): AutoMeasureActionId[] {
+  if (!viewId) return [];
+  const allIds = Object.keys(AUTO_MEASURE_SPECS) as AutoMeasureActionId[];
+  const direct = allIds.filter((id) => AUTO_MEASURE_SPECS[id].targetViewId === viewId);
+  const accepted = allIds.filter((id) => AUTO_MEASURE_SPECS[id].acceptedViews?.includes(viewId));
+
+  if (FOCUSED_STRIP_MODALITIES.has(modality)) {
+    const matchesMod = (id: AutoMeasureActionId) => AUTO_MEASURE_SPECS[id].targetModality === modality;
+    const directMod = direct.filter(matchesMod);
+    if (directMod.length > 0) return directMod.slice(0, 4);
+    return accepted.filter(matchesMod).slice(0, 4);
+  }
+
+  const candidates = direct.length > 0 ? direct : accepted;
+  return candidates
+    .sort((a, b) => {
+      const aMod = AUTO_MEASURE_SPECS[a].targetModality === modality ? 0 : 1;
+      const bMod = AUTO_MEASURE_SPECS[b].targetModality === modality ? 0 : 1;
+      return aMod - bMod;
+    })
+    .slice(0, 4);
+}
+
 /** Unified 5-group 1-click auto-measurement hub for Practice & Guided modes. */
 export function OneClickAutoHub({
   measurements,
@@ -836,6 +876,10 @@ export function OneClickAutoHub({
     const running = runningActionId === id;
     const value = tileValues[id];
     const done = Boolean(value);
+    const singlePlaneLvDone =
+      !summary.lv.biplane &&
+      (id === 'lv-a4c' || id === 'lv-a2c') &&
+      summary.lv.singleView === (id === 'lv-a4c' ? 'a4c' : 'a2c');
     const resultClass = opts.reviewNoticeId && (id !== 'lvot-vti' || pwQuality?.level !== 'ok') ? ' review' : done ? ' done' : '';
     return (
       <button
@@ -852,7 +896,7 @@ export function OneClickAutoHub({
         {running ? (
           <span className="auto-tile-val">…</span>
         ) : done ? (
-          <span className="auto-tile-val">{value}</span>
+          <span className="auto-tile-val">{singlePlaneLvDone ? '✓' : value}</span>
         ) : (
           <span className="mod-chip">{spec.modalityBadge}</span>
         )}
@@ -895,19 +939,7 @@ export function OneClickAutoHub({
         </p>
       )}
       {!filtering && showViewFeedback && currentViewId && (() => {
-        const allIds = Object.keys(AUTO_MEASURE_SPECS) as AutoMeasureActionId[];
-        const direct = allIds.filter((id) => AUTO_MEASURE_SPECS[id].targetViewId === currentViewId);
-        const candidates =
-          direct.length > 0
-            ? direct
-            : allIds.filter((id) => AUTO_MEASURE_SPECS[id].acceptedViews?.includes(currentViewId));
-        const viewActions = candidates
-          .sort((a, b) => {
-            const aMod = AUTO_MEASURE_SPECS[a].targetModality === modality ? 0 : 1;
-            const bMod = AUTO_MEASURE_SPECS[b].targetModality === modality ? 0 : 1;
-            return aMod - bMod;
-          })
-          .slice(0, 4);
+        const viewActions = viewSuggestedAutoActions(currentViewId, activeModality);
         if (viewActions.length === 0) return null;
         return (
           <div className="auto-view-suggest" data-testid="view-suggested-measures">
@@ -920,6 +952,7 @@ export function OneClickAutoHub({
                 const done = Boolean(val);
                 const review = id === 'lvot-vti' && done && lvotNeedsReview;
                 const compactVal = val ? val.split(' · ')[0] : null;
+                const omitRepeatedLvPct = (id === 'lv-a4c' || id === 'lv-a2c') && !review;
                 const chipClass = review ? ' review' : done ? ' done' : '';
                 return (
                   <button
@@ -932,7 +965,9 @@ export function OneClickAutoHub({
                   >
                     <span>{running ? 'Midiendo…' : spec.shortLabel}</span>
                     {done && !running ? (
-                      <span className="auto-tile-val">{review ? compactVal : `✓ ${compactVal}`}</span>
+                      <span className="auto-tile-val">
+                        {review ? compactVal : omitRepeatedLvPct ? '✓' : `✓ ${compactVal}`}
+                      </span>
                     ) : (
                       <span className="mod-chip">{spec.modalityBadge}</span>
                     )}
