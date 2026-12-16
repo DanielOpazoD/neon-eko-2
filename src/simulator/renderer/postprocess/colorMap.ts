@@ -72,14 +72,13 @@ export const COLOR_MAP = {
   QUIET: 10,
   /**
    * Variance display: keeps normal laminar valves pure BART while giving turbulent jets authentic multi-color mosaics.
-   * Scaled to the range the Kasai estimator really reaches: past the laminar floor (LAMINAR_DECORRELATION) fully
-   * incoherent blood plateaus near 0.5, never 1, so the blend saturates from about 0.53 on (a broad jet reads
-   * green-yellow mosaic) while laminar flow, mostly below 0.1, stays pure red/blue.
+   * Softened slope & headroom prevent mid-variance Kasai plateaus (~0.5) from clipping to flat solid-green bars,
+   * preserving rich red-yellow and cyan-blue aliased peaks inside turbulent plumes.
    */
-  VARIANCE_MIN: 0.2,
-  VARIANCE_GAIN: 3.0,
-  VARIANCE_GREEN: 226,
-  VARIANCE_FADE: 0.28,
+  VARIANCE_MIN: 0.24,
+  VARIANCE_GAIN: 1.95,
+  VARIANCE_GREEN: 204,
+  VARIANCE_FADE: 0.18,
 } as const;
 
 export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
@@ -158,7 +157,10 @@ export const COLOR_BLEND = 0.78;
 export const COLOR_TISSUE_PRIO_LO = 86;
 export const COLOR_TISSUE_PRIO_HI = 154;
 
-/** Share (0..1) of the palette's variance green mixed into a sample: 0 up to VARIANCE_MIN, 1 once saturated. */
+/**
+ * Base share (0..1) of the palette's variance green before high-speed (`|t| → 1`) peak tempering in `colorMap`:
+ * 0 up to VARIANCE_MIN, ramping linearly at VARIANCE_GAIN to 1 once saturated.
+ */
 export function colorVarianceBlend(
   variance: number,
   palette: ColorPaletteId = COLOR_PALETTE_DEFAULT,
@@ -203,8 +205,11 @@ export function colorMap(
     );
     out[2] = dominant;
   }
-  const g = showVariance ? colorVarianceBlend(variance, palette) : 0;
-  if (g > 0) {
+  const gBase = showVariance ? colorVarianceBlend(variance, palette) : 0;
+  if (gBase > 0) {
+    // Temper green blend near |t| -> 1 so high-speed aliased peaks stay rich yellow/red & cyan/blue
+    const peakKeep = Math.min(1, Math.max(0, (a - 0.62) / 0.38));
+    const g = gBase * (1 - 0.45 * peakKeep);
     out[1] = out[1] * (1 - g) + M.VARIANCE_GREEN * g;
     out[0] = out[0] * (1 - g * M.VARIANCE_FADE);
     out[2] = out[2] * (1 - g * M.VARIANCE_FADE);
@@ -271,7 +276,8 @@ ${branches}
     ? vec3(dominant, min(255.0, gBaseT + gRangeT * max(0.0, a - gKnee) * gGain), min(255.0, quiet + qBoostT * hotTip))
     : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA + gRangeA * max(0.0, a - gKnee) * gGain), dominant);
   if (showVariance && variance > varMin) {
-    float g = min(1.0, (variance - varMin) * varGain);
+    float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);
+    float g = min(1.0, (variance - varMin) * varGain) * (1.0 - 0.45 * peakKeep);
     c.g = c.g * (1.0 - g) + varGreen * g;
     c.r = c.r * (1.0 - g * varFade);
     c.b = c.b * (1.0 - g * varFade);

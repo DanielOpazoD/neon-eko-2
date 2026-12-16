@@ -1059,6 +1059,11 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
   for (let i = 0; i < COLOR_PALETTE_IDS.length; i++) {
     assert.ok(GLSL_PRESENT_FRAG.includes(`paletteId == ${i}`), `GLSL_PRESENT_FRAG missing palette branch ${i}`);
   }
+  assert.ok(
+    GLSL_PRESENT_FRAG.includes('float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);') &&
+      GLSL_PRESENT_FRAG.includes('min(1.0, (variance - varMin) * varGain) * (1.0 - 0.45 * peakKeep)'),
+    'GLSL_PRESENT_FRAG missing high-speed variance tempering mirror',
+  );
 
   // Mirror of GLSL_PRESENT_FRAG colorMap() using the exact injected COLOR_PALETTES parameters
   const glslColorMapRef = (
@@ -1095,7 +1100,8 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
       b = dominant;
     }
     if (showVariance && variance > M.VARIANCE_MIN) {
-      const m = Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN);
+      const peakKeep = Math.min(1, Math.max(0, (a - 0.62) / 0.38));
+      const m = Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN) * (1 - 0.45 * peakKeep);
       g = g * (1 - m) + M.VARIANCE_GREEN * m;
       r = r * (1 - m * M.VARIANCE_FADE);
       b = b * (1 - m * M.VARIANCE_FADE);
