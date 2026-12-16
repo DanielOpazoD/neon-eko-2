@@ -952,6 +952,8 @@ export function drawOverlay(
       '#ffc857',
       ms.kind === 'vti' ? stripBaselineY : undefined,
       ms.captureStrip ? hud.strip : undefined,
+      ms.kind === 'vti',
+      ms.measurementId === 'rvot-acceleration-time',
     );
     if (showEditCues) {
       const count = editableVertexCount(ms);
@@ -988,6 +990,22 @@ export function drawOverlay(
     ctx.restore();
   }
   const placedChips: ChipBox[] = [];
+  // Reserve the bottom-left frozen quick-measure / phase bar slot so spectral/2D chips (e.g. Vmax VAo)
+  // never hide underneath `.frozen-measure` or `.chamber-phase-bar` (`left: 10px; bottom: 44px`).
+  if (
+    hud.frozen &&
+    !composingForExport &&
+    !examClosed(st) &&
+    st.activeTool === 'none' &&
+    (modality === '2d' || modality === 'color' || modePolicy(st.mode).showViewFeedback)
+  ) {
+    placedChips.push({
+      left: 6,
+      top: Math.max(0, H - 82),
+      right: Math.max(6, Math.min(W - 170, 380)),
+      bottom: H,
+    });
+  }
   const allowChipDelete = !ui.reviewMode && !examClosed(st);
   const gradeTechnique = modePolicy(st.mode).showViewFeedback && !composingForExport;
   for (const { ms, geometry } of shown) {
@@ -1407,6 +1425,7 @@ function drawGeometry(
   baselineY?: number,
   strip?: StripSweep,
   chronological = kind === 'vti',
+  timeBracket = false,
 ): void {
   if (!pts.length) return;
   const denseVti = kind === 'vti' && pts.length > 24;
@@ -1435,9 +1454,15 @@ function drawGeometry(
     // Auto-traced endocardial contours highlight only the 3 anatomical landmarks (2 annular hinges + apex).
     caliperPts = [pts[0]!, pts[Math.floor(pts.length / 2)]!, pts[pts.length - 1]!];
   }
+  const isTimeBracket = timeBracket && drawPts.length === 2;
+  // Clinical AT time-interval caliper: expand [onset, peak] to a 3-point L-bracket BEFORE wrap
+  // splitting so wrapped beats split cleanly across right → left at peak velocity without flybacks.
+  const polyPts = isTimeBracket
+    ? [drawPts[0]!, { x: drawPts[0]!.x, y: drawPts[1]!.y }, drawPts[1]!]
+    : drawPts;
   const segments = strip
-    ? splitWrappedStripSegments(drawPts, strip, chronological)
-    : [drawPts];
+    ? splitWrappedStripSegments(polyPts, strip, chronological || isTimeBracket)
+    : [polyPts];
   // Dense auto-traced spectral envelopes draw a sleek clinical curve + translucent area fill to the
   // zero baseline, placing caliper crosses only at the active flow boundaries instead of every column.
   if (kind === 'vti' && drawPts.length >= 2 && baselineY !== undefined) {

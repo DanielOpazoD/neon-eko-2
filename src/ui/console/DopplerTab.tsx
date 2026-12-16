@@ -10,6 +10,7 @@ import {
 } from '@/simulator/core/anatomicalMmode';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import {
+  adaptSpectralWallFilterMps,
   PW_HPRF_MAX_SCALE_MPS,
   SPECTRAL_SCALE_RANGE,
   type SpectralModality,
@@ -342,7 +343,17 @@ export function DopplerTab() {
               -maxShift,
               Math.min(maxShift, s.spectral.baselineShiftMps),
             );
-            s.setSpectral({ scaleMps: v, baselineShiftMps: clampedBase });
+            const wf = adaptSpectralWallFilterMps(
+              mod as SpectralModality,
+              v,
+              s.spectral.wallFilterMps,
+              s.spectral.scaleMps,
+            );
+            s.setSpectral({
+              scaleMps: v,
+              baselineShiftMps: clampedBase,
+              ...(wf !== s.spectral.wallFilterMps ? { wallFilterMps: wf } : {}),
+            });
           }}
         />
         {prfStatus && (

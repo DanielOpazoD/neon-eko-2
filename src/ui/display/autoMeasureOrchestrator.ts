@@ -24,6 +24,10 @@ import { patientKey, stripAcquisitionKey } from '@/simulator/core/acquisitionKey
 import type { AutoChamberFailureReason } from '@/simulator/measurements/autoVolume';
 import type { AutoStripMeasureTarget } from '@/simulator/core/strip/autoMeasureStrip';
 import type { DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget';
+import {
+  adaptSpectralWallFilterMps,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectrum';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import {
@@ -330,7 +334,7 @@ const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
   'tdi-lateral',
 ]);
 
-export type OneClickAimFocus = 'default' | 'la' | 'ra' | 'ar';
+export type OneClickAimFocus = 'default' | 'la' | 'ra' | 'ar' | 'rvot';
 export interface OneClickAim {
   pose: ProbeControl;
   focus: OneClickAimFocus;
@@ -340,6 +344,7 @@ function aimFocusForAction(actionId: AutoMeasureActionId): OneClickAimFocus {
   if (actionId === 'la-a4c' || actionId === 'la-a2c') return 'la';
   if (actionId === 'ra-area') return 'ra';
   if (actionId === 'ar-pht') return 'ar';
+  if (actionId === 'rvot-at') return 'rvot';
   return 'default';
 }
 
@@ -769,7 +774,7 @@ async function measureFramedChamber<T extends { ok: true } | { ok: false; reason
   return { ok: false, message: 'Medición cancelada.' };
 }
 
-type OutflowFocus = 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw';
+type OutflowFocus = 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw' | 'av-cw' | 'rvot-pw';
 
 async function outflowProbe(viewId: string, focus?: OutflowFocus) {
   const aim = await frameBus.request({ kind: 'canonicalControl', viewId, focus });
@@ -790,7 +795,7 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
   const current = ownsSession(token);
   const focuses: readonly (OutflowFocus | undefined)[] = forAr
     ? ['ar-cw', 'lvot-pw-intercostal', 'lvot-pw', undefined]
-    : ['lvot-pw-intercostal', 'lvot-pw', undefined];
+    : ['av-cw', 'lvot-pw-intercostal', undefined];
   for (const view of ['a5c', 'a3c']) {
     let best: Candidate | undefined;
     for (const focus of focuses) {
@@ -924,6 +929,7 @@ async function ensureViewReady(
     needsFullBeat?: boolean;
     lvotPw?: (gate:AutoLvotGateSuccess) => void;
     aorticCw?: boolean | 'ar';
+    rvotPw?: boolean;
     desiredPhase?: 'ed' | 'mid-systole' | 'early-diastole' | 'any';
     /** The action measuring here: the LA-focused plane a one-click LA volume left is not this view's for the others. */
     actionId?: AutoMeasureActionId;
@@ -968,7 +974,7 @@ async function ensureViewReady(
   const modalityIs2d = st0.modality === '2d';
 
   // Fast path: already cleanly on target 2D view with matching posture
-  if (!opts.lvotPw && !opts.aorticCw && postureMatches && viewMatches && modalityIs2d) {
+  if (!opts.lvotPw && !opts.aorticCw && !opts.rvotPw && postureMatches && viewMatches && modalityIs2d) {
     if (opts.needsFullBeat) {
       const rr = Math.max(0.55, hud0.rrS || 0.85);
       const cineSpan = hud0.cineWindow ? hud0.cineWindow.endS - hud0.cineWindow.startS : 0;
@@ -1029,6 +1035,30 @@ async function ensureViewReady(
     if (!gate) return false;
     opts.lvotPw(gate);
     return true;
+  }
+  if (opts.rvotPw) {
+    emit('Alineando el haz con el TSVD y la arteria pulmonar…');
+    const aim = await outflowProbe('psax-av', 'rvot-pw');
+    if (isCancelled(token)) return false;
+    if (aim) {
+      oneClickAim = { pose: { ...aim.probe }, focus: 'rvot' };
+      positionOutflowProbe('psax-av', aim.probe, aim.minDepthCm);
+      const startFrame = useHudStore.getState().hud?.frameId ?? 0;
+      return waitUntil(
+        () => {
+          const h = useHudStore.getState().hud;
+          return (
+            acquiredForStudy(h, study) &&
+            !h.frozen &&
+            h.frameId >= startFrame + 3 &&
+            sameCineProbePosition(h.acquisition.probe, aim.probe, true)
+          );
+        },
+        3200,
+        token,
+        liveFrame,
+      );
+    }
   }
 
   // Animate probe smoothly to target canonical window if not already centered on it
@@ -1404,12 +1434,35 @@ async function adaptStripForMeasurement(
       setup &&
       Math.abs(setup.baselineShiftMps - acquiredShift) >
         (tight ? 0.001 : Math.max(0.006, 0.08 * setup.scaleMps));
+    const frozenFits = state.frozen && Boolean(setup?.currentFits);
     const freqChanged =
-      setup && Math.abs(setup.frequencyMHz - hud.acquisition.settings.frequencyMHz) > 0.01;
+      !frozenFits &&
+      setup &&
+      Math.abs(setup.frequencyMHz - hud.acquisition.settings.frequencyMHz) > 0.01;
+    const spectralMod: SpectralModality | null =
+      pipe.expectedModality === 'pw' || pipe.expectedModality === 'cw' || pipe.expectedModality === 'tdi'
+        ? pipe.expectedModality
+        : null;
+    const targetWf =
+      spectralMod && setup?.wallFilterMps !== undefined
+        ? adaptSpectralWallFilterMps(
+            spectralMod,
+            setup.scaleMps,
+            hud.acquisition.spectral.wallFilterMps,
+            acquiredWidth,
+          )
+        : undefined;
+    // Only restart a live strip for an oversized wall filter (> 2.5 cm/s above the scale-adapted
+    // target) so default PW 1.0 / CW 6.0 and already-fitting frozen/exam strips never re-acquire.
+    const wfChanged =
+      !frozenFits &&
+      targetWf !== undefined &&
+      hud.acquisition.spectral.wallFilterMps > targetWf + 0.025;
     const change =
       widthChanged ||
       baselineChanged ||
       freqChanged ||
+      wfChanged ||
       disableGhosts ||
       spatialDepth !== hud.acquisition.settings.depthCm ||
       sweep !== (hud.strip.sweepSpeedMmPerS ?? state.spectral.sweepSpeedMmPerS);
@@ -1438,7 +1491,13 @@ async function adaptStripForMeasurement(
       });
     state.setSpectral({
       sweepSpeedMmPerS: sweep,
-      ...(setup ? { scaleMps: setup.scaleMps, baselineShiftMps: setup.baselineShiftMps } : {}),
+      ...(setup
+        ? {
+            scaleMps: setup.scaleMps,
+            baselineShiftMps: setup.baselineShiftMps,
+            ...(targetWf !== undefined ? { wallFilterMps: targetWf } : {}),
+          }
+        : {}),
       ...(disableGhosts ? { hprf: false } : {}),
     });
     if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
@@ -1551,7 +1610,11 @@ async function acquireLvotCw(
   const gate = aim.cwGate;
   state.setModality('cw');
   state.setCursor(gate.thetaRad, gate.depthCm);
-  state.setSpectral({ sweepSpeedMmPerS: 25 });
+  const prevScale = useSimStore.getState().spectral.scaleMps;
+  state.setSpectral({
+    sweepSpeedMmPerS: 25,
+    ...(prevScale >= 5.5 ? { scaleMps: 2.8, baselineShiftMps: -1.6, wallFilterMps: 0.09 } : {}),
+  });
   const aimed = await waitUntil(
     () => {
       const a = useHudStore.getState().hud?.acquisition;
@@ -1665,6 +1728,14 @@ async function acquireLvotWindow(
   placeAppProbe(clampProbe(aim.pwControl), [view], null);
   state.setModality('pw');
   state.setSettings({ frequencyMHz: 1.5 });
+  state.setSpectral({
+    gateLengthCm: 0.22,
+    hprf: false,
+    sweepSpeedMmPerS: 25,
+    scaleMps: 1.0,
+    baselineShiftMps: -0.5,
+    wallFilterMps: 0.04,
+  });
   for (const {index:i,gate} of lvotSurveySequence(aim)) {
     if (i === 0 && pw[0]?.speedMps != null && !pw[0].aliased) continue;
     const label = name + ' · PW ' + LVOT_PW_LABELS[i] + ' (' + gate.depthCm.toFixed(1) + ' cm)';
@@ -2278,8 +2349,8 @@ export async function runGuidedAutoMeasure(
       viewId,
       spec.posture,
       'expiration',
-      { aorticCw: actionId === 'ar-pht' ? 'ar' : actionId === 'av-vti', lvotPw: actionId === 'lvot-vti' ? gate => { selectedPwGate = gate; } : undefined, needsFullBeat: ['mitral-ea', 'tdi-septal', 'tdi-lateral', 'rv-s-prime', 'tapse'].includes(actionId),
-        desiredPhase: pipe.desired2dPhase },
+      { aorticCw: actionId === 'ar-pht' ? 'ar' : actionId === 'av-vti', rvotPw: actionId === 'rvot-at', lvotPw: actionId === 'lvot-vti' ? gate => { selectedPwGate = gate; } : undefined, needsFullBeat: ['mitral-ea', 'tdi-septal', 'tdi-lateral', 'rv-s-prime', 'tapse'].includes(actionId),
+        desiredPhase: pipe.desired2dPhase, actionId },
       token,
       emit,
     );

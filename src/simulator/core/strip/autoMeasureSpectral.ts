@@ -521,13 +521,15 @@ export function autoMeasureRvotAt(
   }
 
   const startCol = Math.floor(traced.x0 / traced.pixelsPerColumn);
+  const peakSign = (raw[peakIdx] ?? 0) < 0 ? -1 : 1;
   return {
     ok: true,
     target: 'rvot-at',
     beatIndex: traced.beatIndex,
     onsetXPx: (((startCol + onsetIdx) % cols) + 0.5) * traced.pixelsPerColumn,
     peakXPx: (((startCol + peakIdx) % cols) + 0.5) * traced.pixelsPerColumn,
-    peakVelocityMps: raw[peakIdx]!,
+    // Place the peak marker on the smoothed dome apex rather than noisy outer fringe speckle.
+    peakVelocityMps: peakSign * (sm[peakIdx] ?? Math.abs(raw[peakIdx]!)),
     atMs,
     vtiCm: traced.vtiCm,
   };

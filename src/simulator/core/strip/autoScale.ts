@@ -1,6 +1,7 @@
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import {
   PW_HPRF_MAX_SCALE_MPS,
+  recommendedSpectralWallFilterMps,
   SPECTRAL_BINS,
   SPECTRAL_SCALE_RANGE,
   type SpectralModality,
@@ -16,6 +17,8 @@ export interface AutoStripScale {
   scaleMps: number;
   baselineShiftMps: number;
   frequencyMHz: number;
+  /** Scale-proportional wall filter (m/s) so narrowed CW/PW spectra connect cleanly to baseline 0. */
+  wallFilterMps?: number;
   fits: boolean;
   currentFits: boolean;
 }
@@ -76,7 +79,7 @@ export function scaleForRange(
   const range = SPECTRAL_SCALE_RANGE[mode];
   const hprf = mode === 'pw' && Boolean(acq.spectral.hprf);
   const maxAllowed = hprf ? PW_HPRF_MAX_SCALE_MPS : range.max;
-  let frequencyMHz = acq.frequencyMHz;
+  let frequencyMHz = mode === 'tdi' ? Math.max(2.5, acq.frequencyMHz) : acq.frequencyMHz;
   let maxScale = maxAllowed;
   if (mode !== 'cw') {
     // Keep the sample volume at the chosen depth. When HPRF is on, honor its expanded PRF ceiling
@@ -132,10 +135,12 @@ export function scaleForRange(
     scaleMps + baselineShiftMps + recSlack,
     1.03,
   );
+  const wallFilterMps = recommendedSpectralWallFilterMps(mode, scaleMps);
   return {
     scaleMps,
     baselineShiftMps,
     frequencyMHz,
+    wallFilterMps,
     currentFits,
     fits,
   };

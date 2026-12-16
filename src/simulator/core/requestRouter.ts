@@ -1,5 +1,5 @@
 import { focusLvotPw, gateFromEjectionCine, pwViewInEjection } from '@/simulator/measurements/lvotPwAcquisition';
-import { aorticCwCursorFromCine, focusArCw } from '@/simulator/measurements/aorticCwAcquisition';
+import { aorticCwCursorFromCine, focusArCw, focusAvCw, focusRvotPw } from '@/simulator/measurements/aorticCwAcquisition';
 import { aimLvotSurvey } from '@/simulator/measurements/lvotSurvey';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
@@ -231,6 +231,23 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;
       return { kind: 'canonicalControl', ...focusArCw(frame, control) };
+    }
+    if (req.focus === 'av-cw' && (view.id === 'a5c' || view.id === 'a3c')) {
+      const frame = ctx.displayedFrame ?? ctx.cine.newest;
+      if (!frame) return null;
+      return { kind: 'canonicalControl', ...focusAvCw(frame, control) };
+    }
+    if (req.focus === 'rvot-pw' && view.id === 'psax-av' && !rodero) {
+      const frame = ctx.displayedFrame ?? ctx.cine.newest;
+      if (!frame) return null;
+      const pvPhase =
+        (ctx.tables.timings.pulmonaryOpenS +
+          0.4 * (ctx.tables.timings.pulmonaryCloseS - ctx.tables.timings.pulmonaryOpenS)) /
+        ctx.tables.rrS;
+      return {
+        kind: 'canonicalControl',
+        ...focusRvotPw(frame, control, viewScoreAt(ctx, 'psax-av', pvPhase)),
+      };
     }
     if (view.id === 'rv-focused' && req.focus !== 'ra') {
       if (rodero) {
