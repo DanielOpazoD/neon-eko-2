@@ -57,19 +57,8 @@ export function autoMeasureTapse(
   }
 
   const sampleCm = depthCm / samples;
-  const validHint = hintDepthCm >= 5 && hintDepthCm <= depthCm - 0.8 ? hintDepthCm : depthCm * 0.72;
-  const rTopCm = Math.max(3.0, validHint - 3.9);
-  const rBotCm = Math.min(depthCm - 0.4, validHint + 0.7);
-  const sTop = Math.max(2, Math.floor(rTopCm / sampleCm));
-  const sBot = Math.min(samples - 3, Math.ceil(rBotCm / sampleCm));
-  if (sBot - sTop < 20) {
-    return {
-      ok: false,
-      target: 'tapse',
-      reason: 'no-signal',
-      message: 'La profundidad actual recorta el anillo tricuspídeo. Aumenta la profundidad.',
-    };
-  }
+  const fallbackHint = hintDepthCm >= 5 && hintDepthCm <= depthCm - 0.8 ? hintDepthCm : depthCm * 0.72;
+  let hadValidBand = false;
 
   for (const cand of candidates) {
     const edCols: number[] = [];
@@ -91,8 +80,44 @@ export function autoMeasureTapse(
     while (last + 1 <= cand.c1 && stripPhase[last + 1]! <= Math.min(0.72, esPhase + 0.055)) last++;
     const observed = annulus && Array.from({ length: last - first + 1 }, (_, x) =>
       annulus(stripSampleTime[first + x]!));
-    const hinge = observed?.every((r): r is number => r !== undefined && Number.isFinite(r))
-      ? observed : undefined;
+    const hingeInBounds =
+      observed !== undefined &&
+      observed.length > 0 &&
+      observed.every(
+        (r): r is number =>
+          r !== undefined && Number.isFinite(r) && r >= 3.0 && r <= depthCm - 0.4,
+      );
+    const hinge =
+      hingeInBounds && observed[0]! >= 5 && observed[0]! <= depthCm - 0.6
+        ? observed
+        : undefined;
+
+    // Prefer co-acquired B-mode cine ED depth over a potentially stale manual gateDepthCm (e.g. 9.0 cm).
+    let cineEdHint: number | undefined;
+    if (annulus) {
+      const edSamples: number[] = [];
+      for (const c of edCols) {
+        const d = annulus(stripSampleTime[c]!);
+        if (d !== undefined && Number.isFinite(d) && d >= 5 && d <= depthCm - 0.6) edSamples.push(d);
+      }
+      if (edSamples.length > 0) {
+        edSamples.sort((a, b) => a - b);
+        cineEdHint = edSamples[Math.floor(edSamples.length / 2)]!;
+      } else if (hinge) {
+        cineEdHint = hinge[0]!;
+      }
+    }
+    const validHint =
+      cineEdHint !== undefined && cineEdHint >= 5 && cineEdHint <= depthCm - 0.6
+        ? cineEdHint
+        : fallbackHint;
+    const rTopCm = Math.max(3.0, validHint - 3.9);
+    const rBotCm = Math.min(depthCm - 0.4, validHint + 0.7);
+    const sTop = Math.max(2, Math.floor(rTopCm / sampleCm));
+    const sBot = Math.min(samples - 3, Math.ceil(rBotCm / sampleCm));
+    if (sBot - sTop < 20) continue;
+    hadValidBand = true;
+
     const seeds = annularBandSeeds(grey, cols, sTop, sBot, sampleCm, validHint, rTopCm, edCols, esCols);
     // A continuous hinge on the co-acquired B-mode cine can guide a dim M-line.
     // Both calipers still have to land on a moving echo in the actual M-mode strip.
@@ -125,6 +150,19 @@ export function autoMeasureTapse(
         ed: { xPx: (ed.column + 0.5) * pixelsPerColumn, depthCm: ed.depth },
         es: { xPx: (es.column + 0.5) * pixelsPerColumn, depthCm: es.depth },
         tapseCm: ed.depth - es.depth,
+      };
+    }
+  }
+
+  if (!hadValidBand && candidates.length > 0) {
+    const rTopCheck = Math.max(3.0, fallbackHint - 3.9);
+    const rBotCheck = Math.min(depthCm - 0.4, fallbackHint + 0.7);
+    if (Math.min(samples - 3, Math.ceil(rBotCheck / sampleCm)) - Math.max(2, Math.floor(rTopCheck / sampleCm)) < 20) {
+      return {
+        ok: false,
+        target: 'tapse',
+        reason: 'no-signal',
+        message: 'La profundidad actual recorta el anillo tricuspídeo. Aumenta la profundidad.',
       };
     }
   }
@@ -247,6 +285,7 @@ function trackAnnularEdge(
   if (width < 6) return null;
   const radius = Math.max(1, Math.round(0.13 / spacing));
   const edge = new Float32Array(height * width);
+  const above = new Float32Array(height * width);
   const sum = new Float64Array(samples + 1);
   const depth = (k: number) => (top + k + 0.5) * spacing;
   for (let x = 0; x < width; x++) {
@@ -263,7 +302,9 @@ function trackAnnularEdge(
     };
     for (let k = 0; k < height; k++) {
       const s = top + k;
-      edge[x * height + k] = avg(s, s + 2 * radius + 1) - avg(s - 2 * radius, s + 1);
+      const aboveMean = avg(s - 2 * radius, s + 1);
+      above[x * height + k] = aboveMean;
+      edge[x * height + k] = avg(s, s + 2 * radius + 1) - aboveMean;
     }
   }
   // Subtract stationary interfaces (pericardium, chest wall) before tracking.
@@ -277,7 +318,7 @@ function trackAnnularEdge(
   }
   let cineDepth: number[] | undefined;
   if (reference) {
-    const offset = leadingEdgeOffset(edge, stationary, height, spacing, top, reference);
+    const offset = leadingEdgeOffset(edge, above, stationary, height, spacing, top, reference);
     cineDepth = reference.map((r) => r + offset);
     edSeed = cineDepth[0]!;
     esSeed = cineDepth[width - 1]!;
@@ -360,9 +401,12 @@ function trackAnnularEdge(
 }
 
 /** Find the consistent bright blood-to-annulus edge near the observed insertion. A fixed
- * offset represents the separation of the B-mode hinge centre and the M-mode leading edge. */
+ * offset represents the separation of the B-mode hinge centre and the M-mode leading edge.
+ * Positive blood-to-tissue transitions are weighted by dark-blood precedence immediately above
+ * so the caliper locks onto the inner blood-to-annulus edge rather than deeper RA/pericardial echoes. */
 function leadingEdgeOffset(
   edge: Float32Array,
+  above: Float32Array,
   stationary: Float32Array,
   height: number,
   spacing: number,
@@ -370,6 +414,15 @@ function leadingEdgeOffset(
   reference: number[],
 ) {
   const rows = reference.map((r) => Math.round(r / spacing - top - 0.5));
+  const bloodVals: number[] = [];
+  const bgHi = Math.min(height - 1, Math.max(2, Math.floor(0.8 / spacing)));
+  const xStep = Math.max(1, Math.floor(rows.length / 12));
+  for (let x = 0; x < rows.length; x += xStep) {
+    for (let k = 0; k <= bgHi; k += 2) bloodVals.push(above[x * height + k]!);
+  }
+  bloodVals.sort((a, b) => a - b);
+  const bloodFloor = bloodVals.length ? bloodVals[Math.floor(bloodVals.length * 0.25)]! : 25;
+
   let bestScore = -Infinity,
     offset = 0;
   for (let d = -Math.ceil(0.45 / spacing); d <= Math.ceil(0.16 / spacing); d++) {
@@ -377,7 +430,14 @@ function leadingEdgeOffset(
     for (let x = 0; x < rows.length; x++) {
       const k = rows[x]! + d;
       if (k < 0 || k >= height) continue;
-      score += Math.max(-15, Math.min(65, edge[x * height + k]! - stationary[k]!));
+      const g = edge[x * height + k]! - stationary[k]!;
+      if (g > 0) {
+        const excessAbove = Math.max(0, above[x * height + k]! - (bloodFloor + 18));
+        const darkWeight = Math.max(0.25, 1 - excessAbove / 80);
+        score += Math.min(65, g) * darkWeight;
+      } else {
+        score += Math.max(-15, g);
+      }
     }
     score = score / rows.length - 8 * Math.abs(d * spacing + 0.08);
     if (score > bestScore) {
