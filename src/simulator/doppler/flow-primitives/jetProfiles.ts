@@ -179,9 +179,48 @@ export function convergenceWeight(
 }
 
 /**
+ * Maximum duration (s) of late-cycle distal inflow dissipation, matching `lvVortexState`'s
+ * 60 ms pre-QRS roll-off so delayed mid/apical inflow smoothly dissipates before phase 1 → 0 wrap.
+ */
+export const INFLOW_TAIL_FADE_MAX_S = 0.06;
+
+/**
+ * Minimum post-horizon cycle margin (s) required to preserve both an exact +4 cm Vp reading and
+ * smooth pre-QRS dissipation; narrower margins (extreme tachycardia / short AF beats where
+ * `solveInflowWave` sits on the rrS discontinuity) fall back to a diastole-anchored roll-off.
+ */
+const MIN_VP_TAIL_FADE_S = 0.008;
+
+/** Diastole-anchored fallback dissipation window (s), guaranteed >= 17.5 ms by `mitralOpenS <= rrS - 0.05`. */
+function inflowDiastoleFallbackS(tables: BeatTables): number {
+  const openS = tables.timings.mitralOpenS;
+  if (!Number.isFinite(openS)) return 0;
+  const diastoleS = Math.max(0, tables.rrS - openS);
+  return Math.min(0.025, 0.35 * diastoleS);
+}
+
+/**
+ * O(1) conservative phase-duration cap for late-cycle distal inflow dissipation when callers invoke
+ * `inflowFlow` directly without a precomputed per-beat horizon cap from `inflowTailFadeCapPhase`.
+ */
+function defaultInflowTailFadeCapPhase(tables: BeatTables, waveCmps: number): number {
+  if (!(tables.rrS > 0) || !Number.isFinite(tables.rrS)) return 0;
+  const tm = tables.timings;
+  const approxHorizonS = tm.mitralOpenS + 0.85 * tm.eAccelS + 4.1 / Math.max(5, waveCmps);
+  const remS = tables.rrS - approxHorizonS;
+  const capS =
+    Number.isFinite(remS) && remS >= MIN_VP_TAIL_FADE_S
+      ? Math.min(INFLOW_TAIL_FADE_MAX_S, remS)
+      : inflowDiastoleFallbackS(tables);
+  return Math.max(0, capS) / tables.rrS;
+}
+
+/**
  * Inflow (mL/s) that left the leaflet tips when the filling wave now `zr` cm beyond an atrioventricular annulus was there
  * (decision 102): the wave takes (zr − INFLOW_CORE_CM)/speed to arrive. Zero for a wave that would have left before the
- * beat began, when the ventricle already contracts.
+ * beat began, when the ventricle already contracts. Beyond `INFLOW_CORE_CM`, delayed distal flow smoothly dissipates to 0
+ * over the final `fadePhase` before phase wraps 1 → 0 so colour M-mode never exhibits a beat-boundary vertical cliff, while
+ * preserving leaflet-tip inflow (`zr <= INFLOW_CORE_CM`) and the 4 cm Vp measurement horizon identically.
  */
 export function inflowFlow(
   tables: BeatTables,
@@ -189,9 +228,32 @@ export function inflowFlow(
   zr: number,
   waveCmps: number,
   table: Float32Array = tables.mitralFlowMlps,
+  maxFadePhase?: number,
 ): number {
-  const delayed = phase - Math.max(0, zr - INFLOW_CORE_CM) / (waveCmps * tables.rrS);
-  return delayed < 0 ? 0 : sampleTable(table, delayed);
+  const p = ((phase % 1) + 1) % 1;
+  if (!Number.isFinite(p) || !Number.isFinite(zr)) return 0;
+  const distCm = zr - INFLOW_CORE_CM;
+  if (distCm <= 0) return sampleTable(table, p);
+  if (!(waveCmps > 0) || !Number.isFinite(waveCmps) || !(tables.rrS > 0) || !Number.isFinite(tables.rrS)) {
+    return 0;
+  }
+  const delayS = distCm / waveCmps;
+  const delayed = p - delayS / tables.rrS;
+  // Guard the first half-bin so short AF beats with nonzero end-diastolic inflow cannot wrap table[n - 1] into early systole.
+  if (delayed <= 0.5 / table.length) return 0;
+  const q = sampleTable(table, delayed);
+  if (q <= 0) return 0;
+  const capPhase =
+    maxFadePhase !== undefined && Number.isFinite(maxFadePhase)
+      ? Math.max(0, maxFadePhase)
+      : defaultInflowTailFadeCapPhase(tables, waveCmps);
+  if (capPhase <= 1e-6) return q;
+  // Shallower depths (distCm < 4 cm) finish their E-wave crossing at least (4 - distCm)/waveCmps earlier than the
+  // +4 cm Vp horizon, so they retain a wider smooth fade budget even at 100 bpm without touching any Vp station.
+  const localCapPhase = capPhase + Math.max(0, 4 / waveCmps - delayS) / tables.rrS;
+  const fadePhase = Math.min(localCapPhase, Math.min(INFLOW_TAIL_FADE_MAX_S, delayS) / tables.rrS);
+  if (fadePhase <= 1e-6 || p <= 1 - fadePhase) return q;
+  return q * (1 - smoothstep(1 - fadePhase, 1, p));
 }
 
 /**
@@ -212,6 +274,7 @@ export function inflowJet(
   axial: (zr: number) => number,
   turbulence: number,
   out: FlowSample,
+  maxFadePhase?: number,
 ): void {
   const rho = Math.hypot(dx, dy);
   const re = Math.sqrt(areaCm2 / Math.PI);
@@ -221,7 +284,7 @@ export function inflowJet(
     const up = -zr;
     const d = Math.hypot(rho, up);
     if (d >= FUNNEL_FADE_TO_CM) return;
-    const q = inflowFlow(tables, phase, 0, waveCmps, table);
+    const q = inflowFlow(tables, phase, 0, waveCmps, table, maxFadePhase);
     if (q <= 1) return;
     const rFunnel = re * 0.96 * (1 + 0.36 * up);
     const rNorm = Math.min(1.5, rho / Math.max(0.25, rFunnel));
@@ -273,7 +336,7 @@ export function inflowJet(
   const shearS = tipU > 0 ? zr * (1 - 0.62 * tipU) : zr;
   const jetShear = isStenoticAv ? FAST_JET_SHEAR : SLOW_SHEAR;
   if (rho >= jetReach(rHalf, shearS, jetShear)) return;
-  const q = inflowFlow(tables, phase, Math.hypot(zr, rho), waveCmps, table);
+  const q = inflowFlow(tables, phase, Math.hypot(zr, rho), waveCmps, table, maxFadePhase);
   if (q <= 1) return;
   const rNorm = Math.min(1.5, rho / Math.max(0.25, rHalf));
   const rNorm2 = rNorm * rNorm;
@@ -470,18 +533,14 @@ export function sampleLvDiastolicVortex(
   }
 }
 
-/**
- * Conventional colour M-mode slope (cm/s) of an inflow wave travelling at `waveCmps`, on the inflow axis at a fixed
- * position as an M-mode line sees it: from the leaflet tips at valve opening to 4 cm beyond them, the first time the
- * velocity reaches half the early-filling maximum at the tips, fitted against depth.
- */
-export function conventionalPropagation(
+function analyzeConventionalPropagation(
   tables: BeatTables,
   mapseCm: number,
   lvLengthCm: number,
   mvAreaCm2: number,
   waveCmps: number,
-): number {
+  maxFadePhase: number,
+): { vpCmps: number; horizonS: number } {
   const tm = tables.timings;
   const velocity = (z: number, t: number): number => {
     const phase = t / tables.rrS;
@@ -489,7 +548,9 @@ export function conventionalPropagation(
     const zr = z - zAnn;
     if (zr < 0) return 0;
     return (
-      (inflowFlow(tables, phase, zr, waveCmps) / mvAreaCm2 / 100) *
+      (inflowFlow(tables, phase, zr, waveCmps, tables.mitralFlowMlps, maxFadePhase) /
+        mvAreaCm2 /
+        100) *
       inflowAxial(zr, lvLengthCm - zAnn, mvAreaCm2 < 2.2)
     );
   };
@@ -502,12 +563,20 @@ export function conventionalPropagation(
   const tEnd = tables.rrS;
   const tips = mapseCm * sampleTable(tables.longitudinal, t0 / tables.rrS) + INFLOW_CORE_CM;
   let vMax = 0;
-  for (let t = t0; t < eEnd; t += 0.001) vMax = Math.max(vMax, velocity(tips, t));
+  let tPeak = t0;
+  for (let t = t0; t < eEnd; t += 0.001) {
+    const v = velocity(tips, t);
+    if (v > vMax) {
+      vMax = v;
+      tPeak = t;
+    }
+  }
   let n = 0,
     st = 0,
     sd = 0,
     stt = 0,
-    std = 0;
+    std = 0,
+    horizonS = tPeak;
   for (let d = 0; d <= 4.0001; d += 0.25) {
     let reached = -1;
     for (let t = t0; t < tEnd; t += 0.001)
@@ -515,14 +584,66 @@ export function conventionalPropagation(
         reached = t;
         break;
       }
-    if (reached < 0) return Number.NaN;
+    if (reached < 0) return { vpCmps: Number.NaN, horizonS: Number.NaN };
+    if (reached > horizonS) horizonS = reached;
     n++;
     st += reached;
     sd += d;
     stt += reached * reached;
     std += reached * d;
   }
-  return (n * std - st * sd) / (n * stt - st * st);
+  return { vpCmps: (n * std - st * sd) / (n * stt - st * st), horizonS };
+}
+
+/**
+ * Safe phase-duration cap for late-cycle distal inflow dissipation: leaves peak E at the tips and
+ * every station along the 4 cm Vp measurement horizon strictly before fade onset, falling back to a
+ * bounded pre-QRS roll-off when extreme tachycardia ends the beat before the wave reaches +4 cm.
+ */
+export function inflowTailFadeCapPhase(
+  tables: BeatTables,
+  mapseCm: number,
+  lvLengthCm: number,
+  mvAreaCm2: number,
+  waveCmps: number,
+): number {
+  if (!(tables.rrS > 0) || !Number.isFinite(tables.rrS) || !(waveCmps > 0) || !Number.isFinite(waveCmps)) {
+    return 0;
+  }
+  const { horizonS } = analyzeConventionalPropagation(
+    tables,
+    mapseCm,
+    lvLengthCm,
+    mvAreaCm2,
+    waveCmps,
+    0,
+  );
+  if (Number.isFinite(horizonS)) {
+    const remS = tables.rrS - horizonS;
+    if (remS >= MIN_VP_TAIL_FADE_S) {
+      return Math.min(INFLOW_TAIL_FADE_MAX_S, Math.max(0, remS - 1e-4)) / tables.rrS;
+    }
+  }
+  return inflowDiastoleFallbackS(tables) / tables.rrS;
+}
+
+/**
+ * Conventional colour M-mode slope (cm/s) of an inflow wave travelling at `waveCmps`, on the inflow axis at a fixed
+ * position as an M-mode line sees it: from the leaflet tips at valve opening to 4 cm beyond them, the first time the
+ * velocity reaches half the early-filling maximum at the tips, fitted against depth.
+ */
+export function conventionalPropagation(
+  tables: BeatTables,
+  mapseCm: number,
+  lvLengthCm: number,
+  mvAreaCm2: number,
+  waveCmps: number,
+  maxFadePhase?: number,
+): number {
+  const cap =
+    maxFadePhase ?? inflowTailFadeCapPhase(tables, mapseCm, lvLengthCm, mvAreaCm2, waveCmps);
+  return analyzeConventionalPropagation(tables, mapseCm, lvLengthCm, mvAreaCm2, waveCmps, cap)
+    .vpCmps;
 }
 
 /** Filling-wave speed (cm/s) at which the conventional slope reads `targetCmps`; the fastest tried when none is fast enough. */
@@ -536,7 +657,8 @@ export function solveInflowWave(
   let lo = Math.log(5),
     hi = Math.log(5000);
   const reads = (logSpeed: number): number =>
-    conventionalPropagation(tables, mapseCm, lvLengthCm, mvAreaCm2, Math.exp(logSpeed));
+    analyzeConventionalPropagation(tables, mapseCm, lvLengthCm, mvAreaCm2, Math.exp(logSpeed), 0)
+      .vpCmps;
   if (!(reads(hi) > targetCmps)) return Math.exp(hi);
   for (let it = 0; it < 24; it++) {
     const mid = 0.5 * (lo + hi);
