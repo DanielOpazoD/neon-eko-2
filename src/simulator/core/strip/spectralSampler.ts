@@ -492,14 +492,14 @@ export function sampleSpectralColumn(
       }
     }
     const vPerp = Math.sqrt(Math.max(0, normSq - axial * axial));
-    // High-velocity stenotic/regurgitant jets (both laminar vena contracta cores and turbulent
-    // free jets) occupy only ~0.5–1.5 cm of a 16 cm CW ray; weight high-velocity jet backscatter
-    // so narrow eccentric MR/AS vena contractas remain cleanly resolved above slow cavity blood.
+    // High-velocity stenotic/regurgitant jets occupy only ~0.5–1.5 cm of a 16 cm CW ray; weight
+    // turbulent high-velocity jet backscatter so narrow eccentric MR/AR/AS vena contractas remain
+    // cleanly resolved above slow cavity blood while low-dispersion physiological trace jets stay faint.
     const cwJetBoost = isCw
       ? 1 +
         2.8 *
           smoothstep(1.2, 2.8, Math.abs(axial)) *
-          (0.65 + 0.35 * smoothstep(0.12, 0.45, flowSample.dispersion))
+          (0.1 + 0.9 * smoothstep(0.21, 0.3, flowSample.dispersion))
       : 1;
     samples.push({
       v: -axial,
