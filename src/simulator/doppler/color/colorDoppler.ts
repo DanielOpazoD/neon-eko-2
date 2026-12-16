@@ -29,7 +29,7 @@ import {
   colorSpectralWidthMps,
   KASAI_QUAD_BASIS,
   kasaiEstimate,
-  colorPacketStrength,
+  colorPacketStrength2d,
   type ColorEstimate,
 } from './kasaiEstimator';
 import {
@@ -320,7 +320,7 @@ export function allocColorField(n: number): ColorField {
  * Blooming: gain above 0 extends colour into adjacent non-blood samples (dilation).
  * The Doppler packet follows the acoustic path relative to soft tissue at this depth. A shadow below
  * 2% of expected transmission blocks colour at any gain. Wall-filtered power, the retained fraction
- * and lag-one coherence determine the write strength of measured blood echoes (colorPacketStrength).
+ * and lag-one coherence determine the write strength of measured blood echoes (colorPacketStrength2d).
  * The transmit power (`acquisition.signalPower`) scales the blood and clutter echoes against the receiver noise of the
  * packet, through each sample's headroom over the calibration (colorSignalPowerAt): a lower power thins the colour from
  * the far end, as attenuation does; the shadow test stays on the transmission alone.
@@ -514,7 +514,13 @@ export function computeColorField(
       if (kasai) {
         const kv = kasai.velocity[g]!;
         if (!Number.isNaN(kv)) {
-          power = colorPacketStrength(kasai.power[g]!, kasai.coherence[g]!, gainLin, kasai.passband[g]!, COLOR_THRESHOLD);
+          power = colorPacketStrength2d(
+            kasai.power[g]!,
+            kasai.coherence[g]!,
+            gainLin,
+            kasai.passband[g]!,
+            COLOR_THRESHOLD,
+          );
           vEstimate = kv;
           variance = kasai.variance[g]!;
           hasCurr = power >= COLOR_THRESHOLD;
