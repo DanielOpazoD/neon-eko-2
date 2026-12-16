@@ -6,7 +6,11 @@ import { CutMapView } from './CutMapView';
 import { RotationDial } from './RotationDial';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
 import { IconLayers } from './icons';
-import { mountNavigatorScene, type NavigatorZoom } from './navigator/navigatorScene';
+import {
+  mountNavigatorScene,
+  type NavigatorSceneHandle,
+  type NavigatorZoom,
+} from './navigator/navigatorScene';
 import { navigatorScenePatient } from './navigator/navigatorBudget';
 import type { NavigatorCameraState } from './navigator/navigatorCamera';
 import type { DragAction } from './navigator/navigatorInput';
@@ -44,20 +48,32 @@ export function TorsoView() {
   );
   const frozen = useHudStore((s) => s.hud?.frozen ?? false);
   const zoomRef = useRef<NavigatorZoom | null>(null);
+  const sceneHandleRef = useRef<NavigatorSceneHandle | null>(null);
+  const latestPatientRef = useRef(patient);
+  latestPatientRef.current = patient;
   const [webglError] = useState(probeWebgl);
 
   useEffect(() => {
     const el = ref.current;
     if (!el || webglError) return;
-    return mountNavigatorScene(el, {
+    const handle = mountNavigatorScene(el, {
       caseId,
       heartAnatomy,
-      patient,
+      patient: latestPatientRef.current,
       dragAction: dragActionRef,
       zoom: zoomRef,
       camera: navigatorCamera,
     });
-  }, [caseId, heartAnatomy, patient, webglError]);
+    sceneHandleRef.current = handle;
+    return () => {
+      sceneHandleRef.current = null;
+      handle.dispose();
+    };
+  }, [caseId, heartAnatomy, webglError]);
+
+  useEffect(() => {
+    sceneHandleRef.current?.updatePatient(patient);
+  }, [patient]);
 
   const setDrag = (next: DragAction) => {
     dragActionRef.current = next;

@@ -1,6 +1,10 @@
 import {
   CLINICAL_GREY_CURVE,
   DR_PIVOT_DB,
+  EDGE_AXIAL_WEIGHT,
+  EDGE_GATE_HI,
+  EDGE_GATE_LO,
+  EDGE_LATERAL_WEIGHT,
   HIGH_CONTRAST_GAMMA,
   LOG_FLOOR,
   LOG_KNEE_SPAN,
@@ -15,11 +19,14 @@ import {
   MIRROR_REFL_HI,
   MIRROR_REFL_LO,
   MIRROR_THI_FACTOR,
+  NOISE_FLOOR,
   NOISE_MAGNITUDE_BINS,
   NOISE_PHASE_BINS,
   NOISE_RMS,
   NOISE_TAIL,
   REF_DB,
+  REJECT_FLOOR,
+  REJECT_KNEE_SCALE,
   S_CURVE_MIX,
   VIVID_TOE_HI,
   VIVID_TOE_LO,
@@ -153,6 +160,9 @@ layout(location = 0) out vec4 outLog;
 #define REF_DB ${glslFloat(REF_DB)}
 #define DR_PIVOT_DB ${glslFloat(DR_PIVOT_DB)}
 #define LOG_FLOOR ${glslFloat(LOG_FLOOR)}
+#define NOISE_FLOOR ${glslFloat(NOISE_FLOOR)}
+#define REJECT_FLOOR ${glslFloat(REJECT_FLOOR)}
+#define REJECT_KNEE_SCALE ${glslFloat(REJECT_KNEE_SCALE)}
 #define LOG_KNEE_START ${glslFloat(LOG_KNEE_START)}
 #define LOG_KNEE_SPAN ${glslFloat(LOG_KNEE_SPAN)}
 #define MIRROR_MIN_DEPTH_CM ${glslFloat(MIRROR_MIN_DEPTH_CM)}
@@ -290,8 +300,12 @@ void main() {
     }
   }
   vec4 nz = texelFetch(uNoise, ivec2(si, li), 0);
-  float x = amp * uTxGain + nz.r;
-  float a = sqrt(x * x + nz.b * nz.b) * compSi;
+  float sig = amp * uTxGain;
+  float x = sig + nz.r;
+  float det = sqrt(x * x + nz.b * nz.b);
+  float s2 = sig * sig;
+  float rej = REJECT_FLOOR + (1.0 - REJECT_FLOOR) * (s2 / (s2 + REJECT_KNEE_SCALE * NOISE_FLOOR * NOISE_FLOOR));
+  float a = det * rej * compSi;
   float db = 20.0 * log(a + LOG_FLOOR) * 0.4342944819032518 - REF_DB;
   // as applyConsole: the range spans uDynRange about DR_PIVOT_DB (mid grey); at 70 dB the offset is exactly 70
   float y = softKneeCompress((db + (0.5 * uDynRange - DR_PIVOT_DB)) / uDynRange);
@@ -450,6 +464,7 @@ uniform sampler2D uEnv;    // pass D: transmission (g)
 uniform sampler2D uIds;    // pass B ids: structure / 255 (r), tissue / 255 (g)
 uniform sampler2D uHist;   // previous console output before the grey map (r)
 uniform int uSamples;
+uniform int uLines;
 uniform float uEdge;       // edge enhancement strength (edgeEnhance · 0.8)
 uniform float uPersist;    // weight of the history (0 without history)
 uniform int uGrayMap;      // 0 linear, 1 s-curve, 2 high-contrast, 3 clinical, 4 vivid
@@ -462,6 +477,10 @@ layout(location = 1) out vec4 outPacked;
 #define HIGH_CONTRAST_GAMMA ${glslFloat(HIGH_CONTRAST_GAMMA)}
 #define VIVID_TOE_LO ${glslFloat(VIVID_TOE_LO)}
 #define VIVID_TOE_HI ${glslFloat(VIVID_TOE_HI)}
+#define EDGE_GATE_LO ${glslFloat(EDGE_GATE_LO)}
+#define EDGE_GATE_HI ${glslFloat(EDGE_GATE_HI)}
+#define EDGE_AXIAL_WEIGHT ${glslFloat(EDGE_AXIAL_WEIGHT)}
+#define EDGE_LATERAL_WEIGHT ${glslFloat(EDGE_LATERAL_WEIGHT)}
 
 float logAt(int si, int li) {
   return texelFetch(uLog, ivec2(si, li), 0).r;
@@ -473,8 +492,12 @@ void main() {
   float c = logAt(si, li);
   float y = c;
   if (uEdge > 0.0 && si > 0 && si < uSamples - 1) {
-    float m = 0.5 * (logAt(si - 1, li) + logAt(si + 1, li));
-    y = clamp(c + (c - m) * uEdge, 0.0, 1.0);
+    int liPrev = max(0, li - 1);
+    int liNext = min(uLines - 1, li + 1);
+    float m = EDGE_AXIAL_WEIGHT * (logAt(si - 1, li) + logAt(si + 1, li))
+            + EDGE_LATERAL_WEIGHT * (logAt(si, liPrev) + logAt(si, liNext));
+    float gate = smoothstep(EDGE_GATE_LO, EDGE_GATE_HI, c);
+    y = clamp(c + (c - m) * uEdge * gate, 0.0, 1.0);
   }
   if (uPersist > 0.0) y = y * (1.0 - uPersist) + texelFetch(uHist, ivec2(si, li), 0).r * uPersist;
   outHist = vec4(y, 0.0, 0.0, 1.0);

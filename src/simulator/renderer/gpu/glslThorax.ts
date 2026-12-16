@@ -107,10 +107,11 @@ bool isUnderHeart(float x, float y, float z, float recess, float medialMargin, f
   float dome = liverDomeY(x, z);
   float contact = cardiacDiaphragmY(x, z, dome);
   if (x > ${f(LIVER_LEFT_EXTENT_CM)} && y < max(dome, contact)) return false;
+  float floorY = x <= ${f(LIVER_LEFT_EXTENT_CM)} ? max(dome, contact) : contact;
   float medial = smoothstep(0.0, ${f(CARDIOPHRENIC_MEDIAL_BLEND_CM)}, medialMargin);
   float anterior = 1.0 - smoothstep(${f(CARDIOPHRENIC_DEPTH_BLEND_CM[0])}, ${f(CARDIOPHRENIC_DEPTH_BLEND_CM[1])}, insideDepth);
   float fat = UNDERSIDE_FAT_CM + ${f(CARDIOPHRENIC_SUPPORT_CM)} * medial * anterior;
-  return y < contact + fat * (1.0 - recess);
+  return y < floorY + fat * (1.0 - recess);
 }
 float leftLungBorderX(float y) {
   float base = 2.4 + max(0.0, 3.5 - y) * 0.75;
@@ -125,16 +126,20 @@ bool isAnteriorLung(vec3 p) {
   float depth = skinZ(p.x, p.y) - p.z;
   if (depth <= TH_CHESTWALL) return false;
   float border = leftLungBorderX(p.y);
+  float thick = 0.0;
   if (p.x > border) {
-    float thick = min(5.0, (p.x - border) * 1.3 + 0.4);
-    return depth < TH_CHESTWALL + thick;
+    thick = min(5.0, (p.x - border) * 1.3 + 0.4);
+  } else {
+    float rb = rightLungBorderX();
+    if (p.x < rb) {
+      thick = min(5.0, (rb - p.x) * 1.3 + 0.4);
+    } else {
+      return false;
+    }
   }
-  float rb = rightLungBorderX();
-  if (p.x < rb) {
-    float thick = min(5.0, (rb - p.x) * 1.3 + 0.4);
-    return depth < TH_CHESTWALL + thick;
-  }
-  return false;
+  if (depth >= TH_CHESTWALL + thick) return false;
+  if (p.x <= ${f(LIVER_LEFT_EXTENT_CM)} && p.z > -14.0 && p.y < diaphragmY(p.x, p.z)) return false;
+  return true;
 }
 
 // heartDist: distance beyond the pericardial sac that classifyHeart leaves in s.sdf on a miss (decision 144)

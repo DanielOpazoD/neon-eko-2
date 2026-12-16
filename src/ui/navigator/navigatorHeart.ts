@@ -51,6 +51,8 @@ export interface HeartMeshes {
   slotFor: (phase: number) => number;
   /** Adds the surfaces of one phase, placed in the torso with the heart frame. */
   addPhase: (reply: MeshReply, frame: HeartFrame) => void;
+  /** Moves already-loaded heart meshes and cut stencils smoothly into a new torso heart frame (posture/respiration). */
+  setFrame: (frame: HeartFrame) => void;
   /** Visibility, clipping, caps, the phase shown and the segment colours, for the frame about to be drawn. */
   update: (s: HeartFrameState) => void;
 }
@@ -495,15 +497,30 @@ export function createHeartMeshes(
       ? nearestFilledSlot(phaseSlot(phase, phaseCount), filled, phaseCount)
       : -1;
 
-  const addPhase = (reply: MeshReply, f: HeartFrame) => {
+  const framePlacement = (f: HeartFrame): THREE.Matrix4 => {
     const basis = new THREE.Matrix4().makeBasis(
       new THREE.Vector3(f.ex.x, f.ex.y, f.ex.z),
       new THREE.Vector3(f.ey.x, f.ey.y, f.ey.z),
       new THREE.Vector3(f.ez.x, f.ez.y, f.ez.z),
     );
-    const placement = new THREE.Matrix4()
+    return new THREE.Matrix4()
       .makeTranslation(f.origin.x, f.origin.y, f.origin.z)
       .multiply(basis);
+  };
+
+  const applyFramePlacement = (obj: THREE.Object3D, placement: THREE.Matrix4): void => {
+    placement.decompose(obj.position, obj.quaternion, obj.scale);
+    obj.updateMatrixWorld(true);
+  };
+
+  const setFrame = (f: HeartFrame) => {
+    const placement = framePlacement(f);
+    for (const mesh of meshByGroup.values()) applyFramePlacement(mesh, placement);
+    for (const c of capByGroup.values()) applyFramePlacement(c.stencil, placement);
+  };
+
+  const addPhase = (reply: MeshReply, f: HeartFrame) => {
+    const placement = framePlacement(f);
     const slot = phaseSlot(reply.phase, phaseCount);
     for (const g of reply.groups) {
       if (!g.indices.length) continue;
@@ -529,14 +546,14 @@ export function createHeartMeshes(
         const mat = createGroupMaterial(g, trace);
         meshMaterials.push(mat);
         const mesh = new THREE.Mesh(geom, mat);
-        mesh.applyMatrix4(placement);
+        applyFramePlacement(mesh, placement);
         meshByGroup.set(g.id, mesh);
         heartMeshes.add(mesh);
         litShown = undefined;
 
         if (g.id !== 'coronary-arteries' && g.id !== 'coronary-veins') {
           const stencil = createPlaneStencilGroup(geom, cutPlane, 10 + capOrder * 2);
-          stencil.applyMatrix4(placement);
+          applyFramePlacement(stencil, placement);
           const capMat = new THREE.MeshStandardMaterial({
             color: new THREE.Color(g.color).multiplyScalar(0.55),
             roughness: 0.72,
@@ -659,6 +676,7 @@ export function createHeartMeshes(
     phasesReady: () => phasesReady,
     slotFor,
     addPhase,
+    setFrame,
     update,
   };
 }
