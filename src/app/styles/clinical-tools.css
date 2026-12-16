@@ -597,9 +597,7 @@
   flex: none;
 }
 .auto-group {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: block;
   padding: 5px 6px;
   border-radius: var(--r-sm);
   border: 1px solid var(--border);
@@ -608,8 +606,45 @@
 .auto-group-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
+}
+summary.auto-group-head {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  padding: 1px 0;
+}
+summary.auto-group-head::-webkit-details-marker {
+  display: none;
+}
+summary.auto-group-head::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+  margin-right: 1px;
+}
+details.auto-group[open] > summary.auto-group-head::before {
+  transform: rotate(45deg);
+  margin-top: -2px;
+}
+details.auto-group[open] > summary.auto-group-head {
+  margin-bottom: 5px;
+}
+summary.auto-group-head:hover .auto-group-title {
+  color: var(--text);
+}
+summary.auto-group-head:hover::before {
+  border-color: var(--text);
+}
+.auto-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .auto-group-title {
   font-size: 10.5px;
@@ -619,6 +654,7 @@
   text-transform: uppercase;
 }
 .auto-group-kpi {
+  margin-left: auto;
   font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 700;
@@ -1311,7 +1347,7 @@ canvas.overlay.armed {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-block: 2px 8px;
+  margin-block: 0;
 }
 .quick-measure-tools button {
   min-height: 30px;
@@ -1343,6 +1379,14 @@ canvas.overlay.armed {
   padding: 3px 7px;
   font-size: 11px;
   background: var(--card);
+}
+.auto-view-chip.done {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--ok) 8%, var(--card));
+}
+.auto-view-chip.running {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .measure-clear-confirm {
   display: inline-flex;

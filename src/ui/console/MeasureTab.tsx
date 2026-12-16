@@ -51,7 +51,6 @@ import { MeasurementPanel } from '../MeasurementPanel';
 import { CaptureLightbox } from '../CaptureLightbox';
 import { chipLabel, cwPeakGradientMmHg } from '../display/overlayDraw';
 import {
-  computeQuickStudySteps,
   isFreeToolCompatible,
   isTimeInCineWindow,
   latestByMeasurementId,
@@ -223,7 +222,6 @@ function MeasureWorkspace() {
       setActiveMeasurement: st.setActiveMeasurement,
       setActiveTool: st.setActiveTool,
       setModality: st.setModality,
-      startPresetView: st.startPresetView,
       setUi: st.setUi,
       toggleFreeze: st.toggleFreeze,
       closed: examClosed(st),
@@ -414,31 +412,23 @@ function MeasureWorkspace() {
                   </button>
                 ))}
               </div>
-              <Section
-                title="Automedición"
-                tip={tip(
-                  'Adquiere la ventana y coloca la medición. Para marcar otro pico en una comparación de IT o un gradiente dinámico del TSVI, usa el calibre manual sobre la tira congelada.',
-                )}
-              >
-                {s.mode === 'guided' && <MeasurementPanel section="required" />}
-                <OneClickAutoHub
-                  measurements={s.measurements}
-                  modality={s.modality}
-                  currentViewId={currentViewId}
-                  displayedFrameId={displayedFrameId}
-                  cineWindow={cineWindow}
-                  hudAcquisition={hudAcquisition}
-                  showViewFeedback={showView}
-                  showIdentity={showIdentity}
-                  measureAtSample={measureAtSample}
-                  truth={s.truth}
-                  closed={s.closed}
-                  runningActionId={progress?.actionId ?? null}
-                  onRun={(id, source) => void runAction(id, source)}
-                  onInspect={inspectFrame}
-                  onSelectView={(viewId) => void s.startPresetView(viewId, { byLearner: true })}
-                />
-              </Section>
+              {s.mode === 'guided' && <MeasurementPanel section="required" />}
+              <OneClickAutoHub
+                measurements={s.measurements}
+                modality={s.modality}
+                currentViewId={currentViewId}
+                displayedFrameId={displayedFrameId}
+                cineWindow={cineWindow}
+                hudAcquisition={hudAcquisition}
+                showViewFeedback={showView}
+                showIdentity={showIdentity}
+                measureAtSample={measureAtSample}
+                truth={s.truth}
+                closed={s.closed}
+                runningActionId={progress?.actionId ?? null}
+                onRun={(id, source) => void runAction(id, source)}
+                onInspect={inspectFrame}
+              />
 
               <details className="adv manual-details">
                 <summary>Protocolo completo (manual)</summary>
@@ -486,6 +476,24 @@ function MeasureWorkspace() {
   );
 }
 
+type AutoGroupId = 'plax' | 'lv' | 'lvot' | 'diastole' | 'rv';
+
+const AUTO_GROUP_ACTIONS: Record<AutoGroupId, readonly AutoMeasureActionId[]> = {
+  plax: ['plax-all'],
+  lv: ['lv-a4c', 'lv-a2c', 'la-a4c', 'la-a2c'],
+  lvot: ['lvot-vti', 'lvot-peak-velocity', 'av-vti', 'ar-pht'],
+  diastole: ['mitral-ea', 'mitral-mean-gradient', 'tdi-septal', 'tdi-lateral'],
+  rv: ['ra-area', 'rv-2d', 'tapse', 'rv-s-prime', 'tr-vmax', 'rvot-at', 'ivc-full'],
+};
+
+function defaultOpenAutoGroups(viewId: string | null): readonly AutoGroupId[] {
+  if (viewId === 'plax') return ['plax'];
+  if (viewId === 'a4c' || viewId === 'a2c') return ['lv', 'diastole'];
+  if (viewId === 'a5c' || viewId === 'a3c') return ['lvot'];
+  if (viewId === 'rv-focused' || viewId === 'psax-av' || viewId === 'subcostal-ivc') return ['rv'];
+  return ['plax', 'lv'];
+}
+
 /** Unified 5-group 1-click auto-measurement hub for Practice & Guided modes. */
 export function OneClickAutoHub({
   measurements,
@@ -500,9 +508,9 @@ export function OneClickAutoHub({
   truth,
   closed,
   runningActionId,
+  initialQuery = '',
   onRun,
   onInspect,
-  onSelectView,
 }: {
   measurements: SimStore['measurements'];
   modality: SimStore['modality'];
@@ -517,17 +525,14 @@ export function OneClickAutoHub({
   truth: SimStore['truth'];
   closed: boolean;
   runningActionId: AutoMeasureActionId | null;
+  initialQuery?: string;
   onRun: (id: AutoMeasureActionId, source?: 'current-pw') => void;
   onInspect: (frameId: number, target?: 'ed' | 'es') => void;
-  onSelectView: (viewId: string) => void;
+  onSelectView?: (viewId: string) => void;
 }) {
   const summary = useMemo(
     () => summarizeAutoEf(measurements, currentViewId, modality, showViewFeedback),
     [measurements, currentViewId, modality, showViewFeedback],
-  );
-  const quickStudy = useMemo(
-    () => (showViewFeedback ? computeQuickStudySteps(measurements, currentViewId) : null),
-    [measurements, currentViewId, showViewFeedback],
   );
   const bsaM2 = truth?.bsaM2 && truth.bsaM2 > 0 ? truth.bsaM2 : null;
   const lvmi = summary.plax.massG !== null && bsaM2 ? summary.plax.massG / bsaM2 : null;
@@ -613,23 +618,84 @@ export function OneClickAutoHub({
   };
 
   const showAfHint = showIdentity && truth?.rhythm === 'atrial-fibrillation';
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const filtering = query.trim().length > 0;
   const matches = useMemo(() => matchingAutoMeasurements(query), [query]);
   const matching = new Set(matches);
 
+  const laValue = (plane: typeof summary.la.a4c) => plane ? formatAtrialSize(plane.areaCm2, plane.volumeMl) : null;
+
+  const tileValues: Record<AutoMeasureActionId, string | null> = {
+    'plax-all': summary.plax.hasResult
+      ? [
+          summary.plax.lvEddCm !== null ? `DTD ${summary.plax.lvEddCm.toFixed(1)}` : null,
+          summary.plax.lvEsdCm !== null ? `DTS ${summary.plax.lvEsdCm.toFixed(1)}` : null,
+          summary.plax.lvotCm !== null ? `TSVI ${summary.plax.lvotCm.toFixed(2)}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : null,
+    'lv-a4c': summary.lv.a4c ? `${summary.lv.a4c.efPct.toFixed(0)}%` : null,
+    'lv-a2c': summary.lv.a2c ? `${summary.lv.a2c.efPct.toFixed(0)}%` : null,
+    'la-a4c': laValue(summary.la.a4c),
+    'la-a2c': laValue(summary.la.a2c),
+    'lvot-vti': lastPw ? `${lastPw.value.toFixed(1)} cm` : null,
+    'lvot-peak-velocity': agg.lvotPeak ? simplifiedBernoulli(agg.lvotPeak.value).toFixed(0) + ' mmHg' : null,
+    'av-vti': agg.avVti
+      ? agg.avVti.latest.derived?.vmaxMps
+        ? `${agg.avVti.latest.derived.vmaxMps.toFixed(2)} m/s`
+        : `${agg.avVti.value.toFixed(1)} cm`
+      : null,
+    'ar-pht': agg.arPht
+      ? `${Math.round(agg.arPht.value)} ms`
+      : agg.arVmax
+        ? `${agg.arVmax.value.toFixed(2)} m/s`
+        : null,
+    'mitral-ea': agg.mitralE
+      ? [
+          `E ${agg.mitralE.value.toFixed(2)}`,
+          agg.mitralA ? `A ${agg.mitralA.value.toFixed(2)}` : null,
+          agg.mitralDt ? `TD ${Math.round(agg.mitralDt.value)}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : null,
+    'mitral-mean-gradient': agg.mitralGradient ? agg.mitralGradient.value.toFixed(1) + ' mmHg' : null,
+    'tdi-septal': agg.epSept ? `${agg.epSept.value.toFixed(1)}` : null,
+    'tdi-lateral': agg.epLat ? `${agg.epLat.value.toFixed(1)}` : null,
+    'ra-area': agg.raArea ? agg.raArea.value.toFixed(1) + ' cm²' : null,
+    'rv-2d': summary.rv.facPct !== null ? `${summary.rv.facPct.toFixed(0)}%` : null,
+    tapse: agg.tapse ? `${agg.tapse.value.toFixed(2)} cm` : null,
+    'rv-s-prime': agg.rvSPrime ? `${agg.rvSPrime.value.toFixed(1)}` : null,
+    'tr-vmax': agg.trVmax ? `${agg.trVmax.value.toFixed(2)} m/s` : null,
+    'rvot-at': agg.rvotAt ? `${Math.round(agg.rvotAt.value)} ms` : null,
+    'ivc-full': summary.ivc.hasResult
+      ? summary.ivc.rapMmHg !== null
+        ? `PAD ${summary.ivc.rapMmHg}`
+        : `${(summary.ivc.expCm ?? summary.ivc.inspCm ?? 0).toFixed(2)}`
+      : null,
+  };
+
+  const defaultOpen = defaultOpenAutoGroups(currentViewId);
+  const isGroupOpen = (group: AutoGroupId): boolean =>
+    filtering
+      ? AUTO_GROUP_ACTIONS[group].some((id) => matching.has(id))
+      : defaultOpen.includes(group) ||
+        (runningActionId !== null && AUTO_GROUP_ACTIONS[group].includes(runningActionId)) ||
+        (group === 'lvot' && measureAtSample);
+
   const renderTile = (
     id: AutoMeasureActionId,
     opts: {
-      value?: string | null;
       wide?: boolean;
       reviewNoticeId?: string;
-    },
+    } = {},
   ) => {
     const spec = AUTO_MEASURE_SPECS[id];
     if (!matching.has(id)) return null;
     const running = runningActionId === id;
-    const done = Boolean(opts.value);
+    const value = tileValues[id];
+    const done = Boolean(value);
     const resultClass = opts.reviewNoticeId && (id !== 'lvot-vti' || pwQuality?.level !== 'ok') ? ' review' : done ? ' done' : '';
     return (
       <button
@@ -646,7 +712,7 @@ export function OneClickAutoHub({
         {running ? (
           <span className="auto-tile-val">…</span>
         ) : done ? (
-          <span className="auto-tile-val">{opts.value}</span>
+          <span className="auto-tile-val">{value}</span>
         ) : (
           <span className="mod-chip">{spec.modalityBadge}</span>
         )}
@@ -654,8 +720,6 @@ export function OneClickAutoHub({
       </button>
     );
   };
-
-  const laValue = (plane: typeof summary.la.a4c) => plane ? formatAtrialSize(plane.areaCm2, plane.volumeMl) : null;
 
   const plaxEdReady = inCine(
     latestForFrame(summary.plax.edFrameId, ['lv-edd', 'ivsd', 'lvpwd', 'aortic-root']),
@@ -690,37 +754,14 @@ export function OneClickAutoHub({
           FA activa: repetir un botón Doppler en 3–5 latidos calcula automáticamente el promedio ASE.
         </p>
       )}
-      {!filtering && quickStudy && (
-        <div className="quick-study-strip" data-testid="quick-study-strip">
-          <div className="quick-study-head">
-            <span>Estudio básico</span>
-            <span
-              className={`quick-study-count${quickStudy.completedCount === quickStudy.steps.length ? ' complete' : ''}`}
-            >
-              {quickStudy.completedCount}/{quickStudy.steps.length}
-            </span>
-          </div>
-          <div className="quick-study-pills" role="group" aria-label="Pilares del estudio ETT">
-            {quickStudy.steps.map((step) => (
-              <button
-                key={step.id}
-                type="button"
-                className={`qs-pill ${step.status}${step.active ? ' active' : ''}`}
-                disabled={closed || runningActionId !== null}
-                data-tip={step.tip}
-                aria-label={`${step.label.replace(/^\d+\.\s*/, '')}: ${
-                  step.status === 'done' ? 'hecho' : step.status === 'partial' ? `en curso${step.detail ? ` (${step.detail})` : ''}` : 'pendiente'}`}
-                onClick={() => onSelectView(step.targetViewId)}
-              >
-                {step.label.replace(/^\d+\.\s*/, '')}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      {!filtering && showViewFeedback && currentViewId && currentViewId !== 'plax' && (() => {
-        const viewActions = (Object.keys(AUTO_MEASURE_SPECS) as AutoMeasureActionId[])
-          .filter((id) => AUTO_MEASURE_SPECS[id].targetViewId === currentViewId)
+      {!filtering && showViewFeedback && currentViewId && (() => {
+        const allIds = Object.keys(AUTO_MEASURE_SPECS) as AutoMeasureActionId[];
+        const direct = allIds.filter((id) => AUTO_MEASURE_SPECS[id].targetViewId === currentViewId);
+        const candidates =
+          direct.length > 0
+            ? direct
+            : allIds.filter((id) => AUTO_MEASURE_SPECS[id].acceptedViews?.includes(currentViewId));
+        const viewActions = candidates
           .sort((a, b) => {
             const aMod = AUTO_MEASURE_SPECS[a].targetModality === modality ? 0 : 1;
             const bMod = AUTO_MEASURE_SPECS[b].targetModality === modality ? 0 : 1;
@@ -735,17 +776,24 @@ export function OneClickAutoHub({
               {viewActions.map((id) => {
                 const spec = AUTO_MEASURE_SPECS[id];
                 const running = runningActionId === id;
+                const val = tileValues[id];
+                const done = Boolean(val);
+                const compactVal = val ? val.split(' · ')[0] : null;
                 return (
                   <button
                     key={id}
                     type="button"
-                    className="ghost auto-view-chip"
+                    className={`ghost auto-view-chip${done ? ' done' : ''}${running ? ' running' : ''}`}
                     disabled={closed || runningActionId !== null}
                     data-tip={spec.tip}
                     onClick={() => onRun(id)}
                   >
                     <span>{running ? 'Midiendo…' : spec.shortLabel}</span>
-                    <span className="mod-chip">{spec.modalityBadge}</span>
+                    {done && !running ? (
+                      <span className="auto-tile-val">✓ {compactVal}</span>
+                    ) : (
+                      <span className="mod-chip">{spec.modalityBadge}</span>
+                    )}
                   </button>
                 );
               })}
@@ -755,8 +803,8 @@ export function OneClickAutoHub({
       })()}
 
       {/* 1. PLAX 2D */}
-      <div className="auto-group">
-        <div className="auto-group-head">
+      <details className="auto-group" data-auto-group="plax" open={isGroupOpen('plax') || undefined}>
+        <summary className="auto-group-head">
           <span className="auto-group-title">PLAX · Dimensiones</span>
           {summary.plax.hasResult && summary.plax.lvEddCm !== null && (
             <span className="auto-group-kpi">
@@ -764,76 +812,67 @@ export function OneClickAutoHub({
               {summary.plax.fsPct !== null ? ` · FA ${summary.plax.fsPct.toFixed(0)}%` : ''}
             </span>
           )}
-        </div>
-        <div className="auto-tile-grid">
-          {renderTile('plax-all', {
-            wide: true,
-            value: summary.plax.hasResult
-              ? [
-                  summary.plax.lvEddCm !== null ? `DTD ${summary.plax.lvEddCm.toFixed(1)}` : null,
-                  summary.plax.lvEsdCm !== null ? `DTS ${summary.plax.lvEsdCm.toFixed(1)}` : null,
-                  summary.plax.lvotCm !== null ? `TSVI ${summary.plax.lvotCm.toFixed(2)}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-              : null,
-          })}
-        </div>
-        {summary.plax.hasResult && (
-          <div className="auto-group-foot">
-            <div className="auto-ef-metrics">
-              {summary.plax.ivsdCm !== null && <span>SIV {summary.plax.ivsdCm.toFixed(2)}</span>}
-              {summary.plax.lvpwdCm !== null && <span>PP {summary.plax.lvpwdCm.toFixed(2)}</span>}
-              {summary.plax.aoRootCm !== null && <span>Ao {summary.plax.aoRootCm.toFixed(1)}</span>}
-              {summary.plax.laApCm !== null && <span>AI {summary.plax.laApCm.toFixed(1)}</span>}
-              {lvmi !== null ? (
-                <span>IMVI {lvmi.toFixed(0)} g/m²</span>
-              ) : summary.plax.massG !== null ? (
-                <span>Masa {summary.plax.massG.toFixed(0)} g</span>
-              ) : null}
-              {summary.plax.rwt !== null && <span>GPR {summary.plax.rwt.toFixed(2)}</span>}
-            </div>
-            {(plaxEdReady || plaxMidReady || plaxEsReady) && (
-              <div className="auto-ef-jump">
-                {summary.plax.edFrameId !== null && (
-                  <button
-                    type="button"
-                    className={`ghost${plaxEdReady && displayedFrameId === summary.plax.edFrameId ? ' active' : ''}`}
-                    disabled={closed || !plaxEdReady}
-                    onClick={() => onInspect(summary.plax.edFrameId!, 'ed')}
-                  >
-                    Ver TD
-                  </button>
-                )}
-                {summary.plax.midSysFrameId !== null && (
-                  <button
-                    type="button"
-                    className={`ghost${plaxMidReady && displayedFrameId === summary.plax.midSysFrameId ? ' active' : ''}`}
-                    disabled={closed || !plaxMidReady}
-                    onClick={() => onInspect(summary.plax.midSysFrameId!, 'ed')}
-                  >
-                    Ver TSVI
-                  </button>
-                )}
-                {summary.plax.esFrameId !== null && (
-                  <button
-                    type="button"
-                    className={`ghost${plaxEsReady && displayedFrameId === summary.plax.esFrameId ? ' active' : ''}`}
-                    disabled={closed || !plaxEsReady}
-                    onClick={() => onInspect(summary.plax.esFrameId!, 'es')}
-                  >
-                    Ver TS
-                  </button>
-                )}
-              </div>
-            )}
+        </summary>
+        <div className="auto-group-body">
+          <div className="auto-tile-grid">
+            {renderTile('plax-all', { wide: true })}
           </div>
-        )}
-      </div>
+          {summary.plax.hasResult && (
+            <div className="auto-group-foot">
+              <div className="auto-ef-metrics">
+                {summary.plax.ivsdCm !== null && <span>SIV {summary.plax.ivsdCm.toFixed(2)}</span>}
+                {summary.plax.lvpwdCm !== null && <span>PP {summary.plax.lvpwdCm.toFixed(2)}</span>}
+                {summary.plax.aoRootCm !== null && <span>Ao {summary.plax.aoRootCm.toFixed(1)}</span>}
+                {summary.plax.laApCm !== null && <span>AI {summary.plax.laApCm.toFixed(1)}</span>}
+                {lvmi !== null ? (
+                  <span>IMVI {lvmi.toFixed(0)} g/m²</span>
+                ) : summary.plax.massG !== null ? (
+                  <span>Masa {summary.plax.massG.toFixed(0)} g</span>
+                ) : null}
+                {summary.plax.rwt !== null && <span>GPR {summary.plax.rwt.toFixed(2)}</span>}
+              </div>
+              {(plaxEdReady || plaxMidReady || plaxEsReady) && (
+                <div className="auto-ef-jump">
+                  {summary.plax.edFrameId !== null && (
+                    <button
+                      type="button"
+                      className={`ghost${plaxEdReady && displayedFrameId === summary.plax.edFrameId ? ' active' : ''}`}
+                      disabled={closed || !plaxEdReady}
+                      onClick={() => onInspect(summary.plax.edFrameId!, 'ed')}
+                    >
+                      Ver TD
+                    </button>
+                  )}
+                  {summary.plax.midSysFrameId !== null && (
+                    <button
+                      type="button"
+                      className={`ghost${plaxMidReady && displayedFrameId === summary.plax.midSysFrameId ? ' active' : ''}`}
+                      disabled={closed || !plaxMidReady}
+                      onClick={() => onInspect(summary.plax.midSysFrameId!, 'ed')}
+                    >
+                      Ver TSVI
+                    </button>
+                  )}
+                  {summary.plax.esFrameId !== null && (
+                    <button
+                      type="button"
+                      className={`ghost${plaxEsReady && displayedFrameId === summary.plax.esFrameId ? ' active' : ''}`}
+                      disabled={closed || !plaxEsReady}
+                      onClick={() => onInspect(summary.plax.esFrameId!, 'es')}
+                    >
+                      Ver TS
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </details>
 
       {/* 2. VI y AI Volúmenes (Apical) */}
-      <div className="auto-group">
-        <div className="auto-group-head">
+      <details className="auto-group" data-auto-group="lv" open={isGroupOpen('lv') || undefined}>
+        <summary className="auto-group-head">
           <span className="auto-group-title">VI y AI · Volúmenes</span>
           {summary.lv.hasResult && summary.lv.efPct !== null ? (
             <span
@@ -851,228 +890,194 @@ export function OneClickAutoHub({
           ) : lavi !== null ? (
             <span className="auto-group-kpi">LAVI {lavi.toFixed(0)} mL/m²</span>
           ) : null}
-        </div>
-        <div className="auto-tile-grid">
-          {renderTile('lv-a4c', {
-            value: summary.lv.a4c ? `${summary.lv.a4c.efPct.toFixed(0)}%` : null,
-          })}
-          {renderTile('lv-a2c', {
-            value: summary.lv.a2c ? `${summary.lv.a2c.efPct.toFixed(0)}%` : null,
-          })}
-          {renderTile('la-a4c', {
-            value: laValue(summary.la.a4c),
-          })}
-          {renderTile('la-a2c', {
-            value: laValue(summary.la.a2c),
-          })}
-        </div>
-        {(summary.lv.a4c || summary.lv.a2c) && <div className="trace-links" aria-label="Trazados de Simpson">
-          {(['a4c', 'a2c'] as const).map(view => {
-            const pair = summary.lv[view];
-            if (!pair) return null;
-            const edInCine = inCine(pair.ed);
-            const esInCine = inCine(pair.es);
-            return <div key={view}>
-              <strong>{view.toUpperCase()}</strong>
-              <PhaseTraceButton
-                row={pair.ed}
-                label={`TD · ${pair.edvMl.toFixed(0)} mL`}
-                phase="ed"
-                inCine={edInCine}
-                onScreen={edInCine && displayedFrameId === pair.edFrameId}
-                closed={closed}
-                onInspect={onInspect}
-              />
-              <PhaseTraceButton
-                row={pair.es}
-                label={`TS · ${pair.esvMl.toFixed(0)} mL`}
-                phase="es"
-                inCine={esInCine}
-                onScreen={esInCine && displayedFrameId === pair.esFrameId}
-                closed={closed}
-                onInspect={onInspect}
-              />
-            </div>;
-          })}
-          {(!summary.lv.a4c || !summary.lv.a2c) && <button type="button" className="btn-primary-soft"
-            disabled={closed || !!runningActionId} onClick={() => onRun(summary.lv.a4c ? 'lv-a2c' : 'lv-a4c')}>
-            Completar Simpson con {summary.lv.a4c ? 'A2C' : 'A4C'}</button>}
-        </div>}
-        {showViewFeedback && summary.lv.needsPair && (
-          <p className="small" role="status">
-            Para calcular la FEVI, completa la telediástole y la telesístole de una misma vista.
-          </p>
-        )}
-        {(summary.lv.hasResult || summary.la.hasResult || summary.lv.lengthMismatch) && (
-          <div className="auto-group-foot">
-            <div className="auto-ef-metrics">
-              {summary.lv.edvMl !== null && summary.lv.esvMl !== null && (
-                <span>
-                  VI {summary.lv.edvMl.toFixed(0)}/{summary.lv.esvMl.toFixed(0)} mL (VS{' '}
-                  {(summary.lv.svMl ?? 0).toFixed(0)})
-                </span>
-              )}
-              {summary.la.volumeMl !== null && (
-                <span>
-                  {lavi !== null
-                    ? `LAVI ${lavi.toFixed(0)} mL/m²`
-                    : `AI ${summary.la.volumeMl.toFixed(0)} mL`}
-                  {summary.la.biplane ? ' bipl.' : ''}
-                </span>
-              )}
-            </div>
-            {reviewSimpson && (
-              <div id="lv-simpson-calidad" role="status" className="simpson-notes">
-                {summary.lv.axisNotes.map((note) => (
-                  <p key={note} className="biplane-warn">
-                    {note}
-                  </p>
-                ))}
-                {summary.lv.poseNote && <p className="biplane-warn">{summary.lv.poseNote}</p>}
-              </div>
-            )}
-            {showViewFeedback && summary.la.lengthMismatch && (
-              <p className="biplane-warn" role="status">
-                Las longitudes de la aurícula izquierda difieren entre A4C y A2C. Revisa el eje
-                auricular.
-              </p>
-            )}
-            {laEsReady && (
-              <div className="auto-ef-jump">
-                {laEsReady && summary.la.esFrameId !== null && (
-                  <button
-                    type="button"
-                    className={`ghost${displayedFrameId === summary.la.esFrameId ? ' active' : ''}`}
-                    onClick={() => onInspect(summary.la.esFrameId!, 'es')}
-                  >
-                    AI TS
-                  </button>
+        </summary>
+        <div className="auto-group-body">
+          <div className="auto-tile-grid">
+            {renderTile('lv-a4c')}
+            {renderTile('lv-a2c')}
+            {renderTile('la-a4c')}
+            {renderTile('la-a2c')}
+          </div>
+          {(summary.lv.a4c || summary.lv.a2c) && <div className="trace-links" aria-label="Trazados de Simpson">
+            {(['a4c', 'a2c'] as const).map(view => {
+              const pair = summary.lv[view];
+              if (!pair) return null;
+              const edInCine = inCine(pair.ed);
+              const esInCine = inCine(pair.es);
+              return <div key={view}>
+                <strong>{view.toUpperCase()}</strong>
+                <PhaseTraceButton
+                  row={pair.ed}
+                  label={`TD · ${pair.edvMl.toFixed(0)} mL`}
+                  phase="ed"
+                  inCine={edInCine}
+                  onScreen={edInCine && displayedFrameId === pair.edFrameId}
+                  closed={closed}
+                  onInspect={onInspect}
+                />
+                <PhaseTraceButton
+                  row={pair.es}
+                  label={`TS · ${pair.esvMl.toFixed(0)} mL`}
+                  phase="es"
+                  inCine={esInCine}
+                  onScreen={esInCine && displayedFrameId === pair.esFrameId}
+                  closed={closed}
+                  onInspect={onInspect}
+                />
+              </div>;
+            })}
+            {(!summary.lv.a4c || !summary.lv.a2c) && <button type="button" className="btn-primary-soft"
+              disabled={closed || !!runningActionId} onClick={() => onRun(summary.lv.a4c ? 'lv-a2c' : 'lv-a4c')}>
+              Completar Simpson con {summary.lv.a4c ? 'A2C' : 'A4C'}</button>}
+          </div>}
+          {showViewFeedback && summary.lv.needsPair && (
+            <p className="small" role="status">
+              Para calcular la FEVI, completa la telediástole y la telesístole de una misma vista.
+            </p>
+          )}
+          {(summary.lv.hasResult || summary.la.hasResult || summary.lv.lengthMismatch) && (
+            <div className="auto-group-foot">
+              <div className="auto-ef-metrics">
+                {summary.lv.edvMl !== null && summary.lv.esvMl !== null && (
+                  <span>
+                    VI {summary.lv.edvMl.toFixed(0)}/{summary.lv.esvMl.toFixed(0)} mL (VS{' '}
+                    {(summary.lv.svMl ?? 0).toFixed(0)})
+                  </span>
+                )}
+                {summary.la.volumeMl !== null && (
+                  <span>
+                    {lavi !== null
+                      ? `LAVI ${lavi.toFixed(0)} mL/m²`
+                      : `AI ${summary.la.volumeMl.toFixed(0)} mL`}
+                    {summary.la.biplane ? ' bipl.' : ''}
+                  </span>
                 )}
               </div>
-            )}
-          </div>
-        )}
-      </div>
+              {reviewSimpson && (
+                <div id="lv-simpson-calidad" role="status" className="simpson-notes">
+                  {summary.lv.axisNotes.map((note) => (
+                    <p key={note} className="biplane-warn">
+                      {note}
+                    </p>
+                  ))}
+                  {summary.lv.poseNote && <p className="biplane-warn">{summary.lv.poseNote}</p>}
+                </div>
+              )}
+              {showViewFeedback && summary.la.lengthMismatch && (
+                <p className="biplane-warn" role="status">
+                  Las longitudes de la aurícula izquierda difieren entre A4C y A2C. Revisa el eje
+                  auricular.
+                </p>
+              )}
+              {laEsReady && (
+                <div className="auto-ef-jump">
+                  {laEsReady && summary.la.esFrameId !== null && (
+                    <button
+                      type="button"
+                      className={`ghost${displayedFrameId === summary.la.esFrameId ? ' active' : ''}`}
+                      onClick={() => onInspect(summary.la.esFrameId!, 'es')}
+                    >
+                      AI TS
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </details>
 
       {/* 3. TSVI y Válvula Aórtica (Continuidad A5C) */}
-      <div className="auto-group">
-        <div className="auto-group-head">
+      <details className="auto-group" data-auto-group="lvot" open={isGroupOpen('lvot') || undefined}>
+        <summary className="auto-group-head">
           <span className="auto-group-title">TSVI y aorta · A5C / A3C</span>
           {continuityAvaCm2 !== null ? (
             <span className="auto-group-kpi">AVA {continuityAvaCm2.toFixed(2)} cm²</span>
           ) : dopplerSvMl !== null ? (
             <span className="auto-group-kpi">VS {dopplerSvMl.toFixed(0)} mL</span>
           ) : null}
-        </div>
-        <div className="auto-tile-grid">
-          {renderTile('lvot-vti', {
-            wide: !!lastPw,
-            value: lastPw ? `${lastPw.value.toFixed(1)} cm` : null,
-            reviewNoticeId: reviewLvotPlacement ? 'lvot-placement-note' : pwQuality?.detail ? 'pw-technique-note' : undefined,
-          })}
-          {renderTile('lvot-peak-velocity', {
-            value: agg.lvotPeak ? simplifiedBernoulli(agg.lvotPeak.value).toFixed(0) + ' mmHg' : null,
-          })}
-          {renderTile('av-vti', {
-            value: agg.avVti
-              ? agg.avVti.latest.derived?.vmaxMps
-                ? `${agg.avVti.latest.derived.vmaxMps.toFixed(2)} m/s`
-                : `${agg.avVti.value.toFixed(1)} cm`
-              : null,
-          })}
-          {renderTile('ar-pht', {
-            value: agg.arPht
-              ? `${Math.round(agg.arPht.value)} ms`
-              : agg.arVmax
-                ? `${agg.arVmax.value.toFixed(2)} m/s`
-                : null,
-          })}
-        </div>
-        {lastPw && <div className="pw-result">
-          {pwQuality?.detail && <p id="pw-technique-note" className="small">{pwQuality.detail}</p>}
-          {agg.lvotVti?.isAveraged && <p className="small">Promedio de {agg.lvotVti.beatCount} latidos · {agg.lvotVti.value.toFixed(1)} cm</p>}
-          <div className="trace-actions"><TraceLink row={lastPw} label="Ver trazado PW" /><ResumeSample measurement={lastPw} /></div>
-        </div>}
-        {measureAtSample && matching.has('lvot-vti') && <button type="button" className="ghost" id="measure-at-sample"
-          ref={focusMeasureAtSampleOnMount} disabled={closed || !!runningActionId} onClick={() => onRun('lvot-vti', 'current-pw')}>Medir en esta muestra</button>}
-        {agg.lvotPeak?.lvotSurvey && (
-          <div className="auto-group-foot">
-            <p className="small">
-              {agg.lvotPeak.lvotSurvey.view.toUpperCase()} · Vmáx TSVI {agg.lvotPeak.value.toFixed(2)}{' '}
-              m/s · pico al {Math.round(100 * agg.lvotPeak.derived!.peakEjectionFraction!)} % de la
-              eyección
-            </p>
-            <p className="small">{describeLvotPw(agg.lvotPeak.lvotSurvey.pw)}</p>
-            <p className="small">{describeLvotWindows(agg.lvotPeak.lvotSurvey)}</p>
+        </summary>
+        <div className="auto-group-body">
+          <div className="auto-tile-grid">
+            {renderTile('lvot-vti', {
+              wide: !!lastPw,
+              reviewNoticeId: reviewLvotPlacement ? 'lvot-placement-note' : pwQuality?.detail ? 'pw-technique-note' : undefined,
+            })}
+            {renderTile('lvot-peak-velocity')}
+            {renderTile('av-vti')}
+            {renderTile('ar-pht')}
           </div>
-        )}
-        {(agg.lvotVti || agg.avVti || agg.avMeanGradient || agg.arVmax || agg.arPht) && (
-          <div className="auto-group-foot">
-            {reviewLvotPlacement && (
-              <p id="lvot-placement-note" className="small" role="status">
-                VTI registrado fuera del TSVI. Recoloca la muestra PW para calcular el flujo.
+          {lastPw && <div className="pw-result">
+            {pwQuality?.detail && <p id="pw-technique-note" className="small">{pwQuality.detail}</p>}
+            {agg.lvotVti?.isAveraged && <p className="small">Promedio de {agg.lvotVti.beatCount} latidos · {agg.lvotVti.value.toFixed(1)} cm</p>}
+            <div className="trace-actions"><TraceLink row={lastPw} label="Ver trazado PW" /><ResumeSample measurement={lastPw} /></div>
+          </div>}
+          {measureAtSample && matching.has('lvot-vti') && <button type="button" className="ghost" id="measure-at-sample"
+            ref={focusMeasureAtSampleOnMount} disabled={closed || !!runningActionId} onClick={() => onRun('lvot-vti', 'current-pw')}>Medir en esta muestra</button>}
+          {agg.lvotPeak?.lvotSurvey && (
+            <div className="auto-group-foot">
+              <p className="small">
+                {agg.lvotPeak.lvotSurvey.view.toUpperCase()} · Vmáx TSVI {agg.lvotPeak.value.toFixed(2)}{' '}
+                m/s · pico al {Math.round(100 * agg.lvotPeak.derived!.peakEjectionFraction!)} % de la
+                eyección
               </p>
-            )}
-            <div className="auto-ef-metrics">
-              {dopplerSvMl !== null && <span>VS {dopplerSvMl.toFixed(0)} mL</span>}
-              {agg.avVti && <span>VTI VAo {agg.avVti.value.toFixed(1)} cm</span>}
-              {agg.avMeanGradient && (
-                <span>ΔPm {agg.avMeanGradient.value.toFixed(0)} mmHg</span>
-              )}
-              {velocityRatio !== null && <span>DVI {velocityRatio.toFixed(2)}</span>}
-              {agg.arVmax && <span>Vmáx IAo {agg.arVmax.value.toFixed(2)} m/s</span>}
-              {agg.arPht && <span>PHT IAo {Math.round(agg.arPht.value)} ms</span>}
+              <p className="small">{describeLvotPw(agg.lvotPeak.lvotSurvey.pw)}</p>
+              <p className="small">{describeLvotWindows(agg.lvotPeak.lvotSurvey)}</p>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+          {(agg.lvotVti || agg.avVti || agg.avMeanGradient || agg.arVmax || agg.arPht) && (
+            <div className="auto-group-foot">
+              {reviewLvotPlacement && (
+                <p id="lvot-placement-note" className="small" role="status">
+                  VTI registrado fuera del TSVI. Recoloca la muestra PW para calcular el flujo.
+                </p>
+              )}
+              <div className="auto-ef-metrics">
+                {dopplerSvMl !== null && <span>VS {dopplerSvMl.toFixed(0)} mL</span>}
+                {agg.avVti && <span>VTI VAo {agg.avVti.value.toFixed(1)} cm</span>}
+                {agg.avMeanGradient && (
+                  <span>ΔPm {agg.avMeanGradient.value.toFixed(0)} mmHg</span>
+                )}
+                {velocityRatio !== null && <span>DVI {velocityRatio.toFixed(2)}</span>}
+                {agg.arVmax && <span>Vmáx IAo {agg.arVmax.value.toFixed(2)} m/s</span>}
+                {agg.arPht && <span>PHT IAo {Math.round(agg.arPht.value)} ms</span>}
+              </div>
+            </div>
+          )}
+        </div>
+      </details>
 
       {/* 4. Diástole VI (A4C) */}
-      <div className="auto-group">
-        <div className="auto-group-head">
+      <details className="auto-group" data-auto-group="diastole" open={isGroupOpen('diastole') || undefined}>
+        <summary className="auto-group-head">
           <span className="auto-group-title">Llenado mitral y diástole del VI</span>
           {eOverEPrime !== null ? (
             <span className="auto-group-kpi">E/e′ {eOverEPrime.toFixed(1)}</span>
           ) : eaRatio !== null ? (
             <span className="auto-group-kpi">E/A {eaRatio.toFixed(2)}</span>
           ) : null}
-        </div>
-        <div className="auto-tile-grid">
-          {renderTile('mitral-ea', {
-            wide: true,
-            value: agg.mitralE
-              ? [
-                  `E ${agg.mitralE.value.toFixed(2)}`,
-                  agg.mitralA ? `A ${agg.mitralA.value.toFixed(2)}` : null,
-                  agg.mitralDt ? `TD ${Math.round(agg.mitralDt.value)}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-              : null,
-          })}
-          {renderTile('mitral-mean-gradient', {
-            value: agg.mitralGradient ? agg.mitralGradient.value.toFixed(1) + ' mmHg' : null,
-          })}
-          {renderTile('tdi-septal', {
-            value: agg.epSept ? `${agg.epSept.value.toFixed(1)}` : null,
-          })}
-          {renderTile('tdi-lateral', {
-            value: agg.epLat ? `${agg.epLat.value.toFixed(1)}` : null,
-          })}
-        </div>
-        {(eaRatio !== null || eOverEPrime !== null) && (
-          <div className="auto-group-foot">
-            <div className="auto-ef-metrics">
-              {eaRatio !== null && <span>E/A {eaRatio.toFixed(2)}</span>}
-              {eOverEPrime !== null && <span>E/e′ prom {eOverEPrime.toFixed(1)}</span>}
-            </div>
+        </summary>
+        <div className="auto-group-body">
+          <div className="auto-tile-grid">
+            {renderTile('mitral-ea', { wide: true })}
+            {renderTile('mitral-mean-gradient')}
+            {renderTile('tdi-septal')}
+            {renderTile('tdi-lateral')}
           </div>
-        )}
-      </div>
+          {(eaRatio !== null || eOverEPrime !== null) && (
+            <div className="auto-group-foot">
+              <div className="auto-ef-metrics">
+                {eaRatio !== null && <span>E/A {eaRatio.toFixed(2)}</span>}
+                {eOverEPrime !== null && <span>E/e′ prom {eOverEPrime.toFixed(1)}</span>}
+              </div>
+            </div>
+          )}
+        </div>
+      </details>
 
       {/* 5. VD, Pulmonar y VCI */}
-      <div className="auto-group">
-        <div className="auto-group-head">
+      <details className="auto-group" data-auto-group="rv" open={isGroupOpen('rv') || undefined}>
+        <summary className="auto-group-head">
           <span className="auto-group-title">VD, Pulmonar y VCI</span>
           {psvdMmHg !== null ? (
             <span className="auto-group-kpi">PSVD {psvdMmHg.toFixed(0)} mmHg</span>
@@ -1081,118 +1086,104 @@ export function OneClickAutoHub({
           ) : summary.rv.efPct !== null ? (
             <span className="auto-group-kpi">FEVD {summary.rv.efPct.toFixed(0)}%</span>
           ) : null}
-        </div>
-        <div className="auto-tile-grid">
-          {renderTile('ra-area', { value: agg.raArea ? agg.raArea.value.toFixed(1) + ' cm²' : null })}
-          {renderTile('rv-2d', {
-            value: summary.rv.facPct !== null ? `${summary.rv.facPct.toFixed(0)}%` : null,
-          })}
-          {renderTile('tapse', {
-            value: agg.tapse ? `${agg.tapse.value.toFixed(2)} cm` : null,
-          })}
-          {renderTile('rv-s-prime', {
-            value: agg.rvSPrime ? `${agg.rvSPrime.value.toFixed(1)}` : null,
-          })}
-          {renderTile('tr-vmax', {
-            value: agg.trVmax ? `${agg.trVmax.value.toFixed(2)} m/s` : null,
-          })}
-          {renderTile('rvot-at', {
-            value: agg.rvotAt ? `${Math.round(agg.rvotAt.value)} ms` : null,
-          })}
-          {renderTile('ivc-full', {
-            value: summary.ivc.hasResult
-              ? summary.ivc.rapMmHg !== null
-                ? `PAD ${summary.ivc.rapMmHg}`
-                : `${(summary.ivc.expCm ?? summary.ivc.inspCm ?? 0).toFixed(2)}`
-              : null,
-          })}
-        </div>
-        {(summary.rv.ed || summary.rv.es) && (() => {
-          const rvEdInCine = inCine(summary.rv.ed);
-          const rvEsInCine = inCine(summary.rv.es);
-          return (
-            <div className="trace-links" aria-label="Trazados de la FAC del VD">
-              <div>
-                {summary.rv.ed && <PhaseTraceButton
-                  row={summary.rv.ed}
-                  label={summary.rv.edAreaCm2 !== null ? `TD · ${summary.rv.edAreaCm2.toFixed(1)} cm²` : 'Telediástole'}
-                  phase="ed"
-                  inCine={rvEdInCine}
-                  onScreen={rvEdInCine && displayedFrameId === summary.rv.edFrameId}
-                  closed={closed}
-                  onInspect={onInspect}
-                />}
-                {summary.rv.es && <PhaseTraceButton
-                  row={summary.rv.es}
-                  label={summary.rv.esAreaCm2 !== null ? `TS · ${summary.rv.esAreaCm2.toFixed(1)} cm²` : 'Telesístole'}
-                  phase="es"
-                  inCine={rvEsInCine}
-                  onScreen={rvEsInCine && displayedFrameId === summary.rv.esFrameId}
-                  closed={closed}
-                  onInspect={onInspect}
-                />}
-              </div>
-            </div>
-          );
-        })()}
-        {summary.rv.needsPair && summary.rv.pairNote && (
-          <p className="small" role="status">
-            {summary.rv.pairNote}
-          </p>
-        )}
-        {(summary.rv.hasResult || summary.rv.needsPair || summary.ivc.hasResult || agg.trVmax) && (
-          <div className="auto-group-foot">
-            <div className="auto-ef-metrics">
-              {summary.rv.needsPair && summary.rv.edvMl !== null && (
-                <span>VTD VD {summary.rv.edvMl.toFixed(0)} mL</span>
-              )}
-              {summary.rv.needsPair && summary.rv.esvMl !== null && (
-                <span>VTS VD {summary.rv.esvMl.toFixed(0)} mL</span>
-              )}
-              {summary.rv.basalCm !== null && <span>Basal {summary.rv.basalCm.toFixed(1)} cm</span>}
-              {summary.ivc.expCm !== null && (
-                <span>
-                  VCI {summary.ivc.expCm.toFixed(2)}
-                  {summary.ivc.inspCm !== null ? `→${summary.ivc.inspCm.toFixed(2)}` : ''} cm
-                </span>
-              )}
-              {summary.ivc.rapMmHg !== null && <span>PAD {summary.ivc.rapMmHg} mmHg</span>}
-              {psvdMmHg !== null && <span>PSVD {psvdMmHg.toFixed(0)} mmHg</span>}
-              {agg.trVmax && !measuredPad && (
-                <span>PSVD pendiente de VCI en espiración e inspiración</span>
-              )}
-              {trStudy && (
-                <span>
-                  IT · apical {trStudy.windows.apical?.toFixed(2) ?? 'no estimable'} · paraesternal{' '}
-                  {trStudy.windows.parasternal?.toFixed(2) ?? 'no estimable'} (m/s)
-                </span>
-              )}
-            </div>
-            {(ivcExpReady || ivcInspReady) && (
-              <div className="auto-ef-jump">
-                {ivcExpReady && summary.ivc.expFrameId !== null && (
-                  <button
-                    type="button"
-                    className={`ghost${displayedFrameId === summary.ivc.expFrameId ? ' active' : ''}`}
-                    onClick={() => onInspect(summary.ivc.expFrameId!, 'ed')}
-                  >
-                    VCI Esp
-                  </button>
-                )}
-                {ivcInspReady && summary.ivc.inspFrameId !== null && (
-                  <button
-                    type="button"
-                    className={`ghost${displayedFrameId === summary.ivc.inspFrameId ? ' active' : ''}`}
-                    onClick={() => onInspect(summary.ivc.inspFrameId!, 'ed')}
-                  >
-                    VCI Insp
-                  </button>
-                )}
-              </div>
-            )}
+        </summary>
+        <div className="auto-group-body">
+          <div className="auto-tile-grid">
+            {renderTile('ra-area')}
+            {renderTile('rv-2d')}
+            {renderTile('tapse')}
+            {renderTile('rv-s-prime')}
+            {renderTile('tr-vmax')}
+            {renderTile('rvot-at')}
+            {renderTile('ivc-full')}
           </div>
-        )}
-      </div>
+          {(summary.rv.ed || summary.rv.es) && (() => {
+            const rvEdInCine = inCine(summary.rv.ed);
+            const rvEsInCine = inCine(summary.rv.es);
+            return (
+              <div className="trace-links" aria-label="Trazados de la FAC del VD">
+                <div>
+                  {summary.rv.ed && <PhaseTraceButton
+                    row={summary.rv.ed}
+                    label={summary.rv.edAreaCm2 !== null ? `TD · ${summary.rv.edAreaCm2.toFixed(1)} cm²` : 'Telediástole'}
+                    phase="ed"
+                    inCine={rvEdInCine}
+                    onScreen={rvEdInCine && displayedFrameId === summary.rv.edFrameId}
+                    closed={closed}
+                    onInspect={onInspect}
+                  />}
+                  {summary.rv.es && <PhaseTraceButton
+                    row={summary.rv.es}
+                    label={summary.rv.esAreaCm2 !== null ? `TS · ${summary.rv.esAreaCm2.toFixed(1)} cm²` : 'Telesístole'}
+                    phase="es"
+                    inCine={rvEsInCine}
+                    onScreen={rvEsInCine && displayedFrameId === summary.rv.esFrameId}
+                    closed={closed}
+                    onInspect={onInspect}
+                  />}
+                </div>
+              </div>
+            );
+          })()}
+          {summary.rv.needsPair && summary.rv.pairNote && (
+            <p className="small" role="status">
+              {summary.rv.pairNote}
+            </p>
+          )}
+          {(summary.rv.hasResult || summary.rv.needsPair || summary.ivc.hasResult || agg.trVmax) && (
+            <div className="auto-group-foot">
+              <div className="auto-ef-metrics">
+                {summary.rv.needsPair && summary.rv.edvMl !== null && (
+                  <span>VTD VD {summary.rv.edvMl.toFixed(0)} mL</span>
+                )}
+                {summary.rv.needsPair && summary.rv.esvMl !== null && (
+                  <span>VTS VD {summary.rv.esvMl.toFixed(0)} mL</span>
+                )}
+                {summary.rv.basalCm !== null && <span>Basal {summary.rv.basalCm.toFixed(1)} cm</span>}
+                {summary.ivc.expCm !== null && (
+                  <span>
+                    VCI {summary.ivc.expCm.toFixed(2)}
+                    {summary.ivc.inspCm !== null ? `→${summary.ivc.inspCm.toFixed(2)}` : ''} cm
+                  </span>
+                )}
+                {summary.ivc.rapMmHg !== null && <span>PAD {summary.ivc.rapMmHg} mmHg</span>}
+                {psvdMmHg !== null && <span>PSVD {psvdMmHg.toFixed(0)} mmHg</span>}
+                {agg.trVmax && !measuredPad && (
+                  <span>PSVD pendiente de VCI en espiración e inspiración</span>
+                )}
+                {trStudy && (
+                  <span>
+                    IT · apical {trStudy.windows.apical?.toFixed(2) ?? 'no estimable'} · paraesternal{' '}
+                    {trStudy.windows.parasternal?.toFixed(2) ?? 'no estimable'} (m/s)
+                  </span>
+                )}
+              </div>
+              {(ivcExpReady || ivcInspReady) && (
+                <div className="auto-ef-jump">
+                  {ivcExpReady && summary.ivc.expFrameId !== null && (
+                    <button
+                      type="button"
+                      className={`ghost${displayedFrameId === summary.ivc.expFrameId ? ' active' : ''}`}
+                      onClick={() => onInspect(summary.ivc.expFrameId!, 'ed')}
+                    >
+                      VCI Esp
+                    </button>
+                  )}
+                  {ivcInspReady && summary.ivc.inspFrameId !== null && (
+                    <button
+                      type="button"
+                      className={`ghost${displayedFrameId === summary.ivc.inspFrameId ? ' active' : ''}`}
+                      onClick={() => onInspect(summary.ivc.inspFrameId!, 'ed')}
+                    >
+                      VCI Insp
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

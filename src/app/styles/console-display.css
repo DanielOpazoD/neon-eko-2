@@ -593,6 +593,35 @@
 }
 /* «Salida acústica · ALARA» (decision 361): index tiles with a meter against the regulatory limit. Every text here is
    12 px or more (decision 198); the card's own classes do not use the global .small, which would override them. */
+details.adv.ao-details {
+  margin-top: 0;
+  border-top: 0;
+  padding-top: 0;
+}
+details.adv.ao-details > summary.ao-summary {
+  padding: 0;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  font-size: var(--fs-caps);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+details.adv.ao-details[open] > summary.ao-summary {
+  margin-bottom: 6px;
+}
+.ao-summary-meta {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
 .ao-indices {
   /* the light theme's --warn is 2.7:1 on --track, under the 3:1 a meter needs (WCAG 1.4.11), and 3.3:1 as the level
      word on the tile: a darker amber for this card only (3.8:1 on the track, 4.8:1 on the tile) */
