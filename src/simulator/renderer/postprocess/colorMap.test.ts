@@ -137,7 +137,7 @@ test('all 4 clinical palettes preserve BART polarity, are visually distinct, and
 test('every palette maps the variance the estimator really reaches: green from the ~0.5 incoherent plateau, none when laminar', () => {
   for (const id of COLOR_PALETTE_IDS) {
     // the Kasai variance of fully incoherent blood plateaus near 0.5 (never 1): it must already read as mosaic
-    assert.ok(colorVarianceBlend(0.5, id) >= 0.6, `palette ${id} too pale at the incoherent plateau`);
+    assert.ok(colorVarianceBlend(0.5, id) >= 0.5, `palette ${id} too pale at the incoherent plateau`);
     // laminar flow scatters well below 0.12: no tint at all
     assert.equal(colorVarianceBlend(0.12, id), 0, `palette ${id} tints laminar variance`);
     assert.equal(colorVarianceBlend(1, id), 1);

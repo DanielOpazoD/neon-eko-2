@@ -152,7 +152,9 @@ export function colorBoxForView(
 ): ColorBoxBounds {
   const base = (viewId ? VIEW_COLOR_BOX_PRESETS[viewId] : undefined) ?? DEFAULT_COLOR;
   const maxR = Math.max(3.2, depthCm - 0.5);
-  const boxRMaxCm = Math.max(3.2, Math.min(maxR, base.boxRMaxCm));
+  // Keep depthCm <= 16 presets 100% identical; extend boxRMaxCm smoothly for deeper dilated-heart imaging.
+  const deepExtension = Math.max(0, depthCm - 16) * 0.85;
+  const boxRMaxCm = Math.max(3.2, Math.min(maxR, base.boxRMaxCm + deepExtension));
   const boxRMinCm = Math.max(1.2, Math.min(boxRMaxCm - 2.0, base.boxRMinCm));
   const half = Math.max(0.18, sectorRad / 2 - 0.04);
   let boxThetaMinRad = Math.max(-half, Math.min(half - 0.12, base.boxThetaMinRad));

@@ -197,7 +197,9 @@ export interface ColorSamplingInput {
 }
 
 const MR_ELEV_MAX_STEP_CM = 0.58;
+const MR_ELEV_LV_MAX_STEP_CM = 0.85;
 const MR_ELEV_SLICE_MULT = 2.0;
+const MR_ELEV_LV_SLICE_MULT = 3.0;
 /** Short-axis guard: skip elevation integration when the plane normal aligns with the LV long axis (e.g. PSAX). */
 const MR_ELEV_MAX_ABS_NHZ = 0.65;
 /** Distance behind mitral annulus (cm) over which off-plane LA elevation smoothly fades to preserve focused-view area. */
@@ -206,8 +208,10 @@ const MR_ELEV_LA_FADE_END_CM = 2.28;
 /** Depth-invariant Gaussian beam weights at ±0.5·eStep and ±1.0·eStep (monotonic off-plane decay). */
 const MR_ELEV_LA_W1 = Math.exp(-0.5 * (1.0 / 1.14) ** 2);
 const MR_ELEV_LA_W2 = Math.exp(-0.5 * (2.0 / 1.14) ** 2);
-const MR_ELEV_LV_W1 = Math.exp(-0.5 * (1.0 / 2.2) ** 2);
-const MR_ELEV_LV_W2 = Math.exp(-0.5 * (2.0 / 2.2) ** 2);
+const MR_ELEV_LV_W1 = Math.exp(-0.5 * (1.0 / 2.8) ** 2);
+const MR_ELEV_LV_W2 = Math.exp(-0.5 * (2.0 / 2.8) ** 2);
+const TR_ELEV_RV_W1 = Math.exp(-0.5 * (1.0 / 2.2) ** 2);
+const TR_ELEV_RV_W2 = Math.exp(-0.5 * (2.0 / 2.2) ** 2);
 const MR_ELEV_LA_MAX_DIST_SQ = 6.5 * 6.5;
 const TR_ELEV_RA_FADE_START_CM = 1.8;
 const TR_ELEV_RA_FADE_END_CM = 3.2;
@@ -258,8 +262,8 @@ function integrateMrElevationSlice(
       zScale = 1 - u * u * (3 - 2 * u);
     }
   } else {
-    const coarseBound = mrPisaRMax + MR_ELEV_MAX_STEP_CM;
-    if (d2 > coarseBound * coarseBound || hz < orig.z - MR_ELEV_MAX_STEP_CM) return;
+    const coarseBound = mrPisaRMax + MR_ELEV_LV_MAX_STEP_CM;
+    if (d2 > coarseBound * coarseBound || hz < orig.z - MR_ELEV_LV_MAX_STEP_CM) return;
   }
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
@@ -267,7 +271,9 @@ function integrateMrElevationSlice(
   const maxV1 = w1 * mrV;
   if (w1 <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
 
-  const eStep = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r));
+  const eStep = isLa
+    ? Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r))
+    : Math.min(MR_ELEV_LV_MAX_STEP_CM, MR_ELEV_LV_SLICE_MULT * sliceHalfWidthCm(r));
   if (!isLa) {
     const tightBound = mrPisaRMax + eStep;
     if (d2 > tightBound * tightBound || hz < orig.z - eStep) return;
@@ -290,6 +296,7 @@ function integrateMrElevationSlice(
       const ey = hy + hb.nhy * off;
       const ez = hz + hb.nhz * off;
       let mask: number;
+      let sampleW = w;
       if (isLa) {
         const dex = ex - orig.x;
         const dey = ey - orig.y;
@@ -299,6 +306,11 @@ function integrateMrElevationSlice(
         const inPocket =
           hasMrOrifice && ez > zMinPocket && ez < orig.z + 1.1 && dex * dex + dey * dey < rPocketSq;
         if (ez > orig.z && !inPocket) continue;
+        // Inside the prolapse pocket on the proximal PISA side (ez > orig.z), keep weight continuous
+        // with the adjacent LvCavity PISA elevation shell so the hourglass never splits at the leaflet seam.
+        if (inPocket && ez > orig.z) {
+          sampleW = (k === 0 ? MR_ELEV_LV_W1 : MR_ELEV_LV_W2) * zScale;
+        }
         mask = inPocket ? FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA : FLOW_MASK_MR_JET;
       } else {
         if (ez <= orig.z) continue;
@@ -319,17 +331,23 @@ function integrateMrElevationSlice(
       tmp.present = 0;
       sampleRegurgitantJets(flow, tables, hp, phase, ex, ey, ez, tmp, mask);
       if (!tmp.present) continue;
-      const wx = tmp.vx * w;
-      const wy = tmp.vy * w;
-      const wz = tmp.vz * w;
+      const wx = tmp.vx * sampleW;
+      const wy = tmp.vy * sampleW;
+      const wz = tmp.vz * sampleW;
       const speedSq = wx * wx + wy * wy + wz * wz;
       if (speedSq > bestSpeedSq) {
         bestSpeedSq = speedSq;
         fs.vx = wx;
         fs.vy = wy;
         fs.vz = wz;
-        fs.dispersion = tmp.dispersion * w;
-        fs.mixingWidthMps = (tmp.mixingWidthMps ?? 0) * w;
+        if (isLa) {
+          const dispW = Math.sqrt(sampleW);
+          fs.dispersion = Math.max(fs.dispersion, tmp.dispersion * dispW);
+          fs.mixingWidthMps = Math.max(fs.mixingWidthMps ?? 0, (tmp.mixingWidthMps ?? 0) * dispW);
+        } else {
+          fs.dispersion = tmp.dispersion * sampleW;
+          fs.mixingWidthMps = (tmp.mixingWidthMps ?? 0) * sampleW;
+        }
         fs.present = 1;
       }
     }
@@ -387,7 +405,7 @@ function integrateTrElevationSlice(
   }
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
-  const w1 = (isRa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
+  const w1 = (isRa ? MR_ELEV_LA_W1 : TR_ELEV_RV_W1) * zScale;
   const maxV1 = w1 * trV;
   if (w1 <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
 
@@ -398,7 +416,7 @@ function integrateTrElevationSlice(
     const tightBound = trPisaRMax + eStep;
     if (d2 > tightBound * tightBound || hz < oz - 1.1 - eStep) return;
   }
-  const w2 = (isRa ? MR_ELEV_LA_W2 : MR_ELEV_LV_W2) * zScale;
+  const w2 = (isRa ? MR_ELEV_LA_W2 : TR_ELEV_RV_W2) * zScale;
   const pisaRMaxSq = trPisaRMax * trPisaRMax;
   const pisaK = trQ / (200 * Math.PI);
   const tmp = MR_ELEV_TMP;
