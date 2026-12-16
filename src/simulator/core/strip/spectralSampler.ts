@@ -402,7 +402,7 @@ export function sampleSpectralColumn(
       // capped under ±5.8 cm/s, so −30 dB at any WF ≥ 8). Mitral/LVOT/RVOT auto-measures are unchanged. CW and valve
       // leaflets keep the tanh cap: the default CW (20 cm/s) and PW filters suppress them, and lowering the filter lets
       // them break through near the baseline.
-      const clutterPower = received(r) ** 2 * beamWeight * (isCw ? 0.85 : 3.2);
+      const clutterPower = received(r) ** 2 * beamWeight * (isCw ? 0.42 : 3.2);
       if (clutterPower > 0) {
         const tv = sampleTissueVelocity(
           ctx.heart,
@@ -415,7 +415,7 @@ export function sampleSpectralColumn(
           hp.swingX,
         );
         const axial = tv.vx * dhx + tv.vy * dhy + tv.vz * dhz;
-        const vCap = isCw ? 0.13 : 0.058;
+        const vCap = isCw ? 0.078 : 0.058;
         const vClutter =
           !isCw && tissueSample.tissue === Tissue.Myocardium
             ? -axial

@@ -385,8 +385,8 @@ export function autoMeasureMitralInflow(
 }
 
 /**
- * Share of the first dome's peak that bounds the run whose centre is the RVOT acceleration peak. 0.80 gave the fewest
- * wrong «< 105 ms» signs over the 10 cases at every quality tier (0.85-0.92 put AS at 103 ms; 0.65-0.75 put HFrEF at 106).
+ * Share of the first dome's peak that bounds the run whose centre is the RVOT acceleration peak.
+ * 0.80 keeps the dome-centre timing invariant (≤ 10 ms) to ±6 % speckle bumps on the plateau.
  */
 const RVOT_DOME_FRACTION = 0.8;
 
@@ -424,7 +424,7 @@ export function autoMeasureRvotAt(
     stripSampleTime,
     spectral,
     phaseMarks,
-    true,
+    'pw-outer',
   );
   if (!traced.ok) {
     return {
@@ -449,29 +449,46 @@ export function autoMeasureRvotAt(
     };
   }
 
+  const dtMs = Math.max(0.5, traced.secondsPerColumn * 1000);
   const absRaw = raw.map(Math.abs);
-  const med = absRaw.map((_, i) => median3(absRaw, i));
-  // 5-tap triangular smoothing suppresses single-column speckle jitter on flat/notched PH peaks
+  // Scale median and triangular smoothing radii in physical milliseconds so HIGH-tier strips
+  // (~2.3 ms/col) get the same ~15 ms despeckling and ~28 ms dome smoothing as LOW-tier strips
+  // (~6.25 ms/col) without being split by 2–4 column vertical PW speckle dropouts.
+  const medR = Math.max(1, Math.round(7 / dtMs));
+  const med = absRaw.map((_, i) => {
+    if (medR === 1) return median3(absRaw, i);
+    const win: number[] = [];
+    for (let d = -medR; d <= medR; d++) {
+      win.push(absRaw[Math.max(0, Math.min(absRaw.length - 1, i + d))]!);
+    }
+    win.sort((a, b) => a - b);
+    return win[medR]!;
+  });
+  const smR = Math.max(2, Math.round(14 / dtMs));
   const sm = med.map((_, i) => {
-    const m2 = med[Math.max(0, i - 2)]!;
-    const m1 = med[Math.max(0, i - 1)]!;
-    const c = med[i]!;
-    const p1 = med[Math.min(med.length - 1, i + 1)]!;
-    const p2 = med[Math.min(med.length - 1, i + 2)]!;
-    return (m2 + 2 * m1 + 3 * c + 2 * p1 + p2) / 9;
+    let wSum = 0;
+    let vSum = 0;
+    for (let d = -smR; d <= smR; d++) {
+      const w = smR + 1 - Math.abs(d);
+      const j = Math.max(0, Math.min(med.length - 1, i + d));
+      wSum += w;
+      vSum += w * med[j]!;
+    }
+    return vSum / wSum;
   });
 
   let maxSm = 0;
   for (let i = 0; i < sm.length; i++) {
     if (sm[i]! > maxSm) maxSm = sm[i]!;
   }
+  const minFallCols = Math.max(2, Math.round(12 / dtMs));
   // Pick the initial systolic acceleration peak (avoids jumping to a late second shoulder in PH flying-W envelopes)
   let peakIdx = 0;
   for (let i = 1; i < sm.length; i++) {
     if (sm[i]! > sm[peakIdx]!) peakIdx = i;
     if (
       sm[peakIdx]! >= 0.96 * maxSm &&
-      i > peakIdx + 1 &&
+      i >= peakIdx + minFallCols &&
       sm[i]! < sm[peakIdx]! * 0.95
     ) {
       break;
@@ -503,11 +520,18 @@ export function autoMeasureRvotAt(
   }
 
   const onsetThr = Math.max(0.08, 0.14 * peakAbs);
-  let onsetIdx = 0;
-  for (let i = 0; i < peakIdx; i++) {
+  const maxGapCols = Math.max(2, Math.round(18 / dtMs));
+  // Walk backward from the dome apex down the rising systolic limb, bridging brief PW speckle
+  // dropouts (<= 18 ms) without jumping across wider baseline gaps to pre-ejection clicks/clutter.
+  let onsetIdx = peakIdx;
+  let belowRun = 0;
+  for (let i = peakIdx - 1; i >= 0; i--) {
     if (med[i]! >= onsetThr) {
       onsetIdx = i;
-      break;
+      belowRun = 0;
+    } else {
+      belowRun++;
+      if (belowRun > maxGapCols) break;
     }
   }
   const atMs = (peakIdx - onsetIdx) * traced.secondsPerColumn * 1000;
@@ -521,15 +545,22 @@ export function autoMeasureRvotAt(
   }
 
   const startCol = Math.floor(traced.x0 / traced.pixelsPerColumn);
-  const peakSign = (raw[peakIdx] ?? 0) < 0 ? -1 : 1;
+  const peakSign = raw.reduce((s, v) => s + v, 0) < 0 ? -1 : 1;
+  // Place the peak marker on the local outer modal apex rather than the box-smoothed average
+  // (`sm[peakIdx]`), which sagged 10–12 cm/s inside the visual tip on narrow PH/HFrEF peaks.
+  const localPeakAbs = Math.max(
+    med[peakIdx]!,
+    Math.abs(raw[peakIdx]!),
+    Math.abs(raw[Math.max(0, peakIdx - 1)] ?? 0),
+    Math.abs(raw[Math.min(raw.length - 1, peakIdx + 1)] ?? 0),
+  );
   return {
     ok: true,
     target: 'rvot-at',
     beatIndex: traced.beatIndex,
     onsetXPx: (((startCol + onsetIdx) % cols) + 0.5) * traced.pixelsPerColumn,
     peakXPx: (((startCol + peakIdx) % cols) + 0.5) * traced.pixelsPerColumn,
-    // Place the peak marker on the smoothed dome apex rather than noisy outer fringe speckle.
-    peakVelocityMps: peakSign * (sm[peakIdx] ?? Math.abs(raw[peakIdx]!)),
+    peakVelocityMps: peakSign * localPeakAbs,
     atMs,
     vtiCm: traced.vtiCm,
   };

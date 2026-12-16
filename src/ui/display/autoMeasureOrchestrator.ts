@@ -1044,17 +1044,26 @@ async function ensureViewReady(
       oneClickAim = { pose: { ...aim.probe }, focus: 'rvot' };
       positionOutflowProbe('psax-av', aim.probe, aim.minDepthCm);
       const startFrame = useHudStore.getState().hud?.frameId ?? 0;
+      let arrivedTimeS: number | null = null;
       return waitUntil(
         () => {
           const h = useHudStore.getState().hud;
+          if (
+            !acquiredForStudy(h, study) ||
+            h.frozen ||
+            h.frameId < startFrame + 3 ||
+            !sameCineProbePosition(h.acquisition.probe, aim.probe, true)
+          )
+            return false;
+          if (arrivedTimeS === null) arrivedTimeS = h.timeS;
+          const pm = h.acquisition?.phaseMarks ?? useSimStore.getState().phaseMarks;
+          const rr = Math.max(0.55, h.rrS || 0.85);
           return (
-            acquiredForStudy(h, study) &&
-            !h.frozen &&
-            h.frameId >= startFrame + 3 &&
-            sameCineProbePosition(h.acquisition.probe, aim.probe, true)
+            isDesiredPhase(opts.desiredPhase, h.phase, pm) ||
+            h.timeS - arrivedTimeS >= Math.max(0.9, rr * 1.05)
           );
         },
-        3200,
+        3600,
         token,
         liveFrame,
       );
@@ -1179,6 +1188,7 @@ async function waitForCompleteStripBeat(
   needsDiastole: boolean,
   token: number,
   previousAcquisition?: number | null,
+  minFillS = 0,
 ): Promise<boolean> {
   const reqMinPhase = 0.08;
   const reqMaxPhase = needsDiastole ? 0.9 : 0.5;
@@ -1206,19 +1216,21 @@ async function waitForCompleteStripBeat(
       b.count++;
       beatSpan.set(h.beatIndex, b);
 
+      const rr = Math.max(0.6, h.rrS || 0.85);
       const elapsed = stripStartTimeS !== null ? h.timeS - stripStartTimeS : 0;
-      if (elapsed < 0.45) return false;
+      const minElapsed = minFillS > 0 ? Math.max(0.45, Math.min(minFillS, rr * 1.65)) : 0.45;
+      if (elapsed < minElapsed) return false;
 
       for (const sp of beatSpan.values()) {
         if (sp.count >= 6 && sp.minP <= reqMinPhase && sp.maxP >= reqMaxPhase) {
           return true;
         }
       }
-      const rr = Math.max(0.6, h.rrS || 0.85);
       return elapsed >= Math.max(2.1, rr * 2.25);
     },
     5200,
     token,
+    liveTime,
   );
 }
 
@@ -1338,7 +1350,7 @@ const STRIP_PIPELINES: Partial<Record<AutoMeasureActionId, StripPipelineConfig>>
   },
   'rvot-at': {
     dopplerTarget: 'rvot-pw',
-    desired2dPhase: 'ed',
+    desired2dPhase: 'mid-systole',
     expectedModality: 'pw',
     expectedKind: 'spectral',
     needsDiastole: false,
@@ -1435,8 +1447,9 @@ async function adaptStripForMeasurement(
       Math.abs(setup.baselineShiftMps - acquiredShift) >
         (tight ? 0.001 : Math.max(0.006, 0.08 * setup.scaleMps));
     const frozenFits = state.frozen && Boolean(setup?.currentFits);
+    const preserveFreq = frozenFits || (state.mode === 'exam' && Boolean(setup?.currentFits));
     const freqChanged =
-      !frozenFits &&
+      !preserveFreq &&
       setup &&
       Math.abs(setup.frequencyMHz - hud.acquisition.settings.frequencyMHz) > 0.01;
     const spectralMod: SpectralModality | null =
@@ -1508,6 +1521,7 @@ async function adaptStripForMeasurement(
         pipe.needsDiastole,
         token,
         oldId,
+        pipe.expectedKind === 'spectral' ? 1.55 : 0,
       )) ||
       !current()
     )
@@ -1608,12 +1622,13 @@ async function acquireLvotCw(
   if (state.frozen) state.toggleFreeze();
   placeAppProbe(clampProbe(aim.control), [view], null);
   const gate = aim.cwGate;
+  if (state.settings.frequencyMHz < 2.5) state.setSettings({ frequencyMHz: 2.5 });
   state.setModality('cw');
   state.setCursor(gate.thetaRad, gate.depthCm);
   const prevScale = useSimStore.getState().spectral.scaleMps;
   state.setSpectral({
     sweepSpeedMmPerS: 25,
-    ...(prevScale >= 5.5 ? { scaleMps: 2.8, baselineShiftMps: -1.6, wallFilterMps: 0.09 } : {}),
+    ...(prevScale >= 5.5 ? { scaleMps: 2.8, baselineShiftMps: -1.6, wallFilterMps: 0.13 } : {}),
   });
   const aimed = await waitUntil(
     () => {
@@ -1734,7 +1749,7 @@ async function acquireLvotWindow(
     sweepSpeedMmPerS: 25,
     scaleMps: 1.0,
     baselineShiftMps: -0.5,
-    wallFilterMps: 0.04,
+    wallFilterMps: 0.06,
   });
   for (const {index:i,gate} of lvotSurveySequence(aim)) {
     if (i === 0 && pw[0]?.speedMps != null && !pw[0].aliased) continue;
@@ -1756,12 +1771,22 @@ async function acquireLvotWindow(
     );
     if (!ready || !(await waitForCompleteStripBeat('pw', 'spectral', false, token)) || !current())
       return null;
-    await adaptStripForMeasurement(STRIP_PIPELINES['lvot-vti']!, token, current, () =>
-      emit(label + ' · ajustando escala…'),
-    );
+    const preScale = await frameBus.request({ kind: 'autoStripScale', target: 'lvot' });
     if (!current()) return null;
+    // Only restart an intermediate PW survey station when the current scale does not fit (aliased),
+    // avoiding 6 redundant cosmetic rescale beats across the A5C/A3C stepped survey.
+    let rescaled = false;
+    if (preScale?.kind === 'autoStripScale' && preScale.setup && !preScale.setup.currentFits) {
+      rescaled = true;
+      await adaptStripForMeasurement(STRIP_PIPELINES['lvot-vti']!, token, current, () =>
+        emit(label + ' · ajustando escala…'),
+      );
+      if (!current()) return null;
+    }
     const acqId = useHudStore.getState().hud?.acquisition?.stripAcquisitionId;
-    const scale = await frameBus.request({ kind: 'autoStripScale', target: 'lvot' });
+    const scale = rescaled
+      ? await frameBus.request({ kind: 'autoStripScale', target: 'lvot' })
+      : preScale;
     const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
     if (
       !current() ||

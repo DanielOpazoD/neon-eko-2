@@ -53,12 +53,12 @@ export function focusAvCw(
 
   let bestCost = Infinity;
   let bestSkin = { u: canonical.u, v: canonical.v };
-  for (let i = -12; i <= 14; i++) {
-    for (let j = -14; j <= 8; j++) {
+  for (let i = -14; i <= 16; i++) {
+    for (let j = -16; j <= 8; j++) {
       const u = canonical.u + i * 0.25;
       const v = canonical.v + j * 0.25;
       const skin = clampToIntercostal(thorax, u, v, 0.15);
-      if (windowFromSkin(skin.u, skin.v) !== 'apical' || Math.abs(skin.u) > 14) continue;
+      if (windowFromSkin(skin.u, skin.v) !== 'apical' || Math.abs(skin.u) > 14.5) continue;
       const origin = poseFromControl(thorax, { ...canonical, ...skin }).position;
       const ray = normalize(sub(target, origin));
       const ang = radToDeg(Math.acos(Math.min(1, Math.abs(dot(ray, axis)))));
@@ -67,11 +67,11 @@ export function focusAvCw(
       const foreshortening = Math.abs(dot(sub(apex, origin), normal));
       const dist = distance(baseBeam.origin, origin);
       const cost =
-        3.4 * Math.max(0, ang - 18.8) +
+        5.5 * Math.max(0, ang - 18.8) +
         0.18 * ang +
         0.3 * plane +
-        1.15 * dist +
-        0.85 * foreshortening;
+        1.05 * dist +
+        0.8 * foreshortening;
       if (cost >= bestCost) continue;
       const transmission = (p: typeof target) =>
         relativeEchoAmplitude(scene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
@@ -113,8 +113,10 @@ export function focusRvotPw(
   frame: CineFrame,
   canonical: ProbeControl,
   scoreView?: (control: ProbeControl) => number,
+  sceneOverride?: CineFrame['scene'],
 ): { control: ProbeControl; minDepthCm: number } {
-  const { flow, tables, scene } = frame;
+  const { flow, tables } = frame;
+  const scene = sceneOverride ?? frame.scene;
   const { heart, thorax } = scene;
   const A = heartAnchors(heart);
   const phase =
@@ -146,9 +148,9 @@ export function focusRvotPw(
   let bestControl = canonical;
   let bestCost = Infinity;
   const seen = new Set<string>();
-  for (const dv of [0, -0.6, -1.0, -1.4, -1.8, -2.2, -2.6]) {
+  for (const dv of [0, -0.6, -1.0, -1.4, -1.8, -2.2, -2.6, -3.0, -3.4]) {
     // Stay at or slightly lateral to the canonical left sternal border (never slide medially onto sternum).
-    for (const du of [0, 0.35, 0.7]) {
+    for (const du of [0, 0.35, 0.7, 1.05]) {
       const skin = clampToIntercostal(thorax, canonical.u + du, canonical.v + dv, 0.15);
       const key = `${Math.round(skin.u * 10)}:${Math.round(skin.v * 10)}`;
       if (seen.has(key)) continue;
@@ -172,11 +174,11 @@ export function focusRvotPw(
       const ang = radToDeg(Math.acos(Math.min(1, Math.abs(dot(ray, paDir)))));
       const ctrl = buildControl(skin);
       const vs = scoreView ? scoreView(ctrl) : 70;
-      if (scoreView && vs < 58) continue;
+      if (scoreView && vs < 56) continue;
       const cost =
         2.5 * Math.max(0, ang - 22) +
         0.4 * ang +
-        0.35 * Math.max(0, 75 - vs) +
+        0.45 * Math.max(0, 74 - vs) +
         20 * Math.max(0, 0.9 - echo);
       if (cost < bestCost) {
         bestCost = cost;

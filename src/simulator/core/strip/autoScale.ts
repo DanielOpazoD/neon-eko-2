@@ -79,7 +79,9 @@ export function scaleForRange(
   const range = SPECTRAL_SCALE_RANGE[mode];
   const hprf = mode === 'pw' && Boolean(acq.spectral.hprf);
   const maxAllowed = hprf ? PW_HPRF_MAX_SCALE_MPS : range.max;
-  let frequencyMHz = mode === 'tdi' ? Math.max(2.5, acq.frequencyMHz) : acq.frequencyMHz;
+  // Always start from at least 2.5 MHz so CW, TDI, and unaliased PW recover crisp 2.5 MHz imaging
+  // after a previous high-velocity PW step-down (e.g. MS mitral PW or HOCM LVOT survey at 1.5 MHz).
+  let frequencyMHz = Math.max(2.5, acq.frequencyMHz);
   let maxScale = maxAllowed;
   if (mode !== 'cw') {
     // Keep the sample volume at the chosen depth. When HPRF is on, honor its expanded PRF ceiling
@@ -205,12 +207,17 @@ export function recommendStripScale(
     highs.push(acq.spectral.invert ? -lo : hi);
   }
   if (lows.length < 5) return null;
-  // One anomalous column cannot set the acquisition range; for full-cycle Auto-Optimize ('all'),
-  // trim the top ~3% of columns (min 2) so brief valve clicks never inflate display scale.
+  // One anomalous column cannot set the acquisition range; for full-cycle Auto-Optimize ('all')
+  // trim the top 3 % of columns, and for TDI trim at most 2–3 spike columns (~1 % capped at 3) so
+  // 1-column mitral leaflet spikes never shift the baseline without clipping narrow annular crests.
   const peak = (v: number[]) => {
     const sorted = v.slice().sort((a, b) => b - a);
     const idx =
-      target === 'all' ? Math.min(sorted.length - 1, Math.max(2, Math.floor(sorted.length * 0.03))) : 1;
+      target === 'all'
+        ? Math.min(sorted.length - 1, Math.max(2, Math.floor(sorted.length * 0.03)))
+        : mode === 'tdi'
+          ? Math.min(sorted.length - 1, Math.min(3, Math.max(2, Math.floor(sorted.length * 0.01))))
+          : 1;
     return sorted[idx]!;
   };
   const forward = rootSpeed[0] >= rootSpeed[1] ? 0 : 1;
