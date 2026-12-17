@@ -592,6 +592,36 @@
   line-height: 1.22;
   font-size: 11px;
 }
+/* Give the view switcher in strip mode a compact dark-glass capsule matching .hud-br in 2D,
+   styled on the wrapper so .view-picker.dark .view-picker-trigger:hover/.open composites cleanly
+   over the dark glass and static states match, without backdrop-filter so .view-picker-pop
+   (z-index: 40) is never trapped in a z-index: 0 stacking context below sibling canvas overlays. */
+.hud-tr.hud-tr-strip > .view-picker,
+.hud-tr.hud-tr-strip > .view-picker-static {
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: var(--r-sm);
+  background: rgba(8, 12, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+.hud-tr.hud-tr-strip .view-picker-trigger {
+  margin: 0 -2px;
+  padding: 0 2px;
+  border-color: transparent;
+  border-radius: var(--r-xs);
+}
+@media (max-width: 760px), (max-height: 560px) {
+  .hud-tr.hud-tr-strip {
+    top: 4px;
+    font-size: 10px;
+    line-height: 1.15;
+  }
+  .hud-tr.hud-tr-strip > .view-picker,
+  .hud-tr.hud-tr-strip > .view-picker-static {
+    margin-top: 1px;
+    padding: 0 5px;
+  }
+}
 .hud-box > .hud-warn {
   color: rgba(245, 194, 107, 0.78);
   background: transparent;

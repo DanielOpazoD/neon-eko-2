@@ -220,9 +220,14 @@ export function CutMapView() {
       // with the segments numbered, the depth numbers carry their unit so they are not read as segments; the labels
       // keep clear of them and of the index dot (`labelObstacles`)
       drawRuler(ctx, mapping, p.depthCm, segIds !== null);
-      // with the names on, the beam marks also name the PW/TDI sample volume's structure
-      let marks: BeamMarks | null = null;
+      // Resolve beam marks before drawing labels so the dashed cursor line and Color ROI box sit cleanly
+      // beneath structure/segment names (never slicing across "VI"/"TIA"), while the PW/TDI gate, gate tag,
+      // and probe index dot draw on top so the sample volume is never obscured.
+      let marks: BeamMarks;
       if (segIds) {
+        marks = beamMarks(mapping, out.acquisition);
+        drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
+        drawBeamGuides(ctx, marks);
         // segment numbers: every segment in the plane gets its number, still while the probe rests (decision 181)
         ctx.font = canvasFont(12, 'ui', 700);
         ctx.textAlign = 'center';
@@ -293,6 +298,8 @@ export function CutMapView() {
             null,
           );
         marks = beamMarks(mapping, out.acquisition, out.gate, box, out);
+        drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
+        drawBeamGuides(ctx, marks);
         // the gate's name goes first: a structure name it would cover is dropped; rank-0 chambers place ahead of lower-rank labels
         const orderedLabels = [...structAnchors.view().labels].sort(
           (a, b) => cutMapLabelRank(a.id) - cutMapLabelRank(b.id),
@@ -310,11 +317,13 @@ export function CutMapView() {
           ctx.strokeText(l.text, l.x, l.y);
           ctx.fillText(l.text, l.x, l.y);
         }
+      } else {
+        marks = beamMarks(mapping, out.acquisition);
+        drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
+        drawBeamGuides(ctx, marks);
       }
-      drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
-      // the cursor, gate, colour box and index dot of the frame on screen (a frozen or cine frame shows its own),
-      // over the names so the gate is never hidden under one
-      drawBeamMarks(ctx, marks ?? beamMarks(mapping, out.acquisition));
+      // Draw the PW/TDI gate bars, gate structure tag, and probe index dot over names so they are never obscured.
+      drawBeamForeground(ctx, marks);
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(draw);
@@ -510,27 +519,43 @@ function drawRuler(
  * colour box, blue index dot), each over a thin dark edge so it holds on the coloured map, and the name of the PW/TDI
  * sample volume's structure in the gate's amber, with the labels' dark halo.
  */
-function drawBeamMarks(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
+function strokeCutMark(
+  ctx: CanvasRenderingContext2D,
+  path: () => void,
+  colour: string,
+  width: number,
+  dash: number[] = [],
+): void {
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  path();
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.lineWidth = width + 1.6;
+  ctx.stroke();
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+/** Background beam guides (Color ROI box and dashed M-mode/Doppler cursor) drawn beneath labels. */
+export function drawBeamGuides(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
+  if (!k.box && !k.line) return;
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  const stroke = (path: () => void, colour: string, width: number, dash: number[] = []) => {
-    ctx.setLineDash(dash);
-    ctx.beginPath();
-    path();
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
-    ctx.lineWidth = width + 1.6;
-    ctx.stroke();
-    ctx.strokeStyle = colour;
-    ctx.lineWidth = width;
-    ctx.stroke();
-  };
   const box = k.box;
-  if (box)
-    stroke(() => box.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))), 'rgba(102, 224, 160, 0.88)', 1.2);
+  if (box) {
+    strokeCutMark(
+      ctx,
+      () => box.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))),
+      'rgba(102, 224, 160, 0.85)',
+      1.2,
+    );
+  }
   const line = k.line;
-  if (line)
-    stroke(
+  if (line) {
+    strokeCutMark(
+      ctx,
       () => {
         ctx.moveTo(line.x0, line.y0);
         ctx.lineTo(line.x1, line.y1);
@@ -539,8 +564,18 @@ function drawBeamMarks(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
       1.2,
       [4, 3],
     );
-  if (k.gate.length)
-    stroke(
+  }
+  ctx.restore();
+}
+
+/** Foreground beam marks (PW/TDI sample volume gate, gate structure tag, and probe index dot) drawn over labels. */
+export function drawBeamForeground(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (k.gate.length) {
+    strokeCutMark(
+      ctx,
       () => {
         for (const g of k.gate) {
           ctx.moveTo(g.x0, g.y0);
@@ -550,6 +585,7 @@ function drawBeamMarks(ctx: CanvasRenderingContext2D, k: BeamMarks): void {
       '#ffc857',
       2,
     );
+  }
   ctx.setLineDash([]);
   if (k.tag) {
     ctx.font = canvasFont(11, 'ui', 600);
