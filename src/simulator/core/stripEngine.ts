@@ -911,7 +911,7 @@ export class StripEngine {
     for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion, tablesVersions)) {
       const elapsed = performance.now() - loopStart;
       if (tracedThisTick >= Math.max(1, coldMin) && elapsed >= maxLoopMs) break;
-      if (tracedThisTick > 0 && elapsed >= 120) break;
+      if (Number.isFinite(traceBudgetMs) && tracedThisTick > 0 && elapsed >= 120) break;
       const t0 = performance.now();
       this.mmode.set(
         b,
