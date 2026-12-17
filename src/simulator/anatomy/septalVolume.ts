@@ -3,19 +3,9 @@ import { septalShiftAt } from './lvWall';
 
 const LEVELS = 32,
   ANGLES = 48;
-const cosine = Float64Array.from({ length: ANGLES }, (_, i) =>
-  Math.cos((2 * Math.PI * (i + 0.5)) / ANGLES),
-);
-const sine = Float64Array.from({ length: ANGLES }, (_, i) =>
-  Math.sin((2 * Math.PI * (i + 0.5)) / ANGLES),
-);
-const shifts = Float64Array.from({ length: LEVELS * ANGLES }, (_, i) =>
-  septalShiftAt(
-    1,
-    (2 * Math.PI * ((i % ANGLES) + 0.5)) / ANGLES,
-    (Math.floor(i / ANGLES) + 0.5) / LEVELS,
-  ),
-);
+const angles = Float64Array.from({ length: ANGLES }, (_, i) => (2 * Math.PI * (i + 0.5)) / ANGLES);
+const cosine = Float64Array.from(angles, (a) => Math.cos(a));
+const sine = Float64Array.from(angles, (a) => Math.sin(a));
 
 /** Polar area integration of the SAME angular x displacement used by the classifier.
  * Each ray intersects ((x - neckX - shift)*neckScale)^2 + (y/ratio)^2 = rho^2.
@@ -43,7 +33,7 @@ export function shiftedProfileVolume(
     }
     let area = 0;
     for (let a = 0; a < ANGLES; a++) {
-      const cx = ox + shiftCm * shifts[z * ANGLES + a]!;
+      const cx = ox + septalShiftAt(shiftCm, angles[a]!, fraction);
       const c = cosine[a]!,
         s = sine[a]! / sh.ratio;
       const qa = c * c * scale * scale + s * s,

@@ -84,14 +84,15 @@ export function wallThicknessAt(
   return tED * Math.max(0.6, 1 + (thickK - 1) * motion) * wallMod;
 }
 
-/** Septal shift toward the LV (cm) at azimuth/level: maximal at the mid septum, zero at the free wall, base and apex. */
+/** Septal shift toward the LV (cm) at azimuth/level: preserves c² at mild/diastolic shifts and smoothly widens to c²(2 - c) under severe systolic RV overload to form a flat D-chord. */
 export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): number {
   if (shiftCm <= 0) return 0;
   const c = -Math.cos(az); // 1 at the septum (az = π)
   if (c <= 0) return 0;
   const zw = 1 - Math.pow((levelFrac - 0.45) / 0.45, 2);
   if (zw <= 0) return 0;
-  return shiftCm * c * c * zw;
+  const flatBlend = Math.min(1, Math.max(0, (shiftCm - 0.55) / 0.3));
+  return shiftCm * c * c * (1 + flatBlend * (1 - c)) * zw;
 }
 
 /**

@@ -97,12 +97,13 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   c.wallT = wallT;
   c.dEllR = dEllR;
   c.inAnnularRegion = dEllR < 0 && z < zAnn && !inRootLumen;
-  // Papillary muscles inside the cavity (round cones rooted in the wall, see computeHeartPose)
+  // Papillary muscles inside the cavity (smoothly filleted into the LV endocardium for organic mural shoulders)
   if (dLvBlood < 0) {
     const P = hp.paps;
     const dPa = sdRoundCone(x, y, z, P[0]!, P[1]!, P[2]!, P[3]!, P[4]!, P[5]!, P[6]!, P[7]!);
     const dPm = sdRoundCone(x, y, z, P[8]!, P[9]!, P[10]!, P[11]!, P[12]!, P[13]!, P[14]!, P[15]!);
-    const dPap = Math.min(dPa, dPm) + papillaryFluting(x / rsc, y / rsc, z / lsc);
+    const rawPap = Math.min(dPa, dPm) + papillaryFluting(x / rsc, y / rsc, z / lsc);
+    const dPap = m.atrialVolumeReference ? rawPap : smin(rawPap, -dLvBlood, 0.22);
     if (dPap < 0) {
       setSample(
         out,
