@@ -16,6 +16,7 @@ const CASE_CATEGORY_BY_ID: Record<string, Exclude<CaseCategory, 'all'>> = {
   'hfref-severe-mr': 'lv',
   'inferior-rwma': 'lv',
   'hocm-sam': 'lv',
+  'hfpef-concentric-lvh': 'lv',
   'pulmonary-hypertension-rv': 'right-peri',
   'pericardial-effusion-tamponade': 'right-peri',
 };
@@ -31,6 +32,8 @@ const CASE_KEYWORDS_BY_ID: Record<string, string> = {
   'pericardial-effusion-tamponade': 'derrame pericardico taponamiento pericardio colapso',
   'aortic-regurgitation-severe': 'insuficiencia aortica ia regurgitacion pht valvulopatia',
   'mitral-stenosis-severe': 'estenosis mitral em reumatica fa valvulopatia',
+  'hfpef-concentric-lvh':
+    'icfep hfpef ic-fep hvi hipertrofia concentrica hipertensiva hta disfuncion diastolica llenado pseudonormal fevi conservada',
 };
 
 export function normalizeSearchText(text: string): string {

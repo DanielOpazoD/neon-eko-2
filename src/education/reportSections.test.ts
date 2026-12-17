@@ -357,6 +357,7 @@ describe('derived values against their cut-offs', () => {
       'pericardial-effusion-tamponade': [3.48, 4.35],
       'aortic-regurgitation-severe': [3.43, 6.42],
       'mitral-stenosis-severe': [3.78, 4.35],
+      'hfpef-concentric-lvh': [3.40, 4.48],
     };
     const ratioLine = (ms: Measurement[]) =>
       reportSections(ms, deriveCalculations(ms), male, false).flatMap((s) => s.lines).find((l) => l.id === 'rv-lv-basal-ratio');
@@ -911,10 +912,11 @@ describe('LV EDV index (VTDVI) and derived rounding-edge pill precision', () => 
     assert.deepEqual([eeLine.range, eeLine.flag], ['≤ 15', 'alto']);
   });
 
-  it('flags lv-mass-index (IMVI) in the LV section on the 3 LVH cases plus HOCM, with sex-specific ASE 2015 limits', () => {
+  it('flags lv-mass-index (IMVI) in the LV section on the 4 LVH cases plus HOCM, with sex-specific ASE 2015 limits', () => {
     const highImviCases = new Set([
       'aortic-stenosis-severe',
       'aortic-regurgitation-severe',
+      'hfpef-concentric-lvh',
       'mvp-primary-mr',
       'hocm-sam',
     ]);

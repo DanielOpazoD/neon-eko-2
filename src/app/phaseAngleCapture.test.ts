@@ -106,7 +106,7 @@ test('CW mitral-e and mitral-pht grade placement on cwMitralCoreMps while preser
   }
 });
 
-test('CW mitral-e and mitral-pht score 1.0 on aligned (-2°..+2°) lines across all 9 mitral-CW cases and penalize off-core MS lines', () => {
+test('CW mitral-e and mitral-pht score 1.0 on aligned (-2°..+2°) lines across all 10 mitral-CW cases and penalize off-core MS lines', () => {
   let checkedCases = 0;
   for (const meta of listCases()) {
     const c = loadCaseById(meta.id);
@@ -174,7 +174,7 @@ test('CW mitral-e and mitral-pht score 1.0 on aligned (-2°..+2°) lines across 
       core.dispose();
     }
   }
-  assert.equal(checkedCases, 9, 'expected 9 mitral-CW cases in the catalogue');
+  assert.equal(checkedCases, 10, 'expected 10 mitral-CW cases in the catalogue');
 });
 
 test('CW mitral placement stays ok on dead-center 23–25° oblique rays (alignment warn only, score 0.75)', () => {

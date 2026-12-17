@@ -186,7 +186,7 @@ describe('the basis of a corrected finding', () => {
     // LVH by IMVI (ASE/EACVI 2015: > 115 men, > 95 women), while HOCM clarifies asymmetric septal hypertrophy
     assert.deepEqual(
       cases.filter(({ exp }) => exp.includes('lvh')).map(({ id }) => id).sort(),
-      ['aortic-regurgitation-severe', 'aortic-stenosis-severe', 'mvp-primary-mr'],
+      ['aortic-regurgitation-severe', 'aortic-stenosis-severe', 'hfpef-concentric-lvh', 'mvp-primary-mr'],
     );
     assert.deepEqual(
       cases.filter(({ exp }) => exp.includes('asymmetric-septal-hypertrophy')).map(({ id }) => id),
@@ -194,6 +194,8 @@ describe('the basis of a corrected finding', () => {
     );
     assert.equal(line('aortic-stenosis-severe', 'lvh'), 'IMVI 130 g/m² (> 115) → HVI');
     assert.equal(line('aortic-regurgitation-severe', 'lvh'), 'IMVI 129 g/m² (> 115) → HVI');
+    assert.equal(line('hfpef-concentric-lvh', 'lvh'), 'IMVI 125 g/m² (> 95) → HVI');
+    assert.match(line('hfpef-concentric-lvh', 'filling-pressure-elevated'), /3 de 3 positivos → elevada$/);
     assert.equal(line('mvp-primary-mr', 'lvh'), 'IMVI 102 g/m² (> 95) → HVI');
     assert.equal(line('hocm-sam', 'lvh'), 'IMVI 143 g/m² (> 115) · SIV/PP 1,9 → hipertrofia septal asimétrica');
     assert.equal(line('normal-excellent-window', 'lvh'), 'IMVI 73 g/m² (> 115) → normal');
