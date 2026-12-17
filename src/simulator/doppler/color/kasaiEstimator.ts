@@ -171,8 +171,15 @@ export function colorSpectralWidthMps(
   return geom > 0 ? Math.hypot(turb, geom) : turb;
 }
 
-/** Effective post-RF-compression clutter-to-blood power ratio (+8 dB ≈ 6.31×). */
+/** Effective post-RF-compression clutter-to-blood power ratio (+8 dB ≈ 6.31×) for compact myocardium. */
 export const CLUTTER_BLOOD_RATIO_POW = 6.31;
+/**
+ * Partial-volume clutter-to-blood power ratio for thin (~0.8 mm) fibrous valve leaflets inside a
+ * ~3–4 mm Color Doppler sample cell (~−15 dB below compact myocardium), suppressing spurious
+ * neon leaflet-closure stripes at clinical wall filter (20 cm/s) and nominal gain while still
+ * permitting flash under strong overgain or minimum wall filter.
+ */
+export const VALVE_CLUTTER_RATIO_POW = 0.2;
 /** Narrowband coherent spectral width (m/s) of solid myocardial/valve tissue clutter. */
 export const CLUTTER_SIGMA_V_MPS = 0.02;
 /** Low pulse-to-pulse phase jitter (rad) of rigid myocardial/valve scatterers over a ~1.5 ms packet. */

@@ -13,6 +13,7 @@ import {
   colorScratch,
   kasaiEstimate,
   colorPacketStrength,
+  VALVE_CLUTTER_RATIO_POW,
   type ColorEstimate,
 } from '@/simulator/doppler/color/kasaiEstimator';
 import {
@@ -111,9 +112,10 @@ export function writeCmmColumn(
       cellClass[si] = 1;
     } else if (isClutterTissue && vw && Math.abs(vw[si]!) > 1e-4) {
       const wv = vw[si]!;
+      const clutterPow = ti && ti[si] === Tissue.Valve ? VALVE_CLUTTER_RATIO_POW : CLUTTER_BLOOD_RATIO_POW;
       cellV[si] = color.invert ? -wv : wv;
       cellSigmaV[si] = CLUTTER_SIGMA_V_MPS;
-      cellRel[si] = Math.min(1, rel) * CLUTTER_BLOOD_RATIO_POW * powerAt;
+      cellRel[si] = Math.min(1, rel) * clutterPow * powerAt;
       cellClass[si] = 0.5;
     }
   }

@@ -1,4 +1,4 @@
-import { LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
+import { glslFloat, LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
 import { MITRAL_JUNCTION_SECTORS } from '@/simulator/anatomy/mitralJunction';
 import {
   AORTIC_CUFF_ECHO_MIN,
@@ -8,6 +8,10 @@ import {
   FAT_SUPPORT_ECHO_BLEND_CM,
   RIGHT_PLEURAL_SUPPORT,
   FAT_SUPPORT_ECHO_MIN,
+  SUP_MED_ECHO_MIN,
+  SUP_MED_Y_LO_CM,
+  SUP_MED_Y_HI_CM,
+  SUP_MED_EDGE_BLEND,
 } from '../acoustic/pleuralBoundary';
 
 /**
@@ -307,8 +311,16 @@ float aorticCuffEchoWeight(vec3 p) {
     * smoothstep(0.0, ${AORTIC_CUFF_REAR_BLEND_CM}, rear) * (1.0 - smoothstep(0.0, ${AORTIC_CUFF_EDGE_BLEND}, edge));
   return 1.0 - (1.0 - ${AORTIC_CUFF_ECHO_MIN}) * cuff;
 }
+float superiorMediastinumEchoWeight(vec3 p) {
+  if (p.y <= ${glslFloat(SUP_MED_Y_LO_CM)}) return 1.0;
+  float edge = abs(superiorMediastinumDistance(p.x, p.y, p.z - TH_COL_SHIFT));
+  if (edge >= ${glslFloat(SUP_MED_EDGE_BLEND)}) return 1.0;
+  float seam = smoothstep(${glslFloat(SUP_MED_Y_LO_CM)}, ${glslFloat(SUP_MED_Y_HI_CM)}, p.y)
+    * (1.0 - smoothstep(0.0, ${glslFloat(SUP_MED_EDGE_BLEND)}, edge));
+  return 1.0 - (1.0 - ${glslFloat(SUP_MED_ECHO_MIN)}) * seam;
+}
 float lungBoundaryEchoWeight(vec3 p, float recess) {
-  float cuffEcho = aorticCuffEchoWeight(p);
+  float cuffEcho = min(aorticCuffEchoWeight(p), superiorMediastinumEchoWeight(p));
   float rightGap = rightLungBorderX() - p.x;
   float notchClearance = min(leftLungBorderX(p.y) - p.x, -rightGap);
   float behindWall = rightGap > 0.0 && rightGap < ${RIGHT_PLEURAL_SUPPORT.lateralEndCm[1]} ?

@@ -26,6 +26,7 @@ import {
   TURB_SOFT_PASSBAND_LO,
   TURB_SOFT_RAW_FLOOR_SNR,
   TURB_SOFT_SNR_HI,
+  VALVE_CLUTTER_RATIO_POW,
 } from '@/simulator/doppler/color/kasaiEstimator';
 import { spatiotemporalDefinesGlsl } from '@/simulator/doppler/color/spatiotemporalFilter';
 import { colorGainNoiseDefinesGlsl } from '@/simulator/doppler/color/colorGainNoise';
@@ -61,6 +62,7 @@ export function dopplerDefinesGlsl(): string {
     `#define TRANSIT_JITTER_RAD ${glslFloat(TRANSIT_JITTER_RAD)}`,
     `#define TRANSIT_JITTER_FLOOR_RAD ${glslFloat(TRANSIT_JITTER_FLOOR_RAD)}`,
     `#define CLUTTER_BLOOD_RATIO_POW ${glslFloat(CLUTTER_BLOOD_RATIO_POW)}`,
+    `#define VALVE_CLUTTER_RATIO_POW ${glslFloat(VALVE_CLUTTER_RATIO_POW)}`,
     `#define CLUTTER_SIGMA_V_MPS ${glslFloat(CLUTTER_SIGMA_V_MPS)}`,
     `#define CLUTTER_JITTER_RAD ${glslFloat(CLUTTER_JITTER_RAD)}`,
     `#define BLOOD_SNR_KNEE ${glslFloat(BLOOD_SNR_KNEE)}`,
@@ -274,7 +276,8 @@ void main() {
     10.0,
     -max(0.0, rCm - COLOR_DEPTH_SNR_KNEE_CM) * COLOR_DEPTH_SNR_DB_PER_CM * (uAttenFreqMHz / 2.5) * 0.1
   );
-  float rel = min(1.0, relTrans) * depthSnr * (useBlood ? 1.0 : CLUTTER_BLOOD_RATIO_POW);
+  float clutterPow = (tId == T_VALVE) ? VALVE_CLUTTER_RATIO_POW : CLUTTER_BLOOD_RATIO_POW;
+  float rel = min(1.0, relTrans) * depthSnr * (useBlood ? 1.0 : clutterPow);
   // the packets are sent and heard by the steered elements: power falls with the square of the two-way directivity
   float steer = steeringGain(sin(-0.5 * uSectorRad + uSectorRad * (float(li) + 0.5) / float(uLines)), uSteerK, uSteerK);
   rel *= steer * steer;
