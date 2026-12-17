@@ -602,10 +602,12 @@ export function placeLabels(
     .sort((a, b) => (rank ? rank(a.id) - rank(b.id) : 0) || b.count - a.count);
   if (!wanted.length) return [];
   const height = lut.length / width;
-  // Guard by label text so AHA segment IDs 15/17 (which collide numerically with AorticValve/AorticRoot)
-  // never trigger concentric Ao/VAo pairing when `placeLabels` runs on `segIds`.
+  // Guard by label text so AHA segment IDs 1..17 (which collide numerically with Structure enum values like
+  // MitralAnterior=13, AorticValve=15, TricuspidValve=16, AorticRoot=17) never trigger structure-only logic on `segIds`.
+  const isStructureMap = labelOf(Structure.LvCavity) === 'VI';
+  const isFrozenLandmarkMode = isStructureMap && typeof minPixels === 'function';
   const isAvAoMap =
-    labelOf(Structure.AorticValve) === 'VAo' && labelOf(Structure.AorticRoot) === 'Ao';
+    isStructureMap && labelOf(Structure.AorticValve) === 'VAo' && labelOf(Structure.AorticRoot) === 'Ao';
   const avStat = isAvAoMap ? wanted.find((s) => s.id === Structure.AorticValve) : undefined;
   const aoStat = isAvAoMap ? wanted.find((s) => s.id === Structure.AorticRoot) : undefined;
   const aoW = aoStat && aoStat.minX !== undefined && aoStat.maxX !== undefined ? aoStat.maxX - aoStat.minX : 0;
@@ -692,10 +694,15 @@ export function placeLabels(
     const x1 = Math.min(width - 1, stat.maxX ?? width - 1);
     const y0 = Math.max(0, stat.minY);
     const y1 = Math.min(height - 1, stat.maxY);
+    // Keep thin structures (<= 1500 px, e.g. valves, chords, TIA, concentric Ao rim) pixel-exact so stride
+    // never skips a 1–2 px ridge; use independent per-axis strides only on large solid regions.
+    const dense = stat.count <= 1500;
+    const stepX = dense ? 1 : Math.max(1, Math.floor((x1 - x0) / 80));
+    const stepY = dense ? 1 : Math.max(1, Math.floor((y1 - y0) / 80));
     let best: { x: number; y: number; box: MapBox; d: number } | null = null;
-    for (let y = y0; y <= y1; y++) {
+    for (let y = y0; y <= y1; y += stepY) {
       const row = y * width;
-      for (let x = x0; x <= x1; x++) {
+      for (let x = x0; x <= x1; x += stepX) {
         const k = lut[row + x]!;
         if (k < 0 || ids[k] !== stat.id) continue;
         const d = (x - stat.cx) ** 2 + (y - stat.cy) ** 2;
@@ -716,6 +723,16 @@ export function placeLabels(
       placed.push(box);
       out.push({ id: s.id, text, x: a.x, y: a.y });
       return true;
+    }
+    // On frozen structure maps, recover blocked chambers/vessels/defining landmarks via exact free-pixel search
+    // without disturbing live frame stabilization (SegmentAnchors) or AHA segment maps.
+    if (isFrozenLandmarkMode && ((rank && rank(s.id) <= 1) || FROZEN_LANDMARKS.has(s.id))) {
+      const spot = nearestFreePixel(s, w, h);
+      if (spot) {
+        placed.push(spot.box);
+        out.push({ id: s.id, text, x: spot.x, y: spot.y });
+        return true;
+      }
     }
     return false;
   };
