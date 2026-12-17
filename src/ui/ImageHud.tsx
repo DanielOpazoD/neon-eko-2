@@ -55,6 +55,7 @@ export function ImageHud() {
   const liveFrequencyMHz = useSimStore((s) => s.settings.frequencyMHz);
   const liveHarmonics = useSimStore((s) => s.settings.harmonics);
   const liveDynamicRangeDb = useSimStore((s) => s.settings.dynamicRangeDb);
+  const liveZoom = useSimStore((s) => s.settings.zoom);
   const liveStrip = useSimStore((s) => isStripModality(s.modality));
   const liveOutput = useSimStore(
     useShallow((s) => ({
@@ -78,6 +79,10 @@ export function ImageHud() {
   const depthCm = frozenAcq ? frozenAcq.settings.depthCm : liveDepthCm;
   const frequencyMHz = frozenAcq ? frozenAcq.settings.frequencyMHz : liveFrequencyMHz;
   const harmonics = frozenAcq ? frozenAcq.settings.harmonics : liveHarmonics;
+  // FrameCompositor always scan-converts frozen frames at liveZoom (like liveDynamicRangeDb), so read liveZoom here too.
+  const zoom = liveZoom;
+  const zoomed = Number.isFinite(zoom) && zoom >= 1.05;
+  const zoomLabel = zoomed ? `Zoom ${Number(zoom.toFixed(1))}×` : null;
   const strip = frozenAcq ? isStripModality(frozenAcq.modality) : liveStrip;
   // a frozen frame, its strip's M-mode trace included, is shown at the dynamic range set now (FrameCompositor.frozenGrey)
   const dynamicRangeDb = liveDynamicRangeDb;
@@ -91,25 +96,46 @@ export function ImageHud() {
   const notice = gpuNotice({ gpu, tier, gpuLive });
   const titleBoxRef = useRef<HTMLDivElement>(null);
   const acquisitionBoxRef = useRef<HTMLDivElement>(null);
+  const bottomRightRef = useRef<HTMLDivElement>(null);
+  const hostRef = useRef<HTMLElement | null>(null);
+  const showBottomView = !strip && modePolicy(mode).showViewFeedback;
   useLayoutEffect(() => {
     const right = acquisitionBoxRef.current;
     const title = titleBoxRef.current;
-    const host = right?.parentElement?.parentElement;
-    if (!right || !host) return;
+    const bottomRight = bottomRightRef.current;
+    const host = right?.parentElement?.parentElement ?? hostRef.current;
+    if (!host) return;
+    hostRef.current = host;
+    if (!show || !right) {
+      host.style.setProperty('--hud-tl-h', '0px');
+      host.style.setProperty('--hud-tr-w', '0px');
+      host.style.setProperty('--hud-tr-b', '0');
+      host.style.setProperty('--hud-br-w', '0px');
+      return;
+    }
     const publish = () => {
       host.style.setProperty('--hud-tl-h', `${title?.offsetHeight ?? 0}px`);
       host.style.setProperty('--hud-tr-w', `${right.offsetWidth}px`);
       host.style.setProperty('--hud-tr-b', String(right.offsetTop + right.offsetHeight));
+      host.style.setProperty('--hud-br-w', `${bottomRight?.offsetWidth ?? 0}px`);
     };
     publish();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(publish);
     observer?.observe(right);
     if (title) observer?.observe(title);
+    if (bottomRight) observer?.observe(bottomRight);
     return () => {
       observer?.disconnect();
-      for (const name of ['--hud-tl-h', '--hud-tr-w', '--hud-tr-b']) host.style.removeProperty(name);
     };
-  }, [show, roomMode, strip]);
+  }, [show, roomMode, strip, showBottomView]);
+  useLayoutEffect(
+    () => () => {
+      const host = hostRef.current;
+      if (!host) return;
+      for (const name of ['--hud-tl-h', '--hud-tr-w', '--hud-tr-b', '--hud-br-w']) host.style.removeProperty(name);
+    },
+    [],
+  );
   if (!show) return null;
   const identity = showsCaseIdentity(mode, examFinished);
   const title = identity
@@ -129,13 +155,16 @@ export function ImageHud() {
           <span className="hud-title" title={title}>{title}</span>
         </div>
       )}
-      <div className={`hud-box hud-tr${strip ? ' hud-tr-strip' : ''}`} ref={acquisitionBoxRef}>
+      <div
+        className={`hud-box hud-tr${strip ? ' hud-tr-strip' : ''}${zoomed && !strip ? ' hud-tr-zoom' : ''}`}
+        ref={acquisitionBoxRef}
+      >
         <span>
           FC {hrBpm !== null ? hrBpm : '—'} lpm
           {rhythm}
         </span>
         <span>
-          {depthCm} cm · {formatMHz(frequencyMHz)}
+          {depthCm} cm{zoomLabel ? ` · ${zoomLabel}` : ''} · {formatMHz(frequencyMHz)}
           {harmonics ? ' THI' : ''} · DR {Math.round(dynamicRangeDb)}
           {power.bmode ? ` · ${power.bmode}` : ''}
         </span>
@@ -153,7 +182,11 @@ export function ImageHud() {
           </span>
         ) : null}
       </div>
-      {!strip && viewLine ? <div className="hud-box hud-br">{viewLine}</div> : null}
+      {!strip && viewLine ? (
+        <div className="hud-box hud-br" ref={bottomRightRef}>
+          {viewLine}
+        </div>
+      ) : null}
     </div>
   );
 }

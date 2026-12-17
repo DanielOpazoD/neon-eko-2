@@ -1227,15 +1227,50 @@ function gateTag(
   };
 }
 
-/** Drop any structure label that duplicates the gate tag text or whose box collides with it, keeping the rest. */
+/** Drop any structure label that duplicates the gate tag text or collides with the gate tag or PW/TDI gate bars. */
 export function labelsClearOf<T extends MapTag>(
   labels: readonly T[],
   tag: MapTag | null,
   measure: (text: string) => { w: number; h: number },
+  gate: readonly MapSegment[] = [],
 ): T[] {
-  if (!tag) return [...labels];
+  let kept = [...labels];
+  if (gate.length > 0) {
+    let gx0 = Infinity;
+    let gy0 = Infinity;
+    let gx1 = -Infinity;
+    let gy1 = -Infinity;
+    for (const seg of gate) {
+      if (
+        !Number.isFinite(seg.x0) ||
+        !Number.isFinite(seg.y0) ||
+        !Number.isFinite(seg.x1) ||
+        !Number.isFinite(seg.y1)
+      ) {
+        continue;
+      }
+      gx0 = Math.min(gx0, seg.x0, seg.x1);
+      gy0 = Math.min(gy0, seg.y0, seg.y1);
+      gx1 = Math.max(gx1, seg.x0, seg.x1);
+      gy1 = Math.max(gy1, seg.y0, seg.y1);
+    }
+    if (gx0 <= gx1 && gy0 <= gy1) {
+      const pad = 2.5;
+      gx0 -= pad;
+      gy0 -= pad;
+      gx1 += pad;
+      gy1 += pad;
+      kept = kept.filter((l) => {
+        const box = measure(l.text);
+        const halfW = box.w / 2 + 2;
+        const halfH = box.h / 2 + 1;
+        return l.x + halfW <= gx0 || l.x - halfW >= gx1 || l.y + halfH <= gy0 || l.y - halfH >= gy1;
+      });
+    }
+  }
+  if (!tag) return kept;
   // Avoid printing the same cavity/structure name twice (white structure label + amber PW/TDI gate tag)
-  const distinct = labels.filter((l) => l.text !== tag.text);
+  const distinct = kept.filter((l) => l.text !== tag.text);
   return withoutOverlaps<MapTag>([tag, ...distinct], measure).slice(1) as T[];
 }
 
@@ -1286,8 +1321,17 @@ const rulerTextWidth = (text: string) => text.length * 7.2;
 export function labelObstacles(m: SectorMapping, depthCm: number, withUnit = false): MapBox[] {
   const dot = orientationMarker(m);
   const boxes: MapBox[] = [{ x0: dot.x - 6, y0: dot.y - 6, x1: dot.x + 6, y1: dot.y + 6 }];
-  for (const { number: n } of depthRuler(m, depthCm, withUnit))
-    if (n) boxes.push({ x0: n.x - rulerTextWidth(n.text) - 1, y0: n.y - 6, x1: n.x + 1, y1: n.y + 6 });
+  for (const t of depthRuler(m, depthCm, withUnit)) {
+    const n = t.number;
+    if (n) {
+      boxes.push({
+        x0: Math.min(n.x - rulerTextWidth(n.text) - 2, t.x0 - 2, t.x1 - 2),
+        y0: Math.min(n.y - 7, t.y0 - 3, t.y1 - 3),
+        x1: Math.max(n.x + 2, t.x0 + 2, t.x1 + 2),
+        y1: Math.max(n.y + 7, t.y0 + 3, t.y1 + 3),
+      });
+    }
+  }
   return boxes;
 }
 

@@ -152,6 +152,8 @@ export interface AcquisitionSlice {
   spectralByMode: Partial<Record<SpectralModality, SpectralVelocitySetup>>;
   cursorThetaRad: number;
   gateDepthCm: number;
+  /** Whether the learner manually positioned the spectral/M-mode cursor since the last preset/reset. */
+  cursorCustom: boolean;
   /** Adjustable Anatomical M-Mode (AMM) cursor line. */
   anatomicalMmode: AnatomicalMmodeLine;
   quality: QualityChoice;

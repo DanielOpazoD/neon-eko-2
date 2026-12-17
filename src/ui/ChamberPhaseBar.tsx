@@ -367,7 +367,7 @@ export function activeFrozenPhaseGroup(
         stops: [
           {
             key: 'exp',
-            label: 'Espiración',
+            label: 'Esp',
             valueLabel: `${ivcExp.value.toFixed(2)} cm`,
             frameId: ivcExp.frameId,
             jumpTarget: 'ed',
@@ -377,7 +377,7 @@ export function activeFrozenPhaseGroup(
           },
           {
             key: 'insp',
-            label: 'Inspiración',
+            label: 'Insp',
             valueLabel: `${ivcInsp.value.toFixed(2)} cm`,
             frameId: ivcInsp.frameId,
             jumpTarget: 'ed',

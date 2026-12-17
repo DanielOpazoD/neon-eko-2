@@ -104,11 +104,15 @@ export function drawGrayscaleBar(
     ctx.fillRect(g.bx, g.by + py, g.bw, 1);
   }
 
+  // Dark outer backing keeps the calibration wedge legible even over bright zoomed myocardium
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(g.bx - 1.5, g.by - 1.5, g.bw + 3, g.bh + 3);
   // Crisp 1px clinical border and quartile calibration ticks
-  ctx.strokeStyle = 'rgba(180, 198, 220, 0.34)';
+  ctx.strokeStyle = 'rgba(180, 198, 220, 0.44)';
   ctx.lineWidth = 1;
   ctx.strokeRect(g.bx - 0.5, g.by - 0.5, g.bw + 1, g.bh + 1);
-  ctx.strokeStyle = 'rgba(180, 198, 220, 0.42)';
+  ctx.strokeStyle = 'rgba(180, 198, 220, 0.52)';
   for (const frac of [0.25, 0.5, 0.75]) {
     const ty = Math.round(g.by + frac * g.bh) + 0.5;
     ctx.beginPath();
@@ -117,14 +121,16 @@ export function drawGrayscaleBar(
     ctx.stroke();
   }
 
-  // Subtle DR label beneath the bar
-  const prevAlign = ctx.textAlign;
-  const prevBase = ctx.textBaseline;
+  // Subtle DR label beneath the bar with dark halo so it stays crisp over zoomed tissue
+  ctx.save();
   ctx.font = canvasFont(9, 'mono');
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillStyle = 'rgba(166, 182, 204, 0.68)';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+  ctx.strokeText(g.drLabel, g.bx - 1, g.by + g.bh + 6);
+  ctx.fillStyle = 'rgba(196, 210, 228, 0.84)';
   ctx.fillText(g.drLabel, g.bx - 1, g.by + g.bh + 6);
-  ctx.textAlign = prevAlign;
-  ctx.textBaseline = prevBase;
+  ctx.restore();
 }
