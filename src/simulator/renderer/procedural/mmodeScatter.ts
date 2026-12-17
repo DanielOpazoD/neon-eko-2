@@ -131,14 +131,19 @@ export function synthesizeMmodeLine(
 
   // Smooth C∞-periodic cross-beam micro-drift (period 128 divides every power-of-2 M-mode bin count in
   // [128, 2048], exact 0 at pulse === 0 so standalone calibration pulses stay bit-identical). Breaks rigid
-  // horizontal "Venetian-blind" speckle slats in static thorax layers and slow near/mid-field walls
-  // without shifting any axial material coordinate or valve/annular leading edge.
+  // horizontal "Venetian-blind" speckle slats in static thorax layers and both near- and far-field LV
+  // myocardium (e.g. PLAX posterior wall at 9.5–11.5 cm) while keeping near-field walls, RV/RA TAPSE
+  // tracking bands (including deep pericardial effusion), valves, annuli, pericardium, and blood untouched.
   let driftY = 0;
   let driftZ = 0;
+  let deepExtraY = 0;
+  let deepExtraZ = 0;
   if (pulse !== 0) {
     const a1 = (2 * Math.PI * (pulse & 127)) / 128;
     driftY = 1.65 * (Math.cos(a1) - 1) + 0.85 * Math.sin(2 * a1);
     driftZ = 1.65 * Math.sin(a1) + 0.85 * (Math.cos(3 * a1) - 1);
+    deepExtraY = 0.45 * (Math.cos(4 * a1) - 1);
+    deepExtraZ = 0.45 * Math.sin(5 * a1);
   }
 
   for (let a = 0; a < samples; ) {
@@ -148,11 +153,16 @@ export function synthesizeMmodeLine(
     const stRun = st[a]!;
     const tiRun = ti[a]!;
     const offset = stRun * 7.31 + tiRun * 3.17;
-    const isValvularOrBlood =
+    const isProtectedEdge =
       tiRun === Tissue.Blood ||
       tiRun === Tissue.Valve ||
+      tiRun === Tissue.Pericardium ||
       stRun === Structure.TricuspidAnnulus ||
       stRun === Structure.MitralAnnulus;
+    const isLvWall =
+      tiRun === Tissue.Myocardium &&
+      stRun >= Structure.LvWallSeptal &&
+      stRun <= Structure.LvApex;
     for (let i = a; i < b; i++) {
       const sg = sigma[i]!;
       if (sg === 0) continue;
@@ -161,7 +171,7 @@ export function synthesizeMmodeLine(
       const u = uc * SCATTER_FREQ;
       let dy = 0;
       let dz = 0;
-      if (pulse !== 0 && !isValvularOrBlood) {
+      if (pulse !== 0 && !isProtectedEdge) {
         if (isStatic) {
           dy = driftY;
           dz = driftZ;
@@ -169,7 +179,12 @@ export function synthesizeMmodeLine(
           const r = (i + 0.5) * dr;
           const uNf = Math.max(0, Math.min(1, (r - 6.5) / 3.0));
           const nf = 1 - uNf * uNf * (3 - 2 * uNf);
-          if (nf > 0) {
+          if (isLvWall) {
+            const deep = 1 - nf;
+            const w = 0.52 + 0.20 * nf;
+            dy = (driftY + deepExtraY * deep) * w;
+            dz = (driftZ + deepExtraZ * deep) * w;
+          } else if (nf > 0) {
             const w = 0.72 * nf;
             dy = driftY * w;
             dz = driftZ * w;

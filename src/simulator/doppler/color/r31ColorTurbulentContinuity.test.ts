@@ -54,6 +54,7 @@ import {
   BLOOD_SNR_RELIABLE,
   CLUTTER_BLOOD_RATIO_POW,
   CLUTTER_SIGMA_V_MPS,
+  VALVE_CLUTTER_RATIO_POW,
   colorPacketStrength,
   colorPacketStrength2d,
   colorSpectralWidthMps,
@@ -368,9 +369,10 @@ function compareBeforeAfter(
         bloodMask[g] = 1;
         cellClass[g] = 1;
       } else if (isClutter && Math.abs(raw[g * 4 + 3]!) > 1e-4) {
+        const clutterPow = tissue === Tissue.Valve ? VALVE_CLUTTER_RATIO_POW : CLUTTER_BLOOD_RATIO_POW;
         cellV[g] = color.invert ? -raw[g * 4 + 3]! : raw[g * 4 + 3]!;
         cellSigmaV[g] = CLUTTER_SIGMA_V_MPS;
-        cellRel[g] = Math.min(1, relTrans) * depthSnr * CLUTTER_BLOOD_RATIO_POW * steerPow;
+        cellRel[g] = Math.min(1, relTrans) * depthSnr * clutterPow * steerPow;
         bloodMask[g] = 0;
         cellClass[g] = 0.5;
       }

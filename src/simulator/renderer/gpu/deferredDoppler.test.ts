@@ -15,6 +15,7 @@ import {
   CLUTTER_BLOOD_RATIO_POW,
   CLUTTER_JITTER_RAD,
   CLUTTER_SIGMA_V_MPS,
+  VALVE_CLUTTER_RATIO_POW,
   COLOR_PACKET,
   BLOOD_SNR_KNEE,
   BLOOD_SNR_RELIABLE,
@@ -295,6 +296,7 @@ test('GLSL deferred Doppler shaders synchronize all physical constants with Type
   assert.ok(defs.includes(`#define T_MYOCARDIUM ${Tissue.Myocardium}`));
   assert.ok(defs.includes(`#define T_VALVE ${Tissue.Valve}`));
   assert.ok(defs.includes(`#define CLUTTER_BLOOD_RATIO_POW ${CLUTTER_BLOOD_RATIO_POW}`));
+  assert.ok(defs.includes(`#define VALVE_CLUTTER_RATIO_POW ${glslFloat(VALVE_CLUTTER_RATIO_POW)}`));
   assert.ok(defs.includes(`#define CLUTTER_SIGMA_V_MPS ${CLUTTER_SIGMA_V_MPS}`));
   assert.ok(defs.includes(`#define CLUTTER_JITTER_RAD ${CLUTTER_JITTER_RAD}`));
   // the wall filter reaches Pass D1 as the shares the CPU estimator uses (one uniform), not re-derived in GLSL

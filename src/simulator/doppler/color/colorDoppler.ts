@@ -30,6 +30,7 @@ import {
   KASAI_QUAD_BASIS,
   kasaiEstimate,
   colorPacketStrength2d,
+  VALVE_CLUTTER_RATIO_POW,
   type ColorEstimate,
 } from './kasaiEstimator';
 import {
@@ -48,6 +49,7 @@ export {
   CLUTTER_BLOOD_RATIO_POW,
   CLUTTER_JITTER_RAD,
   CLUTTER_SIGMA_V_MPS,
+  VALVE_CLUTTER_RATIO_POW,
   COLOR_PACKET,
   COLOR_TURBULENT_WIDTH_K,
   colorSpectralWidthMps,
@@ -452,9 +454,10 @@ export function computeColorField(
       } else if (isClutterTissue && Math.abs(tmp.vWall ?? 0) > 1e-4) {
         const vWall = tmp.vWall ?? 0;
         const vSigned = s.invert ? -vWall : vWall;
+        const clutterPow = tissue === Tissue.Valve ? VALVE_CLUTTER_RATIO_POW : CLUTTER_BLOOD_RATIO_POW;
         cellV[g] = vSigned;
         cellSigmaV[g] = CLUTTER_SIGMA_V_MPS;
-        cellRel[g] = Math.min(1, relTrans) * depthSnr * CLUTTER_BLOOD_RATIO_POW * steerPow * powerAt;
+        cellRel[g] = Math.min(1, relTrans) * depthSnr * clutterPow * steerPow * powerAt;
         bloodMask[g] = 0;
         cellClass[g] = 0.5;
       }

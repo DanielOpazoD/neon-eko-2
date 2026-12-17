@@ -683,12 +683,27 @@ export function placeLabels(
   const collides = (a: MapBox, b: MapBox) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
   const free = (box: MapBox) => !placed.some((p) => collides(box, p));
   const inBounds = (box: MapBox) => box.x0 >= 0 && box.x1 <= width - 1 && box.y0 >= 0 && box.y1 <= height - 1;
-  /** Nearest pixel of `stat` whose box clears `placed`, canvas bounds, and an optional companion box. */
+  /** True when all four corners of the label's padded box sit inside the curved polar sector (`lut >= 0`). */
+  const inSector = (x: number, y: number, w: number, h: number) => {
+    const x0 = Math.floor(x - w / 2 - 2);
+    const x1 = Math.ceil(x + w / 2 + 2);
+    const y0 = Math.floor(y - h / 2 - 1);
+    const y1 = Math.ceil(y + h / 2 + 1);
+    if (x0 < 0 || x1 >= width || y0 < 0 || y1 >= height) return false;
+    return (
+      lut[y0 * width + x0]! >= 0 &&
+      lut[y0 * width + x1]! >= 0 &&
+      lut[y1 * width + x0]! >= 0 &&
+      lut[y1 * width + x1]! >= 0
+    );
+  };
+  /** Nearest pixel of `stat` whose box clears `placed`, canvas bounds, an optional companion box, and optionally the curved sector rim. */
   const nearestFreePixel = (
     stat: RegionStat,
     w: number,
     h: number,
     avoid?: MapBox,
+    requireSector = false,
   ): { x: number; y: number; box: MapBox } | null => {
     const x0 = Math.max(0, stat.minX ?? 0);
     const x1 = Math.min(width - 1, stat.maxX ?? width - 1);
@@ -709,6 +724,7 @@ export function placeLabels(
         if (best && d >= best.d) continue;
         const box = boxOf(x, y, w, h);
         if (!inBounds(box) || !free(box) || (avoid && collides(box, avoid))) continue;
+        if (requireSector && !inSector(x, y, w, h)) continue;
         best = { x, y, box, d };
       }
     }
@@ -717,17 +733,53 @@ export function placeLabels(
   const placeOne = (s: RegionStat) => {
     const text = labelOf(s.id)!;
     const { w, h } = measure(text);
-    for (const a of anchors.get(s.id)!) {
+    const list = anchors.get(s.id)!;
+    let hasFreeAnchor = false;
+    // Pass 1: prefer a precomputed anchor whose full padded box stays inside the curved sector arc.
+    // Track `hasFreeAnchor` so Pass 2 only slides unblocked rim-overflowing labels inward and never
+    // turns into full-region obstacle rescue on live maps (preserving SegmentAnchors stability).
+    for (const a of list) {
       const box = boxOf(a.x, a.y, w, h);
       if (!free(box)) continue;
+      hasFreeAnchor = true;
+      if (!inBounds(box) || !inSector(a.x, a.y, w, h)) continue;
       placed.push(box);
       out.push({ id: s.id, text, x: a.x, y: a.y });
       return true;
     }
+    // Pass 2: on structure maps where at least one precomputed anchor is unblocked, slide to the nearest
+    // region pixel fully contained inside the curved sector so rim-hugging labels never clip past the arc.
+    if (isStructureMap && hasFreeAnchor) {
+      const inSecSpot = nearestFreePixel(s, w, h, undefined, true);
+      if (inSecSpot) {
+        placed.push(inSecSpot.box);
+        out.push({ id: s.id, text, x: inSecSpot.x, y: inSecSpot.y });
+        return true;
+      }
+    }
+    // Pass 3: fallback for tiny near-apex structures that physically cannot fit all 4 corners inside the apex
+    // (prefer canvas-contained anchors before a bare free anchor).
+    if (hasFreeAnchor) {
+      for (const a of list) {
+        const box = boxOf(a.x, a.y, w, h);
+        if (free(box) && inBounds(box)) {
+          placed.push(box);
+          out.push({ id: s.id, text, x: a.x, y: a.y });
+          return true;
+        }
+      }
+      for (const a of list) {
+        const box = boxOf(a.x, a.y, w, h);
+        if (!free(box)) continue;
+        placed.push(box);
+        out.push({ id: s.id, text, x: a.x, y: a.y });
+        return true;
+      }
+    }
     // On frozen structure maps, recover blocked chambers/vessels/defining landmarks via exact free-pixel search
-    // without disturbing live frame stabilization (SegmentAnchors) or AHA segment maps.
+    // (preferring curved-sector containment first) without disturbing live stabilization or AHA segment maps.
     if (isFrozenLandmarkMode && ((rank && rank(s.id) <= 1) || FROZEN_LANDMARKS.has(s.id))) {
-      const spot = nearestFreePixel(s, w, h);
+      const spot = nearestFreePixel(s, w, h, undefined, true) ?? nearestFreePixel(s, w, h);
       if (spot) {
         placed.push(spot.box);
         out.push({ id: s.id, text, x: spot.x, y: spot.y });
@@ -742,34 +794,47 @@ export function placeLabels(
     const aoText = labelOf(aoStat.id)!;
     const avSize = measure(avText);
     const aoSize = measure(aoText);
-    const seenAv = new Set<number>();
-    for (const aAv of anchors.get(avStat.id)!) {
-      const avKey = Math.round(aAv.y) * width + Math.round(aAv.x);
-      if (seenAv.has(avKey)) continue;
-      seenAv.add(avKey);
-      const avBox = boxOf(aAv.x, aAv.y, avSize.w, avSize.h);
-      if (!free(avBox) || !inBounds(avBox)) continue;
-      // Try Ao's precomputed anchors first, then scan Ao's bounding box for any free rim pixel.
-      for (const aAo of anchors.get(aoStat.id)!) {
-        const aoBox = boxOf(aAo.x, aAo.y, aoSize.w, aoSize.h);
-        if (!free(aoBox) || !inBounds(aoBox) || collides(avBox, aoBox)) continue;
-        placed.push(avBox, aoBox);
-        out.push(
-          { id: aoStat.id, text: aoText, x: aAo.x, y: aAo.y },
-          { id: avStat.id, text: avText, x: aAv.x, y: aAv.y },
-        );
-        return;
+    const tryPair = (requireSector: boolean): boolean => {
+      const seenAv = new Set<number>();
+      const avCandidates: { x: number; y: number }[] = [...anchors.get(avStat.id)!];
+      if (requireSector) {
+        const avInSec = nearestFreePixel(avStat, avSize.w, avSize.h, undefined, true);
+        if (avInSec) avCandidates.push({ x: avInSec.x, y: avInSec.y });
       }
-      const aoSpot = nearestFreePixel(aoStat, aoSize.w, aoSize.h, avBox);
-      if (aoSpot) {
-        placed.push(avBox, aoSpot.box);
-        out.push(
-          { id: aoStat.id, text: aoText, x: aoSpot.x, y: aoSpot.y },
-          { id: avStat.id, text: avText, x: aAv.x, y: aAv.y },
-        );
-        return;
+      for (const aAv of avCandidates) {
+        const avKey = Math.round(aAv.y) * width + Math.round(aAv.x);
+        if (seenAv.has(avKey)) continue;
+        seenAv.add(avKey);
+        const avBox = boxOf(aAv.x, aAv.y, avSize.w, avSize.h);
+        if (!free(avBox) || !inBounds(avBox)) continue;
+        if (requireSector && !inSector(aAv.x, aAv.y, avSize.w, avSize.h)) continue;
+        // Always prefer an in-sector placement for Ao even on the VAo fallback pass.
+        for (const aoSecOnly of requireSector ? [true] : [true, false]) {
+          for (const aAo of anchors.get(aoStat.id)!) {
+            const aoBox = boxOf(aAo.x, aAo.y, aoSize.w, aoSize.h);
+            if (!free(aoBox) || !inBounds(aoBox) || collides(avBox, aoBox)) continue;
+            if (aoSecOnly && !inSector(aAo.x, aAo.y, aoSize.w, aoSize.h)) continue;
+            placed.push(avBox, aoBox);
+            out.push(
+              { id: aoStat.id, text: aoText, x: aAo.x, y: aAo.y },
+              { id: avStat.id, text: avText, x: aAv.x, y: aAv.y },
+            );
+            return true;
+          }
+          const aoSpot = nearestFreePixel(aoStat, aoSize.w, aoSize.h, avBox, aoSecOnly);
+          if (aoSpot) {
+            placed.push(avBox, aoSpot.box);
+            out.push(
+              { id: aoStat.id, text: aoText, x: aoSpot.x, y: aoSpot.y },
+              { id: avStat.id, text: avText, x: aAv.x, y: aAv.y },
+            );
+            return true;
+          }
+        }
       }
-    }
+      return false;
+    };
+    if (tryPair(true) || tryPair(false)) return;
     // When only one fits in a narrow concentric cut, keep the root label (rank 1) unless VAo alone fits.
     placeOne(aoStat);
     placeOne(avStat);
@@ -863,6 +928,19 @@ export function labelsOnCurrentSection(
       const sample = lut[py * width + px]!;
       return sample >= 0 && ids[sample] === label.id;
     };
+    const boxInSector = (cx: number, cy: number) => {
+      const x0 = Math.floor(cx - halfW);
+      const x1 = Math.ceil(cx + halfW);
+      const y0 = Math.floor(cy - halfH);
+      const y1 = Math.ceil(cy + halfH);
+      if (x0 < 0 || x1 >= width || y0 < 0 || y1 >= height) return false;
+      return (
+        lut[y0 * width + x0]! >= 0 &&
+        lut[y0 * width + x1]! >= 0 &&
+        lut[y1 * width + x0]! >= 0 &&
+        lut[y1 * width + x1]! >= 0
+      );
+    };
     const clearOfBlockers = (cx: number, cy: number) => {
       if (!blockers.length) return true;
       const x0 = cx - halfW;
@@ -884,27 +962,46 @@ export function labelsOnCurrentSection(
         y1: chosen.y + halfH,
       });
     };
-    if (x >= left && x <= right && y >= top && y <= bottom && contains(x, y) && clearOfBlockers(label.x, label.y)) {
+    const fastOk =
+      x >= left && x <= right && y >= top && y <= bottom && contains(x, y) && clearOfBlockers(label.x, label.y);
+    if (fastOk && boxInSector(label.x, label.y)) {
       accept(label);
       continue;
     }
-    let closest = radius * radius + 1;
-    let anchor: CutMapLabel | undefined;
-    const pyStart = Math.max(top, y - radius);
-    const pxStart = Math.max(left, x - radius);
-    const py0 = step === 2 && ((pyStart - y) & 1) !== 0 ? pyStart + 1 : pyStart;
-    const px0 = step === 2 && ((pxStart - x) & 1) !== 0 ? pxStart + 1 : pxStart;
-    const pyEnd = Math.min(bottom, y + radius);
-    const pxEnd = Math.min(right, x + radius);
-    for (let py = py0; py <= pyEnd; py += step) {
-      for (let px = px0; px <= pxEnd; px += step) {
+    // When the stabilized spot is already valid on its structure & clear of obstacles but overhangs the curved
+    // sector rim, cap the inward nudge to a tight local window (<= half-extent + 4 px) so narrow apex labels
+    // never pay a full 48 px per-frame scan or jump wildly across diastole/systole.
+    const searchRadius = fastOk
+      ? Math.min(radius, Math.ceil(Math.max(halfW, halfH)) + 4)
+      : radius;
+    const searchStep = fastOk ? Math.max(step, 2) : step;
+    let closestInSec = searchRadius * searchRadius + 1;
+    let anchorInSec: CutMapLabel | undefined;
+    let closestAny = searchRadius * searchRadius + 1;
+    let anchorAny: CutMapLabel | undefined = fastOk ? label : undefined;
+    if (fastOk) closestAny = 0;
+    const pyStart = Math.max(top, y - searchRadius);
+    const pxStart = Math.max(left, x - searchRadius);
+    const py0 = searchStep === 2 && ((pyStart - y) & 1) !== 0 ? pyStart + 1 : pyStart;
+    const px0 = searchStep === 2 && ((pxStart - x) & 1) !== 0 ? pxStart + 1 : pxStart;
+    const pyEnd = Math.min(bottom, y + searchRadius);
+    const pxEnd = Math.min(right, x + searchRadius);
+    for (let py = py0; py <= pyEnd; py += searchStep) {
+      for (let px = px0; px <= pxEnd; px += searchStep) {
         const d = (px - x) ** 2 + (py - y) ** 2;
-        if (d >= closest || !contains(px, py) || !clearOfBlockers(px, py)) continue;
-        closest = d;
-        anchor = { ...label, x: px, y: py };
+        if (d >= closestInSec && d >= closestAny) continue;
+        if (!contains(px, py) || !clearOfBlockers(px, py)) continue;
+        if (d < closestInSec && boxInSector(px, py)) {
+          closestInSec = d;
+          anchorInSec = { ...label, x: px, y: py };
+        } else if (!fastOk && d < closestAny) {
+          closestAny = d;
+          anchorAny = { ...label, x: px, y: py };
+        }
       }
     }
-    if (anchor) accept(anchor);
+    const chosen = anchorInSec ?? anchorAny;
+    if (chosen) accept(chosen);
   }
   return placed;
 }
