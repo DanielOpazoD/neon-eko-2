@@ -156,8 +156,8 @@ export function App() {
         if (!st.spectral.audioOn || !isSpectralModality(st.modality) || audioRef.current) return;
         if (screenInMode(st.ui.screen, st.mode) !== 'simulator' || document.hidden) return;
         const instance = new DopplerAudio();
-        instance.start();
         instance.setVolume(st.spectral.volume);
+        instance.start();
         audioRef.current = instance;
       });
       return () => {

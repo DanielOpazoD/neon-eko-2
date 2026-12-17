@@ -70,6 +70,7 @@ export class DopplerAudio {
   private clickGain: GainNode | null = null;
   private master: GainNode | null = null;
   private enabled = false;
+  private targetVolume = 0.5;
   /** When the click channel was last struck, on this context's clock (`scheduleClick`). */
   private clickStruckAt = -Infinity;
 
@@ -157,7 +158,7 @@ export class DopplerAudio {
     compressor.release.value = 0.08;
 
     this.master = ctx.createGain();
-    this.master.gain.value = 0.35;
+    this.master.gain.value = this.targetVolume * 0.55;
 
     merger.connect(hp);
     hp.connect(compressor);
@@ -170,7 +171,12 @@ export class DopplerAudio {
   }
 
   setVolume(v: number): void {
-    if (this.master) this.master.gain.value = Math.max(0, Math.min(1, v)) * 0.55;
+    this.targetVolume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0.5));
+    if (this.master && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.master.gain.cancelScheduledValues(now);
+      this.master.gain.setTargetAtTime(this.targetVolume * 0.55, now, 0.015);
+    }
   }
 
   /**

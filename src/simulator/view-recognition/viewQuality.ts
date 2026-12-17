@@ -54,8 +54,18 @@ import {
 import { beamWindowHalfLines } from '@/simulator/renderer/procedural/beamMarch';
 import { bmodeEchoGain, clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { isSpectralModality } from '@/simulator/renderer/modality';
-import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
-import { AUTO_OPT_MIN_MYOCARDIUM_SHARE, autoOptLines } from '@/simulator/renderer/postprocess/autoOpt';
+import {
+  DR_PIVOT_DB,
+  dynamicRangeOffsetDb,
+  grayMapByte,
+  softKneeCompress,
+  tgcAtDepth,
+} from '@/simulator/renderer/postprocess/consolePipeline';
+import {
+  AUTO_OPT_MIN_MYOCARDIUM_SHARE,
+  autoOptLines,
+  inverseGrayMap,
+} from '@/simulator/renderer/postprocess/autoOpt';
 import { lv16FromCode } from '@/simulator/anatomy/lvSegments';
 import { hiddenSegmentCodes, segmentCoverage, type SegmentCoverage } from './segmentCoverage';
 
@@ -78,6 +88,35 @@ const BLOOD_OK = Math.max(...GOOD.map((q) => q.cavityGrey.p75)) / 255;
 const BLOOD_HINT = Math.max(...GOOD.map((q) => q.cavityGrey.p90)) / 255;
 const MYO_OK = Math.min(...GOOD.map((q) => q.myocardiumGrey.p25)) / 255;
 const MYO_HINT = Math.min(...GOOD.map((q) => q.myocardiumGrey.p10)) / 255;
+/** Floor (0..1) below which myocardium always warns regardless of aggressive low-DR/high-contrast curves. */
+const MYO_HINT_FLOOR = 48 / 255;
+/** Diffuse LV self-shadow share above which LV myocardium brightness is read on lit LV samples (prevents systolic ES false undergain). */
+const DIFFUSE_LV_MYO_SHADOW_SHARE = 0.15;
+const CLINICAL_INV = inverseGrayMap('clinical');
+const DEFAULT_DR = DEFAULT_ACQUISITION.dynamicRangeDb;
+const MYO_OK_DB = DR_PIVOT_DB + (CLINICAL_INV[Math.round(MYO_OK * 255)]! - 0.5) * DEFAULT_DR;
+const MYO_HINT_DB = DR_PIVOT_DB + (CLINICAL_INV[Math.round(MYO_HINT * 255)]! - 0.5) * DEFAULT_DR;
+
+/**
+ * Maps the CAMUS Good myocardial brightness fences (`MYO_OK`, `MYO_HINT`, calibrated on `clinical` at 70 dB DR)
+ * through the active console dynamic range and grey map. Returns the exact baseline fences on default settings
+ * (`clinical`, 70 dB) so default scoring is bit-identical, while preventing narrow-DR / high-contrast presets
+ * (`Endocardio`, `DR 30`) from falsely flagging «Ganancia insuficiente» on well-gained myocardium.
+ */
+export function consoleMyocardiumFences(
+  settings: Pick<AcquisitionSettings, 'dynamicRangeDb' | 'grayMap'>,
+): { myoOk: number; myoHint: number } {
+  const dr = Number.isFinite(settings.dynamicRangeDb) ? Math.max(20, settings.dynamicRangeDb) : DEFAULT_DR;
+  if (settings.grayMap === 'clinical' && dr === DEFAULT_DR) {
+    return { myoOk: MYO_OK, myoHint: MYO_HINT };
+  }
+  const offset = dynamicRangeOffsetDb(dr);
+  const mapDb = (db: number) =>
+    grayMapByte(softKneeCompress((db + offset) / dr), settings.grayMap) / 255;
+  const rawHint = Math.max(MYO_HINT_FLOOR, Math.min(MYO_HINT, mapDb(MYO_HINT_DB)));
+  const rawOk = Math.max(rawHint + 8 / 255, Math.min(MYO_OK, mapDb(MYO_OK_DB)));
+  return { myoOk: rawOk, myoHint: rawHint };
+}
 /**
  * Contrast collapse under reduced transmit power: when receiver noise lifts the cavity to at least the CAMUS Good
  * cavity median (`BLOOD_NOISE_FLOOR`, 56/255) and wall-to-cavity contrast collapses below `CONTRAST_NOISE_HINT`
@@ -732,9 +771,31 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     count(lvBloodN) >= MIN_LV_SAMPLES &&
     count(lvMyoN) >= MIN_LV_SAMPLES &&
     (withShadow || litMyocardium >= (AUTO_OPT_MIN_MYOCARDIUM_SHARE * (readTo - readFrom) * samples) / 3);
-  const myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN), withShadow) : 1;
+  const totalLvMyo = lvMyoN[0]! + lvMyoN[1]!;
+  // Under diffuse systolic self-shadowing (e.g. thickened walls in A2C/A4C ES) that dims >= 15% of LV myocardium
+  // while total cardiac shadow stays below SHADOW_CAUSE_FRACTION, read LV myocardium brightness on the lit LV samples
+  // ONLY when console frequency, gain, transmit power, and shadowed distal TGC are not themselves darkened (so 3.5 MHz
+  // attenuation, lowered gain/power, and lowered distal TGC bands are never masked).
+  const shadowedTgcLowered = lvMyoN[1]! > 0 && lvMyoTgc[1]! / lvMyoN[1]! <= -TGC_HINT_MIN_CUT_DB;
+  const neutralConsoleDrive =
+    settings.frequencyMHz <= DEFAULT_ACQUISITION.frequencyMHz &&
+    settings.gainDb >= DEFAULT_ACQUISITION.gainDb - 1 &&
+    !(clampPowerDb(settings.powerDb) < 0) &&
+    !shadowedTgcLowered;
+  const myoWithShadow =
+    withShadow &&
+    !(
+      neutralConsoleDrive &&
+      diffuseShadow &&
+      lvMyoN[0]! >= MIN_LV_SAMPLES &&
+      lvMyoN[1]! >= DIFFUSE_LV_MYO_SHADOW_SHARE * totalLvMyo
+    );
+  const myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN, myoWithShadow), myoWithShadow) : 1;
+  const { myoOk, myoHint } = consoleMyocardiumFences(settings);
   /** Mean TGC (dB) on the LV myocardium the gain check read: the hint and causes name lowered bands (`gainHint`). */
-  const lvTgcDb = count(lvMyoN) ? count(lvMyoTgc) / count(lvMyoN) : undefined;
+  const lvTgcDb = count(lvMyoN, myoWithShadow)
+    ? count(lvMyoTgc, myoWithShadow) / count(lvMyoN, myoWithShadow)
+    : undefined;
   /** Mean TGC (dB) on the blood cavity the gain check read: the hint and causes name raised bands (`gainHint`). */
   const lvBloodTgcDb =
     count(lvBloodN) >= MIN_LV_SAMPLES
@@ -744,7 +805,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         : undefined;
   let gainScore = 1;
   const overgain = bloodMedian > BLOOD_OK;
-  const darkMyocardium = myoMedian < MYO_OK;
+  const darkMyocardium = myoMedian < myoOk;
   // the power is no part of the score: it only tells the hint why an image reads dark
   const reducedPowerDb = echoWeakeningPowerDb(settings);
   // A light probe dims every line alike (contactQuality, as poor coupling on a phased array), read below as shadow and
@@ -785,7 +846,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   if (darkMyocardium)
     gainScore -= Math.min(
       0.7,
-      (GAIN_PENALTY_AT_FENCE * (MYO_OK - myoMedian)) / (MYO_OK - MYO_HINT),
+      (GAIN_PENALTY_AT_FENCE * (myoOk - myoMedian)) / (myoOk - myoHint),
     );
   if (noiseLimitedPower)
     gainScore -= Math.min(
