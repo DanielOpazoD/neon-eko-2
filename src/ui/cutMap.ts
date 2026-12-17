@@ -1227,14 +1227,16 @@ function gateTag(
   };
 }
 
-/** The labels that leave `tag` clear: the gate's name goes first, and a structure name it would cover is dropped. */
+/** Drop any structure label that duplicates the gate tag text or whose box collides with it, keeping the rest. */
 export function labelsClearOf<T extends MapTag>(
   labels: readonly T[],
   tag: MapTag | null,
   measure: (text: string) => { w: number; h: number },
 ): T[] {
   if (!tag) return [...labels];
-  return withoutOverlaps<MapTag>([tag, ...labels], measure).slice(1) as T[];
+  // Avoid printing the same cavity/structure name twice (white structure label + amber PW/TDI gate tag)
+  const distinct = labels.filter((l) => l.text !== tag.text);
+  return withoutOverlaps<MapTag>([tag, ...distinct], measure).slice(1) as T[];
 }
 
 /** A tick of the depth ruler, from the sector's left edge outward; every 5 cm, the depth written beside it. */

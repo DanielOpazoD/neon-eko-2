@@ -28,8 +28,8 @@ export interface DopplerScaleHit {
   bar?: ColorBarGeometry;
 }
 
-/** Width (px) of the right-hand velocity axis hit column on spectral strips. */
-export const SPECTRAL_SCALE_COL_PX = 58;
+/** Width (px) of the right-hand velocity axis hit column on spectral strips (fits 8-char "100 cm/s" pills at 12 px mono). */
+export const SPECTRAL_SCALE_COL_PX = 72;
 /** Left margin (px) extending from the vertical Color bar to cover its velocity labels (+0.68 / −0.68). */
 export const COLOR_BAR_LABEL_LEFT_PX = 46;
 /** Vertical drag distance (px) that doubles or halves the spectral Doppler scale. */

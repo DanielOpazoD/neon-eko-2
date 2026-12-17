@@ -877,6 +877,7 @@ export function drawOverlay(
         : null;
     drawColorBar(ctx, modality, color, m, W, sectorH, rightX, inward, hudTopClearY, barControl);
   }
+  let stripHeaderRight = 0;
   if (isStripModality(modality)) {
     ctx.save();
     ctx.beginPath();
@@ -956,8 +957,23 @@ export function drawOverlay(
     ctx.restore();
     const angleBadge = resolveFlowAngleBadge(st, modality, hud.gate);
     if (angleBadge) {
-      const anchorDepth = hasGate(modality) ? gateDepth : m.depthCm * 0.52;
+      // Smoothly pull the θ badge proximal to deeper PW/TDI gates (ramp 4.0 → 7.5 cm, zero abrupt jump)
+      // and clamp anchorDepth into the visible sector band (preserving beam coupling under 2× zoom
+      // and clearing top HUD controls on compact viewports).
+      const pullFrac = Math.max(0, Math.min(1, (gateDepth - 4.0) / 3.5));
+      const desiredProximal = Math.min(gateDepth - 2.4, m.depthCm * 0.42);
+      const rawDepth = hasGate(modality)
+        ? gateDepth + pullFrac * (desiredProximal - gateDepth)
+        : m.depthCm * 0.52;
+      const cosT = Math.max(0.25, Math.cos(cursorTheta));
+      const minTopY = Math.max(m.apexY + 18, W <= 700 ? 78 : 50);
+      const pxStep = Math.max(1e-3, m.pxPerCm * cosT);
+      const minVisibleDepth = Math.max(0.5, (minTopY - m.apexY) / pxStep);
+      const maxVisibleDepth = Math.max(minVisibleDepth, (sectorH - 18 - m.apexY) / pxStep);
+      const anchorDepth = Math.max(minVisibleDepth, Math.min(maxVisibleDepth, rawDepth));
       const anchor = polarToPixel(m, anchorDepth, cursorTheta);
+      // Respect the actual sector depth ruler edge (both outward ticks and inward "5 cm" numerals).
+      const rulerClearRight = inward ? Math.max(40, rightX - 44) : Math.max(40, rightX - 4);
       drawAngleBadge(
         ctx,
         angleBadge.angleDeg,
@@ -967,7 +983,8 @@ export function drawOverlay(
         W,
         Math.max(14, m.apexY),
         sectorH,
-        cursorTheta,
+        m.apexX,
+        rulerClearRight,
       );
     }
     const strip = hud.strip;
@@ -999,7 +1016,27 @@ export function drawOverlay(
         ctx.stroke();
         ctx.restore();
       }
-      // Subtle horizontal velocity calibration hairlines at major non-zero ticks (GE/Philips clinical style)
+      // Pre-measure top-left spectral header pill so ASE baseline ticks and stripObstacles use its exact width.
+      ctx.font = canvasFont(10.5, 'mono');
+      const headerText = stripHeaderText(strip, modality);
+      const htw = Math.ceil(ctx.measureText(headerText).width);
+      const badgeX = strip.x + 5;
+      const badgeY = strip.y + 3;
+      const badgeW = htw + 12;
+      const badgeH = 17;
+      stripHeaderRight = badgeX + badgeW;
+
+      // Pre-measure right-edge velocity pills so dashed hairlines stop cleanly left of the widest pill too.
+      ctx.font = canvasFont(10, 'mono');
+      let minPillX = scaleLeft;
+      for (const tick of ticks) {
+        const tw = Math.ceil(ctx.measureText(tick.label).width);
+        minPillX = Math.min(minPillX, W - 9 - tw - 3);
+      }
+      const hairlineRight = Math.min(scaleLeft, minPillX - 2);
+
+      // Subtle horizontal velocity calibration hairlines at major non-zero ticks (GE/Philips clinical style),
+      // stopping left of both scaleLeft and the widest velocity pill so lines never cross tick labels.
       ctx.save();
       ctx.setLineDash([2, 6]);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.11)';
@@ -1009,50 +1046,13 @@ export function drawOverlay(
         const y = strip.y + strip.height * tick.frac;
         ctx.beginPath();
         ctx.moveTo(strip.x, y);
-        ctx.lineTo(W - 36, y);
+        ctx.lineTo(hairlineRight, y);
         ctx.stroke();
       }
       ctx.restore();
-      ctx.font = canvasFont(10, 'mono');
-      ctx.textAlign = 'right';
-      for (const tick of ticks) {
-        const y = strip.y + strip.height * tick.frac;
-        // Right-edge calibration tick mark
-        ctx.strokeStyle = specScaleLit
-          ? Math.abs(tick.valueMps) < 1e-6
-            ? 'rgba(167, 243, 208, 0.95)'
-            : 'rgba(167, 243, 208, 0.72)'
-          : Math.abs(tick.valueMps) < 1e-6
-            ? 'rgba(130,210,145,0.78)'
-            : 'rgba(154,164,181,0.52)';
-        ctx.beginPath();
-        ctx.moveTo(W - 5, y);
-        ctx.lineTo(W, y);
-        ctx.stroke();
-        const bottomClear = ui.showEcg ? 28 : 8;
-        const labelY = Math.min(H - bottomClear, Math.max(strip.y + 8, y));
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = 'rgba(0,0,0,0.82)';
-        ctx.strokeText(tick.label, W - 7, labelY);
-        ctx.lineWidth = 1;
-        ctx.fillStyle = specScaleLit
-          ? '#e6fff3'
-          : Math.abs(tick.valueMps) < 1e-6
-            ? '#b7e4c2'
-            : '#aeb8c7';
-        ctx.fillText(tick.label, W - 7, labelY);
-      }
-      ctx.textAlign = 'left';
-      ctx.font = canvasFont(10.5, 'mono');
-      const headerText = stripHeaderText(strip, modality);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(0,0,0,0.8)';
-      ctx.strokeText(headerText, 6, strip.y + 8);
-      ctx.lineWidth = 1;
-      ctx.fillStyle = '#aeb8c7';
-      ctx.fillText(headerText, 6, strip.y + 8);
-      // ASE time-scale calibration ticks directly on the zero baseline (200 ms minor, 1000 ms major):
-      // matches clinical echo monitors and keeps the bottom ECG strip completely unobstructed.
+      // ASE time-scale calibration ticks directly on the zero baseline (200 ms minor, 1000 ms major),
+      // drawn before the right-edge velocity pills, cleared behind the header pill if baseline sits near top,
+      // and stopped left of the scale column.
       const cols200ms = strip.secondsPerColumn > 0 ? 0.2 / strip.secondsPerColumn : 0;
       const zeroY = spectralZeroY({
         y: strip.y,
@@ -1061,8 +1061,12 @@ export function drawOverlay(
         bottomValue: stripBotVal,
       });
       if (cols200ms > 4) {
+        const tickMinX = zeroY - 5 <= badgeY + badgeH ? badgeX + badgeW + 2 : strip.x;
+        const tickMaxX = hairlineRight - 2;
         for (let k = 1; k * cols200ms < strip.width; k++) {
           const x = strip.x + k * cols200ms;
+          if (x <= tickMinX) continue;
+          if (x >= tickMaxX) break;
           const major = k % 5 === 0;
           const halfTick = major ? 4.5 : 2.2;
           ctx.strokeStyle = major ? 'rgba(165,220,175,0.62)' : 'rgba(130,190,145,0.34)';
@@ -1072,6 +1076,68 @@ export function drawOverlay(
           ctx.stroke();
         }
       }
+      // Right-edge velocity ticks and dark-glass contrast pills, strictly above the ECG band and its
+      // frozen playhead triangle (ey - 7 .. ey - 1) when visible. Non-zero ticks whose true velocity
+      // coordinate lies behind that band keep their tick mark but omit a displaced label so the linear
+      // scale never bunches (e.g. -125/-150 or -4/-6); the zero baseline label is always preserved.
+      const ecgTop = ui.showEcg ? ecgLayoutOf(hud, modality).y : strip.y + strip.height;
+      const ecgBottomLimit = ui.showEcg
+        ? Math.min(strip.y + strip.height - 8, ecgTop - 15)
+        : strip.y + strip.height - 8;
+      ctx.font = canvasFont(10, 'mono');
+      ctx.textAlign = 'right';
+      const zeroTick = ticks.find((t) => Math.abs(t.valueMps) < 1e-6);
+      const zeroPillTop = zeroTick
+        ? Math.min(ecgBottomLimit, Math.max(strip.y + 8, strip.y + strip.height * zeroTick.frac)) - 7.5
+        : Infinity;
+      let lastPillBottom = -Infinity;
+      for (const tick of ticks) {
+        const y = strip.y + strip.height * tick.frac;
+        const isZero = Math.abs(tick.valueMps) < 1e-6;
+        // Right-edge calibration tick mark
+        ctx.strokeStyle = specScaleLit
+          ? isZero
+            ? 'rgba(167, 243, 208, 0.95)'
+            : 'rgba(167, 243, 208, 0.72)'
+          : isZero
+            ? 'rgba(130,210,145,0.78)'
+            : 'rgba(154,164,181,0.52)';
+        ctx.beginPath();
+        ctx.moveTo(W - 5, y);
+        ctx.lineTo(W, y);
+        ctx.stroke();
+        if (ui.showEcg && !isZero && y > ecgTop - 11) continue;
+        const labelY = Math.min(ecgBottomLimit, Math.max(strip.y + 8, y));
+        const pillH = 14;
+        const pillY = labelY - pillH / 2 - 0.5;
+        const overlapsZero =
+          zeroPillTop < Infinity && pillY < zeroPillTop + pillH + 1 && pillY + pillH + 1 > zeroPillTop;
+        if (!isZero && (pillY < lastPillBottom + 1 || overlapsZero)) {
+          continue;
+        }
+        const tw = Math.ceil(ctx.measureText(tick.label).width);
+        const pillW = tw + 6;
+        const pillX = W - 9 - tw - 3;
+        ctx.fillStyle = 'rgba(7, 11, 16, 0.78)';
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 3);
+        ctx.fill();
+        ctx.fillStyle = specScaleLit ? '#e6fff3' : isZero ? '#b7e4c2' : '#d5dde8';
+        ctx.fillText(tick.label, W - 9, labelY);
+        lastPillBottom = pillY + pillH;
+      }
+      // Top-left spectral parameter pill matching M-mode/AMM/CMM strip chrome
+      ctx.textAlign = 'left';
+      ctx.font = canvasFont(10.5, 'mono');
+      ctx.fillStyle = 'rgba(7, 11, 16, 0.78)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(headerText, badgeX + 6, badgeY + badgeH / 2 + 0.5);
       if (specBaseLit) {
         ctx.save();
         ctx.strokeStyle = dopplerControl.dragging
@@ -1107,16 +1173,16 @@ export function drawOverlay(
           st.spectral.baselineShiftMps,
         );
         const pillY = specBaseLit ? zeroY : strip.y + strip.height / 2;
-        const bottomClear = ui.showEcg ? 26 : 6;
+        const transientMaxY = ui.showEcg ? Math.min(strip.y + strip.height - 6, ecgTop - 8) : strip.y + strip.height - 6;
         drawTransientPill(
           ctx,
           pill,
-          scaleLeft - 8,
+          hairlineRight - 6,
           pillY,
           'right',
           W,
           strip.y + 4,
-          strip.y + strip.height - bottomClear,
+          transientMaxY,
         );
       }
       ctx.font = canvasFont(11);
@@ -1172,6 +1238,7 @@ export function drawOverlay(
       const badgeY = strip.y + 3;
       const badgeW = mtw + 12;
       const badgeH = 17;
+      stripHeaderRight = badgeX + badgeW;
       // ASE time-scale calibration ticks along the top of the M-mode/CMM strip (200 ms minor, 1000 ms major),
       // starting past the header badge so tick lines never poke behind the pill edge.
       const cols200ms = strip.secondsPerColumn > 0 ? 0.2 / strip.secondsPerColumn : 0;
@@ -1396,11 +1463,12 @@ export function drawOverlay(
   }
   const stripObstacles: ChipBox[] = [];
   if (hud.strip.kind !== null) {
-    // Protect the top-left strip parameter header (`PW 50 mm/s ...` / `AMM 50 mm/s 0°` pill) from chip overlap
+    // Protect the measured top-left strip parameter pill (`PW / HPRF / CW / TDI / AMM / CMM`) from chip overlap
+    const headerProtectRight = stripHeaderRight > 0 ? stripHeaderRight + 4 : hud.strip.x + 230;
     stripObstacles.push({
       left: hud.strip.x,
       top: hud.strip.y,
-      right: Math.min(hud.strip.x + hud.strip.width, hud.strip.x + 230),
+      right: Math.min(hud.strip.x + hud.strip.width, headerProtectRight),
       bottom: hud.strip.y + 22,
     });
     for (const { ms, geometry } of shown) {
@@ -2174,7 +2242,8 @@ function drawAngleBadge(
   W: number,
   apexY: number,
   sectorH: number,
-  cursorTheta: number,
+  apexX: number,
+  rulerClearRight: number,
 ): void {
   const font = ctx.font;
   const textAlign = ctx.textAlign;
@@ -2184,10 +2253,15 @@ function drawAngleBadge(
   const padX = 6;
   const w = Math.ceil(textW + padX * 2);
   const h = 17;
-  // Place on the opposite side of the cursor away from the sector center when tilted, otherwise to the right.
-  const placeLeft = cursorTheta > 0.25 && anchorX - 14 - w >= 6;
-  const rawLeft = placeLeft ? anchorX - 14 - w : anchorX + 14;
-  const left = Math.max(6, Math.min(W - w - 6, rawLeft));
+  // Place outward away from the sector centerline (invariant under invertLR) so the badge avoids
+  // crossing central valve leaflets, flipping cleanly if it would touch the left edge or real depth ruler.
+  const rightLimit = Math.max(w + 6, Math.min(W - 6, rulerClearRight));
+  const preferLeft = anchorX < apexX - 2;
+  const fitsLeft = anchorX - 12 - w >= 6;
+  const fitsRight = anchorX + 12 + w <= rightLimit;
+  const placeLeft = preferLeft ? fitsLeft : !fitsRight && fitsLeft;
+  const rawLeft = placeLeft ? anchorX - 12 - w : anchorX + 12;
+  const left = Math.max(6, Math.min(rightLimit - w, rawLeft));
   const top = Math.max(apexY + 8, Math.min(sectorH - h - 6, Math.round(anchorY - h / 2)));
   const fg = quality === 'ok' ? '#57d38c' : quality === 'warn' ? '#fbbf24' : '#f87171';
   const border =
