@@ -120,7 +120,8 @@ float septalShiftAt(float shiftCm, float az, float levelFrac) {
   if (zw <= 0.0) {
     return 0.0;
   }
-  return shiftCm * c * c * zw;
+  float flatBlend = min(1.0, max(0.0, (shiftCm - 0.55) / 0.3));
+  return shiftCm * c * c * (1.0 + flatBlend * (1.0 - c)) * zw;
 }
 // src/simulator/anatomy/lvWall.ts: septalCrestFactor
 float septalCrestFactor(float az, float zRel) {

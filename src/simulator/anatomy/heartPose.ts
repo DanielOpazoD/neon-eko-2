@@ -259,7 +259,7 @@ export function lvCompensationGain(m: HeartModel, volumeMl: number, lengthNow: n
  */
 export function dynamicSeptalShiftCm(septalFlattening: number, contraction: number): number {
   if (!(septalFlattening > 0)) return 0;
-  return septalFlattening * 0.9 * (0.72 + 0.42 * Math.max(0, Math.min(1, contraction)));
+  return septalFlattening * 0.9 * (0.72 + 0.52 * Math.max(0, Math.min(1, contraction)));
 }
 
 export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPose {
@@ -334,37 +334,61 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   const tvZ = m.physiology.tapseCm * state.rvLongitudinal;
   const pvZ = PV_ROOT_EXCURSION * zAnn;
   const rvCollapse = tamp * rvCollapseWindow(state);
-  // papillary tips (the apices of the cones built below): about halfway to the axis at 40% of the ventricle's length
+  // papillary tips (reference anchor for mitral tethering and CT apparatus baking)
   const papTip = (paz: number): [number, number, number] => {
     const zt = zAnn + A.papZetaTip * lengthNow;
     const rt = lvCavityRadius(sh, prof, paz, zt) * A.papTipFrac;
     return [rt * Math.cos(paz), rt * Math.sin(paz), zt];
   };
-  const tipAL = papTip(A.papAzAL),
-    tipPM = papTip(A.papAzPM);
-  // papillary muscles: round cones rooted inside the wall (level ζb) leaning into the cavity toward the
-  // annulus (tip at level ζt, about halfway to the axis); they move with the wall and thicken in systole
+  const tetherTipPM = papTip(A.papAzPM);
+  // papillary muscles: mural muscular columns rooted inside the actual local LV wall (including
+  // regional cavity offset so akinetic walls never detach their papillary muscle in systole) with
+  // physiological systolic thickening; keep reference baking invariant under atrialVolumeReference.
   const paps = new Float64Array(16);
   const papAz = [A.papAzAL, A.papAzPM];
   for (let i = 0; i < 2; i++) {
     const paz = papAz[i]!;
     const zb = zAnn + A.papZetaBase * lengthNow;
-    const rb = lvCavityRadius(sh, prof, paz, zb) + 0.25;
-    const tip = i === 0 ? tipAL : tipPM;
-    const grow = 0.9 + 0.3 * state.contraction;
-    paps.set(
-      [
-        rb * Math.cos(paz),
-        rb * Math.sin(paz),
-        zb,
-        tip[0],
-        tip[1],
-        tip[2],
-        A.papR * grow,
-        A.papR * 0.65 * grow,
-      ],
-      i * 8,
-    );
+    const zt = zAnn + A.papZetaTip * lengthNow;
+    if (m.atrialVolumeReference) {
+      const rb = lvCavityRadius(sh, prof, paz, zb) + 0.25;
+      const tip = i === 0 ? papTip(A.papAzAL) : tetherTipPM;
+      const grow = 0.9 + 0.3 * state.contraction;
+      paps.set(
+        [
+          rb * Math.cos(paz),
+          rb * Math.sin(paz),
+          zb,
+          tip[0],
+          tip[1],
+          tip[2],
+          A.papR * grow,
+          A.papR * 0.65 * grow,
+        ],
+        i * 8,
+      );
+    } else {
+      const motionB = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, A.papZetaBase) : 1;
+      const motionT = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, A.papZetaTip) : 1;
+      const regB = regionalCavityOffset(lv, rMax, paz, A.papZetaBase, motionB);
+      const regT = regionalCavityOffset(lv, rMax, paz, A.papZetaTip, motionT);
+      const rb = lvCavityRadius(sh, prof, paz, zb) + regB + 0.25;
+      const rt = (lvCavityRadius(sh, prof, paz, zt) + regT) * A.papTipFrac;
+      const grow = 0.9 + 0.2 * state.contraction * Math.max(0, motionB);
+      paps.set(
+        [
+          rb * Math.cos(paz),
+          rb * Math.sin(paz),
+          zb,
+          rt * Math.cos(paz),
+          rt * Math.sin(paz),
+          zt,
+          A.papR * grow,
+          A.papR * 0.65 * grow,
+        ],
+        i * 8,
+      );
+    }
   }
   // the curtain (anterior annulus) is fibrous continuity with the aortic root, which descends a little less than the
   // ventricular base: the anterior hinge follows it so the anterior leaflet stays attached to the root through the cycle.
@@ -387,7 +411,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     state.contraction,
     -(1 - ROOT_EXCURSION) * zAnn,
     papillaryTether(tetherTipAL[0], tetherTipAL[1], tetherTipAL[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
-    papillaryTether(tipPM[0], tipPM[1], tipPM[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
+    papillaryTether(tetherTipPM[0], tetherTipPM[1], tetherTipPM[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
     state.ejectionProgress,
     state.mrEffectiveAreaCm2,
   );
