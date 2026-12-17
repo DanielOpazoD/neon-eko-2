@@ -60,8 +60,22 @@ export function computeColorBarGeometry(
   const by = horizontal ? sectorH - bh - 15 :
     Math.max(clearTop, Math.min(preferredTop, sectorH - bh - bottomPad));
   const horizontalWidth = Math.min(100, Math.max(66, Math.floor(width * 0.32)));
-  const bx = horizontal ? (side === 'right' ? width - horizontalWidth - 12 : 12) :
-    (inward ? rightX - 30 : width - 18) - bw;
+  // Keep the vertical Color bar, its left velocity labels (~42 px), and its right-side baseline
+  // grip triangle (+8 px) clear of the depth ruler across desktop/tablet/narrow viewports:
+  // - inward ruler (ticks left of rightX): extra 14 px clearance when canvas width >= 520 px;
+  //   on narrow mobile canvases (< 520 px) retain compact rightX - 30 to avoid intruding on the cone.
+  // - outward ruler (ticks/numerals in [rightX, rightX + 36]): stay at width - 18 when enough
+  //   room exists to the right of the numerals; otherwise tuck cleanly left of rightX (rightX - 20).
+  let bx: number;
+  if (horizontal) {
+    bx = side === 'right' ? width - horizontalWidth - 12 : 12;
+  } else if (inward) {
+    const inset = width >= 520 ? 44 : 30;
+    bx = Math.max(4, rightX - inset - bw);
+  } else {
+    const rightSlotBx = width - 18 - bw;
+    bx = rightSlotBx - 42 >= rightX + 38 ? rightSlotBx : Math.max(4, rightX - 20 - bw);
+  }
   const zeroFrac = Math.max(0, Math.min(1, vTop / (2 * scale)));
   const yZero = by + zeroFrac * bh;
   const showZeroLabel = Math.abs(baseline) >= 0.03 && yZero > by + 32 && yZero < by + bh - 32;
