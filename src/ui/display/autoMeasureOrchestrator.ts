@@ -1429,8 +1429,17 @@ async function adaptStripForMeasurement(
     const setup = recommendation?.kind === 'autoStripScale' ? recommendation.setup : null;
     if (!setup && target !== 'tapse') return null;
     // Once a calibrated sweep contains the target envelope, an opposite
-    // regurgitant return on the next beat must not restart the adjustment.
-    if ((target === 'mitral-mean-gradient' || target === 'aortic' || target === 'ar-pht') && attempt > 0 && setup?.fits && setup.currentFits) return null;
+    // regurgitant or inflow return on the next beat must not restart the adjustment.
+    if (
+      (target === 'mitral-mean-gradient' ||
+        target === 'aortic' ||
+        target === 'ar-pht' ||
+        target === 'tr-vmax') &&
+      attempt > 0 &&
+      setup?.fits &&
+      setup.currentFits
+    )
+      return null;
     const spatialDepth =
       target === 'tapse'
         ? clampSettings({ ...state.settings, depthCm: 2 * Math.ceil((state.gateDepthCm + 2.5) / 2) })
@@ -1439,14 +1448,20 @@ async function adaptStripForMeasurement(
     const acquiredWidth = (hud.strip.topValue - hud.strip.bottomValue) / 2;
     const acquiredShift = (hud.strip.topValue + hud.strip.bottomValue) / 2;
     const tight = setup && !setup.currentFits && setup.fits;
+    const frozenFits = state.frozen && Boolean(setup?.currentFits);
+    // Keep a learner's already-zoomed, fitting frozen TR strip intact instead of unfreezing just
+    // to nudge opposite-side diastolic inflow headroom.
+    const frozenTrZoomed =
+      frozenFits && target === 'tr-vmax' && setup !== null && acquiredWidth <= setup.scaleMps * 1.15;
     const widthChanged =
+      !frozenTrZoomed &&
       setup &&
       Math.abs(setup.scaleMps - acquiredWidth) > (tight ? 0.001 : Math.max(0.006, 0.1 * setup.scaleMps));
     const baselineChanged =
+      !frozenTrZoomed &&
       setup &&
       Math.abs(setup.baselineShiftMps - acquiredShift) >
         (tight ? 0.001 : Math.max(0.006, 0.08 * setup.scaleMps));
-    const frozenFits = state.frozen && Boolean(setup?.currentFits);
     const preserveFreq = frozenFits || (state.mode === 'exam' && Boolean(setup?.currentFits));
     const freqChanged =
       !preserveFreq &&
@@ -1610,6 +1625,43 @@ interface LvotWindowAcquisition {
   message: string;
 }
 
+/**
+ * Initial CW sweep settings for dynamic LVOT obstruction: matches `scaleForRange`'s −0.78×
+ * systolic baseline ratio (`[-5.07, +0.63]` m/s) so typical 3.6–4.3 m/s obstructive crests settle
+ * on beat 1 without triggering a redundant rescale pass in `adaptStripForMeasurement`.
+ */
+export const LVOT_DYNAMIC_CW_START = {
+  scaleMps: 2.85,
+  baselineShiftMps: -2.22,
+  wallFilterMps: 0.13,
+} as const;
+
+/** Polarity-aware initial CW settings for dynamic LVOT obstruction (respects `spectral.invert`). */
+export function lvotDynamicCwStart(invert = false): {
+  scaleMps: number;
+  baselineShiftMps: number;
+  wallFilterMps: number;
+} {
+  return {
+    scaleMps: LVOT_DYNAMIC_CW_START.scaleMps,
+    baselineShiftMps: invert
+      ? -LVOT_DYNAMIC_CW_START.baselineShiftMps
+      : LVOT_DYNAMIC_CW_START.baselineShiftMps,
+    wallFilterMps: LVOT_DYNAMIC_CW_START.wallFilterMps,
+  };
+}
+
+/**
+ * Only reacquire an intermediate LVOT PW survey station when the current scale aliases AND a valid
+ * non-aliased conventional PW scale exists (`setup.fits`); unachievable subaortic jets (e.g. 4 m/s SAM)
+ * are already conclusively aliased without wasting an extra beat.
+ */
+export function shouldRescaleLvotPwStation(
+  setup: { currentFits: boolean; fits: boolean } | null | undefined,
+): boolean {
+  return Boolean(setup && !setup.currentFits && setup.fits);
+}
+
 async function acquireLvotCw(
   view: LvotView,
   aim: LvotSurveyAim,
@@ -1625,10 +1677,10 @@ async function acquireLvotCw(
   if (state.settings.frequencyMHz < 2.5) state.setSettings({ frequencyMHz: 2.5 });
   state.setModality('cw');
   state.setCursor(gate.thetaRad, gate.depthCm);
-  const prevScale = useSimStore.getState().spectral.scaleMps;
+  const prevSpectral = useSimStore.getState().spectral;
   state.setSpectral({
     sweepSpeedMmPerS: 25,
-    ...(prevScale >= 5.5 ? { scaleMps: 2.8, baselineShiftMps: -1.6, wallFilterMps: 0.13 } : {}),
+    ...(prevSpectral.scaleMps >= 5.5 ? lvotDynamicCwStart(Boolean(prevSpectral.invert)) : {}),
   });
   const aimed = await waitUntil(
     () => {
@@ -1749,7 +1801,7 @@ async function acquireLvotWindow(
     hprf: false,
     sweepSpeedMmPerS: 25,
     scaleMps: 1.0,
-    baselineShiftMps: -0.5,
+    baselineShiftMps: useSimStore.getState().spectral.invert ? 0.5 : -0.5,
     wallFilterMps: 0.06,
   });
   for (const {index:i,gate} of lvotSurveySequence(aim)) {
@@ -1774,10 +1826,8 @@ async function acquireLvotWindow(
       return null;
     const preScale = await frameBus.request({ kind: 'autoStripScale', target: 'lvot' });
     if (!current()) return null;
-    // Only restart an intermediate PW survey station when the current scale does not fit (aliased),
-    // avoiding 6 redundant cosmetic rescale beats across the A5C/A3C stepped survey.
     let rescaled = false;
-    if (preScale?.kind === 'autoStripScale' && preScale.setup && !preScale.setup.currentFits) {
+    if (preScale?.kind === 'autoStripScale' && shouldRescaleLvotPwStation(preScale.setup)) {
       rescaled = true;
       await adaptStripForMeasurement(STRIP_PIPELINES['lvot-vti']!, token, current, () =>
         emit(label + ' · ajustando escala…'),

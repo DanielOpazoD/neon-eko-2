@@ -37,11 +37,15 @@ export function FrozenMeasureStrip() {
   );
   const showView = modePolicy(s.mode).showViewFeedback;
   // the frozen frame is delivered again and again: recompute only when the image on screen changes
-  const imageKey = useHudStore((h) =>
-    showView && h.hud?.frozen
-      ? `${h.hud.frameId}:${h.hud.strip.acquisitionId ?? '-'}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}:${h.hud.mitralNeck ? 1 : 0}:${h.hud.aorticNeck ? 1 : 0}`
-      : '',
-  );
+  const imageKey = useHudStore((h) => {
+    if (!showView || !h.hud?.frozen) return '';
+    const st = h.hud.strip;
+    const stripRangeKey =
+      st?.kind === 'spectral' && Number.isFinite(st.topValue) && Number.isFinite(st.bottomValue)
+        ? `${st.topValue.toFixed(2)}:${st.bottomValue.toFixed(2)}:${h.hud.acquisition?.spectral?.invert ? 1 : 0}`
+        : '-';
+    return `${h.hud.frameId}:${st?.acquisitionId ?? '-'}:${stripRangeKey}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}:${h.hud.mitralNeck ? 1 : 0}:${h.hud.aorticNeck ? 1 : 0}`;
+  });
   const specs = useMemo(() => {
     void imageKey;
     const hud = useHudStore.getState().hud;
