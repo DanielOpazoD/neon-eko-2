@@ -112,12 +112,12 @@ function openGroups(html: string): string[] {
 describe('R29 G4 — Collapsible Salida acústica · ALARA card', () => {
   it('renders collapsed at default 0 dB with compact MI · TIS summary and preserves data-tour', () => {
     const html = renderToStaticMarkup(createElement(AcousticOutputView, aoProps()));
-    assert.match(html, /<div class="section" data-tour="acoustic-output">/);
+    assert.match(html, /<div class="section ao-inline-section" data-tour="acoustic-output">/);
     assert.match(html, /<details class="adv ao-details">/);
     assert.doesNotMatch(html, /<details class="adv ao-details" open/);
     assert.match(
       html,
-      /<summary class="ao-summary"[^>]*><span>Salida acústica · ALARA<\/span><span class="ao-summary-meta">MI 1\.4 · TIS 0\.9<\/span><\/summary>/,
+      /<summary class="ao-summary"[^>]*><span>Salida · ALARA<\/span><span class="ao-summary-meta">MI 1\.4 · TIS 0\.9<\/span><\/summary>/,
     );
     assert.doesNotMatch(html, /class="[^"]*\bsmall\b/);
   });
@@ -206,29 +206,40 @@ describe('R29 G4 — Minimalist Medir hub (no quick-study-strip, universal view 
     assert.doesNotMatch(badLvot, /auto-view-chip done[^>]*><span>VTI TSVI<\/span>/);
   });
 
-  it('auto-opens only the group(s) matching the active view, modality, running action, sample prompt, or search filter', () => {
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'plax' })), ['plax']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a4c', modality: '2d' })), ['lv']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a4c', modality: 'pw' })), ['diastole']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a2c', modality: '2d' })), ['lv']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a2c', modality: 'tdi' })), ['diastole']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a5c' })), ['lvot']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a3c' })), ['lvot']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'rv-focused' })), ['rv']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'psax-av' })), ['rv']);
-    assert.deepEqual(openGroups(renderHub({ currentViewId: 'subcostal-ivc' })), ['rv']);
+  it('keeps catalog groups collapsed while fresh En [Vista] covers the screen, and auto-opens once measured, running, prompted, or searched', () => {
+    // Fresh views with En [Vista] keep catalog groups collapsed to avoid duplicate buttons
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'plax' })), []);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a4c', modality: '2d' })), []);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a4c', modality: 'pw' })), []);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a2c', modality: '2d' })), []);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'a5c' })), []);
+    assert.deepEqual(openGroups(renderHub({ currentViewId: 'rv-focused' })), []);
     assert.deepEqual(openGroups(renderHub({ currentViewId: null })), []);
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'psax-pm' })), []);
 
-    // Active running action opens its group alongside the current view group
+    // Once measured on the active view, the pertinent group opens to show derived KPIs & frame jumps
+    assert.deepEqual(
+      openGroups(renderHub({ currentViewId: 'plax', measurements: [row('m1', 'lv-edd', 'DTDVI', { value: 4.8 })] })),
+      ['plax'],
+    );
+    assert.deepEqual(
+      openGroups(
+        renderHub({
+          currentViewId: 'a4c',
+          modality: 'pw',
+          measurements: [row('e1', 'mitral-e', 'E mitral', { kind: 'velocity', modality: 'pw', value: 0.9, units: 'm/s', sourceViewId: 'a4c' })],
+        }),
+      ),
+      ['diastole'],
+    );
+
+    // Active running action opens its group directly
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'plax', runningActionId: 'tr-vmax' })), [
-      'plax',
       'rv',
     ]);
 
     // «Medir en esta muestra» keeps the TSVI/aorta group open
     assert.deepEqual(openGroups(renderHub({ currentViewId: 'plax', measureAtSample: true })), [
-      'plax',
       'lvot',
     ]);
 
@@ -247,8 +258,8 @@ describe('R29 G4 — Minimalist Medir hub (no quick-study-strip, universal view 
         row('es', 'e-prime-septal', 'e′ septal', { kind: 'velocity', modality: 'tdi', value: 10, units: 'cm/s', sourceViewId: 'a4c' }),
       ],
     });
-    // diastole is collapsed on PLAX, yet its <summary> header displays E/e′ KPI
-    assert.deepEqual(openGroups(html), ['plax']);
+    // diastole is collapsed on PLAX, yet its <summary> header displays E/e′ KPI (and fresh PLAX stays collapsed too)
+    assert.deepEqual(openGroups(html), []);
     assert.match(
       html,
       /<details class="auto-group" data-auto-group="diastole"><summary class="auto-group-head"><span class="auto-group-title">Llenado mitral y diástole del VI<\/span><span class="auto-group-kpi">E\/e′ 10\.0<\/span><\/summary>/,

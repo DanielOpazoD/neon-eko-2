@@ -268,8 +268,12 @@ describe('R30.4 — Modality + View-aware defaultOpenAutoGroups and user toggle 
     }
   });
 
-  it('renders OneClickAutoHub with all groups collapsed on PSAX-PM and modality-switched on A4C', () => {
-    const renderHub = (viewId: string | null, modality: ImagingModality, runningActionId: 'tapse' | null = null) =>
+  it('renders OneClickAutoHub with fresh views cleanly collapsed (no duplicate En [Vista] buttons) and opens measured/running groups', () => {
+    const renderHub = (
+      viewId: string | null,
+      modality: ImagingModality,
+      runningActionId: 'tapse' | 'lv-a4c' | 'mitral-ea' | null = null,
+    ) =>
       renderToStaticMarkup(
         createElement(OneClickAutoHub, {
           measurements: [],
@@ -290,10 +294,10 @@ describe('R30.4 — Modality + View-aware defaultOpenAutoGroups and user toggle 
 
     assert.deepEqual(openGroupsFromHtml(renderHub('psax-pm', '2d')), []);
     assert.deepEqual(openGroupsFromHtml(renderHub('psax-pm', '2d', 'tapse')), ['rv']);
-    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', '2d')), ['lv']);
-    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', 'pw')), ['diastole']);
-    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', 'tdi')), ['diastole']);
-    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', 'cw')), ['diastole']);
+    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', '2d')), []);
+    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', '2d', 'lv-a4c')), ['lv']);
+    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', 'pw')), []);
+    assert.deepEqual(openGroupsFromHtml(renderHub('a4c', 'pw', 'mitral-ea')), ['diastole']);
   });
 
   it('preserves explicit user toggles until view or clinically pertinent modality group changes', () => {
