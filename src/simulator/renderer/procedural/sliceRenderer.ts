@@ -54,6 +54,7 @@ import {
   CALCIUM_FREQ,
   CALCIUM_GAIN,
   CALCIUM_OFFSET,
+  calciumNodule,
   CALC_TAIL_GAIN,
   CLUTTER_FREQ,
   LV_WALL_CLUTTER_DECAY_CM,
@@ -80,6 +81,7 @@ import {
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
+  MV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
   heteroDb,
   MYO_ANISO_FLOOR,
@@ -713,9 +715,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const avOpen = Math.max(0, Math.min(1, scene.heartPose.state.avOpen));
         const avGrazing =
           s.structure === Structure.AorticValve ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2 : 0;
+        const mvOpen = Math.max(0, Math.min(1, scene.heartPose.valves.mitral.open));
+        const mvGrazing =
+          s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior
+            ? MV_GRAZING_DIFFUSE_BOOST * mvOpen * g2 * g2
+            : 0;
         sigma *= rightWall
           ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
-          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence + avGrazing;
+          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence + avGrazing + mvGrazing;
         if (annulus) {
           const collar = mitralAnnulusBackscatter(s.sdf, TISSUE_PROPS[Tissue.Myocardium]!.reflect, props.reflect);
           sigma += softMitral * (collar - sigma);
@@ -772,11 +779,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
           CALCIUM_GAIN *
           (CALCIUM_BASE +
             CALCIUM_AMP *
-              latticeNoise3(
-                s.mx * CALCIUM_FREQ + CAL_X,
-                s.my * CALCIUM_FREQ + CAL_Y,
-                s.mz * CALCIUM_FREQ + CAL_Z,
-                latB,
+              calciumNodule(
+                latticeNoise3(
+                  s.mx * CALCIUM_FREQ + CAL_X,
+                  s.my * CALCIUM_FREQ + CAL_Y,
+                  s.mz * CALCIUM_FREQ + CAL_Z,
+                  latB,
+                ),
               ));
       }
       let specular = 0;
@@ -1188,9 +1197,15 @@ export class ProceduralSliceRenderer implements RendererBackend {
           centralPlane && q.structure === Structure.AorticValve
             ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2
             : 0;
+        const mvOpen = Math.max(0, Math.min(1, ctx.scene.heartPose.valves.mitral.open));
+        const mvGrazing =
+          centralPlane &&
+          (q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior)
+            ? MV_GRAZING_DIFFUSE_BOOST * mvOpen * g2 * g2
+            : 0;
         sigma *= rightWall
           ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
-          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence + avGrazing;
+          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence + avGrazing + mvGrazing;
         if (annulus) {
           const collar = mitralAnnulusBackscatter(q.sdf, TISSUE_PROPS[Tissue.Myocardium]!.reflect, props.reflect);
           sigma += softMitral * (collar - sigma);
@@ -1250,11 +1265,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
           CALCIUM_GAIN *
           (CALCIUM_BASE +
             CALCIUM_AMP *
-              latticeNoise3(
-                q.mx * CALCIUM_FREQ + CAL_X,
-                q.my * CALCIUM_FREQ + CAL_Y,
-                q.mz * CALCIUM_FREQ + CAL_Z,
-                latB,
+              calciumNodule(
+                latticeNoise3(
+                  q.mx * CALCIUM_FREQ + CAL_X,
+                  q.my * CALCIUM_FREQ + CAL_Y,
+                  q.mz * CALCIUM_FREQ + CAL_Z,
+                  latB,
+                ),
               ));
       let specular = 0;
       if (reflection > 0) {

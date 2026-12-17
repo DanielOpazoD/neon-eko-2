@@ -109,7 +109,7 @@ export function ImageHud() {
       observer?.disconnect();
       for (const name of ['--hud-tl-h', '--hud-tr-w', '--hud-tr-b']) host.style.removeProperty(name);
     };
-  }, [show, roomMode]);
+  }, [show, roomMode, strip]);
   if (!show) return null;
   const identity = showsCaseIdentity(mode, examFinished);
   const title = identity
@@ -129,7 +129,7 @@ export function ImageHud() {
           <span className="hud-title" title={title}>{title}</span>
         </div>
       )}
-      <div className="hud-box hud-tr" ref={acquisitionBoxRef}>
+      <div className={`hud-box hud-tr${strip ? ' hud-tr-strip' : ''}`} ref={acquisitionBoxRef}>
         <span>
           FC {hrBpm !== null ? hrBpm : '—'} lpm
           {rhythm}
