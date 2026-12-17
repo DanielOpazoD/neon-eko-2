@@ -49,12 +49,28 @@ function measurementMatchesModality(ms: Measurement, displayedModality: ImagingM
 }
 
 /**
+ * Whether a saved contour measurement (`volume` or `area`) is a smooth auto-traced endocardial contour
+ * (`Simpson`, `Área AI`, `Área AD`, `FAC VD`) rather than a manual vertex-by-vertex polygon.
+ * Auto-traced contours (`userAssisted: true`, >= 5 pts) render smoothly with translucent fill and 3
+ * anatomical landmarks even after Douglas-Peucker simplification (e.g. 11-vertex RA at 22 cm low),
+ * while manual traces up to 20 clicks stay individually vertex-editable.
+ */
+export function isDenseAutoContour(
+  ms: Pick<Measurement, 'kind' | 'geometry' | 'userAssisted'>,
+): boolean {
+  return (
+    (ms.kind === 'volume' || ms.kind === 'area') &&
+    ((Boolean(ms.userAssisted) && ms.geometry.length >= 5) || ms.geometry.length > 20)
+  );
+}
+
+/**
  * Number of directly draggable vertices for a saved measurement.
  * Dense auto-traced contours/envelopes return 0 (no individual point dragging), and 3-point
  * deceleration slopes expose only the peak (0) and slope (1) points because point 2 is derived.
  */
 export function editableVertexCount(ms: Measurement): number {
-  if ((ms.kind === 'volume' || ms.kind === 'area') && ms.geometry.length > 20) return 0;
+  if (isDenseAutoContour(ms)) return 0;
   if (ms.kind === 'vti' && (ms.geometry.length > 24 || ms.mitralCwRhythm)) return 0;
   if (ms.kind === 'velocity' && ms.modality === 'cw' && (
     (ms.measurementId === 'tr-vmax' && ms.trComparison?.beats.length) ||

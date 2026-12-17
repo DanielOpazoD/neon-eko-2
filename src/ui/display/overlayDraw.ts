@@ -29,8 +29,9 @@ import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
 import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import { canvasFont } from '../canvasFonts';
 import { ecgLayoutOf, ecgTracePoints, ecgX, respirationTracePoints } from '../ecgTrace';
-import { drawColorBar, drawTransientPill } from './colorBarOverlay';
+import { computeColorBarGeometry, drawColorBar, drawTransientPill } from './colorBarOverlay';
 import {
+  COLOR_BAR_LABEL_LEFT_PX,
   formatDopplerDragChip,
   readHudTopClearY,
   sectorDepthRulerEdge,
@@ -38,9 +39,9 @@ import {
   spectralZeroY,
   type ActiveDopplerControl,
 } from './dopplerScaleHandles';
-import { drawGrayscaleBar } from './grayscaleBar';
+import { computeGrayscaleBarGeometry, drawGrayscaleBar } from './grayscaleBar';
 import { colorBoxCornerPixels, type ColorBoxHandleId } from './colorBoxHandles';
-import { editableVertexCount } from './measurementEdit';
+import { editableVertexCount, isDenseAutoContour } from './measurementEdit';
 import { splitWrappedStripSegments, type StripSweep } from './measurementGeometry';
 import { measurementGeometryOn } from './measurementPlacement';
 import type { LivePreview } from './measurementPreview';
@@ -769,6 +770,8 @@ export function drawOverlay(
   // Sub-pixel anti-aliased sector framing bevel + curved phased-array footprint cap
   drawSectorFrameBevel(ctx, m, W, sectorH);
   const { rightX, inward } = sectorDepthRulerEdge(m, W);
+  // Respect the actual sector depth ruler edge (both outward ticks and inward "5 cm" numerals).
+  const rulerClearRight = inward ? Math.max(40, rightX - 44) : Math.max(40, rightX - 4);
   // Clinical depth ruler (decision 200/201): 0.5 cm micro-ticks, 1 cm minor ticks, 5 cm major ticks
   const dir = inward ? -1 : 1;
   ctx.font = canvasFont(10, 'mono');
@@ -868,8 +871,10 @@ export function drawOverlay(
     );
   }
   ctx.restore();
+  let colorBarGeom: ReturnType<typeof computeColorBarGeometry> | null = null;
   if (modality === 'color' || modality === 'cmm') {
     const hudTopClearY = readHudTopClearY(canvas);
+    colorBarGeom = computeColorBarGeometry(modality, color, m, W, sectorH, rightX, inward, hudTopClearY);
     const barControl =
       dopplerControl &&
       (dopplerControl.id === 'color-baseline' || dopplerControl.id === 'color-scale')
@@ -972,8 +977,6 @@ export function drawOverlay(
       const maxVisibleDepth = Math.max(minVisibleDepth, (sectorH - 18 - m.apexY) / pxStep);
       const anchorDepth = Math.max(minVisibleDepth, Math.min(maxVisibleDepth, rawDepth));
       const anchor = polarToPixel(m, anchorDepth, cursorTheta);
-      // Respect the actual sector depth ruler edge (both outward ticks and inward "5 cm" numerals).
-      const rulerClearRight = inward ? Math.max(40, rightX - 44) : Math.max(40, rightX - 4);
       drawAngleBadge(
         ctx,
         angleBadge.angleDeg,
@@ -1409,6 +1412,7 @@ export function drawOverlay(
       ms.kind === 'vti',
       ms.measurementId === 'rvot-acceleration-time',
       isVerticalExcursionOf(ms, geometry.length),
+      isDenseAutoContour(ms),
     );
     if (showEditCues) {
       const count = editableVertexCount(ms);
@@ -1454,14 +1458,92 @@ export function drawOverlay(
     st.activeTool === 'none' &&
     (modality === '2d' || modality === 'color' || modePolicy(st.mode).showViewFeedback)
   ) {
-    placedChips.push({
-      left: 6,
-      top: Math.max(0, H - 82),
-      right: Math.max(6, Math.min(W - 170, 380)),
-      bottom: H,
-    });
+    placedChips.push(readBottomLeftOverlayBox(canvas, W, H, hud.strip.kind !== null));
   }
   const stripObstacles: ChipBox[] = [];
+  const sectorObstacles: ChipBox[] = [];
+  if (modality === '2d' || modality === 'color') {
+    const gsGeom = computeGrayscaleBarGeometry(
+      m,
+      W,
+      sectorH,
+      displaySettings.tgcDb.some((db) => db !== 0),
+      displaySettings.dynamicRangeDb,
+    );
+    if (gsGeom.visible) {
+      sectorObstacles.push({
+        left: 0,
+        top: Math.max(0, gsGeom.by - 4),
+        right: gsGeom.bx + gsGeom.bw + 26,
+        bottom: gsGeom.by + gsGeom.bh + 18,
+      });
+    }
+  }
+  if (colorBarGeom) {
+    if (colorBarGeom.horizontal) {
+      sectorObstacles.push({
+        left: Math.max(0, colorBarGeom.bx - 6),
+        top: Math.max(0, colorBarGeom.by - 16),
+        right: Math.min(W, colorBarGeom.bx + colorBarGeom.bw + 6),
+        bottom: Math.min(sectorH, colorBarGeom.by + colorBarGeom.bh + 16),
+      });
+    } else {
+      sectorObstacles.push({
+        left: Math.max(0, colorBarGeom.bx - COLOR_BAR_LABEL_LEFT_PX),
+        top: Math.max(0, colorBarGeom.by - 14),
+        right: Math.min(W, colorBarGeom.bx + colorBarGeom.bw + 4),
+        bottom: Math.min(sectorH, colorBarGeom.by + colorBarGeom.bh + 18),
+      });
+    }
+  }
+  const isMeasurementOnStrip = (
+    ms: (typeof measurements)[number],
+    geometry: readonly { x: number; y: number }[],
+  ): boolean => {
+    const last = geometry[geometry.length - 1];
+    return hud.strip.kind !== null && (Boolean(ms.captureStrip) || (last !== undefined && last.y >= hud.strip.y));
+  };
+  for (const { ms, geometry } of shown) {
+    if (isMeasurementOnStrip(ms, geometry)) continue;
+    if (ms.kind === 'linear' && geometry.length === 2) {
+      const a = geometry[0]!;
+      const b = geometry[1]!;
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const steps = Math.max(1, Math.min(24, Math.ceil(dist / 10)));
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const px = a.x + (b.x - a.x) * t;
+        const py = a.y + (b.y - a.y) * t;
+        const pad = i === 0 || i === steps ? 6 : 5;
+        sectorObstacles.push({ left: px - pad, top: py - pad, right: px + pad, bottom: py + pad });
+      }
+    } else if ((ms.kind === 'volume' || ms.kind === 'area') && geometry.length >= 3) {
+      // Sample the full endocardial perimeter (<= 24 points) + annular closing chord so chamber chips
+      // (VTD Simpson, Área AI/AD, FAC VD) stay clear of both landmark crosses and contour edges.
+      const n = geometry.length;
+      const step = Math.max(1, Math.floor((n - 1) / 23));
+      for (let i = 0; i < n; i += step) {
+        const pt = geometry[i]!;
+        const pad = i === 0 || i === n - 1 ? 6 : 4;
+        sectorObstacles.push({ left: pt.x - pad, top: pt.y - pad, right: pt.x + pad, bottom: pt.y + pad });
+      }
+      const lastPt = geometry[n - 1]!;
+      sectorObstacles.push({ left: lastPt.x - 6, top: lastPt.y - 6, right: lastPt.x + 6, bottom: lastPt.y + 6 });
+      const apex = farthestContourVertex(geometry);
+      sectorObstacles.push({ left: apex.x - 6, top: apex.y - 6, right: apex.x + 6, bottom: apex.y + 6 });
+      const a = geometry[0]!;
+      for (let k = 1; k <= 4; k++) {
+        const t = k / 5;
+        const px = a.x + (lastPt.x - a.x) * t;
+        const py = a.y + (lastPt.y - a.y) * t;
+        sectorObstacles.push({ left: px - 4, top: py - 4, right: px + 4, bottom: py + 4 });
+      }
+    } else {
+      for (const pt of geometry) {
+        sectorObstacles.push({ left: pt.x - 6, top: pt.y - 6, right: pt.x + 6, bottom: pt.y + 6 });
+      }
+    }
+  }
   if (hud.strip.kind !== null) {
     // Protect the measured top-left strip parameter pill (`PW / HPRF / CW / TDI / AMM / CMM`) from chip overlap
     const headerProtectRight = stripHeaderRight > 0 ? stripHeaderRight + 4 : hud.strip.x + 230;
@@ -1524,14 +1606,16 @@ export function drawOverlay(
     }
     if (anchor) {
       const dimmed = focusedId !== null && focusedId !== ms.id;
-      const onStrip =
-        hud.strip.kind !== null && (Boolean(ms.captureStrip) || anchor.y >= hud.strip.y);
+      const onStrip = isMeasurementOnStrip(ms, geometry);
       let chipOptions: ValueChipLayoutOptions | undefined;
       if (onStrip) {
         const rightLimit =
           Math.min(W, hud.strip.x + hud.strip.width) - stripRightScaleMargin(hud.strip.kind);
         const topLimit = hud.strip.y + 2;
-        const bottomLimit = ui.showEcg && hud.ecg.length > 3 ? H - 38 : H - 2;
+        const bottomLimit =
+          ui.showEcg && hud.ecg.length > 3
+            ? ecgLayoutOf(hud, modality).y - (hud.frozen ? 11 : 4)
+            : H - 2;
         const preferBelow =
           hud.strip.kind === 'spectral' && stripBaselineY !== undefined
             ? Math.abs(anchor.y - stripBaselineY) > 6
@@ -1547,6 +1631,24 @@ export function drawOverlay(
           },
           obstacles: stripObstacles,
           preferBelow,
+        };
+      } else {
+        const topFloor = composingForExport ? 6 : 46;
+        const topLimit = Math.max(4, Math.min(sectorH - VALUE_CHIP_HEIGHT - 4, topFloor));
+        const bottomLimit =
+          hud.strip.kind !== null
+            ? sectorH - 4
+            : ui.showEcg && hud.ecg.length > 3
+              ? ecgLayoutOf(hud, modality).y - (hud.frozen ? 11 : 4)
+              : sectorH - 4;
+        chipOptions = {
+          bounds: {
+            left: 6,
+            top: topLimit,
+            right: Math.max(60, Math.min(W - 4, rulerClearRight)),
+            bottom: Math.max(topLimit + VALUE_CHIP_HEIGHT, bottomLimit),
+          },
+          obstacles: sectorObstacles,
         };
       }
       const vmaxText =
@@ -1945,6 +2047,80 @@ export function geometryJoined(kind: string, points: number): boolean {
   );
 }
 
+/**
+ * Measure the mounted bottom-left frozen overlay bar (`.frozen-measure` or `.chamber-phase-bar`) relative
+ * to the display canvas so measurement chips reserve its exact live width and wrapped height, falling back
+ * cleanly to conservative strip/2D footprints when no DOM host is attached.
+ */
+function readBottomLeftOverlayBox(
+  canvas: HTMLCanvasElement,
+  W: number,
+  H: number,
+  isStrip: boolean,
+): ChipBox {
+  const host = canvas.parentElement;
+  if (host && typeof host.querySelector === 'function' && typeof canvas.getBoundingClientRect === 'function') {
+    const el = host.querySelector('.frozen-measure, .chamber-phase-bar');
+    if (el && typeof el.getBoundingClientRect === 'function') {
+      const er = el.getBoundingClientRect();
+      const cr = canvas.getBoundingClientRect();
+      if (er.width > 0 && er.height > 0 && cr.width > 0 && cr.height > 0) {
+        return {
+          left: Math.max(0, er.left - cr.left - 4),
+          top: Math.max(0, er.top - cr.top - 4),
+          right: Math.min(W, er.right - cr.left + 4),
+          bottom: H,
+        };
+      }
+    }
+  }
+  return {
+    left: 6,
+    top: Math.max(0, H - (isStrip ? 78 : 82)),
+    right: Math.max(6, Math.min(W - 160, isStrip ? 285 : 380)),
+    bottom: H,
+  };
+}
+
+/**
+ * Find the anatomical apex/roof vertex of an open endocardial contour: the interior point with
+ * maximum perpendicular distance from the annular closing chord `pts[0] → pts[last]`, or maximum
+ * Euclidean distance from `pts[0]` when the chord is degenerate / closed.
+ */
+export function farthestContourVertex(pts: readonly { x: number; y: number }[]): { x: number; y: number } {
+  const n = pts.length;
+  if (n === 0) return { x: 0, y: 0 };
+  if (n <= 2) return pts[0]!;
+  const a = pts[0]!;
+  const b = pts[n - 1]!;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const chordSq = dx * dx + dy * dy;
+  let bestIdx = Math.floor(n / 2);
+  if (chordSq < 1e-6) {
+    let bestDistSq = 0;
+    for (let i = 1; i < n - 1; i++) {
+      const p = pts[i]!;
+      const dSq = (p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y);
+      if (dSq > bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = i;
+      }
+    }
+    return pts[bestIdx]!;
+  }
+  let bestArea = 0;
+  for (let i = 1; i < n - 1; i++) {
+    const p = pts[i]!;
+    const area = Math.abs(dx * (p.y - a.y) - dy * (p.x - a.x));
+    if (area > bestArea) {
+      bestArea = area;
+      bestIdx = i;
+    }
+  }
+  return pts[bestIdx]!;
+}
+
 function drawGeometry(
   ctx: CanvasRenderingContext2D,
   pts: { x: number; y: number }[],
@@ -1955,19 +2131,21 @@ function drawGeometry(
   chronological = kind === 'vti',
   timeBracket = false,
   verticalExcursion = false,
+  denseContourOverride?: boolean,
 ): void {
   if (!pts.length) return;
   const denseVti = kind === 'vti' && pts.length > 24;
   const isContour = kind === 'volume' || kind === 'area';
-  const denseVolume = isContour && pts.length > 20;
+  const denseVolume =
+    isContour && (denseContourOverride !== undefined ? denseContourOverride : pts.length > 20);
   let drawPts: readonly { x: number; y: number }[] = pts;
   let caliperPts: readonly { x: number; y: number }[] = pts;
   if (denseVti) {
     drawPts = trimDenseVtiPoints(pts, baselineY);
     caliperPts = [drawPts[0]!, drawPts[drawPts.length - 1]!];
   } else if (denseVolume) {
-    // Auto-traced endocardial contours highlight only the 3 anatomical landmarks (2 annular hinges + apex).
-    caliperPts = [pts[0]!, pts[Math.floor(pts.length / 2)]!, pts[pts.length - 1]!];
+    // Auto-traced endocardial contours highlight only the 3 anatomical landmarks (2 annular hinges + true roof/apex).
+    caliperPts = [pts[0]!, farthestContourVertex(pts), pts[pts.length - 1]!];
   }
   const isVerticalExcursion = verticalExcursion && drawPts.length === 2;
   const isTimeBracket = !isVerticalExcursion && timeBracket && drawPts.length === 2;
