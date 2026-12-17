@@ -72,11 +72,11 @@ describe('app columns', () => {
     for (const sel of ['.quick-bar', '.chamber-phase-bar', '.frozen-measure']) {
       const decl = body('interactions-v2.css', sel);
       assert.match(decl, /bottom: 44px;/, `${sel} sits above the ECG strip`);
-      assert.match(decl, /max-width: calc\(100% - 170px\);/, `${sel} leaves room for .hud-br`);
+      assert.match(decl, /max-width: calc\(100% - var\(--hud-br-w, 170px\) - 28px\);/, `${sel} leaves room for .hud-br`);
     }
     const notice = body('console-display.css', '.color-box-notice');
     assert.match(notice, /bottom: 84px;/, '.color-box-notice sits above .quick-bar / .frozen-measure');
-    assert.match(notice, /max-width: calc\(100% - 170px\);/, '.color-box-notice leaves room for .hud-br');
+    assert.match(notice, /max-width: calc\(100% - var\(--hud-br-w, 170px\) - 28px\);/, '.color-box-notice leaves room for .hud-br');
   });
 });
 

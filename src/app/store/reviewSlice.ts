@@ -91,6 +91,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       spectralByMode: {},
       cursorThetaRad: i.cursorThetaRad,
       gateDepthCm: i.gateDepthCm,
+      cursorCustom: true,
       anatomicalMmode: i.anatomicalMmode ? { ...i.anatomicalMmode } : { ...DEFAULT_ANATOMICAL_MMODE },
       quality: i.quality,
       rendererBackend: i.rendererBackend,

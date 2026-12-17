@@ -150,6 +150,21 @@ export function drawTransientPill(
   ctx.restore();
 }
 
+/** Stroke a thin black halo before filling a color-bar label so text remains crisp over zoomed bright myocardium. */
+function drawColorBarText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number): void {
+  const prevJoin = ctx.lineJoin;
+  const prevWidth = ctx.lineWidth;
+  const prevStroke = ctx.strokeStyle;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 2.8;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+  ctx.strokeText(text, x, y);
+  ctx.fillText(text, x, y);
+  ctx.lineJoin = prevJoin;
+  ctx.lineWidth = prevWidth;
+  ctx.strokeStyle = prevStroke;
+}
+
 /** Draw the physical Color Doppler / CMM velocity & variance legend bar directly from `colorMap`. */
 export function drawColorBar(
   ctx: CanvasRenderingContext2D,
@@ -191,12 +206,18 @@ export function drawColorBar(
         ctx.fillRect(g.bx + x, g.by + 7, 1, g.bh - 7);
       }
     }
-    if (scaleLit) {
-      ctx.strokeStyle = dragging ? '#6ee7b7' : 'rgba(110, 231, 183, 0.78)';
-      ctx.lineWidth = dragging ? 1.5 : 1;
-      ctx.strokeRect(g.bx - 1, g.by - 1, g.bw + 2, g.bh + 2);
-      ctx.lineWidth = 1;
-    }
+    // Dark outer backing + subtle border so the horizontal CMM bar stays crisp even over zoomed bright myocardium.
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(g.bx - 1.5, g.by - 1.5, g.bw + 3, g.bh + 3);
+    ctx.strokeStyle = scaleLit
+      ? dragging
+        ? '#6ee7b7'
+        : 'rgba(110, 231, 183, 0.78)'
+      : 'rgba(185, 195, 208, 0.45)';
+    ctx.lineWidth = scaleLit && dragging ? 1.5 : 1;
+    ctx.strokeRect(g.bx - 0.5, g.by - 0.5, g.bw + 1, g.bh + 1);
+    ctx.lineWidth = 1;
     const zeroX = g.bx + g.bw * (-g.vBot / (2 * g.scale));
     ctx.fillStyle = baseLit ? (dragging ? '#6ee7b7' : '#a7f3d0') : '#06080c';
     ctx.fillRect(
@@ -210,11 +231,11 @@ export function drawColorBar(
     ctx.textBaseline = 'middle';
     const labelsY = g.by + g.bh + 6;
     ctx.textAlign = 'left';
-    ctx.fillText(g.botLabel, g.bx, labelsY);
+    drawColorBarText(ctx, g.botLabel, g.bx, labelsY);
     ctx.textAlign = 'right';
-    ctx.fillText(g.topLabel, g.bx + g.bw, labelsY);
+    drawColorBarText(ctx, g.topLabel, g.bx + g.bw, labelsY);
     ctx.textAlign = 'center';
-    ctx.fillText('m/s', g.bx + g.bw / 2, labelsY);
+    drawColorBarText(ctx, 'm/s', g.bx + g.bw / 2, labelsY);
     ctx.textAlign = 'left';
     if (dragging) {
       const sign = g.baseline >= 0 ? '+' : '−';
@@ -244,11 +265,14 @@ export function drawColorBar(
     }
   }
 
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(g.bx - 1.5, g.by - 1.5, g.bw + 3, g.bh + 3);
   ctx.strokeStyle = scaleLit
     ? dragging
       ? '#6ee7b7'
       : 'rgba(110, 231, 183, 0.8)'
-    : 'rgba(185, 195, 208, 0.35)';
+    : 'rgba(185, 195, 208, 0.45)';
   ctx.lineWidth = scaleLit && dragging ? 1.5 : 1;
   ctx.strokeRect(g.bx - 0.5, g.by - 0.5, g.bw + 1, g.bh + 1);
   ctx.strokeStyle = baseLit ? (dragging ? '#6ee7b7' : '#a7f3d0') : '#d7e0ea';
@@ -276,25 +300,25 @@ export function drawColorBar(
   ctx.font = canvasFont(10, 'mono');
   const labelX = g.bx - 6;
   ctx.textAlign = 'right';
-  ctx.fillText(g.topLabel, labelX, g.by + 5);
-  ctx.fillText(g.botLabel, labelX, g.by + g.bh - 5);
+  drawColorBarText(ctx, g.topLabel, labelX, g.by + 5);
+  drawColorBarText(ctx, g.botLabel, labelX, g.by + g.bh - 5);
   if (g.showZeroLabel) {
-    ctx.fillStyle = baseLit ? '#a7f3d0' : '#9aa8ba';
-    ctx.fillText('0', labelX, g.yZero);
+    ctx.fillStyle = baseLit ? '#a7f3d0' : '#b2bfd0';
+    drawColorBarText(ctx, '0', labelX, g.yZero);
   }
-  ctx.fillStyle = '#7f8a9a';
+  ctx.fillStyle = '#9aa8ba';
   ctx.font = canvasFont(9.5);
   const dirOff = g.bh >= 56 ? 20 : Math.min(15, Math.floor(g.bh * 0.34));
   if (g.bh >= 44) {
-    ctx.fillText(g.topDirLabel, labelX, g.by + dirOff);
-    ctx.fillText(g.botDirLabel, labelX, g.by + g.bh - dirOff);
+    drawColorBarText(ctx, g.topDirLabel, labelX, g.by + dirOff);
+    drawColorBarText(ctx, g.botDirLabel, labelX, g.by + g.bh - dirOff);
   }
-  ctx.fillText('m/s', g.bx + g.bw, g.by + g.bh + 12);
+  drawColorBarText(ctx, 'm/s', g.bx + g.bw, g.by + g.bh + 12);
   if (color.showVariance) {
     ctx.fillStyle = '#7ce0a8';
     ctx.font = canvasFont(8.5, 'mono');
     ctx.textAlign = 'center';
-    ctx.fillText('V', g.bx + g.velW + (g.bw - g.velW) / 2, g.by - 7);
+    drawColorBarText(ctx, 'V', g.bx + g.velW + (g.bw - g.velW) / 2, g.by - 7);
   }
   if (dragging) {
     const sign = g.baseline >= 0 ? '+' : '−';

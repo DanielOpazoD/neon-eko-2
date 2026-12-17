@@ -798,11 +798,18 @@ export function drawOverlay(
     ctx.lineTo(rightX + dir * len, y);
     ctx.stroke();
     if (major) {
-      ctx.fillStyle = 'rgba(251, 198, 92, 0.92)';
       const showUnit = !labeledFirstMajor && (!inward || modality === '2d');
       const label = showUnit ? `${Math.round(d)} cm` : `${Math.round(d)}`;
       labeledFirstMajor = true;
-      ctx.fillText(label, rightX + dir * 11, y);
+      const lx = rightX + dir * 11;
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.88)';
+      ctx.strokeText(label, lx, y);
+      ctx.fillStyle = 'rgba(251, 198, 92, 0.94)';
+      ctx.fillText(label, lx, y);
+      ctx.restore();
     }
   }
   ctx.textAlign = 'left';

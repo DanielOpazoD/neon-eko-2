@@ -308,6 +308,7 @@ export function CutMapView() {
           labelsOnCurrentSection(orderedLabels, lut, labelIds, cssW, mapping.pxPerCm, box, obstacles),
           marks.tag,
           box,
+          marks.gate,
         );
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;

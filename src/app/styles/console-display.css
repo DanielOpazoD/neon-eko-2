@@ -349,7 +349,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 170px);
+  max-width: calc(100% - var(--hud-br-w, 170px) - 28px);
   font-size: var(--fs-sm);
 }
 /* a single quiet control at the image's edge: the reason is its tooltip */
@@ -583,6 +583,14 @@
   text-align: right;
   line-height: 1.45;
 }
+/* Under HD zoom (>1x) the 2D sector fills the upper-right corner behind the telemetry: give it a subtle dark backdrop. */
+.hud-tr.hud-tr-zoom {
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  background: rgba(6, 10, 18, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+}
 /* In split strip modes (PW/CW/TDI/M/CMM) the 2D sector occupies the top 40%, so the 5 cm depth
    tick sits near y ≈ 78–88 px: tighten top-right telemetry so the view chip stays well above 5 cm. */
 .hud-tr.hud-tr-strip {
@@ -591,6 +599,9 @@
   gap: 1px;
   line-height: 1.22;
   font-size: 11px;
+}
+.hud-tr.hud-tr-strip > * {
+  max-width: min(400px, 100%);
 }
 /* Give the view switcher in strip mode a compact dark-glass capsule matching .hud-br in 2D,
    styled on the wrapper so .view-picker.dark .view-picker-trigger:hover/.open composites cleanly

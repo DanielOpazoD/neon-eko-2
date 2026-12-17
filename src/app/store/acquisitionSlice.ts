@@ -201,6 +201,22 @@ export function preparePisaState(
   });
 }
 
+/** Default PW cursor angle & sample-volume depth per canonical view when the learner has not dragged it manually. */
+export function pwCursorForView(
+  viewId: string | null | undefined,
+  depthCm = 16,
+  sectorRad = (80 * Math.PI) / 180,
+): { cursorThetaRad: number; gateDepthCm: number } {
+  const half = Math.max(0, sectorRad / 2 - 0.04);
+  const clampTheta = (th: number) => Math.max(-half, Math.min(half, th));
+  const clampDepth = (r: number) => Math.max(2, Math.min(Math.max(2, depthCm - 1), r));
+  if (viewId === 'suprasternal-arch') {
+    // Distal aortic arch / proximal descending thoracic aorta lumen in SSN across cases (avoids central wall/RPA).
+    return { cursorThetaRad: clampTheta(0.22), gateDepthCm: clampDepth(9.5) };
+  }
+  return { cursorThetaRad: clampTheta(0.05), gateDepthCm: clampDepth(9) };
+}
+
 export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
   probe: { ...START_PROBE },
   patient: { ...DEFAULT_PATIENT },
@@ -219,6 +235,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   spectralByMode: {},
   cursorThetaRad: 0.05,
   gateDepthCm: 9,
+  cursorCustom: false,
   anatomicalMmode: { ...DEFAULT_ANATOMICAL_MMODE },
   quality: DEFAULT_QUALITY,
   rendererBackend: 'atlas',
@@ -343,6 +360,21 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.color = { ...s.color, ...box };
         }
       }
+      // Place the default PW sample volume inside the target vessel when entering PW without manual cursor edits
+      // (skipped in exam mode so entering PW never hints the recognised view; live recognised view wins over stale targetViewId).
+      if (m === 'pw' && s.modality !== 'pw' && !s.cursorCustom && s.mode !== 'exam') {
+        const hudViewId = !s.presetAnim ? useHudStore.getState().hud?.view?.bestViewId : null;
+        const viewId = hudViewId ?? s.targetViewId ?? null;
+        if (viewId) {
+          const pwCur = pwCursorForView(
+            viewId,
+            s.settings.depthCm,
+            (s.settings.sectorDeg * Math.PI) / 180,
+          );
+          out.cursorThetaRad = pwCur.cursorThetaRad;
+          out.gateDepthCm = pwCur.gateDepthCm;
+        }
+      }
       return constrainWithAmm({ ...s, ...out });
     }),
   resumePwSample: (measurement) => {
@@ -358,7 +390,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: a.anatomy ?? s.anatomy,
       probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null,
       color: a.color, spectral: a.spectral,
-      spectralByMode: memory, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm,
+      spectralByMode: memory, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm, cursorCustom: true,
       ui: { ...s.ui, screen: 'simulator', consoleTab: 'medir', measureSection: 'medir' },
       targetViewId: measurement.sourceViewId, presetAnim: null, frozen: false, cineOffset: 0, cinePlaying: false,
       activeTool: 'none', activeMeasurementId: null, teachingPointerOn: false, teachingArrows: [] }));
@@ -458,7 +490,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   setCursor: (theta, depth) =>
     set((s) => {
       if (examClosed(s)) return s;
-      return constrainAcquisition({ ...s, cursorThetaRad: theta, gateDepthCm: depth ?? s.gateDepthCm });
+      return constrainAcquisition({
+        ...s,
+        cursorThetaRad: theta,
+        gateDepthCm: depth ?? s.gateDepthCm,
+        cursorCustom: true,
+      });
     }),
   setAnatomicalMmode: (patch) =>
     set((s) => {
@@ -586,6 +623,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           settings.depthCm,
           (settings.sectorDeg * Math.PI) / 180,
         );
+        const pwCur = pwCursorForView(
+          viewId,
+          settings.depthCm,
+          (settings.sectorDeg * Math.PI) / 180,
+        );
         // the opening jump (decision 343) yields to a probe moved while its pose was on the way
         if (opts?.instant)
           return atStartProbe(s.probe)
@@ -600,6 +642,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 pisaPrepared: false,
                 frozen: false,
                 ...(!s.colorBoxCustom ? { color: { ...s.color, ...box } } : {}),
+                ...(!s.cursorCustom ? pwCur : {}),
               })
             : s;
         const from = { ...s.probe };
@@ -621,6 +664,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           teachingArrows: [],
           color: { ...s.color, ...box },
           colorBoxCustom: false,
+          ...pwCur,
+          cursorCustom: false,
         });
       });
     // When switching posture (e.g. left-lateral <-> subcostal-supine), yield 2 animation frames so
