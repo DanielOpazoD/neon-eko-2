@@ -1,18 +1,16 @@
 import { useEffect, useRef } from 'react';
 import { useSlidingPill } from './useSlidingPill';
-import { isClassModeOn, nextClassModeUi, reviewableCineFirst, useHudStore, useSimStore } from '@/app/store';
+import { reviewableCineFirst, useHudStore, useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { captureCurrentStudyStill } from '@/app/studyCapture';
 import { activeChamberPhasePair, phaseButtonCue } from './ChamberPhaseBar';
 import {
-  IconArrowPointer,
   IconCamera,
   IconChevronRight,
   IconGallery,
   IconPause,
   IconPlay,
-  IconPresentation,
   IconTorso,
 } from './icons';
 import type { SimOutput } from '@/simulator/core/protocol';
@@ -34,8 +32,8 @@ const PRIMARY_MODES = MODALITY_LIST.filter((m) => m.id !== 'cmm');
 
 /**
  * Pure acquisition bottom bar: the 6 daily modalities (CMM on demand via Shift+M / Ajustes),
- * Freeze, Store, compact cine playback when frozen, and 2 layout icons (Modo clase, Torso 3D).
- * All secondary menus live inside the single «☰» menu in TopBar.
+ * Freeze, Store, compact cine playback when frozen, and Torso 3D toggle.
+ * Class mode (F) and secondary menus live inside the single «☰» menu in TopBar.
  */
 export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
   const s = useSimStore(
@@ -43,22 +41,15 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
       closed: examClosed(st),
       captureCount: st.captures.length,
       frozen: st.frozen,
-      mode: st.mode,
       modality: st.modality,
       setModality: st.setModality,
       setUi: st.setUi,
       toggleFreeze: st.toggleFreeze,
-      teachingPointerOn: st.teachingPointerOn,
-      teachingArrowCount: st.teachingArrows.length,
-      setTeachingPointer: st.setTeachingPointer,
-      clearTeachingArrows: st.clearTeachingArrows,
       showTorso: st.ui.showTorso,
       minimal: st.ui.minimal,
-      roomMode: st.ui.roomMode,
       workerMode: st.workerMode,
     })),
   );
-  const classMode = isClassModeOn({ minimal: s.minimal, roomMode: s.roomMode });
   // what the last store did, from the button or the K key
   const sessionEpoch = useSimStore((st) => st.sessionEpoch);
   const storeFeedback = useHudStore((h) => (h.storeFlash?.epoch === sessionEpoch ? h.storeFlash.result : null));
@@ -141,52 +132,8 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
           <span className="btn-label">Capturas</span> <span className="store-badge">{s.captureCount}</span>
         </button>
       )}
-      {s.frozen && !s.closed && s.mode !== 'exam' && (
-        <div className="pointer-group">
-          <button
-            type="button"
-            className={`pointer-btn${s.teachingPointerOn ? ' active' : ''}`}
-            onClick={() => s.setTeachingPointer(!s.teachingPointerOn)}
-            aria-pressed={s.teachingPointerOn}
-            data-tip={
-              s.teachingPointerOn
-                ? 'Arrastra sobre la imagen congelada para señalar con una flecha (Esc para salir)'
-                : 'Señalar sobre el cuadro congelado con flechas temporales para clase'
-            }
-          >
-            <IconArrowPointer size={13} />
-            <span className="btn-label">Señalar</span>
-          </button>
-          {s.teachingArrowCount > 0 && (
-            <button
-              type="button"
-              className="pointer-clear-btn"
-              onClick={() => s.clearTeachingArrows()}
-              aria-label={`Borrar ${s.teachingArrowCount} flechas docentes`}
-              data-tip="Borrar flechas temporales (Esc)"
-            >
-              ×{s.teachingArrowCount}
-            </button>
-          )}
-        </div>
-      )}
       {s.frozen && <CineControls />}
       <span className="spacer" style={{ flex: 1 }} />
-      <button
-        type="button"
-        onClick={() => s.setUi(nextClassModeUi({ minimal: s.minimal, roomMode: s.roomMode }))}
-        className={`icon-btn${classMode ? ' active' : ''}`}
-        aria-label="Modo clase (proyector)"
-        data-tip={
-          classMode
-            ? 'Salir del modo clase'
-            : 'Modo clase / proyector: maximiza la imagen y oscurece la interfaz'
-        }
-        data-tip-key="F"
-        aria-pressed={classMode}
-      >
-        <IconPresentation />
-      </button>
       <button
         onClick={() => s.setUi({ showTorso: !s.showTorso })}
         className={`icon-btn${s.showTorso ? ' active' : ''}`}

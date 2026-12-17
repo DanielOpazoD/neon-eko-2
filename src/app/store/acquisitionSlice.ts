@@ -33,6 +33,7 @@ import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpo
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { frameBus } from '../frameBus';
 import { examClosed, modePolicy } from '../modePolicy';
 import {
@@ -71,6 +72,25 @@ function moveProbe(s: SimStore, control: ProbeControl) {
 function placeProbe(s: SimStore, probe: ProbeControl) {
   cancelPendingPresets();
   probe = clearResidualSteering(probe, s.probe);
+  const prevWin = windowFromSkin(s.probe.u, s.probe.v);
+  const nextWin = windowFromSkin(probe.u, probe.v);
+  let patientPatch: { patient: SimStore['patient'] } | undefined;
+  if (prevWin !== nextWin) {
+    if (nextWin === 'subcostal' && s.patient.position !== 'subcostal-supine') {
+      patientPatch = { patient: { ...s.patient, position: 'subcostal-supine' } };
+    } else if (
+      prevWin === 'subcostal' &&
+      (s.patient.position === 'subcostal-supine' || s.patient.respiration === 'inspiration')
+    ) {
+      patientPatch = {
+        patient: {
+          ...s.patient,
+          position: s.patient.position === 'subcostal-supine' ? 'left-lateral' : s.patient.position,
+          respiration: s.patient.respiration === 'inspiration' ? 'expiration' : s.patient.respiration,
+        },
+      };
+    }
+  }
   const anchor = s.presetFrequency?.pose;
   if (anchor) {
     const angle = probeAngleDifferences(anchor, probe);
@@ -78,9 +98,9 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
     // learner slides to a new window or turns back toward the long axis.
     if (Math.hypot(anchor.u - probe.u, anchor.v - probe.v) > 1.5 ||
         Math.hypot(angle.twist, angle.fan, angle.rock) > 25)
-      return { probe, presetAnim: null, ...restorePresetFrequency(s) };
+      return { probe, presetAnim: null, ...patientPatch, ...restorePresetFrequency(s) };
   }
-  return { probe, presetAnim: null };
+  return { probe, presetAnim: null, ...patientPatch };
 }
 
 function constrainWithAmm(s: SimStore): SimStore {
@@ -489,15 +509,18 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           ? 'left-lateral'
           : curPos;
       postureChanged = nextPos !== curPos;
-      // Leaving the subcostal window also ends its sniff: the one-click cava leaves the patient in inspiration, and the
-      // next parasternal or apical preset was solved and held there (A2C 27-74 in 9 of the 10 cases, 83-99 in
-      // expiration). Those views are recorded at end-expiration (ASE 2019); free breathing and a breath-hold stay.
-      const endSniff = postureChanged && curPos === 'subcostal-supine' && get().patient.respiration === 'inspiration';
+      // Leaving the IVC sniff view (either leaving subcostal or switching to subcostal-4c) ends the cava's sniff:
+      // parasternal, apical, and subcostal 4C views are recorded at end-expiration (ASE 2019); free breathing and
+      // inspiration chosen on a transthoracic window stay.
+      const endSniff =
+        curPos === 'subcostal-supine' &&
+        viewId !== 'subcostal-ivc' &&
+        get().patient.respiration === 'inspiration';
       set((s) => ({
         targetViewId: viewId,
         pisaPrepared: false,
         ...(viewId === s.presetFrequency?.viewId ? {} : restorePresetFrequency(s)),
-        ...(postureChanged
+        ...(postureChanged || endSniff
           ? { patient: { ...s.patient, position: nextPos, ...(endSniff ? { respiration: 'expiration' as const } : {}) } }
           : {}),
       }));

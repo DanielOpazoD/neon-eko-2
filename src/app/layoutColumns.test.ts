@@ -64,7 +64,7 @@ describe('app columns', () => {
     // the cine never wraps onto a second row in the side-by-side layout, so freezing keeps the image size
     assert.ok(!narrow.rules.some((r) => /\.cine$/.test(r.selector) && /flex: 1 0 100%/.test(r.body)));
     const modeBar = readFileSync(path.resolve(STYLES, '../../ui/ModeBar.tsx'), 'utf8');
-    assert.equal(modeBar.match(/className="btn-label"/g)?.length, 3);
+    assert.equal(modeBar.match(/className="btn-label"/g)?.length, 2);
     assert.match(modeBar, /aria-live="polite"/);
   });
 

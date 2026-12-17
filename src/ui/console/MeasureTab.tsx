@@ -356,6 +356,13 @@ function MeasureWorkspace() {
     s.jumpCinePhase(target, frameId, true);
   };
 
+  const listDerivedText = useMemo(() => {
+    if (!s.measurements.length) return '';
+    const derived = deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showIdentity);
+    const presentation = derivedPresentationMap(derived, s.truth, !showIdentity);
+    return derivedCopyText(derived, presentation);
+  }, [s.measurements, s.truth, showIdentity]);
+
   const capturing = Boolean(s.activeMeasurementId) || s.activeTool !== 'none';
   if (capturing && subTab !== 'capturas') {
     const spec = s.activeMeasurementId
@@ -385,11 +392,12 @@ function MeasureWorkspace() {
           <Section title={`Mediciones (${s.measurements.length})`}>
             <MeasureList
               s={s}
-              showView={showView}
+              showView={showIdentity}
               displayedFrameId={displayedFrameId}
               cineWindow={cineWindow}
               hudAcquisition={hudAcquisition}
               onInspect={inspectFrame}
+              derivedText={listDerivedText}
             />
           </Section>
         )}
@@ -399,34 +407,21 @@ function MeasureWorkspace() {
 
   return (
     <div className="measure-workspace">
-      <div className="measure-subtabs" role="tablist" aria-label="Vista de mediciones">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'medir'}
-          className={subTab === 'medir' ? 'active' : ''}
-          onMouseDown={keepFocusOffTab}
-          onClick={() => setSubTab('medir')}
-        >
-          Medir
-        </button>
-        <button type="button" role="tab" aria-selected={subTab === 'motilidad'}
-          className={subTab === 'motilidad' ? 'active' : ''} onMouseDown={keepFocusOffTab}
-          onClick={() => setSubTab('motilidad')}>
-          Motilidad VI
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'capturas'}
-          id="study-tab"
-          className={subTab === 'capturas' ? 'active' : ''}
-          onMouseDown={keepFocusOffTab}
-          onClick={() => setSubTab('capturas')}
-        >
-          Estudio
-        </button>
-      </div>
+      {subTab !== 'medir' && (
+        <div className="measure-subview-bar">
+          <button
+            type="button"
+            className="ghost measure-subview-back"
+            onMouseDown={keepFocusOffTab}
+            onClick={() => setSubTab('medir')}
+          >
+            ← Volver a Medir
+          </button>
+          <span id="study-tab" tabIndex={-1} className="measure-subview-title">
+            {subTab === 'motilidad' ? 'Motilidad VI' : 'Estudio y capturas'}
+          </span>
+        </div>
+      )}
 
       {subTab === 'motilidad' ? <WallMotionWorksheet key={s.sessionEpoch} /> : subTab === 'medir' ? (
         <>
@@ -476,6 +471,23 @@ function MeasureWorkspace() {
                 onInspect={inspectFrame}
               />
 
+              {s.measurements.length > 0 && (
+                <details className="adv manual-details">
+                  <summary>Mediciones tomadas ({s.measurements.length})</summary>
+                  <div className="manual-details-body">
+                    <MeasureList
+                      s={s}
+                      showView={showIdentity}
+                      displayedFrameId={displayedFrameId}
+                      cineWindow={cineWindow}
+                      hudAcquisition={hudAcquisition}
+                      onInspect={inspectFrame}
+                      derivedText={listDerivedText}
+                    />
+                  </div>
+                </details>
+              )}
+
               <details className="adv manual-details">
                 <summary>Protocolo completo (manual)</summary>
                 <div className="manual-details-body">
@@ -502,6 +514,22 @@ function MeasureWorkspace() {
                 tip={tip}
                 onArmTool={(t) => armFreeTool(t)}
               />
+              {s.measurements.length > 0 && (
+                <details className="adv manual-details">
+                  <summary>Mediciones tomadas ({s.measurements.length})</summary>
+                  <div className="manual-details-body">
+                    <MeasureList
+                      s={s}
+                      showView={showIdentity}
+                      displayedFrameId={displayedFrameId}
+                      cineWindow={cineWindow}
+                      hudAcquisition={hudAcquisition}
+                      onInspect={inspectFrame}
+                      derivedText={listDerivedText}
+                    />
+                  </div>
+                </details>
+              )}
             </>
           )}
         </>
