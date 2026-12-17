@@ -1131,7 +1131,7 @@
   box-shadow: none;
   transition: all 0.14s ease;
 }
-.preset-grid button:hover {
+.preset-grid button:hover:not(:disabled) {
   background: var(--card);
   border-color: var(--border);
 }
