@@ -41,21 +41,19 @@ describe('patient position in one tap (DLI | Supino)', () => {
       assert.equal(postureChoiceOf(postureFor(postureChoiceOf(p), 'subcostal')), postureChoiceOf(p));
   });
 
-  it('the «Paciente» section shows the position as a two-way switch, with no collapsed select', () => {
+  it('AcquireTab hides permanent respiration/position controls and shows IVC sniff only on subcostal VCI', () => {
     const patient = useSimStore.getInitialState().patient;
-    for (const [position, pressed] of [
-      ['left-lateral', 'DLI'],
-      ['supine', 'Supino'],
-      ['subcostal-supine', 'Supino'],
-    ] as const) {
-      staged(useSimStore, { patient: { ...patient, position } }, () => {
-        const html = renderToStaticMarkup(createElement(AcquireTab));
-        const group = html.match(/<div class="seg" role="group" aria-label="Posición del paciente">(.*?)<\/div>/)?.[1];
-        assert.ok(group, 'the position switch is rendered');
-        assert.match(group, new RegExp(`aria-pressed="true">${pressed}<`));
-        assert.match(group, /data-tip="Decúbito lateral izquierdo"/);
-        assert.doesNotMatch(html, /<select[^>]*aria-label="Posición del paciente"/);
-      });
-    }
+    const probe = useSimStore.getInitialState().probe;
+    staged(useSimStore, { targetViewId: 'plax', probe: { ...probe, u: 2.5, v: 0.5 }, patient: { ...patient, position: 'left-lateral', respiration: 'expiration' } }, () => {
+      const html = renderToStaticMarkup(createElement(AcquireTab));
+      assert.doesNotMatch(html, /aria-label="Posición del paciente"/);
+      assert.doesNotMatch(html, /aria-label="Respiración"/);
+      assert.doesNotMatch(html, /Inhalar \(VCI\)/);
+    });
+    staged(useSimStore, { targetViewId: 'subcostal-ivc', probe: { ...probe, u: 0, v: -9 }, patient: { ...patient, position: 'subcostal-supine', respiration: 'expiration' } }, () => {
+      const html = renderToStaticMarkup(createElement(AcquireTab));
+      assert.match(html, /Inhalar \(VCI\)/);
+      assert.doesNotMatch(html, /aria-label="Posición del paciente"/);
+    });
   });
 });

@@ -1,22 +1,37 @@
-import { examClosed } from '@/app/modePolicy';
-import { useSimStore } from '@/app/store';
+import { examClosed, modePolicy } from '@/app/modePolicy';
+import { useHudStore, useSimStore } from '@/app/store';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { useShallow } from 'zustand/shallow';
 import { CaseCard } from '../CaseCard';
-import { Section, Segmented, Slider } from '../controls';
+import { Section, Slider } from '../controls';
 import { PresetViews } from '../PresetViews';
-import { postureChoiceOf, postureFor } from './patientPosture';
 import { useTip } from './useTip';
 
-/** Streamlined «Vistas» tab: core canonical windows, patient respiration and position, and collapsible details. */
+/** Whether the compact IVC sniff toggle should surface on the current probe/window without leaking exam view hints. */
+export function showsIvcSniffToggle(opts: {
+  mode: 'sandbox' | 'guided' | 'exam';
+  bestViewId: string | null;
+  targetViewId: string | null;
+  probeU: number;
+  probeV: number;
+  respiration?: 'expiration' | 'inspiration' | 'breath-hold' | 'free-breathing';
+}): boolean {
+  // Safety valve: if an inspiratory sniff is active, always let the user release it regardless of window.
+  if (opts.respiration === 'inspiration') return true;
+  if (windowFromSkin(opts.probeU, opts.probeV) !== 'subcostal') return false;
+  if (!modePolicy(opts.mode).showViewFeedback) return true;
+  return opts.bestViewId === 'subcostal-ivc' || opts.targetViewId === 'subcostal-ivc';
+}
+
+/** Streamlined «Vistas» tab: canonical windows, contextual IVC sniff only on subcostal VCI, and collapsible details. */
 export function AcquireTab() {
   const s = useSimStore(
     useShallow((st) => ({
       closed: examClosed(st),
       frozen: st.frozen,
       mode: st.mode,
-      patient: st.patient,
+      respiration: st.patient.respiration,
       probe: st.probe,
       resetProbe: st.resetProbe,
       setPatient: st.setPatient,
@@ -25,7 +40,18 @@ export function AcquireTab() {
       targetViewId: st.targetViewId,
     })),
   );
+  const showViewFeedback = modePolicy(s.mode).showViewFeedback;
+  const bestViewId = useHudStore((h) => (showViewFeedback ? (h.hud?.view?.bestViewId ?? null) : null));
   const tip = useTip();
+  const showSniff = showsIvcSniffToggle({
+    mode: s.mode,
+    bestViewId,
+    targetViewId: s.targetViewId,
+    probeU: s.probe.u,
+    probeV: s.probe.v,
+    respiration: s.respiration,
+  });
+  const sniffing = s.respiration === 'inspiration';
 
   return (
     <>
@@ -46,46 +72,29 @@ export function AcquireTab() {
           </select>
         </Section>
       )}
-      <Section title="Paciente">
-        <div className="row">
-          <label>Respiración</label>
-          <Segmented
-            ariaLabel="Respiración"
-            value={s.patient.respiration}
+      {showSniff && (
+        <div className="section vci-sniff-row">
+          <button
+            type="button"
+            className={`ghost vci-sniff-btn${sniffing ? ' active' : ''}`}
+            aria-pressed={sniffing}
             disabled={s.closed || s.frozen}
-            onChange={(v) => s.setPatient({ respiration: v })}
-            options={[
-              { id: 'expiration', label: 'Esp' },
-              { id: 'breath-hold', label: 'Apnea' },
-              { id: 'inspiration', label: 'Insp' },
-              { id: 'free-breathing', label: 'Libre' },
-            ]}
-          />
+            data-tip={tip('Maniobra de inhalación rápida (sniff) para evaluar colapso inspiratorio de la VCI.')}
+            onClick={() => s.setPatient({ respiration: sniffing ? 'expiration' : 'inspiration' })}
+          >
+            {sniffing ? 'Inhalación activa (soltar)' : 'Inhalar (VCI)'}
+          </button>
         </div>
-        <div className="row">
-          <label>Posición</label>
-          <Segmented
-            ariaLabel="Posición del paciente"
-            value={postureChoiceOf(s.patient.position)}
-            disabled={s.closed || s.frozen}
-            onChange={(c) => {
-              // the probe stays where it is; on the subcostal window «Supino» bends the knees
-              const position = postureFor(c, windowFromSkin(s.probe.u, s.probe.v));
-              if (position !== s.patient.position) s.setPatient({ position });
-            }}
-            options={[
-              { id: 'DLI', label: 'DLI', title: 'Decúbito lateral izquierdo' },
-              { id: 'Supino', label: 'Supino' },
-            ]}
-          />
-        </div>
-        <details className="adv" open={s.mode === 'exam' || undefined}>
+      )}
+
+      <div className="section">
+        <details className="adv" open={s.mode === 'exam' || undefined} style={{ marginTop: 0, borderTop: 0, paddingTop: 0 }}>
           <summary>Historia clínica</summary>
           <div style={{ marginTop: 6 }}>
             <CaseCard />
           </div>
         </details>
-      </Section>
+      </div>
 
       <div className="section" data-tour="sonda">
         <details className="adv" style={{ marginTop: 0, borderTop: 0, paddingTop: 0 }}>

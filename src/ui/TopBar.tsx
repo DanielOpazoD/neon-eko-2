@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useSimStore } from '@/app/store';
+import { isClassModeOn, nextClassModeUi, useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
 import { exportCaseTag, modePolicy, type ProductMode } from '@/app/modePolicy';
 import { exportDisplayPng, recordDisplayClip } from '@/app/exportImage';
@@ -15,9 +15,10 @@ import { ANATOMY_CHOICES } from '@/simulator/core/protocol';
  * Minimal top bar:
  * - Left: brand (clickable to return to simulator) + «← Simulador» on secondary screens.
  * - Center: 1-click clinical case picker (anonymous & locked in exam mode).
- * - Right: product mode + ONE unified «☰» menu holding all secondary screens, quality, display & export options.
+ * - Right: quiet active-mode badge (only outside default Libre) + ONE unified «☰» menu
+ *   holding Informe, Estudio/Motilidad, Modo (Libre/Guiado/Examen), Calidad, Pantalla, Exportar & Desarrollo.
  */
-export function TopBar() {
+export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
   const s = useSimStore(
     useShallow((st) => ({
       anatomy: st.anatomy,
@@ -96,98 +97,21 @@ export function TopBar() {
           Notas
         </button>
       )}
-      {isSim && (
-        <button
-          type="button"
-          className={`topbar-report-btn${s.measurementsCount + s.capturesCount + s.motionCount > 0 ? ' has-items' : ''}`}
-          onClick={() => s.setUi({ screen: 'report' })}
-          data-tip="Abrir informe clínico del estudio"
-        >
-          <span>Informe</span>
-          {s.measurementsCount + s.capturesCount + s.motionCount > 0 && (
-            <span className="topbar-report-badge">
-              {s.measurementsCount + s.capturesCount + s.motionCount}
-            </span>
-          )}
-        </button>
+      {s.mode !== 'sandbox' && (
+        <span className="topbar-mode-pill" aria-label={`Modo ${s.mode === 'exam' ? 'Examen' : 'Guiado'}`}>
+          {s.mode === 'exam' ? 'Examen' : 'Guiado'}
+        </span>
       )}
-      <ModeSelect />
-      <TopMenu studyItems={s.measurementsCount + s.capturesCount + s.motionCount} />
+      <TopMenu
+        studyItems={s.measurementsCount + s.capturesCount + s.motionCount}
+        onOpenConsole={onOpenConsole}
+      />
     </div>
   );
 }
 
-/**
- * The «Modo» select. A switch that would clear the study or abandon an exam asks first (`modeSwitchPrompt`), as the case
- * picker does before a case change: choosing «Examen» wiped 6 measurements and 2 images without a word, and choosing
- * «Libre» mid-exam recorded no grade and named the case drawn.
- */
-function ModeSelect() {
-  const s = useSimStore(
-    useShallow((st) => ({
-      mode: st.mode,
-      examFinished: st.examFinished,
-      measurements: st.measurements.length,
-      captures: st.captures.length,
-      wallMotion: st.wallMotionReadings.length,
-      setMode: st.setMode,
-    })),
-  );
-  const { open, setOpen, wrap } = usePopover();
-  const [target, setTarget] = useState<ProductMode>(s.mode);
-  const ask = open ? modeSwitchPrompt(s, target) : null;
-  const pick = (m: ProductMode) => {
-    setTarget(m);
-    if (modeSwitchPrompt(s, m)) setOpen(true);
-    else {
-      setOpen(false);
-      s.setMode(m);
-    }
-  };
-
-  return (
-    <div className="menu-wrap mode-select" ref={wrap}>
-      <select
-        aria-label="Modo del producto"
-        value={s.mode}
-        onChange={(e) => pick(e.target.value as ProductMode)}
-        data-tip="Libre: todo abierto. Guiado: vista objetivo con ayudas. Examen: sin ayudas ni presets"
-      >
-        <option value="sandbox">Libre</option>
-        <option value="guided">Guiado</option>
-        <option value="exam">Examen</option>
-      </select>
-      {ask && (
-        <div className="view-picker-pop mode-switch-pop" role="alertdialog" aria-labelledby="mode-switch-title">
-          <div className="case-picker-confirm">
-            <p id="mode-switch-title" className="case-picker-confirm-title">
-              {ask.title}
-            </p>
-            <p className="case-picker-confirm-body">{ask.body}</p>
-            <div className="case-picker-confirm-actions">
-              <button
-                type="button"
-                className="btn-primary-soft"
-                onClick={() => {
-                  setOpen(false);
-                  s.setMode(target);
-                }}
-              >
-                Sí, cambiar
-              </button>
-              <button type="button" className="ghost" onClick={() => setOpen(false)} autoFocus>
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Single unified secondary menu: Informe, Referencias, Calidad, Pantalla, Exportar y Desarrollo. */
-function TopMenu({ studyItems }: { studyItems: number }) {
+/** Single unified secondary menu: Estudio, Modo, Calidad, Pantalla, Exportar y Desarrollo. */
+function TopMenu({ studyItems, onOpenConsole }: { studyItems: number; onOpenConsole?: () => void }) {
   const { open, setOpen, wrap } = usePopover();
   const [recording, setRecording] = useState(false);
   const screen = useSimStore((st) => st.ui.screen);
@@ -201,7 +125,7 @@ function TopMenu({ studyItems }: { studyItems: number }) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Menú"
-        data-tip="Informe, referencias, calidad y opciones"
+        data-tip="Informe, modo, calidad y opciones"
         onClick={() => setOpen(!open)}
       >
         <IconMenu size={16} />
@@ -212,40 +136,62 @@ function TopMenu({ studyItems }: { studyItems: number }) {
           recording={recording}
           setRecording={setRecording}
           close={() => setOpen(false)}
+          onOpenConsole={onOpenConsole}
         />
       )}
     </div>
   );
 }
 
-function TopMenuContent({
+export function TopMenuContent({
   studyItems,
   recording,
   setRecording,
   close,
+  onOpenConsole,
 }: {
   studyItems: number;
   recording: boolean;
   setRecording: (v: boolean) => void;
   close: () => void;
+  onOpenConsole?: () => void;
 }) {
   const s = useSimStore(
     useShallow((st) => ({
       caseId: st.caseId,
+      captures: st.captures.length,
       examFinished: st.examFinished,
+      measurements: st.measurements.length,
       mode: st.mode,
       quality: st.quality,
+      setMode: st.setMode,
       setQuality: st.setQuality,
       setUi: st.setUi,
       ui: st.ui,
+      wallMotion: st.wallMotionReadings.length,
     })),
   );
+  const [pendingMode, setPendingMode] = useState<ProductMode | null>(null);
   const policy = modePolicy(s.mode);
   const devOn = policy.devToolsAllowed && s.ui.devMode;
   const activeOutside = s.ui.screen !== 'simulator';
+  const classMode = isClassModeOn({ minimal: s.ui.minimal, roomMode: s.ui.roomMode });
+  const modePrompt = pendingMode ? modeSwitchPrompt(s, pendingMode) : null;
   const go = (target: 'simulator' | 'report' | 'references') => {
     s.setUi({ screen: target });
     close();
+  };
+  const pickMode = (target: ProductMode) => {
+    if (target === s.mode) {
+      setPendingMode(null);
+      return;
+    }
+    if (modeSwitchPrompt(s, target)) setPendingMode(target);
+    else {
+      setPendingMode(null);
+      s.setMode(target);
+      close();
+    }
   };
 
   return (
@@ -256,8 +202,64 @@ function TopMenuContent({
         label={studyItems > 0 ? `Informe (${studyItems})` : 'Informe'}
         onClick={() => go('report')}
       />
+      <ActionItem
+        label={s.measurements + s.captures > 0 ? `Estudio y capturas (${s.measurements + s.captures})` : 'Estudio y capturas'}
+        onClick={() => {
+          s.setUi({ screen: 'simulator', consoleTab: 'medir', measureSection: 'capturas' });
+          onOpenConsole?.();
+          close();
+        }}
+      />
+      <ActionItem
+        label={s.wallMotion > 0 ? `Motilidad VI (${s.wallMotion})` : 'Motilidad VI'}
+        onClick={() => {
+          s.setUi({ screen: 'simulator', consoleTab: 'medir', measureSection: 'motilidad' });
+          onOpenConsole?.();
+          close();
+        }}
+      />
       {policy.learningScreensEnabled && (
         <ActionItem label="Referencias clínicas" onClick={() => go('references')} />
+      )}
+
+      <div className="menu-sep" />
+      <MenuCap>Modo</MenuCap>
+      <div className="menu-quality">
+        <Segmented
+          ariaLabel="Modo del producto"
+          value={s.mode}
+          onChange={(v) => pickMode(v)}
+          options={[
+            { id: 'sandbox', label: 'Libre' },
+            { id: 'guided', label: 'Guiado' },
+            { id: 'exam', label: 'Examen' },
+          ]}
+        />
+      </div>
+      {modePrompt && pendingMode && (
+        <div className="menu-mode-confirm" role="alertdialog" aria-labelledby="menu-mode-switch-title">
+          <p id="menu-mode-switch-title" className="case-picker-confirm-title">
+            {modePrompt.title}
+          </p>
+          <p className="case-picker-confirm-body">{modePrompt.body}</p>
+          <div className="case-picker-confirm-actions">
+            <button
+              type="button"
+              className="btn-primary-soft"
+              onClick={() => {
+                const next = pendingMode;
+                setPendingMode(null);
+                s.setMode(next);
+                close();
+              }}
+            >
+              Sí, cambiar
+            </button>
+            <button type="button" className="ghost" autoFocus onClick={() => setPendingMode(null)}>
+              Cancelar
+            </button>
+          </div>
+        </div>
       )}
 
       <div className="menu-sep" />
@@ -288,6 +290,11 @@ function TopMenuContent({
         label="Datos sobre imagen"
         checked={s.ui.showHud}
         onToggle={() => s.setUi({ showHud: !s.ui.showHud })}
+      />
+      <CheckItem
+        label="Modo clase (proyector)"
+        checked={classMode}
+        onToggle={() => s.setUi(nextClassModeUi({ minimal: s.ui.minimal, roomMode: s.ui.roomMode }))}
       />
       <CheckItem
         label="Modo sala oscura"

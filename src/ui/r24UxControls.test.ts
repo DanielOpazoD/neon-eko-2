@@ -300,12 +300,13 @@ describe('R24 G3 — frozen acquisition-only disables vs postprocess controls an
         );
       }
 
-      // AcquireTab: patient respiration/position and probe disabled while frozen
-      const acq = renderToStaticMarkup(createElement(AcquireTab));
-      for (const grp of ['Respiración', 'Posición del paciente']) {
-        assert.ok(groupButtons(acq, grp).every((b) => /\bdisabled=""/.test(b)), `AcquireTab frozen disables ${grp}`);
-      }
-      assert.match(acq, /<button[^>]*disabled=""[^>]*>Reiniciar sonda<\/button>/);
+      // AcquireTab: contextual IVC sniff (when on subcostal-ivc) and probe disabled while frozen
+      const baseProbe = useSimStore.getInitialState().probe;
+      staged(useSimStore, { targetViewId: 'subcostal-ivc', probe: { ...baseProbe, u: 0, v: -9 } }, () => {
+        const acq = renderToStaticMarkup(createElement(AcquireTab));
+        assert.match(acq, /<button[^>]*disabled=""[^>]*>Inhalar \(VCI\)<\/button>/, 'AcquireTab frozen disables IVC sniff');
+        assert.match(acq, /<button[^>]*disabled=""[^>]*>Reiniciar sonda<\/button>/);
+      });
 
       // AcousticOutputCard: power slider disabled while frozen
       const ao = renderToStaticMarkup(createElement(AcousticOutputCard));

@@ -183,7 +183,7 @@ export function App() {
       className={`app ${isSim ? '' : 'doc-screen '}${railVisible ? '' : 'no-torso'} ${railVisible && ui.railMini ? 'rail-mini' : ''}${ui.roomMode ? ' room' : ''}`}
     >
       <Splash />
-      <TopBar />
+      <TopBar onOpenConsole={() => setMobilePanel('console')} />
       {/* one key per screen: the same boundary type in the same place would otherwise carry one screen's error
           into the next (decision 154) */}
       {screen === 'references' ? (

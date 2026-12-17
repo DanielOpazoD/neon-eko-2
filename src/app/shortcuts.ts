@@ -38,7 +38,7 @@ export const SHORTCUTS: { keys: string; action: string; devOnly?: boolean }[] = 
   { keys: 'Enter', action: 'Medición: cerrar el trazado' },
   { keys: 'Supr / Retroceso', action: 'Medición: deshacer el último punto' },
   { keys: '. / ,', action: 'Cine: cuadro siguiente/anterior (congelada)' },
-  { keys: 'Esc', action: 'Cancelar la medición o el puntero docente' },
+  { keys: 'Esc', action: 'Cancelar la medición activa' },
   { keys: '?', action: 'Mostrar u ocultar esta lista de atajos' },
 ];
 

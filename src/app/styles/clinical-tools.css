@@ -1441,3 +1441,93 @@ canvas.overlay.armed {
   border-color: var(--bad, #dc2626);
 }
 
+/* R32 clean pruning: contextual IVC sniff, minimal TopBar mode badge/confirm, flat Measure subview bar */
+.vci-sniff-row {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+button.vci-sniff-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  font-weight: 600;
+}
+button.vci-sniff-btn.active,
+button.vci-sniff-btn.active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+.topbar-mode-pill {
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.menu.top-unified-menu {
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+}
+.menu .menu-mode-confirm {
+  display: grid;
+  gap: 8px;
+  margin: 4px 6px 6px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--card);
+}
+.menu .menu-mode-confirm .case-picker-confirm-actions button {
+  width: auto;
+  justify-content: center;
+  text-align: center;
+  padding: 5px 10px;
+  font-size: var(--fs-sm);
+}
+.menu .menu-mode-confirm .btn-primary-soft {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.menu .menu-mode-confirm .btn-primary-soft:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.menu .menu-mode-confirm button.ghost {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.menu .menu-mode-confirm button.ghost:hover:not(:disabled) {
+  background: var(--panel-2);
+  border-color: var(--border-strong);
+}
+.measure-subview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.measure-subview-bar button.measure-subview-back {
+  padding: 4px 8px;
+  font-size: var(--fs-sm);
+}
+.measure-subview-title {
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.measure-subview-title:focus {
+  outline: none;
+}
+

@@ -52,7 +52,7 @@ export const pericardialEffusionTamponadeCase: CaseDefinitionInput = {
     'Reconocer un derrame pericárdico circunferencial severo (> 2 cm) y diferenciarlo del derrame pleural (relación con la aorta descendente en PLAX).',
     'Identificar los signos ecocardiográficos de taponamiento: colapso diastólico precoz del VD, colapso telediastólico de la AD, corazón oscilante y VCI dilatada sin colapso.',
     'Correlacionar con la taquicardia y la caída del volumen sistólico (VI pequeño y poco lleno).',
-    'E mitral cae > 30 % y E tricuspídea sube > 60 % en inspiración (Respiración: Libre).',
+    'E mitral cae > 30 % y E tricuspídea sube > 60 % en inspiración.',
   ],
   requiredViews: [
     { viewId: 'plax', minScore: 60 },

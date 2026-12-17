@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useHudStore, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import { apexForeshortened, getViewTarget } from '@/simulator/windows/viewDefinitions';
-import { explainAnalysis, landmarkName, subcostalPostureHint } from '@/education/causes';
+import { explainAnalysis, landmarkName } from '@/education/causes';
 import { ReferenceEchoLightbox } from './ReferenceEchoLightbox';
 import { resolveViewReference, type ReferenceEchoId } from './viewReferenceAtlas';
 
@@ -41,7 +41,6 @@ export function GuidancePanel() {
   const liveSettings = useSimStore((s) => s.settings);
   const liveModality = useSimStore((s) => s.modality);
   const livePatient = useSimStore((s) => s.patient);
-  const patientPosition = livePatient.position;
   const [lightboxId, setLightboxId] = useState<ReferenceEchoId | null>(null);
   // the console of the image the analysis read: the frozen frame's while frozen
   const settings = frozenSettings ?? liveSettings;
@@ -65,9 +64,6 @@ export function GuidancePanel() {
   const targetHints = targetId === 'psax-pm' && v.bestViewId === 'plax'
     ? ['Desde PLAX en el 3.º–4.º espacio gira 90° en sentido horario, sin cambiar la inclinación. Busca un VI circular con músculos papilares.']
     : targetId ? getViewTarget(targetId).hints : [];
-  const postureHint = showHints
-    ? subcostalPostureHint(targetId, v.bestViewId, patientPosition)
-    : null;
   const viewRef = resolveViewReference(targetId, v.bestViewId);
 
   return (
@@ -134,9 +130,8 @@ export function GuidancePanel() {
       )}
       {showHints && (
         <>
-          {v.hints.length + targetHints.length + (postureHint ? 1 : 0) > 0 && (
+          {v.hints.length + targetHints.length > 0 && (
             <ul className="hints">
-              {postureHint && <li key="posture">{postureHint}</li>}
               {v.hints.map((h, i) => (
                 <li key={i}>{h}</li>
               ))}
