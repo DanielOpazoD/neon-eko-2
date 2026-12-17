@@ -1695,3 +1695,55 @@ button.vci-sniff-btn.active:hover:not(:disabled) {
   padding: 5px 8px;
 }
 
+/* R34 console simplicity: single-line Zoom/Barrido/Cursor, quiet inline ALARA footer, compact Medir strip */
+.row.row-inline {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.row.row-inline > label {
+  margin: 0;
+  white-space: nowrap;
+}
+.row.row-inline > .seg {
+  width: auto;
+  flex-shrink: 0;
+}
+.row.row-inline > .seg button {
+  flex: 0 0 auto;
+  font-size: var(--fs-sm);
+  padding: 3px 7px;
+}
+.section.ao-inline-section {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 4px 8px;
+}
+.section.ao-inline-section:has(details[open]) {
+  background: var(--card);
+  border-color: var(--border-soft);
+  padding: 8px 10px;
+}
+.section.ao-inline-section details.adv.ao-details > summary.ao-summary {
+  gap: 6px;
+}
+.quick-measure-tools {
+  align-items: center;
+}
+.quick-measure-cap {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.auto-hub input[type='search'] {
+  padding: 5px 9px;
+  font-size: var(--fs-sm);
+}
+

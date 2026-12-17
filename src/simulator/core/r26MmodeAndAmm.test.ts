@@ -521,16 +521,16 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
         });
         const dtLive = renderToStaticMarkup(createElement(DopplerTab));
         assert.match(dtLive, /aria-label="Tipo de cursor Modo M"/);
-        assert.match(dtLive, />Anatómico \(AMM\)</);
+        assert.match(dtLive, />Anatómico</);
         assert.match(dtLive, /aria-label="Ángulo"/);
         assert.match(dtLive, /aria-label="Posición lateral"/);
         assert.match(dtLive, /aria-label="Profundidad"/);
         assert.match(dtLive, /aria-label="Longitud"/);
-        assert.match(dtLive, />Centrar</);
+        assert.match(dtLive, />Centrar línea</);
 
         Object.assign(initial, { frozen: true });
         const dtFrozen = renderToStaticMarkup(createElement(DopplerTab));
-        assert.match(dtFrozen, /<button[^>]*disabled=""[^>]*>Centrar<\/button>/);
+        assert.match(dtFrozen, /<button[^>]*disabled=""[^>]*>Centrar línea<\/button>/);
       } finally {
         Object.assign(initial, origInit);
       }

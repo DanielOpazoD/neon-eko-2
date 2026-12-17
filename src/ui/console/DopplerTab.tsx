@@ -99,7 +99,7 @@ function WallFilterSlider(props: {
 /** The strip sweep speed row (25 / 50 / 100 mm/s), up front in every strip mode as on the quick bar. */
 function SweepRow(props: { value: number; onChange: (mmPerS: number) => void; disabled?: boolean }) {
   return (
-    <div className="row">
+    <div className="row row-inline">
       <label>Barrido</label>
       <Segmented
         ariaLabel="Velocidad de barrido"
@@ -429,7 +429,7 @@ export function DopplerTab() {
                 : 'Ajusta automáticamente la escala, la línea base y la ganancia al espectro visible'
             }
           >
-            Auto-optimizar escala
+            Auto-escala
           </button>
         </div>
         {autoScaleNote && (
@@ -445,16 +445,6 @@ export function DopplerTab() {
           unit=" dB"
           disabled={s.closed}
           onChange={(v) => s.setSpectral({ gainDb: v })}
-        />
-        <Slider
-          label="Rechazo"
-          value={s.spectral.reject ?? 0}
-          min={0}
-          max={0.5}
-          step={0.02}
-          format={(v) => `${Math.round(v * 100)}%`}
-          disabled={s.closed}
-          onChange={(v) => s.setSpectral({ reject: v })}
         />
         <SweepRow value={s.spectral.sweepSpeedMmPerS} disabled={s.closed || s.frozen} onChange={setSweep} />
         <Toggle
@@ -486,7 +476,21 @@ export function DopplerTab() {
           />
         )}
         <details className="adv">
-          <summary>Avanzado</summary>
+          <summary>
+            {(s.spectral.reject ?? 0) > 0
+              ? `Avanzado · Rechazo ${Math.round((s.spectral.reject ?? 0) * 100)}%`
+              : 'Avanzado'}
+          </summary>
+          <Slider
+            label="Rechazo"
+            value={s.spectral.reject ?? 0}
+            min={0}
+            max={0.5}
+            step={0.02}
+            format={(v) => `${Math.round(v * 100)}%`}
+            disabled={s.closed}
+            onChange={(v) => s.setSpectral({ reject: v })}
+          />
           {hasGate(mod) && (
             <>
               <Slider
@@ -570,7 +574,7 @@ export function DopplerTab() {
             : undefined
         }
       >
-        <div className="row">
+        <div className="row row-inline">
           <label>Cursor</label>
           <Segmented
             ariaLabel="Tipo de cursor Modo M"
@@ -579,7 +583,7 @@ export function DopplerTab() {
             onChange={(v) => s.setAnatomicalMmode({ enabled: v === 'amm' })}
             options={[
               { id: 'standard', label: 'Estándar' },
-              { id: 'amm', label: 'Anatómico (AMM)' },
+              { id: 'amm', label: 'Anatómico' },
             ]}
           />
         </div>
@@ -596,36 +600,6 @@ export function DopplerTab() {
               disabled={s.closed || s.frozen}
               onChange={(v) => s.setAnatomicalMmode({ angleDeg: v })}
             />
-            <Slider
-              label="Posición lateral"
-              value={amm.xCm}
-              min={-latMax}
-              max={latMax}
-              step={0.2}
-              format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} cm`}
-              disabled={s.closed || s.frozen}
-              onChange={(v) => s.setAnatomicalMmode({ xCm: v })}
-            />
-            <Slider
-              label="Profundidad"
-              value={amm.yCm}
-              min={AMM_MIN_PIVOT_Y_CM}
-              max={depthMax}
-              step={0.2}
-              format={(v) => `${v.toFixed(1)} cm`}
-              disabled={s.closed || s.frozen}
-              onChange={(v) => s.setAnatomicalMmode({ yCm: v })}
-            />
-            <Slider
-              label="Longitud"
-              value={amm.lengthCm}
-              min={AMM_MIN_LENGTH_CM}
-              max={AMM_MAX_LENGTH_CM}
-              step={0.5}
-              format={(v) => `${v.toFixed(1)} cm`}
-              disabled={s.closed || s.frozen}
-              onChange={(v) => s.setAnatomicalMmode({ lengthCm: v })}
-            />
             <div className="row end">
               <button
                 type="button"
@@ -633,9 +607,42 @@ export function DopplerTab() {
                 disabled={s.closed || s.frozen}
                 onClick={() => s.resetAnatomicalMmode()}
               >
-                Centrar
+                Centrar línea
               </button>
             </div>
+            <details className="adv">
+              <summary>Posición y longitud</summary>
+              <Slider
+                label="Posición lateral"
+                value={amm.xCm}
+                min={-latMax}
+                max={latMax}
+                step={0.2}
+                format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} cm`}
+                disabled={s.closed || s.frozen}
+                onChange={(v) => s.setAnatomicalMmode({ xCm: v })}
+              />
+              <Slider
+                label="Profundidad"
+                value={amm.yCm}
+                min={AMM_MIN_PIVOT_Y_CM}
+                max={depthMax}
+                step={0.2}
+                format={(v) => `${v.toFixed(1)} cm`}
+                disabled={s.closed || s.frozen}
+                onChange={(v) => s.setAnatomicalMmode({ yCm: v })}
+              />
+              <Slider
+                label="Longitud"
+                value={amm.lengthCm}
+                min={AMM_MIN_LENGTH_CM}
+                max={AMM_MAX_LENGTH_CM}
+                step={0.5}
+                format={(v) => `${v.toFixed(1)} cm`}
+                disabled={s.closed || s.frozen}
+                onChange={(v) => s.setAnatomicalMmode({ lengthCm: v })}
+              />
+            </details>
           </>
         ) : (
           <Slider
@@ -648,19 +655,19 @@ export function DopplerTab() {
             onChange={(v) => s.setCursor((v * Math.PI) / 180)}
           />
         )}
-        <div className="row end">
-          <button
-            type="button"
-            className="ghost"
-            disabled={s.closed}
-            onClick={() => s.setModality('cmm')}
-            data-tip="Activar Modo M Color (CMM) para velocidad de propagación (Vp)"
-          >
-            Modo M Color (CMM)
-          </button>
-        </div>
         <details className="adv">
           <summary>Avanzado</summary>
+          <div className="row end">
+            <button
+              type="button"
+              className="ghost"
+              disabled={s.closed}
+              onClick={() => s.setModality('cmm')}
+              data-tip="Activar Modo M Color (CMM) para velocidad de propagación (Vp)"
+            >
+              Abrir Modo M Color (CMM)
+            </button>
+          </div>
           <div className="row">
             <label>Tinte de tira</label>
             <Segmented

@@ -96,8 +96,8 @@ export function ImageTab() {
         onChange={(v) => s.setSettings({ sectorDeg: v })}
         title={tip('Más amplitud incluye bordes laterales (VD/AD); menos sector aumenta el frame rate.')}
       />
-      <div className="row">
-        <label>Zoom HD</label>
+      <div className="row row-inline">
+        <label>Zoom</label>
         <Segmented
           ariaLabel="Zoom HD"
           value={s.settings.zoom >= 1.85 ? '2' : s.settings.zoom >= 1.25 ? '1.5' : '1'}
@@ -111,28 +111,30 @@ export function ImageTab() {
         />
       </div>
       <div className="row end">
-        <button
-          type="button"
-          className="tgc-btn"
-          disabled={s.closed || s.frozen || isDefaultImage}
-          onClick={() =>
-            s.setSettings({
-              ...DEFAULT_ACQUISITION,
-              tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
-            })
-          }
-          data-tip={tip('Restablece ganancia, potencia, profundidad, zoom, rango dinámico y TGC a valores iniciales.')}
-        >
-          Restablecer
-        </button>
+        {!isDefaultImage && (
+          <button
+            type="button"
+            className="tgc-btn"
+            disabled={s.closed || s.frozen}
+            onClick={() =>
+              s.setSettings({
+                ...DEFAULT_ACQUISITION,
+                tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
+              })
+            }
+            data-tip={tip('Restablece ganancia, potencia, profundidad, zoom, rango dinámico y TGC a valores iniciales.')}
+          >
+            Restablecer
+          </button>
+        )}
         <button
           type="button"
           className="tgc-btn tgc-btn-primary"
           disabled={s.closed || s.frozen}
           onClick={() => s.autoOptimize()}
-          data-tip={tip('Ajusta ganancia y TGC; cavidades oscuras.')}
+          data-tip={tip('Ajusta ganancia y TGC automáticamente (iScan).')}
         >
-          Auto-Opt (iScan)
+          Auto-Opt
         </button>
       </div>
 

@@ -288,7 +288,7 @@ describe('R24 G3 — frozen acquisition-only disables vs postprocess controls an
         assert.match(controlTag(img, lbl), /\bdisabled=""/, `ImageTab frozen must disable ${lbl}`);
       }
       assert.ok(groupButtons(img, 'Densidad de líneas').every((b) => /\bdisabled=""/.test(b)));
-      assert.match(img, /<button[^>]*disabled=""[^>]*>Auto-Opt \(iScan\)<\/button>/);
+      assert.match(img, /<button[^>]*disabled=""[^>]*>Auto-Opt<\/button>/);
       // Real postprocess -> stays enabled while frozen
       for (const lbl of ['Ganancia', 'TGC banda 1', 'Zoom fino', 'Invertir izq/der', 'Rango dinámico']) {
         assert.doesNotMatch(controlTag(img, lbl), /\bdisabled=""/, `ImageTab frozen must keep ${lbl} enabled`);

@@ -445,6 +445,7 @@ function MeasureWorkspace() {
           {policy.presetsEnabled ? (
             <>
               <div className="quick-measure-tools" role="group" aria-label="Medición manual en la modalidad actual">
+                <span className="quick-measure-cap" aria-hidden="true">Manual</span>
                 {ALL_TOOLS.filter((tool) => isFreeToolCompatible(tool.id, s.modality)).map((tool) => (
                   <button type="button" key={tool.id} className="ghost" disabled={s.closed || !!progress}
                     data-tip={`${tool.title}. Congela y mide sobre la imagen actual.`}
@@ -585,12 +586,17 @@ export function initialGroupOpenState(
   modality: SimStore['modality'],
   runningActionId: AutoMeasureActionId | null,
   measureAtSample: boolean,
+  groupHasResult?: Partial<Record<AutoGroupId, boolean>>,
 ): Record<AutoGroupId, boolean> {
   const defaults = defaultOpenAutoGroups(viewId, modality);
+  const viewAlreadySuggested = viewSuggestedAutoActions(viewId, modality).length > 0;
   const state = {} as Record<AutoGroupId, boolean>;
   for (const g of ALL_AUTO_GROUPS) {
+    const defaultOpen =
+      defaults.includes(g) &&
+      (!viewAlreadySuggested || !groupHasResult || Boolean(groupHasResult[g]));
     state[g] =
-      defaults.includes(g) ||
+      defaultOpen ||
       (runningActionId !== null && AUTO_GROUP_ACTIONS[g].includes(runningActionId)) ||
       (g === 'lvot' && measureAtSample);
   }
@@ -602,6 +608,7 @@ export interface GroupOpenTrigger {
   modality: SimStore['modality'];
   runningActionId: AutoMeasureActionId | null;
   measureAtSample: boolean;
+  groupHasResult?: Partial<Record<AutoGroupId, boolean>>;
 }
 
 /**
@@ -615,12 +622,15 @@ export function nextGroupOpenState(
 ): Record<AutoGroupId, boolean> {
   const prevDefaults = defaultOpenAutoGroups(prev.viewId, prev.modality).join(',');
   const nextDefaults = defaultOpenAutoGroups(next.viewId, next.modality).join(',');
-  if (prev.viewId !== next.viewId || prevDefaults !== nextDefaults) {
+  const prevHasSuggest = viewSuggestedAutoActions(prev.viewId, prev.modality).length > 0;
+  const nextHasSuggest = viewSuggestedAutoActions(next.viewId, next.modality).length > 0;
+  if (prev.viewId !== next.viewId || prevDefaults !== nextDefaults || prevHasSuggest !== nextHasSuggest) {
     return initialGroupOpenState(
       next.viewId,
       next.modality,
       next.runningActionId,
       next.measureAtSample,
+      next.groupHasResult,
     );
   }
   const toOpen: AutoGroupId[] = [];
@@ -630,6 +640,11 @@ export function nextGroupOpenState(
   }
   if (next.measureAtSample && !prev.measureAtSample) {
     toOpen.push('lvot');
+  }
+  if (next.groupHasResult) {
+    for (const g of ALL_AUTO_GROUPS) {
+      if (next.groupHasResult[g] && !prev.groupHasResult?.[g]) toOpen.push(g);
+    }
   }
   if (toOpen.length === 0 || toOpen.every((g) => cur[g])) return cur;
   const updated = { ...cur };
@@ -859,26 +874,49 @@ export function OneClickAutoHub({
       : null,
   };
 
+  const effectiveViewId = showViewFeedback ? currentViewId : null;
+  const groupHasResult = useMemo<Record<AutoGroupId, boolean>>(
+    () => ({
+      plax: summary.plax.hasResult,
+      lv: Boolean(summary.lv.hasResult || summary.lv.needsPair || summary.la.hasResult),
+      lvot: Boolean(agg.lvotVti || agg.lvotPeak || agg.avVti || agg.arPht || agg.arVmax),
+      diastole: Boolean(agg.mitralE || agg.mitralGradient || agg.mitralPht || agg.epSept || agg.epLat),
+      rv: Boolean(
+        agg.raArea ||
+          summary.rv.hasResult ||
+          summary.rv.needsPair ||
+          agg.tapse ||
+          agg.rvSPrime ||
+          agg.trVmax ||
+          agg.rvotAt ||
+          summary.ivc.hasResult,
+      ),
+    }),
+    [summary, agg],
+  );
+
   const [openGroups, setOpenGroups] = useState<Record<AutoGroupId, boolean>>(() =>
-    initialGroupOpenState(currentViewId, activeModality, runningActionId, measureAtSample),
+    initialGroupOpenState(effectiveViewId, activeModality, runningActionId, measureAtSample, groupHasResult),
   );
   const prevTriggers = useRef<GroupOpenTrigger>({
-    viewId: currentViewId,
+    viewId: effectiveViewId,
     modality: activeModality,
     runningActionId,
     measureAtSample,
+    groupHasResult,
   });
   useEffect(() => {
     const prev = prevTriggers.current;
     const next: GroupOpenTrigger = {
-      viewId: currentViewId,
+      viewId: effectiveViewId,
       modality: activeModality,
       runningActionId,
       measureAtSample,
+      groupHasResult,
     };
     prevTriggers.current = next;
     setOpenGroups((cur) => nextGroupOpenState(cur, prev, next));
-  }, [currentViewId, activeModality, runningActionId, measureAtSample]);
+  }, [effectiveViewId, activeModality, runningActionId, measureAtSample, groupHasResult]);
 
   const isGroupOpen = (group: AutoGroupId): boolean =>
     filtering
@@ -944,28 +982,6 @@ export function OneClickAutoHub({
 
   return (
     <div className="auto-hub" data-auto-hub="one-click" data-filtered={filtering}>
-      <input type="search" aria-label="Buscar automedición" placeholder="Buscar medida, p. ej. Simpson o FAC"
-        value={query} onChange={event => setQuery(event.target.value)}
-        onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === 'Escape' && filtering) {
-            event.stopPropagation();
-            event.preventDefault();
-            setQuery('');
-          }
-          const [onlyMatch] = matches;
-          if (event.key === 'Enter' && !event.repeat && filtering && matches.length === 1 && onlyMatch &&
-              !closed && runningActionId === null) {
-            event.preventDefault();
-            onRun(onlyMatch);
-          }
-        }} />
-      {matching.size === 0 && <p className="small" role="status">Ninguna automedición coincide con la búsqueda.</p>}
-      {showAfHint && (
-        <p className="small" role="note">
-          FA activa: repetir un botón Doppler en 3–5 latidos calcula automáticamente el promedio ASE.
-        </p>
-      )}
       {!filtering && showViewFeedback && currentViewId && (() => {
         const viewActions = viewSuggestedAutoActions(currentViewId, activeModality);
         if (viewActions.length === 0) return null;
@@ -1006,6 +1022,28 @@ export function OneClickAutoHub({
           </div>
         );
       })()}
+      {showAfHint && (
+        <p className="small" role="note">
+          FA activa: repetir un botón Doppler en 3–5 latidos calcula automáticamente el promedio ASE.
+        </p>
+      )}
+      <input type="search" aria-label="Buscar automedición" placeholder="Buscar medida…"
+        value={query} onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Escape' && filtering) {
+            event.stopPropagation();
+            event.preventDefault();
+            setQuery('');
+          }
+          const [onlyMatch] = matches;
+          if (event.key === 'Enter' && !event.repeat && filtering && matches.length === 1 && onlyMatch &&
+              !closed && runningActionId === null) {
+            event.preventDefault();
+            onRun(onlyMatch);
+          }
+        }} />
+      {matching.size === 0 && <p className="small" role="status">Ninguna automedición coincide con la búsqueda.</p>}
 
       {/* 1. PLAX 2D */}
       <details

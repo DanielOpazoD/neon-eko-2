@@ -336,13 +336,13 @@ export function AcousticOutputView(props: AcousticOutputViewProps) {
   const autoOpen =
     props.power2dDb < 0 || (props.spectralMode && props.powerDopplerDb < 0) || hasAlert;
   return (
-    <div className="section" data-tour="acoustic-output">
+    <div className="section ao-inline-section" data-tour="acoustic-output">
       <AcousticOutputDetails
         autoOpen={autoOpen}
         hasAlert={hasAlert}
         summary={
           <summary className="ao-summary" data-tip={tip(SECTION_TIP)}>
-            <span>Salida acústica · ALARA</span>
+            <span>Salida · ALARA</span>
             <span className="ao-summary-meta">
               MI {formatOutputIndex(out.mi)} · TIS {formatOutputIndex(out.tis)}
             </span>
