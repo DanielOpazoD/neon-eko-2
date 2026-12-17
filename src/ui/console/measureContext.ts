@@ -219,6 +219,8 @@ export interface FrozenContextEvidence {
   phaseMarks?: PhaseMarks | null;
   /** Whether the learner explicitly prepared Color Doppler for MR PISA («Preparar PISA»). */
   pisaPrepared?: boolean;
+  /** Visible velocity bounds of a frozen spectral strip, used to suppress clipped-side CW chips. */
+  stripRange?: { topValue: number; bottomValue: number; invert?: boolean } | null;
 }
 
 const COLOR_AR_IDS: ReadonlySet<string> = new Set(['ar-vena-contracta']);
@@ -249,6 +251,9 @@ const CW_SYSTOLIC_IDS: ReadonlySet<string> = new Set([
   'mr-vti',
   'tr-vmax',
 ]);
+const APICAL_CW_VIEWS: ReadonlySet<string> = new Set(['a4c', 'a5c', 'a3c', 'rv-focused']);
+const CW_ONE_SIDED_MAJOR_MPS = 2.5;
+const CW_ONE_SIDED_MINOR_CLIP_MPS = 1.1;
 const AORTIC_OUTFLOW_STRUCTURES: ReadonlySet<number> = new Set([
   Structure.AorticValve,
   Structure.AorticRoot,
@@ -344,6 +349,24 @@ export function contextualSpecs(
     }
   }
 
+  if (modality === 'cw' && allowClinicalContext && context?.stripRange && APICAL_CW_VIEWS.has(viewId)) {
+    // On strongly one-sided apical CW strips (e.g. AR-centered [-0.5, +5.0] m/s or AS/TR-centered
+    // [-5.0, +0.6] m/s), omit targets from the clipped opposite side so FrozenMeasureStrip does
+    // not offer systolic AV/LVOT chips on an AR strip (or diastolic AR chips on an AS strip).
+    const { topValue, bottomValue, invert } = context.stripRange;
+    if (Number.isFinite(topValue) && Number.isFinite(bottomValue)) {
+      const sysCap = invert ? topValue : -bottomValue;
+      const diaCap = invert ? -bottomValue : topValue;
+      if (diaCap >= CW_ONE_SIDED_MAJOR_MPS && sysCap < CW_ONE_SIDED_MINOR_CLIP_MPS) {
+        const diaFit = ordered.filter((spec) => !CW_SYSTOLIC_IDS.has(spec.id));
+        if (diaFit.length > 0) ordered = diaFit;
+      } else if (sysCap >= CW_ONE_SIDED_MAJOR_MPS && diaCap < CW_ONE_SIDED_MINOR_CLIP_MPS) {
+        const sysFit = ordered.filter((spec) => !CW_DIASTOLIC_IDS.has(spec.id));
+        if (sysFit.length > 0) ordered = sysFit;
+      }
+    }
+  }
+
   if (allowClinicalContext && requiredIds.length > 0) {
     const required = new Set(requiredIds);
     ordered = [...ordered.filter((spec) => required.has(spec.id)), ...ordered.filter((spec) => !required.has(spec.id))];
@@ -422,6 +445,14 @@ export function frozenImageSpecs(
       phase: hud.phase,
       phaseMarks: hud.acquisition.phaseMarks ?? null,
       pisaPrepared: options?.pisaPrepared ?? false,
+      stripRange:
+        hud.strip.kind === 'spectral'
+          ? {
+              topValue: hud.strip.topValue,
+              bottomValue: hud.strip.bottomValue,
+              invert: Boolean(hud.acquisition.spectral?.invert),
+            }
+          : null,
     },
   );
 }

@@ -164,9 +164,12 @@ export function recommendStripScale(
   if (mode !== 'pw' && mode !== 'cw' && mode !== 'tdi') return null;
   const lows: number[] = [],
     highs: number[] = [];
+  const oppDiaLows: number[] = [],
+    oppDiaHighs: number[] = [];
   const newest = times.reduce((a, b) => Math.max(a, b), 0);
   const aorticCw = mode === 'cw' && target === 'aortic';
   const arCw = mode === 'cw' && target === 'ar-pht';
+  const trCw = mode === 'cw' && target === 'tr-vmax';
   const rootSpeed: [number, number] = [0, 0];
   const regurgitation: [number, number] = [0, 0];
   let rootColumns = 0;
@@ -199,7 +202,17 @@ export function recommendStripScale(
           : marks.mitralOpen
         : marks.ejectionStart;
       const to = diastolic ? 1 : marks.ejectionEnd;
-      if (ph < from || ph > to) continue;
+      if (ph < from || ph > to) {
+        // In TR CW, also record opposite-side diastolic tricuspid inflow so the baseline reserves
+        // clean headroom instead of flat-topping physiologic E/A filling at the display edge.
+        if (trCw && ph >= (marks.tricuspidOpen ?? marks.mitralOpen)) {
+          const loD = ranges[2 * i]!,
+            hiD = ranges[2 * i + 1]!;
+          oppDiaLows.push(acq.spectral.invert ? hiD : -loD);
+          oppDiaHighs.push(acq.spectral.invert ? -loD : hiD);
+        }
+        continue;
+      }
     }
     const lo = ranges[2 * i]!,
       hi = ranges[2 * i + 1]!;
@@ -240,9 +253,18 @@ export function recommendStripScale(
     }
   }
   const mitralCw = mode === 'cw' && (target === 'mitral-mean-gradient' || target === 'mitral-pht');
-  const measuredSide = mitralCw ? (acq.spectral.invert ? 'below' : 'above') : 'both';
   const below = peak(lows);
   const above = peak(highs);
+  if (trCw) {
+    if (!(Math.max(below, above) > acq.spectral.wallFilterMps)) return null;
+    const trBelow = below >= above;
+    const oppSamples = trBelow ? oppDiaHighs : oppDiaLows;
+    const oppInflow = oppSamples.length >= 3 ? Math.min(1.15, Math.max(0, peak(oppSamples))) : 0;
+    const recBelow = trBelow ? below : Math.max(below, oppInflow);
+    const recAbove = trBelow ? Math.max(above, oppInflow) : above;
+    return scaleForRange(mode, recBelow, recAbove, acq, trBelow ? 'below' : 'above');
+  }
+  const measuredSide = mitralCw ? (acq.spectral.invert ? 'below' : 'above') : 'both';
   if (aliased && mode !== 'cw') {
     // The rendered strip aliased even though the unfolded range fit marginally inside Nyquist:
     // expand the aliased-side envelope beyond the current Nyquist limit (+18%) so the new setup

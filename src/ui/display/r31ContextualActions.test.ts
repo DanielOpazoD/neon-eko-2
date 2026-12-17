@@ -135,7 +135,9 @@ function makeFrozenCwHud(opts: {
   viewId: string;
   gate: SimOutput['gate'];
   caseId?: string;
+  strip?: Partial<typeof CW_STRIP>;
 }): SimOutput {
+  const strip = opts.strip ? { ...CW_STRIP, ...opts.strip } : CW_STRIP;
   return {
     frozen: true,
     frameId: 50,
@@ -146,14 +148,14 @@ function makeFrozenCwHud(opts: {
     cineLength: 1,
     cineWindow: { startS: 8, endS: 10, frameS: 10 },
     sector: SECTOR,
-    strip: CW_STRIP,
+    strip,
     view: { bestViewId: opts.viewId, score: 91, components: { gain: 0.9 } },
     gate: opts.gate,
     acquisition: {
       modality: 'cw',
       caseId: opts.caseId ?? 'aortic-stenosis-severe',
       sessionEpoch: 1,
-      stripAcquisitionId: CW_STRIP.acquisitionId,
+      stripAcquisitionId: strip.acquisitionId,
       phaseMarks: STANDARD_MARKS,
     },
   } as unknown as SimOutput;
@@ -476,7 +478,12 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
     };
     const arSpecs = frozenImageSpecs(
       [],
-      makeFrozenCwHud({ viewId: 'a3c', gate: arGate, caseId: 'aortic-regurgitation-severe' }),
+      makeFrozenCwHud({
+        viewId: 'a3c',
+        gate: arGate,
+        caseId: 'aortic-regurgitation-severe',
+        strip: { topValue: 5.0, bottomValue: -0.6 },
+      }),
       true,
       ['ar-vmax', 'ar-pht'],
     );

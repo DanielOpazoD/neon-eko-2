@@ -323,8 +323,8 @@ export const CLICK_SIGMA_S = 0.002;
 const CLICK_LEVEL = 1.5;
 const CLICK_SPREAD = 0.7;
 /** Logarithmic display calibration for valve clicks: crisp specular ticks near baseline rather than full-scale bars. */
-const DISPLAY_CLICK_LEVEL = 0.44;
-const DISPLAY_CLICK_SPREAD = 0.155;
+const DISPLAY_CLICK_LEVEL = 0.4;
+const DISPLAY_CLICK_SPREAD = 0.12;
 
 /** Noise floor of a spectral column before gain: each bin adds up to this much, uniformly distributed. */
 export const SPECTRAL_NOISE = 0.05;
@@ -595,12 +595,12 @@ export function displaySpectrum(
       if (wf > 0) {
         const align = dir === 0 ? 0 : Math.sign(v) * dir;
         const opp = align < 0 ? -align : 0;
-        const ampScale = 1 - 0.8 * opp;
-        const spreadScale = Math.max(0.06, DISPLAY_CLICK_SPREAD - 0.06 * opp);
+        const ampScale = 1 - 0.86 * opp;
+        const spreadScale = Math.max(0.055, DISPLAY_CLICK_SPREAD - 0.055 * opp);
         const normV = Math.abs(v) / (spreadScale * s.scaleMps);
         // Super-Gaussian velocity taper keeps valve clicks crisp near the baseline and fading
         // naturally into background rather than painting uniform poles to the display edges.
-        const taper = Math.exp(-0.5 * Math.pow(normV, 2.35));
+        const taper = Math.exp(-0.5 * Math.pow(normV, 2.65));
         clickLevel =
           click *
           DISPLAY_CLICK_LEVEL *

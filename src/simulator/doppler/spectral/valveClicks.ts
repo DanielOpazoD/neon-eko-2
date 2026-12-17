@@ -104,7 +104,8 @@ export function valveClickSignal(
       a: [A.paDir.x, A.paDir.y, A.paDir.z],
       r: A.pvR,
       times: events.pulmonary,
-      calcBoost: 1,
+      // Thin native pulmonary cusps generate softer clicks than the thicker fibrous/calcified mitral & aortic valves.
+      calcBoost: 0.55,
     },
   ];
   let weight = 0;
