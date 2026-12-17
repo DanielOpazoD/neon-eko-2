@@ -485,10 +485,10 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
       assert.equal(useSimStore.getState().pisaPrepared, false);
       assert.deepEqual(useSimStore.getState().color, beforeExamColor);
 
-      // 2) DopplerTab shows «Preparar PISA» in sandbox (live & frozen) and hides it in exam
+      // 2) DopplerTab shows «Preparar PISA» in sandbox live Color on PISA-capable views, and hides it when frozen, on non-PISA views, or in exam
       staged<Sim>(
         useSimStore,
-        { mode: 'sandbox', examFinished: false, modality: 'color', frozen: false },
+        { mode: 'sandbox', examFinished: false, modality: 'color', frozen: false, targetViewId: 'a4c', presetAnim: null },
         () => {
           const html = renderToStaticMarkup(createElement(DopplerTab));
           assert.match(html, /Preparar PISA/);
@@ -497,16 +497,23 @@ describe('R30.2 — Flujo clínico «Preparar PISA» en Doppler Color', () => {
       );
       staged<Sim>(
         useSimStore,
-        { mode: 'sandbox', examFinished: false, modality: 'color', frozen: true },
+        { mode: 'sandbox', examFinished: false, modality: 'color', frozen: true, targetViewId: 'a4c', presetAnim: null },
         () => {
           const html = renderToStaticMarkup(createElement(DopplerTab));
-          assert.match(html, /Preparar PISA/);
-          assert.doesNotMatch(html, /<button[^>]*disabled=""[^>]*>Preparar PISA<\/button>/);
+          assert.doesNotMatch(html, /Preparar PISA/);
         },
       );
       staged<Sim>(
         useSimStore,
-        { mode: 'exam', examFinished: false, modality: 'color', frozen: false },
+        { mode: 'sandbox', examFinished: false, modality: 'color', frozen: false, targetViewId: 'psax-av', presetAnim: null },
+        () => {
+          const html = renderToStaticMarkup(createElement(DopplerTab));
+          assert.doesNotMatch(html, /Preparar PISA/);
+        },
+      );
+      staged<Sim>(
+        useSimStore,
+        { mode: 'exam', examFinished: false, modality: 'color', frozen: false, targetViewId: 'a4c', presetAnim: null },
         () => {
           const html = renderToStaticMarkup(createElement(DopplerTab));
           assert.doesNotMatch(html, /Preparar PISA/);

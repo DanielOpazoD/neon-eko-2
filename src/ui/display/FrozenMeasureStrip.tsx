@@ -26,6 +26,7 @@ export function FrozenMeasureStrip() {
       mode: st.mode,
       caseId: st.caseId,
       color: st.color,
+      pisaPrepared: st.pisaPrepared,
       phaseMarks: st.phaseMarks,
       examFinished: st.examFinished,
       closed: examClosed(st),
@@ -37,8 +38,8 @@ export function FrozenMeasureStrip() {
   const showView = modePolicy(s.mode).showViewFeedback;
   // the frozen frame is delivered again and again: recompute only when the image on screen changes
   const imageKey = useHudStore((h) =>
-    h.hud?.frozen
-      ? `${h.hud.frameId}:${h.hud.strip.acquisitionId ?? '-'}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}`
+    showView && h.hud?.frozen
+      ? `${h.hud.frameId}:${h.hud.strip.acquisitionId ?? '-'}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}:${h.hud.mitralNeck ? 1 : 0}:${h.hud.aorticNeck ? 1 : 0}`
       : '',
   );
   const specs = useMemo(() => {
@@ -53,12 +54,12 @@ export function FrozenMeasureStrip() {
     const required = showsCaseIdentity(s.mode, s.examFinished)
       ? loadCaseById(s.caseId).requiredMeasurements.map((r) => r.measurementId)
       : [];
-    return frozenImageSpecs(s.measurements, hud, showView, required);
-  }, [imageKey, s.frozen, s.activeTool, s.closed, s.modality, s.measurements, s.mode, s.examFinished, s.caseId, showView]);
+    return frozenImageSpecs(s.measurements, hud, showView, required, { pisaPrepared: s.pisaPrepared });
+  }, [imageKey, s.frozen, s.activeTool, s.closed, s.modality, s.measurements, s.mode, s.examFinished, s.caseId, s.pisaPrepared, showView]);
 
   const pisaInfo = useMemo(() => {
     void imageKey;
-    if (!specs.some((spec) => spec.id === 'mr-pisa-radius')) return null;
+    if (!showView || !specs.some((spec) => spec.id === 'mr-pisa-radius')) return null;
     const hud = useHudStore.getState().hud;
     if (!hud?.frozen || hud.acquisition?.modality !== 'color') return null;
     const eff = hud.acquisition.color
@@ -66,12 +67,14 @@ export function FrozenMeasureStrip() {
       : s.color;
     const vaCmS = Math.round(colorPisaAliasingVelocityMps(eff) * 100);
     const systolic = isSystolicPisaFrame(hud.phase, hud.acquisition.phaseMarks ?? s.phaseMarks);
+    const needsVa = vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS;
     return {
       vaCmS,
       systolic,
-      needsVa: vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS,
+      needsVa,
+      canPreparePisa: systolic && needsVa && !s.pisaPrepared && !hud.aorticNeck,
     };
-  }, [imageKey, specs, s.color, s.phaseMarks]);
+  }, [imageKey, showView, specs, s.color, s.phaseMarks, s.pisaPrepared]);
 
   if (specs.length === 0) return null;
   return (
@@ -104,7 +107,7 @@ export function FrozenMeasureStrip() {
           </button>
         );
       })}
-      {pisaInfo?.systolic && pisaInfo.needsVa && (
+      {pisaInfo?.canPreparePisa && (
         <button
           type="button"
           className="frozen-measure-btn is-pisa-prep"

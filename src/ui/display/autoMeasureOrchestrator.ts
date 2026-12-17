@@ -1705,15 +1705,15 @@ async function acquireLvotWindow(
 ): Promise<LvotWindowAcquisition | null> {
   const state = useSimStore.getState();
   const name = view.toUpperCase();
-  emit(name + ' · localizando el flujo subaórtico con color…');
   state.setModality('2d');
+  emit(name + ' · preparando plano 2D…');
   if (!(await waitNextHudFrames(3, token)) || !current()) return null;
   const plan = await frameBus.request({ kind: 'lvotSurvey', view });
   if (plan?.kind !== 'lvotSurvey' || !current()) return null;
   const aim = plan.aim,
     gates = aim.gates;
   placeAppProbe(clampProbe(aim.control), [view], null);
-  if (state.settings.depthCm < gates[2]!.depthCm + 1.5)
+  if (useSimStore.getState().settings.depthCm < gates[2]!.depthCm + 1.5)
     state.setSettings({ depthCm: Math.min(30, 2 * Math.ceil((gates[2]!.depthCm + 1.5) / 2)) });
   state.setModality('color');
   state.setColor({
@@ -1723,6 +1723,7 @@ async function acquireLvotWindow(
     boxThetaMaxRad: 0.22,
   });
   state.setCursor(aim.cwGate.thetaRad, aim.cwGate.depthCm);
+  emit(name + ' · localizando el flujo subaórtico con color…');
   const colorReady = await waitUntil(
     () => {
       const h = useHudStore.getState().hud;

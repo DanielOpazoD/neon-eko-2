@@ -22,6 +22,10 @@ import {
   NOISE_POWER_GATE,
   TRANSIT_JITTER_FLOOR_RAD,
   TRANSIT_JITTER_RAD,
+  TURB_SOFT_PASSBAND_HI,
+  TURB_SOFT_PASSBAND_LO,
+  TURB_SOFT_RAW_FLOOR_SNR,
+  TURB_SOFT_SNR_HI,
 } from '@/simulator/doppler/color/kasaiEstimator';
 import { spatiotemporalDefinesGlsl } from '@/simulator/doppler/color/spatiotemporalFilter';
 import { colorGainNoiseDefinesGlsl } from '@/simulator/doppler/color/colorGainNoise';
@@ -61,6 +65,10 @@ export function dopplerDefinesGlsl(): string {
     `#define CLUTTER_JITTER_RAD ${glslFloat(CLUTTER_JITTER_RAD)}`,
     `#define BLOOD_SNR_KNEE ${glslFloat(BLOOD_SNR_KNEE)}`,
     `#define BLOOD_SNR_RELIABLE ${glslFloat(BLOOD_SNR_RELIABLE)}`,
+    `#define TURB_SOFT_PASSBAND_LO ${glslFloat(TURB_SOFT_PASSBAND_LO)}`,
+    `#define TURB_SOFT_PASSBAND_HI ${glslFloat(TURB_SOFT_PASSBAND_HI)}`,
+    `#define TURB_SOFT_SNR_HI ${glslFloat(TURB_SOFT_SNR_HI)}`,
+    `#define TURB_SOFT_RAW_FLOOR_SNR ${glslFloat(TURB_SOFT_RAW_FLOOR_SNR)}`,
     `#define NOISE_COHERENCE ${glslFloat(NOISE_COHERENCE)}`,
     `#define NOISE_POWER_GATE ${glslFloat(NOISE_POWER_GATE)}`,
     `#define LAMINAR_DECORRELATION ${glslFloat(LAMINAR_DECORRELATION)}`,
@@ -428,6 +436,27 @@ float safeAtan2(float y, float x) {
   return (abs(x) + abs(y) > 1e-12) ? atan(y, x) : 0.0;
 }
 
+// src/simulator/doppler/color/kasaiEstimator.ts: colorPacketStrength2d
+float colorPacketStrength2d(float rawPower, float coherence, float gain, float passband, float threshold) {
+  float safeRaw = max(0.0, rawPower);
+  float pass = smoothstep(0.25, 0.5, passband);
+  float linear = gain * safeRaw;
+  float clutterGate = NOISE_POWER_GATE * threshold;
+  float noiseGate = BLOOD_SNR_RELIABLE * NOISE_POWER;
+  float gate = mix(clutterGate, noiseGate, pass);
+  float reliable = pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, safeRaw);
+  float env = min(1.0, gain * mix(safeRaw, sqrt(safeRaw), reliable));
+  if (coherence < NOISE_COHERENCE && linear < gate) {
+    float turbPass = smoothstep(TURB_SOFT_PASSBAND_LO, TURB_SOFT_PASSBAND_HI, passband);
+    float soft =
+      turbPass *
+      smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, TURB_SOFT_SNR_HI * NOISE_POWER, linear) *
+      smoothstep(TURB_SOFT_RAW_FLOOR_SNR * NOISE_POWER, BLOOD_SNR_KNEE * NOISE_POWER, safeRaw);
+    return env * soft;
+  }
+  return env;
+}
+
 void main() {
   int si = int(gl_FragCoord.x);
   int li = int(gl_FragCoord.y);
@@ -478,13 +507,8 @@ void main() {
       vEstimate = (scale * safeAtan2(R1i, R1r)) / PI;
       float rawPow = max(0.0, R0 - NOISE_POWER);
       float coherence = length(vec2(R1r, R1i)) / R0;
-      float pass = isClutter ? 0.0 : smoothstep(0.25, 0.5, sumR0 / max(1e-8, sumInputPower));
-      float linear = uGainLin * rawPow;
-      float gate = mix(NOISE_POWER_GATE * COLOR_THRESHOLD, BLOOD_SNR_RELIABLE * NOISE_POWER, pass);
-      if (coherence >= NOISE_COHERENCE || linear >= gate) {
-        float reliable = pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, rawPow);
-        power = min(1.0, uGainLin * mix(rawPow, sqrt(rawPow), reliable));
-      }
+      float passband = isClutter ? 0.0 : min(1.0, sumR0 / max(1e-8, sumInputPower));
+      power = colorPacketStrength2d(rawPow, coherence, uGainLin, passband, COLOR_THRESHOLD);
       float rawVar = 1.0 - coherence;
       variance = clamp((rawVar - LAMINAR_DECORRELATION) / (1.0 - LAMINAR_DECORRELATION), 0.0, 1.0);
       hasCurr = power >= COLOR_THRESHOLD;
