@@ -107,6 +107,9 @@ test('at full power the column, its click and its backscatter are presented exac
  * in `displaySpectrum` (`DISPLAY_CLICK_LEVEL 0.44→0.40`, `DISPLAY_CLICK_SPREAD 0.155→0.12`, super-Gaussian `2.35→2.65`,
  * stronger opposite-polarity suppression) so shifted PW/CW valve clicks fade cleanly before the top edge; only the
  * `display` pins of click-bearing cases moved, while `envelope`, `audio`, and all click-free cases stay bit-exact.
+ * Round 42 capped the physical velocity spread of `displaySpectrum` valve clicks (`DISPLAY_CLICK_MAX_SPREAD_MPS = 0.28`)
+ * so high-scale CW strips (`6 m/s`) keep compact baseline clicks instead of ±2.3 m/s vertical spikes; only the three
+ * `cw click` `display` pins moved, while all 15 PW/TDI cases, `envelope`, and `audio` remain bit-exact.
  */
 type PinRaw = 'pw' | 'tdi' | 'tdi-weak' | 'cw' | 'none';
 interface PinCase {
@@ -235,7 +238,7 @@ const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audi
   },
   'cw click -6 dB': {
     envelope: [234.49538869783282, 222.99087311236275, 248, 43, 0.9607862830162048, 1, 1, 1],
-    display: [56.639226821916324, 30.833871752278583, 65, 0, 0, 0.6556043539728438, 0.6574273024286543],
+    display: [50.2700472282511, 26.80001848987626, 56, 0, 0, 0.3871940289224897, 0.6574273024286543],
     audio: [1.8200895438591198, 0.16245641822484141, 190.91999999999996, 1, 1, 0],
   },
   'pw 0 dB': {
@@ -255,7 +258,7 @@ const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audi
   },
   'cw click 0 dB': {
     envelope: [234.49538869783282, 222.99087311236275, 248, 43, 0.9607862830162048, 1, 1, 1],
-    display: [75.62342739244923, 49.55026027313381, 93, 0.005293474067002535, 0, 0.7984614968299866, 0.8002844452857971],
+    display: [67.67590681044385, 43.457310859744304, 88, 0.005293474067002535, 0, 0.5300511717796326, 0.8002844452857971],
     audio: [1.8200895438591198, 0.16245641822484141, 190.91999999999996, 1, 1, 0],
   },
   'pw 6 dB': {
@@ -275,7 +278,7 @@ const PINS_17F45C4: Record<string, { envelope: number[]; display: number[]; audi
   },
   'cw click 6 dB': {
     envelope: [234.49538869783282, 222.99087311236275, 248, 43, 0.9607862830162048, 1, 1, 1],
-    display: [103.4023703455624, 74.66147810105146, 108, 0.14815061692414538, 0.000550561717578335, 0.9413186396871294, 0.9431415881429399],
+    display: [94.5626047506894, 66.1553326275164, 97, 0.14815061692414538, 0.000550561717578335, 0.6729083146367754, 0.9431415881429399],
     audio: [1.8200895438591198, 0.16245641822484141, 190.91999999999996, 1, 1, 0],
   },
   'pw inverted, shifted': {

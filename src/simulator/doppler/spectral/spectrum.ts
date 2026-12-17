@@ -325,6 +325,13 @@ const CLICK_SPREAD = 0.7;
 /** Logarithmic display calibration for valve clicks: crisp specular ticks near baseline rather than full-scale bars. */
 const DISPLAY_CLICK_LEVEL = 0.4;
 const DISPLAY_CLICK_SPREAD = 0.12;
+/**
+ * Physical upper bound (m/s) on the primary-polarity valve-click velocity spread in `displaySpectrum`:
+ * leaflet opening/closing clicks carry a finite physical bandwidth (~0.15–0.35 m/s) regardless of how
+ * wide the CW velocity scale is set, keeping standard PW/TDI (scale <= 2.33 m/s) bit-identical while
+ * preventing 6 m/s CW strips from stretching valve clicks into ±2.2 m/s lightning-rod poles.
+ */
+export const DISPLAY_CLICK_MAX_SPREAD_MPS = 0.28;
 
 /** Noise floor of a spectral column before gain: each bin adds up to this much, uniformly distributed. */
 export const SPECTRAL_NOISE = 0.05;
@@ -597,7 +604,11 @@ export function displaySpectrum(
         const opp = align < 0 ? -align : 0;
         const ampScale = 1 - 0.86 * opp;
         const spreadScale = Math.max(0.055, DISPLAY_CLICK_SPREAD - 0.055 * opp);
-        const normV = Math.abs(v) / (spreadScale * s.scaleMps);
+        const physSpreadMps = Math.min(
+          spreadScale * s.scaleMps,
+          DISPLAY_CLICK_MAX_SPREAD_MPS * (spreadScale / DISPLAY_CLICK_SPREAD),
+        );
+        const normV = Math.abs(v) / Math.max(1e-4, physSpreadMps);
         // Super-Gaussian velocity taper keeps valve clicks crisp near the baseline and fading
         // naturally into background rather than painting uniform poles to the display edges.
         const taper = Math.exp(-0.5 * Math.pow(normV, 2.65));

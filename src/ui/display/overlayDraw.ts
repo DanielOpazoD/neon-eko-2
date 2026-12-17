@@ -1136,7 +1136,10 @@ export function drawOverlay(
         ctx.stroke();
       }
       ctx.restore();
-      // Right-edge 1 cm minor / 5 cm major depth scale ticks and outlined labels
+      // Right-edge 1 cm minor / 5 cm major depth scale ticks and contrast-backed labels
+      const ecgBottomLimit = ui.showEcg
+        ? Math.min(strip.y + strip.height - 8, ecgLayoutOf(hud, modality).y - 8)
+        : strip.y + strip.height - 8;
       ctx.font = canvasFont(10, 'mono');
       ctx.textAlign = 'right';
       for (const tick of mTicks) {
@@ -1147,20 +1150,36 @@ export function drawOverlay(
         ctx.lineTo(W, y);
         ctx.stroke();
         if (tick.label) {
-          const labelY = Math.min(H - 8, Math.max(strip.y + 8, y));
-          ctx.lineWidth = 3;
-          ctx.strokeStyle = 'rgba(0,0,0,0.82)';
-          ctx.strokeText(tick.label, W - 10, labelY);
-          ctx.lineWidth = 1;
+          const labelY = Math.min(ecgBottomLimit, Math.max(strip.y + 8, y));
+          const tw = Math.ceil(ctx.measureText(tick.label).width);
+          const pillW = tw + 6;
+          const pillH = 14;
+          const pillX = W - 12 - tw - 3;
+          const pillY = labelY - pillH / 2 - 0.5;
+          ctx.fillStyle = 'rgba(7, 11, 16, 0.74)';
+          ctx.beginPath();
+          ctx.roundRect(pillX, pillY, pillW, pillH, 3);
+          ctx.fill();
           ctx.fillStyle = '#fbbf24';
-          ctx.fillText(tick.label, W - 10, labelY);
+          ctx.fillText(tick.label, W - 12, labelY);
         }
       }
-      // ASE time-scale calibration ticks along the top of the M-mode/CMM strip (200 ms minor, 1000 ms major)
+      ctx.textAlign = 'left';
+      ctx.font = canvasFont(10.5, 'mono');
+      const mHeader = stripHeaderText(strip, modality);
+      const mtw = Math.ceil(ctx.measureText(mHeader).width);
+      const badgeX = strip.x + 5;
+      const badgeY = strip.y + 3;
+      const badgeW = mtw + 12;
+      const badgeH = 17;
+      // ASE time-scale calibration ticks along the top of the M-mode/CMM strip (200 ms minor, 1000 ms major),
+      // starting past the header badge so tick lines never poke behind the pill edge.
       const cols200ms = strip.secondsPerColumn > 0 ? 0.2 / strip.secondsPerColumn : 0;
       if (cols200ms > 4) {
+        const tickMinX = badgeX + badgeW + 2;
         for (let k = 1; k * cols200ms < strip.width; k++) {
           const x = strip.x + k * cols200ms;
+          if (x <= tickMinX) continue;
           const major = k % 5 === 0;
           const len = major ? 6 : 3;
           ctx.strokeStyle = major ? 'rgba(165,220,175,0.62)' : 'rgba(130,190,145,0.34)';
@@ -1170,15 +1189,15 @@ export function drawOverlay(
           ctx.stroke();
         }
       }
-      ctx.textAlign = 'left';
-      ctx.font = canvasFont(10.5, 'mono');
-      const mHeader = stripHeaderText(strip, modality);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(0,0,0,0.82)';
-      ctx.strokeText(mHeader, 6, strip.y + 11);
+      ctx.fillStyle = 'rgba(7, 11, 16, 0.78)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
       ctx.lineWidth = 1;
-      ctx.fillStyle = '#aeb8c7';
-      ctx.fillText(mHeader, 6, strip.y + 11);
+      ctx.beginPath();
+      ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(mHeader, badgeX + 6, badgeY + badgeH / 2 + 0.5);
       ctx.font = canvasFont(11);
     } else if (hud.frozen && hud.acquisition?.stripAcquisitionId != null) {
       ctx.fillStyle = '#9aa4b5';
@@ -1377,12 +1396,12 @@ export function drawOverlay(
   }
   const stripObstacles: ChipBox[] = [];
   if (hud.strip.kind !== null) {
-    // Protect the top-left strip parameter header (`PW 50 mm/s ...`) from chip overlap
+    // Protect the top-left strip parameter header (`PW 50 mm/s ...` / `AMM 50 mm/s 0°` pill) from chip overlap
     stripObstacles.push({
       left: hud.strip.x,
       top: hud.strip.y,
       right: Math.min(hud.strip.x + hud.strip.width, hud.strip.x + 230),
-      bottom: hud.strip.y + 18,
+      bottom: hud.strip.y + 22,
     });
     for (const { ms, geometry } of shown) {
       if (ms.kind === 'vti' && stripBaselineY !== undefined && geometry.length >= 2) {
