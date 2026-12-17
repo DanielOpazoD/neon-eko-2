@@ -8,22 +8,50 @@ export interface QuickViewOption {
   label: string;
   sub: string;
   title: string;
+  wide?: boolean;
 }
 
-export const QUICK_VIEW_OPTIONS: readonly QuickViewOption[] = [
-  { id: 'plax', label: 'PLAX', sub: 'eje largo', title: 'Paraesternal eje largo' },
-  { id: 'psax-av', label: 'PSAX', sub: 'aórtica', title: 'Paraesternal eje corto (válvula aórtica)' },
-  { id: 'psax-mv', label: 'PSAX', sub: 'mitral', title: 'Paraesternal eje corto (nivel mitral)' },
-  { id: 'psax-pm', label: 'PSAX', sub: 'papilar', title: 'Paraesternal eje corto (músculos papilares)' },
-  { id: 'a4c', label: 'A4C', sub: '4 cám.', title: 'Apical cuatro cámaras' },
-  { id: 'a2c', label: 'A2C', sub: '2 cám.', title: 'Apical dos cámaras' },
-  { id: 'a5c', label: 'A5C', sub: '5 cám.', title: 'A4C con tilt anterior hasta ver el TSVI y las cuatro cavidades' },
-  { id: 'a3c', label: 'A3C', sub: 'eje largo', title: 'Apical tres cámaras' },
-  { id: 'rv-focused', label: 'VD', sub: 'apical', title: 'Apical enfocada en VD' },
-  { id: 'subcostal-4c', label: 'SC 4C', sub: 'subcostal', title: 'Subcostal cuatro cámaras' },
-  { id: 'subcostal-ivc', label: 'SC VCI', sub: 'cava inf.', title: 'Subcostal vena cava inferior' },
-  { id: 'suprasternal-arch', label: 'SSN', sub: 'arco Ao', title: 'Supraesternal arco aórtico' },
+export interface QuickViewGroup {
+  id: 'parasternal' | 'apical' | 'subcostal';
+  label: string;
+  views: readonly QuickViewOption[];
+}
+
+export const QUICK_VIEW_GROUPS: readonly QuickViewGroup[] = [
+  {
+    id: 'parasternal',
+    label: 'Paraesternal',
+    views: [
+      { id: 'plax', label: 'PLAX', sub: 'eje largo', title: 'Paraesternal eje largo', wide: true },
+      { id: 'psax-av', label: 'PSAX', sub: 'aórtica', title: 'Paraesternal eje corto (válvula aórtica)' },
+      { id: 'psax-mv', label: 'PSAX', sub: 'mitral', title: 'Paraesternal eje corto (nivel mitral)' },
+      { id: 'psax-pm', label: 'PSAX', sub: 'papilar', title: 'Paraesternal eje corto (músculos papilares)' },
+      { id: 'psax-apex', label: 'PSAX', sub: 'ápex', title: 'Paraesternal eje corto (nivel apical)' },
+    ],
+  },
+  {
+    id: 'apical',
+    label: 'Apical',
+    views: [
+      { id: 'a4c', label: 'A4C', sub: '4 cám.', title: 'Apical cuatro cámaras' },
+      { id: 'a5c', label: 'A5C', sub: '5 cám.', title: 'A4C con tilt anterior hasta ver el TSVI y las cuatro cavidades' },
+      { id: 'a2c', label: 'A2C', sub: '2 cám.', title: 'Apical dos cámaras' },
+      { id: 'a3c', label: 'A3C', sub: '3 cám.', title: 'Apical tres cámaras' },
+      { id: 'rv-focused', label: 'VD', sub: 'apical', title: 'Apical enfocada en VD', wide: true },
+    ],
+  },
+  {
+    id: 'subcostal',
+    label: 'Subcostal y supraesternal',
+    views: [
+      { id: 'subcostal-4c', label: 'SC 4C', sub: 'subcostal', title: 'Subcostal cuatro cámaras' },
+      { id: 'subcostal-ivc', label: 'SC VCI', sub: 'cava inf.', title: 'Subcostal vena cava inferior' },
+      { id: 'suprasternal-arch', label: 'SSN', sub: 'arco Ao', title: 'Supraesternal arco aórtico' },
+    ],
+  },
 ];
+
+export const QUICK_VIEW_OPTIONS: readonly QuickViewOption[] = QUICK_VIEW_GROUPS.flatMap((g) => g.views);
 
 /**
  * Compact 1-click view switcher popover anchored to either the on-image HUD view chip or the
@@ -79,26 +107,39 @@ export function ViewQuickMenu(props: {
           role="menu"
           aria-label="Cambiar vista ecográfica"
         >
-          <div className="view-picker-cap">Cambiar vista</div>
-          <div className="view-picker-grid">
-            {QUICK_VIEW_OPTIONS.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                aria-current={activeId === v.id || undefined}
-                className={activeId === v.id ? 'active' : ''}
-                title={v.title}
-                aria-label={`${v.label} · ${v.sub}`}
-                onClick={() => {
-                  s.startPresetView(v.id, { byLearner: true });
-                  close();
-                }}
+          <div className="view-picker-groups" role="none">
+            {QUICK_VIEW_GROUPS.map((group) => (
+              <div
+                key={group.id}
+                className="view-picker-group"
+                role="group"
+                aria-labelledby={`vp-group-${group.id}`}
               >
-                <span>{v.label}</span>
-                <small>{v.sub}</small>
-              </button>
+                <div id={`vp-group-${group.id}`} className="view-picker-cap" aria-hidden="true">
+                  {group.label}
+                </div>
+                <div className={`view-picker-grid vp-${group.id}`} role="none">
+                  {group.views.map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
+                      aria-current={activeId === v.id || undefined}
+                      className={`${activeId === v.id ? 'active' : ''}${v.wide ? ' vp-wide' : ''}`.trim()}
+                      title={v.title}
+                      aria-label={`${v.label} · ${v.sub}`}
+                      onClick={() => {
+                        s.startPresetView(v.id, { byLearner: true });
+                        close();
+                      }}
+                    >
+                      <span>{v.label}</span>
+                      <small>{v.sub}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
             ))}
           </div>
         </div>

@@ -1531,3 +1531,167 @@ button.vci-sniff-btn.active:hover:not(:disabled) {
   outline: none;
 }
 
+/* R33 acoustic-window grouped views with prominent PSAX sweep (Ao, MV, pap., ápex) */
+.view-groups {
+  display: grid;
+  gap: 10px;
+}
+.view-group {
+  display: grid;
+  gap: 5px;
+}
+.view-group-cap {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  padding-left: 1px;
+}
+.view-group .preset-grid {
+  margin-bottom: 0;
+  gap: 5px;
+}
+.view-group .preset-grid.view-grid-parasternal {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.view-group .preset-grid.view-grid-apical {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.view-group .preset-grid.view-grid-subcostal {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.view-group .preset-grid button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 42px;
+  padding: 6px 5px 5px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  border-radius: var(--r-sm);
+}
+.view-group .preset-grid button.preset-psax {
+  align-items: flex-start;
+  text-align: left;
+  min-height: 46px;
+  padding: 7px 10px 6px;
+  background: var(--card);
+}
+.app.room .view-group .preset-grid button.preset-psax {
+  background: var(--panel-2);
+}
+.view-group .preset-grid button.preset-wide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 10px;
+  gap: 8px;
+}
+.view-group .preset-grid button:hover:not(:disabled):not(.active) {
+  background: var(--card);
+  border-color: var(--accent-line);
+}
+.view-group .preset-grid button.preset-psax:hover:not(:disabled):not(.active) {
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--card));
+  border-color: var(--accent-line);
+}
+.view-group .preset-grid button.active,
+.view-group .preset-grid button.active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+.view-group .preset-label {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  line-height: 1.15;
+}
+.view-group .preset-psax .preset-level {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+.view-group .preset-grid button.active .preset-level {
+  color: inherit;
+  opacity: 1;
+}
+.view-group .preset-sub-label {
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.view-group .preset-grid button.preset-wide .preset-sub-label {
+  font-size: 11px;
+  margin-left: auto;
+}
+.view-group .preset-grid button.active .preset-sub-label {
+  color: var(--accent-strong);
+  opacity: 0.85;
+}
+.view-group .preset-done-mark {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  margin-left: 0;
+  font-size: 9px;
+  line-height: 1;
+}
+.view-group .preset-grid button.preset-wide .preset-done-mark {
+  position: static;
+  margin-left: 4px;
+}
+@media (max-width: 1200px) {
+  .view-group .preset-grid.view-grid-apical {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Grouped ViewQuickMenu popover (keeps PSAX Ao/MV/pap./ápex prominent on-image too; never alters CaseQuickMenu) */
+.view-picker-pop:has(.view-picker-groups) {
+  width: 268px;
+  max-width: calc(100vw - 24px);
+  max-height: min(340px, calc(100vh - 210px));
+  overflow-y: auto;
+}
+@media (max-width: 1000px) {
+  .view-picker-pop:has(.view-picker-groups) {
+    max-height: calc(clamp(300px, 46dvh, 480px) - 108px);
+  }
+}
+.view-picker-groups {
+  display: grid;
+  gap: 7px;
+}
+.view-picker-group .view-picker-cap {
+  margin: 0 2px 4px;
+}
+.view-picker-grid.vp-parasternal {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.view-picker-grid.vp-apical {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.view-picker-grid.vp-subcostal {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.view-picker-grid button small {
+  white-space: nowrap;
+}
+.view-picker-grid button.vp-wide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 5px 8px;
+}
+
