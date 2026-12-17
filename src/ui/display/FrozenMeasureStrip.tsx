@@ -40,11 +40,14 @@ export function FrozenMeasureStrip() {
   const imageKey = useHudStore((h) => {
     if (!showView || !h.hud?.frozen) return '';
     const st = h.hud.strip;
+    const amm = Boolean(st?.anatomical || h.hud.acquisition?.anatomicalMmode?.enabled) ? 1 : 0;
     const stripRangeKey =
       st?.kind === 'spectral' && Number.isFinite(st.topValue) && Number.isFinite(st.bottomValue)
         ? `${st.topValue.toFixed(2)}:${st.bottomValue.toFixed(2)}:${h.hud.acquisition?.spectral?.invert ? 1 : 0}`
         : '-';
-    return `${h.hud.frameId}:${st?.acquisitionId ?? '-'}:${stripRangeKey}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}:${h.hud.mitralNeck ? 1 : 0}:${h.hud.aorticNeck ? 1 : 0}`;
+    const phaseKey = Number.isFinite(h.hud.phase) ? Math.round(h.hud.phase * 1000) : '-';
+    const neckKey = (n: unknown) => (n === null ? '0' : n ? '1' : '?');
+    return `${h.hud.frameId}:${phaseKey}:${st?.acquisitionId ?? '-'}:${stripRangeKey}:a${amm}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}:${neckKey(h.hud.mitralNeck)}:${neckKey(h.hud.aorticNeck)}`;
   });
   const specs = useMemo(() => {
     void imageKey;

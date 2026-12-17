@@ -12,7 +12,7 @@ import { biplaneVolume, lvAxisNote, lvSimpsonStudy, type SimpsonPlane } from '@/
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { GateInfo, SimOutput } from '@/simulator/core/protocol';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
-import { inPhaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
+import { inPhaseWindow, inWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
 import {
   getMeasurementSpec,
   MEASUREMENT_SPECS,
@@ -221,10 +221,27 @@ export interface FrozenContextEvidence {
   pisaPrepared?: boolean;
   /** Visible velocity bounds of a frozen spectral strip, used to suppress clipped-side CW chips. */
   stripRange?: { topValue: number; bottomValue: number; invert?: boolean } | null;
+  /** True when frozen M-mode was acquired in Anatomical M-mode (off-axis; TAPSE is radial-only). */
+  anatomicalMmode?: boolean;
 }
 
 const COLOR_AR_IDS: ReadonlySet<string> = new Set(['ar-vena-contracta']);
 const COLOR_MR_PRIORITY = ['mr-pisa-radius', 'mr-vena-contracta'] as const;
+
+/**
+ * Whether `spec` matches the frozen cardiac phase using the same windows `evaluateTechnique` grades:
+ * `la-volume` and `ra-area` peak in the 10 % RR window immediately preceding AV-valve opening,
+ * whereas all other 2D specs follow `inPhaseWindow(spec.phase, phase, marks)`.
+ */
+function specMatchesFramePhase(spec: MeasurementSpec, phase: number, marks: PhaseMarks): boolean {
+  if (!Number.isFinite(phase)) return false;
+  if (spec.id === 'la-volume') return inWindow(phase, marks.mitralOpen - 0.1, marks.mitralOpen);
+  if (spec.id === 'ra-area') {
+    const tvOpen = marks.tricuspidOpen ?? marks.mitralOpen;
+    return inWindow(phase, tvOpen - 0.1, tvOpen);
+  }
+  return inPhaseWindow(spec.phase, phase, marks) === true;
+}
 
 const CW_AORTIC_OUTFLOW_IDS: ReadonlySet<string> = new Set([
   'av-vti',
@@ -367,9 +384,26 @@ export function contextualSpecs(
     }
   }
 
+  if (modality === 'm-mode' && allowClinicalContext && context?.anatomicalMmode) {
+    // ASE/EACVI annular longitudinal excursions (TAPSE / MAPSE, tool === 'tapse') require a radial
+    // apical M-line; omit them on off-axis Anatomical M-mode while preserving linear calipers.
+    ordered = ordered.filter((spec) => spec.tool !== 'tapse');
+  }
+
   if (allowClinicalContext && requiredIds.length > 0) {
     const required = new Set(requiredIds);
     ordered = [...ordered.filter((spec) => required.has(spec.id)), ...ordered.filter((spec) => !required.has(spec.id))];
+  }
+
+  if (modality === '2d' && allowClinicalContext && context?.phase !== undefined && context.phaseMarks) {
+    // Promote 2D measurements whose graded cardiac phase window matches the frozen frame (e.g.
+    // DTSVI/AI AP on ES PLAX, TSVI ⌀ in mid-systole, VTS Simpson/Vol AI/Área AD in ES/pre-opening).
+    const marks = context.phaseMarks;
+    const ph = context.phase;
+    ordered = [
+      ...ordered.filter((spec) => specMatchesFramePhase(spec, ph, marks)),
+      ...ordered.filter((spec) => !specMatchesFramePhase(spec, ph, marks)),
+    ];
   }
 
   if (modality === 'color') {
@@ -408,11 +442,26 @@ export function contextualSpecs(
           .map((id) => ordered.find((spec) => spec.id === id))
           .filter((spec): spec is MeasurementSpec => spec !== undefined);
         if (mrOnly.length > 0) ordered = mrOnly;
-      } else if (context.phase !== undefined && marks) {
-        ordered = [
-          ...ordered.filter((spec) => inPhaseWindow(spec.phase, context.phase!, marks) === true),
-          ...ordered.filter((spec) => inPhaseWindow(spec.phase, context.phase!, marks) !== true),
-        ];
+      } else {
+        // When no aortic regurgitant neck is visible on an evaluated frame, suppress VC IAo in
+        // systole (and in diastole when not required) so non-AR systolic/diastolic Color frames do
+        // not advertise AR vena contracta; in diastole without mitralNeck, suppress VC IM while
+        // keeping PISA IM available so FrozenMeasureStrip can show off-phase PISA guidance.
+        const reqSet = new Set(requiredIds);
+        if (context.aorticNeck === null && ((inSystole === true && inDiastole !== true) || (inDiastole === true && !reqSet.has('ar-vena-contracta')))) {
+          const withoutAr = ordered.filter((spec) => !COLOR_AR_IDS.has(spec.id));
+          if (withoutAr.length > 0) ordered = withoutAr;
+        }
+        if (context.mitralNeck === null && !pisaPrepared && inDiastole === true && inSystole !== true) {
+          const withoutVcIm = ordered.filter((spec) => spec.id !== 'mr-vena-contracta');
+          if (withoutVcIm.length > 0) ordered = withoutVcIm;
+        }
+        if (context.phase !== undefined && marks) {
+          ordered = [
+            ...ordered.filter((spec) => inPhaseWindow(spec.phase, context.phase!, marks) === true),
+            ...ordered.filter((spec) => inPhaseWindow(spec.phase, context.phase!, marks) !== true),
+          ];
+        }
       }
     }
   }
@@ -453,6 +502,7 @@ export function frozenImageSpecs(
               invert: Boolean(hud.acquisition.spectral?.invert),
             }
           : null,
+      anatomicalMmode: Boolean(hud.strip.anatomical || hud.acquisition.anatomicalMmode?.enabled),
     },
   );
 }
