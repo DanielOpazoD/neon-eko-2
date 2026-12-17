@@ -8,10 +8,11 @@ import { pulmonaryHypertensionRvCase } from './pulmonary-hypertension-rv';
 import { pericardialEffusionTamponadeCase } from './pericardial-effusion-tamponade';
 import { aorticRegurgitationSevereCase } from './aortic-regurgitation-severe';
 import { mitralStenosisSevereCase } from './mitral-stenosis-severe';
+import { hfpefConcentricLvhCase } from './hfpef-concentric-lvh';
 import type { CaseDefinition, CaseDefinitionInput } from './schema';
 import { normalizeCase } from './normalizeCase';
 
-/** Clinical case catalogue (1 normal reference + 9 distinct pathological phenotypes). */
+/** Clinical case catalogue (1 normal reference + 10 distinct pathological phenotypes). */
 export const CASE_INPUTS: CaseDefinitionInput[] = [
   normalExcellentCase,
   hfrefSevereMrCase,
@@ -23,6 +24,7 @@ export const CASE_INPUTS: CaseDefinitionInput[] = [
   pericardialEffusionTamponadeCase,
   aorticRegurgitationSevereCase,
   mitralStenosisSevereCase,
+  hfpefConcentricLvhCase,
 ];
 
 export function listCases(): { id: string; title: string; difficulty: number }[] {

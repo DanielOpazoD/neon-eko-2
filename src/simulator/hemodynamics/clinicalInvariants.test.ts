@@ -41,7 +41,7 @@ function truthFor(caseOrId: string | CaseDefinition): StructuredEchoTruth {
 }
 
 test('all clinical cases produce finite, physiologically consistent hemodynamic ground truth', () => {
-  assert.equal(CASE_INPUTS.length, 10, 'expected 10 clinical cases');
+  assert.equal(CASE_INPUTS.length, 11, 'expected 11 clinical cases');
   for (const input of CASE_INPUTS) {
     const t = truthFor(input.id);
     assert.ok(Number.isFinite(t.bsaM2) && t.bsaM2 > 1.0 && t.bsaM2 < 3.0, `${input.id}: BSA`);

@@ -521,7 +521,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       return run;
     };
     const cases = CASE_INPUTS.map((c) => ({ id: c.id, depthCm: c.id === 'normal-excellent-window' ? 16 : 18 }));
-    assert.equal(cases.length, 10);
+    assert.equal(cases.length, 11);
 
     for (const { id: caseId, depthCm } of cases) {
       const a4cRun = laFocusedCine(caseId, 'a4c', depthCm);

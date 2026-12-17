@@ -6,7 +6,7 @@ import { buildHeartFrame, heartDirToTorso, heartToTorso, torsoToHeart } from './
 
 test('buildHeartFrame constructs an orthonormal right-handed basis for every clinical case', () => {
   const cases = listCases();
-  assert.equal(cases.length, 10);
+  assert.equal(cases.length, 11);
 
   for (const meta of cases) {
     const c = loadCaseById(meta.id);

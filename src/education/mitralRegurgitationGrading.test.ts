@@ -68,6 +68,7 @@ const CASE_MR_GRADE: Record<string, ValveGrade | null> = {
   'pericardial-effusion-tamponade': null,
   'aortic-regurgitation-severe': null,
   'mitral-stenosis-severe': null,
+  'hfpef-concentric-lvh': null,
 };
 
 const SPANISH: Record<ValveGrade, string> = {

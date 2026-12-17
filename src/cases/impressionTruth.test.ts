@@ -151,7 +151,7 @@ describe('the case conclusions cite the model', () => {
     }
     assert.deepEqual(
       lvhIds.sort(),
-      ['aortic-regurgitation-severe', 'aortic-stenosis-severe', 'mvp-primary-mr'],
+      ['aortic-regurgitation-severe', 'aortic-stenosis-severe', 'hfpef-concentric-lvh', 'mvp-primary-mr'],
     );
   });
 });
