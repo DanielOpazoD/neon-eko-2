@@ -120,6 +120,9 @@ export const LEAFLET_DIFFUSE_FLOOR = 0.48;
 // Open aortic cusps lie nearly parallel to the apical beam (A3C/A5C systole) where coherent
 // specular reflection vanishes; their fibrous bellies retain diffuse return at grazing incidence.
 export const AV_GRAZING_DIFFUSE_BOOST = 2.0;
+// Open mitral leaflets form an axial funnel in PSAX-MV (diastole) where the beam grazes the anterior
+// belly nearly tangentially; preserve central-plane diffuse return without side-plane blood bleed.
+export const MV_GRAZING_DIFFUSE_BOOST = 1.65;
 /** Coherent (specular) echo at the interface sample: two-regime Kirchhoff/Beckmann law × partition-of-unity tent. */
 export const SPECULAR_GAIN = 1.0;
 /** Harmonic imaging factor on the specular echo. */
@@ -301,15 +304,23 @@ export function secOrificeKeep(shear: number, d2: number): number {
 /** Lattice offsets of the heterogeneity noise (material coordinates · HETERO_FREQ + offset). */
 export const HETERO_OFFSET: readonly [number, number, number] = [5.3, 1.7, 9.1];
 /**
- * Calcified tissue adds bright, grainy backscatter: gain · (base + amp · lattice(m · freq + offset)). Soft tissue against
- * hydroxyapatite reflects far more than against fibrous tissue; with 1.5 the closed severely stenotic valve read darker
- * than a healthy one (decision 266).
+ * Calcified tissue adds bright, nodular backscatter: gain · (base + amp · calciumNodule(lattice(m · freq + offset))).
+ * Soft tissue against hydroxyapatite reflects far more than against fibrous tissue; with 1.5 the closed severely
+ * stenotic valve read darker than a healthy one (decision 266). `calciumNodule` expands trilinear noise smoothly
+ * across [0, 1] while preserving exact symmetry around 0.5 (E = 0.5). With base = 0.26 and amp = 1.28 (mean linear
+ * factor = 0.90, peak/valley ratio = 5.9× ≈ 15.4 dB at freq = 6.5 / ~1.5 mm nodules), focal hydroxyapatite nodules
+ * stand out cleanly over fibrous cusps while keeping HIGH 3-plane elevation blood cavity spillover bounded.
  */
 export const CALCIUM_GAIN = 7.8;
-export const CALCIUM_BASE = 0.6;
-export const CALCIUM_AMP = 0.8;
-export const CALCIUM_FREQ = 6;
+export const CALCIUM_BASE = 0.26;
+export const CALCIUM_AMP = 1.28;
+export const CALCIUM_FREQ = 6.5;
 export const CALCIUM_OFFSET: readonly [number, number, number] = [3.3, 1.1, 9.2];
+
+export function calciumNodule(noise: number): number {
+  const u = Math.max(0, Math.min(1, (noise - 0.22) / 0.56));
+  return u * u * (3 - 2 * u);
+}
 /**
  * Elevational slice side-plane weights for the 3-plane slice-thickness average (Pass B / sliceRenderer):
  * at ±sliceHalfWidthCm (±FWHM/2 of the fundamental Gaussian beam), fundamental takes 0.25/0.50/0.25 while
@@ -894,6 +905,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
+  MV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
   SPECULAR_GAIN,
   SPECULAR_HARMONIC,

@@ -659,4 +659,9 @@ float transducerRingdown(float rCm) {
   float wave = cos((PI * rCm) / RINGDOWN_PERIOD_CM);
   return RINGDOWN_GAIN * env * (0.28 + 0.72 * wave * wave);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: calciumNodule
+float calciumNodule(float noise) {
+  float u = clamp((noise - 0.22) / 0.56, 0.0, 1.0);
+  return u * u * (3.0 - 2.0 * u);
+}
 `;

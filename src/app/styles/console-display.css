@@ -583,6 +583,15 @@
   text-align: right;
   line-height: 1.45;
 }
+/* In split strip modes (PW/CW/TDI/M/CMM) the 2D sector occupies the top 40%, so the 5 cm depth
+   tick sits near y ≈ 78–88 px: tighten top-right telemetry so the view chip stays well above 5 cm. */
+.hud-tr.hud-tr-strip {
+  top: 6px;
+  right: 10px;
+  gap: 1px;
+  line-height: 1.22;
+  font-size: 11px;
+}
 .hud-box > .hud-warn {
   color: rgba(245, 194, 107, 0.78);
   background: transparent;

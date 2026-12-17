@@ -129,8 +129,10 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float g2 = grazing * grazing;
     float avGrazing = uElevK == 0.0 && structure == S_AV
       ? AV_GRAZING_DIFFUSE_BOOST * clamp(AV_OPEN, 0.0, 1.0) * g2 * g2 : 0.0;
+    float mvGrazing = uElevK == 0.0 && (structure == S_MV_ANT || structure == S_MV_POST)
+      ? MV_GRAZING_DIFFUSE_BOOST * clamp(MVL_OPEN, 0.0, 1.0) * g2 * g2 : 0.0;
     sigma *= rightWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
-                       : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing;
+                       : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing + mvGrazing;
     if (annulus) {
       float soft = softMitralAnnulusShare(MV_CALC);
       sigma = mix(sigma, mitralAnnulusBackscatter(sdf, uTissue[T_MYO].x, props.x), soft);
@@ -164,7 +166,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   } else if (applyMyoIb) {
     sigma *= MYO_IB;
   }
-  if (extra > 0.0) sigma += extra * CALCIUM_GAIN * (CALCIUM_BASE + CALCIUM_AMP * lat(m * CALCIUM_FREQ + CALCIUM_OFFSET, 1));
+  if (extra > 0.0) sigma += extra * CALCIUM_GAIN * (CALCIUM_BASE + CALCIUM_AMP * calciumNodule(lat(m * CALCIUM_FREQ + CALCIUM_OFFSET, 1)));
   specular = 0.0;
   if (props.y > 0.0) {
     float dr = DEPTH / SAMPLES;

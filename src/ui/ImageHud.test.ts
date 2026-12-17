@@ -99,4 +99,28 @@ describe('HUD dynamic range on a frozen image', () => {
         staged(useHudStore, { hud: frozenHud(m) }, () => assert.match(render(), /DR 50/, m));
     });
   });
+
+  it('applies compact .hud-tr-strip class only on split strip modalities (live and frozen) so top-right telemetry clears the 5 cm tick', () => {
+    for (const m of ['2d', 'color'] as const) {
+      staged(useSimStore, { modality: m }, () => {
+        assert.doesNotMatch(render(), /hud-tr-strip/, `live ${m} should not use hud-tr-strip`);
+      });
+    }
+    for (const m of ['m-mode', 'cmm', 'pw', 'cw', 'tdi'] as const) {
+      staged(useSimStore, { modality: m }, () => {
+        assert.match(render(), /class="hud-box hud-tr hud-tr-strip"/, `live ${m} should use hud-tr-strip`);
+      });
+    }
+    // Frozen modality overrides live modality
+    staged(useSimStore, { modality: '2d' }, () => {
+      staged(useHudStore, { hud: frozenHud('pw') }, () => {
+        assert.match(render(), /class="hud-box hud-tr hud-tr-strip"/, 'frozen PW over live 2D must use hud-tr-strip');
+      });
+    });
+    staged(useSimStore, { modality: 'pw' }, () => {
+      staged(useHudStore, { hud: frozenHud('2d') }, () => {
+        assert.doesNotMatch(render(), /hud-tr-strip/, 'frozen 2D over live PW must not use hud-tr-strip');
+      });
+    });
+  });
 });

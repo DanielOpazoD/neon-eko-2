@@ -27,40 +27,101 @@ function tipFor(el: HTMLElement): Tip | null {
   return { text, keys, x: r.left + r.width / 2, y: above ? r.top - GAP : r.bottom + GAP, above };
 }
 
+const INTERACTIVE_SELECTOR = 'button, input, select, textarea, a[href], [role="slider"], [role="button"], [role="switch"]';
+const DISABLED_SELECTOR = ':disabled, [aria-disabled="true"]';
+const ENABLED_CONTROL_SELECTOR =
+  'button:not(:disabled):not([aria-disabled="true"]), input:not(:disabled):not([aria-disabled="true"]), select:not(:disabled):not([aria-disabled="true"]), textarea:not(:disabled):not([aria-disabled="true"]), [role="slider"]:not([aria-disabled="true"]), [role="button"]:not([aria-disabled="true"]), [role="switch"]:not([aria-disabled="true"])';
+
+export interface TipTargetLike {
+  matches(selector: string): boolean;
+  closest(selector: string): unknown;
+  querySelector(selector: string): unknown;
+}
+
+/**
+ * True when a tooltip target is disabled directly, lies inside a disabled ancestor (`fieldset:disabled` /
+ * `aria-disabled="true"`), or is a wrapper container (e.g. `RotationDial`, `Slider`, `Toggle`) whose interactive
+ * controls are all disabled.
+ */
+export function isDisabledTipTarget(el: TipTargetLike): boolean {
+  if (el.closest(DISABLED_SELECTOR)) return true;
+  if (!el.matches(INTERACTIVE_SELECTOR)) {
+    return el.querySelector(DISABLED_SELECTOR) !== null && el.querySelector(ENABLED_CONTROL_SELECTOR) === null;
+  }
+  return false;
+}
+
 export function TooltipLayer() {
   const [tip, setTip] = useState<Tip | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const target = useRef<HTMLElement | null>(null);
   const timer = useRef<number | null>(null);
+  const keyTimer = useRef<number | null>(null);
   /** when the pointer last went down: the focus a click gives its button is not a reason to show the tip */
   const lastPointerDown = useRef(-Infinity);
 
   useEffect(() => {
+    let targetObs: MutationObserver | null = null;
+    const stopObserving = () => {
+      targetObs?.disconnect();
+      targetObs = null;
+    };
     const clear = () => {
       if (timer.current !== null) {
         clearTimeout(timer.current);
         timer.current = null;
       }
+      if (keyTimer.current !== null) {
+        clearTimeout(keyTimer.current);
+        keyTimer.current = null;
+      }
     };
     const hide = () => {
       clear();
+      stopObserving();
       target.current?.removeAttribute('aria-describedby');
       target.current = null;
       setTip(null);
     };
     const arm = (el: HTMLElement, delay: number) => {
+      if (isDisabledTipTarget(el)) return;
       if (el === target.current) return;
       clear();
+      stopObserving();
       target.current?.removeAttribute('aria-describedby');
+      setTip(null);
       target.current = el;
+      if (typeof MutationObserver !== 'undefined') {
+        targetObs = new MutationObserver(() => {
+          const cur = target.current;
+          if (!cur || !cur.isConnected || isDisabledTipTarget(cur)) {
+            hide();
+            return;
+          }
+          const updated = tipFor(cur);
+          if (!updated) {
+            hide();
+            return;
+          }
+          setTip((prev) => (prev ? { ...prev, text: updated.text, keys: updated.keys } : prev));
+        });
+        targetObs.observe(el, {
+          attributes: true,
+          subtree: !el.matches(INTERACTIVE_SELECTOR),
+          attributeFilter: ['disabled', 'aria-disabled', 'data-tip', 'data-tip-key'],
+        });
+      }
       timer.current = window.setTimeout(() => {
         timer.current = null;
-        if (!el.isConnected) {
-          target.current = null;
+        if (!el.isConnected || isDisabledTipTarget(el)) {
+          hide();
           return;
         }
         const t = tipFor(el);
-        if (!t) return;
+        if (!t) {
+          hide();
+          return;
+        }
         el.setAttribute('aria-describedby', 'app-tooltip');
         setTip(t);
       }, delay);
@@ -103,11 +164,14 @@ export function TooltipLayer() {
       // a key can change what the element says (Space turns «Congelar» into «Reanudar»): read it again once React
       // has drawn it. Also on the release: on the scanner's screen the press of Space never gets here, the freeze key
       // takes it (decision 244)
-      window.setTimeout(() => {
+      if (keyTimer.current !== null) clearTimeout(keyTimer.current);
+      keyTimer.current = window.setTimeout(() => {
+        keyTimer.current = null;
         const el = target.current;
-        if (!el?.isConnected) return;
+        if (!el?.isConnected || isDisabledTipTarget(el)) return hide();
         const t = tipFor(el);
-        if (t) setTip((prev) => (prev ? { ...prev, text: t.text, keys: t.keys } : prev));
+        if (!t) return hide();
+        setTip((prev) => (prev ? { ...prev, text: t.text, keys: t.keys } : prev));
       }, 0);
     };
     document.addEventListener('pointerover', onOver);
@@ -120,6 +184,9 @@ export function TooltipLayer() {
     window.addEventListener('scroll', hide, true);
     return () => {
       clear();
+      stopObserving();
+      target.current?.removeAttribute('aria-describedby');
+      target.current = null;
       document.removeEventListener('pointerover', onOver);
       document.removeEventListener('pointerout', onOut);
       document.removeEventListener('focusin', onFocusIn);
