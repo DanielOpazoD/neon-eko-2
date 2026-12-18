@@ -632,6 +632,18 @@ float elevSideWeightAt(float harm, float rCm) {
   float s = t * t * (3.0 - 2.0 * t);
   return ELEV_SIDE_WEIGHT_THI_NEAR + (ELEV_SIDE_WEIGHT_THI - ELEV_SIDE_WEIGHT_THI_NEAR) * s;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: myoCvibAniso
+float myoCvibAniso(float longAxisCos) {
+  float a = abs(longAxisCos);
+  float c = a > 0.0 ? (a < 1.0 ? a : 1.0) : 0.0;
+  return 1.0 - (1.0 - MYO_CVIB_APICAL_RETAIN) * c * c;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: lvApicalSheetGain
+float lvApicalSheetGain(float longAxisCos) {
+  float a = abs(longAxisCos);
+  float c = a > 0.0 ? (a < 1.0 ? a : 1.0) : 0.0;
+  return pow(10.0, (MYO_LONG_SHEET_DB * c * c) / 20.0);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: myoCvibGain
 float myoCvibGain(float contraction, float segMotion) {
   float c = clamp(contraction, 0.0, 1.0);
