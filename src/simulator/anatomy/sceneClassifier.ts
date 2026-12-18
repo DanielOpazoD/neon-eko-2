@@ -5,6 +5,7 @@ import {
   EFFUSION_CHEST_WALL_SHARE,
   isAnteriorLung,
   leftPosteriorPleuralRecess,
+  skinNormal,
   skinZ,
 } from '@/simulator/anatomy/thoraxModel';
 import { PERICARDIUM_CM } from '@/simulator/anatomy/classify/pericardium';
@@ -68,9 +69,10 @@ export function sceneClassifier(scene: {
         q.tissue = Tissue.Pericardium;
         q.structure = Structure.Pericardium;
         q.sdf = -Math.min(t, PERICARDIUM_CM - t);
-        q.nx = hf.ex.z;
-        q.ny = hf.ey.z;
-        q.nz = hf.ez.z;
+        const sn = skinNormal(thorax, px, py);
+        q.nx = sn.x * hf.ex.x + sn.y * hf.ex.y + sn.z * hf.ex.z;
+        q.ny = sn.x * hf.ey.x + sn.y * hf.ey.y + sn.z * hf.ey.z;
+        q.nz = sn.x * hf.ez.x + sn.y * hf.ez.y + sn.z * hf.ez.z;
         q.mx = hx;
         q.my = hy;
         q.mz = hz;

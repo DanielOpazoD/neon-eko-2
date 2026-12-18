@@ -68,6 +68,13 @@ float skinZ(float x, float y) {
   if (y < -8.0) z -= TH_ABD * (-8.0 - y);
   return z;
 }
+// Curved anterior chest-wall outward normal (mirrors thoraxModel.ts skinNormal)
+vec3 skinNormal(float x, float y) {
+  float h = 0.05;
+  float dzdx = (skinZ(x + h, y) - skinZ(x - h, y)) / (2.0 * h);
+  float dzdy = (skinZ(x, y + h) - skinZ(x, y - h)) / (2.0 * h);
+  return normalize(vec3(-dzdx, -dzdy, 1.0));
+}
 float liverDomeY(float x, float z) {
   float ex = (x + 2.0) / 7.0, ez = (z + 7.0) / 8.0;
   return -8.5 + 3.5 * max(0.0, 1.0 - ex * ex - ez * ez) + TH_DIAPH;

@@ -763,6 +763,7 @@ export class StripEngine {
       y: beam.forward.y * ct + beam.lateral.y * sn,
       z: beam.forward.z * ct + beam.lateral.z * sn,
     };
+    const colDtS = cps > 0 ? 1 / cps : 0;
     for (const timeS of times) {
       const tMoment = performance.now();
       const moment = ctx.moment(timeS);
@@ -782,6 +783,7 @@ export class StripEngine {
         this.flowSample,
         this.tissueSample,
         this.stepTiming,
+        colDtS,
       );
       this.velocityRanges.set(range, col * 2);
       if (origins) this.cwOrigins[col] = origins;

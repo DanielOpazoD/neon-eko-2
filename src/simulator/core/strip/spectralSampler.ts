@@ -217,6 +217,8 @@ export interface SpectralSampleOptions {
     origins: Float32Array,
     range: readonly [number, number],
   ) => void;
+  /** Sweep column duration (s) for sub-column valve-click peak integration (0 = point sample). */
+  colDtS?: number;
 }
 
 /** Sample one spectral Doppler column (PW, CW or TDI) at a given cardiac phase and time instant. */
@@ -528,8 +530,15 @@ export function sampleSpectralColumn(
       (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z,
       (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z,
     ];
+    // When populating the 1/192 CW phase-bin cache (`onRawCw`), widen the pre-filter by the full ±6 ms
+    // column-span cap plus one full phase-bin width (`rrS / 192`) so cached `clickPoints` retain every valve
+    // point reachable from any shifted phase or slower sweep / narrower viewport within that bin; the final
+    // click weight (line 650) and cache hits always evaluate with exact `colDtS` and `extraSlackS = 0`.
+    const cachingCw = isCw && Boolean(options?.onRawCw);
+    const preFilterDtS = cachingCw ? 0.012 : (options?.colDtS ?? 0);
+    const preFilterSlackS = cachingCw ? ctx.tables.rrS / 192 : 0;
     if (
-      valveClickWeight(ctx.heart, hp, ctx.tables, phase * ctx.tables.rrS, point) === 0 ||
+      valveClickWeight(ctx.heart, hp, ctx.tables, phase * ctx.tables.rrS, point, undefined, preFilterDtS, preFilterSlackS) === 0 ||
       received(r) === 0
     )
       return;
@@ -649,8 +658,9 @@ export function sampleSpectralColumn(
         clickPoints,
         { x: dhx, y: dhy, z: dhz },
         clickPowers,
+        options?.colDtS ?? 0,
       )
-    : { weight: 0, direction: 0 };
+    : { weight: 0, instantWeight: 0, direction: 0 };
   if (timing) timing.valveClicksMs += performance.now() - tClicks;
 
   if (aliasing) {
@@ -692,6 +702,7 @@ export function sampleSpectralColumn(
       isTdi ? TDI_DISPLAY_POWER : 3.2,
       LVOT_DIFFUSE_DISPLAY_POWER * lvotReturnPower,
       txPower,
+      clickSig.instantWeight,
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   } else {
@@ -726,6 +737,7 @@ export function sampleSpectralColumn(
       1,
       0,
       txPower,
+      clickSig.instantWeight,
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   }

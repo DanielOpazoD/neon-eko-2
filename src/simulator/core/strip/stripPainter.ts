@@ -234,6 +234,19 @@ function spectralRgbLut(tintMap?: ResolvedStripTint): Uint8Array {
   return lut;
 }
 
+/** Hairline zero-velocity baseline alpha blend (lets valve clicks/crossings breathe through while preserving ≥3.5:1 dark-room contrast). */
+export const SPECTRAL_BASELINE_ALPHA = 0.58;
+const SPECTRAL_BASELINE_RGB: readonly [number, number, number] = [108, 192, 108];
+
+function blendSpectralBaselinePixel(buf: Uint8ClampedArray, offset: number): void {
+  const a = SPECTRAL_BASELINE_ALPHA;
+  const inv = 1 - a;
+  buf[offset] = Math.round(SPECTRAL_BASELINE_RGB[0] * a + buf[offset]! * inv);
+  buf[offset + 1] = Math.round(SPECTRAL_BASELINE_RGB[1] * a + buf[offset + 1]! * inv);
+  buf[offset + 2] = Math.round(SPECTRAL_BASELINE_RGB[2] * a + buf[offset + 2]! * inv);
+  buf[offset + 3] = 255;
+}
+
 /**
  * Paint a single column of the cached spectral strip RGBA buffer (`cols × map.rows`) at the spectral gain `gainDb`.
  * Produces bit-exact pixels matching `renderSpectralStripRgba` when `cols === W`.
@@ -255,13 +268,6 @@ export function paintSpectralStripColumn(
   const base = col * SPECTRAL_BINS;
   for (let y = 0; y < rows; y++) {
     const o = (y * cols + col) * 4;
-    if (y === ybRel) {
-      img[o] = 90;
-      img[o + 1] = 160;
-      img[o + 2] = 90;
-      img[o + 3] = 255;
-      continue;
-    }
     const v0 = spectralDisplayLevel(stripDisplay[base + b0[y]!] ?? 0, gainDb);
     const v1 = spectralDisplayLevel(stripDisplay[base + b1[y]!] ?? 0, gainDb);
     const v = applySpectralRejectCurve(v0 * fy0[y]! + v1 * fy[y]!, r);
@@ -270,6 +276,7 @@ export function paintSpectralStripColumn(
     img[o + 1] = lut[l + 1]!;
     img[o + 2] = lut[l + 2]!;
     img[o + 3] = 255;
+    if (y === ybRel) blendSpectralBaselinePixel(img, o);
   }
 }
 
@@ -340,10 +347,7 @@ export function renderSpectralStripRgba(
   const yb = y0 + Math.round((vMax / (vMax - vMin)) * h);
   if (yb >= y0 && yb < Math.min(H, y0 + h)) {
     for (let x = 0; x < W; x++) {
-      const o = (yb * W + x) * 4;
-      rgba[o] = 90;
-      rgba[o + 1] = 160;
-      rgba[o + 2] = 90;
+      blendSpectralBaselinePixel(rgba, (yb * W + x) * 4);
     }
   }
   return { vMin, vMax };
