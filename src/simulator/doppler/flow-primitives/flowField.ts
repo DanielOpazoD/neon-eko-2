@@ -689,9 +689,9 @@ export function sampleFlow(
       const reach = rho < jetReach(rHalf, sShear, shear);
       const asSev = isStenotic ? smoothstep(2.0, 0.65, p.avAreaCm2) : 0;
       const samActive = p.lvotObstruction ? smoothstep(0.12, 0.65, narrowPeak) : 0;
-      const rSinus = p.avR * 1.42;
+      const rSinus = p.avR * 1.62;
       const rSamSinus = p.avR * 1.58;
-      const inSinusPlume = isStenotic && tAv > 0.18 && tAv < 3.4 && rho < rSinus;
+      const inSinusPlume = isStenotic && tAv > 0.04 && tAv < 3.4 && rho < rSinus;
       const rSamMax = rLvot * 1.15 + (rSamSinus - rLvot * 1.15) * smoothstep(-0.15, 0.35, tAv);
       const inSamPlume =
         samActive > 0.05 && tAv > LVOT_OBSTRUCTION_T - 0.05 && tAv < 2.6 && rho < rSamMax;
@@ -707,14 +707,18 @@ export function sampleFlow(
           ? v * radialCore * jetProfile(rho, rHalf, sShear, shear) * fadeOut(tAv, 3.8, 5.4)
           : 0;
         // Post-stenotic sinus shear-layer entrainment plume around the narrow vena contracta core
-        // (strictly slower than the central jet so CW Vmax/VTI remains 100% invariant).
+        // (fills both canonical and -4.25° anatomical A5C aortic sinuses with turbulent mosaic while
+        // staying strictly slower than the centerline jet so CW Vmax/VTI at rho = 0 remains 100% invariant).
         let vEddy = 0;
+        let eddyEnv = 0;
         if (inSinusPlume) {
-          const eddyEnv =
-            smoothstep(0.18, 0.65, tAv) *
+          eddyEnv =
+            smoothstep(0.04, 0.32, tAv) *
             fadeOut(tAv, 2.4, 3.4) *
-            (1 - smoothstep(rSinus * 0.68, rSinus, rho));
-          vEddy = (qao / areaAsc / 100) * (0.45 + 0.55 * asSev) * eddyEnv;
+            (1 - smoothstep(rSinus * 0.8, rSinus, rho));
+          const vBaseAs = (qao / areaAsc / 100) * (0.55 + 0.65 * asSev);
+          const vJetEntrain = 0.32 * asSev * (qao / p.avAreaCm2 / 100);
+          vEddy = Math.max(vBaseAs, vJetEntrain) * eddyEnv;
         }
         // Post-SAM turbulent shear envelope carrying mosaic from the subaortic LVOT across the normal
         // aortic cusps into the proximal sinuses of Valsalva (strictly slower than centerline vJet so
@@ -793,7 +797,7 @@ export function sampleFlow(
               : 0;
         const eddyTurb =
           vEddy > vTract && inSinusPlume
-            ? 0.42 + 0.3 * asSev
+            ? (0.46 + 0.28 * asSev) * smoothstep(0.05, 0.3, eddyEnv)
             : vSamEddy > 0 && inSamPlume
               ? (0.48 + 0.26 * samActive) * smoothstep(0.05, 0.35, samEnv)
               : 0;
