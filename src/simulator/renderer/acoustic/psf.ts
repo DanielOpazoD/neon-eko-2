@@ -53,9 +53,12 @@ const FWHM_TO_SIGMA = 1 / (2 * Math.sqrt(2 * Math.log(2)));
 export const PSF_AXIAL_SCALE = 0.95;
 export const PSF_LATERAL_SCALE = 1;
 
-/** Axial resolution (FWHM of the pulse envelope, mm): about two cycles; harmonic imaging trades a little axial resolution. */
+/** Pulse-envelope stretch under wideband cardiac Tissue Harmonic Imaging (shared with `colePsf.ts`). */
+export const HARMONIC_AXIAL_STRETCH = 1.04;
+
+/** Axial resolution (FWHM of the pulse envelope, mm): about two cycles; wideband cardiac THI preserves crisp axial grain. */
 export function axialFwhmMm(frequencyMHz: number, harmonics: boolean): number {
-  return 0.77 * (2.5 / frequencyMHz) * (harmonics ? 1.15 : 1) * PSF_AXIAL_SCALE;
+  return 0.77 * (2.5 / frequencyMHz) * (harmonics ? HARMONIC_AXIAL_STRETCH : 1) * PSF_AXIAL_SCALE;
 }
 
 /**

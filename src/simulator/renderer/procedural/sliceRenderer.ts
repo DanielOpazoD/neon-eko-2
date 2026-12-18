@@ -68,9 +68,12 @@ import {
   HETERO_FREQ,
   HETERO_DB_CARDIAC_FIBROUS,
   lvMyoHeteroDb,
+  lvMyoFineDb,
   LIVER_FINE_DB,
   LIVER_FINE_FREQ,
   LIVER_FINE_OFFSET,
+  MYO_FINE_FREQ,
+  MYO_FINE_OFFSET,
   lungClutterDecay,
   MITRAL_ANNULUS_BLOOD_SPECULAR,
   mitralAnnulusBackscatter,
@@ -104,6 +107,8 @@ import {
   pleuralCoherence,
   pleuralIncidenceCos,
   transducerRingdown,
+  ringdownMod,
+  RINGDOWN_CM,
   focusingGain,
   membraneWeight,
   coaptationWeight,
@@ -153,6 +158,7 @@ const [PIA_X, PIA_Y, PIA_Z] = PHASOR_IM_A;
 const [PIB_X, PIB_Y, PIB_Z] = PHASOR_IM_B;
 const [HET_X, HET_Y, HET_Z] = HETERO_OFFSET;
 const [LIVER_FX, LIVER_FY, LIVER_FZ] = LIVER_FINE_OFFSET;
+const [MYO_FX, MYO_FY, MYO_FZ] = MYO_FINE_OFFSET;
 const [GR_X, GR_Y, GR_Z] = GRAIN_OFFSET;
 const [CAL_X, CAL_Y, CAL_Z] = CALCIUM_OFFSET;
 const [CRB_X, CRB_Y] = CLUTTER_RE_B;
@@ -769,6 +775,17 @@ export class ProceduralSliceRenderer implements RendererBackend {
             latB,
           );
           contrastDb += (fine - 0.5) * LIVER_FINE_DB;
+        } else if (isLvMyo) {
+          const fineDb = lvMyoFineDb(myoIb);
+          if (fineDb > 0) {
+            const fine = latticeNoise3(
+              hx * MYO_FINE_FREQ + MYO_FX,
+              hy * MYO_FINE_FREQ + MYO_FY,
+              hz * MYO_FINE_FREQ + MYO_FZ,
+              latB,
+            );
+            contrastDb += (fine - 0.5) * fineDb;
+          }
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= materialGain;
@@ -915,7 +932,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
           sIm += cm * ci * incAxial;
         }
       }
-      const ringDown = transducerRingdown(rBeam);
+      const ringDown =
+        rBeam < RINGDOWN_CM
+          ? transducerRingdown(rBeam) *
+            ringdownMod(harm ? 1 : 0, ctx.spec.lines > 1 ? (li / (ctx.spec.lines - 1)) * 2 - 1 : 0)
+          : 0;
       if (ringDown > 0) sRe += ringDown * kFrame.smooth * latCoh * transmission;
 
       re[si] = sRe;
@@ -1011,6 +1032,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         : lk.specular
       : 1;
     const { heart } = ctx.scene;
+    // Hoist loop-invariant near-field ring-down modulation for this scanline (1:1 with GLSL Pass B)
+    const ringdownScale = ringdownMod(
+      harm ? 1 : 0,
+      ctx.spec.lines > 1 ? (li / (ctx.spec.lines - 1)) * 2 - 1 : 0,
+    );
     // the elements' directivity as this line is steered, from the angle the GPU reads packed in float (acoustics.ts)
     const steer = steeringGain(Math.fround(Math.sin(theta)), ctx.steerKTx, ctx.steerKRx);
     // the LV myocardium's backscatter over normal, as an amplitude (decision 267)
@@ -1262,6 +1288,17 @@ export class ProceduralSliceRenderer implements RendererBackend {
             latB,
           );
           contrastDb += (fine - 0.5) * LIVER_FINE_DB;
+        } else if (isLvMyo) {
+          const fineDb = lvMyoFineDb(myoIb);
+          if (fineDb > 0) {
+            const fine = latticeNoise3(
+              hx * MYO_FINE_FREQ + MYO_FX,
+              hy * MYO_FINE_FREQ + MYO_FY,
+              hz * MYO_FINE_FREQ + MYO_FZ,
+              latB,
+            );
+            contrastDb += (fine - 0.5) * fineDb;
+          }
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= materialGain;
@@ -1824,7 +1861,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const cx = ox * CLUTTER_FREQ + li * CLUTTER_LINE_FREQ,
         cy = oy * CLUTTER_FREQ + oz * CLUTTER_FREQ,
         cz = r * SCATTER_FREQ;
-      const ringDown = transducerRingdown(r); // concentric near-field transducer ring-down
+      const ringDown = r < RINGDOWN_CM ? transducerRingdown(r) * ringdownScale : 0; // concentric near-field transducer ring-down
       if (line && lk) {
         if (cm > 0) {
           const isBlood = tissue === Tissue.Blood;

@@ -6,7 +6,7 @@
  * dynamic receive at F/1, no apodization.
  *
  * Axially, the envelope of the Field II pulse-echo pulse (a two-cycle excitation through a two-cycle impulse response),
- * stretched 1.15 times in harmonic imaging as the closed-form PSF assumes. Laterally, at each depth, the narrowband
+ * stretched by `HARMONIC_AXIAL_STRETCH` in harmonic imaging as the closed-form PSF assumes. Laterally, at each depth, the narrowband
  * pulse-echo profile (the transmit field focused on each line times the receive sensitivity; the transmit field squared
  * for a harmonic source received at twice the frequency) with the sign of each lobe, sampled at the line spacing. Both
  * in the table of `psf.ts` (unit energy), so `formEnvelope` applies them as it applies the closed-form ones.
@@ -20,6 +20,7 @@ import {
 import type { PolarFrameSpec } from '../types';
 import {
   APERTURE_MM,
+  HARMONIC_AXIAL_STRETCH,
   LATERAL_TAPS,
   MAX_AXIAL_RADIUS,
   MAX_LATERAL_RADIUS,
@@ -33,8 +34,8 @@ import {
 /** Elements of the reference array, and its receive F-number. */
 export const COLE_ELEMENTS = 64;
 export const COLE_RX_F_NUMBER = 1;
-/** Harmonic imaging lengthens the pulse as the closed-form PSF assumes (`axialFwhmMm`). */
-export const COLE_HARMONIC_AXIAL_STRETCH = 1.15;
+/** Harmonic imaging lengthens the pulse identically to the closed-form PSF (`HARMONIC_AXIAL_STRETCH`). */
+export const COLE_HARMONIC_AXIAL_STRETCH = HARMONIC_AXIAL_STRETCH;
 /** Taps below this fraction of the kernel's peak are left out of its radius. */
 const TAP_FLOOR = 1e-3;
 /** Depths (cm) between which the lateral profile is computed; the samples in between interpolate it. */
