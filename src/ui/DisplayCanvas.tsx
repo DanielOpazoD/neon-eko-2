@@ -2,6 +2,7 @@ import { frameBus } from '@/app/frameBus';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import type { LassoPoint } from '@/app/reviewRegion';
 import {
+  imageAiSegOn,
   imageSegmentsOn,
   imageStructureHoverOn,
   outlinedStructure,
@@ -451,6 +452,14 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         return;
       }
       redrawOverlay();
+      // While frozen, DOM toggles that change .img-seg height (.hud-tl / 17-16 model pill) commit on the next frame
+      if (
+        next.frozen &&
+        imageAiSegOn(next) &&
+        (next.ui.roomMode !== prev.ui.roomMode || next.ui.imageSegments !== prev.ui.imageSegments)
+      ) {
+        requestAnimationFrame(redrawOverlay);
+      }
     });
     // the segment under the pointer in another view (cut map, 3D heart, polar map) is highlighted here too
     const unsubHover = useSegmentHover.subscribe(redrawOverlay);

@@ -1,15 +1,65 @@
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
-import { MOBILE_ECHO_UNET_INT8, type QuantizedLayerSpec } from './mobileEchoUnetWeights';
+import {
+  MOBILE_ECHO_UNET_INT8,
+  type AiViewClass,
+  type QuantizedLayerSpec,
+} from './mobileEchoUnetWeights';
 
-/** Segmentation class indices trained on CAMUS (GE Vivid E95 real human echocardiograms). */
+export type { AiViewClass };
+
+/** 6-class segmentation indices (jointly trained on 1,200 real human CAMUS + EchoTwin HIGH). */
 export const AI_CLASS_BG = 0;
 export const AI_CLASS_LV = 1;
 export const AI_CLASS_MYO = 2;
 export const AI_CLASS_LA = 3;
+export const AI_CLASS_RV = 4;
+export const AI_CLASS_RA = 5;
 
+export const AI_NUM_SEG_CLASSES = MOBILE_ECHO_UNET_INT8.numSegClasses; // 6
+export const AI_NUM_VIEW_CLASSES = MOBILE_ECHO_UNET_INT8.viewNames.length; // 14
 export const AI_INPUT_SIZE = MOBILE_ECHO_UNET_INT8.inputSize; // 96
 const S = AI_INPUT_SIZE;
 const S2 = S * S;
+
+/** Concise Spanish clinical labels for the 14 pixel-only neural view classes. */
+export const AI_VIEW_LABELS: Readonly<Record<AiViewClass, string>> = {
+  plax: 'PLAX',
+  'psax-av': 'PSAX Ao',
+  'psax-mv': 'PSAX VM',
+  'psax-pm': 'PSAX pap.',
+  'psax-apex': 'PSAX ápex',
+  a4c: 'A4C',
+  a5c: 'A5C',
+  a2c: 'A2C',
+  a3c: 'A3C',
+  'rv-focused': 'Apical VD',
+  'subcostal-4c': 'Subcostal 4C',
+  'subcostal-ivc': 'Subcostal VCI',
+  'suprasternal-arch': 'Supraesternal',
+  other: 'Indeterminada',
+};
+
+export type AiSegmentationMode = 'apical-bi' | 'apical-lv' | 'rv-focused' | 'psax' | 'view-only';
+
+/** Map the neural pixel-only view class to its anatomically valid segmentation display mode. */
+export function aiSegModeForView(view: AiViewClass): AiSegmentationMode {
+  switch (view) {
+    case 'a4c':
+    case 'a5c':
+    case 'a3c':
+      return 'apical-bi';
+    case 'a2c':
+      return 'apical-lv';
+    case 'rv-focused':
+      return 'rv-focused';
+    case 'psax-pm':
+    case 'psax-mv':
+    case 'psax-apex':
+      return 'psax';
+    default:
+      return 'view-only';
+  }
+}
 
 /** Analytical tight bounding box of the active ultrasound sector fan in canvas pixels. */
 export interface SectorCropBox {
@@ -17,6 +67,17 @@ export interface SectorCropBox {
   sy: number;
   sw: number;
   sh: number;
+}
+
+/** Analytical visible fraction of the ultrasound sector fan inside `crop` in [0, 1] (detects heavy HD zoom). */
+export function sectorVisibleFraction(
+  sector: SectorMapping & { x?: number; y?: number },
+  crop: SectorCropBox,
+): number {
+  const half = Math.max(0.05, Math.min(Math.PI * 0.49, sector.sectorRad * 0.5));
+  const fullR = Math.max(8, sector.depthCm * sector.pxPerCm);
+  const fullW = Math.max(8, 2 * fullR * Math.sin(half));
+  return Math.max(0, Math.min(1, Math.min(crop.sh / fullR, crop.sw / fullW)));
 }
 
 /** Compute the tight display-canvas bounding box enclosing the ultrasound sector (zero ground-truth anatomy). */
@@ -53,10 +114,19 @@ const B64_LUT = (() => {
   return lut;
 })();
 
-/** Portable, zero-dependency Base64 → signed Int8 → scaled Float32 decoder (Browser + Worker + Node). */
-function decodeInt8Weights(b64: string, scale: number, expectedLen: number): Float32Array {
+/** Portable, zero-dependency Base64 → signed Int8 → per-channel scaled Float32 decoder (Browser + Worker + Node). */
+function decodeInt8WeightsPerChannel(
+  b64: string,
+  wScales: readonly number[],
+  cOut: number,
+  expectedLen: number,
+): Float32Array {
   const out = new Float32Array(expectedLen);
+  const innerSize = Math.max(1, Math.floor(expectedLen / Math.max(1, cOut)));
   let oi = 0;
+  let co = 0;
+  let within = 0;
+  let scale = wScales[0] ?? 0;
   let acc = 0;
   let bits = 0;
   for (let i = 0; i < b64.length && oi < expectedLen; i++) {
@@ -72,49 +142,62 @@ function decodeInt8Weights(b64: string, scale: number, expectedLen: number): Flo
       const u8 = (acc >> bits) & 0xff;
       const i8 = (u8 << 24) >> 24;
       out[oi++] = i8 * scale;
+      within++;
+      if (within === innerSize) {
+        within = 0;
+        co++;
+        scale = wScales[co] ?? 0;
+      }
     }
   }
   return out;
 }
 
-interface CompiledNet {
+interface CompiledNetV2 {
   layers: Record<string, DecodedLayer>;
   // Pre-allocated scratch buffers (zero GC churn per live frame)
   s0: Float32Array; // 16 x 96 x 96
   s1dw: Float32Array; // 16 x 48 x 48
-  s1: Float32Array; // 24 x 48 x 48
-  s2dw: Float32Array; // 24 x 24 x 24
-  s2: Float32Array; // 40 x 24 x 24
-  s3dw: Float32Array; // 40 x 12 x 12
-  s3: Float32Array; // 56 x 12 x 12
-  b1dw: Float32Array; // 56 x 12 x 12
-  b1: Float32Array; // 72 x 12 x 12
-  b2dw: Float32Array; // 72 x 12 x 12
-  b2: Float32Array; // 56 x 12 x 12
-  c2: Float32Array; // 96 x 24 x 24
-  d2dw: Float32Array; // 96 x 24 x 24
-  u2: Float32Array; // 40 x 24 x 24
-  c1: Float32Array; // 64 x 48 x 48
-  d1dw: Float32Array; // 64 x 48 x 48
-  u1: Float32Array; // 24 x 48 x 48
-  c0: Float32Array; // 40 x 96 x 96
-  d0dw: Float32Array; // 40 x 96 x 96
-  u0: Float32Array; // 16 x 96 x 96
-  logits: Float32Array; // 4 x 96 x 96
+  s1: Float32Array; // 32 x 48 x 48
+  s2dw: Float32Array; // 32 x 24 x 24
+  s2: Float32Array; // 48 x 24 x 24
+  s3dw: Float32Array; // 48 x 12 x 12
+  s3: Float32Array; // 72 x 12 x 12
+  b1dw: Float32Array; // 72 x 12 x 12
+  b1: Float32Array; // 96 x 12 x 12
+  b2dw: Float32Array; // 96 x 12 x 12
+  b2: Float32Array; // 72 x 12 x 12
+  viewPool: Float32Array; // 144 ([GAP(72), GMP(72)])
+  viewHid: Float32Array; // 48
+  viewLogits: Float32Array; // 14
+  c2: Float32Array; // 120 x 24 x 24
+  d2dw: Float32Array; // 120 x 24 x 24
+  u2: Float32Array; // 48 x 24 x 24
+  c1: Float32Array; // 80 x 48 x 48
+  d1dw: Float32Array; // 80 x 48 x 48
+  u1: Float32Array; // 32 x 48 x 48
+  c0: Float32Array; // 48 x 96 x 96
+  d0dw: Float32Array; // 48 x 96 x 96
+  u0: Float32Array; // 20 x 96 x 96
+  logits: Float32Array; // 6 x 96 x 96
+  mirrorBuf: Float32Array; // 96 x 96 scratch for invertLR
   maxProb: Float32Array; // 96 x 96 scratch
   visited: Uint8Array; // 96 x 96 scratch
   queue: Int32Array; // 96 x 96 scratch
 }
 
-let cachedNet: CompiledNet | null = null;
+let cachedNet: CompiledNetV2 | null = null;
 
-function getNet(): CompiledNet {
+function getNet(): CompiledNetV2 {
   if (cachedNet) return cachedNet;
   const layers: Record<string, DecodedLayer> = {};
   for (const spec of MOBILE_ECHO_UNET_INT8.layers as readonly QuantizedLayerSpec[]) {
-    const [cOut, cIn, kH, kW] = spec.shape;
+    const cOut = spec.shape[0]!;
+    const cIn = spec.shape[1]!;
+    let totalLen = 1;
+    for (let k = 0; k < spec.shape.length; k++) totalLen *= spec.shape[k]!;
     layers[spec.name] = {
-      w: decodeInt8Weights(spec.wB64, spec.wScale, cOut * cIn * kH * kW),
+      w: decodeInt8WeightsPerChannel(spec.wB64, spec.wScales, cOut, totalLen),
       b: Float32Array.from(spec.bias),
       cOut,
       cIn,
@@ -128,25 +211,29 @@ function getNet(): CompiledNet {
     layers,
     s0: new Float32Array(16 * S2),
     s1dw: new Float32Array(16 * s48),
-    s1: new Float32Array(24 * s48),
-    s2dw: new Float32Array(24 * s24),
-    s2: new Float32Array(40 * s24),
-    s3dw: new Float32Array(40 * s12),
-    s3: new Float32Array(56 * s12),
-    b1dw: new Float32Array(56 * s12),
-    b1: new Float32Array(72 * s12),
-    b2dw: new Float32Array(72 * s12),
-    b2: new Float32Array(56 * s12),
-    c2: new Float32Array(96 * s24),
-    d2dw: new Float32Array(96 * s24),
-    u2: new Float32Array(40 * s24),
-    c1: new Float32Array(64 * s48),
-    d1dw: new Float32Array(64 * s48),
-    u1: new Float32Array(24 * s48),
-    c0: new Float32Array(40 * S2),
-    d0dw: new Float32Array(40 * S2),
-    u0: new Float32Array(16 * S2),
-    logits: new Float32Array(4 * S2),
+    s1: new Float32Array(32 * s48),
+    s2dw: new Float32Array(32 * s24),
+    s2: new Float32Array(48 * s24),
+    s3dw: new Float32Array(48 * s12),
+    s3: new Float32Array(72 * s12),
+    b1dw: new Float32Array(72 * s12),
+    b1: new Float32Array(96 * s12),
+    b2dw: new Float32Array(96 * s12),
+    b2: new Float32Array(72 * s12),
+    viewPool: new Float32Array(144),
+    viewHid: new Float32Array(48),
+    viewLogits: new Float32Array(AI_NUM_VIEW_CLASSES),
+    c2: new Float32Array(120 * s24),
+    d2dw: new Float32Array(120 * s24),
+    u2: new Float32Array(48 * s24),
+    c1: new Float32Array(80 * s48),
+    d1dw: new Float32Array(80 * s48),
+    u1: new Float32Array(32 * s48),
+    c0: new Float32Array(48 * S2),
+    d0dw: new Float32Array(48 * S2),
+    u0: new Float32Array(20 * S2),
+    logits: new Float32Array(AI_NUM_SEG_CLASSES * S2),
+    mirrorBuf: new Float32Array(S2),
     maxProb: new Float32Array(S2),
     visited: new Uint8Array(S2),
     queue: new Int32Array(S2),
@@ -272,6 +359,24 @@ function pwConv1(
   }
 }
 
+/** Dense linear layer with optional ReLU6 activation (shared-encoder 14-view classifier head). */
+function fcLinear(
+  x: Float32Array,
+  layer: DecodedLayer,
+  out: Float32Array,
+  relu6: boolean,
+): void {
+  const { w, b, cOut, cIn } = layer;
+  for (let co = 0; co < cOut; co++) {
+    let sum = b[co]!;
+    const wRow = co * cIn;
+    for (let ci = 0; ci < cIn; ci++) {
+      sum += x[ci]! * w[wRow + ci]!;
+    }
+    out[co] = relu6 ? (sum <= 0 ? 0 : sum >= 6 ? 6 : sum) : sum;
+  }
+}
+
 /** 2x nearest-neighbor upsampling of `up` concatenated along channels with skip tensor `skip`. */
 function upsample2xConcat(
   up: Float32Array,
@@ -306,13 +411,20 @@ function upsample2xConcat(
   out.set(skip.subarray(0, cSkip * outArea), cUp * outArea);
 }
 
+export interface MobileEchoUnetForwardOutput {
+  /** Reusable `[6, 96, 96]` CHW segmentation logits buffer (do not hold across subsequent calls). */
+  segLogits: Float32Array;
+  /** Reusable `[14]` pixel-only view classifier logits buffer (do not hold across subsequent calls). */
+  viewLogits: Float32Array;
+}
+
 /**
- * Run exact Int8-dequantized MobileEchoUNet forward pass on a normalized 96x96 grayscale image [0..1].
- * Returns a view into the reusable `[4, 96, 96]` CHW logits buffer (do not hold across subsequent calls).
+ * Run exact per-channel Int8-dequantized MobileEchoUNet v2 dual-head forward pass on a normalized 96x96 image [0..1].
+ * Returns reusable views into `[6, 96, 96]` segmentation logits and `[14]` view classifier logits.
  */
-export function runMobileEchoUnetLogits(input96: Float32Array): Float32Array {
+export function runMobileEchoUnetForward(input96: Float32Array): MobileEchoUnetForwardOutput {
   if (input96.length < S2) {
-    throw new RangeError(`MobileEchoUNet expected ${S2} input pixels, got ${input96.length}`);
+    throw new RangeError(`MobileEchoUNet v2 expected ${S2} input pixels, got ${input96.length}`);
   }
   const net = getNet();
   const L = net.layers;
@@ -333,23 +445,72 @@ export function runMobileEchoUnetLogits(input96: Float32Array): Float32Array {
   dwConv3Relu6(net.b1, 12, 12, L['b2.dw']!, net.b2dw);
   pwConv1(net.b2dw, 12 * 12, L['b2.pw']!, net.b2, true);
 
-  upsample2xConcat(net.b2, 56, 12, 12, net.s2, 40, net.c2);
+  // Head 2: Shared-encoder [GAP(72), GMP(72)] -> fc1(48, ReLU6) -> fc2(14) pixel-only view recognition
+  const b2Area = 12 * 12;
+  const invB2 = 1 / b2Area;
+  for (let c = 0; c < 72; c++) {
+    const base = c * b2Area;
+    let sum = 0;
+    let mx = -Infinity;
+    for (let i = 0; i < b2Area; i++) {
+      const v = net.b2[base + i]!;
+      sum += v;
+      if (v > mx) mx = v;
+    }
+    net.viewPool[c] = sum * invB2;
+    net.viewPool[72 + c] = mx;
+  }
+  fcLinear(net.viewPool, L['view_fc1']!, net.viewHid, true);
+  fcLinear(net.viewHid, L['view_fc2']!, net.viewLogits, false);
+
+  // Head 1: 6-class U-Net decoder (BG, LV, Myo, LA, RV, RA)
+  upsample2xConcat(net.b2, 72, 12, 12, net.s2, 48, net.c2);
   dwConv3Relu6(net.c2, 24, 24, L['d2.dw']!, net.d2dw);
   pwConv1(net.d2dw, 24 * 24, L['d2.pw']!, net.u2, true);
 
-  upsample2xConcat(net.u2, 40, 24, 24, net.s1, 24, net.c1);
+  upsample2xConcat(net.u2, 48, 24, 24, net.s1, 32, net.c1);
   dwConv3Relu6(net.c1, 48, 48, L['d1.dw']!, net.d1dw);
   pwConv1(net.d1dw, 48 * 48, L['d1.pw']!, net.u1, true);
 
-  upsample2xConcat(net.u1, 24, 48, 48, net.s0, 16, net.c0);
+  upsample2xConcat(net.u1, 32, 48, 48, net.s0, 16, net.c0);
   dwConv3Relu6(net.c0, 96, 96, L['d0.dw']!, net.d0dw);
   pwConv1(net.d0dw, 96 * 96, L['d0.pw']!, net.u0, true);
 
   pwConv1(net.u0, 96 * 96, L['head']!, net.logits, false);
-  return net.logits;
+  return { segLogits: net.logits, viewLogits: net.viewLogits };
 }
 
-/** Keep only the largest 4-connected component of `targetClass` in a 96x96 mask (clears stray edge specks). */
+/** Backwards-compatible segmentation-logits helper returning `[6, 96, 96]` CHW logits. */
+export function runMobileEchoUnetLogits(input96: Float32Array): Float32Array {
+  return runMobileEchoUnetForward(input96).segLogits;
+}
+
+/** Mirror a 96x96 row-major float grid horizontally into `dst` (for invertLR canonicalization). */
+function mirrorFloatGridX(src: Float32Array, dst: Float32Array): void {
+  for (let y = 0; y < S; y++) {
+    const row = y * S;
+    for (let x = 0; x < S; x++) {
+      dst[row + (S - 1 - x)] = src[row + x]!;
+    }
+  }
+}
+
+/** Mirror a 96x96 row-major byte mask horizontally in place. */
+function mirrorMaskInPlaceX(mask: Uint8Array): void {
+  const half = S >> 1;
+  for (let y = 0; y < S; y++) {
+    const row = y * S;
+    for (let x = 0; x < half; x++) {
+      const a = row + x;
+      const b = row + (S - 1 - x);
+      const tmp = mask[a]!;
+      mask[a] = mask[b]!;
+      mask[b] = tmp;
+    }
+  }
+}
+
+/** Keep only the largest 4-connected component of `targetClass` in a 96x96 mask (zero per-component array churn). */
 function keepLargestComponent(
   mask: Uint8Array,
   targetClass: number,
@@ -359,7 +520,7 @@ function keepLargestComponent(
 ): number {
   visited.fill(0);
   let bestCount = 0;
-  let bestPixels: number[] = [];
+  let bestPixels: Int32Array | null = null;
 
   for (let i = 0; i < S2; i++) {
     if (mask[i] !== targetClass || visited[i]) continue;
@@ -367,10 +528,8 @@ function keepLargestComponent(
     let tail = 0;
     queue[tail++] = i;
     visited[i] = 1;
-    const comp: number[] = [];
     while (head < tail) {
       const idx = queue[head++]!;
-      comp.push(idx);
       const y = Math.floor(idx / S);
       const x = idx - y * S;
       if (x > 0 && mask[idx - 1] === targetClass && !visited[idx - 1]) {
@@ -390,17 +549,17 @@ function keepLargestComponent(
         queue[tail++] = idx + S;
       }
     }
-    if (comp.length > bestCount) {
-      bestCount = comp.length;
-      bestPixels = comp;
+    if (tail > bestCount) {
+      bestCount = tail;
+      bestPixels = queue.slice(0, tail);
     }
   }
 
   for (let i = 0; i < S2; i++) {
     if (mask[i] === targetClass) mask[i] = AI_CLASS_BG;
   }
-  if (bestCount >= minPixels) {
-    for (let k = 0; k < bestPixels.length; k++) mask[bestPixels[k]!] = targetClass;
+  if (bestPixels && bestCount >= minPixels) {
+    for (let k = 0; k < bestCount; k++) mask[bestPixels[k]!] = targetClass;
     return bestCount;
   }
   return 0;
@@ -420,11 +579,9 @@ function cleanMyocardiumComponents(
     let tail = 0;
     queue[tail++] = i;
     visited[i] = 1;
-    const comp: number[] = [];
     let touchesLv = false;
     while (head < tail) {
       const idx = queue[head++]!;
-      comp.push(idx);
       const y = Math.floor(idx / S);
       const x = idx - y * S;
       if (
@@ -452,55 +609,159 @@ function cleanMyocardiumComponents(
         queue[tail++] = idx + S;
       }
     }
-    if (!touchesLv || comp.length < minPixels) {
-      for (let k = 0; k < comp.length; k++) mask[comp[k]!] = AI_CLASS_BG;
+    if (!touchesLv || tail < minPixels) {
+      for (let k = 0; k < tail; k++) mask[queue[k]!] = AI_CLASS_BG;
     }
   }
 }
 
+function clearClass(mask: Uint8Array, targetClass: number): void {
+  for (let i = 0; i < S2; i++) {
+    if (mask[i] === targetClass) mask[i] = AI_CLASS_BG;
+  }
+}
+
 export interface AiSegmentationResult {
-  /** 96x96 cleaned class map (0=bg, 1=LV cavity, 2=LV myocardium, 3=LA cavity). */
+  /** 96x96 cleaned class map (0=bg, 1=LV, 2=Myo, 3=LA, 4=RV, 5=RA) aligned with the display canvas. */
   mask: Uint8Array;
   /** Physical crop box on the display canvas corresponding to the 96x96 mask. */
   crop: SectorCropBox;
+  /** Pixel-only neural 14-class view recognition result. */
+  viewClass: AiViewClass;
+  /** Calibrated view recognition confidence in [0, 1] (penalized on blackout/whiteout/off-axis). */
+  viewConfidence: number;
+  /** Active segmentation display mode dispatched from `viewClass`. */
+  segMode: AiSegmentationMode;
   /** LV cavity cross-sectional area (cm²), or null if LV not reliably detected. */
   lvAreaCm2: number | null;
-  /** LV principal long-axis length (cm), or null if LV not reliably detected. */
+  /** LV principal long-axis length (cm) in apical views, or null in short-axis / undetected. */
   lvLengthCm: number | null;
-  /** Single-plane area-length Simpson LV volume (mL), or null if LV not reliably detected. */
+  /** Single-plane area-length Simpson LV volume (mL) in apical views, or null in short-axis / undetected. */
   lvVolumeMl: number | null;
-  /** LA cavity cross-sectional area (cm²), or null if LA not reliably detected. */
+  /** LA cavity cross-sectional area (cm²), or null if not detected or suppressed by view. */
   laAreaCm2: number | null;
+  /** RV cavity cross-sectional area (cm²), or null if not detected or suppressed by view. */
+  rvAreaCm2: number | null;
+  /** RA cavity cross-sectional area (cm²), or null if not detected or suppressed by view. */
+  raAreaCm2: number | null;
   /** Pixel counts after connected-component cleanup. */
   lvPixels: number;
   myoPixels: number;
   laPixels: number;
-  /** Honest segmentation confidence in [0, 1] reflecting softmax sharpness & anatomical coherence. */
+  rvPixels: number;
+  raPixels: number;
+  /** Honest segmentation confidence in [0, 1] (0 on view-only views like PLAX/PSAX-AV/Subcostal). */
   confidence: number;
   /** Inference wall time (ms). */
   inferenceMs: number;
 }
 
+const clamp01 = (v: number): number => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+
 /**
- * Segment a 96x96 normalized grayscale ultrasound sector `[0..1]` purely from pixels
- * and derive physically calibrated LV/LA clinical metrics using `crop` and `pxPerCm`.
+ * Segment a 96x96 normalized grayscale ultrasound sector `[0..1]` purely from pixels,
+ * recognize its echocardiographic view across 14 classes, and derive physically calibrated
+ * all-chamber clinical metrics using `crop` and `pxPerCm`.
+ * When `invertLR` is true, canonicalizes horizontally before neural inference and mirrors the mask back.
  */
 export function segmentGrayscale96(
   input96: Float32Array,
   crop: SectorCropBox,
   pxPerCm: number,
+  invertLR = false,
+  sectorCoverage = 1,
 ): AiSegmentationResult {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const net = getNet();
-  const logits = runMobileEchoUnetLogits(input96);
-  const mask = new Uint8Array(S2);
-  const maxProb = net.maxProb;
+  const feed = invertLR ? (mirrorFloatGridX(input96, net.mirrorBuf), net.mirrorBuf) : input96;
+  const { segLogits, viewLogits } = runMobileEchoUnetForward(feed);
 
+  // 1. Pixel-only image quality sanity check (rejects blackout/whiteout gain extremes honestly)
+  let sum = 0;
+  let sumSq = 0;
+  let activeCount = 0;
+  let activeSum = 0;
+  let brightCount = 0;
+  let maxVal = 0;
   for (let i = 0; i < S2; i++) {
-    const l0 = logits[i]!;
-    const l1 = logits[S2 + i]!;
-    const l2 = logits[2 * S2 + i]!;
-    const l3 = logits[3 * S2 + i]!;
+    const v = feed[i]!;
+    sum += v;
+    sumSq += v * v;
+    if (v > maxVal) maxVal = v;
+    if (v > 0.03) {
+      activeCount++;
+      activeSum += v;
+      if (v > 0.88) brightCount++;
+    }
+  }
+  const mean = sum / S2;
+  const std = Math.sqrt(Math.max(0, sumSq / S2 - mean * mean));
+  const activeMean = activeCount > 0 ? activeSum / activeCount : 0;
+  const satFrac = activeCount > 0 ? brightCount / activeCount : 0;
+  // Heavy HD zoom (>= 1.6x) that crops >28% of the sector fan truncates chamber landmarks; attenuate confidence honestly
+  const covQuality = sectorCoverage >= 0.72 ? 1 : clamp01((sectorCoverage - 0.42) / 0.3);
+  const signalQuality =
+    covQuality *
+    clamp01((std - 0.04) / 0.08) *
+    clamp01((maxVal - 0.16) / 0.18) *
+    (1 - clamp01((activeMean - 0.72) / 0.18)) *
+    (1 - clamp01((satFrac - 0.55) / 0.3));
+
+  // 2. Head 2 softmax -> pixel-only 14-class view recognition
+  let bestViewIdx = 0;
+  let bestViewL = viewLogits[0]!;
+  for (let k = 1; k < AI_NUM_VIEW_CLASSES; k++) {
+    const lv = viewLogits[k]!;
+    if (lv > bestViewL) {
+      bestViewL = lv;
+      bestViewIdx = k;
+    }
+  }
+  let viewExpSum = 0;
+  for (let k = 0; k < AI_NUM_VIEW_CLASSES; k++) {
+    viewExpSum += Math.exp(viewLogits[k]! - bestViewL);
+  }
+  const rawViewProb = viewExpSum > 0 ? 1 / viewExpSum : 0;
+  const rawViewClass = MOBILE_ECHO_UNET_INT8.viewNames[bestViewIdx] ?? 'other';
+  const viewConfidence = Math.max(0, Math.min(0.99, rawViewProb * signalQuality));
+  const viewClass: AiViewClass = signalQuality < 0.25 ? 'other' : rawViewClass;
+  const segMode = aiSegModeForView(viewClass);
+
+  const mask = new Uint8Array(S2);
+  // Non-segmented views (PLAX, PSAX-AV, Subcostal, Suprasternal, Other) emit zero contours + honest view pill
+  if (segMode === 'view-only' || viewConfidence < 0.38) {
+    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return {
+      mask,
+      crop,
+      viewClass,
+      viewConfidence,
+      segMode: 'view-only',
+      lvAreaCm2: null,
+      lvLengthCm: null,
+      lvVolumeMl: null,
+      laAreaCm2: null,
+      rvAreaCm2: null,
+      raAreaCm2: null,
+      lvPixels: 0,
+      myoPixels: 0,
+      laPixels: 0,
+      rvPixels: 0,
+      raPixels: 0,
+      confidence: 0,
+      inferenceMs: Math.max(0, t1 - t0),
+    };
+  }
+
+  // 3. Head 1 argmax + per-pixel softmax sharpness across all 6 classes
+  const maxProb = net.maxProb;
+  for (let i = 0; i < S2; i++) {
+    const l0 = segLogits[i]!;
+    const l1 = segLogits[S2 + i]!;
+    const l2 = segLogits[2 * S2 + i]!;
+    const l3 = segLogits[3 * S2 + i]!;
+    const l4 = segLogits[4 * S2 + i]!;
+    const l5 = segLogits[5 * S2 + i]!;
     let bestC = 0;
     let bestL = l0;
     if (l1 > bestL) {
@@ -515,80 +776,94 @@ export function segmentGrayscale96(
       bestL = l3;
       bestC = 3;
     }
+    if (l4 > bestL) {
+      bestL = l4;
+      bestC = 4;
+    }
+    if (l5 > bestL) {
+      bestL = l5;
+      bestC = 5;
+    }
     mask[i] = bestC;
-    const e0 = Math.exp(l0 - bestL);
-    const e1 = Math.exp(l1 - bestL);
-    const e2 = Math.exp(l2 - bestL);
-    const e3 = Math.exp(l3 - bestL);
-    maxProb[i] = 1 / (e0 + e1 + e2 + e3);
+    const denom =
+      Math.exp(l0 - bestL) +
+      Math.exp(l1 - bestL) +
+      Math.exp(l2 - bestL) +
+      Math.exp(l3 - bestL) +
+      Math.exp(l4 - bestL) +
+      Math.exp(l5 - bestL);
+    maxProb[i] = 1 / denom;
   }
 
-  const lvPixels = keepLargestComponent(mask, AI_CLASS_LV, 20, net.visited, net.queue);
-  const laPixels = keepLargestComponent(mask, AI_CLASS_LA, 14, net.visited, net.queue);
-  cleanMyocardiumComponents(mask, 12, net.visited, net.queue);
-  let myoPixels = 0;
-  let fgProbSum = 0;
-  let fgCount = 0;
-  let lvBorderTouch = 0;
+  // 4. View-dispatched anatomical chamber gating (prevents cross-view false blobs)
+  if (segMode === 'apical-lv') {
+    clearClass(mask, AI_CLASS_RV);
+    clearClass(mask, AI_CLASS_RA);
+  } else if (segMode === 'psax') {
+    clearClass(mask, AI_CLASS_LA);
+    clearClass(mask, AI_CLASS_RA);
+  } else if (viewClass === 'a5c' || viewClass === 'a3c') {
+    clearClass(mask, AI_CLASS_RA);
+    if (viewClass === 'a3c') clearClass(mask, AI_CLASS_RV);
+  }
 
-  // Compute physical scale per 96x96 pixel (handles non-square sector crop boxes accurately)
+  // 5. Connected-component cleanup per chamber
+  const lvPixels = keepLargestComponent(mask, AI_CLASS_LV, 18, net.visited, net.queue);
+  const laPixels = keepLargestComponent(mask, AI_CLASS_LA, 14, net.visited, net.queue);
+  const rvPixels = keepLargestComponent(mask, AI_CLASS_RV, 18, net.visited, net.queue);
+  const raPixels = keepLargestComponent(mask, AI_CLASS_RA, 14, net.visited, net.queue);
+  cleanMyocardiumComponents(mask, 12, net.visited, net.queue);
+
+  // 6. Physical scale & per-chamber measurements (computed in canonical coords; areas/lengths are mirror-invariant!)
   const safePxPerCm = Number.isFinite(pxPerCm) && pxPerCm > 1e-3 ? pxPerCm : 1;
   const cmPerPxX = crop.sw / S / safePxPerCm;
   const cmPerPxY = crop.sh / S / safePxPerCm;
   const pxAreaCm2 = cmPerPxX * cmPerPxY;
 
+  let myoPixels = 0;
+  let fgProbSum = 0;
+  let fgCount = 0;
+  let primaryBorderTouch = 0;
   let lvSumX = 0;
   let lvSumY = 0;
-  let laSumX = 0;
-  let laSumY = 0;
-  let lvMaxY = 0;
-  let laMinY = Infinity;
   let lvLumaSum = 0;
   let myoLumaSum = 0;
+  let rvLumaSum = 0;
+  const primaryClass = segMode === 'rv-focused' ? AI_CLASS_RV : AI_CLASS_LV;
+
   for (let y = 0; y < S; y++) {
     const row = y * S;
     const pyCm = (y + 0.5) * cmPerPxY;
     for (let x = 0; x < S; x++) {
       const i = row + x;
       const c = mask[i]!;
+      if (c === AI_CLASS_BG) continue;
+      fgProbSum += maxProb[i]!;
+      fgCount++;
+      if (c === primaryClass && (x <= 1 || x >= S - 2 || y <= 1 || y >= S - 2)) {
+        primaryBorderTouch++;
+      }
       if (c === AI_CLASS_LV) {
         lvSumX += (x + 0.5) * cmPerPxX;
         lvSumY += pyCm;
-        if (pyCm > lvMaxY) lvMaxY = pyCm;
-        lvLumaSum += input96[i]!;
-        fgProbSum += maxProb[i]!;
-        fgCount++;
-        if (x <= 1 || x >= S - 2 || y <= 1 || y >= S - 2) lvBorderTouch++;
+        lvLumaSum += feed[i]!;
       } else if (c === AI_CLASS_MYO) {
         myoPixels++;
-        myoLumaSum += input96[i]!;
-        fgProbSum += maxProb[i]!;
-        fgCount++;
-      } else if (c === AI_CLASS_LA) {
-        laSumX += (x + 0.5) * cmPerPxX;
-        laSumY += pyCm;
-        if (pyCm < laMinY) laMinY = pyCm;
-        fgProbSum += maxProb[i]!;
-        fgCount++;
+        myoLumaSum += feed[i]!;
+      } else if (c === AI_CLASS_RV) {
+        rvLumaSum += feed[i]!;
       }
     }
   }
 
-  let lvAreaCm2: number | null = null;
+  let lvAreaCm2: number | null = lvPixels >= 18 ? lvPixels * pxAreaCm2 : null;
   let lvLengthCm: number | null = null;
-  let lvWidthCm: number | null = null;
   let lvVolumeMl: number | null = null;
-  let lvAxisVert = 0;
-  let lvMeanX = 0;
-  let lvMeanY = 0;
 
-  if (lvPixels >= 20) {
-    lvAreaCm2 = lvPixels * pxAreaCm2;
+  // Single-plane Simpson / area-length LV volume applies strictly to apical long-axis views (not PSAX)
+  if (segMode !== 'psax' && lvPixels >= 18 && lvAreaCm2 !== null) {
     const mx = lvSumX / lvPixels;
     const my = lvSumY / lvPixels;
-    lvMeanX = mx;
-    lvMeanY = my;
-    // Principal long-axis orientation of the LV cavity via 2x2 covariance eigenvector in cm
     let cxx = 0;
     let cxy = 0;
     let cyy = 0;
@@ -606,11 +881,8 @@ export function segmentGrayscale96(
     const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
     const ux = Math.cos(theta);
     const uy = Math.sin(theta);
-    lvAxisVert = Math.abs(uy);
     let minP = Infinity;
     let maxP = -Infinity;
-    let minW = Infinity;
-    let maxW = -Infinity;
     for (let y = 0; y < S; y++) {
       const row = y * S;
       const cy = (y + 0.5) * cmPerPxY - my;
@@ -618,106 +890,87 @@ export function segmentGrayscale96(
         if (mask[row + x] !== AI_CLASS_LV) continue;
         const cx = (x + 0.5) * cmPerPxX - mx;
         const proj = cx * ux + cy * uy;
-        const perp = -cx * uy + cy * ux;
         if (proj < minP) minP = proj;
         if (proj > maxP) maxP = proj;
-        if (perp < minW) minW = perp;
-        if (perp > maxW) maxW = perp;
       }
     }
-    // Include outer cell half-extents along the axis so length matches true mask span
     const cellSpanLong = Math.abs(ux) * cmPerPxX + Math.abs(uy) * cmPerPxY;
-    const cellSpanShort = Math.abs(uy) * cmPerPxX + Math.abs(ux) * cmPerPxY;
     const len = maxP - minP + cellSpanLong;
-    const wid = maxW - minW + cellSpanShort;
     if (Number.isFinite(len) && len >= 2.0 && lvAreaCm2 >= 2.5) {
       lvLengthCm = len;
-      lvWidthCm = Number.isFinite(wid) && wid > 0.5 ? wid : null;
-      // ASE 2015 single-plane area-length / ellipsoidal Simpson volume (cm³ = mL)
       lvVolumeMl = (8 * lvAreaCm2 * lvAreaCm2) / (3 * Math.PI * lvLengthCm);
     }
   }
 
   const laAreaCm2 = laPixels >= 14 ? laPixels * pxAreaCm2 : null;
+  const rvAreaCm2 = rvPixels >= 18 ? rvPixels * pxAreaCm2 : null;
+  const raAreaCm2 = raPixels >= 14 ? raPixels * pxAreaCm2 : null;
 
-  // Honest confidence combining softmax sharpness, myocardium continuity, boundary sanity,
-  // and pixel-only endocardial contrast (prevents overconfident U-Net logits on blackout/whiteout frames).
+  // 7. Honest segmentation confidence combining neural view certainty, softmax sharpness, contrast, and primary chamber sanity
   let confidence = 0;
-  if (fgCount > 0 && lvPixels >= 20) {
+  const primaryPixels = primaryClass === AI_CLASS_RV ? rvPixels : lvPixels;
+  if (fgCount > 0 && primaryPixels >= 18) {
     const meanProb = fgProbSum / fgCount;
-    const probScore = Math.max(0, Math.min(0.98, (meanProb - 0.55) / 0.38));
-    // Require surrounding myocardium ring (>= 0.50 on apical views including dilated HFrEF; rejects PLAX/non-apical)
-    const myoRatio = myoPixels / Math.max(1, lvPixels);
-    const myoScore = Math.max(0, Math.min(1, myoRatio / 0.5));
-    const edgeFrac = lvBorderTouch / lvPixels;
-    const edgeScore = edgeFrac > 0.14 ? Math.max(0, 1 - (edgeFrac - 0.14) / 0.25) : 1;
-    const areaScore =
-      lvAreaCm2 !== null && lvAreaCm2 >= 4 && lvAreaCm2 <= 115 ? 1 : 0.45;
-    const lvMean = lvLumaSum / lvPixels;
-    const myoMean = myoPixels > 0 ? myoLumaSum / myoPixels : 0;
-    const deltaLuma = myoMean - lvMean;
-    const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
-    const contrastScore =
-      clamp01((deltaLuma - 0.015) / 0.055) *
-      clamp01((myoMean - 0.08) / 0.12) *
-      (1 - clamp01((lvMean - 0.36) / 0.22));
-    // Pure mask-geometry apical orientation & mitral-plane continuity checks (100% pixel-only):
-    // Accepts globular DCM (aspect ~1.3), while rejecting PLAX, short-axis PSAX-PM/MV/AV, and subcostal views.
-    const axisScore = clamp01((lvAxisVert - 0.62) / 0.22);
-    const aspect = lvLengthCm !== null && lvWidthCm !== null ? lvLengthCm / lvWidthCm : 0;
-    const aspectScore = clamp01((aspect - 1.05) / 0.25);
-    const lenScore = lvLengthCm !== null ? clamp01((lvLengthCm - 3.6) / 1.3) : 0;
-    const volScore = lvVolumeMl !== null ? clamp01((lvVolumeMl - 12) / 10) : 0;
-    let laGeomScore = 0.45;
-    if (laPixels >= 14 && lvLengthCm !== null && lvAreaCm2 !== null && laAreaCm2 !== null) {
-      const laMeanX = laSumX / laPixels;
-      const laMeanY = laSumY / laPixels;
-      const dyLa = laMeanY - lvMeanY;
-      const dxLa = Math.abs(laMeanX - lvMeanX);
-      const minDy = Math.max(2.6, 0.44 * lvLengthCm);
-      const dyScore = clamp01((dyLa - (minDy - 0.8)) / 1.1);
-      // Apical LA sits coaxially below LV (dx/dy <= 0.22); off-axis PSAX/PLAX false LA blobs have dx/dy >= 0.30
-      const alignScore = dyLa > 1.0 ? clamp01(1 - Math.max(0, dxLa / dyLa - 0.22) / 0.22) : 0.2;
-      // Apical LA roof must meet LV mitral base (rejects floating distal or deeply nested non-apical LA regions)
-      const gapCm = laMinY - lvMaxY;
-      const gapScore =
-        gapCm > 0.9
-          ? clamp01(1 - (gapCm - 0.9) / 1.4)
-          : gapCm < -0.9
-            ? clamp01(1 - (-0.9 - gapCm) / 0.9)
-            : 1;
-      const laRatioScore = laAreaCm2 / Math.max(1, lvAreaCm2) > 2.2 ? 0.25 : 1;
-      laGeomScore = dyScore * alignScore * gapScore * laRatioScore;
+    const probScore = clamp01((meanProb - 0.52) / 0.4) * 0.98;
+    const edgeFrac = primaryBorderTouch / primaryPixels;
+    const edgeScore = edgeFrac > 0.16 ? clamp01(1 - (edgeFrac - 0.16) / 0.25) : 1;
+    const viewScore = clamp01((viewConfidence - 0.35) / 0.45);
+    let structureScore = 1;
+    let contrastScore = signalQuality;
+    if (primaryClass === AI_CLASS_LV) {
+      const myoRatio = myoPixels / Math.max(1, lvPixels);
+      // Thin-walled dilated HFrEF (EDV ~270 mL) has myo/LV ≈ 0.28–0.30 in apical views; PSAX remains >= 0.42
+      const minMyoRatio = segMode === 'psax' ? 0.42 : 0.28;
+      const myoScore = clamp01(myoRatio / minMyoRatio);
+      const lvMean = lvLumaSum / lvPixels;
+      const myoMean = myoPixels > 0 ? myoLumaSum / myoPixels : 0;
+      const deltaLuma = myoMean - lvMean;
+      contrastScore =
+        signalQuality *
+        clamp01((deltaLuma - 0.015) / 0.055) *
+        clamp01((myoMean - 0.07) / 0.12) *
+        (1 - clamp01((lvMean - 0.38) / 0.22));
+      const areaOk =
+        segMode === 'psax'
+          ? lvAreaCm2 !== null && lvAreaCm2 >= 2.5 && lvAreaCm2 <= 65
+          : lvAreaCm2 !== null && lvAreaCm2 >= 4 && lvAreaCm2 <= 115 && lvVolumeMl !== null && lvVolumeMl >= 12;
+      structureScore = myoScore * (areaOk ? 1 : 0.45);
+    } else {
+      // RV-focused: require clean dark RV cavity vs surrounding tissue
+      const rvMean = rvLumaSum / rvPixels;
+      contrastScore = signalQuality * (1 - clamp01((rvMean - 0.38) / 0.22));
+      const areaOk = rvAreaCm2 !== null && rvAreaCm2 >= 3.5 && rvAreaCm2 <= 85;
+      structureScore = areaOk ? 1 : 0.45;
     }
     confidence = Math.max(
       0,
-      Math.min(
-        0.98,
-        probScore *
-          myoScore *
-          edgeScore *
-          areaScore *
-          contrastScore *
-          axisScore *
-          aspectScore *
-          lenScore *
-          volScore *
-          laGeomScore,
-      ),
+      Math.min(0.98, probScore * viewScore * edgeScore * structureScore * contrastScore),
     );
+  }
+
+  // 8. Mirror mask back to display orientation when L/R inversion is active
+  if (invertLR) {
+    mirrorMaskInPlaceX(mask);
   }
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   return {
     mask,
     crop,
+    viewClass,
+    viewConfidence,
+    segMode,
     lvAreaCm2,
     lvLengthCm,
     lvVolumeMl,
     laAreaCm2,
+    rvAreaCm2,
+    raAreaCm2,
     lvPixels,
     myoPixels,
     laPixels,
+    rvPixels,
+    raPixels,
     confidence,
     inferenceMs: Math.max(0, t1 - t0),
   };
@@ -785,5 +1038,69 @@ export class AiBeatTracker {
     if (!(edvMl > 15) || edvMl <= esvMl + 2) return null;
     const efPct = Math.max(5, Math.min(85, ((edvMl - esvMl) / edvMl) * 100));
     return { edvMl, esvMl, efPct, sampleCount: n };
+  }
+}
+
+export interface AiFacSummary {
+  edaCm2: number;
+  esaCm2: number;
+  facPct: number;
+  sampleCount: number;
+}
+
+interface AreaSample {
+  timeS: number;
+  areaCm2: number;
+}
+
+/**
+ * Rolling ~2.4 s beat-level Fractional Area Change (FAC %) estimator for pixel-only
+ * RV-focused (RV FAC %) and PSAX short-axis (LV FAC %) views.
+ */
+export class AiFacTracker {
+  private contextKey = '';
+  private samples: AreaSample[] = [];
+
+  reset(): void {
+    this.contextKey = '';
+    this.samples = [];
+  }
+
+  push(contextKey: string, timeS: number, areaCm2: number | null, confidence: number): AiFacSummary | null {
+    if (contextKey !== this.contextKey) {
+      this.contextKey = contextKey;
+      this.samples = [];
+    }
+    if (!Number.isFinite(timeS)) return this.summary(contextKey);
+    const last = this.samples.length > 0 ? this.samples[this.samples.length - 1]! : null;
+    if (last && timeS < last.timeS) {
+      this.samples = [];
+    } else {
+      const cutoff = timeS - 2.4;
+      while (this.samples.length > 0 && this.samples[0]!.timeS < cutoff) this.samples.shift();
+      while (this.samples.length > 0 && this.samples[this.samples.length - 1]!.timeS > timeS + 0.05) {
+        this.samples.pop();
+      }
+    }
+    if (areaCm2 === null || !Number.isFinite(areaCm2) || confidence < 0.55) {
+      return this.summary(contextKey);
+    }
+    this.samples.push({ timeS, areaCm2 });
+    if (this.samples.length > 36) this.samples.splice(0, this.samples.length - 36);
+    return this.summary(contextKey);
+  }
+
+  summary(contextKey?: string): AiFacSummary | null {
+    if (contextKey !== undefined && contextKey !== this.contextKey) return null;
+    const n = this.samples.length;
+    if (n < 6) return null;
+    const spanS = this.samples[n - 1]!.timeS - this.samples[0]!.timeS;
+    if (spanS < 0.55) return null;
+    const sorted = this.samples.map((s) => s.areaCm2).sort((a, b) => a - b);
+    const esaCm2 = sorted[Math.floor((n - 1) * 0.1)]!;
+    const edaCm2 = sorted[Math.floor((n - 1) * 0.9)]!;
+    if (!(edaCm2 > 3) || edaCm2 <= esaCm2 + 0.4) return null;
+    const facPct = Math.max(5, Math.min(82, ((edaCm2 - esaCm2) / edaCm2) * 100));
+    return { edaCm2, esaCm2, facPct, sampleCount: n };
   }
 }

@@ -52,10 +52,10 @@ export function SegmentImageToggle() {
         className={aiOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
         aria-pressed={aiOn}
         onClick={() => setUi({ imageAiSeg: !aiOn })}
-        data-tip="IA clínica local (MobileEchoUNet entrenada en 1.200 humanos reales CAMUS): segmenta VI, miocardio y AI solo desde píxeles 2D y estima VVI/FEVI"
+        data-tip="IA clínica local (MobileEchoUNet v2): reconoce las 13 vistas y segmenta VI, miocardio, AI, VD y AD solo desde píxeles 2D con FEVI/FAC en tiempo real"
       >
         <IconAiContours size={13} />
-        IA VI
+        IA
       </button>
       {segOn && (
         <div
