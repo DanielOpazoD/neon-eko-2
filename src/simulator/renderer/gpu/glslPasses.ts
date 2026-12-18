@@ -143,18 +143,25 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       props.y = mix(props.y, MITRAL_ANNULUS_BLOOD_SPECULAR, soft);
     }
   }
-#ifdef VOLUME_HEART
-  if (structure == S_LA_WALL && ctSeptalWeight > 0.0) {
+  if (inHeart && structure == S_LA_WALL) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-    float grazing = 1.0 - incidence;
-    sigma *= 1.0 + CT_SEPTAL_DIFFUSE_GAIN * ctSeptalWeight * grazing * grazing;
-  }
+    float grazing = max(0.0, 1.0 - incidence);
+    float laBoost = uElevK == 0.0 ? LA_WALL_OBLIQUE : 0.0;
+#ifdef VOLUME_HEART
+    if (ctSeptalWeight > 0.0) {
+      laBoost = max(laBoost, CT_SEPTAL_DIFFUSE_GAIN * ctSeptalWeight);
+    }
 #endif
-  float het = connective ? HETERO_DB_CARDIAC_FIBROUS : heteroDb(tissue);
+    if (laBoost > 0.0) {
+      sigma *= 1.0 + laBoost * grazing * grazing;
+    }
+  }
+  bool isLvMyo = tissue == T_MYO && structure >= S_LV_SEPT && structure <= S_LV_APEX;
+  float het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? HETERO_DB_LV_MYO : heteroDb(tissue);
   float interfaceGain = 1.0;
   if (het > 0.0) {
     vec3 hm = m;
-    if (tissue == T_MYO && structure >= S_LV_SEPT && structure <= S_LV_APEX) {
+    if (isLvMyo) {
       hm = MYO_SHEET_TANG_SCALE * m + (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * dot(m, sn) * sn;
     }
     float patchValue = lat(hm * HETERO_FREQ + HETERO_OFFSET, 2);
@@ -669,7 +676,7 @@ void main() {
   int tid = int(b.y * 255.0 + 0.5);
   if (ELEV_N > 1.0 && tid != T_VALVE && tid != T_CHORDAE) { // three elevation samples (high tier); one otherwise
     // slice thickness: weighted mean of σ and specular over the three elevation planes (0.25/0.50/0.25 fundamental,
-    // 0.20/0.60/0.20 THI); side samples outside the body or in lung are dropped and weights renormalised.
+    // 0.15/0.70/0.15 THI); side samples outside the body or in lung are dropped and weights renormalised.
     // A side-plane wall seen through blood contributes only where its return overlaps the resolution cell.
     vec4 sa = texelFetch(uSideA, ivec2(si, li), 0);
     vec4 sb = texelFetch(uSideB, ivec2(si, li), 0);
@@ -748,13 +755,17 @@ void main() {
       sigma *= 1.0 + VALVE_SNAP_DIFFUSE_BOOST * vSnap;
     }
   }
-  // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): +1.2 dB ED -> -1.2 dB ES, blunted in akinetic segments
+  // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): blunted in akinetic segments;
+  // left atrial walls (LaWall/IAS) are filling during ventricular systole and are excluded.
   if (tid == T_MYO) {
-    int segId = int(b.w * 255.0 + 0.5);
-    float segMotion = (segId >= 1 && segId <= 17 && P(SEG_AMP_BASE) > 0.0)
-      ? min(1.0, P(SEG_AMP_BASE + segId))
-      : 1.0;
-    sigma *= myoCvibGain(CONTRACTION, segMotion);
+    int stId = int(b.x * 255.0 + 0.5);
+    if (stId != S_LA_WALL && stId != S_IAS) {
+      int segId = int(b.w * 255.0 + 0.5);
+      float segMotion = (segId >= 1 && segId <= 17 && P(SEG_AMP_BASE) > 0.0)
+        ? min(1.0, P(SEG_AMP_BASE + segId))
+        : 1.0;
+      sigma *= myoCvibGain(CONTRACTION, segMotion);
+    }
   }
   // the beam's on-axis sensitivity at this depth: wide near the face, narrowest at the focus (decision 144), and the
   // elements' directivity as the line is steered (acoustics.ts steeringGain)

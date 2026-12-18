@@ -6,6 +6,7 @@
  * Exact identity at strength = 0 and DC-preserving on uniform regions.
  * Constants are exported to GLSL via `sriDefinesGlsl()` so CPU and WebGL2 match closely.
  */
+/** Onset threshold for the 16-neighbor homogeneity smoothing term (distinct from `DEFAULT_ACQUISITION.sri`). */
 export const SRI_DEFAULT = 0.35;
 export const SRI_RANGE_SIGMA = 0.15;
 export const SRI_COARSE_SIGMA = 0.11;

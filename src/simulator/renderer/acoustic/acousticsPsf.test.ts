@@ -822,7 +822,7 @@ test('Phase 3 chest-wall phase aberration degrades difficult-window PSF and is m
 });
 
 test('Phase 3 myocardial CVIB modulates viable LV backscatter across ED->ES and is blunted in akinetic infarcted segments', () => {
-  // Analytical 2.4 dB peak-to-trough modulation centered around mid-cycle
+  // Analytical MYO_CVIB_DB peak-to-trough modulation centered around mid-cycle
   const edGain = myoCvibGain(0, 1);
   const midGain = myoCvibGain(0.5, 1);
   const esGain = myoCvibGain(1, 1);

@@ -36,7 +36,7 @@ export const BMODE_IMAGE_PRESETS: readonly BmodeImagePreset[] = [
       'Perfil cardíaco clínico equilibrado: RD 70 dB, mapa clínico, armónicos 2,5 MHz y SRI anisotrópico moderado.',
     patch: {
       dynamicRangeDb: 70,
-      sri: 0.35,
+      sri: 0.25,
       spatialCompound: 0.4,
       edgeEnhance: 0.1,
       persistence: 0.35,
