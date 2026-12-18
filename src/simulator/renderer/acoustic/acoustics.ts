@@ -90,6 +90,26 @@ export const MYO_FINE_FREQ = 4.2;
 export const MYO_FINE_DB = 3.6;
 export const MYO_FINE_OFFSET: readonly [number, number, number] = [11.7, 23.1, 5.9];
 /**
+ * Macro-scale myocardial fascicle domain heterogeneity (zero-mean, sheet-warped coordinates, cycles/cm & dB):
+ * introduces authentic 1.5 cm regional echo patchiness (raising myocardial std and low-frequency PSD toward 1,200 real
+ * CAMUS scans without altering cavity blood), tapering smoothly to 0 under myofiber disarray so HOCM never stacks.
+ */
+export const MYO_MACRO_FREQ = 0.65;
+export const MYO_MACRO_DB = 5.6;
+export const MYO_MACRO_OFFSET: readonly [number, number, number] = [29.7, 13.3, 41.9];
+/**
+ * Subendocardial trabeculae carneae micro-roughness (strictly inside compact LV myocardium `0 <= transmural < 0.30`,
+ * zero-mean, isotropic material coordinates): breaks up razor-smooth synthetic endocardial lines with organic ~3 mm
+ * trabecular ridge/crypt alternation while leaving anatomical Structure boundaries 100% bit-identical.
+ */
+export const MYO_TRABEC_DEPTH = 0.3;
+export const MYO_TRABEC_FREQ = 3.2;
+export const MYO_TRABEC_DB = 6.0;
+export const MYO_TRABEC_OFFSET: readonly [number, number, number] = [37.1, 14.9, 28.3];
+/** Laminar coherent fiber-bundle glint multiplier on compact LV myocardium (tapering under HOCM disarray). */
+export const MYO_GRAIN_SCALE = 1.32;
+export const MYO_GRAIN_DISARRAY_SCALE = 1.05;
+/**
  * Laminar myocardial fiber-sheet coordinate scaling: elongates heterogeneity and coherent grains along the local
  * wall tangent (0.55×) and compresses them transmurally across the wall normal (1.55×) for fibrous striations.
  */
@@ -138,6 +158,39 @@ export function lvMyoFineDb(myoIb: number): number {
   );
   const blend = r * r * (3 - 2 * r);
   return MYO_FINE_DB * (1 - blend);
+}
+/** Macro-scale fascicle bundle heterogeneity (dB) on compact LV myocardium, tapering to 0 under myofiber disarray. */
+export function lvMyoMacroDb(myoIb: number): number {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_MACRO_DB;
+  const r = Math.min(
+    1,
+    (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN),
+  );
+  const blend = r * r * (3 - 2 * r);
+  return MYO_MACRO_DB * (1 - blend);
+}
+/** Subendocardial trabecular micro-roughness (dB) inside `0 <= transmural < MYO_TRABEC_DEPTH`, C¹-zero into mid-wall. */
+export function lvEndoTrabecularDb(transmural: number, myoIb: number): number {
+  if (!(transmural >= 0 && transmural < MYO_TRABEC_DEPTH)) return 0;
+  const t = 1 - transmural / MYO_TRABEC_DEPTH;
+  const w = t * t * (3 - 2 * t);
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_TRABEC_DB * w;
+  const r = Math.min(
+    1,
+    (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN),
+  );
+  const blend = r * r * (3 - 2 * r);
+  return MYO_TRABEC_DB * w * (1 - 0.6 * blend);
+}
+/** Coherent sheet-aligned myocardial grain multiplier on compact LV myocardium (tapering gently under disarray). */
+export function lvMyoGrainScale(myoIb: number): number {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_GRAIN_SCALE;
+  const r = Math.min(
+    1,
+    (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN),
+  );
+  const blend = r * r * (3 - 2 * r);
+  return MYO_GRAIN_SCALE + (MYO_GRAIN_DISARRAY_SCALE - MYO_GRAIN_SCALE) * blend;
 }
 /** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
 export const HETERO_DB_CARDIAC_FIBROUS = 12;
@@ -964,6 +1017,15 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   MYO_FINE_FREQ,
   MYO_FINE_DB,
   MYO_FINE_OFFSET,
+  MYO_MACRO_FREQ,
+  MYO_MACRO_DB,
+  MYO_MACRO_OFFSET,
+  MYO_TRABEC_DEPTH,
+  MYO_TRABEC_FREQ,
+  MYO_TRABEC_DB,
+  MYO_TRABEC_OFFSET,
+  MYO_GRAIN_SCALE,
+  MYO_GRAIN_DISARRAY_SCALE,
   MYO_SHEET_TANG_SCALE,
   MYO_SHEET_NORM_SCALE,
   MYO_DISARRAY_IB_MIN,

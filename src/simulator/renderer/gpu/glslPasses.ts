@@ -166,6 +166,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     }
     float patchValue = lat(hm * HETERO_FREQ + HETERO_OFFSET, 2);
     float contrastDb = (patchValue - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0.0);
+    float diffuseExtraDb = 0.0;
     if (tissue == T_LIVER) {
       float fineValue = lat(hm * LIVER_FINE_FREQ + LIVER_FINE_OFFSET, 1);
       contrastDb += (fineValue - 0.5) * LIVER_FINE_DB;
@@ -175,9 +176,19 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
         float fineValue = lat(hm * MYO_FINE_FREQ + MYO_FINE_OFFSET, 1);
         contrastDb += (fineValue - 0.5) * fineDb;
       }
+      float macroDb = lvMyoMacroDb(MYO_IB);
+      if (macroDb > 0.0) {
+        float macroValue = lat(hm * MYO_MACRO_FREQ + MYO_MACRO_OFFSET, 0);
+        diffuseExtraDb += (macroValue - 0.5) * macroDb;
+      }
+      float trabDb = lvEndoTrabecularDb(transmural, MYO_IB);
+      if (trabDb > 0.0) {
+        float trabValue = lat(m * MYO_TRABEC_FREQ + MYO_TRABEC_OFFSET, 2);
+        diffuseExtraDb += (trabValue - 0.5) * trabDb;
+      }
     }
     float materialGain = pow(10.0, contrastDb / 20.0);
-    sigma *= materialGain;
+    sigma *= pow(10.0, (contrastDb + diffuseExtraDb) / 20.0);
     if (applyMyoIb) sigma *= myoDisarrayGain(MYO_IB, patchValue, transmural);
     if (inHeart && (connective || tissue == T_MYO)) interfaceGain = materialGain;
   } else if (applyMyoIb) {
@@ -804,7 +815,9 @@ void main() {
   float spScale = texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS, si + 1), 0).b;
   sigma *= spScale;
   // the parenchymal grains: their coefficient from pass A over the σ of the slice (decision 145)
-  float grain = sigma * GRAIN_GAIN * c.w;
+  int stIdG = int(b.x * 255.0 + 0.5);
+  bool isLvMyoG = tid == T_MYO && stIdG >= S_LV_SEPT && stIdG <= S_LV_APEX;
+  float grain = sigma * GRAIN_GAIN * (isLvMyoG ? lvMyoGrainScale(MYO_IB) : 1.0) * c.w;
   // near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe position
   float cm = 0.0, sourceClutter = 0.0;
   if (CLUTTER > 0.0) {
