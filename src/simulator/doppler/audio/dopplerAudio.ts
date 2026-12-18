@@ -13,6 +13,12 @@ interface FilterBandNode {
 
 /** Gain of the click channel at a click level of 1. */
 const CLICK_GAIN = 0.28;
+/** Natural bedside stereo crossfeed: equal-power normalized (0.98² + 0.20² ≈ 1.00) eliminating hard-panned ear fatigue. */
+export const DOPPLER_STEREO_PRIMARY = 0.98;
+export const DOPPLER_STEREO_CROSSFEED = 0.2;
+/** Dual-band cardiac valve click acoustic centers: low annular thump + crisp fibrous leaflet closure snap. */
+export const VALVE_CLICK_THUMP_HZ = 165;
+export const VALVE_CLICK_SNAP_HZ = 920;
 /** How long a struck click holds its level (s): about as long as a leaflet's echo lasts (CLICK_SIGMA_S). */
 const CLICK_HOLD_S = 0.002;
 /** Time constant (s) a struck click then falls with: a tick of a few milliseconds. */
@@ -66,7 +72,8 @@ export class DopplerAudio {
   private noiseSource: AudioBufferSourceNode | null = null;
   private towardBands: FilterBandNode[] = [];
   private awayBands: FilterBandNode[] = [];
-  private clickFilter: BiquadFilterNode | null = null;
+  private clickThumpFilter: BiquadFilterNode | null = null;
+  private clickSnapFilter: BiquadFilterNode | null = null;
   private clickGain: GainNode | null = null;
   private master: GainNode | null = null;
   private enabled = false;
@@ -113,7 +120,25 @@ export class DopplerAudio {
     const merger = ctx.createChannelMerger(2);
     noise.connect(splitter);
 
-    const buildChannel = (channelIdx: number): FilterBandNode[] => {
+    // Natural clinical speaker/headphone stereo crossfeed (Left = toward, Right = away, ~20% opposite bleed).
+    const towardBus = ctx.createGain();
+    towardBus.gain.value = 1;
+    const awayBus = ctx.createGain();
+    awayBus.gain.value = 1;
+    const routeBus = (bus: GainNode, primaryCh: 0 | 1, crossCh: 0 | 1) => {
+      const gMain = ctx.createGain();
+      gMain.gain.value = DOPPLER_STEREO_PRIMARY;
+      const gCross = ctx.createGain();
+      gCross.gain.value = DOPPLER_STEREO_CROSSFEED;
+      bus.connect(gMain);
+      bus.connect(gCross);
+      gMain.connect(merger, 0, primaryCh);
+      gCross.connect(merger, 0, crossCh);
+    };
+    routeBus(towardBus, 0, 1);
+    routeBus(awayBus, 1, 0);
+
+    const buildChannel = (channelIdx: number, bus: GainNode): FilterBandNode[] => {
       const list: FilterBandNode[] = [];
       for (let i = 0; i < AUDIO_BANDS; i++) {
         const filter = ctx.createBiquadFilter();
@@ -124,24 +149,38 @@ export class DopplerAudio {
         gain.gain.value = 0;
         splitter.connect(filter, channelIdx);
         filter.connect(gain);
-        gain.connect(merger, 0, channelIdx);
+        gain.connect(bus);
         list.push({ filter, gain });
       }
       return list;
     };
 
-    this.towardBands = buildChannel(0);
-    this.awayBands = buildChannel(1);
+    this.towardBands = buildChannel(0, towardBus);
+    this.awayBands = buildChannel(1, awayBus);
 
-    // Valve click channel: crisp mid-low broadband thump fed symmetrically to both ears.
-    this.clickFilter = ctx.createBiquadFilter();
-    this.clickFilter.type = 'bandpass';
-    this.clickFilter.frequency.value = 480;
-    this.clickFilter.Q.value = 1.4;
+    // Dual-band cardiac valve click channel: warm 165 Hz annular thump + crisp 920 Hz leaflet closure snap.
+    this.clickThumpFilter = ctx.createBiquadFilter();
+    this.clickThumpFilter.type = 'bandpass';
+    this.clickThumpFilter.frequency.value = VALVE_CLICK_THUMP_HZ;
+    this.clickThumpFilter.Q.value = 1.6;
+    const clickThumpMix = ctx.createGain();
+    clickThumpMix.gain.value = 0.72;
+
+    this.clickSnapFilter = ctx.createBiquadFilter();
+    this.clickSnapFilter.type = 'bandpass';
+    this.clickSnapFilter.frequency.value = VALVE_CLICK_SNAP_HZ;
+    this.clickSnapFilter.Q.value = 2.2;
+    const clickSnapMix = ctx.createGain();
+    clickSnapMix.gain.value = 0.55;
+
     this.clickGain = ctx.createGain();
     this.clickGain.gain.value = 0;
-    splitter.connect(this.clickFilter, 0);
-    this.clickFilter.connect(this.clickGain);
+    splitter.connect(this.clickThumpFilter, 0);
+    this.clickThumpFilter.connect(clickThumpMix);
+    clickThumpMix.connect(this.clickGain);
+    splitter.connect(this.clickSnapFilter, 1);
+    this.clickSnapFilter.connect(clickSnapMix);
+    clickSnapMix.connect(this.clickGain);
     this.clickGain.connect(merger, 0, 0);
     this.clickGain.connect(merger, 0, 1);
 
@@ -246,7 +285,8 @@ export class DopplerAudio {
     this.noiseSource = null;
     this.towardBands = [];
     this.awayBands = [];
-    this.clickFilter = null;
+    this.clickThumpFilter = null;
+    this.clickSnapFilter = null;
     this.clickGain = null;
     this.clickStruckAt = -Infinity;
     this.master = null;

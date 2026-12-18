@@ -498,7 +498,7 @@ function speckleRow(t: number, seed: number, stream: number): Float64Array {
       row[2 * j] = r * Math.cos(2 * Math.PI * u2);
       row[2 * j + 1] = r * Math.sin(2 * Math.PI * u2);
     }
-    if (speckleRows.size > 64) speckleRows.delete(speckleRows.keys().next().value as string);
+    if (speckleRows.size > 96) speckleRows.delete(speckleRows.keys().next().value as string);
     speckleRows.set(key, row);
   }
   return row;
@@ -507,28 +507,35 @@ function speckleRow(t: number, seed: number, stream: number): Float64Array {
 /**
  * Speckle of the estimate over one column: at each bin, the power of a complex Gaussian field, the sum of independent lattice
  * values one estimate apart in time and one speckle cell apart in frequency under a Gaussian kernel of half a cell, normalised
- * to unit mean (exponential). Bilinear weights between four lattice values drew the cells as blocks. The kernel is separable:
- * the five lattice rows of the column are shared with the columns next to it (computed bin by bin, 1.3 ms per column).
+ * to unit mean. `looks = 2` averages two independent complex-Gaussian realizations (Welch 2-look Gamma, k = 2, mean 1.0,
+ * CV = 0.71) to reproduce modern clinical spectral display speckle without dead pinholes inside dense flow envelopes while
+ * leaving receiver thermal noise at `looks = 1` (exponential, CV = 1.0).
  */
 function estimateSpeckleColumn(
   tCells: number,
   seed: number,
   stream: number,
   out: Float64Array,
+  looks: 1 | 2 = 1,
 ): void {
   const t0 = Math.round(tCells);
   const wt = [0, 0, 0, 0, 0];
   let wt2 = 0;
   const rows: Float64Array[] = [];
+  const rows2: Float64Array[] | null = looks === 2 ? [] : null;
   for (let k = 0; k < 5; k++) {
     const e = t0 + k - 2 - tCells;
     wt[k] = Math.exp(-2 * e * e);
     wt2 += wt[k]! * wt[k]!;
     rows.push(speckleRow(t0 + k - 2, seed, stream));
+    if (rows2) rows2.push(speckleRow(t0 + k - 2, seed, stream + 5));
   }
+  const norm = 2 * looks * wt2;
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     let re = 0,
       im = 0,
+      re2 = 0,
+      im2 = 0,
       wb2 = 0;
     for (let j = 0; j < 5; j++) {
       const node = speckleBinNode[b * 5 + j]!;
@@ -542,8 +549,19 @@ function estimateSpeckleColumn(
       }
       re += w * nr;
       im += w * ni;
+      if (rows2) {
+        let nr2 = 0,
+          ni2 = 0;
+        for (let k = 0; k < 5; k++) {
+          nr2 += wt[k]! * rows2[k]![2 * node]!;
+          ni2 += wt[k]! * rows2[k]![2 * node + 1]!;
+        }
+        re2 += w * nr2;
+        im2 += w * ni2;
+      }
     }
-    out[b] = (re * re + im * im) / (2 * wt2 * wb2);
+    const pwr = re * re + im * im + (rows2 ? re2 * re2 + im2 * im2 : 0);
+    out[b] = pwr / (norm * wb2);
   }
 }
 
@@ -592,50 +610,50 @@ export function displaySpectrum(
   const tCells = timeS / (SPECKLE_HOP_FRACTION * speckleDurS);
   const noise = Math.pow(10, NOISE_DB / 10);
   const dir = s.invert ? -clickDirection : clickDirection;
-  if (addFlowSpeckle) estimateSpeckleColumn(tCells, seed, 17, speckleFlow);
-  estimateSpeckleColumn(tCells, seed, 29, speckleNoise);
+  if (addFlowSpeckle) estimateSpeckleColumn(tCells, seed, 17, speckleFlow, 2);
+  estimateSpeckleColumn(tCells, seed, 29, speckleNoise, 1);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+    const wfResp = clutterFilterPowerResponse(v, s.wallFilterMps);
     let clickLevel = 0;
-    if (click > 0) {
-      const wf = clutterFilterPowerResponse(v, s.wallFilterMps);
-      if (wf > 0) {
-        const align = dir === 0 ? 0 : Math.sign(v) * dir;
-        const opp = align < 0 ? -align : 0;
-        const ampScale = 1 - 0.86 * opp;
-        const spreadScale = Math.max(0.055, DISPLAY_CLICK_SPREAD - 0.055 * opp);
-        const physSpreadMps = Math.min(
-          spreadScale * s.scaleMps,
-          DISPLAY_CLICK_MAX_SPREAD_MPS * (spreadScale / DISPLAY_CLICK_SPREAD),
-        );
-        const normV = Math.abs(v) / Math.max(1e-4, physSpreadMps);
-        // Super-Gaussian velocity taper keeps valve clicks crisp near the baseline and fading
-        // naturally into background rather than painting uniform poles to the display edges.
-        const taper = Math.exp(-0.5 * Math.pow(normV, 2.65));
-        clickLevel =
-          click *
-          DISPLAY_CLICK_LEVEL *
-          ampScale *
-          wf *
-          taper *
-          (0.42 + 0.58 * speckleNoise[b]!);
-      }
+    if (click > 0 && wfResp > 0) {
+      const align = dir === 0 ? 0 : Math.sign(v) * dir;
+      const opp = align < 0 ? -align : 0;
+      const ampScale = 1 - 0.86 * opp;
+      const spreadScale = Math.max(0.055, DISPLAY_CLICK_SPREAD - 0.055 * opp);
+      const physSpreadMps = Math.min(
+        spreadScale * s.scaleMps,
+        DISPLAY_CLICK_MAX_SPREAD_MPS * (spreadScale / DISPLAY_CLICK_SPREAD),
+      );
+      const normV = Math.abs(v) / Math.max(1e-4, physSpreadMps);
+      // Super-Gaussian velocity taper keeps valve clicks crisp near the baseline and fading
+      // naturally into background rather than painting uniform poles to the display edges.
+      const taper = Math.exp(-0.5 * Math.pow(normV, 2.65));
+      clickLevel =
+        click *
+        DISPLAY_CLICK_LEVEL *
+        ampScale *
+        wfResp *
+        taper *
+        (0.42 + 0.58 * speckleNoise[b]!);
     }
     const flow = calibratedDisplayPower((expected[b] ?? 0) * displayPowerScale);
     let mirrorPower = 0;
-    if (max > 0 && Math.abs(v) >= s.wallFilterMps && span > 0) {
+    if (max > 0 && wfResp > 0 && span > 0) {
       const bMirror = Math.round(((vMax + v) / span) * SPECTRAL_BINS - 0.5);
       if (bMirror >= 0 && bMirror < SPECTRAL_BINS && bMirror !== b) {
         const oppFlow = calibratedDisplayPower((expected[bMirror] ?? 0) * displayPowerScale);
         if (oppFlow > 0) {
           mirrorPower =
-            oppFlow * MIRROR_ISOLATION_POWER * (addFlowSpeckle ? speckleFlow[bMirror]! : 1);
+            oppFlow *
+            wfResp *
+            MIRROR_ISOLATION_POWER *
+            (addFlowSpeckle ? speckleFlow[bMirror]! : 1);
         }
       }
     }
     // The local backscatter floor follows the wall filter. The electronic noise floor persists.
-    const background =
-      diffusePower > 0 ? diffusePower * clutterFilterPowerResponse(v, s.wallFilterMps) : 0;
+    const background = diffusePower > 0 ? diffusePower * wfResp : 0;
     const power =
       flow * (addFlowSpeckle ? speckleFlow[b]! : 1) +
       mirrorPower +
@@ -718,6 +736,7 @@ export function presentSpectralColumn(
   displayPowerScale = 1,
   diffusePower = 0,
   signalPower = 1,
+  envelopeClick = click,
 ): void {
   // the column's brightest echo at full power: the envelope's knee scales the click as it scales the flow (below)
   let fullMax = 0;
@@ -757,8 +776,8 @@ export function presentSpectralColumn(
   // falls by signalPower into the noise.
   const envClick =
     signalPower === 1
-      ? click
-      : (click * signalPower * (fullMax + ENVELOPE_KNEE)) / (max + ENVELOPE_KNEE);
+      ? envelopeClick
+      : (envelopeClick * signalPower * (fullMax + ENVELOPE_KNEE)) / (max + ENVELOPE_KNEE);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     const noise = SPECTRAL_NOISE * hash3(b, columnIndex, 3, seed);
     const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * (vMax - vMin);

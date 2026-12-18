@@ -34,16 +34,26 @@ function valveDistance(
   return Math.hypot(radial, axial);
 }
 
-/** Weight of a Gaussian click of CLICK_SIGMA_S centred on `event` at `t`, both in seconds from the start of a beat of `rr`. */
-function clickTime(t: number, event: number, rr: number): number {
+/**
+ * Peak weight of a Gaussian click of CLICK_SIGMA_S centred on `event` over the sweep column interval
+ * `[t - colDtS/2, t + colDtS/2]` (bounded to ±6 ms so 2 ms valve clicks never drop silently between
+ * discrete 25–50 mm/s sweep columns while preserving exact instant sampling when `colDtS === 0`).
+ * An optional `extraSlackS` widens the window outside the 6 ms cap (used only by CW cache-bin pre-filtering
+ * so a cached 1/192 phase bin retains valve points reachable from any shifted phase within that bin).
+ */
+function clickTime(t: number, event: number, rr: number, colDtS = 0, extraSlackS = 0): number {
   let d = Math.abs(t - event) % rr;
   if (d > rr / 2) d = rr - d;
-  return Math.exp(-0.5 * (d / CLICK_SIGMA_S) ** 2);
+  const halfSpan = (colDtS > 0 ? Math.min(0.006, 0.5 * colDtS) : 0) + Math.max(0, extraSlackS);
+  const dEff = Math.max(0, d - halfSpan);
+  return Math.exp(-0.5 * (dEff / CLICK_SIGMA_S) ** 2);
 }
 
 export interface ValveClickSignal {
-  /** Scalar click intensity (0 = none, ~1 = leaflets inside sample volume at opening/closing). */
+  /** Scalar click intensity integrated over the sweep column interval (for visual strip & audio). */
   weight: number;
+  /** Exact instantaneous Gaussian click weight at `timeInBeatS` (keeps measurement envelope un-broadened). */
+  instantWeight: number;
   /**
    * Signed directional projection (-1..+1) of leaflet motion onto the Doppler toward-probe axis (-rayHeartDir):
    * positive when leaflets snap toward the transducer (e.g. mitral opening in A4C), negative when moving away (MVC).
@@ -64,6 +74,8 @@ export function valveClickSignal(
   points: ArrayLike<number>,
   rayHeartDir?: { x: number; y: number; z: number },
   receivedPower?: ArrayLike<number>,
+  colDtS = 0,
+  extraSlackS = 0,
 ): ValveClickSignal {
   const A = heartAnchors(heart);
   const events = valveEventTimes(tables);
@@ -109,10 +121,11 @@ export function valveClickSignal(
     },
   ];
   let weight = 0;
+  let instantWeight = 0;
   let dirAccum = 0;
   for (const v of valves) {
-    const openW = clickTime(timeInBeatS, v.times[0], rr);
-    const closeW = clickTime(timeInBeatS, v.times[1], rr);
+    const openW = clickTime(timeInBeatS, v.times[0], rr, colDtS, extraSlackS);
+    const closeW = clickTime(timeInBeatS, v.times[1], rr, colDtS, extraSlackS);
     const inTime = Math.max(openW, closeW);
     if (inTime < 1e-3) continue;
     let near = 0;
@@ -141,6 +154,11 @@ export function valveClickSignal(
     if (near < 0.02) continue;
     const contrib = near * inTime * v.calcBoost;
     weight += contrib;
+    const instInTime =
+      colDtS === 0 && extraSlackS === 0
+        ? inTime
+        : Math.max(clickTime(timeInBeatS, v.times[0], rr, 0, 0), clickTime(timeInBeatS, v.times[1], rr, 0, 0));
+    if (instInTime >= 1e-3) instantWeight += near * instInTime * v.calcBoost;
     if (rayHeartDir) {
       const axisDotRay = v.a[0] * rayHeartDir.x + v.a[1] * rayHeartDir.y + v.a[2] * rayHeartDir.z;
       const openSign = (openW - closeW) / Math.max(1e-6, openW + closeW);
@@ -149,7 +167,7 @@ export function valveClickSignal(
     }
   }
   const direction = weight > 1e-6 ? Math.max(-1, Math.min(1, dirAccum / weight)) : 0;
-  return { weight, direction };
+  return { weight, instantWeight, direction };
 }
 
 /**
@@ -162,6 +180,8 @@ export function valveClickWeight(
   timeInBeatS: number,
   points: ArrayLike<number>,
   receivedPower?: ArrayLike<number>,
+  colDtS = 0,
+  extraSlackS = 0,
 ): number {
-  return valveClickSignal(heart, hp, tables, timeInBeatS, points, undefined, receivedPower).weight;
+  return valveClickSignal(heart, hp, tables, timeInBeatS, points, undefined, receivedPower, colDtS, extraSlackS).weight;
 }

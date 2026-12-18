@@ -248,7 +248,8 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
         s.tissue = T_PERI;
         s.structure = S_PERI;
         s.sdf = -min(tWall, PERICARDIUM_CM - tWall);
-        s.n = vec3(ex.z, ey.z, ez.z);
+        vec3 skinN = skinNormal(pT.x, pT.y);
+        s.n = vec3(dot(skinN, ex), dot(skinN, ey), dot(skinN, ez));
         s.m = pH;
       }
     }

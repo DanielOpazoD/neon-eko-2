@@ -59,6 +59,7 @@ export class SpectralRayCache {
     flowSample: FlowSample,
     tissueSample: TissueSample,
     stepTiming: SpectralFrameTiming,
+    colDtS = 0,
   ): {
     column: Float32Array;
     display: Float32Array;
@@ -116,8 +117,9 @@ export class SpectralRayCache {
               cached.clickPoints,
               cached.rayHeartDir,
               cached.clickPowers,
+              colDtS,
             )
-          : { weight: 0, direction: 0 };
+          : { weight: 0, instantWeight: 0, direction: 0 };
         stepTiming.valveClicksMs += performance.now() - tClicks;
         const tPres = performance.now();
         // the console's Doppler power on every echo of the column, not on the receiver noise (decision 361). The
@@ -138,6 +140,7 @@ export class SpectralRayCache {
           1,
           0,
           txPower,
+          clickSig.instantWeight,
         );
         stepTiming.spectrumPresentMs += performance.now() - tPres;
         stepTiming.columns += 1;
@@ -172,6 +175,7 @@ export class SpectralRayCache {
         received,
         outColumn: this.colScratch,
         outDisplay: this.dispScratch,
+        colDtS,
         ...(isCw
           ? {
               onRawCw: (rawColumn, clickPoints, clickPowers, rayHeartDir, origins, range) => {
