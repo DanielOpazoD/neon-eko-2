@@ -706,6 +706,17 @@ float ringdownMod(float harm, float lateralFrac) {
   float f = min(1.0, abs(lateralFrac));
   return (harm > 0.5 ? RINGDOWN_THI_SCALE : 1.0) * (1.0 - RINGDOWN_EDGE_TAPER * f * f);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: reverbEnvMod
+float reverbEnvMod(float fineNoise, float streamerNoise) {
+  float fine = REVERB_MOD_BASE + REVERB_MOD_AMP * clamp(fineNoise, 0.0, 1.0);
+  float u = clamp((streamerNoise - 0.24) / 0.52, 0.0, 1.0);
+  float s = u * u * (3.0 - 2.0 * u);
+  return fine * (REVERB_STREAM_BASE + REVERB_STREAM_AMP * s);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: windowClutterMod
+float windowClutterMod(float angNoise) {
+  return 1.0 + CLUTTER_WIN_DEPTH * (2.0 * clamp(angNoise, 0.0, 1.0) - 1.0);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: calciumNodule
 float calciumNodule(float noise) {
   float u = clamp((noise - 0.22) / 0.56, 0.0, 1.0);

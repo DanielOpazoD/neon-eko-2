@@ -75,6 +75,7 @@ float heteroDb(int t) {
   if (t == T_MYO) return HETERO_DB_MYO;
   if (t == T_LIVER) return HETERO_DB_LIVER;
   if (t == T_MUSCLE) return HETERO_DB_MUSCLE;
+  if (t == T_FAT) return HETERO_DB_FAT;
   return 0.0;
 }
 
@@ -186,6 +187,10 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
         float trabValue = lat(m * MYO_TRABEC_FREQ + MYO_TRABEC_OFFSET, 2);
         diffuseExtraDb += (trabValue - 0.5) * trabDb;
       }
+    } else if (tissue == T_FAT || tissue == T_MUSCLE) {
+      vec3 fm = vec3(m.x * FASCIA_LAT_SCALE, m.y * FASCIA_LAT_SCALE, m.z * FASCIA_DEPTH_SCALE);
+      float fascia = lat(fm * FAT_FASCIA_FREQ + FAT_FASCIA_OFFSET, 0);
+      diffuseExtraDb += (fascia - 0.5) * (tissue == T_FAT ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
     }
     float materialGain = pow(10.0, contrastDb / 20.0);
     sigma *= pow(10.0, (contrastDb + diffuseExtraDb) / 20.0);
@@ -579,14 +584,28 @@ vec4 reverbPhasors(int li, float r) {
   return vec4(zr2, zi2, zr3, zi3);
 }
 
+float reverbMod(int li, float r) {
+  float theta = -0.5 * SECTOR + SECTOR * (float(li) + 0.5) / max(1.0, LINES);
+  float fine = lat(vec3(float(li) * REVERB_MOD_LINE_FREQ, r * REVERB_MOD_DEPTH_FREQ, REVERB_MOD_Z), 2);
+  float streamer = lat(vec3(theta * REVERB_STREAM_ANGLE_FREQ, r * REVERB_STREAM_DEPTH_FREQ, REVERB_STREAM_Z), 1);
+  return reverbEnvMod(fine, streamer);
+}
+
+float windowClutterAt(int li) {
+  float theta = -0.5 * SECTOR + SECTOR * (float(li) + 0.5) / max(1.0, LINES);
+  float n = lat(vec3(B_OX * CLUTTER_WIN_ORIGIN_FREQ + theta * CLUTTER_WIN_ANGLE_FREQ, (B_OY + B_OZ) * CLUTTER_WIN_ORIGIN_FREQ, CLUTTER_WIN_OFFSET_Z), 0);
+  return windowClutterMod(n);
+}
+
 // the chest wall's reverberation at depth r on line li, times the clutter level (decisions 238, 258, 270)
 float chestWallClutter(int li, float r) {
   float cm = 0.0;
   // near-field clutter: multi-layer reverberation in the chest wall under the footprint, suppressed in THI
   if (r < CLUTTER_MAX_CM) cm = chestWallNearEnvelope(r, TH_CHESTWALL, HARM) * (CLUTTER_BASE + CLUTTER_AMP * lat(vec3(B_OX * CLUTTER_MOD_FREQ + float(li) * CLUTTER_MOD_LINE_FREQ, B_OY * CLUTTER_MOD_FREQ + B_OZ * CLUTTER_MOD_FREQ, r * CLUTTER_MOD_DEPTH_FREQ), 2));
-  // decision 296: texture comes from the incoherent phasors and receive PSF, not coarse image-plane spots
+  // decision 296: texture comes from the incoherent phasors and receive PSF, not coarse image-plane spots;
+  // windowClutterAt applies purely 1D angular intercostal variation (constant along r, unit mean).
   cm += chestWallDiffuseHaze(r, TH_CHESTWALL, HARM);
-  return cm * CLUTTER;
+  return cm * windowClutterAt(li) * CLUTTER;
 }
 
 // src/simulator/renderer/acoustic/acoustics.ts: interfaceTailSource
@@ -656,7 +675,7 @@ void main() {
     }
   }
   if (dead) {
-    float n = REVERB_MOD_BASE + REVERB_MOD_AMP * lat(vec3(float(li) * REVERB_MOD_LINE_FREQ, r * REVERB_MOD_DEPTH_FREQ, REVERB_MOD_Z), 2);
+    float n = reverbMod(li, r);
     // a.y holds lungShare from pass P (aperture fraction hitting lung)
     float amp = a.y * steerG * pleuralReverberation(r, lungEntryR, lungEntryT, n, pleuralCoherenceAt(li, lungEntryK, dr), F_ATTEN);
     // decision 270: the chest wall's reverberation over the lung, with the soft-tissue loss of its depth capped at the pleura,
@@ -848,7 +867,7 @@ void main() {
     if (dL.z <= -2.0 && int(b.x * 255.0 + 0.5) == S_LV_CAV) {
       int wall = int(-dL.z - 2.0);
       float travel = float(si - wall) * dr;
-      float fraction = exp(-travel / ${LV_WALL_CLUTTER_DECAY_CM.toFixed(1)}) * chestWallDiffuseHaze(r, TH_CHESTWALL, HARM) * CLUTTER / sourceClutter;
+      float fraction = exp(-travel / ${LV_WALL_CLUTTER_DECAY_CM.toFixed(1)}) * chestWallDiffuseHaze(r, TH_CHESTWALL, HARM) * windowClutterAt(li) * CLUTTER / sourceClutter;
       float phase = texelFetch(uPassD, ivec2(wall, li), 0).z * uWallPhasePerCm;
       float cosine = cos(phase), sine = sin(phase);
       float cr = 1.0 + fraction * (cosine - 1.0), ci = fraction * sine;
@@ -900,7 +919,7 @@ void main() {
         sigRe1 += pl;
         sigRe2 += pl;
       } else {
-        float n = REVERB_MOD_BASE + REVERB_MOD_AMP * lat(vec3(float(li) * REVERB_MOD_LINE_FREQ, r * REVERB_MOD_DEPTH_FREQ, REVERB_MOD_Z), 2);
+        float n = reverbMod(li, r);
         float amp = lungShare * steerG * pleuralReverberation(r, qEntryR, qEntryT, n, qCoh, F_ATTEN);
         vec4 zp = reverbPhasors(li, r);
         sigRe1 += amp * zp.x;
