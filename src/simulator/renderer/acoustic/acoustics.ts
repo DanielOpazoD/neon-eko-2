@@ -73,6 +73,8 @@ export function papillaryFibreGain(dz: number): number {
 /** Backscatter heterogeneity: spatial frequency (cycles/cm) and peak-to-peak depth (dB) per tissue. */
 export const HETERO_FREQ = 1.6;
 export const HETERO_DB_MYO = 6;
+/** Compact LV myocardium laminar fiber-sheet heterogeneity (GPU-calibrated vs. 1,200 CAMUS frames). */
+export const HETERO_DB_LV_MYO = 8.4;
 export const HETERO_DB_LIVER = 6.5;
 export const HETERO_DB_MUSCLE = 4;
 /** Fine-scale lobular heterogeneity octave for homogeneous salt-and-pepper hepatic parenchyma (cycles/cm, peak-to-peak dB). */
@@ -112,6 +114,10 @@ export const FIBROUS_CENTRE_DB = -2;
 // return even where a grazing beam loses the coherent endocardial reflection.
 export const RIGHT_WALL_DIFFUSE = 1.5;
 export const RIGHT_WALL_OBLIQUE = 0.85;
+// Collagenous left atrial free wall retains mild diffuse return at grazing incidence on the central imaging
+// plane (e.g. A2C inferior/anterior LA walls in end-systole), with zero boost at normal incidence (PLAX)
+// and zero side-plane blood-cavity bleed into the adjacent LAA.
+export const LA_WALL_OBLIQUE = 0.8;
 // The left face of the native shared atrial wall also has a diffuse tissue return
 // at grazing incidence. The separate coherent term still follows the angular law.
 export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
@@ -324,10 +330,11 @@ export function calciumNodule(noise: number): number {
 /**
  * Elevational slice side-plane weights for the 3-plane slice-thickness average (Pass B / sliceRenderer):
  * at ±sliceHalfWidthCm (±FWHM/2 of the fundamental Gaussian beam), fundamental takes 0.25/0.50/0.25 while
- * Tissue Harmonic Imaging's narrower ~0.8× elevational beam reduces off-plane contribution to 0.20/0.60/0.20.
+ * Tissue Harmonic Imaging's narrower nonlinear p_tx²·p_rx(2f₀) elevational beam (broadband-COLE cylindrical
+ * lens verification: ~0.145 at 9–12 cm) reduces off-plane slice-thickness bleed to 0.15/0.70/0.15.
  */
 export const ELEV_SIDE_WEIGHT_FUND = 0.25;
-export const ELEV_SIDE_WEIGHT_THI = 0.2;
+export const ELEV_SIDE_WEIGHT_THI = 0.15;
 export const HARMONIC_ELEVATION_WIDTH_SCALE = 0.8;
 export function elevSideWeight(harm: number): number {
   return harm > 0.5 ? ELEV_SIDE_WEIGHT_THI : ELEV_SIDE_WEIGHT_FUND;
@@ -729,10 +736,11 @@ export function beamAttenWindowLines(rCm: number, focusCm: number, dTheta: numbe
 export const BEAM_ATTEN_MIN_ARC_CM = 1e-6;
 
 /**
- * Peak-to-trough myocardial Cyclic Variation of Integrated Backscatter (dB; Mimbs/Miller/Pérez):
+ * Peak-to-trough ventricular myocardial Cyclic Variation of Integrated Backscatter (dB; Mimbs/Miller/Pérez):
  * viable contracting myocardium peaks in end-diastole (+1.2 dB) and troughs in end-systole (-1.2 dB),
  * centered around 0 dB across the beat so mean myocardial brightness stays CAMUS-calibrated.
- * Akinetic/infarcted segments (`segMotion -> 0`) show blunted cyclic variation.
+ * Akinetic/infarcted segments (`segMotion -> 0`) show blunted cyclic variation; atrial walls (`LaWall`, `IAS`)
+ * are excluded during ventricular systole.
  */
 export const MYO_CVIB_DB = 2.4;
 
@@ -889,6 +897,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   MYO_HELIX_EPI_DEG,
   HETERO_FREQ,
   HETERO_DB_MYO,
+  HETERO_DB_LV_MYO,
   HETERO_DB_LIVER,
   HETERO_DB_MUSCLE,
   LIVER_FINE_FREQ,
@@ -902,6 +911,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
+  LA_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,

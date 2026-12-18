@@ -66,6 +66,7 @@ import {
   CLUTTER_RE_A_X,
   CLUTTER_RE_B,
   HETERO_FREQ,
+  HETERO_DB_LV_MYO,
   HETERO_DB_CARDIAC_FIBROUS,
   LIVER_FINE_DB,
   LIVER_FINE_FREQ,
@@ -78,6 +79,7 @@ import {
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
+  LA_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
@@ -729,21 +731,23 @@ export class ProceduralSliceRenderer implements RendererBackend {
           reflection += softMitral * (MITRAL_ANNULUS_BLOOD_SPECULAR - reflection);
         }
       }
-      if (inHeart && s.structure === Structure.LaWall && s.ctSeptalWeight) {
-        const grazing = 1 - nd * nd;
-        sigma *= 1 + CT_SEPTAL_DIFFUSE_GAIN * s.ctSeptalWeight * grazing * grazing;
+      if (inHeart && s.structure === Structure.LaWall) {
+        const grazing = Math.max(0, 1 - nd * nd);
+        const ctSeptal = s.ctSeptalWeight ? CT_SEPTAL_DIFFUSE_GAIN * s.ctSeptalWeight : 0;
+        const boost = Math.max(LA_WALL_OBLIQUE, ctSeptal);
+        sigma *= 1 + boost * grazing * grazing;
       }
-      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : heteroDb(tissue);
+      const isLvMyo =
+        tissue === Tissue.Myocardium &&
+        s.structure >= Structure.LvWallSeptal &&
+        s.structure <= Structure.LvApex;
+      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? HETERO_DB_LV_MYO : heteroDb(tissue);
       let interfaceGain = 1;
       if (het > 0) {
         let hx = s.mx,
           hy = s.my,
           hz = s.mz;
-        if (
-          tissue === Tissue.Myocardium &&
-          s.structure >= Structure.LvWallSeptal &&
-          s.structure <= Structure.LvApex
-        ) {
+        if (isLvMyo) {
           const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
           const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
           hx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
@@ -851,7 +855,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
           sigma += sec * keep * SEC_GAIN * (SEC_BASE_FLOOR + (1 - SEC_BASE_FLOOR) * swirl * swirl);
         }
       }
-      if (tissue === Tissue.Myocardium) {
+      if (
+        tissue === Tissue.Myocardium &&
+        s.structure !== Structure.LaWall &&
+        s.structure !== Structure.InteratrialSeptum
+      ) {
         const segId = s.segment;
         const segMotion =
           segId >= 1 && segId <= 17 && heart.regionalMeanFrac > 0
@@ -1212,12 +1220,19 @@ export class ProceduralSliceRenderer implements RendererBackend {
           reflection += softMitral * (MITRAL_ANNULUS_BLOOD_SPECULAR - reflection);
         }
       }
-      if (cardiacB && q.structure === Structure.LaWall && q.ctSeptalWeight) {
+      if (cardiacB && q.structure === Structure.LaWall) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-        const grazing = 1 - incidence;
-        sigma *= 1 + CT_SEPTAL_DIFFUSE_GAIN * q.ctSeptalWeight * grazing * grazing;
+        const grazing = Math.max(0, 1 - incidence);
+        const laOblique = centralPlane ? LA_WALL_OBLIQUE : 0;
+        const ctSeptal = q.ctSeptalWeight ? CT_SEPTAL_DIFFUSE_GAIN * q.ctSeptalWeight : 0;
+        const boost = Math.max(laOblique, ctSeptal);
+        if (boost > 0) sigma *= 1 + boost * grazing * grazing;
       }
-      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : heteroDb(q.tissue);
+      const isLvMyo =
+        q.tissue === Tissue.Myocardium &&
+        q.structure >= Structure.LvWallSeptal &&
+        q.structure <= Structure.LvApex;
+      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? HETERO_DB_LV_MYO : heteroDb(q.tissue);
       let interfaceGain = 1;
       if (het > 0) {
         // Use the existing material patch for both tissue brightness and its reflection. The
@@ -1225,11 +1240,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         let hx = q.mx,
           hy = q.my,
           hz = q.mz;
-        if (
-          q.tissue === Tissue.Myocardium &&
-          q.structure >= Structure.LvWallSeptal &&
-          q.structure <= Structure.LvApex
-        ) {
+        if (isLvMyo) {
           const mn = q.mx * q.nx + q.my * q.ny + q.mz * q.nz;
           const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
           hx = MYO_SHEET_TANG_SCALE * q.mx + dn * q.nx;
@@ -1518,7 +1529,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const specCentral = specular;
       if (nElev > 1 && tissue !== Tissue.Valve && tissue !== Tissue.Chordae) {
         // slice thickness: the beam's elevational width grows away from the focus; backscatter and interface
-        // echo are the weighted mean over the slice (¼ ½ ¼ fundamental, 0.20 / 0.60 / 0.20 THI)
+        // echo are the weighted mean over the slice (¼ ½ ¼ fundamental, 0.15 / 0.70 / 0.15 THI)
         const e = sliceHalfWidthCm(r);
         const wSide = elevSideWeight(harm ? 1 : 0);
         const wCenter = 1 - 2 * wSide;
@@ -1650,7 +1661,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
         sigma *= 1 + VALVE_SNAP_DIFFUSE_BOOST * vSnap;
       }
       // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): mirrors GLSL_PASS_B_MAIN
-      if (tissue === Tissue.Myocardium) {
+      // Left atrial walls (LaWall/IAS) fill during ventricular systole and are excluded so A2C/A4C ES LA borders stay crisp.
+      if (
+        tissue === Tissue.Myocardium &&
+        s.structure !== Structure.LaWall &&
+        s.structure !== Structure.InteratrialSeptum
+      ) {
         const segId = s.segment;
         const segMotion =
           segId >= 1 && segId <= 17 && heart.regionalMeanFrac > 0
