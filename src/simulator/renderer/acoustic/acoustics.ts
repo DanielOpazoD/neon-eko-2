@@ -77,6 +77,18 @@ export const HETERO_DB_MYO = 6;
 export const HETERO_DB_LV_MYO = 8.4;
 export const HETERO_DB_LIVER = 6.5;
 export const HETERO_DB_MUSCLE = 4;
+/** Lobular adipose heterogeneity (dB) on subcutaneous, epicardial, pericardial, and mediastinal fat. */
+export const HETERO_DB_FAT = 7.2;
+/**
+ * Thoracic laminar fascial-septa octave (horizontal chest-wall & mediastinal connective-tissue planes, cycles/cm & dB):
+ * elongates septa laterally (0.45×) and compresses across depth (2.1×) on diffuse sigma only (zero specular shift).
+ */
+export const FASCIA_LAT_SCALE = 0.45;
+export const FASCIA_DEPTH_SCALE = 2.1;
+export const FAT_FASCIA_FREQ = 2.6;
+export const FAT_FASCIA_DB = 5.4;
+export const MUSCLE_FASCIA_DB = 4.4;
+export const FAT_FASCIA_OFFSET: readonly [number, number, number] = [17.3, 31.7, 8.9];
 /** Fine-scale lobular heterogeneity octave for homogeneous salt-and-pepper hepatic parenchyma (cycles/cm, peak-to-peak dB). */
 export const LIVER_FINE_FREQ = 4.5;
 export const LIVER_FINE_DB = 6;
@@ -286,6 +298,23 @@ export const REVERB_MOD_AMP = 0.6;
 export const REVERB_MOD_LINE_FREQ = 0.7;
 export const REVERB_MOD_DEPTH_FREQ = 4;
 export const REVERB_MOD_Z = 3.1;
+/**
+ * Radial pleural reverberation streamers & cloudy dirty-shadow modulation behind the pleura:
+ * uses physical scan angle θ (invariant across lineDensity/zoom/tier) and slow depth correlation (`0.28` cycles/cm)
+ * with exact unit mean (`0.54 + 0.92 * 0.5 = 1.0`) so mean lung reflectance stays CAMUS-calibrated while replacing
+ * flat TV static with authentic misty pleural plumes and dark dirty-shadow curtains.
+ */
+export const REVERB_STREAM_ANGLE_FREQ = 11.0;
+export const REVERB_STREAM_DEPTH_FREQ = 0.28;
+export const REVERB_STREAM_Z = 14.3;
+export const REVERB_STREAM_BASE = 0.54;
+export const REVERB_STREAM_AMP = 0.92;
+export function reverbEnvMod(fineNoise: number, streamerNoise: number): number {
+  const fine = REVERB_MOD_BASE + REVERB_MOD_AMP * Math.max(0, Math.min(1, fineNoise));
+  const u = Math.max(0, Math.min(1, (streamerNoise - 0.24) / 0.52));
+  const s = u * u * (3 - 2 * u);
+  return fine * (REVERB_STREAM_BASE + REVERB_STREAM_AMP * s);
+}
 /** Reverberation energy is incoherent: a phasor tied to the line (line·f) and the depth (r·SCATTER_FREQ). */
 export const REVERB_PHASOR_LINE_FREQ = 0.9;
 export const REVERB_PHASOR_RE_A_Z = 17.3;
@@ -567,6 +596,18 @@ export const CLUTTER_AMP = 0.5;
 export const CLUTTER_MOD_FREQ = 6;
 export const CLUTTER_MOD_LINE_FREQ = 0.7;
 export const CLUTTER_MOD_DEPTH_FREQ = 5;
+/**
+ * Smooth 1D angular intercostal acoustic-window multipath modulation (constant along depth r — honors decision 296
+ * with zero image-plane islands, exact unit mean): open intercostal lanes stay crisp while rib-edge lanes carry
+ * slightly more soft-tissue multipath haze.
+ */
+export const CLUTTER_WIN_ORIGIN_FREQ = 0.9;
+export const CLUTTER_WIN_ANGLE_FREQ = 4.5;
+export const CLUTTER_WIN_DEPTH = 0.26;
+export const CLUTTER_WIN_OFFSET_Z = 21.7;
+export function windowClutterMod(angNoise: number): number {
+  return 1 + CLUTTER_WIN_DEPTH * (2 * Math.max(0, Math.min(1, angNoise)) - 1);
+}
 
 /**
  * Near-field chest-wall reverberation envelope (0 < r < CLUTTER_MAX_CM): combines diffuse exponential decay with
@@ -976,7 +1017,9 @@ export function heteroDb(tissue: number): number {
       ? HETERO_DB_LIVER
       : tissue === Tissue.Muscle
         ? HETERO_DB_MUSCLE
-        : 0;
+        : tissue === Tissue.Fat
+          ? HETERO_DB_FAT
+          : 0;
 }
 
 /**
@@ -1011,6 +1054,13 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   HETERO_DB_LV_MYO,
   HETERO_DB_LIVER,
   HETERO_DB_MUSCLE,
+  HETERO_DB_FAT,
+  FASCIA_LAT_SCALE,
+  FASCIA_DEPTH_SCALE,
+  FAT_FASCIA_FREQ,
+  FAT_FASCIA_DB,
+  MUSCLE_FASCIA_DB,
+  FAT_FASCIA_OFFSET,
   LIVER_FINE_FREQ,
   LIVER_FINE_DB,
   LIVER_FINE_OFFSET,
@@ -1061,6 +1111,11 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   REVERB_MOD_LINE_FREQ,
   REVERB_MOD_DEPTH_FREQ,
   REVERB_MOD_Z,
+  REVERB_STREAM_ANGLE_FREQ,
+  REVERB_STREAM_DEPTH_FREQ,
+  REVERB_STREAM_Z,
+  REVERB_STREAM_BASE,
+  REVERB_STREAM_AMP,
   REVERB_PHASOR_LINE_FREQ,
   REVERB_PHASOR_RE_A_Z,
   REVERB_PHASOR_RE_B,
@@ -1115,6 +1170,10 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CLUTTER_MOD_FREQ,
   CLUTTER_MOD_LINE_FREQ,
   CLUTTER_MOD_DEPTH_FREQ,
+  CLUTTER_WIN_ORIGIN_FREQ,
+  CLUTTER_WIN_ANGLE_FREQ,
+  CLUTTER_WIN_DEPTH,
+  CLUTTER_WIN_OFFSET_Z,
   CLUTTER_HAZE,
   CLUTTER_FREQ,
   CLUTTER_LINE_FREQ,

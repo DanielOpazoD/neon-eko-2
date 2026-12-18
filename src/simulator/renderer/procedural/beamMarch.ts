@@ -16,6 +16,10 @@ import {
   CLUTTER_MOD_DEPTH_FREQ,
   CLUTTER_MOD_FREQ,
   CLUTTER_MOD_LINE_FREQ,
+  CLUTTER_WIN_ANGLE_FREQ,
+  CLUTTER_WIN_OFFSET_Z,
+  CLUTTER_WIN_ORIGIN_FREQ,
+  windowClutterMod,
   chestWallNearEnvelope,
   contactCoupling,
   GRAIN_THRESHOLD,
@@ -78,6 +82,19 @@ export interface LineContext {
   } | null;
 }
 
+/** 1D angular intercostal acoustic-window multipath factor (constant along r, unit mean; mirrors GLSL `windowClutterAt`). */
+export function windowClutterAt(ctx: LineContext, li: number): number {
+  const { beam, spec } = ctx;
+  const theta = -0.5 * spec.sectorRad + (spec.sectorRad * (li + 0.5)) / Math.max(1, spec.lines);
+  const n = latticeNoise3(
+    beam.origin.x * CLUTTER_WIN_ORIGIN_FREQ + theta * CLUTTER_WIN_ANGLE_FREQ,
+    (beam.origin.y + beam.origin.z) * CLUTTER_WIN_ORIGIN_FREQ,
+    CLUTTER_WIN_OFFSET_Z,
+    ctx.latA,
+  );
+  return windowClutterMod(n);
+}
+
 /**
  * The chest wall's reverberation at depth `r` on line `li`, times the scene's clutter level (decisions 238 and 258): the
  * near-field term and the haze of the cavities. It is an artifact of the wall, so it appears at that depth whatever lies
@@ -101,7 +118,7 @@ export function chestWallClutter(ctx: LineContext, li: number, r: number): numbe
             ctx.latC,
           ));
   cm += chestWallDiffuseHaze(r, ctx.scene.thorax.chestWall, ctx.harm ? 1 : 0);
-  return cm * ctx.clutter;
+  return cm * windowClutterAt(ctx, li) * ctx.clutter;
 }
 
 /**

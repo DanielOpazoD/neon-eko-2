@@ -72,6 +72,12 @@ import {
   lvMyoMacroDb,
   lvEndoTrabecularDb,
   lvMyoGrainScale,
+  FASCIA_DEPTH_SCALE,
+  FASCIA_LAT_SCALE,
+  FAT_FASCIA_DB,
+  FAT_FASCIA_FREQ,
+  FAT_FASCIA_OFFSET,
+  MUSCLE_FASCIA_DB,
   LIVER_FINE_DB,
   LIVER_FINE_FREQ,
   LIVER_FINE_OFFSET,
@@ -152,6 +158,7 @@ import {
   clutterLoss,
   grainCoef,
   torsoToHeartDir,
+  windowClutterAt,
   type LineContext,
 } from './beamMarch';
 import { applyLungMarginPenumbra, drawLungFrame, lungEcho, pleuraEcho } from './lungEcho';
@@ -165,6 +172,7 @@ const [PIA_X, PIA_Y, PIA_Z] = PHASOR_IM_A;
 const [PIB_X, PIB_Y, PIB_Z] = PHASOR_IM_B;
 const [HET_X, HET_Y, HET_Z] = HETERO_OFFSET;
 const [LIVER_FX, LIVER_FY, LIVER_FZ] = LIVER_FINE_OFFSET;
+const [FAT_FX, FAT_FY, FAT_FZ] = FAT_FASCIA_OFFSET;
 const [MYO_FX, MYO_FY, MYO_FZ] = MYO_FINE_OFFSET;
 const [MYO_MX, MYO_MY, MYO_MZ] = MYO_MACRO_OFFSET;
 const [MYO_TX, MYO_TY, MYO_TZ] = MYO_TRABEC_OFFSET;
@@ -816,6 +824,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
             );
             diffuseExtraDb += (trab - 0.5) * trabDb;
           }
+        } else if (tissue === Tissue.Fat || tissue === Tissue.Muscle) {
+          const fascia = latticeNoise3(
+            s.mx * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FX,
+            s.my * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FY,
+            s.mz * FASCIA_DEPTH_SCALE * FAT_FASCIA_FREQ + FAT_FZ,
+            latA,
+          );
+          diffuseExtraDb += (fascia - 0.5) * (tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
@@ -1351,6 +1367,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
             );
             diffuseExtraDb += (trab - 0.5) * trabDb;
           }
+        } else if (q.tissue === Tissue.Fat || q.tissue === Tissue.Muscle) {
+          const fascia = latticeNoise3(
+            q.mx * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FX,
+            q.my * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FY,
+            q.mz * FASCIA_DEPTH_SCALE * FAT_FASCIA_FREQ + FAT_FZ,
+            latA,
+          );
+          diffuseExtraDb += (fascia - 0.5) * (q.tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
@@ -1895,7 +1919,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
         } else if (s.structure !== Structure.LvCavity) {
           lastLvWall = -1;
         } else if (lastLvWall >= 0 && cm > 0) {
-          const diffuse = chestWallDiffuseHaze(r, ctx.scene.thorax.chestWall, harm ? 1 : 0) * clutter;
+          const diffuse =
+            chestWallDiffuseHaze(r, ctx.scene.thorax.chestWall, harm ? 1 : 0) *
+            windowClutterAt(ctx, li) *
+            clutter;
           const fraction = Math.exp(-(si - lastLvWall) * dr / LV_WALL_CLUTTER_DECAY_CM) * diffuse / cm;
           lvWallClutterMix(wallPhase, fraction, mix);
         }

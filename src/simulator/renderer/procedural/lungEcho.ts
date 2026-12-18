@@ -16,11 +16,13 @@ import {
   pleuralCoherence,
   pleuralIncidenceCos,
   pleuralReverberation,
-  REVERB_MOD_AMP,
-  REVERB_MOD_BASE,
   REVERB_MOD_DEPTH_FREQ,
   REVERB_MOD_LINE_FREQ,
   REVERB_MOD_Z,
+  REVERB_STREAM_ANGLE_FREQ,
+  REVERB_STREAM_DEPTH_FREQ,
+  REVERB_STREAM_Z,
+  reverbEnvMod,
   REVERB_PHASOR_IM_A,
   REVERB_PHASOR_IM_B,
   REVERB_PHASOR_LINE_FREQ,
@@ -57,16 +59,21 @@ function pleuraAmplitude(
 }
 
 function reverbModulation(ctx: LineContext, li: number, r: number, mPulse = 0): number {
-  return (
-    REVERB_MOD_BASE +
-    REVERB_MOD_AMP *
-      latticeNoise3(
-        li * REVERB_MOD_LINE_FREQ + mPulse * 0.08,
-        r * REVERB_MOD_DEPTH_FREQ,
-        REVERB_MOD_Z + mPulse * 0.05,
-        ctx.latC,
-      )
+  const { sectorRad, lines } = ctx.spec;
+  const theta = -0.5 * sectorRad + (sectorRad * (li + 0.5)) / Math.max(1, lines);
+  const fine = latticeNoise3(
+    li * REVERB_MOD_LINE_FREQ + mPulse * 0.08,
+    r * REVERB_MOD_DEPTH_FREQ,
+    REVERB_MOD_Z + mPulse * 0.05,
+    ctx.latC,
   );
+  const streamer = latticeNoise3(
+    theta * REVERB_STREAM_ANGLE_FREQ + mPulse * 0.04,
+    r * REVERB_STREAM_DEPTH_FREQ,
+    REVERB_STREAM_Z + mPulse * 0.03,
+    ctx.latB,
+  );
+  return reverbEnvMod(fine, streamer);
 }
 
 /** The pleural line at sample `idx`: coherent, the same in every look; its specular share follows the incidence. */
