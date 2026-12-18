@@ -140,6 +140,7 @@ export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
       navSegments: false,
       imageSegments: false,
       imageAnatomyLabels: false,
+      imageAiSeg: false,
       segmentsOpen: false,
       segmentModel: 'LV_AHA17',
       selectedSegment: null,

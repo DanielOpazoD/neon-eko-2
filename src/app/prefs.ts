@@ -37,6 +37,7 @@ const PERSISTED = {
   navSegments: isBool,
   imageSegments: isBool,
   imageAnatomyLabels: isBool,
+  imageAiSeg: isBool,
   segmentsOpen: isBool,
   segmentModel: isSegmentModel,
   reviewFreezeOnMark: isBool,

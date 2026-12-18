@@ -65,6 +65,8 @@ export interface UiPrefs {
   imageSegments: boolean;
   /** Live anatomical structure labels overlaid directly on the 2D ultrasound sector (disabled in exam mode). */
   imageAnatomyLabels: boolean;
+  /** On-device pixel-only clinical AI LV/Myo/LA segmentation overlay (MobileEchoUNet, disabled in exam mode). */
+  imageAiSeg: boolean;
   /** The LV segment panel (polar map and inspector) under the navigator. */
   segmentsOpen: boolean;
   /** Segment model shown: the anatomical AHA 17 or the 16-segment wall-motion model. */

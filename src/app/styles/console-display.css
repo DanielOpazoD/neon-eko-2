@@ -431,8 +431,10 @@
   top: calc(var(--hud-tl-h, 0px) + 16px);
   left: 10px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  max-width: calc(100% - var(--hud-tr-w, 0px) - 28px);
   z-index: 3;
 }
 .img-seg-toggle {

@@ -261,12 +261,23 @@ export function IconVolumeOff({ size }: { size?: number }) {
   );
 }
 
-/** Tag / anatomical callout icon: on-image 2D anatomy labels toggle. */
+/** Anatomical tag icon: live structure labels overlaid on the 2D echo sector. */
 export function IconAnatomyTag({ size }: { size?: number }) {
   return (
     <I size={size}>
       <path d="M4 12.5V5.5A1.5 1.5 0 0 1 5.5 4h7l7.2 7.2a1.6 1.6 0 0 1 0 2.3l-6.2 6.2a1.6 1.6 0 0 1-2.3 0L4 12.5Z" />
       <circle cx="8.5" cy="8.5" r="1.1" fill="currentColor" stroke="none" />
+    </I>
+  );
+}
+
+/** On-device neural contour icon: pixel-only AI LV/Myo/LA segmentation overlay. */
+export function IconAiContours({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M12 3.5c3.4 0 5.8 3.1 5.8 7.6 0 3.7-2.2 6.4-5.8 6.4s-5.8-2.7-5.8-6.4c0-4.5 2.4-7.6 5.8-7.6Z" />
+      <path d="M9.4 17.6c.8 1.8 1.6 2.9 2.6 2.9s1.8-1.1 2.6-2.9" strokeDasharray="2 2" />
+      <circle cx="12" cy="10.2" r="1.3" fill="currentColor" stroke="none" />
     </I>
   );
 }
