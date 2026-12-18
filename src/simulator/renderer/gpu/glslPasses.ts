@@ -157,7 +157,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     }
   }
   bool isLvMyo = tissue == T_MYO && structure >= S_LV_SEPT && structure <= S_LV_APEX;
-  float het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? HETERO_DB_LV_MYO : heteroDb(tissue);
+  float het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? lvMyoHeteroDb(MYO_IB) : heteroDb(tissue);
   float interfaceGain = 1.0;
   if (het > 0.0) {
     vec3 hm = m;
@@ -675,8 +675,8 @@ void main() {
   // a valve membrane takes no elevation average: the side planes miss it (decision 147)
   int tid = int(b.y * 255.0 + 0.5);
   if (ELEV_N > 1.0 && tid != T_VALVE && tid != T_CHORDAE) { // three elevation samples (high tier); one otherwise
-    // slice thickness: weighted mean of σ and specular over the three elevation planes (0.25/0.50/0.25 fundamental,
-    // 0.15/0.70/0.15 THI); side samples outside the body or in lung are dropped and weights renormalised.
+    // slice thickness: weighted mean of σ and specular over the three elevation planes (0.25/0.50/0.25 fundamental;
+    // THI ramps 0.10/0.80/0.10 near -> 0.15/0.70/0.15 far); side samples outside the body or in lung are dropped.
     // A side-plane wall seen through blood contributes only where its return overlaps the resolution cell.
     vec4 sa = texelFetch(uSideA, ivec2(si, li), 0);
     vec4 sb = texelFetch(uSideB, ivec2(si, li), 0);
@@ -704,7 +704,7 @@ void main() {
         if (sb.w > 4.5) sb.xy = mix(sb.xy, central, max(0.0, -sb.z));
       }
     }
-    float wSide = elevSideWeight(HARM);
+    float wSide = elevSideWeightAt(HARM, r);
     float wCenter = 1.0 - 2.0 * wSide;
     float accS = sigma * wCenter, accP = specular * wCenter, wsum = wCenter;
     if (sa.w > 0.5 && sa.z < 0.5) { accS += wSide * sa.x; accP += wSide * sa.y; wsum += wSide; }

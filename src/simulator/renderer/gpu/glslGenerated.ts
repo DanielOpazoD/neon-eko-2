@@ -625,9 +625,12 @@ float sliceHalfWidthCm(float rCm) {
   float taper = 1.0 - rCm / ELEVATION_FOCUS_CM;
   return (sqrt(FOCUS_HALF_ELEVATION_MM * FOCUS_HALF_ELEVATION_MM * taper * taper + FOCUS_WAIST_ELEVATION_MM * FOCUS_WAIST_ELEVATION_MM) / 10.0);
 }
-// src/simulator/renderer/acoustic/acoustics.ts: elevSideWeight
-float elevSideWeight(float harm) {
-  return harm > 0.5 ? ELEV_SIDE_WEIGHT_THI : ELEV_SIDE_WEIGHT_FUND;
+// src/simulator/renderer/acoustic/acoustics.ts: elevSideWeightAt
+float elevSideWeightAt(float harm, float rCm) {
+  if (harm <= 0.5) return ELEV_SIDE_WEIGHT_FUND;
+  float t = clamp((rCm - ELEV_THI_RAMP_LO_CM) / (ELEV_THI_RAMP_HI_CM - ELEV_THI_RAMP_LO_CM), 0.0, 1.0);
+  float s = t * t * (3.0 - 2.0 * t);
+  return ELEV_SIDE_WEIGHT_THI_NEAR + (ELEV_SIDE_WEIGHT_THI - ELEV_SIDE_WEIGHT_THI_NEAR) * s;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: myoCvibGain
 float myoCvibGain(float contraction, float segMotion) {
@@ -635,6 +638,13 @@ float myoCvibGain(float contraction, float segMotion) {
   float m = clamp(segMotion, 0.0, 1.0);
   float db = MYO_CVIB_DB * (0.5 - c) * m;
   return pow(10.0, db / 20.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: lvMyoHeteroDb
+float lvMyoHeteroDb(float myoIb) {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return HETERO_DB_LV_MYO;
+  float r = min(1.0, (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN));
+  float blend = r * r * (3.0 - 2.0 * r);
+  return HETERO_DB_LV_MYO + (HETERO_DB_MYO - HETERO_DB_LV_MYO) * blend;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: lungClutterDecay
 float lungClutterDecay(float rCm, float entryCm, float steerG) {

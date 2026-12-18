@@ -102,9 +102,9 @@ export const VIVID_TOE_LO = 0.26;
 export const VIVID_TOE_HI = 0.76;
 /** Floor added before the log so a zero envelope compresses to −∞ dB without NaN. */
 export const LOG_FLOOR = 1e-6;
-/** Soft-knee highlight roll-off start (normalized log 0..1) and input span (+16 dB headroom above REF_DB). */
-export const LOG_KNEE_START = 0.8;
-export const LOG_KNEE_SPAN = 0.48;
+/** Soft-knee highlight roll-off start (normalized log 0..1) and input span (Y_WHITE = 1.28, calibrated vs. CAMUS p99). */
+export const LOG_KNEE_START = 0.82;
+export const LOG_KNEE_SPAN = 0.46;
 
 /**
  * Physical pericardial / diaphragmatic / pleural mirror-image artifact parameters shared identically

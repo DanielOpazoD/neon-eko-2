@@ -66,8 +66,8 @@ import {
   CLUTTER_RE_A_X,
   CLUTTER_RE_B,
   HETERO_FREQ,
-  HETERO_DB_LV_MYO,
   HETERO_DB_CARDIAC_FIBROUS,
+  lvMyoHeteroDb,
   LIVER_FINE_DB,
   LIVER_FINE_FREQ,
   LIVER_FINE_OFFSET,
@@ -126,7 +126,7 @@ import {
   contactCoupling,
   TRANSMISSION_FLOOR,
   ELEVATION_SIGMA_PER_HALF_WIDTH,
-  elevSideWeight,
+  elevSideWeightAt,
   beamHalfWidthCm,
   STRONG_SCATTERER_FRACTION,
   VALVE_SNAP_DIFFUSE_BOOST,
@@ -741,7 +741,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         tissue === Tissue.Myocardium &&
         s.structure >= Structure.LvWallSeptal &&
         s.structure <= Structure.LvApex;
-      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? HETERO_DB_LV_MYO : heteroDb(tissue);
+      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? lvMyoHeteroDb(myoIb) : heteroDb(tissue);
       let interfaceGain = 1;
       if (het > 0) {
         let hx = s.mx,
@@ -1232,7 +1232,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         q.tissue === Tissue.Myocardium &&
         q.structure >= Structure.LvWallSeptal &&
         q.structure <= Structure.LvApex;
-      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? HETERO_DB_LV_MYO : heteroDb(q.tissue);
+      const het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? lvMyoHeteroDb(myoIb) : heteroDb(q.tissue);
       let interfaceGain = 1;
       if (het > 0) {
         // Use the existing material patch for both tissue brightness and its reflection. The
@@ -1529,9 +1529,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const specCentral = specular;
       if (nElev > 1 && tissue !== Tissue.Valve && tissue !== Tissue.Chordae) {
         // slice thickness: the beam's elevational width grows away from the focus; backscatter and interface
-        // echo are the weighted mean over the slice (¼ ½ ¼ fundamental, 0.15 / 0.70 / 0.15 THI)
+        // echo are the weighted mean over the slice (¼ ½ ¼ fundamental; THI ramps 0.10/0.80/0.10 near → 0.15/0.70/0.15 far)
         const e = sliceHalfWidthCm(r);
-        const wSide = elevSideWeight(harm ? 1 : 0);
+        const wSide = elevSideWeightAt(harm ? 1 : 0, r);
         const wCenter = 1 - 2 * wSide;
         let accS = sigma * wCenter,
           accP = specular * wCenter,

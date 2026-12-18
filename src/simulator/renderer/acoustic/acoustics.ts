@@ -107,6 +107,20 @@ export function myoDisarrayGain(myoIb: number, heteroNoise: number, transmural: 
   const patchy = 1 + (myoIb - 1) * mod * tw;
   return myoIb + (patchy - myoIb) * blend;
 }
+/**
+ * LV compact myocardial heterogeneity (dB): full laminar fiber-sheet grain (`HETERO_DB_LV_MYO = 8.4 dB`) on normal
+ * and concentric-LVH hearts, smoothly tapering back to `HETERO_DB_MYO` (`6 dB`) as hypertrophic/infiltrative
+ * myofiber disarray (`myoDisarrayGain`, which reads the same material noise patch) blends in so both never stack in phase.
+ */
+export function lvMyoHeteroDb(myoIb: number): number {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return HETERO_DB_LV_MYO;
+  const r = Math.min(
+    1,
+    (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN),
+  );
+  const blend = r * r * (3 - 2 * r);
+  return HETERO_DB_LV_MYO + (HETERO_DB_MYO - HETERO_DB_LV_MYO) * blend;
+}
 /** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
 export const HETERO_DB_CARDIAC_FIBROUS = 12;
 export const FIBROUS_CENTRE_DB = -2;
@@ -117,7 +131,7 @@ export const RIGHT_WALL_OBLIQUE = 0.85;
 // Collagenous left atrial free wall retains mild diffuse return at grazing incidence on the central imaging
 // plane (e.g. A2C inferior/anterior LA walls in end-systole), with zero boost at normal incidence (PLAX)
 // and zero side-plane blood-cavity bleed into the adjacent LAA.
-export const LA_WALL_OBLIQUE = 0.8;
+export const LA_WALL_OBLIQUE = 1.05;
 // The left face of the native shared atrial wall also has a diffuse tissue return
 // at grazing incidence. The separate coherent term still follows the angular law.
 export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
@@ -330,14 +344,28 @@ export function calciumNodule(noise: number): number {
 /**
  * Elevational slice side-plane weights for the 3-plane slice-thickness average (Pass B / sliceRenderer):
  * at ±sliceHalfWidthCm (±FWHM/2 of the fundamental Gaussian beam), fundamental takes 0.25/0.50/0.25 while
- * Tissue Harmonic Imaging's narrower nonlinear p_tx²·p_rx(2f₀) elevational beam (broadband-COLE cylindrical
- * lens verification: ~0.145 at 9–12 cm) reduces off-plane slice-thickness bleed to 0.15/0.70/0.15.
+ * Tissue Harmonic Imaging's narrower nonlinear p_tx²·p_rx(2f₀) elevational beam (12-depth 3D broadband-COLE
+ * cylindrical lens simulation) is even tighter in the near/mid field (`ELEV_SIDE_WEIGHT_THI_NEAR = 0.10`
+ * for r ≤ 5.5 cm) and transitions smoothly to `ELEV_SIDE_WEIGHT_THI = 0.15` at focal/far depth (r ≥ 9 cm).
  */
 export const ELEV_SIDE_WEIGHT_FUND = 0.25;
 export const ELEV_SIDE_WEIGHT_THI = 0.15;
+export const ELEV_SIDE_WEIGHT_THI_NEAR = 0.1;
+export const ELEV_THI_RAMP_LO_CM = 5.5;
+export const ELEV_THI_RAMP_HI_CM = 9.0;
 export const HARMONIC_ELEVATION_WIDTH_SCALE = 0.8;
 export function elevSideWeight(harm: number): number {
   return harm > 0.5 ? ELEV_SIDE_WEIGHT_THI : ELEV_SIDE_WEIGHT_FUND;
+}
+/** Depth-aware elevational side-plane weight matching 3D broadband-COLE nonlinear THI focusing. */
+export function elevSideWeightAt(harm: number, rCm: number): number {
+  if (harm <= 0.5) return ELEV_SIDE_WEIGHT_FUND;
+  const t = Math.max(
+    0,
+    Math.min(1, (rCm - ELEV_THI_RAMP_LO_CM) / (ELEV_THI_RAMP_HI_CM - ELEV_THI_RAMP_LO_CM)),
+  );
+  const s = t * t * (3 - 2 * t);
+  return ELEV_SIDE_WEIGHT_THI_NEAR + (ELEV_SIDE_WEIGHT_THI - ELEV_SIDE_WEIGHT_THI_NEAR) * s;
 }
 /**
  * The strong scatterers of parenchyma (decision 356): the fraction of the cubes that hold one, and its amplitude over a
@@ -966,6 +994,9 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CALCIUM_OFFSET,
   ELEV_SIDE_WEIGHT_FUND,
   ELEV_SIDE_WEIGHT_THI,
+  ELEV_SIDE_WEIGHT_THI_NEAR,
+  ELEV_THI_RAMP_LO_CM,
+  ELEV_THI_RAMP_HI_CM,
   PHASOR_RE_B,
   PHASOR_IM_A,
   PHASOR_IM_B,
