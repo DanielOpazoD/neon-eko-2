@@ -653,6 +653,30 @@ float lvMyoFineDb(float myoIb) {
   float blend = r * r * (3.0 - 2.0 * r);
   return MYO_FINE_DB * (1.0 - blend);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: lvMyoMacroDb
+float lvMyoMacroDb(float myoIb) {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_MACRO_DB;
+  float r = min(1.0, (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN));
+  float blend = r * r * (3.0 - 2.0 * r);
+  return MYO_MACRO_DB * (1.0 - blend);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: lvEndoTrabecularDb
+float lvEndoTrabecularDb(float transmural, float myoIb) {
+  if (!(transmural >= 0.0 && transmural < MYO_TRABEC_DEPTH)) return 0.0;
+  float t = 1.0 - transmural / MYO_TRABEC_DEPTH;
+  float w = t * t * (3.0 - 2.0 * t);
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_TRABEC_DB * w;
+  float r = min(1.0, (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN));
+  float blend = r * r * (3.0 - 2.0 * r);
+  return MYO_TRABEC_DB * w * (1.0 - 0.6 * blend);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: lvMyoGrainScale
+float lvMyoGrainScale(float myoIb) {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_GRAIN_SCALE;
+  float r = min(1.0, (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN));
+  float blend = r * r * (3.0 - 2.0 * r);
+  return MYO_GRAIN_SCALE + (MYO_GRAIN_DISARRAY_SCALE - MYO_GRAIN_SCALE) * blend;
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lungClutterDecay
 float lungClutterDecay(float rCm, float entryCm, float steerG) {
   return steerG * exp(-max(0.0, rCm - entryCm) / LUNG_CLUTTER_DECAY_CM);

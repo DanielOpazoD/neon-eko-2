@@ -69,11 +69,18 @@ import {
   HETERO_DB_CARDIAC_FIBROUS,
   lvMyoHeteroDb,
   lvMyoFineDb,
+  lvMyoMacroDb,
+  lvEndoTrabecularDb,
+  lvMyoGrainScale,
   LIVER_FINE_DB,
   LIVER_FINE_FREQ,
   LIVER_FINE_OFFSET,
   MYO_FINE_FREQ,
   MYO_FINE_OFFSET,
+  MYO_MACRO_FREQ,
+  MYO_MACRO_OFFSET,
+  MYO_TRABEC_FREQ,
+  MYO_TRABEC_OFFSET,
   lungClutterDecay,
   MITRAL_ANNULUS_BLOOD_SPECULAR,
   mitralAnnulusBackscatter,
@@ -159,6 +166,8 @@ const [PIB_X, PIB_Y, PIB_Z] = PHASOR_IM_B;
 const [HET_X, HET_Y, HET_Z] = HETERO_OFFSET;
 const [LIVER_FX, LIVER_FY, LIVER_FZ] = LIVER_FINE_OFFSET;
 const [MYO_FX, MYO_FY, MYO_FZ] = MYO_FINE_OFFSET;
+const [MYO_MX, MYO_MY, MYO_MZ] = MYO_MACRO_OFFSET;
+const [MYO_TX, MYO_TY, MYO_TZ] = MYO_TRABEC_OFFSET;
 const [GR_X, GR_Y, GR_Z] = GRAIN_OFFSET;
 const [CAL_X, CAL_Y, CAL_Z] = CALCIUM_OFFSET;
 const [CRB_X, CRB_Y] = CLUTTER_RE_B;
@@ -767,6 +776,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           latC,
         );
         let contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
+        let diffuseExtraDb = 0;
         if (tissue === Tissue.Liver) {
           const fine = latticeNoise3(
             hx * LIVER_FINE_FREQ + LIVER_FX,
@@ -786,9 +796,29 @@ export class ProceduralSliceRenderer implements RendererBackend {
             );
             contrastDb += (fine - 0.5) * fineDb;
           }
+          const macroDb = lvMyoMacroDb(myoIb);
+          if (macroDb > 0) {
+            const macro = latticeNoise3(
+              hx * MYO_MACRO_FREQ + MYO_MX,
+              hy * MYO_MACRO_FREQ + MYO_MY,
+              hz * MYO_MACRO_FREQ + MYO_MZ,
+              latA,
+            );
+            diffuseExtraDb += (macro - 0.5) * macroDb;
+          }
+          const trabDb = lvEndoTrabecularDb(s.transmural, myoIb);
+          if (trabDb > 0) {
+            const trab = latticeNoise3(
+              s.mx * MYO_TRABEC_FREQ + MYO_TX,
+              s.my * MYO_TRABEC_FREQ + MYO_TY,
+              s.mz * MYO_TRABEC_FREQ + MYO_TZ,
+              latC,
+            );
+            diffuseExtraDb += (trab - 0.5) * trabDb;
+          }
         }
         const materialGain = Math.pow(10, contrastDb / 20);
-        sigma *= materialGain;
+        sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
         if (applyMyoIb) sigma *= myoDisarrayGain(myoIb, patch, s.transmural);
         if (inHeart && (connective || tissue === Tissue.Myocardium)) interfaceGain = materialGain;
       } else if (applyMyoIb) {
@@ -890,8 +920,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
 
       const parenchyma = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
       if (parenchyma) {
+        const gScale = isLvMyo ? lvMyoGrainScale(myoIb) : 1;
         line.grainScale[si] =
-          sigma * GRAIN_GAIN * transmission * kFrame.smooth * latCoh * specScaleAt;
+          sigma * GRAIN_GAIN * gScale * transmission * kFrame.smooth * latCoh * specScaleAt;
         line.grainCells[si] = props.grain;
       }
 
@@ -1280,6 +1311,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           latC,
         );
         let contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
+        let diffuseExtraDb = 0;
         if (q.tissue === Tissue.Liver) {
           const fine = latticeNoise3(
             hx * LIVER_FINE_FREQ + LIVER_FX,
@@ -1299,9 +1331,29 @@ export class ProceduralSliceRenderer implements RendererBackend {
             );
             contrastDb += (fine - 0.5) * fineDb;
           }
+          const macroDb = lvMyoMacroDb(myoIb);
+          if (macroDb > 0) {
+            const macro = latticeNoise3(
+              hx * MYO_MACRO_FREQ + MYO_MX,
+              hy * MYO_MACRO_FREQ + MYO_MY,
+              hz * MYO_MACRO_FREQ + MYO_MZ,
+              latA,
+            );
+            diffuseExtraDb += (macro - 0.5) * macroDb;
+          }
+          const trabDb = lvEndoTrabecularDb(q.transmural, myoIb);
+          if (trabDb > 0) {
+            const trab = latticeNoise3(
+              q.mx * MYO_TRABEC_FREQ + MYO_TX,
+              q.my * MYO_TRABEC_FREQ + MYO_TY,
+              q.mz * MYO_TRABEC_FREQ + MYO_TZ,
+              latC,
+            );
+            diffuseExtraDb += (trab - 0.5) * trabDb;
+          }
         }
         const materialGain = Math.pow(10, contrastDb / 20);
-        sigma *= materialGain;
+        sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
         if (applyMyoIb) sigma *= myoDisarrayGain(myoIb, patch, q.transmural);
         if (cardiacB && (connective || q.tissue === Tissue.Myocardium)) interfaceGain = materialGain;
       } else if (applyMyoIb) {
@@ -1776,19 +1828,20 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356);
       // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
       if (grainTissue && !field) {
+        const isLvMyoG =
+          tissue === Tissue.Myocardium &&
+          s.structure >= Structure.LvWallSeptal &&
+          s.structure <= Structure.LvApex;
+        const gScale = isLvMyoG ? lvMyoGrainScale(myoIb) : 1;
         if (line && lk) {
           line.grainScale[si] =
-            sigma * GRAIN_GAIN * transmission * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
+            sigma * GRAIN_GAIN * gScale * transmission * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
           line.grainCells[si] = gf;
         } else {
           let gx = s.mx,
             gy = s.my,
             gz = s.mz;
-          if (
-            tissue === Tissue.Myocardium &&
-            s.structure >= Structure.LvWallSeptal &&
-            s.structure <= Structure.LvApex
-          ) {
+          if (isLvMyoG) {
             const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
             const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
             gx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
@@ -1800,6 +1853,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           grain =
             sigma *
             GRAIN_GAIN *
+            gScale *
             grainCoef(
               gx * gf - gm * nhx + GR_X,
               gy * gf - gm * nhy + GR_Y,
