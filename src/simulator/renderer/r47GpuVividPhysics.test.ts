@@ -75,20 +75,20 @@ describe('R47 · GPU Forensic B-mode Calibration (HOCM Non-Stacking, 3D COLE Dep
   });
 
   it('keeps highlight soft-knee C1 monotonic with CAMUS specular headroom and preserves calibrated tissue/console anchors', () => {
-    assert.equal(LOG_KNEE_START, 0.82);
-    assert.equal(LOG_KNEE_SPAN, 0.46);
+    assert.equal(LOG_KNEE_START, 0.81);
+    assert.equal(LOG_KNEE_SPAN, 0.41);
     assert.equal(LA_WALL_OBLIQUE, 1.05);
     assert.equal(TISSUE_PROPS[Tissue.Myocardium]!.attenuation, 0.9);
     assert.equal(DEFAULT_ACQUISITION.dynamicRangeDb, 70);
 
-    // Identity up to knee start, smooth strictly monotonic compression up to Y_WHITE = 1.27
+    // Identity up to knee start, smooth strictly monotonic compression up to Y_WHITE = LOG_KNEE_START + LOG_KNEE_SPAN
     assert.equal(softKneeCompress(0.5), 0.5);
     assert.equal(softKneeCompress(LOG_KNEE_START), LOG_KNEE_START);
     let prev = softKneeCompress(LOG_KNEE_START);
     for (let k = 1; k <= 40; k++) {
       const y = LOG_KNEE_START + (LOG_KNEE_SPAN * k) / 40;
       const out = softKneeCompress(y);
-      assert.ok(out >= prev - 1e-12, `softKneeCompress non-monotonic at y=${y}: ${out} < ${prev}`);
+      assert.ok(out > prev, `softKneeCompress non-monotonic at y=${y}: ${out} <= ${prev}`);
       prev = out;
     }
     assert.equal(softKneeCompress(LOG_KNEE_START + LOG_KNEE_SPAN), 1);

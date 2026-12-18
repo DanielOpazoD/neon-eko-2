@@ -106,6 +106,8 @@ import {
   MYO_ANISO_RADIAL_EPS,
   MYO_SHEET_NORM_SCALE,
   MYO_SHEET_TANG_SCALE,
+  lvApicalSheetGain,
+  myoCvibAniso,
   myoCvibGain,
   myoDisarrayGain,
   myoHelixGain,
@@ -824,7 +826,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             );
             diffuseExtraDb += (trab - 0.5) * trabDb;
           }
-        } else if (tissue === Tissue.Fat || tissue === Tissue.Muscle) {
+        } else if (!inHeart && (tissue === Tissue.Fat || tissue === Tissue.Muscle)) {
           const fascia = latticeNoise3(
             s.mx * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FX,
             s.my * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FY,
@@ -928,7 +930,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
           segId >= 1 && segId <= 17 && heart.regionalMeanFrac > 0
             ? Math.min(1, heart.segAmp[segId] ?? 1)
             : 1;
-        sigma *= myoCvibGain(scene.heartPose.state.contraction, segMotion);
+        const isLvWall = s.structure >= Structure.LvWallSeptal && s.structure <= Structure.LvApex;
+        sigma *= myoCvibGain(scene.heartPose.state.contraction, segMotion * (isLvWall ? myoCvibAniso(dhz) : 1));
+        if (isLvWall) sigma *= lvApicalSheetGain(dhz);
       }
       const fg = focusingGain(rBeam, focus) * steer;
       sigma *= fg;
@@ -1367,7 +1371,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             );
             diffuseExtraDb += (trab - 0.5) * trabDb;
           }
-        } else if (q.tissue === Tissue.Fat || q.tissue === Tissue.Muscle) {
+        } else if (!inH && (q.tissue === Tissue.Fat || q.tissue === Tissue.Muscle)) {
           const fascia = latticeNoise3(
             q.mx * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FX,
             q.my * FASCIA_LAT_SCALE * FAT_FASCIA_FREQ + FAT_FY,
@@ -1785,7 +1789,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
           segId >= 1 && segId <= 17 && heart.regionalMeanFrac > 0
             ? Math.min(1, heart.segAmp[segId] ?? 1)
             : 1;
-        sigma *= myoCvibGain(ctx.scene.heartPose.state.contraction, segMotion);
+        const isLvWall = s.structure >= Structure.LvWallSeptal && s.structure <= Structure.LvApex;
+        sigma *= myoCvibGain(ctx.scene.heartPose.state.contraction, segMotion * (isLvWall ? myoCvibAniso(dhz) : 1));
+        if (isLvWall) sigma *= lvApicalSheetGain(dhz);
       }
       const fg = focusingGain(r, focus) * steer;
       sigma *= fg;

@@ -187,7 +187,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
         float trabValue = lat(m * MYO_TRABEC_FREQ + MYO_TRABEC_OFFSET, 2);
         diffuseExtraDb += (trabValue - 0.5) * trabDb;
       }
-    } else if (tissue == T_FAT || tissue == T_MUSCLE) {
+    } else if (!inHeart && (tissue == T_FAT || tissue == T_MUSCLE)) {
       vec3 fm = vec3(m.x * FASCIA_LAT_SCALE, m.y * FASCIA_LAT_SCALE, m.z * FASCIA_DEPTH_SCALE);
       float fascia = lat(fm * FAT_FASCIA_FREQ + FAT_FASCIA_OFFSET, 0);
       diffuseExtraDb += (fascia - 0.5) * (tissue == T_FAT ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
@@ -792,7 +792,8 @@ void main() {
       sigma *= 1.0 + VALVE_SNAP_DIFFUSE_BOOST * vSnap;
     }
   }
-  // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): blunted in akinetic segments;
+  // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): Mottley-Miller angular anisotropy
+  // (full perpendicular to LV long axis in PLAX/PSAX, blunted along long axis in apical views) & akinetic segments;
   // left atrial walls (LaWall/IAS) are filling during ventricular systole and are excluded.
   if (tid == T_MYO) {
     int stId = int(b.x * 255.0 + 0.5);
@@ -801,7 +802,15 @@ void main() {
       float segMotion = (segId >= 1 && segId <= 17 && P(SEG_AMP_BASE) > 0.0)
         ? min(1.0, P(SEG_AMP_BASE + segId))
         : 1.0;
-      sigma *= myoCvibGain(CONTRACTION, segMotion);
+      bool isLvWall = stId >= S_LV_SEPT && stId <= S_LV_APEX;
+      if (isLvWall) {
+        float ctC = P(LINE_TRIG_BASE + 2 * li), snC = P(LINE_TRIG_BASE + 2 * li + 1);
+        vec3 dirTC = vec3(B_FX, B_FY, B_FZ) * ctC + vec3(B_LX, B_LY, B_LZ) * snC;
+        float dhzC = dot(dirTC, vec3(HF_EZX, HF_EZY, HF_EZZ));
+        sigma *= myoCvibGain(CONTRACTION, segMotion * myoCvibAniso(dhzC)) * lvApicalSheetGain(dhzC);
+      } else {
+        sigma *= myoCvibGain(CONTRACTION, segMotion);
+      }
     }
   }
   // the beam's on-axis sensitivity at this depth: wide near the face, narrowest at the focus (decision 144), and the

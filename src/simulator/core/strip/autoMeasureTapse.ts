@@ -178,7 +178,7 @@ export function autoMeasureTapse(
         beatIndex: cand.beatIndex,
         ed: tracked.ed,
         es: tracked.es,
-        tapseCm: tracked.ed.depth - tracked.es.depth,
+        tapseCm: tracked.excursion,
         score: tracked.score + recencyBonus + fullCycleBonus,
         reliable: tracked.reliable,
         ambiguous: tracked.ambiguous,
@@ -369,9 +369,9 @@ function trackAnnularEdge(
     };
     for (let k = 0; k < height; k++) {
       const s = top + k;
-      const aboveMean = avg(s - 2 * radius, s + 1);
+      const aboveMean = avg(s - 2 * radius, s);
       above[x * height + k] = aboveMean;
-      edge[x * height + k] = avg(s, s + 2 * radius + 1) - aboveMean;
+      edge[x * height + k] = avg(s, s + 2 * radius) - aboveMean;
     }
   }
   // Subtract stationary interfaces (pericardium, chest wall) before tracking.
@@ -545,6 +545,7 @@ function trackAnnularEdge(
   return {
     ed: { column: first + ed, depth: depth(path[ed]!) },
     es: { column: first + es, depth: depth(path[es]!) },
+    excursion,
     score,
     reliable,
     ambiguous,

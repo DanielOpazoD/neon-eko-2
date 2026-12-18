@@ -603,7 +603,7 @@ export const CLUTTER_MOD_DEPTH_FREQ = 5;
  */
 export const CLUTTER_WIN_ORIGIN_FREQ = 0.9;
 export const CLUTTER_WIN_ANGLE_FREQ = 4.5;
-export const CLUTTER_WIN_DEPTH = 0.26;
+export const CLUTTER_WIN_DEPTH = 0.08;
 export const CLUTTER_WIN_OFFSET_Z = 21.7;
 export function windowClutterMod(angNoise: number): number {
   return 1 + CLUTTER_WIN_DEPTH * (2 * Math.max(0, Math.min(1, angNoise)) - 1);
@@ -883,6 +883,34 @@ export const BEAM_ATTEN_MIN_ARC_CM = 1e-6;
  * are excluded during ventricular systole.
  */
 export const MYO_CVIB_DB = 2.4;
+/**
+ * Mottley–Miller CVIB longitudinal anisotropy retention factor (0..1):
+ * CVIB peaks when the beam is perpendicular to the LV long axis (|dz| = 0, parasternal PLAX/PSAX -> 1.0× full 2.4 dB)
+ * and attenuates smoothly along the long axis (|dz| -> 1, apical views -> 0.78× ≈ 1.87 dB) where systolic wall thickening
+ * and helical fiber shear partially offset sarcomere backscatter drop.
+ */
+export const MYO_CVIB_APICAL_RETAIN = 0.78;
+/**
+ * Streeter–Waldman apical longitudinal cross-sheetlet dispersion backscatter (dB):
+ * zero at perpendicular parasternal incidence (|dz| = 0, leaving PLAX/PSAX bit-identical), smoothly adding
+ * modest cross-fiber dispersion along longitudinal apical LV walls (|dz| -> 1) so ED stays balanced while
+ * Mottley–Miller anisotropic CVIB lifts apical ES walls without altering transmission, Doppler, or tutor limits.
+ */
+export const MYO_LONG_SHEET_DB = 0.65;
+
+/** Directional weighting factor (MYO_CVIB_APICAL_RETAIN..1) for myocardial CVIB given heart-frame |beam · ez| = `longAxisCos`. */
+export function myoCvibAniso(longAxisCos: number): number {
+  const a = Math.abs(longAxisCos);
+  const c = a > 0 ? (a < 1 ? a : 1) : 0;
+  return 1 - (1 - MYO_CVIB_APICAL_RETAIN) * c * c;
+}
+
+/** Longitudinal cross-sheetlet dispersion backscatter gain on compact LV myocardium (1.0 at |dz|=0). */
+export function lvApicalSheetGain(longAxisCos: number): number {
+  const a = Math.abs(longAxisCos);
+  const c = a > 0 ? (a < 1 ? a : 1) : 0;
+  return Math.pow(10, (MYO_LONG_SHEET_DB * c * c) / 20);
+}
 
 /** Linear amplitude multiplier from myocardial CVIB given cardiac contraction (0..1) and local wall motion (0..1). */
 export function myoCvibGain(contraction: number, segMotion: number): number {
@@ -1205,6 +1233,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   VALVE_SNAP_DIFFUSE_BOOST,
   VALVE_SNAP_TRAIL_GAIN,
   MYO_CVIB_DB,
+  MYO_CVIB_APICAL_RETAIN,
+  MYO_LONG_SHEET_DB,
 };
 
 /** A number as a GLSL float literal (`1` → `1.0`, `1e-4` → `1e-4`). */
