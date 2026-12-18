@@ -646,6 +646,13 @@ float lvMyoHeteroDb(float myoIb) {
   float blend = r * r * (3.0 - 2.0 * r);
   return HETERO_DB_LV_MYO + (HETERO_DB_MYO - HETERO_DB_LV_MYO) * blend;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: lvMyoFineDb
+float lvMyoFineDb(float myoIb) {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_FINE_DB;
+  float r = min(1.0, (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN));
+  float blend = r * r * (3.0 - 2.0 * r);
+  return MYO_FINE_DB * (1.0 - blend);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lungClutterDecay
 float lungClutterDecay(float rCm, float entryCm, float steerG) {
   return steerG * exp(-max(0.0, rCm - entryCm) / LUNG_CLUTTER_DECAY_CM);
@@ -669,6 +676,11 @@ float transducerRingdown(float rCm) {
   float env = exp(-rCm / RINGDOWN_DECAY_CM) * fade * fade;
   float wave = cos((PI * rCm) / RINGDOWN_PERIOD_CM);
   return RINGDOWN_GAIN * env * (0.28 + 0.72 * wave * wave);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: ringdownMod
+float ringdownMod(float harm, float lateralFrac) {
+  float f = min(1.0, abs(lateralFrac));
+  return (harm > 0.5 ? RINGDOWN_THI_SCALE : 1.0) * (1.0 - RINGDOWN_EDGE_TAPER * f * f);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: calciumNodule
 float calciumNodule(float noise) {

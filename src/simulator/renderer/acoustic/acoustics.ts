@@ -82,6 +82,14 @@ export const LIVER_FINE_FREQ = 4.5;
 export const LIVER_FINE_DB = 6;
 export const LIVER_FINE_OFFSET: readonly [number, number, number] = [19.3, 7.1, 13.7];
 /**
+ * Fine-scale laminar second octave for compact LV myocardium (zero-mean, sheet-warped coordinates, cycles/cm & dB):
+ * raises myocardial granular contrast (myo_std / Nakagami) toward 1,200 real CAMUS frames without shifting median
+ * brightness, and tapers to 0 under hypertrophic/infiltrative disarray (`lvMyoFineDb`) so HOCM never double-stacks.
+ */
+export const MYO_FINE_FREQ = 4.2;
+export const MYO_FINE_DB = 3.6;
+export const MYO_FINE_OFFSET: readonly [number, number, number] = [11.7, 23.1, 5.9];
+/**
  * Laminar myocardial fiber-sheet coordinate scaling: elongates heterogeneity and coherent grains along the local
  * wall tangent (0.55×) and compresses them transmurally across the wall normal (1.55×) for fibrous striations.
  */
@@ -120,6 +128,16 @@ export function lvMyoHeteroDb(myoIb: number): number {
   );
   const blend = r * r * (3 - 2 * r);
   return HETERO_DB_LV_MYO + (HETERO_DB_MYO - HETERO_DB_LV_MYO) * blend;
+}
+/** Fine laminar second-octave amplitude (dB) on compact LV myocardium, tapering cleanly to 0 under myofiber disarray. */
+export function lvMyoFineDb(myoIb: number): number {
+  if (myoIb <= MYO_DISARRAY_IB_MIN) return MYO_FINE_DB;
+  const r = Math.min(
+    1,
+    (myoIb - MYO_DISARRAY_IB_MIN) / (MYO_DISARRAY_IB_FULL - MYO_DISARRAY_IB_MIN),
+  );
+  const blend = r * r * (3 - 2 * r);
+  return MYO_FINE_DB * (1 - blend);
 }
 /** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
 export const HETERO_DB_CARDIAC_FIBROUS = 12;
@@ -847,6 +865,9 @@ export const RINGDOWN_CM = 0.95;
 export const RINGDOWN_GAIN = 0.15;
 export const RINGDOWN_DECAY_CM = 0.34;
 export const RINGDOWN_PERIOD_CM = 0.24;
+/** THI suppression & lateral array-edge apodization of near-field piezoelectric transducer ring-down. */
+export const RINGDOWN_THI_SCALE = 0.62;
+export const RINGDOWN_EDGE_TAPER = 0.45;
 
 export function transducerRingdown(rCm: number): number {
   if (rCm < 0 || rCm >= RINGDOWN_CM) return 0;
@@ -854,6 +875,15 @@ export function transducerRingdown(rCm: number): number {
   const env = Math.exp(-rCm / RINGDOWN_DECAY_CM) * fade * fade;
   const wave = Math.cos((Math.PI * rCm) / RINGDOWN_PERIOD_CM);
   return RINGDOWN_GAIN * env * (0.28 + 0.72 * wave * wave);
+}
+
+/**
+ * Near-field transducer ring-down modulation: harmonic bandpass suppression + lateral sector-edge apodization.
+ * `lateralFrac` is normalized across sector lines `[-1, +1]` (clamped) for consistent 1:1 CPU↔WebGL2 edge taper.
+ */
+export function ringdownMod(harm: number, lateralFrac: number): number {
+  const f = Math.min(1, Math.abs(lateralFrac));
+  return (harm > 0.5 ? RINGDOWN_THI_SCALE : 1) * (1 - RINGDOWN_EDGE_TAPER * f * f);
 }
 
 export function pleuralReverberation(
@@ -931,6 +961,9 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   LIVER_FINE_FREQ,
   LIVER_FINE_DB,
   LIVER_FINE_OFFSET,
+  MYO_FINE_FREQ,
+  MYO_FINE_DB,
+  MYO_FINE_OFFSET,
   MYO_SHEET_TANG_SCALE,
   MYO_SHEET_NORM_SCALE,
   MYO_DISARRAY_IB_MIN,
@@ -1031,6 +1064,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   RINGDOWN_GAIN,
   RINGDOWN_DECAY_CM,
   RINGDOWN_PERIOD_CM,
+  RINGDOWN_THI_SCALE,
+  RINGDOWN_EDGE_TAPER,
   FOCUS_HALF_APERTURE_MM,
   COMPOUND_STEER_RAD,
   FOCUS_HALF_ELEVATION_MM,

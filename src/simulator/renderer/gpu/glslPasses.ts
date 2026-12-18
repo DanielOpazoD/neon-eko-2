@@ -169,6 +169,12 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     if (tissue == T_LIVER) {
       float fineValue = lat(hm * LIVER_FINE_FREQ + LIVER_FINE_OFFSET, 1);
       contrastDb += (fineValue - 0.5) * LIVER_FINE_DB;
+    } else if (isLvMyo) {
+      float fineDb = lvMyoFineDb(MYO_IB);
+      if (fineDb > 0.0) {
+        float fineValue = lat(hm * MYO_FINE_FREQ + MYO_FINE_OFFSET, 1);
+        contrastDb += (fineValue - 0.5) * fineDb;
+      }
     }
     float materialGain = pow(10.0, contrastDb / 20.0);
     sigma *= materialGain;
@@ -810,7 +816,8 @@ void main() {
     cm *= (clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall) / transmission;
   }
   vec3 cc = vec3(B_OX * CLUTTER_FREQ + float(li) * CLUTTER_LINE_FREQ, B_OY * CLUTTER_FREQ + B_OZ * CLUTTER_FREQ, r * SCATTER_FREQ);
-  float ringDown = transducerRingdown(r); // concentric near-field transducer ring-down
+  float latFrac = LINES > 1.0 ? (float(li) / (LINES - 1.0)) * 2.0 - 1.0 : 0.0;
+  float ringDown = transducerRingdown(r) * ringdownMod(HARM, latFrac); // concentric near-field transducer ring-down
   // one complex signal per compounding look: the scatterer and clutter phasors differ, the coherent echoes (specular,
   // grain, ring-down) do not (decision 145)
   float coh = specular + grain + ringDown;
