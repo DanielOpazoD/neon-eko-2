@@ -68,6 +68,8 @@ const SHEAR_GROWTH = 0.25;
  * Shear layer of a regurgitant or stenotic jet: ~1.1 mm wide at its orifice, feathering organically downstream.
  */
 export const FAST_JET_SHEAR = { orifice: 0.11, growth: 0.085 } as const;
+/** Stenotic AV inflow shear: sharp vena contracta at calcified tips, feathering organically downstream into the LV. */
+const MS_INFLOW_SHEAR = { orifice: 0.14, growth: 0.23 } as const;
 export const SLOW_SHEAR = { orifice: SHEAR_ORIFICE_CM, growth: SHEAR_GROWTH } as const;
 export type Shear = { orifice: number; growth: number };
 
@@ -297,10 +299,10 @@ export function inflowJet(
       radialCore *
       fadeOut(d, FUNNEL_FADE_FROM_CM, FUNNEL_FADE_TO_CM) *
       convergenceWeight(rho, up + 0.24, r * 0.98, 0.18, 0.52);
-    // Stenotic AV inflow (e.g. rheumatic mitral stenosis, MVA < 2.2 cm²): laminar 3D hemispheric
+    // Stenotic mitral inflow (e.g. rheumatic mitral stenosis, MVA < 2.2 cm²): laminar 3D hemispheric
     // proximal flow convergence (LA-side PISA aliasing dome) accelerating into the restricted tips.
     let mag = baseMag;
-    const msWeight = areaCm2 < 2.2 ? smoothstep(2.2, 1.3, areaCm2) : 0;
+    const msWeight = table === tables.mitralFlowMlps && areaCm2 < 2.2 ? smoothstep(2.2, 1.3, areaCm2) : 0;
     if (msWeight > 0) {
       const dPisa = Math.hypot(rho, up + 0.14);
       const vHemi = Math.min(vOrifice * 0.84, q / (2 * Math.PI * dPisa * dPisa * 100));
@@ -329,22 +331,25 @@ export function inflowJet(
   // leaflet-tip PW sampling plane while rounding off outer margins smoothly.
   // For stenotic AV inflow (e.g. rheumatic MS), smoothly narrow the distal candle-flame tip strictly past
   // zr > 5.75 cm so leaflet tips, E/A, PHT, and real A4C CMM Vp (+4 cm beyond tips, zr <= 5.88 cm) stay invariant.
-  const isStenoticAv = areaCm2 < 2.2;
+  const isStenoticAv = table === tables.mitralFlowMlps && areaCm2 < 2.2;
   const tipU = isStenoticAv && zr > 5.75 ? smoothstep(5.75, 7.1, zr) : 0;
   const baseRHalf = re + Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM)) * 0.16;
   const rHalf = tipU > 0 ? baseRHalf * (1 - 0.68 * tipU) : baseRHalf;
   const shearS = tipU > 0 ? zr * (1 - 0.62 * tipU) : zr;
-  const jetShear = isStenoticAv ? FAST_JET_SHEAR : SLOW_SHEAR;
+  const jetShear = isStenoticAv ? MS_INFLOW_SHEAR : SLOW_SHEAR;
   if (rho >= jetReach(rHalf, shearS, jetShear)) return;
   const q = inflowFlow(tables, phase, Math.hypot(zr, rho), waveCmps, table, maxFadePhase);
   if (q <= 1) return;
   const rNorm = Math.min(1.5, rho / Math.max(0.25, rHalf));
   const rNorm2 = rNorm * rNorm;
   const distalTaper = 0.18 + 0.6 * smoothstep(INFLOW_CORE_CM, INFLOW_CORE_CM + 2.2, zr);
+  // Off-axis laminar-to-turbulent roll-off past the stenotic leaflet tips (strictly = 1.00 on centerline rho = 0,
+  // preserving PW E/A/PHT, CW mean gradient, and CMM Vp while softening the artificial cylindrical red border).
+  const msCoreFall = isStenoticAv
+    ? 0.72 * smoothstep(INFLOW_CORE_CM * 0.6, INFLOW_CORE_CM + 2.2, zr)
+    : 0;
   const radialCore = isStenoticAv
-    ? tipU > 0
-      ? 1 / (1 + 1.5 * tipU * rNorm2)
-      : 1
+    ? 1 / (1 + msCoreFall * rNorm2 * rNorm2 + 1.5 * tipU * rNorm2)
     : 1 / (1 + distalTaper * rNorm2 * rNorm2);
   const annulusAccel = 0.76 + 0.24 * smoothstep(0, 0.65, zr);
   out.vz +=

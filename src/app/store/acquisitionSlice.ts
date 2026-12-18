@@ -11,7 +11,7 @@ import { acquisitionLimits, constrainAcquisition } from '@/simulator/core/acquis
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
-import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
+import { DEFAULT_ACQUISITION, type ImagingModality } from '@/simulator/renderer/types';
 import {
   colorBoxForView,
   DEFAULT_COLOR,
@@ -201,20 +201,53 @@ export function preparePisaState(
   });
 }
 
+/** Recover the active in-plane electronic steering angle (deg) from a probe's unrotated `(at0, at90)` steering vector. */
+function inPlaneSteerDeg(probe: ProbeControl): number {
+  const st = probe.grip?.steering;
+  if (!st) return 0;
+  const rotRad = (probe.rotationDeg * Math.PI) / 180;
+  const deg = st.at0 * Math.cos(rotRad) + st.at90 * Math.sin(rotRad);
+  return Number.isFinite(deg) ? deg : 0;
+}
+
+/** Default spectral Doppler cursor angle & sample-volume depth per view when the learner has not dragged it manually. */
+export function spectralCursorForView(
+  modality: ImagingModality,
+  viewId: string | null | undefined,
+  depthCm = 16,
+  sectorRad = (80 * Math.PI) / 180,
+  steerDeg = 0,
+): { cursorThetaRad: number; gateDepthCm: number } {
+  const half = Math.max(0, sectorRad / 2 - 0.04);
+  const clampTheta = (th: number) => Math.max(-half, Math.min(half, th));
+  const clampDepth = (r: number) => Math.max(2, Math.min(Math.max(2, depthCm - 1), r));
+  const steerRad = Number.isFinite(steerDeg) ? (steerDeg * Math.PI) / 180 : 0;
+  if (modality === 'pw' && viewId === 'suprasternal-arch') {
+    // Distal aortic arch / proximal descending thoracic aorta lumen in SSN across cases (avoids central wall/RPA).
+    return { cursorThetaRad: clampTheta(0.22), gateDepthCm: clampDepth(9.5) };
+  }
+  if (modality === 'cw' && viewId === 'a5c') {
+    // Aortic valve / LVOT jet centerline in A5C, compensating electronic steering (e.g. A4C overview -6° -> anterior tilt).
+    return { cursorThetaRad: clampTheta(-0.08 - steerRad), gateDepthCm: clampDepth(12.0) };
+  }
+  if (modality === 'tdi' && viewId === 'a4c') {
+    // Typical septal mitral annulus in A4C, compensating electronic overview steering (-6° -> -0.115 rad; 0° -> -0.22 rad).
+    return { cursorThetaRad: clampTheta(-0.22 - steerRad), gateDepthCm: clampDepth(10.9) };
+  }
+  if (modality === 'tdi' && viewId === 'rv-focused') {
+    // Typical lateral tricuspid annulus in RV-focused apical view for immediate RV S′ acquisition.
+    return { cursorThetaRad: clampTheta(-0.33 - steerRad), gateDepthCm: clampDepth(12.0) };
+  }
+  return { cursorThetaRad: clampTheta(0.05), gateDepthCm: clampDepth(9) };
+}
+
 /** Default PW cursor angle & sample-volume depth per canonical view when the learner has not dragged it manually. */
 export function pwCursorForView(
   viewId: string | null | undefined,
   depthCm = 16,
   sectorRad = (80 * Math.PI) / 180,
 ): { cursorThetaRad: number; gateDepthCm: number } {
-  const half = Math.max(0, sectorRad / 2 - 0.04);
-  const clampTheta = (th: number) => Math.max(-half, Math.min(half, th));
-  const clampDepth = (r: number) => Math.max(2, Math.min(Math.max(2, depthCm - 1), r));
-  if (viewId === 'suprasternal-arch') {
-    // Distal aortic arch / proximal descending thoracic aorta lumen in SSN across cases (avoids central wall/RPA).
-    return { cursorThetaRad: clampTheta(0.22), gateDepthCm: clampDepth(9.5) };
-  }
-  return { cursorThetaRad: clampTheta(0.05), gateDepthCm: clampDepth(9) };
+  return spectralCursorForView('pw', viewId, depthCm, sectorRad);
 }
 
 export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
@@ -360,20 +393,26 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.color = { ...s.color, ...box };
         }
       }
-      // Place the default PW sample volume inside the target vessel when entering PW without manual cursor edits
-      // (skipped in exam mode so entering PW never hints the recognised view; live recognised view wins over stale targetViewId).
-      if (m === 'pw' && s.modality !== 'pw' && !s.cursorCustom && s.mode !== 'exam') {
-        const hudViewId = !s.presetAnim ? useHudStore.getState().hud?.view?.bestViewId : null;
-        const viewId = hudViewId ?? s.targetViewId ?? null;
-        if (viewId) {
-          const pwCur = pwCursorForView(
-            viewId,
-            s.settings.depthCm,
-            (s.settings.sectorDeg * Math.PI) / 180,
-          );
-          out.cursorThetaRad = pwCur.cursorThetaRad;
-          out.gateDepthCm = pwCur.gateDepthCm;
-        }
+      // Place the default spectral cursor/gate on the target structure when entering PW/CW/TDI (and return
+      // to neutral centerline when entering M-mode/CMM or when no recognised view applies) unless the learner
+      // positioned it manually (strictly skipped in exam mode so switching modalities never hints the recognised view).
+      if (
+        (m === 'pw' || m === 'cw' || m === 'tdi' || m === 'm-mode' || m === 'cmm') &&
+        s.modality !== m &&
+        !s.cursorCustom &&
+        s.mode !== 'exam'
+      ) {
+        const hudView = !s.presetAnim ? useHudStore.getState().hud?.view : undefined;
+        const viewId = hudView ? hudView.bestViewId : (s.targetViewId ?? null);
+        const cur = spectralCursorForView(
+          m,
+          viewId,
+          s.settings.depthCm,
+          (s.settings.sectorDeg * Math.PI) / 180,
+          inPlaneSteerDeg(s.presetAnim ? s.presetAnim.to : s.probe),
+        );
+        out.cursorThetaRad = cur.cursorThetaRad;
+        out.gateDepthCm = cur.gateDepthCm;
       }
       return constrainWithAmm({ ...s, ...out });
     }),
@@ -623,10 +662,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           settings.depthCm,
           (settings.sectorDeg * Math.PI) / 180,
         );
-        const pwCur = pwCursorForView(
+        const pwCur = spectralCursorForView(
+          s.modality,
           viewId,
           settings.depthCm,
           (settings.sectorDeg * Math.PI) / 180,
+          inPlaneSteerDeg(to),
         );
         // the opening jump (decision 343) yields to a probe moved while its pose was on the way
         if (opts?.instant)

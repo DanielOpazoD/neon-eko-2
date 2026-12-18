@@ -1,0 +1,416 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { loadCaseById } from '@/cases';
+import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import {
+  ColorFieldDriver,
+  sampleColorFlowBox,
+} from '@/simulator/core/colorFieldDriver';
+import type { SimOutput } from '@/simulator/core/protocol';
+import { colorBoxForView, DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
+import {
+  buildFlowParams,
+  sampleFlow,
+  type FlowSample,
+} from '@/simulator/doppler/flow-primitives/flowField';
+import { INFLOW_CORE_CM } from '@/simulator/doppler/flow-primitives/jetProfiles';
+import {
+  beamFrameFromPose,
+  nudgedControl,
+  poseFromControl,
+  steerSectorInPlane,
+} from '@/simulator/probe/pose';
+import { computeDopplerBoxBounds } from '@/simulator/renderer/gpu/deferredDoppler';
+import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
+import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
+import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import { pwCursorForView, spectralCursorForView } from '@/app/store/acquisitionSlice';
+import { useHudStore, useSimStore } from '@/app/store';
+
+const SPEC = polarSpecFor({ ...DEFAULT_ACQUISITION, persistence: 0 }, 'high');
+
+describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Feathering, Smart CW/TDI Cursor)', () => {
+  it('fills the aortic root with post-stenotic turbulent mosaic in BOTH -4.25° anatomical and canonical AS A5C while keeping centerline CW peak exact and LA clean', () => {
+    const c = loadCaseById('aortic-stenosis-severe');
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const flow = buildFlowParams(c, heart, tables, thorax);
+
+    for (const [label, useNudge, phase] of [
+      ['AS A5C preset(-4.25) @0.25', true, 0.25],
+      ['AS A5C preset(-4.25) @0.30', true, 0.3],
+      ['AS A5C canonical @0.25', false, 0.25],
+    ] as const) {
+      const hp = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
+      let ctrl = canonicalControl(getViewTarget('a5c')!, heart, thorax);
+      if (useNudge) ctrl = nudgedControl(ctrl, -4.25, 0);
+      const beam = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
+      const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
+      const scene = { heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) };
+      const frame = allocPolarFrame(SPEC);
+      new ProceduralSliceRenderer().render(scene, beam, SPEC, phase, frame);
+
+      const color = { ...DEFAULT_COLOR, ...colorBoxForView('a5c', SPEC.depthCm, SPEC.sectorRad), persistence: 0 };
+      const driver = new ColorFieldDriver();
+      driver.resize(SPEC.lines * SPEC.samples);
+      const stepped = driver.step({
+        frame,
+        scene,
+        heart,
+        flow,
+        tables,
+        beam,
+        spec: SPEC,
+        phase,
+        probe: ctrl,
+        color,
+        frequencyMHz: DEFAULT_ACQUISITION.frequencyMHz,
+        harmonics: DEFAULT_ACQUISITION.harmonics,
+        modelVersion: 1,
+        timeS: 0,
+        frameIntervalS: 1 / 30,
+        seed: c.seed,
+        sweepS: 0,
+      });
+
+      const bnd = computeDopplerBoxBounds(SPEC, color);
+      const raw = new Float32Array(bnd.boxW * bnd.boxH * 4);
+      const disp = new Float32Array(bnd.boxW * bnd.boxH);
+      const vPerp = new Float32Array(bnd.boxW * bnd.boxH);
+      sampleColorFlowBox(
+        { frame, scene, heart, flow, tables, beam, spec: SPEC, phase, color },
+        bnd,
+        0,
+        new Float64Array(bnd.boxH).fill(phase),
+        raw,
+        undefined,
+        { disp, vPerp },
+      );
+
+      let rootTot = 0;
+      let rootCol = 0;
+      let rootMosaic = 0;
+      let laCol = 0;
+      for (let li = bnd.liMin; li <= bnd.liMax; li++) {
+        for (let si = bnd.siMin; si <= bnd.siMax; si++) {
+          const idx = li * SPEC.samples + si;
+          if (frame.tissue[idx] !== Tissue.Blood) continue;
+          const st = frame.structure[idx]!;
+          const g = (li - bnd.liMin) * bnd.boxW + (si - bnd.siMin);
+          if (st === Structure.AorticRoot) {
+            rootTot++;
+            if (Number.isFinite(stepped.vel![idx]!)) rootCol++;
+            if (raw[g * 4 + 2]! > 0 && disp[g]! >= 0.45) rootMosaic++;
+          } else if (st === Structure.LaCavity && Number.isFinite(stepped.vel![idx]!)) {
+            laCol++;
+          }
+        }
+      }
+      assert.ok(rootTot > 200, `${label}: expected >200 AorticRoot blood samples, got ${rootTot}`);
+      assert.ok(
+        rootCol / rootTot >= 0.85,
+        `${label}: expected >=85% colored AorticRoot fill, got ${rootCol}/${rootTot}`,
+      );
+      assert.ok(
+        rootMosaic / rootTot >= 0.9,
+        `${label}: expected >=90% turbulent sinus mosaic, got ${rootMosaic}/${rootTot}`,
+      );
+      assert.equal(laCol, 0, `${label}: zero color bleed into LaCavity, got ${laCol}`);
+    }
+
+    // Centerline rho=0 peak aortic stenosis velocity stays strictly driven by vena-contracta vTract (exact CW Vmax)
+    // across severe, moderate, and mild AS (including downstream tAv = 2.0..3.0 cm where vTract decays).
+    const ROOT_EXCURSION = 0.85;
+    const hpPeak = computeHeartPose(heart, cycleStateAt(tables, 0.25, flow.flowPeaks));
+    const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    let peakCenter = 0;
+    for (let tAv = 0.0; tAv <= 2.5; tAv += 0.05) {
+      sampleFlow(
+        flow,
+        tables,
+        hpPeak,
+        0.25,
+        flow.avCenter.x + flow.avAxis.x * tAv + hpPeak.swingX,
+        flow.avCenter.y + flow.avAxis.y * tAv,
+        flow.avCenter.z + hpPeak.zAnn * ROOT_EXCURSION + flow.avAxis.z * tAv,
+        fs,
+        Structure.AorticRoot,
+      );
+      if (fs.present) peakCenter = Math.max(peakCenter, Math.hypot(fs.vx, fs.vy, fs.vz));
+    }
+    assert.ok(
+      Math.abs(peakCenter - 4.3618) < 0.01,
+      `AS centerline peak velocity must remain invariant (~4.36 m/s), got ${peakCenter.toFixed(4)} m/s`,
+    );
+    // Mild & moderate AS (avAreaCm2 = 1.5, 1.9): downstream centerline at tAv=2.0..3.0 cm stays dominated by vTract
+    for (const area of [1.5, 1.9] as const) {
+      const modFlow = { ...flow, avAreaCm2: area };
+      const qao = (tables.aorticFlowMlps[Math.round(0.25 * tables.aorticFlowMlps.length)] ?? 0) / 100;
+      const vPeakExpected = qao / area;
+      for (const tAv of [0.5, 2.0, 3.0] as const) {
+        sampleFlow(
+          modFlow,
+          tables,
+          hpPeak,
+          0.25,
+          modFlow.avCenter.x + modFlow.avAxis.x * tAv + hpPeak.swingX,
+          modFlow.avCenter.y + modFlow.avAxis.y * tAv,
+          modFlow.avCenter.z + hpPeak.zAnn * ROOT_EXCURSION + modFlow.avAxis.z * tAv,
+          fs,
+          Structure.AorticRoot,
+        );
+        const got = fs.present ? Math.hypot(fs.vx, fs.vy, fs.vz) : 0;
+        assert.ok(
+          got <= vPeakExpected * 1.02 && got > 0.5,
+          `AS avArea=${area} tAv=${tAv}: centerline speed ${got.toFixed(3)} m/s out of bounds (vPeak=${vPeakExpected.toFixed(3)})`,
+        );
+      }
+    }
+
+    // Non-stenotic normal A5C stays laminar (never activates stenotic sinus turbulence)
+    const norm = loadCaseById('normal-excellent-window');
+    const nm = buildCaseModels(norm, REST_PATIENT);
+    const nFlow = buildFlowParams(norm, nm.heart, nm.tables, nm.thorax);
+    const nHp = computeHeartPose(nm.heart, cycleStateAt(nm.tables, 0.25, nFlow.flowPeaks));
+    const nFs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    sampleFlow(
+      nFlow,
+      nm.tables,
+      nHp,
+      0.25,
+      nFlow.avCenter.x + nFlow.avAxis.x * 0.6 + nHp.swingX,
+      nFlow.avCenter.y + nFlow.avAxis.y * 0.6,
+      nFlow.avCenter.z + nHp.zAnn * ROOT_EXCURSION + nFlow.avAxis.z * 0.6,
+      nFs,
+      Structure.AorticRoot,
+    );
+    assert.ok(nFs.dispersion < 0.25, `Normal A5C root must stay laminar, got disp=${nFs.dispersion.toFixed(3)}`);
+  });
+
+  it('feathers the distal MS mitral inflow laterally while preserving exact centerline speed and clean tips', () => {
+    const ms = loadCaseById('mitral-stenosis-severe');
+    const { heart, thorax, tables } = buildCaseModels(ms, REST_PATIENT);
+    const flow = buildFlowParams(ms, heart, tables, thorax);
+    const hp = computeHeartPose(heart, cycleStateAt(tables, 0.65));
+    const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+
+    // Include MS anterior-leaflet doming shift (+0.38 cm for mvArea=1.1 cm²) to probe true jet centerline rho=0
+    const msDomeShiftY = 0.38;
+    const sampleAt = (zr: number, rho: number) => {
+      sampleFlow(
+        flow,
+        tables,
+        hp,
+        0.65,
+        flow.mvCenter.x + hp.swingX + rho,
+        flow.mvCenter.y + msDomeShiftY,
+        hp.zAnn + zr,
+        fs,
+        Structure.LvCavity,
+      );
+      return fs.present ? fs.vz : 0;
+    };
+
+    // True centerline (rho=0) at leaflet tips (zr = INFLOW_CORE_CM) preserves exact full MS jet (~1.98 m/s)
+    const vTipsCenter = sampleAt(INFLOW_CORE_CM, 0);
+    assert.ok(vTipsCenter > 1.9, `MS true leaflet-tip centerline velocity should exceed 1.9 m/s, got ${vTipsCenter.toFixed(3)}`);
+
+    // Mid-cavity downstream (zr = 4.0 cm) tapers smoothly across rho: centerline > mid-radius > outer shear
+    const vMid0 = sampleAt(4.0, 0);
+    const vMidHalf = sampleAt(4.0, 0.55);
+    const vMidEdge = sampleAt(4.0, 1.0);
+    const vMidFar = sampleAt(4.0, 1.45);
+    assert.ok(
+      vMid0 > vMidHalf && vMidHalf > vMidEdge && vMidEdge > vMidFar,
+      `MS mid-LV radial profile must decrease smoothly outward: ${vMid0.toFixed(2)} > ${vMidHalf.toFixed(2)} > ${vMidEdge.toFixed(2)} > ${vMidFar.toFixed(2)}`,
+    );
+    // Broadened shear feathering keeps a gentle positive velocity skirt at outer radius rather than a cliff to zero
+    assert.ok(
+      vMidEdge > 0.25 && vMidEdge < vMid0 * 0.78,
+      `Expected smooth feathered outer velocity skirt at rho=1.0 cm, got ${vMidEdge.toFixed(3)} vs center ${vMid0.toFixed(3)}`,
+    );
+  });
+
+  it('places default CW (A5C) and TDI (A4C with steering compensation, RV-focused) cursors accurately while respecting manual drags and exam privacy', () => {
+    // Pure function contract & clamping
+    assert.deepEqual(pwCursorForView('suprasternal-arch', 16, (80 * Math.PI) / 180), {
+      cursorThetaRad: 0.22,
+      gateDepthCm: 9.5,
+    });
+    const cwA5c = spectralCursorForView('cw', 'a5c', 16, (80 * Math.PI) / 180);
+    assert.equal(cwA5c.cursorThetaRad, -0.08);
+    assert.equal(cwA5c.gateDepthCm, 12.0);
+
+    const tdiA4cCanon = spectralCursorForView('tdi', 'a4c', 18, (100 * Math.PI) / 180, 0);
+    assert.equal(tdiA4cCanon.cursorThetaRad, -0.22);
+    assert.equal(tdiA4cCanon.gateDepthCm, 10.9);
+
+    const tdiA4cSteered = spectralCursorForView('tdi', 'a4c', 18, (100 * Math.PI) / 180, -6);
+    assert.ok(
+      Math.abs(tdiA4cSteered.cursorThetaRad - (-0.22 + (6 * Math.PI) / 180)) < 1e-9,
+      `Expected -6° steered A4C TDI cursor ~-0.115 rad, got ${tdiA4cSteered.cursorThetaRad}`,
+    );
+
+    const tdiRv = spectralCursorForView('tdi', 'rv-focused', 16, (80 * Math.PI) / 180);
+    assert.equal(tdiRv.cursorThetaRad, -0.33);
+    assert.equal(tdiRv.gateDepthCm, 12.0);
+
+    const savedSim = useSimStore.getState();
+    const savedHud = useHudStore.getState();
+    try {
+      // 1) A5C -> CW aims through aortic valve (-0.08, 12.0); switching to M-mode resets to neutral (0.05, 9)
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'a5c', score: 85 } } as unknown as SimOutput,
+      });
+      useSimStore.setState({
+        mode: 'sandbox',
+        modality: '2d',
+        targetViewId: 'a5c',
+        presetAnim: null,
+        cursorThetaRad: 0.05,
+        gateDepthCm: 9,
+        cursorCustom: false,
+        frozen: false,
+      });
+      useSimStore.getState().setModality('cw');
+      assert.equal(useSimStore.getState().cursorThetaRad, -0.08);
+      assert.equal(useSimStore.getState().gateDepthCm, 12.0);
+      useSimStore.getState().setModality('m-mode');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
+      assert.equal(useSimStore.getState().gateDepthCm, 9);
+
+      // 2) A4C overview with rotationDeg ~130° and steerSectorInPlane(-6°) recovers exact -6° in-plane shift
+      const c = loadCaseById('hfpef-concentric-lvh');
+      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+      const a4cOverview = steerSectorInPlane(canonicalControl(getViewTarget('a4c')!, heart, thorax), -6);
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'a4c', score: 84 } } as unknown as SimOutput,
+      });
+      useSimStore.setState({
+        mode: 'sandbox',
+        modality: '2d',
+        probe: a4cOverview,
+        targetViewId: 'a4c',
+        presetAnim: null,
+        settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100 },
+        cursorThetaRad: 0.05,
+        gateDepthCm: 9,
+        cursorCustom: false,
+        frozen: false,
+      });
+      useSimStore.getState().setModality('tdi');
+      assert.ok(
+        Math.abs(useSimStore.getState().cursorThetaRad - (-0.22 + (6 * Math.PI) / 180)) < 1e-6,
+        `Steered A4C TDI must hit septal annulus (~-0.115 rad), got ${useSimStore.getState().cursorThetaRad}`,
+      );
+      assert.equal(useSimStore.getState().gateDepthCm, 10.9);
+
+      // 3) RV-focused -> TDI hits lateral tricuspid annulus (-0.33, 12.0); unsteered probe
+      const rvCanon = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'rv-focused', score: 88 } } as unknown as SimOutput,
+      });
+      useSimStore.setState({
+        modality: '2d',
+        probe: rvCanon,
+        targetViewId: 'rv-focused',
+        cursorCustom: false,
+      });
+      useSimStore.getState().setModality('tdi');
+      assert.equal(useSimStore.getState().cursorThetaRad, -0.33);
+      assert.equal(useSimStore.getState().gateDepthCm, 12.0);
+
+      // 3b) P1 #1 regression: switching to TDI mid-glide (PLAX -> A4C overview) uses presetAnim.to steering (-6°), NOT in-flight PLAX steering (+12°)
+      const plaxSteered = steerSectorInPlane(canonicalControl(getViewTarget('plax')!, heart, thorax), 12);
+      useSimStore.setState({
+        modality: '2d',
+        probe: plaxSteered,
+        presetAnim: { from: plaxSteered, to: a4cOverview, startMs: 0, durationMs: 1200, viewId: 'a4c' },
+        targetViewId: 'a4c',
+        settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100 },
+        cursorCustom: false,
+      });
+      useSimStore.getState().setModality('tdi');
+      assert.ok(
+        Math.abs(useSimStore.getState().cursorThetaRad - (-0.22 + (6 * Math.PI) / 180)) < 1e-6,
+        `Mid-glide PLAX->A4C TDI must use destination -6° steering (~-0.115 rad), got ${useSimStore.getState().cursorThetaRad}`,
+      );
+
+      // 3c) P1 #2 regression: A4C overview (-6° steer) tilted anteriorly into A5C -> CW compensates -6° (+0.025 rad)
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'a5c', score: 82 } } as unknown as SimOutput,
+      });
+      useSimStore.setState({
+        modality: '2d',
+        probe: a4cOverview,
+        presetAnim: null,
+        targetViewId: 'a4c',
+        cursorCustom: false,
+      });
+      useSimStore.getState().setModality('cw');
+      assert.ok(
+        Math.abs(useSimStore.getState().cursorThetaRad - (-0.08 + (6 * Math.PI) / 180)) < 1e-6,
+        `Steered A4C->A5C CW must compensate -6° (~+0.025 rad), got ${useSimStore.getState().cursorThetaRad}`,
+      );
+
+      // 3d) P1 #3 regression: unrecognized plane (hud.view.bestViewId === null) and null viewId cleanly reset to neutral (0.05, 9)
+      useHudStore.setState({
+        hud: { view: { bestViewId: null, score: 15 } } as unknown as SimOutput,
+      });
+      useSimStore.setState({
+        modality: 'tdi',
+        targetViewId: 'rv-focused',
+        cursorThetaRad: -0.33,
+        gateDepthCm: 12.0,
+        cursorCustom: false,
+      });
+      useSimStore.getState().setModality('m-mode');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
+      assert.equal(useSimStore.getState().gateDepthCm, 9);
+      // Unrecognized plane with stale targetViewId='rv-focused' must NOT snap TDI to -0.33
+      useSimStore.getState().setModality('tdi');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
+      assert.equal(useSimStore.getState().gateDepthCm, 9);
+
+      // 4) Manual drag sets cursorCustom=true and survives modality changes
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'rv-focused', score: 88 } } as unknown as SimOutput,
+      });
+      useSimStore.getState().setCursor(0.16, 10.2);
+      assert.equal(useSimStore.getState().cursorCustom, true);
+      useSimStore.getState().setModality('2d');
+      useSimStore.getState().setModality('tdi');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.16);
+      assert.equal(useSimStore.getState().gateDepthCm, 10.2);
+
+      // 5) Exam mode NEVER auto-moves cursor on CW or TDI
+      useSimStore.setState({
+        mode: 'exam',
+        examFinished: false,
+        modality: '2d',
+        targetViewId: 'a5c',
+        cursorThetaRad: 0.05,
+        gateDepthCm: 9,
+        cursorCustom: false,
+      });
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'a5c', score: 90 } } as unknown as SimOutput,
+      });
+      useSimStore.getState().setModality('cw');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
+      assert.equal(useSimStore.getState().gateDepthCm, 9);
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'a4c', score: 90 } } as unknown as SimOutput,
+      });
+      useSimStore.getState().setModality('tdi');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
+      assert.equal(useSimStore.getState().gateDepthCm, 9);
+    } finally {
+      useSimStore.setState(savedSim);
+      useHudStore.setState(savedHud);
+    }
+  });
+});
