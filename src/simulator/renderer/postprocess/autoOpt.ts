@@ -2,7 +2,7 @@ import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import type { ProbeControl } from '@/simulator/probe/pose';
-import type { AcquisitionSettings, PolarFrameSpec } from '../types';
+import { DEFAULT_ACQUISITION, type AcquisitionSettings, type PolarFrameSpec } from '../types';
 import {
   grayMapByte,
   LOG_KNEE_SPAN,
@@ -241,8 +241,8 @@ function voteFrame(
   let myoTotal = 0;
   for (let b = 0; b < BAND_COUNT; b++) myoTotal += myoN[b]!;
   if (myoTotal < AUTO_OPT_MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
-  const obsDr = acquired.dynamicRangeDb > 0 ? acquired.dynamicRangeDb : 70;
-  const tgtDr = target.dynamicRangeDb > 0 ? target.dynamicRangeDb : 70;
+  const obsDr = acquired.dynamicRangeDb > 0 ? acquired.dynamicRangeDb : DEFAULT_ACQUISITION.dynamicRangeDb;
+  const tgtDr = target.dynamicRangeDb > 0 ? target.dynamicRangeDb : DEFAULT_ACQUISITION.dynamicRangeDb;
   const invObs = inverseGrayMap(acquired.grayMap ?? 'clinical');
   const invTgt = inverseGrayMap(target.grayMap ?? 'clinical');
   // Log compression pivots at mid grey (y = 0.5 → DR_PIVOT_DB), so echo level relative to DR_PIVOT_DB is (y − 0.5)·DR.

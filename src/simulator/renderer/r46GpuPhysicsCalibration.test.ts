@@ -72,7 +72,7 @@ describe('R46 · GPU/CAMUS-calibrated B-mode physics & 3D COLE THI elevation par
     assert.equal(TISSUE_PROPS[Tissue.Myocardium]!.attenuation, 0.9);
     assert.equal(HETERO_DB_MYO, 6);
     assert.equal(HETERO_DB_LV_MYO, 8.4);
-    assert.equal(LA_WALL_OBLIQUE, 0.8);
+    assert.equal(LA_WALL_OBLIQUE, 1.05);
     assert.equal(ELEV_SIDE_WEIGHT_FUND, 0.25);
     assert.equal(ELEV_SIDE_WEIGHT_THI, 0.15);
     assert.equal(elevSideWeight(1), 0.15);
