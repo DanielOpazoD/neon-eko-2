@@ -32,6 +32,7 @@ export {
   START_PROBE,
   START_VIEW_ID,
   flowAngleBadgeOn,
+  imageAiSegOn,
   imageAnatomyLabelsOn,
   imageSegmentsOn,
   imageStructureHoverOn,

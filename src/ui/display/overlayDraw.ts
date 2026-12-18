@@ -4,11 +4,13 @@ import { examClosed, modePolicy } from '@/app/modePolicy';
 import { markerLabel, structureLabel, type ReviewMarker } from '@/app/review';
 import {
   flowAngleBadgeOn,
+  imageAiSegOn,
   imageAnatomyLabelsOn,
   imageSegmentsOn,
   useSegmentOrientation,
   type SimStore,
 } from '@/app/store';
+import { drawAiSegLayer, resetAiSegOverlay } from './aiSegOverlay';
 import { classifyDopplerAngle, type DopplerAngleQuality } from '@/education/technique';
 import { resolveFrozenColorSettings, resolveFrozenDisplaySettings } from '@/simulator/core/acquisitionKeys';
 import { ammEndpointsPx, type AmmHandleId } from '@/simulator/core/anatomicalMmode';
@@ -730,6 +732,7 @@ export function drawOverlay(
   outDeleteTargets?: MeasurementChipDeleteTarget[],
   ammHover: AmmHandleId | null = null,
   activeDopplerControl: ActiveDopplerControl | null = null,
+  sourceCanvas: HTMLCanvasElement | null = null,
 ): void {
   if (outDeleteTargets) outDeleteTargets.length = 0;
   const dopplerControl = composingForExport ? null : activeDopplerControl;
@@ -760,6 +763,8 @@ export function drawOverlay(
   ctx.clearRect(0, 0, W, H);
   if (imageSegmentsOn(st)) drawSegmentLayer(ctx, hud, st);
   else useSegmentOrientation.getState().set(null, false);
+  if (imageAiSegOn(st)) drawAiSegLayer(ctx, sourceCanvas, hud, st, modality);
+  else resetAiSegOverlay();
   if (imageAnatomyLabelsOn(st)) drawAnatomyLabelsLayer(ctx, hud, st);
   drawStructureOutline(ctx, hud);
   const m = hud.sector;

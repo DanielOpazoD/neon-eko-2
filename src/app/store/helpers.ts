@@ -134,6 +134,11 @@ export function imageAnatomyLabelsOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean 
   return s.ui.imageAnatomyLabels && modePolicy(s.mode).hintsEnabled;
 }
 
+/** On-device pixel-only clinical AI contour overlay (MobileEchoUNet): strictly disabled in exam mode. */
+export function imageAiSegOn(s: Pick<SimStore, 'mode' | 'ui'>): boolean {
+  return Boolean(s.ui.imageAiSeg) && modePolicy(s.mode).hintsEnabled;
+}
+
 /** Projector / classroom presentation mode: clean maximized scanner plus dimmed dark-room chrome. */
 export function isClassModeOn(ui: Pick<UiPrefs, 'minimal' | 'roomMode'>): boolean {
   return ui.minimal && ui.roomMode;

@@ -1,17 +1,18 @@
-import { imageAnatomyLabelsOn, imageSegmentsOn, useSimStore } from '@/app/store';
+import { imageAiSegOn, imageAnatomyLabelsOn, imageSegmentsOn, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
-import { IconAnatomyTag } from './icons';
+import { IconAiContours, IconAnatomyTag } from './icons';
 import type { SegmentModelChoice } from './segmentMap';
 
 /**
- * On-image teaching overlay toggles under the case title: LV 17/16 segments (decision 153) and
- * live 2D anatomical structure labels. Strictly hidden in exam mode, where both layers are forced
- * off regardless of persisted preferences. While both are off, fades in on hover like ImageQuickBar.
+ * On-image teaching overlay toggles under the case title: live 2D anatomical structure labels,
+ * LV 17/16 segments (decision 153), and pixel-only on-device clinical AI contours (MobileEchoUNet).
+ * Strictly hidden in exam mode, where all layers are forced off regardless of persisted preferences.
  */
 export function SegmentImageToggle() {
   const mode = useSimStore((s) => s.mode);
   const segOn = useSimStore(imageSegmentsOn);
   const anatomyOn = useSimStore(imageAnatomyLabelsOn);
+  const aiOn = useSimStore(imageAiSegOn);
   const model = useSimStore((s) => s.ui.segmentModel);
   const setUi = useSimStore((s) => s.setUi);
   if (!modePolicy(mode).hintsEnabled) return null;
@@ -24,7 +25,7 @@ export function SegmentImageToggle() {
           : useSimStore.getState().ui.selectedSegment,
     });
   return (
-    <div className={segOn || anatomyOn ? 'img-seg on' : 'img-seg'}>
+    <div className={segOn || anatomyOn || aiOn ? 'img-seg on' : 'img-seg'}>
       <button
         type="button"
         className={anatomyOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
@@ -45,6 +46,16 @@ export function SegmentImageToggle() {
       >
         <i className="img-seg-icon" aria-hidden="true" />
         Segmentos VI
+      </button>
+      <button
+        type="button"
+        className={aiOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
+        aria-pressed={aiOn}
+        onClick={() => setUi({ imageAiSeg: !aiOn })}
+        data-tip="IA clínica local (MobileEchoUNet entrenada en 1.200 humanos reales CAMUS): segmenta VI, miocardio y AI solo desde píxeles 2D y estima VVI/FEVI"
+      >
+        <IconAiContours size={13} />
+        IA VI
       </button>
       {segOn && (
         <div

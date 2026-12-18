@@ -67,6 +67,7 @@ import {
 } from './display/dopplerScaleHandles';
 import { hitTestMeasurementVertex, recomputeEditedMeasurement } from './display/measurementEdit';
 import { computeLivePreview } from './display/measurementPreview';
+import { resetAiSegOverlay } from './display/aiSegOverlay';
 import {
   drawOverlay,
   hitTestMeasurementChipDelete,
@@ -391,6 +392,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         chipDeleteTargetsRef.current,
         activeAmmHover,
         activeDopplerControl,
+        imgRef.current,
       );
     };
     const unsubFrame = frameBus.subscribe((out) => {
@@ -426,6 +428,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       // a tool armed, the segment layer on or the map hidden: the map no longer names what the pointer is on
       if (!imageStructureHoverOn(next, false)) useStructureHover.getState().setHover(null, 'image');
       if (
+        next.mode === prev.mode &&
         next.caseId === prev.caseId &&
         next.modality === prev.modality &&
         next.frozen === prev.frozen &&
@@ -459,6 +462,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     return () => {
       cleanupWindowDragRef.current?.();
       cleanupWindowDragRef.current = null;
+      resetAiSegOverlay();
       pendingSession.register(null);
       pendingSession.setCount(0);
       unsubFrame();
