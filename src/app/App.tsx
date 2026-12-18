@@ -272,7 +272,7 @@ export function App() {
                   Mapa polar VI
                 </button>
               )}
-              {railVisible && ui.segmentsOpen && (
+              {railVisible && hints && ui.segmentsOpen && (
                 <div id="lv-segments">
                   <Suspense fallback={<div className="small">Cargando segmentos…</div>}>
                     <SegmentPanel />

@@ -271,6 +271,99 @@
   background: #262c36;
   border: 1px solid var(--border);
 }
+.segment-mode-row {
+  display: flex;
+  justify-content: center;
+}
+.segment-panel .bullseye-strain .bullseye-seg text {
+  font-family: var(--sans, system-ui, -apple-system, sans-serif);
+  font-size: 8px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+}
+.gls-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+.gls-kpi {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+}
+.gls-value {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.gls-badge {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.gls-badge.normal {
+  background: color-mix(in srgb, var(--ok) 14%, var(--card));
+  color: var(--ok);
+}
+.gls-badge.borderline {
+  background: color-mix(in srgb, var(--warn) 16%, var(--card));
+  color: var(--warn);
+}
+.gls-badge.reduced {
+  background: color-mix(in srgb, var(--bad) 14%, var(--card));
+  color: var(--bad);
+}
+.gls-scale {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  max-width: 168px;
+  font-size: 9px;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+.gls-bar-wrap {
+  position: relative;
+  width: 100%;
+  height: 7px;
+}
+.gls-bar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #991b1b 0%, #dc2626 27%, #f87171 48%, #e2e8f0 66.7%, #60a5fa 85%, #2563eb 100%);
+  border: 1px solid var(--border);
+}
+.gls-zero-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 66.7%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: var(--text);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.gls-ticks {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  line-height: 1.1;
+}
+.gls-zero-lbl {
+  position: absolute;
+  left: 66.7%;
+  transform: translateX(-50%);
+}
 .segment-title {
   display: flex;
   align-items: baseline;

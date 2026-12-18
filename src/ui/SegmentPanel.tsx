@@ -1,16 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useHudStore, useSegmentHover, useSegmentOrientation, useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
 import { SteadySegments } from '@/app/steadySegments';
+import { loadCaseById } from '@/cases';
 import { InfoTip } from './controls';
 import { modePolicy } from '@/app/modePolicy';
 import { aha17Info, LV_AHA17, type LvSegmentInfo } from '@/clinical/segmentation/catalog';
+import { computeLvStrain, strainFillCss, strainTextColor } from '@/simulator/hemodynamics/lvStrain';
 import type { SegmentCoverage } from '@/simulator/view-recognition/segmentCoverage';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { Segmented, Toggle } from './controls';
 import { SEGMENT_RGB, segmentCss, segmentNames, type SegmentModelChoice } from './segmentMap';
 import { coverageText, REASON_ES } from './segmentCoverage';
 export { coverageText };
+
+type BullseyeMode = 'anatomy' | 'strain';
 
 /**
  * LV segment panel (decision 152): the polar map of the model the learner picks — anatomical AHA 17 with the apex cap
@@ -85,6 +89,17 @@ const textOn = (id: number): string => {
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 140 ? '#0b0e12' : '#ffffff';
 };
 
+const formatStrainPct = (v: number): string => {
+  const norm = Math.round(v * 10) / 10 || 0;
+  const sign = norm > 0 ? '+' : norm < 0 ? '−' : '';
+  return `${sign}${Math.abs(norm).toFixed(1).replace('.', ',')} %`;
+};
+
+const formatStrainCell = (v: number): string => {
+  const r = Math.round(v) || 0;
+  return r > 0 ? `+${r}` : r < 0 ? `−${Math.abs(r)}` : '0';
+};
+
 export function SegmentPanel() {
   const { view, timeS, rrS, frozenAcq } = useHudStore(
     useShallow((h) => ({
@@ -124,7 +139,16 @@ export function SegmentPanel() {
   const upDeg = useSegmentOrientation((o) => o.upDeg);
   const insertions = useSegmentOrientation((o) => o.insertions);
   const setUi = useSimStore((s) => s.setUi);
-  if (!modePolicy(mode).hintsEnabled) return null;
+  const hintsEnabled = modePolicy(mode).hintsEnabled;
+  const [bullseyeMode, setBullseyeMode] = useState<BullseyeMode>('anatomy');
+  useEffect(() => {
+    if (!hintsEnabled && bullseyeMode !== 'anatomy') setBullseyeMode('anatomy');
+  }, [hintsEnabled, bullseyeMode]);
+  const strainMap = useMemo(
+    () => (hintsEnabled ? computeLvStrain(loadCaseById(acqCaseId)) : null),
+    [hintsEnabled, acqCaseId],
+  );
+  if (!hintsEnabled || !strainMap) return null;
   const held = view
     ? steady.push(windowKey, {
         aha17: view.segments.aha17,
@@ -133,73 +157,137 @@ export function SegmentPanel() {
         rrS,
       })
     : null;
-  const coverage = held ? (model === 'LV_AHA17' ? held.aha17 : held.lv16) : [];
+  const isStrain = bullseyeMode === 'strain';
+  const activeModel: SegmentModelChoice = isStrain ? 'LV_AHA17' : model;
+  const effectiveSelected = activeModel === 'LV_16' && selected === 17 ? null : selected;
+  const coverage = held ? (activeModel === 'LV_AHA17' ? held.aha17 : held.lv16) : [];
   const covOf = (id: number) => coverage.find((c) => c.segmentId === id);
-  const segments = LV_AHA17.filter((s) => model === 'LV_AHA17' || s.id !== 17);
-  const select = (id: number | null) => setUi({ selectedSegment: id === selected ? null : id });
+  const strainOf = (id: number) => strainMap.segments[id - 1];
+  const segments = LV_AHA17.filter((s) => activeModel === 'LV_AHA17' || s.id !== 17);
+  const select = (id: number | null) => setUi({ selectedSegment: id === effectiveSelected ? null : id });
+  const switchBullseyeMode = (next: BullseyeMode) => {
+    setBullseyeMode(next);
+    if (next === 'strain' && model !== 'LV_AHA17') {
+      // Keep 3D heart / cut-map segment model aligned with the 17-segment ASE Bull's-Eye
+      setUi({ segmentModel: 'LV_AHA17' });
+    } else if (next === 'anatomy' && model === 'LV_16' && selected === 17) {
+      setUi({ selectedSegment: null });
+    }
+  };
   const assessable = coverage.filter((c) => c.assessable).map((c) => c.segmentId);
   const partial = coverage.filter((c) => c.inPlane && !c.assessable);
-  const info = selected ? aha17Info(selected) : null;
-  const names = selected ? segmentNames(selected, model) : null;
-  const cov = selected ? covOf(selected) : undefined;
+  const info = effectiveSelected ? aha17Info(effectiveSelected) : null;
+  const names = effectiveSelected ? segmentNames(effectiveSelected, activeModel) : null;
+  const cov = effectiveSelected ? covOf(effectiveSelected) : undefined;
+  const selStrain = effectiveSelected ? strainOf(effectiveSelected) : undefined;
   return (
     <div className="segment-panel" aria-label="Segmentos del ventrículo izquierdo">
-      <div className="segment-controls">
-        <Segmented<SegmentModelChoice>
-          ariaLabel="Modelo de segmentación"
-          value={model}
-          onChange={(m) =>
-            setUi({
-              segmentModel: m,
-              selectedSegment: m === 'LV_16' && selected === 17 ? null : selected,
-            })
-          }
+      <div className="segment-mode-row">
+        <Segmented<BullseyeMode>
+          ariaLabel="Modo del mapa polar"
+          value={bullseyeMode}
+          onChange={switchBullseyeMode}
           options={[
             {
-              id: 'LV_AHA17',
-              label: '17 · anatómico',
-              title:
-                'AHA 17 segmentos: identidad anatómica; el 17 es el casquete apical, sin cavidad',
+              id: 'anatomy',
+              label: 'Segmentos',
+              title: 'Cobertura anatómica de segmentos del VI en el plano ecográfico actual',
             },
             {
-              id: 'LV_16',
-              label: '16 · motilidad',
-              title:
-                'Modelo de 16 segmentos para la motilidad regional: los cuatro apicales cubren todo el ápex',
+              id: 'strain',
+              label: 'Strain · GLS',
+              title: 'Mapa polar ASE/EACVI de strain longitudinal pico sistólico (17 segmentos) y GLS del modelo biomecánico',
             },
           ]}
         />
-        <Toggle
-          label="Colorear"
-          ariaLabel="Colorear segmentos en el corte y el corazón 3D"
-          value={navSegments}
-          onChange={(v) =>
-            setUi({ navSegments: v, navSplit: v ? true : useSimStore.getState().ui.navSplit })
-          }
-          title="El mapa del corte y el corazón 3D colorean el miocardio del VI según el segmento de cada tejido; el corte además numera los que atraviesa el plano"
-        />
       </div>
+      {!isStrain && (
+        <div className="segment-controls">
+          <Segmented<SegmentModelChoice>
+            ariaLabel="Modelo de segmentación"
+            value={model}
+            onChange={(m) =>
+              setUi({
+                segmentModel: m,
+                selectedSegment: m === 'LV_16' && selected === 17 ? null : selected,
+              })
+            }
+            options={[
+              {
+                id: 'LV_AHA17',
+                label: '17 · anatómico',
+                title:
+                  'AHA 17 segmentos: identidad anatómica; el 17 es el casquete apical, sin cavidad',
+              },
+              {
+                id: 'LV_16',
+                label: '16 · motilidad',
+                title:
+                  'Modelo de 16 segmentos para la motilidad regional: los cuatro apicales cubren todo el ápex',
+              },
+            ]}
+          />
+          <Toggle
+            label="Colorear"
+            ariaLabel="Colorear segmentos en el corte y el corazón 3D"
+            value={navSegments}
+            onChange={(v) =>
+              setUi({ navSegments: v, navSplit: v ? true : useSimStore.getState().ui.navSplit })
+            }
+            title="El mapa del corte y el corazón 3D colorean el miocardio del VI según el segmento de cada tejido; el corte además numera los que atraviesa el plano"
+          />
+        </div>
+      )}
       <svg
-        className="bullseye"
+        className={isStrain ? 'bullseye bullseye-strain' : 'bullseye'}
         viewBox={`0 0 ${SIZE} ${SIZE}`}
         width={SIZE}
         height={SIZE}
         role="group"
-        aria-label={`Mapa polar, modelo de ${model === 'LV_AHA17' ? '17' : '16'} segmentos: anterior arriba, septo a la izquierda`}
+        aria-label={
+          isStrain
+            ? `Mapa polar de strain longitudinal (GLS ${formatStrainPct(strainMap.glsPct)}): anterior arriba, septo a la izquierda`
+            : `Mapa polar, modelo de ${activeModel === 'LV_AHA17' ? '17' : '16'} segmentos: anterior arriba, septo a la izquierda`
+        }
         onKeyDown={(e) => {
           if (e.key === 'Escape') setUi({ selectedSegment: null });
         }}
       >
         {segments.map((s) => {
           const c = covOf(s.id);
-          const state = !c ? 'unknown' : c.assessable ? 'ok' : c.inPlane ? 'partial' : 'out';
-          const [fi, fo] = ringOf(s.level, model);
-          const isSel = selected === s.id;
-          const label = `Segmento ${s.id}, ${segmentNames(s.id, model).es}: ${coverageText(c)}`;
+          const segStrain = strainOf(s.id);
+          const state = isStrain
+            ? 'ok'
+            : !c
+              ? 'unknown'
+              : c.assessable
+                ? 'ok'
+                : c.inPlane
+                  ? 'partial'
+                  : 'out';
+          const [fi, fo] = ringOf(s.level, activeModel);
+          const isSel = effectiveSelected === s.id;
+          const strainStr = segStrain ? formatStrainPct(segStrain.strainPct) : '—';
+          const label = isStrain
+            ? `Segmento ${s.id}, ${segmentNames(s.id, activeModel).es}: strain ${strainStr}${segStrain?.delayed ? ' (acortamiento postsistólico)' : ''}`
+            : `Segmento ${s.id}, ${segmentNames(s.id, activeModel).es}: ${coverageText(c)}`;
           const [tx, ty] =
             s.polarCentreDeg === null ? [C, C] : polar(((fi + fo) / 2) * R, s.polarCentreDeg);
-          const fill =
-            state === 'ok' ? segmentCss(s.id) : state === 'partial' ? segmentCss(s.id) : '#262c36';
+          const fill = isStrain && segStrain
+            ? strainFillCss(segStrain.strainPct)
+            : state === 'ok'
+              ? segmentCss(s.id)
+              : state === 'partial'
+                ? segmentCss(s.id)
+                : '#262c36';
+          const fgText = isStrain && segStrain
+            ? strainTextColor(segStrain.strainPct)
+            : state === 'ok'
+              ? textOn(s.id)
+              : state === 'partial'
+                ? '#ffffff'
+                : '#8b95a5';
+          const cellText = isStrain && segStrain ? formatStrainCell(segStrain.strainPct) : String(s.id);
           return (
             <g
               key={s.id}
@@ -228,7 +316,7 @@ export function SegmentPanel() {
                   cy={C}
                   r={fo * R}
                   fill={fill}
-                  fillOpacity={state === 'partial' ? 0.35 : 1}
+                  fillOpacity={!isStrain && state === 'partial' ? 0.35 : 1}
                 />
               ) : (
                 <path
@@ -239,7 +327,7 @@ export function SegmentPanel() {
                     s.polarCentreDeg + s.polarWidthDeg! / 2,
                   )}
                   fill={fill}
-                  fillOpacity={state === 'partial' ? 0.35 : 1}
+                  fillOpacity={!isStrain && state === 'partial' ? 0.35 : 1}
                 />
               )}
               <text
@@ -247,14 +335,14 @@ export function SegmentPanel() {
                 y={ty}
                 textAnchor="middle"
                 dominantBaseline="central"
-                fill={state === 'ok' ? textOn(s.id) : state === 'partial' ? '#ffffff' : '#8b95a5'}
+                fill={fgText}
               >
-                {s.id}
+                {cellText}
               </text>
             </g>
           );
         })}
-        {upDeg !== null && (
+        {upDeg !== null && !isStrain && (
           <path
             className="bullseye-up"
             d={(() => {
@@ -295,34 +383,57 @@ export function SegmentPanel() {
           lateral
         </text>
       </svg>
-      {/* the colour key names the segments of each state: it is also the plane's summary (decision 242) */}
-      <ul className="bullseye-legend" aria-live="polite">
-        {view ? (
-          <>
-            <li>
-              <i className="sw ok" /> evaluables {assessable.length ? assessable.join(', ') : '—'}
-            </li>
-            {partial.length > 0 && (
-              <li
-                data-tip={`En el plano, sin evaluar: ${partial
-                  .map(
-                    (p) =>
-                      `${p.segmentId} (${(p.reason ? REASON_ES[p.reason] : '').replace(/^en el plano(?:,\s*|\s+)/, '')})`,
-                  )
-                  .join(', ')}`}
-              >
-                <i className="sw partial" /> parciales {partial.map((p) => p.segmentId).join(', ')}
+      {/* In Strain mode show ASE/EACVI GLS summary + diverging scale; otherwise anatomical plane coverage */}
+      {isStrain ? (
+        <div className="gls-summary" aria-live="polite">
+          <div className="gls-kpi">
+            <span className="gls-value">GLS {formatStrainPct(strainMap.glsPct)}</span>
+            <span className={`gls-badge ${strainMap.category}`}>
+              {strainMap.categoryLabelEs}
+            </span>
+            <InfoTip text="Strain longitudinal pico sistólico de 17 segmentos derivado de la biomecánica del modelo (ASE/EACVI: normal ≤ −18 %, limítrofe −16 a −18 %, reducido > −16 %)." />
+          </div>
+          <div className="gls-scale" aria-hidden="true">
+            <div className="gls-bar-wrap">
+              <i className="gls-bar" />
+              <i className="gls-zero-tick" />
+            </div>
+            <div className="gls-ticks">
+              <span>−20 %</span>
+              <span className="gls-zero-lbl">0</span>
+              <span>+10 %</span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <ul className="bullseye-legend" aria-live="polite">
+          {view ? (
+            <>
+              <li>
+                <i className="sw ok" /> evaluables {assessable.length ? assessable.join(', ') : '—'}
               </li>
-            )}
-            <li>
-              <i className="sw out" /> fuera del plano
-            </li>
-          </>
-        ) : (
-          <li>Analizando el corte…</li>
-        )}
-      </ul>
-      {upDeg !== null && (
+              {partial.length > 0 && (
+                <li
+                  data-tip={`En el plano, sin evaluar: ${partial
+                    .map(
+                      (p) =>
+                        `${p.segmentId} (${(p.reason ? REASON_ES[p.reason] : '').replace(/^en el plano(?:,\s*|\s+)/, '')})`,
+                    )
+                    .join(', ')}`}
+                >
+                  <i className="sw partial" /> parciales {partial.map((p) => p.segmentId).join(', ')}
+                </li>
+              )}
+              <li>
+                <i className="sw out" /> fuera del plano
+              </li>
+            </>
+          ) : (
+            <li>Analizando el corte…</li>
+          )}
+        </ul>
+      )}
+      {upDeg !== null && !isStrain && (
         <div className="small segment-orientation">
           ▲ arriba: pared {wallAtPolarAngle(upDeg)}
           <InfoTip
@@ -339,7 +450,11 @@ export function SegmentPanel() {
           <div className="segment-title">
             <span
               className="segment-chip"
-              style={{ background: segmentCss(info.id), color: textOn(info.id) }}
+              style={
+                isStrain && selStrain
+                  ? { background: strainFillCss(selStrain.strainPct), color: strainTextColor(selStrain.strainPct) }
+                  : { background: segmentCss(info.id), color: textOn(info.id) }
+              }
             >
               {info.id}
             </span>
@@ -347,10 +462,19 @@ export function SegmentPanel() {
             <span className="small"> · {names.en}</span>
           </div>
           <dl>
+            {isStrain && selStrain && (
+              <>
+                <dt>Strain pico</dt>
+                <dd>
+                  <b>{formatStrainPct(selStrain.strainPct)}</b>
+                  {selStrain.delayed ? ' · acortamiento postsistólico' : ''}
+                </dd>
+              </>
+            )}
             <dt>Nivel</dt>
             <dd>
               {LEVEL_ES[info.level]}
-              {model === 'LV_16' && info.level === 'apical'
+              {activeModel === 'LV_16' && info.level === 'apical'
                 ? ' (con el casquete de su cuadrante)'
                 : ''}
             </dd>
@@ -375,7 +499,7 @@ export function SegmentPanel() {
             <dd data-tip="Territorio coronario habitual: orientativo, la irrigación varía">
               {TERRITORY_ES[info.coronaryTerritoryHint]} (orientativo)
             </dd>
-            {model === 'LV_AHA17' && info.id === 17 && (
+            {activeModel === 'LV_AHA17' && info.id === 17 && !isStrain && (
               <>
                 <dt>Motilidad</dt>
                 <dd>no se puntúa (en el de 16, el ápex va en 13–16)</dd>
