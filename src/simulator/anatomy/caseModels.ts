@@ -14,6 +14,7 @@ import {
 import { fitMovingDiaphragm } from './diaphragm';
 import { aorticOpeningForEoa, aorticRootProfile } from './aorticValve';
 import { sizedRightAtrialBody } from './raGeometry';
+import { iasBowBiasFromCase } from './laGeometry';
 import { caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleState';
 
@@ -49,6 +50,7 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
     patient,
     caseDef.anatomy.ivc.collapsePct,
     caseDef.anatomy.pericardium.effusionCm,
+    caseDef.anatomy.la.apDiameterCm,
   );
   const heart = createHeartModel(
     caseDef.anatomy,
@@ -58,7 +60,9 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
     thorax.ivcCollapse,
     thorax.columnShiftCm,
     thorax.posturalColumnShiftCm,
+    thorax.laDilationColumnShiftCm,
   );
+  heart.iasBowBiasCm = iasBowBiasFromCase(caseDef.anatomy, caseDef.hemodynamics);
   // the descending aorta pulses as much as the patient's age lets it (decision 272)
   thorax.descAortaAreaStrain = descendingAortaAreaStrain(caseDef.demographics.ageYears);
   heart.descAortaAreaStrain = thorax.descAortaAreaStrain;

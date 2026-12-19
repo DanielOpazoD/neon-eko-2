@@ -288,14 +288,28 @@ float appendageScale(float booster, float reservoir, float contraction) {
   return (1.0 - (1.0 - booster) * RAA_BOOSTER_GAIN) * (res + (1.0 - res) * contraction);
 }
 // src/simulator/anatomy/laGeometry.ts: iasThickness
-float iasThickness(float fo) {
+float iasThickness(float fo, float fossaCm) {
   float t = min(1.0, max(0.0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)));
-  return IAS_FOSSA_CM + (IAS_MUSCULAR_CM - IAS_FOSSA_CM) * t * t * (3.0 - 2.0 * t);
+  return fossaCm + (IAS_MUSCULAR_CM - fossaCm) * t * t * (3.0 - 2.0 * t);
 }
 // src/simulator/anatomy/laGeometry.ts: iasBow
-float iasBow(float fo, float contraction) {
-  float t = min(1.0, fo / IAS_BOW_REACH);
-  return IAS_BOW_CM * contraction * (1.0 - t * t * (3.0 - 2.0 * t));
+float iasBow(float fo, float contraction, float biasCm) {
+  float reach = biasCm < 0.0 ? IAS_BOW_REACH * 2.35 : IAS_BOW_REACH;
+  float t = min(1.0, fo / reach);
+  float swing = biasCm < 0.0 ? IAS_BOW_CM * 0.35 : IAS_BOW_CM;
+  return (swing * contraction + biasCm) * (1.0 - t * t * (3.0 - 2.0 * t));
+}
+// src/simulator/anatomy/laGeometry.ts: iasBowSlope
+float iasBowSlope(float fo, float contraction, float biasCm) {
+  float reach = biasCm < 0.0 ? IAS_BOW_REACH * 2.35 : IAS_BOW_REACH;
+  if (fo <= 0.0 || fo >= reach) return 0.0;
+  float t = fo / reach;
+  float swing = biasCm < 0.0 ? IAS_BOW_CM * 0.35 : IAS_BOW_CM;
+  return (-6.0 * (swing * contraction + biasCm) * t * (1.0 - t)) / reach;
+}
+// src/simulator/anatomy/pulmonaryVeins.ts: rightVeinOstiumX
+float rightVeinOstiumX(float laX, float a, float t, float xMin) {
+  return max(laX - a * cos(t), xMin);
 }
 // src/simulator/anatomy/laGeometry.ts: laMedialFaceOffset
 float laMedialFaceOffset(float gap, float flatCm) {

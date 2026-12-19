@@ -16,9 +16,20 @@ import { PV_LEFT_SUP_Y_ANALYTIC } from '@/simulator/anatomy/pulmonaryVeins';
  * Extracted verbatim from `glslHeart.ts`.
  */
 export const GLSL_HEART_CHAMBERS = /* glsl */ `
+vec3 laWallMaterial(vec3 p, vec3 la, float scale, float top, float bottom) {
+  float basal = clamp((p.z - top) / (bottom - top), 0.0, 1.0);
+  return vec3(la.xy + (p.xy - la.xy) / scale, p.z - ZANN * basal);
+}
 vec3 raWallMaterial(vec3 p, vec3 ra, float freeX, float scale, float top, float bottom) {
   float basal = clamp((p.z - top) / (bottom - top), 0.0, 1.0);
   return vec3(ra.xy + (vec2(freeX, p.y) - ra.xy) / scale, p.z - TVZ * mix(RA_ROOF_DESCENT_SHARE, 1.0, basal));
+}
+vec3 capsuleNormal(vec3 p, vec3 a, vec3 b, vec3 fb) {
+  vec3 d = b - a;
+  float len2 = dot(d, d);
+  float t = len2 > 1e-8 ? clamp(dot(p - a, d) / len2, 0.0, 1.0) : 0.0;
+  vec3 n = p - (a + t * d);
+  return dot(n, n) > 1e-10 ? n : fb;
 }
 float rvWallMaterialZ(float z) {
   float apex = RV_APEX_FRAC * LV_LEN;
@@ -423,7 +434,10 @@ float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float 
     float pz = czL + dzN * rzL;
     if (sx > 0.0) t = veinOstiumAngle(t, la, ea, eb, pz);
     // decisions 330 and 337: a left vein's ostium stays on the atrium in front of the posterior wall plane
-    vec3 o = vec3(la.x + sx * ea * cos(t), la.y - eb * sin(t), pz);
+    float ox = sx < 0.0 && LA_FREE_WALL_CURVE > 0.5
+      ? rightVeinOstiumX(la.x, ea, t, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
+      : la.x + sx * ea * cos(t);
+    vec3 o = vec3(ox, la.y - eb * sin(t), pz);
     float pvY = pulmonaryVeinCourseY(i, compression);
     d = min(d, smax(sdCapsule(p, o, o + vec3(PV_COURSE[3 * i], pvY, PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2));
   }
@@ -434,8 +448,11 @@ float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float 
 float rightVeinCapsule(int i, vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL) {
   float dzN = i < 2 ? PV_SUP_Z : PV_INF_Z;
   float kz = sqrt(1.0 - dzN * dzN);
-  float px = la.x - lr.x * bo * kz * cos(PV_RIGHT_T);
-  float py0 = la.y - lr.y * bo * kz * sin(PV_RIGHT_T);
+  float ea = lr.x * bo * kz, eb = lr.y * bo * kz;
+  float px = LA_FREE_WALL_CURVE > 0.5
+    ? rightVeinOstiumX(la.x, ea, PV_RIGHT_T, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
+    : la.x - ea * cos(PV_RIGHT_T);
+  float py0 = la.y - eb * sin(PV_RIGHT_T);
   float pz = czL + dzN * rzL;
   vec3 o = vec3(px, py0, pz);
   return sdCapsule(p, o, o + vec3(PV_COURSE[3 * i], PV_COURSE[3 * i + 1], PV_COURSE[3 * i + 2]), PV_RADIUS);
@@ -467,5 +484,22 @@ float coronarySinusDistance(vec3 p, vec3 la, vec3 lr, float bo, float czL, float
   vec3 b = vec3(IAS_X - CS_OSTIUM_FROM_IAS_CM, CS_OSTIUM_Y_CM, zAnn - CS_OSTIUM_ABOVE_ANNULUS_CM);
   float ostium = sdRoundCone(p, a, b, CS_RADIUS_CM, CS_OSTIUM_RADIUS_CM);
   return max(min(body, ostium), LA_WALL_CM + CS_WALL_CM - laCav);
+}
+vec3 coronarySinusNormal(vec3 p, vec3 la, vec3 lr, float czL, float rzL, float zAnn) {
+  float rx = lr.x, ry = lr.y;
+  float zs = zAnn - CS_ABOVE_ANNULUS_CM;
+  float x0 = IAS_X + CS_CRUX_FROM_IAS_CM;
+  float x1 = min(CS_LATERAL_X_CM, la.x + 0.85 * rx);
+  float xc = min(x1, max(x0, p.x));
+  float yc = max(min(laPosteriorY(max(xc, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - CS_GROOVE_OFFSET_CM, MVL_CY - sqrt(max(0.0, MVL_R * MVL_R - (xc - MVL_CX) * (xc - MVL_CX))) - CS_ANNULUS_OFFSET_CM), csWallFloor(xc, zs));
+  float body = length(vec3(p.x - xc, p.y - yc, p.z - zs)) - CS_RADIUS_CM;
+  vec3 a = vec3(x0, max(laPosteriorY(max(x0, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - CS_GROOVE_OFFSET_CM, csWallFloor(x0, zs)), zs);
+  vec3 b = vec3(IAS_X - CS_OSTIUM_FROM_IAS_CM, CS_OSTIUM_Y_CM, zAnn - CS_OSTIUM_ABOVE_ANNULUS_CM);
+  float ostium = sdRoundCone(p, a, b, CS_RADIUS_CM, CS_OSTIUM_RADIUS_CM);
+  if (body <= ostium) {
+    vec3 nb = vec3(p.x - xc, p.y - yc, p.z - zs);
+    return dot(nb, nb) > 1e-10 ? nb : vec3(0.0, -1.0, 0.0);
+  }
+  return capsuleNormal(p, a, b, vec3(0.0, -1.0, 0.0));
 }
 `;

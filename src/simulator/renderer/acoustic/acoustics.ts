@@ -215,6 +215,9 @@ export const RIGHT_WALL_OBLIQUE = 0.85;
 // plane (e.g. A2C inferior/anterior LA walls in end-systole), with zero boost at normal incidence (PLAX)
 // and zero side-plane blood-cavity bleed into the adjacent LAA.
 export const LA_WALL_OBLIQUE = 1.05;
+// Interatrial septum fibrous-muscular sheet retains diffuse backscatter at grazing apical incidence
+// (A4C / RV-focused, especially in pulmonary hypertension), without brightening normal-incidence subcostal views.
+export const IAS_WALL_OBLIQUE = 1.15;
 // The left face of the native shared atrial wall also has a diffuse tissue return
 // at grazing incidence. The separate coherent term still follows the angular law.
 export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
@@ -879,8 +882,8 @@ export const BEAM_ATTEN_MIN_ARC_CM = 1e-6;
  * Peak-to-trough ventricular myocardial Cyclic Variation of Integrated Backscatter (dB; Mimbs/Miller/Pérez):
  * viable contracting myocardium peaks in end-diastole (+1.2 dB) and troughs in end-systole (-1.2 dB),
  * centered around 0 dB across the beat so mean myocardial brightness stays CAMUS-calibrated.
- * Akinetic/infarcted segments (`segMotion -> 0`) show blunted cyclic variation; atrial walls (`LaWall`, `IAS`)
- * are excluded during ventricular systole.
+ * Akinetic/infarcted segments (`segMotion -> 0`) show blunted cyclic variation; atrial walls (`LaWall`, `RaWall`, `IAS`)
+ * and pulmonary vein myocardial sleeves (`PulmonaryVein`) are excluded during ventricular systole.
  */
 export const MYO_CVIB_DB = 2.4;
 /**
@@ -1113,6 +1116,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
   LA_WALL_OBLIQUE,
+  IAS_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,

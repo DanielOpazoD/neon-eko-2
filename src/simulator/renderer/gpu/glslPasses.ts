@@ -114,7 +114,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       if (sc > 0.0) gPap = 0.5 * gPap + 0.25 * papillaryFibreGain(dirHP.z) + 0.25 * papillaryFibreGain(dirHM.z);
       sigma *= gPap;
       if (structure == S_PAP) applyMyoIb = true;
-    } else if (structure != S_LA_WALL && structure != S_RA_WALL && structure != S_IAS) {
+    } else if (structure != S_LA_WALL && structure != S_RA_WALL && structure != S_IAS && structure != S_PVEIN) {
       float nd2 = sc > 0.0 ? 0.5 * nd * nd + 0.25 * ndP * ndP + 0.25 * ndM * ndM : nd * nd;
       sigma *= MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * nd2;
     }
@@ -155,6 +155,12 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
 #endif
     if (laBoost > 0.0) {
       sigma *= 1.0 + laBoost * grazing * grazing;
+    }
+  } else if (inHeart && structure == S_IAS) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    float grazing = max(0.0, 1.0 - incidence);
+    if (uElevK == 0.0) {
+      sigma *= 1.0 + IAS_WALL_OBLIQUE * grazing * grazing;
     }
   }
   bool isLvMyo = tissue == T_MYO && structure >= S_LV_SEPT && structure <= S_LV_APEX;
@@ -794,10 +800,10 @@ void main() {
   }
   // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): Mottley-Miller angular anisotropy
   // (full perpendicular to LV long axis in PLAX/PSAX, blunted along long axis in apical views) & akinetic segments;
-  // left atrial walls (LaWall/IAS) are filling during ventricular systole and are excluded.
+  // Atrial walls & PV myocardial sleeves (LaWall/RaWall/IAS/PV) fill during ventricular systole and are excluded.
   if (tid == T_MYO) {
     int stId = int(b.x * 255.0 + 0.5);
-    if (stId != S_LA_WALL && stId != S_IAS) {
+    if (stId != S_LA_WALL && stId != S_RA_WALL && stId != S_IAS && stId != S_PVEIN) {
       int segId = int(b.w * 255.0 + 0.5);
       float segMotion = (segId >= 1 && segId <= 17 && P(SEG_AMP_BASE) > 0.0)
         ? min(1.0, P(SEG_AMP_BASE + segId))
