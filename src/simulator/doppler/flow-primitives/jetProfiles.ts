@@ -26,6 +26,8 @@ export interface DiastolicRay {
   dz: number;
   mitral: number;
   aorticRegurgitation: number;
+  /** Magnitude (m/s) of the AR jet vector at the sampled point, isolated from overlapping mitral inflow. */
+  arSpeed?: number;
 }
 
 /**

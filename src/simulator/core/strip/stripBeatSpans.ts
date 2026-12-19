@@ -63,22 +63,29 @@ export function findSpectralBeatSpans(
   return spans;
 }
 
-/** Partition written M-mode columns into contiguous beat spans using phase wrap-around (no ground truth). */
+/**
+ * Partition written M-mode columns in chronological order starting after the 2-column sweep gap
+ * (`(headCol + 2) % cols`), preserving circularly wrapped beats across `cols - 1 -> 0`.
+ * Uses real `stripBeatIndex` when provided, falling back to phase wrap-around (no ground truth).
+ */
 export function findMmodeBeatSpans(
   cols: number,
   head: number,
   stripPhase: Float32Array,
   stripSampleTime: Float64Array,
+  stripBeatIndex?: Uint32Array,
 ): BeatSpan[] {
+  if (cols <= 2) return [];
   const headCol = ((head % cols) + cols) % cols;
+  const startCol = (headCol + 2) % cols;
   const spans: BeatSpan[] = [];
   let cur: BeatSpan | null = null;
   let beatCounter = 0;
   let prevPh = -1;
-  for (let c = 0; c < cols; c++) {
+  for (let k = 0; k < cols - 2; k++) {
+    const c = (startCol + k) % cols;
     const t = stripSampleTime[c] ?? 0;
-    const atSweep = c === headCol || c === (headCol + 1) % cols;
-    if (!(t > 0) || atSweep) {
+    if (!(t > 0)) {
       if (cur) {
         spans.push(cur);
         cur = null;
@@ -87,17 +94,20 @@ export function findMmodeBeatSpans(
       continue;
     }
     const ph = stripPhase[c] ?? 0;
-    const wrapped = prevPh >= 0 && ph < prevPh - 0.45;
-    const timeJump = cur !== null && Math.abs(t - cur.maxTimeS) > 0.15;
-    if (!cur || wrapped || timeJump) {
+    const beat = stripBeatIndex ? (stripBeatIndex[c] ?? 0) : 0;
+    const newBeat = stripBeatIndex
+      ? !cur || cur.beatIndex !== beat || t < cur.maxTimeS - 1e-6 || t - cur.maxTimeS > 0.15
+      : !cur || (prevPh >= 0 && ph < prevPh - 0.45) || t < cur.maxTimeS - 1e-6 || t - cur.maxTimeS > 0.15;
+    if (newBeat) {
       if (cur) spans.push(cur);
-      beatCounter++;
-      cur = { beatIndex: beatCounter, c0: c, c1: c, maxTimeS: t, minPhase: ph, maxPhase: ph };
+      const id = stripBeatIndex ? beat : ++beatCounter;
+      cur = { beatIndex: id, c0: c, c1: c, maxTimeS: t, minPhase: ph, maxPhase: ph };
     } else {
-      cur.c1 = c;
-      if (t > cur.maxTimeS) cur.maxTimeS = t;
-      if (ph < cur.minPhase) cur.minPhase = ph;
-      if (ph > cur.maxPhase) cur.maxPhase = ph;
+      cur!.c1 = c;
+      if (cur!.c0 > c) cur!.wrapped = true;
+      if (t > cur!.maxTimeS) cur!.maxTimeS = t;
+      if (ph < cur!.minPhase) cur!.minPhase = ph;
+      if (ph > cur!.maxPhase) cur!.maxPhase = ph;
     }
     prevPh = ph;
   }

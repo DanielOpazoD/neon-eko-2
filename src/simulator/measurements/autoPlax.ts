@@ -543,6 +543,28 @@ export function extractPlaxLvTransect(
     const postEdge = sampleAtCm(g, ox + pLv.px * (cav.s1 + 0.12), oy + pLv.py * (cav.s1 + 0.12));
     if (!SEPTAL_WALL_SET.has(antEdge) || !POSTERIOR_WALL_SET.has(postEdge)) continue;
 
+    // Sub-cell 0.5-crossing refinement along pLv eliminates off-by-one stepCm truncation & polar quantization bias.
+    const refineCrossing = (sIn: number, sOut: number, belongs: (id: number) => boolean): number => {
+      const fineStep = 0.015;
+      const dir = sOut >= sIn ? 1 : -1;
+      const span = Math.abs(sOut - sIn);
+      let prevS = sIn;
+      let prevOcc = polarOccupancy(g, ox + pLv.px * prevS, oy + pLv.py * prevS, belongs);
+      if (!Number.isFinite(prevOcc)) return 0.5 * (sIn + sOut);
+      for (let d = fineStep; d <= span + fineStep * 0.5; d += fineStep) {
+        const curS = sIn + dir * Math.min(d, span);
+        const curOcc = polarOccupancy(g, ox + pLv.px * curS, oy + pLv.py * curS, belongs);
+        if (!Number.isFinite(curOcc)) break;
+        if ((prevOcc >= 0.5 && curOcc < 0.5) || (prevOcc <= 0.5 && curOcc > 0.5)) {
+          const frac = (0.5 - prevOcc) / (curOcc - prevOcc);
+          return prevS + frac * (curS - prevS);
+        }
+        prevS = curS;
+        prevOcc = curOcc;
+      }
+      return 0.5 * (sIn + sOut);
+    };
+
     // Trace septal wall directly anterior to cav.s0
     let ivsS0 = cav.s0;
     for (let s = cav.s0 - stepCm; s >= cav.s0 - 3.6; s -= stepCm) {
@@ -550,7 +572,10 @@ export function extractPlaxLvTransect(
       if (SEPTAL_WALL_SET.has(st)) ivsS0 = s;
       else break;
     }
-    const ivsLen = cav.s0 - ivsS0;
+    const isSeptal = (id: number) => SEPTAL_WALL_SET.has(id);
+    const ivsInner = refineCrossing(cav.s0 - stepCm, cav.s0, isSeptal);
+    const ivsOuter = ivsS0 < cav.s0 ? refineCrossing(ivsS0, ivsS0 - stepCm, isSeptal) : ivsS0;
+    const ivsLen = ivsInner - ivsOuter;
 
     // Trace posterior wall directly posterior to cav.s1 (stops cleanly before pericardium/fat)
     let pwS1 = cav.s1;
@@ -559,7 +584,10 @@ export function extractPlaxLvTransect(
       if (POSTERIOR_WALL_SET.has(st)) pwS1 = s;
       else break;
     }
-    const pwLen = pwS1 - cav.s1;
+    const isPost = (id: number) => POSTERIOR_WALL_SET.has(id);
+    const pwInner = refineCrossing(cav.s1 + stepCm, cav.s1, isPost);
+    const pwOuter = pwS1 > cav.s1 ? refineCrossing(pwS1, pwS1 + stepCm, isPost) : pwS1;
+    const pwLen = pwOuter - pwInner;
 
     if (includeWalls && (ivsLen < 0.4 || pwLen < 0.4)) continue;
 
@@ -571,15 +599,13 @@ export function extractPlaxLvTransect(
       (ivsLen >= 0.45 && pwLen >= 0.45 ? 1.2 : 0);
     if (score > bestScore) {
       bestScore = score;
-      const ivsInner = cav.s0 - stepCm;
-      const pwInner = cav.s1 + stepCm;
       bestResult = {
         cavity: segFromRay(ox, oy, pLv.px, pLv.py, cav.s0, cav.s1),
         ...(includeWalls && ivsLen >= 0.4
-          ? { ivsd: segFromRay(ox, oy, pLv.px, pLv.py, ivsS0, ivsInner) }
+          ? { ivsd: segFromRay(ox, oy, pLv.px, pLv.py, ivsOuter, ivsInner) }
           : {}),
         ...(includeWalls && pwLen >= 0.4
-          ? { lvpwd: segFromRay(ox, oy, pLv.px, pLv.py, pwInner, pwS1) }
+          ? { lvpwd: segFromRay(ox, oy, pLv.px, pLv.py, pwInner, pwOuter) }
           : {}),
         transect,
       };
@@ -1047,9 +1073,10 @@ export function extractPlaxLaAp(
     const len = run.s1 - run.s0;
     if (len < 1.8 || len > 7.5) continue;
 
-    // Posterior edge must sit on LA wall / mediastinum / pericardium
+    // Posterior edge must sit on LA wall / mediastinum / pericardium — or directly abut the
+    // descending thoracic aorta in severely dilated LA (classic ASE posterior PLAX landmark).
     const e1 = sampleAtCm(g, ox + pLv.px * (run.s1 + 0.14), oy + pLv.py * (run.s1 + 0.14));
-    if (!isTissue(e1)) continue;
+    if (!isTissue(e1) && e1 !== Structure.DescendingAorta) continue;
     // Prefer rays whose anterior edge lies behind the aortic root wall (classic ASE LA AP station)
     const e0 = sampleAtCm(g, ox + pLv.px * (run.s0 - 0.16), oy + pLv.py * (run.s0 - 0.16));
     if (e0 === Structure.None) continue;

@@ -117,7 +117,9 @@ export function autoMeasureTdiEPrime(
   const pixelsPerColumn = (displayCols || cols) / cols;
   const spc = aseSweepDurationS(spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH) / cols;
   const spans = findSpectralBeatSpans(cols, head, stripPhase, stripBeatIndex, stripSampleTime);
-  const reqEnd = Math.min(phaseMarks.aStart, phaseMarks.eEnd, 0.98);
+  const hasA = phaseMarks.hasAWave !== false && phaseMarks.aStart > phaseMarks.mitralOpen;
+  const aBound = hasA ? phaseMarks.aStart : 0.98;
+  const reqEnd = Math.min(aBound, phaseMarks.eEnd, 0.98);
   const candidates = spans
     .filter((sp) => sp.minPhase <= phaseMarks.mitralOpen + 0.03 && sp.maxPhase >= reqEnd)
     .sort((a, b) => b.maxTimeS - a.maxTimeS);
@@ -132,11 +134,11 @@ export function autoMeasureTdiEPrime(
   }
 
   const wStart = Math.max(0.25, phaseMarks.mitralOpen);
-  const wEnd = Math.min(phaseMarks.aStart, phaseMarks.eEnd, 0.98);
+  const wEnd = Math.min(aBound, phaseMarks.eEnd, 0.98);
   // When atrial contraction starts before the early wave ends (a fused filling, as in tamponade), e′ can crest on the
   // last column before atrial onset; without a column beyond it, the crest had no right neighbour and the reading fell
   // 4–8 ms earlier on its rising side, 26 % low on the tamponade's lateral wall.
-  const cutByAtrium = phaseMarks.aStart < phaseMarks.eEnd;
+  const cutByAtrium = hasA && aBound < phaseMarks.eEnd;
   // The rim picks the crest column; e′ is read on the dense band there. On the rim it read +11 to +15 % on the low e′ of
   // HFrEF and pulmonary hypertension (septal 4.45 for 4, 6.80 for 6 cm/s); on the band, within ±3 % but for the
   // tamponade's sharp fused crest, which its three columns round 5–9 % low. The RV s′ keeps its rim: it read −7 to +5 %

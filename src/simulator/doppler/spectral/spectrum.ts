@@ -320,8 +320,8 @@ export function accumulateSpectrum(
  * values: a brief line of a few milliseconds that reaches most of the displayed range.
  */
 export const CLICK_SIGMA_S = 0.002;
-const CLICK_LEVEL = 1.5;
-const CLICK_SPREAD = 0.7;
+export const CLICK_LEVEL = 1.5;
+export const CLICK_SPREAD = 0.7;
 /** Logarithmic display calibration for valve clicks: crisp specular ticks near baseline rather than full-scale bars. */
 const DISPLAY_CLICK_LEVEL = 0.4;
 const DISPLAY_CLICK_SPREAD = 0.12;

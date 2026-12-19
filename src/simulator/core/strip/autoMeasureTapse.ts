@@ -6,7 +6,7 @@ import type {
   AutoTapseReview,
   AutoTapseSuccess,
 } from './autoMeasureStrip';
-import { findMmodeBeatSpans } from './stripBeatSpans';
+import { findMmodeBeatSpans, spanColAt, spanLength } from './stripBeatSpans';
 
 export type { AutoTapseReview };
 export type AutoTapseSuccessResult = AutoTapseSuccess;
@@ -20,6 +20,7 @@ interface EvaluatedBeat {
   score: number;
   reliable: boolean;
   ambiguous: boolean;
+  wrapped: boolean;
 }
 
 /**
@@ -40,6 +41,7 @@ export function autoMeasureTapse(
   phaseMarks: PhaseMarks,
   modality: ImagingModality,
   annulus?: AnnularDepthAt,
+  stripBeatIndex?: Uint32Array,
 ): AutoTapseResult {
   if (modality !== 'm-mode' && modality !== 'cmm') {
     return {
@@ -67,7 +69,7 @@ export function autoMeasureTapse(
   }
 
   const pixelsPerColumn = (displayCols || cols) / cols;
-  const spans = findMmodeBeatSpans(cols, head, stripPhase, stripSampleTime);
+  const spans = findMmodeBeatSpans(cols, head, stripPhase, stripSampleTime, stripBeatIndex);
   // TAPSE follows the right systolic excursion; severe MR may delay the LV volume minimum.
   const esPhase = phaseMarks.ejectionEnd;
   const esEndPhase = Math.min(0.72, esPhase + 0.055);
@@ -91,11 +93,17 @@ export function autoMeasureTapse(
 
   for (let idx = 0; idx < candidates.length; idx++) {
     const cand = candidates[idx]!;
+    const candLen = spanLength(cand, cols);
     const edCols: number[] = [];
     const esCols: number[] = [];
-    for (let c = cand.c0; c <= cand.c1; c++) {
+    let firstOffset = -1;
+    for (let off = 0; off < candLen; off++) {
+      const c = spanColAt(cand, off, cols);
       const ph = stripPhase[c] ?? 0;
-      if (ph <= Math.min(0.09, phaseMarks.ejectionStart)) edCols.push(c);
+      if (ph <= Math.min(0.09, phaseMarks.ejectionStart)) {
+        if (firstOffset < 0) firstOffset = off;
+        edCols.push(c);
+      }
       if (
         ph >= Math.max(phaseMarks.ejectionStart + 0.08, esPhase - 0.08) &&
         ph <= Math.min(0.58, esPhase + 0.08)
@@ -103,13 +111,19 @@ export function autoMeasureTapse(
         esCols.push(c);
       }
     }
-    if (edCols.length < 2 || esCols.length < 2) continue;
+    if (edCols.length < 2 || esCols.length < 2 || firstOffset < 0) continue;
 
-    const first = edCols[0]!;
-    let last = first;
-    while (last + 1 <= cand.c1 && stripPhase[last + 1]! <= esEndPhase) last++;
-    const observed = annulus && Array.from({ length: last - first + 1 }, (_, x) =>
-      annulus(stripSampleTime[first + x]!));
+    const first = spanColAt(cand, firstOffset, cols);
+    let trackWidth = 1;
+    while (
+      firstOffset + trackWidth < candLen &&
+      stripPhase[spanColAt(cand, firstOffset + trackWidth, cols)]! <= esEndPhase
+    ) {
+      trackWidth++;
+    }
+    const observed =
+      annulus &&
+      Array.from({ length: trackWidth }, (_, x) => annulus(stripSampleTime[(first + x) % cols]!));
     const hingeInBounds =
       observed !== undefined &&
       observed.length > 0 &&
@@ -158,7 +172,7 @@ export function autoMeasureTapse(
       samples,
       cols,
       first,
-      last,
+      trackWidth,
       sTop,
       sBot,
       sampleCm,
@@ -174,6 +188,7 @@ export function autoMeasureTapse(
     if (tracked) {
       const recencyBonus = Math.max(0, 1.5 - idx * 0.5);
       const fullCycleBonus = cand.maxPhase >= 0.7 ? 2 : 0;
+      const wrapped = first + trackWidth > cols || tracked.ed.column > tracked.es.column;
       evaluated.push({
         beatIndex: cand.beatIndex,
         ed: tracked.ed,
@@ -182,12 +197,15 @@ export function autoMeasureTapse(
         score: tracked.score + recencyBonus + fullCycleBonus,
         reliable: tracked.reliable,
         ambiguous: tracked.ambiguous,
+        wrapped,
       });
     }
   }
 
   if (evaluated.length > 0) {
-    evaluated.sort((a, b) => b.score - a.score);
+    // Prefer contiguous ED->ES windows (ed.xPx < es.xPx) ahead of wrapped beats, falling back to
+    // circularly wrapped beats only when no contiguous beat is present (e.g. 100 mm/s sweep).
+    evaluated.sort((a, b) => Number(a.wrapped) - Number(b.wrapped) || b.score - a.score);
     const best = evaluated[0]!;
     const reliable = evaluated.filter((b) => b.reliable);
     const beatSpreadCm =
@@ -334,7 +352,7 @@ function trackAnnularEdge(
   samples: number,
   cols: number,
   first: number,
-  last: number,
+  width: number,
   top: number,
   bottom: number,
   spacing: number,
@@ -347,20 +365,21 @@ function trackAnnularEdge(
   reference: number[] | undefined,
   requireMovingEdge: boolean,
 ) {
-  const width = last - first + 1,
-    height = bottom - top + 1;
+  const height = bottom - top + 1;
   if (width < 6) return null;
+  const colAt = (x: number) => (first + x) % cols;
   const radius = Math.max(1, Math.round(0.13 / spacing));
   const edge = new Float32Array(height * width);
   const above = new Float32Array(height * width);
   const sum = new Float64Array(samples + 1);
   const depth = (k: number) => (top + k + 0.5) * spacing;
   for (let x = 0; x < width; x++) {
-    const c = first + x;
+    const cPrev = colAt(Math.max(0, x - 1));
+    const c = colAt(x);
+    const cNext = colAt(Math.min(width - 1, x + 1));
     for (let s = 0; s < samples; s++) {
       const j = s * cols;
-      sum[s + 1] =
-        sum[s]! + (grey[j + Math.max(first, c - 1)]! + grey[j + c]! + grey[j + Math.min(last, c + 1)]!) / 3;
+      sum[s + 1] = sum[s]! + (grey[j + cPrev]! + grey[j + c]! + grey[j + cNext]!) / 3;
     }
     const avg = (a: number, b: number) => {
       const lo = Math.max(0, a),
@@ -414,8 +433,9 @@ function trackAnnularEdge(
         ? leadScore(0, k) - 85 * Math.abs(depth(k) - edSeed)
         : -Infinity;
   for (let x = 1; x < width; x++) {
-    const c = first + x;
-    const reach = Math.max(1, Math.ceil((0.04 + 22 * (time[c]! - time[c - 1]!)) / spacing));
+    const c = colAt(x);
+    const cPrev = colAt(x - 1);
+    const reach = Math.max(1, Math.ceil((0.04 + 22 * Math.max(0, time[c]! - time[cPrev]!)) / spacing));
     const progress = Math.max(0, Math.min(1, (phase[c]! - 0.04) / Math.max(0.1, ejectionEnd - 0.08)));
     const guide = cineDepth?.[x] ?? edSeed + ((esSeed - edSeed) * (1 - Math.cos(Math.PI * progress))) / 2;
     const inEjection = phase[c]! >= ejectionStart && phase[c]! <= ejectionEnd;
@@ -468,13 +488,14 @@ function trackAnnularEdge(
   let ed = -1,
     es = -1;
   for (let x = 0; x < width; x++) {
+    const c = colAt(x);
     const row = path[x]!,
-      ph = phase[first + x]!;
+      ph = phase[c]!;
     const contrast = edge[x * height + row]!;
     leadSum += leadScore(x, row);
     if (x > 0) {
       const stepCm = Math.abs(row - path[x - 1]!) * spacing;
-      const dt = Math.max(0.004, time[first + x]! - time[first + x - 1]!);
+      const dt = Math.max(0.004, time[c]! - time[colAt(x - 1)]!);
       const physStep = 0.06 + 18 * dt;
       if (stepCm > physStep) excessJumpCm += stepCm - physStep;
       if (ph >= ejectionStart && ph <= ejectionEnd && row > path[x - 1]!) {
@@ -516,8 +537,8 @@ function trackAnnularEdge(
       const d = depth(path[x]!);
       const g = cineDepth[x]!;
       sqErr += (d - g) * (d - g);
-      if (phase[first + x]! <= ejectionStart && g > cineEd) cineEd = g;
-      if (phase[first + x]! >= ejectionStart && g < cineEs) cineEs = g;
+      if (phase[colAt(x)]! <= ejectionStart && g > cineEd) cineEd = g;
+      if (phase[colAt(x)]! >= ejectionStart && g < cineEs) cineEs = g;
     }
     cineRmsCm = Math.sqrt(sqErr / width);
     if (Number.isFinite(cineEd) && Number.isFinite(cineEs)) {
@@ -543,8 +564,8 @@ function trackAnnularEdge(
     (cineExcDiffCm !== undefined && (cineExcDiffCm > 0.22 || (cineRmsCm ?? 0) > 0.22));
 
   return {
-    ed: { column: first + ed, depth: depth(path[ed]!) },
-    es: { column: first + es, depth: depth(path[es]!) },
+    ed: { column: colAt(ed), depth: depth(path[ed]!) },
+    es: { column: colAt(es), depth: depth(path[es]!) },
     excursion,
     score,
     reliable,

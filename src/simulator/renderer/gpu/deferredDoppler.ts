@@ -462,6 +462,7 @@ export class DeferredDopplerPipeline {
     }
 
     // Circular phasor history is only valid under identical scale, baseline, inversion & resolution
+    // (ColorFieldDriver passes resetHistory:true when gain/wallFilter/smoothing/signalPower change).
     const nextHistKey = `${settings.scaleMps.toFixed(4)}|${settings.baselineShiftMps.toFixed(4)}|${settings.invert ? 1 : 0}|${w}x${h}`;
     const useHistory =
       !req.resetHistory &&

@@ -790,7 +790,14 @@ function positionOutflowProbe(viewId: string, probe: ProbeControl, minDepthCm?: 
 }
 
 async function acquireAorticCwWindow(token: number, emit: (label: string) => void, forAr = false) {
-  type Candidate = { view: string; probe: ProbeControl; thetaRad: number; depthCm: number; signal: number };
+  type Candidate = {
+    view: string;
+    probe: ProbeControl;
+    thetaRad: number;
+    depthCm: number;
+    signal: number;
+    diastolicAr: boolean;
+  };
   const candidates: Candidate[] = [];
   const current = ownsSession(token);
   const focuses: readonly (OutflowFocus | undefined)[] = forAr
@@ -804,14 +811,26 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
       positionOutflowProbe(view, aim.probe, aim.minDepthCm);
       emit((forAr ? 'Alineando el chorro aórtico en ' : 'Siguiendo la eyección aórtica en ') + view.toUpperCase() + '…');
       if (!(await acquireFramedBeat(token, 'expiration', 1.4))) continue;
-      const read = await frameBus.request({ kind: 'autoDopplerTarget', target: 'av-cw', ejectionCine: true });
+      const read = await frameBus.request({
+        kind: 'autoDopplerTarget',
+        target: 'av-cw',
+        ejectionCine: !forAr,
+        forAr,
+      });
       if (!current()) return false;
       const result = read?.kind === 'autoDopplerTarget' ? read.result : undefined;
       if (!result?.ok || !result.aorticEjection) continue;
-      const { angleDeg, signalMps } = result.aorticEjection;
+      const { angleDeg, signalMps, diastolicAr } = result.aorticEjection;
+      const isDiastolicAr = forAr && diastolicAr !== false;
       const signal = signalMps * Math.cos(angleDeg * Math.PI / 180);
-      if (!best || signal > best.signal) best = { view, probe: aim.probe, thetaRad: result.thetaRad, depthCm: result.rCm, signal };
-      if (angleDeg <= 20) break;
+      const beatsBest =
+        !best ||
+        (forAr && isDiastolicAr !== best.diastolicAr
+          ? isDiastolicAr
+          : signal > best.signal);
+      if (beatsBest)
+        best = { view, probe: aim.probe, thetaRad: result.thetaRad, depthCm: result.rCm, signal, diastolicAr: isDiastolicAr };
+      if (angleDeg <= 20 && (!forAr || isDiastolicAr)) break;
     }
     if (best) candidates.push(best);
   }
@@ -819,7 +838,9 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
   const pipe = STRIP_PIPELINES[forAr ? 'ar-pht' : 'av-vti']!;
   // Continuous wave can collect two jets on the same ray. Compare the received,
   // source-verified spectra before choosing which window to return to the learner.
-  let best = candidates.reduce((a, b) => a.signal >= b.signal ? a : b);
+  let best = candidates.reduce((a, b) =>
+    forAr && a.diastolicAr !== b.diastolicAr ? (a.diastolicAr ? a : b) : a.signal >= b.signal ? a : b,
+  );
   let peak = 0;
   for (const candidate of candidates) {
     if (!current()) return false;
@@ -2465,7 +2486,7 @@ export async function runGuidedAutoMeasure(
     const place = () =>
       pipe.dopplerTarget === 'lvot'
         ? deps.runAutoLvotGate(true, false, selectedPwGate)
-        : deps.runAutoDopplerTarget(pipe.dopplerTarget, actionId === 'av-vti' || actionId === 'ar-pht');
+        : deps.runAutoDopplerTarget(pipe.dopplerTarget, actionId === 'av-vti', actionId === 'ar-pht');
     let gateRes = await place();
     while (
       !gateRes.ok &&

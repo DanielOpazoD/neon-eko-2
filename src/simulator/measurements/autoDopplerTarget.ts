@@ -26,7 +26,7 @@ export interface AutoDopplerTargetSuccess {
   recommendedBaselineShiftMps?: number;
   /** Concise Spanish status summary for the operator. */
   summary: string;
-  aorticEjection?: { angleDeg: number; signalMps: number };
+  aorticEjection?: { angleDeg: number; signalMps: number; diastolicAr?: boolean };
 }
 
 export interface AutoDopplerTargetFailure {

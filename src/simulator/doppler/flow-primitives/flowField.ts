@@ -444,6 +444,7 @@ export function sampleFlow(
   if (ray) {
     ray.mitral = 0;
     ray.aorticRegurgitation = 0;
+    ray.arSpeed = 0;
   }
   out.vx = 0;
   out.vy = 0;

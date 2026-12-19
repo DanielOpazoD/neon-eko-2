@@ -146,7 +146,7 @@ function trimBrightIvcWalls(
   s1: number,
   stepCm = 0.02,
 ): { s0: number; s1: number } {
-  if (!g.display || s1 - s0 < 0.45) return { s0, s1 };
+  if (!g.display || s1 - s0 < 0.25) return { s0, s1 };
   const midVals: number[] = [];
   const lo = s0 + (s1 - s0) * 0.28;
   const hi = s0 + (s1 - s0) * 0.72;
@@ -157,15 +157,17 @@ function trimBrightIvcWalls(
   midVals.sort((a, b) => a - b);
   const medianBlood = midVals[Math.floor(midVals.length * 0.5)]!;
   const thr = Math.max(48, Math.min(130, medianBlood + 34));
-  const maxTrim = Math.min(0.28, (s1 - s0) * 0.35);
+  // Smooth taper across collapsed inspiratory lumens (0.25..0.50 cm) eliminates step-function jump at 0.45 cm.
+  const taper = Math.min(1, Math.max(0, (s1 - s0 - 0.25) / 0.25));
+  const maxTrim = Math.min(0.28, (s1 - s0) * 0.35) * taper;
 
   let a = s0;
   const aLim = s0 + maxTrim;
-  while (a < aLim && sampleDisplayAtCm(g, ox + px * a, oy + py * a) >= thr) a += stepCm;
+  while (a + stepCm <= aLim + 1e-6 && sampleDisplayAtCm(g, ox + px * a, oy + py * a) >= thr) a += stepCm;
   let b = s1;
   const bLim = s1 - maxTrim;
-  while (b > bLim && sampleDisplayAtCm(g, ox + px * b, oy + py * b) >= thr) b -= stepCm;
-  return b - a >= 0.25 ? { s0: a, s1: b } : { s0, s1 };
+  while (b - stepCm >= bLim - 1e-6 && sampleDisplayAtCm(g, ox + px * b, oy + py * b) >= thr) b -= stepCm;
+  return b - a >= 0.15 ? { s0: a, s1: b } : { s0, s1 };
 }
 
 /**
@@ -379,7 +381,7 @@ export function extractIvcDiameter(
     // Trim bright vessel wall echoes so caliper sits strictly inner-edge to inner-edge
     const trimmed = trimBrightIvcWalls(g, ox, oy, px, py, run.s0, run.s1, stepCm);
     const len = trimmed.s1 - trimmed.s0;
-    if (len < 0.25 || len > 4.2) continue;
+    if (len < 0.15 || len > 4.2) continue;
 
     // Mild penalty if right inside the hepatic vein axial band so we prefer clean parallel IVC walls
     const inHvBand = hvCount >= 8 && t >= hvTMin - 0.35 && t <= hvTMax + 0.35;
@@ -436,7 +438,7 @@ export function extractIvcDiameter(
   const edges = crossSection(mx, my, nx, ny);
   if (!edges) return best;
   const { s0, s1 } = trimBrightIvcWalls(g, mx, my, nx, ny, edges.lo, edges.hi, stepCm);
-  if (s1 - s0 < 0.25 || s1 - s0 > 4.2) return null;
+  if (s1 - s0 < 0.15 || s1 - s0 > 4.2) return best;
   return {
     a: { x: mx + nx * s0, y: my + ny * s0 },
     b: { x: mx + nx * s1, y: my + ny * s1 },

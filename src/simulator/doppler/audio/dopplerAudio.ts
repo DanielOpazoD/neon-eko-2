@@ -265,14 +265,18 @@ export class DopplerAudio {
       }
     }
 
-    if (this.clickGain && clickStrike !== null)
+    if (this.clickGain && clickStrike !== null) {
+      // When physical valve-click weights drive strike detection, never sustain the trailing
+      // column across a 30 Hz frame boundary: let the 4 ms one-shot click decay cleanly.
+      const held = opts?.clickWeight !== undefined ? 0 : frame.clickLevel;
       this.clickStruckAt = scheduleClick(
         this.clickGain.gain,
         now,
         clickStrike,
-        frame.clickLevel,
+        held,
         this.clickStruckAt,
       );
+    }
   }
 
   stop(): void {

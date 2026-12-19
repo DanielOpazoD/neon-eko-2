@@ -394,6 +394,7 @@ export function handleStripRequest(
           phaseMarks,
           state.acquired.modality,
           annulus,
+          state.stripBeatIndex,
         ),
       };
     }
