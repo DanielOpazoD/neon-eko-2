@@ -894,6 +894,7 @@ export class ColorFieldDriver {
     const gKey = this.geometryKey(ctx);
     const sKey = ColorFieldDriver.settingsKey(ctx.color, ctx.signalPower);
     const geometryChanged = gKey !== this.gpuGeometryKey;
+    const settingsChanged = sKey !== this.gpuSettingsKey;
     if (geometryChanged) this.gpuGeometryKey = gKey;
     this.gpuSettingsKey = sKey;
 
@@ -927,7 +928,7 @@ export class ColorFieldDriver {
       signalPower: ctx.signalPower ?? 1,
       rawFlowBox,
       estimate: { realization: this._version, seed: ctx.seed },
-      resetHistory: geometryChanged,
+      resetHistory: geometryChanged || settingsChanged,
     };
     const ok = gpu.shadeDoppler(req);
     if (ok) this._version++;

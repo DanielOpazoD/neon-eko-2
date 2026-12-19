@@ -35,6 +35,12 @@ export function mitralCwCursor(frame: CineFrame): AutoDopplerTargetResult {
   let best = -Infinity,
     thetaRad = centre,
     overlapping = false;
+  const native = flow.anatomy?.classifier?.({
+    apparatus: pose,
+    motion: { pose, endDiastole: computeHeartPose(scene.heart, cycleStateAt(tables, 0, flow.flowPeaks)) },
+  });
+  const classify =
+    native ?? ((x: number, y: number, z: number, out: typeof tissue) => classifyHeart(scene.heart, pose, x, y, z, out));
   for (let i = -12; i <= 12; i++) {
     const theta = centre + (i * Math.PI) / 360;
     if (Math.abs(theta) > spec.sectorRad / 2) continue;
@@ -54,7 +60,7 @@ export function mitralCwCursor(frame: CineFrame): AutoDopplerTargetResult {
       const x = origin.x + r * ray.dx,
         y = origin.y + r * ray.dy,
         z = origin.z + r * ray.dz;
-      if (!classifyHeart(scene.heart, pose, x, y, z, tissue) || tissue.tissue !== Tissue.Blood) continue;
+      if (!classify(x, y, z, tissue) || tissue.tissue !== Tissue.Blood) continue;
       sampleFlow(flow, tables, pose, phase, x, y, z, blood, tissue.structure, ray);
       filling = Math.max(filling, ray.mitral);
       regurgitation = Math.max(regurgitation, ray.aorticRegurgitation);

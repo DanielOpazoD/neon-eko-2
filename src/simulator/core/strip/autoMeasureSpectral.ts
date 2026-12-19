@@ -278,15 +278,44 @@ export function autoMeasureMitralInflow(
                 i: idx,
               };
             });
-      let num = 0;
-      let den = 0;
-      for (const p of usePts) {
-        num += p.t * (eAbs - p.v);
-        den += p.t * p.t;
+      // Unconstrained OLS on the clean linear deceleration limb (0.85..0.25 of peak E) avoids tilting the entire
+      // DT slope from a single-column speckle spike at eIdx, extrapolating the fitted limb directly to baseline
+      // (`dtS = meanT + meanV / slope`) and falling back to peak-anchored fit on short limbs.
+      const limbPts = fitPts.filter((p) => p.v <= 0.85 * eAbs && p.v >= 0.25 * eAbs);
+      let slopeMpsPerS = 0;
+      let dtS = 0;
+      if (limbPts.length >= 4) {
+        let sumT = 0,
+          sumV = 0;
+        for (const p of limbPts) {
+          sumT += p.t;
+          sumV += p.v;
+        }
+        const meanT = sumT / limbPts.length;
+        const meanV = sumV / limbPts.length;
+        let sTT = 0,
+          sTV = 0;
+        for (const p of limbPts) {
+          const dtP = p.t - meanT;
+          sTT += dtP * dtP;
+          sTV += dtP * (p.v - meanV);
+        }
+        if (sTT > 1e-9 && -sTV / sTT > 0.18) {
+          slopeMpsPerS = -sTV / sTT;
+          dtS = meanT + meanV / slopeMpsPerS;
+        }
       }
-      const slopeMpsPerS = den > 1e-9 ? num / den : 0;
-      if (slopeMpsPerS > 0.18) {
-        const dtS = eAbs / slopeMpsPerS;
+      if (!(slopeMpsPerS > 0.18 && dtS > 0)) {
+        let num = 0;
+        let den = 0;
+        for (const p of usePts) {
+          num += p.t * (eAbs - p.v);
+          den += p.t * p.t;
+        }
+        slopeMpsPerS = den > 1e-9 ? num / den : 0;
+        dtS = slopeMpsPerS > 0.18 ? eAbs / slopeMpsPerS : 0;
+      }
+      if (slopeMpsPerS > 0.18 && dtS > 0) {
         const dtMs = dtS * 1000;
         if (dtMs >= 75 && dtMs <= 1600) {
           const dropFrac = 0.45;
@@ -508,7 +537,8 @@ export function autoMeasureRvotAt(
     domeWeight += sm[i]! - domeFloor;
     domeMoment += (sm[i]! - domeFloor) * i;
   }
-  if (domeWeight > 0) peakIdx = Math.round(domeMoment / domeWeight);
+  const peakPos = domeWeight > 0 ? domeMoment / domeWeight : peakIdx;
+  if (domeWeight > 0) peakIdx = Math.round(peakPos);
   const peakAbs = med[peakIdx]!;
   if (peakAbs < 0.17) {
     return {
@@ -534,7 +564,11 @@ export function autoMeasureRvotAt(
       if (belowRun > maxGapCols) break;
     }
   }
-  const atMs = (peakIdx - onsetIdx) * traced.secondsPerColumn * 1000;
+  const onsetPos =
+    onsetIdx > 0 && med[onsetIdx]! > med[onsetIdx - 1]!
+      ? onsetIdx - (med[onsetIdx]! - onsetThr) / (med[onsetIdx]! - med[onsetIdx - 1]!)
+      : onsetIdx;
+  const atMs = (peakPos - onsetPos) * traced.secondsPerColumn * 1000;
   if (!(atMs >= 30 && atMs <= 260)) {
     return {
       ok: false,
@@ -554,12 +588,13 @@ export function autoMeasureRvotAt(
     Math.abs(raw[Math.max(0, peakIdx - 1)] ?? 0),
     Math.abs(raw[Math.min(raw.length - 1, peakIdx + 1)] ?? 0),
   );
+  const displayWidth = cols * traced.pixelsPerColumn;
   return {
     ok: true,
     target: 'rvot-at',
     beatIndex: traced.beatIndex,
-    onsetXPx: (((startCol + onsetIdx) % cols) + 0.5) * traced.pixelsPerColumn,
-    peakXPx: (((startCol + peakIdx) % cols) + 0.5) * traced.pixelsPerColumn,
+    onsetXPx: wrapXPx((startCol + onsetPos + 0.5) * traced.pixelsPerColumn, displayWidth),
+    peakXPx: wrapXPx((startCol + peakPos + 0.5) * traced.pixelsPerColumn, displayWidth),
     peakVelocityMps: peakSign * localPeakAbs,
     atMs,
     vtiCm: traced.vtiCm,

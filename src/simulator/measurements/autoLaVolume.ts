@@ -36,6 +36,15 @@ const RA_WALL_SET = new Set<number>([
   Structure.InteratrialSeptum,
   Structure.LvWallSeptal,
 ]);
+const LA_WALL_SET = new Set<number>([
+  Structure.LaWall,
+  Structure.InteratrialSeptum,
+  Structure.AortomitralCurtain,
+  Structure.LvWallSeptal,
+  Structure.LvWallLateral,
+  Structure.LvWallAnterior,
+  Structure.LvWallInferior,
+]);
 const LA_BASE_SET = new Set<number>([
   Structure.MitralAnnulus,
   Structure.MitralAnterior,
@@ -257,13 +266,15 @@ function extractAtrialContour(
       }
     }
   }
-  if (side === 'ra') {
-    // A closed tricuspid leaflet can sag well below its hinge in a dilated chamber.
-    // Prefer the actual fibrous insertions. A single visible ring fragment does
-    // not define a plane, so keep the endocardial inflow boundary in that case.
+  {
+    // Closed AV leaflets (tricuspid in dilated RA, posterior mitral billowing in MVP) can sag well
+    // below their annular hinges. Prefer the actual fibrous annulus insertions when both sides are
+    // visible, otherwise anchor preferentially to inflow boundary cells touching the atrial/septal walls.
+    const annulusStruct = side === 'la' ? Structure.MitralAnnulus : Structure.TricuspidAnnulus;
+    const wallSet = side === 'la' ? LA_WALL_SET : RA_WALL_SET;
     const ring: typeof pts = [];
     for (let li = 0; li < lines; li++) for (let si = 0; si < samples; si++) {
-      if (structure[li * samples + si] !== Structure.TricuspidAnnulus) continue;
+      if (structure[li * samples + si] !== annulusStruct) continue;
       const r = (si + 0.5) * dr;
       ring.push({ x: r * sinTable[li]!, y: r * cosTable[li]!, li, si });
     }
@@ -284,15 +295,41 @@ function extractAtrialContour(
         return { p: nearest, gap: least };
       });
       if (edges.every(e => e.gap < 0.75)) {
-        basePts.length = 0;
-        basePts.push(edges[0]!.p, edges[1]!.p);
-        anchoredByRing = true;
+        // For LA, only replace basePts with the fibrous annulus hinges when the mitral inflow boundary
+        // does not sit shallower than the hinge chord (rotation/tilt-invariant projection along the
+        // inward normal into the LA), lifting prolapsing leaflets without shrinking small non-prolapsing
+        // atria (e.g. tamponade) inward by the annulus half-thickness.
+        let useRing = true;
+        if (side === 'la' && basePts.length >= 2) {
+          let e0 = edges[0]!.p;
+          let e1 = edges[1]!.p;
+          if (e0.x > e1.x) [e0, e1] = [e1, e0];
+          const dx = e1.x - e0.x;
+          const dy = e1.y - e0.y;
+          const chordLen = Math.hypot(dx, dy);
+          if (chordLen > 1e-4) {
+            const nx = -dy / chordLen;
+            const ny = dx / chordLen;
+            const rx = 0.5 * (e0.x + e1.x);
+            const ry = 0.5 * (e0.y + e1.y);
+            let meanInward = 0;
+            for (const p of basePts) meanInward += (p.x - rx) * nx + (p.y - ry) * ny;
+            meanInward /= basePts.length;
+            // Only replace the endocardial mitral inflow boundary with the fibrous annulus chord when
+            // the leaflet genuinely billows inward into the LA (prolapse, meanInward > 0.08 cm).
+            if (meanInward <= 0.08) useRing = false;
+          }
+        }
+        if (useRing) {
+          basePts.length = 0;
+          basePts.push(edges[0]!.p, edges[1]!.p);
+          anchoredByRing = true;
+        }
       }
     }
     if (!anchoredByRing) {
-      // Anchor preferentially to inflow boundary cells touching the RA / septal walls
-      // so the septal hinge never stops inside the RA lumen on a sagging leaflet
-      // (including when a single-sided annulus fragment yields 2+ clustered cells).
+      // Anchor preferentially to inflow boundary cells touching the atrial / septal walls
+      // so the annular hinge never stops inside the atrial lumen on a sagging/prolapsing leaflet.
       const wallBasePts = basePts.filter((p) => {
         for (let dl = -1; dl <= 1; dl++) {
           const nl = p.li + dl;
@@ -301,7 +338,7 @@ function extractAtrialContour(
           for (let ds = -1; ds <= 1; ds++) {
             const ns = p.si + ds;
             if (ns < 0 || ns >= samples) continue;
-            if (RA_WALL_SET.has(structure[row + ns]!)) return true;
+            if (wallSet.has(structure[row + ns]!)) return true;
           }
         }
         return false;

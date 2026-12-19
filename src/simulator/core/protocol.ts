@@ -381,7 +381,7 @@ export type SimRequest =
   /** Locate the optimal ASE LVOT PW gate position from the rendered 2D polar structure map. */
   | { kind: 'autoLvotGate'; ejectionCine?: boolean; upstream?: boolean; excludeGate?: { thetaRad: number; rCm: number } }
   /** Locate a clinical Doppler/M-mode gate or cursor target from the rendered 2D polar structure map. */
-  | { kind: 'autoDopplerTarget'; target: DopplerTargetId; ejectionCine?: boolean }
+  | { kind: 'autoDopplerTarget'; target: DopplerTargetId; ejectionCine?: boolean; forAr?: boolean }
   /** Automatically locate the newest complete systolic beat on the spectral strip and trace its envelope. */
   | { kind: 'autoTraceBeat'; outflow?: SpectralTraceTarget; window?: 'ejection' | 'holosystolic' }
   /** Automatically measure Mitral E/A/TD, TDI e′, TR Vmax, or M-mode TAPSE from the acquired strip. */

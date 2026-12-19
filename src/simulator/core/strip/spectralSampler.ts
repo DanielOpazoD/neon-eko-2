@@ -448,7 +448,7 @@ export function sampleSpectralColumn(
     }
     const axial = flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz;
     const normSq = flowSample.vx * flowSample.vx + flowSample.vy * flowSample.vy + flowSample.vz * flowSample.vz;
-    if (origins) {
+    if (origins && (isCw || isPrimaryGate)) {
       if (diastole && power > 1e-5) {
         const mv = diastole.mitral, ar = diastole.aorticRegurgitation;
         const mi = CwSite.Mitral + (mv >= 0 ? 1 : 0);

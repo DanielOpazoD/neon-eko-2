@@ -808,9 +808,11 @@ export function sampleRegurgitantJets(
           const vyRaw = -ax.y - amlBend * bendY;
           const vzRaw = -ax.z - amlBend * bendZ;
           const vLen = Math.hypot(vxRaw, vyRaw, vzRaw) || 1;
-          if (ray)
+          if (ray) {
             ray.aorticRegurgitation =
               (-(vxRaw * ray.dx + vyRaw * ray.dy + vzRaw * ray.dz) * v) / vLen;
+            ray.arSpeed = v;
+          }
           out.vx += (vxRaw / vLen) * v;
           out.vy += (vyRaw / vLen) * v;
           out.vz += (vzRaw / vLen) * v;

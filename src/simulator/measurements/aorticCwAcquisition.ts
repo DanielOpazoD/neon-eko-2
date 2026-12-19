@@ -17,6 +17,7 @@ import {
   type ProbeControl,
 } from '@/simulator/probe/pose';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
+import { chamberCineRun } from './acquisitionPose';
 import type { AutoDopplerTargetResult } from './autoDopplerTarget';
 import { outflowEjectionFrames } from './lvotPwAcquisition';
 
@@ -360,7 +361,129 @@ export function aorticCwCursorFromCine(
     modality: 'cw',
     thetaRad: best.thetaRad,
     rCm: best.rCm,
-    aorticEjection: { angleDeg: best.angleDeg, signalMps: best.signalMps },
+    aorticEjection: { angleDeg: best.angleDeg, signalMps: best.signalMps, diastolicAr: false },
     summary: 'CW centrado en la eyección transaórtica.',
+  };
+}
+
+/** Early, mid and late diastolic frames acquired in the same 2D plane for AR jet CW alignment. */
+function diastolicArFrames(cine: CineBuffer, reference: CineFrame): CineFrame[] | null {
+  const matches = chamberCineRun(cine, reference, true);
+  const frames: CineFrame[] = [];
+  for (const fraction of [0.1, 0.32, 0.58]) {
+    const found = cine.findNearestPhaseOffsetMatching((f) => {
+      const { ejectionEnd } = f.acquisition.phaseMarks;
+      return ejectionEnd + fraction * (0.94 - ejectionEnd);
+    }, matches);
+    const f = found && cine.select(found.offset);
+    if (!f || found.distance > 0.1 || frames.includes(f)) return null;
+    frames.push(f);
+  }
+  return frames;
+}
+
+/**
+ * Rank whole CW rays directly along the diastolic aortic regurgitant jet core (including its AML bend
+ * and registered Rodero CT tip axis) instead of systolic ejection. Falls back to systolic `aorticCwCursorFromCine`
+ * when no diastolic AR jet is present (so normal cases still place the cursor cleanly over the aortic valve).
+ */
+export function diastolicArCwCursorFromCine(
+  cine: CineBuffer,
+  reference: CineFrame,
+): AutoDopplerTargetResult {
+  const frames = diastolicArFrames(cine, reference);
+  if (!frames) return aorticCwCursorFromCine(cine, reference);
+  const { lines, samples, sectorRad, depthCm } = reference.spec;
+  const dr = depthCm / samples;
+  const blood = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  let best:
+    | { score: number; thetaRad: number; rCm: number; angleDeg: number; signalMps: number }
+    | undefined;
+  for (let line = 1; line < lines - 1; line++) {
+    const thetaRad = ((line + 0.5) / lines - 0.5) * sectorRad;
+    let total = 0,
+      depth = 0,
+      worstAngle = 0,
+      visible = 0;
+    for (const frame of frames) {
+      const ray = add(
+        scale(frame.beam.forward, Math.cos(thetaRad)),
+        scale(frame.beam.lateral, Math.sin(thetaRad)),
+      );
+      const hf = frame.scene.heart.frame;
+      const diastole = {
+        dx: dot(ray, hf.ex),
+        dy: dot(ray, hf.ey),
+        dz: dot(ray, hf.ez),
+        mitral: 0,
+        aorticRegurgitation: 0,
+        arSpeed: 0,
+      };
+      // Confirm the scanline actually reaches the aortic valve / root downstream of ventricular blood.
+      let rootK = -1;
+      for (let k = 0; k < samples; k++) {
+        const label = frame.structure[line * samples + k]!;
+        if (label === Structure.AorticRoot || label === Structure.AorticValve) {
+          rootK = k;
+          break;
+        }
+      }
+      if (rootK < 0) continue;
+      let peak = 0,
+        station = 0,
+        angle = 90;
+      const kMin = Math.max(0, rootK - Math.ceil(3.8 / dr));
+      const kMax = Math.min(samples - 1, rootK + Math.ceil(0.6 / dr));
+      for (let k = kMin; k <= kMax; k++) {
+        const label = frame.structure[line * samples + k]!;
+        if (!ventricularBlood(label) && label !== Structure.AorticRoot) continue;
+        const r = (k + 0.5) * dr;
+        const point = torsoToHeart(hf, add(frame.beam.origin, scale(ray, r)));
+        diastole.mitral = 0;
+        diastole.aorticRegurgitation = 0;
+        sampleFlow(
+          frame.flow,
+          frame.tables,
+          frame.scene.heartPose,
+          frame.phase,
+          point.x,
+          point.y,
+          point.z,
+          blood,
+          label,
+          diastole,
+        );
+        const arAxial = Math.abs(diastole.aorticRegurgitation);
+        if (!blood.present || arAxial < 0.35) continue;
+        const speed = diastole.arSpeed && diastole.arSpeed > 0.35
+          ? diastole.arSpeed
+          : Math.hypot(blood.vx, blood.vy, blood.vz);
+        if (arAxial <= peak || !(speed > 0.35)) continue;
+        peak = arAxial;
+        angle = radToDeg(Math.acos(Math.min(1, arAxial / speed)));
+        station = r;
+      }
+      if (peak >= 0.35 && angle <= 32) {
+        visible++;
+        total += peak;
+        depth += station;
+        worstAngle = Math.max(worstAngle, angle);
+      }
+    }
+    if (visible < 2) continue;
+    const signalMps = total / frames.length;
+    const score = signalMps * Math.cos((worstAngle * Math.PI) / 180);
+    if (!best || score > best.score)
+      best = { score, thetaRad, rCm: depth / visible, angleDeg: worstAngle, signalMps };
+  }
+  if (!best) return aorticCwCursorFromCine(cine, reference);
+  return {
+    ok: true,
+    target: 'av-cw',
+    modality: 'cw',
+    thetaRad: best.thetaRad,
+    rCm: best.rCm,
+    aorticEjection: { angleDeg: best.angleDeg, signalMps: best.signalMps, diastolicAr: true },
+    summary: 'CW centrado en el chorro diastólico de insuficiencia aórtica.',
   };
 }

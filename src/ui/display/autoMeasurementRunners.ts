@@ -584,6 +584,7 @@ async function awaitPresetAnimAndProbeSync(initial: {
 export async function runAutoDopplerTarget(
   target: DopplerTargetId,
   ejectionCine = false,
+  forAr = false,
 ): Promise<AutoDopplerTargetResult> {
   const s0 = useSimStore.getState();
   const snap = {
@@ -612,7 +613,7 @@ export async function runAutoDopplerTarget(
       };
     }
   }
-  const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine });
+  const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine, forAr });
   if (!contextValid()) {
     return {
       ok: false,

@@ -2,6 +2,8 @@ import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { dopplerSignalPowerGain } from '@/simulator/core/acousticOutputModes';
 import type { SimOutput } from '@/simulator/core/protocol';
 import {
+  CLICK_LEVEL,
+  CLICK_SPREAD,
   ENVELOPE_EXPONENT,
   envelopeFullPowerFactor,
   envelopeGain,
@@ -209,6 +211,124 @@ function computeAliasingIntensity(
  * echoes quieter by their amplitude, the receiver hiss at its own level, the flow's character that of the full-power
  * column. At full power the sound is the calibrated one, unchanged.
  */
+/**
+ * Strip the symmetric broadband Gaussian valve-click pedestal injected by `presentSpectralColumn`
+ * from a spectral column before feeding the 24 bandpass flow channels so valve transients sound
+ * exclusively through the dedicated dual-band click channel without 30 Hz frame-phase flow bursts.
+ */
+function stripClickPedestal(
+  column: ArrayLike<number>,
+  vMax: number,
+  span: number,
+  wfMps: number,
+  gainDb: number,
+  clickWeight: number | undefined,
+): ArrayLike<number> {
+  if (!(clickWeight !== undefined && clickWeight > 0) || !(span > 0)) return column;
+  const nBins = Math.min(SPECTRAL_BINS, column.length);
+  const scaleMps = span / 2;
+  const invSigma = 1 / Math.max(1e-4, CLICK_SPREAD * scaleMps);
+  const invExp = 1 / ENVELOPE_EXPONENT;
+  const envG = envelopeGain({ gainDb });
+  // Note: `presentSpectralColumn` auto-normalizes the envelope by `(fullMax + KNEE)/(max + KNEE)`,
+  // so `scaledClick` can exceed `clickWeight * signalPower` at reduced power; upper-bound with
+  // unscaled `clickWeight * CLICK_LEVEL * envG` while `y > noiseLinear` prevents stripping hiss.
+  const maxPedestal = clickWeight * CLICK_LEVEL * envG;
+  if (!(maxPedestal > 1e-4)) return column;
+  // Receiver noise floor in linear envelope space (`presentSpectralColumn` adds uniform [0, SPECTRAL_NOISE]).
+  const noiseLinear = SPECTRAL_NOISE * envG;
+  // Estimate the symmetric click pedestal bilaterally (positive vs negative velocities) and take the
+  // quieter polarity so a unilateral broadband turbulent CW jet on a shifted baseline is never hollowed out.
+  // Because `presentSpectralColumn` adds `clickLevel * g + Uniform[0, SPECTRAL_NOISE]`, the median of
+  // `(y - 0.5 * noiseLinear) / g` on the quiet side is an unbiased estimator of `clickLevel` (zero bias at
+  // any `signalPower`, preventing leftover click speckles from being amplified in `reducedPowerFrame`).
+  const posRatios: number[] = [];
+  const negRatios: number[] = [];
+  let posEligible = 0;
+  let negEligible = 0;
+  let posSat = 0;
+  let negSat = 0;
+  let posCoreTotal = 0;
+  let negCoreTotal = 0;
+  let posCoreAbove = 0;
+  let negCoreAbove = 0;
+  for (let b = 0; b < nBins; b++) {
+    const v = vMax - ((b + 0.5) / nBins) * span;
+    if (Math.abs(v) < wfMps) continue;
+    const g = Math.exp(-0.5 * (v * invSigma) ** 2);
+    if (g < 0.3) continue;
+    const isPos = v > 0;
+    const isCore = g >= 0.55;
+    if (isPos) {
+      posEligible++;
+      if (isCore) posCoreTotal++;
+    } else {
+      negEligible++;
+      if (isCore) negCoreTotal++;
+    }
+    const amp = column[b] ?? 0;
+    // Skip bins saturated at 1.0: their ratio 1/g underestimates the true linear pedestal.
+    if (amp >= 0.999) {
+      if (isPos) {
+        posSat++;
+        if (isCore) posCoreAbove++;
+      } else {
+        negSat++;
+        if (isCore) negCoreAbove++;
+      }
+      continue;
+    }
+    const y = amp > 0 ? Math.pow(amp, invExp) : 0;
+    if (y > noiseLinear && isCore) {
+      if (isPos) posCoreAbove++;
+      else negCoreAbove++;
+    }
+    // Include all unsaturated bins (untruncated) so weak reduced-power clicks recover unbiased median A.
+    const ratio = (y - 0.5 * noiseLinear) / g;
+    if (isPos) posRatios.push(ratio);
+    else negRatios.push(ratio);
+  }
+  // Require both polarities to be observable above the wall filter; on fully one-sided shifted CW
+  // ranges we cannot separate a symmetric click pedestal from a unilateral broadband jet.
+  if (posEligible === 0 || negEligible === 0) return column;
+
+  // Require BOTH polarities to have at least one core bin strictly above the receiver noise ceiling
+  // (`Uniform[0, noiseLinear)` never exceeds `noiseLinear`, and unilateral jets leave the opposite side at 0).
+  if ((posCoreTotal > 0 && posCoreAbove === 0) || (negCoreTotal > 0 && negCoreAbove === 0)) {
+    return column;
+  }
+
+  const sideEst = (ratios: number[], eligible: number, sat: number): number | null => {
+    if (ratios.length > 0) {
+      ratios.sort((a, b) => a - b);
+      const med = ratios[Math.floor(ratios.length * 0.5)]!;
+      // Add a small +0.008*envG margin over max(0, median) so weak reduced-power clicks (e.g. -20 dB)
+      // and finite-sample Uniform[0, noiseLinear] jitter never leave bins above `envelopeNoiseCeiling`
+      // to be amplified by `reducedPowerFrame`.
+      return Math.max(0, med) + 0.008 * envG;
+    }
+    return eligible > 0 && sat > eligible * 0.5 ? maxPedestal : 0;
+  };
+  const posEst = sideEst(posRatios, posEligible, posSat);
+  const negEst = sideEst(negRatios, negEligible, negSat);
+  if (posEst === null || negEst === null) return column;
+  const est = Math.min(maxPedestal, Math.max(0, Math.min(posEst, negEst)));
+  if (!(est > 1e-4)) return column;
+  const cleaned = new Float32Array(nBins);
+  for (let b = 0; b < nBins; b++) {
+    const amp = column[b] ?? 0;
+    const v = vMax - ((b + 0.5) / nBins) * span;
+    if (amp <= 0 || Math.abs(v) < wfMps) {
+      cleaned[b] = amp;
+      continue;
+    }
+    const g = Math.exp(-0.5 * (v * invSigma) ** 2);
+    const y = Math.pow(amp, invExp) - est * g;
+    cleaned[b] = y > 0 ? Math.min(1, Math.pow(y, ENVELOPE_EXPONENT)) : 0;
+  }
+  return cleaned;
+}
+
 export function computeDopplerAudioFrame(
   column: ArrayLike<number> | null,
   vMin: number,
@@ -259,9 +379,12 @@ export function computeDopplerAudioFrame(
 
   const signalPower = opts.signalPower ?? 1;
   const hasColumn = Boolean(column && Number.isFinite(f0Hz) && f0Hz > 0 && span > 0);
+  const flowColumn = hasColumn
+    ? stripClickPedestal(column!, vMax, span, wfMps, opts.gainDb ?? 0, opts.clickWeight)
+    : null;
   if (signalPower < 1 && signalPower > 0 && hasColumn)
     return reducedPowerFrame(
-      column!,
+      flowColumn!,
       vMax,
       span,
       aliasing,
@@ -285,10 +408,10 @@ export function computeDopplerAudioFrame(
   let binMax = 0;
   const scaleMps = span / 2;
 
-  if (hasColumn) {
-    const nBins = Math.min(SPECTRAL_BINS, column!.length);
+  if (hasColumn && flowColumn) {
+    const nBins = Math.min(SPECTRAL_BINS, flowColumn.length);
     for (let b = 0; b < nBins; b++) {
-      const amp = column![b] ?? 0;
+      const amp = flowColumn[b] ?? 0;
       if (amp > binMax) binMax = amp;
     }
     const noiseFloor = audioFloor(binMax);
@@ -297,7 +420,7 @@ export function computeDopplerAudioFrame(
     const { shifted, straddlesZero, topBand, botBand } = aliasingEdgeBands(vMin, vMax, scaleMps, edgeFloor);
 
     for (let b = 0; b < nBins; b++) {
-      const amp = column![b] ?? 0;
+      const amp = flowColumn[b] ?? 0;
       if (amp <= noiseFloor) continue;
       const v = vMax - ((b + 0.5) / nBins) * span;
       if (Math.abs(v) < wfMps * 0.85) continue;
