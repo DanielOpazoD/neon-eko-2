@@ -316,12 +316,16 @@ export function anchors(m: HeartModel): Anchors {
     // 8 mm below the valve from a radius of 0.83 to 1.39 cm.
     paR: a.pulmonaryArtery.trunkDiameterCm / 2,
     paStj: add(rvotB, scale(paDir, 1.9)),
-    paRootR: 1.15,
+    paRootR: m.atrialVolumeReference
+      ? 1.15
+      : Math.min(1.38, 1.15 + 0.45 * Math.max(0, a.pulmonaryArtery.trunkDiameterCm / 2 - 1.15)),
     rpaEnd: add(paEnd, scale(normalize(add(tRight, scale(tPost, 0.45))), 4.4)),
     rpaR: 0.8 * (a.pulmonaryArtery.trunkDiameterCm / 2.3),
     lpaEnd: add(paEnd, scale(normalize(add(add(tLeft, scale(tPost, 0.6)), scale(tSup, 0.2))), 3.0)),
     lpaR: 0.75 * (a.pulmonaryArtery.trunkDiameterCm / 2.3),
-    pvR: 1.05,
+    pvR: m.atrialVolumeReference
+      ? 1.05
+      : Math.min(1.28, 1.05 + 0.45 * Math.max(0, a.pulmonaryArtery.trunkDiameterCm / 2 - 1.15)),
     rvPapAz: 2.35,
     rvPapZetaBase: 0.68,
     rvPapZetaTip: 0.46,

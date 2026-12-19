@@ -99,8 +99,11 @@ import {
   IAS_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
+  AV_CLOSED_GRAZING_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
   MV_GRAZING_DIFFUSE_BOOST,
+  TV_GRAZING_DIFFUSE_BOOST,
+  PV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
   heteroDb,
   MYO_ANISO_FLOOR,
@@ -741,7 +744,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
         const grazing = Math.max(0, 1 - incidence);
         const g2 = grazing * grazing;
-        const avOpen = Math.max(0, Math.min(1, scene.heartPose.state.avOpen));
+        const avOpenRaw = Math.max(0, Math.min(1, scene.heartPose.state.avOpen));
+        const avOpen = (s.membraneCm ?? 0) > 0 ? Math.max(AV_CLOSED_GRAZING_FLOOR, avOpenRaw) : avOpenRaw;
         const avGrazing =
           s.structure === Structure.AorticValve ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2 : 0;
         const mvOpen = Math.max(0, Math.min(1, scene.heartPose.valves.mitral.open));
@@ -749,9 +753,16 @@ export class ProceduralSliceRenderer implements RendererBackend {
           s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior
             ? MV_GRAZING_DIFFUSE_BOOST * mvOpen * g2 * g2
             : 0;
+        const tvGrazing = s.structure === Structure.TricuspidValve ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
+        const pvGrazing = s.structure === Structure.PulmonaryValve ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
         sigma *= rightWall
           ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
-          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence + avGrazing + mvGrazing;
+          : LEAFLET_DIFFUSE_FLOOR +
+            (1 - LEAFLET_DIFFUSE_FLOOR) * incidence +
+            avGrazing +
+            mvGrazing +
+            tvGrazing +
+            pvGrazing;
         if (annulus) {
           const collar = mitralAnnulusBackscatter(s.sdf, TISSUE_PROPS[Tissue.Myocardium]!.reflect, props.reflect);
           sigma += softMitral * (collar - sigma);
@@ -1285,7 +1296,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
         const grazing = Math.max(0, 1 - incidence);
         const g2 = grazing * grazing;
-        const avOpen = Math.max(0, Math.min(1, ctx.scene.heartPose.state.avOpen));
+        const avOpenRaw = Math.max(0, Math.min(1, ctx.scene.heartPose.state.avOpen));
+        const avOpen = (q.membraneCm ?? 0) > 0 ? Math.max(AV_CLOSED_GRAZING_FLOOR, avOpenRaw) : avOpenRaw;
         const avGrazing =
           centralPlane && q.structure === Structure.AorticValve
             ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2
@@ -1296,9 +1308,18 @@ export class ProceduralSliceRenderer implements RendererBackend {
           (q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior)
             ? MV_GRAZING_DIFFUSE_BOOST * mvOpen * g2 * g2
             : 0;
+        const tvGrazing =
+          centralPlane && q.structure === Structure.TricuspidValve ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
+        const pvGrazing =
+          centralPlane && q.structure === Structure.PulmonaryValve ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
         sigma *= rightWall
           ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
-          : LEAFLET_DIFFUSE_FLOOR + (1 - LEAFLET_DIFFUSE_FLOOR) * incidence + avGrazing + mvGrazing;
+          : LEAFLET_DIFFUSE_FLOOR +
+            (1 - LEAFLET_DIFFUSE_FLOOR) * incidence +
+            avGrazing +
+            mvGrazing +
+            tvGrazing +
+            pvGrazing;
         if (annulus) {
           const collar = mitralAnnulusBackscatter(q.sdf, TISSUE_PROPS[Tissue.Myocardium]!.reflect, props.reflect);
           sigma += softMitral * (collar - sigma);

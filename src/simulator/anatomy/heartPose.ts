@@ -415,6 +415,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     state.ejectionProgress,
     state.mrEffectiveAreaCm2,
   );
+  if (m.atrialVolumeReference) mitral.reference = true;
   {
     // inflow below the annulus: from the outline where it lies farthest outside the cavity profile, straight to just
     // inside the profile at its widest level
@@ -491,6 +492,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   // boundary, the LV epicardium with the septal crest and the septal shift, as `rvRadii` draws it, or to the outer
   // surface of the aortic root, as `rootCoordinates` and the root classifier draw it
   const rootCz = A.avCenter.z + zAnn * ROOT_EXCURSION;
+  const bumpClear = m.atrialVolumeReference ? TV_BUMP_CLEAR_CM : 0.03;
   for (let kb = 1; kb < TV_BUMP_N - 1; kb++) {
     const win = TV_BUMP_WINDOW[kb]!;
     if (win <= 0) continue;
@@ -512,7 +514,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
           lvRadialOffsetFactor(sh, prof, az, zb) -
         septalShiftAt(septalShiftCm, az, levelFrac) +
         0.05;
-      if (Math.hypot(px, py) <= rIn + TV_BUMP_CLEAR_CM) break;
+      if (Math.hypot(px, py) <= rIn + bumpClear) break;
       const dx = px - A.avCenter.x,
         dy = py - A.avCenter.y,
         dz = zb - rootCz;
@@ -531,7 +533,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
               qx * A.avE1.x + qy * A.avE1.y + qz * A.avE1.z,
             ),
           ) + AORTIC_ROOT_WALL_CM;
-        if (Math.hypot(qx, qy, qz) <= rootOut + TV_BUMP_CLEAR_CM) break;
+        if (Math.hypot(qx, qy, qz) <= rootOut + bumpClear) break;
       }
       gap = t;
     }
@@ -540,22 +542,34 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   {
     // Each leaflet opens by the same angles turned inward just enough to stay 2.5 mm off the ventricular wall: with
     // shared angles the septal leaflet opened into the septum and the anterior one through the free wall.
-    // [centre azimuth, half span, leaflet length / annular radius, open angles]: anterior 2.2 cm, septal and posterior
-    // 1.6 cm long (they were 1.7, 1.2 and 1.4 cm)
-    const zoneDefs: [number, number, number, number[]][] = [
-      [Math.PI / 2, 1.45, 1.35, [-0.5, -0.6, -0.7]],
-      [0, 0.85, 1.0, [-0.45, -0.55, -0.65]],
-      [-2.0, 1.05, 1.0, [-0.5, -0.65, -0.8]],
-    ];
-    // Closed, every leaflet reaches the centre, where the three meet: a shallow dome whose free edges lie 3 mm apical of
-    // the hinges. Each leaflet used to close by its own angles and length, shorter toward its commissures, so the
-    // four-chamber plane, which crosses the annulus close to a commissure, showed a 0.3-1.3 cm coaptation gap in
-    // all twelve cases: tricuspid regurgitation in normal hearts.
+    // Contiguous 3-leaflet sectors (anterior, septal, posterior) meeting evenly across `blend = 0.25` without double sheets;
+    // keep the calibrated CT reference sectors when `m.atrialVolumeReference` aligns the Rodero mesh frame (`atlasMarks`).
+    const zoneDefs: [number, number, number, number[]][] = m.atrialVolumeReference
+      ? [
+          [Math.PI / 2, 1.45, 1.35, [-0.5, -0.6, -0.7]],
+          [0, 0.85, 1.0, [-0.45, -0.55, -0.65]],
+          [-2.0, 1.05, 1.0, [-0.5, -0.65, -0.8]],
+        ]
+      : [
+          [1.68, 1.18, 1.35, [-0.5, -0.6, -0.7]],
+          [0.0, 0.85, 1.0, [-0.45, -0.55, -0.65]],
+          [-1.98, 1.18, 1.0, [-0.5, -0.65, -0.8]],
+        ];
+    // Closed, every leaflet reaches the centre, where the three meet: a shallow dome (3 mm normal, deepening
+    // smoothly with pronounced RV/annular dilation in PH while keeping the central coaptation tip aligned with
+    // the TR vena contracta / RV PISA origin at +0.30 cm).
+    const phTent = m.atrialVolumeReference ? 0 : Math.min(0.08, Math.max(0, A.tvR - 1.85) * 0.25);
+    const tvTentCm = TV_TENTING_CM + phTent;
     const closedProf = new Float64Array(8);
     closedProf[0] = tvRNow;
+    const tvClosedCurve = m.atrialVolumeReference
+      ? TV_CLOSED_DEPTH
+      : phTent > 0
+        ? [0.46, 0.84, 1]
+        : TV_CLOSED_DEPTH;
     for (let i = 0; i < 3; i++) {
       closedProf[2 + i * 2] = tvRNow * (1 - 0.97 * TV_CLOSED_REACH[i]!);
-      closedProf[3 + i * 2] = TV_TENTING_CM * TV_CLOSED_DEPTH[i]!;
+      closedProf[3 + i * 2] = tvTentCm * tvClosedCurve[i]!;
     }
     const blendProfiles = (open: Float64Array): Float64Array =>
       open.map((v, i) => closedProf[i]! + (v - closedProf[i]!) * tvOpen);

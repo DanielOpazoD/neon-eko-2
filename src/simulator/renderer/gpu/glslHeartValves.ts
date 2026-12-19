@@ -19,16 +19,20 @@ float tvWarpScale(vec2 d) {
 
 // AV-valve skirt: minimum over leaflet zones (radial revolution or parallel-fibre sheets); writes distance, frac, zone, normal
 float skirtDistance(vec3 p, vec3 c, float R, int zonesBase, int profBase, int nz, float closed, float blend, float thickness, float saddle, out float dOut, out float fracOut, out int zoneOut, out vec3 nOut) {
-  vec2 d = p.xy - c.xy;
-  d *= tvWarpScale(d);
+  vec2 dRaw = p.xy - c.xy;
+  float w0 = tvWarpScale(dRaw);
+  bool warped = LA_FREE_WALL_CURVE < 0.5;
+  float invW = warped ? 1.0 : 1.0 / w0;
+  float rEff = R * invW;
+  vec2 d = warped ? dRaw * w0 : dRaw;
   float zr0 = p.z - c.z;
   float rho = length(d);
   zoneOut = 0;
   nOut = vec3(0.0, 0.0, 1.0);
-  if (zr0 > SKIRT_ABOVE_CM || zr0 < -SKIRT_BELOW_CM || rho > R + SKIRT_RADIAL_MARGIN_CM) { dOut = 1e3; fracOut = 0.0; return 0.0; }
-  float phi = atan(d.y, d.x);
+  if (zr0 > SKIRT_ABOVE_CM || zr0 < -SKIRT_BELOW_CM || (warped ? rho : rho * w0) > R + SKIRT_RADIAL_MARGIN_CM) { dOut = 1e3; fracOut = 0.0; return 0.0; }
+  float phi = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
   // the annulus offset weighs by the distance from the centre, where the closed leaflets meet (valveSkirt.ts, decision 148)
-  float zr = zr0 - annulusOffset(phi, TVS_SADDLE_PHI, saddle, TVS_TILTC, TVS_TILTS, TVS_LIFT) * min(1.0, rho / R);
+  float zr = zr0 - annulusOffset(phi, TVS_SADDLE_PHI, saddle, TVS_TILTC, TVS_TILTS, TVS_LIFT) * min(1.0, rho / rEff);
   float best = 1e9, bestFrac = 0.0, bestW = 0.0;
   int bestZone = 0;
   float bestEx = 0.0, bestEz = 1.0, bestCa = 1.0, bestSa = 0.0, bestKind = 0.0;
@@ -39,12 +43,12 @@ float skirtDistance(vec3 p, vec3 c, float R, int zonesBase, int profBase, int nz
     float w, rhoS, s;
     float ca = cos(zphi), sa = sin(zphi);
     if (zkind > 0.5) {
-      float v = d.x * ca + d.y * sa;
-      float u = -d.x * sa + d.y * ca;
+      float v = warped ? (d.x * ca + d.y * sa) : (d.x * ca + d.y * sa) * w0;
+      float u = warped ? (-d.x * sa + d.y * ca) : (-d.x * sa + d.y * ca) * w0;
       float t = abs(u) / R;
       if (t >= SKIRT_FIBRE_CLIP) continue;
       float vAtt = sqrt(R * R - u * u);
-      rhoS = R - (vAtt - v);
+      rhoS = (R - (vAtt - v)) * invW;
       float tw = (t - SKIRT_TAPER_START) / SKIRT_TAPER_WIDTH;
       w = tw <= 0.0 ? 1.0 : 1.0 - tw * tw * (3.0 - 2.0 * tw);
       float sc = sqrt(1.0 - t * t) * (1.0 + zc * t * t);
@@ -62,8 +66,8 @@ float skirtDistance(vec3 p, vec3 c, float R, int zonesBase, int profBase, int nz
     }
     int pb = profBase + zi * 8;
     for (int i = 0; i < 3; i++) {
-      float ax = R + (P(pb + i * 2) - R) * s, az = P(pb + i * 2 + 1) * s;
-      float bx = R + (P(pb + i * 2 + 2) - R) * s, bz = P(pb + i * 2 + 3) * s;
+      float ax = (R + (P(pb + i * 2) - R) * s) * invW, az = P(pb + i * 2 + 1) * s;
+      float bx = (R + (P(pb + i * 2 + 2) - R) * s) * invW, bz = P(pb + i * 2 + 3) * s;
       float ex = bx - ax, ez = bz - az;
       float l2 = ex * ex + ez * ez;
       float uu = l2 > 0.0 ? ((rhoS - ax) * ex + (zr - az) * ez) / l2 : 0.0;
@@ -150,9 +154,6 @@ float mvAnnulusDistance(vec3 p, float tube, out vec3 normal) {
   float mural = max(0.0, -qv / MVL_R);
   return sqrt(dPlane * dPlane + dzz * dzz) - (tube * (1.0 - 0.30 * mural * mural) + 0.048 * trig * trig);
 }
-// share of the SAM a fibre takes at fan fraction q: the chordae hold the commissures (samShare, mitralValve.ts)
-// src/simulator/anatomy/mitralValve.ts: samShare
-float mvSamShare(float q) { return 1.0 - q * q; }
 // src/simulator/anatomy/mitralValve.ts: posteriorTipFraction
 float posteriorTipFraction(float q) {
   float offset = (abs(q) - 0.48) / 0.23;
@@ -165,18 +166,32 @@ vec3 mvPointAtFan(float q, float along, bool anterior) {
   int prof = anterior ? MVL_A_PROF_BASE : MVL_P_PROF_BASE;
   float psi = q * (anterior ? MVL_A_HALF : MVL_P_HALF);
   float f = (q + 1.0) * 0.5 * float(MV_BINS);
-  float op = anterior ? max(MVL_OPEN, MVL_SAM * mvSamShare(q)) : MVL_OPEN;
-  float rot = op > 0.0 ? mvBin(tab, 4, f) : 0.0;
-  float pos = 3.0 * along;
+  float sam = anterior ? MVL_SAM : 0.0;
+  float tipOp = mitralSegOpenness(MVL_OPEN, sam, q, 2.0);
+  float rot = tipOp > 0.0 ? mvBin(tab, 4, f) : 0.0;
+  float cr = cos(rot), sr = sin(rot);
+  float openScale = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q * q));
+  float reach = mvBin(tab, 1, f);
+  float tent = mvBin(tab, 2, f);
+  float tipFraction = anterior ? 1.0 : posteriorTipFraction(q);
+  float pos = clamp(along, 0.0, 1.0) * 3.0;
   int seg = min(2, int(floor(pos)));
-  vec2 prev = seg == 0 ? vec2(0.0) : vec2(P(prof + 2*seg-2), P(prof + 2*seg-1));
-  vec2 next = vec2(P(prof + 2*seg), P(prof + 2*seg+1));
-  if (!anterior && seg == 2) next = mix(prev, next, posteriorTipFraction(q));
-  vec2 opened = mix(prev, next, pos - float(seg)) * (0.55 + 0.45 * sqrt(max(0.0, 1.0-q*q)));
-  vec2 c0 = seg == 0 ? vec2(0.0) : vec2(MV_CLOSED_REACH[seg-1], MV_CLOSED_DEPTH[seg-1]);
-  vec2 c1 = vec2(MV_CLOSED_REACH[seg], MV_CLOSED_DEPTH[seg]);
-  vec2 closed = mix(c0, c1, pos - float(seg)) * vec2(mvBin(tab, 1, f), mvBin(tab, 2, f));
-  vec2 point = mix(closed, mat2(cos(rot), -sin(rot), sin(rot), cos(rot)) * opened, op);
+  vec2 pa = vec2(0.0);
+  vec2 point = vec2(0.0);
+  for (int i = 0; i <= 2; i++) {
+    if (i > seg) break;
+    float segOpen = mitralSegOpenness(MVL_OPEN, sam, q, float(i));
+    vec2 vtx = vec2(P(prof + i * 2), P(prof + i * 2 + 1));
+    if (!anterior && i == 2) vtx = mix(vec2(P(prof + 2), P(prof + 3)), vtx, tipFraction);
+    vec2 ov = vtx * openScale;
+    float czClosed = tent * MV_CLOSED_DEPTH[i] + (MVL_REF > 0.5 ? 0.0 : mitralClosedArchCm(tent, float(i)));
+    vec2 na = vec2(
+      reach * MV_CLOSED_REACH[i] * (1.0 - segOpen) + (ov.x * cr + ov.y * sr) * segOpen,
+      czClosed * (1.0 - segOpen) + (ov.y * cr - ov.x * sr) * segOpen
+    );
+    if (i == seg) point = mix(pa, na, pos - float(seg));
+    pa = na;
+  }
   float radius = mvBin(tab, 0, f) - point.x;
   float v = (anterior ? MVL_A_FOCUS : MVL_P_FOCUS) + radius * cos(psi) * (anterior ? MVL_A_AXIS : MVL_P_AXIS);
   float u = radius * sin(psi);
@@ -190,7 +205,7 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   if (rho < 1e-6) return;
   float q = atan(u, dv * axisSign) / halfSpan;
   if (q <= -1.0 || q >= 1.0) return;
-  float openness = max(opening, samBlend * mvSamShare(q));
+  float tipOpenness = mitralSegOpenness(opening, samBlend, q, 2.0);
   float f = (q + 1.0) * 0.5 * float(MV_BINS);
   float hingeS = mvBin(tab, 0, f);
   float reach = mvBin(tab, 1, f);
@@ -201,18 +216,20 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   float w = aq < 0.9 ? 1.0 : 1.0 - tq * tq * (3.0 - 2.0 * tq);
   float openScale = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q * q));
   float tipFraction = leaflet == 1 ? posteriorTipFraction(q) : 1.0;
-  float c = 1.0 - openness;
-  float rot = openness > 0.0 ? mvBin(tab, 4, f) : 0.0;
+  float rot = tipOpenness > 0.0 ? mvBin(tab, 4, f) : 0.0;
   float cr = cos(rot), sr = sin(rot);
   float inw = hingeS - rho;
   float ix = -(dv * MVL_UX - u * MVL_UY) / rho, iy = -(dv * MVL_UY + u * MVL_UX) / rho;
   float ax = 0.0, az = 0.0;
   for (int i = 0; i < 3; i++) {
+    float segOpen = mitralSegOpenness(opening, samBlend, q, float(i));
+    float c = 1.0 - segOpen;
     vec2 vertex = vec2(P(prof + i * 2), P(prof + i * 2 + 1));
     if (i == 2 && leaflet == 1) vertex = mix(vec2(P(prof + 2), P(prof + 3)), vertex, tipFraction);
     float oa = vertex.x * openScale, oz = vertex.y * openScale;
-    float bx = reach * MV_CLOSED_REACH[i] * c + (oa * cr + oz * sr) * openness;
-    float bz = tent * MV_CLOSED_DEPTH[i] * c + (oz * cr - oa * sr) * openness;
+    float czClosed = tent * MV_CLOSED_DEPTH[i] + (MVL_REF > 0.5 ? 0.0 : mitralClosedArchCm(tent, float(i)));
+    float bx = reach * MV_CLOSED_REACH[i] * c + (oa * cr + oz * sr) * segOpen;
+    float bz = czClosed * c + (oz * cr - oa * sr) * segOpen;
     float ex = bx - ax, ez = bz - az;
     float l2 = ex * ex + ez * ez;
     float sg = l2 > 0.0 ? clamp(((inw - ax) * ex + (zr - az) * ez) / l2, 0.0, 1.0) : 0.0;
@@ -309,8 +326,9 @@ vec2 aorticBand(float rn) {
   float height = inner ? AVC_CH + (AV_LATERAL_COAPTATION_HEIGHT - AVC_CH) * blend : AV_LATERAL_COAPTATION_HEIGHT + (0.1 - AV_LATERAL_COAPTATION_HEIGHT) * blend;
   return vec2(top - height, top);
 }
-bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest) {
+bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest, out float overlapOut) {
   float closed = 1.0 - AVC_OPEN;
+  overlapOut = 0.0;
   if (closed <= 0.0) return false;
   float hingeT = AVC_HCOMM - 0.1;
   float hingeR = rootRadiusAt(hingeT, phi) - 0.05;
@@ -323,6 +341,7 @@ bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest
   float separation = 2.0 * AVC_OPEN * max(0.0, hingeR - restR) * sin(PI / CUSP_COUNT);
   float overlap = max(0.0, 1.0 - separation / max(1e-6, CUSP_T));
   if (overlap <= 0.0) return false;
+  overlapOut = overlap;
   vec2 apposed = aorticBand(restR / wallR);
   apposed.y = mix(apposed.x, apposed.y, overlap * overlap * (3.0 - 2.0 * overlap));
   band = closed * apposed + AVC_OPEN * hingeT;
@@ -342,8 +361,15 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   float k = 1.0 - sqrt(max(0.0, 1.0 - pow(aq, AV_CROWN_EXPONENT)));
   float tAtt = (AVC_HCOMM - 0.1) * k;
   float rw = rootRadiusAt(tAtt, phi) - 0.02;
-  float tTopOpen = AVC_HCOMM - 0.35 + 0.25 * aq * aq;
+  float stiff = aorticStiffness(CUSP_T);
+  float tTopOpen = max(tAtt, AVC_HCOMM - 0.35 - 0.32 * stiff + (0.25 - 0.14 * stiff) * aq * aq);
   float centreWeight = 1.0 - aq * aq;
+  float wallTop = rootRadiusAt(tTopOpen, phi) - AV_OPEN_WALL_GAP;
+  float hangTop = AV_R * AV_OPEN_EDGE_FRACTION;
+  float roTop = min(wallTop, wallTop + (hangTop - wallTop) * centreWeight);
+  float tipR = roTop * AVC_OPEN;
+  float uO = min(1.0, AVC_OPEN / 0.35);
+  float sOpen = stiff * uO * uO * (3.0 - 2.0 * uO);
   float best = 1e9, bestFrac = 0.0;
   vec2 bestN = vec2(0.0, 1.0);
   vec2 a = vec2(0.0), lastRest = vec2(0.0);
@@ -353,11 +379,15 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     float edge = aorticBand(rn).x;
     float rc = rw * rn, tc = tMid + (edge - tMid) * k;
     float fo = float(i) / 3.0;
-    float to = tAtt + (tTopOpen - tAtt) * fo;
+    float fT = fo - 0.6 * stiff * fo * (1.0 - fo);
+    float to = tAtt + (tTopOpen - tAtt) * fT;
     float wallR = rootRadiusAt(to, phi) - AV_OPEN_WALL_GAP;
     float hangR = AV_R * (1.0 - (1.0 - AV_OPEN_EDGE_FRACTION) * fo);
     float ro = min(wallR, wallR + (hangR - wallR) * centreWeight);
-    vec2 b = vec2(rc + (ro - rc) * AVC_OPEN, tc + (to - tc) * AVC_OPEN);
+    float rb = rc + (ro - rc) * AVC_OPEN;
+    if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
+    if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
+    vec2 b = vec2(rb, tc + (to - tc) * AVC_OPEN);
     if (i > 0) {
       vec2 e = b - a;
       float l2 = dot(e, e);

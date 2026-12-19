@@ -436,6 +436,7 @@ export function volumeHeart(
     q.my = y;
     q.mz = z;
     q.extraReflect = 0;
+    q.membraneCm = 0;
   };
   /** A gradient in mesh axes turned into the heart frame, unit, into `q`. */
   const toHeart = (gx: number, gy: number, gz: number, q: TissueSample): void => {
@@ -1638,11 +1639,12 @@ export function volumeHeart(
   const pulmonaryWarp = (pose: HeartPose): AorticWarp | null => {
     if (!pulmonaryPlane) return null;
     const A = anchorsCached(heart);
+    const pvR = pose.valves.pvHalf / (Math.sin(Math.PI / 3) * 0.95);
     return semilunarWarp(
       pulmonaryPlane,
       [A.rvotB.x, A.rvotB.y, A.rvotB.z + pose.pvZ],
       [A.paDir.x, A.paDir.y, A.paDir.z],
-      A.pvR,
+      pvR,
     );
   };
   /** A CT valve plane taken onto an analytic valve centred at `ca`, on axis `na`, of annulus radius `ra`. */

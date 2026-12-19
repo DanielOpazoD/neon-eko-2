@@ -165,21 +165,35 @@ export const skirtHit = { d: 0, frac: 0, zone: 0, w: 0, nx: 0, ny: 0, nz: 1 };
  * line), with the reach scaled per fibre so the closed free edges meet on a curved line and scalloped
  * zones show their lobes. Writes `skirtHit`; returns the local thickness (for the inside test).
  */
-export function skirtDistance(x: number, y: number, z: number, k: SkirtDesc): number {
-  const w0 = skirtWarpScale(k, x - k.cx, y - k.cy);
-  const dx = (x - k.cx) * w0,
-    dy = (y - k.cy) * w0;
+export function skirtDistance(
+  x: number,
+  y: number,
+  z: number,
+  k: SkirtDesc,
+  warpedMetric = false,
+): number {
+  const dxRaw = x - k.cx,
+    dyRaw = y - k.cy;
+  const w0 = skirtWarpScale(k, dxRaw, dyRaw);
+  const invW = warpedMetric ? 1 : 1 / w0;
+  const rEff = k.R * invW;
+  const dx = warpedMetric ? dxRaw * w0 : dxRaw,
+    dy = warpedMetric ? dyRaw * w0 : dyRaw;
   const zr0 = z - k.cz;
   const rho = Math.sqrt(dx * dx + dy * dy);
-  if (zr0 > SKIRT_ABOVE_CM || zr0 < -SKIRT_BELOW_CM || rho > k.R + SKIRT_RADIAL_MARGIN_CM) {
+  if (
+    zr0 > SKIRT_ABOVE_CM ||
+    zr0 < -SKIRT_BELOW_CM ||
+    (warpedMetric ? rho : rho * w0) > k.R + SKIRT_RADIAL_MARGIN_CM
+  ) {
     skirtHit.d = 1e3;
     return 0;
   }
-  const phi = fastAtan2(dy, dx);
+  const phi = warpedMetric ? fastAtan2(dy, dx) : Math.atan2(dy, dx);
   // the leaflets hang from the annulus at its height there and meet at a common coaptation point in the centre: the
   // annulus offset weighs by the distance from the centre (decision 148; a tilted annulus otherwise shifted each leaflet
   // whole and left their closed tips at different heights)
-  const zr = zr0 - skirtOffset(k, phi) * Math.min(1, rho / k.R);
+  const zr = zr0 - skirtOffset(k, phi) * Math.min(1, rho / rEff);
   let best = Infinity,
     bestFrac = 0,
     bestW = 0,
@@ -193,12 +207,12 @@ export function skirtDistance(x: number, y: number, z: number, k: SkirtDesc): nu
       sa = Math.sin(zn.phi);
     let w: number, rhoS: number, s: number;
     if (zn.kind === 1) {
-      const v = dx * ca + dy * sa;
-      const u = -dx * sa + dy * ca;
+      const v = warpedMetric ? dx * ca + dy * sa : (dx * ca + dy * sa) * w0;
+      const u = warpedMetric ? -dx * sa + dy * ca : (-dx * sa + dy * ca) * w0;
       const t = Math.abs(u) / k.R;
       if (t >= SKIRT_FIBRE_CLIP) continue;
       const vAtt = Math.sqrt(k.R * k.R - u * u);
-      rhoS = k.R - (vAtt - v);
+      rhoS = (k.R - (vAtt - v)) * invW;
       const tw = (t - SKIRT_TAPER_START) / SKIRT_TAPER_WIDTH;
       w = tw <= 0 ? 1 : 1 - tw * tw * (3 - 2 * tw);
       let sc = Math.sqrt(1 - t * t) * (1 + zn.c * t * t);
@@ -216,9 +230,9 @@ export function skirtDistance(x: number, y: number, z: number, k: SkirtDesc): nu
     }
     const P = zn.prof;
     for (let i = 0; i < 3; i++) {
-      const ax = k.R + (P[i * 2]! - k.R) * s,
+      const ax = (k.R + (P[i * 2]! - k.R) * s) * invW,
         az = P[i * 2 + 1]! * s,
-        bx = k.R + (P[i * 2 + 2]! - k.R) * s,
+        bx = (k.R + (P[i * 2 + 2]! - k.R) * s) * invW,
         bz = P[i * 2 + 3]! * s;
       const ex = bx - ax,
         ez = bz - az;

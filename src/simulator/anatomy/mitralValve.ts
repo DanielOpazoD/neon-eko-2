@@ -74,6 +74,8 @@ export interface MitralValve {
   open: number;
   /** Systolic anterior motion: fraction of the open anterior profile blended into the closed one. */
   samBlend: number;
+  /** True only while aligning the calibrated Rodero CT reference mesh (`m.atrialVolumeReference`). */
+  reference?: boolean;
   /** Inflow below the annulus (inflowTaper): inward slope of the outline and the depth where it closes into the cavity profile. */
   inflowSlope: number;
   inflowDepth: number;
@@ -117,10 +119,32 @@ export const SAM_RELEASE = 0.15;
  * A2 scallop in obstructive HCM. Every fibre took the whole blend, and with the contact held into late systole the
  * medial fibres of the HOCM case ran 4.7 mm deep into the posteromedial muscle over the last 30 % of their length; held
  * by their chordae they touch its tip with the free edge, ≤ 1.7 mm deep, while the middle of the leaflet meets the
- * septum. Mirrored in GLSL (mvSamShare, glslHeartValves.ts).
+ * septum. Mirrored in GLSL (`mitralSegOpenness`, glslGenerated.ts).
  */
 export function samShare(q: number): number {
   return 1 - q * q;
+}
+
+/**
+ * Per-segment mitral openness for segment `seg` (0 basal, 1 mid-body, 2 free edge) at fan fraction `q`:
+ * diastolic opening moves all segments together, whereas systolic anterior motion (SAM) bends the anterior
+ * leaflet progressively from the anchored basal curtain (`0.24`) through mid-body (`0.76`) to full distal
+ * tip contact (`1.0`). Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function mitralSegOpenness(open: number, sam: number, q: number, seg: number): number {
+  const segW = seg < 0.5 ? 0.24 : seg < 1.5 ? 0.76 : 1.0;
+  return Math.max(open, sam * samShare(q) * segW);
+}
+
+/**
+ * Convex atrial billowing arch offset (cm) on closed mitral segments when a leaflet prolapses (`tent < 0`):
+ * arches the proximal and mid belly (`seg = 0, 1`) smoothly into the LA while the free edge (`seg = 2`)
+ * curves back to meet the opposite leaflet at the coaptation zone. Zero for non-prolapsing leaflets.
+ * Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function mitralClosedArchCm(tent: number, seg: number): number {
+  if (tent >= 0 || seg >= 1.5) return 0;
+  return tent * (seg < 0.5 ? 0.4 : 0.48);
 }
 
 /** How far the outflow has dragged the anterior leaflet toward the septum (0…1) at `u` ejection times from aortic opening. */
@@ -371,8 +395,8 @@ export function buildMitralValve(
     ),
     inflowSlope: 0,
     inflowDepth: 2,
-    // normal coaptation 3.5 mm apical of the line between the hinges; prolapse carries the posterior body (and a little
-    // of the anterior) into the LA
+    // normal coaptation 3.5 mm apical of the line between the hinges; prolapse billows the posterior body
+    // into the LA (`mitralClosedArchCm`) while curving the free edge back toward anterior coaptation
     anterior: buildLeaflet(
       true,
       R,
@@ -478,7 +502,7 @@ function leafletDistance(
   const psi = Math.atan2(u, dv * L.axisSign);
   const q = psi / L.halfSpan;
   if (q <= -1 || q >= 1) return best;
-  const openness = Math.max(open, sam * samShare(q));
+  const tipOpenness = mitralSegOpenness(open, sam, q, 2);
   const f = ((q + 1) / 2) * MV_BINS;
   const hingeS = sampleBins(L.hinge, f);
   const reach = sampleBins(L.reach, f);
@@ -489,15 +513,17 @@ function leafletDistance(
     aq < 0.9 ? 1 : 1 - ((aq - 0.9) / 0.1) * ((aq - 0.9) / 0.1) * (3 - 2 * ((aq - 0.9) / 0.1));
   const openScale = 0.55 + 0.45 * Math.sqrt(Math.max(0, 1 - q * q));
   const tipFraction = leaflet === 1 ? posteriorTipFraction(q) : 1;
-  const c = 1 - openness;
-  const rot = openness > 0 ? sampleBins(L.openRot, f) : 0;
+  const rot = tipOpenness > 0 ? sampleBins(L.openRot, f) : 0;
   const cr = Math.cos(rot),
     sr = Math.sin(rot);
   for (let i = 0; i < 3; i++) {
+    const segOpen = mitralSegOpenness(open, sam, q, i);
+    const c = 1 - segOpen;
     const oa = openCoordinate(L, i * 2, tipFraction) * openScale,
       oz = openCoordinate(L, i * 2 + 1, tipFraction) * openScale;
-    poly[i * 2] = reach * CLOSED_REACH[i]! * c + (oa * cr + oz * sr) * openness;
-    poly[i * 2 + 1] = tent * CLOSED_DEPTH[i]! * c + (oz * cr - oa * sr) * openness;
+    const czClosed = tent * CLOSED_DEPTH[i]! + (mv.reference ? 0 : mitralClosedArchCm(tent, i));
+    poly[i * 2] = reach * CLOSED_REACH[i]! * c + (oa * cr + oz * sr) * segOpen;
+    poly[i * 2 + 1] = czClosed * c + (oz * cr - oa * sr) * segOpen;
   }
   const inw = hingeS - rho;
   // inward direction (toward the focus) in the heart frame
@@ -655,7 +681,8 @@ export function mitralLeafletPoint(
   out: number[],
 ): void {
   const L = leaflet === 0 ? mv.anterior : mv.posterior;
-  const openness = leaflet === 0 ? Math.max(mv.open, mv.samBlend * samShare(q)) : mv.open;
+  const sam = leaflet === 0 ? mv.samBlend : 0;
+  const tipOpenness = mitralSegOpenness(mv.open, sam, q, 2);
   const psi = q * L.halfSpan;
   const f = ((q + 1) / 2) * MV_BINS;
   const hingeS = sampleBins(L.hinge, f);
@@ -663,7 +690,7 @@ export function mitralLeafletPoint(
   const tent = sampleBins(L.tent, f);
   const openScale = 0.55 + 0.45 * Math.sqrt(Math.max(0, 1 - q * q));
   const tipFraction = leaflet === 1 ? posteriorTipFraction(q) : 1;
-  const rot = openness > 0 ? sampleBins(L.openRot, f) : 0;
+  const rot = tipOpenness > 0 ? sampleBins(L.openRot, f) : 0;
   const cr = Math.cos(rot),
     sr = Math.sin(rot);
   const pos = Math.max(0, Math.min(1, along)) * 3;
@@ -673,10 +700,12 @@ export function mitralLeafletPoint(
     a = 0,
     zt = 0;
   for (let i = 0; i <= seg; i++) {
+    const segOpen = mitralSegOpenness(mv.open, sam, q, i);
     const oa = openCoordinate(L, i * 2, tipFraction) * openScale,
       oz = openCoordinate(L, i * 2 + 1, tipFraction) * openScale;
-    const na = reach * CLOSED_REACH[i]! * (1 - openness) + (oa * cr + oz * sr) * openness;
-    const nz = tent * CLOSED_DEPTH[i]! * (1 - openness) + (oz * cr - oa * sr) * openness;
+    const czClosed = tent * CLOSED_DEPTH[i]! + (mv.reference ? 0 : mitralClosedArchCm(tent, i));
+    const na = reach * CLOSED_REACH[i]! * (1 - segOpen) + (oa * cr + oz * sr) * segOpen;
+    const nz = czClosed * (1 - segOpen) + (oz * cr - oa * sr) * segOpen;
     if (i === seg) {
       const t = pos - seg;
       a = pa + (na - pa) * t;

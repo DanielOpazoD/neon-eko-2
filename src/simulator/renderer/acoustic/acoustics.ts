@@ -229,6 +229,12 @@ export const AV_GRAZING_DIFFUSE_BOOST = 2.0;
 // Open mitral leaflets form an axial funnel in PSAX-MV (diastole) where the beam grazes the anterior
 // belly nearly tangentially; preserve central-plane diffuse return without side-plane blood bleed.
 export const MV_GRAZING_DIFFUSE_BOOST = 1.65;
+// Closed aortic coaptation lunules retain subtle grazing diffuse visibility so all three arms of the
+// Mercedes-Benz Y remain balanced in PSAX-AV end-diastole without brightening open systolic cusps.
+export const AV_CLOSED_GRAZING_FLOOR = 0.22;
+// Delicate tricuspid and pulmonary leaflets retain grazing diffuse backscatter after removing septal warp inflation.
+export const TV_GRAZING_DIFFUSE_BOOST = 0.3;
+export const PV_GRAZING_DIFFUSE_BOOST = 0.65;
 /** Coherent (specular) echo at the interface sample: two-regime Kirchhoff/Beckmann law × partition-of-unity tent. */
 export const SPECULAR_GAIN = 1.0;
 /** Harmonic imaging factor on the specular echo. */
@@ -1120,7 +1126,10 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
+  AV_CLOSED_GRAZING_FLOOR,
   MV_GRAZING_DIFFUSE_BOOST,
+  TV_GRAZING_DIFFUSE_BOOST,
+  PV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
   SPECULAR_GAIN,
   SPECULAR_HARMONIC,
