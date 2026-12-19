@@ -256,6 +256,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
   /** Sample of each frame line where it enters lung, −1 where it does not (decision 221). */
   private lungEntry = new Int32Array(0);
   private lungEntryEcho = new Float32Array(0);
+  private lineDhz = new Float32Array(0);
   private mmode = new MmodeLineBuffers();
   private ammLatCells = new Float32Array(0);
   private ammElevCells = new Float32Array(0);
@@ -315,10 +316,18 @@ export class ProceduralSliceRenderer implements RendererBackend {
       this.lungEntry = new Int32Array(spec.lines);
       this.lungEntryEcho = new Float32Array(spec.lines);
       this.lungCoh = new Float32Array(spec.lines);
+      this.lineDhz = new Float32Array(spec.lines);
     }
     this.lungEntry.fill(-1);
+    const ez = scene.heart.frame.ez;
     for (let li = 0; li < spec.lines; li++) {
       const theta = -spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / spec.lines;
+      const ct = Math.cos(theta),
+        sn = Math.sin(theta);
+      this.lineDhz[li] =
+        (beam.forward.x * ct + beam.lateral.x * sn) * ez.x +
+        (beam.forward.y * ct + beam.lateral.y * sn) * ez.y +
+        (beam.forward.z * ct + beam.lateral.z * sn) * ez.z;
       this.renderLine(
         ctx,
         theta,
@@ -371,6 +380,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       },
       ctx.spatialCompound,
       this.lungShare,
+      { st: out.structure, lineDhz: this.lineDhz },
     );
     applyLungMarginPenumbra(
       ctx,
@@ -745,9 +755,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const grazing = Math.max(0, 1 - incidence);
         const g2 = grazing * grazing;
         const avOpenRaw = Math.max(0, Math.min(1, scene.heartPose.state.avOpen));
-        const avOpen = (s.membraneCm ?? 0) > 0 ? Math.max(AV_CLOSED_GRAZING_FLOOR, avOpenRaw) : avOpenRaw;
         const avGrazing =
-          s.structure === Structure.AorticValve ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2 : 0;
+          s.structure === Structure.AorticValve
+            ? AV_GRAZING_DIFFUSE_BOOST *
+              ((s.membraneCm ?? 0) > 0
+                ? Math.max(AV_CLOSED_GRAZING_FLOOR * g2, avOpenRaw * g2 * g2)
+                : avOpenRaw * g2 * g2)
+            : 0;
         const mvOpen = Math.max(0, Math.min(1, scene.heartPose.valves.mitral.open));
         const mvGrazing =
           s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior
@@ -1297,10 +1311,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const grazing = Math.max(0, 1 - incidence);
         const g2 = grazing * grazing;
         const avOpenRaw = Math.max(0, Math.min(1, ctx.scene.heartPose.state.avOpen));
-        const avOpen = (q.membraneCm ?? 0) > 0 ? Math.max(AV_CLOSED_GRAZING_FLOOR, avOpenRaw) : avOpenRaw;
         const avGrazing =
           centralPlane && q.structure === Structure.AorticValve
-            ? AV_GRAZING_DIFFUSE_BOOST * avOpen * g2 * g2
+            ? AV_GRAZING_DIFFUSE_BOOST *
+              ((q.membraneCm ?? 0) > 0
+                ? Math.max(AV_CLOSED_GRAZING_FLOOR * g2, avOpenRaw * g2 * g2)
+                : avOpenRaw * g2 * g2)
             : 0;
         const mvOpen = Math.max(0, Math.min(1, ctx.scene.heartPose.valves.mitral.open));
         const mvGrazing =

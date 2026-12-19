@@ -134,7 +134,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float g2 = grazing * grazing;
     float avOpenRaw = clamp(AV_OPEN, 0.0, 1.0);
     float avGrazing = uElevK == 0.0 && structure == S_AV
-      ? AV_GRAZING_DIFFUSE_BOOST * (isCoapt ? max(AV_CLOSED_GRAZING_FLOOR, avOpenRaw) : avOpenRaw) * g2 * g2 : 0.0;
+      ? AV_GRAZING_DIFFUSE_BOOST * (isCoapt ? max(AV_CLOSED_GRAZING_FLOOR * g2, avOpenRaw * g2 * g2) : avOpenRaw * g2 * g2) : 0.0;
     float mvGrazing = uElevK == 0.0 && (structure == S_MV_ANT || structure == S_MV_POST)
       ? MV_GRAZING_DIFFUSE_BOOST * clamp(MVL_OPEN, 0.0, 1.0) * g2 * g2 : 0.0;
     float tvGrazing = uElevK == 0.0 && structure == S_TV
@@ -877,6 +877,18 @@ void main() {
   float sIm = sigma * c.z;
   float sRe2 = sigma * d.x + coh;
   float sIm2 = sigma * d.y;
+  float atrialShadowGain = 1.0;
+  if (stIdG == S_LA_WALL || stIdG == S_RA_WALL || stIdG == S_IAS) {
+    float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
+    vec3 dirTA = vec3(B_FX, B_FY, B_FZ) * ctA + vec3(B_LX, B_LY, B_LZ) * snA;
+    float dhzA = dot(dirTA, vec3(HF_EZX, HF_EZY, HF_EZZ));
+    atrialShadowGain = atrialMyoShadowGain(transmission, softTransmission, dhzA, max(0.0, -a.z));
+  }
+  float trEcho = transmission * atrialShadowGain;
+  float sigRe1 = sRe * trEcho;
+  float sigIm1 = sIm * trEcho;
+  float sigRe2 = sRe2 * trEcho;
+  float sigIm2 = sIm2 * trEcho;
   if (cm > 0.0) {
     vec3 cf = vec3(cc.x * SCATTER_FREQ_RATIO, cc.y, cc.z * SCATTER_FREQ_RATIO);
     vec2 secondary = vec2(lat(cf + vec3(CLUTTER_RE_B, 0.0), 1), lat(cf + CLUTTER_IM_B, 0)) - 0.5;
@@ -896,15 +908,12 @@ void main() {
       secondary = mixture * secondary;
       secondary2 = mixture * secondary2;
     }
-    sRe += cm * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z), 0) - 0.5) + secondary.x) * PHASOR_NORM;
-    sIm += cm * (fixedGain * (lat(cc + CLUTTER_IM_A, 2) - 0.5) + secondary.y) * PHASOR_NORM;
-    sRe2 += cm * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z) + LOOK_SHIFT_1, 0) - 0.5) + secondary2.x) * PHASOR_NORM;
-    sIm2 += cm * (fixedGain * (lat(cc + CLUTTER_IM_A + LOOK_SHIFT_1, 2) - 0.5) + secondary2.y) * PHASOR_NORM;
+    float cmTr = cm * transmission;
+    sigRe1 += cmTr * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z), 0) - 0.5) + secondary.x) * PHASOR_NORM;
+    sigIm1 += cmTr * (fixedGain * (lat(cc + CLUTTER_IM_A, 2) - 0.5) + secondary.y) * PHASOR_NORM;
+    sigRe2 += cmTr * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z) + LOOK_SHIFT_1, 0) - 0.5) + secondary2.x) * PHASOR_NORM;
+    sigIm2 += cmTr * (fixedGain * (lat(cc + CLUTTER_IM_A + LOOK_SHIFT_1, 2) - 0.5) + secondary2.y) * PHASOR_NORM;
   }
-  float sigRe1 = sRe * transmission;
-  float sigIm1 = sIm * transmission;
-  float sigRe2 = sRe2 * transmission;
-  float sigIm2 = sIm2 * transmission;
   // Partial-aperture pleural haze on non-lung body lines whose beam window straddles a lung margin (a.z = -lungShare)
   float lungShare = max(0.0, -a.z);
   if (lungShare > 1e-4) {

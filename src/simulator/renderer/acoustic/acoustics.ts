@@ -229,9 +229,9 @@ export const AV_GRAZING_DIFFUSE_BOOST = 2.0;
 // Open mitral leaflets form an axial funnel in PSAX-MV (diastole) where the beam grazes the anterior
 // belly nearly tangentially; preserve central-plane diffuse return without side-plane blood bleed.
 export const MV_GRAZING_DIFFUSE_BOOST = 1.65;
-// Closed aortic coaptation lunules retain subtle grazing diffuse visibility so all three arms of the
-// Mercedes-Benz Y remain balanced in PSAX-AV end-diastole without brightening open systolic cusps.
-export const AV_CLOSED_GRAZING_FLOOR = 0.22;
+// Closed aortic coaptation lunules retain grazing diffuse visibility (`g²`) so the two 30°-oblique arms of
+// the Mercedes-Benz Y match the horizontal arm in PSAX-AV end-diastole without brightening PLAX (|n·d| ≈ 0.95) or systole.
+export const AV_CLOSED_GRAZING_FLOOR = 0.34;
 // Delicate tricuspid and pulmonary leaflets retain grazing diffuse backscatter after removing septal warp inflation.
 export const TV_GRAZING_DIFFUSE_BOOST = 0.3;
 export const PV_GRAZING_DIFFUSE_BOOST = 0.65;
@@ -914,6 +914,46 @@ export function myoCvibAniso(longAxisCos: number): number {
   return 1 - (1 - MYO_CVIB_APICAL_RETAIN) * c * c;
 }
 
+/**
+ * Finite-aperture diffraction recovery for atrial walls (`LaWall`, `RaWall`, `InteratrialSeptum`) shadowed behind
+ * thick longitudinal ventricular myocardium in apical views (`|beam · ez| -> 1`):
+ *  - Zero effect in PLAX/PSAX/subcostal (`c⁴` -> 0 for `|dz| <= 0.35`);
+ *  - Zero effect inside true bone/rib/lung shadows (`transmission <= 0.0005` or `lungShare >= 0.25`);
+ *  - Zero change to `frame.transmission`, blood cavities, Doppler sensitivity, or tutor gain/shadow fences;
+ *  - Smoothly lifts only shadowed atrial walls (`transmission < softTransmission`) up to `ATRIAL_SHADOW_MAX_GAIN`.
+ */
+export const ATRIAL_SHADOW_EXP = 0.65;
+export const ATRIAL_SHADOW_MAX_GAIN = 3.8;
+export const ATRIAL_SHADOW_TR_MIN = 0.0005;
+export const ATRIAL_SHADOW_TR_SPAN = 0.0007;
+export const ATRIAL_SHADOW_LUNG_MAX = 0.25;
+
+/** Apical myocardial-shadow echo recovery gain for atrial walls/IAS (>= 1.0; exact 1.0 outside apical myo shadow). */
+export function atrialMyoShadowGain(
+  transmission: number,
+  softTransmission: number,
+  longAxisCos: number,
+  lungShare: number,
+): number {
+  if (
+    !(transmission > ATRIAL_SHADOW_TR_MIN) ||
+    !(softTransmission > transmission) ||
+    !(lungShare < ATRIAL_SHADOW_LUNG_MAX)
+  ) {
+    return 1;
+  }
+  const a = Math.abs(longAxisCos);
+  const c = a > 0 ? (a < 1 ? a : 1) : 0;
+  const c2 = c * c;
+  const apical = c2 * c2;
+  if (apical <= 0) return 1;
+  const tGate = Math.min(1, (transmission - ATRIAL_SHADOW_TR_MIN) / ATRIAL_SHADOW_TR_SPAN);
+  const smoothGate = tGate * tGate * (3 - 2 * tGate);
+  const lungGate = 1 - Math.max(0, lungShare) / ATRIAL_SHADOW_LUNG_MAX;
+  const raw = Math.min(ATRIAL_SHADOW_MAX_GAIN, Math.pow(softTransmission / transmission, ATRIAL_SHADOW_EXP));
+  return 1 + (raw - 1) * apical * smoothGate * lungGate;
+}
+
 /** Longitudinal cross-sheetlet dispersion backscatter gain on compact LV myocardium (1.0 at |dz|=0). */
 export function lvApicalSheetGain(longAxisCos: number): number {
   const a = Math.abs(longAxisCos);
@@ -1248,6 +1288,11 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   MYO_CVIB_DB,
   MYO_CVIB_APICAL_RETAIN,
   MYO_LONG_SHEET_DB,
+  ATRIAL_SHADOW_EXP,
+  ATRIAL_SHADOW_MAX_GAIN,
+  ATRIAL_SHADOW_TR_MIN,
+  ATRIAL_SHADOW_TR_SPAN,
+  ATRIAL_SHADOW_LUNG_MAX,
 };
 
 /** A number as a GLSL float literal (`1` → `1.0`, `1e-4` → `1e-4`). */
