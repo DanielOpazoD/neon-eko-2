@@ -1,4 +1,4 @@
-import { probeKey } from '@/simulator/core/acquisitionKeys';
+import { patientKey, probeKey } from '@/simulator/core/acquisitionKeys';
 import {
   AI_CLASS_LA,
   AI_CLASS_LV,
@@ -8,11 +8,14 @@ import {
   AI_INPUT_SIZE,
   AI_VIEW_LABELS,
   AiBeatTracker,
+  AiBiplaneCache,
   AiFacTracker,
+  aiSegModeForView,
   sectorCropBox,
   sectorVisibleFraction,
-  segmentGrayscale96,
+  segmentGrayscale128,
   type AiBeatSummary,
+  type AiBiplaneSummary,
   type AiFacSummary,
   type AiSegmentationResult,
   type SectorCropBox,
@@ -24,7 +27,9 @@ import { canvasFont } from '../canvasFonts';
 import { computeGrayscaleBarGeometry } from './grayscaleBar';
 
 const S = AI_INPUT_SIZE;
-const LIVE_INFERENCE_INTERVAL_MS = 120;
+const LIVE_INFERENCE_INTERVAL_MS = 90;
+const FORESHORTENING_WARN_DEG = 12;
+const FORESHORTENING_WARN_A5C_DEG = 16;
 
 export interface AiPoint {
   x: number;
@@ -65,8 +70,13 @@ interface AiOverlayState {
   lastContours: AiSmoothContours | null;
   lastBeat: AiBeatSummary | null;
   lastFac: AiFacSummary | null;
+  stableViewCtxKey: string;
+  stableViewClass: AiSegmentationResult['viewClass'] | null;
+  pendingViewClass: AiSegmentationResult['viewClass'] | null;
+  pendingViewStreak: number;
   tracker: AiBeatTracker;
   facTracker: AiFacTracker;
+  biplaneCache: AiBiplaneCache;
 }
 
 const aiState: AiOverlayState = {
@@ -85,11 +95,16 @@ const aiState: AiOverlayState = {
   lastContours: null,
   lastBeat: null,
   lastFac: null,
+  stableViewCtxKey: '',
+  stableViewClass: null,
+  pendingViewClass: null,
+  pendingViewStreak: 0,
   tracker: new AiBeatTracker(),
   facTracker: new AiFacTracker(),
+  biplaneCache: new AiBiplaneCache(),
 };
 
-/** Reset cached AI inference state and rolling beat EF/FAC history (e.g., when toggled off or entering exam mode). */
+/** Reset cached AI inference state and rolling beat EF/FAC/biplane history (e.g., when toggled off or entering exam mode). */
 export function resetAiSegOverlay(): void {
   aiState.lastRunMs = -Infinity;
   aiState.lastHud = null;
@@ -100,8 +115,13 @@ export function resetAiSegOverlay(): void {
   aiState.lastContours = null;
   aiState.lastBeat = null;
   aiState.lastFac = null;
+  aiState.stableViewCtxKey = '';
+  aiState.stableViewClass = null;
+  aiState.pendingViewClass = null;
+  aiState.pendingViewStreak = 0;
   aiState.tracker.reset();
   aiState.facTracker.reset();
+  aiState.biplaneCache.reset();
 }
 
 function ensureCanvases(): boolean {
@@ -128,7 +148,7 @@ function ensureCanvases(): boolean {
   return Boolean(aiState.inCtx && aiState.outCtx && aiState.outImg);
 }
 
-/** Paint silky translucent all-chamber fills onto the 96x96 offscreen surface (sharp borders are vector splines). */
+/** Paint silky translucent all-chamber fills onto the 128×128 offscreen surface (sharp borders are vector splines). */
 function paintSoftFillToSurface(mask: Uint8Array, img: ImageData): void {
   const data = img.data;
   data.fill(0);
@@ -166,7 +186,7 @@ function paintSoftFillToSurface(mask: Uint8Array, img: ImageData): void {
 }
 
 /**
- * Extract the dominant closed boundary loop of a binary region on the 96x96 mask using oriented
+ * Extract the dominant closed boundary loop of a binary region on the 128×128 mask using oriented
  * pixel-grid edges (with deterministic rightmost-turn saddle resolution), map into display coordinates,
  * and apply 3-pass closed Laplacian smoothing so contours render as smooth clinical splines.
  */
@@ -266,7 +286,7 @@ export function extractSmoothContour(
   return pts;
 }
 
-/** Extract smoothed LV, epicardial, LA, RV, and RA vector contours from a 96x96 mask. */
+/** Extract smoothed LV, epicardial, LA, RV, and RA vector contours from a 128×128 mask. */
 export function extractAiContours(mask: Uint8Array, crop: SectorCropBox): AiSmoothContours {
   return {
     lvEndo: extractSmoothContour(mask, (c) => c === AI_CLASS_LV, crop),
@@ -304,12 +324,14 @@ function strokeSmoothLoop(
 
 const fmtArea = (cm2: number): string => cm2.toFixed(1).replace('.', ',');
 
-/** Build the concise Spanish clinical badge purely from pixel-only MobileEchoUNet v2 output. */
+/** Build the concise Spanish clinical badge purely from pixel-only MobileEchoUNet v3 output. */
 export function formatAiReadout(
   res: AiSegmentationResult | null,
   beat: AiBeatSummary | null,
   modality: ImagingModality,
   fac: AiFacSummary | null = null,
+  biplane: AiBiplaneSummary | null = null,
+  bsaM2: number | null = null,
 ): AiReadoutBadge {
   if (modality === 'color' || modality === 'cmm') {
     const header = 'IA · Solo en B-mode 2D';
@@ -344,18 +366,26 @@ export function formatAiReadout(
     return { text: header, header, metrics: [], tone: 'low' };
   }
 
-  const tone: 'high' | 'mid' = res.confidence >= 0.75 ? 'high' : 'mid';
+  const fsThreshold =
+    res.viewClass === 'a5c' ? FORESHORTENING_WARN_A5C_DEG : FORESHORTENING_WARN_DEG;
+  const foreshortened =
+    res.foreshorteningDeg !== null && res.foreshorteningDeg >= fsThreshold;
+  const laTruncated = res.laTruncated || Boolean(beat?.laTruncated);
+  const segTone: 'high' | 'mid' = res.confidence >= 0.75 ? 'high' : 'mid';
+  const apicalTone: 'high' | 'mid' =
+    res.confidence >= 0.75 && !foreshortened && !laTruncated ? 'high' : 'mid';
   const header = `IA · ${viewLabel} · ${segConfPct}%`;
 
   if (res.segMode === 'rv-focused' && res.rvAreaCm2 !== null) {
     const metrics: string[] = [`VD ${fmtArea(res.rvAreaCm2)} cm²`];
     if (fac) metrics.push(`FAC ~${Math.round(fac.facPct)}%`);
-    if (res.raAreaCm2 !== null) metrics.push(`AD ${fmtArea(res.raAreaCm2)} cm²`);
+    const raArea = fac?.esRaAreaCm2 ?? res.raAreaCm2;
+    if (raArea !== null) metrics.push(`AD ${fmtArea(raArea)} cm²`);
     return {
       text: [`IA · ${viewLabel}`, ...metrics, `${segConfPct}%`].join(' · '),
       header,
       metrics,
-      tone,
+      tone: segTone,
     };
   }
 
@@ -366,22 +396,40 @@ export function formatAiReadout(
       text: [`IA · ${viewLabel}`, ...metrics, `${segConfPct}%`].join(' · '),
       header,
       metrics,
-      tone,
+      tone: segTone,
     };
   }
 
   if (res.lvVolumeMl !== null) {
+    const validBsa = bsaM2 !== null && Number.isFinite(bsaM2) && bsaM2 > 0.5 && bsaM2 < 3.5;
+    const isBiplaneView = res.viewClass === 'a4c' || res.viewClass === 'a2c';
+    const useBiplane = isBiplaneView && biplane !== null && !foreshortened;
     const metrics: string[] = [`VI ${Math.round(res.lvVolumeMl)} mL`];
-    if (beat) metrics.push(`FE ~${Math.round(beat.efPct)}%`);
-    if (res.laAreaCm2 !== null) metrics.push(`AI ${fmtArea(res.laAreaCm2)} cm²`);
-    if (res.viewClass === 'a4c' && res.rvAreaCm2 !== null) {
+    if (useBiplane) {
+      metrics.push(`FEbi ~${Math.round(biplane!.efPct)}%`);
+    } else if (beat) {
+      metrics.push(`FE ~${Math.round(beat.efPct)}%`);
+    }
+    if (foreshortened) {
+      metrics.push('Acort.');
+    }
+    if (laTruncated) {
+      metrics.push('AI cort.');
+    } else if (useBiplane && biplane!.laviMlM2 !== null) {
+      metrics.push(`LAVIbi ${Math.round(biplane!.laviMlM2)} mL/m²`);
+    } else if (beat?.esLaVolMl !== null && beat?.esLaVolMl !== undefined && validBsa) {
+      metrics.push(`LAVI ${Math.round(beat.esLaVolMl / bsaM2!)} mL/m²`);
+    } else if (res.laAreaCm2 !== null) {
+      metrics.push(`AI ${fmtArea(res.laAreaCm2)} cm²`);
+    }
+    if (res.viewClass === 'a4c' && res.rvAreaCm2 !== null && metrics.length < 4) {
       metrics.push(`VD ${fmtArea(res.rvAreaCm2)} cm²`);
     }
     return {
       text: [`IA · ${viewLabel}`, ...metrics, `${segConfPct}%`].join(' · '),
       header,
       metrics,
-      tone,
+      tone: apicalTone,
     };
   }
 
@@ -558,7 +606,7 @@ function drawAiBadge(
 }
 
 /**
- * Draw real-time, strictly pixel-only MobileEchoUNet v2 multi-chamber contours & 14-view readout over the 2D sector.
+ * Draw real-time, strictly pixel-only MobileEchoUNet v3 multi-chamber contours & 14-view readout over the 2D sector.
  * Reads ONLY the rendered B-mode display canvas pixels (never `hud.structure` or simulator ground truth).
  */
 export function drawAiSegLayer(
@@ -568,6 +616,16 @@ export function drawAiSegLayer(
   st: SimStore,
   modality: ImagingModality,
 ): void {
+  // Drop stale in-flight frames belonging to a previous case/session before running neural inference
+  if (
+    hud.acquisition &&
+    ((hud.acquisition.caseId !== undefined && hud.acquisition.caseId !== st.caseId) ||
+      (hud.acquisition.sessionEpoch !== undefined && hud.acquisition.sessionEpoch !== st.sessionEpoch))
+  ) {
+    resetAiSegOverlay();
+    return;
+  }
+
   const acq = hud.frozen && hud.acquisition ? hud.acquisition : null;
   const settings = acq?.settings ?? st.settings;
 
@@ -598,9 +656,12 @@ export function drawAiSegLayer(
       (!hud.frozen && frameChanged && nowMs - aiState.lastRunMs >= LIVE_INFERENCE_INTERVAL_MS));
 
   const probe = acq?.probe ?? st.probe;
-  // Exclude invertLR (mirror-invariant in v2) so flipping L/R while live or frozen preserves rolling EF/FAC;
-  // use live st.settings.zoom matching FrameCompositor's frozen zoom scan-conversion.
-  const baseCtxKey = `${st.caseId}|${st.sessionEpoch}|${probeKey(probe)}|${settings.depthCm}|${settings.sectorDeg}|${st.settings.zoom.toFixed(2)}|${modality}`;
+  const patient = acq?.patient ?? st.patient;
+  // Exclude invertLR (mirror-invariant in v3) so flipping L/R while live or frozen preserves rolling EF/FAC;
+  // include patientKey so position/respiration changes reset trackers/debounce cleanly.
+  const studyKey = `${st.caseId}|${st.sessionEpoch}`;
+  const baseCtxKey = `${studyKey}|${probeKey(probe)}|${patientKey(patient)}|${settings.depthCm}|${settings.sectorDeg}|${st.settings.zoom.toFixed(2)}|${modality}`;
+  const bsaM2 = st.truth?.bsaM2 && st.truth.bsaM2 > 0 ? st.truth.bsaM2 : null;
 
   if (shouldInfer && ensureCanvases()) {
     const inCtx = aiState.inCtx!;
@@ -613,7 +674,47 @@ export function drawAiSegLayer(
       const o = i * 4;
       buf[i] = (0.299 * rgba[o]! + 0.587 * rgba[o + 1]! + 0.114 * rgba[o + 2]!) / 255;
     }
-    const res = segmentGrayscale96(buf, crop, m.pxPerCm, Boolean(m.invertLR), sectorCov);
+    const rawRes = segmentGrayscale128(buf, crop, m.pxPerCm, Boolean(m.invertLR), sectorCov, {
+      apexX: (m.x ?? 0) + m.apexX,
+      apexY: (m.y ?? 0) + m.apexY,
+      depthCm: m.depthCm,
+      pxPerCm: m.pxPerCm,
+    });
+
+    // Stationary-probe view-label debounce restricted strictly to mask/mode-compatible sibling pairs
+    // ({a4c, a5c} and {psax-mv, psax-pm, psax-apex}); resets immediately on probe, patient, depth, zoom, or case change.
+    let res = rawRes;
+    if (hud.frozen || baseCtxKey !== aiState.stableViewCtxKey) {
+      aiState.stableViewCtxKey = baseCtxKey;
+      aiState.stableViewClass = rawRes.viewClass;
+      aiState.pendingViewClass = null;
+      aiState.pendingViewStreak = 0;
+    } else if (aiState.stableViewClass && rawRes.viewClass !== aiState.stableViewClass) {
+      if (rawRes.viewClass === aiState.pendingViewClass) {
+        aiState.pendingViewStreak++;
+      } else {
+        aiState.pendingViewClass = rawRes.viewClass;
+        aiState.pendingViewStreak = 1;
+      }
+      const sameApicalBi =
+        (aiState.stableViewClass === 'a4c' && rawRes.viewClass === 'a5c') ||
+        (aiState.stableViewClass === 'a5c' && rawRes.viewClass === 'a4c');
+      const samePsax =
+        aiSegModeForView(aiState.stableViewClass) === 'psax' && rawRes.segMode === 'psax';
+      const compatibleDebounce = sameApicalBi || samePsax;
+      const needed = sameApicalBi ? 3 : 2;
+      if (!compatibleDebounce || aiState.pendingViewStreak >= needed) {
+        aiState.stableViewClass = rawRes.viewClass;
+        aiState.pendingViewClass = null;
+        aiState.pendingViewStreak = 0;
+      } else if (rawRes.segMode !== 'view-only') {
+        res = { ...rawRes, viewClass: aiState.stableViewClass };
+      }
+    } else {
+      aiState.pendingViewClass = null;
+      aiState.pendingViewStreak = 0;
+    }
+
     aiState.lastResult = res;
     aiState.lastContours = res.segMode === 'view-only' ? null : extractAiContours(res.mask, crop);
     aiState.lastHud = hud;
@@ -621,25 +722,44 @@ export function drawAiSegLayer(
     aiState.lastFrameKey = frameKey;
     aiState.lastRunMs = nowMs;
 
-    // Key LV beat tracker strictly on baseCtxKey so transient a4c<->a2c or single-frame dips never wipe 2.4 s EF history
+    // Key LV beat tracker strictly on baseCtxKey so transient dips never wipe 2.4 s EF / ES LA history
     const beatVol =
       res.segMode === 'apical-bi' || res.segMode === 'apical-lv' ? res.lvVolumeMl : null;
     aiState.lastBeat = hud.frozen
       ? aiState.tracker.summary(baseCtxKey)
-      : aiState.tracker.push(baseCtxKey, hud.timeS, beatVol, res.confidence);
+      : aiState.tracker.push(baseCtxKey, hud.timeS, beatVol, res.confidence, {
+          lvSimpson: res.lvSimpson,
+          laVolumeMl: res.laVolumeMl,
+          laSimpson: res.laSimpson,
+          laTruncated: res.laTruncated,
+          raAreaCm2: res.raAreaCm2,
+        });
+
+    // Gate biplane recording on un-debounced rawRes.viewClass so a debounced a5c never writes to the a4c slot
+    if (!hud.frozen && rawRes.viewClass === res.viewClass && (rawRes.viewClass === 'a4c' || rawRes.viewClass === 'a2c')) {
+      aiState.biplaneCache.record(
+        studyKey,
+        rawRes.viewClass,
+        hud.timeS,
+        aiState.lastBeat,
+        rawRes.confidence,
+        rawRes.foreshorteningDeg,
+      );
+    }
 
     // Key FAC tracker by baseCtxKey + mode (rv-focused vs psax), keeping active FAC key on transient view-only dips
     if (res.segMode === 'rv-focused' || res.segMode === 'psax') {
       const facKey = `${baseCtxKey}|${res.segMode}`;
       aiState.lastFacCtxKey = facKey;
       const facArea = res.segMode === 'rv-focused' ? res.rvAreaCm2 : res.lvAreaCm2;
+      const facRa = res.segMode === 'rv-focused' ? res.raAreaCm2 : null;
       aiState.lastFac = hud.frozen
         ? aiState.facTracker.summary(facKey)
-        : aiState.facTracker.push(facKey, hud.timeS, facArea, res.confidence);
+        : aiState.facTracker.push(facKey, hud.timeS, facArea, res.confidence, facRa);
     } else if (aiState.lastFacCtxKey.startsWith(`${baseCtxKey}|`)) {
       aiState.lastFac = hud.frozen
         ? aiState.facTracker.summary(aiState.lastFacCtxKey)
-        : aiState.facTracker.push(aiState.lastFacCtxKey, hud.timeS, null, 0);
+        : aiState.facTracker.push(aiState.lastFacCtxKey, hud.timeS, null, 0, null);
     } else {
       aiState.lastFacCtxKey = '';
       aiState.lastFac = null;
@@ -681,6 +801,7 @@ export function drawAiSegLayer(
         ? aiState.lastFacCtxKey
         : '';
   const fac = hud.frozen ? (facKey ? aiState.facTracker.summary(facKey) : null) : aiState.lastFac;
-  const badge = formatAiReadout(res, beat, modality, fac);
+  const biplane = aiState.biplaneCache.get(studyKey, hud.timeS, bsaM2);
+  const badge = formatAiReadout(res, beat, modality, fac, biplane, bsaM2);
   drawAiBadge(ctx, badge, hud, st.ui.roomMode, settings);
 }
