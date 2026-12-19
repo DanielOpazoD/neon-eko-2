@@ -86,6 +86,7 @@ import {
   PV_RADIUS,
   PV_WALL_CM,
   PV_RIGHT_T,
+  PV_RIGHT_IAS_MIN_OFFSET_CM,
   PV_SUP_Z,
 } from '@/simulator/anatomy/pulmonaryVeins';
 import {
@@ -254,6 +255,7 @@ const float MV_CLOSED_DEPTH[3] = float[3](${CLOSED_DEPTH.map(f).join(', ')});
 const float PV_LEFT_SUP_T = ${f(PV_LEFT_SUP_T)};
 const float PV_LEFT_INF_T = ${f(PV_LEFT_INF_T)};
 const float PV_RIGHT_T = ${f(PV_RIGHT_T)};
+const float PV_RIGHT_IAS_MIN_OFFSET_CM = ${f(PV_RIGHT_IAS_MIN_OFFSET_CM)};
 const float PV_SUP_Z = ${f(PV_SUP_Z)};
 const float PV_INF_Z = ${f(PV_INF_Z)};
 const float PV_COURSE[12] = float[12](${PV_COURSE.map(f).join(', ')});

@@ -6,7 +6,14 @@ import { setSample, type ClassifyCtx } from './context';
 import { LA_WALL_CM, LAA_WALL_CM } from './pericardium';
 import { IVC_HEPATIC_SEGMENT_CM, type AnchorsCached } from '../anchors';
 import { PV_RADIUS, PV_WALL_CM, pulmonaryVeinSegment } from '../pulmonaryVeins';
-import { leftAppendageDistance, rightAppendageLumen } from '../atrialAppendages';
+import {
+  LAA_BASE_X_FRAC,
+  LAA_BASE_Y_FRAC,
+  LAA_TIP_DX_FRAC,
+  LAA_TIP_DY_CM,
+  leftAppendageDistance,
+  rightAppendageLumen,
+} from '../atrialAppendages';
 
 export {
   RAA_BASE_R_CM,
@@ -18,6 +25,45 @@ export {
 
 /** Scratch for the pulmonary vein segment of the sample being classified (no allocation per sample). */
 const PV_SEG = new Float64Array(6);
+const CAPSULE_N = new Float64Array(3);
+
+/** Outward radial normal of a capsule/tube segment (a -> b) at (x, y, z); writes into shared scratch. */
+export function capsuleNormal(
+  x: number,
+  y: number,
+  z: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  fbX: number,
+  fbY: number,
+  fbZ: number,
+): Float64Array {
+  const dx = bx - ax,
+    dy = by - ay,
+    dz = bz - az;
+  const len2 = dx * dx + dy * dy + dz * dz;
+  const t =
+    len2 > 1e-8
+      ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / len2))
+      : 0;
+  const nx = x - (ax + t * dx),
+    ny = y - (ay + t * dy),
+    nz = z - (az + t * dz);
+  if (nx * nx + ny * ny + nz * nz > 1e-10) {
+    CAPSULE_N[0] = nx;
+    CAPSULE_N[1] = ny;
+    CAPSULE_N[2] = nz;
+  } else {
+    CAPSULE_N[0] = fbX;
+    CAPSULE_N[1] = fbY;
+    CAPSULE_N[2] = fbZ;
+  }
+  return CAPSULE_N;
+}
 
 /** The posterior wall plane of the anchors, in the shape the vein placement takes (decision 330). */
 export function laWallOf(A: AnchorsCached): { nx: number; ny: number; nz: number; d: number } {
@@ -197,8 +243,9 @@ export function atrialPoseCache(
   c.atrialHp = c.hp;
   c.atrialA = c.A;
   const wall = laWallOf(c.A);
+  const atrialRef = Boolean(c.m.atrialVolumeReference);
   for (let i = 0; i < 4; i++) {
-    pulmonaryVeinSegment(i, la, lr, bo, czL, rzL, PV_SEG, wall);
+    pulmonaryVeinSegment(i, la, lr, bo, czL, rzL, PV_SEG, wall, atrialRef);
     c.veinSeg.set(PV_SEG, 6 * i);
   }
   const zAnn = c.hp.zAnn;
@@ -389,18 +436,34 @@ export function classifyAtrialVessels(
     const lob =
       0.12 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
     const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z);
-    if (dApp < 0) {
-      setSample(out, Tissue.Blood, dApp, 0, 1, 0, x, y, z, 0, Structure.LaAppendage);
-      return true;
-    }
     if (dApp < LAA_WALL_CM) {
+      const ax0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
+      const ay0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
+      const nApp = capsuleNormal(
+        x,
+        y,
+        z,
+        ax0,
+        ay0,
+        czL + 0.4,
+        ax0 + lr.x * LAA_TIP_DX_FRAC,
+        ay0 + LAA_TIP_DY_CM,
+        czL + 0.9,
+        0,
+        1,
+        0,
+      );
+      if (dApp < 0) {
+        setSample(out, Tissue.Blood, dApp, nApp[0]!, nApp[1]!, nApp[2]!, x, y, z, 0, Structure.LaAppendage);
+        return true;
+      }
       setSample(
         out,
         Tissue.Myocardium,
         -Math.min(dApp, LAA_WALL_CM - dApp),
-        0,
-        1,
-        0,
+        nApp[0]!,
+        nApp[1]!,
+        nApp[2]!,
         x,
         y,
         z,
@@ -420,19 +483,20 @@ export function classifyAtrialVessels(
       0.12 - c.colDist,
       0.2,
     );
-    if (dPv < 0) {
-      setSample(out, Tissue.Blood, dPv, 0, -1, 0, x, y, z, 0, Structure.PulmonaryVein);
-      return true;
-    }
-    // the wall scatters as the atrial wall it continues (decision 370)
     if (dPv < PV_WALL_CM) {
+      const nPv = capsuleNormal(x, y, z, g[i]!, g[i + 1]!, g[i + 2]!, g[i + 3]!, g[i + 4]!, g[i + 5]!, 0, -1, 0);
+      if (dPv < 0) {
+        setSample(out, Tissue.Blood, dPv, nPv[0]!, nPv[1]!, nPv[2]!, x, y, z, 0, Structure.PulmonaryVein);
+        return true;
+      }
+      // the wall scatters as the atrial wall it continues (decision 370)
       setSample(
         out,
         Tissue.Myocardium,
         -Math.min(dPv, PV_WALL_CM - dPv),
-        0,
-        -1,
-        0,
+        nPv[0]!,
+        nPv[1]!,
+        nPv[2]!,
         x,
         y,
         z,
@@ -447,18 +511,24 @@ export function classifyAtrialVessels(
   {
     // the superior vena cava's lumen keeps clear of the right pulmonary veins' by both walls (decision 370)
     const dSvcLumen = Math.max(dSvc, PV_SVC_CLEARANCE_CM - rightVeinDistance(c, x, y, z));
-    if (dSvcLumen < 0) {
-      setSample(out, Tissue.Blood, dSvcLumen, 0, 0, -1, x, y, z, 0, Structure.Svc);
-      return true;
-    }
     if (dSvcLumen < 0.12) {
+      const dS1 = sdCapsule(x, y, z, A.svcA.x, A.svcA.y, A.svcA.z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcR);
+      const dS2 = sdCapsule(x, y, z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcB.x, A.svcB.y, A.svcB.z, A.svcR);
+      const nSvc =
+        dS1 <= dS2
+          ? capsuleNormal(x, y, z, A.svcA.x, A.svcA.y, A.svcA.z, A.svcM.x, A.svcM.y, A.svcM.z, 0, 0, -1)
+          : capsuleNormal(x, y, z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcB.x, A.svcB.y, A.svcB.z, 0, 0, -1);
+      if (dSvcLumen < 0) {
+        setSample(out, Tissue.Blood, dSvcLumen, nSvc[0]!, nSvc[1]!, nSvc[2]!, x, y, z, 0, Structure.Svc);
+        return true;
+      }
       setSample(
         out,
         Tissue.VesselWall,
         -Math.min(dSvcLumen, 0.12 - dSvcLumen),
-        0,
-        0,
-        -1,
+        nSvc[0]!,
+        nSvc[1]!,
+        nSvc[2]!,
         x,
         y,
         z,
@@ -467,22 +537,66 @@ export function classifyAtrialVessels(
       );
       return true;
     }
-    if (classifyInferiorCava(A, dIvc, x, y, z, out)) return true;
+    if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference))) return true;
   }
   // coronary sinus: in the posterior atrioventricular groove above the mitral annulus, into the RA (decision 321)
   {
-    if (dCs < 0) {
-      setSample(out, Tissue.Blood, dCs, 0, -1, 0, x, y, z, 0, Structure.CoronarySinus);
-      return true;
-    }
     if (dCs < CS_WALL_CM) {
+      const g = c.csGeo;
+      const zs = g[0]!,
+        x0 = g[1]!,
+        x1 = g[2]!;
+      const xc = Math.min(x1, Math.max(x0, x));
+      const yc = Math.max(
+        Math.min(
+          laPosteriorY(Math.max(xc, la.x), zs, la, g[3]!, g[4]!, g[5]!, g[6]!) -
+            LA_POSTERIOR_FLOOR_DROP_CM -
+            CS_GROOVE_OFFSET_CM,
+          g[12]! - Math.sqrt(Math.max(0, g[13]! * g[13]! - (xc - g[11]!) ** 2)) - CS_ANNULUS_OFFSET_CM,
+        ),
+        csWallFloor(c, xc, zs),
+      );
+      const body = Math.hypot(x - xc, y - yc, z - zs) - CS_RADIUS_CM;
+      const ostium = sdRoundCone(
+        x,
+        y,
+        z,
+        x0,
+        g[7]!,
+        zs,
+        g[8]!,
+        g[9]!,
+        g[10]!,
+        CS_RADIUS_CM,
+        CS_OSTIUM_RADIUS_CM,
+      );
+      let cnx: number, cny: number, cnz: number;
+      if (body <= ostium) {
+        cnx = x - xc;
+        cny = y - yc;
+        cnz = z - zs;
+        if (cnx * cnx + cny * cny + cnz * cnz <= 1e-10) {
+          cnx = 0;
+          cny = -1;
+          cnz = 0;
+        }
+      } else {
+        const nOst = capsuleNormal(x, y, z, x0, g[7]!, zs, g[8]!, g[9]!, g[10]!, 0, -1, 0);
+        cnx = nOst[0]!;
+        cny = nOst[1]!;
+        cnz = nOst[2]!;
+      }
+      if (dCs < 0) {
+        setSample(out, Tissue.Blood, dCs, cnx, cny, cnz, x, y, z, 0, Structure.CoronarySinus);
+        return true;
+      }
       setSample(
         out,
         Tissue.VesselWall,
         -Math.min(dCs, CS_WALL_CM - dCs),
-        0,
-        -1,
-        0,
+        cnx,
+        cny,
+        cnz,
         x,
         y,
         z,
@@ -503,21 +617,33 @@ export function classifyInferiorCava(
   y: number,
   z: number,
   out: TissueSample,
+  useRef = false,
 ): boolean {
   const dHv = sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4);
-  if (dIvc < 0) {
-    setSample(out, Tissue.Blood, dIvc, 0, 0, 1, x, y, z, 0, Structure.Ivc);
-    return true;
-  }
-  // nor the caval wall across the mouth of the hepatic vein (it drew 0.14 cm there)
-  if (dIvc < 0.12 && dHv >= 0) {
+  if (dIvc < 0 || (dIvc < 0.12 && dHv >= 0)) {
+    const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
+    const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
+    const bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],
+      by2 = b.y + IVC_HEPATIC_SEGMENT_CM[1],
+      bz2 = b.z + IVC_HEPATIC_SEGMENT_CM[2];
+    const d1 = sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0);
+    const d2 = sdCapsule(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, 0);
+    const nIvc =
+      d1 <= d2
+        ? capsuleNormal(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0, 0, 1)
+        : capsuleNormal(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, 0, 0, 1);
+    if (dIvc < 0) {
+      setSample(out, Tissue.Blood, dIvc, nIvc[0]!, nIvc[1]!, nIvc[2]!, x, y, z, 0, Structure.Ivc);
+      return true;
+    }
+    // nor the caval wall across the mouth of the hepatic vein (it drew 0.14 cm there)
     setSample(
       out,
       Tissue.VesselWall,
       -Math.min(dIvc, 0.12 - dIvc),
-      0,
-      0,
-      1,
+      nIvc[0]!,
+      nIvc[1]!,
+      nIvc[2]!,
       x,
       y,
       z,
@@ -526,18 +652,19 @@ export function classifyInferiorCava(
     );
     return true;
   }
-  if (dHv < 0) {
-    setSample(out, Tissue.Blood, dHv, 0, 0, 1, x, y, z, 0, Structure.HepaticVein);
-    return true;
-  }
   if (dHv < 0.03) {
+    const nHv = capsuleNormal(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0, 0, 1);
+    if (dHv < 0) {
+      setSample(out, Tissue.Blood, dHv, nHv[0]!, nHv[1]!, nHv[2]!, x, y, z, 0, Structure.HepaticVein);
+      return true;
+    }
     setSample(
       out,
       Tissue.Liver,
       -Math.min(dHv, 0.03 - dHv),
-      0,
-      0,
-      1,
+      nHv[0]!,
+      nHv[1]!,
+      nHv[2]!,
       x,
       y,
       z,

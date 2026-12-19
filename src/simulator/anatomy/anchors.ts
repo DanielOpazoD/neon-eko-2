@@ -22,7 +22,12 @@ import {
   heartToTorso,
   torsoToHeart,
 } from './heartFrame';
-import { DESC_AORTA_MAX_OUTER_R, DESC_AORTA_X, DESC_AORTA_Z, SPINE_Z } from './thoraxModel';
+import {
+  DESC_AORTA_MAX_OUTER_R,
+  DESC_AORTA_X,
+  DESC_AORTA_Z,
+  SPINE_Z,
+} from './thoraxModel';
 import { buildParietalSac, LA_WALL_CM, PERICARDIUM_CM, type ParietalSac } from './classify/pericardium';
 import { ctx as classifyCtx } from './classify/context';
 import { placeVascularNeighbours } from './vascularPlacement';
@@ -178,7 +183,9 @@ export function anchors(m: HeartModel): Anchors {
     ),
     laPostN,
   );
-  const laWall = { nx: laPostN.x, ny: laPostN.y, nz: laPostN.z, d: laPostD };
+  // Anchor the anterior LA center to the mitral hinge plane while the posterior prism expands into laCenterShift
+  const laCenterShift = m.atrialVolumeReference ? 0 : (m.laDilationColumnShiftCm ?? 0);
+  const laWall = { nx: laPostN.x, ny: laPostN.y, nz: laPostN.z, d: laPostD - 1.45 * laCenterShift };
   const { center: laCenter, radii: laR } = sizedLeftAtrium(laK, a.la.apDiameterCm, laWall);
   const raK = Math.cbrt(a.ra.volumeMl / 44);
   const raRx = 2.15 * raK,
@@ -591,7 +598,13 @@ type AnchoredHeart = HeartModel & { _anchors?: AnchorsCached };
 /** Refit the calibrated profile from the case dimensions and its own adjoining structures. */
 export function atrialReferenceHeart(m: HeartModel): HeartModel {
   const { _anchors, ...dimensions } = m as AnchoredHeart;
-  return { ...dimensions, atrialVolumeReference: true };
+  const laShift = m.atrialVolumeReference ? 0 : (m.laDilationColumnShiftCm ?? 0);
+  return {
+    ...dimensions,
+    columnShiftCm: m.columnShiftCm + laShift,
+    laDilationColumnShiftCm: 0,
+    atrialVolumeReference: true,
+  };
 }
 
 export function anchorsCached(m: HeartModel): AnchorsCached {

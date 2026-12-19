@@ -92,7 +92,7 @@ describe('R46 · GPU/CAMUS-calibrated B-mode physics & 3D COLE THI elevation par
       assert.match(src, /float\s+laBoost\s*=\s*uElevK\s*==\s*0\.0\s*\?\s*LA_WALL_OBLIQUE\s*:\s*0\.0;/);
       assert.match(src, /laBoost\s*=\s*max\(laBoost,\s*CT_SEPTAL_DIFFUSE_GAIN\s*\*\s*ctSeptalWeight\);/);
     }
-    assert.match(GLSL_PASS_B_MAIN, /if\s*\(stId\s*!=\s*S_LA_WALL\s*&&\s*stId\s*!=\s*S_IAS\)/);
+    assert.match(GLSL_PASS_B_MAIN, /if\s*\(stId\s*!=\s*S_LA_WALL\s*&&\s*stId\s*!=\s*S_RA_WALL\s*&&\s*stId\s*!=\s*S_IAS\s*&&\s*stId\s*!=\s*S_PVEIN\)/);
   });
 
   it('excludes atrial walls from ventricular systolic CVIB while preserving LV myocardial CVIB', () => {

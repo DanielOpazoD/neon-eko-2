@@ -219,6 +219,7 @@ const SCALARS = [
   'RA_RESERVOIR',
   'RA_BODY_SCALE',
   'IAS_X',
+  'IAS_BOW_BIAS',
   'FOSSA_Y',
   'FOSSA_Z',
   'SVC_AX',
@@ -590,6 +591,7 @@ export function packScene(
   set('RA_RESERVOIR', A.raReservoir);
   set('RA_BODY_SCALE', heart.raBodyScale ?? 1);
   set('IAS_X', A.iasX);
+  set('IAS_BOW_BIAS', heart.atrialVolumeReference ? 0 : (heart.iasBowBiasCm ?? 0));
   set('FOSSA_Y', A.fossaY);
   set('FOSSA_Z', A.fossaZ);
   set('SVC_AX', A.svcA.x);

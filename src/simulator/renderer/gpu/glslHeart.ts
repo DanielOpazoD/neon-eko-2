@@ -27,10 +27,23 @@ float laEllipsoidZ(float z, float cz, float rz) {
 }
 bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
       float dHv = sdCapsule(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.4);
-      if (dIvc < 0.0) { setSample(s, T_BLOOD, dIvc, vec3(0.0, 0.0, 1.0), p, 0.0, S_IVC); return true; }
-      if (dIvc < 0.12 && dHv >= 0.0) { setSample(s, T_VESSEL, -min(dIvc, 0.12 - dIvc), vec3(0.0, 0.0, 1.0), p, 0.0, S_IVC); return true; }
-      if (dHv < 0.0) { setSample(s, T_BLOOD, dHv, vec3(0.0, 0.0, 1.0), p, 0.0, S_HV); return true; }
-      if (dHv < 0.03) { setSample(s, T_LIVER, -min(dHv, 0.03 - dHv), vec3(0.0, 0.0, 1.0), p, 0.0, S_HV); return true; }
+      if (dIvc < 0.0 || (dIvc < 0.12 && dHv >= 0.0)) {
+        vec3 ivcA = vec3(IVC_AX, IVC_AY, IVC_AZ);
+        vec3 ivcB = vec3(IVC_BX, IVC_BY, IVC_BZ);
+        vec3 ivcC = ivcB + vec3(IVC_HEPATIC_X, IVC_HEPATIC_Y, IVC_HEPATIC_Z);
+        vec3 nIvc = sdCapsule(p, ivcA, ivcB, 0.0) <= sdCapsule(p, ivcB, ivcC, 0.0)
+          ? capsuleNormal(p, ivcA, ivcB, vec3(0.0, 0.0, 1.0))
+          : capsuleNormal(p, ivcB, ivcC, vec3(0.0, 0.0, 1.0));
+        if (dIvc < 0.0) { setSample(s, T_BLOOD, dIvc, nIvc, p, 0.0, S_IVC); return true; }
+        setSample(s, T_VESSEL, -min(dIvc, 0.12 - dIvc), nIvc, p, 0.0, S_IVC);
+        return true;
+      }
+      if (dHv < 0.03) {
+        vec3 nHv = capsuleNormal(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), vec3(0.0, 0.0, 1.0));
+        if (dHv < 0.0) { setSample(s, T_BLOOD, dHv, nHv, p, 0.0, S_HV); return true; }
+        setSample(s, T_LIVER, -min(dHv, 0.03 - dHv), nHv, p, 0.0, S_HV);
+        return true;
+      }
   return false;
 }
 bool classifyHeart(vec3 p0, out Sample s) {
@@ -324,8 +337,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
     rzL = (zBottom - zTop) / 2.0;
     // decision 369: the fossa follows the base down and the septum bows toward the right atrium as the left fills
     float fo = length(vec2((y - FOSSA_Y) / 0.6, (z - FOSSA_Z - IAS_FOSSA_DESCENT_SHARE * zAnn) / 0.7));
-    float xIas = IAS_X - iasBow(fo, CONTRACTION);
-    float tIas = iasThickness(fo);
+    float iasBias = LA_FREE_WALL_CURVE > 0.5 ? IAS_BOW_BIAS : 0.0;
+    float xIas = IAS_X - iasBow(fo, CONTRACTION, iasBias);
+    float tIas = iasThickness(fo, LA_FREE_WALL_CURVE < 0.5 ? IAS_FOSSA_REF_CM : IAS_FOSSA_CM);
     // the septum's left face is flat; the fossa shapes its right side (decision 327)
     float xFace = xIas + IAS_LEFT_FACE_CM;
     // decision 341: beside the aortic root the body keeps its end-systolic size
@@ -452,7 +466,16 @@ bool classifyHeart(vec3 p0, out Sample s) {
       mouthLumen = leftAtrialMouthLumen(p, la, lr, bo, czL, rzL, colDist, compression);
     }
     if (dLaBody < LA_WALL_CM && x > xFace && mouthLumen >= 0.0) {
-      setSample(s, T_MYO, -min(dLaBody, LA_WALL_CM - dLaBody), vec3((x - la.x) / lr.x, (y - la.y) / lr.y, (z - czL) / rzL), p, 0.0, S_LA_WALL);
+      vec3 laN = vec3((x - la.x) / lr.x, (y - la.y) / lr.y, (z - czL) / rzL);
+      float laNl = length(laN);
+      if (laNl > 1e-6) laN /= laNl;
+      float wRoof = clamp(1.0 - (dLaBody - dome) / 0.06, 0.0, 1.0);
+      laN = mix(laN, vec3(0.0, 0.0, -1.0), wRoof);
+      float wPost = clamp(1.0 - (dLaBody - tPost) / 0.06, 0.0, 1.0);
+      laN = mix(laN, pn, wPost);
+      float wFree = clamp(1.0 - abs(dFreeLa - dLaBody) / 0.15, 0.0, 1.0) * (1.0 - max(wPost, wRoof));
+      float laMatScale = 1.0 + (boL - 1.0) * wFree;
+      setSample(s, T_MYO, -min(dLaBody, LA_WALL_CM - dLaBody), laN, laWallMaterial(p, la, laMatScale, zTop, zBottom), 0.0, S_LA_WALL);
       return true;
     }
     float zTopR = ra.z - rar.z + RA_ROOF_DESCENT_SHARE * TVZ;
@@ -545,16 +568,21 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dIvc = min(sdCapsule(p, vec3(IVC_AX, IVC_AY, IVC_AZ), vec3(IVC_BX, IVC_BY, IVC_BZ), IVC_R), sdCapsule(p, vec3(IVC_BX, IVC_BY, IVC_BZ), vec3(IVC_BX + IVC_HEPATIC_X, IVC_BY + IVC_HEPATIC_Y, IVC_BZ + IVC_HEPATIC_Z), IVC_R));
     vec2 dOC = vec2(x - TVS_CX, y - TVS_CY);
     float tvRingDist = length(dOC) - TVS_R / tvWarpScale(dOC);
-    if (!inSeptum && dFreeRaWall < 0.22 && septumPlane < 0.0 && dSvc >= 0.0 && dIvc >= 0.0 && dCs >= 0.0 && dRaa >= 0.0) {
+    bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > czR - 0.65 * rzR && z < czR + 0.5 && dFlatRa < dFreeRaWall;
+    float dRaWall = flatRaWall ? dFlatRa : dFreeRaWall;
+    if (!inSeptum && dRaWall < 0.22 && (dFreeRaWall < 0.22 || d > raLaMin) && septumPlane < 0.0 && dSvc >= 0.0 && dIvc >= 0.0 && dCs >= 0.0 && dRaa >= 0.0) {
       // no wall across the tricuspid orifice (decision 64): atrial blood up to the annular plane, ventricular past it
       // decision 219
       // decision 226
       float sepS = clamp((dOC.x / max(1e-6, length(dOC)) - RA_VESTIBULE_SEPTAL_COS) / RA_VESTIBULE_SEPTAL_RAMP, 0.0, 1.0);
-      if (z > czR && smin(dFreeRaWall, tvRingDist, 1e-3 + RA_VESTIBULE_UNION_CM * sepS) < 0.0 && d > raLaMin) {
+      if (dFreeRaWall < 0.22 && z > czR && smin(dFreeRaWall, tvRingDist, 1e-3 + RA_VESTIBULE_UNION_CM * sepS) < 0.0 && d > raLaMin) {
         setSample(s, T_BLOOD, dFreeRaWall - 0.22, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, z > TV_CZ + TVZ + tvOff ? S_RV_CAV : S_RA_CAV);
         return true;
       }
-      setSample(s, T_MYO, -min(dFreeRaWall, 0.22 - dFreeRaWall), vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), raWallMaterial(p, ra, freeX, boR, zTopR, zBotR), 0.0, S_RA_WALL);
+      float rnx = flatRaWall
+        ? (x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM)) > dCrossRa ? 1.0 : 0.0)
+        : (x - ra.x) / rar.x;
+      setSample(s, T_MYO, -min(dRaWall, 0.22 - dRaWall), vec3(rnx, (y - ra.y) / rar.y, (z - czR) / rzR), raWallMaterial(p, ra, freeX, boR, zTopR, zBotR), 0.0, S_RA_WALL);
       return true;
     }
     // the vestibule reaches the annulus, under a roof at the equator, with its wall rising from the ring (decision 379)
@@ -573,16 +601,24 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // the right atrial appendage (decision 323)
     // decision 335: the appendage keeps out of the septum and off the left atrial blood
     if (dRaa < 0.0 && !(nearRoot && (inSeptum || d <= raLaMin))) {
-      setSample(s, T_BLOOD, dRaa, vec3(0.0, 1.0, 0.0), p, 0.0, S_RAA);
+      vec3 nRaa = capsuleNormal(p, vec3(RAA_BX, RAA_BY, RAA_BZ), vec3(AV_CX + RAA_TIP_FROM_AV_X, AV_CY + RAA_TIP_FROM_AV_Y, AV_CZ + RAA_TIP_FROM_AV_Z), vec3(0.0, 1.0, 0.0));
+      setSample(s, T_BLOOD, dRaa, nRaa, p, 0.0, S_RAA);
       return true;
     }
     if (dRaa < LAA_WALL_CM) {
-      setSample(s, T_MYO, -min(dRaa, LAA_WALL_CM - dRaa), vec3(0.0, 1.0, 0.0), p, 0.0, S_RA_WALL);
+      vec3 nRaa = capsuleNormal(p, vec3(RAA_BX, RAA_BY, RAA_BZ), vec3(AV_CX + RAA_TIP_FROM_AV_X, AV_CY + RAA_TIP_FROM_AV_Y, AV_CZ + RAA_TIP_FROM_AV_Z), vec3(0.0, 1.0, 0.0));
+      setSample(s, T_MYO, -min(dRaa, LAA_WALL_CM - dRaa), nRaa, p, 0.0, S_RA_WALL);
       return true;
     }
     if (x <= xFace && x >= xFace - tIas && z < zAnn + 0.4 && dCs >= 0.0 && mouthLumen >= 0.0) {
       if (nearLaBody || (relL < 0.5 && sdEllipsoid(vec3(xIas, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR)) < 0.45)) {
-        setSample(s, T_MYO, -min(xFace - x, x - (xFace - tIas)), vec3(1.0, 0.0, 0.0), p, 0.0, S_IAS);
+        float iny = 0.0, inz = 0.0;
+        if (fo > 1e-4) {
+          float slope = iasBowSlope(fo, CONTRACTION, iasBias) / fo;
+          iny = slope * ((y - FOSSA_Y) / 0.36);
+          inz = slope * ((z - FOSSA_Z - IAS_FOSSA_DESCENT_SHARE * zAnn) / 0.49);
+        }
+        setSample(s, T_MYO, -min(xFace - x, x - (xFace - tIas)), vec3(1.0, iny, inz), vec3(x + IAS_X - xIas, y, z), 0.0, S_IAS);
         return true;
       }
     }
@@ -592,12 +628,13 @@ bool classifyHeart(vec3 p0, out Sample s) {
       vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + LAA_TIP_DY_CM, czL + 0.9);
       float lob = 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
       float dApp = sdCapsule(p, a0, a1, 0.55 * bo + lob);
-      if (dApp < 0.0) {
-        setSample(s, T_BLOOD, dApp, vec3(0.0, 1.0, 0.0), p, 0.0, S_LAA);
-        return true;
-      }
       if (dApp < LAA_WALL_CM) {
-        setSample(s, T_MYO, -min(dApp, LAA_WALL_CM - dApp), vec3(0.0, 1.0, 0.0), p, 0.0, S_LA_WALL);
+        vec3 nApp = capsuleNormal(p, a0, a1, vec3(0.0, 1.0, 0.0));
+        if (dApp < 0.0) {
+          setSample(s, T_BLOOD, dApp, nApp, p, 0.0, S_LAA);
+          return true;
+        }
+        setSample(s, T_MYO, -min(dApp, LAA_WALL_CM - dApp), nApp, p, 0.0, S_LA_WALL);
         return true;
       }
     }
@@ -613,16 +650,21 @@ bool classifyHeart(vec3 p0, out Sample s) {
       float pz = czL + dzN * rzL;
       if (sx > 0.0) t = veinOstiumAngle(t, la, ea, eb, pz);
       // decisions 330 and 337: a left vein's ostium stays on the atrium in front of the posterior wall plane (pulmonaryVeinSegment)
-      vec3 o = vec3(la.x + sx * ea * cos(t), la.y - eb * sin(t), pz);
+      float ox = sx < 0.0 && LA_FREE_WALL_CURVE > 0.5
+        ? rightVeinOstiumX(la.x, ea, t, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
+        : la.x + sx * ea * cos(t);
+      vec3 o = vec3(ox, la.y - eb * sin(t), pz);
       float pvY = pulmonaryVeinCourseY(i, compression);
-      float dPv = smax(sdCapsule(p, o, o + vec3(PV_COURSE[3 * i], pvY, PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2);
-      if (dPv < 0.0) {
-        setSample(s, T_BLOOD, dPv, vec3(0.0, -1.0, 0.0), p, 0.0, S_PVEIN);
-        return true;
-      }
-      // decision 370: the wall scatters as the atrial wall it continues
+      vec3 ePv = o + vec3(PV_COURSE[3 * i], pvY, PV_COURSE[3 * i + 2]);
+      float dPv = smax(sdCapsule(p, o, ePv, PV_RADIUS), 0.12 - colDist, 0.2);
       if (dPv < PV_WALL_CM) {
-        setSample(s, T_MYO, -min(dPv, PV_WALL_CM - dPv), vec3(0.0, -1.0, 0.0), p, 0.0, S_PVEIN);
+        vec3 nPv = capsuleNormal(p, o, ePv, vec3(0.0, -1.0, 0.0));
+        if (dPv < 0.0) {
+          setSample(s, T_BLOOD, dPv, nPv, p, 0.0, S_PVEIN);
+          return true;
+        }
+        // decision 370: the wall scatters as the atrial wall it continues
+        setSample(s, T_MYO, -min(dPv, PV_WALL_CM - dPv), nPv, p, 0.0, S_PVEIN);
         return true;
       }
     }
@@ -630,17 +672,27 @@ bool classifyHeart(vec3 p0, out Sample s) {
     {
       // decision 370: the cava's lumen keeps clear of the right pulmonary veins' by both walls
       float dSvcLumen = max(dSvc, PV_SVC_CLEARANCE_CM - rVeinDist);
-      if (dSvcLumen < 0.0) { setSample(s, T_BLOOD, dSvcLumen, vec3(0.0, 0.0, -1.0), p, 0.0, S_SVC); return true; }
-      if (dSvcLumen < 0.12) { setSample(s, T_VESSEL, -min(dSvcLumen, 0.12 - dSvcLumen), vec3(0.0, 0.0, -1.0), p, 0.0, S_SVC); return true; }
+      if (dSvcLumen < 0.12) {
+        vec3 sA = vec3(SVC_AX, SVC_AY, SVC_AZ);
+        vec3 sM = vec3(SVC_MX, SVC_MY, SVC_MZ);
+        vec3 sB = vec3(SVC_BX, SVC_BY, SVC_BZ);
+        vec3 nSvc = sdCapsule(p, sA, sM, SVC_R) <= sdCapsule(p, sM, sB, SVC_R)
+          ? capsuleNormal(p, sA, sM, vec3(0.0, 0.0, -1.0))
+          : capsuleNormal(p, sM, sB, vec3(0.0, 0.0, -1.0));
+        if (dSvcLumen < 0.0) { setSample(s, T_BLOOD, dSvcLumen, nSvc, p, 0.0, S_SVC); return true; }
+        setSample(s, T_VESSEL, -min(dSvcLumen, 0.12 - dSvcLumen), nSvc, p, 0.0, S_SVC);
+        return true;
+      }
       if (classifyInferiorCava(p, dIvc, s)) return true;
     }
     // coronary sinus (decision 321)
-    if (dCs < 0.0) {
-      setSample(s, T_BLOOD, dCs, vec3(0.0, -1.0, 0.0), p, 0.0, S_CS);
-      return true;
-    }
     if (dCs < CS_WALL_CM) {
-      setSample(s, T_VESSEL, -min(dCs, CS_WALL_CM - dCs), vec3(0.0, -1.0, 0.0), p, 0.0, S_CS);
+      vec3 nCs = coronarySinusNormal(p, la, lr, czL, rzL, zAnn);
+      if (dCs < 0.0) {
+        setSample(s, T_BLOOD, dCs, nCs, p, 0.0, S_CS);
+        return true;
+      }
+      setSample(s, T_VESSEL, -min(dCs, CS_WALL_CM - dCs), nCs, p, 0.0, S_CS);
       return true;
     }
   }

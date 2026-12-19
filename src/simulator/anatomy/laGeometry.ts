@@ -11,27 +11,69 @@ export const IAS_MUSCULAR_CM = 0.55;
  * great-vessel short axis cut 1.2 mm of membrane and 7.3 mm of limbus 5 mm apart. Over one half-axis, about 6.5 mm, the
  * right atrium's face turns without most of the corners it had over 4 mm (decision 384); by 2.2 the septum thins out of range.
  */
-export function iasThickness(fo: number): number {
+export function iasThickness(fo: number, fossaCm: number): number {
   const t = Math.min(
     1,
     Math.max(0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)),
   );
-  return IAS_FOSSA_CM + (IAS_MUSCULAR_CM - IAS_FOSSA_CM) * t * t * (3 - 2 * t);
+  return fossaCm + (IAS_MUSCULAR_CM - fossaCm) * t * t * (3 - 2 * t);
 }
-export const IAS_FOSSA_CM = 0.12;
+export const IAS_FOSSA_CM = 0.16;
+/** Legacy thin fossa membrane preserved exclusively for `atrialVolumeReference` (Rodero CT fit). */
+export const IAS_FOSSA_REF_CM = 0.12;
 export const IAS_FOSSA_EDGE_FROM = 0.8;
 export const IAS_FOSSA_EDGE_TO = 1.8;
 /**
  * How far (cm) the septum bows toward the right atrium at the fossa's centre (decision 369): with the ventricular
- * contraction, as the left atrium fills and its pressure rises over the right's (the v wave), fading to nothing by
- * IAS_BOW_REACH from the centre. A septum swings 2-5 mm a beat in healthy adults, and 10 mm or more is an aneurysm. It
- * stood still.
+ * contraction, as the left atrium fills and its pressure rises over the right's (the v wave), plus a signed
+ * hemodynamic baseline bias (`biasCm`: positive bows persistently into RA in elevated LAP/MS/MR/HFpEF; negative bows
+ * leftward into LA in pulmonary hypertension / elevated RAP > LAP), fading to nothing by IAS_BOW_REACH.
  */
 export const IAS_BOW_CM = 0.25;
 export const IAS_BOW_REACH = 1.8;
-export function iasBow(fo: number, contraction: number): number {
-  const t = Math.min(1, fo / IAS_BOW_REACH);
-  return IAS_BOW_CM * contraction * (1 - t * t * (3 - 2 * t));
+export function iasBow(fo: number, contraction: number, biasCm: number): number {
+  const reach = biasCm < 0 ? IAS_BOW_REACH * 2.35 : IAS_BOW_REACH;
+  const t = Math.min(1, fo / reach);
+  const swing = biasCm < 0 ? IAS_BOW_CM * 0.35 : IAS_BOW_CM;
+  return (swing * contraction + biasCm) * (1 - t * t * (3 - 2 * t));
+}
+/** Radial derivative d(iasBow)/d(fo) for the analytical interatrial septal surface normal. Shared with GLSL. */
+export function iasBowSlope(fo: number, contraction: number, biasCm: number): number {
+  const reach = biasCm < 0 ? IAS_BOW_REACH * 2.35 : IAS_BOW_REACH;
+  if (fo <= 0 || fo >= reach) return 0;
+  const t = fo / reach;
+  const swing = biasCm < 0 ? IAS_BOW_CM * 0.35 : IAS_BOW_CM;
+  return (-6 * (swing * contraction + biasCm) * t * (1 - t)) / reach;
+}
+/**
+ * Signed interatrial septal bowing baseline (cm, positive toward RA, negative leftward into LA) derived from
+ * resting chamber volumes, right atrial pressure, and mitral valve hemodynamics.
+ */
+export function iasBowBiasFromCase(
+  anatomy: { la: { volumeMl: number }; ra: { volumeMl: number }; pericardium: { tamponade: number } },
+  hemodynamics: {
+    rapMmHg: number;
+    mvEffectiveAreaCm2?: number;
+    regurgitation: { mr?: { eroaCm2: number } };
+  },
+): number {
+  const laVol = anatomy.la.volumeMl;
+  const raVol = anatomy.ra.volumeMl;
+  const rap = hemodynamics.rapMmHg;
+  // Right atrial pressure/volume overload (e.g. severe pulmonary hypertension): IAS bows leftward into LA.
+  if (rap >= 10 && raVol > laVol + 10) {
+    const excess = Math.min(1, (raVol - laVol - 10) / 30);
+    return -(0.125 + 0.035 * excess);
+  }
+  // Tamponade diastolic pressure equalization: mild neutral-to-leftward shift.
+  if (anatomy.pericardium.tamponade > 0.3 && rap >= 12) return -0.05;
+  // Left atrial pressure/volume overload (MS, severe MR, HFrEF, HFpEF, AS, HOCM): sustained rightward bowing into RA.
+  const volTerm = Math.max(0, (laVol - 56) / 44) * 0.11;
+  const msTerm = hemodynamics.mvEffectiveAreaCm2 !== undefined && hemodynamics.mvEffectiveAreaCm2 < 1.6 ? 0.06 : 0;
+  const mrEroa = hemodynamics.regurgitation.mr?.eroaCm2 ?? 0;
+  const mrTerm = mrEroa >= 0.25 ? 0.03 : 0;
+  const rapCounter = Math.max(0, (rap - 8) / 10) * 0.04;
+  return Math.max(0, Math.min(0.15, volTerm + msTerm + mrTerm - rapCounter));
 }
 /** Share of the mitral annulus's descent the fossa follows (decision 369), as the right atrial roof does (decision 149). */
 export const IAS_FOSSA_DESCENT_SHARE = 0.5;

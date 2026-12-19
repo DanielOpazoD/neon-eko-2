@@ -260,7 +260,8 @@ function designCourse(
     COLUMN_REFERENCE_CHEST_WALL_CM -
     (heart.columnShiftCm -
       (heart.posturalColumnShiftCm ?? 0) +
-      effusionPosteriorShiftCm(heart.anatomy.pericardium.effusionCm));
+      effusionPosteriorShiftCm(heart.anatomy.pericardium.effusionCm) +
+      (heart.laDilationColumnShiftCm ?? 0));
   const r3 = (v: Vec3) => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
   const key = [
     r3(rest),

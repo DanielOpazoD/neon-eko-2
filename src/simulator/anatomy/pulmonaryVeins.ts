@@ -8,10 +8,22 @@
  * flow sampler (`flowField.ts`) share this geometry.
  */
 
+import { IAS_LEFT_FACE_CM, IAS_X } from './laGeometry';
+
 /** Angle of each ostium on the atrial section, from the lateral (left) or medial (right) axis towards the posterior wall (rad). */
 export const PV_LEFT_SUP_T = 0.0;
 export const PV_LEFT_INF_T = 0.2;
 export const PV_RIGHT_T = 0.5;
+/** Minimum x offset (cm) of right pulmonary vein ostia relative to the interatrial septal face. */
+export const PV_RIGHT_IAS_MIN_OFFSET_CM = -0.08;
+/**
+ * Clamps a right pulmonary vein's ostial x coordinate so dilated atria never place the ostium deep inside
+ * the interatrial septum or right atrium while keeping the right superior PV visible in apical four-chamber.
+ * Shared with GLSL (`glslGenerated.ts`).
+ */
+export function rightVeinOstiumX(laX: number, a: number, t: number, xMin: number): number {
+  return Math.max(laX - a * Math.cos(t), xMin);
+}
 /**
  * Height of the two pairs on the atrium (fraction of its half length; negative towards the roof). The inferior pair
  * rose from 0.35 to 0.25 in decision 330: with the atrium's posterior wall on the column the volume fit draws the body
@@ -115,7 +127,10 @@ export function pulmonaryVeinSegment(
       if (R > Math.abs(C)) tt = Math.atan2(Q, P) - Math.acos(C / R);
     }
   }
-  const ox = la.x + sx * a * Math.cos(tt);
+  const ox =
+    sx < 0 && !atrialVolumeReference
+      ? rightVeinOstiumX(la.x, a, tt, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
+      : la.x + sx * a * Math.cos(tt);
   const oy = la.y - b * Math.sin(tt);
   out[0] = ox;
   out[1] = oy;

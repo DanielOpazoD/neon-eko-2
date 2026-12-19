@@ -96,6 +96,7 @@ import {
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
   LA_WALL_OBLIQUE,
+  IAS_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
@@ -723,7 +724,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
           !inHeart ||
           (s.structure !== Structure.LaWall &&
             s.structure !== Structure.RaWall &&
-            s.structure !== Structure.InteratrialSeptum)
+            s.structure !== Structure.InteratrialSeptum &&
+            s.structure !== Structure.PulmonaryVein)
         ) {
           sigma *= MYO_ANISO_FLOOR + (1 - MYO_ANISO_FLOOR) * nd * nd;
         }
@@ -761,6 +763,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const ctSeptal = s.ctSeptalWeight ? CT_SEPTAL_DIFFUSE_GAIN * s.ctSeptalWeight : 0;
         const boost = Math.max(LA_WALL_OBLIQUE, ctSeptal);
         sigma *= 1 + boost * grazing * grazing;
+      } else if (inHeart && s.structure === Structure.InteratrialSeptum) {
+        const grazing = Math.max(0, 1 - nd * nd);
+        sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
       }
       const isLvMyo =
         tissue === Tissue.Myocardium &&
@@ -923,7 +928,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (
         tissue === Tissue.Myocardium &&
         s.structure !== Structure.LaWall &&
-        s.structure !== Structure.InteratrialSeptum
+        s.structure !== Structure.RaWall &&
+        s.structure !== Structure.InteratrialSeptum &&
+        s.structure !== Structure.PulmonaryVein
       ) {
         const segId = s.segment;
         const segMotion =
@@ -1259,7 +1266,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
           !inH ||
           (q.structure !== Structure.LaWall &&
             q.structure !== Structure.RaWall &&
-            q.structure !== Structure.InteratrialSeptum)
+            q.structure !== Structure.InteratrialSeptum &&
+            q.structure !== Structure.PulmonaryVein)
         ) {
           const nd2 = sc > 0 ? 0.5 * nd * nd + 0.25 * ndP * ndP + 0.25 * ndM * ndM : nd * nd;
           sigma *= MYO_ANISO_FLOOR + (1 - MYO_ANISO_FLOOR) * nd2;
@@ -1304,6 +1312,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const ctSeptal = q.ctSeptalWeight ? CT_SEPTAL_DIFFUSE_GAIN * q.ctSeptalWeight : 0;
         const boost = Math.max(laOblique, ctSeptal);
         if (boost > 0) sigma *= 1 + boost * grazing * grazing;
+      } else if (cardiacB && q.structure === Structure.InteratrialSeptum) {
+        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        const grazing = Math.max(0, 1 - incidence);
+        if (centralPlane) sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
       }
       const isLvMyo =
         q.tissue === Tissue.Myocardium &&
@@ -1778,11 +1790,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
         sigma *= 1 + VALVE_SNAP_DIFFUSE_BOOST * vSnap;
       }
       // Myocardial Cyclic Variation of Integrated Backscatter (CVIB): mirrors GLSL_PASS_B_MAIN
-      // Left atrial walls (LaWall/IAS) fill during ventricular systole and are excluded so A2C/A4C ES LA borders stay crisp.
+      // Atrial walls & PV myocardial sleeves (LaWall/RaWall/IAS/PV) fill during ventricular systole and are excluded.
       if (
         tissue === Tissue.Myocardium &&
         s.structure !== Structure.LaWall &&
-        s.structure !== Structure.InteratrialSeptum
+        s.structure !== Structure.RaWall &&
+        s.structure !== Structure.InteratrialSeptum &&
+        s.structure !== Structure.PulmonaryVein
       ) {
         const segId = s.segment;
         const segMotion =

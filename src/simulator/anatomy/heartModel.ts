@@ -50,6 +50,8 @@ export interface HeartModel {
   anatomy: AnatomyConfig;
   /** Scale of the RA body at the case's maximal reservoir phase. */
   raBodyScale?: number;
+  /** Signed hemodynamic bowing baseline of the interatrial septum (cm; + toward RA, − leftward into LA). */
+  iasBowBiasCm?: number;
   /** Calibrated atrial profile used internally to fit the Rodero label volume and its motion. */
   atrialVolumeReference?: boolean;
   physiology: PhysiologyConfig;
@@ -76,6 +78,8 @@ export interface HeartModel {
   columnShiftCm: number;
   /** Postural/respiratory share of `columnShiftCm` (cm, 0 in left-lateral expiration) so aorticArch recovers true sternum depth. */
   posturalColumnShiftCm?: number;
+  /** Left-atrial dilation share of `columnShiftCm` (cm, >= 0) so aorticArch & Rodero stay exact. */
+  laDilationColumnShiftCm?: number;
   /** Shared age-dependent descending-aortic area strain, assigned by the case model builder. */
   descAortaAreaStrain: number;
   /**
@@ -95,6 +99,7 @@ export function createHeartModel(
   ivcCollapse = 0,
   columnShiftCm = 0,
   posturalColumnShiftCm = 0,
+  laDilationColumnShiftCm = 0,
 ): HeartModel {
   const lv = lvGeometryFromVolume(
     physiology.edvMl,
@@ -118,6 +123,7 @@ export function createHeartModel(
     ivcCollapse: Math.min(0.95, Math.max(0, ivcCollapse)),
     columnShiftCm,
     posturalColumnShiftCm,
+    laDilationColumnShiftCm,
     descAortaAreaStrain: 0,
     aorticOpening: 1,
     aorticClosureOpening: 0,

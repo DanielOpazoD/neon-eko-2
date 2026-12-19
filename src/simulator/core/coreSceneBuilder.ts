@@ -57,7 +57,15 @@ export function buildCoreScene(
   const cole = experimental.coleImage(input.imageFormation);
   const native = rodero?.heart === heart ? rodero : null;
   const movedDiaphragm = diaphragmAtRvScale(native?.diaphragm ?? thorax.diaphragmMap, heartPose.rvScale);
-  const activeThorax = movedDiaphragm === thorax.diaphragmMap ? thorax : { ...thorax, diaphragmMap: movedDiaphragm };
+  const baseThorax = movedDiaphragm === thorax.diaphragmMap ? thorax : { ...thorax, diaphragmMap: movedDiaphragm };
+  const activeThorax =
+    native && baseThorax.laDilationColumnShiftCm > 0
+      ? {
+          ...baseThorax,
+          columnShiftCm: baseThorax.columnShiftCm + baseThorax.laDilationColumnShiftCm,
+          laDilationColumnShiftCm: 0,
+        }
+      : baseThorax;
   return {
     heart: native?.vh.referenceHeart ?? heart,
     heartPose,

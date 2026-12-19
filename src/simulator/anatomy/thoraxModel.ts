@@ -50,6 +50,8 @@ export interface ThoraxModel {
   columnShiftCm: number;
   /** Postural/respiratory share of `columnShiftCm` relative to left-lateral expiration (0 in left-lateral expiration). */
   posturalColumnShiftCm: number;
+  /** Left-atrial anteroposterior dilation share of `columnShiftCm` (cm, >= 0) so aorticArch & Rodero recover true column depth. */
+  laDilationColumnShiftCm: number;
 }
 
 /**
@@ -127,12 +129,24 @@ export function effusionPosteriorShiftCm(effusionCm: number): number {
   return Math.max(0, effusionCm) * EFFUSION_POSTERIOR_SHIFT_RATIO;
 }
 
+/**
+ * Posterior column accommodation (cm) for left atrial anteroposterior enlargement beyond 4.0 cm:
+ * shifts the retrocardiac descending aorta/spine plane posteriorly together with `laPostD` so dilated atria
+ * (MS, HFrEF, HFpEF, MVP, HOCM, AS) expand organically in PLAX/A4C/A2C instead of clipping flat at 3.8 cm.
+ */
+export const LA_DILATION_REF_AP_CM = 4.0;
+export const LA_DILATION_COLUMN_SHARE = 0.35;
+export function laDilationColumnShiftCm(laApDiameterCm: number): number {
+  return Math.max(0, laApDiameterCm - LA_DILATION_REF_AP_CM) * LA_DILATION_COLUMN_SHARE;
+}
+
 export function createThoraxModel(
   habitus: BodyHabitusConfig,
   window: AcousticWindowConfig,
   patient: PatientState,
   ivcCollapsePct = 0,
   effusionCm = 0,
+  laApDiameterCm = 3.5,
 ): ThoraxModel {
   const ribRadius = Math.max(0.35, (habitus.ribSpacingCm - habitus.intercostalWidthCm) / 2);
   let lungShift = window.lungOverlapCm;
@@ -173,11 +187,12 @@ export function createThoraxModel(
   // started at the sector apex and could only be told apart when contraction pulled it away. Both were
   // reported from the app by a cardiologist ("the heart is too anterior", "the near field is missing").
   const effShift = effusionPosteriorShiftCm(effusionCm);
+  const laShift = laDilationColumnShiftCm(laApDiameterCm);
   const posturalColumnShiftCm = heartOffset.z - COLUMN_REFERENCE_HEART_Z_CM;
   heartOffset.z -= Math.max(0, chestWall - 0.8) + effShift;
-  // the same thicker wall, anterior effusion expansion, and postural/respiratory shift move the posterior column with the heart (decision 273)
+  // the same thicker wall, anterior effusion expansion, LA AP dilation, and postural/respiratory shift move the posterior column with the heart (decision 273)
   const baseColumnShiftCm = -(
-    Math.max(0, chestWall - 0.8) - Math.max(0, COLUMN_REFERENCE_CHEST_WALL_CM - 0.8) + effShift
+    Math.max(0, chestWall - 0.8) - Math.max(0, COLUMN_REFERENCE_CHEST_WALL_CM - 0.8) + effShift + laShift
   );
   const columnShiftCm =
     posturalColumnShiftCm === 0 ? baseColumnShiftCm : baseColumnShiftCm + posturalColumnShiftCm;
@@ -202,6 +217,7 @@ export function createThoraxModel(
     descAortaTopY: 6,
     columnShiftCm,
     posturalColumnShiftCm,
+    laDilationColumnShiftCm: laShift,
   };
 }
 
