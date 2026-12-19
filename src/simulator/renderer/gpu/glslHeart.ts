@@ -18,7 +18,8 @@ export { GLSL_HEART_CONSTANTS, GLSL_HEART_VALVES, GLSL_HEART_CHAMBERS };
 export const GLSL_HEART = `${GLSL_HEART_CONSTANTS}${GLSL_HEART_VALVES}${GLSL_HEART_CHAMBERS}
 float tricuspidRingDistance(vec3 p, vec3 center) {
   vec2 dq = p.xy - center.xy;
-  return sdTorusZ(vec3(center.xy + dq * tvWarpScale(dq), p.z - tvOffsetAt(p.xy)), center, TV_RING_R,
+  float phi = dot(dq, dq) > 1e-12 ? atan(dq.y, dq.x) : 0.0;
+  return sdTorusZ(vec3(center.xy + dq * tvWarpScale(dq), p.z - annulusOffset(phi, TVS_SADDLE_PHI, TVS_SADDLE, TVS_TILTC, TVS_TILTS, TVS_LIFT)), center, TV_RING_R,
                   0.09 * (1.0 - 0.25 * clamp(-dq.x / TV_RING_R, 0.0, 1.0)));
 }
 float laEllipsoidZ(float z, float cz, float rz) {
@@ -92,6 +93,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
   // end of rootCoordinates
 
   // ---------- valves ----------
+  // src/simulator/anatomy/classify/valves.ts: classifyValves
+  {
   {
     float dM, fr, qM;
     int lf;
@@ -121,18 +124,26 @@ bool classifyHeart(vec3 p0, out Sample s) {
   }
   if (AVC_OPEN < 1.0 && rootT > 0.0 && rootT < AVC_HCOMM && rootRr < rootR * 0.97) {
     vec2 band, rest;
+    float coaptOv = 0.0;
+    float coaptHalf = 0.0;
     float axialDistance = 1e3;
-    if (aorticContactBand(rootT, rootRr, rootPhi, band, rest)) axialDistance = max(max(band.x - rootT, rootT - band.y), 0.0);
-    if (axialDistance < AV_COAPT_HALF) {
+    if (aorticContactBand(rootT, rootRr, rootPhi, band, rest, coaptOv)) {
+      coaptHalf = aorticCoaptHalf(CUSP_T, coaptOv);
+      axialDistance = max(max(band.x - rootT, rootT - band.y), 0.0);
+    }
+    if (axialDistance < coaptHalf) {
       float n = CUSP_COUNT;
       float per = TWO_PI / n;
       float dphi = mod(mod(rootPhi - 0.5 - PI / n, per) + per, per);
       if (dphi > PI / n) dphi = per - dphi;
       float dist = length(vec2(rootRr * sin(dphi), axialDistance));
-      if (dist < AV_COAPT_HALF) {
+      if (dist < coaptHalf) {
         vec3 u = rootQ / max(rootRr, 1e-6);
-        setSample(s, T_VALVE, dist - AV_COAPT_HALF, cross(ax, u), avC + u * rest.x + ax * rest.y, 0.0, S_AV);
-        s.membraneCm = 2.0 * AV_COAPT_HALF;
+        float coaptCalc = AV_CALC > 0.0
+          ? AV_CALC * coaptOv * (0.2 + 0.55 * cuspCalciumPatch(0.45 * (rest.x / max(1e-4, rootR)), rootPhi, n))
+          : 0.0;
+        setSample(s, T_VALVE, dist - coaptHalf, cross(ax, u), avC + u * rest.x + ax * rest.y, coaptCalc, S_AV);
+        s.membraneCm = 2.0 * coaptHalf;
         return true;
       }
     }
@@ -147,7 +158,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       if (dd < t) {
         int o = PV_SEGS_BASE + i * 12 + min(1, int(floor(fr * 2.0))) * 6;
         vec3 d = vec3(P(o + 3), P(o + 4), P(o + 5));
-        setSample(s, T_VALVE, dd - t, cross(d, w), p, 0.0, S_PV);
+        setSample(s, T_VALVE, dd - t, cross(d, w), vec3(p.x, p.y, p.z - PV_Z), 0.0, S_PV);
         return true;
       }
     }
@@ -159,7 +170,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     vec3 c = vec3(TVS_CX, TVS_CY, TVS_CZ);
     float t = skirtDistance(p, c, TVS_R, TVS_ZONES_BASE, TVS_PROF_BASE, int(TVS_NZ + 0.5), TVS_CLOSED, TVS_BLEND, TVS_T, TVS_SADDLE, dS, fr, zn, nS);
     if (dS < t) {
-      setSample(s, T_VALVE, dS - t, nS, p, 0.0, int(P(TVS_ZONES_BASE + zn * 6 + 5) + 0.5));
+      vec3 tvMat = vec3(TV_CX, TV_CY, TV_CZ) + (p - c) * vec3(vec2(TV_R / TVS_R), 1.0);
+      setSample(s, T_VALVE, dS - t, nS, tvMat, 0.0, int(P(TVS_ZONES_BASE + zn * 6 + 5) + 0.5));
       return true;
     }
   }
@@ -190,8 +202,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     }
   }
   int bound = CHORD_BOUNDS_BASE;
-  if (all(greaterThanEqual(p, vec3(P(bound), P(bound+1), P(bound+2)))) &&
-      all(lessThanEqual(p, vec3(P(bound+3), P(bound+4), P(bound+5))))) {
+  if (p.x >= P(bound) && p.y >= P(bound+1) && p.z >= P(bound+2) &&
+      p.x <= P(bound+3) && p.y <= P(bound+4) && p.z <= P(bound+5)) {
     for (int i = 0; i < ${CHORD_SEGMENTS}; i++) {
       int o = CHORDAE_BASE + i * ${CHORD_STRIDE};
       vec3 ca = vec3(P(o), P(o + 1), P(o + 2)), cb = vec3(P(o + 3), P(o + 4), P(o + 5));
@@ -202,6 +214,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
       }
     }
   }
+  }
+  // end of classifyValves
 
 #ifndef VOLUME_HEART
   // over a volume heart only the valve apparatus above is asked for: the chambers below stay out of that variant, whose

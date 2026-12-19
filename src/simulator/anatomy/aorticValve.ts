@@ -32,6 +32,27 @@ export const AORTIC_ROOT_WALL_CM = 0.2;
 export const ROOT_ASC_T = 3.0;
 /** Half thickness of the coaptation surfaces of the closed valve (cm). */
 export const AV_COAPT_HALF = 0.02;
+
+/**
+ * Effective half-thickness (cm) of the apposed aortic coaptation fin from single-cusp thickness and
+ * lunule overlap (0..1): keeps calibrated `AV_COAPT_HALF` (0.20 mm half-width) on pliable valves and
+ * widens smoothly up to 0.48 mm half-width (~0.96 mm full closure line) in heavily calcified severe AS.
+ * Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function aorticCoaptHalf(thickness: number, overlap: number): number {
+  const ov = Math.max(0, Math.min(1, overlap));
+  const stiff = aorticStiffness(thickness);
+  return AV_COAPT_HALF + 0.028 * stiff * ov * ov;
+}
+
+/**
+ * Calcific stiffness factor (0 normal pliable cusps … 1 heavily calcified rigid AS cusps) from cusp thickness (cm).
+ * Zero for all non-AS cases (thickness ≤ 0.14 cm); 1.0 for severe calcific AS (0.25 cm).
+ * Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function aorticStiffness(thickness: number): number {
+  return Math.max(0, Math.min(1, (thickness - 0.14) / 0.1));
+}
 /** Normal cusp geometry (cm): effective height, coaptation height at the centre, commissure height, belly sag. */
 export const AV_EFFECTIVE_HEIGHT = 0.9;
 export const AV_COAPTATION_HEIGHT = 0.45;
@@ -180,7 +201,7 @@ export function aorticContactBand(
   t: number,
   r: number,
   phi: number,
-): { bottom: number; top: number; restR: number; restT: number } | null {
+): { bottom: number; top: number; restR: number; restT: number; overlap: number } | null {
   const closed = 1 - av.open;
   if (closed <= 0) return null;
   const hingeT = av.hComm - 0.1;
@@ -197,7 +218,7 @@ export function aorticContactBand(
   const overlap = Math.max(0, 1 - separation / Math.max(1e-6, av.thickness));
   if (overlap <= 0) return null;
   const contactTop = bottom + (top - bottom) * overlap * overlap * (3 - 2 * overlap);
-  return { bottom: closed * bottom + av.open * hingeT, top: closed * contactTop + av.open * hingeT, restR, restT };
+  return { bottom: closed * bottom + av.open * hingeT, top: closed * contactTop + av.open * hingeT, restR, restT, overlap };
 }
 
 const RN = [1, AV_LATERAL_PROFILE_RADIUS, 0.29, 0];
@@ -211,11 +232,20 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   const k = 1 - Math.sqrt(Math.max(0, 1 - Math.pow(aq, AV_CROWN_EXPONENT)));
   const tAtt = (av.hComm - 0.1) * k;
   const rw = rootRadiusAt(root, tAtt, phi) - 0.02;
-  const tTopOpen = av.hComm - 0.35 + 0.25 * aq * aq;
+  const stiff = aorticStiffness(av.thickness);
+  const tTopOpen = Math.max(tAtt, av.hComm - 0.35 - 0.32 * stiff + (0.25 - 0.14 * stiff) * aq * aq);
   const o = av.open;
   // open: at the cusp centre the cusp hangs from the annulus, tapering to AV_OPEN_EDGE_FRACTION of the annulus radius at
-  // the free edge; toward the commissures it lies on the sinus wall
+  // the free edge; toward the commissures it meets the sinus wall, preserving the natural triangular/stellate tricuspid
+  // shape while heavily calcified rigid AS cusps (stiff > 0) dome inward at lower height so canonical PSAX-AV cuts the
+  // true restricted stenotic orifice across systole instead of the wide basal funnel.
   const centreWeight = 1 - aq * aq;
+  const wallTop = rootRadiusAt(root, tTopOpen, phi) - AV_OPEN_WALL_GAP;
+  const hangTop = root.avR * AV_OPEN_EDGE_FRACTION;
+  const roTop = Math.min(wallTop, wallTop + (hangTop - wallTop) * centreWeight);
+  const tipR = roTop * o;
+  const uO = Math.min(1, o / 0.35);
+  const sOpen = stiff * uO * uO * (3 - 2 * uO);
   for (let i = 0; i < 4; i++) {
     const rn = RN[i]!;
     // closed: belly toward the ventricle at the cusp centre, rising to the edge of the coaptation surfaces toward the commissures
@@ -224,13 +254,17 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     const rc = rw * rn,
       tc = tMid + (edge - tMid) * k;
     const f = i / 3;
-    const to = tAtt + (tTopOpen - tAtt) * f;
+    const fT = f - 0.6 * stiff * f * (1 - f);
+    const to = tAtt + (tTopOpen - tAtt) * fT;
     const wallR = rootRadiusAt(root, to, phi) - AV_OPEN_WALL_GAP;
     const hangR = root.avR * (1 - (1 - AV_OPEN_EDGE_FRACTION) * f);
     const ro = Math.min(wallR, wallR + (hangR - wallR) * centreWeight);
+    let r = rc + (ro - rc) * o;
+    if (sOpen > 0 && i === 2) r = r + (Math.min(r, tipR + 0.005) - r) * (0.95 * sOpen);
+    if (sOpen > 0 && i === 1) r = r + (Math.min(r, tipR + 0.14) - r) * (0.62 * sOpen);
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
-    prof[i * 2] = rc + (ro - rc) * o;
+    prof[i * 2] = r;
     prof[i * 2 + 1] = tc + (to - tc) * o;
   }
 }
@@ -333,7 +367,9 @@ export function cuspHalfThickness(
   const uTip = Math.max(0, Math.min(1, (f - 0.7) / 0.3));
   const uCen = Math.max(0, 1 - (a / 0.34) * (a / 0.34));
   const arantius = 0.022 * uTip * uTip * (3 - 2 * uTip) * uCen * uCen;
-  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (0.4 + 0.6 * w);
+  const stiff = aorticStiffness(thickness);
+  const commFloor = 0.4 + 0.4 * stiff;
+  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (commFloor + (1 - commFloor) * w);
 }
 
 /** Azimuths per half sector in the orifice integral: within 0.01 % of the converged area above 0.05 cm² on the 12 cases' roots. */

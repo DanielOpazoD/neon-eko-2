@@ -2,8 +2,7 @@ import type { HeartPose } from '../heartPose';
 import { CHORD_STRIDE } from '../chordae';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdSegmentChain, sdTorusZ, type ChainHit } from '../sdf';
-import { fastAtan2 } from '@/core/noise';
-import { aorticContactBand, aorticCuspDistance, aorticHit, cuspCalciumPatch, AV_COAPT_HALF } from '../aorticValve';
+import { aorticCoaptHalf, aorticContactBand, aorticCuspDistance, aorticHit, cuspCalciumPatch } from '../aorticValve';
 import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM, mitralAnnulusDistance, mitralDistance, mitralHit, mitralLeafletCalcium } from '../mitralValve';
 import { TWO_PI, skirtDistance, skirtHit, skirtOffset, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
@@ -19,7 +18,7 @@ function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: 
   return sdTorusZ(
     q[0] + (x - q[0]) * wr,
     q[1] + (y - q[1]) * wr,
-    z - skirtOffset(V.tv, fastAtan2(y - q[1], x - q[0])),
+    z - skirtOffset(V.tv, Math.atan2(y - q[1], x - q[0])),
     q[0],
     q[1],
     q[2],
@@ -91,32 +90,40 @@ export function classifyValves(c: ClassifyCtx): boolean {
   // valve and were 0.8 mm thick: a long bright line through the middle of the closed valve in PLAX.
   if (V.aortic.open < 1 && rootT > 0 && rootT < V.aortic.hComm && rootRr < rootR * 0.97) {
     const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, rootPhi);
+    const coaptHalf = band ? aorticCoaptHalf(V.aortic.thickness, band.overlap) : 0;
     const axialDistance = band ? Math.max(band.bottom - rootT, rootT - band.top, 0) : Infinity;
-    if (band && axialDistance < AV_COAPT_HALF) {
+    if (band && axialDistance < coaptHalf) {
       const n = V.cuspCount;
       let dphi = (((rootPhi - 0.5 - Math.PI / n) % (TWO_PI / n)) + TWO_PI / n) % (TWO_PI / n);
       if (dphi > Math.PI / n) dphi = TWO_PI / n - dphi;
       const dist = Math.hypot(rootRr * Math.sin(dphi), axialDistance);
-      if (dist < AV_COAPT_HALF) {
+      if (dist < coaptHalf) {
         // the surface normal is tangential (the band contains the axis and the radial direction)
         const ux = rootQx / (rootRr || 1),
           uy = rootQy / (rootRr || 1),
           uz = rootQz / (rootRr || 1);
         const ax = A.avAxis;
+        const calcium = m.anatomy.aorticValve.calcification;
+        const coaptCalc =
+          calcium > 0
+            ? calcium *
+              band.overlap *
+              (0.2 + 0.55 * cuspCalciumPatch(0.45 * (band.restR / Math.max(1e-4, rootR)), rootPhi, n))
+            : 0;
         setSample(
           out,
           Tissue.Valve,
-          dist - AV_COAPT_HALF,
+          dist - coaptHalf,
           ax.y * uz - ax.z * uy,
           ax.z * ux - ax.x * uz,
           ax.x * uy - ax.y * ux,
           A.avCenter.x + ux * band.restR + ax.x * band.restT,
           A.avCenter.y + uy * band.restR + ax.y * band.restT,
           A.avCenter.z + uz * band.restR + ax.z * band.restT,
-          0, // Focal calcium belongs to the cusp belly classified above.
+          coaptCalc,
           Structure.AorticValve,
         );
-        out.membraneCm = 2 * AV_COAPT_HALF;
+        out.membraneCm = 2 * coaptHalf;
         return true;
       }
     }
@@ -160,7 +167,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
           dx * wy - dy * wx,
           x,
           y,
-          z,
+          z - hp.pvZ,
           0,
           Structure.PulmonaryValve,
         );
@@ -170,8 +177,9 @@ export function classifyValves(c: ClassifyCtx): boolean {
   }
   // tricuspid leaflets (anterior, septal, posterior)
   {
-    const t = skirtDistance(x, y, z, V.tv);
+    const t = skirtDistance(x, y, z, V.tv, Boolean(m.atrialVolumeReference));
     if (skirtHit.d < t) {
+      const scale = A.tvR / V.tv.R;
       setSample(
         out,
         Tissue.Valve,
@@ -179,9 +187,9 @@ export function classifyValves(c: ClassifyCtx): boolean {
         skirtHit.nx,
         skirtHit.ny,
         skirtHit.nz,
-        x,
-        y,
-        z,
+        A.tvCenter.x + (x - V.tv.cx) * scale,
+        A.tvCenter.y + (y - V.tv.cy) * scale,
+        A.tvCenter.z + z - V.tv.cz,
         0,
         V.tv.zones[skirtHit.zone]!.structure,
       );

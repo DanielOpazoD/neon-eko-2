@@ -51,22 +51,26 @@ export function extractEndocardialWall(
     const fraction = maxDeviationCm === undefined ? 1 : Math.min(1, maxDeviationCm / (Math.hypot(dx, dy) || 1));
     return { x: p.x + fraction * dx, y: p.y + fraction * dy };
   });
-  const nearest = (p: Point) => {
+  const nearest = (p: Point, farFrom?: Point) => {
     let best = 0,
-      dist = Infinity;
+      dist = Infinity,
+      farDist = -Infinity;
     for (let i = 0; i < n; i++) {
       const q = ring[i]!,
         d = (p.x - q.x) ** 2 + (p.y - q.y) ** 2;
-      if (d < dist) {
+      const f = farFrom ? (farFrom.x - q.x) ** 2 + (farFrom.y - q.y) ** 2 : 0;
+      if (d < dist - 1e-9 || (Math.abs(d - dist) <= 1e-9 && f > farDist)) {
         best = i;
         dist = d;
+        farDist = f;
       }
     }
     return best;
   };
-  const first = nearest(hinges[0]),
-    last = nearest(hinges[1]),
-    top = nearest(apexOrRoof);
+  const midHinge = { x: 0.5 * (hinges[0].x + hinges[1].x), y: 0.5 * (hinges[0].y + hinges[1].y) };
+  const first = nearest(hinges[0], hinges[1]),
+    last = nearest(hinges[1], hinges[0]),
+    top = nearest(apexOrRoof, midHinge);
   if (first === last) return [];
   const forward = (top - first + n) % n <= (last - first + n) % n;
   const wall = [ring[first]!];

@@ -90,7 +90,6 @@ import {
   PV_SUP_Z,
 } from '@/simulator/anatomy/pulmonaryVeins';
 import {
-  AV_COAPT_HALF,
   ROOT_ASC_T,
   ROOT_EXCURSION,
   ROOT_SINUS_T,
@@ -183,7 +182,6 @@ const float ROOT_SINUS_T = ${f(ROOT_SINUS_T)};
 const float LVOT_TAPER_CM = ${f(LVOT_TAPER_CM)};
 const float ROOT_STJ_T = ${f(ROOT_STJ_T)};
 const float ROOT_ASC_T = ${f(ROOT_ASC_T)};
-const float AV_COAPT_HALF = ${f(AV_COAPT_HALF)};
 const float ROOT_EXCURSION = ${f(ROOT_EXCURSION)};
 const float AV_PHI0 = ${f(AV_PHI0)};
 const float AV_LATERAL_COAPTATION_HEIGHT = ${f(AV_LATERAL_COAPTATION_HEIGHT)};

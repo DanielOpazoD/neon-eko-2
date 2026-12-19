@@ -93,6 +93,7 @@ import { ctx, type ClassifyCtx } from '@/simulator/anatomy/classify/context';
 import { classifyLeftVentricle } from '@/simulator/anatomy/classify/leftVentricle';
 import { parietalSacDistance } from '@/simulator/anatomy/classify/pericardium';
 import { classifyRightVentricle } from '@/simulator/anatomy/classify/rightVentricle';
+import { classifyValves } from '@/simulator/anatomy/classify/valves';
 import {
   pulmonaryTrunkDistance,
   pulmonaryTrunkEpiDistance,
@@ -154,7 +155,8 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
  *     to it, and the two lines that pass it on are held as written (HELD_AS_WRITTEN);
  *   - the point after the swing, the bounding sphere and the posterior column (classifyChambers): run;
  *   - the aortic root's coordinates (rootCoordinates): run, its atan bound to fastAtan2 as root.ts reads it;
- *   - the valves: in the browser only (CLASSIFY_HEART_BLOCKS says why);
+ *   - the valves (classifyValves): run in Node across all 7 valve sub-blocks (mitral, aortic cusps & coaptation,
+ *     pulmonary, tricuspid skirt, annuli, chordae);
  *   - the azimuth, `float az = atan(y, x)`: held as written; the runs after it are given the CPU's, fastAtan2's;
  *   - the left ventricle, the aortic root with the LVOT and the aortomitral curtain, the atria with their appendages,
  *     septum, veins, venae cavae and coronary sinus, the right ventricle with its outflow tract, and the pericardium
@@ -194,7 +196,7 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
  * - the shader functions with an original that no annotation names: ahaSegment (lvGeometry.ts), skinZ, leftLungBorderX,
  *   ribCenterY (thoraxModel.ts); rootRadiusAt, mvHingeHeight, mvInflowTaper and tvWarpScale (valveSkirt.ts
  *   skirtWarpScale, which tvInflowSdf's mirror binds) run inside the classifier's runs;
- * - the classifier's valves and the aortic extension (above).
+ * - the classifier's aortic extension (above).
  * Pass D1 of the Doppler programs holds the mirrors of the console's power on the colour (colorDoppler.ts
  * colorDepthSnrFactor, colorPowerRefDepthCm, colorPowerHeadroom, colorSignalPowerAt; decision 361), annotated and evaluated
  * with the scalar ones.
@@ -222,11 +224,7 @@ const CLASSIFY_HEART_BLOCKS: Record<string, { section?: string; state: 'run' | {
   rootCoordinates: { section: 'aortic root coordinates', state: 'run' },
   classifyValves: {
     section: 'valves',
-    state: {
-      browser:
-        'not annotated: its tricuspid skirt reads the azimuth with atan where valveSkirt.ts skirtDistance uses fastAtan2, ' +
-        'its mitral leaflets read theirs exactly on both sides, and a binding of atan replaces it for the whole run',
-    },
+    state: 'run',
   },
   classifyLeftVentricle: { section: 'LV cavity & wall', state: 'run' },
   classifyAorticRoot: { section: 'aortic root / LVOT', state: 'run' },
@@ -399,6 +397,10 @@ const FRAME_CASES = [
   'inferior-rwma',
   'pulmonary-hypertension-rv',
   'normal-excellent-window',
+  'aortic-stenosis-severe',
+  'hocm-sam',
+  'mvp-primary-mr',
+  'mitral-stenosis-severe',
 ];
 let framesCache: Frame[] | undefined;
 function frames(): Frame[] {
@@ -594,10 +596,18 @@ const STRUCTURE_NAMES = new Map<number, string>([
   [Structure.PulmonaryArtery, 'PulmonaryArtery'],
   [Structure.ModeratorBand, 'ModeratorBand'],
   [Structure.RvPapillary, 'RvPapillary'],
+  [Structure.MitralAnterior, 'MitralAnterior'],
+  [Structure.MitralPosterior, 'MitralPosterior'],
+  [Structure.AorticValve, 'AorticValve'],
+  [Structure.PulmonaryValve, 'PulmonaryValve'],
+  [Structure.TricuspidValve, 'TricuspidValve'],
+  [Structure.MitralAnnulus, 'MitralAnnulus'],
+  [Structure.TricuspidAnnulus, 'TricuspidAnnulus'],
+  [Structure.Chordae, 'Chordae'],
 ]);
 const structureName = (s: number): string => STRUCTURE_NAMES.get(s) ?? String(s);
 /** A GLSL `Sample` as the translation leaves it. */
-type GlslSample = Record<'tissue' | 'structure' | 'segment' | 'sdf' | 'extra' | 'transmural' | 'scar', number> & Record<'n' | 'm', number[]>;
+type GlslSample = Record<'tissue' | 'structure' | 'segment' | 'sdf' | 'extra' | 'transmural' | 'scar' | 'membraneCm', number> & Record<'n' | 'm', number[]>;
 /**
  * How far the GLSL sample of a labelled point is from the CPU's over setSample's fields (Infinity when it labels the
  * point otherwise), and what is wrong beyond MIRROR_TOLERANCE.
@@ -608,12 +618,12 @@ function sampleDifference(cpu: TissueSample, s: GlslSample): { deviation: number
       deviation: Infinity,
       problem: `CPU structure ${cpu.structure} tissue ${cpu.tissue} segment ${cpu.segment}, GLSL ${s.structure} ${s.tissue} ${s.segment}`,
     };
-  const cpuValues = [cpu.sdf, cpu.nx, cpu.ny, cpu.nz, cpu.mx, cpu.my, cpu.mz, cpu.extraReflect, cpu.transmural, cpu.scar];
-  const glslValues = [s.sdf, ...s.n, ...s.m, s.extra, s.transmural, s.scar];
+  const cpuValues = [cpu.sdf, cpu.nx, cpu.ny, cpu.nz, cpu.mx, cpu.my, cpu.mz, cpu.extraReflect, cpu.transmural, cpu.scar, cpu.membraneCm ?? 0];
+  const glslValues = [s.sdf, ...s.n, ...s.m, s.extra, s.transmural, s.scar, s.membraneCm ?? 0];
   const deviation = mirrorDeviation(cpuValues, glslValues);
   return deviation <= MIRROR_TOLERANCE
     ? { deviation }
-    : { deviation, problem: `${structureName(cpu.structure)}: CPU sdf, n, m, extra, transmural, scar ${show(cpuValues)}, GLSL ${show(glslValues)}` };
+    : { deviation, problem: `${structureName(cpu.structure)}: CPU sdf, n, m, extra, transmural, scar, mem ${show(cpuValues)}, GLSL ${show(glslValues)}` };
 }
 /** How far a value a run leaves is from the CPU's: a bool 0 or Infinity, numbers as mirrorDeviation (NaN: Infinity). */
 const valueDeviation = (cpu: unknown, glsl: unknown): number => {
@@ -643,6 +653,7 @@ const RUN_OUTPUTS: Record<string, Record<string, (c: ClassifyCtx) => unknown>> =
     inRootLumen: (c) => c.inRootLumen,
     inOutflowLumen: (c) => c.inOutflowLumen,
   },
+  classifyValves: {},
   classifyLeftVentricle: {
     levelFrac: (c) => c.levelFrac,
     n0: (c) => [c.nx0, c.ny0, c.nz0],
@@ -667,6 +678,7 @@ const RUN_OUTPUTS: Record<string, Record<string, (c: ClassifyCtx) => unknown>> =
 };
 /** The CPU's blocks the runs after classifyChambers and rootCoordinates are compared with, each on the CPU's context. */
 const CPU_BLOCKS: Record<string, (c: ClassifyCtx) => boolean> = {
+  classifyValves,
   classifyLeftVentricle,
   classifyAorticRoot,
   classifyAtria,
@@ -703,7 +715,7 @@ function glslClassifier(runs: Runs, p0: number[], vascularDistance: number): { l
   for (const name of BEFORE_SAC) {
     if (name === 'classifyLeftVentricle') known.az = fastAtan2(known.y as number, known.x as number);
     // a sample of its own for each run (a runner reads its inputs from what it is given, and writes only the sample)
-    known.s = {};
+    known.s = { membraneCm: 0 };
     const run = runs[name]!(known);
     left[name] = run;
     if (run.returned !== undefined) return { left, stop: name };
@@ -870,16 +882,19 @@ test('the GLSL classifier before the sac runs as classify.ts and its blocks do: 
       compare(at, 'rootCoordinates', false, out, glsl.left.rootCoordinates!);
       if ((ctx.rootT as number) > -90) labelled.set('rootCoordinates along the root', (labelled.get('rootCoordinates along the root') ?? 0) + 1);
       ctx.aaOuter = aorta.sdf;
-      for (const name of ['classifyLeftVentricle', 'classifyAorticRoot', 'classifyAtria']) {
+      for (const name of ['classifyValves', 'classifyLeftVentricle', 'classifyAorticRoot', 'classifyAtria']) {
         const run = glsl.left[name];
         if (!run) break;
+        cpuOut[name]!.membraneCm = 0;
         ctx.out = cpuOut[name]!;
         const hit = CPU_BLOCKS[name]!(ctx);
         compare(at, name, hit, cpuOut[name]!, run);
         if (hit || run.returned !== undefined) break;
       }
       // the right ventricle on every point, whichever block before it labels the point: its run reads only the point
-      // and the azimuth, and so does rightVentricle.ts
+      // and the azimuth, and so does rightVentricle.ts (when classifyValves returned early, classifyLeftVentricle did
+      // not run yet to refresh ctx.az)
+      ctx.az = fastAtan2(ctx.y, ctx.x);
       const rv = glsl.left.classifyRightVentricle ?? runs.classifyRightVentricle!({ ...pre.values, az: fastAtan2(pre.values.y as number, pre.values.x as number), s: {} });
       ctx.out = cpuOut.classifyRightVentricle!;
       compare(at, 'classifyRightVentricle', classifyRightVentricle(ctx), cpuOut.classifyRightVentricle!, rv);

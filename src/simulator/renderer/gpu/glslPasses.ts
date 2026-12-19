@@ -83,7 +83,7 @@ float heteroDb(int t) {
 float grainAbove(float g) { return g > GRAIN_THRESHOLD ? (g - GRAIN_THRESHOLD) / (1.0 - GRAIN_THRESHOLD) : 0.0; }
 
 // incoherent backscatter σ and coherent interface echo of a classified sample, before attenuation
-void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float ctSeptalWeight, float sc, out float sigma, out float specular) {
+void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float ctSeptalWeight, float sc, bool isCoapt, out float sigma, out float specular) {
   vec4 props = uTissue[tissue];
   sigma = props.x;
   bool applyMyoIb = false;
@@ -132,12 +132,17 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       incidence = mix(incidence, 1.0, mitralInsertionShare(m.z) * softMitralAnnulusShare(MV_CALC));
     float grazing = max(0.0, 1.0 - incidence);
     float g2 = grazing * grazing;
+    float avOpenRaw = clamp(AV_OPEN, 0.0, 1.0);
     float avGrazing = uElevK == 0.0 && structure == S_AV
-      ? AV_GRAZING_DIFFUSE_BOOST * clamp(AV_OPEN, 0.0, 1.0) * g2 * g2 : 0.0;
+      ? AV_GRAZING_DIFFUSE_BOOST * (isCoapt ? max(AV_CLOSED_GRAZING_FLOOR, avOpenRaw) : avOpenRaw) * g2 * g2 : 0.0;
     float mvGrazing = uElevK == 0.0 && (structure == S_MV_ANT || structure == S_MV_POST)
       ? MV_GRAZING_DIFFUSE_BOOST * clamp(MVL_OPEN, 0.0, 1.0) * g2 * g2 : 0.0;
+    float tvGrazing = uElevK == 0.0 && structure == S_TV
+      ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
+    float pvGrazing = uElevK == 0.0 && structure == S_PV
+      ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
     sigma *= rightWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
-                       : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing + mvGrazing;
+                       : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing + mvGrazing + tvGrazing + pvGrazing;
     if (annulus) {
       float soft = softMitralAnnulusShare(MV_CALC);
       sigma = mix(sigma, mitralAnnulusBackscatter(sdf, uTissue[T_MYO].x, props.x), soft);
@@ -303,7 +308,7 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
   }
   float sigma, specular;
-  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, s.ctSeptalWeight, sc, sigma, specular);
+  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, s.ctSeptalWeight, sc, s.membraneCm > 0.0, sigma, specular);
   // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
   vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
   // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills (decision 147)

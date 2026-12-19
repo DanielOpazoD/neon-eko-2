@@ -273,6 +273,7 @@ const SCALARS = [
   'MVL_T',
   'MVL_OPEN',
   'MVL_SAM',
+  'MVL_REF',
   'MVL_INFLOW_SLOPE',
   'MVL_INFLOW_DEPTH',
   'MVL_A_FOCUS',
@@ -657,6 +658,7 @@ export function packScene(
   set('MVL_T', mv.thickness);
   set('MVL_OPEN', mv.open);
   set('MVL_SAM', mv.samBlend);
+  set('MVL_REF', mv.reference ? 1 : 0);
   set('MVL_INFLOW_SLOPE', mv.inflowSlope);
   set('MVL_INFLOW_DEPTH', mv.inflowDepth);
   for (const [prefix, L] of [

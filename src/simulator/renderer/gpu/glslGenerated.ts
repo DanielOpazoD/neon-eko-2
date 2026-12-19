@@ -287,6 +287,26 @@ float appendageScale(float booster, float reservoir, float contraction) {
   float res = 1.0 - (1.0 - reservoir) * RAA_PASSIVE_SHARE;
   return (1.0 - (1.0 - booster) * RAA_BOOSTER_GAIN) * (res + (1.0 - res) * contraction);
 }
+// src/simulator/anatomy/mitralValve.ts: mitralSegOpenness
+float mitralSegOpenness(float open, float sam, float q, float seg) {
+  float segW = seg < 0.5 ? 0.24 : (seg < 1.5 ? 0.76 : 1.0);
+  return max(open, sam * (1.0 - q * q) * segW);
+}
+// src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
+float mitralClosedArchCm(float tent, float seg) {
+  if (tent >= 0.0 || seg >= 1.5) return 0.0;
+  return tent * (seg < 0.5 ? 0.4 : 0.48);
+}
+// src/simulator/anatomy/aorticValve.ts: aorticStiffness
+float aorticStiffness(float thickness) {
+  return max(0.0, min(1.0, (thickness - 0.14) / 0.1));
+}
+// src/simulator/anatomy/aorticValve.ts: aorticCoaptHalf
+float aorticCoaptHalf(float thickness, float overlap) {
+  float ov = max(0.0, min(1.0, overlap));
+  float stiff = aorticStiffness(thickness);
+  return AV_COAPT_HALF + 0.028 * stiff * ov * ov;
+}
 // src/simulator/anatomy/laGeometry.ts: iasThickness
 float iasThickness(float fo, float fossaCm) {
   float t = min(1.0, max(0.0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)));
@@ -624,7 +644,9 @@ float cuspHalfThickness(float thickness, float frac, float w, float aq) {
   float uTip = clamp((f - 0.7) / 0.3, 0.0, 1.0);
   float uCen = max(0.0, 1.0 - (a / 0.34) * (a / 0.34));
   float arantius = 0.022 * uTip * uTip * (3.0 - 2.0 * uTip) * uCen * uCen;
-  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (0.4 + 0.6 * w);
+  float stiff = aorticStiffness(thickness);
+  float commFloor = 0.4 + 0.4 * stiff;
+  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (commFloor + (1.0 - commFloor) * w);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: interfaceEcho
 float interfaceEcho(float absSdf, float nd, float dr) {
