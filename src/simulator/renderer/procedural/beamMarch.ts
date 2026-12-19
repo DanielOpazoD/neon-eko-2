@@ -1,9 +1,10 @@
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
-import { Tissue } from '@/simulator/anatomy/tissue';
+import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
 import type { LineKernels } from '../acoustic/psf';
 import {
+  atrialMyoShadowGain,
   ATTEN_NP_PER_DB,
   BEAM_ATTEN_MAX_LINES,
   beamAttenWindowLines,
@@ -187,6 +188,7 @@ export function beamMarch(
   } | null = null,
   spatialCompound = 0,
   lungShare: Float32Array | null = null,
+  atrialShadow: { st: Uint8Array; lineDhz: Float32Array } | null = null,
 ): void {
   const { lines, samples } = spec;
   const n = lines * samples;
@@ -331,17 +333,31 @@ export function beamMarch(
       transmission = Math.max(TRANSMISSION_FLOOR, drop * tr[i]!);
       tr[i] = transmission;
       let loss = 0;
+      const softAt = soft;
       if (clutter) {
         if (clutter.heart[i] && wall < 0) wall = Math.min(1, transmission / soft);
         loss = clutterLoss(transmission, soft, wall);
         soft *= softStep;
         if (soft < TRANSMISSION_FLOOR) soft = TRANSMISSION_FLOOR;
       }
+      const stId = atrialShadow ? atrialShadow.st[i]! : 0;
+      const trEcho =
+        atrialShadow &&
+        clutter &&
+        (stId === Structure.LaWall || stId === Structure.RaWall || stId === Structure.InteratrialSeptum)
+          ? transmission *
+            atrialMyoShadowGain(
+              transmission,
+              softAt,
+              atrialShadow.lineDhz[li]!,
+              lungShare ? lungShare[i]! : 0,
+            )
+          : transmission;
       for (let k = 0; k < looks; k++) {
         re[k * n + i] =
-          re[k * n + i]! * transmission + (clutter ? clutter.re[k * n + i]! * loss : 0);
+          re[k * n + i]! * trEcho + (clutter ? clutter.re[k * n + i]! * loss : 0);
         im[k * n + i] =
-          im[k * n + i]! * transmission + (clutter ? clutter.im[k * n + i]! * loss : 0);
+          im[k * n + i]! * trEcho + (clutter ? clutter.im[k * n + i]! * loss : 0);
       }
     }
   }

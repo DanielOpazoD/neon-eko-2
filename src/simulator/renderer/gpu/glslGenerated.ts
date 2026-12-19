@@ -674,6 +674,22 @@ float myoCvibAniso(float longAxisCos) {
   float c = a > 0.0 ? (a < 1.0 ? a : 1.0) : 0.0;
   return 1.0 - (1.0 - MYO_CVIB_APICAL_RETAIN) * c * c;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: atrialMyoShadowGain
+float atrialMyoShadowGain(float transmission, float softTransmission, float longAxisCos, float lungShare) {
+  if (!(transmission > ATRIAL_SHADOW_TR_MIN) || !(softTransmission > transmission) || !(lungShare < ATRIAL_SHADOW_LUNG_MAX)) {
+    return 1.0;
+  }
+  float a = abs(longAxisCos);
+  float c = a > 0.0 ? (a < 1.0 ? a : 1.0) : 0.0;
+  float c2 = c * c;
+  float apical = c2 * c2;
+  if (apical <= 0.0) return 1.0;
+  float tGate = min(1.0, (transmission - ATRIAL_SHADOW_TR_MIN) / ATRIAL_SHADOW_TR_SPAN);
+  float smoothGate = tGate * tGate * (3.0 - 2.0 * tGate);
+  float lungGate = 1.0 - max(0.0, lungShare) / ATRIAL_SHADOW_LUNG_MAX;
+  float raw = min(ATRIAL_SHADOW_MAX_GAIN, pow(softTransmission / transmission, ATRIAL_SHADOW_EXP));
+  return 1.0 + (raw - 1.0) * apical * smoothGate * lungGate;
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lvApicalSheetGain
 float lvApicalSheetGain(float longAxisCos) {
   float a = abs(longAxisCos);
