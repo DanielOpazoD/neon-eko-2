@@ -34,6 +34,7 @@ import {
   laFootprintScale,
   laRootHold,
   LA_SEPTAL_FLAT_CM,
+  LA_SEPTAL_TAPER_CM,
   LA_TOUCH_CM,
   laMedialFaceOffset,
   leftAtrialFreeSdf,
@@ -48,7 +49,7 @@ import { rvFloorZ, rvRadii } from '../rv';
 import { skirtOffsetAt, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
-import { pulmonaryVeinCourseY } from '../pulmonaryVeins';
+import { pulmonaryVeinCourseX, pulmonaryVeinCourseY } from '../pulmonaryVeins';
 import { LA_WALL_CM, LAA_WALL_CM } from './pericardium';
 import { leftAppendageDistance } from '../atrialAppendages';
 import {
@@ -208,8 +209,9 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const free = 1 / (1 + 2 * m.anatomy.pericardium.effusionCm);
   const domeFreedom = free * free;
   const compression = 1 - free;
-  // Left superior PV (index 1) stays less anterior in analytic non-effusion hearts so it does not pop behind LaWall in
-  // A4C, while preserving its anterior clearance under Rodero CT reference and effusion posterior compression.
+  // Keep superior PVs (RSPV index 0 directed superior-posteriorly in heart +x clear of SVC; LSPV index 1
+  // less anterior behind LaWall) in analytic non-effusion hearts while preserving Rodero CT & effusion geometry.
+  c.veinSeg[3] = c.veinSeg[0]! + pulmonaryVeinCourseX(0, Boolean(m.atrialVolumeReference), compression);
   c.veinSeg[10] = c.veinSeg[7]! + pulmonaryVeinCourseY(1, Boolean(m.atrialVolumeReference), compression);
   const ux = (x - la.x) / lr.x, uy = (y - la.y) / lr.y;
   const arch = LA_DOME_TRANSVERSE * ux * ux + LA_DOME_AP * uy * uy;
@@ -242,10 +244,21 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     rzL,
     zTop,
   );
-  // the gap between the plane and the ellipsoid's medial chord at this (y, z) (decision 327)
-  const uL = (y - la.y) / (lr.y * boL),
+  // the gap between the plane and the ellipsoid's medial chord at this (y, z) (decision 327).
+  // Strictly at the retro-aortic outer septal pole (z < avCenter.z - 0.55, fading smoothly to 0 at x = la.x),
+  // hold the septal-face chord toward ES size so AD and AI stay joined across the IAS at ED with zero step at x = la.x
+  // and zero change in PLAX or Rodero CT reference hearts.
+  const retroZRaw = m.atrialVolumeReference
+    ? 0
+    : Math.min(1, Math.max(0, (A.avCenter.z - 0.55 - z) / 0.55));
+  const retroZ = retroZRaw * retroZRaw * (3 - 2 * retroZRaw);
+  const retroXRaw = Math.min(1, Math.max(0, (la.x - x) / Math.max(0.4, la.x - xFace)));
+  const retroW = retroZ * retroXRaw * retroXRaw * (3 - 2 * retroXRaw);
+  const boFlat = boL + retroW * (1 - boL);
+  const uLFlat = (y - la.y) / (lr.y * boFlat),
+    uL = (y - la.y) / (lr.y * boL),
     wL = (laEllipsoidZ(z, czL, rzL) - czL) / rzL;
-  const gap = la.x - lr.x * boL * Math.sqrt(Math.max(0, 1 - uL * uL - wL * wL)) - xFace;
+  const gap = la.x - lr.x * boFlat * Math.sqrt(Math.max(0, 1 - uLFlat * uLFlat - wL * wL)) - xFace;
   const zRef = zAnn - LA_CORNER_HEIGHT_CM;
   const wRef = (laEllipsoidZ(zRef, czL, rzL) - czL) / rzL;
   const gapRef = la.x - lr.x * boL * Math.sqrt(Math.max(0, 1 - uL * uL - wRef * wRef)) - xFace;
@@ -293,7 +306,11 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dCrossLaFull = leftAtrialFreeSdf(la.x, y, z, la.x, la.y, czL, lr.x, lr.y, rzL, zTop);
   const dFossaLa = Math.max(xFace - x, x - la.x, dCrossLaFull, (fo - FOSSA_REACH) * 0.6);
   const faceOff = laMedialFaceOffset(gap, LA_SEPTAL_FLAT_CM);
-  const dFlat = Math.max(xFace + faceOff - x, x - la.x, dCrossLa);
+  const dFlat = Math.max(
+    xFace + faceOff - x,
+    x - la.x,
+    dCrossLa + retroW * (dCrossLaFull - dCrossLa),
+  );
   const pn = A.laPostN;
   // The free posterior wall rounds away from its tangent patch beside the descending aorta.
   // Ease the curvature into the atrioventricular groove, where the coronary sinus follows the hinge.
@@ -388,7 +405,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   );
   c.laEpi = Math.min(c.laEpi, dLaBody - LA_WALL_CM);
   const laTouch = Math.min(
-    Math.max(dCrossLa, faceOff - LA_TOUCH_CM),
+    Math.max(dCrossLa + retroZ * (dCrossLaFull - dCrossLa), faceOff - LA_TOUCH_CM),
     Math.max(dCrossRef, zRef - z, z - zHingeHere, cornerOff - LA_TOUCH_CM, rootClearFace),
     Math.max(dCrossLaFull, (fo - FOSSA_REACH) * 0.6),
   );
@@ -468,6 +485,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   // RA: rounder, flattened against the septum and posteriorly
   const ra = A.raCenter,
     rr = A.raR;
+  const xRaFace = xFace - tIas;
   const zTopR = ra.z - rr.z + RA_ROOF_DESCENT_SHARE * hp.tvZ;
   const tvOff = skirtOffsetAt(V.tv, x, y);
   const zBotR = A.tvCenter.z + hp.tvZ + tvOff + 0.03;
@@ -594,8 +612,13 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dFreeRaWall = m.atrialVolumeReference
     ? dFreeRa
     : smax(Math.min(dFreeRaNoSleeve, dSleeveWall), rightVeinClear, 0.2);
-  const xRaFace = xFace - tIas;
-  const septumPlane = x - xRaFace - RA_SEPTAL_RELEASE_CM * relL;
+  const sepReleaseGate = m.atrialVolumeReference
+    ? 1
+    : Math.max(
+        Math.min(1, Math.max(0, (z - (A.avCenter.z - 0.2)) / 0.35)),
+        Math.min(1, Math.max(0, (y - (A.avCenter.y - 0.9)) / 0.35)),
+      );
+  const septumPlane = x - xRaFace - RA_SEPTAL_RELEASE_CM * relL * sepReleaseGate;
   const uR = (y - ra.y) / (rr.y * boR),
     wR = (z - czR) / rzR;
   const gapR = xRaFace - (ra.x + rr.x * boR * Math.sqrt(Math.max(0, 1 - uR * uR - wR * wR)));
@@ -604,16 +627,25 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     ra.y - 0.8 * rr.y * boR - y,
     0.6,
   );
-  const dFlatRa = Math.max(
-    x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM)),
-    ra.x - x,
-    dCrossRa,
-    laTouch,
-    rightVeinClear,
-  );
+  // In A5C behind the aortic root (z < avCenter.z - 0.45, matching nearRaSept's z < avCenter.z - 0.4),
+  // LA is pushed right of xFace so laTouch turns positive; keep RA smoothly flush against the interatrial
+  // septum using purely continuous heart-frame bounds so AD has a crisp septal boundary with zero leaks.
+  const raSepTouch = m.atrialVolumeReference
+    ? laTouch
+    : Math.min(
+        laTouch,
+        Math.max(dCrossRa, y - (A.avCenter.y - 1.15), ra.y - 0.55 * rr.y - y, z - (A.avCenter.z - 0.45)),
+      );
+  const dMedRa = x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM));
+  const dFlatRa = Math.max(dMedRa, ra.x - x, dCrossRa, raSepTouch, rightVeinClear);
   const raLaMin = Math.min(tIas, RA_LA_MIN_CM);
   const dR = Math.max(Math.min(smax(dFreeRa, septumPlane, 0.3), dFlatRa), raLaMin - c.laCav);
-  const inSeptum = x <= xFace && x >= xFace - tIas && nearLaBody;
+  const nearRaSept =
+    !m.atrialVolumeReference &&
+    z < zAnn + 0.4 &&
+    sdEllipsoid(xIas, y, z, ra.x, ra.y, czR, rr.x * boR, rr.y * boR, rzR) < 0.45 &&
+    (relL < 0.5 || z < A.avCenter.z - 0.4);
+  const inSeptum = x <= xFace && x >= xFace - tIas && (nearLaBody || nearRaSept);
   if (dR < 0 && !inSeptum) {
     setSample(
       out,
@@ -639,9 +671,17 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   c.raaEpi = dRaa - LAA_WALL_CM;
   const dSvc = svcDistance(A, x, y, z);
   const dIvc = ivcDistance(A, hp.ivcCollapse, x, y, z, Boolean(m.atrialVolumeReference));
+  // Normalize only the medial-face term inside the cubic septal taper (tGapR in [0, 1]) where
+  // |grad(laMedialFaceOffset)| peaks, leaving all other faces (dCrossRa, raSepTouch, rightVeinClear)
+  // strictly unit-gradient so posterior RaWall stays thin (<= 0.22 cm) with zero pericardial protrusion.
+  const tGapR = m.atrialVolumeReference
+    ? 0
+    : Math.min(1, Math.max(0, (gapR - LA_SEPTAL_FLAT_CM) / LA_SEPTAL_TAPER_CM));
+  const medGrad = 1 + 10 * tGapR * (1 - tGapR);
+  const dFlatRaWall = Math.max(dMedRa / medGrad, ra.x - x, dCrossRa, raSepTouch, rightVeinClear);
   const flatRaWall =
-    !m.atrialVolumeReference && z > czR - 0.65 * rzR && z < czR + 0.5 && dFlatRa < dFreeRaWall;
-  const dRaWall = flatRaWall ? dFlatRa : dFreeRaWall;
+    !m.atrialVolumeReference && z > zTopR - 0.22 && z < czR + 0.5 && dFlatRaWall < dFreeRaWall;
+  const dRaWall = flatRaWall ? dFlatRaWall : dFreeRaWall;
   if (
     !inSeptum &&
     dRaWall < 0.22 &&
@@ -682,11 +722,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       );
       return true;
     }
-    const rnx = flatRaWall
-      ? x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM)) > dCrossRa
-        ? 1
-        : 0
-      : (x - ra.x) / rr.x;
+    const rnx = flatRaWall ? (dMedRa / medGrad > dCrossRa ? 1 : 0) : (x - ra.x) / rr.x;
     setSample(
       out,
       Tissue.Myocardium,
@@ -806,7 +842,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     const nearRa =
       sdEllipsoid(xIas, y, z, ra.x, ra.y, czR, rr.x * boR, rr.y * boR, rzR) < 0.45;
     if (
-      (nearLaBody || (nearRa && relL < 0.5)) &&
+      (nearLaBody || (nearRa && (relL < 0.5 || (!m.atrialVolumeReference && z < A.avCenter.z - 0.4)))) &&
       dCs >= 0 &&
       leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0
     ) {

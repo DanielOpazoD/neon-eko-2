@@ -18,10 +18,10 @@ export function rvFreeWallNow(freeWallCm: number, contraction: number): number {
  */
 export const RV_OUTFLOW_BLEND_CM = 0.6;
 /** Systolic inward radial shift (XY center fraction) & lumen shortening of the muscular proximal/mid RVOT cones. */
-export const RVOT_INWARD_A = 0.14;
-export const RVOT_INWARD_M = 0.08;
-export const RVOT_RADIAL_A = 0.24;
-export const RVOT_RADIAL_M = 0.2;
+export const RVOT_INWARD_A = 0.08;
+export const RVOT_INWARD_M = 0.05;
+export const RVOT_RADIAL_A = 0.18;
+export const RVOT_RADIAL_M = 0.14;
 
 /**
  * Where the free wall stops at the annulus plane (decision 367): from RV_HINGE_INNER_CM inside the tricuspid ring to

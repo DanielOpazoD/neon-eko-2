@@ -217,11 +217,31 @@ export function rvRadii(
     rcU = 0.15 + 0.75 * sRef * sRef * (3 - 2 * sRef);
     hingeS = 0;
   }
+  const azP = rvAzProfile(A.rvAzA, A.rvAzP, u);
   let t =
     A.rvT *
-    rvAzProfile(A.rvAzA, A.rvAzP, u) *
+    azP *
     rvAxialTaper(tvPlane, A.rvApexFrac * L, z) *
     (1 - rcU * sRad * A.rvRadialScale);
+  if (!m.atrialVolumeReference && sRad > 0) {
+    // Above the descending LV base (z < tvCz + 1.25), rIn tracks the narrowing LV epicardium
+    // (~0.48 cm systolic pullback) even though the basal anterior RV/RVOT wraps the fixed aortic
+    // root rather than the LV cavity; compensate that pullback smoothly over the basal anterior
+    // crescent (tapered by azP and smooth ramps at both groove ends) so PSAX-AV ES keeps smooth
+    // ~20-25% homogeneous RV/RVOT contraction with zero groove discontinuity, zero systolic
+    // outward bulge, and zero change below the systolic tricuspid plane (z >= tvCz + 1.25).
+    const zBas = Math.min(1, Math.max(0, (A.tvCenter.z + 1.25 - z) / 1.4));
+    const uAnt = Math.min(1, Math.max(0, u / 0.28));
+    const uBas = Math.min(1, Math.max(0, (0.8 - u) / 0.3));
+    t +=
+      0.95 *
+      azP *
+      sRad *
+      A.rvRadialScale *
+      (zBas * zBas * (3 - 2 * zBas)) *
+      (uAnt * uAnt * (3 - 2 * uAnt)) *
+      (uBas * uBas * (3 - 2 * uBas));
+  }
   // the free wall hangs from the annulus, which shortens 20 % in systole about its septal edge (decision 243)
   const tvR = A.tvR * (1 - tvShortening(contraction, A.rvRadialScale));
   const tvCx = A.tvCenter.x + (A.tvR - tvR);
@@ -313,12 +333,26 @@ export function rvCrescent(
     return;
   }
   const offTv = skirtOffsetAt(hp.valves.tv, x, y);
-  let zBase = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, offTv);
+  let zBase: number;
   if (m.atrialVolumeReference) {
     zBase =
       u >= 0.35
         ? A.tvCenter.z + hp.tvZ + offTv
         : A.tvCenter.z + hp.pvZ + (hp.tvZ + offTv - hp.pvZ) * (u / 0.35) - 2.6 * (1 - u / 0.35);
+  } else {
+    // Keep the basal anterior RV/infundibular floor (u < 0.55) anchored near the aortic/pulmonary root plane
+    // during systole (strictly >= ED + 0.25·pvZ so it always descends apically without paradoxical basal motion)
+    // while preserving full TAPSE descent across the lateral tricuspid inflow (u >= 0.67, A4C/RV-focused).
+    const sRadFloor = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction);
+    const wdFloor = Math.min(1, Math.max(0, (u - 0.45) / 0.22));
+    const descentFloor = hp.pvZ + (hp.tvZ - hp.pvZ) * wdFloor * wdFloor * (3 - 2 * wdFloor);
+    const uInfFloor = 0.35 + 0.18 * sRadFloor;
+    const zFloorAnalytic =
+      u >= uInfFloor
+        ? A.tvCenter.z + descentFloor + offTv
+        : A.tvCenter.z + descentFloor + offTv * (u / uInfFloor) - 2.6 * (1 - u / uInfFloor);
+    const zFloorEd = rvFloorZ(A.tvCenter.z, 0, 0, u, offTv);
+    zBase = Math.max(zFloorEd + 0.25 * hp.pvZ, zFloorAnalytic);
   }
   let t = rvRad[3]!;
   // Smooth apical tapering of the RV outer contour; coarse trabeculae live strictly inside the endocardial lumen

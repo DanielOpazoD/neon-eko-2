@@ -51,11 +51,35 @@ export const PV_INF_Z = 0.25;
  * behind the superior vena cava, the inferior level instead of towards the base. The left ones were within the atlas
  * (33° and 23°, at its 85th and 45th percentiles; the superior 14° since decision 338). Lengths unchanged then.
  */
-/** Less anterior analytic course (cm) of the left superior vein so it stays clear of the A4C plane behind LaWall. */
+/**
+ * Analytic course adjustments (cm) for the superior pulmonary veins:
+ * - RSPV (`i === 0`) shifts from negative heart x (`-1.49`) to positive heart x (`PV_RIGHT_SUP_X_ANALYTIC = 0.78`),
+ *   giving a superior-posterior course clear of the SVC in A4C while interpolating linearly back to `PV_COURSE[0]`
+ *   under moderate effusion (`compression` in `(0, 0.5)`) and staying exact under Rodero CT reference.
+ * - LSPV (`i === 1`) stays less anterior (`PV_LEFT_SUP_Y_ANALYTIC`) so it clears behind LaWall in A4C.
+ */
+export const PV_RIGHT_SUP_X_ANALYTIC = 0.78;
 export const PV_LEFT_SUP_Y_ANALYTIC = 0.25;
 export const PV_COURSE: readonly number[] = [
   -1.49, 1.09, -1.45, 1.63, 0.81, 0.35, -1.0, -0.92, -1.8, 2.2, -0.5, 0.25,
 ];
+
+/**
+ * Course x-component (cm) of pulmonary vein `i`: keeps the right superior vein (`i === 0`) at the medial LA roof
+ * (`PV_RIGHT_SUP_X_ANALYTIC`) clear of the SVC in analytic non-effusion hearts while returning identically to
+ * `PV_COURSE[0]` (-1.49 cm) under Rodero CT reference (`atrialVolumeReference`) and effusion (`compression >= 0.5`).
+ * Shared by `classify/atria.ts`, `pulmonaryVeinsFlow.ts`, and GLSL (`glslHeartChambers.ts` / `glslHeart.ts`).
+ */
+export function pulmonaryVeinCourseX(
+  i: number,
+  atrialVolumeReference = false,
+  compression = 0,
+): number {
+  const baseX = PV_COURSE[3 * i]!;
+  if (i !== 0 || atrialVolumeReference) return baseX;
+  const effW = Math.min(1, Math.max(0, 2 * compression));
+  return effW >= 1 ? baseX : PV_RIGHT_SUP_X_ANALYTIC + (baseX - PV_RIGHT_SUP_X_ANALYTIC) * effW;
+}
 
 /**
  * Course y-component (cm) of pulmonary vein `i`: keeps the left superior vein (`i === 1`) less anterior
@@ -135,7 +159,7 @@ export function pulmonaryVeinSegment(
   out[0] = ox;
   out[1] = oy;
   out[2] = oz;
-  out[3] = ox + PV_COURSE[3 * i]!;
+  out[3] = ox + pulmonaryVeinCourseX(i, atrialVolumeReference, compression);
   out[4] = oy + pulmonaryVeinCourseY(i, atrialVolumeReference, compression);
   out[5] = oz + PV_COURSE[3 * i + 2]!;
 }
