@@ -690,6 +690,20 @@ float atrialMyoShadowGain(float transmission, float softTransmission, float long
   float raw = min(ATRIAL_SHADOW_MAX_GAIN, pow(softTransmission / transmission, ATRIAL_SHADOW_EXP));
   return 1.0 + (raw - 1.0) * apical * smoothGate * lungGate;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: lvBloodEnhanceGain
+float lvBloodEnhanceGain(float transmission, float softRef, float longAxisCos) {
+  if (!(transmission > softRef) || !(softRef > 0.0)) {
+    return 1.0;
+  }
+  float a = abs(longAxisCos);
+  if (!(a >= 0.0)) return 1.0;
+  float c = a < 1.0 ? a : 1.0;
+  float t = 1.0 - c * c;
+  float trans = t * t;
+  if (trans <= 0.0) return 1.0;
+  float raw = max(LV_BLOOD_ENHANCE_MIN_GAIN, pow(softRef / transmission, LV_BLOOD_ENHANCE_EXP));
+  return 1.0 + (raw - 1.0) * trans;
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lvApicalSheetGain
 float lvApicalSheetGain(float longAxisCos) {
   float a = abs(longAxisCos);

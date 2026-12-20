@@ -111,6 +111,7 @@ import {
   MYO_SHEET_NORM_SCALE,
   MYO_SHEET_TANG_SCALE,
   lvApicalSheetGain,
+  lvBloodEnhanceGain,
   myoCvibAniso,
   myoCvibGain,
   myoDisarrayGain,
@@ -970,11 +971,46 @@ export class ProceduralSliceRenderer implements RendererBackend {
       sigma *= fg;
       specular *= fg;
 
+      let trAmmEcho = transmission;
+      if (isLvMyo) {
+        let ammWall = -1;
+        let softAtAmm = softR;
+        if (hasFrame && fSpec && fTr && fTi && fTi.length === fLines * fSamples) {
+          const baseF = liF * fSamples;
+          const fSt = polarFrame!.structure;
+          const drF = fSpec.depthCm / fSamples;
+          const softStepF = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * drF);
+          let stF = lineDrop;
+          for (let j = 0; j <= siF; j++) {
+            const tJ = fTi[baseF + j]!;
+            if (tJ === Tissue.None) continue;
+            const sJ = fSt[baseF + j]!;
+            const isHeartJ =
+              sJ !== Structure.None &&
+              (sJ < Structure.ChestWall || sJ > Structure.Spine) &&
+              sJ !== Structure.DescendingAorta &&
+              sJ !== Structure.Diaphragm &&
+              sJ !== Structure.Stomach &&
+              sJ < Structure.Esophagus;
+            if (isHeartJ && ammWall < 0) {
+              ammWall = Math.min(1, Math.max(TRANSMISSION_FLOOR, fTr[baseF + j]!) / stF);
+            }
+            softAtAmm = stF;
+            stF = Math.max(TRANSMISSION_FLOOR, stF * softStepF);
+          }
+        }
+        const softRefAmm = Math.max(
+          TRANSMISSION_FLOOR,
+          ammWall > 0 ? softAtAmm * ammWall : softAtAmm,
+        );
+        trAmmEcho = transmission * lvBloodEnhanceGain(transmission, softRefAmm, dhz);
+      }
+
       const parenchyma = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
       if (parenchyma) {
         const gScale = isLvMyo ? lvMyoGrainScale(myoIb) : 1;
         line.grainScale[si] =
-          sigma * GRAIN_GAIN * gScale * transmission * kFrame.smooth * latCoh * specScaleAt;
+          sigma * GRAIN_GAIN * gScale * trAmmEcho * kFrame.smooth * latCoh * specScaleAt;
         line.grainCells[si] = props.grain;
       }
 
@@ -984,10 +1020,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
       line.elevation[si] =
         (s.mx * a[6]! + s.my * a[7]! + s.mz * a[8]!) * this.ammElevCells[si]! +
         (tissue === Tissue.Blood ? line.bloodCells : 0);
-      line.sigma[si] = sigma * incAt * transmission;
+      line.sigma[si] = sigma * incAt * trAmmEcho;
 
       const specScale = tissue === Tissue.Valve ? specValveScale : kFrame.specular;
-      let sRe = specular * specScale * latCoh * transmission;
+      let sRe = specular * specScale * latCoh * trAmmEcho;
       let sIm = 0;
       if (clutter > 0) {
         const cm = chestWallClutter(ctx, li, rBeam) * Math.min(transmission, softR);
@@ -1020,7 +1056,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           ? transducerRingdown(rBeam) *
             ringdownMod(harm ? 1 : 0, ctx.spec.lines > 1 ? (li / (ctx.spec.lines - 1)) * 2 - 1 : 0)
           : 0;
-      if (ringDown > 0) sRe += ringDown * kFrame.smooth * latCoh * transmission;
+      if (ringDown > 0) sRe += ringDown * kFrame.smooth * latCoh * trAmmEcho;
 
       re[si] = sRe;
       im[si] = sIm;
@@ -1906,17 +1942,32 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const gf = props.grain;
       const grainTissue = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
       const latCoh = lk ? lk.lateralCoherent[si]! : 1;
+      if (line && inHeart && clutterWall < 0)
+        clutterWall = Math.min(1, transmission / softTransmission);
+      const isLvMyoM =
+        tissue === Tissue.Myocardium &&
+        s.structure >= Structure.LvWallSeptal &&
+        s.structure <= Structure.LvApex;
+      const trLineEcho =
+        line && isLvMyoM
+          ? transmission *
+            lvBloodEnhanceGain(
+              transmission,
+              Math.max(
+                TRANSMISSION_FLOOR,
+                clutterWall > 0 ? softTransmission * clutterWall : softTransmission,
+              ),
+              dhz,
+            )
+          : transmission;
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356);
       // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
       if (grainTissue && !field) {
-        const isLvMyoG =
-          tissue === Tissue.Myocardium &&
-          s.structure >= Structure.LvWallSeptal &&
-          s.structure <= Structure.LvApex;
+        const isLvMyoG = isLvMyoM;
         const gScale = isLvMyoG ? lvMyoGrainScale(myoIb) : 1;
         if (line && lk) {
           line.grainScale[si] =
-            sigma * GRAIN_GAIN * gScale * transmission * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
+            sigma * GRAIN_GAIN * gScale * trLineEcho * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
           line.grainCells[si] = gf;
         } else {
           let gx = s.mx,
@@ -1958,7 +2009,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         line.elevation[si] =
           (s.mx * a[6]! + s.my * a[7]! + s.mz * a[8]!) * lk.elevationCells[si]! +
           (tissue === Tissue.Blood ? line.bloodCells : 0);
-        line.sigma[si] = sigma * lk.incoherentAt[si]! * transmission;
+        line.sigma[si] = sigma * lk.incoherentAt[si]! * trLineEcho;
         const specScale = tissue === Tissue.Valve ? specValveScale : lk.specular;
         sRe = (specular * specScale + tailCoh * lk.smooth) * latCoh;
         sIm = 0;
@@ -1991,8 +2042,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
         // read 40 grey against 48-74 in CAMUS Good. A frame's line leaves it unscaled for the beam march, which applies
         // that loss with the beam's transmission (`clutterLoss`); an M-mode line applies it here with its own.
         if (line) {
-          if (inHeart && clutterWall < 0)
-            clutterWall = Math.min(1, transmission / softTransmission);
           cm *= clutterLoss(transmission, softTransmission, clutterWall) / transmission;
         }
       }
@@ -2001,6 +2050,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
         cz = r * SCATTER_FREQ;
       const ringDown = r < RINGDOWN_CM ? transducerRingdown(r) * ringdownScale : 0; // concentric near-field transducer ring-down
       if (line && lk) {
+        if (ringDown > 0) sRe += ringDown * lk.smooth * latCoh;
+        // an M-mode line scales its echoes by its own transmission (no lateral neighbours), with clutter untouched
+        let outRe = sRe * trLineEcho;
+        let outIm = sIm * trLineEcho;
         if (cm > 0) {
           const isBlood = tissue === Tissue.Blood;
           const nf = 1 - smoothstep(7, 9, r);
@@ -2010,13 +2063,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const cxDrift = mPulse * nf * (isBlood ? 0.34 : 0.18);
           const cyDrift = mPulse * nf * (isBlood ? 0.23 : 0.12);
           sampleClutter(cx, cy, cz, cxDrift, cyDrift, 0);
-          sRe += cm * clutterRe * incAxial;
-          sIm += cm * clutterIm * incAxial;
+          outRe += cm * clutterRe * incAxial * transmission;
+          outIm += cm * clutterIm * incAxial * transmission;
         }
-        if (ringDown > 0) sRe += ringDown * lk.smooth * latCoh;
-        // an M-mode line scales its echoes by its own transmission (no lateral neighbours)
-        re[idx] = sRe * transmission;
-        im[idx] = sIm * transmission;
+        re[idx] = outRe;
+        im[idx] = outIm;
       } else {
         // a frame's echoes are scaled by the beam's transmission in the beam march
         for (let k = 0; k < looks; k++) {
