@@ -240,6 +240,8 @@ export function applyLungMarginPenumbra(
   looks: number,
   re: Float32Array,
   im: Float32Array,
+  lungPlGain: Float32Array | null = null,
+  lungRevGain: Float32Array | null = null,
 ): void {
   const { dr, latA, latB, latC } = ctx;
   const { lines, samples } = spec;
@@ -283,11 +285,15 @@ export function applyLungMarginPenumbra(
       const qEntryT = tr[qLung * samples + qEntryK]!;
       const qCoh = lungCoh[qLung]!;
       if (si === qEntryK) {
-        const pl = ls * lungEntryEcho[qLung]! * pleuraAmplitude(ctx, li, r, qEntryT, qCoh, steerG);
+        const qPlGain = lungPlGain ? lungPlGain[qLung]! : 1;
+        const pl =
+          ls * lungEntryEcho[qLung]! * pleuraAmplitude(ctx, li, r, qEntryT, qCoh, steerG) * qPlGain;
         for (let k = 0; k < looks; k++) re[k * nFrame + idx]! += pl;
       } else {
+        const qRevGain = lungRevGain ? lungRevGain[qLung]! : 1;
         const nn = reverbModulation(ctx, li, r);
-        const amp = ls * steerG * pleuralReverberation(r, qEntryR, qEntryT, nn, qCoh, ctx.fAtten);
+        const amp =
+          ls * steerG * pleuralReverberation(r, qEntryR, qEntryT, nn, qCoh, ctx.fAtten) * qRevGain;
         const px2 = li * REVERB_PHASOR_LINE_FREQ,
           pr = r * SCATTER_FREQ;
         for (let k = 0; k < looks; k++) {

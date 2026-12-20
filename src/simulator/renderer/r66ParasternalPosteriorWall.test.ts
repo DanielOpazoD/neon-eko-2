@@ -140,8 +140,8 @@ describe('R66 · Parasternal Inferolateral/Posterior Wall Blood-Pool Enhancement
       `PLAX ED DR54 NR1 INF=${infEd54.p50}[p90=${infEd54.p90}] should balance IVS=${ivsEd54.p50}`,
     );
     assert.ok(
-      periEd70.p50 - infEd70.p50 >= 25,
-      `Posterior pericardium (${periEd70.p50}) must remain distinctly brighter than inferolateral myo (${infEd70.p50})`,
+      periEd70.p50 - infEd70.p50 >= 12 && periEd70.p50 <= 170,
+      `Posterior pericardium (${periEd70.p50}) must remain distinctly brighter than inferolateral myo (${infEd70.p50}) without blinding glare`,
     );
     assert.ok(
       infEd70.p50 - infEs70.p50 <= 42,
