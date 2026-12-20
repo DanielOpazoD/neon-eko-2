@@ -7,10 +7,12 @@ import {
   imageAiSegOn,
   imageAnatomyLabelsOn,
   imageSegmentsOn,
+  imageStrainOn,
   useSegmentOrientation,
   type SimStore,
 } from '@/app/store';
 import { drawAiSegLayer, resetAiSegOverlay } from './aiSegOverlay';
+import { drawAiStrainLayer, resetAiStrainOverlay } from './aiStrainOverlay';
 import { classifyDopplerAngle, type DopplerAngleQuality } from '@/education/technique';
 import { resolveFrozenColorSettings, resolveFrozenDisplaySettings } from '@/simulator/core/acquisitionKeys';
 import { ammEndpointsPx, type AmmHandleId } from '@/simulator/core/anatomicalMmode';
@@ -765,6 +767,8 @@ export function drawOverlay(
   else useSegmentOrientation.getState().set(null, false);
   if (imageAiSegOn(st)) drawAiSegLayer(ctx, sourceCanvas, hud, st, modality);
   else resetAiSegOverlay();
+  if (imageStrainOn(st)) drawAiStrainLayer(ctx, sourceCanvas, hud, st, modality);
+  else resetAiStrainOverlay();
   if (imageAnatomyLabelsOn(st)) drawAnatomyLabelsLayer(ctx, hud, st);
   drawStructureOutline(ctx, hud);
   const m = hud.sector;

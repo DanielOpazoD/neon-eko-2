@@ -67,6 +67,8 @@ export interface UiPrefs {
   imageAnatomyLabels: boolean;
   /** On-device pixel-only clinical AI LV/Myo/LA segmentation overlay (MobileEchoUNet, disabled in exam mode). */
   imageAiSeg: boolean;
+  /** On-device pixel-only 2D speckle-tracking Auto-Strain GLS & 17-segment bull's-eye (EchoFlowNet, disabled in exam mode). */
+  imageStrain: boolean;
   /** Polar-domain WebGL2 EchoRealNet-GL sim-to-real micro-refiner (pure B-mode image postprocess, zero anatomy truth). */
   neuralRealism: boolean;
   /** Real-scanner FiLM tone/texture profile for EchoRealNet-GL v10 ('vivid' | 'epiq' | 'pocus'). */

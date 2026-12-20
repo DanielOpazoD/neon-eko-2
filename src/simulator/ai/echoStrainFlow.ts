@@ -1,0 +1,899 @@
+import { AI_CLASS_LV, AI_CLASS_MYO, AI_INPUT_SIZE, type AiViewClass } from '@/simulator/ai/mobileEchoUnet';
+import { ECHO_FLOW_NET_INT8 } from './echoFlowWeights';
+
+export const FLOW_INPUT_SIZE = ECHO_FLOW_NET_INT8.inputSize; // 96
+const S = FLOW_INPUT_SIZE;
+const S2 = S * S;
+const NUM_SEGMENTS = 6;
+const SUB_PER_SEG = 6;
+export const STRAIN_KNOTS = NUM_SEGMENTS * SUB_PER_SEG + 1; // 37 knots
+
+/** Apical views supporting 2D longitudinal speckle-tracking strain & GLS. */
+export type StrainApicalView = 'a4c' | 'a2c' | 'a3c' | 'a5c';
+/** Canonical ASE/EACVI triplane apical views eligible for 17-segment AHA bull's-eye & 2P/3P GLS fusion. */
+export type TriplaneStrainView = 'a4c' | 'a2c' | 'a3c';
+
+export function isStrainApicalView(v: AiViewClass | null | undefined): v is StrainApicalView {
+  return v === 'a4c' || v === 'a2c' || v === 'a3c' || v === 'a5c';
+}
+
+export function isTriplaneStrainView(v: string | null | undefined): v is TriplaneStrainView {
+  return v === 'a4c' || v === 'a2c' || v === 'a3c';
+}
+
+/**
+ * Standard ASE/EACVI 17-segment AHA mapping for the 6 longitudinal wall segments
+ * ordered counter-clockwise from left mitral annulus -> apex -> right mitral annulus:
+ *   [0: basal-left, 1: mid-left, 2: apical-left, 3: apical-right, 4: mid-right, 5: basal-right]
+ */
+export const APICAL_VIEW_AHA_SEGMENTS: Readonly<Record<StrainApicalView, readonly [number, number, number, number, number, number]>> = {
+  a4c: [3, 9, 14, 16, 12, 6],   // InfSept (left) -> Lat (right)
+  a5c: [2, 8, 14, 16, 12, 6],   // AntSept (left) -> AntLat (right)
+  a2c: [4, 10, 15, 13, 7, 1],   // Inferior (left) -> Anterior (right)
+  a3c: [5, 11, 16, 14, 8, 2],   // InfLat (left) -> AntSept (right)
+};
+
+export const APICAL_SEGMENT_SHORT_LABELS: Readonly<Record<StrainApicalView, readonly [string, string, string, string, string, string]>> = {
+  a4c: ['BS', 'MS', 'AS', 'AL', 'ML', 'BL'],
+  a5c: ['BAS', 'MAS', 'AS', 'AL', 'ML', 'BL'],
+  a2c: ['BI', 'MI', 'AI', 'AA', 'MA', 'BA'],
+  a3c: ['BIL', 'MIL', 'AL', 'AS', 'MAS', 'BAS'],
+};
+
+interface DecodedFlowLayer {
+  w: Float32Array;
+  b: Float32Array;
+  cOut: number;
+  cIn: number;
+  k: number;
+  stride: number;
+  dilation: number;
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+  if (typeof atob === 'function') {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  return Uint8Array.from(Buffer.from(b64, 'base64'));
+}
+
+function decodeFlowLayer(spec: {
+  readonly cOut: number;
+  readonly cIn: number;
+  readonly k: number;
+  readonly stride: number;
+  readonly dilation: number;
+  readonly wB64: string;
+  readonly wScales: readonly number[];
+  readonly bias: readonly number[];
+}): DecodedFlowLayer {
+  const raw = decodeBase64Bytes(spec.wB64);
+  const q = new Int8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  const perOut = spec.cIn * spec.k * spec.k;
+  const w = new Float32Array(spec.cOut * perOut);
+  for (let co = 0; co < spec.cOut; co++) {
+    const sc = spec.wScales[co]!;
+    const base = co * perOut;
+    for (let i = 0; i < perOut; i++) {
+      w[base + i] = q[base + i]! * sc;
+    }
+  }
+  return {
+    w,
+    b: Float32Array.from(spec.bias),
+    cOut: spec.cOut,
+    cIn: spec.cIn,
+    k: spec.k,
+    stride: spec.stride,
+    dilation: spec.dilation,
+  };
+}
+
+interface CompiledFlowNet {
+  layers: Record<string, DecodedFlowLayer>;
+  inp5: Float32Array;
+  s1a: Float32Array;
+  s1: Float32Array;
+  s2a: Float32Array;
+  s2: Float32Array;
+  b1: Float32Array;
+  b2: Float32Array;
+  cat2: Float32Array;
+  d2a: Float32Array;
+  d2: Float32Array;
+  cat1: Float32Array;
+  d1a: Float32Array;
+  d1: Float32Array;
+  flow: Float32Array;
+}
+
+let cachedFlowNet: CompiledFlowNet | null = null;
+
+function getFlowNet(): CompiledFlowNet {
+  if (cachedFlowNet) return cachedFlowNet;
+  const layers: Record<string, DecodedFlowLayer> = {};
+  for (const [name, spec] of Object.entries(ECHO_FLOW_NET_INT8.layers)) {
+    layers[name] = decodeFlowLayer(spec);
+  }
+  const s48 = 48 * 48;
+  const s24 = 24 * 24;
+  cachedFlowNet = {
+    layers,
+    inp5: new Float32Array(5 * S2),
+    s1a: new Float32Array(16 * S2),
+    s1: new Float32Array(16 * S2),
+    s2a: new Float32Array(32 * s48),
+    s2: new Float32Array(32 * s48),
+    b1: new Float32Array(48 * s24),
+    b2: new Float32Array(48 * s24),
+    cat2: new Float32Array(80 * s48),
+    d2a: new Float32Array(24 * s48),
+    d2: new Float32Array(24 * s48),
+    cat1: new Float32Array(40 * S2),
+    d1a: new Float32Array(16 * S2),
+    d1: new Float32Array(16 * S2),
+    flow: new Float32Array(2 * S2),
+  };
+  return cachedFlowNet;
+}
+
+function conv2d(
+  x: Float32Array,
+  hIn: number,
+  wIn: number,
+  layer: DecodedFlowLayer,
+  out: Float32Array,
+  relu6: boolean,
+): void {
+  const { w, b, cOut, cIn, k, stride, dilation } = layer;
+  const hOut = stride === 2 ? hIn >> 1 : hIn;
+  const wOut = stride === 2 ? wIn >> 1 : wIn;
+  const inArea = hIn * wIn;
+  const outArea = hOut * wOut;
+
+  if (k === 1) {
+    for (let co = 0; co < cOut; co++) {
+      const oBase = co * outArea;
+      const wBase = co * cIn;
+      const bias = b[co]!;
+      out.fill(bias, oBase, oBase + outArea);
+      for (let ci = 0; ci < cIn; ci++) {
+        const wv = w[wBase + ci]!;
+        if (wv === 0) continue;
+        const iBase = ci * inArea;
+        for (let i = 0; i < outArea; i++) {
+          out[oBase + i] = out[oBase + i]! + x[iBase + i]! * wv;
+        }
+      }
+      if (relu6) {
+        for (let i = 0; i < outArea; i++) {
+          const v = out[oBase + i]!;
+          out[oBase + i] = v <= 0 ? 0 : v >= 6 ? 6 : v;
+        }
+      }
+    }
+    return;
+  }
+
+  // Fast single-pass 9-tap 3x3 conv (writes each output pixel ONCE per input channel -> ~6x faster in V8!)
+  const pad = dilation;
+  const perOut = cIn * 9;
+  for (let co = 0; co < cOut; co++) {
+    const oBase = co * outArea;
+    const wCo = co * perOut;
+    out.fill(b[co]!, oBase, oBase + outArea);
+    for (let ci = 0; ci < cIn; ci++) {
+      const iBase = ci * inArea;
+      const wCi = wCo + ci * 9;
+      const w00 = w[wCi]!, w01 = w[wCi + 1]!, w02 = w[wCi + 2]!;
+      const w10 = w[wCi + 3]!, w11 = w[wCi + 4]!, w12 = w[wCi + 5]!;
+      const w20 = w[wCi + 6]!, w21 = w[wCi + 7]!, w22 = w[wCi + 8]!;
+      if (stride === 1 && dilation === 1) {
+        // Interior [1..hOut-2, 1..wOut-2] completely branchless, 1 read + 1 write of out[]
+        for (let oy = 1; oy < hOut - 1; oy++) {
+          const r0 = iBase + (oy - 1) * wIn;
+          const r1 = iBase + oy * wIn;
+          const r2 = iBase + (oy + 1) * wIn;
+          const oRow = oBase + oy * wOut;
+          for (let ox = 1; ox < wOut - 1; ox++) {
+            out[oRow + ox] =
+              out[oRow + ox]! +
+              x[r0 + ox - 1]! * w00 + x[r0 + ox]! * w01 + x[r0 + ox + 1]! * w02 +
+              x[r1 + ox - 1]! * w10 + x[r1 + ox]! * w11 + x[r1 + ox + 1]! * w12 +
+              x[r2 + ox - 1]! * w20 + x[r2 + ox]! * w21 + x[r2 + ox + 1]! * w22;
+          }
+        }
+        // Border rows & cols
+        for (let oy = 0; oy < hOut; oy++) {
+          const isBorderY = oy === 0 || oy === hOut - 1;
+          const oRow = oBase + oy * wOut;
+          const y0 = oy - 1, y2 = oy + 1;
+          const r0 = iBase + y0 * wIn, r1 = iBase + oy * wIn, r2 = iBase + y2 * wIn;
+          for (let ox = 0; ox < wOut; ox++) {
+            if (!isBorderY && ox > 0 && ox < wOut - 1) {
+              ox = wOut - 2;
+              continue;
+            }
+            let s = x[r1 + ox]! * w11;
+            if (ox > 0) s += x[r1 + ox - 1]! * w10;
+            if (ox + 1 < wIn) s += x[r1 + ox + 1]! * w12;
+            if (y0 >= 0) {
+              s += x[r0 + ox]! * w01;
+              if (ox > 0) s += x[r0 + ox - 1]! * w00;
+              if (ox + 1 < wIn) s += x[r0 + ox + 1]! * w02;
+            }
+            if (y2 < hIn) {
+              s += x[r2 + ox]! * w21;
+              if (ox > 0) s += x[r2 + ox - 1]! * w20;
+              if (ox + 1 < wIn) s += x[r2 + ox + 1]! * w22;
+            }
+            out[oRow + ox] = out[oRow + ox]! + s;
+          }
+        }
+      } else {
+        for (let oy = 0; oy < hOut; oy++) {
+          const yc = oy * stride;
+          const y0 = yc - pad, y2 = yc + pad;
+          const r0 = iBase + y0 * wIn, r1 = iBase + yc * wIn, r2 = iBase + y2 * wIn;
+          const oRow = oBase + oy * wOut;
+          for (let ox = 0; ox < wOut; ox++) {
+            const xc = ox * stride;
+            const x0 = xc - pad, x2 = xc + pad;
+            let s = x[r1 + xc]! * w11;
+            if (x0 >= 0) s += x[r1 + x0]! * w10;
+            if (x2 < wIn) s += x[r1 + x2]! * w12;
+            if (y0 >= 0) {
+              s += x[r0 + xc]! * w01;
+              if (x0 >= 0) s += x[r0 + x0]! * w00;
+              if (x2 < wIn) s += x[r0 + x2]! * w02;
+            }
+            if (y2 < hIn) {
+              s += x[r2 + xc]! * w21;
+              if (x0 >= 0) s += x[r2 + x0]! * w20;
+              if (x2 < wIn) s += x[r2 + x2]! * w22;
+            }
+            out[oRow + ox] = out[oRow + ox]! + s;
+          }
+        }
+      }
+    }
+    if (relu6) {
+      for (let i = 0; i < outArea; i++) {
+        const v = out[oBase + i]!;
+        out[oBase + i] = v <= 0 ? 0 : v >= 6 ? 6 : v;
+      }
+    }
+  }
+}
+
+function upsample2xConcatFlow(
+  up: Float32Array,
+  cUp: number,
+  hUp: number,
+  wUp: number,
+  skip: Float32Array,
+  cSkip: number,
+  out: Float32Array,
+): void {
+  const hOut = hUp << 1;
+  const wOut = wUp << 1;
+  const inArea = hUp * wUp;
+  const outArea = hOut * wOut;
+  for (let c = 0; c < cUp; c++) {
+    const uBase = c * inArea;
+    const oBase = c * outArea;
+    for (let y = 0; y < hUp; y++) {
+      const uRow = uBase + y * wUp;
+      const oRow0 = oBase + (y << 1) * wOut;
+      const oRow1 = oRow0 + wOut;
+      for (let x = 0; x < wUp; x++) {
+        const v = up[uRow + x]!;
+        const ox = x << 1;
+        out[oRow0 + ox] = v;
+        out[oRow0 + ox + 1] = v;
+        out[oRow1 + ox] = v;
+        out[oRow1 + ox + 1] = v;
+      }
+    }
+  }
+  out.set(skip.subarray(0, cSkip * outArea), cUp * outArea);
+}
+
+/**
+ * Exact 1:1 Int8-dequantized EchoFlowNet optical-flow forward pass on two 96×96 grayscale frames in `[0, 1]`.
+ * Returns a reusable `Float32Array(2 * 96 * 96)` buffer: `[0..9215]` = `vx` (px), `[9216..18431]` = `vy` (px).
+ */
+export function runEchoFlowNet96(i0: Float32Array, i1: Float32Array): Float32Array {
+  if (i0.length < S2 || i1.length < S2) {
+    throw new RangeError(`EchoFlowNet expected ${S2} pixels per frame, got ${i0.length}/${i1.length}`);
+  }
+  const net = getFlowNet();
+  const inp = net.inp5;
+  // Build 5-channel input [I0, I1, I1-I0, gx(I0), gy(I0)] with replicate border padding
+  for (let y = 0; y < S; y++) {
+    const yM = y > 0 ? y - 1 : 0;
+    const yP = y + 1 < S ? y + 1 : S - 1;
+    const rM = yM * S;
+    const rC = y * S;
+    const rP = yP * S;
+    for (let x = 0; x < S; x++) {
+      const xM = x > 0 ? x - 1 : 0;
+      const xP = x + 1 < S ? x + 1 : S - 1;
+      const idx = rC + x;
+      const v0 = i0[idx]!;
+      const v1 = i1[idx]!;
+      inp[idx] = v0;
+      inp[S2 + idx] = v1;
+      inp[2 * S2 + idx] = v1 - v0;
+      inp[3 * S2 + idx] = 0.5 * (i0[rC + xP]! - i0[rC + xM]!);
+      inp[4 * S2 + idx] = 0.5 * (i0[rP + x]! - i0[rM + x]!);
+    }
+  }
+
+  const L = net.layers;
+  conv2d(inp, S, S, L['e1a']!, net.s1a, true);
+  conv2d(net.s1a, S, S, L['e1b']!, net.s1, true);
+
+  conv2d(net.s1, S, S, L['e2a']!, net.s2a, true);
+  conv2d(net.s2a, 48, 48, L['e2b']!, net.s2, true);
+
+  conv2d(net.s2, 48, 48, L['e3a']!, net.b1, true);
+  conv2d(net.b1, 24, 24, L['e3b']!, net.b2, true);
+
+  upsample2xConcatFlow(net.b2, 48, 24, 24, net.s2, 32, net.cat2);
+  conv2d(net.cat2, 48, 48, L['d2a']!, net.d2a, true);
+  conv2d(net.d2a, 48, 48, L['d2b']!, net.d2, true);
+
+  upsample2xConcatFlow(net.d2, 24, 48, 48, net.s1, 16, net.cat1);
+  conv2d(net.cat1, S, S, L['d1a']!, net.d1a, true);
+  conv2d(net.d1a, S, S, L['d1b']!, net.d1, true);
+
+  conv2d(net.d1, S, S, L['head']!, net.flow, false);
+  return net.flow;
+}
+
+export interface KnotPt {
+  x: number;
+  y: number;
+}
+
+export interface BeatStrainResult {
+  view: StrainApicalView;
+  /** Global longitudinal strain (%) — negative in normal contraction (e.g. -20.5%). */
+  glsPct: number;
+  /** Peak systolic strain (%) per segment (6 segments ordered left-base -> apex -> right-base). */
+  segmentPeakPct: [number, number, number, number, number, number];
+  /** Live strain (%) per segment at each tracked frame index `t`. */
+  segmentCurvesPct: [number[], number[], number[], number[], number[], number[]];
+  /** Global strain curve (%) across tracked frames. */
+  glsCurvePct: number[];
+  /** Cardiac phase [0, 1) of each tracked frame. */
+  phases: number[];
+  /** 37 mid-myocardial Lagrangian knots in normalized [0, 1] crop space at each frame. */
+  knotsByFrame: KnotPt[][];
+  /** Index of end-systolic peak frame in `knotsByFrame`. */
+  peakFrameIdx: number;
+  /** AHA 17-segment IDs corresponding to `segmentPeakPct[0..5]`. */
+  ahaIds: readonly [number, number, number, number, number, number];
+  /** Short clinical wall labels for the 6 segments. */
+  segmentLabels: readonly [string, string, string, string, string, string];
+  /** Tracking quality confidence in [0, 1]. */
+  confidence: number;
+}
+
+/**
+ * Extract 37 evenly spaced subendocardial/mid-myocardial knots along the U-shaped LV wall
+ * purely from a pixel-only MobileEchoUNet 128×128 mask (`LV` + `MYO`).
+ * Coordinates are returned in 96×96 flow-grid pixel space (`[0..95]`).
+ */
+export function extractLvWallKnotsFromMask(mask128: Uint8Array): KnotPt[] | null {
+  const M = AI_INPUT_SIZE; // 128
+  if (mask128.length < M * M) return null;
+
+  // Locate LV cavity vertical extent & per-row left/right endocardial & epicardial bounds
+  let yMin = M;
+  let yMax = -1;
+  let lvCount = 0;
+  for (let y = 0; y < M; y++) {
+    const row = y * M;
+    for (let x = 0; x < M; x++) {
+      if (mask128[row + x] === AI_CLASS_LV) {
+        if (y < yMin) yMin = y;
+        if (y > yMax) yMax = y;
+        lvCount++;
+      }
+    }
+  }
+  const height = yMax - yMin;
+  if (lvCount < 60 || height < 14) return null;
+
+  const leftWall: KnotPt[] = [];
+  const rightWall: KnotPt[] = [];
+  const yStart = yMin + Math.max(2, Math.round(height * 0.08));
+  const yEnd = yMax - Math.max(1, Math.round(height * 0.04));
+
+  for (let y = yEnd; y >= yStart; y--) {
+    const row = y * M;
+    let xL = -1;
+    let xR = -1;
+    for (let x = 0; x < M; x++) {
+      if (mask128[row + x] === AI_CLASS_LV) {
+        if (xL < 0) xL = x;
+        xR = x;
+      }
+    }
+    if (xL < 0 || xR - xL < 4) continue;
+    // Measure myocardium thickness directly outside left/right endocardial boundary
+    let lThick = 0;
+    for (let k = 1; k <= 14 && xL - k >= 0; k++) {
+      if (mask128[row + xL - k] === AI_CLASS_MYO) lThick = k;
+      else if (lThick > 0) break;
+    }
+    let rThick = 0;
+    for (let k = 1; k <= 14 && xR + k < M; k++) {
+      if (mask128[row + xR + k] === AI_CLASS_MYO) rThick = k;
+      else if (rThick > 0) break;
+    }
+    // Place knot in inner-mid myocardium (35% transmural depth) for clinical speckle tracking
+    const lx = Math.max(1, xL - Math.max(1.2, lThick * 0.38));
+    const rx = Math.min(M - 2, xR + Math.max(1.2, rThick * 0.38));
+    leftWall.push({ x: lx, y });
+    rightWall.push({ x: rx, y });
+  }
+  if (leftWall.length < 8) return null;
+
+  // Apex cap knot: slightly above yMin inside apical myocardium
+  let apexXSum = 0;
+  let apexCnt = 0;
+  const topRow = Math.min(M - 1, yMin + 2) * M;
+  for (let x = 0; x < M; x++) {
+    if (mask128[topRow + x] === AI_CLASS_LV) {
+      apexXSum += x;
+      apexCnt++;
+    }
+  }
+  const apexX = apexCnt > 0 ? apexXSum / apexCnt : 0.5 * (leftWall[leftWall.length - 1]!.x + rightWall[rightWall.length - 1]!.x);
+  let apThick = 0;
+  const axI = Math.max(0, Math.min(M - 1, Math.round(apexX)));
+  for (let k = 1; k <= 12 && yMin - k >= 0; k++) {
+    if (mask128[(yMin - k) * M + axI] === AI_CLASS_MYO) apThick = k;
+    else if (apThick > 0) break;
+  }
+  const apexPt: KnotPt = { x: apexX, y: Math.max(1, yMin - Math.max(1.2, apThick * 0.38)) };
+
+  // Build open U-polyline: left base -> left apex -> apex -> right apex -> right base
+  const rawPoly: KnotPt[] = [...leftWall, apexPt, ...rightWall.slice().reverse()];
+
+  // Smooth raw polyline slightly (2 passes of [0.25, 0.5, 0.25], pinning endpoints)
+  let poly = rawPoly.map((p) => ({ x: p.x, y: p.y }));
+  for (let pass = 0; pass < 2; pass++) {
+    const next = poly.map((p) => ({ x: p.x, y: p.y }));
+    for (let i = 1; i < poly.length - 1; i++) {
+      next[i]!.x = 0.25 * poly[i - 1]!.x + 0.5 * poly[i]!.x + 0.25 * poly[i + 1]!.x;
+      next[i]!.y = 0.25 * poly[i - 1]!.y + 0.5 * poly[i]!.y + 0.25 * poly[i + 1]!.y;
+    }
+    poly = next;
+  }
+
+  // Arc-length resample to exactly STRAIN_KNOTS (37) knots and scale 128 -> 96 flow coordinates
+  const cumLen = new Float64Array(poly.length);
+  for (let i = 1; i < poly.length; i++) {
+    cumLen[i] = cumLen[i - 1]! + Math.hypot(poly[i]!.x - poly[i - 1]!.x, poly[i]!.y - poly[i - 1]!.y);
+  }
+  const totalLen = cumLen[poly.length - 1]!;
+  if (totalLen < 20) return null;
+
+  const scale = S / M;
+  const knots: KnotPt[] = [];
+  let segIdx = 0;
+  for (let k = 0; k < STRAIN_KNOTS; k++) {
+    const target = (k / (STRAIN_KNOTS - 1)) * totalLen;
+    while (segIdx < poly.length - 2 && cumLen[segIdx + 1]! < target) segIdx++;
+    const s0 = cumLen[segIdx]!;
+    const s1 = cumLen[segIdx + 1]!;
+    const t = s1 > s0 ? Math.max(0, Math.min(1, (target - s0) / (s1 - s0))) : 0;
+    // Pixel-centered (+0.5) coordinates preserve exact mirror symmetry under invertLR
+    const px = (poly[segIdx]!.x * (1 - t) + poly[segIdx + 1]!.x * t + 0.5) * scale;
+    const py = (poly[segIdx]!.y * (1 - t) + poly[segIdx + 1]!.y * t + 0.5) * scale;
+    knots.push({ x: px, y: py });
+  }
+  return knots;
+}
+
+function sampleFlowBilinear(flow: Float32Array, x: number, y: number): [number, number] {
+  const cx = Math.max(0, Math.min(S - 1.001, x));
+  const cy = Math.max(0, Math.min(S - 1.001, y));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(S - 1, x0 + 1);
+  const y1 = Math.min(S - 1, y0 + 1);
+  const wx = cx - x0;
+  const wy = cy - y0;
+  const i00 = y0 * S + x0;
+  const i01 = y0 * S + x1;
+  const i10 = y1 * S + x0;
+  const i11 = y1 * S + x1;
+  const vx =
+    (flow[i00]! * (1 - wx) + flow[i01]! * wx) * (1 - wy) +
+    (flow[i10]! * (1 - wx) + flow[i11]! * wx) * wy;
+  const vy =
+    (flow[S2 + i00]! * (1 - wx) + flow[S2 + i01]! * wx) * (1 - wy) +
+    (flow[S2 + i10]! * (1 - wx) + flow[S2 + i11]! * wx) * wy;
+  return [vx, vy];
+}
+
+export function measureSegmentLengths(
+  knots: readonly KnotPt[],
+): [number, number, number, number, number, number] {
+  const lens: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  for (let seg = 0; seg < NUM_SEGMENTS; seg++) {
+    let sum = 0;
+    const base = seg * SUB_PER_SEG;
+    for (let j = 0; j < SUB_PER_SEG; j++) {
+      const a = knots[base + j]!;
+      const b = knots[base + j + 1]!;
+      sum += Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    lens[seg] = sum;
+  }
+  return lens;
+}
+
+/**
+ * Downsample a 128×128 normalized grayscale crop to 96×96 bilinearly for EchoFlowNet.
+ */
+export function downsample128To96(src128: Float32Array, dst96: Float32Array = new Float32Array(S2)): Float32Array {
+  const M = AI_INPUT_SIZE;
+  for (let y = 0; y < S; y++) {
+    const fy = ((y + 0.5) * M) / S - 0.5;
+    const y0 = Math.max(0, Math.min(M - 1, Math.floor(fy)));
+    const y1 = Math.min(M - 1, y0 + 1);
+    const wy = Math.max(0, Math.min(1, fy - y0));
+    const r0 = y0 * M;
+    const r1 = y1 * M;
+    const dRow = y * S;
+    for (let x = 0; x < S; x++) {
+      const fx = ((x + 0.5) * M) / S - 0.5;
+      const x0 = Math.max(0, Math.min(M - 1, Math.floor(fx)));
+      const x1 = Math.min(M - 1, x0 + 1);
+      const wx = Math.max(0, Math.min(1, fx - x0));
+      const v0 = src128[r0 + x0]! * (1 - wx) + src128[r0 + x1]! * wx;
+      const v1 = src128[r1 + x0]! * (1 - wx) + src128[r1 + x1]! * wx;
+      dst96[dRow + x] = v0 * (1 - wy) + v1 * wy;
+    }
+  }
+  return dst96;
+}
+
+/**
+ * Advance 37 mid-myocardial knots by one incremental frame pair `(prevGray96 -> curGray96)` using
+ * `EchoFlowNet-Int8` with 3-tap tangential smoothing along the myocardial arch.
+ */
+export function advanceStrainKnots(
+  prevKnots96: readonly KnotPt[],
+  prevGray96: Float32Array,
+  curGray96: Float32Array,
+): KnotPt[] {
+  const flow = runEchoFlowNet96(prevGray96, curGray96);
+  const dxs = new Float32Array(STRAIN_KNOTS);
+  const dys = new Float32Array(STRAIN_KNOTS);
+  for (let k = 0; k < STRAIN_KNOTS; k++) {
+    const p = prevKnots96[k]!;
+    const [vx, vy] = sampleFlowBilinear(flow, p.x, p.y);
+    dxs[k] = vx;
+    dys[k] = vy;
+  }
+  const next: KnotPt[] = new Array(STRAIN_KNOTS);
+  for (let k = 0; k < STRAIN_KNOTS; k++) {
+    const kM = Math.max(0, k - 1);
+    const kP = Math.min(STRAIN_KNOTS - 1, k + 1);
+    const sx = 0.25 * dxs[kM]! + 0.5 * dxs[k]! + 0.25 * dxs[kP]!;
+    const sy = 0.25 * dys[kM]! + 0.5 * dys[k]! + 0.25 * dys[kP]!;
+    next[k] = {
+      x: Math.max(1, Math.min(S - 2, prevKnots96[k]!.x + sx)),
+      y: Math.max(1, Math.min(S - 2, prevKnots96[k]!.y + sy)),
+    };
+  }
+  return next;
+}
+
+/**
+ * Finalize a recorded raw knot trajectory `[0..T-1]` (in 96×96 flow coordinates) into a full
+ * `BeatStrainResult` with optional clinical cyclic drift closure, GLS %, 6-segment curves & confidence.
+ */
+export function finalizeBeatStrainFromTrajectories(
+  rawKnots: readonly KnotPt[][],
+  phases: readonly number[],
+  view: StrainApicalView,
+  applyCyclicClosure = true,
+): BeatStrainResult | null {
+  const T = rawKnots.length;
+  if (T < 4 || T !== phases.length) return null;
+  const knots0 = rawKnots[0]!;
+  if (knots0.length !== STRAIN_KNOTS) return null;
+
+  // Standard clinical cyclic drift closure when the beat returns near ED
+  const closedKnots: KnotPt[][] = rawKnots.map((arr) => arr.map((p) => ({ x: p.x, y: p.y })));
+  if (applyCyclicClosure && T >= 5) {
+    const last = rawKnots[T - 1]!;
+    for (let t = 1; t < T; t++) {
+      const frac = t / (T - 1);
+      for (let k = 0; k < STRAIN_KNOTS; k++) {
+        closedKnots[t]![k]!.x -= frac * (last[k]!.x - knots0[k]!.x);
+        closedKnots[t]![k]!.y -= frac * (last[k]!.y - knots0[k]!.y);
+      }
+    }
+  }
+
+  const len0 = measureSegmentLengths(closedKnots[0]!);
+  const total0 = len0[0] + len0[1] + len0[2] + len0[3] + len0[4] + len0[5];
+  if (total0 < 12) return null;
+
+  const segCurves: [number[], number[], number[], number[], number[], number[]] = [[], [], [], [], [], []];
+  const glsCurve: number[] = [];
+  let peakIdx = 0;
+  let minGls = 0;
+
+  for (let t = 0; t < T; t++) {
+    const lt = measureSegmentLengths(closedKnots[t]!);
+    const totalT = lt[0] + lt[1] + lt[2] + lt[3] + lt[4] + lt[5];
+    const gls = Math.max(-42, Math.min(15, ((totalT - total0) / total0) * 100));
+    glsCurve.push(gls);
+    if (gls < minGls) {
+      minGls = gls;
+      peakIdx = t;
+    }
+    for (let s = 0; s < NUM_SEGMENTS; s++) {
+      const eps = len0[s]! > 1e-3 ? ((lt[s]! - len0[s]!) / len0[s]!) * 100 : 0;
+      segCurves[s]!.push(Math.max(-45, Math.min(20, eps)));
+    }
+  }
+
+  const segPeak: [number, number, number, number, number, number] = [
+    segCurves[0][peakIdx]!,
+    segCurves[1][peakIdx]!,
+    segCurves[2][peakIdx]!,
+    segCurves[3][peakIdx]!,
+    segCurves[4][peakIdx]!,
+    segCurves[5][peakIdx]!,
+  ];
+
+  // Normalize knots into [0, 1] crop space for direct overlay rendering
+  const invS = 1 / S;
+  const knotsByFrame = closedKnots.map((frame) =>
+    frame.map((p) => ({ x: p.x * invS, y: p.y * invS })),
+  );
+
+  // Confidence metric based on end-to-end cyclic closure drift (smaller drift = higher tracking fidelity)
+  let meanDrift = 0;
+  const lastRaw = rawKnots[T - 1]!;
+  for (let k = 0; k < STRAIN_KNOTS; k++) {
+    meanDrift += Math.hypot(lastRaw[k]!.x - knots0[k]!.x, lastRaw[k]!.y - knots0[k]!.y);
+  }
+  meanDrift /= STRAIN_KNOTS;
+  const confidence = Math.max(0.25, Math.min(0.98, 1 - Math.max(0, meanDrift - 0.8) / 5.5));
+
+  return {
+    view,
+    glsPct: minGls,
+    segmentPeakPct: segPeak,
+    segmentCurvesPct: segCurves,
+    glsCurvePct: glsCurve,
+    phases: [...phases],
+    knotsByFrame,
+    peakFrameIdx: peakIdx,
+    ahaIds: APICAL_VIEW_AHA_SEGMENTS[view],
+    segmentLabels: APICAL_SEGMENT_SHORT_LABELS[view],
+    confidence,
+  };
+}
+
+/**
+ * Interpolate tracked 37 knots (in `[0, 1]` crop space) and live 6-segment strain (%) at any cardiac phase `[0, 1)`.
+ * Strictly C0-continuous across the cyclic wrap boundary `1 -> 0` and safe on empty/single-frame inputs.
+ */
+export function interpolateStrainAtPhase(
+  res: BeatStrainResult,
+  phase: number,
+): { knots01: KnotPt[]; segPct: [number, number, number, number, number, number]; glsPct: number } {
+  const T = Math.min(res.phases.length, res.knotsByFrame.length, res.glsCurvePct.length);
+  if (T === 0) {
+    return { knots01: [], segPct: [0, 0, 0, 0, 0, 0], glsPct: 0 };
+  }
+  const p = Number.isFinite(phase) ? ((phase % 1) + 1) % 1 : 0;
+  let i0 = 0;
+  let i1 = 0;
+  let w = 0;
+  if (T >= 2) {
+    const pFirst = res.phases[0]!;
+    const pLast = res.phases[T - 1]!;
+    if (p >= pLast || p < pFirst) {
+      // Smooth wrap across [pLast -> 1 -> 0 -> pFirst]
+      const span = 1 - pLast + pFirst;
+      if (span <= 1e-4) {
+        i0 = p >= pLast ? T - 1 : 0;
+        i1 = i0;
+        w = 0;
+      } else {
+        i0 = T - 1;
+        i1 = 0;
+        const dist = p >= pLast ? p - pLast : 1 - pLast + p;
+        w = Math.max(0, Math.min(1, dist / span));
+      }
+    } else {
+      for (let i = 0; i < T - 1; i++) {
+        const p0 = res.phases[i]!;
+        const p1 = res.phases[i + 1]!;
+        if (p >= p0 && p <= p1) {
+          i0 = i;
+          i1 = i + 1;
+          w = p1 > p0 ? (p - p0) / (p1 - p0) : 0;
+          break;
+        }
+      }
+    }
+  }
+  const k0 = res.knotsByFrame[i0]!;
+  const k1 = res.knotsByFrame[i1]!;
+  const nKnots = Math.min(k0.length, k1.length);
+  const knots01: KnotPt[] = new Array(nKnots);
+  for (let k = 0; k < nKnots; k++) {
+    knots01[k] = {
+      x: k0[k]!.x * (1 - w) + k1[k]!.x * w,
+      y: k0[k]!.y * (1 - w) + k1[k]!.y * w,
+    };
+  }
+  const segPct: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  for (let s = 0; s < NUM_SEGMENTS; s++) {
+    segPct[s] = res.segmentCurvesPct[s]![i0]! * (1 - w) + res.segmentCurvesPct[s]![i1]! * w;
+  }
+  const glsPct = res.glsCurvePct[i0]! * (1 - w) + res.glsCurvePct[i1]! * w;
+  return { knots01, segPct, glsPct };
+}
+
+/**
+ * Run complete 2D speckle-tracking myocardial strain & GLS computation over a beat of pixel-only
+ * 96×96 grayscale frames starting at end-diastole (`frames[0]`), seeded strictly by the pixel-only
+ * `MobileEchoUNet` 128×128 ED mask (`edMask128`). Zero simulator ground-truth access.
+ */
+export function computeBeatStrainFromPixels(
+  frames96: readonly Float32Array[],
+  phases: readonly number[],
+  edMask128: Uint8Array,
+  view: StrainApicalView,
+  applyCyclicClosure = true,
+): BeatStrainResult | null {
+  if (frames96.length < 4 || frames96.length !== phases.length) return null;
+  const knots0 = extractLvWallKnotsFromMask(edMask128);
+  if (!knots0) return null;
+
+  const T = frames96.length;
+  const rawKnots: KnotPt[][] = [knots0.map((p) => ({ x: p.x, y: p.y }))];
+  for (let t = 0; t < T - 1; t++) {
+    rawKnots.push(advanceStrainKnots(rawKnots[t]!, frames96[t]!, frames96[t + 1]!));
+  }
+  return finalizeBeatStrainFromTrajectories(rawKnots, phases, view, applyCyclicClosure);
+}
+
+export interface BullseyeStrainSummary {
+  segments: ReadonlyMap<number, number>;
+  viewsAcquired: readonly TriplaneStrainView[];
+  meanGlsPct: number | null;
+}
+
+const EMPTY_BULLSEYE: BullseyeStrainSummary = {
+  segments: new Map(),
+  viewsAcquired: [],
+  meanGlsPct: null,
+};
+
+/**
+ * Multi-view 17-segment AHA bull's-eye cache: populates segments strictly from the 3 canonical
+ * triplane apical views (`A4C`, `A2C`, `A3C` — excluding `A5C` so LVOT/aortic root views never
+ * double-count lateral walls or contaminate AHA segment 2). Memoized for zero per-frame allocations.
+ */
+export class AiBullseyeStrainCache {
+  private studyKey = '';
+  private byView = new Map<TriplaneStrainView, BeatStrainResult>();
+  private cachedSummary: BullseyeStrainSummary = EMPTY_BULLSEYE;
+
+  reset(): void {
+    this.studyKey = '';
+    this.byView.clear();
+    this.cachedSummary = EMPTY_BULLSEYE;
+  }
+
+  record(studyKey: string, res: BeatStrainResult): void {
+    if (!isTriplaneStrainView(res.view)) return;
+    if (studyKey !== this.studyKey) {
+      this.studyKey = studyKey;
+      this.byView.clear();
+    }
+    this.byView.set(res.view, res);
+    this.rebuildCache();
+  }
+
+  private rebuildCache(): void {
+    if (this.byView.size === 0) {
+      this.cachedSummary = EMPTY_BULLSEYE;
+      return;
+    }
+    const sums = new Map<number, { sum: number; n: number }>();
+    const views: TriplaneStrainView[] = [];
+    let glsSum = 0;
+    for (const [v, r] of this.byView.entries()) {
+      views.push(v);
+      glsSum += r.glsPct;
+      for (let i = 0; i < 6; i++) {
+        const id = r.ahaIds[i]!;
+        const prev = sums.get(id) ?? { sum: 0, n: 0 };
+        prev.sum += r.segmentPeakPct[i]!;
+        prev.n += 1;
+        sums.set(id, prev);
+      }
+    }
+    const segs = new Map<number, number>();
+    for (const [id, v] of sums.entries()) segs.set(id, v.sum / v.n);
+    // Segment 17 (apical cap) = average of available apical segments [13, 14, 15, 16]
+    let apSum = 0;
+    let apN = 0;
+    for (const id of [13, 14, 15, 16]) {
+      const v = segs.get(id);
+      if (v !== undefined) {
+        apSum += v;
+        apN++;
+      }
+    }
+    if (apN > 0) segs.set(17, apSum / apN);
+    this.cachedSummary = {
+      segments: segs,
+      viewsAcquired: views,
+      meanGlsPct: glsSum / views.length,
+    };
+  }
+
+  /** Returns cached 17-element map (segmentId 1..17 -> peak systolic strain %) + triplane/available GLS %. */
+  getBullseye(studyKey: string): BullseyeStrainSummary {
+    if (studyKey !== this.studyKey || this.byView.size === 0) {
+      return EMPTY_BULLSEYE;
+    }
+    return this.cachedSummary;
+  }
+}
+
+/**
+ * Clinical ASE/EACVI strain color palette:
+ *   <= -18% normal shortening -> deep crimson (#dc2626)
+ *   -12% mild reduction       -> warm orange-red (#f97316)
+ *   -6%  severe hypokinesis   -> pale peach/pink (#fda4af)
+ *   >= 0% akinesis/dyskinesis -> ice blue (#38bdf8)
+ */
+export function strainColorRgb(strainPct: number): [number, number, number] {
+  const s = Math.max(-28, Math.min(8, strainPct));
+  if (s <= -18) return [210, 32, 40];
+  if (s <= -10) {
+    const t = (s + 18) / 8; // 0 at -18, 1 at -10
+    return [
+      Math.round(210 + (245 - 210) * t),
+      Math.round(32 + (115 - 32) * t),
+      Math.round(40 + (55 - 40) * t),
+    ];
+  }
+  if (s <= 0) {
+    const t = (s + 10) / 10; // 0 at -10, 1 at 0
+    return [
+      Math.round(245 + (235 - 245) * t),
+      Math.round(115 + (225 - 115) * t),
+      Math.round(55 + (235 - 55) * t),
+    ];
+  }
+  const t = Math.min(1, s / 8);
+  return [
+    Math.round(235 + (56 - 235) * t),
+    Math.round(225 + (189 - 225) * t),
+    Math.round(235 + (248 - 235) * t),
+  ];
+}

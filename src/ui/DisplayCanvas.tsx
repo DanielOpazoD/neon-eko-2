@@ -68,6 +68,7 @@ import {
 import { hitTestMeasurementVertex, recomputeEditedMeasurement } from './display/measurementEdit';
 import { computeLivePreview } from './display/measurementPreview';
 import { resetAiSegOverlay } from './display/aiSegOverlay';
+import { resetAiStrainOverlay } from './display/aiStrainOverlay';
 import {
   drawOverlay,
   hitTestMeasurementChipDelete,
@@ -471,6 +472,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       cleanupWindowDragRef.current?.();
       cleanupWindowDragRef.current = null;
       resetAiSegOverlay();
+      resetAiStrainOverlay();
       pendingSession.register(null);
       pendingSession.setCount(0);
       unsubFrame();
