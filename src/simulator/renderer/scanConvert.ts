@@ -119,6 +119,10 @@ export interface ScanLut {
   /** Precomputed line and sample indices for inside pixels (avoids per-pixel division in scanConvertLut). */
   inL0?: Int16Array;
   inS0?: Int16Array;
+  /** Compact 5-bit analytical sector-edge coverage (1..31; 31 = full interior) for inside pixels. */
+  inCov?: Uint8Array;
+  /** Full-grid 5-bit analytical sector-edge coverage (0 outside, 1..30 anti-aliased rim, 31 interior). */
+  edgeCov?: Uint8Array;
   wl: Float32Array; // line interpolation weight
   ws: Float32Array; // sample interpolation weight
   li: Int16Array; // nearest line index (for colour/masks)
@@ -154,10 +158,16 @@ export function buildScanLut(spec: PolarFrameSpec, m: SectorMapping): ScanLut {
   const inDs = new Uint8Array(n);
   const inL0 = new Int16Array(n);
   const inS0 = new Int16Array(n);
+  const inCov = new Uint8Array(n);
+  const edgeCov = new Uint8Array(n);
   let count = 0;
   const invPx = 1 / m.pxPerCm;
   const maxR = depthCm;
+  const maxRPx = maxR * m.pxPerCm;
   const tanHalf = Math.tan(half);
+  const cosHalf = Math.cos(half);
+  const sinHalf = Math.sin(half);
+  const invAaPx = 1 / SECTOR_EDGE_AA_PX;
   for (let y = 0; y < h; y++) {
     const dy = y - m.apexY;
     if (dy < 0) continue;
@@ -166,11 +176,24 @@ export function buildScanLut(spec: PolarFrameSpec, m: SectorMapping): ScanLut {
       let dx = x - m.apexX;
       if (m.invertLR) dx = -dx;
       if (dx > xLimit || dx < -xLimit) continue;
-      const r = Math.sqrt(dx * dx + dy * dy) * invPx;
+      const rPx = Math.sqrt(dx * dx + dy * dy);
+      const r = rPx * invPx;
       if (r > maxR) continue;
       const th = Math.atan2(dx, dy);
       if (th < -half || th > half) continue;
       const p = y * w + x;
+      // Exact perpendicular inward pixel distance to the two radial wedge flanks and distal arc.
+      const dLeft = dx * cosHalf + dy * sinHalf;
+      const dRight = -dx * cosHalf + dy * sinHalf;
+      const dArc = maxRPx - rPx;
+      const dEdge = dLeft < dRight ? (dLeft < dArc ? dLeft : dArc) : dRight < dArc ? dRight : dArc;
+      let covQ = LUT_EDGE_COV_MAX;
+      if (dEdge < SECTOR_EDGE_AA_PX) {
+        const u = dEdge <= 0 ? 0 : dEdge * invAaPx;
+        const sm = u * u * (3 - 2 * u);
+        covQ = Math.max(1, Math.min(LUT_EDGE_COV_MAX, Math.round(sm * LUT_EDGE_COV_MAX)));
+      }
+      edgeCov[p] = covQ;
       const lf = ((th + half) / sectorRad) * lines - 0.5;
       const sf = (r / depthCm) * samples - 0.5;
       let l0 = Math.floor(lf),
@@ -207,6 +230,7 @@ export function buildScanLut(spec: PolarFrameSpec, m: SectorMapping): ScanLut {
       inDs[count] = wsQ > 0 && s0 < samples - 1 ? 1 : 0;
       inL0[count] = l0;
       inS0[count] = s0;
+      inCov[count] = covQ;
       count++;
       li[p] = Math.min(lines - 1, Math.round(lf));
       si[p] = Math.min(samples - 1, Math.round(sf));
@@ -233,6 +257,8 @@ export function buildScanLut(spec: PolarFrameSpec, m: SectorMapping): ScanLut {
     inDs: inDs.slice(0, count),
     inL0: inL0.slice(0, count),
     inS0: inS0.slice(0, count),
+    inCov: inCov.slice(0, count),
+    edgeCov,
   };
 }
 
@@ -278,8 +304,9 @@ export function scanConvertLut(
     const maxL = L - 1;
     const maxS2 = S - 2;
     const maxL2 = L - 2;
-    const { inPix, inIdx, inWl, inWs, inL0, inS0 } = lut;
+    const { inPix, inIdx, inWl, inWs, inL0, inS0, inCov } = lut;
     const m = inPix.length;
+    const invCovMax = 1 / LUT_EDGE_COV_MAX;
     for (let k = 0; k < m; k++) {
       let l0: number;
       let s0: number;
@@ -363,8 +390,18 @@ export function scanConvertLut(
       if (val < lo) val = lo;
       else if (val > hi) val = hi;
       const subIdx = (val * TINT_SUB_STEPS) | 0;
-      px[inPix[k]!] =
+      const packed =
         tintLut[subIdx < 0 ? 0 : subIdx > TINT_SUB_MAX_INDEX ? TINT_SUB_MAX_INDEX : subIdx]!;
+      const covQ = inCov ? inCov[k]! : LUT_EDGE_COV_MAX;
+      if (covQ >= LUT_EDGE_COV_MAX) {
+        px[inPix[k]!] = packed;
+      } else {
+        const cov = covQ * invCovMax;
+        const r = Math.floor((packed & 255) * cov + 0.5);
+        const g = Math.floor(((packed >>> 8) & 255) * cov + 0.5);
+        const b = Math.floor(((packed >>> 16) & 255) * cov + 0.5);
+        px[inPix[k]!] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+      }
     }
     return;
   }
@@ -444,6 +481,13 @@ export function scanConvertLutReference(
     else if (val > hi) val = hi;
     const q = Math.floor(Math.max(0, Math.min(255, val)) * TINT_SUB_STEPS) / TINT_SUB_STEPS;
     tintGrayFloat(q, tintMap, rgb);
+    const covQ = lut.edgeCov ? lut.edgeCov[p]! : LUT_EDGE_COV_MAX;
+    if (covQ < LUT_EDGE_COV_MAX) {
+      const cov = covQ / LUT_EDGE_COV_MAX;
+      rgb[0] = Math.floor(rgb[0] * cov + 0.5);
+      rgb[1] = Math.floor(rgb[1] * cov + 0.5);
+      rgb[2] = Math.floor(rgb[2] * cov + 0.5);
+    }
     rgba[o] = rgb[0];
     rgba[o + 1] = rgb[1];
     rgba[o + 2] = rgb[2];
@@ -465,12 +509,17 @@ export function scanConvert(
 
 /** Bit 11 of the third texel channel: the pixel lies inside the sector. */
 export const LUT_TEXEL_INSIDE = 2048;
+/** Anti-aliasing rim width (display px) inward from the sector's flanks and distal arc. */
+export const SECTOR_EDGE_AA_PX = 1.25;
+/** Upper 5 bits (11..15) of the fourth LUT texel channel carry 5-bit analytical edge coverage (1..31). */
+export const LUT_EDGE_COV_SHIFT = 11;
+export const LUT_EDGE_COV_MAX = 31;
 
 /**
  * The LUT as RGBA16UI texels (row-major, top row first) for the GPU present pass (decision 54): line and
  * sample of the (l0, s0) corner, line weight | next-line flag << 10 | inside << 11, sample weight |
- * next-sample flag << 10. Outside the sector every channel is 0. The GPU gather with these integers is the
- * same arithmetic as `scanConvertLut`, so both produce identical grey levels.
+ * next-sample flag << 10 | 5-bit edge coverage << 11. Outside the sector every channel is 0. The GPU gather
+ * with these integers is the same arithmetic as `scanConvertLut`, so both produce identical grey levels.
  */
 export function packScanLutTexels(
   lut: ScanLut,
@@ -479,14 +528,15 @@ export function packScanLutTexels(
   const n = lut.idx.length;
   const t = out && out.length === n * 4 ? out.fill(0) : new Uint16Array(n * 4);
   const S = lut.samples;
-  const { inPix, inIdx, inWl, inWs, inDl, inDs } = lut;
+  const { inPix, inIdx, inWl, inWs, inDl, inDs, inCov } = lut;
   for (let k = 0; k < inPix.length; k++) {
     const o = inPix[k]! * 4;
     const i = inIdx[k]!;
+    const covQ = inCov ? inCov[k]! : LUT_EDGE_COV_MAX;
     t[o] = (i / S) | 0;
     t[o + 1] = i % S;
     t[o + 2] = inWl[k]! | (inDl[k]! << 10) | LUT_TEXEL_INSIDE;
-    t[o + 3] = inWs[k]! | (inDs[k]! << 10);
+    t[o + 3] = inWs[k]! | (inDs[k]! << 10) | (covQ << LUT_EDGE_COV_SHIFT);
   }
   return t;
 }

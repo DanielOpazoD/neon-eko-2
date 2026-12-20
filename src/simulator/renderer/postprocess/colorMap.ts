@@ -156,6 +156,15 @@ export const COLOR_BLEND = 0.78;
  */
 export const COLOR_TISSUE_PRIO_LO = 86;
 export const COLOR_TISSUE_PRIO_HI = 154;
+/**
+ * Shared Color Doppler / CMM boundary-feathering and low-velocity opacity ramp constants,
+ * single-sourced across CPU `overlayColorField`, CMM `paintMmodeStripColumn`, and GPU `GLSL_PRESENT_FRAG`.
+ */
+export const COLOR_EDGE_W_LO = 0.18;
+export const COLOR_EDGE_W_HI = 0.82;
+export const COLOR_VEL_ALPHA_BASE = 0.54;
+export const COLOR_VEL_ALPHA_LO = 0.04;
+export const COLOR_VEL_ALPHA_HI = 0.26;
 
 /**
  * Base share (0..1) of the palette's variance green before high-speed (`|t| → 1`) peak tempering in `colorMap`:
@@ -218,13 +227,18 @@ export function colorMap(
 
 const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
-/** `#define CM_<NAME>` for default colour-map constants plus `COLOR_BLEND` and tissue write-priority bounds. */
+/** `#define CM_<NAME>` for default colour-map constants plus `COLOR_BLEND`, tissue write-priority, and edge/velocity feathering bounds. */
 export function colorMapDefinesGlsl(): string {
   return [
     ...Object.entries(COLOR_MAP).map(([k, v]) => `#define CM_${k} ${glslFloat(v)}`),
     `#define COLOR_BLEND ${glslFloat(COLOR_BLEND)}`,
     `#define COLOR_TISSUE_PRIO_LO ${glslFloat(COLOR_TISSUE_PRIO_LO)}`,
     `#define COLOR_TISSUE_PRIO_HI ${glslFloat(COLOR_TISSUE_PRIO_HI)}`,
+    `#define COLOR_EDGE_W_LO ${glslFloat(COLOR_EDGE_W_LO)}`,
+    `#define COLOR_EDGE_W_HI ${glslFloat(COLOR_EDGE_W_HI)}`,
+    `#define COLOR_VEL_ALPHA_BASE ${glslFloat(COLOR_VEL_ALPHA_BASE)}`,
+    `#define COLOR_VEL_ALPHA_LO ${glslFloat(COLOR_VEL_ALPHA_LO)}`,
+    `#define COLOR_VEL_ALPHA_HI ${glslFloat(COLOR_VEL_ALPHA_HI)}`,
   ].join('\n');
 }
 

@@ -9,6 +9,8 @@ import {
   polarToPixel,
   scanConvertLut,
   scanConvertLutReference,
+  LUT_EDGE_COV_MAX,
+  LUT_EDGE_COV_SHIFT,
   LUT_TEXEL_INSIDE,
 } from './scanConvert';
 import { DEFAULT_ACQUISITION, polarSpecFor, type PolarFrameSpec } from './types';
@@ -87,9 +89,11 @@ test('scanConvertLut fast path preserves uniform fields and agrees with float re
   const rgbaFast = new Uint8ClampedArray(m.width * m.height * 4);
   const rgbaRef = new Uint8ClampedArray(m.width * m.height * 4);
 
-  // 1) Uniform field → every inside pixel equals constant, outside pixels are opaque black
+  // 1) Uniform field → every interior pixel equals constant, AA rim tapers smoothly in (0, 142], outside pixels are opaque black
   polar.fill(142);
   scanConvertLut(polar, lut, rgbaFast);
+  let interiorPixels = 0;
+  let rimPixels = 0;
   for (let i = 0; i < m.width * m.height; i++) {
     const o = i * 4;
     if (lut.idx[i]! < 0) {
@@ -97,12 +101,28 @@ test('scanConvertLut fast path preserves uniform fields and agrees with float re
       assert.equal(rgbaFast[o + 1], 0);
       assert.equal(rgbaFast[o + 2], 0);
       assert.equal(rgbaFast[o + 3], 255);
-    } else {
+    } else if (lut.edgeCov![i]! >= LUT_EDGE_COV_MAX) {
+      interiorPixels++;
       assert.equal(rgbaFast[o], 142);
       assert.equal(rgbaFast[o + 1], 142);
       assert.equal(rgbaFast[o + 2], 142);
       assert.equal(rgbaFast[o + 3], 255);
+    } else {
+      rimPixels++;
+      const expected = Math.floor(142 * (lut.edgeCov![i]! / LUT_EDGE_COV_MAX) + 0.5);
+      assert.equal(rgbaFast[o], expected);
+      assert.equal(rgbaFast[o + 1], expected);
+      assert.equal(rgbaFast[o + 2], expected);
+      assert.equal(rgbaFast[o + 3], 255);
     }
+  }
+  assert.ok(interiorPixels > 1000 && rimPixels > 50, `expected interior (${interiorPixels}) and AA rim (${rimPixels}) pixels`);
+  // GPU packed texels carry matching 5-bit edge coverage in bits 11..15 of channel A without colliding with sample weights
+  const texels = packScanLutTexels(lut);
+  for (let i = 0; i < m.width * m.height; i++) {
+    if (lut.idx[i]! < 0) continue;
+    const packedCov = (texels[i * 4 + 3]! >>> LUT_EDGE_COV_SHIFT) & LUT_EDGE_COV_MAX;
+    assert.equal(packedCov, lut.edgeCov![i]!);
   }
 
   // 2) Non-uniform ramp + high-contrast edge → fast Catmull-Rom matches float reference to ≤ 1 gray level
