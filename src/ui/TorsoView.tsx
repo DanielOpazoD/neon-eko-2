@@ -97,41 +97,43 @@ export function TorsoView() {
           {anatomy && <LayerMenu zoomRef={zoomRef} />}
         </div>
       </div>
-      <div className="torso-3d" ref={ref} aria-label="Torso 3D y sonda virtual" data-tour="torso">
-        {webglError && (
-          <div className="panel-error" role="alert">
-            <b>La vista 3D necesita WebGL 2, que este navegador no ofrece.</b>
-            <span className="small">
-              La imagen ecográfica, el mapa del corte y los controles de la sonda siguen
-              funcionando.
-            </span>
+      <div className="torso-stage">
+        <div className="torso-3d" ref={ref} aria-label="Torso 3D y sonda virtual" data-tour="torso">
+          {webglError && (
+            <div className="panel-error" role="alert">
+              <b>La vista 3D necesita WebGL 2, que este navegador no ofrece.</b>
+              <span className="small">
+                La imagen ecográfica, el mapa del corte y los controles de la sonda siguen
+                funcionando.
+              </span>
+            </div>
+          )}
+        </div>
+        {!frozen && (
+          <div
+            className="torso-gesture"
+            role="group"
+            aria-label="Acción al arrastrar en el navegador"
+          >
+            {DRAG_ACTIONS.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className={dragAction === a.id ? 'active' : ''}
+                aria-pressed={dragAction === a.id}
+                onClick={() => setDrag(a.id)}
+                data-tip={a.tip}
+              >
+                {a.label}
+              </button>
+            ))}
           </div>
         )}
+        <div className="torso-tools">
+          <RotationDial />
+        </div>
       </div>
       {split && <CutMapView />}
-      {!frozen && (
-        <div
-          className="torso-gesture"
-          role="group"
-          aria-label="Acción al arrastrar en el navegador"
-        >
-          {DRAG_ACTIONS.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              className={dragAction === a.id ? 'active' : ''}
-              aria-pressed={dragAction === a.id}
-              onClick={() => setDrag(a.id)}
-              data-tip={a.tip}
-            >
-              {a.label}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="torso-tools">
-        <RotationDial />
-      </div>
     </div>
   );
 }

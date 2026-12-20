@@ -109,6 +109,8 @@ export function Toggle(props: {
 export function Section(props: {
   title: string;
   tip?: string;
+  /** Optional compact action button(s) aligned to the right of the section header. */
+  actions?: ReactNode;
   /** Anchor for the controls tour (decision 204). */
   tour?: string;
   children: ReactNode;
@@ -116,8 +118,20 @@ export function Section(props: {
   return (
     <div className="section" data-tour={props.tour}>
       <h4>
-        {props.title}
-        {props.tip ? <InfoTip text={props.tip} /> : null}
+        {props.actions ? (
+          <>
+            <span>
+              {props.title}
+              {props.tip ? <InfoTip text={props.tip} /> : null}
+            </span>
+            <span className="section-actions">{props.actions}</span>
+          </>
+        ) : (
+          <>
+            {props.title}
+            {props.tip ? <InfoTip text={props.tip} /> : null}
+          </>
+        )}
       </h4>
       {props.children}
     </div>

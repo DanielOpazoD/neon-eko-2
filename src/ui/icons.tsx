@@ -292,11 +292,50 @@ export function IconArrowPointer({ size }: { size?: number }) {
   );
 }
 
-/** Hamburger menu icon: secondary navigation (Informe, Referencias). */
+/** Hamburger menu icon: secondary navigation (Estudio, Modo, Calidad, Exportar). */
 export function IconMenu({ size }: { size?: number }) {
   return (
     <I size={size}>
       <path d="M4 7h16M4 12h16M4 17h16" />
+    </I>
+  );
+}
+
+/** Crescent moon: dark echo room mode. */
+export function IconMoon({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M20.2 14.8A8.2 8.2 0 0 1 9.2 3.8a8.5 8.5 0 1 0 11 11Z" />
+    </I>
+  );
+}
+
+/** Sun: light room mode. */
+export function IconSun({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </I>
+  );
+}
+
+/** Clinical report document: 1-click access to the echocardiographic report. */
+export function IconReport({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M6.5 3.5h7.5L18.5 8v12.5a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 5 20.5V5a1.5 1.5 0 0 1 1.5-1.5Z" />
+      <path d="M14 3.5V8h4.5" />
+      <path d="M8.5 12.5h7M8.5 16h5" />
+    </I>
+  );
+}
+
+/** Lightning bolt: 1-click automatic measurement action on a frozen image. */
+export function IconBolt({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M13 2.8 5.8 13h5.6l-.8 8.2L18.2 11h-5.6l.4-8.2Z" />
     </I>
   );
 }

@@ -32,7 +32,6 @@ import { useCallback, useEffect, useRef } from 'react';
 import { cineOffsetAtX, cineOffsetOnEcg, ecgLayoutOf } from './ecgTrace';
 import { ChamberPhaseBar } from './ChamberPhaseBar';
 import { ImageHud } from './ImageHud';
-import { ImageQuickBar } from './ImageQuickBar';
 import { SegmentImageToggle } from './SegmentImageToggle';
 import { sampleIndexAt, segmentCss, segmentIdOf, segmentNames } from './segmentMap';
 import { imageHoverAt } from './cutMap';
@@ -456,7 +455,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       if (
         next.frozen &&
         imageAiSegOn(next) &&
-        (next.ui.roomMode !== prev.ui.roomMode || next.ui.imageSegments !== prev.ui.imageSegments)
+        (next.ui.minimal !== prev.ui.minimal || next.ui.imageSegments !== prev.ui.imageSegments)
       ) {
         requestAnimationFrame(redrawOverlay);
       }
@@ -1382,7 +1381,6 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       <ImageHud />
       {colorNotice && <ColorBoxNotice notice={colorNotice} />}
       <SegmentImageToggle />
-      <ImageQuickBar />
       <ChamberPhaseBar />
       <FrozenMeasureStrip />
       <div className="seg-tip" ref={segTipRef} role="status" aria-live="polite">

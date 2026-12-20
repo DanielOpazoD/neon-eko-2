@@ -461,7 +461,7 @@ function drawAiBadge(
   ctx: CanvasRenderingContext2D,
   badge: AiReadoutBadge,
   hud: SimOutput,
-  roomMode: boolean,
+  minimal: boolean,
   settings: AcquisitionSettings,
 ): void {
   const padL = 20;
@@ -473,7 +473,7 @@ function drawAiBadge(
 
   // Measure live DOM top-left (.img-seg) and top-right (.hud-tr) obstacles in canvas coordinates
   let x = 10;
-  let y = roomMode ? 76 : hud.sector.height < 260 ? 44 : 48;
+  let y = minimal ? 76 : hud.sector.height < 260 ? 44 : 48;
   let hudTrLeft = hud.width - 10;
   let hudTrBottom = 0;
 
@@ -632,7 +632,7 @@ export function drawAiSegLayer(
   if (modality === 'color' || modality === 'cmm') {
     resetAiSegOverlay();
     const badge = formatAiReadout(null, null, modality, null);
-    drawAiBadge(ctx, badge, hud, st.ui.roomMode, settings);
+    drawAiBadge(ctx, badge, hud, st.ui.minimal, settings);
     return;
   }
 
@@ -803,5 +803,5 @@ export function drawAiSegLayer(
   const fac = hud.frozen ? (facKey ? aiState.facTracker.summary(facKey) : null) : aiState.lastFac;
   const biplane = aiState.biplaneCache.get(studyKey, hud.timeS, bsaM2);
   const badge = formatAiReadout(res, beat, modality, fac, biplane, bsaM2);
-  drawAiBadge(ctx, badge, hud, st.ui.roomMode, settings);
+  drawAiBadge(ctx, badge, hud, st.ui.minimal, settings);
 }

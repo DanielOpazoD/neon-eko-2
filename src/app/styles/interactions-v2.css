@@ -698,12 +698,13 @@
   margin: 6px 0 8px;
   grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
 }
-/* ---- the image at rest (decision 192): only what describes the image stays; the controls come with the pointer ---- */
+/* On-image teaching layers stay quietly discoverable at rest instead of invisible hover-only targets. */
 .img-seg:not(.on) {
-  opacity: 0;
+  opacity: 0.78;
   transition: opacity 0.16s ease;
 }
 .display-wrap:hover .img-seg,
+.img-seg:hover,
 .img-seg:focus-within {
   opacity: 1;
 }
@@ -805,8 +806,12 @@
   flex: 1 0 360px;
   min-height: 360px;
 }
-.torso-wrap.split .torso-3d {
+.torso-wrap.split .torso-stage {
   flex: 1 1 50%;
+  min-height: 170px;
+}
+.torso-wrap.split .torso-3d {
+  flex: 1 1 100%;
   min-height: 170px;
 }
 /* the cut map takes the height its sector needs and leaves the rest to the torso */

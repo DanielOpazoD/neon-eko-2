@@ -47,7 +47,38 @@ export function ImageTab() {
     (s.settings.powerDb ?? 0) === (DEFAULT_ACQUISITION.powerDb ?? 0);
 
   return (
-    <Section title="Imagen 2D">
+    <Section
+      title="Imagen 2D"
+      actions={
+        <>
+          {!isDefaultImage && (
+            <button
+              type="button"
+              className="tgc-btn"
+              disabled={s.closed || s.frozen}
+              onClick={() =>
+                s.setSettings({
+                  ...DEFAULT_ACQUISITION,
+                  tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
+                })
+              }
+              data-tip={tip('Restablece ganancia, potencia, profundidad, zoom, rango dinámico y TGC a valores iniciales.')}
+            >
+              Restablecer
+            </button>
+          )}
+          <button
+            type="button"
+            className="tgc-btn tgc-btn-primary"
+            disabled={s.closed || s.frozen}
+            onClick={() => s.autoOptimize()}
+            data-tip={tip('Ajusta ganancia y TGC automáticamente (iScan).')}
+          >
+            Auto-Opt
+          </button>
+        </>
+      }
+    >
       <div className="preset-grid image-preset-grid" role="group" aria-label="Perfil de textura 2D">
         {BMODE_IMAGE_PRESETS.map((preset) => (
           <button
@@ -119,33 +150,6 @@ export function ImageTab() {
         onChange={(v) => s.setUi({ neuralRealism: v })}
         title={tip('Refinador polar WebGL2 EchoRealNet-GL (calibrado frente a CAMUS, VINNO y GE Vivid): mejora textura miocárdica y sombras acústicas en < 1 ms.')}
       />
-      <div className="row end">
-        {!isDefaultImage && (
-          <button
-            type="button"
-            className="tgc-btn"
-            disabled={s.closed || s.frozen}
-            onClick={() =>
-              s.setSettings({
-                ...DEFAULT_ACQUISITION,
-                tgcDb: [...DEFAULT_ACQUISITION.tgcDb],
-              })
-            }
-            data-tip={tip('Restablece ganancia, potencia, profundidad, zoom, rango dinámico y TGC a valores iniciales.')}
-          >
-            Restablecer
-          </button>
-        )}
-        <button
-          type="button"
-          className="tgc-btn tgc-btn-primary"
-          disabled={s.closed || s.frozen}
-          onClick={() => s.autoOptimize()}
-          data-tip={tip('Ajusta ganancia y TGC automáticamente (iScan).')}
-        >
-          Auto-Opt
-        </button>
-      </div>
 
       <details className="adv">
         <summary>TGC (8 bandas)</summary>

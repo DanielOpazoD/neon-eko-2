@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/shallow';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { captureCurrentStudyStill } from '@/app/studyCapture';
 import { activeChamberPhasePair, phaseButtonCue } from './ChamberPhaseBar';
+import { ImageQuickBar } from './ImageQuickBar';
 import {
   IconCamera,
   IconChevronRight,
@@ -120,7 +121,7 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
         aria-label="Guardar imagen en el estudio"
       >
         <IconCamera size={14} />
-        <span className="btn-label">{feedbackText ?? 'Guardar imagen'}</span>
+        <span className="btn-label">{feedbackText ?? 'Guardar'}</span>
       </button>
       <span className="visually-hidden" role="status" aria-live="polite">
         {feedbackText ?? ''}
@@ -132,7 +133,7 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
           <span className="btn-label">Capturas</span> <span className="store-badge">{s.captureCount}</span>
         </button>
       )}
-      {s.frozen && <CineControls />}
+      {s.frozen ? <CineControls /> : <ImageQuickBar docked />}
       <span className="spacer" style={{ flex: 1 }} />
       <button
         onClick={() => s.setUi({ showTorso: !s.showTorso })}

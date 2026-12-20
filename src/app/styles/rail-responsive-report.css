@@ -110,8 +110,9 @@
 .torso-tools {
   display: flex;
   position: absolute;
-  top: 50px;
-  right: 16px;
+  bottom: 8px;
+  right: 8px;
+  top: auto;
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
@@ -206,8 +207,8 @@
 
 .torso-gesture {
   position: absolute;
-  top: 44px;
-  left: 12px;
+  top: 8px;
+  left: 8px;
   z-index: 5;
   display: inline-flex;
   align-items: center;
@@ -237,14 +238,23 @@
   background: rgba(56, 189, 248, 0.24);
   color: #e0f2fe;
 }
-/* the 240–264 px rails leave no room for the three-word pill beside the dial: the dial steps down under it */
-@media (min-width: 1001px) and (max-width: 1535px) {
-  .torso-tools {
-    top: 74px;
-  }
-}
 .torso-3d canvas {
   touch-action: none;
+}
+
+/* Hide verbose quick-bar labels below 1360 px so live PW/CW & AMM fit comfortably alongside captures on 1280 px laptops */
+@media (max-width: 1360px) {
+  .modebar .quick-bar.docked {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .modebar .quick-bar.docked .quick-label {
+    display: none;
+  }
+  .modebar .quick-bar.docked .quick-value {
+    min-width: 34px;
+    font-size: 11.5px;
+  }
 }
 
 /* below 1280 px the frozen mode bar keeps the cine on its one row: there the capture, captures and pointer buttons drop
@@ -444,6 +454,7 @@
   .app .left {
     flex-basis: 640px;
   }
+  .app .left .torso-wrap.split .torso-stage,
   .app .left .torso-wrap.split .torso-3d {
     min-height: 240px;
   }

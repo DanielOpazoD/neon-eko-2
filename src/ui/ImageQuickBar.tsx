@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
@@ -35,17 +36,18 @@ type ImageQuickBarState = Pick<
 >;
 
 /**
- * Minimal contextual hover bar over the bottom of the ultrasound image (only the core knobs of each mode):
- * - 2D / M-mode: Depth, Gain, Auto-Opt, Zoom 2×
- * - Color / CMM: Nyquist Scale, Baseline, Gain, Zoom 2×
- * - PW / CW / TDI: Scale, Baseline, Gain, Auto-Escala, Invert, Audio
- * Every strip mode (M-mode, CMM, PW, CW, TDI) ends with the sweep chip (`quickBarHasSweep`).
+ * Contextual 1-click acquisition knobs for the active modality — docked inline in `ModeBar`
+ * during live scanning so they stay always visible without covering the ultrasound sector:
+ * - 2D / M-mode: Depth, Gain, Auto-Opt, Zoom 2× (+ AMM toggle & sweep in M-mode)
+ * - Color / CMM: Nyquist Scale, Baseline, Gain, Zoom 2× (+ sweep in CMM)
+ * - PW / CW / TDI: Scale, Baseline, Gain, Auto-Escala, Invert, Audio, Sweep
  */
-export function ImageQuickBar() {
+export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
   const s = useSimStore(
     useShallow((st) => ({
       anatomicalMmode: st.anatomicalMmode,
       autoOptimize: st.autoOptimize,
+      closed: examClosed(st),
       color: st.color,
       cursorThetaRad: st.cursorThetaRad,
       frozen: st.frozen,
@@ -59,17 +61,19 @@ export function ImageQuickBar() {
       spectral: st.spectral,
     })),
   );
-  if (s.frozen) return null;
-  return <ImageQuickBarView s={s} />;
+  if (s.frozen || s.closed) return null;
+  return <ImageQuickBarView s={s} docked={docked} />;
 }
 
 /** Pure presenter for `ImageQuickBar` (exported so unit tests can inspect and invoke button handlers directly). */
-export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
+export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState; docked?: boolean }) {
   const group = quickBarGroupFor(s.modality);
   const limits = acquisitionLimits(s);
+  const barClass = docked ? 'quick-bar docked' : 'quick-bar';
   const sweep = quickBarHasSweep(s.modality) && (
     <SweepButton
       mmPerS={s.spectral.sweepSpeedMmPerS}
+      docked={docked}
       onChange={(v) => s.setSpectral({ sweepSpeedMmPerS: v })}
     />
   );
@@ -77,7 +81,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
   if (group === 'color') {
     const base = s.color.baselineShiftMps;
     return (
-      <div className="quick-bar" role="group" aria-label="Ajustes rápidos de Doppler color">
+      <div className={barClass} role="group" aria-label="Ajustes rápidos de Doppler color">
         <Stepper
           label="Escala"
           value={`±${s.color.scaleMps.toFixed(2)}`}
@@ -123,7 +127,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
           data-tip="Zoom HD 2×"
           onClick={() => s.setSettings({ zoom: toggleHdZoom(s.settings.zoom) })}
         >
-          {s.settings.zoom > 1.05 ? `HD ${s.settings.zoom.toFixed(1)}×` : 'Zoom 2×'}
+          {s.settings.zoom > 1.05 ? `${s.settings.zoom.toFixed(1)}×` : docked ? '2×' : 'Zoom 2×'}
         </button>
         {sweep}
       </div>
@@ -135,13 +139,13 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
     const isCw = mod === 'cw';
     const base = s.spectral.baselineShiftMps;
     const scaleText = isCw
-      ? `±${s.spectral.scaleMps.toFixed(1)} m/s`
+      ? `±${s.spectral.scaleMps.toFixed(1)}${docked ? '' : ' m/s'}`
       : `±${Math.round(s.spectral.scaleMps * 100)}`;
     const baseText = isCw
       ? `${base >= 0 ? '+' : '−'}${Math.abs(base).toFixed(1)}`
       : `${base >= 0 ? '+' : '−'}${Math.round(Math.abs(base) * 100)}`;
     return (
-      <div className="quick-bar" role="group" aria-label="Ajustes rápidos de Doppler espectral">
+      <div className={barClass} role="group" aria-label="Ajustes rápidos de Doppler espectral">
         <Stepper
           label="Escala"
           value={scaleText}
@@ -220,7 +224,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
           data-tip-key="O"
           onClick={() => void autoOptimizeSpectralScale()}
         >
-          Auto-Escala
+          {docked ? 'Auto' : 'Auto-Escala'}
         </button>
         <button
           type="button"
@@ -252,7 +256,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
   }
 
   return (
-    <div className="quick-bar" role="group" aria-label="Profundidad, ganancia y adquisición rápida">
+    <div className={barClass} role="group" aria-label="Profundidad, ganancia y adquisición rápida">
       <Stepper
         label="Prof."
         value={`${s.settings.depthCm} cm`}
@@ -279,7 +283,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
         data-tip-key="O"
         onClick={() => s.autoOptimize()}
       >
-        Auto-Opt
+        {docked ? 'Auto' : 'Auto-Opt'}
       </button>
       <button
         type="button"
@@ -288,7 +292,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
         data-tip="Zoom HD 2×"
         onClick={() => s.setSettings({ zoom: toggleHdZoom(s.settings.zoom) })}
       >
-        {s.settings.zoom > 1.05 ? `HD ${s.settings.zoom.toFixed(1)}×` : 'Zoom 2×'}
+        {s.settings.zoom > 1.05 ? `${s.settings.zoom.toFixed(1)}×` : docked ? '2×' : 'Zoom 2×'}
       </button>
       {s.modality === 'm-mode' && (
         <>
@@ -300,7 +304,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
             data-tip="Modo M Anatómico ajustable (AMM)"
             onClick={() => s.setAnatomicalMmode({ enabled: !s.anatomicalMmode.enabled })}
           >
-            Anatómico
+            {docked ? 'AMM' : 'Anatómico'}
           </button>
           {s.anatomicalMmode.enabled && (
             <Stepper
@@ -328,7 +332,7 @@ export function ImageQuickBarView({ s }: { s: ImageQuickBarState }) {
 }
 
 /** Strip sweep speed chip: one click cycles 25 → 50 → 100 mm/s; lit when it is off the 50 mm/s default. */
-function SweepButton(props: { mmPerS: number; onChange: (mmPerS: number) => void }) {
+function SweepButton(props: { mmPerS: number; docked?: boolean; onChange: (mmPerS: number) => void }) {
   const n = props.mmPerS;
   return (
     <>
@@ -340,7 +344,7 @@ function SweepButton(props: { mmPerS: number; onChange: (mmPerS: number) => void
         data-tip="Barrido (25 / 50 / 100 mm/s)"
         onClick={() => props.onChange(cycleSweepSpeed(n))}
       >
-        {n} mm/s
+        {props.docked ? `${n}` : `${n} mm/s`}
       </button>
     </>
   );

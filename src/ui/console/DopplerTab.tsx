@@ -203,6 +203,18 @@ export function DopplerTab() {
       <Section
         title="Color Doppler"
         tip={tip('Arrastra la caja para moverla; Shift+arrastrar la redimensiona.')}
+        actions={
+          s.colorBoxCustom ? (
+            <button
+              type="button"
+              className="tgc-btn"
+              onClick={() => s.resetColorBox()}
+              disabled={s.closed || s.frozen}
+            >
+              Centrar caja
+            </button>
+          ) : undefined
+        }
       >
         <Slider
           label="Escala (Nyquist)"
@@ -274,18 +286,6 @@ export function DopplerTab() {
           disabled={s.closed}
           onChange={(v) => s.setColor({ invert: v })}
         />
-        {s.colorBoxCustom && (
-          <div className="row end">
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => s.resetColorBox()}
-              disabled={s.closed || s.frozen}
-            >
-              Centrar caja
-            </button>
-          </div>
-        )}
         <details className="adv">
           <summary>Avanzado</summary>
           <Toggle
@@ -358,6 +358,21 @@ export function DopplerTab() {
       <Section
         title={MODALITIES[mod].name}
         tip={tip(`Clic o arrastrar sobre la imagen 2D mueve el cursor${mod !== 'cw' ? ' y el gate' : ''}.`)}
+        actions={
+          <button
+            type="button"
+            className="tgc-btn tgc-btn-primary"
+            disabled={s.frozen || s.closed}
+            onClick={() => void autoOptimizeSpectral()}
+            data-tip={
+              s.frozen && !s.closed
+                ? 'Reanuda la imagen (Espacio) para auto-optimizar la escala Doppler'
+                : 'Ajusta automáticamente la escala, la línea base y la ganancia al espectro visible'
+            }
+          >
+            Auto-escala
+          </button>
+        }
       >
         <Slider
           label="Escala"
@@ -417,21 +432,6 @@ export function DopplerTab() {
           disabled={s.closed || s.frozen}
           onChange={(v) => s.setSpectral({ baselineShiftMps: v })}
         />
-        <div className="row end">
-          <button
-            type="button"
-            className="ghost"
-            disabled={s.frozen || s.closed}
-            onClick={() => void autoOptimizeSpectral()}
-            data-tip={
-              s.frozen && !s.closed
-                ? 'Reanuda la imagen (Espacio) para auto-optimizar la escala Doppler'
-                : 'Ajusta automáticamente la escala, la línea base y la ganancia al espectro visible'
-            }
-          >
-            Auto-escala
-          </button>
-        </div>
         {autoScaleNote && (
           <p className="small" role="status">
             {autoScaleNote}
@@ -573,6 +573,18 @@ export function DopplerTab() {
             ? tip('Arrastra los extremos para rotar la línea anatómica o el centro para trasladarla.')
             : undefined
         }
+        actions={
+          amm.enabled ? (
+            <button
+              type="button"
+              className="tgc-btn"
+              disabled={s.closed || s.frozen}
+              onClick={() => s.resetAnatomicalMmode()}
+            >
+              Centrar línea
+            </button>
+          ) : undefined
+        }
       >
         <div className="row row-inline">
           <label>Cursor</label>
@@ -600,16 +612,6 @@ export function DopplerTab() {
               disabled={s.closed || s.frozen}
               onChange={(v) => s.setAnatomicalMmode({ angleDeg: v })}
             />
-            <div className="row end">
-              <button
-                type="button"
-                className="ghost"
-                disabled={s.closed || s.frozen}
-                onClick={() => s.resetAnatomicalMmode()}
-              >
-                Centrar línea
-              </button>
-            </div>
             <details className="adv">
               <summary>Posición y longitud</summary>
               <Slider

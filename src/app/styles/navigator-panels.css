@@ -11,12 +11,19 @@
   gap: 8px;
   z-index: 6;
 }
-/* the WebGL torso above and, when split, the 2D cut map below (decision 141) */
+/* the WebGL torso stage above (with drag-mode pill top-left and compact rotation dial bottom-right)
+   and, when split, the 2D cut map below */
+.torso-stage {
+  flex: 1 1 100%;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  margin: 6px 8px 0;
+}
 .torso-3d {
   flex: 1 1 100%;
   min-height: 0;
   position: relative;
-  margin: 6px 8px 0;
   border-radius: var(--r-md);
   border: 1px solid rgba(148, 163, 184, 0.14);
   overflow: hidden;

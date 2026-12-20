@@ -45,7 +45,7 @@ const RHYTHM_LABEL: Record<string, string> = {
  */
 export function ImageHud() {
   const show = useSimStore((s) => s.ui.showHud);
-  const roomMode = useSimStore((s) => s.ui.roomMode);
+  const minimal = useSimStore((s) => s.ui.minimal);
   const devMode = useSimStore((s) => s.ui.devMode);
   const mode = useSimStore((s) => s.mode);
   const caseId = useSimStore((s) => s.caseId);
@@ -127,7 +127,7 @@ export function ImageHud() {
     return () => {
       observer?.disconnect();
     };
-  }, [show, roomMode, strip, showBottomView]);
+  }, [show, minimal, strip, showBottomView]);
   useLayoutEffect(
     () => () => {
       const host = hostRef.current;
@@ -150,7 +150,7 @@ export function ImageHud() {
   ) : null;
   return (
     <div className="img-hud">
-      {roomMode && (
+      {minimal && (
         <div className="hud-box hud-tl" ref={titleBoxRef}>
           <span className="hud-title" title={title}>{title}</span>
         </div>

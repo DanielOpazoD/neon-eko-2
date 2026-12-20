@@ -1,6 +1,5 @@
 import { useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
-import { InfoTip } from './controls';
 
 /** `level` names the PSAX level alongside «PSAX», so «PSAX» alone never stands for one view. */
 export type Preset = {
@@ -116,12 +115,6 @@ export function PresetViews() {
 
   return (
     <div className="section">
-      <h4>
-        Vistas
-        {!disabled && (
-          <InfoTip text="Mueve la sonda de forma continua hasta la ventana elegida; luego puedes afinarla manualmente." />
-        )}
-      </h4>
       {disabled && <div className="protocol-cap">No disponibles en modo examen</div>}
       <div className="view-groups">
         {VIEW_GROUPS.map((group) => (
