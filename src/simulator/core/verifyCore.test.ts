@@ -202,15 +202,15 @@ describe('EchoTwin TTE core physiology and clinical cases', () => {
       applySriPolar(field, out, lines, samples, s);
       return out;
     };
-    // the default and below are the calibrated filter bit for bit: FNV-1a of the output, taken before the homogeneity term
+    // the default and below are the calibrated structure-tensor filter bit for bit: FNV-1a of the output, taken before the homogeneity term
     const fnv = (a: Float32Array) => {
       const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
       let h = 0x811c9dc5;
       for (let i = 0; i < u.length; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
       return h.toString(16);
     };
-    assert.equal(fnv(at(0.2)), 'ac485691');
-    assert.equal(fnv(at(0.35)), 'f8077026');
+    assert.equal(fnv(at(0.2)), 'b3a45234');
+    assert.equal(fnv(at(0.35)), '83352d0f');
     // raw 19.3 grey; the filter before this term left 17.3 at SRI 1 (−11 %), now 13.4 (−31 %), the step 99 % of raw
     const raw = measure(field);
     let previous = measure(at(0.35)).sd;

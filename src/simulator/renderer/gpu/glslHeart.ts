@@ -275,7 +275,12 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // only the smooth epicardium reflects coherently; the trabeculated endocardium scatters (decision 144)
     float dIn = nearEpi ? -(wallT - dEllR) : -wallT;
     float sg = nearEpi ? 1.0 : -1.0;
-    setSample(s, T_MYO, dIn, sg * n0, mWall, 0.0, structure);
+    // Lagrangian systolic torsion (leftVentricle.ts): rotates LV wall speckle only, leaving endocardial relief invariant.
+    float twistFrac = clamp((1.0 - rsWall) / LV_TWIST_REF_RADIAL_STRAIN, 0.0, 1.5);
+    float twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
+    float ct = cos(twistRad), st = sin(twistRad);
+    vec3 mWallTwist = vec3(mWall.x * ct + mWall.y * st, -mWall.x * st + mWall.y * ct, mWall.z);
+    setSample(s, T_MYO, dIn, sg * n0, mWallTwist, 0.0, structure);
     s.transmural = clamp(dEllR / wallT, 0.0, 1.0);
     s.segment = int(segCode + 0.5);
     // chronic scar where the wall has lost its motion (leftVentricle.ts)

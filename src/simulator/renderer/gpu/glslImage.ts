@@ -338,6 +338,7 @@ void sriHomogAdd(float v, float cc, inout float wSum, inout float vSum) {
 float sriAt(int si, int li, float strength) {
   float cc = logAt(si, li);
   if (!(strength > 0.0) || si <= 0 || si >= uSamples - 1 || li <= 0 || li >= uLines - 1) return cc;
+  strength = min(1.0, strength);
   float nw = logAt(si - 1, li - 1);
   float nn = logAt(si, li - 1);
   float ne = logAt(si + 1, li - 1);
@@ -347,8 +348,14 @@ float sriAt(int si, int li, float strength) {
   float ss = logAt(si, li + 1);
   float se = logAt(si + 1, li + 1);
 
-  float gs = (ne + 2.0 * ee + se) - (nw + 2.0 * ww + sw);
-  float gl = (sw + 2.0 * ss + se) - (nw + 2.0 * nn + ne);
+  // 4-quadrant 2×2 structure tensor J = Σ ∇q ∇qᵀ (preserves thin bright leaflets/endocardium without Sobel cancellation)
+  float ds0 = 0.5 * (nn - nw + cc - ww), dl0 = 0.5 * (ww - nw + cc - nn);
+  float ds1 = 0.5 * (ne - nn + ee - cc), dl1 = 0.5 * (cc - nn + ee - ne);
+  float ds2 = 0.5 * (cc - ww + ss - sw), dl2 = 0.5 * (sw - ww + ss - cc);
+  float ds3 = 0.5 * (ee - cc + se - ss), dl3 = 0.5 * (ss - cc + se - ee);
+  float jss = ds0 * ds0 + ds1 * ds1 + ds2 * ds2 + ds3 * ds3;
+  float jll = dl0 * dl0 + dl1 * dl1 + dl2 * dl2 + dl3 * dl3;
+  float jsl = ds0 * dl0 + ds1 * dl1 + ds2 * dl2 + ds3 * dl3;
 
   bool hasCoarse = si >= 2 && si < uSamples - 2 && li >= 2 && li < uLines - 2;
   float nw2 = 0.0, nn2 = 0.0, ne2 = 0.0, ww2 = 0.0, ee2 = 0.0, sw2 = 0.0, ss2 = 0.0, se2 = 0.0;
@@ -361,15 +368,27 @@ float sriAt(int si, int li, float strength) {
     sw2 = logAt(si - 2, li + 2);
     ss2 = logAt(si, li + 2);
     se2 = logAt(si + 2, li + 2);
-    float gs2 = (ne2 + 2.0 * ee2 + se2) - (nw2 + 2.0 * ww2 + sw2);
-    float gl2 = (sw2 + 2.0 * ss2 + se2) - (nw2 + 2.0 * nn2 + ne2);
-    gs = 0.65 * gs + 0.35 * gs2;
-    gl = 0.65 * gl + 0.35 * gl2;
+    float cds0 = 0.5 * (nn2 - nw2 + cc - ww2), cdl0 = 0.5 * (ww2 - nw2 + cc - nn2);
+    float cds1 = 0.5 * (ne2 - nn2 + ee2 - cc), cdl1 = 0.5 * (cc - nn2 + ee2 - ne2);
+    float cds2 = 0.5 * (cc - ww2 + ss2 - sw2), cdl2 = 0.5 * (sw2 - ww2 + ss2 - cc);
+    float cds3 = 0.5 * (ee2 - cc + se2 - ss2), cdl3 = 0.5 * (ss2 - cc + se2 - ee2);
+    jss = 0.65 * jss + 0.35 * (cds0 * cds0 + cds1 * cds1 + cds2 * cds2 + cds3 * cds3);
+    jll = 0.65 * jll + 0.35 * (cdl0 * cdl0 + cdl1 * cdl1 + cdl2 * cdl2 + cdl3 * cdl3);
+    jsl = 0.65 * jsl + 0.35 * (cds0 * cdl0 + cds1 * cdl1 + cds2 * cdl2 + cds3 * cdl3);
   }
 
-  float mag = length(vec2(gs, gl));
-  float edgeConf = min(1.0, mag / SRI_EDGE_REF);
-  vec2 nrm = mag > 1e-5 ? vec2(gs, gl) / mag : vec2(1.0, 0.0);
+  float tr = jss + jll;
+  float diff = jss - jll;
+  float rad = length(vec2(diff, 2.0 * jsl));
+  float coh = rad / (tr + SRI_TENSOR_EPS);
+  float mag = 4.0 * sqrt(rad);
+  float energyConf = min(1.0, mag / SRI_EDGE_REF);
+  float edgeConf = energyConf * (0.15 + 0.85 * coh * coh);
+  vec2 nrm = vec2(1.0, 0.0);
+  if (rad > 1e-8) {
+    float c2 = diff / rad;
+    nrm = vec2(sqrt(max(0.0, 0.5 * (1.0 + c2))), (jsl < 0.0 ? -1.0 : 1.0) * sqrt(max(0.0, 0.5 * (1.0 - c2))));
+  }
   vec2 tng = vec2(-nrm.y, nrm.x);
 
   float wt0 = tng.x * tng.x; wt0 *= wt0;
@@ -383,7 +402,7 @@ float sriAt(int si, int li, float strength) {
   float dN3 = (nrm.x - nrm.y) * 0.7071067811865476; float wn3 = dN3 * dN3; wn3 *= wn3;
 
   float dirScale = 0.2 + 0.8 * edgeConf;
-  float isoFloor = 0.18 * (1.0 - edgeConf);
+  float isoFloor = SRI_ISO_FLOOR * (1.0 - edgeConf);
   float g0 = wt0 * dirScale + isoFloor;
   float g1 = wt1 * dirScale + isoFloor;
   float g2 = wt2 * dirScale + isoFloor;
@@ -430,7 +449,7 @@ float sriAt(int si, int li, float strength) {
 
   float smoothMix = strength * (SRI_SMOOTH_BASE + SRI_SMOOTH_COH * edgeConf);
   float smoothed = cc + (tangMean - cc) * smoothMix;
-  float sharp = (cc - normMean) * (strength * SRI_SHARP_GAIN * edgeConf);
+  float sharp = (cc - normMean) * (strength * SRI_SHARP_GAIN * (1.0 + SRI_SHARP_COH_BOOST * coh) * edgeConf);
   float y = smoothed + sharp;
   // above the default, the homogeneity term of applySriPolar, over the same 16 neighbours in the same order
   if (hasCoarse && strength > SRI_DEFAULT) {

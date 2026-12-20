@@ -16,6 +16,12 @@ export const SRI_SMOOTH_BASE = 0.25;
 export const SRI_SMOOTH_COH = 0.44;
 export const SRI_SHARP_GAIN = 0.26;
 export const SRI_CENTER_WEIGHT = 0.52;
+/** Regularizer ε for Weickert 2×2 structure-tensor coherence C = (λ₁ − λ₂) / (λ₁ + λ₂ + ε). */
+export const SRI_TENSOR_EPS = 0.0008;
+/** Coherence-gated sharpening boost on crisp oriented walls & thin leaflets (valves/chordae/endocardium). */
+export const SRI_SHARP_COH_BOOST = 0.25;
+/** Reduced isotropic floor (0.10 vs 0.18) minimizes cross-border bleed into dark cavities while smoothing flat speckle. */
+export const SRI_ISO_FLOOR = 0.1;
 /**
  * Range σ of the homogeneity term (`applySriPolar`, strengths above SRI_DEFAULT): the mean it blends toward weighs each of
  * the 16 neighbours by exp(−Δ² / 2σ²) against the centre.
@@ -68,9 +74,19 @@ export function applySriPolar(
       const ss = src[next + si]!;
       const se = src[next + si + 1]!;
 
-      // Fine 3×3 Sobel gradients: gs along sample (axial), gl along line (lateral)
-      let gs = ne + 2 * ee + se - (nw + 2 * ww + sw);
-      let gl = sw + 2 * ss + se - (nw + 2 * nn + ne);
+      // 4-quadrant 2×2 structure tensor J = Σ ∇q ∇qᵀ over the already-fetched 3×3 neighborhood:
+      // unlike Sobel, squaring before summing never cancels across thin bright leaflets, chordae, or endocardial rims.
+      const ds0 = 0.5 * (nn - nw + cc - ww);
+      const dl0 = 0.5 * (ww - nw + cc - nn);
+      const ds1 = 0.5 * (ne - nn + ee - cc);
+      const dl1 = 0.5 * (cc - nn + ee - ne);
+      const ds2 = 0.5 * (cc - ww + ss - sw);
+      const dl2 = 0.5 * (sw - ww + ss - cc);
+      const ds3 = 0.5 * (ee - cc + se - ss);
+      const dl3 = 0.5 * (ss - cc + se - ee);
+      let jss = ds0 * ds0 + ds1 * ds1 + ds2 * ds2 + ds3 * ds3;
+      let jll = dl0 * dl0 + dl1 * dl1 + dl2 * dl2 + dl3 * dl3;
+      let jsl = ds0 * dl0 + ds1 * dl1 + ds2 * dl2 + ds3 * dl3;
 
       const hasCoarse = hasCoarseL && si >= 2 && si < S - 2;
       let nw2 = 0,
@@ -90,21 +106,38 @@ export function applySriPolar(
         sw2 = src[next2 + si - 2]!;
         ss2 = src[next2 + si]!;
         se2 = src[next2 + si + 2]!;
-        // Multi-scale gradient locks onto true wall/leaflet geometry across the speckle cell
-        const gs2 = ne2 + 2 * ee2 + se2 - (nw2 + 2 * ww2 + sw2);
-        const gl2 = sw2 + 2 * ss2 + se2 - (nw2 + 2 * nn2 + ne2);
-        gs = 0.65 * gs + 0.35 * gs2;
-        gl = 0.65 * gl + 0.35 * gl2;
+        // Coarse stride-2 structure tensor locks onto wall/leaflet geometry across the speckle cell
+        const cds0 = 0.5 * (nn2 - nw2 + cc - ww2);
+        const cdl0 = 0.5 * (ww2 - nw2 + cc - nn2);
+        const cds1 = 0.5 * (ne2 - nn2 + ee2 - cc);
+        const cdl1 = 0.5 * (cc - nn2 + ee2 - ne2);
+        const cds2 = 0.5 * (cc - ww2 + ss2 - sw2);
+        const cdl2 = 0.5 * (sw2 - ww2 + ss2 - cc);
+        const cds3 = 0.5 * (ee2 - cc + se2 - ss2);
+        const cdl3 = 0.5 * (ss2 - cc + se2 - ee2);
+        jss = 0.65 * jss + 0.35 * (cds0 * cds0 + cds1 * cds1 + cds2 * cds2 + cds3 * cds3);
+        jll = 0.65 * jll + 0.35 * (cdl0 * cdl0 + cdl1 * cdl1 + cdl2 * cdl2 + cdl3 * cdl3);
+        jsl = 0.65 * jsl + 0.35 * (cds0 * cdl0 + cds1 * cdl1 + cds2 * cdl2 + cds3 * cdl3);
       }
 
-      const mag = Math.hypot(gs, gl);
-      const edgeConf = mag < SRI_EDGE_REF ? mag / SRI_EDGE_REF : 1;
+      const tr = jss + jll;
+      const diff = jss - jll;
+      const rad = Math.hypot(diff, 2 * jsl);
+      // Weickert coherence in [0, 1]: ~1 on oriented walls/leaflets, ~0 on isotropic speckle.
+      // Using anisotropic eigenvalue spread rad = λ₁ − λ₂ (rather than λ₁) cancels isotropic speckle energy while keeping
+      // full step-edge and thin-ridge strength (where λ₂ = 0 so rad = λ₁).
+      const coh = rad / (tr + SRI_TENSOR_EPS);
+      const mag = 4 * Math.sqrt(rad);
+      const energyConf = mag < SRI_EDGE_REF ? mag / SRI_EDGE_REF : 1;
+      const edgeConf = energyConf * (0.15 + 0.85 * coh * coh);
 
+      // Principal normal eigenvector (ns, nl) of J without trig branch cuts (weights are even in ±n)
       let ns = 1;
       let nl = 0;
-      if (mag > 1e-5) {
-        ns = gs / mag;
-        nl = gl / mag;
+      if (rad > 1e-8) {
+        const c2 = diff / rad;
+        ns = Math.sqrt(Math.max(0, 0.5 * (1 + c2)));
+        nl = (jsl < 0 ? -1 : 1) * Math.sqrt(Math.max(0, 0.5 * (1 - c2)));
       }
       // Tangent perpendicular to gradient normal
       const ts = -nl;
@@ -126,7 +159,7 @@ export function applySriPolar(
       const wn3 = dN3 * dN3 * dN3 * dN3;
 
       const dirScale = 0.2 + 0.8 * edgeConf;
-      const isoFloor = 0.18 * (1 - edgeConf);
+      const isoFloor = SRI_ISO_FLOOR * (1 - edgeConf);
 
       const g0 = wt0 * dirScale + isoFloor;
       const g1 = wt1 * dirScale + isoFloor;
@@ -219,14 +252,12 @@ export function applySriPolar(
 
       const smoothMix = s * (SRI_SMOOTH_BASE + SRI_SMOOTH_COH * edgeConf);
       const smoothed = cc + (tangMean - cc) * smoothMix;
-      const sharp = (cc - normMean) * (s * SRI_SHARP_GAIN * edgeConf);
+      const sharp = (cc - normMean) * (s * SRI_SHARP_GAIN * (1 + SRI_SHARP_COH_BOOST * coh) * edgeConf);
       let out = smoothed + sharp;
-      // Above the default, homogeneous speckle is smoothed most, as speckle-reducing anisotropic diffusion does (Yu &
-      // Acton, IEEE TIP 2002;11:1260): the smoothing above grows with the edge confidence, which speckle gradients raise
-      // (median 0.40 inside the myocardium, 0.64 at its borders), so it removed 12 % of the A4C myocardial speckle at
-      // SRI 1 and the slider barely changed the texture. The blend toward a range-weighted mean of the 16 neighbours
-      // read above grows with (1 − edgeConf)² and with the strength past the default, which stays bit for bit: SRI 0.75
-      // and 1 now remove 21 % and 29 % (14.2 → 11.3 and 10.1 grey), with 97 % and 96 % of the wall/blood step.
+      // Above SRI_DEFAULT, homogeneous speckle is smoothed most, as in speckle-reducing anisotropic diffusion (Yu &
+      // Acton, IEEE TIP 2002;11:1260): the range-weighted 16-neighbor blend scales with (1 − edgeConf)² and excess
+      // strength past SRI_DEFAULT, cutting isotropic speckle ~29 % at SRI 1 while preserving >= 95 % of wall/blood steps
+      // and leaving strengths <= SRI_DEFAULT driven solely by the 2×2 structure-tensor anisotropic pass above.
       if (homogeneity > 0 && hasCoarse) {
         ring[0] = nw; ring[1] = nn; ring[2] = ne; ring[3] = ww; ring[4] = ee; ring[5] = sw; ring[6] = ss; ring[7] = se;
         ring[8] = nw2; ring[9] = nn2; ring[10] = ne2; ring[11] = ww2; ring[12] = ee2; ring[13] = sw2; ring[14] = ss2;
@@ -259,6 +290,9 @@ export function sriDefinesGlsl(): string {
     `#define SRI_SMOOTH_COH ${glslFloat(SRI_SMOOTH_COH)}`,
     `#define SRI_SHARP_GAIN ${glslFloat(SRI_SHARP_GAIN)}`,
     `#define SRI_CENTER_WEIGHT ${glslFloat(SRI_CENTER_WEIGHT)}`,
+    `#define SRI_TENSOR_EPS ${glslFloat(SRI_TENSOR_EPS)}`,
+    `#define SRI_SHARP_COH_BOOST ${glslFloat(SRI_SHARP_COH_BOOST)}`,
+    `#define SRI_ISO_FLOOR ${glslFloat(SRI_ISO_FLOOR)}`,
     `#define SRI_DEFAULT ${glslFloat(SRI_DEFAULT)}`,
     `#define SRI_INV_2_HOMOG_SIGMA2 ${glslFloat(INV_2_HOMOG_SIGMA2)}`,
   ].join('\n');
