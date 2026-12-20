@@ -25,6 +25,7 @@ import {
   contactCoupling,
   GRAIN_THRESHOLD,
   lungClutterDecay,
+  lvBloodEnhanceGain,
   refractionEdgeLossNp,
   REFRACT_COMP_SUPPRESS,
   REFRACT_DECAY_NP_PER_CM,
@@ -341,18 +342,29 @@ export function beamMarch(
         if (soft < TRANSMISSION_FLOOR) soft = TRANSMISSION_FLOOR;
       }
       const stId = atrialShadow ? atrialShadow.st[i]! : 0;
-      const trEcho =
-        atrialShadow &&
-        clutter &&
-        (stId === Structure.LaWall || stId === Structure.RaWall || stId === Structure.InteratrialSeptum)
-          ? transmission *
-            atrialMyoShadowGain(
-              transmission,
-              softAt,
-              atrialShadow.lineDhz[li]!,
-              lungShare ? lungShare[i]! : 0,
-            )
-          : transmission;
+      let echoGain = 1;
+      if (atrialShadow && clutter) {
+        if (
+          stId === Structure.LaWall ||
+          stId === Structure.RaWall ||
+          stId === Structure.InteratrialSeptum
+        ) {
+          echoGain = atrialMyoShadowGain(
+            transmission,
+            softAt,
+            atrialShadow.lineDhz[li]!,
+            lungShare ? lungShare[i]! : 0,
+          );
+        } else if (
+          t === Tissue.Myocardium &&
+          stId >= Structure.LvWallSeptal &&
+          stId <= Structure.LvApex
+        ) {
+          const softRef = Math.max(TRANSMISSION_FLOOR, wall > 0 ? softAt * wall : softAt);
+          echoGain = lvBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
+        }
+      }
+      const trEcho = transmission * echoGain;
       for (let k = 0; k < looks; k++) {
         re[k * n + i] =
           re[k * n + i]! * trEcho + (clutter ? clutter.re[k * n + i]! * loss : 0);

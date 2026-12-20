@@ -150,7 +150,9 @@ describe('R54 · Myocardial Multi-Scale Microstructure & Subendocardial Trabecul
     assert.ok(a4cEd.myo.p90 >= 124, `A4C ED myo p90=${a4cEd.myo.p90} expected >= 124`);
     assert.ok(a4cEs.myo.p50 >= 80, `A4C ES myo p50=${a4cEs.myo.p50} expected >= 80`);
     assert.ok(plaxEd.myo.p50 >= 115 && plaxEd.myo.p50 <= 145, `PLAX ED myo p50=${plaxEd.myo.p50} out of [115, 145]`);
-    assert.ok(psaxPmEd.myo.std >= 33 && psaxPmEd.myo.p90 >= 148, `PSAX-PM ED myo std=${psaxPmEd.myo.std.toFixed(1)} p90=${psaxPmEd.myo.p90}`);
+    // R66 damped unphysical parasternal blood-pool blowout on the inferior wall, tightening PSAX-PM pooled p90/std
+    // while keeping strong true myocardial multi-scale contrast (std ~31.6, p90 ~139).
+    assert.ok(psaxPmEd.myo.std >= 28 && psaxPmEd.myo.p90 >= 132, `PSAX-PM ED myo std=${psaxPmEd.myo.std.toFixed(1)} p90=${psaxPmEd.myo.p90}`);
     // HOCM disarray stays bounded (no destructive stacking)
     assert.ok(hocmEd.myo.p50 >= 90 && hocmEd.myo.p50 <= 135, `HOCM A4C ED myo p50=${hocmEd.myo.p50} out of [90, 135]`);
   });

@@ -673,7 +673,10 @@ void main() {
       // Outside body or on pleural entry sample: grab last body sample before si
       transmission = lungEntryTransmission(li, si, drop);
     }
-    if (CLUTTER > 0.0 && a.w > 0.5 && a.z < 0.5) {
+    int stIdWall = int(b.x * 255.0 + 0.5);
+    int tidWall = int(b.y * 255.0 + 0.5);
+    bool needHeartWall = CLUTTER > 0.0 || (tidWall == T_MYO && stIdWall >= S_LV_SEPT && stIdWall <= S_LV_APEX);
+    if (needHeartWall && a.w > 0.5 && a.z < 0.5) {
       float st = drop;
       for (int k = 0; k < 1024; k++) {
         if (k >= si) break;
@@ -858,13 +861,13 @@ void main() {
   bool isLvMyoG = tid == T_MYO && stIdG >= S_LV_SEPT && stIdG <= S_LV_APEX;
   float grain = sigma * GRAIN_GAIN * (isLvMyoG ? lvMyoGrainScale(MYO_IB) : 1.0) * c.w;
   // near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe position
+  if (a.w > 1.0 && clutterWall < 0.0) clutterWall = min(1.0, transmission / softTransmission);
   float cm = 0.0, sourceClutter = 0.0;
   if (CLUTTER > 0.0) {
     cm = chestWallClutter(li, r);
     sourceClutter = cm;
     // the wall's reverberation pays the wall's loss, at most the soft-tissue one, and past the heart's surface carries on
     // with the soft-tissue loss from what it had there (decision 312)
-    if (a.w > 1.0 && clutterWall < 0.0) clutterWall = min(1.0, transmission / softTransmission);
     cm *= (clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall) / transmission;
   }
   vec3 cc = vec3(B_OX * CLUTTER_FREQ + float(li) * CLUTTER_LINE_FREQ, B_OY * CLUTTER_FREQ + B_OZ * CLUTTER_FREQ, r * SCATTER_FREQ);
@@ -877,14 +880,20 @@ void main() {
   float sIm = sigma * c.z;
   float sRe2 = sigma * d.x + coh;
   float sIm2 = sigma * d.y;
-  float atrialShadowGain = 1.0;
+  float echoGain = 1.0;
   if (stIdG == S_LA_WALL || stIdG == S_RA_WALL || stIdG == S_IAS) {
     float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
     vec3 dirTA = vec3(B_FX, B_FY, B_FZ) * ctA + vec3(B_LX, B_LY, B_LZ) * snA;
     float dhzA = dot(dirTA, vec3(HF_EZX, HF_EZY, HF_EZZ));
-    atrialShadowGain = atrialMyoShadowGain(transmission, softTransmission, dhzA, max(0.0, -a.z));
+    echoGain = atrialMyoShadowGain(transmission, softTransmission, dhzA, max(0.0, -a.z));
+  } else if (isLvMyoG) {
+    float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
+    vec3 dirTA = vec3(B_FX, B_FY, B_FZ) * ctA + vec3(B_LX, B_LY, B_LZ) * snA;
+    float dhzA = dot(dirTA, vec3(HF_EZX, HF_EZY, HF_EZZ));
+    float softRef = max(TRANSMISSION_FLOOR, clutterWall > 0.0 ? softTransmission * clutterWall : softTransmission);
+    echoGain = lvBloodEnhanceGain(transmission, softRef, dhzA);
   }
-  float trEcho = transmission * atrialShadowGain;
+  float trEcho = transmission * echoGain;
   float sigRe1 = sRe * trEcho;
   float sigIm1 = sIm * trEcho;
   float sigRe2 = sRe2 * trEcho;

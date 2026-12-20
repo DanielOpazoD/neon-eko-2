@@ -928,6 +928,21 @@ export const ATRIAL_SHADOW_TR_MIN = 0.0005;
 export const ATRIAL_SHADOW_TR_SPAN = 0.0007;
 export const ATRIAL_SHADOW_LUNG_MAX = 0.25;
 
+/**
+ * Transverse blood-pool posterior acoustic enhancement damping for compact LV myocardium
+ * (`LvWallSeptal`..`LvApex`) behind low-attenuation cardiac blood chambers (`transmission > softRef`
+ * at transverse incidence `|beam · ez| -> 0` in PLAX/PSAX):
+ *  - Exact `1.0` when `transmission <= softRef`, `softRef <= 0`, or NaN;
+ *  - Vanishes smoothly along the LV long axis (`(1 - c²)² -> 0`), keeping apical views (A4C/A2C/A3C/A5C)
+ *    and CAMUS calibration bit-identical;
+ *  - Leaves `frame.transmission`, blood cavities, `Pericardium`/`PosteriorMediastinum` (effusion enhancement),
+ *    Doppler sensitivity, and tutor shadow limits untouched;
+ *  - Models finite-aperture harmonic buildup deficit in low-B/A blood and dynamic receive apodization so the
+ *    parasternal inferolateral/posterior wall stays balanced with the anteroseptal wall without hyperechoic blowout.
+ */
+export const LV_BLOOD_ENHANCE_EXP = 0.95;
+export const LV_BLOOD_ENHANCE_MIN_GAIN = 0.35;
+
 /** Apical myocardial-shadow echo recovery gain for atrial walls/IAS (>= 1.0; exact 1.0 outside apical myo shadow). */
 export function atrialMyoShadowGain(
   transmission: number,
@@ -952,6 +967,26 @@ export function atrialMyoShadowGain(
   const lungGate = 1 - Math.max(0, lungShare) / ATRIAL_SHADOW_LUNG_MAX;
   const raw = Math.min(ATRIAL_SHADOW_MAX_GAIN, Math.pow(softTransmission / transmission, ATRIAL_SHADOW_EXP));
   return 1 + (raw - 1) * apical * smoothGate * lungGate;
+}
+
+/** Transverse blood-pool enhancement damping for compact LV myocardium (<= 1.0; exact 1.0 outside transverse enhancement). */
+export function lvBloodEnhanceGain(
+  transmission: number,
+  softRef: number,
+  longAxisCos: number,
+): number {
+  if (!(transmission > softRef) || !(softRef > 0)) return 1;
+  const a = Math.abs(longAxisCos);
+  if (!(a >= 0)) return 1;
+  const c = a < 1 ? a : 1;
+  const t = 1 - c * c;
+  const trans = t * t;
+  if (trans <= 0) return 1;
+  const raw = Math.max(
+    LV_BLOOD_ENHANCE_MIN_GAIN,
+    Math.pow(softRef / transmission, LV_BLOOD_ENHANCE_EXP),
+  );
+  return 1 + (raw - 1) * trans;
 }
 
 /** Longitudinal cross-sheetlet dispersion backscatter gain on compact LV myocardium (1.0 at |dz|=0). */
@@ -1293,6 +1328,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   ATRIAL_SHADOW_TR_MIN,
   ATRIAL_SHADOW_TR_SPAN,
   ATRIAL_SHADOW_LUNG_MAX,
+  LV_BLOOD_ENHANCE_EXP,
+  LV_BLOOD_ENHANCE_MIN_GAIN,
 };
 
 /** A number as a GLSL float literal (`1` → `1.0`, `1e-4` → `1e-4`). */
