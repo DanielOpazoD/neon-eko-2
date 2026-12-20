@@ -824,9 +824,11 @@ export class SimulatorCore {
     const refinerFromPref = inp.settings.neuralRefiner === undefined && Boolean(inp.neuralRealism);
     const effectiveRefiner =
       inp.settings.neuralRefiner ?? (refinerFromPref && gpuAvailable ? 1 : 0);
+    const effectiveNeuralStyle = inp.settings.neuralStyle ?? inp.neuralStyle ?? 'vivid';
     const pKey = persistenceSettingsKey(
-      effectiveRefiner !== (inp.settings.neuralRefiner ?? 0)
-        ? { ...inp.settings, neuralRefiner: effectiveRefiner }
+      effectiveRefiner !== (inp.settings.neuralRefiner ?? 0) ||
+        effectiveNeuralStyle !== (inp.settings.neuralStyle ?? 'vivid')
+        ? { ...inp.settings, neuralRefiner: effectiveRefiner, neuralStyle: effectiveNeuralStyle }
         : inp.settings,
     );
     // An abrupt move between windows/presets or a pre-grayMap console/artifact edit must not mix echoes from different planes or calibrations.
@@ -850,7 +852,9 @@ export class SimulatorCore {
     const settings = {
       ...inp.settings,
       persistence: this.lastPersistence,
-      ...(effectiveRefiner > 0 ? { neuralRefiner: effectiveRefiner } : {}),
+      ...(effectiveRefiner > 0
+        ? { neuralRefiner: effectiveRefiner, neuralStyle: effectiveNeuralStyle }
+        : {}),
     };
     const moved = this.prevBeam ? AtlasBackend.poseDistance(this.prevBeam, beam) : Infinity;
     this.stationaryFrames = moved < 0.03 ? this.stationaryFrames + 1 : 0;
@@ -1039,6 +1043,7 @@ export class SimulatorCore {
         gateDepthCm: inp.gateDepthCm,
         ...(inp.anatomicalMmode ? { anatomicalMmode: { ...inp.anatomicalMmode } } : {}),
         ...(inp.neuralRealism !== undefined ? { neuralRealism: inp.neuralRealism } : {}),
+        ...(inp.neuralStyle !== undefined ? { neuralStyle: inp.neuralStyle } : {}),
         modelVersion: this.modelVersion,
         tablesVersion: this.tablesVersion,
         phaseMarks: this.phaseMarks(),

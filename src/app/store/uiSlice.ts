@@ -142,6 +142,7 @@ export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
       imageAnatomyLabels: false,
       imageAiSeg: false,
       neuralRealism: true,
+      neuralStyle: 'vivid',
       segmentsOpen: false,
       segmentModel: 'LV_AHA17',
       selectedSegment: null,

@@ -95,6 +95,8 @@ export interface SimInput {
   anatomicalMmode?: AnatomicalMmodeLine;
   /** Polar-domain WebGL2 EchoRealNet-GL sim-to-real micro-refiner preference (pure B-mode image postprocess). */
   neuralRealism?: boolean;
+  /** Real-scanner FiLM tone/texture profile for EchoRealNet-GL v10 ('vivid' | 'epiq' | 'pocus'). */
+  neuralStyle?: AcquisitionSettings['neuralStyle'];
   quality: QualityChoice;
   display: { width: number; height: number };
   rendererBackend: RendererBackendChoice;
@@ -148,6 +150,8 @@ export interface FrameAcquisition {
   anatomicalMmode?: AnatomicalMmodeLine;
   /** EchoRealNet-GL UI preference active when this frame was acquired (optional). */
   neuralRealism?: boolean;
+  /** EchoRealNet-GL scanner profile active when this frame was acquired (optional). */
+  neuralStyle?: AcquisitionSettings['neuralStyle'];
   modelVersion: number;
   tablesVersion: number;
   phaseMarks: PhaseMarks;

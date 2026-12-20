@@ -36,6 +36,8 @@ import { applyNeuralRefinerPolar } from './neuralRefiner';
  */
 export interface ConsoleState {
   prev: Float32Array | null; // persistence buffer of the CPU console (0..1)
+  /** Previous frame's pre-refiner (post-SRI/log) polar intensity for EchoRealNet-GL v10 temporal coherence. */
+  prevPreRef?: Float32Array | null;
   /** True while the GPU console's history texture holds the previous output of this state (decision 54). */
   gpuHistory: boolean;
   frameIndex: number;
@@ -288,7 +290,7 @@ export function persistenceOverTime(
 }
 
 export function createConsoleState(seed: number): ConsoleState {
-  return { prev: null, gpuHistory: false, frameIndex: 0, seed };
+  return { prev: null, prevPreRef: null, gpuHistory: false, frameIndex: 0, seed };
 }
 
 const scratchA = { buf: new Float32Array(0) };
@@ -779,13 +781,39 @@ export function applyConsole(
     cur = b;
     tmp = a;
   }
-  // 4b) polar-domain EchoRealNet-GL sim-to-real micro-refiner (2D frames only; skipped on M-mode/AMM lines)
+  // 4b) polar-domain EchoRealNet-GL v10 multiscale temporal micro-refiner (2D frames only; skipped on M-mode/AMM lines)
   const neuralRefiner = !line ? (settings.neuralRefiner ?? 0) : 0;
+  const useRefPrev =
+    !line &&
+    settings.persistence > 0 &&
+    state.prevPreRef !== null &&
+    state.prevPreRef !== undefined &&
+    state.prevPreRef.length === n;
   if (neuralRefiner > 0 && lines >= 3 && samples >= 3) {
-    applyNeuralRefinerPolar(cur, tmp, lines, samples, neuralRefiner);
+    applyNeuralRefinerPolar(
+      cur,
+      tmp,
+      lines,
+      samples,
+      neuralRefiner,
+      useRefPrev ? state.prevPreRef : null,
+      settings.neuralStyle ?? 'vivid',
+    );
+    // Preserve current pre-refiner buffer for the next consecutive frame BEFORE swapping `cur` with refined `tmp`.
+    if (state.prevPreRef && state.prevPreRef.length === n) {
+      state.prevPreRef.set(cur.subarray(0, n));
+    } else {
+      state.prevPreRef = new Float32Array(cur.subarray(0, n));
+    }
     const swap = cur;
     cur = tmp;
     tmp = swap;
+  } else if (!line) {
+    if (state.prevPreRef && state.prevPreRef.length === n) {
+      state.prevPreRef.set(cur.subarray(0, n));
+    } else {
+      state.prevPreRef = new Float32Array(cur.subarray(0, n));
+    }
   }
   // 5) edge enhancement (noise-gated mild 2D 4-neighbor unsharp on 2D frames; 1D axial on M-mode columns)
   if (settings.edgeEnhance > 0) {

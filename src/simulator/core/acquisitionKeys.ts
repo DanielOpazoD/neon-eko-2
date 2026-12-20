@@ -68,14 +68,15 @@ export function persistenceSettingsKey(s: AcquisitionSettings): string {
   const tgc = s.tgcDb;
   const tgcStr = `${tgc[0] ?? 0},${tgc[1] ?? 0},${tgc[2] ?? 0},${tgc[3] ?? 0},${tgc[4] ?? 0},${tgc[5] ?? 0},${tgc[6] ?? 0},${tgc[7] ?? 0}`;
   const scatter = s.harmonics && s.harmonicScatterElevation === true ? '|harmonic-elevation' : '';
-  const nr = s.neuralRefiner && s.neuralRefiner > 0 ? `|nr${s.neuralRefiner}` : '';
+  const nr = s.neuralRefiner && s.neuralRefiner > 0 ? `|nr${s.neuralRefiner}|ns${s.neuralStyle ?? 'vivid'}` : '';
   return `${s.gainDb}|${tgcStr}|${s.dynamicRangeDb}|${s.powerDb ?? 0}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.focusCm}|${s.sri ?? 0}|${s.spatialCompound ?? 0}|${s.edgeEnhance}|${s.depthCompensationDbPerCmMHz ?? ''}${scatter}${nr}`;
 }
 
 /** Deterministic key for B-mode console & acquisition settings (including filter & presentation-only controls). */
 export function acquisitionSettingsKey(s: AcquisitionSettings): string {
   const nr = s.neuralRefiner === undefined ? '' : `|nr${s.neuralRefiner}`;
-  return `${analysisSettingsKey(s)}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}${nr}`;
+  const ns = s.neuralStyle === undefined ? '' : `|ns${s.neuralStyle}`;
+  return `${analysisSettingsKey(s)}|${s.persistence}|${s.edgeEnhance}|${s.sri ?? ''}|${s.tintMap ?? ''}|${s.invertLR ? 1 : 0}${nr}${ns}`;
 }
 
 /**
@@ -220,5 +221,6 @@ export function simInputKey(inp: SimInput): string {
     inp.paused ? 1 : 0,
     inp.hintViewId ?? '',
     inp.neuralRealism ? 1 : 0,
+    inp.neuralStyle ?? 'vivid',
   ].join('#');
 }

@@ -1,5 +1,6 @@
 import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
 import { DEFAULT_ANATOMICAL_MMODE } from '@/simulator/core/anatomicalMmode';
+import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralRefiner';
 import { renumberMarkers } from '../review';
 import { modePolicy } from '../modePolicy';
 import { cancelPendingPresets } from './helpers';
@@ -115,7 +116,15 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       reviewLinkParentId: null,
       reviewUndo: [],
       reviewSource: { author: r.author, createdAt: r.createdAt },
-      ui: { ...get().ui, neuralRealism: Boolean(i.neuralRealism) },
+      ui: {
+        ...get().ui,
+        neuralRealism: Boolean(i.neuralRealism),
+        neuralStyle: isNeuralScannerStyle(i.neuralStyle)
+          ? i.neuralStyle
+          : isNeuralScannerStyle(i.settings.neuralStyle)
+            ? i.settings.neuralStyle
+            : 'vivid',
+      },
     });
     get().setUi({ reviewMode: true, consoleTab: 'revisar' });
   },

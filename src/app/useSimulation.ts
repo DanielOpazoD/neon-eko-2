@@ -136,6 +136,7 @@ export function buildInput(display: { width: number; height: number }): SimInput
     patient: s.patient,
     settings: s.settings,
     neuralRealism: s.ui.neuralRealism,
+    neuralStyle: s.ui.neuralStyle,
     modality: s.modality,
     frozen: s.frozen,
     cineOffset: s.cineOffset,
