@@ -35,6 +35,7 @@ export {
   imageAiSegOn,
   imageAnatomyLabelsOn,
   imageSegmentsOn,
+  imageStrainOn,
   imageStructureHoverOn,
   intercostalTagOn,
   isClassModeOn,

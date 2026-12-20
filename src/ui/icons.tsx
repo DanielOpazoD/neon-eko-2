@@ -339,3 +339,13 @@ export function IconBolt({ size }: { size?: number }) {
     </I>
   );
 }
+
+/** Myocardial strain curve icon: pixel-only Auto-Strain GLS overlay. */
+export function IconStrain({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M3 6h18" strokeOpacity="0.45" />
+      <path d="M3.5 6.5c2.2 0 3.2 11.5 6.3 11.5 3.2 0 4.5-7.5 6.7-10.2 1.1-1.3 2.3-1.3 4-1.3" />
+    </I>
+  );
+}

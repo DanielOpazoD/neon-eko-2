@@ -1,11 +1,12 @@
-import { imageAiSegOn, imageAnatomyLabelsOn, imageSegmentsOn, useSimStore } from '@/app/store';
+import { imageAiSegOn, imageAnatomyLabelsOn, imageSegmentsOn, imageStrainOn, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
-import { IconAiContours, IconAnatomyTag } from './icons';
+import { IconAiContours, IconAnatomyTag, IconStrain } from './icons';
 import type { SegmentModelChoice } from './segmentMap';
 
 /**
  * On-image teaching overlay toggles under the case title: live 2D anatomical structure labels,
- * LV 17/16 segments (decision 153), and pixel-only on-device clinical AI contours (MobileEchoUNet).
+ * LV 17/16 segments (decision 153), pixel-only clinical AI contours (MobileEchoUNet), and
+ * pixel-only 2D speckle-tracking Auto-Strain GLS (EchoFlowNet).
  * Strictly hidden in exam mode, where all layers are forced off regardless of persisted preferences.
  */
 export function SegmentImageToggle() {
@@ -13,6 +14,7 @@ export function SegmentImageToggle() {
   const segOn = useSimStore(imageSegmentsOn);
   const anatomyOn = useSimStore(imageAnatomyLabelsOn);
   const aiOn = useSimStore(imageAiSegOn);
+  const strainOn = useSimStore(imageStrainOn);
   const model = useSimStore((s) => s.ui.segmentModel);
   const setUi = useSimStore((s) => s.setUi);
   if (!modePolicy(mode).hintsEnabled) return null;
@@ -25,7 +27,7 @@ export function SegmentImageToggle() {
           : useSimStore.getState().ui.selectedSegment,
     });
   return (
-    <div className={segOn || anatomyOn || aiOn ? 'img-seg on' : 'img-seg'}>
+    <div className={segOn || anatomyOn || aiOn || strainOn ? 'img-seg on' : 'img-seg'}>
       <button
         type="button"
         className={anatomyOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
@@ -56,6 +58,16 @@ export function SegmentImageToggle() {
       >
         <IconAiContours size={13} />
         IA
+      </button>
+      <button
+        type="button"
+        className={strainOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
+        aria-pressed={strainOn}
+        onClick={() => setUi({ imageStrain: !strainOn })}
+        data-tip="Auto-Strain GLS local (EchoFlowNet Int8): rastreo de moteado 2D solo desde píxeles en vistas apicales con curvas de 6 segmentos y ojo de buey AHA 17"
+      >
+        <IconStrain size={13} />
+        Strain
       </button>
       {segOn && (
         <div
