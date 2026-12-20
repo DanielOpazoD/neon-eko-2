@@ -22,6 +22,11 @@ import {
   RA_LA_MIN_CM,
 } from '@/simulator/anatomy/laGeometry';
 import { LV_WALL_BASAL_OVERHANG_CM } from '@/simulator/anatomy/heartFrame';
+import {
+  LV_TWIST_APEX_RAD,
+  LV_TWIST_BASE_RAD,
+  LV_TWIST_REF_RADIAL_STRAIN,
+} from '@/simulator/anatomy/classify/leftVentricle';
 import { IVC_HEPATIC_SEGMENT_CM } from '@/simulator/anatomy/anchors';
 import {
   LAA_BASE_X_FRAC,
@@ -165,6 +170,9 @@ const float LA_POSTERIOR_RATIO = ${f(LA_POSTERIOR_RATIO)};
 const float LA_POSTERIOR_FLOOR_DROP_CM = ${f(LA_POSTERIOR_FLOOR_DROP_CM)};
 const float LA_FLOOR_Y_CM = ${f(LA_FLOOR_Y_CM)};
 const float LV_WALL_BASAL_OVERHANG_CM = ${f(LV_WALL_BASAL_OVERHANG_CM)};
+const float LV_TWIST_BASE_RAD = ${f(LV_TWIST_BASE_RAD)};
+const float LV_TWIST_APEX_RAD = ${f(LV_TWIST_APEX_RAD)};
+const float LV_TWIST_REF_RADIAL_STRAIN = ${f(LV_TWIST_REF_RADIAL_STRAIN)};
 const float IVC_HEPATIC_X = ${f(IVC_HEPATIC_SEGMENT_CM[0])};
 const float IVC_HEPATIC_Y = ${f(IVC_HEPATIC_SEGMENT_CM[1])};
 const float IVC_HEPATIC_Z = ${f(IVC_HEPATIC_SEGMENT_CM[2])};

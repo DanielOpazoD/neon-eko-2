@@ -15,6 +15,12 @@ import { lvRegionalMotion, regionalCavityOffset } from '../lvGeometry';
 import { setSample, type ClassifyCtx } from './context';
 import { LV_WALL_BASAL_OVERHANG_CM } from '../heartFrame';
 
+/** Physiological systolic LV torsional twist (rad, matching Rodero CT / Kocabay 2014: -6.9° base → +13.0° apex). */
+export const LV_TWIST_BASE_RAD = -0.1204;
+export const LV_TWIST_APEX_RAD = 0.2269;
+/** Reference normal end-systolic LV radial strain (1 − radialScale ≈ 0.33 at FE 62.5 %, phase 0.43). */
+export const LV_TWIST_REF_RADIAL_STRAIN = 0.33;
+
 /**
  * LV cavity, papillary muscles, wall and the annular-plane blood. Writes az, levelFrac, the cavity normal, dEllR,
  * wallT and inAnnularRegion for the blocks after it. True when the point is one of these.
@@ -55,10 +61,8 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   // coordinates (speckle, trabeculae) stay with the tissue. With the global scale an akinetic wall, which stays where it
   // was, read material points up to 45 % further out at end-systole, and its speckle swept through it as if it moved.
   const rscWall = rsc + (1 - motion) * (1 - rsc);
-  // trabeculation: rough endocardium with multi-scale longitudinal/anastomosing ridges (material coordinates, so it
-  // moves with the wall), growing from the mid cavity to the apex and heavier on non-septal/apical walls
-  const mxW = x / rscWall,
-    myW = y / rscWall,
+  const uxW = x / rscWall,
+    uyW = y / rscWall,
     mzW = (z - lv.lengthCm) / lsc;
   const trab =
     levelFrac > 0.45
@@ -66,7 +70,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
           az,
           mzW,
           levelFrac,
-          latticeNoise3(mxW * 2.6 + 11.3, myW * 2.6 + 2.9, mzW * 1.1 + 6.1, m.wallNoise) - 0.5,
+          latticeNoise3(uxW * 2.6 + 11.3, uyW * 2.6 + 2.9, mzW * 1.1 + 6.1, m.wallNoise) - 0.5,
         )
       : 0;
   // Radial regional motion cannot displace the basal clipping plane into the atrium.
@@ -167,6 +171,14 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     // mid-wall grey against 0.80-0.84 in CAMUS Good, whose edge pixels mix with blood).
     const dIn = nearEpi ? -(wallT - dEllR) : -wallT;
     const sign = nearEpi ? 1 : -1;
+    // Lagrangian systolic torsion (clockwise at base, counter-clockwise at apex; zero at ED and in akinetic scar)
+    // rotates only LV myocardial speckle material coordinates so anatomical cavity/wall boundaries stay bit-for-bit invariant.
+    const twistFrac = Math.max(0, Math.min(1.5, (1 - rscWall) / LV_TWIST_REF_RADIAL_STRAIN));
+    const twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
+    const ct = Math.cos(twistRad),
+      st = Math.sin(twistRad);
+    const mxW = uxW * ct + uyW * st,
+      myW = -uxW * st + uyW * ct;
     setSample(
       out,
       Tissue.Myocardium,
@@ -174,9 +186,9 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       sign * nx0,
       sign * ny0,
       sign * nz0,
-      x / rscWall,
-      y / rscWall,
-      (z - lv.lengthCm) / lsc,
+      mxW,
+      myW,
+      mzW,
       0,
       structure,
     );
