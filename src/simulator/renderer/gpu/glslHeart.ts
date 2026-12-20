@@ -382,9 +382,15 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // only toward the septum, where the atrium's own section reaches at this height
     vec3 pc = vec3(la.x, y, bodyP.z);
     float dCross = smax(smax(sdEllipsoid(pc, vec3(la.x, la.y, czL), vec3(lr.x * boL, lr.y * boL, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * boL - y, 0.6), zTop + 0.15 * rzL - z, 0.5);
+    float retroZRaw = LA_FREE_WALL_CURVE < 0.5 ? 0.0 : clamp((AV_CZ - 0.55 - z) / 0.55, 0.0, 1.0);
+    float retroZ = retroZRaw * retroZRaw * (3.0 - 2.0 * retroZRaw);
+    float retroXRaw = clamp((la.x - x) / max(0.4, la.x - xFace), 0.0, 1.0);
+    float retroW = retroZ * retroXRaw * retroXRaw * (3.0 - 2.0 * retroXRaw);
+    float boFlat = boL + retroW * (1.0 - boL);
+    float uLFlat = (y - la.y) / (lr.y * boFlat);
     float uL = (y - la.y) / (lr.y * boL);
     float wL = (bodyP.z - czL) / rzL;
-    float gap = la.x - lr.x * boL * sqrt(max(0.0, 1.0 - uL * uL - wL * wL)) - xFace;
+    float gap = la.x - lr.x * boFlat * sqrt(max(0.0, 1.0 - uLFlat * uLFlat - wL * wL)) - xFace;
     // in the corner the atrium keeps, down to the hinge at this azimuth, the section it has LA_CORNER_HEIGHT_CM above the
     // annulus (decision 327)
     float zRef = zAnn - LA_CORNER_HEIGHT_CM;
@@ -417,7 +423,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dFossaLa = max(max(xFace - x, x - la.x), max(dCrossFull, (fo - FOSSA_REACH) * 0.6));
     // and wherever its body comes close to the septal plane (decision 327)
     float faceOff = laMedialFaceOffset(gap, LA_SEPTAL_FLAT_CM);
-    float dFlat = max(max(xFace + faceOff - x, x - la.x), dCross);
+    float dFlat = max(max(xFace + faceOff - x, x - la.x), dCross + retroW * (dCrossFull - dCross));
     // the body with its fills, before the septal clip
     // Round the posterior free wall and keep its contact patch and atrioventricular groove.
     vec3 pn = vec3(LA_PNX, LA_PNY, LA_PNZ);
@@ -464,7 +470,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dLaBody = max(max(max(smax(min(dBodyCorner, min(dFossaLa, dFlat)), dome, roofBlend), tPost), frontClear), faceKeep);
     laEpi = min(laEpi, dLaBody - LA_WALL_CM);
     // negative where a fill leaves the atrium within LA_TOUCH_CM of the plane
-    float laTouch = min(max(dCross, faceOff - LA_TOUCH_CM), min(max(max(max(dCrossRef, rootClearFace), cornerOff - LA_TOUCH_CM), max(zRef - z, z - zHingeA)), max(dCrossFull, (fo - FOSSA_REACH) * 0.6)));
+    float laTouch = min(max(dCross + retroZ * (dCrossFull - dCross), faceOff - LA_TOUCH_CM), min(max(max(max(dCrossRef, rootClearFace), cornerOff - LA_TOUCH_CM), max(zRef - z, z - zHingeA)), max(dCrossFull, (fo - FOSSA_REACH) * 0.6)));
     bool nearLa = laTouch < 0.0 || (rootClearFace < 0.0 && sdEllipsoid(vec3(xIas, y, z), vec3(la.x, la.y, czL), vec3(lr.x * bo, lr.y * bo, rzL)) < 0.45);
     float dBodyPostSep = smax(dBodyPost, xFace - x, 0.3);
     float dBodySepCorner = cornerK > 0.0 ? smin(dBodyPostSep, dCorner, cornerK) : min(dBodyPostSep, dCorner);
@@ -497,6 +503,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       setSample(s, T_MYO, -min(dLaBody, LA_WALL_CM - dLaBody), laN, laWallMaterial(p, la, laMatScale, zTop, zBottom), 0.0, S_LA_WALL);
       return true;
     }
+    float xRaFace = xFace - tIas;
     float zTopR = ra.z - rar.z + RA_ROOF_DESCENT_SHARE * TVZ;
     // the atrium ends at the annulus (decision 64): mirrors classifyHeart
     float tvOff = tvOffsetAt(p.xy);
@@ -553,24 +560,29 @@ bool classifyHeart(vec3 p0, out Sample s) {
     dFreeRa = min(dFreeRa, raSleeve);
     // decision 320
     // decision 330: over the fossa the membrane stands between the right atrium and the veins' mouths
-    float rVeinDist = rightVeinDistance(p, la, lr, bo, czL, rzL);
+    float rVeinDist = rightVeinDistance(p, la, lr, bo, czL, rzL, compression);
     float rightVeinClear = min(RA_RIGHT_VEIN_CLEARANCE_CM - rVeinDist, (fo - FOSSA_REACH) * 0.6);
     dFreeRa = smax(dFreeRa, rightVeinClear, 0.2);
     float dFreeRaWall = LA_FREE_WALL_CURVE < 0.5 ? dFreeRa : smax(min(dFreeRaNoSleeve, raSleeveWall), rightVeinClear, 0.2);
     // decision 222
-    float xRaFace = xFace - tIas;
-    float septumPlane = x - xRaFace - RA_SEPTAL_RELEASE_CM * relL;
+    float sepReleaseGate = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : max(clamp((z - (AV_CZ - 0.2)) / 0.35, 0.0, 1.0), clamp((y - (AV_CY - 0.9)) / 0.35, 0.0, 1.0));
+    float septumPlane = x - xRaFace - RA_SEPTAL_RELEASE_CM * relL * sepReleaseGate;
     // the right atrium meets its face of the septum wherever its body comes close (decision 327)
     float uR = (y - ra.y) / (rar.y * boR);
     float wR = (z - czR) / rzR;
     float gapR = xRaFace - (ra.x + rar.x * boR * sqrt(max(0.0, 1.0 - uR * uR - wR * wR)));
     float dCrossRa = smax(sdEllipsoid(vec3(ra.x, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR)), ra.y - 0.8 * rar.y * boR - y, 0.6);
-    float dFlatRa = max(max(max(x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM)), ra.x - x), max(dCrossRa, laTouch)), rightVeinClear);
+    float raSepTouch = LA_FREE_WALL_CURVE < 0.5
+      ? laTouch
+      : min(laTouch, max(max(dCrossRa, ra.y - 0.55 * rar.y - y), max(y - (AV_CY - 1.15), z - (AV_CZ - 0.45))));
+    float dMedRa = x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM));
+    float dFlatRa = max(max(max(dMedRa, ra.x - x), max(dCrossRa, raSepTouch)), rightVeinClear);
     // and never within the septum's thickness of the left atrial blood (decision 327)
     float raLaMin = min(tIas, RA_LA_MIN_CM);
     float dR = max(min(smax(dFreeRa, septumPlane, 0.3), dFlatRa), raLaMin - d);
     // and not where the septum stands (decision 327)
-    bool inSeptum = x <= xFace && x >= xFace - tIas && nearLaBody;
+    bool nearRaSept = LA_FREE_WALL_CURVE >= 0.5 && z < zAnn + 0.4 && sdEllipsoid(vec3(xIas, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR)) < 0.45 && (relL < 0.5 || z < AV_CZ - 0.4);
+    bool inSeptum = x <= xFace && x >= xFace - tIas && (nearLaBody || nearRaSept);
     if (dR < 0.0 && !inSeptum) {
       setSample(s, T_BLOOD, dR, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_RA_CAV);
       return true;
@@ -587,8 +599,11 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dIvc = min(sdCapsule(p, vec3(IVC_AX, IVC_AY, IVC_AZ), vec3(IVC_BX, IVC_BY, IVC_BZ), IVC_R), sdCapsule(p, vec3(IVC_BX, IVC_BY, IVC_BZ), vec3(IVC_BX + IVC_HEPATIC_X, IVC_BY + IVC_HEPATIC_Y, IVC_BZ + IVC_HEPATIC_Z), IVC_R));
     vec2 dOC = vec2(x - TVS_CX, y - TVS_CY);
     float tvRingDist = length(dOC) - TVS_R / tvWarpScale(dOC);
-    bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > czR - 0.65 * rzR && z < czR + 0.5 && dFlatRa < dFreeRaWall;
-    float dRaWall = flatRaWall ? dFlatRa : dFreeRaWall;
+    float tGapR = LA_FREE_WALL_CURVE < 0.5 ? 0.0 : clamp((gapR - LA_SEPTAL_FLAT_CM) / LA_SEPTAL_TAPER_CM, 0.0, 1.0);
+    float medGrad = 1.0 + 10.0 * tGapR * (1.0 - tGapR);
+    float dFlatRaWall = max(max(max(dMedRa / medGrad, ra.x - x), max(dCrossRa, raSepTouch)), rightVeinClear);
+    bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > zTopR - 0.22 && z < czR + 0.5 && dFlatRaWall < dFreeRaWall;
+    float dRaWall = flatRaWall ? dFlatRaWall : dFreeRaWall;
     if (!inSeptum && dRaWall < 0.22 && (dFreeRaWall < 0.22 || d > raLaMin) && septumPlane < 0.0 && dSvc >= 0.0 && dIvc >= 0.0 && dCs >= 0.0 && dRaa >= 0.0) {
       // no wall across the tricuspid orifice (decision 64): atrial blood up to the annular plane, ventricular past it
       // decision 219
@@ -598,9 +613,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
         setSample(s, T_BLOOD, dFreeRaWall - 0.22, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, z > TV_CZ + TVZ + tvOff ? S_RV_CAV : S_RA_CAV);
         return true;
       }
-      float rnx = flatRaWall
-        ? (x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM)) > dCrossRa ? 1.0 : 0.0)
-        : (x - ra.x) / rar.x;
+      float rnx = flatRaWall ? (dMedRa / medGrad > dCrossRa ? 1.0 : 0.0) : (x - ra.x) / rar.x;
       setSample(s, T_MYO, -min(dRaWall, 0.22 - dRaWall), vec3(rnx, (y - ra.y) / rar.y, (z - czR) / rzR), raWallMaterial(p, ra, freeX, boR, zTopR, zBotR), 0.0, S_RA_WALL);
       return true;
     }
@@ -630,7 +643,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       return true;
     }
     if (x <= xFace && x >= xFace - tIas && z < zAnn + 0.4 && dCs >= 0.0 && mouthLumen >= 0.0) {
-      if (nearLaBody || (relL < 0.5 && sdEllipsoid(vec3(xIas, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR)) < 0.45)) {
+      if (nearLaBody || ((relL < 0.5 || (LA_FREE_WALL_CURVE >= 0.5 && z < AV_CZ - 0.4)) && sdEllipsoid(vec3(xIas, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR)) < 0.45)) {
         float iny = 0.0, inz = 0.0;
         if (fo > 1e-4) {
           float slope = iasBowSlope(fo, CONTRACTION, iasBias) / fo;
@@ -673,8 +686,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
         ? rightVeinOstiumX(la.x, ea, t, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
         : la.x + sx * ea * cos(t);
       vec3 o = vec3(ox, la.y - eb * sin(t), pz);
+      float pvX = pulmonaryVeinCourseX(i, compression);
       float pvY = pulmonaryVeinCourseY(i, compression);
-      vec3 ePv = o + vec3(PV_COURSE[3 * i], pvY, PV_COURSE[3 * i + 2]);
+      vec3 ePv = o + vec3(pvX, pvY, PV_COURSE[3 * i + 2]);
       float dPv = smax(sdCapsule(p, o, ePv, PV_RADIUS), 0.12 - colDist, 0.2);
       if (dPv < PV_WALL_CM) {
         vec3 nPv = capsuleNormal(p, o, ePv, vec3(0.0, -1.0, 0.0));

@@ -8,7 +8,7 @@ import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
 import { PA_WALL_CM } from '@/simulator/anatomy/greatVessels';
 import { WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
 import { WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '@/simulator/anatomy/lvGeometry';
-import { PV_LEFT_SUP_Y_ANALYTIC } from '@/simulator/anatomy/pulmonaryVeins';
+import { PV_LEFT_SUP_Y_ANALYTIC, PV_RIGHT_SUP_X_ANALYTIC } from '@/simulator/anatomy/pulmonaryVeins';
 
 /**
  * GLSL chamber & great-vessel geometry helpers (LV bullet profile, wall thickness, RV crescent
@@ -212,7 +212,14 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
     rcU = 0.15 + 0.75 * sRef * sRef * (3.0 - 2.0 * sRef);
     hingeS = 0.0;
   }
-  float t = RV_T * rvAzProfile(RV_AZA, RV_AZP, u) * rvAxialTaper(tvPlane, RV_APEX_FRAC * L, z) * (1.0 - rcU * sRad * RV_RADIAL_SCALE);
+  float azP = rvAzProfile(RV_AZA, RV_AZP, u);
+  float t = RV_T * azP * rvAxialTaper(tvPlane, RV_APEX_FRAC * L, z) * (1.0 - rcU * sRad * RV_RADIAL_SCALE);
+  if (LA_FREE_WALL_CURVE >= 0.5 && sRad > 0.0) {
+    float zBas = clamp((TV_CZ + 1.25 - z) / 1.4, 0.0, 1.0);
+    float uAnt = clamp(u / 0.28, 0.0, 1.0);
+    float uBas = clamp((0.8 - u) / 0.3, 0.0, 1.0);
+    t += 0.95 * azP * sRad * RV_RADIAL_SCALE * (zBas * zBas * (3.0 - 2.0 * zBas)) * (uAnt * uAnt * (3.0 - 2.0 * uAnt)) * (uBas * uBas * (3.0 - 2.0 * uBas));
+  }
   // decision 243: the free wall hangs from the annulus, which shortens about its septal edge
   float tvR = TV_R * (1.0 - tvShortening(contraction, RV_RADIAL_SCALE));
   float tvCx = TV_CX + (TV_R - tvR);
@@ -279,9 +286,17 @@ vec3 rvCrescent(vec3 p, float az) {
     return vec3(max(length(vec2(dRad, dAz)), length(vec2(dZ, dAz))), rIn, rIn);
   }
   float offTv = tvOffsetAt(p.xy);
-  float zBase = rvFloorZ(TV_CZ, TVZ, PV_Z, u, offTv);
+  float zBase;
   if (LA_FREE_WALL_CURVE < 0.5) {
     zBase = u >= 0.35 ? TV_CZ + TVZ + offTv : TV_CZ + PV_Z + (TVZ + offTv - PV_Z) * (u / 0.35) - 2.6 * (1.0 - u / 0.35);
+  } else {
+    float sRadFloor = rvRadialState(TVZ, RV_TAPSE, CONTRACTION);
+    float wdFloor = clamp((u - 0.45) / 0.22, 0.0, 1.0);
+    float descentFloor = PV_Z + (TVZ - PV_Z) * wdFloor * wdFloor * (3.0 - 2.0 * wdFloor);
+    float uInfFloor = 0.35 + 0.18 * sRadFloor;
+    float zFloorAnalytic = u >= uInfFloor ? TV_CZ + descentFloor + offTv : TV_CZ + descentFloor + offTv * (u / uInfFloor) - 2.6 * (1.0 - u / uInfFloor);
+    float zFloorEd = rvFloorZ(TV_CZ, 0.0, 0.0, u, offTv);
+    zBase = max(zFloorEd + 0.25 * PV_Z, zFloorAnalytic);
   }
   float t = rr.w;
   if (p.z > 0.25 * L) {
@@ -411,7 +426,15 @@ float veinOstiumAngle(float t, vec3 la, float a, float b, float oz) {
   float rr = length(vec2(ca, cb));
   return rr > abs(lim) ? atan(cb, ca) - acos(lim / rr) : t;
 }
+const float PV_RIGHT_SUP_X_ANALYTIC = ${PV_RIGHT_SUP_X_ANALYTIC.toFixed(8)};
 const float PV_LEFT_SUP_Y_ANALYTIC = ${PV_LEFT_SUP_Y_ANALYTIC.toFixed(8)};
+// Mirrors pulmonaryVeinCourseX (pulmonaryVeins.ts); verified via classifyAtria block parity
+float pulmonaryVeinCourseX(int i, float compression) {
+  float baseX = PV_COURSE[3 * i];
+  if (i != 0 || LA_FREE_WALL_CURVE < 0.5) return baseX;
+  float effW = clamp(2.0 * compression, 0.0, 1.0);
+  return effW >= 1.0 ? baseX : PV_RIGHT_SUP_X_ANALYTIC + (baseX - PV_RIGHT_SUP_X_ANALYTIC) * effW;
+}
 // Mirrors pulmonaryVeinCourseY (pulmonaryVeins.ts); verified via classifyAtria block parity
 float pulmonaryVeinCourseY(int i, float compression) {
   float baseY = PV_COURSE[3 * i + 1];
@@ -438,14 +461,15 @@ float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float 
       ? rightVeinOstiumX(la.x, ea, t, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
       : la.x + sx * ea * cos(t);
     vec3 o = vec3(ox, la.y - eb * sin(t), pz);
+    float pvX = pulmonaryVeinCourseX(i, compression);
     float pvY = pulmonaryVeinCourseY(i, compression);
-    d = min(d, smax(sdCapsule(p, o, o + vec3(PV_COURSE[3 * i], pvY, PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2));
+    d = min(d, smax(sdCapsule(p, o, o + vec3(pvX, pvY, PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2));
   }
   return d;
 }
 
 // decision 320: distance to the lumen of the right pulmonary veins, which the right atrium leaves room for
-float rightVeinCapsule(int i, vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL) {
+float rightVeinCapsule(int i, vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float compression) {
   float dzN = i < 2 ? PV_SUP_Z : PV_INF_Z;
   float kz = sqrt(1.0 - dzN * dzN);
   float ea = lr.x * bo * kz, eb = lr.y * bo * kz;
@@ -455,10 +479,10 @@ float rightVeinCapsule(int i, vec3 p, vec3 la, vec3 lr, float bo, float czL, flo
   float py0 = la.y - eb * sin(PV_RIGHT_T);
   float pz = czL + dzN * rzL;
   vec3 o = vec3(px, py0, pz);
-  return sdCapsule(p, o, o + vec3(PV_COURSE[3 * i], PV_COURSE[3 * i + 1], PV_COURSE[3 * i + 2]), PV_RADIUS);
+  return sdCapsule(p, o, o + vec3(pulmonaryVeinCourseX(i, compression), pulmonaryVeinCourseY(i, compression), PV_COURSE[3 * i + 2]), PV_RADIUS);
 }
-float rightVeinDistance(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL) {
-  return min(rightVeinCapsule(0, p, la, lr, bo, czL, rzL), rightVeinCapsule(2, p, la, lr, bo, czL, rzL));
+float rightVeinDistance(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float compression) {
+  return min(rightVeinCapsule(0, p, la, lr, bo, czL, rzL, compression), rightVeinCapsule(2, p, la, lr, bo, czL, rzL, compression));
 }
 
 // decision 321: the coronary sinus along the posterior groove above the mitral annulus, opening into the right atrium
