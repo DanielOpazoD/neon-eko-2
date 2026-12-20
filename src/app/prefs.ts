@@ -6,10 +6,13 @@
  */
 const SEGMENT_MODELS = new Set(['LV_AHA17', 'LV_16'] as const);
 const CONSOLE_TABS = new Set(['adquirir', 'imagen', 'doppler', 'medir', 'lab', 'revisar'] as const);
+const NEURAL_STYLES = new Set(['vivid', 'epiq', 'pocus'] as const);
 
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 const isSegmentModel = (v: unknown): v is 'LV_AHA17' | 'LV_16' =>
   typeof v === 'string' && SEGMENT_MODELS.has(v as 'LV_AHA17' | 'LV_16');
+const isNeuralStyle = (v: unknown): v is 'vivid' | 'epiq' | 'pocus' =>
+  typeof v === 'string' && NEURAL_STYLES.has(v as 'vivid' | 'epiq' | 'pocus');
 const isConsoleTab = (
   v: unknown,
 ): v is 'adquirir' | 'imagen' | 'doppler' | 'medir' | 'lab' | 'revisar' =>
@@ -39,6 +42,7 @@ const PERSISTED = {
   imageAnatomyLabels: isBool,
   imageAiSeg: isBool,
   neuralRealism: isBool,
+  neuralStyle: isNeuralStyle,
   segmentsOpen: isBool,
   segmentModel: isSegmentModel,
   reviewFreezeOnMark: isBool,

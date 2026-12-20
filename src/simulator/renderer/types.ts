@@ -6,9 +6,10 @@ import type { HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
 import type { PsfKernels } from './acoustic/psf';
 import type { ScatterField } from './acoustic/scatterers';
 import type { ConsoleState } from './postprocess/consolePipeline';
+import type { NeuralScannerStyle } from './postprocess/neuralRefiner';
 import { TINT_DEFAULT, type TintMapId } from './postprocess/tintMap';
 
-export type { TintMapId };
+export type { NeuralScannerStyle, TintMapId };
 
 export type ImagingModality = '2d' | 'm-mode' | 'cmm' | 'color' | 'pw' | 'cw' | 'tdi';
 export type LineDensity = 'low' | 'medium' | 'high';
@@ -34,6 +35,8 @@ export interface AcquisitionSettings {
   spatialCompound?: number;
   /** Polar-domain EchoRealNet-GL sim-to-real micro-refiner strength (0 = off, 1 = full multi-scanner realism). */
   neuralRefiner?: number;
+  /** FiLM scanner profile for EchoRealNet-GL v10 ('vivid' | 'epiq' | 'pocus'; default 'vivid'). */
+  neuralStyle?: NeuralScannerStyle;
   grayMap: 'linear' | 's-curve' | 'high-contrast' | 'clinical' | 'vivid';
   /** Clinical chroma tint LUT applied during presentation ('gray' | 'cool-blue' | 'sepia' | 'amber'). */
   tintMap?: TintMapId;

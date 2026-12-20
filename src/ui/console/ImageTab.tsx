@@ -1,5 +1,6 @@
 import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
+import type { NeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralRefiner';
 import { TINT_MAP_OPTIONS } from '@/simulator/renderer/postprocess/tintMap';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { useShallow } from 'zustand/shallow';
@@ -21,6 +22,7 @@ export function ImageTab() {
       setUi: st.setUi,
       settings: st.settings,
       neuralRealism: st.ui.neuralRealism,
+      neuralStyle: st.ui.neuralStyle,
     })),
   );
   const tip = useTip();
@@ -148,8 +150,24 @@ export function ImageTab() {
         value={s.neuralRealism}
         disabled={s.closed || s.frozen}
         onChange={(v) => s.setUi({ neuralRealism: v })}
-        title={tip('Refinador polar WebGL2 EchoRealNet-GL (calibrado frente a CAMUS, VINNO y GE Vivid): mejora textura miocárdica y sombras acústicas en < 1 ms.')}
+        title={tip('Refinador polar multiescala WebGL2 EchoRealNet-GL v10 (calibrado frente a GE Vivid, VINNO/EPIQ y POCUS portátil): mejora textura miocárdica y coherencia temporal en ~1 ms.')}
       />
+      {s.neuralRealism && (
+        <div className="row row-inline">
+          <label>Perfil HD</label>
+          <Segmented
+            ariaLabel="Perfil de ecógrafo Realismo HD"
+            value={s.neuralStyle}
+            disabled={s.closed || s.frozen}
+            onChange={(v) => s.setUi({ neuralStyle: v as NeuralScannerStyle })}
+            options={[
+              { id: 'vivid', label: 'Vivid' },
+              { id: 'epiq', label: 'EPIQ' },
+              { id: 'pocus', label: 'POCUS' },
+            ]}
+          />
+        </div>
+      )}
 
       <details className="adv">
         <summary>TGC (8 bandas)</summary>

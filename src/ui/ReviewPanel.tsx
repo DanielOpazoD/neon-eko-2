@@ -45,6 +45,7 @@ export function reviewExportInput(liveInput: SimInput, hud: SimOutput | null): S
     gateDepthCm: acq.gateDepthCm,
     ...(acq.anatomicalMmode ? { anatomicalMmode: { ...acq.anatomicalMmode } } : {}),
     neuralRealism: acq.neuralRealism !== undefined ? acq.neuralRealism : liveInput.neuralRealism,
+    neuralStyle: acq.neuralStyle !== undefined ? acq.neuralStyle : liveInput.neuralStyle,
     settings: {
       ...frozenSettings,
       zoom: liveInput.settings.zoom,

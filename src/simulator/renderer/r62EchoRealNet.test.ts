@@ -52,9 +52,9 @@ function extractUniformNames(glsl: string): string[] {
 
 describe('R62 · EchoRealNet-GL Polar WebGL2 Sim-to-Real Micro-Refiner', () => {
   it('matches PyTorch FP32 reference probe within 1e-5 (including borders/corners) and synchronizes GLSL uniform tables', () => {
-    assert.equal(REFINER_VARIANT, 'v8_8ch_pure_clean_d2');
+    assert.ok(REFINER_VARIANT.startsWith('v10'), `expected v10 variant, got ${REFINER_VARIANT}`);
     assert.equal(REFINER_CHANNELS, 8);
-    assert.equal(REFINER_MAX_DELTA, 0.16);
+    assert.ok(REFINER_MAX_DELTA >= 0.14 && REFINER_MAX_DELTA <= 0.22);
     const tex = getRefinerWeightsTexels();
     assert.equal(tex.length, REFINER_WEIGHT_TEX_W * REFINER_WEIGHT_TEX_H * 4);
     for (let i = 0; i < tex.length; i++) assert.ok(Number.isFinite(tex[i]), `non-finite weight at ${i}`);
@@ -380,6 +380,9 @@ describe('R62 · EchoRealNet-GL Polar WebGL2 Sim-to-Real Micro-Refiner', () => {
     let activeUnit = 0;
     let boundFb: object | null = null;
     let drawCount = 0;
+    let lastViewport: [number, number] = [0, 0];
+    const hasPrevLocs = new Set<object>();
+    const hasPrevCalls: number[] = [];
     const baseGl = simCanvas.gl;
     const trackedGl = new Proxy(baseGl, {
       get(target, prop) {
@@ -392,6 +395,16 @@ describe('R62 · EchoRealNet-GL Polar WebGL2 Sim-to-Real Micro-Refiner', () => {
         if (prop === 'activeTexture') return (unit: number) => { activeUnit = unit - target.TEXTURE0; target.activeTexture(unit); };
         if (prop === 'bindTexture') return (_tgt: number, tex: WebGLTexture | null) => { boundTex.set(activeUnit, tex); target.bindTexture(_tgt, tex); };
         if (prop === 'bindFramebuffer') return (_tgt: number, fb: WebGLFramebuffer | null) => { boundFb = fb; target.bindFramebuffer(_tgt, fb); };
+        if (prop === 'viewport') return (x: number, y: number, vw: number, vh: number) => { lastViewport = [vw, vh]; target.viewport(x, y, vw, vh); };
+        if (prop === 'getUniformLocation') return (p: WebGLProgram, name: string) => {
+          const loc = target.getUniformLocation(p, name);
+          if (name === 'uHasPrev' && loc) hasPrevLocs.add(loc);
+          return loc;
+        };
+        if (prop === 'uniform1i') return (loc: WebGLUniformLocation | null, v: number) => {
+          if (loc && hasPrevLocs.has(loc)) hasPrevCalls.push(v);
+          target.uniform1i(loc, v);
+        };
         if (prop === 'framebufferTexture2D') return (_tgt: number, att: number, _tt: number, tex: WebGLTexture | null, _lvl: number) => {
           if (boundFb) {
             let map = fboAttachments.get(boundFb);
@@ -427,13 +440,13 @@ describe('R62 · EchoRealNet-GL Polar WebGL2 Sim-to-Real Micro-Refiner', () => {
     const beam = beamFrameFromPose(pose, 1);
     const hp = computeHeartPose(heart, cycleStateAt(tables, 0));
     const state = createConsoleState(c.seed);
-    for (const [tier, sri, nr] of [
-      ['low', 0.35, 1],
-      ['low', 0, 1],
-      ['medium', 0.35, 1],
-      ['medium', 0.35, 0],
+    for (const [tier, sri, nr, pers] of [
+      ['low', 0.35, 1, 0.35],
+      ['low', 0, 1, 0.35],
+      ['medium', 0.35, 1, 0.35],
+      ['medium', 0.35, 0, 0],
     ] as const) {
-      const settings = { ...DEFAULT_ACQUISITION, sri, neuralRefiner: nr, persistence: 0 };
+      const settings = { ...DEFAULT_ACQUISITION, sri, neuralRefiner: nr, persistence: pers };
       const spec = polarSpecFor(settings, tier);
       const frame = allocPolarFrame(spec);
       const out = new Uint8ClampedArray(spec.lines * spec.samples);
@@ -448,8 +461,11 @@ describe('R62 · EchoRealNet-GL Polar WebGL2 Sim-to-Real Micro-Refiner', () => {
         out,
       );
       assert.equal(ok, true);
-      for (const unit of [2, 3, 4, 5]) assert.equal(boundTex.get(unit) ?? null, null, `unit ${unit} left bound`);
+      assert.deepEqual(lastViewport, [spec.samples, spec.lines], 'full-res viewport must be restored after coarse passes');
+      for (const unit of [2, 3, 4, 5, 6]) assert.equal(boundTex.get(unit) ?? null, null, `unit ${unit} left bound`);
     }
+    // Frame 0 (cold): uHasPrev=0; Frame 1 (same low grid, persistence>0): uHasPrev=1; Frame 2 (resized to medium): uHasPrev=0!
+    assert.deepEqual(hasPrevCalls, [0, 1, 0], 'polar target resize must invalidate preRefValid so uHasPrev resets to 0');
     assert.ok(drawCount >= 30, `expected >= 30 WebGL2 drawArrays across passes, got ${drawCount}`);
     renderer.dispose();
     assert.equal(livePrograms.size, 0, `leaked ${livePrograms.size} WebGL2 programs on dispose`);

@@ -13,9 +13,14 @@ import {
   getRefinerWeightsTexels,
   GLSL_REFINER_C1_FRAG,
   GLSL_REFINER_CONV8_FRAG,
+  GLSL_REFINER_DOWN_FRAG,
+  GLSL_REFINER_FUSE_FRAG,
   GLSL_REFINER_HEAD_FRAG,
+  neuralStyleIndex,
   REFINER_C1_UNIFORMS,
   REFINER_CONV8_UNIFORMS,
+  REFINER_DOWN_UNIFORMS,
+  REFINER_FUSE_UNIFORMS,
   REFINER_HEAD_UNIFORMS,
   REFINER_WEIGHT_TEX_H,
   REFINER_WEIGHT_TEX_W,
@@ -151,6 +156,8 @@ export class Webgl2Renderer implements RendererBackend {
   private progSri: WebGLProgram;
   private progRefC1: WebGLProgram;
   private progRefConv8: WebGLProgram;
+  private progRefDown: WebGLProgram;
+  private progRefFuse: WebGLProgram;
   private progRefHead: WebGLProgram;
   private progConsole: WebGLProgram;
   private progPresent: WebGLProgram;
@@ -162,6 +169,8 @@ export class Webgl2Renderer implements RendererBackend {
   private us: Locations<typeof SRI_UNIFORMS>;
   private ur1: Locations<typeof REFINER_C1_UNIFORMS>;
   private ur8: Locations<typeof REFINER_CONV8_UNIFORMS>;
+  private urd: Locations<typeof REFINER_DOWN_UNIFORMS>;
+  private urf: Locations<typeof REFINER_FUSE_UNIFORMS>;
   private urh: Locations<typeof REFINER_HEAD_UNIFORMS>;
   private uc: Locations<typeof CONSOLE_UNIFORMS>;
   private up: Locations<typeof PRESENT_UNIFORMS>;
@@ -180,6 +189,9 @@ export class Webgl2Renderer implements RendererBackend {
   private gbufferVersion = 0;
   private histCurrent: 0 | 1 = 0;
   private histUpload = new Float32Array(0);
+  private preRefCurrent: 0 | 1 = 0;
+  private preRefValid = false;
+  private preRefUpload = new Float32Array(0);
   private disposed = false;
   private lostByEvent = false;
   private restoredByEvent = false;
@@ -224,6 +236,8 @@ export class Webgl2Renderer implements RendererBackend {
     this.progSri = buildProgram(gl, GLSL_VERT, GLSL_SRI_FRAG);
     this.progRefC1 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_C1_FRAG);
     this.progRefConv8 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_CONV8_FRAG);
+    this.progRefDown = buildProgram(gl, GLSL_VERT, GLSL_REFINER_DOWN_FRAG);
+    this.progRefFuse = buildProgram(gl, GLSL_VERT, GLSL_REFINER_FUSE_FRAG);
     this.progRefHead = buildProgram(gl, GLSL_VERT, GLSL_REFINER_HEAD_FRAG);
     this.progConsole = buildProgram(gl, GLSL_VERT, GLSL_CONSOLE_FRAG);
     this.progPresent = buildProgram(gl, GLSL_VERT, GLSL_PRESENT_FRAG);
@@ -235,6 +249,8 @@ export class Webgl2Renderer implements RendererBackend {
     this.us = uniformLocations(gl, this.progSri, SRI_UNIFORMS);
     this.ur1 = uniformLocations(gl, this.progRefC1, REFINER_C1_UNIFORMS);
     this.ur8 = uniformLocations(gl, this.progRefConv8, REFINER_CONV8_UNIFORMS);
+    this.urd = uniformLocations(gl, this.progRefDown, REFINER_DOWN_UNIFORMS);
+    this.urf = uniformLocations(gl, this.progRefFuse, REFINER_FUSE_UNIFORMS);
     this.urh = uniformLocations(gl, this.progRefHead, REFINER_HEAD_UNIFORMS);
     this.uc = uniformLocations(gl, this.progConsole, CONSOLE_UNIFORMS);
     this.up = uniformLocations(gl, this.progPresent, PRESENT_UNIFORMS);
@@ -308,11 +324,21 @@ export class Webgl2Renderer implements RendererBackend {
     gl.uniform1i(this.us.uLog, 2);
     gl.useProgram(this.progRefC1);
     gl.uniform1i(this.ur1.uLog, 2);
-    gl.uniform1i(this.ur1.uWeights, 3);
+    gl.uniform1i(this.ur1.uPrevLog, 3);
+    gl.uniform1i(this.ur1.uWeights, 4);
     gl.useProgram(this.progRefConv8);
     gl.uniform1i(this.ur8.uH0, 2);
     gl.uniform1i(this.ur8.uH1, 3);
     gl.uniform1i(this.ur8.uWeights, 4);
+    gl.useProgram(this.progRefDown);
+    gl.uniform1i(this.urd.uH0, 2);
+    gl.uniform1i(this.urd.uH1, 3);
+    gl.useProgram(this.progRefFuse);
+    gl.uniform1i(this.urf.uSkip0, 2);
+    gl.uniform1i(this.urf.uSkip1, 3);
+    gl.uniform1i(this.urf.uCoarse0, 4);
+    gl.uniform1i(this.urf.uCoarse1, 5);
+    gl.uniform1i(this.urf.uWeights, 6);
     gl.useProgram(this.progRefHead);
     gl.uniform1i(this.urh.uLog, 2);
     gl.uniform1i(this.urh.uH0, 3);
@@ -439,6 +465,7 @@ export class Webgl2Renderer implements RendererBackend {
   /** Reset transient history/present state so a shared QA renderer starts each parity check cleanly. */
   resetSessionState(): void {
     this.histValid = false;
+    this.preRefValid = false;
     this.packedFresh = false;
     this.gbufferReady = false;
     this.doppler.onGBufferResize();
@@ -485,6 +512,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.onContextLost = this.onContextRestored = null;
     this.gbufferReady = false;
     this.histValid = false;
+    this.preRefValid = false;
     this.packedFresh = false;
     if (this.lostByEvent || gl.isContextLost()) {
       if (!keepContext) giveBackLostContext(gl);
@@ -504,6 +532,8 @@ export class Webgl2Renderer implements RendererBackend {
       this.progSri,
       this.progRefC1,
       this.progRefConv8,
+      this.progRefDown,
+      this.progRefFuse,
       this.progRefHead,
       this.progConsole,
       this.progPresent,
@@ -612,6 +642,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.ensureNoise(scene.physics.seed);
     if (t.ensure(w, h)) {
       this.histValid = false;
+      this.preRefValid = false;
       this.packedFresh = false;
       this.gbufferReady = false;
       this.doppler.onGBufferResize();
@@ -782,6 +813,11 @@ export class Webgl2Renderer implements RendererBackend {
       this.uploadHistory(con.state.prev, w, h);
       useHistory = true;
     }
+    let useRefPrev = con.state.gpuHistory && this.preRefValid && s.persistence > 0;
+    if (!con.state.gpuHistory && s.persistence > 0 && con.state.prevPreRef?.length === w * h) {
+      this.uploadPreRefHistory(con.state.prevPreRef, w, h);
+      useRefPrev = true;
+    }
     // Receiver noise: axial + lateral passes
     this.ensureNoiseKernels(spec, s);
     gl.viewport(0, 0, w, h);
@@ -800,8 +836,13 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(3, this.noiseKernelTex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // Console pass 1: physical mirror-image echo + detection + compensation + log compression
-    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbLog);
+    // Console pass 1 + 1b: physical mirror-image + detection + compensation + log compression (+ optional SRI)
+    // Writes the post-SRI (or post-log when SRI=0) polar intensity into ping-pong `fbPreRef[preRefNext]` so
+    // the previous frame's pre-refiner intensity remains resident in `texPreRef[preRefCurrent]` with zero copy!
+    const sri = s.sri && s.sri > 0 ? Math.min(1, s.sri) : 0;
+    const runSri = sri > 0 && h >= 3 && w >= 3;
+    const preRefNext: 0 | 1 = this.preRefCurrent === 0 ? 1 : 0;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, runSri ? t.fbLog : t.fbPreRef[preRefNext]);
     gl.useProgram(this.progLog);
     gl.uniform1i(this.ul.uSamples, w);
     gl.uniform1f(this.ul.uDepthCm, spec.depthCm);
@@ -815,11 +856,8 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(5, t.texB1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // Console pass 1b: 2-scale structure-oriented anisotropic SRI into R16F (matching CPU consolePipeline.ts)
-    const sri = s.sri && s.sri > 0 ? Math.min(1, s.sri) : 0;
-    const runSri = sri > 0 && h >= 3 && w >= 3;
     if (runSri) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbSri);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbPreRef[preRefNext]);
       gl.useProgram(this.progSri);
       gl.uniform1i(this.us.uSamples, w);
       gl.uniform1i(this.us.uLines, h);
@@ -828,53 +866,116 @@ export class Webgl2Renderer implements RendererBackend {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // Console pass 1c: EchoRealNet-GL polar neural sim-to-real micro-refiner (5 tiny MRT passes in R16F/RGBA16F)
-    const refStrength = s.neuralRefiner && s.neuralRefiner > 0 ? Math.min(1, s.neuralRefiner) : 0;
+    // Console pass 1c: EchoRealNet-GL v10 2-level polar U-Net + temporal coherence + 3-scanner FiLM (<1.2 ms)
+    const refStrength =
+      s.neuralRefiner !== undefined && Number.isFinite(s.neuralRefiner) && s.neuralRefiner > 0
+        ? Math.min(1, s.neuralRefiner)
+        : 0;
     const runRefiner = refStrength > 0 && h >= 3 && w >= 3;
-    const preRefTex = runSri ? t.texSri : t.texLog;
+    const preRefTex = t.texPreRef[preRefNext];
+    const prevPreRefTex = t.texPreRef[this.preRefCurrent];
     if (runRefiner) {
-      // R1: 4 physics-only polar channels -> 8ch MRT (fbRefA)
+      const styleId = neuralStyleIndex(s.neuralStyle);
+      const cw = t.cw;
+      const ch = t.ch;
+
+      // R1 (enc1): 5 physics-only polar channels (+ temporal delta) -> 8ch MRT + FiLM(0) (fbRefA)
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
       gl.useProgram(this.progRefC1);
       gl.uniform1i(this.ur1.uSamples, w);
       gl.uniform1i(this.ur1.uLines, h);
+      gl.uniform1i(this.ur1.uHasPrev, useRefPrev ? 1 : 0);
+      gl.uniform1i(this.ur1.uStyle, styleId);
       this.bindAt(2, preRefTex);
-      this.bindAt(3, this.refWeightsTex);
-      this.bindAt(4, null);
+      this.bindAt(3, useRefPrev ? prevPreRefTex : preRefTex);
+      this.bindAt(4, this.refWeightsTex);
       this.bindAt(5, null);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // R2..R4: 8->8 dilated 3x3 convs (d=2, d=2, d=1) ping-ponging fbRefB -> fbRefA -> fbRefB
+      // R2 (enc2): full-res 8->8 d=2 + FiLM(1) -> skip target (fbRefSkip)
       gl.useProgram(this.progRefConv8);
       gl.uniform1i(this.ur8.uSamples, w);
       gl.uniform1i(this.ur8.uLines, h);
+      gl.uniform1i(this.ur8.uStyle, styleId);
       this.bindAt(4, this.refWeightsTex);
-
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefB);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefSkip);
       gl.uniform1i(this.ur8.uLayerRow, 8);
       gl.uniform1i(this.ur8.uDilation, 2);
+      gl.uniform1i(this.ur8.uFilmLayer, 1);
       this.bindAt(2, t.texRefA0);
       this.bindAt(3, t.texRefA1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
+      // R3a (down): exact 2x2 avg-pool at half-res (cw x ch) -> fbRefCoarseA
+      gl.viewport(0, 0, cw, ch);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
+      gl.useProgram(this.progRefDown);
+      gl.uniform1i(this.urd.uSrcSamples, w);
+      gl.uniform1i(this.urd.uSrcLines, h);
+      this.bindAt(2, t.texRefSkip0);
+      this.bindAt(3, t.texRefSkip1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // R3b/R3c (bot1 d=2, bot2 d=4): coarse half-res 8->8 bottleneck with FiLM(2, 3)
+      gl.useProgram(this.progRefConv8);
+      gl.uniform1i(this.ur8.uSamples, cw);
+      gl.uniform1i(this.ur8.uLines, ch);
+      gl.uniform1i(this.ur8.uStyle, styleId);
+      this.bindAt(4, this.refWeightsTex);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseB);
       gl.uniform1i(this.ur8.uLayerRow, 16);
       gl.uniform1i(this.ur8.uDilation, 2);
-      this.bindAt(2, t.texRefB0);
-      this.bindAt(3, t.texRefB1);
+      gl.uniform1i(this.ur8.uFilmLayer, 2);
+      this.bindAt(2, t.texRefCoarseA0);
+      this.bindAt(3, t.texRefCoarseA1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefB);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
       gl.uniform1i(this.ur8.uLayerRow, 24);
+      gl.uniform1i(this.ur8.uDilation, 4);
+      gl.uniform1i(this.ur8.uFilmLayer, 3);
+      this.bindAt(2, t.texRefCoarseB0);
+      this.bindAt(3, t.texRefCoarseB1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // R4 (fuse): restore full-res viewport, 4-tap bilinear up + 1x1 16->8 fusion + FiLM(4) -> fbRefA
+      gl.viewport(0, 0, w, h);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
+      gl.useProgram(this.progRefFuse);
+      gl.uniform1i(this.urf.uSamples, w);
+      gl.uniform1i(this.urf.uLines, h);
+      gl.uniform1i(this.urf.uCoarseSamples, cw);
+      gl.uniform1i(this.urf.uCoarseLines, ch);
+      gl.uniform1i(this.urf.uStyle, styleId);
+      this.bindAt(2, t.texRefSkip0);
+      this.bindAt(3, t.texRefSkip1);
+      this.bindAt(4, t.texRefCoarseA0);
+      this.bindAt(5, t.texRefCoarseA1);
+      this.bindAt(6, this.refWeightsTex);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      this.bindAt(6, null);
+
+      // R5 (dec2): full-res 8->8 d=1 + FiLM(5) -> fbRefB
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefB);
+      gl.useProgram(this.progRefConv8);
+      gl.uniform1i(this.ur8.uSamples, w);
+      gl.uniform1i(this.ur8.uLines, h);
+      gl.uniform1i(this.ur8.uLayerRow, 40);
       gl.uniform1i(this.ur8.uDilation, 1);
+      gl.uniform1i(this.ur8.uFilmLayer, 5);
+      gl.uniform1i(this.ur8.uStyle, styleId);
       this.bindAt(2, t.texRefA0);
       this.bindAt(3, t.texRefA1);
+      this.bindAt(4, this.refWeightsTex);
+      this.bindAt(5, null);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // R5: 1x1 head + softsign bounded residual -> R16F (fbRefOut)
+      // R6 (head): 1x1 8->1 + per-style FiLM + softsign bounded residual -> R32F (fbRefOut)
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefOut);
       gl.useProgram(this.progRefHead);
       gl.uniform1f(this.urh.uStrength, refStrength);
+      gl.uniform1i(this.urh.uStyle, styleId);
       this.bindAt(2, preRefTex);
       this.bindAt(3, t.texRefB0);
       this.bindAt(4, t.texRefB1);
@@ -926,9 +1027,12 @@ export class Webgl2Renderer implements RendererBackend {
     if (gl.isContextLost()) return false;
     this.histCurrent = next;
     this.histValid = true;
+    this.preRefCurrent = preRefNext;
+    this.preRefValid = true;
     this.packedFresh = true;
     con.state.gpuHistory = true;
     con.state.prev = null;
+    con.state.prevPreRef = null;
     con.state.frameIndex++;
     const n = w * h;
     const rp = t.readPacked;
@@ -1040,6 +1144,28 @@ export class Webgl2Renderer implements RendererBackend {
     const prev = new Float32Array(n);
     for (let i = 0; i < n; i++) prev[i] = buf[i * 4]!;
     state.prev = prev;
+    if (this.preRefValid) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbPreRef[this.preRefCurrent]);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, buf);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (!gl.isContextLost()) {
+        const prevPre = new Float32Array(n);
+        for (let i = 0; i < n; i++) prevPre[i] = buf[i * 4]!;
+        state.prevPreRef = prevPre;
+      }
+    }
+  }
+
+  private uploadPreRefHistory(prevPre: Float32Array, w: number, h: number): void {
+    const n = w * h;
+    if (this.preRefUpload.length !== n) this.preRefUpload = new Float32Array(n);
+    this.preRefUpload.set(prevPre.subarray(0, n));
+    const gl = this.gl;
+    this.bindAt(UPLOAD_UNIT, this.targets.texPreRef[this.preRefCurrent]);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.FLOAT, this.preRefUpload);
+    this.bindAt(UPLOAD_UNIT, null);
+    this.preRefValid = true;
   }
 
   private uploadHistory(prev: Float32Array, w: number, h: number): void {

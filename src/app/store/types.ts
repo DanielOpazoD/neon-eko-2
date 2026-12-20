@@ -2,7 +2,7 @@ import type { StateCreator } from 'zustand';
 import type { WallMotionReading } from '@/education/wallMotionStudy';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
-import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/types';
+import type { AcquisitionSettings, ImagingModality, NeuralScannerStyle } from '@/simulator/renderer/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type {
@@ -69,6 +69,8 @@ export interface UiPrefs {
   imageAiSeg: boolean;
   /** Polar-domain WebGL2 EchoRealNet-GL sim-to-real micro-refiner (pure B-mode image postprocess, zero anatomy truth). */
   neuralRealism: boolean;
+  /** Real-scanner FiLM tone/texture profile for EchoRealNet-GL v10 ('vivid' | 'epiq' | 'pocus'). */
+  neuralStyle: NeuralScannerStyle;
   /** The LV segment panel (polar map and inspector) under the navigator. */
   segmentsOpen: boolean;
   /** Segment model shown: the anatomical AHA 17 or the 16-segment wall-motion model. */
