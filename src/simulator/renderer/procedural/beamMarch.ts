@@ -26,6 +26,8 @@ import {
   GRAIN_THRESHOLD,
   lungClutterDecay,
   lvBloodEnhanceGain,
+  periBloodEnhanceGain,
+  pleuralBloodEnhanceGain,
   refractionEdgeLossNp,
   REFRACT_COMP_SUPPRESS,
   REFRACT_DECAY_NP_PER_CM,
@@ -190,6 +192,8 @@ export function beamMarch(
   spatialCompound = 0,
   lungShare: Float32Array | null = null,
   atrialShadow: { st: Uint8Array; lineDhz: Float32Array } | null = null,
+  lungPlGainOut: Float32Array | null = null,
+  lungRevGainOut: Float32Array | null = null,
 ): void {
   const { lines, samples } = spec;
   const n = lines * samples;
@@ -282,13 +286,18 @@ export function beamMarch(
   }
   // 3. the probe's coupling, the same on every line (the whole aperture fires each one), and the echoes scaled
   const drop = contactCoupling(contact);
+  if (lungPlGainOut) lungPlGainOut.fill(1);
+  if (lungRevGainOut) lungRevGainOut.fill(1);
   for (let li = 0; li < lines; li++) {
     const base = li * samples;
     let transmission = drop;
     let lungScale = -1;
     let lungEntryR = -1;
+    let lungPlGain = 1;
+    let lungRevGain = 1;
     let soft = drop;
     let wall = -1;
+    let seenFluid = false;
     const sinT = Math.fround(
       Math.sin(-spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / lines),
     );
@@ -308,10 +317,22 @@ export function beamMarch(
       }
       if (t === Tissue.Lung) {
         const r = (si + 0.5) * dr;
-        if (lungScale < 0) {
+        const isEntry = lungScale < 0;
+        if (isEntry) {
           lungScale = transmission;
           lungEntryR = r;
           tr[i] = transmission;
+          if (clutter && wall > 0 && !seenFluid) {
+            const softRef = Math.max(TRANSMISSION_FLOOR, soft * wall);
+            const dhz = atrialShadow ? atrialShadow.lineDhz[li]! : 0;
+            lungPlGain = pleuralBloodEnhanceGain(lungScale, softRef, dhz, r, spec.focusCm);
+            lungRevGain = Math.sqrt(periBloodEnhanceGain(lungScale, softRef, dhz));
+          } else {
+            lungPlGain = 1;
+            lungRevGain = 1;
+          }
+          if (lungPlGainOut) lungPlGainOut[li] = lungPlGain;
+          if (lungRevGainOut) lungRevGainOut[li] = lungRevGain;
         } else tr[i] = 0;
         let loss = 0;
         if (clutter) {
@@ -322,7 +343,7 @@ export function beamMarch(
             (wall < 0 ? Math.min(softR, lungScale) : drop * softR * wall) *
             lungClutterDecay(r, lungEntryR, steerG);
         }
-        const scale = lungScale * (lungShare ? lungShare[i]! : 1);
+        const scale = lungScale * (lungShare ? lungShare[i]! : 1) * (isEntry ? lungPlGain : lungRevGain);
         for (let k = 0; k < looks; k++) {
           re[k * n + i] =
             re[k * n + i]! * scale + (clutter ? clutter.re[k * n + i]! * loss : 0);
@@ -355,6 +376,10 @@ export function beamMarch(
             atrialShadow.lineDhz[li]!,
             lungShare ? lungShare[i]! : 0,
           );
+          if (stId === Structure.LaWall && wall > 0 && !seenFluid) {
+            const softRef = Math.max(TRANSMISSION_FLOOR, softAt * wall);
+            echoGain *= lvBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
+          }
         } else if (
           t === Tissue.Myocardium &&
           stId >= Structure.LvWallSeptal &&
@@ -362,8 +387,19 @@ export function beamMarch(
         ) {
           const softRef = Math.max(TRANSMISSION_FLOOR, wall > 0 ? softAt * wall : softAt);
           echoGain = lvBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
+        } else if (
+          wall > 0 &&
+          !seenFluid &&
+          (t === Tissue.Pericardium ||
+            stId === Structure.PericardialFat ||
+            stId === Structure.PosteriorMediastinum ||
+            stId === Structure.DescendingAorta)
+        ) {
+          const softRef = Math.max(TRANSMISSION_FLOOR, softAt * wall);
+          echoGain = periBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
         }
       }
+      if (t === Tissue.Fluid) seenFluid = true;
       const trEcho = transmission * echoGain;
       for (let k = 0; k < looks; k++) {
         re[k * n + i] =

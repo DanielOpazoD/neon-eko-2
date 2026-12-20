@@ -943,6 +943,20 @@ export const ATRIAL_SHADOW_LUNG_MAX = 0.25;
 export const LV_BLOOD_ENHANCE_EXP = 0.95;
 export const LV_BLOOD_ENHANCE_MIN_GAIN = 0.35;
 
+/**
+ * Transverse blood-pool enhancement damping for posterior pericardial/mediastinal/pleural structures
+ * (`Pericardium`, `PericardialFat`, `PosteriorMediastinum`, `DescendingAorta`, and cardiac-backed `Lung`
+ * pleural entry + reverberations) traversed behind low-attenuation intracardiac blood chambers (`wall > 0`
+ * and NO prior serous `Tissue.Fluid`) across the parasternal sector (`|dz| <= 0.55` via C¹ smoothstep on `[0.55, 0.87]`):
+ *  - Exact `1.0` when `transmission <= softRef`, `softRef <= 0`, or NaN;
+ *  - Smoothly vanishes to exact `1.0` for apical views (`|dz| >= 0.87`) so apical CAMUS & MobileEchoUNet calibration stay bit-identical;
+ *  - Skipped by callers whenever serous `Tissue.Fluid` (`PericardialEffusion`) lies along the ray, so genuine
+ *    posterior acoustic enhancement behind pericardial effusion remains physically intact;
+ *  - Leaves `frame.transmission`, intracardiac blood cavities, Doppler sensitivity, and anterior lung curtains untouched.
+ */
+export const PERI_BLOOD_ENHANCE_EXP = 1.05;
+export const PERI_BLOOD_ENHANCE_MIN_GAIN = 0.2;
+
 /** Apical myocardial-shadow echo recovery gain for atrial walls/IAS (>= 1.0; exact 1.0 outside apical myo shadow). */
 export function atrialMyoShadowGain(
   transmission: number,
@@ -987,6 +1001,53 @@ export function lvBloodEnhanceGain(
     Math.pow(softRef / transmission, LV_BLOOD_ENHANCE_EXP),
   );
   return 1 + (raw - 1) * trans;
+}
+
+/** Transverse blood-pool enhancement damping for posterior pericardium/pleura/desc-Ao (<= 1.0; exact 1.0 outside enhancement). */
+export function periBloodEnhanceGain(
+  transmission: number,
+  softRef: number,
+  longAxisCos: number,
+): number {
+  if (!(transmission > softRef) || !(softRef > 0)) return 1;
+  const a = Math.abs(longAxisCos);
+  if (!(a >= 0)) return 1;
+  // Full transverse damping across the entire PLAX/PSAX sector (|dz| <= 0.55, including behind LA & DescAo),
+  // C¹-smoothly tapering to 0 across [0.55, 0.87] so apical views & CAMUS/AI calibration remain bit-identical.
+  const u = Math.max(0, Math.min(1, (a - 0.55) / 0.32));
+  const trans = 1 - u * u * (3 - 2 * u);
+  if (trans <= 0) return 1;
+  const raw = Math.max(
+    PERI_BLOOD_ENHANCE_MIN_GAIN,
+    Math.pow(softRef / transmission, PERI_BLOOD_ENHANCE_EXP),
+  );
+  return 1 + (raw - 1) * trans;
+}
+
+/**
+ * Transverse blood-pool + far-field diffraction damping for the coherent cardiac-backed pleural line
+ * (`wall > 0`, `!seenFluid`): combines `periBloodEnhanceGain` with focus-normalized far-field `focusingGain(r, focus)`
+ * (`r > focus`) across PLAX/PSAX (`|dz| <= 0.55`) so deep pleura behind the LA & descending aorta sheds its
+ * phantom far-field boost continuously at any focus setting while apical views (`|dz| >= 0.87`) stay exact `1.0`.
+ */
+export function pleuralBloodEnhanceGain(
+  transmission: number,
+  softRef: number,
+  longAxisCos: number,
+  rCm: number,
+  focusCm: number,
+): number {
+  const a = Math.abs(longAxisCos);
+  if (!(a >= 0)) return 1;
+  const u = Math.max(0, Math.min(1, (a - 0.55) / 0.32));
+  const trans = 1 - u * u * (3 - 2 * u);
+  if (trans <= 0) return 1;
+  const farF =
+    rCm > focusCm && focusCm > 0
+      ? Math.min(1, focusingGain(rCm, focusCm) / Math.max(1e-6, focusingGain(focusCm, focusCm)))
+      : 1;
+  const focusTerm = 1 + (farF - 1) * trans;
+  return periBloodEnhanceGain(transmission, softRef, longAxisCos) * focusTerm;
 }
 
 /** Longitudinal cross-sheetlet dispersion backscatter gain on compact LV myocardium (1.0 at |dz|=0). */
@@ -1330,6 +1391,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   ATRIAL_SHADOW_LUNG_MAX,
   LV_BLOOD_ENHANCE_EXP,
   LV_BLOOD_ENHANCE_MIN_GAIN,
+  PERI_BLOOD_ENHANCE_EXP,
+  PERI_BLOOD_ENHANCE_MIN_GAIN,
 };
 
 /** A number as a GLSL float literal (`1` → `1.0`, `1e-4` → `1e-4`). */

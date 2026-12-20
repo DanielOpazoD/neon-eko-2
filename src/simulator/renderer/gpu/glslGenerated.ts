@@ -704,6 +704,32 @@ float lvBloodEnhanceGain(float transmission, float softRef, float longAxisCos) {
   float raw = max(LV_BLOOD_ENHANCE_MIN_GAIN, pow(softRef / transmission, LV_BLOOD_ENHANCE_EXP));
   return 1.0 + (raw - 1.0) * trans;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: periBloodEnhanceGain
+float periBloodEnhanceGain(float transmission, float softRef, float longAxisCos) {
+  if (!(transmission > softRef) || !(softRef > 0.0)) {
+    return 1.0;
+  }
+  float a = abs(longAxisCos);
+  if (!(a >= 0.0)) return 1.0;
+  float u = clamp((a - 0.55) / 0.32, 0.0, 1.0);
+  float trans = 1.0 - u * u * (3.0 - 2.0 * u);
+  if (trans <= 0.0) return 1.0;
+  float raw = max(PERI_BLOOD_ENHANCE_MIN_GAIN, pow(softRef / transmission, PERI_BLOOD_ENHANCE_EXP));
+  return 1.0 + (raw - 1.0) * trans;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralBloodEnhanceGain
+float pleuralBloodEnhanceGain(float transmission, float softRef, float longAxisCos, float rCm, float focusCm) {
+  float a = abs(longAxisCos);
+  if (!(a >= 0.0)) return 1.0;
+  float u = clamp((a - 0.55) / 0.32, 0.0, 1.0);
+  float trans = 1.0 - u * u * (3.0 - 2.0 * u);
+  if (trans <= 0.0) return 1.0;
+  float farF = (rCm > focusCm && focusCm > 0.0)
+    ? min(1.0, focusingGain(rCm, focusCm) / max(1e-6, focusingGain(focusCm, focusCm)))
+    : 1.0;
+  float focusTerm = 1.0 + (farF - 1.0) * trans;
+  return periBloodEnhanceGain(transmission, softRef, longAxisCos) * focusTerm;
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lvApicalSheetGain
 float lvApicalSheetGain(float longAxisCos) {
   float a = abs(longAxisCos);

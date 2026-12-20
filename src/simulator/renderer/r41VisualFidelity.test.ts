@@ -345,7 +345,8 @@ describe('R41 Ola Visual 1 · V3: Deep myocardial M-mode speckle evolution (PLAX
         periPeak16 = Math.max(periPeak16, p16.amp[s]!);
       }
     }
-    assert.ok(periPeak0 > 1.5e-2 && periPeak16 > 1.5e-2, `expected strong posterior pericardium peak > 1.5e-2, got p0=${periPeak0}, p16=${periPeak16}`);
+    // R67 calibrated posterior pericardium blood-pool enhancement balance (~9.8e-3 linear vs old blazing 1.5e-2).
+    assert.ok(periPeak0 > 7e-3 && periPeak16 > 7e-3, `expected strong posterior pericardium peak > 7e-3, got p0=${periPeak0}, p16=${periPeak16}`);
     assert.ok(
       Math.abs(periPeak16 - periPeak0) / periPeak0 < 0.3,
       `pericardium leading-edge peak should remain steady across pulses (p0=${periPeak0.toExponential(2)}, p16=${periPeak16.toExponential(2)})`,

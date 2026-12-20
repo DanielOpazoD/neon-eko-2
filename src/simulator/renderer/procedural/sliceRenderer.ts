@@ -112,6 +112,8 @@ import {
   MYO_SHEET_TANG_SCALE,
   lvApicalSheetGain,
   lvBloodEnhanceGain,
+  periBloodEnhanceGain,
+  pleuralBloodEnhanceGain,
   myoCvibAniso,
   myoCvibGain,
   myoDisarrayGain,
@@ -189,6 +191,18 @@ const [CRB_X, CRB_Y] = CLUTTER_RE_B;
 const [CIA_X, CIA_Y, CIA_Z] = CLUTTER_IM_A;
 const [CIB_X, CIB_Y, CIB_Z] = CLUTTER_IM_B;
 
+/** True for intracardiac structures (matching `kind === 2` / `heartFlag > 0` in 2D `renderLine`). */
+function isCardiacStructure(s: number): boolean {
+  return (
+    s !== Structure.None &&
+    (s < Structure.ChestWall || s > Structure.Spine) &&
+    s !== Structure.DescendingAorta &&
+    s !== Structure.Diaphragm &&
+    s !== Structure.Stomach &&
+    s < Structure.Esophagus
+  );
+}
+
 /** Normalized opening/closing snap speed (0..1) of the valve owning `structure`. */
 function valveSnapFor(
   structure: Structure,
@@ -257,6 +271,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
   /** Sample of each frame line where it enters lung, −1 where it does not (decision 221). */
   private lungEntry = new Int32Array(0);
   private lungEntryEcho = new Float32Array(0);
+  private lungPlGain = new Float32Array(0);
+  private lungRevGain = new Float32Array(0);
   private lineDhz = new Float32Array(0);
   private mmode = new MmodeLineBuffers();
   private ammLatCells = new Float32Array(0);
@@ -316,6 +332,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
     if (this.lungEntry.length !== spec.lines) {
       this.lungEntry = new Int32Array(spec.lines);
       this.lungEntryEcho = new Float32Array(spec.lines);
+      this.lungPlGain = new Float32Array(spec.lines);
+      this.lungRevGain = new Float32Array(spec.lines);
       this.lungCoh = new Float32Array(spec.lines);
       this.lineDhz = new Float32Array(spec.lines);
     }
@@ -382,6 +400,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       ctx.spatialCompound,
       this.lungShare,
       { st: out.structure, lineDhz: this.lineDhz },
+      this.lungPlGain,
+      this.lungRevGain,
     );
     applyLungMarginPenumbra(
       ctx,
@@ -395,6 +415,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       looks,
       this.re,
       this.im,
+      this.lungPlGain,
+      this.lungRevGain,
     );
     // the looks are detected one by one and their envelopes averaged (compounding, decision 145)
     out.amplitude.fill(0);
@@ -636,10 +658,19 @@ export class ProceduralSliceRenderer implements RendererBackend {
         let foundEntry = false;
         let entryR = Math.max(0.4, Math.min(rBeam - 0.15, scene.thorax.chestWall + 0.3));
         let entryT = Math.max(TRANSMISSION_FLOOR, Math.min(transmission, softR));
+        let ammLungWall = -1;
+        let ammLungSoft = softR;
+        let ammLungSeenFluid = false;
         if (hasFrame && fSpec && fTr && fTi && fTi.length === fLines * fSamples) {
           const baseF = liF * fSamples;
+          const fSt = polarFrame!.structure;
+          const drF = fSpec.depthCm / fSamples;
+          const softStepF = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * drF);
+          let stF = lineDrop;
           for (let j = 0; j <= siF; j++) {
-            if (fTi[baseF + j] === Tissue.Lung) {
+            const tJ = fTi[baseF + j]!;
+            if (tJ === Tissue.None) continue;
+            if (tJ === Tissue.Lung) {
               entryR = ((j + 0.5) / fSamples) * fSpec.depthCm;
               const trAtEntry =
                 fTr[baseF + j]! > TRANSMISSION_FLOOR
@@ -648,14 +679,30 @@ export class ProceduralSliceRenderer implements RendererBackend {
                     ? fTr[baseF + j - 1]!
                     : fTr[baseF + j]!;
               entryT = Math.max(TRANSMISSION_FLOOR, trAtEntry);
+              ammLungSoft = stF;
               foundEntry = true;
               break;
             }
+            if (tJ === Tissue.Fluid) ammLungSeenFluid = true;
+            if (isCardiacStructure(fSt[baseF + j]!) && ammLungWall < 0) {
+              ammLungWall = Math.min(1, Math.max(TRANSMISSION_FLOOR, fTr[baseF + j]!) / stF);
+            }
+            stF = Math.max(TRANSMISSION_FLOOR, stF * softStepF);
           }
         }
         st[si] = Structure.Lung;
         tr[si] = 0;
         ti[si] = Tissue.Lung;
+        const ammLungSoftRef =
+          ammLungWall > 0 && !ammLungSeenFluid
+            ? Math.max(TRANSMISSION_FLOOR, ammLungSoft * ammLungWall)
+            : 0;
+        const plGain =
+          ammLungSoftRef > 0
+            ? pleuralBloodEnhanceGain(entryT, ammLungSoftRef, dhz, entryR, focus)
+            : 1;
+        const revGain =
+          ammLungSoftRef > 0 ? Math.sqrt(periBloodEnhanceGain(entryT, ammLungSoftRef, dhz)) : 1;
         if (foundEntry && Math.abs(rBeam - entryR) <= ds * 0.6) {
           const radialCos = Math.abs(segUx * sn + segUy * ct);
           const pleuraScale = Math.max(
@@ -663,7 +710,19 @@ export class ProceduralSliceRenderer implements RendererBackend {
             Math.min(1, radialCos),
           );
           const pleuraLatGain = 1 + (latCoh - 1) * 0.49;
-          pleuraEcho(ctx, li, si, rBeam, entryT, 0.7, 1, re, im, steer * pleuraScale, pleuraLatGain);
+          pleuraEcho(
+            ctx,
+            li,
+            si,
+            rBeam,
+            entryT,
+            0.7,
+            1,
+            re,
+            im,
+            steer * pleuraScale * plGain,
+            pleuraLatGain,
+          );
         } else {
           const rLung = Math.max(rBeam, entryR + 0.05);
           lungEcho(
@@ -672,7 +731,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             si,
             rLung,
             entryR,
-            entryT,
+            entryT * revGain,
             0.5,
             1,
             re,
@@ -971,10 +1030,17 @@ export class ProceduralSliceRenderer implements RendererBackend {
       sigma *= fg;
       specular *= fg;
 
+      const isLaWallAmm = s.structure === Structure.LaWall;
+      const isPeriTarget =
+        tissue === Tissue.Pericardium ||
+        s.structure === Structure.PericardialFat ||
+        s.structure === Structure.PosteriorMediastinum ||
+        s.structure === Structure.DescendingAorta;
       let trAmmEcho = transmission;
-      if (isLvMyo) {
+      if (isLvMyo || isLaWallAmm || isPeriTarget) {
         let ammWall = -1;
         let softAtAmm = softR;
+        let ammSeenFluid = false;
         if (hasFrame && fSpec && fTr && fTi && fTi.length === fLines * fSamples) {
           const baseF = liF * fSamples;
           const fSt = polarFrame!.structure;
@@ -984,26 +1050,27 @@ export class ProceduralSliceRenderer implements RendererBackend {
           for (let j = 0; j <= siF; j++) {
             const tJ = fTi[baseF + j]!;
             if (tJ === Tissue.None) continue;
-            const sJ = fSt[baseF + j]!;
-            const isHeartJ =
-              sJ !== Structure.None &&
-              (sJ < Structure.ChestWall || sJ > Structure.Spine) &&
-              sJ !== Structure.DescendingAorta &&
-              sJ !== Structure.Diaphragm &&
-              sJ !== Structure.Stomach &&
-              sJ < Structure.Esophagus;
-            if (isHeartJ && ammWall < 0) {
+            if (j < siF && tJ === Tissue.Fluid) ammSeenFluid = true;
+            if (isCardiacStructure(fSt[baseF + j]!) && ammWall < 0) {
               ammWall = Math.min(1, Math.max(TRANSMISSION_FLOOR, fTr[baseF + j]!) / stF);
             }
             softAtAmm = stF;
             stF = Math.max(TRANSMISSION_FLOOR, stF * softStepF);
           }
         }
-        const softRefAmm = Math.max(
-          TRANSMISSION_FLOOR,
-          ammWall > 0 ? softAtAmm * ammWall : softAtAmm,
-        );
-        trAmmEcho = transmission * lvBloodEnhanceGain(transmission, softRefAmm, dhz);
+        if (isLvMyo) {
+          const softRefAmm = Math.max(
+            TRANSMISSION_FLOOR,
+            ammWall > 0 ? softAtAmm * ammWall : softAtAmm,
+          );
+          trAmmEcho = transmission * lvBloodEnhanceGain(transmission, softRefAmm, dhz);
+        } else if (isLaWallAmm && ammWall > 0 && !ammSeenFluid) {
+          const softRefAmm = Math.max(TRANSMISSION_FLOOR, softAtAmm * ammWall);
+          trAmmEcho = transmission * lvBloodEnhanceGain(transmission, softRefAmm, dhz);
+        } else if (isPeriTarget && ammWall > 0 && !ammSeenFluid) {
+          const softRefAmm = Math.max(TRANSMISSION_FLOOR, softAtAmm * ammWall);
+          trAmmEcho = transmission * periBloodEnhanceGain(transmission, softRefAmm, dhz);
+        }
       }
 
       const parenchyma = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
@@ -1246,8 +1313,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
       clutterIm = (mix.fixed * ai + mix.im * br + mix.re * bi) * PHASOR_NORM;
     }
     let clutterWall = -1;
+    let seenFluid = false;
     let lungEntryR = -1;
     let lungEntryT = 0;
+    let lungEntryShare = 1;
+    let lungRampSpan = 0.2;
+    let lungPlGain = 1;
+    let lungRevGain = 1;
     let lungCoherence = 1;
     let dead = false;
     /** Classify a torso point into `q`: 0 outside the body, 1 thorax, 2 heart (anterior lung wins over the heart). */
@@ -1520,16 +1592,20 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const r = (si + 0.5) * dr;
       const idx = base + si;
       if (dead) {
-        // M-mode lung zone: calibrated pleural incidence coherence & chest-wall clutter loss via clutterWall
+        // M-mode lung zone: calibrated pleural incidence coherence, finite-aperture margin share, & chest-wall clutter loss
         const softR = lineDrop * Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * r);
         const clutLoss = clutterLoss(lungEntryT, softR, clutterWall);
+        const depthShare =
+          lungEntryShare < 1
+            ? lungEntryShare + (1 - lungEntryShare) * smoothstep(0, lungRampSpan, r - lungEntryR)
+            : 1;
         lungEcho(
           ctx,
           li,
           idx,
           r,
           lungEntryR,
-          lungEntryT,
+          lungEntryT * depthShare * lungRevGain,
           lungCoherence,
           looks,
           re,
@@ -1680,8 +1756,18 @@ export class ProceduralSliceRenderer implements RendererBackend {
           }
           const openFrac = nBodyPrev > 0 ? Math.max(0.15, (nBodyPrev - nLungPrev) / nBodyPrev) : 1;
           entryShare = nBodyNow > 0 ? nLungNow / nBodyNow : 1;
+          lungEntryShare = entryShare;
+          lungRampSpan = Math.min(0.16, Math.max(0.06, K * (Math.abs(dEntry) / span)));
           lungEntryT = Math.max(TRANSMISSION_FLOOR, transmission * openFrac);
           pleuraLatGain = 1 + (lk.lateralCoherent[si]! - 1) * incCos * incCos;
+        }
+        if (clutterWall > 0 && !seenFluid) {
+          const softRefM = Math.max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
+          lungPlGain = pleuralBloodEnhanceGain(lungEntryT, softRefM, dhz, r, focus);
+          lungRevGain = Math.sqrt(periBloodEnhanceGain(lungEntryT, softRefM, dhz));
+        } else {
+          lungPlGain = 1;
+          lungRevGain = 1;
         }
         pleuraEcho(
           ctx,
@@ -1693,7 +1779,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           looks,
           re,
           im,
-          steer * entryEcho * entryShare,
+          steer * entryEcho * entryShare * lungPlGain,
           pleuraLatGain,
         );
         dead = true;
@@ -1948,18 +2034,41 @@ export class ProceduralSliceRenderer implements RendererBackend {
         tissue === Tissue.Myocardium &&
         s.structure >= Structure.LvWallSeptal &&
         s.structure <= Structure.LvApex;
-      const trLineEcho =
-        line && isLvMyoM
-          ? transmission *
-            lvBloodEnhanceGain(
-              transmission,
-              Math.max(
-                TRANSMISSION_FLOOR,
-                clutterWall > 0 ? softTransmission * clutterWall : softTransmission,
-              ),
-              dhz,
-            )
-          : transmission;
+      const isLaWallM = s.structure === Structure.LaWall;
+      const isPeriTargetM =
+        tissue === Tissue.Pericardium ||
+        s.structure === Structure.PericardialFat ||
+        s.structure === Structure.PosteriorMediastinum ||
+        s.structure === Structure.DescendingAorta;
+      let trLineEcho = transmission;
+      if (line && isLvMyoM) {
+        trLineEcho =
+          transmission *
+          lvBloodEnhanceGain(
+            transmission,
+            Math.max(
+              TRANSMISSION_FLOOR,
+              clutterWall > 0 ? softTransmission * clutterWall : softTransmission,
+            ),
+            dhz,
+          );
+      } else if (line && clutterWall > 0 && !seenFluid && isLaWallM) {
+        trLineEcho =
+          transmission *
+          lvBloodEnhanceGain(
+            transmission,
+            Math.max(TRANSMISSION_FLOOR, softTransmission * clutterWall),
+            dhz,
+          );
+      } else if (line && clutterWall > 0 && !seenFluid && isPeriTargetM) {
+        trLineEcho =
+          transmission *
+          periBloodEnhanceGain(
+            transmission,
+            Math.max(TRANSMISSION_FLOOR, softTransmission * clutterWall),
+            dhz,
+          );
+      }
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356);
       // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
       if (grainTissue && !field) {
@@ -2134,6 +2243,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         fAtten *
         dr;
       if (atten) atten[idx] = attenNp;
+      if (tissue === Tissue.Fluid) seenFluid = true;
       transmission *= Math.exp(-attenNp);
       if (transmission < TRANSMISSION_FLOOR) transmission = TRANSMISSION_FLOOR;
       softTransmission *= Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * dr);
