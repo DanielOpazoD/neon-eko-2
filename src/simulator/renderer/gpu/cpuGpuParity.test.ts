@@ -33,6 +33,14 @@ import {
 import { packScene, PARAM_TEXELS, type PackedScene } from './paramLayout';
 import { GLSL_CONSOLE_FRAG, GLSL_PRESENT_FRAG, GLSL_SRI_FRAG } from './glslImage';
 import { grayMapByte } from '../postprocess/consolePipeline';
+import {
+  GLSL_REFINER_C1_FRAG,
+  GLSL_REFINER_CONV8_FRAG,
+  GLSL_REFINER_HEAD_FRAG,
+  REFINER_C1_UNIFORMS,
+  REFINER_CONV8_UNIFORMS,
+  REFINER_HEAD_UNIFORMS,
+} from '../postprocess/neuralRefiner';
 import { applySriPolar } from '../postprocess/sriFilter';
 import {
   dopplerDefinesGlsl,
@@ -1470,4 +1478,12 @@ test('2-pass GPU SRI + Console edge enhancement matches CPU console across all g
       );
     }
   }
+});
+
+test('EchoRealNet-GL fragment shader uniform declarations stay locked to REFINER_*_UNIFORMS', () => {
+  const uniformsOf = (src: string) =>
+    [...src.matchAll(/^uniform\s+\w+\s+(\w+)\s*;/gm)].map((m) => m[1]!).sort();
+  assert.deepEqual(uniformsOf(GLSL_REFINER_C1_FRAG), [...REFINER_C1_UNIFORMS].sort());
+  assert.deepEqual(uniformsOf(GLSL_REFINER_CONV8_FRAG), [...REFINER_CONV8_UNIFORMS].sort());
+  assert.deepEqual(uniformsOf(GLSL_REFINER_HEAD_FRAG), [...REFINER_HEAD_UNIFORMS].sort());
 });

@@ -93,6 +93,8 @@ export interface SimInput {
   gateDepthCm: number;
   /** Adjustable Anatomical M-Mode (AMM) cursor line (optional; disabled when absent). */
   anatomicalMmode?: AnatomicalMmodeLine;
+  /** Polar-domain WebGL2 EchoRealNet-GL sim-to-real micro-refiner preference (pure B-mode image postprocess). */
+  neuralRealism?: boolean;
   quality: QualityChoice;
   display: { width: number; height: number };
   rendererBackend: RendererBackendChoice;
@@ -144,6 +146,8 @@ export interface FrameAcquisition {
   gateDepthCm: number;
   /** Adjustable Anatomical M-Mode (AMM) cursor active on this acquired frame (optional). */
   anatomicalMmode?: AnatomicalMmodeLine;
+  /** EchoRealNet-GL UI preference active when this frame was acquired (optional). */
+  neuralRealism?: boolean;
   modelVersion: number;
   tablesVersion: number;
   phaseMarks: PhaseMarks;

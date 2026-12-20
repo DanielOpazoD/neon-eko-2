@@ -817,7 +817,18 @@ export class SimulatorCore {
     const phase = this.clock.current.phase;
     const scene = this.scene(phase);
     const previous = this.cine.newest;
-    const pKey = persistenceSettingsKey(inp.settings);
+    // Implicit UI `neuralRealism` only activates on the WebGL2 GPU path (<1 ms); explicit
+    // `settings.neuralRefiner` always runs on both GPU and CPU to preserve 1:1 parity in tests/debug.
+    const gpuAvailable =
+      this.gpu !== null && !this.gpu.contextLost && this.backend !== this.procedural;
+    const refinerFromPref = inp.settings.neuralRefiner === undefined && Boolean(inp.neuralRealism);
+    const effectiveRefiner =
+      inp.settings.neuralRefiner ?? (refinerFromPref && gpuAvailable ? 1 : 0);
+    const pKey = persistenceSettingsKey(
+      effectiveRefiner !== (inp.settings.neuralRefiner ?? 0)
+        ? { ...inp.settings, neuralRefiner: effectiveRefiner }
+        : inp.settings,
+    );
     // An abrupt move between windows/presets or a pre-grayMap console/artifact edit must not mix echoes from different planes or calibrations.
     const historyFits = previous && previous.acquisition.modelVersion === this.modelVersion
       && !!previous.scene.heartClassifier === !!scene.heartClassifier
@@ -836,7 +847,11 @@ export class SimulatorCore {
     this.lastPersistence = historyFits
       ? persistenceOverTime(inp.settings.persistence, elapsed, acquiredIntervalS)
       : 0;
-    const settings = { ...inp.settings, persistence: this.lastPersistence };
+    const settings = {
+      ...inp.settings,
+      persistence: this.lastPersistence,
+      ...(effectiveRefiner > 0 ? { neuralRefiner: effectiveRefiner } : {}),
+    };
     const moved = this.prevBeam ? AtlasBackend.poseDistance(this.prevBeam, beam) : Infinity;
     this.stationaryFrames = moved < 0.03 ? this.stationaryFrames + 1 : 0;
     this.prevBeam = beam;
@@ -880,10 +895,28 @@ export class SimulatorCore {
     this.analysisCounter++;
     const needSegments = (inp.needSegments ?? true) || willAnalyze;
     if (this.gpu?.contextLost) this.dropGpu();
-    let onGpu = this.formDisplay(scene, beam, spec, phase, hints, settings, needSegments);
+    let onGpu = this.formDisplay(
+      scene,
+      beam,
+      spec,
+      phase,
+      hints,
+      settings,
+      needSegments,
+      refinerFromPref,
+    );
     if (this.gpu?.contextLost) {
       this.dropGpu();
-      onGpu = this.formDisplay(scene, beam, spec, phase, hints, settings, needSegments);
+      onGpu = this.formDisplay(
+        scene,
+        beam,
+        spec,
+        phase,
+        hints,
+        settings,
+        needSegments,
+        refinerFromPref,
+      );
     }
     this.displayOnGpu = onGpu;
     this.framePoseKey = polarFrameMatchKey(
@@ -1005,6 +1038,7 @@ export class SimulatorCore {
         cursorThetaRad: inp.cursorThetaRad,
         gateDepthCm: inp.gateDepthCm,
         ...(inp.anatomicalMmode ? { anatomicalMmode: { ...inp.anatomicalMmode } } : {}),
+        ...(inp.neuralRealism !== undefined ? { neuralRealism: inp.neuralRealism } : {}),
         modelVersion: this.modelVersion,
         tablesVersion: this.tablesVersion,
         phaseMarks: this.phaseMarks(),
@@ -1056,6 +1090,7 @@ export class SimulatorCore {
     hints: RenderHints,
     settings: AcquisitionSettings,
     needSegments: boolean,
+    refinerFromPref = false,
   ): boolean {
     const frame = this.frame!;
     const display = this.display!;
@@ -1077,7 +1112,13 @@ export class SimulatorCore {
     this.backend.render(scene, beam, spec, phase, frame, hints);
     const tc = performance.now();
     if (this.consoleState.gpuHistory) this.gpu?.restoreCpuHistory(this.consoleState, spec);
-    applyConsole(frame, settings, this.consoleState, display, this.artifacts);
+    // If GPU formation fell back to CPU (e.g. AtlasRenderer cache mode or mid-frame context loss),
+    // skip the implicit UI preference so CPU fallback never stalls at ~150 ms/frame.
+    const cpuSettings =
+      refinerFromPref && settings.neuralRefiner
+        ? { ...settings, neuralRefiner: 0 }
+        : settings;
+    applyConsole(frame, cpuSettings, this.consoleState, display, this.artifacts);
     this.timing.consoleMs = performance.now() - tc;
     return false;
   }

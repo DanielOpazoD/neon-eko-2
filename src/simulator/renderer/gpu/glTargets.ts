@@ -24,6 +24,11 @@ export class GlRenderTargets {
   texNL: WebGLTexture | null = null;
   texLog: WebGLTexture | null = null;
   texSri: WebGLTexture | null = null;
+  texRefA0: WebGLTexture | null = null;
+  texRefA1: WebGLTexture | null = null;
+  texRefB0: WebGLTexture | null = null;
+  texRefB1: WebGLTexture | null = null;
+  texRefOut: WebGLTexture | null = null;
   texHist: [WebGLTexture | null, WebGLTexture | null] = [null, null];
   texPacked: WebGLTexture | null = null;
 
@@ -39,6 +44,9 @@ export class GlRenderTargets {
   fbNL: WebGLFramebuffer | null = null;
   fbLog: WebGLFramebuffer | null = null;
   fbSri: WebGLFramebuffer | null = null;
+  fbRefA: WebGLFramebuffer | null = null;
+  fbRefB: WebGLFramebuffer | null = null;
+  fbRefOut: WebGLFramebuffer | null = null;
   fbConsole: [WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null];
 
   w = 0;
@@ -107,6 +115,11 @@ export class GlRenderTargets {
     this.texNL = f32();
     this.texLog = mk(gl.R16F, gl.RED, gl.HALF_FLOAT);
     this.texSri = mk(gl.R16F, gl.RED, gl.HALF_FLOAT);
+    this.texRefA0 = f16();
+    this.texRefA1 = f16();
+    this.texRefB0 = f16();
+    this.texRefB1 = f16();
+    this.texRefOut = mk(gl.R16F, gl.RED, gl.HALF_FLOAT);
 
     this.fbA = mkFb(this.texA0, this.texA1, this.texA2, this.texA3);
     this.fbS0 = mkFb(this.texS0);
@@ -120,6 +133,9 @@ export class GlRenderTargets {
     this.fbNL = mkFb(this.texNL);
     this.fbLog = mkFb(this.texLog);
     this.fbSri = mkFb(this.texSri);
+    this.fbRefA = mkFb(this.texRefA0, this.texRefA1);
+    this.fbRefB = mkFb(this.texRefB0, this.texRefB1);
+    this.fbRefOut = mkFb(this.texRefOut);
 
     const hist0 = f16();
     const hist1 = f16();
@@ -157,6 +173,11 @@ export class GlRenderTargets {
       this.texNL,
       this.texLog,
       this.texSri,
+      this.texRefA0,
+      this.texRefA1,
+      this.texRefB0,
+      this.texRefB1,
+      this.texRefOut,
       ...this.texHist,
       this.texPacked,
     ])
@@ -174,13 +195,18 @@ export class GlRenderTargets {
       this.fbNL,
       this.fbLog,
       this.fbSri,
+      this.fbRefA,
+      this.fbRefB,
+      this.fbRefOut,
       ...this.fbConsole,
     ])
       if (f) gl.deleteFramebuffer(f);
     this.texLog = null;
     this.texSri = null;
+    this.texRefA0 = this.texRefA1 = this.texRefB0 = this.texRefB1 = this.texRefOut = null;
     this.fbLog = null;
     this.fbSri = null;
+    this.fbRefA = this.fbRefB = this.fbRefOut = null;
     this.texHist = [null, null];
     this.fbConsole = [null, null];
     this.texPacked = null;

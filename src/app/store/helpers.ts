@@ -326,6 +326,12 @@ export function clampSettings(s: AcquisitionSettings): AcquisitionSettings {
     sri: s.sri === undefined ? undefined : Math.max(0, Math.min(1, s.sri)),
     spatialCompound:
       s.spatialCompound === undefined ? undefined : Math.max(0, Math.min(1, s.spatialCompound)),
+    neuralRefiner:
+      s.neuralRefiner === undefined
+        ? undefined
+        : Number.isFinite(s.neuralRefiner)
+          ? Math.max(0, Math.min(1, s.neuralRefiner))
+          : 0,
     zoom: Math.max(1, Math.min(2.5, s.zoom)),
     powerDb: clampPowerDb(s.powerDb),
   };

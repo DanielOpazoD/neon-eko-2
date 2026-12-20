@@ -67,6 +67,8 @@ export interface UiPrefs {
   imageAnatomyLabels: boolean;
   /** On-device pixel-only clinical AI LV/Myo/LA segmentation overlay (MobileEchoUNet, disabled in exam mode). */
   imageAiSeg: boolean;
+  /** Polar-domain WebGL2 EchoRealNet-GL sim-to-real micro-refiner (pure B-mode image postprocess, zero anatomy truth). */
+  neuralRealism: boolean;
   /** The LV segment panel (polar map and inspector) under the navigator. */
   segmentsOpen: boolean;
   /** Segment model shown: the anatomical AHA 17 or the 16-segment wall-motion model. */

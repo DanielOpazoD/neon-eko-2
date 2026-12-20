@@ -22,6 +22,7 @@ import {
 } from '../acoustic/acoustics';
 import { bmodeEchoGain } from '../acoustic/acousticOutput';
 import { applySriPolar } from './sriFilter';
+import { applyNeuralRefinerPolar } from './neuralRefiner';
 
 /**
  * Console post-processing (spec 7.7): linear envelope amplitude → displayed polar intensity 0..255.
@@ -777,6 +778,14 @@ export function applyConsole(
     applySriPolar(cur, tmp, lines, samples, sri);
     cur = b;
     tmp = a;
+  }
+  // 4b) polar-domain EchoRealNet-GL sim-to-real micro-refiner (2D frames only; skipped on M-mode/AMM lines)
+  const neuralRefiner = !line ? (settings.neuralRefiner ?? 0) : 0;
+  if (neuralRefiner > 0 && lines >= 3 && samples >= 3) {
+    applyNeuralRefinerPolar(cur, tmp, lines, samples, neuralRefiner);
+    const swap = cur;
+    cur = tmp;
+    tmp = swap;
   }
   // 5) edge enhancement (noise-gated mild 2D 4-neighbor unsharp on 2D frames; 1D axial on M-mode columns)
   if (settings.edgeEnhance > 0) {

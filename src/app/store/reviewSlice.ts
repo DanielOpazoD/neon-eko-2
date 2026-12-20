@@ -115,6 +115,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       reviewLinkParentId: null,
       reviewUndo: [],
       reviewSource: { author: r.author, createdAt: r.createdAt },
+      ui: { ...get().ui, neuralRealism: Boolean(i.neuralRealism) },
     });
     get().setUi({ reviewMode: true, consoleTab: 'revisar' });
   },

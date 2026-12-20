@@ -32,6 +32,8 @@ export interface AcquisitionSettings {
   sri?: number;
   /** Multi-angle spatial compounding (SonoCT-style), 0..1: reduces specular dropout on grazing walls and softens narrow shadows. */
   spatialCompound?: number;
+  /** Polar-domain EchoRealNet-GL sim-to-real micro-refiner strength (0 = off, 1 = full multi-scanner realism). */
+  neuralRefiner?: number;
   grayMap: 'linear' | 's-curve' | 'high-contrast' | 'clinical' | 'vivid';
   /** Clinical chroma tint LUT applied during presentation ('gray' | 'cool-blue' | 'sepia' | 'amber'). */
   tintMap?: TintMapId;
