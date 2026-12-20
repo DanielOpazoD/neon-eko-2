@@ -877,7 +877,7 @@ export function drawOverlay(
       color.boxThetaMaxRad,
       color.boxRMinCm,
       color.boxRMaxCm,
-      colorBoxHover === 'move' ? 'rgba(116, 240, 176, 0.98)' : 'rgba(102, 224, 160, 0.88)',
+      colorBoxHover === 'move' ? 'rgba(116, 240, 176, 0.96)' : 'rgba(110, 224, 170, 0.72)',
       !hud.frozen,
       colorBoxHover,
     );
@@ -1003,6 +1003,18 @@ export function drawOverlay(
       );
     }
     const strip = hud.strip;
+    if (strip.kind !== null && strip.width > 0) {
+      // Crisp 1px clinical duplex bezel hairline in the gutter between upper 2D sector and lower strip
+      const divY = strip.y >= 1 ? Math.floor(strip.y) - 0.5 : 0.5;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 172, 200, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(strip.x, divY);
+      ctx.lineTo(strip.x + strip.width, divY);
+      ctx.stroke();
+      ctx.restore();
+    }
     if (strip.kind === 'spectral') {
       const useCmpsAxis = Boolean(strip.aliasing);
       const specScaleLit = dopplerControl?.id === 'spectral-scale';
@@ -1952,7 +1964,7 @@ function drawArcBox(
   hover: ColorBoxHandleId | 'move' | null = null,
 ): void {
   ctx.strokeStyle = color;
-  ctx.lineWidth = hover === 'move' ? 1.5 : 1.2;
+  ctx.lineWidth = hover === 'move' ? 1.5 : 1.1;
   ctx.beginPath();
   const n = 16;
   for (let i = 0; i <= n; i++) {
@@ -1977,11 +1989,11 @@ function drawArcBox(
         ctx.fill();
       }
       ctx.beginPath();
-      ctx.arc(c.x, c.y, active ? 4.4 : 3.0, 0, Math.PI * 2);
+      ctx.arc(c.x, c.y, active ? 4.4 : 2.1, 0, Math.PI * 2);
       ctx.fillStyle = active ? '#ffffff' : 'rgba(10, 18, 26, 0.85)';
       ctx.fill();
-      ctx.strokeStyle = active ? '#57f2a6' : 'rgba(102, 224, 160, 0.92)';
-      ctx.lineWidth = active ? 1.8 : 1.3;
+      ctx.strokeStyle = active ? '#57f2a6' : 'rgba(110, 224, 170, 0.78)';
+      ctx.lineWidth = active ? 1.8 : 1.1;
       ctx.stroke();
     }
   }

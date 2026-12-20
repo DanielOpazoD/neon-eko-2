@@ -10,12 +10,17 @@ import {
 import { aliasVelocity } from '@/clinical/formulas';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import type { PolarFrame } from '@/simulator/renderer/types';
-import type { ScanLut } from '@/simulator/renderer/scanConvert';
+import { LUT_EDGE_COV_MAX, type ScanLut } from '@/simulator/renderer/scanConvert';
 import {
   COLOR_BLEND,
+  COLOR_EDGE_W_HI,
+  COLOR_EDGE_W_LO,
   COLOR_PALETTE_DEFAULT,
   COLOR_TISSUE_PRIO_HI,
   COLOR_TISSUE_PRIO_LO,
+  COLOR_VEL_ALPHA_BASE,
+  COLOR_VEL_ALPHA_HI,
+  COLOR_VEL_ALPHA_LO,
   colorMap,
   type ColorPaletteId,
 } from '@/simulator/renderer/postprocess/colorMap';
@@ -723,7 +728,7 @@ export function overlayColorField(
       btAcc += w11 * breakthroughAt(i0 + dl + ds);
       wSum += w11;
     }
-    if (wSum <= 0.18) continue;
+    if (wSum <= COLOR_EDGE_W_LO) continue;
 
     const v = baseline + invPiScale * Math.atan2(im, re);
     const vari = varAcc / wSum;
@@ -731,12 +736,19 @@ export function overlayColorField(
     const breakthrough = btAcc / wSum;
     colorMap(v, scale, vari, c.showVariance, rgb, baseline, c.palette);
 
-    const edgeT = Math.min(1, Math.max(0, (wSum - 0.18) / 0.54));
+    const edgeT = Math.min(
+      1,
+      Math.max(0, (wSum - COLOR_EDGE_W_LO) / (COLOR_EDGE_W_HI - COLOR_EDGE_W_LO)),
+    );
     const edgeAlpha = edgeT * edgeT * (3 - 2 * edgeT);
     const r0 = rgba[o] ?? 0;
     const g0 = rgba[o + 1] ?? 0;
     const b0 = rgba[o + 2] ?? 0;
-    const lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+    const covQ = lut.edgeCov ? lut.edgeCov[p]! : LUT_EDGE_COV_MAX;
+    const edgeCov = covQ >= LUT_EDGE_COV_MAX ? 1 : covQ / LUT_EDGE_COV_MAX;
+    const rawLum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+    // Un-premultiply B-mode luminance on AA sector rim pixels so bright edge walls preserve TWP.
+    const lum = covQ < LUT_EDGE_COV_MAX && edgeCov > 0 ? rawLum / edgeCov : rawLum;
     // Clinical tissue write priority: full color over dark blood pool, smoothly dropping to 0 on bright
     // endocardium/valves, relaxed only when real clutter flash or extreme overgain carries breakthrough > 0.
     const tpU = Math.min(
@@ -746,12 +758,17 @@ export function overlayColorField(
     const tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
     const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
     // Gentle low-velocity opacity feathering so near-baseline flow dissolves organically into dark chamber blood
-    const velU = Math.min(1, Math.max(0, (Math.abs(v) / scale - 0.05) / 0.17));
-    const velAlpha = 0.62 + 0.38 * velU * velU * (3 - 2 * velU);
-    const blend = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
-    const inv = 1 - blend;
-    rgba[o] = Math.round(rgb[0] * blend + r0 * inv);
-    rgba[o + 1] = Math.round(rgb[1] * blend + g0 * inv);
-    rgba[o + 2] = Math.round(rgb[2] * blend + b0 * inv);
+    const velU = Math.min(
+      1,
+      Math.max(0, (Math.abs(v) / scale - COLOR_VEL_ALPHA_LO) / (COLOR_VEL_ALPHA_HI - COLOR_VEL_ALPHA_LO)),
+    );
+    const velAlpha = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
+    const alpha = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
+    // Premultiplied AA composition over black: edgeCov * (alpha * C + (1 - alpha) * B) = (alpha * edgeCov) * C + (1 - alpha) * (edgeCov * B)
+    const colorBlend = alpha * edgeCov;
+    const inv = 1 - alpha;
+    rgba[o] = Math.round(rgb[0] * colorBlend + r0 * inv);
+    rgba[o + 1] = Math.round(rgb[1] * colorBlend + g0 * inv);
+    rgba[o + 2] = Math.round(rgb[2] * colorBlend + b0 * inv);
   }
 }

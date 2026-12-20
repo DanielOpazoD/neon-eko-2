@@ -14,6 +14,7 @@ import { DEFAULT_COLOR, overlayColorField } from '@/simulator/doppler/color/colo
 import {
   buildScanLut,
   computeSectorMapping,
+  LUT_EDGE_COV_MAX,
   scanConvertLut,
   scanConvertLutReference,
   type ScanLut,
@@ -327,7 +328,15 @@ describe('EchoTwin TTE core physiology and clinical cases', () => {
       if (lut.idx[p]! >= 0) {
         insideCount++;
         const v = rgbaFast[o]!;
-        assert.ok(v >= 10 && v <= 240, `Catmull-Rom ringing escaped [10, 240]: got ${v} at pixel ${p}`);
+        const covQ = lut.edgeCov ? lut.edgeCov[p]! : LUT_EDGE_COV_MAX;
+        if (covQ >= LUT_EDGE_COV_MAX) {
+          assert.ok(v >= 10 && v <= 240, `Catmull-Rom ringing escaped [10, 240]: got ${v} at pixel ${p}`);
+        } else {
+          const cov = covQ / LUT_EDGE_COV_MAX;
+          const lo = Math.floor(10 * cov + 0.5);
+          const hi = Math.floor(240 * cov + 0.5);
+          assert.ok(v >= lo && v <= hi, `AA rim escaped [${lo}, ${hi}]: got ${v} at pixel ${p}`);
+        }
       }
     }
     assert.ok(insideCount > 500, `Expected > 500 pixels inside sector, got ${insideCount}`);

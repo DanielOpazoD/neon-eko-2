@@ -15,8 +15,13 @@ import {
 } from '@/simulator/doppler/spectral/spectrum';
 import {
   COLOR_BLEND,
+  COLOR_EDGE_W_HI,
+  COLOR_EDGE_W_LO,
   COLOR_TISSUE_PRIO_HI,
   COLOR_TISSUE_PRIO_LO,
+  COLOR_VEL_ALPHA_BASE,
+  COLOR_VEL_ALPHA_HI,
+  COLOR_VEL_ALPHA_LO,
 } from '@/simulator/renderer/postprocess/colorMap';
 import {
   tintGrayByte,
@@ -125,7 +130,7 @@ export function paintMmodeStripColumn(
         btAcc += f1 * breakthroughAt(i1);
         wSum += f1;
       }
-      if (wSum <= 0.18) continue;
+      if (wSum <= COLOR_EDGE_W_LO) continue;
 
       // cmm values are already inverted (as acquired) and aliased into [baseline - scale, baseline + scale]
       const v = baseline + invPiScale * Math.atan2(im, re);
@@ -134,7 +139,10 @@ export function paintMmodeStripColumn(
       const breakthrough = btAcc / wSum;
       colorMap(v, scale, vari, color.showVariance, rgb, baseline, color.palette);
 
-      const edgeT = Math.min(1, Math.max(0, (wSum - 0.18) / 0.54));
+      const edgeT = Math.min(
+        1,
+        Math.max(0, (wSum - COLOR_EDGE_W_LO) / (COLOR_EDGE_W_HI - COLOR_EDGE_W_LO)),
+      );
       const edgeAlpha = edgeT * edgeT * (3 - 2 * edgeT);
       const o = (y * cols + col) * 4;
       const r0 = img[o] ?? 0;
@@ -149,8 +157,14 @@ export function paintMmodeStripColumn(
       );
       const tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
       const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
-      const velU = Math.min(1, Math.max(0, (Math.abs(v) / scale - 0.05) / 0.17));
-      const velAlpha = 0.62 + 0.38 * velU * velU * (3 - 2 * velU);
+      const velU = Math.min(
+        1,
+        Math.max(
+          0,
+          (Math.abs(v) / scale - COLOR_VEL_ALPHA_LO) / (COLOR_VEL_ALPHA_HI - COLOR_VEL_ALPHA_LO),
+        ),
+      );
+      const velAlpha = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
       const blend = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
       const inv = 1 - blend;
       img[o] = Math.round(rgb[0] * blend + r0 * inv);
@@ -162,8 +176,8 @@ export function paintMmodeStripColumn(
 
 /**
  * Postprocess spectral display tone curve: zeroes low-level background snow at or below `reject`,
- * remaps the surviving span cleanly to [0, 1], and applies a gentle clinical S-curve that keeps
- * dense modal ridges crisp without altering the underlying `stripSpectral` envelope buffer.
+ * remaps the surviving span cleanly to [0, 1], and applies a clinical dark-room S-curve that keeps
+ * thermal floor quiet while sharpening dense modal ridges without altering the envelope buffer.
  */
 export function applySpectralRejectCurve(v: number, reject: number): number {
   const x = Math.max(0, Math.min(1, v));
@@ -171,7 +185,7 @@ export function applySpectralRejectCurve(v: number, reject: number): number {
   if (x <= r) return 0;
   const u = (x - r) / (1 - r);
   const s = u * u * (3 - 2 * u);
-  return 0.72 * u + 0.28 * s;
+  return 0.54 * u + 0.46 * s;
 }
 
 /** Precomputed vertical resampling table mapping display rows to adjacent spectral bins. */

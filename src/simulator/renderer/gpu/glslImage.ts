@@ -575,6 +575,8 @@ void main() {
   uint st = L.a & 1023u;
   int dl = int((L.b >> 10u) & 1u);
   int ds = int((L.a >> 10u) & 1u);
+  uint covQ = (L.a >> 11u) & 31u;
+  float edgeCov = covQ >= 31u ? 1.0 : float(covQ) * (1.0 / 31.0);
   float fl = float(lt) * (1.0 / 1024.0);
   float fs = float(st) * (1.0 / 1024.0);
 
@@ -608,6 +610,7 @@ void main() {
   float hi = max(max(v00, v10), max(v01, v11));
   float g = clamp(dot(vec4(c0, c1, c2, c3), wl), lo, hi);
   vec3 rgb = applyTintMap(g, uTintMap);
+  if (covQ < 31u) rgb = floor(rgb * edgeCov + 0.5);
   if (uColorOn == 1) {
     vec2 rt = texelFetch(uPolar, ivec2(x, y), 0).rg;
     if (rt.x >= uBox.x && rt.x <= uBox.y && rt.y >= uBox.z && rt.y <= uBox.w) {
@@ -626,7 +629,7 @@ void main() {
       float w01 = (1.0 - fl) * fs * v01;
       float w11 = fl * fs * v11;
       float wSum = w00 + w10 + w01 + w11;
-      if (wSum > 0.18) {
+      if (wSum > COLOR_EDGE_W_LO) {
         vec2 ph = d00.rg * w00 + d10.rg * w10 + d01.rg * w01 + d11.rg * w11;
         float vari = (d00.b * w00 + d10.b * w10 + d01.b * w01 + d11.b * w11) / wSum;
         float p00 = mix(${glslFloat(ST_POW_ALPHA_MIN)}, 1.0, clamp((d00.a - 0.5) * 2.0, 0.0, 1.0));
@@ -642,13 +645,14 @@ void main() {
         float scale = max(1e-3, uColorMap.x);
         float baseline = uColorMap.z;
         float v = baseline + (scale / 3.141592653589793) * ((abs(ph.x) + abs(ph.y) > 1e-12) ? atan(ph.y, ph.x) : 0.0);
-        float edgeAlpha = smoothstep(0.18, 0.72, wSum);
-        float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+        float edgeAlpha = smoothstep(COLOR_EDGE_W_LO, COLOR_EDGE_W_HI, wSum);
+        float rawLum = dot(rgb, vec3(0.299, 0.587, 0.114));
+        float lum = (covQ < 31u && edgeCov > 0.0) ? rawLum / edgeCov : rawLum;
         float tissuePrio = 1.0 - smoothstep(COLOR_TISSUE_PRIO_LO, COLOR_TISSUE_PRIO_HI, lum);
         float effTwp = mix(tissuePrio, 1.0, breakthrough);
-        float velAlpha = 0.62 + 0.38 * smoothstep(0.05, 0.22, abs(v) / scale);
-        float blend = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
-        rgb = floor(colorMap(v, scale, vari, uColorMap.y > 0.5, baseline, uColorPalette) * blend + rgb * (1.0 - blend) + 0.5);
+        float velAlpha = COLOR_VEL_ALPHA_BASE + (1.0 - COLOR_VEL_ALPHA_BASE) * smoothstep(COLOR_VEL_ALPHA_LO, COLOR_VEL_ALPHA_HI, abs(v) / scale);
+        float alpha = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
+        rgb = floor(colorMap(v, scale, vari, uColorMap.y > 0.5, baseline, uColorPalette) * (alpha * edgeCov) + rgb * (1.0 - alpha) + 0.5);
       }
     }
   }
