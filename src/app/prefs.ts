@@ -38,6 +38,7 @@ const PERSISTED = {
   imageSegments: isBool,
   imageAnatomyLabels: isBool,
   imageAiSeg: isBool,
+  neuralRealism: isBool,
   segmentsOpen: isBool,
   segmentModel: isSegmentModel,
   reviewFreezeOnMark: isBool,

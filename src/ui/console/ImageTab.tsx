@@ -18,7 +18,9 @@ export function ImageTab() {
       resetTgc: st.resetTgc,
       setSettings: st.setSettings,
       setTgc: st.setTgc,
+      setUi: st.setUi,
       settings: st.settings,
+      neuralRealism: st.ui.neuralRealism,
     })),
   );
   const tip = useTip();
@@ -110,6 +112,13 @@ export function ImageTab() {
           ]}
         />
       </div>
+      <Toggle
+        label="Realismo HD"
+        value={s.neuralRealism}
+        disabled={s.closed || s.frozen}
+        onChange={(v) => s.setUi({ neuralRealism: v })}
+        title={tip('Refinador polar WebGL2 EchoRealNet-GL (calibrado frente a CAMUS, VINNO y GE Vivid): mejora textura miocárdica y sombras acústicas en < 1 ms.')}
+      />
       <div className="row end">
         {!isDefaultImage && (
           <button

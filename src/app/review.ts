@@ -444,7 +444,7 @@ export function reportToMarkdown(r: ReviewReport): string {
   const power2d = clampPowerDb(s.powerDb);
   const powerDoppler = isSpectralModality(i.modality) ? clampPowerDb(i.spectral.powerDb) : 0;
   lines.push(
-    `Modalidad ${i.modality.toUpperCase()} · profundidad ${s.depthCm} cm · sector ${s.sectorDeg}° · ganancia ${s.gainDb} dB${power2d < 0 ? ` · potencia ${power2d} dB` : ''} · ${s.frequencyMHz} MHz${s.harmonics ? ' THI' : ''} · foco ${s.focusCm} cm · zoom ${s.zoom} · rango ${s.dynamicRangeDb} dB · mapa ${s.grayMap} · persistencia ${s.persistence} · calidad ${i.quality}${r.frame?.tier && r.frame.tier !== i.quality ? ` (${r.frame.tier})` : ''} · backend ${i.rendererBackend}${r.frame?.backend ? ` (${r.frame.backend})` : ''}${s.invertLR ? ' · izq/der invertido' : ''}`,
+    `Modalidad ${i.modality.toUpperCase()} · profundidad ${s.depthCm} cm · sector ${s.sectorDeg}° · ganancia ${s.gainDb} dB${power2d < 0 ? ` · potencia ${power2d} dB` : ''} · ${s.frequencyMHz} MHz${s.harmonics ? ' THI' : ''} · foco ${s.focusCm} cm · zoom ${s.zoom} · rango ${s.dynamicRangeDb} dB · mapa ${s.grayMap} · persistencia ${s.persistence}${s.neuralRefiner && s.neuralRefiner > 0 ? ` · Realismo HD (${Math.round(s.neuralRefiner * 100)}%)` : s.neuralRefiner === undefined && i.neuralRealism ? ' · Realismo HD' : ''} · calidad ${i.quality}${r.frame?.tier && r.frame.tier !== i.quality ? ` (${r.frame.tier})` : ''} · backend ${i.rendererBackend}${r.frame?.backend ? ` (${r.frame.backend})` : ''}${s.invertLR ? ' · izq/der invertido' : ''}`,
   );
   // the colour's Nyquist as acquired (the strip's is set by the depth) and the wall filter's cutoff there: the request
   // the report keeps, bounded as the simulator bounds it
