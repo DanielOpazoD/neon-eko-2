@@ -262,7 +262,7 @@ describe('R29 G4 — Minimalist Medir hub (no quick-study-strip, universal view 
     assert.deepEqual(openGroups(html), []);
     assert.match(
       html,
-      /<details class="auto-group" data-auto-group="diastole"><summary class="auto-group-head"><span class="auto-group-title">Llenado mitral y diástole del VI<\/span><span class="auto-group-kpi">E\/e′ 10\.0<\/span><\/summary>/,
+      /<details class="auto-group" data-auto-group="diastole"><summary class="auto-group-head"><span class="auto-group-title">Mitral y Diástole<\/span><span class="auto-group-kpi">E\/e′ 10\.0<\/span><\/summary>/,
     );
   });
 

@@ -451,9 +451,9 @@ export function mountNavigatorScene(
     projVec.project(camera);
     if (projVec.z < -1 || projVec.z > 1) return false;
     const padX = 6;
-    const topSafeY = 44; // clears the top-left drag-mode pill (Sonda · Ángulo · Cámara)
-    const dialSafeLeft = lastW - 96; // clears top-right RotationDial
-    const dialSafeBottom = 104; // the dial sits lower in a narrow rail, below the pill (rail-responsive-report.css)
+    const topSafeY = 40; // clears the top-left drag-mode pill (Sonda · Ángulo · Cámara)
+    const dialSafeLeft = lastW - 88; // clears bottom-right RotationDial
+    const dialSafeTop = lastH - 88;
     const bw = badge.offsetWidth || 72;
     const bh = badge.offsetHeight || 18;
     let sx = ((projVec.x + 1) * 0.5) * lastW - bw * 0.5;
@@ -462,10 +462,10 @@ export function mountNavigatorScene(
     // Clamp neatly inside panel borders (prevents right-edge "• Apic" clipping)
     sx = Math.max(padX, Math.min(lastW - bw - padX, sx));
     sy = Math.max(topSafeY, Math.min(lastH - bh - 8, sy));
-    // Avoid overlapping the top-right RotationDial card
-    if (sx + bw > dialSafeLeft && sy < dialSafeBottom) {
+    // Avoid overlapping the bottom-right RotationDial card
+    if (sx + bw > dialSafeLeft && sy + bh > dialSafeTop) {
       if (dialSafeLeft - bw - 6 >= padX) sx = dialSafeLeft - bw - 6;
-      else sy = dialSafeBottom + 4;
+      else sy = Math.max(topSafeY, dialSafeTop - bh - 4);
     }
     badge.style.transform = `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`;
     return true;

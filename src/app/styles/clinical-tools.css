@@ -567,11 +567,22 @@ summary.auto-group-head:hover::before {
   gap: 4px;
 }
 .auto-group-title {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: var(--muted);
-  text-transform: uppercase;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.005em;
+  color: var(--text-muted);
+  text-transform: none;
+}
+.measure-study-footer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding-top: 2px;
+}
+.measure-study-footer button {
+  justify-content: center;
+  font-size: 12px;
+  padding: 5px 8px;
 }
 .auto-group-kpi {
   margin-left: auto;

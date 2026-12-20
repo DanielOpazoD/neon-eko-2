@@ -87,13 +87,8 @@ export function AcquireTab() {
         </div>
       )}
 
-      <div className="section">
-        <details className="adv" open={s.mode === 'exam' || undefined} style={{ marginTop: 0, borderTop: 0, paddingTop: 0 }}>
-          <summary>Historia clínica</summary>
-          <div style={{ marginTop: 6 }}>
-            <CaseCard />
-          </div>
-        </details>
+      <div className="section case-brief-section" aria-label="Historia clínica">
+        <CaseCard />
       </div>
 
       <div className="section" data-tour="sonda">

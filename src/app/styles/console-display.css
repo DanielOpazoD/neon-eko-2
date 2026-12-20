@@ -424,6 +424,70 @@
   border-color: rgba(255, 200, 87, 0.8);
   color: #fffbeb;
 }
+.frozen-measure-btn.is-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(14, 116, 144, 0.36);
+  color: #e0f2fe;
+  font-weight: 650;
+}
+.frozen-measure-btn.is-auto:hover,
+.frozen-measure-btn.is-auto:focus-visible {
+  background: rgba(14, 165, 233, 0.42);
+  border-color: rgba(125, 211, 252, 0.9);
+  color: #ffffff;
+}
+.frozen-measure-btn.is-auto.running {
+  opacity: 0.85;
+}
+.frozen-measure-sep {
+  width: 1px;
+  height: 14px;
+  background: rgba(148, 163, 184, 0.28);
+  margin: 0 2px;
+}
+.frozen-auto-notice {
+  position: absolute;
+  left: 10px;
+  bottom: 84px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - var(--hud-br-w, 170px) - 28px);
+  padding: 5px 9px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1.35;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38);
+}
+.frozen-auto-notice.err {
+  background: rgba(55, 16, 20, 0.88);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+.frozen-auto-notice.review {
+  background: rgba(54, 34, 8, 0.88);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fef3c7;
+}
+.frozen-auto-notice-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 3px;
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: none;
+  opacity: 0.8;
+}
+.frozen-auto-notice-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  opacity: 1;
+}
 /* LV segments on the ultrasound image (decision 153): the toggle under the case title and the name beside the pointer */
 .img-seg {
   position: absolute;
@@ -699,6 +763,129 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+.section h4 > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.section-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-transform: none;
+  letter-spacing: 0;
+  flex-shrink: 0;
+}
+.section-actions button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.case-brief-section {
+  padding: 6px 8px;
+}
+.case-brief-section .case-card {
+  margin: 0;
+  padding: 6px 8px;
+}
+/* Docked live quick controls inside ModeBar: always visible, theme-aligned, never covering the sector */
+.quick-bar.docked {
+  position: static;
+  left: auto;
+  bottom: auto;
+  z-index: auto;
+  opacity: 1;
+  transform: none;
+  max-width: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  height: 32px;
+  padding: 0 8px;
+  gap: 6px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+  backdrop-filter: none;
+}
+.quick-bar.docked::-webkit-scrollbar {
+  display: none;
+}
+.quick-bar.docked .quick-stepper {
+  gap: 3px;
+  flex-shrink: 0;
+}
+.quick-bar.docked .quick-label {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  margin-right: 1px;
+}
+.quick-bar.docked .quick-value {
+  color: var(--text);
+  min-width: 38px;
+  font-size: 12px;
+}
+.quick-bar.docked button.icon-btn {
+  width: 21px;
+  height: 21px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-muted);
+  box-shadow: none;
+}
+.quick-bar.docked button.icon-btn:hover {
+  background: var(--panel-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.quick-bar.docked .quick-sep {
+  height: 15px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+.quick-bar.docked button.quick-auto {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-muted);
+  box-shadow: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.quick-bar.docked button.quick-auto:hover {
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.quick-bar.docked button.quick-auto.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.quick-bar.docked button.quick-icon {
+  width: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+button.icon-btn.topbar-room-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  box-shadow: none;
 }
 .section .subhead {
   margin: 8px 0 5px;
@@ -887,7 +1074,8 @@ details.adv.ao-details[open] > summary.ao-summary {
 }
 .tgc-btn-primary:hover {
   color: #ffffff;
-  background: color-mix(in srgb, var(--accent, #38bdf8) 28%, transparent);
+  border-color: var(--accent, #38bdf8);
+  background: var(--accent, #38bdf8);
 }
 .row {
   display: flex;

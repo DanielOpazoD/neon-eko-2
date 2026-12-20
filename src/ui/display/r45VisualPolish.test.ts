@@ -170,7 +170,7 @@ describe('R45-V1: Bottom-left frozen bars clear live .hud-br width via --hud-br-
     const hudSrc = readFileSync(path.resolve(import.meta.dirname, '../ImageHud.tsx'), 'utf8');
     assert.match(hudSrc, /host\.style\.setProperty\('--hud-br-w', `\$\{bottomRight\?\.offsetWidth \?\? 0\}px`\)/);
     assert.match(hudSrc, /if \(bottomRight\) observer\?\.observe\(bottomRight\)/);
-    assert.match(hudSrc, /\[show, roomMode, strip, showBottomView\]/);
+    assert.match(hudSrc, /\[show, minimal, strip, showBottomView\]/);
     assert.match(hudSrc, /host\.style\.setProperty\('--hud-br-w', '0px'\)/);
     assert.match(hudSrc, /host\.style\.removeProperty\(name\)/);
 

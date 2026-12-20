@@ -371,7 +371,22 @@ function MeasureWorkspace() {
     const tool = ALL_TOOLS.find((t) => t.id === s.activeTool);
     return (
       <>
-        <Section title="Midiendo">
+        <Section
+          title="Midiendo"
+          actions={
+            <button
+              type="button"
+              className="tgc-btn"
+              data-tip="Cancelar la medición activa"
+              data-tip-key="Esc"
+              onClick={() => {
+                s.setActiveMeasurement(null);
+              }}
+            >
+              Cancelar
+            </button>
+          }
+        >
           <b>{spec ? spec.label : (tool?.label ?? s.activeTool)}</b>
           {spec && (
             <>
@@ -495,6 +510,26 @@ function MeasureWorkspace() {
                   <MeasurementPanel section={s.mode === 'guided' ? 'groups' : 'all'} />
                 </div>
               </details>
+              {(s.measurements.length > 0 || s.captures.length > 0) && (
+                <div className="measure-study-footer">
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => setSubTab('capturas')}
+                    data-tip="Revisar trazados, cálculos derivados y capturas del estudio"
+                  >
+                    Estudio ({s.measurements.length + s.captures.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary-soft"
+                    onClick={() => s.setUi({ screen: 'report' })}
+                    data-tip="Abrir el informe ecocardiográfico"
+                  >
+                    Informe →
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -1248,7 +1283,7 @@ export function OneClickAutoHub({
         onToggle={(e) => handleGroupToggle('lvot', e.currentTarget.open)}
       >
         <summary className="auto-group-head">
-          <span className="auto-group-title">TSVI y aorta · A5C / A3C</span>
+          <span className="auto-group-title">TSVI y Aorta</span>
           {continuityAvaCm2 !== null ? (
             <span className="auto-group-kpi">AVA {continuityAvaCm2.toFixed(2)} cm²</span>
           ) : dopplerSvMl !== null ? (
@@ -1313,7 +1348,7 @@ export function OneClickAutoHub({
         onToggle={(e) => handleGroupToggle('diastole', e.currentTarget.open)}
       >
         <summary className="auto-group-head">
-          <span className="auto-group-title">Llenado mitral y diástole del VI</span>
+          <span className="auto-group-title">Mitral y Diástole</span>
           {eOverEPrime !== null ? (
             <span className="auto-group-kpi">E/e′ {eOverEPrime.toFixed(1)}</span>
           ) : eaRatio !== null ? (

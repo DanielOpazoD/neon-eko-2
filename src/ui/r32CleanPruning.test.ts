@@ -87,19 +87,21 @@ describe('R32 clean UI pruning (minimalist image/Doppler/measurements focus)', (
     }
   });
 
-  it('TopBar removes standalone Informe & ModeSelect in Libre mode and houses Modo, Estudio, Motilidad VI & Modo clase inside ☰ menu', () => {
+  it('TopBar exposes 1-click Informe & Sala oscura while keeping ModeSelect, Estudio, Motilidad VI & Modo clase inside ☰ menu', () => {
     const baseUi = useSimStore.getInitialState().ui;
     staged(useSimStore, { mode: 'sandbox', ui: { ...baseUi, screen: 'simulator', devMode: false } }, () => {
       const bar = renderToStaticMarkup(createElement(TopBar));
-      assert.doesNotMatch(bar, /topbar-report-btn/, 'Informe button removed from top bar');
-      assert.doesNotMatch(bar, /aria-label="Modo del producto"/, 'ModeSelect removed from top bar');
+      assert.match(bar, /topbar-report-btn/, '1-click Informe button lives on TopBar');
+      assert.match(bar, /topbar-room-btn/, '1-click Sala oscura toggle lives on TopBar');
+      assert.doesNotMatch(bar, /aria-label="Modo del producto"/, 'ModeSelect stays inside ☰ menu');
       assert.doesNotMatch(bar, /topbar-mode-pill/, 'default Libre mode needs no extra mode badge');
       assert.match(bar, /aria-label="Menú"/);
 
       const menu = renderToStaticMarkup(
-        createElement(TopMenuContent, { studyItems: 2, recording: false, setRecording: () => {}, close: () => {} }),
+        createElement(TopMenuContent, { recording: false, setRecording: () => {}, close: () => {} }),
       );
-      assert.match(menu, /Informe \(2\)/);
+      assert.doesNotMatch(menu, />Informe/, 'Informe is not duplicated inside ☰ menu');
+      assert.doesNotMatch(menu, /Modo sala oscura/, 'Sala oscura is not duplicated inside ☰ menu');
       assert.match(menu, /Estudio y capturas/);
       assert.match(menu, /Motilidad VI/);
       assert.match(menu, /aria-label="Modo del producto"/);
@@ -146,7 +148,9 @@ describe('R32 clean UI pruning (minimalist image/Doppler/measurements focus)', (
         assert.doesNotMatch(html, /Modo clase \(proyector\)/, `ModeBar (frozen=${frozen}) must omit Modo clase`);
         assert.match(html, /aria-label="Torso 3D"/);
         assert.match(html, frozen ? /Reanudar/ : /Congelar/);
-        assert.match(html, /Guardar imagen/);
+        assert.match(html, /Guardar/);
+        if (!frozen) assert.match(html, /quick-bar docked/, 'live ModeBar docks contextual acquisition controls');
+        else assert.doesNotMatch(html, /quick-bar docked/, 'frozen ModeBar yields central slot to CineControls');
       });
     }
   });

@@ -7,7 +7,7 @@ import { ANATOMY_LABELS } from './anatomyLabels';
 import { CaseQuickMenu } from './CaseQuickMenu';
 import { modeSwitchPrompt } from './caseCatalogHelpers';
 import { Segmented } from './controls';
-import { IconMenu, IconPencil } from './icons';
+import { IconMenu, IconMoon, IconPencil, IconReport, IconSun } from './icons';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
 import { ANATOMY_CHOICES } from '@/simulator/core/protocol';
 
@@ -15,8 +15,8 @@ import { ANATOMY_CHOICES } from '@/simulator/core/protocol';
  * Minimal top bar:
  * - Left: brand (clickable to return to simulator) + «← Simulador» on secondary screens.
  * - Center: 1-click clinical case picker (anonymous & locked in exam mode).
- * - Right: quiet active-mode badge (only outside default Libre) + ONE unified «☰» menu
- *   holding Informe, Estudio/Motilidad, Modo (Libre/Guiado/Examen), Calidad, Pantalla, Exportar & Desarrollo.
+ * - Right: quiet active-mode badge (only outside default Libre), 1-click Informe (with live count),
+ *   1-click Sala oscura toggle, and ONE compact «☰» menu for Estudio/Motilidad, Modo, Calidad, Mostrar, Exportar & Desarrollo.
  */
 export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
   const s = useSimStore(
@@ -29,12 +29,15 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
       setAnatomy: st.setAnatomy,
       setUi: st.setUi,
       screen: st.ui.screen,
+      roomMode: st.ui.roomMode,
+      minimal: st.ui.minimal,
       devMode: st.ui.devMode,
       reviewMode: st.ui.reviewMode,
     })),
   );
   const isSim = s.screen === 'simulator';
   const policy = modePolicy(s.mode);
+  const studyItems = s.measurementsCount + s.capturesCount + s.motionCount;
 
   return (
     <div className="topbar" role="banner">
@@ -102,16 +105,40 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
           {s.mode === 'exam' ? 'Examen' : 'Guiado'}
         </span>
       )}
-      <TopMenu
-        studyItems={s.measurementsCount + s.capturesCount + s.motionCount}
-        onOpenConsole={onOpenConsole}
-      />
+      <button
+        type="button"
+        className={`topbar-report-btn${s.screen === 'report' ? ' active' : ''}${studyItems > 0 ? ' has-items' : ''}`}
+        aria-pressed={s.screen === 'report'}
+        data-tip={s.screen === 'report' ? 'Volver al simulador' : 'Abrir informe ecocardiográfico'}
+        onClick={() => s.setUi({ screen: s.screen === 'report' ? 'simulator' : 'report' })}
+      >
+        <IconReport size={14} />
+        <span>Informe</span>
+        {studyItems > 0 && <span className="topbar-report-badge">{studyItems}</span>}
+      </button>
+      <button
+        type="button"
+        className={`icon-btn topbar-room-btn${s.roomMode ? ' active' : ''}`}
+        aria-label={s.roomMode ? 'Cambiar a tema claro' : 'Activar modo sala oscura'}
+        aria-pressed={s.roomMode}
+        data-tip={s.roomMode ? 'Cambiar a tema claro' : 'Modo sala oscura'}
+        onClick={() =>
+          s.setUi(
+            s.roomMode && s.minimal
+              ? { roomMode: false, minimal: false }
+              : { roomMode: !s.roomMode },
+          )
+        }
+      >
+        {s.roomMode ? <IconSun size={15} /> : <IconMoon size={15} />}
+      </button>
+      <TopMenu onOpenConsole={onOpenConsole} />
     </div>
   );
 }
 
-/** Single unified secondary menu: Estudio, Modo, Calidad, Pantalla, Exportar y Desarrollo. */
-function TopMenu({ studyItems, onOpenConsole }: { studyItems: number; onOpenConsole?: () => void }) {
+/** Compact secondary menu: Estudio/Motilidad, Modo, Calidad, Mostrar, Exportar y Desarrollo. */
+function TopMenu({ onOpenConsole }: { onOpenConsole?: () => void }) {
   const { open, setOpen, wrap } = usePopover();
   const [recording, setRecording] = useState(false);
   const screen = useSimStore((st) => st.ui.screen);
@@ -125,14 +152,13 @@ function TopMenu({ studyItems, onOpenConsole }: { studyItems: number; onOpenCons
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Menú"
-        data-tip="Informe, modo, calidad y opciones"
+        data-tip="Modo, calidad, estudio y exportar"
         onClick={() => setOpen(!open)}
       >
         <IconMenu size={16} />
       </button>
       {open && (
         <TopMenuContent
-          studyItems={studyItems}
           recording={recording}
           setRecording={setRecording}
           close={() => setOpen(false)}
@@ -144,13 +170,11 @@ function TopMenu({ studyItems, onOpenConsole }: { studyItems: number; onOpenCons
 }
 
 export function TopMenuContent({
-  studyItems,
   recording,
   setRecording,
   close,
   onOpenConsole,
 }: {
-  studyItems: number;
   recording: boolean;
   setRecording: (v: boolean) => void;
   close: () => void;
@@ -198,10 +222,6 @@ export function TopMenuContent({
     <div className="menu down top-unified-menu" role="menu" aria-label="Menú principal">
       <MenuCap>Estudio</MenuCap>
       {activeOutside && <ActionItem label="← Volver al simulador" onClick={() => go('simulator')} />}
-      <ActionItem
-        label={studyItems > 0 ? `Informe (${studyItems})` : 'Informe'}
-        onClick={() => go('report')}
-      />
       <ActionItem
         label={s.measurements + s.captures > 0 ? `Estudio y capturas (${s.measurements + s.captures})` : 'Estudio y capturas'}
         onClick={() => {
@@ -295,11 +315,6 @@ export function TopMenuContent({
         label="Modo clase (proyector)"
         checked={classMode}
         onToggle={() => s.setUi(nextClassModeUi({ minimal: s.ui.minimal, roomMode: s.ui.roomMode }))}
-      />
-      <CheckItem
-        label="Modo sala oscura"
-        checked={s.ui.roomMode}
-        onToggle={() => s.setUi({ roomMode: !s.ui.roomMode })}
       />
       <CheckItem
         label="ECG"
