@@ -636,4 +636,120 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     assert.equal(rvBadge.tone, 'high');
     assert.deepEqual(rvBadge.metrics, ['VD 26,4 cm²', 'FAC ~32%', 'AD 20,4 cm²']);
   });
+
+  it('R64 · MobileEchoUNet v3.1 sustains high 5-chamber Dice & view confidence on Realismo HD (neuralRefiner=1) HIGH frames', () => {
+    const evalCaseHd = (caseId: string, viewId: 'a4c', phase: number) => {
+      const c = loadCaseById(caseId);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
+      const ctrl = canonicalControl(getViewTarget(viewId)!, heart, thorax);
+      const acq = { ...DEFAULT_ACQUISITION, depthCm: 18, persistence: 0, neuralRefiner: 1 };
+      const bm = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
+      const spec = polarSpecFor(acq, 'high');
+      const frame = allocPolarFrame(spec);
+      new ProceduralSliceRenderer().render(
+        { heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) },
+        bm,
+        spec,
+        phase,
+        frame,
+      );
+      const u8 = new Uint8ClampedArray(spec.lines * spec.samples);
+      applyConsole(frame, acq, createConsoleState(c.seed), u8);
+
+      const W = 512;
+      const H = 400;
+      const layout = computeSectorMapping(spec, W, H, false, 1);
+      const rgba = new Uint8ClampedArray(W * H * 4);
+      scanConvert(u8, spec, layout, rgba);
+
+      const crop = sectorCropBox(layout);
+      const S = AI_INPUT_SIZE;
+      const inp = new Float32Array(S * S);
+      const gtMask = new Uint8Array(S * S);
+      const half = spec.sectorRad * 0.5;
+      for (let iy = 0; iy < S; iy++) {
+        const fy = crop.sy + ((iy + 0.5) / S) * crop.sh;
+        const y0 = Math.max(0, Math.min(H - 1, Math.floor(fy)));
+        const y1 = Math.min(H - 1, y0 + 1);
+        const wy = fy - y0;
+        for (let ix = 0; ix < S; ix++) {
+          const fx = crop.sx + ((ix + 0.5) / S) * crop.sw;
+          const x0 = Math.max(0, Math.min(W - 1, Math.floor(fx)));
+          const x1 = Math.min(W - 1, x0 + 1);
+          const wx = fx - x0;
+          const p00 = rgba[(y0 * W + x0) * 4]!;
+          const p10 = rgba[(y0 * W + x1) * 4]!;
+          const p01 = rgba[(y1 * W + x0) * 4]!;
+          const p11 = rgba[(y1 * W + x1) * 4]!;
+          inp[iy * S + ix] = ((p00 * (1 - wx) + p10 * wx) * (1 - wy) + (p01 * (1 - wx) + p11 * wx) * wy) / 255;
+
+          const dx = fx - layout.apexX;
+          const dy = fy - layout.apexY;
+          const rCm = Math.hypot(dx, dy) / layout.pxPerCm;
+          const th = Math.atan2(dx, dy);
+          if (rCm >= 0 && rCm < spec.depthCm && Math.abs(th) <= half) {
+            const li = Math.max(0, Math.min(spec.lines - 1, Math.floor(((th + half) / spec.sectorRad) * spec.lines)));
+            const si = Math.max(0, Math.min(spec.samples - 1, Math.floor((rCm / spec.depthCm) * spec.samples)));
+            const st = frame.structure[li * spec.samples + si]!;
+            if (st === Structure.LvCavity || st === Structure.PapillaryMuscle || st === Structure.Lvot) {
+              gtMask[iy * S + ix] = AI_CLASS_LV;
+            } else if (st >= Structure.LvWallSeptal && st <= Structure.LvApex) {
+              gtMask[iy * S + ix] = AI_CLASS_MYO;
+            } else if (st === Structure.LaCavity) {
+              gtMask[iy * S + ix] = AI_CLASS_LA;
+            } else if (st === Structure.RvCavity || st === Structure.Rvot || st === Structure.ModeratorBand) {
+              gtMask[iy * S + ix] = AI_CLASS_RV;
+            } else if (st === Structure.RaCavity) {
+              gtMask[iy * S + ix] = AI_CLASS_RA;
+            }
+          }
+        }
+      }
+      const res = segmentGrayscale128(inp, crop, layout.pxPerCm, false, 1, {
+        apexX: layout.apexX,
+        apexY: layout.apexY,
+        depthCm: layout.depthCm,
+        pxPerCm: layout.pxPerCm,
+      });
+      const dice = (cls: number) => {
+        let inter = 0;
+        let denom = 0;
+        for (let i = 0; i < S * S; i++) {
+          const p = res.mask[i] === cls;
+          const g = gtMask[i] === cls;
+          if (p) denom++;
+          if (g) denom++;
+          if (p && g) inter++;
+        }
+        return denom > 0 ? (2 * inter) / denom : 0;
+      };
+      return {
+        res,
+        lv: dice(AI_CLASS_LV),
+        myo: dice(AI_CLASS_MYO),
+        la: dice(AI_CLASS_LA),
+        rv: dice(AI_CLASS_RV),
+        ra: dice(AI_CLASS_RA),
+      };
+    };
+
+    const normHd = evalCaseHd('normal-excellent-window', 'a4c', 0.0);
+    assert.equal(normHd.res.viewClass, 'a4c');
+    assert.ok(normHd.res.viewConfidence >= 0.90, `Normal A4C HD viewConf=${normHd.res.viewConfidence.toFixed(3)}`);
+    assert.ok(normHd.lv >= 0.95, `Normal A4C HD LV Dice=${normHd.lv.toFixed(3)}`);
+    assert.ok(normHd.myo >= 0.91, `Normal A4C HD Myo Dice=${normHd.myo.toFixed(3)}`);
+    assert.ok(normHd.la >= 0.93, `Normal A4C HD LA Dice=${normHd.la.toFixed(3)}`);
+    assert.ok(normHd.rv >= 0.90, `Normal A4C HD RV Dice=${normHd.rv.toFixed(3)}`);
+    assert.ok(normHd.ra >= 0.90, `Normal A4C HD RA Dice=${normHd.ra.toFixed(3)}`);
+
+    const hfrefHd = evalCaseHd('hfref-severe-mr', 'a4c', 0.0);
+    assert.equal(hfrefHd.res.viewClass, 'a4c');
+    assert.ok(hfrefHd.res.viewConfidence >= 0.90, `HFrEF A4C HD viewConf=${hfrefHd.res.viewConfidence.toFixed(3)}`);
+    assert.ok(hfrefHd.lv >= 0.95, `HFrEF A4C HD LV Dice=${hfrefHd.lv.toFixed(3)}`);
+    assert.ok(hfrefHd.myo >= 0.90, `HFrEF A4C HD Myo Dice=${hfrefHd.myo.toFixed(3)}`);
+    assert.ok(hfrefHd.la >= 0.93, `HFrEF A4C HD LA Dice=${hfrefHd.la.toFixed(3)}`);
+    assert.ok(hfrefHd.rv >= 0.90, `HFrEF A4C HD RV Dice=${hfrefHd.rv.toFixed(3)}`);
+    assert.ok(hfrefHd.ra >= 0.90, `HFrEF A4C HD RA Dice=${hfrefHd.ra.toFixed(3)}`);
+  });
 });
