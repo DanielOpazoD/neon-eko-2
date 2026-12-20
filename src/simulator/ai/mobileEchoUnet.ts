@@ -5,7 +5,9 @@ import {
   type AiViewClass,
   type QuantizedLayerSpec,
 } from './mobileEchoUnetWeights';
+import { predictPlaxKeypointsFromFeatures, type AiPlaxKeypoints } from './plaxKeypointHead';
 
+export type { AiPlaxKeypoints, PlaxCaliperLine } from './plaxKeypointHead';
 export type { AiViewClass };
 
 /** 6-class segmentation indices (jointly trained on all 500 real human CAMUS patients + EchoTwin HIGH). */
@@ -491,6 +493,10 @@ export interface MobileEchoUnetForwardOutput {
   viewLogits: Float32Array;
   /** Reusable `[3]` pixel-only clinical QC logits: `[foreshortening01, imageQuality01, systolicPhase01]`. */
   qualLogits: Float32Array;
+  /** Reusable `[48, 32, 32]` decoder stage-2 feature map (consumed by v4 PLAX keypoint head). */
+  u2: Float32Array;
+  /** Reusable `[56, 32, 32]` encoder stage-2 feature map (consumed by v4 PLAX keypoint head). */
+  s2: Float32Array;
 }
 
 /**
@@ -567,7 +573,13 @@ export function runMobileEchoUnetForward(input128: Float32Array): MobileEchoUnet
   pwConv1(net.d0dw, 128 * 128, L['d0.pw']!, net.u0, true);
 
   pwConv1(net.u0, 128 * 128, L['head']!, net.logits, false);
-  return { segLogits: net.logits, viewLogits: net.viewLogits, qualLogits: net.qualLogits };
+  return {
+    segLogits: net.logits,
+    viewLogits: net.viewLogits,
+    qualLogits: net.qualLogits,
+    u2: net.u2,
+    s2: net.s2,
+  };
 }
 
 /** Backwards-compatible segmentation-logits helper returning `[6, 128, 128]` CHW logits. */
@@ -934,6 +946,8 @@ export interface AiSegmentationResult {
   laPixels: number;
   rvPixels: number;
   raPixels: number;
+  /** Pixel-only MobileEchoUNet v4 PLAX ASE calipers (IVSd, LVEDD, LVPWd, LVOT, Ao Root); non-null strictly on PLAX. */
+  plaxKeypoints?: AiPlaxKeypoints | null;
   /** Honest segmentation confidence in [0, 1] (0 on view-only views like PLAX/PSAX-AV/Subcostal). */
   confidence: number;
   /** Inference wall time (ms). */
@@ -960,7 +974,7 @@ export function segmentGrayscale128(
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const net = getNet();
   const feed = invertLR ? (mirrorFloatGridX(input128, net.mirrorBuf), net.mirrorBuf) : input128;
-  const { segLogits, viewLogits, qualLogits } = runMobileEchoUnetForward(feed);
+  const { segLogits, viewLogits, qualLogits, u2, s2 } = runMobileEchoUnetForward(feed);
 
   // 1. Pixel-only image quality sanity check (rejects blackout/whiteout gain extremes honestly)
   let sum = 0;
@@ -1023,7 +1037,12 @@ export function segmentGrayscale128(
 
   const mask = new Uint8Array(S2);
   // Non-segmented views (PLAX, PSAX-AV, Subcostal, Suprasternal, Other) emit zero contours + honest view pill
+  // On PLAX, run the lightweight 40K-param v4 keypoint head on frozen u2/s2 features for live pixel-only ASE calipers.
   if (segMode === 'view-only' || viewConfidence < 0.38) {
+    const plaxKeypoints =
+      viewClass === 'plax' && viewConfidence >= 0.45 && signalQuality >= 0.35
+        ? predictPlaxKeypointsFromFeatures(u2, s2, crop, pxPerCm, invertLR)
+        : null;
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     return {
       mask,
@@ -1049,6 +1068,7 @@ export function segmentGrayscale128(
       laPixels: 0,
       rvPixels: 0,
       raPixels: 0,
+      plaxKeypoints,
       confidence: 0,
       inferenceMs: Math.max(0, t1 - t0),
     };
@@ -1297,6 +1317,7 @@ export function segmentGrayscale128(
     laPixels,
     rvPixels,
     raPixels,
+    plaxKeypoints: null,
     confidence,
     inferenceMs: Math.max(0, t1 - t0),
   };

@@ -11,6 +11,7 @@ import {
   type SpectralSettings,
 } from '@/simulator/doppler/spectral/spectrum';
 import { checkAorticEnvelope, checkMitralRegurgitationEnvelope, type CwOrigins, type SpectralTraceTarget } from './outflowQuality';
+import { inferNeuralSpectralEnvelope } from '@/simulator/ai/echoDopplerNet';
 import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import type { PhaseMarks, SimResponse } from '../protocol';
 import { findSpectralBeatSpans, spanColAt, spanLength } from './stripBeatSpans';
@@ -35,6 +36,125 @@ const SPIKE_MPS = 0.5;
  *   threshold `PW_MODAL_EDGE_FRAC * peak`), excluding low-intensity spectral broadening fringes.
  * - CW (`modal = false`): traces the outer edge of the filled spectral jet (`0.35 * columnMax`).
  */
+/**
+ * Estimate off-jet thermal background floor using the 10th percentile of the quieter side of the
+ * baseline (outside the wall filter). Clean `presentSpectralColumn` background is bounded by
+ * `(0.05 * U)^0.7 <= 0.123` (10th percentile ~0.025 even on full holosystolic CW jets), whereas
+ * degraded thermal snow pushes BOTH sides >= 0.14. If massive thermal noise saturates `isClickColumn`
+ * across almost every column (`< 6` clean columns), re-evaluates over all columns so severe snow
+ * still triggers `EchoDopplerNet-Int8 v3`.
+ */
+function estimateOffJetNoiseFloor(
+  strip: Float32Array,
+  colAt: (k: number) => number,
+  colCount: number,
+  click: readonly boolean[],
+  vMax: number,
+  span: number,
+  wallFilterMps: number,
+): number {
+  if (colCount < 8 || !(span > 1e-4)) return 0;
+  const evalPass = (skipClicks: boolean): { floor: number; colsUsed: number } => {
+    const histPos = new Uint32Array(101);
+    const histNeg = new Uint32Array(101);
+    let totPos = 0;
+    let totNeg = 0;
+    let colsUsed = 0;
+    const strideCol = Math.max(1, Math.floor(colCount / 24));
+    for (let i = 0; i < colCount; i += strideCol) {
+      if (skipClicks && click[i]) continue;
+      colsUsed++;
+      const base = colAt(i) * SPECTRAL_BINS;
+      for (let b = 0; b < SPECTRAL_BINS; b += 4) {
+        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+        if (Math.abs(vBin) <= wallFilterMps) continue;
+        const raw = strip[base + b] ?? 0;
+        const clamped = !Number.isFinite(raw) || raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
+        const idx = Math.min(100, Math.floor(clamped * 100));
+        if (vBin > 0) {
+          histPos[idx] = histPos[idx]! + 1;
+          totPos++;
+        } else {
+          histNeg[idx] = histNeg[idx]! + 1;
+          totNeg++;
+        }
+      }
+    }
+    const p10 = (hist: Uint32Array, total: number): number | null => {
+      if (total < 16) return null;
+      const target = Math.floor(total * 0.1);
+      let acc = 0;
+      for (let h = 0; h < 101; h++) {
+        acc += hist[h]!;
+        if (acc >= target) return h / 100;
+      }
+      return 1;
+    };
+    const pPos = p10(histPos, totPos);
+    const pNeg = p10(histNeg, totNeg);
+    let floor = 0;
+    if (pPos !== null && pNeg !== null) floor = Math.min(pPos, pNeg);
+    else if (pPos !== null) floor = pPos;
+    else if (pNeg !== null) floor = pNeg;
+    return { floor, colsUsed };
+  };
+
+  const pass1 = evalPass(true);
+  if (pass1.colsUsed >= 6) return pass1.floor;
+  return evalPass(false).floor;
+}
+
+/**
+ * Direct neural spectral envelope tracing powered by `EchoDopplerNet-Int8 v3` (noise- and valve-click-immune).
+ * Selects the dominant flow polarity (above vs below baseline) and returns the same `autoTrace` contract.
+ */
+export function autoTraceSpectralEnvelopeNeural(
+  strip: Float32Array,
+  cols: number,
+  displayCols: number,
+  spectral: SpectralSettings,
+  reqX0: number,
+  reqX1: number,
+): Extract<SimResponse, { kind: 'autoTrace' }> {
+  if (
+    !Number.isFinite(cols) ||
+    cols <= 0 ||
+    !Number.isFinite(reqX0) ||
+    !Number.isFinite(reqX1)
+  ) {
+    return {
+      kind: 'autoTrace',
+      velocitiesMps: [],
+      secondsPerColumn: 0,
+      x0: 0,
+      pixelsPerColumn: 1,
+    };
+  }
+  const safeDisplayCols = Number.isFinite(displayCols) && displayCols > 0 ? displayCols : cols;
+  const pixelsPerColumn = safeDisplayCols / cols;
+  const secondsShown = aseSweepDurationS(spectral.sweepSpeedMmPerS, STRIP_MM_WIDTH);
+  const spc = secondsShown / cols;
+  const c0 = Math.max(0, Math.min(cols - 1, Math.floor(reqX0 / pixelsPerColumn)));
+  const c1 = Math.max(0, Math.min(cols - 1, Math.floor(reqX1 / pixelsPerColumn)));
+  const wrapped = reqX0 > reqX1 && c0 > c1;
+  const colCount = wrapped ? cols - c0 + (c1 + 1) : Math.max(0, c1 - c0) + 1;
+  const { posMps, negMps } = inferNeuralSpectralEnvelope(strip, cols, c0, colCount, wrapped, spectral);
+  let sumPos = 0;
+  let sumNeg = 0;
+  for (let i = 0; i < colCount; i++) {
+    sumPos += posMps[i]!;
+    sumNeg -= negMps[i]!;
+  }
+  const chosen = sumPos >= sumNeg ? posMps : negMps;
+  return {
+    kind: 'autoTrace',
+    velocitiesMps: Array.from(chosen),
+    secondsPerColumn: spc,
+    x0: (c0 + 0.5) * pixelsPerColumn,
+    pixelsPerColumn,
+  };
+}
+
 export function autoTraceSpectralEnvelope(
   strip: Float32Array,
   cols: number,
@@ -357,6 +477,37 @@ export function autoTraceSpectralEnvelope(
       for (let k = a + 1; k < b; k++) velocitiesMps[k] = va + ((vb - va) * (k - a)) / (b - a);
     }
     i = b - 1;
+  }
+
+  // Automatic EchoDopplerNet-Int8 v3 fallback when elevated thermal background noise degrades threshold tracing
+  // within the model's calibrated baseline window [0.30..0.70] (clean presentSpectralColumn strips are
+  // bounded by 0.05^0.7 = 0.123 with quiet-side p10 <= 0.05, remaining 100% bit-identical).
+  const offJetFloor = estimateOffJetNoiseFloor(
+    strip,
+    colAt,
+    colCount,
+    click,
+    vMax,
+    span,
+    spectral.wallFilterMps,
+  );
+  const baseFrac = span > 1e-4 ? vMax / span : 0.5;
+  if (colCount >= 8 && offJetFloor >= 0.10 && baseFrac >= 0.30 && baseFrac <= 0.70) {
+    const neural = inferNeuralSpectralEnvelope(strip, cols, c0, colCount, wrapped, spectral);
+    let sumPos = 0;
+    let sumNeg = 0;
+    for (let i = 0; i < colCount; i++) {
+      sumPos += neural.posMps[i]!;
+      sumNeg -= neural.negMps[i]!;
+    }
+    const chosen = sumPos >= sumNeg ? neural.posMps : neural.negMps;
+    return {
+      kind: 'autoTrace',
+      velocitiesMps: Array.from(chosen),
+      secondsPerColumn: spc,
+      x0: (c0 + 0.5) * pixelsPerColumn,
+      pixelsPerColumn,
+    };
   }
 
   return {
