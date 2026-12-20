@@ -17,12 +17,14 @@ import {
   type AiBeatSummary,
   type AiBiplaneSummary,
   type AiFacSummary,
+  type AiPlaxKeypoints,
   type AiSegmentationResult,
+  type PlaxCaliperLine,
   type SectorCropBox,
 } from '@/simulator/ai/mobileEchoUnet';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/types';
-import type { SimStore } from '@/app/store';
+import { imageAiSegOn, type SimStore } from '@/app/store';
 import { canvasFont } from '../canvasFonts';
 import { computeGrayscaleBarGeometry } from './grayscaleBar';
 
@@ -350,9 +352,27 @@ export function formatAiReadout(
     return { text: header, header, metrics: [], tone: 'low' };
   }
 
-  // Non-segmented acoustic views (PLAX, PSAX Ao, Subcostal, Supraesternal): honest neural view recognition only
+  // Non-segmented acoustic views (PLAX with v4 pixel-only ASE calipers; PSAX Ao, Subcostal, Supraesternal view-only)
   if (res.segMode === 'view-only') {
     const header = `IA · ${viewLabel} · ${viewConfPct}%`;
+    const kp = res.viewClass === 'plax' ? res.plaxKeypoints : null;
+    if (kp) {
+      const mm = (cm: number) => `${Math.round(cm * 10)} mm`;
+      const metrics: string[] = [];
+      if (kp.ivsd) metrics.push(`SIV ${mm(kp.ivsd.cm)}`);
+      if (kp.lvedd) metrics.push(`VI ${mm(kp.lvedd.cm)}`);
+      if (kp.lvpwd) metrics.push(`PP ${mm(kp.lvpwd.cm)}`);
+      if (kp.lvot) metrics.push(`TSVI ${mm(kp.lvot.cm)}`);
+      if (kp.aoRoot) metrics.push(`Ao ${mm(kp.aoRoot.cm)}`);
+      if (metrics.length > 0) {
+        return {
+          text: [`IA · ${viewLabel}`, ...metrics, `${viewConfPct}%`].join(' · '),
+          header,
+          metrics,
+          tone: res.viewConfidence >= 0.75 ? 'high' : 'mid',
+        };
+      }
+    }
     return {
       text: header,
       header,
@@ -609,6 +629,160 @@ function drawAiBadge(
  * Draw real-time, strictly pixel-only MobileEchoUNet v3 multi-chamber contours & 14-view readout over the 2D sector.
  * Reads ONLY the rendered B-mode display canvas pixels (never `hud.structure` or simulator ground truth).
  */
+export interface PlaxCaliperLabelBox {
+  id: 'ivsd' | 'lvedd' | 'lvpwd' | 'lvot' | 'aoRoot';
+  text: string;
+  color: string;
+  line: PlaxCaliperLine;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Compute collision-free, sector-clamped micro-label positions for the 5 MobileEchoUNet v4 PLAX ASE
+ * calipers (`SIV`, `VI`, `PP`, `TSVI`, `Ao`). Each pill is pushed off its own dashed caliper line,
+ * keeps `TSVI` and `Ao` on opposite sides in both standard and `invertLR` orientations, clamps
+ * strictly inside `sector`, and resolves any residual box overlaps deterministically.
+ */
+export function computePlaxCaliperLabelLayouts(
+  kp: AiPlaxKeypoints,
+  sector: Pick<SimOutput['sector'], 'x' | 'y' | 'width' | 'height'>,
+  invertLR: boolean,
+  measureWidth?: (text: string) => number,
+): PlaxCaliperLabelBox[] {
+  const estWidth = measureWidth ?? ((t: string) => t.length * 6.0);
+  const h = 14;
+  const padX = 4;
+  const margin = 4;
+  const minX = sector.x + margin;
+  const maxX = sector.x + sector.width - margin;
+  const minY = sector.y + margin;
+  const maxY = sector.y + sector.height - margin;
+
+  // Determine canonical horizontal separation between LVOT and Ao Root dynamically
+  const lvotMidX = kp.lvot ? 0.5 * (kp.lvot.ax + kp.lvot.bx) : null;
+  const aoMidX = kp.aoRoot ? 0.5 * (kp.aoRoot.ax + kp.aoRoot.bx) : null;
+  const lvSign: -1 | 1 = invertLR ? 1 : -1; // toward LV apex (left in standard PLAX, right when flipped)
+  const lvotSign: -1 | 1 =
+    lvotMidX !== null && aoMidX !== null ? (lvotMidX <= aoMidX ? -1 : 1) : lvSign;
+  const aoSign: -1 | 1 = (lvotSign === -1 ? 1 : -1);
+
+  const specs: readonly {
+    id: PlaxCaliperLabelBox['id'];
+    line: PlaxCaliperLine | null;
+    label: string;
+    color: string;
+    xDir: -1 | 1;
+  }[] = [
+    { id: 'ivsd', line: kp.ivsd, label: 'SIV', color: '#34d399', xDir: lvSign },
+    { id: 'lvedd', line: kp.lvedd, label: 'VI', color: '#38bdf8', xDir: lvSign },
+    { id: 'lvpwd', line: kp.lvpwd, label: 'PP', color: '#34d399', xDir: lvSign },
+    { id: 'lvot', line: kp.lvot, label: 'TSVI', color: '#fbbf24', xDir: lvotSign },
+    { id: 'aoRoot', line: kp.aoRoot, label: 'Ao', color: '#c084fc', xDir: aoSign },
+  ];
+
+  const boxes: PlaxCaliperLabelBox[] = [];
+  for (const s of specs) {
+    const ln = s.line;
+    if (!ln) continue;
+    const len = Math.hypot(ln.bx - ln.ax, ln.by - ln.ay);
+    if (len < 3) continue;
+    const text = `${s.label} ${Math.round(ln.cm * 10)}`;
+    const w = Math.ceil(estWidth(text) + padX * 2);
+    const mx = 0.5 * (ln.ax + ln.bx);
+    const my = 0.5 * (ln.ay + ln.by);
+    // Offset cleanly beside the caliper line (half box width + 8 px clearance so it never covers the line)
+    const offset = w * 0.5 + 8;
+    const cx = mx + s.xDir * offset;
+    const x = Math.max(minX, Math.min(maxX - w, cx - w * 0.5));
+    const y = Math.max(minY, Math.min(maxY - h, my - h * 0.5));
+    boxes.push({ id: s.id, text, color: s.color, line: ln, x, y, w, h });
+  }
+
+  // Deterministic anti-overlap pass (handles tight PLAX frames where short calipers sit close together)
+  const overlaps = (a: PlaxCaliperLabelBox, b: PlaxCaliperLabelBox) =>
+    a.x < b.x + b.w + 2 && a.x + a.w + 2 > b.x && a.y < b.y + b.h + 2 && a.y + a.h + 2 > b.y;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]!;
+        const b = boxes[j]!;
+        if (!overlaps(a, b)) continue;
+        // Prefer vertical separation when horizontally aligned, keeping strictly within sector bounds
+        const pushDown = b.y >= a.y;
+        const targetY = pushDown ? a.y + a.h + 3 : a.y - b.h - 3;
+        if (targetY >= minY && targetY + b.h <= maxY) {
+          b.y = targetY;
+        } else {
+          const altY = pushDown ? a.y - b.h - 3 : a.y + a.h + 3;
+          b.y = Math.max(minY, Math.min(maxY - b.h, altY));
+        }
+      }
+    }
+  }
+  return boxes;
+}
+
+/** Paint subtle, crisp pixel-only MobileEchoUNet v4 PLAX ASE calipers (SIV, VI, PP, TSVI, Ao) over the 2D sector. */
+function drawPlaxKeypointsOverlay(
+  ctx: CanvasRenderingContext2D,
+  kp: AiPlaxKeypoints,
+  sector: SimOutput['sector'],
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(sector.x, sector.y, sector.width, sector.height);
+  ctx.clip();
+  ctx.font = canvasFont(9.5, 'mono');
+  ctx.textBaseline = 'middle';
+
+  const layouts = computePlaxCaliperLabelLayouts(kp, sector, Boolean(sector.invertLR), (t) => ctx.measureText(t).width);
+
+  for (const it of layouts) {
+    const ln = it.line;
+    const dx = ln.bx - ln.ax;
+    const dy = ln.by - ln.ay;
+    const len = Math.hypot(dx, dy);
+    const nx = -dy / len;
+    const ny = dx / len;
+    const tick = 4;
+
+    ctx.strokeStyle = it.color;
+    ctx.lineWidth = 1.45;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(ln.ax, ln.ay);
+    ctx.lineTo(ln.bx, ln.by);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    ctx.moveTo(ln.ax - nx * tick, ln.ay - ny * tick);
+    ctx.lineTo(ln.ax + nx * tick, ln.ay + ny * tick);
+    ctx.moveTo(ln.bx - nx * tick, ln.by - ny * tick);
+    ctx.lineTo(ln.bx + nx * tick, ln.by + ny * tick);
+    ctx.stroke();
+
+    ctx.fillStyle = it.color;
+    ctx.beginPath();
+    ctx.arc(ln.ax, ln.ay, 2.0, 0, Math.PI * 2);
+    ctx.arc(ln.bx, ln.by, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(8, 12, 20, 0.80)';
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(it.x, it.y, it.w, it.h, 3);
+    else ctx.rect(it.x, it.y, it.w, it.h);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = it.color;
+    ctx.fillText(it.text, it.x + it.w * 0.5, it.y + it.h * 0.5 + 0.5);
+  }
+  ctx.restore();
+}
+
 export function drawAiSegLayer(
   ctx: CanvasRenderingContext2D,
   sourceCanvas: HTMLCanvasElement | null,
@@ -616,6 +790,10 @@ export function drawAiSegLayer(
   st: SimStore,
   modality: ImagingModality,
 ): void {
+  if (!imageAiSegOn(st)) {
+    resetAiSegOverlay();
+    return;
+  }
   // Drop stale in-flight frames belonging to a previous case/session before running neural inference
   if (
     hud.acquisition &&
@@ -791,6 +969,17 @@ export function drawAiSegLayer(
       strokeSmoothLoop(ctx, contours.lvEndo, 'rgba(56, 189, 248, 0.96)', 1.9);
     }
     ctx.restore();
+  } else if (
+    res &&
+    res.viewClass === 'plax' &&
+    res.plaxKeypoints &&
+    res.viewConfidence >= 0.45 &&
+    res.crop.sx === crop.sx &&
+    res.crop.sy === crop.sy &&
+    res.crop.sw === crop.sw &&
+    res.crop.sh === crop.sh
+  ) {
+    drawPlaxKeypointsOverlay(ctx, res.plaxKeypoints, m);
   }
 
   const beat = hud.frozen ? aiState.tracker.summary(baseCtxKey) : aiState.lastBeat;
