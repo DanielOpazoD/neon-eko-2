@@ -172,7 +172,10 @@ export function paintMmodeStripColumn(
           (Math.abs(v) / scale - COLOR_VEL_ALPHA_LO) / (COLOR_VEL_ALPHA_HI - COLOR_VEL_ALPHA_LO),
         ),
       );
-      const velAlpha = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
+      const velAlphaRaw = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
+      const turbU = Math.min(1, Math.max(0, (vari - 0.18) / 0.27));
+      const turbKeep = turbU * turbU * (3 - 2 * turbU);
+      const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep;
       const darkU = Math.min(
         1,
         Math.max(0, (lum - COLOR_DARK_LUM_LO) / (COLOR_DARK_LUM_HI - COLOR_DARK_LUM_LO)),

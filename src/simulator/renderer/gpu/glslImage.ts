@@ -650,7 +650,8 @@ void main() {
         float lum = g;
         float tissuePrio = 1.0 - smoothstep(COLOR_TISSUE_PRIO_LO, COLOR_TISSUE_PRIO_HI, lum);
         float effTwp = mix(tissuePrio, 1.0, breakthrough);
-        float velAlpha = COLOR_VEL_ALPHA_BASE + (1.0 - COLOR_VEL_ALPHA_BASE) * smoothstep(COLOR_VEL_ALPHA_LO, COLOR_VEL_ALPHA_HI, abs(v) / scale);
+        float velAlphaRaw = COLOR_VEL_ALPHA_BASE + (1.0 - COLOR_VEL_ALPHA_BASE) * smoothstep(COLOR_VEL_ALPHA_LO, COLOR_VEL_ALPHA_HI, abs(v) / scale);
+        float velAlpha = mix(velAlphaRaw, 1.0, smoothstep(0.18, 0.45, vari));
         float darkT = 1.0 - smoothstep(COLOR_DARK_LUM_LO, COLOR_DARK_LUM_HI, lum);
         float effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
         float alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;

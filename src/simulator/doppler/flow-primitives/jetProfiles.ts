@@ -336,7 +336,16 @@ export function inflowJet(
   const isStenoticAv = table === tables.mitralFlowMlps && areaCm2 < 2.2;
   const tipU = isStenoticAv && zr > 5.75 ? smoothstep(5.75, 7.1, zr) : 0;
   const baseRHalf = re + Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM)) * 0.16;
-  const rHalf = tipU > 0 ? baseRHalf * (1 - 0.68 * tipU) : baseRHalf;
+  let rHalf = tipU > 0 ? baseRHalf * (1 - 0.68 * tipU) : baseRHalf;
+  // Subtle beat-periodic organic margin ripple strictly on the outer rim (rho > 0.62·rHalf, zr > 0.9 cm)
+  // breaks the geometric ruler-drawn oval silhouette of laminar inflow while leaving inner PW E/A/DT/VTI/CMM Vp invariant.
+  if (!isStenoticAv && zr > 0.9 && rho > 0.62 * rHalf) {
+    const phi = Math.atan2(dy, dx);
+    const ph2 = 2 * Math.PI * phase;
+    const edgeW = smoothstep(0.9, 2.1, zr) * smoothstep(0.62, 0.92, rho / Math.max(0.2, rHalf));
+    const ripple = 0.6 * Math.sin(2.4 * zr - ph2 + 2 * phi) + 0.4 * Math.cos(3.8 * zr - 2 * ph2 - 3 * phi + 0.8);
+    rHalf *= 1 + 0.08 * edgeW * ripple;
+  }
   const shearS = tipU > 0 ? zr * (1 - 0.62 * tipU) : zr;
   const jetShear = isStenoticAv ? MS_INFLOW_SHEAR : SLOW_SHEAR;
   if (rho >= jetReach(rHalf, shearS, jetShear)) return;

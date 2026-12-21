@@ -147,13 +147,13 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
 };
 
 /** Colour over grey inside the colour box: lets subtle chamber speckle texture breathe through. */
-export const COLOR_BLEND = 0.78;
+export const COLOR_BLEND = 0.74;
 /**
  * Extra chroma opacity inside dark anechoic blood pools (`lum <= COLOR_DARK_LUM_LO`), smoothly
  * returning to `COLOR_BLEND` over mid-gray SEC/myocardium (`lum >= COLOR_DARK_LUM_HI`).
- * Eliminates flat 22% grey wash in pitch-dark cavities while keeping crisp tissue write priority.
+ * Preserves vivid saturation inside dark chambers while letting subtle B-mode blood speckle breathe through.
  */
-export const COLOR_DARK_CHROMA_BOOST = 0.12;
+export const COLOR_DARK_CHROMA_BOOST = 0.14;
 export const COLOR_DARK_LUM_LO = 18;
 export const COLOR_DARK_LUM_HI = 56;
 /**
@@ -167,12 +167,15 @@ export const COLOR_TISSUE_PRIO_HI = 154;
 /**
  * Shared Color Doppler / CMM boundary-feathering and low-velocity opacity ramp constants,
  * single-sourced across CPU `overlayColorField`, CMM `paintMmodeStripColumn`, and GPU `GLSL_PRESENT_FRAG`.
+ * Span [0.12..0.56] covers the real post-wall-filter laminar margin (0.15–0.38 m/s at 0.66 m/s Nyquist)
+ * so slow laminar borders dissolve organically instead of forming a hard painted edge, while turbulent
+ * mosaic pixels (`variance >= 0.18`) retain full opacity even across aliased zero crossings.
  */
-export const COLOR_EDGE_W_LO = 0.18;
-export const COLOR_EDGE_W_HI = 0.82;
-export const COLOR_VEL_ALPHA_BASE = 0.54;
-export const COLOR_VEL_ALPHA_LO = 0.04;
-export const COLOR_VEL_ALPHA_HI = 0.26;
+export const COLOR_EDGE_W_LO = 0.14;
+export const COLOR_EDGE_W_HI = 0.92;
+export const COLOR_VEL_ALPHA_BASE = 0.34;
+export const COLOR_VEL_ALPHA_LO = 0.12;
+export const COLOR_VEL_ALPHA_HI = 0.56;
 
 /**
  * Base share (0..1) of the palette's variance green before high-speed (`|t| → 1`) peak tempering in `colorMap`:
