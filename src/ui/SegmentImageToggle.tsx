@@ -7,7 +7,7 @@ import type { SegmentModelChoice } from './segmentMap';
 
 /**
  * On-image teaching overlay toggles under the case title: live 2D anatomical structure labels,
- * LV 17/16 segments (decision 153), pixel-only clinical AI contours (MobileEchoUNet v4.1 + EchoNavNet v6),
+ * LV 17/16 segments (decision 153), pixel-only clinical AI contours (MobileEchoUNet v4.2 + EchoNavNet v7),
  * pixel-only 2D speckle-tracking Auto-Strain GLS (EchoFlowNet v2), and a discrete contextual 1-click
  * "+ Informe" bridge when a valid AI/Strain reading is ready.
  * Strictly hidden in exam mode, where all layers are forced off regardless of persisted preferences.
@@ -92,7 +92,7 @@ export function SegmentImageToggle() {
         className={aiOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
         aria-pressed={aiOn}
         onClick={() => setUi({ imageAiSeg: !aiOn })}
-        data-tip="IA clínica local (MobileEchoUNet v4.1 + EchoNavNet v6): reconoce 13 vistas, segmenta 5 cavidades, mide PLAX en TD/MS, calcula FEbi/LAVI y guía la sonda en 13 vistas solo desde píxeles 2D"
+        data-tip="IA clínica local (MobileEchoUNet v4.2 + EchoNavNet v7): reconoce 13 vistas, segmenta 5 cavidades, mide PLAX en TD/MS, calcula FEbi/LAVI y guía la sonda en Analítica y TC 4D solo desde píxeles 2D"
       >
         <IconAiContours size={13} />
         IA
