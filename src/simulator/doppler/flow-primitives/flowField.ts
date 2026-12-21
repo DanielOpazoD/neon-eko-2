@@ -55,6 +55,7 @@ import {
   LVOT_OBSTRUCTION_T,
   pulmonaryVeinPeaks,
   sampleLvDiastolicVortex,
+  sampleRvDiastolicVortex,
   SLOW_SHEAR,
   solveInflowWave,
   type FlowSample,
@@ -63,7 +64,13 @@ import {
   INFLOW_TAIL_FADE_MAX_S,
 } from './jetProfiles';
 import { samplePulmonaryVeins } from './pulmonaryVeinsFlow';
-import { mitralRegurgitantOrigin, mrJetInitialDirection, sampleRegurgitantJets } from './regurgitantJets';
+import {
+  jetRadiusEddy,
+  jetVelocityEddy,
+  mitralRegurgitantOrigin,
+  mrJetInitialDirection,
+  sampleRegurgitantJets,
+} from './regurgitantJets';
 import {
   prepareClutterContext,
   RA_VESTIBULE_CM,
@@ -382,28 +389,64 @@ export function sampleTrFlow(
       ? 0.16
       : 0.26 * (1 - 0.055 * Math.min(4, expandAlong));
     const Rj = (isTraceTr ? r0 : rVc) + expandAlong * spreadSlope;
-    const rHalf = 0.84 * Rj;
+    // Shear-layer eddy modulation on significant TR strictly past dzj > 0.50 cm so VC neck & CW peak stay exact
+    const shearRamp = isTraceTr ? 0 : smoothstep(0.5, 1.4, dzj);
+    const distalPinch = isTraceTr ? 1 : 1 - 0.07 * smoothstep(3.2, maxReach, dzj);
+    let phi = 0;
+    let rHalf = 0.84 * Rj * distalPinch;
+    if (shearRamp > 0) {
+      phi = rhoJet > 1e-5 ? Math.atan2(dy, x - centerX) : 0;
+      rHalf *= 1 + 0.16 * shearRamp * jetRadiusEddy(dzj, phase, phi);
+    }
     if (rhoJet < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
+      const rhoNorm = rhoJet / Math.max(0.08, rHalf);
       const prof = jetProfile(rhoJet, rHalf, expandAlong, FAST_JET_SHEAR);
-      const decay =
-        freeJetCentreline(dzj, 2 * rVc) * fadeOut(dzj, fadeStart, maxReach);
-      const v = vmax * prof * decay;
-      const tx = septalBend * bendProgress;
-      const tz = -Math.sqrt(Math.max(0, 1 - tx * tx));
-      out.vx += tx * v;
-      out.vz += tz * v;
-      const neckBlend = isTraceTr ? 1 : smoothstep(0.15, 0.7, dzj);
-      const baseTurb =
-        (isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.25)) * (0.4 + 0.6 * neckBlend);
-      const rawDisp =
-        baseTurb +
-        (isTraceTr ? 0.08 : 0.22 * neckBlend) *
-          Math.min(1, rhoJet / Math.max(0.08, Rj));
-      // Keep the ventricular-side leaflet tenting pocket (RvCavity) laminar inside the vena contracta
-      // before post-orifice turbulent mixing erupts in the RA receiving chamber.
-      const disp = structure === Structure.RvCavity ? Math.min(rawDisp, 0.08) : rawDisp;
-      out.dispersion = Math.max(out.dispersion, disp);
-      out.present = 1;
+      const centreDecay = freeJetCentreline(dzj, 2 * rVc);
+      const centreSpeed = vmax * centreDecay * fadeOut(dzj, fadeStart, maxReach);
+      // Parabolic rounded distal plume taper (eliminates flat horizontal cutoff on deep RA TR jets)
+      const rPar = Math.min(1, rhoNorm);
+      const alongEff = isTraceTr ? dzj : dzj + 0.5 * shearRamp * rPar * rPar;
+      const decay = centreDecay * fadeOut(alongEff, fadeStart, maxReach);
+      const vBase = vmax * prof * decay;
+      if (vBase > 1e-4) {
+        let v = vBase;
+        if (shearRamp > 0 && rhoNorm > 0.05) {
+          const offCore = smoothstep(0.05, 0.35, rhoNorm);
+          const shearLayer = smoothstep(0.92, 0.55, prof);
+          if (shearLayer > 0) {
+            const eddyV = jetVelocityEddy(dzj, phase, phi, rhoNorm);
+            const mod =
+              1 + 0.2 * shearRamp * offCore * shearLayer * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
+            v = Math.min(centreSpeed, vBase * mod);
+          }
+        }
+        const tx = septalBend * bendProgress;
+        const tz = -Math.sqrt(Math.max(0, 1 - tx * tx));
+        out.vx += tx * v;
+        out.vz += tz * v;
+        const neckBlend = isTraceTr ? 1 : smoothstep(0.15, 0.7, dzj);
+        const trTurb = isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.25);
+        const baseTurb = trTurb * (0.4 + 0.6 * neckBlend);
+        const rawDisp =
+          baseTurb +
+          (isTraceTr ? 0.08 : 0.22 * neckBlend) *
+            Math.min(1, rhoJet / Math.max(0.08, Rj));
+        // Keep the ventricular-side leaflet tenting pocket (RvCavity) laminar inside the vena contracta
+        // before post-orifice turbulent mixing erupts in the RA receiving chamber.
+        const disp = structure === Structure.RvCavity ? Math.min(rawDisp, 0.08) : rawDisp;
+        out.dispersion = Math.max(out.dispersion, disp);
+        // Developing shear-layer spectral broadening in RA receiving chamber (mirroring MR & AR)
+        if (!isTraceTr && structure !== Structure.RvCavity) {
+          const diameter = 2 * rVc;
+          const shear = smoothstep(0, 2 * diameter, expandAlong);
+          if (shear > 0 && trTurb > 0) {
+            const variance = Math.min(1, 2 * trTurb) * shear * vBase * Math.max(0, centreSpeed - vBase);
+            const correlatedShare = smoothstep(0, trTurb * centreSpeed, vBase);
+            out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, Math.sqrt(variance * correlatedShare));
+          }
+        }
+        out.present = 1;
+      }
     }
   } else if (dz > 0 && allowTrPisa && !isTraceTr) {
     // True 3D hemispheric TR PISA on the RV side: v(d) = Q_TR / (2·π·d²·100), radial vectors toward orifice
@@ -888,6 +931,20 @@ export function sampleFlow(
       out,
       tvFadeCapPhase,
     );
+    if (zrTv > 0.25 && (structure === undefined || structure === Structure.RvCavity)) {
+      sampleRvDiastolicVortex(
+        tables,
+        phase,
+        x,
+        y,
+        z,
+        p.tvCenter.z + hp.tvZ,
+        Math.max(4.5, hp.lengthNow * 0.82),
+        p.tvCenter,
+        p.tvAreaCm2,
+        out,
+      );
+    }
   }
 
   // ---- RVOT / pulmonary trunk & branches (systolic ejection + diastolic PR) ----

@@ -149,6 +149,14 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
 /** Colour over grey inside the colour box: lets subtle chamber speckle texture breathe through. */
 export const COLOR_BLEND = 0.78;
 /**
+ * Extra chroma opacity inside dark anechoic blood pools (`lum <= COLOR_DARK_LUM_LO`), smoothly
+ * returning to `COLOR_BLEND` over mid-gray SEC/myocardium (`lum >= COLOR_DARK_LUM_HI`).
+ * Eliminates flat 22% grey wash in pitch-dark cavities while keeping crisp tissue write priority.
+ */
+export const COLOR_DARK_CHROMA_BOOST = 0.12;
+export const COLOR_DARK_LUM_LO = 18;
+export const COLOR_DARK_LUM_HI = 56;
+/**
  * Clinical tissue write-priority luminance window (0..255), shared between CPU `overlayColorField`,
  * Color M-mode `paintMmodeStripColumn`, and GPU `GLSL_PRESENT_FRAG`. Keeps full color over dark blood
  * (`lum <= LO`) while letting bright valve cusps, calcified leaflets, and crisp endocardium cut cleanly
@@ -197,21 +205,27 @@ export function colorMap(
   const negSpan = Math.max(1e-3, scale - baselineShift);
   const t = v >= 0 ? Math.min(1, v / posSpan) : -Math.min(1, -v / negSpan);
   const a = Math.abs(t);
-  const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * Math.min(1, a * M.DOMINANT_GAIN);
-  const hotTip = Math.min(1, Math.max(0, (a - 0.72) / 0.28));
+  // Smooth C1 dominant saturation curve: velvety dark crimson/midnight navy near baseline,
+  // rounding organically to full ruby/cobalt without a hard slope corner at 1 / DOMINANT_GAIN.
+  const uDom = Math.min(1, a * M.DOMINANT_GAIN);
+  const domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3 - 2 * uDom));
+  const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * domFactor;
+  // C2 smootherstep (6u^5 - 15u^4 + 10u^3) green highlight onset: eliminates the sharp Mach-band
+  // kink at GREEN_KNEE while keeping low/mid laminar speeds pure crimson/royal-blue and preserving
+  // rich gold-yellow / electric-cyan Nyquist peaks across all four palettes.
+  const gStart = Math.max(0.16, M.GREEN_KNEE - 0.14);
+  const gSpan = Math.max(0.15, Math.min(1 - gStart, 1 / Math.max(0.5, M.GREEN_GAIN) + 0.16));
+  const gU = Math.min(1, Math.max(0, (a - gStart) / gSpan));
+  const gCurve = gU * gU * gU * (gU * (gU * 6 - 15) + 10);
+  const ht = Math.min(1, Math.max(0, (a - 0.72) / 0.28));
+  const hotTip = ht * ht * (3 - 2 * ht);
   if (t >= 0) {
     out[0] = dominant;
-    out[1] = Math.min(
-      255,
-      M.GREEN_BASE_TOWARD + M.GREEN_RANGE_TOWARD * Math.max(0, a - M.GREEN_KNEE) * M.GREEN_GAIN,
-    );
+    out[1] = Math.min(255, M.GREEN_BASE_TOWARD + M.GREEN_RANGE_TOWARD * gCurve);
     out[2] = Math.min(255, M.QUIET + M.QUIET_BOOST_TOWARD * hotTip);
   } else {
     out[0] = Math.min(255, M.QUIET + M.QUIET_BOOST_AWAY * hotTip);
-    out[1] = Math.min(
-      255,
-      M.GREEN_BASE_AWAY + M.GREEN_RANGE_AWAY * Math.max(0, a - M.GREEN_KNEE) * M.GREEN_GAIN,
-    );
+    out[1] = Math.min(255, M.GREEN_BASE_AWAY + M.GREEN_RANGE_AWAY * gCurve);
     out[2] = dominant;
   }
   const gBase = showVariance ? colorVarianceBlend(variance, palette) : 0;
@@ -232,6 +246,9 @@ export function colorMapDefinesGlsl(): string {
   return [
     ...Object.entries(COLOR_MAP).map(([k, v]) => `#define CM_${k} ${glslFloat(v)}`),
     `#define COLOR_BLEND ${glslFloat(COLOR_BLEND)}`,
+    `#define COLOR_DARK_CHROMA_BOOST ${glslFloat(COLOR_DARK_CHROMA_BOOST)}`,
+    `#define COLOR_DARK_LUM_LO ${glslFloat(COLOR_DARK_LUM_LO)}`,
+    `#define COLOR_DARK_LUM_HI ${glslFloat(COLOR_DARK_LUM_HI)}`,
     `#define COLOR_TISSUE_PRIO_LO ${glslFloat(COLOR_TISSUE_PRIO_LO)}`,
     `#define COLOR_TISSUE_PRIO_HI ${glslFloat(COLOR_TISSUE_PRIO_HI)}`,
     `#define COLOR_EDGE_W_LO ${glslFloat(COLOR_EDGE_W_LO)}`,
@@ -284,11 +301,18 @@ ${branches}
   float negSpan = max(1e-3, scale - baselineShift);
   float t = v >= 0.0 ? min(1.0, v / posSpan) : -min(1.0, -v / negSpan);
   float a = abs(t);
-  float dominant = domBase + domRange * min(1.0, a * domGain);
-  float hotTip = clamp((a - 0.72) / 0.28, 0.0, 1.0);
+  float uDom = min(1.0, a * domGain);
+  float domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3.0 - 2.0 * uDom));
+  float dominant = domBase + domRange * domFactor;
+  float gStart = max(0.16, gKnee - 0.14);
+  float gSpan = max(0.15, min(1.0 - gStart, 1.0 / max(0.5, gGain) + 0.16));
+  float gU = clamp((a - gStart) / gSpan, 0.0, 1.0);
+  float gCurve = gU * gU * gU * (gU * (gU * 6.0 - 15.0) + 10.0);
+  float ht = clamp((a - 0.72) / 0.28, 0.0, 1.0);
+  float hotTip = ht * ht * (3.0 - 2.0 * ht);
   vec3 c = t >= 0.0
-    ? vec3(dominant, min(255.0, gBaseT + gRangeT * max(0.0, a - gKnee) * gGain), min(255.0, quiet + qBoostT * hotTip))
-    : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA + gRangeA * max(0.0, a - gKnee) * gGain), dominant);
+    ? vec3(dominant, min(255.0, gBaseT + gRangeT * gCurve), min(255.0, quiet + qBoostT * hotTip))
+    : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA + gRangeA * gCurve), dominant);
   if (showVariance && variance > varMin) {
     float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);
     float g = min(1.0, (variance - varMin) * varGain) * (1.0 - 0.45 * peakKeep);

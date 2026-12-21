@@ -14,6 +14,11 @@ import {
   CLUTTER_JITTER_RAD,
   CLUTTER_SIGMA_V_MPS,
   COLOR_PACKET,
+  COLOR_PSF_GRID_FLOOR,
+  COLOR_PSF_SIGMA_L0_CM,
+  COLOR_PSF_SIGMA_L_SLOPE,
+  COLOR_PSF_SIGMA_R_CM,
+  COLOR_PSF_STEER_BROADEN,
   KASAI_LIN_BASIS,
   KASAI_QUAD_BASIS,
   LAMINAR_DECORRELATION,
@@ -74,6 +79,11 @@ export function dopplerDefinesGlsl(): string {
     `#define NOISE_COHERENCE ${glslFloat(NOISE_COHERENCE)}`,
     `#define NOISE_POWER_GATE ${glslFloat(NOISE_POWER_GATE)}`,
     `#define LAMINAR_DECORRELATION ${glslFloat(LAMINAR_DECORRELATION)}`,
+    `#define COLOR_PSF_SIGMA_R_CM ${glslFloat(COLOR_PSF_SIGMA_R_CM)}`,
+    `#define COLOR_PSF_SIGMA_L0_CM ${glslFloat(COLOR_PSF_SIGMA_L0_CM)}`,
+    `#define COLOR_PSF_SIGMA_L_SLOPE ${glslFloat(COLOR_PSF_SIGMA_L_SLOPE)}`,
+    `#define COLOR_PSF_STEER_BROADEN ${glslFloat(COLOR_PSF_STEER_BROADEN)}`,
+    `#define COLOR_PSF_GRID_FLOOR ${glslFloat(COLOR_PSF_GRID_FLOOR)}`,
     spatiotemporalDefinesGlsl(),
     colorGainNoiseDefinesGlsl(),
     `const float KASAI_LIN_BASIS[COLOR_PACKET] = float[COLOR_PACKET](${linBasisLiterals});`,
@@ -414,6 +424,10 @@ precision highp sampler2D;
 uniform sampler2D uCorr;     // Pass D1 output: filtered moments, positive input power for blood or negative for clutter
 uniform sampler2D uHist;     // Previous ping-pong circular phasor history (RGBA16F)
 uniform ivec4 uBoxBounds;    // (siMin, liMin, siMax, liMax) inclusive
+uniform int uSamples;
+uniform int uLines;
+uniform float uDepthCm;
+uniform float uSectorRad;
 uniform float uScaleMps;
 uniform float uBaselineMps;
 uniform float uGainLin;
@@ -479,22 +493,45 @@ void main() {
   float vEstimate = 0.0;
   float variance = 0.0;
 
-  // 3x3 binomial [1 2 1] resolution-cell averaging strictly within the same class (positive blood energy, negative clutter flag)
+  // Physical depth- and steering-aware fundamental Color Doppler autocorrelation PSF on a fixed
+  // deterministic 3x5 stencil with line-of-sight blocking across intervening tissue/invalid cells
+  // (exact mirror of CPU kasaiEstimate; zero float32 tap-count cliffs and zero cross-valve bleed).
   float sumR0 = 0.0;
   float sumInputPower = 0.0;
   float sumR1r = 0.0;
   float sumR1i = 0.0;
   float wSum = 0.0;
+  float drCm = uDepthCm / float(max(1, uSamples));
+  float dTheta = uSectorRad / float(max(1, uLines));
+  float rCm = (float(si) + 0.5) * drCm;
+  float theta = -0.5 * uSectorRad + (float(li) + 0.5) * dTheta;
+  float steerFactor = 1.0 + COLOR_PSF_STEER_BROADEN * (1.0 / max(0.75, cos(theta)) - 1.0);
+  float dlCm = max(0.03, rCm * dTheta);
+  float effSigmaRCm = max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * drCm);
+  float sigmaLCm = max((COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * rCm) * steerFactor, COLOR_PSF_GRID_FLOOR * dlCm);
+  float inv2Sr2 = 0.5 / (effSigmaRCm * effSigmaRCm);
+  float inv2Sl2 = 0.5 / (sigmaLCm * sigmaLCm);
+  float centerSign = sign(center.a);
   for (int dl = -1; dl <= 1; dl++) {
     int ll = li + dl;
     if (ll < uBoxBounds.y || ll > uBoxBounds.w) continue;
-    float wl = (dl == 0) ? 2.0 : 1.0;
-    for (int ds = -1; ds <= 1; ds++) {
+    float distL = float(dl) * dlCm;
+    float wl = exp(-distL * distL * inv2Sl2);
+    bool beamCenterOk = (dl == 0) || (sign(texelFetch(uCorr, ivec2(si, ll), 0).a) == centerSign);
+    for (int ds = -2; ds <= 2; ds++) {
       int ss = si + ds;
       if (ss < uBoxBounds.x || ss > uBoxBounds.z) continue;
+      if (ds == -2) {
+        if (!beamCenterOk || sign(texelFetch(uCorr, ivec2(si - 1, ll), 0).a) != centerSign) continue;
+      } else if (ds == 2) {
+        if (!beamCenterOk || sign(texelFetch(uCorr, ivec2(si + 1, ll), 0).a) != centerSign) continue;
+      } else if (dl != 0 && ds != 0 && !beamCenterOk) {
+        if (sign(texelFetch(uCorr, ivec2(ss, li), 0).a) != centerSign) continue;
+      }
       vec4 tap = texelFetch(uCorr, ivec2(ss, ll), 0);
-      if (sign(tap.a) != sign(center.a)) continue;
-      float wt = wl * ((ds == 0) ? 2.0 : 1.0);
+      if (sign(tap.a) != centerSign) continue;
+      float distS = float(ds) * drCm;
+      float wt = wl * exp(-distS * distS * inv2Sr2);
       sumR0 += wt * tap.r;
       sumInputPower += wt * tap.a;
       sumR1r += wt * tap.g;

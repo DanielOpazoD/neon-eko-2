@@ -243,7 +243,7 @@ export class FrameCompositor {
       else scanConvertLut(display, this.lut, sectorRgba, tintMap);
       if (colorVel && colorVar) {
         const tOv = performance.now();
-        overlayColorField(sectorRgba, this.lut, colorVel, colorVar, colorSettings, colorPower);
+        overlayColorField(sectorRgba, this.lut, colorVel, colorVar, colorSettings, colorPower, tintMap, display);
         ctx.timing.overlayColorMs = performance.now() - tOv;
       }
     }

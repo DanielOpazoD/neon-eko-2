@@ -13,6 +13,9 @@ import type { PolarFrame } from '@/simulator/renderer/types';
 import { LUT_EDGE_COV_MAX, type ScanLut } from '@/simulator/renderer/scanConvert';
 import {
   COLOR_BLEND,
+  COLOR_DARK_CHROMA_BOOST,
+  COLOR_DARK_LUM_HI,
+  COLOR_DARK_LUM_LO,
   COLOR_EDGE_W_HI,
   COLOR_EDGE_W_LO,
   COLOR_PALETTE_DEFAULT,
@@ -24,6 +27,7 @@ import {
   colorMap,
   type ColorPaletteId,
 } from '@/simulator/renderer/postprocess/colorMap';
+import { untintGreenLuminance, type TintMapId } from '@/simulator/renderer/postprocess/tintMap';
 import {
   CLUTTER_BLOOD_RATIO_POW,
   CLUTTER_JITTER_RAD,
@@ -483,6 +487,7 @@ export function computeColorField(
           s.wallFilterMps,
           estimate,
           cellClass,
+          { samples, lines, depthCm, sectorRad },
         )
       : null;
 
@@ -638,6 +643,8 @@ export function overlayColorField(
   variance: Float32Array,
   c: ColorSettings,
   power?: Float32Array,
+  tintMap?: TintMapId,
+  polarGray?: Uint8Array | Uint8ClampedArray,
 ): void {
   const rgb: [number, number, number] = [0, 0, 0];
   const S = lut.samples;
@@ -746,9 +753,21 @@ export function overlayColorField(
     const b0 = rgba[o + 2] ?? 0;
     const covQ = lut.edgeCov ? lut.edgeCov[p]! : LUT_EDGE_COV_MAX;
     const edgeCov = covQ >= LUT_EDGE_COV_MAX ? 1 : covQ / LUT_EDGE_COV_MAX;
-    const rawLum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
-    // Un-premultiply B-mode luminance on AA sector rim pixels so bright edge walls preserve TWP.
-    const lum = covQ < LUT_EDGE_COV_MAX && edgeCov > 0 ? rawLum / edgeCov : rawLum;
+    // Pre-tint, pre-AA grayscale luminance matching GPU GLSL_PRESENT_FRAG (`float lum = g;`):
+    // use exact pre-AA polar grayscale when available on AA sector rims or non-gray tints,
+    // falling back to lossless untintGreenLuminance / Rec.601 luminance for standalone callers.
+    const lum =
+      polarGray && (covQ < LUT_EDGE_COV_MAX || (tintMap && tintMap !== 'gray'))
+        ? w00 * (polarGray[i0] ?? 0) +
+          w10 * (polarGray[i0 + dl] ?? 0) +
+          w01 * (polarGray[i0 + ds] ?? 0) +
+          w11 * (polarGray[i0 + dl + ds] ?? 0)
+        : tintMap && tintMap !== 'gray'
+          ? untintGreenLuminance(covQ < LUT_EDGE_COV_MAX && edgeCov > 0 ? g0 / edgeCov : g0, tintMap)
+          : (() => {
+              const rawLum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+              return covQ < LUT_EDGE_COV_MAX && edgeCov > 0 ? rawLum / edgeCov : rawLum;
+            })();
     // Clinical tissue write priority: full color over dark blood pool, smoothly dropping to 0 on bright
     // endocardium/valves, relaxed only when real clutter flash or extreme overgain carries breakthrough > 0.
     const tpU = Math.min(
@@ -763,7 +782,15 @@ export function overlayColorField(
       Math.max(0, (Math.abs(v) / scale - COLOR_VEL_ALPHA_LO) / (COLOR_VEL_ALPHA_HI - COLOR_VEL_ALPHA_LO)),
     );
     const velAlpha = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
-    const alpha = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
+    // Dark-cavity chroma boost: deep anechoic blood pools render with crisp Vivid/EPIQ saturation while
+    // smoothly relaxing to COLOR_BLEND over mid-gray SEC/tissue so subtle speckle breathes through.
+    const darkU = Math.min(
+      1,
+      Math.max(0, (lum - COLOR_DARK_LUM_LO) / (COLOR_DARK_LUM_HI - COLOR_DARK_LUM_LO)),
+    );
+    const darkT = 1 - darkU * darkU * (3 - 2 * darkU);
+    const effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
+    const alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
     // Premultiplied AA composition over black: edgeCov * (alpha * C + (1 - alpha) * B) = (alpha * edgeCov) * C + (1 - alpha) * (edgeCov * B)
     const colorBlend = alpha * edgeCov;
     const inv = 1 - alpha;

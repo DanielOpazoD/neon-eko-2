@@ -291,7 +291,8 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     if (frame.acquisition.modality === 'color') {
       ctx.prepareFrozenColor(frame);
       if (frame.colorVel && frame.colorVar) overlayColorField(rgba, lut, frame.colorVel, frame.colorVar,
-        resolveFrozenColorSettings(frame.acquisition.color, ctx.input.color), frame.colorPower ?? undefined);
+        resolveFrozenColorSettings(frame.acquisition.color, ctx.input.color), frame.colorPower ?? undefined,
+        ctx.input.settings.tintMap, frame.display);
     }
     return { kind: req.kind, rgba };
   }

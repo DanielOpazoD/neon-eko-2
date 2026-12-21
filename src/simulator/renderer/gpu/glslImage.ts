@@ -646,12 +646,14 @@ void main() {
         float baseline = uColorMap.z;
         float v = baseline + (scale / 3.141592653589793) * ((abs(ph.x) + abs(ph.y) > 1e-12) ? atan(ph.y, ph.x) : 0.0);
         float edgeAlpha = smoothstep(COLOR_EDGE_W_LO, COLOR_EDGE_W_HI, wSum);
-        float rawLum = dot(rgb, vec3(0.299, 0.587, 0.114));
-        float lum = (covQ < 31u && edgeCov > 0.0) ? rawLum / edgeCov : rawLum;
+        // Pre-tint, pre-AA grayscale luminance so TWP and dark-cavity chroma stay invariant to tintMap and sector-rim coverage.
+        float lum = g;
         float tissuePrio = 1.0 - smoothstep(COLOR_TISSUE_PRIO_LO, COLOR_TISSUE_PRIO_HI, lum);
         float effTwp = mix(tissuePrio, 1.0, breakthrough);
         float velAlpha = COLOR_VEL_ALPHA_BASE + (1.0 - COLOR_VEL_ALPHA_BASE) * smoothstep(COLOR_VEL_ALPHA_LO, COLOR_VEL_ALPHA_HI, abs(v) / scale);
-        float alpha = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
+        float darkT = 1.0 - smoothstep(COLOR_DARK_LUM_LO, COLOR_DARK_LUM_HI, lum);
+        float effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
+        float alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
         rgb = floor(colorMap(v, scale, vari, uColorMap.y > 0.5, baseline, uColorPalette) * (alpha * edgeCov) + rgb * (1.0 - alpha) + 0.5);
       }
     }
