@@ -44,7 +44,7 @@ import {
   type ProbeControl,
 } from '@/simulator/probe/pose';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
-import type { AnatomyChoice, ImageFormationChoice } from '@/simulator/core/protocol';
+import { isVolumeAnatomy, type AnatomyChoice, type ImageFormationChoice } from '@/simulator/core/protocol';
 
 export interface BackendComparison {
   error?: string;
@@ -198,16 +198,25 @@ export async function compareExperimentalBackends(
     REST_PATIENT,
   );
   let s: Scene = scene;
-  if (anatomy === 'rodero') {
+  if (isVolumeAnatomy(anatomy)) {
     const lib = await import('@/simulator/core/roderoHeart');
-    const vol = await lib.loadRoderoVolume(async (path) => {
+    const fetchAsset = async (path: string) => {
       const r = await fetch(`${import.meta.env.BASE_URL}${path}`);
       if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
       return r.arrayBuffer();
-    });
+    };
+    const vol =
+      anatomy === 'ct4d'
+        ? await lib.loadCt4dVolume(fetchAsset, lib.selectCt4dAssetId(heart.anatomy))
+        : await lib.loadRoderoVolume(fetchAsset);
     const c = loadCaseById(caseId);
     const ed = computeHeartPose(heart, cycleStateAt(buildCaseModels(c, REST_PATIENT).tables, 0));
-    const vh = lib.volumeHeart(vol, heart, ed);
+    const isCt4d = anatomy === 'ct4d';
+    const vh = lib.volumeHeart(vol, heart, ed, {
+      remodelLv: isCt4d,
+      subVoxelSdf: isCt4d,
+      regionalMotion: isCt4d,
+    });
     s = {
       ...s,
       heartClassifier: vh.classifier({

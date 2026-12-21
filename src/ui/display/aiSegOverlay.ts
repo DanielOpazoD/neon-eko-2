@@ -928,11 +928,12 @@ export function drawAiSegLayer(
     resetAiSegOverlay();
     return;
   }
-  // Drop stale in-flight frames belonging to a previous case/session before running neural inference
+  // Drop stale in-flight frames belonging to a previous case/session/anatomy before running neural inference
   if (
     hud.acquisition &&
     ((hud.acquisition.caseId !== undefined && hud.acquisition.caseId !== st.caseId) ||
-      (hud.acquisition.sessionEpoch !== undefined && hud.acquisition.sessionEpoch !== st.sessionEpoch))
+      (hud.acquisition.sessionEpoch !== undefined && hud.acquisition.sessionEpoch !== st.sessionEpoch) ||
+      (hud.acquisition.anatomy !== undefined && hud.acquisition.anatomy !== st.anatomy))
   ) {
     resetAiSegOverlay();
     return;
@@ -1132,9 +1133,10 @@ export function drawAiSegLayer(
       aiState.lastFac = null;
     }
 
-    // Publish valid live snapshot for the 1-click "+ Informe" bridge (strictly excluded in exam, preset glide & foreshortened apex)
-    if (st.mode !== 'exam' && modality === '2d' && !st.presetAnim) {
-      const reportStudyKey = `${st.caseId}|${st.sessionEpoch}|${st.anatomy}`;
+    // Publish valid live snapshot for the 1-click "+ Informe" bridge (strictly excluded in exam, preset glide & anatomy mismatch)
+    const frameAnatomy = hud.acquisition?.anatomy ?? st.anatomy;
+    if (st.mode !== 'exam' && modality === '2d' && !st.presetAnim && frameAnatomy === st.anatomy) {
+      const reportStudyKey = `${st.caseId}|${st.sessionEpoch}|${frameAnatomy}`;
       if (res.viewClass === 'plax' && res.viewConfidence >= 0.55) {
         clearLiveAiSnapshot('chambers');
         const pb = aiState.lastPlaxBeat;

@@ -1,9 +1,8 @@
 import { v3 } from '@/core/vec3';
-import type { AnatomyChoice } from '@/simulator/core/protocol';
-import type { HeartPose } from '@/simulator/anatomy/heartPose';
-import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
+import { isVolumeAnatomy, type AnatomyChoice } from '@/simulator/core/protocol';
+import type { LabelVolume, VolumeHeart } from '@/simulator/anatomy/volumeHeart';
 import type { CaseDefinition } from '@/cases/schema';
-import { buildHeartFrame, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
+import { buildHeartFrame, computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { buildHeartMeshes, type MeshGroup } from '@/simulator/anatomy/heartMesh';
@@ -220,6 +219,7 @@ export function createHeartMeshWorkerHandler(
   let activeAnatomy: AnatomyChoice | undefined;
   let pendingPatient: PatientState | null = null;
   let buildToken = 0;
+  const volumeCache = new Map<string, LabelVolume>();
 
   async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: MeshRequest): Promise<void> {
     const myToken = ++buildToken;
@@ -231,12 +231,33 @@ export function createHeartMeshWorkerHandler(
     const { heart: caseHeart, thorax, tables } = buildCaseModels(caseDef, patient);
     const caseEd = computeHeartPose(caseHeart, cycleStateAt(tables, 0));
     let ct: VolumeHeart | undefined;
-    if (anatomy === 'rodero') {
-      const [{ loadRoderoVolume, fetchFromAppBase }, { volumeHeart }] = await Promise.all([
-        import('@/simulator/anatomy/roderoAsset'),
-        import('@/simulator/anatomy/volumeHeart'),
-      ]);
-      ct = volumeHeart(await loadRoderoVolume(fetchFromAppBase), caseHeart, caseEd);
+    if (isVolumeAnatomy(anatomy)) {
+      // Immediately post a preliminary analytic NavigatorModel (<10 ms) so the 3D torso, ribs,
+      // probe, acoustic fan and ghost heart appear right away instead of sitting blank black
+      // while the 1 mm CT volume loads and binds (Ronda 75).
+      post(buildNavigatorModel(caseId, caseHeart, thorax, 0, undefined));
+      const [{ loadCt4dVolume, loadRoderoVolume, fetchFromAppBase }, { selectCt4dAssetId }, { volumeHeart }] =
+        await Promise.all([
+          import('@/simulator/anatomy/roderoAsset'),
+          import('@/simulator/anatomy/ct4dManifest'),
+          import('@/simulator/anatomy/volumeHeart'),
+        ]);
+      const assetKey = anatomy === 'ct4d' ? selectCt4dAssetId(caseHeart.anatomy) : 'rodero-mean';
+      let vol = volumeCache.get(assetKey);
+      if (!vol) {
+        vol =
+          assetKey === 'rodero-mean'
+            ? await loadRoderoVolume(fetchFromAppBase)
+            : await loadCt4dVolume(fetchFromAppBase, assetKey);
+        volumeCache.set(assetKey, vol);
+      }
+      if (myToken !== buildToken) return;
+      const isCt4d = anatomy === 'ct4d';
+      ct = volumeHeart(vol, caseHeart, caseEd, {
+        remodelLv: isCt4d,
+        subVoxelSdf: isCt4d,
+        regionalMotion: isCt4d,
+      });
     }
     if (myToken !== buildToken) return;
     const heart = ct?.referenceHeart ?? caseHeart;

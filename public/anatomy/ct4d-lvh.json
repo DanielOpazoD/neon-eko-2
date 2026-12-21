@@ -1,0 +1,57 @@
+{
+ "id": "ct4d-lvh",
+ "source": "Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851. Real healthy human CT Mesh 02 (Zenodo 4590294, thick-walled hypertrophic 4-chamber anatomy).",
+ "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Derived: 1 mm voxelised 4-chamber label volume matching src/simulator/anatomy/volumeHeart.ts.",
+ "units": "mm, mesh (CT, LPS) coordinates",
+ "voxelMm": 1,
+ "origin": [
+  -4.0139241218566895,
+  -4.026731967926025,
+  -3.941586971282959
+ ],
+ "dims": [
+  148,
+  126,
+  139
+ ],
+ "landmarks": {
+  "mitral": [
+   75.0177375866006,
+   79.44989361643437,
+   56.49976449493039
+  ],
+  "tricuspid": [
+   36.494466547718744,
+   48.10240043683987,
+   46.09373774762961
+  ],
+  "aortic": [
+   62.568065125455135,
+   65.90203147293418,
+   77.25016930111848
+  ],
+  "pulmonary": [
+   78.90425769632513,
+   48.193975102781046,
+   104.80184737215139
+  ],
+  "apex": [
+   126.58508577913341,
+   17.713367041974966,
+   14.442076395053675
+  ]
+ },
+ "morphometry": {
+  "EDV_LV_ml": 128.6,
+  "Myo_LV_ml": 202.2,
+  "EDV_RV_ml": 178.0,
+  "Myo_RV_ml": 57.8,
+  "EDV_LA_ml": 56.6,
+  "EDV_RA_ml": 91.9,
+  "Ao_root_ml": 47.6,
+  "PA_trunk_ml": 2.3,
+  "LV_length_mm": 90.8,
+  "myo_to_edv_ratio": 1.572,
+  "rv_to_lv_ratio": 1.384
+ }
+}

@@ -5,6 +5,7 @@
  * `rodero-asset.ts`. Fetched only when the experimental anatomy is chosen; the fetch is the caller's (the worker's
  * `fetch`, the tests' file system).
  */
+import { CT4D_MANIFEST, type Ct4dAssetId } from './ct4dManifest';
 import { decodeLabelRuns } from './labelVolumeCodec';
 import type { LabelVolume, LabelVolumeHeader } from './volumeHeart';
 
@@ -24,19 +25,35 @@ export const fetchFromAppBase: AssetFetcher = async (path) => {
 
 const LANDMARKS = ['mitral', 'tricuspid', 'aortic', 'pulmonary', 'apex'] as const;
 
-/** The shipped label volume, checked: three positive dimensions, the five landmarks and as many labels as voxels. */
-export async function loadRoderoVolume(fetchAsset: AssetFetcher): Promise<LabelVolume> {
-  const [headerBytes, runs] = await Promise.all([
-    fetchAsset(RODERO_HEADER_PATH),
-    fetchAsset(RODERO_RUNS_PATH),
-  ]);
+/** Shared validated loader for any 1 mm RLE four-chamber CT label volume (legacy Rodero or multi-patient TC 4D). */
+export async function loadLabelVolume(
+  fetchAsset: AssetFetcher,
+  headerPath: string,
+  runsPath: string,
+  tag = 'ct asset',
+): Promise<LabelVolume> {
+  const [headerBytes, runs] = await Promise.all([fetchAsset(headerPath), fetchAsset(runsPath)]);
   const header = JSON.parse(new TextDecoder().decode(headerBytes)) as LabelVolumeHeader;
   const d = header.dims;
   if (!Array.isArray(d) || d.length !== 3 || d.some((n) => !(Number.isInteger(n) && n > 0)))
-    throw new Error('rodero asset: bad grid');
-  if (!(header.voxelMm > 0)) throw new Error('rodero asset: bad voxel size');
+    throw new Error(`${tag}: bad grid`);
+  if (!(header.voxelMm > 0)) throw new Error(`${tag}: bad voxel size`);
   for (const k of LANDMARKS)
     if (!Array.isArray(header.landmarks?.[k]) || header.landmarks[k].length !== 3)
-      throw new Error(`rodero asset: missing landmark ${k}`);
+      throw new Error(`${tag}: missing landmark ${k}`);
   return { header, labels: decodeLabelRuns(new Uint8Array(runs), d[0] * d[1] * d[2]) };
+}
+
+/** The shipped legacy Rodero mean label volume. */
+export async function loadRoderoVolume(fetchAsset: AssetFetcher): Promise<LabelVolume> {
+  return loadLabelVolume(fetchAsset, RODERO_HEADER_PATH, RODERO_RUNS_PATH, 'rodero asset');
+}
+
+/** Loads one of the four real human CC BY 4.0 multi-patient CT hearts on demand. */
+export async function loadCt4dVolume(
+  fetchAsset: AssetFetcher,
+  assetId: Ct4dAssetId,
+): Promise<LabelVolume> {
+  const entry = CT4D_MANIFEST[assetId];
+  return loadLabelVolume(fetchAsset, entry.headerPath, entry.runsPath, assetId);
 }

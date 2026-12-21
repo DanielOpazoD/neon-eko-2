@@ -86,14 +86,15 @@ import { FrameCompositor } from './frameCompositor';
 import { GPU_LOST, GpuRecovery, type GpuFactory } from './gpuRecovery';
 import { populateLvSegmentsFromStructure } from './lvSegmentPopulate';
 import { MMODE_TRACE_SHARE, STRIP_TICK_HZ } from './mmodeStrip';
-import type {
-  PhaseMarks,
-  QualityTier,
-  SimInput,
-  SimOutput,
-  SimRequest,
-  SimResponse,
-  StripInfo,
+import {
+  isVolumeAnatomy,
+  type PhaseMarks,
+  type QualityTier,
+  type SimInput,
+  type SimOutput,
+  type SimRequest,
+  type SimResponse,
+  type StripInfo,
 } from './protocol';
 import { resolveQualityTier } from './quality';
 import { routeSimRequest } from './requestRouter';
@@ -251,20 +252,38 @@ export class SimulatorCore {
   private disposed = false;
   private artifactKey = 'none';
   private framePoseKey = '';
+  private pendingAnatomyReset = false;
 
   constructor(caseDef: CaseDefinition, input: SimInput, options: SimulatorCoreOptions = {}) {
     this.caseDef = caseDef;
-    // an experimental asset arriving (the Rodero heart, the Cole kernels) changes what the beam meets: the frames cached by
-    // pose and the strip's caches by ray and bin were formed without it
-    this.experimental = new ExperimentalLoaders(options.fetchAsset ?? fetchFromAppBase, () => {
+    // an experimental asset arriving (the CT heart, the Cole kernels) changes what the beam meets: the frames cached by
+    // pose, cine history, Doppler persistence, and the strip's caches by ray and bin were formed without it.
+    this.experimental = new ExperimentalLoaders(options.fetchAsset ?? fetchFromAppBase, (kind) => {
       if (this.disposed) return;
+      if (kind === 'volume' && !isVolumeAnatomy(this.input.anatomy)) return;
       this.assetVersion++;
       this.flow = this.buildFlow();
       this.rememberBeat();
       this.atlas.invalidate();
       this.restartStrips(this.input.frozen);
+      if (kind === 'volume') {
+        this.measurementAims.clear();
+        this.presetReferences.clear();
+        if (this.input.frozen) {
+          this.pendingAnatomyReset = true;
+        } else {
+          // Treat provisional-analytic -> volumetric-CT arrival as a fresh acquisition: bump modelVersion and clear
+          // stale analytic cine frames and Color Doppler persistence (both CPU prev & GPU geometryKey).
+          this.modelVersion++;
+          this.cine.clear();
+          this.displayedFrame = undefined;
+          this.prevPersistenceKey = '';
+          this.colorDriver.resetHistory();
+        }
+      }
     });
     this.input = constrainAcquisition(input);
+    this.experimental.setActiveAnatomy(this.input.anatomy);
     this.acquisitionModality = input.modality;
     this.sessionEpoch = input.sessionEpoch ?? 0;
     const models = buildCaseModels(caseDef, input.patient);
@@ -303,7 +322,7 @@ export class SimulatorCore {
     kind: SimInput['rendererBackend'],
     anatomy: SimInput['anatomy'] = this.input.anatomy,
   ): RendererBackend {
-    if (kind === 'procedural' || (anatomy === 'rodero' && !this.gpu)) return this.procedural;
+    if (kind === 'procedural' || (isVolumeAnatomy(anatomy) && !this.gpu)) return this.procedural;
     if (kind === 'webgl2') return this.gpu ?? this.procedural;
     return this.atlas;
   }
@@ -412,13 +431,25 @@ export class SimulatorCore {
     if (input.rendererBackend !== this.input.rendererBackend || anatomyChanged) {
       this.backend = this.pickBackend(input.rendererBackend, input.anatomy ?? 'analytic');
       if (anatomyChanged) {
+        this.experimental.setActiveAnatomy(input.anatomy ?? 'analytic');
         this.flow = this.buildFlow(input.anatomy ?? 'analytic');
         this.rememberBeat();
         // another heart: a new acquisition, or the strip's caches keyed by ray kept serving columns traced through the other one
         this.atlas.invalidate();
         this.measurementAims.clear();
+        this.presetReferences.clear();
         this.modelVersion++;
         this.restartStrips(input.frozen);
+        if (input.frozen) {
+          this.pendingAnatomyReset = true;
+        } else {
+          // Clear stale cine, persistence, and Color Doppler history when live anatomy switches (Ronda 75)
+          this.pendingAnatomyReset = false;
+          this.cine.clear();
+          this.displayedFrame = undefined;
+          this.prevPersistenceKey = '';
+          this.colorDriver.resetHistory();
+        }
       }
     }
     if ((input.imageFormation ?? 'lattice') !== (this.input.imageFormation ?? 'lattice'))
@@ -518,6 +549,14 @@ export class SimulatorCore {
     if (this.gpu?.contextLost) this.dropGpu();
     if (!this.gpu) this.recoverGpu();
     if (inp.frozen) return present ? this.frozenOutput() : null;
+    if (this.pendingAnatomyReset) {
+      this.pendingAnatomyReset = false;
+      this.modelVersion++;
+      this.cine.clear();
+      this.displayedFrame = undefined;
+      this.prevPersistenceKey = '';
+      this.colorDriver.resetHistory();
+    }
     if (this.stripsRestartPending) {
       this.stripsRestartPending = false;
       this.strips.reset();
@@ -1047,7 +1086,7 @@ export class SimulatorCore {
         modelVersion: this.modelVersion,
         tablesVersion: this.tablesVersion,
         phaseMarks: this.phaseMarks(),
-        anatomy: scene.heartClassifier ? 'rodero' : 'analytic',
+        anatomy: scene.heartClassifier ? (inp.anatomy === 'ct4d' ? 'ct4d' : 'rodero') : 'analytic',
         stripAcquisitionId: isStripModality(inp.modality) ? this.strips.historyId : null,
         colorTimeS:
           inp.modality === 'color' && Number.isFinite(this.colorDriver.lastTimeS)
@@ -1160,7 +1199,7 @@ export class SimulatorCore {
     if (
       req.kind === 'canonicalControl' &&
       (RODERO_CANONICAL_VIEWS.has(req.viewId) || req.focus === 'mr') &&
-      this.input.anatomy === 'rodero'
+      isVolumeAnatomy(this.input.anatomy)
     ) {
       const session = this.sessionEpoch;
       await this.roderoReady();

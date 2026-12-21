@@ -5,7 +5,7 @@ import { specFor } from '@/app/measurementCapture';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AutoLvotGateSuccess } from '@/simulator/measurements/autoLvotGate';
 import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotSurveyAim, type LvotPwSample } from '@/simulator/measurements/lvotSurvey';
-import { ANATOMY_LOAD_FAILED, type FrameAcquisition, type PhaseMarks, type SimOutput } from '@/simulator/core/protocol';
+import { ANATOMY_LOAD_FAILED, isVolumeAnatomy, type FrameAcquisition, type PhaseMarks, type SimOutput } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { loadCaseById } from '@/cases';
 import { rvspFromTr } from '@/clinical/formulas';
@@ -544,7 +544,7 @@ function isCancelled(token: number): boolean {
  * own `current`. A frameBus reply arriving after a new case or session must not place the probe or mark its views.
  */
 function ownsSession(token: number): () => boolean {
-  const { sessionEpoch, mode, examFinished } = useSimStore.getState();
+  const { sessionEpoch, mode, examFinished, anatomy } = useSimStore.getState();
   return () => {
     const s = useSimStore.getState();
     return (
@@ -552,6 +552,7 @@ function ownsSession(token: number): () => boolean {
       s.sessionEpoch === sessionEpoch &&
       s.mode === mode &&
       s.examFinished === examFinished &&
+      s.anatomy === anatomy &&
       s.ui.screen === 'simulator'
     );
   };
@@ -967,7 +968,7 @@ async function ensureViewReady(
   const liveFrame = liveFrameOf(study);
   // Building a case's models, or rebuilding them for another posture, silences the worker; fitting a CT heart to them
   // does so for far longer (the allowance its canonical pose already has, `useSimulation`).
-  const modelMs = study.anatomy === 'rodero' ? 20000 : 6000;
+  const modelMs = isVolumeAnatomy(study.anatomy) ? 20000 : 6000;
   if (!ofStudy()) {
     emit('Esperando la imagen del caso…');
     // a frozen image receives nothing of the study still to come
@@ -2192,6 +2193,7 @@ export async function runGuidedAutoMeasure(
       st.sessionEpoch === st0.sessionEpoch &&
       st.mode === st0.mode &&
       st.examFinished === st0.examFinished &&
+      st.anatomy === st0.anatomy &&
       st.ui.screen === 'simulator'
     );
   };
@@ -2203,6 +2205,7 @@ export async function runGuidedAutoMeasure(
         (st.sessionEpoch !== st0.sessionEpoch ||
           st.mode !== st0.mode ||
           st.examFinished !== st0.examFinished ||
+          st.anatomy !== st0.anatomy ||
           st.ui.screen !== 'simulator')
       ) {
         cancelGuidedAutoMeasure();

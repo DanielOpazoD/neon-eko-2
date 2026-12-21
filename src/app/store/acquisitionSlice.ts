@@ -566,7 +566,19 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     }),
   setQuality: (q) => set({ quality: q }),
   setBackend: (b) => set({ rendererBackend: b }),
-  setAnatomy: (a) => set((s) => (s.anatomy === a ? s : { anatomy: a, aiReport: null })),
+  setAnatomy: (a) => {
+    const s = get();
+    // Exam mode locks anatomy strictly to the standardized analytic baseline (Ronda 75).
+    if (s.mode === 'exam' || s.anatomy === a) return;
+    cancelPendingPresets();
+    set({
+      anatomy: a,
+      aiReport: null,
+      presetAnim: null,
+      activeTool: 'none',
+      activeMeasurementId: null,
+    });
+  },
   setImageFormation: (f) => set({ imageFormation: f }),
   setArtifactLab: (v) => set({ artifactLab: v }),
 

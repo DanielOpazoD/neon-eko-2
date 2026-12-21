@@ -222,12 +222,21 @@ export type { HeartClassifier };
  * and sets each frame's motion from the scene's pose. Built with the volume's code, outside the WebGL2 chunk.
  */
 export interface HeartVolumeGpu {
+  /** Unique per-instance/asset key for this bound heart's GPU textures. */
   readonly key: string;
+  /**
+   * Shader program variant key shared across all volume hearts that use the same GLSL source
+   * (Ronda 75): decouples program caching from asset identity so switching cases/phenotypes never
+   * recompiles WebGL2 Pass A shaders. Defaults to `key` when absent.
+   */
+  readonly programKey?: string;
   aorticContinuation?(pose: HeartPose): AorticExtension;
   readonly glsl: string;
   upload(gl: WebGL2RenderingContext): void;
   bind(gl: WebGL2RenderingContext, prog: WebGLProgram, firstUnit: number): void;
   frame(gl: WebGL2RenderingContext, prog: WebGLProgram, pose: HeartPose): void;
+  /** Explicitly releases all 3D/2D WebGL textures and uniform caches when swapped out or disposed. */
+  dispose?(gl: WebGL2RenderingContext): void;
 }
 
 /**

@@ -7,13 +7,18 @@ import type { AnatomyChoice } from '@/simulator/core/protocol';
 export const ANATOMY_LABELS: Record<AnatomyChoice, { short: string; panel: string; tip: string }> =
   {
     analytic: {
-      short: 'Analítico',
+      short: 'Analítica',
       panel: 'analítica',
-      tip: 'El corazón del modelo analítico (por omisión)',
+      tip: 'Corazón del modelo analítico de referencia (por omisión)',
+    },
+    ct4d: {
+      short: 'TC 4D',
+      panel: 'TC 4D multipaciente',
+      tip: 'Corazones humanos reales por TC (Rodero 2021 + Strocchi 2020, CC BY 4.0) asignados automáticamente al fenotipo clínico con mecánica 4D regional',
     },
     rodero: {
       short: 'Rodero',
-      panel: 'Rodero (experimental)',
-      tip: 'El corazón medio de Rodero et al. 2021 (TC, CC BY 4.0) movido por el ciclo del caso, en la CPU y en la GPU',
+      panel: 'Rodero (legado)',
+      tip: 'Corazón medio de Rodero et al. 2021 (TC, CC BY 4.0) conservado para compatibilidad y regresión',
     },
   };

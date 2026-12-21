@@ -46,6 +46,9 @@ function mask(labels: Iterable<number>): [number, number] {
   return [x >>> 0, y >>> 0];
 }
 
+/** Shared shader program key across all volume hearts (decouples GLSL compilation from per-heart textures). */
+export const VOLUME_HEART_PROGRAM_KEY = 'volume-heart-v2';
+
 /** The GPU side of a bound volume heart, moved from `endDiastole` by each frame's pose. */
 export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVolumeGpu {
   const key = `volume-heart-${nextKey++}`;
@@ -59,8 +62,20 @@ export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVo
   };
   return {
     key,
+    programKey: VOLUME_HEART_PROGRAM_KEY,
     glsl: GLSL_VOLUME_HEART,
     aorticContinuation: vh.aorticContinuation,
+    dispose(gl) {
+      if (tex) {
+        if (!gl.isContextLost()) {
+          if (gl.isTexture(tex.label)) gl.deleteTexture(tex.label);
+          if (gl.isTexture(tex.field)) gl.deleteTexture(tex.field);
+          if (gl.isTexture(tex.slices)) gl.deleteTexture(tex.slices);
+        }
+        tex = null;
+      }
+      loc.clear();
+    },
     upload(gl) {
       // the renderer a recovery builds after a lost context (core/gpuRecovery.ts) calls this again from its new pass A
       // variant: the textures of the lost context belong neither to the restored context nor to a new one (isTexture is
@@ -183,6 +198,8 @@ export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVo
         ATRIAL_BAND_CM[0],
         ATRIAL_BAND_CM[1],
       );
+      gl.uniform2f(u(gl, prog, 'uVolRegional'), d.regional[0], d.regional[1]);
+      gl.uniform1i(u(gl, prog, 'uVolSubVoxelSdf'), d.subVoxelSdf ? 1 : 0);
     },
     frame(gl, prog, pose) {
       const m = vh.motionParams(pose, endDiastole);

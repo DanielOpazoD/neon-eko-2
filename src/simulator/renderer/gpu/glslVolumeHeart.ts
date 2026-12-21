@@ -63,6 +63,8 @@ uniform vec2 uVolMvFade;             // depth below the hinge over which the map
 uniform float uVolSL, uVolSR, uVolCapLambda, uVolAlpha, uVolTwist, uVolRoof, uVolRvRatio;
 uniform vec2 uVolAtrialScale;
 uniform vec2 uVolRaInversion; // phase-dependent amplitude, mid-atrial height (cm)
+uniform vec2 uVolRegional;    // x: 1/meanRegionalMotion (0 = uniform), y: rwmaLzCoupling
+uniform int uVolSubVoxelSdf;  // 1: sub-voxel tangent-plane interface distance (HIGH-tier specular recovery)
 
 bool volHas(uvec2 set, int l) {
   if (l < 0 || l >= 64) return false;
@@ -190,14 +192,22 @@ vec4 volBackward(float x, float y, float z, bool leafletInterior) {
     float rNow = length(vec2(dx, dy));
     float th0 = atan(dy, dx);
     float re = volSector(zr, th0, 5), rp = volSector(zr, th0, 5 + uVolSectors);
-    float A = uVolAlpha * re * re;
-    float rEpiNow = sqrt(max(0.0, rp * rp - A) / lz);
+    float alphaLoc = uVolAlpha;
+    float lzLoc = lz;
+    if (uVolRegional.x > 0.0) {
+      float levelFrac = clamp(zr / max(uVolApicalRamp.x, 1.0), 0.0, 1.0);
+      float mLoc = lvMotionAt(th0, levelFrac);
+      alphaLoc = clamp(uVolAlpha * mLoc * uVolRegional.x, -0.35, 0.90);
+      lzLoc = max(0.55, 1.0 + (lz - 1.0) * (1.0 - uVolRegional.y + uVolRegional.y * mLoc));
+    }
+    float A = alphaLoc * re * re;
+    float rEpiNow = sqrt(max(0.0, rp * rp - A) / lzLoc);
     lvReach = 1.0 - volSmooth(rEpiNow, rEpiNow + uVolTwistProfile.z, rNow);
     float w = wz * lvReach;
     if (w > 0.0) {
-      float remaining = max(1e-6, 1.0 - uVolAlpha);
-      float referenceRadius = leafletInterior && lz * rNow * rNow < remaining * re * re
-        ? rNow * sqrt(lz / remaining) : sqrt(lz * rNow * rNow + A);
+      float remaining = max(1e-6, 1.0 - alphaLoc);
+      float referenceRadius = (leafletInterior || alphaLoc < 0.0) && lzLoc * rNow * rNow < remaining * re * re
+        ? rNow * sqrt(lzLoc / remaining) : sqrt(max(0.0, lzLoc * rNow * rNow + A));
       float r = rNow + (referenceRadius - rNow) * w;
       float zeta = clamp(zr / L, 0.0, 1.0);
       rot = -uVolTwist * (uVolTwistProfile.x + (uVolTwistProfile.y - uVolTwistProfile.x) * zeta) * w;
@@ -270,6 +280,7 @@ vec3 volToHeart(vec3 g, float twist) {
   return l > 0.0 ? n / l : vec3(0.0, 0.0, 1.0);
 }
 vec3 volOcta(vec2 e) {
+  if (abs(e.x) + abs(e.y) > 1.5) return vec3(0.0);
   vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
   if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
   return n;
@@ -412,7 +423,17 @@ bool classifyVolumeHeart(vec3 pH, inout Sample s) {
       : phi > 0.0 ? S_LV_ANT : S_LV_INF;
   }
   float calcium = structure == S_MV_ANN ? MITRAL_ANNULUS_CALCIUM_SHARE * MV_CALC : 0.0;
-  setSample(s, ts.x, -fld.g * uVolK, volToHeart(volOcta(fld.ba), normalTwist), ref, calcium, structure);
+  vec3 rawN = volOcta(fld.ba);
+  float dIfMm = fld.g;
+  if (uVolSubVoxelSdf == 1 && dIfMm <= 1.6 * uVolVox) {
+    float nLen = length(rawN);
+    if (nLen > 1e-6) {
+      vec3 delta = f - (vec3(c) + 0.5);
+      float proj = dot(delta, rawN) / nLen;
+      dIfMm = max(0.0, dIfMm + (dIfMm <= uVolVox ? -uVolVox * proj : uVolVox * proj));
+    }
+  }
+  setSample(s, ts.x, -dIfMm * uVolK, volToHeart(rawN, normalTwist), ref, calcium, structure);
   if (l == 3) s.ctSeptalWeight = max(0.0, -fld.r);
   if (l == 1) {
     float z = a.z * uVolK;

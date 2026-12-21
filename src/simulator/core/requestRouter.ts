@@ -38,7 +38,7 @@ import type { CineBuffer, CineFrame } from './cineBuffer';
 import type { ExperimentalLoaders } from './experimentalLoaders';
 import { explainPointAt } from './explainPoint';
 import { probePointAt, probeTorsoPointAt } from './probePoint';
-import type { PhaseMarks, SimInput, SimRequest, SimResponse } from './protocol';
+import { isVolumeAnatomy, type PhaseMarks, type SimInput, type SimRequest, type SimResponse } from './protocol';
 import type { StripEngine } from './stripEngine';
 import { buildScanLut, scanConvertLut } from '@/simulator/renderer/scanConvert';
 import { overlayColorField } from '@/simulator/doppler/color/colorDoppler';
@@ -349,11 +349,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
   }
   if (req.kind === 'canonicalControl') {
     const view = getViewTarget(req.viewId);
-    // The Rodero heart's four-chamber plane passes through its own crux (decision 360)
-    const rodero =
-      ctx.input.anatomy === 'rodero'
-        ? ctx.experimental.roderoHeart(ctx.input.anatomy, ctx.heart, ctx.tables, ctx.thorax)
-        : null;
+    // The volumetric CT heart's four-chamber plane passes through its own crux (decision 360)
+    const rodero = isVolumeAnatomy(ctx.input.anatomy)
+      ? ctx.experimental.roderoHeart(ctx.input.anatomy, ctx.heart, ctx.tables, ctx.thorax)
+      : null;
     const c = rodero?.vh.crux();
     let control = controlThroughCrux(view, ctx.heart, ctx.thorax, c ? v3(...c) : null, rodero?.vh);
     if ((req.focus === 'lvot-pw' || req.focus === 'lvot-pw-intercostal') && (view.id === 'a5c' || view.id === 'a3c')) {
@@ -559,7 +558,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         },
       };
     }
-    if (req.target === 'av-cw' && (req.ejectionCine || req.forAr || refFrame.acquisition.anatomy === 'rodero'))
+    if (req.target === 'av-cw' && (req.ejectionCine || req.forAr || isVolumeAnatomy(refFrame.acquisition.anatomy)))
       return {
         kind: 'autoDopplerTarget',
         result: req.forAr
@@ -658,7 +657,12 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       const rPm = refFrame.acquisition.phaseMarks ?? pm;
       const synthPhase = desiredPhaseFor(rPm);
       const rodero = refFrame.scene.heartClassifier
-        ? ctx.experimental.roderoHeart('rodero', ctx.heart, ctx.tables, ctx.thorax)
+        ? ctx.experimental.roderoHeart(
+            refFrame.acquisition.anatomy === 'ct4d' ? 'ct4d' : 'rodero',
+            ctx.heart,
+            ctx.tables,
+            ctx.thorax,
+          )
         : null;
       const synthSpec = polarSpecFor(refFrame.acquisition.settings, 'low');
       const classifyAtPhase = (phase: number): Uint8Array => {

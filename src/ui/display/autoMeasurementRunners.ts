@@ -196,6 +196,7 @@ function frameStillCurrent(a: FrameAcquisition, current: () => boolean) {
   const live = !st.frozen;
   return current() && (a.sessionEpoch === undefined || a.sessionEpoch === st.sessionEpoch) &&
     (a.caseId === undefined || a.caseId === st.caseId) &&
+    (a.anatomy === undefined || a.anatomy === st.anatomy) &&
     (!live || (sameAcquisitionPose(a, st) && a.settings.zoom === st.settings.zoom));
 }
 
