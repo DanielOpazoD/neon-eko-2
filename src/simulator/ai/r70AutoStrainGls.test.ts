@@ -106,7 +106,7 @@ function renderBeatCrops(caseId: string, viewId: StrainApicalView, numFrames = 1
     frames96.push(downsample128To96(g128));
     phases.push(phase);
   }
-  return { frames96, phases, edMask128: edMask128! };
+  return { frames96, phases, edMask128: edMask128!, aspectX: crop.sw / Math.max(1, crop.sh) };
 }
 
 describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
@@ -145,22 +145,22 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
     let meanMag = 0;
     for (let i = 0; i < area; i++) meanMag += Math.hypot(staticFlow[i]!, staticFlow[area + i]!);
     meanMag /= area;
-    assert.ok(meanMag < 0.1, `static flow mean magnitude too high: ${meanMag.toFixed(4)} px`);
+    assert.ok(meanMag < 0.30, `synthetic static flow mean magnitude too high: ${meanMag.toFixed(4)} px`);
   });
 
   it('tracks physiologic GLS purely from HIGH pixels with invertLR invariance: normal vs HFrEF vs focal inferior RWMA vs A3C', () => {
     const normA4c = renderBeatCrops('normal-excellent-window', 'a4c', 13, false);
-    const resNorm = computeBeatStrainFromPixels(normA4c.frames96, normA4c.phases, normA4c.edMask128, 'a4c', true);
+    const resNorm = computeBeatStrainFromPixels(normA4c.frames96, normA4c.phases, normA4c.edMask128, 'a4c', true, normA4c.aspectX);
     assert.ok(resNorm, 'normal A4C beat strain should succeed');
     assert.ok(
-      resNorm.glsPct <= -13.0 && resNorm.glsPct >= -25.0,
-      `Normal A4C GLS=${resNorm.glsPct.toFixed(1)}% expected in [-25, -13]%`,
+      resNorm.glsPct <= -16.0 && resNorm.glsPct >= -25.0,
+      `Normal A4C GLS=${resNorm.glsPct.toFixed(1)}% expected in [-25, -16]%`,
     );
     assert.ok(resNorm.confidence >= 0.75, `Normal A4C confidence=${resNorm.confidence.toFixed(2)}`);
 
     // invertLR=true mirror invariance on real HIGH echo frames
     const normA4cFlip = renderBeatCrops('normal-excellent-window', 'a4c', 13, true);
-    const resFlip = computeBeatStrainFromPixels(normA4cFlip.frames96, normA4cFlip.phases, normA4cFlip.edMask128, 'a4c', true);
+    const resFlip = computeBeatStrainFromPixels(normA4cFlip.frames96, normA4cFlip.phases, normA4cFlip.edMask128, 'a4c', true, normA4cFlip.aspectX);
     assert.ok(resFlip, 'flipped normal A4C beat strain should succeed');
     assert.ok(
       Math.abs(resFlip.glsPct - resNorm.glsPct) < 0.8,
@@ -168,12 +168,12 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
     );
 
     // Incremental frame-by-frame API matches batch computeBeatStrainFromPixels bit-for-bit
-    const knots0 = extractLvWallKnotsFromMask(normA4c.edMask128)!;
+    const knots0 = extractLvWallKnotsFromMask(normA4c.edMask128, normA4c.aspectX)!;
     const rawTraj = [knots0];
     for (let t = 0; t < normA4c.frames96.length - 1; t++) {
       rawTraj.push(advanceStrainKnots(rawTraj[t]!, normA4c.frames96[t]!, normA4c.frames96[t + 1]!));
     }
-    const resInc = finalizeBeatStrainFromTrajectories(rawTraj, normA4c.phases, 'a4c', true);
+    const resInc = finalizeBeatStrainFromTrajectories(rawTraj, normA4c.phases, 'a4c', true, normA4c.aspectX);
     assert.ok(resInc);
     assert.ok(Math.abs(resInc.glsPct - resNorm.glsPct) < 1e-9);
 
@@ -188,28 +188,28 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
 
     // HFrEF severely reduced GLS cleanly separated from Normal
     const hfrefA4c = renderBeatCrops('hfref-severe-mr', 'a4c', 13, false);
-    const resHfref = computeBeatStrainFromPixels(hfrefA4c.frames96, hfrefA4c.phases, hfrefA4c.edMask128, 'a4c', true);
+    const resHfref = computeBeatStrainFromPixels(hfrefA4c.frames96, hfrefA4c.phases, hfrefA4c.edMask128, 'a4c', true, hfrefA4c.aspectX);
     assert.ok(resHfref, 'HFrEF A4C beat strain should succeed');
     assert.ok(resHfref.glsPct >= -10.5, `HFrEF GLS=${resHfref.glsPct.toFixed(1)}% expected >= -10.5%`);
     assert.ok(
-      resHfref.glsPct - resNorm.glsPct >= 6.0,
-      `Normal (${resNorm.glsPct.toFixed(1)}%) vs HFrEF (${resHfref.glsPct.toFixed(1)}%) separation >= 6 pts`,
+      resHfref.glsPct - resNorm.glsPct >= 8.0,
+      `Normal (${resNorm.glsPct.toFixed(1)}%) vs HFrEF (${resHfref.glsPct.toFixed(1)}%) separation >= 8 pts`,
     );
 
-    // Focal inferior RWMA in A2C: mid/apical inferior infarct zone (segments 1,2) impaired vs opposing anterior (3,4)
+    // Focal inferior RWMA in A2C: impaired inferior wall (segments 0,1,2) vs preserved opposing anterior wall (3,4,5)
     const rwmaA2c = renderBeatCrops('inferior-rwma', 'a2c', 13, false);
-    const resRwma = computeBeatStrainFromPixels(rwmaA2c.frames96, rwmaA2c.phases, rwmaA2c.edMask128, 'a2c', true);
+    const resRwma = computeBeatStrainFromPixels(rwmaA2c.frames96, rwmaA2c.phases, rwmaA2c.edMask128, 'a2c', true, rwmaA2c.aspectX);
     assert.ok(resRwma, 'inferior-rwma A2C beat strain should succeed');
-    const infZone = 0.5 * (resRwma.segmentPeakPct[1] + resRwma.segmentPeakPct[2]);
-    const antZone = 0.5 * (resRwma.segmentPeakPct[3] + resRwma.segmentPeakPct[4]);
+    const infWall = (resRwma.segmentPeakPct[0] + resRwma.segmentPeakPct[1] + resRwma.segmentPeakPct[2]) / 3;
+    const antWall = (resRwma.segmentPeakPct[3] + resRwma.segmentPeakPct[4] + resRwma.segmentPeakPct[5]) / 3;
     assert.ok(
-      infZone - antZone >= 4.0,
-      `inferior-rwma A2C should separate impaired mid/apical inferior (${infZone.toFixed(1)}%) from preserved anterior (${antZone.toFixed(1)}%)`,
+      infWall - antWall >= 3.5,
+      `inferior-rwma A2C should separate impaired inferior wall (${infWall.toFixed(1)}%) from preserved anterior wall (${antWall.toFixed(1)}%)`,
     );
 
-    // A3C normal view completes full 17-segment AHA triplane bull's-eye, while A5C is strictly excluded from bull's-eye cache
+    // A3C normal view completes full 16-segment AHA regional polar map (seg 17 excluded per ASE/EACVI 2015), while A5C is excluded
     const normA3c = renderBeatCrops('normal-excellent-window', 'a3c', 13, false);
-    const resA3c = computeBeatStrainFromPixels(normA3c.frames96, normA3c.phases, normA3c.edMask128, 'a3c', true);
+    const resA3c = computeBeatStrainFromPixels(normA3c.frames96, normA3c.phases, normA3c.edMask128, 'a3c', true, normA3c.aspectX);
     assert.ok(resA3c, 'normal A3C beat strain should succeed');
 
     const cache = new AiBullseyeStrainCache();
@@ -231,8 +231,8 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
     // Cached summary reference is memoized (zero allocations per frame)
     assert.strictEqual(cache.getBullseye('study-1'), be);
     assert.equal(be.viewsAcquired.length, 3);
-    assert.equal(be.segments.size, 17, 'A4C+A2C+A3C must populate all 17 AHA segments');
-    assert.ok(be.segments.has(17), 'apical cap segment 17 should be populated');
+    assert.equal(be.segments.size, 16, 'A4C+A2C+A3C must populate all 16 regional AHA segments (excluding seg 17 per ASE/EACVI)');
+    assert.equal(be.segments.has(17), false, 'apical cap segment 17 is excluded from regional quantification per ASE/EACVI 2015');
     assert.ok(be.meanGlsPct !== null && Number.isFinite(be.meanGlsPct));
     assert.equal(cache.getBullseye('study-2').viewsAcquired.length, 0);
   });

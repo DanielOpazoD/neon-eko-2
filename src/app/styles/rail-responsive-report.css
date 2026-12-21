@@ -549,6 +549,73 @@
   font-size: var(--fs-lg);
   line-height: 1.6;
 }
+.clinical-report .cr-ai-assisted {
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 96%, var(--text) 4%);
+}
+.clinical-report .cr-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.clinical-report .cr-ai-head h3 {
+  margin: 0;
+}
+.clinical-report .cr-ai-del {
+  font-size: var(--fs-xs);
+  padding: 2px 8px;
+}
+.clinical-report .cr-ai-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.clinical-report .cr-ai-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 240px;
+}
+.clinical-report .cr-ai-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border-soft);
+}
+.clinical-report .cr-ai-row:last-child {
+  border-bottom: 0;
+}
+.clinical-report .cr-ai-k {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  font-weight: 550;
+}
+.clinical-report .cr-ai-v {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-md);
+  color: var(--text);
+}
+.clinical-report .cr-ai-polar-wrap {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+}
+.clinical-report .cr-ai-bullseye {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.clinical-report .cr-ai-disclaimer {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-style: italic;
+}
 .cr-eval {
   padding-top: 4px;
   border-top: 1px dashed var(--border);
@@ -1054,11 +1121,21 @@
   }
   .clinical-report .cr-meta dt,
   .clinical-report .cr-section h3,
+  .clinical-report .cr-ai-k,
+  .clinical-report .cr-ai-disclaimer,
   .small {
     color: #475569 !important;
   }
+  .clinical-report .cr-ai-assisted {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+  }
+  .clinical-report .cr-ai-axis-label {
+    fill: #475569 !important;
+  }
   .clinical-report .cr-meta dd,
   .clinical-report .cr-headline,
+  .clinical-report .cr-ai-v,
   .clinical-report td,
   .clinical-report th,
   .clinical-report li,

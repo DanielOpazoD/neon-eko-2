@@ -22,7 +22,12 @@ import {
   type PlaxCaliperLine,
   type SectorCropBox,
 } from '@/simulator/ai/mobileEchoUnet';
+import {
+  AiPlaxBeatTracker,
+  type AiPlaxBeatSummary,
+} from '@/simulator/ai/plaxKeypointHead';
 import { downsample128To96 } from '@/simulator/ai/echoStrainFlow';
+import { clearLiveAiSnapshot, publishLiveAiSnapshot } from '@/ui/aiLiveSnapshots';
 import {
   EchoNavSmoother,
   isNavSupportedView,
@@ -86,12 +91,16 @@ interface AiOverlayState {
   lastContours: AiSmoothContours | null;
   lastBeat: AiBeatSummary | null;
   lastFac: AiFacSummary | null;
+  lastPlaxBeat: AiPlaxBeatSummary | null;
+  foreshortenedCtxKey: string;
+  foreshortenedStreak: number;
   stableViewCtxKey: string;
   stableViewClass: AiSegmentationResult['viewClass'] | null;
   pendingViewClass: AiSegmentationResult['viewClass'] | null;
   pendingViewStreak: number;
   tracker: AiBeatTracker;
   facTracker: AiFacTracker;
+  plaxTracker: AiPlaxBeatTracker;
   biplaneCache: AiBiplaneCache;
   navSmoother: EchoNavSmoother;
 }
@@ -116,17 +125,21 @@ const aiState: AiOverlayState = {
   lastContours: null,
   lastBeat: null,
   lastFac: null,
+  lastPlaxBeat: null,
+  foreshortenedCtxKey: '',
+  foreshortenedStreak: 0,
   stableViewCtxKey: '',
   stableViewClass: null,
   pendingViewClass: null,
   pendingViewStreak: 0,
   tracker: new AiBeatTracker(),
   facTracker: new AiFacTracker(),
+  plaxTracker: new AiPlaxBeatTracker(),
   biplaneCache: new AiBiplaneCache(),
   navSmoother: new EchoNavSmoother(),
 };
 
-/** Reset cached AI inference state and rolling beat EF/FAC/biplane/navigation history (e.g., when toggled off or entering exam mode). */
+/** Reset cached AI inference state and rolling beat EF/FAC/PLAX-TD/biplane/navigation history (e.g., when toggled off or entering exam mode). */
 export function resetAiSegOverlay(): void {
   aiState.lastRunMs = -Infinity;
   aiState.lastNavMs = -Infinity;
@@ -140,14 +153,19 @@ export function resetAiSegOverlay(): void {
   aiState.lastContours = null;
   aiState.lastBeat = null;
   aiState.lastFac = null;
+  aiState.lastPlaxBeat = null;
+  aiState.foreshortenedCtxKey = '';
+  aiState.foreshortenedStreak = 0;
   aiState.stableViewCtxKey = '';
   aiState.stableViewClass = null;
   aiState.pendingViewClass = null;
   aiState.pendingViewStreak = 0;
   aiState.tracker.reset();
   aiState.facTracker.reset();
+  aiState.plaxTracker.reset();
   aiState.biplaneCache.reset();
   aiState.navSmoother.reset();
+  clearLiveAiSnapshot('seg');
 }
 
 function ensureCanvases(): boolean {
@@ -370,7 +388,7 @@ function strokeSmoothLoop(
 
 const fmtArea = (cm2: number): string => cm2.toFixed(1).replace('.', ',');
 
-/** Build the concise Spanish clinical badge purely from pixel-only MobileEchoUNet v3 output. */
+/** Build the concise Spanish clinical badge purely from pixel-only MobileEchoUNet v4.1 output. */
 export function formatAiReadout(
   res: AiSegmentationResult | null,
   beat: AiBeatSummary | null,
@@ -378,6 +396,7 @@ export function formatAiReadout(
   fac: AiFacSummary | null = null,
   biplane: AiBiplaneSummary | null = null,
   bsaM2: number | null = null,
+  plaxBeat: AiPlaxBeatSummary | null = null,
 ): AiReadoutBadge {
   if (modality === 'color' || modality === 'cmm') {
     const header = 'IA · Solo en B-mode 2D';
@@ -396,21 +415,38 @@ export function formatAiReadout(
     return { text: header, header, metrics: [], tone: 'low' };
   }
 
-  // Non-segmented acoustic views (PLAX with v4 pixel-only ASE calipers; PSAX Ao, Subcostal, Supraesternal view-only)
+  // Non-segmented acoustic views (PLAX with v4.1 pixel-only TD/MS ASE calipers; PSAX Ao, Subcostal, Supraesternal view-only)
   if (res.segMode === 'view-only') {
-    const header = `IA · ${viewLabel} · ${viewConfPct}%`;
-    const kp = res.viewClass === 'plax' ? res.plaxKeypoints : null;
-    if (kp) {
+    const isPlax = res.viewClass === 'plax';
+    const kp = isPlax ? res.plaxKeypoints : null;
+    const tdLocked = isPlax && plaxBeat?.phaseTag === 'TD';
+    const header = tdLocked
+      ? `IA · ${viewLabel} · TD · ${viewConfPct}%`
+      : `IA · ${viewLabel} · ${viewConfPct}%`;
+    if (isPlax && (plaxBeat || kp)) {
       const mm = (cm: number) => `${Math.round(cm * 10)} mm`;
+      const ivsd = plaxBeat ? plaxBeat.ivsdCm : (kp?.ivsd?.cm ?? null);
+      const lvedd = plaxBeat ? plaxBeat.lveddCm : (kp?.lvedd?.cm ?? null);
+      const lvpwd = plaxBeat ? plaxBeat.lvpwdCm : (kp?.lvpwd?.cm ?? null);
+      const ao = plaxBeat ? plaxBeat.aoRootCm : (kp?.aoRoot?.cm ?? null);
+      const lvot = plaxBeat ? plaxBeat.lvotCm : (kp?.lvot?.cm ?? null);
       const metrics: string[] = [];
-      if (kp.ivsd) metrics.push(`SIV ${mm(kp.ivsd.cm)}`);
-      if (kp.lvedd) metrics.push(`VI ${mm(kp.lvedd.cm)}`);
-      if (kp.lvpwd) metrics.push(`PP ${mm(kp.lvpwd.cm)}`);
-      if (kp.lvot) metrics.push(`TSVI ${mm(kp.lvot.cm)}`);
-      if (kp.aoRoot) metrics.push(`Ao ${mm(kp.aoRoot.cm)}`);
+      if (ivsd !== null && lvedd !== null && lvpwd !== null) {
+        metrics.push(`SIV ${Math.round(ivsd * 10)}`, `VI ${Math.round(lvedd * 10)}`, `PP ${Math.round(lvpwd * 10)} mm`);
+      } else {
+        if (ivsd !== null) metrics.push(`SIV ${mm(ivsd)}`);
+        if (lvedd !== null) metrics.push(`VI ${mm(lvedd)}`);
+        if (lvpwd !== null) metrics.push(`PP ${mm(lvpwd)}`);
+      }
+      if (lvot !== null) {
+        metrics.push(plaxBeat?.lvotPhaseTag === 'MS' ? `TSVI ${mm(lvot)} MS` : `TSVI ${mm(lvot)}`);
+      }
+      if (ao !== null) metrics.push(`Ao ${mm(ao)}`);
+      else if (lvedd !== null) metrics.push('Ao no visible');
       if (metrics.length > 0) {
+        const prefix = tdLocked ? `IA · ${viewLabel} · TD` : `IA · ${viewLabel}`;
         return {
-          text: [`IA · ${viewLabel}`, ...metrics, `${viewConfPct}%`].join(' · '),
+          text: [prefix, ...metrics, `${viewConfPct}%`].join(' · '),
           header,
           metrics,
           tone: res.viewConfidence >= 0.75 ? 'high' : 'mid',
@@ -681,19 +717,22 @@ function drawAiBadge(
       const targetTag = AI_VIEW_LABELS[navPred.targetView] ?? navPred.targetView.toUpperCase();
       const isOk = navPred.cue.axis === 'ok';
       const isAdjust = navPred.cue.axis === 'adjust';
+      const isForeshortened = navPred.cue.axis === 'foreshortened';
       const rawText = isOk
         ? `✓ ${targetTag} · Plano óptimo`
-        : `${navPred.cue.label} · ${targetTag}`;
+        : isForeshortened
+          ? `⚠ ${navPred.cue.label} · ${targetTag}`
+          : `${navPred.cue.label} · ${targetTag}`;
       ctx.font = canvasFont(10, 'mono');
-      const barSpace = isOk || isAdjust ? 0 : 24;
+      const barSpace = isOk || isAdjust || isForeshortened ? 0 : 24;
       const textFitted = truncateToWidth(ctx, rawText, Math.max(60, navMaxW - 18 - barSpace));
       const navW = Math.min(navMaxW, Math.ceil(16 + ctx.measureText(textFitted).width + barSpace));
 
       ctx.fillStyle = 'rgba(8, 12, 20, 0.80)';
       ctx.strokeStyle = isOk
         ? 'rgba(52, 211, 153, 0.42)'
-        : isAdjust
-          ? 'rgba(251, 191, 36, 0.34)'
+        : isAdjust || isForeshortened
+          ? 'rgba(251, 191, 36, 0.38)'
           : 'rgba(56, 189, 248, 0.36)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -702,11 +741,11 @@ function drawAiBadge(
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isOk ? '#34d399' : isAdjust ? '#fbbf24' : '#38bdf8';
+      ctx.fillStyle = isOk ? '#34d399' : isAdjust || isForeshortened ? '#fbbf24' : '#38bdf8';
       ctx.fillText(textFitted, navX + 8, navY + navH / 2 + 0.5);
 
       // Subtle 3-step distance indicator bar when a directional cue is active
-      if (!isOk && !isAdjust && navW >= 80) {
+      if (!isOk && !isAdjust && !isForeshortened && navW >= 80) {
         const bars = navPred.cue.magnitude01 >= 0.65 ? 3 : navPred.cue.magnitude01 >= 0.38 ? 2 : 1;
         const bx0 = navX + navW - 22;
         const by0 = navY + navH / 2 - 3;
@@ -931,8 +970,8 @@ export function drawAiSegLayer(
   const probe = acq?.probe ?? st.probe;
   const patient = acq?.patient ?? st.patient;
   // Exclude invertLR (mirror-invariant in v3) so flipping L/R while live or frozen preserves rolling EF/FAC;
-  // include patientKey so position/respiration changes reset trackers/debounce cleanly.
-  const studyKey = `${st.caseId}|${st.sessionEpoch}`;
+  // include anatomy & patientKey so analytic/rodero or position/respiration changes reset trackers/biplane cleanly.
+  const studyKey = `${st.caseId}|${st.sessionEpoch}|${st.anatomy}`;
   const baseCtxKey = `${studyKey}|${probeKey(probe)}|${patientKey(patient)}|${settings.depthCm}|${settings.sectorDeg}|${st.settings.zoom.toFixed(2)}|${modality}`;
   const bsaM2 = st.truth?.bsaM2 && st.truth.bsaM2 > 0 ? st.truth.bsaM2 : null;
 
@@ -1002,11 +1041,26 @@ export function drawAiSegLayer(
     aiState.lastFrameKey = frameKey;
     aiState.lastRunMs = nowMs;
 
-    // Pixel-only 6-DoF probe guidance copilot (EchoNavNet-Int8 v5): live 2D only, calm 180 ms cadence,
+    // Track consecutive foreshortening confirmations (2 inferences in live mode)
+    const fsThr =
+      rawRes.viewClass === 'a5c' ? FORESHORTENING_WARN_A5C_DEG : FORESHORTENING_WARN_DEG;
+    const isApicalFs =
+      (rawRes.segMode === 'apical-bi' || rawRes.segMode === 'apical-lv') &&
+      rawRes.foreshorteningDeg !== null &&
+      rawRes.foreshorteningDeg >= fsThr;
+    if (baseCtxKey !== aiState.foreshortenedCtxKey) {
+      aiState.foreshortenedCtxKey = baseCtxKey;
+      aiState.foreshortenedStreak = isApicalFs ? 1 : 0;
+    } else if (!hud.frozen) {
+      aiState.foreshortenedStreak = isApicalFs ? aiState.foreshortenedStreak + 1 : 0;
+    }
+    const foreshortenedConfirmed = hud.frozen ? isApicalFs : aiState.foreshortenedStreak >= 2;
+
+    // Pixel-only 5-axis probe guidance copilot (EchoNavNet-Int8 v6 · 13/13 views): live 2D only, 180 ms cadence,
     // zero extra canvas readbacks (reuses aiState.inBuf -> navBuf96), strictly hidden when frozen,
-    // gliding, targeting an unsupported view, or when acoustic image quality drops below threshold.
+    // gliding, or when acoustic image quality drops below threshold.
     const navTargetView = resolveNavTargetView(st.targetViewId, res);
-    const navKey = navTargetView ? `${studyKey}|${st.anatomy}|${navTargetView}` : '';
+    const navKey = navTargetView ? `${studyKey}|${navTargetView}` : '';
     const navCtxChanged = navKey !== aiState.lastNavKey;
     if (modality !== '2d' || hud.frozen || Boolean(st.presetAnim) || res.imageQuality01 < 0.28 || !navTargetView) {
       aiState.lastNav = null;
@@ -1018,6 +1072,16 @@ export function drawAiSegLayer(
       aiState.lastNav = aiState.navSmoother.update(navKey, rawNav);
       aiState.lastNavKey = navKey;
       aiState.lastNavMs = nowMs;
+    }
+
+    // Pixel-only PLAX TD / MS beat tracker (retains SIV/VI/PP/Ao at TD together + TSVI at MS independently)
+    const plaxKey = `${baseCtxKey}|plax`;
+    if (res.viewClass === 'plax' && res.viewConfidence >= 0.45 && res.plaxKeypoints) {
+      aiState.lastPlaxBeat = hud.frozen
+        ? aiState.plaxTracker.summary(plaxKey)
+        : aiState.plaxTracker.push(plaxKey, hud.timeS, res.plaxKeypoints, res.systolicPhase01);
+    } else if (!hud.frozen && res.viewClass !== 'plax') {
+      aiState.lastPlaxBeat = null;
     }
 
     // Key LV beat tracker strictly on baseCtxKey so transient dips never wipe 2.4 s EF / ES LA history
@@ -1033,8 +1097,13 @@ export function drawAiSegLayer(
           raAreaCm2: res.raAreaCm2,
         });
 
-    // Gate biplane recording on un-debounced rawRes.viewClass so a debounced a5c never writes to the a4c slot
-    if (!hud.frozen && rawRes.viewClass === res.viewClass && (rawRes.viewClass === 'a4c' || rawRes.viewClass === 'a2c')) {
+    // Gate biplane recording on un-debounced rawRes.viewClass & non-foreshortened apex
+    if (
+      !hud.frozen &&
+      !foreshortenedConfirmed &&
+      rawRes.viewClass === res.viewClass &&
+      (rawRes.viewClass === 'a4c' || rawRes.viewClass === 'a2c')
+    ) {
       aiState.biplaneCache.record(
         studyKey,
         rawRes.viewClass,
@@ -1061,6 +1130,95 @@ export function drawAiSegLayer(
     } else {
       aiState.lastFacCtxKey = '';
       aiState.lastFac = null;
+    }
+
+    // Publish valid live snapshot for the 1-click "+ Informe" bridge (strictly excluded in exam, preset glide & foreshortened apex)
+    if (st.mode !== 'exam' && modality === '2d' && !st.presetAnim) {
+      const reportStudyKey = `${st.caseId}|${st.sessionEpoch}|${st.anatomy}`;
+      if (res.viewClass === 'plax' && res.viewConfidence >= 0.55) {
+        clearLiveAiSnapshot('chambers');
+        const pb = aiState.lastPlaxBeat;
+        const kp = res.plaxKeypoints;
+        // In live mode wait for TD beat lock before offering "+ Informe" so systolic/transition frames never overwrite TD
+        if (pb || hud.frozen) {
+          const ivsdCm = pb ? pb.ivsdCm : (kp?.ivsd?.cm ?? null);
+          const lveddCm = pb ? pb.lveddCm : (kp?.lvedd?.cm ?? null);
+          const lvpwdCm = pb ? pb.lvpwdCm : (kp?.lvpwd?.cm ?? null);
+          const aoCm = pb ? pb.aoRootCm : (kp?.aoRoot?.cm ?? null);
+          const lvotCm = pb ? pb.lvotCm : (kp?.lvot?.cm ?? null);
+          if (ivsdCm !== null || lveddCm !== null || lvpwdCm !== null || aoCm !== null || lvotCm !== null) {
+            publishLiveAiSnapshot({
+              kind: 'plax',
+              studyKey: reportStudyKey,
+              sessionEpoch: st.sessionEpoch,
+              phaseTag: pb?.phaseTag ?? 'live',
+              ivsdMm: ivsdCm !== null ? Math.round(ivsdCm * 10) : null,
+              lveddMm: lveddCm !== null ? Math.round(lveddCm * 10) : null,
+              lvpwdMm: lvpwdCm !== null ? Math.round(lvpwdCm * 10) : null,
+              aoRootMm: aoCm !== null ? Math.round(aoCm * 10) : null,
+              lvotMm: lvotCm !== null ? Math.round(lvotCm * 10) : null,
+              lvotPhaseTag: lvotCm !== null ? (pb?.lvotPhaseTag ?? 'live') : null,
+              viewConfidence: Math.round(res.viewConfidence * 100) / 100,
+              modelVersion: 'MobileEchoUNet v4.1',
+              capturedAt: new Date().toISOString(),
+            });
+          } else {
+            clearLiveAiSnapshot('plax');
+          }
+        } else {
+          clearLiveAiSnapshot('plax');
+        }
+      } else if (res.segMode !== 'view-only' && res.confidence >= 0.55 && !foreshortenedConfirmed) {
+        clearLiveAiSnapshot('plax');
+        const bp = aiState.biplaneCache.get(studyKey, hud.timeS, bsaM2);
+        const validBsa = bsaM2 !== null && Number.isFinite(bsaM2) && bsaM2 > 0.5 && bsaM2 < 3.5;
+        const isBiView = res.viewClass === 'a4c' || res.viewClass === 'a2c';
+        const useBi = isBiView && bp !== null;
+        const efPct = useBi ? Math.round(bp!.efPct) : aiState.lastBeat ? Math.round(aiState.lastBeat.efPct) : null;
+        const efKind: 'biplane' | 'single' | null =
+          efPct !== null ? (useBi ? 'biplane' : 'single') : null;
+        const laviMlM2 =
+          !res.laTruncated && !aiState.lastBeat?.laTruncated
+            ? useBi && bp!.laviMlM2 !== null
+              ? Math.round(bp!.laviMlM2)
+              : aiState.lastBeat?.esLaVolMl != null && validBsa
+                ? Math.round(aiState.lastBeat.esLaVolMl / bsaM2!)
+                : null
+            : null;
+        const laviKind: 'biplane' | 'single' | null =
+          laviMlM2 !== null ? (useBi && bp!.laviMlM2 !== null ? 'biplane' : 'single') : null;
+        const facPct = aiState.lastFac ? Math.round(aiState.lastFac.facPct) : null;
+        // Phase-selected right-heart metrics strictly from beat trackers (ASE): ES peak RA area; ED RV area on RV-focused
+        const raAreaCm2 = aiState.lastFac?.esRaAreaCm2 ?? aiState.lastBeat?.esRaAreaCm2 ?? null;
+        const rvAreaCm2 = res.segMode === 'rv-focused' ? (aiState.lastFac?.edaCm2 ?? null) : null;
+        if (efPct !== null || laviMlM2 !== null || facPct !== null || rvAreaCm2 !== null || raAreaCm2 !== null) {
+          publishLiveAiSnapshot({
+            kind: 'chambers',
+            studyKey: reportStudyKey,
+            sessionEpoch: st.sessionEpoch,
+            viewLabel: AI_VIEW_LABELS[res.viewClass] ?? res.viewClass.toUpperCase(),
+            efPct,
+            efKind,
+            edvMl: useBi ? Math.round(bp!.edvMl) : aiState.lastBeat ? Math.round(aiState.lastBeat.edvMl) : null,
+            esvMl: useBi ? Math.round(bp!.esvMl) : aiState.lastBeat ? Math.round(aiState.lastBeat.esvMl) : null,
+            laviMlM2,
+            laviKind,
+            laAreaCm2: res.laAreaCm2 !== null ? Math.round(res.laAreaCm2 * 10) / 10 : null,
+            rvAreaCm2: rvAreaCm2 !== null ? Math.round(rvAreaCm2 * 10) / 10 : null,
+            facPct,
+            raAreaCm2: raAreaCm2 !== null ? Math.round(raAreaCm2 * 10) / 10 : null,
+            confidence: Math.round(res.confidence * 100) / 100,
+            modelVersion: 'MobileEchoUNet v4.1',
+            capturedAt: new Date().toISOString(),
+          });
+        } else {
+          clearLiveAiSnapshot('chambers');
+        }
+      } else {
+        clearLiveAiSnapshot('seg');
+      }
+    } else if (st.presetAnim || st.mode === 'exam' || modality !== '2d') {
+      clearLiveAiSnapshot('seg');
     }
 
     paintSoftFillToSurface(res.mask, aiState.outImg!);
@@ -1103,6 +1261,7 @@ export function drawAiSegLayer(
   }
 
   const beat = hud.frozen ? aiState.tracker.summary(baseCtxKey) : aiState.lastBeat;
+  const plaxBeat = hud.frozen ? aiState.plaxTracker.summary(`${baseCtxKey}|plax`) : aiState.lastPlaxBeat;
   const facKey =
     res && (res.segMode === 'rv-focused' || res.segMode === 'psax')
       ? `${baseCtxKey}|${res.segMode}`
@@ -1111,17 +1270,35 @@ export function drawAiSegLayer(
         : '';
   const fac = hud.frozen ? (facKey ? aiState.facTracker.summary(facKey) : null) : aiState.lastFac;
   const biplane = aiState.biplaneCache.get(studyKey, hud.timeS, bsaM2);
-  const badge = formatAiReadout(res, beat, modality, fac, biplane, bsaM2);
+  const badge = formatAiReadout(res, beat, modality, fac, biplane, bsaM2, plaxBeat);
   const expectedNavTarget = resolveNavTargetView(st.targetViewId, res);
-  const activeNav =
+  const fsWarnConfirmed = aiState.foreshortenedStreak >= 2;
+  let activeNav =
     modality === '2d' &&
     !hud.frozen &&
     !st.presetAnim &&
     expectedNavTarget !== null &&
     aiState.lastNav &&
-    aiState.lastNavKey.startsWith(`${studyKey}|${st.anatomy}|`) &&
+    aiState.lastNavKey.startsWith(`${studyKey}|`) &&
     aiState.lastNav.targetView === expectedNavTarget
       ? aiState.lastNav
       : null;
+  // Suppress "Plano óptimo" on foreshortened apical views and show "Ápex acortado" when no strong corrective axis dominates
+  if (
+    activeNav &&
+    fsWarnConfirmed &&
+    (activeNav.cue.axis === 'ok' || activeNav.cue.axis === 'adjust')
+  ) {
+    activeNav = {
+      ...activeNav,
+      cue: {
+        axis: 'foreshortened',
+        sign: 0,
+        label: 'Ápex acortado',
+        symbol: '⚠',
+        magnitude01: 0.5,
+      },
+    };
+  }
   drawAiBadge(ctx, badge, hud, st.ui.minimal, settings, activeNav);
 }

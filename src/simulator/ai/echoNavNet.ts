@@ -25,9 +25,9 @@ export interface EchoNavPrediction {
   normDelta: [number, number, number, number, number];
   /** Probability [0, 1] that the current slice is already on-plane for `targetView`. */
   onPlaneProb: number;
-  /** Concise Spanish 2-word minimalist UI cue (`ok` = on-plane, `adjust` = off-plane without dominant axis). */
+  /** Concise Spanish 2-word minimalist UI cue (`ok` = on-plane, `adjust` = off-plane/abstention, `foreshortened` = apical foreshortening). */
   cue: {
-    axis: NavAxis | 'ok' | 'adjust';
+    axis: NavAxis | 'ok' | 'adjust' | 'foreshortened';
     sign: -1 | 0 | 1;
     label: string;
     symbol: string;
@@ -274,6 +274,13 @@ export function isNavSupportedView(v: string | null | undefined): v is EchoNavVi
   return Boolean(v && (NAV_VIEWS as readonly string[]).includes(v));
 }
 
+function navWindowFamily(view: EchoNavViewId): 'parasternal' | 'apical' | 'subcostal' | 'suprasternal' {
+  if (view === 'plax' || view.startsWith('psax-')) return 'parasternal';
+  if (view.startsWith('subcostal-')) return 'subcostal';
+  if (view === 'suprasternal-arch') return 'suprasternal';
+  return 'apical';
+}
+
 /**
  * Exact 1:1 Int8-dequantized EchoNavNet v5 raw forward pass on a 96×96 grayscale sector crop in `[0, 1]`
  * and target view index `0..9`. Strictly pixel-only (zero pose/anatomy ground truth).
@@ -329,13 +336,21 @@ const NAV_CUE_MAP: Record<NavAxis, { pos: [string, string]; neg: [string, string
   rock: { pos: ['Angular →', '⇀'], neg: ['Angular ←', '↽'] },
 };
 
-/** Map a 5-axis normalized corrective vector + `onPlaneProb` to a calm minimalist Spanish cue. */
+export interface BuildNavCueOptions {
+  /** Consecutive coherent on-plane frames (when provided, requires >= 2 before promoting to `ok`). */
+  onPlaneStreak?: number;
+  /** True when classifier strongly disagrees with an explicit target view -> abstain on weak arrows. */
+  classifierMismatch?: boolean;
+}
+
+/** Map a 5-axis normalized corrective vector + calibrated `onPlaneProb` to a calm minimalist Spanish cue. */
 export function buildNavCue(
   d: readonly [number, number, number, number, number],
   onPlaneProb: number,
-  prevAxis: NavAxis | 'ok' | 'adjust' | null = null,
+  prevAxis: NavAxis | 'ok' | 'adjust' | 'foreshortened' | null = null,
+  opts?: BuildNavCueOptions,
 ): EchoNavPrediction['cue'] {
-  const onPlaneThr = prevAxis === 'ok' ? 0.50 : 0.58;
+  const onPlaneThr = prevAxis === 'ok' ? 0.50 : 0.62;
   const baseDeadband = prevAxis === 'ok' ? 0.26 : 0.22;
   const deadband = onPlaneProb < 0.35 ? 0.14 : baseDeadband;
 
@@ -349,7 +364,7 @@ export function buildNavCue(
     }
   }
   // Gentle axis hysteresis prevents jitter when two corrective axes are nearly tied
-  if (prevAxis && prevAxis !== 'ok' && prevAxis !== 'adjust') {
+  if (prevAxis && prevAxis !== 'ok' && prevAxis !== 'adjust' && prevAxis !== 'foreshortened') {
     const prevIdx = NAV_AXES.indexOf(prevAxis);
     if (prevIdx >= 0) {
       const prevAbs = Math.abs(d[prevIdx]!);
@@ -360,7 +375,11 @@ export function buildNavCue(
     }
   }
 
-  if (onPlaneProb >= onPlaneThr && domAbs < 0.30) {
+  if (opts?.classifierMismatch) {
+    return { axis: 'adjust', sign: 0, label: 'Ajustar plano', symbol: '↔', magnitude01: 0.25 };
+  }
+  const streakOk = opts?.onPlaneStreak === undefined || prevAxis === 'ok' || opts.onPlaneStreak >= 2;
+  if (onPlaneProb >= onPlaneThr && domAbs < 0.26 && streakOk) {
     return { axis: 'ok', sign: 0, label: 'Plano óptimo', symbol: '✓', magnitude01: 0 };
   }
   if (domAbs < deadband) {
@@ -373,8 +392,8 @@ export function buildNavCue(
 }
 
 /**
- * Predict minimalist 6-DoF corrective probe guidance purely from the displayed 96×96 grayscale sector.
- * If `targetView` is omitted or unsupported, targets the network's highest-confidence recognized clinical view.
+ * Predict minimalist 5-axis corrective probe guidance + on-plane probability purely from the displayed 96×96
+ * grayscale sector. If `targetView` is omitted or unsupported, targets the network's highest-confidence clinical view.
  * When `invertLR` is true, un-flips the 96×96 crop horizontally so physical probe guidance stays mirror-invariant.
  */
 export function predictProbeNavigation(
@@ -436,7 +455,11 @@ export function predictProbeNavigation(
   const norm = ECHO_NAV_NET_INT8.norm;
   const d = raw.normDelta;
   const onPlaneProb = sigmoid(raw.onPlaneLogit);
-  const cue = buildNavCue(d, onPlaneProb, null);
+  const classifierMismatch =
+    hasExplicitTarget &&
+    navWindowFamily(predictedView) !== navWindowFamily(resolvedView) &&
+    viewConfidence >= 0.78;
+  const cue = buildNavCue(d, onPlaneProb, null, { classifierMismatch });
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   return {
@@ -464,7 +487,8 @@ export class EchoNavSmoother {
   private ctxKey = '';
   private delta: [number, number, number, number, number] = [0, 0, 0, 0, 0];
   private onPlane = 0.5;
-  private lastAxis: NavAxis | 'ok' | 'adjust' | null = null;
+  private lastAxis: NavAxis | 'ok' | 'adjust' | 'foreshortened' | null = null;
+  private onPlaneStreak = 0;
   private primed = false;
 
   reset(): void {
@@ -472,6 +496,7 @@ export class EchoNavSmoother {
     this.delta = [0, 0, 0, 0, 0];
     this.onPlane = 0.5;
     this.lastAxis = null;
+    this.onPlaneStreak = 0;
     this.primed = false;
   }
 
@@ -491,6 +516,7 @@ export class EchoNavSmoother {
       this.delta = [...safeDelta];
       this.onPlane = safeOnPlane;
       this.lastAxis = null;
+      this.onPlaneStreak = 0;
       this.primed = true;
     } else {
       const a = Number.isFinite(alpha) ? Math.max(0.1, Math.min(1, alpha)) : 0.45;
@@ -499,7 +525,32 @@ export class EchoNavSmoother {
       }
       this.onPlane = this.onPlane * (1 - a) + safeOnPlane * a;
     }
-    const cue = buildNavCue(this.delta, this.onPlane, this.lastAxis);
+    const maxSmooth = Math.max(
+      Math.abs(this.delta[0]),
+      Math.abs(this.delta[1]),
+      Math.abs(this.delta[2]),
+      Math.abs(this.delta[3]),
+      Math.abs(this.delta[4]),
+    );
+    const maxRaw = Math.max(
+      Math.abs(safeDelta[0]),
+      Math.abs(safeDelta[1]),
+      Math.abs(safeDelta[2]),
+      Math.abs(safeDelta[3]),
+      Math.abs(safeDelta[4]),
+    );
+    const classifierMismatch =
+      navWindowFamily(pred.predictedView) !== navWindowFamily(pred.targetView) &&
+      pred.viewConfidence >= 0.78;
+    if (!classifierMismatch && safeOnPlane >= 0.62 && this.onPlane >= 0.62 && maxSmooth < 0.26 && maxRaw < 0.30) {
+      this.onPlaneStreak++;
+    } else {
+      this.onPlaneStreak = 0;
+    }
+    const cue = buildNavCue(this.delta, this.onPlane, this.lastAxis, {
+      onPlaneStreak: this.onPlaneStreak,
+      classifierMismatch,
+    });
     this.lastAxis = cue.axis;
     const norm = ECHO_NAV_NET_INT8.norm;
     return {

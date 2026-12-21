@@ -78,6 +78,11 @@ export function registerOverlayRedraw(redraw: () => void): () => void {
   };
 }
 
+/** Request an immediate overlay repaint (used when off-main-thread AI workers deliver fresh results). */
+export function requestOverlayRedraw(): void {
+  overlayRedraw?.();
+}
+
 /**
  * Run `compose` over the overlay as a saved or exported image shows it, then redraw it for the screen. The technique
  * dots are feedback for the moment of measuring: in the study's images and the printed report they had no legend.

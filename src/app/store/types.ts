@@ -21,6 +21,11 @@ import type {
 } from '@/simulator/core/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { Measurement } from '@/simulator/measurements/types';
+import type {
+  AiReportBlockKind,
+  AiReportSnapshot,
+  AiStudyReport,
+} from '@/simulator/ai/aiReportTypes';
 import type { ReviewMarker, ReviewReport } from '../review';
 import type { ExamSummary } from '@/education/scoring/scoring';
 import type { ProductMode } from '../modePolicy';
@@ -237,6 +242,10 @@ export interface EducationSlice {
   truth: StructuredEchoTruth | null;
   measurements: Measurement[];
   wallMotionReadings: WallMotionReading[];
+  /** Independent assisted AI summary (GLS / PLAX TD / Chambers), kept strictly outside `measurements[]` and blocked in exam mode. */
+  aiReport: AiStudyReport | null;
+  saveAiResult: (snapshot: AiReportSnapshot) => void;
+  removeAiResult: (kind?: AiReportBlockKind) => void;
   saveWallMotionReading: (reading: WallMotionReading) => void;
   removeWallMotionReading: (viewId: WallMotionReading['viewId'], segmentId: WallMotionReading['segmentId']) => void;
   /** Ultrasound stills stored into this study via «Guardar» (Store). Cleared on freshSession. */

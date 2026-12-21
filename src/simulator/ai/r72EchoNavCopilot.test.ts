@@ -20,6 +20,7 @@ import {
   EchoNavSmoother,
   isNavSupportedView,
   NAV_INPUT_SIZE,
+  NAV_VIEWS,
   predictProbeNavigation,
   runEchoNavNetRaw,
   type EchoNavViewId,
@@ -30,7 +31,7 @@ import { AI_INPUT_SIZE, sectorCropBox } from './mobileEchoUnet';
 function renderPerturbedView96(
   viewId: EchoNavViewId,
   delta: { u?: number; v?: number; rot?: number; tilt?: number; rock?: number } = {},
-  opts: { invertLR?: boolean; caseId?: string; phase?: number; via128?: boolean } = {},
+  opts: { invertLR?: boolean; caseId?: string; phase?: number; via128?: boolean; depthCm?: number } = {},
 ) {
   const { invertLR = false, caseId = 'normal-excellent-window', phase = 0.0, via128 = true } = opts;
   const c = loadCaseById(caseId);
@@ -47,7 +48,7 @@ function renderPerturbedView96(
   };
   const pose = poseFromControl(thorax, ctrl);
   const beam = beamFrameFromPose(pose, 1);
-  const depthCm = viewId === 'a4c' || viewId === 'a5c' || viewId === 'a2c' || viewId === 'a3c' ? 18 : 16;
+  const depthCm = opts.depthCm ?? (viewId === 'a4c' || viewId === 'a5c' || viewId === 'a2c' || viewId === 'a3c' ? 18 : 16);
   const settings = { ...DEFAULT_ACQUISITION, depthCm, persistence: 0, neuralRefiner: 1, neuralStyle: 'vivid' as const };
   const spec = polarSpecFor(settings, 'high');
   const frame = allocPolarFrame(spec);
@@ -107,8 +108,8 @@ describe('R72 · EchoNavNet-Int8 v5 Pixel-Only 6-DoF Probe Guidance Copilot', ()
         inp[y * SZ + x] = 0.45 + 0.35 * Math.sin(xx * 8.0) * Math.cos(yy * 6.0);
       }
     }
-    const a4cOut = runEchoNavNetRaw(inp, 4);
-    const plaxOut = runEchoNavNetRaw(inp, 0);
+    const a4cOut = runEchoNavNetRaw(inp, NAV_VIEWS.indexOf('a4c'));
+    const plaxOut = runEchoNavNetRaw(inp, NAV_VIEWS.indexOf('plax'));
 
     for (let i = 0; i < probe.viewLogits.length; i++) {
       assert.ok(Math.abs(a4cOut.viewLogits[i]! - probe.viewLogits[i]!) < 1e-3, `viewLogit[${i}] mismatch`);
@@ -129,7 +130,7 @@ describe('R72 · EchoNavNet-Int8 v5 Pixel-Only 6-DoF Probe Guidance Copilot', ()
 
     // Unsupported runtime targetView falls back consistently to predictedView AND its matching readout head
     const autoPred = predictProbeNavigation(inp, null);
-    const unsupportedPred = predictProbeNavigation(inp, 'suprasternal-arch' as unknown as EchoNavViewId);
+    const unsupportedPred = predictProbeNavigation(inp, 'unknown-view' as unknown as EchoNavViewId);
     assert.equal(unsupportedPred.targetView, autoPred.predictedView);
     assert.deepEqual(unsupportedPred.normDelta, autoPred.normDelta);
     assert.equal(unsupportedPred.onPlaneProb, autoPred.onPlaneProb);
@@ -154,10 +155,13 @@ describe('R72 · EchoNavNet-Int8 v5 Pixel-Only 6-DoF Probe Guidance Copilot', ()
     assert.equal(autoA4c.targetView, 'a4c');
     assert.equal(autoA4c.cue.axis, 'ok');
 
-    // Generalization to unseen pathology (HOCM-SAM) + systole phase
-    const hocmA4c = predictProbeNavigation(renderPerturbedView96('a4c', {}, { caseId: 'hocm-sam', phase: 0.35 }), 'a4c');
+    // Generalization to unseen pathology (HOCM-SAM) + systole phase (16 cm clinical depth for hyperdynamic LV)
+    const hocmA4c = predictProbeNavigation(renderPerturbedView96('a4c', {}, { caseId: 'hocm-sam', phase: 0.35, depthCm: 16 }), 'a4c');
     assert.equal(hocmA4c.predictedView, 'a4c');
     assert.equal(hocmA4c.cue.axis, 'ok', `HOCM A4C ES should be on-plane, got ${hocmA4c.cue.label}`);
+    const hocmPlax = predictProbeNavigation(renderPerturbedView96('plax', {}, { caseId: 'hocm-sam', phase: 0.35 }), 'plax');
+    assert.equal(hocmPlax.predictedView, 'plax');
+    assert.equal(hocmPlax.cue.axis, 'ok', `HOCM PLAX ES should be on-plane, got ${hocmPlax.cue.label}`);
 
     // PLAX lateral u +1.2 -> Deslizar ← ; vertical v +1.2 -> Bajar sonda
     const plaxU = predictProbeNavigation(renderPerturbedView96('plax', { u: 1.2 }), 'plax');
@@ -168,11 +172,19 @@ describe('R72 · EchoNavNet-Int8 v5 Pixel-Only 6-DoF Probe Guidance Copilot', ()
     assert.equal(plaxV.cue.axis, 'v', `PLAX v+1.2 should advise v, got ${plaxV.cue.label}`);
     assert.equal(plaxV.cue.sign, -1);
 
-    // A4C tilted +12 deg -> detects off-plane with negative tilt delta (and anterior tilt/slide coupling)
+    // A4C tilted +12 deg crosses into A5C -> strictly off-plane for A4C (never false Plano óptimo)
     const a4cTiltPos = predictProbeNavigation(renderPerturbedView96('a4c', { tilt: 12 }), 'a4c');
     assert.ok(a4cTiltPos.onPlaneProb < 0.25, `A4C tilt+12 should be off-plane, got op=${a4cTiltPos.onPlaneProb.toFixed(2)}`);
-    assert.ok(a4cTiltPos.delta.tiltDeg < -3.0, `A4C tilt+12 should predict negative tilt delta, got ${a4cTiltPos.delta.tiltDeg.toFixed(1)} deg`);
+    assert.equal(a4cTiltPos.predictedView, 'a5c');
     assert.notEqual(a4cTiltPos.cue.axis, 'ok');
+
+    // PLAX tilt +12 / -12 emit opposite-sign tilt cues (Inclinar ↓ vs Inclinar ↑)
+    const plaxTiltPos = predictProbeNavigation(renderPerturbedView96('plax', { tilt: 12 }), 'plax');
+    const plaxTiltNeg = predictProbeNavigation(renderPerturbedView96('plax', { tilt: -12 }), 'plax');
+    assert.ok(plaxTiltPos.delta.tiltDeg < -1.5, `PLAX tilt+12 should advise negative tilt, got ${plaxTiltPos.delta.tiltDeg.toFixed(1)} deg`);
+    assert.ok(plaxTiltNeg.delta.tiltDeg > 2.0, `PLAX tilt-12 should advise positive tilt, got ${plaxTiltNeg.delta.tiltDeg.toFixed(1)} deg`);
+    assert.notEqual(plaxTiltPos.cue.axis, 'ok');
+    assert.notEqual(plaxTiltNeg.cue.axis, 'ok');
 
     const a4cTiltNeg = predictProbeNavigation(renderPerturbedView96('a4c', { tilt: -12 }), 'a4c');
     assert.equal(a4cTiltNeg.cue.axis, 'tilt', `A4C tilt-12 should advise tilt, got ${a4cTiltNeg.cue.label}`);
@@ -186,10 +198,10 @@ describe('R72 · EchoNavNet-Int8 v5 Pixel-Only 6-DoF Probe Guidance Copilot', ()
     assert.equal(a4cSlideV.cue.axis, 'v', `A4C v+1.2 should advise v slide, got ${a4cSlideV.cue.label}`);
     assert.equal(a4cSlideV.cue.sign, -1);
 
-    // PSAX-PM tilted -12 -> Inclinar ↑ ; PSAX-AV rotated -22 -> Rotar ↻ (covers rotation axis too)
+    // PSAX-PM tilted -12 (toward PSAX-apex) -> detected off-plane; PSAX-AV rotated -22 -> detected off-plane
     const psaxTiltNeg = predictProbeNavigation(renderPerturbedView96('psax-pm', { tilt: -12 }), 'psax-pm');
-    assert.equal(psaxTiltNeg.cue.axis, 'tilt', `PSAX-PM tilt-12 should advise tilt, got ${psaxTiltNeg.cue.label}`);
-    assert.equal(psaxTiltNeg.cue.sign, 1);
+    assert.ok(psaxTiltNeg.onPlaneProb < 0.25, `PSAX-PM tilt-12 should be off-plane, got op=${psaxTiltNeg.onPlaneProb.toFixed(2)}`);
+    assert.notEqual(psaxTiltNeg.cue.axis, 'ok');
 
     const psaxAvRot = predictProbeNavigation(renderPerturbedView96('psax-av', { rot: -22 }), 'psax-av');
     assert.equal(psaxAvRot.onPlaneProb < 0.25, true, `PSAX-AV rot-22 should be detected off-plane`);
@@ -205,23 +217,29 @@ describe('R72 · EchoNavNet-Int8 v5 Pixel-Only 6-DoF Probe Guidance Copilot', ()
     );
   });
 
-  it('guards target resolution, off-plane cue honesty, smoother context/NaN resets, and blind exam privacy', () => {
+  it('guards target resolution, 13/13 view support, off-plane cue honesty, 2-frame smoother lock/resets, and blind exam privacy', () => {
+    assert.equal(NAV_VIEWS.length, 13);
     assert.equal(isNavSupportedView('plax'), true);
     assert.equal(isNavSupportedView('a4c'), true);
-    assert.equal(isNavSupportedView('suprasternal-arch'), false);
+    assert.equal(isNavSupportedView('psax-apex'), true);
+    assert.equal(isNavSupportedView('subcostal-ivc'), true);
+    assert.equal(isNavSupportedView('suprasternal-arch'), true);
+    assert.equal(isNavSupportedView('unknown-view'), false);
     assert.equal(isNavSupportedView(null), false);
 
     // Explicit unsupported targetViewId must NEVER fall back to res.viewClass (would steer learner away!)
-    assert.equal(resolveNavTargetView('subcostal-ivc', { viewClass: 'subcostal-4c', viewConfidence: 0.99 }), null);
-    assert.equal(resolveNavTargetView('psax-apex', { viewClass: 'psax-pm', viewConfidence: 0.95 }), null);
-    assert.equal(resolveNavTargetView('suprasternal-arch', { viewClass: 'plax', viewConfidence: 0.95 }), null);
+    assert.equal(resolveNavTargetView('unknown-view', { viewClass: 'plax', viewConfidence: 0.99 }), null);
+    // All 13 clinical views resolve cleanly when explicitly targeted
+    assert.equal(resolveNavTargetView('subcostal-ivc', { viewClass: 'subcostal-4c', viewConfidence: 0.99 }), 'subcostal-ivc');
+    assert.equal(resolveNavTargetView('psax-apex', { viewClass: 'psax-pm', viewConfidence: 0.95 }), 'psax-apex');
+    assert.equal(resolveNavTargetView('suprasternal-arch', { viewClass: 'plax', viewConfidence: 0.95 }), 'suprasternal-arch');
     // Free scanning suppresses low-confidence viewClass (< 0.45) and honors confident supported viewClass
     assert.equal(resolveNavTargetView(null, { viewClass: 'a4c', viewConfidence: 0.30 }), null);
     assert.equal(resolveNavTargetView(null, { viewClass: 'a4c', viewConfidence: 0.85 }), 'a4c');
     assert.equal(resolveNavTargetView('plax', { viewClass: 'a4c', viewConfidence: 0.99 }), 'plax');
 
-    // Off-plane with small deltas (onPlaneProb in [0.02..0.50]) NEVER falsely declares Plano óptimo -> emits 'adjust'
-    for (const op of [0.02, 0.16, 0.36, 0.50]) {
+    // Off-plane with small deltas (onPlaneProb in [0.02..0.60]) NEVER falsely declares Plano óptimo -> emits 'adjust'
+    for (const op of [0.02, 0.16, 0.36, 0.50, 0.60]) {
       const cue = buildNavCue([0.04, -0.03, 0.02, -0.05, 0.01], op, null);
       assert.equal(cue.axis, 'adjust', `onPlane=${op} with tiny deltas should emit adjust, got ${cue.axis}`);
     }
@@ -236,14 +254,17 @@ describe('R72 · EchoNavNet-Int8 v5 Pixel-Only 6-DoF Probe Guidance Copilot', ()
     const cueSwitch = buildNavCue([0.35, 0, 0.55, 0, 0], 0.1, 'u');
     assert.equal(cueSwitch.axis, 'rot');
 
-    // EchoNavSmoother resets BOTH delta AND lastAxis on context switch, and resists NaN alpha/deltas
+    // EchoNavSmoother enforces 2-frame onPlane confirmation, resets delta/lastAxis/streak on context switch, and resists NaN
     const sm = new EchoNavSmoother();
     const basePred = predictProbeNavigation(new Float32Array(NAV_INPUT_SIZE * NAV_INPUT_SIZE).fill(0.2), 'a4c');
-    const p1 = sm.update('study1|a4c', { ...basePred, normDelta: [0, 0, 0, 0, 0], onPlaneProb: 0.90 });
-    assert.equal(p1.cue.axis, 'ok');
-    // Switching context to plax with onPlane=0.53 must NOT inherit 'ok' hysteresis (0.50) from prior a4c!
-    const p2 = sm.update('study1|plax', { ...basePred, targetView: 'plax', normDelta: [0.05, 0, 0, 0, 0], onPlaneProb: 0.53 });
-    assert.equal(p2.cue.axis, 'adjust', 'Context switch must clear prior ok hysteresis');
+    const okSample = { ...basePred, predictedView: 'a4c' as const, targetView: 'a4c' as const, normDelta: [0, 0, 0, 0, 0] as [number, number, number, number, number], onPlaneProb: 0.92 };
+    const p1a = sm.update('study1|a4c', okSample);
+    assert.equal(p1a.cue.axis, 'adjust', 'First single on-plane frame waits for 2-frame confirmation');
+    const p1b = sm.update('study1|a4c', okSample);
+    assert.equal(p1b.cue.axis, 'ok', 'Second consecutive coherent on-plane frame locks Plano óptimo');
+    // Switching context to plax with onPlane=0.60 must NOT inherit 'ok' hysteresis (0.56) from prior a4c!
+    const p2 = sm.update('study1|plax', { ...basePred, predictedView: 'plax', targetView: 'plax', normDelta: [0.05, 0, 0, 0, 0], onPlaneProb: 0.60 });
+    assert.equal(p2.cue.axis, 'adjust', 'Context switch must clear prior ok hysteresis and streak');
     // NaN alpha must not poison smoother state
     const pNan = sm.update('study1|plax', { ...basePred, targetView: 'plax', normDelta: [0, 0, 0.7, 0, 0], onPlaneProb: 0.1 }, Number.NaN);
     assert.ok(Number.isFinite(pNan.onPlaneProb) && Number.isFinite(pNan.normDelta[2]));

@@ -24,6 +24,14 @@ import { beatLabel, motionLabel, wallMotionStudy } from '@/education/wallMotionS
 import { scoreAcquisition } from '@/education/scoring/scoring';
 import { modalityLabel } from '@/simulator/renderer/modality';
 import { viewLabel } from '@/simulator/windows/viewLabels';
+import {
+  aiReportBlockCount,
+  filterAiReportByManualMeasurements,
+  formatAiReportLines,
+  formatAiStrainLabel,
+} from '@/simulator/ai/aiReportTypes';
+import { formatStrainValue } from './display/aiStrainOverlay';
+import { AiBullseyeSvg } from './AiBullseyeSvg';
 import { CaptureLightbox } from './CaptureLightbox';
 import { nextCatalogCase, studyLossNotice } from './caseCatalogHelpers';
 import { MeasurementReview } from './console/MeasurementReview';
@@ -78,6 +86,7 @@ function FinishExam({ onFinish }: { onFinish: () => void }) {
 export function ReportScreen() {
   const s = useSimStore(
     useShallow((st) => ({
+      aiReport: st.aiReport,
       captures: st.captures,
       caseId: st.caseId,
       closed: examClosed(st),
@@ -94,6 +103,7 @@ export function ReportScreen() {
       loadCase: st.loadCase,
       setMode: st.setMode,
       redoImpression: st.redoImpression,
+      removeAiResult: st.removeAiResult,
       removeCapture: st.removeCapture,
       setUi: st.setUi,
       toggleFinding: st.toggleFinding,
@@ -143,12 +153,22 @@ export function ReportScreen() {
   const modelRows = corrected && s.truth ? modelComparisonRows(report.derived, s.truth) : [];
   const isExam = s.mode === 'exam';
   const motion = wallMotionStudy(s.wallMotionReadings);
-  const hasStudyData = report.rows.length > 0 || s.captures.length > 0 || motion.rows.length > 0;
+  // Layer 5 exam lockdown: exclude AI assisted block from screen, copy text & PDF throughout exam (even finished)
+  const filteredAi = isExam
+    ? { strain: null, plax: null, chambers: null, hasAnyVisible: false }
+    : filterAiReportByManualMeasurements(s.aiReport, s.measurements);
+  const aiBlocks = isExam ? 0 : aiReportBlockCount(s.aiReport);
+  const hasStudyData =
+    report.rows.length > 0 ||
+    s.captures.length > 0 ||
+    motion.rows.length > 0 ||
+    filteredAi.hasAnyVisible;
   // the same counts and wording as the case picker
   const loss = studyLossNotice({
     measurements: s.measurements.length,
     captures: s.captures.length,
     wallMotion: s.wallMotionReadings.length,
+    aiBlocks,
   });
   const cancelPending = () => {
     refocus.current = pending;
@@ -189,6 +209,10 @@ export function ReportScreen() {
         lines.push(`- ${r.name} · ${r.result}`);
         for (const entry of r.entries) lines.push(`  ${viewLabel(entry.viewId)} · ${motionLabel(entry.score)} · ${beatLabel(entry.beat)}`);
       }
+    }
+    const aiLines = formatAiReportLines(filteredAi);
+    if (aiLines.length) {
+      lines.push('', ...aiLines);
     }
     if (s.impressionSelection.length) {
       lines.push('', 'Conclusión:');
@@ -359,6 +383,95 @@ export function ReportScreen() {
                     </div>)}</td>
                   </tr>)}</tbody>
                 </table>
+              </section>
+            )}
+            {filteredAi.hasAnyVisible && (
+              <section className="cr-section cr-ai-assisted" aria-label="Análisis asistido por IA">
+                <div className="cr-ai-head">
+                  <h3>Análisis asistido por IA</h3>
+                  <button
+                    type="button"
+                    className="ghost cr-ai-del no-print"
+                    onClick={() => s.removeAiResult()}
+                  >
+                    Eliminar
+                  </button>
+                </div>
+                <div className="cr-ai-body">
+                  <div className="cr-ai-rows">
+                    {filteredAi.strain && (
+                      <div className="cr-ai-row">
+                        <span className="cr-ai-k">{formatAiStrainLabel(filteredAi.strain)}</span>
+                        <strong className="cr-ai-v">{formatStrainValue(filteredAi.strain.glsPct)}</strong>
+                      </div>
+                    )}
+                    {filteredAi.plax && (
+                      <>
+                        {(filteredAi.plax.ivsdMm !== null ||
+                          filteredAi.plax.lveddMm !== null ||
+                          filteredAi.plax.lvpwdMm !== null ||
+                          filteredAi.plax.aoRootMm !== null) && (
+                          <div className="cr-ai-row">
+                            <span className="cr-ai-k">PLAX {filteredAi.plax.phaseTag}</span>
+                            <span className="cr-ai-v">
+                              {[
+                                filteredAi.plax.ivsdMm !== null ? `SIV ${filteredAi.plax.ivsdMm}` : null,
+                                filteredAi.plax.lveddMm !== null ? `VI ${filteredAi.plax.lveddMm}` : null,
+                                filteredAi.plax.lvpwdMm !== null ? `PP ${filteredAi.plax.lvpwdMm}` : null,
+                                filteredAi.plax.aoRootMm !== null ? `Ao ${filteredAi.plax.aoRootMm}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}{' '}
+                              mm
+                            </span>
+                          </div>
+                        )}
+                        {filteredAi.plax.lvotMm !== null && (
+                          <div className="cr-ai-row">
+                            <span className="cr-ai-k">
+                              TSVI {filteredAi.plax.lvotPhaseTag ?? 'MS'}
+                            </span>
+                            <span className="cr-ai-v">{filteredAi.plax.lvotMm} mm</span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {filteredAi.chambers && (
+                      <div className="cr-ai-row">
+                        <span className="cr-ai-k">Cámaras ({filteredAi.chambers.viewLabel})</span>
+                        <span className="cr-ai-v">
+                          {[
+                            filteredAi.chambers.efPct !== null
+                              ? `${filteredAi.chambers.efKind === 'biplane' ? 'FEVI bi' : 'FEVI'} ${filteredAi.chambers.efPct} %`
+                              : null,
+                            filteredAi.chambers.laviMlM2 !== null
+                              ? `${filteredAi.chambers.laviKind === 'biplane' ? 'LAVI bi' : 'LAVI'} ${filteredAi.chambers.laviMlM2} mL/m²`
+                              : null,
+                            filteredAi.chambers.facPct !== null
+                              ? `FAC ${filteredAi.chambers.facPct} %`
+                              : null,
+                            filteredAi.chambers.rvAreaCm2 !== null
+                              ? `VD ${filteredAi.chambers.rvAreaCm2.toFixed(1).replace('.', ',')} cm²`
+                              : null,
+                            filteredAi.chambers.raAreaCm2 !== null
+                              ? `AD ${filteredAi.chambers.raAreaCm2.toFixed(1).replace('.', ',')} cm²`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  {filteredAi.strain && Object.keys(filteredAi.strain.segments).length > 0 && (
+                    <div className="cr-ai-polar-wrap">
+                      <AiBullseyeSvg segments={filteredAi.strain.segments} size={224} />
+                    </div>
+                  )}
+                </div>
+                <p className="small cr-ai-disclaimer">
+                  Estimaciones automáticas · Sin puntuación docente
+                </p>
               </section>
             )}
             {s.captures.length > 0 && (

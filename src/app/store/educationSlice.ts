@@ -23,6 +23,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
   truth: null,
   measurements: [],
   wallMotionReadings: [],
+  aiReport: null,
   captures: [],
   activeTool: 'none',
   activeMeasurementId: null,
@@ -49,6 +50,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
         ...(caseId !== s.caseId ? { truth: null } : {}),
         examFinished: false,
         examResult: null,
+        ...(m === 'exam' ? { aiReport: null } : {}),
         ...(fresh ?? {}),
         ui: {
           ...baseUi,
@@ -108,6 +110,36 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
       examClosed(s) ? s : { measurements: s.measurements.filter((m) => m.id !== id) },
     ),
   clearMeasurements: () => set((s) => (examClosed(s) ? s : { measurements: [] })),
+  saveAiResult: (snapshot) =>
+    set((s) => {
+      // Layer 3 & 4 exam lockdown: strictly reject in exam mode, stale sessionEpoch, or cross-anatomy mismatch
+      if (s.mode === 'exam') return s;
+      if (snapshot.sessionEpoch !== s.sessionEpoch) return s;
+      const expectedStudyKey = `${s.caseId}|${s.sessionEpoch}|${s.anatomy}`;
+      if (snapshot.studyKey !== expectedStudyKey) {
+        return s;
+      }
+      const base =
+        s.aiReport && s.aiReport.studyKey === snapshot.studyKey
+          ? s.aiReport
+          : { studyKey: snapshot.studyKey };
+      if (snapshot.kind === 'strain') {
+        return { aiReport: { ...base, strain: { ...snapshot, viewsAcquired: [...snapshot.viewsAcquired], segments: { ...snapshot.segments } } } };
+      }
+      if (snapshot.kind === 'plax') {
+        return { aiReport: { ...base, plax: { ...snapshot } } };
+      }
+      return { aiReport: { ...base, chambers: { ...snapshot } } };
+    }),
+  removeAiResult: (kind) =>
+    set((s) => {
+      if (s.mode === 'exam' || !s.aiReport) return s;
+      if (!kind) return { aiReport: null };
+      const next = { ...s.aiReport };
+      delete next[kind];
+      const hasAny = Boolean(next.strain || next.plax || next.chambers);
+      return { aiReport: hasAny ? next : null };
+    }),
   saveWallMotionReading: (r) => set(s => {
     if (examClosed(s) || r.beat.caseId !== s.caseId || r.beat.sessionEpoch !== s.sessionEpoch ||
         !aha17Info(r.segmentId)?.canonicalViews.includes(r.viewId)) return s;

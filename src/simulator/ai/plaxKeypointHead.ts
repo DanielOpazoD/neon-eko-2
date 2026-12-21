@@ -328,3 +328,236 @@ export function predictPlaxKeypointsFromFeatures(
     aoRoot: mkLine(6, 7, aoOk, 1.8, 6.5),
   };
 }
+
+/** Pixel-only rolling PLAX beat summary retaining end-diastolic (TD) SIV/VI/PP/Ao together and mid-systolic (MS) LVOT. */
+export interface AiPlaxBeatSummary {
+  phaseTag: 'TD' | 'live';
+  ivsdCm: number | null;
+  lveddCm: number | null;
+  lvpwdCm: number | null;
+  aoRootCm: number | null;
+  lvotCm: number | null;
+  lvotPhaseTag: 'MS' | 'live' | null;
+  sampleCount: number;
+}
+
+interface PlaxSample {
+  timeS: number;
+  ivsdCm: number | null;
+  lveddCm: number | null;
+  lvpwdCm: number | null;
+  aoRootCm: number | null;
+  lvotCm: number | null;
+  lvotVis: number;
+  sysPhase01: number | null;
+}
+
+const PLAX_WINDOW_S = 2.4;
+
+function median3(a: number, b: number, c: number): number {
+  if (a > b) {
+    if (b > c) return b;
+    return a > c ? c : a;
+  }
+  if (a > c) return a;
+  return b > c ? c : b;
+}
+
+/**
+ * Strictly pixel-only 2.4 s PLAX beat tracker:
+ *  - Detects end-diastole (TD) from the 3-sample moving median peak of pixel-measured LVEDD
+ *    (using MobileEchoUNet's pixel-only `systolicPhase01` strictly as a soft tiebreaker so
+ *    dilated low-EF hearts like HFrEF still lock reliably onto TD!).
+ *  - Retains SIV, DTDVI, PP, and Ao root together from the SAME end-diastolic frame.
+ *  - Retains TSVI independently near mid-systole (LVEDD nadir / higher `systolicPhase01`), per ASE/protocol.ts.
+ *  - Zero access to `hud.phase`, `truth`, or `beatIndex`.
+ */
+export class AiPlaxBeatTracker {
+  private ctxKey = '';
+  private samples: PlaxSample[] = [];
+  private cached: AiPlaxBeatSummary | null = null;
+
+  reset(): void {
+    this.ctxKey = '';
+    this.samples = [];
+    this.cached = null;
+  }
+
+  summary(ctxKey: string): AiPlaxBeatSummary | null {
+    return ctxKey === this.ctxKey ? this.cached : null;
+  }
+
+  push(
+    ctxKey: string,
+    timeS: number,
+    kp: AiPlaxKeypoints | null,
+    sysPhase01: number | null = null,
+  ): AiPlaxBeatSummary | null {
+    if (ctxKey !== this.ctxKey) {
+      this.ctxKey = ctxKey;
+      this.samples = [];
+      this.cached = null;
+    }
+    if (!Number.isFinite(timeS)) return this.cached;
+    // Prune older than 2.4 s or backwards time jumps
+    const cutoff = timeS - PLAX_WINDOW_S;
+    if (this.samples.length > 0 && timeS < this.samples[this.samples.length - 1]!.timeS - 0.5) {
+      this.samples = [];
+    } else {
+      while (this.samples.length > 0 && this.samples[0]!.timeS < cutoff) {
+        this.samples.shift();
+      }
+    }
+
+    if (kp && (kp.lvedd || kp.ivsd || kp.lvpwd || kp.aoRoot || kp.lvot)) {
+      this.samples.push({
+        timeS,
+        ivsdCm: kp.ivsd?.cm ?? null,
+        lveddCm: kp.lvedd?.cm ?? null,
+        lvpwdCm: kp.lvpwd?.cm ?? null,
+        aoRootCm: kp.aoRoot?.cm ?? null,
+        lvotCm: kp.lvot?.cm ?? null,
+        lvotVis: kp.visProb[1] ?? 0,
+        sysPhase01:
+          sysPhase01 !== null && Number.isFinite(sysPhase01)
+            ? Math.max(0, Math.min(1, sysPhase01))
+            : null,
+      });
+    }
+
+    if (this.samples.length === 0) {
+      this.cached = null;
+      return null;
+    }
+
+    const lvSamples = this.samples.filter((s) => s.lveddCm !== null);
+    const spanS =
+      lvSamples.length >= 2
+        ? lvSamples[lvSamples.length - 1]!.timeS - lvSamples[0]!.timeS
+        : 0;
+
+    if (lvSamples.length < 4) {
+      const last = this.samples[this.samples.length - 1]!;
+      this.cached = {
+        phaseTag: 'live',
+        ivsdCm: last.ivsdCm,
+        lveddCm: last.lveddCm,
+        lvpwdCm: last.lvpwdCm,
+        aoRootCm: last.aoRootCm,
+        lvotCm: last.lvotCm,
+        lvotPhaseTag: last.lvotCm !== null ? 'live' : null,
+        sampleCount: this.samples.length,
+      };
+      return this.cached;
+    }
+
+    // 3-sample moving median of LVEDD across rolling buffer
+    const med: number[] = new Array(lvSamples.length);
+    for (let i = 0; i < lvSamples.length; i++) {
+      const a = lvSamples[Math.max(0, i - 1)]!.lveddCm!;
+      const b = lvSamples[i]!.lveddCm!;
+      const c = lvSamples[Math.min(lvSamples.length - 1, i + 1)]!.lveddCm!;
+      med[i] = median3(a, b, c);
+    }
+
+    let maxMed = -Infinity;
+    let minMed = Infinity;
+    for (let i = 0; i < med.length; i++) {
+      if (med[i]! > maxMed) maxMed = med[i]!;
+      if (med[i]! < minMed) minMed = med[i]!;
+    }
+    const excursionCm = maxMed - minMed;
+    const lockedTd = (excursionCm >= 0.20 && lvSamples.length >= 5) || (spanS >= 0.85 && lvSamples.length >= 7);
+
+    if (!lockedTd) {
+      const last = this.samples[this.samples.length - 1]!;
+      this.cached = {
+        phaseTag: 'live',
+        ivsdCm: last.ivsdCm,
+        lveddCm: last.lveddCm,
+        lvpwdCm: last.lvpwdCm,
+        aoRootCm: last.aoRootCm,
+        lvotCm: last.lvotCm,
+        lvotPhaseTag: last.lvotCm !== null ? 'live' : null,
+        sampleCount: this.samples.length,
+      };
+      return this.cached;
+    }
+
+    // Choose best TD frame near the moving-median LVEDD maximum (prefer reproducible local peak + lower sysPhase01 tiebreaker)
+    let bestTdIdx = 0;
+    let bestTdScore = -Infinity;
+    for (let i = 0; i < lvSamples.length; i++) {
+      const s = lvSamples[i]!;
+      if (med[i]! < maxMed - 0.18) continue;
+      const isLocalPeak =
+        i > 0 &&
+        i < lvSamples.length - 1 &&
+        med[i]! >= med[i - 1]! - 0.02 &&
+        med[i]! >= med[i + 1]! - 0.02;
+      const hasFullTriad = s.ivsdCm !== null && s.lvpwdCm !== null ? 0.08 : 0;
+      const hasAo = s.aoRootCm !== null ? 0.04 : 0;
+      const phaseBonus = s.sysPhase01 !== null ? (1 - s.sysPhase01) * 0.08 : 0;
+      const recencyBonus = (i / Math.max(1, lvSamples.length - 1)) * 0.03;
+      const score = med[i]! + (isLocalPeak ? 0.06 : 0) + hasFullTriad + hasAo + phaseBonus + recencyBonus;
+      if (score > bestTdScore) {
+        bestTdScore = score;
+        bestTdIdx = i;
+      }
+    }
+    const tdFrame = lvSamples[bestTdIdx]!;
+
+    // Strictly simultaneous TD quartet (SIV, VI, PP, Ao) from the exact same end-diastolic frame (never borrowed across time!)
+    const aoRootCm = tdFrame.aoRootCm;
+
+    // Independently retain LVOT at true mid-systole (MS) per ASE 2015: open aortic leaflets during active LV
+    // ejection (contraction descending between TD and ES), explicitly avoiding late end-systolic min-LV nadir!
+    let msLvotCm: number | null = null;
+    let bestMsScore = -Infinity;
+    for (let i = 0; i < lvSamples.length; i++) {
+      const s = lvSamples[i]!;
+      if (s.lvotCm === null || s.lvotVis < 0.55) continue;
+      const fracFromMin = excursionCm >= 0.20 ? (med[i]! - minMed) / excursionCm : 0.5;
+      // Mid-systolic ejection sits in the active descending contraction phase (not at TD peak >= 0.94 and not at ES nadir <= 0.08)
+      const isDescending =
+        (i > 0 && med[i]! <= med[i - 1]! + 0.02) &&
+        (i < lvSamples.length - 1 ? med[i + 1]! <= med[i]! + 0.04 : true);
+      const inMidBand = excursionCm < 0.20 || (fracFromMin >= 0.12 && fracFromMin <= 0.88);
+      if (excursionCm >= 0.20 && !inMidBand && !isDescending) continue;
+      // Peak around ~55% excursion (mid-systolic open leaflets, phase ~0.18..0.30) + high neural open-leaflet visibility + widest open lumen
+      const midCenterScore = 1.0 - Math.abs(fracFromMin - 0.55);
+      const descBonus = isDescending ? 0.35 : 0;
+      const visScore = s.lvotVis * 0.6;
+      // Avoid late end-systole (sysPhase01 > 0.72) when mid-systolic frames (0.15..0.55) are present
+      const sysPenalty = s.sysPhase01 !== null && s.sysPhase01 > 0.72 ? -0.35 : 0;
+      const lumenBonus = Math.min(0.3, s.lvotCm * 0.08);
+      const score = midCenterScore * 0.45 + descBonus + visScore + sysPenalty + lumenBonus;
+      if (score > bestMsScore) {
+        bestMsScore = score;
+        msLvotCm = s.lvotCm;
+      }
+    }
+    let lvotPhaseTag: 'MS' | 'live' | null = msLvotCm !== null ? 'MS' : null;
+    if (msLvotCm === null) {
+      for (let i = this.samples.length - 1; i >= 0; i--) {
+        if (this.samples[i]!.lvotCm !== null) {
+          msLvotCm = this.samples[i]!.lvotCm;
+          lvotPhaseTag = 'live';
+          break;
+        }
+      }
+    }
+
+    this.cached = {
+      phaseTag: 'TD',
+      ivsdCm: tdFrame.ivsdCm,
+      lveddCm: tdFrame.lveddCm,
+      lvpwdCm: tdFrame.lvpwdCm,
+      aoRootCm,
+      lvotCm: msLvotCm,
+      lvotPhaseTag,
+      sampleCount: this.samples.length,
+    };
+    return this.cached;
+  }
+}

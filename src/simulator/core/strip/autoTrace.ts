@@ -61,27 +61,37 @@ function estimateOffJetNoiseFloor(
     let totNeg = 0;
     let colsUsed = 0;
     const strideCol = Math.max(1, Math.floor(colCount / 24));
+    const baseBin = Math.max(0, Math.min(SPECTRAL_BINS, (vMax / span) * SPECTRAL_BINS));
+    const posBins = Math.floor(baseBin);
+    const negBins = SPECTRAL_BINS - Math.ceil(baseBin);
+    // Use dense stride=1 on narrow sides (extreme baseline shift [0.12..0.88]) so quiet-side p10 stays calibrated
+    const stridePos = posBins < 36 ? 1 : 4;
+    const strideNeg = negBins < 36 ? 1 : 4;
     for (let i = 0; i < colCount; i += strideCol) {
       if (skipClicks && click[i]) continue;
       colsUsed++;
       const base = colAt(i) * SPECTRAL_BINS;
-      for (let b = 0; b < SPECTRAL_BINS; b += 4) {
+      for (let b = 0; b < posBins; b += stridePos) {
         const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-        if (Math.abs(vBin) <= wallFilterMps) continue;
+        if (vBin <= wallFilterMps) continue;
         const raw = strip[base + b] ?? 0;
         const clamped = !Number.isFinite(raw) || raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
         const idx = Math.min(100, Math.floor(clamped * 100));
-        if (vBin > 0) {
-          histPos[idx] = histPos[idx]! + 1;
-          totPos++;
-        } else {
-          histNeg[idx] = histNeg[idx]! + 1;
-          totNeg++;
-        }
+        histPos[idx] = histPos[idx]! + 1;
+        totPos++;
+      }
+      for (let b = Math.ceil(baseBin); b < SPECTRAL_BINS; b += strideNeg) {
+        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+        if (-vBin <= wallFilterMps) continue;
+        const raw = strip[base + b] ?? 0;
+        const clamped = !Number.isFinite(raw) || raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
+        const idx = Math.min(100, Math.floor(clamped * 100));
+        histNeg[idx] = histNeg[idx]! + 1;
+        totNeg++;
       }
     }
     const p10 = (hist: Uint32Array, total: number): number | null => {
-      if (total < 16) return null;
+      if (total < 12) return null;
       const target = Math.floor(total * 0.1);
       let acc = 0;
       for (let h = 0; h < 101; h++) {
@@ -92,11 +102,9 @@ function estimateOffJetNoiseFloor(
     };
     const pPos = p10(histPos, totPos);
     const pNeg = p10(histNeg, totNeg);
-    let floor = 0;
-    if (pPos !== null && pNeg !== null) floor = Math.min(pPos, pNeg);
-    else if (pPos !== null) floor = pPos;
-    else if (pNeg !== null) floor = pNeg;
-    return { floor, colsUsed };
+    // Require sufficient off-jet evidence on BOTH half-planes before firing neural fallback
+    if (pPos === null || pNeg === null) return { floor: 0, colsUsed };
+    return { floor: Math.min(pPos, pNeg), colsUsed };
   };
 
   const pass1 = evalPass(true);
@@ -479,8 +487,8 @@ export function autoTraceSpectralEnvelope(
     i = b - 1;
   }
 
-  // Automatic EchoDopplerNet-Int8 v3 fallback when elevated thermal background noise degrades threshold tracing
-  // within the model's calibrated baseline window [0.30..0.70] (clean presentSpectralColumn strips are
+  // Automatic EchoDopplerNet-Int8 v3.1 fallback when elevated thermal background noise degrades threshold tracing
+  // across the full calibrated baseline window [0.12..0.88] (clean presentSpectralColumn strips are
   // bounded by 0.05^0.7 = 0.123 with quiet-side p10 <= 0.05, remaining 100% bit-identical).
   const offJetFloor = estimateOffJetNoiseFloor(
     strip,
@@ -492,11 +500,18 @@ export function autoTraceSpectralEnvelope(
     spectral.wallFilterMps,
   );
   const baseFrac = span > 1e-4 ? vMax / span : 0.5;
-  if (colCount >= 8 && offJetFloor >= 0.10 && baseFrac >= 0.30 && baseFrac <= 0.70) {
+  if (colCount >= 8 && offJetFloor >= 0.10 && baseFrac >= 0.12 && baseFrac <= 0.88) {
     const neural = inferNeuralSpectralEnvelope(strip, cols, c0, colCount, wrapped, spectral);
+    // Unify polarity selection with classic path: skip isolated valve-click columns unless severe snow saturates clicks
+    let nonClickCols = 0;
+    for (let i = 0; i < colCount; i++) {
+      if (!click[i]) nonClickCols++;
+    }
+    const useClickMask = nonClickCols >= Math.max(4, Math.ceil(colCount * 0.2));
     let sumPos = 0;
     let sumNeg = 0;
     for (let i = 0; i < colCount; i++) {
+      if (useClickMask && click[i]) continue;
       sumPos += neural.posMps[i]!;
       sumNeg -= neural.negMps[i]!;
     }

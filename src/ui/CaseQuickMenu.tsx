@@ -3,6 +3,7 @@ import { useSimStore } from '@/app/store';
 import { listCases } from '@/cases';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
+import { aiReportBlockCount } from '@/simulator/ai/aiReportTypes';
 import {
   filterCaseList,
   studyLossNotice,
@@ -36,6 +37,7 @@ export function CaseQuickMenu(props: {
       measurementCount: st.measurements.length,
       captureCount: st.captures.length,
       wallMotionCount: st.wallMotionReadings.length,
+      aiBlockCount: st.mode === 'exam' ? 0 : aiReportBlockCount(st.aiReport),
     })),
   );
   const { open, wrap, trigger, toggle, close, onKeyDown } = useQuickPicker();
@@ -60,6 +62,7 @@ export function CaseQuickMenu(props: {
     measurements: s.measurementCount,
     captures: s.captureCount,
     wallMotion: s.wallMotionCount,
+    aiBlocks: s.aiBlockCount,
   });
 
   const identity = showsCaseIdentity(s.mode, s.examFinished);

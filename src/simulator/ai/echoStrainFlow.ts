@@ -385,13 +385,15 @@ export interface BeatStrainResult {
 }
 
 /**
- * Extract 37 evenly spaced subendocardial/mid-myocardial knots along the U-shaped LV wall
- * purely from a pixel-only MobileEchoUNet 128×128 mask (`LV` + `MYO`).
- * Coordinates are returned in 96×96 flow-grid pixel space (`[0..95]`).
+ * Extract 37 physically arc-length-spaced subendocardial/mid-myocardial knots along the U-shaped LV wall
+ * purely from a pixel-only MobileEchoUNet 128×128 mask (`LV` + `MYO`), pinning the apex strictly at knot 18
+ * and preserving mitral annular insertions at knots 0 and 36.
+ * Coordinates are returned in exact 96×96 flow-grid pixel-center coordinates (`[0..95]`).
  */
-export function extractLvWallKnotsFromMask(mask128: Uint8Array): KnotPt[] | null {
+export function extractLvWallKnotsFromMask(mask128: Uint8Array, aspectX = 1): KnotPt[] | null {
   const M = AI_INPUT_SIZE; // 128
   if (mask128.length < M * M) return null;
+  const ax = Number.isFinite(aspectX) && aspectX > 0.25 && aspectX < 4 ? aspectX : 1;
 
   // Locate LV cavity vertical extent & per-row left/right endocardial & epicardial bounds
   let yMin = M;
@@ -412,8 +414,9 @@ export function extractLvWallKnotsFromMask(mask128: Uint8Array): KnotPt[] | null
 
   const leftWall: KnotPt[] = [];
   const rightWall: KnotPt[] = [];
-  const yStart = yMin + Math.max(2, Math.round(height * 0.08));
-  const yEnd = yMax - Math.max(1, Math.round(height * 0.04));
+  const yStart = yMin + Math.max(2, Math.round(height * 0.07));
+  // Preserve basal mitral annular insertions right down to yMax (never trim basal 4% where MAPSE peaks)
+  const yEnd = yMax;
 
   for (let y = yEnd; y >= yStart; y--) {
     const row = y * M;
@@ -426,7 +429,6 @@ export function extractLvWallKnotsFromMask(mask128: Uint8Array): KnotPt[] | null
       }
     }
     if (xL < 0 || xR - xL < 4) continue;
-    // Measure myocardium thickness directly outside left/right endocardial boundary
     let lThick = 0;
     for (let k = 1; k <= 14 && xL - k >= 0; k++) {
       if (mask128[row + xL - k] === AI_CLASS_MYO) lThick = k;
@@ -437,15 +439,14 @@ export function extractLvWallKnotsFromMask(mask128: Uint8Array): KnotPt[] | null
       if (mask128[row + xR + k] === AI_CLASS_MYO) rThick = k;
       else if (rThick > 0) break;
     }
-    // Place knot in inner-mid myocardium (35% transmural depth) for clinical speckle tracking
-    const lx = Math.max(1, xL - Math.max(1.2, lThick * 0.38));
-    const rx = Math.min(M - 2, xR + Math.max(1.2, rThick * 0.38));
+    // Inner-mid myocardium (35% transmural depth) for clinical speckle tracking
+    const lx = Math.max(1, xL - Math.max(1.2, lThick * 0.36));
+    const rx = Math.min(M - 2, xR + Math.max(1.2, rThick * 0.36));
     leftWall.push({ x: lx, y });
     rightWall.push({ x: rx, y });
   }
   if (leftWall.length < 8) return null;
 
-  // Apex cap knot: slightly above yMin inside apical myocardium
   let apexXSum = 0;
   let apexCnt = 0;
   const topRow = Math.min(M - 1, yMin + 2) * M;
@@ -455,52 +456,64 @@ export function extractLvWallKnotsFromMask(mask128: Uint8Array): KnotPt[] | null
       apexCnt++;
     }
   }
-  const apexX = apexCnt > 0 ? apexXSum / apexCnt : 0.5 * (leftWall[leftWall.length - 1]!.x + rightWall[rightWall.length - 1]!.x);
+  const apexX =
+    apexCnt > 0
+      ? apexXSum / apexCnt
+      : 0.5 * (leftWall[leftWall.length - 1]!.x + rightWall[rightWall.length - 1]!.x);
   let apThick = 0;
   const axI = Math.max(0, Math.min(M - 1, Math.round(apexX)));
   for (let k = 1; k <= 12 && yMin - k >= 0; k++) {
     if (mask128[(yMin - k) * M + axI] === AI_CLASS_MYO) apThick = k;
     else if (apThick > 0) break;
   }
-  const apexPt: KnotPt = { x: apexX, y: Math.max(1, yMin - Math.max(1.2, apThick * 0.38)) };
+  const apexPt: KnotPt = { x: apexX, y: Math.max(1, yMin - Math.max(1.2, apThick * 0.36)) };
 
-  // Build open U-polyline: left base -> left apex -> apex -> right apex -> right base
-  const rawPoly: KnotPt[] = [...leftWall, apexPt, ...rightWall.slice().reverse()];
-
-  // Smooth raw polyline slightly (2 passes of [0.25, 0.5, 0.25], pinning endpoints)
-  let poly = rawPoly.map((p) => ({ x: p.x, y: p.y }));
-  for (let pass = 0; pass < 2; pass++) {
-    const next = poly.map((p) => ({ x: p.x, y: p.y }));
-    for (let i = 1; i < poly.length - 1; i++) {
-      next[i]!.x = 0.25 * poly[i - 1]!.x + 0.5 * poly[i]!.x + 0.25 * poly[i + 1]!.x;
-      next[i]!.y = 0.25 * poly[i - 1]!.y + 0.5 * poly[i]!.y + 0.25 * poly[i + 1]!.y;
+  const smoothHalf = (pts: KnotPt[]): KnotPt[] => {
+    let cur = pts.map((p) => ({ x: p.x, y: p.y }));
+    for (let pass = 0; pass < 2; pass++) {
+      const next = cur.map((p) => ({ x: p.x, y: p.y }));
+      for (let i = 1; i < cur.length - 1; i++) {
+        next[i]!.x = 0.25 * cur[i - 1]!.x + 0.5 * cur[i]!.x + 0.25 * cur[i + 1]!.x;
+        next[i]!.y = 0.25 * cur[i - 1]!.y + 0.5 * cur[i]!.y + 0.25 * cur[i + 1]!.y;
+      }
+      cur = next;
     }
-    poly = next;
-  }
+    return cur;
+  };
 
-  // Arc-length resample to exactly STRAIN_KNOTS (37) knots and scale 128 -> 96 flow coordinates
-  const cumLen = new Float64Array(poly.length);
-  for (let i = 1; i < poly.length; i++) {
-    cumLen[i] = cumLen[i - 1]! + Math.hypot(poly[i]!.x - poly[i - 1]!.x, poly[i]!.y - poly[i - 1]!.y);
-  }
-  const totalLen = cumLen[poly.length - 1]!;
-  if (totalLen < 20) return null;
+  // Resample each half independently by physical arc-length so knot 18 lands strictly on the apex
+  const resampleHalf = (raw: KnotPt[], nPts: number): KnotPt[] | null => {
+    const poly = smoothHalf(raw);
+    const cumLen = new Float64Array(poly.length);
+    for (let i = 1; i < poly.length; i++) {
+      cumLen[i] =
+        cumLen[i - 1]! +
+        Math.hypot((poly[i]!.x - poly[i - 1]!.x) * ax, poly[i]!.y - poly[i - 1]!.y);
+    }
+    const totalLen = cumLen[poly.length - 1]!;
+    if (totalLen < 10) return null;
+    const scale = S / M;
+    const out: KnotPt[] = [];
+    let segIdx = 0;
+    for (let k = 0; k < nPts; k++) {
+      const target = (k / (nPts - 1)) * totalLen;
+      while (segIdx < poly.length - 2 && cumLen[segIdx + 1]! < target) segIdx++;
+      const s0 = cumLen[segIdx]!;
+      const s1 = cumLen[segIdx + 1]!;
+      const t = s1 > s0 ? Math.max(0, Math.min(1, (target - s0) / (s1 - s0))) : 0;
+      // Exact pixel-center mapping matching sampleFlowBilinear: ((idx128 + 0.5) * 96 / 128) - 0.5
+      const px = (poly[segIdx]!.x * (1 - t) + poly[segIdx + 1]!.x * t + 0.5) * scale - 0.5;
+      const py = (poly[segIdx]!.y * (1 - t) + poly[segIdx + 1]!.y * t + 0.5) * scale - 0.5;
+      out.push({ x: Math.max(0.5, Math.min(S - 1.5, px)), y: Math.max(0.5, Math.min(S - 1.5, py)) });
+    }
+    return out;
+  };
 
-  const scale = S / M;
-  const knots: KnotPt[] = [];
-  let segIdx = 0;
-  for (let k = 0; k < STRAIN_KNOTS; k++) {
-    const target = (k / (STRAIN_KNOTS - 1)) * totalLen;
-    while (segIdx < poly.length - 2 && cumLen[segIdx + 1]! < target) segIdx++;
-    const s0 = cumLen[segIdx]!;
-    const s1 = cumLen[segIdx + 1]!;
-    const t = s1 > s0 ? Math.max(0, Math.min(1, (target - s0) / (s1 - s0))) : 0;
-    // Pixel-centered (+0.5) coordinates preserve exact mirror symmetry under invertLR
-    const px = (poly[segIdx]!.x * (1 - t) + poly[segIdx + 1]!.x * t + 0.5) * scale;
-    const py = (poly[segIdx]!.y * (1 - t) + poly[segIdx + 1]!.y * t + 0.5) * scale;
-    knots.push({ x: px, y: py });
-  }
-  return knots;
+  const halfN = (STRAIN_KNOTS + 1) / 2; // 19 (0..18 left->apex, 18..36 apex->right)
+  const leftRes = resampleHalf([...leftWall, apexPt], halfN);
+  const rightRes = resampleHalf([apexPt, ...rightWall.slice().reverse()], halfN);
+  if (!leftRes || !rightRes) return null;
+  return [...leftRes, ...rightRes.slice(1)];
 }
 
 function sampleFlowBilinear(flow: Float32Array, x: number, y: number): [number, number] {
@@ -525,9 +538,15 @@ function sampleFlowBilinear(flow: Float32Array, x: number, y: number): [number, 
   return [vx, vy];
 }
 
+/**
+ * Measure the 6 myocardial segment arc lengths in physical aspect-corrected units (`aspectX = crop.sw / crop.sh`)
+ * so rectangular sector crops never distort longitudinal vs lateral strain.
+ */
 export function measureSegmentLengths(
   knots: readonly KnotPt[],
+  aspectX = 1,
 ): [number, number, number, number, number, number] {
+  const ax = Number.isFinite(aspectX) && aspectX > 0.25 && aspectX < 4 ? aspectX : 1;
   const lens: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   for (let seg = 0; seg < NUM_SEGMENTS; seg++) {
     let sum = 0;
@@ -535,7 +554,7 @@ export function measureSegmentLengths(
     for (let j = 0; j < SUB_PER_SEG; j++) {
       const a = knots[base + j]!;
       const b = knots[base + j + 1]!;
-      sum += Math.hypot(b.x - a.x, b.y - a.y);
+      sum += Math.hypot((b.x - a.x) * ax, b.y - a.y);
     }
     lens[seg] = sum;
   }
@@ -586,15 +605,21 @@ export function advanceStrainKnots(
     dxs[k] = vx;
     dys[k] = vy;
   }
+  // Pin mitral annular endpoints (0 and 36) without averaging them inward toward neighboring wall knots
   const next: KnotPt[] = new Array(STRAIN_KNOTS);
   for (let k = 0; k < STRAIN_KNOTS; k++) {
-    const kM = Math.max(0, k - 1);
-    const kP = Math.min(STRAIN_KNOTS - 1, k + 1);
-    const sx = 0.25 * dxs[kM]! + 0.5 * dxs[k]! + 0.25 * dxs[kP]!;
-    const sy = 0.25 * dys[kM]! + 0.5 * dys[k]! + 0.25 * dys[kP]!;
+    let sx: number;
+    let sy: number;
+    if (k === 0 || k === STRAIN_KNOTS - 1) {
+      sx = dxs[k]!;
+      sy = dys[k]!;
+    } else {
+      sx = 0.2 * dxs[k - 1]! + 0.6 * dxs[k]! + 0.2 * dxs[k + 1]!;
+      sy = 0.2 * dys[k - 1]! + 0.6 * dys[k]! + 0.2 * dys[k + 1]!;
+    }
     next[k] = {
-      x: Math.max(1, Math.min(S - 2, prevKnots96[k]!.x + sx)),
-      y: Math.max(1, Math.min(S - 2, prevKnots96[k]!.y + sy)),
+      x: Math.max(0.5, Math.min(S - 1.5, prevKnots96[k]!.x + sx)),
+      y: Math.max(0.5, Math.min(S - 1.5, prevKnots96[k]!.y + sy)),
     };
   }
   return next;
@@ -602,55 +627,77 @@ export function advanceStrainKnots(
 
 /**
  * Finalize a recorded raw knot trajectory `[0..T-1]` (in 96×96 flow coordinates) into a full
- * `BeatStrainResult` with optional clinical cyclic drift closure, GLS %, 6-segment curves & confidence.
+ * `BeatStrainResult` with physical aspect correction (`aspectX = crop.sw / crop.sh`), diastolic-weighted
+ * cyclic drift closure (avoiding systolic shortening attenuation), systolic peak search, and confidence.
  */
 export function finalizeBeatStrainFromTrajectories(
   rawKnots: readonly KnotPt[][],
   phases: readonly number[],
   view: StrainApicalView,
   applyCyclicClosure = true,
+  aspectX = 1,
 ): BeatStrainResult | null {
   const T = rawKnots.length;
   if (T < 4 || T !== phases.length) return null;
   const knots0 = rawKnots[0]!;
   if (knots0.length !== STRAIN_KNOTS) return null;
 
-  // Standard clinical cyclic drift closure when the beat returns near ED
+  // Reject heavily drifted trajectories (untrackable beat / sudden probe motion)
+  let meanDrift = 0;
+  const lastRaw = rawKnots[T - 1]!;
+  for (let k = 0; k < STRAIN_KNOTS; k++) {
+    meanDrift += Math.hypot(lastRaw[k]!.x - knots0[k]!.x, lastRaw[k]!.y - knots0[k]!.y);
+  }
+  meanDrift /= STRAIN_KNOTS;
+  if (applyCyclicClosure && meanDrift > 9.5) return null;
+
+  // Diastolic-weighted cyclic drift closure: power curve (frac^2.2) concentrates drift closure in
+  // diastolic recovery rather than linearly attenuating peak end-systolic shortening!
   const closedKnots: KnotPt[][] = rawKnots.map((arr) => arr.map((p) => ({ x: p.x, y: p.y })));
   if (applyCyclicClosure && T >= 5) {
-    const last = rawKnots[T - 1]!;
     for (let t = 1; t < T; t++) {
       const frac = t / (T - 1);
+      const w = Math.pow(frac, 2.2);
       for (let k = 0; k < STRAIN_KNOTS; k++) {
-        closedKnots[t]![k]!.x -= frac * (last[k]!.x - knots0[k]!.x);
-        closedKnots[t]![k]!.y -= frac * (last[k]!.y - knots0[k]!.y);
+        closedKnots[t]![k]!.x -= w * (lastRaw[k]!.x - knots0[k]!.x);
+        closedKnots[t]![k]!.y -= w * (lastRaw[k]!.y - knots0[k]!.y);
       }
     }
   }
 
-  const len0 = measureSegmentLengths(closedKnots[0]!);
+  const len0 = measureSegmentLengths(closedKnots[0]!, aspectX);
   const total0 = len0[0] + len0[1] + len0[2] + len0[3] + len0[4] + len0[5];
   if (total0 < 12) return null;
 
   const segCurves: [number[], number[], number[], number[], number[], number[]] = [[], [], [], [], [], []];
   const glsCurve: number[] = [];
-  let peakIdx = 0;
-  let minGls = 0;
+  let peakIdxSys = -1;
+  let minGlsSys = Infinity;
+  let peakIdxAny = 0;
+  let minGlsAny = 0;
 
   for (let t = 0; t < T; t++) {
-    const lt = measureSegmentLengths(closedKnots[t]!);
+    const lt = measureSegmentLengths(closedKnots[t]!, aspectX);
     const totalT = lt[0] + lt[1] + lt[2] + lt[3] + lt[4] + lt[5];
     const gls = Math.max(-42, Math.min(15, ((totalT - total0) / total0) * 100));
     glsCurve.push(gls);
-    if (gls < minGls) {
-      minGls = gls;
-      peakIdx = t;
+    if (gls < minGlsAny) {
+      minGlsAny = gls;
+      peakIdxAny = t;
+    }
+    const ph = phases[t]!;
+    if (ph >= 0.14 && ph <= 0.58 && gls < minGlsSys) {
+      minGlsSys = gls;
+      peakIdxSys = t;
     }
     for (let s = 0; s < NUM_SEGMENTS; s++) {
       const eps = len0[s]! > 1e-3 ? ((lt[s]! - len0[s]!) / len0[s]!) * 100 : 0;
       segCurves[s]!.push(Math.max(-45, Math.min(20, eps)));
     }
   }
+
+  const peakIdx = peakIdxSys >= 0 ? peakIdxSys : peakIdxAny;
+  const minGls = peakIdxSys >= 0 ? Math.min(0, minGlsSys) : minGlsAny;
 
   const segPeak: [number, number, number, number, number, number] = [
     segCurves[0][peakIdx]!,
@@ -661,19 +708,12 @@ export function finalizeBeatStrainFromTrajectories(
     segCurves[5][peakIdx]!,
   ];
 
-  // Normalize knots into [0, 1] crop space for direct overlay rendering
+  // Normalize pixel-center knots `(p + 0.5) / 96` into [0, 1] crop space for exact mirror-symmetric overlay rendering
   const invS = 1 / S;
   const knotsByFrame = closedKnots.map((frame) =>
-    frame.map((p) => ({ x: p.x * invS, y: p.y * invS })),
+    frame.map((p) => ({ x: (p.x + 0.5) * invS, y: (p.y + 0.5) * invS })),
   );
 
-  // Confidence metric based on end-to-end cyclic closure drift (smaller drift = higher tracking fidelity)
-  let meanDrift = 0;
-  const lastRaw = rawKnots[T - 1]!;
-  for (let k = 0; k < STRAIN_KNOTS; k++) {
-    meanDrift += Math.hypot(lastRaw[k]!.x - knots0[k]!.x, lastRaw[k]!.y - knots0[k]!.y);
-  }
-  meanDrift /= STRAIN_KNOTS;
   const confidence = Math.max(0.25, Math.min(0.98, 1 - Math.max(0, meanDrift - 0.8) / 5.5));
 
   return {
@@ -765,9 +805,10 @@ export function computeBeatStrainFromPixels(
   edMask128: Uint8Array,
   view: StrainApicalView,
   applyCyclicClosure = true,
+  aspectX = 1,
 ): BeatStrainResult | null {
   if (frames96.length < 4 || frames96.length !== phases.length) return null;
-  const knots0 = extractLvWallKnotsFromMask(edMask128);
+  const knots0 = extractLvWallKnotsFromMask(edMask128, aspectX);
   if (!knots0) return null;
 
   const T = frames96.length;
@@ -775,7 +816,7 @@ export function computeBeatStrainFromPixels(
   for (let t = 0; t < T - 1; t++) {
     rawKnots.push(advanceStrainKnots(rawKnots[t]!, frames96[t]!, frames96[t + 1]!));
   }
-  return finalizeBeatStrainFromTrajectories(rawKnots, phases, view, applyCyclicClosure);
+  return finalizeBeatStrainFromTrajectories(rawKnots, phases, view, applyCyclicClosure, aspectX);
 }
 
 export interface BullseyeStrainSummary {
@@ -837,17 +878,7 @@ export class AiBullseyeStrainCache {
     }
     const segs = new Map<number, number>();
     for (const [id, v] of sums.entries()) segs.set(id, v.sum / v.n);
-    // Segment 17 (apical cap) = average of available apical segments [13, 14, 15, 16]
-    let apSum = 0;
-    let apN = 0;
-    for (const id of [13, 14, 15, 16]) {
-      const v = segs.get(id);
-      if (v !== undefined) {
-        apSum += v;
-        apN++;
-      }
-    }
-    if (apN > 0) segs.set(17, apSum / apN);
+    // Per ASE/EACVI 2015 Chamber Quantification guidelines, omit synthetic segment 17 average (keep center neutral)
     this.cachedSummary = {
       segments: segs,
       viewsAcquired: views,
