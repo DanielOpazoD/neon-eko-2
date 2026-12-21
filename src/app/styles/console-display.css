@@ -524,6 +524,21 @@
   color: #ffffff;
   background: rgba(14, 58, 92, 0.88);
 }
+.img-seg-toggle.img-seg-report {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+  background: rgba(12, 42, 68, 0.78);
+}
+.img-seg-toggle.img-seg-report:hover {
+  border-color: #38bdf8;
+  background: rgba(14, 70, 112, 0.92);
+  color: #ffffff;
+}
+.img-seg-toggle.img-seg-report.saved {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(6, 78, 59, 0.85);
+  color: #a7f3d0;
+}
 .img-seg-icon {
   width: 14px;
   height: 14px;

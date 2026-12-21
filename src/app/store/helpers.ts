@@ -238,6 +238,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     sessionEpoch: ++sessionCounter,
     measurements: [],
     wallMotionReadings: [],
+    aiReport: null,
     captures: [],
     frozen: false,
     cineOffset: 0,

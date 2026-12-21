@@ -27,6 +27,7 @@ import { studyAtRisk } from '@/ui/caseCatalogHelpers';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { DopplerAudio } from '@/simulator/doppler/audio/dopplerAudio';
 import { frameBus } from './frameBus';
+import { aiReportBlockCount } from '@/simulator/ai/aiReportTypes';
 import { throttleLatest } from './throttleLatest';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 
@@ -122,6 +123,7 @@ export function App() {
         measurements: st.measurements.length,
         captures: st.captures.length,
         wallMotion: st.wallMotionReadings.length,
+        aiBlocks: st.mode === 'exam' ? 0 : aiReportBlockCount(st.aiReport),
       });
       if (!atRisk) return;
       e.preventDefault();

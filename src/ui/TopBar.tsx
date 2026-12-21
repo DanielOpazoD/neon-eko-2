@@ -5,6 +5,7 @@ import { exportCaseTag, modePolicy, type ProductMode } from '@/app/modePolicy';
 import { exportDisplayPng, recordDisplayClip } from '@/app/exportImage';
 import { ANATOMY_LABELS } from './anatomyLabels';
 import { CaseQuickMenu } from './CaseQuickMenu';
+import { aiReportBlockCount } from '@/simulator/ai/aiReportTypes';
 import { modeSwitchPrompt } from './caseCatalogHelpers';
 import { Segmented } from './controls';
 import { IconMenu, IconMoon, IconPencil, IconReport, IconSun } from './icons';
@@ -26,6 +27,7 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
       measurementsCount: st.measurements.length,
       capturesCount: st.captures.length,
       motionCount: st.wallMotionReadings.length,
+      aiBlocksCount: st.mode === 'exam' ? 0 : aiReportBlockCount(st.aiReport),
       setAnatomy: st.setAnatomy,
       setUi: st.setUi,
       screen: st.ui.screen,
@@ -37,7 +39,7 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
   );
   const isSim = s.screen === 'simulator';
   const policy = modePolicy(s.mode);
-  const studyItems = s.measurementsCount + s.capturesCount + s.motionCount;
+  const studyItems = s.measurementsCount + s.capturesCount + s.motionCount + s.aiBlocksCount;
 
   return (
     <div className="topbar" role="banner">
@@ -193,6 +195,7 @@ export function TopMenuContent({
       setUi: st.setUi,
       ui: st.ui,
       wallMotion: st.wallMotionReadings.length,
+      aiBlocks: st.mode === 'exam' ? 0 : aiReportBlockCount(st.aiReport),
     })),
   );
   const [pendingMode, setPendingMode] = useState<ProductMode | null>(null);

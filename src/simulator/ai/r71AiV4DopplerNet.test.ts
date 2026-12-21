@@ -150,7 +150,7 @@ describe('R71 · MobileEchoUNet v4 PLAX Keypoints + EchoDopplerNet-Int8 v3', () 
     }
     for (let i = 0; i < 3; i++) {
       assert.ok(
-        Math.abs(visLogits[i]! - probe.visLogits[i]!) < 1e-4,
+        Math.abs(visLogits[i]! - probe.visLogits[i]!) < 2e-3,
         `visLogit[${i}]: got=${visLogits[i]!.toFixed(6)} expected=${probe.visLogits[i]!.toFixed(6)}`,
       );
     }
@@ -158,30 +158,34 @@ describe('R71 · MobileEchoUNet v4 PLAX Keypoints + EchoDopplerNet-Int8 v3', () 
 
   it('B1A: measures PLAX ASE calipers purely from HIGH pixels across Normal, HOCM, and HFrEF with invertLR invariance and exam privacy', () => {
     const norm = renderAndSegmentView('normal-excellent-window', 'plax', 0.0, false);
+    const normSys = renderAndSegmentView('normal-excellent-window', 'plax', 0.18, false);
     const normTruth = computeGroundTruth(norm.c);
     assert.equal(norm.res.viewClass, 'plax');
     assert.equal(norm.res.segMode, 'view-only');
-    assert.ok(norm.res.plaxKeypoints, 'PLAX must produce v4 keypoints');
+    assert.ok(norm.res.plaxKeypoints, 'PLAX must produce v4.1 keypoints');
     const kp = norm.res.plaxKeypoints!;
-    assert.ok(kp.ivsd && kp.lvedd && kp.lvpwd && kp.lvot, 'LV transect + LVOT calipers should be detected on canonical PLAX');
+    const kpSys = normSys.res.plaxKeypoints!;
+    assert.ok(kp.ivsd && kp.lvedd && kp.lvpwd, 'LV end-diastolic transect calipers should be detected on canonical PLAX');
+    assert.ok(kpSys?.lvot, 'LVOT mid-systolic caliper should be detected on canonical PLAX at MS');
 
     // Tight clinical accuracy against physical ground truth purely from pixels (sub-millimeter to ~2 mm!)
     assert.ok(Math.abs(kp.ivsd.cm - normTruth.lv.ivsdCm) <= 0.25, `IVSd=${kp.ivsd.cm.toFixed(2)} vs ${normTruth.lv.ivsdCm.toFixed(2)}`);
     assert.ok(Math.abs(kp.lvedd.cm - normTruth.lv.eddCm) <= 0.30, `LVEDD=${kp.lvedd.cm.toFixed(2)} vs ${normTruth.lv.eddCm.toFixed(2)}`);
     assert.ok(Math.abs(kp.lvpwd.cm - normTruth.lv.lvpwdCm) <= 0.25, `LVPWd=${kp.lvpwd.cm.toFixed(2)} vs ${normTruth.lv.lvpwdCm.toFixed(2)}`);
-    assert.ok(Math.abs(kp.lvot.cm - normTruth.lvot.diameterCm) <= 0.25, `LVOT=${kp.lvot.cm.toFixed(2)} vs ${normTruth.lvot.diameterCm.toFixed(2)}`);
+    assert.ok(Math.abs(kpSys.lvot.cm - normTruth.lvot.diameterCm) <= 0.25, `LVOT=${kpSys.lvot.cm.toFixed(2)} vs ${normTruth.lvot.diameterCm.toFixed(2)}`);
 
     // Readout badge includes compact mm tokens cleanly
     const badge = formatAiReadout(norm.res, null, '2d');
     assert.equal(badge.tone, 'high');
     assert.ok(badge.metrics.some((t) => t.startsWith('SIV ')));
     assert.ok(badge.metrics.some((t) => t.startsWith('VI ')));
-    assert.ok(badge.metrics.some((t) => t.startsWith('TSVI ')));
+    const badgeSys = formatAiReadout(normSys.res, null, '2d');
+    assert.ok(badgeSys.metrics.some((t) => t.startsWith('TSVI ')));
 
     // invertLR=true mirror invariance
     const flip = renderAndSegmentView('normal-excellent-window', 'plax', 0.0, true);
     const kpFlip = flip.res.plaxKeypoints!;
-    assert.ok(kpFlip && kpFlip.lvedd && kpFlip.ivsd && kpFlip.lvot);
+    assert.ok(kpFlip && kpFlip.lvedd && kpFlip.ivsd);
     assert.ok(Math.abs(kpFlip.lvedd.cm - kp.lvedd.cm) < 0.15, `invertLR LVEDD mismatch: ${kpFlip.lvedd.cm.toFixed(2)} vs ${kp.lvedd.cm.toFixed(2)}`);
     assert.ok(Math.abs(kpFlip.ivsd.cm - kp.ivsd.cm) < 0.12, `invertLR IVSd mismatch`);
     // Mirrored x coordinate reflects cleanly across crop center

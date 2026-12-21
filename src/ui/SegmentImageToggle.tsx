@@ -1,23 +1,61 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { imageAiSegOn, imageAnatomyLabelsOn, imageSegmentsOn, imageStrainOn, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
+import { getLiveAiSnapshots, subscribeLiveAiSnapshots } from './aiLiveSnapshots';
 import { IconAiContours, IconAnatomyTag, IconStrain } from './icons';
 import type { SegmentModelChoice } from './segmentMap';
 
 /**
  * On-image teaching overlay toggles under the case title: live 2D anatomical structure labels,
- * LV 17/16 segments (decision 153), pixel-only clinical AI contours (MobileEchoUNet), and
- * pixel-only 2D speckle-tracking Auto-Strain GLS (EchoFlowNet).
+ * LV 17/16 segments (decision 153), pixel-only clinical AI contours (MobileEchoUNet v4.1 + EchoNavNet v6),
+ * pixel-only 2D speckle-tracking Auto-Strain GLS (EchoFlowNet v2), and a discrete contextual 1-click
+ * "+ Informe" bridge when a valid AI/Strain reading is ready.
  * Strictly hidden in exam mode, where all layers are forced off regardless of persisted preferences.
  */
 export function SegmentImageToggle() {
   const mode = useSimStore((s) => s.mode);
+  const caseId = useSimStore((s) => s.caseId);
+  const sessionEpoch = useSimStore((s) => s.sessionEpoch);
+  const anatomy = useSimStore((s) => s.anatomy);
   const segOn = useSimStore(imageSegmentsOn);
   const anatomyOn = useSimStore(imageAnatomyLabelsOn);
   const aiOn = useSimStore(imageAiSegOn);
   const strainOn = useSimStore(imageStrainOn);
   const model = useSimStore((s) => s.ui.segmentModel);
   const setUi = useSimStore((s) => s.setUi);
-  if (!modePolicy(mode).hintsEnabled) return null;
+  const saveAiResult = useSimStore((s) => s.saveAiResult);
+  const liveSnaps = useSyncExternalStore(subscribeLiveAiSnapshots, getLiveAiSnapshots, getLiveAiSnapshots);
+  const [savedFeedback, setSavedFeedback] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setSavedFeedback(false);
+  }, [caseId, sessionEpoch, anatomy]);
+
+  if (!modePolicy(mode).hintsEnabled || mode === 'exam') return null;
+
+  const studyKey = `${caseId}|${sessionEpoch}|${anatomy}`;
+  const validStrain = strainOn && liveSnaps.strain?.studyKey === studyKey ? liveSnaps.strain : null;
+  const validPlax = aiOn && liveSnaps.plax?.studyKey === studyKey ? liveSnaps.plax : null;
+  const validChambers = aiOn && liveSnaps.chambers?.studyKey === studyKey ? liveSnaps.chambers : null;
+  const canSendToReport = Boolean(validStrain || validPlax || validChambers);
+
+  const sendToReport = () => {
+    if (!canSendToReport) return;
+    if (validStrain) saveAiResult(validStrain);
+    if (validPlax) saveAiResult(validPlax);
+    if (validChambers) saveAiResult(validChambers);
+    setSavedFeedback(true);
+    if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => setSavedFeedback(false), 1800);
+  };
+
   const pick = (m: SegmentModelChoice) =>
     setUi({
       segmentModel: m,
@@ -54,7 +92,7 @@ export function SegmentImageToggle() {
         className={aiOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
         aria-pressed={aiOn}
         onClick={() => setUi({ imageAiSeg: !aiOn })}
-        data-tip="IA clínica local (MobileEchoUNet v4 + EchoNavNet v5): reconoce 13 vistas, segmenta 5 cavidades, mide calibres ASE en PLAX, calcula FEbi/LAVI y guía la sonda en 6-DoF solo desde píxeles 2D"
+        data-tip="IA clínica local (MobileEchoUNet v4.1 + EchoNavNet v6): reconoce 13 vistas, segmenta 5 cavidades, mide PLAX en TD/MS, calcula FEbi/LAVI y guía la sonda en 13 vistas solo desde píxeles 2D"
       >
         <IconAiContours size={13} />
         IA
@@ -64,11 +102,21 @@ export function SegmentImageToggle() {
         className={strainOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
         aria-pressed={strainOn}
         onClick={() => setUi({ imageStrain: !strainOn })}
-        data-tip="Auto-Strain GLS local (EchoFlowNet Int8): rastreo de moteado 2D solo desde píxeles en vistas apicales con curvas de 6 segmentos y ojo de buey AHA 17"
+        data-tip="Auto-Strain GLS local (EchoFlowNet v2 Int8): rastreo de moteado 2D en WebWorker solo desde píxeles en vistas apicales con curvas de 6 segmentos y ojo de buey AHA 17"
       >
         <IconStrain size={13} />
         Strain
       </button>
+      {canSendToReport && (
+        <button
+          type="button"
+          className={savedFeedback ? 'img-seg-toggle img-seg-report saved' : 'img-seg-toggle img-seg-report'}
+          onClick={sendToReport}
+          data-tip="Registra la lectura IA/Strain actual en la sección asistida del informe sin salir de la adquisición"
+        >
+          {savedFeedback ? '✓ Añadido al informe' : '+ Informe'}
+        </button>
+      )}
       {segOn && (
         <div
           className="img-seg-model"

@@ -566,7 +566,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     }),
   setQuality: (q) => set({ quality: q }),
   setBackend: (b) => set({ rendererBackend: b }),
-  setAnatomy: (a) => set({ anatomy: a }),
+  setAnatomy: (a) => set((s) => (s.anatomy === a ? s : { anatomy: a, aiReport: null })),
   setImageFormation: (f) => set({ imageFormation: f }),
   setArtifactLab: (v) => set({ artifactLab: v }),
 

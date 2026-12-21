@@ -76,6 +76,7 @@ export function studyLossSummary(counts: {
   measurements: number;
   captures: number;
   wallMotion: number;
+  aiBlocks?: number;
 }): string | null {
   const parts: string[] = [];
   if (counts.measurements > 0) {
@@ -91,10 +92,14 @@ export function studyLossSummary(counts: {
       `${counts.wallMotion} ${counts.wallMotion === 1 ? 'lectura de motilidad' : 'lecturas de motilidad'}`,
     );
   }
+  const aiCount = counts.aiBlocks ?? 0;
+  if (aiCount > 0) {
+    parts.push(`${aiCount} ${aiCount === 1 ? 'bloque IA' : 'bloques IA'}`);
+  }
   if (parts.length === 0) return null;
   if (parts.length === 1) return parts[0]!;
   if (parts.length === 2) return `${parts[0]} y ${parts[1]}`;
-  return `${parts[0]}, ${parts[1]} y ${parts[2]}`;
+  return `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}`;
 }
 
 type StudyCounts = Parameters<typeof studyLossSummary>[0];
@@ -103,7 +108,8 @@ type StudyCounts = Parameters<typeof studyLossSummary>[0];
 export function studyLossNotice(counts: StudyCounts): string | null {
   const summary = studyLossSummary(counts);
   if (!summary) return null;
-  const one = counts.measurements + counts.captures + counts.wallMotion === 1;
+  const one =
+    counts.measurements + counts.captures + counts.wallMotion + (counts.aiBlocks ?? 0) === 1;
   return `${one ? 'Se borrará' : 'Se borrarán'} ${summary} del estudio actual.`;
 }
 
