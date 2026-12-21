@@ -606,10 +606,151 @@
   display: flex;
   justify-content: center;
 }
+.clinical-report .cr-ai-polar-figure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
 .clinical-report .cr-ai-bullseye {
   display: block;
   max-width: 100%;
   height: auto;
+}
+.clinical-report .cr-ai-color-legend {
+  width: 100%;
+  max-width: 210px;
+}
+.clinical-report .cr-ai-color-bar {
+  height: 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: linear-gradient(90deg, #d22028 0%, #f57337 36%, #ebe1eb 74%, #38bdf8 100%);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+.clinical-report .cr-ai-color-ticks {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--muted);
+}
+.clinical-report .cr-ai-strain-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--card);
+}
+.clinical-report .cr-ai-strain-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.clinical-report .cr-ai-strain-title {
+  font-size: var(--fs-md);
+  font-weight: 650;
+  color: var(--text);
+}
+.clinical-report .cr-ai-strain-meta {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  margin-top: 2px;
+}
+.clinical-report .cr-ai-strain-val-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.clinical-report .cr-ai-strain-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.clinical-report .cr-ai-strain-badge {
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+.clinical-report .cr-ai-strain-badge.tone-normal {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 44%, transparent);
+  color: var(--ok);
+}
+.clinical-report .cr-ai-strain-badge.tone-borderline {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 46%, transparent);
+  color: var(--warn);
+}
+.clinical-report .cr-ai-strain-badge.tone-reduced {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+  border-color: color-mix(in srgb, var(--bad) 42%, transparent);
+  color: var(--bad);
+}
+.clinical-report .cr-ai-strain-ref {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--panel-2, rgba(148, 163, 184, 0.08));
+  font-size: var(--fs-xs);
+  color: var(--text);
+}
+.clinical-report .cr-ai-strain-ref-title {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.clinical-report .cr-ai-strain-ref small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.clinical-report .cr-ai-strain-levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.clinical-report .cr-ai-level-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--panel-2, rgba(148, 163, 184, 0.06));
+}
+.clinical-report .cr-ai-level-chip span {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.clinical-report .cr-ai-level-chip strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.clinical-report .cr-ai-strain-finding {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--text);
 }
 .clinical-report .cr-ai-disclaimer {
   margin: 10px 0 0;
@@ -1129,6 +1270,43 @@
   .clinical-report .cr-ai-assisted {
     background: #ffffff !important;
     border-color: #cbd5e1 !important;
+  }
+  .clinical-report .cr-ai-strain-card,
+  .clinical-report .cr-ai-level-chip {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+  }
+  .clinical-report .cr-ai-strain-ref {
+    background: #f8fafc !important;
+    color: #0f172a !important;
+  }
+  .clinical-report .cr-ai-strain-title,
+  .clinical-report .cr-ai-strain-val,
+  .clinical-report .cr-ai-level-chip strong,
+  .clinical-report .cr-ai-strain-finding {
+    color: #0f172a !important;
+  }
+  .clinical-report .cr-ai-strain-meta,
+  .clinical-report .cr-ai-strain-ref-title,
+  .clinical-report .cr-ai-strain-ref small,
+  .clinical-report .cr-ai-level-chip span,
+  .clinical-report .cr-ai-color-ticks {
+    color: #475569 !important;
+  }
+  .clinical-report .cr-ai-strain-badge.tone-normal {
+    background: #ecfdf5 !important;
+    border-color: #6ee7b7 !important;
+    color: #065f46 !important;
+  }
+  .clinical-report .cr-ai-strain-badge.tone-borderline {
+    background: #fffbeb !important;
+    border-color: #fcd34d !important;
+    color: #92400e !important;
+  }
+  .clinical-report .cr-ai-strain-badge.tone-reduced {
+    background: #fff1f2 !important;
+    border-color: #fda4af !important;
+    color: #9f1239 !important;
   }
   .clinical-report .cr-ai-axis-label {
     fill: #475569 !important;

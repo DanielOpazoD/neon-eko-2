@@ -190,6 +190,141 @@ export function filterAiReportByManualMeasurements(
   };
 }
 
+/** Clinical GLS severity category per ASE/EACVI adult 2D speckle-tracking consensus (2015/2025). */
+export type GlsCategory = 'normal' | 'borderline' | 'mild' | 'moderate' | 'severe';
+export type GlsTone = 'normal' | 'borderline' | 'reduced';
+
+export interface GlsClassification {
+  category: GlsCategory;
+  /** Full Spanish clinical interpretation label (e.g. "Normal", "Limítrofe", "Reducido moderado"). */
+  label: string;
+  /** Compact 1-word label for live 2D overlay badges. */
+  shortLabel: string;
+  tone: GlsTone;
+}
+
+/** Concise ASE/EACVI adult 2D GLS reference line for screen, clipboard, and print reports. */
+export const GLS_ASE_REFERENCE_LINE =
+  'Normal ≤ −18 % · Limítrofe −16 a −18 % · Reducido > −16 %';
+
+/** Clinical sign reminder helping learners read negative longitudinal shortening intuitively. */
+export const GLS_ASE_SIGN_NOTE =
+  'Valores más negativos indican mayor acortamiento sistólico longitudinal (ASE/EACVI).';
+
+/** Classify global longitudinal strain (%) using standard ASE/EACVI adult cutoffs. */
+export function classifyGlsStrain(glsPct: number): GlsClassification {
+  if (glsPct <= -18.0) {
+    return { category: 'normal', label: 'Normal', shortLabel: 'Normal', tone: 'normal' };
+  }
+  if (glsPct <= -16.0) {
+    return { category: 'borderline', label: 'Limítrofe', shortLabel: 'Limít.', tone: 'borderline' };
+  }
+  if (glsPct <= -12.0) {
+    return { category: 'mild', label: 'Reducido leve', shortLabel: 'Reduc.', tone: 'reduced' };
+  }
+  if (glsPct <= -8.0) {
+    return { category: 'moderate', label: 'Reducido moderado', shortLabel: 'Reduc.', tone: 'reduced' };
+  }
+  return { category: 'severe', label: 'Reducido severo', shortLabel: 'Reduc.', tone: 'reduced' };
+}
+
+/** Short Spanish names for regional AHA segments 1..16 (segment 17 apical cap excluded per ASE/EACVI). */
+export const AHA_SEGMENT_SHORT_ES: Readonly<Record<number, string>> = {
+  1: 'Ant. basal',
+  2: 'Ant-sept. basal',
+  3: 'Inf-sept. basal',
+  4: 'Inf. basal',
+  5: 'Inf-lat. basal',
+  6: 'Ant-lat. basal',
+  7: 'Ant. medio',
+  8: 'Ant-sept. medio',
+  9: 'Inf-sept. medio',
+  10: 'Inf. medio',
+  11: 'Inf-lat. medio',
+  12: 'Ant-lat. medio',
+  13: 'Ant. apical',
+  14: 'Sept. apical',
+  15: 'Inf. apical',
+  16: 'Lat. apical',
+};
+
+export interface AiStrainSegmentItem {
+  id: number;
+  name: string;
+  valuePct: number;
+}
+
+export interface AiStrainSummary {
+  classification: GlsClassification;
+  acquiredCount: number;
+  levels: {
+    basal: number | null;
+    mid: number | null;
+    apical: number | null;
+  };
+  /** Segments with clearly impaired regional peak systolic strain (> −10 %), sorted worst-first. */
+  reducedSegments: AiStrainSegmentItem[];
+  /** True when >= 75 % of acquired segments are impaired (diffuse global hypokinesis). */
+  diffuseImpairment: boolean;
+}
+
+/** Threshold (%) above which an individual AHA segment is flagged as regionally hypokinetic/akinetic. */
+export const REGIONAL_IMPAIRMENT_THRESHOLD_PCT = -10.0;
+
+/** Format a signed strain percentage in Spanish notation (e.g. "−18,4 %", "0,0 %", "+2,1 %"). */
+export function formatStrainPctEs(pct: number): string {
+  const rounded = Math.round(pct * 10) / 10;
+  const abs = Math.abs(rounded).toFixed(1).replace('.', ',');
+  if (rounded < -0.05) return `−${abs} %`;
+  if (rounded > 0.05) return `+${abs} %`;
+  return '0,0 %';
+}
+
+function meanOfSegmentIds(segments: Readonly<Record<number, number>>, ids: readonly number[]): number | null {
+  let sum = 0;
+  let n = 0;
+  for (const id of ids) {
+    const v = segments[id];
+    if (v !== undefined && Number.isFinite(v)) {
+      sum += v;
+      n++;
+    }
+  }
+  return n > 0 ? Math.round((sum / n) * 10) / 10 : null;
+}
+
+/** Build a clear clinical summary (ASE/EACVI class, Basal/Mid/Apical means, and impaired segments) from an AI strain snapshot. */
+export function summarizeAiStrain(strain: AiStrainSnapshot): AiStrainSummary {
+  const classification = classifyGlsStrain(strain.glsPct);
+  const reducedSegments: AiStrainSegmentItem[] = [];
+  let acquiredCount = 0;
+  for (let id = 1; id <= 16; id++) {
+    const v = strain.segments[id];
+    if (v === undefined || !Number.isFinite(v)) continue;
+    acquiredCount++;
+    if (v > REGIONAL_IMPAIRMENT_THRESHOLD_PCT) {
+      reducedSegments.push({
+        id,
+        name: AHA_SEGMENT_SHORT_ES[id] ?? `Seg. ${id}`,
+        valuePct: Math.round(v * 10) / 10,
+      });
+    }
+  }
+  reducedSegments.sort((a, b) => b.valuePct - a.valuePct || a.id - b.id);
+  const diffuseImpairment = acquiredCount >= 4 && reducedSegments.length / acquiredCount >= 0.75;
+  return {
+    classification,
+    acquiredCount,
+    levels: {
+      basal: meanOfSegmentIds(strain.segments, [1, 2, 3, 4, 5, 6]),
+      mid: meanOfSegmentIds(strain.segments, [7, 8, 9, 10, 11, 12]),
+      apical: meanOfSegmentIds(strain.segments, [13, 14, 15, 16]),
+    },
+    reducedSegments,
+    diffuseImpairment,
+  };
+}
+
 export function formatAiStrainLabel(s: AiStrainSnapshot): string {
   if (s.viewCount >= 3) return 'GLS 3P';
   if (s.viewCount === 2) return `GLS 2P (${s.viewsAcquired.map((v) => v.toUpperCase()).join('+')})`;
@@ -200,9 +335,30 @@ export function formatAiReportLines(filtered: FilteredAiStudyReport): string[] {
   if (!filtered.hasAnyVisible) return [];
   const lines: string[] = ['Análisis asistido por IA (estimaciones automáticas · sin puntuación docente)'];
   if (filtered.strain) {
-    const abs = Math.abs(Math.round(filtered.strain.glsPct * 10) / 10).toFixed(1).replace('.', ',');
-    const val = filtered.strain.glsPct < -0.05 ? `−${abs} %` : filtered.strain.glsPct > 0.05 ? `+${abs} %` : '0,0 %';
-    lines.push(`- ${formatAiStrainLabel(filtered.strain)}: ${val}`);
+    const s = filtered.strain;
+    const sum = summarizeAiStrain(s);
+    lines.push(
+      `- ${formatAiStrainLabel(s)}: ${formatStrainPctEs(s.glsPct)} — ${sum.classification.label} (ref. ASE/EACVI: ${GLS_ASE_REFERENCE_LINE})`,
+    );
+    const levelParts: string[] = [];
+    if (sum.levels.basal !== null) levelParts.push(`Basal ${formatStrainPctEs(sum.levels.basal)}`);
+    if (sum.levels.mid !== null) levelParts.push(`Medio ${formatStrainPctEs(sum.levels.mid)}`);
+    if (sum.levels.apical !== null) levelParts.push(`Apical ${formatStrainPctEs(sum.levels.apical)}`);
+    if (levelParts.length > 0) {
+      lines.push(`- Niveles VI (${sum.acquiredCount}/16 seg.): ${levelParts.join(' · ')}`);
+    }
+    if (sum.diffuseImpairment) {
+      lines.push(
+        `- Distribución regional: compromiso difuso (${sum.reducedSegments.length}/${sum.acquiredCount} seg. > −10 %)`,
+      );
+    } else if (sum.reducedSegments.length > 0) {
+      const top = sum.reducedSegments
+        .slice(0, 4)
+        .map((seg) => `${seg.name} (${formatStrainPctEs(seg.valuePct)})`)
+        .join(', ');
+      const extra = sum.reducedSegments.length > 4 ? ` (+${sum.reducedSegments.length - 4})` : '';
+      lines.push(`- Segmentos con hipocinesia (> −10 %): ${top}${extra}`);
+    }
   }
   if (filtered.plax) {
     const p = filtered.plax;

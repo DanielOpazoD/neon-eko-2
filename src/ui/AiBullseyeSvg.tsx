@@ -87,16 +87,18 @@ export function buildBullseyeWedges(segments: Readonly<Record<number, number>>):
   return out;
 }
 
-/** High-resolution vector SVG AHA-17 strain polar map (`R = 112 px`, 12 px readable numbers, print-ready). */
+/** High-resolution vector SVG AHA-17 strain polar map (`R = 112 px`, 12 px readable numbers, print-ready) with optional ASE/EACVI color scale legend. */
 export function AiBullseyeSvg({
   segments,
   size = 224,
+  showLegend = true,
 }: {
   segments: Readonly<Record<number, number>>;
   size?: number;
+  showLegend?: boolean;
 }) {
   const wedges = buildBullseyeWedges(segments);
-  return (
+  const svg = (
     <svg
       className="cr-ai-bullseye"
       viewBox="-16 -6 296 276"
@@ -163,5 +165,22 @@ export function AiBullseyeSvg({
         LAT
       </text>
     </svg>
+  );
+
+  if (!showLegend) return svg;
+
+  return (
+    <div className="cr-ai-polar-figure" style={{ width: size }}>
+      {svg}
+      <div className="cr-ai-color-legend" aria-label="Escala de color de strain longitudinal">
+        <div className="cr-ai-color-bar" />
+        <div className="cr-ai-color-ticks">
+          <span>≤ −18 %</span>
+          <span>−10 %</span>
+          <span>0 %</span>
+          <span>+6 %</span>
+        </div>
+      </div>
+    </div>
   );
 }
