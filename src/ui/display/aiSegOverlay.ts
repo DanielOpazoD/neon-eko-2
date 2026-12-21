@@ -388,7 +388,7 @@ function strokeSmoothLoop(
 
 const fmtArea = (cm2: number): string => cm2.toFixed(1).replace('.', ',');
 
-/** Build the concise Spanish clinical badge purely from pixel-only MobileEchoUNet v4.1 output. */
+/** Build the concise Spanish clinical badge purely from pixel-only MobileEchoUNet v4.2 output. */
 export function formatAiReadout(
   res: AiSegmentationResult | null,
   beat: AiBeatSummary | null,
@@ -1161,7 +1161,7 @@ export function drawAiSegLayer(
               lvotMm: lvotCm !== null ? Math.round(lvotCm * 10) : null,
               lvotPhaseTag: lvotCm !== null ? (pb?.lvotPhaseTag ?? 'live') : null,
               viewConfidence: Math.round(res.viewConfidence * 100) / 100,
-              modelVersion: 'MobileEchoUNet v4.1',
+              modelVersion: 'MobileEchoUNet v4.2',
               capturedAt: new Date().toISOString(),
             });
           } else {
@@ -1210,7 +1210,7 @@ export function drawAiSegLayer(
             facPct,
             raAreaCm2: raAreaCm2 !== null ? Math.round(raAreaCm2 * 10) / 10 : null,
             confidence: Math.round(res.confidence * 100) / 100,
-            modelVersion: 'MobileEchoUNet v4.1',
+            modelVersion: 'MobileEchoUNet v4.2',
             capturedAt: new Date().toISOString(),
           });
         } else {
