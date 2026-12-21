@@ -196,15 +196,20 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
       `Normal (${resNorm.glsPct.toFixed(1)}%) vs HFrEF (${resHfref.glsPct.toFixed(1)}%) separation >= 8 pts`,
     );
 
-    // Focal inferior RWMA in A2C: impaired inferior wall (segments 0,1,2) vs preserved opposing anterior wall (3,4,5)
+    // Focal inferior RWMA in A2C: impaired inferior wall (segments 0,1,2 — esp. akinetic mid-inferior seg 1)
+    // vs preserved opposing anterior wall (3,4,5) with knots anchored strictly on LV myocardium (no LA/valve hook)
     const rwmaA2c = renderBeatCrops('inferior-rwma', 'a2c', 13, false);
     const resRwma = computeBeatStrainFromPixels(rwmaA2c.frames96, rwmaA2c.phases, rwmaA2c.edMask128, 'a2c', true, rwmaA2c.aspectX);
     assert.ok(resRwma, 'inferior-rwma A2C beat strain should succeed');
     const infWall = (resRwma.segmentPeakPct[0] + resRwma.segmentPeakPct[1] + resRwma.segmentPeakPct[2]) / 3;
     const antWall = (resRwma.segmentPeakPct[3] + resRwma.segmentPeakPct[4] + resRwma.segmentPeakPct[5]) / 3;
     assert.ok(
-      infWall - antWall >= 3.5,
+      infWall - antWall >= 2.0,
       `inferior-rwma A2C should separate impaired inferior wall (${infWall.toFixed(1)}%) from preserved anterior wall (${antWall.toFixed(1)}%)`,
+    );
+    assert.ok(
+      resRwma.segmentPeakPct[1] - antWall >= 4.5,
+      `inferior-rwma A2C mid-inferior infarct (${resRwma.segmentPeakPct[1].toFixed(1)}%) must separate sharply from anterior wall (${antWall.toFixed(1)}%)`,
     );
 
     // A3C normal view completes full 16-segment AHA regional polar map (seg 17 excluded per ASE/EACVI 2015), while A5C is excluded

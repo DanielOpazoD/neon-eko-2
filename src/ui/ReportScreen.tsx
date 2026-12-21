@@ -29,8 +29,11 @@ import {
   filterAiReportByManualMeasurements,
   formatAiReportLines,
   formatAiStrainLabel,
+  formatStrainPctEs,
+  GLS_ASE_REFERENCE_LINE,
+  GLS_ASE_SIGN_NOTE,
+  summarizeAiStrain,
 } from '@/simulator/ai/aiReportTypes';
-import { formatStrainValue } from './display/aiStrainOverlay';
 import { AiBullseyeSvg } from './AiBullseyeSvg';
 import { CaptureLightbox } from './CaptureLightbox';
 import { nextCatalogCase, studyLossNotice } from './caseCatalogHelpers';
@@ -158,6 +161,7 @@ export function ReportScreen() {
     ? { strain: null, plax: null, chambers: null, hasAnyVisible: false }
     : filterAiReportByManualMeasurements(s.aiReport, s.measurements);
   const aiBlocks = isExam ? 0 : aiReportBlockCount(s.aiReport);
+  const aiStrainSummary = filteredAi.strain ? summarizeAiStrain(filteredAi.strain) : null;
   const hasStudyData =
     report.rows.length > 0 ||
     s.captures.length > 0 ||
@@ -399,10 +403,79 @@ export function ReportScreen() {
                 </div>
                 <div className="cr-ai-body">
                   <div className="cr-ai-rows">
-                    {filteredAi.strain && (
-                      <div className="cr-ai-row">
-                        <span className="cr-ai-k">{formatAiStrainLabel(filteredAi.strain)}</span>
-                        <strong className="cr-ai-v">{formatStrainValue(filteredAi.strain.glsPct)}</strong>
+                    {filteredAi.strain && aiStrainSummary && (
+                      <div className="cr-ai-strain-card" data-strain-tone={aiStrainSummary.classification.tone}>
+                        <div className="cr-ai-strain-hero">
+                          <div>
+                            <div className="cr-ai-strain-title">
+                              {formatAiStrainLabel(filteredAi.strain)}
+                            </div>
+                            <div className="cr-ai-strain-meta">
+                              {filteredAi.strain.viewsAcquired.map((v) => v.toUpperCase()).join(' · ')}
+                              {aiStrainSummary.acquiredCount > 0 && ` · ${aiStrainSummary.acquiredCount}/16 seg.`}
+                            </div>
+                          </div>
+                          <div className="cr-ai-strain-val-group">
+                            <strong className="cr-ai-strain-val">
+                              {formatStrainPctEs(filteredAi.strain.glsPct)}
+                            </strong>
+                            <span
+                              className={`cr-ai-strain-badge tone-${aiStrainSummary.classification.tone}`}
+                              data-strain-class={aiStrainSummary.classification.category}
+                            >
+                              {aiStrainSummary.classification.label}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="cr-ai-strain-ref">
+                          <span className="cr-ai-strain-ref-title">Referencia ASE/EACVI</span>
+                          <span>{GLS_ASE_REFERENCE_LINE}</span>
+                          <small>{GLS_ASE_SIGN_NOTE}</small>
+                        </div>
+
+                        {(aiStrainSummary.levels.basal !== null ||
+                          aiStrainSummary.levels.mid !== null ||
+                          aiStrainSummary.levels.apical !== null) && (
+                          <div className="cr-ai-strain-levels" aria-label="Promedio de strain por nivel ventricular">
+                            {aiStrainSummary.levels.basal !== null && (
+                              <div className="cr-ai-level-chip">
+                                <span>Basal</span>
+                                <strong>{formatStrainPctEs(aiStrainSummary.levels.basal)}</strong>
+                              </div>
+                            )}
+                            {aiStrainSummary.levels.mid !== null && (
+                              <div className="cr-ai-level-chip">
+                                <span>Medio</span>
+                                <strong>{formatStrainPctEs(aiStrainSummary.levels.mid)}</strong>
+                              </div>
+                            )}
+                            {aiStrainSummary.levels.apical !== null && (
+                              <div className="cr-ai-level-chip">
+                                <span>Apical</span>
+                                <strong>{formatStrainPctEs(aiStrainSummary.levels.apical)}</strong>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {aiStrainSummary.diffuseImpairment ? (
+                          <p className="cr-ai-strain-finding">
+                            <strong>Compromiso difuso:</strong> {aiStrainSummary.reducedSegments.length}/
+                            {aiStrainSummary.acquiredCount} segmentos con hipocinesia marcada (&gt; −10 %).
+                          </p>
+                        ) : aiStrainSummary.reducedSegments.length > 0 ? (
+                          <p className="cr-ai-strain-finding">
+                            <strong>Segmentos con hipocinesia (&gt; −10 %):</strong>{' '}
+                            {aiStrainSummary.reducedSegments
+                              .slice(0, 4)
+                              .map((seg) => `${seg.name} (${formatStrainPctEs(seg.valuePct)})`)
+                              .join(', ')}
+                            {aiStrainSummary.reducedSegments.length > 4
+                              ? ` (+${aiStrainSummary.reducedSegments.length - 4})`
+                              : ''}
+                          </p>
+                        ) : null}
                       </div>
                     )}
                     {filteredAi.plax && (

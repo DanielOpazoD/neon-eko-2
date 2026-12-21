@@ -22,6 +22,7 @@ import {
   type TriplaneStrainView,
 } from '@/simulator/ai/echoStrainFlow';
 import { StrainWorkerClient } from '@/simulator/ai/strainWorkerClient';
+import { classifyGlsStrain } from '@/simulator/ai/aiReportTypes';
 import { clearLiveAiSnapshot, publishLiveAiSnapshot } from '@/ui/aiLiveSnapshots';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -453,8 +454,9 @@ function drawStrainCard(
   ctx.stroke();
 
   const hdrY = y + 13;
-  // Reserve full clinical color coding for completed triplane or multi-view GLS; still show informative status dot
-  ctx.fillStyle = glsStatusColor(displayGls);
+  const glsClass = classifyGlsStrain(displayGls);
+  const statusHex = glsStatusColor(displayGls);
+  ctx.fillStyle = statusHex;
   ctx.beginPath();
   ctx.arc(x + 11, hdrY, 3.2, 0, Math.PI * 2);
   ctx.fill();
@@ -464,7 +466,13 @@ function drawStrainCard(
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f8fafc';
   const glsPrefix = nViews >= 3 ? 'GLS 3P' : nViews === 2 ? 'GLS 2P' : 'GLS';
-  ctx.fillText(`${glsPrefix} ${formatStrainValue(displayGls)}`, x + 19, hdrY + 0.5);
+  const glsText = `${glsPrefix} ${formatStrainValue(displayGls)}`;
+  ctx.fillText(glsText, x + 19, hdrY + 0.5);
+
+  const glsTextW = ctx.measureText(glsText).width;
+  ctx.font = canvasFont(9, 'mono');
+  ctx.fillStyle = statusHex;
+  ctx.fillText(glsClass.shortLabel, x + 25 + glsTextW, hdrY + 0.5);
 
   ctx.font = canvasFont(9.5, 'mono');
   ctx.textAlign = 'right';
@@ -494,11 +502,12 @@ function drawStrainCard(
   ctx.lineTo(gx + gw, mapY(0));
   ctx.stroke();
 
+  // ASE/EACVI adult normal threshold line (−18 %) so clinicians immediately see normal vs reduced shortening
   ctx.setLineDash([2, 3]);
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.34)';
   ctx.beginPath();
-  ctx.moveTo(gx, mapY(-20));
-  ctx.lineTo(gx + gw, mapY(-20));
+  ctx.moveTo(gx, mapY(-18));
+  ctx.lineTo(gx + gw, mapY(-18));
   ctx.stroke();
   ctx.setLineDash([]);
 
@@ -544,7 +553,8 @@ function drawStrainCard(
   ctx.textAlign = 'left';
   ctx.fillStyle = 'rgba(148, 163, 184, 0.68)';
   ctx.fillText('0%', gx, mapY(0) - 5);
-  ctx.fillText('−20%', gx, mapY(-20) + 9);
+  ctx.fillStyle = 'rgba(52, 211, 153, 0.78)';
+  ctx.fillText('Ref −18%', gx, mapY(-18) + 9);
 
   drawMiniBullseye(ctx, x + W - 51, y + 69, 42, bullseye.segments);
   ctx.restore();
