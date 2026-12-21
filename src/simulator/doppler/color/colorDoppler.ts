@@ -776,12 +776,15 @@ export function overlayColorField(
     );
     const tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
     const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
-    // Gentle low-velocity opacity feathering so near-baseline flow dissolves organically into dark chamber blood
+    // Gentle low-velocity opacity feathering on laminar margins while protecting turbulent mosaic zero-crossings
     const velU = Math.min(
       1,
       Math.max(0, (Math.abs(v) / scale - COLOR_VEL_ALPHA_LO) / (COLOR_VEL_ALPHA_HI - COLOR_VEL_ALPHA_LO)),
     );
-    const velAlpha = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
+    const velAlphaRaw = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
+    const turbU = Math.min(1, Math.max(0, (vari - 0.18) / 0.27));
+    const turbKeep = turbU * turbU * (3 - 2 * turbU);
+    const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep;
     // Dark-cavity chroma boost: deep anechoic blood pools render with crisp Vivid/EPIQ saturation while
     // smoothly relaxing to COLOR_BLEND over mid-gray SEC/tissue so subtle speckle breathes through.
     const darkU = Math.min(

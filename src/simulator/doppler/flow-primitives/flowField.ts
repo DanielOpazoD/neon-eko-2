@@ -414,7 +414,11 @@ export function sampleTrFlow(
           const offCore = smoothstep(0.05, 0.35, rhoNorm);
           const shearLayer = smoothstep(0.92, 0.55, prof);
           if (shearLayer > 0) {
-            const eddyV = jetVelocityEddy(dzj, phase, phi, rhoNorm);
+            const baseEddy = jetVelocityEddy(dzj, phase, phi, rhoNorm);
+            // Extra high-wavenumber azimuthal-radial micro-eddy on TR breaks axial Nyquist zebra stripes
+            // while keeping zero azimuthal mean and preserving AR/MR CW spectral envelopes untouched.
+            const microEddy = Math.sin(6.7 * dzj + 4 * Math.PI * phase - 5 * phi + 5.1 * rhoNorm + 0.4);
+            const eddyV = 0.78 * baseEddy + 0.22 * microEddy;
             const mod =
               1 + 0.2 * shearRamp * offCore * shearLayer * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
             v = Math.min(centreSpeed, vBase * mod);
@@ -425,24 +429,28 @@ export function sampleTrFlow(
         out.vx += tx * v;
         out.vz += tz * v;
         const neckBlend = isTraceTr ? 1 : smoothstep(0.15, 0.7, dzj);
-        const trTurb = isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.25);
+        const trTurb = isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.32);
         const baseTurb = trTurb * (0.4 + 0.6 * neckBlend);
         const rawDisp =
           baseTurb +
-          (isTraceTr ? 0.08 : 0.22 * neckBlend) *
+          (isTraceTr ? 0.08 : 0.24 * neckBlend) *
             Math.min(1, rhoJet / Math.max(0.08, Rj));
         // Keep the ventricular-side leaflet tenting pocket (RvCavity) laminar inside the vena contracta
         // before post-orifice turbulent mixing erupts in the RA receiving chamber.
         const disp = structure === Structure.RvCavity ? Math.min(rawDisp, 0.08) : rawDisp;
         out.dispersion = Math.max(out.dispersion, disp);
-        // Developing shear-layer spectral broadening in RA receiving chamber (mirroring MR & AR)
+        // Developing shear-layer + 3D core turbulent spectral broadening in RA receiving chamber (breaks axial zebra banding)
         if (!isTraceTr && structure !== Structure.RvCavity) {
           const diameter = 2 * rVc;
           const shear = smoothstep(0, 2 * diameter, expandAlong);
           if (shear > 0 && trTurb > 0) {
             const variance = Math.min(1, 2 * trTurb) * shear * vBase * Math.max(0, centreSpeed - vBase);
             const correlatedShare = smoothstep(0, trTurb * centreSpeed, vBase);
-            out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, Math.sqrt(variance * correlatedShare));
+            const coreTurb = 0.24 * trTurb * shear * vBase;
+            out.mixingWidthMps = Math.max(
+              out.mixingWidthMps ?? 0,
+              Math.sqrt(variance * correlatedShare + coreTurb * coreTurb),
+            );
           }
         }
         out.present = 1;

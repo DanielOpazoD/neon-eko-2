@@ -812,33 +812,52 @@ export function sampleRegurgitantJets(
               v = Math.min(centreSpeed, vBase * mod);
             }
           }
-          const ambientSpeed2 = out.vx * out.vx + out.vy * out.vy + out.vz * out.vz;
+          const ambVx = out.vx;
+          const ambVy = out.vy;
+          const ambVz = out.vz;
+          const ambientSpeed2 = ambVx * ambVx + ambVy * ambVy + ambVz * ambVz;
           // A vanishing jet cannot broaden the spectrum of an unrelated crossing stream.
           const velocityShare = ambientSpeed2 > 0 ? v / Math.sqrt(v * v + ambientSpeed2) : 1;
           const vxRaw = -ax.x - amlBend * bendX;
           const vyRaw = -ax.y - amlBend * bendY;
           const vzRaw = -ax.z - amlBend * bendZ;
           const vLen = Math.hypot(vxRaw, vyRaw, vzRaw) || 1;
+          const arVx = (vxRaw / vLen) * v;
+          const arVy = (vyRaw / vLen) * v;
+          const arVz = (vzRaw / vLen) * v;
           if (ray) {
             ray.aorticRegurgitation =
               (-(vxRaw * ray.dx + vyRaw * ray.dy + vzRaw * ray.dz) * v) / vLen;
             ray.arSpeed = v;
           }
-          out.vx += (vxRaw / vLen) * v;
-          out.vy += (vyRaw / vLen) * v;
-          out.vz += (vzRaw / vLen) * v;
-          // A receive cell in the developing shear layer contains fast jet blood
-          // and entrained slower blood. For populations at 0 and U with mean vBase,
-          // their velocity variance is vBase(U-vBase). Only a share is resolved on a beam.
+          out.vx += arVx;
+          out.vy += arVy;
+          out.vz += arVz;
+          // A receive cell in the developing shear layer or AR+mitral collision zone contains distinct
+          // counter-streaming velocity populations plus developed 3D core turbulence, preventing artificial
+          // zero-axial wall-filter notches in oblique PLAX cuts while leaving VC neck & CW Vmax invariant.
           const turbulence = p.turbulence['ar-jet'] ?? 0.38;
           const shear = smoothstep(0, 2 * diameter, expandAlong);
+          let mixVarSq = 0;
           if (shear > 0 && turbulence > 0) {
             const variance = Math.min(1, 2 * turbulence) * shear * vBase * Math.max(0, centreSpeed - vBase);
             // In the dilute Gaussian tail the coherent spectral contribution
             // fades when the local mean falls below the turbulent velocity scale.
             const correlatedShare = smoothstep(0, turbulence * centreSpeed, vBase);
             const coherentEnergy = coreEnergy + developingEnergy + gaussianEnergy * correlatedShare;
-            out.mixingWidthMps = Math.sqrt(variance * coherentEnergy / (coreEnergy + mixedEnergy));
+            mixVarSq += (variance * coherentEnergy) / (coreEnergy + mixedEnergy);
+            // Developed 3D core turbulent RMS fluctuations past the laminar vena contracta neck
+            const coreTurb = 0.24 * turbulence * shear * vBase;
+            mixVarSq += coreTurb * coreTurb;
+          }
+          if (ambientSpeed2 > 0.01 && v > 0.12 && along > 0.15) {
+            // Unresolved two-stream variance when oblique diastolic AR collides with mitral inflow
+            const dv2 = (arVx - ambVx) ** 2 + (arVy - ambVy) ** 2 + (arVz - ambVz) ** 2;
+            const wColl = velocityShare * (1 - velocityShare) * smoothstep(0.15, 0.65, along);
+            mixVarSq += 0.55 * wColl * dv2;
+          }
+          if (mixVarSq > 0) {
+            out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, Math.sqrt(mixVarSq));
           }
           const neckBlend = smoothstep(0.15, 0.7, along);
           const baseTurb = turbulence * (0.35 + 0.65 * neckBlend);
