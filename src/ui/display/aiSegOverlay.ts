@@ -22,6 +22,15 @@ import {
   type PlaxCaliperLine,
   type SectorCropBox,
 } from '@/simulator/ai/mobileEchoUnet';
+import { downsample128To96 } from '@/simulator/ai/echoStrainFlow';
+import {
+  EchoNavSmoother,
+  isNavSupportedView,
+  NAV_INPUT_SIZE,
+  predictProbeNavigation,
+  type EchoNavPrediction,
+  type EchoNavViewId,
+} from '@/simulator/ai/echoNavNet';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/types';
 import { imageAiSegOn, type SimStore } from '@/app/store';
@@ -30,6 +39,7 @@ import { computeGrayscaleBarGeometry } from './grayscaleBar';
 
 const S = AI_INPUT_SIZE;
 const LIVE_INFERENCE_INTERVAL_MS = 90;
+const LIVE_NAV_INTERVAL_MS = 180;
 const FORESHORTENING_WARN_DEG = 12;
 const FORESHORTENING_WARN_A5C_DEG = 16;
 
@@ -60,15 +70,19 @@ interface AiOverlayState {
   inCanvas: HTMLCanvasElement | null;
   inCtx: CanvasRenderingContext2D | null;
   inBuf: Float32Array;
+  navBuf96: Float32Array;
   outCanvas: HTMLCanvasElement | null;
   outCtx: CanvasRenderingContext2D | null;
   outImg: ImageData | null;
   lastRunMs: number;
+  lastNavMs: number;
   lastHud: SimOutput | null;
   lastFrameKey: string;
   lastGeomKey: string;
   lastFacCtxKey: string;
   lastResult: AiSegmentationResult | null;
+  lastNav: EchoNavPrediction | null;
+  lastNavKey: string;
   lastContours: AiSmoothContours | null;
   lastBeat: AiBeatSummary | null;
   lastFac: AiFacSummary | null;
@@ -79,21 +93,26 @@ interface AiOverlayState {
   tracker: AiBeatTracker;
   facTracker: AiFacTracker;
   biplaneCache: AiBiplaneCache;
+  navSmoother: EchoNavSmoother;
 }
 
 const aiState: AiOverlayState = {
   inCanvas: null,
   inCtx: null,
   inBuf: new Float32Array(S * S),
+  navBuf96: new Float32Array(NAV_INPUT_SIZE * NAV_INPUT_SIZE),
   outCanvas: null,
   outCtx: null,
   outImg: null,
   lastRunMs: -Infinity,
+  lastNavMs: -Infinity,
   lastHud: null,
   lastFrameKey: '',
   lastGeomKey: '',
   lastFacCtxKey: '',
   lastResult: null,
+  lastNav: null,
+  lastNavKey: '',
   lastContours: null,
   lastBeat: null,
   lastFac: null,
@@ -104,16 +123,20 @@ const aiState: AiOverlayState = {
   tracker: new AiBeatTracker(),
   facTracker: new AiFacTracker(),
   biplaneCache: new AiBiplaneCache(),
+  navSmoother: new EchoNavSmoother(),
 };
 
-/** Reset cached AI inference state and rolling beat EF/FAC/biplane history (e.g., when toggled off or entering exam mode). */
+/** Reset cached AI inference state and rolling beat EF/FAC/biplane/navigation history (e.g., when toggled off or entering exam mode). */
 export function resetAiSegOverlay(): void {
   aiState.lastRunMs = -Infinity;
+  aiState.lastNavMs = -Infinity;
   aiState.lastHud = null;
   aiState.lastFrameKey = '';
   aiState.lastGeomKey = '';
   aiState.lastFacCtxKey = '';
   aiState.lastResult = null;
+  aiState.lastNav = null;
+  aiState.lastNavKey = '';
   aiState.lastContours = null;
   aiState.lastBeat = null;
   aiState.lastFac = null;
@@ -124,6 +147,7 @@ export function resetAiSegOverlay(): void {
   aiState.tracker.reset();
   aiState.facTracker.reset();
   aiState.biplaneCache.reset();
+  aiState.navSmoother.reset();
 }
 
 function ensureCanvases(): boolean {
@@ -148,6 +172,26 @@ function ensureCanvases(): boolean {
     aiState.outImg = new ImageData(S, S);
   }
   return Boolean(aiState.inCtx && aiState.outCtx && aiState.outImg);
+}
+
+/**
+ * Resolve which target view EchoNavNet should guide toward.
+ * - If the learner explicitly selected a target view (`targetViewId`), honor it strictly: return null
+ *   for unsupported views (`subcostal-ivc`, `psax-apex`, `suprasternal-arch`) rather than hijacking
+ *   guidance toward a neighboring recognized view.
+ * - In free scanning (`!targetViewId`), fall back to pixel-only `res.viewClass` only when confidence >= 0.45.
+ */
+export function resolveNavTargetView(
+  targetViewId: string | null | undefined,
+  res: Pick<AiSegmentationResult, 'viewClass' | 'viewConfidence'> | null,
+): EchoNavViewId | null {
+  if (targetViewId) {
+    return isNavSupportedView(targetViewId) ? targetViewId : null;
+  }
+  if (res && res.viewConfidence >= 0.45 && isNavSupportedView(res.viewClass)) {
+    return res.viewClass;
+  }
+  return null;
 }
 
 /** Paint silky translucent all-chamber fills onto the 128×128 offscreen surface (sharp borders are vector splines). */
@@ -483,6 +527,7 @@ function drawAiBadge(
   hud: SimOutput,
   minimal: boolean,
   settings: AcquisitionSettings,
+  navPred?: EchoNavPrediction | null,
 ): void {
   const padL = 20;
   const padR = 9;
@@ -552,7 +597,10 @@ function drawAiBadge(
   );
   const shiftForLeftRail = (boxY: number, boxH: number): number => {
     if (gbar.visible && boxY + boxH > gbar.by - 6 && boxY < gbar.by + gbar.bh + 22) {
-      return Math.max(10, Math.ceil(gbar.bx + gbar.bw + 12));
+      // Below the grayscale bar, the "70 dB" / "60 dB" DR caption extends ~34 px right of gbar.bx
+      const inDrLabelBand = boxY + boxH > gbar.by + gbar.bh - 2;
+      const clearance = inDrLabelBand ? Math.max(gbar.bw + 12, 34) : gbar.bw + 12;
+      return Math.max(10, Math.ceil(gbar.bx + clearance));
     }
     if (tgcActive && boxY + boxH > 84 && boxY < hud.sector.height - 60) {
       return 34;
@@ -621,6 +669,53 @@ function drawAiBadge(
     ctx.font = canvasFont(10, 'mono');
     ctx.fillStyle = '#cbd5e1';
     ctx.fillText(line2, x + padMetricX, y + 27.5);
+  }
+
+  // Minimalist pixel-only 6-DoF probe guidance copilot pill (EchoNavNet v5) directly below IA badge
+  if (navPred) {
+    const navH = 21;
+    const navY = y + h + 5;
+    if (navY + navH <= hud.sector.height - 10) {
+      const navX = shiftForLeftRail(navY, navH);
+      const navMaxW = checkBudget(navX, navY, navH);
+      const targetTag = AI_VIEW_LABELS[navPred.targetView] ?? navPred.targetView.toUpperCase();
+      const isOk = navPred.cue.axis === 'ok';
+      const isAdjust = navPred.cue.axis === 'adjust';
+      const rawText = isOk
+        ? `✓ ${targetTag} · Plano óptimo`
+        : `${navPred.cue.label} · ${targetTag}`;
+      ctx.font = canvasFont(10, 'mono');
+      const barSpace = isOk || isAdjust ? 0 : 24;
+      const textFitted = truncateToWidth(ctx, rawText, Math.max(60, navMaxW - 18 - barSpace));
+      const navW = Math.min(navMaxW, Math.ceil(16 + ctx.measureText(textFitted).width + barSpace));
+
+      ctx.fillStyle = 'rgba(8, 12, 20, 0.80)';
+      ctx.strokeStyle = isOk
+        ? 'rgba(52, 211, 153, 0.42)'
+        : isAdjust
+          ? 'rgba(251, 191, 36, 0.34)'
+          : 'rgba(56, 189, 248, 0.36)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(navX, navY, navW, navH, 5);
+      else ctx.rect(navX, navY, navW, navH);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isOk ? '#34d399' : isAdjust ? '#fbbf24' : '#38bdf8';
+      ctx.fillText(textFitted, navX + 8, navY + navH / 2 + 0.5);
+
+      // Subtle 3-step distance indicator bar when a directional cue is active
+      if (!isOk && !isAdjust && navW >= 80) {
+        const bars = navPred.cue.magnitude01 >= 0.65 ? 3 : navPred.cue.magnitude01 >= 0.38 ? 2 : 1;
+        const bx0 = navX + navW - 22;
+        const by0 = navY + navH / 2 - 3;
+        for (let bi = 0; bi < 3; bi++) {
+          ctx.fillStyle = bi < bars ? '#38bdf8' : 'rgba(148, 163, 184, 0.25)';
+          ctx.fillRect(bx0 + bi * 5, by0, 3.2, 6);
+        }
+      }
+    }
   }
   ctx.restore();
 }
@@ -841,6 +936,13 @@ export function drawAiSegLayer(
   const baseCtxKey = `${studyKey}|${probeKey(probe)}|${patientKey(patient)}|${settings.depthCm}|${settings.sectorDeg}|${st.settings.zoom.toFixed(2)}|${modality}`;
   const bsaM2 = st.truth?.bsaM2 && st.truth.bsaM2 > 0 ? st.truth.bsaM2 : null;
 
+  // Unconditionally drop navigation smoother state on freeze, modality switch, or glide even between inference ticks
+  if (modality !== '2d' || hud.frozen || Boolean(st.presetAnim)) {
+    aiState.lastNav = null;
+    aiState.lastNavKey = '';
+    aiState.navSmoother.reset();
+  }
+
   if (shouldInfer && ensureCanvases()) {
     const inCtx = aiState.inCtx!;
     inCtx.imageSmoothingEnabled = true;
@@ -899,6 +1001,24 @@ export function drawAiSegLayer(
     aiState.lastGeomKey = geomKey;
     aiState.lastFrameKey = frameKey;
     aiState.lastRunMs = nowMs;
+
+    // Pixel-only 6-DoF probe guidance copilot (EchoNavNet-Int8 v5): live 2D only, calm 180 ms cadence,
+    // zero extra canvas readbacks (reuses aiState.inBuf -> navBuf96), strictly hidden when frozen,
+    // gliding, targeting an unsupported view, or when acoustic image quality drops below threshold.
+    const navTargetView = resolveNavTargetView(st.targetViewId, res);
+    const navKey = navTargetView ? `${studyKey}|${st.anatomy}|${navTargetView}` : '';
+    const navCtxChanged = navKey !== aiState.lastNavKey;
+    if (modality !== '2d' || hud.frozen || Boolean(st.presetAnim) || res.imageQuality01 < 0.28 || !navTargetView) {
+      aiState.lastNav = null;
+      aiState.lastNavKey = '';
+      aiState.navSmoother.reset();
+    } else if (navCtxChanged || nowMs - aiState.lastNavMs >= LIVE_NAV_INTERVAL_MS) {
+      downsample128To96(buf, aiState.navBuf96);
+      const rawNav = predictProbeNavigation(aiState.navBuf96, navTargetView, Boolean(m.invertLR));
+      aiState.lastNav = aiState.navSmoother.update(navKey, rawNav);
+      aiState.lastNavKey = navKey;
+      aiState.lastNavMs = nowMs;
+    }
 
     // Key LV beat tracker strictly on baseCtxKey so transient dips never wipe 2.4 s EF / ES LA history
     const beatVol =
@@ -992,5 +1112,16 @@ export function drawAiSegLayer(
   const fac = hud.frozen ? (facKey ? aiState.facTracker.summary(facKey) : null) : aiState.lastFac;
   const biplane = aiState.biplaneCache.get(studyKey, hud.timeS, bsaM2);
   const badge = formatAiReadout(res, beat, modality, fac, biplane, bsaM2);
-  drawAiBadge(ctx, badge, hud, st.ui.minimal, settings);
+  const expectedNavTarget = resolveNavTargetView(st.targetViewId, res);
+  const activeNav =
+    modality === '2d' &&
+    !hud.frozen &&
+    !st.presetAnim &&
+    expectedNavTarget !== null &&
+    aiState.lastNav &&
+    aiState.lastNavKey.startsWith(`${studyKey}|${st.anatomy}|`) &&
+    aiState.lastNav.targetView === expectedNavTarget
+      ? aiState.lastNav
+      : null;
+  drawAiBadge(ctx, badge, hud, st.ui.minimal, settings, activeNav);
 }
