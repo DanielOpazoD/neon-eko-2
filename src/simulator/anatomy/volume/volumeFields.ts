@@ -180,25 +180,40 @@ function edtLine(
 /** Distance (voxels) from every voxel to the nearest voxel where `feature` holds. */
 export function edt(dims: V3, feature: (v: number) => boolean): Float32Array {
   const [nx, ny, nz] = dims;
-  const out = new Float32Array(nx * ny * nz);
+  const layer = nx * ny;
+  const total = layer * nz;
+  const out = new Float32Array(total);
   const BIG = 1e20;
-  for (let v = 0; v < out.length; v++) out[v] = feature(v) ? 0 : BIG;
+  for (let v = 0; v < total; v++) out[v] = feature(v) ? 0 : BIG;
   const m = Math.max(nx, ny, nz);
   const f = new Float64Array(m),
     d = new Float64Array(m),
     z = new Float64Array(m + 1);
   const w = new Int32Array(m);
-  const pass = (n: number, count: number, at: (line: number, q: number) => number): void => {
-    for (let line = 0; line < count; line++) {
-      for (let q = 0; q < n; q++) f[q] = out[at(line, q)]!;
-      edtLine(f, n, d, w, z);
-      for (let q = 0; q < n; q++) out[at(line, q)] = d[q]!;
+  // Direct stride passes (bit-identical to closure form, avoids ~10M closure calls & integer divisions per EDT)
+  for (let base = 0; base < total; base += nx) {
+    for (let q = 0; q < nx; q++) f[q] = out[base + q]!;
+    edtLine(f, nx, d, w, z);
+    for (let q = 0; q < nx; q++) out[base + q] = d[q]!;
+  }
+  for (let k = 0; k < nz; k++) {
+    const zBase = k * layer;
+    for (let i = 0; i < nx; i++) {
+      let idx = zBase + i;
+      for (let q = 0; q < ny; q++, idx += nx) f[q] = out[idx]!;
+      edtLine(f, ny, d, w, z);
+      idx = zBase + i;
+      for (let q = 0; q < ny; q++, idx += nx) out[idx] = d[q]!;
     }
-  };
-  pass(nx, ny * nz, (l, q) => q + nx * l);
-  pass(ny, nx * nz, (l, q) => (l % nx) + nx * (q + ny * Math.floor(l / nx)));
-  pass(nz, nx * ny, (l, q) => l + nx * ny * q);
-  for (let v = 0; v < out.length; v++) out[v] = Math.sqrt(out[v]!);
+  }
+  for (let base = 0; base < layer; base++) {
+    let idx = base;
+    for (let q = 0; q < nz; q++, idx += layer) f[q] = out[idx]!;
+    edtLine(f, nz, d, w, z);
+    idx = base;
+    for (let q = 0; q < nz; q++, idx += layer) out[idx] = d[q]!;
+  }
+  for (let v = 0; v < total; v++) out[v] = Math.sqrt(out[v]!);
   return out;
 }
 

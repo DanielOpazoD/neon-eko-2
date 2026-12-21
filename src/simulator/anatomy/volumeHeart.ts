@@ -33,6 +33,7 @@ import { classifyHeart, computeHeartPose, type HeartModel, type HeartPose } from
 import { ivcDistance, classifyInferiorCava, raFreeWallDisplacement } from './classify/atriaVessels';
 import { ctAtrialSeptumDistance, fitCtAtrium, markCtRightAppendage } from './volume/fitAtrium';
 import { fitCtRightVentricle } from './volume/fitRightVentricle';
+import { fitCtLeftVentricle } from './volume/fitLeftVentricle';
 import type { HeartClassifier } from './sceneClassifier';
 import { Structure, Tissue, type TissueSample } from './tissue';
 import {
@@ -176,6 +177,50 @@ export const CT_IVC_OSTIUM_FADE_CM = 0.65;
 const ATRIAL_SAMPLES = 4000;
 
 
+/** Default coupling between regional AHA-17 motion and local longitudinal wall thickening (A100-certified optimum). */
+export const DEFAULT_RWMA_LZ_COUPLING = 1.0;
+
+/** Extra air padding (voxels per face) added around remodeled `ct4d` volumes so chamber fits never clip grid bounds. */
+const CT4D_GRID_PAD_VOX = 12;
+
+function padLabelVolume(vol: LabelVolume, pad: number): LabelVolume {
+  if (pad <= 0) return vol;
+  const [nx, ny, nz] = vol.header.dims;
+  const [px, py, pz] = [nx + 2 * pad, ny + 2 * pad, nz + 2 * pad];
+  const vox = vol.header.voxelMm;
+  const labels = new Uint8Array(px * py * pz);
+  for (let k = 0; k < nz; k++) {
+    for (let j = 0; j < ny; j++) {
+      const srcOff = nx * (j + ny * k);
+      const dstOff = pad + px * (j + pad + py * (k + pad));
+      labels.set(vol.labels.subarray(srcOff, srcOff + nx), dstOff);
+    }
+  }
+  return {
+    header: {
+      ...vol.header,
+      dims: [px, py, pz],
+      origin: [
+        vol.header.origin[0] - pad * vox,
+        vol.header.origin[1] - pad * vox,
+        vol.header.origin[2] - pad * vox,
+      ],
+    },
+    labels,
+  };
+}
+
+export interface VolumeHeartBuildOptions {
+  /** Apply case-matched LV phenotypic remodeling (HOCM asymmetric septum / AR eccentric dilation) for `ct4d`. */
+  remodelLv?: boolean;
+  /** Sub-voxel tangent-plane interface distance so HIGH-tier & Write-Zoom specular highlights stay crisp (default true). */
+  subVoxelSdf?: boolean;
+  /** True regional 4D AHA-17 contraction & systolic thickening modulation for RWMA cases (default true). */
+  regionalMotion?: boolean;
+  /** Coupling of regional motion to local longitudinal thickening (0..1; default DEFAULT_RWMA_LZ_COUPLING). */
+  rwmaLzCoupling?: number;
+}
+
 export interface VolumeHeartOptions {
   /**
    * The analytic heart's pose whose leaflets and chords are drawn in the volume's cavities. Its papillary muscles and
@@ -220,6 +265,13 @@ export interface VolumeGpuData {
   pulmonaryAxis: V3;
   /** Where the longitudinal stretch's ramp starts (the cavity's tip) and ends (the epicardial apex), cm (decision 362). */
   apicalRamp: [number, number];
+  /**
+   * Regional 4D RWMA normalization scale (`1 / meanRegionalMotion`, or `0` when uniform contraction applies)
+   * and longitudinal thickening coupling `rwmaLzCoupling` (Ronda 75).
+   */
+  regional: [number, number];
+  /** Whether sub-voxel tangent-plane interface distance is active for specular recovery at HIGH tier. */
+  subVoxelSdf: boolean;
 }
 /** Columns of a slice in `VolumeGpuData.slices`: LV cx, cy, RV cx, cy, radius, then 36 endocardial and 36 epicardial radii. */
 export const GPU_SLICE_COLUMNS = 5 + 2 * SECTORS;
@@ -317,7 +369,13 @@ export function volumeHeart(
   vol: LabelVolume,
   caseHeart: HeartModel,
   caseEd: HeartPose,
+  buildOptions: VolumeHeartBuildOptions = {},
 ): VolumeHeart {
+  const remodelLv = buildOptions.remodelLv ?? false;
+  const subVoxelSdf = buildOptions.subVoxelSdf ?? true;
+  const regionalMotionEnabled = buildOptions.regionalMotion ?? true;
+  const rwmaLzCoupling = buildOptions.rwmaLzCoupling ?? DEFAULT_RWMA_LZ_COUPLING;
+  const srcVol = remodelLv ? padLabelVolume(vol, CT4D_GRID_PAD_VOX) : vol;
   // Keep the CT fit and its volume curve on their calibrated atrial geometry.
   const heart = atrialReferenceHeart(caseHeart);
   const beat = heart.referenceBeat;
@@ -328,15 +386,15 @@ export function volumeHeart(
     );
   }
   const endDiastole = computeHeartPose(heart, caseEd.state);
-  const h0 = vol.header;
+  const h0 = srcVol.header;
   const M = meshFrame(h0);
   const marks = atlasMarks(heart, endDiastole);
   const F = marks.frame;
   const k = marks.lvLength / M.far;
-  const label = bakeApparatus(vol, heart, endDiastole, M, F, k);
+  const label = bakeApparatus(srcVol, heart, endDiastole, M, F, k);
   const anchors0 = anchorsCached(heart);
   const aorticPlane = takeValvePlane(
-    vol.header,
+    srcVol.header,
     label,
     M,
     F,
@@ -355,7 +413,7 @@ export function volumeHeart(
     ? [dot(aorticPlane.axis, F.ex), dot(aorticPlane.axis, F.ey), dot(aorticPlane.axis, F.ez)]
     : [0, 0, 1];
   const pulmonaryPlane = takeValvePlane(
-    vol.header,
+    srcVol.header,
     label,
     M,
     F,
@@ -375,6 +433,9 @@ export function volumeHeart(
   let motionLabels = label;
   const ctSeptalWeight = new Uint8Array(label.length);
   const { h, dEpi, dIf } = volumeFields(h0, label, () => {
+    if (remodelLv) {
+      fitCtLeftVentricle(h0, label, k, heart.anatomy.lv);
+    }
     fitCtRightVentricle(h0, label, k, heart.anatomy.rv.basalDiameterCm, heart.anatomy.rv.lengthCm);
     const target = analyticAtrialVolumes(heart, endDiastole, true);
     const septum = ctAtrialSeptumDistance(h0, label);
@@ -771,6 +832,25 @@ export function volumeHeart(
     }
   }
   const capCm = L - zTip;
+  // Precompute mean regional LV motion across sectors when RWMA is active so regional contraction preserves case LVEF
+  // while genuinely arresting inward excursion and systolic thickening in akinetic segments (Ronda 75).
+  let regionalInvMean = 0;
+  if (regionalMotionEnabled && heart.regionalMeanFrac > 0) {
+    let mSum = 0;
+    let mCnt = 0;
+    const zSteps = 16;
+    for (let zi = 0; zi < zSteps; zi++) {
+      const levelFrac = (zi + 0.5) / zSteps;
+      for (let ti = 0; ti < SECTORS; ti++) {
+        const th = -Math.PI + ((ti + 0.5) * 2 * Math.PI) / SECTORS;
+        mSum += lvRegionalMotion(heart.segAmp, th, levelFrac);
+        mCnt++;
+      }
+    }
+    const meanM = mCnt > 0 ? mSum / mCnt : 1;
+    regionalInvMean = 1 / Math.max(0.25, meanM);
+  }
+  const regionalActive = regionalInvMean > 0;
   /** The cavity's longitudinal stretch for a base descent s0 and the stretch la at the apex: the LV's end stays at L. */
   const cavityLambda = (s0: number, la: number): number =>
     (L - s0 - (la * capCm) / 2) / (zTip + capCm / 2);
@@ -1004,18 +1084,27 @@ export function volumeHeart(
         const th0 = Math.atan2(dy, dx);
         const re = sector(zr, th0, lvSlices.rEndo),
           rp = sector(zr, th0, lvSlices.rEpi);
-        const A = alpha * re * re;
-        const rEpiNow = Math.sqrt(Math.max(0, rp * rp - A) / lz);
+        let alphaLoc = alpha;
+        let lzLoc = lz;
+        if (regionalActive) {
+          const levelFrac = Math.min(1, Math.max(0, zr / Math.max(zTip, 1)));
+          const mLoc = lvRegionalMotion(heart.segAmp, th0, levelFrac);
+          alphaLoc = Math.max(-0.35, Math.min(0.9, alpha * mLoc * regionalInvMean));
+          lzLoc = Math.max(0.55, 1 + (lz - 1) * (1 - rwmaLzCoupling + rwmaLzCoupling * mLoc));
+        }
+        const A = alphaLoc * re * re;
+        const rEpiNow = Math.sqrt(Math.max(0, rp * rp - A) / lzLoc);
         lvReach = 1 - smooth(rEpiNow, rEpiNow + LV_FADE_CM, rNow);
         const w = wz * lvReach;
         if (w > 0) {
           // The incompressible *wall* maps the current endocardium to re. Inside it
-          // scale the cavity radius to the same boundary. Extending the wall law to
-          // the axis skipped an entire disc of the ED valve and subvalvular apparatus.
-          const remaining = Math.max(1e-6, 1 - alpha);
-          const referenceRadius = leafletInterior && lz * rNow * rNow < remaining * re * re
-            ? rNow * Math.sqrt(lz / remaining)
-            : Math.sqrt(lz * rNow * rNow + A);
+          // scale the cavity radius to the same boundary (also guarantees strictly finite,
+          // C0-continuous radial extension for negative dyskinetic mLoc < 0).
+          const remaining = Math.max(1e-6, 1 - alphaLoc);
+          const referenceRadius =
+            (leafletInterior || alphaLoc < 0) && lzLoc * rNow * rNow < remaining * re * re
+              ? rNow * Math.sqrt(lzLoc / remaining)
+              : Math.sqrt(Math.max(0, lzLoc * rNow * rNow + A));
           const r = rNow + (referenceRadius - rNow) * w;
           const zeta = Math.min(1, Math.max(0, zr / L));
           rot = -twist * (TWIST_BASE_DEG + (TWIST_APEX_DEG - TWIST_BASE_DEG) * zeta) * w;
@@ -1442,8 +1531,20 @@ export function volumeHeart(
         const motion = heart.regionalMeanFrac > 0 ? lvRegionalMotion(heart.segAmp, angle, levelFrac) : 1;
         q.scar = Math.min(1, Math.max(0, (0.5 - motion) / 0.4));
       }
-      q.sdf = -dIf[v]! * k;
-      classNormal(i, j, kk, q);
+      let dIfMm = dIf[v]!;
+      const mn = meshNormal(i, j, kk);
+      if (subVoxelSdf && dIfMm <= 1.6 * vox) {
+        const mLen = Math.hypot(mn[0], mn[1], mn[2]);
+        if (mLen > 1e-6) {
+          // Sub-voxel tangent-plane distance removes the 0.5*vox discrete floor that collapsed
+          // HIGH-tier and Write-Zoom specular highlights (exact C0 continuity across layers 0 & 1).
+          const proj =
+            ((fi - (i + 0.5)) * mn[0] + (fj - (j + 0.5)) * mn[1] + (fk - (kk + 0.5)) * mn[2]) / mLen;
+          dIfMm = Math.max(0, dIfMm + (dIfMm <= vox ? -vox * proj : vox * proj));
+        }
+      }
+      q.sdf = -dIfMm * k;
+      toHeart(mn[0], mn[1], mn[2], q);
       return true;
     };
   };
@@ -1457,10 +1558,11 @@ export function volumeHeart(
         for (let i = 0; i < nx; i++) {
           const v = at(i, j, kk);
           const [gx, gy, gz] = meshNormal(i, j, kk);
-          // octahedral code of the unit normal: (0, 0) for none, which decodes to +z
+          // octahedral code of the unit normal: (2, 2) sentinel for zero gradient (|ox|+|oy| > 1.5),
+          // so GLSL decodes vec3(0.0) identically to CPU instead of a spurious +z unit normal.
           const l1 = Math.abs(gx) + Math.abs(gy) + Math.abs(gz);
-          let ox = 0,
-            oy = 0;
+          let ox = 2,
+            oy = 2;
           if (l1 > 0) {
             ox = gx / l1;
             oy = gy / l1;
@@ -1510,6 +1612,8 @@ export function volumeHeart(
       pulmonaryAxis,
       atria: atria.flatMap((a2) => [a2.cx, a2.cy, a2.r, a2.n ? 1 : 0]),
       apicalRamp: [zTip, L],
+      regional: [regionalInvMean, rwmaLzCoupling],
+      subVoxelSdf,
     };
     return gpuData;
   };

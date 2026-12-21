@@ -184,14 +184,27 @@ export const GUIDELINE_REFERENCES: GuidelineReference[] = [
     id: 'rodero-ssm-2021',
     society: 'Rodero et al., PLoS Comput Biol 2021;17:e1008851',
     title:
-      'Linking statistical shape models and simulated function in the healthy adult human heart (mean four-chamber shape, CC BY 4.0)',
+      'Linking statistical shape models and simulated function in the healthy adult human heart (healthy cohort & mean shape, CC BY 4.0)',
     year: 2021,
-    url: 'https://zenodo.org/records/4593739',
-    accessedAt: '2026-10-19',
+    url: 'https://zenodo.org/records/4590294',
+    accessedAt: '2026-12-21',
     usedBy: ['experimental-anatomy'],
     verification: 'verified-online',
     notes:
-      'Forma cardíaca media de 20 corazones sanos por TC, voxelizada a 1 mm como anatomía volumétrica experimental (licencia CC BY 4.0).',
+      'Cohorte sana de corazones humanos de 4 cámaras por TC (mallas 01, 02, 16 y forma media), voxelizada a 1 mm para TC 4D multipaciente y compatibilidad Rodero (licencia CC BY 4.0).',
+  },
+  {
+    id: 'strocchi-hf-2020',
+    society: 'Strocchi et al., PLoS ONE 2020;15(6):e0235145',
+    title:
+      'A publicly available virtual cohort of four-chamber heart meshes for cardiac electro-mechanics simulations (HFrEF CT cohort, CC BY 4.0)',
+    year: 2020,
+    url: 'https://zenodo.org/records/3890034',
+    accessedAt: '2026-12-21',
+    usedBy: ['experimental-anatomy'],
+    verification: 'verified-online',
+    notes:
+      'Cohorte humana de insuficiencia cardíaca por TC de 4 cámaras (malla 16 con dilatación excéntrica del VI y AI), voxelizada a 1 mm para el fenotipo IC-FEr de TC 4D (licencia CC BY 4.0).',
   },
 ];
 

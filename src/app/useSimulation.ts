@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { SimClient } from '@/simulator/core/client';
-import type { SimInput, SimOutput } from '@/simulator/core/protocol';
+import { isVolumeAnatomy, type SimInput, type SimOutput } from '@/simulator/core/protocol';
 import { imageAnatomyLabelsOn, useSimStore } from './store';
 import { modePolicy, screenInMode } from './modePolicy';
 import { loadCaseById } from '@/cases';
@@ -49,11 +49,9 @@ export function useSimulation(
     clientRef.current = client;
     frameBus.recycle = (b) => client.recycle(b);
     frameBus.request = (req) => {
-      // The native right-heart and mitral presets need time to fit, including
-      // after rebuilding the heart when the patient turns for the subcostal view.
-      const fitting = req.kind === 'canonicalControl' &&
-        ['rv-focused', 'psax-mv', 'subcostal-4c'].includes(req.viewId) &&
-        useSimStore.getState().anatomy === 'rodero';
+      // Any canonical plane on a volumetric CT heart may wait for first-time volume fetch & 3D EDT binding.
+      const fitting =
+        req.kind === 'canonicalControl' && isVolumeAnatomy(useSimStore.getState().anatomy);
       return client.request(req, fitting ? 20000 : undefined);
     };
     const caseDef = loadCaseById(store.caseId);

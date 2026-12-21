@@ -50,7 +50,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
         ...(caseId !== s.caseId ? { truth: null } : {}),
         examFinished: false,
         examResult: null,
-        ...(m === 'exam' ? { aiReport: null } : {}),
+        ...(m === 'exam' ? { aiReport: null, anatomy: 'analytic' as const } : {}),
         ...(fresh ?? {}),
         ui: {
           ...baseUi,

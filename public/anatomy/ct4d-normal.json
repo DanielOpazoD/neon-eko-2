@@ -1,0 +1,57 @@
+{
+ "id": "ct4d-normal",
+ "source": "Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851. Real healthy human CT Mesh 16 (Zenodo 4590294, normal adult 4-chamber anatomy).",
+ "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Derived: 1 mm voxelised 4-chamber label volume matching src/simulator/anatomy/volumeHeart.ts.",
+ "units": "mm, mesh (CT, LPS) coordinates",
+ "voxelMm": 1,
+ "origin": [
+  -4.0060858726501465,
+  -4.013947010040283,
+  -3.944530963897705
+ ],
+ "dims": [
+  137,
+  130,
+  110
+ ],
+ "landmarks": {
+  "mitral": [
+   68.7863845691669,
+   85.83266157738971,
+   50.7284621910494
+  ],
+  "tricuspid": [
+   34.54542927886501,
+   49.1138307677375,
+   42.282489238122494
+  ],
+  "aortic": [
+   59.551520391331955,
+   69.10350265438925,
+   68.7696748526571
+  ],
+  "pulmonary": [
+   71.77844907506586,
+   46.091996853471,
+   89.27918945437418
+  ],
+  "apex": [
+   116.14075427604874,
+   14.965606893305441,
+   14.276658627180362
+  ]
+ },
+ "morphometry": {
+  "EDV_LV_ml": 140.2,
+  "Myo_LV_ml": 134.6,
+  "EDV_RV_ml": 145.7,
+  "Myo_RV_ml": 49.7,
+  "EDV_LA_ml": 69.2,
+  "EDV_RA_ml": 81.0,
+  "Ao_root_ml": 30.8,
+  "PA_trunk_ml": 0.7,
+  "LV_length_mm": 92.7,
+  "myo_to_edv_ratio": 0.96,
+  "rv_to_lv_ratio": 1.039
+ }
+}

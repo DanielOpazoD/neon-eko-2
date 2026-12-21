@@ -38,16 +38,23 @@ import type {
 export const RENDERER_BACKEND_CHOICES = ['atlas', 'procedural', 'webgl2'] as const;
 export type RendererBackendChoice = (typeof RENDERER_BACKEND_CHOICES)[number];
 /**
- * The heart the frames draw (decision 352): the analytic model, or the experimental mean heart of Rodero et al. 2021
- * moved by the case's cycle (decision 350), read by the CPU tracer and the GPU port (decision 353).
+ * The heart the frames draw (decisions 352 and Ronda 75):
+ * - `'analytic'`: procedural analytic heart model (default);
+ * - `'ct4d'`: multi-patient 4D CT hearts (4 real human CC BY 4.0 cohorts: Rodero 2021 + Strocchi 2020)
+ *   with sub-voxel specular recovery, phenotypic remodeling, and true regional 4D RWMA mechanics;
+ * - `'rodero'`: legacy shipped mean heart of Rodero et al. 2021 (preserved for backward compatibility).
  */
-export const ANATOMY_CHOICES = ['analytic', 'rodero'] as const;
+export const ANATOMY_CHOICES = ['analytic', 'ct4d', 'rodero'] as const;
 export type AnatomyChoice = (typeof ANATOMY_CHOICES)[number];
+/** True whenever the active anatomy renders from a volumetric 3D/4D CT heart (`ct4d` or legacy `rodero`). */
+export function isVolumeAnatomy(anatomy: AnatomyChoice | undefined): anatomy is 'ct4d' | 'rodero' {
+  return anatomy === 'ct4d' || anatomy === 'rodero';
+}
 /**
  * How `stats.anatomy` begins when the experimental heart could not be loaded: the analytic heart draws for good, where a
  * heart still loading («cargando…») is replaced as soon as it arrives. What tells the two apart on the main thread.
  */
-export const ANATOMY_LOAD_FAILED = 'Rodero: error';
+export const ANATOMY_LOAD_FAILED = 'TC: error';
 /**
  * How the frames form the image (decision 354): the lattice phasor in two looks (decisions 52 and 145), or the
  * experimental convolution of point scatterers anchored in tissue with the kernels of a delay-and-sum array (decision
