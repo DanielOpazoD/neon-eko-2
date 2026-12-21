@@ -9,7 +9,7 @@ import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   sampleFlow,
   sampleTissueVelocity,
-  trRegurgitantOriginX,
+  trRegurgitantOrigin,
   type FlowFieldParams,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
@@ -280,8 +280,7 @@ export function sampleSpectralColumn(
   const axis = ctx.flow.avAxis;
   const valveX = av.x + hp.swingX;
   const valveZ = av.z + hp.zAnn * ROOT_EXCURSION;
-  const tv = ctx.flow.tvCenter;
-  const trX = trRegurgitantOriginX(ctx.flow, hp);
+  const trOrigin = trRegurgitantOrigin(ctx.flow, hp);
   const trCoreRadiusSq = ctx.flow.trEroCm2 ? ctx.flow.trEroCm2 / Math.PI : 0.16 ** 2;
   const classifyScene = sceneClassifier(scene);
   const tAcoustic = timing ? performance.now() : 0;
@@ -479,9 +478,9 @@ export function sampleSpectralColumn(
         }
       }
       if (st === Structure.RaCavity && flowSample.vz < 0) {
-        const intoAtrium = tv.z + hp.tvZ + 0.3 - hz;
-        const rx = hx - trX - hp.swingX;
-        const ry = hy - tv.y;
+        const intoAtrium = trOrigin.z - hz;
+        const rx = hx - trOrigin.x - hp.swingX;
+        const ry = hy - trOrigin.y;
         // Attribute the return to the resolved neck on the atrial side, before jet expansion.
         if (intoAtrium >= 0 && intoAtrium <= 1.25 && rx * rx + ry * ry <= trCoreRadiusSq && power > 1e-5) {
           const sign = axial >= 0 ? 0 : 1;

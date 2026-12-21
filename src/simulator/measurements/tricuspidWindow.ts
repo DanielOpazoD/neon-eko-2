@@ -8,7 +8,7 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineFrame } from '@/simulator/core/cineBuffer';
 import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
-import { sampleFlow, trRegurgitantOriginX } from '@/simulator/doppler/flow-primitives/flowField';
+import { sampleFlow, trRegurgitantOrigin } from '@/simulator/doppler/flow-primitives/flowField';
 import {
   beamFrameFromPose,
   controlAimingAt,
@@ -32,9 +32,8 @@ function systolicTrColour(frame: CineFrame) {
   const { scene, tables, flow } = frame;
   const phase = (0.55 * tables.timings.ejectionStartS + 0.45 * tables.timings.ejectionEndS) / tables.rrS;
   const pose = computeHeartPose(scene.heart, cycleStateAt(tables, phase, flow.flowPeaks));
-  const tv = flow.tvCenter;
-  const tvX = trRegurgitantOriginX(flow, pose);
-  const centre = v3(tvX + pose.swingX, tv.y, tv.z + pose.tvZ);
+  const trOrig = trRegurgitantOrigin(flow, pose);
+  const centre = v3(trOrig.x + pose.swingX, trOrig.y, trOrig.annZ);
   const tissue = makeSample();
   const blood = { vx: 0, vy: 0, vz: 0, present: 0, dispersion: 0 };
   const samples = [];
