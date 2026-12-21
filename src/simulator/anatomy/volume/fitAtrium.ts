@@ -1,10 +1,14 @@
-import { ATRIAL_TISSUE, ATRIAL_WALL_MM, edt, meshFrame, type LabelVolumeHeader } from './volumeFields';
+import { ATRIAL_TISSUE, ATRIAL_WALL_MM, edt, edtBounded, meshFrame, type LabelVolumeHeader } from './volumeFields';
 
 /** Distance in voxels to the native common atrial wall, before either reservoir is resized. */
-export function ctAtrialSeptumDistance(h: LabelVolumeHeader, labels: Uint8Array): Float32Array {
+export function ctAtrialSeptumDistance(
+  h: LabelVolumeHeader,
+  labels: Uint8Array,
+  maxDistMm?: number,
+): Float32Array {
   const [nx, ny] = h.dims;
   const slice = nx * ny;
-  return edt(h.dims, (v) => {
+  const pred = (v: number): boolean => {
     const own = labels[v];
     if (own !== 3 && own !== 4) return false;
     const other = own === 3 ? 4 : 3;
@@ -15,7 +19,10 @@ export function ctAtrialSeptumDistance(h: LabelVolumeHeader, labels: Uint8Array)
       (y > 0 && labels[v - nx] === other) || (y + 1 < ny && labels[v + nx] === other) ||
       labels[v - slice] === other || labels[v + slice] === other
     );
-  });
+  };
+  return maxDistMm !== undefined
+    ? edtBounded(h.dims, pred, maxDistMm / h.voxelMm + 1)
+    : edt(h.dims, pred);
 }
 
 /**
@@ -72,8 +79,12 @@ export function fitCtAtrium(
   const family = new Uint8Array(256);
   for (const l of ATRIAL_TISSUE[left ? 0 : 1]!) family[l] = 1;
   if (!(targetMl > 0) || !labels.includes(body)) return;
-  const toBody = edt(h.dims, (v) => labels[v] === body);
-  const toFixed = edt(h.dims, (v) => labels[v] !== 0 && !family[labels[v]!]);
+  const toBody = left
+    ? edt(h.dims, (v) => labels[v] === body)
+    : edtBounded(h.dims, (v) => labels[v] === body, 30 / h.voxelMm + 1);
+  const toFixed = left
+    ? edt(h.dims, (v) => labels[v] !== 0 && !family[labels[v]!])
+    : edtBounded(h.dims, (v) => labels[v] !== 0 && !family[labels[v]!], 8 / h.voxelMm + 1);
   const ramp = (t: number) => {
     const u = Math.max(0, Math.min(1, t));
     return u * u * (3 - 2 * u);

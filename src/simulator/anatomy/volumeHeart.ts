@@ -50,6 +50,7 @@ import {
   CURTAIN_MM,
   dot,
   edt,
+  edtBounded,
   EPI_CLOSING_MM,
   FAT,
   GROOVE_REACH_MM,
@@ -103,6 +104,7 @@ export {
   CURTAIN,
   CURTAIN_MM,
   edt,
+  edtBounded,
   EPI_CLOSING_MM,
   FAT,
   GROOVE_REACH_MM,
@@ -181,7 +183,14 @@ const ATRIAL_SAMPLES = 4000;
 export const DEFAULT_RWMA_LZ_COUPLING = 1.0;
 
 /** Extra air padding (voxels per face) added around remodeled `ct4d` volumes so chamber fits never clip grid bounds. */
-const CT4D_GRID_PAD_VOX = 12;
+const CT4D_GRID_PAD_VOX = 8;
+/**
+ * Maximum anteroposterior offset (cm) of the four-chamber anchor `crux()` on remodeled `ct4d` volumes.
+ * Real human 4D CT hearts sit with their anatomical crux ~0.9–1.15 cm posterior to the mitral–tricuspid–apex plane,
+ * which rotates the canonical A4C plane behind the RV free wall and TV; capping `|y|` opens all four chambers + both
+ * AV valves while staying slightly posterior of the aortic root and leaving legacy `'rodero'` bit-identical.
+ */
+const CT4D_CRUX_MAX_ABS_Y_CM = 0.25;
 
 function padLabelVolume(vol: LabelVolume, pad: number): LabelVolume {
   if (pad <= 0) return vol;
@@ -317,6 +326,8 @@ export interface VolumeHeart {
   /** Fitted end-diastolic LA blood centroid in heart coordinates (cm). */
   leftAtrialCentre: V3;
   rightAtrialCentre: V3;
+  /** Native end-diastolic tricuspid valve centre in heart coordinates (cm). */
+  tricuspidCentre: V3;
   /** Translation from the analytic caval insertion to the blood interface in the registered CT, cm. */
   ivcOffset: V3 | null;
   /** The volume's heart: static at end diastole, or moved by `motion`; with the analytic valve apparatus if asked. */
@@ -438,7 +449,7 @@ export function volumeHeart(
     }
     fitCtRightVentricle(h0, label, k, heart.anatomy.rv.basalDiameterCm, heart.anatomy.rv.lengthCm);
     const target = analyticAtrialVolumes(heart, endDiastole, true);
-    const septum = ctAtrialSeptumDistance(h0, label);
+    const septum = ctAtrialSeptumDistance(h0, label, 30);
     fitCtAtrium(h0, label, k, target.la, 'la', septum);
     markCtRightAppendage(h0, label);
     fitCtAtrium(h0, label, k, target.ra, 'ra', septum);
@@ -446,8 +457,8 @@ export function volumeHeart(
     // Backscatter follows the fitted shared wall, its septal-roof insertion, and terminal
     // atrial muscle bordering the pulmonary venous inlets so A4C walls stay continuous at
     // grazing incidence without modifying ostial blood or vessel walls.
-    const fittedSeptum = ctAtrialSeptumDistance(h0, label);
-    const pulmonaryBlood = edt(h0.dims, (v) => label[v]! >= 12 && label[v]! <= 15);
+    const fittedSeptum = ctAtrialSeptumDistance(h0, label, 30);
+    const pulmonaryBlood = edtBounded(h0.dims, (v) => label[v]! >= 12 && label[v]! <= 15, 16 / h0.voxelMm);
     const [sx, sy] = h0.dims;
     for (let v = 0; v < label.length; v++) {
       if (label[v] !== 3) continue;
@@ -1553,31 +1564,95 @@ export function volumeHeart(
     if (gpuData) return gpuData;
     const n = label.length;
     const fields = new Float32Array(4 * n);
-    for (let kk = 0; kk < nz; kk++)
-      for (let j = 0; j < ny; j++)
+    const clsLut = new Uint8Array(256);
+    for (let l = 0; l < 256; l++) clsLut[l] = cls(l);
+    const sliceStride = nx * ny;
+    const nOff = NORMAL_OFFSETS.length;
+    const offDelta = new Int32Array(nOff >> 2);
+    for (let o = 0, oi = 0; o < nOff; o += 4, oi++) {
+      offDelta[oi] = NORMAL_OFFSETS[o]! + nx * (NORMAL_OFFSETS[o + 1]! + ny * NORMAL_OFFSETS[o + 2]!);
+    }
+    const nx1 = nx - 1;
+    const ny1 = ny - 1;
+    const nz1 = nz - 1;
+    const nxIn = nx - NORMAL_REACH;
+    const nyIn = ny - NORMAL_REACH;
+    const nzIn = nz - NORMAL_REACH;
+    for (let kk = 0; kk < nz; kk++) {
+      const kBase = kk * sliceStride;
+      const kPrev = kk > 0 ? kBase - sliceStride : kBase;
+      const kNext = kk < nz1 ? kBase + sliceStride : kBase;
+      const kInner = kk >= NORMAL_REACH && kk < nzIn;
+      for (let j = 0; j < ny; j++) {
+        const jOff = j * nx;
+        const jPrev = j > 0 ? jOff - nx : jOff;
+        const jNext = j < ny1 ? jOff + nx : jOff;
+        const kjInner = kInner && j >= NORMAL_REACH && j < nyIn;
+        const rowBase = kBase + jOff;
         for (let i = 0; i < nx; i++) {
-          const v = at(i, j, kk);
-          const [gx, gy, gz] = meshNormal(i, j, kk);
+          const v = rowBase + i;
+          const dIfV = dIf[v]!;
+          let gx = 0;
+          let gy = 0;
+          let gz = 0;
+          if (dIfV > vox) {
+            gx = dIf[rowBase + (i < nx1 ? i + 1 : nx1)]! - dIf[rowBase + (i > 0 ? i - 1 : 0)]!;
+            gy = dIf[kBase + jNext + i]! - dIf[kBase + jPrev + i]!;
+            gz = dIf[kNext + jOff + i]! - dIf[kPrev + jOff + i]!;
+          } else {
+            const c = clsLut[label[v]!]!;
+            if (kjInner && i >= NORMAL_REACH && i < nxIn) {
+              for (let o = 0, oi = 0; o < nOff; o += 4, oi++) {
+                if (clsLut[label[v + offDelta[oi]!]!] === c) continue;
+                const wt = NORMAL_OFFSETS[o + 3]!;
+                gx += wt * NORMAL_OFFSETS[o]!;
+                gy += wt * NORMAL_OFFSETS[o + 1]!;
+                gz += wt * NORMAL_OFFSETS[o + 2]!;
+              }
+            } else {
+              for (let o = 0; o < nOff; o += 4) {
+                const t = NORMAL_OFFSETS[o]!;
+                const u = NORMAL_OFFSETS[o + 1]!;
+                const w = NORMAL_OFFSETS[o + 2]!;
+                const ii = i + t;
+                const jj = j + u;
+                const k2 = kk + w;
+                const l =
+                  label[
+                    (ii < 0 ? 0 : ii >= nx ? nx1 : ii) +
+                      nx * ((jj < 0 ? 0 : jj >= ny ? ny1 : jj) + ny * (k2 < 0 ? 0 : k2 >= nz ? nz1 : k2))
+                  ]!;
+                if (clsLut[l] === c) continue;
+                const wt = NORMAL_OFFSETS[o + 3]!;
+                gx += wt * t;
+                gy += wt * u;
+                gz += wt * w;
+              }
+            }
+          }
           // octahedral code of the unit normal: (2, 2) sentinel for zero gradient (|ox|+|oy| > 1.5),
           // so GLSL decodes vec3(0.0) identically to CPU instead of a spurious +z unit normal.
           const l1 = Math.abs(gx) + Math.abs(gy) + Math.abs(gz);
-          let ox = 2,
-            oy = 2;
+          let ox = 2;
+          let oy = 2;
           if (l1 > 0) {
             ox = gx / l1;
             oy = gy / l1;
             if (gz < 0) {
-              const tx = (1 - Math.abs(oy)) * (ox >= 0 ? 1 : -1),
-                ty = (1 - Math.abs(ox)) * (oy >= 0 ? 1 : -1);
+              const tx = (1 - Math.abs(oy)) * (ox >= 0 ? 1 : -1);
+              const ty = (1 - Math.abs(ox)) * (oy >= 0 ? 1 : -1);
               ox = tx;
               oy = ty;
             }
           }
-          fields[4 * v] = ctSeptalWeight[v] ? -ctSeptalWeight[v]! / 255 : dEpi[v]!;
-          fields[4 * v + 1] = dIf[v]!;
-          fields[4 * v + 2] = ox;
-          fields[4 * v + 3] = oy;
+          const f4 = v << 2;
+          fields[f4] = ctSeptalWeight[v] ? -ctSeptalWeight[v]! / 255 : dEpi[v]!;
+          fields[f4 + 1] = dIfV;
+          fields[f4 + 2] = ox;
+          fields[f4 + 3] = oy;
         }
+      }
+    }
     const slices = new Float32Array(nSlices * GPU_SLICE_COLUMNS);
     for (let si = 0; si < nSlices; si++) {
       const o = si * GPU_SLICE_COLUMNS;
@@ -1621,14 +1696,15 @@ export function volumeHeart(
   const crux = (): [number, number, number] => {
     if (cruxPoint) return cruxPoint;
     // the interatrial septum (atrial wall near both atrial cavities) within CRUX_REACH_MM of the atrioventricular planes
-    const dAv = edt(
-      h.dims,
-      (v) => label[v] === 7 || label[v] === 8 || label[v] === 37 || label[v] === 38,
-    );
-    const dLa = edt(h.dims, (v) => label[v] === 33);
-    const dRa = edt(h.dims, (v) => label[v] === 34);
     const reach = CRUX_REACH_MM / vox,
       septum = SEPTUM_REACH_MM / vox;
+    const dAv = edtBounded(
+      h.dims,
+      (v) => label[v] === 7 || label[v] === 8 || label[v] === 37 || label[v] === 38,
+      reach + 1,
+    );
+    const dLa = edtBounded(h.dims, (v) => label[v] === 33, septum + 1);
+    const dRa = edtBounded(h.dims, (v) => label[v] === 34, septum + 1);
     let n = 0;
     const a: V3 = [0, 0, 0];
     for (let kk = 0; kk < nz; kk++)
@@ -1654,6 +1730,9 @@ export function volumeHeart(
         }
     if (!n) throw new Error('volume heart: no interatrial septum near the atrioventricular planes');
     const c: V3 = [a[0] / n, a[1] / n, a[2] / n];
+    if (remodelLv) {
+      c[1] = Math.max(-CT4D_CRUX_MAX_ABS_Y_CM, Math.min(CT4D_CRUX_MAX_ABS_Y_CM, c[1]));
+    }
     cruxPoint = [0, 1, 2].map(
       (q) => F.origin[q]! + c[0] * F.ex[q]! + c[1] * F.ey[q]! + c[2] * F.ez[q]!,
     ) as [number, number, number];
@@ -1858,6 +1937,8 @@ export function volumeHeart(
     toHeartPoint({ x: a.cx, y: a.cy, z: a.z / Math.max(1, a.n), twist: 0 }, p);
     return p;
   };
+  const tricuspidCentre: V3 = [0, 0, 0];
+  toHeartPoint({ x: rvInlet[0], y: rvInlet[1], z: rvInlet[2], twist: 0 }, tricuspidCentre);
   return {
     referenceHeart: heart,
     endDiastole,
@@ -1870,6 +1951,7 @@ export function volumeHeart(
     cmPerMm: k,
     leftAtrialCentre: chamberCentre(atria[0]!),
     rightAtrialCentre: chamberCentre(atria[1]!),
+    tricuspidCentre,
     ivcOffset,
     crux,
     aorticWarp,

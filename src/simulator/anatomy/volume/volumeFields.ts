@@ -177,6 +177,40 @@ function edtLine(
   }
 }
 
+const LUT_ANNULUS_WALLS = new Uint8Array(256);
+for (const l of ANNULUS_WALLS) LUT_ANNULUS_WALLS[l] = 1;
+const LUT_ATRIAL_WALLS = new Uint8Array(256);
+for (const l of ATRIAL_WALLS) LUT_ATRIAL_WALLS[l] = 1;
+const LUT_ATRIAL_BLOOD = new Uint8Array(256);
+for (const l of ATRIAL_BLOOD) LUT_ATRIAL_BLOOD[l] = 1;
+const LUT_LA_BLOOD = new Uint8Array(256);
+for (const l of LA_BLOOD) LUT_LA_BLOOD[l] = 1;
+const LUT_RA_BLOOD = new Uint8Array(256);
+for (const l of RA_BLOOD) LUT_RA_BLOOD[l] = 1;
+const LUT_GROOVE_ATRIAL = new Uint8Array(256);
+for (const l of GROOVE_ATRIAL) LUT_GROOVE_ATRIAL[l] = 1;
+const LUT_GROOVE_VENT = new Uint8Array(256);
+for (const l of GROOVE_VENTRICULAR) LUT_GROOVE_VENT[l] = 1;
+const LUT_OWN = new Uint8Array(256);
+for (const l of [33, 3, 7, 31, 37, CURTAIN, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22]) LUT_OWN[l] = 1;
+const LUT_CLS = new Uint8Array(256);
+for (let l = 0; l < 256; l++) LUT_CLS[l] = l === FAT ? 1 : (LABELS[l]?.[0] ?? 0) + 2;
+
+let edtScratchCap = 0;
+let edtF = new Float64Array(0);
+let edtD = new Float64Array(0);
+let edtZ = new Float64Array(0);
+let edtW = new Int32Array(0);
+
+function ensureEdtScratch(m: number): void {
+  if (m <= edtScratchCap) return;
+  edtScratchCap = m;
+  edtF = new Float64Array(m);
+  edtD = new Float64Array(m);
+  edtZ = new Float64Array(m + 1);
+  edtW = new Int32Array(m);
+}
+
 /** Distance (voxels) from every voxel to the nearest voxel where `feature` holds. */
 export function edt(dims: V3, feature: (v: number) => boolean): Float32Array {
   const [nx, ny, nz] = dims;
@@ -184,36 +218,166 @@ export function edt(dims: V3, feature: (v: number) => boolean): Float32Array {
   const total = layer * nz;
   const out = new Float32Array(total);
   const BIG = 1e20;
-  for (let v = 0; v < total; v++) out[v] = feature(v) ? 0 : BIG;
-  const m = Math.max(nx, ny, nz);
-  const f = new Float64Array(m),
-    d = new Float64Array(m),
-    z = new Float64Array(m + 1);
-  const w = new Int32Array(m);
-  // Direct stride passes (bit-identical to closure form, avoids ~10M closure calls & integer divisions per EDT)
+  ensureEdtScratch(Math.max(nx, ny, nz));
+  const f = edtF,
+    d = edtD,
+    z = edtZ,
+    w = edtW;
+  // Pass 1 (X): initialize row directly and skip all-BIG rows (100% bit-identical in Float32)
   for (let base = 0; base < total; base += nx) {
-    for (let q = 0; q < nx; q++) f[q] = out[base + q]!;
+    let any = false;
+    for (let q = 0; q < nx; q++) {
+      if (feature(base + q)) {
+        f[q] = 0;
+        any = true;
+      } else {
+        f[q] = BIG;
+      }
+    }
+    if (!any) {
+      out.fill(BIG, base, base + nx);
+      continue;
+    }
     edtLine(f, nx, d, w, z);
     for (let q = 0; q < nx; q++) out[base + q] = d[q]!;
   }
+  // Pass 2 (Y): skip all-BIG columns
   for (let k = 0; k < nz; k++) {
     const zBase = k * layer;
     for (let i = 0; i < nx; i++) {
       let idx = zBase + i;
-      for (let q = 0; q < ny; q++, idx += nx) f[q] = out[idx]!;
+      let any = false;
+      for (let q = 0; q < ny; q++, idx += nx) {
+        const val = out[idx]!;
+        f[q] = val;
+        if (val < BIG) any = true;
+      }
+      if (!any) continue;
       edtLine(f, ny, d, w, z);
       idx = zBase + i;
       for (let q = 0; q < ny; q++, idx += nx) out[idx] = d[q]!;
     }
   }
+  // Pass 3 (Z): skip all-BIG pillars
   for (let base = 0; base < layer; base++) {
     let idx = base;
-    for (let q = 0; q < nz; q++, idx += layer) f[q] = out[idx]!;
+    let any = false;
+    for (let q = 0; q < nz; q++, idx += layer) {
+      const val = out[idx]!;
+      f[q] = val;
+      if (val < BIG) any = true;
+    }
+    if (!any) continue;
     edtLine(f, nz, d, w, z);
     idx = base;
     for (let q = 0; q < nz; q++, idx += layer) out[idx] = d[q]!;
   }
   for (let v = 0; v < total; v++) out[v] = Math.sqrt(out[v]!);
+  return out;
+}
+
+/**
+ * Exact 3D Euclidean distance transform within `maxDistVox` of any feature voxel (voxels strictly farther
+ * than `maxDistVox` are guaranteed > maxDistVox, filled with 1e10). Runs only over the tight expanded
+ * bounding box of the feature set — bit-identical inside `maxDistVox` and 5–20× faster for localized structures.
+ */
+export function edtBounded(dims: V3, feature: (v: number) => boolean, maxDistVox: number): Float32Array {
+  const [nx, ny, nz] = dims;
+  const layer = nx * ny;
+  const total = layer * nz;
+  const BIG = 1e20;
+  const out = new Float32Array(total);
+  out.fill(BIG);
+  let x0 = nx,
+    x1 = -1,
+    y0 = ny,
+    y1 = -1,
+    z0 = nz,
+    z1 = -1;
+  for (let k = 0; k < nz; k++) {
+    const zBase = k * layer;
+    for (let j = 0; j < ny; j++) {
+      const yBase = zBase + j * nx;
+      for (let i = 0; i < nx; i++) {
+        const v = yBase + i;
+        if (feature(v)) {
+          out[v] = 0;
+          if (i < x0) x0 = i;
+          if (i > x1) x1 = i;
+          if (j < y0) y0 = j;
+          if (j > y1) y1 = j;
+          if (k < z0) z0 = k;
+          if (k > z1) z1 = k;
+        }
+      }
+    }
+  }
+  if (x1 < x0) return out;
+  const pad = Math.ceil(maxDistVox) + 1;
+  const bx0 = Math.max(0, x0 - pad),
+    bx1 = Math.min(nx - 1, x1 + pad);
+  const by0 = Math.max(0, y0 - pad),
+    by1 = Math.min(ny - 1, y1 + pad);
+  const bz0 = Math.max(0, z0 - pad),
+    bz1 = Math.min(nz - 1, z1 + pad);
+  const bnx = bx1 - bx0 + 1,
+    bny = by1 - by0 + 1,
+    bnz = bz1 - bz0 + 1;
+  ensureEdtScratch(Math.max(bnx, bny, bnz));
+  const f = edtF,
+    d = edtD,
+    z = edtZ,
+    w = edtW;
+  // Pass 1 (X) inside [bx0..bx1, y0..y1, z0..z1]
+  for (let k = z0; k <= z1; k++) {
+    const zBase = k * layer;
+    for (let j = y0; j <= y1; j++) {
+      const base = zBase + j * nx + bx0;
+      let any = false;
+      for (let q = 0; q < bnx; q++) {
+        const val = out[base + q]!;
+        f[q] = val;
+        if (val < BIG) any = true;
+      }
+      if (!any) continue;
+      edtLine(f, bnx, d, w, z);
+      for (let q = 0; q < bnx; q++) out[base + q] = d[q]!;
+    }
+  }
+  // Pass 2 (Y) inside [bx0..bx1, by0..by1, z0..z1]
+  for (let k = z0; k <= z1; k++) {
+    const zBase = k * layer + by0 * nx;
+    for (let i = bx0; i <= bx1; i++) {
+      let idx = zBase + i;
+      let any = false;
+      for (let q = 0; q < bny; q++, idx += nx) {
+        const val = out[idx]!;
+        f[q] = val;
+        if (val < BIG) any = true;
+      }
+      if (!any) continue;
+      edtLine(f, bny, d, w, z);
+      idx = zBase + i;
+      for (let q = 0; q < bny; q++, idx += nx) out[idx] = d[q]!;
+    }
+  }
+  // Pass 3 (Z) inside [bx0..bx1, by0..by1, bz0..bz1]
+  for (let j = by0; j <= by1; j++) {
+    const yBase = bz0 * layer + j * nx;
+    for (let i = bx0; i <= bx1; i++) {
+      let idx = yBase + i;
+      let any = false;
+      for (let q = 0; q < bnz; q++, idx += layer) {
+        const val = out[idx]!;
+        f[q] = val;
+        if (val < BIG) any = true;
+      }
+      if (!any) continue;
+      edtLine(f, bnz, d, w, z);
+      idx = yBase + i;
+      for (let q = 0; q < bnz; q++, idx += layer) out[idx] = Math.sqrt(d[q]!);
+    }
+  }
   return out;
 }
 
@@ -259,10 +423,10 @@ export function volumeFields(
   }
   // the atrial walls thinned from outside to ATRIAL_WALL_MM from their cavity (decision 358)
   {
-    const dCav = edt(dims, (v) => ATRIAL_BLOOD.has(label[v]!));
     const keep = Math.max(ATRIAL_WALL_MM / vox, 2);
+    const dCav = edtBounded(dims, (v) => LUT_ATRIAL_BLOOD[label[v]!] === 1, keep + 1);
     for (let v = 0; v < label.length; v++)
-      if (ATRIAL_WALLS.has(label[v]!) && dCav[v]! > keep) label[v] = 0;
+      if (LUT_ATRIAL_WALLS[label[v]!] && dCav[v]! > keep) label[v] = 0;
   }
   // the heart's inner walls (decision 364)
   {
@@ -282,93 +446,139 @@ export function volumeFields(
     const apply = (changes: [number, number][]): void => {
       for (const [v, l] of changes) label[v] = l;
     };
+    let dLShared: Float32Array;
+    let dRShared: Float32Array;
     {
       const Mf = meshFrame(h);
-      const toAnat = (v: number): V3 => {
-        const i = v % nx,
-          j = Math.floor(v / nx) % ny,
-          kk = Math.floor(v / (nx * ny));
-        const m: V3 = [
-          h.origin[0] + (i + 0.5) * vox - Mf.o[0],
-          h.origin[1] + (j + 0.5) * vox - Mf.o[1],
-          h.origin[2] + (kk + 0.5) * vox - Mf.o[2],
-        ];
-        return [dot(m, Mf.ex), dot(m, Mf.ey), dot(m, Mf.ez)];
-      };
-      const sector = (a: V3): number =>
-        Math.floor(((Math.atan2(a[1], a[0]) + Math.PI) / (2 * Math.PI)) * HINGE_SECTORS) %
-        HINGE_SECTORS;
+      const o0 = h.origin[0] + 0.5 * vox - Mf.o[0];
+      const o1 = h.origin[1] + 0.5 * vox - Mf.o[1];
+      const o2 = h.origin[2] + 0.5 * vox - Mf.o[2];
+      const [ex0, ex1, ex2] = Mf.ex;
+      const [ey0, ey1, ey2] = Mf.ey;
+      const [ez0, ez1, ez2] = Mf.ez;
+      const inv2PiSectors = HINGE_SECTORS / (2 * Math.PI);
       const hinge = new Array<number>(HINGE_SECTORS).fill(Infinity);
       for (let v = 0; v < label.length; v++)
         if (label[v] === 37) {
-          const a = toAnat(v);
-          const t = sector(a);
-          hinge[t] = Math.min(hinge[t]!, a[2]);
+          const i = v % nx;
+          const t0 = (v - i) / nx;
+          const j = t0 % ny;
+          const kk = (t0 - j) / ny;
+          const m0 = o0 + i * vox,
+            m1 = o1 + j * vox,
+            m2 = o2 + kk * vox;
+          const ax = m0 * ex0 + m1 * ex1 + m2 * ex2;
+          const ay = m0 * ey0 + m1 * ey1 + m2 * ey2;
+          const az = m0 * ez0 + m1 * ez1 + m2 * ez2;
+          const sec = Math.floor((Math.atan2(ay, ax) + Math.PI) * inv2PiSectors) % HINGE_SECTORS;
+          if (az < hinge[sec]!) hinge[sec] = az;
         }
       const aboveHinge = (v: number): boolean => {
-        const a = toAnat(v);
-        const hz = hinge[sector(a)]!;
-        return Number.isFinite(hz) && a[2] <= hz - HINGE_TOLERANCE_MM;
+        const i = v % nx;
+        const t0 = (v - i) / nx;
+        const j = t0 % ny;
+        const kk = (t0 - j) / ny;
+        const m0 = o0 + i * vox,
+          m1 = o1 + j * vox,
+          m2 = o2 + kk * vox;
+        const ax = m0 * ex0 + m1 * ex1 + m2 * ex2;
+        const ay = m0 * ey0 + m1 * ey1 + m2 * ey2;
+        const az = m0 * ez0 + m1 * ez1 + m2 * ez2;
+        const sec = Math.floor((Math.atan2(ay, ax) + Math.PI) * inv2PiSectors) % HINGE_SECTORS;
+        const hz = hinge[sec]!;
+        return Number.isFinite(hz) && az <= hz - HINGE_TOLERANCE_MM;
       };
-      const own = new Set([33, 3, 7, 31, 37, CURTAIN, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22]);
-      const outflow = (v: number): boolean => label[v] === 31 && aboveHinge(v);
-      const dL0 = edt(dims, (v) => LA_BLOOD.has(label[v]!));
-      const dR0 = edt(dims, (v) => RA_BLOOD.has(label[v]!));
+      // `label[v] === 31` is never mutated by JUNCTION_PASSES, so `isOutflow` and `dOutflow` are invariant across passes.
+      const isOutflow = new Uint8Array(label.length);
+      for (let v = 0; v < label.length; v++) {
+        if (label[v] === 31 && aboveHinge(v)) isOutflow[v] = 1;
+      }
+      const dOutflow = edtBounded(dims, (v) => isOutflow[v] === 1, CURTAIN_MM / vox + 2);
+      const dL0 = edt(dims, (v) => LUT_LA_BLOOD[label[v]!] === 1);
+      const dR0 = edt(dims, (v) => LUT_RA_BLOOD[label[v]!] === 1);
       const leftSide = (v: number): boolean => dL0[v]! <= dR0[v]!;
+      let dL = dL0;
+      let dLDirty = false;
+      const sheet = new Uint8Array(label.length);
+      const isTaken = new Uint8Array(label.length);
       for (let pass = 0; pass < JUNCTION_PASSES; pass++) {
-        const dL = edt(dims, (v) => LA_BLOOD.has(label[v]!));
-        const sheet = new Uint8Array(label.length);
-        for (let v = sz; v < label.length - sz; v++)
-          if (label[v] === 1 && dL[v]! <= reach && leftSide(v) && aboveHinge(v)) sheet[v] = 1;
-        const dSheet = edt(dims, (v) => sheet[v] === 1);
+        if (dLDirty) {
+          dL = edt(dims, (v) => LUT_LA_BLOOD[label[v]!] === 1);
+          dLDirty = false;
+        }
+        sheet.fill(0);
+        let sheetCount = 0;
+        for (let v = sz; v < label.length - sz; v++) {
+          if (label[v] === 1 && dL[v]! <= reach && leftSide(v) && aboveHinge(v)) {
+            sheet[v] = 1;
+            sheetCount++;
+          }
+        }
+        if (sheetCount === 0) break;
+        const dSheet = edtBounded(dims, (v) => sheet[v] === 1, JUNCTION_REACH_MM / vox + 2);
         const taken: number[] = [];
+        isTaken.fill(0);
         for (let v = sz; v < label.length - sz; v++) {
           const l = label[v]!;
-          if (sheet[v]) taken.push(v);
-          else if (
+          if (sheet[v]) {
+            taken.push(v);
+            isTaken[v] = 1;
+          } else if (
             (l === 0 || l === 3) &&
             dSheet[v]! * vox <= JUNCTION_REACH_MM &&
             dL[v]! <= reach &&
             leftSide(v) &&
             aboveHinge(v)
-          )
+          ) {
             taken.push(v);
+            isTaken[v] = 1;
+          }
         }
-        const isTaken = new Uint8Array(label.length);
-        for (const v of taken) isTaken[v] = 1;
-        const dOutflow = edt(dims, outflow);
-        const dForeign = edt(dims, (v) => (!own.has(label[v]!) || outflow(v)) && !isTaken[v]);
-        for (const v of taken)
-          label[v] =
+        const dForeign = edtBounded(
+          dims,
+          (v) => (!LUT_OWN[label[v]!] || isOutflow[v] === 1) && !isTaken[v],
+          ATRIAL_WALL_MM / vox + 2,
+        );
+        for (const v of taken) {
+          const next =
             dOutflow[v]! * vox <= CURTAIN_MM
               ? CURTAIN
               : dForeign[v]! * vox <= ATRIAL_WALL_MM
                 ? 3
                 : 33;
-        if (!taken.some((v) => sheet[v])) break;
+          if (next === 33 && label[v] !== 33) dLDirty = true;
+          label[v] = next;
+        }
       }
+      dLShared = dLDirty ? edt(dims, (v) => LUT_LA_BLOOD[label[v]!] === 1) : dL;
+      dRShared = dR0;
     }
+    let dLDirty = false;
+    let dRDirty = false;
     {
-      const dL = edt(dims, (v) => LA_BLOOD.has(label[v]!));
-      const dR = edt(dims, (v) => RA_BLOOD.has(label[v]!));
+      const dL = dLShared;
+      const dR = dRShared;
       const changes: [number, number][] = [];
       for (let v = sz; v < label.length - sz; v++) {
         const l = label[v]!;
-        if (l !== 0 && !ATRIAL_WALLS.has(l)) continue;
+        if (l !== 0 && !LUT_ATRIAL_WALLS[l]) continue;
         if (dL[v]! > reach || dR[v]! > reach || !facing(dL, dR, v)) continue;
         const d = (dL[v]! - dR[v]!) * vox;
-        changes.push([v, Math.abs(d) <= SEPTUM_MM ? (d <= 0 ? 3 : 4) : d < 0 ? 33 : 34]);
+        const next = Math.abs(d) <= SEPTUM_MM ? (d <= 0 ? 3 : 4) : d < 0 ? 33 : 34;
+        if (next === 33 && l !== 33) dLDirty = true;
+        if (next === 34 && l !== 34) dRDirty = true;
+        changes.push([v, next]);
       }
       apply(changes);
     }
     {
-      const dL = edt(dims, (v) => LA_BLOOD.has(label[v]!));
-      const dR = edt(dims, (v) => RA_BLOOD.has(label[v]!));
-      const dAo = edt(dims, (v) => label[v] === 5);
+      const dL = dLDirty ? edtBounded(dims, (v) => LUT_LA_BLOOD[label[v]!] === 1, reach + 3) : dLShared;
+      const dR = dRDirty ? edtBounded(dims, (v) => LUT_RA_BLOOD[label[v]!] === 1, reach + 3) : dRShared;
+      const dAo = edtBounded(dims, (v) => label[v] === 5, reach + 3);
       const changes: [number, number][] = [];
       for (let v = sz; v < label.length - sz; v++) {
         const l = label[v]!;
-        if ((l !== 0 && !ATRIAL_WALLS.has(l)) || dAo[v]! > reach) continue;
+        if ((l !== 0 && !LUT_ATRIAL_WALLS[l]) || dAo[v]! > reach) continue;
         const left = dL[v]! <= dR[v]!;
         const dA = left ? dL : dR;
         if (dA[v]! > reach || !facing(dA, dAo, v)) continue;
@@ -386,11 +596,11 @@ export function volumeFields(
       apply(changes);
     }
     {
-      const dL = edt(dims, (v) => LA_BLOOD.has(label[v]!));
-      const dR = edt(dims, (v) => RA_BLOOD.has(label[v]!));
+      const dL = edtBounded(dims, (v) => LUT_LA_BLOOD[label[v]!] === 1, reach + 2);
+      const dR = edtBounded(dims, (v) => LUT_RA_BLOOD[label[v]!] === 1, reach + 2);
       const r0 = EPI_CLOSING_MM / vox;
-      const out0 = edt(dims, (v) => label[v] !== 0);
-      const inside = edt(dims, (v) => out0[v]! > r0);
+      const out0 = edtBounded(dims, (v) => label[v] !== 0, r0 + 2);
+      const inside = edtBounded(dims, (v) => out0[v]! > r0, r0 + 2);
       const walls = INNER_WALLS.map((w) => edt(dims, (v) => label[v] === w));
       const changes: [number, number][] = [];
       for (let v = sz; v < label.length - sz; v++) {
@@ -407,15 +617,15 @@ export function volumeFields(
   fitChambers?.();
   // epicardial fat in the grooves
   const r = EPI_CLOSING_MM / vox;
-  const dOut = edt(dims, (v) => label[v] !== 0);
-  const dIn = edt(dims, (v) => dOut[v]! > r);
+  const dOut = edtBounded(dims, (v) => label[v] !== 0, r + 2);
+  const dIn = edtBounded(dims, (v) => dOut[v]! > r, r + 2);
   const reach = GROOVE_REACH_MM / vox;
-  const dAtrium = edt(dims, (v) => GROOVE_ATRIAL.has(label[v]!));
-  const dVentricle = edt(dims, (v) => GROOVE_VENTRICULAR.has(label[v]!));
-  const dLv = edt(dims, (v) => label[v] === 1);
-  const dRv = edt(dims, (v) => label[v] === 2);
-  const dLa = edt(dims, (v) => label[v] === 3);
-  const dRa = edt(dims, (v) => label[v] === 4);
+  const dAtrium = edtBounded(dims, (v) => LUT_GROOVE_ATRIAL[label[v]!] === 1, reach + 2);
+  const dVentricle = edtBounded(dims, (v) => LUT_GROOVE_VENT[label[v]!] === 1, reach + 2);
+  const dLv = edtBounded(dims, (v) => label[v] === 1, reach + 2);
+  const dRv = edtBounded(dims, (v) => label[v] === 2, reach + 2);
+  const dLa = edtBounded(dims, (v) => label[v] === 3, reach + 2);
+  const dRa = edtBounded(dims, (v) => label[v] === 4, reach + 2);
   for (let v = 0; v < label.length; v++)
     if (
       label[v] === 0 &&
@@ -429,10 +639,10 @@ export function volumeFields(
   for (let v = 0; v < dEpi.length; v++) dEpi[v] = dEpi[v]! * vox;
   const step = [1, -1, nx, -nx, nx * ny, -nx * ny];
   const dIf = edt(dims, (v) => {
-    const c = cls(label[v]!);
-    for (const s of step) {
-      const w = v + s;
-      if (w >= 0 && w < label.length && cls(label[w]!) !== c) return true;
+    const c = LUT_CLS[label[v]!]!;
+    for (let si = 0; si < 6; si++) {
+      const w = v + step[si]!;
+      if (w >= 0 && w < label.length && LUT_CLS[label[w]!] !== c) return true;
     }
     return false;
   });

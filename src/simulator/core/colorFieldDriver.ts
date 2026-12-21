@@ -22,7 +22,7 @@ import {
   sampleFlow,
   sampleRegurgitantJets,
   sampleTrFlow,
-  trRegurgitantOriginX,
+  trRegurgitantOrigin,
   type FlowFieldParams,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
@@ -626,10 +626,11 @@ function colorSampler(
     flow.enabled['tr-jet'] !== false &&
     flow.trVmaxMps !== null &&
     Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
-  const trOx = hasTr ? trRegurgitantOriginX(flow, hp) : 0;
-  const trOy = flow.tvCenter.y;
-  const tvAnnZ = flow.tvCenter.z + hp.tvZ;
-  const trOz = tvAnnZ + 0.3;
+  const trOrigin = hasTr ? trRegurgitantOrigin(flow, hp) : null;
+  const trOx = trOrigin ? trOrigin.x : 0;
+  const trOy = trOrigin ? trOrigin.y : 0;
+  const tvAnnZ = trOrigin ? trOrigin.annZ : 0;
+  const trOz = trOrigin ? trOrigin.z : 0;
   let cachedLi = -1;
   let cachedPhase = phase;
   let cachedMrActive = false;
@@ -785,10 +786,11 @@ export function sampleColorFlowBox(
     flow.enabled['tr-jet'] !== false &&
     flow.trVmaxMps !== null &&
     Math.abs(hb.nhz) <= MR_ELEV_MAX_ABS_NHZ;
-  const trOx = hasTr ? trRegurgitantOriginX(flow, hp) : 0;
-  const trOy = flow.tvCenter.y;
-  const tvAnnZ = flow.tvCenter.z + hp.tvZ;
-  const trOz = tvAnnZ + 0.3;
+  const trOrigin = hasTr ? trRegurgitantOrigin(flow, hp) : null;
+  const trOx = trOrigin ? trOrigin.x : 0;
+  const trOy = trOrigin ? trOrigin.y : 0;
+  const tvAnnZ = trOrigin ? trOrigin.annZ : 0;
+  const trOz = trOrigin ? trOrigin.z : 0;
 
   for (let li = liMin; li <= liMax; li++) {
     const phaseLi = phases[li - liMin]!;

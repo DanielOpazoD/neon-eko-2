@@ -109,7 +109,7 @@ export {
  * radial profiles, spreading and turbulence; regurgitant jets exist only when the case defines them.
  */
 export interface FlowFieldParams {
-  anatomy?: Pick<VolumeHeart, 'mitralImagingPoint' | 'ivcOffset'> & Partial<Pick<VolumeHeart, 'classifier' | 'leftAtrialCentre' | 'lvotSection' | 'aorticTipFrame' | 'aorticContinuation' | 'crux'>>;
+  anatomy?: Pick<VolumeHeart, 'mitralImagingPoint' | 'ivcOffset'> & Partial<Pick<VolumeHeart, 'classifier' | 'leftAtrialCentre' | 'tricuspidCentre' | 'endDiastole' | 'lvotSection' | 'aorticTipFrame' | 'aorticContinuation' | 'crux'>>;
   /** The blood boundary of the anatomy displayed at this phase, in unswung flow coordinates. */
   atrialBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
   /** Snapshot belonging to the same immutable beat as the other derived flow parameters. */
@@ -326,6 +326,36 @@ export function trRegurgitantOriginX(p: FlowFieldParams, hp: HeartPose): number 
 }
 
 /**
+ * Unswung heart-frame origin `(x, y, z)` and annular plane `annZ` of the systolic tricuspid regurgitant
+ * orifice (and RV PISA hemisphere). On volumetric CT hearts (`p.anatomy.tricuspidCentre`), anchors the jet
+ * directly onto the native moving CT tricuspid annulus instead of the analytic heart's offset coordinates;
+ * on analytic hearts, preserves the exact calibrated `trRegurgitantOriginX / tvCenter` placement.
+ */
+export function trRegurgitantOrigin(
+  p: FlowFieldParams,
+  hp: HeartPose,
+): { x: number; y: number; z: number; annZ: number } {
+  const ctTv = p.anatomy?.tricuspidCentre;
+  if (ctTv) {
+    const edTvZ = p.anatomy?.endDiastole?.tvZ ?? 0;
+    const annZ = ctTv[2] + (hp.tvZ - edTvZ);
+    return {
+      x: ctTv[0] - hp.swingX,
+      y: ctTv[1],
+      z: annZ,
+      annZ,
+    };
+  }
+  const annZ = p.tvCenter.z + hp.tvZ;
+  return {
+    x: trRegurgitantOriginX(p, hp),
+    y: p.tvCenter.y,
+    z: annZ + 0.3,
+    annZ,
+  };
+}
+
+/**
  * Sample systolic TR jet (vena contracta neck + septal-curving RA jet) and 3D hemispheric RV PISA
  * at unswung heart-frame point (x, y, z). Shared by `sampleFlow` and `colorFieldDriver.ts`
  * (`integrateTrElevationSlice`) so on-plane and elevational-slice TR evaluation stay 1:1 identical.
@@ -354,9 +384,7 @@ export function sampleTrFlow(
   // spectral sampler sizes the same trace core (0.16 cm).
   const trEro = p.trEroCm2 ?? 0;
   const isTraceTr = trEro <= 0;
-  const ox = trRegurgitantOriginX(p, hp);
-  const oy = p.tvCenter.y;
-  const oz = p.tvCenter.z + hp.tvZ + 0.3;
+  const { x: ox, y: oy, z: oz } = trRegurgitantOrigin(p, hp);
   const dx = x - ox;
   const dy = y - oy;
   const dz = z - oz;
