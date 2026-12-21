@@ -47,6 +47,10 @@ export const DOPPLER_SHADE_UNIFORMS = [
   'uCorr',
   'uHist',
   'uBoxBounds',
+  'uSamples',
+  'uLines',
+  'uDepthCm',
+  'uSectorRad',
   'uScaleMps',
   'uBaselineMps',
   'uGainLin',
@@ -517,6 +521,10 @@ export class DeferredDopplerPipeline {
     gl.scissor(box.siMin, box.liMin, box.boxW, box.boxH);
     gl.useProgram(this.progShade);
     gl.uniform4i(us.uBoxBounds, box.siMin, box.liMin, box.siMax, box.liMax);
+    gl.uniform1i(us.uSamples, w);
+    gl.uniform1i(us.uLines, h);
+    gl.uniform1f(us.uDepthCm, spec.depthCm);
+    gl.uniform1f(us.uSectorRad, spec.sectorRad);
     gl.uniform1f(us.uScaleMps, settings.scaleMps);
     gl.uniform1f(us.uBaselineMps, settings.baselineShiftMps);
     gl.uniform1f(us.uGainLin, gainLin);

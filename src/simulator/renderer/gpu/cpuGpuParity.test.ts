@@ -1107,24 +1107,25 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
     const negSpan = Math.max(1e-3, scale - baselineShift);
     const t = v >= 0 ? Math.min(1, v / posSpan) : -Math.min(1, -v / negSpan);
     const a = Math.abs(t);
-    const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * Math.min(1, a * M.DOMINANT_GAIN);
-    const hotTip = Math.min(1, Math.max(0, (a - 0.72) / 0.28));
+    const uDom = Math.min(1, a * M.DOMINANT_GAIN);
+    const domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3 - 2 * uDom));
+    const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * domFactor;
+    const gStart = Math.max(0.16, M.GREEN_KNEE - 0.14);
+    const gSpan = Math.max(0.15, Math.min(1 - gStart, 1 / Math.max(0.5, M.GREEN_GAIN) + 0.16));
+    const gU = Math.min(1, Math.max(0, (a - gStart) / gSpan));
+    const gCurve = gU * gU * gU * (gU * (gU * 6 - 15) + 10);
+    const ht = Math.min(1, Math.max(0, (a - 0.72) / 0.28));
+    const hotTip = ht * ht * (3 - 2 * ht);
     let r: number;
     let g: number;
     let b: number;
     if (t >= 0) {
       r = dominant;
-      g = Math.min(
-        255,
-        M.GREEN_BASE_TOWARD + M.GREEN_RANGE_TOWARD * Math.max(0, a - M.GREEN_KNEE) * M.GREEN_GAIN,
-      );
+      g = Math.min(255, M.GREEN_BASE_TOWARD + M.GREEN_RANGE_TOWARD * gCurve);
       b = Math.min(255, M.QUIET + M.QUIET_BOOST_TOWARD * hotTip);
     } else {
       r = Math.min(255, M.QUIET + M.QUIET_BOOST_AWAY * hotTip);
-      g = Math.min(
-        255,
-        M.GREEN_BASE_AWAY + M.GREEN_RANGE_AWAY * Math.max(0, a - M.GREEN_KNEE) * M.GREEN_GAIN,
-      );
+      g = Math.min(255, M.GREEN_BASE_AWAY + M.GREEN_RANGE_AWAY * gCurve);
       b = dominant;
     }
     if (showVariance && variance > M.VARIANCE_MIN) {

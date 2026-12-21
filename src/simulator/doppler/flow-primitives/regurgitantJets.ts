@@ -491,7 +491,7 @@ function jetAzimuth(
 const TWO_PI = 2 * Math.PI;
 
 /** Smooth beat-periodic outer plume radius eddy in [-1, 1] (zero azimuthal mean, modes m=1,2). */
-function jetRadiusEddy(along: number, phase: number, phi: number): number {
+export function jetRadiusEddy(along: number, phase: number, phi: number): number {
   const ph2 = TWO_PI * phase;
   return (
     0.58 * Math.sin(2.5 * along - ph2 + phi) +
@@ -500,7 +500,7 @@ function jetRadiusEddy(along: number, phase: number, phi: number): number {
 }
 
 /** Smooth beat-periodic internal velocity eddy in [-1, 1] (zero azimuthal mean, modes m=3,4 orthogonal to eddyR). */
-function jetVelocityEddy(along: number, phase: number, phi: number, rhoNorm: number): number {
+export function jetVelocityEddy(along: number, phase: number, phi: number, rhoNorm: number): number {
   const ph2 = TWO_PI * phase;
   return (
     0.56 * Math.sin(3.1 * along - 2 * ph2 + 3 * phi + 2.9 * rhoNorm) +
@@ -605,9 +605,20 @@ export function sampleRegurgitantJets(
           // Local tangent follows the Coanda wall curve toward the LA roof (central-wall roll only without a wall jet)
           const roll = wall ? 0 : ecc * smoothstep(1.0, 3.2, along);
           const hSlope = Math.max(0.18, 1 - 0.58 * roll);
-          const txRaw = dir.x * hSlope;
-          const tyRaw = dir.y * hSlope;
-          const tzRaw = dir.z - 0.14 * roll;
+          let txRaw = dir.x * hSlope;
+          let tyRaw = dir.y * hSlope;
+          let tzRaw = dir.z - 0.14 * roll;
+          // Central MR LA-roof impingement fanning (strictly deep in LA past along > 2.0 cm so VC, PISA,
+          // and CW centerline stay 100% untouched): outer streamlines deflect radially along the posterior LA roof.
+          if (!wall && ecc < 0.25 && along > 2.0 && rho > 0.12) {
+            const roofU = (1 - ecc / 0.25) * smoothstep(2.0, 3.8, along) * smoothstep(0.15, 0.75, rhoNorm);
+            if (roofU > 0.01) {
+              const fan = 0.52 * roofU;
+              txRaw += (rx / rho) * fan;
+              tyRaw += (ry / rho) * fan;
+              tzRaw *= 1 - 0.35 * roofU;
+            }
+          }
           const tLen = Math.hypot(txRaw, tyRaw, tzRaw) || 1;
           fvx = (txRaw / tLen) * v;
           fvy = (tyRaw / tLen) * v;

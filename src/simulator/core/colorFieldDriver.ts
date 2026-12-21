@@ -279,10 +279,28 @@ function integrateMrElevationSlice(
     dx0 * dx0 + dy0 * dy0 < pocketReach * pocketReach;
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
+  let bestVx = fs.present ? fs.vx : 0;
+  let bestVy = fs.present ? fs.vy : 0;
+  let bestVz = fs.present ? fs.vz : 0;
+  let bestDisp = fs.present ? fs.dispersion : 0;
+  let bestMix = fs.present ? (fs.mixingWidthMps ?? 0) : 0;
+  let bestHas = fs.present > 0;
+  // Smooth transition from peak-preserving pocket/VC aggregation (plumeBlend=0 near orifice) to
+  // energy-weighted elevation averaging in the receiving LA chamber (plumeBlend=1 past 1.35 cm).
+  const dOrig = Math.sqrt(d2);
+  const plumeU = isLa ? Math.min(1, Math.max(0, (dOrig - 0.65) / 0.7)) : 0;
+  const plumeBlend = plumeU * plumeU * (3 - 2 * plumeU);
+  let accW = plumeBlend > 0 && fs.present && bestSpeedSq > 1e-6 ? bestSpeedSq : 0;
+  let accVx = accW * fs.vx;
+  let accVy = accW * fs.vy;
+  let accVz = accW * fs.vz;
+  let accDisp = accW * fs.dispersion;
+  let accMix = accW * (fs.mixingWidthMps ?? 0);
+  let accMaxSpeed = accW > 0 ? Math.sqrt(bestSpeedSq) : 0;
   const w1 = (isLa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
   const w1Bound = (isLa && !nearPocketPisa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
   const maxV1 = w1Bound * mrV;
-  if (w1Bound <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
+  if (w1Bound <= 0.01 || (plumeBlend <= 0 && maxV1 * maxV1 <= bestSpeedSq)) return;
 
   const sliceHalf = sliceHalfWidthCm(r);
   const eStepLa = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalf);
@@ -304,7 +322,7 @@ function integrateMrElevationSlice(
     const wBound = k === 0 ? w1Bound : w2Bound;
     if (wBound <= 0.01) continue;
     const maxV = wBound * mrV;
-    if (maxV * maxV <= bestSpeedSq) continue;
+    if (plumeBlend <= 0 && maxV * maxV <= bestSpeedSq) continue;
 
     for (let s = -1; s <= 1; s += 2) {
       const off = s * offAbs;
@@ -350,22 +368,54 @@ function integrateMrElevationSlice(
       const wy = tmp.vy * sampleW;
       const wz = tmp.vz * sampleW;
       const speedSq = wx * wx + wy * wy + wz * wz;
+      const dispW = isLa && !isPocketPisa ? Math.sqrt(sampleW) : sampleW;
+      const sampleDisp = tmp.dispersion * dispW;
+      const sampleMix = (tmp.mixingWidthMps ?? 0) * dispW;
+      if (plumeBlend > 0 && !isPocketPisa && speedSq > 1e-6) {
+        const eW = speedSq * sampleW;
+        accW += eW;
+        accVx += eW * wx;
+        accVy += eW * wy;
+        accVz += eW * wz;
+        accDisp += eW * sampleDisp;
+        accMix += eW * sampleMix;
+        accMaxSpeed = Math.max(accMaxSpeed, Math.sqrt(speedSq));
+      }
       if (speedSq > bestSpeedSq) {
         bestSpeedSq = speedSq;
-        fs.vx = wx;
-        fs.vy = wy;
-        fs.vz = wz;
-        if (isLa && !isPocketPisa) {
-          const dispW = Math.sqrt(sampleW);
-          fs.dispersion = tmp.dispersion * dispW;
-          fs.mixingWidthMps = tmp.mixingWidthMps !== undefined ? tmp.mixingWidthMps * dispW : undefined;
-        } else {
-          fs.dispersion = tmp.dispersion * sampleW;
-          fs.mixingWidthMps = tmp.mixingWidthMps !== undefined ? tmp.mixingWidthMps * sampleW : undefined;
-        }
-        fs.present = 1;
+        bestVx = wx;
+        bestVy = wy;
+        bestVz = wz;
+        bestDisp = sampleDisp;
+        bestMix = sampleMix;
+        bestHas = true;
       }
     }
+  }
+  if (plumeBlend > 0 && accW > 0) {
+    const invW = 1 / accW;
+    const avgVx = accVx * invW;
+    const avgVy = accVy * invW;
+    const avgVz = accVz * invW;
+    const meanSpeed = Math.hypot(avgVx, avgVy, avgVz);
+    const sliceSpread = Math.max(0, accMaxSpeed - meanSpeed);
+    const avgDisp = Math.min(1, accDisp * invW + 0.18 * (sliceSpread / Math.max(0.2, accMaxSpeed)));
+    const avgMix = accMix * invW;
+    const b = bestHas ? plumeBlend : 1;
+    fs.vx = bestVx * (1 - b) + avgVx * b;
+    fs.vy = bestVy * (1 - b) + avgVy * b;
+    fs.vz = bestVz * (1 - b) + avgVz * b;
+    fs.dispersion = bestDisp * (1 - b) + avgDisp * b;
+    const mixVal = bestMix * (1 - b) + avgMix * b;
+    fs.mixingWidthMps = mixVal > 0 ? mixVal : undefined;
+    fs.present = 1;
+  } else if (bestHas) {
+    fs.vx = bestVx;
+    fs.vy = bestVy;
+    fs.vz = bestVz;
+    fs.dispersion = bestDisp;
+    fs.mixingWidthMps = bestMix > 0 ? bestMix : undefined;
+    fs.present = 1;
   }
 }
 
@@ -420,9 +470,27 @@ function integrateTrElevationSlice(
   }
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
+  let bestVx = fs.present ? fs.vx : 0;
+  let bestVy = fs.present ? fs.vy : 0;
+  let bestVz = fs.present ? fs.vz : 0;
+  let bestDisp = fs.present ? fs.dispersion : 0;
+  let bestMix = fs.present ? (fs.mixingWidthMps ?? 0) : 0;
+  let bestHas = fs.present > 0;
+  // Smooth transition from peak-preserving pocket/VC aggregation (plumeBlend=0 near TV orifice) to
+  // energy-weighted elevation averaging in the RA receiving chamber (plumeBlend=1 past 1.35 cm).
+  const dOrig = Math.sqrt(d2);
+  const plumeU = isRa ? Math.min(1, Math.max(0, (dOrig - 0.65) / 0.7)) : 0;
+  const plumeBlend = plumeU * plumeU * (3 - 2 * plumeU);
+  let accW = plumeBlend > 0 && fs.present && bestSpeedSq > 1e-6 ? bestSpeedSq : 0;
+  let accVx = accW * fs.vx;
+  let accVy = accW * fs.vy;
+  let accVz = accW * fs.vz;
+  let accDisp = accW * fs.dispersion;
+  let accMix = accW * (fs.mixingWidthMps ?? 0);
+  let accMaxSpeed = accW > 0 ? Math.sqrt(bestSpeedSq) : 0;
   const w1 = (isRa ? MR_ELEV_LA_W1 : TR_ELEV_RV_W1) * zScale;
   const maxV1 = w1 * trV;
-  if (w1 <= 0.01 || maxV1 * maxV1 <= bestSpeedSq) return;
+  if (w1 <= 0.01 || (plumeBlend <= 0 && maxV1 * maxV1 <= bestSpeedSq)) return;
 
   const eStep = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r));
   const rPocket = Math.max(0.75, flow.tvR * 0.55);
@@ -441,7 +509,7 @@ function integrateTrElevationSlice(
     const w = k === 0 ? w1 : w2;
     if (w <= 0.01) continue;
     const maxV = w * trV;
-    if (maxV * maxV <= bestSpeedSq) continue;
+    if (plumeBlend <= 0 && maxV * maxV <= bestSpeedSq) continue;
 
     for (let s = -1; s <= 1; s += 2) {
       const off = s * offAbs;
@@ -480,16 +548,53 @@ function integrateTrElevationSlice(
       const wy = tmp.vy * w;
       const wz = tmp.vz * w;
       const speedSq = wx * wx + wy * wy + wz * wz;
+      const dispW = isRa && !inPocket ? Math.sqrt(w) : w;
+      const sampleDisp = tmp.dispersion * dispW;
+      const sampleMix = (tmp.mixingWidthMps ?? 0) * dispW;
+      if (plumeBlend > 0 && speedSq > 1e-6) {
+        const eW = speedSq * w;
+        accW += eW;
+        accVx += eW * wx;
+        accVy += eW * wy;
+        accVz += eW * wz;
+        accDisp += eW * sampleDisp;
+        accMix += eW * sampleMix;
+        accMaxSpeed = Math.max(accMaxSpeed, Math.sqrt(speedSq));
+      }
       if (speedSq > bestSpeedSq) {
         bestSpeedSq = speedSq;
-        fs.vx = wx;
-        fs.vy = wy;
-        fs.vz = wz;
-        fs.dispersion = tmp.dispersion * w;
-        fs.mixingWidthMps = (tmp.mixingWidthMps ?? 0) * w;
-        fs.present = 1;
+        bestVx = wx;
+        bestVy = wy;
+        bestVz = wz;
+        bestDisp = sampleDisp;
+        bestMix = sampleMix;
+        bestHas = true;
       }
     }
+  }
+  if (plumeBlend > 0 && accW > 0) {
+    const invW = 1 / accW;
+    const avgVx = accVx * invW;
+    const avgVy = accVy * invW;
+    const avgVz = accVz * invW;
+    const meanSpeed = Math.hypot(avgVx, avgVy, avgVz);
+    const sliceSpread = Math.max(0, accMaxSpeed - meanSpeed);
+    const avgDisp = Math.min(1, accDisp * invW + 0.16 * (sliceSpread / Math.max(0.2, accMaxSpeed)));
+    const avgMix = accMix * invW;
+    const b = bestHas ? plumeBlend : 1;
+    fs.vx = bestVx * (1 - b) + avgVx * b;
+    fs.vy = bestVy * (1 - b) + avgVy * b;
+    fs.vz = bestVz * (1 - b) + avgVz * b;
+    fs.dispersion = bestDisp * (1 - b) + avgDisp * b;
+    fs.mixingWidthMps = bestMix * (1 - b) + avgMix * b;
+    fs.present = 1;
+  } else if (bestHas) {
+    fs.vx = bestVx;
+    fs.vy = bestVy;
+    fs.vz = bestVz;
+    fs.dispersion = bestDisp;
+    fs.mixingWidthMps = bestMix;
+    fs.present = 1;
   }
 }
 

@@ -91,6 +91,20 @@ export function tintGrayByte(
   tintGrayFloat(gByte, tint, out);
 }
 
+/**
+ * Exact inverse of `tintGrayFloat`'s green channel (`gn = g * (a + (1 - a) * g)`), recovering
+ * pre-tint grayscale luminance in [0, 255] so Color Doppler tissue write priority stays invariant
+ * across gray, cool-blue, sepia, and amber display tints without allocating a separate gray buffer.
+ */
+export function untintGreenLuminance(greenVal: number, tint: TintMapId | undefined): number {
+  const gn = Math.max(0, Math.min(255, greenVal)) / 255;
+  if (!tint || tint === 'gray') return gn * 255;
+  const a = tint === 'cool-blue' ? 0.94 : tint === 'sepia' ? 0.95 : 0.87;
+  const b = 1 - a;
+  const g = (-a + Math.sqrt(a * a + 4 * b * gn)) / (2 * b);
+  return Math.max(0, Math.min(255, g * 255));
+}
+
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 function packRgb(r: number, g: number, b: number): number {

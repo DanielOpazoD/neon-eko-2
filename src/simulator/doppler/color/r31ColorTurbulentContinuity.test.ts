@@ -391,6 +391,7 @@ function compareBeforeAfter(
     color.wallFilterMps,
     { realization: 0, seed: caseDef.seed },
     cellClass,
+    { samples: spec.samples, lines: spec.lines, depthCm: spec.depthCm, sectorRad: spec.sectorRad },
   );
   const total = spec.lines * spec.samples;
   const rawVel = new Float32Array(total).fill(NaN);

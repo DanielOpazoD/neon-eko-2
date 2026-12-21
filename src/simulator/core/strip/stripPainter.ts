@@ -15,6 +15,9 @@ import {
 } from '@/simulator/doppler/spectral/spectrum';
 import {
   COLOR_BLEND,
+  COLOR_DARK_CHROMA_BOOST,
+  COLOR_DARK_LUM_HI,
+  COLOR_DARK_LUM_LO,
   COLOR_EDGE_W_HI,
   COLOR_EDGE_W_LO,
   COLOR_TISSUE_PRIO_HI,
@@ -28,6 +31,8 @@ import {
   type ResolvedStripTint,
 } from '@/simulator/renderer/postprocess/tintMap';
 import type { RowMap } from '../mmodeStrip';
+
+let stripPreTintGray = new Float32Array(0);
 
 /**
  * Paint one column of the displayed M-mode (and optional Colour M-mode) strip RGBA buffer. A frozen strip passes `grey`,
@@ -51,6 +56,7 @@ export function paintMmodeStripColumn(
   if (map.samples !== samples) return;
   const byByte = grey?.length === 256;
   const { rows, taps, first, weights } = map;
+  if (cmm && color && stripPreTintGray.length < rows) stripPreTintGray = new Float32Array(rows);
   const rgbGray: [number, number, number] = [0, 0, 0];
   const customTint = tint && tint !== 'gray' && tint !== 'neutral-gray';
   for (let y = 0; y < rows; y++) {
@@ -62,6 +68,7 @@ export function paintMmodeStripColumn(
       const b = strip[(i0 + k) * cols + col]!;
       g += w * (grey ? grey[byByte ? b : (i0 + k) * 256 + b]! : b);
     }
+    if (cmm && color) stripPreTintGray[y] = g;
     const o = (y * cols + col) * 4;
     if (customTint) {
       tintGrayByte(Math.round(g), tint, rgbGray);
@@ -148,7 +155,8 @@ export function paintMmodeStripColumn(
       const r0 = img[o] ?? 0;
       const g0 = img[o + 1] ?? 0;
       const b0 = img[o + 2] ?? 0;
-      const lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+      // Pre-tint interpolated grayscale so CMM TWP and dark-cavity chroma stay invariant across amber/sepia/blue tints.
+      const lum = stripPreTintGray[y]!;
       // Clinical tissue write priority: preserves bright specular leaflet excursion lines through color plumes,
       // relaxed only when real clutter flash or extreme overgain carries breakthrough > 0.
       const tpU = Math.min(
@@ -165,7 +173,13 @@ export function paintMmodeStripColumn(
         ),
       );
       const velAlpha = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
-      const blend = COLOR_BLEND * edgeAlpha * powAlpha * velAlpha * effTwp;
+      const darkU = Math.min(
+        1,
+        Math.max(0, (lum - COLOR_DARK_LUM_LO) / (COLOR_DARK_LUM_HI - COLOR_DARK_LUM_LO)),
+      );
+      const darkT = 1 - darkU * darkU * (3 - 2 * darkU);
+      const effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
+      const blend = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
       const inv = 1 - blend;
       img[o] = Math.round(rgb[0] * blend + r0 * inv);
       img[o + 1] = Math.round(rgb[1] * blend + g0 * inv);

@@ -396,10 +396,12 @@ export function lvVortexState(
   rrS: number,
   t: number,
   aShare: number,
+  openSOverride?: number,
 ): { strength: number; travel: number } {
   const tt = t < tm.ejectionStartS ? t + rrS : t;
-  const t0 = tm.mitralOpenS + 0.35 * tm.eAccelS;
-  const t1 = tm.mitralOpenS + tm.eAccelS + 0.55 * tm.eDecelS;
+  const openS = openSOverride !== undefined && Number.isFinite(openSOverride) ? openSOverride : tm.mitralOpenS;
+  const t0 = openS + 0.35 * tm.eAccelS;
+  const t1 = openS + tm.eAccelS + 0.55 * tm.eDecelS;
   if (!(tt > t0) || !(t1 > t0)) return { strength: 0, travel: 0 };
   let s = smoothstep(t0, t1, tt) * Math.exp(-Math.max(0, tt - t1) / LV_VORTEX_DECAY_S);
   if (tm.hasAWave && aShare > 0 && Number.isFinite(tm.aStartS)) {
@@ -536,6 +538,76 @@ export function sampleLvDiastolicVortex(
 
   if (added) {
     out.dispersion = Math.max(out.dispersion, 0.06);
+    out.present = 1;
+  }
+}
+
+/**
+ * Physiological RV diastolic vortex ring rolled up at the shear layer of the tricuspid inflow jet
+ * during E/A filling and diastasis: travels gently apically along the RV inflow flank and curves
+ * basally along the RV free wall / toward the RVOT. Strictly masked outside the tricuspid leaflet-tip
+ * core (`rho > 0.85 * rTv`) so tricuspid PW E/A velocities remain 100% invariant.
+ */
+export function sampleRvDiastolicVortex(
+  tables: BeatTables,
+  phase: number,
+  x: number,
+  y: number,
+  z: number,
+  tvAnnZ: number,
+  rvLengthCm: number,
+  tvCenter: { x: number; y: number; z: number },
+  tvAreaCm2: number,
+  out: FlowSample,
+): void {
+  const zr = z - tvAnnZ;
+  if (zr < 0.25 || zr > rvLengthCm - 0.35) return;
+
+  const rr = tables.rrS;
+  const t = (((phase % 1) + 1) % 1) * rr;
+  const tvOpenS = tables.timings.tricuspidOpenS;
+  if (!Number.isFinite(tvOpenS) || rr <= 0) return;
+  // Derive RV vortex circulation from tricuspid opening (`tricuspidOpenS`, preserving physiological ~20 ms TV lead)
+  const { strength, travel } = lvVortexState(tables.timings, rr, t, 0.35, tvOpenS);
+  if (strength < 0.04) return;
+
+  const dx = x - tvCenter.x;
+  const dy = y - tvCenter.y;
+  const rho = Math.hypot(dx, dy);
+  const re = Math.sqrt(Math.max(1.2, tvAreaCm2) / Math.PI);
+  // Strictly clear of the central tricuspid inflow jet core (preserves TV PW E/A exact)
+  const mJet = smoothstep(0.88 * re, 1.25 * re, rho);
+  if (mJet <= 0) return;
+
+  // Mildly stronger anteriorly (+y, toward RVOT) and laterally (-x, RV free wall)
+  const wRvot = 0.5 + 0.5 * (dy / Math.max(1e-4, rho));
+  const rhoC = re + 0.35;
+  const zNear = 0.95;
+  const zFar = Math.max(zNear + 0.4, Math.min(3.6, 0.48 * rvLengthCm));
+  const zc = zNear + (zFar - zNear) * travel;
+  const core = 0.52 + 0.25 * wRvot;
+  const dRho = rho - rhoC;
+  const dZ = zr - zc;
+  const d = Math.hypot(dRho, dZ);
+  if (d <= 1e-4 || d >= 3.0) return;
+
+  const sc = d / core;
+  const lamb = (1 - Math.exp(-sc * sc)) / sc / 0.6382;
+  const vPeak = 0.22; // gentle low-pressure RV vortex recirculation (~15-22 cm/s)
+  const v =
+    vPeak *
+    strength *
+    (0.45 + 0.55 * wRvot) *
+    lamb *
+    mJet *
+    fadeOut(d, 2.0, 3.0) *
+    fadeOut(zr, 0.76 * rvLengthCm, rvLengthCm - 0.35);
+  if (v > 0.015) {
+    const vRho = (v * dZ) / d;
+    out.vx += (vRho * dx) / rho;
+    out.vy += (vRho * dy) / rho;
+    out.vz += (-v * dRho) / d;
+    out.dispersion = Math.max(out.dispersion, 0.05);
     out.present = 1;
   }
 }

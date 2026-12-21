@@ -184,6 +184,27 @@ export const VALVE_CLUTTER_RATIO_POW = 0.2;
 export const CLUTTER_SIGMA_V_MPS = 0.02;
 /** Low pulse-to-pulse phase jitter (rad) of rigid myocardial/valve scatterers over a ~1.5 ms packet. */
 export const CLUTTER_JITTER_RAD = 0.04;
+/**
+ * Physical fundamental-frequency Color Doppler autocorrelation PSF widths (cm), calibrated on
+ * Vertex AI A100 against held-out real human GE Vivid native polar beamspace clips (EchoXFlow)
+ * and phased-array diffraction physics. Shared identically by CPU `kasaiEstimate` and GPU Pass D2
+ * (`GLSL_DOPPLER_SHADE_FRAG`) so Color Doppler resolution stays physically tier-invariant across
+ * LOW / MEDIUM / HIGH / Write-Zoom without smearing across tissue/blood boundaries.
+ */
+export const COLOR_PSF_SIGMA_R_CM = 0.068;
+export const COLOR_PSF_SIGMA_L0_CM = 0.052;
+export const COLOR_PSF_SIGMA_L_SLOPE = 0.0115;
+export const COLOR_PSF_STEER_BROADEN = 0.45;
+/** Discrete sample-spacing floor so coarse synthetic grids keep >= [1 2 1] autocorrelation support. */
+export const COLOR_PSF_GRID_FLOOR = 0.70710678;
+
+/** Optional polar acquisition geometry enabling the physical depth/steering-aware Color PSF. */
+export interface ColorPolarGeometry {
+  samples: number;
+  lines: number;
+  depthCm: number;
+  sectorRad: number;
+}
 
 /** Precomputed orthonormal linear Legendre basis (P1) over the fixed packet length COLOR_PACKET. */
 export const KASAI_LIN_BASIS = (() => {
@@ -459,6 +480,7 @@ export function kasaiEstimate(
   wallFilterMps: number,
   estimate: ColorEstimate,
   cellClass?: Float32Array,
+  polarGeom?: ColorPolarGeometry,
 ): KasaiResult {
   const n = nL * nS;
   const velocity = colorScratch('velocity', n).fill(NaN);
@@ -683,9 +705,29 @@ export function kasaiEstimate(
     }
   }
 
-  // Averaged over the resolution cell ([1 2 1] in range and across lines), strictly within the same class
-  // (blood 1.0 vs tissue clutter 0.5) so wall flash never biases adjacent laminar blood flow
+  // Averaged over the physical fundamental Color Doppler resolution cell (depth- and steering-aware
+  // Gaussian autocorrelation PSF on a fixed deterministic 3x5 stencil when `polarGeom` is provided,
+  // with radial line-of-sight blocking across intervening tissue/invalid cells so opposing flows
+  // never bleed across 1-texel valve leaflets even at 2x zoom; legacy [1 2 1] when geometry omitted).
+  const usePhysicalPsf =
+    polarGeom !== undefined &&
+    polarGeom.samples > 0 &&
+    polarGeom.lines > 0 &&
+    polarGeom.depthCm > 0 &&
+    polarGeom.sectorRad > 0;
+  const drCm = usePhysicalPsf ? polarGeom!.depthCm / polarGeom!.samples : 0;
+  const dTheta = usePhysicalPsf ? polarGeom!.sectorRad / polarGeom!.lines : 0;
+  const halfSector = usePhysicalPsf ? 0.5 * polarGeom!.sectorRad : 0;
+  const effSigmaRCm = Math.max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * drCm);
+  const inv2Sr2 = 0.5 / (effSigmaRCm * effSigmaRCm);
+
   for (let l = 0; l < nL; l++) {
+    const li = liMin + l;
+    const steerFactor = usePhysicalPsf
+      ? 1 +
+        COLOR_PSF_STEER_BROADEN *
+          (1 / Math.max(0.75, Math.cos(-halfSector + (li + 0.5) * dTheta)) - 1)
+      : 1;
     for (let k = 0; k < nS; k++) {
       const g = l * nS + k;
       const cls = valid[g]!;
@@ -695,22 +737,70 @@ export function kasaiEstimate(
       let sr = 0;
       let sii = 0;
       let w = 0;
-      for (let dl = -1; dl <= 1; dl++) {
-        const ll = l + dl;
-        if (ll < 0 || ll >= nL) continue;
-        const wl = dl === 0 ? 2 : 1;
-        for (let dk = -1; dk <= 1; dk++) {
-          const kk = k + dk;
-          if (kk < 0 || kk >= nS) continue;
-          const h = ll * nS + kk;
-          const nCls = valid[h]!;
-          if (nCls < 0.25 || Math.abs(nCls - cls) >= 0.25) continue;
-          const wt = wl * (dk === 0 ? 2 : 1);
-          s0 += wt * r0[h]!;
-          received += wt * inputPower[h]!;
-          sr += wt * r1r[h]!;
-          sii += wt * r1i[h]!;
-          w += wt;
+      if (usePhysicalPsf) {
+        const si = siMin + k;
+        const rCm = (si + 0.5) * drCm;
+        const dlCm = Math.max(0.03, rCm * dTheta);
+        const sigmaLCm = Math.max(
+          (COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * rCm) * steerFactor,
+          COLOR_PSF_GRID_FLOOR * dlCm,
+        );
+        const inv2Sl2 = 0.5 / (sigmaLCm * sigmaLCm);
+        for (let dl = -1; dl <= 1; dl++) {
+          const ll = l + dl;
+          if (ll < 0 || ll >= nL) continue;
+          const distL = dl * dlCm;
+          const wl = Math.exp(-distL * distL * inv2Sl2);
+          const lRow = ll * nS;
+          // Line-of-sight barrier on adjacent beam: skip off-beam taps when the beam's own center cell
+          // at k is blocked by another class/tissue, preventing cross-valve leakage at oblique angles.
+          const beamCenterOk =
+            dl === 0 || (valid[lRow + k]! >= 0.25 && Math.abs(valid[lRow + k]! - cls) < 0.25);
+          for (let dk = -2; dk <= 2; dk++) {
+            const kk = k + dk;
+            if (kk < 0 || kk >= nS) continue;
+            if (dk === -2) {
+              const midCls = valid[lRow + k - 1]!;
+              if (midCls < 0.25 || Math.abs(midCls - cls) >= 0.25) continue;
+              if (!beamCenterOk) continue;
+            } else if (dk === 2) {
+              const midCls = valid[lRow + k + 1]!;
+              if (midCls < 0.25 || Math.abs(midCls - cls) >= 0.25) continue;
+              if (!beamCenterOk) continue;
+            } else if (dl !== 0 && dk !== 0 && !beamCenterOk) {
+              const radMidCls = valid[l * nS + kk]!;
+              if (radMidCls < 0.25 || Math.abs(radMidCls - cls) >= 0.25) continue;
+            }
+            const h = lRow + kk;
+            const nCls = valid[h]!;
+            if (nCls < 0.25 || Math.abs(nCls - cls) >= 0.25) continue;
+            const distS = dk * drCm;
+            const wt = wl * Math.exp(-distS * distS * inv2Sr2);
+            s0 += wt * r0[h]!;
+            received += wt * inputPower[h]!;
+            sr += wt * r1r[h]!;
+            sii += wt * r1i[h]!;
+            w += wt;
+          }
+        }
+      } else {
+        for (let dl = -1; dl <= 1; dl++) {
+          const ll = l + dl;
+          if (ll < 0 || ll >= nL) continue;
+          const wl = dl === 0 ? 2 : 1;
+          for (let dk = -1; dk <= 1; dk++) {
+            const kk = k + dk;
+            if (kk < 0 || kk >= nS) continue;
+            const h = ll * nS + kk;
+            const nCls = valid[h]!;
+            if (nCls < 0.25 || Math.abs(nCls - cls) >= 0.25) continue;
+            const wt = wl * (dk === 0 ? 2 : 1);
+            s0 += wt * r0[h]!;
+            received += wt * inputPower[h]!;
+            sr += wt * r1r[h]!;
+            sii += wt * r1i[h]!;
+            w += wt;
+          }
         }
       }
       const p0 = s0 / w;
