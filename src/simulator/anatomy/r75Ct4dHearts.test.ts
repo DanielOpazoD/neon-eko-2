@@ -300,7 +300,9 @@ test('R75.3: inferior-rwma 4D regional mechanics arrest akinetic inferior thicke
   assert.match(GLSL_VOLUME_HEART, /lzLoc = max\(0\.55, 1\.0 \+ \(lz - 1\.0\) \* \(1\.0 - uVolRegional\.y \+ uVolRegional\.y \* mLoc\)\);/);
   assert.match(GLSL_VOLUME_HEART, /\(leafletInterior \|\| alphaLoc < 0\.0\)/);
   assert.match(GLSL_VOLUME_HEART, /if \(abs\(e\.x\) \+ abs\(e\.y\) > 1\.5\) return vec3\(0\.0\);/);
-  assert.match(GLSL_VOLUME_HEART, /dIfMm = max\(0\.0, dIfMm \+ \(dIfMm <= uVolVox \? -uVolVox \* proj : uVolVox \* proj\)\);/);
+  assert.match(GLSL_VOLUME_HEART, /dIfMm = max\(0\.0, dIfMm \+ fade \* \(dIfMm <= uVolVox \? -uVolVox \* proj : uVolVox \* proj\)\);/);
+  assert.match(GLSL_VOLUME_HEART, /uniform float uVolSwingX;/);
+  assert.match(GLSL_VOLUME_HEART, /uniform int uVolTvOn;/);
 });
 
 test('R75.4: sub-voxel dSpec recovers HIGH-tier and Write-Zoom specular energy from legacy collapse', async () => {

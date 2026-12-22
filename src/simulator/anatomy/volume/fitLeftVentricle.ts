@@ -118,7 +118,8 @@ export function fitCtLeftVentricle(
         const dy = coord(ey, i, j, k) - cy;
         const phi = Math.atan2(dy, dx);
         // Smooth free-wall mask centered on PLAX inferolateral/posterior (-58° = -1.01 rad), zero on anteroseptum (+123°)
-        const angW = ramp((0.25 - Math.cos(phi - 2.15)) / 0.75);
+        // and A4C inferoseptum (-135°) so asymmetric HOCM retains septal hypertrophy across BOTH PLAX and A4C.
+        const angW = ramp((-0.15 - Math.cos(phi - 2.15)) / 0.65);
         if (angW <= 0) continue;
         const zW = ramp((zFrac - 0.02) / 0.05) * (1 - ramp((zFrac - 0.68) / 0.20));
         const reach = trimMm * angW * zW;
@@ -129,32 +130,32 @@ export function fitCtLeftVentricle(
       }
     }
 
-    // 1b. Gently carve ~2 mm off the anterior/inferolateral LV endocardium only if native septal protrusion narrows EDD,
-    // and add anteroseptal thickening ONLY when the base mesh septum is genuinely thinner than lv.ivsdCm.
-    const extraSeptCm = Math.max(0, Math.min(0.32, lv.ivsdCm - nativeIvsCm - 0.18));
-    if (extraSeptCm > 0.08) {
+    // 1b. Add basal-to-mid anteroseptal thickening when the base LVH mesh septum is thinner than lv.ivsdCm
+    // (preserves concentric ~1.4 cm walls for AS/HFpEF while giving HOCM a true >= 1.9 cm basal septal bulge).
+    const extraSeptCm = Math.max(0, Math.min(0.62, lv.ivsdCm - nativeIvsCm - 0.02));
+    if (extraSeptCm > 0.06) {
       const dMyo = edt(h.dims, (v) => labels[v] === 1);
       const dValves = edt(
         h.dims,
         (v) => labels[v] === 7 || labels[v] === 9 || labels[v] === 35 || labels[v] === 37 || labels[v] === 39,
       );
       const extraMm = extraSeptCm / cmPerMm;
-      const minClearFromCenterMm = Math.max(12.5, 0.34 * (nativeEddCm / cmPerMm));
+      const minClearFromCenterMm = Math.max(11.5, 0.30 * (nativeEddCm / cmPerMm));
       for (let v = 0; v < labels.length; v++) {
         if (labels[v] !== 31) continue;
         const i = v % nx;
         const j = Math.floor(v / nx) % ny;
         const k = Math.floor(v / layer);
         const zFrac = coord(ez, i, j, k) / far;
-        if (zFrac < 0.16 || zFrac > 0.74) continue;
-        if (dValves[v]! * vox < 10.0) continue;
+        if (zFrac < 0.08 || zFrac > 0.74) continue;
+        if (dValves[v]! * vox < 6.0) continue;
         const dx = coord(ex, i, j, k) - cx;
         const dy = coord(ey, i, j, k) - cy;
         if (Math.hypot(dx, dy) < minClearFromCenterMm) continue;
         const phi = Math.atan2(dy, dx);
-        const angW = ramp((Math.cos(phi - 2.15) - 0.30) / 0.65);
+        const angW = ramp((Math.cos(phi - 2.15) - 0.20) / 0.65);
         if (angW <= 0) continue;
-        const zW = ramp((zFrac - 0.16) / 0.14) * (1 - ramp((zFrac - 0.48) / 0.26));
+        const zW = ramp((zFrac - 0.08) / 0.08) * (1 - ramp((zFrac - 0.48) / 0.26));
         const reachMm = extraMm * angW * zW;
         if (reachMm > 0.5 && dMyo[v]! * vox <= reachMm) {
           labels[v] = 1;
@@ -165,7 +166,9 @@ export function fitCtLeftVentricle(
   }
 
   // 2) Eccentric LV cavity dilation (e.g. severe AR: eddCm >= 5.8 on normal-sized CT base)
-  // Exclude papillary muscles (40) from radial inflation so subvalvular muscles keep native caliber.
+  // Taper radial stretch across the RV-abutting septum so IVS thickness is never crushed, and
+  // translate each LV papillary muscle cluster (40) rigidly outward with its host wall so both
+  // muscles keep exact native voxel count/caliber AND remain organically anchored to the endocardium.
   const stretch = lv.eddCm / nativeEddCm;
   if (lv.eddCm >= 5.8 && lv.ivsdCm >= 0.95 && stretch > 1.12) {
     const cappedStretch = Math.min(1.24, stretch);
@@ -174,12 +177,69 @@ export function fitCtLeftVentricle(
     const source = labels.slice();
     const at = (i: number, j: number, k: number) =>
       i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz ? source[k * layer + j * nx + i]! : 0;
+    const sectorStretch = (dxMm: number, dyMm: number) => {
+      const phi = Math.atan2(dyMm, dxMm);
+      // Taper expansion on the septal sector facing RV (phi ≈ 2.55 rad) so septal thickness stays intact,
+      // while compensating gently on the free/anterior/inferior walls for balanced eccentric cavity volume.
+      const septGuard = ramp((Math.cos(phi - 2.55) - 0.15) / 0.65);
+      return 1 + (cappedStretch - 1) * (1 - 0.62 * septGuard);
+    };
+    // Find connected papillary muscle clusters (40) before warping so each moves rigidly with its wall.
+    const papShifts: { voxels: number[]; di: number; dj: number; dk: number }[] = [];
+    {
+      const seen = new Uint8Array(source.length);
+      const q = new Int32Array(source.length);
+      for (let v = 0; v < source.length; v++) {
+        if (source[v] !== 40 || seen[v]) continue;
+        let head = 0, tail = 0;
+        q[tail++] = v;
+        seen[v] = 1;
+        const members: number[] = [];
+        let maxR = -1, baseDx = 0, baseDy = 0, baseZ = 0, baseV = v;
+        while (head < tail) {
+          const cur = q[head++]!;
+          members.push(cur);
+          const ci = cur % nx, cj = Math.floor(cur / nx) % ny, ck = Math.floor(cur / layer);
+          const dxM = coord(ex, ci, cj, ck) - cx;
+          const dyM = coord(ey, ci, cj, ck) - cy;
+          const rM = Math.hypot(dxM, dyM);
+          if (rM > maxR) {
+            maxR = rM;
+            baseDx = dxM;
+            baseDy = dyM;
+            baseZ = coord(ez, ci, cj, ck) / far;
+            baseV = cur;
+          }
+          if (ci > 0 && source[cur - 1] === 40 && !seen[cur - 1]) { seen[cur - 1] = 1; q[tail++] = cur - 1; }
+          if (ci + 1 < nx && source[cur + 1] === 40 && !seen[cur + 1]) { seen[cur + 1] = 1; q[tail++] = cur + 1; }
+          if (cj > 0 && source[cur - nx] === 40 && !seen[cur - nx]) { seen[cur - nx] = 1; q[tail++] = cur - nx; }
+          if (cj + 1 < ny && source[cur + nx] === 40 && !seen[cur + nx]) { seen[cur + nx] = 1; q[tail++] = cur + nx; }
+          if (ck > 0 && source[cur - layer] === 40 && !seen[cur - layer]) { seen[cur - layer] = 1; q[tail++] = cur - layer; }
+          if (ck + 1 < nz && source[cur + layer] === 40 && !seen[cur + layer]) { seen[cur + layer] = 1; q[tail++] = cur + layer; }
+        }
+        const wzBase = ramp((baseZ - 0.06) / 0.14) * (1 - ramp((baseZ - 0.88) / 0.14));
+        const wFixBase = ramp(((toFixed[baseV]! - 1) * vox) / 6.0);
+        const stBase = sectorStretch(baseDx, baseDy);
+        const fwd = (stBase - 1) * wzBase * wFixBase;
+        const shX = baseDx * fwd;
+        const shY = baseDy * fwd;
+        papShifts.push({
+          voxels: members,
+          di: Math.round((shX * ex[0] + shY * ey[0]) / vox),
+          dj: Math.round((shX * ex[1] + shY * ey[1]) / vox),
+          dk: Math.round((shX * ex[2] + shY * ey[2]) / vox),
+        });
+      }
+    }
     for (let k = 0; k < nz; k++) {
       for (let j = 0; j < ny; j++) {
         for (let i = 0; i < nx; i++) {
           const v = k * layer + j * nx + i;
           const orig = source[v]!;
-          if (orig === 40) continue;
+          if (orig === 40) {
+            labels[v] = 31;
+            continue;
+          }
           if (orig !== 0 && !lvBody(orig)) continue;
           const zFrac = coord(ez, i, j, k) / far;
           const wz = ramp((zFrac - 0.06) / 0.14) * (1 - ramp((zFrac - 0.88) / 0.14));
@@ -188,7 +248,8 @@ export function fitCtLeftVentricle(
           if (w <= 0) continue;
           const dxMm = coord(ex, i, j, k) - cx;
           const dyMm = coord(ey, i, j, k) - cy;
-          const invScale = 1 / (1 + (cappedStretch - 1) * w);
+          const locStretch = sectorStretch(dxMm, dyMm);
+          const invScale = 1 / (1 + (locStretch - 1) * w);
           const shiftX = dxMm * (invScale - 1);
           const shiftY = dyMm * (invScale - 1);
           const di = (shiftX * ex[0] + shiftY * ey[0]) / vox;
@@ -196,6 +257,21 @@ export function fitCtLeftVentricle(
           const dk = (shiftX * ex[2] + shiftY * ey[2]) / vox;
           const sampled = at(Math.round(i + di), Math.round(j + dj), Math.round(k + dk));
           labels[v] = lvBody(sampled) ? sampled : sampled === 40 ? 31 : 0;
+        }
+      }
+    }
+    // Re-stamp rigidly shifted papillary muscles so every voxel count & wall attachment is preserved 1:1.
+    for (const { voxels, di, dj, dk } of papShifts) {
+      for (const v of voxels) {
+        const ci = (v % nx) + di;
+        const cj = (Math.floor(v / nx) % ny) + dj;
+        const ck = Math.floor(v / layer) + dk;
+        if (ci >= 1 && ci < nx - 1 && cj >= 1 && cj < ny - 1 && ck >= 1 && ck < nz - 1) {
+          const dst = ck * layer + cj * nx + ci;
+          const curDst = labels[dst]!;
+          if (curDst === 0 || lvBody(curDst) || curDst === 40) labels[dst] = 40;
+        } else if (labels[v] === 0 || lvBody(labels[v]!) || labels[v] === 40) {
+          labels[v] = 40;
         }
       }
     }

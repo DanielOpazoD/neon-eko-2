@@ -17,6 +17,17 @@ export interface AorticWarp {
 
 export const MITRAL_SECTORS = 36;
 export const MITRAL_FADE_CM: readonly [number, number] = [1, 2.5];
+export const TRICUSPID_FADE_CM: readonly [number, number] = [1.2, 2.6];
+
+/** Rigid-plus-scale registration of CT right-heart tricuspid annulus onto the analytic tricuspid valve (Ronda 80). */
+export interface TricuspidWarp {
+  /** CT end-diastolic tricuspid annulus centre in heart coordinates (cm). */
+  ctCentre: V3;
+  /** Analytic tricuspid annulus centre at the current pose (cm, including swingX). */
+  anCentre: V3;
+  /** Radial ratio analyticR / ctR (clamped to [0.72, 1.38]). */
+  scale: number;
+}
 
 /**
  * The map of the left heart's points onto the analytic mitral apparatus at a pose (decision 374): per sector of
@@ -110,12 +121,10 @@ export function takeMitralRing(
   F: { origin: V3; ex: V3; ey: V3; ez: V3 },
   k: number,
   ed: HeartPose,
+  centerOnRing = false,
 ): { cx: number; cy: number; radius: Float64Array; height: Float64Array } | null {
   const [nx, ny] = h.dims;
-  const cx = ed.valves.mitral.cx,
-    cy = ed.valves.mitral.cy;
-  const rs: number[][] = Array.from({ length: MITRAL_SECTORS }, () => []);
-  const height = new Float64Array(MITRAL_SECTORS).fill(Infinity);
+  const pts: V3[] = [];
   for (let v = 0; v < label.length; v++) {
     if (label[v] !== 37) continue;
     const i = v % nx,
@@ -127,21 +136,40 @@ export function takeMitralRing(
       h.origin[2] + (kk + 0.5) * h.voxelMm - M.o[2],
     ];
     const a: V3 = [dot(m, M.ex) * k, dot(m, M.ey) * k, dot(m, M.ez) * k];
-    const p = [0, 1, 2].map(
-      (c) => F.origin[c]! + a[0] * F.ex[c]! + a[1] * F.ey[c]! + a[2] * F.ez[c]!,
-    );
+    pts.push([
+      F.origin[0] + a[0] * F.ex[0] + a[1] * F.ey[0] + a[2] * F.ez[0],
+      F.origin[1] + a[0] * F.ex[1] + a[1] * F.ey[1] + a[2] * F.ez[1],
+      F.origin[2] + a[0] * F.ex[2] + a[1] * F.ey[2] + a[2] * F.ez[2],
+    ]);
+  }
+  if (pts.length === 0) return null;
+  let cx = ed.valves.mitral.cx;
+  let cy = ed.valves.mitral.cy;
+  if (centerOnRing) {
+    let sx = 0, sy = 0;
+    for (const p of pts) {
+      sx += p[0];
+      sy += p[1];
+    }
+    cx = sx / pts.length;
+    cy = sy / pts.length;
+  }
+  const rs: number[][] = Array.from({ length: MITRAL_SECTORS }, () => []);
+  const height = new Float64Array(MITRAL_SECTORS).fill(Infinity);
+  for (const p of pts) {
     const t =
       Math.floor(
-        ((Math.atan2(p[1]! - cy, p[0]! - cx) + Math.PI) / (2 * Math.PI)) * MITRAL_SECTORS,
+        ((Math.atan2(p[1] - cy, p[0] - cx) + Math.PI) / (2 * Math.PI)) * MITRAL_SECTORS,
       ) % MITRAL_SECTORS;
-    rs[t]!.push(Math.hypot(p[0]! - cx, p[1]! - cy));
-    height[t] = Math.min(height[t]!, p[2]!);
+    rs[t]!.push(Math.hypot(p[0] - cx, p[1] - cy));
+    height[t] = Math.min(height[t]!, p[2]);
   }
   if (rs.every((r) => r.length === 0)) return null;
   const radius = new Float64Array(MITRAL_SECTORS);
   rs.forEach((r, t) => {
     r.sort((a, b) => a - b);
-    radius[t] = r.length ? r[Math.floor(0.1 * (r.length - 1))]! : NaN;
+    const val = r[Math.floor(0.1 * (r.length - 1))]!;
+    radius[t] = r.length ? (centerOnRing ? Math.max(0.4, val) : val) : NaN;
   });
   for (let t = 0; t < MITRAL_SECTORS; t++)
     for (let d = 1; !Number.isFinite(radius[t]) && d < MITRAL_SECTORS; d++)
@@ -153,6 +181,80 @@ export function takeMitralRing(
         }
       }
   return { cx, cy, radius, height };
+}
+
+/** Extract CT tricuspid ring centroid and annulus radius in heart coordinates (cm) from rim 38 / plane 8. */
+export function takeTricuspidRing(
+  h: LabelVolumeHeader,
+  label: Uint8Array,
+  M: { o: V3; ex: V3; ey: V3; ez: V3 },
+  F: { origin: V3; ex: V3; ey: V3; ez: V3 },
+  k: number,
+): { centre: V3; radius: number } | null {
+  const [nx, ny] = h.dims;
+  const allPts: V3[] = [];
+  const rimPts: V3[] = [];
+  for (let v = 0; v < label.length; v++) {
+    const lv = label[v]!;
+    if (lv !== 38 && lv !== 8) continue;
+    const i = v % nx,
+      j = Math.floor(v / nx) % ny,
+      kk = Math.floor(v / (nx * ny));
+    const m: V3 = [
+      h.origin[0] + (i + 0.5) * h.voxelMm - M.o[0],
+      h.origin[1] + (j + 0.5) * h.voxelMm - M.o[1],
+      h.origin[2] + (kk + 0.5) * h.voxelMm - M.o[2],
+    ];
+    const a: V3 = [dot(m, M.ex) * k, dot(m, M.ey) * k, dot(m, M.ez) * k];
+    const p: V3 = [
+      F.origin[0] + a[0] * F.ex[0] + a[1] * F.ey[0] + a[2] * F.ez[0],
+      F.origin[1] + a[0] * F.ex[1] + a[1] * F.ey[1] + a[2] * F.ez[1],
+      F.origin[2] + a[0] * F.ex[2] + a[1] * F.ey[2] + a[2] * F.ez[2],
+    ];
+    allPts.push(p);
+    if (lv === 38) rimPts.push(p);
+  }
+  if (allPts.length < 12) return null;
+  let sx = 0, sy = 0, sz = 0;
+  for (const p of allPts) {
+    sx += p[0];
+    sy += p[1];
+    sz += p[2];
+  }
+  const centre: V3 = [sx / allPts.length, sy / allPts.length, sz / allPts.length];
+  // Use the fibrous annulus rim (label 38) when present so we measure the true annulus radius
+  // rather than the ~0.67 R median of the filled blood disc (label 8); fall back to p93 of 8+38.
+  const src = rimPts.length >= 12 ? rimPts : allPts;
+  const pct = rimPts.length >= 12 ? 0.5 : 0.93;
+  const rs = src.map((p) => Math.hypot(p[0] - centre[0], p[1] - centre[1])).sort((a, b) => a - b);
+  const radius = Math.max(0.8, rs[Math.floor(pct * (rs.length - 1))]!);
+  return { centre, radius };
+}
+
+/** Map a CT right-heart point onto the analytic tricuspid apparatus (Ronda 80), mirrored in GLSL. */
+export function tricuspidWarpPoint(
+  w: TricuspidWarp,
+  rx: number,
+  ry: number,
+  rz: number,
+  hx: number,
+  hy: number,
+  hz: number,
+  out: V3,
+): void {
+  const depth = rz - w.ctCentre[2];
+  const wt =
+    depth <= TRICUSPID_FADE_CM[0]
+      ? 1
+      : depth >= TRICUSPID_FADE_CM[1]
+        ? 0
+        : (TRICUSPID_FADE_CM[1] - depth) / (TRICUSPID_FADE_CM[1] - TRICUSPID_FADE_CM[0]);
+  const qx = w.anCentre[0] + (rx - w.ctCentre[0]) * w.scale;
+  const qy = w.anCentre[1] + (ry - w.ctCentre[1]) * w.scale;
+  const qz = w.anCentre[2] + (rz - w.ctCentre[2]);
+  out[0] = wt * qx + (1 - wt) * hx;
+  out[1] = wt * qy + (1 - wt) * hy;
+  out[2] = wt * qz + (1 - wt) * hz;
 }
 
 /**

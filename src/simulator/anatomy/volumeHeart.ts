@@ -57,6 +57,7 @@ import {
   LABELS,
   LEAFLETS,
   LEFT_HOSTS,
+  RIGHT_HOSTS,
   meshFrame,
   MITRAL_ANNULUS_MM,
   PULMONARY_VALVE_LABEL,
@@ -83,13 +84,17 @@ import {
   MITRAL_SECTORS,
   mitralWarpPoint,
   takeMitralRing,
+  takeTricuspidRing,
   takeValvePlane,
+  TRICUSPID_FADE_CM,
+  tricuspidWarpPoint,
   type AorticWarp,
   type MitralWarp,
+  type TricuspidWarp,
 } from './volume/volumeWarps';
 import { fitCtLeftAtrialShoulder } from './volume/leftAtrialShoulder';
 
-export type { AorticWarp, LabelVolume, LabelVolumeHeader, MitralWarp };
+export type { AorticWarp, LabelVolume, LabelVolumeHeader, MitralWarp, TricuspidWarp };
 export {
   analyticAtrialVolumes,
   AORTIC_CUSP_REACH_CM,
@@ -111,6 +116,7 @@ export {
   LABELS,
   LEAFLETS,
   LEFT_HOSTS,
+  RIGHT_HOSTS,
   MITRAL_ANNULUS_MM,
   MITRAL_FADE_CM,
   MITRAL_SECTORS,
@@ -120,6 +126,8 @@ export {
   SEPTUM_GAP_MM,
   SEPTUM_MM,
   TRICUSPID_ANNULUS_MM,
+  TRICUSPID_FADE_CM,
+  tricuspidWarpPoint,
   TRUNK_BLOOD,
 };
 
@@ -309,6 +317,8 @@ export interface MotionParams {
   rvCollapse: number;
   septalShiftCm: number;
   rvRatio: number;
+  /** Lateral pericardial tamponade swing (cm; active on TC 4D, 0 on legacy Rodero). */
+  swingX?: number;
 }
 
 /** A point carried back to end diastole, in the anatomical frame (cm), and the twist (rad) that carried it. */
@@ -326,6 +336,8 @@ export interface VolumeHeart {
   /** Fitted end-diastolic LA blood centroid in heart coordinates (cm). */
   leftAtrialCentre: V3;
   rightAtrialCentre: V3;
+  /** True when this CT heart swings laterally with `pose.swingX` (tamponade coherence on TC 4D). */
+  swings?: boolean;
   /** Native end-diastolic tricuspid valve centre in heart coordinates (cm). */
   tricuspidCentre: V3;
   /** Translation from the analytic caval insertion to the blood interface in the registered CT, cm. */
@@ -371,6 +383,8 @@ export interface VolumeHeart {
   pulmonaryWarp(pose: HeartPose): AorticWarp | null;
   /** The map of the left heart onto the analytic mitral apparatus at `pose` (decision 374); null without an annulus. */
   mitralWarp(pose: HeartPose): MitralWarp | null;
+  /** The map of the right heart onto the analytic tricuspid apparatus at `pose` (Ronda 80); null on legacy Rodero. */
+  tricuspidWarp(pose: HeartPose): TricuspidWarp | null;
   /** Project a physical point on the analytic leaflet into the displayed, moving CT apparatus. */
   mitralImagingPoint(pose: HeartPose, point: V3): V3;
 }
@@ -450,9 +464,9 @@ export function volumeHeart(
     fitCtRightVentricle(h0, label, k, heart.anatomy.rv.basalDiameterCm, heart.anatomy.rv.lengthCm);
     const target = analyticAtrialVolumes(heart, endDiastole, true);
     const septum = ctAtrialSeptumDistance(h0, label, 30);
-    fitCtAtrium(h0, label, k, target.la, 'la', septum);
+    fitCtAtrium(h0, label, k, target.la, 'la', septum, remodelLv);
     markCtRightAppendage(h0, label);
-    fitCtAtrium(h0, label, k, target.ra, 'ra', septum);
+    fitCtAtrium(h0, label, k, target.ra, 'ra', septum, remodelLv);
     motionLabels = fitCtLeftAtrialShoulder(h0, label);
     // Backscatter follows the fitted shared wall, its septal-roof insertion, and terminal
     // atrial muscle bordering the pulmonary venous inlets so A4C walls stay continuous at
@@ -487,9 +501,10 @@ export function volumeHeart(
       const weight = Math.min(1, native + 0.9 * fromHinge * nearInsertion + 0.75 * distalMuscle + mural);
       ctSeptalWeight[v] = Math.round(255 * weight);
     }
-  });
+  }, remodelLv);
   const annularCalcium = MITRAL_ANNULUS_CALCIUM_SHARE * heart.anatomy.mitral.calcification;
-  const mitralRing = takeMitralRing(h, label, M, F, k, endDiastole);
+  const mitralRing = takeMitralRing(h, label, M, F, k, endDiastole, remodelLv);
+  const tricuspidRing = remodelLv ? takeTricuspidRing(h, label, M, F, k) : null;
   const dims = h.dims;
   const [nx, ny, nz] = dims;
   const vox = h.voxelMm;
@@ -1007,6 +1022,7 @@ export function volumeHeart(
       raCollapse: pose.raCollapse,
       rvCollapse: pose.rvCollapse,
       septalShiftCm: pose.septalShiftCm,
+      ...(remodelLv ? { swingX: pose.swingX } : {}),
     };
   };
   const backward = (
@@ -1256,13 +1272,14 @@ export function volumeHeart(
   // Invert the material map of this pose at a landmark measured in the reference CT.
   const displayedPoints = (pose: HeartPose) => {
     const back = toReference(pose, endDiastole);
+    const sx = remodelLv ? pose.swingX : 0;
     const local: V3 = [0, 0, 0],
       hp: V3 = [0, 0, 0];
     const ref: ReferencePoint = { x: 0, y: 0, z: 0, twist: 0 };
     return (target: V3): V3 | null => {
-      const p: V3 = [...target];
+      const p: V3 = [target[0] + sx, target[1], target[2]];
       for (let k = 0; k < 32; k++) {
-        toAnat(...p, local);
+        toAnat(p[0] - sx, p[1], p[2], local);
         back(...local, ref);
         toHeartPoint(ref, hp);
         const dx = target[0] - hp[0],
@@ -1334,15 +1351,18 @@ export function volumeHeart(
     const continuation = hasRegisteredAorta ? registered : options.apparatus?.aorta;
     const pWarp = options.apparatus ? pulmonaryWarp(options.apparatus) : null;
     const mWarp = options.apparatus ? mitralWarp(options.apparatus) : null;
+    const tWarp = options.apparatus ? tricuspidWarp(options.apparatus) : null;
+    const swingX = motion?.swingX ?? (remodelLv ? (options.apparatus?.swingX ?? 0) : 0);
     const mq: V3 = [0, 0, 0];
     const envelope = options.apparatus?.effusion ? anchorsCached(heart) : null;
     const sac = envelope?.parietal;
     return (hx, hy, hz, q) => {
-      let rx = hx,
+      const hxBody = hx - swingX;
+      let rx = hxBody,
         ry = hy,
         rz = hz;
       if (back) {
-        toAnat(hx, hy, hz, cur);
+        toAnat(hxBody, hy, hz, cur);
         back(cur[0], cur[1], cur[2], ref);
         toHeartPoint(ref, refH);
         rx = refH[0];
@@ -1466,11 +1486,13 @@ export function volumeHeart(
               leafletBack(...cur, ref);
               toHeartPoint(ref, refH);
             } else {
-              refH[0] = hx;
+              refH[0] = hxBody;
               refH[1] = hy;
               refH[2] = hz;
             }
             mitralWarpPoint(mWarp, ...refH, hx, hy, hz, mq);
+          } else if (!aortic && !pulmonary && tWarp && RIGHT_HOSTS.has(l)) {
+            tricuspidWarpPoint(tWarp, rx, ry, rz, hx, hy, hz, mq);
           } else {
             mq[0] = hx;
             mq[1] = hy;
@@ -1512,7 +1534,7 @@ export function volumeHeart(
       q.structure = lab ? lab[1] : Structure.EpicardialFat;
       // The CT supplies the fibrous ring itself. The case supplies its mineral content.
       if (q.structure === Structure.MitralAnnulus) q.extraReflect = annularCalcium;
-      if (l === 3) q.ctSeptalWeight = ctSeptalWeight[v]! / 255;
+      if (l === 3 || l === 4) q.ctSeptalWeight = ctSeptalWeight[v]! / 255;
       if (l === 1) {
         // the LV wall by its sector around the long axis, the apex beyond 85 % of the length
         const phi = Math.atan2(ay, ax);
@@ -1544,14 +1566,15 @@ export function volumeHeart(
       }
       let dIfMm = dIf[v]!;
       const mn = meshNormal(i, j, kk);
-      if (subVoxelSdf && dIfMm <= 1.6 * vox) {
+      if (subVoxelSdf && dIfMm <= 2.1 * vox) {
         const mLen = Math.hypot(mn[0], mn[1], mn[2]);
         if (mLen > 1e-6) {
           // Sub-voxel tangent-plane distance removes the 0.5*vox discrete floor that collapsed
-          // HIGH-tier and Write-Zoom specular highlights (exact C0 continuity across layers 0 & 1).
+          // HIGH-tier and Write-Zoom specular highlights, fading smoothly across oblique layer-1 walls.
           const proj =
             ((fi - (i + 0.5)) * mn[0] + (fj - (j + 0.5)) * mn[1] + (fk - (kk + 0.5)) * mn[2]) / mLen;
-          dIfMm = Math.max(0, dIfMm + (dIfMm <= vox ? -vox * proj : vox * proj));
+          const fade = 1 - smoothstep(1.5 * vox, 2.1 * vox, dIfMm);
+          dIfMm = Math.max(0, dIfMm + fade * (dIfMm <= vox ? -vox * proj : vox * proj));
         }
       }
       q.sdf = -dIfMm * k;
@@ -1741,9 +1764,10 @@ export function volumeHeart(
   const aorticWarp = (pose: HeartPose): AorticWarp | null => {
     if (!aorticPlane) return null;
     const A = anchorsCached(heart);
+    const sx = remodelLv ? pose.swingX : 0;
     return semilunarWarp(
       aorticPlane,
-      [A.avCenter.x, A.avCenter.y, A.avCenter.z + pose.zAnn * ROOT_EXCURSION],
+      [A.avCenter.x + sx, A.avCenter.y, A.avCenter.z + pose.zAnn * ROOT_EXCURSION],
       [A.avAxis.x, A.avAxis.y, A.avAxis.z],
       rootRadiusAt(pose.valves.root, 0, 0),
     );
@@ -1809,10 +1833,11 @@ export function volumeHeart(
     const scale = Math.hypot(m[0]!, m[1]!, m[2]!);
     if (!(scale > 0)) return null;
     const current = displayedPoints(pose);
-    // The cusp classifier subtracts swingX after applying the CT-to-valve similarity.
-    // Undo the corresponding translation and uniform scale on the native root axis.
+    // The cusp classifier subtracts swingX after applying the CT-to-valve similarity;
+    // when remodelLv is active, aorticWarp already adds swingX so the axis stays centered.
+    const swingUndo = remodelLv ? 0 : pose.swingX;
     const at = (t: number) => current([0, 1, 2].map(i =>
-      centre[i]! + axis[i]! * t / scale + m[i]! * pose.swingX / (scale * scale),
+      centre[i]! + axis[i]! * t / scale + m[i]! * swingUndo / (scale * scale),
     ) as V3);
     const tip = at(tipHeightCm), below = at(tipHeightCm - 0.35);
     if (!tip || !below) return null;
@@ -1822,10 +1847,11 @@ export function volumeHeart(
   const pulmonaryWarp = (pose: HeartPose): AorticWarp | null => {
     if (!pulmonaryPlane) return null;
     const A = anchorsCached(heart);
+    const sx = remodelLv ? pose.swingX : 0;
     const pvR = pose.valves.pvHalf / (Math.sin(Math.PI / 3) * 0.95);
     return semilunarWarp(
       pulmonaryPlane,
-      [A.rvotB.x, A.rvotB.y, A.rvotB.z + pose.pvZ],
+      [A.rvotB.x + sx, A.rvotB.y, A.rvotB.z + pose.pvZ],
       [A.paDir.x, A.paDir.y, A.paDir.z],
       pvR,
     );
@@ -1888,18 +1914,32 @@ export function volumeHeart(
       nativeZ += sectors[4 * t + 1]!;
       analyticZ += sectors[4 * t + 3]!;
     }
+    const sx = remodelLv ? pose.swingX : 0;
     return {
       sectors,
-      centre: [mitralRing.cx, mitralRing.cy, mv.cx, mv.cy],
+      centre: [mitralRing.cx, mitralRing.cy, mv.cx + sx, mv.cy],
       centreHeights: [nativeZ / MITRAL_SECTORS, analyticZ / MITRAL_SECTORS],
+    };
+  };
+
+  const tricuspidWarp = (pose: HeartPose): TricuspidWarp | null => {
+    if (!tricuspidRing) return null;
+    const tv = pose.valves.tv;
+    const A = anchorsCached(heart);
+    const sx = remodelLv ? pose.swingX : 0;
+    return {
+      ctCentre: tricuspidRing.centre,
+      anCentre: [tv.cx + sx, tv.cy, A.tvCenter.z + pose.tvZ],
+      scale: Math.max(0.72, Math.min(1.38, tv.R / tricuspidRing.radius)),
     };
   };
 
   const mitralImagingPoint = (pose: HeartPose, point: V3): V3 => {
     const warp = mitralWarp(pose);
     if (!warp) return point;
+    const sx = remodelLv ? pose.swingX : 0;
     const back = backward(motionParams(pose, endDiastole), true),
-      cur: V3 = [...point],
+      cur: V3 = [point[0], point[1], point[2]],
       local: V3 = [0, 0, 0],
       refH: V3 = [0, 0, 0],
       mapped: V3 = [0, 0, 0];
@@ -1907,7 +1947,7 @@ export function volumeHeart(
     // The CT-to-leaflet radial scale varies around the native ring. Backtrack
     // when the trial step crosses the solution on the narrow posterior side.
     const residual = (p: V3): V3 => {
-      toAnat(...p, local);
+      toAnat(p[0] - sx, p[1], p[2], local);
       back(...local, ref);
       toHeartPoint(ref, refH);
       mitralWarpPoint(warp, ...refH, ...p, mapped);
@@ -1951,6 +1991,7 @@ export function volumeHeart(
     cmPerMm: k,
     leftAtrialCentre: chamberCentre(atria[0]!),
     rightAtrialCentre: chamberCentre(atria[1]!),
+    swings: remodelLv,
     tricuspidCentre,
     ivcOffset,
     crux,
@@ -1959,6 +2000,7 @@ export function volumeHeart(
     aorticContinuation,
     pulmonaryWarp,
     mitralWarp,
+    tricuspidWarp,
     mitralImagingPoint,
     lvotSection,
   };
