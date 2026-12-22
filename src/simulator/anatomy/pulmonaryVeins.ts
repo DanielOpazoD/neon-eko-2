@@ -15,7 +15,7 @@ export const PV_LEFT_SUP_T = 0.0;
 export const PV_LEFT_INF_T = 0.2;
 export const PV_RIGHT_T = 0.5;
 /** Minimum x offset (cm) of right pulmonary vein ostia relative to the interatrial septal face. */
-export const PV_RIGHT_IAS_MIN_OFFSET_CM = -0.08;
+export const PV_RIGHT_IAS_MIN_OFFSET_CM = 0.0;
 /**
  * Clamps a right pulmonary vein's ostial x coordinate so dilated atria never place the ostium deep inside
  * the interatrial septum or right atrium while keeping the right superior PV visible in apical four-chamber.

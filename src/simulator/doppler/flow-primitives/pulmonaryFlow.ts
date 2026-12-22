@@ -391,10 +391,11 @@ export function samplePulmonaryRegurgitation(
   const qy = dy - uy * along;
   const qz = dz - uz * along;
   const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
-  const r0 = 0.11 + 0.16 * phSev;
+  const rvotScale = 1 + 1.3 * (A.rvotR / 1.1 - 1);
+  const r0 = (0.11 + 0.16 * phSev) * rvotScale;
 
   if (along >= 0 && allowJet) {
-    const spreadSlope = 0.17 + 0.1 * phSev;
+    const spreadSlope = (0.17 + 0.1 * phSev) * rvotScale;
     const Rj = r0 + along * spreadSlope;
     const rHalf = 0.84 * Rj;
     if (rho < jetReach(rHalf, along, FAST_JET_SHEAR)) {

@@ -61,7 +61,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   const rvTmp = c.rvSdf;
   rvCrescent(m, hp, A, x, y, z, az, rvTmp);
   const dRv = rvTmp[0]!;
-  const dRvU = smin(dRv, rvInflowSdf(x, y, z, V.tv, hp.tvZ, rvTmp[2]!), 0.3);
+  const dRvU = smin(dRv, rvInflowSdf(x, y, z, V.tv, hp.tvZ, rvTmp[2]!, !m.atrialVolumeReference), 0.3);
   const fw = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, s);
   const sEff = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, s) * A.rvRadialScale;
   const kB = rvOutflowScale(s);
@@ -75,44 +75,47 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   // anchored to the fibrous pulmonary annulus and trunk.
   const pvZ = hp.pvZ;
   const zo = z - pvZ;
-  const dRvot = Math.min(
-    sdRoundCone(
-      x,
-      y,
-      zo,
-      A.rvotA.x * cA,
-      A.rvotA.y * cA,
-      A.rvotA.z,
-      A.rvotM.x * cM,
-      A.rvotM.y * cM,
-      A.rvotM.z,
-      A.rvotRa * kA,
-      A.rvotRm * kM,
-    ),
-    sdRoundCone(
-      x,
-      y,
-      zo,
-      A.rvotM.x * cM,
-      A.rvotM.y * cM,
-      A.rvotM.z,
-      A.rvotB.x,
-      A.rvotB.y,
-      A.rvotB.z,
-      A.rvotRm * kM,
-      A.rvotR * kB,
-    ),
+  const dRvotA = sdRoundCone(
+    x,
+    y,
+    zo,
+    A.rvotA.x * cA,
+    A.rvotA.y * cA,
+    A.rvotA.z,
+    A.rvotM.x * cM,
+    A.rvotM.y * cM,
+    A.rvotM.z,
+    A.rvotRa * kA,
+    A.rvotRm * kM,
   );
+  const dRvotB = sdRoundCone(
+    x,
+    y,
+    zo,
+    A.rvotM.x * cM,
+    A.rvotM.y * cM,
+    A.rvotM.z,
+    A.rvotB.x,
+    A.rvotB.y,
+    A.rvotB.z,
+    A.rvotRm * kM,
+    A.rvotR * kB,
+  );
+  const dRvot = m.atrialVolumeReference ? Math.min(dRvotA, dRvotB) : smin(dRvotA, dRvotB, 0.06);
   // pulmonary trunk from the valve to the bifurcation; right branch behind the ascending aorta, left branch
   const dTrunk = pulmonaryTrunkDistance(A, pvZ, x, y, z);
   const vx = x - A.rvotB.x,
     vy = y - A.rvotB.y,
     vz = zo - A.rvotB.z;
+  const dCavRv = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
+  // the pericardium wraps the wall drawn around this cavity: with the crescent and the inflow alone, the wall of the
+  // outflow tract, which descends with the base, stood out of the sac in end-systole
+  rvTmp[0] = dCavRv;
   if (dTrunk < 0) {
     setSample(out, Tissue.Blood, dTrunk, vx, vy, vz, x, y, z, 0, Structure.PulmonaryArtery);
     return true;
   }
-  if (dTrunk < PA_WALL_CM && dRvot > 0 && dRvU > 0) {
+  if (dTrunk < PA_WALL_CM && dRvot > 0 && dRvU > 0 && (m.atrialVolumeReference || dCavRv > 0)) {
     setSample(
       out,
       Tissue.VesselWall,
@@ -131,10 +134,6 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   // tricuspid inflow: the RV cavity and its wall reach the whole annulus. The crescent is closed at the tricuspid
   // plane, so its wall ran as a floor 0.5-1.5 cm thick across the orifice, and in systole its free wall pulled in
   // while the annulus stayed put: the lateral hinge sat outside the heart in 6-10 of 10 frames of eleven cases.
-  const dCavRv = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
-  // the pericardium wraps the wall drawn around this cavity: with the crescent and the inflow alone, the wall of the
-  // outflow tract, which descends with the base, stood out of the sac in end-systole
-  rvTmp[0] = dCavRv;
   if (dCavRv < 0) {
     const sc3 = 1 - 0.3 * s;
     let rvTrab = false;
@@ -171,7 +170,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     // outflow tract stands the muscular fold that parts the tricuspid orifice from the pulmonary one (Ho and
     // Nihoyannopoulos, Heart 2006). The smooth union of decision 214 joined them: right atrial blood against the
     // infundibulum's over 0.2-1.4 cm² in every case. The column keeps a free wall's thickness from the outflow tract.
-    const zAnnulus = A.tvCenter.z + hp.tvZ + skirtOffsetAt(V.tv, x, y);
+    const zAnnulus = A.tvCenter.z + hp.tvZ + skirtOffsetAt(V.tv, x, y, !m.atrialVolumeReference);
     if (dRvot >= dRvU && dRv >= 0 && z <= zAnnulus && dRvot < fw) {
       setSample(
         out,
@@ -214,9 +213,15 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   if (dCavRv < fw) {
     // the free wall ends at its tricuspid hinge (decision 367), as the left ventricle's ends at its mitral one (decision
     // 327): above the annulus, around the ring and clear of the outflow tract, the atrium and the groove take its place
-    const zHingeT = A.tvCenter.z + hp.tvZ + skirtOffsetAt(V.tv, x, y) - LV_WALL_BASAL_OVERHANG_CM;
+    const zHingeT = A.tvCenter.z + hp.tvZ + skirtOffsetAt(V.tv, x, y, !m.atrialVolumeReference) - LV_WALL_BASAL_OVERHANG_CM;
     const ring = Math.hypot(x - V.tv.cx, y - V.tv.cy) - V.tv.R;
-    if (z < zHingeT && dRvot >= fw && ring > -RV_HINGE_INNER_CM && ring < RV_HINGE_REACH_CM)
+    if (
+      z < zHingeT &&
+      dRvot >= (m.atrialVolumeReference ? fw : fw + 0.35) &&
+      ring > -RV_HINGE_INNER_CM &&
+      ring < RV_HINGE_REACH_CM &&
+      (m.atrialVolumeReference || y <= V.tv.cy + 1.8)
+    )
       return false;
     const rr = Math.hypot(x, y) || 1;
     setSample(

@@ -219,7 +219,7 @@ export function buildFlowParams(
     avAreaCm2: c.hemodynamics.avEffectiveAreaCm2,
     mvAreaCm2: tables.mvEffectiveAreaCm2,
     tvAreaCm2: tables.tvEffectiveAreaCm2,
-    rvotAreaCm2: Math.PI * 1.1 * 1.1,
+    rvotAreaCm2: Math.PI * A.rvotR * A.rvotR,
     trVmaxMps: tr,
     paspMmHg: c.hemodynamics.paspMmHg,
     rapMmHg: c.hemodynamics.rapMmHg,

@@ -464,7 +464,7 @@ function frames(): Frame[] {
           uNoise,
           lvProfileG: (zeta) => lvProfileG(heart.lv.shape, zeta as number),
           lvProfileDG: (zeta) => lvProfileDG(heart.lv.shape, zeta as number),
-          tvOffsetAt: (q) => skirtOffsetAt(tv, (q as number[])[0]!, (q as number[])[1]!),
+          tvOffsetAt: (q) => skirtOffsetAt(tv, (q as number[])[0]!, (q as number[])[1]!, !heart.atrialVolumeReference),
           tvInflowSdf: (p) => tvInflowSdf((p as number[])[0]!, (p as number[])[1]!, (p as number[])[2]!, tv, pose.tvZ),
         },
       });
@@ -519,7 +519,7 @@ const FRAME_ORIGINALS: Record<string, (f: Frame) => Original | null> = {
     trunkFrontDistance(heart, A, x!, y!, z!, dPaEpi),
   parietalSacDistance: ({ A }) =>
     A.parietal ? (x: number, y: number, z: number) => parietalSacDistance(A.parietal!, x, y, z) : null,
-  tvOffsetAt: ({ pose }) => ([x, y]: number[]) => skirtOffsetAt(pose.valves.tv, x!, y!),
+  tvOffsetAt: ({ heart, pose }) => ([x, y]: number[]) => skirtOffsetAt(pose.valves.tv, x!, y!, !heart.atrialVolumeReference),
   tvInflowSdf: ({ pose }) => ([x, y, z]: number[]) => tvInflowSdf(x!, y!, z!, pose.valves.tv, pose.tvZ),
 };
 /**

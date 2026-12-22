@@ -112,8 +112,9 @@ export function rvInflowSdf(
   tv: SkirtDesc,
   tvZ: number,
   rOut: number,
+  smooth = false,
 ): number {
-  const h = z - (tv.cz + skirtOffsetAt(tv, x, y));
+  const h = z - (tv.cz + skirtOffsetAt(tv, x, y, smooth));
   return Math.max(tvInflowSdf(x, y, z, tv, tvZ), Math.hypot(x, y) - rOut - rvInflowSlack(h));
 }
 
@@ -189,7 +190,12 @@ export function rvRadii(
   // the LV epicardium as the classifier draws it: a wall that withholds its excursion (lvRegionalMotion) keeps its
   // endocardium out and its thickness, and the crescent rests on it instead of reaching into it
   const motion = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, az, levelFrac) : 1;
-  const radialFactor = lvRadialOffsetFactor(sh, prof, az, z);
+  const radialFactor = lvRadialOffsetFactor(
+    sh,
+    prof,
+    az,
+    m.atrialVolumeReference ? z : Math.max(z, zAnn - 0.09 * lengthNow),
+  );
   const rCav =
     lvCavityRadius(sh, prof, az, z) +
     regionalCavityOffset(m.lv, prof.rMax, az, levelFrac, motion) * radialFactor;
@@ -314,7 +320,7 @@ export function rvCrescent(
       res[2] = rIn;
       return;
     }
-    const tvOff = skirtOffsetAt(hp.valves.tv, x, y);
+    const tvOff = skirtOffsetAt(hp.valves.tv, x, y, !m.atrialVolumeReference);
     const apicalTaper =
       z > 0.25 * L ? 0.12 * Math.min(1, (z - 0.25 * L) / (0.35 * L)) ** 2 : 0;
     const dAng = isA ? dAngA : dAngP;
@@ -332,7 +338,7 @@ export function rvCrescent(
     res[2] = rIn;
     return;
   }
-  const offTv = skirtOffsetAt(hp.valves.tv, x, y);
+  const offTv = skirtOffsetAt(hp.valves.tv, x, y, !m.atrialVolumeReference);
   let zBase: number;
   if (m.atrialVolumeReference) {
     zBase =

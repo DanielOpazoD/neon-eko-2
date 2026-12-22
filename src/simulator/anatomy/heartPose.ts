@@ -592,11 +592,11 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       let d = 1e3;
       const u = rvRad[1]!;
       if (u > 0 && u < 1) {
-        const zBase = rvFloorZ(A.tvCenter.z, tvZ, pvZ, u, skirtOffsetAt(tv, px, py));
+        const zBase = rvFloorZ(A.tvCenter.z, tvZ, pvZ, u, skirtOffsetAt(tv, px, py, !m.atrialVolumeReference));
         const r = Math.hypot(px, py);
         d = Math.max(rvRad[0]! - r, r - rvRad[2]!, zBase - pz, pz - A.rvApexFrac * m.lv.lengthCm);
       }
-      return smin(d, rvInflowSdf(px, py, pz, tv, tvZ, rvRad[2]!), 0.3);
+      return smin(d, rvInflowSdf(px, py, pz, tv, tvZ, rvRad[2]!, !m.atrialVolumeReference), 0.3);
     };
     // zones first (the saddle and the inflow column refer to zone 0), then each open profile fitted
     for (const [phi, halfSpan, lenFrac, opened] of zoneDefs)

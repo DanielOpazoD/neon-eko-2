@@ -89,9 +89,17 @@ export function skirtOffset(k: SkirtDesc, phi: number): number {
   return annulusOffset(phi, k.saddlePhi, k.saddle, k.tiltC, k.tiltS, k.lift);
 }
 
-/** The annulus offset above a heart-frame point, by its azimuth around the annulus centre. */
-export function skirtOffsetAt(k: SkirtDesc, x: number, y: number): number {
-  return skirtOffset(k, fastAtan2(y - k.cy, x - k.cx));
+/**
+ * The annulus offset above a heart-frame point, by its azimuth around the annulus centre.
+ * When `smooth` is true (analytic hearts), attenuates smoothly to 0 at the orifice centre to eliminate the polar cliff.
+ */
+export function skirtOffsetAt(k: SkirtDesc, x: number, y: number, smooth = false): number {
+  const dx = x - k.cx,
+    dy = y - k.cy;
+  const off = skirtOffset(k, fastAtan2(dy, dx));
+  if (!smooth) return off;
+  const rho = Math.hypot(dx, dy);
+  return off * Math.min(1, rho / Math.max(0.1, 0.35 * k.R));
 }
 
 /**

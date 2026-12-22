@@ -11,6 +11,8 @@ import {
   LAA_BASE_Y_FRAC,
   LAA_TIP_DX_FRAC,
   LAA_TIP_DY_CM,
+  LAA_TIP_DY_ANALYTIC_CM,
+  RAA_TIP_FROM_AV_REF,
   leftAppendageDistance,
   rightAppendageLumen,
 } from '../atrialAppendages';
@@ -19,6 +21,7 @@ export {
   RAA_BASE_R_CM,
   RAA_BASE_R_REF_CM,
   RAA_TIP_FROM_AV,
+  RAA_TIP_FROM_AV_REF,
   RAA_TIP_R_CM,
   RAA_TIP_R_REF_CM,
 } from '../atrialAppendages';
@@ -195,6 +198,7 @@ export function leftAtrialMouthLumen(
     x,
     y,
     z,
+    Boolean(c.m.atrialVolumeReference),
   );
   const g = c.veinSeg;
   for (let i = 0; i < 24; i += 6) {
@@ -435,7 +439,7 @@ export function classifyAtrialVessels(
   {
     const lob =
       0.12 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
-    const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z);
+    const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z, Boolean(m.atrialVolumeReference));
     if (dApp < LAA_WALL_CM) {
       const ax0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
       const ay0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
@@ -447,7 +451,7 @@ export function classifyAtrialVessels(
         ay0,
         czL + 0.4,
         ax0 + lr.x * LAA_TIP_DX_FRAC,
-        ay0 + LAA_TIP_DY_CM,
+        ay0 + (m.atrialVolumeReference ? LAA_TIP_DY_CM : LAA_TIP_DY_ANALYTIC_CM),
         czL + 0.9,
         0,
         1,
