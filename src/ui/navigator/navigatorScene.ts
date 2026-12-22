@@ -46,16 +46,18 @@ import {
   createCameraRig,
   narrowPanelFovDeg,
   navigatorState,
+  projectAnatomicalTriad,
+  type CameraPreset,
   type NavigatorCameraState,
   type NavigatorZoom,
 } from './navigatorCamera';
-import { createHeartMeshes, orientCutPlane } from './navigatorHeart';
+import { createHeartMeshes, orientCutPlane, orientSlabPlanes } from './navigatorHeart';
 import { attachNavigatorInput, type DragAction } from './navigatorInput';
 import { buildProbe, placeProbeAndFan } from './navigatorProbe';
 import { createReviewMarkers } from './navigatorReview';
 import { anteriorLiftAt, intercostalLabel } from './thoraxClearance';
 
-export { narrowPanelFovDeg, type NavigatorZoom };
+export { narrowPanelFovDeg, type CameraPreset, type NavigatorZoom };
 
 export interface NavigatorSceneOptions {
   heartAnatomy: AnatomyChoice;
@@ -278,7 +280,9 @@ export function mountNavigatorScene(
   // 16 cardiac phases (~19 Hz geometric beat): fluid contraction while staying fast via thoracic-aorta reuse; asked for
   // coarse to fine so the heart beats (in steps) after the first few instead of waiting for all 16
   const MESH_PHASES = MESH_PHASE_ORDER.map((i) => i / MESH_PHASE_ORDER.length);
-  const heart = createHeartMeshes(scene, cutPlane, MESH_PHASES.length);
+  const slabPlanes = { front: new THREE.Plane(), back: new THREE.Plane() };
+  const heart = createHeartMeshes(scene, cutPlane, MESH_PHASES.length, slabPlanes);
+  let hoveredGroup: string | null = null;
   const meshWorker = new Worker(new URL('../../workers/heartMesh.worker.ts', import.meta.url), {
     type: 'module',
   });
@@ -385,8 +389,70 @@ export function mountNavigatorScene(
     probe,
     heart,
     cutPlane,
+    slabPlanes,
+    onHeartGroupHover: (gid) => {
+      if (hoveredGroup !== gid) {
+        hoveredGroup = gid;
+        dirty = true;
+      }
+    },
     body: () => ({ thorax, heartFrame, skin, skeleton, ghost }),
   });
+
+  // Mini 3-axis anatomical compass triad (Izquierda / Superior / Anterior) synced with camera orientation
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const triadWrap = document.createElement('div');
+  triadWrap.className = 'nav-triad';
+  triadWrap.setAttribute('aria-hidden', 'true');
+  const triadSvg = document.createElementNS(SVG_NS, 'svg');
+  triadSvg.setAttribute('viewBox', '0 0 48 48');
+  triadSvg.setAttribute('width', '46');
+  triadSvg.setAttribute('height', '46');
+  const triadSlots = [0, 1, 2].map(() => {
+    const line = document.createElementNS(SVG_NS, 'line');
+    line.setAttribute('x1', '24');
+    line.setAttribute('y1', '24');
+    line.setAttribute('stroke-width', '1.6');
+    line.setAttribute('stroke-linecap', 'round');
+    const dot = document.createElementNS(SVG_NS, 'circle');
+    dot.setAttribute('r', '2');
+    const lbl = document.createElementNS(SVG_NS, 'text');
+    lbl.setAttribute('text-anchor', 'middle');
+    lbl.setAttribute('dominant-baseline', 'central');
+    lbl.setAttribute('font-size', '8.5');
+    lbl.setAttribute('font-weight', '700');
+    triadSvg.append(line, dot, lbl);
+    return { line, dot, lbl };
+  });
+  triadWrap.appendChild(triadSvg);
+  el.appendChild(triadWrap);
+  const syncTriad = () => {
+    const axes = projectAnatomicalTriad(camera);
+    const len = 13.5;
+    const lblLen = 19.5;
+    for (let i = 0; i < 3; i++) {
+      const a = axes[i]!;
+      const slot = triadSlots[i]!;
+      const alpha = a.depth < -0.15 ? '0.45' : '0.92';
+      const tx = 24 + a.dx * len;
+      const ty = 24 + a.dy * len;
+      const lx = 24 + a.dx * lblLen;
+      const ly = 24 + a.dy * lblLen;
+      slot.line.setAttribute('x2', tx.toFixed(1));
+      slot.line.setAttribute('y2', ty.toFixed(1));
+      slot.line.setAttribute('stroke', a.color);
+      slot.line.setAttribute('opacity', alpha);
+      slot.dot.setAttribute('cx', tx.toFixed(1));
+      slot.dot.setAttribute('cy', ty.toFixed(1));
+      slot.dot.setAttribute('fill', a.color);
+      slot.dot.setAttribute('opacity', alpha);
+      slot.lbl.setAttribute('x', lx.toFixed(1));
+      slot.lbl.setAttribute('y', ly.toFixed(1));
+      slot.lbl.setAttribute('fill', a.color);
+      slot.lbl.setAttribute('opacity', alpha);
+      if (slot.lbl.textContent !== a.id) slot.lbl.textContent = a.id;
+    }
+  };
 
   let lastW = 0;
   let lastH = 0;
@@ -466,6 +532,10 @@ export function mountNavigatorScene(
     if (sx + bw > dialSafeLeft && sy + bh > dialSafeTop) {
       if (dialSafeLeft - bw - 6 >= padX) sx = dialSafeLeft - bw - 6;
       else sy = Math.max(topSafeY, dialSafeTop - bh - 4);
+    }
+    // Avoid overlapping the bottom-left anatomical compass triad
+    if (sx < 58 && sy + bh > lastH - 58) {
+      sy = Math.max(topSafeY, lastH - 60 - bh);
     }
     badge.style.transform = `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`;
     return true;
@@ -579,6 +649,7 @@ export function mountNavigatorScene(
       st.settings.sectorDeg,
     );
     orientCutPlane(cutPlane, beam, camera.position);
+    orientSlabPlanes(slabPlanes.front, slabPlanes.back, cutPlane);
 
     const heartVisible = anatomy && (layers.heart || layers.chambers || layers.vessels);
     heart.update({
@@ -594,6 +665,7 @@ export function mountNavigatorScene(
         hovered: useSegmentHover.getState().id,
       },
       structure: useStructureHover.getState().id,
+      hoveredGroup,
     });
     if (ghost) ghost.visible = anatomy && phasesReady === 0;
     axisGroup.visible = layers.axes;
@@ -637,6 +709,7 @@ export function mountNavigatorScene(
       .join(' ');
     if (el.dataset['drawn'] !== drawn) el.dataset['drawn'] = drawn;
     renderer.render(scene, camera);
+    syncTriad();
     // the intercostal tag follows «Ayudas de vista» like the θ badge, and is off in the exam
     const eic = intercostalTagOn(st) ? intercostalLabel(thorax, st.probe.u, st.probe.v) : null;
     syncWindowBadges(layers.windows && anatomy, eic, visualProbePos);
@@ -677,6 +750,7 @@ export function mountNavigatorScene(
     pmrem?.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
+    if (triadWrap.parentElement === el) el.removeChild(triadWrap);
     if (badgeLayer.parentElement === el) el.removeChild(badgeLayer);
     el.removeChild(renderer.domElement);
   };

@@ -3,12 +3,48 @@ import { useHudStore, useSimStore } from '@/app/store';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 
+/** Standard anatomical camera presets around the heart in torso coordinates (+X left, +Y superior, +Z anterior). */
+export type CameraPreset = 'anterior' | 'posterior' | 'left' | 'right' | 'superior';
+
 /** What the navigator's scene controls the component holds: the camera's zoom and framing. */
 export interface NavigatorZoom {
   zoomBy: (f: number) => void;
   center: () => void;
   overview: () => void;
   plane: () => void;
+  preset: (view: CameraPreset) => void;
+}
+
+export interface TriadAxisProjection {
+  id: 'I' | 'S' | 'A';
+  color: string;
+  /** Normalized screen-space vector (+x right, +y down) and view-space z (+z toward viewer). */
+  dx: number;
+  dy: number;
+  depth: number;
+}
+
+const TRIAD_AXES: readonly { id: 'I' | 'S' | 'A'; color: string; x: number; y: number; z: number }[] = [
+  { id: 'I', color: '#f87171', x: 1, y: 0, z: 0 }, // +X patient left (Izquierda)
+  { id: 'S', color: '#4ade80', x: 0, y: 1, z: 0 }, // +Y cranial (Superior)
+  { id: 'A', color: '#60a5fa', x: 0, y: 0, z: 1 }, // +Z ventral (Anterior)
+];
+
+/**
+ * Projects the patient anatomical basis (+X Izquierda, +Y Superior, +Z Anterior) into the camera's 2D screen
+ * orientation, sorted back-to-front by view depth for crisp 3-axis compass triad rendering.
+ */
+export function projectAnatomicalTriad(camera: THREE.Camera): TriadAxisProjection[] {
+  camera.updateMatrixWorld();
+  const e = camera.matrixWorldInverse.elements;
+  const out: TriadAxisProjection[] = TRIAD_AXES.map((a) => {
+    const vx = e[0]! * a.x + e[4]! * a.y + e[8]! * a.z;
+    const vy = e[1]! * a.x + e[5]! * a.y + e[9]! * a.z;
+    const vz = e[2]! * a.x + e[6]! * a.y + e[10]! * a.z;
+    return { id: a.id, color: a.color, dx: vx, dy: -vy, depth: vz };
+  });
+  out.sort((a, b) => a.depth - b.depth);
+  return out;
 }
 
 /** The acquisition the navigator shows: the frozen one while frozen (keeping live L/R flip), the live controls otherwise. */
@@ -170,6 +206,38 @@ export function createCameraRig(
       orbit.tz = p.z - 5;
       orbit.el = Math.max(-0.7, Math.min(0.9, orbit.el));
       orbit.r = 30;
+      update();
+    },
+    preset: (view: CameraPreset) => {
+      const t = thorax();
+      freeUp = false;
+      camera.up.set(0, 1, 0);
+      orbit.tx = 2.0 + (t?.heartOffset.x ?? 0);
+      orbit.ty = -1.5 + (t?.heartOffset.y ?? 0);
+      orbit.tz = -6.2 + (t?.heartOffset.z ?? 0);
+      orbit.r = 44;
+      switch (view) {
+        case 'anterior':
+          orbit.az = 0;
+          orbit.el = 0.06;
+          break;
+        case 'posterior':
+          orbit.az = Math.PI;
+          orbit.el = 0.06;
+          break;
+        case 'left':
+          orbit.az = Math.PI / 2;
+          orbit.el = 0.05;
+          break;
+        case 'right':
+          orbit.az = -Math.PI / 2;
+          orbit.el = 0.05;
+          break;
+        case 'superior':
+          orbit.az = 0;
+          orbit.el = 0.88;
+          break;
+      }
       update();
     },
   };

@@ -5,6 +5,7 @@ import { getFinding } from '@/education/impression';
 import { examSummaryOf } from '../examSummary';
 import { examClosed, modePolicy, screenInMode } from '../modePolicy';
 import { drawExamCase, freshSession } from './helpers';
+import { useSegmentHover, useStructureHover } from './uiSlice';
 import type { EducationSlice, SimSliceCreator } from './types';
 import { captureMeasurementEvidence, keepsEvidence } from '../measurementEvidence';
 import { mergeAutoMeasurement } from '../measurementDedup';
@@ -40,6 +41,10 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
       const caseId = policy.assignsCase ? loadCaseById(examCaseId ?? drawExamCase()).id : s.caseId;
       // an exam starts from scratch, as a case load does: the pose, the impression, the preset and the artifact lab left
       // behind by the practice would otherwise be scored as the learner's (A4C scored 97 the instant the exam began)
+      if (m === 'exam') {
+        useStructureHover.setState({ id: null, source: null, bone: 0 });
+        useSegmentHover.setState({ id: null, source: null });
+      }
       const fresh = m === 'exam' ? freshSession(s) : null;
       const baseUi = fresh ? fresh.ui : s.ui;
       return {

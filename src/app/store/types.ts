@@ -49,6 +49,9 @@ export interface StudyCapture {
 /** Right-console tabs (PR: tabbed console). Persisted so a reload restores the working context. */
 export type ConsoleTab = 'adquirir' | 'imagen' | 'doppler' | 'medir' | 'lab' | 'revisar';
 
+/** 3D heart sectioning mode: intact, classic half cutaway, or thin beating 3D slab straddling the beam. */
+export type NavCutMode = 'off' | 'half' | 'slab';
+
 export interface UiPrefs {
   showTorso: boolean;
   showSkeleton: boolean;
@@ -60,10 +63,14 @@ export interface UiPrefs {
   navVessels: boolean;
   navAxes: boolean;
   navCut: boolean;
+  /** 3D heart sectioning mode ('off' = intact, 'half' = classic cutaway, 'slab' = ±0.95 cm thin section). */
+  navCutMode: NavCutMode;
   /** Second navigator view under the torso: the heart cut by the imaging plane, seen face-on (decision 137). */
   navSplit: boolean;
   /** Chamber and valve names on the cut face. */
   navLabels: boolean;
+  /** Ultrasound-like grayscale palette on the cut map (off = anatomical colour palette). */
+  navGray: boolean;
   /** The cut map colours the LV myocardium by segment, numbered (decision 152). */
   navSegments: boolean;
   /** The ultrasound image shows the LV segments of the tissue in it, translucent and numbered (decision 153). */
@@ -387,6 +394,7 @@ export interface NavigatorLayers {
   valves: boolean;
   vessels: boolean;
   cut: boolean;
+  cutMode: NavCutMode;
   split: boolean;
   windows: boolean;
   axes: boolean;

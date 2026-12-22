@@ -349,3 +349,23 @@ export function IconStrain({ size }: { size?: number }) {
     </I>
   );
 }
+
+/** Projector screen icon: 1-click classroom presentation mode (F). */
+export function IconPresent({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <rect x="3" y="4" width="18" height="12" rx="1.8" />
+      <path d="M12 16v4M8.5 20h7" />
+    </I>
+  );
+}
+
+/** Side-by-side split view icon: compare current echo cut against clinical reference. */
+export function IconCompare({ size }: { size?: number }) {
+  return (
+    <I size={size}>
+      <rect x="3" y="4.5" width="18" height="15" rx="2" />
+      <path d="M12 4.5v15" />
+    </I>
+  );
+}

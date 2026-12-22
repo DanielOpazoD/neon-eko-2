@@ -775,7 +775,7 @@ export function drawOverlay(
   if (imageStrainOn(st)) drawAiStrainLayer(ctx, sourceCanvas, hud, st, modality);
   else resetAiStrainOverlay();
   if (imageAnatomyLabelsOn(st)) drawAnatomyLabelsLayer(ctx, hud, st);
-  drawStructureOutline(ctx, hud);
+  if (modePolicy(st.mode).hintsEnabled) drawStructureOutline(ctx, hud);
   const m = hud.sector;
   ctx.font = canvasFont(11);
   ctx.textBaseline = 'middle';

@@ -5,7 +5,9 @@ import {
   useHudStore,
   useSegmentHover,
   useSimStore,
+  useStructureHover,
 } from '@/app/store';
+import { modePolicy } from '@/app/modePolicy';
 import { frameBus } from '@/app/frameBus';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import { skinZ, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
@@ -18,8 +20,8 @@ import {
 } from '@/simulator/probe/pose';
 import { segmentCss, segmentIdOf, segmentNames } from '../segmentMap';
 import { coverageText } from '../segmentCoverage';
-import type { NavigatorCameraRig } from './navigatorCamera';
-import type { HeartMeshes } from './navigatorHeart';
+import { navigatorState, type NavigatorCameraRig } from './navigatorCamera';
+import { groupHoverInfo, orientCutPlane, orientSlabPlanes, type HeartMeshes } from './navigatorHeart';
 import { MARKER_DOT_LOCAL } from './navigatorProbe';
 
 /** What the navigator's pointer handling reads from the scene. */
@@ -38,6 +40,10 @@ export interface NavigatorInputContext {
   probe: THREE.Object3D;
   heart: HeartMeshes;
   cutPlane: THREE.Plane;
+  /** Parallel front/back planes used when `cutMode === 'slab'` so clipped slab faces stay ignored by picking. */
+  slabPlanes?: { front: THREE.Plane; back: THREE.Plane };
+  /** Notifies the 3D scene when the pointer hovers a 3D heart group so its emissive lift updates. */
+  onHeartGroupHover?: (groupId: string | null) => void;
   /** The body as built so far (all null until the navigator model arrives). */
   body: () => {
     thorax: ThoraxModel | null;
@@ -256,6 +262,8 @@ export function attachNavigatorInput({
   probe,
   heart,
   cutPlane,
+  slabPlanes,
+  onHeartGroupHover,
   body,
 }: NavigatorInputContext): () => void {
   const raycaster = new THREE.Raycaster();
@@ -310,22 +318,41 @@ export function attachNavigatorInput({
     for (let c: THREE.Object3D | null = o; c; c = c.parent) if (c === root) return true;
     return false;
   };
+  const syncClipPlanes = () => {
+    const t = body().thorax;
+    if (!t) return;
+    const navSt = navigatorState();
+    const beam = beamFrameFromPose(poseFromControl(t, navSt.probe));
+    orientCutPlane(cutPlane, beam, camera.position);
+    if (slabPlanes) orientSlabPlanes(slabPlanes.front, slabPlanes.back, cutPlane);
+  };
+  const pointVisibleInCut = (
+    pt: THREE.Vector3,
+    layers: { cut: boolean; cutMode: 'off' | 'half' | 'slab' },
+  ): boolean => {
+    if (layers.cutMode === 'slab' && slabPlanes) {
+      return slabPlanes.front.distanceToPoint(pt) >= 0 && slabPlanes.back.distanceToPoint(pt) >= 0;
+    }
+    return !layers.cut || cutPlane.distanceToPoint(pt) >= 0;
+  };
   const placeModelMarker = (e: MouseEvent) => {
     const { heartFrame, skin, skeleton, ghost } = body();
     if (!heartFrame) return;
+    syncClipPlanes();
     toNdc(e);
     raycaster.setFromCamera(mouse, camera);
     const st = useSimStore.getState();
+    const layers = navigatorLayers(st);
     const targets: THREE.Object3D[] = [];
     for (const mesh of heart.meshByGroup.values()) if (mesh.visible) targets.push(mesh);
     if (skin?.visible) targets.push(skin);
     if (skeleton?.visible) targets.push(skeleton);
     if (ghost?.visible) targets.push(ghost);
     const hit = raycaster.intersectObjects(targets, true).find((h) => {
-      // with the cut on, the half of the heart the plane removed is not a surface one can point at
+      // with the cut or slab on, clipped portions of the heart are not surfaces one can point at
       const heartHit = [...heart.meshByGroup.values()].includes(h.object as THREE.Mesh);
-      if (!heartHit || !navigatorLayers(st).cut) return true;
-      return cutPlane.distanceToPoint(h.point) >= 0;
+      if (!heartHit || !layers.cut) return true;
+      return pointVisibleInCut(h.point, layers);
     });
     if (!hit) return;
     let group: string | null = null;
@@ -373,8 +400,10 @@ export function attachNavigatorInput({
       });
   };
   let activePointer: number | null = null;
+  let hideTip: () => void = () => {};
   const onDown = (e: PointerEvent) => {
     if (!e.isPrimary || activePointer !== null) return;
+    hideTip();
     activePointer = e.pointerId;
     dom.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -514,32 +543,34 @@ export function attachNavigatorInput({
   el.appendChild(tipEl);
   let hoverEvent: MouseEvent | null = null;
   let hoverRaf = 0;
-  const hideTip = () => {
+  hideTip = () => {
     tipEl.style.display = 'none';
     useSegmentHover.getState().setHover(null, 'heart');
+    useStructureHover.getState().setHover(null, 'heart');
+    onHeartGroupHover?.(null);
   };
-  const hoverHeart = () => {
-    hoverRaf = 0;
-    const e = hoverEvent;
-    const st = useSimStore.getState();
-    const lvMesh = heart.meshByGroup.get('lv-myocardium');
-    if (!e || drag.mode || !segmentLayerOn(st) || !lvMesh || !lvMesh.visible) return hideTip();
-    const r = toNdc(e);
-    raycaster.setFromCamera(mouse, camera);
-    const opaque = [...heart.meshByGroup.values()].filter(
-      (m) => m.visible && (m.material as THREE.MeshStandardMaterial).opacity >= 1,
-    );
-    const hit = raycaster
-      .intersectObjects(opaque, false)
-      .find((h) => !navigatorLayers(st).cut || cutPlane.distanceToPoint(h.point) >= 0);
-    const codes = hit ? heart.lvSegmentsByGeom.get(lvMesh.geometry) : undefined;
-    if (!hit || hit.object !== lvMesh || !hit.face || !codes) return hideTip();
-    // the nearest vertex of the face that carries a segment (papillary vertices carry none)
+  const unsubNavHoverGuard = useSimStore.subscribe((next, prev) => {
+    if (!modePolicy(next.mode).navigatorAnatomy || segmentLayerOn(next) !== segmentLayerOn(prev)) {
+      hoverEvent = null;
+      hideTip();
+    }
+  });
+  const placeTip = (e: MouseEvent, r: DOMRect) => {
+    const x = e.clientX - r.left,
+      y = e.clientY - r.top;
+    tipEl.style.display = 'grid';
+    const left = x + 14 + tipEl.offsetWidth > r.width ? x - 14 - tipEl.offsetWidth : x + 14;
+    tipEl.style.left = `${Math.max(4, left)}px`;
+    tipEl.style.top = `${Math.max(4, Math.min(r.height - tipEl.offsetHeight - 4, y + 12))}px`;
+  };
+  const nearestFaceSegmentCode = (mesh: THREE.Mesh, hit: THREE.Intersection): number => {
+    const codes = heart.lvSegmentsByGeom.get(mesh.geometry);
+    if (!codes || !hit.face) return 0;
     const f = hit.face;
-    let code = 0,
-      best = Infinity;
-    const pos = lvMesh.geometry.getAttribute('position');
-    const local = lvMesh.worldToLocal(hit.point.clone());
+    let code = 0;
+    let best = Infinity;
+    const pos = mesh.geometry.getAttribute('position');
+    const local = mesh.worldToLocal(hit.point.clone());
     for (const v of [f.a, f.b, f.c]) {
       const c = codes[v] ?? 0;
       if (c <= 0) continue;
@@ -549,23 +580,71 @@ export function attachNavigatorInput({
         code = c;
       }
     }
-    const id = segmentIdOf(code, st.ui.segmentModel);
-    if (id <= 0) return hideTip();
-    const names = segmentNames(id, st.ui.segmentModel);
-    const view = useHudStore.getState().hud?.view?.segments;
-    const cov = (st.ui.segmentModel === 'LV_AHA17' ? view?.aha17 : view?.lv16)?.find(
-      (c) => c.segmentId === id,
-    );
-    (tipEl.children[0] as HTMLElement).style.background = segmentCss(id);
-    tipEl.children[1]!.textContent = `${id} · ${names.es}`;
-    tipEl.children[2]!.textContent = `${names.en} · ${coverageText(cov)}`;
-    const x = e.clientX - r.left,
-      y = e.clientY - r.top;
-    tipEl.style.display = 'grid';
-    const left = x + 14 + tipEl.offsetWidth > r.width ? x - 14 - tipEl.offsetWidth : x + 14;
-    tipEl.style.left = `${Math.max(4, left)}px`;
-    tipEl.style.top = `${Math.max(4, Math.min(r.height - tipEl.offsetHeight - 4, y + 12))}px`;
-    useSegmentHover.getState().setHover(id, 'heart');
+    return code;
+  };
+  const hoverHeart = () => {
+    hoverRaf = 0;
+    const e = hoverEvent;
+    const st = useSimStore.getState();
+    const anatomy = modePolicy(st.mode).navigatorAnatomy;
+    if (!e || drag.mode || !anatomy || heart.meshByGroup.size === 0) return hideTip();
+    const layers = navigatorLayers(st);
+    if (layers.cut) syncClipPlanes();
+    const r = toNdc(e);
+    raycaster.setFromCamera(mouse, camera);
+    const segOn = segmentLayerOn(st);
+    if (segOn) {
+      useStructureHover.getState().setHover(null, 'heart');
+      onHeartGroupHover?.(null);
+      const lvMesh = heart.meshByGroup.get('lv-myocardium');
+      if (!lvMesh || !lvMesh.visible) return hideTip();
+      const opaque = [...heart.meshByGroup.values()].filter(
+        (m) => m.visible && (m.material as THREE.MeshStandardMaterial).opacity >= 1,
+      );
+      const hit = raycaster.intersectObjects(opaque, false).find((h) => pointVisibleInCut(h.point, layers));
+      if (!hit || hit.object !== lvMesh) return hideTip();
+      const code = nearestFaceSegmentCode(lvMesh, hit);
+      const id = segmentIdOf(code, st.ui.segmentModel);
+      if (id <= 0) return hideTip();
+      const names = segmentNames(id, st.ui.segmentModel);
+      const view = useHudStore.getState().hud?.view?.segments;
+      const cov = (st.ui.segmentModel === 'LV_AHA17' ? view?.aha17 : view?.lv16)?.find(
+        (c) => c.segmentId === id,
+      );
+      (tipEl.children[0] as HTMLElement).style.background = segmentCss(id);
+      tipEl.children[1]!.textContent = `${id} · ${names.es}`;
+      tipEl.children[2]!.textContent = `${names.en} · ${coverageText(cov)}`;
+      placeTip(e, r);
+      useSegmentHover.getState().setHover(id, 'heart');
+      return;
+    }
+
+    // 3D anatomical structure picking: hovering any visible heart surface names it, lights the 3D group,
+    // and publishes to `useStructureHover` ('heart') so CutMapView + 2D ultrasound highlight in sync.
+    useSegmentHover.getState().setHover(null, 'heart');
+    const pickable: THREE.Mesh[] = [];
+    const groupOfMesh = new Map<THREE.Object3D, string>();
+    for (const [gid, m] of heart.meshByGroup) {
+      if (!m.visible) continue;
+      if (gid === 'coronary-arteries' || gid === 'coronary-veins') continue;
+      const mat = m.material as THREE.MeshStandardMaterial;
+      if (mat.opacity < 1 && layers.cutMode === 'off' && layers.heart) continue;
+      pickable.push(m);
+      groupOfMesh.set(m, gid);
+    }
+    const hit = raycaster.intersectObjects(pickable, false).find((h) => pointVisibleInCut(h.point, layers));
+    if (!hit) return hideTip();
+    const gid = groupOfMesh.get(hit.object);
+    const localPt = gid === 'lv-myocardium' ? hit.object.worldToLocal(hit.point.clone()) : null;
+    const segCode = gid === 'lv-myocardium' ? nearestFaceSegmentCode(hit.object as THREE.Mesh, hit) : 0;
+    const info = gid ? groupHoverInfo(gid, localPt, segCode) : null;
+    if (!gid || !info) return hideTip();
+    (tipEl.children[0] as HTMLElement).style.background = info.color;
+    tipEl.children[1]!.textContent = info.label;
+    tipEl.children[2]!.textContent = info.detail;
+    placeTip(e, r);
+    onHeartGroupHover?.(gid === 'lv-myocardium' ? null : gid);
+    useStructureHover.getState().setHover(info.structure, 'heart');
   };
   const onHoverMove = (e: MouseEvent) => {
     hoverEvent = e;
@@ -579,6 +658,8 @@ export function attachNavigatorInput({
   dom.addEventListener('mouseleave', onHoverLeave);
   return () => {
     if (hoverRaf) cancelAnimationFrame(hoverRaf);
+    unsubNavHoverGuard();
+    hideTip();
     dom.removeEventListener('mousemove', onHoverMove);
     dom.removeEventListener('mouseleave', onHoverLeave);
     el.removeChild(tipEl);

@@ -7,8 +7,11 @@
 const SEGMENT_MODELS = new Set(['LV_AHA17', 'LV_16'] as const);
 const CONSOLE_TABS = new Set(['adquirir', 'imagen', 'doppler', 'medir', 'lab', 'revisar'] as const);
 const NEURAL_STYLES = new Set(['vivid', 'epiq', 'pocus'] as const);
+const NAV_CUT_MODES = new Set(['off', 'half', 'slab'] as const);
 
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+const isNavCutMode = (v: unknown): v is 'off' | 'half' | 'slab' =>
+  typeof v === 'string' && NAV_CUT_MODES.has(v as 'off' | 'half' | 'slab');
 const isSegmentModel = (v: unknown): v is 'LV_AHA17' | 'LV_16' =>
   typeof v === 'string' && SEGMENT_MODELS.has(v as 'LV_AHA17' | 'LV_16');
 const isNeuralStyle = (v: unknown): v is 'vivid' | 'epiq' | 'pocus' =>
@@ -34,9 +37,11 @@ const PERSISTED = {
   navVessels: isBool,
   navAxes: isBool,
   navCut: isBool,
+  navCutMode: isNavCutMode,
   navWindows: isBool,
   navSplit: isBool,
   navLabels: isBool,
+  navGray: isBool,
   navSegments: isBool,
   imageSegments: isBool,
   imageAnatomyLabels: isBool,
@@ -72,6 +77,11 @@ export function parsePrefs(raw: unknown): Partial<PersistedPrefs> {
   // before the choice was its own key, `railMini` saved the rail on every preference write. Its default was open, so
   // a saved `true` was always the user collapsing it; a saved `false` may be the default, and is left automatic
   if (out.railChoice === undefined && src.railMini === true) out.railChoice = true;
+  if (out.navCutMode !== undefined) {
+    out.navCut = out.navCutMode !== 'off';
+  } else if (typeof out.navCut === 'boolean') {
+    out.navCutMode = out.navCut ? 'half' : 'off';
+  }
   return out as Partial<PersistedPrefs>;
 }
 

@@ -11,7 +11,7 @@ import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { listCases } from '@/cases';
 import { modePolicy } from '../modePolicy';
 import { parsePrefs, pickPrefs } from '../prefs';
-import type { NavigatorLayers, SimStore, UiPrefs } from './types';
+import type { NavCutMode, NavigatorLayers, SimStore, UiPrefs } from './types';
 
 const PREF_KEY = 'echotwin.prefs.v1';
 
@@ -168,10 +168,12 @@ export function navigatorLayers(s: Pick<SimStore, 'mode' | 'ui'>): NavigatorLaye
       valves: false,
       vessels: false,
       cut: false,
+      cutMode: 'off',
       split: false,
       windows: false,
       axes: false,
     };
+  const cutMode: NavCutMode = s.ui.navCutMode ?? (s.ui.navCut ? 'half' : 'off');
   return {
     skin: s.ui.navSkin,
     skeleton: s.ui.showSkeleton,
@@ -179,7 +181,8 @@ export function navigatorLayers(s: Pick<SimStore, 'mode' | 'ui'>): NavigatorLaye
     chambers: s.ui.navChambers,
     valves: s.ui.navValves,
     vessels: s.ui.navVessels,
-    cut: s.ui.navCut,
+    cut: cutMode !== 'off',
+    cutMode,
     split: s.ui.navSplit,
     windows: s.ui.navWindows,
     axes: s.ui.navAxes,

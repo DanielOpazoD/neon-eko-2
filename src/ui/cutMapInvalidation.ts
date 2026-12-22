@@ -6,7 +6,9 @@ export interface CutMapStoreSlice {
   mode: SimStore['mode'];
   probe: SimStore['probe'];
   settings: Pick<SimStore['settings'], 'invertLR' | 'zoom'>;
-  ui: Pick<SimStore['ui'], 'navLabels' | 'navSegments' | 'segmentModel' | 'selectedSegment'>;
+  ui: Pick<SimStore['ui'], 'navLabels' | 'navSegments' | 'segmentModel' | 'selectedSegment'> & {
+    navGray?: boolean;
+  };
 }
 
 /**
@@ -25,6 +27,7 @@ export function cutMapStoreChanged(prev: CutMapStoreSlice, next: CutMapStoreSlic
     prev.settings.invertLR !== next.settings.invertLR ||
     prev.settings.zoom !== next.settings.zoom ||
     prev.ui.navLabels !== next.ui.navLabels ||
+    prev.ui.navGray !== next.ui.navGray ||
     prev.ui.navSegments !== next.ui.navSegments ||
     prev.ui.segmentModel !== next.ui.segmentModel ||
     prev.ui.selectedSegment !== next.ui.selectedSegment

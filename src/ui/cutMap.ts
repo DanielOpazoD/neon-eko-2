@@ -345,6 +345,81 @@ for (let id = 0; id < 256; id++)
     CUT_MAP_FLAT_FILL[(256 + id) * 3 + ch] = CUT_MAP_SHADOW_FILL[id]![ch]!;
   }
 
+const GRAY_CAVITY = new Set<Structure>([
+  Structure.LvCavity,
+  Structure.RvCavity,
+  Structure.LaCavity,
+  Structure.RaCavity,
+  Structure.Lvot,
+  Structure.Rvot,
+  Structure.PericardialEffusion,
+]);
+const GRAY_VESSEL = new Set<Structure>([
+  Structure.AorticRoot,
+  Structure.AscendingAorta,
+  Structure.AorticArch,
+  Structure.BrachiocephalicArtery,
+  Structure.LeftCommonCarotid,
+  Structure.LeftSubclavian,
+  Structure.DescendingAorta,
+  Structure.PulmonaryArtery,
+  Structure.Ivc,
+  Structure.Svc,
+  Structure.HepaticVein,
+  Structure.CoronarySinus,
+  Structure.PulmonaryVein,
+  Structure.LaAppendage,
+  Structure.RaAppendage,
+]);
+const GRAY_VALVE = new Set<Structure>([
+  Structure.MitralAnterior,
+  Structure.MitralPosterior,
+  Structure.MitralAnnulus,
+  Structure.Chordae,
+  Structure.AorticValve,
+  Structure.TricuspidValve,
+  Structure.TricuspidAnnulus,
+  Structure.PulmonaryValve,
+]);
+const GRAY_MYO = new Set<Structure>([
+  Structure.LvWallSeptal,
+  Structure.LvWallLateral,
+  Structure.LvWallAnterior,
+  Structure.LvWallInferior,
+  Structure.LvApex,
+  Structure.RvWall,
+  Structure.ModeratorBand,
+  Structure.RvPapillary,
+  Structure.InteratrialSeptum,
+]);
+const GRAY_CONTEXT = new Set<number>(CUT_MAP_CONTEXT);
+
+function grayFillFor(id: number): Rgb {
+  if (id === CUT_AIR_SHADOW) return [14, 14, 14];
+  const s = id as Structure;
+  if (s === Structure.Pericardium) return [228, 232, 238];
+  if (GRAY_VALVE.has(s)) return [198, 202, 208];
+  if (s === Structure.PapillaryMuscle) return [134, 138, 144];
+  if (GRAY_MYO.has(s)) return [114, 118, 124];
+  if (s === Structure.LaWall || s === Structure.RaWall) return [96, 100, 106];
+  if (GRAY_CAVITY.has(s)) return [22, 24, 28];
+  if (GRAY_VESSEL.has(s)) return [32, 35, 40];
+  if (GRAY_CONTEXT.has(id)) return [42, 44, 48];
+  return [36, 38, 42];
+}
+
+/** Ultrasound-like acoustic grayscale palette for the cut map (dark lumens, mid-grey myocardium, bright valves). */
+export const CUT_MAP_GRAY_FILL: readonly Rgb[] = Array.from({ length: 256 }, (_, id) => grayFillFor(id));
+export const CUT_MAP_GRAY_SHADOW_FILL: readonly Rgb[] = CUT_MAP_GRAY_FILL.map((c, id) =>
+  id === CUT_AIR_SHADOW ? c : dimBehindBone(c),
+);
+const CUT_MAP_GRAY_FLAT_FILL = new Float64Array(512 * 3);
+for (let id = 0; id < 256; id++)
+  for (let ch = 0; ch < 3; ch++) {
+    CUT_MAP_GRAY_FLAT_FILL[id * 3 + ch] = CUT_MAP_GRAY_FILL[id]![ch]!;
+    CUT_MAP_GRAY_FLAT_FILL[(256 + id) * 3 + ch] = CUT_MAP_GRAY_SHADOW_FILL[id]![ch]!;
+  }
+
 /** The drawing samples four positions per output pixel. A valve can cross a pixel
  * without covering its centre. Area averaging preserves that contribution without
  * assigning the underlying sample to a different structure or discarding thin tissue.
@@ -371,11 +446,12 @@ export class CutMapPainter {
     structure: Uint8Array,
     hovered: number | null,
     shadow: Uint8Array | null = null,
+    grayscale = false,
   ): void {
     const { width, height } = this.mapping;
     const stride = this.rasterWidth;
     const lut = this.coverage;
-    const flat = CUT_MAP_FLAT_FILL;
+    const flat = grayscale ? CUT_MAP_GRAY_FLAT_FILL : CUT_MAP_FLAT_FILL;
     const hovering = hovered !== null;
     for (let y = 0; y < height; y++) {
       let top = y * stride * 2;
@@ -532,6 +608,371 @@ export interface CutMapLabel {
   text: string;
   x: number;
   y: number;
+}
+
+/** Side-aligned marginal label with an elbow leader line anchored strictly inside a tissue pixel of `id`. */
+export interface CutMapLeaderLabel {
+  id: Structure;
+  text: string;
+  /** Exact interior tissue pixel where the leader dot lands (never blood cavity). */
+  ax: number;
+  ay: number;
+  /** Horizontal bend before reaching the marginal label. */
+  elbowX: number;
+  /** Marginal text anchor edge (`textAlign: 'left'` on left margin, `'right'` on right margin). */
+  lx: number;
+  ly: number;
+  side: 'left' | 'right';
+}
+
+export interface PapillaryClusterAnchor {
+  id: Structure;
+  text: 'Pap. AL' | 'Pap. PM';
+  ax: number;
+  ay: number;
+  count: number;
+}
+
+/**
+ * Finds an exact interior pixel belonging to `targetId` within the bounding box, prioritizing pixels surrounded
+ * on all 4 sides by the same structure (so leader tips never graze cavity borders) and breaking ties by proximity to `(cx, cy)`.
+ */
+function findInteriorStructurePixel(
+  lut: Int32Array,
+  ids: Uint8Array,
+  width: number,
+  height: number,
+  targetId: number,
+  cx: number,
+  cy: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): { x: number; y: number } | null {
+  const x0 = Math.max(0, minX);
+  const x1 = Math.min(width - 1, maxX);
+  const y0 = Math.max(0, minY);
+  const y1 = Math.min(height - 1, maxY);
+  const match = (x: number, y: number): boolean => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return false;
+    const k = lut[y * width + x]!;
+    return k >= 0 && ids[k] === targetId;
+  };
+  let bestScore = -1;
+  let bestDist = Infinity;
+  let bestX = -1;
+  let bestY = -1;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (!match(x, y)) continue;
+      const support =
+        (match(x - 1, y) ? 1 : 0) +
+        (match(x + 1, y) ? 1 : 0) +
+        (match(x, y - 1) ? 1 : 0) +
+        (match(x, y + 1) ? 1 : 0);
+      const d = (x - cx) ** 2 + (y - cy) ** 2;
+      if (support > bestScore || (support === bestScore && d < bestDist)) {
+        bestScore = support;
+        bestDist = d;
+        bestX = x;
+        bestY = y;
+      }
+    }
+  }
+  return bestX >= 0 ? { x: bestX, y: bestY } : null;
+}
+
+/**
+ * Splits `Structure.PapillaryMuscle` pixels into explicit anterolateral (`Pap. AL`) and posteromedial (`Pap. PM`)
+ * anchors whenever two spatially separated papillary clusters appear (e.g. PSAX-PM), respecting `invertLR`.
+ */
+export function splitPapillaryClusters(
+  lut: Int32Array,
+  ids: Uint8Array,
+  width: number,
+  invertLR = false,
+  pxPerCm?: number,
+): PapillaryClusterAnchor[] {
+  const height = Math.floor(lut.length / width);
+  let count = 0;
+  let sumX = 0;
+  let minX = width;
+  let maxX = -1;
+  for (let i = 0; i < lut.length; i++) {
+    const k = lut[i]!;
+    if (k < 0 || ids[k] !== Structure.PapillaryMuscle) continue;
+    const x = i % width;
+    count++;
+    sumX += x;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  // Anatomical inter-papillary separation in PSAX-PM (~1.8–3.0 cm -> ~18–30 px on a 245 px CutMap).
+  const minSep = pxPerCm && pxPerCm > 0 ? Math.max(12, pxPerCm * 1.15) : Math.max(14, width * 0.075);
+  if (count < 14 || maxX - minX < minSep) return [];
+  const splitX = sumX / count;
+  const left = { count: 0, sx: 0, sy: 0, minX: width, maxX: -1, minY: height, maxY: -1 };
+  const right = { count: 0, sx: 0, sy: 0, minX: width, maxX: -1, minY: height, maxY: -1 };
+  for (let i = 0; i < lut.length; i++) {
+    const k = lut[i]!;
+    if (k < 0 || ids[k] !== Structure.PapillaryMuscle) continue;
+    const x = i % width;
+    const y = (i / width) | 0;
+    const b = x < splitX ? left : right;
+    b.count++;
+    b.sx += x;
+    b.sy += y;
+    if (x < b.minX) b.minX = x;
+    if (x > b.maxX) b.maxX = x;
+    if (y < b.minY) b.minY = y;
+    if (y > b.maxY) b.maxY = y;
+  }
+  if (left.count < 6 || right.count < 6) return [];
+  // Require a genuine empty spatial gap (>= ~3.5 mm) between clusters so a single contiguous longitudinal papillary never splits.
+  const minGap = pxPerCm && pxPerCm > 0 ? Math.max(3, Math.round(pxPerCm * 0.35)) : Math.max(4, Math.round(width * 0.02));
+  if (right.minX - left.maxX < minGap) return [];
+  const lCx = left.sx / left.count;
+  const lCy = left.sy / left.count;
+  const rCx = right.sx / right.count;
+  const rCy = right.sy / right.count;
+  const dx = rCx - lCx;
+  // Dual PSAX-PM papillary muscles separate horizontally (never vertically stacked apical fragments).
+  if (dx < minSep || Math.abs(rCy - lCy) > dx * 1.1) return [];
+  const lPt = findInteriorStructurePixel(
+    lut,
+    ids,
+    width,
+    height,
+    Structure.PapillaryMuscle,
+    lCx,
+    lCy,
+    left.minX,
+    left.maxX,
+    left.minY,
+    left.maxY,
+  );
+  const rPt = findInteriorStructurePixel(
+    lut,
+    ids,
+    width,
+    height,
+    Structure.PapillaryMuscle,
+    rCx,
+    rCy,
+    right.minX,
+    right.maxX,
+    right.minY,
+    right.maxY,
+  );
+  if (!lPt || !rPt) return [];
+  return [
+    {
+      id: Structure.PapillaryMuscle,
+      text: invertLR ? 'Pap. AL' : 'Pap. PM',
+      ax: lPt.x,
+      ay: lPt.y,
+      count: left.count,
+    },
+    {
+      id: Structure.PapillaryMuscle,
+      text: invertLR ? 'Pap. PM' : 'Pap. AL',
+      ax: rPt.x,
+      ay: rPt.y,
+      count: right.count,
+    },
+  ];
+}
+
+const LEADER_PRIORITY: readonly Structure[] = [
+  Structure.MitralAnterior,
+  Structure.AorticValve,
+  Structure.TricuspidValve,
+  Structure.PulmonaryValve,
+  Structure.InteratrialSeptum,
+  Structure.CoronarySinus,
+  Structure.PapillaryMuscle,
+];
+const MAX_CUTMAP_LEADER_LABELS = 4;
+
+/**
+ * Resolves side-aligned marginal elbow-leader callouts on still frozen cut maps:
+ * 1) Splits dual papillary muscles in PSAX-PM into explicit `Pap. AL` / `Pap. PM` callouts (suppressing generic `MP`).
+ * 2) Rescues fine landmarks (`VM`, `VAo`, `VT`, `VP`, `TIA`, `SC`, `MP`) dropped from inline placement, anchoring each
+ *    pointer strictly inside a real pixel of that structure and stacking labels cleanly in left/right margins.
+ */
+export function resolveCutMapLeaderCallouts(
+  inlineLabels: readonly CutMapLabel[],
+  stats: readonly RegionStat[],
+  lut: Int32Array,
+  ids: Uint8Array,
+  width: number,
+  height: number,
+  mapping: Pick<SectorMapping, 'apexX' | 'apexY' | 'sectorRad' | 'pxPerCm' | 'height' | 'width' | 'depthCm' | 'invertLR'>,
+  measure: (text: string) => { w: number; h: number },
+  obstacles: readonly MapBox[],
+  still: boolean,
+  invertLR = false,
+  gateTagText: string | null = null,
+): { inline: CutMapLabel[]; leaders: CutMapLeaderLabel[] } {
+  if (!still || width < 90 || height < 60) {
+    return { inline: [...inlineLabels], leaders: [] };
+  }
+  const paps = splitPapillaryClusters(lut, ids, width, invertLR, mapping.pxPerCm);
+  const inline = [...inlineLabels];
+  const inlineIds = new Set<number>(inline.map((l) => l.id));
+
+  const candidates: { id: Structure; text: string; ax: number; ay: number; prio: number; isPapSplit?: boolean }[] = [];
+  for (const p of paps) {
+    if (gateTagText && p.text === gateTagText) continue;
+    candidates.push({ id: p.id, text: p.text, ax: p.ax, ay: p.ay, prio: 0, isPapSplit: true });
+  }
+  const statById = new Map<number, RegionStat>(stats.map((s) => [s.id, s]));
+  for (let idx = 0; idx < LEADER_PRIORITY.length; idx++) {
+    const id = LEADER_PRIORITY[idx]!;
+    if (id === Structure.PapillaryMuscle && paps.length === 2) continue;
+    if (inlineIds.has(id)) continue;
+    const s = statById.get(id);
+    const text = frozenCutMapLabel(id);
+    if (!s || !text || s.count < 12) continue;
+    if (gateTagText && text === gateTagText) continue;
+    const pt = findInteriorStructurePixel(
+      lut,
+      ids,
+      width,
+      height,
+      id,
+      s.cx,
+      s.cy,
+      s.minX ?? 0,
+      s.maxX ?? width - 1,
+      s.minY,
+      s.maxY,
+    );
+    if (!pt) continue;
+    candidates.push({ id, text, ax: pt.x, ay: pt.y, prio: idx + 1 });
+  }
+  if (!candidates.length) return { inline, leaders: [] };
+  candidates.sort((a, b) => a.prio - b.prio);
+  const picked = candidates.slice(0, MAX_CUTMAP_LEADER_LABELS);
+
+  // Include every 1 cm minor depth-ruler tick alongside numbered ticks and inline labels so marginal leaders stay clear.
+  const minorTickBlockers: MapBox[] = depthRuler(mapping, mapping.depthCm).map((t) => ({
+    x0: Math.min(t.x0, t.x1) - 2,
+    y0: Math.min(t.y0, t.y1) - 2,
+    x1: Math.max(t.x0, t.x1) + 2,
+    y1: Math.max(t.y0, t.y1) + 2,
+  }));
+  const blockers: MapBox[] = [
+    ...obstacles,
+    ...minorTickBlockers,
+    ...inline
+      .filter((l) => !(paps.length === 2 && l.id === Structure.PapillaryMuscle))
+      .map((l) => {
+        const sz = measure(l.text);
+        return {
+          x0: l.x - sz.w / 2 - 2,
+          y0: l.y - sz.h / 2 - 1,
+          x1: l.x + sz.w / 2 + 2,
+          y1: l.y + sz.h / 2 + 1,
+        };
+      }),
+  ];
+  const collides = (a: MapBox, b: MapBox) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  const free = (box: MapBox) => !blockers.some((b) => collides(box, b));
+
+  const tanHalf = Math.tan(mapping.sectorRad / 2);
+  const placedLeaders: (CutMapLeaderLabel & { isPapSplit?: boolean })[] = [];
+
+  const tryPlaceOnSide = (
+    c: (typeof picked)[number],
+    side: 'left' | 'right',
+    minNextY: number,
+  ): { leader: CutMapLeaderLabel & { isPapSplit?: boolean }; box: MapBox; nextY: number } | null => {
+    const { w, h } = measure(c.text);
+    const marginX = side === 'left' ? 5 : width - 5;
+    // Never reverse elbow past anchor or let the marginal label overlap the anchor dot.
+    if (side === 'left' ? c.ax <= marginX + w + 6 : c.ax >= marginX - w - 6) return null;
+    const boxAt = (y: number): MapBox =>
+      side === 'left'
+        ? { x0: marginX - 2, y0: y - h / 2 - 1, x1: marginX + w + 2, y1: y + h / 2 + 1 }
+        : { x0: marginX - w - 2, y0: y - h / 2 - 1, x1: marginX + 2, y1: y + h / 2 + 1 };
+    // Also ensure the horizontal leader stem itself does not slice straight across any left depth-ruler numeral.
+    const stemClear = (y: number): boolean => {
+      if (side !== 'left') return true;
+      const stemBox: MapBox = { x0: marginX + w, y0: y - 3, x1: Math.max(marginX + w + 2, c.ax - 3), y1: y + 3 };
+      return !obstacles.some((o) => collides(stemBox, o));
+    };
+    const baseY = Math.max(minNextY, Math.min(height - 10, c.ay));
+    let chosenY: number | null = null;
+    const stepY = Math.max(4, Math.ceil(h * 0.45));
+    for (let d = 0; d <= 56; d += stepY) {
+      const tries = d === 0 ? [baseY] : [baseY + d, baseY - d];
+      for (const ty of tries) {
+        if (ty < Math.max(10, minNextY) || ty > height - 10) continue;
+        const b = boxAt(ty);
+        if (b.x0 >= 0 && b.x1 <= width && free(b) && stemClear(ty)) {
+          chosenY = ty;
+          break;
+        }
+      }
+      if (chosenY !== null) break;
+    }
+    if (chosenY === null) return null;
+    const box = boxAt(chosenY);
+    const rimOffset = Math.max(0, chosenY - mapping.apexY) * tanHalf;
+    const rawElbow =
+      side === 'left'
+        ? Math.max(marginX + w + 5, Math.min(c.ax - 4, mapping.apexX - rimOffset * 0.72))
+        : Math.min(marginX - w - 5, Math.max(c.ax + 4, mapping.apexX + rimOffset * 0.72));
+    const elbowX =
+      side === 'left'
+        ? Math.max(marginX + w + 4, Math.min(c.ax - 2, rawElbow))
+        : Math.min(marginX - w - 4, Math.max(c.ax + 2, rawElbow));
+    return {
+      leader: {
+        id: c.id,
+        text: c.text,
+        ax: c.ax,
+        ay: c.ay,
+        elbowX,
+        lx: marginX,
+        ly: chosenY,
+        side,
+        isPapSplit: c.isPapSplit,
+      },
+      box,
+      nextY: chosenY + h + 3,
+    };
+  };
+
+  let leftMinY = 12;
+  let rightMinY = 12;
+  const sorted = [...picked].sort((a, b) => a.ay - b.ay);
+  for (const c of sorted) {
+    const preferred: 'left' | 'right' = c.ax < mapping.apexX ? 'left' : 'right';
+    const fallback: 'left' | 'right' = preferred === 'left' ? 'right' : 'left';
+    const hit =
+      tryPlaceOnSide(c, preferred, preferred === 'left' ? leftMinY : rightMinY) ??
+      tryPlaceOnSide(c, fallback, fallback === 'left' ? leftMinY : rightMinY);
+    if (!hit) continue;
+    blockers.push(hit.box);
+    if (hit.leader.side === 'left') leftMinY = Math.max(leftMinY, hit.nextY);
+    else rightMinY = Math.max(rightMinY, hit.nextY);
+    placedLeaders.push(hit.leader);
+  }
+
+  // Only suppress generic inline 'MP' when BOTH split papillary leaders (`Pap. AL` and `Pap. PM`) actually placed.
+  const placedPapCount = placedLeaders.filter((l) => l.isPapSplit).length;
+  const finalInline =
+    paps.length === 2 && placedPapCount === 2
+      ? inline.filter((l) => l.id !== Structure.PapillaryMuscle)
+      : inline;
+  const finalLeaders: CutMapLeaderLabel[] = (
+    placedPapCount === 1 ? placedLeaders.filter((l) => !l.isPapSplit) : placedLeaders
+  ).map(({ isPapSplit: _omit, ...rest }) => rest);
+
+  return { inline: finalInline, leaders: finalLeaders };
 }
 
 /** The four chambers, named before anything else. */
