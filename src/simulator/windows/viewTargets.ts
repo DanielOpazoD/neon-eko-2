@@ -51,7 +51,7 @@ export {
 import { getViewTarget, REFERENCE_LV_LENGTH_CM, type ViewTarget } from './viewDefinitions';
 
 export type PresetImagingGeometry = MitralImagingGeometry &
-  Partial<Pick<VolumeHeart, 'aorticTipFrame' | 'crux' | 'ivcOffset' | 'leftAtrialCentre' | 'rightAtrialCentre'>>;
+  Partial<Pick<VolumeHeart, 'aorticTipFrame' | 'crux' | 'ivcOffset' | 'leftAtrialCentre' | 'rightAtrialCentre' | 'tricuspidCentre' | 'swings'>>;
 
 export function skinPointOnPlane(
   thorax: ThoraxModel,
@@ -470,14 +470,17 @@ type Plane = { target: Vec3; right: Vec3; down: Vec3; normal: Vec3 };
 export function subcostalFourChamber(
   heart: HeartModel,
   thorax: ThoraxModel,
+  volume?: PresetImagingGeometry,
 ): { u: number; v: number; plane: Plane } {
-  return canonicalSolution(heart, thorax, 'subcostal-4c', () =>
-    solveSubcostalFourChamber(heart, thorax),
+  const hasVol = Boolean(volume?.swings && volume.leftAtrialCentre && volume.rightAtrialCentre);
+  return canonicalSolution(hasVol ? volume! : heart, thorax, 'subcostal-4c', () =>
+    solveSubcostalFourChamber(heart, thorax, hasVol ? volume : undefined),
   );
 }
 function solveSubcostalFourChamber(
   heart: HeartModel,
   thorax: ThoraxModel,
+  volume?: PresetImagingGeometry,
 ): { u: number; v: number; plane: Plane } {
   const view = getViewTarget('subcostal-4c');
   const fourChamber = canonicalPlane(getViewTarget('a4c'), heart);
@@ -490,11 +493,27 @@ function solveSubcostalFourChamber(
     scale(skinNormal(thorax, u, v), -probeCompressionCm(0.6)),
   );
   const all = new Map(heartLandmarks(heart).map((l) => [l.id, l]));
+  const volLa = volume?.leftAtrialCentre ? v3(...volume.leftAtrialCentre) : null;
+  const volRa = volume?.rightAtrialCentre ? v3(...volume.rightAtrialCentre) : null;
+  const volTv = volume?.tricuspidCentre ? v3(...volume.tricuspidCentre) : null;
+  const volIas = volLa && volRa ? scale(add(volLa, volRa), 0.5) : null;
   // a landmark the view requires weighs more than an optional one: it is kept nearer the plane when not all can be
   const marks = view.requiredLandmarks.map((r) => {
     const l = all.get(r.landmarkId)!;
+    const pH =
+      r.landmarkId === 'la' && volLa
+        ? volLa
+        : r.landmarkId === 'ra' && volRa
+          ? volRa
+          : r.landmarkId === 'ias' && volIas
+            ? volIas
+            : r.landmarkId === 'tv' && volTv
+              ? volTv
+              : r.landmarkId === 'rv-inferior' && volTv
+                ? v3(l.p.x, volTv.y - 0.35, l.p.z)
+                : l.p;
     return {
-      d: sub(heartToTorso(heart.frame, l.p), w),
+      d: sub(heartToTorso(heart.frame, pH), w),
       reach: landmarkReachCm(l.radius) / (r.required ? REQUIRED_LANDMARK_WEIGHT : 1),
     };
   });
@@ -737,7 +756,7 @@ export function canonicalControl(
     return nudgedControl(plaxControl(heart, thorax, false), 0, 90);
   }
   if (view.id === 'plax') return plaxControl(heart, thorax, true);
-  const control = aimedControl(view, heart, thorax);
+  const control = aimedControl(view, heart, thorax, undefined, volume);
   const adjusted =
     view.id === 'subcostal-ivc' && volume?.ivcOffset
       ? shiftSubcostalIvcControl(view, heart, thorax, control, volume.ivcOffset, volume.rightAtrialCentre)
@@ -834,10 +853,11 @@ function aimedControl(
   heart: HeartModel,
   thorax: ThoraxModel,
   plane: Pick<ReturnType<typeof canonicalPlane>, 'target' | 'normal' | 'right'> = canonicalPlane(view, heart),
+  volume?: PresetImagingGeometry,
 ): ProbeControl {
   if (view.window === 'suprasternal') return suprasternalPlane(heart, thorax).control;
   if (view.id === 'subcostal-4c') {
-    const sub4 = subcostalFourChamber(heart, thorax);
+    const sub4 = subcostalFourChamber(heart, thorax, volume);
     return controlAimingAt(thorax, sub4.u, sub4.v, sub4.plane.target, sub4.plane.right, 0.6);
   }
   const preferred = view.skin;
@@ -901,7 +921,8 @@ export function canonicalBeam(
 ): BeamFrame {
   const crux = volume?.crux && (view.id === 'a4c' || view.id === 'a2c' || view.id === 'a5c') ? volume.crux() : null;
   const ivcShift = view.id === 'subcostal-ivc' ? (volume?.ivcOffset ?? null) : null;
-  const key = view.id === 'psax-mv' || view.id === 'psax-av' || crux || ivcShift ? volume ?? heart : heart;
+  const volSub4 = view.id === 'subcostal-4c' && volume?.swings && volume?.leftAtrialCentre && volume?.rightAtrialCentre;
+  const key = view.id === 'psax-mv' || view.id === 'psax-av' || crux || ivcShift || volSub4 ? volume ?? heart : heart;
   return canonicalSolution(key, thorax, `beam|${view.id}`, () =>
     beamFrameFromPose(
       poseFromControl(
