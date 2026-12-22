@@ -56,11 +56,17 @@ uniform vec3 uVolPvC, uVolPvN, uVolPvO; // the CT's pulmonary valve plane and th
 uniform mat3 uVolPvM;                // the map of a reference point onto the analytic pulmonary valve
 uniform int uVolMvOn;                // the mitral leaflets carried onto the CT's annulus (decision 374)
 uniform uvec2 uVolLeftHosts;         // the left hosts, where they are carried
+uniform uvec2 uVolRightHosts;        // the right hosts, where tricuspid leaflets are carried (Ronda 80)
 uniform vec4 uVolMv[${MITRAL_SECTORS}];             // per sector: CT hinge radius and height, analytic radius and height (cm)
 uniform vec4 uVolMvC;                // the CT's centre (x, y) and the analytic valve's now
 uniform vec2 uVolMvCentreZ;           // mean native and analytic hinge heights at the axis
 uniform vec2 uVolMvFade;             // depth below the hinge over which the map fades (cm)
+uniform int uVolTvOn;                // tricuspid leaflets carried onto the CT's annulus (Ronda 80)
+uniform vec4 uVolTvCt;               // CT tricuspid centre (x, y, z) and radial scale
+uniform vec3 uVolTvAn;               // analytic tricuspid centre (x, y, z, incl. swingX)
+uniform vec2 uVolTvFade;             // depth fade below CT tricuspid ring (cm)
 uniform float uVolSL, uVolSR, uVolCapLambda, uVolAlpha, uVolTwist, uVolRoof, uVolRvRatio;
+uniform float uVolSwingX;            // lateral pericardial tamponade swing (cm)
 uniform vec2 uVolAtrialScale;
 uniform vec2 uVolRaInversion; // phase-dependent amplitude, mid-atrial height (cm)
 uniform vec2 uVolRegional;    // x: 1/meanRegionalMotion (0 = uniform), y: rwmaLzCoupling
@@ -302,6 +308,13 @@ vec3 volMitralWarp(vec3 r, vec3 h) {
   vec3 q = vec3(uVolMvC.zw + d * (sct.z / sct.x), r.z + hingeZ.y - hingeZ.x);
   return wt * q + (1.0 - wt) * h;
 }
+/** A right-heart point taken onto the analytic tricuspid apparatus (volumeWarps.ts tricuspidWarpPoint, Ronda 80). */
+vec3 volTricuspidWarp(vec3 r, vec3 h) {
+  float depth = r.z - uVolTvCt.z;
+  float wt = depth <= uVolTvFade.x ? 1.0 : depth >= uVolTvFade.y ? 0.0 : (uVolTvFade.y - depth) / (uVolTvFade.y - uVolTvFade.x);
+  vec3 q = vec3(uVolTvAn.xy + (r.xy - uVolTvCt.xy) * uVolTvCt.w, uVolTvAn.z + (r.z - uVolTvCt.z));
+  return wt * q + (1.0 - wt) * h;
+}
 /** The analytic heart's great vessels alone (greatVessels.ts classifyGreatVessels, decision 372). */
 bool classifyGreatVessels(vec3 p, inout Sample s) {
   if (classifyAorticExtension(p, s)) return true;
@@ -326,7 +339,8 @@ vec4 volReference(vec3 pH, bool leafletInterior) {
 bool classifyVolumeHeart(vec3 pH, inout Sample s) {
   s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
   s.transmural = -1.0;
-  vec4 native = volReference(pH, false);
+  vec3 pBody = vec3(pH.x - uVolSwingX, pH.y, pH.z);
+  vec4 native = volReference(pBody, false);
   vec3 ref = native.xyz;
   float normalTwist = native.w;
   vec3 dr = ref - uVolFO;
@@ -393,10 +407,11 @@ bool classifyVolumeHeart(vec3 pH, inout Sample s) {
     Sample s2;
     s2.segment = 0; s2.scar = 0.0; s2.membraneCm = 0.0;
     s2.transmural = -1.0;
-    // the mitral leaflets and their chords carried onto the CT's annulus (decision 374)
+    // the mitral and tricuspid leaflets and their chords carried onto the CT's annuli
     vec3 qp = aortic ? uVolAoM * ref + uVolAoO
       : pulmonary ? uVolPvM * ref + uVolPvO
-      : uVolMvOn == 1 && volHas(uVolLeftHosts, l) ? volMitralWarp(volReference(pH, true).xyz, pH) : pH;
+      : uVolMvOn == 1 && volHas(uVolLeftHosts, l) ? volMitralWarp(volReference(pBody, true).xyz, pH)
+      : uVolTvOn == 1 && volHas(uVolRightHosts, l) ? volTricuspidWarp(ref, pH) : pH;
     if (classifyHeart(qp, s2) &&
         (aortic ? s2.structure == S_AV
                 : pulmonary ? s2.structure == S_PV
@@ -425,12 +440,13 @@ bool classifyVolumeHeart(vec3 pH, inout Sample s) {
   float calcium = structure == S_MV_ANN ? MITRAL_ANNULUS_CALCIUM_SHARE * MV_CALC : 0.0;
   vec3 rawN = volOcta(fld.ba);
   float dIfMm = fld.g;
-  if (uVolSubVoxelSdf == 1 && dIfMm <= 1.6 * uVolVox) {
+  if (uVolSubVoxelSdf == 1 && dIfMm <= 2.1 * uVolVox) {
     float nLen = length(rawN);
     if (nLen > 1e-6) {
       vec3 delta = f - (vec3(c) + 0.5);
       float proj = dot(delta, rawN) / nLen;
-      dIfMm = max(0.0, dIfMm + (dIfMm <= uVolVox ? -uVolVox * proj : uVolVox * proj));
+      float fade = 1.0 - volSmooth(1.5 * uVolVox, 2.1 * uVolVox, dIfMm);
+      dIfMm = max(0.0, dIfMm + fade * (dIfMm <= uVolVox ? -uVolVox * proj : uVolVox * proj));
     }
   }
   setSample(s, ts.x, -dIfMm * uVolK, volToHeart(rawN, normalTwist), ref, calcium, structure);

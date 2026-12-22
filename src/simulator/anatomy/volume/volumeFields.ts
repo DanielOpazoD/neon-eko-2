@@ -119,6 +119,7 @@ export const LEAFLETS = new Set<Structure>([
 
 export const APPARATUS_HOSTS = new Set([7, 8, 31, 32, 33, 34]);
 export const LEFT_HOSTS = new Set([7, 31, 33]);
+export const RIGHT_HOSTS = new Set([8, 32, 34]);
 
 export const ATRIAL_TISSUE = [
   new Set([33, 3, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22]),
@@ -389,6 +390,7 @@ export function volumeFields(
   h: LabelVolumeHeader,
   label: Uint8Array,
   fitChambers?: () => void,
+  watertight = false,
 ): Fields {
   const dims = h.dims;
   const [nx, ny] = dims;
@@ -582,7 +584,8 @@ export function volumeFields(
         const left = dL[v]! <= dR[v]!;
         const dA = left ? dL : dR;
         if (dA[v]! > reach || !facing(dA, dAo, v)) continue;
-        changes.push([v, dAo[v]! * vox <= ATRIAL_WALL_MM ? (left ? 3 : 4) : left ? 33 : 34]);
+        const inSeptum = watertight && Math.abs((dL[v]! - dR[v]!) * vox) <= SEPTUM_MM;
+        changes.push([v, inSeptum || dAo[v]! * vox <= ATRIAL_WALL_MM ? (left ? 3 : 4) : left ? 33 : 34]);
       }
       apply(changes);
     }
@@ -635,6 +638,51 @@ export function volumeFields(
       !(dLa[v]! <= reach && dRa[v]! <= reach)
     )
       label[v] = FAT;
+  if (watertight) {
+    // Seal enclosed interatrial air wedges (eliminates specular Pericardium lines inside the IAS)
+    // and guarantee 26-connected watertight walls around LA (33) and RA (34) after chamber fitting.
+    const iasGapReach = 3.0 / vox;
+    for (let v = 0; v < label.length; v++) {
+      if (label[v] === 0 && dIn[v]! > r && dLa[v]! <= iasGapReach && dRa[v]! <= iasGapReach) {
+        label[v] = dLa[v]! <= dRa[v]! ? 3 : 4;
+      }
+    }
+    const nz = dims[2];
+    const sz = nx * ny;
+    const nbr26: number[] = [];
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++)
+          if (dx || dy || dz) nbr26.push(dx + dy * nx + dz * sz);
+    const faces6Post = [-1, 1, -nx, nx, -sz, sz];
+    const sealLa: number[] = [];
+    const sealRa: number[] = [];
+    for (let k = 1; k < nz - 1; k++) {
+      for (let j = 1; j < ny - 1; j++) {
+        const row = k * sz + j * nx;
+        for (let i = 1; i < nx - 1; i++) {
+          const v = row + i;
+          const l = label[v]!;
+          if (l !== 33 && l !== 34) continue;
+          const other = l === 33 ? 34 : 33;
+          if (faces6Post.some((o) => label[v + o] === other)) {
+            label[v] = l === 33 ? 3 : 4;
+            continue;
+          }
+          for (let ni = 0; ni < nbr26.length; ni++) {
+            const nb = v + nbr26[ni]!;
+            const nl = label[nb]!;
+            if (nl === 0 || nl === FAT) {
+              if (l === 33) sealLa.push(nb);
+              else sealRa.push(nb);
+            }
+          }
+        }
+      }
+    }
+    for (const v of sealLa) label[v] = 3;
+    for (const v of sealRa) label[v] = 4;
+  }
   const dEpi = edt(dims, (v) => label[v] !== 0);
   for (let v = 0; v < dEpi.length; v++) dEpi[v] = dEpi[v]! * vox;
   const step = [1, -1, nx, -nx, nx * ny, -nx * ny];

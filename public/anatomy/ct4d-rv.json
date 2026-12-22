@@ -1,57 +1,62 @@
 {
  "id": "ct4d-rv",
- "source": "Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851. Real healthy human CT Mesh 01 (Zenodo 4590294, RV-enlarged 4-chamber anatomy).",
- "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Derived: 1 mm voxelised 4-chamber label volume matching src/simulator/anatomy/volumeHeart.ts.",
+ "source": "Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851. Real healthy human CT Mesh 20 (Zenodo 4590294, RV-enlarged 4-chamber anatomy).",
+ "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Derived: 1 mm 2x2x2 supersampled watertight 4-chamber label volume matching src/simulator/anatomy/volumeHeart.ts.",
  "units": "mm, mesh (CT, LPS) coordinates",
  "voxelMm": 1,
  "origin": [
-  -4.024785041809082,
-  -4.0177412033081055,
-  -3.9443840980529785
+  -5.010731220245361,
+  -5.024406909942627,
+  -4.952159881591797
  ],
  "dims": [
-  143,
-  115,
-  133
+  134,
+  130,
+  116
  ],
  "landmarks": {
   "mitral": [
-   79.11749138095514,
-   79.72717749587889,
-   62.37624598324784
+   67.15179268032826,
+   78.56689328126197,
+   57.36858581630495
   ],
   "tricuspid": [
-   42.108768647667425,
-   48.789923617131414,
-   44.78698985227756
+   36.567310095745455,
+   53.760469397121895,
+   36.65342542827813
   ],
   "aortic": [
-   65.33368795632872,
-   62.74855302387998,
-   79.44884991808607
+   52.197100105055846,
+   63.74908706596099,
+   70.86530999792627
   ],
   "pulmonary": [
-   73.65230831718995,
-   42.754636082543676,
-   106.47284400589312
+   58.43254868111099,
+   41.21665350929288,
+   89.12675503826024
   ],
   "apex": [
-   120.92000023426453,
-   23.427044072765515,
-   8.868499337529844
+   112.93008510628525,
+   13.732735947200231,
+   17.915187057183715
   ]
  },
  "morphometry": {
-  "EDV_LV_ml": 120.1,
-  "Myo_LV_ml": 163.3,
-  "EDV_RV_ml": 181.7,
-  "Myo_RV_ml": 61.3,
-  "EDV_LA_ml": 68.8,
-  "EDV_RA_ml": 112.4,
-  "Ao_root_ml": 38.8,
-  "PA_trunk_ml": 1.0,
-  "LV_length_mm": 88.2,
-  "myo_to_edv_ratio": 1.36,
-  "rv_to_lv_ratio": 1.513
+  "EDV_LV_ml": 108.9,
+  "Myo_LV_ml": 123.0,
+  "EDV_RV_ml": 147.1,
+  "Myo_RV_ml": 50.2,
+  "EDV_LA_ml": 51.4,
+  "EDV_RA_ml": 67.7,
+  "Ao_root_ml": 20.6,
+  "PA_trunk_ml": 0.5,
+  "LV_length_mm": 88.6,
+  "myo_to_edv_ratio": 1.129,
+  "rv_to_lv_ratio": 1.351,
+  "la_open26": 0,
+  "ra_open26": 0,
+  "ias_holes": 0,
+  "la_cc": 1,
+  "ra_cc": 1
  }
 }

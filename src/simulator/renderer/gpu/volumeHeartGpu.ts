@@ -14,7 +14,9 @@ import {
   GPU_SLICE_COLUMNS,
   AORTIC_CUSP_REACH_CM,
   LEFT_HOSTS,
+  RIGHT_HOSTS,
   MITRAL_FADE_CM,
+  TRICUSPID_FADE_CM,
   LABELS,
   ROOT_BLOOD,
   TRUNK_BLOOD,
@@ -140,7 +142,9 @@ export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVo
       gl.uniform1i(u(gl, prog, 'uVolFatLabel'), FAT);
       gl.uniform2ui(u(gl, prog, 'uVolHosts'), ...mask(APPARATUS_HOSTS));
       gl.uniform2ui(u(gl, prog, 'uVolLeftHosts'), ...mask(LEFT_HOSTS));
+      gl.uniform2ui(u(gl, prog, 'uVolRightHosts'), ...mask(RIGHT_HOSTS));
       gl.uniform2f(u(gl, prog, 'uVolMvFade'), MITRAL_FADE_CM[0], MITRAL_FADE_CM[1]);
+      gl.uniform2f(u(gl, prog, 'uVolTvFade'), TRICUSPID_FADE_CM[0], TRICUSPID_FADE_CM[1]);
       gl.uniform2ui(u(gl, prog, 'uVolLeftAtrium'), ...mask(ATRIAL_TISSUE[0]!));
       gl.uniform2ui(u(gl, prog, 'uVolRightAtrium'), ...mask(ATRIAL_TISSUE[1]!));
       gl.uniform3i(u(gl, prog, 'uVolDims'), d.dims[0], d.dims[1], d.dims[2]);
@@ -213,6 +217,7 @@ export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVo
       gl.uniform1f(u(gl, prog, 'uVolTwist'), m.twist);
       gl.uniform1f(u(gl, prog, 'uVolRoof'), m.roof);
       gl.uniform1f(u(gl, prog, 'uVolRvRatio'), m.rvRatio);
+      gl.uniform1f(u(gl, prog, 'uVolSwingX'), m.swingX ?? 0);
       gl.uniform2f(u(gl, prog, 'uVolRightMotion'), m.rvCollapse, m.septalShiftCm);
       gl.uniform2f(u(gl, prog, 'uVolRaInversion'), m.raCollapse, vh.gpu().raMidZ);
       gl.uniform2f(u(gl, prog, 'uVolAtrialScale'), m.atrialScales[0] ?? 1, m.atrialScales[1] ?? 1);
@@ -246,6 +251,13 @@ export function volumeHeartGpu(vh: VolumeHeart, endDiastole: HeartPose): HeartVo
         gl.uniform4fv(u(gl, prog, 'uVolMv'), Float32Array.from(mw.sectors));
         gl.uniform4f(u(gl, prog, 'uVolMvC'), ...mw.centre);
         gl.uniform2f(u(gl, prog, 'uVolMvCentreZ'), ...mw.centreHeights);
+      }
+      // the tricuspid leaflets carried onto the CT's annulus (Ronda 80)
+      const tw = vh.tricuspidWarp?.(pose) ?? null;
+      gl.uniform1i(u(gl, prog, 'uVolTvOn'), tw ? 1 : 0);
+      if (tw) {
+        gl.uniform4f(u(gl, prog, 'uVolTvCt'), tw.ctCentre[0], tw.ctCentre[1], tw.ctCentre[2], tw.scale);
+        gl.uniform3f(u(gl, prog, 'uVolTvAn'), tw.anCentre[0], tw.anCentre[1], tw.anCentre[2]);
       }
     },
   };

@@ -25,8 +25,8 @@ export const CT4D_MANIFEST: Record<Ct4dAssetId, Ct4dAssetEntry> = {
     headerPath: 'anatomy/ct4d-normal.json',
     runsPath: 'anatomy/ct4d-normal.runs',
     shortLabel: 'TC 4D · Sano',
-    phenotypeLabel: 'Corazón adulto sano (Rodero 2021, malla 16)',
-    source: 'Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851 (Zenodo 4590294, Mesh 16).',
+    phenotypeLabel: 'Corazón adulto sano (Rodero 2021, malla 17)',
+    source: 'Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851 (Zenodo 4590294, Mesh 17).',
     licence: 'CC BY 4.0',
   },
   'ct4d-hfref': {
@@ -43,8 +43,8 @@ export const CT4D_MANIFEST: Record<Ct4dAssetId, Ct4dAssetEntry> = {
     headerPath: 'anatomy/ct4d-lvh.json',
     runsPath: 'anatomy/ct4d-lvh.runs',
     shortLabel: 'TC 4D · HVI',
-    phenotypeLabel: 'Hipertrofia ventricular izquierda (Rodero 2021, malla 02)',
-    source: 'Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851 (Zenodo 4590294, Mesh 02).',
+    phenotypeLabel: 'Hipertrofia ventricular izquierda (Rodero 2021, malla 04)',
+    source: 'Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851 (Zenodo 4590294, Mesh 04).',
     licence: 'CC BY 4.0',
   },
   'ct4d-rv': {
@@ -52,8 +52,8 @@ export const CT4D_MANIFEST: Record<Ct4dAssetId, Ct4dAssetEntry> = {
     headerPath: 'anatomy/ct4d-rv.json',
     runsPath: 'anatomy/ct4d-rv.runs',
     shortLabel: 'TC 4D · Sobrecarga VD',
-    phenotypeLabel: 'Sobrecarga y dilatación del VD (Rodero 2021, malla 01)',
-    source: 'Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851 (Zenodo 4590294, Mesh 01).',
+    phenotypeLabel: 'Sobrecarga y dilatación del VD (Rodero 2021, malla 20)',
+    source: 'Rodero C, Strocchi M, Marciniak M, et al. PLoS Comput Biol 2021;17:e1008851 (Zenodo 4590294, Mesh 20).',
     licence: 'CC BY 4.0',
   },
 };

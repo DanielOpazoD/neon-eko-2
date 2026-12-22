@@ -109,7 +109,7 @@ export {
  * radial profiles, spreading and turbulence; regurgitant jets exist only when the case defines them.
  */
 export interface FlowFieldParams {
-  anatomy?: Pick<VolumeHeart, 'mitralImagingPoint' | 'ivcOffset'> & Partial<Pick<VolumeHeart, 'classifier' | 'leftAtrialCentre' | 'tricuspidCentre' | 'endDiastole' | 'lvotSection' | 'aorticTipFrame' | 'aorticContinuation' | 'crux'>>;
+  anatomy?: Pick<VolumeHeart, 'mitralImagingPoint' | 'ivcOffset'> & Partial<Pick<VolumeHeart, 'classifier' | 'leftAtrialCentre' | 'tricuspidCentre' | 'endDiastole' | 'lvotSection' | 'aorticTipFrame' | 'aorticContinuation' | 'crux' | 'swings'>>;
   /** The blood boundary of the anatomy displayed at this phase, in unswung flow coordinates. */
   atrialBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
   /** Snapshot belonging to the same immutable beat as the other derived flow parameters. */
@@ -340,7 +340,7 @@ export function trRegurgitantOrigin(
     const edTvZ = p.anatomy?.endDiastole?.tvZ ?? 0;
     const annZ = ctTv[2] + (hp.tvZ - edTvZ);
     return {
-      x: ctTv[0] - hp.swingX,
+      x: p.anatomy?.swings ? ctTv[0] : ctTv[0] - hp.swingX,
       y: ctTv[1],
       z: annZ,
       annZ,
