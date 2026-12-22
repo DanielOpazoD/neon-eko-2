@@ -238,6 +238,10 @@ export function spectralCursorForView(
     // Typical lateral tricuspid annulus in RV-focused apical view for immediate RV S′ acquisition.
     return { cursorThetaRad: clampTheta(-0.33 - steerRad), gateDepthCm: clampDepth(12.0) };
   }
+  if ((modality === 'pw' || modality === 'cw') && viewId === 'a3c') {
+    // Keep default A3C outflow cursor aligned when 2D A3C is steered in-plane (-6° -> +0.105 rad shift).
+    return { cursorThetaRad: clampTheta(0.05 - steerRad), gateDepthCm: clampDepth(9) };
+  }
   return { cursorThetaRad: clampTheta(0.05), gateDepthCm: clampDepth(9) };
 }
 
@@ -623,13 +627,21 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const overview = viewId === 'a4c' && s.modality === '2d' && !s.activeMeasurementId &&
           (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100) &&
           s.settings.zoom === 1;
-        // Widening alone can still clip the RV free wall. Aim the array toward it in
-        // the same slice, keeping the shaft available for a pure anterior tilt or turn.
+        // Widening alone can still clip the RV free wall in A4C, while A3C frames the right-edge RV wall
+        // inside the sector; steering -6° in-plane frames A4C RV and clears A3C's right margin with 0° plane error.
         let to = canonical;
-        if (overview) to = steerSectorInPlane(canonical, -6);
-        // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist.
-        // The guided aortic measurement continues along the same fan to the outflow-aligned plane.
-        if (viewId === 'a5c' && !opts?.aorticOutflow) to = nudgedControl(canonical, -4.25, 0);
+        const a3cClean =
+          viewId === 'a3c' &&
+          s.modality === '2d' &&
+          !s.activeMeasurementId &&
+          s.settings.zoom === 1 &&
+          s.anatomy === 'analytic';
+        if (overview || a3cClean) to = steerSectorInPlane(canonical, -6);
+        // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist on analytic
+        // hearts; on TC 4D real-CT hearts, canonical (+8.5°) already shows all 5 chambers including a full LA
+        // while -4.25° falls posterior to the aortic root.
+        if (viewId === 'a5c' && !opts?.aorticOutflow && s.anatomy !== 'ct4d')
+          to = nudgedControl(canonical, -4.25, 0);
         const hasEffusion = loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
         const effusionPlax = viewId === 'plax' && hasEffusion;
         // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic

@@ -464,6 +464,22 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float faceKeep = rootClearFaceLine > 0.0 ? xFace - x : -1e3;
     // decision 366: the lateral wall stands on the lateral hinge; above its top it adds nothing (decision 381)
     float dLatWall = max(laLateralWallSdf(x, y, zHinge - z, (czL - z) / rzL, la.x, MVL_CX + MVL_R + LA_LATERAL_HINGE_CM, MVL_CY + LA_LATERAL_WALL_AHEAD_CM, LA_LATERAL_WALL_HOLD, LA_LATERAL_WALL_TOP, LA_LATERAL_WALL_FRONT_CM + LA_FREE_WALL_CURVE * LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom), czL - LA_LATERAL_WALL_TOP * rzL - z);
+    float dAntLa = 1e3;
+    float antNeed = LA_FREE_WALL_CURVE < 0.5 ? 0.0 : clamp((AV_CY + 0.22 - (la.y + lr.y)) / 0.5, 0.0, 1.0) * domeFreedom;
+    if (antNeed > 0.05) {
+      float antBo = min(1.06, max(0.45, bo));
+      float antCx = MVL_CX + MVL_R + 0.34;
+      float antRx = min(0.46, max(0.42, 0.23 * lr.x)) * antBo;
+      float antBackY = min(la.y + lr.y * min(1.0, bo) + 0.12, min(la.y + lr.y - 0.05, AV_CY - 0.65));
+      float antSpanY = max(0.0, AV_CY + 0.25 - antBackY) * domeFreedom;
+      float antRy = min(0.54, 0.5 * antSpanY) * antBo;
+      float antCy = antBackY + antRy;
+      float antCz = czL + 0.12 * rzL;
+      float antRz = min(0.84, 0.45 * rzL);
+      dAntLa = smax(sdEllipsoid(p, vec3(antCx, antCy, antCz), vec3(antRx, antRy, antRz)), max(z - (zHinge - 0.45), czL - 0.26 * rzL - z), 0.16);
+      float dRootAntClear = max(rootT >= -0.6 && rootT <= LA_ROOT_TOP_CM + 1.5 ? LA_WALL_CM + LA_ROOT_GAP_CM - rootOuter : -1e3, LA_WALL_CM + LA_ROOT_GAP_CM - vascularDistance);
+      if (dRootAntClear > -2.0) dAntLa = smax(dAntLa, dRootAntClear, 0.2);
+    }
     float shrinkW = clamp((1.05 - bo) / 0.07, 0.0, 1.0);
     float postBlend = (0.45 + 1.65 * shrinkW) * postW;
     float latRoofFade = clamp((z - (czL - 0.45 * rzL)) / (0.4 * rzL), 0.0, 1.0);
@@ -475,9 +491,11 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dLaRoof = smax(min(dBodyCorner, min(dFossaLa, dFlat)), dome, roofBlend);
     float postClipK = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : 0.06;
     float dLaClip = postClipK > 0.0 ? smax(dLaRoof, tPost, postClipK) : max(dLaRoof, tPost);
-    float dLaBody = max(max(dLaClip, frontClear), faceKeep);
+    float dLaBodyBase = max(max(dLaClip, frontClear), faceKeep);
+    float dAntLaClear = antNeed > 0.05 ? max(max(dAntLa, frontClear), faceKeep) : 1e3;
+    float dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, 0.14) : dLaBodyBase;
     float laaBlend = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : 0.28;
-    float dLaBodyApp = laaBlend > 0.0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;
+    float dLaBodyApp = laaBlend > 0.0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
     laEpi = min(laEpi, dLaBody - LA_WALL_CM);
     // negative where a fill leaves the atrium within LA_TOUCH_CM of the plane
     float laTouch = min(max(dCross + retroZ * (dCrossFull - dCross), faceOff - LA_TOUCH_CM), min(max(max(max(dCrossRef, rootClearFace), cornerOff - LA_TOUCH_CM), max(zRef - z, z - zHingeA)), max(dCrossFull, (fo - FOSSA_REACH) * 0.6)));
@@ -487,8 +505,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dBodySepCorner = cornerK > 0.0 ? smin(dBodyPostSep, dCorner, cornerK) : min(dBodyPostSep, dCorner);
     float dLaSepRoof = smax(min(min(dBodySepCorner, dFossaLa), dFlat), dome, roofBlend);
     float dLaSepClip = postClipK > 0.0 ? smax(dLaSepRoof, tPost, postClipK) : max(dLaSepRoof, tPost);
-    float d = max(max(dLaSepClip, frontClear), faceKeep);
-    float dLaApp = laaBlend > 0.0 ? smin(d, dAppSmooth, laaBlend) : d;
+    float dBase = max(max(dLaSepClip, frontClear), faceKeep);
+    float d = antNeed > 0.05 ? smin(dBase, dAntLaClear, 0.14) : dBase;
+    float dLaApp = laaBlend > 0.0 ? smin(dBase, dAppSmooth, laaBlend) : dBase;
     // decision 335: and wherever the body with its fills comes within LA_TOUCH_CM of its face beside the point
     bool nearRoot = atSinuses && rootOuter < LA_ROOT_NEAR_CM;
     bool nearLaBody = nearLa || (nearRoot && x <= xFace && d < tIas + LA_TOUCH_CM);
@@ -500,7 +519,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dCs = coronarySinusDistance(p, la, lr, bo, czL, rzL, zAnn, d);
     laEpi = min(laEpi, dCs - CS_WALL_CM);
     // decision 320
-    float dLaWallSdf = laaBlend > 0.0 && dLaBody < 0.36 && dAppSmooth >= 0.0 ? max(0.0, dLaBodyApp) : dLaBody;
+    float dLaWallBase = laaBlend > 0.0 && dLaBodyBase < 0.36 && dAppSmooth >= 0.0 ? max(0.0, dLaBodyApp) : dLaBodyBase;
+    float dLaWallSdf = antNeed > 0.05 ? min(dLaWallBase, max(0.0, dLaBody)) : dLaWallBase;
     float mouthLumen = 1.0;
     if ((dLaWallSdf < LA_WALL_CM && x > xFace) || (x <= xFace && x >= xFace - tIas && dCs >= 0.0) || (LA_FREE_WALL_CURVE >= 0.5 && d < LA_WALL_CM && x <= xFace && dCs >= 0.0)) {
       mouthLumen = leftAtrialMouthLumen(p, la, lr, bo, czL, rzL, colDist, compression);
@@ -614,8 +634,11 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dR = max(min(smax(dFreeRa, septumPlane, sepBlend), dFlatRa), raLaMin - d);
     // and not where the septum stands (decision 327)
     float iasZMax = LA_FREE_WALL_CURVE < 0.5 ? zAnn + 0.4 : max(zAnn + 0.4, zTvAnn + 0.15);
-    bool nearRaSept = LA_FREE_WALL_CURVE >= 0.5 && z < iasZMax && (sdEllipsoid(vec3(xIas, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR)) < 0.45 || dFreeRa < 0.25) && (relL < 0.5 || z < AV_CZ - 0.4);
-    bool inSeptum = x <= xFace && x >= xFace - tIas && (nearLaBody || nearRaSept);
+    float raEllIas = sdEllipsoid(vec3(xIas, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR));
+    bool nearRaSept = LA_FREE_WALL_CURVE >= 0.5 && z < iasZMax && (raEllIas < 0.45 || dFreeRa < 0.25) && (relL < 0.5 || z < AV_CZ - 0.4);
+    bool raNearForIas = y >= ra.y - 0.5 * rar.y || raEllIas < 0.72 || dFreeRa < 0.55 || dFlatRa < 0.55;
+    bool iasLaAllowed = nearLaBody && (LA_FREE_WALL_CURVE < 0.5 || raNearForIas || nearRoot);
+    bool inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
     float dRaWithRaa = LA_FREE_WALL_CURVE < 0.5 ? dR : smin(dR, dRaa, 0.22);
     if ((dR < 0.0 || (LA_FREE_WALL_CURVE >= 0.5 && dRaWithRaa < 0.0 && dRaa >= 0.0 && d > raLaMin)) && !inSeptum) {
       setSample(s, T_BLOOD, dR < 0.0 ? dR : dRaWithRaa, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_RA_CAV);
@@ -664,7 +687,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       return true;
     }
     if (x <= xFace && x >= xFace - tIas && z < iasZMax && dCs >= 0.0 && ((LA_FREE_WALL_CURVE >= 0.5 && x < xRaFace + 0.15) || mouthLumen >= 0.0)) {
-      if (nearLaBody || ((relL < 0.5 || (LA_FREE_WALL_CURVE >= 0.5 && z < AV_CZ - 0.4)) && (sdEllipsoid(vec3(xIas, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR)) < 0.45 || (LA_FREE_WALL_CURVE >= 0.5 && dFreeRa < 0.25)))) {
+      if (iasLaAllowed || ((relL < 0.5 || (LA_FREE_WALL_CURVE >= 0.5 && z < AV_CZ - 0.4)) && (raEllIas < 0.45 || (LA_FREE_WALL_CURVE >= 0.5 && dFreeRa < 0.25)))) {
         float iny = 0.0, inz = 0.0;
         if (fo > 1e-4) {
           float slope = iasBowSlope(fo, CONTRACTION, iasBias) / fo;

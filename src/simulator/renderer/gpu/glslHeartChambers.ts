@@ -283,7 +283,7 @@ vec3 rvCrescent(vec3 p, float az) {
     float dRad = max(max(rIn - r, r - rOutE), 0.0);
     float arc = max(r, rIn) * dAng;
     float dAz = arc + 2.5 * min(arc, 0.35);
-    float zBaseTip = rvFloorZ(TV_CZ, TVZ, PV_Z, isA ? 0.0 : 1.0, tvOff);
+    float zBaseTip = isA ? TV_CZ + max(0.25 * PV_Z, PV_Z) - 0.95 : max(TV_CZ + tvOff + 0.25 * PV_Z, TV_CZ + TVZ + tvOff);
     float dZ = max(0.0, max(zBaseTip - p.z, p.z - zApex));
     return vec3(max(length(vec2(dRad, dAz)), length(vec2(dZ, dAz))), rIn, rIn);
   }
@@ -296,8 +296,8 @@ vec3 rvCrescent(vec3 p, float az) {
     float wdFloor = clamp((u - 0.45) / 0.22, 0.0, 1.0);
     float descentFloor = PV_Z + (TVZ - PV_Z) * wdFloor * wdFloor * (3.0 - 2.0 * wdFloor);
     float uInfFloor = 0.35 + 0.18 * sRadFloor;
-    float zFloorAnalytic = u >= uInfFloor ? TV_CZ + descentFloor + offTv : TV_CZ + descentFloor + offTv * (u / uInfFloor) - 2.6 * (1.0 - u / uInfFloor);
-    float zFloorEd = rvFloorZ(TV_CZ, 0.0, 0.0, u, offTv);
+    float zFloorAnalytic = u >= uInfFloor ? TV_CZ + descentFloor + offTv : TV_CZ + descentFloor + offTv * (u / uInfFloor) - min(0.95, 2.6 * (1.0 - u / uInfFloor));
+    float zFloorEd = u >= 0.35 ? TV_CZ + offTv : TV_CZ + offTv * (u / 0.35) - min(0.95, 2.6 * (1.0 - u / 0.35));
     zBase = max(zFloorEd + 0.25 * PV_Z, zFloorAnalytic);
   }
   float t = rr.w;

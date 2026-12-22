@@ -331,7 +331,9 @@ export function rvCrescent(
     // nearest groove tip stays continuous across both grooves and az = 0 while rounding RvWall tightly (~1.3 mm)
     // without creeping over LV epicardium or letting smin(dRvU, dRvot, 0.6) bleed RvCavity in PSAX-AV.
     const dAz = arc + 2.5 * Math.min(arc, 0.35);
-    const zBaseTip = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, isA ? 0 : 1, tvOff);
+    const zBaseTip = isA
+      ? A.tvCenter.z + Math.max(0.25 * hp.pvZ, hp.pvZ) - 0.95
+      : Math.max(A.tvCenter.z + tvOff + 0.25 * hp.pvZ, A.tvCenter.z + hp.tvZ + tvOff);
     const dZ = Math.max(0, zBaseTip - z, z - zApex);
     res[0] = Math.max(Math.hypot(dRad, dAz), Math.hypot(dZ, dAz));
     res[1] = rIn;
@@ -356,8 +358,14 @@ export function rvCrescent(
     const zFloorAnalytic =
       u >= uInfFloor
         ? A.tvCenter.z + descentFloor + offTv
-        : A.tvCenter.z + descentFloor + offTv * (u / uInfFloor) - 2.6 * (1 - u / uInfFloor);
-    const zFloorEd = rvFloorZ(A.tvCenter.z, 0, 0, u, offTv);
+        : A.tvCenter.z +
+          descentFloor +
+          offTv * (u / uInfFloor) -
+          Math.min(0.95, 2.6 * (1 - u / uInfFloor));
+    const zFloorEd =
+      u >= 0.35
+        ? A.tvCenter.z + offTv
+        : A.tvCenter.z + offTv * (u / 0.35) - Math.min(0.95, 2.6 * (1 - u / 0.35));
     zBase = Math.max(zFloorEd + 0.25 * hp.pvZ, zFloorAnalytic);
   }
   let t = rvRad[3]!;

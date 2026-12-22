@@ -37,10 +37,31 @@ function measureLa(
   const free = 1 / (1 + 2 * m.anatomy.pericardium.effusionCm);
   const domeFreedom = free * free;
   const latReach = hp.valves.mitral.cx + hp.valves.mitral.R + LA_LATERAL_HINGE_CM - a.laCenter.x;
-  const ex = Math.max(a.laR.x, latReach) + Math.max(0, n.x) * ahead,
+  const antNeed = m.atrialVolumeReference
+    ? 0
+    : Math.min(1, Math.max(0, (a.avCenter.y + 0.22 - (a.laCenter.y + a.laR.y)) / 0.5)) * domeFreedom;
+  const antReachX =
+    antNeed > 0.05
+      ? hp.valves.mitral.cx +
+        hp.valves.mitral.R +
+        0.34 +
+        Math.min(0.46, Math.max(0.42, 0.23 * a.laR.x)) * 1.1 +
+        0.2 -
+        a.laCenter.x
+      : 0;
+  const antReachY =
+    antNeed > 0.05
+      ? Math.min(a.laCenter.y + a.laR.y - 0.05, a.avCenter.y - 0.65) +
+        2 * Math.min(0.54, 0.5 * Math.max(0, a.avCenter.y + 0.25 - Math.min(a.laCenter.y + a.laR.y - 0.05, a.avCenter.y - 0.65)) * domeFreedom) * 1.1 +
+        0.2 -
+        a.laCenter.y
+      : 0;
+  const ex = Math.max(a.laR.x, latReach, antReachX) + Math.max(0, n.x) * ahead,
     ey =
-      a.laR.y +
-      (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom) +
+      Math.max(
+        a.laR.y + (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom),
+        antReachY,
+      ) +
       Math.max(0, n.y) * ahead,
     ez = rz + Math.max(0, n.z) * ahead;
   const sx = a.laR.x + Math.max(0, -n.x) * ahead,
