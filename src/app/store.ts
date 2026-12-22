@@ -17,6 +17,7 @@ export type {
   ArtifactLabOverrides,
   ConsoleTab,
   EducationSlice,
+  NavCutMode,
   NavigatorLayers,
   PresetAnimationState,
   ProductMode,

@@ -5,10 +5,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px 0 38px;
+  padding: 0 6px 0 34px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
-  gap: 8px;
+  gap: 4px;
   z-index: 6;
 }
 /* the WebGL torso stage above (with drag-mode pill top-left and compact rotation dial bottom-right)
@@ -29,6 +29,63 @@
   overflow: hidden;
   /* dark studio chamber with subtle central vignette so the probe silhouette never disappears */
   background: radial-gradient(ellipse at 50% 42%, #131e32 0%, #070c16 64%, #020409 100%);
+}
+.torso-buttons button.nav-cut-btn {
+  height: 22px;
+  padding: 0 5px;
+  margin-right: 1px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1;
+}
+.torso-buttons button.nav-cut-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.torso-buttons button.nav-cut-btn.slab {
+  background: rgba(56, 217, 198, 0.14);
+  border-color: rgba(56, 217, 198, 0.55);
+  color: #14b8a6;
+}
+.app.room .torso-buttons button.nav-cut-btn.slab {
+  color: #5eead4;
+}
+.nav-cam-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  padding: 2px 6px 6px;
+}
+.nav-cam-presets button {
+  padding: 3px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-muted);
+  text-align: center;
+}
+.nav-cam-presets button:hover {
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.nav-triad {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  width: 46px;
+  height: 46px;
+  pointer-events: none;
+  z-index: 3;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
 }
 .nav-win-layer {
   position: absolute;
@@ -132,6 +189,29 @@
 }
 .cut-map-head .cut-map-hover:empty {
   display: none;
+}
+.cut-map-head .cut-gray-btn {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 1px 6px;
+  height: 18px;
+  border-radius: var(--r-xs);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  line-height: 1;
+}
+.cut-map-head .cut-gray-btn:hover {
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.48);
+}
+.cut-map-head .cut-gray-btn.active {
+  background: rgba(148, 163, 184, 0.22);
+  border-color: rgba(226, 232, 240, 0.55);
+  color: #f8fafc;
 }
 .cut-map-body {
   flex: 1;

@@ -136,6 +136,7 @@ export interface NavigatorStoreSlice {
     navWindows: boolean;
     navAxes: boolean;
     navCut: boolean;
+    navCutMode?: 'off' | 'half' | 'slab';
     navSplit: boolean;
     navLabels: boolean;
     segmentModel: unknown;
@@ -177,6 +178,7 @@ export function navigatorStoreChanged(
     a.navWindows !== b.navWindows ||
     a.navAxes !== b.navAxes ||
     a.navCut !== b.navCut ||
+    a.navCutMode !== b.navCutMode ||
     a.navSplit !== b.navSplit ||
     a.navLabels !== b.navLabels ||
     a.segmentModel !== b.segmentModel ||

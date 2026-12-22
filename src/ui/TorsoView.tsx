@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
-import { navigatorLayers, useHudStore, useSimStore } from '@/app/store';
+import { navigatorLayers, type NavCutMode, useHudStore, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import { CutMapView } from './CutMapView';
 import { RotationDial } from './RotationDial';
+import { Segmented } from './controls';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
 import { IconLayers } from './icons';
 import {
   mountNavigatorScene,
+  type CameraPreset,
   type NavigatorSceneHandle,
   type NavigatorZoom,
 } from './navigator/navigatorScene';
@@ -18,6 +20,26 @@ import type { DragAction } from './navigator/navigatorInput';
 export { narrowPanelFovDeg } from './navigator/navigatorScene';
 
 const navigatorCamera: { current: NavigatorCameraState | null } = { current: null };
+
+const CUT_CYCLE: Record<NavCutMode, NavCutMode> = {
+  off: 'half',
+  half: 'slab',
+  slab: 'off',
+};
+
+const CUT_META: Record<NavCutMode, { label: string; tip: string }> = {
+  off: { label: 'Entero', tip: 'Corazón entero con trazo del plano · clic para pasar a Corte' },
+  half: { label: 'Corte', tip: 'Corte anatómico por el plano · clic para pasar a Lámina 3D' },
+  slab: { label: 'Lámina', tip: 'Lámina 3D viva (±1 cm del plano) · clic para volver a Entero' },
+};
+
+const CAMERA_PRESETS: readonly { id: CameraPreset; label: string; tip: string }[] = [
+  { id: 'anterior', label: 'Ant', tip: 'Vista anterior del corazón' },
+  { id: 'posterior', label: 'Post', tip: 'Vista posterior (aurícula izquierda y venas pulmonares)' },
+  { id: 'left', label: 'Izq', tip: 'Lado izquierdo del paciente (ápex y pared lateral)' },
+  { id: 'right', label: 'Der', tip: 'Lado derecho del paciente (VD y aurícula derecha)' },
+  { id: 'superior', label: 'Sup', tip: 'Vista superior (grandes vasos y base cardíaca)' },
+];
 
 /** The drag-mode pill: «Ángulo» tilts and rocks the probe in place, so it needs no keys and works on touch. */
 const DRAG_ACTIONS: { id: DragAction; label: string; tip: string }[] = [
@@ -38,6 +60,7 @@ export function TorsoView() {
   const heartAnatomy = useHudStore((s) => s.hud?.frozen ? s.hud.acquisition?.anatomy ?? liveAnatomy : liveAnatomy);
   const caseId = useSimStore((s) => s.caseId);
   const split = useSimStore((s) => navigatorLayers(s).split);
+  const cutMode = useSimStore((s) => navigatorLayers(s).cutMode);
   const anatomy = useSimStore((s) => modePolicy(s.mode).navigatorAnatomy);
   const livePatient = useSimStore((s) => s.patient);
   // free breathing builds the expiratory scene, so toggling between them keeps the 3D as it is
@@ -85,6 +108,18 @@ export function TorsoView() {
       <div className="torso-head">
         {split && <div className="torso-caption top">Sonda y tórax</div>}
         <div className="torso-buttons">
+          {anatomy && (
+            <button
+              type="button"
+              className={`nav-cut-btn${cutMode !== 'off' ? ' active' : ''}${cutMode === 'slab' ? ' slab' : ''}`}
+              aria-label={`Sección 3D: ${CUT_META[cutMode].label}`}
+              aria-pressed={cutMode !== 'off'}
+              data-tip={CUT_META[cutMode].tip}
+              onClick={() => useSimStore.getState().setUi({ navCutMode: CUT_CYCLE[cutMode] })}
+            >
+              {CUT_META[cutMode].label}
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -201,12 +236,39 @@ function LayerMenuContent({
       {layer('Vasos', 'navVessels', 'Aorta, pulmonar y cavas')}
       <MenuCap>Corte</MenuCap>
       {layer('Corte de frente', 'navSplit', 'Plano ecográfico visto de frente')}
-      {layer('Etiquetas del corte', 'navLabels', 'Cámaras y vasos; válvulas en imagen congelada')}
+      {layer('Etiquetas del corte', 'navLabels', 'Cámaras y vasos; válvulas y líneas guía en pausa')}
+      {layer('Corte en grises', 'navGray', 'Paleta ecográfica en escala de grises')}
       {layer('Ventanas', 'navWindows', 'Ventanas acústicas y borde pulmonar')}
       {layer('Ejes', 'navAxes', 'Haz, elevación y lateral')}
-      {layer('Cortar corazón', 'navCut', 'Seccionar el corazón por el plano')}
+      <div className="menu-quality">
+        <Segmented
+          ariaLabel="Sección del corazón 3D"
+          value={ui.navCutMode}
+          onChange={(v) => setUi({ navCutMode: v })}
+          options={[
+            { id: 'off', label: 'Entero' },
+            { id: 'half', label: 'Corte' },
+            { id: 'slab', label: 'Lámina' },
+          ]}
+        />
+      </div>
       <div className="menu-sep" />
       <MenuCap>Cámara</MenuCap>
+      <div className="nav-cam-presets" role="group" aria-label="Vistas anatómicas rápidas">
+        {CAMERA_PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            data-tip={p.tip}
+            onClick={() => {
+              zoomRef.current?.preset(p.id);
+              close();
+            }}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
       <ActionItem
         label="Centrar en la sonda"
         onClick={() => {

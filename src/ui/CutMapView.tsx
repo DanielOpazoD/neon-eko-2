@@ -21,6 +21,7 @@ import {
   cutMapHoverText,
   cutMapLabelFloor,
   cutMapLabelRank,
+  type CutMapLeaderLabel,
   CutMapPainter,
   depthRuler,
   frozenCutMapLabel,
@@ -31,6 +32,7 @@ import {
   type MapPoint,
   nearestSampleLut,
   placeLabels,
+  resolveCutMapLeaderCallouts,
   sectionStructures,
   zoomWindowOutline,
 } from './cutMap';
@@ -78,6 +80,7 @@ export function CutMapView() {
   const ref = useRef<HTMLDivElement>(null);
   const hoverRef = useRef<HTMLDivElement>(null);
   const segmentsOn = useSimStore(segmentLayerOn);
+  const navGray = useSimStore((s) => s.ui.navGray);
 
   useEffect(() => {
     const el = ref.current;
@@ -206,6 +209,7 @@ export function CutMapView() {
           structures,
           airHover ? CUT_AIR_SHADOW : useStructureHover.getState().id,
           shade,
+          st.ui.navGray,
         );
       }
       backCtx.putImageData(img, 0, 0);
@@ -279,12 +283,14 @@ export function CutMapView() {
         const still = stillFrame(out);
         const structKey = `${key}|${st.caseId}|${anatomyKey}|${restKey()}|${fontsReady}|${still}`;
         const labelIds = labelIdsNow(out);
-        if (structAnchors.wants(structKey, out))
+        let regionStats: ReturnType<typeof computeStructureStats> | null = null;
+        if (structAnchors.wants(structKey, out)) {
+          regionStats = computeStructureStats(lut, labelIds, cssW);
           structAnchors.add(
             structKey,
             out,
             placeLabels(
-              computeStructureStats(lut, labelIds, cssW),
+              regionStats,
               lut,
               labelIds,
               cssW,
@@ -297,6 +303,7 @@ export function CutMapView() {
             ),
             null,
           );
+        }
         marks = beamMarks(mapping, out.acquisition, out.gate, box, out);
         drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
         drawBeamGuides(ctx, marks);
@@ -304,12 +311,28 @@ export function CutMapView() {
         const orderedLabels = [...structAnchors.view().labels].sort(
           (a, b) => cutMapLabelRank(a.id) - cutMapLabelRank(b.id),
         );
-        const labelsShown = labelsClearOf(
+        const inlineCleared = labelsClearOf(
           labelsOnCurrentSection(orderedLabels, lut, labelIds, cssW, mapping.pxPerCm, box, obstacles),
           marks.tag,
           box,
           marks.gate,
         );
+        const { inline: labelsShown, leaders } = still
+          ? resolveCutMapLeaderCallouts(
+              inlineCleared,
+              regionStats ?? computeStructureStats(lut, labelIds, cssW),
+              lut,
+              labelIds,
+              cssW,
+              cssH,
+              mapping,
+              box,
+              obstacles,
+              true,
+              invertLR,
+              marks.tag?.text ?? null,
+            )
+          : { inline: inlineCleared, leaders: [] };
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
@@ -318,6 +341,7 @@ export function CutMapView() {
           ctx.strokeText(l.text, l.x, l.y);
           ctx.fillText(l.text, l.x, l.y);
         }
+        if (leaders.length) drawLeaderLabels(ctx, leaders);
       } else {
         marks = beamMarks(mapping, out.acquisition);
         drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
@@ -348,15 +372,17 @@ export function CutMapView() {
     });
     const unsubHover = useSegmentHover.subscribe(schedule);
     const unsubStructHover = useStructureHover.subscribe((next, prev) => {
-      if (next.source === 'image') airHover = false;
-      // pointed at on the image: the structure lights up here and the hover line names it
+      const fromPeer = next.source === 'image' || next.source === 'heart';
+      const wasPeer = prev.source === 'image' || prev.source === 'heart';
+      if (fromPeer) airHover = false;
+      // pointed at on the image or 3D heart: the structure lights up here and the hover line names it
       const line = hoverRef.current;
-      if (line && next.source === 'image')
+      if (line && fromPeer)
         line.textContent = cutMapHoverText(
           next.id === CUT_AIR_SHADOW ? AIR_SHADOW_LABEL : (STRUCTURE_LABELS[next.id!] ?? ''),
           next.bone,
         );
-      else if (line && prev.source === 'image') line.textContent = '';
+      else if (line && wasPeer) line.textContent = '';
       schedule();
     });
     const resize = () => {
@@ -487,6 +513,18 @@ export function CutMapView() {
           {segmentsOn ? 'Corte ecográfico · segmentos' : 'Corte ecográfico'}
         </span>
         <div className="cut-map-hover" ref={hoverRef} aria-live="off" />
+        {!segmentsOn && (
+          <button
+            type="button"
+            className={`cut-gray-btn${navGray ? ' active' : ''}`}
+            aria-pressed={navGray}
+            aria-label={navGray ? 'Cambiar mapa del corte a color anatómico' : 'Cambiar mapa del corte a escala de grises'}
+            data-tip={navGray ? 'Paleta en grises activa (clic para color anatómico)' : 'Ver mapa del corte en escala de grises ecográfica'}
+            onClick={() => useSimStore.getState().setUi({ navGray: !navGray })}
+          >
+            Gris
+          </button>
+        )}
       </div>
       <div className="cut-map-body" ref={ref} />
     </div>
@@ -656,6 +694,46 @@ function drawCutSectorBevel(ctx: CanvasRenderingContext2D, m: SectorMapping): vo
     ctx.strokeStyle = 'rgba(160, 194, 232, 0.34)';
     ctx.lineWidth = 1;
     ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Crisp elbow leader lines and side-aligned marginal text for fine frozen-frame structures (valves, Pap. AL/PM). */
+function drawLeaderLabels(ctx: CanvasRenderingContext2D, leaders: readonly CutMapLeaderLabel[]): void {
+  ctx.save();
+  ctx.font = canvasFont(10.5, 'ui', 600);
+  ctx.textBaseline = 'middle';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const l of leaders) {
+    const w = ctx.measureText(l.text).width;
+    const textEndX = l.side === 'left' ? l.lx + w + 3 : l.lx - w - 3;
+    // Dark outline under hairline so leader stays legible over both color and grayscale fills
+    ctx.beginPath();
+    ctx.moveTo(l.ax, l.ay);
+    ctx.lineTo(l.elbowX, l.ly);
+    ctx.lineTo(textEndX, l.ly);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(206, 232, 248, 0.85)';
+    ctx.lineWidth = 1.05;
+    ctx.stroke();
+    // Anchor dot strictly inside the structure's tissue
+    ctx.beginPath();
+    ctx.arc(l.ax, l.ay, 2.1, 0, Math.PI * 2);
+    ctx.fillStyle = '#6ad1ff';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    // Marginal label text
+    ctx.textAlign = l.side === 'left' ? 'left' : 'right';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)';
+    ctx.strokeText(l.text, l.lx, l.ly);
+    ctx.fillStyle = '#e6f4ff';
+    ctx.fillText(l.text, l.lx, l.ly);
   }
   ctx.restore();
 }

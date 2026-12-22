@@ -902,6 +902,12 @@ button.icon-btn.topbar-room-btn {
   padding: 0;
   box-shadow: none;
 }
+button.icon-btn.topbar-present-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  box-shadow: none;
+}
 .section .subhead {
   margin: 8px 0 5px;
   font-size: 12px;

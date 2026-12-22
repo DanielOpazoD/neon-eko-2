@@ -9,7 +9,7 @@ import type { SimSliceCreator, UiSlice } from './types';
 export const MAX_TEACHING_ARROWS = 5;
 let teachingArrowSeq = 0;
 
-export type StructureHoverSource = 'cut' | 'image';
+export type StructureHoverSource = 'cut' | 'image' | 'heart';
 
 /**
  * The structure under the pointer, on the cut map or on the image. Pointed at on the map, the image outlines it
@@ -35,9 +35,9 @@ export const useStructureHover = create<{
   },
 }));
 
-/** The structure the image outlines: only one pointed at on the cut map. */
+/** The structure the image outlines: one pointed at on the cut map or directly on the 3D heart. */
 export function outlinedStructure(s: { id: number | null; source: StructureHoverSource | null }): number | null {
-  return s.source === 'cut' ? s.id : null;
+  return s.source === 'cut' || s.source === 'heart' ? s.id : null;
 }
 
 /**
@@ -134,9 +134,11 @@ export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
       navVessels: true,
       navAxes: true,
       navCut: false,
+      navCutMode: 'off',
       navWindows: true,
       navSplit: true,
       navLabels: true,
+      navGray: false,
       navSegments: false,
       imageSegments: false,
       imageAnatomyLabels: false,
@@ -178,6 +180,11 @@ export const createUiSlice: SimSliceCreator<UiSlice> = (set) => {
     setUi: (u) =>
       set((s) => {
         const ui = { ...s.ui, ...u };
+        if (u.navCutMode !== undefined) {
+          ui.navCut = u.navCutMode !== 'off';
+        } else if (u.navCut !== undefined) {
+          ui.navCutMode = u.navCut ? (s.ui.navCutMode === 'slab' ? 'slab' : 'half') : 'off';
+        }
         if (u.devMode === false) {
           ui.devPanel = false;
           ui.showPhysics = false;

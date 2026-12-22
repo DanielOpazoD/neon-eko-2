@@ -62,6 +62,32 @@ export function captureStudyStillDataUrl(maxWidth = 640): string | null {
 }
 
 /**
+ * Capture a clean comparison still of the active simulated ultrasound canvas (plus measurement/AI overlay,
+ * without export text watermark) for side-by-side visual comparison in `ReferenceEchoLightbox`.
+ */
+export function captureCompareStillDataUrl(maxWidth = 720): string | null {
+  if (typeof document === 'undefined') return null;
+  const img = document.querySelector<HTMLCanvasElement>(
+    'canvas[aria-label="Imagen ecográfica simulada"]',
+  );
+  if (!img || !img.width || !img.height) return null;
+  const ov = document.querySelector<HTMLCanvasElement>('canvas.overlay');
+  const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  if (ov) withExportOverlay(() => ctx.drawImage(ov, 0, 0, w, h));
+  return out.toDataURL('image/jpeg', 0.88);
+}
+
+/**
  * Record a short composed WebM clip (image + overlays + ECG + synthetic training watermark)
  * directly from the display canvases and trigger download. Returns true on success.
  */

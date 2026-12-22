@@ -8,7 +8,7 @@ import { CaseQuickMenu } from './CaseQuickMenu';
 import { aiReportBlockCount } from '@/simulator/ai/aiReportTypes';
 import { modeSwitchPrompt } from './caseCatalogHelpers';
 import { Segmented } from './controls';
-import { IconMenu, IconMoon, IconPencil, IconReport, IconSun } from './icons';
+import { IconMenu, IconMoon, IconPencil, IconPresent, IconReport, IconSun } from './icons';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
 import { ANATOMY_CHOICES, ANATOMY_LOAD_FAILED, type AnatomyChoice } from '@/simulator/core/protocol';
 
@@ -38,6 +38,7 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
     })),
   );
   const isSim = s.screen === 'simulator';
+  const classMode = isClassModeOn({ minimal: s.minimal, roomMode: s.roomMode });
   const policy = modePolicy(s.mode);
   const studyItems = s.measurementsCount + s.capturesCount + s.motionCount + s.aiBlocksCount;
   const anatomyStat = useHudStore((h) => String(h.hud?.stats?.['anatomy'] ?? ''));
@@ -134,6 +135,19 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
         <span>Informe</span>
         {studyItems > 0 && <span className="topbar-report-badge">{studyItems}</span>}
       </button>
+      {isSim && (
+        <button
+          type="button"
+          className={`icon-btn topbar-present-btn${classMode ? ' active' : ''}`}
+          aria-label={classMode ? 'Salir de modo presentación' : 'Activar modo presentación (clase)'}
+          aria-pressed={classMode}
+          data-tip={classMode ? 'Salir de modo presentación' : 'Modo presentación / clase'}
+          data-tip-key="F"
+          onClick={() => s.setUi(nextClassModeUi({ minimal: s.minimal, roomMode: s.roomMode }))}
+        >
+          <IconPresent size={15} />
+        </button>
+      )}
       <button
         type="button"
         className={`icon-btn topbar-room-btn${s.roomMode ? ' active' : ''}`}
@@ -334,6 +348,19 @@ export function TopMenuContent({
         label="Modo clase (proyector)"
         checked={classMode}
         onToggle={() => s.setUi(nextClassModeUi({ minimal: s.ui.minimal, roomMode: s.ui.roomMode }))}
+      />
+      <ActionItem
+        label={typeof document !== 'undefined' && document.fullscreenElement ? 'Salir de pantalla completa' : 'Pantalla completa'}
+        onClick={() => {
+          close();
+          if (typeof document === 'undefined') return;
+          try {
+            if (document.fullscreenElement) void document.exitFullscreen?.()?.catch(() => {});
+            else void document.documentElement.requestFullscreen?.()?.catch(() => {});
+          } catch {
+            /* fullscreen unavailable */
+          }
+        }}
       />
       <CheckItem
         label="ECG"

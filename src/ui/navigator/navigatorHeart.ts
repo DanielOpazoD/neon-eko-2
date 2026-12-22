@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { NavCutMode } from '@/app/store';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { MeshGroup } from '@/simulator/anatomy/heartMesh';
@@ -19,6 +20,7 @@ export interface HeartFrameState {
   beam: BeamFrame;
   layers: {
     cut: boolean;
+    cutMode?: NavCutMode;
     heart: boolean;
     chambers: boolean;
     valves: boolean;
@@ -38,6 +40,8 @@ export interface HeartFrameState {
   };
   /** The structure pointed at on the image or the cut map (`useStructureHover`), lit on its outer 3D surface. */
   structure: number | null;
+  /** Direct 3D mesh group hovered by the pointer in the 3D viewport (optional; overrides `structureHoverTarget`). */
+  hoveredGroup?: string | null;
 }
 
 export interface HeartMeshes {
@@ -58,8 +62,88 @@ export interface HeartMeshes {
 }
 
 const LV_BASE = new THREE.Color(0x8b2329);
+/** Subtle cool plum-terracotta nuance on the RV free-wall sector so RV vs LV read naturally in 3D without seams. */
+const RV_MYO_TINT = new THREE.Color(0x642e48);
 const FADED = new THREE.Color().setRGB(58 / 255, 63 / 255, 74 / 255, THREE.SRGBColorSpace);
 const HOVER_LIFT = new THREE.Color(1, 1, 1);
+
+/** Half-thickness (cm) of the 3D thin-section slab straddling the ultrasound plane (±0.95 cm = 1.9 cm total). */
+export const SLAB_HALF_THICKNESS_CM = 0.95;
+
+export interface HeartGroupHoverInfo {
+  structure: Structure;
+  label: string;
+  detail: string;
+  color: string;
+}
+
+/** Maps an AHA-17 LV segment id (1..17) to its corresponding anatomical wall structure & label. */
+function lvWallFromAha17(ahaId: number): HeartGroupHoverInfo {
+  if (ahaId === 17) {
+    return { structure: Structure.LvApex, label: 'Ápex del VI', detail: 'Casquete apical (seg. 17)', color: '#a4353c' };
+  }
+  if (ahaId === 2 || ahaId === 3 || ahaId === 8 || ahaId === 9 || ahaId === 14) {
+    return { structure: Structure.LvWallSeptal, label: 'Septo interventricular', detail: 'Pared septal del VI', color: '#a4353c' };
+  }
+  if (ahaId === 1 || ahaId === 7 || ahaId === 13) {
+    return { structure: Structure.LvWallAnterior, label: 'Pared anterior VI', detail: 'Miocardio anterior del VI', color: '#a4353c' };
+  }
+  if (ahaId === 4 || ahaId === 10 || ahaId === 15) {
+    return { structure: Structure.LvWallInferior, label: 'Pared inferior VI', detail: 'Miocardio inferior del VI', color: '#a4353c' };
+  }
+  return { structure: Structure.LvWallLateral, label: 'Pared lateral VI', detail: 'Miocardio lateral del VI', color: '#a4353c' };
+}
+
+/**
+ * Maps a picked 3D heart mesh group (plus optional heart-local hit coordinates and myocardium vertex segment code)
+ * to its anatomical identity. Using `segCode > 0` guarantees the interventricular septum reads as LV wall in cut/slab mode.
+ */
+export function groupHoverInfo(
+  groupId: string,
+  localPoint?: { x: number; y: number; z: number } | null,
+  segCode = 0,
+): HeartGroupHoverInfo | null {
+  switch (groupId) {
+    case 'left-atrium':
+    case 'la-cavity':
+      return { structure: Structure.LaCavity, label: 'Aurícula izquierda', detail: 'Cavidad auricular izq.', color: '#b4485a' };
+    case 'right-atrium':
+    case 'ra-cavity':
+      return { structure: Structure.RaCavity, label: 'Aurícula derecha', detail: 'Cavidad auricular der.', color: '#5c6fa6' };
+    case 'aortic-root':
+      return { structure: Structure.AorticRoot, label: 'Raíz aórtica', detail: 'Senos de Valsalva y anillo', color: '#c4464d' };
+    case 'thoracic-aorta':
+      return { structure: Structure.DescendingAorta, label: 'Aorta torácica', detail: 'Arco y aorta descendente', color: '#c4464d' };
+    case 'pulmonary-artery':
+      return { structure: Structure.PulmonaryArtery, label: 'Arteria pulmonar', detail: 'Tronco pulmonar y TSVD', color: '#5678b0' };
+    case 'pulmonary-veins':
+      return { structure: Structure.PulmonaryVein, label: 'Venas pulmonares', detail: 'Retorno venoso hacia AI', color: '#b04d58' };
+    case 'venae-cavae':
+      return { structure: Structure.Svc, label: 'Venas cavas', detail: 'VCS, VCI y seno coronario', color: '#46679c' };
+    case 'valves':
+      return { structure: Structure.MitralAnterior, label: 'Válvulas cardíacas', detail: 'Aparato valvular y cuerdas', color: '#e3d4a3' };
+    case 'lv-cavity':
+      return { structure: Structure.LvCavity, label: 'Ventrículo izquierdo', detail: 'Cavidad ventricular izq.', color: '#a83440' };
+    case 'rv-cavity':
+      return { structure: Structure.RvCavity, label: 'Ventrículo derecho', detail: 'Cavidad ventricular der.', color: '#3f62ab' };
+    case 'lv-myocardium': {
+      if (segCode > 0) {
+        const ahaId = segmentIdOf(segCode, 'LV_AHA17');
+        if (ahaId > 0) return lvWallFromAha17(ahaId);
+      }
+      if (localPoint) {
+        const az = Math.atan2(localPoint.y, localPoint.x);
+        const azPos = az < 0 ? az + Math.PI * 2 : az;
+        if (azPos >= 1.35 && azPos <= 3.95 && localPoint.z < 5.2) {
+          return { structure: Structure.RvWall, label: 'Ventrículo derecho', detail: 'Pared libre del VD', color: '#7b435c' };
+        }
+      }
+      return { structure: Structure.LvWallSeptal, label: 'Ventrículo izquierdo', detail: 'Miocardio ventricular izq.', color: '#a4353c' };
+    }
+    default:
+      return null;
+  }
+}
 
 /** The part of the 3D heart a structure pointed at on the image or the cut map lights: a mesh group, or the LV or RV
  * vertices of the fused myocardium. */
@@ -151,26 +235,36 @@ uniform float uTraceDepth;
 `;
 
 /**
- * Mixes the fan's cyan into the surface where it lies within a band of the plane, inside the sector. The band is
- * about 1.5 px wide on screen (fwidth) plus 0.03 cm, so it reads the same at the overview and close up.
+ * Mixes a crisp cyan imaging-plane trace framed by a dark contrast rim halo into the 3D surface where it intersects
+ * the ultrasound plane inside the sector. Screen-space `fwidth` keeps the rim & core sharp at overview and close up.
  */
 const TRACE_FRAGMENT = /* glsl */ `
         if (uTraceOn > 0.5) {
           vec3 traceQ = vTraceWorld - uTraceOrigin;
           float traceD = dot(traceQ, uTraceNormal);
-          float traceW = fwidth(traceD) * 1.5 + 0.03;
+          float tracePx = max(fwidth(traceD), 0.015);
+          float traceCoreW = tracePx * 1.15 + 0.028;
+          float traceHaloW = traceCoreW + tracePx * 1.45 + 0.026;
           float traceF = dot(traceQ, uTraceForward);
           float traceL = dot(traceQ, uTraceLateral);
-          if (abs(traceD) < traceW && traceF > 0.0 && abs(traceL) <= traceF * uTraceTanHalf &&
+          float traceAbsD = abs(traceD);
+          if (traceAbsD < traceHaloW && traceF > 0.0 && abs(traceL) <= traceF * uTraceTanHalf &&
               traceF * traceF + traceL * traceL <= uTraceDepth * uTraceDepth) {
-            float traceA = 1.0 - smoothstep(traceW * 0.5, traceW, abs(traceD));
-            outgoingLight = mix(outgoingLight, vec3(0.36, 0.85, 1.0), traceA * 0.85);
+            float traceHaloA = 1.0 - smoothstep(traceCoreW * 0.7, traceHaloW, traceAbsD);
+            float traceCoreA = 1.0 - smoothstep(traceCoreW * 0.45, traceCoreW, traceAbsD);
+            outgoingLight = mix(outgoingLight, vec3(0.025, 0.16, 0.18), traceHaloA * 0.72);
+            outgoingLight = mix(outgoingLight, vec3(0.49, 1.0, 0.90), traceCoreA * 0.94);
           }
         }`;
 
+function smoothstep01(e0: number, e1: number, v: number): number {
+  const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
 /**
- * Computes natural per-vertex linear RGB colors modulated purely by geometric & sulcus ambient
- * occlusion (no washed-out cream blotches; fine organic tissue fibers are computed per pixel in GLSL).
+ * Computes natural per-vertex linear RGB colors modulated by geometric & sulcus ambient occlusion, plus a subtle
+ * venous-plum nuance across the RV free-wall sector of the fused biventricular myocardium so RV and LV read apart.
  */
 function buildNaturalVertexColors(g: MeshGroup): Float32Array {
   const n = g.positions.length / 3;
@@ -178,9 +272,25 @@ function buildNaturalVertexColors(g: MeshGroup): Float32Array {
   const base = new THREE.Color(g.color);
   const tmp = new THREE.Color();
   const aoArr = g.ao;
+  const segArr = g.segments;
+  const tintRv = g.id === 'lv-myocardium' && n >= 10;
   for (let v = 0; v < n; v++) {
     const ao = aoArr ? aoArr[v]! : 1;
-    tmp.copy(base).multiplyScalar(ao);
+    tmp.copy(base);
+    // Keep LV-segmented vertices (incl. interventricular septum) pure warm LV crimson; tint only RV free wall.
+    if (tintRv && !(segArr && (segArr[v] ?? 0) > 0)) {
+      const x = g.positions[v * 3]!;
+      const y = g.positions[v * 3 + 1]!;
+      const z = g.positions[v * 3 + 2]!;
+      const azRaw = Math.atan2(y, x);
+      const azPos = azRaw < 0 ? azRaw + Math.PI * 2 : azRaw;
+      const rvMask =
+        smoothstep01(1.3, 1.9, azPos) *
+        (1 - smoothstep01(3.4, 4.0, azPos)) *
+        (1 - smoothstep01(3.8, 6.2, z));
+      if (rvMask > 0.001) tmp.lerp(RV_MYO_TINT, rvMask * 0.42);
+    }
+    tmp.multiplyScalar(ao);
     out[v * 3] = tmp.r;
     out[v * 3 + 1] = tmp.g;
     out[v * 3 + 2] = tmp.b;
@@ -467,14 +577,34 @@ export function orientCutPlane(
 }
 
 /**
- * The heart surfaces in `scene`, clipped by `cutPlane`. `phaseCount` is the number of evenly spaced phase slots the
- * worker was asked for: each reply fills the slot of its phase, and the heart beats once `MIN_BEATING_PHASES` are
- * filled, showing the nearest filled slot until the rest arrive.
+ * Derives the parallel front and back clipping planes of a beating 3D thin-section slab straddling `cutPlane`
+ * (`|cutPlane.distanceToPoint(p)| <= halfThicknessCm`). Keeps `front.distance >= 0 && back.distance >= 0`.
+ */
+export function orientSlabPlanes(
+  frontPlane: THREE.Plane,
+  backPlane: THREE.Plane,
+  cutPlane: THREE.Plane,
+  halfThicknessCm = SLAB_HALF_THICKNESS_CM,
+): void {
+  frontPlane.normal.copy(cutPlane.normal);
+  frontPlane.constant = cutPlane.constant + halfThicknessCm;
+  backPlane.normal.copy(cutPlane.normal).negate();
+  backPlane.constant = halfThicknessCm - cutPlane.constant;
+}
+
+/**
+ * The heart surfaces in `scene`, clipped by `cutPlane` (half cutaway) or `slabPlanes` (thin-section slab).
+ * `phaseCount` is the number of evenly spaced phase slots the worker was asked for: each reply fills the slot of its
+ * phase, and the heart beats once `MIN_BEATING_PHASES` are filled, showing the nearest filled slot until the rest arrive.
  */
 export function createHeartMeshes(
   scene: THREE.Scene,
   cutPlane: THREE.Plane,
   phaseCount: number,
+  slabPlanes: { front: THREE.Plane; back: THREE.Plane } = {
+    front: new THREE.Plane(),
+    back: new THREE.Plane(),
+  },
 ): HeartMeshes {
   const heartMeshes = new THREE.Group();
   scene.add(heartMeshes);
@@ -489,7 +619,7 @@ export function createHeartMeshes(
   const lvNaturalColorsByGeom = new Map<THREE.BufferGeometry, Float32Array>();
   let segmentKeyShown = '';
   /** The group lit for the structure hover; undefined forces a repaint (a group's mesh just arrived). */
-  let litShown: StructureHoverTarget | null | undefined;
+  let litShown: string | null | undefined;
   let phasesReady = 0;
   const filled: boolean[] = [];
   const slotFor = (phase: number): number =>
@@ -582,25 +712,29 @@ export function createHeartMeshes(
     }
   };
 
-  const update = ({ beam, layers, anatomy, phase, fan, segments, structure }: HeartFrameState) => {
-    const clip = layers.cut ? [cutPlane] : [];
+  const update = ({ beam, layers, anatomy, phase, fan, segments, structure, hoveredGroup }: HeartFrameState) => {
+    const cutMode: NavCutMode = layers.cutMode ?? (layers.cut ? 'half' : 'off');
+    if (cutMode === 'slab') orientSlabPlanes(slabPlanes.front, slabPlanes.back, cutPlane);
+    const clip =
+      cutMode === 'slab' ? [slabPlanes.front, slabPlanes.back] : cutMode === 'half' ? [cutPlane] : [];
     for (const m of meshMaterials) m.clippingPlanes = clip;
-    // the trace only on the intact heart: cut open, the caps draw the whole face
-    trace.uTraceOn.value = anatomy && !layers.cut ? 1 : 0;
+    // The beam trace highlights the exact imaging plane on the intact heart AND across the middle of the 3D slab;
+    // in half-cut mode the stencil caps already show the flat cut face.
+    trace.uTraceOn.value = anatomy && cutMode !== 'half' ? 1 : 0;
     trace.uTraceOrigin.value.set(beam.origin.x, beam.origin.y, beam.origin.z);
     trace.uTraceNormal.value.set(beam.normal.x, beam.normal.y, beam.normal.z);
     trace.uTraceForward.value.set(beam.forward.x, beam.forward.y, beam.forward.z);
     trace.uTraceLateral.value.set(beam.lateral.x, beam.lateral.y, beam.lateral.z);
     trace.uTraceTanHalf.value = Math.tan((fan.sectorDeg * Math.PI) / 360);
     trace.uTraceDepth.value = fan.depthCm;
-    // Internal blood cavities only show when the heart is cut open or myocardium is hidden,
-    // preventing translucent inner shells from bleeding through thin walls on the intact heart.
-    const showInnerBlood = layers.chambers && (layers.cut || !layers.heart);
+    // Internal blood cavities show in half-cut or when myocardium is hidden; in slab mode cavities stay open and hollow
+    // so the beating myocardial ring, septum, and valves are clearly legible without translucent blood haze.
+    const showInnerBlood = layers.chambers && (cutMode === 'half' || !layers.heart);
     const vis: Record<string, boolean> = {
       'lv-myocardium': layers.heart,
       'rv-myocardium': layers.heart,
-      'coronary-arteries': layers.heart && !segments.on,
-      'coronary-veins': layers.heart && !segments.on,
+      'coronary-arteries': layers.heart && !segments.on && cutMode !== 'slab',
+      'coronary-veins': layers.heart && !segments.on && cutMode !== 'slab',
       'lv-cavity': showInnerBlood,
       'rv-cavity': showInnerBlood,
       'la-cavity': showInnerBlood,
@@ -608,7 +742,7 @@ export function createHeartMeshes(
       'left-atrium': layers.chambers,
       'right-atrium': layers.chambers,
       atria: layers.chambers,
-      valves: layers.valves && (layers.cut || !layers.heart),
+      valves: layers.valves && (cutMode !== 'off' || !layers.heart),
       'aortic-root': layers.vessels,
       'pulmonary-artery': layers.vessels,
       'venae-cavae': layers.vessels,
@@ -618,7 +752,7 @@ export function createHeartMeshes(
     };
     for (const [id, mesh] of meshByGroup) mesh.visible = vis[id] ?? anatomy;
     for (const [id, c] of capByGroup) {
-      const v = (vis[id] ?? anatomy) && layers.cut;
+      const v = (vis[id] ?? anatomy) && cutMode === 'half';
       c.stencil.visible = v;
       c.cap.visible = v;
       c.cap.position.set(beam.origin.x, beam.origin.y, beam.origin.z);
@@ -642,7 +776,8 @@ export function createHeartMeshes(
       }
     }
     // never in the exam; with the segment layer on the map sends no structure hover and the myocardium shows segments
-    const lit = anatomy && !segments.on ? structureHoverTarget(structure) : null;
+    const directGroup = hoveredGroup && hoveredGroup !== 'lv-myocardium' ? hoveredGroup : null;
+    const lit = anatomy && !segments.on ? (directGroup ?? structureHoverTarget(structure)) : null;
     if (lit !== litShown) {
       for (const [id, mesh] of meshByGroup)
         (mesh.material as THREE.MeshStandardMaterial).emissive.copy(id === lit ? STRUCTURE_LIFT : NO_LIFT);
