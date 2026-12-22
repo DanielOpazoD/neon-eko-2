@@ -147,11 +147,12 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   // the LVOT and fibrous tissue.
   // the trabeculated inner surface belongs to the wall: from the rough endocardium to the smooth epicardium
   if (
-    dEllR + trab >= 0 &&
+    (dEllR + trab >= 0 || (!m.atrialVolumeReference && z >= zAnn)) &&
     dEllR < wallT &&
     z >= zHinge - LV_WALL_BASAL_OVERHANG_CM &&
     !inOutflowLumen
   ) {
+    const dWall = Math.max(0, dEllR);
     // the wall label follows the AHA wall of the segment, bounded by the RV insertions (decision 154)
     const wall = lvWallKind(segCode);
     const structure =
@@ -164,12 +165,12 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
             : wall === 3
               ? Structure.LvWallInferior
               : Structure.LvWallLateral;
-    const nearEpi = wallT - dEllR < dEllR;
+    const nearEpi = wallT - dWall < dWall;
     // The only coherent interface of the wall is its smooth epicardium: the trabeculated endocardium is rough at the
     // wavelength and scatters, it does not reflect. Until decision 144 the sample distance reached the endocardium too
     // and the renderer drew a specular line along it, so the wall read brightest at its inner edge (1.24-1.32 of the
     // mid-wall grey against 0.80-0.84 in CAMUS Good, whose edge pixels mix with blood).
-    const dIn = nearEpi ? -(wallT - dEllR) : -wallT;
+    const dIn = nearEpi ? -(wallT - dWall) : -wallT;
     const sign = nearEpi ? 1 : -1;
     // Lagrangian systolic torsion (clockwise at base, counter-clockwise at apex; zero at ED and in akinetic scar)
     // rotates only LV myocardial speckle material coordinates so anatomical cavity/wall boundaries stay bit-for-bit invariant.
@@ -193,7 +194,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       structure,
     );
     // where across the wall the sample lies, for the fibre helix of the renderer (decision 144)
-    out.transmural = Math.min(1, Math.max(0, dEllR / wallT));
+    out.transmural = Math.min(1, Math.max(0, dWall / wallT));
     out.segment = segCode;
     // chronic scar where the wall has lost its motion: full when akinetic, none above half the normal excursion
     out.scar = Math.min(1, Math.max(0, (0.5 - motion) / 0.4));
@@ -204,7 +205,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   if (c.inAnnularRegion) {
     // the mitral orifice column basal to the annular plane is atrial blood (the LV ends at the annulus); it follows the
     // D-shaped annulus, so in front of the straight segment the aortomitral curtain and the outflow tract remain
-    if (insideMitralOutline(x, y, V.mitral)) {
+    if (insideMitralOutline(x, y, V.mitral) && (m.atrialVolumeReference || !inRootTube)) {
       setSample(out, Tissue.Blood, -0.3, 0, 0, 1, x, y, z, 0, Structure.LaCavity);
       return true;
     }

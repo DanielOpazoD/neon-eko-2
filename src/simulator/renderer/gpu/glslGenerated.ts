@@ -312,6 +312,11 @@ float iasThickness(float fo, float fossaCm) {
   float t = min(1.0, max(0.0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)));
   return fossaCm + (IAS_MUSCULAR_CM - fossaCm) * t * t * (3.0 - 2.0 * t);
 }
+// src/simulator/anatomy/laGeometry.ts: iasThicknessFor
+float iasThicknessFor(float fo, float fossaCm, float muscularCm) {
+  float t = min(1.0, max(0.0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)));
+  return fossaCm + (muscularCm - fossaCm) * t * t * (3.0 - 2.0 * t);
+}
 // src/simulator/anatomy/laGeometry.ts: iasBow
 float iasBow(float fo, float contraction, float biasCm) {
   float reach = biasCm < 0.0 ? IAS_BOW_REACH * 2.35 : IAS_BOW_REACH;

@@ -194,7 +194,7 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   float levelFrac = clamp((z - ZANN) / max(LENGTH_NOW, 1.0), 0.0, 1.0);
   // the LV epicardium as the classifier draws it, regional offset of the endocardium included (rv.ts)
   float motion = lvMotionAt(az, levelFrac);
-  float radialFactor = lvRadialOffsetFactor(az, z);
+  float radialFactor = lvRadialOffsetFactor(az, LA_FREE_WALL_CURVE < 0.5 ? z : max(z, ZANN - 0.09 * LENGTH_NOW));
   float rCav = lvCavityRadius(az, z) + regionalCavityOffset(az, levelFrac, motion) * radialFactor;
   // decision 223: the crest's lost thickness goes to the cavity below the tricuspid plane, the free wall stays
   float wFull = wallThicknessAt(az, levelFrac, motion) * radialFactor;
@@ -239,8 +239,10 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
 // src/simulator/anatomy/valveSkirt.ts: skirtOffsetAt
 float tvOffsetAt(vec2 q) {
   vec2 d = q - vec2(TVS_CX, TVS_CY);
-  float phi = dot(d, d) > 1e-12 ? atan(d.y, d.x) : 0.0;
-  return annulusOffset(phi, TVS_SADDLE_PHI, TVS_SADDLE, TVS_TILTC, TVS_TILTS, TVS_LIFT);
+  float rho = length(d);
+  float phi = rho > 1e-6 ? atan(d.y, d.x) : 0.0;
+  float off = annulusOffset(phi, TVS_SADDLE_PHI, TVS_SADDLE, TVS_TILTC, TVS_TILTS, TVS_LIFT);
+  return LA_FREE_WALL_CURVE < 0.5 ? off : off * min(1.0, rho / max(0.1, 0.35 * TVS_R));
 }
 // tricuspid inflow column: annular circle narrowing below the hinges, closed on the atrial side
 // src/simulator/anatomy/valveSkirt.ts: tvInflowSdf
@@ -445,7 +447,7 @@ float pulmonaryVeinCourseY(int i, float compression) {
 float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist, float compression) {
   float x = p.x, y = p.y, z = p.z;
   vec3 a0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
-  vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + LAA_TIP_DY_CM, czL + 0.9);
+  vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + mix(LAA_TIP_DY_CM, LAA_TIP_DY_ANALYTIC_CM, LA_FREE_WALL_CURVE), czL + 0.9);
   float d = sdCapsule(p, a0, a1, 0.55 * bo + 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
   for (int i = 0; i < 4; i++) {
     float sx = (i == 0 || i == 2) ? -1.0 : 1.0;

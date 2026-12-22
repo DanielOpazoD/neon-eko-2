@@ -303,9 +303,21 @@ export function anchors(m: HeartModel): Anchors {
     rvotA: v3(-3.25, 3.05 + dWall, 1.25),
     rvotM: v3(-1.7, 3.95 + dWall * 0.55, 0.4),
     rvotB,
-    rvotRa: 1.3,
-    rvotRm: 1.2,
-    rvotR: 1.1,
+    rvotRa:
+      1.3 *
+      (m.atrialVolumeReference
+        ? 1
+        : 1 + Math.min(0.1, (0.35 * Math.max(0, a.pulmonaryArtery.trunkDiameterCm / 2 - 1.15)) / 1.15)),
+    rvotRm:
+      1.2 *
+      (m.atrialVolumeReference
+        ? 1
+        : 1 + Math.min(0.1, (0.35 * Math.max(0, a.pulmonaryArtery.trunkDiameterCm / 2 - 1.15)) / 1.15)),
+    rvotR:
+      1.1 *
+      (m.atrialVolumeReference
+        ? 1
+        : 1 + Math.min(0.1, (0.35 * Math.max(0, a.pulmonaryArtery.trunkDiameterCm / 2 - 1.15)) / 1.15)),
     paDir,
     paEnd,
     // the trunk of the case, and branches that dilate with it (decision 109): it was 2.3 cm in every case. It leaves the

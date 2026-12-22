@@ -211,7 +211,7 @@ function heartEnvelope(
   rvCrescent(m, hp, A, x, y, z, c.az, c.rvSdf);
   const fw = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, hp.state.contraction);
   const dLvEpi = c.dEllR - c.wallT - c.crestLoss;
-  const dRvEpi = smin(c.rvSdf[0]!, rvInflowSdf(x, y, z, hp.valves.tv, hp.tvZ, c.rvSdf[2]!), 0.3) - fw;
+  const dRvEpi = smin(c.rvSdf[0]!, rvInflowSdf(x, y, z, hp.valves.tv, hp.tvZ, c.rvSdf[2]!, !m.atrialVolumeReference), 0.3) - fw;
   const la = A.laCenter,
     lr = A.laR,
     ra = A.raCenter,
@@ -220,7 +220,7 @@ function heartEnvelope(
   // MAPSE then (zAnn = mapseCm·longitudinal, longitudinal 1): read from the model, no end-systolic pose built for it
   const czL = (la.z - lr.z + m.physiology.mapseCm + 0.25) / 2;
   const dAppendages = smin(
-    leftAppendageDistance(la, lr, czL, 1, 0, x, y, z) - LAA_WALL_CM,
+    leftAppendageDistance(la, lr, czL, 1, 0, x, y, z, Boolean(m.atrialVolumeReference)) - LAA_WALL_CM,
     rightAppendageLumen(A.raaBase, A.avCenter, 1, x, y, z, Boolean(m.atrialVolumeReference)) - LAA_WALL_CM,
     0.8,
   );
@@ -490,7 +490,7 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
   // largest size laid 8-10 cm³ of fat over its free walls, a layer 4 mm thick at the median and up to 1.6 cm, that the
   // subcostal view showed as a band around the atrium
   const dRaEpi = Math.min(
-    raSleeve + 0.22, // the lengthened atrium over the vacated base (decision 133)
+    m.atrialVolumeReference ? raSleeve + 0.22 : raSleeve - 0.22, // the lengthened atrium over the vacated base (decision 133)
     raBody - 0.22, // the outer face of its body's wall, with the lateral wall over the tricuspid hinge (decision 367)
     c.raaEpi, // and its appendage (decision 323)
     c.raColumn - 0.22, // and the vestibule's column over the ring (decision 379)

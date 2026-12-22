@@ -1,5 +1,6 @@
 import {
   IAS_LEFT_FACE_CM,
+  IAS_MUSCULAR_ANALYTIC_CM,
   LA_CORNER_ANTERIOR_MARGIN_CM,
   LA_CORNER_FLAT_CM,
   LA_FLOOR_Y_CM,
@@ -33,6 +34,7 @@ import {
   LAA_BASE_Y_FRAC,
   LAA_TIP_DX_FRAC,
   LAA_TIP_DY_CM,
+  LAA_TIP_DY_ANALYTIC_CM,
 } from '@/simulator/anatomy/atrialAppendages';
 import {
   FOSSA_REACH,
@@ -58,6 +60,7 @@ import {
   RA_RIGHT_VEIN_CLEARANCE_CM,
   PV_SVC_CLEARANCE_CM,
   RAA_TIP_FROM_AV,
+  RAA_TIP_FROM_AV_REF,
   RAA_BASE_R_CM,
   RAA_BASE_R_REF_CM,
   RAA_TIP_R_CM,
@@ -179,6 +182,7 @@ const float IVC_HEPATIC_Z = ${f(IVC_HEPATIC_SEGMENT_CM[2])};
 const float LA_CORNER_HEIGHT_CM = ${f(LA_CORNER_HEIGHT_CM)};
 const float FOSSA_REACH = ${f(FOSSA_REACH)};
 const float IAS_LEFT_FACE_CM = ${f(IAS_LEFT_FACE_CM)};
+const float IAS_MUSCULAR_ANALYTIC_CM = ${f(IAS_MUSCULAR_ANALYTIC_CM)};
 const float LA_SEPTAL_FLAT_CM = ${f(LA_SEPTAL_FLAT_CM)};
 const float LA_TOUCH_CM = ${f(LA_TOUCH_CM)};
 const float LA_LATERAL_HINGE_CM = ${f(LA_LATERAL_HINGE_CM)};
@@ -206,6 +210,7 @@ const float LAA_BASE_X_FRAC = ${f(LAA_BASE_X_FRAC)};
 const float LAA_BASE_Y_FRAC = ${f(LAA_BASE_Y_FRAC)};
 const float LAA_TIP_DX_FRAC = ${f(LAA_TIP_DX_FRAC)};
 const float LAA_TIP_DY_CM = ${f(LAA_TIP_DY_CM)};
+const float LAA_TIP_DY_ANALYTIC_CM = ${f(LAA_TIP_DY_ANALYTIC_CM)};
 const float RA_LATERAL_WALL_HOLD = ${f(RA_LATERAL_WALL_HOLD)};
 const float RA_LATERAL_WALL_TOP = ${f(RA_LATERAL_WALL_TOP)};
 const float RA_SLEEVE_MARGIN_CM = ${f(RA_SLEEVE_MARGIN_CM)};
@@ -229,6 +234,9 @@ const float PV_SVC_CLEARANCE_CM = ${f(PV_SVC_CLEARANCE_CM)};
 const float RAA_TIP_FROM_AV_X = ${f(RAA_TIP_FROM_AV[0])};
 const float RAA_TIP_FROM_AV_Y = ${f(RAA_TIP_FROM_AV[1])};
 const float RAA_TIP_FROM_AV_Z = ${f(RAA_TIP_FROM_AV[2])};
+const float RAA_TIP_FROM_AV_REF_X = ${f(RAA_TIP_FROM_AV_REF[0])};
+const float RAA_TIP_FROM_AV_REF_Y = ${f(RAA_TIP_FROM_AV_REF[1])};
+const float RAA_TIP_FROM_AV_REF_Z = ${f(RAA_TIP_FROM_AV_REF[2])};
 const float RAA_BASE_R_CM = ${f(RAA_BASE_R_CM)};
 const float RAA_BASE_R_REF_CM = ${f(RAA_BASE_R_REF_CM)};
 const float RAA_TIP_R_CM = ${f(RAA_TIP_R_CM)};

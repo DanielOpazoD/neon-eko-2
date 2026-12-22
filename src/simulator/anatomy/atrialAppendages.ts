@@ -13,9 +13,11 @@ interface Point3 {
 }
 
 /** The right atrial appendage (decisions 323, 388, 389): its tip from the aortic valve's centre and its radii (cm). */
-export const RAA_TIP_FROM_AV: readonly [number, number, number] = [-2.7, 1.6, -2.4];
-export const RAA_BASE_R_CM = 0.85;
-export const RAA_TIP_R_CM = 0.55;
+export const RAA_TIP_FROM_AV: readonly [number, number, number] = [-2.35, 1.25, -1.55];
+/** Legacy RAA tip preserved for `atrialVolumeReference` (Rodero CT atrial volume fit). */
+export const RAA_TIP_FROM_AV_REF: readonly [number, number, number] = [-2.7, 1.6, -2.4];
+export const RAA_BASE_R_CM = 0.72;
+export const RAA_TIP_R_CM = 0.42;
 /** Calibrated RAA radii (cm) preserved for `atrialVolumeReference` (Rodero CT atrial volume fit). */
 export const RAA_BASE_R_REF_CM = 1.1;
 export const RAA_TIP_R_REF_CM = 1.0;
@@ -33,6 +35,7 @@ export function rightAppendageLumen(
   z: number,
   ref = false,
 ): number {
+  const tip = ref ? RAA_TIP_FROM_AV_REF : RAA_TIP_FROM_AV;
   return sdRoundCone(
     x,
     y,
@@ -40,9 +43,9 @@ export function rightAppendageLumen(
     base.x,
     base.y,
     base.z,
-    av.x + RAA_TIP_FROM_AV[0],
-    av.y + RAA_TIP_FROM_AV[1],
-    av.z + RAA_TIP_FROM_AV[2],
+    av.x + tip[0],
+    av.y + tip[1],
+    av.z + tip[2],
     (ref ? RAA_BASE_R_REF_CM : RAA_BASE_R_CM) * bo,
     (ref ? RAA_TIP_R_REF_CM : RAA_TIP_R_CM) * bo,
   );
@@ -57,6 +60,8 @@ export const LAA_BASE_X_FRAC = 0.72;
 export const LAA_BASE_Y_FRAC = 0.48;
 export const LAA_TIP_DX_FRAC = 0.45;
 export const LAA_TIP_DY_CM = 2.0;
+/** Compact analytic LAA anterior reach (cm) keeping A5C clear while preserving wide-mouthed A2C LAA. */
+export const LAA_TIP_DY_ANALYTIC_CM = 1.95;
 
 /**
  * Distance (cm) to the left atrial appendage's pouch at radial scale `bo`, its lobes adding `lobe` to the radius: a
@@ -72,6 +77,7 @@ export function leftAppendageDistance(
   x: number,
   y: number,
   z: number,
+  ref = true,
 ): number {
   const x0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
   const y0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
@@ -83,7 +89,7 @@ export function leftAppendageDistance(
     y0,
     czL + 0.4,
     x0 + lr.x * LAA_TIP_DX_FRAC,
-    y0 + LAA_TIP_DY_CM,
+    y0 + (ref ? LAA_TIP_DY_CM : LAA_TIP_DY_ANALYTIC_CM),
     czL + 0.9,
     0.55 * bo + lobe,
   );

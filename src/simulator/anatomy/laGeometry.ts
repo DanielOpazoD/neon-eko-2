@@ -4,6 +4,8 @@ export const LA_POSTERIOR_RATIO = 0.72;
 
 /** Thickness (cm) of the muscular interatrial septum; the fossa thins it, shared with GLSL. */
 export const IAS_MUSCULAR_CM = 0.55;
+/** Physiological muscular IAS thickness (cm) for analytic hearts (5.0 mm muscular limbus → 1.6 mm fossa ovalis). */
+export const IAS_MUSCULAR_ANALYTIC_CM = 0.5;
 /**
  * The septum's thickness (cm) at `fo`, the distance from the fossa's centre in units of its half-axes (decision 369): the
  * fossa's membrane, IAS_FOSSA_CM, out to IAS_FOSSA_EDGE_FROM, rising smoothly to the muscular septum by
@@ -17,6 +19,14 @@ export function iasThickness(fo: number, fossaCm: number): number {
     Math.max(0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)),
   );
   return fossaCm + (IAS_MUSCULAR_CM - fossaCm) * t * t * (3 - 2 * t);
+}
+/** Smooth IAS thickness profile with explicit muscular rim thickness (cm). Shared with GLSL. */
+export function iasThicknessFor(fo: number, fossaCm: number, muscularCm: number): number {
+  const t = Math.min(
+    1,
+    Math.max(0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)),
+  );
+  return fossaCm + (muscularCm - fossaCm) * t * t * (3 - 2 * t);
 }
 export const IAS_FOSSA_CM = 0.16;
 /** Legacy thin fossa membrane preserved exclusively for `atrialVolumeReference` (Rodero CT fit). */
