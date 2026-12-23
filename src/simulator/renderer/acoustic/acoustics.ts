@@ -956,6 +956,14 @@ export const LV_BLOOD_ENHANCE_MIN_GAIN = 0.35;
  */
 export const PERI_BLOOD_ENHANCE_EXP = 1.05;
 export const PERI_BLOOD_ENHANCE_MIN_GAIN = 0.2;
+/**
+ * Soft saturation ceiling for posterior acoustic enhancement behind long serous fluid paths (tamponade A2C):
+ * keeps full diagnostic fluid enhancement up to `EFFUSION_ENHANCE_KNEE` (4.2x, preserving PLAX/PSAX-PM tamponade
+ * enhancement verbatim) and softly compresses extreme longitudinal effusion ratios (14–23x in A2C) so the parietal
+ * pericardium and diaphragm stay readable rather than clipping solid white.
+ */
+export const EFFUSION_ENHANCE_KNEE = 4.2;
+export const EFFUSION_ENHANCE_SLOPE = 0.28;
 
 /** Apical myocardial-shadow echo recovery gain for atrial walls/IAS (>= 1.0; exact 1.0 outside apical myo shadow). */
 export function atrialMyoShadowGain(
@@ -1048,6 +1056,19 @@ export function pleuralBloodEnhanceGain(
       : 1;
   const focusTerm = 1 + (farF - 1) * trans;
   return periBloodEnhanceGain(transmission, softRef, longAxisCos) * focusTerm;
+}
+
+/**
+ * Soft saturation cap for extreme longitudinal fluid-path posterior enhancement (`seenFluid` rays).
+ * Exact `1.0` up to `EFFUSION_ENHANCE_KNEE` (leaving PLAX/PSAX-PM tamponade enhancement untouched);
+ * softly compresses extreme >4.2x longitudinal effusion columns (e.g. A2C 8 cm effusion path) so
+ * parietal pericardium, diaphragm, and liver retain clinical contrast. Mirrored in `glslGenerated.ts`.
+ */
+export function effusionEnhanceCap(transmission: number, softRef: number): number {
+  if (!(transmission > 0) || !(softRef > 0)) return 1;
+  const ratio = transmission / softRef;
+  if (!(ratio > EFFUSION_ENHANCE_KNEE)) return 1;
+  return Math.pow(EFFUSION_ENHANCE_KNEE / ratio, 1 - EFFUSION_ENHANCE_SLOPE);
 }
 
 /** Longitudinal cross-sheetlet dispersion backscatter gain on compact LV myocardium (1.0 at |dz|=0). */
@@ -1393,6 +1414,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   LV_BLOOD_ENHANCE_MIN_GAIN,
   PERI_BLOOD_ENHANCE_EXP,
   PERI_BLOOD_ENHANCE_MIN_GAIN,
+  EFFUSION_ENHANCE_KNEE,
+  EFFUSION_ENHANCE_SLOPE,
 };
 
 /** A number as a GLSL float literal (`1` → `1.0`, `1e-4` → `1e-4`). */

@@ -453,6 +453,21 @@ test('the retroaortic support loses its coherent echo only above the descending 
   assert.equal(lungBoundaryEchoWeight(thorax, x, y, -17), 1);
 });
 
+test('the synthetic anterior-corridor depth cutoff inside the cardiac notch fades without affecting lateral or deep pleura', () => {
+  const { thorax } = buildCaseModels(loadCaseById('normal-excellent-window'), {
+    ...REST_PATIENT,
+    position: 'left-lateral',
+    respiration: 'expiration',
+  });
+  // Exact A3C 10:30 needle coordinate: inside cardiac notch (x=8.3, y=-5.6), depth ≈ chestWall + ANTERIOR_CORRIDOR_CM
+  const wNeedle = lungBoundaryEchoWeight(thorax, 8.3, -5.6, -5.5, 0);
+  assert.ok(wNeedle < 0.22, `A3C corridor needle must fade strongly (got ${wNeedle.toFixed(3)})`);
+  // Deep posterior pleura on the same x, y stays full coherent 1.0
+  assert.equal(lungBoundaryEchoWeight(thorax, 8.3, -5.6, -11.0, 1), 1);
+  // Real lateral lung outside cardiac notch stays full coherent 1.0
+  assert.equal(lungBoundaryEchoWeight(thorax, leftLungBorderX(thorax, -5.6) + 0.5, -5.6, -5.5, 0), 1);
+});
+
 test('softTissueTransmission decreases monotonically with depth, frequency, and harmonic mode', () => {
   assert.equal(softTissueTransmission(0, 2.5, false), 1);
   const shallow = softTissueTransmission(4, 2.5, false);

@@ -23,6 +23,7 @@ import {
   windowClutterMod,
   chestWallNearEnvelope,
   contactCoupling,
+  effusionEnhanceCap,
   GRAIN_THRESHOLD,
   lungClutterDecay,
   lvBloodEnhanceGain,
@@ -327,6 +328,10 @@ export function beamMarch(
             const dhz = atrialShadow ? atrialShadow.lineDhz[li]! : 0;
             lungPlGain = pleuralBloodEnhanceGain(lungScale, softRef, dhz, r, spec.focusCm);
             lungRevGain = Math.sqrt(periBloodEnhanceGain(lungScale, softRef, dhz));
+          } else if (clutter && seenFluid) {
+            const softRef = Math.max(TRANSMISSION_FLOOR, wall > 0 ? soft * wall : soft);
+            lungPlGain = effusionEnhanceCap(lungScale, softRef);
+            lungRevGain = Math.sqrt(lungPlGain);
           } else {
             lungPlGain = 1;
             lungRevGain = 1;
@@ -398,6 +403,10 @@ export function beamMarch(
           const softRef = Math.max(TRANSMISSION_FLOOR, softAt * wall);
           echoGain = periBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
         }
+      }
+      if (seenFluid && clutter && t !== Tissue.Fluid && t !== Tissue.Blood) {
+        const softRef = Math.max(TRANSMISSION_FLOOR, wall > 0 ? softAt * wall : softAt);
+        echoGain = Math.min(echoGain, Math.max(echoGain, 1) * effusionEnhanceCap(transmission, softRef));
       }
       if (t === Tissue.Fluid) seenFluid = true;
       const trEcho = transmission * echoGain;

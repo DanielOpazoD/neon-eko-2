@@ -1,5 +1,6 @@
 import { smoothstep } from '@/core/vec3';
 import {
+  ANTERIOR_CORRIDOR_CM,
   cardiacDiaphragmY,
   DESC_AORTA_R,
   DESC_AORTA_SLEEVE,
@@ -35,6 +36,11 @@ export const SUP_MED_ECHO_MIN = 0.14;
 export const SUP_MED_Y_LO_CM = 8.0;
 export const SUP_MED_Y_HI_CM = 9.2;
 export const SUP_MED_EDGE_BLEND = 0.32;
+/** Residual coherent echo at the synthetic anterior-corridor depth step inside the cardiac notch (A3C apex needle). */
+export const CORRIDOR_ECHO_MIN = 0.14;
+export const CORRIDOR_ECHO_EDGE_CM = 0.65;
+export const CORRIDOR_ECHO_NOTCH_BLEND_CM = 0.45;
+export const CORRIDOR_ECHO_Y_HI_CM = 3.2;
 
 function aorticCuffEchoWeight(t: ThoraxModel, x: number, y: number, z: number): number {
   const height = y - t.descAortaTopY;
@@ -60,13 +66,38 @@ function superiorMediastinumEchoWeight(t: ThoraxModel, x: number, y: number, z: 
 }
 
 /**
+ * Inside the cardiac notch (`notch > 0`), the anterior pericardial-fat corridor ends on a flat depth plane
+ * (`depth = chestWall + ANTERIOR_CORRIDOR_CM`). In apical views (notably A3C at 10:30 o'clock), rays grazing
+ * outside the apex hit that synthetic plane nearly perpendicularly and fired a blinding white diagonal needle
+ * plus 2x/3x A-line harmonics. Fade only its coherent mirror return while leaving real lateral lung borders
+ * (`notch <= 0`), deep posterior pleura, and diffuse lung reverberation untouched.
+ */
+function anteriorCorridorEchoWeight(t: ThoraxModel, x: number, y: number, z: number): number {
+  if (y >= CORRIDOR_ECHO_Y_HI_CM) return 1;
+  const notch = Math.min(leftLungBorderX(t, y) - x, x - rightLungBorderX(t));
+  if (notch <= 0) return 1;
+  const depth = skinZ(t, x, y) - z;
+  const dist = Math.abs(depth - (t.chestWall + ANTERIOR_CORRIDOR_CM));
+  if (dist >= CORRIDOR_ECHO_EDGE_CM) return 1;
+  const seam =
+    smoothstep(0, CORRIDOR_ECHO_NOTCH_BLEND_CM, notch) *
+    (1 - smoothstep(0, CORRIDOR_ECHO_EDGE_CM, dist)) *
+    (1 - smoothstep(CORRIDOR_ECHO_Y_HI_CM - 1.0, CORRIDOR_ECHO_Y_HI_CM, y));
+  return 1 - (1 - CORRIDOR_ECHO_MIN) * seam;
+}
+
+/**
  * The diaphragm fit extends a subcardiac fat support by UNDERSIDE_FAT_CM.
- * A lung entry along the end of that tolerance is a coarse mixed-tissue
- * transition. Its coherent return fades, while lung transmission and
- * diffuse reverberation still follow the classified tissue.
+ * A lung entry along the end of that tolerance (or a synthetic mediastinal/corridor seam)
+ * is a coarse mixed-tissue transition: its coherent pleural line and mirror A-line multiples
+ * fade, while lung transmission and diffuse reverberation still follow the classified tissue.
  */
 export function lungBoundaryEchoWeight(t: ThoraxModel, x: number, y: number, z: number, recess = 0): number {
-  const cuffEcho = Math.min(aorticCuffEchoWeight(t, x, y, z), superiorMediastinumEchoWeight(t, x, y, z));
+  const cuffEcho = Math.min(
+    aorticCuffEchoWeight(t, x, y, z),
+    superiorMediastinumEchoWeight(t, x, y, z),
+    anteriorCorridorEchoWeight(t, x, y, z),
+  );
   const rightGap = rightLungBorderX(t) - x;
   const notchClearance = Math.min(leftLungBorderX(t, y) - x, -rightGap);
   const p = RIGHT_PLEURAL_SUPPORT;

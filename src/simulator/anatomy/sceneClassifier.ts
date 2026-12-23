@@ -60,7 +60,8 @@ export function sceneClassifier(scene: {
       (q.structure === Structure.PericardialEffusion || q.structure === Structure.Pericardium)
     ) {
       const wallCap = thorax.chestWall * EFFUSION_CHEST_WALL_SHARE;
-      const dSkin = skinZ(thorax, px, py) - pz;
+      const sn = skinNormal(thorax, px, py);
+      const dSkin = (skinZ(thorax, px, py) - pz) * sn.z;
       if (dSkin < wallCap) {
         q.sdf = wallCap - dSkin;
         inHeart = false;
@@ -69,7 +70,6 @@ export function sceneClassifier(scene: {
         q.tissue = Tissue.Pericardium;
         q.structure = Structure.Pericardium;
         q.sdf = -Math.min(t, PERICARDIUM_CM - t);
-        const sn = skinNormal(thorax, px, py);
         q.nx = sn.x * hf.ex.x + sn.y * hf.ex.y + sn.z * hf.ex.z;
         q.ny = sn.x * hf.ey.x + sn.y * hf.ey.y + sn.z * hf.ey.z;
         q.nz = sn.x * hf.ez.x + sn.y * hf.ez.y + sn.z * hf.ez.z;
