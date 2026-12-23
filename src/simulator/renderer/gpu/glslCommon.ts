@@ -71,6 +71,7 @@ import { TV_SYSTOLIC_SHORTENING } from '@/simulator/anatomy/valveSkirt';
 import { AORTIC_ROOT_WALL_CM, AV_COAPT_HALF } from '@/simulator/anatomy/aorticValve';
 import { RAA_BOOSTER_GAIN, RAA_PASSIVE_SHARE } from '@/simulator/anatomy/classify/atria';
 import {
+  LA_WALL_ANALYTIC_CM,
   LA_WALL_CM,
   LAA_WALL_CM,
   PARIETAL_COLUMN_BLEND_CM,
@@ -208,6 +209,7 @@ const float DESC_AORTA_SLEEVE_REACH = ${gf(DESC_AORTA_SLEEVE_REACH)};
 const float DESC_AORTA_MAX_OUTER_R = ${gf(DESC_AORTA_MAX_OUTER_R)};
 // left atrial and pericardial layers against the posterior column (classify/pericardium.ts, decision 273)
 const float LA_WALL_CM = ${gf(LA_WALL_CM)};
+const float LA_WALL_ANALYTIC_CM = ${gf(LA_WALL_ANALYTIC_CM)};
 const float LAA_WALL_CM = ${gf(LAA_WALL_CM)};
 // the right atrial appendage's own emptying (decision 389): read by the generated appendageScale
 const float RAA_PASSIVE_SHARE = ${gf(RAA_PASSIVE_SHARE)};

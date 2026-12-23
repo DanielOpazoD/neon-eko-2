@@ -14,9 +14,11 @@ import {
   CUT_MAP_FILL,
   CUT_MAP_RGB,
   CUT_MAP_SHADOW_FILL,
+  CUT_MAP_SILENT_HOVER,
   cutMapHoverText,
   CutMapPainter,
   imageHoverAt,
+  isCutMapHoverable,
   nearestSampleLut,
   relativeLuminance,
   sectionStructureAt,
@@ -177,6 +179,26 @@ test('the hover line says which bone shadows the structure', () => {
   const air = imageHoverAt(ray, 6, 5);
   assert.deepEqual(air, { id: CUT_AIR_SHADOW, bone: 0 });
   assert.equal(cutMapHoverText(air.id === CUT_AIR_SHADOW ? AIR_SHADOW_LABEL : '', air.bone), 'Aire · reverberación');
+  // chest wall, pericardial fat and epicardial fat stay silent on hover (never named or outlined)
+  const silentRay = Uint8Array.of(
+    Structure.ChestWall,
+    Structure.PericardialFat,
+    Structure.EpicardialFat,
+    Structure.Rib,
+    Structure.Rib,
+    Structure.PericardialFat,
+  );
+  for (const id of [Structure.ChestWall, Structure.PericardialFat, Structure.EpicardialFat]) {
+    assert.ok(CUT_MAP_SILENT_HOVER.has(id));
+    assert.equal(isCutMapHoverable(id), false);
+  }
+  assert.equal(isCutMapHoverable(Structure.LaWall), true);
+  assert.equal(isCutMapHoverable(Structure.InteratrialSeptum), true);
+  assert.equal(isCutMapHoverable(CUT_AIR_SHADOW), true);
+  assert.deepEqual(imageHoverAt(silentRay, 6, 0), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 6, 1), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 6, 2), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 6, 5), { id: 0, bone: 0 });
 });
 
 const luminanceAt = (px: Uint8ClampedArray, o: number) => relativeLuminance([px[o]!, px[o + 1]!, px[o + 2]!]);

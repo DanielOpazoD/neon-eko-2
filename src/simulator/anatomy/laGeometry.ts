@@ -4,8 +4,8 @@ export const LA_POSTERIOR_RATIO = 0.72;
 
 /** Thickness (cm) of the muscular interatrial septum; the fossa thins it, shared with GLSL. */
 export const IAS_MUSCULAR_CM = 0.55;
-/** Physiological muscular IAS thickness (cm) for analytic hearts (5.0 mm muscular limbus → 1.6 mm fossa ovalis). */
-export const IAS_MUSCULAR_ANALYTIC_CM = 0.5;
+/** Physiological muscular IAS thickness (cm) for analytic hearts (2.8 mm muscular rim → 1.6 mm fossa ovalis). */
+export const IAS_MUSCULAR_ANALYTIC_CM = 0.28;
 /**
  * The septum's thickness (cm) at `fo`, the distance from the fossa's centre in units of its half-axes (decision 369): the
  * fossa's membrane, IAS_FOSSA_CM, out to IAS_FOSSA_EDGE_FROM, rising smoothly to the muscular septum by

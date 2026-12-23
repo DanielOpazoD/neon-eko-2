@@ -149,7 +149,8 @@ describe('R57a · Atria, interatrial septum, great veins & borders fidelity', ()
     iasDb.sort((a, b) => a - b);
     raDb.sort((a, b) => a - b);
     const contrast = iasDb[Math.floor(iasDb.length / 2)]! - raDb[Math.floor(raDb.length / 2)]!;
-    assert.ok(iasDb.length >= 250, `Expected continuous PH A4C IAS (>=250 px), got ${iasDb.length}`);
+    // With physiological thin muscular IAS (0.28 cm vs legacy 0.50 cm), a full 3.8 cm continuous septum spans ~160 px on HIGH polar grid.
+    assert.ok(iasDb.length >= 140, `Expected continuous PH A4C IAS (>=140 px), got ${iasDb.length}`);
     assert.ok(contrast >= 19.5, `Expected PH A4C IAS contrast >= 19.5 dB, got ${contrast.toFixed(1)} dB`);
 
     // 2. Severe MS & HFrEF PLAX LA AP span clearly enlarged over normal while atrialReferenceHeart preserves legacy columnShift
