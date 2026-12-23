@@ -141,6 +141,14 @@ export const hasGate = (m: ImagingModality): boolean => MODALITIES[m].gate;
 /** The click on the cursor line sets a depth: the PW/TDI gate, or the CW focus (`spectralFocusCm`). */
 export const hasCursorDepth = (m: ImagingModality): boolean => MODALITIES[m].gate || m === 'cw';
 
+/** Pressing an already-active non-2D modality button or shortcut returns to default 2D (real scanner toggle). */
+export function toggleModalityTarget(
+  current: ImagingModality,
+  target: ImagingModality,
+): ImagingModality {
+  return target !== '2d' && current === target ? '2d' : target;
+}
+
 /** The label a text shows for a modality («2D», «Modo M», «PW»), never its id (`m-mode`, decision 259). */
 export function modalityLabel(id: string): string {
   return (MODALITIES as Readonly<Record<string, ModalityDescriptor | undefined>>)[id]?.label ?? id;

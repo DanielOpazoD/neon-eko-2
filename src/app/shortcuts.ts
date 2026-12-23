@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { toggleModalityTarget } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { autoOptimizeSpectralScale } from '@/ui/console/spectralAutoOpt';
 import {
@@ -27,7 +28,7 @@ export const SHORTCUTS: { keys: string; action: string; devOnly?: boolean }[] = 
   { keys: 'W / S', action: 'Presión +/−' },
   { keys: 'Espacio', action: 'Congelar / reanudar' },
   { keys: 'K', action: 'Guardar captura en el estudio (Store)' },
-  { keys: '2 · C · M · ⇧M · P · X · T', action: '2D · Color · modo M · CMM · PW · CW · TDI' },
+  { keys: '2 · C · M · ⇧M · P · X · T', action: '2D · Color · modo M · CMM · PW · CW · TDI (repetir vuelve a 2D)' },
   { keys: '[ / ]', action: 'Profundidad −/+ 1 cm' },
   { keys: '- / +', action: 'Ganancia del modo activo −/+ 2 dB' },
   { keys: 'O', action: 'Auto (ganancia 2D / escala Doppler)' },
@@ -415,23 +416,23 @@ export function useShortcuts(): void {
           break;
         case 'c':
         case 'C':
-          s.setModality(s.modality === 'color' ? '2d' : 'color');
+          s.setModality(toggleModalityTarget(s.modality, 'color'));
           break;
         case 'm':
         case 'M':
-          s.setModality(e.shiftKey ? 'cmm' : 'm-mode');
+          s.setModality(toggleModalityTarget(s.modality, e.shiftKey ? 'cmm' : 'm-mode'));
           break;
         case 'p':
         case 'P':
-          s.setModality('pw');
+          s.setModality(toggleModalityTarget(s.modality, 'pw'));
           break;
         case 'x':
         case 'X':
-          s.setModality('cw');
+          s.setModality(toggleModalityTarget(s.modality, 'cw'));
           break;
         case 't':
         case 'T':
-          s.setModality('tdi');
+          s.setModality(toggleModalityTarget(s.modality, 'tdi'));
           break;
         case '[':
           s.setSettings({ depthCm: s.settings.depthCm - 1 });
