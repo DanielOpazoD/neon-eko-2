@@ -735,6 +735,13 @@ float pleuralBloodEnhanceGain(float transmission, float softRef, float longAxisC
   float focusTerm = 1.0 + (farF - 1.0) * trans;
   return periBloodEnhanceGain(transmission, softRef, longAxisCos) * focusTerm;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: effusionEnhanceCap
+float effusionEnhanceCap(float transmission, float softRef) {
+  if (!(transmission > 0.0) || !(softRef > 0.0)) return 1.0;
+  float ratio = transmission / softRef;
+  if (!(ratio > EFFUSION_ENHANCE_KNEE)) return 1.0;
+  return pow(EFFUSION_ENHANCE_KNEE / ratio, 1.0 - EFFUSION_ENHANCE_SLOPE);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lvApicalSheetGain
 float lvApicalSheetGain(float longAxisCos) {
   float a = abs(longAxisCos);

@@ -12,6 +12,9 @@ import {
   ACOUSTIC_GLSL_CONSTANTS,
   PERI_BLOOD_ENHANCE_EXP,
   PERI_BLOOD_ENHANCE_MIN_GAIN,
+  EFFUSION_ENHANCE_KNEE,
+  EFFUSION_ENHANCE_SLOPE,
+  effusionEnhanceCap,
   periBloodEnhanceGain,
   pleuralBloodEnhanceGain,
   TRANSMISSION_FLOOR,
@@ -132,14 +135,34 @@ describe('R67 · Pericardial & Posterior Pleural Radiometric Balance (CPU↔WebG
     // 1:1 GLSL contracts: mirrors, seenFluid packing in Pass L, decoding, smooth LaWall *=, and margin qPlGain in Pass B
     assert.match(GLSL_GENERATED, /\/\/ src\/simulator\/renderer\/acoustic\/acoustics\.ts: periBloodEnhanceGain/);
     assert.match(GLSL_GENERATED, /\/\/ src\/simulator\/renderer\/acoustic\/acoustics\.ts: pleuralBloodEnhanceGain/);
+    assert.match(GLSL_GENERATED, /\/\/ src\/simulator\/renderer\/acoustic\/acoustics\.ts: effusionEnhanceCap/);
     assert.match(GLSL_GENERATED, /float\s+periBloodEnhanceGain\s*\(/);
     assert.match(GLSL_GENERATED, /float\s+pleuralBloodEnhanceGain\s*\(/);
+    assert.match(GLSL_GENERATED, /float\s+effusionEnhanceCap\s*\(/);
+    // effusionEnhanceCap stays exact 1.0 through PLAX/PSAX-PM ratios (<= knee) and softly caps extreme A2C ratios
+    assert.equal(effusionEnhanceCap(0.03, 0.01), 1);
+    assert.equal(effusionEnhanceCap(EFFUSION_ENHANCE_KNEE * 0.01, 0.01), 1);
+    assert.equal(effusionEnhanceCap(Number.NaN, 0.01), 1);
+    assert.equal(effusionEnhanceCap(0.1, 0), 1);
+    const cap15 = effusionEnhanceCap(0.15, 0.01);
+    assert.ok(cap15 > 0.3 && cap15 < 0.5, `expected soft cap at 15x fluid ratio, got ${cap15}`);
+    // Combining with min(echoGain, max(echoGain, 1) * cap) preserves atrial recovery (>1) below the knee
+    // while preventing double-compression of LV myocardium (<1) above the knee.
+    const atrialBoost = 1.3;
+    assert.equal(Math.min(atrialBoost, Math.max(atrialBoost, 1) * effusionEnhanceCap(0.008, 0.01)), atrialBoost);
+    const lvDamped = 0.45;
+    assert.equal(Math.min(lvDamped, Math.max(lvDamped, 1) * effusionEnhanceCap(0.08, 0.01)), lvDamped);
+    assert.ok(EFFUSION_ENHANCE_KNEE >= 4 && EFFUSION_ENHANCE_SLOPE > 0 && EFFUSION_ENHANCE_SLOPE < 0.5);
     assert.match(GLSL_PASS_L_MAIN, /if\s*\(tCur\s*==\s*T_FLUID\)\s*seenFluid\s*=\s*true;/);
     assert.match(GLSL_PASS_L_MAIN, /dead\s*\+\s*\(seenFluid\s*\?\s*0\.25\s*:\s*0\.0\)/);
     assert.match(GLSL_PASS_B_MAIN, /bool\s+seenFluid\s*=\s*\(dL\.x\s*-\s*\(dead\s*\?\s*1\.0\s*:\s*0\.0\)\)\s*>\s*0\.125;/);
-    assert.match(GLSL_PASS_B_MAIN, /if\s*\(CLUTTER\s*>\s*0\.0\s*\|\|\s*!seenFluid\)/);
+    assert.match(
+      GLSL_PASS_B_MAIN,
+      /echoGain\s*=\s*min\(echoGain,\s*max\(echoGain,\s*1\.0\)\s*\*\s*effusionEnhanceCap\(transmission,\s*effSoftRef\)\)/,
+    );
     assert.match(GLSL_PASS_B_MAIN, /echoGain\s*\*=\s*lvBloodEnhanceGain\(transmission,\s*softRef,\s*dhzA\)/);
     assert.match(GLSL_PASS_B_MAIN, /qPlGain\s*=\s*pleuralBloodEnhanceGain\(qEntryT/);
+    assert.match(GLSL_PASS_B_MAIN, /qPlGain\s*=\s*effusionEnhanceCap\(qEntryT,\s*qSoftRef\)/);
   });
 
   it('tames excessive pericardial/pleural/DescAo glare across PLAX, PSAX-PM, and dilated HFrEF while preserving effusion enhancement & apical invariance', () => {

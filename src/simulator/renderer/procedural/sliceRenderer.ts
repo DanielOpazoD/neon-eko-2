@@ -112,6 +112,7 @@ import {
   MYO_SHEET_TANG_SCALE,
   lvApicalSheetGain,
   lvBloodEnhanceGain,
+  effusionEnhanceCap,
   periBloodEnhanceGain,
   pleuralBloodEnhanceGain,
   myoCvibAniso,
@@ -1321,6 +1322,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     let lungPlGain = 1;
     let lungRevGain = 1;
     let lungCoherence = 1;
+    let lungEntryEchoM = 1;
     let dead = false;
     /** Classify a torso point into `q`: 0 outside the body, 1 thorax, 2 heart (anterior lung wins over the heart). */
     const classifyAt = sceneClassifier(ctx.scene);
@@ -1606,7 +1608,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           r,
           lungEntryR,
           lungEntryT * depthShare * lungRevGain,
-          lungCoherence,
+          lungCoherence * lungEntryEchoM,
           looks,
           re,
           im,
@@ -1657,7 +1659,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // the LV segment of the tissue the beam crosses here (decision 152), from the same sample as the structure
       if (sg) sg[idx] = s.segment;
       if (tissue === Tissue.Lung) {
-        // The fat support can soften the pleural line while preserving lung reverberation.
+        // Synthetic soft-tissue seams soften the pleural line and its coherent A-line multiples while preserving diffuse reverberation.
         let entryEcho = 1;
         if (s.structure === Structure.Lung) {
           const { heart, thorax } = ctx.scene;
@@ -1665,6 +1667,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const recess = leftPosteriorPleuralRecess(h.x, h.y, h.z, heart.lv.lengthCm);
           entryEcho = lungBoundaryEchoWeight(thorax, px, py, pz, recess);
         }
+        lungEntryEchoM = entryEcho;
         lungEntryR = r;
         // a frame's lung echoes are scaled by the beam's transmission at the entry in the beam march; a line's by its own
         lungEntryT = line ? transmission : 1;
@@ -1765,6 +1768,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const softRefM = Math.max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
           lungPlGain = pleuralBloodEnhanceGain(lungEntryT, softRefM, dhz, r, focus);
           lungRevGain = Math.sqrt(periBloodEnhanceGain(lungEntryT, softRefM, dhz));
+        } else if (seenFluid) {
+          const softRefM = Math.max(
+            TRANSMISSION_FLOOR,
+            clutterWall > 0 ? softTransmission * clutterWall : softTransmission,
+          );
+          lungPlGain = effusionEnhanceCap(lungEntryT, softRefM);
+          lungRevGain = Math.sqrt(lungPlGain);
         } else {
           lungPlGain = 1;
           lungRevGain = 1;
@@ -2068,6 +2078,16 @@ export class ProceduralSliceRenderer implements RendererBackend {
             Math.max(TRANSMISSION_FLOOR, softTransmission * clutterWall),
             dhz,
           );
+      }
+      if (line && seenFluid && tissue !== Tissue.Fluid && tissue !== Tissue.Blood) {
+        const softRefM = Math.max(
+          TRANSMISSION_FLOOR,
+          clutterWall > 0 ? softTransmission * clutterWall : softTransmission,
+        );
+        trLineEcho = Math.min(
+          trLineEcho,
+          Math.max(trLineEcho, transmission) * effusionEnhanceCap(transmission, softRefM),
+        );
       }
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356);
       // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes

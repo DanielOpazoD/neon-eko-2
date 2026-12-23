@@ -1,10 +1,15 @@
 import { glslFloat, LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
 import { MITRAL_JUNCTION_SECTORS } from '@/simulator/anatomy/mitralJunction';
+import { ANTERIOR_CORRIDOR_CM } from '@/simulator/anatomy/thoraxModel';
 import {
   AORTIC_CUFF_ECHO_MIN,
   AORTIC_CUFF_HEIGHT_BLEND_CM,
   AORTIC_CUFF_REAR_BLEND_CM,
   AORTIC_CUFF_EDGE_BLEND,
+  CORRIDOR_ECHO_EDGE_CM,
+  CORRIDOR_ECHO_MIN,
+  CORRIDOR_ECHO_NOTCH_BLEND_CM,
+  CORRIDOR_ECHO_Y_HI_CM,
   FAT_SUPPORT_ECHO_BLEND_CM,
   RIGHT_PLEURAL_SUPPORT,
   FAT_SUPPORT_ECHO_MIN,
@@ -272,7 +277,8 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
 #endif
     if (inHeart && EFFUSION > 0.0 && (s.structure == S_EFFUSION || s.structure == S_PERI)) {
       float wallCap = TH_CHESTWALL * EFFUSION_CHEST_WALL_SHARE;
-      float dSkin = skinZ(pT.x, pT.y) - pT.z;
+      vec3 skinN = skinNormal(pT.x, pT.y);
+      float dSkin = (skinZ(pT.x, pT.y) - pT.z) * skinN.z;
       if (dSkin < wallCap) {
         s.sdf = wallCap - dSkin;
         inHeart = false;
@@ -281,7 +287,6 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
         s.tissue = T_PERI;
         s.structure = S_PERI;
         s.sdf = -min(tWall, PERICARDIUM_CM - tWall);
-        vec3 skinN = skinNormal(pT.x, pT.y);
         s.n = vec3(dot(skinN, ex), dot(skinN, ey), dot(skinN, ez));
         s.m = pH;
       }
@@ -360,8 +365,20 @@ float superiorMediastinumEchoWeight(vec3 p) {
     * (1.0 - smoothstep(0.0, ${glslFloat(SUP_MED_EDGE_BLEND)}, edge));
   return 1.0 - (1.0 - ${glslFloat(SUP_MED_ECHO_MIN)}) * seam;
 }
+float anteriorCorridorEchoWeight(vec3 p) {
+  if (p.y >= ${glslFloat(CORRIDOR_ECHO_Y_HI_CM)}) return 1.0;
+  float notch = min(leftLungBorderX(p.y) - p.x, p.x - rightLungBorderX());
+  if (notch <= 0.0) return 1.0;
+  float depth = skinZ(p.x, p.y) - p.z;
+  float dist = abs(depth - (TH_CHESTWALL + ${glslFloat(ANTERIOR_CORRIDOR_CM)}));
+  if (dist >= ${glslFloat(CORRIDOR_ECHO_EDGE_CM)}) return 1.0;
+  float seam = smoothstep(0.0, ${glslFloat(CORRIDOR_ECHO_NOTCH_BLEND_CM)}, notch)
+    * (1.0 - smoothstep(0.0, ${glslFloat(CORRIDOR_ECHO_EDGE_CM)}, dist))
+    * (1.0 - smoothstep(${glslFloat(CORRIDOR_ECHO_Y_HI_CM - 1.0)}, ${glslFloat(CORRIDOR_ECHO_Y_HI_CM)}, p.y));
+  return 1.0 - (1.0 - ${glslFloat(CORRIDOR_ECHO_MIN)}) * seam;
+}
 float lungBoundaryEchoWeight(vec3 p, float recess) {
-  float cuffEcho = min(aorticCuffEchoWeight(p), superiorMediastinumEchoWeight(p));
+  float cuffEcho = min(min(aorticCuffEchoWeight(p), superiorMediastinumEchoWeight(p)), anteriorCorridorEchoWeight(p));
   float rightGap = rightLungBorderX() - p.x;
   float notchClearance = min(leftLungBorderX(p.y) - p.x, -rightGap);
   float behindWall = rightGap > 0.0 && rightGap < ${RIGHT_PLEURAL_SUPPORT.lateralEndCm[1]} ?
@@ -662,7 +679,7 @@ void main() {
   float clutterWall = -1.0;
   if (dead) {
     lungEntryT = lungEntryTransmission(li, lungEntryK, drop);
-    if (CLUTTER > 0.0 || !seenFluid) {
+    {
       float st = drop;
       for (int k = 0; k < 1024; k++) {
         if (k >= lungEntryK) break;
@@ -682,7 +699,7 @@ void main() {
     }
     int stIdWall = int(b.x * 255.0 + 0.5);
     int tidWall = int(b.y * 255.0 + 0.5);
-    bool needHeartWall = CLUTTER > 0.0 || (tidWall == T_MYO && stIdWall >= S_LV_SEPT && stIdWall <= S_LV_APEX) ||
+    bool needHeartWall = CLUTTER > 0.0 || seenFluid || (tidWall == T_MYO && stIdWall >= S_LV_SEPT && stIdWall <= S_LV_APEX) ||
       a.z > 0.5 || tidWall == T_PERI || stIdWall == S_PERI_FAT || stIdWall == S_POST_MEDIAST || stIdWall == S_DESC_AO || stIdWall == S_LA_WALL;
     if (needHeartWall && a.w > 0.5) {
       float st = drop;
@@ -701,8 +718,9 @@ void main() {
     // a.y holds lungShare from pass P (aperture fraction hitting lung)
     float lungGain = (clutterWall > 0.0 && !seenFluid)
       ? sqrt(periBloodEnhanceGain(lungEntryT, max(TRANSMISSION_FLOOR, softTransmission * clutterWall), lineDhzAt(li)))
-      : 1.0;
-    float amp = a.y * steerG * pleuralReverberation(r, lungEntryR, lungEntryT, n, pleuralCoherenceAt(li, lungEntryK, dr), F_ATTEN) * lungGain;
+      : (seenFluid ? sqrt(effusionEnhanceCap(lungEntryT, max(TRANSMISSION_FLOOR, clutterWall > 0.0 ? softTransmission * clutterWall : softTransmission))) : 1.0);
+    float lungEntryEcho = texelFetch(uPassA, ivec2(lungEntryK, li), 0).x;
+    float amp = a.y * steerG * pleuralReverberation(r, lungEntryR, lungEntryT, n, pleuralCoherenceAt(li, lungEntryK, dr) * lungEntryEcho, F_ATTEN) * lungGain;
     // decision 270: the chest wall's reverberation over the lung, with the soft-tissue loss of its depth capped at the pleura,
     // or past the heart's surface what it had there (decision 312)
     if (CLUTTER > 0.0) {
@@ -726,7 +744,7 @@ void main() {
     float coh = pleuralCoherenceAt(li, si, dr);
     float plGain = (clutterWall > 0.0 && !seenFluid)
       ? pleuralBloodEnhanceGain(transmission, max(TRANSMISSION_FLOOR, softTransmission * clutterWall), lineDhzAt(li), r, FOCUS)
-      : 1.0;
+      : (seenFluid ? effusionEnhanceCap(transmission, max(TRANSMISSION_FLOOR, clutterWall > 0.0 ? softTransmission * clutterWall : softTransmission)) : 1.0);
     float pl = (a.z - 1.0) * a.x * pleuraReflect(li, r, transmission, coh, steerG) * plGain;
     outSig = vec4(pl, transmission, 0.0, 1.0);
     outSig2 = vec4(pl, 0.0, 0.0, 1.0);
@@ -914,6 +932,10 @@ void main() {
     float softRef = max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
     echoGain = periBloodEnhanceGain(transmission, softRef, lineDhzAt(li));
   }
+  if (seenFluid && tid != T_FLUID && tid != T_BLOOD) {
+    float effSoftRef = max(TRANSMISSION_FLOOR, clutterWall > 0.0 ? softTransmission * clutterWall : softTransmission);
+    echoGain = min(echoGain, max(echoGain, 1.0) * effusionEnhanceCap(transmission, effSoftRef));
+  }
   float trEcho = transmission * echoGain;
   float sigRe1 = sRe * trEcho;
   float sigIm1 = sIm * trEcho;
@@ -978,17 +1000,17 @@ void main() {
       bool qSeenFluid = (dQ.x - (qDeadEntry ? 1.0 : 0.0)) > 0.125;
       float qPlGain = 1.0;
       float qRevGain = 1.0;
+      float qWall = -1.0;
+      float qSt = qDrop;
+      for (int k = 0; k < 1024; k++) {
+        if (k >= qEntryK) break;
+        vec4 ap = texelFetch(uPassA, ivec2(k, qLung), 0);
+        if (ap.w < 0.5) continue;
+        float trQ = max(TRANSMISSION_FLOOR, qDrop * ap.y);
+        if (ap.w > 1.0) { qWall = min(1.0, trQ / qSt); break; }
+        qSt = max(TRANSMISSION_FLOOR, qSt * softStep);
+      }
       if (!qSeenFluid) {
-        float qWall = -1.0;
-        float qSt = qDrop;
-        for (int k = 0; k < 1024; k++) {
-          if (k >= qEntryK) break;
-          vec4 ap = texelFetch(uPassA, ivec2(k, qLung), 0);
-          if (ap.w < 0.5) continue;
-          float trQ = max(TRANSMISSION_FLOOR, qDrop * ap.y);
-          if (ap.w > 1.0) { qWall = min(1.0, trQ / qSt); break; }
-          qSt = max(TRANSMISSION_FLOOR, qSt * softStep);
-        }
         if (qWall > 0.0) {
           float qSoft = max(TRANSMISSION_FLOOR, qDrop * pow(softStep, dQ.w));
           float qSoftRef = max(TRANSMISSION_FLOOR, qSoft * qWall);
@@ -996,15 +1018,20 @@ void main() {
           qPlGain = pleuralBloodEnhanceGain(qEntryT, qSoftRef, qDhz, qEntryR, FOCUS);
           qRevGain = sqrt(periBloodEnhanceGain(qEntryT, qSoftRef, qDhz));
         }
+      } else {
+        float qSoft = max(TRANSMISSION_FLOOR, qDrop * pow(softStep, dQ.w));
+        float qSoftRef = max(TRANSMISSION_FLOOR, qWall > 0.0 ? qSoft * qWall : qSoft);
+        qPlGain = effusionEnhanceCap(qEntryT, qSoftRef);
+        qRevGain = sqrt(qPlGain);
       }
+      float qEcho = texelFetch(uPassA, ivec2(qEntryK, qLung), 0).x;
       if (si == qEntryK) {
-        float qEcho = texelFetch(uPassA, ivec2(qEntryK, qLung), 0).x;
         float pl = lungShare * qEcho * pleuraReflect(li, r, qEntryT, qCoh, steerG) * qPlGain;
         sigRe1 += pl;
         sigRe2 += pl;
       } else {
         float n = reverbMod(li, r);
-        float amp = lungShare * steerG * pleuralReverberation(r, qEntryR, qEntryT, n, qCoh, F_ATTEN) * qRevGain;
+        float amp = lungShare * steerG * pleuralReverberation(r, qEntryR, qEntryT, n, qCoh * qEcho, F_ATTEN) * qRevGain;
         vec4 zp = reverbPhasors(li, r);
         sigRe1 += amp * zp.x;
         sigIm1 += amp * zp.y;
