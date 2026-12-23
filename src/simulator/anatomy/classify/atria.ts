@@ -52,7 +52,7 @@ import { skirtOffsetAt, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
 import { pulmonaryVeinCourseX, pulmonaryVeinCourseY } from '../pulmonaryVeins';
-import { LA_WALL_CM, LAA_WALL_CM } from './pericardium';
+import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, LAA_WALL_CM } from './pericardium';
 import { leftAppendageDistance } from '../atrialAppendages';
 import {
   appendageScale,
@@ -291,10 +291,16 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   );
   const relL = qRel * qRel * (3 - 2 * qRel);
   const atSinuses = c.rootT >= 0 && c.rootT <= LA_ROOT_TOP_CM;
-  const rootWall = atSinuses
+  const rootWallRaw = atSinuses
     ? Math.max(LA_WALL_CM + LA_ROOT_GAP_CM - rootOuter, rootOuter - LA_ROOT_NEAR_CM) +
       LA_ROOT_RELEASE_CM * relL
     : 1e3;
+  // Ahead of the aortomitral curtain where rootWall > 0 (no LA cavity), steepen its positive slope so
+  // it never spawns detached wall-only LaWall islands beside the aortic root in A5C while leaving cavity unchanged.
+  const rootWall =
+    !m.atrialVolumeReference && rootWallRaw > 0 && rootClearBaseLine > 0
+      ? rootWallRaw * (1 + 2.2 * Math.min(1, rootClearBaseLine / 0.3))
+      : rootWallRaw;
   const rootClearFace = Math.min(rootClearFaceLine, rootWall);
   const rootClearBase = Math.min(rootClearBaseLine, rootWall);
   const dCrossEq = leftAtrialFreeSdf(la.x, y, czL, la.x, la.y, czL, lr.x, lr.y, rzL, zTop);
@@ -344,7 +350,13 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const sPost = (x - la.x) * pn.x + (y - la.y) * pn.y + (z - czL) * pn.z;
   const sFront = (x - la.x) * pn.x + (y - la.y) * pn.y;
   const shoulder = Math.max(0, Math.min(1, (czL - z) / rzL));
+  const laWallT = m.atrialVolumeReference ? LA_WALL_CM : LA_WALL_ANALYTIC_CM;
   const effAnalytic = !m.atrialVolumeReference && compression > 0;
+  // Smoothly taper LA wall from LA_WALL_CM at the mitral annular insertion (h <= 0.08 cm) to sleek laWallT by h = 0.35 cm,
+  // keeping the basal LA-LV annular junction watertight while thinning the entire atrial free wall & roof uniformly.
+  const hLatLa = c.zHinge - z;
+  const annT = Math.min(1, Math.max(0, (hLatLa - 0.08) / 0.27));
+  const laWallHere = laWallT + (LA_WALL_CM - laWallT) * (1 - annT * annT * (3 - 2 * annT));
   // Restrict the basal effusion relief to the posterior LA (sFront > 0) where dPost meets dCorner/dLatWall,
   // avoiding anterior expansion behind the aortic root (preserving PLAX LA-AP).
   const postW = Math.min(1, Math.max(0, sFront / 0.8));
@@ -352,10 +364,12 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   if (-sFront >= Math.max(dFreeLa, 0) + 0.6) dPost = dFreeLa + 0.6;
   else {
     const fp = laFootprintScale(bo);
+    const pSilY = y - sPost * pn.y;
+    const pSilZ = z - sPost * pn.z;
     const dSil = sdEllipsoid(
       x - sPost * pn.x,
-      Math.max(y - sPost * pn.y, la.y),
-      Math.min(z - sPost * pn.z, czL),
+      Math.max(pSilY, la.y),
+      Math.min(pSilZ, czL),
       la.x,
       la.y,
       czL,
@@ -364,28 +378,52 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       rzL,
     );
     const shoulderSilhouette = dSil * (1 - 0.75 * compression * shoulder);
-    dPost = smax(
-      smax(
-        Math.max(tPost, -sFront, shoulderSilhouette, z - (c.zHinge - 0.5 * LA_WALL_CM)),
-        LA_FLOOR_Y_CM - y,
-        0.3,
-      ),
-      roofTop + 0.15 * rzL - z,
-      0.5,
-    );
+    const dPostA = Math.max(tPost, -sFront, shoulderSilhouette, z - (c.zHinge - 0.5 * LA_WALL_CM));
+    const dPostFloor = LA_FLOOR_Y_CM - y;
+    const dPostMid = smax(dPostA, dPostFloor, 0.3);
+    const dPostRoof = roofTop + 0.15 * rzL - z;
+    dPost = smax(dPostMid, dPostRoof, 0.5);
+    if (!m.atrialVolumeReference && !effAnalytic && dPost > 0) {
+      // Restore unit SDF gradient outside the posterior cavity where clamped dSil and orthogonal smax corners compress |grad|.
+      const h1 = Math.max(0, 1 - Math.abs(dPostA - dPostFloor) / 0.3);
+      const w1 = 0.5 * h1;
+      const g1 = Math.sqrt((1 - w1) * (1 - w1) + w1 * w1);
+      const h2 = Math.max(0, 1 - Math.abs(dPostMid - dPostRoof) / 0.5);
+      const w2 = 0.5 * h2;
+      const g2 = Math.sqrt((1 - w2) * (1 - w2) + w2 * w2);
+      const clampW = Math.max(
+        Math.min(1, Math.max(0, (la.y - pSilY) / 0.3)),
+        Math.min(1, Math.max(0, (pSilZ - czL) / 0.3)),
+      );
+      const silDom = Math.min(1, Math.max(0, (shoulderSilhouette - Math.max(tPost, -sFront) + 0.15) / 0.3));
+      const gSil = 1 - (1 - Math.sqrt(Math.max(0.45, 1 - pn.x * pn.x))) * clampW * silDom;
+      dPost /= Math.max(0.55, g1 * g2 * gSil);
+    }
   }
   const raReach = Math.min(1, (RA_SEPTAL_RELEASE_CM * relL) / tIas);
-  const holdShare = atSinuses && rootOuter < LA_ROOT_NEAR_CM ? raReach : 1;
-  const frontClear = Math.min(rootClearFaceLine, xFace + RA_LA_MIN_CM * holdShare - x);
+  const frontRelGate = m.atrialVolumeReference
+    ? 1
+    : Math.max(
+        Math.min(1, Math.max(0, (z - (A.avCenter.z - 0.2)) / 0.35)),
+        Math.min(1, Math.max(0, (y - (A.avCenter.y - 0.9)) / 0.35)),
+      );
+  const holdShare = atSinuses && rootOuter < LA_ROOT_NEAR_CM ? raReach : frontRelGate;
+  const frontClear = Math.min(
+    rootClearFaceLine,
+    xFace + (m.atrialVolumeReference ? RA_LA_MIN_CM : Math.min(tIas, RA_LA_MIN_CM)) * holdShare - x,
+  );
   const faceKeep = rootClearFaceLine > 0 ? xFace - x : -1e3;
+  const wLatLa = (czL - z) / rzL;
+  const shelfT = Math.min(1, Math.max(0, (hLatLa - 0.08) / 0.62));
+  const shelfRise = m.atrialVolumeReference ? 1 : shelfT * shelfT * (3 - 2 * shelfT);
   const dLatWall = Math.max(
     laLateralWallSdf(
       x,
       y,
-      c.zHinge - z,
-      (czL - z) / rzL,
+      hLatLa + (LA_WALL_CM - laWallT),
+      wLatLa,
       la.x,
-      mvA.cx + mvA.R + LA_LATERAL_HINGE_CM,
+      mvA.cx + mvA.R + LA_LATERAL_HINGE_CM * shelfRise,
       mvA.cy + LA_LATERAL_WALL_AHEAD_CM,
       LA_LATERAL_WALL_HOLD,
       LA_LATERAL_WALL_TOP,
@@ -450,7 +488,8 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend);
   const cornerK = effAnalytic ? 0.45 * compression * postW : m.atrialVolumeReference ? 0 : 0.12;
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
-  const dLaRoof = smax(Math.min(dBodyCorner, dFossaLa, dFlat), dome, roofBlend);
+  const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
+  const dLaRoof = smax(dLaPreRoof, dome, roofBlend);
   const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : 0.06;
   const dLaClip = postClipK > 0 ? smax(dLaRoof, tPost, postClipK) : Math.max(dLaRoof, tPost);
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
@@ -458,6 +497,12 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, 0.14) : dLaBodyBase;
   const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : 0.28;
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
+  const hRoofG =
+    m.atrialVolumeReference || effAnalytic
+      ? 0
+      : Math.max(0, 1 - Math.abs(dLaPreRoof - dome) / Math.max(1e-4, roofBlend));
+  const wRoofG = 0.5 * hRoofG;
+  const gRoof = Math.sqrt((1 - wRoofG) * (1 - wRoofG) + wRoofG * wRoofG);
   c.laEpi = Math.min(c.laEpi, dLaBody - LA_WALL_CM);
   const laTouch = Math.min(
     Math.max(dCrossLa + retroZ * (dCrossLaFull - dCrossLa), faceOff - LA_TOUCH_CM),
@@ -502,8 +547,9 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   // not across the mouths of the pulmonary veins and the appendage (decision 320)
   const dLaWallBase =
     laaBlend > 0 && dLaBodyBase < 0.36 && dAppSmooth >= 0 ? Math.max(0, dLaBodyApp) : dLaBodyBase;
-  const dLaWallSdf = antNeed > 0.05 ? Math.min(dLaWallBase, Math.max(0, dLaBody)) : dLaWallBase;
-  if (dLaWallSdf < LA_WALL_CM && x > xFace && leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0) {
+  const dLaWallRaw = antNeed > 0.05 ? Math.min(dLaWallBase, Math.max(0, dLaBody)) : dLaWallBase;
+  const dLaWallSdf = !m.atrialVolumeReference && dLaWallRaw > 0 ? dLaWallRaw / gRoof : dLaWallRaw;
+  if (dLaWallSdf < laWallHere && x > xFace && leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0) {
     let lnx = (x - la.x) / lr.x;
     let lny = (y - la.y) / lr.y;
     let lnz = (z - czL) / rzL;
@@ -524,7 +570,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     setSample(
       out,
       Tissue.Myocardium,
-      -Math.min(dLaWallSdf, LA_WALL_CM - dLaWallSdf),
+      -Math.min(dLaWallSdf, laWallHere - dLaWallSdf),
       lnx,
       lny,
       lnz,
@@ -702,7 +748,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const septumPlane = x - xRaFace - RA_SEPTAL_RELEASE_CM * relL * sepReleaseGate;
   const uR = (y - ra.y) / (rr.y * boR),
     wR = (z - czR) / rzR;
-  const xRaGapRef = m.atrialVolumeReference ? xRaFace : xFace - IAS_MUSCULAR_CM;
+  const xRaGapRef = m.atrialVolumeReference ? xRaFace : xFace - IAS_MUSCULAR_ANALYTIC_CM;
   const gapR = xRaGapRef - (ra.x + rr.x * boR * Math.sqrt(Math.max(0, 1 - uR * uR - wR * wR)));
   const dCrossRa = smax(
     sdEllipsoid(ra.x, y, z, ra.x, ra.y, czR, rr.x * boR, rr.y * boR, rzR),
@@ -712,24 +758,35 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   // In A5C behind the aortic root (z < avCenter.z - 0.45, matching nearRaSept's z < avCenter.z - 0.4),
   // LA is pushed right of xFace so laTouch turns positive; keep RA smoothly flush against the interatrial
   // septum using purely continuous heart-frame bounds so AD has a crisp septal boundary with zero leaks.
-  const raSepTouch = m.atrialVolumeReference
-    ? laTouch
-    : Math.min(
-        laTouch,
-        Math.max(dCrossRa, y - (A.avCenter.y - 1.15), ra.y - 0.55 * rr.y - y, z - (A.avCenter.z - 0.45)),
-      );
+  const raSepBox = Math.max(
+    dCrossRa,
+    y - (A.avCenter.y - 1.15),
+    ra.y - 0.55 * rr.y - y,
+    z - (A.avCenter.z - 0.45),
+  );
+  const raSepTouch = m.atrialVolumeReference ? laTouch : Math.min(laTouch, raSepBox);
   const dMedRa = x - (xRaFace - laMedialFaceOffset(gapR, LA_SEPTAL_FLAT_CM));
   const dFlatRa = Math.max(dMedRa, ra.x - x, dCrossRa, raSepTouch, rightVeinClear);
   const raLaMin = Math.min(tIas, RA_LA_MIN_CM);
   const dR = Math.max(Math.min(smax(dFreeRa, septumPlane, sepBlend), dFlatRa), raLaMin - c.laCav);
   const iasZMax = m.atrialVolumeReference ? zAnn + 0.4 : Math.max(zAnn + 0.4, zTvAnn + 0.15);
-  const raEllIas = sdEllipsoid(xIas, y, z, ra.x, ra.y, czR, rr.x * boR, rr.y * boR, rzR);
+  const raEllIas = sdEllipsoid(
+    m.atrialVolumeReference ? xIas : xRaFace,
+    y,
+    z,
+    ra.x,
+    ra.y,
+    czR,
+    rr.x * boR,
+    rr.y * boR,
+    rzR,
+  );
+  const raNearForIas = raEllIas < 0.45 || dFreeRa < 0.28 || dFlatRa < 0.25;
   const nearRaSept =
     !m.atrialVolumeReference &&
     z < iasZMax &&
-    (raEllIas < 0.45 || dFreeRa < 0.25) &&
+    raNearForIas &&
     (relL < 0.5 || z < A.avCenter.z - 0.4);
-  const raNearForIas = y >= ra.y - 0.5 * rr.y || raEllIas < 0.72 || dFreeRa < 0.55 || dFlatRa < 0.55;
   const iasLaAllowed = nearLaBody && (m.atrialVolumeReference || raNearForIas || nearRoot);
   const inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
   const dRaWithRaa = m.atrialVolumeReference ? dR : smin(dR, dRaa, 0.22);
@@ -756,7 +813,9 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     ? 0
     : Math.min(1, Math.max(0, (gapR - LA_SEPTAL_FLAT_CM) / LA_SEPTAL_TAPER_CM));
   const medGrad = 1 + 12 * tGapR * (1 - tGapR);
-  const dFlatRaWall = Math.max(dMedRa / medGrad, ra.x - x, dCrossRa, raSepTouch, rightVeinClear);
+  const raSepTouchWall =
+    !m.atrialVolumeReference && !effAnalytic && raSepTouch > 0 ? raSepTouch * 0.45 : raSepTouch;
+  const dFlatRaWall = Math.max(dMedRa / medGrad, ra.x - x, dCrossRa, raSepTouchWall, rightVeinClear);
   if (!m.atrialVolumeReference) {
     if (dFlatRaWall < 0.22) c.raBody = Math.min(c.raBody, dFlatRaWall);
     if (dFreeRaNoSleeve < 0.22) c.raBody = Math.min(c.raBody, dFreeRaNoSleeve);
@@ -918,7 +977,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   }
   // interatrial septum: slab between the clipped atria wherever either atrium reaches the septal plane
   if (x <= xFace && x >= xFace - tIas && z < iasZMax) {
-    const nearRa = raEllIas < 0.45 || (!m.atrialVolumeReference && dFreeRa < 0.25);
+    const nearRa = m.atrialVolumeReference ? raEllIas < 0.45 : raNearForIas;
     if (
       (iasLaAllowed || (nearRa && (relL < 0.5 || (!m.atrialVolumeReference && z < A.avCenter.z - 0.4)))) &&
       dCs >= 0 &&
@@ -948,9 +1007,10 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       return true;
     }
   }
+  const dMedLaWall = !m.atrialVolumeReference && d > 0 ? d / gRoof : d;
   if (
     !m.atrialVolumeReference &&
-    d < LA_WALL_CM &&
+    dMedLaWall < laWallHere &&
     x <= xFace &&
     dCs >= 0 &&
     leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0
@@ -958,7 +1018,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     setSample(
       out,
       Tissue.Myocardium,
-      -Math.min(d, LA_WALL_CM - d),
+      -Math.min(dMedLaWall, laWallHere - dMedLaWall),
       -1,
       (y - la.y) / lr.y,
       (z - czL) / rzL,

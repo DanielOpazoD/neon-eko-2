@@ -111,11 +111,28 @@ export function sectionStructureAt(acquired: Uint8Array, samples: number, k: num
 }
 
 /**
+ * Context tissues that remain drawn as muted background on the cut map but are never highlighted or named
+ * when hovering over the cut map or ultrasound image (`pared torácica`, `grasa pericárdica`, `grasa epicárdica`).
+ */
+export const CUT_MAP_SILENT_HOVER: ReadonlySet<number> = new Set<number>([
+  Structure.ChestWall,
+  Structure.PericardialFat,
+  Structure.EpicardialFat,
+]);
+
+/** Whether a cut-map / image sample id should be identified and outlined on pointer hover. */
+export function isCutMapHoverable(id: number): boolean {
+  return id > 0 && !CUT_MAP_SILENT_HOVER.has(id);
+}
+
+/**
  * What the image's pointer at sample `k` names on the map: the drawing's id there, and the bone whose shadow it lies in.
  * Behind air there is no bone shadow to name: the map does not dim it, and the rib the ray crossed earlier is not the cause.
+ * Silent context tissues (`CUT_MAP_SILENT_HOVER`) return `{ id: 0, bone: 0 }` so neither the map nor the image highlights them.
  */
 export function imageHoverAt(acquired: Uint8Array, samples: number, k: number): { id: number; bone: number } {
-  const id = sectionStructureAt(acquired, samples, k);
+  const raw = sectionStructureAt(acquired, samples, k);
+  const id = isCutMapHoverable(raw) ? raw : 0;
   return { id, bone: id > 0 && id !== CUT_AIR_SHADOW ? boneShadowAt(acquired, samples, k) : 0 };
 }
 

@@ -26,6 +26,7 @@ import {
   depthRuler,
   frozenCutMapLabel,
   frozenLabelIds,
+  isCutMapHoverable,
   labelObstacles,
   labelsClearOf,
   labelsOnCurrentSection,
@@ -204,10 +205,15 @@ export function CutMapView() {
         : null;
       if (!segIds) {
         cutPainter ??= new CutMapPainter(p, mapping);
+        const storeHoverId = useStructureHover.getState().id;
         cutPainter.paint(
           img.data,
           structures,
-          airHover ? CUT_AIR_SHADOW : useStructureHover.getState().id,
+          airHover
+            ? CUT_AIR_SHADOW
+            : storeHoverId !== null && isCutMapHoverable(storeHoverId)
+              ? storeHoverId
+              : null,
           shade,
           st.ui.navGray,
         );
@@ -377,12 +383,15 @@ export function CutMapView() {
       if (fromPeer) airHover = false;
       // pointed at on the image or 3D heart: the structure lights up here and the hover line names it
       const line = hoverRef.current;
-      if (line && fromPeer)
-        line.textContent = cutMapHoverText(
-          next.id === CUT_AIR_SHADOW ? AIR_SHADOW_LABEL : (STRUCTURE_LABELS[next.id!] ?? ''),
-          next.bone,
-        );
-      else if (line && wasPeer) line.textContent = '';
+      if (line && fromPeer) {
+        const hoverable = next.id !== null && isCutMapHoverable(next.id);
+        line.textContent = hoverable
+          ? cutMapHoverText(
+              next.id === CUT_AIR_SHADOW ? AIR_SHADOW_LABEL : (STRUCTURE_LABELS[next.id!] ?? ''),
+              next.bone,
+            )
+          : '';
+      } else if (line && wasPeer) line.textContent = '';
       schedule();
     });
     const resize = () => {
@@ -451,8 +460,8 @@ export function CutMapView() {
         hover.textContent = `${seg} · ${n.es}`;
         return;
       }
-      const id = k >= 0 ? (structuresNow(out)[k] ?? 0) : -1;
-      if (id === CUT_AIR_SHADOW) {
+      const rawId = k >= 0 ? (structuresNow(out)[k] ?? 0) : -1;
+      if (rawId === CUT_AIR_SHADOW) {
         // highlight air shadow locally on the map without publishing CUT_AIR_SHADOW to `useStructureHover`,
         // so the B-mode overlay and 3D navigator do not redraw for an artifact they never outline
         useStructureHover.getState().setHover(null, 'cut');
@@ -461,6 +470,7 @@ export function CutMapView() {
         return;
       }
       setAirHover(false);
+      const id = isCutMapHoverable(rawId) ? rawId : 0;
       // the structure under the pointer lights up here and is outlined on the image (decision 202); with the segment
       // layer on, the map paints segments and the structure is not lit, so the image does not outline it either
       useStructureHover.getState().setHover(id > 0 && !segOn ? id : null, 'cut');

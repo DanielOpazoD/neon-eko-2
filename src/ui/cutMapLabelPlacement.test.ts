@@ -22,6 +22,7 @@ import {
   type MapBox,
   nearestSampleLut,
   placeLabels,
+  resolveCutMapLeaderCallouts,
   sectionStructures,
 } from './cutMap';
 import { SegmentAnchors } from './segmentAnchors';
@@ -809,8 +810,28 @@ test('frozen cut map uses the reduced floor for defining landmarks (MP, V. hep, 
     ] as const) {
       const pos = viewId.startsWith('subcostal-') ? 'subcostal-supine' : 'left-lateral';
       const out = canonicalFrame(core, live, viewId, { patient: { ...live.patient, position: pos } });
-      const { labels } = shownLabels(out, W, H);
-      const shown = labels.map((l) => l.text);
+      const { labels, stats, mapping, lut, section } = shownLabels(out, W, H);
+      const ids = frozenLabelIds(section);
+      const obstacles = labelObstacles(mapping, out.polar.depthCm);
+      const resolved = resolveCutMapLeaderCallouts(
+        labels,
+        stats,
+        lut,
+        ids,
+        W,
+        H,
+        mapping,
+        measure11,
+        obstacles,
+        true,
+        false,
+        null,
+      );
+      const shown = [
+        ...labels.map((l) => l.text),
+        ...resolved.inline.map((l) => l.text),
+        ...resolved.leaders.map((l) => l.text),
+      ];
       for (const name of expected)
         assert.ok(shown.includes(name), `${viewId}: expected «${name}» in (${shown.join(', ')})`);
       core.recycle(out.rgba);
@@ -842,8 +863,28 @@ test('frozen cut map uses the reduced floor for defining landmarks (MP, V. hep, 
       [295, 215],
       [245, 176],
     ] as const) {
-      const { labels } = shownLabels(peakOut, w, h);
-      const shown = labels.map((l) => l.text);
+      const { labels, stats, mapping, lut, section } = shownLabels(peakOut, w, h);
+      const ids = frozenLabelIds(section);
+      const obstacles = labelObstacles(mapping, peakOut.polar.depthCm);
+      const resolved = resolveCutMapLeaderCallouts(
+        labels,
+        stats,
+        lut,
+        ids,
+        w,
+        h,
+        mapping,
+        measure11,
+        obstacles,
+        true,
+        false,
+        null,
+      );
+      const shown = [
+        ...labels.map((l) => l.text),
+        ...resolved.inline.map((l) => l.text),
+        ...resolved.leaders.map((l) => l.text),
+      ];
       assert.ok(shown.includes('VAo'), `psax-av ${w}×${h}: VAo visible (${shown.join(', ')})`);
       assert.ok(shown.includes('Ao'), `psax-av ${w}×${h}: Ao visible alongside VAo (${shown.join(', ')})`);
       if (w >= 295) assert.ok(shown.includes('TIA'), `psax-av ${w}×${h}: TIA visible (${shown.join(', ')})`);

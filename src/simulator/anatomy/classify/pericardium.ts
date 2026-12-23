@@ -27,6 +27,8 @@ import type { ChamberPose } from '../heartPose';
  */
 export const PA_ANTERIOR_FAT_CM = 1.0;
 export const LA_WALL_CM = 0.25;
+/** Physiological adult left atrial free wall thickness (cm) for analytic hearts (1.6 mm; Rodero CT keeps LA_WALL_CM). */
+export const LA_WALL_ANALYTIC_CM = 0.16;
 export const LAA_WALL_CM = 0.18;
 /** Thickness (cm) of the pericardium the sac draws outside the epicardium. */
 export const PERICARDIUM_CM = 0.12;
