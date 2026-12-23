@@ -395,6 +395,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         cursorThetaRad: 0.05,
         gateDepthCm: 9,
         cursorCustom: false,
+        cursorByMode: {},
       });
       useHudStore.setState({
         hud: { view: { bestViewId: 'a5c', score: 90 } } as unknown as SimOutput,
@@ -408,6 +409,77 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       useSimStore.getState().setModality('tdi');
       assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
       assert.equal(useSimStore.getState().gateDepthCm, 9);
+
+      // 6) R90 cursorByMode + clinical daily defaults: ASE diastolic workflow in A4C (PW -> drag -> TDI -> CW -> PW -> 2D -> PW)
+      useHudStore.setState({
+        hud: { view: { bestViewId: 'a4c', score: 86 } } as unknown as SimOutput,
+      });
+      useSimStore.setState({
+        mode: 'sandbox',
+        examFinished: false,
+        modality: '2d',
+        probe: a4cOverview,
+        targetViewId: 'a4c',
+        presetAnim: null,
+        settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100 },
+        cursorThetaRad: 0.05,
+        gateDepthCm: 9,
+        cursorCustom: false,
+        cursorByMode: {},
+        frozen: false,
+      });
+      const steer6 = (6 * Math.PI) / 180;
+      useSimStore.getState().setModality('pw');
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad - steer6) < 1e-6, 'A4C PW lands on mitral tips');
+      assert.equal(useSimStore.getState().gateDepthCm, 9.4);
+      // User fine-tunes PW mitral tips gate
+      useSimStore.getState().setCursor(0.09, 9.7);
+      // Switching to TDI does NOT stay stuck at PW mitral tips — opens on septal annulus
+      useSimStore.getState().setModality('tdi');
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad - (-0.22 + steer6)) < 1e-6, 'A4C TDI opens on septal annulus');
+      assert.equal(useSimStore.getState().gateDepthCm, 10.9);
+      // Switching to CW opens on TR jet (not mitral tips or septal annulus)
+      useSimStore.getState().setModality('cw');
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad - (-0.48 + steer6)) < 1e-6, 'A4C CW opens on TR jet');
+      assert.equal(useSimStore.getState().gateDepthCm, 11.4);
+      // Switching to M-mode opens on lateral tricuspid annulus for TAPSE
+      useSimStore.getState().setModality('m-mode');
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad - (-0.58 + steer6)) < 1e-6, 'A4C M-mode opens on TAPSE');
+      assert.equal(useSimStore.getState().gateDepthCm, 12.6);
+      // Returning to PW (or via 2D toggle) restores user's exact mitral-tip position!
+      useSimStore.getState().setModality('pw');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.09);
+      assert.equal(useSimStore.getState().gateDepthCm, 9.7);
+      useSimStore.getState().setModality('2d');
+      useSimStore.getState().setModality('pw');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.09);
+      assert.equal(useSimStore.getState().gateDepthCm, 9.7);
+
+      // Additional R90 daily clinical defaults: A5C PW (LVOT), PSAX-AV PW (PA/RVOT), RV-focused M-mode/CW, PLAX M-mode, SC-IVC M-mode
+      assert.deepEqual(spectralCursorForView('pw', 'a5c', 16, (80 * Math.PI) / 180), {
+        cursorThetaRad: -0.06,
+        gateDepthCm: 10.9,
+      });
+      assert.deepEqual(spectralCursorForView('pw', 'psax-av', 16, (80 * Math.PI) / 180), {
+        cursorThetaRad: 0.41,
+        gateDepthCm: 7.2,
+      });
+      assert.deepEqual(spectralCursorForView('m-mode', 'rv-focused', 16, (80 * Math.PI) / 180), {
+        cursorThetaRad: -0.31,
+        gateDepthCm: 12.6,
+      });
+      assert.deepEqual(spectralCursorForView('cw', 'rv-focused', 16, (80 * Math.PI) / 180), {
+        cursorThetaRad: -0.18,
+        gateDepthCm: 11.4,
+      });
+      assert.deepEqual(spectralCursorForView('m-mode', 'plax', 16, (80 * Math.PI) / 180), {
+        cursorThetaRad: 0.08,
+        gateDepthCm: 8.0,
+      });
+      assert.deepEqual(spectralCursorForView('m-mode', 'subcostal-ivc', 16, (80 * Math.PI) / 180), {
+        cursorThetaRad: 0.0,
+        gateDepthCm: 10.5,
+      });
     } finally {
       useSimStore.setState(savedSim);
       useHudStore.setState(savedHud);

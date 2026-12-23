@@ -379,4 +379,72 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
       useSimStore.setState(original);
     }
   });
+
+  it('offers 1-click Sept/Lat mitral annular jump in A4C TDI (sandbox only, hidden in exam & non-A4C)', () => {
+    const collect = (
+      node: unknown,
+      out: Array<{ text: string; pressed?: boolean; onClick: () => void }> = [],
+    ) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) {
+        for (const child of node) collect(child, out);
+        return out;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (typeof el.type === 'function') return collect((el.type as (p: unknown) => unknown)(el.props), out);
+      if (el.type === 'button' && el.props) {
+        out.push({
+          text: typeof el.props.children === 'string' ? el.props.children : '',
+          pressed: typeof el.props['aria-pressed'] === 'boolean' ? (el.props['aria-pressed'] as boolean) : undefined,
+          onClick: el.props.onClick as () => void,
+        });
+      }
+      if (el.props?.children) collect(el.props.children, out);
+      return out;
+    };
+    const original = useSimStore.getState();
+    try {
+      useSimStore.setState({
+        ...original,
+        mode: 'sandbox',
+        modality: 'tdi',
+        targetViewId: 'a4c',
+        presetAnim: null,
+        frozen: false,
+        settings: { ...original.settings, depthCm: 18, sectorDeg: 100 },
+        cursorThetaRad: -0.22,
+        gateDepthCm: 10.9,
+        cursorByMode: {},
+      });
+      const btns = collect(ImageQuickBarView({ s: { ...useSimStore.getState(), activeViewId: 'a4c' } }));
+      const sept = btns.find((b) => b.text === 'Sept');
+      const lat = btns.find((b) => b.text === 'Lat');
+      assert.ok(sept && lat, 'Sept and Lat buttons must render in A4C TDI');
+      assert.equal(sept.pressed, true);
+      assert.equal(lat.pressed, false);
+
+      // Click Lat -> jumps cleanly to lateral mitral annulus and remembers in cursorByMode.tdi
+      lat.onClick();
+      assert.ok(useSimStore.getState().cursorThetaRad > 0.15, `expected lateral >0.15 rad, got ${useSimStore.getState().cursorThetaRad}`);
+      assert.equal(useSimStore.getState().gateDepthCm, 10.6);
+      assert.ok(useSimStore.getState().cursorByMode.tdi);
+
+      // Click Sept -> jumps back to septal annulus
+      sept.onClick();
+      assert.ok(useSimStore.getState().cursorThetaRad < -0.15, `expected septal <-0.15 rad, got ${useSimStore.getState().cursorThetaRad}`);
+      assert.equal(useSimStore.getState().gateDepthCm, 10.9);
+
+      // Hidden in exam mode and on non-A4C views
+      const examBtns = collect(
+        ImageQuickBarView({ s: { ...useSimStore.getState(), mode: 'exam', activeViewId: 'a4c' } }),
+      );
+      assert.equal(examBtns.some((b) => b.text === 'Sept' || b.text === 'Lat'), false);
+      const rvBtns = collect(
+        ImageQuickBarView({ s: { ...useSimStore.getState(), activeViewId: 'rv-focused' } }),
+      );
+      assert.equal(rvBtns.some((b) => b.text === 'Sept' || b.text === 'Lat'), false);
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
 });

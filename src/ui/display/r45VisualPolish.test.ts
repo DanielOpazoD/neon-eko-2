@@ -442,10 +442,11 @@ describe('R45-V3: Suprasternal default PW gate placement & CutMap gate/ruler obs
       useSimStore.getState().setModality('cw');
       assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
 
-      // 4) Manual drag sets cursorCustom and survives toggling 2D <-> PW
+      // 4) Manual drag in PW sets cursorCustom & cursorByMode.pw and survives toggling 2D <-> PW
       useHudStore.setState({
         hud: { view: { bestViewId: 'suprasternal-arch', score: 98 } } as unknown as SimOutput,
       });
+      useSimStore.getState().setModality('pw');
       useSimStore.getState().setCursor(-0.14, 7.2);
       assert.equal(useSimStore.getState().cursorCustom, true);
       useSimStore.getState().setModality('2d');
@@ -462,6 +463,7 @@ describe('R45-V3: Suprasternal default PW gate placement & CutMap gate/ruler obs
         cursorThetaRad: 0.05,
         gateDepthCm: 9,
         cursorCustom: false,
+        cursorByMode: {},
       });
       useSimStore.getState().setModality('pw');
       assert.equal(useSimStore.getState().cursorThetaRad, 0.05);

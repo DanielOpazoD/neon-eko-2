@@ -273,6 +273,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     cursorThetaRad: 0.05,
     gateDepthCm: 9,
     cursorCustom: false,
+    cursorByMode: {},
     anatomicalMmode: { ...DEFAULT_ANATOMICAL_MMODE },
     cinePlaying: false,
     viewProgress: {},

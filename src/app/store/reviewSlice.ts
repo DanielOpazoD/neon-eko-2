@@ -4,6 +4,7 @@ import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralRef
 import { renumberMarkers } from '../review';
 import { modePolicy } from '../modePolicy';
 import { cancelPendingPresets } from './helpers';
+import { isCursorModality } from './acquisitionSlice';
 import type { ReviewSlice, SimSliceCreator } from './types';
 
 export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
@@ -93,6 +94,9 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       cursorThetaRad: i.cursorThetaRad,
       gateDepthCm: i.gateDepthCm,
       cursorCustom: true,
+      cursorByMode: isCursorModality(i.modality)
+        ? { [i.modality]: { cursorThetaRad: i.cursorThetaRad, gateDepthCm: i.gateDepthCm } }
+        : {},
       anatomicalMmode: i.anatomicalMmode ? { ...i.anatomicalMmode } : { ...DEFAULT_ANATOMICAL_MMODE },
       quality: i.quality,
       rendererBackend: i.rendererBackend,

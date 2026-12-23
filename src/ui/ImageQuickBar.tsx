@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react';
 import { examClosed } from '@/app/modePolicy';
-import { useSimStore } from '@/app/store';
+import { useHudStore, useSimStore } from '@/app/store';
+import {
+  a4cTdiAnnulusCursor,
+  activeA4cTdiSide,
+  inPlaneSteerDeg,
+} from '@/app/store/acquisitionSlice';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
 import { useShallow } from 'zustand/shallow';
@@ -33,14 +38,22 @@ type ImageQuickBarState = Pick<
   | 'setSpectral'
   | 'settings'
   | 'spectral'
->;
+> &
+  Partial<
+    Pick<
+      ReturnType<typeof useSimStore.getState>,
+      'mode' | 'presetAnim' | 'probe' | 'setCursor' | 'targetViewId'
+    >
+  > & {
+    activeViewId?: string | null;
+  };
 
 /**
  * Contextual 1-click acquisition knobs for the active modality — docked inline in `ModeBar`
  * during live scanning so they stay always visible without covering the ultrasound sector:
  * - 2D / M-mode: Depth, Gain, Auto-Opt, Zoom 2× (+ AMM toggle & sweep in M-mode)
  * - Color / CMM: Nyquist Scale, Baseline, Gain, Zoom 2× (+ sweep in CMM)
- * - PW / CW / TDI: Scale, Baseline, Gain, Auto-Escala, Invert, Audio, Sweep
+ * - PW / CW / TDI: Scale, Baseline, Gain, Sept/Lat (in A4C TDI), Auto-Escala, Invert, Audio, Sweep
  */
 export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
   const s = useSimStore(
@@ -53,16 +66,23 @@ export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
       frozen: st.frozen,
       gateDepthCm: st.gateDepthCm,
       modality: st.modality,
+      mode: st.mode,
+      presetAnim: st.presetAnim,
+      probe: st.probe,
       setAnatomicalMmode: st.setAnatomicalMmode,
       setColor: st.setColor,
+      setCursor: st.setCursor,
       setSettings: st.setSettings,
       setSpectral: st.setSpectral,
       settings: st.settings,
       spectral: st.spectral,
+      targetViewId: st.targetViewId,
     })),
   );
+  const hudViewId = useHudStore((h) => h.hud?.view?.bestViewId ?? null);
   if (s.frozen || s.closed) return null;
-  return <ImageQuickBarView s={s} docked={docked} />;
+  const activeViewId = !s.presetAnim && hudViewId !== null ? hudViewId : (s.targetViewId ?? null);
+  return <ImageQuickBarView s={{ ...s, activeViewId }} docked={docked} />;
 }
 
 /** Pure presenter for `ImageQuickBar` (exported so unit tests can inspect and invoke button handlers directly). */
@@ -138,6 +158,21 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
     const mod = s.modality as SpectralModality;
     const isCw = mod === 'cw';
     const base = s.spectral.baselineShiftMps;
+    const viewId = s.activeViewId !== undefined ? s.activeViewId : (s.targetViewId ?? null);
+    const showA4cTdiToggle =
+      mod === 'tdi' && s.mode !== 'exam' && viewId === 'a4c' && typeof s.setCursor === 'function';
+    const steerDeg = s.probe ? inPlaneSteerDeg(s.presetAnim ? s.presetAnim.to : s.probe) : 0;
+    const tdiSide = showA4cTdiToggle ? activeA4cTdiSide(s.cursorThetaRad, steerDeg) : null;
+    const jumpA4cTdi = (side: 'septal' | 'lateral') => {
+      if (!s.setCursor) return;
+      const cur = a4cTdiAnnulusCursor(
+        side,
+        s.settings.depthCm,
+        (s.settings.sectorDeg * Math.PI) / 180,
+        steerDeg,
+      );
+      s.setCursor(cur.cursorThetaRad, cur.gateDepthCm);
+    };
     const scaleText = isCw
       ? `±${s.spectral.scaleMps.toFixed(1)}${docked ? '' : ' m/s'}`
       : `±${Math.round(s.spectral.scaleMps * 100)}`;
@@ -216,6 +251,31 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
           onMore={() => nudgeActiveGain(s, 1)}
         />
         <i className="quick-sep" aria-hidden="true" />
+        {showA4cTdiToggle && (
+          <>
+            <button
+              type="button"
+              className={`quick-auto${tdiSide === 'septal' ? ' on' : ''}`}
+              aria-pressed={tdiSide === 'septal'}
+              aria-label="Anillo mitral septal (TDI e′)"
+              data-tip="Colocar volumen TDI en anillo mitral septal (e′ septal)"
+              onClick={() => jumpA4cTdi('septal')}
+            >
+              Sept
+            </button>
+            <button
+              type="button"
+              className={`quick-auto${tdiSide === 'lateral' ? ' on' : ''}`}
+              aria-pressed={tdiSide === 'lateral'}
+              aria-label="Anillo mitral lateral (TDI e′)"
+              data-tip="Colocar volumen TDI en anillo mitral lateral (e′ lateral)"
+              onClick={() => jumpA4cTdi('lateral')}
+            >
+              Lat
+            </button>
+            <i className="quick-sep" aria-hidden="true" />
+          </>
+        )}
         <button
           type="button"
           className="quick-auto"
