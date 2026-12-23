@@ -22,11 +22,11 @@ import { canvasFont } from '../canvasFonts';
 import {
   computeStructureStats,
   cutMapLabelRank,
+  despeckledSectionFor,
   labelsOnCurrentSection,
   nearestSampleLut,
   paintStructureOutline,
   placeLabels,
-  sectionStructures,
   type MapBox,
 } from '../cutMap';
 import { imageUpOnPolarMap, rvInsertionPoints, SegmentAnchors, type RvInsertions } from '../segmentAnchors';
@@ -154,7 +154,7 @@ export function drawStructureOutline(ctx: CanvasRenderingContext2D, hud: SimOutp
   const { canvas, img } = ensureOffscreenSurface(structLayer, key, w, h);
 
   img.data.fill(0);
-  const structures = id === Structure.Lung ? sectionStructures(hud.structure, hud.polar.samples) : hud.structure;
+  const structures = despeckledSectionFor(hud.structure, p.lines, p.samples);
   if (!paintStructureOutline(img.data, lut, structures, w, id)) return;
   const off = canvas.getContext('2d');
   if (!off) return;

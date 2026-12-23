@@ -24,6 +24,7 @@ import {
   type CutMapLeaderLabel,
   CutMapPainter,
   depthRuler,
+  despeckledSectionFor,
   frozenCutMapLabel,
   frozenLabelIds,
   isCutMapHoverable,
@@ -34,7 +35,6 @@ import {
   nearestSampleLut,
   placeLabels,
   resolveCutMapLeaderCallouts,
-  sectionStructures,
   zoomWindowOutline,
 } from './cutMap';
 import { cutMapStoreChanged } from './cutMapInvalidation';
@@ -133,16 +133,8 @@ export function CutMapView() {
       return ids;
     };
 
-    let section: Uint8Array | undefined;
-    let sectionOf: SimOutput | null = null;
-    const structuresNow = (out: SimOutput): Uint8Array => {
-      if (out !== sectionOf || !section) {
-        if (section?.length !== out.structure.length) section = new Uint8Array(out.structure.length);
-        sectionStructures(out.structure, out.polar.samples, section);
-        sectionOf = out;
-      }
-      return section;
-    };
+    const structuresNow = (out: SimOutput): Uint8Array =>
+      despeckledSectionFor(out.structure, out.polar.lines, out.polar.samples);
     // a still frozen frame: in cine playback each frame is placed on its own, and the small landmarks would blink
     const stillFrame = (out: SimOutput): boolean => out.frozen && !useSimStore.getState().cinePlaying;
     // the ids the names are placed on: on a still frozen frame the valve parts under one landmark (`frozenLabelIds`)

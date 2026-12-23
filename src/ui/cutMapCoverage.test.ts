@@ -17,9 +17,11 @@ import {
   CUT_MAP_SILENT_HOVER,
   cutMapHoverText,
   CutMapPainter,
+  despeckleCutMapSection,
   imageHoverAt,
   isCutMapHoverable,
   nearestSampleLut,
+  paintStructureOutline,
   relativeLuminance,
   sectionStructureAt,
   sectionStructures,
@@ -179,26 +181,141 @@ test('the hover line says which bone shadows the structure', () => {
   const air = imageHoverAt(ray, 6, 5);
   assert.deepEqual(air, { id: CUT_AIR_SHADOW, bone: 0 });
   assert.equal(cutMapHoverText(air.id === CUT_AIR_SHADOW ? AIR_SHADOW_LABEL : '', air.bone), 'Aire · reverberación');
-  // chest wall, pericardial fat and epicardial fat stay silent on hover (never named or outlined)
+  // chest wall, pericardial/epicardial fat, and mediastinum fat fillers stay silent on hover (never named or outlined)
   const silentRay = Uint8Array.of(
     Structure.ChestWall,
     Structure.PericardialFat,
     Structure.EpicardialFat,
+    Structure.SuperiorMediastinum,
+    Structure.PosteriorMediastinum,
     Structure.Rib,
     Structure.Rib,
     Structure.PericardialFat,
   );
-  for (const id of [Structure.ChestWall, Structure.PericardialFat, Structure.EpicardialFat]) {
+  for (const id of [
+    Structure.ChestWall,
+    Structure.PericardialFat,
+    Structure.EpicardialFat,
+    Structure.SuperiorMediastinum,
+    Structure.PosteriorMediastinum,
+  ]) {
     assert.ok(CUT_MAP_SILENT_HOVER.has(id));
     assert.equal(isCutMapHoverable(id), false);
   }
-  assert.equal(isCutMapHoverable(Structure.LaWall), true);
-  assert.equal(isCutMapHoverable(Structure.InteratrialSeptum), true);
-  assert.equal(isCutMapHoverable(CUT_AIR_SHADOW), true);
-  assert.deepEqual(imageHoverAt(silentRay, 6, 0), { id: 0, bone: 0 });
-  assert.deepEqual(imageHoverAt(silentRay, 6, 1), { id: 0, bone: 0 });
-  assert.deepEqual(imageHoverAt(silentRay, 6, 2), { id: 0, bone: 0 });
-  assert.deepEqual(imageHoverAt(silentRay, 6, 5), { id: 0, bone: 0 });
+  for (const id of [
+    Structure.LaWall,
+    Structure.RaWall,
+    Structure.InteratrialSeptum,
+    Structure.Lung,
+    Structure.Rib,
+    Structure.Sternum,
+    Structure.Liver,
+    Structure.Diaphragm,
+    CUT_AIR_SHADOW,
+  ]) {
+    assert.equal(isCutMapHoverable(id), true, `structure ${id} must remain hoverable`);
+  }
+  assert.deepEqual(imageHoverAt(silentRay, 8, 0), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 8, 1), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 8, 2), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 8, 3), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 8, 4), { id: 0, bone: 0 });
+  assert.deepEqual(imageHoverAt(silentRay, 8, 7), { id: 0, bone: 0 });
+});
+
+test('despeckleCutMapSection absorbs 1-3 sample wall specks while keeping >=4-sample regions and valves intact', () => {
+  const L = 8,
+    S = 8;
+  const grid = new Uint8Array(L * S).fill(Structure.RvCavity);
+  // 2-sample isolated RvWall trabecular dot -> absorbed into RvCavity
+  grid[2 * S + 2] = Structure.RvWall;
+  grid[2 * S + 3] = Structure.RvWall;
+  // 4-sample real RvWall block -> preserved
+  grid[5 * S + 1] = Structure.RvWall;
+  grid[5 * S + 2] = Structure.RvWall;
+  grid[6 * S + 1] = Structure.RvWall;
+  grid[6 * S + 2] = Structure.RvWall;
+  // 2-sample protected valve leaflet -> preserved
+  grid[1 * S + 6] = Structure.MitralAnterior;
+  grid[2 * S + 6] = Structure.MitralAnterior;
+  // 1-sample protected rib -> preserved
+  grid[0 * S + 0] = Structure.Rib;
+
+  const clean = despeckleCutMapSection(grid, L, S);
+  assert.equal(clean[2 * S + 2], Structure.RvCavity);
+  assert.equal(clean[2 * S + 3], Structure.RvCavity);
+  assert.equal(clean[5 * S + 1], Structure.RvWall);
+  assert.equal(clean[6 * S + 2], Structure.RvWall);
+  assert.equal(clean[1 * S + 6], Structure.MitralAnterior);
+  assert.equal(clean[0 * S + 0], Structure.Rib);
+  // Single-sample image hover with `lines` resolves identically to despeckleCutMapSection
+  assert.deepEqual(imageHoverAt(grid, S, 2 * S + 2, L), { id: Structure.RvCavity, bone: 0 });
+  assert.deepEqual(imageHoverAt(grid, S, 5 * S + 1, L), { id: Structure.RvWall, bone: 0 });
+  assert.deepEqual(imageHoverAt(grid, S, 1 * S + 6, L), { id: Structure.MitralAnterior, bone: 0 });
+
+  // Exact neighbor-count tie on a 2-sample speck must assign BOTH cells identically (deterministic smallest id)
+  const tie = new Uint8Array(L * S);
+  for (let li = 0; li < L; li++) {
+    for (let si = 0; si < S; si++) tie[li * S + si] = si < 4 ? Structure.RaCavity : Structure.EpicardialFat;
+  }
+  // Place a 2-sample horizontal RaWall speck spanning si=3 and si=4 -> 3 RaCavity + 3 EpicardialFat 4-neighbors
+  tie[3 * S + 3] = Structure.RaWall;
+  tie[3 * S + 4] = Structure.RaWall;
+  const tieClean = despeckleCutMapSection(tie, L, S);
+  const expectedTie = Math.min(Structure.RaCavity, Structure.EpicardialFat);
+  assert.equal(tieClean[3 * S + 3], expectedTie);
+  assert.equal(tieClean[3 * S + 4], expectedTie);
+  assert.equal(imageHoverAt(tie, S, 3 * S + 3, L).id, expectedTie);
+  assert.equal(imageHoverAt(tie, S, 3 * S + 4, L).id, expectedTie);
+});
+
+test('paintStructureOutline renders smooth anti-aliased contours on large regions, preserves thin necks, and keeps thin ribbons visible', () => {
+  const w = 64,
+    h = 64;
+  const lut = Int32Array.from({ length: w * h }, (_, i) => i);
+  const structure = new Uint8Array(w * h);
+  // Diagonal circle/ellipse (staircased in binary) -> smooth AA contour with intermediate alpha
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if ((x - 32) ** 2 / 225 + (y - 32) ** 2 / 144 <= 1) structure[y * w + x] = Structure.LaWall;
+    }
+  }
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  const drawn = paintStructureOutline(rgba, lut, structure, w, Structure.LaWall);
+  assert.ok(drawn > 60, `expected smooth contour pixels, got ${drawn}`);
+  let aaPixels = 0;
+  let corePixels = 0;
+  for (let i = 0; i < w * h; i++) {
+    const a = rgba[i * 4 + 3]!;
+    if (a > 0 && a < 235) aaPixels++;
+    if (a >= 200) corePixels++;
+  }
+  assert.ok(aaPixels > 20, `expected anti-aliased edge pixels, got ${aaPixels}`);
+  assert.ok(corePixels > 40, `expected crisp contour core pixels, got ${corePixels}`);
+
+  // Thick barbell (interior/count >= 0.45 -> radius-2 thick path) joined by a 1-px bridge:
+  // thin-neck fallback must outline every pixel of the 1-px neck without breaking open.
+  const barbell = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if ((x - 14) ** 2 + (y - 32) ** 2 <= 81 || (x - 50) ** 2 + (y - 32) ** 2 <= 81)
+        barbell[y * w + x] = Structure.RaWall;
+    }
+  }
+  for (let x = 22; x <= 42; x++) barbell[32 * w + x] = Structure.RaWall;
+  const bbRgba = new Uint8ClampedArray(w * h * 4);
+  paintStructureOutline(bbRgba, lut, barbell, w, Structure.RaWall);
+  for (let x = 24; x <= 40; x++) {
+    const a = bbRgba[(32 * w + x) * 4 + 3]!;
+    assert.ok(a >= 200, `1-px neck at x=${x} dropped out (alpha=${a})`);
+  }
+
+  // Thin 1-px diagonal ribbon (like a valve leaflet) must never drop out
+  const thin = new Uint8Array(w * h);
+  for (let i = 12; i < 40; i++) thin[i * w + i] = Structure.MitralAnterior;
+  const thinRgba = new Uint8ClampedArray(w * h * 4);
+  const thinDrawn = paintStructureOutline(thinRgba, lut, thin, w, Structure.MitralAnterior);
+  assert.ok(thinDrawn >= 28, `thin leaflet outline must remain intact, got ${thinDrawn}`);
 });
 
 const luminanceAt = (px: Uint8ClampedArray, o: number) => relativeLuminance([px[o]!, px[o + 1]!, px[o + 2]!]);

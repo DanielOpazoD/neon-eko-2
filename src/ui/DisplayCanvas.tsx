@@ -936,7 +936,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
           ? sampleIndexAt(p0, hud.sector, p.x, p.y)
           : -1;
       // the grey behind air too: the map lights that region and names it as reverberation
-      const h = k >= 0 ? imageHoverAt(hud.structure, p0.samples, k) : null;
+      const h = k >= 0 ? imageHoverAt(hud.structure, p0.samples, k, p0.lines) : null;
       if (h && h.id > 0) ({ id, bone } = h);
     }
     useStructureHover.getState().setHover(id, 'image', bone);
