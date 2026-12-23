@@ -16,7 +16,7 @@ import {
 } from './icons';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
-import { MODALITY_LIST } from '@/simulator/renderer/modality';
+import { MODALITY_LIST, toggleModalityTarget } from '@/simulator/renderer/modality';
 
 /** Milliseconds per cine step over the reviewable cine window, or null when < 2 frames are reviewable. */
 export function cinePlaybackFrameMs(
@@ -77,9 +77,9 @@ export function ModeBar({ onShowStudy }: { onShowStudy: () => void }) {
             key={m.id}
             className={s.modality === m.id ? 'active' : ''}
             data-tour={m.id === 'color' ? 'color' : m.id === 'pw' ? 'pw' : undefined}
-            data-tip={m.name}
+            data-tip={m.id !== '2d' && s.modality === m.id ? `${m.name} · volver a 2D` : m.name}
             data-tip-key={m.key.replace('Shift+', '⇧')}
-            onClick={() => s.setModality(m.id)}
+            onClick={() => s.setModality(toggleModalityTarget(s.modality, m.id))}
             aria-pressed={s.modality === m.id}
             disabled={s.closed}
           >

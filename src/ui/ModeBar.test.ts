@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useHudStore, useSimStore } from '@/app/store';
 import type { SimOutput } from '@/simulator/core/protocol';
+import { MODALITY_LIST, toggleModalityTarget } from '@/simulator/renderer/modality';
 import { cinePlaybackFrameMs, ModeBar } from './ModeBar';
 
 function staged<T extends object>(store: { getInitialState: () => T }, patch: Partial<T>, run: () => void): void {
@@ -83,6 +84,30 @@ describe('ModeBar frozen strip cine bounds and playback cadence', () => {
           assert.doesNotMatch(html, /aria-label="Ir a telesístole"[^>]*disabled=""/);
         },
       );
+    });
+  });
+
+  it('toggles every non-2D modality back to 2D when pressed again, while switching cleanly between distinct modes', () => {
+    assert.equal(toggleModalityTarget('2d', '2d'), '2d');
+    for (const m of MODALITY_LIST) {
+      if (m.id === '2d') continue;
+      assert.equal(toggleModalityTarget('2d', m.id), m.id, `2d -> ${m.id}`);
+      assert.equal(toggleModalityTarget(m.id, m.id), '2d', `${m.id} repeated -> 2d`);
+      assert.equal(toggleModalityTarget(m.id, '2d'), '2d', `${m.id} -> 2d`);
+    }
+    assert.equal(toggleModalityTarget('m-mode', 'pw'), 'pw');
+    assert.equal(toggleModalityTarget('pw', 'cw'), 'cw');
+    assert.equal(toggleModalityTarget('cw', 'tdi'), 'tdi');
+    assert.equal(toggleModalityTarget('cmm', 'm-mode'), 'm-mode');
+
+    staged(useSimStore, { frozen: false, modality: 'm-mode' }, () => {
+      const html = renderToStaticMarkup(createElement(ModeBar, { onShowStudy: () => {} }));
+      assert.match(html, /data-tip="Modo M · volver a 2D"/);
+      assert.match(html, /data-tip="Doppler pulsado"/);
+    });
+    staged(useSimStore, { frozen: false, modality: '2d' }, () => {
+      const html = renderToStaticMarkup(createElement(ModeBar, { onShowStudy: () => {} }));
+      assert.doesNotMatch(html, /volver a 2D/);
     });
   });
 });
