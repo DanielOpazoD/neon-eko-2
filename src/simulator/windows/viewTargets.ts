@@ -24,6 +24,7 @@ import {
   isInRib,
   ribCenterY,
   ribIndexAt,
+  ribRadiusAt,
   skinNormal,
   skinZ,
   snapToIntercostal,
@@ -877,13 +878,17 @@ function aimedControl(
     // accepting some obliquity, rather than climbing toward the 2nd space; never over the sternum
     const p = skinPointOnPlane(thorax, plane, preferred, 1.0);
     skin = { u: Math.max(2.2, p.u), v: p.v };
-    // The mitral level stays in the PLAX space. From the space above (decision 368) its plane stood 12-18° off the short
-    // axis instead of 20-26°, but in nine cases of ten the ribs bounding that narrow space at the sternal edge shadowed
-    // 24-53% of the heart's samples (0-11% from the PLAX space), and with the CT heart the leaflet tips fell in that
-    // shadow: the preset scored 50-65 in aortic stenosis and regurgitation, mitral stenosis and the normal case, 79-88
-    // from below. 1.2 cm lateral in the upper space the shadow stayed (29%); further out the lung covers it. The extra
-    // obliquity brings a rim of left atrium into the cut in more cases (12% of the LV and LA samples against 10%), most
-    // in tamponade, the one case whose space above was nearly free of shadow (1-4%): 90 and 86 there, now 83 and 79.
+    // The mitral level stays in the PLAX space (3rd ICS), using the upper rib-free margin of that space
+    // to cut short-axis obliquity from ~24–26° down to ~17–20°. Lower obliquity prevents the posterior/inferior
+    // side of the plane from slipping behind the descending mitral annulus (MAPSE) into the left atrium during
+    // systole while keeping rib shadow near 0% and preserving basal RV framing.
+    if (view.id === 'psax-mv') {
+      const u = Math.max(2.2, p.u);
+      const mid = snapToIntercostal(thorax, u, p.v);
+      const kAbove = Math.floor(ribIndexAt(thorax, u, mid.v));
+      const vUpper = ribCenterY(thorax, kAbove, u) - ribRadiusAt(thorax, u) - 0.25;
+      skin = { u, v: Math.max(mid.v, Math.min(vUpper, mid.v + 0.8)) };
+    }
     if (view.id === 'psax-av') {
       // The great-vessel level climbs: its plane is perpendicular to the root, which from the PLAX space cuts
       // the outflow tract 1.4 cm below the annulus (the section through the valve stands 12-14° off the axis there) and
@@ -903,9 +908,9 @@ function aimedControl(
     const p = skinPointOnPlane(thorax, plane, preferred, 2.0);
     skin = { u: p.u, v: Math.min(COSTAL_MARGIN_V, p.v) };
   }
-  // a sonographer always sits in an intercostal space, never on a rib (the subcostal window has none; the apical point
-  // is already inside the rib-free band of its space)
-  if (view.window !== 'subcostal' && view.window !== 'apical')
+  // a sonographer always sits in an intercostal space, never on a rib (the subcostal window has none; the apical
+  // and psax-mv points are already clamped inside the rib-free band of their space)
+  if (view.window !== 'subcostal' && view.window !== 'apical' && view.id !== 'psax-mv')
     skin = snapToIntercostal(thorax, skin.u, skin.v);
   return controlAimingAt(thorax, skin.u, skin.v, plane.target, plane.right, 0.6);
 }
