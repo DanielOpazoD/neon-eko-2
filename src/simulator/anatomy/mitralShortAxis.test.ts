@@ -119,38 +119,51 @@ test('the clinical mitral preset images both leaflets through early filling in b
   }
 });
 
-test('the clinical mitral preset keeps the LV ring intact without systolic LA intrusion at peak annular descent', () => {
+test('the clinical mitral preset keeps the LV ring intact without systolic LA intrusion across all 11 cases and systolic-to-IVRT phases', () => {
   const renderer = new ProceduralSliceRenderer();
   const spec = polarSpecFor(DEFAULT_ACQUISITION, 'medium');
   const checks: ReadonlyArray<{ id: string; maxLaShare: number }> = [
     { id: 'normal-excellent-window', maxLaShare: 0.03 },
+    { id: 'hfref-severe-mr', maxLaShare: 0.03 },
+    { id: 'inferior-rwma', maxLaShare: 0.03 },
+    { id: 'aortic-stenosis-severe', maxLaShare: 0.03 },
+    { id: 'hocm-sam', maxLaShare: 0.04 },
+    { id: 'mvp-primary-mr', maxLaShare: 0.03 },
+    { id: 'pulmonary-hypertension-rv', maxLaShare: 0.03 },
     { id: 'pericardial-effusion-tamponade', maxLaShare: 0.03 },
     { id: 'aortic-regurgitation-severe', maxLaShare: 0.03 },
-    { id: 'inferior-rwma', maxLaShare: 0.04 },
+    { id: 'hfpef-concentric-lvh', maxLaShare: 0.03 },
     { id: 'mitral-stenosis-severe', maxLaShare: 0.16 },
   ];
   for (const { id, maxLaShare } of checks) {
     const c = loadCaseById(id);
     const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
     const ctrl = canonicalControl(getViewTarget('psax-mv'), heart, thorax);
-    const esPhase = tables.timings.ejectionEndS / tables.rrS;
-    const hp = computeHeartPose(heart, cycleStateAt(tables, esPhase));
+    const t = tables.timings;
     const bm = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
     const frame = allocPolarFrame(spec);
-    renderer.render({ heart, thorax, heartPose: hp, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) }, bm, spec, esPhase, frame);
-    let laCav = 0;
-    let lvCav = 0;
-    let infWall = 0;
-    for (const s of frame.structure) {
-      if (s === Structure.LaCavity) laCav++;
-      else if (s === Structure.LvCavity) lvCav++;
-      else if (s === Structure.LvWallInferior) infWall++;
+    const phases = [
+      (t.ejectionStartS + 0.65 * (t.ejectionEndS - t.ejectionStartS)) / tables.rrS,
+      t.ejectionEndS / tables.rrS,
+      Math.min((t.mitralOpenS - 0.005) / tables.rrS, 0.98),
+    ];
+    for (const ph of phases) {
+      const hp = computeHeartPose(heart, cycleStateAt(tables, ph));
+      renderer.render({ heart, thorax, heartPose: hp, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) }, bm, spec, ph, frame);
+      let laCav = 0;
+      let lvCav = 0;
+      let infWall = 0;
+      for (const s of frame.structure) {
+        if (s === Structure.LaCavity) laCav++;
+        else if (s === Structure.LvCavity) lvCav++;
+        else if (s === Structure.LvWallInferior) infWall++;
+      }
+      const laShare = laCav / Math.max(1, laCav + lvCav);
+      assert.ok(
+        laShare <= maxLaShare,
+        `${id} (phase=${ph.toFixed(2)}): LA cavity share ${(laShare * 100).toFixed(1)}% exceeded ${(maxLaShare * 100).toFixed(0)}% (la=${laCav}, lv=${lvCav})`,
+      );
+      assert.ok(infWall >= 120, `${id} (phase=${ph.toFixed(2)}): inferior LV myocardial wall must stay intact (got ${infWall} samples)`);
     }
-    const laShare = laCav / Math.max(1, laCav + lvCav);
-    assert.ok(
-      laShare <= maxLaShare,
-      `${id} ES (phase=${esPhase.toFixed(2)}): LA cavity share ${(laShare * 100).toFixed(1)}% exceeded ${(maxLaShare * 100).toFixed(0)}% (la=${laCav}, lv=${lvCav})`,
-    );
-    assert.ok(infWall >= 120, `${id} ES: inferior LV myocardial wall must stay intact (got ${infWall} samples)`);
   }
 });
