@@ -42,8 +42,12 @@ export function mitralShortAxisControl(
   const t = beat.timings;
   const peak = t.mitralOpenS + t.eAccelS;
   const times = [
-    peak, peak + t.eDecelS * 0.35, peak + t.eDecelS * 0.75,
-    (peak + beat.rrS) / 2, (t.ejectionStartS + t.ejectionEndS) / 2, t.ejectionEndS,
+    t.mitralOpenS + t.eAccelS * 0.45,
+    peak,
+    peak + t.eDecelS * 0.22,
+    peak + t.eDecelS * 0.42,
+    peak + t.eDecelS * 0.65,
+    peak + t.eDecelS * 0.85,
   ];
   const surfaces = times.map((time): Leaflets => {
     const phase = Math.min(time / beat.rrS, 0.99);
@@ -63,20 +67,63 @@ export function mitralShortAxisControl(
     }
     return pair;
   });
+
+  // Guard the posterior/inferior basal LV wall rim at end-systole (maximal annular descent / MAPSE):
+  // sample the P1–P2–P3 posterior hinge arc displaced slightly outward into the posterior basal wall
+  // (scaling modestly with LA dilation in the analytic heart, where an enlarged LA sits directly behind
+  // the posterior basal myocardium), while favouring lower anteroposterior obliquity |n · ey| so the plane
+  // simultaneously keeps the inferior LV wall intact in systole and both leaflets in-plane through early filling.
+  const esPhase = Math.min(t.ejectionEndS / beat.rrS, 0.99);
+  const esPose = computeHeartPose(heart, cycleStateAt(beat, esPhase));
+  const esMv = esPose.valves.mitral;
+  const ezTorso = sub(heartToTorso(heart.frame, v3(0, 0, 1)), heartToTorso(heart.frame, v3(0, 0, 0)));
+  const eyTorso = sub(heartToTorso(heart.frame, v3(0, 1, 0)), heartToTorso(heart.frame, v3(0, 0, 0)));
+  const laExtraCm = Math.min(0.75, 0.60 * Math.max(0, heart.anatomy.la.apDiameterCm - 3.6));
+  const radialOutCm = volume ? 0 : 0.25 + laExtraCm;
+  const systolicPosteriorGuards: Vec3[] = [];
+  for (const span of [-0.5, 0, 0.35]) {
+    const p: [number, number, number] = [0, 0, 0];
+    mitralLeafletPoint(esMv, 1, span, 0, p);
+    const dx = p[0] - esMv.cx;
+    const dy = p[1] - esMv.cy;
+    const r = Math.hypot(dx, dy) || 1;
+    const guard: [number, number, number] = [
+      p[0] + esPose.swingX + (dx / r) * radialOutCm,
+      p[1] + (dy / r) * radialOutCm,
+      esPose.zAnn,
+    ];
+    const q = volume?.mitralImagingPoint(esPose, guard) ?? guard;
+    systolicPosteriorGuards.push(sub(heartToTorso(heart.frame, v3(...q)), origin));
+  }
+
   let best = base;
   let bestScore = -Infinity;
-  for (const turn of [0, -3, 3, -6, 6, -9, 9]) {
-    for (let tilt = -10; tilt <= 10; tilt += 0.5) {
+  for (const turn of [0, -3, 3, -6, 6]) {
+    for (let tilt = -12; tilt <= 8; tilt += 0.5) {
       const candidate = nudgedControl(base, tilt, turn);
       const { normal } = beamFrameFromPose(poseFromControl(thorax, candidate));
+      const apicalSign = dot(normal, ezTorso) >= 0 ? 1 : -1;
+      let minSystolicClearanceCm = Infinity;
+      for (const gp of systolicPosteriorGuards) {
+        const cl = -dot(gp, normal) * apicalSign;
+        if (cl < minSystolicClearanceCm) minSystolicClearanceCm = cl;
+      }
+      const apObliquity = Math.abs(dot(normal, eyTorso));
       const widths = surfaces.map(([a, p]) => Math.min(coverage(a, normal), coverage(p, normal)));
-      const [anterior, posterior] = surfaces[0]!;
+      const [anterior, posterior] = surfaces[1]!;
       const tips = Math.min(coverage(anterior, normal, 2), coverage(posterior, normal, 2));
-      // Prefer seeing both leaflets across phases. At peak E require about half the fan
-      // (three of seven fibres) and favour its distal third. Small corrections win ties.
       const duration = widths.reduce((sum, w) => sum + Math.min(1, 2 * w), 0) / widths.length;
-      const score = duration - 2 * Math.max(0, 0.46 - widths[0]!) + 0.1 * tips
-        - 0.00025 * turn * turn - 0.00008 * tilt * tilt;
+      const earlyFilling = widths.reduce((sum, w) => sum + w, 0) / widths.length;
+      const laIntrusionCm = Math.max(0, -minSystolicClearanceCm);
+      const score =
+        0.7 * duration +
+        0.6 * earlyFilling -
+        2 * Math.max(0, 0.46 - widths[1]!) +
+        0.14 * tips -
+        6.0 * laIntrusionCm -
+        0.9 * apObliquity -
+        0.0005 * turn * turn -
+        0.00008 * tilt * tilt;
       if (score > bestScore) {
         best = candidate;
         bestScore = score;

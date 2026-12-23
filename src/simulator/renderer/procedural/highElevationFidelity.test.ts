@@ -7,7 +7,7 @@ import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier, type HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure, Tissue, TISSUE_PROPS, type TissueSample } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
-import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
+import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import {
   CALCIUM_AMP,
@@ -74,11 +74,14 @@ function renderClinicalView(
   phase: number,
   elevationSamples: 1 | 3 = 3,
   settings: AcquisitionSettings = DEFAULT_ACQUISITION,
+  nudgeTiltDeg = 0,
 ): { frame: PolarFrame; display: Uint8ClampedArray; spec: PolarFrameSpec } {
   const c = loadCaseById(caseId);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
-  const bm = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget(viewId), heart, thorax)), 1);
+  const baseCtrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const ctrl = nudgeTiltDeg === 0 ? baseCtrl : nudgedControl(baseCtrl, nudgeTiltDeg, 0);
+  const bm = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
   const baseSpec = polarSpecFor(settings, 'high');
   const spec: PolarFrameSpec = { ...baseSpec, elevationSamples };
   const frame = allocPolarFrame(spec);
@@ -402,15 +405,16 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
     const msEsE1 = renderClinicalView('mitral-stenosis-severe', 'psax-mv', 0.35, 1);
     const msEsH = bloodGreyStats(msEs.frame, msEs.display, Structure.LvCavity);
     const msEs1 = bloodGreyStats(msEsE1.frame, msEsE1.display, Structure.LvCavity);
-    const msValveH = tissueGreyStats(msEs.frame, msEs.display, Tissue.Valve);
+    const msDia = renderClinicalView('mitral-stenosis-severe', 'psax-mv', 0.62, 3);
+    const msValveH = tissueGreyStats(msDia.frame, msDia.display, Tissue.Valve);
     assert.ok(
       msEsH.mean < msEs1.mean + 9,
       `EM psax-mv ES HIGH LV blood mean (${msEsH.mean.toFixed(1)}) overshot E1 (${msEs1.mean.toFixed(1)})`,
     );
-    assert.ok(msValveH.mean > 105, `EM psax-mv mitral valve must stay bright, got ${msValveH.mean.toFixed(1)}`);
+    assert.ok(msValveH.n >= 200 && msValveH.mean > 105, `EM psax-mv diastolic mitral valve must stay bright (n=${msValveH.n}, mean=${msValveH.mean.toFixed(1)})`);
   });
 
-  it('suppresses out-of-plane en-face wall veils in HIGH tier (A2C LAA, Suprasternal AscendingAorta, PSAX-MV RaCavity)', () => {
+  it('suppresses out-of-plane en-face wall veils in HIGH tier (A2C LAA, Suprasternal AscendingAorta, basal PSAX-MV RaCavity)', () => {
     // 1. A2C LAA (LaAppendage): before fix mean 87.4 / p50 90 / p90 108 (false thrombus halo)
     const a2c = renderClinicalView('normal-excellent-window', 'a2c', 0.35, 3);
     const laa = bloodGreyStats(a2c.frame, a2c.display, Structure.LaAppendage);
@@ -427,12 +431,14 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
     assert.ok(ascAo.p50 < 45, `Suprasternal AscendingAorta p50 ${ascAo.p50} >= 45`);
     assert.ok(ascAo.p90 < 76, `Suprasternal AscendingAorta p90 ${ascAo.p90} >= 76`);
 
-    // 3. PSAX-MV RaCavity: before fix mean 75.3 / p50 75
-    const psaxMv = renderClinicalView('normal-excellent-window', 'psax-mv', 0.35, 3);
-    const raCav = bloodGreyStats(psaxMv.frame, psaxMv.display, Structure.RaCavity);
-    assert.ok(raCav.n >= 60, `PSAX-MV ES: expected >=60 RaCavity samples, got ${raCav.n}`);
-    assert.ok(raCav.mean < 60, `PSAX-MV ES RaCavity mean ${raCav.mean.toFixed(1)} >= 60 (en-face RaWall veil)`);
-    assert.ok(raCav.p50 < 60, `PSAX-MV ES RaCavity p50 ${raCav.p50} >= 60`);
+    // 3. Basal PSAX-MV RaCavity (+4° basal tilt toward the atria, where RaWall lies en-face beside RaCavity):
+    // canonical PSAX-MV now stays strictly ventricular in systole, so tilting +4° basally exercises the same
+    // en-face RaWall elevation veil suppression (before fix mean 75.3 / p50 75).
+    const psaxMvBasal = renderClinicalView('normal-excellent-window', 'psax-mv', 0.35, 3, DEFAULT_ACQUISITION, 4);
+    const raCav = bloodGreyStats(psaxMvBasal.frame, psaxMvBasal.display, Structure.RaCavity);
+    assert.ok(raCav.n >= 60, `Basal PSAX-MV ES: expected >=60 RaCavity samples, got ${raCav.n}`);
+    assert.ok(raCav.mean < 60, `Basal PSAX-MV ES RaCavity mean ${raCav.mean.toFixed(1)} >= 60 (en-face RaWall veil)`);
+    assert.ok(raCav.p50 < 60, `Basal PSAX-MV ES RaCavity p50 ${raCav.p50} >= 60`);
   });
 
   it('enforces strict pair decoupling for AscendingAorta & VOLUME_HEART guard on RaWall, with 1:1 WebGL2 sideTag contract', () => {
