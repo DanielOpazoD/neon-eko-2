@@ -143,6 +143,15 @@ export interface ArtifactLabOverrides {
   clutter: number;
 }
 
+/** Modalities that position a cursor line or sample-volume gate on the 2D sector. */
+export type CursorModality = 'pw' | 'cw' | 'tdi' | 'm-mode' | 'cmm';
+
+/** Saved polar cursor line & sample-volume depth for one modality. */
+export interface CursorPosition {
+  cursorThetaRad: number;
+  gateDepthCm: number;
+}
+
 export interface AcquisitionSlice {
   probe: ProbeControl;
   patient: PatientState;
@@ -172,8 +181,10 @@ export interface AcquisitionSlice {
   spectralByMode: Partial<Record<SpectralModality, SpectralVelocitySetup>>;
   cursorThetaRad: number;
   gateDepthCm: number;
-  /** Whether the learner manually positioned the spectral/M-mode cursor since the last preset/reset. */
+  /** Whether the learner manually positioned the active modality's cursor since the last preset/reset. */
   cursorCustom: boolean;
+  /** Independent manual cursor position remembered per cursor modality, cleared on view/case reset. */
+  cursorByMode: Partial<Record<CursorModality, CursorPosition>>;
   /** Adjustable Anatomical M-Mode (AMM) cursor line. */
   anatomicalMmode: AnatomicalMmodeLine;
   quality: QualityChoice;

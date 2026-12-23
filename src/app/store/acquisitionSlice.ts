@@ -50,7 +50,12 @@ import {
   reviewableCineFirst,
 } from './helpers';
 import { useHudStore } from './uiSlice';
-import type { AcquisitionSlice, SimSliceCreator, SimStore } from './types';
+import type {
+  AcquisitionSlice,
+  CursorModality,
+  SimSliceCreator,
+  SimStore,
+} from './types';
 
 function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
   if (s.modality !== '2d' || s.settings.frequencyMHz !== DEFAULT_ACQUISITION.frequencyMHz) return {};
@@ -201,8 +206,13 @@ export function preparePisaState(
   });
 }
 
+/** Whether an imaging modality uses the polar cursor line / sample-volume gate. */
+export function isCursorModality(m: ImagingModality): m is CursorModality {
+  return m === 'pw' || m === 'cw' || m === 'tdi' || m === 'm-mode' || m === 'cmm';
+}
+
 /** Recover the active in-plane electronic steering angle (deg) from a probe's unrotated `(at0, at90)` steering vector. */
-function inPlaneSteerDeg(probe: ProbeControl): number {
+export function inPlaneSteerDeg(probe: ProbeControl): number {
   const st = probe.grip?.steering;
   if (!st) return 0;
   const rotRad = (probe.rotationDeg * Math.PI) / 180;
@@ -210,7 +220,31 @@ function inPlaneSteerDeg(probe: ProbeControl): number {
   return Number.isFinite(deg) ? deg : 0;
 }
 
-/** Default spectral Doppler cursor angle & sample-volume depth per view when the learner has not dragged it manually. */
+/** Canonical A4C mitral annular TDI gate position for septal or lateral e′ acquisition (compensating in-plane steering). */
+export function a4cTdiAnnulusCursor(
+  side: 'septal' | 'lateral',
+  depthCm = 16,
+  sectorRad = (80 * Math.PI) / 180,
+  steerDeg = 0,
+): { cursorThetaRad: number; gateDepthCm: number } {
+  const half = Math.max(0, sectorRad / 2 - 0.04);
+  const clampTheta = (th: number) => Math.max(-half, Math.min(half, th));
+  const clampDepth = (r: number) => Math.max(2, Math.min(Math.max(2, depthCm - 1), r));
+  const steerRad = Number.isFinite(steerDeg) ? (steerDeg * Math.PI) / 180 : 0;
+  if (side === 'lateral') {
+    return { cursorThetaRad: clampTheta(0.22 - steerRad), gateDepthCm: clampDepth(10.6) };
+  }
+  return { cursorThetaRad: clampTheta(-0.22 - steerRad), gateDepthCm: clampDepth(10.9) };
+}
+
+/** Which mitral annular side (septal vs lateral) the current A4C TDI cursor is closer to. */
+export function activeA4cTdiSide(cursorThetaRad: number, steerDeg = 0): 'septal' | 'lateral' {
+  const steerRad = Number.isFinite(steerDeg) ? (steerDeg * Math.PI) / 180 : 0;
+  const unsteered = cursorThetaRad + steerRad;
+  return unsteered >= 0 ? 'lateral' : 'septal';
+}
+
+/** Default spectral Doppler / M-mode cursor angle & sample-volume depth per view when not positioned manually. */
 export function spectralCursorForView(
   modality: ImagingModality,
   viewId: string | null | undefined,
@@ -226,13 +260,33 @@ export function spectralCursorForView(
     // Distal aortic arch / proximal descending thoracic aorta lumen in SSN across cases (avoids central wall/RPA).
     return { cursorThetaRad: clampTheta(0.22), gateDepthCm: clampDepth(9.5) };
   }
+  if (modality === 'pw' && viewId === 'a4c') {
+    // Mitral leaflet tips in A4C for E/A diastolic inflow, compensating overview steering (-6° -> +0.105 rad).
+    return { cursorThetaRad: clampTheta(0.0 - steerRad), gateDepthCm: clampDepth(9.4) };
+  }
+  if (modality === 'pw' && viewId === 'a5c') {
+    // LVOT sample volume ~0.5 cm proximal to aortic valve on live A5C (-4.25° anatomical tilt) for LVOT VTI.
+    return { cursorThetaRad: clampTheta(-0.06 - steerRad), gateDepthCm: clampDepth(10.9) };
+  }
+  if (modality === 'pw' && viewId === 'psax-av') {
+    // Pulmonary artery trunk just distal to PV in PSAX-AV for PA acceleration time / RVOT VTI.
+    return { cursorThetaRad: clampTheta(0.41 - steerRad), gateDepthCm: clampDepth(7.2) };
+  }
   if (modality === 'cw' && viewId === 'a5c') {
     // Aortic valve / LVOT jet centerline in A5C, compensating electronic steering (e.g. A4C overview -6° -> anterior tilt).
     return { cursorThetaRad: clampTheta(-0.08 - steerRad), gateDepthCm: clampDepth(12.0) };
   }
+  if (modality === 'cw' && viewId === 'a4c') {
+    // Tricuspid valve / TR jet centerline in A4C, compensating overview steering (-6° -> -0.375 rad).
+    return { cursorThetaRad: clampTheta(-0.48 - steerRad), gateDepthCm: clampDepth(11.4) };
+  }
+  if (modality === 'cw' && viewId === 'rv-focused') {
+    // Tricuspid regurgitation jet centerline in RV-focused apical view.
+    return { cursorThetaRad: clampTheta(-0.18 - steerRad), gateDepthCm: clampDepth(11.4) };
+  }
   if (modality === 'tdi' && viewId === 'a4c') {
     // Typical septal mitral annulus in A4C, compensating electronic overview steering (-6° -> -0.115 rad; 0° -> -0.22 rad).
-    return { cursorThetaRad: clampTheta(-0.22 - steerRad), gateDepthCm: clampDepth(10.9) };
+    return a4cTdiAnnulusCursor('septal', depthCm, sectorRad, steerDeg);
   }
   if (modality === 'tdi' && viewId === 'rv-focused') {
     // Typical lateral tricuspid annulus in RV-focused apical view for immediate RV S′ acquisition.
@@ -241,6 +295,22 @@ export function spectralCursorForView(
   if ((modality === 'pw' || modality === 'cw') && viewId === 'a3c') {
     // Keep default A3C outflow cursor aligned when 2D A3C is steered in-plane (-6° -> +0.105 rad shift).
     return { cursorThetaRad: clampTheta(0.05 - steerRad), gateDepthCm: clampDepth(9) };
+  }
+  if (modality === 'm-mode' && viewId === 'a4c') {
+    // Lateral tricuspid annulus in A4C for TAPSE (-6° overview -> -0.475 rad).
+    return { cursorThetaRad: clampTheta(-0.58 - steerRad), gateDepthCm: clampDepth(12.6) };
+  }
+  if (modality === 'm-mode' && viewId === 'rv-focused') {
+    // Lateral tricuspid annulus in RV-focused view for TAPSE.
+    return { cursorThetaRad: clampTheta(-0.31 - steerRad), gateDepthCm: clampDepth(12.6) };
+  }
+  if (modality === 'm-mode' && viewId === 'plax') {
+    // Basal LV / chordal & mitral-tip level in PLAX for LVIDd/IVS/PW and SAM M-mode.
+    return { cursorThetaRad: clampTheta(0.08), gateDepthCm: clampDepth(8.0) };
+  }
+  if (modality === 'm-mode' && viewId === 'subcostal-ivc') {
+    // IVC lumen ~1.5 cm proximal to RA ostium (clear of hepatic vein and RA wall).
+    return { cursorThetaRad: clampTheta(0.0), gateDepthCm: clampDepth(10.5) };
   }
   return { cursorThetaRad: clampTheta(0.05), gateDepthCm: clampDepth(9) };
 }
@@ -273,6 +343,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   cursorThetaRad: 0.05,
   gateDepthCm: 9,
   cursorCustom: false,
+  cursorByMode: {},
   anatomicalMmode: { ...DEFAULT_ANATOMICAL_MMODE },
   quality: DEFAULT_QUALITY,
   rendererBackend: 'atlas',
@@ -397,26 +468,44 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.color = { ...s.color, ...box };
         }
       }
-      // Place the default spectral cursor/gate on the target structure when entering PW/CW/TDI (and return
-      // to neutral centerline when entering M-mode/CMM or when no recognised view applies) unless the learner
-      // positioned it manually (strictly skipped in exam mode so switching modalities never hints the recognised view).
-      if (
-        (m === 'pw' || m === 'cw' || m === 'tdi' || m === 'm-mode' || m === 'cmm') &&
-        s.modality !== m &&
-        !s.cursorCustom &&
-        s.mode !== 'exam'
-      ) {
-        const hudView = !s.presetAnim ? useHudStore.getState().hud?.view : undefined;
-        const viewId = hudView ? hudView.bestViewId : (s.targetViewId ?? null);
-        const cur = spectralCursorForView(
-          m,
-          viewId,
-          s.settings.depthCm,
-          (s.settings.sectorDeg * Math.PI) / 180,
-          inPlaneSteerDeg(s.presetAnim ? s.presetAnim.to : s.probe),
-        );
-        out.cursorThetaRad = cur.cursorThetaRad;
-        out.gateDepthCm = cur.gateDepthCm;
+      // Remember each cursor modality's manually placed cursor independently (like spectralByMode):
+      // returning to PW/CW/TDI/M-mode restores where the clinician left it, while switching to an unvisited
+      // modality places its view-specific clinical default (strictly skipped in exam mode).
+      const fromCursor = isCursorModality(s.modality) ? s.modality : null;
+      const toCursor = isCursorModality(m) ? m : null;
+      let nextCursorByMode = s.cursorByMode ?? {};
+      if (fromCursor && fromCursor !== toCursor && s.cursorCustom) {
+        nextCursorByMode = {
+          ...nextCursorByMode,
+          [fromCursor]: { cursorThetaRad: s.cursorThetaRad, gateDepthCm: s.gateDepthCm },
+        };
+        out.cursorByMode = nextCursorByMode;
+      }
+      if (toCursor && s.modality !== m) {
+        const savedCursor = nextCursorByMode[toCursor];
+        if (savedCursor) {
+          out.cursorThetaRad = savedCursor.cursorThetaRad;
+          out.gateDepthCm = savedCursor.gateDepthCm;
+          out.cursorCustom = true;
+        } else if (s.mode === 'exam') {
+          out.cursorCustom = false;
+        } else {
+          const legacyGlobalDrag = s.cursorCustom && Object.keys(nextCursorByMode).length === 0;
+          if (!legacyGlobalDrag) {
+            const hudView = !s.presetAnim ? useHudStore.getState().hud?.view : undefined;
+            const viewId = hudView ? hudView.bestViewId : (s.targetViewId ?? null);
+            const cur = spectralCursorForView(
+              m,
+              viewId,
+              s.settings.depthCm,
+              (s.settings.sectorDeg * Math.PI) / 180,
+              inPlaneSteerDeg(s.presetAnim ? s.presetAnim.to : s.probe),
+            );
+            out.cursorThetaRad = cur.cursorThetaRad;
+            out.gateDepthCm = cur.gateDepthCm;
+            out.cursorCustom = false;
+          }
+        }
       }
       return constrainWithAmm({ ...s, ...out });
     }),
@@ -433,7 +522,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: a.anatomy ?? s.anatomy,
       probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null,
       color: a.color, spectral: a.spectral,
-      spectralByMode: memory, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm, cursorCustom: true,
+      spectralByMode: memory,
+      cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm, cursorCustom: true,
+      cursorByMode: { pw: { cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm } },
       ui: { ...s.ui, screen: 'simulator', consoleTab: 'medir', measureSection: 'medir' },
       targetViewId: measurement.sourceViewId, presetAnim: null, frozen: false, cineOffset: 0, cinePlaying: false,
       activeTool: 'none', activeMeasurementId: null, teachingPointerOn: false, teachingArrows: [] }));
@@ -533,11 +624,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   setCursor: (theta, depth) =>
     set((s) => {
       if (examClosed(s)) return s;
+      const gateDepthCm = depth ?? s.gateDepthCm;
       return constrainAcquisition({
         ...s,
         cursorThetaRad: theta,
-        gateDepthCm: depth ?? s.gateDepthCm,
+        gateDepthCm,
         cursorCustom: true,
+        ...(isCursorModality(s.modality)
+          ? { cursorByMode: { ...(s.cursorByMode ?? {}), [s.modality]: { cursorThetaRad: theta, gateDepthCm } } }
+          : {}),
       });
     }),
   setAnatomicalMmode: (patch) =>
@@ -731,6 +826,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           colorBoxCustom: false,
           ...pwCur,
           cursorCustom: false,
+          cursorByMode: {},
         });
       });
     // When switching posture (e.g. left-lateral <-> subcostal-supine), yield 2 animation frames so
