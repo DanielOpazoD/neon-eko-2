@@ -52,7 +52,13 @@ import { skirtOffsetAt, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
 import { pulmonaryVeinCourseX, pulmonaryVeinCourseY } from '../pulmonaryVeins';
-import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, LAA_WALL_CM } from './pericardium';
+import {
+  LA_WALL_ANALYTIC_CM,
+  LA_WALL_CM,
+  LAA_WALL_CM,
+  RA_WALL_ANALYTIC_CM,
+  RA_WALL_CM,
+} from './pericardium';
 import { leftAppendageDistance } from '../atrialAppendages';
 import {
   appendageScale,
@@ -659,6 +665,14 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     dFreeRa = smin(dFreeRa, dMs, 0.3);
   }
   const zTvAnn = A.tvCenter.z + hp.tvZ + tvOff;
+  const raWallT = m.atrialVolumeReference ? RA_WALL_CM : RA_WALL_ANALYTIC_CM;
+  // Smoothly taper RA wall from RA_WALL_CM at the tricuspid annular insertion (hRaAnn <= 0.08 cm)
+  // to sleek raWallT (0.16 cm) by hRaAnn = 0.35 cm, matching laWallHere so basal TV-RV junctions
+  // & A4C TAPSE stay watertight while the entire RA free wall and vestibule thin uniformly.
+  const hRaAnn = zTvAnn - z;
+  const raAnnT = Math.min(1, Math.max(0, (hRaAnn - 0.08) / 0.27));
+  const raWallHere = raWallT + (RA_WALL_CM - raWallT) * (1 - raAnnT * raAnnT * (3 - 2 * raAnnT));
+  const raaWallT = m.atrialVolumeReference ? LAA_WALL_CM : RA_WALL_ANALYTIC_CM;
   const colX = m.atrialVolumeReference
     ? x
     : x + (freeX - x) * Math.min(1, Math.max(0, (zTvAnn - z) / Math.max(0.5, zTvAnn - czR)));
@@ -718,7 +732,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
           if (dClip > dSleeve) dSleeve += antF * (dClip - dSleeve);
         }
       }
-      if (z >= zFloorEd || (effAnalytic && dFreeRa >= 0.22 && y <= V.tv.cy - 0.5)) {
+      if (z >= zFloorEd || (effAnalytic && dFreeRa >= raWallHere && y <= V.tv.cy - 0.5)) {
         dSleeveWall = dSleeve;
       }
     }
@@ -817,20 +831,20 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     !m.atrialVolumeReference && !effAnalytic && raSepTouch > 0 ? raSepTouch * 0.45 : raSepTouch;
   const dFlatRaWall = Math.max(dMedRa / medGrad, ra.x - x, dCrossRa, raSepTouchWall, rightVeinClear);
   if (!m.atrialVolumeReference) {
-    if (dFlatRaWall < 0.22) c.raBody = Math.min(c.raBody, dFlatRaWall);
-    if (dFreeRaNoSleeve < 0.22) c.raBody = Math.min(c.raBody, dFreeRaNoSleeve);
+    if (dFlatRaWall < RA_WALL_CM) c.raBody = Math.min(c.raBody, dFlatRaWall);
+    if (dFreeRaNoSleeve < RA_WALL_CM) c.raBody = Math.min(c.raBody, dFreeRaNoSleeve);
   }
   const flatRaWall =
-    !m.atrialVolumeReference && z > zTopR - 0.45 && z < zBotR + 0.22 && dFlatRaWall < dFreeRaWall;
+    !m.atrialVolumeReference && z > zTopR - 0.45 && z < zBotR + raWallHere && dFlatRaWall < dFreeRaWall;
   const dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
   const dRaWall =
-    !m.atrialVolumeReference && dRaWallBase < 0.28 && dRaa >= 0
-      ? Math.max(0, smin(dRaWallBase, dRaa, 0.22))
+    !m.atrialVolumeReference && dRaWallBase < raWallHere + 0.04 && dRaa >= 0
+      ? Math.max(0, smin(dRaWallBase, dRaa, 0.14))
       : dRaWallBase;
   if (
     !inSeptum &&
-    dRaWall < 0.22 &&
-    (dFreeRaWall < 0.22 || c.laCav > raLaMin) &&
+    dRaWall < raWallHere &&
+    (dFreeRaWall < raWallHere || c.laCav > raLaMin) &&
     septumPlane < 0 &&
     dSvc >= 0 &&
     dIvc >= 0 &&
@@ -843,7 +857,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       Math.max(0, (toward - RA_VESTIBULE_SEPTAL_COS) / RA_VESTIBULE_SEPTAL_RAMP),
     );
     if (
-      dFreeRaWall < 0.22 &&
+      dFreeRaWall < raWallHere &&
       z > czR &&
       smin(dFreeRaWall, dOrifice, 1e-3 + RA_VESTIBULE_UNION_CM * septalSide) < 0 &&
       c.laCav > raLaMin
@@ -852,7 +866,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       setSample(
         out,
         Tissue.Blood,
-        dFreeRaWall - 0.22,
+        dFreeRaWall - raWallHere,
         (x - ra.x) / rr.x,
         (y - ra.y) / rr.y,
         (z - czR) / rzR,
@@ -868,7 +882,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     setSample(
       out,
       Tissue.Myocardium,
-      -Math.min(dRaWall, 0.22 - dRaWall),
+      -Math.min(dRaWall, raWallHere - dRaWall),
       rnx,
       (y - ra.y) / rr.y,
       (z - czR) / rzR,
@@ -883,7 +897,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   }
   if (
     !inSeptum &&
-    z > czR - 0.22 &&
+    z > czR - raWallHere &&
     z <= zTvAnn &&
     septumPlane < 0 &&
     dSvc >= 0 &&
@@ -908,11 +922,11 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       );
       return true;
     }
-    if (dColumn < 0.22) {
+    if (dColumn < raWallHere) {
       setSample(
         out,
         Tissue.Myocardium,
-        -Math.min(dColumn, 0.22 - dColumn),
+        -Math.min(dColumn, raWallHere - dColumn),
         oxT,
         oyT,
         0,
@@ -945,7 +959,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     setSample(out, Tissue.Blood, dRaa, nRaa[0]!, nRaa[1]!, nRaa[2]!, x, y, z, 0, Structure.RaAppendage);
     return true;
   }
-  if (dRaa < LAA_WALL_CM) {
+  if (dRaa < raaWallT) {
     const nRaa = capsuleNormal(
       x,
       y,
@@ -963,7 +977,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     setSample(
       out,
       Tissue.Myocardium,
-      -Math.min(dRaa, LAA_WALL_CM - dRaa),
+      -Math.min(dRaa, raaWallT - dRaa),
       nRaa[0]!,
       nRaa[1]!,
       nRaa[2]!,

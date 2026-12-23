@@ -112,12 +112,15 @@ export function sectionStructureAt(acquired: Uint8Array, samples: number, k: num
 
 /**
  * Context tissues that remain drawn as muted background on the cut map but are never highlighted or named
- * when hovering over the cut map or ultrasound image (`pared torácica`, `grasa pericárdica`, `grasa epicárdica`).
+ * when hovering over the cut map or ultrasound image (`pared torácica`, `grasa pericárdica`, `grasa epicárdica`,
+ * `mediastino superior`, `mediastino posterior`).
  */
 export const CUT_MAP_SILENT_HOVER: ReadonlySet<number> = new Set<number>([
   Structure.ChestWall,
   Structure.PericardialFat,
   Structure.EpicardialFat,
+  Structure.SuperiorMediastinum,
+  Structure.PosteriorMediastinum,
 ]);
 
 /** Whether a cut-map / image sample id should be identified and outlined on pointer hover. */
@@ -126,12 +129,279 @@ export function isCutMapHoverable(id: number): boolean {
 }
 
 /**
+ * Delicate small anatomical landmarks & acoustic boundaries preserved verbatim by `despeckleCutMapSection`:
+ * valve leaflets, cusps, chordae, papillary muscles, coronaries, veins, appendages, IAS, effusion, bone, and air.
+ */
+const DESPECKLE_PROTECTED: ReadonlySet<number> = new Set<number>([
+  Structure.None,
+  CUT_AIR_SHADOW,
+  Structure.MitralAnterior,
+  Structure.MitralPosterior,
+  Structure.MitralAnnulus,
+  Structure.AorticValve,
+  Structure.AortomitralCurtain,
+  Structure.TricuspidValve,
+  Structure.TricuspidAnnulus,
+  Structure.PulmonaryValve,
+  Structure.Chordae,
+  Structure.PapillaryMuscle,
+  Structure.RvPapillary,
+  Structure.ModeratorBand,
+  Structure.CoronarySinus,
+  Structure.PulmonaryVein,
+  Structure.HepaticVein,
+  Structure.LaAppendage,
+  Structure.RaAppendage,
+  Structure.InteratrialSeptum,
+  Structure.PericardialEffusion,
+  Structure.Rib,
+  Structure.Sternum,
+  Structure.Spine,
+  Structure.Lung,
+  Structure.Stomach,
+]);
+
+/** Maximum 8-connected polar sample count treated as a display/hover micro-island speck. */
+export const CUT_MAP_DESPECKLE_MAX_SAMPLES = 3;
+
+const COMP_BUF = new Int32Array(CUT_MAP_DESPECKLE_MAX_SAMPLES + 1);
+const NEIGH_IDS = new Uint8Array(16);
+const NEIGH_CNT = new Uint8Array(16);
+
+/**
+ * If polar sample `k` belongs to an 8-connected micro-island of size <= `CUT_MAP_DESPECKLE_MAX_SAMPLES`
+ * (excluding `DESPECKLE_PROTECTED`), populates `COMP_BUF[0..size-1]` and returns the dominant 4-neighbor
+ * structure id outside the island (deterministic tie-break by smallest id), plus stores the island size
+ * in `lastIslandSize`; otherwise returns `-1`.
+ */
+let lastIslandSize = 0;
+
+function microIslandReplacementDirect(
+  section: Uint8Array,
+  lines: number,
+  samples: number,
+  k: number,
+): number {
+  const id = section[k] ?? 0;
+  if (DESPECKLE_PROTECTED.has(id)) return -1;
+  const li0 = (k / samples) | 0;
+  const si0 = k - li0 * samples;
+  let nearSame = 0;
+  for (let dl = -1; dl <= 1; dl++) {
+    const nl = li0 + dl;
+    if (nl < 0 || nl >= lines) continue;
+    const row = nl * samples;
+    for (let ds = -1; ds <= 1; ds++) {
+      if (dl === 0 && ds === 0) continue;
+      const ns = si0 + ds;
+      if (ns < 0 || ns >= samples) continue;
+      if ((section[row + ns] ?? 0) === id && ++nearSame >= CUT_MAP_DESPECKLE_MAX_SAMPLES) return -1;
+    }
+  }
+  COMP_BUF[0] = k;
+  let size = 1;
+  for (let head = 0; head < size; head++) {
+    const cur = COMP_BUF[head]!;
+    const cl = (cur / samples) | 0;
+    const cs = cur - cl * samples;
+    for (let dl = -1; dl <= 1; dl++) {
+      const nl = cl + dl;
+      if (nl < 0 || nl >= lines) continue;
+      const row = nl * samples;
+      for (let ds = -1; ds <= 1; ds++) {
+        if (dl === 0 && ds === 0) continue;
+        const ns = cs + ds;
+        if (ns < 0 || ns >= samples) continue;
+        const ni = row + ns;
+        if ((section[ni] ?? 0) !== id) continue;
+        let seen = false;
+        for (let m = 0; m < size; m++) {
+          if (COMP_BUF[m] === ni) {
+            seen = true;
+            break;
+          }
+        }
+        if (seen) continue;
+        if (size >= CUT_MAP_DESPECKLE_MAX_SAMPLES) return -1;
+        COMP_BUF[size++] = ni;
+      }
+    }
+  }
+  return pickDominantNeighbor(section, null, lines, samples, id, size);
+}
+
+function microIslandReplacementOnAcquired(
+  acquired: Uint8Array,
+  lines: number,
+  samples: number,
+  k: number,
+): number {
+  const id = sectionStructureAt(acquired, samples, k);
+  if (DESPECKLE_PROTECTED.has(id)) return -1;
+  const li0 = (k / samples) | 0;
+  const si0 = k - li0 * samples;
+  let nearSame = 0;
+  for (let dl = -1; dl <= 1; dl++) {
+    const nl = li0 + dl;
+    if (nl < 0 || nl >= lines) continue;
+    const row = nl * samples;
+    for (let ds = -1; ds <= 1; ds++) {
+      if (dl === 0 && ds === 0) continue;
+      const ns = si0 + ds;
+      if (ns < 0 || ns >= samples) continue;
+      if (sectionStructureAt(acquired, samples, row + ns) === id && ++nearSame >= CUT_MAP_DESPECKLE_MAX_SAMPLES)
+        return -1;
+    }
+  }
+  COMP_BUF[0] = k;
+  let size = 1;
+  for (let head = 0; head < size; head++) {
+    const cur = COMP_BUF[head]!;
+    const cl = (cur / samples) | 0;
+    const cs = cur - cl * samples;
+    for (let dl = -1; dl <= 1; dl++) {
+      const nl = cl + dl;
+      if (nl < 0 || nl >= lines) continue;
+      const row = nl * samples;
+      for (let ds = -1; ds <= 1; ds++) {
+        if (dl === 0 && ds === 0) continue;
+        const ns = cs + ds;
+        if (ns < 0 || ns >= samples) continue;
+        const ni = row + ns;
+        if (sectionStructureAt(acquired, samples, ni) !== id) continue;
+        let seen = false;
+        for (let m = 0; m < size; m++) {
+          if (COMP_BUF[m] === ni) {
+            seen = true;
+            break;
+          }
+        }
+        if (seen) continue;
+        if (size >= CUT_MAP_DESPECKLE_MAX_SAMPLES) return -1;
+        COMP_BUF[size++] = ni;
+      }
+    }
+  }
+  return pickDominantNeighbor(null, acquired, lines, samples, id, size);
+}
+
+/** Deterministic dominant 4-neighbor outside `COMP_BUF[0..size-1]` (breaks exact ties by smallest id). */
+function pickDominantNeighbor(
+  section: Uint8Array | null,
+  acquired: Uint8Array | null,
+  lines: number,
+  samples: number,
+  id: number,
+  size: number,
+): number {
+  let nUnique = 0;
+  for (let m = 0; m < size; m++) {
+    const cur = COMP_BUF[m]!;
+    const cl = (cur / samples) | 0;
+    const cs = cur - cl * samples;
+    for (let d = 0; d < 4; d++) {
+      const nl = cl + (d === 0 ? -1 : d === 1 ? 1 : 0);
+      const ns = cs + (d === 2 ? -1 : d === 3 ? 1 : 0);
+      if (nl < 0 || nl >= lines || ns < 0 || ns >= samples) continue;
+      const ni = nl * samples + ns;
+      const nid = section ? (section[ni] ?? 0) : sectionStructureAt(acquired!, samples, ni);
+      if (nid === id) continue;
+      let slot = -1;
+      for (let u = 0; u < nUnique; u++) {
+        if (NEIGH_IDS[u] === nid) {
+          slot = u;
+          break;
+        }
+      }
+      if (slot >= 0) {
+        NEIGH_CNT[slot]!++;
+      } else if (nUnique < NEIGH_IDS.length) {
+        NEIGH_IDS[nUnique] = nid;
+        NEIGH_CNT[nUnique] = 1;
+        nUnique++;
+      }
+    }
+  }
+  let best = -1;
+  let bestScore = -1;
+  for (let u = 0; u < nUnique; u++) {
+    const nid = NEIGH_IDS[u]!;
+    const score = NEIGH_CNT[u]! * 4 + (nid > 0 && nid !== CUT_AIR_SHADOW ? 1 : 0);
+    if (score > bestScore || (score === bestScore && (best < 0 || nid < best))) {
+      bestScore = score;
+      best = nid;
+    }
+  }
+  lastIslandSize = size;
+  return best;
+}
+
+/**
+ * Display-only polar micro-island despeckle: replaces isolated 1–3 sample specks of walls/pericardium/context
+ * (such as trabecular RV dots or tangential pericardial grazing fragments) with their dominant 4-neighbor
+ * structure so the cut map, pointer hover, and B-mode structure outline stay calm and flicker-free.
+ * Replaces every cell of each micro-island uniformly in one pass and breaks exact ties deterministically by
+ * smallest id. Never mutates the acquired acoustic structure buffer (`SimOutput.structure`).
+ */
+export function despeckleCutMapSection(
+  section: Uint8Array,
+  lines: number,
+  samples: number,
+  out: Uint8Array = new Uint8Array(section.length),
+): Uint8Array {
+  out.set(section);
+  const total = lines * samples;
+  if (total <= 0 || section.length < total) return out;
+  for (let k = 0; k < total; k++) {
+    if (out[k] !== section[k]) continue;
+    const rep = microIslandReplacementDirect(section, lines, samples, k);
+    if (rep >= 0) {
+      for (let m = 0; m < lastIslandSize; m++) out[COMP_BUF[m]!] = rep;
+    }
+  }
+  return out;
+}
+
+const DESPECKLED_SECTION_CACHE = new WeakMap<
+  Uint8Array,
+  { lines: number; samples: number; clean: Uint8Array }
+>();
+
+/**
+ * Returns the cached display-only despeckled `sectionStructures` buffer for an acquired `SimOutput.structure`
+ * array so `CutMapView` and `rasterLayers` (`drawStructureOutline`) share one pass per frame with zero
+ * redundant computation.
+ */
+export function despeckledSectionFor(
+  acquired: Uint8Array,
+  lines: number,
+  samples: number,
+): Uint8Array {
+  const hit = DESPECKLED_SECTION_CACHE.get(acquired);
+  if (hit && hit.lines === lines && hit.samples === samples) return hit.clean;
+  const raw = sectionStructures(acquired, samples);
+  const clean = despeckleCutMapSection(raw, lines, samples);
+  DESPECKLED_SECTION_CACHE.set(acquired, { lines, samples, clean });
+  return clean;
+}
+
+/**
  * What the image's pointer at sample `k` names on the map: the drawing's id there, and the bone whose shadow it lies in.
  * Behind air there is no bone shadow to name: the map does not dim it, and the rib the ray crossed earlier is not the cause.
  * Silent context tissues (`CUT_MAP_SILENT_HOVER`) return `{ id: 0, bone: 0 }` so neither the map nor the image highlights them.
+ * When `lines` is supplied, isolated 1–3 sample display specks resolve to their dominant neighbor just like `despeckleCutMapSection`.
  */
-export function imageHoverAt(acquired: Uint8Array, samples: number, k: number): { id: number; bone: number } {
-  const raw = sectionStructureAt(acquired, samples, k);
+export function imageHoverAt(
+  acquired: Uint8Array,
+  samples: number,
+  k: number,
+  lines?: number,
+): { id: number; bone: number } {
+  let raw = sectionStructureAt(acquired, samples, k);
+  if (lines !== undefined && lines > 1 && acquired.length >= lines * samples) {
+    const rep = microIslandReplacementOnAcquired(acquired, lines, samples, k);
+    if (rep >= 0) raw = rep;
+  }
   const id = isCutMapHoverable(raw) ? raw : 0;
   return { id, bone: id > 0 && id !== CUT_AIR_SHADOW ? boneShadowAt(acquired, samples, k) : 0 };
 }
@@ -1867,8 +2137,86 @@ function clipConvex(subject: MapPoint[], clip: MapPoint[]): MapPoint[] {
 }
 
 /**
- * The outline of one structure of the frame on a transparent layer the image overlay draws (decision 202): the
- * pixels of `id` that touch another structure, the outside of the sector or the sector's edge, two pixels wide.
+ * Separable box blur pass of half-width `radius` (zero-padded outside `[0, bw) x [0, bh)`).
+ * Two passes approximate a smooth Gaussian/B-spline kernel that irons out coarse polar nearest-neighbor
+ * staircases before extracting the anti-aliased `f = 0.5` iso-contour.
+ */
+function boxBlurPass(
+  src: Float32Array,
+  tmp: Float32Array,
+  dst: Float32Array,
+  bw: number,
+  bh: number,
+  radius: number,
+): void {
+  const inv = 1 / (2 * radius + 1);
+  // Horizontal pass
+  for (let y = 0; y < bh; y++) {
+    const row = y * bw;
+    let sum = 0;
+    for (let dx = -radius; dx <= radius; dx++) {
+      if (dx >= 0 && dx < bw) sum += src[row + dx]!;
+    }
+    tmp[row] = sum * inv;
+    for (let x = 1; x < bw; x++) {
+      const addX = x + radius;
+      const subX = x - radius - 1;
+      if (addX < bw) sum += src[row + addX]!;
+      if (subX >= 0) sum -= src[row + subX]!;
+      tmp[row + x] = sum * inv;
+    }
+  }
+  // Vertical pass
+  for (let x = 0; x < bw; x++) {
+    let sum = 0;
+    for (let dy = -radius; dy <= radius; dy++) {
+      if (dy >= 0 && dy < bh) sum += tmp[dy * bw + x]!;
+    }
+    dst[x] = sum * inv;
+    for (let y = 1; y < bh; y++) {
+      const addY = y + radius;
+      const subY = y - radius - 1;
+      if (addY < bh) sum += tmp[addY * bw + x]!;
+      if (subY >= 0) sum -= tmp[subY * bw + x]!;
+      dst[y * bw + x] = sum * inv;
+    }
+  }
+}
+
+/** Alpha-composite an anti-aliased outline pixel (`rgb`, `a` in `[0, 255]`) over existing `rgba`. */
+function blendOutlinePixel(rgba: Uint8ClampedArray, j: number, rgb: Rgb, a: number): void {
+  if (a <= 0) return;
+  const o = j * 4;
+  const dstA = rgba[o + 3]!;
+  if (dstA === 0 || a >= 255) {
+    rgba[o] = rgb[0];
+    rgba[o + 1] = rgb[1];
+    rgba[o + 2] = rgb[2];
+    rgba[o + 3] = a;
+    return;
+  }
+  const sa = a / 255;
+  const da = (dstA / 255) * (1 - sa);
+  const outA = sa + da;
+  if (outA <= 0) return;
+  const inv = 1 / outA;
+  rgba[o] = Math.round((rgb[0] * sa + rgba[o]! * da) * inv);
+  rgba[o + 1] = Math.round((rgb[1] * sa + rgba[o + 1]! * da) * inv);
+  rgba[o + 2] = Math.round((rgb[2] * sa + rgba[o + 2]! * da) * inv);
+  rgba[o + 3] = Math.round(outA * 255);
+}
+
+// Reusable module-level scratch buffers for `paintStructureOutline` (zero per-frame heap allocations on hover).
+let outlineMineBuf = new Uint8Array(0);
+let outlineFieldABuf = new Float32Array(0);
+let outlineFieldTmpBuf = new Float32Array(0);
+let outlineFieldBBuf = new Float32Array(0);
+
+/**
+ * The outline of one structure of the frame on a transparent layer the image overlay draws (decision 202):
+ * renders a smooth, anti-aliased ~2 px contour along the smoothed `0.5` iso-level of the structure mask so
+ * coarse nearest-neighbor polar grids never appear as jagged staircases over the B-mode image, while keeping
+ * thin 1–2 px landmarks and narrow necks on larger structures crisp and complete.
  */
 export function paintStructureOutline(
   rgba: Uint8ClampedArray,
@@ -1879,31 +2227,152 @@ export function paintStructureOutline(
   rgb: Rgb = ACCENT_RGB,
 ): number {
   const n = lut.length;
-  // whether each pixel belongs to the structure, once; then the edges in one pass
-  const mine = new Uint8Array(n);
-  for (let i = 0; i < n; i++) if (lut[i]! >= 0 && (structure[lut[i]!] ?? 0) === id) mine[i] = 1;
-  const paint = (j: number) => {
-    const o = j * 4;
-    rgba[o] = rgb[0];
-    rgba[o + 1] = rgb[1];
-    rgba[o + 2] = rgb[2];
-    rgba[o + 3] = 235;
-  };
-  let drawn = 0;
+  const height = width > 0 ? Math.floor(n / width) : 0;
+  if (width <= 0 || height <= 0) return 0;
+  if (outlineMineBuf.length < n) outlineMineBuf = new Uint8Array(n);
+  const mine = outlineMineBuf;
+  mine.fill(0, 0, n);
+  // Build binary membership mask + bounding box in one pass
+  let count = 0;
+  let minX = width;
+  let maxX = -1;
+  let minY = height;
+  let maxY = -1;
   for (let i = 0; i < n; i++) {
-    if (!mine[i]) continue;
-    const x = i % width;
-    const left = x > 0 && mine[i - 1] === 1;
-    const right = x < width - 1 && mine[i + 1] === 1;
-    const up = i >= width && mine[i - width] === 1;
-    const down = i + width < n && mine[i + width] === 1;
-    if (left && right && up && down) continue;
-    paint(i);
-    if (x > 0) paint(i - 1);
-    if (x < width - 1) paint(i + 1);
-    if (i >= width) paint(i - width);
-    if (i + width < n) paint(i + width);
-    drawn++;
+    const k = lut[i]!;
+    if (k >= 0 && (structure[k] ?? 0) === id) {
+      mine[i] = 1;
+      count++;
+      const y = (i / width) | 0;
+      const x = i - y * width;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (count === 0) return 0;
+
+  let interior = 0;
+  for (let y = minY; y <= maxY; y++) {
+    const row = y * width;
+    for (let x = minX; x <= maxX; x++) {
+      const i = row + x;
+      if (!mine[i]) continue;
+      if (
+        x > 0 &&
+        x < width - 1 &&
+        y > 0 &&
+        y < height - 1 &&
+        mine[i - 1] === 1 &&
+        mine[i + 1] === 1 &&
+        mine[i - width] === 1 &&
+        mine[i + width] === 1
+      ) {
+        interior++;
+      }
+    }
+  }
+
+  // Tiny masks or razor-thin 1 px structures: crisp binary outline with soft 1-px AA halo.
+  if (count < 36 || width < 12 || height < 12 || interior / count < 0.15) {
+    let drawn = 0;
+    for (let y = minY; y <= maxY; y++) {
+      const row = y * width;
+      for (let x = minX; x <= maxX; x++) {
+        const i = row + x;
+        if (!mine[i]) continue;
+        const left = x > 0 && mine[i - 1] === 1;
+        const right = x < width - 1 && mine[i + 1] === 1;
+        const up = y > 0 && mine[i - width] === 1;
+        const down = y < height - 1 && mine[i + width] === 1;
+        if (left && right && up && down) continue;
+        blendOutlinePixel(rgba, i, rgb, 235);
+        if (x > 0 && !left) blendOutlinePixel(rgba, i - 1, rgb, 150);
+        if (x < width - 1 && !right) blendOutlinePixel(rgba, i + 1, rgb, 150);
+        if (y > 0 && !up) blendOutlinePixel(rgba, i - width, rgb, 150);
+        if (y < height - 1 && !down) blendOutlinePixel(rgba, i + width, rgb, 150);
+        drawn++;
+      }
+    }
+    return drawn;
+  }
+
+  // Smooth contour extraction inside the padded bounding box using reusable scratch buffers.
+  const smoothThick = interior / count >= 0.45;
+  const radius = smoothThick ? 2 : 1;
+  const passes = smoothThick ? 2 : 1;
+  const pad = radius * passes + 2;
+  const bx0 = Math.max(0, minX - pad);
+  const by0 = Math.max(0, minY - pad);
+  const bx1 = Math.min(width - 1, maxX + pad);
+  const by1 = Math.min(height - 1, maxY + pad);
+  const bw = bx1 - bx0 + 1;
+  const bh = by1 - by0 + 1;
+  const boxLen = bw * bh;
+  if (outlineFieldABuf.length < boxLen) {
+    outlineFieldABuf = new Float32Array(boxLen);
+    outlineFieldTmpBuf = new Float32Array(boxLen);
+    outlineFieldBBuf = new Float32Array(boxLen);
+  }
+  const fieldA = outlineFieldABuf;
+  const fieldTmp = outlineFieldTmpBuf;
+  const fieldB = outlineFieldBBuf;
+  fieldA.fill(0, 0, boxLen);
+  for (let y = minY; y <= maxY; y++) {
+    const srcRow = y * width;
+    const dstRow = (y - by0) * bw - bx0;
+    for (let x = minX; x <= maxX; x++) {
+      if (mine[srcRow + x]) fieldA[dstRow + x] = 1;
+    }
+  }
+  let cur = fieldA;
+  let next = fieldB;
+  for (let p = 0; p < passes; p++) {
+    boxBlurPass(cur, fieldTmp, next, bw, bh, radius);
+    const swap = cur;
+    cur = next;
+    next = swap;
+  }
+  // Extract anti-aliased ~1.9 px contour at f = 0.5 via signed-distance approximation |f - 0.5| / |grad f|.
+  const halfWidth = 0.92;
+  let drawn = 0;
+  for (let ly = 0; ly < bh; ly++) {
+    const wy = by0 + ly;
+    const fRow = ly * bw;
+    const wRow = wy * width;
+    const yUp = ly > 0 ? fRow - bw : fRow;
+    const yDn = ly + 1 < bh ? fRow + bw : fRow;
+    for (let lx = 0; lx < bw; lx++) {
+      const f = cur[fRow + lx]!;
+      const fL = lx > 0 ? cur[fRow + lx - 1]! : 0;
+      const fR = lx + 1 < bw ? cur[fRow + lx + 1]! : 0;
+      const fU = ly > 0 ? cur[yUp + lx]! : 0;
+      const fD = ly + 1 < bh ? cur[yDn + lx]! : 0;
+      const gx = 0.5 * (fR - fL);
+      const gy = 0.5 * (fD - fU);
+      const g = Math.hypot(gx, gy);
+      const wx = bx0 + lx;
+      const wi = wRow + wx;
+      let alpha = 0;
+      if (g >= 0.02) {
+        const dist = Math.abs(f - 0.5) / g;
+        const cov = halfWidth + 0.5 - dist;
+        if (cov > 0.02) alpha = Math.round(235 * (cov >= 1 ? 1 : cov));
+      }
+      // Thin-neck fallback: where a 1–2 px bridge/tip on a larger shape blurs below 0.5, preserve the binary edge
+      // so contours never break open across narrow wall bridges or tips.
+      if (mine[wi] === 1 && f < 0.5 && alpha < 220) {
+        const left = wx > 0 && mine[wi - 1] === 1;
+        const right = wx < width - 1 && mine[wi + 1] === 1;
+        const up = wy > 0 && mine[wi - width] === 1;
+        const down = wy < height - 1 && mine[wi + width] === 1;
+        if (!(left && right && up && down)) alpha = 225;
+      }
+      if (alpha <= 0) continue;
+      blendOutlinePixel(rgba, wi, rgb, alpha);
+      drawn++;
+    }
   }
   return drawn;
 }

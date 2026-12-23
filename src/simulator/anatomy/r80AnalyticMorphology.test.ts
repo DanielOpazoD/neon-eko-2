@@ -8,7 +8,7 @@ import { canonicalBeam, canonicalControl, getViewTarget, VIEW_TARGETS } from '@/
 import { atrialReferenceHeart, heartAnchors } from './anchors';
 import { LAA_TIP_DY_ANALYTIC_CM, LAA_TIP_DY_CM, RAA_BASE_R_CM, RAA_TIP_FROM_AV, RAA_TIP_FROM_AV_REF, RAA_TIP_R_CM } from './atrialAppendages';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
-import { LA_WALL_ANALYTIC_CM, LA_WALL_CM } from './classify/pericardium';
+import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, RA_WALL_ANALYTIC_CM, RA_WALL_CM } from './classify/pericardium';
 import { torsoToHeart } from './heartFrame';
 import { classifyHeart, computeHeartPose } from './heartModel';
 import { IAS_FOSSA_CM, IAS_FOSSA_REF_CM, IAS_MUSCULAR_ANALYTIC_CM, IAS_MUSCULAR_CM, iasThickness, iasThicknessFor } from './laGeometry';
@@ -100,6 +100,8 @@ describe('R80 Wave B · Analytic chamber silhouettes, IAS/atria continuity & wat
     assert.equal(IAS_MUSCULAR_ANALYTIC_CM, 0.28);
     assert.equal(LA_WALL_ANALYTIC_CM, 0.16);
     assert.ok(LA_WALL_ANALYTIC_CM < LA_WALL_CM);
+    assert.equal(RA_WALL_ANALYTIC_CM, 0.16);
+    assert.ok(RA_WALL_ANALYTIC_CM < RA_WALL_CM);
     assert.equal(PV_RIGHT_IAS_MIN_OFFSET_CM, 0.0);
     assert.ok(IAS_MUSCULAR_ANALYTIC_CM < IAS_MUSCULAR_CM);
     assert.equal(iasThicknessFor(0.5, IAS_FOSSA_REF_CM, IAS_MUSCULAR_CM), iasThickness(0.5, IAS_FOSSA_REF_CM));
@@ -177,9 +179,9 @@ describe('R80 Wave B · Analytic chamber silhouettes, IAS/atria continuity & wat
       const ctrl = tiltDelta ? { ...base, tiltDeg: base.tiltDeg + tiltDelta } : base;
       const bm = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
       const step = 0.06;
-      const d0 = vid === 'plax' || vid === 'psax-av' || vid === 'subcostal-4c' ? 5.5 : 9.2;
-      const d1 = vid === 'plax' || vid === 'psax-av' ? 13.5 : 15.6;
-      const l0 = -5.0, l1 = 5.5;
+      const d0 = vid === 'plax' || vid === 'psax-av' || vid === 'subcostal-4c' ? 4.0 : 8.5;
+      const d1 = vid === 'plax' || vid === 'psax-av' ? 14.0 : 15.8;
+      const l0 = -7.0, l1 = 6.0;
       const nd = Math.round((d1 - d0) / step) + 1;
       const nl = Math.round((l1 - l0) / step) + 1;
       const grid = new Uint8Array(nd * nl);
@@ -214,11 +216,16 @@ describe('R80 Wave B · Analytic chamber silhouettes, IAS/atria continuity & wat
           ? { n: diams.length, p50: diams[Math.floor(diams.length * 0.5)]!, p90: diams[Math.floor(diams.length * 0.9)]!, max: diams[diams.length - 1]! }
           : { n: 0, p50: 0, p90: 0, max: 0 };
       };
-      return { la: statsOf(Structure.LaWall), ias: statsOf(Structure.InteratrialSeptum) };
+      return {
+        la: statsOf(Structure.LaWall),
+        ra: statsOf(Structure.RaWall),
+        ias: statsOf(Structure.InteratrialSeptum),
+      };
     };
 
     const a4c = measureChord('normal-excellent-window', 'a4c');
     assert.ok(a4c.la.p50 <= 2.1 && a4c.la.max <= 2.8, `Normal A4C LaWall must stay thin & uniform, got p50=${a4c.la.p50.toFixed(1)} max=${a4c.la.max.toFixed(1)} mm`);
+    assert.ok(a4c.ra.n >= 100 && a4c.ra.p50 <= 2.0 && a4c.ra.p90 <= 2.4 && a4c.ra.max <= 3.0, `Normal A4C RaWall must stay thin & uniform, got p50=${a4c.ra.p50.toFixed(1)} p90=${a4c.ra.p90.toFixed(1)} max=${a4c.ra.max.toFixed(1)} mm`);
     assert.ok(a4c.ias.n >= 100 && a4c.ias.p50 <= 3.0 && a4c.ias.max <= 3.6, `Normal A4C IAS must stay slim, got p50=${a4c.ias.p50.toFixed(1)} max=${a4c.ias.max.toFixed(1)} mm`);
 
     const plax = measureChord('normal-excellent-window', 'plax');
@@ -226,14 +233,20 @@ describe('R80 Wave B · Analytic chamber silhouettes, IAS/atria continuity & wat
 
     const psax = measureChord('normal-excellent-window', 'psax-av');
     assert.ok(psax.la.p50 <= 2.2 && psax.la.max <= 3.2, `Normal PSAX-AV LaWall must stay uniform, got p50=${psax.la.p50.toFixed(1)} max=${psax.la.max.toFixed(1)} mm`);
+    assert.ok(psax.ra.n >= 150 && psax.ra.p50 <= 2.2 && psax.ra.p90 <= 3.0, `Normal PSAX-AV RaWall must stay slim (was p50=2.8 p90=4.0), got p50=${psax.ra.p50.toFixed(1)} p90=${psax.ra.p90.toFixed(1)} mm`);
     assert.ok(psax.ias.n >= 80 && psax.ias.p50 <= 3.2 && psax.ias.max <= 3.8, `Normal PSAX-AV IAS must stay slim, got p50=${psax.ias.p50.toFixed(1)} max=${psax.ias.max.toFixed(1)} mm`);
 
     const sc = measureChord('normal-excellent-window', 'subcostal-4c');
     assert.ok(sc.la.p50 <= 2.2 && sc.la.max <= 3.6, `Normal Subcostal-4C LaWall must stay uniform, got p50=${sc.la.p50.toFixed(1)} max=${sc.la.max.toFixed(1)} mm`);
+    assert.ok(sc.ra.n >= 150 && sc.ra.p50 <= 2.2 && sc.ra.p90 <= 2.6, `Normal Subcostal-4C RaWall must stay slim (was p50=2.5 p90=2.8), got p50=${sc.ra.p50.toFixed(1)} p90=${sc.ra.p90.toFixed(1)} mm`);
     assert.ok(sc.ias.n >= 100 && sc.ias.p50 <= 3.0 && sc.ias.max <= 3.8, `Normal Subcostal-4C IAS must stay slim, got p50=${sc.ias.p50.toFixed(1)} max=${sc.ias.max.toFixed(1)} mm`);
 
     const a5c = measureChord('normal-excellent-window', 'a5c', -4.25);
     assert.ok(a5c.ias.n >= 100 && a5c.ias.p50 <= 3.0 && a5c.ias.max <= 3.6, `Normal A5C IAS must stay slim (was 5.7 mm), got p50=${a5c.ias.p50.toFixed(1)} max=${a5c.ias.max.toFixed(1)} mm`);
+    assert.ok(a5c.ra.n >= 150 && a5c.ra.p50 <= 2.2 && a5c.ra.p90 <= 2.8, `Normal A5C RaWall must stay slim (was p50=2.5 p90=3.0), got p50=${a5c.ra.p50.toFixed(1)} p90=${a5c.ra.p90.toFixed(1)} mm`);
+
+    const phA4c = measureChord('pulmonary-hypertension-rv', 'a4c');
+    assert.ok(phA4c.ra.n >= 80 && phA4c.ra.p50 <= 2.0 && phA4c.ra.max <= 2.8, `PH A4C RaWall must stay slim, got p50=${phA4c.ra.p50.toFixed(1)} max=${phA4c.ra.max.toFixed(1)} mm`);
 
     const ms = measureChord('mitral-stenosis-severe', 'a4c');
     assert.ok(ms.la.p50 <= 2.2 && ms.la.max <= 3.5, `Severe MS A4C LaWall must stay thin & uniform (was 12 mm), got p50=${ms.la.p50.toFixed(1)} max=${ms.la.max.toFixed(1)} mm`);

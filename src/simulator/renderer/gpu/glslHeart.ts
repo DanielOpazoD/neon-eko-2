@@ -595,6 +595,11 @@ bool classifyHeart(vec3 p0, out Sample s) {
     dMs = smax(dMs, -max(dEllR - wallT - 0.05, zAnn - 0.25 - z), 0.1);
     dFreeRa = smin(dFreeRa, dMs, 0.3);
     float zTvAnn = TV_CZ + TVZ + tvOff;
+    float raWallT = mix(RA_WALL_CM, RA_WALL_ANALYTIC_CM, LA_FREE_WALL_CURVE);
+    float hRaAnn = zTvAnn - z;
+    float raAnnT = clamp((hRaAnn - 0.08) / 0.27, 0.0, 1.0);
+    float raWallHere = raWallT + (RA_WALL_CM - raWallT) * (1.0 - raAnnT * raAnnT * (3.0 - 2.0 * raAnnT));
+    float raaWallT = mix(LAA_WALL_CM, RA_WALL_ANALYTIC_CM, LA_FREE_WALL_CURVE);
     float colX = LA_FREE_WALL_CURVE < 0.5 ? x : x + (freeX - x) * clamp((zTvAnn - z) / max(0.5, zTvAnn - czR), 0.0, 1.0);
     vec2 dOC = vec2(colX - TVS_CX, y - TVS_CY);
     float tvRingDist = length(dOC) - TVS_R / tvWarpScale(dOC);
@@ -633,7 +638,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
             if (dClip > raSleeve) raSleeve += antF * (dClip - raSleeve);
           }
         }
-        if (z >= zFloorEd || (effAnalytic && dFreeRa >= 0.22 && y <= TVS_CY - 0.5)) raSleeveWall = raSleeve;
+        if (z >= zFloorEd || (effAnalytic && dFreeRa >= raWallHere && y <= TVS_CY - 0.5)) raSleeveWall = raSleeve;
       }
     }
     float dFreeRaNoSleeve = dFreeRa;
@@ -679,29 +684,29 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float raSepTouchWall = LA_FREE_WALL_CURVE >= 0.5 && !effAnalytic && raSepTouch > 0.0 ? raSepTouch * 0.45 : raSepTouch;
     float dFlatRaWall = max(max(max(dMedRa / medGrad, ra.x - x), max(dCrossRa, raSepTouchWall)), rightVeinClear);
     if (LA_FREE_WALL_CURVE >= 0.5) {
-      if (dFlatRaWall < 0.22) raBody = min(raBody, dFlatRaWall);
-      if (dFreeRaNoSleeve < 0.22) raBody = min(raBody, dFreeRaNoSleeve);
+      if (dFlatRaWall < RA_WALL_CM) raBody = min(raBody, dFlatRaWall);
+      if (dFreeRaNoSleeve < RA_WALL_CM) raBody = min(raBody, dFreeRaNoSleeve);
     }
-    bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > zTopR - 0.45 && z < zBotR + 0.22 && dFlatRaWall < dFreeRaWall;
+    bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > zTopR - 0.45 && z < zBotR + raWallHere && dFlatRaWall < dFreeRaWall;
     float dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
-    float dRaWall = LA_FREE_WALL_CURVE >= 0.5 && dRaWallBase < 0.28 && dRaa >= 0.0 ? max(0.0, smin(dRaWallBase, dRaa, 0.22)) : dRaWallBase;
-    if (!inSeptum && dRaWall < 0.22 && (dFreeRaWall < 0.22 || d > raLaMin) && septumPlane < 0.0 && dSvc >= 0.0 && dIvc >= 0.0 && dCs >= 0.0 && dRaa >= 0.0) {
+    float dRaWall = LA_FREE_WALL_CURVE >= 0.5 && dRaWallBase < raWallHere + 0.04 && dRaa >= 0.0 ? max(0.0, smin(dRaWallBase, dRaa, 0.14)) : dRaWallBase;
+    if (!inSeptum && dRaWall < raWallHere && (dFreeRaWall < raWallHere || d > raLaMin) && septumPlane < 0.0 && dSvc >= 0.0 && dIvc >= 0.0 && dCs >= 0.0 && dRaa >= 0.0) {
       float sepS = clamp((dOC.x / max(1e-6, length(dOC)) - RA_VESTIBULE_SEPTAL_COS) / RA_VESTIBULE_SEPTAL_RAMP, 0.0, 1.0);
-      if (dFreeRaWall < 0.22 && z > czR && smin(dFreeRaWall, tvRingDist, 1e-3 + RA_VESTIBULE_UNION_CM * sepS) < 0.0 && d > raLaMin) {
-        setSample(s, T_BLOOD, dFreeRaWall - 0.22, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, z > TV_CZ + TVZ + tvOff ? S_RV_CAV : S_RA_CAV);
+      if (dFreeRaWall < raWallHere && z > czR && smin(dFreeRaWall, tvRingDist, 1e-3 + RA_VESTIBULE_UNION_CM * sepS) < 0.0 && d > raLaMin) {
+        setSample(s, T_BLOOD, dFreeRaWall - raWallHere, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, z > TV_CZ + TVZ + tvOff ? S_RV_CAV : S_RA_CAV);
         return true;
       }
       float rnx = flatRaWall ? (dMedRa / medGrad > dCrossRa ? 1.0 : 0.0) : (x - ra.x) / rar.x;
-      setSample(s, T_MYO, -min(dRaWall, 0.22 - dRaWall), vec3(rnx, (y - ra.y) / rar.y, (z - czR) / rzR), raWallMaterial(p, ra, freeX, boR, zTopR, zBotR), 0.0, S_RA_WALL);
+      setSample(s, T_MYO, -min(dRaWall, raWallHere - dRaWall), vec3(rnx, (y - ra.y) / rar.y, (z - czR) / rzR), raWallMaterial(p, ra, freeX, boR, zTopR, zBotR), 0.0, S_RA_WALL);
       return true;
     }
-    if (!inSeptum && z > czR - 0.22 && z <= zTvAnn && septumPlane < 0.0 && dSvc >= 0.0 && dIvc >= 0.0 && dCs >= 0.0 && dRaa >= 0.0 && d > raLaMin) {
+    if (!inSeptum && z > czR - raWallHere && z <= zTvAnn && septumPlane < 0.0 && dSvc >= 0.0 && dIvc >= 0.0 && dCs >= 0.0 && dRaa >= 0.0 && d > raLaMin) {
       if (dColumn < 0.0) {
         setSample(s, T_BLOOD, dColumn, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_RA_CAV);
         return true;
       }
-      if (dColumn < 0.22) {
-        setSample(s, T_MYO, -min(dColumn, 0.22 - dColumn), vec3(dOC, 0.0), raWallMaterial(p, ra, freeX, boR, zTopR, zBotR), 0.0, S_RA_WALL);
+      if (dColumn < raWallHere) {
+        setSample(s, T_MYO, -min(dColumn, raWallHere - dColumn), vec3(dOC, 0.0), raWallMaterial(p, ra, freeX, boR, zTopR, zBotR), 0.0, S_RA_WALL);
         return true;
       }
     }
@@ -712,9 +717,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
       setSample(s, T_BLOOD, dRaa, nRaa, p, 0.0, S_RAA);
       return true;
     }
-    if (dRaa < LAA_WALL_CM) {
+    if (dRaa < raaWallT) {
       vec3 nRaa = capsuleNormal(p, vec3(RAA_BX, RAA_BY, RAA_BZ), vec3(AV_CX, AV_CY, AV_CZ) + raaTipOff, vec3(0.0, 1.0, 0.0));
-      setSample(s, T_MYO, -min(dRaa, LAA_WALL_CM - dRaa), nRaa, p, 0.0, S_RA_WALL);
+      setSample(s, T_MYO, -min(dRaa, raaWallT - dRaa), nRaa, p, 0.0, S_RA_WALL);
       return true;
     }
     if (x <= xFace && x >= xFace - tIas && z < iasZMax && dCs >= 0.0 && ((LA_FREE_WALL_CURVE >= 0.5 && x < xRaFace + 0.15) || mouthLumen >= 0.0)) {
@@ -904,7 +909,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // the outer face of the free wall as the RV block draws it now (pericardium.ts)
     float dRvEpi = dCavRv - rvFreeWallNow(fw, CONTRACTION);
     float dLaEpi = laEpi;
-    float dRaEpi = min(min(min(raSleeve + mix(0.22, -0.22, LA_FREE_WALL_CURVE), raBody - 0.22), raaEpi), raColumn - 0.22); // the atrium's own wall (decision 378), and the vestibule's column (decision 379)
+    float dRaEpi = min(min(min(raSleeve + mix(RA_WALL_CM, -RA_WALL_CM, LA_FREE_WALL_CURVE), raBody - RA_WALL_CM), raaEpi), raColumn - RA_WALL_CM); // the atrium's own wall (decision 378), and the vestibule's column (decision 379)
     // the sac around the outflow tract and the trunk stays where the pericardium is anchored (decision 111)
     vec3 rvotA = vec3(RVOT_AX, RVOT_AY, RVOT_AZ);
     vec3 rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ);

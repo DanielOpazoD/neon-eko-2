@@ -29,6 +29,9 @@ export const PA_ANTERIOR_FAT_CM = 1.0;
 export const LA_WALL_CM = 0.25;
 /** Physiological adult left atrial free wall thickness (cm) for analytic hearts (1.6 mm; Rodero CT keeps LA_WALL_CM). */
 export const LA_WALL_ANALYTIC_CM = 0.16;
+export const RA_WALL_CM = 0.22;
+/** Physiological adult right atrial free wall thickness (cm) for analytic hearts (1.6 mm; Rodero CT keeps RA_WALL_CM). */
+export const RA_WALL_ANALYTIC_CM = 0.16;
 export const LAA_WALL_CM = 0.18;
 /** Thickness (cm) of the pericardium the sac draws outside the epicardium. */
 export const PERICARDIUM_CM = 0.12;
@@ -492,10 +495,10 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
   // largest size laid 8-10 cm³ of fat over its free walls, a layer 4 mm thick at the median and up to 1.6 cm, that the
   // subcostal view showed as a band around the atrium
   const dRaEpi = Math.min(
-    m.atrialVolumeReference ? raSleeve + 0.22 : raSleeve - 0.22, // the lengthened atrium over the vacated base (decision 133)
-    raBody - 0.22, // the outer face of its body's wall, with the lateral wall over the tricuspid hinge (decision 367)
+    m.atrialVolumeReference ? raSleeve + RA_WALL_CM : raSleeve - RA_WALL_CM, // the lengthened atrium over the vacated base (decision 133)
+    raBody - RA_WALL_CM, // the outer face of its body's wall, with the lateral wall over the tricuspid hinge (decision 367)
     c.raaEpi, // and its appendage (decision 323)
-    c.raColumn - 0.22, // and the vestibule's column over the ring (decision 379)
+    c.raColumn - RA_WALL_CM, // and the vestibule's column over the ring (decision 379)
   );
   const dRvotEpi = rvotEpiDistance(A, fw, x, y, z);
   const dPaEpi = pulmonaryTrunkEpiDistance(A, x, y, z);
