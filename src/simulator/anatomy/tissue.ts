@@ -39,7 +39,9 @@ export const TISSUE_PROPS: Record<number, TissueProps> = {
   [Tissue.Blood]: { reflect: 0.0126, specular: 0, attenuation: 0.18, grain: 7, name: 'blood' },
   [Tissue.Myocardium]: {
     reflect: 0.21,
-    specular: 0.12,
+    // Closer to physical blood–myocardium impedance contrast (echoOverLung ≈ 0.022), eliminating
+    // artificial double-rail wireframe highlights on curved walls while retaining natural endocardial definition.
+    specular: 0.05,
     attenuation: 0.9,
     grain: 6.5,
     name: 'myocardium',

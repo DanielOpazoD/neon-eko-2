@@ -62,6 +62,24 @@ export function myoHelixGain(dphi: number, dz: number, u: number): number {
   return MYO_ANISO_FLOOR + (1 - MYO_ANISO_FLOOR) * (1 - c * c);
 }
 /**
+ * Circumferential-grazing laminar myocardial sheetlet dropout (PSAX 3 & 9 o'clock, subcostal tangential walls):
+ * pure 1D Streeter helix (+60° endo -> 0° mid -> -60° epi) gives a 5.25x U-shaped bright-rim/black-core trough
+ * when the beam runs tangentially around the LV ring (|dphi| -> 1, dz -> 0). Transmural sheetlet dispersion and
+ * tangential wall grazing soften the entire wall uniformly (`dphi⁴` gate leaves PLAX, PSAX 12/6, and apical views
+ * where |dphi| -> 0 untouched).
+ */
+export const MYO_CIRC_GRAZE_BLEND = 0.78;
+export const MYO_CIRC_GRAZE_TARGET = 0.36;
+export function lvCircumferentialDropout(gMyo: number, dphi: number): number {
+  if (!(gMyo >= 0)) return 0;
+  const a = Math.abs(dphi);
+  if (!(a >= 0)) return gMyo;
+  const c = a < 1 ? a : 1;
+  const d2 = c * c;
+  const blend = MYO_CIRC_GRAZE_BLEND * d2 * d2;
+  return gMyo + (MYO_CIRC_GRAZE_TARGET - gMyo) * blend;
+}
+/**
  * Angular gain of a papillary muscle (decision 265): its fibres run along the muscle, from the ventricular wall to the
  * chordae, roughly along the long axis (heart-frame z), so `dz` (the beam's component along it) sets the response —
  * across the fibres in the short axes, along them from the apex. Until then the muscles took the surface-normal
@@ -223,6 +241,16 @@ export const IAS_WALL_OBLIQUE = 1.15;
 export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
 // Smooth leaflets lose more of their distributed return at grazing incidence.
 export const LEAFLET_DIFFUSE_FLOOR = 0.48;
+// Layered fibrous pericardial sac & hemidiaphragm lose diffuse backscatter when grazed parallel to the beam
+// (apical lateral walls, PSAX 3/9 o'clock, subcostal oblique sac) while keeping perpendicular posterior pericardium crisp.
+export const PERI_DIFFUSE_FLOOR = 0.3;
+// Extracardiac fibromuscular hemidiaphragm (tendon + striated muscle against liver/fat) has softer backscatter and
+// specular reflection than the dense cardiac fibrous annulus or lung pleura, preventing bright left-flank PSAX sticks.
+export const DIAPHRAGM_DIFFUSE_SCALE = 0.52;
+export const DIAPHRAGM_SPECULAR = 0.22;
+// Chordae tendineae are longitudinally aligned collagen cylinders: strong backscatter perpendicular to the beam (PLAX)
+// and moderated backscatter when grazed axially in apical views (preventing bright mid-cavity dot artifacts).
+export const CHORD_DIFFUSE_FLOOR = 0.42;
 // Open aortic cusps lie nearly parallel to the apical beam (A3C/A5C systole) where coherent
 // specular reflection vanishes; their fibrous bellies retain diffuse return at grazing incidence.
 export const AV_GRAZING_DIFFUSE_BOOST = 2.0;
@@ -1243,6 +1271,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   MYO_ANISO_RADIAL_EPS,
   MYO_HELIX_ENDO_DEG,
   MYO_HELIX_EPI_DEG,
+  MYO_CIRC_GRAZE_BLEND,
+  MYO_CIRC_GRAZE_TARGET,
   HETERO_FREQ,
   HETERO_DB_MYO,
   HETERO_DB_LV_MYO,
@@ -1282,6 +1312,10 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   IAS_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
+  PERI_DIFFUSE_FLOOR,
+  DIAPHRAGM_DIFFUSE_SCALE,
+  DIAPHRAGM_SPECULAR,
+  CHORD_DIFFUSE_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
   AV_CLOSED_GRAZING_FLOOR,
   MV_GRAZING_DIFFUSE_BOOST,

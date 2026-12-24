@@ -95,14 +95,22 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   if (tissue == T_BLOOD && HARM > 0.5) sigma *= BLOOD_HARMONIC_SIGMA;
   if (tissue == T_MYO) {
     if ((structure >= S_LV_SEPT && structure <= S_LV_APEX) || structure == S_RV_WALL) {
+      bool isLvCompact = structure >= S_LV_SEPT && structure <= S_LV_APEX;
       float rr = length(m.xy);
       float trm = transmural >= 0.0 ? transmural : 0.5;
       float dphi = rr > MYO_ANISO_RADIAL_EPS ? dot(dirH.xy, vec2(-m.y, m.x)) / rr : 0.0;
       float gMyo = myoHelixGain(dphi, dirH.z, trm);
+      if (isLvCompact) gMyo = lvCircumferentialDropout(gMyo, dphi);
       if (sc > 0.0) {
         float dphiP = rr > MYO_ANISO_RADIAL_EPS ? dot(dirHP.xy, vec2(-m.y, m.x)) / rr : 0.0;
         float dphiM = rr > MYO_ANISO_RADIAL_EPS ? dot(dirHM.xy, vec2(-m.y, m.x)) / rr : 0.0;
-        gMyo = 0.5 * gMyo + 0.25 * myoHelixGain(dphiP, dirHP.z, trm) + 0.25 * myoHelixGain(dphiM, dirHM.z, trm);
+        float gMyoP = myoHelixGain(dphiP, dirHP.z, trm);
+        float gMyoM = myoHelixGain(dphiM, dirHM.z, trm);
+        if (isLvCompact) {
+          gMyoP = lvCircumferentialDropout(gMyoP, dphiP);
+          gMyoM = lvCircumferentialDropout(gMyoM, dphiM);
+        }
+        gMyo = 0.5 * gMyo + 0.25 * gMyoP + 0.25 * gMyoM;
       }
       if (structure == S_LV_SEPT && transmural > 0.5)
         gMyo += (RIGHT_WALL_DIFFUSE - gMyo) * RV_SEPTAL_DIFFUSE_SHARE * smoothstep(0.5, RV_SEPTAL_DIFFUSE_DEPTH, transmural);
@@ -172,6 +180,17 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     if (uElevK == 0.0) {
       sigma *= 1.0 + IAS_WALL_OBLIQUE * grazing * grazing;
     }
+  }
+  if (tissue == T_PERI) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    sigma *= PERI_DIFFUSE_FLOOR + (1.0 - PERI_DIFFUSE_FLOOR) * incidence;
+  } else if (!inHeart && structure == S_DIAPH) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1.0 - PERI_DIFFUSE_FLOOR) * incidence);
+    props.y = DIAPHRAGM_SPECULAR;
+  } else if (inHeart && tissue == T_CHORDAE) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    sigma *= CHORD_DIFFUSE_FLOOR + (1.0 - CHORD_DIFFUSE_FLOOR) * incidence;
   }
   bool isLvMyo = tissue == T_MYO && structure >= S_LV_SEPT && structure <= S_LV_APEX;
   float het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? lvMyoHeteroDb(MYO_IB) : heteroDb(tissue);

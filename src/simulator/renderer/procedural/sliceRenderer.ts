@@ -99,6 +99,10 @@ import {
   IAS_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
+  PERI_DIFFUSE_FLOOR,
+  DIAPHRAGM_DIFFUSE_SCALE,
+  DIAPHRAGM_SPECULAR,
+  CHORD_DIFFUSE_FLOOR,
   AV_CLOSED_GRAZING_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
   MV_GRAZING_DIFFUSE_BOOST,
@@ -119,6 +123,7 @@ import {
   myoCvibGain,
   myoDisarrayGain,
   myoHelixGain,
+  lvCircumferentialDropout,
   rvSeptalDiffuseGain,
   RV_CROSS_FIBRE_POWER,
   papillaryFibreGain,
@@ -776,10 +781,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
           ((s.structure >= Structure.LvWallSeptal && s.structure <= Structure.LvApex) ||
             s.structure === Structure.RvWall)
         ) {
+          const isLvCompact = s.structure >= Structure.LvWallSeptal && s.structure <= Structure.LvApex;
           const rr = Math.sqrt(s.mx * s.mx + s.my * s.my);
           const trm = s.transmural >= 0 ? s.transmural : 0.5;
           const dphi = rr > MYO_ANISO_RADIAL_EPS ? (dhy * s.mx - dhx * s.my) / rr : 0;
           let gMyo = myoHelixGain(dphi, dhz, trm);
+          if (isLvCompact) gMyo = lvCircumferentialDropout(gMyo, dphi);
           if (s.structure === Structure.LvWallSeptal && s.transmural > 0.5)
             gMyo = rvSeptalDiffuseGain(gMyo, s.transmural);
           if (s.structure === Structure.RvWall) {
@@ -852,6 +859,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
       } else if (inHeart && s.structure === Structure.InteratrialSeptum) {
         const grazing = Math.max(0, 1 - nd * nd);
         sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
+      }
+      if (tissue === Tissue.Pericardium) {
+        sigma *= PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * (nd * nd);
+      } else if (!inHeart && s.structure === Structure.Diaphragm) {
+        sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * (nd * nd));
+        reflection = DIAPHRAGM_SPECULAR;
+      } else if (inHeart && tissue === Tissue.Chordae) {
+        sigma *= CHORD_DIFFUSE_FLOOR + (1 - CHORD_DIFFUSE_FLOOR) * (nd * nd);
       }
       const isLvMyo =
         tissue === Tissue.Myocardium &&
@@ -1362,17 +1377,22 @@ export class ProceduralSliceRenderer implements RendererBackend {
           ((q.structure >= Structure.LvWallSeptal && q.structure <= Structure.LvApex) ||
             q.structure === Structure.RvWall)
         ) {
+          const isLvCompact = q.structure >= Structure.LvWallSeptal && q.structure <= Structure.LvApex;
           const rr = Math.sqrt(q.mx * q.mx + q.my * q.my);
           const trm = q.transmural >= 0 ? q.transmural : 0.5;
           const dphi = rr > MYO_ANISO_RADIAL_EPS ? (dhy * q.mx - dhx * q.my) / rr : 0;
           let gMyo = myoHelixGain(dphi, dhz, trm);
+          if (isLvCompact) gMyo = lvCircumferentialDropout(gMyo, dphi);
           if (sc > 0) {
             const dphiP = rr > MYO_ANISO_RADIAL_EPS ? (dhyP * q.mx - dhxP * q.my) / rr : 0;
             const dphiM = rr > MYO_ANISO_RADIAL_EPS ? (dhyM * q.mx - dhxM * q.my) / rr : 0;
-            gMyo =
-              0.5 * gMyo +
-              0.25 * myoHelixGain(dphiP, dhzP, trm) +
-              0.25 * myoHelixGain(dphiM, dhzM, trm);
+            let gMyoP = myoHelixGain(dphiP, dhzP, trm);
+            let gMyoM = myoHelixGain(dphiM, dhzM, trm);
+            if (isLvCompact) {
+              gMyoP = lvCircumferentialDropout(gMyoP, dphiP);
+              gMyoM = lvCircumferentialDropout(gMyoM, dphiM);
+            }
+            gMyo = 0.5 * gMyo + 0.25 * gMyoP + 0.25 * gMyoM;
           }
           if (q.structure === Structure.LvWallSeptal && q.transmural > 0.5)
             gMyo = rvSeptalDiffuseGain(gMyo, q.transmural);
@@ -1463,6 +1483,17 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         const grazing = Math.max(0, 1 - incidence);
         if (centralPlane) sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
+      }
+      if (q.tissue === Tissue.Pericardium) {
+        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        sigma *= PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * incidence;
+      } else if (!inH && q.structure === Structure.Diaphragm) {
+        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * incidence);
+        reflection = DIAPHRAGM_SPECULAR;
+      } else if (cardiacB && q.tissue === Tissue.Chordae) {
+        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        sigma *= CHORD_DIFFUSE_FLOOR + (1 - CHORD_DIFFUSE_FLOOR) * incidence;
       }
       const isLvMyo =
         q.tissue === Tissue.Myocardium &&
