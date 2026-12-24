@@ -26,7 +26,7 @@ import { findLvotGateFromPolar } from '@/simulator/measurements/autoLvotGate';
 import { tapseCine } from '@/simulator/measurements/tapseCine';
 import { mitralGateInterference } from '@/simulator/measurements/mitralGateFlow';
 import { mitralCwCursor } from '@/simulator/measurements/mitralCwCursor';
-import { aimTrWindow, trCursorInPlane } from '@/simulator/measurements/tricuspidWindow';
+import { aimTrWindow, focusTrCw, trCursorInPlane } from '@/simulator/measurements/tricuspidWindow';
 import { findDopplerTargetFromPolar, lvotDopplerTarget } from '@/simulator/measurements/autoDopplerTarget';
 import { computeAutoOpt, computeAutoOptOverBeat } from '@/simulator/renderer/postprocess/autoOpt';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
@@ -394,6 +394,26 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         });
       } else {
         control = focusAnalyticRightVentricle(control, ctx.heart, ctx.thorax, ctx.tables);
+      }
+    }
+    if (req.focus === 'tr-cw' && (view.id === 'a4c' || view.id === 'rv-focused')) {
+      const frame = ctx.displayedFrame ?? ctx.cine.newest;
+      if (!frame) return null;
+      return { kind: 'canonicalControl', ...focusTrCw(frame, control) };
+    }
+    if (!req.focus && !rodero && (view.id === 'a4c' || view.id === 'rv-focused')) {
+      const frame = ctx.displayedFrame ?? ctx.cine.newest;
+      if (frame) {
+        const focused = focusTrCw(frame, control);
+        return {
+          kind: 'canonicalControl',
+          control,
+          trCw: {
+            control: focused.control,
+            cursorThetaRad: focused.cursorThetaRad,
+            gateDepthCm: focused.gateDepthCm,
+          },
+        };
       }
     }
     if ((view.id === 'rv-focused' && req.focus === 'ra') || (view.id === 'subcostal-4c' && rodero)) {

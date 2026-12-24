@@ -1,4 +1,4 @@
-import { add, distance, dot, normalize, scale, sub, v3 } from '@/core/vec3';
+import { add, cross, distance, dot, normalize, radToDeg, scale, sub, v3 } from '@/core/vec3';
 import { classifyHeart } from '@/simulator/anatomy/classify';
 import { heartDirToTorso, heartToTorso } from '@/simulator/anatomy/heartFrame';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
@@ -153,4 +153,114 @@ export function aimTrWindow(frame: CineFrame, window: TrWindow): TrWindowAim {
     }
   const control = controlAimingAt(thorax, best.u, best.v, jet.position, lateral, base.pressure);
   return { control, depthCm: distance(poseFromControl(thorax, control).position, jet.position) };
+}
+
+/**
+ * Intercostal apical slide for continuous-wave tricuspid regurgitation alignment (`IT / PSVD`):
+ * slides smoothly within the clean apical window from a canonical A4C or RV-focused pose to bring
+ * the CW ray along the systolic TR jet within ASE's 20° threshold while guarding the surrounding
+ * four-chamber / RV-focused sector against rib/lung shadows.
+ */
+export function focusTrCw(
+  frame: CineFrame,
+  canonical: ProbeControl,
+): { control: ProbeControl; minDepthCm: number; cursorThetaRad: number; gateDepthCm: number } {
+  const { heart, thorax } = frame.scene;
+  const jet = systolicTrColour(frame);
+  const target = jet.position;
+  const axis = jet.direction;
+  const baseBeam = beamFrameFromPose(poseFromControl(thorax, canonical));
+  if (!jet.seen) {
+    const off0 = sub(target, baseBeam.origin);
+    return {
+      control: canonical,
+      minDepthCm: distance(baseBeam.origin, target) + 3,
+      cursorThetaRad: Math.atan2(dot(off0, baseBeam.lateral), dot(off0, baseBeam.forward)),
+      gateDepthCm: distance(target, baseBeam.origin),
+    };
+  }
+  const centre = add(baseBeam.origin, scale(baseBeam.forward, distance(baseBeam.origin, target)));
+  const apex = heartToTorso(heart.frame, { x: 0, y: 0, z: heart.lv.lengthCm });
+  const nearby = [
+    add(target, scale(baseBeam.lateral, -0.75)),
+    add(target, scale(baseBeam.lateral, 0.75)),
+    centre,
+    apex,
+  ];
+
+  let bestCost = Infinity;
+  let bestSkin = { u: canonical.u, v: canonical.v };
+  const evaluate = (u: number, v: number): void => {
+    const skin = clampToIntercostal(thorax, u, v, 0.15);
+    if (windowFromSkin(skin.u, skin.v) !== 'apical' || Math.abs(skin.u) > 14.5) return;
+    const origin = poseFromControl(thorax, { ...canonical, ...skin }).position;
+    const ray = normalize(sub(target, origin));
+    const ang = radToDeg(Math.acos(Math.min(1, Math.abs(dot(ray, axis)))));
+    const plane = radToDeg(Math.asin(Math.min(1, Math.abs(dot(ray, baseBeam.normal)))));
+    const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
+    const foreshortening = Math.abs(dot(sub(apex, origin), normal));
+    const dist = distance(baseBeam.origin, origin);
+    const cost =
+      6.0 * Math.max(0, ang - 17.5) +
+      0.25 * ang +
+      0.3 * plane +
+      0.85 * dist +
+      0.7 * foreshortening;
+    if (cost >= bestCost) return;
+    const transmission = (p: typeof target) =>
+      relativeEchoAmplitude(frame.scene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
+        distance(origin, p),
+      );
+    const echo = transmission(target);
+    if (echo < 0.65) return;
+    const shadow = nearby.reduce((sum, p) => sum + Math.max(0, 0.72 - transmission(p)), 0);
+    const total = cost + 32 * Math.max(0, 0.85 - echo) + 12 * shadow;
+    if (total < bestCost) {
+      bestCost = total;
+      bestSkin = skin;
+    }
+  };
+  for (let i = -9; i <= 7; i++) {
+    for (let j = -8; j <= 5; j++) {
+      evaluate(canonical.u + i * 0.5, canonical.v + j * 0.5);
+    }
+  }
+  const coarseU = bestSkin.u;
+  const coarseV = bestSkin.v;
+  for (let i = -2; i <= 2; i++) {
+    for (let j = -2; j <= 2; j++) {
+      evaluate(coarseU + i * 0.25, coarseV + j * 0.25);
+    }
+  }
+  if (!Number.isFinite(bestCost)) {
+    const off0 = sub(target, baseBeam.origin);
+    return {
+      control: canonical,
+      minDepthCm: distance(baseBeam.origin, target) + 3,
+      cursorThetaRad: Math.atan2(dot(off0, baseBeam.lateral), dot(off0, baseBeam.forward)),
+      gateDepthCm: distance(target, baseBeam.origin),
+    };
+  }
+  const origin = poseFromControl(thorax, { ...canonical, ...bestSkin }).position;
+  const ray = normalize(sub(target, origin));
+  const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
+  const d = sub(centre, origin);
+  const forward = normalize(sub(d, scale(normal, dot(d, normal))));
+  const right = normalize(cross(normal, forward));
+  const control = controlAimingAt(
+    thorax,
+    bestSkin.u,
+    bestSkin.v,
+    add(origin, scale(forward, 12)),
+    right,
+    canonical.pressure,
+  );
+  const bf = beamFrameFromPose(poseFromControl(thorax, control));
+  const off = sub(target, bf.origin);
+  return {
+    control,
+    minDepthCm: distance(origin, target) + 3,
+    cursorThetaRad: Math.atan2(dot(off, bf.lateral), dot(off, bf.forward)),
+    gateDepthCm: distance(target, bf.origin),
+  };
 }

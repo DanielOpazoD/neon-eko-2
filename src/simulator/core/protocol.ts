@@ -367,7 +367,7 @@ export type SimRequest =
   | { kind: 'autoStripScale'; target: ScaleTarget; hprf?: boolean }
   | { kind: 'autoTrace'; x0: number; x1: number; outflow?: SpectralTraceTarget }
   /** The probe control that reaches a canonical view from the window, computed on the worker's own models (B7). */
-  | { kind: 'canonicalControl'; viewId: string; focus?: 'ra' | 'la' | 'mr' | 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw' | 'av-cw' | 'rvot-pw' }
+  | { kind: 'canonicalControl'; viewId: string; focus?: 'ra' | 'la' | 'mr' | 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw' | 'av-cw' | 'rvot-pw' | 'tr-cw' }
   | { kind: 'lvotSurvey'; view: LvotView }
   | { kind: 'trWindow'; window: TrWindow }
   /** What the model holds at one point of the displayed frame — polar in the image, or a torso point of the 3D
@@ -419,7 +419,14 @@ export type SimResponse =
       x0: number;
       pixelsPerColumn: number;
     }
-  | { kind: 'canonicalControl'; control: ProbeControl; minDepthCm?: number }
+  | {
+      kind: 'canonicalControl';
+      control: ProbeControl;
+      minDepthCm?: number;
+      cursorThetaRad?: number;
+      gateDepthCm?: number;
+      trCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
+    }
   | { kind: 'lvotSurvey'; aim: LvotSurveyAim }
   | { kind: 'trWindow'; aim: TrWindowAim }
   | { kind: 'probePoint'; point: ProbePointInfo }

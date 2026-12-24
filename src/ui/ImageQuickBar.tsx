@@ -44,7 +44,7 @@ type ImageQuickBarState = Pick<
   Partial<
     Pick<
       ReturnType<typeof useSimStore.getState>,
-      'mode' | 'presetAnim' | 'probe' | 'setCursor' | 'targetViewId'
+      'mode' | 'presetAnim' | 'probe' | 'selectA4cCwValve' | 'setCursor' | 'targetViewId' | 'trCwPreset'
     >
   > & {
     activeViewId?: string | null;
@@ -71,6 +71,7 @@ export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
       mode: st.mode,
       presetAnim: st.presetAnim,
       probe: st.probe,
+      selectA4cCwValve: st.selectA4cCwValve,
       setAnatomicalMmode: st.setAnatomicalMmode,
       setColor: st.setColor,
       setCursor: st.setCursor,
@@ -79,6 +80,7 @@ export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
       settings: st.settings,
       spectral: st.spectral,
       targetViewId: st.targetViewId,
+      trCwPreset: st.trCwPreset,
     })),
   );
   const hudViewId = useHudStore((h) => h.hud?.view?.bestViewId ?? null);
@@ -164,7 +166,10 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
     const showA4cTdiToggle =
       mod === 'tdi' && s.mode !== 'exam' && viewId === 'a4c' && typeof s.setCursor === 'function';
     const showA4cCwToggle =
-      mod === 'cw' && s.mode !== 'exam' && viewId === 'a4c' && typeof s.setCursor === 'function';
+      mod === 'cw' &&
+      s.mode !== 'exam' &&
+      (viewId === 'a4c' || s.trCwPreset?.viewId === 'a4c') &&
+      (typeof s.selectA4cCwValve === 'function' || typeof s.setCursor === 'function');
     const steerDeg = s.probe ? inPlaneSteerDeg(s.presetAnim ? s.presetAnim.to : s.probe) : 0;
     const tdiSide = showA4cTdiToggle ? activeA4cTdiSide(s.cursorThetaRad, steerDeg) : null;
     const cwValve = showA4cCwToggle ? activeA4cCwValve(s.cursorThetaRad, steerDeg) : null;
@@ -179,6 +184,10 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
       s.setCursor(cur.cursorThetaRad, cur.gateDepthCm);
     };
     const jumpA4cCw = (valve: 'mitral' | 'tricuspid') => {
+      if (s.selectA4cCwValve) {
+        s.selectA4cCwValve(valve);
+        return;
+      }
       if (!s.setCursor) return;
       const cur = a4cCwValveCursor(
         valve,
