@@ -166,10 +166,9 @@ function buildMrWallFrame(
     start += 0.15;
   const hit = wallExit(blood, ox, oy, oz, dir.x, dir.y, dir.z, start, 5.8);
   if (hit === null || hit < 0.6 || hit > 5.7) return null;
-  const atlas = p.anatomy?.leftAtrialCentre;
-  let cx = atlas?.[0] ?? la.x,
-    cy = atlas?.[1] ?? la.y,
-    cz = atlas?.[2] ?? (zTop + zBottom) / 2;
+  let cx = la.x,
+    cy = la.y,
+    cz = (zTop + zBottom) / 2;
   if (!blood(cx, cy, cz)) {
     const inner = (start + hit) / 2;
     cx = ox + inner * dir.x;
@@ -391,23 +390,23 @@ export function mrWallJetCentre(
   };
 }
 
-const orifices = new WeakMap<HeartPose, { anatomy: FlowFieldParams['anatomy']; point: Vec3 }>();
+const orifices = new WeakMap<HeartPose, Vec3>();
 
-/** Midpoint of the facing A2/P2 free edges in the displayed anatomy, in the flow sampler's unswung coordinates. */
-export function mitralRegurgitantOrigin(p: FlowFieldParams, hp: HeartPose): Vec3 {
+/** Midpoint of the facing A2/P2 free edges in the analytic anatomy, in the flow sampler's unswung coordinates. */
+export function mitralRegurgitantOrigin(_p: FlowFieldParams, hp: HeartPose): Vec3 {
   const cached = orifices.get(hp);
-  if (cached && cached.anatomy === p.anatomy) return cached.point;
+  if (cached) return cached;
   const tips = ([0, 1] as const).map((l) => {
     const point: [number, number, number] = [0, 0, 0];
     mitralFreeEdge(hp.valves.mitral, l, 0, point);
     point[0] += hp.swingX;
-    return p.anatomy?.mitralImagingPoint(hp, point) ?? point;
+    return point;
   });
   const a = tips[0]!,
     b = tips[1]!;
   const samBlend = hp.valves.mitral.samBlend;
   let point: Vec3;
-  if (samBlend > 0 && !p.anatomy) {
+  if (samBlend > 0) {
     // During SAM, the anterior leaflet tip swings anteriorly/apically into the LVOT while the
     // posterior coaptation leak stays anchored near the posterior leaflet tip / annular plane.
     const samW = Math.min(1, samBlend);
@@ -425,7 +424,7 @@ export function mitralRegurgitantOrigin(p: FlowFieldParams, hp: HeartPose): Vec3
       z: (a[2] + b[2]) * 0.5,
     };
   }
-  orifices.set(hp, { anatomy: p.anatomy, point });
+  orifices.set(hp, point);
   return point;
 }
 
@@ -440,18 +439,15 @@ export function aorticRegurgitantFrame(flow: FlowFieldParams, pose: HeartPose): 
   const cached = aorticTips.get(pose);
   if (cached?.flow === flow) return cached.frame;
   const t = aorticCuspTip(pose.valves.aortic, pose.valves.root, 0).t;
-  let frame: AorticFlowFrame | null;
-  if (flow.anatomy?.aorticTipFrame) {
-    const native = flow.anatomy.aorticTipFrame(pose, t);
-    frame = native && { centre: { ...native.centre, x: native.centre.x - pose.swingX }, axis: native.axis };
-  } else {
-    const axis = flow.avAxis;
-    frame = { axis, centre: {
+  const axis = flow.avAxis;
+  const frame: AorticFlowFrame = {
+    axis,
+    centre: {
       x: flow.avCenter.x + t * axis.x,
       y: flow.avCenter.y + t * axis.y,
       z: flow.avCenter.z + ROOT_EXCURSION * pose.zAnn + t * axis.z,
-    } };
-  }
+    },
+  };
   aorticTips.set(pose, { flow, frame });
   return frame;
 }

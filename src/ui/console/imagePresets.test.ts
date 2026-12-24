@@ -5,7 +5,7 @@ import { buildCaseModels } from '@/simulator/anatomy/caseModels';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { BMODE_IMAGE_PRESETS, type BmodePresetId, type BmodePresetPatch } from './imagePresets';
 
 const LV_WALL = new Set<number>([
@@ -47,7 +47,7 @@ interface Shown {
 function render(patch: BmodePresetPatch): Shown {
   const caseDef = loadCaseById('normal-excellent-window');
   const models = buildCaseModels(caseDef, baseInput().patient);
-  const inp = baseInput({ probe: controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null) });
+  const inp = baseInput({ probe: canonicalControl(getViewTarget('a4c'), models.heart, models.thorax) });
   inp.settings = { ...inp.settings, ...patch };
   const core = new SimulatorCore(caseDef, inp);
   for (let k = 0; k < 6; k++) core.step(1 / 30);

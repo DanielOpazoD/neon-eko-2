@@ -124,7 +124,7 @@ for (const { id, views } of cohorts) for (const formation of ['lattice', 'cole']
     if (requested.size && !requested.has(key)) continue;
     const c = loadCaseById(id);
     const input = baseInput({ modality: '2d', anatomy: 'analytic', quality: 'low', rendererBackend: 'procedural', imageFormation: formation, display, needStructure: true });
-    const core = new SimulatorCore(c, input, { fetchAsset: async (path) => Uint8Array.from(await readFile(join('public', path))).buffer });
+    const core = new SimulatorCore(c, input);
     try {
       await core.coleReady();
       const control = core.request({ kind: 'canonicalControl', viewId: view });

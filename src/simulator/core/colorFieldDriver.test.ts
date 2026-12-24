@@ -9,7 +9,7 @@ import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowFi
 import type { Webgl2Renderer } from '@/simulator/renderer/gpu/webgl2Renderer';
 import { encodeTransmission } from '@/simulator/renderer/transmissionCode';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { baseInput } from './baseInput';
 import type { CineBuffer, CineFrame } from './cineBuffer';
 import { ColorFieldDriver, type ColorUpdateContext } from './colorFieldDriver';
@@ -20,7 +20,7 @@ import { SimulatorCore } from './simulatorCore';
 function apicalColourInput(caseOrId: string | CaseDefinition): SimInput {
   const caseDef = typeof caseOrId === 'string' ? loadCaseById(caseOrId) : caseOrId;
   const models = buildCaseModels(caseDef, baseInput().patient);
-  const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+  const probe = canonicalControl(getViewTarget('a4c'), models.heart, models.thorax);
   return baseInput({ modality: 'color', probe });
 }
 

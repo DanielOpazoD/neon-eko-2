@@ -1,28 +1,21 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { add, dot, scale, v3 } from '@/core/vec3';
+import { add, dot, scale } from '@/core/vec3';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { frameBus } from '@/app/frameBus';
 import { useSimStore } from '@/app/store';
 import { spectralCursorForView } from '@/app/store/acquisitionSlice';
 import type { SimRequest } from '@/simulator/core/protocol';
-import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { aha17FromCode } from './lvSegments';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
-import { selectCt4dAssetId } from './ct4dManifest';
 import { classifyHeart, computeHeartPose, torsoToHeart } from './heartModel';
-import { loadCt4dVolume, type AssetFetcher } from './roderoAsset';
 import { sceneClassifier } from './sceneClassifier';
 import { makeSample, Structure } from './tissue';
-import { volumeHeart } from './volumeHeart';
 
-const fsFetch: AssetFetcher = async (rel) =>
-  Uint8Array.from(await readFile(new URL('../../../public/' + rel, import.meta.url))).buffer;
-
-describe('R81 · Structure fidelity: clean A3C (no basal RV J-hook), full A5C LA, clean PSAX-AV & 4D SC4C', () => {
+describe('R81 · Structure fidelity: clean A3C (no basal RV J-hook), full A5C LA & clean PSAX-AV', () => {
   it('eliminates the phantom basal RV blade below z=-0.75 in A3C, clears A3C right-margin RV via -6° steer, and preserves PLAX RVOT', () => {
     const def = loadCaseById('normal-excellent-window');
     const { heart, thorax, tables } = buildCaseModels(def, REST_PATIENT);
@@ -197,7 +190,7 @@ describe('R81 · Structure fidelity: clean A3C (no basal RV J-hook), full A5C LA
     }
   });
 
-  it('removes the floating 7 o-clock IAS tail in PSAX-AV and frames all 4 chambers in TC 4D Subcostal-4C and A5C', async () => {
+  it('removes the floating 7 o-clock IAS tail in PSAX-AV', () => {
     const def = loadCaseById('normal-excellent-window');
     const { heart, thorax, tables } = buildCaseModels(def, REST_PATIENT);
     const ed = computeHeartPose(heart, cycleStateAt(tables, 0.0));
@@ -219,67 +212,9 @@ describe('R81 · Structure fidelity: clean A3C (no basal RV J-hook), full A5C LA
       if (!rowHasRa) deepFloatingIas += rowIas;
     }
     assert.equal(deepFloatingIas, 0, `Expected 0 floating IAS tail samples past RA in PSAX-AV, got ${deepFloatingIas}`);
-
-    // 2. TC 4D Subcostal-4C & A5C framing on Mesh 17 (normal) and Mesh 04 (HFpEF LVH)
-    for (const cid of ['normal-excellent-window', 'hfpef-concentric-lvh'] as const) {
-      const cDef = loadCaseById(cid);
-      const cMod = buildCaseModels(cDef, REST_PATIENT);
-      const cEd = computeHeartPose(cMod.heart, cycleStateAt(cMod.tables, 0.0));
-      const cEs = computeHeartPose(cMod.heart, cycleStateAt(cMod.tables, 0.35));
-      const vol = await loadCt4dVolume(fsFetch, selectCt4dAssetId(cMod.heart.anatomy));
-      const vh = volumeHeart(vol, cMod.heart, cEd, { remodelLv: true });
-      const cls4dEs = sceneClassifier({
-        heart: cMod.heart,
-        thorax: cMod.thorax,
-        heartPose: cEs,
-        heartClassifier: vh.classifier({ apparatus: cEs, motion: { pose: cEs, endDiastole: cEd } }),
-      });
-
-      const scBm = beamFrameFromPose(poseFromControl(cMod.thorax, canonicalControl(getViewTarget('subcostal-4c'), cMod.heart, cMod.thorax, vh)), 1);
-      let lv = 0,
-        rv = 0,
-        la = 0,
-        ra = 0;
-      for (let li = 0; li < 55; li++) {
-        const th = -0.7 + (li / 54) * 1.4;
-        for (let ri = 10; ri < 100; ri++) {
-          const r = (ri / 100) * 20;
-          const pT = add(scBm.origin, add(scale(scBm.forward, r * Math.cos(th)), scale(scBm.lateral, r * Math.sin(th))));
-          cls4dEs(pT.x, pT.y, pT.z, q);
-          if (q.structure === Structure.LvCavity) lv++;
-          else if (q.structure === Structure.RvCavity) rv++;
-          else if (q.structure === Structure.LaCavity) la++;
-          else if (q.structure === Structure.RaCavity) ra++;
-        }
-      }
-      const minRv = cid === 'normal-excellent-window' ? 80 : 25;
-      assert.ok(
-        lv >= 200 && rv >= minRv && la >= 150 && ra >= 200,
-        `${cid} TC 4D Subcostal-4C must open all 4 chambers, got LV=${lv} RV=${rv} LA=${la} RA=${ra}`,
-      );
-
-      // TC 4D canonical A5C shows all 5 chambers (LV, RV, RA, full LA, and Ao root)
-      const a5c4dBm = beamFrameFromPose(
-        poseFromControl(cMod.thorax, controlThroughCrux(getViewTarget('a5c'), cMod.heart, cMod.thorax, v3(...vh.crux()), vh)),
-        1,
-      );
-      let a5La = 0,
-        a5Ao = 0;
-      for (let li = 0; li < 55; li++) {
-        const th = -0.7 + (li / 54) * 1.4;
-        for (let ri = 35; ri < 105; ri++) {
-          const r = (ri / 105) * 18;
-          const pT = add(a5c4dBm.origin, add(scale(a5c4dBm.forward, r * Math.cos(th)), scale(a5c4dBm.lateral, r * Math.sin(th))));
-          cls4dEs(pT.x, pT.y, pT.z, q);
-          if (q.structure === Structure.LaCavity) a5La++;
-          else if (q.structure === Structure.AorticRoot || q.structure === Structure.AorticValve) a5Ao++;
-        }
-      }
-      assert.ok(a5La >= 120 && a5Ao >= 40, `${cid} TC 4D canonical A5C must show both LA (${a5La}) and Ao (${a5Ao})`);
-    }
   });
 
-  it('steers A3C preset -6° only on analytic anatomy and keeps A5C canonical only on TC 4D (legacy rodero untouched)', async (t) => {
+  it('steers A3C preset -6° in-plane and frames A5C at -4.25° on analytic anatomy', async (t) => {
     const def = loadCaseById('normal-excellent-window');
     const { heart, thorax } = buildCaseModels(def, REST_PATIENT);
     const a3cCanon = canonicalControl(getViewTarget('a3c'), heart, thorax);
@@ -320,28 +255,6 @@ describe('R81 · Structure fidelity: clean A3C (no basal RV J-hook), full A5C LA
       );
       const anaA5c = await acquire('a5c');
       assert.ok(Math.abs(anaA5c.tiltDeg - nudgedControl(a5cCanon, -4.25, 0).tiltDeg) < 0.2, 'analytic A5C preset must tilt -4.25°');
-
-      // Legacy rodero: A3C stays canonical (untouched), A5C retains legacy -4.25°
-      sim.setAnatomy('rodero');
-      const rodA3c = await acquire('a3c');
-      const rodSteer = beamSteerDeg(rodA3c);
-      assert.ok(
-        rodSteer.angleDeg < 0.05 && rodA3c.grip?.steering === undefined,
-        `legacy rodero A3C must stay canonical (angle=${rodSteer.angleDeg.toFixed(3)}°)`,
-      );
-      const rodA5c = await acquire('a5c');
-      assert.ok(Math.abs(rodA5c.tiltDeg - nudgedControl(a5cCanon, -4.25, 0).tiltDeg) < 0.2, 'legacy rodero A5C must preserve -4.25° tilt');
-
-      // TC 4D: both A3C and A5C stay canonical (+8.5° for A5C)
-      sim.setAnatomy('ct4d');
-      const ctA3c = await acquire('a3c');
-      const ctSteer = beamSteerDeg(ctA3c);
-      assert.ok(
-        ctSteer.angleDeg < 0.05 && ctA3c.grip?.steering === undefined,
-        `TC 4D A3C must stay canonical (angle=${ctSteer.angleDeg.toFixed(3)}°)`,
-      );
-      const ctA5c = await acquire('a5c');
-      assert.ok(Math.abs(ctA5c.tiltDeg - a5cCanon.tiltDeg) < 0.2, 'TC 4D A5C must stay canonical (+8.5°)');
 
       // Spectral cursor compensates -6° steering on A3C PW/CW
       const curSteered = spectralCursorForView('cw', 'a3c', 16, (80 * Math.PI) / 180, -6);

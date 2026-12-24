@@ -33,7 +33,6 @@ import type {
   AcquisitionSettings,
   ColorPresentSettings,
   DisplayConsole,
-  HeartVolumeGpu,
   PolarFrame,
   PolarFrameSpec,
   RendererBackend,
@@ -143,9 +142,7 @@ export class Webgl2Renderer implements RendererBackend {
   private gl: WebGL2RenderingContext;
   private progA: WebGLProgram;
   private progASide: WebGLProgram;
-  private activeHeartVolume: HeartVolumeGpu | null = null;
   private passAVariants = new Map<string, WebGLProgram>();
-  private passASideVariants = new Map<string, WebGLProgram>();
   private uWallPhasePerCm: WebGLUniformLocation | null;
   private uLooksD: WebGLUniformLocation | null;
   private common = '';
@@ -516,17 +513,12 @@ export class Webgl2Renderer implements RendererBackend {
     this.histValid = false;
     this.preRefValid = false;
     this.packedFresh = false;
-    // Always release logical texture/uniform references on the bound volume heart even after context loss
-    // (`dispose` guards `gl.deleteTexture` with `!gl.isContextLost()`).
-    this.activeHeartVolume?.dispose?.(gl);
-    this.activeHeartVolume = null;
     if (this.lostByEvent || gl.isContextLost()) {
       if (!keepContext) giveBackLostContext(gl);
       return;
     }
     for (const p of [
       ...this.passAVariants.values(),
-      ...this.passASideVariants.values(),
       this.progA,
       this.progASide,
       this.progL,
@@ -596,49 +588,20 @@ export class Webgl2Renderer implements RendererBackend {
     this.noiseKernelKey = k.key;
   }
 
-  private syncHeartVolume(scene: Scene): void {
-    const hv = scene.heartVolumeGpu ?? null;
-    if (hv !== this.activeHeartVolume) {
-      this.activeHeartVolume?.dispose?.(this.gl);
-      this.activeHeartVolume = hv;
-    }
-    hv?.upload(this.gl);
-  }
-
   private passAFor(scene: Scene): WebGLProgram {
-    const hv = scene.heartVolumeGpu;
     const sg = scene.scatterGpu;
-    if (!hv && !sg) return this.progA;
-    const key = `${hv ? (hv.programKey ?? hv.key) : 'analytic'}|${sg?.key ?? 'lattice'}`;
+    if (!sg) return this.progA;
+    const key = sg.key;
     let prog = this.passAVariants.get(key);
     if (!prog) {
       const gl = this.gl;
-      const defines = `${hv ? '#define VOLUME_HEART\n' : ''}${sg ? '#define SCATTER_FIELD\n' : ''}`;
       prog = buildProgram(
         gl,
         GLSL_VERT,
-        `${this.common}${defines}${GLSL_HEART}${GLSL_THORAX}${hv?.glsl ?? ''}${sg?.glsl ?? ''}${GLSL_PASS_A_MAIN}`,
+        `${this.common}#define SCATTER_FIELD\n${GLSL_HEART}${GLSL_THORAX}${sg.glsl}${GLSL_PASS_A_MAIN}`,
       );
       initPassAUniforms(gl, prog);
       this.passAVariants.set(key, prog);
-    }
-    return prog;
-  }
-
-  private passASideFor(scene: Scene): WebGLProgram {
-    const hv = scene.heartVolumeGpu;
-    if (!hv) return this.progASide;
-    const key = hv.programKey ?? hv.key;
-    let prog = this.passASideVariants.get(key);
-    if (!prog) {
-      const gl = this.gl;
-      prog = buildProgram(
-        gl,
-        GLSL_VERT,
-        `${this.common}#define VOLUME_HEART\n${GLSL_HEART}${GLSL_THORAX}${hv.glsl}${GLSL_PASS_A_SIDE_MAIN}`,
-      );
-      initPassAUniforms(gl, prog);
-      this.passASideVariants.set(key, prog);
     }
     return prog;
   }
@@ -662,10 +625,7 @@ export class Webgl2Renderer implements RendererBackend {
       this.doppler.onGBufferResize();
     }
     this.ensurePsf(scene, spec);
-    // On the first frame of a volume variant, compiling pass A or uploading new
-    // textures uses the active texture unit. Finish setup before binding inputs.
-    this.syncHeartVolume(scene);
-    const progSide = spec.elevationSamples > 1 ? this.passASideFor(scene) : null;
+    const progSide = spec.elevationSamples > 1 ? this.progASide : null;
     const progA = this.passAFor(scene);
     packScene(scene, beam, spec, this.packed);
     gl.activeTexture(gl.TEXTURE0);
@@ -681,16 +641,10 @@ export class Webgl2Renderer implements RendererBackend {
     // Pass A side planes (lightweight single RGBA16F target)
     if (progSide) {
       gl.useProgram(progSide);
-      const uElevKSide =
-        progSide === this.progASide ? this.uElevKSide : gl.getUniformLocation(progSide, 'uElevK');
-      if (scene.heartVolumeGpu) {
-        scene.heartVolumeGpu.bind(gl, progSide, 2);
-        scene.heartVolumeGpu.frame(gl, progSide, scene.heartPose);
-      }
-      gl.uniform1f(uElevKSide, -1);
+      gl.uniform1f(this.uElevKSide, -1);
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbS0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.uniform1f(uElevKSide, 1);
+      gl.uniform1f(this.uElevKSide, 1);
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbS1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
@@ -698,10 +652,6 @@ export class Webgl2Renderer implements RendererBackend {
     // Pass A central plane
     gl.useProgram(progA);
     const uElevK = progA === this.progA ? this.uElevK : gl.getUniformLocation(progA, 'uElevK');
-    if (scene.heartVolumeGpu) {
-      scene.heartVolumeGpu.bind(gl, progA, 2);
-      scene.heartVolumeGpu.frame(gl, progA, scene.heartPose);
-    }
     scene.scatterGpu?.frame(gl, progA, scene.physics);
     gl.uniform1f(uElevK, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbA);

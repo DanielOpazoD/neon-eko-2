@@ -15,7 +15,7 @@ import {
 } from '@/simulator/doppler/color/colorGainNoise';
 import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import { encodeTransmission } from '@/simulator/renderer/transmissionCode';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { evaluateCapture } from '@/app/measurementCapture';
 import { evaluateTechnique } from '@/education/technique';
 import { getMeasurementSpec } from './protocol';
@@ -39,7 +39,7 @@ test('the overgain colour noise leaves the mitral neck read as it is (primary MR
   const box = colorBoxForView('a3c', base.settings.depthCm, (base.settings.sectorDeg * Math.PI) / 180);
   const live = baseInput({
     modality: 'color',
-    probe: controlThroughCrux(getViewTarget('a3c'), models.heart, models.thorax, null),
+    probe: canonicalControl(getViewTarget('a3c'), models.heart, models.thorax),
     color: { ...base.color, ...box, gainDb: 20 },
   });
   const core = new SimulatorCore(caseDef, live);

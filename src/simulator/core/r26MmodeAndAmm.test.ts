@@ -96,7 +96,6 @@ describe('R26 G4 #10 — M-mode & CMM visual artifact fixes', () => {
     const core = new SimulatorCore(
       c,
       baseInput({ probe: plax, modality: 'm-mode', quality: 'medium', display: { width: 420, height: 320 } }),
-      { fetchAsset: () => new Promise(() => {}) },
     );
     try {
       for (let i = 0; i < 85; i++) core.step(1 / 30);
@@ -373,7 +372,7 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
       quality: 'low',
       display: { width: 240, height: 260 },
     });
-    const core = new SimulatorCore(c, inp, { fetchAsset: () => new Promise(() => {}) });
+    const core = new SimulatorCore(c, inp);
     try {
       let out: SimOutput | null = null;
       for (let i = 0; i < 12; i++) out = core.step(1 / 30) ?? out;
@@ -589,13 +588,9 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
     };
 
     // Reference: fresh core directly at canonical PLAX
-    const refCore = new SimulatorCore(c, baseInput({ ...baseOpts, probe: plax }), {
-      fetchAsset: () => new Promise(() => {}),
-    });
+    const refCore = new SimulatorCore(c, baseInput({ ...baseOpts, probe: plax }));
     // Moved core: starts at a lung/rib-shadowed pose, then jumps to canonical PLAX
-    const movedCore = new SimulatorCore(c, baseInput({ ...baseOpts, probe: shadowedPose }), {
-      fetchAsset: () => new Promise(() => {}),
-    });
+    const movedCore = new SimulatorCore(c, baseInput({ ...baseOpts, probe: shadowedPose }));
     try {
       for (let i = 0; i < 6; i++) movedCore.step(1 / 30);
       movedCore.setInput(baseInput({ ...baseOpts, probe: plax }));
@@ -658,7 +653,7 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
       quality: 'low',
       display: { width: 220, height: 220 },
     });
-    const core = new SimulatorCore(c, inp, { fetchAsset: () => new Promise(() => {}) });
+    const core = new SimulatorCore(c, inp);
     try {
       let out: SimOutput | null = null;
       for (let i = 0; i < 18; i++) out = core.step(1 / 30) ?? out;
@@ -791,7 +786,7 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
       quality: 'low',
       display: { width: 220, height: 220 },
     });
-    const core = new SimulatorCore(c, inp, { fetchAsset: () => new Promise(() => {}) });
+    const core = new SimulatorCore(c, inp);
     try {
       let out: SimOutput | null = null;
       for (let i = 0; i < 6; i++) out = core.step(1 / 30) ?? out;
@@ -833,7 +828,7 @@ describe('R26 G4 #11 — Adjustable Anatomical M-Mode (AMM) geometry, physics, c
       quality: 'low',
       display: { width: 220, height: 220 },
     });
-    const core = new SimulatorCore(c, inp, { fetchAsset: () => new Promise(() => {}) });
+    const core = new SimulatorCore(c, inp);
     try {
       for (let i = 0; i < 45; i++) core.step(1 / 30);
       const res = core.request({ kind: 'autoMeasureStrip', target: 'tapse' });

@@ -3,7 +3,7 @@ import { type HeartModel } from '@/simulator/anatomy/heartModel';
 import type { HeartPose } from '@/simulator/anatomy/heartPose';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
-import { sceneClassifier, type HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
+import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { ctx as classifyCtx } from '@/simulator/anatomy/classify/context';
 import type { ProbePointInfo } from './protocol';
@@ -24,7 +24,6 @@ export function probePointAt(
   rCm: number,
   thetaRad: number,
   phase: number,
-  heartClassifier?: HeartClassifier,
 ): ProbePointInfo {
   const ct = Math.cos(thetaRad),
     sn = Math.sin(thetaRad);
@@ -39,7 +38,6 @@ export function probePointAt(
       z: beam.origin.z + (beam.forward.z * ct + beam.lateral.z * sn) * rCm,
     },
     phase,
-    heartClassifier,
   );
 }
 
@@ -54,7 +52,6 @@ export function probeTorsoPointAt(
   beam: BeamFrame,
   p: { x: number; y: number; z: number },
   phase: number,
-  heartClassifier?: HeartClassifier,
 ): ProbePointInfo {
   const dx = p.x - beam.origin.x,
     dy = p.y - beam.origin.y,
@@ -64,9 +61,9 @@ export function probeTorsoPointAt(
   const off = dx * beam.normal.x + dy * beam.normal.y + dz * beam.normal.z;
   const h = torsoToHeart(heart.frame, p);
   const q = sample;
-  const inHeart = sceneClassifier({ heart, thorax, heartPose: pose, heartClassifier })(p.x, p.y, p.z, q) === 2;
+  const inHeart = sceneClassifier({ heart, thorax, heartPose: pose })(p.x, p.y, p.z, q) === 2;
   const nearRoot =
-    inHeart && !heartClassifier &&
+    inHeart &&
     (q.structure === Structure.AorticRoot ||
       q.structure === Structure.Lvot ||
       q.structure === Structure.AorticValve) &&

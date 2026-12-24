@@ -266,7 +266,7 @@ function integrateMrElevationSlice(
     if (d2 > coarseBound * coarseBound || hz < orig.z - MR_ELEV_LV_MAX_STEP_CM) return;
   }
 
-  const samActive = isLa && hp.valves.mitral.samBlend > 0 && !flow.anatomy;
+  const samActive = isLa && hp.valves.mitral.samBlend > 0;
   const rPocket = samActive ? 1.1 : 0.75;
   const rPocketSq = rPocket * rPocket;
   const zMinPocket = samActive ? Math.min(orig.z - 1.1, hp.zAnn - 0.35) : orig.z - 1.1;

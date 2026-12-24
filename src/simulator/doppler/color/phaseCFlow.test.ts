@@ -22,7 +22,7 @@ import {
 import { computeDopplerBoxBounds } from '@/simulator/renderer/gpu/deferredDoppler';
 import { acquisitionFrameRate, colorFrameTimeS, colorReceiveLines, colorTransmitLines } from '@/simulator/renderer/frameRate';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { DEFAULT_COLOR } from './colorDoppler';
 import { colorLinePhaseOffset, wrapPhase } from './colorSweep';
 
@@ -99,7 +99,7 @@ test('paired colour uses distinct receive directions and their shared transmit f
 test('colour sweep: at mitral opening the later colour lines already hold the inflow the earlier ones do not', () => {
   const caseDef = loadCaseById('normal-excellent-window');
   const models = buildCaseModels(caseDef, baseInput().patient);
-  const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+  const probe = canonicalControl(getViewTarget('a4c'), models.heart, models.thorax);
   const live = baseInput({ modality: 'color', probe });
   const core = new SimulatorCore(caseDef, live);
   const cine = (core as unknown as { cine: CineBuffer }).cine;

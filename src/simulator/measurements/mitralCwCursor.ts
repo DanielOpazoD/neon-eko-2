@@ -35,12 +35,8 @@ export function mitralCwCursor(frame: CineFrame): AutoDopplerTargetResult {
   let best = -Infinity,
     thetaRad = centre,
     overlapping = false;
-  const native = flow.anatomy?.classifier?.({
-    apparatus: pose,
-    motion: { pose, endDiastole: computeHeartPose(scene.heart, cycleStateAt(tables, 0, flow.flowPeaks)) },
-  });
-  const classify =
-    native ?? ((x: number, y: number, z: number, out: typeof tissue) => classifyHeart(scene.heart, pose, x, y, z, out));
+  const classify = (x: number, y: number, z: number, out: typeof tissue) =>
+    classifyHeart(scene.heart, pose, x, y, z, out);
   for (let i = -12; i <= 12; i++) {
     const theta = centre + (i * Math.PI) / 360;
     if (Math.abs(theta) > spec.sectorRad / 2) continue;

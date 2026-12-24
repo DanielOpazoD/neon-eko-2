@@ -5,7 +5,7 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { extractChamberContour } from '@/simulator/measurements/autoVolume';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { focusAnalyticRightVentricle, heartSectionSampler } from '@/simulator/windows/rightAtrialFocus';
-import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { anchorsCached, atrialReferenceHeart } from './anchors';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
 import {
@@ -130,7 +130,7 @@ describe('Homogeneous RV & muscular RVOT systolic contraction', () => {
     const facFor = (caseId: string, viewId: 'a4c' | 'rv-focused') => {
       const def = loadCaseById(caseId);
       const { heart, thorax, tables } = buildCaseModels(def, REST_PATIENT);
-      const base = controlThroughCrux(getViewTarget(viewId), heart, thorax, null);
+      const base = canonicalControl(getViewTarget(viewId), heart, thorax);
       const ctrl = viewId === 'rv-focused' ? focusAnalyticRightVentricle(base, heart, thorax, tables) : base;
       const { spec, scan } = heartSectionSampler(heart, thorax, 'apical');
       const hpEd = computeHeartPose(heart, cycleStateAt(tables, 0));
@@ -154,7 +154,7 @@ describe('Homogeneous RV & muscular RVOT systolic contraction', () => {
     for (const meta of listCases()) {
       const def = loadCaseById(meta.id);
       const { heart, thorax, tables } = buildCaseModels(def, REST_PATIENT);
-      const base = controlThroughCrux(getViewTarget('rv-focused'), heart, thorax, null);
+      const base = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
       const rvCtrl = focusAnalyticRightVentricle(base, heart, thorax, tables);
       const { scan } = heartSectionSampler(heart, thorax, 'apical');
       for (const phase of [0, tables.timings.ejectionEndS / tables.rrS]) {

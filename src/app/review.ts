@@ -632,14 +632,21 @@ export function parseReviewReport(text: string): ReviewReport | null {
           region: mk.region ?? null,
           explain: mk.explain ?? null,
         }));
-        // version 1, or no version at all: the wall filter was a label
+        // version 1, or no version at all: the wall filter was a label; legacy volume anatomies normalize to analytic
         const legacy = ((obj.version as number | undefined) ?? 1) < 2;
-        const input = legacy
-          ? {
-              ...obj.input,
-              color: { ...obj.input.color, wallFilterMps: legacyColorWallFilterMps(obj.input) },
-            }
-          : obj.input;
+        const legacyAnatomy =
+          (obj.input as { anatomy?: unknown }).anatomy !== undefined &&
+          (obj.input as { anatomy?: unknown }).anatomy !== 'analytic';
+        const input =
+          legacy || legacyAnatomy
+            ? {
+                ...obj.input,
+                ...(legacyAnatomy ? { anatomy: 'analytic' as const } : {}),
+                ...(legacy
+                  ? { color: { ...obj.input.color, wallFilterMps: legacyColorWallFilterMps(obj.input) } }
+                  : {}),
+              }
+            : obj.input;
         return { ...obj, input, markers, note: obj.note ?? '', version: 2 } as ReviewReport;
       }
     } catch {

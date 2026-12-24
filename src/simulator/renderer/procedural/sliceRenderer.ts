@@ -1276,7 +1276,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       dhz = fwdH.z * ct + latH.z * sn;
     // Multi-angle spatial compounding (SonoCT-style): ±14°·sc virtual steered beams in the scan plane
     // The registered root axis is shared with the native ascending-aorta junction on both backends.
-    const rootAxis = (ctx.scene.heartVolumeGpu?.aorticContinuation?.(ctx.scene.heartPose) ?? ctx.scene.heartPose.aorta).joinAxis;
+    const rootAxis = ctx.scene.heartPose.aorta.joinAxis;
     const alongRoot = dhx * rootAxis.x + dhy * rootAxis.y + dhz * rootAxis.z;
     const endOn = smoothstep(0.5, 0.75, alongRoot * alongRoot);
     const sc = line ? 0 : ctx.spatialCompound;
@@ -1314,8 +1314,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
     // Signed wall travel along this ray, measured against the same 3D material point at rest.
     const emitter = torsoToHeart(heart.frame, beam.origin);
     const emitterRange = emitter.x * dhx + emitter.y * dhy + emitter.z * dhz;
-    // Rodero supplies the 3D reference point directly. Analytic myocardial z is relative to the apex.
-    const materialZOrigin = ctx.scene.heartClassifier ? 0 : heart.lv.lengthCm;
+    // Analytic myocardial z is relative to the apex.
+    const materialZOrigin = heart.lv.lengthCm;
     const wallPhasePerCm = 2 * wavenumberRadPerCm(ctx.scene.physics.frequencyMHz, harm);
     let lastLvWall = -1, wallPhase = 0;
     const mix = { fixed: 1, re: 1, im: 0 };
@@ -1682,10 +1682,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       tr[idx] = transmission;
       ti[idx] = tissue;
       if (heartFlag && inHeart) {
-        // 1 = cardiac tissue, 2 = atrial reservoir/septum with resolved compound paths.
-        const atrial = (s.structure >= Structure.LaCavity && s.structure <= Structure.RaWall) ||
-          s.structure === Structure.InteratrialSeptum;
-        heartFlag[idx] = ctx.scene.heartVolumeGpu && atrial ? 2 : 1;
+        heartFlag[idx] = 1;
       }
       // the LV segment of the tissue the beam crosses here (decision 152), from the same sample as the structure
       if (sg) sg[idx] = s.segment;
@@ -1906,13 +1903,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
               s2.tissue === Tissue.VesselWall &&
               s2.structure === Structure.AorticRoot;
             const isLaSide =
-              !ctx.scene.heartClassifier &&
               inH2 &&
               (s.structure === Structure.LaCavity || s.structure === Structure.LaAppendage) &&
               s2.tissue === Tissue.Myocardium &&
               s2.structure === Structure.LaWall;
             const isRaSide =
-              !ctx.scene.heartClassifier &&
               inH2 &&
               s.structure === Structure.RaCavity &&
               s2.tissue === Tissue.Myocardium &&

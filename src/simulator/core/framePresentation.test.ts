@@ -379,11 +379,6 @@ test('frozen over a strip, an experimental asset arriving leaves the strip as it
   assert.equal(back.strip.acquisitionId, first.strip.acquisitionId, 'the same acquisition');
   assert.deepEqual(stripBytes(back), firstStrip, 'drawn as it was');
   core.recycle(back.rgba);
-  // nor does another heart, chosen in dev mode while frozen: the strip of the frozen frame is the one measured on
-  core.setInput({ ...frozen, anatomy: 'rodero' });
-  const otherHeart = core.step(0.08);
-  assert.equal(otherHeart?.strip.acquisitionId, first.strip.acquisitionId);
-  assert.deepEqual(core.request({ kind: 'autoTrace', x0: 10, x1: 300 }), firstTrace);
   core.dispose();
 });
 

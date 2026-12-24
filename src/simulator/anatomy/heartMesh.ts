@@ -1,5 +1,4 @@
 import type { HeartModel, HeartPose } from './heartModel';
-import type { HeartClassifier } from './sceneClassifier';
 import { classifyHeart } from './heartModel';
 import { lvRegionalMotion } from './lvGeometry';
 import { heartToTorso, torsoToHeart } from './heartFrame';
@@ -50,8 +49,6 @@ export interface MeshGroup {
 }
 
 export interface HeartMeshOptions {
-  /** Classifier of the active volume at this phase. Defaults to the analytic heart. */
-  heartClassifier?: HeartClassifier;
   /** Grid spacing in cm (0.26–0.30 is crisp and fast enough for a navigator). */
   stepCm?: number;
   /** Extraction bounds in the heart frame (cm). */
@@ -307,7 +304,7 @@ function extractMeshes(
         const dx = x - bc.x;
         let hit = false;
         if (dx * dx + dyz2 <= br2) {
-          hit = opts.heartClassifier ? opts.heartClassifier(x, y, z, s) : classifyHeart(heart, classifyPose, x, y, z, s);
+          hit = classifyHeart(heart, classifyPose, x, y, z, s);
         }
         if (hit && s.structure === Structure.Ivc && inferiorTrimTorsoY !== undefined) {
           const p = heartToTorso(heart.frame, { x, y, z });
@@ -343,7 +340,7 @@ function extractMeshes(
       g.smoothing ?? opts.smoothing ?? 2,
       g.id === 'lv-myocardium' ? segs : null,
       heart,
-      opts.heartClassifier ? undefined : pose,
+      pose,
     ),
   );
 }

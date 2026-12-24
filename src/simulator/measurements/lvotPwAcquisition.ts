@@ -138,10 +138,6 @@ export function focusLvotPw(
   const targetStation = obstructed ? 1.5 : 0.75;
   let core = add(valve, scale(flow.avAxis, -targetStation));
   let direction = flow.avAxis;
-  const native = flow.anatomy?.classifier?.({
-    apparatus: pose,
-    motion: { pose, endDiastole: computeHeartPose(heart, cycleStateAt(tables, 0)) },
-  });
   const tissue = makeSample();
   const velocity = { vx: 0, vy: 0, vz: 0, present: 0, dispersion: 0 };
   const basis = orthonormalBasis(flow.avAxis);
@@ -158,9 +154,7 @@ export function focusLvotPw(
           add(valve, scale(flow.avAxis, -depth)),
           add(scale(basis.u, i * 0.16), scale(basis.v, j * 0.16)),
         );
-        const hit = native
-          ? native(p.x, p.y, p.z, tissue)
-          : classifyHeart(heart, pose, p.x, p.y, p.z, tissue);
+        const hit = classifyHeart(heart, pose, p.x, p.y, p.z, tissue);
         if (!hit || !ventricularBlood(tissue.structure)) continue;
         const section = lvotSectionAt(flow, pose, p);
         if (

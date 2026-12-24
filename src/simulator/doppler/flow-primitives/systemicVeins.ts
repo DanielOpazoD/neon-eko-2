@@ -227,13 +227,6 @@ export function sampleIvcHepaticFlow(
   const inHv = structure === undefined || structure === Structure.HepaticVein;
   const inRa = structure === undefined || structure === Structure.RaCavity;
   if (!inIvc && !inHv && !inRa) return;
-  // The registered caval trunk follows its ostium and hepatic bed during cardiac swing.
-  const offset = p.anatomy?.ivcOffset;
-  if (offset) {
-    x += hp.swingX - offset[0];
-    y -= offset[1];
-    z -= offset[2];
-  }
 
   const vCaval = cavalVenousVelocityMps(p, tables, hp, phase);
   if (Math.abs(vCaval) < 0.015) return;

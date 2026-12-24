@@ -1,6 +1,6 @@
 import { degToRad, dot, v3, type Vec3 } from '@/core/vec3';
 import { torsoToHeart, type HeartModel } from '@/simulator/anatomy/heartModel';
-import { type HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
+import type { HeartSectionClassifier } from './rightAtrialFocus';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { beamFrameFromPose, poseFromControl, steerSectorInPlane, type ProbeControl } from '@/simulator/probe/pose';
@@ -15,7 +15,7 @@ export function framePlaxAtrium(
   heart: HeartModel,
   thorax: ThoraxModel,
   anatomy: object,
-  classifiers: () => HeartClassifier[],
+  classifiers: () => HeartSectionClassifier[],
   margin = 36,
   wideVolumeSector = false,
 ): ProbeControl {

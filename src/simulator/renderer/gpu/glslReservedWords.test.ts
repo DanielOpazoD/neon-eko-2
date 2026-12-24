@@ -12,7 +12,6 @@ import * as passes from './glslPasses';
 import * as scatterers from './glslScatterers';
 import * as strip from './glslStrip';
 import * as thorax from './glslThorax';
-import * as volumeHeart from './glslVolumeHeart';
 
 /**
  * Words GLSL ES 3.00 keeps as keywords or reserves (spec §3.8). The JavaScript mirrors of the shaders (shaderMirrors)
@@ -33,7 +32,7 @@ const DECLARATION = new RegExp(String.raw`\b${TYPE}\s+([A-Za-z_]\w*)`, 'g');
 
 function shaderSources(): [string, string][] {
   const modules = { common, doppler, generated, heart, chambers, heartConstants, valves, image, passes, scatterers, strip,
-    thorax, volumeHeart };
+    thorax };
   const out: [string, string][] = [];
   for (const [mod, exports] of Object.entries(modules)) {
     for (const [name, value] of Object.entries(exports)) {

@@ -74,7 +74,7 @@ describe('measurements stay on the acquisition they were taken on', () => {
     for (const captureStrip of [undefined, STRIP]) {
       const saved = measurement({ acquisition, captureStrip });
       assert.ok(measurementGeometryOn(saved, image));
-      for (const changed of [{ caseId: 'infarto' }, { sessionEpoch: 1 }, { anatomy: 'rodero' as const }]) {
+      for (const changed of [{ caseId: 'infarto' }, { sessionEpoch: 1 }]) {
         const other = hud({ acquisition: { ...acquisition, ...changed } });
         assert.equal(measurementGeometryOn(saved, other), null);
         assert.notEqual(pendingAcquisitionKey(image, !captureStrip), pendingAcquisitionKey(other, !captureStrip));

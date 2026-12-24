@@ -46,11 +46,6 @@ function encode(raw: string, dest: string, args: string[]) {
     '-video_size', `${display.width}x${display.height}`, '-framerate', String(fps), '-i', raw, ...args, dest]);
 }
 
-// The path is relative to the app's public directory, just as in the browser worker.
-async function fetchAsset(path: string): Promise<ArrayBuffer> {
-  return Uint8Array.from(await readFile(join(repo, 'public', path))).buffer;
-}
-
 async function exportVariant(anatomy: AnatomyChoice, formation: ImageFormationChoice) {
   const id = `${anatomy}-${formation}`;
   const dir = await mkdtemp(join(output, `.${id}-`));
@@ -58,20 +53,20 @@ async function exportVariant(anatomy: AnatomyChoice, formation: ImageFormationCh
     const config = loadCaseById(caseId);
     const input = baseInput({ anatomy, imageFormation: formation, rendererBackend: 'procedural', quality: 'high',
       display, needStructure: true, modality: '2d' });
-    const core = new SimulatorCore(config, input, { fetchAsset });
+    const core = new SimulatorCore(config, input);
     const raw = join(dir, 'cine.rgba');
     const rgba = await open(raw, 'w');
     const labels: Uint8Array[] = [];
     const trace = [];
     const hash = createHash('sha256');
-    const expectedAnatomy = anatomy === 'rodero' ? 'Rodero (CPU)' : 'analítica';
+    const expectedAnatomy = 'analítica';
     const expectedImage = formation === 'cole' ? 'convolución' : 'red';
     const start = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
     const presetA5C = core.request({ kind: 'canonicalControl', viewId: 'a5c' });
     if (start?.kind !== 'canonicalControl' || presetA5C?.kind !== 'canonicalControl') throw Error('Canonical pose unavailable');
     let polar;
     try {
-      await Promise.all([core.roderoReady(), core.coleReady()]);
+      await core.coleReady();
       for (let index = 0; index < frames; index++) {
         const time = index / fps;
         const progress = easeInOut((time - 1) / 1.5);

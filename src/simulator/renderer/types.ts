@@ -1,8 +1,7 @@
-import type { AorticExtension } from '@/simulator/anatomy/aorticExtension';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { HeartModel, HeartPose } from '@/simulator/anatomy/heartModel';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
-import type { HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
+import type { TissueSample } from '@/simulator/anatomy/tissue';
 import type { PsfKernels } from './acoustic/psf';
 import type { ScatterField } from './acoustic/scatterers';
 import type { ConsoleState } from './postprocess/consolePipeline';
@@ -157,17 +156,12 @@ export interface Scene {
   heartPose: HeartPose;
   thorax: ThoraxModel;
   physics: ScenePhysics;
-  /**
-   * A heart in place of the analytic one (decision 346): the CPU tracer asks it instead of `classifyHeart`. The
-   * experimental anatomy of the app (decision 352) and the offline engines set it.
-   */
-  heartClassifier?: HeartClassifier;
-  /** The same heart for the GPU port (decision 353): its pass A samples the volume instead of the analytic heart. */
-  heartVolumeGpu?: HeartVolumeGpu;
   /** An image formation in place of the tracer's own (decision 354): the CPU tracer's. */
   imageFormation?: ImageFormation;
   /** The same formation for the GPU port (decision 354): point scatterers in pass A, its kernels, one look. */
   scatterGpu?: ScatterFieldGpu;
+  /** Optional test-only heart classifier override for synthetic planar-slab CPU acoustic unit tests. */
+  testHeartClassifier?: (hx: number, hy: number, hz: number, out: TissueSample) => boolean;
 }
 
 /**
@@ -213,30 +207,6 @@ export interface ScatterFieldGpu {
     prog: WebGLProgram,
     physics: { frequencyMHz: number; harmonics: boolean; seed: number },
   ): void;
-}
-export type { HeartClassifier };
-
-/**
- * A heart read from a label volume, as the GPU port samples it (decision 353). The port compiles a variant of pass A with
- * `glsl` (which defines `classifyVolumeHeart`), uploads the volume once per `key`, binds its textures from `firstUnit`
- * and sets each frame's motion from the scene's pose. Built with the volume's code, outside the WebGL2 chunk.
- */
-export interface HeartVolumeGpu {
-  /** Unique per-instance/asset key for this bound heart's GPU textures. */
-  readonly key: string;
-  /**
-   * Shader program variant key shared across all volume hearts that use the same GLSL source
-   * (Ronda 75): decouples program caching from asset identity so switching cases/phenotypes never
-   * recompiles WebGL2 Pass A shaders. Defaults to `key` when absent.
-   */
-  readonly programKey?: string;
-  aorticContinuation?(pose: HeartPose): AorticExtension;
-  readonly glsl: string;
-  upload(gl: WebGL2RenderingContext): void;
-  bind(gl: WebGL2RenderingContext, prog: WebGLProgram, firstUnit: number): void;
-  frame(gl: WebGL2RenderingContext, prog: WebGLProgram, pose: HeartPose): void;
-  /** Explicitly releases all 3D/2D WebGL textures and uniform caches when swapped out or disposed. */
-  dispose?(gl: WebGL2RenderingContext): void;
 }
 
 /**

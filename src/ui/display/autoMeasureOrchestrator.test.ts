@@ -184,29 +184,28 @@ describe('1-click guided auto-measurement orchestrator', () => {
     useHudStore.getState().setHud(makeHud());
   });
 
-  it('waits for the current case and the first acquired Rodero frame before using its focused RV cine', async () => {
+  it('waits for the current case before using its focused RV cine', async () => {
     const original = useSimStore.getState();
     try {
-      useSimStore.setState({ anatomy: 'rodero', caseId: 'pulmonary-hypertension-rv', mode: 'sandbox' });
+      useSimStore.setState({ anatomy: 'analytic', caseId: 'pulmonary-hypertension-rv', mode: 'sandbox' });
       const state = useSimStore.getState();
-      const frame = (id: number, caseId: string, anatomy: 'analytic' | 'rodero') => {
+      const frame = (id: number, caseId: string) => {
         const hud = makeHud({ frameId: id, timeS: id * 0.1 });
-        hud.acquisition = { ...hud.acquisition!, caseId, anatomy };
+        hud.acquisition = { ...hud.acquisition!, caseId, anatomy: 'analytic' };
         hud.view = { ...hud.view!, bestViewId: 'rv-focused' };
         useHudStore.getState().setHud(hud);
       };
-      frame(21, 'normal-excellent-window', 'rodero');
+      frame(21, 'normal-excellent-window');
       const deps = stubDeps([]);
       let measured = 0;
       const run = deps.runAutoChamberVolume;
       deps.runAutoChamberVolume = (...args) => { measured++; return run(...args); };
       const pending = runGuidedAutoMeasure('rv-2d', undefined, deps);
-      frame(22, state.caseId, 'analytic');
       await new Promise(r => setTimeout(r, 0));
       assert.equal(measured, 0);
-      frame(23, state.caseId, 'rodero');
+      frame(23, state.caseId);
       await new Promise(r => setTimeout(r, 0));
-      for (let i = 24; i < 40; i++) frame(i, state.caseId, 'rodero');
+      for (let i = 24; i < 40; i++) frame(i, state.caseId);
       const result = await pending;
       assert.equal(result.ok, true, result.message);
       assert.equal(measured, 1);
@@ -1067,7 +1066,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
   it('discards a late PLAX caliper before freezing or saving it after cancellation or a patient change', async t => {
     const original = useSimStore.getState();
     try {
-      for (const scenario of ['cancel', 'case', 'anatomy'] as const) {
+      for (const scenario of ['cancel', 'case'] as const) {
         useSimStore.setState({ ...original, mode: 'exam', frozen: false, measurements: [] });
         const acquisition = { ...makeHud().acquisition!, caseId: original.caseId, anatomy: original.anatomy };
         let finish!: () => void;
@@ -1079,7 +1078,6 @@ describe('1-click guided auto-measurement orchestrator', () => {
         const pending = runGuidedAutoMeasure('plax-all', undefined, { ...stubDeps([]), runAutoPlax });
         if (scenario === 'cancel') cancelGuidedAutoMeasure();
         if (scenario === 'case') useSimStore.setState({ caseId: 'hocm-sam', sessionEpoch: original.sessionEpoch + 1 });
-        if (scenario === 'anatomy') useSimStore.setState({ anatomy: original.anatomy === 'analytic' ? 'rodero' : 'analytic' });
         finish();
         assert.equal((await pending).ok, false);
         assert.equal(useSimStore.getState().frozen, false);

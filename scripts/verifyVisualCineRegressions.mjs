@@ -17,8 +17,6 @@ async function sectionAt(scene) {
   const [
     { loadCaseById },
     models,
-    { loadRoderoVolume },
-    { volumeHeart },
     { cycleStateAt },
     { classifyHeart, computeHeartPose },
     { torsoToHeart },
@@ -26,8 +24,6 @@ async function sectionAt(scene) {
   ] = await Promise.all([
     load('cases/index'),
     load('simulator/anatomy/caseModels'),
-    load('simulator/anatomy/roderoAsset'),
-    load('simulator/anatomy/volumeHeart'),
     load('simulator/cardiac-cycle/cycleModel'),
     load('simulator/anatomy/heartModel'),
     load('simulator/anatomy/heartFrame'),
@@ -36,17 +32,7 @@ async function sectionAt(scene) {
   const { heart, tables } = models.buildCaseModels(loadCaseById(scene.caseId), models.REST_PATIENT);
   const at = (phase) => computeHeartPose(heart, cycleStateAt(tables, phase));
   const pose = at(scene.phase);
-  let tissue = (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
-  if (scene.anatomy === 'rodero') {
-    const volume = await loadRoderoVolume(
-      async (file) => Uint8Array.from(await readFile(resolve(root, 'public', file))).buffer,
-    );
-    const endDiastole = at(0);
-    tissue = volumeHeart(volume, heart, endDiastole).classifier({
-      apparatus: pose,
-      motion: { pose, endDiastole },
-    });
-  }
+  const tissue = (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
   const { beam, sector } = scene,
     sample = makeSample();
   return (x, y) => {
@@ -210,7 +196,7 @@ async function posteriorAtrium() {
   console.log('Posterior left atrial sagitta', bowMm.toFixed(2), 'mm over the recorded 4 cm span');
 }
 
-const checks = { apex, caliper, cusps, posteriorAtrium };
+const checks = { caliper, posteriorAtrium };
 for (const name of selected.length ? selected : Object.keys(checks)) {
   assert.ok(Object.hasOwn(checks, name), 'Unknown acquisition ' + name);
   await checks[name]();

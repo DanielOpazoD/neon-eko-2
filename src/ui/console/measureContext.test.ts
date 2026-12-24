@@ -720,7 +720,6 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
     const crossStudyEs = [
       { ...es, acquisition: rvAcquisition({ caseId: 'normal-excellent-window' }) },
       { ...es, acquisition: rvAcquisition({ sessionEpoch: 4 }) },
-      { ...es, acquisition: rvAcquisition({ anatomy: 'rodero' }) },
     ];
     for (const otherEs of crossStudyEs) {
       const ms = [ed, otherEs];

@@ -7,7 +7,6 @@ import {
   type HeartModel,
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
-import { fetchFromAppBase, type AssetFetcher } from '@/simulator/anatomy/roderoAsset';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { CardiacClock } from '@/simulator/cardiac-cycle/clock';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
@@ -87,7 +86,6 @@ import { GPU_LOST, GpuRecovery, type GpuFactory } from './gpuRecovery';
 import { populateLvSegmentsFromStructure } from './lvSegmentPopulate';
 import { MMODE_TRACE_SHARE, STRIP_TICK_HZ } from './mmodeStrip';
 import {
-  isVolumeAnatomy,
   type PhaseMarks,
   type QualityTier,
   type SimInput,
@@ -102,17 +100,6 @@ import { polarFrameMatchKey, StripEngine, type StripCtx } from './stripEngine';
 
 const PERSISTENCE_JUMP_COS = Math.cos((7 * Math.PI) / 180);
 const PERSISTENCE_JUMP_CM = 0.45;
-const RODERO_CANONICAL_VIEWS = new Set([
-  'plax',
-  'psax-mv',
-  'psax-av',
-  'a4c',
-  'a5c',
-  'a2c',
-  'rv-focused',
-  'subcostal-4c',
-  'subcostal-ivc',
-]);
 
 /**
  * Headless simulator (spec 32 data flow). Runs in a Web Worker in the app and directly in tests.
@@ -134,7 +121,7 @@ export class SimulatorCore {
   private flow: FlowFieldParams;
   private beatHistory = new BeatHistory<CoreBeatContext>();
   private procedural = new ProceduralSliceRenderer();
-  /** Lazy loaders for the experimental Rodero volume heart and Cole convolution image formation (decisions 352–354). */
+  /** Lazy loader for the experimental Cole convolution image formation (decision 354). */
   private experimental: ExperimentalLoaders;
   /** The CPU tracer of review mode's point explanation (decision 340), made on first use. */
   private explainTracer: ProceduralSliceRenderer | null = null;
@@ -216,16 +203,11 @@ export class SimulatorCore {
   private compositor = new FrameCompositor();
   private modelVersion = 0;
   /**
-   * Session-held preset references whose clinical framing departs from their canonical pose, by view id:
-   * - `rv-focused` on the analytic heart (`focusAnalyticRightVentricle`, turned 6–12° toward the RV)
-   * - `plax` (`framePlaxAtrium`) and `subcostal-4c` (`focusRightAtrium`) on the native Rodero heart,
-   *   once `la`/`ra`/`ivc` landmarks are aligned with the CT volume.
-   * Kept for the matching patient state and anatomy in this session only; cleared on `newSession`.
+   * Session-held preset reference whose clinical framing departs from its canonical pose:
+   * `rv-focused` (`focusAnalyticRightVentricle`, turned 6–12° toward the RV).
+   * Kept for the matching patient state in this session only; cleared on `newSession`.
    */
-  private presetReferences = new Map<
-    string,
-    { control: ProbeControl; patientKey: string; rodero: boolean }
-  >();
+  private presetReferences = new Map<string, { control: ProbeControl; patientKey: string }>();
   /**
    * The planes the router last aimed for a one-click chamber measurement, by view, with the patient state they were
    * aimed in: the LA-focused A4C/A2C of the LA volume (`focus: 'la'`) and the RV-focused plane of the RA area
@@ -252,38 +234,18 @@ export class SimulatorCore {
   private disposed = false;
   private artifactKey = 'none';
   private framePoseKey = '';
-  private pendingAnatomyReset = false;
 
   constructor(caseDef: CaseDefinition, input: SimInput, options: SimulatorCoreOptions = {}) {
     this.caseDef = caseDef;
-    // an experimental asset arriving (the CT heart, the Cole kernels) changes what the beam meets: the frames cached by
-    // pose, cine history, Doppler persistence, and the strip's caches by ray and bin were formed without it.
-    this.experimental = new ExperimentalLoaders(options.fetchAsset ?? fetchFromAppBase, (kind) => {
+    // An experimental image-formation asset arriving (the Cole kernels) changes what the beam meets:
+    // invalidate cached frames and restart strips so every ray reflects the active kernel.
+    this.experimental = new ExperimentalLoaders(() => {
       if (this.disposed) return;
-      if (kind === 'volume' && !isVolumeAnatomy(this.input.anatomy)) return;
       this.assetVersion++;
-      this.flow = this.buildFlow();
-      this.rememberBeat();
       this.atlas.invalidate();
       this.restartStrips(this.input.frozen);
-      if (kind === 'volume') {
-        this.measurementAims.clear();
-        this.presetReferences.clear();
-        if (this.input.frozen) {
-          this.pendingAnatomyReset = true;
-        } else {
-          // Treat provisional-analytic -> volumetric-CT arrival as a fresh acquisition: bump modelVersion and clear
-          // stale analytic cine frames and Color Doppler persistence (both CPU prev & GPU geometryKey).
-          this.modelVersion++;
-          this.cine.clear();
-          this.displayedFrame = undefined;
-          this.prevPersistenceKey = '';
-          this.colorDriver.resetHistory();
-        }
-      }
     });
     this.input = constrainAcquisition(input);
-    this.experimental.setActiveAnatomy(this.input.anatomy);
     this.acquisitionModality = input.modality;
     this.sessionEpoch = input.sessionEpoch ?? 0;
     const models = buildCaseModels(caseDef, input.patient);
@@ -318,11 +280,8 @@ export class SimulatorCore {
     this.artifacts = consoleArtifacts(this.artifactLevels);
   }
 
-  private pickBackend(
-    kind: SimInput['rendererBackend'],
-    anatomy: SimInput['anatomy'] = this.input.anatomy,
-  ): RendererBackend {
-    if (kind === 'procedural' || (isVolumeAnatomy(anatomy) && !this.gpu)) return this.procedural;
+  private pickBackend(kind: SimInput['rendererBackend']): RendererBackend {
+    if (kind === 'procedural') return this.procedural;
     if (kind === 'webgl2') return this.gpu ?? this.procedural;
     return this.atlas;
   }
@@ -348,11 +307,10 @@ export class SimulatorCore {
     if (rebuildFlow) this.flow = this.buildFlow();
   }
 
-  private buildFlow(anatomy = this.input.anatomy): FlowFieldParams {
+  private buildFlow(): FlowFieldParams {
     heartLandmarks(this.heart);
     computeHeartPose(this.heart, cycleStateAt(this.tables, 0));
-    const native = this.experimental.roderoHeart(anatomy, this.heart, this.tables, this.thorax);
-    const flow = buildFlowParams(this.caseDef, this.heart, this.tables, this.thorax, native?.vh);
+    const flow = buildFlowParams(this.caseDef, this.heart, this.tables, this.thorax);
     // a breathing (or chained AF) beat: the venous D waves follow its inflow against the nominal beat's peaks
     if (this.tables !== this.nominalTables) flow.venousReferencePeaks = measureFlowPeaks(this.nominalTables);
     return flow;
@@ -427,30 +385,8 @@ export class SimulatorCore {
       this.patientKey = key;
       this.modelVersion++;
     }
-    const anatomyChanged = (input.anatomy ?? 'analytic') !== (this.input.anatomy ?? 'analytic');
-    if (input.rendererBackend !== this.input.rendererBackend || anatomyChanged) {
-      this.backend = this.pickBackend(input.rendererBackend, input.anatomy ?? 'analytic');
-      if (anatomyChanged) {
-        this.experimental.setActiveAnatomy(input.anatomy ?? 'analytic');
-        this.flow = this.buildFlow(input.anatomy ?? 'analytic');
-        this.rememberBeat();
-        // another heart: a new acquisition, or the strip's caches keyed by ray kept serving columns traced through the other one
-        this.atlas.invalidate();
-        this.measurementAims.clear();
-        this.presetReferences.clear();
-        this.modelVersion++;
-        this.restartStrips(input.frozen);
-        if (input.frozen) {
-          this.pendingAnatomyReset = true;
-        } else {
-          // Clear stale cine, persistence, and Color Doppler history when live anatomy switches (Ronda 75)
-          this.pendingAnatomyReset = false;
-          this.cine.clear();
-          this.displayedFrame = undefined;
-          this.prevPersistenceKey = '';
-          this.colorDriver.resetHistory();
-        }
-      }
+    if (input.rendererBackend !== this.input.rendererBackend) {
+      this.backend = this.pickBackend(input.rendererBackend);
     }
     if ((input.imageFormation ?? 'lattice') !== (this.input.imageFormation ?? 'lattice'))
       this.atlas.invalidate();
@@ -549,14 +485,6 @@ export class SimulatorCore {
     if (this.gpu?.contextLost) this.dropGpu();
     if (!this.gpu) this.recoverGpu();
     if (inp.frozen) return present ? this.frozenOutput() : null;
-    if (this.pendingAnatomyReset) {
-      this.pendingAnatomyReset = false;
-      this.modelVersion++;
-      this.cine.clear();
-      this.displayedFrame = undefined;
-      this.prevPersistenceKey = '';
-      this.colorDriver.resetHistory();
-    }
     if (this.stripsRestartPending) {
       this.stripsRestartPending = false;
       this.strips.reset();
@@ -818,17 +746,11 @@ export class SimulatorCore {
       this.input,
       this.physics(),
       this.experimental,
-      this.heart,
-      this.tables,
     );
   }
 
   async coleReady(): Promise<void> {
     await this.experimental.coleReady(this.input.imageFormation);
-  }
-
-  async roderoReady(): Promise<void> {
-    await this.experimental.roderoReady(this.input.anatomy, this.heart, this.tables, this.thorax);
   }
 
   private renderFrame(beam: BeamFrame, spec: PolarFrameSpec): void {
@@ -872,7 +794,6 @@ export class SimulatorCore {
     );
     // An abrupt move between windows/presets or a pre-grayMap console/artifact edit must not mix echoes from different planes or calibrations.
     const historyFits = previous && previous.acquisition.modelVersion === this.modelVersion
-      && !!previous.scene.heartClassifier === !!scene.heartClassifier
       && previous.scene.imageFormation === scene.imageFormation
       && pKey === this.prevPersistenceKey
       && this.artifactKey === this.prevArtifactKey
@@ -1022,7 +943,6 @@ export class SimulatorCore {
       this.lastAnalysis = {
         ...analyzeView({
           heart: this.heart,
-          presetGeometry: this.flow.anatomy,
           // The view's reference pose is the patient's at rest, the thorax the presets are solved against; the breath
           // reaches the analysis through the frame, whose transmission carries the lung sliding over the window. Given
           // the frame's thorax, rebuilt every frame in free breathing, each analysis solved the reference poses again
@@ -1086,7 +1006,7 @@ export class SimulatorCore {
         modelVersion: this.modelVersion,
         tablesVersion: this.tablesVersion,
         phaseMarks: this.phaseMarks(),
-        anatomy: scene.heartClassifier ? (inp.anatomy === 'ct4d' ? 'ct4d' : 'rodero') : 'analytic',
+        anatomy: 'analytic',
         stripAcquisitionId: isStripModality(inp.modality) ? this.strips.historyId : null,
         colorTimeS:
           inp.modality === 'color' && Number.isFinite(this.colorDriver.lastTimeS)
@@ -1194,36 +1114,17 @@ export class SimulatorCore {
     return this.heart.lv.lengthCm;
   }
 
-  /** Compute fitted teaching planes from the native anatomy that will be displayed. */
+  /** Answer an on-demand request (kept async for worker protocol compatibility). */
   async requestForDisplay(req: SimRequest): Promise<SimResponse | null> {
-    if (
-      req.kind === 'canonicalControl' &&
-      (RODERO_CANONICAL_VIEWS.has(req.viewId) || req.focus === 'mr') &&
-      isVolumeAnatomy(this.input.anatomy)
-    ) {
-      const session = this.sessionEpoch;
-      await this.roderoReady();
-      if (this.disposed || this.sessionEpoch !== session) return null;
-    }
     return this.request(req);
   }
 
-  /** The active window's session-held preset reference, when it matches the patient state and anatomy. */
+  /** The active window's session-held preset reference, when it matches the patient state. */
   private presetReference(probe: ProbeControl): { viewId: string; control: ProbeControl } | undefined {
-    const win = windowFromSkin(probe.u, probe.v);
-    const rodero = Boolean(this.flow.anatomy);
-    const viewId =
-      win === 'apical' && !rodero
-        ? 'rv-focused'
-        : win === 'parasternal' && rodero
-          ? 'plax'
-          : win === 'subcostal' && rodero
-            ? 'subcostal-4c'
-            : null;
-    if (!viewId) return undefined;
-    const p = this.presetReferences.get(viewId);
-    return p && p.patientKey === this.patientKey && p.rodero === rodero
-      ? { viewId, control: p.control }
+    if (windowFromSkin(probe.u, probe.v) !== 'apical') return undefined;
+    const p = this.presetReferences.get('rv-focused');
+    return p && p.patientKey === this.patientKey
+      ? { viewId: 'rv-focused', control: p.control }
       : undefined;
   }
 
@@ -1247,15 +1148,10 @@ export class SimulatorCore {
     }
     // Measurement-focused planes («la», «ra», «mr») are not the view's own preset reference.
     if (req.kind === 'canonicalControl' && res?.kind === 'canonicalControl') {
-      const rodero = Boolean(this.flow.anatomy);
-      if (
-        (!rodero && req.viewId === 'rv-focused' && req.focus !== 'ra') ||
-        (rodero && !req.focus && (req.viewId === 'plax' || req.viewId === 'subcostal-4c'))
-      ) {
+      if (req.viewId === 'rv-focused' && req.focus !== 'ra') {
         this.presetReferences.set(req.viewId, {
           control: res.control,
           patientKey: this.patientKey,
-          rodero,
         });
       }
     }
@@ -1316,7 +1212,7 @@ export class SimulatorCore {
       backendStats: this.backend.stats(),
       console: this.displayOnGpu ? 'gpu' : 'cpu',
       dopplerPipe: inp.modality === 'color' ? (this.dopplerOnGpu ? 'gpu-deferred' : 'cpu') : 'off',
-      anatomy: this.experimental.anatomyStatus(inp.anatomy, this.backend === this.procedural),
+      anatomy: this.experimental.anatomyStatus(),
       imagen: this.experimental.imageFormationStatus(inp.imageFormation),
       renderFrameMs: t.renderFrameMs,
       consoleMs: t.consoleMs,
@@ -1419,9 +1315,8 @@ export class SimulatorCore {
   }
 }
 
-/** Options of a simulator core: how it fetches the app's assets (decision 352) and builds its GPU port. */
+/** Options of a simulator core: how it builds its GPU port and reads wall-clock time. */
 export interface SimulatorCoreOptions {
-  fetchAsset?: AssetFetcher;
   /** Builds the GPU port, at start and after a lost context; `createWebgl2Renderer` by default (tests simulate a GL). */
   createGpu?: GpuFactory;
   /** Wall clock (ms) the GPU recovery spaces its attempts by; `performance.now` by default. */

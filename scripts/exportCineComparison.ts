@@ -12,7 +12,7 @@ const args = parseArgs({ options: { out: { type: 'string' } } }).values;
 const dir = resolve(args.out ?? fileURLToPath(new URL('../docs/paso-1/cines/', import.meta.url)));
 const ffmpeg = process.env.FFMPEG ?? 'ffmpeg';
 const ffprobe = process.env.FFPROBE ?? 'ffprobe';
-const names = ['analytic-lattice', 'analytic-cole', 'rodero-lattice', 'rodero-cole'];
+const names = ['analytic-lattice', 'analytic-cole'];
 type Trace = { frame: number; cineTimeS: number; acquisitionTimeS: number; cardiacPhase: number; beat: number; tiltOffsetDeg: number; probeControl?: object; fractionBetweenPresets?: number };
 type Manifest = { trace: Trace[]; frames: number; fps: number; display: {width: number; height: number};
   sha256RawRgba: string; sha256Mp4: string; initialA4C: object; canonicalA5C: object; trajectory: object; settings: object; polar: { lines: number; samples: number };
@@ -44,23 +44,23 @@ for (const m of manifests) {
   assert.deepEqual(clockAndProbe(m), clockAndProbe(baseline));
   assert.equal(m.trace.length, baseline.frames);
 }
-assert.equal(new Set(manifests.map(m => m.sha256RawRgba)).size, 4, 'Image streams unexpectedly identical');
+assert.equal(new Set(manifests.map(m => m.sha256RawRgba)).size, 2, 'Image streams unexpectedly identical');
 
-// Rows share anatomy (analytic above, Rodero below); columns share image formation (lattice left, COLE right).
+// Side-by-side analytic image formation comparison (lattice left, COLE right).
 const inputs = names.flatMap(id => ['-i', join(dir, id + '.mp4')]);
 const file = join(dir, '.comparacion-' + process.pid + '.mp4');
 try {
   execFileSync(ffmpeg, ['-v', 'error', '-y', '-nostdin', ...inputs, '-filter_complex',
-    '[0:v][1:v]hstack=inputs=2[top];[2:v][3:v]hstack=inputs=2[bottom];[top][bottom]vstack=inputs=2[out]',
+    '[0:v][1:v]hstack=inputs=2[out]',
     '-map', '[out]', '-an', '-c:v', 'libx264', '-crf', '12', '-threads', '1', '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart', file]);
   const info = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-count_frames',
     '-show_entries', 'stream=width,height,nb_read_frames', '-of', 'json', file], { encoding: 'utf8' })).streams[0];
   assert.equal(Number(info.nb_read_frames), baseline.frames);
   assert.equal(info.width, 2 * baseline.display.width);
-  assert.equal(info.height, 2 * baseline.display.height);
-  await rename(file, join(dir, 'comparacion-4-variantes.mp4'));
+  assert.equal(info.height, baseline.display.height);
+  await rename(file, join(dir, 'comparacion-2-variantes.mp4'));
 } finally {
   await rm(file, { force: true });
 }
-console.log('Cuatro secuencias independientes con controles, fases y tiempos coincidentes.');
+console.log('Dos secuencias analíticas independientes con controles, fases y tiempos coincidentes.');

@@ -30,7 +30,7 @@ import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { buildBeatTables, cycleStateAt, valveEventTimes } from './cycleModel';
 import { ecgSample } from './ecg';
 import { eWaveShape } from './timing';
@@ -39,7 +39,7 @@ import { eWaveShape } from './timing';
 function locateDopplerCursor(caseId: string, viewId: 'a4c' | 'a5c', target: 'av-cw' | 'lvot-pw') {
   const c = loadCaseById(caseId);
   const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-  const probe = controlThroughCrux(getViewTarget(viewId), heart, thorax, null);
+  const probe = canonicalControl(getViewTarget(viewId), heart, thorax);
   const core = new SimulatorCore(c, baseInput({ probe, modality: '2d', quality: 'low' }));
   try {
     for (let i = 0; i < 16; i++) core.step(0.05);
@@ -162,7 +162,7 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
     const core = new SimulatorCore(c, inp);
     const { heart, tables, thorax } = core.models;
     const flow = buildFlowParams(c, heart, tables, thorax);
-    const a4cControl = controlThroughCrux(getViewTarget('a4c'), heart, thorax, null);
+    const a4cControl = canonicalControl(getViewTarget('a4c'), heart, thorax);
     const beam = beamFrameFromPose(poseFromControl(thorax, a4cControl), 1);
     const A = heartAnchors(heart);
     const hf = heart.frame;
@@ -334,7 +334,7 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       };
       inp.display = { width: 640, height: 640 };
       const core = new SimulatorCore(c, inp);
-      inp.probe = controlThroughCrux(getViewTarget(viewId), core.models.heart, core.models.thorax, null);
+      inp.probe = canonicalControl(getViewTarget(viewId), core.models.heart, core.models.thorax);
       core.setInput(inp);
       // Sweep ~1.75 s (< 2.0 s strip width) so beat 1 is complete and never wraps across the sweep head
       let frame = core.step(1 / 30);
@@ -435,7 +435,7 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       };
       inp.display = { width: 320, height: 320 };
       const core = new SimulatorCore(c, inp);
-      inp.probe = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      inp.probe = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
       core.setInput(inp);
       const steps = sweepMmPerS === 25 ? 85 : 52;
       let frame = core.step(1 / 30);
@@ -474,7 +474,7 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       sweepMmPerS = 50,
     ) => {
       const { heart, thorax, tables } = core.models;
-      const ctrl = controlThroughCrux(getViewTarget(viewId), heart, thorax, null);
+      const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
       const beam = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
       const inp = baseInput();
       inp.modality = 'cw';
@@ -588,7 +588,7 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       const c = loadCaseById(caseId);
       const core = new SimulatorCore(c, baseInput());
       const { heart, thorax, tables } = core.models;
-      const ctrl = controlThroughCrux(getViewTarget('a4c'), heart, thorax, null);
+      const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
       const beam = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
       const A = heartAnchors(heart);
       const hf = heart.frame;
