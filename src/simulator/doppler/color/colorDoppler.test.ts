@@ -2142,12 +2142,25 @@ test('aortic regurgitation produces LVOT jet with 3D aortic PISA and holodiastol
 test('pulmonary veins exhibit normal antegrade S/D, moderate-MR systolic blunting, and severe-MR holosystolic flow reversal', () => {
   const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 
-  // 1. Normal: antegrade S > 0, D > 0; moderate MR (hfref-severe-mr): blunted 0 < S < D; severe MR (mvp-primary-mr): S < -0.25 reversal
+  // 1. Normal: antegrade S > 0, D > 0; moderate MR (EROA 0.25): blunted 0 < S < D; severe MR (hfref 0.42 & mvp 0.45): S < -0.25 reversal
   const normPv = pulmonaryVeinPeaks(loadCaseById('normal-excellent'));
-  const modMrPv = pulmonaryVeinPeaks(loadCaseById('hfref-severe-mr'));
+  const hfrefCase = loadCaseById('hfref-severe-mr');
+  const modMrCase = {
+    ...hfrefCase,
+    hemodynamics: {
+      ...hfrefCase.hemodynamics,
+      regurgitation: {
+        ...hfrefCase.hemodynamics.regurgitation,
+        mr: { ...hfrefCase.hemodynamics.regurgitation.mr!, eroaCm2: 0.25 },
+      },
+    },
+  };
+  const modMrPv = pulmonaryVeinPeaks(modMrCase);
+  const sevFuncMrPv = pulmonaryVeinPeaks(hfrefCase);
   const sevMrPv = pulmonaryVeinPeaks(loadCaseById('mvp-primary-mr'));
   assert.ok(normPv.sMps > 0.5 && normPv.dMps > 0.4, `Normal PV should have brisk antegrade S/D (${normPv.sMps.toFixed(2)}/${normPv.dMps.toFixed(2)})`);
   assert.ok(modMrPv.sMps > 0 && modMrPv.sMps < modMrPv.dMps * 0.4, `Moderate MR should blunt systolic S (${modMrPv.sMps.toFixed(2)} vs D=${modMrPv.dMps.toFixed(2)})`);
+  assert.ok(sevFuncMrPv.sMps < -0.25, `Severe functional MR (EROA 0.42) must reverse pulmonary vein S wave (< -0.25 m/s), got ${sevFuncMrPv.sMps.toFixed(2)} m/s`);
   assert.ok(sevMrPv.sMps < -0.25, `Severe primary MR (EROA 0.45) must reverse pulmonary vein S wave (< -0.25 m/s), got ${sevMrPv.sMps.toFixed(2)} m/s`);
 
   // 2. Spatial check inside the wall-clipped left superior pulmonary vein (index 1) of mvp-primary-mr during systole: flow exits LA toward hilum

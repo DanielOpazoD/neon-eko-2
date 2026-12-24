@@ -56,10 +56,10 @@ test('MR is graded by two of EROA, regurgitant volume and fraction; the vena con
   }
 });
 
-// Each case's MR grade, frozen (null: no mitral jet). The HFrEF case's functional MR is moderate by design (0.25 cm²).
+// Each case's MR grade, frozen (null: no mitral jet). HFrEF carries severe functional MR (0.42 cm², RF ≈ 53 %).
 const CASE_MR_GRADE: Record<string, ValveGrade | null> = {
   'normal-excellent-window': null,
-  'hfref-severe-mr': 'moderate',
+  'hfref-severe-mr': 'severe',
   'inferior-rwma': null,
   'aortic-stenosis-severe': null,
   'hocm-sam': 'mild',

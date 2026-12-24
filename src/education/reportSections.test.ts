@@ -279,7 +279,7 @@ describe('derived values against their cut-offs', () => {
     const flags = (caseId: string) =>
       Object.fromEntries(perfectStudy(caseId).lines.filter((l) => l.flag).map((l) => [l.id, [l.value, l.range, l.flag]]));
     const hfref = flags('hfref-severe-mr');
-    assert.deepEqual(hfref['ef-simpson'], ['24 %', '≥ 52', 'bajo']);
+    assert.deepEqual(hfref['ef-simpson'], ['29 %', '≥ 52', 'bajo']);
     assert.deepEqual(hfref['la-volume-index'], ['49 mL/m²', '≤ 34', 'alto']);
     assert.deepEqual(hfref['e-eprime'], ['21,1', '≤ 14', 'alto']);
     assert.deepEqual(hfref['rvsp'], ['48 mmHg', '≤ 35', 'alto']);
@@ -977,7 +977,7 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     const hfref = perfectStudy('hfref-severe-mr');
     assert.equal(conclusionLine('ef-normal', hfref.report.derived, hfref.ms, hfref.t), 'FEVI conservada');
     assert.equal(conclusionLine('ef-mild', hfref.report.derived, hfref.ms, hfref.t), 'Disfunción sistólica leve del VI');
-    assert.equal(conclusionLine('ef-severe', hfref.report.derived, hfref.ms, hfref.t), 'Disfunción sistólica severa del VI (FEVI 24 %)');
+    assert.equal(conclusionLine('ef-severe', hfref.report.derived, hfref.ms, hfref.t), 'Disfunción sistólica severa del VI (FEVI 29 %)');
   });
 
   it('preserves true supporting values across all 10 clinical cases and supports secondary & HOCM/HFrEF/AF rules', () => {
@@ -1154,7 +1154,7 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     const ore = (v: number) => derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', `${v.toFixed(2)} cm²`, v);
     const mrVc = (v: number) => meas('mr-vena-contracta', v, { modality: 'color' });
 
-    // HFrEF pattern: RF 38% (moderate) + PISA EROA 0.13 (mild) + VC 0.40 -> RF governs, never falls through to ORE on mr-mild
+    // Synthetic moderate-MR discordant pattern: RF 38% (moderate) + PISA EROA 0.13 (mild) + VC 0.40 -> RF governs, never falls through to ORE on mr-mild
     assert.equal(conclusionLine('mr-moderate', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral moderada (FR 38 %)');
     assert.equal(conclusionLine('mr-mild', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral leve');
     assert.equal(conclusionLine('mr-severe', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral severa');

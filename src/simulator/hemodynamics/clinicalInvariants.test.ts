@@ -354,11 +354,11 @@ test('the PISA truth at 0.40 m/s is the shell the flow field draws at peak MR ve
     assert.equal(mr.eroaCm2, c.hemodynamics.regurgitation.mr!.eroaCm2, id);
     assert.ok(Math.abs(mr.expectedVenaContractaCm! - venaContractaFromEroaCm(mr.pisaEroaCm2!)) < 1e-12, id);
   }
-  // functional MR closes to about half its orifice at the pressure peak: 0.13 of the declared 0.25 cm²
+  // functional MR closes to about half its orifice at the pressure peak: ~0.21 of the declared 0.42 cm²
   const hfref = truthFor('hfref-severe-mr').regurgitation.mr!;
-  assert.equal(hfref.eroaCm2, 0.25);
-  assert.ok(hfref.pisaEroaCm2! > 0.11 && hfref.pisaEroaCm2! < 0.15, `HFrEF PISA EROA ${hfref.pisaEroaCm2}`);
-  assert.ok(Math.abs(hfref.pisaRadius40Cm! - 0.5) < 0.03, `HFrEF PISA40 ${hfref.pisaRadius40Cm}`);
+  assert.equal(hfref.eroaCm2, 0.42);
+  assert.ok(hfref.pisaEroaCm2! > 0.19 && hfref.pisaEroaCm2! < 0.24, `HFrEF PISA EROA ${hfref.pisaEroaCm2}`);
+  assert.ok(Math.abs(hfref.pisaRadius40Cm! - 0.64) < 0.03, `HFrEF PISA40 ${hfref.pisaRadius40Cm}`);
   // a prolapse jet leaks through all of it
   assert.ok(Math.abs(truthFor('mvp-primary-mr').regurgitation.mr!.pisaEroaCm2! - 0.45) < 1e-4);
 });

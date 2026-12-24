@@ -2,8 +2,8 @@ import type { CaseDefinitionInput } from './schema';
 import { normalExcellentCase } from './normal-excellent';
 
 /**
- * Case 3 — Severe global HFrEF: dilated, spherical LV with EF ≈ 24 %, reduced longitudinal function,
- * restrictive-like filling, enlarged LA and mild–moderate functional (central) MR. Sinus 88 bpm.
+ * Case 3 — Severe global HFrEF: dilated, spherical LV with EF ≈ 29 %, reduced longitudinal function,
+ * restrictive-like filling, enlarged LA and severe functional (central) MR. Sinus 88 bpm.
  */
 export const hfrefSevereMrCase: CaseDefinitionInput = {
   ...normalExcellentCase,
@@ -43,7 +43,7 @@ export const hfrefSevereMrCase: CaseDefinitionInput = {
   },
   physiology: {
     edvMl: 270,
-    esvMl: 205,
+    esvMl: 192,
     mapseCm: 0.6,
     tapseCm: 1.6,
     ePeakMps: 0.95,
@@ -63,7 +63,7 @@ export const hfrefSevereMrCase: CaseDefinitionInput = {
     avEffectiveAreaCm2: 2.8,
     trPresent: true,
     lvotPeakGradientMmHg: 0,
-    regurgitation: { mr: { eroaCm2: 0.25, jetDirectionDeg: 0, timing: 'functional' } },
+    regurgitation: { mr: { eroaCm2: 0.42, jetDirectionDeg: 0, timing: 'functional' } },
   },
   acousticWindow: {
     chestWallAttenuation: 0.3,
@@ -103,9 +103,9 @@ export const hfrefSevereMrCase: CaseDefinitionInput = {
     { referenceId: 'ase-scmr-regurgitation-2017', usage: 'IM secundaria: fracción regurgitante y ORE' },
   ],
   impressionTruth: [
-    'Ventrículo izquierdo severamente dilatado con disfunción sistólica severa (FEVI ≈ 24 %) e hipocinesia global.',
-    'Insuficiencia mitral funcional central moderada: fracción regurgitante ≈ 38 % (ORE ≈ 0,25 cm²), por dilatación anular y tracción de los velos (tenting ≈ 0,8 cm).',
-    'ORE dinámico: menor en mesosístole (PISA ≈ 0,13 cm²).',
+    'Ventrículo izquierdo severamente dilatado con disfunción sistólica severa (FEVI ≈ 29 %) e hipocinesia global.',
+    'Insuficiencia mitral funcional central severa: fracción regurgitante ≈ 53 % (ORE ≈ 0,42 cm², volumen regurgitante ≈ 41 mL por bajo flujo anterógrado) por dilatación anular y tracción de los velos (tenting ≈ 0,8 cm), con inversión sistólica del flujo venoso pulmonar.',
+    'ORE dinámico: menor en mesosístole (PISA ≈ 0,21 cm²).',
     'Aurícula izquierda severamente dilatada; disfunción diastólica con patrón restrictivo y presiones de llenado elevadas; hipertensión pulmonar probable (IT ≈ 3,2 m/s, PSVD estimada ≈ 48 mmHg); disfunción sistólica del VD (TAPSE ≈ 1,6 cm).',
   ],
   expectedDeviations: [
