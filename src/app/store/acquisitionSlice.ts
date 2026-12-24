@@ -280,8 +280,8 @@ export function spectralCursorForView(
     return { cursorThetaRad: clampTheta(0.41 - steerRad), gateDepthCm: clampDepth(7.2) };
   }
   if (modality === 'cw' && viewId === 'a5c') {
-    // Aortic valve / LVOT jet centerline in A5C, compensating electronic steering (e.g. A4C overview -6° -> anterior tilt).
-    return { cursorThetaRad: clampTheta(-0.08 - steerRad), gateDepthCm: clampDepth(12.0) };
+    // Aortic valve / LVOT jet centerline in A5C (focusAvCw & canonical), compensating electronic steering.
+    return { cursorThetaRad: clampTheta(-0.06 - steerRad), gateDepthCm: clampDepth(12.5) };
   }
   if (modality === 'cw' && viewId === 'a4c') {
     // Tricuspid valve / TR jet centerline in A4C, compensating overview steering (-6° -> -0.375 rad).
@@ -748,7 +748,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       }));
     }
     const token = nextPresetToken();
-    const begin = (canonical: ProbeControl) =>
+    const begin = (canonical: ProbeControl, cwOutflow?: ProbeControl) =>
       set((s) => {
         // the pose arrives asynchronously: a session started or a preset cancelled meanwhile does not get it, even if it
         // went back to practice by then
@@ -769,15 +769,26 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (overview || a3cClean) to = steerSectorInPlane(canonical, -6);
         // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist on analytic
         // hearts; on TC 4D real-CT hearts, canonical (+8.5°) already shows all 5 chambers including a full LA
-        // while -4.25° falls posterior to the aortic root. In CW mode (or explicit aorticOutflow) keep the
-        // canonical outflow plane directly so the CW beam never misses the aortic / LVOT jet core.
+        // while -4.25° falls posterior to the aortic root. In CW mode (or when transitioning untouched from
+        // the 2D A5C preset into CW) use the worker's intercostally aligned `av-cw` outflow pose (<20° ASE
+        // angle) when available (inline/no-worker mode falls back to canonical 0°) so HOCM and Severe AS CW
+        // capture peak velocity within ~5% while manual tilt preserves realistic misalignment drop-off.
         const frameA5cFor2d =
           viewId === 'a5c' &&
           !opts?.aorticOutflow &&
           s.anatomy !== 'ct4d' &&
           s.modality !== 'cw';
+        const useA5cCwAligned =
+          viewId === 'a5c' &&
+          !opts?.aorticOutflow &&
+          s.anatomy !== 'ct4d' &&
+          s.modality === 'cw' &&
+          Boolean(cwOutflow);
         if (frameA5cFor2d) to = nudgedControl(canonical, -4.25, 0);
-        const a5cFramedPreset = frameA5cFor2d ? { framed: to, outflow: canonical } : null;
+        else if (useA5cCwAligned && cwOutflow) to = cwOutflow;
+        const a5cFramedPreset = frameA5cFor2d
+          ? { framed: to, outflow: cwOutflow ?? canonical }
+          : null;
         const hasEffusion = loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
         const effusionPlax = viewId === 'plax' && hasEffusion;
         // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
@@ -887,11 +898,22 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (token !== currentPresetToken() || get().mode === 'exam') return null;
         const measure = get().activeMeasurementId;
         const focus = measure && ['mr-vena-contracta', 'mr-pisa-radius', 'mr-vmax', 'mr-vti'].includes(measure) ? 'mr' : undefined;
-        return frameBus.request({ kind: 'canonicalControl', viewId, focus });
+        const needA5cCw = viewId === 'a5c' && !opts?.aorticOutflow && get().anatomy !== 'ct4d';
+        if (!needA5cCw) {
+          return frameBus
+            .request({ kind: 'canonicalControl', viewId, focus })
+            .then((base) => ({ base, cw: null as typeof base }));
+        }
+        return Promise.all([
+          frameBus.request({ kind: 'canonicalControl', viewId, focus }),
+          frameBus.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'av-cw' }).catch(() => null),
+        ]).then(([base, cw]) => ({ base, cw }));
       })
-      .then((res) => {
-        if (token !== currentPresetToken() || get().mode === 'exam') return;
-        if (res && res.kind === 'canonicalControl') return begin(clampProbe(res.control));
+      .then((pair) => {
+        if (token !== currentPresetToken() || get().mode === 'exam' || !pair) return;
+        const { base: res, cw } = pair;
+        const cwControl = cw && cw.kind === 'canonicalControl' ? clampProbe(cw.control) : undefined;
+        if (res && res.kind === 'canonicalControl') return begin(clampProbe(res.control), cwControl);
         // no worker answered (tests, inline mode): the main-thread copies compute it, loaded on demand so the
         // anatomy engine stays out of the entry chunk
         return Promise.all([
@@ -904,7 +926,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             const { focusAnalyticRightVentricle } = await import('@/simulator/windows/rightAtrialFocus');
             control = focusAnalyticRightVentricle(control, heart, thorax, tables);
           }
-          begin(clampProbe(control));
+          begin(clampProbe(control), cwControl);
         });
       })
       .catch((e: unknown) => {
