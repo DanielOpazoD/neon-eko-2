@@ -273,8 +273,8 @@ interface BeatMetrics {
 /**
  * The MR orifice open at the beat's peak regurgitant velocity (cm²): q/(100·v) of that sample, the area the flow field
  * builds the PISA shell and the jet neck from (regurgitantJets.ts). A functional jet closes to about half its orifice at
- * the pressure peak (cycleModel.ts), so the HFrEF shell at 0.40 m/s is 0.50 cm where the declared 0.25 cm² predicts
- * 0.69: a correct mid-systolic PISA read 28 % short. A prolapse jet leaks through all of it. A SAM jet peaks late, with
+ * the pressure peak (cycleModel.ts), so the HFrEF shell at 0.40 m/s is ~0.64 cm where the declared 0.42 cm² predicts
+ * ~0.90: a correct mid-systolic PISA reads ~29 % short in radius (~49 % in area). A prolapse jet leaks through all of it. A SAM jet peaks late, with
  * the obstruction: its truth is the late-systolic shell (about 0.62 cm); at mid-systole its shell is smaller (0.36).
  */
 function mrOrificeAtPeakVelocityCm2(t: BeatTables, declaredCm2: number): number {
