@@ -111,14 +111,43 @@ bool classifyHeart(vec3 p0, out Sample s) {
     }
   }
   if (rootT > -0.5 && rootRr < rootR + 0.02) {
-    float dA, frA;
+    float dA, frA, signedOutA, aqA;
     vec2 nA, rest;
-    float hA = aorticCuspDistance(rootT, rootRr, rootPhi, dA, frA, nA, rest);
+    float hA = aorticCuspDistance(rootT, rootRr, rootPhi, dA, frA, nA, rest, signedOutA, aqA);
     float deposit = AV_CALC > 0.0 && hA > 0.0 ? cuspCalciumPatch(frA, rootPhi, CUSP_COUNT) : 0.0;
-    hA += 0.09 * AV_CALC * deposit;
+    float stiff = aorticStiffness(CUSP_T);
+    float uOpen = min(1.0, AVC_OPEN / 0.35);
+    float sOpen = stiff * uOpen * uOpen * (3.0 - 2.0 * uOpen);
+    float outCone =
+      signedOutA > 0.0 ? clamp((signedOutA / max(1e-4, dA) - 0.35) / 0.65, 0.0, 1.0) : 0.0;
+    float sinusFloor = sOpen * clamp((rootT - 0.24) / 0.24, 0.0, 1.0) * 0.72;
+    float nodFrac = max(frA, sinusFloor);
+    float rawNodule =
+      AV_CALC > 0.0 && stiff > 0.0 && hA > 0.0 && outCone > 0.0
+        ? aorticOutwardNodule(nodFrac, rootPhi, CUSP_COUNT, aqA)
+        : 0.0;
+    float outNodule = rawNodule * min(1.0, signedOutA / 0.04) * outCone;
+    float outReach = min(1.0, outNodule * (1.0 + 0.9 * sOpen));
+    hA += 0.09 * AV_CALC * deposit + (0.34 + 1.25 * sOpen) * AV_CALC * stiff * outReach;
     if (dA < hA) {
       vec3 u = rootQ / max(rootRr, 1e-6);
-      setSample(s, T_VALVE, dA - hA, u * nA.x + ax * nA.y, avC + u * rest.x + ax * rest.y, AV_CALC * (0.26 + 0.74 * deposit), S_AV);
+      float calBase = 0.26 * (1.0 - sOpen);
+      float commOpen = sOpen * clamp((aqA - 0.55) / 0.3, 0.0, 1.0);
+      float outerOpen = sOpen * clamp((signedOutA - 0.12) / 0.12, 0.0, 1.0);
+      float depScale = 1.0 - 0.56 * max(commOpen, outerOpen);
+      float mottle = sOpen > 0.0 ? aorticPlaqueMottle(rootRr, rootPhi, frA) : 1.0;
+      float brightNod = rawNodule * min(1.0, signedOutA / 0.04);
+      float openNod = brightNod * (1.0 - sOpen + sOpen * (0.22 + 0.78 * mottle));
+      float nodScale = 0.82 - 0.44 * sOpen;
+      float nodSignal = max(depScale * deposit, nodScale * openNod);
+      setSample(s, T_VALVE, dA - hA, u * nA.x + ax * nA.y, avC + u * rest.x + ax * rest.y, AV_CALC * (calBase + (1.0 - calBase) * nodSignal), S_AV);
+      if (stiff > 0.0 && AV_CALC > 0.0) {
+        float closedThickCm = 2.0 * hA;
+        float stromaFloor = 0.042 + 0.058 * outerOpen;
+        float focal = min(1.0, nodSignal * 2.4) * (0.24 + 0.76 * mottle);
+        float openContrastCm = stromaFloor + 0.41 * focal;
+        s.membraneCm = closedThickCm + (openContrastCm - closedThickCm) * sOpen;
+      }
       return true;
     }
   }
@@ -126,9 +155,12 @@ bool classifyHeart(vec3 p0, out Sample s) {
     vec2 band, rest;
     float coaptOv = 0.0;
     float coaptHalf = 0.0;
+    float coaptNod = 0.0;
+    float stiff = aorticStiffness(CUSP_T);
     float axialDistance = 1e3;
     if (aorticContactBand(rootT, rootRr, rootPhi, band, rest, coaptOv)) {
-      coaptHalf = aorticCoaptHalf(CUSP_T, coaptOv);
+      coaptNod = stiff > 0.0 && AV_CALC > 0.0 ? aorticCoaptNodule(rest.x / max(1e-4, rootR), rootPhi, CUSP_COUNT) : 0.0;
+      coaptHalf = aorticCoaptHalf(CUSP_T, coaptOv) * (1.0 + 1.05 * stiff * AV_CALC * coaptNod);
       axialDistance = max(max(band.x - rootT, rootT - band.y), 0.0);
     }
     if (axialDistance < coaptHalf) {
@@ -139,8 +171,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
       float dist = length(vec2(rootRr * sin(dphi), axialDistance));
       if (dist < coaptHalf) {
         vec3 u = rootQ / max(rootRr, 1e-6);
+        float coaptPatch = cuspCalciumPatch(0.45 * (rest.x / max(1e-4, rootR)), rootPhi, n);
         float coaptCalc = AV_CALC > 0.0
-          ? AV_CALC * coaptOv * (0.2 + 0.55 * cuspCalciumPatch(0.45 * (rest.x / max(1e-4, rootR)), rootPhi, n))
+          ? AV_CALC * coaptOv * (0.2 + 0.55 * max(coaptPatch, 0.78 * stiff * coaptNod))
           : 0.0;
         setSample(s, T_VALVE, dist - coaptHalf, cross(ax, u), avC + u * rest.x + ax * rest.y, coaptCalc, S_AV);
         s.membraneCm = 2.0 * coaptHalf;

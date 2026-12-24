@@ -436,14 +436,19 @@ function frames(): Frame[] {
     };
     let contracted = 0,
       swung = 0,
+      peakAvOpen = 0,
       most = -1,
-      widest = 0;
+      widest = 0,
+      widestAv = 0;
     for (let i = 0; i < 200; i++) {
       const pose = computeHeartPose(heart, cycleStateAt(tables, i / 200));
       if (pose.state.contraction > most) [contracted, most] = [i / 200, pose.state.contraction];
       if (Math.abs(pose.swingX) > widest) [swung, widest] = [i / 200, Math.abs(pose.swingX)];
+      if (caseId === 'aortic-stenosis-severe' && pose.valves.aortic.open > widestAv)
+        [peakAvOpen, widestAv] = [i / 200, pose.valves.aortic.open];
     }
-    for (const phase of new Set([0, contracted, swung])) {
+    const phases = caseId === 'aortic-stenosis-severe' ? [0, contracted, swung, peakAvOpen] : [0, contracted, swung];
+    for (const phase of new Set(phases)) {
       const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
       // packed in double precision: the values the texture receives before its float32 rounding, which MIRROR_TOLERANCE
       // leaves out as it does for the scalar mirrors

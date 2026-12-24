@@ -286,6 +286,79 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
   return halfWidth;
 }
 
+// src/simulator/anatomy/aorticValve.ts: aorticStenoticRimOffsetCm
+float aorticStenoticRimOffsetCm(float phi, float aq, float cuspCount) {
+  float w = 1.0 - aq * aq;
+  float s = cuspCount / 3.0;
+  float fuseLobe = max(0.0, cos(phi * s - 3.67) - 0.55) / 0.45;
+  float commFuse = -0.15 * aq * aq * fuseLobe * fuseLobe;
+  if (w <= 0.0) return commFuse;
+  float asym = 0.145 * cos(phi - 2.25) - 0.068 * cos(phi - 4.71);
+  float fb = max(0.0, cos(phi * s - 3.05));
+  float focalBend = -0.085 * (fb * fb * fb - 0.14);
+  float scallop =
+    0.058 * sin(4.0 * s * phi - 0.8) +
+    0.042 * cos(5.0 * s * phi + 0.9) +
+    0.028 * sin(7.0 * s * phi - 0.4);
+  return commFuse + w * clamp(asym + focalBend + scallop, -0.22, 0.22);
+}
+
+// src/simulator/anatomy/aorticValve.ts: aorticCoaptNodule
+float aorticCoaptNodule(float rFrac, float phi, float cuspCount) {
+  float rf = clamp(rFrac, 0.0, 1.0);
+  float s = cuspCount / 3.0;
+  float hub = max(0.0, 1.0 - rf / 0.4);
+  float hubMass = hub * hub * (0.72 + 0.28 * cos(phi * s - 1.1));
+  float b1 = max(0.0, 1.0 - abs(rf - 0.54) / 0.32) * (0.58 + 0.42 * cos(phi * s - 0.4));
+  float b2 = max(0.0, 1.0 - abs(rf - 0.78) / 0.26) * (0.52 + 0.48 * sin(2.0 * s * phi + 0.9));
+  float crag = 0.76 + 0.24 * sin(7.5 * rf + 2.0 * s * phi - 0.7);
+  return min(1.0, max(hubMass, max(b1, 0.88 * b2)) * crag);
+}
+
+// src/simulator/anatomy/aorticValve.ts: aorticOutwardNodule
+float aorticOutwardNodule(float frac, float phi, float cuspCount, float aq) {
+  if (frac <= 0.22) return 0.0;
+  float uLo = clamp((frac - 0.22) / 0.16, 0.0, 1.0);
+  float env = uLo * uLo * (3.0 - 2.0 * uLo);
+  float s = cuspCount / 3.0;
+  float d1 = max(0.0, cos(phi * s - 3.05) + 0.05) / 1.05;
+  float f1 = max(0.0, 1.0 - abs(frac - 0.82) / 0.65);
+  float m1 = d1 * sqrt(d1) * f1 * 1.0;
+
+  float d2 = max(0.0, cos(phi * s - 4.7) + 0.05) / 1.05;
+  float f2 = max(0.0, 1.0 - abs(frac - 0.86) / 0.62);
+  float m2 = d2 * sqrt(d2) * f2 * 0.98;
+
+  float d3 = max(0.0, cos(phi * s - 0.3) - 0.18) / 0.82;
+  float f3 = max(0.0, 1.0 - abs(frac - 0.78) / 0.6);
+  float m3 = d3 * sqrt(d3) * f3 * 0.95;
+
+  float d4 = max(0.0, cos(phi * s - 5.65) - 0.12) / 0.88;
+  float f4 = max(0.0, 1.0 - abs(frac - 0.68) / 0.58);
+  float m4 = d4 * sqrt(d4) * f4 * 0.92;
+
+  float uComm = clamp((aq - 0.38) / 0.48, 0.0, 1.0);
+  float commEnv = uComm * uComm * (3.0 - 2.0 * uComm);
+  float cA = max(0.0, cos(phi * s - 3.65) - 0.1) / 0.9;
+  float cB = max(0.0, cos(phi * s - 5.85) - 0.2) / 0.8;
+  float commBoss = commEnv * max(1.0 * cA * cA, 0.85 * cB * cB);
+
+  float crag = 0.78 + 0.22 * sin(5.0 * s * phi + 6.5 * frac - 1.1) * cos(2.0 * s * phi - 3.2 * frac);
+  return min(1.0, env * max(max(m1, m2), max(max(m3, m4), commBoss)) * crag);
+}
+
+// src/simulator/anatomy/aorticValve.ts: aorticPlaqueMottle
+float aorticPlaqueMottle(float rr, float phi, float frac) {
+  float x = rr * cos(phi);
+  float y = rr * sin(phi);
+  float g1 = 0.5 + 0.5 * cos(4.6 * x + 3.1 * y + 1.4 * frac - 0.8);
+  float g2 = 0.5 + 0.5 * sin(3.4 * x - 5.1 * y + 2.2 * frac + 0.9);
+  float g3 = 0.5 + 0.5 * cos(6.2 * x - 2.3 * y - 1.1);
+  float peak = g1 * g1 * 0.48 + g2 * g2 * 0.42 + g3 * g3 * 0.28;
+  float u = clamp((peak - 0.3) / 0.52, 0.0, 1.0);
+  return u * u * (3.0 - 2.0 * u);
+}
+
 // src/simulator/anatomy/aorticValve.ts: cuspCalciumPatch
 float cuspCalciumPatch(float frac, float phi, float cuspCount) {
   float axial = (frac - 0.38) / 0.29;
@@ -347,11 +420,13 @@ bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest
   band = closed * apposed + AVC_OPEN * hingeT;
   return true;
 }
-float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float fracOut, out vec2 nOut, out vec2 rest) {
+float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float fracOut, out vec2 nOut, out vec2 rest, out float signedOutOut, out float aqOut) {
   dOut = 1e3;
   fracOut = 0.0;
   nOut = vec2(0.0, 1.0);
   rest = vec2(0.0);
+  signedOutOut = 0.0;
+  aqOut = 0.0;
   if (t < -0.5 || t > AVC_HCOMM + 0.3) return 0.0;
   float per = TWO_PI / CUSP_COUNT;
   float psi = mod(phi - AV_PHI0, per);
@@ -370,7 +445,8 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   float tipR = roTop * AVC_OPEN;
   float uO = min(1.0, AVC_OPEN / 0.35);
   float sOpen = stiff * uO * uO * (3.0 - 2.0 * uO);
-  float best = 1e9, bestFrac = 0.0;
+  float rimOff = sOpen > 0.0 ? sOpen * aorticStenoticRimOffsetCm(phi, aq, CUSP_COUNT) : 0.0;
+  float best = 1e9, bestFrac = 0.0, bestSignedOut = 0.0;
   vec2 bestN = vec2(0.0, 1.0);
   vec2 a = vec2(0.0), lastRest = vec2(0.0);
   for (int i = 0; i < 4; i++) {
@@ -387,19 +463,23 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     float rb = rc + (ro - rc) * AVC_OPEN;
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
+    if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));
     vec2 b = vec2(rb, tc + (to - tc) * AVC_OPEN);
     if (i > 0) {
       vec2 e = b - a;
       float l2 = dot(e, e);
       float sg = l2 > 0.0 ? clamp(dot(vec2(rr, t) - a, e) / l2, 0.0, 1.0) : 0.0;
-      float dd = length(a + e * sg - vec2(rr, t));
+      vec2 qv = a + e * sg - vec2(rr, t);
+      float dd = length(qv);
       if (dd < best) {
         best = dd;
         bestFrac = (float(i - 1) + sg) / 3.0;
         rest = mix(lastRest, vec2(rc, tc), sg);
         float l = sqrt(l2);
         if (l == 0.0) l = 1.0;
-        bestN = vec2(-e.y / l, e.x / l);
+        vec2 nSeg = vec2(-e.y / l, e.x / l);
+        bestN = nSeg;
+        bestSignedOut = dot(qv, nSeg);
       }
     }
     a = b;
@@ -408,6 +488,8 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   dOut = best;
   fracOut = bestFrac;
   nOut = bestN;
+  signedOutOut = bestSignedOut;
+  aqOut = aq;
   float tw = (aq - 0.85) / 0.15;
   float w = aq < 0.85 ? 1.0 : 1.0 - tw * tw * (3.0 - 2.0 * tw);
   return cuspHalfThickness(CUSP_T, bestFrac, w, aq);
