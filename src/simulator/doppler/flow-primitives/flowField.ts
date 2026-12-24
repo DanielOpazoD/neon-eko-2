@@ -669,6 +669,7 @@ export function sampleFlow(
       rootVy = 0,
       rootVz = 0,
       rootDisp = 0,
+      rootMixWidth = 0,
       rootSpeed = 0,
       rootPresent = 0;
 
@@ -768,13 +769,13 @@ export function sampleFlow(
       }
       const reach = rho < jetReach(rHalf, sShear, shear);
       const asSev = isStenotic ? smoothstep(2.0, 0.65, p.avAreaCm2) : 0;
-      const samActive = p.lvotObstruction ? smoothstep(0.12, 0.65, narrowPeak) : 0;
+      const samActive = p.lvotObstruction ? smoothstep(0.03, 0.28, narrowPeak) : 0;
       const rSinus = p.avR * 1.62;
       const rSamSinus = p.avR * 1.58;
       const inSinusPlume = isStenotic && tAv > 0.04 && tAv < 3.4 && rho < rSinus;
       const rSamMax = rLvot * 1.15 + (rSamSinus - rLvot * 1.15) * smoothstep(-0.15, 0.35, tAv);
       const inSamPlume =
-        samActive > 0.05 && tAv > LVOT_OBSTRUCTION_T - 0.05 && tAv < 2.6 && rho < rSamMax;
+        samActive > 0.04 && tAv > LVOT_OBSTRUCTION_T - 0.25 && tAv < 2.8 && rho < rSamMax;
       if (reach || vJet > 0 || inSinusPlume || inSamPlume) {
         const v = qao / area / 100;
         // Physiologic radial shear for laminar LVOT/AV (= 1.00 on centerline rho = 0, so PW/CW Vmax is exact)
@@ -809,8 +810,8 @@ export function sampleFlow(
           const sinusBlend = smoothstep(-0.1, 0.25, tAv);
           const radialStart = rSamMax * (0.64 + 0.14 * sinusBlend);
           samEnv =
-            smoothstep(LVOT_OBSTRUCTION_T - 0.05, LVOT_OBSTRUCTION_T + 0.28, tAv) *
-            fadeOut(tAv, 1.3, 2.6) *
+            smoothstep(LVOT_OBSTRUCTION_T - 0.25, LVOT_OBSTRUCTION_T + 0.15, tAv) *
+            fadeOut(tAv, 1.5, 2.8) *
             (1 - smoothstep(radialStart, rSamMax, rho));
           const vBaseSam = (qao / p.lvotAreaCm2 / 100) * (0.55 + 0.65 * samActive);
           const vJetScale =
@@ -891,32 +892,55 @@ export function sampleFlow(
           tAv > 0 ? (p.turbulence['aortic-valve'] ?? 0) : 0,
           eddyTurb,
         );
+        // Developed 3D turbulent velocity-fluctuation RMS width (m/s) downstream of dynamic SAM
+        // subaortic narrowing (tAv > -0.75 cm) or calcific valvular AS (tAv > 0.04 cm): projects
+        // isotropically onto cross-beam PLAX Color Doppler (`colorSpectralWidthMps`) so severe
+        // subaortic/post-stenotic jets paint authentic turbulent mosaic rather than flat blue
+        // laminar flow while leaving proximal LVOT PW (tAv <= -1.2 cm) and CW Vmax 100% invariant.
+        if (samActive > 0.04 && tAv > LVOT_OBSTRUCTION_T - 0.18) {
+          const samShear =
+            smoothstep(LVOT_OBSTRUCTION_T - 0.18, LVOT_OBSTRUCTION_T + 0.22, tAv) *
+            fadeOut(tAv, 2.2, 4.2);
+          const vSamPeak =
+            narrowPeak > 0 ? qao / (p.lvotAreaCm2 * (1 - narrowPeak)) / 100 : vOut;
+          const vSamTaper = smoothstep(0.02, 0.25, vOut / Math.max(0.5, vSamPeak));
+          rootMixWidth = Math.max(
+            rootMixWidth,
+            0.34 * samActive * samShear * vSamTaper * Math.max(vOut, 0.55 * vSamPeak),
+          );
+        }
+        if (asSev > 0.05 && tAv > 0.04) {
+          const asShear = smoothstep(0.04, 0.45, tAv) * fadeOut(tAv, 2.6, 4.6);
+          const vAsPeak = qao / p.avAreaCm2 / 100;
+          const vAsTaper = smoothstep(0.02, 0.25, vOut / Math.max(0.5, vAsPeak));
+          rootMixWidth = Math.max(
+            rootMixWidth,
+            0.26 * asSev * asShear * vAsTaper * Math.max(vOut, 0.45 * vAsPeak),
+          );
+        }
         rootPresent = 1;
       }
     }
 
     if (inAorta) {
-      if (hasStenoticJet && rootPresent && (rootSpeed > 1.1 || rootDisp > 0.32)) {
-        // Post-stenotic / SAM turbulent jet rides over the laminar ascending-aorta network instead of getting clipped at STJ
-        const jetWeight =
-          Math.max(smoothstep(0.9, 1.8, rootSpeed), smoothstep(0.28, 0.5, rootDisp)) *
-          fadeOut(tAv, 3.6, 5.2);
-        if (jetWeight > 0.01) {
-          out.vx = AORTA_TMP.vx * (1 - jetWeight) + rootVx * jetWeight;
-          out.vy = AORTA_TMP.vy * (1 - jetWeight) + rootVy * jetWeight;
-          out.vz = AORTA_TMP.vz * (1 - jetWeight) + rootVz * jetWeight;
-          out.dispersion = Math.max(AORTA_TMP.dispersion, rootDisp * jetWeight);
-          out.present = 1;
-          return;
-        }
-      }
-      // Smooth cross-fade across the sinotubular junction (t = 1.5..2.8 cm): eliminates both the A5C velocity cliff
-      // and the PLAX straight diagonal knife-edge cutoff.
+      // Smooth cross-fade across the sinotubular junction (t = 1.5..2.8 cm); for stenotic / SAM
+      // turbulent jets, take the continuous upper envelope with jetWeight so the plume rides over
+      // the laminar ascending-aorta network without a branch cliff at t = 2.0 cm or knife-edge at STJ.
       const wArch = rootPresent ? smoothstep(1.5, 2.8, tAv) : 1;
-      out.vx = rootVx * (1 - wArch) + AORTA_TMP.vx * wArch;
-      out.vy = rootVy * (1 - wArch) + AORTA_TMP.vy * wArch;
-      out.vz = rootVz * (1 - wArch) + AORTA_TMP.vz * wArch;
-      out.dispersion = Math.max(rootDisp * (1 - wArch), AORTA_TMP.dispersion);
+      const jetWeight =
+        hasStenoticJet && rootPresent
+          ? Math.max(smoothstep(0.9, 1.8, rootSpeed), smoothstep(0.28, 0.5, rootDisp)) *
+            fadeOut(tAv, 3.6, 5.2)
+          : 0;
+      const rootW = rootPresent ? Math.max(1 - wArch, jetWeight) : 0;
+      const archW = 1 - rootW;
+      out.vx = rootVx * rootW + AORTA_TMP.vx * archW;
+      out.vy = rootVy * rootW + AORTA_TMP.vy * archW;
+      out.vz = rootVz * rootW + AORTA_TMP.vz * archW;
+      out.dispersion = Math.max(rootDisp * rootW, AORTA_TMP.dispersion);
+      if (rootMixWidth > 0 && rootW > 0) {
+        out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, rootMixWidth * rootW);
+      }
       out.present = 1;
       return;
     }
@@ -926,6 +950,9 @@ export function sampleFlow(
       out.vy += rootVy;
       out.vz += rootVz;
       out.dispersion = Math.max(out.dispersion, rootDisp);
+      if (rootMixWidth > 0) {
+        out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, rootMixWidth);
+      }
       out.present = 1;
     }
   } else if (inAorta) {
