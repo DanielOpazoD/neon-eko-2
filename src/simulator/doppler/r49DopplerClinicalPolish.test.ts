@@ -37,6 +37,7 @@ import {
   isUntouchedPresetPose,
   pwCursorForView,
   spectralCursorForView,
+  spectralDefaultForView,
 } from '@/app/store/acquisitionSlice';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
@@ -1189,6 +1190,218 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         return mv;
       };
       assert.ok(hitsAt(0.24) > 0 && hitsAt(0.58) > 0, `${caseId}: +0.12 rad must cross mitral leaflets in systole and diastole`);
+    }
+  });
+
+  it('R95 PR #101: view-aware spectral defaults prevent LVOT aliasing & CW clipping, and on-demand PW/AR alignment achieves <20° ASE with clean roundtrips', async () => {
+    // 1) Pure spectral defaults cover PW outflow/inflow and CW MS/MR/TR/AR/AS framing
+    const lvotPw = spectralDefaultForView('pw', 'a5c', 'normal-excellent-window');
+    assert.ok(lvotPw.scaleMps - lvotPw.baselineShiftMps >= 1.3, 'Normal A5C PW must fit -1.13 m/s LVOT unaliased');
+    const rvotPw = spectralDefaultForView('pw', 'psax-av', 'pulmonary-hypertension-rv');
+    assert.ok(rvotPw.scaleMps - rvotPw.baselineShiftMps >= 0.9, 'PSAX-AV PW must fit RVOT flow unaliased');
+    const msCw = spectralDefaultForView('cw', 'a4c', 'mitral-stenosis-severe', 'mitral');
+    assert.equal(msCw.scaleMps, 2.0);
+    assert.ok(msCw.scaleMps + msCw.baselineShiftMps >= 2.6, 'Severe MS CW VM must frame 2.0 m/s E wave at ~70% strip');
+    const mrCw = spectralDefaultForView('cw', 'a4c', 'hfref-severe-mr', 'mitral');
+    assert.ok(mrCw.scaleMps - mrCw.baselineShiftMps >= 5.8, 'HFrEF MR CW must fit -4.8 m/s without clipping');
+    const trCw = spectralDefaultForView('cw', 'a4c', 'pulmonary-hypertension-rv', 'tricuspid');
+    assert.ok(trCw.scaleMps - trCw.baselineShiftMps >= 4.8, 'PH TR CW must fit -3.77 m/s cleanly');
+    const arCw = spectralDefaultForView('cw', 'a5c', 'aortic-regurgitation-severe');
+    assert.ok(arCw.scaleMps + arCw.baselineShiftMps >= 5.2, 'Severe AR A5C CW must fit +4.5 m/s diastolic jet');
+
+    // 2) Worker focusLvotPw (A5C PW), focusRvotPw (PH PSAX-AV PW), and shadow-guarded focusArCw (Severe AR A5C CW)
+    {
+      const norm = loadCaseById('normal-excellent-window');
+      const { heart, thorax } = buildCaseModels(norm, REST_PATIENT);
+      const init = {
+        probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+        patient: REST_PATIENT,
+        settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+        modality: '2d' as const,
+        frozen: false,
+        cineOffset: 0,
+        color: { ...DEFAULT_COLOR },
+        spectral: { ...spectralDefaultsFor('pw'), ...lvotPw },
+        cursorThetaRad: -0.06,
+        gateDepthCm: 10.7,
+        quality: 'low' as const,
+        display: { width: 640, height: 480 },
+        rendererBackend: 'procedural' as const,
+        anatomy: 'analytic' as const,
+        imageFormation: 'lattice' as const,
+        artifactOverrides: null,
+        needSegments: false,
+        needStructure: true,
+        sessionEpoch: 0,
+        hintViewId: null,
+        paused: false,
+      };
+      const core = new SimulatorCore(norm, init);
+      try {
+        core.step(0.05, false);
+        const aligned = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'lvot-pw-intercostal' });
+        assert.ok(aligned?.kind === 'canonicalControl' && typeof aligned.cursorThetaRad === 'number' && typeof aligned.gateDepthCm === 'number');
+        core.setInput({
+          ...init,
+          probe: aligned.control,
+          modality: 'pw',
+          cursorThetaRad: aligned.cursorThetaRad,
+          gateDepthCm: aligned.gateDepthCm,
+        });
+        for (let i = 0; i < 45; i++) core.step(0.025, false);
+        const hud = core.step(0.025, true);
+        assert.ok((hud?.gate?.flowAngleDeg ?? 90) <= 15, `Normal A5C PW angle ${hud?.gate?.flowAngleDeg} must be <= 15°`);
+        const tr = core.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
+        assert.ok(tr?.kind === 'autoTraceBeat' && tr.result.ok, 'Unaliased A5C LVOT PW trace must succeed');
+        assert.ok(Math.abs(tr.result.vtiCm - core.truth.lvot.vtiCm) / core.truth.lvot.vtiCm <= 0.08, `LVOT VTI ${tr.result.vtiCm.toFixed(1)} vs ${core.truth.lvot.vtiCm.toFixed(1)}`);
+      } finally {
+        core.dispose();
+      }
+    }
+    {
+      const ph = loadCaseById('pulmonary-hypertension-rv');
+      const { heart, thorax } = buildCaseModels(ph, REST_PATIENT);
+      const init = {
+        probe: canonicalControl(getViewTarget('psax-av'), heart, thorax),
+        patient: REST_PATIENT,
+        settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+        modality: '2d' as const,
+        frozen: false,
+        cineOffset: 0,
+        color: { ...DEFAULT_COLOR },
+        spectral: { ...spectralDefaultsFor('pw'), ...rvotPw },
+        cursorThetaRad: 0.41,
+        gateDepthCm: 7.2,
+        quality: 'low' as const,
+        display: { width: 640, height: 480 },
+        rendererBackend: 'procedural' as const,
+        anatomy: 'analytic' as const,
+        imageFormation: 'lattice' as const,
+        artifactOverrides: null,
+        needSegments: false,
+        needStructure: true,
+        sessionEpoch: 0,
+        hintViewId: null,
+        paused: false,
+      };
+      const core = new SimulatorCore(ph, init);
+      try {
+        core.step(0.05, false);
+        const aligned = core.request({ kind: 'canonicalControl', viewId: 'psax-av', focus: 'rvot-pw' });
+        assert.ok(aligned?.kind === 'canonicalControl' && typeof aligned.cursorThetaRad === 'number' && typeof aligned.gateDepthCm === 'number');
+        core.setInput({
+          ...init,
+          probe: aligned.control,
+          modality: 'pw',
+          cursorThetaRad: aligned.cursorThetaRad,
+          gateDepthCm: aligned.gateDepthCm,
+        });
+        for (let i = 0; i < 40; i++) core.step(0.025, false);
+        const hud = core.step(0.025, true);
+        assert.ok((hud?.gate?.flowAngleDeg ?? 90) <= 22, `PH PSAX-AV RVOT PW angle ${hud?.gate?.flowAngleDeg} must be <= 22° (was 38°)`);
+      } finally {
+        core.dispose();
+      }
+    }
+    {
+      const ar = loadCaseById('aortic-regurgitation-severe');
+      const { heart, thorax } = buildCaseModels(ar, REST_PATIENT);
+      const init = {
+        probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+        patient: REST_PATIENT,
+        settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+        modality: '2d' as const,
+        frozen: false,
+        cineOffset: 0,
+        color: { ...DEFAULT_COLOR },
+        spectral: { ...spectralDefaultsFor('cw'), ...arCw },
+        cursorThetaRad: -0.06,
+        gateDepthCm: 12.5,
+        quality: 'low' as const,
+        display: { width: 640, height: 480 },
+        rendererBackend: 'procedural' as const,
+        anatomy: 'analytic' as const,
+        imageFormation: 'lattice' as const,
+        artifactOverrides: null,
+        needSegments: false,
+        needStructure: true,
+        sessionEpoch: 0,
+        hintViewId: null,
+        paused: false,
+      };
+      const core = new SimulatorCore(ar, init);
+      try {
+        core.step(0.05, false);
+        const aligned = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'ar-cw' });
+        assert.ok(aligned?.kind === 'canonicalControl');
+        core.setInput({ ...init, probe: aligned.control, modality: 'cw' });
+        for (let i = 0; i < 40; i++) core.step(0.025, false);
+        const hud = core.step(0.025, true);
+        assert.ok((hud?.gate?.flowAngleDeg ?? 90) <= 20, `Severe AR A5C CW angle ${hud?.gate?.flowAngleDeg} must be <= 20°`);
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // 3) Store pwAlignPreset async 2D -> PW -> 2D roundtrip & Severe MS VM -> VT scale auto-expansion
+    const savedReq = frameBus.request;
+    const savedSim = useSimStore.getState();
+    try {
+      const ph = loadCaseById('pulmonary-hypertension-rv');
+      const { heart, thorax } = buildCaseModels(ph, REST_PATIENT);
+      const canonPsax = canonicalControl(getViewTarget('psax-av'), heart, thorax);
+      const alignedRvot = nudgedControl(canonPsax, -4.0, 2.0);
+      frameBus.request = async (req) => {
+        if (req.kind === 'canonicalControl' && req.viewId === 'psax-av') {
+          if (req.focus === 'rvot-pw') {
+            return { kind: 'canonicalControl', control: alignedRvot, cursorThetaRad: 0.45, gateDepthCm: 8.4 };
+          }
+          return { kind: 'canonicalControl', control: canonPsax };
+        }
+        return null;
+      };
+      useSimStore.setState({
+        mode: 'sandbox',
+        caseId: 'pulmonary-hypertension-rv',
+        anatomy: 'analytic',
+        modality: '2d',
+        frozen: false,
+        presetAnim: null,
+        pwAlignPreset: null,
+        spectralByMode: {},
+        cursorCustom: false,
+        cursorByMode: {},
+      });
+      await useSimStore.getState().startPresetView('psax-av', { byLearner: true });
+      const anim = useSimStore.getState().presetAnim!;
+      useSimStore.getState().tickPresetAnimation(anim.startMs + anim.durationMs + 50);
+      assert.ok(useSimStore.getState().pwAlignPreset?.viewId === 'psax-av' && !useSimStore.getState().pwAlignPreset?.active);
+
+      useSimStore.getState().setModality('pw');
+      await new Promise((r) => setTimeout(r, 10));
+      assert.ok(isUntouchedPresetPose(alignedRvot, useSimStore.getState().probe), 'PSAX-AV 2D -> PW aligns asynchronously to RVOT');
+      assert.equal(useSimStore.getState().pwAlignPreset?.active, true);
+      assert.equal(useSimStore.getState().spectral.baselineShiftMps, -0.3);
+
+      useSimStore.getState().setModality('2d');
+      assert.ok(isUntouchedPresetPose(canonPsax, useSimStore.getState().probe), 'Exiting PW restores clean 2D PSAX-AV');
+      assert.equal(useSimStore.getState().pwAlignPreset?.active, false);
+
+      // Severe MS VM (2.0/+0.8) -> VT automatically widens to 3.5/-1.5 so TR never clips
+      useSimStore.setState({
+        caseId: 'mitral-stenosis-severe',
+        modality: 'cw',
+        targetViewId: 'a4c',
+        spectral: { ...spectralDefaultsFor('cw'), ...msCw },
+      });
+      useSimStore.getState().selectA4cCwValve('tricuspid');
+      assert.ok(
+        useSimStore.getState().spectral.scaleMps - useSimStore.getState().spectral.baselineShiftMps >= 4.8,
+        'Switching Severe MS CW VM -> VT must expand negative velocity range so TR does not clip',
+      );
+    } finally {
+      frameBus.request = savedReq;
+      useSimStore.setState(savedSim);
     }
   });
 });

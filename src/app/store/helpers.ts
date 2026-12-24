@@ -240,6 +240,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     presetDepthCm: null,
     a5cFramedPreset: null,
     trCwPreset: null,
+    pwAlignPreset: null,
     sessionEpoch: ++sessionCounter,
     measurements: [],
     wallMotionReadings: [],

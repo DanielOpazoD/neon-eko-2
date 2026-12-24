@@ -23,6 +23,7 @@ import {
   SPECTRAL_MODE_DEFAULTS,
   spectralVelocitySetup,
   type SpectralModality,
+  type SpectralVelocitySetup,
 } from '@/simulator/doppler/spectral/spectrum';
 import { DEFAULT_QUALITY, type SimOutput } from '@/simulator/core/protocol';
 import {
@@ -103,9 +104,9 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
     // learner slides to a new window or turns back toward the long axis.
     if (Math.hypot(anchor.u - probe.u, anchor.v - probe.v) > 1.5 ||
         Math.hypot(angle.twist, angle.fan, angle.rock) > 25)
-      return { probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, ...patientPatch, ...restorePresetFrequency(s) };
+      return { probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null, ...patientPatch, ...restorePresetFrequency(s) };
   }
-  return { probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, ...patientPatch };
+  return { probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null, ...patientPatch };
 }
 
 /** True when `current` is still on the untouched preset pose `anchor` (no manual slide or angulation). */
@@ -365,6 +366,74 @@ export function spectralCursorForView(
   return { cursorThetaRad: clampTheta(0.05), gateDepthCm: clampDepth(9) };
 }
 
+/**
+ * View- and case-aware initial spectral velocity window (scale, baseline shift, wall filter) so
+ * 1-click PW/CW never aliases a normal LVOT/RVOT or clips a severe MR/AS/AR/TR jet while filling
+ * ~70–80% of the strip. Returns `SPECTRAL_MODE_DEFAULTS[modality]` when no view is active.
+ */
+export function spectralDefaultForView(
+  modality: SpectralModality,
+  viewId: string | null | undefined,
+  caseId?: string | null,
+  a4cValve?: A4cCwValve,
+): SpectralVelocitySetup {
+  if (!viewId || modality === 'tdi') return SPECTRAL_MODE_DEFAULTS[modality];
+  const def = caseId ? loadCaseById(caseId) : null;
+  if (modality === 'pw') {
+    if (viewId === 'a5c' || viewId === 'a3c') {
+      // LVOT systolic ejection runs downward (~1.0–1.2 m/s): shifting baseline up (+0.45 / -1.35 m/s) avoids aliasing.
+      return { scaleMps: 0.9, baselineShiftMps: -0.45, wallFilterMps: 0.07, gainDb: 0 };
+    }
+    if (viewId === 'psax-av') {
+      // RVOT / PA trunk systolic ejection runs downward (~0.45–0.85 m/s): frame clearly with mid-systolic notch detail.
+      return { scaleMps: 0.65, baselineShiftMps: -0.3, wallFilterMps: 0.06, gainDb: 0 };
+    }
+    if (viewId === 'a4c') {
+      // Mitral E/A inflow runs upward (~0.8–1.2 m/s): shift baseline down (+1.30 / -0.70 m/s).
+      return { scaleMps: 1.0, baselineShiftMps: 0.3, wallFilterMps: 0.08, gainDb: 0 };
+    }
+    if (viewId === 'suprasternal-arch') {
+      // Descending aortic systole downward (-1.2 m/s) + AR diastolic reversal upward (+0.5 m/s).
+      return { scaleMps: 1.0, baselineShiftMps: -0.25, wallFilterMps: 0.08, gainDb: 0 };
+    }
+    return SPECTRAL_MODE_DEFAULTS.pw;
+  }
+  // CW framing
+  if (viewId === 'a4c') {
+    const valve = a4cValve ?? defaultA4cCwValveForCase(caseId);
+    if (valve === 'tricuspid') {
+      // TR jet downward (-2.3 to -4.2 m/s) + tricuspid E/A upward (+0.6 m/s) -> [+2.0, -5.0 m/s].
+      return { scaleMps: 3.5, baselineShiftMps: -1.5, wallFilterMps: 0.16, gainDb: 0 };
+    }
+    const isMs = (def?.anatomy.mitral.maxOpeningDeg ?? 65) < 50;
+    const hasSignificantMr = (def?.hemodynamics.regurgitation?.mr?.eroaCm2 ?? 0) >= 0.2;
+    if (isMs && !hasSignificantMr) {
+      // Pure mitral stenosis: upward 2.0 m/s E-wave fills ~72% of [+2.8, -1.2 m/s] for crisp PHT tracing.
+      return { scaleMps: 2.0, baselineShiftMps: 0.8, wallFilterMps: 0.09, gainDb: 0 };
+    }
+    // MR (4.7–5.5 m/s downward) + transmitral E/A (+1.0 m/s upward) -> [+3.0, -6.0 m/s].
+    return { scaleMps: 4.5, baselineShiftMps: -1.5, wallFilterMps: 0.2, gainDb: 0 };
+  }
+  if (viewId === 'rv-focused') {
+    return { scaleMps: 3.5, baselineShiftMps: -1.5, wallFilterMps: 0.16, gainDb: 0 };
+  }
+  if (viewId === 'a5c' || viewId === 'a3c') {
+    const hasSignificantAr = (def?.hemodynamics.regurgitation?.ar?.eroaCm2 ?? 0) >= 0.15;
+    const hasSignificantAs = (def?.hemodynamics.avEffectiveAreaCm2 ?? 3) < 1.5;
+    if (hasSignificantAr && hasSignificantAs) {
+      // Combined AS + AR: symmetric ±5.5 m/s window fits both systolic AS and diastolic AR jets.
+      return { scaleMps: 5.5, baselineShiftMps: 0, wallFilterMps: 0.2, gainDb: 0 };
+    }
+    if (hasSignificantAr) {
+      // Diastolic AR jet upward (+4.2–4.8 m/s) + systolic outflow downward (-1.7 m/s) -> [+5.5, -3.5 m/s].
+      return { scaleMps: 4.5, baselineShiftMps: 1.0, wallFilterMps: 0.2, gainDb: 0 };
+    }
+    // Systolic AS/HOCM/LVOT outflow downward (-1.2 to -5.0 m/s) -> [+3.0, -6.0 m/s].
+    return { scaleMps: 4.5, baselineShiftMps: -1.5, wallFilterMps: 0.2, gainDb: 0 };
+  }
+  return SPECTRAL_MODE_DEFAULTS.cw;
+}
+
 /** Default PW cursor angle & sample-volume depth per canonical view when the learner has not dragged it manually. */
 export function pwCursorForView(
   viewId: string | null | undefined,
@@ -382,6 +451,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   presetDepthCm: null,
   a5cFramedPreset: null,
   trCwPreset: null,
+  pwAlignPreset: null,
   modality: '2d',
   frozen: false,
   cineOffset: 0,
@@ -442,7 +512,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       return {
         patient: { ...s.patient, ...p },
         ...(p.position !== undefined && p.position !== s.patient.position
-          ? { ...restorePresetFrequency(s), a5cFramedPreset: null, trCwPreset: null }
+          ? { ...restorePresetFrequency(s), a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null }
           : {}),
       };
     }),
@@ -486,7 +556,14 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         console.warn('autoOpt request failed', e instanceof Error ? e.message : e);
       });
   },
-  setModality: (m) =>
+  setModality: (m) => {
+    type PendingPwAlign = {
+      viewId: 'a5c' | 'psax-av';
+      focus: 'lvot-pw-intercostal' | 'rvot-pw';
+      base: ProbeControl;
+      epoch: number;
+    };
+    const pendingPwAlign: { value: PendingPwAlign | null } = { value: null };
     set((s) => {
       // a modality acquires live: a finished exam keeps the frozen image it was finished on
       if (examClosed(s)) return s;
@@ -500,6 +577,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         teachingPointerOn: false,
         teachingArrows: [],
       };
+      const hudView = !s.presetAnim ? useHudStore.getState().hud?.view : undefined;
+      const resolvedViewId = hudView ? hudView.bestViewId : (s.targetViewId ?? null);
       // each spectral mode opens with its own velocity window, or with the one the learner left it with (decision 230)
       const from = isSpectralModality(s.modality) ? (s.modality as SpectralModality) : null;
       const to = isSpectralModality(m) ? (m as SpectralModality) : null;
@@ -507,7 +586,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         out.spectralByMode = { ...s.spectralByMode, [from]: spectralVelocitySetup(s.spectral) };
       if (to && to !== from) {
         const memory = (out.spectralByMode ?? s.spectralByMode)[to];
-        out.spectral = { ...s.spectral, ...(memory ?? SPECTRAL_MODE_DEFAULTS[to]) };
+        const a4cCwValve =
+          to === 'cw' && (resolvedViewId === 'a4c' || s.trCwPreset?.viewId === 'a4c')
+            ? (s.trCwPreset?.preferredValve ?? defaultA4cCwValveForCase(s.caseId))
+            : undefined;
+        const freshDefault =
+          s.mode === 'exam'
+            ? SPECTRAL_MODE_DEFAULTS[to]
+            : spectralDefaultForView(to, resolvedViewId, s.caseId, a4cCwValve);
+        out.spectral = { ...s.spectral, ...(memory ?? freshDefault) };
       }
       // Frame the Color ROI over the active view's anatomical structures unless the learner positioned it manually
       // (skipped in exam mode so auto-framing never hints the recognised view).
@@ -522,9 +609,62 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.color = { ...s.color, ...box };
         }
       }
-      // Entering CW from the untouched −4.25° analytic A5C 2D framing pose steps onto the canonical
-      // outflow plane so the continuous-wave beam intersects the aortic / LVOT jet core instead of
-      // passing ~0.8–0.9 cm posterior to it; manual probe placement and exam mode are never touched.
+      // Entering PW from an untouched analytic A5C (LVOT) or PSAX-AV (RVOT) preset aligns the beam
+      // within <20° ASE on demand; exiting PW (except A5C PW -> CW) restores the clean 2D pose.
+      let pwAlignCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
+      if (s.mode !== 'exam' && s.anatomy !== 'ct4d' && s.pwAlignPreset) {
+        const pw = s.pwAlignPreset;
+        const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
+        if (
+          m === 'pw' &&
+          s.modality !== 'pw' &&
+          !s.frozen &&
+          !pw.active &&
+          isUntouchedPresetPose(pw.base, activePose)
+        ) {
+          const legacyGlobalDrag = s.cursorCustom && Object.keys(s.cursorByMode ?? {}).length === 0;
+          if (pw.aligned && !legacyGlobalDrag) {
+            if (s.presetAnim && s.presetAnim.viewId === pw.viewId) {
+              out.presetAnim = { ...s.presetAnim, to: pw.aligned };
+            } else {
+              out.probe = pw.aligned;
+            }
+            out.pwAlignPreset = { ...pw, active: true };
+            if (pw.cursorThetaRad !== undefined && pw.gateDepthCm !== undefined) {
+              const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
+              pwAlignCursorOverride = {
+                cursorThetaRad: Math.max(-half, Math.min(half, pw.cursorThetaRad)),
+                gateDepthCm: Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), pw.gateDepthCm)),
+              };
+            }
+          } else if (!pw.aligned && !legacyGlobalDrag) {
+            pendingPwAlign.value = {
+              viewId: pw.viewId,
+              focus: pw.viewId === 'a5c' ? 'lvot-pw-intercostal' : 'rvot-pw',
+              base: pw.base,
+              epoch: s.sessionEpoch,
+            };
+          }
+        } else if (
+          m !== 'pw' &&
+          s.modality === 'pw' &&
+          pw.active &&
+          pw.aligned &&
+          isUntouchedPresetPose(pw.aligned, activePose)
+        ) {
+          if (!(m === 'cw' && pw.viewId === 'a5c' && s.a5cFramedPreset)) {
+            if (s.presetAnim && s.presetAnim.viewId === pw.viewId) {
+              out.presetAnim = { ...s.presetAnim, to: pw.base };
+            } else {
+              out.probe = pw.base;
+            }
+          }
+          out.pwAlignPreset = { ...pw, active: false };
+        }
+      }
+      // Entering CW from the untouched −4.25° analytic A5C 2D framing pose (or its aligned PW pose) steps
+      // onto the outflow CW plane so the continuous-wave beam intersects the aortic / LVOT / AR jet core;
+      // manual probe placement and exam mode are never touched.
       if (
         m === 'cw' &&
         s.modality !== 'cw' &&
@@ -533,13 +673,21 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         s.a5cFramedPreset
       ) {
         const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
-        if (isUntouchedPresetPose(s.a5cFramedPreset.framed, activePose)) {
+        const untouchedFromA5c =
+          isUntouchedPresetPose(s.a5cFramedPreset.framed, activePose) ||
+          Boolean(
+            s.pwAlignPreset?.viewId === 'a5c' &&
+              s.pwAlignPreset.aligned &&
+              isUntouchedPresetPose(s.pwAlignPreset.aligned, activePose),
+          );
+        if (untouchedFromA5c) {
           if (s.presetAnim && s.presetAnim.viewId === 'a5c') {
             out.presetAnim = { ...s.presetAnim, to: s.a5cFramedPreset.outflow };
           } else {
             out.probe = s.a5cFramedPreset.outflow;
           }
           out.a5cFramedPreset = null;
+          if (s.pwAlignPreset?.viewId === 'a5c') out.pwAlignPreset = null;
         }
       }
       // Entering CW from an untouched analytic A4C (when VT is active/preferred) or RV-focused preset
@@ -609,16 +757,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         } else {
           const legacyGlobalDrag = s.cursorCustom && Object.keys(nextCursorByMode).length === 0;
           if (!legacyGlobalDrag) {
-            const hudView = !s.presetAnim ? useHudStore.getState().hud?.view : undefined;
-            const viewId = hudView ? hudView.bestViewId : (s.targetViewId ?? null);
             const activeProbeForSteer = out.presetAnim
               ? out.presetAnim.to
               : (out.probe ?? (s.presetAnim ? s.presetAnim.to : s.probe));
             const cur =
+              pwAlignCursorOverride ??
               trCwCursorOverride ??
               spectralCursorForView(
                 m,
-                viewId,
+                resolvedViewId,
                 s.settings.depthCm,
                 (s.settings.sectorDeg * Math.PI) / 180,
                 inPlaneSteerDeg(activeProbeForSteer),
@@ -631,7 +778,58 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         }
       }
       return constrainWithAmm({ ...s, ...out });
-    }),
+    });
+    const req = pendingPwAlign.value;
+    if (req) {
+      void frameBus
+        .request({ kind: 'canonicalControl', viewId: req.viewId, focus: req.focus })
+        .then((res) => {
+          if (!res || res.kind !== 'canonicalControl') return;
+          const aligned = clampProbe(res.control);
+          set((now) => {
+            const curPw = now.pwAlignPreset;
+            if (
+              now.sessionEpoch !== req.epoch ||
+              now.modality !== 'pw' ||
+              now.frozen ||
+              now.cursorCustom ||
+              now.mode === 'exam' ||
+              now.anatomy === 'ct4d' ||
+              !curPw ||
+              curPw.viewId !== req.viewId ||
+              curPw.active
+            ) {
+              return now;
+            }
+            const curActive = now.presetAnim ? now.presetAnim.to : now.probe;
+            if (!isUntouchedPresetPose(req.base, curActive)) return now;
+            const half = Math.max(0, (now.settings.sectorDeg * Math.PI) / 360 - 0.04);
+            const cursorPatch =
+              res.cursorThetaRad !== undefined && res.gateDepthCm !== undefined
+                ? {
+                    cursorThetaRad: Math.max(-half, Math.min(half, res.cursorThetaRad)),
+                    gateDepthCm: Math.max(2, Math.min(Math.max(2, now.settings.depthCm - 1), res.gateDepthCm)),
+                  }
+                : {};
+            return constrainWithAmm({
+              ...now,
+              ...(now.presetAnim && now.presetAnim.viewId === req.viewId
+                ? { presetAnim: { ...now.presetAnim, to: aligned } }
+                : { probe: aligned }),
+              pwAlignPreset: {
+                ...curPw,
+                aligned,
+                cursorThetaRad: res.cursorThetaRad,
+                gateDepthCm: res.gateDepthCm,
+                active: true,
+              },
+              ...cursorPatch,
+            });
+          });
+        })
+        .catch(() => {});
+    }
+  },
   resumePwSample: (measurement) => {
     const s = get();
     const a = measurement.acquisition;
@@ -643,7 +841,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
     set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: a.anatomy ?? s.anatomy,
-      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null, trCwPreset: null,
+      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
       color: a.color, spectral: a.spectral,
       spectralByMode: memory,
       cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm, cursorCustom: true,
@@ -793,6 +991,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       } else {
         nextCur = a4cCwValveCursor(valve, s.settings.depthCm, sectorRad, inPlaneSteerDeg(activePose));
       }
+      const otherValve: A4cCwValve = valve === 'tricuspid' ? 'mitral' : 'tricuspid';
+      const prevDef = spectralDefaultForView('cw', 'a4c', s.caseId, otherValve);
+      const nextDef = spectralDefaultForView('cw', 'a4c', s.caseId, valve);
+      const onOtherDefault =
+        Math.abs(s.spectral.scaleMps - prevDef.scaleMps) < 1e-3 &&
+        Math.abs(s.spectral.baselineShiftMps - prevDef.baselineShiftMps) < 1e-3;
+      const trWouldClip =
+        valve === 'tricuspid' && s.spectral.scaleMps - s.spectral.baselineShiftMps < 4.0;
+      if (onOtherDefault || trWouldClip) {
+        out.spectral = { ...s.spectral, ...nextDef, gainDb: s.spectral.gainDb };
+      }
       return constrainWithAmm({
         ...s,
         ...out,
@@ -842,6 +1051,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       presetAnim: null,
       a5cFramedPreset: null,
       trCwPreset: null,
+      pwAlignPreset: null,
       activeTool: 'none',
       activeMeasurementId: null,
     });
@@ -876,6 +1086,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         pisaPrepared: false,
         a5cFramedPreset: null,
         trCwPreset: null,
+        pwAlignPreset: null,
+        ...(viewId !== prevViewId ? { spectralByMode: {} } : {}),
         ...(viewId === s.presetFrequency?.viewId ? {} : restorePresetFrequency(s)),
         ...(postureChanged || endSniff
           ? { patient: { ...s.patient, position: nextPos, ...(endSniff ? { respiration: 'expiration' as const } : {}) } }
@@ -884,7 +1096,13 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     }
     const token = nextPresetToken();
     type TrCwTarget = { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
-    const begin = (canonical: ProbeControl, cwOutflow?: ProbeControl, trCw?: TrCwTarget) =>
+    type PwAlignTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
+    const begin = (
+      canonical: ProbeControl,
+      cwOutflow?: ProbeControl,
+      trCw?: TrCwTarget,
+      pwAligned?: PwAlignTarget,
+    ) =>
       set((s) => {
         // the pose arrives asynchronously: a session started or a preset cancelled meanwhile does not get it, even if it
         // went back to practice by then
@@ -904,12 +1122,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.anatomy === 'analytic';
         if (overview || a3cClean) to = steerSectorInPlane(canonical, -6);
         const baseTo = to;
-        // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist on analytic
-        // hearts; on TC 4D real-CT hearts, canonical (+8.5°) already shows all 5 chambers including a full LA
-        // while -4.25° falls posterior to the aortic root. In CW mode (or when transitioning untouched from
-        // the 2D A5C preset into CW) use the worker's intercostally aligned `av-cw` outflow pose (<20° ASE
-        // angle) when available (inline/no-worker mode falls back to canonical 0°) so HOCM and Severe AS CW
-        // capture peak velocity within ~5% while manual tilt preserves realistic misalignment drop-off.
         const frameA5cFor2d =
           viewId === 'a5c' &&
           !opts?.aorticOutflow &&
@@ -927,11 +1139,18 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'cw' &&
           Boolean(trCw) &&
           (viewId === 'rv-focused' || defaultA4cCwValveForCase(s.caseId) === 'tricuspid');
-        if (frameA5cFor2d) to = nudgedControl(canonical, -4.25, 0);
+        const usePwAligned =
+          (viewId === 'a5c' || viewId === 'psax-av') &&
+          s.anatomy !== 'ct4d' &&
+          s.modality === 'pw' &&
+          Boolean(pwAligned);
+        const framedA5cPose = frameA5cFor2d ? nudgedControl(canonical, -4.25, 0) : baseTo;
+        if (usePwAligned && pwAligned) to = pwAligned.control;
+        else if (frameA5cFor2d) to = framedA5cPose;
         else if (useA5cCwAligned && cwOutflow) to = cwOutflow;
         else if (useTrCwAligned && trCw) to = trCw.control;
         const a5cFramedPreset = frameA5cFor2d
-          ? { framed: to, outflow: cwOutflow ?? canonical }
+          ? { framed: framedA5cPose, outflow: cwOutflow ?? canonical }
           : null;
         const trCwPreset =
           (viewId === 'a4c' || viewId === 'rv-focused') && s.anatomy !== 'ct4d' && trCw
@@ -942,6 +1161,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 cursorThetaRad: trCw.cursorThetaRad,
                 gateDepthCm: trCw.gateDepthCm,
                 alignedForTr: useTrCwAligned,
+              }
+            : null;
+        const pwAlignPreset =
+          (viewId === 'a5c' || viewId === 'psax-av') && !opts?.aorticOutflow && s.anatomy !== 'ct4d'
+            ? {
+                viewId: viewId as 'a5c' | 'psax-av',
+                base: viewId === 'a5c' ? framedA5cPose : baseTo,
+                aligned: pwAligned?.control ?? null,
+                cursorThetaRad: pwAligned?.cursorThetaRad,
+                gateDepthCm: pwAligned?.gateDepthCm,
+                active: usePwAligned,
               }
             : null;
         const hasEffusion = loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
@@ -991,24 +1221,40 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const sectorRad = (settings.sectorDeg * Math.PI) / 180;
         const halfSector = Math.max(0, sectorRad / 2 - 0.04);
         const pwCur =
-          useTrCwAligned && trCw
+          usePwAligned && pwAligned && pwAligned.cursorThetaRad !== undefined && pwAligned.gateDepthCm !== undefined
             ? {
-                cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.cursorThetaRad)),
-                gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.gateDepthCm)),
+                cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, pwAligned.cursorThetaRad)),
+                gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), pwAligned.gateDepthCm)),
               }
-            : spectralCursorForView(
-                s.modality,
-                viewId,
-                settings.depthCm,
-                sectorRad,
-                inPlaneSteerDeg(to),
-                s.caseId,
-              );
+            : useTrCwAligned && trCw
+              ? {
+                  cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.cursorThetaRad)),
+                  gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.gateDepthCm)),
+                }
+              : spectralCursorForView(
+                  s.modality,
+                  viewId,
+                  settings.depthCm,
+                  sectorRad,
+                  inPlaneSteerDeg(to),
+                  s.caseId,
+                );
+        const spectralRefresh =
+          viewId !== prevViewId && isSpectralModality(s.modality)
+            ? {
+                spectral: {
+                  ...s.spectral,
+                  ...spectralDefaultForView(s.modality as SpectralModality, viewId, s.caseId),
+                  gainDb: s.spectral.gainDb,
+                },
+              }
+            : {};
         // the opening jump (decision 343) yields to a probe moved while its pose was on the way
         if (opts?.instant)
           return atStartProbe(s.probe)
             ? constrainWithAmm({
                 ...s,
+                ...spectralRefresh,
                 settings,
                 ...depthSet,
                 ...usePresetFrequency(s, viewId, to),
@@ -1016,6 +1262,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 presetAnim: null,
                 a5cFramedPreset,
                 trCwPreset,
+                pwAlignPreset,
                 targetViewId: viewId,
                 pisaPrepared: false,
                 frozen: false,
@@ -1026,6 +1273,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const from = { ...s.probe };
         return constrainWithAmm({
           ...s,
+          ...spectralRefresh,
           settings,
           ...depthSet,
           presetAnim: {
@@ -1038,6 +1286,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           targetViewId: viewId,
           a5cFramedPreset,
           trCwPreset,
+          pwAlignPreset,
           pisaPrepared: false,
           frozen: false,
           teachingPointerOn: false,
@@ -1065,19 +1314,39 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const measure = get().activeMeasurementId;
         const focus = measure && ['mr-vena-contracta', 'mr-pisa-radius', 'mr-vmax', 'mr-vti'].includes(measure) ? 'mr' : undefined;
         const needA5cCw = viewId === 'a5c' && !opts?.aorticOutflow && get().anatomy !== 'ct4d';
-        if (!needA5cCw) {
+        const needDirectPwAlign =
+          (viewId === 'a5c' || viewId === 'psax-av') &&
+          !opts?.aorticOutflow &&
+          get().anatomy !== 'ct4d' &&
+          get().modality === 'pw';
+        if (!needA5cCw && !needDirectPwAlign) {
           return frameBus
             .request({ kind: 'canonicalControl', viewId, focus })
-            .then((base) => ({ base, cw: null as typeof base }));
+            .then((base) => ({ base, cw: null as typeof base, pw: null as typeof base }));
         }
+        const a5cCwFocus =
+          (loadCaseById(get().caseId).hemodynamics.regurgitation?.ar?.eroaCm2 ?? 0) >= 0.15
+            ? ('ar-cw' as const)
+            : ('av-cw' as const);
         return Promise.all([
           frameBus.request({ kind: 'canonicalControl', viewId, focus }),
-          frameBus.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'av-cw' }).catch(() => null),
-        ]).then(([base, cw]) => ({ base, cw }));
+          needA5cCw
+            ? frameBus.request({ kind: 'canonicalControl', viewId: 'a5c', focus: a5cCwFocus }).catch(() => null)
+            : Promise.resolve(null),
+          needDirectPwAlign
+            ? frameBus
+                .request({
+                  kind: 'canonicalControl',
+                  viewId,
+                  focus: viewId === 'a5c' ? 'lvot-pw-intercostal' : 'rvot-pw',
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]).then(([base, cw, pw]) => ({ base, cw, pw }));
       })
       .then((pair) => {
         if (token !== currentPresetToken() || get().mode === 'exam' || !pair) return;
-        const { base: res, cw } = pair;
+        const { base: res, cw, pw } = pair;
         const cwControl = cw && cw.kind === 'canonicalControl' ? clampProbe(cw.control) : undefined;
         const trCwTarget: TrCwTarget | undefined =
           res && res.kind === 'canonicalControl' && res.trCw && get().anatomy !== 'ct4d'
@@ -1087,7 +1356,77 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 gateDepthCm: res.trCw.gateDepthCm,
               }
             : undefined;
-        if (res && res.kind === 'canonicalControl') return begin(clampProbe(res.control), cwControl, trCwTarget);
+        const pwTarget: PwAlignTarget | undefined =
+          pw && pw.kind === 'canonicalControl'
+            ? { control: clampProbe(pw.control), cursorThetaRad: pw.cursorThetaRad, gateDepthCm: pw.gateDepthCm }
+            : undefined;
+        if (res && res.kind === 'canonicalControl') {
+          begin(clampProbe(res.control), cwControl, trCwTarget, pwTarget);
+          // Handle race: learner switched into PW while a 2D A5C / PSAX-AV preset request was still in flight.
+          const afterBegin = get();
+          const curPw = afterBegin.pwAlignPreset;
+          if (
+            curPw &&
+            !curPw.aligned &&
+            !curPw.active &&
+            afterBegin.modality === 'pw' &&
+            !afterBegin.frozen &&
+            !afterBegin.cursorCustom &&
+            afterBegin.mode !== 'exam' &&
+            afterBegin.anatomy !== 'ct4d'
+          ) {
+            const epoch = afterBegin.sessionEpoch;
+            const focusPw = curPw.viewId === 'a5c' ? ('lvot-pw-intercostal' as const) : ('rvot-pw' as const);
+            void frameBus
+              .request({ kind: 'canonicalControl', viewId: curPw.viewId, focus: focusPw })
+              .then((pwRes) => {
+                if (!pwRes || pwRes.kind !== 'canonicalControl') return;
+                const aligned = clampProbe(pwRes.control);
+                set((now) => {
+                  const p = now.pwAlignPreset;
+                  if (
+                    now.sessionEpoch !== epoch ||
+                    now.modality !== 'pw' ||
+                    now.frozen ||
+                    now.cursorCustom ||
+                    now.mode === 'exam' ||
+                    now.anatomy === 'ct4d' ||
+                    !p ||
+                    p.viewId !== curPw.viewId ||
+                    p.active
+                  ) {
+                    return now;
+                  }
+                  const curActive = now.presetAnim ? now.presetAnim.to : now.probe;
+                  if (!isUntouchedPresetPose(curPw.base, curActive)) return now;
+                  const half = Math.max(0, (now.settings.sectorDeg * Math.PI) / 360 - 0.04);
+                  const cursorPatch =
+                    pwRes.cursorThetaRad !== undefined && pwRes.gateDepthCm !== undefined
+                      ? {
+                          cursorThetaRad: Math.max(-half, Math.min(half, pwRes.cursorThetaRad)),
+                          gateDepthCm: Math.max(2, Math.min(Math.max(2, now.settings.depthCm - 1), pwRes.gateDepthCm)),
+                        }
+                      : {};
+                  return constrainWithAmm({
+                    ...now,
+                    ...(now.presetAnim && now.presetAnim.viewId === curPw.viewId
+                      ? { presetAnim: { ...now.presetAnim, to: aligned } }
+                      : { probe: aligned }),
+                    pwAlignPreset: {
+                      ...p,
+                      aligned,
+                      cursorThetaRad: pwRes.cursorThetaRad,
+                      gateDepthCm: pwRes.gateDepthCm,
+                      active: true,
+                    },
+                    ...cursorPatch,
+                  });
+                });
+              })
+              .catch(() => {});
+          }
+          return;
+        }
         // no worker answered (tests, inline mode): the main-thread copies compute it, loaded on demand so the
         // anatomy engine stays out of the entry chunk
         return Promise.all([
@@ -1130,6 +1469,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         presetAnim: null,
         a5cFramedPreset: null,
         trCwPreset: null,
+        pwAlignPreset: null,
       };
     });
   },
