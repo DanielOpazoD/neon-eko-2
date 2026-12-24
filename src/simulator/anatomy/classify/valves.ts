@@ -2,7 +2,17 @@ import type { HeartPose } from '../heartPose';
 import { CHORD_STRIDE } from '../chordae';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdSegmentChain, sdTorusZ, type ChainHit } from '../sdf';
-import { aorticCoaptHalf, aorticContactBand, aorticCuspDistance, aorticHit, cuspCalciumPatch } from '../aorticValve';
+import {
+  aorticCoaptHalf,
+  aorticCoaptNodule,
+  aorticContactBand,
+  aorticCuspDistance,
+  aorticHit,
+  aorticOutwardNodule,
+  aorticPlaqueMottle,
+  aorticStiffness,
+  cuspCalciumPatch,
+} from '../aorticValve';
 import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM, mitralAnnulusDistance, mitralDistance, mitralHit, mitralLeafletCalcium } from '../mitralValve';
 import { TWO_PI, skirtDistance, skirtHit, skirtOffset, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
@@ -63,10 +73,44 @@ export function classifyValves(c: ClassifyCtx): boolean {
     const baseHalf = aorticCuspDistance(V.aortic, V.root, rootT, rootRr, rootPhi);
     const calcium = m.anatomy.aorticValve.calcification;
     const deposit = calcium > 0 && baseHalf > 0 ? cuspCalciumPatch(aorticHit.frac, rootPhi, V.cuspCount) : 0;
-    const half = baseHalf + 0.09 * calcium * deposit;
+    const stiff = aorticStiffness(V.aortic.thickness);
+    // Unified opening ramp `[0, 0.35]` matching `cuspProfile` in `aorticValve.ts` (no early-systole ramp mismatch)
+    const uOpen = Math.min(1, V.aortic.open / 0.35);
+    const sOpen = stiff * uOpen * uOpen * (3 - 2 * uOpen);
+    const outCone =
+      aorticHit.signedOut > 0
+        ? Math.min(1, Math.max(0, (aorticHit.signedOut / Math.max(1e-4, aorticHit.d) - 0.35) / 0.65))
+        : 0;
+    // In open systole above the annulus (rootT > 0.24), points out near the 1.60-1.77 cm sinus wall project onto
+    // basal segment 0->1 (frac -> 0); flooring `nodFrac` smoothly by axial height keeps the aortic-face calcific
+    // masses continuous from the cusp margin all the way into the sinus wall without touching the annulus or inner GOA.
+    const sinusFloor = sOpen * Math.min(1, Math.max(0, (rootT - 0.24) / 0.24)) * 0.72;
+    const nodFrac = Math.max(aorticHit.frac, sinusFloor);
+    const rawNodule =
+      calcium > 0 && stiff > 0 && baseHalf > 0 && outCone > 0
+        ? aorticOutwardNodule(nodFrac, rootPhi, V.cuspCount, aorticHit.aq)
+        : 0;
+    const outNodule = rawNodule * Math.min(1, aorticHit.signedOut / 0.04) * outCone;
+    // Outward aortic-face calcific masses bulge into the sinuses in closed diastole (0.34 cm) and reach all
+    // the way across the 1.60-1.77 cm Sinus of Valsalva radius to anchor flush into the root wall from early
+    // through peak systole (strictly gated inside `outCone` and `rootRr < rootR + 0.02` so inner GOA stays exact).
+    const outReach = Math.min(1, outNodule * (1 + 0.9 * sOpen));
+    const outThick = (0.34 + 1.25 * sOpen) * calcium * stiff * outReach;
+    const half = baseHalf + 0.09 * calcium * deposit + outThick;
     if (aorticHit.d < half) {
       const ur = 1 / (rootRr || 1);
       const ax = A.avAxis;
+      const calBase = 0.26 * (1 - sOpen);
+      const commOpen = sOpen * Math.min(1, Math.max(0, (aorticHit.aq - 0.55) / 0.3));
+      const outerOpen = sOpen * Math.min(1, Math.max(0, (aorticHit.signedOut - 0.12) / 0.12));
+      const depScale = 1 - 0.56 * Math.max(commOpen, outerOpen);
+      const mottle = sOpen > 0 ? aorticPlaqueMottle(rootRr, rootPhi, aorticHit.frac) : 1;
+      // Use un-damped `rawNodule` (with smooth signedOut ramp) inside the open bridged sinus body so mottled
+      // calcific brightness extends evenly all the way to the sinus wall without dropping into a dark outer moat.
+      const brightNod = rawNodule * Math.min(1, aorticHit.signedOut / 0.04);
+      const openNod = brightNod * (1 - sOpen + sOpen * (0.22 + 0.78 * mottle));
+      const nodScale = 0.82 - 0.44 * sOpen;
+      const nodSignal = Math.max(depScale * deposit, nodScale * openNod);
       setSample(
         out,
         Tissue.Valve,
@@ -77,9 +121,18 @@ export function classifyValves(c: ClassifyCtx): boolean {
         A.avCenter.x + rootQx * ur * aorticHit.restR + ax.x * aorticHit.restT,
         A.avCenter.y + rootQy * ur * aorticHit.restR + ax.y * aorticHit.restT,
         A.avCenter.z + rootQz * ur * aorticHit.restR + ax.z * aorticHit.restT,
-        calcium * (0.26 + 0.74 * deposit),
+        calcium * (calBase + (1 - calBase) * nodSignal),
         Structure.AorticValve,
       );
+      if (stiff > 0 && calcium > 0) {
+        const closedThickCm = 2 * half;
+        // Mottled fibrotic stroma (0.042 at inner edge, 0.095 across bridged sinus body -> clearly gray tissue vs black blood)
+        // studded with discrete bright calcific nodules (up to 0.46 cm -> bright white).
+        const stromaFloor = 0.042 + 0.058 * outerOpen;
+        const focal = Math.min(1, nodSignal * 2.4) * (0.24 + 0.76 * mottle);
+        const openContrastCm = stromaFloor + 0.41 * focal;
+        out.membraneCm = closedThickCm + (openContrastCm - closedThickCm) * sOpen;
+      }
       return true;
     }
   }
@@ -90,7 +143,15 @@ export function classifyValves(c: ClassifyCtx): boolean {
   // valve and were 0.8 mm thick: a long bright line through the middle of the closed valve in PLAX.
   if (V.aortic.open < 1 && rootT > 0 && rootT < V.aortic.hComm && rootRr < rootR * 0.97) {
     const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, rootPhi);
-    const coaptHalf = band ? aorticCoaptHalf(V.aortic.thickness, band.overlap) : 0;
+    const calcium = m.anatomy.aorticValve.calcification;
+    const stiff = aorticStiffness(V.aortic.thickness);
+    const coaptNod =
+      band && stiff > 0 && calcium > 0
+        ? aorticCoaptNodule(band.restR / Math.max(1e-4, rootR), rootPhi, V.cuspCount)
+        : 0;
+    const coaptHalf = band
+      ? aorticCoaptHalf(V.aortic.thickness, band.overlap) * (1 + 1.05 * stiff * calcium * coaptNod)
+      : 0;
     const axialDistance = band ? Math.max(band.bottom - rootT, rootT - band.top, 0) : Infinity;
     if (band && axialDistance < coaptHalf) {
       const n = V.cuspCount;
@@ -103,12 +164,10 @@ export function classifyValves(c: ClassifyCtx): boolean {
           uy = rootQy / (rootRr || 1),
           uz = rootQz / (rootRr || 1);
         const ax = A.avAxis;
-        const calcium = m.anatomy.aorticValve.calcification;
+        const coaptPatch = cuspCalciumPatch(0.45 * (band.restR / Math.max(1e-4, rootR)), rootPhi, n);
         const coaptCalc =
           calcium > 0
-            ? calcium *
-              band.overlap *
-              (0.2 + 0.55 * cuspCalciumPatch(0.45 * (band.restR / Math.max(1e-4, rootR)), rootPhi, n))
+            ? calcium * band.overlap * (0.2 + 0.55 * Math.max(coaptPatch, 0.78 * stiff * coaptNod))
             : 0;
         setSample(
           out,

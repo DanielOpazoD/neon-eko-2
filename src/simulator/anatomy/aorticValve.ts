@@ -226,6 +226,121 @@ const prof = new Float64Array(8);
 // Material coordinates at closure, paired with the same four points on the moving cusp.
 const closedProf = new Float64Array(8);
 
+/**
+ * Organic, non-3-fold-symmetric free-margin irregularity, inter-cusp asymmetry, and asymmetric
+ * single-commissure calcific fusion (cm) for heavily calcified stenotic aortic cusps (`sOpen > 0`).
+ * Combines aperiodic azimuth harmonics (1, 2, 4, 5, 7) on the cusp bodies (±2.2 mm) with localized
+ * inward fusion at one commissure (phi ≈ 3.67 rad, −2.6 mm) so the systolic orifice breaks out of an
+ * equilateral 3-corner CAD triangle into a realistic eccentric calcific slit/irregular opening across
+ * all systolic frames. Leaves normal/closed/AR valves bit-identical and is absorbed into exact
+ * EOA = Cc·GOA calibration via full-circle `aorticOrificeAreaCm2` / `aorticOpeningForEoa`.
+ * Mirrored 1:1 in GLSL (`glslHeartValves.ts`).
+ */
+export function aorticStenoticRimOffsetCm(phi: number, aq: number, cuspCount: number): number {
+  const w = 1 - aq * aq;
+  const s = cuspCount / 3;
+  // Asymmetric calcific fusion at one commissure (phi ≈ 3.67 rad, 5 o'clock) to break 3-corner triangle symmetry
+  const fuseLobe = Math.max(0, Math.cos(phi * s - 3.67) - 0.55) / 0.45;
+  const commFuse = -0.15 * aq * aq * fuseLobe * fuseLobe;
+  if (w <= 0) return commFuse;
+  // Inter-cusp opening asymmetry: cusp 1 (2-3 o'clock, phi≈2.25) bows convexly outward (+0.15 cm) while indenting
+  // obliquely near 4:00 (phi≈3.05) so no vertical column forms at 12-3 o'clock; cusp 2 (7 o'clock) is tightest.
+  const asym = 0.145 * Math.cos(phi - 2.25) - 0.068 * Math.cos(phi - 4.71);
+  const fb = Math.max(0, Math.cos(phi * s - 3.05));
+  const focalBend = -0.085 * (fb * fb * fb - 0.14);
+  const scallop =
+    0.058 * Math.sin(4 * s * phi - 0.8) +
+    0.042 * Math.cos(5 * s * phi + 0.9) +
+    0.028 * Math.sin(7 * s * phi - 0.4);
+  return commFuse + w * Math.max(-0.22, Math.min(0.22, asym + focalBend + scallop));
+}
+
+/**
+ * Coarse, aperiodic calcific nodularity in `[0, 1]` along the closed aortic coaptation fins
+ * (`aorticContactBand`) for rigid stenotic valves (`stiff > 0`). Thickens and brightens the central
+ * coaptation hub and all three Y-arms unevenly right within the closed-diastole PSAX-AV scan plane so
+ * severe calcific AS reads as coarse, irregular, heavily calcified closed cusps rather than a smooth
+ * thin Mercedes sign, while leaving normal and AR valves (`stiff === 0`) bit-identical.
+ * Mirrored 1:1 in GLSL (`glslHeartValves.ts`).
+ */
+export function aorticCoaptNodule(rFrac: number, phi: number, cuspCount: number): number {
+  const rf = Math.max(0, Math.min(1, rFrac));
+  const s = cuspCount / 3;
+  const hub = Math.max(0, 1 - rf / 0.4);
+  const hubMass = hub * hub * (0.72 + 0.28 * Math.cos(phi * s - 1.1));
+  const b1 = Math.max(0, 1 - Math.abs(rf - 0.54) / 0.32) * (0.58 + 0.42 * Math.cos(phi * s - 0.4));
+  const b2 = Math.max(0, 1 - Math.abs(rf - 0.78) / 0.26) * (0.52 + 0.48 * Math.sin(2 * s * phi + 0.9));
+  const crag = 0.76 + 0.24 * Math.sin(7.5 * rf + 2 * s * phi - 0.7);
+  return Math.min(1, Math.max(hubMass, Math.max(b1, 0.88 * b2)) * crag);
+}
+
+/**
+ * Coarse, aperiodic aortic-face calcific nodularity in `[0, 1]` across the mid-to-distal cusp body
+ * (`frac > 0.22`, extending up to the outer sinus aspect of the free margin `frac = 1`). Placed as
+ * distinct asymmetric plaques in full-circle `(phi, frac)` space (avoiding periodic 3-fold "beads")
+ * and applied strictly on the aortic/sinus face (`signedOut = qx·nr + qz·nt > 0`) of rigid stenotic
+ * cusps (`stiff > 0`) so coarse lumpy bosses bulge into the sinuses in BOTH systole and closed diastole
+ * without ever encroaching on inner free-edge planimetry GOA or the diastolic AR orifice.
+ * Mirrored 1:1 in GLSL (`glslHeartValves.ts`).
+ */
+export function aorticOutwardNodule(
+  frac: number,
+  phi: number,
+  cuspCount: number,
+  aq: number,
+): number {
+  if (frac <= 0.22) return 0;
+  const uLo = Math.min(1, Math.max(0, (frac - 0.22) / 0.16));
+  const env = uLo * uLo * (3 - 2 * uLo);
+  const s = cuspCount / 3;
+  // Four broad, asymmetric calcific plaques anchoring the restricted cusps directly into the sinus walls across
+  // ~75% of the circle (3:00-5:30, 6:00-8:30, 9:00-11:30), leaving only narrow discrete 12:30-2:00 sinus clefts
+  const d1 = Math.max(0, Math.cos(phi * s - 3.05) + 0.05) / 1.05;
+  const f1 = Math.max(0, 1 - Math.abs(frac - 0.82) / 0.65);
+  const m1 = d1 * Math.sqrt(d1) * f1 * 1.0;
+
+  const d2 = Math.max(0, Math.cos(phi * s - 4.7) + 0.05) / 1.05;
+  const f2 = Math.max(0, 1 - Math.abs(frac - 0.86) / 0.62);
+  const m2 = d2 * Math.sqrt(d2) * f2 * 0.98;
+
+  const d3 = Math.max(0, Math.cos(phi * s - 0.3) - 0.18) / 0.82;
+  const f3 = Math.max(0, 1 - Math.abs(frac - 0.78) / 0.6);
+  const m3 = d3 * Math.sqrt(d3) * f3 * 0.95;
+
+  const d4 = Math.max(0, Math.cos(phi * s - 5.65) - 0.12) / 0.88;
+  const f4 = Math.max(0, 1 - Math.abs(frac - 0.68) / 0.58);
+  const m4 = d4 * Math.sqrt(d4) * f4 * 0.92;
+
+  // Heavy asymmetric commissural fusion boss on one side (phi ≈ 3.65, 5:00) + shoulder at 9:30 (phi ≈ 5.85)
+  const uComm = Math.min(1, Math.max(0, (aq - 0.38) / 0.48));
+  const commEnv = uComm * uComm * (3 - 2 * uComm);
+  const cA = Math.max(0, Math.cos(phi * s - 3.65) - 0.1) / 0.9;
+  const cB = Math.max(0, Math.cos(phi * s - 5.85) - 0.2) / 0.8;
+  const commBoss = commEnv * Math.max(1.0 * cA * cA, 0.85 * cB * cB);
+
+  // Subtle craggy surface modulation so plaques read as irregular calcium rather than smooth spheres
+  const crag = 0.78 + 0.22 * Math.sin(5 * s * phi + 6.5 * frac - 1.1) * Math.cos(2 * s * phi - 3.2 * frac);
+  return Math.min(1, env * Math.max(Math.max(m1, m2), Math.max(Math.max(m3, m4), commBoss)) * crag);
+}
+
+/**
+ * Spatial mottled calcific heterogeneity in `[0, 1]` inside bulky open stenotic cusp bodies (`sOpen > 0`).
+ * Separates discrete bright hydroxyapatite foci (`→ 1`) from darker medium-gray fibrotic stroma (`→ 0`)
+ * across radial depth `rr` and azimuth `phi` so thickened cusp tissue anchored to the aortic sinuses reads
+ * as coarse mottled calcified valve tissue rather than a solid white painted band.
+ * Mirrored 1:1 in GLSL (`glslHeartValves.ts`).
+ */
+export function aorticPlaqueMottle(rr: number, phi: number, frac: number): number {
+  const x = rr * Math.cos(phi);
+  const y = rr * Math.sin(phi);
+  const g1 = 0.5 + 0.5 * Math.cos(4.6 * x + 3.1 * y + 1.4 * frac - 0.8);
+  const g2 = 0.5 + 0.5 * Math.sin(3.4 * x - 5.1 * y + 2.2 * frac + 0.9);
+  const g3 = 0.5 + 0.5 * Math.cos(6.2 * x - 2.3 * y - 1.1);
+  const peak = g1 * g1 * 0.48 + g2 * g2 * 0.42 + g3 * g3 * 0.28;
+  const u = Math.min(1, Math.max(0, (peak - 0.3) / 0.52));
+  return u * u * (3 - 2 * u);
+}
+
 /** Current profile of a cusp at fraction q ∈ [−1, 1] of its sector (0 = centre, ±1 = commissures), as (r, t) × 4 in `prof`. */
 function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number): void {
   const aq = Math.min(1, Math.abs(q));
@@ -246,6 +361,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   const tipR = roTop * o;
   const uO = Math.min(1, o / 0.35);
   const sOpen = stiff * uO * uO * (3 - 2 * uO);
+  const rimOff = sOpen > 0 ? sOpen * aorticStenoticRimOffsetCm(phi, aq, av.count) : 0;
   for (let i = 0; i < 4; i++) {
     const rn = RN[i]!;
     // closed: belly toward the ventricle at the cusp centre, rising to the edge of the coaptation surfaces toward the commissures
@@ -262,6 +378,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     let r = rc + (ro - rc) * o;
     if (sOpen > 0 && i === 2) r = r + (Math.min(r, tipR + 0.005) - r) * (0.95 * sOpen);
     if (sOpen > 0 && i === 1) r = r + (Math.min(r, tipR + 0.14) - r) * (0.62 * sOpen);
+    if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * Math.min(1, f * 1.25));
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
     prof[i * 2] = r;
@@ -291,8 +408,8 @@ export function cuspCalciumPatch(frac: number, phi: number, cuspCount: number): 
   return Math.min(1, env * peak * cuspBias * 1.15);
 }
 
-/** Result of the last query: distance, fraction along the profile (0 attachment → 1 free end), edge weight, normal in (r, t). */
-export const aorticHit = { d: 1e3, frac: 0, w: 1, nr: 0, nt: 1, restR: 0, restT: 0 };
+/** Result of the last query: distance, fraction along the profile (0 attachment → 1 free end), edge weight, normal in (r, t), signed distance toward the aortic/sinus face (>0 radially outward when open, axially upward when closed), and normalized sector offset `aq`. */
+export const aorticHit = { d: 1e3, frac: 0, w: 1, nr: 0, nt: 1, restR: 0, restT: 0, signedOut: 0, aq: 0 };
 
 /**
  * Distance from a point in root coordinates to the cusps; writes `aorticHit` and returns the local half thickness, so
@@ -307,6 +424,8 @@ export function aorticCuspDistance(
   phi: number,
 ): number {
   aorticHit.d = 1e3;
+  aorticHit.signedOut = 0;
+  aorticHit.aq = 0;
   if (t < -0.5 || t > av.hComm + 0.3) return 0;
   const per = (2 * Math.PI) / av.count;
   let psi = (phi - AV_PHI0) % per;
@@ -334,13 +453,19 @@ export function aorticCuspDistance(
       aorticHit.restR = closedProf[a]! + s * (closedProf[a + 2]! - closedProf[a]!);
       aorticHit.restT = closedProf[a + 1]! + s * (closedProf[a + 3]! - closedProf[a + 1]!);
       const l = Math.sqrt(l2) || 1;
-      aorticHit.nr = -ez / l;
-      aorticHit.nt = ex / l;
+      const nr = -ez / l;
+      const nt = ex / l;
+      aorticHit.nr = nr;
+      aorticHit.nt = nt;
+      // Signed distance toward the aortic/sinus face: (-nr, -nt) points radially outward when open and
+      // axially upward into the sinuses when closed, so `qx * nr + qz * nt > 0` strictly tracks the aortic face.
+      aorticHit.signedOut = qx * nr + qz * nt;
     }
     ax = bx;
     az = bz;
   }
   const aq = Math.abs(q);
+  aorticHit.aq = aq;
   aorticHit.w = cuspEdgeWeight(aq);
   return cuspHalfThickness(av.thickness, aorticHit.frac, aorticHit.w, aq);
 }
@@ -383,6 +508,24 @@ const ORIFICE_SAMPLES = 64;
  * thickness: 1.40 against 0.92 cm² in the severe stenosis at its peak (cusps 2.5 mm thick).
  */
 export function aorticOrificeAreaCm2(av: AorticValve, root: RootProfile): number {
+  if (aorticStiffness(av.thickness) > 0 && av.open > 0) {
+    // Asymmetric calcific cusps vary with full azimuth φ: integrate around all 2π.
+    const total = ORIFICE_SAMPLES * 2;
+    const per = (2 * Math.PI) / av.count;
+    let sum = 0;
+    for (let i = 0; i < total; i++) {
+      const phi = AV_PHI0 + ((i + 0.5) / total) * 2 * Math.PI;
+      let psi = (phi - AV_PHI0) % per;
+      if (psi < 0) psi += per;
+      if (psi > per / 2) psi -= per;
+      const q = psi / (per / 2);
+      const aq = Math.abs(q);
+      cuspProfile(av, root, q, phi);
+      const r = prof[6]! - cuspHalfThickness(av.thickness, 1, cuspEdgeWeight(aq), aq);
+      if (r > 0) sum += r * r;
+    }
+    return (Math.PI * sum) / total;
+  }
   // the cusps are symmetric about their centres: 2·count half sectors of π/count each, so the area Σ ½ r² dφ is π·mean(r²)
   let sum = 0;
   for (let i = 0; i < ORIFICE_SAMPLES; i++) {
