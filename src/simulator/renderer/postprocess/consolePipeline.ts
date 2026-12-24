@@ -55,6 +55,14 @@ export interface ConsoleState {
  * cavity keeps its 50 against 56 instead of falling with the noise.
  */
 export const NOISE_FLOOR = 0.00045;
+/**
+ * Smooth temporal cross-fade stride (frames) between consecutive complex receiver-noise epochs on 2D/duplex B-mode
+ * frames (mirrored in GLSL_NOISE_AXIAL_FRAG within float32 ulp). Because cos²θ + sin²θ ≡ 1, every frame preserves
+ * exact second-moment noise power E|n|² = NOISE_RMS², exact spatial PSF autocorrelation, and bit-for-bit identity at
+ * frameIndex = 0, while removing harsh 15–69 Hz TV-static flicker in the far field and cardiac cavities across 2D and
+ * duplex B-mode sectors (Color, PW, CW, TDI, M-mode sector; M-mode strip columns opt out via temporalSmooth = false).
+ */
+export const NOISE_TEMPORAL_STRIDE = 96;
 /** Far-field receiver-noise rejection ("scanner reject") floor & knee multiplier (mirrored in GLSL_LOG_FRAG). */
 export const REJECT_FLOOR = 0.62;
 export const REJECT_KNEE_SCALE = 1.05;
@@ -332,7 +340,10 @@ function noiseKernels(spec: PolarFrameSpec, settings: AcquisitionSettings): PsfK
 
 /**
  * Receiver noise of one frame or pulse, in place in `re`/`im` (decision 91): white complex Gaussian samples per line,
- * sample, frame index and seed, filtered by the receive response.
+ * sample, frame index and seed, filtered by the receive response. On 2D/duplex B-mode frames (`temporalSmooth = true`),
+ * cross-fades smoothly between consecutive keyframe epochs (`cos(θ)·w₀ + sin(θ)·w₁`, preserving exact E|n|² = NOISE_RMS²
+ * and post-filter Gaussian statistics) without harsh per-frame TV-static interference; M-mode strip columns pass
+ * `temporalSmooth = false` so consecutive columns remain pulse-independent with zero horizontal streaking.
  */
 export function receiverNoise(
   k: PsfKernels,
@@ -345,15 +356,39 @@ export function receiverNoise(
   tmpRe: Float32Array,
   tmpIm: Float32Array,
   lineCos?: Float32Array,
+  temporalSmooth = true,
 ): void {
-  for (let li = 0; li < lines; li++)
-    for (let si = 0; si < samples; si++) {
-      const h = hash3(li, si, frameIndex, seed) * 4294967296;
-      const r = NOISE_MAGNITUDE[h >>> 16]!,
-        q = h & (NOISE_PHASE_BINS - 1);
-      re[li * samples + si] = r * NOISE_COS[q]!;
-      im[li * samples + si] = r * NOISE_SIN[q]!;
-    }
+  const fiU = frameIndex >>> 0;
+  const epoch = temporalSmooth ? Math.floor(fiU / NOISE_TEMPORAL_STRIDE) : fiU;
+  const rem = temporalSmooth ? fiU - epoch * NOISE_TEMPORAL_STRIDE : 0;
+  if (rem === 0) {
+    for (let li = 0; li < lines; li++)
+      for (let si = 0; si < samples; si++) {
+        const h = hash3(li, si, epoch, seed) * 4294967296;
+        const r = NOISE_MAGNITUDE[h >>> 16]!,
+          q = h & (NOISE_PHASE_BINS - 1);
+        re[li * samples + si] = r * NOISE_COS[q]!;
+        im[li * samples + si] = r * NOISE_SIN[q]!;
+      }
+  } else {
+    const u = rem / NOISE_TEMPORAL_STRIDE;
+    const s = u * u * (3 - 2 * u);
+    const theta = 0.5 * Math.PI * s;
+    const c0 = Math.cos(theta);
+    const c1 = Math.sin(theta);
+    const epoch1 = (epoch + 1) >>> 0;
+    for (let li = 0; li < lines; li++)
+      for (let si = 0; si < samples; si++) {
+        const h0 = hash3(li, si, epoch, seed) * 4294967296;
+        const r0 = NOISE_MAGNITUDE[h0 >>> 16]!,
+          q0 = h0 & (NOISE_PHASE_BINS - 1);
+        const h1 = hash3(li, si, epoch1, seed) * 4294967296;
+        const r1 = NOISE_MAGNITUDE[h1 >>> 16]!,
+          q1 = h1 & (NOISE_PHASE_BINS - 1);
+        re[li * samples + si] = c0 * r0 * NOISE_COS[q0]! + c1 * r1 * NOISE_COS[q1]!;
+        im[li * samples + si] = c0 * r0 * NOISE_SIN[q0]! + c1 * r1 * NOISE_SIN[q1]!;
+      }
+  }
   filterComplex(re, im, lines, samples, k, tmpRe, tmpIm, lineCos);
 }
 
@@ -676,7 +711,7 @@ export function applyConsole(
   if (line) {
     a.fill(0);
     for (let p = 0; p < pulses; p++) {
-      receiverNoise(k, lines, samples, fi + p, state.seed, nRe, nIm, tRe, tIm, lineCos);
+      receiverNoise(k, lines, samples, fi + p, state.seed, nRe, nIm, tRe, tIm, lineCos, false);
       for (let i = 0; i < n; i++) {
         const x = (frame.amplitude[i] ?? 0) * tx + nRe[i]!,
           y = nIm[i]!;

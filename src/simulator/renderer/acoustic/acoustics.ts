@@ -530,15 +530,20 @@ export const LOOK_SHIFT: readonly (readonly [number, number, number])[] = [
   [83.9, 41.3, 67.9],
 ];
 /**
- * Flowing blood (decision 163): its scatterers travel with the flow, 1–20 mm between two frames at 50 Hz where the
- * speckle cell is 0.4 mm deep, so its speckle does not persist from one frame (or M-mode pulse) to the next while the
- * tissue's does, and the scanner's persistence averages it. Each frame shifts the blood's scatterer lattice by
- * BLOOD_DECORRELATION_CELLS lattice units: value noise is uncorrelated beyond two cells.
+ * Flowing blood decorrelation step for M-mode pulses (decision 163; consumed directly by `mmodeScatter.ts` /
+ * `sliceRenderer.ts` / `lungEcho.ts` via `line.bloodCells`): 2.7 lattice units per pulse keeps consecutive M-mode
+ * columns completely uncorrelated (no horizontal cavity streaks).
  */
 export const BLOOD_DECORRELATION_CELLS = 2.7;
-/** Lattice shift of the blood's scatterers in frame `frame` (the lattice repeats every 128 units, `core/noise.ts`). */
+/**
+ * Smooth per-frame blood-speckle drift on 2D and duplex B-mode frames (lattice cells/frame; supersedes full
+ * per-frame decorrelation on 2D frames so intracardiac cavities avoid 15–69 Hz TV-static buzzing while M-mode
+ * retains BLOOD_DECORRELATION_CELLS via `mmodeScatter.ts` and SEC smoke retains its own `secShiftCells` swirl).
+ */
+export const BLOOD_FRAME_STEP_CELLS = 0.08;
+/** Lattice shift of the blood's scatterers on 2D/duplex frame `frame` (the lattice repeats every 128 units). */
 export function bloodShiftCells(frame: number): number {
-  return (frame * BLOOD_DECORRELATION_CELLS) % 128;
+  return (frame * BLOOD_FRAME_STEP_CELLS) % 128;
 }
 /**
  * Bright grains (decision 145): a sparse coherent component of the parenchyma — bundles and sheets that reflect as a
