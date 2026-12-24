@@ -28,11 +28,14 @@ import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRe
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { isUntouchedPresetPose, pwCursorForView, spectralCursorForView } from '@/app/store/acquisitionSlice';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample } from '@/simulator/anatomy/tissue';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
+import { frameBus } from '@/app/frameBus';
 import { useHudStore, useSimStore } from '@/app/store';
 
 const SPEC = polarSpecFor({ ...DEFAULT_ACQUISITION, persistence: 0 }, 'high');
@@ -245,8 +248,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       gateDepthCm: 9.5,
     });
     const cwA5c = spectralCursorForView('cw', 'a5c', 16, (80 * Math.PI) / 180);
-    assert.equal(cwA5c.cursorThetaRad, -0.08);
-    assert.equal(cwA5c.gateDepthCm, 12.0);
+    assert.equal(cwA5c.cursorThetaRad, -0.06);
+    assert.equal(cwA5c.gateDepthCm, 12.5);
 
     const tdiA4cCanon = spectralCursorForView('tdi', 'a4c', 18, (100 * Math.PI) / 180, 0);
     assert.equal(tdiA4cCanon.cursorThetaRad, -0.22);
@@ -265,7 +268,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     const savedSim = useSimStore.getState();
     const savedHud = useHudStore.getState();
     try {
-      // 1) A5C -> CW aims through aortic valve (-0.08, 12.0); switching to M-mode resets to neutral (0.05, 9)
+      // 1) A5C -> CW aims through aortic valve (-0.06, 12.5); switching to M-mode resets to neutral (0.05, 9)
       useHudStore.setState({
         hud: { view: { bestViewId: 'a5c', score: 85 } } as unknown as SimOutput,
       });
@@ -280,8 +283,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         frozen: false,
       });
       useSimStore.getState().setModality('cw');
-      assert.equal(useSimStore.getState().cursorThetaRad, -0.08);
-      assert.equal(useSimStore.getState().gateDepthCm, 12.0);
+      assert.equal(useSimStore.getState().cursorThetaRad, -0.06);
+      assert.equal(useSimStore.getState().gateDepthCm, 12.5);
       useSimStore.getState().setModality('m-mode');
       assert.equal(useSimStore.getState().cursorThetaRad, 0.05);
       assert.equal(useSimStore.getState().gateDepthCm, 9);
@@ -356,8 +359,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       });
       useSimStore.getState().setModality('cw');
       assert.ok(
-        Math.abs(useSimStore.getState().cursorThetaRad - (-0.08 + (6 * Math.PI) / 180)) < 1e-6,
-        `Steered A4C->A5C CW must compensate -6° (~+0.025 rad), got ${useSimStore.getState().cursorThetaRad}`,
+        Math.abs(useSimStore.getState().cursorThetaRad - (-0.06 + (6 * Math.PI) / 180)) < 1e-6,
+        `Steered A4C->A5C CW must compensate -6° (~+0.045 rad), got ${useSimStore.getState().cursorThetaRad}`,
       );
 
       // 3d) P1 #3 regression: unrecognized plane (hud.view.bestViewId === null) and null viewId cleanly reset to neutral (0.05, 9)
@@ -657,6 +660,159 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     } finally {
       useSimStore.setState(savedSim);
       useHudStore.setState(savedHud);
+    }
+  });
+
+  it('R93 Ola 1b: calibrated A5C av-cw alignment hits HOCM & Severe AS peaks within ±5.5% (preserving canonical & store handoff) while ±8° manual tilt drops peak >= 35%', async () => {
+    const cases = [
+      { id: 'hocm-sam' as const, truthVmax: 4.0, minCanonVmax: 3.65 },
+      { id: 'aortic-stenosis-severe' as const, truthVmax: 4.48, minCanonVmax: 4.1 },
+    ];
+    for (const { id, truthVmax, minCanonVmax } of cases) {
+      const c = loadCaseById(id);
+      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+      const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
+      const cur = spectralCursorForView('cw', 'a5c', 16, (80 * Math.PI) / 180, 0);
+      const base = {
+        probe: canon,
+        patient: REST_PATIENT,
+        settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+        modality: '2d' as const,
+        frozen: false,
+        cineOffset: 0,
+        color: { ...DEFAULT_COLOR },
+        spectral: spectralDefaultsFor('cw'),
+        cursorThetaRad: cur.cursorThetaRad,
+        gateDepthCm: cur.gateDepthCm,
+        quality: 'low' as const,
+        display: { width: 640, height: 480 },
+        rendererBackend: 'procedural' as const,
+        anatomy: 'analytic' as const,
+        imageFormation: 'lattice' as const,
+        artifactOverrides: null,
+        needSegments: false,
+        needStructure: true,
+        sessionEpoch: 0,
+        hintViewId: null,
+        paused: false,
+      };
+      const core = new SimulatorCore(c, base);
+      try {
+        for (let i = 0; i < 4; i++) core.step(0.05);
+        const avCw = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'av-cw' });
+        assert.ok(avCw?.kind === 'canonicalControl', `${id}: focus av-cw must resolve`);
+
+        const measureVmax = (probe: typeof canon) => {
+          core.setInput({ ...base, probe, modality: '2d' });
+          core.step(0.05, false);
+          core.setInput({
+            ...base,
+            probe,
+            modality: 'cw',
+            cursorThetaRad: cur.cursorThetaRad,
+            gateDepthCm: cur.gateDepthCm,
+          });
+          for (let i = 0; i < 48; i++) core.step(0.05, false);
+          const tr = core.request({ kind: 'autoTraceBeat' });
+          return tr?.kind === 'autoTraceBeat' && tr.result.ok ? tr.result.vmaxMps : 0;
+        };
+
+        // Canonical A5C with calibrated cursor (-0.06, 12.5) stays accurate (TC 4D / inline / orchestrator)
+        const canonVmax = measureVmax(canon);
+        assert.ok(
+          canonVmax >= minCanonVmax,
+          `${id}: canonical A5C CW Vmax at -0.06 rad must be >= ${minCanonVmax} m/s (got ${canonVmax.toFixed(2)})`,
+        );
+
+        const alignedVmax = measureVmax(avCw.control);
+        const relErr = Math.abs(alignedVmax - truthVmax) / truthVmax;
+        assert.ok(
+          relErr <= 0.055,
+          `${id}: aligned A5C CW Vmax ${alignedVmax.toFixed(2)} m/s must be within ±5.5% of ${truthVmax} m/s (err ${(relErr * 100).toFixed(1)}%)`,
+        );
+
+        const misPos = measureVmax(nudgedControl(avCw.control, 8, 0));
+        const misNeg = measureVmax(nudgedControl(avCw.control, -8, 0));
+        assert.ok(
+          misPos <= alignedVmax * 0.65,
+          `${id}: +8° manual tilt must drop CW peak >= 35% (got ${misPos.toFixed(2)} vs ${alignedVmax.toFixed(2)})`,
+        );
+        assert.ok(
+          misNeg <= alignedVmax * 0.65,
+          `${id}: -8° manual tilt must drop CW peak >= 35% (got ${misNeg.toFixed(2)} vs ${alignedVmax.toFixed(2)})`,
+        );
+      } finally {
+        core.dispose();
+      }
+    }
+
+    // Store handoff with stubbed frameBus returning distinct canonical & av-cw poses + rejection resilience
+    const savedSim = useSimStore.getState();
+    const savedReq = frameBus.request;
+    try {
+      const c = loadCaseById('aortic-stenosis-severe');
+      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+      const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
+      const framed = nudgedControl(canon, -4.25, 0);
+      const avCwPose = { ...canon, u: canon.u + 1.8, v: canon.v - 1.1 };
+
+      frameBus.request = async (req) => {
+        if (req.kind === 'canonicalControl' && req.viewId === 'a5c') {
+          return { kind: 'canonicalControl', control: req.focus === 'av-cw' ? avCwPose : canon };
+        }
+        return null;
+      };
+      useSimStore.setState({
+        mode: 'sandbox',
+        examFinished: false,
+        caseId: 'aortic-stenosis-severe',
+        anatomy: 'analytic',
+        patient: REST_PATIENT,
+        modality: '2d',
+        frozen: false,
+        presetAnim: null,
+        a5cFramedPreset: null,
+      });
+      await useSimStore.getState().startPresetView('a5c', { byLearner: true });
+      const anim2d = useSimStore.getState().presetAnim;
+      assert.ok(anim2d && isUntouchedPresetPose(framed, anim2d.to), '2D A5C targets -4.25° framed pose');
+      useSimStore.getState().tickPresetAnimation(anim2d.startMs + anim2d.durationMs + 50);
+      useSimStore.getState().setModality('cw');
+      assert.ok(
+        isUntouchedPresetPose(avCwPose, useSimStore.getState().probe),
+        '2D A5C -> CW steps onto worker av-cw pose via a5cFramedPreset.outflow',
+      );
+
+      // Directly pressing A5C while in CW goes straight to av-cw
+      await useSimStore.getState().startPresetView('a5c', { byLearner: true });
+      const cwAnim = useSimStore.getState().presetAnim;
+      assert.ok(
+        isUntouchedPresetPose(avCwPose, cwAnim ? cwAnim.to : useSimStore.getState().probe),
+        'A5C pressed in CW targets av-cw directly',
+      );
+
+      // Rejection on optional av-cw request must NOT break base 2D A5C preset
+      frameBus.request = async (req) => {
+        if (req.kind === 'canonicalControl' && req.focus === 'av-cw') {
+          throw new Error('stale worker');
+        }
+        if (req.kind === 'canonicalControl' && req.viewId === 'a5c') {
+          return { kind: 'canonicalControl', control: canon };
+        }
+        return null;
+      };
+      useSimStore.setState({ modality: '2d', presetAnim: null, a5cFramedPreset: null });
+      await useSimStore.getState().startPresetView('a5c', { byLearner: true });
+      const resAnim = useSimStore.getState().presetAnim;
+      assert.ok(resAnim && isUntouchedPresetPose(framed, resAnim.to), '2D A5C still resolves when av-cw rejects');
+      assert.ok(
+        useSimStore.getState().a5cFramedPreset &&
+          isUntouchedPresetPose(canon, useSimStore.getState().a5cFramedPreset!.outflow),
+        'fallback outflow stays canonical when av-cw rejects',
+      );
+    } finally {
+      frameBus.request = savedReq;
+      useSimStore.setState(savedSim);
     }
   });
 });
