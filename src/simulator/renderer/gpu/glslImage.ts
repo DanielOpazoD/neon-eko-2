@@ -24,6 +24,7 @@ import {
   NOISE_PHASE_BINS,
   NOISE_RMS,
   NOISE_TAIL,
+  NOISE_TEMPORAL_STRIDE,
   REF_DB,
   REJECT_FLOOR,
   REJECT_KNEE_SCALE,
@@ -79,11 +80,14 @@ layout(location = 0) out vec4 outNoise;  // re, 0, im, 1
 #define NOISE_TAIL ${glslFloat(NOISE_TAIL)}
 #define NOISE_MAGNITUDE_BINS ${NOISE_MAGNITUDE_BINS}
 #define NOISE_PHASE_BINS ${NOISE_PHASE_BINS}
+#define NOISE_TEMPORAL_STRIDE ${NOISE_TEMPORAL_STRIDE}u
 ${psfDefinesGlsl()}
 ${GLSL_HASH}
-// consolePipeline.ts receiverNoise: magnitude from the high 16 bits of one hash, phase from its low 10 bits
-vec2 white(int li, int si) {
-  uint h = hash3u(uint(li), uint(si), uFrameIndex, uSeed);
+// consolePipeline.ts receiverNoise: magnitude from the high 16 bits of one hash, phase from its low 10 bits,
+// smoothly cross-faded across consecutive temporal epochs (cos^2 + sin^2 = 1 preserves exact E|n|^2 = NOISE_RMS^2).
+// Epoch and (c0, c1) are computed once per fragment in main() rather than per axial tap.
+vec2 whiteEpoch(int li, int si, uint epoch) {
+  uint h = hash3u(uint(li), uint(si), epoch, uSeed);
   float r = NOISE_RMS * sqrt(-log(1.0 - NOISE_TAIL * (float(h >> 16u) / float(NOISE_MAGNITUDE_BINS))));
   float phi = 6.283185307179586 * (float(h & uint(NOISE_PHASE_BINS - 1)) / float(NOISE_PHASE_BINS));
   return vec2(r * cos(phi), r * sin(phi));
@@ -94,10 +98,26 @@ void main() {
   int li = int(gl_FragCoord.y);
   int R = int(texelFetch(uKernels, ivec2(PSF_LATERAL_RADIUS, 0), 0).g + 0.5);
   int last = uSamples - 1;
+  uint epoch = uFrameIndex / NOISE_TEMPORAL_STRIDE;
+  uint rem = uFrameIndex - epoch * NOISE_TEMPORAL_STRIDE;
+  bool blend = rem != 0u;
+  float c0 = 1.0;
+  float c1 = 0.0;
+  if (blend) {
+    float u = float(rem) / float(NOISE_TEMPORAL_STRIDE);
+    float s = u * u * (3.0 - 2.0 * u);
+    float theta = 1.5707963267948966 * s;
+    c0 = cos(theta);
+    c1 = sin(theta);
+  }
   vec2 acc = vec2(0.0);
   for (int j = -PSF_AXIAL_RADIUS; j <= PSF_AXIAL_RADIUS; j++) {
     if (j < -R || j > R) continue;
-    acc += texelFetch(uKernels, ivec2(PSF_LATERAL_RADIUS + j, 0), 0).r * white(li, clamp(si + j, 0, last));
+    int sClamped = clamp(si + j, 0, last);
+    vec2 w = blend
+      ? c0 * whiteEpoch(li, sClamped, epoch) + c1 * whiteEpoch(li, sClamped, epoch + 1u)
+      : whiteEpoch(li, sClamped, epoch);
+    acc += texelFetch(uKernels, ivec2(PSF_LATERAL_RADIUS + j, 0), 0).r * w;
   }
   outNoise = vec4(acc.x, 0.0, acc.y, 1.0);
 }
