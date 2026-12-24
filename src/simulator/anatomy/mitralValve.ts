@@ -321,13 +321,32 @@ function buildLeaflet(
  * @param ejectionProgress ejection times since the aortic valve opened (CycleState.ejectionProgress), for the SAM drag.
  */
 /**
- * Rheumatic mitral leaflet restriction factor (0 for normal valves >= 52°, rising toward 1 for
- * severe rheumatic stenosis). Drives anterior-leaflet diastolic "hockey-stick" doming (pliable
- * proximal belly bowing anteriorly while commissurally fused tips remain tethered inward) and
- * posterior-leaflet immobility. Automatically mirrored to GPU via `MVL_A_PROF_BASE`/`MVL_P_PROF_BASE`.
+ * Rheumatic mitral leaflet restriction factor (0 for non-rheumatic valves >= 52°, including dilated
+ * low-output hearts like HFrEF at 55°; rising toward 1 for severe rheumatic stenosis at 32°). Drives
+ * monotonic anterior-leaflet "hockey-stick" doming, posterior-leaflet tethering, and the mechanical
+ * opening-snap stop (`rheumaticOpeningCurve`). Automatically mirrored to GPU via `MVL_OPEN` and
+ * `MVL_A_PROF_BASE`/`MVL_P_PROF_BASE`.
  */
 export function rheumaticDomingFactor(maxOpeningDeg: number): number {
   return Math.min(1, Math.max(0, (52 - maxOpeningDeg) / 22));
+}
+
+/**
+ * Rheumatic opening-snap plateau curve: under elevated LA pressure, a commissurally fused rheumatic
+ * valve snaps rapidly to its mechanical opening limit (`cap = 1 - 0.46 * dome`, ~0.58 for severe MS)
+ * and holds a steady elliptical "fish-mouth" orifice (~1.1–1.35 cm², ACC/AHA 2020 severe <= 1.5 cm²)
+ * across diastole instead of swinging wide open into a round ~2.4 cm² ring at peak E.
+ * Exact pass-through when dome <= 0 so all non-rheumatic valves stay bit-identical.
+ */
+export function rheumaticOpeningCurve(open: number, dome: number): number {
+  if (!(dome > 0)) return open;
+  const clamped = Math.max(0, Math.min(1, open));
+  if (!(clamped > 0)) return clamped;
+  const d = Math.min(1, dome);
+  const cap = 1 - 0.46 * d;
+  if (clamped >= 1) return cap;
+  const k = Math.max(0.06, 1 - 1.04 * d);
+  return cap * (clamped / (clamped + k * (1 - clamped)));
 }
 
 export function buildMitralValve(
@@ -364,17 +383,17 @@ export function buildMitralValve(
   const antAngles =
     dome > 0
       ? [
-          -0.61 * openScale - 0.34 * dome,
-          -0.7 * openScale + 0.14 * dome,
-          -0.79 * openScale + 0.88 * dome,
+          -0.61 * openScale - 0.5 * dome,
+          -0.7 * openScale + 0.06 * dome,
+          -0.79 * openScale + 0.78 * dome,
         ]
       : [-0.61 * openScale, -0.7 * openScale, -0.79 * openScale];
   const postAngles =
     dome > 0
       ? [
-          -0.61 * openScale * (1 - 0.46 * dome),
-          -0.79 * openScale * (1 - 0.7 * dome),
-          -0.96 * openScale * (1 - 0.85 * dome),
+          -0.61 * openScale * (1 - 0.52 * dome),
+          -0.79 * openScale * (1 - 0.88 * dome),
+          -0.96 * openScale * (1 - 1.25 * dome),
         ]
       : [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
   return {
@@ -388,7 +407,7 @@ export function buildMitralValve(
     saddle,
     lift,
     thickness: p.thickeningCm,
-    open,
+    open: rheumaticOpeningCurve(open, dome),
     samBlend: Math.min(
       SAM_MAX_BLEND,
       (p.samSeverity / SAM_CONTACT_SEVERITY) * samDrag(ejectionProgress),
@@ -584,12 +603,13 @@ export function mitralCalciumPatch(frac: number, q: number, leaflet: number): nu
   const commissure = commQ * commQ * commFrac * commAsym;
   // 2) Distal rough-zone nodular plaques with distinct phases for AML (0) vs PML (1)
   const ph = isPost * 1.85;
-  const tipEnv = Math.max(0, Math.min(1, (f - 0.62) / 0.28));
+  const tipEnv = Math.max(0, Math.min(1, (f - 0.72) / 0.24));
   const tipSmooth = tipEnv * tipEnv * (3 - 2 * tipEnv);
   const tipWave1 = 0.5 + 0.5 * Math.cos(4.6 * qc + 0.35 + ph + 0.45 * Math.sin(5.2 * f));
   const tipWave2 = 0.5 + 0.5 * Math.cos(7.2 * qc - 1.1 - 0.8 * ph + 3.8 * f);
-  const tipNodule =
-    tipSmooth * (0.24 + 0.76 * Math.max(tipWave1 * tipWave1, 0.85 * tipWave2 * tipWave2));
+  const w1 = tipWave1 * tipWave1;
+  const w2 = tipWave2 * tipWave2;
+  const tipNodule = tipSmooth * (0.14 + 0.86 * Math.max(w1 * w1, 0.85 * w2 * w2));
   // 3) Asymmetric mid-belly focal plaques breaking up the PSAX-MV ring while leaving fibrous troughs low
   const midF = (f - (0.34 + 0.1 * isPost)) / 0.22;
   const midEnv = Math.max(0, 1 - midF * midF);

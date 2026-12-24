@@ -2,7 +2,7 @@ import { dot, sub, v3, type Vec3 } from '@/core/vec3';
 import { anchorsCached } from '@/simulator/anatomy/anchors';
 import { classifyHeart, computeHeartPose, heartToTorso, type HeartModel } from '@/simulator/anatomy/heartModel';
 import { LA_FLOOR_Y_CM } from '@/simulator/anatomy/laGeometry';
-import { mitralLeafletPoint } from '@/simulator/anatomy/mitralValve';
+import { mitralLeafletPoint, rheumaticDomingFactor } from '@/simulator/anatomy/mitralValve';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
@@ -143,6 +143,16 @@ export function mitralShortAxisControl(
     }
   }
 
+  // Restricted/domed stenotic leaflets (rheumaticDomingFactor > 0, i.e. maxOpeningDeg < 52°)
+  // extend less far apically into the LV: align the stenotic threshold with rheumaticDomingFactor
+  // (keeping dilated HFrEF at 55° at full mobility 1.0) and add a mid-diastolic mid-to-tip coverage
+  // term (`first = 1`) so severe MS keeps both leaflets in-plane for MVA planimetry (Baumgartner
+  // EAE/ASE 2009; ACC/AHA 2020 severe MS <= 1.5 cm²).
+  const stenotic = rheumaticDomingFactor(heart.anatomy.mitral.maxOpeningDeg);
+  const openMobility = 1 - stenotic;
+  const [anteriorPeak, posteriorPeak] = surfaces[1]!;
+  const midSurface = stenotic > 0 && surfaces.length > 4 ? surfaces[4]! : null;
+
   let best = base;
   let bestScore = -Infinity;
   for (const turn of [0, -3, 3, -6, 6]) {
@@ -165,26 +175,27 @@ export function mitralShortAxisControl(
       const widths = surfaces.map(([a, p]) =>
         Math.min(coverage(a, normal, 0, leafletMarginCm), coverage(p, normal, 0, leafletMarginCm)),
       );
-      const [anterior, posterior] = surfaces[1]!;
       const tips = Math.min(
-        coverage(anterior, normal, 2, leafletMarginCm),
-        coverage(posterior, normal, 2, leafletMarginCm),
+        coverage(anteriorPeak, normal, 2, leafletMarginCm),
+        coverage(posteriorPeak, normal, 2, leafletMarginCm),
       );
       const duration = widths.reduce((sum, w) => sum + Math.min(1, 2 * w), 0) / widths.length;
       const earlyFilling = widths.reduce((sum, w) => sum + w, 0) / widths.length;
-      // Restricted/domed stenotic leaflets (low maxOpeningDeg) extend less far apically into the LV:
-      // keep a smooth area-proportional mean penalty across all cases (forbidding large LA intrusion)
-      // while scaling the strict worst-corner penalty with valve opening mobility so non-stenotic
-      // cases stay LA-free (<=2%) and severe MS keeps both leaflets in-plane for MVA planimetry.
-      const openMobility = Math.max(0, Math.min(1, (heart.anatomy.mitral.maxOpeningDeg - 28) / 28));
+      const midTips = midSurface
+        ? Math.min(
+            coverage(midSurface[0], normal, 1, leafletMarginCm),
+            coverage(midSurface[1], normal, 1, leafletMarginCm),
+          )
+        : 0;
       const score =
         0.7 * duration +
         0.6 * earlyFilling -
         2 * Math.max(0, 0.46 - widths[1]!) +
-        0.14 * tips -
+        0.14 * tips +
+        0.24 * stenotic * midTips -
         6.0 * openMobility * openMobility * maxLaIntrusionCm -
         (volume ? 0 : 7.0 * meanLaIntrusionCm + 1000.0 * meanLaIntrusionCm * meanLaIntrusionCm) -
-        0.9 * apObliquity -
+        (0.9 + 0.08 * stenotic) * apObliquity -
         0.0005 * turn * turn -
         0.00008 * tilt * tilt;
       if (score > bestScore) {

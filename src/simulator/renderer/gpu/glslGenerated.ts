@@ -620,11 +620,13 @@ float mitralCalciumPatch(float frac, float q, float leaflet) {
   float commAsym = 0.88 + 0.12 * sin(2.4 * qc + 0.9 + 1.3 * isPost);
   float commissure = commQ * commQ * commFrac * commAsym;
   float ph = isPost * 1.85;
-  float tipEnv = clamp((f - 0.62) / 0.28, 0.0, 1.0);
+  float tipEnv = clamp((f - 0.72) / 0.24, 0.0, 1.0);
   float tipSmooth = tipEnv * tipEnv * (3.0 - 2.0 * tipEnv);
   float tipWave1 = 0.5 + 0.5 * cos(4.6 * qc + 0.35 + ph + 0.45 * sin(5.2 * f));
   float tipWave2 = 0.5 + 0.5 * cos(7.2 * qc - 1.1 - 0.8 * ph + 3.8 * f);
-  float tipNodule = tipSmooth * (0.24 + 0.76 * max(tipWave1 * tipWave1, 0.85 * tipWave2 * tipWave2));
+  float w1 = tipWave1 * tipWave1;
+  float w2 = tipWave2 * tipWave2;
+  float tipNodule = tipSmooth * (0.14 + 0.86 * max(w1 * w1, 0.85 * w2 * w2));
   float midF = (f - (0.34 + 0.1 * isPost)) / 0.22;
   float midEnv = max(0.0, 1.0 - midF * midF);
   float n1q = (qc - (-0.32 + 0.68 * isPost)) / 0.2;
