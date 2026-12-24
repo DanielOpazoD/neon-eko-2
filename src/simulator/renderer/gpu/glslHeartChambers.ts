@@ -444,11 +444,28 @@ float pulmonaryVeinCourseY(int i, float compression) {
   float effW = clamp(2.0 * compression, 0.0, 1.0);
   return effW >= 1.0 ? baseY : PV_LEFT_SUP_Y_ANALYTIC + (baseY - PV_LEFT_SUP_Y_ANALYTIC) * effW;
 }
+float leftAppendageDistance(vec3 p, vec3 la, vec3 lr, float czL, float bo, float lobe) {
+  float x0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
+  float y0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
+  if (LA_FREE_WALL_CURVE < 0.5) {
+    return sdCapsule(
+      p,
+      vec3(x0, y0, czL + LAA_BASE_Z_OFF_CM),
+      vec3(x0 + lr.x * LAA_TIP_DX_FRAC, y0 + LAA_TIP_DY_CM, czL + LAA_TIP_Z_OFF_CM),
+      LAA_R_REF_CM * bo + lobe
+    );
+  }
+  return sdRoundCone(
+    p,
+    vec3(x0, y0, czL + LAA_BASE_Z_OFF_CM),
+    vec3(x0 + lr.x * LAA_TIP_DX_ANALYTIC_FRAC, y0 + LAA_TIP_DY_ANALYTIC_CM, czL + LAA_TIP_Z_OFF_CM),
+    LAA_BASE_R_CM * bo + lobe,
+    LAA_TIP_R_CM * bo + lobe
+  );
+}
 float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist, float compression) {
   float x = p.x, y = p.y, z = p.z;
-  vec3 a0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
-  vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + mix(LAA_TIP_DY_CM, LAA_TIP_DY_ANALYTIC_CM, LA_FREE_WALL_CURVE), czL + 0.9);
-  float d = sdCapsule(p, a0, a1, 0.55 * bo + 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
+  float d = leftAppendageDistance(p, la, lr, czL, bo, 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
   for (int i = 0; i < 4; i++) {
     float sx = (i == 0 || i == 2) ? -1.0 : 1.0;
     bool sup = i < 2;

@@ -32,9 +32,17 @@ import { IVC_HEPATIC_SEGMENT_CM } from '@/simulator/anatomy/anchors';
 import {
   LAA_BASE_X_FRAC,
   LAA_BASE_Y_FRAC,
+  LAA_BASE_Z_OFF_CM,
+  LAA_TIP_DX_ANALYTIC_FRAC,
   LAA_TIP_DX_FRAC,
   LAA_TIP_DY_CM,
   LAA_TIP_DY_ANALYTIC_CM,
+  LAA_TIP_Z_OFF_CM,
+  LAA_R_REF_CM,
+  LAA_BASE_R_CM,
+  LAA_TIP_R_CM,
+  LAA_OSTIUM_BLEND_CM,
+  LAA_OSTIUM_WALL_CUTOFF_CM,
 } from '@/simulator/anatomy/atrialAppendages';
 import {
   FOSSA_REACH,
@@ -208,9 +216,17 @@ const float RA_LATERAL_HINGE_CM = ${f(RA_LATERAL_HINGE_CM)};
 const float RA_LATERAL_HINGE_REF_CM = ${f(RA_LATERAL_HINGE_REF_CM)};
 const float LAA_BASE_X_FRAC = ${f(LAA_BASE_X_FRAC)};
 const float LAA_BASE_Y_FRAC = ${f(LAA_BASE_Y_FRAC)};
+const float LAA_BASE_Z_OFF_CM = ${f(LAA_BASE_Z_OFF_CM)};
 const float LAA_TIP_DX_FRAC = ${f(LAA_TIP_DX_FRAC)};
+const float LAA_TIP_DX_ANALYTIC_FRAC = ${f(LAA_TIP_DX_ANALYTIC_FRAC)};
 const float LAA_TIP_DY_CM = ${f(LAA_TIP_DY_CM)};
 const float LAA_TIP_DY_ANALYTIC_CM = ${f(LAA_TIP_DY_ANALYTIC_CM)};
+const float LAA_TIP_Z_OFF_CM = ${f(LAA_TIP_Z_OFF_CM)};
+const float LAA_R_REF_CM = ${f(LAA_R_REF_CM)};
+const float LAA_BASE_R_CM = ${f(LAA_BASE_R_CM)};
+const float LAA_TIP_R_CM = ${f(LAA_TIP_R_CM)};
+const float LAA_OSTIUM_BLEND_CM = ${f(LAA_OSTIUM_BLEND_CM)};
+const float LAA_OSTIUM_WALL_CUTOFF_CM = ${f(LAA_OSTIUM_WALL_CUTOFF_CM)};
 const float RA_LATERAL_WALL_HOLD = ${f(RA_LATERAL_WALL_HOLD)};
 const float RA_LATERAL_WALL_TOP = ${f(RA_LATERAL_WALL_TOP)};
 const float RA_SLEEVE_MARGIN_CM = ${f(RA_SLEEVE_MARGIN_CM)};

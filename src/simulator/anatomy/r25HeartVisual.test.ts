@@ -1,20 +1,40 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
+import { add, cross, normalize, scale } from '@/core/vec3';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { buildFlowParams, sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
+import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
 import { calciumAttenDb, CALCIUM_ATTEN_THRESHOLD } from '@/simulator/renderer/acoustic/acoustics';
-import { canonicalBeam, getViewTarget } from '@/simulator/windows/viewTargets';
+import { sliceHalfWidthCm } from '@/simulator/renderer/acoustic/psf';
+import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
+import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
+import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
+import { analyzeView } from '@/simulator/view-recognition/viewQuality';
+import { canonicalBeam, canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { atrialReferenceHeart, heartAnchors } from './anchors';
 import { AV_PHI0, cuspCalciumPatch } from './aorticValve';
+import {
+  LAA_BASE_X_FRAC,
+  LAA_BASE_Y_FRAC,
+  LAA_TIP_DX_FRAC,
+  leftAppendageDistance,
+} from './atrialAppendages';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
+import { atrialScale, laWallOf } from './classify/atriaVessels';
 import { PA_WALL_CM, pulmonaryTrunkEpiDistance } from './greatVessels';
 import { ROOT_EXCURSION, torsoToHeart } from './heartFrame';
 import { classifyHeart, computeHeartPose } from './heartModel';
 import { lvSegmentCode } from './lvSegments';
-import { PV_COURSE, PV_LEFT_SUP_Y_ANALYTIC, pulmonaryVeinCourseY, pulmonaryVeinSegment } from './pulmonaryVeins';
-import { atrialScale } from './classify/atria';
-import { buildFlowParams, sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
+import {
+  PV_COURSE,
+  PV_LEFT_SUP_Y_ANALYTIC,
+  PV_RADIUS,
+  pulmonaryVeinCourseY,
+  pulmonaryVeinSegment,
+} from './pulmonaryVeins';
 import { rvCrescent } from './rv';
+import { sdCapsule } from './sdf';
 import { makeSample, Structure, Tissue } from './tissue';
 
 function sampleSector(
@@ -238,6 +258,177 @@ describe('R25 G3 heart anatomy & valve visual fixes (#3a, #3b-1, #4a, #6a, #8, #
       const laa = a2c.hits.filter((h) => h.structure === Structure.LaAppendage);
       assert.ok(laa.length >= 25, `A2C ph=${ph} should preserve open LaAppendage, got ${laa.length}`);
     }
+
+    // 1b. Ola 4: synchronized 61° A2C plane + anatomical neck-to-pouch analytic LAA (0.46 -> 0.56 cm beside the
+    // anterior mitral annulus) reduces elevational AorticRoot bleed across all 6 phases (aoNeg <= 22 vs 183 at ES on
+    // main, aoPos === 0), preserves non-regressing A2C scores with plane === 1.00 and 0 visible IVC pixels, keeps
+    // A4C/A3C/PLAX and framed 2D A5C strictly LAA-free (= 0), preserves >= 0.50 cm Coumadin-ridge clearance along the
+    // entire LSPV (PV[1]) segment, and keeps Rodero atrialVolumeReference bit-identical to legacy literals.
+    const auditA2cLaa = (caseId: string, ph: number) => {
+      const { heart: hM, thorax: tM, tables: tabM } = buildCaseModels(loadCaseById(caseId), REST_PATIENT);
+      const bm = canonicalBeam(getViewTarget('a2c')!, hM, tM);
+      const eN = normalize(cross(bm.forward, bm.lateral));
+      const hp = computeHeartPose(hM, cycleStateAt(tabM, ph));
+      const q = makeSample();
+      const sec = sampleSector(caseId, 'a2c', ph);
+      const laa = sec.hits.filter((h) => h.structure === Structure.LaAppendage);
+      let aoNeg = 0;
+      let aoPos = 0;
+      for (const h of laa) {
+        const cf = Math.cos(h.th);
+        const sl = Math.sin(h.th);
+        const p0 = add(bm.origin, add(scale(bm.forward, h.r * cf), scale(bm.lateral, h.r * sl)));
+        const e = sliceHalfWidthCm(h.r);
+        const hNeg = torsoToHeart(hM.frame, add(p0, scale(eN, -e)));
+        if (classifyHeart(hM, hp, hNeg.x, hNeg.y, hNeg.z, q) && q.structure === Structure.AorticRoot) aoNeg++;
+        const hPos = torsoToHeart(hM.frame, add(p0, scale(eN, +e)));
+        if (classifyHeart(hM, hp, hPos.x, hPos.y, hPos.z, q) && q.structure === Structure.AorticRoot) aoPos++;
+      }
+      const grid = new Map<string, Structure>();
+      for (const h of sec.hits) grid.set(`${h.li}:${h.si}`, h.structure);
+      let adj = 0;
+      for (const h of laa) {
+        if (grid.get(`${h.li - 1}:${h.si}`) === Structure.LaCavity) adj++;
+      }
+      return { laa: laa.length, adj, aoNeg, aoPos };
+    };
+    // 6-phase full-cycle continuity on Normal A2C (both -e and +e elevation planes)
+    for (const ph of [0.0, 0.15, 0.35, 0.55, 0.75, 0.9]) {
+      const m = auditA2cLaa('normal-excellent-window', ph);
+      assert.ok(m.laa >= 25, `Normal A2C ph=${ph} LAA must stay open (>=25), got ${m.laa}`);
+      assert.ok(m.adj >= 6, `Normal A2C ph=${ph} LAA ostium must open directly into LaCavity (>=6), got ${m.adj}`);
+      assert.equal(m.aoPos, 0, `Normal A2C ph=${ph} +elev should have 0 Ao over LAA, got ${m.aoPos}`);
+      assert.ok(
+        m.aoNeg <= 22,
+        `Normal A2C ph=${ph} -elev Ao over LAA should stay <=22 (was 183 at ES), got ${m.aoNeg}`,
+      );
+    }
+    // Synchronized 61° A2C alignment: real rendered ES frame achieves plane >= 0.99, non-regressing A2C score,
+    // and strictly 0 visible IVC pixels (transmission > 0.01) across Normal, HFrEF, and dilated-heart Severe AR
+    const scoreRenderer = new ProceduralSliceRenderer();
+    const scoreSettings = { ...DEFAULT_ACQUISITION, depthCm: 16, sectorDeg: 100, persistence: 0 };
+    const scoreSpec = polarSpecFor(scoreSettings, 'high');
+    const scoreFrame = allocPolarFrame(scoreSpec);
+    for (const [cid, minEsScore] of [
+      ['normal-excellent-window', 87],
+      ['aortic-regurgitation-severe', 93],
+      ['hfref-severe-mr', 91],
+    ] as const) {
+      const cDef = loadCaseById(cid);
+      const { heart: hS, thorax: tS, tables: tabS } = buildCaseModels(cDef, REST_PATIENT);
+      const cA2c = canonicalControl(getViewTarget('a2c')!, hS, tS);
+      const bA2c = beamFrameFromPose(poseFromControl(tS, cA2c), 1);
+      const hpS = computeHeartPose(hS, cycleStateAt(tabS, 0.35));
+      scoreRenderer.render(
+        { heart: hS, thorax: tS, heartPose: hpS, physics: scenePhysicsFor(cDef, scoreSettings) },
+        bA2c,
+        scoreSpec,
+        0.35 * 0.92,
+        scoreFrame,
+      );
+      const v = analyzeView({
+        heart: hS,
+        thorax: tS,
+        control: cA2c,
+        beam: bA2c,
+        frame: scoreFrame,
+        display: null,
+        settings: scoreSettings,
+      });
+      assert.equal(v.bestViewId, 'a2c', `${cid} ES must recognize as a2c, got ${v.bestViewId}`);
+      assert.ok(
+        v.components.plane >= 0.99,
+        `${cid} canonical A2C must stay perfectly aligned with A2C target (plane>=0.99), got ${v.components.plane}`,
+      );
+      assert.ok(
+        v.score >= minEsScore,
+        `${cid} A2C ES score must not regress (<${minEsScore}), got ${v.score}`,
+      );
+      let ivcVis = 0;
+      for (let i = 0; i < scoreFrame.structure.length; i++) {
+        if (scoreFrame.structure[i] === Structure.Ivc && scoreFrame.transmission[i]! > 0.01) ivcVis++;
+      }
+      assert.equal(ivcVis, 0, `${cid} canonical 61° A2C must have 0 visible IVC pixels, got ${ivcVis}`);
+    }
+    // Cross-view controls on Normal: A4C, A3C, PLAX (ED & ES) and framed 2D A5C (ES) stay strictly LAA-free (= 0)
+    for (const vid of ['a4c', 'a3c', 'plax'] as const) {
+      for (const ph of [0.0, 0.35]) {
+        const hits = sampleSector('normal-excellent-window', vid, ph).hits.filter(
+          (h) => h.structure === Structure.LaAppendage,
+        ).length;
+        assert.equal(hits, 0, `Normal ${vid} ph=${ph} must remain LAA-free (0 hits), got ${hits}`);
+      }
+    }
+    const { heart: normH, thorax: normT, tables: normTab } = buildCaseModels(
+      loadCaseById('normal-excellent-window'),
+      REST_PATIENT,
+    );
+    const normA = heartAnchors(normH);
+    const hpEs = computeHeartPose(normH, cycleStateAt(normTab, 0.35));
+    const bmA5c2d = beamFrameFromPose(
+      poseFromControl(normT, nudgedControl(canonicalControl(getViewTarget('a5c')!, normH, normT), -4.25, 0)),
+      1,
+    );
+    const qCtrl = makeSample();
+    let a5c2dLaa = 0;
+    for (let li = 0; li < 128; li++) {
+      const th = ((-45 + (90 * (li + 0.5)) / 128) * Math.PI) / 180;
+      const cf = Math.cos(th),
+        sl = Math.sin(th);
+      for (let si = 0; si < 200; si++) {
+        const r = (18 * (si + 0.5)) / 200;
+        const h = torsoToHeart(
+          normH.frame,
+          add(bmA5c2d.origin, add(scale(bmA5c2d.forward, r * cf), scale(bmA5c2d.lateral, r * sl))),
+        );
+        if (classifyHeart(normH, hpEs, h.x, h.y, h.z, qCtrl) && qCtrl.structure === Structure.LaAppendage) a5c2dLaa++;
+      }
+    }
+    assert.equal(a5c2dLaa, 0, `Framed 2D A5C ES must remain LAA-free (0 hits), got ${a5c2dLaa}`);
+    // 3D Coumadin-ridge clearance: LAA clears the ENTIRE LSPV (PV[1]) segment by >= 0.50 cm in both ED & ES
+    const pvSeg = new Float64Array(6);
+    for (const ph of [0.0, 0.35]) {
+      const hpPv = computeHeartPose(normH, cycleStateAt(normTab, ph));
+      const boPv = atrialScale(hpPv.laBooster, normA.laReservoir, hpPv.state.contraction);
+      const zTopPv = normA.laCenter.z - normA.laR.z;
+      const zBotPv = hpPv.zAnn + 0.25;
+      const czPv = (zTopPv + zBotPv) / 2;
+      const rzPv = (zBotPv - zTopPv) / 2;
+      pulmonaryVeinSegment(1, normA.laCenter, normA.laR, boPv, czPv, rzPv, pvSeg, laWallOf(normA), false, 0);
+      for (const s of [0, 0.25, 0.5, 0.75, 1.0]) {
+        const px = pvSeg[0]! + (pvSeg[3]! - pvSeg[0]!) * s;
+        const py = pvSeg[1]! + (pvSeg[4]! - pvSeg[1]!) * s;
+        const pz = pvSeg[2]! + (pvSeg[5]! - pvSeg[2]!) * s;
+        const clearance =
+          leftAppendageDistance(normA.laCenter, normA.laR, czPv, boPv, 0, px, py, pz, false) - PV_RADIUS;
+        assert.ok(
+          clearance >= 0.5,
+          `Normal ph=${ph} LAA must clear LSPV (PV[1]) at s=${s} by >=0.50 cm, got ${clearance.toFixed(3)} cm`,
+        );
+      }
+    }
+    // Rodero atrialVolumeReference (`ref=true`) pinned directly to raw legacy literals (0.4, 0.9, 2.0, 0.55)
+    const refLa = normA.laCenter;
+    const refLr = normA.laR;
+    const refX0 = refLa.x + refLr.x * LAA_BASE_X_FRAC;
+    const refY0 = refLa.y + refLr.y * LAA_BASE_Y_FRAC;
+    const dRefFn = leftAppendageDistance(refLa, refLr, -1.0, 1.0, 0.03, refX0 + 0.4, refY0 + 0.8, -0.3, true);
+    const dRefLiteral = sdCapsule(
+      refX0 + 0.4,
+      refY0 + 0.8,
+      -0.3,
+      refX0,
+      refY0,
+      -1.0 + 0.4,
+      refX0 + refLr.x * LAA_TIP_DX_FRAC,
+      refY0 + 2.0,
+      -1.0 + 0.9,
+      0.55 + 0.03,
+    );
+    assert.ok(
+      Math.abs(dRefFn - dRefLiteral) < 1e-12,
+      `Expected exact Rodero ref legacy sdCapsule parity, diff=${Math.abs(dRefFn - dRefLiteral)}`,
+    );
 
     // 2. pulmonaryTrunkEpiDistance aligned to PA_WALL_CM (0.18 cm)
     const { heart } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);

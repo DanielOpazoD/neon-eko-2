@@ -59,7 +59,11 @@ import {
   RA_WALL_ANALYTIC_CM,
   RA_WALL_CM,
 } from './pericardium';
-import { leftAppendageDistance } from '../atrialAppendages';
+import {
+  LAA_OSTIUM_BLEND_CM,
+  LAA_OSTIUM_WALL_CUTOFF_CM,
+  leftAppendageDistance,
+} from '../atrialAppendages';
 import {
   appendageScale,
   atrialPoseCache,
@@ -244,8 +248,9 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       : leftAtrialFreeSdf(x, y, z, la.x, la.y, czL, lr.x * bo, lr.y * bo, rzL, roofTop);
   // the atrium's epicardium, for the pericardial sac: the outer face of the appendage's wall here, and of the body's below,
   // once its clips are known (decision 273)
+  const laaWallT = m.atrialVolumeReference ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
   const dAppSmooth = leftAppendageDistance(la, lr, czL, bo, 0, x, y, z, Boolean(m.atrialVolumeReference));
-  c.laEpi = dAppSmooth - LAA_WALL_CM;
+  c.laEpi = dAppSmooth - laaWallT;
   // The corner between the septum and the annulus belongs to the atrium (decision 318)
   const dCrossLa = leftAtrialFreeSdf(
     la.x,
@@ -501,7 +506,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, 0.14) : dLaBodyBase;
-  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : 0.28;
+  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : LAA_OSTIUM_BLEND_CM;
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
   const hRoofG =
     m.atrialVolumeReference || effAnalytic
@@ -552,7 +557,9 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   c.laEpi = Math.min(c.laEpi, dCs - CS_WALL_CM);
   // not across the mouths of the pulmonary veins and the appendage (decision 320)
   const dLaWallBase =
-    laaBlend > 0 && dLaBodyBase < 0.36 && dAppSmooth >= 0 ? Math.max(0, dLaBodyApp) : dLaBodyBase;
+    laaBlend > 0 && dLaBodyBase < LAA_OSTIUM_WALL_CUTOFF_CM && dAppSmooth >= 0
+      ? Math.max(0, dLaBodyApp)
+      : dLaBodyBase;
   const dLaWallRaw = antNeed > 0.05 ? Math.min(dLaWallBase, Math.max(0, dLaBody)) : dLaWallBase;
   const dLaWallSdf = !m.atrialVolumeReference && dLaWallRaw > 0 ? dLaWallRaw / gRoof : dLaWallRaw;
   if (dLaWallSdf < laWallHere && x > xFace && leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0) {

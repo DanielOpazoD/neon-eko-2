@@ -59,14 +59,28 @@ export function rightAppendageLumen(
 export const LAA_BASE_X_FRAC = 0.72;
 export const LAA_BASE_Y_FRAC = 0.48;
 export const LAA_TIP_DX_FRAC = 0.45;
+/** Analytic LAA lateral tip fraction keeping the pouch centered in the 61° A2C plane across ED & ES. */
+export const LAA_TIP_DX_ANALYTIC_FRAC = 0.52;
 export const LAA_TIP_DY_CM = 2.0;
 /** Compact analytic LAA anterior reach (cm) keeping A5C clear while preserving wide-mouthed A2C LAA. */
 export const LAA_TIP_DY_ANALYTIC_CM = 1.95;
+/** Legacy LAA axial offsets (cm) relative to `czL`, placing the ostium right beside the anterior mitral annulus. */
+export const LAA_BASE_Z_OFF_CM = 0.4;
+export const LAA_TIP_Z_OFF_CM = 0.9;
+/** Legacy uniform LAA capsule radius (cm) preserved for `atrialVolumeReference`. */
+export const LAA_R_REF_CM = 0.55;
+/** Anatomical analytic LAA profile (cm at `bo = 1`): distinct ostial neck opening into a slightly wider pouch body. */
+export const LAA_BASE_R_CM = 0.46;
+export const LAA_TIP_R_CM = 0.56;
+/** Smooth-union fillet radius (cm) and LA-wall cutoff distance (cm) for the analytic LA↔LAA ostium shoulder. */
+export const LAA_OSTIUM_BLEND_CM = 0.28;
+export const LAA_OSTIUM_WALL_CUTOFF_CM = 0.36;
 
 /**
  * Distance (cm) to the left atrial appendage's pouch at radial scale `bo`, its lobes adding `lobe` to the radius: a
- * capsule on the anterolateral body of the atrium (centre `la`, semi-axes `lr`, height of its centre `czL` now) pointing
- * anteriorly (A2C/PSAX-AV). The lumen is lobed; the epicardium and the sac read the smooth pouch (`lobe` 0).
+ * capsule (reference) or ostium-flared round cone (analytic) on the anterolateral body of the atrium (centre `la`,
+ * semi-axes `lr`, height of its centre `czL` now) pointing anteriorly (A2C/PSAX-AV). The lumen is lobed; the epicardium
+ * and the sac read the smooth pouch (`lobe` 0).
  */
 export function leftAppendageDistance(
   la: Point3,
@@ -81,16 +95,31 @@ export function leftAppendageDistance(
 ): number {
   const x0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
   const y0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
-  return sdCapsule(
+  if (ref) {
+    return sdCapsule(
+      x,
+      y,
+      z,
+      x0,
+      y0,
+      czL + LAA_BASE_Z_OFF_CM,
+      x0 + lr.x * LAA_TIP_DX_FRAC,
+      y0 + LAA_TIP_DY_CM,
+      czL + LAA_TIP_Z_OFF_CM,
+      LAA_R_REF_CM * bo + lobe,
+    );
+  }
+  return sdRoundCone(
     x,
     y,
     z,
     x0,
     y0,
-    czL + 0.4,
-    x0 + lr.x * LAA_TIP_DX_FRAC,
-    y0 + (ref ? LAA_TIP_DY_CM : LAA_TIP_DY_ANALYTIC_CM),
-    czL + 0.9,
-    0.55 * bo + lobe,
+    czL + LAA_BASE_Z_OFF_CM,
+    x0 + lr.x * LAA_TIP_DX_ANALYTIC_FRAC,
+    y0 + LAA_TIP_DY_ANALYTIC_CM,
+    czL + LAA_TIP_Z_OFF_CM,
+    LAA_BASE_R_CM * bo + lobe,
+    LAA_TIP_R_CM * bo + lobe,
   );
 }

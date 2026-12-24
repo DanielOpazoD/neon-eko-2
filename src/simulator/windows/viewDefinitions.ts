@@ -62,12 +62,13 @@ const R = (v: Vec3): Vec3 => normalize(v);
 /** Heart-frame direction that PLAX sweeps across: anteroseptal (+) ↔ inferolateral (−). */
 const PLAX_AP = R(v3(-0.5, 0.866, 0)); // from lateral(x)/anterior(y): anteroseptal direction
 /**
- * A2C plane: ~60° from A4C (which lies at azimuth ~2°, through the tricuspid inflow) and ~60° from A3C/PLAX (122°).
- * 64° rather than the 62° halfway: at 62° the plane, aimed exactly from the apical probe (decision 139), clipped the
- * inferior vena cava at the deep inferior edge of the sector (0.23% of it), which no two-chamber view holds; at 64° it
- * misses the cava in the normal case (1% at 58°, 0 from 64° on).
+ * A2C plane: 61° CCW from A4C (~2°, through the tricuspid inflow) and 59° from A3C/PLAX (120°). Shifting 3° from the
+ * former 64° toward the canonical ASE 60° clears the grazing Left Sinus of Valsalva wall across the THI elevational
+ * thickness (±sliceHalfWidthCm) so the aortic root no longer paints a false bright septum across the LAA ostium, while
+ * keeping HFrEF off-axis inspiration scores intact and leaving any deep IVC touch strictly behind lung air-shadow
+ * (0 visible ultrasound pixels).
  */
-const A2C_RIGHT = R(v3(Math.cos(1.117), Math.sin(1.117), 0)); // 64°
+const A2C_RIGHT = R(v3(Math.cos((61 * Math.PI) / 180), Math.sin((61 * Math.PI) / 180), 0)); // 61°
 const AV_CENTER = v3(-0.7, 1.35, -0.25);
 export function buildViewTargets(): ViewTarget[] {
   return [
