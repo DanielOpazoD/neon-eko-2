@@ -160,6 +160,8 @@ export interface AcquisitionSlice {
   presetFrequency: { viewId: 'subcostal-4c'; pose: ProbeControl } | null;
   /** Depth the last preset set (the A4C overview's, or a pressed preset's range); a depth the learner sets clears it. */
   presetDepthCm: number | null;
+  /** Paired −4.25° 2D framing pose and canonical 0° outflow pose stored by the analytic A5C preset so entering CW aligns with the aortic outflow unless the learner moved the probe. */
+  a5cFramedPreset: { framed: ProbeControl; outflow: ProbeControl } | null;
   modality: ImagingModality;
   frozen: boolean;
   cineOffset: number;

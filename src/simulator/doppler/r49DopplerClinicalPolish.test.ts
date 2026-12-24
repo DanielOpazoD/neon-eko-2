@@ -28,7 +28,11 @@ import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRe
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
-import { pwCursorForView, spectralCursorForView } from '@/app/store/acquisitionSlice';
+import { isUntouchedPresetPose, pwCursorForView, spectralCursorForView } from '@/app/store/acquisitionSlice';
+import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
+import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
+import { makeSample } from '@/simulator/anatomy/tissue';
+import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import { useHudStore, useSimStore } from '@/app/store';
 
 const SPEC = polarSpecFor({ ...DEFAULT_ACQUISITION, persistence: 0 }, 'high');
@@ -480,6 +484,176 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         cursorThetaRad: 0.0,
         gateDepthCm: 10.5,
       });
+    } finally {
+      useSimStore.setState(savedSim);
+      useHudStore.setState(savedHud);
+    }
+  });
+
+  it('R93 Ola 1a: entering CW from untouched A5C 2D preset aligns to canonical outflow plane while preserving 2D, PW, manual moves, and exam mode', async () => {
+    const savedSim = useSimStore.getState();
+    const savedHud = useHudStore.getState();
+    try {
+      const peakAlongCwRay = (
+        caseId: 'hocm-sam' | 'aortic-stenosis-severe',
+        phase: number,
+        probe: ReturnType<typeof canonicalControl>,
+        thetaRad: number,
+      ) => {
+        const c = loadCaseById(caseId);
+        const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+        const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+        const flow = buildFlowParams(c, heart, tables, thorax);
+        const cls = sceneClassifier({ heart, heartPose: pose, thorax });
+        const bm = beamFrameFromPose(poseFromControl(thorax, probe), 1);
+        const dx = Math.cos(thetaRad) * bm.forward.x + Math.sin(thetaRad) * bm.lateral.x;
+        const dy = Math.cos(thetaRad) * bm.forward.y + Math.sin(thetaRad) * bm.lateral.y;
+        const dz = Math.cos(thetaRad) * bm.forward.z + Math.sin(thetaRad) * bm.lateral.z;
+        const q = makeSample();
+        const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+        let bestAbs = 0;
+        let bestAngle = 90;
+        for (let r = 6; r <= 14.5; r += 0.1) {
+          const tx = bm.origin.x + r * dx;
+          const ty = bm.origin.y + r * dy;
+          const tz = bm.origin.z + r * dz;
+          cls(tx, ty, tz, q);
+          const hp = torsoToHeart(heart.frame, { x: tx, y: ty, z: tz });
+          sampleFlow(flow, tables, pose, phase, hp.x + pose.swingX, hp.y, hp.z, fs, q.structure);
+          if (fs.present) {
+            const f = heart.frame;
+            const vxT = f.ex.x * fs.vx + f.ey.x * fs.vy + f.ez.x * fs.vz;
+            const vyT = f.ex.y * fs.vx + f.ey.y * fs.vy + f.ez.y * fs.vz;
+            const vzT = f.ex.z * fs.vx + f.ey.z * fs.vy + f.ez.z * fs.vz;
+            const spd = Math.hypot(vxT, vyT, vzT);
+            const proj = Math.abs(-(vxT * dx + vyT * dy + vzT * dz));
+            if (proj > bestAbs) {
+              bestAbs = proj;
+              bestAngle = (Math.acos(Math.min(1, proj / Math.max(1e-6, spd))) * 180) / Math.PI;
+            }
+          }
+        }
+        return { peakMps: bestAbs, angleDeg: bestAngle };
+      };
+
+      for (const [cid, phase] of [
+        ['hocm-sam', 0.36],
+        ['aortic-stenosis-severe', 0.22],
+      ] as const) {
+        const c = loadCaseById(cid);
+        const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+        const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
+        const framed = nudgedControl(canon, -4.25, 0);
+
+        // 1) A5C preset in 2D keeps exact -4.25° framing pose
+        useHudStore.setState({ hud: { view: { bestViewId: 'a5c', score: 80 } } as unknown as SimOutput });
+        useSimStore.setState({
+          mode: 'sandbox',
+          examFinished: false,
+          caseId: cid,
+          anatomy: 'analytic',
+          patient: REST_PATIENT,
+          modality: '2d',
+          frozen: false,
+          probe: framed,
+          targetViewId: 'a5c',
+          presetAnim: null,
+          a5cFramedPreset: { framed, outflow: canon },
+          cursorByMode: {},
+          cursorCustom: false,
+          settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+        });
+        assert.ok(isUntouchedPresetPose(framed, useSimStore.getState().probe));
+
+        // 2) Switching 2D -> PW keeps -4.25° framed pose so LVOT PW VTI is completely unchanged
+        useSimStore.getState().setModality('pw');
+        assert.ok(isUntouchedPresetPose(framed, useSimStore.getState().probe), `${cid}: PW must stay on framed A5C`);
+
+        // 3) Switching PW -> CW steps onto canonical 0° outflow plane and recovers full canonical peak
+        useSimStore.getState().setModality('cw');
+        const cwState = useSimStore.getState();
+        assert.ok(isUntouchedPresetPose(canon, cwState.probe), `${cid}: CW must step to canonical outflow`);
+        assert.equal(cwState.a5cFramedPreset, null);
+        const canonMetrics = peakAlongCwRay(cid, phase, canon, cwState.cursorThetaRad);
+        const liveMetrics = peakAlongCwRay(cid, phase, cwState.probe, cwState.cursorThetaRad);
+        const framedMetrics = peakAlongCwRay(cid, phase, framed, cwState.cursorThetaRad);
+        assert.ok(
+          liveMetrics.peakMps >= canonMetrics.peakMps * 0.97 && liveMetrics.peakMps > framedMetrics.peakMps * 2.0,
+          `${cid}: CW peak ${liveMetrics.peakMps.toFixed(2)} must match canonical ${canonMetrics.peakMps.toFixed(2)} (framed was ${framedMetrics.peakMps.toFixed(2)})`,
+        );
+        assert.ok(
+          liveMetrics.angleDeg <= canonMetrics.angleDeg + 0.1,
+          `${cid}: CW angle ${liveMetrics.angleDeg.toFixed(1)}° must be <= canonical ${canonMetrics.angleDeg.toFixed(1)}°`,
+        );
+
+        // 4) Manual probe nudge clears a5cFramedPreset and CW NEVER overrides learner placement
+        useSimStore.setState({
+          modality: '2d',
+          probe: framed,
+          a5cFramedPreset: { framed, outflow: canon },
+          cursorByMode: {},
+          cursorCustom: false,
+        });
+        useSimStore.getState().nudgeProbe({ tiltDeg: 1.2 });
+        const manualProbe = useSimStore.getState().probe;
+        assert.equal(useSimStore.getState().a5cFramedPreset, null);
+        useSimStore.getState().setModality('cw');
+        const diffManual = probeAngleDifferences(manualProbe, useSimStore.getState().probe);
+        assert.ok(
+          Math.abs(diffManual.fan) < 1e-6 && Math.abs(diffManual.rock) < 1e-6 && Math.abs(diffManual.twist) < 1e-6,
+          `${cid}: manual probe move must never be overridden by CW`,
+        );
+
+        // 5) Exam mode NEVER shifts the probe on setModality('cw')
+        useSimStore.setState({
+          mode: 'exam',
+          examFinished: false,
+          modality: '2d',
+          probe: framed,
+          a5cFramedPreset: { framed, outflow: canon },
+        });
+        useSimStore.getState().setModality('cw');
+        assert.ok(isUntouchedPresetPose(framed, useSimStore.getState().probe), `${cid}: exam mode must never auto-shift probe`);
+      }
+
+      // 6) Full animated path: startPresetView('a5c') in 2D -> settle animation -> setModality('cw') steps to canonical outflow
+      useSimStore.setState({
+        mode: 'sandbox',
+        examFinished: false,
+        caseId: 'hocm-sam',
+        anatomy: 'analytic',
+        patient: REST_PATIENT,
+        modality: '2d',
+        frozen: false,
+        presetAnim: null,
+        a5cFramedPreset: null,
+        cursorByMode: {},
+        cursorCustom: false,
+      });
+      await useSimStore.getState().startPresetView('a5c', { byLearner: true });
+      const anim2d = useSimStore.getState().presetAnim;
+      assert.ok(anim2d && anim2d.viewId === 'a5c', '2D A5C preset should start glide animation');
+      useSimStore.getState().tickPresetAnimation(anim2d.startMs + anim2d.durationMs + 50);
+      assert.equal(useSimStore.getState().presetAnim, null);
+      const { heart: hH, thorax: tH } = buildCaseModels(loadCaseById('hocm-sam'), REST_PATIENT);
+      const canonH = canonicalControl(getViewTarget('a5c'), hH, tH);
+      const framedH = nudgedControl(canonH, -4.25, 0);
+      assert.ok(isUntouchedPresetPose(framedH, useSimStore.getState().probe), 'settled 2D A5C preset sits on -4.25° framing pose');
+      assert.ok(useSimStore.getState().a5cFramedPreset !== null, 'settled 2D A5C retains a5cFramedPreset');
+      useSimStore.getState().setModality('cw');
+      assert.ok(isUntouchedPresetPose(canonH, useSimStore.getState().probe), 'entering CW after settled 2D A5C animation steps to canonical outflow');
+      assert.equal(useSimStore.getState().a5cFramedPreset, null);
+
+      // 7) Calling startPresetView('a5c') directly in CW mode skips the -4.25° framing tilt
+      useSimStore.setState({
+        modality: 'cw',
+        presetAnim: null,
+        a5cFramedPreset: null,
+      });
+      await useSimStore.getState().startPresetView('a5c', { byLearner: true });
+      const animTo = useSimStore.getState().presetAnim?.to ?? useSimStore.getState().probe;
+      assert.ok(isUntouchedPresetPose(canonH, animTo), 'startPresetView(a5c) while in CW must aim directly at canonical outflow');
+      assert.equal(useSimStore.getState().a5cFramedPreset, null);
     } finally {
       useSimStore.setState(savedSim);
       useHudStore.setState(savedHud);

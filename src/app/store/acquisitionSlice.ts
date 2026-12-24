@@ -103,9 +103,16 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
     // learner slides to a new window or turns back toward the long axis.
     if (Math.hypot(anchor.u - probe.u, anchor.v - probe.v) > 1.5 ||
         Math.hypot(angle.twist, angle.fan, angle.rock) > 25)
-      return { probe, presetAnim: null, ...patientPatch, ...restorePresetFrequency(s) };
+      return { probe, presetAnim: null, a5cFramedPreset: null, ...patientPatch, ...restorePresetFrequency(s) };
   }
-  return { probe, presetAnim: null, ...patientPatch };
+  return { probe, presetAnim: null, a5cFramedPreset: null, ...patientPatch };
+}
+
+/** True when `current` is still on the untouched preset pose `anchor` (no manual slide or angulation). */
+export function isUntouchedPresetPose(anchor: ProbeControl, current: ProbeControl): boolean {
+  if (Math.hypot(anchor.u - current.u, anchor.v - current.v) > 0.05) return false;
+  const diff = probeAngleDifferences(anchor, current);
+  return Math.abs(diff.twist) < 0.5 && Math.abs(diff.fan) < 0.5 && Math.abs(diff.rock) < 0.5;
 }
 
 function constrainWithAmm(s: SimStore): SimStore {
@@ -330,6 +337,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
   presetFrequency: null,
   presetDepthCm: null,
+  a5cFramedPreset: null,
   modality: '2d',
   frozen: false,
   cineOffset: 0,
@@ -389,7 +397,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       if (examClosed(s)) return s;
       return {
         patient: { ...s.patient, ...p },
-        ...(p.position !== undefined && p.position !== s.patient.position ? restorePresetFrequency(s) : {}),
+        ...(p.position !== undefined && p.position !== s.patient.position
+          ? { ...restorePresetFrequency(s), a5cFramedPreset: null }
+          : {}),
       };
     }),
   setSettings: (st) =>
@@ -468,6 +478,26 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.color = { ...s.color, ...box };
         }
       }
+      // Entering CW from the untouched −4.25° analytic A5C 2D framing pose steps onto the canonical
+      // outflow plane so the continuous-wave beam intersects the aortic / LVOT jet core instead of
+      // passing ~0.8–0.9 cm posterior to it; manual probe placement and exam mode are never touched.
+      if (
+        m === 'cw' &&
+        s.modality !== 'cw' &&
+        s.mode !== 'exam' &&
+        s.anatomy !== 'ct4d' &&
+        s.a5cFramedPreset
+      ) {
+        const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
+        if (isUntouchedPresetPose(s.a5cFramedPreset.framed, activePose)) {
+          if (s.presetAnim && s.presetAnim.viewId === 'a5c') {
+            out.presetAnim = { ...s.presetAnim, to: s.a5cFramedPreset.outflow };
+          } else {
+            out.probe = s.a5cFramedPreset.outflow;
+          }
+          out.a5cFramedPreset = null;
+        }
+      }
       // Remember each cursor modality's manually placed cursor independently (like spectralByMode):
       // returning to PW/CW/TDI/M-mode restores where the clinician left it, while switching to an unvisited
       // modality places its view-specific clinical default (strictly skipped in exam mode).
@@ -494,12 +524,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           if (!legacyGlobalDrag) {
             const hudView = !s.presetAnim ? useHudStore.getState().hud?.view : undefined;
             const viewId = hudView ? hudView.bestViewId : (s.targetViewId ?? null);
+            const activeProbeForSteer = out.presetAnim
+              ? out.presetAnim.to
+              : (out.probe ?? (s.presetAnim ? s.presetAnim.to : s.probe));
             const cur = spectralCursorForView(
               m,
               viewId,
               s.settings.depthCm,
               (s.settings.sectorDeg * Math.PI) / 180,
-              inPlaneSteerDeg(s.presetAnim ? s.presetAnim.to : s.probe),
+              inPlaneSteerDeg(activeProbeForSteer),
             );
             out.cursorThetaRad = cur.cursorThetaRad;
             out.gateDepthCm = cur.gateDepthCm;
@@ -520,7 +553,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
     set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: a.anatomy ?? s.anatomy,
-      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null,
+      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null,
       color: a.color, spectral: a.spectral,
       spectralByMode: memory,
       cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm, cursorCustom: true,
@@ -674,6 +707,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       anatomy: a,
       aiReport: null,
       presetAnim: null,
+      a5cFramedPreset: null,
       activeTool: 'none',
       activeMeasurementId: null,
     });
@@ -706,6 +740,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       set((s) => ({
         targetViewId: viewId,
         pisaPrepared: false,
+        a5cFramedPreset: null,
         ...(viewId === s.presetFrequency?.viewId ? {} : restorePresetFrequency(s)),
         ...(postureChanged || endSniff
           ? { patient: { ...s.patient, position: nextPos, ...(endSniff ? { respiration: 'expiration' as const } : {}) } }
@@ -734,9 +769,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (overview || a3cClean) to = steerSectorInPlane(canonical, -6);
         // The anatomical five-chamber preset stops where all four chambers and the LVOT coexist on analytic
         // hearts; on TC 4D real-CT hearts, canonical (+8.5°) already shows all 5 chambers including a full LA
-        // while -4.25° falls posterior to the aortic root.
-        if (viewId === 'a5c' && !opts?.aorticOutflow && s.anatomy !== 'ct4d')
-          to = nudgedControl(canonical, -4.25, 0);
+        // while -4.25° falls posterior to the aortic root. In CW mode (or explicit aorticOutflow) keep the
+        // canonical outflow plane directly so the CW beam never misses the aortic / LVOT jet core.
+        const frameA5cFor2d =
+          viewId === 'a5c' &&
+          !opts?.aorticOutflow &&
+          s.anatomy !== 'ct4d' &&
+          s.modality !== 'cw';
+        if (frameA5cFor2d) to = nudgedControl(canonical, -4.25, 0);
+        const a5cFramedPreset = frameA5cFor2d ? { framed: to, outflow: canonical } : null;
         const hasEffusion = loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
         const effusionPlax = viewId === 'plax' && hasEffusion;
         // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
@@ -798,6 +839,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 ...usePresetFrequency(s, viewId, to),
                 probe: to,
                 presetAnim: null,
+                a5cFramedPreset,
                 targetViewId: viewId,
                 pisaPrepared: false,
                 frozen: false,
@@ -818,6 +860,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             viewId,
           },
           targetViewId: viewId,
+          a5cFramedPreset,
           pisaPrepared: false,
           frozen: false,
           teachingPointerOn: false,
@@ -889,6 +932,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         ...restorePresetFrequency(s),
         probe: { ...START_PROBE },
         presetAnim: null,
+        a5cFramedPreset: null,
       };
     });
   },
