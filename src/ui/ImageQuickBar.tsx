@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import { examClosed } from '@/app/modePolicy';
 import { useHudStore, useSimStore } from '@/app/store';
 import {
+  a4cCwValveCursor,
   a4cTdiAnnulusCursor,
+  activeA4cCwValve,
   activeA4cTdiSide,
   inPlaneSteerDeg,
 } from '@/app/store/acquisitionSlice';
@@ -161,12 +163,25 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
     const viewId = s.activeViewId !== undefined ? s.activeViewId : (s.targetViewId ?? null);
     const showA4cTdiToggle =
       mod === 'tdi' && s.mode !== 'exam' && viewId === 'a4c' && typeof s.setCursor === 'function';
+    const showA4cCwToggle =
+      mod === 'cw' && s.mode !== 'exam' && viewId === 'a4c' && typeof s.setCursor === 'function';
     const steerDeg = s.probe ? inPlaneSteerDeg(s.presetAnim ? s.presetAnim.to : s.probe) : 0;
     const tdiSide = showA4cTdiToggle ? activeA4cTdiSide(s.cursorThetaRad, steerDeg) : null;
+    const cwValve = showA4cCwToggle ? activeA4cCwValve(s.cursorThetaRad, steerDeg) : null;
     const jumpA4cTdi = (side: 'septal' | 'lateral') => {
       if (!s.setCursor) return;
       const cur = a4cTdiAnnulusCursor(
         side,
+        s.settings.depthCm,
+        (s.settings.sectorDeg * Math.PI) / 180,
+        steerDeg,
+      );
+      s.setCursor(cur.cursorThetaRad, cur.gateDepthCm);
+    };
+    const jumpA4cCw = (valve: 'mitral' | 'tricuspid') => {
+      if (!s.setCursor) return;
+      const cur = a4cCwValveCursor(
+        valve,
         s.settings.depthCm,
         (s.settings.sectorDeg * Math.PI) / 180,
         steerDeg,
@@ -251,6 +266,31 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
           onMore={() => nudgeActiveGain(s, 1)}
         />
         <i className="quick-sep" aria-hidden="true" />
+        {showA4cCwToggle && (
+          <>
+            <button
+              type="button"
+              className={`quick-auto${cwValve === 'mitral' ? ' on' : ''}`}
+              aria-pressed={cwValve === 'mitral'}
+              aria-label="Válvula mitral (CW transmitral / IM)"
+              data-tip="Colocar haz CW sobre válvula mitral (estenosis / insuficiencia mitral)"
+              onClick={() => jumpA4cCw('mitral')}
+            >
+              VM
+            </button>
+            <button
+              type="button"
+              className={`quick-auto${cwValve === 'tricuspid' ? ' on' : ''}`}
+              aria-pressed={cwValve === 'tricuspid'}
+              aria-label="Válvula tricúspide (CW IT / PSVD)"
+              data-tip="Colocar haz CW sobre válvula tricúspide (velocidad de IT / PSVD)"
+              onClick={() => jumpA4cCw('tricuspid')}
+            >
+              VT
+            </button>
+            <i className="quick-sep" aria-hidden="true" />
+          </>
+        )}
         {showA4cTdiToggle && (
           <>
             <button

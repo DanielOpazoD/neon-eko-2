@@ -447,4 +447,74 @@ describe('contextual ImageQuickBar modality stepping & clamping', () => {
       useSimStore.setState(original);
     }
   });
+
+  it('offers 1-click VM/VT valve toggle in A4C CW (sandbox only, hidden in exam & non-A4C)', () => {
+    const collect = (
+      node: unknown,
+      out: Array<{ text: string; pressed?: boolean; onClick: () => void }> = [],
+    ) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) {
+        for (const child of node) collect(child, out);
+        return out;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (typeof el.type === 'function') return collect((el.type as (p: unknown) => unknown)(el.props), out);
+      if (el.type === 'button' && el.props) {
+        out.push({
+          text: typeof el.props.children === 'string' ? el.props.children : '',
+          pressed: typeof el.props['aria-pressed'] === 'boolean' ? (el.props['aria-pressed'] as boolean) : undefined,
+          onClick: el.props.onClick as () => void,
+        });
+      }
+      if (el.props?.children) collect(el.props.children, out);
+      return out;
+    };
+    const original = useSimStore.getState();
+    try {
+      useSimStore.setState({
+        ...original,
+        mode: 'sandbox',
+        caseId: 'mitral-stenosis-severe',
+        modality: 'cw',
+        probe: { ...original.probe, grip: undefined },
+        targetViewId: 'a4c',
+        presetAnim: null,
+        frozen: false,
+        settings: { ...original.settings, depthCm: 18, sectorDeg: 100 },
+        cursorThetaRad: 0.0,
+        gateDepthCm: 9.8,
+        cursorByMode: {},
+      });
+      const btns = collect(ImageQuickBarView({ s: { ...useSimStore.getState(), activeViewId: 'a4c' } }));
+      const vm = btns.find((b) => b.text === 'VM');
+      const vt = btns.find((b) => b.text === 'VT');
+      assert.ok(vm && vt, 'VM and VT buttons must render in A4C CW');
+      assert.equal(vm.pressed, true);
+      assert.equal(vt.pressed, false);
+
+      // Click VT -> jumps to tricuspid jet and stores in cursorByMode.cw
+      vt.onClick();
+      assert.ok(useSimStore.getState().cursorThetaRad < -0.35, `expected VT <-0.35 rad, got ${useSimStore.getState().cursorThetaRad}`);
+      assert.equal(useSimStore.getState().gateDepthCm, 11.4);
+      assert.ok(useSimStore.getState().cursorByMode.cw);
+
+      // Click VM -> jumps back to mitral centerline
+      vm.onClick();
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad) < 0.05);
+      assert.equal(useSimStore.getState().gateDepthCm, 9.8);
+
+      // Hidden in exam mode, non-A4C views, and non-CW modalities
+      const examBtns = collect(
+        ImageQuickBarView({ s: { ...useSimStore.getState(), mode: 'exam', activeViewId: 'a4c' } }),
+      );
+      assert.equal(examBtns.some((b) => b.text === 'VM' || b.text === 'VT'), false);
+      const a5cBtns = collect(
+        ImageQuickBarView({ s: { ...useSimStore.getState(), activeViewId: 'a5c' } }),
+      );
+      assert.equal(a5cBtns.some((b) => b.text === 'VM' || b.text === 'VT'), false);
+    } finally {
+      useSimStore.setState(original);
+    }
+  });
 });

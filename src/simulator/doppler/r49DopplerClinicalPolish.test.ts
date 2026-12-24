@@ -30,7 +30,14 @@ import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
-import { isUntouchedPresetPose, pwCursorForView, spectralCursorForView } from '@/app/store/acquisitionSlice';
+import {
+  a4cCwValveCursor,
+  activeA4cCwValve,
+  defaultA4cCwValveForCase,
+  isUntouchedPresetPose,
+  pwCursorForView,
+  spectralCursorForView,
+} from '@/app/store/acquisitionSlice';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample } from '@/simulator/anatomy/tissue';
@@ -813,6 +820,92 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     } finally {
       frameBus.request = savedReq;
       useSimStore.setState(savedSim);
+    }
+  });
+
+  it('R93 Ola 2: A4C CW defaults to VM on mitral lesions (measuring MS PHT & MR Vmax) and VT on non-mitral cases with 1-click VM|VT parity', () => {
+    // 1) Case-aware default valve selection across clinical phenotypes
+    assert.equal(defaultA4cCwValveForCase('mitral-stenosis-severe'), 'mitral');
+    assert.equal(defaultA4cCwValveForCase('hfref-severe-mr'), 'mitral');
+    assert.equal(defaultA4cCwValveForCase('mvp-primary-mr'), 'mitral');
+    assert.equal(defaultA4cCwValveForCase('normal-excellent-window'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase('pulmonary-hypertension-rv'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase('hfpef-concentric-lvh'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase('hocm-sam'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase('aortic-stenosis-severe'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase('aortic-regurgitation-severe'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase('inferior-rwma'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase('pericardial-effusion-tamponade'), 'tricuspid');
+    assert.equal(defaultA4cCwValveForCase(undefined), 'tricuspid');
+
+    // 2) Active valve detection respects in-plane steering (-6° A4C overview)
+    const steer6 = (6 * Math.PI) / 180;
+    const vmCur = a4cCwValveCursor('mitral', 18, (100 * Math.PI) / 180, -6);
+    const vtCur = a4cCwValveCursor('tricuspid', 18, (100 * Math.PI) / 180, -6);
+    assert.ok(Math.abs(vmCur.cursorThetaRad - steer6) < 1e-6);
+    assert.ok(Math.abs(vtCur.cursorThetaRad - (-0.48 + steer6)) < 1e-6);
+    assert.equal(activeA4cCwValve(vmCur.cursorThetaRad, -6), 'mitral');
+    assert.equal(activeA4cCwValve(vtCur.cursorThetaRad, -6), 'tricuspid');
+
+    // 3) End-to-end Severe MS A4C CW with default VM cursor captures E peak (±10%) and PHT (±15%) in 1 click,
+    //    and VT cursor captures systolic TR velocity (~3.08 m/s)
+    const msCase = loadCaseById('mitral-stenosis-severe');
+    const { heart, thorax } = buildCaseModels(msCase, REST_PATIENT);
+    const a4cOverview = steerSectorInPlane(canonicalControl(getViewTarget('a4c'), heart, thorax), -6);
+    const msBase = {
+      probe: a4cOverview,
+      patient: REST_PATIENT,
+      settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+      modality: 'cw' as const,
+      frozen: false,
+      cineOffset: 0,
+      color: { ...DEFAULT_COLOR },
+      spectral: spectralDefaultsFor('cw'),
+      cursorThetaRad: vmCur.cursorThetaRad,
+      gateDepthCm: vmCur.gateDepthCm,
+      quality: 'low' as const,
+      display: { width: 640, height: 480 },
+      rendererBackend: 'procedural' as const,
+      anatomy: 'analytic' as const,
+      imageFormation: 'lattice' as const,
+      artifactOverrides: null,
+      needSegments: false,
+      needStructure: true,
+      sessionEpoch: 0,
+      hintViewId: null,
+      paused: false,
+    };
+    const core = new SimulatorCore(msCase, msBase);
+    try {
+      for (let i = 0; i < 64; i++) core.step(0.04, false);
+      const pht = core.request({ kind: 'autoMeasureStrip', target: 'mitral-pht' });
+      assert.ok(
+        pht?.kind === 'autoMeasureStrip' &&
+          pht.result.ok &&
+          pht.result.target === 'mitral-pht' &&
+          pht.result.pht !== null,
+      );
+      assert.ok(
+        Math.abs(pht.result.e.velocityMps - 2.0) / 2.0 <= 0.1,
+        `MS A4C CW VM E peak ${pht.result.e.velocityMps.toFixed(2)} must be within ±10% of 2.0 m/s`,
+      );
+      assert.ok(
+        Math.abs(pht.result.pht.phtMs - 200) / 200 <= 0.15,
+        `MS A4C CW VM PHT ${pht.result.pht.phtMs.toFixed(1)} ms must be within ±15% of 200 ms`,
+      );
+
+      // Switch cursor to VT -> captures systolic TR jet (~3.08 m/s)
+      core.setInput({ ...msBase, modality: '2d' });
+      core.step(0.05, false);
+      core.setInput({ ...msBase, modality: 'cw', cursorThetaRad: vtCur.cursorThetaRad, gateDepthCm: vtCur.gateDepthCm });
+      for (let i = 0; i < 64; i++) core.step(0.04, false);
+      const tr = core.request({ kind: 'autoTraceBeat' });
+      assert.ok(
+        tr?.kind === 'autoTraceBeat' && tr.result.ok && tr.result.vmaxMps >= 2.6,
+        `MS A4C CW VT must capture TR jet >= 2.6 m/s (got ${tr?.kind === 'autoTraceBeat' && tr.result.ok ? tr.result.vmaxMps.toFixed(2) : 'FAIL'})`,
+      );
+    } finally {
+      core.dispose();
     }
   });
 });
