@@ -442,6 +442,16 @@ float myoHelixGain(float dphi, float dz, float u) {
   float c = cos(alpha) * dphi + sin(alpha) * dz;
   return MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * (1.0 - c * c);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: lvCircumferentialDropout
+float lvCircumferentialDropout(float gMyo, float dphi) {
+  if (!(gMyo >= 0.0)) return 0.0;
+  float a = abs(dphi);
+  if (!(a >= 0.0)) return gMyo;
+  float c = a < 1.0 ? a : 1.0;
+  float d2 = c * c;
+  float blend = MYO_CIRC_GRAZE_BLEND * d2 * d2;
+  return gMyo + (MYO_CIRC_GRAZE_TARGET - gMyo) * blend;
+}
 // src/simulator/renderer/acoustic/acoustics.ts: papillaryFibreGain
 float papillaryFibreGain(float dz) {
   return MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * (1.0 - dz * dz);
