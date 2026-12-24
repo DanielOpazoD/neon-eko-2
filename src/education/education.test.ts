@@ -82,7 +82,7 @@ describe('Educational grading & ASE clinical rules', () => {
       ...fakeSimpsonMeasurement('mitral-e', 'a4c', 1, 2), kind: 'velocity', modality: 'pw', units: 'm/s',
       value, beatIndex, acquisition,
     });
-    for (const patch of [{ caseId: 'estenosis' }, { anatomy: 'rodero' as const }, { sessionEpoch: 1 }]) {
+    for (const patch of [{ caseId: 'estenosis' }, { sessionEpoch: 1 }]) {
       const active = { ...source, ...patch };
       const records = [e(2, 1, source), e(1.8, 2), e(0.5, 1, active), e(0.7, 2, active)];
       const avg = aggregateProtocolMeasurement(records, 'mitral-e');
@@ -877,16 +877,16 @@ describe('Report integrity for non-beat-averaged validity and study isolation', 
     assert.equal(invalidOnly?.latest.id, 'edv-invalid');
   });
 
-  it('scopes measuredDynamicLvot to the current study so an analytic CW gradient never leaks into a rodero study', () => {
-    const analyticAcq = {
+  it('scopes measuredDynamicLvot to the current study so a prior session CW gradient never leaks', () => {
+    const studyA = {
       caseId: 'hocm-sam',
       sessionEpoch: 0,
       anatomy: 'analytic',
     } as NonNullable<Measurement['acquisition']>;
-    const roderoAcq = {
+    const studyB = {
       caseId: 'hocm-sam',
-      sessionEpoch: 0,
-      anatomy: 'rodero',
+      sessionEpoch: 1,
+      anatomy: 'analytic',
     } as NonNullable<Measurement['acquisition']>;
     const lvotCw: Measurement = {
       ...fakeSimpsonMeasurement('lvot-peak-velocity', 'a4c', 10, 20),
@@ -897,38 +897,38 @@ describe('Report integrity for non-beat-averaged validity and study isolation', 
       units: 'm/s',
       value: 4.1,
       derived: { peakEjectionFraction: 0.8 },
-      acquisition: analyticAcq,
+      acquisition: studyA,
     };
     const roderoOther: Measurement = {
       ...fakeSimpsonMeasurement('lv-edd', 'a4c', 10, 20),
-      id: 'edd-rodero',
+      id: 'edd-session-b',
       sourceViewId: 'plax',
       kind: 'linear',
       units: 'cm',
       value: 4.4,
-      acquisition: roderoAcq,
+      acquisition: studyB,
     };
 
     // Active analytic study shows the dynamic LVOT gradient
     const inAnalytic = deriveCalculations([lvotCw]).find((r) => r.id === 'lvot-dynamic-gradient');
     assert.equal(inAnalytic?.value, '67 mmHg');
 
-    // Switching to rodero study suppresses the stale analytic dynamic LVOT gradient
+    // Switching to study B suppresses the stale study A dynamic LVOT gradient
     const afterSwitch = deriveCalculations([lvotCw, roderoOther]).find(
       (r) => r.id === 'lvot-dynamic-gradient',
     );
     assert.equal(afterSwitch, undefined);
 
-    // A fresh verified CW capture in the rodero study restores the row with the rodero value
-    const roderoCw: Measurement = {
+    // A fresh verified CW capture in study B restores the row with the study B value
+    const studyBCw: Measurement = {
       ...lvotCw,
-      id: 'cw-rodero',
+      id: 'cw-study-b',
       value: 3.5,
-      acquisition: roderoAcq,
+      acquisition: studyB,
     };
-    const inRodero = deriveCalculations([lvotCw, roderoOther, roderoCw]).find(
+    const inStudyB = deriveCalculations([lvotCw, roderoOther, studyBCw]).find(
       (r) => r.id === 'lvot-dynamic-gradient',
     );
-    assert.equal(inRodero?.value, '49 mmHg');
+    assert.equal(inStudyB?.value, '49 mmHg');
   });
 });

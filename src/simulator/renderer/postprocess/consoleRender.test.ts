@@ -5,7 +5,7 @@ import { buildCaseModels } from '@/simulator/anatomy/caseModels';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import type { AcquisitionSettings, PolarFrame } from '../types';
 import { applyConsole, createConsoleState } from './consolePipeline';
 
@@ -16,7 +16,7 @@ import { applyConsole, createConsoleState } from './consolePipeline';
 function a4cFrame(caseId: string, patch: Partial<AcquisitionSettings> = {}) {
   const caseDef = loadCaseById(caseId);
   const models = buildCaseModels(caseDef, baseInput().patient);
-  const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+  const probe = canonicalControl(getViewTarget('a4c'), models.heart, models.thorax);
   const input = baseInput({ probe, quality: 'low' });
   input.settings = { ...input.settings, ...patch };
   const core = new SimulatorCore(caseDef, input);

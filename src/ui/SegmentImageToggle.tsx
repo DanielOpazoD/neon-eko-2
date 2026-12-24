@@ -92,7 +92,7 @@ export function SegmentImageToggle() {
         className={aiOn ? 'img-seg-toggle on' : 'img-seg-toggle'}
         aria-pressed={aiOn}
         onClick={() => setUi({ imageAiSeg: !aiOn })}
-        data-tip="IA clínica local (MobileEchoUNet v4.2 + EchoNavNet v7): reconoce 13 vistas, segmenta 5 cavidades, mide PLAX en TD/MS, calcula FEbi/LAVI y guía la sonda en Analítica y TC 4D solo desde píxeles 2D"
+        data-tip="IA clínica local (MobileEchoUNet v4.2 + EchoNavNet v7): reconoce 13 vistas, segmenta 5 cavidades, mide PLAX en TD/MS, calcula FEbi/LAVI y guía la sonda solo desde píxeles 2D"
       >
         <IconAiContours size={13} />
         IA

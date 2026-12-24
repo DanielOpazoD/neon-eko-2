@@ -106,7 +106,6 @@ test('StripEngine.reset empties MmodeLineCache and reallocation keeps lastColumn
   const core = new SimulatorCore(
     loadCaseById('normal-excellent-window'),
     baseInput({ modality: 'm-mode', display: { width: 160, height: 180 } }),
-    { fetchAsset: () => new Promise(() => {}) },
   );
   try {
     const { strips } = core as unknown as StripInternals;
@@ -139,76 +138,5 @@ test('StripEngine.reset empties MmodeLineCache and reallocation keeps lastColumn
     assert.equal(strips.spectrumClickWeight, undefined, 'reallocation must reset lastClickWeight');
   } finally {
     core.dispose();
-  }
-});
-
-test('switching anatomy (analytic <-> rodero) invalidates MmodeLineCache and re-traces M-mode/CMM without breaking frozen frames', () => {
-  for (const modality of ['m-mode', 'cmm'] as const) {
-    const inp = baseInput({ modality, anatomy: 'analytic', display: { width: 160, height: 180 } });
-    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp, {
-      fetchAsset: () => new Promise(() => {}),
-    });
-    try {
-      const internals = core as unknown as StripInternals;
-      let out = null;
-      for (let i = 0; i < 8; i++) out = core.step(1 / 30) ?? out;
-      assert.ok(out && out.strip.kind === 'm-mode');
-      assert.ok(core.mmodeStrip && core.mmodeStrip.traced > 0 && core.mmodeStrip.head > 0);
-      const acqAnalytic = out.strip.acquisitionId;
-      const verAnalytic = internals.modelVersion;
-      const keyAnalytic = internals.strips.mmode.key;
-      assert.ok(keyAnalytic.includes('|analytic|'), `${modality}: key missing analytic: ${keyAnalytic}`);
-
-      // Live switch analytic -> rodero: bumps modelVersion, empties MmodeLineCache immediately, re-traces with rodero key
-      core.setInput({ ...inp, anatomy: 'rodero' });
-      assert.equal(internals.modelVersion, verAnalytic + 1, `${modality}: anatomyChanged must bump modelVersion`);
-      assert.equal(internals.strips.mmode.filled, 0, `${modality}: live anatomy switch must empty MmodeLineCache`);
-      assert.equal(internals.strips.mmode.key, '', `${modality}: live anatomy switch must reset MmodeLineCache key`);
-
-      let roderoOut = null;
-      for (let i = 0; i < 6; i++) roderoOut = core.step(1 / 30) ?? roderoOut;
-      assert.ok(roderoOut && roderoOut.strip.kind === 'm-mode');
-      assert.notEqual(roderoOut.strip.acquisitionId, acqAnalytic, `${modality}: must start a new strip acquisition`);
-      assert.ok(core.mmodeStrip && core.mmodeStrip.traced > 0 && core.mmodeStrip.head > 0);
-      const keyRodero = internals.strips.mmode.key;
-      assert.notEqual(keyRodero, keyAnalytic, `${modality}: MmodeLineCache key must change across anatomy`);
-      assert.ok(keyRodero.includes('|rodero|'), `${modality}: key missing rodero: ${keyRodero}`);
-
-      // Switch back rodero -> analytic while live
-      core.setInput({ ...inp, anatomy: 'analytic' });
-      assert.equal(internals.modelVersion, verAnalytic + 2);
-      assert.equal(internals.strips.mmode.filled, 0);
-      let backOut = null;
-      for (let i = 0; i < 6; i++) backOut = core.step(1 / 30) ?? backOut;
-      assert.ok(backOut && backOut.strip.kind === 'm-mode');
-      assert.ok(internals.strips.mmode.key.includes('|analytic|'));
-      assert.ok(core.mmodeStrip && core.mmodeStrip.traced > 0 && core.mmodeStrip.head > 0);
-
-      // Frozen switch analytic -> rodero: frozen frame & strip stay intact for review, deferred reset fires on unfreeze
-      const frozenAcq = backOut.strip.acquisitionId;
-      const frozenHead = core.mmodeStrip.head;
-      core.setInput({ ...inp, anatomy: 'analytic', frozen: true });
-      const frozen0 = core.step(1 / 30);
-      assert.ok(frozen0 && frozen0.strip.kind === 'm-mode');
-      assert.equal(frozen0.strip.acquisitionId, frozenAcq);
-
-      core.setInput({ ...inp, anatomy: 'rodero', frozen: true });
-      assert.equal(internals.modelVersion, verAnalytic + 3);
-      const frozenSwitched = core.step(1 / 30);
-      assert.ok(frozenSwitched && frozenSwitched.strip.kind === 'm-mode', `${modality}: frozen frame broke on anatomy switch`);
-      assert.equal(frozenSwitched.strip.acquisitionId, frozenAcq, `${modality}: frozen strip must not reset while frozen`);
-      assert.equal(core.mmodeStrip?.head, frozenHead, `${modality}: frozen strip head must remain intact`);
-
-      // Unfreeze: pending restart empties MmodeLineCache and traces fresh rodero columns
-      core.setInput({ ...inp, anatomy: 'rodero', frozen: false });
-      let unfrozenOut = null;
-      for (let i = 0; i < 6; i++) unfrozenOut = core.step(1 / 30) ?? unfrozenOut;
-      assert.ok(unfrozenOut && unfrozenOut.strip.kind === 'm-mode');
-      assert.notEqual(unfrozenOut.strip.acquisitionId, frozenAcq, `${modality}: unfreeze must apply deferred strip restart`);
-      assert.ok(internals.strips.mmode.key.includes('|rodero|'));
-      assert.ok(core.mmodeStrip && core.mmodeStrip.traced > 0 && core.mmodeStrip.head > 0);
-    } finally {
-      core.dispose();
-    }
   }
 });

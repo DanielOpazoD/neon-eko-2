@@ -50,12 +50,7 @@ bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
 bool classifyHeart(vec3 p0, out Sample s) {
   s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
   s.sdf = FAR_FROM_HEART_CM;
-#ifndef VOLUME_HEART
-  // over a volume heart this classifier is asked for the valve apparatus only, which the arch never holds, and the great
-  // vessels come from classifyGreatVessels: one inlined copy of the arch's loop, not two, which SwiftShader cannot take
-  // (decision 375: the second copy left pass A of the volume variant empty)
   if (classifyAorticExtension(p0, s)) return true;
-#endif
   float vascularDistance = s.sdf;
   // the point after the swing, the bounding sphere and the posterior column, which classify.ts computes before its
   // blocks (cpuGpuParity.test.ts runs both)
@@ -250,9 +245,6 @@ bool classifyHeart(vec3 p0, out Sample s) {
   }
   // end of classifyValves
 
-#ifndef VOLUME_HEART
-  // over a volume heart only the valve apparatus above is asked for: the chambers below stay out of that variant, whose
-  // pass A SwiftShader leaves empty past its size (decisions 375 and 381)
   // ---------- LV cavity & wall ----------
   // the azimuth exactly, where the CPU reads it with fastAtan2 (0.005 rad at most): what follows it mirrors
   // classify/leftVentricle.ts from the azimuth on (cpuGpuParity.test.ts runs both at the CPU's)
@@ -979,7 +971,6 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dTrunkFront = trunkFrontDist(p, dPaEpi);
     s.sdf = min(min(min(dSac, dRoot), vascularDistance), dTrunkFront);
   }
-#endif
   return false;
 }
 `;

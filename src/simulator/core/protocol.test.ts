@@ -11,7 +11,7 @@ import type {
   Scene,
 } from '@/simulator/renderer/types';
 import type { BeamFrame } from '@/simulator/probe/pose';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { baseInput } from './baseInput';
 import { frameTransferList, trimTutorViewForWire, type SimOutput } from './protocol';
 import { SimulatorCore } from './simulatorCore';
@@ -106,12 +106,7 @@ describe('Worker protocol conditional structure/segment transfer', () => {
     const core = new SimulatorCore(caseDef, inp, {
       createGpu: () => ({ renderer: fakeGpu, reason: 'ok' }),
     });
-    const a2cProbe = controlThroughCrux(
-      getViewTarget('a2c'),
-      core.models.heart,
-      core.models.thorax,
-      null,
-    );
+    const a2cProbe = canonicalControl(getViewTarget('a2c'), core.models.heart, core.models.thorax);
     const live = { ...inp, probe: a2cProbe };
     core.setInput(live);
 

@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { length, sub } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
-import { loadRoderoVolume } from '@/simulator/anatomy/roderoAsset';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
-import { volumeHeart } from '@/simulator/anatomy/volumeHeart';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimRequest } from '@/simulator/core/protocol';
@@ -258,52 +255,6 @@ describe('R25 G4 View Framing & Open-Cusp Acoustics', () => {
       } finally {
         core.dispose();
       }
-    }
-
-    // 2. Rodero CT A3C at 80° has zero AorticRoot clipping on sector lateral edges across 5 clinical cases
-    const roderoVol = await loadRoderoVolume(async (path) =>
-      Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
-    );
-    const ctCases = [
-      'normal-excellent-window',
-      'aortic-stenosis-severe',
-      'aortic-regurgitation-severe',
-      'hfref-severe-mr',
-      'hocm-sam',
-    ];
-    const sectorRad = (80 * Math.PI) / 180;
-    const lines = 120;
-    const samples = 200;
-    const q = makeSample();
-    for (const caseId of ctCases) {
-      const m = buildCaseModels(loadCaseById(caseId), REST_PATIENT);
-      const ed = computeHeartPose(m.heart, cycleStateAt(m.tables, 0.0));
-      const sys = computeHeartPose(m.heart, cycleStateAt(m.tables, 0.2));
-      const ct = volumeHeart(roderoVol, m.heart, ed);
-      const heartClassifier = ct.classifier({ apparatus: sys, motion: { pose: sys, endDiastole: ed } });
-      const classify = sceneClassifier({ heart: m.heart, heartPose: sys, thorax: m.thorax, heartClassifier });
-      const beam = beamFrameFromPose(
-        poseFromControl(m.thorax, canonicalControl(getViewTarget('a3c'), m.heart, m.thorax, ct)),
-        1,
-      );
-      let aoEdgeHits = 0;
-      let aoTotalHits = 0;
-      for (let li = 0; li < lines; li++) {
-        const th = (li / (lines - 1) - 0.5) * sectorRad;
-        const dx = beam.forward.x * Math.cos(th) + beam.lateral.x * Math.sin(th);
-        const dy = beam.forward.y * Math.cos(th) + beam.lateral.y * Math.sin(th);
-        const dz = beam.forward.z * Math.cos(th) + beam.lateral.z * Math.sin(th);
-        for (let si = 0; si < samples; si++) {
-          const r = ((si + 0.5) * 16) / samples;
-          if (classify(beam.origin.x + dx * r, beam.origin.y + dy * r, beam.origin.z + dz * r, q) !== 2) continue;
-          if (q.structure === Structure.AorticRoot) {
-            aoTotalHits++;
-            if (li === 0 || li === lines - 1) aoEdgeHits++;
-          }
-        }
-      }
-      assert.ok(aoTotalHits > 50, `${caseId} Rodero A3C expected AorticRoot hits, got ${aoTotalHits}`);
-      assert.equal(aoEdgeHits, 0, `${caseId} Rodero A3C 80° clipped AorticRoot on sector edge (${aoEdgeHits} hits)`);
     }
   });
 });

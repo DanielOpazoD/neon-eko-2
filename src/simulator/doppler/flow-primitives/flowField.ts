@@ -1,4 +1,3 @@
-import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
 import { sampleAorticNetwork } from './aorticNetwork';
 import {
   pulmonaryRegurgitationVelocityMps,
@@ -32,8 +31,6 @@ import { smoothstep } from '@/core/vec3';
 import { lvotRadiusAt } from '@/simulator/anatomy/aorticValve';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { classifyHeart } from '@/simulator/anatomy/classify';
-import { computeHeartPose } from '@/simulator/anatomy/heartPose';
-import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import {
   convergenceWeight,
   conventionalPropagation,
@@ -109,7 +106,6 @@ export {
  * radial profiles, spreading and turbulence; regurgitant jets exist only when the case defines them.
  */
 export interface FlowFieldParams {
-  anatomy?: Pick<VolumeHeart, 'mitralImagingPoint' | 'ivcOffset'> & Partial<Pick<VolumeHeart, 'classifier' | 'leftAtrialCentre' | 'tricuspidCentre' | 'endDiastole' | 'lvotSection' | 'aorticTipFrame' | 'aorticContinuation' | 'crux' | 'swings'>>;
   /** The blood boundary of the anatomy displayed at this phase, in unswung flow coordinates. */
   atrialBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
   /** Snapshot belonging to the same immutable beat as the other derived flow parameters. */
@@ -172,7 +168,6 @@ export function buildFlowParams(
   heart: HeartModel,
   tables: BeatTables,
   thorax: ThoraxModel,
-  anatomy?: FlowFieldParams['anatomy'],
 ): FlowFieldParams {
   const A = heartAnchors(heart);
   const arEroCm2 = c.hemodynamics.regurgitation.ar?.eroaCm2 ?? 0;
@@ -184,12 +179,10 @@ export function buildFlowParams(
   }
   const tr = c.hemodynamics.trPresent ? tables.regurgitation.trVmaxMps : null;
   const eccentric = Math.abs(c.hemodynamics.regurgitation.mr?.jetDirectionDeg ?? 0) > 10;
-  const ed = eccentric && anatomy?.classifier ? computeHeartPose(heart, cycleStateAt(tables, 0)) : null;
   const atrialBloodAt = eccentric ? (pose: HeartPose) => {
     const q = makeSample();
-    const ct = ed && anatomy?.classifier?.({ motion: { pose, endDiastole: ed }, apparatus: pose });
     return (x: number, y: number, z: number) => {
-      const hit = ct ? ct(x + pose.swingX, y, z, q) : classifyHeart(heart, pose, x + pose.swingX, y, z, q);
+      const hit = classifyHeart(heart, pose, x + pose.swingX, y, z, q);
       return hit && q.structure === Structure.LaCavity;
     };
   } : undefined;
@@ -209,7 +202,6 @@ export function buildFlowParams(
     inflowWaveCmps,
   );
   return {
-    anatomy,
     atrialBloodAt,
     flowPeaks: measureFlowPeaks(tables),
     heart,
@@ -318,34 +310,21 @@ const AORTA_TMP: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 }
 /**
  * Systolic TR regurgitant orifice x-coordinate (unswung heart frame): tracks the closed tricuspid
  * valve centre (`hp.valves.tv.cx`) when significant TR is present, falling back to `p.tvCenter.x`
- * when absent, on Rodero CT anatomy, or for trace TR (preserving trace CW core alignment).
+ * when absent or for trace TR (preserving trace CW core alignment).
  */
 export function trRegurgitantOriginX(p: FlowFieldParams, hp: HeartPose): number {
   const trEro = p.trEroCm2 ?? 0;
-  return trEro > 0 && !p.anatomy && hp.valves?.tv ? hp.valves.tv.cx : p.tvCenter.x;
+  return trEro > 0 && hp.valves?.tv ? hp.valves.tv.cx : p.tvCenter.x;
 }
 
 /**
  * Unswung heart-frame origin `(x, y, z)` and annular plane `annZ` of the systolic tricuspid regurgitant
- * orifice (and RV PISA hemisphere). On volumetric CT hearts (`p.anatomy.tricuspidCentre`), anchors the jet
- * directly onto the native moving CT tricuspid annulus instead of the analytic heart's offset coordinates;
- * on analytic hearts, preserves the exact calibrated `trRegurgitantOriginX / tvCenter` placement.
+ * orifice (and RV PISA hemisphere).
  */
 export function trRegurgitantOrigin(
   p: FlowFieldParams,
   hp: HeartPose,
 ): { x: number; y: number; z: number; annZ: number } {
-  const ctTv = p.anatomy?.tricuspidCentre;
-  if (ctTv) {
-    const edTvZ = p.anatomy?.endDiastole?.tvZ ?? 0;
-    const annZ = ctTv[2] + (hp.tvZ - edTvZ);
-    return {
-      x: p.anatomy?.swings ? ctTv[0] : ctTv[0] - hp.swingX,
-      y: ctTv[1],
-      z: annZ,
-      annZ,
-    };
-  }
   const annZ = p.tvCenter.z + hp.tvZ;
   return {
     x: trRegurgitantOriginX(p, hp),
@@ -537,7 +516,7 @@ export function sampleFlow(
   const allowLvotAv = (mask & FLOW_MASK_LVOT_AV) !== 0;
   // The vessel geometry is already in the moving heart frame, including swing.
   const inAorta = allowAortaNet && sampleAorticNetwork(
-    p.heart, p.thorax, tables, hp, phase, x0, y, z, AORTA_TMP, p.anatomy?.aorticContinuation,
+    p.heart, p.thorax, tables, hp, phase, x0, y, z, AORTA_TMP,
   );
   if (inAorta && !aortaEnabled) return;
 
@@ -1033,7 +1012,7 @@ export function sampleFlow(
       (hp.state.mrEffectiveAreaCm2 ?? 0) > 0
     ) {
       const o = mitralRegurgitantOrigin(p, hp);
-      const samActive = hp.valves.mitral.samBlend > 0 && !p.anatomy;
+      const samActive = hp.valves.mitral.samBlend > 0;
       const zMin = samActive ? Math.min(o.z - 1.1, zAnn - 0.35) : o.z - 1.1;
       const zMax = o.z + 1.1;
       const rPocket = samActive ? 1.1 : 0.75;

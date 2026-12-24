@@ -797,18 +797,6 @@ test('R26 #8b: HOCM A5C carries LVOT->AorticRoot mosaic across the normal AV and
     `SAM MR origin z (${samOrig.z.toFixed(2)}) must stay <= zAnn + 0.85 (${(hpHocm.zAnn + 0.85).toFixed(2)})`,
   );
   assert.ok(samOrig.y < 0, `SAM MR origin should anchor posteriorly (y < 0), got y=${samOrig.y.toFixed(2)}`);
-  const roderoStubFlow: FlowFieldParams = {
-    ...hocmA5c.flow,
-    anatomy: {
-      mitralImagingPoint: (_hp, pt) => pt,
-      ivcOffset: [0, 0, 0],
-    },
-  };
-  const roderoOrig = mitralRegurgitantOrigin(roderoStubFlow, hpHocm);
-  assert.ok(
-    roderoOrig.z > hpHocm.zAnn + 0.85,
-    `Rodero CT anatomy must bypass analytic zAnn+0.85 clamp (got z=${roderoOrig.z.toFixed(2)})`,
-  );
 
   const mvpCase = loadCaseById('mvp-primary-mr');
   const mvpM = buildCaseModels(mvpCase, REST_PATIENT);

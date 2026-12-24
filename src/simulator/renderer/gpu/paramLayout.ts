@@ -645,7 +645,7 @@ export function packScene(
   set('TV_RING_Z', V.tvRing[2]);
   set('TV_RING_R', V.tvRing[3]);
   const mv = V.mitral;
-  if (!scene.heartVolumeGpu) d.set(mitralJunctionRadii(heart, hp, classifyChambers), PARAM_OFFSET.MV_JUNCTION!);
+  d.set(mitralJunctionRadii(heart, hp, classifyChambers), PARAM_OFFSET.MV_JUNCTION!);
   set('MVL_CX', mv.cx);
   set('MVL_CY', mv.cy);
   set('MVL_CZ', mv.cz);
@@ -733,7 +733,7 @@ export function packScene(
   set('TH_DA_SCALE', descAortaScale(thorax, hp.state.aorticPressure));
   set('TH_COL_SHIFT', thorax.columnShiftCm);
   set('TH_DA_TOP', thorax.descAortaTopY);
-  const aorta = scene.heartVolumeGpu?.aorticContinuation?.(hp) ?? hp.aorta,
+  const aorta = hp.aorta,
     { min, max } = aorta.tube;
   d.set(aorta.tube.segments, PARAM_OFFSET['AO_TUBES']);
   d.set(aorta.structures, PARAM_OFFSET['AO_IDS']);

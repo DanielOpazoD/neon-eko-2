@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { listCases, loadCaseById } from '@/cases';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
-import { ExperimentalLoaders } from '@/simulator/core/experimentalLoaders';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { CALCIUM_ATTEN_THRESHOLD } from '@/simulator/renderer/acoustic/acoustics';
 import { GLSL_GENERATED } from '@/simulator/renderer/gpu/glslGenerated';
@@ -405,51 +403,6 @@ describe('R26 G2 3D anatomy visual fixes (#3b, #4, #5, #6)', () => {
         assert.ok(vq.score >= 90, `${cid} ph=${ph} viewQuality score must stay >= 90 (got ${vq.score.toFixed(1)})`);
       }
     }
-
-    // I3: Rodero CT PH subcostal-ivc must solve skin point on the CT ostium + RA plane (score >= 86)
-    const phDef = loadCaseById('pulmonary-hypertension-rv');
-    const { heart: phHeart, thorax: phThorax, tables: phTables } = buildCaseModels(phDef, {
-      ...REST_PATIENT,
-      position: 'subcostal-supine',
-    });
-    const loaders = new ExperimentalLoaders(
-      async (path) => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
-      () => {},
-    );
-    await loaders.roderoReady('rodero', phHeart, phTables, phThorax);
-    const native = loaders.roderoHeart('rodero', phHeart, phTables, phThorax)!;
-    const phHp = computeHeartPose(phHeart, cycleStateAt(phTables, 0.5));
-    const heartClassifier = native.vh.classifier({
-      apparatus: phHp,
-      motion: { pose: phHp, endDiastole: native.endDiastole },
-    });
-    const phCtrl = canonicalControl(getViewTarget('subcostal-ivc')!, phHeart, phThorax, native.vh);
-    const phBm = beamFrameFromPose(poseFromControl(phThorax, phCtrl), 1);
-    const settings = { ...DEFAULT_ACQUISITION, depthCm: 18, lineDensity: 'medium' as const };
-    const spec = polarSpecFor(settings, 'medium');
-    const phFrame = allocPolarFrame(spec);
-    renderer.render(
-      { heart: phHeart, heartPose: phHp, thorax: phThorax, heartClassifier, physics: scenePhysicsFor(phDef, settings) },
-      phBm,
-      spec,
-      0.5,
-      phFrame,
-    );
-    const phU8 = new Uint8ClampedArray(spec.lines * spec.samples);
-    applyConsole(phFrame, settings, createConsoleState(42), phU8);
-    const phVq = analyzeView({
-      heart: phHeart,
-      presetGeometry: native.vh,
-      heartPose: phHp,
-      thorax: phThorax,
-      control: phCtrl,
-      beam: phBm,
-      frame: phFrame,
-      display: phU8,
-      settings,
-    });
-    assert.equal(phVq.bestViewId, 'subcostal-ivc', 'Rodero PH subcostal-ivc must classify as subcostal-ivc');
-    assert.ok(phVq.score >= 86, `Rodero PH subcostal-ivc score must stay >= 86 (got ${phVq.score.toFixed(1)})`);
   });
 
   it('#6: eliminates pleural white bars in suprasternal-arch APW & 2:30 flank and keeps DescAo continuous to 15 cm without affecting y <= 4.2 or TTE views', () => {

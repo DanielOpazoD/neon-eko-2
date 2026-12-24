@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { HeartPose } from '@/simulator/anatomy/heartModel';
-import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
 import { SimulatedCanvas, withSimulatedOffscreenCanvas } from './simulatedGl';
-import { volumeHeartGpu } from './volumeHeartGpu';
 import { createWebgl2Renderer, Webgl2Renderer } from './webgl2Renderer';
 
 const SPEC = { lines: 4, samples: 4, sectorRad: 1, depthCm: 10, focusCm: 6, elevationSamples: 1 };
@@ -160,31 +157,4 @@ test('the dev hook loses and restores the context through WEBGL_lose_context, ta
   assert.equal(renderer.contextRestored, true, 'restored, since the renderer prevented the default of the loss');
   renderer.dispose();
   assert.equal(canvas.listenerCount(), 0);
-});
-
-test('the volume heart uploads its textures again on a restored context instead of binding dead ones', () => {
-  const canvas = new SimulatedCanvas();
-  const vh = {
-    gpu: () => ({
-      dims: [2, 2, 2],
-      labels: new Uint8Array(8),
-      fields: new Float32Array(32),
-      nSlices: 1,
-      slices: new Float32Array(16),
-    }),
-  } as unknown as VolumeHeart;
-  const hv = volumeHeartGpu(vh, {} as HeartPose);
-  const made = () => canvas.calls.createTexture;
-  hv.upload(canvas.gl);
-  assert.equal(made(), 3, 'labels, fields and the slice table');
-  hv.upload(canvas.gl);
-  assert.equal(made(), 3, 'kept while the context lives');
-  canvas.lose();
-  canvas.restore();
-  hv.upload(canvas.gl);
-  assert.equal(made(), 6, 'the textures of the lost context are made again');
-  // and on another context (the recovery's new canvas when no restoration comes)
-  const other = new SimulatedCanvas();
-  hv.upload(other.gl);
-  assert.equal(other.calls.createTexture, 3);
 });

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { SimClient } from '@/simulator/core/client';
-import { isVolumeAnatomy, type SimInput, type SimOutput } from '@/simulator/core/protocol';
+import type { SimInput, SimOutput } from '@/simulator/core/protocol';
 import { imageAnatomyLabelsOn, useSimStore } from './store';
 import { modePolicy, screenInMode } from './modePolicy';
 import { loadCaseById } from '@/cases';
@@ -48,12 +48,7 @@ export function useSimulation(
     });
     clientRef.current = client;
     frameBus.recycle = (b) => client.recycle(b);
-    frameBus.request = (req) => {
-      // Any canonical plane on a volumetric CT heart may wait for first-time volume fetch & 3D EDT binding.
-      const fitting =
-        req.kind === 'canonicalControl' && isVolumeAnatomy(useSimStore.getState().anatomy);
-      return client.request(req, fitting ? 20000 : undefined);
-    };
+    frameBus.request = (req) => client.request(req);
     const caseDef = loadCaseById(store.caseId);
     loadedCaseRef.current = store.caseId;
     void client.loadCase(caseDef, buildInput(sizeRef.current));

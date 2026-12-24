@@ -3,13 +3,12 @@ import { aorticCwCursorFromCine, diastolicArCwCursorFromCine, focusArCw, focusAv
 import { aimLvotSurvey } from '@/simulator/measurements/lvotSurvey';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
-import { dot, v3 } from '@/core/vec3';
+import { dot } from '@/core/vec3';
 import { focusMitralRegurgitation } from '@/simulator/windows/mitralRegurgitationFocus';
 import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
-import { focusAnalyticRightVentricle, focusRightAtrium, focusRightVentricle } from '@/simulator/windows/rightAtrialFocus';
+import { focusAnalyticRightVentricle, focusRightAtrium } from '@/simulator/windows/rightAtrialFocus';
 import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
 import { beamFrameFromPose, contactQuality, poseFromControl, type BeamFrame } from '@/simulator/probe/pose';
-import { framePlaxAtrium } from '@/simulator/windows/plaxAtrialFraming';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { classifyHeart, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
@@ -33,12 +32,12 @@ import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRe
 import { allocPolarFrame, polarSpecFor, type PolarFrame, type PolarFrameSpec, type Scene } from '@/simulator/renderer/types';
 import { analyzeView, shadowMask } from '@/simulator/view-recognition/viewQuality';
 import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import type { CineBuffer, CineFrame } from './cineBuffer';
 import type { ExperimentalLoaders } from './experimentalLoaders';
 import { explainPointAt } from './explainPoint';
 import { probePointAt, probeTorsoPointAt } from './probePoint';
-import { isVolumeAnatomy, type PhaseMarks, type SimInput, type SimRequest, type SimResponse } from './protocol';
+import { type PhaseMarks, type SimInput, type SimRequest, type SimResponse } from './protocol';
 import type { StripEngine } from './stripEngine';
 import { buildScanLut, scanConvertLut } from '@/simulator/renderer/scanConvert';
 import { overlayColorField } from '@/simulator/doppler/color/colorDoppler';
@@ -257,7 +256,7 @@ function viewScoreAt(ctx: RequestRouterCtx, viewId: string, phase: number) {
     ctx.getExplainTracer().render(scene, beam, spec, phase, frame);
     applyConsole(frame, settings, createConsoleState(0), display);
     const view = analyzeView({
-      heart: ctx.heart, presetGeometry: ctx.flow.anatomy, thorax: ctx.thorax, control, beam, frame, display,
+      heart: ctx.heart, thorax: ctx.thorax, control, beam, frame, display,
       settings, heartPose: scene.heartPose, windowAttenuation: scene.physics.windowAttenuation,
     });
     return view.bestViewId === viewId ? view.score : 0;
@@ -270,7 +269,7 @@ function isApicalRaWindow(ctx: RequestRouterCtx, frame: CineFrame): boolean {
   const normal = (p: ProbeControl) => beamFrameFromPose(poseFromControl(ctx.thorax, p)).normal;
   const n = normal(probe);
   return ['a4c', 'rv-focused'].some(id => {
-    const base = controlThroughCrux(getViewTarget(id), ctx.heart, ctx.thorax, null);
+    const base = canonicalControl(getViewTarget(id), ctx.heart, ctx.thorax);
     return Math.hypot(probe.u - base.u, probe.v - base.v) < 2.8 &&
       Math.abs(dot(n, normal(base))) > Math.cos(30 * Math.PI / 180);
   });
@@ -318,7 +317,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     return {
       kind: 'probePoint',
       point: req.torso
-        ? probeTorsoPointAt(scene.heart, scene.thorax, scene.heartPose, beam, req.torso, phase, scene.heartClassifier)
+        ? probeTorsoPointAt(scene.heart, scene.thorax, scene.heartPose, beam, req.torso, phase)
         : probePointAt(
             scene.heart,
             scene.thorax,
@@ -327,7 +326,6 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
             req.rCm ?? 0,
             req.thetaRad ?? 0,
             phase,
-            scene.heartClassifier,
           ),
     };
   }
@@ -349,12 +347,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
   }
   if (req.kind === 'canonicalControl') {
     const view = getViewTarget(req.viewId);
-    // The volumetric CT heart's four-chamber plane passes through its own crux (decision 360)
-    const rodero = isVolumeAnatomy(ctx.input.anatomy)
-      ? ctx.experimental.roderoHeart(ctx.input.anatomy, ctx.heart, ctx.tables, ctx.thorax)
-      : null;
-    const c = rodero?.vh.crux();
-    let control = controlThroughCrux(view, ctx.heart, ctx.thorax, c ? v3(...c) : null, rodero?.vh);
+    let control = canonicalControl(view, ctx.heart, ctx.thorax);
     if ((req.focus === 'lvot-pw' || req.focus === 'lvot-pw-intercostal') && (view.id === 'a5c' || view.id === 'a3c')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;
@@ -370,7 +363,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       if (!frame) return null;
       return { kind: 'canonicalControl', ...focusAvCw(frame, control) };
     }
-    if (req.focus === 'rvot-pw' && view.id === 'psax-av' && !rodero) {
+    if (req.focus === 'rvot-pw' && view.id === 'psax-av') {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;
       const pvPhase =
@@ -384,24 +377,14 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       };
     }
     if (view.id === 'rv-focused' && req.focus !== 'ra') {
-      if (rodero) {
-        const { vh, endDiastole } = rodero;
-        control = focusRightVentricle(control, ctx.heart, ctx.thorax, vh, () => {
-          const phase = ctx.tables.timings.ejectionEndS / ctx.tables.rrS;
-          const es = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, phase));
-          const section = (pose: typeof es) => vh.classifier({ apparatus: pose, motion: { pose, endDiastole } });
-          return [section(endDiastole), section(es)];
-        });
-      } else {
-        control = focusAnalyticRightVentricle(control, ctx.heart, ctx.thorax, ctx.tables);
-      }
+      control = focusAnalyticRightVentricle(control, ctx.heart, ctx.thorax, ctx.tables);
     }
     if (req.focus === 'tr-cw' && (view.id === 'a4c' || view.id === 'rv-focused')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;
       return { kind: 'canonicalControl', ...focusTrCw(frame, control) };
     }
-    if (!req.focus && !rodero && (view.id === 'a4c' || view.id === 'rv-focused')) {
+    if (!req.focus && (view.id === 'a4c' || view.id === 'rv-focused')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (frame) {
         const focused = focusTrCw(frame, control);
@@ -416,36 +399,34 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         };
       }
     }
-    if ((view.id === 'rv-focused' && req.focus === 'ra') || (view.id === 'subcostal-4c' && rodero)) {
-      control = focusRightAtrium(control, ctx.heart, ctx.thorax, rodero?.vh ?? ctx.heart, () => {
-        const phase = (ctx.tables.timings.tricuspidOpenS - 0.004) / ctx.tables.rrS;
-        const pose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, phase));
-        return rodero ? rodero.vh.classifier({ apparatus: pose, motion: { pose, endDiastole: rodero.endDiastole } })
-          : (x, y, z, q) => classifyHeart(ctx.heart, pose, x, y, z, q);
-      }, view.id === 'subcostal-4c' ? 'subcostal' : 'apical', rodero?.diaphragm,
-      view.id === 'subcostal-4c' && rodero ? () => Array.from({ length: 12 }, (_, sample) => {
-        const pose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, sample / 12));
-        return rodero.vh.classifier({ apparatus: pose, motion: { pose, endDiastole: rodero.endDiastole } });
-      }) : undefined);
-    }
-    if (view.id === 'plax' && rodero) {
-      const { vh, endDiastole } = rodero;
-      control = framePlaxAtrium(control, ctx.heart, ctx.thorax, vh, () => {
-        const beforeOpening = (ctx.tables.timings.mitralOpenS - 0.004) / ctx.tables.rrS;
-        const es = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, beforeOpening));
-        return [endDiastole, es].map((pose) =>
-          vh.classifier({ apparatus: pose, motion: { pose, endDiastole } }),
-        );
-      }, 32, ctx.input.settings.sectorDeg >= 100);
+    if (view.id === 'rv-focused' && req.focus === 'ra') {
+      control = focusRightAtrium(
+        control,
+        ctx.heart,
+        ctx.thorax,
+        ctx.heart,
+        () => {
+          const phase = (ctx.tables.timings.tricuspidOpenS - 0.004) / ctx.tables.rrS;
+          const pose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, phase));
+          return (x, y, z, q) => classifyHeart(ctx.heart, pose, x, y, z, q);
+        },
+        'apical',
+      );
     }
     if (req.focus === 'la' && (view.id === 'a4c' || view.id === 'a2c')) {
       // the LA at its largest, just before the mitral valve opens, as the one-click LA trace measures it
       const phase = (ctx.tables.timings.mitralOpenS - 0.004) / ctx.tables.rrS;
       const pose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, phase));
-      control = focusLeftAtrium(control, ctx.heart, ctx.thorax, rodero?.vh ?? ctx.heart, view.id, () => rodero
-        ? rodero.vh.classifier({ apparatus: pose, motion: { pose, endDiastole: rodero.endDiastole } })
-        : (x, y, z, q) => classifyHeart(ctx.heart, pose, x, y, z, q), viewScoreAt(ctx, view.id, phase),
-      JSON.stringify(ctx.input.settings));
+      control = focusLeftAtrium(
+        control,
+        ctx.heart,
+        ctx.thorax,
+        ctx.heart,
+        view.id,
+        () => (x, y, z, q) => classifyHeart(ctx.heart, pose, x, y, z, q),
+        viewScoreAt(ctx, view.id, phase),
+        JSON.stringify(ctx.input.settings),
+      );
     }
     if (req.focus === 'mr' && ['plax', 'a4c', 'a3c', 'a5c'].includes(view.id)) {
       control = focusMitralRegurgitation(control, ctx.heart, ctx.thorax, ctx.tables, ctx.flow);
@@ -578,7 +559,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         },
       };
     }
-    if (req.target === 'av-cw' && (req.ejectionCine || req.forAr || isVolumeAnatomy(refFrame.acquisition.anatomy)))
+    if (req.target === 'av-cw' && (req.ejectionCine || req.forAr))
       return {
         kind: 'autoDopplerTarget',
         result: req.forAr
@@ -676,14 +657,6 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       // adjacent walls for TDI targets) so mitral tips are open and annular walls avoid dropout.
       const rPm = refFrame.acquisition.phaseMarks ?? pm;
       const synthPhase = desiredPhaseFor(rPm);
-      const rodero = refFrame.scene.heartClassifier
-        ? ctx.experimental.roderoHeart(
-            refFrame.acquisition.anatomy === 'ct4d' ? 'ct4d' : 'rodero',
-            ctx.heart,
-            ctx.tables,
-            ctx.thorax,
-          )
-        : null;
       const synthSpec = polarSpecFor(refFrame.acquisition.settings, 'low');
       const classifyAtPhase = (phase: number): Uint8Array => {
         const ph = ((phase % 1) + 1) % 1;
@@ -691,15 +664,8 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
           refFrame.scene.heart,
           cycleStateAt(refFrame.tables, ph, refFrame.flow.flowPeaks),
         );
-        const heartClassifier =
-          rodero && rodero.vh.referenceHeart === refFrame.scene.heart
-            ? rodero.vh.classifier({
-                apparatus: pose,
-                motion: { pose, endDiastole: rodero.endDiastole },
-              })
-            : undefined;
         return classifyStructurePolar(
-          { ...refFrame.scene, heartPose: pose, heartClassifier },
+          { ...refFrame.scene, heartPose: pose },
           refFrame.beam,
           synthSpec,
         );

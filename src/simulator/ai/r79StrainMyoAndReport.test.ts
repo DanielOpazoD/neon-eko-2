@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useSimStore } from '@/app/store';
 import { loadCaseById } from '@/cases';
-import { v3 } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
-import { selectCt4dAssetId } from '@/simulator/anatomy/ct4dManifest';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
-import { loadCt4dVolume, type AssetFetcher } from '@/simulator/anatomy/roderoAsset';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { volumeHeart, type VolumeHeart } from '@/simulator/anatomy/volumeHeart';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
@@ -19,7 +14,7 @@ import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRe
 import { computeSectorMapping, pixelToPolar, scanConvert } from '@/simulator/renderer/scanConvert';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { AiBullseyeSvg } from '@/ui/AiBullseyeSvg';
 import { ReportScreen } from '@/ui/ReportScreen';
 import { glsStatusColor } from '@/ui/display/aiStrainOverlay';
@@ -34,11 +29,6 @@ import {
 } from './aiReportTypes';
 import { extractLvWallKnotsFromMask, FLOW_INPUT_SIZE } from './echoStrainFlow';
 import { AI_INPUT_SIZE, sectorCropBox, segmentGrayscale128 } from './mobileEchoUnet';
-
-const fsFetch: AssetFetcher = async (path) => {
-  const bytes = await readFile(new URL(`../../../public/${path}`, import.meta.url));
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-};
 
 const MYO_STRUCTURES = new Set<number>([
   Structure.LvWallSeptal,
@@ -65,18 +55,11 @@ function renderApicalMaskAndStructure(
   renderer: ProceduralSliceRenderer,
   caseId: string,
   viewId: 'a4c' | 'a2c' | 'a3c' | 'a5c',
-  vh: VolumeHeart | null,
 ) {
   const c = loadCaseById(caseId);
   const models = buildCaseModels(c, REST_PATIENT);
   const ed = computeHeartPose(models.heart, cycleStateAt(models.tables, 0));
-  const ctrl = controlThroughCrux(
-    getViewTarget(viewId)!,
-    models.heart,
-    models.thorax,
-    vh ? v3(...vh.crux()) : null,
-    vh ?? undefined,
-  );
+  const ctrl = canonicalControl(getViewTarget(viewId)!, models.heart, models.thorax);
   const settings = {
     ...DEFAULT_ACQUISITION,
     depthCm: 18,
@@ -87,14 +70,12 @@ function renderApicalMaskAndStructure(
   };
   const spec = polarSpecFor(settings, 'high');
   const frame = allocPolarFrame(spec);
-  const hc = vh ? vh.classifier({ apparatus: ed, motion: { pose: ed, endDiastole: ed } }) : undefined;
   renderer.render(
     {
       heart: models.heart,
       thorax: models.thorax,
       heartPose: ed,
       physics: scenePhysicsFor(c, settings),
-      heartClassifier: hc,
     },
     beamFrameFromPose(poseFromControl(models.thorax, ctrl), 1),
     spec,
@@ -159,55 +140,44 @@ describe('R79 · Myocardial-only strain knots across all apical windows & clear 
     let apexOnBlood = 0;
     let checkedMirror = false;
 
-    for (const mode of ['analytic', 'ct4d'] as const) {
-      for (const cid of cases) {
-        let vh: VolumeHeart | null = null;
-        if (mode === 'ct4d') {
-          const c = loadCaseById(cid);
-          const models = buildCaseModels(c, REST_PATIENT);
-          const ed = computeHeartPose(models.heart, cycleStateAt(models.tables, 0));
-          const vol = await loadCt4dVolume(fsFetch, selectCt4dAssetId(models.heart.anatomy));
-          vh = volumeHeart(vol, models.heart, ed, { remodelLv: true });
+    for (const cid of cases) {
+      for (const vid of views) {
+        const { mask, aspectX, sampleStructure } = renderApicalMaskAndStructure(renderer, cid, vid);
+        const knots = extractLvWallKnotsFromMask(mask, aspectX);
+        assert.ok(knots && knots.length === 37, `analytic ${cid} ${vid} must yield 37 knots`);
+
+        // Exact horizontal mirror symmetry check (invertLR invariance)
+        if (!checkedMirror && cid === 'normal-excellent-window' && vid === 'a4c') {
+          const M = AI_INPUT_SIZE;
+          const flipped = new Uint8Array(M * M);
+          for (let y = 0; y < M; y++) {
+            for (let x = 0; x < M; x++) {
+              flipped[y * M + (M - 1 - x)] = mask[y * M + x]!;
+            }
+          }
+          const kFlip = extractLvWallKnotsFromMask(flipped, aspectX);
+          assert.ok(kFlip && kFlip.length === 37);
+          for (let k = 0; k < 37; k++) {
+            const orig = knots[k]!;
+            const mir = kFlip[36 - k]!;
+            const expectedX = FLOW_INPUT_SIZE - 1 - orig.x;
+            assert.ok(
+              Math.abs(mir.x - expectedX) < 1e-4 && Math.abs(mir.y - orig.y) < 1e-4,
+              `mirror mismatch at knot ${k}: (${mir.x.toFixed(3)},${mir.y.toFixed(3)}) vs (${expectedX.toFixed(3)},${orig.y.toFixed(3)})`,
+            );
+          }
+          checkedMirror = true;
         }
 
-        for (const vid of views) {
-          const { mask, aspectX, sampleStructure } = renderApicalMaskAndStructure(renderer, cid, vid, vh);
-          const knots = extractLvWallKnotsFromMask(mask, aspectX);
-          assert.ok(knots && knots.length === 37, `${mode} ${cid} ${vid} must yield 37 knots`);
-
-          // Exact horizontal mirror symmetry check (invertLR invariance)
-          if (!checkedMirror && mode === 'analytic' && cid === 'normal-excellent-window' && vid === 'a4c') {
-            const M = AI_INPUT_SIZE;
-            const flipped = new Uint8Array(M * M);
-            for (let y = 0; y < M; y++) {
-              for (let x = 0; x < M; x++) {
-                flipped[y * M + (M - 1 - x)] = mask[y * M + x]!;
-              }
-            }
-            const kFlip = extractLvWallKnotsFromMask(flipped, aspectX);
-            assert.ok(kFlip && kFlip.length === 37);
-            for (let k = 0; k < 37; k++) {
-              const orig = knots[k]!;
-              const mir = kFlip[36 - k]!;
-              const expectedX = FLOW_INPUT_SIZE - 1 - orig.x;
-              assert.ok(
-                Math.abs(mir.x - expectedX) < 1e-4 && Math.abs(mir.y - orig.y) < 1e-4,
-                `mirror mismatch at knot ${k}: (${mir.x.toFixed(3)},${mir.y.toFixed(3)}) vs (${expectedX.toFixed(3)},${orig.y.toFixed(3)})`,
-              );
-            }
-            checkedMirror = true;
+        for (let k = 0; k < knots.length; k++) {
+          const s = sampleStructure(knots[k]!.x, knots[k]!.y);
+          totalKnots++;
+          if (MYO_STRUCTURES.has(s)) totalMyo++;
+          if (VALVE_OR_LVOT_STRUCTURES.has(s)) totalValveLvot++;
+          if ((k <= 1 || k >= 35) && (VALVE_OR_LVOT_STRUCTURES.has(s) || s === Structure.LaCavity)) {
+            totalBasalValveOrLa++;
           }
-
-          for (let k = 0; k < knots.length; k++) {
-            const s = sampleStructure(knots[k]!.x, knots[k]!.y);
-            totalKnots++;
-            if (MYO_STRUCTURES.has(s)) totalMyo++;
-            if (VALVE_OR_LVOT_STRUCTURES.has(s)) totalValveLvot++;
-            if ((k <= 1 || k >= 35) && (VALVE_OR_LVOT_STRUCTURES.has(s) || s === Structure.LaCavity)) {
-              totalBasalValveOrLa++;
-            }
-            if (k === 18 && s === Structure.LvCavity) apexOnBlood++;
-          }
+          if (k === 18 && s === Structure.LvCavity) apexOnBlood++;
         }
       }
     }

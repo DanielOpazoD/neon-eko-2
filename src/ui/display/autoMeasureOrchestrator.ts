@@ -5,7 +5,7 @@ import { specFor } from '@/app/measurementCapture';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AutoLvotGateSuccess } from '@/simulator/measurements/autoLvotGate';
 import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotSurveyAim, type LvotPwSample } from '@/simulator/measurements/lvotSurvey';
-import { ANATOMY_LOAD_FAILED, isVolumeAnatomy, type FrameAcquisition, type PhaseMarks, type SimOutput } from '@/simulator/core/protocol';
+import { type FrameAcquisition, type PhaseMarks, type SimOutput } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { loadCaseById } from '@/cases';
 import { rvspFromTr } from '@/clinical/formulas';
@@ -650,11 +650,7 @@ type AcquiredHud = SimOutput & { acquisition: FrameAcquisition };
  */
 function acquiredForStudy(h: SimOutput | null, study: StudyRef): h is AcquiredHud {
   if (!h?.acquisition) return false;
-  const failed = String(h.stats?.['anatomy'] ?? '').startsWith(ANATOMY_LOAD_FAILED);
-  return sameAcquisitionStudy(
-    h.acquisition,
-    failed ? { caseId: study.caseId, sessionEpoch: study.sessionEpoch } : study,
-  );
+  return sameAcquisitionStudy(h.acquisition, study);
 }
 
 /**
@@ -966,9 +962,8 @@ async function ensureViewReady(
   const study = useSimStore.getState();
   const ofStudy = () => acquiredForStudy(useHudStore.getState().hud, study);
   const liveFrame = liveFrameOf(study);
-  // Building a case's models, or rebuilding them for another posture, silences the worker; fitting a CT heart to them
-  // does so for far longer (the allowance its canonical pose already has, `useSimulation`).
-  const modelMs = isVolumeAnatomy(study.anatomy) ? 20000 : 6000;
+  // Building a case's models, or rebuilding them for another posture, silences the worker briefly.
+  const modelMs = 6000;
   if (!ofStudy()) {
     emit('Esperando la imagen del caso…');
     // a frozen image receives nothing of the study still to come

@@ -4,7 +4,7 @@ import { loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
-import { sceneClassifier, type HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
+import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure, Tissue, TISSUE_PROPS, type TissueSample } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
@@ -137,7 +137,7 @@ function renderElevationSlabMean(
     focusCm: settings.focusCm,
     elevationSamples,
   };
-  const heartClassifier: HeartClassifier = (hx, hy, hz, q) => {
+  const testHeartClassifier = (hx: number, hy: number, hz: number, q: TissueSample) => {
     const dElev = (hx - originH.x) * nrmH.x + (hy - originH.y) * nrmH.y + (hz - originH.z) * nrmH.z;
     q.sdf = -1.0;
     q.nx = nrmH.x;
@@ -169,13 +169,12 @@ function renderElevationSlabMean(
   };
   const frame = allocPolarFrame(spec);
   new ProceduralSliceRenderer().render(
-    { heart, heartPose: hp, thorax, physics, heartClassifier },
+    { heart, heartPose: hp, thorax, physics, testHeartClassifier },
     bm,
     spec,
     0.0,
     frame,
   );
-  // Sample central lines at mid-depth (5.5..6.5 cm, around focus) where transmission & focusing are uniform
   const dr = spec.depthCm / spec.samples;
   const sLo = Math.floor(5.5 / dr);
   const sHi = Math.floor(6.5 / dr);
@@ -211,7 +210,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
     const wSide = elevSideWeight(0);
     const wCenter = 1 - 2 * wSide;
 
-    // 1. Calcified valve on side plane (membraneCm = 0 -> membraneWeight, normal along nrmH so |n·nrm| = 1)
     const wm = membraneWeight(1, e);
     assert.ok(wm < 0.25, `expected small membraneWeight at focus, got ${wm}`);
     const valveSlab = renderElevationSlabMean(
@@ -227,7 +225,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       },
       3,
     );
-    // Analytical GPU-weighted ratio for side-plane calcified Tissue.Valve (uElevK != 0 -> wm applied linearly):
     const sigBlood = TISSUE_PROPS[Tissue.Blood]!.reflect;
     const sigValveCalc =
       TISSUE_PROPS[Tissue.Valve]!.reflect * LEAFLET_DIFFUSE_FLOOR * Math.pow(10, FIBROUS_CENTRE_DB / 20) +
@@ -241,7 +238,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       `side-plane calcified Tissue.Valve ratio=${valveRatio.toFixed(2)} must match GPU-weighted=${expectedValveRatio.toFixed(2)} (raw=${rawValveRatio.toFixed(2)}, wm=${wm.toFixed(3)})`,
     );
 
-    // 2. Coapted valve on side plane (membraneCm > 0 -> coaptationWeight > membraneWeight for thicker apposed cusps)
     const coaptCm = 0.24;
     const dr = baseBlood.spec.depthCm / baseBlood.spec.samples;
     const dTheta = baseBlood.spec.sectorRad / baseBlood.spec.lines;
@@ -265,8 +261,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       `coaptationWeight (membraneCm=${coaptCm}) must lift side-plane valve echo above thin membraneWeight: ${coaptSlab.meanAmp.toFixed(5)} vs ${valveSlab.meanAmp.toFixed(5)}`,
     );
 
-    // 3. Basal MitralAnterior on side plane: GPU sets centralMitral = false when uElevK != 0,
-    // so side-plane mitral must NOT get sqrt(wm) diffuse boost over an identical non-mitral valve.
     const basalZ = 0.18;
     assert.ok(
       mitralInsertionShare(basalZ) > 0.85,
@@ -304,7 +298,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       `side-plane MitralAnterior must omit centralMitral sqrt(w) boost (matching GPU uElevK != 0): relDiff=${mitralDiffRel.toFixed(4)}`,
     );
 
-    // 4. Chordae on side plane (axis perpendicular to nrmH -> axisDotPlane = 0 -> small cordWeight)
     const wc = cordWeight(0, e);
     assert.ok(wc < 0.2, `expected small cordWeight at focus, got ${wc}`);
     const chordSlab = renderElevationSlabMean(
@@ -312,14 +305,12 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       ({ dirH }, q) => {
         q.tissue = Tissue.Chordae;
         q.structure = Structure.Chordae;
-        // cord axis along dirH (perpendicular to nrmH -> inPlane = 1, minimal cordWeight)
         q.nx = dirH.x;
         q.ny = dirH.y;
         q.nz = dirH.z;
       },
       3,
     );
-    // Expected ratio vs pure blood with cordWeight applied:
     const sigmaBlood = TISSUE_PROPS[Tissue.Blood]!.reflect;
     const sigmaChord = TISSUE_PROPS[Tissue.Chordae]!.reflect;
     const expectedChordRatio = (wCenter * sigmaBlood + 2 * wSide * sigmaChord * wc) / sigmaBlood;
@@ -441,7 +432,7 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
     assert.ok(raCav.p50 < 60, `Basal PSAX-MV ES RaCavity p50 ${raCav.p50} >= 60`);
   });
 
-  it('enforces strict pair decoupling for AscendingAorta & VOLUME_HEART guard on RaWall, with 1:1 WebGL2 sideTag contract', () => {
+  it('enforces strict pair decoupling for AscendingAorta with 1:1 WebGL2 sideTag and occupancy contract', () => {
     const pureAscBlood = renderElevationSlabMean(
       { tissue: Tissue.Blood, structure: Structure.AscendingAorta },
       (_ctx, q) => {
@@ -450,7 +441,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       },
       3,
     );
-    // AscendingAorta blood + en-face AscendingAorta vessel wall (|n·nrm| = 1) -> fully suppressed even with heartClassifier
     const ascEnFace = renderElevationSlabMean(
       { tissue: Tissue.Blood, structure: Structure.AscendingAorta },
       ({ nrmH }, q) => {
@@ -467,7 +457,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       `en-face AscendingAorta wall must be suppressed inside AscendingAorta blood: ${ascEnFace.meanAmp} vs ${pureAscBlood.meanAmp}`,
     );
 
-    // Transverse AscendingAorta wall (|n·nrm| = 0, normal along beam dirH) -> NOT suppressed
     const ascTransverse = renderElevationSlabMean(
       { tissue: Tissue.Blood, structure: Structure.AscendingAorta },
       ({ dirH }, q) => {
@@ -484,7 +473,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       `transverse AscendingAorta wall must stay visible: ${ascTransverse.meanAmp} vs ${pureAscBlood.meanAmp}`,
     );
 
-    // Strict pair decoupling: en-face AscendingAorta wall MUST NOT be suppressed inside LaCavity, RaCavity, or LaAppendage
     for (const [label, other] of [
       ['LaCavity', Structure.LaCavity],
       ['RaCavity', Structure.RaCavity],
@@ -507,24 +495,6 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
       );
     }
 
-    // VOLUME_HEART (heartClassifier present) guard: RaWall must NOT be suppressed inside RaCavity when heartClassifier is active
-    const raVolumeHeart = renderElevationSlabMean(
-      { tissue: Tissue.Blood, structure: Structure.RaCavity },
-      ({ nrmH }, q) => {
-        q.tissue = Tissue.Myocardium;
-        q.structure = Structure.RaWall;
-        q.nx = nrmH.x;
-        q.ny = nrmH.y;
-        q.nz = nrmH.z;
-      },
-      3,
-    );
-    assert.ok(
-      raVolumeHeart.meanAmp > pureAscBlood.meanAmp * 2,
-      `RaWall suppression must stay analytic-only (disabled under heartClassifier / VOLUME_HEART)`,
-    );
-
-    // Verify WebGL2 GLSL_PASS_A_SIDE_MAIN & GLSL_PASS_B_MAIN maintain exact 1:1 tag and occupancy contract
     assert.match(GLSL_PASS_A_SIDE_MAIN, /coaptationWeight\(/);
     assert.match(GLSL_PASS_A_SIDE_MAIN, /membraneWeight\(/);
     assert.match(GLSL_PASS_A_SIDE_MAIN, /cordWeight\(/);
@@ -535,7 +505,7 @@ describe('HIGH elevation fidelity & CPU↔WebGL2 parity', () => {
     );
     assert.match(
       GLSL_PASS_A_SIDE_MAIN,
-      /#ifndef VOLUME_HEART[\s\S]*?s\.structure\s*==\s*S_LA_WALL\s*&&\s*s\.tissue\s*==\s*T_MYO[\s\S]*?sideTag\s*=\s*3\.0;[\s\S]*?s\.structure\s*==\s*S_RA_WALL\s*&&\s*s\.tissue\s*==\s*T_MYO[\s\S]*?sideTag\s*=\s*4\.0;[\s\S]*?#endif/,
+      /s\.structure\s*==\s*S_LA_WALL\s*&&\s*s\.tissue\s*==\s*T_MYO[\s\S]*?sideTag\s*=\s*3\.0;[\s\S]*?s\.structure\s*==\s*S_RA_WALL\s*&&\s*s\.tissue\s*==\s*T_MYO[\s\S]*?sideTag\s*=\s*4\.0;/,
     );
     assert.match(GLSL_PASS_B_MAIN, /sid == S_AO_ROOT \|\| sid == S_LVOT[\s\S]*?sa\.w < 2\.5/);
     assert.match(GLSL_PASS_B_MAIN, /sid == S_LA_CAV[\s\S]*?sa\.w > 2\.5 && sa\.w < 3\.5/);

@@ -198,19 +198,16 @@ try {
     const { checkProbeManeuversUi } = await import('./checkProbeManeuversUi.mjs');
     maneuvers = await checkProbeManeuversUi(page);
   }
-  for (const [anatomy, anatomyButton] of [['analítica', 'analítica'], ['Rodero', 'Rodero (experimental)']]) {
-    for (const [imagen, imageButton] of [['red', 'red'], ['convolución', 'convolución (experimental)']]) {
-      await panel.getByRole('button', { name: anatomyButton, exact: true }).click();
-      await panel.getByRole('button', { name: imageButton, exact: true }).click();
-      const first = await frame({ anatomy, imagen });
-      const next = await frame({ anatomy, imagen }, first.frame);
-      if (metal) {
-        assert.equal(next.backend, 'webgl2-procedural');
-        assert.equal(next.presentation, 'gpu');
-      }
-      variants.push({ ...next, previousFrame: first.frame, pixels: await signal() });
-      console.error('Offline variant passed:', next.anatomy, next.imagen);
+  for (const [imagen, imageButton] of [['red', 'red'], ['convolución', 'convolución (experimental)']]) {
+    await panel.getByRole('button', { name: imageButton, exact: true }).click();
+    const first = await frame({ anatomy: 'analítica', imagen });
+    const next = await frame({ anatomy: 'analítica', imagen }, first.frame);
+    if (metal) {
+      assert.equal(next.backend, 'webgl2-procedural');
+      assert.equal(next.presentation, 'gpu');
     }
+    variants.push({ ...next, previousFrame: first.frame, pixels: await signal() });
+    console.error('Offline variant passed:', next.anatomy, next.imagen);
   }
 
   const caseName = /Estenosis aórtica severa/i;
@@ -237,8 +234,7 @@ try {
     if (url.origin === origin) assets.add(url.pathname);
   }
   const paths = [...assets].sort();
-  for (const expected of [/sim\.worker-.*\.js$/, /coleImage-.*\.js$/, /roderoHeart-.*\.js$/,
-    /\/rodero-mean\.json$/, /\/rodero-mean\.runs$/, /\.woff2$/]) {
+  for (const expected of [/sim\.worker-.*\.js$/, /coleImage-.*\.js$/, /\.woff2$/]) {
     assert.ok(paths.some(path => expected.test(path)), 'Missing expected local asset ' + expected);
   }
 

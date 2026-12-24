@@ -44,7 +44,7 @@ import {
   type ProbeControl,
 } from '@/simulator/probe/pose';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
-import { isVolumeAnatomy, type AnatomyChoice, type ImageFormationChoice } from '@/simulator/core/protocol';
+import { type AnatomyChoice, type ImageFormationChoice } from '@/simulator/core/protocol';
 
 export interface BackendComparison {
   error?: string;
@@ -174,15 +174,14 @@ export function compareBackends(
 }
 
 /**
- * The same comparison with the experimental choices of the Dev panel: the Rodero heart (decisions 352 and 353), the
- * shipped volume fetched under the app's base, bound to the case's heart, read by the CPU tracer over its classifier and
- * by the GPU port over its textures; and the convolution image (decision 354), point scatterers and the DAS kernels in
- * one look, formed by the CPU tracer and by the GPU port's variant of pass A.
+ * The same comparison with the experimental image-formation choice of the Dev panel: the convolution image (decision
+ * 354), point scatterers and the DAS kernels in one look, formed by the CPU tracer and by the GPU port's variant of
+ * pass A.
  */
 export async function compareExperimentalBackends(
   viewId: string,
   phase: number,
-  anatomy: AnatomyChoice,
+  _anatomy: AnatomyChoice,
   image: ImageFormationChoice,
   caseId = 'normal-excellent-window',
   tier: Tier = 'medium',
@@ -198,34 +197,6 @@ export async function compareExperimentalBackends(
     REST_PATIENT,
   );
   let s: Scene = scene;
-  if (isVolumeAnatomy(anatomy)) {
-    const lib = await import('@/simulator/core/roderoHeart');
-    const fetchAsset = async (path: string) => {
-      const r = await fetch(`${import.meta.env.BASE_URL}${path}`);
-      if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
-      return r.arrayBuffer();
-    };
-    const vol =
-      anatomy === 'ct4d'
-        ? await lib.loadCt4dVolume(fetchAsset, lib.selectCt4dAssetId(heart.anatomy))
-        : await lib.loadRoderoVolume(fetchAsset);
-    const c = loadCaseById(caseId);
-    const ed = computeHeartPose(heart, cycleStateAt(buildCaseModels(c, REST_PATIENT).tables, 0));
-    const isCt4d = anatomy === 'ct4d';
-    const vh = lib.volumeHeart(vol, heart, ed, {
-      remodelLv: isCt4d,
-      subVoxelSdf: isCt4d,
-      regionalMotion: isCt4d,
-    });
-    s = {
-      ...s,
-      heartClassifier: vh.classifier({
-        apparatus: scene.heartPose,
-        motion: { pose: scene.heartPose, endDiastole: ed },
-      }),
-      heartVolumeGpu: lib.volumeHeartGpu(vh, ed),
-    };
-  }
   if (image === 'cole') {
     const lib = await import('@/simulator/core/coleImage');
     s = { ...s, imageFormation: lib.COLE_FORMATION, scatterGpu: lib.COLE_GPU };
@@ -261,7 +232,7 @@ function compareFrames(
   if (!gpu) return { ...empty, error: reason, cpuMs };
   const fb = allocPolarFrame(spec);
   gpu.render(scene, beam, spec, phase, fb); // warm-up (shader compile, textures)
-  const firstAmplitude = scene.heartVolumeGpu ? fb.amplitude.slice() : null;
+  const firstAmplitude: Float32Array | null = null;
   const t1 = performance.now();
   gpu.render(scene, beam, spec, phase, fb);
   const gpuMs = performance.now() - t1;

@@ -1,9 +1,8 @@
 import type { HeartModel } from '@/simulator/anatomy/heartModel';
-import type { HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { extractLaContour } from '@/simulator/measurements/autoLaVolume';
 import { nudgedControl, type ProbeControl } from '@/simulator/probe/pose';
-import { heartSectionSampler } from './rightAtrialFocus';
+import { heartSectionSampler, type HeartSectionClassifier } from './rightAtrialFocus';
 
 /** The view score the one-click measurement requires to take an image for its view (`ensureViewReady`). */
 export const LA_FOCUS_MIN_VIEW_SCORE = 65;
@@ -24,7 +23,7 @@ export function focusLeftAtrium(
   thorax: ThoraxModel,
   anatomy: object,
   view: 'a4c' | 'a2c',
-  atEndSystole: () => HeartClassifier,
+  atEndSystole: () => HeartSectionClassifier,
   viewScore: (control: ProbeControl) => number,
   /** What the view score depends on besides the plane (the console settings). */
   scoreKey: string,

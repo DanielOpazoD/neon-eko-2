@@ -22,7 +22,6 @@ import {
   canonicalBeam,
   canonicalPlane,
   VIEW_TARGETS,
-  type PresetImagingGeometry,
   type ViewTarget,
   type WindowId,
   landmarkReachCm,
@@ -509,7 +508,6 @@ function testLandmark(
 
 export interface AnalyzeInput {
   heart: HeartModel;
-  presetGeometry?: PresetImagingGeometry;
   /**
    * The patient's thorax at rest, as `buildCaseModels` made it with the heart: the reference poses (the canonical plane
    * and beam, the manipulation hints) are resolved against it. Whatever the breath does to the image reaches the
@@ -570,15 +568,9 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const chestWallCm = input.thorax.chestWall;
   const window = windowFromSkin(control.u, control.v);
   const landmarks = heartLandmarks(heart);
-  const geom = input.presetGeometry;
-  const ivcShift = geom?.ivcOffset ? v3(...geom.ivcOffset) : null;
   const lmTorso = new Map<string, { p: Vec3; radius: number }>();
   for (const l of landmarks) {
-    let p = l.p;
-    if (l.id === 'la' && geom?.leftAtrialCentre) p = v3(...geom.leftAtrialCentre);
-    else if (l.id === 'ra' && geom?.rightAtrialCentre) p = v3(...geom.rightAtrialCentre);
-    else if ((l.id === 'ivc' || l.id === 'hepatic-vein') && ivcShift) p = add(l.p, ivcShift);
-    lmTorso.set(l.id, { p: heartToTorso(heart.frame, p), radius: l.radius });
+    lmTorso.set(l.id, { p: heartToTorso(heart.frame, l.p), radius: l.radius });
   }
   const lmTests = new Map<string, ReturnType<typeof testLandmark>>();
   for (const [id, l] of lmTorso) {
@@ -868,7 +860,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const referenceBeam = (view: ViewTarget): BeamFrame =>
     presetBeam && view.id === preset?.viewId
       ? presetBeam
-      : canonicalBeam(view, heart, input.thorax, input.presetGeometry);
+      : canonicalBeam(view, heart, input.thorax);
   const outflowCm2 = (outflowRadialSum * 3 * dr * frame.spec.sectorRad) / lines;
   const perView: {
     id: string;

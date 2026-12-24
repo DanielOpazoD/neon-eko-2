@@ -1,8 +1,6 @@
-import { v3 } from '@/core/vec3';
-import { isVolumeAnatomy, type AnatomyChoice } from '@/simulator/core/protocol';
-import type { LabelVolume, VolumeHeart } from '@/simulator/anatomy/volumeHeart';
+import type { AnatomyChoice } from '@/simulator/core/protocol';
 import type { CaseDefinition } from '@/cases/schema';
-import { buildHeartFrame, computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
+import { buildHeartFrame, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { buildHeartMeshes, type MeshGroup } from '@/simulator/anatomy/heartMesh';
@@ -123,7 +121,6 @@ interface CachedCase {
   anatomy: AnatomyChoice | undefined;
   heart: HeartModel;
   tables: BeatTables;
-  ct: VolumeHeart | undefined;
   ribClearanceCm: number;
   modelsByPatient: Map<string, NavigatorModel>;
 }
@@ -137,7 +134,6 @@ function buildNavigatorModel(
   heart: HeartModel,
   thorax: ThoraxModel,
   ribClearanceCm: number,
-  ct: VolumeHeart | undefined,
 ): NavigatorModel {
   return {
     kind: 'model',
@@ -155,14 +151,7 @@ function buildNavigatorModel(
       .map((l) => ({
         id: l.id,
         label: SHORT_LABELS[l.id] ?? l.label,
-        p: heartToTorso(
-          heart.frame,
-          ct && l.id === 'la'
-            ? v3(...ct.leftAtrialCentre)
-            : ct && l.id === 'ra'
-              ? v3(...ct.rightAtrialCentre)
-              : l.p,
-        ),
+        p: heartToTorso(heart.frame, l.p),
       })),
     ribClearanceCm,
   };
@@ -176,7 +165,7 @@ function buildRepositionedModel(
   const key = patientCacheKey(patient);
   const existing = cached.modelsByPatient.get(key);
   if (existing) return existing;
-  const rawThorax = createThoraxModel(
+  const thorax = createThoraxModel(
     caseDef.bodyHabitus,
     caseDef.acousticWindow,
     patient,
@@ -184,14 +173,6 @@ function buildRepositionedModel(
     caseDef.anatomy.pericardium.effusionCm,
     caseDef.anatomy.la.apDiameterCm,
   );
-  const thorax =
-    cached.ct && rawThorax.laDilationColumnShiftCm > 0
-      ? {
-          ...rawThorax,
-          columnShiftCm: rawThorax.columnShiftCm + rawThorax.laDilationColumnShiftCm,
-          laDilationColumnShiftCm: 0,
-        }
-      : rawThorax;
   thorax.descAortaAreaStrain = cached.heart.descAortaAreaStrain;
   const { _anchors: _dropAnchors, ...baseHeart } = cached.heart as HeartModel & { _anchors?: unknown };
   const heart: HeartModel = {
@@ -202,7 +183,7 @@ function buildRepositionedModel(
     posturalColumnShiftCm: thorax.posturalColumnShiftCm,
     laDilationColumnShiftCm: thorax.laDilationColumnShiftCm,
   };
-  const model = buildNavigatorModel(cached.caseId, heart, thorax, cached.ribClearanceCm, cached.ct);
+  const model = buildNavigatorModel(cached.caseId, heart, thorax, cached.ribClearanceCm);
   cached.modelsByPatient.set(key, model);
   return model;
 }
@@ -219,7 +200,6 @@ export function createHeartMeshWorkerHandler(
   let activeAnatomy: AnatomyChoice | undefined;
   let pendingPatient: PatientState | null = null;
   let buildToken = 0;
-  const volumeCache = new Map<string, LabelVolume>();
 
   async function buildAllPhases({ caseDef, patient, stepCm, phases, anatomy }: MeshRequest): Promise<void> {
     const myToken = ++buildToken;
@@ -228,56 +208,12 @@ export function createHeartMeshWorkerHandler(
     activeAnatomy = anatomy;
     pendingPatient = null;
     const caseId = caseDef.id;
-    const { heart: caseHeart, thorax, tables } = buildCaseModels(caseDef, patient);
-    const caseEd = computeHeartPose(caseHeart, cycleStateAt(tables, 0));
-    let ct: VolumeHeart | undefined;
-    if (isVolumeAnatomy(anatomy)) {
-      // Immediately post a preliminary analytic NavigatorModel (<10 ms) so the 3D torso, ribs,
-      // probe, acoustic fan and ghost heart appear right away instead of sitting blank black
-      // while the 1 mm CT volume loads and binds (Ronda 75).
-      post(buildNavigatorModel(caseId, caseHeart, thorax, 0, undefined));
-      const [{ loadCt4dVolume, loadRoderoVolume, fetchFromAppBase }, { selectCt4dAssetId }, { volumeHeart }] =
-        await Promise.all([
-          import('@/simulator/anatomy/roderoAsset'),
-          import('@/simulator/anatomy/ct4dManifest'),
-          import('@/simulator/anatomy/volumeHeart'),
-        ]);
-      const assetKey = anatomy === 'ct4d' ? selectCt4dAssetId(caseHeart.anatomy) : 'rodero-mean';
-      let vol = volumeCache.get(assetKey);
-      if (!vol) {
-        vol =
-          assetKey === 'rodero-mean'
-            ? await loadRoderoVolume(fetchFromAppBase)
-            : await loadCt4dVolume(fetchFromAppBase, assetKey);
-        volumeCache.set(assetKey, vol);
-      }
-      if (myToken !== buildToken) return;
-      const isCt4d = anatomy === 'ct4d';
-      ct = volumeHeart(vol, caseHeart, caseEd, {
-        remodelLv: isCt4d,
-        subVoxelSdf: isCt4d,
-        regionalMotion: isCt4d,
-      });
-    }
-    if (myToken !== buildToken) return;
-    const heart = ct?.referenceHeart ?? caseHeart;
-    const sceneThorax =
-      ct && thorax.laDilationColumnShiftCm > 0
-        ? {
-            ...thorax,
-            columnShiftCm: thorax.columnShiftCm + thorax.laDilationColumnShiftCm,
-            laDilationColumnShiftCm: 0,
-          }
-        : thorax;
-    const edPose = ct?.endDiastole ?? caseEd;
+    const { heart, thorax, tables } = buildCaseModels(caseDef, patient);
+    const edPose = computeHeartPose(heart, cycleStateAt(tables, 0));
     const sysPose = computeHeartPose(heart, cycleStateAt(tables, 0.28));
-    const classifierFor =
-      ct &&
-      ((pose: HeartPose) =>
-        ct.classifier({ apparatus: pose, motion: { pose, endDiastole: edPose } }));
     const ribClearanceCm = navigatorRibClearanceCm(
       heart,
-      sceneThorax,
+      thorax,
       [edPose, sysPose],
       createThoraxModel(
         caseDef.bodyHabitus,
@@ -287,11 +223,10 @@ export function createHeartMeshWorkerHandler(
         caseDef.anatomy.pericardium.effusionCm,
         caseDef.anatomy.la.apDiameterCm,
       ).heartOffset,
-      classifierFor,
     );
-    const initialModel = buildNavigatorModel(caseId, heart, sceneThorax, ribClearanceCm, ct);
+    const initialModel = buildNavigatorModel(caseId, heart, thorax, ribClearanceCm);
     const modelsByPatient = new Map<string, NavigatorModel>([[patientCacheKey(patient), initialModel]]);
-    cached = { caseId, anatomy, heart, tables, ct, ribClearanceCm, modelsByPatient };
+    cached = { caseId, anatomy, heart, tables, ribClearanceCm, modelsByPatient };
     const latest = pendingPatient;
     pendingPatient = null;
     const model = latest ? buildRepositionedModel(cached, caseDef, latest) : initialModel;
@@ -303,11 +238,9 @@ export function createHeartMeshWorkerHandler(
       const t0 = performance.now();
       const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
       // Thoracic aorta moves minimally across the beat: extract once on phase 0 and reuse across phases
-      const meshPose = ct ? { ...pose, aorta: ct.aorticContinuation(pose) } : pose;
-      const groups = buildHeartMeshes(heart, meshPose, {
+      const groups = buildHeartMeshes(heart, pose, {
         stepCm,
-        heartClassifier: classifierFor?.(pose),
-        thorax: sceneThorax,
+        thorax,
         includeAorta: i === 0,
         includeCoronaries: true,
       });

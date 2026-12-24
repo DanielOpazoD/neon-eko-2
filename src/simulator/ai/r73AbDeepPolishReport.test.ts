@@ -535,11 +535,6 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
     store.getState().saveAiResult({ ...strainSnap, sessionEpoch: st0.sessionEpoch - 1 });
     assert.equal(store.getState().aiReport?.strain?.sessionEpoch, st0.sessionEpoch);
 
-    // Anatomy switch clears aiReport cleanly
-    store.getState().setAnatomy('rodero');
-    assert.equal(store.getState().aiReport, null);
-    store.getState().setAnatomy('analytic');
-
     // Layer 6 persistence: prefs never persist aiReport
     const prefCheck = pickPrefs({ ...store.getState().ui });
     assert.equal('aiReport' in (prefCheck as Record<string, unknown>), false);
@@ -670,19 +665,17 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
     assert.equal(asyncClient.isBusy(), false);
     asyncClient.dispose();
 
-    // P0-6: Cross-anatomy snapshot rejected strictly by educationSlice
+    // P0-6: Cross-case snapshot rejected strictly by educationSlice
     const store = useSimStore;
     store.getState().setMode('sandbox');
     store.getState().loadCase('normal-excellent-window');
-    store.getState().setAnatomy('rodero');
     const stR = store.getState();
     store.getState().saveAiResult({
       ...baseStrain,
-      studyKey: `${stR.caseId}|${stR.sessionEpoch}|analytic`,
+      studyKey: `hfref-severe-mr|${stR.sessionEpoch}|analytic`,
       sessionEpoch: stR.sessionEpoch,
     });
-    assert.equal(store.getState().aiReport, null, 'Analytic snapshot must be rejected when anatomy is rodero');
-    store.getState().setAnatomy('analytic');
+    assert.equal(store.getState().aiReport, null, 'Cross-case snapshot must be rejected');
 
     // P0-7: Manual rv-basal linear diameter must NOT suppress unrelated RV area
     const rvFiltered = filterAiReportByManualMeasurements(

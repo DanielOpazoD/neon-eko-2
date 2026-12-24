@@ -2,7 +2,6 @@ import type { CycleState } from '@/simulator/cardiac-cycle/cycleModel';
 import { smoothstep } from '@/core/vec3';
 import { classifyHeart } from './classify';
 import { computeHeartPose } from './heartPose';
-import type { HeartClassifier } from './sceneClassifier';
 import { torsoToHeart } from './heartFrame';
 import type { HeartModel, HeartPose } from './heartModel';
 import { makeSample, Structure } from './tissue';
@@ -81,15 +80,13 @@ const BELOW_CM = 8;
 const ABOVE_CM = 2;
 
 export function fitDiaphragmMap(
-  heart: HeartModel, state: CycleState, native?: HeartClassifier, contacts = RESTING, thorax?: ThoraxModel,
+  heart: HeartModel, state: CycleState, contacts = RESTING, thorax?: ThoraxModel,
 ): DiaphragmMap {
   const pose = computeHeartPose(heart, state);
   const s = makeSample();
   const heartAt = (x: number, y: number, z: number): number => {
     const h = torsoToHeart(heart.frame, { x, y, z });
-    const inside = native
-      ? native(h.x, h.y, h.z, s)
-      : classifyHeart(heart, pose, h.x + pose.swingX, h.y, h.z, s);
+    const inside = classifyHeart(heart, pose, h.x + pose.swingX, h.y, h.z, s);
     return inside && !DESCENDING.has(s.structure) ? s.structure : -1;
   };
   // columns near the centre of the heart's bounding sphere (torso frame), searched from below it to a little above it:
@@ -192,10 +189,9 @@ export function fitMovingDiaphragm(
   thorax: ThoraxModel,
   endDiastole: HeartPose,
   endSystole: HeartPose,
-  classifierAt?: (pose: HeartPose) => HeartClassifier,
 ): DiaphragmMap {
-  const base = fitDiaphragmMap(heart, endDiastole.state, classifierAt?.(endDiastole), RESTING, thorax);
-  const systolic = fitDiaphragmMap(heart, endSystole.state, classifierAt?.(endSystole), RV_RESTING, thorax);
+  const base = fitDiaphragmMap(heart, endDiastole.state, RESTING, thorax);
+  const systolic = fitDiaphragmMap(heart, endSystole.state, RV_RESTING, thorax);
   const rvScaleEd = endDiastole.rvScale, rvScaleEs = endSystole.rvScale;
   if (base === NO_DIAPHRAGM_MAP || systolic === NO_DIAPHRAGM_MAP || rvScaleEd - rvScaleEs < 1e-3)
     return base;

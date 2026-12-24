@@ -169,29 +169,6 @@ describe('Right-heart automatic apical focusing (foreshortening & rotation guard
     }
   });
 
-  it('keeps Rodero RV and RA apical focus <= 14 deg foreshortening', async () => {
-    for (const id of ['normal-excellent-window', 'pulmonary-hypertension-rv'] as const) {
-      const inp = baseInput({ anatomy: 'rodero', quality: 'low', rendererBackend: 'procedural', patient: REST_PATIENT });
-      inp.settings = { ...inp.settings, depthCm: 20, sectorDeg: 80 };
-      const core = new SimulatorCore(loadCaseById(id), inp, {
-        fetchAsset: async (path) =>
-          Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
-      });
-      try {
-        await core.roderoReady();
-        const rv = core.request({ kind: 'canonicalControl', viewId: 'rv-focused' });
-        const ra = core.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' });
-        assert.ok(rv?.kind === 'canonicalControl' && ra?.kind === 'canonicalControl');
-        const rvF = apicalForeshorteningDeg(core.models.heart, core.models.thorax, rv.control);
-        const raF = apicalForeshorteningDeg(core.models.heart, core.models.thorax, ra.control);
-        assert.ok(rvF <= MAX_FOCUS_FORESHORTENING_DEG, `Rodero ${id} rvF=${rvF.toFixed(1)}°`);
-        assert.ok(raF <= MAX_FOCUS_FORESHORTENING_DEG, `Rodero ${id} raF=${raF.toFixed(1)}°`);
-      } finally {
-        core.dispose();
-      }
-    }
-  });
-
   it('falls back safely to the minimum-foreshortening candidate when the entire apical search grid exceeds 14 deg', () => {
     const c = loadCaseById('normal-excellent-window');
     const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);

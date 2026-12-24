@@ -351,35 +351,6 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     }
   });
 
-  it('keeps the Rodero sinus diameter transverse when shifting the sector off the ascending-aorta centroid', async () => {
-    const c = loadCaseById('normal-excellent-window');
-    const input = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
-    input.settings = { ...input.settings, depthCm: 16, sectorDeg: 100 };
-    const core = new SimulatorCore(c, input, {
-      fetchAsset: async path => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
-    });
-    try {
-      await core.roderoReady();
-      const preset = core.request({ kind: 'canonicalControl', viewId: 'plax' });
-      assert(preset?.kind === 'canonicalControl');
-      const lengths: number[] = [];
-      const expected = computeGroundTruth(c).aorta.sinusCm;
-      for (const shift of [0, 10]) {
-        core.setInput({ ...input, probe: steerSectorInPlane(preset.control, shift) });
-        for (let i = 0; i < 42; i++) core.step(0.032);
-        const result = core.request({ kind: 'autoPlax' });
-        assert(result?.kind === 'autoPlax' && result.result.ok);
-        const root = result.result.calipers.find(cal => cal.measurementId === 'aortic-root');
-        assert(root && Math.abs(root.valueCm - expected) < 0.45);
-        lengths.push(root.valueCm);
-      }
-      const [centered, shifted] = lengths;
-      assert(centered !== undefined && shifted !== undefined && Math.abs(shifted - centered) < 0.4);
-    } finally {
-      core.dispose();
-    }
-  });
-
   it('tracks annular descent, continues past a mitral hinge and withholds an unsupported ventricular chord', () => {
     const spec = { lines: 181, samples: 400, depthCm: 12, sectorRad: 1.4 };
     const transect = { ox: 0.85, oy: 6, uLv: { ux: 1, uy: 0 }, pLv: { px: 0, py: 1 } };
@@ -847,31 +818,5 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       (v) => v <= 4.0,
       { quality: 'low', sectorDeg: 100 },
     );
-
-    // Rodero anatomy in both LOW and HIGH
-    const c = loadCaseById('normal-excellent-window');
-    for (const quality of ['low', 'high'] as const) {
-      const input = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality, patient: REST_PATIENT });
-      input.settings = { ...input.settings, depthCm: 16, sectorDeg: 100 };
-      const core = new SimulatorCore(c, input, {
-        fetchAsset: async (path) => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
-      });
-      try {
-        await core.roderoReady();
-        const preset = core.request({ kind: 'canonicalControl', viewId: 'plax' });
-        assert(preset?.kind === 'canonicalControl');
-        core.setInput({ ...input, probe: preset.control });
-        for (let i = 0; i < 42; i++) core.step(0.032);
-        const resp = core.request({ kind: 'autoPlax' });
-        assert.ok(resp?.kind === 'autoPlax' && resp.result.ok);
-        const la = resp.result.calipers.find((cal) => cal.measurementId === 'la-ap');
-        assert.ok(
-          la && la.valueCm >= 2.5,
-          `Rodero (${quality}) LA AP expected >= 2.50 cm, got ${la?.valueCm.toFixed(2)}`,
-        );
-      } finally {
-        core.dispose();
-      }
-    }
   });
 });

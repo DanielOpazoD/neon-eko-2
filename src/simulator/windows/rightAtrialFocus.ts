@@ -9,14 +9,16 @@ import {
 } from '@/simulator/anatomy/heartModel';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleState';
-import type { HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
 import {
   classifyThorax,
   isAnteriorLung,
   type DiaphragmMap,
   type ThoraxModel,
 } from '@/simulator/anatomy/thoraxModel';
-import { makeSample, Structure } from '@/simulator/anatomy/tissue';
+import { makeSample, Structure, type TissueSample } from '@/simulator/anatomy/tissue';
+
+/** Heart-frame point classifier used by view-focusing plane searches. */
+export type HeartSectionClassifier = (x: number, y: number, z: number, sample: TissueSample) => boolean;
 import { extractChamberContour } from '@/simulator/measurements/autoVolume';
 import { extractRaContour } from '@/simulator/measurements/autoLaVolume';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
@@ -66,7 +68,7 @@ export function heartSectionSampler(heart: HeartModel, thorax: ThoraxModel, wind
   const labels = new Uint8Array(spec.lines * spec.samples);
   const local = (v: Vec3) =>
     [dot(v, heart.frame.ex), dot(v, heart.frame.ey), dot(v, heart.frame.ez)] as const;
-  const scan = (c: ProbeControl, classify: HeartClassifier) => {
+  const scan = (c: ProbeControl, classify: HeartSectionClassifier) => {
     const beam = beamFrameFromPose(poseFromControl(thorax, c));
     const o = torsoToHeart(heart.frame, beam.origin),
       lat = local(beam.lateral),
@@ -113,10 +115,10 @@ export function focusRightAtrium(
   heart: HeartModel,
   thorax: ThoraxModel,
   anatomy: object,
-  atEndSystole: () => HeartClassifier,
+  atEndSystole: () => HeartSectionClassifier,
   window: 'apical' | 'subcostal' = 'apical',
   diaphragm?: DiaphragmMap,
-  subcostalPhases?: () => readonly HeartClassifier[],
+  subcostalPhases?: () => readonly HeartSectionClassifier[],
 ): ProbeControl {
   const cache = caches[window];
   const saved = cache.get(anatomy);
@@ -287,7 +289,7 @@ export function focusAnalyticRightVentricle(
   base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
 ): ProbeControl {
   return focusRightVentricle(base, heart, thorax, heart, () => {
-    const section = (phase: number): HeartClassifier => {
+    const section = (phase: number): HeartSectionClassifier => {
       const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
       return (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
     };
@@ -299,7 +301,7 @@ export function focusAnalyticRightVentricle(
  * in systole. Compare neighbouring slices in the same physical fan. */
 export function focusRightVentricle(
   base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, anatomy: object,
-  phases: () => readonly [HeartClassifier, HeartClassifier],
+  phases: () => readonly [HeartSectionClassifier, HeartSectionClassifier],
 ): ProbeControl {
   const saved = rvCache.get(anatomy);
   if (saved?.thorax === thorax) return saved.control;

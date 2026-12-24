@@ -5,13 +5,11 @@ import { LA_FLOOR_Y_CM } from '@/simulator/anatomy/laGeometry';
 import { mitralLeafletPoint, rheumaticDomingFactor } from '@/simulator/anatomy/mitralValve';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
-import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, gripAt, nudgedControl, poseFromControl, type ProbeControl } from '@/simulator/probe/pose';
 
 type Fibre = Vec3[];
 type Leaflets = [Fibre[], Fibre[]];
-export type MitralImagingGeometry = Pick<VolumeHeart, 'mitralImagingPoint'>;
 
 // A fibre can pass through the plane between two profile vertices. Test its full
 // signed interval, with a soft margin matching the actual leaflet thickness (≥ 1 mm;
@@ -40,7 +38,6 @@ export function mitralShortAxisControl(
   heart: HeartModel,
   thorax: ThoraxModel,
   beat: BeatTables,
-  volume?: MitralImagingGeometry,
 ): ProbeControl {
   const { origin } = beamFrameFromPose(poseFromControl(thorax, base));
   const t = beat.timings;
@@ -68,8 +65,7 @@ export function mitralShortAxisControl(
           const p: [number, number, number] = [0, 0, 0];
           mitralLeafletPoint(pose.valves.mitral, side, span, along, p);
           p[0] += pose.swingX;
-          const q = volume?.mitralImagingPoint(pose, p) ?? p;
-          return sub(heartToTorso(heart.frame, v3(...q)), origin);
+          return sub(heartToTorso(heart.frame, v3(...p)), origin);
         });
         pair[side].push(fibre);
       }
@@ -100,16 +96,6 @@ export function mitralShortAxisControl(
     const sPhase = Math.min(sTime / beat.rrS, 0.99);
     const sPose = computeHeartPose(heart, cycleStateAt(beat, sPhase));
     const sMv = sPose.valves.mitral;
-    if (volume) {
-      for (const span of [-0.8, -0.4, 0, 0.4, 0.7]) {
-        const p: [number, number, number] = [0, 0, 0];
-        mitralLeafletPoint(sMv, 1, span, 0, p);
-        const guard: [number, number, number] = [p[0] + sPose.swingX, p[1], sPose.zAnn];
-        const q = volume.mitralImagingPoint(sPose, guard);
-        systolicPosteriorGuards.push(sub(heartToTorso(heart.frame, v3(...q)), origin));
-      }
-      continue;
-    }
     const xLo = Math.min(sMv.cx - 1.6, A.laCenter.x - A.laR.x * 1.15);
     const xHi = Math.max(sMv.cx + 2.2, A.laCenter.x + A.laR.x * 1.25);
     const yLo = LA_FLOOR_Y_CM;
@@ -160,7 +146,7 @@ export function mitralShortAxisControl(
       const candidate = nudgedControl(base, tilt, turn);
       const { normal } = beamFrameFromPose(poseFromControl(thorax, candidate));
       const apicalSign = dot(normal, ezTorso) >= 0 ? 1 : -1;
-      const laMarginCm = volume ? 0 : 0.05;
+      const laMarginCm = 0.05;
       let maxLaIntrusionCm = 0;
       let sumLaIntrusionCm = 0;
       for (const gp of systolicPosteriorGuards) {
@@ -194,7 +180,7 @@ export function mitralShortAxisControl(
         0.14 * tips +
         0.24 * stenotic * midTips -
         6.0 * openMobility * openMobility * maxLaIntrusionCm -
-        (volume ? 0 : 7.0 * meanLaIntrusionCm + 1000.0 * meanLaIntrusionCm * meanLaIntrusionCm) -
+        (7.0 * meanLaIntrusionCm + 1000.0 * meanLaIntrusionCm * meanLaIntrusionCm) -
         (0.9 + 0.08 * stenotic) * apObliquity -
         0.0005 * turn * turn -
         0.00008 * tilt * tilt;

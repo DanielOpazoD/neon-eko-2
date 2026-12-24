@@ -89,8 +89,7 @@ describe('R46 · GPU/CAMUS-calibrated B-mode physics & 3D COLE THI elevation par
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.MYO_CVIB_DB, MYO_CVIB_DB);
     for (const src of [GLSL_PASS_A_MAIN, GLSL_PASS_A_SIDE_MAIN]) {
       assert.match(src, /if\s*\(inHeart\s*&&\s*structure\s*==\s*S_LA_WALL\)/);
-      assert.match(src, /float\s+laBoost\s*=\s*uElevK\s*==\s*0\.0\s*\?\s*LA_WALL_OBLIQUE\s*:\s*0\.0;/);
-      assert.match(src, /laBoost\s*=\s*max\(laBoost,\s*CT_SEPTAL_DIFFUSE_GAIN\s*\*\s*ctSeptalWeight\);/);
+      assert.match(src, /float\s+laBoost\s*=\s*uElevK\s*==\s*0\.0\s*\?\s*LA_WALL_OBLIQUE\s*\:\s*0\.0;/);
     }
     assert.match(GLSL_PASS_B_MAIN, /if\s*\(stId\s*!=\s*S_LA_WALL\s*&&\s*stId\s*!=\s*S_RA_WALL\s*&&\s*stId\s*!=\s*S_IAS\s*&&\s*stId\s*!=\s*S_PVEIN\)/);
   });

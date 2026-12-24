@@ -38,12 +38,8 @@ function systolicTrColour(frame: CineFrame) {
   const blood = { vx: 0, vy: 0, vz: 0, present: 0, dispersion: 0 };
   const samples = [];
   let peak = 0;
-  const native = flow.anatomy?.classifier?.({
-    apparatus: pose,
-    motion: { pose, endDiastole: computeHeartPose(scene.heart, cycleStateAt(tables, 0, flow.flowPeaks)) },
-  });
-  const classify =
-    native ?? ((x: number, y: number, z: number, out: typeof tissue) => classifyHeart(scene.heart, pose, x, y, z, out));
+  const classify = (x: number, y: number, z: number, out: typeof tissue) =>
+    classifyHeart(scene.heart, pose, x, y, z, out);
   for (const depth of [0.12, 0.32, 0.52]) {
     for (let i = -3; i <= 3; i++)
       for (let j = -3; j <= 3; j++) {

@@ -23,7 +23,6 @@ try {
     const version = JSON.parse(readFileSync(join(root, 'node_modules', lib, 'package.json'))).version;
     copyFileSync(join(root, 'node_modules', lib, 'LICENSE'), join(licenses, prefix + '-' + version + '.txt'));
   }
-  copyFileSync(join(root, 'public/anatomy/rodero-mean.json'), join(licenses, 'anatomia-Rodero.json'));
   copyFileSync(join(root, 'LICENSE'), join(folder, 'LICENSE'));
   mkdirSync(dirname(zipPath), {recursive: true});
   execFileSync('/usr/bin/ditto', ['-c', '-k', '--norsrc', '--keepParent', folder, zipPath]);

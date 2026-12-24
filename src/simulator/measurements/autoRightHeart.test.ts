@@ -149,13 +149,13 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
           { ...b, acquisition: sniff },
         ]),
       );
-      const wrongAnatomy = {...acquired,anatomy:'rodero' as const};
-      const tr = {...mkLin('tr-vmax',3.8),modality:'cw' as const,units:'m/s',acquisition:wrongAnatomy};
-      const samePair = [{...a,acquisition:acquired},{...b,acquisition:sniff}];
-      assert.equal(measuredRightAtrialPressure(samePair,wrongAnatomy),null);
-      assert.ok(!deriveCalculations([...samePair,tr]).some(row=>row.id==='rvsp'));
+      const wrongStudy = { ...acquired, sessionEpoch: (acquired.sessionEpoch ?? 0) + 1 };
+      const tr = { ...mkLin('tr-vmax', 3.8), modality: 'cw' as const, units: 'm/s', acquisition: wrongStudy };
+      const samePair = [{ ...a, acquisition: acquired }, { ...b, acquisition: sniff }];
+      assert.equal(measuredRightAtrialPressure(samePair, wrongStudy), null);
+      assert.ok(!deriveCalculations([...samePair, tr]).some((row) => row.id === 'rvsp'));
       for (const other of [
-        { ...sniff, anatomy: 'rodero' as const },
+        { ...sniff, sessionEpoch: (sniff.sessionEpoch ?? 0) + 1 },
         { ...sniff, probe: { ...sniff.probe, u: sniff.probe.u + 1 } },
         { ...sniff, patient: { ...sniff.patient, respiration: 'expiration' as const } },
       ]) {

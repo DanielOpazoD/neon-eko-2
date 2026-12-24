@@ -13,7 +13,6 @@ export const LVOT_GATE_LENGTH_CM = 0.3;
  * independently checks its ventricular blood label to distinguish the subannular
  * station from the rest of the chamber and from surrounding tissue. */
 export function lvotSectionAt(flow: FlowFieldParams, pose: HeartPose, p: Vec3) {
-  if (flow.anatomy?.lvotSection) return flow.anatomy.lvotSection(pose)?.(p.x, p.y, p.z) ?? null;
   const d = flow.avAxis;
   const x = p.x - pose.swingX - flow.avCenter.x,
     y = p.y - flow.avCenter.y,

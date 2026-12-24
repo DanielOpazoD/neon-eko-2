@@ -90,28 +90,6 @@ describe('View recognition & canonical window classification', () => {
     core.dispose();
   });
 
-  it('distinguishes the focused Rodero RV in pulmonary hypertension from the apical outflow views', async () => {
-    const input = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
-    input.settings = { ...input.settings, depthCm: 20, sectorDeg: 80 };
-    const core = new SimulatorCore(loadCaseById('pulmonary-hypertension-rv'), input, {
-      fetchAsset: async path => Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer,
-    });
-    try {
-      await core.roderoReady();
-      for (const viewId of ['rv-focused', 'a5c', 'a3c']) {
-        const preset = core.request({ kind: 'canonicalControl', viewId });
-        assert.ok(preset?.kind === 'canonicalControl');
-        core.setInput({ ...input, probe: preset.control });
-        for (let i = 0; i < 18; i++) {
-          core.step(1 / 15);
-          if (i >= 5) assert.equal(core.lastView?.bestViewId, viewId);
-        }
-      }
-    } finally {
-      core.dispose();
-    }
-  });
-
   it('distinguishes the RV-centred plane in systolic septal hypertrophy from a standard A4C', () => {
     const input = baseInput({ anatomy: 'analytic', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
     input.settings = { ...input.settings, depthCm: 20, sectorDeg: 80 };

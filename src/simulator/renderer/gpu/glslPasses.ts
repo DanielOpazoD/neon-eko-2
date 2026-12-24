@@ -42,7 +42,6 @@ void main() {
  * incidence and slice weights. Inserted as text into both programs, so each compiles exactly the code it did.
  */
 const GLSL_PASS_A_SHARED = /* glsl */ `
-#ifndef VOLUME_HEART
 // Refine only a sample classified as chamber blood by the intrinsic heart.
 void joinMitralHinge(vec3 p, inout Sample s) {
   if (s.structure != S_LV_CAV && s.structure != S_LA_CAV) return;
@@ -72,7 +71,6 @@ void joinMitralHinge(vec3 p, inout Sample s) {
   setSample(s, front ? T_FIBROUS : T_MYO, abs(h) - LV_WALL_BASAL_OVERHANG_CM,
     sg * vec3(slope * dir + tangent * vec2(dir.y, -dir.x), 1.0), vec3(d * MV_R / MVL_R, h), 0.0, front ? S_AM_CURTAIN : S_LA_WALL);
 }
-#endif
 uniform vec4 uTissue[20]; // reflect, specular, attenuation, grain per tissue id
 uniform float uElevK;     // elevation plane: -1 / 0 / +1 (slice-thickness passes)
 
@@ -166,11 +164,6 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     float grazing = max(0.0, 1.0 - incidence);
     float laBoost = uElevK == 0.0 ? LA_WALL_OBLIQUE : 0.0;
-#ifdef VOLUME_HEART
-    if (ctSeptalWeight > 0.0) {
-      laBoost = max(laBoost, CT_SEPTAL_DIFFUSE_GAIN * ctSeptalWeight);
-    }
-#endif
     if (laBoost > 0.0) {
       sigma *= 1.0 + laBoost * grazing * grazing;
     }
@@ -287,13 +280,8 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
   if (isAnteriorLung(pT)) {
     s.tissue = T_LUNG; s.structure = S_LUNG; s.sdf = -1.0; s.n = vec3(0.0, 0.0, 1.0); s.m = pT; s.extra = 0.0;
   } else {
-#ifdef VOLUME_HEART
-    // a heart read from a label volume (decision 353)
-    inHeart = classifyVolumeHeart(pH, s);
-#else
     inHeart = classifyHeart(pH, s);
     if (inHeart) joinMitralHinge(pH - vec3(SWING_X, 0.0, 0.0), s);
-#endif
     if (inHeart && EFFUSION > 0.0 && (s.structure == S_EFFUSION || s.structure == S_PERI)) {
       float wallCap = TH_CHESTWALL * EFFUSION_CHEST_WALL_SHARE;
       vec3 skinN = skinNormal(pT.x, pT.y);
@@ -481,11 +469,8 @@ ${GLSL_PASS_A_ECHO}
   // two-way amplitude loss integrated over the sample's length for every tissue, bone and habitus chest-wall excess included
   float wallExtraDb = (!inHeart && (s.tissue == T_FAT || s.tissue == T_MUSCLE)) ? CHEST_WALL_ATTEN_DB * WINDOW_ATTEN : 0.0;
   float attenNp = ATTEN_NP_PER_DB * (props.z + wallExtraDb + calciumAttenDb(s.extra)) * F_ATTEN * dr;
-  // w: 1 body, 2 cardiac, 3 atrial reservoir/septum (beamMarch heartFlag + 1).
+  // w: 1 body, 2 cardiac (beamMarch heartFlag + 1).
   float region = inHeart ? 2.0 : 1.0;
-#ifdef VOLUME_HEART
-  if (inHeart && ((s.structure >= S_LA_CAV && s.structure <= S_RA_WALL) || s.structure == S_IAS)) region = 3.0;
-#endif
   float echo = lungFlag > 0.5 ? (s.structure == S_LUNG ? lungBoundaryEchoWeight(pT, recess) : 1.0) : sigma;
   outA = vec4(echo, attenNp, lungFlag, region);
   outB = vec4(float(s.structure) / 255.0, float(s.tissue) / 255.0, s.extra, float(s.segment) / 255.0);
@@ -493,9 +478,7 @@ ${GLSL_PASS_A_ECHO}
   float wallMotion = 0.0;
   if (s.structure >= S_LV_SEPT && s.structure <= S_LV_APEX) {
     vec3 reference = s.m;
-#ifndef VOLUME_HEART
     reference.z += LV_LEN; // analytic myocardial material is measured from the apex
-#endif
     wallMotion = dot(pH - reference, dirH);
   }
   outD = vec4(zr1, zi1, wallMotion, 0.0);
@@ -525,8 +508,8 @@ ${GLSL_PASS_A_ECHO}
   // out-of-plane walls (smoothstep(0.5, 0.68, |n · nrm|)), tag outSide.w so Pass B suppresses each pair strictly
   // without cross-coupling:
   //   sideTag = 2.0: S_AO_ROOT vessel wall -> consumed by S_AO_ROOT / S_LVOT / S_LAA
-  //   sideTag = 3.0 (#ifndef VOLUME_HEART): S_LA_WALL myocardium -> consumed by S_LA_CAV / S_LAA
-  //   sideTag = 4.0 (#ifndef VOLUME_HEART): S_RA_WALL myocardium -> consumed by S_RA_CAV
+  //   sideTag = 3.0: S_LA_WALL myocardium -> consumed by S_LA_CAV / S_LAA
+  //   sideTag = 4.0: S_RA_WALL myocardium -> consumed by S_RA_CAV
   //   sideTag = 5.0: S_ASC_AO vessel wall -> consumed by S_ASC_AO
   float detached = 0.0;
   float sideTag = inHeart ? 2.0 : 1.0;
@@ -542,16 +525,13 @@ ${GLSL_PASS_A_ECHO}
   } else if (inHeart && s.structure == S_ASC_AO && s.tissue == T_VESSEL) {
     detached = smoothstep(0.5, 0.68, abs(dot(s.n, nrm)));
     sideTag = 5.0;
-  }
-#ifndef VOLUME_HEART
-  else if (inHeart && s.structure == S_LA_WALL && s.tissue == T_MYO) {
+  } else if (inHeart && s.structure == S_LA_WALL && s.tissue == T_MYO) {
     detached = smoothstep(0.5, 0.68, abs(dot(s.n, nrm)));
     sideTag = 3.0;
   } else if (inHeart && s.structure == S_RA_WALL && s.tissue == T_MYO) {
     detached = smoothstep(0.5, 0.68, abs(dot(s.n, nrm)));
     sideTag = 4.0;
   }
-#endif
   outSide = vec4(sigma, specular, -detached, sideTag);
 }
 `;

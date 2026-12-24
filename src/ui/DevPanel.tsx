@@ -3,13 +3,11 @@ import { useShallow } from 'zustand/shallow';
 import { modePolicy } from '@/app/modePolicy';
 import { formatClinical } from '@/clinical/reference-values';
 import {
-  ANATOMY_CHOICES,
   IMAGE_FORMATION_CHOICES,
   RENDERER_BACKEND_CHOICES,
   type ImageFormationChoice,
   type RendererBackendChoice,
 } from '@/simulator/core/protocol';
-import { ANATOMY_LABELS } from './anatomyLabels';
 
 const BACKEND_TITLES: Record<RendererBackendChoice, string> = {
   atlas: 'Caché de pose idéntica sobre la GPU (o la CPU si no hay WebGL2)',
@@ -33,8 +31,6 @@ export function DevPanel() {
       probe: st.probe,
       rendererBackend: st.rendererBackend,
       setBackend: st.setBackend,
-      anatomy: st.anatomy,
-      setAnatomy: st.setAnatomy,
       imageFormation: st.imageFormation,
       setImageFormation: st.setImageFormation,
       truth: st.truth,
@@ -123,21 +119,6 @@ export function DevPanel() {
     : [];
   return (
     <div className="dev" role="region" aria-label="Panel de desarrollador">
-      {/* the experimental choices first, where they are seen without scrolling (decision 357) */}
-      <h4>Anatomía</h4>
-      <div className="row">
-        {ANATOMY_CHOICES.map((a) => (
-          <button
-            key={a}
-            className={s.anatomy === a ? 'active' : ''}
-            aria-pressed={s.anatomy === a}
-            onClick={() => s.setAnatomy(a)}
-            data-tip={ANATOMY_LABELS[a].tip}
-          >
-            {ANATOMY_LABELS[a].panel}
-          </button>
-        ))}
-      </div>
       <h4>Imagen</h4>
       <div className="row">
         {IMAGE_FORMATION_CHOICES.map((f) => (

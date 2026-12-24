@@ -103,7 +103,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       anatomicalMmode: i.anatomicalMmode ? { ...i.anatomicalMmode } : { ...DEFAULT_ANATOMICAL_MMODE },
       quality: i.quality,
       rendererBackend: i.rendererBackend,
-      anatomy: i.anatomy ?? 'analytic',
+      anatomy: 'analytic',
       imageFormation: i.imageFormation ?? 'lattice',
       // a frozen cine cannot be restored: the frame is replayed live at the report's probe and console
       frozen: false,

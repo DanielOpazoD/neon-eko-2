@@ -133,61 +133,6 @@ describe('Ronda 58 — Clinical Measurements & Doppler Accuracy / Physical Fixes
     );
   });
 
-  it('P0-3: mitralCwCursor and trCursorInPlane query flow.anatomy.classifier when present (Rodero CT)', () => {
-    const c = loadCaseById('mitral-stenosis-severe');
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
-    const core = new SimulatorCore(c, {
-      ...baseInput(),
-      probe: ctrl,
-      modality: '2d',
-      quality: 'low',
-      rendererBackend: 'procedural',
-    });
-    try {
-      core.step(0.032);
-      const frame = (core as unknown as { cine: { select: (o: number) => CineFrame | null } }).cine.select(0)!;
-      assert.ok(frame, 'Expected a rendered CineFrame');
-      let mvCalls = 0;
-      let trCalls = 0;
-      const mvFrame: CineFrame = {
-        ...frame,
-        flow: {
-          ...frame.flow,
-          anatomy: {
-            classifier: () => (_x: number, _y: number, _z: number, out: { tissue: number; structure: number }) => {
-              mvCalls++;
-              out.tissue = Tissue.Blood;
-              out.structure = Structure.LvCavity;
-              return true;
-            },
-          } as unknown as CineFrame['flow']['anatomy'],
-        },
-      };
-      mitralCwCursor(mvFrame);
-      assert.ok(mvCalls > 20, `mitralCwCursor must use flow.anatomy.classifier (calls=${mvCalls})`);
-
-      const trFrame: CineFrame = {
-        ...frame,
-        flow: {
-          ...frame.flow,
-          anatomy: {
-            classifier: () => (_x: number, _y: number, _z: number, out: { tissue: number; structure: number }) => {
-              trCalls++;
-              out.tissue = Tissue.Blood;
-              out.structure = Structure.RaCavity;
-              return true;
-            },
-          } as unknown as CineFrame['flow']['anatomy'],
-        },
-      };
-      trCursorInPlane(trFrame);
-      assert.ok(trCalls > 20, `trCursorInPlane must use flow.anatomy.classifier (calls=${trCalls})`);
-    } finally {
-      core.dispose();
-    }
-  });
-
   it('P0-5: diastolicArCwCursorFromCine aligns directly to the diastolic AR jet in severe AR and falls back in normal', () => {
     for (const caseId of ['aortic-regurgitation-severe', 'normal-excellent-window'] as const) {
       const c = loadCaseById(caseId);

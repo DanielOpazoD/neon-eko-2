@@ -50,37 +50,17 @@ export function buildCoreScene(
   input: SimInput,
   physics: ScenePhysics,
   experimental: ExperimentalLoaders,
-  activeHeart: HeartModel,
-  activeTables: BeatTables,
 ): Scene {
-  const rodero = experimental.roderoHeart(input.anatomy, activeHeart, activeTables, thorax);
   const cole = experimental.coleImage(input.imageFormation);
-  const native = rodero?.heart === heart ? rodero : null;
-  const movedDiaphragm = diaphragmAtRvScale(native?.diaphragm ?? thorax.diaphragmMap, heartPose.rvScale);
-  const baseThorax = movedDiaphragm === thorax.diaphragmMap ? thorax : { ...thorax, diaphragmMap: movedDiaphragm };
+  const movedDiaphragm = diaphragmAtRvScale(thorax.diaphragmMap, heartPose.rvScale);
   const activeThorax =
-    native && baseThorax.laDilationColumnShiftCm > 0
-      ? {
-          ...baseThorax,
-          columnShiftCm: baseThorax.columnShiftCm + baseThorax.laDilationColumnShiftCm,
-          laDilationColumnShiftCm: 0,
-        }
-      : baseThorax;
+    movedDiaphragm === thorax.diaphragmMap ? thorax : { ...thorax, diaphragmMap: movedDiaphragm };
   return {
-    heart: native?.vh.referenceHeart ?? heart,
+    heart,
     heartPose,
     thorax: thoraxAtTime(activeThorax, input.patient.respiration, timeS),
     physics,
     ...(cole ? { imageFormation: cole.COLE_FORMATION, scatterGpu: cole.COLE_GPU } : {}),
-    ...(native
-      ? {
-          heartClassifier: native.vh.classifier({
-            apparatus: heartPose,
-            motion: { pose: heartPose, endDiastole: native.endDiastole },
-          }),
-          heartVolumeGpu: native.gpu,
-        }
-      : {}),
   };
 }
 

@@ -10,7 +10,7 @@ import type { DeferredDopplerRequest } from '@/simulator/renderer/gpu/deferredDo
 import type { Webgl2Renderer } from '@/simulator/renderer/gpu/webgl2Renderer';
 import { encodeTransmission } from '@/simulator/renderer/transmissionCode';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
-import { controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { colorSignalPowerGain } from './acousticOutputModes';
 import { colorAcquisitionKey, colorCpuAcquisitionKey, stripAcquisitionKey } from './acquisitionKeys';
 import { baseInput } from './baseInput';
@@ -39,7 +39,7 @@ function apical(
   probeSettings: { frequencyMHz?: number; harmonics?: boolean } = {},
 ): SimInput {
   const models = buildCaseModels(caseDef, baseInput().patient);
-  const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+  const probe = canonicalControl(getViewTarget('a4c'), models.heart, models.thorax);
   const inp = baseInput({ modality, probe, ...(modality === 'cmm' ? { display: { width: 128, height: 256 } } : {}) });
   const settings = { ...inp.settings, ...probeSettings };
   if (powerDb === undefined) delete settings.powerDb;

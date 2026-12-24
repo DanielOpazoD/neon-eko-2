@@ -50,7 +50,7 @@ import {
   paintMmodeStripColumn,
   renderSpectralStripRgba,
 } from './strip/stripPainter';
-import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
 import { buildFlowParams, type FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
 import { cavalVenousVelocityMps } from '@/simulator/doppler/flow-primitives/systemicVeins';
@@ -348,7 +348,7 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
       const inp = baseInput({ modality: 'cmm', display: { width: 128, height: 256 } });
       const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp);
       try {
-        const probe = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+        const probe = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
         const { strips } = core as unknown as CmmInternals;
         // Compare both estimators at all requested phases, independent of the machine's line-tracing speed.
         const advance = strips.advance.bind(strips);
@@ -717,26 +717,6 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
     );
   });
 
-  it('starts a new strip acquisition when the heart changes (its ray caches know nothing of the anatomy)', () => {
-    // the experimental volume never arrives here: the change of anatomy alone must start over
-    const core = new SimulatorCore(loadCaseById('aortic-stenosis-severe'), baseInput({ modality: 'cw' }), {
-      fetchAsset: () => new Promise(() => {}),
-    });
-    try {
-      let out = null;
-      for (let i = 0; i < 6; i++) out = core.step(1 / 30) ?? out;
-      assert.ok(out && out.strip.kind === 'spectral');
-      const analytic = out.strip.acquisitionId;
-      core.setInput(baseInput({ modality: 'cw', anatomy: 'rodero' }));
-      let rodero = null;
-      for (let i = 0; i < 3; i++) rodero = core.step(1 / 30) ?? rodero;
-      assert.ok(rodero);
-      assert.notEqual(rodero.strip.acquisitionId, analytic, 'a CW strip of the other heart kept going');
-    } finally {
-      core.dispose();
-    }
-  });
-
   it('applies spectral.reject immediately live and frozen without resetting strip acquisitionId', () => {
     const caseDef = loadCaseById('normal-excellent-window');
     const core = new SimulatorCore(
@@ -744,12 +724,7 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
       baseInput({ modality: 'pw', spectral: { ...DEFAULT_SPECTRAL, gainDb: 14, reject: 0 } }),
     );
     try {
-      const a4cPose = controlThroughCrux(
-        getViewTarget('a4c'),
-        core.models.heart,
-        core.models.thorax,
-        null,
-      );
+      const a4cPose = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
       const pwLive = baseInput({
         modality: 'pw',
         probe: a4cPose,
@@ -802,7 +777,7 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
     const caseDef = loadCaseById('normal-excellent-window');
     const core = new SimulatorCore(caseDef, baseInput({ modality: 'pw' }));
     try {
-      const a4cPose = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      const a4cPose = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
       const pwLive = baseInput({ modality: 'pw', probe: a4cPose, gateDepthCm: 8.5, spectral: { ...DEFAULT_SPECTRAL } });
       core.setInput(pwLive);
       let out = null;
@@ -853,12 +828,7 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
     const caseDef = loadCaseById('aortic-stenosis-severe');
     const core = new SimulatorCore(caseDef, baseInput({ modality: 'cw' }));
     try {
-      const a5cPose = controlThroughCrux(
-        getViewTarget('a5c'),
-        core.models.heart,
-        core.models.thorax,
-        null,
-      );
+      const a5cPose = canonicalControl(getViewTarget('a5c'), core.models.heart, core.models.thorax);
       const beam = beamFrameFromPose(poseFromControl(core.models.thorax, a5cPose), 1);
       const hf = core.models.heart.frame;
       const av = buildFlowParams(
@@ -953,7 +923,7 @@ describe('Walking the spectral cursor and gate', () => {
     const caseDef = loadCaseById('normal-excellent-window');
     const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
     try {
-      const a4c = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      const a4c = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
       core.setInput(baseInput({ modality: '2d', probe: a4c }));
       for (let i = 0; i < 18; i++) core.step(0.05);
       const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
@@ -1041,7 +1011,7 @@ describe('Walking the M-mode cursor', () => {
     const caseDef = loadCaseById('normal-excellent-window');
     const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
     try {
-      const plax = controlThroughCrux(getViewTarget('plax'), core.models.heart, core.models.thorax, null);
+      const plax = canonicalControl(getViewTarget('plax'), core.models.heart, core.models.thorax);
       for (const modality of ['m-mode', 'cmm'] as const) {
         let inp = baseInput({ modality, probe: plax, cursorThetaRad: -0.12 });
         core.setInput(inp);
@@ -1094,7 +1064,7 @@ describe('Walking the colour M-mode cursor after an invert step', () => {
     const caseDef = loadCaseById('normal-excellent-window');
     const core = new SimulatorCore(caseDef, baseInput({ modality: '2d' }));
     try {
-      const a4c = controlThroughCrux(getViewTarget('a4c'), core.models.heart, core.models.thorax, null);
+      const a4c = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
       let inp = baseInput({ modality: 'cmm', probe: a4c });
       core.setInput(inp);
       let out: SimOutput | null = null;
@@ -1315,12 +1285,7 @@ describe('Spectral strips in free breathing', () => {
     });
     const core = new SimulatorCore(caseDef, inp);
     try {
-      const probe = controlThroughCrux(
-        getViewTarget('a4c'),
-        core.models.heart,
-        core.models.thorax,
-        null,
-      );
+      const probe = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
       core.setInput({ ...inp, probe });
       const internals = core as unknown as {
         stripCtx(): StripCtx;
@@ -1363,12 +1328,7 @@ describe('Spectral strips in free breathing', () => {
       try {
         // The apical window slid 1.5 cm laterally: its ray clears the lingula in expiration and meets it under the chest
         // wall from about half-way into inspiration (0.85 s into the breath), in the 2D along the cursor as in Doppler.
-        const a4c = controlThroughCrux(
-          getViewTarget('a4c'),
-          core.models.heart,
-          core.models.thorax,
-          null,
-        );
+        const a4c = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
         core.setInput({ ...inp, probe: { ...a4c, u: a4c.u + 1.5 } });
         // whether each 2D frame shows lung at the gate on both lines either side of the cursor (θ = 0); null if they differ
         const frames: Array<{ t: number; lung: boolean | null }> = [];

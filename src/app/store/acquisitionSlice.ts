@@ -612,7 +612,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // Entering PW from an untouched analytic A5C (LVOT) or PSAX-AV (RVOT) preset aligns the beam
       // within <20° ASE on demand; exiting PW (except A5C PW -> CW) restores the clean 2D pose.
       let pwAlignCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
-      if (s.mode !== 'exam' && s.anatomy !== 'ct4d' && s.pwAlignPreset) {
+      if (s.mode !== 'exam' && s.pwAlignPreset) {
         const pw = s.pwAlignPreset;
         const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
         if (
@@ -669,7 +669,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         m === 'cw' &&
         s.modality !== 'cw' &&
         s.mode !== 'exam' &&
-        s.anatomy !== 'ct4d' &&
         s.a5cFramedPreset
       ) {
         const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
@@ -695,7 +694,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // Preserving `preferredValve` across CW -> 2D -> CW guarantees any saved CW cursor always lands
       // back on the exact probe pose it was captured on.
       let trCwCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
-      if (s.mode !== 'exam' && s.anatomy !== 'ct4d' && s.trCwPreset) {
+      if (s.mode !== 'exam' && s.trCwPreset) {
         const tr = s.trCwPreset;
         const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
         const wantTr =
@@ -794,7 +793,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               now.frozen ||
               now.cursorCustom ||
               now.mode === 'exam' ||
-              now.anatomy === 'ct4d' ||
               !curPw ||
               curPw.viewId !== req.viewId ||
               curPw.active
@@ -840,7 +838,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     const memory = { ...s.spectralByMode };
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
-    set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: a.anatomy ?? s.anatomy,
+    set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: 'analytic',
       probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
       color: a.color, spectral: a.spectral,
       spectralByMode: memory,
@@ -968,7 +966,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       const half = Math.max(0, sectorRad / 2 - 0.04);
       const clampTh = (th: number) => Math.max(-half, Math.min(half, th));
       const clampDp = (r: number) => Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), r));
-      const tr = s.anatomy !== 'ct4d' && s.trCwPreset?.viewId === 'a4c' ? s.trCwPreset : null;
+      const tr = s.trCwPreset?.viewId === 'a4c' ? s.trCwPreset : null;
       const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
       const canAlignProbe =
         !s.frozen &&
@@ -1125,23 +1123,19 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const frameA5cFor2d =
           viewId === 'a5c' &&
           !opts?.aorticOutflow &&
-          s.anatomy !== 'ct4d' &&
           s.modality !== 'cw';
         const useA5cCwAligned =
           viewId === 'a5c' &&
           !opts?.aorticOutflow &&
-          s.anatomy !== 'ct4d' &&
           s.modality === 'cw' &&
           Boolean(cwOutflow);
         const useTrCwAligned =
           (viewId === 'a4c' || viewId === 'rv-focused') &&
-          s.anatomy !== 'ct4d' &&
           s.modality === 'cw' &&
           Boolean(trCw) &&
           (viewId === 'rv-focused' || defaultA4cCwValveForCase(s.caseId) === 'tricuspid');
         const usePwAligned =
           (viewId === 'a5c' || viewId === 'psax-av') &&
-          s.anatomy !== 'ct4d' &&
           s.modality === 'pw' &&
           Boolean(pwAligned);
         const framedA5cPose = frameA5cFor2d ? nudgedControl(canonical, -4.25, 0) : baseTo;
@@ -1153,7 +1147,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           ? { framed: framedA5cPose, outflow: cwOutflow ?? canonical }
           : null;
         const trCwPreset =
-          (viewId === 'a4c' || viewId === 'rv-focused') && s.anatomy !== 'ct4d' && trCw
+          (viewId === 'a4c' || viewId === 'rv-focused') && trCw
             ? {
                 viewId: viewId as 'a4c' | 'rv-focused',
                 base: baseTo,
@@ -1164,7 +1158,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               }
             : null;
         const pwAlignPreset =
-          (viewId === 'a5c' || viewId === 'psax-av') && !opts?.aorticOutflow && s.anatomy !== 'ct4d'
+          (viewId === 'a5c' || viewId === 'psax-av') && !opts?.aorticOutflow
             ? {
                 viewId: viewId as 'a5c' | 'psax-av',
                 base: viewId === 'a5c' ? framedA5cPose : baseTo,
@@ -1313,11 +1307,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (token !== currentPresetToken() || get().mode === 'exam') return null;
         const measure = get().activeMeasurementId;
         const focus = measure && ['mr-vena-contracta', 'mr-pisa-radius', 'mr-vmax', 'mr-vti'].includes(measure) ? 'mr' : undefined;
-        const needA5cCw = viewId === 'a5c' && !opts?.aorticOutflow && get().anatomy !== 'ct4d';
+        const needA5cCw = viewId === 'a5c' && !opts?.aorticOutflow;
         const needDirectPwAlign =
           (viewId === 'a5c' || viewId === 'psax-av') &&
           !opts?.aorticOutflow &&
-          get().anatomy !== 'ct4d' &&
           get().modality === 'pw';
         if (!needA5cCw && !needDirectPwAlign) {
           return frameBus
@@ -1349,7 +1342,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const { base: res, cw, pw } = pair;
         const cwControl = cw && cw.kind === 'canonicalControl' ? clampProbe(cw.control) : undefined;
         const trCwTarget: TrCwTarget | undefined =
-          res && res.kind === 'canonicalControl' && res.trCw && get().anatomy !== 'ct4d'
+          res && res.kind === 'canonicalControl' && res.trCw
             ? {
                 control: clampProbe(res.trCw.control),
                 cursorThetaRad: res.trCw.cursorThetaRad,
@@ -1372,8 +1365,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             afterBegin.modality === 'pw' &&
             !afterBegin.frozen &&
             !afterBegin.cursorCustom &&
-            afterBegin.mode !== 'exam' &&
-            afterBegin.anatomy !== 'ct4d'
+            afterBegin.mode !== 'exam'
           ) {
             const epoch = afterBegin.sessionEpoch;
             const focusPw = curPw.viewId === 'a5c' ? ('lvot-pw-intercostal' as const) : ('rvot-pw' as const);
@@ -1390,7 +1382,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                     now.frozen ||
                     now.cursorCustom ||
                     now.mode === 'exam' ||
-                    now.anatomy === 'ct4d' ||
                     !p ||
                     p.viewId !== curPw.viewId ||
                     p.active

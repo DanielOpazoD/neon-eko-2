@@ -8,7 +8,7 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, poseFromControl, type ProbeControl } from '@/simulator/probe/pose';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
-import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { BMODE_IMAGE_PRESETS } from '@/ui/console/imagePresets';
 import { ProceduralSliceRenderer } from '../procedural/sliceRenderer';
 import { scenePhysicsFor } from '../scenePhysics';
@@ -454,7 +454,7 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
 
   for (const view of ['a4c', 'plax'] as const) {
     it(`${view}: one press from −12 or +8 dB gives dark cavities and CAMUS-range walls, and a second press keeps it`, () => {
-      const probe = controlThroughCrux(getViewTarget(view), models.heart, models.thorax, null);
+      const probe = canonicalControl(getViewTarget(view), models.heart, models.thorax);
       const results: AutoOptResult[] = [];
       for (const g0 of [-12, 8]) {
         const inp = baseInput({ probe });
@@ -521,7 +521,7 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
   });
 
   it('suprasternal arch: almost no heart in the sector, one press keeps the gain and TGC', () => {
-    const probe = controlThroughCrux(getViewTarget('suprasternal-arch'), models.heart, models.thorax, null);
+    const probe = canonicalControl(getViewTarget('suprasternal-arch'), models.heart, models.thorax);
     const inp = baseInput({ probe });
     const core = new SimulatorCore(caseDef, inp);
     const rr = core.models.tables.rrS;
@@ -532,7 +532,7 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
   });
 
   it('a4c: Auto-Opt pressed right after switching grayMap or DR (while frozen) lands on the active map target', () => {
-    const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+    const probe = canonicalControl(getViewTarget('a4c'), models.heart, models.thorax);
     for (const [label, patch] of [
       ['clinical -> linear', { grayMap: 'linear' as const }],
       ['clinical -> vivid', { grayMap: 'vivid' as const }],
@@ -566,7 +566,7 @@ describe('Auto-Opt on the rendered normal heart (low tier)', () => {
   });
 
   it('a4c: Auto-Opt under narrow DR and steep grey maps avoids systolic under-gain and over-gain across the beat', () => {
-    const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+    const probe = canonicalControl(getViewTarget('a4c'), models.heart, models.thorax);
     const endo = BMODE_IMAGE_PRESETS.find((p) => p.id === 'endocardium')!.patch;
     for (const [label, patch] of [
       ['DR 30 clinical', { dynamicRangeDb: 30 }],
@@ -743,7 +743,7 @@ describe('Auto-Opt clipping recovery (0/255) and unvoted TGC clamping', () => {
   it('recovers in one press from extreme low and high gain under narrow DR 30 without false floor-clip capping', () => {
     const caseDef = loadCaseById('normal-excellent-window');
     const models = buildCaseModels(caseDef, REST_PATIENT);
-    const probe = controlThroughCrux(getViewTarget('a4c'), models.heart, models.thorax, null);
+    const probe = canonicalControl(getViewTarget('a4c'), models.heart, models.thorax);
     for (const g0 of [-30, -20, 20] as const) {
       const inp = baseInput({ probe });
       inp.settings = { ...inp.settings, dynamicRangeDb: 30, gainDb: g0 };

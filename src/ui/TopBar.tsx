@@ -1,16 +1,14 @@
 import { useState } from 'react';
-import { isClassModeOn, nextClassModeUi, useHudStore, useSimStore } from '@/app/store';
+import { isClassModeOn, nextClassModeUi, useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
 import { exportCaseTag, modePolicy, type ProductMode } from '@/app/modePolicy';
 import { exportDisplayPng, recordDisplayClip } from '@/app/exportImage';
-import { ANATOMY_LABELS } from './anatomyLabels';
 import { CaseQuickMenu } from './CaseQuickMenu';
 import { aiReportBlockCount } from '@/simulator/ai/aiReportTypes';
 import { modeSwitchPrompt } from './caseCatalogHelpers';
 import { Segmented } from './controls';
 import { IconMenu, IconMoon, IconPencil, IconPresent, IconReport, IconSun } from './icons';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
-import { ANATOMY_CHOICES, ANATOMY_LOAD_FAILED, type AnatomyChoice } from '@/simulator/core/protocol';
 
 /**
  * Minimal top bar:
@@ -22,13 +20,11 @@ import { ANATOMY_CHOICES, ANATOMY_LOAD_FAILED, type AnatomyChoice } from '@/simu
 export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
   const s = useSimStore(
     useShallow((st) => ({
-      anatomy: st.anatomy,
       mode: st.mode,
       measurementsCount: st.measurements.length,
       capturesCount: st.captures.length,
       motionCount: st.wallMotionReadings.length,
       aiBlocksCount: st.mode === 'exam' ? 0 : aiReportBlockCount(st.aiReport),
-      setAnatomy: st.setAnatomy,
       setUi: st.setUi,
       screen: st.ui.screen,
       roomMode: st.ui.roomMode,
@@ -41,13 +37,6 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
   const classMode = isClassModeOn({ minimal: s.minimal, roomMode: s.roomMode });
   const policy = modePolicy(s.mode);
   const studyItems = s.measurementsCount + s.capturesCount + s.motionCount + s.aiBlocksCount;
-  const anatomyStat = useHudStore((h) => String(h.hud?.stats?.['anatomy'] ?? ''));
-  const anatomyLoading = anatomyStat.includes('cargando');
-  const anatomyError = anatomyStat.startsWith(ANATOMY_LOAD_FAILED);
-  // First-class minimalist anatomy selector outside devMode (Analítica | TC 4D); locked in Exam mode.
-  // Legacy Rodero stays available when Dev Mode is active.
-  const visibleAnatomies: readonly AnatomyChoice[] =
-    policy.devToolsAllowed && s.devMode ? ANATOMY_CHOICES : (['analytic', 'ct4d'] as const);
 
   return (
     <div className="topbar" role="banner">
@@ -75,33 +64,6 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
       <div className="topbar-center">
         <CaseQuickMenu surface="light" />
       </div>
-      {isSim && s.mode !== 'exam' && (
-        <div className="tool-seg" role="group" aria-label="Anatomía">
-          {visibleAnatomies.map((a) => {
-            const active = s.anatomy === a;
-            const suffix = active && a !== 'analytic' && anatomyLoading ? '…' : active && anatomyError ? ' !' : '';
-            const tip =
-              active && anatomyError
-                ? anatomyStat
-                : active && a === 'ct4d' && anatomyStat && !anatomyLoading
-                  ? `${anatomyStat} — ${ANATOMY_LABELS[a].tip}`
-                  : ANATOMY_LABELS[a].tip;
-            return (
-              <button
-                key={a}
-                type="button"
-                className={active ? 'active' : ''}
-                aria-pressed={active}
-                onClick={() => s.setAnatomy(a)}
-                data-tip={tip}
-              >
-                {ANATOMY_LABELS[a].short}
-                {suffix}
-              </button>
-            );
-          })}
-        </div>
-      )}
       {isSim && policy.devToolsAllowed && s.devMode && (
         <button
           className={`notes-btn${s.reviewMode ? ' active' : ''}`}

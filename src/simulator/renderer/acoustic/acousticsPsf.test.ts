@@ -1,8 +1,4 @@
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
-import { v3 } from '@/core/vec3';
-import { loadRoderoVolume } from '@/simulator/anatomy/roderoAsset';
-import { volumeHeart } from '@/simulator/anatomy/volumeHeart';
 import assert from 'node:assert/strict';
 import { classifyThorax, DIAPHRAGM_MAP_N, leftLungBorderX, leftPosteriorPleuralRecess, rightLungBorderX } from '@/simulator/anatomy/thoraxModel';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
@@ -65,7 +61,7 @@ import { scenePhysicsFor } from '../scenePhysics';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { baseInput } from '@/simulator/core/baseInput';
 import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
-import { canonicalControl, controlThroughCrux, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { applyConsole, createConsoleState, NO_ARTIFACTS } from '../postprocess/consolePipeline';
 
 const SPEC: PolarFrameSpec = {
@@ -215,56 +211,6 @@ test('A2C at −4° keeps the short posterior leaflet above the local blood echo
   }
 });
 
-test('the calcified anterior mitral insertion stays visible in the registered oblique Rodero A2C beam', async () => {
-  const patientCase = loadCaseById('mitral-stenosis-severe');
-  const { heart, thorax, tables } = buildCaseModels(patientCase, REST_PATIENT);
-  const settings = { ...DEFAULT_ACQUISITION, depthCm: 20, sectorDeg: 80 };
-  const spec = polarSpecFor(settings, 'high');
-  const endDiastole = computeHeartPose(heart, cycleStateAt(tables, 0));
-  const native = await loadRoderoVolume(async path =>
-    Uint8Array.from(await readFile(new URL('../../../../public/' + path, import.meta.url))).buffer);
-  const volume = volumeHeart(native, heart, endDiastole);
-  const control = controlThroughCrux(getViewTarget('a2c'), heart, thorax, v3(...volume.crux()), volume);
-  const beam = beamFrameFromPose(poseFromControl(thorax, nudgedControl(control, 4, 0)), 1);
-  const phase = 0.6685571528453611; // Frame 46 of the registered A2C sweep.
-  const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
-  const classifier = volume.classifier({ apparatus: pose, motion: { pose, endDiastole } });
-  const frame = allocPolarFrame(spec);
-  new ProceduralSliceRenderer().render({
-    heart, thorax, heartPose: pose, heartClassifier: classifier, physics: scenePhysicsFor(patientCase, settings),
-  }, beam, spec, phase, frame);
-
-  const atrialBlood: number[] = [];
-  for (let line = 77; line <= 83; line++) {
-    for (let range = 184; range <= 202; range++) {
-      const index = line * spec.samples + range;
-      if (frame.structure[index] === Structure.LaCavity) atrialBlood.push(frame.amplitude[index]!);
-    }
-  }
-  assert.ok(atrialBlood.length > 80);
-  atrialBlood.sort((a, b) => a - b);
-  const reference = atrialBlood[Math.floor(atrialBlood.length / 2)]!;
-  // Adjacent range gates hit the basal anterior leaflet and then its native ring. The cycle model's A
-  // crest and the early annular recoil now held at atrial onset leave the end-diastolic annulus this
-  // volume is fitted to 1 % of its excursion more apical, which moves the fit (its crux by 1 mm). Beam
-  // 80's pair, leaflet then ring before, now reads the leaflet twice (31 and 40 times blood), so the
-  // junction is checked on beams 79 and 81, where it also lay before, and beam 80 must stay as bright.
-  for (const [line, range] of [[79, 184], [81, 183]] as const) {
-    const index = line * spec.samples + range;
-    assert.equal(frame.structure[index], Structure.MitralAnterior);
-    assert.equal(frame.structure[index + 1], Structure.MitralAnnulus);
-    for (const echo of [frame.amplitude[index]!, frame.amplitude[index + 1]!]) {
-      assert.ok(echo > 22 * reference, `weak mitral insertion on beam ${line}: ${echo / reference} times blood`);
-    }
-  }
-  const between = 80 * spec.samples + 184;
-  assert.equal(frame.structure[between], Structure.MitralAnterior);
-  const next = frame.structure[between + 1];
-  assert.ok(next === Structure.MitralAnterior || next === Structure.MitralAnnulus, `beam 80 leaves the apparatus: ${next}`);
-  for (const echo of [frame.amplitude[between]!, frame.amplitude[between + 1]!])
-    assert.ok(echo > 22 * reference, `weak mitral insertion on beam 80: ${echo / reference} times blood`);
-});
-
 test('chest-wall haze falls with delay and harmonic reception while retaining a deep echo', () => {
   for (const wall of [1.2, 2.6, 4.3]) {
     assert.equal(chestWallDiffuseHaze(wall, wall, 0), CLUTTER_HAZE);
@@ -314,11 +260,9 @@ test('only LV blood behind a contiguous moving wall receives its delayed echo', 
   const heartPose = computeHeartPose(heart, cycleStateAt(tables, 0));
   const physics = { ...scenePhysicsFor(c, DEFAULT_ACQUISITION), clutterLevel: 0.8 };
   const renderer = new ProceduralSliceRenderer();
-  // A planar myocardial slab in reference coordinates. An optional intervening
-  // layer breaks the path. Compare only far enough into blood to exclude the axial PSF.
   function acquisition(travelCm: number, interrupted: boolean) {
     const out = allocPolarFrame(spec);
-    const heartClassifier = (x: number, y: number, z: number, q: ReturnType<typeof makeSample>) => {
+    const testHeartClassifier = (x: number, y: number, z: number, q: ReturnType<typeof makeSample>) => {
       const r = (x - origin.x) * forward[0]! + (y - origin.y) * forward[1]! + (z - origin.z) * forward[2]!;
       const wall = r >= 3 && r <= 4;
       q.tissue = wall ? Tissue.Myocardium : Tissue.Blood;
@@ -338,7 +282,7 @@ test('only LV blood behind a contiguous moving wall receives its delayed echo', 
       q.membraneCm = 0;
       return true;
     };
-    renderer.render({ heart, thorax, heartPose, physics, heartClassifier }, beam, spec, 0, out);
+    renderer.render({ heart, thorax, heartPose, physics, testHeartClassifier }, beam, spec, 0, out);
     return out;
   }
   const change = (interrupted: boolean) => {
@@ -346,7 +290,7 @@ test('only LV blood behind a contiguous moving wall receives its delayed echo', 
     const moved = acquisition(0.01, interrupted);
     let sum = 0, count = 0;
     for (let line = 6; line < 19; line++) {
-      for (let sample = 83; sample <= 93; sample++) { // 5.2–5.8 cm
+      for (let sample = 83; sample <= 93; sample++) {
         const i = line * spec.samples + sample;
         if (fixed.structure[i] !== Structure.LvCavity) continue;
         sum += Math.abs(fixed.amplitude[i]! - moved.amplitude[i]!);

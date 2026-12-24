@@ -63,7 +63,6 @@ const pwLvotCache: {
   heart: HeartModel | null;
   tables: BeatTables | null;
   flow: FlowFieldParams | null;
-  hasCt: boolean;
   hx0: number;
   hy0: number;
   hz0: number;
@@ -72,7 +71,6 @@ const pwLvotCache: {
   heart: null,
   tables: null,
   flow: null,
-  hasCt: false,
   hx0: Number.NaN,
   hy0: Number.NaN,
   hz0: Number.NaN,
@@ -81,7 +79,6 @@ const pwLvotCache: {
 
 function isPwGateInLvotAtMidEjection(
   ctx: StripCtx,
-  hasCt: boolean,
   hx0: number,
   hy0: number,
   hz0: number,
@@ -90,7 +87,6 @@ function isPwGateInLvotAtMidEjection(
     pwLvotCache.heart === ctx.heart &&
     pwLvotCache.tables === ctx.tables &&
     pwLvotCache.flow === ctx.flow &&
-    pwLvotCache.hasCt === hasCt &&
     pwLvotCache.hx0 === hx0 &&
     pwLvotCache.hy0 === hy0 &&
     pwLvotCache.hz0 === hz0
@@ -104,22 +100,7 @@ function isPwGateInLvotAtMidEjection(
     ctx.heart,
     cycleStateAt(ctx.tables, midEjPhase, ctx.flow.flowPeaks),
   );
-  const ct =
-    hasCt && ctx.flow.anatomy?.classifier
-      ? ctx.flow.anatomy.classifier({
-          apparatus: midEjPose,
-          motion: {
-            pose: midEjPose,
-            endDiastole: computeHeartPose(
-              ctx.heart,
-              cycleStateAt(ctx.tables, 0, ctx.flow.flowPeaks),
-            ),
-          },
-        })
-      : null;
-  const inHeart = ct
-    ? ct(hx0, hy0, hz0, pwLvotSample)
-    : classifyHeart(ctx.heart, midEjPose, hx0, hy0, hz0, pwLvotSample);
+  const inHeart = classifyHeart(ctx.heart, midEjPose, hx0, hy0, hz0, pwLvotSample);
   const midEjStructure =
     inHeart && pwLvotSample.tissue === Tissue.Blood ? pwLvotSample.structure : undefined;
   const result =
@@ -132,7 +113,6 @@ function isPwGateInLvotAtMidEjection(
   pwLvotCache.heart = ctx.heart;
   pwLvotCache.tables = ctx.tables;
   pwLvotCache.flow = ctx.flow;
-  pwLvotCache.hasCt = hasCt;
   pwLvotCache.hx0 = hx0;
   pwLvotCache.hy0 = hy0;
   pwLvotCache.hz0 = hz0;
@@ -273,9 +253,6 @@ export function sampleSpectralColumn(
   if (origins) origins[CwSite.MitralOpenPhase] = ctx.tables.timings.mitralOpenS / ctx.tables.rrS;
   const scene = ctx.scene(phase);
   const hp = scene.heartPose;
-  const t = phase * ctx.tables.rrS;
-  const registeredHinge = isCw && t >= ctx.tables.timings.ejectionStartS && t <= ctx.tables.timings.ejectionEndS
-    ? ctx.flow.anatomy?.lvotSection?.(hp) : null;
   const av = ctx.flow.avCenter;
   const axis = ctx.flow.avAxis;
   const valveX = av.x + hp.swingX;
@@ -321,7 +298,7 @@ export function sampleSpectralColumn(
       gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
     pwLvotCenter =
       inp.modality === 'pw' &&
-      isPwGateInLvotAtMidEjection(ctx, Boolean(scene.heartClassifier), hx0, hy0, hz0);
+      isPwGateInLvotAtMidEjection(ctx, hx0, hy0, hz0);
     sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
     const vPrev = flowSample.present
       ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
@@ -461,12 +438,9 @@ export function sampleSpectralColumn(
       let site: CwSite | undefined;
       if (st === Structure.AorticRoot || st === Structure.AscendingAorta) site = CwSite.Aorta;
       else if (st === Structure.LaCavity || st === Structure.LaAppendage) site = CwSite.LeftAtrium;
-      else if (st === Structure.Lvot || (st === Structure.LvCavity && registeredHinge)) {
-        // The registered CT shares ventricular blood between the cavity and the tract.
-        // Attribute a CW source only inside the imaged subvalvular section.
-        const section = registeredHinge?.(hx, hy, hz);
-        const upstream = section?.axialCm ?? ((hx - valveX) * axis.x + (hy - av.y) * axis.y + (hz - valveZ) * axis.z);
-        if (upstream <= -0.35 && upstream >= -1.8 && (!section || section.radialCm <= section.radiusCm))
+      else if (st === Structure.Lvot) {
+        const upstream = (hx - valveX) * axis.x + (hy - av.y) * axis.y + (hz - valveZ) * axis.z;
+        if (upstream <= -0.35 && upstream >= -1.8)
           site = CwSite.Proximal;
       }
       if (site !== undefined) {

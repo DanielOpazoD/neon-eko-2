@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { AORTIC_STENOSIS_RULES as AS } from '@/clinical/reference-values';
@@ -22,14 +21,12 @@ import {
 } from './aorticValve';
 import { buildCaseModels, REST_PATIENT } from './caseModels';
 import { classifyHeart } from './classify';
-import { heartDirToTorso, heartToTorso, ROOT_EXCURSION } from './heartFrame';
+import { heartDirToTorso, ROOT_EXCURSION } from './heartFrame';
 import type { HeartModel } from './heartModel';
 import { computeHeartPose, type HeartPose } from './heartPose';
 import { makeSample, Tissue } from './tissue';
-import { loadRoderoVolume } from './roderoAsset';
-import { volumeHeart } from './volumeHeart';
 import { canonicalBeam, getViewTarget } from '@/simulator/windows/viewTargets';
-import { cross, dot, normalize, sub, v3 } from '@/core/vec3';
+import { cross, dot, normalize, v3 } from '@/core/vec3';
 
 /**
  * One aortic valve for the 2D and the Doppler: at the peak of ejection the cusps open as far as the case's effective
@@ -260,28 +257,6 @@ test('canonical PSAX-AV stays perpendicular to the aortic root so stenotic plani
     );
   }
 });
-
-test('Rodero PSAX-AV cuts the registered cusp plane rather than the analytic root axis', async () => {
-  const source = await loadRoderoVolume(async path =>
-    Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer);
-  const view = getViewTarget('psax-av');
-  for (const id of ['normal-excellent-window', 'aortic-stenosis-severe']) {
-    const { heart, thorax, tables } = buildCaseModels(loadCaseById(id), REST_PATIENT);
-    const ed = computeHeartPose(heart, cycleStateAt(tables, 0));
-    const volume = volumeHeart(source, heart, ed);
-    const native = volume.aorticTipFrame(ed, 0.55);
-    assert.ok(native);
-    const target = heartToTorso(heart.frame, native.centre);
-    const axis = heartDirToTorso(heart.frame, native.axis);
-    const base = canonicalBeam(view, heart, thorax);
-    const beam = canonicalBeam(view, heart, thorax, volume);
-    const tilt = (direction: typeof axis) => Math.acos(Math.min(1, Math.abs(dot(direction, axis)))) * 180 / Math.PI;
-    assert.ok(tilt(base.normal) > 12);
-    assert.ok(tilt(beam.normal) < 8);
-    assert.ok(Math.abs(dot(sub(target, beam.origin), beam.normal)) < 0.02);
-  }
-});
-
 
 test('a dilated aorta retains a continuous arch in all three positions at expiration and inspiration', () => {
   const patient = loadCaseById('aortic-regurgitation-severe');

@@ -16,7 +16,7 @@ import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { DEFAULT_SPECTRAL, SPECTRAL_MODE_DEFAULTS } from '@/simulator/doppler/spectral/spectrum';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { FrameAcquisition, PhaseMarks, SimOutput, SimRequest } from '@/simulator/core/protocol';
-import type { ReviewMarker, ReviewReport } from './review';
+import { parseReviewReport, type ReviewMarker, type ReviewReport } from './review';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { frameOfSession } from './store/helpers';
 import { frameBus } from './frameBus';
@@ -267,7 +267,6 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     };
     const current = () => buildInput({ width: 512, height: 424 }).settings;
     const baseline = current();
-    sim.setAnatomy('rodero');
     await acquire('subcostal-4c');
     // the default 16 cm is below the subcostal 4C's range (18-24): the button brings it to 18; the views after it open at
     // their own depth again
@@ -288,7 +287,6 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     await acquire('subcostal-4c');
     sim.setModality('color');
     assert.deepEqual(current(), { ...baseline, depthCm: 18 });
-    sim.setAnatomy('analytic');
   });
 
   it('a pressed preset opens at its own depth in its view range; the learner\'s and auto-measure\'s depths stay', async (t) => {
@@ -375,21 +373,18 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     };
     const settings = () => buildInput({ width: 512, height: 424 }).settings;
     sim.loadCase('aortic-regurgitation-severe');
-    for (const anatomy of ['analytic', 'rodero'] as const) {
-      sim.setAnatomy(anatomy);
-      await acquire('plax');
-      const baseline = state();
-      await acquire('psax-pm');
-      assert.deepEqual(state().probe, psax);
-      assert.deepEqual(settings(), baseline.settings, anatomy);
-      assert.equal(settings().harmonicScatterElevation, undefined, anatomy);
-      assert.equal(state().presetFrequency, null, anatomy);
-      await acquire('plax');
-      assert.deepEqual(state().probe, baseline.probe);
-      assert.deepEqual(state().settings, baseline.settings);
-    }
-    sim.loadCase('normal-excellent-window');
     sim.setAnatomy('analytic');
+    await acquire('plax');
+    const baseline = state();
+    await acquire('psax-pm');
+    assert.deepEqual(state().probe, psax);
+    assert.deepEqual(settings(), baseline.settings);
+    assert.equal(settings().harmonicScatterElevation, undefined);
+    assert.equal(state().presetFrequency, null);
+    await acquire('plax');
+    assert.deepEqual(state().probe, baseline.probe);
+    assert.deepEqual(state().settings, baseline.settings);
+    sim.loadCase('normal-excellent-window');
   });
 
   it('handles freeze, cine offset bounds, stepCine wrap-around and playback speed', () => {
@@ -1022,5 +1017,31 @@ describe('SimStore case identity, view progress and impression editing', () => {
     assert.equal(get().activeMeasurementId, null);
 
     get().setUi({ devMode: false });
+  });
+
+  it('normalizes legacy rodero/ct4d review reports and prefs safely to analytic', () => {
+    for (const legacyAnatomy of ['rodero', 'ct4d'] as const) {
+      const rawJson = JSON.stringify({
+        format: 'echotwin-review',
+        version: 2,
+        createdAt: '2026-12-20T00:00:00.000Z',
+        author: 'qa',
+        caseId: 'normal-excellent-window',
+        markers: [],
+        note: '',
+        input: { ...baseInput(), anatomy: legacyAnatomy },
+      });
+      const parsed = parseReviewReport(rawJson);
+      assert.ok(parsed, `legacy ${legacyAnatomy} report should parse`);
+      assert.equal(parsed.input.anatomy, 'analytic');
+      get().setMode('sandbox');
+      get().setUi({ devMode: true });
+      get().loadReviewReport(parsed);
+      assert.equal(get().anatomy, 'analytic');
+      const prefs = parsePrefs({ showHud: true, anatomy: legacyAnatomy });
+      assert.equal(prefs.showHud, true);
+      assert.equal('anatomy' in prefs, false);
+    }
+    get().setUi({ devMode: false, reviewMode: false });
   });
 });

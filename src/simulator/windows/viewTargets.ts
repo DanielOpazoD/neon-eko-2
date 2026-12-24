@@ -1,15 +1,13 @@
 import { extremeState, restAorticArch } from '@/simulator/anatomy/anchors';
-import { mitralShortAxisControl, type MitralImagingGeometry } from './mitralShortAxis';
+import { mitralShortAxisControl } from './mitralShortAxis';
 import { framePlaxAtrium } from './plaxAtrialFraming';
-import type { HeartClassifier } from '@/simulator/anatomy/sceneClassifier';
+import type { HeartSectionClassifier } from './rightAtrialFocus';
 import { classifyHeart, computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
 import type { Vec3 } from '@/core/vec3';
 import { add, cross, degToRad, dot, normalize, radToDeg, scale, sub, v3 } from '@/core/vec3';
 import type { HeartModel } from '@/simulator/anatomy/heartModel';
-import type { VolumeHeart } from '@/simulator/anatomy/volumeHeart';
-import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { lvProfileG } from '@/simulator/anatomy/lvShape';
 import { AV_COAPTATION_HEIGHT, ROOT_SINUS_T } from '@/simulator/anatomy/aorticValve';
 import {
@@ -50,9 +48,6 @@ export {
   type WindowId,
 } from './viewDefinitions';
 import { getViewTarget, REFERENCE_LV_LENGTH_CM, type ViewTarget } from './viewDefinitions';
-
-export type PresetImagingGeometry = MitralImagingGeometry &
-  Partial<Pick<VolumeHeart, 'aorticTipFrame' | 'crux' | 'ivcOffset' | 'leftAtrialCentre' | 'rightAtrialCentre' | 'tricuspidCentre' | 'swings'>>;
 
 export function skinPointOnPlane(
   thorax: ThoraxModel,
@@ -471,17 +466,14 @@ type Plane = { target: Vec3; right: Vec3; down: Vec3; normal: Vec3 };
 export function subcostalFourChamber(
   heart: HeartModel,
   thorax: ThoraxModel,
-  volume?: PresetImagingGeometry,
 ): { u: number; v: number; plane: Plane } {
-  const hasVol = Boolean(volume?.swings && volume.leftAtrialCentre && volume.rightAtrialCentre);
-  return canonicalSolution(hasVol ? volume! : heart, thorax, 'subcostal-4c', () =>
-    solveSubcostalFourChamber(heart, thorax, hasVol ? volume : undefined),
+  return canonicalSolution(heart, thorax, 'subcostal-4c', () =>
+    solveSubcostalFourChamber(heart, thorax),
   );
 }
 function solveSubcostalFourChamber(
   heart: HeartModel,
   thorax: ThoraxModel,
-  volume?: PresetImagingGeometry,
 ): { u: number; v: number; plane: Plane } {
   const view = getViewTarget('subcostal-4c');
   const fourChamber = canonicalPlane(getViewTarget('a4c'), heart);
@@ -494,27 +486,11 @@ function solveSubcostalFourChamber(
     scale(skinNormal(thorax, u, v), -probeCompressionCm(0.6)),
   );
   const all = new Map(heartLandmarks(heart).map((l) => [l.id, l]));
-  const volLa = volume?.leftAtrialCentre ? v3(...volume.leftAtrialCentre) : null;
-  const volRa = volume?.rightAtrialCentre ? v3(...volume.rightAtrialCentre) : null;
-  const volTv = volume?.tricuspidCentre ? v3(...volume.tricuspidCentre) : null;
-  const volIas = volLa && volRa ? scale(add(volLa, volRa), 0.5) : null;
   // a landmark the view requires weighs more than an optional one: it is kept nearer the plane when not all can be
   const marks = view.requiredLandmarks.map((r) => {
     const l = all.get(r.landmarkId)!;
-    const pH =
-      r.landmarkId === 'la' && volLa
-        ? volLa
-        : r.landmarkId === 'ra' && volRa
-          ? volRa
-          : r.landmarkId === 'ias' && volIas
-            ? volIas
-            : r.landmarkId === 'tv' && volTv
-              ? volTv
-              : r.landmarkId === 'rv-inferior' && volTv
-                ? v3(l.p.x, volTv.y - 0.35, l.p.z)
-                : l.p;
     return {
-      d: sub(heartToTorso(heart.frame, pH), w),
+      d: sub(heartToTorso(heart.frame, l.p), w),
       reach: landmarkReachCm(l.radius) / (r.required ? REQUIRED_LANDMARK_WEIGHT : 1),
     };
   });
@@ -709,28 +685,12 @@ export function canonicalControl(
   view: ViewTarget,
   heart: HeartModel,
   thorax: ThoraxModel,
-  volume?: PresetImagingGeometry,
 ): ProbeControl {
   const beat = heart.referenceBeat;
   if (view.id === 'psax-mv' && beat) {
-    return canonicalSolution(volume ?? heart, thorax, 'mitral-leaflets', () => {
+    return canonicalSolution(heart, thorax, 'mitral-leaflets', () => {
       const initial = aimedControl(view, heart, thorax);
-      return mitralShortAxisControl({ ...initial, grip: gripAt(initial) }, heart, thorax, beat, volume);
-    });
-  }
-  const aorticTipFrame = volume?.aorticTipFrame;
-  if (view.id === 'psax-av' && beat && volume && aorticTipFrame) {
-    return canonicalSolution(volume, thorax, 'native-aortic-cusps', () => {
-      const pose = computeHeartPose(heart, cycleStateAt(beat, 0));
-      const native = aorticTipFrame(pose, AV_COAPTATION_HEIGHT + 0.10);
-      if (!native) return canonicalControl(view, heart, thorax);
-      const model = canonicalPlane(view, heart);
-      const axis = heartDirToTorso(heart.frame, native.axis);
-      const normal = dot(axis, model.normal) < 0 ? scale(axis, -1) : axis;
-      const right = normalize(sub(model.right, scale(normal, dot(model.right, normal))));
-      const target = heartToTorso(heart.frame, native.centre);
-      const control = aimedControl(view, heart, thorax, { target, right, normal });
-      return { ...control, grip: gripAt(control) };
+      return mitralShortAxisControl({ ...initial, grip: gripAt(initial) }, heart, thorax, beat);
     });
   }
   if (view.id === 'a2c') {
@@ -757,46 +717,8 @@ export function canonicalControl(
     return nudgedControl(plaxControl(heart, thorax, false), 0, 90);
   }
   if (view.id === 'plax') return plaxControl(heart, thorax, true);
-  const control = aimedControl(view, heart, thorax, undefined, volume);
-  const adjusted =
-    view.id === 'subcostal-ivc' && volume?.ivcOffset
-      ? shiftSubcostalIvcControl(view, heart, thorax, control, volume.ivcOffset, volume.rightAtrialCentre)
-      : control;
-  return { ...adjusted, grip: gripAt(adjusted) };
-}
-
-function shiftSubcostalIvcControl(
-  view: ViewTarget,
-  heart: HeartModel,
-  thorax: ThoraxModel,
-  control: ProbeControl,
-  ivcOffset: readonly [number, number, number],
-  rightAtrialCentre?: readonly [number, number, number],
-): ProbeControl {
-  const a = anchorsCached(heart);
-  const axis = normalize(sub(a.ivcB, a.ivcA));
-  const mouth = add(a.ivcA, v3(...ivcOffset));
-  const target = heartToTorso(heart.frame, add(mouth, scale(axis, 1.7)));
-  const right = heartDirToTorso(
-    heart.frame,
-    dot(axis, view.planeRight) < 0 ? scale(axis, -1) : axis,
-  );
-  // Solve the subcostal skin point on the CT ostium + RA plane (clamped inside the rib-free subxiphoid
-  // corridor) instead of reusing the shifted analytic control.u, so Rodero CT framing stays invariant.
-  const basePlane = canonicalPlane(view, heart);
-  const raCentre = heartToTorso(
-    heart.frame,
-    rightAtrialCentre ? v3(...rightAtrialCentre) : a.raCenter,
-  );
-  const rawN = cross(right, sub(raCentre, target));
-  const normal =
-    Math.hypot(rawN.x, rawN.y, rawN.z) > 1e-3
-      ? normalize(dot(rawN, basePlane.normal) < 0 ? scale(rawN, -1) : rawN)
-      : basePlane.normal;
-  const onPlane = skinPointOnPlane(thorax, { target, normal }, view.skin, 2.0);
-  const u = Math.max(-0.5, Math.min(1.5, onPlane.u));
-  const v = Math.min(COSTAL_MARGIN_V, onPlane.v);
-  return controlAimingAt(thorax, u, v, target, right, control.pressure);
+  const control = aimedControl(view, heart, thorax);
+  return { ...control, grip: gripAt(control) };
 }
 
 /**
@@ -842,7 +764,7 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
   };
   const plax = { ...control, grip: { ...gripAt(control), steering } };
   return framePlaxAtrium(plax, heart, thorax, heart, () =>
-    [false, true].map((systole): HeartClassifier => {
+    [false, true].map((systole): HeartSectionClassifier => {
       const hp = computeHeartPose(heart, extremeState(heart, systole));
       return (x, y, z, q) => classifyHeart(heart, hp, x, y, z, q);
     }),
@@ -854,11 +776,10 @@ function aimedControl(
   heart: HeartModel,
   thorax: ThoraxModel,
   plane: Pick<ReturnType<typeof canonicalPlane>, 'target' | 'normal' | 'right'> = canonicalPlane(view, heart),
-  volume?: PresetImagingGeometry,
 ): ProbeControl {
   if (view.window === 'suprasternal') return suprasternalPlane(heart, thorax).control;
   if (view.id === 'subcostal-4c') {
-    const sub4 = subcostalFourChamber(heart, thorax, volume);
+    const sub4 = subcostalFourChamber(heart, thorax);
     return controlAimingAt(thorax, sub4.u, sub4.v, sub4.plane.target, sub4.plane.right, 0.6);
   }
   const preferred = view.skin;
@@ -915,28 +836,12 @@ function aimedControl(
   return controlAimingAt(thorax, skin.u, skin.v, plane.target, plane.right, 0.6);
 }
 
-/**
- * Canonical beam frame per (heart, thorax, view), cached: the pose a sonographer would reach for this anatomy. A native
- * heart with its own crux turns its apical presets through it (`controlThroughCrux`, decision 360), and they are scored
- * against that same pose. Scored against the declared planes, the normal Rodero heart's A4C preset sat 7.5° off its own
- * reference, and in pulmonary hypertension the A5C preset turned from it scored 48–55 and tied with A4C, unrecognised.
- */
+/** Canonical beam frame per (heart, thorax, view), cached: the pose a sonographer would reach for this anatomy. */
 export function canonicalBeam(
-  view: ViewTarget, heart: HeartModel, thorax: ThoraxModel, volume?: PresetImagingGeometry,
+  view: ViewTarget, heart: HeartModel, thorax: ThoraxModel,
 ): BeamFrame {
-  const crux = volume?.crux && (view.id === 'a4c' || view.id === 'a2c' || view.id === 'a5c') ? volume.crux() : null;
-  const ivcShift = view.id === 'subcostal-ivc' ? (volume?.ivcOffset ?? null) : null;
-  const volSub4 = view.id === 'subcostal-4c' && volume?.swings && volume?.leftAtrialCentre && volume?.rightAtrialCentre;
-  const key = view.id === 'psax-mv' || view.id === 'psax-av' || crux || ivcShift || volSub4 ? volume ?? heart : heart;
-  return canonicalSolution(key, thorax, `beam|${view.id}`, () =>
-    beamFrameFromPose(
-      poseFromControl(
-        thorax,
-        crux
-          ? controlThroughCrux(view, heart, thorax, v3(...crux), volume)
-          : canonicalControl(view, heart, thorax, volume),
-      ),
-    ),
+  return canonicalSolution(heart, thorax, `beam|${view.id}`, () =>
+    beamFrameFromPose(poseFromControl(thorax, canonicalControl(view, heart, thorax))),
   );
 }
 
@@ -1022,60 +927,4 @@ export function canonicalPlane(
     ),
   );
   return { target, right, down, normal: n };
-}
-
-/** How close (cm) the four-chamber plane must come to a heart's own crux (decision 360). */
-export const CRUX_PLANE_CM = 0.25;
-
-/**
- * A view's preset for a heart that brings its own crux (decision 360): the four-chamber plane, declared on the analytic
- * heart through both atrioventricular valve centres, turned about the LV's long axis by the least angle (in 1° steps,
- * within ±30°) that brings it within CRUX_PLANE_CM of the crux, so that it keeps the axis (no off-axis cut) and passes
- * between the atria at their septum; every other view as declared. The clinical four-chamber view is taken through the
- * crux, which in a real heart lies behind the line between the valve centres. The Rodero heart's lay 7.7 mm off the
- * declared plane, which cut it in front of the septum (18.5 mm between the atria at the crux).
- */
-export function controlThroughCrux(
-  view: ViewTarget,
-  heart: HeartModel,
-  thorax: ThoraxModel,
-  crux: Vec3 | null,
-  volume?: PresetImagingGeometry,
-): ProbeControl {
-  if (view.id === 'a2c' && !apicalSkinPoint(heart, thorax).onAxis) {
-    return canonicalControl(view, heart, thorax, volume);
-  }
-  if (crux && (view.id === 'a2c' || view.id === 'a5c')) {
-    const onAxis = view.id === 'a5c' ? apicalSkinPoint(heart, thorax).onAxis : true;
-    return turnFromApicalFour(view.id, controlThroughCrux(getViewTarget('a4c'), heart, thorax, crux), onAxis);
-  }
-  const declared = canonicalControl(view, heart, thorax, volume);
-  if (!crux || view.id !== 'a4c') return declared;
-  // the LV's long axis in the heart frame, as `apicalAxis` draws it, and two directions across it
-  const apex = v3(0, 0, heart.lv.lengthCm);
-  const mv = anchorsCached(heart).mvCenter;
-  const dir = normalize(
-    sub(v3(mv.x * APICAL_AXIS_BASE_SHARE, mv.y * APICAL_AXIS_BASE_SHARE, mv.z), apex),
-  );
-  const r0 = normalize(sub(view.planeRight, scale(dir, dot(view.planeRight, dir))));
-  const r1 = cross(dir, r0);
-  const cruxT = heartToTorso(heart.frame, crux);
-  const offPlane = (c: ProbeControl): number => {
-    const b = beamFrameFromPose(poseFromControl(thorax, c), 1);
-    return Math.abs(dot(sub(cruxT, b.origin), b.normal));
-  };
-  let best = declared,
-    bestOff = offPlane(declared);
-  for (let deg = 1; deg <= 30 && bestOff > CRUX_PLANE_CM; deg++)
-    for (const sign of [-1, 1]) {
-      const a = (sign * deg * Math.PI) / 180;
-      const right = add(scale(r0, Math.cos(a)), scale(r1, Math.sin(a)));
-      const c = canonicalControl({ ...view, planeRight: right }, heart, thorax);
-      const o = offPlane(c);
-      if (o < bestOff) {
-        bestOff = o;
-        best = c;
-      }
-    }
-  return best;
 }

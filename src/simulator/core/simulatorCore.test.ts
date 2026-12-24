@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { nudgedControl } from '@/simulator/probe/pose';
-import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { baseInput } from './baseInput';
 import type { CineBuffer } from './cineBuffer';
 import { SimulatorCore } from './simulatorCore';
-
-const fetchRodero = async (path: string): Promise<ArrayBuffer> =>
-  Uint8Array.from(await readFile(new URL('../../../public/' + path, import.meta.url))).buffer;
 
 function cineOf(core: SimulatorCore): CineBuffer {
   return (core as unknown as { cine: CineBuffer }).cine;
@@ -114,105 +109,6 @@ describe('Rodero preset alignment, requestForDisplay readiness, and focus: "mr" 
       core.setInput({ ...inp, probe: mrRes.control, hintViewId: 'a2c' });
       for (let i = 0; i < 6; i++) core.step(0.05);
       assert.ok(core.lastView!.hints.some(isMove), 'guiding to another view still emits manipulation hints');
-    } finally {
-      core.dispose();
-    }
-  });
-
-  it('awaits roderoReady() in requestForDisplay for all Rodero-aware views (e.g. plax, subcostal-ivc, a4c)', async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => {
-      release = r;
-    });
-    const inp = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
-    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp, {
-      fetchAsset: async (path) => {
-        await gate;
-        return fetchRodero(path);
-      },
-    });
-    try {
-      for (const viewId of ['plax', 'subcostal-ivc', 'a4c'] as const) {
-        const req = { kind: 'canonicalControl', viewId } as const;
-        const beforeLoad = core.request(req);
-        const pending = core.requestForDisplay(req);
-        if (viewId === 'plax') release();
-        const afterLoad = await pending;
-        assert.equal(afterLoad?.kind, 'canonicalControl', viewId);
-        assert.deepEqual(afterLoad, core.request(req), `${viewId}: matches loaded Rodero control`);
-        if (viewId === 'plax') {
-          assert.notDeepEqual(afterLoad, beforeLoad, 'plax waits for Rodero framing instead of returning analytic control');
-        }
-      }
-    } finally {
-      core.dispose();
-    }
-  });
-
-  it('aligns Rodero la/ra/ivc landmarks, subcostal-ivc beam, plax/subcostal-4c presetReference, and supine a2c off-axis guard', async () => {
-    const inp = baseInput({ anatomy: 'rodero', rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
-    const core = new SimulatorCore(loadCaseById('normal-excellent-window'), inp, { fetchAsset: fetchRodero });
-    try {
-      await core.roderoReady();
-
-      // 1. Rodero PLAX: registered in presetReference -> 0° plane error, no rocking hint, high score
-      const plax = await core.requestForDisplay({ kind: 'canonicalControl', viewId: 'plax' });
-      assert.ok(plax?.kind === 'canonicalControl');
-      core.setInput({ ...inp, probe: plax.control, settings: { ...inp.settings, depthCm: 16 } });
-      for (let i = 0; i < 6; i++) core.step(0.05);
-      const plaxV = core.lastView!;
-      assert.equal(plaxV.bestViewId, 'plax');
-      assert.ok(plaxV.score >= 85, `Rodero plax score=${plaxV.score}`);
-      assert.ok(plaxV.planeAngleDeg < 1, `Rodero plax planeAngle=${plaxV.planeAngleDeg}`);
-      assert.deepEqual(plaxV.hints.filter(isMove), [], `Rodero plax hints=${JSON.stringify(plaxV.hints)}`);
-
-      // 2. Rodero subcostal-4c: aligned la/ra + presetReference -> 0° plane error, no rotation/tilt hints
-      const sc4 = await core.requestForDisplay({ kind: 'canonicalControl', viewId: 'subcostal-4c' });
-      assert.ok(sc4?.kind === 'canonicalControl');
-      const sc4Depth = Math.round(
-        (getViewTarget('subcostal-4c').recommendedDepthRangeCm[0] +
-          getViewTarget('subcostal-4c').recommendedDepthRangeCm[1]) /
-          2,
-      );
-      core.setInput({ ...inp, probe: sc4.control, settings: { ...inp.settings, depthCm: sc4Depth } });
-      for (let i = 0; i < 6; i++) core.step(0.05);
-      const sc4V = core.lastView!;
-      assert.equal(sc4V.bestViewId, 'subcostal-4c');
-      assert.ok(sc4V.score >= 70, `Rodero subcostal-4c score=${sc4V.score}`);
-      assert.ok(sc4V.planeAngleDeg < 1, `Rodero subcostal-4c planeAngle=${sc4V.planeAngleDeg}`);
-      assert.ok(sc4V.visibleLandmarks.includes('la'), `Rodero subcostal-4c should see aligned la`);
-      assert.deepEqual(sc4V.hints.filter(isMove), [], `Rodero subcostal-4c hints=${JSON.stringify(sc4V.hints)}`);
-
-      // 3. Rodero subcostal-ivc: ivcOffset applied in canonicalBeam + ivc/hepatic-vein landmarks aligned
-      const ivc = await core.requestForDisplay({ kind: 'canonicalControl', viewId: 'subcostal-ivc' });
-      assert.ok(ivc?.kind === 'canonicalControl');
-      core.setInput({ ...inp, probe: ivc.control, settings: { ...inp.settings, depthCm: 17 } });
-      for (let i = 0; i < 6; i++) core.step(0.05);
-      const ivcV = core.lastView!;
-      assert.equal(ivcV.bestViewId, 'subcostal-ivc');
-      assert.ok(ivcV.score >= 85, `Rodero subcostal-ivc score=${ivcV.score}`);
-      assert.ok(ivcV.planeAngleDeg < 1, `Rodero subcostal-ivc planeAngle=${ivcV.planeAngleDeg}`);
-      assert.ok(
-        ivcV.visibleLandmarks.includes('ivc') && ivcV.visibleLandmarks.includes('hepatic-vein'),
-        `Rodero subcostal-ivc visible=${JSON.stringify(ivcV.visibleLandmarks)}`,
-      );
-      assert.deepEqual(ivcV.hints.filter(isMove), [], `Rodero subcostal-ivc hints=${JSON.stringify(ivcV.hints)}`);
-
-      // 4. Rodero a2c supine: off-axis guard avoids rotating 64° off an off-axis A4C
-      const supine = { ...REST_PATIENT, position: 'supine' as const };
-      core.setInput({ ...inp, patient: supine });
-      const a2cSup = await core.requestForDisplay({ kind: 'canonicalControl', viewId: 'a2c' });
-      assert.ok(a2cSup?.kind === 'canonicalControl');
-      core.setInput({ ...inp, patient: supine, probe: a2cSup.control, settings: { ...inp.settings, depthCm: 16 } });
-      for (let i = 0; i < 6; i++) core.step(0.05);
-      const a2cV = core.lastView!;
-      assert.equal(a2cV.bestViewId, 'a2c');
-      assert.ok(a2cV.score >= 60, `Rodero a2c supine score=${a2cV.score}`);
-
-      // 5. New session clears Rodero presetReferences
-      core.setInput({ ...inp, patient: REST_PATIENT, probe: sc4.control, sessionEpoch: 1, settings: { ...inp.settings, depthCm: sc4Depth } });
-      for (let i = 0; i < 6; i++) core.step(0.05);
-      assert.ok(core.lastView!.planeAngleDeg > 5, 'new session clears Rodero subcostal-4c presetReference');
     } finally {
       core.dispose();
     }
