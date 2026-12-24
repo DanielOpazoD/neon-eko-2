@@ -44,6 +44,9 @@ import { makeSample } from '@/simulator/anatomy/tissue';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import { frameBus } from '@/app/frameBus';
 import { useHudStore, useSimStore } from '@/app/store';
+import { classifyHeart } from '@/simulator/anatomy/classify';
+import { heartDirToTorso } from '@/simulator/anatomy/heartFrame';
+import { add, dot, scale, v3 } from '@/core/vec3';
 
 const SPEC = polarSpecFor({ ...DEFAULT_ACQUISITION, persistence: 0 }, 'high');
 
@@ -487,7 +490,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         gateDepthCm: 11.4,
       });
       assert.deepEqual(spectralCursorForView('m-mode', 'plax', 16, (80 * Math.PI) / 180), {
-        cursorThetaRad: 0.08,
+        cursorThetaRad: -0.04,
         gateDepthCm: 8.0,
       });
       assert.deepEqual(spectralCursorForView('m-mode', 'subcostal-ivc', 16, (80 * Math.PI) / 180), {
@@ -906,6 +909,286 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       );
     } finally {
       core.dispose();
+    }
+  });
+
+  it('R94 PR #100: shadow-guarded focusTrCw aligns A4C & RV-focused TR CW within <20° ASE & ±4.5% Vmax, and preserves store VM|VT / CW->2D->CW / manual-probe / exam-mode guards', async () => {
+    // 1) Worker canonicalControl(focus: 'tr-cw') aligns PH & HFrEF on BOTH A4C and RV-focused
+    for (const viewId of ['a4c', 'rv-focused'] as const) {
+      for (const caseId of ['pulmonary-hypertension-rv', 'hfref-severe-mr', 'mitral-stenosis-severe'] as const) {
+        const c = loadCaseById(caseId);
+        const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+        const baseCtrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+        const initInp = {
+          probe: baseCtrl,
+          patient: REST_PATIENT,
+          settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+          modality: '2d' as const,
+          frozen: false,
+          cineOffset: 0,
+          color: { ...DEFAULT_COLOR },
+          spectral: spectralDefaultsFor('cw'),
+          cursorThetaRad: 0,
+          gateDepthCm: 11,
+          quality: 'low' as const,
+          display: { width: 640, height: 480 },
+          rendererBackend: 'procedural' as const,
+          anatomy: 'analytic' as const,
+          imageFormation: 'lattice' as const,
+          artifactOverrides: null,
+          needSegments: false,
+          needStructure: true,
+          sessionEpoch: 0,
+          hintViewId: null,
+          paused: false,
+        };
+        const core = new SimulatorCore(c, initInp);
+        try {
+          core.step(0.05, false);
+          const trReq = core.request({ kind: 'canonicalControl', viewId, focus: 'tr-cw' });
+          assert.ok(trReq?.kind === 'canonicalControl', `${caseId} ${viewId}: focus tr-cw must resolve`);
+          assert.ok(typeof trReq.cursorThetaRad === 'number' && typeof trReq.gateDepthCm === 'number');
+          core.setInput({
+            ...initInp,
+            probe: trReq.control,
+            modality: 'cw',
+            cursorThetaRad: trReq.cursorThetaRad,
+            gateDepthCm: trReq.gateDepthCm,
+            spectral: { ...spectralDefaultsFor('cw'), scaleMps: 5, baselineShiftMps: -0.5 },
+          });
+          for (let i = 0; i < 64; i++) core.step(0.03, false);
+          const lastHud = core.step(0.03, true);
+          const check = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
+          assert.ok(
+            check?.kind === 'autoDopplerTarget' && check.result.ok,
+            `${caseId} ${viewId}: trCursorInPlane must pass (<20° ASE): ${check?.kind === 'autoDopplerTarget' && !check.result.ok ? check.result.message : 'no-response'}`,
+          );
+          const trace = core.request({ kind: 'autoTraceBeat' });
+          const truthTr = core.truth.rightHeart.trVmaxMps!;
+          assert.ok(trace?.kind === 'autoTraceBeat' && trace.result.ok, `${caseId} ${viewId}: TR CW trace must succeed`);
+          const errPct = Math.abs(trace.result.vmaxMps - truthTr) / truthTr;
+          assert.ok(
+            errPct <= 0.045,
+            `${caseId} ${viewId}: CW TR Vmax ${trace.result.vmaxMps.toFixed(2)} vs truth ${truthTr.toFixed(2)} (err ${(errPct * 100).toFixed(1)}% > 4.5%)`,
+          );
+          assert.equal(lastHud?.view?.bestViewId, viewId, `${caseId} ${viewId}: aligned pose keeps ${viewId}`);
+          assert.ok(
+            (lastHud?.view?.shadowFraction ?? 1) < 0.25,
+            `${caseId} ${viewId}: rib shadow ${(lastHud?.view?.shadowFraction ?? 1).toFixed(2)} must stay < 0.25`,
+          );
+        } finally {
+          core.dispose();
+        }
+      }
+    }
+
+    // 2) Store handoff: PH A4C 2D -> CW -> 2D, Severe MS VM|VT toggle, manual nudge guard, exam mode guard, rejection resilience
+    const savedReq = frameBus.request;
+    const savedSim = useSimStore.getState();
+    try {
+      const ph = loadCaseById('pulmonary-hypertension-rv');
+      const { heart, thorax } = buildCaseModels(ph, REST_PATIENT);
+      const canonA4c = canonicalControl(getViewTarget('a4c'), heart, thorax);
+      const overviewA4c = steerSectorInPlane(canonA4c, -6);
+      const trPose = nudgedControl(canonA4c, 4.5, -5.0);
+      frameBus.request = async (req) => {
+        if (req.kind === 'canonicalControl' && req.viewId === 'a4c') {
+          return {
+            kind: 'canonicalControl',
+            control: canonA4c,
+            trCw: { control: trPose, cursorThetaRad: -0.5, gateDepthCm: 11.2 },
+          };
+        }
+        return null;
+      };
+
+      // PH A4C (VT default): 2D preset stores trCwPreset -> CW aligns to trPose -> 2D restores overviewA4c
+      useSimStore.setState({
+        mode: 'sandbox',
+        caseId: 'pulmonary-hypertension-rv',
+        anatomy: 'analytic',
+        modality: '2d',
+        frozen: false,
+        presetAnim: null,
+        trCwPreset: null,
+        cursorCustom: false,
+        cursorByMode: {},
+        settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+      });
+      await useSimStore.getState().startPresetView('a4c', { byLearner: true });
+      const anim = useSimStore.getState().presetAnim!;
+      useSimStore.getState().tickPresetAnimation(anim.startMs + anim.durationMs + 50);
+      assert.ok(isUntouchedPresetPose(overviewA4c, useSimStore.getState().probe));
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, false);
+
+      useSimStore.getState().setModality('cw');
+      assert.ok(isUntouchedPresetPose(trPose, useSimStore.getState().probe), 'PH A4C 2D -> CW aligns to tr-cw pose');
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, true);
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad - -0.5) < 1e-3);
+
+      useSimStore.getState().setModality('2d');
+      assert.ok(isUntouchedPresetPose(overviewA4c, useSimStore.getState().probe), 'Exiting CW restores clean 2D A4C pose');
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, false);
+
+      // Blocker #1 roundtrip A — PH (VT default): CW -> VM -> 2D -> CW keeps VM pose & mitral cursor in sync
+      useSimStore.getState().setModality('cw');
+      useSimStore.getState().selectA4cCwValve('mitral');
+      const savedPhVmTheta = useSimStore.getState().cursorThetaRad;
+      assert.ok(isUntouchedPresetPose(overviewA4c, useSimStore.getState().probe), 'PH CW -> VM restores base A4C pose');
+      useSimStore.getState().setModality('2d');
+      useSimStore.getState().setModality('cw');
+      assert.ok(
+        isUntouchedPresetPose(overviewA4c, useSimStore.getState().probe),
+        'PH CW -> VM -> 2D -> CW stays on base A4C pose matching saved VM cursor',
+      );
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, false);
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad - savedPhVmTheta) < 1e-6);
+
+      // Blocker #1 roundtrip B — Severe MS (VM default, built from MS anatomy): CW -> VT -> 2D -> CW keeps TR pose & cursor in sync
+      const ms = loadCaseById('mitral-stenosis-severe');
+      const msModels = buildCaseModels(ms, REST_PATIENT);
+      const msCanonA4c = canonicalControl(getViewTarget('a4c'), msModels.heart, msModels.thorax);
+      const msOverviewA4c = steerSectorInPlane(msCanonA4c, -6);
+      const msTrPose = nudgedControl(msCanonA4c, 4.0, -4.5);
+      frameBus.request = async (req) => {
+        if (req.kind === 'canonicalControl' && req.viewId === 'a4c') {
+          return {
+            kind: 'canonicalControl',
+            control: msCanonA4c,
+            trCw: { control: msTrPose, cursorThetaRad: -0.49, gateDepthCm: 10.6 },
+          };
+        }
+        return null;
+      };
+      useSimStore.setState({
+        caseId: 'mitral-stenosis-severe',
+        modality: '2d',
+        presetAnim: null,
+        trCwPreset: null,
+        cursorCustom: false,
+        cursorByMode: {},
+      });
+      await useSimStore.getState().startPresetView('a4c', { byLearner: true });
+      const msAnim = useSimStore.getState().presetAnim!;
+      useSimStore.getState().tickPresetAnimation(msAnim.startMs + msAnim.durationMs + 50);
+
+      useSimStore.getState().setModality('cw');
+      assert.ok(isUntouchedPresetPose(msOverviewA4c, useSimStore.getState().probe), 'Severe MS A4C CW stays on VM plane');
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, false);
+
+      useSimStore.getState().selectA4cCwValve('tricuspid');
+      const savedMsVtTheta = useSimStore.getState().cursorThetaRad;
+      assert.ok(isUntouchedPresetPose(msTrPose, useSimStore.getState().probe), 'Clicking VT aligns to MS tr-cw pose');
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, true);
+
+      useSimStore.getState().setModality('2d');
+      assert.ok(isUntouchedPresetPose(msOverviewA4c, useSimStore.getState().probe), 'MS VT -> 2D restores base A4C pose');
+      useSimStore.getState().setModality('cw');
+      assert.ok(
+        isUntouchedPresetPose(msTrPose, useSimStore.getState().probe),
+        'Severe MS CW -> VT -> 2D -> CW returns to TR-aligned pose matching saved VT cursor',
+      );
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, true);
+      assert.ok(Math.abs(useSimStore.getState().cursorThetaRad - savedMsVtTheta) < 1e-6);
+
+      useSimStore.getState().selectA4cCwValve('mitral');
+      assert.ok(isUntouchedPresetPose(msOverviewA4c, useSimStore.getState().probe), 'Clicking VM restores MS A4C VM pose');
+      assert.equal(useSimStore.getState().trCwPreset?.alignedForTr, false);
+
+      // Manual probe nudge clears trCwPreset so learner placement is never overridden
+      useSimStore.getState().nudgeProbe({ tiltDeg: 3 });
+      assert.equal(useSimStore.getState().trCwPreset, null);
+      const manualProbe = useSimStore.getState().probe;
+      useSimStore.getState().selectA4cCwValve('tricuspid');
+      assert.ok(isUntouchedPresetPose(manualProbe, useSimStore.getState().probe), 'Manual probe stays untouched on VT');
+
+      // Missing optional trCw payload must NOT break base A4C preset
+      frameBus.request = async (req) => {
+        if (req.kind === 'canonicalControl' && req.viewId === 'a4c') return { kind: 'canonicalControl', control: msCanonA4c };
+        return null;
+      };
+      useSimStore.setState({ modality: '2d', presetAnim: null, trCwPreset: null });
+      await useSimStore.getState().startPresetView('a4c', { byLearner: true });
+      assert.ok(useSimStore.getState().presetAnim, 'Base A4C preset resolves even without trCw payload');
+      assert.equal(useSimStore.getState().trCwPreset, null);
+    } finally {
+      frameBus.request = savedReq;
+      useSimStore.setState(savedSim);
+    }
+  });
+
+  it('R94 PR #100: PLAX M-mode cursor places -0.04 rad below MV tips for LV cavity (pure cavity, >=67° to LV axis) and +0.12 rad on mitral leaflets for HOCM SAM & severe MS', () => {
+    const lvCur = spectralCursorForView('m-mode', 'plax', 16, (80 * Math.PI) / 180, 0, 'normal-excellent-window');
+    assert.ok(Math.abs(lvCur.cursorThetaRad - -0.04) < 1e-6, `Expected LV PLAX M-mode -0.04, got ${lvCur.cursorThetaRad}`);
+
+    for (const [caseId, minFs, maxFs] of [
+      ['normal-excellent-window', 25, 35],
+      ['hfref-severe-mr', 4, 12],
+      ['hfpef-concentric-lvh', 24, 35],
+    ] as const) {
+      const caseCur = spectralCursorForView('m-mode', 'plax', 16, (80 * Math.PI) / 180, 0, caseId);
+      assert.ok(Math.abs(caseCur.cursorThetaRad - -0.04) < 1e-6);
+      const c = loadCaseById(caseId);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+      const bf = beamFrameFromPose(poseFromControl(thorax, plax));
+      const dir = add(scale(bf.forward, Math.cos(caseCur.cursorThetaRad)), scale(bf.lateral, Math.sin(caseCur.cursorThetaRad)));
+      const lvAxis = heartDirToTorso(heart.frame, v3(0, 0, 1));
+      const angleToAxisDeg = (Math.acos(Math.min(1, Math.abs(dot(dir, lvAxis)))) * 180) / Math.PI;
+      assert.ok(angleToAxisDeg >= 67, `${caseId}: ray angle to LV long axis ${angleToAxisDeg.toFixed(1)}° must be >= 67°`);
+
+      const edPose = computeHeartPose(heart, cycleStateAt(tables, 0.0));
+      const esPose = computeHeartPose(heart, cycleStateAt(tables, 0.34));
+      const scanCavity = (hp: ReturnType<typeof computeHeartPose>) => {
+        const s = makeSample();
+        let first = -1;
+        let last = -1;
+        let papHits = 0;
+        let mvHits = 0;
+        for (let r = 2.5; r <= 14.5; r += 0.05) {
+          const pt = torsoToHeart(heart.frame, add(bf.origin, scale(dir, r)));
+          classifyHeart(heart, hp, pt.x, pt.y, pt.z, s);
+          if (s.structure === Structure.PapillaryMuscle) papHits++;
+          if (s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior) mvHits++;
+          if (s.structure === Structure.LvCavity) {
+            if (first < 0) first = r;
+            last = r;
+          } else if (first >= 0 && r - last > 0.3) break;
+        }
+        return { diam: first >= 0 ? last - first : 0, papHits, mvHits };
+      };
+      const ed = scanCavity(edPose);
+      const es = scanCavity(esPose);
+      assert.equal(ed.papHits + es.papHits, 0, `${caseId}: PLAX M-mode ray must clear papillary muscles`);
+      assert.equal(ed.mvHits + es.mvHits, 0, `${caseId}: PLAX M-mode LV ray must clear mitral leaflets`);
+      const fs = ((ed.diam - es.diam) / ed.diam) * 100;
+      assert.ok(
+        fs >= minFs && fs <= maxFs,
+        `${caseId} PLAX M-mode (-0.04 rad): EDD=${ed.diam.toFixed(2)}, ESD=${es.diam.toFixed(2)}, FS=${fs.toFixed(1)}% expected [${minFs}, ${maxFs}]%`,
+      );
+    }
+
+    // HOCM SAM & severe MS keep mitral-leaflet level (+0.12 rad) so M-mode displays SAM & reduced E-F slope
+    for (const caseId of ['hocm-sam', 'mitral-stenosis-severe'] as const) {
+      const mvCur = spectralCursorForView('m-mode', 'plax', 16, (80 * Math.PI) / 180, 0, caseId);
+      assert.ok(Math.abs(mvCur.cursorThetaRad - 0.12) < 1e-6, `${caseId}: expected mitral-level +0.12 rad`);
+      const c = loadCaseById(caseId);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const plax = canonicalControl(getViewTarget('plax'), heart, thorax);
+      const bf = beamFrameFromPose(poseFromControl(thorax, plax));
+      const dir = add(scale(bf.forward, Math.cos(mvCur.cursorThetaRad)), scale(bf.lateral, Math.sin(mvCur.cursorThetaRad)));
+      const hitsAt = (ph: number) => {
+        const hp = computeHeartPose(heart, cycleStateAt(tables, ph));
+        const s = makeSample();
+        let mv = 0;
+        for (let r = 3; r <= 13; r += 0.025) {
+          const pt = torsoToHeart(heart.frame, add(bf.origin, scale(dir, r)));
+          classifyHeart(heart, hp, pt.x, pt.y, pt.z, s);
+          if (s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior) mv++;
+        }
+        return mv;
+      };
+      assert.ok(hitsAt(0.24) > 0 && hitsAt(0.58) > 0, `${caseId}: +0.12 rad must cross mitral leaflets in systole and diastole`);
     }
   });
 });

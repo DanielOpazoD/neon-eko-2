@@ -87,6 +87,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       presetFrequency: null,
       presetDepthCm: null,
       a5cFramedPreset: null,
+      trCwPreset: null,
       modality: i.modality,
       color: { ...i.color },
       colorBoxCustom: true,

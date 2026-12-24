@@ -162,6 +162,16 @@ export interface AcquisitionSlice {
   presetDepthCm: number | null;
   /** Paired −4.25° 2D framing pose and canonical 0° outflow pose stored by the analytic A5C preset so entering CW aligns with the aortic outflow unless the learner moved the probe. */
   a5cFramedPreset: { framed: ProbeControl; outflow: ProbeControl } | null;
+  /** Paired canonical 2D pose and intercostally aligned <20° TR-CW pose stored by analytic A4C/RV-focused presets so entering CW (or toggling VM|VT) aligns with the systolic TR jet unless the learner moved the probe. */
+  trCwPreset: {
+    viewId: 'a4c' | 'rv-focused';
+    base: ProbeControl;
+    trAligned: ProbeControl;
+    cursorThetaRad: number;
+    gateDepthCm: number;
+    alignedForTr: boolean;
+    preferredValve?: 'mitral' | 'tricuspid';
+  } | null;
   modality: ImagingModality;
   frozen: boolean;
   cineOffset: number;
@@ -223,6 +233,8 @@ export interface AcquisitionSlice {
   preparePisa: (hud?: Pick<SimOutput, 'frozen' | 'acquisition' | 'view'> | null) => boolean;
   setSpectral: (s: Partial<SpectralSettings>) => void;
   setCursor: (theta: number, depth?: number) => void;
+  /** Toggle A4C CW target between mitral (VM) and tricuspid (VT), stepping onto the aligned TR-CW pose when the preset probe is untouched. */
+  selectA4cCwValve: (valve: 'mitral' | 'tricuspid') => void;
   setAnatomicalMmode: (patch: Partial<AnatomicalMmodeLine>) => void;
   resetAnatomicalMmode: () => void;
   setQuality: (q: QualityChoice) => void;
