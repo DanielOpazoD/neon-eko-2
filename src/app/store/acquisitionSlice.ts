@@ -251,6 +251,41 @@ export function activeA4cTdiSide(cursorThetaRad: number, steerDeg = 0): 'septal'
   return unsteered >= 0 ? 'lateral' : 'septal';
 }
 
+export type A4cCwValve = 'mitral' | 'tricuspid';
+
+/** Default A4C CW target valve based on the case's primary mitral pathology (mitral stenosis or significant MR -> VM; otherwise VT). */
+export function defaultA4cCwValveForCase(caseId: string | null | undefined): A4cCwValve {
+  if (!caseId) return 'tricuspid';
+  const def = loadCaseById(caseId);
+  const mitralStenosis = def.anatomy.mitral.maxOpeningDeg < 50;
+  const significantMr = (def.hemodynamics.regurgitation?.mr?.eroaCm2 ?? 0) >= 0.2;
+  return mitralStenosis || significantMr ? 'mitral' : 'tricuspid';
+}
+
+/** Canonical A4C CW cursor position for mitral (MS/MR) or tricuspid (TR/PASP) interrogation, compensating in-plane steering. */
+export function a4cCwValveCursor(
+  valve: A4cCwValve,
+  depthCm = 16,
+  sectorRad = (80 * Math.PI) / 180,
+  steerDeg = 0,
+): { cursorThetaRad: number; gateDepthCm: number } {
+  const half = Math.max(0, sectorRad / 2 - 0.04);
+  const clampTheta = (th: number) => Math.max(-half, Math.min(half, th));
+  const clampDepth = (r: number) => Math.max(2, Math.min(Math.max(2, depthCm - 1), r));
+  const steerRad = Number.isFinite(steerDeg) ? (steerDeg * Math.PI) / 180 : 0;
+  if (valve === 'mitral') {
+    return { cursorThetaRad: clampTheta(0.0 - steerRad), gateDepthCm: clampDepth(9.8) };
+  }
+  return { cursorThetaRad: clampTheta(-0.48 - steerRad), gateDepthCm: clampDepth(11.4) };
+}
+
+/** Which atrioventricular valve (mitral vs tricuspid) the current A4C CW cursor is closer to. */
+export function activeA4cCwValve(cursorThetaRad: number, steerDeg = 0): A4cCwValve {
+  const steerRad = Number.isFinite(steerDeg) ? (steerDeg * Math.PI) / 180 : 0;
+  const unsteered = cursorThetaRad + steerRad;
+  return unsteered >= -0.24 ? 'mitral' : 'tricuspid';
+}
+
 /** Default spectral Doppler / M-mode cursor angle & sample-volume depth per view when not positioned manually. */
 export function spectralCursorForView(
   modality: ImagingModality,
@@ -258,6 +293,7 @@ export function spectralCursorForView(
   depthCm = 16,
   sectorRad = (80 * Math.PI) / 180,
   steerDeg = 0,
+  caseId?: string | null,
 ): { cursorThetaRad: number; gateDepthCm: number } {
   const half = Math.max(0, sectorRad / 2 - 0.04);
   const clampTheta = (th: number) => Math.max(-half, Math.min(half, th));
@@ -284,8 +320,8 @@ export function spectralCursorForView(
     return { cursorThetaRad: clampTheta(-0.06 - steerRad), gateDepthCm: clampDepth(12.5) };
   }
   if (modality === 'cw' && viewId === 'a4c') {
-    // Tricuspid valve / TR jet centerline in A4C, compensating overview steering (-6° -> -0.375 rad).
-    return { cursorThetaRad: clampTheta(-0.48 - steerRad), gateDepthCm: clampDepth(11.4) };
+    // Mitral valve (MS/MR) or tricuspid valve (TR/PASP) centerline in A4C, compensating overview steering (-6°).
+    return a4cCwValveCursor(defaultA4cCwValveForCase(caseId), depthCm, sectorRad, steerDeg);
   }
   if (modality === 'cw' && viewId === 'rv-focused') {
     // Tricuspid regurgitation jet centerline in RV-focused apical view.
@@ -533,6 +569,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               s.settings.depthCm,
               (s.settings.sectorDeg * Math.PI) / 180,
               inPlaneSteerDeg(activeProbeForSteer),
+              s.caseId,
             );
             out.cursorThetaRad = cur.cursorThetaRad;
             out.gateDepthCm = cur.gateDepthCm;
@@ -839,6 +876,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           settings.depthCm,
           (settings.sectorDeg * Math.PI) / 180,
           inPlaneSteerDeg(to),
+          s.caseId,
         );
         // the opening jump (decision 343) yields to a probe moved while its pose was on the way
         if (opts?.instant)
