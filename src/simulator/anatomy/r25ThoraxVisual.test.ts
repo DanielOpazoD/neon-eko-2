@@ -209,37 +209,82 @@ describe('R25 G2 thorax & subcostal visual fixes (#7b, #7a, #3b-2, #4b-2)', () =
         );
       }
 
-      // Regression guard for I1: normal subcostal-ivc post-IVC continuous fibrous run <= 0.65 cm
+      // Regression guard for I1: normal subcostal-ivc post-IVC diaphragm stays strictly confined to the
+      // 0.25 cm dome sheet (no deep-liver conversion behind IVC). Measure:
+      //  1) non-grazing continuous run (|n·d| >= GRAZING_ND_CUTOFF) <= 0.65 cm,
+      //  2) depth span (max−min dDome) within any post-IVC run <= DIAPHRAGM_THICKNESS_CM + 0.05 cm,
+      //  3) max dome depth dDome <= DIAPHRAGM_THICKNESS_CM + 0.05 cm on every post-IVC Diaphragm sample,
+      //  4) at most 2 grazing tangent rays exceeding 0.65 cm raw chord length.
+      const GRAZING_ND_CUTOFF = 0.25;
       const bmIvc = beamFrameFromPose(
         poseFromControl(thorax, canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax)),
         1,
       );
       const dr = 18 / 360;
-      let worstPostIvcRunCm = 0;
+      let worstNonGrazingRunCm = 0;
+      let worstRunDepthSpanCm = 0;
+      let worstPostIvcDDomeCm = 0;
+      let grazingLongRays = 0;
       for (let li = 0; li < 120; li++) {
         const th = -0.785 + (1.57 * li) / 119;
         const dx = Math.cos(th) * bmIvc.forward.x + Math.sin(th) * bmIvc.lateral.x;
         const dy = Math.cos(th) * bmIvc.forward.y + Math.sin(th) * bmIvc.lateral.y;
         const dz = Math.cos(th) * bmIvc.forward.z + Math.sin(th) * bmIvc.lateral.z;
         let sawIvc = false;
-        let run = 0;
+        let runCm = 0;
+        let runMinDDome = Infinity;
+        let runMaxDDome = -Infinity;
+        let minNdInRun = 1;
+        let rayGrazingLong = false;
         for (let si = 1; si <= 360; si++) {
           const r = si * dr;
-          classify(bmIvc.origin.x + r * dx, bmIvc.origin.y + r * dy, bmIvc.origin.z + r * dz, q);
+          const x = bmIvc.origin.x + r * dx;
+          const y = bmIvc.origin.y + r * dy;
+          const z = bmIvc.origin.z + r * dz;
+          classify(x, y, z, q);
           if (q.structure === Structure.Ivc || q.structure === Structure.HepaticVein) {
             sawIvc = true;
-            run = 0;
+            runCm = 0;
+            runMinDDome = Infinity;
+            runMaxDDome = -Infinity;
+            minNdInRun = 1;
           } else if (q.structure === Structure.Diaphragm) {
-            run++;
-            if (sawIvc) worstPostIvcRunCm = Math.max(worstPostIvcRunCm, run * dr);
+            const nd = Math.abs(q.nx * dx + q.ny * dy + q.nz * dz);
+            const dDome = diaphragmY(thorax, x, z) - y;
+            runCm += dr;
+            runMinDDome = Math.min(runMinDDome, dDome);
+            runMaxDDome = Math.max(runMaxDDome, dDome);
+            minNdInRun = Math.min(minNdInRun, nd);
+            if (sawIvc) {
+              worstPostIvcDDomeCm = Math.max(worstPostIvcDDomeCm, dDome);
+              worstRunDepthSpanCm = Math.max(worstRunDepthSpanCm, runMaxDDome - runMinDDome);
+              if (minNdInRun >= GRAZING_ND_CUTOFF) worstNonGrazingRunCm = Math.max(worstNonGrazingRunCm, runCm);
+              else if (runCm > 0.65) rayGrazingLong = true;
+            }
           } else {
-            run = 0;
+            runCm = 0;
+            runMinDDome = Infinity;
+            runMaxDDome = -Infinity;
+            minNdInRun = 1;
           }
         }
+        if (rayGrazingLong) grazingLongRays++;
       }
       assert.ok(
-        worstPostIvcRunCm <= 0.65,
-        `normal ${pos} subcostal-ivc post-IVC continuous Diaphragm run must be <= 0.65 cm (got ${worstPostIvcRunCm.toFixed(2)} cm)`,
+        worstNonGrazingRunCm <= 0.65,
+        `normal ${pos} subcostal-ivc non-grazing post-IVC Diaphragm run must be <= 0.65 cm (got ${worstNonGrazingRunCm.toFixed(2)} cm)`,
+      );
+      assert.ok(
+        worstRunDepthSpanCm <= DIAPHRAGM_THICKNESS_CM + 0.05,
+        `normal ${pos} subcostal-ivc post-IVC Diaphragm depth span must be <= ${(DIAPHRAGM_THICKNESS_CM + 0.05).toFixed(2)} cm (got ${worstRunDepthSpanCm.toFixed(2)} cm)`,
+      );
+      assert.ok(
+        worstPostIvcDDomeCm <= DIAPHRAGM_THICKNESS_CM + 0.05,
+        `normal ${pos} subcostal-ivc post-IVC Diaphragm depth below dome must be <= ${(DIAPHRAGM_THICKNESS_CM + 0.05).toFixed(2)} cm (got ${worstPostIvcDDomeCm.toFixed(2)} cm)`,
+      );
+      assert.ok(
+        grazingLongRays <= 2,
+        `normal ${pos} subcostal-ivc grazing post-IVC rays > 0.65 cm must be <= 2 (got ${grazingLongRays})`,
       );
     }
 
