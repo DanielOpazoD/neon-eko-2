@@ -410,10 +410,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dFreeLa = smax(smax(dEllLa, la.y - LA_POSTERIOR_RATIO * lr.y * boL - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
     // the body at the scale of the moment, without the hold: what the right atrium's release reads (decision 341)
     float dFreeLaNow = boL == bo ? dFreeLa : smax(smax(sdEllipsoid(bodyP, vec3(la.x, la.y, czL), vec3(lr.x * bo, lr.y * bo, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * bo - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
-    vec3 laaA0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
-    float laaTipDy = mix(LAA_TIP_DY_CM, LAA_TIP_DY_ANALYTIC_CM, LA_FREE_WALL_CURVE);
-    float dAppSmooth = sdCapsule(p, laaA0, vec3(laaA0.x + lr.x * LAA_TIP_DX_FRAC, laaA0.y + laaTipDy, czL + 0.9), 0.55 * bo);
-    laEpi = dAppSmooth - LAA_WALL_CM; // the body's face below (decision 378)
+    float laaWallT = LA_FREE_WALL_CURVE < 0.5 ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
+    float dAppSmooth = leftAppendageDistance(p, la, lr, czL, bo, 0.0);
+    laEpi = dAppSmooth - laaWallT; // the body's face below (decision 378)
     // the septal corner above the annulus belongs to the atrium (decision 318)
     // only toward the septum, where the atrium's own section reaches at this height
     vec3 pc = vec3(la.x, y, bodyP.z);
@@ -553,7 +552,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dLaBodyBase = max(max(dLaClip, frontClear), faceKeep);
     float dAntLaClear = antNeed > 0.05 ? max(max(dAntLa, frontClear), faceKeep) : 1e3;
     float dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, 0.14) : dLaBodyBase;
-    float laaBlend = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : 0.28;
+    float laaBlend = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : LAA_OSTIUM_BLEND_CM;
     float dLaBodyApp = laaBlend > 0.0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
     float hRoofG = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : max(0.0, 1.0 - abs(dLaPreRoof - dome) / max(1e-4, roofBlend));
     float wRoofG = 0.5 * hRoofG;
@@ -581,7 +580,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dCs = coronarySinusDistance(p, la, lr, bo, czL, rzL, zAnn, d);
     laEpi = min(laEpi, dCs - CS_WALL_CM);
     // decision 320
-    float dLaWallBase = laaBlend > 0.0 && dLaBodyBase < 0.36 && dAppSmooth >= 0.0 ? max(0.0, dLaBodyApp) : dLaBodyBase;
+    float dLaWallBase = laaBlend > 0.0 && dLaBodyBase < LAA_OSTIUM_WALL_CUTOFF_CM && dAppSmooth >= 0.0 ? max(0.0, dLaBodyApp) : dLaBodyBase;
     float dLaWallRaw = antNeed > 0.05 ? min(dLaWallBase, max(0.0, dLaBody)) : dLaWallBase;
     float dLaWallSdf = LA_FREE_WALL_CURVE >= 0.5 && dLaWallRaw > 0.0 ? dLaWallRaw / gRoof : dLaWallRaw;
     float dMedLaWall = LA_FREE_WALL_CURVE >= 0.5 && d > 0.0 ? d / gRoof : d;
@@ -774,17 +773,18 @@ bool classifyHeart(vec3 p0, out Sample s) {
     }
     // appendage
     {
-      vec3 a0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + 0.4);
-      vec3 a1 = vec3(a0.x + lr.x * LAA_TIP_DX_FRAC, a0.y + laaTipDy, czL + 0.9);
       float lob = 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
-      float dApp = sdCapsule(p, a0, a1, 0.55 * bo + lob);
-      if (dApp < LAA_WALL_CM) {
+      float dApp = leftAppendageDistance(p, la, lr, czL, bo, lob);
+      if (dApp < laaWallT) {
+        bool isRefLaa = LA_FREE_WALL_CURVE < 0.5;
+        vec3 a0 = vec3(la.x + lr.x * bo * LAA_BASE_X_FRAC, la.y + lr.y * bo * LAA_BASE_Y_FRAC, czL + LAA_BASE_Z_OFF_CM);
+        vec3 a1 = vec3(a0.x + lr.x * (isRefLaa ? LAA_TIP_DX_FRAC : LAA_TIP_DX_ANALYTIC_FRAC), a0.y + (isRefLaa ? LAA_TIP_DY_CM : LAA_TIP_DY_ANALYTIC_CM), czL + LAA_TIP_Z_OFF_CM);
         vec3 nApp = capsuleNormal(p, a0, a1, vec3(0.0, 1.0, 0.0));
         if (dApp < 0.0) {
           setSample(s, T_BLOOD, dApp, nApp, p, 0.0, S_LAA);
           return true;
         }
-        setSample(s, T_MYO, -min(dApp, LAA_WALL_CM - dApp), nApp, p, 0.0, S_LA_WALL);
+        setSample(s, T_MYO, -min(dApp, laaWallT - dApp), nApp, p, 0.0, S_LA_WALL);
         return true;
       }
     }

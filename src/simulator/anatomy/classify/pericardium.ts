@@ -224,8 +224,9 @@ function heartEnvelope(
   // the left atrium's height centre as its block places it (classify/atria.ts) at end-systole, the annulus down the whole
   // MAPSE then (zAnn = mapseCm·longitudinal, longitudinal 1): read from the model, no end-systolic pose built for it
   const czL = (la.z - lr.z + m.physiology.mapseCm + 0.25) / 2;
+  const laaWallT = m.atrialVolumeReference ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
   const dAppendages = smin(
-    leftAppendageDistance(la, lr, czL, 1, 0, x, y, z, Boolean(m.atrialVolumeReference)) - LAA_WALL_CM,
+    leftAppendageDistance(la, lr, czL, 1, 0, x, y, z, Boolean(m.atrialVolumeReference)) - laaWallT,
     rightAppendageLumen(A.raaBase, A.avCenter, 1, x, y, z, Boolean(m.atrialVolumeReference)) - LAA_WALL_CM,
     0.8,
   );

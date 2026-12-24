@@ -240,19 +240,20 @@ describe('R25 G4 View Framing & Open-Cusp Acoustics', () => {
         for (let i = 0; i < 6; i++) core.step(0.1);
         const canonicalA2cScore = core.lastView?.score ?? 0;
 
-        const fromA2cToA3c = nudgedControl(a2c, 0, -56);
+        // 1. Single-DOF A2C -> A3C (-59°) and A3C -> A2C (+59°) rotations keep the shaft on the LV axis
+        const fromA2cToA3c = nudgedControl(a2c, 0, -59);
         core.setInput({ ...inp, probe: fromA2cToA3c, settings: { ...inp.settings, depthCm: 16 } });
         for (let i = 0; i < 6; i++) core.step(0.1);
         assert.equal(core.lastView?.bestViewId, 'a3c', `${caseId} A2C->A3C`);
-        assert.ok((core.lastView?.score ?? 0) >= 90, `${caseId} A2C->A3C (-56°) score=${core.lastView?.score}`);
+        assert.ok((core.lastView?.score ?? 0) >= 90, `${caseId} A2C->A3C (-59°) score=${core.lastView?.score}`);
 
-        const fromA3cToA2c = nudgedControl(a3c, 0, 56);
+        const fromA3cToA2c = nudgedControl(a3c, 0, 59);
         core.setInput({ ...inp, probe: fromA3cToA2c, settings: { ...inp.settings, depthCm: 16 } });
         for (let i = 0; i < 6; i++) core.step(0.1);
         assert.equal(core.lastView?.bestViewId, 'a2c', `${caseId} A3C->A2C`);
         assert.ok(
           (core.lastView?.score ?? 0) >= Math.max(minA2cScore, canonicalA2cScore - 2),
-          `${caseId} A3C->A2C (+56°) score=${core.lastView?.score} vs canonical=${canonicalA2cScore}`,
+          `${caseId} A3C->A2C (+59°) score=${core.lastView?.score} vs canonical=${canonicalA2cScore}`,
         );
       } finally {
         core.dispose();

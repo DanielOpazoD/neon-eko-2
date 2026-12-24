@@ -3,15 +3,18 @@ import { Structure, Tissue, type TissueSample } from '../tissue';
 import { sdCapsule, sdRoundCone, smax } from '../sdf';
 import { latticeNoise3 } from '@/core/noise';
 import { setSample, type ClassifyCtx } from './context';
-import { LA_WALL_CM, LAA_WALL_CM } from './pericardium';
+import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, LAA_WALL_CM } from './pericardium';
 import { IVC_HEPATIC_SEGMENT_CM, type AnchorsCached } from '../anchors';
 import { PV_RADIUS, PV_WALL_CM, pulmonaryVeinSegment } from '../pulmonaryVeins';
 import {
   LAA_BASE_X_FRAC,
   LAA_BASE_Y_FRAC,
+  LAA_BASE_Z_OFF_CM,
+  LAA_TIP_DX_ANALYTIC_FRAC,
   LAA_TIP_DX_FRAC,
   LAA_TIP_DY_CM,
   LAA_TIP_DY_ANALYTIC_CM,
+  LAA_TIP_Z_OFF_CM,
   RAA_TIP_FROM_AV_REF,
   leftAppendageDistance,
   rightAppendageLumen,
@@ -439,8 +442,10 @@ export function classifyAtrialVessels(
   {
     const lob =
       0.12 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
-    const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z, Boolean(m.atrialVolumeReference));
-    if (dApp < LAA_WALL_CM) {
+    const ref = Boolean(m.atrialVolumeReference);
+    const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z, ref);
+    const laaWallT = ref ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
+    if (dApp < laaWallT) {
       const ax0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
       const ay0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
       const nApp = capsuleNormal(
@@ -449,10 +454,10 @@ export function classifyAtrialVessels(
         z,
         ax0,
         ay0,
-        czL + 0.4,
-        ax0 + lr.x * LAA_TIP_DX_FRAC,
-        ay0 + (m.atrialVolumeReference ? LAA_TIP_DY_CM : LAA_TIP_DY_ANALYTIC_CM),
-        czL + 0.9,
+        czL + LAA_BASE_Z_OFF_CM,
+        ax0 + lr.x * (ref ? LAA_TIP_DX_FRAC : LAA_TIP_DX_ANALYTIC_FRAC),
+        ay0 + (ref ? LAA_TIP_DY_CM : LAA_TIP_DY_ANALYTIC_CM),
+        czL + LAA_TIP_Z_OFF_CM,
         0,
         1,
         0,
@@ -464,7 +469,7 @@ export function classifyAtrialVessels(
       setSample(
         out,
         Tissue.Myocardium,
-        -Math.min(dApp, LAA_WALL_CM - dApp),
+        -Math.min(dApp, laaWallT - dApp),
         nApp[0]!,
         nApp[1]!,
         nApp[2]!,

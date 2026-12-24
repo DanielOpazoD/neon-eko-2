@@ -682,7 +682,7 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
 }
 
 function turnFromApicalFour(viewId: 'a2c' | 'a5c', apical: ProbeControl, onAxis = true): ProbeControl {
-  return viewId === 'a2c' ? nudgedControl(apical, 0, -64) : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
+  return viewId === 'a2c' ? nudgedControl(apical, 0, -61) : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
 }
 
 function centrePlax(control: ProbeControl, heart: HeartModel, thorax: ThoraxModel, maxRock: number): ProbeControl {
