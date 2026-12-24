@@ -172,6 +172,15 @@ export interface AcquisitionSlice {
     alignedForTr: boolean;
     preferredValve?: 'mitral' | 'tricuspid';
   } | null;
+  /** Paired canonical 2D pose and on-demand aligned PW outflow pose stored by analytic A5C (LVOT PW) and PSAX-AV (RVOT PW) presets so entering PW aligns <20° unless the learner moved the probe. */
+  pwAlignPreset: {
+    viewId: 'a5c' | 'psax-av';
+    base: ProbeControl;
+    aligned: ProbeControl | null;
+    cursorThetaRad?: number;
+    gateDepthCm?: number;
+    active: boolean;
+  } | null;
   modality: ImagingModality;
   frozen: boolean;
   cineOffset: number;

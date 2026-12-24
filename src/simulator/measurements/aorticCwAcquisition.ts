@@ -115,7 +115,7 @@ export function focusRvotPw(
   canonical: ProbeControl,
   scoreView?: (control: ProbeControl) => number,
   sceneOverride?: CineFrame['scene'],
-): { control: ProbeControl; minDepthCm: number } {
+): { control: ProbeControl; minDepthCm: number; cursorThetaRad: number; gateDepthCm: number } {
   const { flow, tables } = frame;
   const scene = sceneOverride ?? frame.scene;
   const { heart, thorax } = scene;
@@ -146,8 +146,7 @@ export function focusRvotPw(
     return controlAimingAt(thorax, skin.u, skin.v, add(orig, scale(fwd, 10)), right, canonical.pressure);
   };
 
-  let bestControl = canonical;
-  let bestCost = Infinity;
+  const candidates: { ctrl: ProbeControl; ang: number; echo: number; fastCost: number }[] = [];
   const seen = new Set<string>();
   for (const dv of [0, -0.6, -1.0, -1.4, -1.8, -2.2, -2.6, -3.0, -3.4]) {
     // Stay at or slightly lateral to the canonical left sternal border (never slide medially onto sternum).
@@ -173,22 +172,32 @@ export function focusRvotPw(
       )(distance(orig, aoPos));
       if (aoEcho < 0.4) continue;
       const ang = radToDeg(Math.acos(Math.min(1, Math.abs(dot(ray, paDir)))));
-      const ctrl = buildControl(skin);
-      const vs = scoreView ? scoreView(ctrl) : 70;
-      if (scoreView && vs < 56) continue;
-      const cost =
-        2.5 * Math.max(0, ang - 22) +
-        0.4 * ang +
-        0.45 * Math.max(0, 74 - vs) +
-        20 * Math.max(0, 0.9 - echo);
-      if (cost < bestCost) {
-        bestCost = cost;
-        bestControl = ctrl;
-      }
+      const fastCost = 2.5 * Math.max(0, ang - 22) + 0.4 * ang + 20 * Math.max(0, 0.9 - echo);
+      candidates.push({ ctrl: buildControl(skin), ang, echo, fastCost });
     }
   }
-  const finalOrigin = poseFromControl(thorax, bestControl).position;
-  return { control: bestControl, minDepthCm: Math.max(12, distance(finalOrigin, paStj) + 4) };
+  candidates.sort((a, b) => a.fastCost - b.fastCost);
+  let bestControl = canonical;
+  let bestCost = Infinity;
+  const shortlist = scoreView ? candidates.slice(0, 10) : candidates.slice(0, 1);
+  for (const cand of shortlist) {
+    const vs = scoreView ? scoreView(cand.ctrl) : 70;
+    if (scoreView && vs < 56) continue;
+    const cost = cand.fastCost + 0.45 * Math.max(0, 74 - vs);
+    if (cost < bestCost) {
+      bestCost = cost;
+      bestControl = cand.ctrl;
+    }
+  }
+  const finalBeam = beamFrameFromPose(poseFromControl(thorax, bestControl));
+  const paMid = add(scale(paStj, 0.65), scale(paEnd, 0.35));
+  const paOff = sub(paMid, finalBeam.origin);
+  return {
+    control: bestControl,
+    minDepthCm: Math.max(12, distance(finalBeam.origin, paStj) + 4),
+    cursorThetaRad: Math.atan2(dot(paOff, finalBeam.lateral), dot(paOff, finalBeam.forward)),
+    gateDepthCm: distance(paMid, finalBeam.origin),
+  };
 }
 
 /**
@@ -213,6 +222,13 @@ export function focusArCw(
   const baseBeam = beamFrameFromPose(poseFromControl(thorax, canonical));
   const centre = add(baseBeam.origin, scale(baseBeam.forward, distance(baseBeam.origin, target)));
   const apex = heartToTorso(heart.frame, { x: 0, y: 0, z: heart.lv.lengthCm });
+  const mitral = heartToTorso(heart.frame, flow.mvCenter);
+  const nearby = [
+    add(target, scale(baseBeam.lateral, -0.75)),
+    add(target, scale(baseBeam.lateral, 0.75)),
+    mitral,
+    apex,
+  ];
 
   let bestCost = Infinity;
   let bestSkin = { u: canonical.u, v: canonical.v };
@@ -229,7 +245,7 @@ export function focusArCw(
       const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
       const foreshortening = Math.abs(dot(sub(apex, origin), normal));
       const dist = distance(baseBeam.origin, origin);
-      // Prioritize bringing the CW ray inside 20° while keeping the apical plane well-scored (>=55).
+      // Prioritize bringing the CW ray inside 20° while guarding the surrounding apical sector against rib shadows.
       const cost =
         3.2 * Math.max(0, ang - 19.0) +
         0.18 * ang +
@@ -237,16 +253,22 @@ export function focusArCw(
         1.45 * dist +
         0.95 * foreshortening;
       if (cost >= bestCost) continue;
-      const echo = relativeEchoAmplitude(scene, origin, ray, 1, 0.14, RAYLEIGH_REF_MHZ)(
-        distance(origin, target),
-      );
+      const transmission = (p: typeof target) =>
+        relativeEchoAmplitude(scene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
+          distance(origin, p),
+        );
+      const echo = transmission(target);
       if (echo < 0.55) continue;
-      const total = cost + 30 * Math.max(0, 0.8 - echo);
+      const shadow = nearby.reduce((sum, p) => sum + Math.max(0, 0.72 - transmission(p)), 0);
+      const total = cost + 30 * Math.max(0, 0.8 - echo) + 10 * shadow;
       if (total < bestCost) {
         bestCost = total;
         bestSkin = skin;
       }
     }
+  }
+  if (!Number.isFinite(bestCost)) {
+    return { control: canonical, minDepthCm: distance(baseBeam.origin, target) + 3 };
   }
   const origin = poseFromControl(thorax, { ...canonical, ...bestSkin }).position;
   const ray = normalize(sub(target, origin));

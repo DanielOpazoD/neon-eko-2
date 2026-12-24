@@ -124,7 +124,7 @@ export function focusLvotPw(
   frame: CineFrame,
   canonical: ProbeControl,
   intercostal = false,
-): { control: ProbeControl; minDepthCm: number } {
+): { control: ProbeControl; minDepthCm: number; cursorThetaRad: number; gateDepthCm: number } {
   const { flow, tables, scene } = frame;
   const { heart, thorax } = scene;
   const phase = (tables.timings.ejectionStartS + tables.timings.ejectionEndS) / (2 * tables.rrS);
@@ -249,7 +249,14 @@ export function focusLvotPw(
     right,
     canonical.pressure,
   );
-  return { control, minDepthCm: distance(origin, target) + 2 };
+  const bf = beamFrameFromPose(poseFromControl(thorax, control));
+  const off = sub(target, bf.origin);
+  return {
+    control,
+    minDepthCm: distance(origin, target) + 2,
+    cursorThetaRad: Math.atan2(dot(off, bf.lateral), dot(off, bf.forward)),
+    gateDepthCm: distance(target, bf.origin),
+  };
 }
 
 /** Distances through connected ventricular blood to a visible outlet deeper in the apical fan.
