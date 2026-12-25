@@ -133,9 +133,9 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   // The PLAX root caliper uses the displayed lumen/wall transition within S_AO_ROOT.
   bool vascular = tissue == T_VESSEL && structure != S_AO_ROOT;
   bool connective = inHeart && (tissue == T_VALVE || vascular || tissue == T_FIBROUS);
-  bool rightWall = structure == S_RV_WALL || structure == S_RA_WALL;
+  bool rvWall = structure == S_RV_WALL;
   bool annulus = structure == S_MV_ANN;
-  if (inHeart && (rightWall || tissue == T_VALVE || annulus)) {
+  if (inHeart && (rvWall || tissue == T_VALVE || annulus)) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     // The posterior leaflet inserts in the mural annulus. Its soft basal tissue scatters
     // diffusely even when the laminar free leaflet turns away from the beam.
@@ -152,15 +152,19 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
     float pvGrazing = uElevK == 0.0 && structure == S_PV
       ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
-    sigma *= rightWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
-                       : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing + mvGrazing + tvGrazing + pvGrazing;
+    sigma *= rvWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
+                    : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing + mvGrazing + tvGrazing + pvGrazing;
     if (annulus) {
       float soft = softMitralAnnulusShare(MV_CALC);
       sigma = mix(sigma, mitralAnnulusBackscatter(sdf, uTissue[T_MYO].x, props.x), soft);
       props.y = mix(props.y, MITRAL_ANNULUS_BLOOD_SPECULAR, soft);
     }
   }
-  if (inHeart && structure == S_LA_WALL) {
+  if (inHeart && structure == S_RA_WALL) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    float grazing = max(0.0, 1.0 - incidence);
+    sigma *= RA_WALL_NORMAL_GAIN + RA_WALL_OBLIQUE * grazing;
+  } else if (inHeart && structure == S_LA_WALL) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     float grazing = max(0.0, 1.0 - incidence);
     float laBoost = uElevK == 0.0 ? LA_WALL_OBLIQUE : 0.0;
@@ -174,9 +178,21 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       sigma *= 1.0 + IAS_WALL_OBLIQUE * grazing * grazing;
     }
   }
+  if (inHeart && vascular) {
+    if (structure == S_BCA || structure == S_LCCA || structure == S_LSA) {
+      sigma *= ARCH_BRANCH_DIFFUSE_SCALE;
+      props.y *= ARCH_BRANCH_SPECULAR_SCALE;
+    } else if (structure == S_AO_ARCH || structure == S_ASC_AO || structure == S_PA || structure == S_SVC) {
+      sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
+      props.y *= GREAT_VESSEL_SPECULAR_SCALE;
+    }
+  }
   if (tissue == T_PERI) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     sigma *= PERI_DIFFUSE_FLOOR + (1.0 - PERI_DIFFUSE_FLOOR) * incidence;
+    float periReg = pericardiumRegionalGain(m.z, LENGTH_NOW, EFFUSION, dirH.z);
+    sigma *= periReg;
+    props.y *= periReg;
   } else if (!inHeart && structure == S_DIAPH) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1.0 - PERI_DIFFUSE_FLOOR) * incidence);
@@ -218,7 +234,8 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     } else if (!inHeart && (tissue == T_FAT || tissue == T_MUSCLE)) {
       vec3 fm = vec3(m.x * FASCIA_LAT_SCALE, m.y * FASCIA_LAT_SCALE, m.z * FASCIA_DEPTH_SCALE);
       float fascia = lat(fm * FAT_FASCIA_FREQ + FAT_FASCIA_OFFSET, 0);
-      diffuseExtraDb += (fascia - 0.5) * (tissue == T_FAT ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
+      float fasciaScale = structure == S_SUP_MEDIAST ? SUP_MEDIAST_FASCIA_SCALE : 1.0;
+      diffuseExtraDb += (fascia - 0.5) * fasciaScale * (tissue == T_FAT ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
     }
     float materialGain = pow(10.0, contrastDb / 20.0);
     sigma *= pow(10.0, (contrastDb + diffuseExtraDb) / 20.0);
@@ -598,7 +615,7 @@ float lungEntryTransmission(int lineIdx, int entryK, float lineDrop) {
 }
 
 float pleuraReflect(int li, float r, float entryT, float coh, float steerG) {
-  return steerG * entryT * (PLEURA_BASE + PLEURA_AMP * lat(vec3(float(li) * PLEURA_LINE_FREQ, r * PLEURA_DEPTH_FREQ, PLEURA_Z), 0)) * (PLEURA_DIFFUSE_FLOOR + (1.0 - PLEURA_DIFFUSE_FLOOR) * coh);
+  return steerG * entryT * (PLEURA_BASE + PLEURA_AMP * lat(vec3(float(li) * PLEURA_LINE_FREQ, r * PLEURA_DEPTH_FREQ, PLEURA_Z), 0)) * (PLEURA_DIFFUSE_FLOOR + (1.0 - PLEURA_DIFFUSE_FLOOR) * coh) * pleuraFarAberration(r);
 }
 
 vec4 reverbPhasors(int li, float r) {

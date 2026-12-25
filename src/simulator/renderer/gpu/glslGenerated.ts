@@ -760,6 +760,29 @@ float effusionEnhanceCap(float transmission, float softRef) {
   if (!(ratio > EFFUSION_ENHANCE_KNEE)) return 1.0;
   return pow(EFFUSION_ENHANCE_KNEE / ratio, 1.0 - EFFUSION_ENHANCE_SLOPE);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: pericardiumRegionalGain
+float pericardiumRegionalGain(float mz, float lengthNowCm, float effusionCm, float longAxisCos) {
+  float a = abs(longAxisCos);
+  if (!(a > 0.6)) return 1.0;
+  float uBeam = min(1.0, (a - 0.6) / 0.25);
+  float beamW = uBeam * uBeam * (3.0 - 2.0 * uBeam);
+  float L = max(4.0, lengthNowCm);
+  float uApex = clamp((mz - 0.62 * L) / (0.24 * L), 0.0, 1.0);
+  float sApex = uApex * uApex * (3.0 - 2.0 * uApex);
+  float uAtr = clamp((-2.4 - mz) / 1.0, 0.0, 1.0);
+  float sAtr = uAtr * uAtr * (3.0 - 2.0 * uAtr);
+  float dry = (1.0 - (1.0 - PERI_APEX_GAIN) * sApex) * (1.0 - (1.0 - PERI_ATRIAL_GAIN) * sAtr);
+  float uEff = clamp((effusionCm - 0.15) / 0.35, 0.0, 1.0);
+  float effKeep = uEff * uEff * (3.0 - 2.0 * uEff);
+  float target = dry + (1.0 - dry) * effKeep;
+  return 1.0 + (target - 1.0) * beamW;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuraFarAberration
+float pleuraFarAberration(float rCm) {
+  if (!(rCm > PLEURA_FAR_START_CM)) return 1.0;
+  float u = min(1.0, (rCm - PLEURA_FAR_START_CM) / PLEURA_FAR_SPAN_CM);
+  return 1.0 - (1.0 - PLEURA_FAR_FLOOR) * u * u * (3.0 - 2.0 * u);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lvApicalSheetGain
 float lvApicalSheetGain(float longAxisCos) {
   float a = abs(longAxisCos);

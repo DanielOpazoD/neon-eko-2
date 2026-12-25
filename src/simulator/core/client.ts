@@ -105,7 +105,7 @@ export class SimClient {
    * reloaded, the client is disposed or no reply arrives within `timeoutMs`; a caller that only awaits the
    * value would otherwise hang forever on a dead worker (engineering audit, A5).
    */
-  request(req: SimRequest, timeoutMs = 5000): Promise<SimResponse | null> {
+  request(req: SimRequest, timeoutMs = 12000): Promise<SimResponse | null> {
     if (this.worker) {
       const id = this.nextId++;
       return new Promise((resolve, reject) => {
