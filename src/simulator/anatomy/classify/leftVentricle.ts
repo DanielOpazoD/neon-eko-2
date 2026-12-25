@@ -20,6 +20,8 @@ export const LV_TWIST_BASE_RAD = -0.1204;
 export const LV_TWIST_APEX_RAD = 0.2269;
 /** Reference normal end-systolic LV radial strain (1 − radialScale ≈ 0.33 at FE 62.5 %, phase 0.43). */
 export const LV_TWIST_REF_RADIAL_STRAIN = 0.33;
+/** Organic mural shoulder fillet (cm) blending analytic papillary muscles into the LV endocardium. */
+export const PAP_MURAL_FILLET_CM = 0.2;
 
 /**
  * LV cavity, papillary muscles, wall and the annular-plane blood. Writes az, levelFrac, the cavity normal, dEllR,
@@ -107,7 +109,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     const dPa = sdRoundCone(x, y, z, P[0]!, P[1]!, P[2]!, P[3]!, P[4]!, P[5]!, P[6]!, P[7]!);
     const dPm = sdRoundCone(x, y, z, P[8]!, P[9]!, P[10]!, P[11]!, P[12]!, P[13]!, P[14]!, P[15]!);
     const rawPap = Math.min(dPa, dPm) + papillaryFluting(x / rsc, y / rsc, z / lsc);
-    const dPap = m.atrialVolumeReference ? rawPap : smin(rawPap, -dLvBlood, 0.32);
+    const dPap = m.atrialVolumeReference ? rawPap : smin(rawPap, -dLvBlood, PAP_MURAL_FILLET_CM);
     if (dPap < 0) {
       setSample(
         out,

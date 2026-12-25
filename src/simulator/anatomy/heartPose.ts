@@ -373,8 +373,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       const regB = regionalCavityOffset(lv, rMax, paz, A.papZetaBase, motionB);
       const regT = regionalCavityOffset(lv, rMax, paz, A.papZetaTip, motionT);
       const rb = lvCavityRadius(sh, prof, paz, zb) + regB + 0.25;
-      const rt = (lvCavityRadius(sh, prof, paz, zt) + regT) * A.papTipFrac;
-      const grow = 0.9 + 0.2 * state.contraction * Math.max(0, motionB);
+      const rt = (lvCavityRadius(sh, prof, paz, zt) + regT) * 0.56;
+      const grow = 0.78 + 0.1 * state.contraction * Math.max(0, motionB);
       paps.set(
         [
           rb * Math.cos(paz),
@@ -414,8 +414,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     papillaryTether(tetherTipPM[0], tetherTipPM[1], tetherTipPM[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
     state.ejectionProgress,
     state.mrEffectiveAreaCm2,
+    Boolean(m.atrialVolumeReference),
   );
-  if (m.atrialVolumeReference) mitral.reference = true;
   {
     // inflow below the annulus: from the outline where it lies farthest outside the cavity profile, straight to just
     // inside the profile at its widest level

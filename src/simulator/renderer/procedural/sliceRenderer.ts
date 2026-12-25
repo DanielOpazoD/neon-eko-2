@@ -114,6 +114,7 @@ import {
   AV_CLOSED_GRAZING_FLOOR,
   AV_GRAZING_DIFFUSE_BOOST,
   MV_GRAZING_DIFFUSE_BOOST,
+  MV_CLOSED_GRAZING_FLOOR,
   TV_GRAZING_DIFFUSE_BOOST,
   PV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
@@ -841,7 +842,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const mvOpen = Math.max(0, Math.min(1, scene.heartPose.valves.mitral.open));
         const mvGrazing =
           s.structure === Structure.MitralAnterior || s.structure === Structure.MitralPosterior
-            ? MV_GRAZING_DIFFUSE_BOOST * mvOpen * g2 * g2
+            ? MV_GRAZING_DIFFUSE_BOOST * Math.max(MV_CLOSED_GRAZING_FLOOR, mvOpen) * g2 * g2
             : 0;
         const tvGrazing = s.structure === Structure.TricuspidValve ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
         const pvGrazing = s.structure === Structure.PulmonaryValve ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
@@ -1484,7 +1485,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const mvGrazing =
           centralPlane &&
           (q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior)
-            ? MV_GRAZING_DIFFUSE_BOOST * mvOpen * g2 * g2
+            ? MV_GRAZING_DIFFUSE_BOOST * Math.max(MV_CLOSED_GRAZING_FLOOR, mvOpen) * g2 * g2
             : 0;
         const tvGrazing =
           centralPlane && q.structure === Structure.TricuspidValve ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;

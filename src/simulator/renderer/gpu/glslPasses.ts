@@ -147,7 +147,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float avGrazing = uElevK == 0.0 && structure == S_AV
       ? AV_GRAZING_DIFFUSE_BOOST * (isCoapt ? max(AV_CLOSED_GRAZING_FLOOR * g2, avOpenRaw * g2 * g2) : avOpenRaw * g2 * g2) : 0.0;
     float mvGrazing = uElevK == 0.0 && (structure == S_MV_ANT || structure == S_MV_POST)
-      ? MV_GRAZING_DIFFUSE_BOOST * clamp(MVL_OPEN, 0.0, 1.0) * g2 * g2 : 0.0;
+      ? MV_GRAZING_DIFFUSE_BOOST * max(MV_CLOSED_GRAZING_FLOOR, clamp(MVL_OPEN, 0.0, 1.0)) * g2 * g2 : 0.0;
     float tvGrazing = uElevK == 0.0 && structure == S_TV
       ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
     float pvGrazing = uElevK == 0.0 && structure == S_PV

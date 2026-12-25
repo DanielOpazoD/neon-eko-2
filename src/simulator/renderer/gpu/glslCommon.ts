@@ -70,6 +70,7 @@ import {
 import { TV_SYSTOLIC_SHORTENING } from '@/simulator/anatomy/valveSkirt';
 import { AORTIC_ROOT_WALL_CM, AV_COAPT_HALF } from '@/simulator/anatomy/aorticValve';
 import { RAA_BOOSTER_GAIN, RAA_PASSIVE_SHARE } from '@/simulator/anatomy/classify/atria';
+import { PAP_MURAL_FILLET_CM } from '@/simulator/anatomy/classify/leftVentricle';
 import {
   LA_WALL_ANALYTIC_CM,
   LA_WALL_CM,
@@ -251,6 +252,7 @@ const float RV_HINGE_CM = ${gf(RV_HINGE_CM)};
 const float RV_HINGE_FADE_RAD = ${gf(RV_HINGE_FADE_RAD)};
 const float TV_SYSTOLIC_SHORTENING = ${gf(TV_SYSTOLIC_SHORTENING)};
 const float AV_COAPT_HALF = ${gf(AV_COAPT_HALF)};
+const float PAP_MURAL_FILLET_CM = ${gf(PAP_MURAL_FILLET_CM)};
 const float PARIETAL_COLUMN_BLEND_CM = ${gf(PARIETAL_COLUMN_BLEND_CM)};
 const float LA_SEPTAL_TAPER_CM = ${gf(LA_SEPTAL_TAPER_CM)};
 const float LA_BASE_FLARE = ${gf(LA_BASE_FLARE)};
