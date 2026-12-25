@@ -8,7 +8,7 @@ import {
 import { VASCULAR_JOIN_EPS_CM } from '@/simulator/anatomy/vascularTube';
 import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
 import { PA_WALL_CM } from '@/simulator/anatomy/greatVessels';
-import { WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
+import { SCAR_WALL_THIN_FRAC, WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
 import { WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '@/simulator/anatomy/lvGeometry';
 import { PV_LEFT_SUP_Y_ANALYTIC, PV_RIGHT_SUP_X_ANALYTIC } from '@/simulator/anatomy/pulmonaryVeins';
 
@@ -183,7 +183,8 @@ float wallThicknessAt(float az, float levelFrac, float motion) {
   float tBase = LV_LVPWD + (LV_IVSD - LV_LVPWD) * septalShare(az, RV_AZA, RV_AZP);
   float tED = tBase * axialWallFactor(levelFrac, APEX_T / tBase);
   float wallMod = 1.0 + ${WALL_MODULATION_GAIN.toFixed(8)} * (lat(vec3(cos(az) * 1.6 + 7.3, sin(az) * 1.6 + 2.1, levelFrac * 2.4), 3) - 0.5) * (1.0 - levelFrac * levelFrac);
-  return tED * max(0.6, 1.0 + (LV_THICK_K - 1.0) * motion) * wallMod;
+  float scar = (LA_FREE_WALL_CURVE >= 0.5 && SCAR_IB_DB > 0.0) ? clamp((0.5 - motion) / 0.4, 0.0, 1.0) : 0.0;
+  return tED * max(0.6, 1.0 + (LV_THICK_K - 1.0) * motion) * wallMod * (1.0 - ${SCAR_WALL_THIN_FRAC.toFixed(8)} * scar);
 }
 
 

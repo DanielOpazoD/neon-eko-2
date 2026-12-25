@@ -477,7 +477,7 @@ export const BLOOD_HARMONIC_SIGMA = 0.6;
  * uses a zero-texture domain-warped swirling vortex field (exact CPU↔GPU parity, zero extra texelFetch in
  * Pass A) whose drift periods divide 128 evenly so the 128-cell secShift modulo wraps seamlessly.
  */
-export const SEC_GAIN = 0.072;
+export const SEC_GAIN = 0.105;
 export const SEC_FREQ = 2.6;
 /** 4π / 128 and 2π / 128: exact integer multiples of 2π over the 128-unit secShift cycle, so its wrap is seamless. */
 export const SEC_DRIFT_X = (4 * Math.PI) / 128;
@@ -493,7 +493,7 @@ export const SEC_SHIFT_CELLS_PER_S = 95;
 export function secShiftCells(timeS: number): number {
   return (timeS * SEC_SHIFT_CELLS_PER_S) % 128;
 }
-export const SEC_BASE_FLOOR = 0.16;
+export const SEC_BASE_FLOOR = 0.06;
 export const SEC_LAA_BOOST = 1.15;
 /**
  * Shear dispersal of the smoke (Fase C). Spontaneous echo contrast is red-cell aggregation (rouleaux) in slow blood, and

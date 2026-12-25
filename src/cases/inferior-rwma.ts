@@ -24,7 +24,7 @@ export const inferiorRwmaCase: CaseDefinitionInput = {
       lvpwdCm: 0.9,
       sphericity: 0.55,
       apexWallThicknessCm: 0.7,
-      // the akinetic segments of an 8-month-old infarct are fibrotic scar: brighter, not thinner here
+      // the akinetic segments of an 8-month-old infarct are chronic transmural scar: brighter and thinned (~28 %)
       scarBackscatterDb: 6,
     },
     la: { apDiameterCm: 3.7, volumeMl: 56 },
