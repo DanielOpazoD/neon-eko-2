@@ -13,7 +13,7 @@ import {
   aorticStiffness,
   cuspCalciumPatch,
 } from '../aorticValve';
-import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM, mitralAnnulusDistance, mitralDistance, mitralHit, mitralLeafletCalcium } from '../mitralValve';
+import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM, mitralAnnulusCalcium, mitralAnnulusDistance, mitralDistance, mitralHit, mitralLeafletCalcium } from '../mitralValve';
 import { TWO_PI, skirtDistance, skirtHit, skirtOffset, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
 
@@ -258,9 +258,20 @@ export function classifyValves(c: ClassifyCtx): boolean {
   }
   // fibrous annuli (bright hinge points in long-axis views)
   {
-    const dR = mitralAnnulusDistance(x, y, z, V.mitral, MITRAL_ANNULUS_RADIUS_CM, ringNormal);
+    const mvCalc = m.anatomy.mitral.calcification;
+    const mvBasal = Number(m.anatomy.mitral.calcificationPattern === 'degenerative-basal');
+    const dR = mitralAnnulusDistance(x, y, z, V.mitral, MITRAL_ANNULUS_RADIUS_CM, ringNormal, mvCalc, mvBasal);
     if (dR < 0) {
       const scale = A.mvR / V.mitral.R;
+      const dxM = x - V.mitral.cx,
+        dyM = y - V.mitral.cy;
+      const vM = dxM * V.mitral.ux + dyM * V.mitral.uy;
+      const uM = -dxM * V.mitral.uy + dyM * V.mitral.ux;
+      const rhoM = Math.max(1e-6, Math.hypot(uM, vM));
+      const mural = Math.max(0, -(vM / rhoM));
+      const annCalc = V.mitral.reference
+        ? MITRAL_ANNULUS_CALCIUM_SHARE * mvCalc
+        : mitralAnnulusCalcium(mvCalc, mvBasal, mural, uM / rhoM);
       setSample(
         out,
         Tissue.Fibrous,
@@ -271,7 +282,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         A.mvCenter.x + (x - V.mitral.cx) * scale,
         A.mvCenter.y + (y - V.mitral.cy) * scale,
         ringNormal.z,
-        MITRAL_ANNULUS_CALCIUM_SHARE * m.anatomy.mitral.calcification,
+        annCalc,
         Structure.MitralAnnulus,
       );
       return true;

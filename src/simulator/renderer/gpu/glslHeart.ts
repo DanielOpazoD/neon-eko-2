@@ -33,6 +33,16 @@ bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
       float dCavaJoin = LA_FREE_WALL_CURVE < 0.5 ? min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
       bool inHvConfluence = LA_FREE_WALL_CURVE >= 0.5 && dCavaJoin < 0.0 && dIvc >= 0.0 && dHv >= 0.0;
       if (dIvc < 0.0 || (dIvc < 0.12 && dHv >= 0.0 && !inHvConfluence)) {
+        if (LA_FREE_WALL_CURVE >= 0.5 && dIvc < 0.0) {
+          vec3 nEust;
+          float memEust;
+          float dEust = eustachianValveDistance(p, nEust, memEust);
+          if (dEust < 0.0) {
+            setSample(s, T_VALVE, dEust, nEust, p, 0.0, S_RA_WALL);
+            s.membraneCm = memEust;
+            return true;
+          }
+        }
         vec3 ivcA = vec3(IVC_AX, IVC_AY, IVC_AZ);
         vec3 ivcB = vec3(IVC_BX, IVC_BY, IVC_BZ);
         vec3 ivcC = ivcB + vec3(IVC_HEPATIC_X, IVC_HEPATIC_Y, IVC_HEPATIC_Z);
@@ -214,7 +224,15 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dR = mvAnnulusDistance(p, MITRAL_ANNULUS_RADIUS_CM, ringNormal);
     if (dR < 0.0) {
       vec2 hinge = vec2(MV_CX, MV_CY) + (p.xy - vec2(MVL_CX, MVL_CY)) * (MV_R / MVL_R);
-      setSample(s, T_FIBROUS, dR, ringNormal, vec3(hinge, ringNormal.z), MITRAL_ANNULUS_CALCIUM_SHARE * MV_CALC, S_MV_ANN);
+      vec2 dm = p.xy - vec2(MVL_CX, MVL_CY);
+      float vM = dot(dm, vec2(MVL_UX, MVL_UY));
+      float uM = -dm.x * MVL_UY + dm.y * MVL_UX;
+      float rhoM = max(1e-6, length(vec2(uM, vM)));
+      float mural = max(0.0, -(vM / rhoM));
+      float annCalc = MVL_REF > 0.5
+        ? MITRAL_ANNULUS_CALCIUM_SHARE * MV_CALC
+        : mitralAnnulusCalcium(MV_CALC, MV_CALC_BASAL, mural, uM / rhoM);
+      setSample(s, T_FIBROUS, dR, ringNormal, vec3(hinge, ringNormal.z), annCalc, S_MV_ANN);
       return true;
     }
     vec3 q = vec3(TV_RING_X, TV_RING_Y, TV_RING_Z);
@@ -706,6 +724,16 @@ bool classifyHeart(vec3 p0, out Sample s) {
     bool inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
     float dRaWithRaa = LA_FREE_WALL_CURVE < 0.5 ? dR : smin(dR, dRaa, 0.22);
     if ((dR < 0.0 || (LA_FREE_WALL_CURVE >= 0.5 && dRaWithRaa < 0.0 && dRaa >= 0.0 && d > raLaMin)) && !inSeptum) {
+      if (LA_FREE_WALL_CURVE >= 0.5) {
+        vec3 nEust;
+        float memEust;
+        float dEust = eustachianValveDistance(p, nEust, memEust);
+        if (dEust < 0.0) {
+          setSample(s, T_VALVE, dEust, nEust, p, 0.0, S_RA_WALL);
+          s.membraneCm = memEust;
+          return true;
+        }
+      }
       setSample(s, T_BLOOD, dR < 0.0 ? dR : dRaWithRaa, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_RA_CAV);
       return true;
     }

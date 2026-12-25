@@ -823,6 +823,46 @@ export function insideMitralOutline(x: number, y: number, mv: MitralValve, margi
   );
 }
 
+/**
+ * Posterior mitral annular calcification (MAC) nodular thickening (cm) along the C-shaped posterior
+ * mural annulus (`mural = max(0, -qv / R)`) for degenerative-basal cases (`basal >= 0.5`).
+ * Zero on anterior curtain, rheumatic/non-calcified valves, and Rodero CT reference hearts.
+ * Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function mitralAnnulusMacThickCm(
+  calc: number,
+  basal: number,
+  mural: number,
+  uNorm: number,
+): number {
+  if (basal < 0.5 || calc <= 0 || mural <= 0.18) return 0;
+  const t = Math.min(1, (mural - 0.18) / 0.54);
+  const arc = t * t * (3 - 2 * t);
+  const macScale = Math.min(1, calc / 0.3);
+  const nod = 0.72 + 0.28 * Math.cos(3.2 * uNorm + 1.25);
+  return 0.13 * macScale * arc * nod;
+}
+
+/**
+ * Local mitral annulus calcification (`extraReflect` 0..0.82): baseline diffuse fibrous share everywhere
+ * plus focal posterior C-shaped nodular MAC on degenerative-basal cases (casting subtle acoustic shadow
+ * above `CALCIUM_ATTEN_THRESHOLD = 0.40`). Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function mitralAnnulusCalcium(
+  calc: number,
+  basal: number,
+  mural: number,
+  uNorm: number,
+): number {
+  const base = MITRAL_ANNULUS_CALCIUM_SHARE * calc;
+  if (basal < 0.5 || calc <= 0 || mural <= 0.18) return base;
+  const t = Math.min(1, (mural - 0.18) / 0.54);
+  const arc = t * t * (3 - 2 * t);
+  const macScale = Math.min(1, calc / 0.3);
+  const nod = 0.72 + 0.28 * Math.cos(3.2 * uNorm + 1.25);
+  return Math.min(0.82, base + 0.62 * Math.sqrt(macScale) * arc * nod);
+}
+
 /** Signed distance to the fibrous annulus: a tube of radius `tube` around the D curve (saddle and curtain lift included). */
 export function mitralAnnulusDistance(
   x: number,
@@ -831,6 +871,8 @@ export function mitralAnnulusDistance(
   mv: MitralValve,
   tube: number,
   normal?: { x: number; y: number; z: number },
+  macCalc = 0,
+  macBasal = 0,
 ): number {
   const dx = x - mv.cx,
     dy = y - mv.cy;
@@ -864,7 +906,11 @@ export function mitralAnnulusDistance(
   // The posterior mural attachment has a narrower fibrous cross-section than
   // the aortomitral curtain. The hinge, saddle height and ring diameter stay fixed.
   const mural = Math.max(0, -qv / R);
-  return Math.sqrt(dPlane * dPlane + dzz * dzz) - (tube * (1 - 0.30 * mural * mural) + 0.048 * trig * trig);
+  const macAdd = mv.reference ? 0 : mitralAnnulusMacThickCm(macCalc, macBasal, mural, qu / R);
+  return (
+    Math.sqrt(dPlane * dPlane + dzz * dzz) -
+    (tube * (1 - 0.30 * mural * mural) + 0.048 * trig * trig + macAdd)
+  );
 }
 
 /**

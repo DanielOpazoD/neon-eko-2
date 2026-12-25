@@ -299,6 +299,25 @@ float mitralClosedArchCm(float tent, float seg) {
   if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
   return 0.0;
 }
+// src/simulator/anatomy/mitralValve.ts: mitralAnnulusMacThickCm
+float mitralAnnulusMacThickCm(float calc, float basal, float mural, float uNorm) {
+  if (basal < 0.5 || calc <= 0.0 || mural <= 0.18) return 0.0;
+  float t = min(1.0, (mural - 0.18) / 0.54);
+  float arc = t * t * (3.0 - 2.0 * t);
+  float macScale = min(1.0, calc / 0.3);
+  float nod = 0.72 + 0.28 * cos(3.2 * uNorm + 1.25);
+  return 0.13 * macScale * arc * nod;
+}
+// src/simulator/anatomy/mitralValve.ts: mitralAnnulusCalcium
+float mitralAnnulusCalcium(float calc, float basal, float mural, float uNorm) {
+  float base = MITRAL_ANNULUS_CALCIUM_SHARE * calc;
+  if (basal < 0.5 || calc <= 0.0 || mural <= 0.18) return base;
+  float t = min(1.0, (mural - 0.18) / 0.54);
+  float arc = t * t * (3.0 - 2.0 * t);
+  float macScale = min(1.0, calc / 0.3);
+  float nod = 0.72 + 0.28 * cos(3.2 * uNorm + 1.25);
+  return min(0.82, base + 0.62 * sqrt(macScale) * arc * nod);
+}
 // src/simulator/anatomy/aorticValve.ts: aorticStiffness
 float aorticStiffness(float thickness) {
   return max(0.0, min(1.0, (thickness - 0.14) / 0.1));

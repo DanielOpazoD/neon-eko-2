@@ -152,7 +152,8 @@ float mvAnnulusDistance(vec3 p, float tube, out vec3 normal) {
   float dvT = qv - MVL_D;
   float trig = max(0.0, 1.0 - (duT * duT + dvT * dvT) / 0.25);
   float mural = max(0.0, -qv / MVL_R);
-  return sqrt(dPlane * dPlane + dzz * dzz) - (tube * (1.0 - 0.30 * mural * mural) + 0.048 * trig * trig);
+  float macAdd = MVL_REF > 0.5 ? 0.0 : mitralAnnulusMacThickCm(MV_CALC, MV_CALC_BASAL, mural, qu / MVL_R);
+  return sqrt(dPlane * dPlane + dzz * dzz) - (tube * (1.0 - 0.30 * mural * mural) + 0.048 * trig * trig + macAdd);
 }
 // src/simulator/anatomy/mitralValve.ts: posteriorTipFraction
 float posteriorTipFraction(float q) {

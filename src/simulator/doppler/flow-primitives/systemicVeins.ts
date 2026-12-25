@@ -3,7 +3,6 @@ import { IVC_HEPATIC_SEGMENT_CM } from '@/simulator/anatomy/anchors';
 import {
   CS_ABOVE_ANNULUS_CM,
   CS_CRUX_FROM_IAS_CM,
-  CS_GROOVE_OFFSET_CM,
   CS_LATERAL_X_CM,
   CS_OSTIUM_ABOVE_ANNULUS_CM,
   CS_OSTIUM_FROM_IAS_CM,
@@ -11,7 +10,9 @@ import {
   CS_OSTIUM_Y_CM,
   CS_RADIUS_CM,
   CS_WALL_CM,
+  csRadiusForHeart,
 } from '@/simulator/anatomy/classify/atriaVessels';
+import { LA_WALL_CM } from '@/simulator/anatomy/classify/pericardium';
 import { LA_POSTERIOR_FLOOR_DROP_CM, LA_POSTERIOR_RATIO } from '@/simulator/anatomy/laGeometry';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
@@ -441,10 +442,14 @@ export function sampleSvcAndCoronarySinusFlow(
     const oy = CS_OSTIUM_Y_CM;
     const oz = hp.zAnn - CS_OSTIUM_ABOVE_ANNULUS_CM;
 
+    const csR = csRadiusForHeart(p.heart);
+    const csOstR = CS_OSTIUM_RADIUS_CM * (csR / CS_RADIUS_CM);
+    const csGrooveOff = LA_WALL_CM + CS_WALL_CM + csR;
+
     // Quick bounding reject for unclassified callers
     if (
       structure === undefined &&
-      (Math.abs(z - zs - 0.05) > 0.85 || x < ox - CS_OSTIUM_RADIUS_CM - 0.2 || x > x1 + CS_RADIUS_CM + 0.2)
+      (Math.abs(z - zs - 0.05) > csR + 0.52 || x < ox - csOstR - 0.2 || x > x1 + csR + 0.2)
     ) {
       return;
     }
@@ -459,8 +464,8 @@ export function sampleSvcAndCoronarySinusFlow(
       const q = Math.max(0, 1 - u * u - w * w);
       const yLa = Math.max(la.y - lr.y * Math.sqrt(q), la.y - LA_POSTERIOR_RATIO * lr.y);
       const n = A.laPostN;
-      const yWall = (A.laPostD - CS_RADIUS_CM - CS_WALL_CM - xq * n.x - zs * n.z) / n.y;
-      return Math.max(yLa - LA_POSTERIOR_FLOOR_DROP_CM - CS_GROOVE_OFFSET_CM, yWall);
+      const yWall = (A.laPostD - csR - CS_WALL_CM - xq * n.x - zs * n.z) / n.y;
+      return Math.max(yLa - LA_POSTERIOR_FLOOR_DROP_CM - csGrooveOff, yWall);
     };
 
     const yCrux = csGrooveY(x0);
@@ -483,7 +488,7 @@ export function sampleSvcAndCoronarySinusFlow(
         ty = dyT / len;
       }
       const dist = Math.hypot(x - xc, y - yc, z - zs);
-      rNorm = dist / CS_RADIUS_CM;
+      rNorm = dist / csR;
     } else {
       // Ostial funnel entering inferomedial RA: (x0, yCrux, zs) → (ox, oy, oz)
       const dxO = ox - x0;
@@ -497,7 +502,7 @@ export function sampleSvcAndCoronarySinusFlow(
       const py = y - yCrux;
       const pz = z - zs;
       const u = Math.max(0, Math.min(1, (px * tx + py * ty + pz * tz) / L));
-      const rLocal = CS_RADIUS_CM + (CS_OSTIUM_RADIUS_CM - CS_RADIUS_CM) * u;
+      const rLocal = csR + (csOstR - csR) * u;
       const dist = Math.hypot(px - tx * u * L, py - ty * u * L, pz - tz * u * L);
       rNorm = dist / rLocal;
     }
