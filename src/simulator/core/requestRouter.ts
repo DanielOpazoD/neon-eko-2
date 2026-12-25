@@ -1,5 +1,12 @@
 import { focusLvotPw, gateFromEjectionCine, pwViewInEjection } from '@/simulator/measurements/lvotPwAcquisition';
-import { aorticCwCursorFromCine, diastolicArCwCursorFromCine, focusArCw, focusAvCw, focusRvotPw } from '@/simulator/measurements/aorticCwAcquisition';
+import {
+  aorticCwCursorFromCine,
+  diastolicArCwCursorFromCine,
+  focusArCw,
+  focusAvCw,
+  focusRvotPw,
+  focusRvTdiCursor,
+} from '@/simulator/measurements/aorticCwAcquisition';
 import { aimLvotSurvey } from '@/simulator/measurements/lvotSurvey';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
@@ -388,6 +395,8 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (frame) {
         const focused = focusTrCw(frame, control);
+        const rvTdi =
+          view.id === 'rv-focused' ? focusRvTdiCursor(frame.scene, ctx.tables, control) : undefined;
         return {
           kind: 'canonicalControl',
           control,
@@ -396,6 +405,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
             cursorThetaRad: focused.cursorThetaRad,
             gateDepthCm: focused.gateDepthCm,
           },
+          ...(rvTdi ? { rvTdi } : {}),
         };
       }
     }

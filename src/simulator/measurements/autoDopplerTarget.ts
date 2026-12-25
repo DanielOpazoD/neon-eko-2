@@ -257,8 +257,10 @@ export function findDopplerTargetFromPolar(
             (c) => Math.hypot(c.x - gx, c.y - gy) <= 3.2,
           );
     const avC = areaCentroid(avRoot);
-    const aimX = avC ? 0.65 * avC.x + 0.35 * gx : gx;
-    const aimY = avC ? 0.65 * avC.y + 0.35 * gy : gy;
+    // Center evenly between aortic valve orifice and LVOT centroid so the CW beam tracks
+    // both systolic outflow and diastolic AR vena contracta as the aortic root recoils.
+    const aimX = avC ? 0.5 * avC.x + 0.5 * gx : gx;
+    const aimY = avC ? 0.5 * avC.y + 0.5 * gy : gy;
     const p = clampPolar(lutAv, aimX, aimY);
     return {
       ok: true,
