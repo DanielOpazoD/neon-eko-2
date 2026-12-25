@@ -178,6 +178,32 @@ export function buildAorticValve(count: number, open: number, thickness: number)
   };
 }
 
+/**
+ * Mid-systolic partial aortic cusp closure ("mid-systolic notching") during dynamic LVOT
+ * obstruction (obstructive HCM with `samSeverity >= 0.4`). Starts smoothly past early-systolic
+ * peak ejection (`ejectionProgress > 0.43`, preserving peak-flow EOA planimetry at `u ≈ 0.40`)
+ * and dips the cusps transiently inward near `u = 0.60` before late-systolic rebound and closure.
+ */
+export function hocmAorticNotch(
+  samSeverity: number,
+  ejectionProgress: number,
+  avOpen: number,
+): number {
+  if (
+    !(samSeverity >= 0.4) ||
+    !(avOpen > 0.1) ||
+    !(ejectionProgress > 0.43) ||
+    !(ejectionProgress < 0.86)
+  ) {
+    return 0;
+  }
+  const samScale = Math.min(1, (samSeverity - 0.4) / 0.3);
+  const rise = Math.min(1, (ejectionProgress - 0.43) / 0.14);
+  const fall = 1 - Math.min(1, Math.max(0, (ejectionProgress - 0.65) / 0.21));
+  const env = rise * rise * (3 - 2 * rise) * fall * fall * (3 - 2 * fall);
+  return 0.52 * samScale * env;
+}
+
 /** Coaptation band on the line to a commissure at normalized radius rn = r / wall radius: [bottom, top] heights. */
 export function aorticCoaptationBand(av: AorticValve, rn: number): [number, number] {
   const r = Math.max(0, Math.min(1, rn));

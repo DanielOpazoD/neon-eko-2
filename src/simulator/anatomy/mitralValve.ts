@@ -354,6 +354,25 @@ export function rheumaticOpeningCurve(open: number, dome: number): number {
   return cap * (clamped / (clamped + k * (1 - clamped)));
 }
 
+/**
+ * High-frequency diastolic anterior mitral leaflet fluttering (~28 Hz, strictly beat-periodic)
+ * produced by a severe aortic regurgitant jet impinging on the open AML (`arImpingement > 0`,
+ * `mvOpen > 0.15`). Bounded well below `LEAFLET_MAX_MPS = 0.6 m/s` and zero in systole,
+ * non-AR cases, and Rodero CT.
+ */
+export function arLeafletFlutter(
+  arImpingement: number,
+  mvOpen: number,
+  phase: number,
+  rrS: number,
+): number {
+  if (!(arImpingement > 0) || !(mvOpen > 0.15)) return 0;
+  const t = Math.min(1, (mvOpen - 0.15) / 0.25);
+  const openEnv = t * t * (3 - 2 * t);
+  const k = Math.max(16, Math.round(28 * Math.max(0.4, rrS)));
+  return 0.42 * arImpingement * openEnv * Math.sin(2 * Math.PI * k * phase);
+}
+
 export function buildMitralValve(
   cx0: number,
   cy0: number,
@@ -387,7 +406,7 @@ export function buildMitralValve(
   const openScale = (p.maxOpeningDeg * Math.PI) / 180 / 1.22;
   const dome = rheumaticDomingFactor(p.maxOpeningDeg);
   const centralAreaCm2 = p.prolapse === 0 && p.samSeverity === 0 ? effectiveAreaCm2 : 0;
-  const ar = dome <= 0 ? Math.max(0, Math.min(1, arImpingement)) : 0;
+  const ar = dome <= 0 ? Math.max(0, Math.min(1.5, arImpingement)) : 0;
   const antAngles =
     dome > 0
       ? [

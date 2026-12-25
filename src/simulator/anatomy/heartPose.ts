@@ -19,12 +19,14 @@ import {
 import {
   AORTIC_ROOT_WALL_CM,
   buildAorticValve,
+  hocmAorticNotch,
   rootRadiusAt,
   type AorticValve,
   type RootProfile,
 } from './aorticValve';
 import { ROOT_TUBE_END_T, rootBend } from './classify/root';
 import {
+  arLeafletFlutter,
   buildMitralValve,
   fitOpenLeaflets,
   rheumaticDomingFactor,
@@ -411,9 +413,10 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     antAnnY = A.mvCenter.y + (A.mvR * (A.avCenter.y - A.mvCenter.y)) / toAv,
     antAnnZ = ROOT_EXCURSION * zAnn;
   const tetherTipAL = papTip(-0.5);
-  const arImpingement = m.atrialVolumeReference
+  const arBase = m.atrialVolumeReference
     ? 0
     : Math.min(1, Math.max(0, ((m.aorticClosureOpening ?? 0) - 0.15) / 0.2));
+  const arImpingement = arBase + arLeafletFlutter(arBase, open, state.phase, state.rrS);
   const mitral = buildMitralValve(
     A.mvCenter.x,
     A.mvCenter.y,
@@ -680,9 +683,13 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   // aortic cusps: pockets on the sinus wall (decision 79) opening by the cycle's opening times the case's peak, the one
   // whose orifice gives the Doppler's effective area
   const closureOpening = m.aorticClosureOpening ?? 0;
+  const avOpenRaw = Math.max(0, Math.min(1, state.avOpen));
+  const avNotch = m.atrialVolumeReference
+    ? 0
+    : hocmAorticNotch(m.anatomy.mitral.samSeverity, state.ejectionProgress ?? Number.NaN, avOpenRaw);
   const aortic = buildAorticValve(
     cusps,
-    closureOpening + Math.max(0, Math.min(1, state.avOpen)) * (m.aorticOpening - closureOpening),
+    closureOpening + avOpenRaw * (1 - avNotch) * (m.aorticOpening - closureOpening),
     m.anatomy.aorticValve.cuspThicknessCm,
   );
   // pulmonary valve: three cusps hinged at the outflow–trunk junction on the trunk axis, opening with RV ejection
