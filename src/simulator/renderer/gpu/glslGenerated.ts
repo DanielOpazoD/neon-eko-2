@@ -536,7 +536,7 @@ float steeringGain(float sinTheta, float kTx, float kRx) {
 float chestWallDiffuseHaze(float rCm, float chestWallCm, float harm) {
   float wall = max(0.1, chestWallCm);
   float delay = max(0.0, rCm - wall);
-  float loss = harm > 0.5 ? 0.72 : 0.36;
+  float loss = harm > 0.5 ? CLUTTER_HAZE_THI_LOSS : 0.36;
   float envelope = 1.0 - loss * delay / (wall + delay);
   if (harm <= 0.5) return CLUTTER_HAZE * envelope;
   float knee = 0.05;
@@ -564,7 +564,7 @@ float chestWallNearEnvelope(float rCm, float chestWallCm, float harm) {
 }
 // src/simulator/renderer/acoustic/acoustics.ts: softMitralAnnulusShare
 float softMitralAnnulusShare(float calcification) {
-  return 1.0 - clamp(calcification / CALCIUM_ATTEN_THRESHOLD, 0.0, 1.0);
+  return 1.0 - clamp(calcification / MITRAL_SOFT_ANNULUS_CALC_THRESHOLD, 0.0, 1.0);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: mitralInsertionShare
 float mitralInsertionShare(float distanceCm) {

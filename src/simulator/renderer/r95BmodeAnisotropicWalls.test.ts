@@ -47,12 +47,12 @@ function renderHigh(caseId: string, viewId: Parameters<typeof getViewTarget>[0],
 describe('R95 · Anisotropic B-Mode Wall Realism, Pericardial/Diaphragmatic Balance & Chordal Moderation (PR #102)', () => {
   it('exports lvCircumferentialDropout and anisotropic constants with NaN safety and 1:1 GLSL mirrors', () => {
     assert.equal(TISSUE_PROPS[Tissue.Myocardium]!.specular, 0.05);
-    assert.equal(TISSUE_PROPS[Tissue.Pericardium]!.specular, 0.15);
+    assert.equal(TISSUE_PROPS[Tissue.Pericardium]!.specular, 0.26);
     assert.equal(MYO_CIRC_GRAZE_BLEND, 0.78);
     assert.equal(MYO_CIRC_GRAZE_TARGET, 0.36);
     assert.equal(PERI_DIFFUSE_FLOOR, 0.3);
-    assert.equal(DIAPHRAGM_DIFFUSE_SCALE, 0.52);
-    assert.equal(DIAPHRAGM_SPECULAR, 0.22);
+    assert.equal(DIAPHRAGM_DIFFUSE_SCALE, 0.62);
+    assert.equal(DIAPHRAGM_SPECULAR, 0.38);
     assert.equal(CHORD_DIFFUSE_FLOOR, 0.42);
 
     // Zero change when beam is radial or longitudinal (dphi = 0 -> PLAX, A4C, A2C, A3C, PSAX 12/6)

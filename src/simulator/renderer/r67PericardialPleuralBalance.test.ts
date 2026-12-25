@@ -95,7 +95,7 @@ describe('R67 · Pericardial & Posterior Pleural Radiometric Balance (CPU↔WebG
   it('exports periBloodEnhanceGain & pleuralBloodEnhanceGain with exact bounds, NaN safety, and 1:1 GLSL/Pass-L/Pass-B contracts', () => {
     assert.ok(PERI_BLOOD_ENHANCE_EXP > 0.7 && PERI_BLOOD_ENHANCE_EXP <= 1.2);
     assert.ok(PERI_BLOOD_ENHANCE_MIN_GAIN >= 0.15 && PERI_BLOOD_ENHANCE_MIN_GAIN < 0.4);
-    assert.equal(TISSUE_PROPS[Tissue.Pericardium]!.specular, 0.15);
+    assert.equal(TISSUE_PROPS[Tissue.Pericardium]!.specular, 0.26);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.PERI_BLOOD_ENHANCE_EXP, PERI_BLOOD_ENHANCE_EXP);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.PERI_BLOOD_ENHANCE_MIN_GAIN, PERI_BLOOD_ENHANCE_MIN_GAIN);
 

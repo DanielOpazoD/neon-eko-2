@@ -92,7 +92,8 @@ const MYO_HINT_FLOOR = 48 / 255;
 /** Diffuse LV self-shadow share above which LV myocardium brightness is read on lit LV samples (prevents systolic ES false undergain). */
 const DIFFUSE_LV_MYO_SHADOW_SHARE = 0.15;
 const CLINICAL_INV = inverseGrayMap('clinical');
-const DEFAULT_DR = DEFAULT_ACQUISITION.dynamicRangeDb;
+/** CAMUS Good myocardial brightness fences were calibrated on `clinical` at 70 dB DR. */
+const DEFAULT_DR = 70;
 const MYO_OK_DB = DR_PIVOT_DB + (CLINICAL_INV[Math.round(MYO_OK * 255)]! - 0.5) * DEFAULT_DR;
 const MYO_HINT_DB = DR_PIVOT_DB + (CLINICAL_INV[Math.round(MYO_HINT * 255)]! - 0.5) * DEFAULT_DR;
 
