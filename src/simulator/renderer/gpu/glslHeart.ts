@@ -608,7 +608,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // decision 367: the lateral wall rises from the lateral tricuspid hinge (the ring shortens about its septal edge)
     float tvRNow = TV_R * (1.0 - tvShortening(CONTRACTION, RV_RADIAL_SCALE));
     float tvLat = TV_CX + TV_R - 2.0 * tvRNow - mix(RA_LATERAL_HINGE_REF_CM, RA_LATERAL_HINGE_CM, LA_FREE_WALL_CURVE);
-    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, (czR - z) / rzR, -ra.x, -tvLat, TV_CY, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
+    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, (czR - z) / rzR, -ra.x, -tvLat, TV_CY - 0.35 * LA_FREE_WALL_CURVE, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
     dFreeRa = smin(dFreeRa, dLatR, laLateralWallBlend(zBotR - z));
     raBody = dFreeRa;
     // decision 218

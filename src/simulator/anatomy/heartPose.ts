@@ -544,6 +544,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     // shared angles the septal leaflet opened into the septum and the anterior one through the free wall.
     // Contiguous 3-leaflet sectors (anterior, septal, posterior) meeting evenly across `blend = 0.25` without double sheets;
     // keep the calibrated CT reference sectors when `m.atrialVolumeReference` aligns the Rodero mesh frame (`atlasMarks`).
+    // Analytic tricuspid leaflets open straight/axially along the RV inflow (eliminating the
+    // -37° outward flare over the lateral annulus / TAPSE beam while preserving full ED RV inflow area).
     const zoneDefs: [number, number, number, number[]][] = m.atrialVolumeReference
       ? [
           [Math.PI / 2, 1.45, 1.35, [-0.5, -0.6, -0.7]],
@@ -551,9 +553,9 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
           [-2.0, 1.05, 1.0, [-0.5, -0.65, -0.8]],
         ]
       : [
-          [1.68, 1.18, 1.35, [-0.5, -0.6, -0.7]],
-          [0.0, 0.85, 1.0, [-0.45, -0.55, -0.65]],
-          [-1.98, 1.18, 1.0, [-0.5, -0.65, -0.8]],
+          [1.68, 1.18, 1.35, [-0.22, -0.26, -0.3]],
+          [0.0, 0.85, 1.0, [-0.3, -0.38, -0.46]],
+          [-1.98, 1.18, 1.0, [-0.22, -0.26, -0.3]],
         ];
     // Closed, every leaflet reaches the centre, where the three meet: a shallow dome (3 mm normal, deepening
     // smoothly with pronounced RV/annular dilation in PH while keeping the central coaptation tip aligned with

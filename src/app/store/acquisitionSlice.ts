@@ -564,6 +564,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       epoch: number;
     };
     const pendingPwAlign: { value: PendingPwAlign | null } = { value: null };
+    type PendingTapseAlign = {
+      epoch: number;
+      caseId: string;
+      viewId: 'a4c' | 'rv-focused';
+      probe: ProbeControl;
+      expectedTheta: number;
+      expectedDepth: number;
+    };
+    const pendingTapseAlign: { value: PendingTapseAlign | null } = {
+      value: null,
+    };
     set((s) => {
       // a modality acquires live: a finished exam keeps the frozen image it was finished on
       if (examClosed(s)) return s;
@@ -837,11 +848,61 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             out.cursorThetaRad = cur.cursorThetaRad;
             out.gateDepthCm = cur.gateDepthCm;
             out.cursorCustom = false;
+            if (
+              m === 'm-mode' &&
+              !s.frozen &&
+              !s.presetAnim &&
+              !out.probe &&
+              !out.presetAnim &&
+              (resolvedViewId === 'a4c' || resolvedViewId === 'rv-focused')
+            ) {
+              pendingTapseAlign.value = {
+                epoch: s.sessionEpoch,
+                caseId: s.caseId,
+                viewId: resolvedViewId,
+                probe: activeProbeForSteer,
+                expectedTheta: cur.cursorThetaRad,
+                expectedDepth: cur.gateDepthCm,
+              };
+            }
           }
         }
       }
       return constrainWithAmm({ ...s, ...out });
     });
+    const tapseReq = pendingTapseAlign.value;
+    if (tapseReq) {
+      void frameBus
+        .request({ kind: 'autoDopplerTarget', target: 'tapse' })
+        .then((res) => {
+          if (!res || res.kind !== 'autoDopplerTarget' || !res.result.ok) return;
+          const { thetaRad, rCm } = res.result;
+          set((now) => {
+            if (
+              now.sessionEpoch !== tapseReq.epoch ||
+              now.caseId !== tapseReq.caseId ||
+              now.modality !== 'm-mode' ||
+              now.frozen ||
+              now.cursorCustom ||
+              now.mode === 'exam' ||
+              now.presetAnim !== null ||
+              (now.targetViewId && now.targetViewId !== tapseReq.viewId) ||
+              !isUntouchedPresetPose(tapseReq.probe, now.probe) ||
+              Math.abs(now.cursorThetaRad - tapseReq.expectedTheta) > 1e-4 ||
+              Math.abs(now.gateDepthCm - tapseReq.expectedDepth) > 1e-4
+            ) {
+              return now;
+            }
+            const half = Math.max(0, (now.settings.sectorDeg * Math.PI) / 360 - 0.04);
+            return constrainWithAmm({
+              ...now,
+              cursorThetaRad: Math.max(-half, Math.min(half, thetaRad)),
+              gateDepthCm: Math.max(2, Math.min(Math.max(2, now.settings.depthCm - 1), rCm)),
+            });
+          });
+        })
+        .catch(() => {});
+    }
     const req = pendingPwAlign.value;
     if (req) {
       void frameBus

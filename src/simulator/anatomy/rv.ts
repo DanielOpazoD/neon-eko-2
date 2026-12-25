@@ -46,7 +46,7 @@ export function rvFloorZ(tvCz: number, tvZ: number, pvZ: number, u: number, off:
  * `rvRadialScale` scales it by the case's systolic function.
  */
 export const RV_INFUNDIBULAR_RADIAL_CONTRACTION = 0.3;
-export const RV_BODY_RADIAL_CONTRACTION = 0.52;
+export const RV_BODY_RADIAL_CONTRACTION = 0.45;
 
 export function rvRadialContraction(u: number): number {
   const s = Math.min(1, Math.max(0, u / 0.5));

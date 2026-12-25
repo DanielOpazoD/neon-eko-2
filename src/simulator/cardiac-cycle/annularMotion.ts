@@ -4,8 +4,41 @@ import { aWaveShape, type CycleTimings } from './timing';
 
 /** Time constant (s) of the annuli following the contraction through ejection. */
 const SYSTOLIC_TAU_S = 0.03;
+/** Tighter systolic coupling (s) for the tricuspid annulus so TAPSE peaks sharply at pulmonary closure without a flat mesa. */
+const RV_SYSTOLIC_TAU_S = 0.012;
 /** Time constant (s) of the annuli following the atrial contraction. */
 const ATRIAL_TAU_S = 0.035;
+/** Slightly crisper RV atrial-kick coupling (s) during tachycardic E/A fusion (matches SYSTOLIC_TAU_S). */
+const RV_FUSED_ATRIAL_TAU_S = 0.03;
+
+/**
+ * Normalized monotonic RV systolic displacement ramp on u ∈ [0, 1] whose velocity envelope
+ * v(u) ∝ sin^p(π·u^0.72) peaks physiologically in early-mid systole (u ≈ 0.38, matching RV
+ * pulmonary acceleration & TDI S′) and completes 100% of its ascent right at pulmonary closure
+ * (u = 1) with zero early flat plateau.
+ */
+const RV_SYS_RAMP_STEPS = 64;
+const RV_SYS_RAMP_SKEW = 0.72;
+function buildRvSysRamp(p: number, out: Float64Array): void {
+  out[0] = 0;
+  let total = 0;
+  for (let k = 0; k < RV_SYS_RAMP_STEPS; k++) {
+    const u = (k + 0.5) / RV_SYS_RAMP_STEPS;
+    const v = Math.pow(Math.sin(Math.PI * Math.pow(u, RV_SYS_RAMP_SKEW)), p);
+    total += v;
+    out[k + 1] = total;
+  }
+  const inv = total > 1e-12 ? 1 / total : 1;
+  for (let k = 1; k <= RV_SYS_RAMP_STEPS; k++) out[k] = out[k]! * inv;
+}
+function sampleRvSysRamp(ramp: Float64Array, u: number): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  const f = u * RV_SYS_RAMP_STEPS;
+  const k = Math.floor(f);
+  const lo = ramp[k] ?? 0;
+  return lo + ((ramp[k + 1] ?? 1) - lo) * (f - k);
+}
 
 /**
  * Share of its filling the A wave has delivered by u ∈ [0, 1] of its course: the running integral of its shape
@@ -174,10 +207,11 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
   let rvFused = timings.hasAWave && timings.aStartS < timings.tricuspidOpenS + timings.eAccelS;
   let rvFallBack = 0;
   let rvSteadiness = 0;
+  const rvSysRampBuf = new Float64Array(RV_SYS_RAMP_STEPS + 1);
   const simulate = (
     tauE: number,
     speed: number,
-    sysSpeed = 1,
+    sysParam = 1,
     into: Float32Array = longitudinal,
   ): void => {
     const isRv = into !== longitudinal;
@@ -185,6 +219,11 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     const curve = rvDriven ? rvContraction : contraction;
     const ejStart = rvDriven ? timings.pulmonaryOpenS : timings.ejectionStartS;
     const ejEnd = rvDriven ? timings.pulmonaryCloseS : timings.ejectionEndS;
+    // Right ventricular longitudinal shortening climbs smoothly across pulmonary ejection along
+    // a non-saturating sin^p(π·u) ramp peaking in mid-systole (TDI S′) and reaching 1.0 right at ejEnd.
+    const rvSysStart = ejStart;
+    if (isRv) buildRvSysRamp(sysParam, rvSysRampBuf);
+    const rvSysC1 = isRv ? curveAt(curve, ejEnd) : 1;
     const openS = rvDriven ? timings.tricuspidOpenS : timings.mitralOpenS;
     const cap = rvDriven ? rvEarlyCap : earlyCap;
     const isFused = rvDriven ? rvFused : fused;
@@ -193,42 +232,47 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     const st = rvDriven ? rvSteadiness : steadiness;
     const start = af ? (isRv ? af.startRvLongitudinal : af.startLongitudinal) : 0;
     let l = start;
-    // The atrial course of a fused beat (decision 162). Once the cap is lifted the early course stands past atrial onset,
-    // and the target cannot fall back to the volume at onset, behind an annulus that has already recoiled past it: that
-    // stopped the annulus dead, tissue Doppler dropping from e′ to 1 cm/s within 2 ms (the automatic e′ of the tamponade
-    // read 15 % low on that spike). Held where the early course stood instead, the atrial course started only once the
-    // volume caught up with it, up to 60 ms in: the annulus spent the atrial contraction coasting on e′, a tall e′ over a
-    // vestigial a′ (3-6 cm/s for 7.3 on free-breathing beats). The fused inflow has no notch to follow either (one wave
-    // cresting 16-30 ms after onset). So the annulus covers what is left of its recoil, from where the early course
-    // stood at onset (`reached`) to the volume at the end of the A wave, at the tempo of the A wave (the share of its
-    // filling delivered), compressed about the A crest by `atrialSpeed`: e′ falls with relaxation and a′ crests with A.
-    // Over the first third of the atrial contraction the target hands over from the early course, sliding back by
-    // `fallBack` of the lead that course took on the annulus (`atOnset`): an inspiration beat that fills 30 % less has
-    // too little recoil left past e′ to reach a′ while the annulus coasts that lead off. A beat with recoil to spare,
-    // the E filling still running under the atrial contraction, spreads `steadiness` of it evenly over the contraction.
-    // The time constant hands over from relaxation to atrial contraction over the same third: switched at onset, it cut
-    // the velocity by 14 % in one sample.
     const earlyReach = Math.min(cap, openS + (earlyEnd - openS) * speed);
     const reached = curveAt(curve, earlyReach);
     const filled = curveAt(curve, timings.aEndS);
     const aDur = timings.aEndS - timings.aStartS;
     const aCrest = timings.aStartS + aDur / 2;
     let atOnset = start;
+    let rvSysStartL = start;
     // two passes for periodic steady state; a beat of atrial fibrillation runs once from where the previous one ended
     for (let pass = 0; pass < (af ? 1 : 2); pass++) {
       for (let i = 0; i < n; i++) {
         const t = (i + 0.5) * dt;
         const early = t > openS && t <= earlyEnd;
-        const ejecting = t >= ejStart && t < ejEnd;
+        const ejecting = isRv ? t >= rvSysStart && t < ejEnd : t >= ejStart && t < ejEnd;
+        const rvIvrt = isRv && t >= ejEnd && t <= openS && openS - ejEnd > 0.015;
         const atrialKick = timings.hasAWave && t > timings.aStartS;
         const third = isFused && atrialKick ? Math.min(1, (3 * (t - timings.aStartS)) / aDur) : 0;
         const handover = third * third * (3 - 2 * third);
         let target: number;
-        if (early)
-          target = curveAt(curve, Math.min(cap, openS + (t - openS) * speed));
-        else if (ejecting)
-          target = curveAt(curve, Math.min(ejEnd, ejStart + (t - ejStart) * sysSpeed));
-        else if (atrialKick && isFused) {
+        if (early) {
+          // Tricuspid annular early-diastolic recoil precedes E inflow, skipping the slow quadratic
+          // onset of the E-wave volume integral so TAPSE drops sharply after peak systole instead
+          // of lingering on a broad post-systolic shoulder.
+          const rvEarlyLead = isRv
+            ? 0.45 *
+              timings.eAccelS *
+              Math.min(1, (t - openS) / Math.max(0.02, 0.55 * timings.eAccelS))
+            : 0;
+          target = curveAt(curve, Math.min(cap, openS + (t - openS) * speed + rvEarlyLead));
+        } else if (ejecting) {
+          if (isRv) {
+            const uSys = (t - rvSysStart) / Math.max(1e-3, ejEnd - rvSysStart);
+            target = rvSysStartL + (rvSysC1 - rvSysStartL) * sampleRvSysRamp(rvSysRampBuf, uSys);
+          } else {
+            target = curveAt(curve, Math.min(ejEnd, ejStart + (t - ejStart) * sysParam));
+          }
+        } else if (rvIvrt) {
+          // Gentle early isovolumic untwist (~4.5% roll-off) starting smoothly at pulmonary closure
+          // so RV IVRT (PH/HFrEF/Tamponade) avoids a flat mesa without stealing early-diastolic e′.
+          const uIvrt = Math.min(1, Math.max(0, (t - ejEnd) / Math.max(0.015, openS - ejEnd)));
+          target = rvSysC1 - 0.045 * (rvSysC1 - rvSysStartL) * uIvrt;
+        } else if (atrialKick && isFused) {
           const from = reached + (atOnset - reached) * fb;
           target =
             reached +
@@ -242,13 +286,20 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
             Math.min(timings.aEndS, timings.aStartS + (t - timings.aStartS) * aSpeed),
           );
         else target = curve[i] ?? 0;
+        const aTau = isRv && isFused ? RV_FUSED_ATRIAL_TAU_S : ATRIAL_TAU_S;
         const tau =
           t < ejEnd
-            ? SYSTOLIC_TAU_S
+            ? isRv
+              ? t < rvSysStart
+                ? aTau +
+                  (RV_SYSTOLIC_TAU_S - aTau) *
+                    Math.min(1, (2 * t) / Math.max(1e-3, rvSysStart))
+                : RV_SYSTOLIC_TAU_S
+              : SYSTOLIC_TAU_S
             : t > earlyEnd
               ? isFused
-                ? tauE + (ATRIAL_TAU_S - tauE) * handover
-                : ATRIAL_TAU_S
+                ? tauE + (aTau - tauE) * handover
+                : aTau
               : tauE;
         // past semilunar closure the annulus only recoils: the myocardium has stopped shortening, and a follower still short of
         // its target kept shortening through isovolumic relaxation and into early diastole (7–14 % of s′ in every case,
@@ -256,6 +307,7 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
         const step = ((target - l) * dt) / tau;
         if (t < ejEnd || step < 0) l += step;
         into[i] = l;
+        if (isRv && t < rvSysStart) rvSysStartL = l;
         if (isFused && t <= timings.aStartS) atOnset = l;
       }
     }
@@ -420,9 +472,9 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     return peak;
   };
   if (!useRvCurve) {
-    let lo = 0.5,
-      hi = 3;
-    for (let it = 0; it < 24; it++) {
+    let lo = 0.08,
+      hi = 6.0;
+    for (let it = 0; it < 26; it++) {
       const mid = Math.sqrt(lo * hi);
       simulate(tauEarly, earlySpeed, mid, rvLongitudinal);
       if (peakSystolicCmps() < physiology.sPrimeTricuspidCmps) lo = mid;
@@ -431,10 +483,11 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     simulate(tauEarly, earlySpeed, Math.sqrt(lo * hi), rvLongitudinal);
     derivative(rvLongitudinal, rvLongVel, af?.startRvLongitudinal);
   } else {
-    // 1. Solve RV systolic compression independently for S′ over pulmonary ejection
-    let lo = 0.5,
-      hi = 3;
-    for (let it = 0; it < 24; it++) {
+    // 1. Solve RV systolic ramp exponent independently for S′ over pulmonary ejection
+    // (sin^p(π·u) keeps peak S′ in mid-systole while reaching 100% excursion right at pulmonary closure)
+    let lo = 0.08,
+      hi = 6.0;
+    for (let it = 0; it < 26; it++) {
       const mid = Math.sqrt(lo * hi);
       simulate(0.03, 1, mid, rvLongitudinal);
       if (peakSystolicCmps() < physiology.sPrimeTricuspidCmps) lo = mid;

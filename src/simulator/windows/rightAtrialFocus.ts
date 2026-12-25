@@ -158,7 +158,7 @@ export function focusRightAtrium(
   const rotations = window === 'apical' ? [0, -4, 4, -8, 8] : [0, -9, 9, -18, 18, -27, 27];
   const tilts =
     window === 'apical' ? [0, -2, 2, -4, 4] : [0, -5, 5, -10, 10, -15, 15, -20, 20];
-  const anglePenalty = window === 'apical' ? 0.04 : 0.012;
+  const anglePenalty = window === 'apical' ? 0.06 : 0.012;
   const search = (score: (c: ProbeControl) => number) => {
     const apical = window === 'apical';
     let best: ProbeControl | null = null;

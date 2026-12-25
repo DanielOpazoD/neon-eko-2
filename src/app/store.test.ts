@@ -1044,4 +1044,91 @@ describe('SimStore case identity, view progress and impression editing', () => {
     }
     get().setUi({ devMode: false, reviewMode: false });
   });
+
+  it('guards async TAPSE M-mode auto-alignment against stale view switches, manual probe moves, case changes, and active preset animations', async (t) => {
+    const resolvers: Array<(v: unknown) => void> = [];
+    t.mock.method(frameBus, 'request', (req: SimRequest) => {
+      if (req.kind === 'autoDopplerTarget' && req.target === 'tapse') {
+        return new Promise((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const a4cProbe = { ...START_PROBE, u: 7.5, v: -4.2, rotationDeg: 140, tiltDeg: 10, rockDeg: -30 };
+    const plaxProbe = { ...START_PROBE, u: 2.2, v: -1.1, rotationDeg: -45, tiltDeg: 5, rockDeg: 0 };
+
+    // 1. Happy path on untouched stationary A4C applies TAPSE alignment
+    get().setMode('sandbox');
+    get().loadCase('normal-excellent-window');
+    useSimStore.setState({ probe: a4cProbe, targetViewId: 'a4c', presetAnim: null, cursorCustom: false, cursorByMode: {} });
+    get().setModality('m-mode');
+    assert.equal(resolvers.length, 1);
+    resolvers.shift()!({
+      kind: 'autoDopplerTarget',
+      result: { ok: true, target: 'tapse', modality: 'm-mode', thetaRad: -0.46, rCm: 12.6, summary: 'ok' },
+    });
+    await Promise.resolve();
+    assert.ok(Math.abs(get().cursorThetaRad - -0.46) < 1e-6);
+    assert.ok(Math.abs(get().gateDepthCm - 12.6) < 1e-6);
+
+    // 2. Stale view switch (A4C -> PLAX before resolve) must NOT overwrite PLAX cursor
+    get().setModality('2d');
+    useSimStore.setState({ probe: a4cProbe, targetViewId: 'a4c', presetAnim: null, cursorCustom: false, cursorByMode: {} });
+    get().setModality('m-mode');
+    assert.equal(resolvers.length, 1);
+    useSimStore.setState({ probe: plaxProbe, targetViewId: 'plax', cursorThetaRad: -0.04, gateDepthCm: 8.0, cursorCustom: false });
+    resolvers.shift()!({
+      kind: 'autoDopplerTarget',
+      result: { ok: true, target: 'tapse', modality: 'm-mode', thetaRad: -0.48, rCm: 12.8, summary: 'stale' },
+    });
+    await Promise.resolve();
+    assert.ok(Math.abs(get().cursorThetaRad - -0.04) < 1e-6, 'stale TAPSE must not overwrite PLAX cursor');
+    assert.ok(Math.abs(get().gateDepthCm - 8.0) < 1e-6);
+
+    // 3. Manual probe move before resolve must NOT overwrite cursor
+    get().setModality('2d');
+    useSimStore.setState({ probe: a4cProbe, targetViewId: 'a4c', presetAnim: null, cursorCustom: false, cursorByMode: {} });
+    get().setModality('m-mode');
+    assert.equal(resolvers.length, 1);
+    const beforeTheta = get().cursorThetaRad;
+    get().setProbe({ ...a4cProbe, tiltDeg: a4cProbe.tiltDeg + 8 });
+    resolvers.shift()!({
+      kind: 'autoDopplerTarget',
+      result: { ok: true, target: 'tapse', modality: 'm-mode', thetaRad: -0.49, rCm: 12.9, summary: 'stale-probe' },
+    });
+    await Promise.resolve();
+    assert.ok(Math.abs(get().cursorThetaRad - beforeTheta) < 1e-6, 'stale TAPSE must not apply after probe move');
+
+    // 4. Case change before resolve must NOT overwrite new case's cursor
+    get().setModality('2d');
+    useSimStore.setState({ probe: a4cProbe, targetViewId: 'a4c', presetAnim: null, cursorCustom: false, cursorByMode: {} });
+    get().setModality('m-mode');
+    assert.equal(resolvers.length, 1);
+    get().loadCase('hfref-severe-mr');
+    get().setModality('m-mode');
+    const hfrefTheta = get().cursorThetaRad;
+    resolvers.shift()!({
+      kind: 'autoDopplerTarget',
+      result: { ok: true, target: 'tapse', modality: 'm-mode', thetaRad: -0.5, rCm: 13.0, summary: 'stale-case' },
+    });
+    await Promise.resolve();
+    assert.ok(Math.abs(get().cursorThetaRad - hfrefTheta) < 1e-6, 'stale TAPSE must not apply across cases');
+
+    // 5. Active presetAnim skips firing autoDopplerTarget on mid-glide frame
+    resolvers.length = 0;
+    get().setModality('2d');
+    useSimStore.setState({
+      probe: plaxProbe,
+      targetViewId: 'a4c',
+      cursorCustom: false,
+      cursorByMode: {},
+      presetAnim: { viewId: 'a4c', from: plaxProbe, to: a4cProbe, startMs: 0, durationMs: 600 },
+    });
+    get().setModality('m-mode');
+    assert.equal(resolvers.length, 0, 'mid-glide presetAnim must not query stale worker plane');
+    useSimStore.setState({ presetAnim: null });
+    get().setModality('2d');
+  });
 });
