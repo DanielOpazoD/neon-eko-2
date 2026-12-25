@@ -1,6 +1,6 @@
 import { LA_POSTERIOR_FLOOR_DROP_CM, LA_POSTERIOR_RATIO } from '../laGeometry';
 import { Structure, Tissue, type TissueSample } from '../tissue';
-import { sdCapsule, sdRoundCone, smax } from '../sdf';
+import { sdCapsule, sdRoundCone, smax, smin } from '../sdf';
 import { latticeNoise3 } from '@/core/noise';
 import { setSample, type ClassifyCtx } from './context';
 import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, LAA_WALL_CM } from './pericardium';
@@ -628,8 +628,12 @@ export function classifyInferiorCava(
   out: TissueSample,
   useRef = false,
 ): boolean {
-  const dHv = sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4);
-  if (dIvc < 0 || (dIvc < 0.12 && dHv >= 0)) {
+  const dHv = useRef
+    ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
+    : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
+  const dCavaJoin = useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
+  const inHvConfluence = !useRef && dCavaJoin < 0 && dIvc >= 0 && dHv >= 0;
+  if (dIvc < 0 || (dIvc < 0.12 && dHv >= 0 && !inHvConfluence)) {
     const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
     const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
     const bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],
@@ -661,10 +665,10 @@ export function classifyInferiorCava(
     );
     return true;
   }
-  if (dHv < 0.03) {
+  if (dHv < 0.03 || inHvConfluence) {
     const nHv = capsuleNormal(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0, 0, 1);
-    if (dHv < 0) {
-      setSample(out, Tissue.Blood, dHv, nHv[0]!, nHv[1]!, nHv[2]!, x, y, z, 0, Structure.HepaticVein);
+    if (dHv < 0 || inHvConfluence) {
+      setSample(out, Tissue.Blood, Math.min(dHv, dCavaJoin), nHv[0]!, nHv[1]!, nHv[2]!, x, y, z, 0, Structure.HepaticVein);
       return true;
     }
     setSample(

@@ -231,15 +231,15 @@ export const FIBROUS_CENTRE_DB = -2;
 // (preventing a bright porcelain RA ring in subcostal-4C) plus grazing continuity in apical views.
 export const RIGHT_WALL_DIFFUSE = 1.5;
 export const RIGHT_WALL_OBLIQUE = 1.05;
-export const RA_WALL_NORMAL_GAIN = 0.95;
-export const RA_WALL_OBLIQUE = 2.3;
+export const RA_WALL_NORMAL_GAIN = 0.82;
+export const RA_WALL_OBLIQUE = 2.95;
 // Collagenous left atrial free wall retains mild diffuse return at grazing incidence on the central imaging
 // plane (e.g. A2C inferior/anterior LA walls in end-systole), with zero boost at normal incidence (PLAX)
 // and zero side-plane blood-cavity bleed into the adjacent LAA.
 export const LA_WALL_OBLIQUE = 1.05;
-// Interatrial septum fibrous-muscular sheet retains diffuse backscatter at grazing apical incidence
-// (A4C / RV-focused, especially in pulmonary hypertension), without brightening normal-incidence subcostal views.
-export const IAS_WALL_OBLIQUE = 1.15;
+// Interatrial septum fibrous-muscular sheet retains moderate diffuse backscatter at grazing apical incidence
+// (A4C / RV-focused, especially in pulmonary hypertension) without blooming into a thick bright pillar in HFrEF.
+export const IAS_WALL_OBLIQUE = 0.85;
 // The left face of the native shared atrial wall also has a diffuse tissue return
 // at grazing incidence. The separate coherent term still follows the angular law.
 export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
@@ -255,7 +255,7 @@ export const PERI_DIFFUSE_FLOOR = 0.3;
 // leaving shadowed lateral/inferior LA walls at `mz >= -2.4` intact).
 // Smoothly restores to 1.0 whenever a pericardial effusion is present (`effusionCm > 0.15`). Mirrored in GLSL.
 export const PERI_APEX_GAIN = 0.28;
-export const PERI_ATRIAL_GAIN = 0.62;
+export const PERI_ATRIAL_GAIN = 0.52;
 export function pericardiumRegionalGain(
   mz: number,
   lengthNowCm: number,
