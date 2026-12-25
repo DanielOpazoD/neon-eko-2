@@ -533,15 +533,39 @@ export function buildAorticArch(
   for (let i = 1; i < restPoints.length; i++)
     cumulative.push(cumulative[i - 1]! + distance(restPoints[i - 1]!, restPoints[i]!));
   const archStart = cumulative[STEPS_PER_CURVE]!;
-  const span = 1.68 + 3.44;
-  const first = archStart + (cumulative.at(-1)! - archStart - span) / 2;
-  const offsets = [first, first + 1.68, first + span];
+  const archEnd = cumulative.at(-1)!;
   const branchRadii = [1.47 / 2, 0.97 / 2, 1.14 / 2];
-  const directions = [
-    { x: -0.45, y: 1, z: 0.1 },
-    { x: 0, y: 1, z: 0 },
-    { x: 0.65, y: 0.8, z: 0 },
-  ];
+  let offsets: number[];
+  let directions: Vec3[];
+  if (heart.atrialVolumeReference) {
+    const span = 1.68 + 3.44;
+    const first = archStart + (archEnd - archStart - span) / 2;
+    offsets = [first, first + 1.68, first + span];
+    directions = [
+      { x: -0.45, y: 1, z: 0.1 },
+      { x: 0, y: 1, z: 0 },
+      { x: 0.65, y: 0.8, z: 0 },
+    ];
+  } else {
+    // Center the three proximal supra-aortic ostia (BCA, LCCA, LSA) across the superior arch
+    // crest around the anatomical summit (`2 * STEPS_PER_CURVE`) using physiological center-to-center
+    // inter-ostial spacings (1.68 cm BCA->LCCA, 1.86 cm LCCA->LSA, total 3.54 cm across the crest),
+    // and align their proximal 4 cm superior ascent within the arch's oblique anterior-right to
+    // posterior-left plane so the suprasternal long-axis slice captures all three iconic trunks.
+    const bcaToLcca = 1.68;
+    const lccaToLsa = 1.86;
+    const span = bcaToLcca + lccaToLsa;
+    const apexArc = cumulative[2 * STEPS_PER_CURVE]!;
+    const minFirst = archStart + 0.6;
+    const maxFirst = Math.max(minFirst, archEnd - span - 1.8);
+    const first = Math.max(minFirst, Math.min(maxFirst, apexArc - bcaToLcca - 0.04));
+    offsets = [first, first + bcaToLcca, first + span];
+    directions = [
+      { x: -0.06, y: 1, z: 0.3 },
+      { x: 0.01, y: 1, z: 0.04 },
+      { x: 0.1, y: 0.96, z: -0.26 },
+    ];
+  }
   const branches = offsets.map((offset, index) => {
     let walked = 0;
     let origin: Vec3 | undefined;
