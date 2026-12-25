@@ -586,16 +586,22 @@ float lvTrabecularRelief(float az, float mz, float levelFrac, float coarseCenter
   float u1 = abs(t1 - floor(t1 + 0.5)) * 2.0;
   float t2 = 10.0 * a - mz * 0.26;
   float u2 = abs(t2 - floor(t2 + 0.5)) * 2.0;
-  float ridge = 0.062 * (1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1)) + 0.028 * w * (1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2));
+  float ridge = 0.076 * (1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1)) + 0.036 * w * (1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2));
   return w * freeWeight * (0.19 * coarseCentered + ridge);
 }
 // src/simulator/anatomy/lvWall.ts: papillaryFluting
 float papillaryFluting(float mx, float my, float mz) {
-  float t1 = mx * 1.46 + my * 1.18 - 0.25;
+  float tSide = clamp((-0.35 - my) / 0.7, 0.0, 1.0);
+  float sideBias = tSide * tSide * (3.0 - 2.0 * tSide);
+  float az = mx * mx + my * my > 1e-12 ? atan(my, mx) : 0.0;
+  float a = az * 0.15915494309189535;
+  float t1 = (10.0 + 4.0 * sideBias) * a + mz * 0.22 - 0.15 + 0.32 * sideBias;
   float u1 = abs(t1 - floor(t1 + 0.5)) * 2.0;
-  float t2 = mx * 1.1 - my * 1.56 + mz * 0.24;
+  float primary = 1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1);
+  float t2 = (18.0 + 6.0 * sideBias) * a - mz * 0.26 + 0.24 * sideBias;
   float u2 = abs(t2 - floor(t2 + 0.5)) * 2.0;
-  return 0.045 * (1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1)) * (1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2));
+  float bifid = 1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2);
+  return (0.036 + 0.01 * sideBias) * primary + (0.016 + 0.008 * sideBias) * bifid - 0.024;
 }
 // src/simulator/anatomy/rv.ts: rvTrabecularDepth
 float rvTrabecularDepth(float z, float lengthCm, float az) {

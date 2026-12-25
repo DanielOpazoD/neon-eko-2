@@ -147,15 +147,24 @@ export function lvTrabecularRelief(
   const freeShare = 1 - Math.min(1, Math.abs(az) * 0.3183098861837907);
   const freeWeight = 0.74 + 0.42 * (freeShare + 0.45 * w * (1 - freeShare));
   const a = az * INV_TAU;
-  const ridge = 0.062 * cWave(6 * a + mz * 0.21 - 0.25) + 0.028 * w * cWave(10 * a - mz * 0.26);
+  const ridge = 0.076 * cWave(6 * a + mz * 0.21 - 0.25) + 0.036 * w * cWave(10 * a - mz * 0.26);
   return w * freeWeight * (0.19 * coarseCentered + ridge);
 }
 
 /**
- * Longitudinal sulci / bifid-head fluting (cm) on LV papillary muscles in material coordinates,
- * breaking the circular cross-section of analytic cones into lobulated muscular heads. Mirrored in GLSL.
+ * Longitudinal sulci and C¹-smooth asymmetric multi-headed lobulation (cm) on LV papillary muscles in
+ * material coordinates: evaluates purely angular/helical waves (`∂/∂r ≡ 0` outside the smooth inter-papillary
+ * transition `my ∈ [-1.05, -0.35]`) so radial rays never carve detached crevices behind akinetic mural
+ * shoulders, while giving AL (`my > -0.35`) broader organic ridges and PM (`my < -1.05`) bifid heads.
+ * Mirrored in GLSL.
  */
 export function papillaryFluting(mx: number, my: number, mz: number): number {
-  return 0.045 * cWave(mx * 1.46 + my * 1.18 - 0.25) * cWave(mx * 1.1 - my * 1.56 + mz * 0.24);
+  const tSide = Math.max(0, Math.min(1, (-0.35 - my) / 0.7));
+  const sideBias = tSide * tSide * (3 - 2 * tSide);
+  const az = mx * mx + my * my > 1e-12 ? Math.atan2(my, mx) : 0;
+  const a = az * INV_TAU;
+  const primary = cWave((10 + 4 * sideBias) * a + mz * 0.22 - 0.15 + 0.32 * sideBias);
+  const bifid = cWave((18 + 6 * sideBias) * a - mz * 0.26 + 0.24 * sideBias);
+  return (0.036 + 0.01 * sideBias) * primary + (0.016 + 0.008 * sideBias) * bifid - 0.024;
 }
 

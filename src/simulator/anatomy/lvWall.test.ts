@@ -202,8 +202,9 @@ test('Phase B micro-anatomy: basal caliper protection, LV/RV trabeculae, rough-z
   const septApical = Math.abs(lvTrabecularRelief(0.4 - Math.PI, -1.2, 0.78, 0.25));
   assert.ok(freeApical > septApical && freeApical > 0.02);
 
-  // 2) Papillary longitudinal fluting is bounded (<= 0.5 mm) and zero-mean across symmetries
-  assert.ok(Math.abs(papillaryFluting(0.8, -1.1, 3.2)) <= 0.045 + 1e-9);
+  // 2) Papillary longitudinal fluting is bounded (<= 1.05 mm) and C¹-continuous across y = 0
+  assert.ok(Math.abs(papillaryFluting(0.8, -1.1, 3.2)) <= 0.105 + 1e-9);
+  assert.ok(Math.abs(papillaryFluting(1.4, 1e-4, 3.0) - papillaryFluting(1.4, -1e-4, 3.0)) < 1e-3);
 
   // 3) RV coarse trabecular depth is 0 in basal inflow/outflow and positive on apical ridges
   assert.equal(rvTrabecularDepth(2.0, 8.0, 0.5), 0);
