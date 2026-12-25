@@ -158,7 +158,7 @@ float mvAnnulusDistance(vec3 p, float tube, out vec3 normal) {
 float posteriorTipFraction(float q) {
   float offset = (abs(q) - 0.48) / 0.23;
   float shoulder = max(0.0, 1.0 - offset * offset);
-  return 1.0 - 0.64 * shoulder * shoulder;
+  return 1.0 - 0.54 * shoulder * shoulder;
 }
 // Heart-frame offset of the same material point on a neighbouring mitral fibre.
 vec3 mvPointAtFan(float q, float along, bool anterior) {
@@ -181,13 +181,19 @@ vec3 mvPointAtFan(float q, float along, bool anterior) {
   for (int i = 0; i <= 2; i++) {
     if (i > seg) break;
     float segOpen = mitralSegOpenness(MVL_OPEN, sam, q, float(i));
+    float sArc = clamp(segOpen, 0.0, 1.0);
+    float uArc = clamp((sArc - 0.3) / 0.7, 0.0, 1.0);
+    float arcBump = uArc * uArc * (1.0 - uArc) * (1.0 - uArc);
+    float zOpen = MVL_REF > 0.5
+      ? segOpen
+      : (anterior ? segOpen + 1.6 * arcBump : segOpen + 5.8 * arcBump);
     vec2 vtx = vec2(P(prof + i * 2), P(prof + i * 2 + 1));
     if (!anterior && i == 2) vtx = mix(vec2(P(prof + 2), P(prof + 3)), vtx, tipFraction);
     vec2 ov = vtx * openScale;
     float czClosed = tent * MV_CLOSED_DEPTH[i] + (MVL_REF > 0.5 ? 0.0 : mitralClosedArchCm(tent, float(i)));
     vec2 na = vec2(
       reach * MV_CLOSED_REACH[i] * (1.0 - segOpen) + (ov.x * cr + ov.y * sr) * segOpen,
-      czClosed * (1.0 - segOpen) + (ov.y * cr - ov.x * sr) * segOpen
+      czClosed * (1.0 - zOpen) + (ov.y * cr - ov.x * sr) * zOpen
     );
     if (i == seg) point = mix(pa, na, pos - float(seg));
     pa = na;
@@ -224,12 +230,18 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   for (int i = 0; i < 3; i++) {
     float segOpen = mitralSegOpenness(opening, samBlend, q, float(i));
     float c = 1.0 - segOpen;
+    float sArc = clamp(segOpen, 0.0, 1.0);
+    float uArc = clamp((sArc - 0.3) / 0.7, 0.0, 1.0);
+    float arcBump = uArc * uArc * (1.0 - uArc) * (1.0 - uArc);
+    float zOpen = MVL_REF > 0.5
+      ? segOpen
+      : (leaflet == 0 ? segOpen + 1.6 * arcBump : segOpen + 5.8 * arcBump);
     vec2 vertex = vec2(P(prof + i * 2), P(prof + i * 2 + 1));
     if (i == 2 && leaflet == 1) vertex = mix(vec2(P(prof + 2), P(prof + 3)), vertex, tipFraction);
     float oa = vertex.x * openScale, oz = vertex.y * openScale;
     float czClosed = tent * MV_CLOSED_DEPTH[i] + (MVL_REF > 0.5 ? 0.0 : mitralClosedArchCm(tent, float(i)));
     float bx = reach * MV_CLOSED_REACH[i] * c + (oa * cr + oz * sr) * segOpen;
-    float bz = czClosed * c + (oz * cr - oa * sr) * segOpen;
+    float bz = czClosed * (1.0 - zOpen) + (oz * cr - oa * sr) * zOpen;
     float ex = bx - ax, ez = bz - az;
     float l2 = ex * ex + ez * ez;
     float sg = l2 > 0.0 ? clamp(((inw - ax) * ex + (zr - az) * ez) / l2, 0.0, 1.0) : 0.0;
@@ -321,30 +333,42 @@ float aorticOutwardNodule(float frac, float phi, float cuspCount, float aq) {
   float uLo = clamp((frac - 0.22) / 0.16, 0.0, 1.0);
   float env = uLo * uLo * (3.0 - 2.0 * uLo);
   float s = cuspCount / 3.0;
-  float d1 = max(0.0, cos(phi * s - 3.05) + 0.05) / 1.05;
-  float f1 = max(0.0, 1.0 - abs(frac - 0.82) / 0.65);
-  float m1 = d1 * sqrt(d1) * f1 * 1.0;
+  float d1 = max(0.0, cos(phi * s - 2.95) - 0.30) / 0.70;
+  float f1 = max(0.0, 1.0 - abs(frac - 0.84) / 0.50);
+  float m1 = d1 * d1 * f1 * 1.18;
 
-  float d2 = max(0.0, cos(phi * s - 4.7) + 0.05) / 1.05;
-  float f2 = max(0.0, 1.0 - abs(frac - 0.86) / 0.62);
-  float m2 = d2 * sqrt(d2) * f2 * 0.98;
+  float d2 = max(0.0, cos(phi * s - 4.82) - 0.34) / 0.66;
+  float f2 = max(0.0, 1.0 - abs(frac - 0.86) / 0.48);
+  float m2 = d2 * d2 * f2 * 1.12;
 
-  float d3 = max(0.0, cos(phi * s - 0.3) - 0.18) / 0.82;
-  float f3 = max(0.0, 1.0 - abs(frac - 0.78) / 0.6);
-  float m3 = d3 * sqrt(d3) * f3 * 0.95;
+  float d3 = max(0.0, cos(phi * s - 0.55) - 0.38) / 0.62;
+  float f3 = max(0.0, 1.0 - abs(frac - 0.78) / 0.48);
+  float m3 = d3 * d3 * f3 * 1.04;
 
-  float d4 = max(0.0, cos(phi * s - 5.65) - 0.12) / 0.88;
-  float f4 = max(0.0, 1.0 - abs(frac - 0.68) / 0.58);
-  float m4 = d4 * sqrt(d4) * f4 * 0.92;
-
-  float uComm = clamp((aq - 0.38) / 0.48, 0.0, 1.0);
+  float uComm = clamp((aq - 0.38) / 0.42, 0.0, 1.0);
   float commEnv = uComm * uComm * (3.0 - 2.0 * uComm);
-  float cA = max(0.0, cos(phi * s - 3.65) - 0.1) / 0.9;
-  float cB = max(0.0, cos(phi * s - 5.85) - 0.2) / 0.8;
-  float commBoss = commEnv * max(1.0 * cA * cA, 0.85 * cB * cB);
+  float cA = max(0.0, cos(phi * s - 3.65) - 0.16) / 0.84;
+  float cB = max(0.0, cos(phi * s - 5.75) - 0.20) / 0.80;
+  float cC = max(0.0, cos(phi * s - 1.55) - 0.24) / 0.76;
+  float commBoss = commEnv * max(1.18 * cA * cA, max(1.08 * cB * cB, 0.94 * cC * cC));
 
   float crag = 0.78 + 0.22 * sin(5.0 * s * phi + 6.5 * frac - 1.1) * cos(2.0 * s * phi - 3.2 * frac);
-  return min(1.0, env * max(max(m1, m2), max(max(m3, m4), commBoss)) * crag);
+  return min(1.0, env * max(max(m1, m2), max(m3, commBoss)) * crag);
+}
+
+// src/simulator/anatomy/aorticValve.ts: aorticOpenCuspRadius
+float aorticOpenCuspRadius(float wallR, float hangR, float aq, float count, float stiff) {
+  float a = min(1.0, abs(aq));
+  float centreWeight = 1.0 - a * a;
+  float roArch = min(wallR, wallR + (hangR - wallR) * centreWeight);
+  if (count != 3.0) return roArch;
+  float wallLimit = wallR + AV_OPEN_WALL_GAP * 0.75 * a * a;
+  float chordAngle = a * (PI / 3.0) * 0.94;
+  float rChord = hangR / cos(chordAngle);
+  float k = 0.08;
+  float diff = rChord - wallLimit;
+  float roTri = 0.5 * (rChord + wallLimit - sqrt(diff * diff + k * k));
+  return roTri + (roArch - roTri) * stiff;
 }
 
 // src/simulator/anatomy/aorticValve.ts: aorticPlaqueMottle
@@ -438,10 +462,9 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   float rw = rootRadiusAt(tAtt, phi) - 0.02;
   float stiff = aorticStiffness(CUSP_T);
   float tTopOpen = max(tAtt, AVC_HCOMM - 0.35 - 0.32 * stiff + (0.25 - 0.14 * stiff) * aq * aq);
-  float centreWeight = 1.0 - aq * aq;
   float wallTop = rootRadiusAt(tTopOpen, phi) - AV_OPEN_WALL_GAP;
   float hangTop = AV_R * AV_OPEN_EDGE_FRACTION;
-  float roTop = min(wallTop, wallTop + (hangTop - wallTop) * centreWeight);
+  float roTop = aorticOpenCuspRadius(wallTop, hangTop, aq, CUSP_COUNT, stiff);
   float tipR = roTop * AVC_OPEN;
   float uO = min(1.0, AVC_OPEN / 0.35);
   float sOpen = stiff * uO * uO * (3.0 - 2.0 * uO);
@@ -459,7 +482,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     float to = tAtt + (tTopOpen - tAtt) * fT;
     float wallR = rootRadiusAt(to, phi) - AV_OPEN_WALL_GAP;
     float hangR = AV_R * (1.0 - (1.0 - AV_OPEN_EDGE_FRACTION) * fo);
-    float ro = min(wallR, wallR + (hangR - wallR) * centreWeight);
+    float ro = aorticOpenCuspRadius(wallR, hangR, aq, CUSP_COUNT, stiff);
     float rb = rc + (ro - rc) * AVC_OPEN;
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);

@@ -122,8 +122,10 @@ bool classifyHeart(vec3 p0, out Sample s) {
         ? aorticOutwardNodule(nodFrac, rootPhi, CUSP_COUNT, aqA)
         : 0.0;
     float outNodule = rawNodule * min(1.0, signedOutA / 0.04) * outCone;
-    float outReach = min(1.0, outNodule * (1.0 + 0.9 * sOpen));
-    hA += 0.09 * AV_CALC * deposit + (0.34 + 1.25 * sOpen) * AV_CALC * stiff * outReach;
+    float uCommA = clamp((aqA - 0.45) / 0.4, 0.0, 1.0);
+    float commAnchor = uCommA * uCommA * (3.0 - 2.0 * uCommA);
+    float outReach = min(1.0, outNodule * (1.0 + 0.65 * sOpen));
+    hA += 0.09 * AV_CALC * deposit + (0.30 + (0.36 + 1.12 * commAnchor) * sOpen) * AV_CALC * stiff * outReach;
     if (dA < hA) {
       vec3 u = rootQ / max(rootRr, 1e-6);
       float calBase = 0.26 * (1.0 - sOpen);
@@ -132,15 +134,15 @@ bool classifyHeart(vec3 p0, out Sample s) {
       float depScale = 1.0 - 0.56 * max(commOpen, outerOpen);
       float mottle = sOpen > 0.0 ? aorticPlaqueMottle(rootRr, rootPhi, frA) : 1.0;
       float brightNod = rawNodule * min(1.0, signedOutA / 0.04);
-      float openNod = brightNod * (1.0 - sOpen + sOpen * (0.22 + 0.78 * mottle));
-      float nodScale = 0.82 - 0.44 * sOpen;
+      float openNod = brightNod * (1.0 - sOpen + sOpen * (0.28 + 0.72 * mottle));
+      float nodScale = 0.84 - 0.38 * sOpen;
       float nodSignal = max(depScale * deposit, nodScale * openNod);
       setSample(s, T_VALVE, dA - hA, u * nA.x + ax * nA.y, avC + u * rest.x + ax * rest.y, AV_CALC * (calBase + (1.0 - calBase) * nodSignal), S_AV);
       if (stiff > 0.0 && AV_CALC > 0.0) {
         float closedThickCm = 2.0 * hA;
-        float stromaFloor = 0.042 + 0.058 * outerOpen;
-        float focal = min(1.0, nodSignal * 2.4) * (0.24 + 0.76 * mottle);
-        float openContrastCm = stromaFloor + 0.41 * focal;
+        float stromaFloor = 0.056 + 0.072 * outerOpen;
+        float focal = min(1.0, nodSignal * 2.5) * (0.28 + 0.72 * mottle);
+        float openContrastCm = stromaFloor + 0.44 * focal;
         s.membraneCm = closedThickCm + (openContrastCm - closedThickCm) * sOpen;
       }
       return true;
@@ -278,7 +280,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float dPa = sdRoundCone(p, vec3(P(PAPS_BASE), P(PAPS_BASE + 1), P(PAPS_BASE + 2)), vec3(P(PAPS_BASE + 3), P(PAPS_BASE + 4), P(PAPS_BASE + 5)), P(PAPS_BASE + 6), P(PAPS_BASE + 7));
     float dPm = sdRoundCone(p, vec3(P(PAPS_BASE + 8), P(PAPS_BASE + 9), P(PAPS_BASE + 10)), vec3(P(PAPS_BASE + 11), P(PAPS_BASE + 12), P(PAPS_BASE + 13)), P(PAPS_BASE + 14), P(PAPS_BASE + 15));
     float rawPap = min(dPa, dPm) + papillaryFluting(x / rs, y / rs, z / ls);
-    float dPap = LA_FREE_WALL_CURVE < 0.5 ? rawPap : smin(rawPap, -dLvBlood, 0.22);
+    float dPap = LA_FREE_WALL_CURVE < 0.5 ? rawPap : smin(rawPap, -dLvBlood, 0.32);
     if (dPap < 0.0) {
       setSample(s, T_MYO, dPap, vec3(x, y, 0.0), vec3(x / rs, y / rs, z / ls), 0.0, S_PAP);
       return true;

@@ -329,8 +329,8 @@ describe('R57b — Visual & anatomical realism across all 4 cardiac valves', () 
     );
 
     // Direct 5°-step wall-bridging check on canonical PSAX-AV across early, mid-peak, and peak systole:
-    // calcified cusp bodies must anchor flush (gap <= 0.05 cm) into the sinus wall over >= 70% of the circle
-    // while retaining discrete narrow dark sinus pockets (no floating "ring inside a ring").
+    // calcified cusp bodies must anchor flush (gap <= 0.05 cm) into the sinus wall at fused commissures
+    // (33%-67% of the circle) while preserving dark anechoic sinus-of-Valsalva pockets behind mid-bellies.
     const bfAsPsax = canonicalBeam(psaxView, asModels.heart, asModels.thorax);
     const oHAs = torsoToHeart(asModels.heart.frame, bfAsPsax.origin);
     const nHAs = normalize(
@@ -380,8 +380,8 @@ describe('R57b — Visual & anatomical realism across all 4 cardiac valves', () 
         if (rIn >= 0 && maxInternalGap <= 0.05 && Math.max(0, rrWall - rOut) <= 0.05) contBridged++;
       }
       assert.ok(
-        contBridged >= 51 && contBridged <= 69,
-        `PSAX-AV systole ph=${phSys}: continuously wall-bridged rays ${contBridged}/72 (${((100 * contBridged) / 72).toFixed(1)}%) must be in [70%, 96%]`,
+        contBridged >= 24 && contBridged <= 48,
+        `PSAX-AV systole ph=${phSys}: continuously wall-bridged rays ${contBridged}/72 (${((100 * contBridged) / 72).toFixed(1)}%) must anchor at fused commissures [33%, 67%] while preserving dark sinus blood pockets`,
       );
       const meanOuterMem = outerMemSum / Math.max(1, outerMemN);
       assert.ok(

@@ -488,12 +488,12 @@ function sampleBins(tab: Float64Array, f: number): number {
   return tab[i]! * (1 - w) + tab[i + 1]! * w;
 }
 
-/** Fraction of the distal posterior segment present at a fan azimuth: two indentations
- * between P1/P2 and P2/P3. Keep the hinge and the proximal two segments intact. */
+/** Fraction of the distal posterior segment present at a fan azimuth: gentle anatomical indentations
+ * between P1/P2 and P2/P3 that preserve continuous PSAX-MV fish-mouth closure without dotted gaps. */
 export function posteriorTipFraction(q: number): number {
   const offset = (Math.abs(q) - 0.48) / 0.23;
   const shoulder = Math.max(0, 1 - offset * offset);
-  return 1 - 0.64 * shoulder * shoulder;
+  return 1 - 0.54 * shoulder * shoulder;
 }
 
 /** Distal vertex of a shorter open fibre falls on its last segment. All queries,
@@ -538,11 +538,19 @@ function leafletDistance(
   for (let i = 0; i < 3; i++) {
     const segOpen = mitralSegOpenness(open, sam, q, i);
     const c = 1 - segOpen;
+    const sArc = Math.max(0, Math.min(1, segOpen));
+    const uArc = Math.max(0, Math.min(1, (sArc - 0.3) / 0.7));
+    const arcBump = uArc * uArc * (1 - uArc) * (1 - uArc);
+    const zOpen = mv.reference
+      ? segOpen
+      : leaflet === 0
+        ? segOpen + 1.6 * arcBump
+        : segOpen + 5.8 * arcBump;
     const oa = openCoordinate(L, i * 2, tipFraction) * openScale,
       oz = openCoordinate(L, i * 2 + 1, tipFraction) * openScale;
     const czClosed = tent * CLOSED_DEPTH[i]! + (mv.reference ? 0 : mitralClosedArchCm(tent, i));
     poly[i * 2] = reach * CLOSED_REACH[i]! * c + (oa * cr + oz * sr) * segOpen;
-    poly[i * 2 + 1] = czClosed * c + (oz * cr - oa * sr) * segOpen;
+    poly[i * 2 + 1] = czClosed * (1 - zOpen) + (oz * cr - oa * sr) * zOpen;
   }
   const inw = hingeS - rho;
   // inward direction (toward the focus) in the heart frame
@@ -721,11 +729,19 @@ export function mitralLeafletPoint(
     zt = 0;
   for (let i = 0; i <= seg; i++) {
     const segOpen = mitralSegOpenness(mv.open, sam, q, i);
+    const sArc = Math.max(0, Math.min(1, segOpen));
+    const uArc = Math.max(0, Math.min(1, (sArc - 0.3) / 0.7));
+    const arcBump = uArc * uArc * (1 - uArc) * (1 - uArc);
+    const zOpen = mv.reference
+      ? segOpen
+      : leaflet === 0
+        ? segOpen + 1.6 * arcBump
+        : segOpen + 5.8 * arcBump;
     const oa = openCoordinate(L, i * 2, tipFraction) * openScale,
       oz = openCoordinate(L, i * 2 + 1, tipFraction) * openScale;
     const czClosed = tent * CLOSED_DEPTH[i]! + (mv.reference ? 0 : mitralClosedArchCm(tent, i));
     const na = reach * CLOSED_REACH[i]! * (1 - segOpen) + (oa * cr + oz * sr) * segOpen;
-    const nz = czClosed * (1 - segOpen) + (oz * cr - oa * sr) * segOpen;
+    const nz = czClosed * (1 - zOpen) + (oz * cr - oa * sr) * zOpen;
     if (i === seg) {
       const t = pos - seg;
       a = pa + (na - pa) * t;

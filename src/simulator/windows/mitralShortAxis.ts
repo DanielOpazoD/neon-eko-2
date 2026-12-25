@@ -75,9 +75,9 @@ export function mitralShortAxisControl(
 
   // Guard the exact apical frontier of LaCavity behind the posterior/inferior mitral rim across
   // the entire systolic-to-IVRT window (mid-ejection through mitral opening, capturing post-AV-closure
-  // shortening in MR). For analytic hearts, probe classifyHeart directly on the posterior-inferior
-  // band behind the annulus so every pathology (dilated LA, concentric LVH, MS, HFrEF, HOCM) gets its
-  // exact true 3D LA cavity frontier with zero overshoot; for Rodero CT, guard the posterior hinge arc.
+  // shortening in MR). Probe classifyHeart directly on the posterior-inferior band behind the
+  // annulus so every pathology (dilated LA, concentric LVH, MS, HFrEF, HOCM) gets its exact true
+  // 3D LA cavity frontier with zero overshoot.
   const ezTorso = sub(heartToTorso(heart.frame, v3(0, 0, 1)), heartToTorso(heart.frame, v3(0, 0, 0)));
   const eyTorso = sub(heartToTorso(heart.frame, v3(0, 1, 0)), heartToTorso(heart.frame, v3(0, 0, 0)));
   const ejDur = Math.max(0.02, t.ejectionEndS - t.ejectionStartS);
@@ -178,9 +178,9 @@ export function mitralShortAxisControl(
         0.6 * earlyFilling -
         2 * Math.max(0, 0.46 - widths[1]!) +
         0.14 * tips +
-        0.24 * stenotic * midTips -
-        6.0 * openMobility * openMobility * maxLaIntrusionCm -
-        (7.0 * meanLaIntrusionCm + 1000.0 * meanLaIntrusionCm * meanLaIntrusionCm) -
+        0.48 * stenotic * midTips -
+        (0.32 + 5.68 * openMobility * openMobility) * maxLaIntrusionCm -
+        ((3.0 + 4.0 * openMobility) * meanLaIntrusionCm + (1160.0 - 160.0 * openMobility) * meanLaIntrusionCm * meanLaIntrusionCm) -
         (0.9 + 0.08 * stenotic) * apObliquity -
         0.0005 * turn * turn -
         0.00008 * tilt * tilt;

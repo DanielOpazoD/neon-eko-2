@@ -91,11 +91,13 @@ export function classifyValves(c: ClassifyCtx): boolean {
         ? aorticOutwardNodule(nodFrac, rootPhi, V.cuspCount, aorticHit.aq)
         : 0;
     const outNodule = rawNodule * Math.min(1, aorticHit.signedOut / 0.04) * outCone;
-    // Outward aortic-face calcific masses bulge into the sinuses in closed diastole (0.34 cm) and reach all
-    // the way across the 1.60-1.77 cm Sinus of Valsalva radius to anchor flush into the root wall from early
-    // through peak systole (strictly gated inside `outCone` and `rootRr < rootR + 0.02` so inner GOA stays exact).
-    const outReach = Math.min(1, outNodule * (1 + 0.9 * sOpen));
-    const outThick = (0.34 + 1.25 * sOpen) * calcium * stiff * outReach;
+    // Outward aortic-face calcific masses bulge into the sinuses in closed diastole (0.30 cm) and thicken
+    // asymmetrically on calcified cusp bellies (~0.55 cm) while anchoring all the way to the sinus wall at
+    // fused commissures (`commAnchor`) so 3 distinct craggy calcified cusps + dark sinus blood pockets read cleanly.
+    const uCommA = Math.min(1, Math.max(0, (aorticHit.aq - 0.45) / 0.4));
+    const commAnchor = uCommA * uCommA * (3 - 2 * uCommA);
+    const outReach = Math.min(1, outNodule * (1 + 0.65 * sOpen));
+    const outThick = (0.30 + (0.36 + 1.12 * commAnchor) * sOpen) * calcium * stiff * outReach;
     const half = baseHalf + 0.09 * calcium * deposit + outThick;
     if (aorticHit.d < half) {
       const ur = 1 / (rootRr || 1);
@@ -108,8 +110,8 @@ export function classifyValves(c: ClassifyCtx): boolean {
       // Use un-damped `rawNodule` (with smooth signedOut ramp) inside the open bridged sinus body so mottled
       // calcific brightness extends evenly all the way to the sinus wall without dropping into a dark outer moat.
       const brightNod = rawNodule * Math.min(1, aorticHit.signedOut / 0.04);
-      const openNod = brightNod * (1 - sOpen + sOpen * (0.22 + 0.78 * mottle));
-      const nodScale = 0.82 - 0.44 * sOpen;
+      const openNod = brightNod * (1 - sOpen + sOpen * (0.28 + 0.72 * mottle));
+      const nodScale = 0.84 - 0.38 * sOpen;
       const nodSignal = Math.max(depScale * deposit, nodScale * openNod);
       setSample(
         out,
@@ -126,11 +128,10 @@ export function classifyValves(c: ClassifyCtx): boolean {
       );
       if (stiff > 0 && calcium > 0) {
         const closedThickCm = 2 * half;
-        // Mottled fibrotic stroma (0.042 at inner edge, 0.095 across bridged sinus body -> clearly gray tissue vs black blood)
-        // studded with discrete bright calcific nodules (up to 0.46 cm -> bright white).
-        const stromaFloor = 0.042 + 0.058 * outerOpen;
-        const focal = Math.min(1, nodSignal * 2.4) * (0.24 + 0.76 * mottle);
-        const openContrastCm = stromaFloor + 0.41 * focal;
+        // Mottled fibrotic stroma studded with discrete bright calcific nodules
+        const stromaFloor = 0.056 + 0.072 * outerOpen;
+        const focal = Math.min(1, nodSignal * 2.5) * (0.28 + 0.72 * mottle);
+        const openContrastCm = stromaFloor + 0.44 * focal;
         out.membraneCm = closedThickCm + (openContrastCm - closedThickCm) * sOpen;
       }
       return true;

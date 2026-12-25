@@ -293,34 +293,60 @@ export function aorticOutwardNodule(
   const uLo = Math.min(1, Math.max(0, (frac - 0.22) / 0.16));
   const env = uLo * uLo * (3 - 2 * uLo);
   const s = cuspCount / 3;
-  // Four broad, asymmetric calcific plaques anchoring the restricted cusps directly into the sinus walls across
-  // ~75% of the circle (3:00-5:30, 6:00-8:30, 9:00-11:30), leaving only narrow discrete 12:30-2:00 sinus clefts
-  const d1 = Math.max(0, Math.cos(phi * s - 3.05) + 0.05) / 1.05;
-  const f1 = Math.max(0, 1 - Math.abs(frac - 0.82) / 0.65);
-  const m1 = d1 * Math.sqrt(d1) * f1 * 1.0;
+  // Three asymmetric, localized calcific plaques on the cusp bodies (leaving clear dark sinus-of-Valsalva
+  // blood crescents behind the mid-bellies instead of filling the entire aortic root into a white disk)
+  const d1 = Math.max(0, Math.cos(phi * s - 2.95) - 0.30) / 0.70;
+  const f1 = Math.max(0, 1 - Math.abs(frac - 0.84) / 0.50);
+  const m1 = d1 * d1 * f1 * 1.18;
 
-  const d2 = Math.max(0, Math.cos(phi * s - 4.7) + 0.05) / 1.05;
-  const f2 = Math.max(0, 1 - Math.abs(frac - 0.86) / 0.62);
-  const m2 = d2 * Math.sqrt(d2) * f2 * 0.98;
+  const d2 = Math.max(0, Math.cos(phi * s - 4.82) - 0.34) / 0.66;
+  const f2 = Math.max(0, 1 - Math.abs(frac - 0.86) / 0.48);
+  const m2 = d2 * d2 * f2 * 1.12;
 
-  const d3 = Math.max(0, Math.cos(phi * s - 0.3) - 0.18) / 0.82;
-  const f3 = Math.max(0, 1 - Math.abs(frac - 0.78) / 0.6);
-  const m3 = d3 * Math.sqrt(d3) * f3 * 0.95;
+  const d3 = Math.max(0, Math.cos(phi * s - 0.55) - 0.38) / 0.62;
+  const f3 = Math.max(0, 1 - Math.abs(frac - 0.78) / 0.48);
+  const m3 = d3 * d3 * f3 * 1.04;
 
-  const d4 = Math.max(0, Math.cos(phi * s - 5.65) - 0.12) / 0.88;
-  const f4 = Math.max(0, 1 - Math.abs(frac - 0.68) / 0.58);
-  const m4 = d4 * Math.sqrt(d4) * f4 * 0.92;
-
-  // Heavy asymmetric commissural fusion boss on one side (phi ≈ 3.65, 5:00) + shoulder at 9:30 (phi ≈ 5.85)
-  const uComm = Math.min(1, Math.max(0, (aq - 0.38) / 0.48));
+  // Heavy asymmetric commissural fusion anchors where the calcified cusps meet the aortic wall
+  // (strongest at the fused 5 o'clock & 9:30 commissures, moderate at 1:30 so all 3 cusps anchor cleanly)
+  const uComm = Math.min(1, Math.max(0, (aq - 0.38) / 0.42));
   const commEnv = uComm * uComm * (3 - 2 * uComm);
-  const cA = Math.max(0, Math.cos(phi * s - 3.65) - 0.1) / 0.9;
-  const cB = Math.max(0, Math.cos(phi * s - 5.85) - 0.2) / 0.8;
-  const commBoss = commEnv * Math.max(1.0 * cA * cA, 0.85 * cB * cB);
+  const cA = Math.max(0, Math.cos(phi * s - 3.65) - 0.16) / 0.84;
+  const cB = Math.max(0, Math.cos(phi * s - 5.75) - 0.20) / 0.80;
+  const cC = Math.max(0, Math.cos(phi * s - 1.55) - 0.24) / 0.76;
+  const commBoss = commEnv * Math.max(1.18 * cA * cA, Math.max(1.08 * cB * cB, 0.94 * cC * cC));
 
-  // Subtle craggy surface modulation so plaques read as irregular calcium rather than smooth spheres
+  // Craggy surface modulation so plaques read as irregular nodular calcium rather than smooth cushions
   const crag = 0.78 + 0.22 * Math.sin(5 * s * phi + 6.5 * frac - 1.1) * Math.cos(2 * s * phi - 3.2 * frac);
-  return Math.min(1, env * Math.max(Math.max(m1, m2), Math.max(Math.max(m3, m4), commBoss)) * crag);
+  return Math.min(1, env * Math.max(Math.max(m1, m2), Math.max(m3, commBoss)) * crag);
+}
+
+/**
+ * Open aortic cusp radius (cm) at normalized sector offset `aq ∈ [0, 1]` (0 cusp centre → 1 commissure).
+ * For tricuspid valves (`count === 3`), projects a flat-to-gently-curved triangular chord
+ * `hangR / cos(aq · π/3 · chordTightness)` smoothly filleted into the sinus wall (`wallR`), yielding the
+ * classic echocardiographic open rounded equilateral triangle seated at all 3 commissures instead of a
+ * floating concentric inner circle, while preserving PLAX cusp separation and exact EOA = Cc·GOA inversion.
+ * Bicuspid valves (`count === 2`) retain an oval fish-mouth contour. Mirrored 1:1 in GLSL (`glslHeartValves.ts`).
+ */
+export function aorticOpenCuspRadius(
+  wallR: number,
+  hangR: number,
+  aq: number,
+  count: number,
+  stiff: number,
+): number {
+  const a = Math.min(1, Math.abs(aq));
+  const centreWeight = 1 - a * a;
+  const roArch = Math.min(wallR, wallR + (hangR - wallR) * centreWeight);
+  if (count !== 3) return roArch;
+  const wallLimit = wallR + AV_OPEN_WALL_GAP * 0.75 * a * a;
+  const chordAngle = a * (Math.PI / 3) * 0.94;
+  const rChord = hangR / Math.cos(chordAngle);
+  const k = 0.08;
+  const diff = rChord - wallLimit;
+  const roTri = 0.5 * (rChord + wallLimit - Math.sqrt(diff * diff + k * k));
+  return roTri + (roArch - roTri) * stiff;
 }
 
 /**
@@ -350,14 +376,14 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   const stiff = aorticStiffness(av.thickness);
   const tTopOpen = Math.max(tAtt, av.hComm - 0.35 - 0.32 * stiff + (0.25 - 0.14 * stiff) * aq * aq);
   const o = av.open;
-  // open: at the cusp centre the cusp hangs from the annulus, tapering to AV_OPEN_EDGE_FRACTION of the annulus radius at
-  // the free edge; toward the commissures it meets the sinus wall, preserving the natural triangular/stellate tricuspid
-  // shape while heavily calcified rigid AS cusps (stiff > 0) dome inward at lower height so canonical PSAX-AV cuts the
-  // true restricted stenotic orifice across systole instead of the wide basal funnel.
-  const centreWeight = 1 - aq * aq;
+  // open: at the cusp centre the cusp hangs from the annulus, tapering to the open edge fraction at the free edge;
+  // for tricuspid valves (`aorticOpenCuspRadius`) the free margin stretches as a flat-to-gently-rounded equilateral
+  // triangle anchored to the sinus wall at all 3 commissures (no floating concentric inner circle), while heavily
+  // calcified rigid AS cusps (stiff > 0) dome inward at lower height so canonical PSAX-AV cuts the true restricted
+  // stenotic orifice across systole instead of the wide basal funnel.
   const wallTop = rootRadiusAt(root, tTopOpen, phi) - AV_OPEN_WALL_GAP;
   const hangTop = root.avR * AV_OPEN_EDGE_FRACTION;
-  const roTop = Math.min(wallTop, wallTop + (hangTop - wallTop) * centreWeight);
+  const roTop = aorticOpenCuspRadius(wallTop, hangTop, aq, av.count, stiff);
   const tipR = roTop * o;
   const uO = Math.min(1, o / 0.35);
   const sOpen = stiff * uO * uO * (3 - 2 * uO);
@@ -374,7 +400,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     const to = tAtt + (tTopOpen - tAtt) * fT;
     const wallR = rootRadiusAt(root, to, phi) - AV_OPEN_WALL_GAP;
     const hangR = root.avR * (1 - (1 - AV_OPEN_EDGE_FRACTION) * f);
-    const ro = Math.min(wallR, wallR + (hangR - wallR) * centreWeight);
+    const ro = aorticOpenCuspRadius(wallR, hangR, aq, av.count, stiff);
     let r = rc + (ro - rc) * o;
     if (sOpen > 0 && i === 2) r = r + (Math.min(r, tipR + 0.005) - r) * (0.95 * sOpen);
     if (sOpen > 0 && i === 1) r = r + (Math.min(r, tipR + 0.14) - r) * (0.62 * sOpen);
