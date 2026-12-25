@@ -27,8 +27,12 @@ float laEllipsoidZ(float z, float cz, float rz) {
   return z + rz * LA_ROOF_SHOULDER * w * w * (1.0 - w);
 }
 bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
-      float dHv = sdCapsule(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.4);
-      if (dIvc < 0.0 || (dIvc < 0.12 && dHv >= 0.0)) {
+      float dHv = LA_FREE_WALL_CURVE < 0.5
+        ? sdCapsule(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.4)
+        : sdRoundCone(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.45, 0.35);
+      float dCavaJoin = LA_FREE_WALL_CURVE < 0.5 ? min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
+      bool inHvConfluence = LA_FREE_WALL_CURVE >= 0.5 && dCavaJoin < 0.0 && dIvc >= 0.0 && dHv >= 0.0;
+      if (dIvc < 0.0 || (dIvc < 0.12 && dHv >= 0.0 && !inHvConfluence)) {
         vec3 ivcA = vec3(IVC_AX, IVC_AY, IVC_AZ);
         vec3 ivcB = vec3(IVC_BX, IVC_BY, IVC_BZ);
         vec3 ivcC = ivcB + vec3(IVC_HEPATIC_X, IVC_HEPATIC_Y, IVC_HEPATIC_Z);
@@ -39,9 +43,9 @@ bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
         setSample(s, T_VESSEL, -min(dIvc, 0.12 - dIvc), nIvc, p, 0.0, S_IVC);
         return true;
       }
-      if (dHv < 0.03) {
+      if (dHv < 0.03 || inHvConfluence) {
         vec3 nHv = capsuleNormal(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), vec3(0.0, 0.0, 1.0));
-        if (dHv < 0.0) { setSample(s, T_BLOOD, dHv, nHv, p, 0.0, S_HV); return true; }
+        if (dHv < 0.0 || inHvConfluence) { setSample(s, T_BLOOD, min(dHv, dCavaJoin), nHv, p, 0.0, S_HV); return true; }
         setSample(s, T_LIVER, -min(dHv, 0.03 - dHv), nHv, p, 0.0, S_HV);
         return true;
       }

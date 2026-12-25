@@ -59,19 +59,19 @@ export function rightAppendageLumen(
 export const LAA_BASE_X_FRAC = 0.72;
 export const LAA_BASE_Y_FRAC = 0.48;
 export const LAA_TIP_DX_FRAC = 0.45;
-/** Analytic LAA lateral tip fraction keeping the pouch centered in the 61° A2C plane across ED & ES. */
+/** Analytic LAA lateral tip fraction keeping the conical pouch centered in the 61° A2C plane across ED & ES. */
 export const LAA_TIP_DX_ANALYTIC_FRAC = 0.52;
 export const LAA_TIP_DY_CM = 2.0;
-/** Compact analytic LAA anterior reach (cm) keeping A5C clear while preserving wide-mouthed A2C LAA. */
-export const LAA_TIP_DY_ANALYTIC_CM = 1.95;
+/** Compact analytic LAA anterior reach (cm) keeping A5C clear while preserving an organic conical A2C appendage. */
+export const LAA_TIP_DY_ANALYTIC_CM = 1.88;
 /** Legacy LAA axial offsets (cm) relative to `czL`, placing the ostium right beside the anterior mitral annulus. */
 export const LAA_BASE_Z_OFF_CM = 0.4;
 export const LAA_TIP_Z_OFF_CM = 0.9;
 /** Legacy uniform LAA capsule radius (cm) preserved for `atrialVolumeReference`. */
 export const LAA_R_REF_CM = 0.55;
-/** Anatomical analytic LAA profile (cm at `bo = 1`): distinct ostial neck opening into a slightly wider pouch body. */
-export const LAA_BASE_R_CM = 0.46;
-export const LAA_TIP_R_CM = 0.56;
+/** Anatomical analytic LAA profile (cm at `bo = 1`): wide ostial base tapering smoothly toward a conical tip. */
+export const LAA_BASE_R_CM = 0.54;
+export const LAA_TIP_R_CM = 0.48;
 /** Smooth-union fillet radius (cm) and LA-wall cutoff distance (cm) for the analytic LA↔LAA ostium shoulder. */
 export const LAA_OSTIUM_BLEND_CM = 0.28;
 export const LAA_OSTIUM_WALL_CUTOFF_CM = 0.36;
