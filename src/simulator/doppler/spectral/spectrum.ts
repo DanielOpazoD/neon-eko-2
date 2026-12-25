@@ -599,6 +599,7 @@ export function displaySpectrum(
   clickDirection = 0,
   displayPowerScale = 1,
   diffusePower = 0,
+  flowSpeckleLooks: 1 | 2 = 2,
 ): void {
   const { vMin, vMax } = spectralRange(s);
   const span = vMax - vMin;
@@ -610,7 +611,7 @@ export function displaySpectrum(
   const tCells = timeS / (SPECKLE_HOP_FRACTION * speckleDurS);
   const noise = Math.pow(10, NOISE_DB / 10);
   const dir = s.invert ? -clickDirection : clickDirection;
-  if (addFlowSpeckle) estimateSpeckleColumn(tCells, seed, 17, speckleFlow, 2);
+  if (addFlowSpeckle) estimateSpeckleColumn(tCells, seed, 17, speckleFlow, flowSpeckleLooks);
   estimateSpeckleColumn(tCells, seed, 29, speckleNoise, 1);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
@@ -737,6 +738,7 @@ export function presentSpectralColumn(
   diffusePower = 0,
   signalPower = 1,
   envelopeClick = click,
+  flowSpeckleLooks: 1 | 2 = 2,
 ): void {
   // the column's brightest echo at full power: the envelope's knee scales the click as it scales the flow (below)
   let fullMax = 0;
@@ -761,6 +763,7 @@ export function presentSpectralColumn(
       clickDirection,
       displayPowerScale,
       diffusePower * signalPower,
+      flowSpeckleLooks,
     );
   const { vMin, vMax } = spectralRange(s);
   // Normalise softly against an attenuation-aware knee (ENVELOPE_KNEE) without clipping the modal peak at 0 dB,

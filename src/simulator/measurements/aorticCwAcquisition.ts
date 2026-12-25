@@ -29,7 +29,7 @@ import { outflowEjectionFrames } from './lvotPwAcquisition';
 export function focusAvCw(
   frame: CineFrame,
   canonical: ProbeControl,
-): { control: ProbeControl; minDepthCm: number } {
+): { control: ProbeControl; minDepthCm: number; cursorThetaRad: number; gateDepthCm: number } {
   const { flow, tables, scene } = frame;
   const { heart, thorax } = scene;
   const phase = (tables.timings.ejectionStartS + tables.timings.ejectionEndS) / (2 * tables.rrS);
@@ -102,7 +102,14 @@ export function focusAvCw(
     right,
     canonical.pressure,
   );
-  return { control, minDepthCm: distance(origin, target) + 3 };
+  const finalBeam = beamFrameFromPose(poseFromControl(thorax, control));
+  const avOff = sub(target, finalBeam.origin);
+  return {
+    control,
+    minDepthCm: distance(finalBeam.origin, target) + 3,
+    cursorThetaRad: Math.atan2(dot(avOff, finalBeam.lateral), dot(avOff, finalBeam.forward)),
+    gateDepthCm: distance(finalBeam.origin, target),
+  };
 }
 
 /**
@@ -208,7 +215,7 @@ export function focusRvotPw(
 export function focusArCw(
   frame: CineFrame,
   canonical: ProbeControl,
-): { control: ProbeControl; minDepthCm: number } {
+): { control: ProbeControl; minDepthCm: number; cursorThetaRad: number; gateDepthCm: number } {
   const { flow, tables, scene } = frame;
   const { heart, thorax } = scene;
   const phase = Math.min(0.95, (tables.timings.ejectionEndS + 0.06) / tables.rrS);
@@ -268,7 +275,13 @@ export function focusArCw(
     }
   }
   if (!Number.isFinite(bestCost)) {
-    return { control: canonical, minDepthCm: distance(baseBeam.origin, target) + 3 };
+    const arOff = sub(target, baseBeam.origin);
+    return {
+      control: canonical,
+      minDepthCm: distance(baseBeam.origin, target) + 3,
+      cursorThetaRad: Math.atan2(dot(arOff, baseBeam.lateral), dot(arOff, baseBeam.forward)),
+      gateDepthCm: distance(baseBeam.origin, target),
+    };
   }
   const origin = poseFromControl(thorax, { ...canonical, ...bestSkin }).position;
   const ray = normalize(sub(target, origin));
@@ -284,7 +297,14 @@ export function focusArCw(
     right,
     canonical.pressure,
   );
-  return { control, minDepthCm: distance(origin, target) + 3 };
+  const finalBeam = beamFrameFromPose(poseFromControl(thorax, control));
+  const arOff = sub(target, finalBeam.origin);
+  return {
+    control,
+    minDepthCm: distance(finalBeam.origin, target) + 3,
+    cursorThetaRad: Math.atan2(dot(arOff, finalBeam.lateral), dot(arOff, finalBeam.forward)),
+    gateDepthCm: distance(finalBeam.origin, target),
+  };
 }
 
 /** Rank whole CW rays passing from ventricular blood through the acquired aortic root.

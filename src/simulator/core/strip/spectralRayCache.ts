@@ -141,6 +141,7 @@ export class SpectralRayCache {
           0,
           txPower,
           clickSig.instantWeight,
+          1,
         );
         stepTiming.spectrumPresentMs += performance.now() - tPres;
         stepTiming.columns += 1;

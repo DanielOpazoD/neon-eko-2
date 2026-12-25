@@ -577,8 +577,57 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         teachingPointerOn: false,
         teachingArrows: [],
       };
-      const hudView = !s.presetAnim ? useHudStore.getState().hud?.view : undefined;
-      const resolvedViewId = hudView ? hudView.bestViewId : (s.targetViewId ?? null);
+      const activePoseForResolve = s.presetAnim ? s.presetAnim.to : s.probe;
+      const untouchedPresetViewId = (() => {
+        if (s.mode === 'exam') return null;
+        if (
+          s.a5cFramedPreset &&
+          (isUntouchedPresetPose(s.a5cFramedPreset.framed, activePoseForResolve) ||
+            Boolean(
+              s.pwAlignPreset?.viewId === 'a5c' &&
+                s.pwAlignPreset.aligned &&
+                isUntouchedPresetPose(s.pwAlignPreset.aligned, activePoseForResolve),
+            ))
+        ) {
+          return 'a5c';
+        }
+        if (
+          s.trCwPreset &&
+          isUntouchedPresetPose(
+            s.trCwPreset.alignedForTr ? s.trCwPreset.trAligned : s.trCwPreset.base,
+            activePoseForResolve,
+          )
+        ) {
+          return s.trCwPreset.viewId;
+        }
+        if (
+          s.pwAlignPreset &&
+          isUntouchedPresetPose(
+            s.pwAlignPreset.active && s.pwAlignPreset.aligned
+              ? s.pwAlignPreset.aligned
+              : s.pwAlignPreset.base,
+            activePoseForResolve,
+          )
+        ) {
+          return s.pwAlignPreset.viewId;
+        }
+        return null;
+      })();
+      const hudState = !s.presetAnim ? useHudStore.getState().hud : undefined;
+      const hudView = hudState?.view;
+      const hudProbe = hudView?.probe;
+      const hudMatchesPose = Boolean(
+        hudView &&
+          (!hudState?.acquisition?.caseId || hudState.acquisition.caseId === s.caseId) &&
+          (!hudProbe ||
+            (Math.hypot(hudProbe.u - s.probe.u, hudProbe.v - s.probe.v) <= 0.6 &&
+              (() => {
+                const ang = probeAngleDifferences(hudProbe, s.probe);
+                return Math.hypot(ang.twist, ang.fan, ang.rock) <= 15;
+              })())),
+      );
+      const resolvedViewId =
+        untouchedPresetViewId ?? (hudMatchesPose ? hudView!.bestViewId : (s.targetViewId ?? null));
       // each spectral mode opens with its own velocity window, or with the one the learner left it with (decision 230)
       const from = isSpectralModality(s.modality) ? (s.modality as SpectralModality) : null;
       const to = isSpectralModality(m) ? (m as SpectralModality) : null;
@@ -665,6 +714,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // Entering CW from the untouched −4.25° analytic A5C 2D framing pose (or its aligned PW pose) steps
       // onto the outflow CW plane so the continuous-wave beam intersects the aortic / LVOT / AR jet core;
       // manual probe placement and exam mode are never touched.
+      let a5cCwCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
       if (
         m === 'cw' &&
         s.modality !== 'cw' &&
@@ -684,6 +734,19 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             out.presetAnim = { ...s.presetAnim, to: s.a5cFramedPreset.outflow };
           } else {
             out.probe = s.a5cFramedPreset.outflow;
+          }
+          if (
+            s.a5cFramedPreset.cursorThetaRad !== undefined &&
+            s.a5cFramedPreset.gateDepthCm !== undefined
+          ) {
+            const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
+            a5cCwCursorOverride = {
+              cursorThetaRad: Math.max(-half, Math.min(half, s.a5cFramedPreset.cursorThetaRad)),
+              gateDepthCm: Math.max(
+                2,
+                Math.min(Math.max(2, s.settings.depthCm - 1), s.a5cFramedPreset.gateDepthCm),
+              ),
+            };
           }
           out.a5cFramedPreset = null;
           if (s.pwAlignPreset?.viewId === 'a5c') out.pwAlignPreset = null;
@@ -761,6 +824,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               : (out.probe ?? (s.presetAnim ? s.presetAnim.to : s.probe));
             const cur =
               pwAlignCursorOverride ??
+              a5cCwCursorOverride ??
               trCwCursorOverride ??
               spectralCursorForView(
                 m,
@@ -1093,11 +1157,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       }));
     }
     const token = nextPresetToken();
+    type CwOutflowTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
     type TrCwTarget = { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
     type PwAlignTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
     const begin = (
       canonical: ProbeControl,
-      cwOutflow?: ProbeControl,
+      cwOutflow?: CwOutflowTarget,
       trCw?: TrCwTarget,
       pwAligned?: PwAlignTarget,
     ) =>
@@ -1141,10 +1206,16 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const framedA5cPose = frameA5cFor2d ? nudgedControl(canonical, -4.25, 0) : baseTo;
         if (usePwAligned && pwAligned) to = pwAligned.control;
         else if (frameA5cFor2d) to = framedA5cPose;
-        else if (useA5cCwAligned && cwOutflow) to = cwOutflow;
+        else if (useA5cCwAligned && cwOutflow) to = cwOutflow.control;
         else if (useTrCwAligned && trCw) to = trCw.control;
         const a5cFramedPreset = frameA5cFor2d
-          ? { framed: framedA5cPose, outflow: cwOutflow ?? canonical }
+          ? {
+              framed: framedA5cPose,
+              outflow: cwOutflow?.control ?? canonical,
+              ...(cwOutflow?.cursorThetaRad !== undefined && cwOutflow?.gateDepthCm !== undefined
+                ? { cursorThetaRad: cwOutflow.cursorThetaRad, gateDepthCm: cwOutflow.gateDepthCm }
+                : {}),
+            }
           : null;
         const trCwPreset =
           (viewId === 'a4c' || viewId === 'rv-focused') && trCw
@@ -1220,6 +1291,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, pwAligned.cursorThetaRad)),
                 gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), pwAligned.gateDepthCm)),
               }
+            : useA5cCwAligned && cwOutflow && cwOutflow.cursorThetaRad !== undefined && cwOutflow.gateDepthCm !== undefined
+              ? {
+                  cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, cwOutflow.cursorThetaRad)),
+                  gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), cwOutflow.gateDepthCm)),
+                }
             : useTrCwAligned && trCw
               ? {
                   cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.cursorThetaRad)),
@@ -1340,7 +1416,14 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       .then((pair) => {
         if (token !== currentPresetToken() || get().mode === 'exam' || !pair) return;
         const { base: res, cw, pw } = pair;
-        const cwControl = cw && cw.kind === 'canonicalControl' ? clampProbe(cw.control) : undefined;
+        const cwTarget: CwOutflowTarget | undefined =
+          cw && cw.kind === 'canonicalControl'
+            ? {
+                control: clampProbe(cw.control),
+                cursorThetaRad: cw.cursorThetaRad,
+                gateDepthCm: cw.gateDepthCm,
+              }
+            : undefined;
         const trCwTarget: TrCwTarget | undefined =
           res && res.kind === 'canonicalControl' && res.trCw
             ? {
@@ -1354,7 +1437,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? { control: clampProbe(pw.control), cursorThetaRad: pw.cursorThetaRad, gateDepthCm: pw.gateDepthCm }
             : undefined;
         if (res && res.kind === 'canonicalControl') {
-          begin(clampProbe(res.control), cwControl, trCwTarget, pwTarget);
+          begin(clampProbe(res.control), cwTarget, trCwTarget, pwTarget);
           // Handle race: learner switched into PW while a 2D A5C / PSAX-AV preset request was still in flight.
           const afterBegin = get();
           const curPw = afterBegin.pwAlignPreset;
@@ -1430,7 +1513,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             const { focusAnalyticRightVentricle } = await import('@/simulator/windows/rightAtrialFocus');
             control = focusAnalyticRightVentricle(control, heart, thorax, tables);
           }
-          begin(clampProbe(control), cwControl, trCwTarget);
+          begin(clampProbe(control), cwTarget, trCwTarget);
         });
       })
       .catch((e: unknown) => {

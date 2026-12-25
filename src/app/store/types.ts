@@ -160,8 +160,13 @@ export interface AcquisitionSlice {
   presetFrequency: { viewId: 'subcostal-4c'; pose: ProbeControl } | null;
   /** Depth the last preset set (the A4C overview's, or a pressed preset's range); a depth the learner sets clears it. */
   presetDepthCm: number | null;
-  /** Paired −4.25° 2D framing pose and canonical 0° outflow pose stored by the analytic A5C preset so entering CW aligns with the aortic outflow unless the learner moved the probe. */
-  a5cFramedPreset: { framed: ProbeControl; outflow: ProbeControl } | null;
+  /** Paired −4.25° 2D framing pose and CW-aligned outflow pose stored by the analytic A5C preset so entering CW aligns with the aortic/AR jet unless the learner moved the probe. */
+  a5cFramedPreset: {
+    framed: ProbeControl;
+    outflow: ProbeControl;
+    cursorThetaRad?: number;
+    gateDepthCm?: number;
+  } | null;
   /** Paired canonical 2D pose and intercostally aligned <20° TR-CW pose stored by analytic A4C/RV-focused presets so entering CW (or toggling VM|VT) aligns with the systolic TR jet unless the learner moved the probe. */
   trCwPreset: {
     viewId: 'a4c' | 'rv-focused';
