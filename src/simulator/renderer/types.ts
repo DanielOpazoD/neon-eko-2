@@ -64,8 +64,8 @@ export const DEFAULT_ACQUISITION: AcquisitionSettings = {
   sectorDeg: 80,
   gainDb: -3,
   tgcDb: [0, 0, 0, 0, 0, 0, 0, 0],
-  // Clinical cardiac B-mode profile (calibrated vs. 1,200 real human CAMUS frames): 70 dB DR, clinical tonal curve,
-  // THI 2.5 MHz, crisp SRI (0.25), moderate compounding (0.4), and -3 dB default gain keeping cavities clean.
+  // Clinical cardiac B-mode profile: 70 dB DR, clinical tonal curve, THI 2.5 MHz, crisp SRI (0.25),
+  // moderate compounding (0.4), and -3 dB default gain with pure physical Vivid THI acoustics.
   dynamicRangeDb: 70,
   frequencyMHz: 2.5,
   harmonics: true,

@@ -174,7 +174,8 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   } else if (inHeart && structure == S_IAS) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     float grazing = max(0.0, 1.0 - incidence);
-    if (uElevK == 0.0) {
+    sigma *= IAS_GRAZING_FLOOR + (1.0 - IAS_GRAZING_FLOOR) * (1.0 - grazing * grazing);
+    if (uElevK == 0.0 && IAS_WALL_OBLIQUE > 0.0) {
       sigma *= 1.0 + IAS_WALL_OBLIQUE * grazing * grazing;
     }
   }

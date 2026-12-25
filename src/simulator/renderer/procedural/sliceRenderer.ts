@@ -99,6 +99,7 @@ import {
   RA_WALL_OBLIQUE,
   LA_WALL_OBLIQUE,
   IAS_WALL_OBLIQUE,
+  IAS_GRAZING_FLOOR,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   PERI_DIFFUSE_FLOOR,
@@ -870,8 +871,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const boost = Math.max(LA_WALL_OBLIQUE, ctSeptal);
         sigma *= 1 + boost * grazing * grazing;
       } else if (inHeart && s.structure === Structure.InteratrialSeptum) {
-        const grazing = Math.max(0, 1 - nd * nd);
-        sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
+        const incidence = nd * nd;
+        const grazing = Math.max(0, 1 - incidence);
+        sigma *= (IAS_GRAZING_FLOOR + (1 - IAS_GRAZING_FLOOR) * (1 - grazing * grazing)) * (1 + IAS_WALL_OBLIQUE * grazing * grazing);
       }
       if (inHeart && vascular) {
         if (
@@ -1533,7 +1535,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       } else if (cardiacB && q.structure === Structure.InteratrialSeptum) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         const grazing = Math.max(0, 1 - incidence);
-        if (centralPlane) sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
+        sigma *= IAS_GRAZING_FLOOR + (1 - IAS_GRAZING_FLOOR) * (1 - grazing * grazing);
+        if (centralPlane && IAS_WALL_OBLIQUE > 0) sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
       }
       if (cardiacB && vascular) {
         if (

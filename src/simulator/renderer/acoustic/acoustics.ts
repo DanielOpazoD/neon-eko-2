@@ -254,14 +254,15 @@ export const FIBROUS_CENTRE_DB = -2;
 export const RIGHT_WALL_DIFFUSE = 1.5;
 export const RIGHT_WALL_OBLIQUE = 1.05;
 export const RA_WALL_NORMAL_GAIN = 0.82;
-export const RA_WALL_OBLIQUE = 2.95;
+export const RA_WALL_OBLIQUE = 2.25;
 // Collagenous left atrial free wall retains mild diffuse return at grazing incidence on the central imaging
 // plane (e.g. A2C inferior/anterior LA walls in end-systole), with zero boost at normal incidence (PLAX)
 // and zero side-plane blood-cavity bleed into the adjacent LAA.
 export const LA_WALL_OBLIQUE = 1.05;
-// Interatrial septum fibrous-muscular sheet retains moderate diffuse backscatter at grazing apical incidence
-// (A4C / RV-focused, especially in pulmonary hypertension) without blooming into a thick bright pillar in HFrEF.
-export const IAS_WALL_OBLIQUE = 0.85;
+// Interatrial septum exhibits authentic parallel-beam attenuation (fossa ovalis dropout) in apical views
+// while staying razor sharp at perpendicular subcostal incidence (|n·d| ≈ 1).
+export const IAS_WALL_OBLIQUE = 0.45;
+export const IAS_GRAZING_FLOOR = 0.78;
 // The left face of the native shared atrial wall also has a diffuse tissue return
 // at grazing incidence. The separate coherent term still follows the angular law.
 export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
@@ -310,8 +311,8 @@ export const ARCH_BRANCH_SPECULAR_SCALE = 0.26;
 export const SUP_MEDIAST_FASCIA_SCALE = 0.45;
 // Extracardiac fibromuscular hemidiaphragm (tendon + striated muscle against liver/fat) has softer backscatter and
 // specular reflection than the dense cardiac fibrous annulus or lung pleura, preventing bright left-flank PSAX sticks.
-export const DIAPHRAGM_DIFFUSE_SCALE = 0.52;
-export const DIAPHRAGM_SPECULAR = 0.22;
+export const DIAPHRAGM_DIFFUSE_SCALE = 0.62;
+export const DIAPHRAGM_SPECULAR = 0.38;
 // Chordae tendineae are longitudinally aligned collagen cylinders: strong backscatter perpendicular to the beam (PLAX)
 // and moderated backscatter when grazed axially in apical views (preventing bright mid-cavity dot artifacts).
 export const CHORD_DIFFUSE_FLOOR = 0.42;
@@ -676,7 +677,9 @@ export function softTissueTransmission(
   );
 }
 /** Calcification (a sample's extraReflect) below which a leaflet is fibrous and above which it holds calcium. */
-export const CALCIUM_ATTEN_THRESHOLD = 0.4;
+export const CALCIUM_ATTEN_THRESHOLD = 0.28;
+/** Mitral annular mineralization threshold at which soft-collagen angular blending reaches zero (decoupled from shadow onset). */
+export const MITRAL_SOFT_ANNULUS_CALC_THRESHOLD = 0.4;
 /** Attenuation of calcium (dB·cm⁻¹·MHz⁻¹, one way): the model's own `Tissue.Calcium` (decision 251). */
 export const CALCIUM_ATTEN_DB = 25;
 
@@ -765,18 +768,19 @@ export function chestWallNearEnvelope(rCm: number, chestWallCm: number, harm: nu
  * end-diastolic cavity contrast of CAMUS Good (49 against 33-47).
  */
 export const CLUTTER_HAZE = 0.07;
+export const CLUTTER_HAZE_THI_LOSS = 0.72;
 /** Short paths in the chest wall have little harmonic energy. Limit those
  * returns at their source. Delayed echoes already below the knee retain their
  * calibrated amplitude. The transition has continuous slope across depths. */
 export function chestWallDiffuseHaze(rCm: number, chestWallCm: number, harm: number): number {
   const wall = Math.max(0.1, chestWallCm);
   const delay = Math.max(0, rCm - wall);
-  const loss = harm > 0.5 ? 0.72 : 0.36;
-  const envelope = 1 - loss * delay / (wall + delay);
+  const loss = harm > 0.5 ? CLUTTER_HAZE_THI_LOSS : 0.36;
+  const envelope = 1 - (loss * delay) / (wall + delay);
   if (harm <= 0.5) return CLUTTER_HAZE * envelope;
   const knee = 0.05;
   const excess = Math.max(0, envelope - (CLUTTER_HAZE_THI_CAP - knee));
-  return CLUTTER_HAZE * (envelope - excess * excess / (knee + excess));
+  return CLUTTER_HAZE * (envelope - (excess * excess) / (knee + excess));
 }
 // Assumed length scale for an unresolved secondary return beyond the LV endocardium.
 export const LV_WALL_CLUTTER_DECAY_CM = 2;
@@ -945,7 +949,7 @@ export const MITRAL_ANNULUS_BLOOD_SPECULAR = echoOverLung(
 /** Soft-collagen angular response fades as the case mineralization increases.
  * Local deposits and the diffuse contribution of occupied tissue are handled separately. */
 export function softMitralAnnulusShare(calcification: number): number {
-  return 1 - Math.min(1, Math.max(0, calcification / CALCIUM_ATTEN_THRESHOLD));
+  return 1 - Math.min(1, Math.max(0, calcification / MITRAL_SOFT_ANNULUS_CALC_THRESHOLD));
 }
 /** Basal leaflet share. Material distance is measured along the fibre from its hinge.
  * Blend across the existing ring radius, then taper over the proximal centimetre of the leaflet. */
@@ -1397,6 +1401,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   RA_WALL_OBLIQUE,
   LA_WALL_OBLIQUE,
   IAS_WALL_OBLIQUE,
+  IAS_GRAZING_FLOOR,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   PERI_DIFFUSE_FLOOR,
@@ -1484,6 +1489,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   SOFT_TISSUE_ATTEN_DB,
   CHEST_WALL_ATTEN_DB,
   CALCIUM_ATTEN_THRESHOLD,
+  MITRAL_SOFT_ANNULUS_CALC_THRESHOLD,
   CALCIUM_ATTEN_DB,
   TRANSMISSION_FLOOR,
   CLUTTER_MAX_CM,
@@ -1505,6 +1511,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CLUTTER_WIN_DEPTH,
   CLUTTER_WIN_OFFSET_Z,
   CLUTTER_HAZE,
+  CLUTTER_HAZE_THI_LOSS,
   CLUTTER_FREQ,
   CLUTTER_LINE_FREQ,
   CLUTTER_RE_A_X,

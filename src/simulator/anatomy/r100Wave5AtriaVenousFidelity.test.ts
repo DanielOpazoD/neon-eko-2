@@ -38,7 +38,7 @@ describe('Wave 5 · Atria, IAS, Conical LAA & Venous Confluence Fidelity', () =>
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.IAS_WALL_OBLIQUE, IAS_WALL_OBLIQUE);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.RA_WALL_NORMAL_GAIN, RA_WALL_NORMAL_GAIN);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.PERI_ATRIAL_GAIN, PERI_ATRIAL_GAIN);
-    assert.ok(IAS_WALL_OBLIQUE <= 0.95 && IAS_WALL_OBLIQUE >= 0.75);
+    assert.ok(IAS_WALL_OBLIQUE <= 0.6 && IAS_WALL_OBLIQUE >= 0.35);
     assert.ok(RA_WALL_NORMAL_GAIN <= 0.9 && RA_WALL_NORMAL_GAIN >= 0.75);
     assert.ok(PERI_ATRIAL_GAIN <= 0.56 && PERI_ATRIAL_GAIN >= 0.45);
   });
