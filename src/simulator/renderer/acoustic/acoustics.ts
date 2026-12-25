@@ -304,8 +304,8 @@ export function pericardiumRegionalGain(
 // avoiding vector-CAD bullseye rings in suprasternal arch and SVC glare behind the RA in subcostal-4C.
 export const GREAT_VESSEL_DIFFUSE_SCALE = 0.78;
 export const GREAT_VESSEL_SPECULAR_SCALE = 0.4;
-export const ARCH_BRANCH_DIFFUSE_SCALE = 0.44;
-export const ARCH_BRANCH_SPECULAR_SCALE = 0.16;
+export const ARCH_BRANCH_DIFFUSE_SCALE = 0.65;
+export const ARCH_BRANCH_SPECULAR_SCALE = 0.26;
 // Superior mediastinum fibrofatty tissue around the aortic arch lacks flat pectoral fascia striping.
 export const SUP_MEDIAST_FASCIA_SCALE = 0.45;
 // Extracardiac fibromuscular hemidiaphragm (tendon + striated muscle against liver/fat) has softer backscatter and
