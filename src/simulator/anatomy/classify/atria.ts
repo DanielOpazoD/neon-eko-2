@@ -625,7 +625,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
         (czR - z) / rzR,
         -ra.x,
         -tvLat,
-        V.tv.cy,
+        m.atrialVolumeReference ? V.tv.cy : V.tv.cy - 0.35,
         RA_LATERAL_WALL_HOLD,
         RA_LATERAL_WALL_TOP,
         0,

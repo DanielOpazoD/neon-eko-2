@@ -692,16 +692,28 @@ export function findDopplerTargetFromPolar(
       };
     }
 
-    // target === 'tapse': deepest basal lateral RV free-wall junction right at the tricuspid annulus
-    // (excludes septal TricuspidAnnulus cells adjacent to LvWallSeptal).
+    // target === 'tapse': anchor on the basal lateral RV free-wall junction (`basalRvWall`)
+    // directly over the lateral tricuspid hinge so the M-mode beam tracks the moving annular/basal-wall
+    // band cleanly from ED to ES without drifting medially onto the anterior tricuspid leaflet whip.
+    // Fall back to lateral `TricuspidAnnulus` cells only when `basalRvWall` is absent (e.g. dilated A4C edge).
     const lateralTvAnn = tvAnnCells.filter(
       (c) =>
         isLateral(c) &&
-        hasNeighborCm(structure, lut, c, 0.4, (s) => s === Structure.RvWall) &&
-        !hasNeighborCm(structure, lut, c, 0.3, (s) => s === Structure.LvWallSeptal),
+        !hasNeighborCm(structure, lut, c, 0.4, (s) => s === Structure.LvWallSeptal) &&
+        hasNeighborCm(
+          structure,
+          lut,
+          c,
+          0.45,
+          (s) =>
+            s === Structure.RvWall ||
+            s === Structure.RvCavity ||
+            s === Structure.RaCavity ||
+            s === Structure.TricuspidValve,
+        ),
     );
-    const usingFallback = lateralTvAnn.length === 0;
-    const tapsePool = usingFallback ? basalRvWall : lateralTvAnn;
+    const useBasalRvWall = basalRvWall.length > 0;
+    const tapsePool = useBasalRvWall ? basalRvWall : lateralTvAnn;
     if (!tapsePool.length) {
       return {
         ok: false,
@@ -722,7 +734,7 @@ export function findDopplerTargetFromPolar(
         0.16,
         (s) => s === Structure.EpicardialFat || s === Structure.Pericardium,
       );
-      if (usingFallback) {
+      if (useBasalRvWall) {
         const nearEndo = hasNeighborCm(
           structure,
           lut,
@@ -758,7 +770,7 @@ export function findDopplerTargetFromPolar(
       (c) => Math.hypot(c.x - bestTapse.x, c.y - bestTapse.y) <= 0.3,
     );
     let hinge: { x: number; y: number } = bestTapse;
-    if (usingFallback && nearBest.length > 0) {
+    if (useBasalRvWall && nearBest.length > 0) {
       const endoNear = nearBest.filter(
         (c) =>
           hasNeighborCm(
