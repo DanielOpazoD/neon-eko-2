@@ -134,12 +134,13 @@ export function synthesizeMmodeLine(
   // horizontal "Venetian-blind" speckle slats in static thorax layers and both near- and far-field LV
   // myocardium (e.g. PLAX posterior wall at 9.5–11.5 cm) while keeping near-field walls, RV/RA TAPSE
   // tracking bands (including deep pericardial effusion), valves, annuli, pericardium, and blood untouched.
+  let a1 = 0;
   let driftY = 0;
   let driftZ = 0;
   let deepExtraY = 0;
   let deepExtraZ = 0;
   if (pulse !== 0) {
-    const a1 = (2 * Math.PI * (pulse & 127)) / 128;
+    a1 = (2 * Math.PI * (pulse & 127)) / 128;
     driftY = 1.65 * (Math.cos(a1) - 1) + 0.85 * Math.sin(2 * a1);
     driftZ = 1.65 * Math.sin(a1) + 0.85 * (Math.cos(3 * a1) - 1);
     deepExtraY = 0.45 * (Math.cos(4 * a1) - 1);
@@ -181,9 +182,14 @@ export function synthesizeMmodeLine(
           const nf = 1 - uNf * uNf * (3 - 2 * uNf);
           if (isLvWall) {
             const deep = 1 - nf;
-            const w = 0.52 + 0.20 * nf;
-            dy = (driftY + deepExtraY * deep) * w;
-            dz = (driftZ + deepExtraZ * deep) * w;
+            const w = 0.56 + 0.22 * nf;
+            // Depth-staggered C∞-periodic myocardial phase shear breaks horizontal lockstep ribbons across IVS/LVPW
+            // while remaining exact 0 at pulse === 0 and leaving endocardial/epicardial borders & TAPSE untouched.
+            const depthPhase = uc * 5.2;
+            const layerShearY = 0.52 * (Math.cos(2 * a1 + depthPhase) - Math.cos(depthPhase));
+            const layerShearZ = 0.52 * (Math.sin(3 * a1 - depthPhase * 1.17) + Math.sin(depthPhase * 1.17));
+            dy = (driftY + deepExtraY * deep + layerShearY) * w;
+            dz = (driftZ + deepExtraZ * deep + layerShearZ) * w;
           } else if (nf > 0) {
             const w = 0.72 * nf;
             dy = driftY * w;

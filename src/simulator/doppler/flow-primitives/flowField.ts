@@ -706,9 +706,11 @@ export function sampleFlow(
         const lvotRNow = rLvot * widen * Math.sqrt(1 - narrow);
         const lvotAreaNow = p.lvotAreaCm2 * widen * widen * (1 - narrow);
         const avOrifR = Math.sqrt(p.avAreaCm2 / Math.PI) * 1.15;
-        // Exact lvotAreaCm2 at t = -0.5 cm (PW LVOT VTI plane) and exact avAreaCm2 at t >= 0.2 cm (CW/PW AV peak)
+        // Exact lvotAreaCm2 at t <= -0.35 cm (PW LVOT VTI plane at -0.5..-1.1 cm) and exact
+        // avAreaCm2 at t >= 0.2 cm (CW/PW AV peak), while smoothly accelerating proximal stenotic
+        // LVOT convergence across [-0.35, +0.12] so PLAX Color bridges cleanly into the AV mosaic.
         const uValve = isStenotic
-          ? smoothstep(-0.18, 0.12, tAv)
+          ? smoothstep(-0.35, 0.12, tAv)
           : smoothstep(-0.35, 0.2, tAv);
         area = lvotAreaNow + (p.avAreaCm2 - lvotAreaNow) * uValve;
         R = lvotRNow + (avOrifR - lvotRNow) * uValve;
@@ -749,9 +751,9 @@ export function sampleFlow(
       const reach = rho < jetReach(rHalf, sShear, shear);
       const asSev = isStenotic ? smoothstep(2.0, 0.65, p.avAreaCm2) : 0;
       const samActive = p.lvotObstruction ? smoothstep(0.03, 0.28, narrowPeak) : 0;
-      const rSinus = p.avR * 1.62;
+      const rSinus = p.avR * 1.72;
       const rSamSinus = p.avR * 1.58;
-      const inSinusPlume = isStenotic && tAv > 0.04 && tAv < 3.4 && rho < rSinus;
+      const inSinusPlume = isStenotic && tAv > 0.02 && tAv < 4.2 && rho < rSinus;
       const rSamMax = rLvot * 1.15 + (rSamSinus - rLvot * 1.15) * smoothstep(-0.15, 0.35, tAv);
       const inSamPlume =
         samActive > 0.04 && tAv > LVOT_OBSTRUCTION_T - 0.25 && tAv < 2.8 && rho < rSamMax;
@@ -773,11 +775,11 @@ export function sampleFlow(
         let eddyEnv = 0;
         if (inSinusPlume) {
           eddyEnv =
-            smoothstep(0.04, 0.32, tAv) *
-            fadeOut(tAv, 2.4, 3.4) *
-            (1 - smoothstep(rSinus * 0.8, rSinus, rho));
+            smoothstep(0.02, 0.22, tAv) *
+            fadeOut(tAv, 2.8, 4.2) *
+            (1 - smoothstep(rSinus * 0.84, rSinus, rho));
           const vBaseAs = (qao / areaAsc / 100) * (0.55 + 0.65 * asSev);
-          const vJetEntrain = 0.32 * asSev * (qao / p.avAreaCm2 / 100);
+          const vJetEntrain = 0.34 * asSev * (qao / p.avAreaCm2 / 100);
           vEddy = Math.max(vBaseAs, vJetEntrain) * eddyEnv;
         }
         // Post-SAM turbulent shear envelope carrying mosaic from the subaortic LVOT across the normal
@@ -861,8 +863,9 @@ export function sampleFlow(
             : vSamEddy > 0 && inSamPlume
               ? (0.48 + 0.26 * samActive) * smoothstep(0.05, 0.35, samEnv)
               : 0;
-        // Valvular AS turbulence starts above the cusps (tAv > 0); subaortic SAM erupts inside the LVOT (tAv >= -0.6 cm)
-        const stenoticGain = isStenotic ? (tAv > 0 ? 1 : 0.35) : 1;
+        // Valvular AS turbulence erupts across the stenotic orifice (tAv >= -0.02 cm) while upstream
+        // proximal LVOT convergence remains physically laminar; subaortic SAM erupts inside the LVOT (tAv >= -0.6 cm).
+        const stenoticGain = isStenotic ? smoothstep(-0.04, 0.08, tAv) : 1;
         rootDisp = Math.max(
           baseLvotDisp +
             stenotic * stenoticGain +
@@ -888,13 +891,13 @@ export function sampleFlow(
             0.34 * samActive * samShear * vSamTaper * Math.max(vOut, 0.55 * vSamPeak),
           );
         }
-        if (asSev > 0.05 && tAv > 0.04) {
-          const asShear = smoothstep(0.04, 0.45, tAv) * fadeOut(tAv, 2.6, 4.6);
+        if (asSev > 0.05 && tAv > 0.02) {
+          const asShear = smoothstep(0.02, 0.38, tAv) * fadeOut(tAv, 3.0, 4.8);
           const vAsPeak = qao / p.avAreaCm2 / 100;
           const vAsTaper = smoothstep(0.02, 0.25, vOut / Math.max(0.5, vAsPeak));
           rootMixWidth = Math.max(
             rootMixWidth,
-            0.26 * asSev * asShear * vAsTaper * Math.max(vOut, 0.45 * vAsPeak),
+            0.28 * asSev * asShear * vAsTaper * Math.max(vOut, 0.45 * vAsPeak),
           );
         }
         rootPresent = 1;

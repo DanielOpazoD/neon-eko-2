@@ -192,15 +192,15 @@ export function lvIsoTransientCmps(heart: HeartModel, tables: BeatTables, phase:
   const ivcDur = Math.max(0.025, tm.ejectionStartS);
   if (t > 0.004 && t < tm.ejectionStartS - 0.002) {
     const u = (t - 0.004) / Math.max(0.015, ivcDur - 0.006);
-    const amp = Math.min(4.4, 0.4 * heart.physiology.ePrimeSeptalCmps);
-    return amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
+    const amp = Math.min(4.02, 0.366 * heart.physiology.ePrimeSeptalCmps);
+    return amp * Math.sin(2 * Math.PI * u) * Math.pow(Math.sin(Math.PI * u), 0.72);
   }
   if (t > tm.ejectionEndS + 0.004 && t < tm.mitralOpenS - 0.006) {
     const ivrDur = tm.mitralOpenS - tm.ejectionEndS - 0.01;
     if (ivrDur > 0.016) {
       const u = (t - (tm.ejectionEndS + 0.004)) / ivrDur;
-      const amp = Math.min(3.2, 0.29 * heart.physiology.ePrimeSeptalCmps);
-      return -amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
+      const amp = Math.min(2.8, 0.255 * heart.physiology.ePrimeSeptalCmps);
+      return -amp * Math.sin(2 * Math.PI * u) * Math.pow(Math.sin(Math.PI * u), 0.72);
     }
   }
   return 0;

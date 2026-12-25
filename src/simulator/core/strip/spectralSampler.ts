@@ -130,12 +130,11 @@ function isPwGateInLvotAtMidEjection(
  */
 const TDI_TISSUE_POWER = 1000;
 /**
- * Display calibration of the TDI strip: the brightness the tissue had with the former weight of 12. The screen draws the
- * tissue at this calibration times its echo power against a display noise of its own (`displaySpectrum`), so it stays as
- * calibrated (to floating-point rounding) at every Doppler power, while the envelope (the audio, the auto-trace and the
- * automatic measurements) gains the 19 dB of signal against the receiver noise.
+ * Display calibration of the TDI strip (15.5 / TDI_TISSUE_POWER, tuned for 1-look ultrasonic
+ * display speckle): preserves crisp annular brightness while the envelope gains 19 dB of SNR
+ * against receiver noise across [-8, +8] dB gain and down to -20 dB Doppler transmit power.
  */
-const TDI_DISPLAY_POWER = 12 / TDI_TISSUE_POWER;
+const TDI_DISPLAY_POWER = 15.5 / TDI_TISSUE_POWER;
 
 /**
  * Transmit focus of a spectral column (cm). CW focuses at the depth set on its cursor (the click on the CW line, or the
@@ -277,8 +276,8 @@ export function sampleSpectralColumn(
   // while querying beat flow tables at pPrev/pNext preserves dv/dt without two redundant pose builds.
   let gateAccelMps2 = 0;
   let pwLvotCenter = false;
-  const tAccel = timing && aliasing && !isTdi ? performance.now() : 0;
-  if (aliasing && !isTdi) {
+  const tAccel = timing && aliasing ? performance.now() : 0;
+  if (aliasing) {
     const dtAcc = 0.004;
     const dPhase = dtAcc / ctx.tables.rrS;
     const pPrev = (((phase - dPhase) % 1) + 1) % 1;
@@ -294,20 +293,39 @@ export function sampleSpectralColumn(
     const hz0 =
       (px0 - hf.origin.x) * hf.ez.x + (py0 - hf.origin.y) * hf.ez.y + (pz0 - hf.origin.z) * hf.ez.z;
     const gateCls = classifyScene(px0, py0, pz0, tissueSample);
-    const gateStructure =
-      gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
-    pwLvotCenter =
-      inp.modality === 'pw' &&
-      isPwGateInLvotAtMidEjection(ctx, hx0, hy0, hz0);
-    sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
-    const vPrev = flowSample.present
-      ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
-      : 0;
-    sampleFlow(ctx.flow, ctx.tables, hp, pNext, hx0, hy0, hz0, flowSample, gateStructure);
-    const vNext = flowSample.present
-      ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
-      : 0;
-    gateAccelMps2 = Math.max(-25, Math.min(25, (vNext - vPrev) / (2 * dtAcc)));
+    if (isTdi) {
+      const tdiStruct =
+        gateCls !== 0 &&
+        (tissueSample.tissue === Tissue.Myocardium ||
+          tissueSample.structure === Structure.TricuspidAnnulus)
+          ? tissueSample.structure
+          : -1;
+      const tvPrev = sampleTissueVelocity(ctx.heart, ctx.tables, pPrev, hx0, hy0, hz0, tdiStruct, hp.swingX);
+      const tvNext = sampleTissueVelocity(ctx.heart, ctx.tables, pNext, hx0, hy0, hz0, tdiStruct, hp.swingX);
+      const vPrev = -(tvPrev.vx * dhx + tvPrev.vy * dhy + tvPrev.vz * dhz);
+      const vNext = -(tvNext.vx * dhx + tvNext.vy * dhy + tvNext.vz * dhz);
+      const vMid = 0.5 * (vPrev + vNext);
+      // Apply gentle physical intra-packet chirp strictly on rapid low-velocity isovolumic (IVCT/IVRT)
+      // zero-crossing reversals so spikes soften organically without smearing S′/e′/a′ modal peaks.
+      const isoWeight = smoothstep(0.052, 0.032, Math.abs(vMid));
+      const rawAcc = (vNext - vPrev) / (2 * dtAcc);
+      gateAccelMps2 = isoWeight * Math.max(-0.85, Math.min(0.85, rawAcc * 0.45));
+    } else {
+      const gateStructure =
+        gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
+      pwLvotCenter =
+        inp.modality === 'pw' &&
+        isPwGateInLvotAtMidEjection(ctx, hx0, hy0, hz0);
+      sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
+      const vPrev = flowSample.present
+        ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
+        : 0;
+      sampleFlow(ctx.flow, ctx.tables, hp, pNext, hx0, hy0, hz0, flowSample, gateStructure);
+      const vNext = flowSample.present
+        ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
+        : 0;
+      gateAccelMps2 = Math.max(-25, Math.min(25, (vNext - vPrev) / (2 * dtAcc)));
+    }
     if (timing) timing.accelChirpMs += performance.now() - tAccel;
   }
 
@@ -362,12 +380,15 @@ export function sampleSpectralColumn(
         samples.push({
           v: -axial,
           weight: power,
-          dispersion: 0.035,
+          // Gentle basal annular transmural velocity spread (~5.5% inward toward baseline) plus
+          // low-velocity IVCT/IVRT chirp softening while keeping S′/e′/a′ crests razor-sharp.
+          dispersion: 0.055,
           vPerp,
           depthCm: r,
           focusCm,
           gateLengthCm: gateLenOrNull,
           frequencyMHz: f0MHz,
+          accelMps2: isPrimaryGate ? gateAccelMps2 : undefined,
         });
       }
       return cls;
@@ -676,6 +697,7 @@ export function sampleSpectralColumn(
       LVOT_DIFFUSE_DISPLAY_POWER * lvotReturnPower,
       txPower,
       clickSig.instantWeight,
+      isTdi ? 1 : 2,
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   } else {
@@ -711,6 +733,7 @@ export function sampleSpectralColumn(
       0,
       txPower,
       clickSig.instantWeight,
+      1,
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   }
