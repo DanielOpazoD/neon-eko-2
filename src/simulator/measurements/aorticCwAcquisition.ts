@@ -1,12 +1,12 @@
 import { add, cross, distance, dot, normalize, radToDeg, scale, sub } from '@/core/vec3';
 import { heartDirToTorso, heartToTorso, torsoToHeart } from '@/simulator/anatomy/heartFrame';
-import { computeHeartPose, heartAnchors, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel';
+import { classifyHeart, computeHeartPose, heartAnchors, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel';
 import { clampToIntercostal } from '@/simulator/anatomy/thoraxModel';
-import { Structure } from '@/simulator/anatomy/tissue';
-import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
-import { sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
+import { sampleFlow, sampleTissueVelocity } from '@/simulator/doppler/flow-primitives/flowField';
 import { aorticRegurgitantFrame } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import { lvotSectionAt, ventricularBlood } from '@/simulator/doppler/lvotSection';
 import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
@@ -54,6 +54,7 @@ export function focusAvCw(
 
   let bestCost = Infinity;
   let bestSkin = { u: canonical.u, v: canonical.v };
+  const evalScene = { ...scene, heartPose: pose };
   for (let i = -14; i <= 16; i++) {
     for (let j = -16; j <= 8; j++) {
       const u = canonical.u + i * 0.25;
@@ -75,7 +76,7 @@ export function focusAvCw(
         0.8 * foreshortening;
       if (cost >= bestCost) continue;
       const transmission = (p: typeof target) =>
-        relativeEchoAmplitude(scene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
+        relativeEchoAmplitude(evalScene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
           distance(origin, p),
         );
       const echo = transmission(target);
@@ -197,14 +198,228 @@ export function focusRvotPw(
     }
   }
   const finalBeam = beamFrameFromPose(poseFromControl(thorax, bestControl));
-  const paMid = add(scale(paStj, 0.65), scale(paEnd, 0.35));
-  const paOff = sub(paMid, finalBeam.origin);
+  // Place the RVOT PW gate strictly in the final imaging plane (never using 3D distance to an
+  // out-of-plane PA midpoint that can land in pericardium or PA wall during early/mid systole).
+  const pvDur = Math.max(0.05, tables.timings.pulmonaryCloseS - tables.timings.pulmonaryOpenS);
+  const sysPhases = [0.22, 0.48, 0.74].map(
+    (u) => (tables.timings.pulmonaryOpenS + u * pvDur) / tables.rrS,
+  );
+  const sysPoses = sysPhases.map((ph) =>
+    computeHeartPose(heart, cycleStateAt(tables, ph, flow.flowPeaks)),
+  );
+  const paMidFallback = add(scale(paStj, 0.75), scale(paEnd, 0.25));
+  const paOffFallback = sub(paMidFallback, finalBeam.origin);
+  const fwd0 = dot(paOffFallback, finalBeam.forward);
+  const lat0 = dot(paOffFallback, finalBeam.lateral);
+  let bestTh = Math.atan2(lat0, fwd0);
+  let bestR = Math.max(2.5, Math.hypot(fwd0, lat0));
+  const stjOff = sub(paStj, finalBeam.origin);
+  const stjTh = Math.atan2(dot(stjOff, finalBeam.lateral), dot(stjOff, finalBeam.forward));
+  const stjR = Math.hypot(dot(stjOff, finalBeam.forward), dot(stjOff, finalBeam.lateral));
+  const qSample = makeSample();
+  const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  const hf = heart.frame;
+  const isPaBlood = (
+    hp: ReturnType<typeof computeHeartPose>,
+    dir: { x: number; y: number; z: number },
+    r: number,
+    du: number,
+    allowRvot = false,
+  ) => {
+    const pt = torsoToHeart(
+      hf,
+      add(add(finalBeam.origin, scale(dir, r)), scale(finalBeam.lateral, du)),
+    );
+    return (
+      classifyHeart(heart, hp, pt.x, pt.y, pt.z, qSample) &&
+      qSample.tissue === Tissue.Blood &&
+      (qSample.structure === Structure.PulmonaryArtery ||
+        (allowRvot && qSample.structure === Structure.Rvot))
+    );
+  };
+  let bestGateScore = -Infinity;
+  let bestFallbackScore = -Infinity;
+  let fbTh = bestTh;
+  let fbR = bestR;
+  for (let dth = -0.16; dth <= 0.161; dth += 0.015) {
+    const th = stjTh + dth;
+    const dir = add(scale(finalBeam.forward, Math.cos(th)), scale(finalBeam.lateral, Math.sin(th)));
+    const dhx = dir.x * hf.ex.x + dir.y * hf.ex.y + dir.z * hf.ex.z;
+    const dhy = dir.x * hf.ey.x + dir.y * hf.ey.y + dir.z * hf.ey.z;
+    const dhz = dir.x * hf.ez.x + dir.y * hf.ez.y + dir.z * hf.ez.z;
+    for (let r = Math.max(2.5, stjR - 2.3); r <= stjR + 1.81; r += 0.1) {
+      let sysHits = 0;
+      let clearHits = 0;
+      let broadHits = 0;
+      for (const hp of sysPoses) {
+        if (isPaBlood(hp, dir, r, 0, false)) {
+          sysHits++;
+          broadHits++;
+          if (
+            isPaBlood(hp, dir, r - 0.25, 0, false) &&
+            isPaBlood(hp, dir, r + 0.25, 0, false) &&
+            isPaBlood(hp, dir, r, -0.25, false) &&
+            isPaBlood(hp, dir, r, 0.25, false)
+          ) {
+            clearHits++;
+          }
+        } else if (isPaBlood(hp, dir, r, 0, true)) {
+          broadHits++;
+        }
+      }
+      if (broadHits < 2) continue;
+      const ptMid = torsoToHeart(hf, add(finalBeam.origin, scale(dir, r)));
+      const midStruct = sysHits >= 2 ? Structure.PulmonaryArtery : Structure.Rvot;
+      sampleFlow(flow, tables, sysPoses[1]!, sysPhases[1]!, ptMid.x, ptMid.y, ptMid.z, fs, midStruct);
+      const spd = Math.hypot(fs.vx, fs.vy, fs.vz);
+      if (spd < 0.08) continue;
+      const ax = Math.abs(fs.vx * dhx + fs.vy * dhy + fs.vz * dhz);
+      const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
+      // Prefer full 3-phase PA wall clearance, strong centerline axial speed, and low Doppler angle.
+      const gateScore =
+        clearHits * 4.0 +
+        ax * 6.0 -
+        Math.max(0, ang - 20) * 0.25 -
+        Math.abs(r - (stjR + 0.35)) * 0.3;
+      if (sysHits === 3 && gateScore > bestGateScore) {
+        bestGateScore = gateScore;
+        bestTh = th;
+        bestR = r;
+      } else if (bestGateScore === -Infinity) {
+        const fbScore = broadHits * 4.0 + sysHits * 2.0 + gateScore;
+        if (fbScore > bestFallbackScore) {
+          bestFallbackScore = fbScore;
+          fbTh = th;
+          fbR = r;
+        }
+      }
+    }
+  }
+  if (bestGateScore === -Infinity && bestFallbackScore > -Infinity) {
+    bestTh = fbTh;
+    bestR = fbR;
+  }
   return {
     control: bestControl,
     minDepthCm: Math.max(12, distance(finalBeam.origin, paStj) + 4),
-    cursorThetaRad: Math.atan2(dot(paOff, finalBeam.lateral), dot(paOff, finalBeam.forward)),
-    gateDepthCm: distance(paMid, finalBeam.origin),
+    cursorThetaRad: bestTh,
+    gateDepthCm: bestR,
   };
+}
+
+/**
+ * Deterministic basal RV free-wall TDI gate locator for `rv-focused`: finds the unshadowed
+ * lateral tricuspid annular chord where `RvWall` myocardium remains inside the TDI sample volume
+ * (and passes through the exact gate center for valid HUD/technique tracking) with basal axial
+ * velocity and minimal Doppler angle across both normal and dilated PH/HFrEF/AR hearts.
+ */
+export function focusRvTdiCursor(
+  scene: CineFrame['scene'],
+  tables: BeatTables,
+  control: ProbeControl,
+): { cursorThetaRad: number; gateDepthCm: number } | undefined {
+  const { heart, thorax } = scene;
+  const hf = heart.frame;
+  const beam = beamFrameFromPose(poseFromControl(thorax, control));
+  // Match spectralSampler's 16-phase cycle audit so the exact gate center guarantees >= 4/16
+  // RvWall hits (preventing `placement: invalid` / undefined `peakFlowStructure` in HUD).
+  const poses16 = Array.from({ length: 16 }, (_, k) =>
+    computeHeartPose(heart, cycleStateAt(tables, k / 16)),
+  );
+  const sysPh =
+    (tables.timings.ejectionStartS +
+      0.45 * Math.max(0.05, tables.timings.ejectionEndS - tables.timings.ejectionStartS)) /
+    tables.rrS;
+  const sysPose = computeHeartPose(heart, cycleStateAt(tables, sysPh));
+  const evalScene = { ...scene, heartPose: sysPose };
+  const qSample = makeSample();
+  let bestScore = -Infinity;
+  let best: { cursorThetaRad: number; gateDepthCm: number } | undefined;
+  let fallbackScore = -Infinity;
+  let fallback: { cursorThetaRad: number; gateDepthCm: number } | undefined;
+  for (let th = -0.5; th <= -0.18; th += 0.015) {
+    const dir = add(scale(beam.forward, Math.cos(th)), scale(beam.lateral, Math.sin(th)));
+    const dhx = dir.x * hf.ex.x + dir.y * hf.ex.y + dir.z * hf.ex.z;
+    const dhy = dir.x * hf.ey.x + dir.y * hf.ey.y + dir.z * hf.ey.z;
+    const dhz = dir.x * hf.ez.x + dir.y * hf.ez.y + dir.z * hf.ez.z;
+    const acc = relativeEchoAmplitude(evalScene, beam.origin, dir, 1, 0.14, RAYLEIGH_REF_MHZ);
+    for (let r = 9.0; r <= 14.0; r += 0.2) {
+      const echo = acc(r);
+      if (echo < 0.45) continue;
+      let c16 = 0;
+      let centerMask = 0;
+      for (let pi = 0; pi < 16; pi++) {
+        const pt0 = torsoToHeart(hf, add(beam.origin, scale(dir, r)));
+        if (
+          classifyHeart(heart, poses16[pi]!, pt0.x, pt0.y, pt0.z, qSample) &&
+          qSample.structure === Structure.RvWall &&
+          qSample.tissue === Tissue.Myocardium
+        ) {
+          c16++;
+          centerMask |= 1 << pi;
+        }
+      }
+      if (c16 < 4) continue;
+      let b16 = c16;
+      for (let pi = 0; pi < 16; pi++) {
+        if (centerMask & (1 << pi)) continue;
+        const hp = poses16[pi]!;
+        let hit = false;
+        for (let dr = -0.3; dr <= 0.301 && !hit; dr += 0.15) {
+          for (let du = -0.25; du <= 0.251 && !hit; du += 0.25) {
+            if (dr === 0 && du === 0) continue;
+            const pt = torsoToHeart(
+              hf,
+              add(add(beam.origin, scale(dir, r + dr)), scale(beam.lateral, du)),
+            );
+            if (
+              classifyHeart(heart, hp, pt.x, pt.y, pt.z, qSample) &&
+              qSample.structure === Structure.RvWall &&
+              qSample.tissue === Tissue.Myocardium
+            ) {
+              hit = true;
+            }
+          }
+        }
+        if (hit) b16++;
+      }
+      if (b16 < 9) continue;
+      const ptSys = torsoToHeart(hf, add(beam.origin, scale(dir, r)));
+      const tv = sampleTissueVelocity(
+        heart,
+        tables,
+        sysPh,
+        ptSys.x,
+        ptSys.y,
+        ptSys.z,
+        Structure.RvWall,
+        sysPose.swingX,
+      );
+      const spd = Math.hypot(tv.vx, tv.vy, tv.vz);
+      if (spd < 0.02) continue;
+      const ax = Math.abs(tv.vx * dhx + tv.vy * dhy + tv.vz * dhz);
+      const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
+      // Balance full-beat continuity, exact center-hit reliability (for HUD/technique), basal
+      // systolic axial velocity (avoiding apical mid-wall tapering), and <=20° ASE alignment.
+      const score =
+        Math.min(b16, 15) * 3.0 +
+        Math.min(c16, 9) * 1.0 +
+        ax * 220.0 -
+        Math.max(0, ang - 19.5) * 2.0 -
+        0.12 * ang +
+        echo * 3.5;
+      if (c16 >= 5) {
+        if (score > bestScore) {
+          bestScore = score;
+          best = { cursorThetaRad: th, gateDepthCm: r };
+        }
+      } else if (score > fallbackScore) {
+        fallbackScore = score;
+        fallback = { cursorThetaRad: th, gateDepthCm: r };
+      }
+    }
+  }
+  return best ?? fallback;
 }
 
 /**
@@ -226,6 +441,8 @@ export function focusArCw(
   const axisHeart = arFrame ? arFrame.axis : flow.avAxis;
   const target = heartToTorso(heart.frame, valve);
   const axis = heartDirToTorso(heart.frame, axisHeart);
+  // Keep skin-window evaluation strictly phase-deterministic at `pose` (preserving <= 19° A5C AR alignment).
+  const evalScene = { ...scene, heartPose: pose };
   const baseBeam = beamFrameFromPose(poseFromControl(thorax, canonical));
   const centre = add(baseBeam.origin, scale(baseBeam.forward, distance(baseBeam.origin, target)));
   const apex = heartToTorso(heart.frame, { x: 0, y: 0, z: heart.lv.lengthCm });
@@ -261,7 +478,7 @@ export function focusArCw(
         0.95 * foreshortening;
       if (cost >= bestCost) continue;
       const transmission = (p: typeof target) =>
-        relativeEchoAmplitude(scene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
+        relativeEchoAmplitude(evalScene, origin, normalize(sub(p, origin)), 1, 0.14, RAYLEIGH_REF_MHZ)(
           distance(origin, p),
         );
       const echo = transmission(target);
@@ -274,17 +491,34 @@ export function focusArCw(
       }
     }
   }
+  // Aim the final imaging plane & CW cursor at the mid-diastolic aortic valve orifice (`along = 0`)
+  // while keeping the <= 19° green intercostal `bestSkin`: stays <= 20° ASE on BOTH A5C and A3C
+  // and tracks the full holodiastolic AR jet core continuously for PHT measurement.
+  const midDiaPhase = Math.min(0.9, Math.max(phase + 0.14, 0.68));
+  const midDiaPose = computeHeartPose(heart, cycleStateAt(tables, midDiaPhase, flow.flowPeaks));
+  const midArFrame = aorticRegurgitantFrame(flow, midDiaPose);
+  const midTarget = midArFrame
+    ? heartToTorso(heart.frame, {
+        x: midArFrame.centre.x + midDiaPose.swingX,
+        y: midArFrame.centre.y,
+        z: midArFrame.centre.z,
+      })
+    : target;
   if (!Number.isFinite(bestCost)) {
-    const arOff = sub(target, baseBeam.origin);
+    const arOff = sub(midTarget, baseBeam.origin);
+    const fwd = dot(arOff, baseBeam.forward);
+    const lat = dot(arOff, baseBeam.lateral);
     return {
       control: canonical,
       minDepthCm: distance(baseBeam.origin, target) + 3,
-      cursorThetaRad: Math.atan2(dot(arOff, baseBeam.lateral), dot(arOff, baseBeam.forward)),
-      gateDepthCm: distance(baseBeam.origin, target),
+      cursorThetaRad: Math.atan2(lat, fwd),
+      gateDepthCm: Math.hypot(fwd, lat),
     };
   }
   const origin = poseFromControl(thorax, { ...canonical, ...bestSkin }).position;
-  const ray = normalize(sub(target, origin));
+  // Pass the final imaging plane through `midTarget` (keeping the <=19° green intercostal `bestSkin`)
+  // so the beam stays in-plane with the AR jet core through mid-to-late diastole for robust PHT.
+  const ray = normalize(sub(midTarget, origin));
   const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
   const d = sub(centre, origin);
   const forward = normalize(sub(d, scale(normal, dot(d, normal))));
@@ -298,12 +532,14 @@ export function focusArCw(
     canonical.pressure,
   );
   const finalBeam = beamFrameFromPose(poseFromControl(thorax, control));
-  const arOff = sub(target, finalBeam.origin);
+  const arOff = sub(midTarget, finalBeam.origin);
+  const fwd = dot(arOff, finalBeam.forward);
+  const lat = dot(arOff, finalBeam.lateral);
   return {
     control,
     minDepthCm: distance(finalBeam.origin, target) + 3,
-    cursorThetaRad: Math.atan2(dot(arOff, finalBeam.lateral), dot(arOff, finalBeam.forward)),
-    gateDepthCm: distance(finalBeam.origin, target),
+    cursorThetaRad: Math.atan2(lat, fwd),
+    gateDepthCm: Math.hypot(fwd, lat),
   };
 }
 

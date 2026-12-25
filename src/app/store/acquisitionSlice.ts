@@ -385,8 +385,12 @@ export function spectralDefaultForView(
       return { scaleMps: 0.9, baselineShiftMps: -0.45, wallFilterMps: 0.07, gainDb: 0 };
     }
     if (viewId === 'psax-av') {
-      // RVOT / PA trunk systolic ejection runs downward (~0.45–0.85 m/s): frame clearly with mid-systolic notch detail.
-      return { scaleMps: 0.65, baselineShiftMps: -0.3, wallFilterMps: 0.06, gainDb: 0 };
+      // PH RVOT runs slower (~0.5–0.65 m/s) and benefits from ±0.65 m/s framing for flying-W notch detail;
+      // non-PH RVOT reaches ~0.95–1.05 m/s so ±0.75 m/s (baseline -0.35 -> [-1.10, +0.40 m/s]) prevents tip aliasing.
+      const hasPh = (def?.hemodynamics.paspMmHg ?? 25) >= 40;
+      return hasPh
+        ? { scaleMps: 0.65, baselineShiftMps: -0.3, wallFilterMps: 0.06, gainDb: 0 }
+        : { scaleMps: 0.75, baselineShiftMps: -0.35, wallFilterMps: 0.06, gainDb: 0 };
     }
     if (viewId === 'a4c') {
       // Mitral E/A inflow runs upward (~0.8–1.2 m/s): shift baseline down (+1.30 / -0.70 m/s).
@@ -593,14 +597,18 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (s.mode === 'exam') return null;
         if (
           s.a5cFramedPreset &&
-          (isUntouchedPresetPose(s.a5cFramedPreset.framed, activePoseForResolve) ||
+          (isUntouchedPresetPose(
+            s.a5cFramedPreset.active ? s.a5cFramedPreset.outflow : s.a5cFramedPreset.framed,
+            activePoseForResolve,
+          ) ||
             Boolean(
-              s.pwAlignPreset?.viewId === 'a5c' &&
+              (s.a5cFramedPreset.viewId ?? 'a5c') === 'a5c' &&
+                s.pwAlignPreset?.viewId === 'a5c' &&
                 s.pwAlignPreset.aligned &&
                 isUntouchedPresetPose(s.pwAlignPreset.aligned, activePoseForResolve),
             ))
         ) {
-          return 'a5c';
+          return s.a5cFramedPreset.viewId ?? 'a5c';
         }
         if (
           s.trCwPreset &&
@@ -726,41 +734,56 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // onto the outflow CW plane so the continuous-wave beam intersects the aortic / LVOT / AR jet core;
       // manual probe placement and exam mode are never touched.
       let a5cCwCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
-      if (
-        m === 'cw' &&
-        s.modality !== 'cw' &&
-        s.mode !== 'exam' &&
-        s.a5cFramedPreset
-      ) {
+      if (s.mode !== 'exam' && s.a5cFramedPreset) {
         const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
-        const untouchedFromA5c =
-          isUntouchedPresetPose(s.a5cFramedPreset.framed, activePose) ||
-          Boolean(
-            s.pwAlignPreset?.viewId === 'a5c' &&
-              s.pwAlignPreset.aligned &&
-              isUntouchedPresetPose(s.pwAlignPreset.aligned, activePose),
-          );
-        if (untouchedFromA5c) {
-          if (s.presetAnim && s.presetAnim.viewId === 'a5c') {
-            out.presetAnim = { ...s.presetAnim, to: s.a5cFramedPreset.outflow };
+        const framedViewId = s.a5cFramedPreset.viewId ?? 'a5c';
+        if (m === 'cw' && s.modality !== 'cw' && !s.a5cFramedPreset.active) {
+          const untouchedFromA5c =
+            isUntouchedPresetPose(s.a5cFramedPreset.framed, activePose) ||
+            Boolean(
+              framedViewId === 'a5c' &&
+                s.pwAlignPreset?.viewId === 'a5c' &&
+                s.pwAlignPreset.aligned &&
+                isUntouchedPresetPose(s.pwAlignPreset.aligned, activePose),
+            );
+          if (untouchedFromA5c) {
+            if (s.presetAnim && s.presetAnim.viewId === framedViewId) {
+              out.presetAnim = { ...s.presetAnim, to: s.a5cFramedPreset.outflow };
+            } else {
+              out.probe = s.a5cFramedPreset.outflow;
+            }
+            if (
+              s.a5cFramedPreset.cursorThetaRad !== undefined &&
+              s.a5cFramedPreset.gateDepthCm !== undefined
+            ) {
+              const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
+              a5cCwCursorOverride = {
+                cursorThetaRad: Math.max(-half, Math.min(half, s.a5cFramedPreset.cursorThetaRad)),
+                gateDepthCm: Math.max(
+                  2,
+                  Math.min(Math.max(2, s.settings.depthCm - 1), s.a5cFramedPreset.gateDepthCm),
+                ),
+              };
+            }
+            // Keep A3C reversible across CW -> 2D -> CW so 2D recovers its -6° clean framing and
+            // re-entering CW recovers the AR/AV aligned cursor; A5C keeps legacy one-shot clear.
+            out.a5cFramedPreset =
+              framedViewId === 'a3c' ? { ...s.a5cFramedPreset, active: true } : null;
+            if (framedViewId === 'a5c' && s.pwAlignPreset?.viewId === 'a5c') out.pwAlignPreset = null;
+          }
+        } else if (
+          m !== 'cw' &&
+          s.modality === 'cw' &&
+          framedViewId === 'a3c' &&
+          s.a5cFramedPreset.active &&
+          isUntouchedPresetPose(s.a5cFramedPreset.outflow, activePose)
+        ) {
+          if (s.presetAnim && s.presetAnim.viewId === 'a3c') {
+            out.presetAnim = { ...s.presetAnim, to: s.a5cFramedPreset.framed };
           } else {
-            out.probe = s.a5cFramedPreset.outflow;
+            out.probe = s.a5cFramedPreset.framed;
           }
-          if (
-            s.a5cFramedPreset.cursorThetaRad !== undefined &&
-            s.a5cFramedPreset.gateDepthCm !== undefined
-          ) {
-            const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
-            a5cCwCursorOverride = {
-              cursorThetaRad: Math.max(-half, Math.min(half, s.a5cFramedPreset.cursorThetaRad)),
-              gateDepthCm: Math.max(
-                2,
-                Math.min(Math.max(2, s.settings.depthCm - 1), s.a5cFramedPreset.gateDepthCm),
-              ),
-            };
-          }
-          out.a5cFramedPreset = null;
-          if (s.pwAlignPreset?.viewId === 'a5c') out.pwAlignPreset = null;
+          out.a5cFramedPreset = { ...s.a5cFramedPreset, active: false };
         }
       }
       // Entering CW from an untouched analytic A4C (when VT is active/preferred) or RV-focused preset
@@ -806,6 +829,21 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.trCwPreset = { ...tr, alignedForTr: false };
         }
       }
+      let rvTdiCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
+      const rvTdiPreset = s.trCwPreset?.viewId === 'rv-focused' ? s.trCwPreset.rvTdi : undefined;
+      if (m === 'tdi' && s.modality !== 'tdi' && s.mode !== 'exam' && s.trCwPreset && rvTdiPreset) {
+        const tr = s.trCwPreset;
+        const poseAfterCw = out.presetAnim
+          ? out.presetAnim.to
+          : (out.probe ?? (s.presetAnim ? s.presetAnim.to : s.probe));
+        if (isUntouchedPresetPose(tr.base, poseAfterCw)) {
+          const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
+          rvTdiCursorOverride = {
+            cursorThetaRad: Math.max(-half, Math.min(half, rvTdiPreset.cursorThetaRad)),
+            gateDepthCm: Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), rvTdiPreset.gateDepthCm)),
+          };
+        }
+      }
       // Remember each cursor modality's manually placed cursor independently (like spectralByMode):
       // returning to PW/CW/TDI/M-mode restores where the clinician left it, while switching to an unvisited
       // modality places its view-specific clinical default (strictly skipped in exam mode).
@@ -837,6 +875,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               pwAlignCursorOverride ??
               a5cCwCursorOverride ??
               trCwCursorOverride ??
+              rvTdiCursorOverride ??
               spectralCursorForView(
                 m,
                 resolvedViewId,
@@ -1219,7 +1258,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     }
     const token = nextPresetToken();
     type CwOutflowTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
-    type TrCwTarget = { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
+    type TrCwTarget = {
+      control: ProbeControl;
+      cursorThetaRad: number;
+      gateDepthCm: number;
+      rvTdi?: { cursorThetaRad: number; gateDepthCm: number };
+    };
     type PwAlignTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
     const begin = (
       canonical: ProbeControl,
@@ -1250,8 +1294,13 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           viewId === 'a5c' &&
           !opts?.aorticOutflow &&
           s.modality !== 'cw';
+        const frameA3cFor2d =
+          viewId === 'a3c' &&
+          !opts?.aorticOutflow &&
+          s.modality !== 'cw' &&
+          Boolean(cwOutflow);
         const useA5cCwAligned =
-          viewId === 'a5c' &&
+          (viewId === 'a5c' || viewId === 'a3c') &&
           !opts?.aorticOutflow &&
           s.modality === 'cw' &&
           Boolean(cwOutflow);
@@ -1269,15 +1318,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         else if (frameA5cFor2d) to = framedA5cPose;
         else if (useA5cCwAligned && cwOutflow) to = cwOutflow.control;
         else if (useTrCwAligned && trCw) to = trCw.control;
-        const a5cFramedPreset = frameA5cFor2d
-          ? {
-              framed: framedA5cPose,
-              outflow: cwOutflow?.control ?? canonical,
-              ...(cwOutflow?.cursorThetaRad !== undefined && cwOutflow?.gateDepthCm !== undefined
-                ? { cursorThetaRad: cwOutflow.cursorThetaRad, gateDepthCm: cwOutflow.gateDepthCm }
-                : {}),
-            }
-          : null;
+        const a5cFramedPreset =
+          frameA5cFor2d || frameA3cFor2d || (viewId === 'a3c' && useA5cCwAligned)
+            ? {
+                ...(viewId === 'a3c' ? { viewId: 'a3c' as const, active: useA5cCwAligned } : {}),
+                framed: framedA5cPose,
+                outflow: cwOutflow?.control ?? canonical,
+                ...(cwOutflow?.cursorThetaRad !== undefined && cwOutflow?.gateDepthCm !== undefined
+                  ? { cursorThetaRad: cwOutflow.cursorThetaRad, gateDepthCm: cwOutflow.gateDepthCm }
+                  : {}),
+              }
+            : null;
         const trCwPreset =
           (viewId === 'a4c' || viewId === 'rv-focused') && trCw
             ? {
@@ -1287,6 +1338,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 cursorThetaRad: trCw.cursorThetaRad,
                 gateDepthCm: trCw.gateDepthCm,
                 alignedForTr: useTrCwAligned,
+                ...(trCw.rvTdi ? { rvTdi: trCw.rvTdi } : {}),
               }
             : null;
         const pwAlignPreset =
@@ -1361,6 +1413,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               ? {
                   cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.cursorThetaRad)),
                   gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.gateDepthCm)),
+                }
+            : viewId === 'rv-focused' && s.modality === 'tdi' && trCw?.rvTdi
+              ? {
+                  cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.rvTdi.cursorThetaRad)),
+                  gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.rvTdi.gateDepthCm)),
                 }
               : spectralCursorForView(
                   s.modality,
@@ -1444,7 +1501,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (token !== currentPresetToken() || get().mode === 'exam') return null;
         const measure = get().activeMeasurementId;
         const focus = measure && ['mr-vena-contracta', 'mr-pisa-radius', 'mr-vmax', 'mr-vti'].includes(measure) ? 'mr' : undefined;
-        const needA5cCw = viewId === 'a5c' && !opts?.aorticOutflow;
+        const needA5cCw = (viewId === 'a5c' || viewId === 'a3c') && !opts?.aorticOutflow && !focus;
         const needDirectPwAlign =
           (viewId === 'a5c' || viewId === 'psax-av') &&
           !opts?.aorticOutflow &&
@@ -1461,7 +1518,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         return Promise.all([
           frameBus.request({ kind: 'canonicalControl', viewId, focus }),
           needA5cCw
-            ? frameBus.request({ kind: 'canonicalControl', viewId: 'a5c', focus: a5cCwFocus }).catch(() => null)
+            ? frameBus.request({ kind: 'canonicalControl', viewId, focus: a5cCwFocus }).catch(() => null)
             : Promise.resolve(null),
           needDirectPwAlign
             ? frameBus
@@ -1491,6 +1548,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 control: clampProbe(res.trCw.control),
                 cursorThetaRad: res.trCw.cursorThetaRad,
                 gateDepthCm: res.trCw.gateDepthCm,
+                ...(res.rvTdi ? { rvTdi: res.rvTdi } : {}),
               }
             : undefined;
         const pwTarget: PwAlignTarget | undefined =

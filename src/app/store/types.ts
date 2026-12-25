@@ -160,14 +160,17 @@ export interface AcquisitionSlice {
   presetFrequency: { viewId: 'subcostal-4c'; pose: ProbeControl } | null;
   /** Depth the last preset set (the A4C overview's, or a pressed preset's range); a depth the learner sets clears it. */
   presetDepthCm: number | null;
-  /** Paired −4.25° 2D framing pose and CW-aligned outflow pose stored by the analytic A5C preset so entering CW aligns with the aortic/AR jet unless the learner moved the probe. */
+  /** Paired 2D framing pose and CW-aligned outflow pose stored by analytic A5C/A3C presets so entering CW aligns with the aortic/AR jet unless the learner moved the probe. */
   a5cFramedPreset: {
+    viewId?: 'a5c' | 'a3c';
     framed: ProbeControl;
     outflow: ProbeControl;
     cursorThetaRad?: number;
     gateDepthCm?: number;
+    /** For reversible A3C 2D <-> CW toggle: true while the probe sits on `outflow`. */
+    active?: boolean;
   } | null;
-  /** Paired canonical 2D pose and intercostally aligned <20° TR-CW pose stored by analytic A4C/RV-focused presets so entering CW (or toggling VM|VT) aligns with the systolic TR jet unless the learner moved the probe. */
+  /** Paired canonical 2D pose and intercostally aligned <20° TR-CW pose (plus continuous RV-focused TDI gate) stored by analytic A4C/RV-focused presets. */
   trCwPreset: {
     viewId: 'a4c' | 'rv-focused';
     base: ProbeControl;
@@ -176,6 +179,7 @@ export interface AcquisitionSlice {
     gateDepthCm: number;
     alignedForTr: boolean;
     preferredValve?: 'mitral' | 'tricuspid';
+    rvTdi?: { cursorThetaRad: number; gateDepthCm: number };
   } | null;
   /** Paired canonical 2D pose and on-demand aligned PW outflow pose stored by analytic A5C (LVOT PW) and PSAX-AV (RVOT PW) presets so entering PW aligns <20° unless the learner moved the probe. */
   pwAlignPreset: {
