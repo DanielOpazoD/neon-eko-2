@@ -280,7 +280,7 @@ float raFreeWallDisplacement(float collapse, float lateral, float transverse, fl
   if (collapse <= 0.0 || lateral <= 0.0) return 0.0;
   float side = min(1.0, lateral / 0.58);
   float patchWeight = max(0.0, 1.0 - transverse * transverse - axial * axial);
-  return 1.65 * collapse * side * side * (3.0 - 2.0 * side) * patchWeight * patchWeight;
+  return 2.05 * collapse * side * side * (3.0 - 2.0 * side) * patchWeight * patchWeight;
 }
 // src/simulator/anatomy/classify/atriaVessels.ts: appendageScale
 float appendageScale(float booster, float reservoir, float contraction) {
@@ -795,6 +795,16 @@ float myoCvibGain(float contraction, float segMotion) {
   float m = clamp(segMotion, 0.0, 1.0);
   float db = MYO_CVIB_DB * (0.5 - c) * m;
   return pow(10.0, db / 20.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: lvWallDisarrayIb
+float lvWallDisarrayIb(float myoIb, float ivsdCm, float lvpwdCm, float isSeptum) {
+  if (!(myoIb > 1.0) || !(lvpwdCm > 0.0)) return myoIb;
+  float ratio = ivsdCm / lvpwdCm;
+  if (ratio <= 1.3) return myoIb;
+  float asym = min(1.0, (ratio - 1.3) / 0.4);
+  float s = asym * asym * (3.0 - 2.0 * asym);
+  if (isSeptum > 0.5) return myoIb * (1.0 + 0.2 * s);
+  return 1.0 + (myoIb - 1.0) * (1.0 - 0.42 * s);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: lvMyoHeteroDb
 float lvMyoHeteroDb(float myoIb) {

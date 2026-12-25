@@ -166,6 +166,28 @@ export function myoDisarrayGain(myoIb: number, heteroNoise: number, transmural: 
   return myoIb + (patchy - myoIb) * blend;
 }
 /**
+ * Regional LV myocardial backscatter scaling in asymmetric septal hypertrophy (IVS/PW > 1.3):
+ * preserves full myofibrillar disarray backscatter on the hypertrophied septum (`isSeptum > 0.5`)
+ * and exact identity on all symmetric/non-HCM hearts (`myoIb <= 1` or `ivsd/lvpwd <= 1.3`), while
+ * moderating non-hypertrophied free walls (`LvWallInferior`, `LvWallLateral`, `LvWallAnterior`,
+ * `LvApex`, `PapillaryMuscle`) so the normal-thickness posterior wall never outshines the
+ * hypertrophied septum in asymmetric HOCM. Mirrored 1:1 in GLSL (`glslGenerated.ts`).
+ */
+export function lvWallDisarrayIb(
+  myoIb: number,
+  ivsdCm: number,
+  lvpwdCm: number,
+  isSeptum: number,
+): number {
+  if (!(myoIb > 1) || !(lvpwdCm > 0)) return myoIb;
+  const ratio = ivsdCm / lvpwdCm;
+  if (ratio <= 1.3) return myoIb;
+  const asym = Math.min(1, (ratio - 1.3) / 0.4);
+  const s = asym * asym * (3 - 2 * asym);
+  if (isSeptum > 0.5) return myoIb * (1 + 0.2 * s);
+  return 1 + (myoIb - 1) * (1 - 0.42 * s);
+}
+/**
  * LV compact myocardial heterogeneity (dB): full laminar fiber-sheet grain (`HETERO_DB_LV_MYO = 8.4 dB`) on normal
  * and concentric-LVH hearts, smoothly tapering back to `HETERO_DB_MYO` (`6 dB`) as hypertrophic/infiltrative
  * myofiber disarray (`myoDisarrayGain`, which reads the same material noise patch) blends in so both never stack in phase.

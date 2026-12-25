@@ -130,6 +130,7 @@ import {
   pleuralBloodEnhanceGain,
   myoCvibAniso,
   myoCvibGain,
+  lvWallDisarrayIb,
   myoDisarrayGain,
   myoHelixGain,
   lvCircumferentialDropout,
@@ -976,10 +977,23 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
-        if (applyMyoIb) sigma *= myoDisarrayGain(myoIb, patch, s.transmural);
+        if (applyMyoIb) {
+          const wallIb = lvWallDisarrayIb(
+            myoIb,
+            heart.lv.ivsd,
+            heart.lv.lvpwd,
+            s.structure === Structure.LvWallSeptal ? 1 : 0,
+          );
+          sigma *= myoDisarrayGain(wallIb, patch, s.transmural);
+        }
         if (inHeart && (connective || tissue === Tissue.Myocardium)) interfaceGain = materialGain;
       } else if (applyMyoIb) {
-        sigma *= myoIb;
+        sigma *= lvWallDisarrayIb(
+          myoIb,
+          heart.lv.ivsd,
+          heart.lv.lvpwd,
+          s.structure === Structure.LvWallSeptal ? 1 : 0,
+        );
       }
       if (s.extraReflect > 0) {
         sigma +=
@@ -1630,10 +1644,23 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
-        if (applyMyoIb) sigma *= myoDisarrayGain(myoIb, patch, q.transmural);
+        if (applyMyoIb) {
+          const wallIb = lvWallDisarrayIb(
+            myoIb,
+            heart.lv.ivsd,
+            heart.lv.lvpwd,
+            q.structure === Structure.LvWallSeptal ? 1 : 0,
+          );
+          sigma *= myoDisarrayGain(wallIb, patch, q.transmural);
+        }
         if (cardiacB && (connective || q.tissue === Tissue.Myocardium)) interfaceGain = materialGain;
       } else if (applyMyoIb) {
-        sigma *= myoIb;
+        sigma *= lvWallDisarrayIb(
+          myoIb,
+          heart.lv.ivsd,
+          heart.lv.lvpwd,
+          q.structure === Structure.LvWallSeptal ? 1 : 0,
+        );
       }
       if (q.extraReflect > 0)
         sigma +=
