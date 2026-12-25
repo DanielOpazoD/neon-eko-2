@@ -144,7 +144,7 @@ export function mitralSegOpenness(open: number, sam: number, q: number, seg: num
  */
 export function mitralClosedArchCm(tent: number, seg: number): number {
   if (tent >= 0 || seg >= 1.5) return 0;
-  return tent * (seg < 0.5 ? 0.4 : 0.48);
+  return tent * (seg < 0.5 ? 0.58 : 0.74);
 }
 
 /** How far the outflow has dragged the anterior leaflet toward the septum (0…1) at `u` ejection times from aortic opening. */
@@ -364,6 +364,7 @@ export function buildMitralValve(
   tetherPM = 0,
   ejectionProgress = Number.NaN,
   effectiveAreaCm2 = 0,
+  reference = false,
 ): MitralValve {
   const l = Math.hypot(toAortaX, toAortaY) || 1;
   // systolic annular contraction (area about a fifth smaller at end systole): the fibrous curtain keeps its place and
@@ -412,6 +413,7 @@ export function buildMitralValve(
       SAM_MAX_BLEND,
       (p.samSeverity / SAM_CONTACT_SEVERITY) * samDrag(ejectionProgress),
     ),
+    reference,
     inflowSlope: 0,
     inflowDepth: 2,
     // normal coaptation 3.5 mm apical of the line between the hinges; prolapse billows the posterior body
@@ -434,7 +436,7 @@ export function buildMitralValve(
       D,
       saddle,
       lift,
-      0.35 - 1.4 * p.prolapse,
+      0.35 - (reference ? 1.4 : 1.15) * p.prolapse,
       tetherAL,
       tetherPM,
       openProfile(postAngles, p.posteriorLeafletLengthCm / 3),
