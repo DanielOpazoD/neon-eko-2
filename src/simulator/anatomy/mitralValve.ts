@@ -137,14 +137,19 @@ export function mitralSegOpenness(open: number, sam: number, q: number, seg: num
 }
 
 /**
- * Convex atrial billowing arch offset (cm) on closed mitral segments when a leaflet prolapses (`tent < 0`):
- * arches the proximal and mid belly (`seg = 0, 1`) smoothly into the LA while the free edge (`seg = 2`)
- * curves back to meet the opposite leaflet at the coaptation zone. Zero for non-prolapsing leaflets.
+ * Closed mitral mid-belly arch offset (cm):
+ *  - Prolapse (`tent < 0`): convex atrial billowing hood into the LA (`seg = 0, 1`) while the free edge
+ *    (`seg = 2`) curves back toward anterior coaptation.
+ *  - Pathological apical tethering (`tent > 0.60`, e.g. dilated HFrEF functional MR): secondary-chordal
+ *    apical "seagull" concavity bowing the proximal and mid belly toward the LV apex.
+ *  - Normal / non-tethered / eccentric volume-overload closed valves (`0 <= tent <= 0.60`): exact 0.
  * Mirrored in GLSL (`glslGenerated.ts`).
  */
 export function mitralClosedArchCm(tent: number, seg: number): number {
-  if (tent >= 0 || seg >= 1.5) return 0;
-  return tent * (seg < 0.5 ? 0.58 : 0.74);
+  if (seg >= 1.5) return 0;
+  if (tent < 0) return tent * (seg < 0.5 ? 0.58 : 0.74);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
+  return 0;
 }
 
 /** How far the outflow has dragged the anterior leaflet toward the septum (0…1) at `u` ejection times from aortic opening. */

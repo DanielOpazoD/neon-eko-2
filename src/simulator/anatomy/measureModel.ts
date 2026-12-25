@@ -29,6 +29,7 @@ import { measureMediastinum } from './mediastinum';
 import { IAS_FOSSA_DESCENT_SHARE, IAS_FOSSA_EDGE_TO } from './laGeometry';
 import { bsaMosteller } from '@/clinical/formulas';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
+import { effectivePlaxLvpwdCm } from './lvWall';
 
 /**
  * Measures the geometric model of a case the way an echocardiographer would (chamber volumes by
@@ -489,7 +490,7 @@ export function measureModel(
     add(`${id}-plax`, label, value, 'cm', truth * (1 - tol), truth * (1 + tol), 'case-declared');
   };
   declared('ivsd', 'IVSd on the PLAX caliper line (vs declared)', ivsdPlax, c.anatomy.lv.ivsdCm);
-  declared('lvpwd', 'PWd on the PLAX caliper line (vs declared)', pwdPlax, c.anatomy.lv.lvpwdCm);
+  declared('lvpwd', 'PWd on the PLAX caliper line (vs declared)', pwdPlax, effectivePlaxLvpwdCm(c.anatomy));
   add('ivs-thickening', 'IVS systolic thickening', (ivsS / ivsD - 1) * 100, '%', 30, 75, CQ, true);
   add('apex-thickness', 'Apex wall thickness', apexT, 'cm', 0.5, 0.9, CQ, true);
   add(

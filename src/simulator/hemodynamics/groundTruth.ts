@@ -17,6 +17,7 @@ import {
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
+import { effectivePlaxLvpwdCm } from '@/simulator/anatomy/lvWall';
 import { caseLvotObstruction, caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { lvotNarrowing, pulmonaryVeinPeaks } from '@/simulator/doppler/flow-primitives/flowField';
 import { flowPropagationCmps } from '@/simulator/doppler/flow-primitives/jetProfiles';
@@ -589,7 +590,7 @@ export function computeGroundTruth(
       eddCm: edd,
       esdCm: esd,
       ivsdCm: c.anatomy.lv.ivsdCm,
-      lvpwdCm: c.anatomy.lv.lvpwdCm,
+      lvpwdCm: effectivePlaxLvpwdCm(c.anatomy),
       edvMl: exp.edvMl,
       esvMl: exp.esvMl,
       efPct: ef,

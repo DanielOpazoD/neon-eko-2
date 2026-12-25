@@ -1,6 +1,8 @@
 import { axialWallFactor } from './lvShape';
 import { latticeNoise3 } from '@/core/noise';
 import { RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD } from './lvSegments';
+import { lvRegionalMotion, segmentAmplitudes } from './lvGeometry';
+import type { AnatomyConfig } from '@/cases/schema';
 import type { HeartModel } from './heartModel';
 
 /**
@@ -41,6 +43,40 @@ export function meanWallThicknessCm(ivsd: number, lvpwd: number): number {
  * tolerance and leaves the rest to the caliper. Shared with GLSL (glslHeartChambers.ts).
  */
 export const WALL_MODULATION_GAIN = 0.08;
+/**
+ * Maximum chronic transmural infarct scar thinning fraction (28 %, e.g. 0.90 -> 0.65 cm) applied
+ * only when a heart carries chronic fibrotic scar (`scarBackscatterDb > 0`) at akinetic segments
+ * (`motion < 0.5`). Leaves the endocardium, cavity volumes, remote viable myocardium, non-scarred
+ * hearts, and Rodero CT (`atrialVolumeReference`) 100 % bit-identical. Shared with GLSL.
+ */
+export const SCAR_WALL_THIN_FRAC = 0.28;
+
+/** Chronic transmural scar thinning factor (1.0 on viable/non-scarred walls & Rodero CT; down to 1 - SCAR_WALL_THIN_FRAC at akinesia). */
+export function chronicScarThinFactor(
+  scarBackscatterDb: number,
+  motion: number,
+  reference = false,
+): number {
+  if (reference || !(scarBackscatterDb > 0)) return 1;
+  const scar = Math.min(1, Math.max(0, (0.5 - motion) / 0.4));
+  return 1 - SCAR_WALL_THIN_FRAC * scar;
+}
+
+/**
+ * Effective end-diastolic PLAX posterior wall thickness (cm) at the standard ASE mitral-tip caliper
+ * site (basal inferolateral azimuth −60°, levelFrac ≈ 0.23): exact `anatomy.lv.lvpwdCm` on all
+ * non-scarred hearts, and scar-thinned when chronic transmural infarction involves the basal
+ * inferolateral wall. Keeps `groundTruth.lv.lvpwdCm`, `measureModel`, `autoPlax`, and learner
+ * calipers aligned with the rendered 3D anatomy.
+ */
+export function effectivePlaxLvpwdCm(anatomy: AnatomyConfig): number {
+  const base = anatomy.lv.lvpwdCm;
+  if (!(anatomy.lv.scarBackscatterDb > 0) || anatomy.wallMotion.length === 0) return base;
+  const amp = segmentAmplitudes(anatomy);
+  const levelFrac = Math.min(0.45, 2.0 / Math.max(4, anatomy.lv.lengthEdCm));
+  const motion = lvRegionalMotion(amp, -Math.PI / 3, levelFrac);
+  return base * chronicScarThinFactor(anatomy.lv.scarBackscatterDb, motion);
+}
 
 /**
  * Local LV wall thickness (cm) at azimuth/level: the end-diastolic thickness of the septum (`ivsd`) between the RV
@@ -81,7 +117,12 @@ export function wallThicknessAt(
       ) -
         0.5) *
       (1 - levelFrac * levelFrac);
-  return tED * Math.max(0.6, 1 + (thickK - 1) * motion) * wallMod;
+  return (
+    tED *
+    Math.max(0.6, 1 + (thickK - 1) * motion) *
+    wallMod *
+    chronicScarThinFactor(m.anatomy.lv.scarBackscatterDb, motion, Boolean(m.atrialVolumeReference))
+  );
 }
 
 /** Septal shift toward the LV (cm) at azimuth/level: preserves c² at mild/diastolic shifts and smoothly widens to c²(2 - c) under severe systolic RV overload to form a flat D-chord. */

@@ -11,10 +11,12 @@ import {
   lvTrabecularRelief,
   meanWallThicknessCm,
   papillaryFluting,
+  SCAR_WALL_THIN_FRAC,
   septalShare,
   wallThicknessAt,
   WALL_MODULATION_GAIN,
 } from './lvWall';
+import { lvRegionalMotion } from './lvGeometry';
 import { rvTrabecularDepth } from './rv';
 import { mitralAnnulusDistance, mitralHalfThickness } from './mitralValve';
 import { cuspHalfThickness } from './aorticValve';
@@ -115,24 +117,32 @@ test('PLAX, PSAX and A4C caliper lines read the declared IVSd and PWd at end-dia
   // caliper; the A4C, where the protocol takes no wall thickness, within the tolerance itself
   const PROTOCOL_VIEW = 0.06,
     A4C = 0.12;
+  const expectedFree = (m: CaseModels & { ed: HeartPose }, az: number, z: number, lvpwd: number) => {
+    if (!(m.heart.anatomy.lv.scarBackscatterDb > 0) || !(m.heart.regionalMeanFrac > 0)) return lvpwd;
+    const lf = Math.min(1, Math.max(0, (z - m.ed.zAnn) / Math.max(m.ed.lengthNow, 1)));
+    const mot = lvRegionalMotion(m.heart.segAmp, az, lf);
+    const scar = Math.min(1, Math.max(0, (0.5 - mot) / 0.4));
+    return lvpwd * (1 - SCAR_WALL_THIN_FRAC * scar);
+  };
   let hocmRatio = NaN;
   for (const input of CASE_INPUTS) {
     const m = modelsOf(input.id);
     const { ivsdCm: S, lvpwdCm: P } = m.caseDef.anatomy.lv;
     const rows: [string, number, number, number][] = [];
+    const azBack = Math.atan2(back[1]!, back[0]!);
     // the protocol's level (mitral tips) and a more apical one; PLAX through the axis, A4C in its plane y = −0.5
     for (const z of [2.0, 3.2])
       rows.push(
         [`PLAX septum at z ${z}`, wallRun(m, [0, 0, z], u, SEPT), S, PROTOCOL_VIEW],
-        [`PLAX posterior wall at z ${z}`, wallRun(m, [0, 0, z], back, FREE), P, PROTOCOL_VIEW],
+        [`PLAX posterior wall at z ${z}`, wallRun(m, [0, 0, z], back, FREE), expectedFree(m, azBack, z, P), PROTOCOL_VIEW],
         [`A4C septum at z ${z}`, wallRun(m, [0, -0.5, z], [-1, 0, 0], SEPT), S, A4C],
-        [`A4C lateral wall at z ${z}`, wallRun(m, [0, -0.5, z], [1, 0, 0], FREE), P, A4C],
+        [`A4C lateral wall at z ${z}`, wallRun(m, [0, -0.5, z], [1, 0, 0], FREE), expectedFree(m, 0, z, P), A4C],
       );
     // the papillary short axis, aimed at 4.6 cm of the reference 8.6 cm ventricle (viewDefinitions.ts)
     const zPm = (4.6 / 8.6) * m.heart.lv.lengthCm;
     rows.push(
       ['PSAX-PM septum', wallRun(m, [0, 0, zPm], u, SEPT), S, PROTOCOL_VIEW],
-      ['PSAX-PM posterior wall', wallRun(m, [0, 0, zPm], back, FREE), P, PROTOCOL_VIEW],
+      ['PSAX-PM posterior wall', wallRun(m, [0, 0, zPm], back, FREE), expectedFree(m, azBack, zPm, P), PROTOCOL_VIEW],
     );
     for (const [name, value, truth, tol] of rows) {
       const err = value / truth - 1;

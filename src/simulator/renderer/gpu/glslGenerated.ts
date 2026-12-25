@@ -294,8 +294,10 @@ float mitralSegOpenness(float open, float sam, float q, float seg) {
 }
 // src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
 float mitralClosedArchCm(float tent, float seg) {
-  if (tent >= 0.0 || seg >= 1.5) return 0.0;
-  return tent * (seg < 0.5 ? 0.58 : 0.74);
+  if (seg >= 1.5) return 0.0;
+  if (tent < 0.0) return tent * (seg < 0.5 ? 0.58 : 0.74);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
+  return 0.0;
 }
 // src/simulator/anatomy/aorticValve.ts: aorticStiffness
 float aorticStiffness(float thickness) {
