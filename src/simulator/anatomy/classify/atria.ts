@@ -608,8 +608,15 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const zBotR = A.tvCenter.z + hp.tvZ + tvOff + 0.03;
   const czR = (zTopR + zBotR) / 2,
     rzR = (zBotR - zTopR) / 2;
-  const freeX = x - raFreeWallDisplacement(hp.raCollapse, (ra.x - x) / rr.x,
-    (y - ra.y) / (1.2 * rr.y), (z - czR) / rzR);
+  const freeX =
+    x -
+    (m.atrialVolumeReference ? 1.65 / 2.05 : 1) *
+      raFreeWallDisplacement(
+        hp.raCollapse,
+        (ra.x - x) / rr.x,
+        (y - ra.y) / (1.2 * rr.y),
+        (z - czR) / rzR,
+      );
   const dEllRa = sdEllipsoid(freeX, y, z, ra.x, ra.y, czR, rr.x * boR, rr.y * boR, rzR);
   let dFreeRa = smax(dEllRa, ra.y - 0.8 * rr.y * boR - y, 0.6);
   // the lateral wall rises from the lateral tricuspid hinge as the left atrium's does from the mitral one (decision 367)

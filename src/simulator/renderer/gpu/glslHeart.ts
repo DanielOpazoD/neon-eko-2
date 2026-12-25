@@ -606,7 +606,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float zBotR = TV_CZ + TVZ + tvOff + 0.03;
     czR = (zTopR + zBotR) / 2.0;
     rzR = (zBotR - zTopR) / 2.0;
-    float freeX = x - raFreeWallDisplacement(RA_COLLAPSE, (ra.x - x) / rar.x, (y - ra.y) / (1.2 * rar.y), (z - czR) / rzR);
+    float freeX = x - (LA_FREE_WALL_CURVE < 0.5 ? 1.65 / 2.05 : 1.0) * raFreeWallDisplacement(RA_COLLAPSE, (ra.x - x) / rar.x, (y - ra.y) / (1.2 * rar.y), (z - czR) / rzR);
     float dEllRa = sdEllipsoid(vec3(freeX, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR));
     float dFreeRa = smax(dEllRa, ra.y - 0.8 * rar.y * boR - y, 0.6);
     // decision 367: the lateral wall rises from the lateral tricuspid hinge (the ring shortens about its septal edge)

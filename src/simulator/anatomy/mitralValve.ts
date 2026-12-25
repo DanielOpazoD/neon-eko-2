@@ -365,6 +365,7 @@ export function buildMitralValve(
   ejectionProgress = Number.NaN,
   effectiveAreaCm2 = 0,
   reference = false,
+  arImpingement = 0,
 ): MitralValve {
   const l = Math.hypot(toAortaX, toAortaY) || 1;
   // systolic annular contraction (area about a fifth smaller at end systole): the fibrous curtain keeps its place and
@@ -381,6 +382,7 @@ export function buildMitralValve(
   const openScale = (p.maxOpeningDeg * Math.PI) / 180 / 1.22;
   const dome = rheumaticDomingFactor(p.maxOpeningDeg);
   const centralAreaCm2 = p.prolapse === 0 && p.samSeverity === 0 ? effectiveAreaCm2 : 0;
+  const ar = dome <= 0 ? Math.max(0, Math.min(1, arImpingement)) : 0;
   const antAngles =
     dome > 0
       ? [
@@ -388,7 +390,11 @@ export function buildMitralValve(
           -0.7 * openScale + 0.06 * dome,
           -0.79 * openScale + 0.78 * dome,
         ]
-      : [-0.61 * openScale, -0.7 * openScale, -0.79 * openScale];
+      : [
+          (-0.61 + 0.25 * ar) * openScale,
+          (-0.7 + 0.12 * ar) * openScale,
+          (-0.79 - 0.03 * ar) * openScale,
+        ];
   const postAngles =
     dome > 0
       ? [

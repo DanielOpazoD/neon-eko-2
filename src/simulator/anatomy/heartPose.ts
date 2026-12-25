@@ -178,11 +178,23 @@ function rvCollapseWindow(state: CycleState): number {
   const a = Math.min(1, state.avOpen / RV_COLLAPSE_CLOSURE);
   return (1 - a * a * (3 - 2 * a)) * state.contraction;
 }
-/** Late-diastolic / early-systolic RA collapse window (tamponade). */
-function raCollapseWindow(state: CycleState): number {
+/**
+ * Late-diastolic / early-systolic RA inversion window (tamponade, Gillam et al. / ASE 2013):
+ * peaks right at QRS (`phase = 0.02`) and sustains concave RA inversion through early ventricular
+ * systole (~1/3 of the cardiac cycle) while receding to < 1% well before end-systolic RA planimetry.
+ * Keeps the legacy symmetric `sigma = 0.06` pulse under `atrialVolumeReference` for Rodero CT invariance.
+ */
+function raCollapseWindow(state: CycleState, reference: boolean): number {
   const p = state.phase;
-  const d = Math.min(Math.abs(p - 0.02), Math.abs(p - 1.02));
-  return Math.exp(-(d * d) / (2 * 0.06 * 0.06));
+  if (reference) {
+    const d = Math.min(Math.abs(p - 0.02), Math.abs(p - 1.02));
+    return Math.exp(-(d * d) / (2 * 0.06 * 0.06));
+  }
+  let signed = p - 0.02;
+  if (signed > 0.5) signed -= 1;
+  else if (signed < -0.5) signed += 1;
+  const sigma = signed >= 0 ? 0.135 : 0.065;
+  return Math.exp(-(signed * signed) / (2 * sigma * sigma));
 }
 
 /**
@@ -399,6 +411,9 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     antAnnY = A.mvCenter.y + (A.mvR * (A.avCenter.y - A.mvCenter.y)) / toAv,
     antAnnZ = ROOT_EXCURSION * zAnn;
   const tetherTipAL = papTip(-0.5);
+  const arImpingement = m.atrialVolumeReference
+    ? 0
+    : Math.min(1, Math.max(0, ((m.aorticClosureOpening ?? 0) - 0.15) / 0.2));
   const mitral = buildMitralValve(
     A.mvCenter.x,
     A.mvCenter.y,
@@ -415,6 +430,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     state.ejectionProgress,
     state.mrEffectiveAreaCm2,
     Boolean(m.atrialVolumeReference),
+    arImpingement,
   );
   {
     // inflow below the annulus: from the outline where it lies farthest outside the cavity profile, straight to just
@@ -776,7 +792,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     laBooster: 1 - 0.06 * Math.max(state.atrialContraction, state.atrialHold),
     effusion: m.anatomy.pericardium.effusionCm,
     rvCollapse,
-    raCollapse: tamp * raCollapseWindow(state),
+    raCollapse: tamp * raCollapseWindow(state, Boolean(m.atrialVolumeReference)),
     swingX: tamp * 0.45 * Math.sin(TWO_PI * state.phase),
     septalShiftCm,
     valves,

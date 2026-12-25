@@ -239,10 +239,13 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     }
     float materialGain = pow(10.0, contrastDb / 20.0);
     sigma *= pow(10.0, (contrastDb + diffuseExtraDb) / 20.0);
-    if (applyMyoIb) sigma *= myoDisarrayGain(MYO_IB, patchValue, transmural);
+    if (applyMyoIb) {
+      float wallIb = lvWallDisarrayIb(MYO_IB, LV_IVSD, LV_LVPWD, structure == S_LV_SEPT ? 1.0 : 0.0);
+      sigma *= myoDisarrayGain(wallIb, patchValue, transmural);
+    }
     if (inHeart && (connective || tissue == T_MYO)) interfaceGain = materialGain;
   } else if (applyMyoIb) {
-    sigma *= MYO_IB;
+    sigma *= lvWallDisarrayIb(MYO_IB, LV_IVSD, LV_LVPWD, structure == S_LV_SEPT ? 1.0 : 0.0);
   }
   if (extra > 0.0) sigma += extra * CALCIUM_GAIN * (CALCIUM_BASE + CALCIUM_AMP * calciumNodule(lat(m * CALCIUM_FREQ + CALCIUM_OFFSET, 1)));
   specular = 0.0;
