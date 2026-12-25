@@ -381,20 +381,20 @@ export function sampleTrFlow(
   const dzj = -dz; // + into RA, − into RV
   const rVc = isTraceTr ? 0.16 : Math.sqrt(trEro / Math.PI);
   const r0 = rVc * 1.1;
-  const maxReach = isTraceTr ? 1.6 : 4.6;
-  const fadeStart = isTraceTr ? 0.7 : 3.4;
+  const maxReach = isTraceTr ? 1.6 : 5.0;
+  const fadeStart = isTraceTr ? 0.7 : 3.8;
 
   if (dzj >= 0 && dzj < maxReach && allowTrJet) {
     // Significant functional TR curves subtly medially (+x toward the IAS) past the vena contracta neck
-    // while keeping the orifice neck straight along −z so CW Vmax stays exact.
-    const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.15 : 0.06;
+    // while keeping the jet core centered in the dilated RA acoustic corridor and straight along −z at the VC neck.
+    const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.065 : 0.035;
     const bendProgress = smoothstep(0.35, 2.4, dzj);
     const centerX = ox + septalBend * bendProgress * Math.max(0, dzj - 0.35);
     const rhoJet = Math.hypot(x - centerX, dy);
     const expandAlong = isTraceTr ? dzj : Math.max(0, dzj - 0.35);
     const spreadSlope = isTraceTr
       ? 0.16
-      : 0.26 * (1 - 0.055 * Math.min(4, expandAlong));
+      : 0.32 * (1 - 0.055 * Math.min(4, expandAlong));
     const Rj = (isTraceTr ? r0 : rVc) + expandAlong * spreadSlope;
     // Shear-layer eddy modulation on significant TR strictly past dzj > 0.50 cm so VC neck & CW peak stay exact
     const shearRamp = isTraceTr ? 0 : smoothstep(0.5, 1.4, dzj);

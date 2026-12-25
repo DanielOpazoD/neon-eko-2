@@ -197,25 +197,38 @@ export interface ColorSamplingInput {
 }
 
 const MR_ELEV_MAX_STEP_CM = 0.58;
+const MR_ELEV_CENTRAL_LA_MAX_STEP_CM = 0.84;
 const MR_ELEV_LV_MAX_STEP_CM = 0.85;
+const MR_ELEV_CENTRAL_LV_MAX_STEP_CM = 0.98;
 const MR_ELEV_SLICE_MULT = 2.0;
+const MR_ELEV_CENTRAL_LA_SLICE_MULT = 3.0;
 const MR_ELEV_LV_SLICE_MULT = 3.0;
+const MR_ELEV_CENTRAL_LV_SLICE_MULT = 3.6;
 /** Short-axis guard: skip elevation integration when the plane normal aligns with the LV long axis (e.g. PSAX). */
 const MR_ELEV_MAX_ABS_NHZ = 0.65;
 /** Distance behind mitral annulus (cm) over which off-plane LA elevation smoothly fades to preserve focused-view area. */
 const MR_ELEV_LA_FADE_START_CM = 1.1;
 const MR_ELEV_LA_FADE_END_CM = 2.1;
+/** Deeper dilated-LA elevation fade for central functional MR running parallel to canonical A4C. */
+const MR_ELEV_CENTRAL_LA_FADE_START_CM = 2.8;
+const MR_ELEV_CENTRAL_LA_FADE_END_CM = 4.6;
 /** Depth-invariant Gaussian beam weights at ±0.5·eStep and ±1.0·eStep (monotonic off-plane decay). */
 const MR_ELEV_LA_W1 = Math.exp(-0.5 * (1.0 / 1.14) ** 2);
 const MR_ELEV_LA_W2 = Math.exp(-0.5 * (2.0 / 1.14) ** 2);
+const MR_ELEV_CENTRAL_LA_W1 = Math.exp(-0.5 * (1.0 / 1.65) ** 2);
+const MR_ELEV_CENTRAL_LA_W2 = Math.exp(-0.5 * (2.0 / 1.65) ** 2);
 const MR_ELEV_LV_W1 = Math.exp(-0.5 * (1.0 / 2.8) ** 2);
 const MR_ELEV_LV_W2 = Math.exp(-0.5 * (2.0 / 2.8) ** 2);
-const TR_ELEV_RV_W1 = Math.exp(-0.5 * (1.0 / 2.2) ** 2);
-const TR_ELEV_RV_W2 = Math.exp(-0.5 * (2.0 / 2.2) ** 2);
+const MR_ELEV_CENTRAL_LV_W1 = Math.exp(-0.5 * (1.0 / 3.2) ** 2);
+const MR_ELEV_CENTRAL_LV_W2 = Math.exp(-0.5 * (2.0 / 3.2) ** 2);
+const TR_ELEV_RV_MAX_STEP_CM = 0.75;
+const TR_ELEV_RV_SLICE_MULT = 2.6;
+const TR_ELEV_RV_W1 = Math.exp(-0.5 * (1.0 / 2.6) ** 2);
+const TR_ELEV_RV_W2 = Math.exp(-0.5 * (2.0 / 2.6) ** 2);
 const MR_ELEV_LA_MAX_DIST_SQ = 6.5 * 6.5;
-const TR_ELEV_RA_FADE_START_CM = 1.8;
-const TR_ELEV_RA_FADE_END_CM = 3.2;
-const TR_ELEV_RA_MAX_DIST_SQ = 5.6 * 5.6;
+const TR_ELEV_RA_FADE_START_CM = 2.4;
+const TR_ELEV_RA_FADE_END_CM = 4.2;
+const TR_ELEV_RA_MAX_DIST_SQ = 6.2 * 6.2;
 
 /** Module-scope scratch sample reused across all elevation queries (zero per-frame / per-call allocation). */
 const MR_ELEV_TMP: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
@@ -252,30 +265,44 @@ function integrateMrElevationSlice(
   const dz0 = hz - orig.z;
   const d2 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
   const isLa = bloodStructure === Structure.LaCavity;
+  const isCentralMr = Math.abs(flow.mrJetDirRad) < 0.18;
+  const lvMaxStep = isCentralMr ? MR_ELEV_CENTRAL_LV_MAX_STEP_CM : MR_ELEV_LV_MAX_STEP_CM;
+  const lvSliceMult = isCentralMr ? MR_ELEV_CENTRAL_LV_SLICE_MULT : MR_ELEV_LV_SLICE_MULT;
+  const lvW1 = isCentralMr ? MR_ELEV_CENTRAL_LV_W1 : MR_ELEV_LV_W1;
+  const lvW2 = isCentralMr ? MR_ELEV_CENTRAL_LV_W2 : MR_ELEV_LV_W2;
 
   let zScale = 1;
+  let distBlend = 0;
   if (isLa) {
     const dzAnn = hp.zAnn - hz;
-    if (hz > orig.z + 1.2 || dzAnn >= MR_ELEV_LA_FADE_END_CM || d2 > MR_ELEV_LA_MAX_DIST_SQ) return;
-    if (dzAnn > MR_ELEV_LA_FADE_START_CM) {
-      const u = (dzAnn - MR_ELEV_LA_FADE_START_CM) / (MR_ELEV_LA_FADE_END_CM - MR_ELEV_LA_FADE_START_CM);
+    const fadeStart = isCentralMr ? MR_ELEV_CENTRAL_LA_FADE_START_CM : MR_ELEV_LA_FADE_START_CM;
+    const fadeEnd = isCentralMr ? MR_ELEV_CENTRAL_LA_FADE_END_CM : MR_ELEV_LA_FADE_END_CM;
+    if (hz > orig.z + 1.2 || dzAnn >= fadeEnd || d2 > MR_ELEV_LA_MAX_DIST_SQ) return;
+    if (dzAnn > fadeStart) {
+      const u = (dzAnn - fadeStart) / (fadeEnd - fadeStart);
       zScale = 1 - u * u * (3 - 2 * u);
     }
+    // Keep proximal neck (dzAnn <= 1.0 cm) 100% sharp for VC & monotonic fanning while capturing
+    // far-field elevation breadth of central functional MR jets running parallel to canonical A4C.
+    if (isCentralMr && dzAnn > 1.0) {
+      const du = Math.min(1, (dzAnn - 1.0) / 0.65);
+      distBlend = du * du * (3 - 2 * du);
+    }
   } else {
-    const coarseBound = mrPisaRMax + MR_ELEV_LV_MAX_STEP_CM;
-    if (d2 > coarseBound * coarseBound || hz < orig.z - MR_ELEV_LV_MAX_STEP_CM) return;
+    const coarseBound = mrPisaRMax + lvMaxStep;
+    if (d2 > coarseBound * coarseBound || hz < orig.z - lvMaxStep) return;
   }
 
   const samActive = isLa && hp.valves.mitral.samBlend > 0;
   const rPocket = samActive ? 1.1 : 0.75;
   const rPocketSq = rPocket * rPocket;
   const zMinPocket = samActive ? Math.min(orig.z - 1.1, hp.zAnn - 0.35) : orig.z - 1.1;
-  const pocketReach = rPocket + MR_ELEV_LV_MAX_STEP_CM;
+  const pocketReach = rPocket + lvMaxStep;
   const nearPocketPisa =
     isLa &&
     hasMrOrifice &&
-    hz > orig.z - MR_ELEV_LV_MAX_STEP_CM &&
-    hz < orig.z + 1.1 + MR_ELEV_LV_MAX_STEP_CM &&
+    hz > orig.z - lvMaxStep &&
+    hz < orig.z + 1.1 + lvMaxStep &&
     dx0 * dx0 + dy0 * dy0 < pocketReach * pocketReach;
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
@@ -297,21 +324,25 @@ function integrateMrElevationSlice(
   let accDisp = accW * fs.dispersion;
   let accMix = accW * (fs.mixingWidthMps ?? 0);
   let accMaxSpeed = accW > 0 ? Math.sqrt(bestSpeedSq) : 0;
-  const w1 = (isLa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
-  const w1Bound = (isLa && !nearPocketPisa ? MR_ELEV_LA_W1 : MR_ELEV_LV_W1) * zScale;
+  const laW1 = MR_ELEV_LA_W1 + distBlend * (MR_ELEV_CENTRAL_LA_W1 - MR_ELEV_LA_W1);
+  const laW2 = MR_ELEV_LA_W2 + distBlend * (MR_ELEV_CENTRAL_LA_W2 - MR_ELEV_LA_W2);
+  const w1 = (isLa ? laW1 : lvW1) * zScale;
+  const w1Bound = (isLa && !nearPocketPisa ? laW1 : lvW1) * zScale;
   const maxV1 = w1Bound * mrV;
   if (w1Bound <= 0.01 || (plumeBlend <= 0 && maxV1 * maxV1 <= bestSpeedSq)) return;
 
   const sliceHalf = sliceHalfWidthCm(r);
-  const eStepLa = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalf);
-  const eStepLv = Math.min(MR_ELEV_LV_MAX_STEP_CM, MR_ELEV_LV_SLICE_MULT * sliceHalf);
+  const laMaxStep = MR_ELEV_MAX_STEP_CM + distBlend * (MR_ELEV_CENTRAL_LA_MAX_STEP_CM - MR_ELEV_MAX_STEP_CM);
+  const laSliceMult = MR_ELEV_SLICE_MULT + distBlend * (MR_ELEV_CENTRAL_LA_SLICE_MULT - MR_ELEV_SLICE_MULT);
+  const eStepLa = Math.min(laMaxStep, laSliceMult * sliceHalf);
+  const eStepLv = Math.min(lvMaxStep, lvSliceMult * sliceHalf);
   const eStep = !isLa || (nearPocketPisa && hz > orig.z) ? eStepLv : eStepLa;
   if (!isLa) {
     const tightBound = mrPisaRMax + eStep;
     if (d2 > tightBound * tightBound || hz < orig.z - eStep) return;
   }
-  const w2 = (isLa ? MR_ELEV_LA_W2 : MR_ELEV_LV_W2) * zScale;
-  const w2Bound = (isLa && !nearPocketPisa ? MR_ELEV_LA_W2 : MR_ELEV_LV_W2) * zScale;
+  const w2 = (isLa ? laW2 : lvW2) * zScale;
+  const w2Bound = (isLa && !nearPocketPisa ? laW2 : lvW2) * zScale;
   const pisaRMaxSq = mrPisaRMax * mrPisaRMax;
   const pisaK = mrQ / (200 * Math.PI);
   const tmp = MR_ELEV_TMP;
@@ -342,7 +373,7 @@ function integrateMrElevationSlice(
         // with the adjacent LvCavity PISA elevation shell so the hourglass never splits at the leaflet seam.
         if (inPocket && ez > orig.z) {
           isPocketPisa = true;
-          sampleW = (k === 0 ? MR_ELEV_LV_W1 : MR_ELEV_LV_W2) * zScale;
+          sampleW = (k === 0 ? lvW1 : lvW2) * zScale;
         }
         mask = inPocket ? FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA : FLOW_MASK_MR_JET;
       } else {
@@ -465,8 +496,8 @@ function integrateTrElevationSlice(
       zScale = 1 - u * u * (3 - 2 * u);
     }
   } else {
-    const coarseBound = trPisaRMax + MR_ELEV_MAX_STEP_CM;
-    if (d2 > coarseBound * coarseBound || hz < oz - 1.1 - MR_ELEV_MAX_STEP_CM) return;
+    const coarseBound = trPisaRMax + TR_ELEV_RV_MAX_STEP_CM;
+    if (d2 > coarseBound * coarseBound || hz < oz - 1.1 - TR_ELEV_RV_MAX_STEP_CM) return;
   }
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
@@ -492,7 +523,10 @@ function integrateTrElevationSlice(
   const maxV1 = w1 * trV;
   if (w1 <= 0.01 || (plumeBlend <= 0 && maxV1 * maxV1 <= bestSpeedSq)) return;
 
-  const eStep = Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfWidthCm(r));
+  const sliceHalfTr = sliceHalfWidthCm(r);
+  const eStep = isRa
+    ? Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfTr)
+    : Math.min(TR_ELEV_RV_MAX_STEP_CM, TR_ELEV_RV_SLICE_MULT * sliceHalfTr);
   const rPocket = Math.max(0.75, flow.tvR * 0.55);
   const rPocketSq = rPocket * rPocket;
   if (!isRa) {
