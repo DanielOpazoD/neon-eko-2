@@ -257,6 +257,21 @@ export function aorticPressureFraction(tables: BeatTables, t: number): number {
  * DIASTASIS_OPENING, floats at DIASTASIS_OPENING from peak early inflow until atrial contraction peaks, then closes with
  * the end of the A wave — or, without one, in the first SYSTOLIC_CLOSURE_S of systole.
  */
+/**
+ * Telediastolic mitral closing shelf ("B-bump" / B-notch) caused by markedly elevated LVEDP
+ * (> 20 mmHg) in severely dilated, severely reduced-EF ventricles with restrictive filling
+ * (`edv >= 190 mL`, `EF < 35 %`, `DT <= 165 ms`, sinus rhythm). Zero on all non-restrictive
+ * or preserved-EF hearts and zero at C-point closure (`u >= 0.94`).
+ */
+export function lvedpBBump(tables: BeatTables, u: number): number {
+  const tm = tables.timings;
+  if (!tm.hasAWave || !(u > 0.62) || !(u < 0.94)) return 0;
+  const ef = (tables.edvMl - tables.esvMl) / Math.max(1, tables.edvMl);
+  if (!(tables.edvMl >= 190) || !(ef < 0.35) || !(tm.eDecelS <= 0.165)) return 0;
+  const s = Math.sin((Math.PI * (u - 0.62)) / 0.32);
+  return 0.19 * s * s;
+}
+
 function inflowOpening(
   tables: BeatTables,
   p: number,
@@ -278,7 +293,9 @@ function inflowOpening(
     const tw = ((tc % tables.rrS) + tables.rrS) % tables.rrS;
     const u = (tw - tm.aStartS) / (tm.aEndS - tm.aStartS);
     if (afterE && u < 0.5) floor = DIASTASIS_OPENING;
-    else if (u >= 0.5 && u < 1) floor = DIASTASIS_OPENING * aWaveShape(u);
+    else if (u >= 0.5 && u < 1) {
+      floor = DIASTASIS_OPENING * aWaveShape(u) + (side === 'mitral' ? lvedpBBump(tables, u) : 0);
+    }
   } else if (afterE || tc < 0) floor = DIASTASIS_OPENING;
   else if (tc < SYSTOLIC_CLOSURE_S) floor = DIASTASIS_OPENING * (1 - tc / SYSTOLIC_CLOSURE_S);
   return Math.max(flow, floor);
