@@ -18,8 +18,12 @@ import { anchorsCached } from './anchors';
 import type { Vec3 } from '@/core/vec3';
 
 export const AORTIC_EXTENSION_WALL_CM = 0.2;
+/** Thinner arterial wall (cm) on the three proximal supra-aortic branches (BCA, LCCA, LSA). */
+export const AORTIC_BRANCH_WALL_CM = 0.13;
 /** 16 ascending and 32 arch segments and three proximal supra-aortic branches. */
 export const AORTIC_EXTENSION_SEGMENTS = 51;
+/** First segment index belonging to the three supra-aortic arch branches (16 ascending + 32 arch). */
+export const AORTIC_ARCH_SEGMENTS_END = 48;
 /** The first segments, the ascending aorta: the only ones the plane of the sinotubular junction bounds. */
 export const AORTIC_ASCENDING_SEGMENTS = 16;
 export interface AorticExtension {
@@ -88,13 +92,15 @@ export function classifyAorticExtension(
   )
     return false;
   const d = distance.distance;
-  if (d >= AORTIC_EXTENSION_WALL_CM) {
-    out.sdf = Math.min(out.sdf, d - AORTIC_EXTENSION_WALL_CM);
+  const wallCm =
+    distance.segment >= AORTIC_ARCH_SEGMENTS_END ? AORTIC_BRANCH_WALL_CM : AORTIC_EXTENSION_WALL_CM;
+  if (d >= wallCm) {
+    out.sdf = Math.min(out.sdf, d - wallCm);
     return false;
   }
   out.tissue = d < 0 ? Tissue.Blood : Tissue.VesselWall;
   out.structure = a.structures[distance.segment]!;
-  out.sdf = d < 0 ? d : -Math.min(d, AORTIC_EXTENSION_WALL_CM - d);
+  out.sdf = d < 0 ? d : -Math.min(d, wallCm - d);
   out.nx = distance.nx;
   out.ny = distance.ny;
   out.nz = distance.nz;

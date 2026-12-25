@@ -225,10 +225,14 @@ export function lvMyoGrainScale(myoIb: number): number {
 /** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
 export const HETERO_DB_CARDIAC_FIBROUS = 12;
 export const FIBROUS_CENTRE_DB = -2;
-// Amplitude factors before the PSF. The thin right walls have a diffuse tissue
-// return even where a grazing beam loses the coherent endocardial reflection.
+// Amplitude factors before the PSF. The thin right ventricular free wall runs through myocardial
+// fibre anisotropy (`myoHelixGain`) and keeps diffuse return at grazing incidence; the thin right
+// atrial wall bypasses `myoHelixGain` (like LA wall) so it uses moderate normal-incidence gain
+// (preventing a bright porcelain RA ring in subcostal-4C) plus grazing continuity in apical views.
 export const RIGHT_WALL_DIFFUSE = 1.5;
-export const RIGHT_WALL_OBLIQUE = 0.85;
+export const RIGHT_WALL_OBLIQUE = 1.05;
+export const RA_WALL_NORMAL_GAIN = 0.95;
+export const RA_WALL_OBLIQUE = 2.3;
 // Collagenous left atrial free wall retains mild diffuse return at grazing incidence on the central imaging
 // plane (e.g. A2C inferior/anterior LA walls in end-systole), with zero boost at normal incidence (PLAX)
 // and zero side-plane blood-cavity bleed into the adjacent LAA.
@@ -244,6 +248,44 @@ export const LEAFLET_DIFFUSE_FLOOR = 0.48;
 // Layered fibrous pericardial sac & hemidiaphragm lose diffuse backscatter when grazed parallel to the beam
 // (apical lateral walls, PSAX 3/9 o'clock, subcostal oblique sac) while keeping perpendicular posterior pericardium crisp.
 export const PERI_DIFFUSE_FLOOR = 0.3;
+// Regional pericardial reflection attenuation on dry hearts under longitudinal/apical insonation:
+// transverse views (PLAX/PSAX, |dhz| <= 0.60) stay exact 1.0 so posterior pericardium & LA-wall CVIB
+// are bit-identical, while longitudinal apical beams (|dhz| >= 0.85) smoothly soften the thin apical
+// epicardial fusion cap (`mz in [0.62*L, 0.86*L]`) and deep retro-atrial roof (`mz in [-2.4, -3.4]`,
+// leaving shadowed lateral/inferior LA walls at `mz >= -2.4` intact).
+// Smoothly restores to 1.0 whenever a pericardial effusion is present (`effusionCm > 0.15`). Mirrored in GLSL.
+export const PERI_APEX_GAIN = 0.28;
+export const PERI_ATRIAL_GAIN = 0.62;
+export function pericardiumRegionalGain(
+  mz: number,
+  lengthNowCm: number,
+  effusionCm: number,
+  longAxisCos: number,
+): number {
+  const a = Math.abs(longAxisCos);
+  if (!(a > 0.6)) return 1;
+  const uBeam = Math.min(1, (a - 0.6) / 0.25);
+  const beamW = uBeam * uBeam * (3 - 2 * uBeam);
+  const L = Math.max(4, lengthNowCm);
+  const uApex = Math.max(0, Math.min(1, (mz - 0.62 * L) / (0.24 * L)));
+  const sApex = uApex * uApex * (3 - 2 * uApex);
+  const uAtr = Math.max(0, Math.min(1, (-2.4 - mz) / 1.0));
+  const sAtr = uAtr * uAtr * (3 - 2 * uAtr);
+  const dry = (1 - (1 - PERI_APEX_GAIN) * sApex) * (1 - (1 - PERI_ATRIAL_GAIN) * sAtr);
+  const uEff = Math.max(0, Math.min(1, (effusionCm - 0.15) / 0.35));
+  const effKeep = uEff * uEff * (3 - 2 * uEff);
+  const target = dry + (1 - dry) * effKeep;
+  return 1 + (target - 1) * beamW;
+}
+// Extracardiac great-vessel walls (aortic arch, ascending aorta, pulmonary artery/RPA, SVC) and thin
+// supra-aortic arch branches have softer adventitial specular/diffuse return than the fibrous aortic root,
+// avoiding vector-CAD bullseye rings in suprasternal arch and SVC glare behind the RA in subcostal-4C.
+export const GREAT_VESSEL_DIFFUSE_SCALE = 0.78;
+export const GREAT_VESSEL_SPECULAR_SCALE = 0.4;
+export const ARCH_BRANCH_DIFFUSE_SCALE = 0.44;
+export const ARCH_BRANCH_SPECULAR_SCALE = 0.16;
+// Superior mediastinum fibrofatty tissue around the aortic arch lacks flat pectoral fascia striping.
+export const SUP_MEDIAST_FASCIA_SCALE = 0.45;
 // Extracardiac fibromuscular hemidiaphragm (tendon + striated muscle against liver/fat) has softer backscatter and
 // specular reflection than the dense cardiac fibrous annulus or lung pleura, preventing bright left-flank PSAX sticks.
 export const DIAPHRAGM_DIFFUSE_SCALE = 0.52;
@@ -388,6 +430,20 @@ export const PLEURA_AMP = 0.4;
 export const PLEURA_LINE_FREQ = 0.8;
 export const PLEURA_DEPTH_FREQ = 3;
 export const PLEURA_Z = 1;
+/**
+ * Deep retro-cardiac trans-myocardial phase aberration taper for the pleural specular line:
+ * exact 1.0 for superficial anterior lung (2–8 cm) and PLAX posterior lung behind LVPW (8.5–11.0 cm),
+ * smoothly attenuating deep retro-atrial lung behind the LA floor in apical views (12–15.5 cm) so it
+ * never burns a bright white boomerang upward into the LA wall via the axial PSF. Mirrored in GLSL.
+ */
+export const PLEURA_FAR_START_CM = 13.4;
+export const PLEURA_FAR_SPAN_CM = 2.0;
+export const PLEURA_FAR_FLOOR = 0.56;
+export function pleuraFarAberration(rCm: number): number {
+  if (!(rCm > PLEURA_FAR_START_CM)) return 1;
+  const u = Math.min(1, (rCm - PLEURA_FAR_START_CM) / PLEURA_FAR_SPAN_CM);
+  return 1 - (1 - PLEURA_FAR_FLOOR) * u * u * (3 - 2 * u);
+}
 
 /** Blood backscatter with harmonic imaging (fundamental suppressed). */
 export const BLOOD_HARMONIC_SIGMA = 0.6;
@@ -1313,11 +1369,20 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
+  RA_WALL_NORMAL_GAIN,
+  RA_WALL_OBLIQUE,
   LA_WALL_OBLIQUE,
   IAS_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   PERI_DIFFUSE_FLOOR,
+  PERI_APEX_GAIN,
+  PERI_ATRIAL_GAIN,
+  GREAT_VESSEL_DIFFUSE_SCALE,
+  GREAT_VESSEL_SPECULAR_SCALE,
+  ARCH_BRANCH_DIFFUSE_SCALE,
+  ARCH_BRANCH_SPECULAR_SCALE,
+  SUP_MEDIAST_FASCIA_SCALE,
   DIAPHRAGM_DIFFUSE_SCALE,
   DIAPHRAGM_SPECULAR,
   CHORD_DIFFUSE_FLOOR,
@@ -1365,6 +1430,9 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   PLEURA_LINE_FREQ,
   PLEURA_DEPTH_FREQ,
   PLEURA_Z,
+  PLEURA_FAR_START_CM,
+  PLEURA_FAR_SPAN_CM,
+  PLEURA_FAR_FLOOR,
   BLOOD_HARMONIC_SIGMA,
   SEC_GAIN,
   SEC_FREQ,

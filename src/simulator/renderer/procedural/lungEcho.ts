@@ -13,6 +13,7 @@ import {
   PLEURA_LINE_FREQ,
   PLEURA_SLOPE_WINDOW_CM,
   PLEURA_Z,
+  pleuraFarAberration,
   pleuralCoherence,
   pleuralIncidenceCos,
   pleuralReverberation,
@@ -54,7 +55,8 @@ function pleuraAmplitude(
     (PLEURA_BASE +
       PLEURA_AMP *
         latticeNoise3(li * PLEURA_LINE_FREQ, r * PLEURA_DEPTH_FREQ, PLEURA_Z, ctx.latA)) *
-    (PLEURA_DIFFUSE_FLOOR + (1 - PLEURA_DIFFUSE_FLOOR) * coherence)
+    (PLEURA_DIFFUSE_FLOOR + (1 - PLEURA_DIFFUSE_FLOOR) * coherence) *
+    pleuraFarAberration(r)
   );
 }
 

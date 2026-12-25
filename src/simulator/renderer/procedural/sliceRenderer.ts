@@ -95,11 +95,19 @@ import {
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
+  RA_WALL_NORMAL_GAIN,
+  RA_WALL_OBLIQUE,
   LA_WALL_OBLIQUE,
   IAS_WALL_OBLIQUE,
   CT_SEPTAL_DIFFUSE_GAIN,
   LEAFLET_DIFFUSE_FLOOR,
   PERI_DIFFUSE_FLOOR,
+  pericardiumRegionalGain,
+  GREAT_VESSEL_DIFFUSE_SCALE,
+  GREAT_VESSEL_SPECULAR_SCALE,
+  ARCH_BRANCH_DIFFUSE_SCALE,
+  ARCH_BRANCH_SPECULAR_SCALE,
+  SUP_MEDIAST_FASCIA_SCALE,
   DIAPHRAGM_DIFFUSE_SCALE,
   DIAPHRAGM_SPECULAR,
   CHORD_DIFFUSE_FLOOR,
@@ -813,9 +821,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
       }
       const vascular = tissue === Tissue.VesselWall && s.structure !== Structure.AorticRoot;
       const connective = inHeart && (tissue === Tissue.Valve || vascular || tissue === Tissue.Fibrous);
-      const rightWall = s.structure === Structure.RvWall || s.structure === Structure.RaWall;
+      const rvWall = s.structure === Structure.RvWall;
       const annulus = s.structure === Structure.MitralAnnulus;
-      if (inHeart && (rightWall || tissue === Tissue.Valve || annulus)) {
+      if (inHeart && (rvWall || tissue === Tissue.Valve || annulus)) {
         let incidence = nd * nd;
         if (s.structure === Structure.MitralPosterior) {
           incidence += mitralInsertionShare(s.mz) * softMitral * (1 - incidence);
@@ -837,7 +845,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             : 0;
         const tvGrazing = s.structure === Structure.TricuspidValve ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
         const pvGrazing = s.structure === Structure.PulmonaryValve ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
-        sigma *= rightWall
+        sigma *= rvWall
           ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
           : LEAFLET_DIFFUSE_FLOOR +
             (1 - LEAFLET_DIFFUSE_FLOOR) * incidence +
@@ -851,7 +859,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
           reflection += softMitral * (MITRAL_ANNULUS_BLOOD_SPECULAR - reflection);
         }
       }
-      if (inHeart && s.structure === Structure.LaWall) {
+      if (inHeart && s.structure === Structure.RaWall) {
+        const grazing = Math.max(0, 1 - nd * nd);
+        sigma *= RA_WALL_NORMAL_GAIN + RA_WALL_OBLIQUE * grazing;
+      } else if (inHeart && s.structure === Structure.LaWall) {
         const grazing = Math.max(0, 1 - nd * nd);
         const ctSeptal = s.ctSeptalWeight ? CT_SEPTAL_DIFFUSE_GAIN * s.ctSeptalWeight : 0;
         const boost = Math.max(LA_WALL_OBLIQUE, ctSeptal);
@@ -860,8 +871,28 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const grazing = Math.max(0, 1 - nd * nd);
         sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
       }
+      if (inHeart && vascular) {
+        if (
+          s.structure === Structure.BrachiocephalicArtery ||
+          s.structure === Structure.LeftCommonCarotid ||
+          s.structure === Structure.LeftSubclavian
+        ) {
+          sigma *= ARCH_BRANCH_DIFFUSE_SCALE;
+          reflection *= ARCH_BRANCH_SPECULAR_SCALE;
+        } else if (
+          s.structure === Structure.AorticArch ||
+          s.structure === Structure.AscendingAorta ||
+          s.structure === Structure.PulmonaryArtery ||
+          s.structure === Structure.Svc
+        ) {
+          sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
+          reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        }
+      }
       if (tissue === Tissue.Pericardium) {
-        sigma *= PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * (nd * nd);
+        const periReg = pericardiumRegionalGain(s.mz, scene.heartPose.lengthNow, scene.heartPose.effusion, dhz);
+        sigma *= (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * (nd * nd)) * periReg;
+        reflection *= periReg;
       } else if (!inHeart && s.structure === Structure.Diaphragm) {
         sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * (nd * nd));
         reflection = DIAPHRAGM_SPECULAR;
@@ -939,7 +970,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
             s.mz * FASCIA_DEPTH_SCALE * FAT_FASCIA_FREQ + FAT_FZ,
             latA,
           );
-          diffuseExtraDb += (fascia - 0.5) * (tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
+          const fasciaScale = s.structure === Structure.SuperiorMediastinum ? SUP_MEDIAST_FASCIA_SCALE : 1;
+          diffuseExtraDb += (fascia - 0.5) * fasciaScale * (tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
@@ -1431,9 +1463,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // The PLAX root caliper locates lumen edges by displayed brightness within AorticRoot.
       const vascular = q.tissue === Tissue.VesselWall && q.structure !== Structure.AorticRoot;
       const connective = cardiacB && (q.tissue === Tissue.Valve || vascular || q.tissue === Tissue.Fibrous);
-      const rightWall = q.structure === Structure.RvWall || q.structure === Structure.RaWall;
+      const rvWall = q.structure === Structure.RvWall;
       const annulus = q.structure === Structure.MitralAnnulus;
-      if (cardiacB && (rightWall || q.tissue === Tissue.Valve || annulus)) {
+      if (cardiacB && (rvWall || q.tissue === Tissue.Valve || annulus)) {
         let incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         if (q.structure === Structure.MitralPosterior) {
           incidence += mitralInsertionShare(q.mz) * softMitral * (1 - incidence);
@@ -1458,7 +1490,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           centralPlane && q.structure === Structure.TricuspidValve ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
         const pvGrazing =
           centralPlane && q.structure === Structure.PulmonaryValve ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0;
-        sigma *= rightWall
+        sigma *= rvWall
           ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
           : LEAFLET_DIFFUSE_FLOOR +
             (1 - LEAFLET_DIFFUSE_FLOOR) * incidence +
@@ -1472,7 +1504,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
           reflection += softMitral * (MITRAL_ANNULUS_BLOOD_SPECULAR - reflection);
         }
       }
-      if (cardiacB && q.structure === Structure.LaWall) {
+      if (cardiacB && q.structure === Structure.RaWall) {
+        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        const grazing = Math.max(0, 1 - incidence);
+        sigma *= RA_WALL_NORMAL_GAIN + RA_WALL_OBLIQUE * grazing;
+      } else if (cardiacB && q.structure === Structure.LaWall) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         const grazing = Math.max(0, 1 - incidence);
         const laOblique = centralPlane ? LA_WALL_OBLIQUE : 0;
@@ -1484,9 +1520,29 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const grazing = Math.max(0, 1 - incidence);
         if (centralPlane) sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
       }
+      if (cardiacB && vascular) {
+        if (
+          q.structure === Structure.BrachiocephalicArtery ||
+          q.structure === Structure.LeftCommonCarotid ||
+          q.structure === Structure.LeftSubclavian
+        ) {
+          sigma *= ARCH_BRANCH_DIFFUSE_SCALE;
+          reflection *= ARCH_BRANCH_SPECULAR_SCALE;
+        } else if (
+          q.structure === Structure.AorticArch ||
+          q.structure === Structure.AscendingAorta ||
+          q.structure === Structure.PulmonaryArtery ||
+          q.structure === Structure.Svc
+        ) {
+          sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
+          reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        }
+      }
       if (q.tissue === Tissue.Pericardium) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-        sigma *= PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * incidence;
+        const periReg = pericardiumRegionalGain(q.mz, ctx.scene.heartPose.lengthNow, ctx.scene.heartPose.effusion, dhz);
+        sigma *= (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * incidence) * periReg;
+        reflection *= periReg;
       } else if (!inH && q.structure === Structure.Diaphragm) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * incidence);
@@ -1568,7 +1624,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
             q.mz * FASCIA_DEPTH_SCALE * FAT_FASCIA_FREQ + FAT_FZ,
             latA,
           );
-          diffuseExtraDb += (fascia - 0.5) * (q.tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
+          const fasciaScale = q.structure === Structure.SuperiorMediastinum ? SUP_MEDIAST_FASCIA_SCALE : 1;
+          diffuseExtraDb += (fascia - 0.5) * fasciaScale * (q.tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);

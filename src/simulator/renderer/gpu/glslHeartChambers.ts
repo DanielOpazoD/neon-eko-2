@@ -1,7 +1,9 @@
 import {
-  AORTIC_EXTENSION_WALL_CM,
+  AORTIC_ARCH_SEGMENTS_END,
   AORTIC_ASCENDING_SEGMENTS,
+  AORTIC_BRANCH_WALL_CM,
   AORTIC_EXTENSION_SEGMENTS,
+  AORTIC_EXTENSION_WALL_CM,
 } from '@/simulator/anatomy/aorticExtension';
 import { VASCULAR_JOIN_EPS_CM } from '@/simulator/anatomy/vascularTube';
 import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
@@ -320,7 +322,9 @@ vec3 rvCrescent(vec3 p, float az) {
 const float AO_JOIN_EPS = ${VASCULAR_JOIN_EPS_CM.toFixed(8)};
 const int AO_SEGMENTS = ${AORTIC_EXTENSION_SEGMENTS};
 const int AO_ASCENDING = ${AORTIC_ASCENDING_SEGMENTS};
+const int AO_ARCH_END = ${AORTIC_ARCH_SEGMENTS_END};
 const float AO_WALL = ${AORTIC_EXTENSION_WALL_CM.toFixed(8)};
+const float AO_BRANCH_WALL = ${AORTIC_BRANCH_WALL_CM.toFixed(8)};
 const float AO_ROOT_END = ${ROOT_TUBE_END_T.toFixed(8)};
 bool classifyAorticExtension(vec3 p, inout Sample s) {
   vec3 start = vec3(P(AO_JOIN_BASE), P(AO_JOIN_BASE+1), P(AO_JOIN_BASE+2));
@@ -347,9 +351,10 @@ bool classifyAorticExtension(vec3 p, inout Sample s) {
     normal=(radial>0.0 ? r/radial : vec3(0.0))-taper*delta;
   }
   if (segment < AO_ASCENDING && dot(p-start, axis) < -AO_JOIN_EPS) return false;
-  if (best>=AO_WALL) { s.sdf=min(s.sdf,best-AO_WALL); return false; }
+  float wallCm = segment >= AO_ARCH_END ? AO_BRANCH_WALL : AO_WALL;
+  if (best>=wallCm) { s.sdf=min(s.sdf,best-wallCm); return false; }
   float n=length(normal);
-  setSample(s, best<0.0 ? T_BLOOD : T_VESSEL, best<0.0 ? best : -min(best,AO_WALL-best), n>0.0 ? normal/n : vec3(0.0), p, 0.0, int(P(AO_IDS_BASE+segment)));
+  setSample(s, best<0.0 ? T_BLOOD : T_VESSEL, best<0.0 ? best : -min(best,wallCm-best), n>0.0 ? normal/n : vec3(0.0), p, 0.0, int(P(AO_IDS_BASE+segment)));
   return true;
 }
 const float PA_WALL_CM = ${PA_WALL_CM.toFixed(8)};

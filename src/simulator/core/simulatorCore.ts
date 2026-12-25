@@ -360,6 +360,7 @@ export class SimulatorCore {
     }
     const key = patientKey(input.patient);
     if (key !== this.patientKey) {
+      const postureChanged = input.patient.position !== this.input.patient.position;
       const models = buildCaseModels(this.caseDef, input.patient);
       this.thorax = models.thorax;
       this.heart = models.heart;
@@ -382,6 +383,23 @@ export class SimulatorCore {
       }
       this.flow = this.buildFlow();
       this.atlas.invalidate();
+      if (postureChanged) {
+        // Switching physical patient posture (e.g. left-lateral <-> subcostal-supine) invalidates
+        // prior-window cine frames so scrubbing Subcostal-IVC/4C never resurrects stale apical/PLAX frames,
+        // while keeping expiration + inspiratory sniff frames intact within subcostal-supine.
+        this.cine.clear();
+        this.displayedFrame = undefined;
+        this.lastAnalysis = null;
+        this.tutorAnalysis = null;
+        this.beatAnalyses = [];
+        this.analysisKey = '';
+        this.analysisPoseKey = '';
+        this.analysisFresh = true;
+        this.analysisSettling = false;
+        this.analysisCounter = 0;
+        this.prevPersistenceKey = '';
+        this.prevArtifactKey = '';
+      }
       this.patientKey = key;
       this.modelVersion++;
     }
