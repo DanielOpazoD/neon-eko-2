@@ -52,6 +52,8 @@ export interface HeartModel {
   raBodyScale?: number;
   /** Signed hemodynamic bowing baseline of the interatrial septum (cm; + toward RA, − leftward into LA). */
   iasBowBiasCm?: number;
+  /** Coronary sinus lumen radius (cm), dynamically engorged with elevated RAP (Rodero CT keeps CS_RADIUS_CM). */
+  csRadiusCm?: number;
   /** Calibrated atrial profile used internally to fit the Rodero label volume and its motion. */
   atrialVolumeReference?: boolean;
   physiology: PhysiologyConfig;

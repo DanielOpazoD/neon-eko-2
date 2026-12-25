@@ -517,7 +517,7 @@ float laPosteriorY(float x, float z, vec3 la, float rx, float ry, float cz, floa
 }
 // decision 330: lowest y of the sinus's axis at (x, z) that keeps its wall in front of the posterior wall plane
 float csWallFloor(float x, float z) {
-  return (LA_PD - CS_RADIUS_CM - CS_WALL_CM - x * LA_PNX - z * LA_PNZ) / LA_PNY;
+  return (LA_PD - CS_R - CS_WALL_CM - x * LA_PNX - z * LA_PNZ) / LA_PNY;
 }
 float coronarySinusDistance(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float zAnn, float laCav) {
   // in the groove, under the body's full posterior surface (decision 330)
@@ -526,12 +526,15 @@ float coronarySinusDistance(vec3 p, vec3 la, vec3 lr, float bo, float czL, float
   float x0 = IAS_X + CS_CRUX_FROM_IAS_CM;
   float x1 = min(CS_LATERAL_X_CM, la.x + 0.85 * rx);
   float xc = min(x1, max(x0, p.x));
+  float csOstR = CS_OSTIUM_RADIUS_CM * (CS_R / CS_RADIUS_CM);
+  float grooveOff = LA_WALL_CM + CS_WALL_CM + CS_R;
+  float annulusOff = 0.15 + CS_WALL_CM + CS_R;
   // under the atrium's floor at the back and in front of the posterior wall plane (decision 330)
-  float yc = max(min(laPosteriorY(max(xc, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - CS_GROOVE_OFFSET_CM, MVL_CY - sqrt(max(0.0, MVL_R * MVL_R - (xc - MVL_CX) * (xc - MVL_CX))) - CS_ANNULUS_OFFSET_CM), csWallFloor(xc, zs));
-  float body = length(vec3(p.x - xc, p.y - yc, p.z - zs)) - CS_RADIUS_CM;
-  vec3 a = vec3(x0, max(laPosteriorY(max(x0, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - CS_GROOVE_OFFSET_CM, csWallFloor(x0, zs)), zs);
+  float yc = max(min(laPosteriorY(max(xc, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - grooveOff, MVL_CY - sqrt(max(0.0, MVL_R * MVL_R - (xc - MVL_CX) * (xc - MVL_CX))) - annulusOff), csWallFloor(xc, zs));
+  float body = length(vec3(p.x - xc, p.y - yc, p.z - zs)) - CS_R;
+  vec3 a = vec3(x0, max(laPosteriorY(max(x0, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - grooveOff, csWallFloor(x0, zs)), zs);
   vec3 b = vec3(IAS_X - CS_OSTIUM_FROM_IAS_CM, CS_OSTIUM_Y_CM, zAnn - CS_OSTIUM_ABOVE_ANNULUS_CM);
-  float ostium = sdRoundCone(p, a, b, CS_RADIUS_CM, CS_OSTIUM_RADIUS_CM);
+  float ostium = sdRoundCone(p, a, b, CS_R, csOstR);
   return max(min(body, ostium), LA_WALL_CM + CS_WALL_CM - laCav);
 }
 vec3 coronarySinusNormal(vec3 p, vec3 la, vec3 lr, float czL, float rzL, float zAnn) {
@@ -540,15 +543,53 @@ vec3 coronarySinusNormal(vec3 p, vec3 la, vec3 lr, float czL, float rzL, float z
   float x0 = IAS_X + CS_CRUX_FROM_IAS_CM;
   float x1 = min(CS_LATERAL_X_CM, la.x + 0.85 * rx);
   float xc = min(x1, max(x0, p.x));
-  float yc = max(min(laPosteriorY(max(xc, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - CS_GROOVE_OFFSET_CM, MVL_CY - sqrt(max(0.0, MVL_R * MVL_R - (xc - MVL_CX) * (xc - MVL_CX))) - CS_ANNULUS_OFFSET_CM), csWallFloor(xc, zs));
-  float body = length(vec3(p.x - xc, p.y - yc, p.z - zs)) - CS_RADIUS_CM;
-  vec3 a = vec3(x0, max(laPosteriorY(max(x0, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - CS_GROOVE_OFFSET_CM, csWallFloor(x0, zs)), zs);
+  float csOstR = CS_OSTIUM_RADIUS_CM * (CS_R / CS_RADIUS_CM);
+  float grooveOff = LA_WALL_CM + CS_WALL_CM + CS_R;
+  float annulusOff = 0.15 + CS_WALL_CM + CS_R;
+  float yc = max(min(laPosteriorY(max(xc, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - grooveOff, MVL_CY - sqrt(max(0.0, MVL_R * MVL_R - (xc - MVL_CX) * (xc - MVL_CX))) - annulusOff), csWallFloor(xc, zs));
+  float body = length(vec3(p.x - xc, p.y - yc, p.z - zs)) - CS_R;
+  vec3 a = vec3(x0, max(laPosteriorY(max(x0, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - grooveOff, csWallFloor(x0, zs)), zs);
   vec3 b = vec3(IAS_X - CS_OSTIUM_FROM_IAS_CM, CS_OSTIUM_Y_CM, zAnn - CS_OSTIUM_ABOVE_ANNULUS_CM);
-  float ostium = sdRoundCone(p, a, b, CS_RADIUS_CM, CS_OSTIUM_RADIUS_CM);
+  float ostium = sdRoundCone(p, a, b, CS_R, csOstR);
   if (body <= ostium) {
     vec3 nb = vec3(p.x - xc, p.y - yc, p.z - zs);
     return dot(nb, nb) > 1e-10 ? nb : vec3(0.0, -1.0, 0.0);
   }
   return capsuleNormal(p, a, b, vec3(0.0, -1.0, 0.0));
+}
+float eustachianValveDistance(vec3 p, out vec3 nOut, out float membraneCm) {
+  nOut = vec3(0.0, 1.0, 0.0);
+  membraneCm = 0.0;
+  vec3 ivcA = vec3(IVC_AX, IVC_AY, IVC_AZ);
+  vec3 d0 = p - ivcA;
+  if (dot(d0, d0) > 5.0) return 1e3;
+  vec3 iVec = vec3(IVC_BX, IVC_BY, IVC_BZ) - ivcA;
+  float iLen = length(iVec);
+  vec3 iDir = iLen > 0.0 ? iVec / iLen : vec3(0.0, -1.0, 0.0);
+  vec3 pn = vec3(LA_PNX, LA_PNY, LA_PNZ);
+  float antDot = -dot(pn, iDir);
+  vec3 apRaw = -pn - antDot * iDir;
+  float apLen = length(apRaw);
+  vec3 ap = apLen > 0.0 ? apRaw / apLen : vec3(0.0, 0.0, 1.0);
+  vec3 lat = cross(iDir, ap);
+  vec3 e0 = ivcA + ap * (IVC_R * 0.96);
+  vec3 uRaw = -0.82 * iDir - 0.57 * ap;
+  float uLen = length(uRaw);
+  vec3 uAx = uLen > 0.0 ? uRaw / uLen : -iDir;
+  vec3 nrm = cross(lat, uAx);
+  vec3 dp = p - e0;
+  float wAxis = dot(dp, uAx);
+  float wNorm = dot(dp, nrm);
+  float wLat = dot(dp, lat);
+  float lenE = 0.72;
+  float tAlong = clamp(wAxis / lenE, 0.0, 1.0);
+  float dEnd = wAxis < 0.0 ? -wAxis : max(0.0, wAxis - lenE);
+  float arch = 0.08 * sin(3.141592653589793 * tAlong);
+  float halfSpan = 0.52 * IVC_R * sqrt(max(0.15, 1.0 - 0.55 * tAlong));
+  float dLat = max(0.0, abs(wLat) - halfSpan);
+  float halfThick = 0.048 - 0.018 * tAlong;
+  nOut = nrm;
+  membraneCm = 2.0 * halfThick;
+  return length(vec3(wNorm - arch, dLat, dEnd)) - halfThick;
 }
 `;

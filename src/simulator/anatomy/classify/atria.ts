@@ -72,6 +72,8 @@ import {
   classifyAtrialVessels,
   coronarySinusDistance,
   CS_WALL_CM,
+  EUST_VALVE_OUT,
+  eustachianValveDistance,
   FOSSA_REACH,
   ivcDistance,
   LA_ROOT_GAP_CM,
@@ -819,6 +821,14 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
   const dRaWithRaa = m.atrialVolumeReference ? dR : smin(dR, dRaa, 0.22);
   if ((dR < 0 || (!m.atrialVolumeReference && dRaWithRaa < 0 && dRaa >= 0 && c.laCav > raLaMin)) && !inSeptum) {
+    if (!m.atrialVolumeReference) {
+      const dEust = eustachianValveDistance(A, A.ivcR * (1 - hp.ivcCollapse), x, y, z);
+      if (dEust < 0) {
+        setSample(out, Tissue.Valve, dEust, EUST_VALVE_OUT[0]!, EUST_VALVE_OUT[1]!, EUST_VALVE_OUT[2]!, x, y, z, 0, Structure.RaWall);
+        out.membraneCm = EUST_VALVE_OUT[3]!;
+        return true;
+      }
+    }
     setSample(
       out,
       Tissue.Blood,

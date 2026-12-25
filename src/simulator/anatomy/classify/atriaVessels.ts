@@ -246,7 +246,8 @@ export function atrialPoseCache(
   czL: number,
   rzL: number,
 ): void {
-  if (c.atrialHp === c.hp && c.atrialA === c.A) return;
+  const csR = csRadiusForHeart(c.m);
+  if (c.atrialHp === c.hp && c.atrialA === c.A && c.csGeo[14] === csR) return;
   c.atrialHp = c.hp;
   c.atrialA = c.A;
   const wall = laWallOf(c.A);
@@ -257,6 +258,7 @@ export function atrialPoseCache(
   }
   const zAnn = c.hp.zAnn;
   const mv = c.hp.valves.mitral;
+  const grooveOff = LA_WALL_CM + CS_WALL_CM + csR;
   // the sinus lies in the groove, under the body's full posterior surface, whatever the radial scale (decision 330)
   const rx = lr.x,
     ry = lr.y;
@@ -273,8 +275,8 @@ export function atrialPoseCache(
   g[7] = Math.max(
     laPosteriorY(Math.max(x0, la.x), zs, la, rx, ry, czL, rzL) -
       LA_POSTERIOR_FLOOR_DROP_CM -
-      CS_GROOVE_OFFSET_CM,
-    csWallFloor(c, x0, zs),
+      grooveOff,
+    csWallFloor(c, x0, zs, csR),
   );
   g[8] = c.A.iasX - CS_OSTIUM_FROM_IAS_CM;
   g[9] = CS_OSTIUM_Y_CM;
@@ -282,6 +284,7 @@ export function atrialPoseCache(
   g[11] = mv.cx;
   g[12] = mv.cy;
   g[13] = mv.R;
+  g[14] = csR;
 }
 
 /**
@@ -295,6 +298,26 @@ export const CS_OSTIUM_Y_CM = -1.2;
 export const CS_OSTIUM_ABOVE_ANNULUS_CM = 0.4;
 export const CS_RADIUS_CM = 0.33;
 export const CS_OSTIUM_RADIUS_CM = 0.5;
+/** Maximum coronary sinus dilation increment (cm) at severely elevated RAP (≥ 16 mmHg). */
+export const CS_RAP_DILATION_MAX_CM = 0.16;
+
+/**
+ * Coronary sinus lumen radius (cm) scaled physiologically with right atrial pressure (RAP):
+ * holds exact `CS_RADIUS_CM` (6.6 mm diameter) at normal RAP (<= 5 mmHg) and engorges smoothly
+ * to ~9.5–9.8 mm diameter in severe PH / tamponade (RAP 15–16 mmHg).
+ */
+export function csRadiusFromRap(rapMmHg: number): number {
+  if (!Number.isFinite(rapMmHg)) return CS_RADIUS_CM;
+  const u = Math.max(0, Math.min(1, (rapMmHg - 5) / 11));
+  return CS_RADIUS_CM + CS_RAP_DILATION_MAX_CM * u;
+}
+
+/** Active coronary sinus radius (cm) for a heart model (Rodero CT reference always holds `CS_RADIUS_CM`). */
+export function csRadiusForHeart(m: { atrialVolumeReference?: boolean; csRadiusCm?: number }): number {
+  if (m.atrialVolumeReference) return CS_RADIUS_CM;
+  const r = m.csRadiusCm;
+  return r !== undefined && Number.isFinite(r) && r > 0 ? r : CS_RADIUS_CM;
+}
 
 /**
  * Above the annulus the left atrium comes up to the root's outer wall less its own wall and this gap (cm), within
@@ -313,9 +336,9 @@ export const CS_GROOVE_OFFSET_CM = LA_WALL_CM + CS_WALL_CM + CS_RADIUS_CM;
 export const CS_ANNULUS_OFFSET_CM = 0.15 + CS_WALL_CM + CS_RADIUS_CM;
 
 /** Lowest y the sinus's axis may take at (x, z) to stay its wall in front of the posterior wall plane (decision 330). */
-function csWallFloor(c: ClassifyCtx, x: number, z: number): number {
+function csWallFloor(c: ClassifyCtx, x: number, z: number, csR = CS_RADIUS_CM): number {
   const n = c.A.laPostN;
-  return (c.A.laPostD - CS_RADIUS_CM - CS_WALL_CM - x * n.x - z * n.z) / n.y;
+  return (c.A.laPostD - csR - CS_WALL_CM - x * n.x - z * n.z) / n.y;
 }
 
 /** Posterior surface (y) of the left atrial cavity at (x, z), the flattened ellipsoid of `leftAtrialFreeSdf`. */
@@ -343,11 +366,15 @@ export function coronarySinusDistance(c: ClassifyCtx, x: number, y: number, z: n
   const zs = g[0]!,
     x0 = g[1]!,
     x1 = g[2]!;
-  // the lumen lies within 0.5 cm of zs (the ostium's funnel reaches zs + 0.6) and between the ostium and the lateral end
+  const csR = csRadiusForHeart(c.m);
+  const csOstR = CS_OSTIUM_RADIUS_CM * (csR / CS_RADIUS_CM);
+  const grooveOff = LA_WALL_CM + CS_WALL_CM + csR;
+  const annulusOff = 0.15 + CS_WALL_CM + csR;
+  // the lumen lies within max(csR, csOstR) + 0.1 cm of zs + 0.05 and between the ostium and the lateral end
   const far = Math.max(
-    Math.abs(z - zs - 0.05) - 0.65,
-    g[8]! - CS_OSTIUM_RADIUS_CM - x,
-    x - x1 - CS_RADIUS_CM,
+    Math.abs(z - zs - 0.05) - (Math.max(csR, csOstR) + 0.1),
+    g[8]! - csOstR - x,
+    x - x1 - csR,
   );
   // a lower bound is enough where it already decides every use: the wall and lumen tests, and the sac's minimum
   if (far > 0.3 && far - CS_WALL_CM >= c.laEpi) return far;
@@ -357,12 +384,12 @@ export function coronarySinusDistance(c: ClassifyCtx, x: number, y: number, z: n
     Math.min(
       laPosteriorY(Math.max(xc, la.x), zs, la, g[3]!, g[4]!, g[5]!, g[6]!) -
         LA_POSTERIOR_FLOOR_DROP_CM -
-        CS_GROOVE_OFFSET_CM,
-      g[12]! - Math.sqrt(Math.max(0, g[13]! * g[13]! - (xc - g[11]!) ** 2)) - CS_ANNULUS_OFFSET_CM,
+        grooveOff,
+      g[12]! - Math.sqrt(Math.max(0, g[13]! * g[13]! - (xc - g[11]!) ** 2)) - annulusOff,
     ),
-    csWallFloor(c, xc, zs),
+    csWallFloor(c, xc, zs, csR),
   );
-  const body = Math.hypot(x - xc, y - yc, z - zs) - CS_RADIUS_CM;
+  const body = Math.hypot(x - xc, y - yc, z - zs) - csR;
   const ostium = sdRoundCone(
     x,
     y,
@@ -373,11 +400,86 @@ export function coronarySinusDistance(c: ClassifyCtx, x: number, y: number, z: n
     g[8]!,
     g[9]!,
     g[10]!,
-    CS_RADIUS_CM,
-    CS_OSTIUM_RADIUS_CM,
+    csR,
+    csOstR,
   );
   // clear of the left atrial cavity by both walls, so the sinus is never unroofed into it
   return Math.max(Math.min(body, ostium), LA_WALL_CM + CS_WALL_CM - c.laCav);
+}
+
+/** Shared scratch `[nx, ny, nz, membraneCm]` populated by `eustachianValveDistance` (zero per-sample allocation). */
+export const EUST_VALVE_OUT = new Float64Array(4);
+
+/**
+ * Signed distance (cm) to the delicate crescentic Eustachian valve fold anchored along the
+ * anterior-inferior lip of the IVC–RA ostium and curving gently ~7 mm into the right atrial mouth.
+ * Strictly gated off on `atrialVolumeReference` (Rodero CT) and strictly on the RA side of `ivcA`
+ * (> 1.8 cm clear of the intrahepatic IVC measurement zone). Mirrored 1:1 in `glslHeartChambers.ts`.
+ */
+export function eustachianValveDistance(
+  A: AnchorsCached,
+  rIvc: number,
+  x: number,
+  y: number,
+  z: number,
+): number {
+  const ax = A.ivcA.x,
+    ay = A.ivcA.y,
+    az = A.ivcA.z;
+  const dx0 = x - ax,
+    dy0 = y - ay,
+    dz0 = z - az;
+  if (dx0 * dx0 + dy0 * dy0 + dz0 * dz0 > 5.0) return 1e3;
+  const ix0 = A.ivcB.x - ax,
+    iy0 = A.ivcB.y - ay,
+    iz0 = A.ivcB.z - az;
+  const iLen = Math.hypot(ix0, iy0, iz0) || 1;
+  const ix = ix0 / iLen,
+    iy = iy0 / iLen,
+    iz = iz0 / iLen;
+  const pn = A.laPostN;
+  const antDot = -(pn.x * ix + pn.y * iy + pn.z * iz);
+  const apx0 = -pn.x - antDot * ix;
+  const apy0 = -pn.y - antDot * iy;
+  const apz0 = -pn.z - antDot * iz;
+  const apLen = Math.hypot(apx0, apy0, apz0) || 1;
+  const apx = apx0 / apLen,
+    apy = apy0 / apLen,
+    apz = apz0 / apLen;
+  const lx = iy * apz - iz * apy;
+  const ly = iz * apx - ix * apz;
+  const lz = ix * apy - iy * apx;
+  const ex0 = ax + apx * (rIvc * 0.96);
+  const ey0 = ay + apy * (rIvc * 0.96);
+  const ez0 = az + apz * (rIvc * 0.96);
+  const ux0 = -0.82 * ix - 0.57 * apx;
+  const uy0 = -0.82 * iy - 0.57 * apy;
+  const uz0 = -0.82 * iz - 0.57 * apz;
+  const uLen = Math.hypot(ux0, uy0, uz0) || 1;
+  const ux = ux0 / uLen,
+    uy = uy0 / uLen,
+    uz = uz0 / uLen;
+  const nx = ly * uz - lz * uy;
+  const ny = lz * ux - lx * uz;
+  const nz = lx * uy - ly * ux;
+  const px = x - ex0,
+    py = y - ey0,
+    pz = z - ez0;
+  const wAxis = px * ux + py * uy + pz * uz;
+  const wNorm = px * nx + py * ny + pz * nz;
+  const wLat = px * lx + py * ly + pz * lz;
+  const lenE = 0.72;
+  const tAlong = Math.max(0, Math.min(1, wAxis / lenE));
+  const dEnd = wAxis < 0 ? -wAxis : Math.max(0, wAxis - lenE);
+  const arch = 0.08 * Math.sin(Math.PI * tAlong);
+  const halfSpan = 0.52 * rIvc * Math.sqrt(Math.max(0.15, 1 - 0.55 * tAlong));
+  const dLat = Math.max(0, Math.abs(wLat) - halfSpan);
+  const halfThick = 0.048 - 0.018 * tAlong;
+  EUST_VALVE_OUT[0] = nx;
+  EUST_VALVE_OUT[1] = ny;
+  EUST_VALVE_OUT[2] = nz;
+  EUST_VALVE_OUT[3] = 2 * halfThick;
+  return Math.hypot(wNorm - arch, dLat, dEnd) - halfThick;
 }
 
 /**
@@ -546,7 +648,7 @@ export function classifyAtrialVessels(
       );
       return true;
     }
-    if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference))) return true;
+    if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference), A.ivcR * (1 - c.hp.ivcCollapse))) return true;
   }
   // coronary sinus: in the posterior atrioventricular groove above the mitral annulus, into the RA (decision 321)
   {
@@ -555,17 +657,21 @@ export function classifyAtrialVessels(
       const zs = g[0]!,
         x0 = g[1]!,
         x1 = g[2]!;
+      const csR = csRadiusForHeart(c.m);
+      const csOstR = CS_OSTIUM_RADIUS_CM * (csR / CS_RADIUS_CM);
+      const grooveOff = LA_WALL_CM + CS_WALL_CM + csR;
+      const annulusOff = 0.15 + CS_WALL_CM + csR;
       const xc = Math.min(x1, Math.max(x0, x));
       const yc = Math.max(
         Math.min(
           laPosteriorY(Math.max(xc, la.x), zs, la, g[3]!, g[4]!, g[5]!, g[6]!) -
             LA_POSTERIOR_FLOOR_DROP_CM -
-            CS_GROOVE_OFFSET_CM,
-          g[12]! - Math.sqrt(Math.max(0, g[13]! * g[13]! - (xc - g[11]!) ** 2)) - CS_ANNULUS_OFFSET_CM,
+            grooveOff,
+          g[12]! - Math.sqrt(Math.max(0, g[13]! * g[13]! - (xc - g[11]!) ** 2)) - annulusOff,
         ),
-        csWallFloor(c, xc, zs),
+        csWallFloor(c, xc, zs, csR),
       );
-      const body = Math.hypot(x - xc, y - yc, z - zs) - CS_RADIUS_CM;
+      const body = Math.hypot(x - xc, y - yc, z - zs) - csR;
       const ostium = sdRoundCone(
         x,
         y,
@@ -576,8 +682,8 @@ export function classifyAtrialVessels(
         g[8]!,
         g[9]!,
         g[10]!,
-        CS_RADIUS_CM,
-        CS_OSTIUM_RADIUS_CM,
+        csR,
+        csOstR,
       );
       let cnx: number, cny: number, cnz: number;
       if (body <= ostium) {
@@ -627,6 +733,7 @@ export function classifyInferiorCava(
   z: number,
   out: TissueSample,
   useRef = false,
+  rIvc = A.ivcR,
 ): boolean {
   const dHv = useRef
     ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
@@ -634,6 +741,14 @@ export function classifyInferiorCava(
   const dCavaJoin = useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
   const inHvConfluence = !useRef && dCavaJoin < 0 && dIvc >= 0 && dHv >= 0;
   if (dIvc < 0 || (dIvc < 0.12 && dHv >= 0 && !inHvConfluence)) {
+    if (!useRef && dIvc < 0) {
+      const dEust = eustachianValveDistance(A, rIvc, x, y, z);
+      if (dEust < 0) {
+        setSample(out, Tissue.Valve, dEust, EUST_VALVE_OUT[0]!, EUST_VALVE_OUT[1]!, EUST_VALVE_OUT[2]!, x, y, z, 0, Structure.RaWall);
+        out.membraneCm = EUST_VALVE_OUT[3]!;
+        return true;
+      }
+    }
     const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
     const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
     const bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],

@@ -8,6 +8,7 @@ import { LV_PROF_BINS } from '@/simulator/anatomy/lvShape';
 import { MV_BINS } from '@/simulator/anatomy/mitralValve';
 import { TV_BUMP_N } from '@/simulator/anatomy/valveSkirt';
 import { PARIETAL_AZ_BINS, PARIETAL_POLAR_BINS } from '@/simulator/anatomy/classify/pericardium';
+import { csRadiusForHeart } from '@/simulator/anatomy/classify/atriaVessels';
 import { descAortaScale, DIAPHRAGM_MAP_N, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
@@ -235,6 +236,7 @@ const SCALARS = [
   'SVC_BY',
   'SVC_BZ',
   'SVC_R',
+  'CS_R',
   'IVC_AX',
   'IVC_AY',
   'IVC_AZ',
@@ -608,6 +610,7 @@ export function packScene(
   set('SVC_BY', A.svcB.y);
   set('SVC_BZ', A.svcB.z);
   set('SVC_R', A.svcR);
+  set('CS_R', csRadiusForHeart(heart));
   set('IVC_AX', A.ivcA.x);
   set('IVC_AY', A.ivcA.y);
   set('IVC_AZ', A.ivcA.z);
