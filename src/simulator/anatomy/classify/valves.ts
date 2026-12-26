@@ -25,6 +25,9 @@ function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: 
   const q = V.tvRing;
   const wr = skirtWarpScale(V.tv, x - q[0], y - q[1]);
   const freeWall = Math.max(0, -(x - q[0]) / q[3]);
+  // Compact fibrous tricuspid annulus (0.09 cm septal, 0.105 cm lateral AV-groove anchor)
+  // checked ahead of the leaflet skirt so the bright hinge is never occluded without pulling
+  // the TAPSE cursor laterally into the curved mid-RV free wall.
   return sdTorusZ(
     q[0] + (x - q[0]) * wr,
     q[1] + (y - q[1]) * wr,
@@ -33,7 +36,7 @@ function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: 
     q[1],
     q[2],
     q[3],
-    0.09 * (1 - 0.25 * Math.min(1, freeWall)),
+    0.09 * (1 + 0.16 * Math.min(1, freeWall)),
   );
 }
 
@@ -235,6 +238,32 @@ export function classifyValves(c: ClassifyCtx): boolean {
       }
     }
   }
+  // tricuspid fibrous annulus (checked before the leaflet skirt so the bright fibro-adipose lateral
+  // AV-groove hinge anchor is never swallowed by the thin grazing leaflet insertion)
+  {
+    const q = V.tvRing;
+    // the ring of the extended annulus: drawn where it is a circle again (decision 224)
+    const dT = tricuspidRingDistance(V, x, y, z);
+    if (dT < 0) {
+      // Follow the tube across its atrial and ventricular faces as the hinge descends.
+      const h = 0.01;
+      const scale = A.tvR / V.tv.R;
+      setSample(
+        out,
+        Tissue.Fibrous,
+        dT,
+        tricuspidRingDistance(V, x + h, y, z) - tricuspidRingDistance(V, x - h, y, z),
+        tricuspidRingDistance(V, x, y + h, z) - tricuspidRingDistance(V, x, y - h, z),
+        tricuspidRingDistance(V, x, y, z + h) - tricuspidRingDistance(V, x, y, z - h),
+        A.tvCenter.x + (x - q[0]) * scale,
+        A.tvCenter.y + (y - q[1]) * scale,
+        A.tvCenter.z + z - q[2],
+        0,
+        Structure.TricuspidAnnulus,
+      );
+      return true;
+    }
+  }
   // tricuspid leaflets (anterior, septal, posterior)
   {
     const t = skirtDistance(x, y, z, V.tv, Boolean(m.atrialVolumeReference));
@@ -256,7 +285,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
       return true;
     }
   }
-  // fibrous annuli (bright hinge points in long-axis views)
+  // mitral fibrous annulus (bright hinge points in long-axis views)
   {
     const mvCalc = m.anatomy.mitral.calcification;
     const mvBasal = Number(m.anatomy.mitral.calcificationPattern === 'degenerative-basal');
@@ -284,28 +313,6 @@ export function classifyValves(c: ClassifyCtx): boolean {
         ringNormal.z,
         annCalc,
         Structure.MitralAnnulus,
-      );
-      return true;
-    }
-    const q = V.tvRing;
-    // the ring of the extended annulus: drawn where it is a circle again (decision 224)
-    const dT = tricuspidRingDistance(V, x, y, z);
-    if (dT < 0) {
-      // Follow the tube across its atrial and ventricular faces as the hinge descends.
-      const h = 0.01;
-      const scale = A.tvR / V.tv.R;
-      setSample(
-        out,
-        Tissue.Fibrous,
-        dT,
-        tricuspidRingDistance(V, x + h, y, z) - tricuspidRingDistance(V, x - h, y, z),
-        tricuspidRingDistance(V, x, y + h, z) - tricuspidRingDistance(V, x, y - h, z),
-        tricuspidRingDistance(V, x, y, z + h) - tricuspidRingDistance(V, x, y, z - h),
-        A.tvCenter.x + (x - q[0]) * scale,
-        A.tvCenter.y + (y - q[1]) * scale,
-        A.tvCenter.z + z - q[2],
-        0,
-        Structure.TricuspidAnnulus,
       );
       return true;
     }

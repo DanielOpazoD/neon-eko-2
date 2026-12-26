@@ -174,8 +174,11 @@ export function synthesizeMmodeLine(
       let dz = 0;
       if (pulse !== 0 && !isProtectedEdge) {
         if (isStatic) {
-          dy = driftY;
-          dz = driftZ;
+          const depthPhase = uc * 4.6;
+          const staticShearY = 0.42 * (Math.cos(2 * a1 + depthPhase) - Math.cos(depthPhase));
+          const staticShearZ = 0.42 * (Math.sin(3 * a1 - depthPhase * 1.13) + Math.sin(depthPhase * 1.13));
+          dy = driftY + staticShearY;
+          dz = driftZ + staticShearZ;
         } else {
           const r = (i + 0.5) * dr;
           const uNf = Math.max(0, Math.min(1, (r - 6.5) / 3.0));

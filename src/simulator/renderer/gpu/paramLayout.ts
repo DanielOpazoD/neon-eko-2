@@ -617,7 +617,7 @@ export function packScene(
   set('IVC_BX', A.ivcB.x);
   set('IVC_BY', A.ivcB.y);
   set('IVC_BZ', A.ivcB.z);
-  set('IVC_R', A.ivcR * (1 - hp.ivcCollapse));
+  set('IVC_R', A.ivcR * (1 - hp.ivcWallCollapse));
   set('HV_AX', A.hvA.x);
   set('HV_AY', A.hvA.y);
   set('HV_AZ', A.hvA.z);

@@ -131,7 +131,8 @@ export interface ChamberPose {
   rvRadialTvZ?: number; // navigator-only damping of RV radial contraction
   tvZ: number; // tricuspid annulus displacement (TAPSE)
   pvZ: number; // outflow tract and pulmonary root displacement along the heart axis (decision 111)
-  ivcCollapse: number; // inferior vena cava collapse this frame (fraction of its diameter; follows free breathing, decision 113)
+  ivcCollapse: number; // inferior vena cava respiratory collapse this frame (fraction of its diameter; follows free breathing, decision 113)
+  ivcWallCollapse: number; // effective IVC lumen diameter collapse combining respiratory collapse + physiological cardiac venous x/y pulsatility
   laBooster: number; // atrial contraction radial scale (1 = none)
   effusion: number;
   /** Tamponade signs this frame: RV free-wall inward collapse (0..1), RA collapse (0..1) and heart swing (cm, x). */
@@ -226,6 +227,25 @@ export function lvInflowCavitySdf(
       Math.min(1, Math.max(0, (z - hp.zAnn) / Math.max(hp.lengthNow, 1))),
     );
   return smin(lvCavitySdf(hp.prof, m.lv.shape.ratio, xs, y, z), mitralInflowSdf(x, y, z, mv), 0.3);
+}
+
+/**
+ * Physiological cardiac venous pulsatility of the inferior vena cava (`x` systolic descent + `y` early-diastolic
+ * descent synchronized with right atrial emptying, returning to full end-diastolic caliber at `phase = 0`).
+ * Scaled by caval compliance (`collapsePct / 50`) so a compliant normal IVC pulses visibly (~11%) even during
+ * breath-hold while a plethoric high-RAP IVC (PH/tamponade) stays stiff (~2%). Strictly 0 at `phase = 0` and
+ * on reference hearts so end-diastolic IVC calipers and Rodero CT stay invariant.
+ */
+export function ivcCardiacPulse(phase: number, collapsePct: number): number {
+  if (!(collapsePct > 0)) return 0;
+  const p = ((phase % 1) + 1) % 1;
+  if (p <= 0.04 || p >= 0.88) return 0;
+  const compliance = Math.min(1.15, collapsePct / 50);
+  const ux = Math.max(0, Math.min(1, (p - 0.06) / 0.38));
+  const xDip = ux > 0 && ux < 1 ? Math.sin(Math.PI * ux) ** 2 : 0;
+  const uy = Math.max(0, Math.min(1, (p - 0.46) / 0.40));
+  const yDip = uy > 0 && uy < 1 ? Math.sin(Math.PI * uy) ** 2 : 0;
+  return compliance * (0.115 * xDip + 0.085 * yDip);
 }
 
 export function computeHeartPose(m: HeartModel, state: CycleState): HeartPose {
@@ -796,6 +816,11 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     tvZ,
     pvZ,
     ivcCollapse: Math.min(0.95, Math.max(0, state.ivcCollapse ?? m.ivcCollapse)),
+    ivcWallCollapse: (() => {
+      const resp = Math.min(0.95, Math.max(0, state.ivcCollapse ?? m.ivcCollapse));
+      const pulse = m.atrialVolumeReference ? 0 : ivcCardiacPulse(state.phase, m.anatomy.ivc.collapsePct);
+      return Math.min(0.95, Math.max(0, resp + (1 - resp) * pulse));
+    })(),
     laBooster: 1 - 0.06 * Math.max(state.atrialContraction, state.atrialHold),
     effusion: m.anatomy.pericardium.effusionCm,
     rvCollapse,

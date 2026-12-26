@@ -268,8 +268,10 @@ export function lvedpBBump(tables: BeatTables, u: number): number {
   if (!tm.hasAWave || !(u > 0.62) || !(u < 0.94)) return 0;
   const ef = (tables.edvMl - tables.esvMl) / Math.max(1, tables.edvMl);
   if (!(tables.edvMl >= 190) || !(ef < 0.35) || !(tm.eDecelS <= 0.165)) return 0;
-  const s = Math.sin((Math.PI * (u - 0.62)) / 0.32);
-  return 0.19 * s * s;
+  // Asymmetric telediastolic A-C closing shelf (gentle plateau blending out of A descent, crisp drop to C closure)
+  const t = (u - 0.62) / 0.32;
+  const s = Math.sin(Math.PI * Math.pow(t, 0.78));
+  return 0.18 * s * s;
 }
 
 function inflowOpening(
@@ -298,7 +300,12 @@ function inflowOpening(
     }
   } else if (afterE || tc < 0) floor = DIASTASIS_OPENING;
   else if (tc < SYSTOLIC_CLOSURE_S) floor = DIASTASIS_OPENING * (1 - tc / SYSTOLIC_CLOSURE_S);
-  return Math.max(flow, floor);
+  // C0/C1 smooth-max rounds the E-F slope -> diastasis transition with zero step near 0
+  if (flow <= 0) return floor;
+  if (floor <= 0) return flow;
+  const kSmooth = Math.min(0.045, 2 * Math.min(flow, floor));
+  const h = Math.max(0, kSmooth - Math.abs(flow - floor)) / kSmooth;
+  return Math.min(1, Math.max(flow, floor) + 0.25 * kSmooth * h * h);
 }
 
 /**

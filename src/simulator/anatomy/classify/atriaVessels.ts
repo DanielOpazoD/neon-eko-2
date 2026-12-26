@@ -648,7 +648,7 @@ export function classifyAtrialVessels(
       );
       return true;
     }
-    if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference), A.ivcR * (1 - c.hp.ivcCollapse))) return true;
+    if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference), A.ivcR * (1 - c.hp.ivcWallCollapse))) return true;
   }
   // coronary sinus: in the posterior atrioventricular groove above the mitral annulus, into the RA (decision 321)
   {
