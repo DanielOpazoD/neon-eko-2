@@ -5,6 +5,7 @@ import {
   AORTIC_BRANCH_WALL_CM,
   AORTIC_EXTENSION_SEGMENTS,
   AORTIC_EXTENSION_WALL_CM,
+  AORTIC_OSTIUM_BLEND_CM,
 } from '@/simulator/anatomy/aorticExtension';
 import { VASCULAR_JOIN_EPS_CM } from '@/simulator/anatomy/vascularTube';
 import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
@@ -54,14 +55,14 @@ float myoSin(float angle) {
   return angle * ${rotationPolynomial(MYO_SINC_SERIES)};
 }
 // Material basis and the normalized action of F and cof(F) (myoFrame.ts).
-void transportMyoFrame(out MyoFrame h, float u, vec3 m, float ct, float st,
-                       float circumStretch, float longStretch, float shear, float slope, float slope0) {
+void transportMyoFrameDeg(out MyoFrame h, float u, vec3 m, float ct, float st,
+                          float circumStretch, float longStretch, float shear, float slope, float slope0, float helixDeg) {
   h.u = u;
   h.m = m;
   float r = length(m.xy);
   vec2 er0 = r > 1e-7 ? m.xy / r : vec2(1.0, 0.0);
   vec2 er = vec2(ct * er0.x - st * er0.y, st * er0.x + ct * er0.y);
-  float alpha = ((MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u) * PI) / 180.0;
+  float alpha = (helixDeg * PI) / 180.0;
   float a = myoCos(alpha), b = myoSin(alpha);
   float z0 = 1.0 / sqrt(1.0 + slope0 * slope0);
   h.n0 = vec3(er0, -slope0) * z0;
@@ -72,6 +73,11 @@ void transportMyoFrame(out MyoFrame h, float u, vec3 m, float ct, float st,
   float p = circumStretch * a + shear * b, q = longStretch * b;
   h.f = vec3(p * vec2(-er.y, er.x) + q * z * slope * er, q * z) / sqrt(p * p + q * q);
   h.s = cross(h.n, h.f);
+}
+void transportMyoFrame(out MyoFrame h, float u, vec3 m, float ct, float st,
+                       float circumStretch, float longStretch, float shear, float slope, float slope0) {
+  float helixDeg = MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u;
+  transportMyoFrameDeg(h, u, m, ct, st, circumStretch, longStretch, shear, slope, slope0, helixDeg);
 }
 // src/simulator/anatomy/lvWall.ts: wallStretch
 float wallStretch(float thickK, float motion) {
@@ -88,8 +94,9 @@ void rvMaterialFrame(inout Sample s, vec3 p, float z0, float d, float fw) {
   float nr = dot(s.n.xy, p.xy) / max(1e-7, r);
   float slope = -s.n.z * nr / max(0.01, nr * nr);
   float scale = r0 / max(1e-7, r);
-  transportMyoFrame(s.myo, u, vec3(p.xy * scale, z0), 1.0, 0.0, max(1e-7, r / r0),
-                    ls * sqrt(1.0 + slope * slope), 0.0, slope, 0.0);
+  float helixDeg = FINE_ANATOMY > 0.5 ? rvHelixDeg(u) : MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u;
+  transportMyoFrameDeg(s.myo, u, vec3(p.xy * scale, z0), 1.0, 0.0, max(1e-7, r / r0),
+                       ls * sqrt(1.0 + slope * slope), 0.0, slope, 0.0, helixDeg);
 }
 // ---- LV bullet profile (lvShape.ts) ----
 float lvReferenceProfile(float zeta) {
@@ -120,6 +127,12 @@ float lvReferenceSlope(float zeta) {
   float sn = pow(s, LV_N);
   float d = -((LV_N / 2.0) * pow(s, LV_N - 1.0)) / sqrt(max(1e-9, 1.0 - sn)) / (1.0 - LV_ZETAMAX);
   return max(-6.0, d);
+}
+// src/simulator/anatomy/lvShape.ts: lvApicalTaper
+float lvApicalTaper(float az, float level, float radialScale) {
+  float u = (level - 0.76) / 0.23;
+  float w = max(0.0, 1.0 - u * u);
+  return radialScale * w * w * (0.20 * u - 0.038 * cos(az + 0.57));
 }
 // src/simulator/anatomy/lvShape.ts: lvProfileGExact
 float lvProfileG(float zeta) {
@@ -332,7 +345,10 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   float dAz = az - atan(TV_CY, tvCx);
   dAz = abs(dAz - TWO_PI * floor(dAz / TWO_PI + 0.5));
   float wH = rvHingeWeight(dAz, asin(min(1.0, tvR / rc)), z - tvPlane, hingeS);
-  if (wH > 0.0) t += wH * max(0.0, rvHingeRadius(rc, tvR, dAz) - rIn - crestLossR - t);
+  if (wH > 0.0) {
+    float delta = rvHingeRadius(rc, tvR, dAz) - rIn - crestLossR - t;
+    t += wH * (FINE_ANATOMY > 0.5 ? smax(0.0, delta, 0.14) : max(0.0, delta));
+  }
   if (rvCollapse > 0.0) {
     float freeWall = sin(PI * u);
     float h = (z - tvPlane - 0.22 * L) / (0.38 * L);
@@ -428,7 +444,12 @@ const int AO_ASCENDING = ${AORTIC_ASCENDING_SEGMENTS};
 const int AO_ARCH_END = ${AORTIC_ARCH_SEGMENTS_END};
 const float AO_WALL = ${AORTIC_EXTENSION_WALL_CM.toFixed(8)};
 const float AO_BRANCH_WALL = ${AORTIC_BRANCH_WALL_CM.toFixed(8)};
+const float AO_OSTIUM_BLEND = ${AORTIC_OSTIUM_BLEND_CM.toFixed(8)};
 const float AO_ROOT_END = ${ROOT_TUBE_END_T.toFixed(8)};
+// src/simulator/anatomy/vascularTube.ts: vascularParentWeight
+float vascularParentWeight(float parent, float branch, float width) {
+  return clamp(0.5 + 0.5 * (branch - parent) / width, 0.0, 1.0);
+}
 bool classifyAorticExtension(vec3 p, inout Sample s) {
   vec3 start = vec3(P(AO_JOIN_BASE), P(AO_JOIN_BASE+1), P(AO_JOIN_BASE+2));
   vec3 axis = vec3(P(AO_JOIN_BASE+3), P(AO_JOIN_BASE+4), P(AO_JOIN_BASE+5));
@@ -438,26 +459,46 @@ bool classifyAorticExtension(vec3 p, inout Sample s) {
   float best = FAR_FROM_HEART_CM;
   vec3 normal = vec3(0.0, 0.0, 1.0);
   int segment = 0;
+  float parent = FAR_FROM_HEART_CM;
+  int parentSegment = 0;
+  vec3 parentNormal = normal;
   for (int i=0; i<AO_SEGMENTS; i++) {
+    if (i == AO_ARCH_END && FINE_ANATOMY > 0.5) {
+      parent = best;
+      parentSegment = segment;
+      parentNormal = normal;
+      best = FAR_FROM_HEART_CM;
+    }
     int j=AO_TUBES_BASE+i*8;
     vec3 a=vec3(P(j),P(j+1),P(j+2)), b=vec3(P(j+4),P(j+5),P(j+6));
     float ra=P(j+3), rb=P(j+7);
     vec3 delta=b-a;
     float len2=dot(delta,delta);
-    float raw=len2>0.0 ? dot(p-a,delta)/len2 : 0.0;
+    float raw=len2>1e-12 ? dot(p-a,delta)/len2 : 0.0;
     float u=clamp(raw,0.0,1.0);
     vec3 r=p-a-u*delta;
-    float radial=length(r), dist=radial-mix(ra,rb,u);
+    float radial=length(r), dist=FINE_ANATOMY > 0.5 ? radial-ra-u*(rb-ra) : radial-mix(ra,rb,u);
     if (dist>=best) continue;
     best=dist; segment=i;
     float taper=raw>0.0 && raw<1.0 ? (rb-ra)/len2 : 0.0;
-    normal=(radial>0.0 ? r/radial : vec3(0.0))-taper*delta;
+    normal=(radial>1e-8 ? r/radial : vec3(0.0))-taper*delta;
+  }
+  float outer = best - (segment >= AO_ARCH_END ? AO_BRANCH_WALL : AO_WALL);
+  if (FINE_ANATOMY > 0.5) {
+    float lumen = smin(parent, best, AO_OSTIUM_BLEND);
+    outer = smin(parent - AO_WALL, best - AO_BRANCH_WALL, AO_OSTIUM_BLEND);
+    bool useOuter = lumen > -outer;
+    float w = vascularParentWeight(useOuter ? parent - AO_WALL : parent,
+                                   useOuter ? best - AO_BRANCH_WALL : best, AO_OSTIUM_BLEND);
+    normal += w * (parentNormal - normal);
+    if (lumen >= 0.0 && !useOuter) normal = -normal;
+    if (parent <= best) segment = parentSegment;
+    best = lumen;
   }
   if (segment < AO_ASCENDING && dot(p-start, axis) < -AO_JOIN_EPS) return false;
-  float wallCm = segment >= AO_ARCH_END ? AO_BRANCH_WALL : AO_WALL;
-  if (best>=wallCm) { s.sdf=min(s.sdf,best-wallCm); return false; }
+  if (outer>=0.0) { s.sdf=min(s.sdf,outer); return false; }
   float n=length(normal);
-  setSample(s, best<0.0 ? T_BLOOD : T_VESSEL, best<0.0 ? best : -min(best,wallCm-best), n>0.0 ? normal/n : vec3(0.0), p, 0.0, int(P(AO_IDS_BASE+segment)));
+  setSample(s, best<0.0 ? T_BLOOD : T_VESSEL, best<0.0 ? best : -min(best,-outer), n>0.0 ? normal/n : vec3(0.0), p, 0.0, int(P(AO_IDS_BASE+segment)));
   return true;
 }
 const float PA_WALL_CM = ${PA_WALL_CM.toFixed(8)};
@@ -587,6 +628,7 @@ float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float 
     float ox = sx < 0.0 && LA_FREE_WALL_CURVE > 0.5
       ? rightVeinOstiumX(la.x, ea, t, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
       : la.x + sx * ea * cos(t);
+    if (i == 2 && FINE_ANATOMY > 0.5) ox = rightInferiorVeinX(ox, IAS_X + IAS_LEFT_FACE_CM);
     vec3 o = vec3(ox, la.y - eb * sin(t), pz);
     float pvX = pulmonaryVeinCourseX(i, compression);
     float pvY = pulmonaryVeinCourseY(i, compression);
@@ -603,6 +645,7 @@ float rightVeinCapsule(int i, vec3 p, vec3 la, vec3 lr, float bo, float czL, flo
   float px = LA_FREE_WALL_CURVE > 0.5
     ? rightVeinOstiumX(la.x, ea, PV_RIGHT_T, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
     : la.x - ea * cos(PV_RIGHT_T);
+  if (i == 2 && FINE_ANATOMY > 0.5) px = rightInferiorVeinX(px, IAS_X + IAS_LEFT_FACE_CM);
   float py0 = la.y - eb * sin(PV_RIGHT_T);
   float pz = czL + dzN * rzL;
   vec3 o = vec3(px, py0, pz);
@@ -715,8 +758,7 @@ vec3 surfaceUnit(vec3 g, vec3 fallback) {
   float n = length(g);
   return n > 1e-7 ? g / n : fallback;
 }
-// Use the same polynomial azimuth at all four offsets as on CPU. The central
-// geometry retains its native atan convention.
+// Use the same polynomial azimuth at all four offsets as on CPU.
 vec3 rootProbe(vec3 p) {
   vec3 ax = vec3(AV_AXX, AV_AXY, AV_AXZ);
   vec3 d = p - vec3(AV_CX, AV_CY, AV_CZ + ZANN * ROOT_EXCURSION);
@@ -724,7 +766,9 @@ vec3 rootProbe(vec3 p) {
   if (t <= -1.6 || t >= AO_ROOT_END) return vec3(-99.0, 0.0, 0.0);
   vec3 q = d - ax * t - vec3(AV_BX, AV_BY, AV_BZ) * rootBend(t);
   float phi = fastAtan2(dot(q, vec3(AV_E2X, AV_E2Y, AV_E2Z)), dot(q, vec3(AV_E1X, AV_E1Y, AV_E1Z)));
-  return vec3(t, length(q), rootRadiusAt(t, phi));
+  float radius = rootRadiusAt(t, phi);
+  if (FINE_ANATOMY > 0.5) radius += aorticWallOffsetCm(AV_R, SINUS_R, CUSP_COUNT, t, phi);
+  return vec3(t, length(q), radius);
 }
 vec3 rootSurfaceNormal(vec3 p, float side, vec3 fallback) {
   vec3 g = vec3(0.0);
@@ -794,13 +838,32 @@ float rvWallFields(vec3 p, float az, out vec3 rvc, out float tvOffRv, out float 
   dRvot = LA_FREE_WALL_CURVE < 0.5 ? min(dRvotA, dRvotB) : smin(dRvotA, dRvotB, 0.06);
   return smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
 }
+float rvEndocardium(vec3 p, float az, vec3 rvc, float d) {
+  float mz = rvWallMaterialZ(p.z);
+  float width = rvc.z - rvc.y;
+  if (mz <= 0.24 * LV_LEN || width <= 0.0 || FINE_ANATOMY < 0.5) return d;
+  float e = rvRadialState(TVZ, RV_TAPSE, CONTRACTION) * RV_RADIAL_SCALE;
+  float inset = rvTrabecularInset(mz, LV_LEN, az, width, e);
+  float septal = rvSeptomarginalInset(mz / LV_LEN, az, width);
+  float r = length(p.xy);
+  return d + max(0.0, max(inset - (rvc.x - (r - rvc.z)), septal - (rvc.x - (rvc.y - r))));
+}
 vec3 rvSurfaceNormal(vec3 p, float side, vec3 fallback) {
   vec3 g = vec3(0.0);
-  for (int i = 0; i < 4; i++) {
-    vec3 v = stencilCorner(i), q = p + v * SURFACE_STEP_CM, rvc, rvotB;
+  bool ridge = side == 0.0;
+  for (int i = 0; i < 6; i++) {
+    if (!ridge && i >= 4) break;
+    vec3 v = stencilCorner(i);
+    if (ridge) {
+      float sg = i % 2 == 0 ? 1.0 : -1.0;
+      v = i < 2 ? vec3(sg, 0.0, 0.0) : (i < 4 ? vec3(0.0, sg, 0.0) : vec3(0.0, 0.0, sg));
+    }
+    vec3 q = p + v * (ridge ? 0.001 : SURFACE_STEP_CM), rvc, rvotB;
     float off, inflow, outflow;
-    float d = rvWallFields(q, fastAtan2(q.y, q.x), rvc, off, inflow, outflow, rvotB);
-    g += v * (side * d);
+    float az = fastAtan2(q.y, q.x);
+    float d = rvWallFields(q, az, rvc, off, inflow, outflow, rvotB);
+    float field = side > 0.0 ? d : -rvEndocardium(q, az, rvc, d);
+    g += v * (ridge ? max(field, d - rvFreeWallNow(RV_FW, CONTRACTION)) : field);
   }
   return surfaceUnit(g, fallback);
 }

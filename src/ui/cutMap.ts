@@ -1504,10 +1504,13 @@ export function placeLabels(
         return true;
       }
     }
-    // On frozen structure maps, recover blocked chambers/vessels/defining landmarks via exact free-pixel search
-    // (preferring curved-sector containment first) without disturbing live stabilization or AHA segment maps.
-    if (isFrozenLandmarkMode && ((rank && rank(s.id) <= 1) || FROZEN_LANDMARKS.has(s.id))) {
-      const spot = nearestFreePixel(s, w, h, undefined, true) ?? nearestFreePixel(s, w, h);
+    // On frozen structure maps, recover blocked labels via exact free-pixel search (preferring curved-sector
+    // containment first) without disturbing live stabilization or AHA segment maps. Chambers, vessels and
+    // defining landmarks retain the out-of-sector fallback; walls recover only when an in-sector pixel exists.
+    if (isFrozenLandmarkMode) {
+      const allowOutOfSector = (rank && rank(s.id) <= 1) || FROZEN_LANDMARKS.has(s.id);
+      const spot =
+        nearestFreePixel(s, w, h, undefined, true) ?? (allowOutOfSector ? nearestFreePixel(s, w, h) : null);
       if (spot) {
         placed.push(spot.box);
         out.push({ id: s.id, text, x: spot.x, y: spot.y });

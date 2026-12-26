@@ -262,6 +262,26 @@ export function laLateralWallBlend(h: number): number {
 }
 export const LA_LATERAL_WALL_BLEND_MIN_CM = 0.0001;
 /**
+ * Transfer width from the lower free wall to the shoulder. The odd polynomial
+ * integrates to zero in the material height w, with zero value and slope at
+ * both ends. Blend out at the annulus so the insertion never moves.
+ * Shared by both atria. Peak excursion is 0.86 mm before clipping.
+ */
+export function atrialShoulderOffset(w: number, h: number): number {
+  const t = Math.min(1, Math.max(-1, w / 0.72));
+  const e = 1 - t * t;
+  const u = Math.min(1, Math.max(0, (h - 0.16) / 0.6));
+  return 0.3 * t * e * e * u * u * (3 - 2 * u);
+}
+
+/** Redistribute dome height from the inner arch to the posterior and septal
+ * shoulders. The pole stays fixed and the turn into each wall remains smooth. */
+export function laRoofShoulder(ux: number, uy: number): number {
+  const r2 = ux * ux + 0.7 * uy * uy;
+  return 0.075 * r2 * (r2 - 0.75) / (1 + r2 * r2);
+}
+
+/**
  * Signed distance to the lateral wall's fill at (x, y), `h` cm above the hinge at this azimuth and `w` (a fraction of the
  * body's half length) above its centre: `xLat` is the wall's stand, `yArc` the depth of the lateral hinge, `laX` the body's
  * centre. Shared with GLSL.

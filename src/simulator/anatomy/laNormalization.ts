@@ -140,7 +140,10 @@ function solveVolume(
 export function fitOccupiedAtrium(m: HeartModel, a: AnchorsCached, state: CycleState): void {
   const laCenterShift = m.atrialVolumeReference ? 0 : (m.laDilationColumnShiftCm ?? 0);
   const wall = { nx: a.laPostN.x, ny: a.laPostN.y, nz: a.laPostN.z, d: a.laPostD - 1.45 * laCenterShift };
-  solveVolume(m, a, state, a.laR.x / 2.5, 2, (k) => {
+  // The provisional cached anchors are shared with this short-lived fit, including
+  // each secant update. Fine surface changes must not move the AP gauge or PV anchors.
+  const trial = { ...m, calibratingChambers: true };
+  solveVolume(trial, a, state, a.laR.x / 2.5, 2, (k) => {
     const shape = sizedLeftAtrium(k, m.anatomy.la.apDiameterCm, wall);
     a.laCenter = shape.center;
     a.laR = shape.radii;

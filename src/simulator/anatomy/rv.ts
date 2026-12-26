@@ -1,5 +1,6 @@
 import { lvCavityRadius, lvRadialOffsetFactor, type LvProfileTable } from './lvShape';
 import { latticeNoise3 } from '@/core/noise';
+import { smax, smin } from './sdf';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
 import { septalCrestFactor, septalShiftAt, wallThicknessAt } from './lvWall';
 import { tvShortening, TWO_PI, skirtOffsetAt, tvInflowSdf, type SkirtDesc } from './valveSkirt';
@@ -12,6 +13,12 @@ import type { TissueSample } from './tissue';
 /** Scratch buffers shared by the RV helpers (single-threaded classifier). */
 /** Scratch of `rvCrescent` for the radii of `rvRadii` (single-threaded, never leaves this module). */
 const rvRad = new Float64Array(4);
+
+/** Oblique deep bundles turn into a mostly circumferential superficial sheet.
+ * Nominal material angles, before the RV chart's nonuniform shortening. */
+export function rvHelixDeg(u: number): number {
+  return -12 + 56 * (1 - u) * (1 - u);
+}
 
 /**
  * Unroll the crescent to a reference cylinder at a nominal ED radius. A material
@@ -37,6 +44,7 @@ export function rvMaterialFrame(
   transportMyoFrame(
     out.myo ??= makeMyoFrame(), u, x * scale, y * scale, z0,
     1, 0, Math.max(1e-7, r / r0), ls * Math.sqrt(1 + slope * slope), 0, slope, 0,
+    m.atrialVolumeReference || m.calibratingChambers ? undefined : rvHelixDeg(u),
   );
 }
 
@@ -284,7 +292,12 @@ export function rvRadii(
   let dAz = az - Math.atan2(A.tvCenter.y, tvCx);
   dAz = Math.abs(dAz - TWO_PI * Math.round(dAz / TWO_PI));
   const wH = rvHingeWeight(dAz, Math.asin(Math.min(1, tvR / rc)), z - tvPlane, hingeS);
-  if (wH > 0) t += wH * Math.max(0, rvHingeRadius(rc, tvR, dAz) - rIn - crestLoss - t);
+  if (wH > 0) {
+    // Round the crease where the tricuspid collar meets the crescent. This
+    // leaves the annulus fixed and adds at most 0.35 mm to the transition.
+    const delta = rvHingeRadius(rc, tvR, dAz) - rIn - crestLoss - t;
+    t += wH * (m.atrialVolumeReference || m.calibratingChambers ? Math.max(0, delta) : smax(0, delta, 0.14));
+  }
   // tamponade: early-diastolic inward collapse of the anterior/outflow free wall
   if (rvCollapse > 0) {
     const freeWall = Math.sin(Math.PI * u);
@@ -419,12 +432,9 @@ export function rvCrescent(
 }
 
 /**
- * Coarse endocardial trabecular meshwork protrusion (cm ≥ 0) inside the mid-to-apical RV cavity (`dRv < 0`).
- * Evaluated strictly inside the RV lumen so the outer epicardial shell (`dCavRv` for free wall, pericardium,
- * and 3D meshing) stays unchanged while A4C, RV-focused, PSAX and subcostal views show the morphological RV's
- * coarse trabecular ridges and spongy apex. Mirrored in GLSL (`glslGenerated.ts`).
+ * Fixed registration and calibration relief in the original spatial chart.
  */
-export function rvTrabecularDepth(z: number, lengthCm: number, az: number): number {
+export function rvReferenceTrabecularDepth(z: number, lengthCm: number, az: number): number {
   const L = Math.max(1, lengthCm);
   const w = Math.max(0, Math.min(1, (z - 0.36 * L) / (0.34 * L)));
   const a = az * 0.15915494309189535;
@@ -440,3 +450,62 @@ export function rvTrabecularDepth(z: number, lengthCm: number, az: number): numb
   return w * (0.28 * Math.max(0, c1) + 0.18 * w * m2 + 0.08 * w * m3);
 }
 
+/**
+ * One finite oblique strand in the unrolled material chart. The nonuniform
+ * centre, length, inclination and breadth depend only on the strand index.
+ * Both squared kernels and their first derivatives vanish at their ends.
+ */
+export function rvStrand(k: number, d: number, f: number): number {
+  const seed = k * (k + 4) + 7;
+  const a = seed * 0.037;
+  const b = seed * 0.083;
+  const c = seed * 0.053;
+  const u = a - Math.floor(a) - 0.5;
+  const v = b - Math.floor(b) - 0.5;
+  const w = c - Math.floor(c) - 0.5;
+  const axial = (f - 0.71 - 0.29 * v) / (0.31 + 0.10 * w);
+  const lateral = (d - 0.28 * u - 0.14 * w * axial) / (0.71 + 0.13 * v);
+  const core = Math.max(0, 1 - lateral * lateral);
+  const tip = Math.max(0, 1 - axial * axial);
+  return (1 + 0.28 * u) * core * core * tip * tip;
+}
+
+/** Only the two neighbours can contribute (maximum offset + width < 1).
+ * Wrap their indices once per turn to carry the same strand through ±π. */
+export function rvStrandPair(az: number, f: number, pitch: number, count: number): number {
+  const n = Math.max(1, count);
+  const angle = az * 0.15915494309189535 * n + pitch * (f - 0.6);
+  const i = Math.floor(angle);
+  const k = i - n * Math.floor(i / n);
+  const d = angle - i;
+  return rvStrand(k, d, f) + rvStrand(k + 1 === n ? 0 : k + 1, d - 1, f);
+}
+
+/** RV relief in cm at end-diastolic height mz. Keep the inflow smooth. */
+export function rvTrabecularDepth(mz: number, lengthCm: number, az: number): number {
+  const f = mz / Math.max(1, lengthCm);
+  if (f <= 0.36) return 0;
+  const x = Math.min(1, (f - 0.36) / 0.34);
+  const w = x * x * (3 - 2 * x);
+  const a = rvStrandPair(az - 0.196, f, 2.85, 15);
+  const b = rvStrandPair(az - 0.13, f, -3.65, 21);
+  return w * (0.042 + 0.195 * a + 0.150 * b);
+}
+
+/** Compensate the loss of trabecular volume during shortening. The smooth
+ * cap retains at least 32% of the local crescent even at the apical tips. */
+export function rvTrabecularInset(mz: number, lengthCm: number, az: number, width: number, e: number): number {
+  if (width <= 0) return 0;
+  const depth = rvTrabecularDepth(mz, lengthCm, az) * (1 + e * (0.24 + 0.42 * e));
+  return smin(depth, 0.68 * width, 0.08 * width);
+}
+
+/** Smooth septomarginal ridge at the moderator band insertion. The two
+ * insets together leave at least 12% of the local crescent open. */
+export function rvSeptomarginalInset(f: number, az: number, width: number): number {
+  if (width <= 0) return 0;
+  const u = ((az < 0 ? az + Math.PI : az - Math.PI) - 0.04 + 0.15 * (f - 0.60)) / 0.12;
+  const v = (f - 0.56) / 0.32;
+  const cu = Math.max(0, 1 - u * u), cv = Math.max(0, 1 - v * v);
+  return smin(0.19 * cu * cu * cv * cv, 0.20 * width, 0.02 * width);
+}

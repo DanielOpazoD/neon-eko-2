@@ -3,15 +3,20 @@ import { setSample } from './classify/context';
 import { LV_WALL_BASAL_OVERHANG_CM } from './heartFrame';
 import type { HeartModel } from './heartModel';
 import type { ChamberPose } from './heartPose';
-import { AML_ARC_EXTENSION, mitralHingeZ } from './mitralValve';
+import { AML_ARC_EXTENSION, MV_D_RATIO, mitralHingeZ } from './mitralValve';
 import { makeSample, Structure, Tissue, type TissueSample } from './tissue';
 
 export const MITRAL_JUNCTION_SECTORS = 144;
 const FULL_TURN = 2 * Math.PI;
+// Only the anterior D-edge needs the intermediate azimuths. The original
+// 144 entries keep their indexing, including the posterior ring and CT.
+export const CURTAIN_HALF_BINS = Math.ceil(Math.acos(MV_D_RATIO) / FULL_TURN * MITRAL_JUNCTION_SECTORS);
+export const MITRAL_JUNCTION_SAMPLES = MITRAL_JUNCTION_SECTORS + 2 * CURTAIN_HALF_BINS;
 const RADIAL_STEP_CM = 0.06;
 const radiiByPose = new WeakMap<ChamberPose, { heart: HeartModel; radii: Float32Array }>();
-const directions = Array.from({ length: MITRAL_JUNCTION_SECTORS }, (_, i) => {
-  const a = FULL_TURN * i / MITRAL_JUNCTION_SECTORS;
+const directions = Array.from({ length: MITRAL_JUNCTION_SAMPLES }, (_, i) => {
+  const bin = i < MITRAL_JUNCTION_SECTORS ? i : i - MITRAL_JUNCTION_SECTORS - CURTAIN_HALF_BINS + 0.5;
+  const a = FULL_TURN * bin / MITRAL_JUNCTION_SECTORS;
   return [Math.cos(a), Math.sin(a)] as const;
 });
 
@@ -25,7 +30,8 @@ export function mitralJunctionRadii(
 ): Float32Array {
   const cached = radiiByPose.get(pose);
   if (cached?.heart === heart) return cached.radii;
-  const radii = new Float32Array(MITRAL_JUNCTION_SECTORS);
+  const fine = !heart.atrialVolumeReference && !heart.calibratingChambers;
+  const radii = new Float32Array(fine ? MITRAL_JUNCTION_SAMPLES : MITRAL_JUNCTION_SECTORS);
   const mv = pose.valves.mitral;
   const hit = makeSample();
   for (let i = 0; i < radii.length; i++) {
@@ -34,7 +40,10 @@ export function mitralJunctionRadii(
     const r = v > 0 ? Math.min(mv.R, mv.D / v) : mv.R;
     const x = mv.cx + r * dx, y = mv.cy + r * dy;
     const z = mitralHingeZ(x, y, mv);
-    for (let distance = RADIAL_STEP_CM; distance < mv.R; distance += RADIAL_STEP_CM) {
+    // Grazing the root can expose <0.6 mm of supporting wall between blood
+    // and the outflow. Resolve that first contact once per pose for both engines.
+    const step = fine && r < mv.R ? RADIAL_STEP_CM / 4 : RADIAL_STEP_CM;
+    for (let distance = step; distance < mv.R; distance += step) {
       const px = x + pose.swingX + distance * dx;
       const py = y + distance * dy;
       const pz = z - distance * mv.saddle / mv.R;
@@ -43,7 +52,9 @@ export function mitralJunctionRadii(
       if (structure === Structure.MitralAnterior || structure === Structure.MitralPosterior ||
           structure === Structure.MitralAnnulus) continue;
       if (hit.tissue === Tissue.Myocardium || hit.tissue === Tissue.Fibrous || hit.tissue === Tissue.VesselWall) {
-        radii[i] = distance;
+        // Include the half-bin at a sampled anterior contact. Only atrial
+        // and ventricular blood can be filled, never the tract or root.
+        radii[i] = distance + (fine && r < mv.R ? step * 0.5 : 0);
         break;
       }
       if (structure !== Structure.LvCavity && structure !== Structure.LaCavity) break;
@@ -51,6 +62,17 @@ export function mitralJunctionRadii(
   }
   radiiByPose.set(pose, { heart, radii });
   return radii;
+}
+
+/** Preserve the deeper support when a grazing ray just misses the wall.
+ * Ease toward the larger of the adjacent contacts without extrapolating
+ * beyond it. The two intervals share their exact midpoint sample. */
+export function mitralCurtainReach(a: number, mid: number, b: number, w: number): number {
+  const left = w < 0.5 ? a : mid, right = w < 0.5 ? mid : b;
+  const u = w < 0.5 ? 2 * w : 2 * w - 1;
+  const v = left > right ? u : 1 - u;
+  const v3 = v * v * v;
+  return Math.max(left, right) - Math.abs(right - left) * v3 * v3;
 }
 
 /** Join the annular insertion across ventricular/atrial blood inside its native support.
@@ -83,7 +105,13 @@ export function joinMitralHinge(
   const bounds = mitralJunctionRadii(heart, pose, sampleNative);
   const a = bounds[i % MITRAL_JUNCTION_SECTORS]!;
   const b = bounds[(i + 1) % MITRAL_JUNCTION_SECTORS]!;
-  if (distance > a + w * (b - a)) return;
+  let reach = a + w * (b - a);
+  const middle = i - MITRAL_JUNCTION_SECTORS + CURTAIN_HALF_BINS;
+  if (bounds.length > MITRAL_JUNCTION_SECTORS && middle >= 0 && middle < 2 * CURTAIN_HALF_BINS) {
+    const mid = bounds[MITRAL_JUNCTION_SECTORS + middle]!;
+    reach = mitralCurtainReach(a, mid, b, w);
+  }
+  if (distance > reach) return;
   const front = hingeRadius < mv.R;
   // Surface normal in radial and circumferential directions, including the saddle and curtain lift.
   const theta = Math.atan2(Math.abs(u), v);

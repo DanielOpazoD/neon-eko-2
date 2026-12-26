@@ -66,7 +66,7 @@ function nearSheet(out: ClassifyCtx['out'], gap: number, half: number, nx: numbe
 
 /** Valves, annuli and chordae (thin, highest priority). True when the point is one of them. */
 export function classifyValves(c: ClassifyCtx): boolean {
-  const { m, hp, A, x, y, z, out, rootT, rootRr, rootR, rootQx, rootQy, rootQz, rootPhi } = c;
+  const { m, hp, A, x, y, z, out, rootT, rootRr, rootCuspR, rootQx, rootQy, rootQz, rootPhi } = c;
   const V = hp.valves;
   const hit = chainHit;
   out.thinCm = 0;
@@ -115,7 +115,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
     nearSheet(out, mitralHit.d - (t - padding), t - padding, mitralHit.nx, mitralHit.ny, mitralHit.nz);
   }
   // aortic cusps: pockets hung from the crown-shaped attachment on the sinus wall
-  if (rootT > -0.5 && rootRr < rootR + 0.02) {
+  if (rootT > -0.5 && rootRr < rootCuspR + 0.02) {
     const baseHalf = aorticCuspDistance(V.aortic, V.root, rootT, rootRr, rootPhi);
     const calcium = m.anatomy.aorticValve.calcification;
     const deposit = calcium > 0 && baseHalf > 0 ? cuspCalciumPatch(aorticHit.frac, rootPhi, V.cuspCount) : 0;
@@ -198,13 +198,13 @@ export function classifyValves(c: ClassifyCtx): boolean {
   // and rises with the margin toward the commissures. Until 2026-09-13 these fins sat 28.6° away from the commissures
   // of the cusps — 3.7° from the parasternal long-axis plane — reached 0.65 cm down into the ventricular side of the
   // valve and were 0.8 mm thick: a long bright line through the middle of the closed valve in PLAX.
-  if (V.aortic.open < 1 && rootT > 0 && rootT < V.aortic.hComm && rootRr < rootR * 0.97) {
+  if (V.aortic.open < 1 && rootT > 0 && rootT < V.aortic.hComm && rootRr < rootCuspR * 0.97) {
     const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, rootPhi);
     const calcium = m.anatomy.aorticValve.calcification;
     const stiff = aorticStiffness(V.aortic.thickness);
     const coaptNod =
       band && stiff > 0 && calcium > 0
-        ? aorticCoaptNodule(band.restR / Math.max(1e-4, rootR), rootPhi, V.cuspCount)
+        ? aorticCoaptNodule(band.restR / Math.max(1e-4, rootCuspR), rootPhi, V.cuspCount)
         : 0;
     const coaptHalf = band
       ? aorticCoaptHalf(V.aortic.thickness, band.overlap) * (1 + 1.05 * stiff * calcium * coaptNod)
@@ -226,7 +226,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
           uy = rootQy / (rootRr || 1),
           uz = rootQz / (rootRr || 1);
         const ax = A.avAxis;
-        const coaptPatch = cuspCalciumPatch(0.45 * (band.restR / Math.max(1e-4, rootR)), rootPhi, n);
+        const coaptPatch = cuspCalciumPatch(0.45 * (band.restR / Math.max(1e-4, rootCuspR)), rootPhi, n);
         const coaptCalc =
           calcium > 0
             ? calcium * band.overlap * (0.2 + 0.55 * Math.max(coaptPatch, 0.78 * stiff * coaptNod))
@@ -255,7 +255,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
   // pulmonary cusps (three, hinged at the outflow–trunk junction; clipped to the trunk lumen). They must not enter
   // the aortic root or its wall: at the level of the sinuses they used to replace 0.3 cm of the anterior aortic wall
   // (decision 75)
-  const outsideAorticRoot = rootT <= -1.6 || rootRr > rootR + 0.22;
+  const outsideAorticRoot = rootT <= -1.6 || rootRr > c.rootR + 0.22;
   if (
     outsideAorticRoot &&
     sdCapsule(

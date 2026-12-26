@@ -441,6 +441,25 @@ float rootRadiusAt(float t, float phi) {
   if (t < ROOT_ASC_T) return stjR + (ASC_R - stjR) * 0.5 * (1.0 - cos(PI * (t - ROOT_STJ_T) / (ROOT_ASC_T - ROOT_STJ_T)));
   return ASC_R;
 }
+// src/simulator/anatomy/aorticValve.ts: aorticWallOffsetCm
+float aorticWallOffsetCm(float avR, float sinusR, float count, float t, float phi) {
+  if (t < 0.0) {
+    float rise = (PI / 2.0) * (sinusR - avR) / ROOT_SINUS_T;
+    float span = min(0.24, 0.14 * avR / max(1e-6, rise));
+    if (t <= -span) return 0.0;
+    float u = 1.0 + t / span;
+    float slope = span * rise;
+    return u * u * (0.05 * avR * (3.0 - 2.0 * u) + slope * (u - 1.0));
+  }
+  if (count != 3.0 || t >= ROOT_STJ_T) return 0.0;
+  float lobe = cos(3.0 * (phi - AV_PHI0));
+  float shoulder = max(0.0, 1.0 - lobe * lobe / 0.16);
+  float skew = 0.048 + 0.009 * cos(2.0 * phi + 0.4);
+  float axial = t < ROOT_SINUS_T
+    ? sin((PI / 2.0) * (t / ROOT_SINUS_T))
+    : 0.5 * (1.0 + cos((PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
+  return sinusR * axial * sin(PI * t / ROOT_STJ_T) * skew * lobe * shoulder * shoulder;
+}
 // coaptation band on the line to a commissure: [bottom, top]
 vec2 aorticBand(float rn) {
   float r = clamp(rn, 0.0, 1.0);

@@ -9,6 +9,7 @@
  */
 
 import { IAS_LEFT_FACE_CM, IAS_X } from './laGeometry';
+import { smax } from './sdf';
 
 /** Angle of each ostium on the atrial section, from the lateral (left) or medial (right) axis towards the posterior wall (rad). */
 export const PV_LEFT_SUP_T = 0.0;
@@ -23,6 +24,15 @@ export const PV_RIGHT_IAS_MIN_OFFSET_CM = 0.0;
  */
 export function rightVeinOstiumX(laX: number, a: number, t: number, xMin: number): number {
   return Math.max(laX - a * Math.cos(t), xMin);
+}
+/**
+ * The right inferior vein runs back toward the septum. Starting its centre
+ * directly on the IAS lets the moving rim cross the lumen in systole.
+ * Seat the ostium nearly one radius inside LA and ease into that limit
+ * as the reservoir expands. Preserve the direction and length of the vein.
+ */
+export function rightInferiorVeinX(ox: number, septalFace: number): number {
+  return smax(ox, septalFace + 0.39, 0.18);
 }
 /**
  * Height of the two pairs on the atrium (fraction of its half length; negative towards the roof). The inferior pair
@@ -129,6 +139,7 @@ export function pulmonaryVeinSegment(
   wall?: { nx: number; ny: number; nz: number; d: number },
   atrialVolumeReference = true,
   compression = 0,
+  calibratingChambers = false,
 ): void {
   const sx = i % 2 === 0 ? -1 : 1;
   const sup = i < 2;
@@ -151,10 +162,13 @@ export function pulmonaryVeinSegment(
       if (R > Math.abs(C)) tt = Math.atan2(Q, P) - Math.acos(C / R);
     }
   }
-  const ox =
+  let ox =
     sx < 0 && !atrialVolumeReference
       ? rightVeinOstiumX(la.x, a, tt, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
       : la.x + sx * a * Math.cos(tt);
+  if (i === 2 && !atrialVolumeReference && !calibratingChambers) {
+    ox = rightInferiorVeinX(ox, IAS_X + IAS_LEFT_FACE_CM);
+  }
   const oy = la.y - b * Math.sin(tt);
   out[0] = ox;
   out[1] = oy;

@@ -1,7 +1,7 @@
 import { wavenumberRadPerCm } from '../acoustic/scatterers';
 import { bloodDrift, sceneSpeckleClock, SPECKLE_MODES } from '../acoustic/speckleTime';
 import { classifyChambers } from '@/simulator/anatomy/classify';
-import { MITRAL_JUNCTION_SECTORS, mitralJunctionRadii } from '@/simulator/anatomy/mitralJunction';
+import { MITRAL_JUNCTION_SAMPLES, mitralJunctionRadii } from '@/simulator/anatomy/mitralJunction';
 import { CHORD_SEGMENTS, CHORD_STRIDE } from '@/simulator/anatomy/chordae';
 import { AORTIC_EXTENSION_SEGMENTS } from '@/simulator/anatomy/aorticExtension';
 import type { HeartModel, HeartPose } from '@/simulator/anatomy/heartModel';
@@ -163,6 +163,7 @@ const SCALARS = [
   'LA_PNZ',
   'LA_PD',
   'LA_FREE_WALL_CURVE',
+  'FINE_ANATOMY',
   'COL_UX',
   'COL_UY',
   'COL_UZ',
@@ -355,7 +356,7 @@ const ARRAYS: [string, number][] = [
   ['SAC_R', PARIETAL_AZ_BINS * PARIETAL_POLAR_BINS],
   ['LINE_DROP', MAX_GPU_LINES],
   ['LINE_TRIG', MAX_GPU_LINES * 2],
-  ['MV_JUNCTION', MITRAL_JUNCTION_SECTORS],
+  ['MV_JUNCTION', MITRAL_JUNCTION_SAMPLES],
 ];
 
 export const PARAM_OFFSET: Record<string, number> = {};
@@ -559,6 +560,7 @@ export function packScene(
   set('LA_PNZ', A.laPostN.z);
   set('LA_PD', A.laPostD);
   set('LA_FREE_WALL_CURVE', Number(!heart.atrialVolumeReference));
+  set('FINE_ANATOMY', Number(!heart.atrialVolumeReference && !heart.calibratingChambers));
   // the posterior column in the heart frame (decision 273)
   set('COL_UX', A.colU.x);
   set('COL_UY', A.colU.y);

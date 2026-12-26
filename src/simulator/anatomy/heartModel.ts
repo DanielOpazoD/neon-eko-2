@@ -56,6 +56,9 @@ export interface HeartModel {
   csRadiusCm?: number;
   /** Calibrated atrial profile used internally to fit the Rodero label volume and its motion. */
   atrialVolumeReference?: boolean;
+  /** Fit chamber scales against the same coarse boundaries used to register the CT.
+   * Unlike atrialVolumeReference, this keeps the analytic landmarks and valve pose. */
+  calibratingChambers?: boolean;
   physiology: PhysiologyConfig;
   /** Resting beat for the anatomical presets, independent of the current RR in atrial fibrillation. */
   referenceBeat?: BeatTables;

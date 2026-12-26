@@ -1,5 +1,5 @@
 import { fastAtan2 } from '@/core/noise';
-import { rootRadiusAt, ROOT_STJ_T } from '../aorticValve';
+import { aorticWallOffsetCm, rootRadiusAt, ROOT_STJ_T } from '../aorticValve';
 import { ROOT_EXCURSION } from '../heartFrame';
 import type { ClassifyCtx } from './context';
 
@@ -52,6 +52,11 @@ export function rootCoordinates(c: ClassifyCtx): void {
   }
   c.rootT = rootT;
   c.rootRr = rootRr;
+  c.rootCuspR = rootR;
+  if (rootT > -1.6 && !c.m.atrialVolumeReference && !c.m.calibratingChambers) {
+    const { avR, sinusR, count } = hp.valves.root;
+    rootR += aorticWallOffsetCm(avR, sinusR, count, rootT, rootPhi);
+  }
   c.rootR = rootR;
   c.rootQx = rootQx;
   c.rootQy = rootQy;

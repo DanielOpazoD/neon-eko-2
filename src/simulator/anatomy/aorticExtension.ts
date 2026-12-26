@@ -21,6 +21,8 @@ import type { Vec3 } from '@/core/vec3';
 export const AORTIC_EXTENSION_WALL_CM = 0.2;
 /** Thinner arterial wall (cm) on the three proximal supra-aortic branches (BCA, LCCA, LSA). */
 export const AORTIC_BRANCH_WALL_CM = 0.13;
+/** Smooth union at the branch ostia, at most 0.6 mm of extra lumen. */
+export const AORTIC_OSTIUM_BLEND_CM = 0.24;
 /** First segment index belonging to the three supra-aortic arch branches (16 ascending + 32 arch). */
 export const AORTIC_ARCH_SEGMENTS_END = 48;
 /** 16 ascending and 32 arch segments plus 3 smoothly curved sub-segments per supra-aortic trunk. */
@@ -44,7 +46,8 @@ export function buildAorticExtension(
     DESC_AORTA_R * descAortaScale(heart, hp.state.aorticPressure),
     anchorsCached(heart),
   );
-  return compileAorticExtension(geometry, anchorsCached(heart).avAxis);
+  return compileAorticExtension(geometry, anchorsCached(heart).avAxis,
+    !heart.atrialVolumeReference && !heart.calibratingChambers);
 }
 
 export function registerAorticExtension(
@@ -52,10 +55,10 @@ export function registerAorticExtension(
   inlet: AorticPathPoint,
   axis: Vec3,
 ): AorticExtension {
-  return compileAorticExtension(reconnectAscendingAorta(base.geometry, inlet, axis), axis);
+  return compileAorticExtension(reconnectAscendingAorta(base.geometry, inlet, axis), axis, !!base.tube.junction);
 }
 
-function compileAorticExtension(geometry: AorticArchGeometry, joinAxis: Vec3): AorticExtension {
+function compileAorticExtension(geometry: AorticArchGeometry, joinAxis: Vec3, blendOstia: boolean): AorticExtension {
   const paths = [geometry.arch, ...geometry.branches];
   const ids = [
     Structure.AorticArch,
@@ -69,6 +72,12 @@ function compileAorticExtension(geometry: AorticArchGeometry, joinAxis: Vec3): A
   // The extra envelope allows the surrounding thorax to leave mediastinal tissue around the vessel.
   structures.fill(Structure.AscendingAorta, 0, AORTIC_ASCENDING_SEGMENTS);
   const tube = compileVascularTube(paths, AORTIC_EXTENSION_WALL_CM + 0.5);
+  if (blendOstia) tube.junction = {
+    firstBranch: AORTIC_ARCH_SEGMENTS_END,
+    width: AORTIC_OSTIUM_BLEND_CM,
+    parentWall: AORTIC_EXTENSION_WALL_CM,
+    branchWall: AORTIC_BRANCH_WALL_CM,
+  };
   return { geometry, tube, structures, joinAxis };
 }
 
@@ -95,16 +104,18 @@ export function classifyAorticExtension(
   const d = distance.distance;
   const wallCm =
     distance.segment >= AORTIC_ARCH_SEGMENTS_END ? AORTIC_BRANCH_WALL_CM : AORTIC_EXTENSION_WALL_CM;
-  if (d >= wallCm) {
-    out.sdf = Math.min(out.sdf, d - wallCm);
+  const outer = a.tube.junction ? distance.outerDistance! : d - wallCm;
+  if (outer >= 0) {
+    out.sdf = Math.min(out.sdf, outer);
     return false;
   }
   out.tissue = d < 0 ? Tissue.Blood : Tissue.VesselWall;
   out.structure = a.structures[distance.segment]!;
-  out.sdf = d < 0 ? d : -Math.min(d, wallCm - d);
-  out.nx = distance.nx;
-  out.ny = distance.ny;
-  out.nz = distance.nz;
+  out.sdf = d < 0 ? d : -Math.min(d, -outer);
+  const side = a.tube.junction && d >= 0 && d <= -outer ? -1 : 1;
+  out.nx = side * distance.nx;
+  out.ny = side * distance.ny;
+  out.nz = side * distance.nz;
   out.mx = x;
   out.my = y;
   out.mz = z;
