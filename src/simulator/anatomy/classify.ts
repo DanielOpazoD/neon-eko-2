@@ -38,6 +38,7 @@ export function classifyHeart(
   out: TissueSample,
 ): boolean {
   out.segment = 0;
+  out.mineralFraction = 0;
   out.sdf = FAR_FROM_HEART_CM;
   if (classifyAorticExtension(hp.aorta, x0, y, z, out)) return true;
   const vascularDistance = out.sdf;

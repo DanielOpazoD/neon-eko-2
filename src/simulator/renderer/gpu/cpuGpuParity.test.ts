@@ -413,6 +413,7 @@ const FRAME_CASES = [
   'hocm-sam',
   'mvp-primary-mr',
   'mitral-stenosis-severe',
+  'hfpef-concentric-lvh',
 ];
 let framesCache: Frame[] | undefined;
 function frames(): Frame[] {
@@ -624,7 +625,7 @@ const STRUCTURE_NAMES = new Map<number, string>([
 ]);
 const structureName = (s: number): string => STRUCTURE_NAMES.get(s) ?? String(s);
 /** A GLSL `Sample` as the translation leaves it. */
-type GlslSample = Record<'tissue' | 'structure' | 'segment' | 'sdf' | 'extra' | 'transmural' | 'scar' | 'membraneCm', number> & Record<'n' | 'm', number[]>;
+type GlslSample = Record<'tissue' | 'structure' | 'segment' | 'sdf' | 'extra' | 'transmural' | 'scar' | 'membraneCm' | 'mineralFraction', number> & Record<'n' | 'm', number[]>;
 /**
  * How far the GLSL sample of a labelled point is from the CPU's over setSample's fields (Infinity when it labels the
  * point otherwise), and what is wrong beyond MIRROR_TOLERANCE.
@@ -635,12 +636,12 @@ function sampleDifference(cpu: TissueSample, s: GlslSample): { deviation: number
       deviation: Infinity,
       problem: `CPU structure ${cpu.structure} tissue ${cpu.tissue} segment ${cpu.segment}, GLSL ${s.structure} ${s.tissue} ${s.segment}`,
     };
-  const cpuValues = [cpu.sdf, cpu.nx, cpu.ny, cpu.nz, cpu.mx, cpu.my, cpu.mz, cpu.extraReflect, cpu.transmural, cpu.scar, cpu.membraneCm ?? 0];
-  const glslValues = [s.sdf, ...s.n, ...s.m, s.extra, s.transmural, s.scar, s.membraneCm ?? 0];
+  const cpuValues = [cpu.sdf, cpu.nx, cpu.ny, cpu.nz, cpu.mx, cpu.my, cpu.mz, cpu.extraReflect, cpu.transmural, cpu.scar, cpu.membraneCm ?? 0, cpu.mineralFraction];
+  const glslValues = [s.sdf, ...s.n, ...s.m, s.extra, s.transmural, s.scar, s.membraneCm ?? 0, s.mineralFraction];
   const deviation = mirrorDeviation(cpuValues, glslValues);
   return deviation <= MIRROR_TOLERANCE
     ? { deviation }
-    : { deviation, problem: `${structureName(cpu.structure)}: CPU sdf, n, m, extra, transmural, scar, mem ${show(cpuValues)}, GLSL ${show(glslValues)}` };
+    : { deviation, problem: `${structureName(cpu.structure)}: CPU sdf, n, m, extra, transmural, scar, mem, mineral ${show(cpuValues)}, GLSL ${show(glslValues)}` };
 }
 /** How far a value a run leaves is from the CPU's: a bool 0 or Infinity, numbers as mirrorDeviation (NaN: Infinity). */
 const valueDeviation = (cpu: unknown, glsl: unknown): number => {
@@ -732,7 +733,7 @@ function glslClassifier(runs: Runs, p0: number[], vascularDistance: number): { l
   for (const name of BEFORE_SAC) {
     if (name === 'classifyLeftVentricle') known.az = fastAtan2(known.y as number, known.x as number);
     // a sample of its own for each run (a runner reads its inputs from what it is given, and writes only the sample)
-    known.s = { membraneCm: 0 };
+    known.s = { membraneCm: 0, mineralFraction: 0 };
     const run = runs[name]!(known);
     left[name] = run;
     if (run.returned !== undefined) return { left, stop: name };
@@ -903,6 +904,7 @@ test('the GLSL classifier before the sac runs as classify.ts and its blocks do: 
         const run = glsl.left[name];
         if (!run) break;
         cpuOut[name]!.membraneCm = 0;
+        cpuOut[name]!.mineralFraction = 0;
         ctx.out = cpuOut[name]!;
         const hit = CPU_BLOCKS[name]!(ctx);
         compare(at, name, hit, cpuOut[name]!, run);

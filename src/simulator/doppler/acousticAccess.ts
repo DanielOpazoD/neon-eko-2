@@ -4,7 +4,7 @@ import type { Scene } from '@/simulator/renderer/types';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import {
   ATTEN_NP_PER_DB,
-  calciumAttenDb,
+  mineralAttenNp,
   CHEST_WALL_ATTEN_DB,
   SOFT_TISSUE_ATTEN_DB,
 } from '@/simulator/renderer/acoustic/acoustics';
@@ -77,7 +77,7 @@ export function relativeEchoAmplitude(
             cls === 1 && (sample.tissue === Tissue.Fat || sample.tissue === Tissue.Muscle)
               ? CHEST_WALL_ATTEN_DB * wallAtten
               : 0;
-          let calcNp = calciumAttenDb(sample.extraReflect) * k;
+          let calcNp = mineralAttenNp(sample.mineralFraction * stepCm, frequencyMHz);
           if (splitAperture && sample.tissue === Tissue.Valve && calcNp > 0) {
             const avail = Math.max(0, maxValveCalcNp - valveCalcNp);
             calcNp = Math.min(calcNp, avail);

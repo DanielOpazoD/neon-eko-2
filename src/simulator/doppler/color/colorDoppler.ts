@@ -403,6 +403,9 @@ export function computeColorField(
   // the packets are sent and heard by the same steered elements as the 2D: a line's echo power falls with the square of
   // its two-way directivity (acoustics.ts steeringGain; Doppler transmits and receives at the fundamental)
   const steerK = elementPhaseK(acquisition.frequencyMHz);
+  // The soft-tissue reference and SNR calibration belong to the acquisition.
+  // Only the mineral term is re-evaluated at the packet's transmit frequency.
+  const transmission = frame.dopplerTransmission ?? frame.transmission;
   const attenFreqMHz = attenuationFrequencyMHz(acquisition.frequencyMHz, acquisition.harmonics);
   const lineSteerPow = (li: number): number => {
     const g = steeringGain(Math.fround(Math.sin(-half + (sectorRad * (li + 0.5)) / lines)), steerK, steerK);
@@ -423,7 +426,7 @@ export function computeColorField(
     for (let si = siMin; si <= siMax; si++) {
       const idx = li * samples + si;
       const tissue = frame.tissue[idx];
-      const trans = frame.transmission[idx] ?? 0;
+      const trans = transmission[idx] ?? 0;
       const r = ((si + 0.5) / samples) * depthCm;
       const relTrans = relativeTransmission(trans, r, acquisition);
       if (relTrans < DOPPLER_SHADOW_TRANSMISSION) continue; // acoustic shadow: no Doppler signal at any gain
@@ -598,7 +601,7 @@ export function computeColorField(
         const idx = li * samples + si;
         if (!Number.isNaN(out.vel[idx]!) || frame.tissue[idx] === Tissue.Blood) continue;
         const r = ((si + 0.5) / samples) * depthCm;
-        const relTrans = relativeTransmission(frame.transmission[idx] ?? 0, r, acquisition);
+        const relTrans = relativeTransmission(transmission[idx] ?? 0, r, acquisition);
         if (relTrans < DOPPLER_SHADOW_TRANSMISSION) continue;
         if (!colorGainNoiseAt(li, si, noiseShare, estimate, cell)) continue;
         out.vel[idx] = s.baselineShiftMps + (s.scaleMps * cell.phase) / Math.PI;

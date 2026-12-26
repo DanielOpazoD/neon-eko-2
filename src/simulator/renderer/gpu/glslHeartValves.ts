@@ -98,6 +98,15 @@ float skirtDistance(vec3 p, vec3 c, float R, int zonesBase, int profBase, int nz
 }
 
 // ---- mitral apparatus (mitralValve.ts) ----
+// src/simulator/anatomy/mitralValve.ts: mitralAnnulusMineralFraction
+float mitralAnnulusMineralFraction(float calc, float basal, float mural, float uNorm) {
+  float shell = mitralAnnulusMacThickCm(calc, basal, mural, uNorm);
+  if (shell <= 0.0) return 0.0;
+  float radius = MITRAL_ANNULUS_RADIUS_CM * (1.0 - 0.30 * mural * mural);
+  float core = radius / (radius + shell);
+  return 1.0 - core * core;
+}
+
 float mvBin(int tab, int col, float f) {
   float xx = clamp(f - 0.5, 0.0, float(MV_BINS - 1));
   int i = min(MV_BINS - 2, int(floor(xx)));
@@ -384,6 +393,14 @@ float aorticPlaqueMottle(float rr, float phi, float frac) {
   float peak = g1 * g1 * 0.48 + g2 * g2 * 0.42 + g3 * g3 * 0.28;
   float u = clamp((peak - 0.3) / 0.52, 0.0, 1.0);
   return u * u * (3.0 - 2.0 * u);
+}
+
+// src/simulator/anatomy/aorticValve.ts: aorticMineralFraction
+float aorticMineralFraction(float calcium, float stiff, float deposit, float nodule, float signedOut) {
+  float face = clamp(0.4 + signedOut / 0.2, 0.0, 1.0);
+  float depth = max(0.0, signedOut) / 0.12;
+  float plaque = max(deposit, nodule * face);
+  return calcium * stiff * (0.11 + 0.56 * plaque) / (1.0 + depth * depth);
 }
 
 // src/simulator/anatomy/aorticValve.ts: cuspCalciumPatch

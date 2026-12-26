@@ -24,6 +24,7 @@ export function sceneClassifier(scene: {
   const hf = heart.frame;
   const daScale = descAortaScale(thorax, heartPose.state.aorticPressure);
   return (px: number, py: number, pz: number, q: TissueSample): number => {
+    q.mineralFraction = 0;
     if (isAnteriorLung(thorax, px, py, pz)) {
       q.tissue = Tissue.Lung;
       q.structure = Structure.Lung;

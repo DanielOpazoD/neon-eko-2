@@ -39,7 +39,7 @@ import { sriDefinesGlsl } from '../postprocess/sriFilter';
 import { tintMapGlsl } from '../postprocess/tintMap';
 import { psfDefinesGlsl } from '../acoustic/psf';
 import { glslFloat, RECEIVER_CONSTANTS } from '../acoustic/acoustics';
-import { TRANS_K } from '../transmissionCode';
+import { DOPPLER_DELTA_MAX, STRUCTURE_STRIDE, TISSUE_STRIDE, TRANS_K } from '../transmissionCode';
 import { ST_POW_ALPHA_MIN } from '@/simulator/doppler/color/spatiotemporalFilter';
 
 /**
@@ -52,7 +52,7 @@ import { ST_POW_ALPHA_MIN } from '@/simulator/doppler/color/spatiotemporalFilter
  *  - SRI pass (`GLSL_SRI_FRAG`): 2-scale structure-oriented anisotropic speckle reduction (SRI) into R32F,
  *    dispatched only when uSri > 0 and grid ≥ 3×3 (skipped at sri === 0 with zero extra cost).
  *  - console pass (`GLSL_CONSOLE_FRAG`): noise-gated 2D edge enhancement on the post-SRI (or log) field → persistence
- *    against history → grey map → packed RGBA8 (grey, structure, tissue, trans code).
+ *    against history → grey map → packed RGBA8 (grey, banked structure and tissue IDs, B-mode log transmission).
  *  - present pass (`GLSL_PRESENT_FRAG`): integer bilinear gather of the scan-conversion LUT, plus complex-plane
  *    bilinear Color Doppler interpolation (aliasing-safe e^{i·π·v/scale}) with smooth jet edges & tissue priority.
  */
@@ -589,9 +589,11 @@ void main() {
     g = vtoe + (g - vtoe) * vw;
   }
   vec4 ids = texelFetch(uIds, ivec2(si, li), 0);
-  float t = clamp(texelFetch(uEnv, ivec2(si, li), 0).g, 1e-4, 1.0);
-  float code = clamp(floor(-log(t) / TRANS_K * 255.0 + 0.5), 0.0, 255.0);
-  outPacked = vec4(floor(g * 255.0 + 0.5) / 255.0, ids.r, ids.g, code / 255.0);
+  vec2 paths = clamp(texelFetch(uEnv, ivec2(si, li), 0).gb, 1e-4, 1.0);
+  vec2 codes = clamp(floor(-log(paths) / TRANS_K * 255.0 + 0.5), 0.0, 255.0);
+  int delta = clamp(int(codes.x - codes.y), 0, ${DOPPLER_DELTA_MAX});
+  vec2 banks = vec2((delta & 3) * ${STRUCTURE_STRIDE}, (delta >> 2) * ${TISSUE_STRIDE});
+  outPacked = vec4(floor(g * 255.0 + 0.5) / 255.0, ids.rg + banks / 255.0, codes.x / 255.0);
 }
 `;
 

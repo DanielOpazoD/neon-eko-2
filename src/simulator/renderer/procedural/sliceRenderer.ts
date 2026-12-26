@@ -48,7 +48,7 @@ import {
   elementPhaseK,
   steeringGain,
   CALCIUM_AMP,
-  calciumAttenDb,
+  mineralAttenNp,
   CALCIUM_ATTEN_THRESHOLD,
   CALCIUM_BASE,
   CALCIUM_FREQ,
@@ -352,6 +352,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
     this.clutIm.fill(0);
     this.tmpAmp.fill(0); // no source outside the body or beyond the first lung hit
     this.heartFlag.fill(0);
+    // Reuse the PSF scratch space until the complex echoes have been scaled.
+    const mineral = this.tmpRe;
+    const doppler = out.dopplerTransmission ??= new Float32Array(n);
     const kernels = this.kernels(scene, spec);
     const ctx = this.prepare(scene, beam, spec);
     if (this.lungEntry.length !== spec.lines) {
@@ -388,6 +391,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         this.clutIm,
         this.heartFlag,
         kernels.speckleScale,
+        mineral,
       );
     }
     drawLungFrame(
@@ -427,6 +431,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       { st: out.structure, lineDhz: this.lineDhz },
       this.lungPlGain,
       this.lungRevGain,
+      { fraction: mineral, doppler, frequencyMHz: scene.physics.frequencyMHz, fAtten: ctx.fAtten },
     );
     applyLungMarginPenumbra(
       ctx,
@@ -1278,6 +1283,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     clutIm: Float32Array | null = null,
     heartFlag: Uint8Array | null = null,
     speckleScale: Float32Array | null = null,
+    mineral: Float32Array | null = null,
   ): void {
     const {
       beam,
@@ -1325,6 +1331,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     const acB = this.acB;
     const samples = spec.samples;
     const nElev = spec.elevationSamples;
+    const calcified = heart.anatomy.aorticValve.calcification > 0 || heart.anatomy.mitral.calcification > 0;
     const focus = spec.focusCm;
     // compounding looks of a frame (decision 145); an M-mode line has one
     const looks = line ? 1 : this.active.looks;
@@ -1701,8 +1708,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
             ? smoothstep(0.15, 0.35, q.extraReflect)
             : 0;
         const calcGain = CALCIUM_GAIN * (1 - 0.44 * calcRamp);
+        // Unresolved cusp nodules add incoherently. Convert their visible scattering
+        // power fraction to RMS pressure, independently of the mineral path.
+        const cusp = !line && q.structure === Structure.AorticValve && (q.membraneCm ?? 0) > 0;
+        const strength = cusp ? Math.sqrt(q.extraReflect) : q.extraReflect;
         sigma +=
-          q.extraReflect *
+          strength *
           calcGain *
           (CALCIUM_BASE +
             CALCIUM_AMP *
@@ -2018,18 +2029,24 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
       }
       const specCentral = specular;
-      if (nElev > 1 && tissue !== Tissue.Valve && tissue !== Tissue.Chordae) {
+      let mineralFill = s.mineralFraction;
+      const membrane = tissue === Tissue.Valve || tissue === Tissue.Chordae;
+      if (nElev > 1 && (!membrane || calcified)) {
         // slice thickness: the beam's elevational width grows away from the focus; backscatter and interface
         // echo are the weighted mean over the slice (¼ ½ ¼ fundamental; THI ramps 0.10/0.80/0.10 near → 0.15/0.70/0.15 far)
         const e = sliceHalfWidthCm(r);
         const wSide = elevSideWeightAt(harm ? 1 : 0, r);
         const wCenter = 1 - 2 * wSide;
+        // The central membrane replaces only the echo. Integrate mineral over the actual slice.
+        mineralFill *= wCenter;
         let accS = sigma * wCenter,
           accP = specular * wCenter,
           wsum = wCenter;
         for (let k = -1; k <= 1; k += 2) {
           const kk = classifyAt(px + nX * k * e, py + nY * k * e, pz + nZ * k * e, s2);
           if (kk > 0 && s2.tissue !== Tissue.Lung) {
+            mineralFill += wSide * s2.mineralFraction;
+            if (membrane) continue;
             const inH2 = kk === 2;
             acoustic(s2, inH2, false, acB);
             // Match GLSL_PASS_A_ECHO on elevation side planes (uElevK != 0): apply membrane/cord slice occupancy
@@ -2101,9 +2118,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
             wsum += wSide;
           }
         }
-        sigma = accS / wsum;
-        specular = accP / wsum;
+        if (!membrane) {
+          sigma = accS / wsum;
+          specular = accP / wsum;
+        }
       }
+      if (mineral) mineral[idx] = mineralFill;
       // Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (exact mirror of GLSL_PASS_B_MAIN)
       if (tissue === Tissue.Blood && (ctx.secLa > 0 || ctx.secLv > 0)) {
         const hf = heart.frame;
@@ -2456,16 +2476,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // two-way amplitude loss integrated over the sample's length (decision 89): 0.23 Np per dB·cm⁻¹·MHz⁻¹ of one-way
       // attenuation, so a layer loses the same whatever the sampling. Bone, calcium and spine used a fixed 1.2 Np per
       // sample, which made a rib's shadow depend on the quality tier (17 dB between low and high behind 4 mm of rib).
-      // a calcified leaflet's calcium attenuates as calcium does (decision 251)
+      // A frame integrates the mineral separately in beamMarch. A single M-mode line pays it here.
       const wallExtraDb =
         !inHeart && (tissue === Tissue.Fat || tissue === Tissue.Muscle)
           ? CHEST_WALL_ATTEN_DB * ctx.windowAttenuation
           : 0;
-      const attenNp =
-        ATTEN_NP_PER_DB *
-        (props.attenuation + wallExtraDb + calciumAttenDb(s.extraReflect)) *
-        fAtten *
-        dr;
+      const attenNp = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * fAtten * dr
+        + (line ? mineralAttenNp(mineralFill * dr, fAtten) : 0);
       if (atten) atten[idx] = attenNp;
       if (tissue === Tissue.Fluid) seenFluid = true;
       transmission *= Math.exp(-attenNp);

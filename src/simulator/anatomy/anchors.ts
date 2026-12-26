@@ -752,6 +752,7 @@ function placePulmonaryRoot(m: HeartModel, A: AnchorsCached): void {
     my: 0,
     mz: 0,
     extraReflect: 0,
+    mineralFraction: 0,
     structure: 0,
     transmural: -1,
     segment: 0,

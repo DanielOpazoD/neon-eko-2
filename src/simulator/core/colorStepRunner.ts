@@ -78,7 +78,7 @@ export function stepLiveColorFrame(
     } else if (ok && gpu.hasDeferredDoppler) {
       const n = colorCtx.spec.lines * colorCtx.spec.samples;
       const scratch = transCodeScratch.length === n ? transCodeScratch : new Uint8Array(n);
-      const tr = colorCtx.frame.transmission;
+      const tr = colorCtx.frame.dopplerTransmission ?? colorCtx.frame.transmission;
       for (let i = 0; i < n; i++) scratch[i] = encodeTransmission(tr[i] ?? 0);
       return {
         dopplerOnGpu: true,

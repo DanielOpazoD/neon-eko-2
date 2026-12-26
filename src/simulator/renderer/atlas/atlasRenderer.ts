@@ -43,6 +43,7 @@ interface Anchor {
   contact: number;
   amp: (Float32Array | undefined)[];
   trans: (Uint8Array | undefined)[];
+  doppler: (Uint8Array | undefined)[];
   structure: (Uint8Array | undefined)[];
   tissue: (Uint8Array | undefined)[];
   segment: (Uint8Array | undefined)[];
@@ -333,6 +334,7 @@ export class AtlasRenderer implements RendererBackend {
       contact: beam.contact,
       amp: new Array<Float32Array | undefined>(ATLAS_PHASES),
       trans: new Array<Uint8Array | undefined>(ATLAS_PHASES),
+      doppler: new Array<Uint8Array | undefined>(ATLAS_PHASES),
       structure: new Array<Uint8Array | undefined>(ATLAS_PHASES),
       tissue: new Array<Uint8Array | undefined>(ATLAS_PHASES),
       segment: new Array<Uint8Array | undefined>(ATLAS_PHASES),
@@ -366,6 +368,10 @@ export class AtlasRenderer implements RendererBackend {
     }
     a.amp[slot] = f.amplitude.slice(0, n);
     a.trans[slot] = tr;
+    const doppler = f.dopplerTransmission;
+    a.doppler[slot] = doppler && doppler.some((v, i) => v !== f.transmission[i])
+      ? Uint8Array.from(doppler.subarray(0, n), encodeTransmission)
+      : undefined;
     a.structure[slot] = f.structure.slice(0, n);
     a.tissue[slot] = f.tissue.slice(0, n);
     a.segment[slot] = f.segment.slice(0, n);
@@ -380,8 +386,12 @@ export class AtlasRenderer implements RendererBackend {
     if (!amp || !tr || !st || !ti || !sg) return;
     out.amplitude.set(amp);
     const ot = out.transmission;
+    const codes = a.doppler[slot];
+    const doppler = codes ? out.dopplerTransmission ?? new Float32Array(n) : undefined;
+    out.dopplerTransmission = doppler;
     for (let k = 0; k < n; k++) {
       ot[k] = TRANS_DECODE[tr[k] ?? 255] ?? 0;
+      if (doppler && codes) doppler[k] = TRANS_DECODE[codes[k]!]!;
     }
     out.structure.set(st);
     out.tissue.set(ti);

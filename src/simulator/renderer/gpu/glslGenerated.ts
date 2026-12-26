@@ -511,6 +511,14 @@ float pleuralIncidenceCos(float dEntryCm, float arcCm) {
 float pleuralCoherence(float c) {
   return c * c * c * c;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: mineralAttenNp
+float mineralAttenNp(float thicknessCm, float frequencyMHz) {
+  return MINERAL_NP_PER_DB * CALCIUM_ATTEN_DB * frequencyMHz * thicknessCm;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: mineralRayWeight
+float mineralRayWeight(float offset, float radius) {
+  return max(0.0, 1.0 + max(1.0, radius) - abs(offset));
+}
 // src/simulator/renderer/acoustic/acoustics.ts: calciumAttenDb
 float calciumAttenDb(float extraReflect) {
   float share = max(0.0, (extraReflect - CALCIUM_ATTEN_THRESHOLD) / (1.0 - CALCIUM_ATTEN_THRESHOLD));

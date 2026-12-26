@@ -316,6 +316,7 @@ struct Sample {
   vec3 n;
   vec3 m;
   float extra;
+  float mineralFraction;
   float membraneCm;
   float ctSeptalWeight;
   float transmural; // depth across the LV wall, 0 endocardium → 1 epicardium; −1 elsewhere (decision 144)
@@ -330,6 +331,7 @@ void setSample(out Sample s, int tissue, float sdf, vec3 n, vec3 m, float extra,
   s.n = l > 0.0 ? n / l : n;
   s.m = m;
   s.extra = extra;
+  s.mineralFraction = 0.0;
   s.structure = structure;
   s.transmural = -1.0;
   s.ctSeptalWeight = 0.0;

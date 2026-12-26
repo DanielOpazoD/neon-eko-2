@@ -145,6 +145,8 @@ export interface TissueSample {
   mz: number;
   /** Local modifiers: extra reflectivity (e.g. calcification), 0 = none */
   extraReflect: number;
+  /** Local mineral volume fraction [0, 1]. A ray crossing dr cm traverses dr × mineralFraction cm of calcium. */
+  mineralFraction: number;
   /** Structure id for landmark/visibility analysis. */
   structure: Structure;
   /** Depth across the LV wall, 0 at the endocardium and 1 at the epicardium (fibre helix, decision 144); −1 elsewhere. */
@@ -251,6 +253,7 @@ export function makeSample(): TissueSample {
     my: 0,
     mz: 0,
     extraReflect: 0,
+    mineralFraction: 0,
     membraneCm: 0,
     structure: Structure.None,
     transmural: -1,

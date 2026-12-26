@@ -31,6 +31,8 @@ import {
   GRAIN_THRESHOLD,
   lungClutterDecay,
   lvBloodEnhanceGain,
+  mineralAttenNp,
+  mineralRayWeight,
   periBloodEnhanceGain,
   pleuralBloodEnhanceGain,
   refractionEdgeLossNp,
@@ -217,6 +219,13 @@ export function beamMarch(
   atrialShadow: { st: Uint8Array; lineDhz: Float32Array } | null = null,
   lungPlGainOut: Float32Array | null = null,
   lungRevGainOut: Float32Array | null = null,
+  mineral?: {
+    /** Input local volume fractions, reused as the pencil and then aperture transmission. */
+    fraction: Float32Array;
+    doppler: Float32Array;
+    frequencyMHz: number;
+    fAtten: number;
+  },
 ): void {
   const { lines, samples } = spec;
   const n = lines * samples;
@@ -227,6 +236,7 @@ export function beamMarch(
   // 1. each line's pencil: the transmission reaching each body-tissue sample, without the probe's coupling, kept in `tr`
   for (let li = 0; li < lines; li++) {
     let t = 1;
+    let thicknessCm = 0;
     let refAcc = 0;
     const liL = li > 0 ? li - 1 : 0;
     const liR = li < lines - 1 ? li + 1 : lines - 1;
@@ -235,6 +245,13 @@ export function beamMarch(
       const tis = ti[i]!;
       if (tis === Tissue.None || tis === Tissue.Lung) continue;
       tr[i] = t;
+      // The front face can reflect before the pulse pays for crossing this cell.
+      if (mineral) {
+        const fraction = mineral.fraction[i]!;
+        mineral.fraction[i] = thicknessCm > 0 ? Math.exp(-mineralAttenNp(thicknessCm, mineral.fAtten)) : 1;
+        mineral.doppler[i] = thicknessCm > 0 ? Math.exp(-mineralAttenNp(thicknessCm, mineral.frequencyMHz)) : 1;
+        thicknessCm += fraction * dr;
+      }
       const refNp = refractionEdgeLossNp(
         tis,
         ti[liL * samples + si]!,
@@ -258,6 +275,8 @@ export function beamMarch(
   const countLung = new Int32Array(lines + 1);
   if (lungShare) lungShare.fill(0);
   const sideSum = new Float32Array(lines);
+  const mineralB = new Float32Array(lines);
+  const mineralD = new Float32Array(lines);
   const steerSlope = Math.tan(COMPOUND_STEER_RAD * spatialCompound);
   // Work from deep to shallow so every shorter prefix still holds its pencil transmission.
   for (let si = samples - 1; si >= 0; si--) {
@@ -269,6 +288,7 @@ export function beamMarch(
     const farLines = Math.round(Math.atan(slope / 3) / dTheta);
     const K = beamWindowHalfLines(r, spec.focusCm, dTheta, spatialCompound);
     let acc = 0;
+    let firstMineral = lines, lastMineral = -1;
     let bodyCnt = 0;
     let lungCnt = 0;
     prefix[si] = 0;
@@ -280,7 +300,13 @@ export function beamMarch(
       if (t !== Tissue.None) {
         bodyCnt++;
         if (t === Tissue.Lung) lungCnt++;
-        else acc += tr[i]!;
+        else {
+          acc += tr[i]!;
+          if (mineral && mineral.fraction[i]! < 1) {
+            firstMineral = Math.min(firstMineral, li);
+            lastMineral = li;
+          }
+        }
       }
       if (nearLines > 0 && si > 1 && clutter?.heart[i] === 2) {
         sideSum[li] = obliqueTransmission(tr, ti, samples, lines, si, li - nearLines, li - farLines, tr[i]!) +
@@ -289,6 +315,31 @@ export function beamMarch(
       prefix[(li + 1) * samples + si] = acc;
       countBody[li + 1] = bodyCnt;
       countLung[li + 1] = lungCnt;
+    }
+    // Average transmitted pressures, not dB. Weight the aperture by its surviving
+    // non-mineral pressure so a blocked neighbour cannot illuminate a plaque.
+    // Keep the unmodified pencil row until both frequencies have been integrated.
+    const radius = Math.max(1, K);
+    if (mineral && lastMineral >= 0) {
+      const lo = Math.max(0, firstMineral - radius);
+      const hi = Math.min(lines - 1, lastMineral + radius);
+      for (let li = lo; li <= hi; li++) {
+        let sum = 0, bMode = 0, fundamental = 0;
+        for (let q = Math.max(0, li - radius); q <= Math.min(lines - 1, li + radius); q++) {
+          const j = q * samples + si;
+          if (ti[j] === Tissue.None || ti[j] === Tissue.Lung) continue;
+          const w = tr[j]! * mineralRayWeight(q - li, K);
+          sum += w;
+          bMode += w * mineral.fraction[j]!;
+          fundamental += w * mineral.doppler[j]!;
+        }
+        mineralB[li] = sum > 0 ? bMode / sum : 1;
+        mineralD[li] = sum > 0 ? fundamental / sum : 1;
+      }
+      for (let li = lo; li <= hi; li++) {
+        mineral.fraction[li * samples + si] = mineralB[li]!;
+        mineral.doppler[li * samples + si] = mineralD[li]!;
+      }
     }
     for (let li = 0; li < lines; li++) {
       const i = li * samples + si;
@@ -336,6 +387,7 @@ export function beamMarch(
       const t = ti[i]!;
       if (t === Tissue.None) {
         tr[i] = transmission;
+        if (mineral) mineral.doppler[i] = transmission;
         continue;
       }
       if (t === Tissue.Lung) {
@@ -361,6 +413,7 @@ export function beamMarch(
           if (lungPlGainOut) lungPlGainOut[li] = lungPlGain;
           if (lungRevGainOut) lungRevGainOut[li] = lungRevGain;
         } else tr[i] = 0;
+        if (mineral) mineral.doppler[i] = tr[i]!;
         let loss = 0;
         if (clutter) {
           const softR = Math.exp(
@@ -431,6 +484,13 @@ export function beamMarch(
         echoGain = Math.min(echoGain, Math.max(echoGain, 1) * effusionEnhanceCap(transmission, softRef));
       }
       if (t === Tissue.Fluid) seenFluid = true;
+      // Recovery and posterior enhancement are calibrated against tissue alone.
+      // Mineral comes last, including below the soft-path floor. Never undo its loss.
+      if (mineral) {
+        mineral.doppler[i] = transmission * mineral.doppler[i]!;
+        transmission *= mineral.fraction[i]!;
+        tr[i] = transmission;
+      }
       const trEcho = transmission * echoGain;
       for (let k = 0; k < looks; k++) {
         re[k * n + i] =

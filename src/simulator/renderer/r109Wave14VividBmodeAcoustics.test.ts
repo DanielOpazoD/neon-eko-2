@@ -20,6 +20,7 @@ import {
   RA_WALL_OBLIQUE,
   softMitralAnnulusShare,
 } from './acoustic/acoustics';
+import { calcificShadowControl, median } from './calcificShadowControl.testSupport';
 import { GLSL_GENERATED } from './gpu/glslGenerated';
 import { GLSL_PASS_A_MAIN, GLSL_PASS_A_SIDE_MAIN } from './gpu/glslPasses';
 import { applyConsole, createConsoleState } from './postprocess/consolePipeline';
@@ -163,16 +164,23 @@ describe('R109 Wave 14 · Vivid E95 THI B-Mode Acoustic Physics & Specular Reali
       `Tamponade effusion must stay cleanly anechoic below myocardium (eff=${effP50}, myo=${tampMyoP50})`,
     );
 
-    const asPsax = renderHigh('aortic-stenosis-severe', 'psax-av', 0.22);
+    const { on, off, spec, cells, targetGray: avEcho, medianDb } =
+      calcificShadowControl('aortic-stenosis-severe', 'psax-av', 0.22);
+    assert.ok(medianDb >= 6, `median loss behind the AV was ${medianDb} dB`);
     const shadowed: number[] = [];
-    const avEcho: number[] = [];
-    for (let i = 0; i < asPsax.u8.length; i++) {
-      const r = ((i % asPsax.spec.samples) + 0.5) * (asPsax.spec.depthCm / asPsax.spec.samples);
-      if (asPsax.frame.structure[i] === Structure.AorticValve) avEcho.push(asPsax.u8[i]!);
-      if (r > 9.5 && r < 14.5 && asPsax.frame.transmission[i]! < 0.002) {
-        shadowed.push(asPsax.u8[i]!);
+    const wallDrop: number[] = [];
+    // The matched mask stops at the first obstacle. Black blood alone cannot prove extinction.
+    for (const { i, deltaDb } of cells) {
+      const r = ((i % spec.samples) + 0.5) * spec.depthCm / spec.samples;
+      if (r <= 9.5 || r >= 14.5 || deltaDb < 6) continue;
+      const tissue = on.frame.tissue[i]!;
+      assert.ok(tissue !== Tissue.Lung && tissue !== Tissue.Bone && tissue !== Tissue.None);
+      shadowed.push(on.u8[i]!);
+      if ([Tissue.Myocardium, Tissue.Fibrous, Tissue.Pericardium, Tissue.VesselWall].includes(tissue)) {
+        wallDrop.push(off.u8[i]! - on.u8[i]!);
       }
     }
+    assert.ok(wallDrop.length >= 15 && median(wallDrop) >= 25, 'the same distal walls must darken with mineral');
     assert.ok(shadowed.length > 50, `expected deep calcific shadow zone behind AS AV (n=${shadowed.length})`);
     const shadowP50 = percentile(shadowed, 0.5);
     const avP90 = percentile(avEcho, 0.9);

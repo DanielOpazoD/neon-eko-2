@@ -17,6 +17,9 @@ export class GlRenderTargets {
   texB2: WebGLTexture | null = null;
   texL0: WebGLTexture | null = null;
   texP0: WebGLTexture | null = null;
+  // Mineral-only pressure ratios (B-mode, fundamental) before and after aperture integration.
+  texMineralL: WebGLTexture | null = null;
+  texMineralP: WebGLTexture | null = null;
   texC0: WebGLTexture | null = null;
   texC1: WebGLTexture | null = null;
   texD0: WebGLTexture | null = null;
@@ -127,6 +130,8 @@ export class GlRenderTargets {
     this.texB2 = f32();
     this.texL0 = f32();
     this.texP0 = f16();
+    this.texMineralL = mk(gl.RG32F, gl.RG, gl.FLOAT);
+    this.texMineralP = mk(gl.RG32F, gl.RG, gl.FLOAT);
     this.texC0 = f32();
     this.texC1 = f32();
     this.texD0 = f32();
@@ -156,8 +161,8 @@ export class GlRenderTargets {
     this.fbS0 = mkFb(this.texS0);
     this.fbS1 = mkFb(this.texS1);
     this.fbB = mkFb(this.texB0, this.texB1, this.texB2);
-    this.fbL = mkFb(this.texL0);
-    this.fbP = mkFb(this.texP0);
+    this.fbL = mkFb(this.texL0, this.texMineralL);
+    this.fbP = mkFb(this.texP0, this.texMineralP);
     this.fbC = mkFb(this.texC0, this.texC1);
     this.fbD = mkFb(this.texD0);
     this.fbNA = mkFb(this.texNA);
@@ -200,6 +205,8 @@ export class GlRenderTargets {
       this.texB0,
       this.texL0,
       this.texP0,
+      this.texMineralL,
+      this.texMineralP,
       this.texB1,
       this.texB2,
       this.texC0,
@@ -273,6 +280,7 @@ export class GlRenderTargets {
     this.fbConsole = [null, null];
     this.texPacked = null;
     this.texA0 = this.texA1 = this.texA2 = this.texA3 = this.texS0 = this.texS1 = null;
+    this.texMineralL = this.texMineralP = null;
     this.texL0 =
       this.texP0 =
       this.texB0 =
