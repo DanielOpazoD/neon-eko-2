@@ -1,8 +1,12 @@
 import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM } from '@/simulator/anatomy/mitralValve';
 import { MYO_HELIX_ENDO_DEG, MYO_HELIX_EPI_DEG } from '@/simulator/anatomy/myoFrame';
+import { IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO } from '@/simulator/anatomy/laGeometry';
 import { Structure, Tissue, TISSUE_IMPEDANCE_MRAYL } from '@/simulator/anatomy/tissue';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
+import { valueNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
+import type { BeamFrame } from '@/simulator/probe/pose';
+import type { ScenePhysics } from '../types';
 
 /**
  * Acoustic constants shared by the CPU tracer and its WebGL2 port (acoustic image formation, decision 52).
@@ -20,11 +24,10 @@ export const SCATTER_FREQ_RATIO = 1.137;
  */
 export const PHASOR_NORM = Math.sqrt(0.5 / (2 * 0.03443));
 /**
- * Myocardial angular response is set by the beam·fibre alignment, not the wall normal: the mid-wall
+ * The fibre component of myocardial scattering follows beam·fibre alignment. The mid-wall
  * helix runs ~circumferentially around the LV long axis, so backscatter is strongest with the beam
  * across the fibres and drops to the floor (≈ −16 dB) when the beam runs along them — the PSAX
- * lateral-wall dropout — while apical walls in long-axis views stay lit because the circumferential
- * fibres lie out of the image plane.
+ * lateral-wall dropout. The compact wall's projected area is a separate factor in B-mode.
  */
 export const MYO_ANISO_FLOOR = 0.15;
 // Pressure is the square root of diffuse power. The floor remains the calibrated
@@ -192,6 +195,25 @@ export function myoSheetGain(g: number, cosine: number, wallIb: number, scar: nu
   return fill * Math.sqrt(g * g * (1 + sheet) + fibrosis);
 }
 
+/** Visible sheet area over the compounded beams. The two opposing fibre
+ * populations in the septum keep a larger diffuse share at longitudinal
+ * incidence. The dense circumferential mid-wall still returns a longitudinal
+ * echo even where the endocardial and epicardial interfaces drop out.
+ * The argument is mean squared beam-normal cosine, including steered looks. */
+export function lvProjectionGain(incidence: number, longAxisCos: number, septal: number, u: number): number {
+  const grazing = 1 - smoothstep(0.02, 0.64, incidence);
+  const longitudinal = smoothstep(0.6, 0.95, Math.abs(longAxisCos));
+  const compact = smoothstep(0, 0.32, u) * (1 - smoothstep(0.68, 1, u));
+  return 1 - grazing * (0.14 + longitudinal * (0.26 - 0.40 * septal)) +
+    (0.26 + 0.14 * septal) * longitudinal * compact;
+}
+
+/** Weak, discontinuous microfacets in the first endocardial layer. Use the
+ * existing material texture so bright points move with the trabeculae. */
+export function endocardialFacetGain(grain: number): number {
+  return 0.08 + 0.84 * smoothstep(0.5, 0.85, grain);
+}
+
 /** Modulate sparse bundle returns without reseeding or changing their locations. */
 export function myoBundleGain(patch: number, wallIb: number): number {
   const disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, wallIb);
@@ -324,6 +346,21 @@ export const ATRIAL_DIFFUSE_FLOOR = 0.92;
 export const IAS_DIFFUSE_FLOOR = 0.44;
 export const IAS_LAMINAR_GAIN = 4.6;
 export const IAS_LOBE_WIDTH = 0.3;
+
+/** Only the thin fossa loses its muscular scatterers at grazing incidence.
+ * Follow the same elliptical taper and annular descent as classifyAtria;
+ * dy and dz are offsets from the current centre in heart coordinates. */
+export function fossaDiffuseGain(dy: number, dz: number, incidence: number): number {
+  const y = dy / 0.6, z = dz / 0.7;
+  const membrane = 1 - smoothstep(IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO, Math.sqrt(y * y + z * z));
+  return 1 - 0.43 * membrane * (1 - smoothstep(0.04, 0.21, incidence));
+}
+
+/** The coherent reflection of the sac already has a narrow two-way lobe.
+ * The distributed collagen return loses projected area more gradually. */
+export function pericardialProjectionGain(incidence: number): number {
+  return 0.62 + 0.38 * smoothstep(0.15, 0.94, incidence);
+}
 
 /** Independent diffuse powers of background and aligned fibres. */
 export function laminarDiffuseGain(incidence: number, residual: number, aligned: number): number {
@@ -607,8 +644,8 @@ export const BLOOD_HARMONIC_SIGMA = 0.43;
 /**
  * Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (severe mitral stenosis LA/LAA,
  * fibrillating dilated LA, severely hypokinetic dilated LV apex). Purely hemodynamic (no case-ID branches):
- * uses a zero-texture domain-warped swirling vortex field (exact CPU↔GPU parity, zero extra texelFetch in
- * Pass A) whose drift periods divide 128 evenly so the 128-cell secShift modulo wraps seamlessly.
+ * the underlying flow bends with one seeded lattice field. All additional SEC
+ * work stays in pass B. The slower atrial swirl uses one turn per axis.
  */
 export const SEC_GAIN = 0.105;
 export const SEC_FREQ = 2.6;
@@ -619,7 +656,8 @@ export const SEC_DRIFT_Y = (2 * Math.PI) / 128;
  * The smoke swirls with the slow blood, so its lattice shift follows simulated time, not the formed frames. Tied to the
  * blood speckle's per-frame shift (2.7 cells) it moved 0.114 cm a formed frame: 0.7 cm/s with colour on (6.5 fps),
  * 3.4 cm/s in 2D (30 fps) and 6.8-10.9 cm/s in a narrow sector (60-96 fps) for the same patient. One cell moves the
- * pattern hypot(SEC_DRIFT_X, SEC_DRIFT_Y) / SEC_FREQ = 0.042 cm, so 95 cells/s is a 4.0 cm/s swirl at every setting.
+ * LV carrier by hypot(SEC_DRIFT_X, SEC_DRIFT_Y) / SEC_FREQ = 0.042 cm. At 95 cells/s the nominal drift is
+ * 4.0 cm/s for the LV and 2.5 cm/s in the slower atrial field, independent of frame rate.
  */
 export const SEC_SHIFT_CELLS_PER_S = 95;
 /** Lattice shift of the smoke's swirl at simulated time `timeS` (s), wrapped on the 128-unit cycle. */
@@ -628,6 +666,24 @@ export function secShiftCells(timeS: number): number {
 }
 export const SEC_BASE_FLOOR = 0.06;
 export const SEC_LAA_BOOST = 1.15;
+
+/**
+ * Advect three bands along a common, bent sheet of aggregates. The slow
+ * cross-flow stretches the filaments, while the shorter, dephased ripples
+ * break them up. Only integer multiples of the two drifting phases occur
+ * outside a sine/cosine, so the 128-cell wrap is continuous in all bands.
+ */
+export function secFilaments(x: number, y: number, z: number, bend: number): number {
+  const eddy = Math.sin(y + 0.71 * z + 0.65 * Math.sin(x - 0.48 * z));
+  const stream = x + 1.28 * eddy + 0.43 * Math.cos(y - 0.87 * z) + 2.1 * bend;
+  const shear = Math.cos(y - x + 1.16 * z);
+  const coarse = Math.sin(2 * stream + 0.55 * shear);
+  const middle = Math.cos(3 * stream + 2 * y - 1.42 * z - 1.25 * shear);
+  const fine = Math.sin(7 * stream - 3 * y + 1.57 * z + 2.1 * shear);
+  const density = Math.max(0, Math.min(1,
+    0.5 + 0.16 * coarse + 0.115 * middle + 0.075 * fine + 0.55 * bend));
+  return SEC_BASE_FLOOR + (1 - SEC_BASE_FLOOR) * density * density;
+}
 /**
  * Shear dispersal of the smoke (Fase C). Spontaneous echo contrast is red-cell aggregation (rouleaux) in slow blood, and
  * the shear of a brisk flow breaks the aggregates up again: the echogenicity of blood varies over the beat, brightest as
@@ -685,11 +741,29 @@ export const CALCIUM_GAIN = 7.8;
 export const CALCIUM_BASE = 0.26;
 export const CALCIUM_AMP = 1.28;
 export const CALCIUM_FREQ = 6.5;
+/** Matrix grains within a nodule, ~0.7 mm apart at the material scale. */
+export const CALCIUM_FACET_FREQ = 14.7;
 export const CALCIUM_OFFSET: readonly [number, number, number] = [3.3, 1.1, 9.2];
+
+/**
+ * THI sees additional loss of coherence at unresolved mineral/stroma
+ * interfaces. Model the interface density with the two-phase variance
+ * f(1−f). A solid slab still pays exactly its tabulated bulk loss. This
+ * effective thickness is only for B-mode, never the fundamental packet.
+ */
+export function harmonicMineralFill(fraction: number): number {
+  return fraction * (1 + 0.22 * (1 - fraction));
+}
 
 export function calciumNodule(noise: number): number {
   const u = Math.max(0, Math.min(1, (noise - 0.22) / 0.56));
   return u * u * (3 - 2 * u);
+}
+
+/** Sparse bright facets amid the lower-amplitude mineral matrix. */
+export function calciumFacetGain(fine: number): number {
+  const facet = calciumNodule(fine);
+  return 0.05 + 2.3 * facet * facet;
 }
 /**
  * Elevational slice side-plane weights for the 3-plane slice-thickness average (Pass B / sliceRenderer):
@@ -741,8 +815,12 @@ export const COMPOUND_LOOKS = 2;
  * contribute independent noise after the time-gain ramp. At full manual
  * release, the input term recovers the reference single-look noise amplitude. */
 export const RECEIVER_CONSTANTS = {
-  RX_INPUT_SCALE: 0.25,
-  RX_OUTPUT_POWER: 2.75,
+  RX_INPUT_SCALE: 0.195,
+  // Input-referred power in units of NOISE_RMS². The noise reject tracks
+  // most of the TGC ramp. Its finite rejection leaves a rising deep tail.
+  RX_FRONT_POWER: 1.2,
+  RX_REJECT_SHARE: 0.925,
+  RX_OUTPUT_POWER: 0.12,
   RX_OPEN_SCALE: Math.sqrt(COMPOUND_LOOKS),
   RX_LOOK_SHARE: 1 / COMPOUND_LOOKS,
   RX_LOCAL_POWER_SHARE: 0.375, // fraction of the unobserved look estimated from local power
@@ -886,7 +964,7 @@ export const CLUTTER_ARC_WIDTH = 0.18;
 export const CLUTTER_BOUNCE_RATIO = 0.35;
 /** Effective path length of unresolved harmonic reverberation, in cm of
  * displayed range. Reduced-model assumption, independent of soft-tissue loss. */
-export const CLUTTER_PATH_THI_CM = 2.15;
+export const CLUTTER_PATH_THI_CM = 1.33;
 export const CLUTTER_BASE = 0.15;
 export const CLUTTER_AMP = 0.5;
 export const CLUTTER_MOD_FREQ = 6;
@@ -905,6 +983,34 @@ export function windowClutterMod(angNoise: number): number {
   return 1 + CLUTTER_WIN_DEPTH * (2 * Math.max(0, Math.min(1, angNoise)) - 1);
 }
 
+/**
+ * Thin chest-wall screen sampled in torso coordinates. Adjacent lines share the
+ * same intercostal layer and the same two-way delay when the probe is still.
+ * The effective 3.8 mm correlation length and delay spread are model parameters.
+ * Round once here, so CPU and GPU apply identical complex coefficients before
+ * the lateral PSF. T11 and the physical ray transmission stay independent.
+ */
+export function chestWallScreen(
+  beam: BeamFrame, theta: number, wallCm: number, physics: ScenePhysics,
+): readonly [number, number] {
+  const { origin, forward, lateral } = beam;
+  const c = Math.cos(theta), s = Math.sin(theta);
+  const dx = wallCm * (forward.x * c + lateral.x * s);
+  const dy = wallCm * (forward.y * c + lateral.y * s);
+  const dz = wallCm * (forward.z * c + lateral.z * s);
+  const sample = (depth: number, seed: number) => valueNoise3(
+    (origin.x + depth * dx) / 0.38, (origin.y + depth * dy) / 0.38, (origin.z + depth * dz) / 0.38, seed,
+  );
+  const strength = Math.sqrt(physics.windowAttenuation);
+  // Average attenuation across the deep intercostal layer. Residual phase
+  // delay is a separate random field at its distal surface.
+  const gainDb = 8 * strength * (0.5 * (sample(0.75, physics.seed) + sample(1, physics.seed)) - 0.5);
+  const delayUs = 0.12 * strength * (sample(1, physics.seed ^ 0x779) - 0.5);
+  const phase = 2 * Math.PI * physics.frequencyMHz * (physics.harmonics ? 2 : 1) * delayUs;
+  const gain = Math.pow(10, gainDb / 20);
+  return [Math.fround(gain * Math.cos(phase)), Math.fround(gain * Math.sin(phase))];
+}
+
 /** Only actual on-axis superficial interfaces can seed a face–wall multiple.
  * The specular pressure already includes SDF coverage, incidence and steering compounding. */
 export function chestWallSource(structure: number, specular: number): number {
@@ -912,13 +1018,24 @@ export function chestWallSource(structure: number, specular: number): number {
     ? specular : 0;
 }
 
-/** The fundamental already decays via chestWallDiffuseHaze and the march.
- * Keep the near-field source intact. Beyond one wall path length, model
- * decorrelation of unresolved harmonic paths with a Gaussian range envelope.
- * Both unresolved components share the factor, preserving their phase mix. */
+/** Unresolved multipath loses harmonic coherence continuously from the face.
+ * A further Gaussian loss after a round trip damps long delays.
+ * Leave the measured second and third interface arrivals independent. */
 export function chestWallPathSurvival(rCm: number, harm: number): number {
-  const excess = Math.max(0, rCm / CLUTTER_PATH_THI_CM - 1);
-  return harm > 0.5 ? Math.exp(-excess * excess) : 1;
+  const path = Math.max(0, rCm / CLUTTER_PATH_THI_CM);
+  const excess = Math.max(0, path - 2);
+  return harm > 0.5 ? Math.exp(-path - excess * excess) : 1;
+}
+
+/** A secondary reflection acquired at the moving myocardium has already
+ * built harmonic pressure. Its excess propagation starts at that wall, so
+ * add its power separately from the fixed, superficial multipath field. */
+export function delayedWallSurvival(rCm: number, harm: number, fraction: number): number {
+  const fixed = chestWallPathSurvival(rCm, harm);
+  if (harm <= 0.5 || fraction <= 0) return fixed;
+  const path = rCm / 7;
+  const wall = CLUTTER_BOUNCE_RATIO * fraction * Math.exp(-path * path);
+  return Math.sqrt(fixed * fixed + wall * wall);
 }
 
 /** Coherent second and third returns from interfaces at r/2 and r/3. Resampling
@@ -1424,13 +1541,17 @@ export function atrialMyoShadowGain(
   }
   const a = Math.abs(longAxisCos);
   const c = a > 0 ? (a < 1 ? a : 1) : 0;
-  const c2 = c * c;
-  const apical = c2 * c2;
+  // An end-on beam straddles the thick ventricular wall and neighbouring
+  // blood column. Allow the recovered pressure to approach the soft-tissue
+  // reference, still subject to the same rib, lung and maximum-gain limits.
+  const endOn = smoothstep(0.85, 0.98, c);
+  const apical = endOn + (1 - endOn) * c * c * c * c;
   if (apical <= 0) return 1;
   const tGate = Math.min(1, (transmission - ATRIAL_SHADOW_TR_MIN) / ATRIAL_SHADOW_TR_SPAN);
   const smoothGate = tGate * tGate * (3 - 2 * tGate);
   const lungGate = 1 - Math.max(0, lungShare) / ATRIAL_SHADOW_LUNG_MAX;
-  const raw = Math.min(ATRIAL_SHADOW_MAX_GAIN, Math.pow(softTransmission / transmission, ATRIAL_SHADOW_EXP));
+  const power = ATRIAL_SHADOW_EXP + (1 - ATRIAL_SHADOW_EXP) * endOn;
+  const raw = Math.min(ATRIAL_SHADOW_MAX_GAIN, Math.pow(softTransmission / transmission, power));
   return 1 + (raw - 1) * apical * smoothGate * lungGate;
 }
 
@@ -1452,6 +1573,23 @@ export function lvBloodEnhanceGain(
     Math.pow(softRef / transmission, LV_BLOOD_ENHANCE_EXP),
   );
   return 1 + (raw - 1) * trans;
+}
+
+/** Complement to transverse recovery for B-mode. A long blood column has
+ * less attenuation but weaker harmonic buildup than the soft reference.
+ * For nearly parallel rays the beam straddles muscle and blood over much
+ * of its path. Bound both the bright and dim excursions relative to a
+ * mixed path. Reject shadowed rays before this correction and apply the
+ * mineral loss independently, leaving Doppler propagation untouched. */
+export function lvLongitudinalGain(transmission: number, softRef: number, longAxisCos: number): number {
+  if (!(transmission > 0) || !(softRef > 0)) return 1;
+  const axial = smoothstep(0.71, 0.95, Math.abs(longAxisCos));
+  // Fourth-order soft knee. At full axial alignment the pressure increases
+  // monotonically towards 1.86 / 2.75 of the soft-reference pressure.
+  const x = 2.75 * transmission / softRef;
+  const correction = 1.86 / Math.sqrt(Math.sqrt(1 + x * x * x * x));
+  const keep = smoothstep(0.001, 0.004, transmission);
+  return 1 + keep * axial * (correction - 1);
 }
 
 /** Transverse blood-pool enhancement damping for posterior pericardium/pleura/desc-Ao (<= 1.0; exact 1.0 outside enhancement). */
@@ -1537,6 +1675,9 @@ export function myoCvibGain(contraction: number, segMotion: number): number {
 export const REFRACT_EDGE_NP_PER_CM = 7.5;
 export const REFRACT_MAX_DELTA = 0.16;
 export const REFRACT_COMP_SUPPRESS = 0.5;
+// The shared transmit aperture retains its calibrated angular spread. Steering
+// B-mode receive looks must not change the fundamental Doppler packet (T11).
+export const TX_APERTURE_SPREAD = 0.4;
 /** Physical saturation ceiling (Np; 0.46 Np ≈ 4.0 dB at comp=0, halved at comp=1) for one grazing interface. */
 export const REFRACT_MAX_TOTAL_NP = 0.46;
 /** Relaxation rate (Np/cm) of the per-interface refractive budget across non-grazing homogeneous tissue. */
@@ -1634,16 +1775,35 @@ export function pleuralMultiple(rCm: number, entryCm: number, pathT: number, coh
   return reflection * Math.pow(roundTrip, n - 1) * (Math.exp(-u * u) + roundTrip * Math.exp(-v * v));
 }
 
-/** Random-phase lung coda. A small fraction returns via longer, multiply scattered paths.
- * The late component follows the streamer field, not a constant electronic pedestal. */
+/** The first echo comes from the measured crossing. Subsequent bounces
+ * walk off the normal with steering, sampling neighbouring pleural facets.
+ * Model a small cumulative shortening and loss of aperture overlap, both
+ * correlated with the chest-wall phase screen. A normal ray through a
+ * uniform window recovers the reference train exactly. */
+export function pleuralApertureEcho(
+  rCm: number, entryCm: number, pathT: number, coherence: number, sinTheta: number, screenIm: number,
+): number {
+  const oblique = Math.min(1, sinTheta * sinTheta);
+  const walk = oblique * (1 - 0.65 * Math.max(0, Math.min(1, coherence)));
+  const rough = Math.min(1, Math.abs(screenIm));
+  const extra = Math.max(0, rCm - entryCm);
+  const shift = 0.085 * walk * (0.6 + rough) * extra * extra / Math.max(0.1, rCm);
+  const overlap = Math.exp(-1.8 * walk - 1.2 * rough);
+  return pleuralMultiple(rCm + shift, entryCm, pathT * overlap, coherence);
+}
+
+/** Late returns spend half their delay in bulk tissue. Limit their pressure
+ * after that loss, and taper both diffuse returns over one decay length
+ * in the far field. The primary and coherent multiples are separate. */
 export function pleuralCoda(
   rCm: number, entryCm: number, early: number, modulation: number, attenFrequencyMHz: number,
 ): number {
   const d = rCm - entryCm;
   if (d <= 0) return 0;
   const path = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFrequencyMHz * d);
-  const late = 0.018 * Math.exp(-d / 3.6) * modulation * modulation;
-  return path * (REVERB_DIFFUSE * Math.exp(-d / REVERB_DIFFUSE_DECAY_CM) * early + late);
+  const late = 0.024 * Math.exp(-d / 6.5) * Math.min(2.5, modulation * modulation * Math.sqrt(path));
+  const far = smoothstep(PLEURA_FAR_START_CM, PLEURA_FAR_START_CM + REVERB_DIFFUSE_DECAY_CM, rCm);
+  return (1 - 0.9 * far) * (path * REVERB_DIFFUSE * Math.exp(-d / REVERB_DIFFUSE_DECAY_CM) * early + late);
 }
 
 /** Total pressure for a single ray before separating coherent and random-phase returns. */
@@ -1827,6 +1987,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CALCIUM_BASE,
   CALCIUM_AMP,
   CALCIUM_FREQ,
+  CALCIUM_FACET_FREQ,
   CALCIUM_OFFSET,
   ELEV_SIDE_WEIGHT_FUND,
   ELEV_SIDE_WEIGHT_THI,
@@ -1895,6 +2056,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   REFRACT_EDGE_NP_PER_CM,
   REFRACT_MAX_DELTA,
   REFRACT_COMP_SUPPRESS,
+  TX_APERTURE_SPREAD,
   REFRACT_MAX_TOTAL_NP,
   REFRACT_DECAY_NP_PER_CM,
   VALVE_SNAP_SPEC_DROP,

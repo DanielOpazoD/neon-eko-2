@@ -11,6 +11,8 @@ import {
 } from '../acoustic/speckleTime';
 import { myoLaminarNoise, wavenumberRadPerCm } from '../acoustic/scatterers';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
+import { anchorsCached } from '@/simulator/anatomy/anchors';
+import { IAS_FOSSA_DESCENT_SHARE } from '@/simulator/anatomy/laGeometry';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { smoothstep } from '@/core/vec3';
 import {
@@ -48,7 +50,7 @@ import {
   SOFT_TISSUE_ATTEN_DB,
   softTissueTransmission,
   BLOOD_HARMONIC_SIGMA,
-  SEC_BASE_FLOOR,
+  secFilaments,
   SEC_DRIFT_X,
   SEC_DRIFT_Y,
   SEC_FREQ,
@@ -63,6 +65,9 @@ import {
   CALCIUM_ATTEN_THRESHOLD,
   CALCIUM_BASE,
   CALCIUM_FREQ,
+  CALCIUM_FACET_FREQ,
+  calciumFacetGain,
+  harmonicMineralFill,
   CALCIUM_GAIN,
   CALCIUM_OFFSET,
   calciumNodule,
@@ -70,7 +75,9 @@ import {
   CLUTTER_FREQ,
   LV_WALL_CLUTTER_DECAY_CM,
   chestWallDiffuseHaze,
-  chestWallPathSurvival,
+  delayedWallSurvival,
+  chestWallScreen,
+  TX_APERTURE_SPREAD,
   chestWallSource,
   lvWallClutterMix,
   CLUTTER_IM_A,
@@ -108,6 +115,10 @@ import {
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
   atrialDiffuseGain,
+  endocardialFacetGain,
+  fossaDiffuseGain,
+  lvProjectionGain,
+  pericardialProjectionGain,
   wallRoughnessCm,
   LEAFLET_DIFFUSE_FLOOR,
   PERI_DIFFUSE_FLOOR,
@@ -249,6 +260,16 @@ function wallLook(q: TissueSample, dx: number, dy: number, dz: number, lv: boole
   if (!frame) return gain;
   const normalCos = dx * frame.n[0] + dy * frame.n[1] + dz * frame.n[2];
   return myoSheetGain(gain, normalCos, lv ? ib : 1, scarDb > 0 && q.segment > 0 ? q.scar : 0, lv ? frame.u : -1);
+}
+
+/** Perturb the streamlines with the same advected, seeded field as Pass B. */
+function secTexture(x: number, y: number, z: number, shift: number, st: Structure, lattice: Uint8Array): number {
+  const sx = x * SEC_FREQ + shift * (st === Structure.LvCavity ? SEC_DRIFT_X : SEC_DRIFT_Y);
+  const sy = y * SEC_FREQ - shift * SEC_DRIFT_Y;
+  const bend = latticeNoise3(
+    x * 1.45 + 0.65 * Math.cos(sy), y * 1.45 + 0.65 * Math.sin(sx), z * 1.45, lattice,
+  ) - 0.5;
+  return secFilaments(sx, sy, z * SEC_FREQ, bend);
 }
 
 /** Variance of the scattering population in reference space. Only old
@@ -1052,15 +1073,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const dmy = hy - mv.cy;
           const dmz = s.structure === Structure.LvCavity ? 0 : hz - scene.heartPose.zAnn;
           const keep = secOrificeKeep(ctx.secShear, dmx * dmx + dmy * dmy + dmz * dmz);
-          const sx = hx * SEC_FREQ + ctx.secShift * SEC_DRIFT_X;
-          const sy = hy * SEC_FREQ - ctx.secShift * SEC_DRIFT_Y;
-          const sz = hz * SEC_FREQ;
-          const swirl =
-            0.5 +
-            0.5 *
-              Math.sin(sx + 0.85 * Math.cos(sy * 1.15 + sz * 0.75)) *
-              Math.cos(sy * 0.9 - 0.75 * Math.sin(sz * 1.1 - sx * 0.65));
-          sigma += sec * keep * SEC_GAIN * (SEC_BASE_FLOOR + (1 - SEC_BASE_FLOOR) * swirl * swirl);
+          sigma += sec * keep * SEC_GAIN * secTexture(hx, hy, hz, ctx.secShift, s.structure, latC);
         }
       }
       if (
@@ -1344,6 +1357,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
     );
     // the elements' directivity as this line is steered, from the angle the GPU reads packed in float (acoustics.ts)
     const steer = steeringGain(Math.fround(Math.sin(theta)), ctx.steerKTx, ctx.steerKRx);
+    const [screenRe, screenIm] = line ? [1, 0] :
+      chestWallScreen(beam, theta, ctx.scene.thorax.chestWall, ctx.scene.physics);
     // the LV myocardium's backscatter over normal, as an amplitude (decision 267)
     const myoIb = Math.pow(10, heart.anatomy.lv.myocardialBackscatterDb / 20);
     // chronic infarct scar over normal myocardium, in dB at a full scar share (TissueSample.scar)
@@ -1470,6 +1485,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const cardiacB = inH;
       let sigma = props.reflect;
       let reflection = props.specular;
+      let echoGap = q.sdf;
       let applyMyoIb = false;
       if (q.tissue === Tissue.Blood && harm) sigma *= BLOOD_HARMONIC_SIGMA;
       if (q.tissue === Tissue.Myocardium) {
@@ -1486,6 +1502,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
           }
           if (q.structure === Structure.LvWallSeptal && q.transmural > 0.5)
             gMyo = rvSeptalDiffuseGain(gMyo, q.transmural);
+          if (!line && isLvCompact) {
+            const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+            gMyo *= lvProjectionGain(incidence, dhz, q.structure === Structure.LvWallSeptal ? 1 : 0, q.transmural);
+          }
           if (q.structure === Structure.RvWall) {
             const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
             gMyo = Math.sqrt(gMyo * gMyo + RV_CROSS_FIBRE_POWER * Math.max(0, 1 - incidence));
@@ -1572,6 +1592,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
           q.structure === Structure.InteratrialSeptum)) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         sigma *= atrialDiffuseGain(q.isLaaWall ? Structure.LaAppendage : q.structure, incidence);
+        if (!line && q.structure === Structure.InteratrialSeptum) {
+          const a = anchorsCached(heart);
+          sigma *= fossaDiffuseGain(q.my - a.fossaY,
+            q.mz - a.fossaZ - IAS_FOSSA_DESCENT_SHARE * ctx.scene.heartPose.zAnn, incidence);
+        }
       }
       if (cardiacB && vascular) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
@@ -1595,6 +1620,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         const periReg = pericardiumRegionalGain(q.mz, ctx.scene.heartPose.lengthNow, ctx.scene.heartPose.effusion, dhz);
         sigma *= laminarDiffuseGain(Math.sqrt(incidence), PERI_DIFFUSE_FLOOR, PERI_LAMINAR_GAIN) * periReg;
+        if (!line) sigma *= pericardialProjectionGain(incidence);
         reflection *= periReg;
       } else if (!inH && q.structure === Structure.Diaphragm) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
@@ -1674,6 +1700,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
               latC,
             );
             diffuseExtraDb += (trab - 0.5) * trabDb;
+            if (!line) {
+              // In the inner half the classifier stores −wallT. Reconstruct
+              // distance to the compact boundary only for the echo tent.
+              echoGap *= q.transmural;
+              reflection *= endocardialFacetGain(trab);
+            }
           }
         } else if (!inH && (q.tissue === Tissue.Fat || q.tissue === Tissue.Muscle)) {
           const fascia = latticeNoise3(
@@ -1707,9 +1739,19 @@ export class ProceduralSliceRenderer implements RendererBackend {
         // power fraction to RMS pressure, independently of the mineral path.
         const cusp = !line && q.structure === Structure.AorticValve && (q.membraneCm ?? 0) > 0;
         const strength = cusp ? Math.sqrt(q.extraReflect) : q.extraReflect;
+        // A single cusp surface coordinate can correspond to several voxels
+        // across a boss. Resolve their facets along the local normal as well.
+        const gap = q.thinCm && (q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior)
+          ? q.sheetGap! : q.sdf;
+        const facets = line ? 1 : calciumFacetGain(latticeNoise3(
+          (q.mx + gap * q.nx) * CALCIUM_FACET_FREQ,
+          (q.my + gap * q.ny) * CALCIUM_FACET_FREQ,
+          (q.mz + gap * q.nz) * CALCIUM_FACET_FREQ,
+          latC,
+        ));
         sigma +=
           strength *
-          calcGain *
+          calcGain * facets *
           (CALCIUM_BASE +
             CALCIUM_AMP *
               calciumNodule(
@@ -1725,7 +1767,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (reflection > 0) {
         const useCore = (!line || !ctx.scene.testHeartClassifier) && q.thinCm &&
           (q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior);
-        const absSdf = Math.abs(useCore ? q.sheetGap! : q.sdf);
+        const absSdf = Math.abs(useCore ? q.sheetGap! : echoGap);
         // The interface tent is calibrated for samples inside the face.
         // Mitral support also samples its outer half. Count the tent once.
         const bothSides = useCore && q.sheetGap! > q.sdf;
@@ -1879,7 +1921,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const frameDr = lk!.frameDr;
         const first = (Math.ceil(lungEntryR / frameDr - 0.5) + 0.5) * frameDr;
         const prev = Math.max(0, first - frameDr);
-        const half = (depth: number) => beamWindowHalfLines(depth, focus, dTheta, ctx.spatialCompound);
+        const half = (depth: number) => beamWindowHalfLines(depth, focus, dTheta, TX_APERTURE_SPREAD);
         const far = half(spec.depthCm);
         const radius = Math.max(half(prev), far);
         if (this.mmodeLung?.entry.length !== spec.lines) this.mmodeLung = new MmodePleuralRays(spec.lines);
@@ -2093,12 +2135,17 @@ export class ProceduralSliceRenderer implements RendererBackend {
               s.structure === Structure.RaCavity &&
               s2.tissue === Tissue.Myocardium &&
               s2.structure === Structure.RaWall;
+            const isRvSide =
+              inH2 &&
+              (s.structure === Structure.RvCavity || s.structure === Structure.Rvot) &&
+              s2.tissue === Tissue.Myocardium &&
+              s2.structure === Structure.RvWall;
             const isAscAoSide =
               inH2 &&
               s.structure === Structure.AscendingAorta &&
               s2.tissue === Tissue.VesselWall &&
               s2.structure === Structure.AscendingAorta;
-            if (tissue === Tissue.Blood && (isAoSide || isLaSide || isRaSide || isAscAoSide)) {
+            if (tissue === Tissue.Blood && (isAoSide || isLaSide || isRaSide || isRvSide || isAscAoSide)) {
               const outOfPlane = Math.abs(s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z);
               let detached: number;
               if (isAoSide) {
@@ -2122,7 +2169,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           specular = accP / wsum;
         }
       }
-      if (mineral) mineral[idx] = mineralFill;
+      if (mineral) mineral[idx] = harm ? harmonicMineralFill(mineralFill) : mineralFill;
       if (dopplerFill) dopplerFill[idx] = txFill;
       // Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (exact mirror of GLSL_PASS_B_MAIN)
       if (tissue === Tissue.Blood && (ctx.secLa > 0 || ctx.secLv > 0)) {
@@ -2150,15 +2197,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const dmy = hy - mv.cy;
           const dmz = s.structure === Structure.LvCavity ? 0 : hz - ctx.scene.heartPose.zAnn;
           const keep = secOrificeKeep(ctx.secShear, dmx * dmx + dmy * dmy + dmz * dmz);
-          const sx = hx * SEC_FREQ + ctx.secShift * SEC_DRIFT_X;
-          const sy = hy * SEC_FREQ - ctx.secShift * SEC_DRIFT_Y;
-          const sz = hz * SEC_FREQ;
-          const swirl =
-            0.5 +
-            0.5 *
-              Math.sin(sx + 0.85 * Math.cos(sy * 1.15 + sz * 0.75)) *
-              Math.cos(sy * 0.9 - 0.75 * Math.sin(sz * 1.1 - sx * 0.65));
-          sigma += sec * keep * SEC_GAIN * (SEC_BASE_FLOOR + (1 - SEC_BASE_FLOOR) * swirl * swirl);
+          sigma += sec * keep * SEC_GAIN * secTexture(hx, hy, hz, ctx.secShift, s.structure, latC);
         }
       }
       // the beam's on-axis sensitivity at this depth: wide near the face, narrowest at the focus (decision 144), and the
@@ -2242,7 +2281,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
         nhy = inHeart ? nrmH.y : nY,
         nhz = inHeart ? nrmH.z : nZ;
       const wall = inHeart && tissue === Tissue.Myocardium && s.myo && s.myo.u >= 0 ? s.myo : undefined;
-      const mxSc = wall ? wall.m[0] : s.mx, mySc = wall ? wall.m[1] : s.my, mzSc = wall ? wall.m[2] : s.mz;
+      // Thick aortic bosses share the material coordinates of the underlying
+      // cusp surface. Resolve through-thickness scatterers before the PSF.
+      const offset = s.structure === Structure.AorticValve && heart.anatomy.aorticValve.calcification > 0 &&
+        (s.membraneCm ?? 0) > 0 ? s.sdf : 0;
+      const mxSc = wall ? wall.m[0] : s.mx + offset * s.nx;
+      const mySc = wall ? wall.m[1] : s.my + offset * s.ny;
+      const mzSc = wall ? wall.m[2] : s.mz + offset * s.nz;
       // A depth-dependent rescaling of the absolute material point slides the
       // carrier during contraction. Use a single effective slice pitch.
       // The physical PSF and side-plane integration still use instantaneous r.
@@ -2377,6 +2422,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       let cm = 0, wallReturn = 0;
       if (clutter > 0) {
         cm = chestWallClutter(ctx, li, r);
+        let fraction = 0;
         mix.fixed = 1;
         mix.re = 1;
         mix.im = 0;
@@ -2391,7 +2437,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             chestWallDiffuseHaze(r, ctx.scene.thorax.chestWall, harm ? 1 : 0) *
             windowClutterAt(ctx, li) *
             clutter;
-          const fraction = Math.exp(-(si - lastLvWall) * dr / LV_WALL_CLUTTER_DECAY_CM) * diffuse / cm;
+          fraction = Math.exp(-(si - lastLvWall) * dr / LV_WALL_CLUTTER_DECAY_CM) * diffuse / cm;
           lvWallClutterMix(wallPhase, fraction, mix);
         }
         // The reverberation of the chest wall lives in the wall: it pays the wall's own loss, at most the soft-tissue loss of
@@ -2404,7 +2450,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         if (line) {
           cm *= clutterLoss(transmission, softTransmission, clutterWall) / transmission;
         } else {
-          cm *= chestWallPathSurvival(r, harm ? 1 : 0);
+          cm *= delayedWallSurvival(r, harm ? 1 : 0, fraction);
           wallReturn = chestWallReverbAt(ctx, li, si, r) * steer;
         }
       }
@@ -2481,8 +2527,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
             zr = SPECKLE_CARRIER_GAIN * zr + SPECKLE_RESIDUAL_GAIN * ph.re;
             zi = SPECKLE_CARRIER_GAIN * zi + SPECKLE_RESIDUAL_GAIN * ph.im;
           }
-          re[k * nFrame + idx] = sigma * zr + specular + grain + (harm ? 0 : ringDown);
-          im[k * nFrame + idx] = sigma * zi;
+          const echoRe = sigma * zr + specular + grain, echoIm = sigma * zi;
+          re[k * nFrame + idx] = screenRe * echoRe - screenIm * echoIm + (harm ? 0 : ringDown);
+          im[k * nFrame + idx] = screenIm * echoRe + screenRe * echoIm;
           if (clutter > 0 && clutRe && clutIm) {
             if (cm > 0) sampleClutter(cx, cy, cz, sx, sy, sz);
             clutRe[k * nFrame + idx] = cm * clutterRe + wallReturn;

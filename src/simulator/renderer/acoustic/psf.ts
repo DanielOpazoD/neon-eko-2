@@ -89,18 +89,8 @@ export function lateralFwhmMm(
   );
 }
 
-/**
- * Side lobes of the two-way lateral response (decision 155). The Gaussian main lobe alone left the cavities beside a wall
- * as dark as their own blood and receiver noise: the model's sector held 3–5 % of black pixels at 4–6 cm where no CAMUS
- * Good image has any, because a real array also hears, much weaker, what lies off its axis. An apodized phased array
- * keeps its two-way side lobes some 35 dB under the main lobe; they repeat every λ/D in angle (the aperture's diffraction
- * period, narrowed like the main lobe by harmonic imaging) with alternating sign and fade away from the axis. The model
- * keeps the main lobe as it was and adds SIDE_LOBE_COUNT lobes beyond it, the first at SIDE_LOBE_DB under the main-lobe
- * peak, tapered by a quarter cosine: incoherent speckle beside a bright wall leaks into the cavity as a haze, while a
- * laterally uniform coherent echo sums the alternating lobes nearly to nothing, as it does in a real beam.
- */
+/** Peak pressure of the effective apodized side lobe relative to the main lobe. */
 export const SIDE_LOBE_DB = -35;
-export const SIDE_LOBE_COUNT = 4;
 /**
  * The case and laboratory artifact «side lobes» (0–1) raises the lobes by up to this many dB: at 1 the first lobe sits
  * 15 dB under the main lobe, the leak the console patch drew until decision 155 (18 % of a strong reflector's amplitude
@@ -149,7 +139,7 @@ export function effectiveSideLobeDb(
   return sideLobeLevelDb(sideLobeArtifact) + 5.5 * chestWallAberration(windowAttenuation, harmonics);
 }
 
-/** Angular period (rad) of the side lobes: λ/D of the aperture, narrowed by harmonic imaging like the main lobe. */
+/** Angular scale (rad) for the off-axis response: λ/D of the aperture, narrowed by harmonic imaging like the main lobe. */
 export function sideLobePeriodRad(frequencyMHz: number, harmonics: boolean): number {
   return (1.54 / frequencyMHz / APERTURE_MM) * (harmonics ? 0.8 : 1);
 }
@@ -221,28 +211,47 @@ export function psfKey(
 }
 
 /**
- * Side lobes of one lateral kernel, written after its main lobe (decision 155): SIDE_LOBE_COUNT lobes of `periodLines`
- * each from the main lobe's edge, alternating in sign, the first peaking `levelDb` under the main-lobe centre tap and
- * all tapered by a quarter cosine to zero at the last. Returns the kernel's new radius (capped at MAX_LATERAL_RADIUS).
+ * Wideband effective off-axis response. In azimuth, finite bandwidth and phase
+ * errors wash out the repeated narrowband zeros. Approximate the signed skirt
+ * by a single shoulder and a broader, weaker return. Its scale follows λ/D
+ * with a smooth defocus-dependent spread. A polar row maps to an arc on scan
+ * conversion. No random realization is drawn per frame.
+ *
+ * Integrate the derivative of a tapered x² exp(-x/s) over each angular cell.
+ * The boundary values at both ends vanish, so the added taps sum to zero even
+ * with a truncated aperture. A uniform coherent wall keeps its DC response
+ * before unit-energy normalization. Both backends upload this same table.
  */
-function addSideLobes(
+export function addSideLobes(
   out: Float32Array,
   centre: number,
   mainRadius: number,
-  periodLines: number,
-  levelDb: number,
+  diffractionLines: number,
+  peak: number,
+  defocusCm: number,
 ): number {
-  const span = SIDE_LOBE_COUNT * periodLines;
-  const R = Math.min(MAX_LATERAL_RADIUS, mainRadius + Math.ceil(span));
-  const a = out[centre]! * Math.pow(10, levelDb / 20);
-  for (let j = mainRadius + 1; j <= R; j++) {
-    const u = j - mainRadius;
-    if (u >= span) break;
-    const w = a * Math.sin((Math.PI * u) / periodLines) * Math.cos((Math.PI / 2) * (u / span));
-    out[centre + j] = w;
-    out[centre - j] = w;
+  const span = Math.min(MAX_LATERAL_RADIUS - mainRadius, 4 * diffractionLines);
+  const count = Math.ceil(span);
+  if (count < 2) return mainRadius;
+  const spread = 0.6 + 0.16 * defocusCm ** 2 / (9 + defocusCm ** 2);
+  let prev = 0, maxTap = 0;
+  for (let j = 1; j <= count; j++) {
+    const x = j / diffractionLines;
+    const taper = Math.max(0, 1 - (j / span) ** 2);
+    const next = x * x * Math.exp(-x / spread) * taper * taper;
+    const tap = next - prev;
+    maxTap = Math.max(maxTap, Math.abs(tap));
+    // Keep the original symmetric profile on the opposite side until scaling.
+    out[centre + mainRadius + j] = tap;
+    prev = next;
   }
-  return R;
+  if (!(maxTap > 0)) return mainRadius;
+  const scale = peak / maxTap;
+  for (let j = mainRadius + 1; j <= mainRadius + count; j++) {
+    const w = out[centre - j]! + scale * out[centre + j]!;
+    out[centre + j] = out[centre - j] = w;
+  }
+  return mainRadius + count;
 }
 
 export function buildPsfKernels(
@@ -261,6 +270,7 @@ export function buildPsfKernels(
   const lateral = new Float32Array(spec.samples * LATERAL_TAPS);
   const lateralRadius = new Uint8Array(spec.samples);
   const lobePeriod = sideLobePeriodRad(frequencyMHz, harmonics) / dTheta;
+  const lobeRatio = sideLobeDb === null ? 0 : Math.pow(10, sideLobeDb / 20);
   for (let si = 0; si < spec.samples; si++) {
     const r = (si + 0.5) * dr;
     const sigmaLines =
@@ -274,7 +284,7 @@ export function buildPsfKernels(
       lateralRadius[si] = mainRadius;
       continue;
     }
-    const R = addSideLobes(lateral, centre, mainRadius, lobePeriod, sideLobeDb);
+    const R = addSideLobes(lateral, centre, mainRadius, lobePeriod, lateral[centre]! * lobeRatio, r - spec.focusCm);
     // back to unit energy: the lobes hold a fraction of a per cent of it, so the main lobe keeps its level
     let e = 0;
     for (let j = -R; j <= R; j++) e += lateral[centre + j]! ** 2;
@@ -328,7 +338,7 @@ export function buildPsfKernels(
         FWHM_TO_SIGMA;
       let refR = gaussianTaps(refSigmaLines, MAIN_LOBE_MAX_RADIUS, refLatBuf, MAX_LATERAL_RADIUS);
       if (sideLobeDb !== null) {
-        refR = addSideLobes(refLatBuf, MAX_LATERAL_RADIUS, refR, refLobePeriod, sideLobeDb);
+        refR = addSideLobes(refLatBuf, MAX_LATERAL_RADIUS, refR, refLobePeriod, refLatBuf[MAX_LATERAL_RADIUS]! * lobeRatio, r - spec.focusCm);
         let e = 0;
         for (let j = -refR; j <= refR; j++) e += refLatBuf[MAX_LATERAL_RADIUS + j]! ** 2;
         const inv = 1 / Math.sqrt(e);

@@ -65,7 +65,7 @@ export const DEFAULT_ACQUISITION: AcquisitionSettings = {
   gainDb: -3,
   tgcDb: [0, 0, 0, 0, 0, 0, 0, 0],
   // Clinical cardiac B-mode profile: 70 dB DR, clinical tonal curve, THI 2.5 MHz, crisp SRI (0.25),
-  // moderate compounding (0.4), and -3 dB default gain with pure physical Vivid THI acoustics.
+  // light compounding (±3.36°) and -3 dB default gain with pure physical Vivid THI acoustics.
   dynamicRangeDb: 70,
   frequencyMHz: 2.5,
   harmonics: true,
@@ -74,7 +74,7 @@ export const DEFAULT_ACQUISITION: AcquisitionSettings = {
   persistence: 0.35,
   edgeEnhance: 0.1,
   sri: 0.25,
-  spatialCompound: 0.4,
+  spatialCompound: 0.24,
   grayMap: 'clinical',
   tintMap: TINT_DEFAULT,
   invertLR: false,

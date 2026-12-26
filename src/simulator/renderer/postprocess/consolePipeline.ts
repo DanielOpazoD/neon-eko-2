@@ -84,7 +84,7 @@ export const EDGE_LATERAL_WEIGHT = 0.175;
  */
 export const NOISE_RMS = (NOISE_FLOOR * ENVELOPE_NORM) / Math.sqrt(COMPOUND_LOOKS);
 const {
-  RX_INPUT_SCALE, RX_OUTPUT_POWER, RX_LOOK_SHARE, RX_LOCAL_POWER_SHARE, RX_LOCAL_RESIDUAL, RX_AXIAL_WEIGHT,
+  RX_INPUT_SCALE, RX_FRONT_POWER, RX_REJECT_SHARE, RX_OUTPUT_POWER, RX_LOOK_SHARE, RX_LOCAL_POWER_SHARE, RX_LOCAL_RESIDUAL, RX_AXIAL_WEIGHT,
   RX_RELEASE_START, RX_RELEASE_END, RX_OPEN_SCALE, RX_HALF_POWER_SNR, RX_RMS_CORRECTION, RX_COHERENT_SNR, RX_SPECULAR_POWER,
   RX_PULSE_EXPONENT, RX_OVERLAP_LO, RX_OVERLAP_HI,
 } = RECEIVER_CONSTANTS;
@@ -127,7 +127,14 @@ export function bmodeReceiverEnvelope(
   const weight = closed + (1 - closed) * release;
   const inputScale = closed * (RX_INPUT_SCALE + (1 - RX_INPUT_SCALE) * confidence);
   const inputNoise = inputScale + (RX_OPEN_SCALE - inputScale) * release;
-  const noisePower = inputNoise * inputNoise + RX_OUTPUT_POWER * invDepthGain * invDepthGain;
+  // Input-referred noise. Model gain-tracking rejection as a saturating
+  // power response G²/(1 + share·(G²−1)). The untracked front-end term
+  // inputNoise still sees the entire ramp, rising above reject at depth.
+  // The small downstream contribution follows the variable-gain stage bias.
+  const invPower = invDepthGain * invDepthGain;
+  const tracked = RX_FRONT_POWER * invPower / (RX_REJECT_SHARE + (1 - RX_REJECT_SHARE) * invPower);
+  const downstream = RX_OUTPUT_POWER / (1 + invPower);
+  const noisePower = inputNoise * inputNoise + tracked * (1 - release) + downstream * invPower;
   const noiseScale = Math.sqrt(noisePower);
   // Strong reflectors retain their own amplitude and axial resolution.
   // The automatic ramp can make deep specular returns bright even at modest
@@ -166,6 +173,10 @@ export function dynamicRangeOffsetDb(dynamicRangeDb: number): number {
  * in dB, it expands the bright end, as the grey std of CAMUS Good images grows with grey level (decision 90).
  */
 export const CLINICAL_GREY_CURVE = 3.5;
+/** Low-level clinical toe, after persistence. The mid-grey pivot and shoulder stay fixed. */
+export function clinicalToe(y: number): number {
+  return 0.37 + 0.63 * smoothstep(0.03, 0.12, y);
+}
 const CLINICAL_GREY_LOG = Math.log1p(CLINICAL_GREY_CURVE);
 /** S-curve grey map: smoothstep weighted against the identity. */
 export const S_CURVE_MIX = 0.85;
@@ -318,14 +329,31 @@ export function softKneeCompress(y: number): number {
   const t = (y - LOG_KNEE_START) / w;
   return LOG_KNEE_START + h * t * (m + (3 - 2 * m) * t + (m - 2) * t * t);
 }
+/**
+ * Round off the low end of the B-mode log detector instead of clipping all
+ * subthreshold noise to zero. Match both value and slope at the join. Taper
+ * just the weak background in the last 1.5% of the aperture and last 3 mm
+ * of the receive gate. Strong interfaces retain their full sector coverage.
+ */
+export function bmodeToe(y: number, borderFraction: number, rangeLeftCm: number): number {
+  if (y >= 0.24) return y;
+  const level = y < 0.04 ? 0.04 / (2 - y / 0.04) : y;
+  const window = 0.5 + 0.5 * smoothstep(0, 1, Math.min(borderFraction / 0.015, rangeLeftCm / 0.3));
+  return level * (window + (1 - window) * smoothstep(0.13, 0.24, level));
+}
 /** 20 / ln(10): exact multiplier to compute 20*log10(x) via faster Math.log(x). */
 const LOG10E_20 = 20 / Math.LN10;
 /** 4096-entry LUTs for clinical & high-contrast gray curves (< 0.0001 max error vs exact expm1/pow). */
 export const GRAY_LUT_SIZE = 4096;
-const CLINICAL_GRAY_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
-  const y = i / GRAY_LUT_SIZE;
-  return Math.round((Math.expm1(y * CLINICAL_GREY_LOG) / CLINICAL_GREY_CURVE) * 255);
-});
+function clinicalGrayLut(bmode: boolean): Uint8Array {
+  return Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
+    const y = i / GRAY_LUT_SIZE;
+    const g = Math.expm1(y * CLINICAL_GREY_LOG) / CLINICAL_GREY_CURVE;
+    return Math.round((bmode ? clinicalToe(y) * g : g) * 255);
+  });
+}
+const CLINICAL_GRAY_LUT = clinicalGrayLut(true);
+const MMODE_CLINICAL_GRAY_LUT = clinicalGrayLut(false);
 const HIGH_CONTRAST_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
   const y = i / GRAY_LUT_SIZE;
   return Math.round(Math.pow(y, HIGH_CONTRAST_GAMMA) * 255);
@@ -899,9 +927,14 @@ export function applyConsole(
   // the range spans DR about DR_PIVOT_DB (mid grey)
   const invDr = 1 / dr_;
   const drOffset = dynamicRangeOffsetDb(dr_);
-  for (let i = 0; i < n; i++) {
-    const db = Math.log(a[i]! + LOG_FLOOR) * LOG10E_20 - REF_DB;
-    a[i] = softKneeCompress((db + drOffset) * invDr);
+  for (let li = 0; li < lines; li++) {
+    const border = Math.min(li + 0.5, lines - li - 0.5) / lines;
+    for (let si = 0; si < samples; si++) {
+      const i = li * samples + si;
+      const db = Math.log(a[i]! + LOG_FLOOR) * LOG10E_20 - REF_DB;
+      const y = (db + drOffset) * invDr;
+      a[i] = softKneeCompress(line ? y : bmodeToe(y, border, (samples - si - 0.5) * dr));
+    }
   }
   // 4) structure-oriented anisotropic speckle reduction (SRI / XRES-style) on 2D frames
   const sri = !line ? (settings.sri ?? 0) : 0;
@@ -1028,7 +1061,8 @@ export function applyConsole(
   if (gm === 'vivid') {
     for (let i = 0; i < n; i++) outU8[i] = VIVID_GRAY_LUT[(cur[i]! * GRAY_LUT_SIZE + 0.5) | 0]!;
   } else if (gm === 'clinical') {
-    for (let i = 0; i < n; i++) outU8[i] = CLINICAL_GRAY_LUT[(cur[i]! * GRAY_LUT_SIZE + 0.5) | 0]!;
+    const lut = line ? MMODE_CLINICAL_GRAY_LUT : CLINICAL_GRAY_LUT;
+    for (let i = 0; i < n; i++) outU8[i] = lut[(cur[i]! * GRAY_LUT_SIZE + 0.5) | 0]!;
   } else if (gm === 's-curve') {
     for (let i = 0; i < n; i++) outU8[i] = S_CURVE_LUT[(cur[i]! * GRAY_LUT_SIZE + 0.5) | 0]!;
   } else if (gm === 'high-contrast') {

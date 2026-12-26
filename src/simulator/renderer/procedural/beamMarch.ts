@@ -3,6 +3,7 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
+import { smoothstep } from '@/core/vec3';
 import type { LineKernels } from '../acoustic/psf';
 import {
   atrialMyoShadowGain,
@@ -33,12 +34,14 @@ import {
   harmonicEchoGain,
   lungClutterDecay,
   lvBloodEnhanceGain,
+  lvLongitudinalGain,
   mineralAttenNp,
   mineralRayWeight,
   periBloodEnhanceGain,
   pleuralBloodEnhanceGain,
   refractionEdgeLossNp,
   REFRACT_COMP_SUPPRESS,
+  TX_APERTURE_SPREAD,
   REFRACT_DECAY_NP_PER_CM,
   REFRACT_MAX_TOTAL_NP,
   SOFT_TISSUE_ATTEN_DB,
@@ -144,7 +147,8 @@ export function chestWallClutter(ctx: LineContext, li: number, r: number): numbe
     cm =
       (ctx.line
         ? chestWallNearEnvelope(r, ctx.scene.thorax.chestWall, ctx.harm ? 1 : 0)
-        : Math.exp(-r / CLUTTER_DECAY_CM) * (ctx.harm ? CLUTTER_THI_NEAR_SCALE : CLUTTER_FUND_NEAR_SCALE)) *
+        : smoothstep(0, CLUTTER_DECAY_CM, CLUTTER_MAX_CM - r) * Math.exp(-r / CLUTTER_DECAY_CM) *
+          (ctx.harm ? CLUTTER_THI_NEAR_SCALE : CLUTTER_FUND_NEAR_SCALE)) *
       (CLUTTER_BASE +
         CLUTTER_AMP *
           latticeNoise3(
@@ -248,8 +252,8 @@ export function beamMarch(
   const dr = spec.depthCm / samples;
   const dTheta = spec.sectorRad / lines;
   const fundamental = mineral?.fundamental;
-  const comp = Math.max(0, Math.min(1, spatialCompound));
-  const refCap = REFRACT_MAX_TOTAL_NP * (1 - REFRACT_COMP_SUPPRESS * comp);
+  const spread = fundamental ? TX_APERTURE_SPREAD : Math.max(0, Math.min(1, spatialCompound));
+  const refCap = REFRACT_MAX_TOTAL_NP * (1 - REFRACT_COMP_SUPPRESS * spread);
   // 1. each line's pencil: the transmission reaching each body-tissue sample, without the probe's coupling, kept in `tr`
   for (let li = 0; li < lines; li++) {
     let t = 1, tx = 1, txMineralCm = 0;
@@ -299,7 +303,7 @@ export function beamMarch(
         ti[liL * samples + si]!,
         ti[liR * samples + si]!,
         dr,
-        spatialCompound,
+        spread,
       );
       let refStep = 0;
       if (refNp > 0) {
@@ -334,7 +338,7 @@ export function beamMarch(
     const slope = Math.min(steerSlope, FOCUS_HALF_APERTURE_MM / (10 * r));
     const nearLines = Math.round(Math.atan(3 * slope) / dTheta);
     const farLines = Math.round(Math.atan(slope / 3) / dTheta);
-    const K = beamWindowHalfLines(r, spec.focusCm, dTheta, spatialCompound);
+    const K = beamWindowHalfLines(r, spec.focusCm, dTheta, spread);
     const weights = pleuralWeights[K]!;
     let acc = 0, txAcc = 0;
     let firstMineral = lines, lastMineral = -1;
@@ -529,13 +533,15 @@ export function beamMarch(
           stId <= Structure.LvApex
         ) {
           const softRef = Math.max(TRANSMISSION_FLOOR, wall > 0 ? softAt * wall : softAt);
-          echoGain = lvBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
+          const dhz = atrialShadow.lineDhz[li]!;
+          echoGain = lvBloodEnhanceGain(transmission, softRef, dhz) * lvLongitudinalGain(transmission, softRef, dhz);
         } else if (
           wall > 0 &&
           !seenFluid &&
           (t === Tissue.Pericardium ||
             stId === Structure.PericardialFat ||
             stId === Structure.PosteriorMediastinum ||
+            stId === Structure.Diaphragm ||
             stId === Structure.DescendingAorta)
         ) {
           const softRef = Math.max(TRANSMISSION_FLOOR, softAt * wall);

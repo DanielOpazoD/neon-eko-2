@@ -401,7 +401,8 @@ float aorticPlaqueMottle(float rr, float phi, float frac) {
   float g2 = 0.5 + 0.5 * sin(3.4 * x - 5.1 * y + 2.2 * frac + 0.9);
   float g3 = 0.5 + 0.5 * cos(6.2 * x - 2.3 * y - 1.1);
   float peak = g1 * g1 * 0.48 + g2 * g2 * 0.42 + g3 * g3 * 0.28;
-  float u = clamp((peak - 0.3) / 0.52, 0.0, 1.0);
+  float ridges = 0.16 * sin(27.0 * x + 18.0 * y - 9.0 * frac) + 0.11 * cos(13.0 * x - 33.0 * y + 16.0 * frac);
+  float u = clamp((peak + ridges - 0.3) / 0.52, 0.0, 1.0);
   return u * u * (3.0 - 2.0 * u);
 }
 

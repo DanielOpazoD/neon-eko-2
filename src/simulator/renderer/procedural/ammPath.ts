@@ -1,6 +1,6 @@
 import type { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure, Tissue, TISSUE_PROPS } from '@/simulator/anatomy/tissue';
-import { ATTEN_NP_PER_DB, CHEST_WALL_ATTEN_DB } from '../acoustic/acoustics';
+import { ATTEN_NP_PER_DB, CHEST_WALL_ATTEN_DB, TX_APERTURE_SPREAD } from '../acoustic/acoustics';
 import type { PolarFrameSpec } from '../types';
 import { beamMarch, beamWindowHalfLines, type LineContext } from './beamMarch';
 
@@ -62,8 +62,8 @@ export class AmmPath {
       // side resolves refraction at the two outermost pencil edges.
       const half = Math.max(
         1,
-        beamWindowHalfLines((end - 1.5) * dr, spec.focusCm, dTheta, ctx.spatialCompound),
-        beamWindowHalfLines((end - 0.5) * dr, spec.focusCm, dTheta, ctx.spatialCompound),
+        beamWindowHalfLines((end - 1.5) * dr, spec.focusCm, dTheta, TX_APERTURE_SPREAD),
+        beamWindowHalfLines((end - 0.5) * dr, spec.focusCm, dTheta, TX_APERTURE_SPREAD),
       ) + 1;
       const lo = Math.max(0, left - half), hi = Math.min(lines - 1, right + half);
       first = Math.min(first, lo);
@@ -110,7 +110,7 @@ export class AmmPath {
     if (count > 0) {
       beamMarch(NO_ECHO, NO_ECHO, transmission.subarray(start, stop), tissue.subarray(start, stop),
         attenuation.subarray(start, stop), { ...spec, lines: count, sectorRad: dTheta * count },
-        ctx.contact, this.prefix, 0, null, ctx.spatialCompound, null, null, null, null,
+        ctx.contact, this.prefix, 0, null, TX_APERTURE_SPREAD, null, null, null, null,
         hasMineral ? {
           fraction: mineral.subarray(start, stop), doppler: this.doppler,
           frequencyMHz: ctx.scene.physics.frequencyMHz, fAtten: ctx.fAtten,

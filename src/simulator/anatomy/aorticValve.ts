@@ -420,7 +420,10 @@ export function aorticPlaqueMottle(rr: number, phi: number, frac: number): numbe
   const g2 = 0.5 + 0.5 * Math.sin(3.4 * x - 5.1 * y + 2.2 * frac + 0.9);
   const g3 = 0.5 + 0.5 * Math.cos(6.2 * x - 2.3 * y - 1.1);
   const peak = g1 * g1 * 0.48 + g2 * g2 * 0.42 + g3 * g3 * 0.28;
-  const u = Math.min(1, Math.max(0, (peak - 0.3) / 0.52));
+  // Break up broad plaque plateaus at ~2 mm without moving the
+  // cusp surface or changing the volume of mineral crossed by T11.
+  const ridges = 0.16 * Math.sin(27 * x + 18 * y - 9 * frac) + 0.11 * Math.cos(13 * x - 33 * y + 16 * frac);
+  const u = Math.min(1, Math.max(0, (peak + ridges - 0.3) / 0.52));
   return u * u * (3 - 2 * u);
 }
 
