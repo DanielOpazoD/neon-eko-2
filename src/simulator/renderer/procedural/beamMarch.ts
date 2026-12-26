@@ -29,6 +29,7 @@ import {
   contactCoupling,
   effusionEnhanceCap,
   GRAIN_THRESHOLD,
+  harmonicEchoGain,
   lungClutterDecay,
   lvBloodEnhanceGain,
   mineralAttenNp,
@@ -226,6 +227,7 @@ export function beamMarch(
     frequencyMHz: number;
     fAtten: number;
   },
+  harmonic?: { frequencyMHz: number; direct?: Float32Array },
 ): void {
   const { lines, samples } = spec;
   const n = lines * samples;
@@ -236,6 +238,7 @@ export function beamMarch(
   // 1. each line's pencil: the transmission reaching each body-tissue sample, without the probe's coupling, kept in `tr`
   for (let li = 0; li < lines; li++) {
     let t = 1;
+    let bodyCount = 0;
     let thicknessCm = 0;
     let refAcc = 0;
     const liL = li > 0 ? li - 1 : 0;
@@ -245,6 +248,22 @@ export function beamMarch(
       const tis = ti[i]!;
       if (tis === Tissue.None || tis === Tissue.Lung) continue;
       tr[i] = t;
+      // Same exclusive pencil prefix as GLSL pass L. Keep the access map
+      // independent of how much harmonic energy the receive band selects.
+      if (harmonic) {
+        const gain = harmonicEchoGain(t, bodyCount * dr, spec.focusCm, harmonic.frequencyMHz);
+        const direct = harmonic.direct?.[i] ?? 0;
+        for (let k = 0; k < looks; k++) {
+          const j = k * n + i;
+          re[j] = re[j]! * gain + direct;
+          im[j] = im[j]! * gain;
+          if (clutter) {
+            clutter.re[j] = clutter.re[j]! * Math.min(1, gain);
+            clutter.im[j] = clutter.im[j]! * Math.min(1, gain);
+          }
+        }
+        bodyCount++;
+      }
       // The front face can reflect before the pulse pays for crossing this cell.
       if (mineral) {
         const fraction = mineral.fraction[i]!;

@@ -1,3 +1,5 @@
+import { setSurfaceNormal } from './surfaceGradient';
+import { fastAtan2 } from '@/core/noise';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdRoundCone, smin } from '../sdf';
 import { skirtOffsetAt } from '../valveSkirt';
@@ -49,20 +51,15 @@ function rvWallMaterialZ(c: ClassifyCtx) {
   return c.z - c.hp.tvZ * basal;
 }
 
-/**
- * RV: crescent around the septum, infundibulum, outflow, pulmonary trunk and branches. Leaves c.rvSdf[0] as the
- * distance to the RV cavity united with the tricuspid inflow and the outflow tract, the cavity its wall is drawn around,
- * which the pericardium reads. True when the point is one of these.
- */
-export function classifyRightVentricle(c: ClassifyCtx): boolean {
-  const { m, hp, A, x, y, z, out, az } = c;
+/** Cavity + inflow + outflow used by both the wall and the smooth epicardial union. */
+export function rvWallFields(c: ClassifyCtx): void {
+  const { m, hp, A, x, y, z, az } = c;
   const V = hp.valves;
   const s = hp.state.contraction;
   const rvTmp = c.rvSdf;
   rvCrescent(m, hp, A, x, y, z, az, rvTmp);
   const dRv = rvTmp[0]!;
   const dRvU = smin(dRv, rvInflowSdf(x, y, z, V.tv, hp.tvZ, rvTmp[2]!, !m.atrialVolumeReference), 0.3);
-  const fw = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, s);
   const sEff = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, s) * A.rvRadialScale;
   const kB = rvOutflowScale(s);
   const cA = m.atrialVolumeReference ? 1 : rvotContractionScale(sEff, RVOT_INWARD_A);
@@ -102,15 +99,35 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     A.rvotR * kB,
   );
   const dRvot = m.atrialVolumeReference ? Math.min(dRvotA, dRvotB) : smin(dRvotA, dRvotB, 0.06);
+  c.rvBody = dRv;
+  c.rvInflow = dRvU;
+  c.rvOutflow = dRvot;
+  rvTmp[0] = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
+}
+
+function rvSurface(q: ClassifyCtx, face: number): number {
+  q.az = fastAtan2(q.y, q.x);
+  rvWallFields(q);
+  return face * q.rvSdf[0]!;
+}
+
+/**
+ * RV: crescent around the septum, infundibulum, outflow, pulmonary trunk and branches. Leaves c.rvSdf[0] as the
+ * distance to the RV cavity united with the tricuspid inflow and the outflow tract, the cavity its wall is drawn around,
+ * which the pericardium reads. True when the point is one of these.
+ */
+export function classifyRightVentricle(c: ClassifyCtx): boolean {
+  const { m, hp, A, x, y, z, out, az } = c;
+  const V = hp.valves, s = hp.state.contraction, pvZ = hp.pvZ, zo = z - pvZ;
+  rvWallFields(c);
+  const { rvSdf: rvTmp, rvBody: dRv, rvInflow: dRvU, rvOutflow: dRvot } = c;
+  const dCavRv = rvTmp[0]!;
+  const fw = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, s);
   // pulmonary trunk from the valve to the bifurcation; right branch behind the ascending aorta, left branch
   const dTrunk = pulmonaryTrunkDistance(A, pvZ, x, y, z);
   const vx = x - A.rvotB.x,
     vy = y - A.rvotB.y,
     vz = zo - A.rvotB.z;
-  const dCavRv = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
-  // the pericardium wraps the wall drawn around this cavity: with the crescent and the inflow alone, the wall of the
-  // outflow tract, which descends with the base, stood out of the sac in end-systole
-  rvTmp[0] = dCavRv;
   if (dTrunk < 0) {
     setSample(out, Tissue.Blood, dTrunk, vx, vy, vz, x, y, z, 0, Structure.PulmonaryArtery);
     return true;
@@ -237,6 +254,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
       0,
       Structure.RvWall,
     );
+    setSurfaceNormal(c, rvSurface, dCavRv < fw - dCavRv ? -1 : 1);
     return true;
   }
   return false;

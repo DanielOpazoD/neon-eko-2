@@ -150,11 +150,11 @@ bool isAnteriorLung(vec3 p) {
 }
 
 // heartDist: distance beyond the pericardial sac that classifyHeart leaves in s.sdf on a miss (decision 144)
-bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
+bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess) {
   float x = p.x, y = p.y, z = p.z;
   float zs = skinZ(x, y);
   float depth = zs - z;
-  s.m = p; s.extra = 0.0; s.n = vec3(0.0, 0.0, 1.0); s.transmural = -1.0; s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
+  s.m = p; s.extra = 0.0; s.n = vec3(0.0, 0.0, 1.0); s.transmural = -1.0; s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0; s.isLaaWall = false;
   s.mineralFraction = 0.0;
   if (depth < 0.0) { s.tissue = T_NONE; s.structure = S_NONE; s.sdf = -depth; return false; }
   if (depth < SKIN_CM) { s.tissue = T_SKIN; s.structure = S_CHEST; s.sdf = -min(depth, SKIN_CM - depth); return true; }
@@ -233,11 +233,23 @@ bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
       s.tissue = fibrous ? T_FIBROUS : (fundus ? T_LUNG : T_LIVER); s.structure = fibrous ? S_DIAPH : (fundus ? S_STOMACH : S_LIVER); s.sdf = fibrous ? -min(dSurf, DIAPHRAGM_THICKNESS_CM - dSurf) : -1.0;
       if (fibrous) {
         float dh = DIAPHRAGM_GRAD_STEP_CM;
-        s.n = normalize(vec3(
-          -(diaphragmY(x + dh, z) - yDome),
-          dh,
-          -(diaphragmY(x, z + dh) - yDome)
-        ));
+        vec3 g = vec3(
+          -(diaphragmY(x + dh, z) - yDome) + (diaphragmY(x - dh, z) - yDome),
+          2.0 * dh,
+          -(diaphragmY(x, z + dh) - yDome) + (diaphragmY(x, z - dh) - yDome)
+        ) / (2.0 * dh);
+        if (dSurf < dDome) {
+          int face = EFFUSION > 0.0 ? FACE_PAR : FACE_EPI;
+          vec3 heartG = atrialSacGradient(pH - vec3(SWING_X, 0.0, 0.0), face, FAR_FROM_HEART_CM) / (4.0 * SURFACE_STEP_CM);
+          vec3 sacG = heartG.x * vec3(HF_EXX, HF_EXY, HF_EXZ) + heartG.y * vec3(HF_EYX, HF_EYY, HF_EYZ)
+            + heartG.z * vec3(HF_EZX, HF_EZY, HF_EZZ);
+          float wd = DIAPHRAGM_THICKNESS_CM * smoothstep(${f(DIAPHRAGM_CONTACT_Z_CM[0])}, ${f(DIAPHRAGM_CONTACT_Z_CM[1])}, z)
+            * contactSlope(${f(DIAPHRAGM_CONTACT_BAND_CM[0])}, ${f(DIAPHRAGM_CONTACT_BAND_CM[1])}, dDome);
+          float wz = DIAPHRAGM_THICKNESS_CM * (1.0 - smoothstep(${f(DIAPHRAGM_CONTACT_BAND_CM[0])}, ${f(DIAPHRAGM_CONTACT_BAND_CM[1])}, dDome))
+            * contactSlope(${f(DIAPHRAGM_CONTACT_Z_CM[0])}, ${f(DIAPHRAGM_CONTACT_Z_CM[1])}, z);
+          if (dot(sacG, sacG) > 1e-10) g = wd * g + vec3(0.0, 0.0, wz) - sacG;
+        }
+        s.n = (dSurf < DIAPHRAGM_THICKNESS_CM - dSurf ? 1.0 : -1.0) * surfaceUnit(g, vec3(0.0, 1.0, 0.0));
       } else {
         s.n = vec3(0.0, 1.0, 0.0);
       }
@@ -250,9 +262,14 @@ bool classifyThorax(vec3 p, out Sample s, float heartDist, float recess) {
   if (y <= TH_DA_TOP) {
     float ra = DESC_AORTA_R * TH_DA_SCALE;
     float dx = x - DESC_AORTA_X, dz = z - DESC_AORTA_Z - TH_COL_SHIFT;
-    float d = sqrt(dx * dx + dz * dz) - ra;
+    float rho = sqrt(dx * dx + dz * dz);
+    float d = rho - ra;
     if (d < 0.0) { s.tissue = T_BLOOD; s.structure = S_DESC_AO; s.sdf = d; s.n = vec3(dx / ra, 0.0, dz / ra); return true; }
-    if (d < DESC_AORTA_WALL) { s.tissue = T_VESSEL; s.structure = S_DESC_AO; s.sdf = -min(d, DESC_AORTA_WALL - d); s.n = vec3(dx / ra, 0.0, dz / ra); return true; }
+    if (d < DESC_AORTA_WALL) {
+      s.tissue = T_VESSEL; s.structure = S_DESC_AO; s.sdf = -min(d, DESC_AORTA_WALL - d);
+      s.n = vec3(dx, 0.0, dz) * ((d < DESC_AORTA_WALL - d ? -1.0 : 1.0) / rho);
+      return true;
+    }
   }
   if (!outsideMediastinum) {
     float dx = x, dz = z - SPINE_Z - TH_COL_SHIFT;

@@ -51,7 +51,8 @@ import { ST_POW_ALPHA_MIN } from '@/simulator/doppler/color/spatiotemporalFilter
  *    per sample into R32F (avoiding redundant sqrt/log calls during spatial filtering).
  *  - SRI pass (`GLSL_SRI_FRAG`): 2-scale structure-oriented anisotropic speckle reduction (SRI) into R32F,
  *    dispatched only when uSri > 0 and grid ≥ 3×3 (skipped at sri === 0 with zero extra cost).
- *  - console pass (`GLSL_CONSOLE_FRAG`): noise-gated 2D edge enhancement on the post-SRI (or log) field → persistence
+ *  - optional R6 combines refined detail with the physical THI level before edge enhancement.
+ *  - console pass (`GLSL_CONSOLE_FRAG`): noise-gated 2D edge enhancement on that field → persistence
  *    against history → grey map → packed RGBA8 (grey, banked structure and tissue IDs, B-mode log transmission).
  *  - present pass (`GLSL_PRESENT_FRAG`): integer bilinear gather of the scan-conversion LUT, plus complex-plane
  *    bilinear Color Doppler interpolation (aliasing-safe e^{i·π·v/scale}) with smooth jet edges & tissue priority.
@@ -534,7 +535,7 @@ export const GLSL_CONSOLE_FRAG = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-uniform sampler2D uLog;    // SRI pass (when sri > 0) or log pass: compressed level 0..1 (r)
+uniform sampler2D uLog;    // Compressed level after optional SRI and R6 detail composition, 0..1 (r)
 uniform sampler2D uEnv;    // pass D: transmission (g)
 uniform sampler2D uIds;    // pass B ids: structure / 255 (r), tissue / 255 (g)
 uniform sampler2D uHist;   // previous console output before the grey map (r)

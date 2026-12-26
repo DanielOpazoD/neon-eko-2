@@ -690,12 +690,18 @@ test('GLSL mirror: the shaders evaluate the same field and use it for the cavity
   assert.ok(wall.includes('max(0.6, 1.0 + (LV_THICK_K - 1.0) * motion)'), 'GLSL thickening is not the excursion share');
   const rv = body(GLSL_HEART_CHAMBERS, /vec4 rvRadii\([^)]*\) \{([\s\S]*?)\n\}/);
   assert.ok(rv.includes('lvMotionAt(az, levelFrac)') && rv.includes('regionalCavityOffset(az, levelFrac, motion)'));
+  const lvFields = body(GLSL_HEART_CHAMBERS, /float lvWallFields\([^)]*\) \{([\s\S]*?)\n\}/);
   for (const line of [
-    'float motion = lvMotionAt(az, levelFrac);',
+    'motion = lvMotionAt(az, levelFrac);',
     'float regional = regionalCavityOffset(az, levelFrac, motion);',
-    'float rsWall = rs + (1.0 - motion) * (1.0 - rs);',
-    'float dEllR = smin(dProf - regional, dInflow, 0.3);',
+    'profileDist = dProf - regional;',
+    'return smin(profileDist, dInflow, 0.3);',
     'float tFull = wallThicknessAt(az, levelFrac, motion);',
+  ])
+    assert.ok(lvFields.includes(line), `GLSL lvWallFields missing: ${line}`);
+  for (const line of [
+    'float dEllR = lvWallFields(',
+    'float rsWall = rs + (1.0 - motion) * (1.0 - rs);',
     'vec3(x / rsWall, y / rsWall, (z - LV_LEN) / ls)',
   ])
     assert.ok(GLSL_HEART.includes(line), `GLSL LV block missing: ${line}`);

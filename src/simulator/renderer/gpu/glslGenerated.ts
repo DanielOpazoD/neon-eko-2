@@ -6,6 +6,23 @@
 
 /** Pure scalar functions shared by the CPU tracer and the WebGL2 shaders. */
 export const GLSL_GENERATED = /* glsl */ `
+// src/core/noise.ts: fastAtan2
+float fastAtan2(float y, float x) {
+  float ax = abs(x), ay = abs(y);
+  float a = min(ax, ay) / (max(ax, ay) + 1e-12);
+  float s = a * a;
+  float r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+  if (ay > ax) r = 1.57079637 - r;
+  if (x < 0.0) r = 3.14159274 - r;
+  if (y < 0.0) r = -r;
+  return r;
+}
+// src/simulator/anatomy/thoraxModel.ts: contactSlope
+float contactSlope(float a, float b, float x) {
+  if (x <= a || x >= b) return 0.0;
+  float t = (x - a) / (b - a);
+  return 6.0 * t * (1.0 - t) / (b - a);
+}
 // src/simulator/anatomy/valveSkirt.ts: annulusOffset
 float annulusOffset(float phi, float saddlePhi, float saddle, float tiltC, float tiltS, float lift) {
   float sn = sin(phi - saddlePhi);
@@ -338,6 +355,12 @@ float iasThicknessFor(float fo, float fossaCm, float muscularCm) {
   float t = min(1.0, max(0.0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)));
   return fossaCm + (muscularCm - fossaCm) * t * t * (3.0 - 2.0 * t);
 }
+// src/simulator/anatomy/laGeometry.ts: iasThicknessSlope
+float iasThicknessSlope(float fo, float fossaCm, float muscularCm) {
+  float span = IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM;
+  float t = clamp((fo - IAS_FOSSA_EDGE_FROM) / span, 0.0, 1.0);
+  return (muscularCm - fossaCm) * 6.0 * t * (1.0 - t) / span;
+}
 // src/simulator/anatomy/laGeometry.ts: iasBow
 float iasBow(float fo, float contraction, float biasCm) {
   float reach = biasCm < 0.0 ? IAS_BOW_REACH * 2.35 : IAS_BOW_REACH;
@@ -535,6 +558,29 @@ float focusingGain(float rCm, float focusCm) {
   float taper = 1.0 - rCm / ELEVATION_FOCUS_CM;
   float we = sqrt(FOCUS_HALF_ELEVATION_MM * FOCUS_HALF_ELEVATION_MM * taper * taper + FOCUS_WAIST_ELEVATION_MM * FOCUS_WAIST_ELEVATION_MM);
   return sqrt((FOCUS_WAIST_LATERAL_MM / wl) * (FOCUS_WAIST_ELEVATION_MM / we));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: harmonicStep
+vec2 harmonicStep(float h1, float h2, float a1, float a2, float source) {
+  float t1 = exp(-a1);
+  if (a2 == 2.0 * a1) return vec2(h1 * t1, (h2 + source * h1 * h1) * t1 * t1);
+  float x = abs(a2 - 2.0 * a1);
+  float phi = x < 0.01 ? 1.0 - x * (0.5 - x * (1.0 / 6.0 - x / 24.0)) : (1.0 - exp(-x)) / x;
+  float generated = source * h1 * h1 * exp(-min(2.0 * a1, a2)) * phi;
+  return vec2(h1 * t1, h2 * exp(-a2) + generated);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: harmonicSource
+float harmonicSource(float pathCm, float focusCm, float frequencyMHz) {
+  float aperture = FOCUS_HALF_APERTURE_MM / FOCUS_WAIST_LATERAL_MM;
+  float zR = max(1.0, focusCm) / aperture;
+  float interaction = zR * (atan(max(0.0, pathCm) / zR - aperture) + atan(aperture));
+  return THI_COUPLING_PER_CM_MHZ * frequencyMHz * interaction;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: harmonicEchoGain
+float harmonicEchoGain(float pencil, float pathCm, float focusCm, float frequencyMHz) {
+  float a1 = -log(max(TRANSMISSION_FLOOR, pencil)) / (2.0 * HARMONIC_ATTEN_FACTOR);
+  vec2 h = harmonicStep(1.0, 0.0, a1, 2.0 * a1, harmonicSource(pathCm, focusCm, frequencyMHz));
+  float leakage = THI_RX_LEAKAGE * h.x;
+  return THI_RX_SENSITIVITY * h.y / sqrt(h.y * h.y + leakage * leakage + THI_RX_FLOOR * THI_RX_FLOOR);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: steeringGain
 float steeringGain(float sinTheta, float kTx, float kRx) {
@@ -761,6 +807,41 @@ float interfaceEcho(float absSdf, float nd, float dr) {
   float tent = absSdf >= 0.0 ? max(0.0, 1.0 - absSdf / w) * SPECULAR_TENT_NORM : 0.0;
   float c2 = c * c;
   return tent * ((1.0 - SPECULAR_SKIRT_SHARE) * c2 * c2 + SPECULAR_SKIRT_SHARE * c * sqrt(c));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: laminarDiffuseGain
+float laminarDiffuseGain(float incidence, float residual, float aligned) {
+  float sheet = aligned * clamp(incidence, 0.0, 1.0);
+  return sqrt(residual * residual + sheet * sheet);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: atrialDiffuseGain
+float atrialDiffuseGain(int structure, float incidence) {
+  float mu2 = clamp(incidence, 0.0, 1.0);
+  if (structure == S_IAS) {
+    float projected = mu2 / (IAS_LOBE_WIDTH + (1.0 - IAS_LOBE_WIDTH) * mu2);
+    return laminarDiffuseGain(projected, IAS_DIFFUSE_FLOOR, IAS_LAMINAR_GAIN);
+  }
+  float floor2 = ATRIAL_DIFFUSE_FLOOR * ATRIAL_DIFFUSE_FLOOR;
+  float gain = structure == S_LAA ? 1.0 : structure == S_RA_WALL ? RA_DIFFUSE_RMS : LA_DIFFUSE_RMS;
+  return gain * sqrt(floor2 + (1.0 - floor2) * mu2);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: wallRoughnessCm
+float wallRoughnessCm(int tissue, int structure) {
+  if (tissue == T_PERI || structure == S_DIAPH) return PERI_RMS_CM;
+  if (tissue == T_VESSEL && structure == S_DESC_AO) return ATRIAL_RMS_CM;
+  if (tissue != T_MYO) return 0.0;
+  if (structure == S_IAS) return IAS_RMS_CM;
+  if (structure == S_RA_WALL || structure == S_LA_WALL) return ATRIAL_RMS_CM;
+  return 0.0;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: wallInterfaceEcho
+float wallInterfaceEcho(float absSdf, float nd, float dr, float kh) {
+  if (!(kh > 0.0)) return interfaceEcho(absSdf, nd, dr);
+  float mu = min(1.0, abs(nd));
+  float width = max(mu, SPECULAR_WINDOW_MIN) * max(1e-6, dr);
+  if (!(absSdf >= 0.0 && absSdf < width)) return 0.0;
+  float mu2 = mu * mu;
+  float phase = kh * mu;
+  return (1.0 - absSdf / width) * SPECULAR_TENT_NORM * mu2 * mu2 * mu2 * exp(-2.0 * phase * phase);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: sliceHalfWidthCm
 float sliceHalfWidthCm(float rCm) {

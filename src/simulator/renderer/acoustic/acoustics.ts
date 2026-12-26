@@ -247,25 +247,58 @@ export function lvMyoGrainScale(myoIb: number): number {
 /** Display-model range and centre for the material contrast of thin fibrous tissues in cardiac B-mode. */
 export const HETERO_DB_CARDIAC_FIBROUS = 12;
 export const FIBROUS_CENTRE_DB = -2;
-// Amplitude factors before the PSF. The thin right ventricular free wall runs through myocardial
-// fibre anisotropy (`myoHelixGain`) and keeps diffuse return at grazing incidence; the thin right
-// atrial wall bypasses `myoHelixGain` (like LA wall) so it uses moderate normal-incidence gain
-// (preventing a bright porcelain RA ring in subcostal-4C) plus grazing continuity in apical views.
+// The RV also scatters across the myocardial fibre helix.
 export const RIGHT_WALL_DIFFUSE = 1.5;
 export const RIGHT_WALL_OBLIQUE = 1.05;
-export const RA_WALL_NORMAL_GAIN = 0.82;
-export const RA_WALL_OBLIQUE = 2.25;
-// Collagenous left atrial free wall retains mild diffuse return at grazing incidence on the central imaging
-// plane (e.g. A2C inferior/anterior LA walls in end-systole), with zero boost at normal incidence (PLAX)
-// and zero side-plane blood-cavity bleed into the adjacent LAA.
-export const LA_WALL_OBLIQUE = 1.05;
-// Interatrial septum exhibits authentic parallel-beam attenuation (fossa ovalis dropout) in apical views
-// while staying razor sharp at perpendicular subcostal incidence (|n·d| ≈ 1).
-export const IAS_WALL_OBLIQUE = 0.45;
-export const IAS_GRAZING_FLOOR = 0.78;
-// The left face of the native shared atrial wall also has a diffuse tissue return
-// at grazing incidence. The separate coherent term still follows the angular law.
-export const CT_SEPTAL_DIFFUSE_GAIN = 1.65;
+
+// RMS surface heights (cm) and unresolved diffuse pressures relative to myocardium.
+// These are effective simulation parameters, not histological measurements. The
+// thin septal layer has a smaller isotropic component than a free muscular wall.
+export const ATRIAL_RMS_CM = 0.0016;
+export const IAS_RMS_CM = 0.0008;
+export const PERI_RMS_CM = 0.001;
+export const PERI_LAMINAR_GAIN = 1.34;
+export const DIAPHRAGM_LAMINAR_GAIN = 0.78;
+export const RA_DIFFUSE_RMS = 2.85;
+export const LA_DIFFUSE_RMS = 1.6;
+export const ATRIAL_DIFFUSE_FLOOR = 0.92;
+export const IAS_DIFFUSE_FLOOR = 0.44;
+export const IAS_LAMINAR_GAIN = 4.6;
+export const IAS_LOBE_WIDTH = 0.3;
+
+/** Independent diffuse powers of background and aligned fibres. */
+export function laminarDiffuseGain(incidence: number, residual: number, aligned: number): number {
+  const sheet = aligned * Math.max(0, Math.min(1, incidence));
+  return Math.sqrt(residual * residual + sheet * sheet);
+}
+
+/** Pressure from independent isotropic and projected laminar backscatter.
+ * Incidence is mean |n·b|² over the steered looks. Add powers before taking RMS. */
+export function atrialDiffuseGain(structure: number, incidence: number): number {
+  const mu2 = Math.max(0, Math.min(1, incidence));
+  if (structure === Structure.InteratrialSeptum) {
+    // Thin fibrous lamina: project both transmit and receive. The finite
+    // angular width bounds the lobe at normal incidence.
+    const projected = mu2 / (IAS_LOBE_WIDTH + (1 - IAS_LOBE_WIDTH) * mu2);
+    return laminarDiffuseGain(projected, IAS_DIFFUSE_FLOOR, IAS_LAMINAR_GAIN);
+  }
+  const floor2 = ATRIAL_DIFFUSE_FLOOR * ATRIAL_DIFFUSE_FLOOR;
+  // The lobulated appendage lacks the broad aligned sheet of the free wall.
+  // Use the myocardial reference RMS there; preserve the same angular falloff.
+  const gain = structure === Structure.LaAppendage ? 1 : structure === Structure.RaWall ? RA_DIFFUSE_RMS : LA_DIFFUSE_RMS;
+  return gain * Math.sqrt(floor2 + (1 - floor2) * mu2);
+}
+
+/** A zero return selects the conventional interface law for all other tissues. */
+export function wallRoughnessCm(tissue: number, structure: number): number {
+  if (tissue === Tissue.Pericardium || structure === Structure.Diaphragm) return PERI_RMS_CM;
+  if (tissue === Tissue.VesselWall && structure === Structure.DescendingAorta) return ATRIAL_RMS_CM;
+  if (tissue !== Tissue.Myocardium) return 0;
+  if (structure === Structure.InteratrialSeptum) return IAS_RMS_CM;
+  if (structure === Structure.RaWall || structure === Structure.LaWall) return ATRIAL_RMS_CM;
+  return 0;
+}
+
 // Smooth leaflets lose more of their distributed return at grazing incidence.
 export const LEAFLET_DIFFUSE_FLOOR = 0.48;
 // Layered fibrous pericardial sac & hemidiaphragm lose diffuse backscatter when grazed parallel to the beam
@@ -339,8 +372,6 @@ export const TV_GRAZING_DIFFUSE_BOOST = 2.45;
 export const PV_GRAZING_DIFFUSE_BOOST = 2.05;
 /** Coherent (specular) echo at the interface sample: two-regime Kirchhoff/Beckmann law × partition-of-unity tent. */
 export const SPECULAR_GAIN = 1.0;
-/** Harmonic imaging factor on the specular echo. */
-export const SPECULAR_HARMONIC = 1.1;
 /** Lower bound of |n·d| in the interface window, so grazing interfaces still occupy one sample. */
 export const SPECULAR_WINDOW_MIN = 0.15;
 /**
@@ -374,6 +405,23 @@ export function interfaceEcho(absSdf: number, nd: number, dr: number): number {
   const tent = absSdf >= 0 ? Math.max(0, 1 - absSdf / w) * SPECULAR_TENT_NORM : 0;
   const c2 = c * c;
   return tent * ((1 - SPECULAR_SKIRT_SHARE) * c2 * c2 + SPECULAR_SKIRT_SHARE * c * Math.sqrt(c));
+}
+
+/**
+ * Coherent pressure per unit reflection coefficient R of a rough sheet.
+ * B₂ᵥ(2θ) = [(1 + cos(2θ))/2]³ = μ⁶ is a smooth two-way directivity
+ * with zero back lobe. Gaussian height disorder attenuates the amplitude
+ * by exp(−2(khμ)²). Evaluate each look before compounding. The distributed
+ * tissue return enters the independent speckle channel, never this lobe.
+ */
+export function wallInterfaceEcho(absSdf: number, nd: number, dr: number, kh: number): number {
+  if (!(kh > 0)) return interfaceEcho(absSdf, nd, dr);
+  const mu = Math.min(1, Math.abs(nd));
+  const width = Math.max(mu, SPECULAR_WINDOW_MIN) * Math.max(1e-6, dr);
+  if (!(absSdf >= 0 && absSdf < width)) return 0;
+  const mu2 = mu * mu;
+  const phase = kh * mu;
+  return (1 - absSdf / width) * SPECULAR_TENT_NORM * mu2 * mu2 * mu2 * Math.exp(-2 * phase * phase);
 }
 
 /** Source amplitude of short-range axial micro-reverberation behind strong specular or calcified reflectors. */
@@ -489,8 +537,8 @@ export function pleuraFarAberration(rCm: number): number {
   return 1 - (1 - PLEURA_FAR_FLOOR) * u * u * (3 - 2 * u);
 }
 
-/** Blood backscatter with harmonic imaging (fundamental suppressed). */
-export const BLOOD_HARMONIC_SIGMA = 0.6;
+/** Relative diffuse blood amplitude in the calibrated harmonic receive band, before SEC. */
+export const BLOOD_HARMONIC_SIGMA = 0.43;
 /**
  * Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (severe mitral stenosis LA/LAA,
  * fibrillating dilated LA, severely hypokinetic dilated LV apex). Purely hemodynamic (no case-ID branches):
@@ -689,8 +737,8 @@ export const PHASOR_IM_B: readonly [number, number, number] = [17.9, 91.1, 43.3]
 /** Two-way amplitude loss: 0.23 Np per dB·cm⁻¹·MHz⁻¹ of one-way attenuation, integrated over the sample (decision 89). */
 export const ATTEN_NP_PER_DB = 0.23;
 /**
- * Harmonic imaging raises the attenuation along the path by this factor: the echo returns at twice the frequency over
- * part of it (a declared value, as the other harmonic factors).
+ * Effective two-way loss calibration of the access, mineral and TGC maps. It is NOT the absorption
+ * coefficient at 2f. The transmit solver below recovers the one-way fundamental optical depth.
  */
 export const HARMONIC_ATTEN_FACTOR = 1.2;
 /** The attenuation of average soft tissue (dB/cm/MHz, one way) against which shadows and depth are judged. */
@@ -949,6 +997,57 @@ export function elevationFocusRatio(rCm: number): number {
 export function focusingGain(rCm: number, focusCm: number): number {
   // across the plane the lens focuses at its own depth (decision 252)
   return Math.sqrt(lateralFocusRatio(rCm, focusCm) * elevationFocusRatio(rCm));
+}
+
+/**
+ * Exact undepleted-pump step. a1, a2 are one-way amplitude losses α₁Δr, α₂Δr (Np);
+ * source is κΔr at unit drive. Evaluate the exponential divided difference from its
+ * smaller loss so neither exponent can overflow. At a2 = 2a1 the generated term is
+ * source · H1² exp(-a2). The series keeps that limit smooth in shader highp.
+ */
+export function harmonicStep(h1: number, h2: number, a1: number, a2: number, source: number): [number, number] {
+  const t1 = Math.exp(-a1);
+  if (a2 === 2 * a1) return [h1 * t1, (h2 + source * h1 * h1) * t1 * t1];
+  const x = Math.abs(a2 - 2 * a1);
+  const phi = x < 0.01 ? 1 - x * (0.5 - x * (1 / 6 - x / 24)) : (1 - Math.exp(-x)) / x;
+  const generated = source * h1 * h1 * Math.exp(-Math.min(2 * a1, a2)) * phi;
+  return [h1 * t1, h2 * Math.exp(-a2) + generated];
+}
+
+// Reduced-model parameters at unit drive, not calibrated output measurements.
+export const THI_COUPLING_PER_CM_MHZ = 0.044;
+export const THI_RX_LEAKAGE = 0.003;
+export const THI_RX_FLOOR = 0.0017;
+export const THI_RX_SENSITIVITY = 1.09;
+
+/**
+ * Axial integral of the normalized transmit intensity (waist / lateral width)².
+ * A circularized aperture gives 1 / (1 + ((r − focus) / zR)²). Integrating it
+ * analytically avoids a second march or a per-segment transcendental in pass L.
+ */
+export function harmonicSource(pathCm: number, focusCm: number, frequencyMHz: number): number {
+  const aperture = FOCUS_HALF_APERTURE_MM / FOCUS_WAIST_LATERAL_MM;
+  const zR = Math.max(1, focusCm) / aperture;
+  const length = zR * (Math.atan(Math.max(0, pathCm) / zR - aperture) + Math.atan(aperture));
+  return THI_COUPLING_PER_CM_MHZ * frequencyMHz * length;
+}
+
+/**
+ * Tissue losses are linear in frequency. With α₂ = 2α₁, H₂/H₁² increments by ∫κ dr
+ * on every segment, even across tissue changes. The exact composition needs only
+ * the pencil's optical depth and in-body length, both already computed by pass L.
+ * The ray starts at (1, 0). bmodeEchoGain alone supplies the drive² factor.
+ *
+ * Use the harmonic pressure fraction in the receive band, with residual fundamental
+ * leakage and an equivalent input floor in quadrature. This bounds sensitivity
+ * on transparent paths and lets the deep harmonic fall below threshold without
+ * charging the total path loss again. Contact, mineral and Doppler stay separate.
+ */
+export function harmonicEchoGain(pencil: number, pathCm: number, focusCm: number, frequencyMHz: number): number {
+  const a1 = -Math.log(Math.max(TRANSMISSION_FLOOR, pencil)) / (2 * HARMONIC_ATTEN_FACTOR);
+  const [h1, h2] = harmonicStep(1, 0, a1, 2 * a1, harmonicSource(pathCm, focusCm, frequencyMHz));
+  const leakage = THI_RX_LEAKAGE * h1;
+  return THI_RX_SENSITIVITY * h2 / Math.sqrt(h2 * h2 + leakage * leakage + THI_RX_FLOOR * THI_RX_FLOOR);
 }
 /**
  * Element directivity of the phased array. Every line of the sector is formed by the same elements, steered: an element
@@ -1359,7 +1458,7 @@ export const RINGDOWN_GAIN = 0.15;
 export const RINGDOWN_DECAY_CM = 0.34;
 export const RINGDOWN_PERIOD_CM = 0.24;
 /** THI suppression & lateral array-edge apodization of near-field piezoelectric transducer ring-down. */
-export const RINGDOWN_THI_SCALE = 0.62;
+export const RINGDOWN_THI_SCALE = 0.96;
 export const RINGDOWN_EDGE_TAPER = 0.45;
 
 export function transducerRingdown(rCm: number): number {
@@ -1486,12 +1585,17 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
-  RA_WALL_NORMAL_GAIN,
-  RA_WALL_OBLIQUE,
-  LA_WALL_OBLIQUE,
-  IAS_WALL_OBLIQUE,
-  IAS_GRAZING_FLOOR,
-  CT_SEPTAL_DIFFUSE_GAIN,
+  ATRIAL_RMS_CM,
+  IAS_RMS_CM,
+  PERI_RMS_CM,
+  PERI_LAMINAR_GAIN,
+  DIAPHRAGM_LAMINAR_GAIN,
+  RA_DIFFUSE_RMS,
+  LA_DIFFUSE_RMS,
+  ATRIAL_DIFFUSE_FLOOR,
+  IAS_DIFFUSE_FLOOR,
+  IAS_LAMINAR_GAIN,
+  IAS_LOBE_WIDTH,
   LEAFLET_DIFFUSE_FLOOR,
   PERI_DIFFUSE_FLOOR,
   PERI_APEX_GAIN,
@@ -1514,7 +1618,6 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   PV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,
   SPECULAR_GAIN,
-  SPECULAR_HARMONIC,
   SPECULAR_WINDOW_MIN,
   SPECULAR_TENT_NORM,
   SPECULAR_SKIRT_SHARE,
@@ -1584,6 +1687,10 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CALCIUM_ATTEN_DB,
   MINERAL_NP_PER_DB,
   HARMONIC_ATTEN_FACTOR,
+  THI_COUPLING_PER_CM_MHZ,
+  THI_RX_LEAKAGE,
+  THI_RX_FLOOR,
+  THI_RX_SENSITIVITY,
   TRANSMISSION_FLOOR,
   CLUTTER_MAX_CM,
   CLUTTER_DECAY_CM,

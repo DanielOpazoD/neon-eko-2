@@ -23,8 +23,8 @@ import {
   PERI_ATRIAL_GAIN,
   PLEURA_FAR_FLOOR,
   PLEURA_FAR_START_CM,
-  RA_WALL_NORMAL_GAIN,
-  RA_WALL_OBLIQUE,
+  RA_DIFFUSE_RMS,
+  ATRIAL_DIFFUSE_FLOOR,
   SUP_MEDIAST_FASCIA_SCALE,
   pericardiumRegionalGain,
   pleuraFarAberration,
@@ -67,8 +67,8 @@ describe('R98 Wave 2 · Apical/Subcostal/Suprasternal Realism & Posture Cine Hyg
     assert.match(GLSL_HEART_CHAMBERS, /const float AO_BRANCH_WALL =/);
     assert.match(GLSL_GENERATED, /\/\/ src\/simulator\/renderer\/acoustic\/acoustics\.ts: pericardiumRegionalGain/);
     assert.match(GLSL_GENERATED, /\/\/ src\/simulator\/renderer\/acoustic\/acoustics\.ts: pleuraFarAberration/);
-    assert.equal(ACOUSTIC_GLSL_CONSTANTS.RA_WALL_NORMAL_GAIN, RA_WALL_NORMAL_GAIN);
-    assert.equal(ACOUSTIC_GLSL_CONSTANTS.RA_WALL_OBLIQUE, RA_WALL_OBLIQUE);
+    assert.equal(ACOUSTIC_GLSL_CONSTANTS.RA_DIFFUSE_RMS, RA_DIFFUSE_RMS);
+    assert.equal(ACOUSTIC_GLSL_CONSTANTS.ATRIAL_DIFFUSE_FLOOR, ATRIAL_DIFFUSE_FLOOR);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.GREAT_VESSEL_DIFFUSE_SCALE, GREAT_VESSEL_DIFFUSE_SCALE);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.GREAT_VESSEL_SPECULAR_SCALE, GREAT_VESSEL_SPECULAR_SCALE);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.ARCH_BRANCH_DIFFUSE_SCALE, ARCH_BRANCH_DIFFUSE_SCALE);

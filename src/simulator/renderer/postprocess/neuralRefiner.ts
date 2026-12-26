@@ -455,6 +455,7 @@ export const REFINER_HEAD_UNIFORMS = [
   'uH1',
   'uWeights',
   'uStrength',
+  'uHarm',
   'uStyle',
 ] as const;
 
@@ -718,8 +719,15 @@ uniform sampler2D uH0;
 uniform sampler2D uH1;
 uniform sampler2D uWeights;
 uniform float uStrength;
+uniform float uHarm;
 uniform int uStyle;
 layout(location = 0) out vec4 outRef;
+
+// src/simulator/renderer/postprocess/consolePipeline.ts: harmonicDetail
+float harmonicDetail(float physical, float refined) {
+  float mid = 4.0 * physical * (1.0 - physical);
+  return physical + (refined - physical) * (1.0 - 0.8 * mid * mid * mid);
+}
 
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
@@ -732,6 +740,7 @@ void main() {
   vec4 hf = texelFetch(uWeights, ivec2(uStyle, 55), 0);
   float raw = (dot(h0, w0) + dot(h1, w1) + meta.r) * hf.r + hf.g;
   float delta = (meta.g * raw) / (1.0 + abs(raw));
-  outRef = vec4(clamp(y + clamp(uStrength, 0.0, 1.0) * delta, 0.0, 1.0), 0.0, 0.0, 1.0);
+  float refined = clamp(y + clamp(uStrength, 0.0, 1.0) * delta, 0.0, 1.0);
+  outRef = vec4(uHarm > 0.5 ? harmonicDetail(y, refined) : refined, 0.0, 0.0, 1.0);
 }
 `;

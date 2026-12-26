@@ -87,7 +87,7 @@ float heteroDb(int t) {
 float grainAbove(float g) { return g > GRAIN_THRESHOLD ? (g - GRAIN_THRESHOLD) / (1.0 - GRAIN_THRESHOLD) : 0.0; }
 
 // incoherent backscatter σ and coherent interface echo of a classified sample, before attenuation
-void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float ctSeptalWeight, float sc, bool isCoapt, out float sigma, out float specular) {
+void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float sc, bool isCoapt, bool isLaaWall, out float sigma, out float specular) {
   vec4 props = uTissue[tissue];
   sigma = props.x;
   bool applyMyoIb = false;
@@ -165,24 +165,9 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       props.y = mix(props.y, MITRAL_ANNULUS_BLOOD_SPECULAR, soft);
     }
   }
-  if (inHeart && structure == S_RA_WALL) {
+  if (inHeart && tissue == T_MYO && (structure == S_RA_WALL || structure == S_LA_WALL || structure == S_IAS)) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-    float grazing = max(0.0, 1.0 - incidence);
-    sigma *= RA_WALL_NORMAL_GAIN + RA_WALL_OBLIQUE * grazing;
-  } else if (inHeart && structure == S_LA_WALL) {
-    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-    float grazing = max(0.0, 1.0 - incidence);
-    float laBoost = uElevK == 0.0 ? LA_WALL_OBLIQUE : 0.0;
-    if (laBoost > 0.0) {
-      sigma *= 1.0 + laBoost * grazing * grazing;
-    }
-  } else if (inHeart && structure == S_IAS) {
-    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-    float grazing = max(0.0, 1.0 - incidence);
-    sigma *= IAS_GRAZING_FLOOR + (1.0 - IAS_GRAZING_FLOOR) * (1.0 - grazing * grazing);
-    if (uElevK == 0.0 && IAS_WALL_OBLIQUE > 0.0) {
-      sigma *= 1.0 + IAS_WALL_OBLIQUE * grazing * grazing;
-    }
+    sigma *= atrialDiffuseGain(isLaaWall ? S_LAA : structure, incidence);
   }
   if (inHeart && vascular) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
@@ -200,13 +185,13 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   }
   if (tissue == T_PERI) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-    sigma *= PERI_DIFFUSE_FLOOR + (1.0 - PERI_DIFFUSE_FLOOR) * incidence;
+    sigma *= laminarDiffuseGain(sqrt(incidence), PERI_DIFFUSE_FLOOR, PERI_LAMINAR_GAIN);
     float periReg = pericardiumRegionalGain(m.z, LENGTH_NOW, EFFUSION, dirH.z);
     sigma *= periReg;
     props.y *= periReg;
   } else if (!inHeart && structure == S_DIAPH) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-    sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1.0 - PERI_DIFFUSE_FLOOR) * incidence);
+    sigma *= DIAPHRAGM_DIFFUSE_SCALE * laminarDiffuseGain(incidence, PERI_DIFFUSE_FLOOR, DIAPHRAGM_LAMINAR_GAIN);
     props.y = DIAPHRAGM_SPECULAR;
   } else if (inHeart && tissue == T_CHORDAE) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
@@ -265,12 +250,13 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   specular = 0.0;
   if (props.y > 0.0) {
     float dr = DEPTH / SAMPLES;
-    float sScale = props.y * interfaceGain * SPECULAR_GAIN * (HARM > 0.5 ? SPECULAR_HARMONIC : 1.0);
+    float sScale = props.y * interfaceGain * SPECULAR_GAIN;
     float absSdf = abs(sdf);
-    float sp0 = sScale * interfaceEcho(absSdf, nd, dr);
+    float kh = RX_K_CM * wallRoughnessCm(tissue, structure);
+    float sp0 = sScale * wallInterfaceEcho(absSdf, nd, dr, kh);
     if (sc > 0.0) {
-      float spP = sScale * interfaceEcho(absSdf, ndP, dr);
-      float spM = sScale * interfaceEcho(absSdf, ndM, dr);
+      float spP = sScale * wallInterfaceEcho(absSdf, ndP, dr, kh);
+      float spM = sScale * wallInterfaceEcho(absSdf, ndM, dr, kh);
       specular = 0.5 * sp0 + 0.25 * spP + 0.25 * spM;
     } else {
       specular = sp0;
@@ -307,7 +293,7 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
   Sample s;
   s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0; s.mineralFraction = 0.0;
   s.transmural = -1.0;
-  s.ctSeptalWeight = 0.0;
+  s.isLaaWall = false;
   bool inHeart = false;
   bool inBody = true;
   float recess = 0.0;
@@ -335,7 +321,7 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
     if (!inHeart) {
       float heartDist = s.sdf;
       recess = leftPosteriorPleuralRecess(pH);
-      inBody = classifyThorax(pT, s, heartDist, recess);
+      inBody = classifyThorax(pT, pH, s, heartDist, recess);
     }
   }
 `;
@@ -354,7 +340,7 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
   }
   float sigma, specular;
-  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, s.ctSeptalWeight, sc, s.membraneCm > 0.0, sigma, specular);
+  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, sc, s.membraneCm > 0.0, s.isLaaWall, sigma, specular);
   // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
   vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
   // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills (decision 147)
@@ -385,7 +371,7 @@ uniform sampler2D uMineralRight;
 layout(location = 0) out vec4 outA; // echo, soft Np, +1 lung or negative mineral fraction, region
 layout(location = 1) out vec4 outB; // structure/255, tissue/255, extra, LV segment code/255 (decision 152)
 layout(location = 2) out vec4 outC; // specular echo, scatterer phasor re, im, grain coefficient (0–1)
-layout(location = 3) out vec4 outD; // second look re/im, LV wall travel (cm), superficial interface pressure
+layout(location = 3) out vec4 outD; // second look re/im, LV wall travel (cm) or valve cell flag, superficial pressure
 
 // Matches lungBoundaryEchoWeight on the CPU. Only the coherent echo uses it.
 float aorticCuffEchoWeight(vec3 p) {
@@ -530,6 +516,8 @@ ${GLSL_PASS_A_ECHO}
   float wallSource = chestWallSource(s.structure, specular);
   if (wallSource > 0.0) wallSource *= focusingGain(r, FOCUS);
   outD = vec4(zr1, zi1, wallMotion, wallSource);
+  // Pass L only indexes .z for LV walls. Valve samples use it to mark the full-cell coaptationWeight.
+  if (s.tissue == T_VALVE) outD.z = s.membraneCm > 0.0 ? 1.0 : 0.0;
 }
 `;
 
@@ -604,9 +592,8 @@ uniform sampler2D uSideA;   // pass A side (sigma, specular, lungFlag, inBody) o
 uniform sampler2D uSideB;   // pass A side (sigma, specular, lungFlag, inBody) on elevation plane +e
 uniform sampler2D uMineral; // pass P: B-mode and fundamental pressure ratios
 uniform sampler2D uDead;    // pass L: (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
-uniform float uWallPhasePerCm;
-uniform sampler2D uPassD;   // second look, myocardial travel and chest-wall interface pressure
-uniform sampler2D uPsf;     // PSF table: row 1 + si, col PSF_LATERAL_RADIUS, channel .b holds speckleScale[si]
+uniform sampler2D uPassD;   // second look, LV travel or valve cell flag, chest-wall interface pressure
+uniform sampler2D uPsf;     // centre of row 1 + si: .b diffuse scale, .a coherent axial peak scale
 layout(location = 0) out vec4 outSig;   // first look re, transmission, im, Doppler transmission
 layout(location = 1) out vec4 outIds;   // structure/255, tissue/255, extra, LV segment code/255
 layout(location = 2) out vec4 outSig2;  // complex signal of the second look re, im, 0, 1
@@ -766,7 +753,7 @@ void main() {
     }
     int stIdWall = int(b.x * 255.0 + 0.5);
     int tidWall = int(b.y * 255.0 + 0.5);
-    bool needHeartWall = CLUTTER > 0.0 || seenFluid || (tidWall == T_MYO && stIdWall >= S_LV_SEPT && stIdWall <= S_LV_APEX) ||
+    bool needHeartWall = CLUTTER > 0.0 || (tidWall == T_MYO && stIdWall >= S_LV_SEPT && stIdWall <= S_LV_APEX) || seenFluid ||
       a.z > 0.5 || tidWall == T_PERI || stIdWall == S_PERI_FAT || stIdWall == S_POST_MEDIAST || stIdWall == S_DESC_AO || stIdWall == S_LA_WALL;
     if (needHeartWall && a.w > 0.5) {
       float st = drop;
@@ -934,6 +921,9 @@ void main() {
   float fg = focusingGain(r, FOCUS) * steerG;
   sigma *= fg;
   specular *= fg;
+  // Same Float32 table as acoustic/psf.ts. Exclude leaflets already integrated by coaptationWeight.
+  vec2 psfScale = texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS, si + 1), 0).ba;
+  if ((tid == T_VALVE && d.z < 0.5) || tid == T_CHORDAE) specular *= psfScale.y;
   // short-range axial micro-reverberation (layer ringdown / comet-tail) behind strong specular & calcific reflectors,
   // plus subtle axial motion-blur trail behind rapidly snapping valve leaflets
   float td1 = exp(-dr / SPEC_TAIL_DECAY_CM), td = td1, tail = 0.0;
@@ -956,12 +946,13 @@ void main() {
   }
   // Per-depth grid-density speckle scale (uPsf .b): normalizes coherent summation of neighbouring scatterer
   // phasors relative to the calibrated HIGH grid without altering specular interfaces or receiver noise.
-  float spScale = texelFetch(uPsf, ivec2(PSF_LATERAL_RADIUS, si + 1), 0).b;
-  sigma *= spScale;
+  sigma *= psfScale.x;
   // the parenchymal grains: their coefficient from pass A over the σ of the slice (decision 145)
   int stIdG = int(b.x * 255.0 + 0.5);
   bool isLvMyoG = tid == T_MYO && stIdG >= S_LV_SEPT && stIdG <= S_LV_APEX;
   float grain = sigma * GRAIN_GAIN * (isLvMyoG ? lvMyoGrainScale(MYO_IB) : 1.0) * c.w;
+  // Unit-drive H2, evaluated on the exclusive pencil prefix already available from pass L.
+  float thiGain = HARM > 0.5 ? harmonicEchoGain(dL.y, dL.w * dr, FOCUS, F_ATTEN / HARMONIC_ATTEN_FACTOR) : 1.0;
   // Coherent multiples and unresolved multipath see the same chest-wall transmission.
   if (a.w > 1.0 && clutterWall < 0.0) clutterWall = min(1.0, transmission / softTransmission);
   float cm = 0.0, sourceClutter = 0.0, wallReturn = 0.0;
@@ -969,7 +960,7 @@ void main() {
     sourceClutter = chestWallClutter(li, r);
     // the wall's reverberation pays the wall's loss, at most the soft-tissue one, and past the heart's surface carries on
     // with the soft-tissue loss from what it had there (decision 312)
-    float loss = clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall;
+    float loss = (clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall) * min(1.0, thiGain);
     cm = sourceClutter * chestWallPathSurvival(r, HARM) * loss;
     wallReturn = chestWallReverbAt(li, si, r, si) * steerG * loss;
   }
@@ -978,11 +969,11 @@ void main() {
   float ringDown = transducerRingdown(r) * ringdownMod(HARM, latFrac); // concentric near-field transducer ring-down
   // one complex signal per compounding look: the scatterer and clutter phasors differ, the coherent echoes (specular,
   // grain, ring-down) do not (decision 145)
-  float coh = specular + grain + ringDown;
-  float sRe = sigma * c.y + coh;
-  float sIm = sigma * c.z;
-  float sRe2 = sigma * d.x + coh;
-  float sIm2 = sigma * d.y;
+  float coh = specular + grain;
+  float sRe = (sigma * c.y + coh) * thiGain + ringDown;
+  float sIm = sigma * c.z * thiGain;
+  float sRe2 = (sigma * d.x + coh) * thiGain + ringDown;
+  float sIm2 = sigma * d.y * thiGain;
   float echoGain = 1.0;
   if (stIdG == S_LA_WALL || stIdG == S_RA_WALL || stIdG == S_IAS) {
     float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
@@ -1027,7 +1018,7 @@ void main() {
       int wall = int(-dL.z - 2.0);
       float travel = float(si - wall) * dr;
       float fraction = exp(-travel / ${LV_WALL_CLUTTER_DECAY_CM.toFixed(1)}) * chestWallDiffuseHaze(r, TH_CHESTWALL, HARM) * windowClutterAt(li) * CLUTTER / sourceClutter;
-      float phase = texelFetch(uPassD, ivec2(wall, li), 0).z * uWallPhasePerCm;
+      float phase = texelFetch(uPassD, ivec2(wall, li), 0).z * (2.0 * RX_K_CM);
       float cosine = cos(phase), sine = sin(phase);
       float cr = 1.0 + fraction * (cosine - 1.0), ci = fraction * sine;
       fixedGain = sqrt(max(1.0, 2.0 - cr * cr - ci * ci));

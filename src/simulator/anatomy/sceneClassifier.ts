@@ -8,7 +8,10 @@ import {
   skinNormal,
   skinZ,
 } from '@/simulator/anatomy/thoraxModel';
-import { PERICARDIUM_CM } from '@/simulator/anatomy/classify/pericardium';
+import { anchorsCached } from './anchors';
+import { setSurfaceNormal, Surface } from './classify/surfaceGradient';
+import { torsoToHeart } from './heartFrame';
+import { PERICARDIUM_CM, sacSurface } from '@/simulator/anatomy/classify/pericardium';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import type { HeartModel, HeartPose } from './heartModel';
 import type { ThoraxModel } from './thoraxModel';
@@ -23,6 +26,19 @@ export function sceneClassifier(scene: {
   const { heart, heartPose, thorax, testHeartClassifier } = scene;
   const hf = heart.frame;
   const daScale = descAortaScale(thorax, heartPose.state.aorticPressure);
+  // Called only when the diaphragm follows the cardiac sac instead of the
+  // liver dome. Keep the gradient magnitude until the contact fade is applied.
+  const contactGradient = testHeartClassifier ? undefined : (out: TissueSample) => {
+    const p = torsoToHeart(hf, { x: out.mx, y: out.my, z: out.mz });
+    const length = setSurfaceNormal({
+      m: heart, A: anchorsCached(heart), hp: heartPose, aaOuter: 99,
+      x: p.x - heartPose.swingX, y: p.y, z: p.z, out,
+    }, sacSurface, heartPose.effusion > 0 ? Surface.Parietal : Surface.Epicardium);
+    const { nx, ny, nz } = out;
+    out.nx = length * (hf.ex.x * nx + hf.ey.x * ny + hf.ez.x * nz);
+    out.ny = length * (hf.ex.y * nx + hf.ey.y * ny + hf.ez.y * nz);
+    out.nz = length * (hf.ex.z * nx + hf.ey.z * ny + hf.ez.z * nz);
+  };
   return (px: number, py: number, pz: number, q: TissueSample): number => {
     q.mineralFraction = 0;
     if (isAnteriorLung(thorax, px, py, pz)) {
@@ -74,6 +90,6 @@ export function sceneClassifier(scene: {
     }
     if (inHeart) return 2;
     const recess = leftPosteriorPleuralRecess(hx, hy, hz, heart.lv.lengthCm);
-    return classifyThorax(thorax, px, py, pz, q, q.sdf, daScale, recess) ? 1 : 0;
+    return classifyThorax(thorax, px, py, pz, q, q.sdf, daScale, recess, contactGradient) ? 1 : 0;
   };
 }

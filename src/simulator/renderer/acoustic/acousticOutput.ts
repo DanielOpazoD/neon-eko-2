@@ -488,7 +488,8 @@ export function mlineTiBudget(settings: BmodeSettings): number {
  * Amplitude factor the console's power puts on the B-mode (or, with `line`, M-mode) echo before the receiver noise joins
  * it: the drive relative to full power, under the same limits the console's indices show (acousticOutputModes.ts),
  * squared with harmonics, whose second harmonic grows with the square of the transmitted pressure (quasi-linear
- * propagation). Gain amplifies echo and noise alike; power changes the echo alone. Exactly 1 at full power, where the
+ * propagation). The march uses H1(0) = 1, H2(0) = 0, so this is the only drive factor, also on the GPU.
+ * Gain amplifies echo and noise alike; power changes the echo alone. Exactly 1 at full power, where the
  * images were calibrated.
  */
 export function bmodeEchoGain(settings: BmodeSettings, line = false): number {

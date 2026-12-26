@@ -160,6 +160,7 @@ export function uploadKernelTable(
       data[(row + t) * 4] = k.lateral[si * LATERAL_TAPS + t]!;
     data[(row + c) * 4 + 1] = k.lateralRadius[si]!;
     data[(row + c) * 4 + 2] = k.speckleScale[si] ?? 1;
+    data[(row + c) * 4 + 3] = k.coherentPeakScale ?? 1;
   }
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, LATERAL_TAPS, rows, 0, gl.RGBA, gl.FLOAT, data);

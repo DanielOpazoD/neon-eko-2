@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
-import { computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { classifyHeart, computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure, Tissue, TISSUE_PROPS } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
@@ -32,7 +32,7 @@ import {
 import { SRI_SHARP_GAIN } from './postprocess/sriFilter';
 import { ProceduralSliceRenderer } from './procedural/sliceRenderer';
 import { scenePhysicsFor } from './scenePhysics';
-import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from './types';
+import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type Scene } from './types';
 
 function statsOf(vals: number[], label = 'values') {
   assert.ok(vals.length > 0, `${label}: expected non-empty sample set`);
@@ -124,6 +124,10 @@ describe('R56 · GPU-Calibrated Multi-View Radiometry (Mottley-Miller Anisotropi
     const c = loadCaseById('normal-excellent-window');
     const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
     const basePose = computeHeartPose(heart, cycleStateAt(tables, 0.0));
+    // The reservoir, septal bow and RV thickness also read state.contraction.
+    // Sample the actual ED anatomy in both arms to isolate ventricular CVIB.
+    const testHeartClassifier: Scene['testHeartClassifier'] = (x, y, z, sample) =>
+      classifyHeart(heart, basePose, x, y, z, sample);
     const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
     const spec = polarSpecFor(acq, 'low');
 
@@ -135,11 +139,13 @@ describe('R56 · GPU-Calibrated Multi-View Radiometry (Mottley-Miller Anisotropi
       const renderC = (contraction: number) => {
         const frame = allocPolarFrame(spec);
         const hp = { ...basePose, state: { ...basePose.state, contraction } };
-        renderer.render({ heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) }, bm, spec, 0.0, frame);
+        renderer.render({ heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq), testHeartClassifier }, bm, spec, 0.0, frame);
         return frame;
       };
       const f0 = renderC(0.0);
       const f1 = renderC(1.0);
+      assert.deepEqual(f0.structure, f1.structure);
+      assert.deepEqual(f0.transmission, f1.transmission);
       const meanRefl = (f: typeof f0, pred: (st: number) => boolean, label: string) => {
         const vals: number[] = [];
         for (let i = 0; i < f.amplitude.length; i++) {
@@ -177,8 +183,8 @@ describe('R56 · GPU-Calibrated Multi-View Radiometry (Mottley-Miller Anisotropi
     const stEs = new Uint8Array(S);
     const trEs = new Float32Array(S);
     const tiEs = new Uint8Array(S);
-    const sceneEd = { heart, heartPose: { ...basePose, state: { ...basePose.state, contraction: 0 } }, thorax, physics: scenePhysicsFor(c, acq) };
-    const sceneEs = { heart, heartPose: { ...basePose, state: { ...basePose.state, contraction: 1 } }, thorax, physics: scenePhysicsFor(c, acq) };
+    const sceneEd = { heart, testHeartClassifier, heartPose: { ...basePose, state: { ...basePose.state, contraction: 0 } }, thorax, physics: scenePhysicsFor(c, acq) };
+    const sceneEs = { heart, testHeartClassifier, heartPose: { ...basePose, state: { ...basePose.state, contraction: 1 } }, thorax, physics: scenePhysicsFor(c, acq) };
     renderer.renderMmodeLine(sceneEd, plax.bm, spec, S, 0.0, 0, mmEd, stEd, trEd, tiEd);
     renderer.renderMmodeLine(sceneEs, plax.bm, spec, S, 0.0, 0, mmEs, stEs, trEs, tiEs);
     let mmEdSum = 0;

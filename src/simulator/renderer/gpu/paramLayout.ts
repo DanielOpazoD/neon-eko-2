@@ -1,3 +1,4 @@
+import { wavenumberRadPerCm } from '../acoustic/scatterers';
 import { classifyChambers } from '@/simulator/anatomy/classify';
 import { MITRAL_JUNCTION_SECTORS, mitralJunctionRadii } from '@/simulator/anatomy/mitralJunction';
 import { CHORD_SEGMENTS, CHORD_STRIDE } from '@/simulator/anatomy/chordae';
@@ -58,6 +59,7 @@ const SCALARS = [
   'SECTOR',
   'DEPTH',
   'F_ATTEN',
+  'RX_K_CM',
   'GRAIN_LAT',
   'GRAIN_AX',
   'HARM',
@@ -422,6 +424,7 @@ export function packScene(
   set('SAMPLES', spec.samples);
   set('SECTOR', spec.sectorRad);
   set('DEPTH', spec.depthCm);
+  set('RX_K_CM', wavenumberRadPerCm(f, harm));
   set('F_ATTEN', attenuationFrequencyMHz(f, harm));
   set('GRAIN_LAT', Math.sqrt(f / 2.5));
   set('GRAIN_AX', (f / 2.5) * 2.2 * (harm ? 1.25 : 1));

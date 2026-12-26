@@ -1,4 +1,3 @@
-import { wavenumberRadPerCm } from '../acoustic/scatterers';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import { COMPOUND_LOOKS } from '../acoustic/acoustics';
 import { bmodeEchoGain } from '../acoustic/acousticOutput';
@@ -144,7 +143,6 @@ export class Webgl2Renderer implements RendererBackend {
   private progA: WebGLProgram;
   private progASide: WebGLProgram;
   private passAVariants = new Map<string, WebGLProgram>();
-  private uWallPhasePerCm: WebGLUniformLocation | null;
   private uLooksD: WebGLUniformLocation | null;
   private common = '';
   private progB: WebGLProgram;
@@ -287,7 +285,6 @@ export class Webgl2Renderer implements RendererBackend {
       gl.uniform1i(gl.getUniformLocation(prog, 'uNoise'), 1);
     }
     gl.useProgram(this.progB);
-    this.uWallPhasePerCm = gl.getUniformLocation(this.progB, 'uWallPhasePerCm');
     for (const [name, unit] of [
       ['uPassA', 2],
       ['uPassB', 3],
@@ -680,7 +677,6 @@ export class Webgl2Renderer implements RendererBackend {
     // Pass B: complex signal + structure/tissue/segment ids
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbB);
     gl.useProgram(this.progB);
-    gl.uniform1f(this.uWallPhasePerCm, 2 * wavenumberRadPerCm(scene.physics.frequencyMHz, scene.physics.harmonics));
     this.bindAt(2, t.texP0);
     this.bindAt(3, t.texA1);
     this.bindAt(4, t.texS0);
@@ -950,6 +946,7 @@ export class Webgl2Renderer implements RendererBackend {
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefOut);
       gl.useProgram(this.progRefHead);
       gl.uniform1f(this.urh.uStrength, refStrength);
+      gl.uniform1f(this.urh.uHarm, s.harmonics ? 1 : 0);
       gl.uniform1i(this.urh.uStyle, styleId);
       this.bindAt(2, preRefTex);
       this.bindAt(3, t.texRefB0);

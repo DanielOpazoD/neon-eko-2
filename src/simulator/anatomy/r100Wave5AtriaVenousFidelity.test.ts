@@ -15,9 +15,9 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { makeSample, Structure, Tissue } from './tissue';
 import {
   ACOUSTIC_GLSL_CONSTANTS,
-  IAS_WALL_OBLIQUE,
+  IAS_DIFFUSE_FLOOR,
   PERI_ATRIAL_GAIN,
-  RA_WALL_NORMAL_GAIN,
+  RA_DIFFUSE_RMS,
 } from '@/simulator/renderer/acoustic/acoustics';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
@@ -35,11 +35,11 @@ describe('Wave 5 · Atria, IAS, Conical LAA & Venous Confluence Fidelity', () =>
     assert.equal(LAA_R_REF_CM, 0.55);
 
     // 2. Balanced atrial/septal/retro-atrial acoustic constants exported identically to GLSL
-    assert.equal(ACOUSTIC_GLSL_CONSTANTS.IAS_WALL_OBLIQUE, IAS_WALL_OBLIQUE);
-    assert.equal(ACOUSTIC_GLSL_CONSTANTS.RA_WALL_NORMAL_GAIN, RA_WALL_NORMAL_GAIN);
+    assert.equal(ACOUSTIC_GLSL_CONSTANTS.IAS_DIFFUSE_FLOOR, IAS_DIFFUSE_FLOOR);
+    assert.equal(ACOUSTIC_GLSL_CONSTANTS.RA_DIFFUSE_RMS, RA_DIFFUSE_RMS);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.PERI_ATRIAL_GAIN, PERI_ATRIAL_GAIN);
-    assert.ok(IAS_WALL_OBLIQUE <= 0.6 && IAS_WALL_OBLIQUE >= 0.35);
-    assert.ok(RA_WALL_NORMAL_GAIN <= 0.9 && RA_WALL_NORMAL_GAIN >= 0.75);
+    assert.ok(IAS_DIFFUSE_FLOOR >= 0.3 && IAS_DIFFUSE_FLOOR <= 0.55);
+    assert.equal(RA_DIFFUSE_RMS, 2.85);
     assert.ok(PERI_ATRIAL_GAIN <= 0.56 && PERI_ATRIAL_GAIN >= 0.45);
   });
 
