@@ -340,6 +340,8 @@ export function focusRvTdiCursor(
   let fallback: { cursorThetaRad: number; gateDepthCm: number } | undefined;
   for (let th = -0.5; th <= -0.18; th += 0.015) {
     const dir = add(scale(beam.forward, Math.cos(th)), scale(beam.lateral, Math.sin(th)));
+    const across = sub(scale(beam.lateral, Math.cos(th)), scale(beam.forward, Math.sin(th)));
+    const offsets = [scale(dir, 0.2), scale(dir, -0.2), scale(across, 0.2), scale(across, -0.2)];
     const dhx = dir.x * hf.ex.x + dir.y * hf.ex.y + dir.z * hf.ex.z;
     const dhy = dir.x * hf.ey.x + dir.y * hf.ey.y + dir.z * hf.ey.z;
     const dhz = dir.x * hf.ez.x + dir.y * hf.ez.y + dir.z * hf.ez.z;
@@ -349,10 +351,11 @@ export function focusRvTdiCursor(
       if (echo < 0.45) continue;
       let c16 = 0;
       let centerMask = 0;
+      const center = add(beam.origin, scale(dir, r));
+      const ptSys = torsoToHeart(hf, center);
       for (let pi = 0; pi < 16; pi++) {
-        const pt0 = torsoToHeart(hf, add(beam.origin, scale(dir, r)));
         if (
-          classifyHeart(heart, poses16[pi]!, pt0.x, pt0.y, pt0.z, qSample) &&
+          classifyHeart(heart, poses16[pi]!, ptSys.x, ptSys.y, ptSys.z, qSample) &&
           qSample.structure === Structure.RvWall &&
           qSample.tissue === Tissue.Myocardium
         ) {
@@ -385,7 +388,6 @@ export function focusRvTdiCursor(
         if (hit) b16++;
       }
       if (b16 < 9) continue;
-      const ptSys = torsoToHeart(hf, add(beam.origin, scale(dir, r)));
       const tv = sampleTissueVelocity(
         heart,
         tables,
@@ -400,11 +402,19 @@ export function focusRvTdiCursor(
       if (spd < 0.02) continue;
       const ax = Math.abs(tv.vx * dhx + tv.vy * dhy + tv.vz * dhz);
       const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
+      // Two candidates with equal full-beat coverage can have very different
+      // support at S′. Weight the fraction still on the RV wall under ±2 mm
+      // placement errors as one extra phase, keeping the same fixed cursor.
+      const onWall = (p: typeof ptSys) =>
+        classifyHeart(heart, sysPose, p.x, p.y, p.z, qSample) &&
+        qSample.structure === Structure.RvWall && qSample.tissue === Tissue.Myocardium;
+      let supported = onWall(ptSys) ? 1 : 0;
+      for (const delta of offsets) if (onWall(torsoToHeart(hf, add(center, delta)))) supported++;
       // Balance full-beat continuity, exact center-hit reliability (for HUD/technique), basal
       // systolic axial velocity (avoiding apical mid-wall tapering), and <=20° ASE alignment.
       const score =
         Math.min(b16, 15) * 3.0 +
-        Math.min(c16, 9) * 1.0 +
+        Math.min(c16, 9) + supported / (1 + offsets.length) +
         ax * 220.0 -
         Math.max(0, ang - 19.5) * 2.0 -
         0.12 * ang +
@@ -515,7 +525,10 @@ export function focusA4cTdiCursor(
       const spd = Math.hypot(tv.vx, tv.vy, tv.vz);
       if (spd < 0.015) continue;
       const ax = Math.abs(tv.vx * dhx + tv.vy * dhy + tv.vz * dhz);
-      const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
+      // The annular target is longitudinal. Radial recoil can align a more
+      // apical cell with the beam for one instant. Require alignment with
+      // the LV long axis as well as with the local tissue velocity.
+      const ang = radToDeg(Math.acos(Math.min(1, ax / spd, Math.abs(dhz))));
       // Strongly prioritize 15-16/16 full-cycle wall continuity alongside high basal e' velocity and <=18° alignment
       const score =
         b16 * 8.0 +

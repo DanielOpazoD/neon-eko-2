@@ -16,7 +16,6 @@ interface TdiPeakHit {
 /** Locate the peak dense annular velocity on its own acquired time column. */
 function findTdiPeak(
   strip: Float32Array,
-  display: Float32Array | null | undefined,
   cols: number,
   candidates: readonly BeatSpan[],
   phase: Float32Array,
@@ -38,8 +37,9 @@ function findTdiPeak(
   const safeSpc = Math.max(1e-6, spc);
   const minSpanCols = Math.max(2, Math.round(0.02 / safeSpc));
   const maxDropFrac = Math.min(0.45, 0.18 * Math.max(1, safeSpc / 0.005));
-  // Prioritize beats whose TDI measurement window [firstCol..lastCol] is contiguous (newest first),
-  // falling back to wrapped windows only when no contiguous window exists.
+  // Prioritize contiguous windows. At slow sweep a fused crest can fall
+  // between columns. Prefer the beat sampled closest to atrial onset from
+  // the early side, independent of amplitude. Otherwise use the newest.
   const windows = candidates
     .flatMap((beat) => {
       const totalLen = spanLength(beat, cols);
@@ -51,31 +51,38 @@ function findTdiPeak(
       // the peak needs a column on each side (supportedWavePeak): one past the end lets the last column of a cut wave
       // stand as its crest, and cannot be marked itself
       const lean = Math.min(overrun, totalLen - 1 - lastOff);
+      const gap = singleColBand ? end - phase[spanColAt(beat, lastOff, cols)]! : 0;
       lastOff += lean;
       const firstCol = spanColAt(beat, firstOff, cols);
       const lastCol = spanColAt(beat, lastOff, cols);
-      return [{ beat, lean, firstCol, lastCol, winWrapped: firstCol > lastCol }];
+      return [{ beat, lean, firstCol, lastCol, gap, winWrapped: firstCol > lastCol }];
     })
-    .sort((a, b) => Number(a.winWrapped) - Number(b.winWrapped) || b.beat.maxTimeS - a.beat.maxTimeS);
+    .sort((a, b) => Number(a.winWrapped) - Number(b.winWrapped) || a.gap - b.gap || b.beat.maxTimeS - a.beat.maxTimeS);
 
   for (const { beat, lean, firstCol, lastCol } of windows) {
-    // Tissue Doppler has a narrow high-power band and broad low-power spectral skirts.
+    // Use the acquired power for both crest time and velocity. Coherent speckle can
+    // shift the brightest pixel on the display even if the tissue velocity is fixed.
     const sign = spectral.invert ? -direction : direction;
-    const rim = denseWaveRim(strip, display, firstCol, lastCol, spectral, sign, true);
-    const index = supportedWavePeak(
-      rim,
-      0,
-      rim.length - 1 - lean,
-      (vMax - vMin) / SPECTRAL_BINS,
-      maxDropFrac,
-    );
+    const rim = denseWaveRim(strip, null, firstCol, lastCol, spectral, sign, true);
+    const last = rim.length - 1 - lean;
+    const dv = (vMax - vMin) / SPECTRAL_BINS;
+    let index = supportedWavePeak(rim, 0, last, dv, maxDropFrac);
+    // A crest cut off just before atrial onset can be half a column
+    // later than the last sample. Its rising shoulder can then be up to
+    // 1.5 columns away. Still require the usual support on the other side.
+    if (lean && Math.abs(rim[last]!) > Math.abs(rim[index] ?? 0) &&
+        Math.abs(rim[last + 1]!) >= (1 - maxDropFrac) * Math.abs(rim[last]!) &&
+        supportedWavePeak(rim, last, last, dv, 1.5 * maxDropFrac) === last) index = last;
     if (index >= 0 && Math.abs(rim[index]!) >= minimum) {
       const crestCol = (firstCol + index) % cols;
+      // At an E/A boundary the atrial-side column can support a peak
+      // without contributing its velocity to the preceding e′.
+      const atCut = lean > 0 && index === last;
       return {
         beatIndex: beat.beatIndex,
         xPx: (crestCol + 0.5) * pixelsPerColumn,
         velocityMps: band
-          ? denseBandVelocity(strip, crestCol, spectral, sign, singleColBand ? 0 : 1, beat.wrapped ? cols : 0)
+          ? denseBandVelocity(strip, crestCol, spectral, sign, singleColBand || atCut ? 0 : 1, beat.wrapped ? cols : 0)
           : rim[index]!,
       };
     }
@@ -95,7 +102,7 @@ export function autoMeasureTdiEPrime(
   spectral: SpectralSettings,
   phaseMarks: PhaseMarks,
   modality: ImagingModality,
-  display?: Float32Array | null,
+  _display?: Float32Array | null,
 ): AutoStripMeasureResult {
   if (modality !== 'tdi') {
     return {
@@ -140,12 +147,10 @@ export function autoMeasureTdiEPrime(
   // 4–8 ms earlier on its rising side, 26 % low on the tamponade's lateral wall.
   const cutByAtrium = hasA && aBound < phaseMarks.eEnd;
   // The rim picks the crest column; e′ is read on the dense band there. On the rim it read +11 to +15 % on the low e′ of
-  // HFrEF and pulmonary hypertension (septal 4.45 for 4, 6.80 for 6 cm/s); on the band, within ±3 % but for the
-  // tamponade's sharp fused crest, which its three columns round 5–9 % low. The RV s′ keeps its rim: it read −7 to +5 %
-  // there, the band lower still.
+  // HFrEF and pulmonary hypertension (septal 4.45 for 4, 6.80 for 6 cm/s). The three-column average
+  // is restricted to e′. The RV S′ keeps its outer rim.
   const hit = findTdiPeak(
     strip,
-    display,
     cols,
     candidates,
     stripPhase,
@@ -188,7 +193,7 @@ export function autoMeasureRvSPrime(
   spectral: SpectralSettings,
   phaseMarks: PhaseMarks,
   modality: ImagingModality,
-  display?: Float32Array | null,
+  _display?: Float32Array | null,
 ): AutoStripMeasureResult {
   if (modality !== 'tdi') {
     return {
@@ -227,7 +232,6 @@ export function autoMeasureRvSPrime(
 
   const hit = findTdiPeak(
     strip,
-    display,
     cols,
     candidates,
     stripPhase,

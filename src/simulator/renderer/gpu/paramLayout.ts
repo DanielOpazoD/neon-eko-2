@@ -128,6 +128,12 @@ const SCALARS = [
   'RV_COLLAPSE',
   'RA_COLLAPSE',
   'SWING_X',
+  'BASAL_MOTION',
+  'BASAL_LV',
+  'BASAL_DELTA',
+  'BASAL_RV',
+  'BASAL_SEPTAL_SHARE',
+  'BASAL_LATERAL_SHARE',
   'SEPTAL_SHIFT',
   'PV_Z',
   // anchors
@@ -524,6 +530,12 @@ export function packScene(
   set('RV_COLLAPSE', hp.rvCollapse);
   set('RA_COLLAPSE', hp.raCollapse);
   set('SWING_X', hp.swingX);
+  set('BASAL_MOTION', Number(!!hp.basal));
+  set('BASAL_LV', hp.basal?.lv ?? 0);
+  set('BASAL_DELTA', hp.basal?.delta ?? 0);
+  set('BASAL_RV', hp.basal?.rv ?? 0);
+  set('BASAL_SEPTAL_SHARE', hp.basal?.septal ?? 1);
+  set('BASAL_LATERAL_SHARE', hp.basal?.lateral ?? 1);
   set('SEPTAL_SHIFT', hp.septalShiftCm);
   const A = heartAnchors(heart);
   // the sac is tabulated around the bounding sphere's centre, packed above as BOUND_C*

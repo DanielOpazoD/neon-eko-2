@@ -5,7 +5,7 @@ import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose, heartAnchors } from '@/simulator/anatomy/heartModel';
 import { mitralFreeEdge } from '@/simulator/anatomy/mitralValve';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
-import { cycleStateAt, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import {
   ColorFieldDriver,
   HeartFrameBeam,
@@ -37,7 +37,6 @@ import {
   mrJetInitialDirection,
 } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import {
-  LV_SYSTOLIC_TDI_GAIN,
   prepareClutterContext,
   sampleClutterAxialVelocity,
   sampleTissueVelocity,
@@ -482,7 +481,7 @@ test('R26 #7a: PH severe TR closes TV leaflet gap, preserves laminar RV PISA, is
   }
 });
 
-test('R26 #7b: PH A4C lateral LV/LA red clutter drops to 0 px at default WF while preserving LaWall taper, low-WF wall flash, and spectral TDI gain', () => {
+test('R26 #7b: PH A4C lateral LV/LA red clutter drops to 0 px at default WF while preserving LaWall taper, low-WF wall flash, and spectral TDI coherence', () => {
   const ph = renderCanonicalColor('pulmonary-hypertension-rv', 'a4c', 0.28);
   let lvLatColored = 0;
   let laWallColored = 0;
@@ -538,25 +537,13 @@ test('R26 #7b: PH A4C lateral LV/LA red clutter drops to 0 px at default WF whil
   }
   assert.ok(lowWfWallPx >= 500, `Expected strong low-WF myocardial wall flash (>= 500 px), got ${lowWfWallPx}`);
 
-  // Spectral TDI sampleTissueVelocity keeps LV_SYSTOLIC_TDI_GAIN (1.24) untouched
-  const norm = loadCaseById('normal-excellent');
-  const normM = buildCaseModels(norm, REST_PATIENT);
-  const normA = heartAnchors(normM.heart);
-  const tdiSample = sampleTissueVelocity(
-    normM.heart,
-    normM.tables,
-    0.22,
-    normA.mvCenter.x - normA.mvR,
-    normA.mvCenter.y,
-    0.4,
-    Structure.LvWallSeptal,
-    0,
-  );
-  const rawLong = normM.heart.physiology.mapseCm * sampleTable(normM.tables.longitudinalVelocity, 0.22) / 100;
-  assert.ok(
-    Math.abs(tdiSample.vz - rawLong * LV_SYSTOLIC_TDI_GAIN) < 0.015,
-    `Spectral TDI must keep LV_SYSTOLIC_TDI_GAIN=1.24 (vz=${tdiSample.vz.toFixed(4)} vs ${(rawLong * LV_SYSTOLIC_TDI_GAIN).toFixed(4)})`,
-  );
+  // Color and TDI use the same myocardial velocity, even at peak S′.
+  const x = A.mvCenter.x + A.mvR + hp.swingX, y = A.mvCenter.y, z = hp.zAnn + 0.2;
+  const tdi = sampleTissueVelocity(ph.models.heart, ph.models.tables, 0.28, x, y, z,
+    Structure.LvWallLateral, hp.swingX);
+  const wall = sampleClutterAxialVelocity(clutterCtx, ph.models.heart, x, y, z,
+    Tissue.Myocardium, Structure.LvWallLateral, 0, 0, -1);
+  assert.equal(wall, tdi.vz);
 });
 
 test('R26 #8a: MS A4C distal candle-flame tapers organically past zr > 5.75 cm while keeping real A4C CMM Vp (+4 cm) accurate', () => {

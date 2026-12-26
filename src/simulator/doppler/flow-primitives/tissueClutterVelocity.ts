@@ -5,12 +5,18 @@ import {
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
 import { lvRegionalMotion } from '@/simulator/anatomy/lvGeometry';
-import { RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD } from '@/simulator/anatomy/lvSegments';
-import { lvCompensationGain } from '@/simulator/anatomy/heartPose';
+import { BASAL_ANNULAR_CUFF_CM, LV_CUFF_CM, longitudinalLevel, mvLateralness, tetherShare, basalDisplacement } from '@/simulator/anatomy/basalMotion';
+import { HEART_SWING_CM, ventricularShell } from '@/simulator/anatomy/heartPose';
+import { MV_D_RATIO, MV_SYSTOLIC_SHORTENING, hingeHeight } from '@/simulator/anatomy/mitralValve';
+import { LV_TWIST_APEX_RAD, LV_TWIST_BASE_RAD, LV_TWIST_REF_RADIAL_STRAIN } from '@/simulator/anatomy/classify/leftVentricle';
+import { ellipseFactor, lvProfileG, type LvProfileTable } from '@/simulator/anatomy/lvShape';
+import { septalShiftAt, wallStretch, wallThicknessAt } from '@/simulator/anatomy/lvWall';
+import { annularKinematics, isovolumicMotion, materialSpline } from '@/simulator/cardiac-cycle/materialMotion';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { cycleStateAt, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import type { FlowPeaks } from '@/simulator/cardiac-cycle/flowPeaks';
 import { tvShortening } from '@/simulator/anatomy/valveSkirt';
+import { fastAtan2 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { RA_ROOF_DESCENT_SHARE } from '@/simulator/anatomy/classify/atria';
@@ -27,9 +33,6 @@ const RV_TISSUE = new Set<number>([
   Structure.RvPapillary,
   Structure.ModeratorBand,
 ]);
-
-/** Basal annular myocardial cuff thickness (cm) that moves rigidly at full annular velocity before tapering to the fixed apex. */
-const BASAL_ANNULAR_CUFF_CM = 0.85;
 
 /** Axial extent (cm) a valve's leaflets sweep from its annulus (mirrors valveClicks.ts). */
 const LEAFLET_SWEEP_CM = 1.5;
@@ -71,282 +74,167 @@ function valveCylinderDistance(
   return Math.hypot(radial, axial);
 }
 
-/** Normalised longitudinal taper 0 (basal cuff) → 1 (apex) for LV or RV walls. */
-function longitudinalLevel(z: number, annulusZ: number, apexZ: number): number {
-  return Math.min(
-    1,
-    Math.max(
-      0,
-      (z - annulusZ - BASAL_ANNULAR_CUFF_CM) /
-        Math.max(1, apexZ - annulusZ - BASAL_ANNULAR_CUFF_CM),
-    ),
-  );
-}
-
-/** Septal (0) → lateral (1) gradient referenced to the mitral annulus centre. */
-function mvLateralness(x: number, y: number, mvCx: number, mvCy: number): number {
-  const dx = x - mvCx;
-  const dy = y - mvCy;
-  const rho = Math.hypot(dx, dy);
-  return rho > 1e-6 ? 0.5 * (1 + dx / rho) : 0.5;
-}
-
-/**
- * Gain of the LV systolic (positive) longitudinal tissue velocity over the derivative of the annular course. That course
- * follows the ejected volume through a 30 ms lag, which flattens its peak: the normal heart read septal s′ 7.0 cm/s
- * (adult reference 8–9) and the HFrEF heart 2.7. The gain gives 8.7 and 3.4. It is a velocity gain only, so the
- * integral of s′ over the ejection exceeds the excursion the image draws by the same 24 %; front-loading the course
- * itself (u → 1 − (1 − u)^k) gave the same s′ with a consistent integral but moved every systolic frame of the image.
- */
-export const LV_SYSTOLIC_TDI_GAIN = 1.24;
-
-/** LV longitudinal velocity (fraction of MAPSE per second) that tissue Doppler reads, with the systolic gain. */
-function lvTdiLongVel(tables: BeatTables, phase: number): number {
-  const v = sampleTable(tables.longitudinalVelocity, phase);
-  return v > 0 ? v * LV_SYSTOLIC_TDI_GAIN : v;
-}
-
-/**
- * Share of the normal longitudinal excursion an LV wall makes: an akinetic segment is still carried by its neighbours
- * and by the annulus it inserts on, so it keeps a fifth of the excursion (the floor).
- */
-const LV_LONG_TETHER_SHARE = 0.2;
-function lvLongShare(heart: HeartModel, az: number, level: number): number {
-  return (
-    LV_LONG_TETHER_SHARE +
-    (1 - LV_LONG_TETHER_SHARE) * Math.max(0, Math.min(1, lvRegionalMotion(heart.segAmp, az, level)))
-  );
-}
-
-/**
- * Heart-frame azimuths where the four-chamber view measures the case's e′: the centres of the basal inferoseptal (AHA 3,
- * 210°) and anterolateral (AHA 6, 30°) segments (lvSegmentCode, septal centre at 180°). The automatic A4C gate lands in
- * the basal wall at AHA 218-219° and 19°, inside both and clear of their 15° borders; the ends of the mitral ring on its
- * own axis (mvCx ∓ mvR at mvCy) lie at AHA 243° and 0°, on the borders of the inferior infarction.
- */
-const SEPTAL_CENTRE_AZ = (RV_GROOVE_ANTERIOR_RAD + RV_GROOVE_INFERIOR_RAD) / 2;
-const E_PRIME_SEPTAL_AZ = SEPTAL_CENTRE_AZ + Math.PI / 6;
-const E_PRIME_LATERAL_AZ = SEPTAL_CENTRE_AZ - (5 * Math.PI) / 6;
-
-/** The shares of the walls where the case's septal and lateral e′ are measured (level 0, the basal ring). */
-function lvSiteShares(heart: HeartModel): [number, number] {
-  if (!(heart.regionalMeanFrac > 0)) return [1, 1];
-  return [lvLongShare(heart, E_PRIME_SEPTAL_AZ, 0), lvLongShare(heart, E_PRIME_LATERAL_AZ, 0)];
-}
-
-/**
- * Longitudinal velocity of an LV wall relative to the septal annulus (the septal → lateral e′ gradient), with the
- * regional wall motion. The case declares e′ as the four-chamber view measures it, so the declared values already carry
- * whatever an infarct takes from the walls measured (lvSiteShares): a wall moves at the declared gradient times its share
- * over theirs (interpolated by lateralness), never faster than the gradient. Where those walls are normal, as in the
- * inferior infarction, a wall makes 0.2 + 0.8·motion of the gradient: the akinetic basal inferior wall (amplitude 0.05)
- * 0.24 of it. Without regional motion it is the plain gradient.
- */
-function lvLongWall(
-  heart: HeartModel,
-  lateralness: number,
-  ratioDelta: number,
-  az: number,
-  level: number,
-  septalShare: number,
-  lateralShare: number,
-): number {
-  const gradient = 1 + ratioDelta * lateralness;
-  if (!(heart.regionalMeanFrac > 0)) return gradient;
-  const reference = septalShare + (lateralShare - septalShare) * lateralness;
-  return gradient * Math.min(1, lvLongShare(heart, az, level) / reference);
-}
-
-/**
- * Instantaneous LV radial cavity expansion rate dR/dt (cm/s; negative during systolic inward contraction) of the walls
- * that move normally. Where regional abnormalities withhold part of the excursion, the normal walls carry it
- * (compensatory hyperkinesia, computeChamberPose) and move lvCompensationGain times faster than the volume alone would
- * move them: in the inferior infarction ×1.3-1.5 through the ejection and the filling.
- */
-function lvRadialRateCmps(heart: HeartModel, tables: BeatTables, phase: number): number {
-  const dPhase = 0.005;
-  const edv = Math.max(1, tables.edvMl);
-  const vPlus = Math.max(1, sampleTable(tables.lvVolumeMl, (phase + dPhase) % 1));
-  const vMinus = Math.max(1, sampleTable(tables.lvVolumeMl, (phase - dPhase + 1) % 1));
-  const rate =
-    (heart.lv.rMax * (Math.cbrt(vPlus / edv) - Math.cbrt(vMinus / edv))) /
-    (2 * dPhase * Math.max(0.1, tables.rrS));
-  return heart.regionalMeanFrac > 0
-    ? rate *
-        lvCompensationGain(
-          heart,
-          sampleTable(tables.lvVolumeMl, phase),
-          heart.lv.lengthCm - heart.physiology.mapseCm * sampleTable(tables.longitudinal, phase),
-        )
-    : rate;
-}
-
-/**
- * Instantaneous LV isovolumic contraction (IVC) and relaxation (IVR) biphasic annular reshaping
- * transients (cm/s): distinct positive-then-negative pre-ejection IVC spike and smaller post-AVC
- * biphasic IVR deflection delineating S′ from e′ on pulsed-wave TDI while staying well below e′/S′.
- */
 export function lvIsoTransientCmps(heart: HeartModel, tables: BeatTables, phase: number): number {
-  const t = phase * tables.rrS;
-  const tm = tables.timings;
-  const ivcDur = Math.max(0.025, tm.ejectionStartS);
-  if (t > 0.004 && t < tm.ejectionStartS - 0.002) {
-    const u = (t - 0.004) / Math.max(0.015, ivcDur - 0.006);
-    const amp = Math.min(4.02, 0.366 * heart.physiology.ePrimeSeptalCmps);
-    return amp * Math.sin(2 * Math.PI * u) * Math.pow(Math.sin(Math.PI * u), 0.72);
-  }
-  if (t > tm.ejectionEndS + 0.004 && t < tm.mitralOpenS - 0.006) {
-    const ivrDur = tm.mitralOpenS - tm.ejectionEndS - 0.01;
-    if (ivrDur > 0.016) {
-      const u = (t - (tm.ejectionEndS + 0.004)) / ivrDur;
-      const amp = Math.min(2.8, 0.255 * heart.physiology.ePrimeSeptalCmps);
-      return -amp * Math.sin(2 * Math.PI * u) * Math.pow(Math.sin(Math.PI * u), 0.72);
-    }
-  }
-  return 0;
+  return isovolumicMotion(phase * tables.rrS, tables.timings, heart.physiology.ePrimeSeptalCmps, false).rate;
 }
 
-/**
- * Instantaneous RV tricuspid annular IVC (myocardial isovolumic acceleration) and IVR biphasic
- * transients (cm/s), driven strictly by right-heart pulmonary/tricuspid valve timings.
- */
 export function rvIsoTransientCmps(heart: HeartModel, tables: BeatTables, phase: number): number {
-  const t = phase * tables.rrS;
-  const tm = tables.timings;
-  const ivcDur = Math.max(0.022, tm.pulmonaryOpenS);
-  if (t > 0.004 && t < tm.pulmonaryOpenS - 0.002) {
-    const u = (t - 0.004) / Math.max(0.015, ivcDur - 0.006);
-    const amp = Math.min(4.5, 0.35 * heart.physiology.sPrimeTricuspidCmps);
-    return amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
-  }
-  if (t > tm.pulmonaryCloseS + 0.004 && t < tm.tricuspidOpenS - 0.006) {
-    const ivrDur = tm.tricuspidOpenS - tm.pulmonaryCloseS - 0.01;
-    if (ivrDur > 0.014) {
-      const u = (t - (tm.pulmonaryCloseS + 0.004)) / ivrDur;
-      const amp = Math.min(2.8, 0.21 * heart.physiology.sPrimeTricuspidCmps);
-      return -amp * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u);
-    }
-  }
-  return 0;
+  return isovolumicMotion(phase * tables.rrS, tables.timings, heart.physiology.sPrimeTricuspidCmps, true).rate;
 }
 
-/**
- * Tissue (myocardial) velocity for TDI and Color wall clutter (m/s, heart frame) at heart-frame
- * point (x, y, z): combines longitudinal annular excursion (preserving basal annular cuff velocity
- * before tapering toward the apex, with IVC/IVR transients) and LV radial systolic contraction /
- * diastolic expansion derived from `tables.lvVolumeMl` (with the normal walls' compensation, lvRadialRateCmps) and
- * modulated by the regional wall motion (`lvRegionalMotion`).
- */
-export function sampleTissueVelocity(
-  heart: HeartModel,
-  tables: BeatTables,
-  phase: number,
-  x0: number,
-  y: number,
-  z: number,
-  structure = -1,
-  swingX = 0,
-): { vx: number; vy: number; vz: number } {
-  const x = x0 - swingX;
-  const A = heartAnchors(heart);
-  if (structure === Structure.RaWall) {
-    const free = Math.min(1, Math.max(0, (A.tvCenter.x + 0.5 * A.tvR - x) / A.tvR));
-    if (free > 0) {
-      const annulusZ =
-        A.tvCenter.z + heart.physiology.tapseCm * sampleTable(tables.rvLongitudinal, phase);
-      const above = Math.min(
-        1,
-        Math.max(0, (annulusZ - RA_VESTIBULE_CM - z) / (2 * A.raR.z - RA_VESTIBULE_CM)),
-      );
-      const vRing =
-        (heart.physiology.tapseCm *
-          sampleTable(tables.rvLongitudinalVelocity, phase) *
-          (1 - (1 - RA_ROOF_DESCENT_SHARE) * above)) /
-        100;
-      const vSeptal = free < 1 ? sampleTissueVelocity(heart, tables, phase, x, y, z).vz : 0;
-      return { vx: 0, vy: 0, vz: free * vRing + (1 - free) * vSeptal };
-    }
+interface ShellRates { stretch: number; radius: number; radial: number; thickening: number; shiftA: number; shiftB: number; invDt: number }
+
+/** The shell solver uses bisection. Differentiate on a finite temporal
+ * stencil to avoid amplifying its last bit, then reuse it for all cells. */
+function shellRates(heart: HeartModel, tables: BeatTables, phase: number): ShellRates {
+  const h = 0.003;
+  const shell = (p: number, domain?: LvProfileTable) => {
+    const vol = sampleTable(tables.lvVolumeMl, p);
+    return ventricularShell(heart, {
+      lvVolumeMl: vol,
+      contraction: (tables.edvMl - vol) / Math.max(1e-6, tables.edvMl - tables.esvMl),
+      longitudinal: materialSpline(tables.mitralPlane, tables.mitralPlaneVelocity, tables.rrS, p, tables.chained).position,
+    }, domain);
+  };
+  const a = tables.chained ? Math.max(0.5 / tables.n, phase - h) : phase - h;
+  const b = tables.chained ? Math.min(1 - 0.5 / tables.n, phase + h) : phase + h;
+  const l = shell(a), r = shell(b, l.prof), inv = 1 / ((b - a) * tables.rrS);
+  return { stretch: (r.thickK + l.thickK) / 2, radius: (r.rMax + l.rMax) / 2, radial: (r.rMax - l.rMax) * inv,
+    thickening: (r.thickK - l.thickK) * inv, shiftA: l.septalShiftCm, shiftB: r.septalShiftCm, invDt: inv };
+}
+
+function tissueMotion(heart: HeartModel, tables: BeatTables, phase: number) {
+  const a = heartAnchors(heart);
+  const k = annularKinematics(tables, phase);
+  const { mapseCm, tapseCm } = heart.physiology;
+  const b = basalDisplacement(heart, k);
+  const { ringContraction: contraction, ringRate: rate } = k;
+  return {
+    heart, tables, phase, a, b,
+    swingRate: heart.anatomy.pericardium.tamponade * HEART_SWING_CM *
+      2 * Math.PI * Math.cos(2 * Math.PI * phase) / tables.rrS,
+    annulus: mapseCm * k.mitral.position, rvAnnulus: a.tvCenter.z + tapseCm * k.rv.position,
+    lv: mapseCm * k.mitral.rate, rv: tapseCm * k.rv.rate,
+    rvBasal: tapseCm * k.rv.rate + k.rvIso.rate,
+    tvShort: tvShortening(contraction, a.rvRadialScale), tvRate: tvShortening(rate, a.rvRadialScale),
+    mvShort: MV_SYSTOLIC_SHORTENING * contraction, mvRate: MV_SYSTOLIC_SHORTENING * rate,
+    shell: undefined as ShellRates | undefined,
+  };
+}
+
+type TissueMotion = ReturnType<typeof tissueMotion>;
+type Velocity = { vx: number; vy: number; vz: number };
+
+/** A material ring point preserves its azimuth and normalised radius in
+ * the moving skirt. Only its curtain/tilt term changes height relative to
+ * the plane. The gate samples muscle, not these fibrous fiducials. */
+function hingeVelocity(m: TissueMotion, x: number, y: number, structure: number, out: Velocity) {
+  const { a } = m;
+  if (structure === Structure.MitralAnnulus) {
+    const ax = a.avCenter.x - a.mvCenter.x, ay = a.avCenter.y - a.mvCenter.y;
+    const norm = Math.hypot(ax, ay) || 1;
+    const ux = ax / norm, uy = ay / norm;
+    const shift = a.mvR * MV_D_RATIO;
+    const dx = x - a.mvCenter.x - ux * shift * m.mvShort;
+    const dy = y - a.mvCenter.y - uy * shift * m.mvShort;
+    out.vx = (m.swingRate + m.mvRate * (ux * shift - dx / (1 - m.mvShort))) / 100;
+    out.vy = m.mvRate * (uy * shift - dy / (1 - m.mvShort)) / 100;
+    out.vz = m.lv * (1 + hingeHeight(1, MV_D_RATIO, 0, ROOT_EXCURSION - 1,
+      -dx * uy + dy * ux, dx * ux + dy * uy)) / 100;
+  } else {
+    const dx = x - a.tvCenter.x - a.tvR * m.tvShort, dy = y - a.tvCenter.y;
+    const cos = dx / Math.max(1e-7, Math.hypot(dx, dy));
+    out.vx = (m.swingRate + m.tvRate * (a.tvR - dx / (1 - m.tvShort))) / 100;
+    out.vy = -m.tvRate * dy / (1 - m.tvShort) / 100;
+    out.vz = (m.rv + 0.5 * (m.lv - m.rv) * (1 + cos)) / 100;
   }
+}
+
+function tissueVelocityInto(m: TissueMotion, x: number, y: number, z: number, structure: number, out: Velocity) {
+  const { heart, a } = m;
+  if (structure === Structure.MitralAnnulus || structure === Structure.TricuspidAnnulus)
+    return hingeVelocity(m, x, y, structure, out);
+  out.vx = m.swingRate / 100;
+  out.vy = 0;
   if (RV_TISSUE.has(structure)) {
-    const apexZ = A.rvApexFrac * heart.lv.lengthCm;
-    const annulusZ =
-      A.tvCenter.z + heart.physiology.tapseCm * sampleTable(tables.rvLongitudinal, phase);
-    const rvLevel = longitudinalLevel(z, annulusZ, apexZ);
-    const dPhase = 0.004;
-    const shortening = (ph: number) =>
-      tvShortening(cycleStateAt(tables, ph).contraction, A.rvRadialScale);
-    const rate =
-      (shortening((phase + dPhase) % 1) - shortening((phase - dPhase + 1) % 1)) /
-      (2 * dPhase * tables.rrS);
-    const lateral = Math.min(1, Math.max(0, (A.tvCenter.x + A.tvR - x) / (2 * A.tvR)));
-    const rvIsoCmps = rvIsoTransientCmps(heart, tables, phase);
-    return {
-      vx: (2 * A.tvR * rate * lateral * (1 - rvLevel)) / 100,
-      vy: 0,
-      vz:
-        ((heart.physiology.tapseCm * sampleTable(tables.rvLongitudinalVelocity, phase) + rvIsoCmps) *
-          (1 - rvLevel)) /
-        100,
-    };
+    const level = longitudinalLevel(z, a.tvCenter.z + m.b.rv, a.rvApexFrac * heart.lv.lengthCm);
+    const lateral = Math.min(1, Math.max(0, (a.tvCenter.x + a.tvR - x) / (2 * a.tvR * (1 - m.tvShort))));
+    out.vx += 2 * a.tvR * m.tvRate * lateral * (1 - level) / 100;
+    out.vz = m.rvBasal * (1 - level) / 100;
+    return;
   }
-  const longVel = lvTdiLongVel(tables, phase); // fraction of MAPSE per s
-  const mapse = heart.physiology.mapseCm;
-  const annulusZ = mapse * sampleTable(tables.longitudinal, phase);
-  const level = longitudinalLevel(z, annulusZ, heart.lv.lengthCm);
-  const lateralness = mvLateralness(x, y, A.mvCenter.x, A.mvCenter.y);
-  const [septalShare, lateralShare] = lvSiteShares(heart);
-  const wall = lvLongWall(
-    heart,
-    lateralness,
-    heart.physiology.ePrimeLateralCmps / heart.physiology.ePrimeSeptalCmps - 1,
-    Math.atan2(y, x),
-    level,
-    septalShare,
-    lateralShare,
-  );
 
-  const isoCmps = lvIsoTransientCmps(heart, tables, phase);
-  const vz = ((mapse * longVel + isoCmps) * (1 - level) * wall) / 100; // cm/s → m/s, +z = toward the apex (systole)
+  const level = longitudinalLevel(z, m.annulus, heart.lv.lengthCm);
+  const lat = mvLateralness(x, y, a.mvCenter.x, a.mvCenter.y);
+  const az = fastAtan2(y, x);
+  const tether = tetherShare(heart, az, level, lat, m.b.septal, m.b.lateral);
+  const v = (m.b.lvRate + m.b.deltaRate * lat) * tether;
 
-  // LV radial contraction / relaxation velocity projected onto (x, y) / rhoLv, scaled by the regional field the
-  // classifier draws the wall with (lvRegionalMotion: the endocardium makes that share of the normal excursion, so it
-  // moves at that share of the normal speed, outward where dyskinetic), continuous across the segment borders.
-  // Tapers smoothly to 0 at the fibrous mitral annulus (levelFrac <= 0) so basal TDI annular velocities remain exact.
-  let vx = 0;
-  let vy = 0;
-  const rhoLv = Math.hypot(x, y);
-  if (z > annulusZ - 0.3 && z < heart.lv.lengthCm + 1.2 && rhoLv > 0.2 && rhoLv < heart.lv.rMax * 2.5) {
-    const levelFrac = Math.min(1, Math.max(0, (z - annulusZ) / Math.max(1, heart.lv.lengthCm - annulusZ)));
-    const radialEnv = smoothstep(0, 0.18, levelFrac) * (1 - 0.55 * levelFrac * levelFrac);
-    if (radialEnv > 1e-4) {
-      // the field is read only where the case declares regional motion, as the classifier reads it
-      const motion =
-        heart.regionalMeanFrac > 0 ? lvRegionalMotion(heart.segAmp, Math.atan2(y, x), levelFrac) : 1;
-      if (Math.abs(motion) > 1e-4) {
-        const vRadMps = (lvRadialRateCmps(heart, tables, phase) * radialEnv * motion) / 100;
-        vx = (x / rhoLv) * vRadMps;
-        vy = (y / rhoLv) * vRadMps;
-      }
-    }
+  if (structure === Structure.LaWall) {
+    const above = Math.min(1, Math.max(0, (m.annulus - z) / Math.max(1, 2 * a.laR.z)));
+    out.vz = v * (1 - (1 - LA_ROOF_DESCENT_SHARE) * above) / 100;
+    return;
   }
-  return { vx, vy, vz };
+  if (structure === Structure.RaWall) {
+    const free = Math.min(1, Math.max(0, (a.tvCenter.x + 0.5 * a.tvR - x) / a.tvR));
+    const above = Math.min(1, Math.max(0, (m.rvAnnulus - RA_VESTIBULE_CM - z) / (2 * a.raR.z - RA_VESTIBULE_CM)));
+    const ring = m.rvBasal * (1 - (1 - RA_ROOF_DESCENT_SHARE) * above);
+    out.vz = (free * ring + (1 - free) * v * (1 - level)) / 100;
+    return;
+  }
+  const f = Math.max(0, Math.min(1, (z - m.annulus) / Math.max(1, heart.lv.lengthCm - m.annulus)));
+  // Differentiate the inverse material label at the same local excursion.
+  // A tethered cuff translates with its wall all the way to its apical edge.
+  const excursion = (m.b.lv + m.b.delta * lat) * tether;
+  const materialLevel = longitudinalLevel(z, excursion, heart.lv.lengthCm, LV_CUFF_CM);
+  out.vz = v * (1 - materialLevel) / 100;
+  // The insertion translates axially. Blend in the shell's radial motion
+  // over the outer half of the cuff as a fixed gate samples deeper muscle.
+  const radialShare = smoothstep(0.5 * BASAL_ANNULAR_CUFF_CM, BASAL_ANNULAR_CUFF_CM, z - excursion);
+  const wall = smoothstep(0, 0.18, f) * radialShare;
+  const rho = Math.hypot(x, y);
+  if (wall > 0 && rho > 0.2 && rho < heart.lv.rMax * 2.5 && f < 1) {
+    const shell = m.shell ??= shellRates(heart, m.tables, m.phase);
+    const motion = heart.regionalMeanFrac > 0 ? lvRegionalMotion(heart.segAmp, az, f) : 1;
+    const profile = lvProfileG(heart.lv.shape, f) * ellipseFactor(heart.lv.shape.ratio, az);
+    const endo = (heart.lv.rMax + motion * (shell.radius - heart.lv.rMax)) * profile;
+    // A layer at constant transmural fraction moves at dR/dt + d(thickness)/dt.
+    // Recover its ED depth from the instantaneous wall stretch.
+    const depth = Math.min(wallThicknessAt(heart, 1, az, f, motion),
+      Math.max(0, rho - endo) / wallStretch(shell.stretch, motion));
+    const radial = wall * motion * (shell.radial * profile + shell.thickening * depth);
+    const twist = (1 - shell.radius / heart.lv.rMax) * motion / LV_TWIST_REF_RADIAL_STRAIN;
+    const omega = twist <= 0 || twist >= 1.5 ? 0 :
+      -wall * motion * shell.radial * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * f)
+      / (heart.lv.rMax * LV_TWIST_REF_RADIAL_STRAIN);
+    const shift = (septalShiftAt(shell.shiftB, az, f) - septalShiftAt(shell.shiftA, az, f)) * shell.invDt;
+    out.vx += (x / rho * radial - y * omega + wall * shift) / 100;
+    out.vy = (y / rho * radial + x * omega) / 100;
+  }
+}
+
+// Spatial quadrature and sub-cell gradients share one phase. The two
+// acceleration samples can retain their own rates without evicting it.
+export interface TissueMotionCache { motion?: TissueMotion }
+const lastMotion: TissueMotionCache = {};
+export function sampleTissueVelocity(
+  heart: HeartModel, tables: BeatTables, phase: number,
+  x: number, y: number, z: number, structure = -1, swingX = 0,
+  cache = lastMotion,
+): Velocity {
+  let motion = cache.motion;
+  if (motion?.phase !== phase || motion.heart !== heart || motion.tables !== tables)
+    motion = cache.motion = tissueMotion(heart, tables, phase);
+  const out = { vx: 0, vy: 0, vz: 0 };
+  tissueVelocityInto(motion, x - swingX, y, z, structure, out);
+  return out;
 }
 
 /** Precomputed per-frame myocardial and valve-leaflet velocity rates for zero-allocation Color clutter sampling. */
 export interface ClutterContext {
   swingX: number;
   annulusZ: number;
-  lvLongVelCmps: number;
-  /** regional longitudinal shares of the walls where the septal and lateral e′ are measured (lvSiteShares, lvLongWall) */
-  lvSeptalShare: number;
-  lvLateralShare: number;
-  lvIsoCmps: number;
-  lvRadialRateCmps: number;
-  wallRatioDelta: number;
-  rvAnnulusZ: number;
-  rvApexZ: number;
-  rvLongVelCmps: number;
-  rvShortRate: number;
+  motion: TissueMotion;
   vMvMps: number;
   vAvMps: number;
   vTvMps: number;
@@ -394,35 +282,14 @@ export function prepareClutterContext(
   const inv2Dt = 1 / (2 * dPhase * Math.max(0.1, tables.rrS));
   const sPlus = cycleStateAt(tables, (phase + dPhase) % 1, flowPeaks);
   const sMinus = cycleStateAt(tables, (phase - dPhase + 1) % 1, flowPeaks);
-  const rvShortRate =
-    (tvShortening(sPlus.contraction, A.rvRadialScale) -
-      tvShortening(sMinus.contraction, A.rvRadialScale)) *
-    inv2Dt;
   const vMvMps = clampLeafletSpeed((sPlus.mvOpen - sMinus.mvOpen) * inv2Dt);
   const vAvMps = clampLeafletSpeed((sPlus.avOpen - sMinus.avOpen) * inv2Dt);
   const vTvMps = clampLeafletSpeed((sPlus.tvOpen - sMinus.tvOpen) * inv2Dt);
   const vPvMps = clampLeafletSpeed((sPlus.pvOpen - sMinus.pvOpen) * inv2Dt);
-  const mapse = heart.physiology.mapseCm;
-  const tapse = heart.physiology.tapseCm;
-  const [lvSeptalShare, lvLateralShare] = lvSiteShares(heart);
-  const wallRatioDelta = heart.physiology.ePrimeLateralCmps / heart.physiology.ePrimeSeptalCmps - 1;
-  // Color wall clutter uses true physical MAPSE longitudinal motion (without spectral-TDI LV_SYSTOLIC_TDI_GAIN),
-  // mean-centered over the septal→lateral gradient so lateral walls preserve the physiological ratio without
-  // overshooting MAPSE and triggering spurious default-WF red wall streaks.
-  const lvClutterNorm = Math.max(0.5, 1 + 0.5 * wallRatioDelta);
   return {
     swingX: hp.swingX,
-    annulusZ: mapse * sampleTable(tables.longitudinal, phase),
-    lvLongVelCmps: (mapse * sampleTable(tables.longitudinalVelocity, phase)) / lvClutterNorm,
-    lvSeptalShare,
-    lvLateralShare,
-    lvIsoCmps: lvIsoTransientCmps(heart, tables, phase),
-    lvRadialRateCmps: lvRadialRateCmps(heart, tables, phase),
-    wallRatioDelta,
-    rvAnnulusZ: A.tvCenter.z + tapse * sampleTable(tables.rvLongitudinal, phase),
-    rvApexZ: A.rvApexFrac * heart.lv.lengthCm,
-    rvLongVelCmps: tapse * sampleTable(tables.rvLongitudinalVelocity, phase),
-    rvShortRate,
+    annulusZ: hp.zAnn,
+    motion: tissueMotion(heart, tables, phase),
     vMvMps,
     vAvMps,
     vTvMps,
@@ -598,88 +465,8 @@ export function sampleClutterAxialVelocity(
   }
   if (tissue !== Tissue.Myocardium) return 0;
 
-  let vx = 0;
-  let vy = 0;
-  let vz = 0;
-
-  if (structure === Structure.LaWall) {
-    const above = Math.min(1, Math.max(0, (ctx.annulusZ - z) / Math.max(1, 2 * ctx.laRz)));
-    const lat = mvLateralness(x, y, ctx.mvCx, ctx.mvCy);
-    const wall = lvLongWall(
-      heart,
-      lat,
-      ctx.wallRatioDelta,
-      Math.atan2(y, x),
-      0,
-      ctx.lvSeptalShare,
-      ctx.lvLateralShare,
-    );
-    const vAnn = ((ctx.lvLongVelCmps + ctx.lvIsoCmps) * wall) / 100;
-    vz = vAnn * (1 - (1 - LA_ROOF_DESCENT_SHARE) * above);
-    return -(vz * dhz);
-  }
-
-  if (structure === Structure.RaWall) {
-    const free = Math.min(1, Math.max(0, (ctx.tvCx + 0.5 * ctx.tvR - x) / ctx.tvR));
-    if (free > 0) {
-      const above = Math.min(
-        1,
-        Math.max(0, (ctx.rvAnnulusZ - RA_VESTIBULE_CM - z) / (2 * ctx.raRz - RA_VESTIBULE_CM)),
-      );
-      const vRing = (ctx.rvLongVelCmps * (1 - (1 - RA_ROOF_DESCENT_SHARE) * above)) / 100;
-      let vSeptal = 0;
-      if (free < 1) {
-        const level = longitudinalLevel(z, ctx.annulusZ, heart.lv.lengthCm);
-        const lat = mvLateralness(x, y, ctx.mvCx, ctx.mvCy);
-        vSeptal = ((ctx.lvLongVelCmps + ctx.lvIsoCmps) * (1 - level) * (1 + ctx.wallRatioDelta * lat)) / 100;
-      }
-      vz = free * vRing + (1 - free) * vSeptal;
-      return -(vz * dhz);
-    }
-  }
-
-  if (RV_TISSUE.has(structure)) {
-    const rvLevel = longitudinalLevel(z, ctx.rvAnnulusZ, ctx.rvApexZ);
-    const lateral = Math.min(1, Math.max(0, (ctx.tvCx + ctx.tvR - x) / (2 * ctx.tvR)));
-    vx = (2 * ctx.tvR * ctx.rvShortRate * lateral * (1 - rvLevel)) / 100;
-    vz = (ctx.rvLongVelCmps * (1 - rvLevel)) / 100;
-    return -(vx * dhx + vz * dhz);
-  }
-
-  const level = longitudinalLevel(z, ctx.annulusZ, heart.lv.lengthCm);
-  const lat = mvLateralness(x, y, ctx.mvCx, ctx.mvCy);
-  const wall = lvLongWall(
-    heart,
-    lat,
-    ctx.wallRatioDelta,
-    Math.atan2(y, x),
-    level,
-    ctx.lvSeptalShare,
-    ctx.lvLateralShare,
-  );
-  vz = ((ctx.lvLongVelCmps + ctx.lvIsoCmps) * (1 - level) * wall) / 100;
-
-  const rhoLv = Math.hypot(x, y);
-  if (
-    z > ctx.annulusZ - 0.3 &&
-    z < heart.lv.lengthCm + 1.2 &&
-    rhoLv > 0.2 &&
-    rhoLv < heart.lv.rMax * 2.5
-  ) {
-    const levelFrac = Math.min(
-      1,
-      Math.max(0, (z - ctx.annulusZ) / Math.max(1, heart.lv.lengthCm - ctx.annulusZ)),
-    );
-    const radialEnv = smoothstep(0, 0.18, levelFrac) * (1 - 0.55 * levelFrac * levelFrac);
-    if (radialEnv > 1e-4) {
-      const motion =
-        heart.regionalMeanFrac > 0 ? lvRegionalMotion(heart.segAmp, Math.atan2(y, x), levelFrac) : 1;
-      if (Math.abs(motion) > 1e-4) {
-        const vRadMps = (ctx.lvRadialRateCmps * radialEnv * motion) / 100;
-        vx = (x / rhoLv) * vRadMps;
-        vy = (y / rhoLv) * vRadMps;
-      }
-    }
-  }
-  return -(vx * dhx + vy * dhy + vz * dhz);
+  // Both the CPU field and the alpha channel of the deferred GPU flow
+  // texture take this same projected velocity (colorFieldDriver.ts).
+  tissueVelocityInto(ctx.motion, x, y, z, structure, CLUTTER_VEC_TMP);
+  return -(CLUTTER_VEC_TMP.vx * dhx + CLUTTER_VEC_TMP.vy * dhy + CLUTTER_VEC_TMP.vz * dhz);
 }

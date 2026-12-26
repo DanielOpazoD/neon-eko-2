@@ -3,11 +3,12 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { latticeNoise3, sceneLattice } from '@/core/noise';
 import { hash3 } from '@/core/random';
+import { LV_CUFF_CM, mvLateralness } from '../anatomy/basalMotion';
 import { buildCaseModels, REST_PATIENT } from '../anatomy/caseModels';
 import {
   LV_TWIST_APEX_RAD, LV_TWIST_BASE_RAD, LV_TWIST_REF_RADIAL_STRAIN,
 } from '../anatomy/classify/leftVentricle';
-import { classifyHeart, computeHeartPose, type HeartPose } from '../anatomy/heartModel';
+import { classifyHeart, computeHeartPose, heartAnchors, type HeartPose } from '../anatomy/heartModel';
 import { makeMyoFrame, transportMyoFrame, type MyoFrame } from '../anatomy/myoFrame';
 import { makeSample, Structure } from '../anatomy/tissue';
 import { cycleStateAt } from '../cardiac-cycle/cycleModel';
@@ -56,21 +57,39 @@ const latB = sceneLattice(2411, 1);
 // of the coordinate function under test. Only the normal case has one twist
 // across the circumference. Bracket the mid-wall away from the RV insertions.
 function tracked(p: HeartPose, az0: number, level: number, u: number) {
-  const twist = (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * level)
-    * Math.max(0, Math.min(1.5, (1 - p.radialScale) / LV_TWIST_REF_RADIAL_STRAIN));
-  const x = Math.cos(az0 + twist), y = Math.sin(az0 + twist);
-  const z = p.zAnn + p.lengthNow * level;
+  const { mvCenter } = heartAnchors(heart);
+  const b = p.basal!, length = heart.lv.lengthCm, zEd = level * length;
+  const share = 1 - Math.max(0, zEd - LV_CUFF_CM) / (length - LV_CUFF_CM);
+  const twistScale = Math.max(0, Math.min(1.5, (1 - p.radialScale) / LV_TWIST_REF_RADIAL_STRAIN));
   const q = makeSample();
+  function sample(r: number) {
+    // Advance the ED label independently of the inverse material map.
+    // Twist depends on current shell height, and the lateral excursion
+    // depends on the twisted position relative to the mitral centre.
+    let z = zEd + share * b.lv;
+    let x = 0, y = 0;
+    for (let i = 0; i < 10; i++) {
+      const h = (z - p.zAnn) / p.lengthNow;
+      const az = az0 + twistScale * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * h);
+      x = r * Math.cos(az);
+      y = r * Math.sin(az);
+      const lat = mvLateralness(x, y, mvCenter.x, mvCenter.y);
+      const next = zEd + share * (b.lv + b.delta * lat);
+      if (Math.abs(next - z) < 1e-12) break;
+      z = next;
+    }
+    classifyHeart(heart, p, x + p.swingX, y, z, q);
+  }
   let lo = 0, hi = 0;
   for (let r = 0.1; r < 6; r += 0.05) {
-    classifyHeart(heart, p, r*x + p.swingX, r*y, z, q);
+    sample(r);
     if (q.segment > 0 && q.transmural < u) lo = r;
     if (q.segment > 0 && q.transmural >= u && lo > 0) { hi = r; break; }
   }
   if (!hi) return;
   for (let i = 0; i < 26; i++) {
     const r = (lo + hi) / 2;
-    classifyHeart(heart, p, r*x + p.swingX, r*y, z, q);
+    sample(r);
     if (q.segment <= 0) return;
     if (q.transmural < u) lo = r;
     else hi = r;

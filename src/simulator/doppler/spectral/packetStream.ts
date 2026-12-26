@@ -1,5 +1,7 @@
 import { hash3 } from '@/core/random';
-import { activeSamplesFor, complexFft, continuousWavePacketTiming, hannWindowFor, pulsedPacketTiming } from './pulsedIq';
+import {
+  activeSamplesFor, blackmanWindowFor, complexFft, continuousWavePacketTiming, hannWindowFor, pulsedPacketTiming,
+} from './pulsedIq';
 import { SPECTRAL_BINS, type SpectralSettings } from './spectrum';
 
 const N = SPECTRAL_BINS;
@@ -35,18 +37,18 @@ export class SpectralPacketStream {
   /** Borrowed linear power. The caller keeps the expected column for traces and audio. */
   measure(
     expected: Float32Array,
-    mode: 'pw' | 'cw',
+    mode: 'pw' | 'cw' | 'tdi',
     s: SpectralSettings,
     frequencyMHz: number,
     timeS: number,
     seed: number,
   ): Float32Array {
-    // PW settings already contain the depth-limited Nyquist span. CW is a
+    // PW and TDI settings already contain the depth-limited Nyquist span. CW is a
     // band-selected complex receiver, not subject to the pulse travel time.
-    const fs = mode === 'pw' ? pulsedPacketTiming(s.scaleMps, frequencyMHz).prfHz
+    const fs = mode !== 'cw' ? pulsedPacketTiming(s.scaleMps, frequencyMHz).prfHz
       : continuousWavePacketTiming(s.scaleMps, frequencyMHz, N).fsHz;
     const length = activeSamplesFor(fs, mode);
-    const { win, power } = hannWindowFor(length);
+    const { win, power } = mode === 'tdi' ? blackmanWindowFor(length) : hannWindowFor(length);
     const key = [mode, seed, fs, s.baselineShiftMps, s.invert, s.wallFilterMps].join('|');
     const { re, im, i, q, measured } = this;
     if (!Number.isFinite(timeS)) {
@@ -58,7 +60,20 @@ export class SpectralPacketStream {
     const start = key !== this.key || !(this.end <= end) ? first : Math.max(first, this.end);
     this.key = key;
     this.end = end;
-    if (start < end) {
+    if (mode === 'tdi') {
+      // Local-stationarity approximation. The tissue IQ ensemble already
+      // includes the Blackman line shape at the packet centre. Compute the
+      // coherent unit-power STFT, then colour it by that instantaneous PSD.
+      // Windowing the moving ridge twice would lag a fast reversal by half a
+      // packet (~47 ms) and broaden even a rigid translation a second time.
+      for (let n = start; n < end; n++) {
+        const k = n & (N - 1);
+        const r = Math.sqrt(-Math.log(Math.max(1e-12, hash3(n, 0, 71, seed))));
+        const phase = 2 * Math.PI * hash3(n, 0, 72, seed);
+        i[k] = r * Math.cos(phase);
+        q[k] = r * Math.sin(phase);
+      }
+    } else if (start < end) {
       for (let n = start; n < end; n++) i[n & (N - 1)] = q[n & (N - 1)] = 0;
       for (let block = Math.floor(start / HOP) - 1; block * HOP < end; block++) {
         for (let b = 0; b < N; b++) {
@@ -92,7 +107,8 @@ export class SpectralPacketStream {
     complexFft(re, im);
     for (let b = 0; b < N; b++) {
       const k = (-b) & (N - 1);
-      measured[b] = (re[k]! ** 2 + im[k]! ** 2) / power;
+      const local = mode === 'tdi' ? expected[b]! : 1;
+      measured[b] = local > 0 && Number.isFinite(local) ? local * (re[k]! ** 2 + im[k]! ** 2) / power : 0;
     }
     return measured;
   }

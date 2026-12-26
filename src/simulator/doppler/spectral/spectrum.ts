@@ -21,7 +21,7 @@ export interface SpectralSettings {
   /** Display-only, as `reject`: applied when the strip is painted (`spectralDisplayLevel`), never to the envelope. */
   gainDb: number;
   sweepSpeedMmPerS: number; // 25 / 50 / 100
-  gateLengthCm: number; // PW only
+  gateLengthCm: number; // PW and TDI
   invert: boolean;
   audioOn: boolean;
   volume: number;
@@ -166,6 +166,8 @@ export interface VelocitySample {
   v: number; // axial velocity m/s (positive = toward the transducer)
   weight: number;
   dispersion: number;
+  /** Unresolved intravoxel SD of axial tissue velocity. The cell centres carry intervoxel spread. */
+  tissueSigmaMps?: number;
   /** Speed across the beam (m/s) and depth (cm) of the sample: they set its geometric and transit broadening. Omitted: none. */
   vPerp?: number;
   depthCm?: number;
@@ -587,7 +589,7 @@ function calibratedDisplayPower(raw: number): number {
 }
 
 interface AcquiredSpectrum {
-  mode: 'pw' | 'cw';
+  mode: SpectralModality;
   /** Full-drive periodogram, independent of receiver noise and of the envelope. */
   measured: Float32Array;
 }
@@ -613,8 +615,8 @@ export function displaySpectrum(
   const span = vMax - vMin;
   let max = 0;
   for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, expected[b] ?? 0);
-  // Cap STFT speckle correlation window at 32 ms (matching pulsedIq low-PRF TDI windowing) so
-  // ±20 cm/s TDI renders crisp ultrasound texture instead of 60 ms horizontal dashes.
+  // Cap the synthetic receiver noise and legacy speckle duration.
+  // The acquired tissue signal uses the full coherent Blackman packet.
   const speckleDurS = Math.min(0.032, estimateDurationS(s, frequencyMHz, activeFraction));
   const tCells = timeS / (SPECKLE_HOP_FRACTION * speckleDurS);
   // Converter calibration compensates the split aperture's smaller
@@ -628,6 +630,10 @@ export function displaySpectrum(
   const pwPacketDurS = Math.min(0.032, estimateDurationS(s, frequencyMHz, 1));
   const pwDurT = Math.max(0, Math.min(1, (pwPacketDurS - 0.022) / 0.008));
   const pwVortexFloor = acquisition?.mode === 'pw' ? 0.16 * pwDurT * pwDurT * (3 - 2 * pwDurT) : 0;
+  // Long Blackman tissue packets resolve large phase nulls. Retain a
+  // small share of the ensemble at the same physical velocity.
+  const tdiDuration = Math.min(0.095, estimateDurationS(s, frequencyMHz, 1));
+  const vortexFloor = acquisition?.mode === 'tdi' ? 0.045 * tdiDuration / 0.095 : pwVortexFloor;
   const dir = s.invert ? -clickDirection : clickDirection;
   if (addFlowSpeckle && !acquisition) estimateSpeckleColumn(tCells, seed, 17, speckleFlow, flowSpeckleLooks);
   estimateSpeckleColumn(tCells, seed, 29, speckleNoise, 1);
@@ -664,10 +670,15 @@ export function displaySpectrum(
       ? Math.min(8 * reference, signalPower * acquisition.measured[b]!)
       : reference;
     const observed =
-      useMeasured && pwVortexFloor > 0
-        ? (1 - pwVortexFloor) * rawMeasured + pwVortexFloor * reference
+      useMeasured && vortexFloor > 0
+        ? (1 - vortexFloor) * rawMeasured + vortexFloor * reference
         : rawMeasured;
-    const flow = calibratedDisplayPower(observed * displayScale);
+    // Give the weaker, off-axis tissue return a bounded display pedestal
+    // at the receiver knee (−23 dB max). It vanishes with the signal and
+    // scales once with transmit power. No temporal or cross-bin filling.
+    const guard = useMeasured && acquisition.mode === 'tdi' && reference > 0
+      ? 0.005 * signalPower * reference / (reference + ENVELOPE_KNEE * signalPower) : 0;
+    const flow = calibratedDisplayPower(observed * displayScale + guard);
     let mirrorPower = 0;
     if (max > 0 && wfResp > 0 && span > 0) {
       const bMirror = Math.round(((vMax + v) / span) * SPECTRAL_BINS - 0.5);

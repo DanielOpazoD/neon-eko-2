@@ -1,6 +1,7 @@
 import { SpectralPacketStream } from '@/simulator/doppler/spectral/packetStream';
+import { TDI_CELLS, tdiCellSigmaMps, tdiGateGradient } from '@/simulator/doppler/spectral/tdiGate';
 import { smoothstep } from '@/core/vec3';
-import { ROOT_EXCURSION } from '@/simulator/anatomy/heartModel';
+import { ROOT_EXCURSION, type HeartPose } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
@@ -12,6 +13,7 @@ import {
   trRegurgitantOrigin,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
+import type { TissueMotionCache } from '@/simulator/doppler/flow-primitives/tissueClutterVelocity';
 import {
   accumulateContinuousWaveSpectrum,
   accumulatePulsedSpectrum,
@@ -113,7 +115,33 @@ export interface GateFlowCache {
   cwMitralCoreMps?: number;
 }
 
+interface TdiLabel {
+  x: number;
+  y: number;
+  z: number;
+  hit: number;
+  tissue: Tissue;
+  structure: Structure;
+}
+
+export type TdiLabelCache = WeakMap<HeartPose, TdiLabel[]>;
+
+/** A chained RR interval has distinct endpoints. Truncate the ±4 ms
+ * stencil at the R wave and divide by the actual elapsed time. Keep both
+ * off-centre motions local to the column, shared across tissue labels. */
+export function tdiAccelerationSampler(phase: number, { rrS, chained }: StripCtx['tables']) {
+  const dt = 0.004, step = dt / rrS;
+  const pMinus = chained ? Math.max(0, phase - step) : (1 + phase - step) % 1;
+  const pPlus = chained ? Math.min(1, phase + step) : (phase + step) % 1;
+  const duration = chained ? (pPlus - pMinus) * rrS : 2 * dt;
+  const minus: TissueMotionCache = {}, plus: TissueMotionCache = {};
+  return (velocity: (p: number, cache: TissueMotionCache) => number) =>
+    (velocity(pPlus, plus) - velocity(pMinus, minus)) / duration;
+}
+
 export interface SpectralSampleOptions {
+  /** Only static scene labels. No power or velocity is cached. */
+  tdiLabels?: TdiLabelCache;
   /** Retains the overlapping complex samples of this acquisition only. */
   packets?: SpectralPacketStream;
   /** Optional pre-cached central-ray relative echo amplitude query for this pose and phase bin. */
@@ -228,7 +256,7 @@ export function sampleSpectralColumn(
   // while querying beat flow tables at pPrev/pNext preserves dv/dt without two redundant pose builds.
   let gateAccelMps2 = 0;
   const tAccel = timing && aliasing ? performance.now() : 0;
-  if (aliasing) {
+  if (aliasing && !isTdi) {
     const dtAcc = 0.004;
     const dPhase = dtAcc / ctx.tables.rrS;
     const pPrev = (((phase - dPhase) % 1) + 1) % 1;
@@ -244,39 +272,37 @@ export function sampleSpectralColumn(
     const hz0 =
       (px0 - hf.origin.x) * hf.ez.x + (py0 - hf.origin.y) * hf.ez.y + (pz0 - hf.origin.z) * hf.ez.z;
     const gateCls = classifyScene(px0, py0, pz0, tissueSample);
-    if (isTdi) {
-      const tdiStruct =
-        gateCls !== 0 &&
-        (tissueSample.tissue === Tissue.Myocardium ||
-          tissueSample.structure === Structure.TricuspidAnnulus)
-          ? tissueSample.structure
-          : -1;
-      const tvPrev = sampleTissueVelocity(ctx.heart, ctx.tables, pPrev, hx0, hy0, hz0, tdiStruct, hp.swingX);
-      const tvNext = sampleTissueVelocity(ctx.heart, ctx.tables, pNext, hx0, hy0, hz0, tdiStruct, hp.swingX);
-      const vPrev = -(tvPrev.vx * dhx + tvPrev.vy * dhy + tvPrev.vz * dhz);
-      const vNext = -(tvNext.vx * dhx + tvNext.vy * dhy + tvNext.vz * dhz);
-      const vMid = 0.5 * (vPrev + vNext);
-      // Apply gentle physical intra-packet chirp strictly on rapid low-velocity isovolumic (IVCT/IVRT)
-      // zero-crossing reversals so spikes soften organically without smearing S′/e′/a′ modal peaks.
-      const isoWeight = smoothstep(0.052, 0.032, Math.abs(vMid));
-      const rawAcc = (vNext - vPrev) / (2 * dtAcc);
-      gateAccelMps2 = isoWeight * Math.max(-0.85, Math.min(0.85, rawAcc * 0.45));
-    } else {
-      const gateStructure =
-        gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
-      sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
-      const vPrev = flowSample.present
-        ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
-        : 0;
-      sampleFlow(ctx.flow, ctx.tables, hp, pNext, hx0, hy0, hz0, flowSample, gateStructure);
-      const vNext = flowSample.present
-        ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
-        : 0;
-      gateAccelMps2 = Math.max(-25, Math.min(25, (vNext - vPrev) / (2 * dtAcc)));
-    }
+    const gateStructure =
+      gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
+    sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure);
+    const vPrev = flowSample.present
+      ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
+      : 0;
+    sampleFlow(ctx.flow, ctx.tables, hp, pNext, hx0, hy0, hz0, flowSample, gateStructure);
+    const vNext = flowSample.present
+      ? -(flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz)
+      : 0;
+    gateAccelMps2 = Math.max(-25, Math.min(25, (vNext - vPrev) / (2 * dtAcc)));
     if (timing) timing.accelChirpMs += performance.now() - tAccel;
   }
 
+  // The fixed gate can straddle moving walls or pass through blood.
+  // Linearize each intercepted tissue independently at the gate centre.
+  const tdi = isTdi ? {
+    acceleration: tdiAccelerationSampler(phase, ctx.tables),
+    rates: new Map<number, { gradient: ReturnType<typeof tdiGateGradient>; acceleration: number }>(),
+  } : null;
+  // The same HeartPoseBinCache entry can serve several columns. Reuse only
+  // the tissue label at the exact same point in an otherwise static scene.
+  // The Doppler field is still evaluated at each column's continuous phase.
+  const memo = isTdi && !inp.spectral.hprf && !scene.testHeartClassifier &&
+    inp.patient.respiration !== 'free-breathing' ? options?.tdiLabels : undefined;
+  let labels = memo?.get(hp);
+  if (memo && !labels) {
+    labels = [];
+    memo.set(hp, labels);
+  }
+  let labelIndex = 0;
   const classify = (
     r: number,
     dr: number,
@@ -284,6 +310,8 @@ export function sampleSpectralColumn(
     dv: number,
     tapNorm: number,
     isPrimaryGate = true,
+    cell?: (typeof TDI_CELLS)[number],
+    gDepth = inp.gateDepthCm,
   ): number => {
     const px = beam.origin.x + dx * r + lx * du + beam.normal.x * dv;
     const py = beam.origin.y + dy * r + ly * du + beam.normal.y * dv;
@@ -294,15 +322,25 @@ export function sampleSpectralColumn(
       (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z;
     const hz =
       (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z;
-    const cls = classifyScene(px, py, pz, tissueSample);
+    const entry = labels?.[labelIndex];
+    const cached = entry && entry.x === px && entry.y === py && entry.z === pz ? entry : undefined;
+    const cls = cached?.hit ?? classifyScene(px, py, pz, tissueSample);
+    if (labels) {
+      if (!cached) {
+        labels[labelIndex] = {
+          x: px, y: py, z: pz, hit: cls, tissue: tissueSample.tissue, structure: tissueSample.structure,
+        };
+      }
+      labelIndex++;
+    }
     const inScene = cls !== 0;
     const beamWeight =
       (isCw ? cwOverlapWeight(r, focusCm, du, dv) : sampleVolumeWeight(r, focusCm, dr, du, dv, gateLenOrNull)) *
       backscatterScale *
       steerPow *
       tapNorm;
-    if (isTdi) {
-      if (inScene && tissueSample.tissue === Tissue.Myocardium) {
+    if (cell && tdi) {
+      if (inScene && (cached?.tissue ?? tissueSample.tissue) === Tissue.Myocardium) {
         // Myocardial parenchyma scatters ~30–40 dB more strongly than blood (TDI_TISSUE_POWER), keeping deep basal
         // annuli (11–13 cm in dilated LV) well above the receiver noise in the envelope, the audio and the trace across
         // [-8, +8] dB gain and down to −20 dB of power. The screen keeps its former calibration (TDI_DISPLAY_POWER), and
@@ -310,32 +348,46 @@ export function sampleSpectralColumn(
         // power no e′ is found.
         const power = received(r) ** 2 * beamWeight * TDI_TISSUE_POWER;
         if (power <= 0) return cls;
-        const tv = sampleTissueVelocity(
-          ctx.heart,
-          ctx.tables,
-          phase,
-          hx,
-          hy,
-          hz,
-          tissueSample.structure,
-          hp.swingX,
-        );
+        const structure = cached?.structure ?? tissueSample.structure;
+        const tv = sampleTissueVelocity(ctx.heart, ctx.tables, phase, hx, hy, hz, structure, hp.swingX);
         const axial = tv.vx * dhx + tv.vy * dhy + tv.vz * dhz;
         const vPerp = Math.sqrt(
           Math.max(0, tv.vx * tv.vx + tv.vy * tv.vy + tv.vz * tv.vz - axial * axial),
         );
+        let rates = tdi.rates.get(structure);
+        if (!rates) {
+          // A shallow tap can be clamped to 0.25 cm. Undo its actual
+          // offset from the gate centre, retaining dr for the beam kernel.
+          const offset = r - gDepth;
+          const at = (a: number, u: number, w: number, ph = phase, cache?: TissueMotionCache) => {
+            const tv = sampleTissueVelocity(
+              ctx.heart, ctx.tables, ph,
+              hx + dhx * (a - offset) + lhx * (u - du) + nhx * (w - dv),
+              hy + dhy * (a - offset) + lhy * (u - du) + nhy * (w - dv),
+              hz + dhz * (a - offset) + lhz * (u - du) + nhz * (w - dv),
+              structure, hp.swingX, cache,
+            );
+            return -(tv.vx * dhx + tv.vy * dhy + tv.vz * dhz);
+          };
+          rates = {
+            gradient: tdiGateGradient(
+              at, inp.spectral.gateLengthCm, beamHalfWidthCm(gDepth, focusCm), sliceHalfWidthCm(gDepth),
+            ),
+            acceleration: tdi.acceleration((p, cache) => at(0, 0, 0, p, cache)),
+          };
+          tdi.rates.set(structure, rates);
+        }
         samples.push({
           v: -axial,
           weight: power,
-          // Basal annular transmural velocity spread (symmetric zero-mean in pulsedIq so e′/a′/S′
-          // modal peaks and low-power -20 dB SNR / audio Q stay exact while rendering a smooth ribbon).
-          dispersion: 0.055,
+          dispersion: 0,
+          tissueSigmaMps: tdiCellSigmaMps(cell, rates.gradient),
           vPerp,
           depthCm: r,
           focusCm,
           gateLengthCm: gateLenOrNull,
           frequencyMHz: f0MHz,
-          accelMps2: isPrimaryGate ? gateAccelMps2 : undefined,
+          accelMps2: rates.acceleration,
         });
       }
       return cls;
@@ -552,14 +604,22 @@ export function sampleSpectralColumn(
     const nLat = 3;
     const nEl = 2;
     const invN = 1 / (nAx * nLat * nEl);
-    const gateWiden = isTdi ? 1 : smoothstep(0.4, 1.0, g);
-    const latSpan = isTdi ? 2.0 : 1.15 + 0.85 * gateWiden;
-    const elSpan = isTdi ? 1.8 : 1.05 + 0.75 * gateWiden;
+    const gateWiden = smoothstep(0.4, 1.0, g);
+    const latSpan = 1.15 + 0.85 * gateWiden;
+    const elSpan = 1.05 + 0.75 * gateWiden;
     for (let gi = 0; gi < gateDepths.length; gi++) {
       const gDepth = gateDepths[gi]!;
       const isPrimary = gi === 0;
       if (inp.modality === 'pw') for (const k of [-0.5, 0, 0.5]) clickPoint(gDepth + k * g);
-      for (let ia = 0; ia < nAx; ia++) {
+      if (tdi) {
+        tdi.rates.clear();
+        for (const cell of TDI_CELLS) {
+          const dr = cell.r.mean * g;
+          const r = Math.max(0.25, gDepth + dr);
+          classify(r, dr, cell.u.mean * beamHalfWidthCm(r, focusCm),
+            cell.v.mean * sliceHalfWidthCm(r), cell.weight, isPrimary, cell, gDepth);
+        }
+      } else for (let ia = 0; ia < nAx; ia++) {
         for (let il = 0; il < nLat; il++) {
           for (let ie = 0; ie < nEl; ie++) {
             const jAx = (il * 2 + ie + 0.5) / (nLat * nEl);
@@ -571,7 +631,7 @@ export function sampleSpectralColumn(
             const we = sliceHalfWidthCm(r);
             const du = ((il + 0.06 + 0.88 * jLat) / nLat - 0.5) * latSpan * wl;
             const dv = ((ie + 0.06 + 0.88 * jEl) / nEl - 0.5) * elSpan * we;
-            const volume = isTdi ? 1 : pulsedCellVolume(r, focusCm, g, latSpan, elSpan);
+            const volume = pulsedCellVolume(r, focusCm, g, latSpan, elSpan);
             classify(r, dr, du, dv, invN * volume, isPrimary);
           }
         }
@@ -645,10 +705,10 @@ export function sampleSpectralColumn(
       txPower,
       clickSig.instantWeight,
       2,
-      isTdi ? undefined : {
-        mode: 'pw',
+      {
+        mode: isTdi ? 'tdi' : 'pw',
         measured: (options?.packets ?? new SpectralPacketStream()).measure(
-          column, 'pw', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed,
+          column, isTdi ? 'tdi' : 'pw', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed,
         ),
       },
     );

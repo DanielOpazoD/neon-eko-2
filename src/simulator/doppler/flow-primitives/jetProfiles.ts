@@ -655,7 +655,7 @@ function analyzeConventionalPropagation(
   const tm = tables.timings;
   const velocity = (z: number, t: number): number => {
     const phase = t / tables.rrS;
-    const zAnn = mapseCm * sampleTable(tables.longitudinal, phase);
+    const zAnn = mapseCm * sampleTable(tables.mitralPlane, phase);
     const zr = z - zAnn;
     if (zr < 0) return 0;
     return (
@@ -672,7 +672,7 @@ function analyzeConventionalPropagation(
     tm.hasAWave ? Math.max(tm.aStartS, t0 + tm.eAccelS + 0.05) : Infinity,
   );
   const tEnd = tables.rrS;
-  const tips = mapseCm * sampleTable(tables.longitudinal, t0 / tables.rrS) + INFLOW_CORE_CM;
+  const tips = mapseCm * sampleTable(tables.mitralPlane, t0 / tables.rrS) + INFLOW_CORE_CM;
   let vMax = 0;
   let tPeak = t0;
   for (let t = t0; t < eEnd; t += 0.001) {

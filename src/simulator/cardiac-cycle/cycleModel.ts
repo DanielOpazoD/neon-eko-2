@@ -1,4 +1,5 @@
 import type { PhysiologyConfig, RhythmConfig, HemodynamicConfig } from '@/cases/schema';
+import { lvMaterialStroke, volumeSlopes } from './materialMotion';
 import { solveAnnularMotion } from './annularMotion';
 import {
   aorticPulse,
@@ -425,6 +426,7 @@ export function buildBeatTables(
     esvMl: af ? esvRef : minV,
     strokeVolumeMl: maxV - minV,
     lvVolumeMl: vol,
+    volumeSlopes: volumeSlopes(vol, rrS, !!af),
     volumeCorrectionMl: af ? 0 : drift,
     endVolumeMl: v,
     endSystoleS: annular.endSystoleS,
@@ -460,8 +462,12 @@ export function buildBeatTables(
       trVtiCm: tr.vtiCm,
       trVmaxMps: tr.vmaxMps,
     },
-    longitudinal: annular.longitudinal,
-    longitudinalVelocity: annular.longitudinalVelocity,
+    chained: !!af,
+    ...lvMaterialStroke(annular, timings, physiology, af),
+    septalRecoilCmps: physiology.ePrimeSeptalCmps,
+    tricuspidPeakCmps: physiology.sPrimeTricuspidCmps,
+    mitralPlane: annular.longitudinal,
+    mitralPlaneVelocity: annular.longitudinalVelocity,
     rvLongitudinal: annular.rvLongitudinal,
     rvLongitudinalVelocity: annular.rvLongitudinalVelocity,
     ivcCollapse: af?.ivcCollapse ?? null,

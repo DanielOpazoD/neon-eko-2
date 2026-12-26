@@ -89,11 +89,11 @@ export type SegmentAmplitudes = Float32Array; // length 18 (index 1..17)
  * Only the positive z of the cap follows thickening rather than shortening.
  */
 export function lvMaterialFrame(
-  out: TissueSample, m: HeartModel, d: number, ux: number, uy: number,
+  out: TissueSample, m: HeartModel, d: number, ux: number, uy: number, mz: number,
   rs: number, ls: number, thickK: number, motion: number,
   ct: number, st: number, twistPerCm: number, nx: number, ny: number, nz: number,
 ): void {
-  const mx = ux * ct + uy * st, my = -ux * st + uy * ct, mz = out.mz;
+  const mx = ux * ct + uy * st, my = -ux * st + uy * ct;
   const { shape, lengthCm: length, rMax } = m.lv;
   const baseRadius = Math.sqrt(mx * mx + my * my);
   const radius = rs * baseRadius;

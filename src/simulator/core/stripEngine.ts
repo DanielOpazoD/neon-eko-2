@@ -21,6 +21,7 @@ import {
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import { MODALITIES } from '@/simulator/renderer/modality';
+import { MMODE_DRIFT_PULSES } from '@/simulator/renderer/pulseTiming';
 import {
   applyConsole,
   consoleCompensationAtDepths,
@@ -210,8 +211,10 @@ export function applyMmodeColumnDecorrelation(
   const lat0 = sceneLattice(seed, 0);
   const lat1 = sceneLattice(seed, 1);
   const knee2 = 2.5 * NOISE_FLOOR * (2.5 * NOISE_FLOOR);
-  const tFast = timeS * 3.8;
-  const tSlow = timeS * 0.73;
+  // The fast envelope decorrelates over a quarter of the thoracic
+  // scatterer cycle. Both lattice axes advance in time, independent of sweep speed.
+  const tSlow = timeS * 3.8;
+  const tFast = timeS * (4 * MMODE_PRF_HZ / MMODE_DRIFT_PULSES);
   for (let s = 0; s < samples; s++) {
     const sig = column[s]!;
     if (!(sig > 0)) continue;
@@ -225,8 +228,8 @@ export function applyMmodeColumnDecorrelation(
     if (effSig > 1e-4) {
       const rz = sCm * 6.5;
       const g =
-        (latticeNoise3(rz, tFast, tSlow, lat0) +
-          latticeNoise3(rz * 1.137 + 19.3, tFast + 7.5, tSlow + 11.5, lat1) -
+        (latticeNoise3(rz, tSlow, tFast, lat0) +
+          latticeNoise3(rz * 1.137 + 19.3, tSlow + 7.5, tFast + 11.5, lat1) -
           1) *
         3.81;
       column[s] = sig * Math.exp(effSig * g - 0.5 * effSig * effSig);

@@ -18,6 +18,7 @@ export function shiftedProfileVolume(
   annulusRadius: number,
   neckX: number,
   shiftCm: number,
+  offsets?: Float64Array,
 ): number {
   const neck = lvNeckGain(sh, radius, annulusRadius);
   let sum = 0;
@@ -33,7 +34,7 @@ export function shiftedProfileVolume(
     }
     let area = 0;
     for (let a = 0; a < ANGLES; a++) {
-      const cx = ox + septalShiftAt(shiftCm, angles[a]!, fraction);
+      const cx = ox + (offsets ? offsets[z * ANGLES + a]! : septalShiftAt(shiftCm, angles[a]!, fraction));
       const c = cosine[a]!,
         s = sine[a]! / sh.ratio;
       const qa = c * c * scale * scale + s * s,
@@ -59,12 +60,20 @@ export function radiusPreservingSeptalVolume(
   shiftCm: number,
 ): number {
   if (shiftCm <= 0) return radius;
+  // The classifier shift is independent of the trial radius. Use the
+  // exact same 32 × 48 offsets for every bisection of this pose.
+  const offsets = new Float64Array(LEVELS * ANGLES);
+  for (let z = 0; z < LEVELS; z++) {
+    for (let a = 0; a < ANGLES; a++) {
+      offsets[z * ANGLES + a] = septalShiftAt(shiftCm, angles[a]!, (z + 0.5) / LEVELS);
+    }
+  }
   const target = shiftedProfileVolume(sh, radius, length, annulusRadius, neckX, 0);
   let lo = radius,
     hi = radius + shiftCm;
   for (let i = 0; i < 12; i++) {
     const mid = (lo + hi) / 2;
-    if (shiftedProfileVolume(sh, mid, length, annulusRadius, neckX, shiftCm) < target) lo = mid;
+    if (shiftedProfileVolume(sh, mid, length, annulusRadius, neckX, shiftCm, offsets) < target) lo = mid;
     else hi = mid;
   }
   return (lo + hi) / 2;

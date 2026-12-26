@@ -326,6 +326,7 @@ export function lvShellVolume(
   ratio: number,
   tMean: (zeta: number) => number,
   k: number,
+  domain: LvProfileTable = tab,
 ): number {
   const N = LV_PROF_BINS;
   const dphi = Math.PI / (N - 1);
@@ -334,7 +335,10 @@ export function lvShellVolume(
   for (let i = 0; i < N; i++) {
     const R = tab.R[i]!;
     const z = tab.zc + R * BIN_COS[i]!;
-    if (z < tab.zAnn) continue;
+    // For a material derivative keep the same integration bins on both
+    // sides of the stencil. A crossing of the annular plane by one polar
+    // bin would otherwise appear as an instantaneous wall-thickness jump.
+    if (domain.zc + domain.R[i]! * BIN_COS[i]! < domain.zAnn) continue;
     const S = tab.S[i]!;
     const T = k * tMean((z - tab.zAnn) * invL) * Math.sqrt(1 + S * S);
     const Ro = R + T;
@@ -350,12 +354,31 @@ export function solveThickening(
   ratio: number,
   tMean: (zeta: number) => number,
   wallVolumeMl: number,
+  domain: LvProfileTable = tab,
 ): number {
-  let lo = 0.5,
-    hi = 3.5;
+  // The shell integrand (R + k T)^3 - R^3 has no constant term.
+  // Integrate its three coefficients once, then use the same 14 bisections
+  // as the pose solver. Fall back at ties to preserve the original rounding.
+  let linear = 0, quadratic = 0, cubic = 0;
+  const invL = 1 / Math.max(tab.length, 1e-3);
+  for (let i = 0; i < LV_PROF_BINS; i++) {
+    if (domain.zc + domain.R[i]! * BIN_COS[i]! < domain.zAnn) continue;
+    const r = tab.R[i]!, z = tab.zc + r * BIN_COS[i]!, s = tab.S[i]!;
+    const t = tMean((z - tab.zAnn) * invL) * Math.sqrt(1 + s * s);
+    const w = (i === 0 || i === LV_PROF_BINS - 1 ? 0.5 : 1) * BIN_SIN[i]!;
+    linear += w * 3 * r * r * t;
+    quadratic += w * 3 * r * t * t;
+    cubic += w * t * t * t;
+  }
+  const factor = ((2 * Math.PI) / 3) * ratio * (Math.PI / (LV_PROF_BINS - 1));
+  let lo = 0.5, hi = 3.5;
   for (let it = 0; it < 14; it++) {
     const mid = (lo + hi) / 2;
-    if (lvShellVolume(tab, ratio, tMean, mid) < wallVolumeMl) lo = mid;
+    let volume = factor * mid * (linear + mid * (quadratic + mid * cubic));
+    if (Math.abs(volume - wallVolumeMl) <= 1e-10 * Math.max(1, wallVolumeMl)) {
+      volume = lvShellVolume(tab, ratio, tMean, mid, domain);
+    }
+    if (volume < wallVolumeMl) lo = mid;
     else hi = mid;
   }
   return (lo + hi) / 2;
