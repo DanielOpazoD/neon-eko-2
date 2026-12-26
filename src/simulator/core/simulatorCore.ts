@@ -116,6 +116,8 @@ export class SimulatorCore {
   /** Tables at the case's heart rate: the ground truth and, in atrial fibrillation, the orifice every beat fills through. */
   private nominalTables: BeatTables;
   private tablesBeat = -1;
+  /** Input to the current chained beat, for re-sampling when respiration changes mid-beat. */
+  private previousBeatTables?: BeatTables;
   private tablesVersion = 0;
   private clock: CardiacClock;
   private flow: FlowFieldParams;
@@ -294,6 +296,7 @@ export class SimulatorCore {
       c.beatIndex === this.tablesBeat
     )
       return;
+    this.previousBeatTables = this.tables;
     this.tables = buildChainedBeatTables(
       this.caseDef,
       c,
@@ -349,6 +352,7 @@ export class SimulatorCore {
       }),
       polarFrame: this.frame,
       polarFrameKey: this.framePoseKey,
+      polarAcquisition: this.cine.newest,
     };
   }
 
@@ -364,17 +368,19 @@ export class SimulatorCore {
       const models = buildCaseModels(this.caseDef, input.patient);
       this.thorax = models.thorax;
       this.heart = models.heart;
-      const wasBreathing = this.input.patient.respiration === 'free-breathing';
+      const wasBreathing = this.tables.ivcCollapse !== null;
       const nowBreathing = input.patient.respiration === 'free-breathing';
-      if (
-        input.patient.respiration !== this.input.patient.respiration &&
-        this.caseDef.rhythm.type !== 'atrial-fibrillation'
-      ) {
-        this.tables = this.nominalTables;
-        this.tablesBeat = -1;
-        this.tablesVersion++;
-      }
       if (wasBreathing !== nowBreathing) {
+        // Rebuild this RR from the same predecessor. Chaining it onto itself would
+        // advance preload twice, and waiting for the next R wave leaves stale AF flow.
+        const beat = this.clock.current;
+        const af = this.caseDef.rhythm.type === 'atrial-fibrillation';
+        const prev = af ? this.previousBeatTables ?? this.nominalTables : this.nominalTables;
+        this.tables = af || nowBreathing
+          ? buildChainedBeatTables(this.caseDef, beat, this.timeS, nowBreathing, prev, this.nominalTables)
+          : this.nominalTables;
+        this.tablesBeat = af || nowBreathing ? beat.beatIndex : -1;
+        this.tablesVersion++;
         this.truth = computeGroundTruth(this.caseDef, this.nominalTables, {
           breathing: nowBreathing,
           heart: this.heart,
@@ -382,6 +388,7 @@ export class SimulatorCore {
         this.truthVersion++;
       }
       this.flow = this.buildFlow();
+      this.rememberBeat();
       this.atlas.invalidate();
       if (postureChanged) {
         // Switching physical patient posture (e.g. left-lateral <-> subcostal-supine) invalidates
@@ -590,7 +597,7 @@ export class SimulatorCore {
     };
     if (needAmmFrame) {
       // Align strip historyId before capturing the fresh 2D frame, then render the 2D polar frame
-      // BEFORE AMM traces phase bins so a probe/spec change can never poison MmodeLineCache.
+      // BEFORE AMM traces its pulses so a probe/spec change cannot reuse stale shadowing.
       this.strips.syncAcquisition(dt, spec, this.stripCtx());
       renderBmode();
     }

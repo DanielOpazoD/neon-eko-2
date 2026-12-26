@@ -1,5 +1,6 @@
 import { smoothstep } from '@/core/vec3';
 import { measureFlowPeaks, type FlowPeaks } from './flowPeaks';
+import { respiratoryDepth } from './respiration';
 import { aWaveShape, TRICUSPID_LAG_S, type CycleTimings } from './timing';
 
 /**
@@ -75,6 +76,8 @@ export interface BeatTables {
   rvLongitudinalVelocity: Float32Array;
   /** Inferior vena cava collapse (fraction of its diameter) when the beat starts and ends, while breathing (decision 113). */
   ivcCollapse: readonly [number, number] | null;
+  /** Physical origin and full inspiratory fraction for the continuous caval waveform. */
+  ivcBreath?: { startS: number; maxCollapse: number };
 }
 
 export interface BeatOptions {
@@ -111,6 +114,7 @@ export interface ChainedBeat {
   tricuspidEFactor?: number;
   /** Inferior vena cava collapse when the beat starts and when it ends (respiration, decision 113). */
   ivcCollapse?: readonly [number, number];
+  ivcBreath?: BeatTables['ivcBreath'];
 }
 
 /**
@@ -397,10 +401,13 @@ export function cycleStateAt(
     pvSnap,
     longitudinal: sampleTable(tables.longitudinal, p),
     rvLongitudinal: sampleTable(tables.rvLongitudinal, p),
-    // linear across the beat, from where the breath had it when the beat started to where it has it when the beat ends
-    ivcCollapse: tables.ivcCollapse
-      ? tables.ivcCollapse[0] + (tables.ivcCollapse[1] - tables.ivcCollapse[0]) * p
-      : undefined,
+    // A respiratory extremum can occur between R waves. Use the same clock as the
+    // diaphragm at every 2D frame and M pulse. Keep endpoint-only beat tables valid.
+    ivcCollapse: tables.ivcBreath
+      ? tables.ivcBreath.maxCollapse * respiratoryDepth(tables.ivcBreath.startS + t)
+      : tables.ivcCollapse
+        ? tables.ivcCollapse[0] + (tables.ivcCollapse[1] - tables.ivcCollapse[0]) * p
+        : undefined,
     atrialContraction: atrial,
     atrialHold,
     mitralFlowMlps: qmv,

@@ -1,9 +1,9 @@
+import { mmodeClutterClock } from './mmodeScatter';
 import { LATERAL_TAPS, MAX_LATERAL_RADIUS } from '../acoustic/psf';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
 import {
   ATTEN_NP_PER_DB,
-  BLOOD_DECORRELATION_CELLS,
   chestWallPathSurvival,
   LOOK_SHIFT,
   PHASOR_NORM,
@@ -167,7 +167,7 @@ export function drawLungFrame(
   const kernels = ctx.line?.kernels;
   // The compounded receive band retains half the single-pulse early coda power.
   const earlyScale = pulse ? 1 : Math.SQRT1_2;
-  const mPulse = ctx.line ? ctx.line.bloodCells / BLOOD_DECORRELATION_CELLS : 0;
+  const mPulse = ctx.line ? mmodeClutterClock(ctx.scene.physics, ctx.line.bloodCells) : 0;
   const end = pulse ? pulse.li + 1 : lines;
   for (let li = pulse?.li ?? 0; li < end; li++) {
     const base = pulse ? 0 : li * samples;

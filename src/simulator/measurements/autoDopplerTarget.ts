@@ -220,7 +220,13 @@ export function findDopplerTargetFromPolar(
   structure: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'sectorRad' | 'depthCm'>,
   target: DopplerTargetId,
-  opts?: { systolicFrame?: boolean; mitralGateInterference?: (x: number, y: number) => number; adjacentWalls?: Uint8Array[] },
+  opts?: {
+    systolicFrame?: boolean;
+    mitralGateInterference?: (x: number, y: number) => number;
+    adjacentWalls?: Uint8Array[];
+    /** Return the observed TV insertion itself when tracking a cine. */
+    tapseHinge?: boolean;
+  },
 ): AutoDopplerTargetResult {
   const total = spec.lines * spec.samples;
   if (structure.length < total || spec.lines < 8 || spec.samples < 16) {
@@ -694,10 +700,8 @@ export function findDopplerTargetFromPolar(
       };
     }
 
-    // target === 'tapse': anchor on the basal lateral RV free-wall junction (`basalRvWall`)
-    // directly over the lateral tricuspid hinge so the M-mode beam tracks the moving annular/basal-wall
-    // band cleanly from ED to ES without drifting medially onto the anterior tricuspid leaflet whip.
-    // Fall back to lateral `TricuspidAnnulus` cells only when `basalRvWall` is absent (e.g. dilated A4C edge).
+    // The fibrous annulus and the basal RV wall are distinct pixels. The wall junction
+    // supplies a local anchor if the thin ring falls between two polar samples.
     const lateralTvAnn = tvAnnCells.filter(
       (c) =>
         isLateral(c) &&
@@ -809,7 +813,20 @@ export function findDopplerTargetFromPolar(
     } else {
       hinge = areaCentroid(nearBest) ?? bestTapse;
     }
+    const insertion = areaCentroid(
+      lateralTvAnn.filter((c) => Math.hypot(c.x - hinge.x, c.y - hinge.y) <= 0.65),
+    );
+    // The insertion lies between the fibrous ring and the adjacent endocardial
+    // edge. Average their projected depths to limit polar sampling error. For
+    // single-frame aiming, also bisect their angles, keeping the cursor clear
+    // of the more lateral free wall. Cine uses the observed ring direction.
     const p = clampPolar(lut, hinge.x, hinge.y);
+    if (insertion) {
+      const ring = clampPolar(lut, insertion.x, insertion.y);
+      const angle = opts?.tapseHinge ? ring.thetaRad : (ring.thetaRad + p.thetaRad) / 2;
+      p.rCm = (ring.rCm * Math.cos(ring.thetaRad - angle) + p.rCm * Math.cos(p.thetaRad - angle)) / 2;
+      p.thetaRad = angle;
+    }
     return {
       ok: true,
       target,

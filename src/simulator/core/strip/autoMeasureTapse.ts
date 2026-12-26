@@ -113,6 +113,13 @@ export function autoMeasureTapse(
     }
     if (edCols.length < 2 || esCols.length < 2 || firstOffset < 0) continue;
 
+    // The first M pulse can precede the first B frame of this acquisition.
+    // Start inside the overlapping ED window instead of throwing out an
+    // otherwise complete guide or extrapolating through the cursor move.
+    if (annulus?.offsetCm) {
+      const overlap = edCols.findIndex((c) => annulus(stripSampleTime[c]!) !== undefined);
+      if (overlap > 0 && overlap < edCols.length - 1) firstOffset += overlap;
+    }
     const first = spanColAt(cand, firstOffset, cols);
     let trackWidth = 1;
     while (
@@ -184,6 +191,7 @@ export function autoMeasureTapse(
       esPhase,
       hinge,
       !seeds,
+      annulus?.offsetCm,
     );
     if (tracked) {
       const recencyBonus = Math.max(0, 1.5 - idx * 0.5);
@@ -364,11 +372,15 @@ function trackAnnularEdge(
   ejectionEnd: number,
   reference: number[] | undefined,
   requireMovingEdge: boolean,
+  offsetCm?: AnnularDepthAt['offsetCm'],
 ) {
   const height = bottom - top + 1;
   if (width < 6) return null;
   const colAt = (x: number) => (first + x) % cols;
-  const radius = Math.max(1, Math.round(0.13 / spacing));
+  // When the cine supplies both radial and lateral insertion coordinates
+  // resolve the fine fibrous edge over a pulse instead of a wall-sized band.
+  const registered = Boolean(reference && offsetCm);
+  const radius = Math.max(1, Math.round((registered ? 0.07 : 0.13) / spacing));
   const edge = new Float32Array(height * width);
   const above = new Float32Array(height * width);
   const sum = new Float64Array(samples + 1);
@@ -394,20 +406,29 @@ function trackAnnularEdge(
     }
   }
   // Subtract stationary interfaces (pericardium, chest wall) before tracking.
+  const stationaryWeight = 0.7;
   const stationary = new Float32Array(height);
   for (let k = 0; k < height; k++) {
     const samplesAtDepth = [];
     for (let x = 0; x < width; x += Math.max(1, Math.floor(width / 16)))
       samplesAtDepth.push(edge[x * height + k]!);
     samplesAtDepth.sort((a, b) => a - b);
-    stationary[k] = 0.7 * Math.max(0, samplesAtDepth[Math.floor(samplesAtDepth.length / 5)]!);
+    stationary[k] = stationaryWeight * Math.max(0, samplesAtDepth[Math.floor(samplesAtDepth.length / 5)]!);
   }
   const bloodVals: number[] = [];
+  const axialNoise: number[] = [];
   const bgHi = Math.min(height - 1, Math.max(2, Math.floor(0.8 / spacing)));
   const xStep = Math.max(1, Math.floor(width / 12));
   for (let x = 0; x < width; x += xStep) {
     for (let k = 0; k <= bgHi; k += 2) bloodVals.push(above[x * height + k]!);
+    // Adjacent samples are closer than a pulse width. Their typical
+    // difference estimates high-frequency noise in this search window.
+    const c = colAt(x);
+    for (let j = top; j < bottom; j += 3)
+      axialNoise.push(Math.abs(grey[(j + 1) * cols + c]! - grey[j * cols + c]!));
   }
+  axialNoise.sort((a, b) => a - b);
+  const motionFloor = Math.max(5, axialNoise[axialNoise.length >> 1]!);
   bloodVals.sort((a, b) => a - b);
   const bloodFloor = bloodVals.length ? bloodVals[Math.floor(bloodVals.length * 0.25)]! : 25;
   const leadScore = (x: number, row: number) => {
@@ -470,7 +491,7 @@ function trackAnnularEdge(
           ? -Infinity
           : best +
             leadScore(x, k) -
-            (cineDepth ? 65 + endWeight : 25) * Math.abs(depth(k) - guide);
+            (cineDepth ? (registered ? 240 : 65) + endWeight : 25) * Math.abs(depth(k) - guide);
     }
     [previous, next] = [next, previous];
   }
@@ -491,6 +512,7 @@ function trackAnnularEdge(
     k = parents[x * height + k]!;
   }
   let supported = 0;
+  let moving = 0;
   let gap = 0,
     longestGap = 0;
   let leadSum = 0,
@@ -513,6 +535,9 @@ function trackAnnularEdge(
         backstepCm += (row - path[x - 1]!) * spacing;
       }
     }
+    // The partial suppression above is useful for scoring a dim edge, but
+    // residual static interfaces must never corroborate a moving cine guide.
+    if (contrast - stationary[row]! / stationaryWeight >= motionFloor) moving++;
     if (contrast < 5 || (requireMovingEdge && contrast - stationary[row]! < 5)) {
       gap++;
       if (gap > longestGap) longestGap = gap;
@@ -530,6 +555,67 @@ function trackAnnularEdge(
     }
     if (ph <= ejectionStart && (ed < 0 || row > path[ed]!)) ed = x;
     if (ph >= ejectionStart && (es < 0 || row < path[es]!)) es = x;
+  }
+  if (reference && moving < width / 3) return null;
+  if (registered && cineDepth) {
+    // The wall, leaflet and fibrous ring can all supply a positive edge.
+    // Require the two extrema to be the *same* interface: estimate their
+    // common offset from the moving insertion in the acquired B-mode cine.
+    // Search the local M-mode profiles jointly, before declaring dropout.
+    const colsEd: number[] = [], colsEs: number[] = [];
+    for (let x = 0; x < width; x++) {
+      const p = phase[colAt(x)]!;
+      if (p <= ejectionStart) colsEd.push(x);
+      if (p >= ejectionEnd - 0.08) colsEs.push(x);
+    }
+    const extrema = (indices: number[], target: number) => {
+      const peaks = [];
+      for (let j = 1; j < height - 1; j++) {
+        const delta = depth(j) - target;
+        if (Math.abs(delta) > 0.32) continue;
+        let xBest = -1, merit = -Infinity;
+        for (const x of indices) {
+          const miss = Math.abs(cineDepth![x]! - target);
+          if (miss > 0.14 || Math.abs(j - path[x]!) * spacing > 0.30) continue;
+          // Score the actual pulse at the candidate column. The three-column
+          // mean used to follow motion may cancel a weak, briefly visible edge.
+          const c = colAt(x);
+          const s = top + j;
+          const half = Math.min(2 * radius, s, samples - s);
+          let rise = 0;
+          for (let n = 0; n < half; n++) {
+            rise += grey[(s + n) * cols + c]! - grey[(s - n - 1) * cols + c]!;
+          }
+          const contrast = rise / half - stationary[j]!;
+          if (contrast < 5) continue;
+          const value = Math.min(110, contrast) - 110 * miss - 60 * Math.abs(delta);
+          if (value > merit) {
+            merit = value;
+            xBest = x;
+          }
+        }
+        if (xBest >= 0) peaks.push({ x: xBest, j, merit, delta });
+      }
+      return peaks;
+    };
+    const diastole = extrema(colsEd, Math.max(...colsEd.map((x) => cineDepth[x]!)));
+    const systole = extrema(colsEs, Math.min(...colsEs.map((x) => cineDepth[x]!)));
+    let maxScore = -Infinity;
+    let edRow = -1, esRow = -1;
+    for (const a of diastole) for (const b of systole) {
+      const score = a.merit + b.merit - 240 * Math.abs(a.delta - b.delta);
+      if (score > maxScore) {
+        maxScore = score;
+        ed = a.x;
+        es = b.x;
+        edRow = a.j;
+        esRow = b.j;
+      }
+    }
+    if (edRow >= 0) {
+      path[ed] = edRow;
+      path[es] = esRow;
+    }
   }
   if (ed < 0 || es <= ed || (requireMovingEdge && supported < width * 0.4)) return null;
   const excursion = (path[ed]! - path[es]!) * spacing;
@@ -570,7 +656,11 @@ function trackAnnularEdge(
 
   const endpointCollapse = minEndLead < 5 || (minEndLead < 10 && minEndLead < 0.3 * meanLead);
   const reliable = supportRatio >= 0.7 && !clippedEnd && !endpointCollapse;
-  const ambiguous =
+  const offAxis = offsetCm && Math.max(
+    Math.abs(offsetCm(time[colAt(ed)]!) ?? 0),
+    Math.abs(offsetCm(time[colAt(es)]!) ?? 0),
+  ) > 0.36;
+  const ambiguous = offAxis ||
     supportRatio < 0.72 || endpointCollapse || clippedEnd || backstepCm >= 0.2 ||
     (cineExcDiffCm !== undefined && (cineExcDiffCm > ambiguityCm || (cineRmsCm ?? 0) > ambiguityCm));
 

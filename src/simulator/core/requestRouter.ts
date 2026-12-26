@@ -134,9 +134,9 @@ function stationaryTapseRun(cine: CineBuffer, refFrame: CineFrame): (f: CineFram
 }
 
 /**
- * Multi-frame median TAPSE cursor placement over 3–5 near-end-diastolic cine frames.
- * Uses only an uninterrupted stationary run around `refFrame`, ranking recency relative to
- * `refFrame`'s cine offset, and falls back to null when fewer than 3 near-ED frames exist.
+ * Place the cursor between the observed diastolic and systolic insertions.
+ * A partial cycle may provide only one ED frame, so insist on corroborating
+ * systolic frames in the same uninterrupted run around `refFrame`.
  */
 function medianTapseCursorFromCine(
   cine: CineBuffer,
@@ -153,31 +153,38 @@ function medianTapseCursorFromCine(
     const fPm = f.acquisition.phaseMarks ?? pm;
     const dRaw = Math.abs(f.phase - Math.min(0.045, 0.45 * fPm.ejectionStart));
     const dist = Math.min(dRaw, 1 - dRaw);
-    if ((f.phase <= Math.min(0.14, fPm.ejectionStart) || f.phase >= 0.94) && dist <= 0.12) {
+    if (f.phase <= Math.min(0.16, fPm.ejectionStart) && dist <= 0.12) {
       const offsetDist = Math.abs(offset - refOffset);
       edFrames.push({ frame: f, score: dist + (offsetDist / Math.max(1, cine.length)) * 0.012 });
     }
     if (f.phase >= fPm.ejectionStart + 0.15 && f.phase <= fPm.ejectionEnd + 0.05) {
-      const sysTarget = fPm.ejectionStart + 0.65 * (fPm.ejectionEnd - fPm.ejectionStart);
-      sysFrames.push({ frame: f, dist: Math.abs(f.phase - sysTarget) });
+      sysFrames.push({ frame: f, dist: Math.abs(f.phase - fPm.ejectionEnd) });
     }
   }
-  if (edFrames.length < 3) return null;
+  if (!edFrames.length || sysFrames.length < 2) return null;
   edFrames.sort((a, b) => a.score - b.score);
   const cands = edFrames
     .slice(0, 5)
-    .map((e) => findDopplerTargetFromPolar(e.frame.structure, e.frame.spec, 'tapse'))
+    .map((e) => findDopplerTargetFromPolar(e.frame.structure, e.frame.spec, 'tapse', { tapseHinge: true }))
     .filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
-  if (cands.length < 3) return null;
+  if (!cands.length) return null;
 
   sysFrames.sort((a, b) => a.dist - b.dist);
-  const sysThetas = sysFrames
+  const systole = sysFrames
     .slice(0, 3)
-    .map((s) => findDopplerTargetFromPolar(s.frame.structure, s.frame.spec, 'tapse'))
-    .filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
-    .map((r) => r.thetaRad);
+    .map((s) => findDopplerTargetFromPolar(s.frame.structure, s.frame.spec, 'tapse', { tapseHinge: true }))
+    .filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
 
-  const { thetaRad, rCm } = selectMedianTapseCandidate(cands, sysThetas);
+  const sysThetas = systole.map((r) => r.thetaRad);
+  const ed = selectMedianTapseCandidate(cands, sysThetas);
+  if (systole.length < 2) return null;
+  const es = medianOf(sysThetas);
+  const esDepth = medianOf(systole.map((r) => r.rCm));
+  // For a sector beam, balance the angular misses at ED and ES. The
+  // shallower systolic hinge is interrogated with a narrower lateral PSF.
+  if (Math.abs(es - ed.thetaRad) > 4 * Math.PI / 180 || esDepth >= ed.rCm) return null;
+  const thetaRad = (ed.thetaRad + es) / 2;
+  const rCm = ed.rCm * Math.cos(ed.thetaRad - thetaRad);
   return {
     ...cands[0]!,
     thetaRad,

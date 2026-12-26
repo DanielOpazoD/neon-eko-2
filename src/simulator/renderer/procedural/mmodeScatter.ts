@@ -1,3 +1,5 @@
+import { BREATH_PERIOD_S } from '@/simulator/cardiac-cycle/respiration';
+import type { ScenePhysics } from '../types';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
@@ -29,6 +31,17 @@ const [PIA_X, PIA_Y, PIA_Z] = PHASOR_IM_A;
 const [PIB_X, PIB_Y, PIB_Z] = PHASOR_IM_B;
 const [GR_X, GR_Y, GR_Z] = GRAIN_OFFSET;
 const [, PATH_Y, PATH_Z] = LINE_LATTICE_PATH;
+
+// Separate the slow tissue/clutter clock from the kHz blood pulse ID. Its
+// bounded displacement never jumps at a pulse counter wrap or beat change.
+// The historical 128-bin sweep sets the maximum clutter speed in cells/s.
+const DRIFT_RATE = (2 * Math.PI) / BREATH_PERIOD_S;
+const DRIFT_BINS = 128;
+export function mmodeClutterClock(physics: ScenePhysics, bloodCells: number): number {
+  return physics.timeS === undefined || physics.closedBeat
+    ? bloodCells / BLOOD_DECORRELATION_CELLS
+    : (DRIFT_BINS / DRIFT_RATE) * Math.sin(physics.timeS * DRIFT_RATE);
+}
 
 /**
  * Reusable scratch buffers for M-mode single-line formation (decision 84).
@@ -155,18 +168,16 @@ export function synthesizeMmodeLine(
   const pitch = 1 / (2 * MYO_CARRIER_HALF_CM * (physics?.scatterElevationScale ?? 1));
   const pulseOnly = physics?.timeS === undefined && !physics?.closedBeat;
 
-  // Smooth C∞-periodic cross-beam micro-drift (period 128 divides every power-of-2 M-mode bin count in
-  // [128, 2048], exact 0 at pulse === 0 so standalone calibration pulses stay bit-identical). Breaks rigid
-  // horizontal "Venetian-blind" speckle slats in static thorax layers and both near- and far-field LV
-  // myocardium in legacy pulse-only acquisitions while keeping near-field walls, RV/RA TAPSE
-  // tracking bands (including deep pericardial effusion), valves, annuli, pericardium, and blood untouched.
-  let a1 = 0;
+  // Live thorax microdrift follows a slow continuous clock. Preserve the
+  // 128-pulse period on closed beats and standalone calibration lines.
+  const a1 = physics?.timeS !== undefined && !physics.closedBeat
+    ? physics.timeS * DRIFT_RATE
+    : (2 * Math.PI * (pulse & (DRIFT_BINS - 1))) / DRIFT_BINS;
   let driftY = 0;
   let driftZ = 0;
   let deepExtraY = 0;
   let deepExtraZ = 0;
-  if (pulse !== 0) {
-    a1 = (2 * Math.PI * (pulse & 127)) / 128;
+  if (a1 !== 0) {
     driftY = 1.65 * (Math.cos(a1) - 1) + 0.85 * Math.sin(2 * a1);
     driftZ = 1.65 * Math.sin(a1) + 0.85 * (Math.cos(3 * a1) - 1);
     deepExtraY = 0.45 * (Math.cos(4 * a1) - 1);
@@ -214,7 +225,7 @@ export function synthesizeMmodeLine(
       const uc = isStatic ? along[i]! : (i + 0.5 - centre) * dr;
       let dy = 0;
       let dz = 0;
-      if (pulse !== 0 && !isProtectedEdge && (!material || pulseOnly)) {
+      if (a1 !== 0 && !isProtectedEdge && (!material || pulseOnly)) {
         if (isStatic) {
           const depthPhase = uc * 4.6;
           const staticShearY = 0.42 * (Math.cos(2 * a1 + depthPhase) - Math.cos(depthPhase));
