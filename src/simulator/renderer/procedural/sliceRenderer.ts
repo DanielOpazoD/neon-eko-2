@@ -207,6 +207,8 @@ const [CAL_X, CAL_Y, CAL_Z] = CALCIUM_OFFSET;
 const [CRB_X, CRB_Y] = CLUTTER_RE_B;
 const [CIA_X, CIA_Y, CIA_Z] = CLUTTER_IM_A;
 const [CIB_X, CIB_Y, CIB_Z] = CLUTTER_IM_B;
+const MMODE_ANN_LAT_OFFSETS = [-0.12, 0.12, -0.22, 0.22, -0.34, 0.34] as const;
+const MMODE_AML_LAT_OFFSETS = [-0.14, 0.14, -0.22, 0.22] as const;
 
 /** True for intracardiac structures (matching `kind === 2` / `heartFlag > 0` in 2D `renderLine`). */
 function isCardiacStructure(s: number): boolean {
@@ -1665,10 +1667,15 @@ export class ProceduralSliceRenderer implements RendererBackend {
           q.structure === Structure.LvWallSeptal ? 1 : 0,
         );
       }
-      if (q.extraReflect > 0)
+      if (q.extraReflect > 0) {
+        const calcRamp =
+          line && q.structure === Structure.AorticValve
+            ? smoothstep(0.15, 0.35, q.extraReflect)
+            : 0;
+        const calcGain = CALCIUM_GAIN * (1 - 0.44 * calcRamp);
         sigma +=
           q.extraReflect *
-          CALCIUM_GAIN *
+          calcGain *
           (CALCIUM_BASE +
             CALCIUM_AMP *
               calciumNodule(
@@ -1679,6 +1686,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
                   latB,
                 ),
               ));
+      }
       let specular = 0;
       if (reflection > 0) {
         const sScale = reflection * interfaceGain * SPECULAR_GAIN * (harm ? SPECULAR_HARMONIC : 1);
@@ -1701,6 +1709,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       tail2 = 0;
     let lineTailSpec = 0,
       lineTailCalc = 0;
+    let hitCenterAml = false;
+    let sawLvCavity = false;
     const td1 = Math.exp(-dr / SPEC_TAIL_DECAY_CM),
       td2 = td1 * td1,
       td3 = td2 * td1;
@@ -1766,6 +1776,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const inHeart = kind === 2;
       const tissue = s.tissue;
       const props = TISSUE_PROPS[tissue]!;
+      if (line && inHeart) {
+        if (s.structure === Structure.MitralAnterior) hitCenterAml = true;
+        else if (s.structure === Structure.LvCavity) sawLvCavity = true;
+      }
       st[idx] = s.structure;
       tr[idx] = transmission;
       ti[idx] = tissue;
@@ -1939,6 +1953,41 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const w = cordWeight(s.nx * nrmH.x + s.ny * nrmH.y + s.nz * nrmH.z, sliceHalfWidthCm(r));
         sigma *= Math.sqrt(w);
         specular *= w;
+      }
+      // Finite 2.5 MHz lateral beamwidth capture on M-mode rays for the compact point-like lateral
+      // tricuspid annulus (TAPSE): a real diverging far-field beam (±0.34 cm at 11-13.5 cm) keeps the
+      // lateral TV hinge continuously inside the beam across ED<->ES instead of dropping to black.
+      // Extended oblique mitral leaflets are NOT widened here (keeping PLAX C-D, E/A, and AR flutter
+      // razor-sharp); missed open-diastole AML (e.g. HOCM at theta=0.10) is recovered post-march only
+      // when the central ray hits zero AML samples.
+      let latCaptured = false;
+      let latMx = 0,
+        latMy = 0,
+        latMz = 0;
+      if (line && inHeart && tissue === Tissue.Blood) {
+        let bestS = 0,
+          bestP = 0;
+        for (let oi = 0; oi < MMODE_ANN_LAT_OFFSETS.length; oi++) {
+          const off = MMODE_ANN_LAT_OFFSETS[oi]!;
+          const kk = classifyAt(px + pxT * off, py + pyT * off, pz + pzT * off, s2);
+          if (kk !== 2 || s2.structure !== Structure.TricuspidAnnulus) continue;
+          const wLat = Math.exp((-0.5 * off * off) / (0.30 * 0.30)) * 1.35;
+          acoustic(s2, true, true, acB);
+          const ls = acB.sigma * wLat;
+          const lp = acB.spec * wLat;
+          if (ls + lp > bestS + bestP) {
+            bestS = ls;
+            bestP = lp;
+            latCaptured = true;
+            latMx = s2.mx;
+            latMy = s2.my;
+            latMz = s2.mz;
+          }
+        }
+        if (latCaptured) {
+          if (bestS > sigma) sigma = bestS;
+          if (bestP > specular) specular = bestP;
+        }
       }
       const specCentral = specular;
       if (nElev > 1 && tissue !== Tissue.Valve && tissue !== Tissue.Chordae) {
@@ -2125,7 +2174,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             CALC_TAIL_GAIN,
         );
         lineTailSpec += spTail;
-        lineTailCalc += caTail * lineCalcTailScale;
+        lineTailCalc += caTail * lineCalcTailScale * 0.42;
       }
       // Per-depth grid-density speckle normalization in 2D frames (exact mirror of GLSL_PASS_B_MAIN uPsf .b)
       if (!line && speckleScale) sigma *= speckleScale[si]!;
@@ -2247,11 +2296,17 @@ export class ProceduralSliceRenderer implements RendererBackend {
         // M-mode line (decision 84): the lattice axes follow the beam, with the beam width as the cell across it; the
         // coordinate along the beam is set per structure after the march (`renderMmodeLine`), so only σ is kept here
         const a = inHeart ? line.heartAxes : line.torsoAxes;
-        line.along[si] = inHeart ? NaN : s.mx * a[0]! + s.my * a[1]! + s.mz * a[2]!;
-        line.across[si] = (s.mx * a[3]! + s.my * a[4]! + s.mz * a[5]!) * lk.lateralCells[si]!;
-        line.elevation[si] =
-          (s.mx * a[6]! + s.my * a[7]! + s.mz * a[8]!) * lk.elevationCells[si]! +
-          (tissue === Tissue.Blood ? line.bloodCells : 0);
+        if (latCaptured) {
+          line.along[si] = latMx * a[0]! + latMy * a[1]! + latMz * a[2]!;
+          line.across[si] = (latMx * a[3]! + latMy * a[4]! + latMz * a[5]!) * lk.lateralCells[si]!;
+          line.elevation[si] = (latMx * a[6]! + latMy * a[7]! + latMz * a[8]!) * lk.elevationCells[si]!;
+        } else {
+          line.along[si] = inHeart ? NaN : s.mx * a[0]! + s.my * a[1]! + s.mz * a[2]!;
+          line.across[si] = (s.mx * a[3]! + s.my * a[4]! + s.mz * a[5]!) * lk.lateralCells[si]!;
+          line.elevation[si] =
+            (s.mx * a[6]! + s.my * a[7]! + s.mz * a[8]!) * lk.elevationCells[si]! +
+            (tissue === Tissue.Blood ? line.bloodCells : 0);
+        }
         line.sigma[si] = sigma * lk.incoherentAt[si]! * trLineEcho;
         const specScale = tissue === Tissue.Valve ? specValveScale : lk.specular;
         sRe = (specular * specScale + tailCoh * lk.smooth) * latCoh;
@@ -2382,6 +2437,69 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (transmission < TRANSMISSION_FLOOR) transmission = TRANSMISSION_FLOOR;
       softTransmission *= Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * dr);
       if (softTransmission < TRANSMISSION_FLOOR) softTransmission = TRANSMISSION_FLOOR;
+    }
+    // Post-march off-axis open-diastole AML recovery (M-mode only): fires STRICTLY when the central ray
+    // crossed the LV cavity during mitral diastole (`mvOpen > 0.1`) yet missed `MitralAnterior` completely
+    // (e.g. HOCM SAM cursor at theta=0.10 during late diastole). Directly intersected mitral leaflets in
+    // Normal, MS, AR, HFrEF, and HOCM SAM/E-wave never enter this block, preserving 100% razor-sharp lines.
+    if (line && lk && !hitCenterAml && sawLvCavity && ctx.scene.heartPose.valves.mitral.open > 0.1) {
+      const a = line.heartAxes;
+      for (let si = 0; si < samples; si++) {
+        const idx = base + si;
+        if (st[idx] !== Structure.LvCavity || ti[idx] !== Tissue.Blood) continue;
+        const r = (si + 0.5) * dr;
+        const px = ox + dx * r,
+          py = oy + dy * r,
+          pz = oz + dz * r;
+        let bestS = 0,
+          bestP = 0,
+          hit = false;
+        let mx = 0,
+          my = 0,
+          mz = 0;
+        for (let oi = 0; oi < MMODE_AML_LAT_OFFSETS.length; oi++) {
+          const off = MMODE_AML_LAT_OFFSETS[oi]!;
+          const kk = classifyAt(px + pxT * off, py + pyT * off, pz + pzT * off, s2);
+          if (kk !== 2 || s2.structure !== Structure.MitralAnterior) continue;
+          const wLat = Math.exp((-0.5 * off * off) / (0.16 * 0.16));
+          acoustic(s2, true, true, acB);
+          const nn2 = s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z;
+          const hw2 = sliceHalfWidthCm(r);
+          const wm2 = s2.membraneCm
+            ? coaptationWeight(
+                s2.membraneCm,
+                2 * hw2,
+                nn2,
+                s2.nx * dhx + s2.ny * dhy + s2.nz * dhz,
+                spec.depthCm / spec.samples,
+                r * dTheta,
+              )
+            : membraneWeight(nn2, hw2);
+          const ls = acB.sigma * (wm2 + mitralInsertionShare(s2.mz) * (Math.sqrt(wm2) - wm2)) * wLat;
+          const lp = acB.spec * wm2 * wLat;
+          if (ls + lp > bestS + bestP) {
+            bestS = ls;
+            bestP = lp;
+            mx = s2.mx;
+            my = s2.my;
+            mz = s2.mz;
+            hit = true;
+          }
+        }
+        if (hit) {
+          const fg = focusingGain(r, focus) * steer;
+          const trHere = tr[idx]!;
+          const sigNew = bestS * fg * lk.incoherentAt[si]! * trHere;
+          if (sigNew > line.sigma[si]!) {
+            line.sigma[si] = sigNew;
+            line.along[si] = mx * a[0]! + my * a[1]! + mz * a[2]!;
+            line.across[si] = (mx * a[3]! + my * a[4]! + mz * a[5]!) * lk.lateralCells[si]!;
+            line.elevation[si] = (mx * a[6]! + my * a[7]! + mz * a[8]!) * lk.elevationCells[si]!;
+          }
+          const spAdd = bestP * fg * specValveScale * lk.lateralCoherent[si]! * trHere;
+          if (spAdd > 0) re[idx] = re[idx]! + spAdd;
+        }
+      }
     }
   }
 }

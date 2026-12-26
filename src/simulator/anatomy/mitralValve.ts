@@ -350,7 +350,7 @@ export function rheumaticOpeningCurve(open: number, dome: number): number {
   const d = Math.min(1, dome);
   const cap = 1 - 0.46 * d;
   if (clamped >= 1) return cap;
-  const k = Math.max(0.06, 1 - 1.04 * d);
+  const k = Math.max(0.105, 1 - 1.0 * d);
   return cap * (clamped / (clamped + k * (1 - clamped)));
 }
 
@@ -370,7 +370,11 @@ export function arLeafletFlutter(
   const t = Math.min(1, (mvOpen - 0.15) / 0.25);
   const openEnv = t * t * (3 - 2 * t);
   const k = Math.max(16, Math.round(28 * Math.max(0.4, rrS)));
-  return 0.42 * arImpingement * openEnv * Math.sin(2 * Math.PI * k * phase);
+  const k2 = Math.max(24, Math.round(k * 1.65));
+  const wave =
+    0.84 * Math.sin(2 * Math.PI * k * phase) +
+    0.22 * Math.sin(2 * Math.PI * k2 * phase + 0.7);
+  return 0.42 * arImpingement * openEnv * wave;
 }
 
 export function buildMitralValve(

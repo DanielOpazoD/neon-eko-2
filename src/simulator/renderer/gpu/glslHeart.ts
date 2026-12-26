@@ -20,7 +20,7 @@ float tricuspidRingDistance(vec3 p, vec3 center) {
   vec2 dq = p.xy - center.xy;
   float phi = dot(dq, dq) > 1e-12 ? atan(dq.y, dq.x) : 0.0;
   return sdTorusZ(vec3(center.xy + dq * tvWarpScale(dq), p.z - annulusOffset(phi, TVS_SADDLE_PHI, TVS_SADDLE, TVS_TILTC, TVS_TILTS, TVS_LIFT)), center, TV_RING_R,
-                  0.09 * (1.0 - 0.25 * clamp(-dq.x / TV_RING_R, 0.0, 1.0)));
+                  0.09 * (1.0 + 0.16 * clamp(-dq.x / TV_RING_R, 0.0, 1.0)));
 }
 float laEllipsoidZ(float z, float cz, float rz) {
   float w = clamp((cz - z) / rz, 0.0, 1.0);
@@ -208,6 +208,25 @@ bool classifyHeart(vec3 p0, out Sample s) {
     }
   }
   {
+    vec3 q = vec3(TV_RING_X, TV_RING_Y, TV_RING_Z);
+    float dT = tricuspidRingDistance(p, q);
+    if (dT < 0.0) {
+      // Evaluate one copy of the tube per offset. Inlining six copies exhausts LLVM's
+      // local stack on some software WebGL implementations.
+      vec3 n = vec3(0.0);
+      for (int i = 0; i < 6; ++i) {
+        int axis = i / 2;
+        float signOffset = i % 2 == 0 ? 1.0 : -1.0;
+        vec3 offset = vec3(0.0);
+        offset[axis] = signOffset * 0.01;
+        n[axis] += signOffset * tricuspidRingDistance(p + offset, q);
+      }
+      vec3 material = vec3(TV_CX, TV_CY, TV_CZ) + (p-q)*vec3(vec2(TV_R/TVS_R), 1.0);
+      setSample(s, T_FIBROUS, dT, n, material, 0.0, S_TV_ANN);
+      return true;
+    }
+  }
+  {
     float dS, fr;
     int zn;
     vec3 nS;
@@ -233,23 +252,6 @@ bool classifyHeart(vec3 p0, out Sample s) {
         ? MITRAL_ANNULUS_CALCIUM_SHARE * MV_CALC
         : mitralAnnulusCalcium(MV_CALC, MV_CALC_BASAL, mural, uM / rhoM);
       setSample(s, T_FIBROUS, dR, ringNormal, vec3(hinge, ringNormal.z), annCalc, S_MV_ANN);
-      return true;
-    }
-    vec3 q = vec3(TV_RING_X, TV_RING_Y, TV_RING_Z);
-    float dT = tricuspidRingDistance(p, q);
-    if (dT < 0.0) {
-      // Evaluate one copy of the tube per offset. Inlining six copies exhausts LLVM's
-      // local stack on some software WebGL implementations.
-      vec3 n = vec3(0.0);
-      for (int i = 0; i < 6; ++i) {
-        int axis = i / 2;
-        float signOffset = i % 2 == 0 ? 1.0 : -1.0;
-        vec3 offset = vec3(0.0);
-        offset[axis] = signOffset * 0.01;
-        n[axis] += signOffset * tricuspidRingDistance(p + offset, q);
-      }
-      vec3 material = vec3(TV_CX, TV_CY, TV_CZ) + (p-q)*vec3(vec2(TV_R/TVS_R), 1.0);
-      setSample(s, T_FIBROUS, dT, n, material, 0.0, S_TV_ANN);
       return true;
     }
   }
