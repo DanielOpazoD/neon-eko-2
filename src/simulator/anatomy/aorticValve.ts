@@ -514,8 +514,10 @@ export function aorticCuspDistance(
     const l2 = ex * ex + ez * ez;
     let s = l2 > 0 ? ((rr - ax) * ex + (t - az) * ez) / l2 : 0;
     s = s < 0 ? 0 : s > 1 ? 1 : s;
-    const qx = ax + ex * s - rr,
-      qz = az + ez * s - t;
+    // At the common knot evaluate the very same vertex from either segment.
+    // Reconstructing b as a + (b - a) can flip the winning normal by one ulp.
+    const qx = (s === 1 ? bx : ax + ex * s) - rr,
+      qz = (s === 1 ? bz : az + ez * s) - t;
     const d = Math.sqrt(qx * qx + qz * qz);
     if (d < aorticHit.d) {
       aorticHit.d = d;

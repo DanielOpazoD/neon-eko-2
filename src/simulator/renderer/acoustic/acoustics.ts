@@ -1150,6 +1150,10 @@ export function steeringGain(sinTheta: number, kTx: number, kRx: number): number
  * backscatter and interface echo of valve tissue by the fraction of the slice the membrane occupies.
  */
 export const MEMBRANE_CM = 0.1;
+/** Acoustic calibration of the reference aortic cusp (cm). Scale the
+ * intrinsic thin-film pressure with collagen thickness up to this value.
+ * Occupied volume is a separate, pitch-dependent factor. */
+export const CUSP_REFERENCE_CM = 0.11;
 /**
  * A chorda tendinea is a cord thinner than the slice and than the beam (decision 227): its diameter (cm; primary chordae
  * 0.5-1.5 mm) is the classifier's capsule. The classifier gives its samples the cord's axis in place of a surface normal.
@@ -1216,6 +1220,76 @@ export function mitralAnnulusBackscatter(sdf: number, muscle: number, fibrous: n
 export function membraneWeight(normalDotPlane: number, sliceHalfWidthCm: number): number {
   const along = Math.abs(normalDotPlane);
   return MEMBRANE_CM / (MEMBRANE_CM + 2 * sliceHalfWidthCm * along);
+}
+
+/** Normal CDF (Abramowitz & Stegun 26.2.17, absolute error < 8e-8).
+ * Use the same polynomial and the same tails on WebGL2, which lacks erf. */
+export function sheetCdf(x: number): number {
+  if (x === 0) return 0.5;
+  const t = 1 / (1 + 0.2316419 * Math.abs(x));
+  const series = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  const tail = 0.3989422804014327 * Math.exp(-0.5 * x * x) * series;
+  return x < 0 ? tail : 1 - tail;
+}
+
+/** Probability mass between the two faces, in cm. d is measured from the mid-surface. */
+export function membraneOccupancy(d: number, h: number, sigmaN: number): number {
+  if (h <= 0) return 0;
+  const inv = 1 / Math.max(1e-6, sigmaN);
+  const offset = Math.abs(d);
+  return Math.max(0, Math.min(1, sheetCdf((0.5 * h - offset) * inv) - sheetCdf((-0.5 * h - offset) * inv)));
+}
+
+/** The later PSF already spreads the axial/lateral taps. Include just the
+ * unresolved interval inside each tap (variance pitch²/12), plus the lens
+ * along the unsampled dimension. Side taps receive a local elevation interval. */
+export function membraneSigma(ne: number, nb: number, dr: number, dl: number, elevSigma: number): number {
+  const lateral2 = Math.max(0, 1 - nb * nb - ne * ne);
+  const subcell = (nb * nb * dr * dr + lateral2 * dl * dl) / 12;
+  return Math.sqrt(subcell + ne * ne * elevSigma * elevSigma);
+}
+
+/** Opposite reflection polarities: |1 − exp(i·2kΔr)|²/2 averaged
+ * over a Gaussian receive band (rms fractional bandwidth 0.25). The
+ * resolved limit is unity, preserving the single-interface calibration. */
+export function membraneFaceGain(deltaR: number, k: number): number {
+  const phase = 2 * k * deltaR;
+  // 1 − a cos φ = (1 − a) + 2a sin²(φ/2). Evaluating the difference
+  // directly loses the near-null return in float32. Range-reduce the
+  // half phase modulo π and use the same odd series on both backends.
+  if (Math.abs(phase) >= 36) return 1;
+  const pi = 3.141592653589793;
+  const x = 0.5 * phase - pi * Math.floor(0.5 + 0.5 * phase / pi);
+  const z = x * x;
+  const sine = x * (1 + z * (-1 / 6 + z * (1 / 120 + z * (-1 / 5040 +
+    z * (1 / 362880 + z * (-1 / 39916800 + z / 6227020800))))));
+  const u = phase * phase / 32;
+  const a = Math.exp(-u);
+  const loss = u < 0.01 ? u * (1 - u * (0.5 - u * (1 / 6 - u / 24))) : 1 - a;
+  return Math.sqrt(Math.max(0, loss + 2 * a * sine * sine));
+}
+
+/** A cylinder intercepts a chord of its circular section. Finite elevation
+ * limits how much of the projected fibre can scatter into a single line. */
+export function cordOccupancy(sdf: number, diameter: number, ne: number, elevSigma: number): number {
+  const radius = 0.5 * diameter;
+  const offset = Math.max(0, radius + sdf);
+  const section = 2 * Math.sqrt(Math.max(0, radius * radius - offset * offset));
+  const excursion = elevSigma * ne;
+  // Project length onto the slice, then reduce it by the ratio of
+  // diameter to the elevation-broadened diameter (both in cm).
+  const projected = Math.sqrt(Math.max(0, 1 - ne * ne) * diameter * diameter /
+    Math.max(1e-12, diameter * diameter + excursion * excursion));
+  return projected * membraneOccupancy(0, section, elevSigma);
+}
+
+/** Broadside return of a short collagen cylinder. The axial integral of a
+ * Gaussian packet of tangent scatterers (one quarter wavelength rms,
+ * bounded by the local radius) is exp(−2(k σ t·b)²). */
+export function cordAngularGain(nb: number, diameter: number, k: number): number {
+  const along = Math.min(1, Math.abs(nb));
+  const phase = Math.min(1.5707963267948966, 0.5 * Math.abs(k * diameter)) * along;
+  return (1 - along * along) * Math.exp(-2 * phase * phase);
 }
 
 /** A thin apposed leaflet occupies only part of the acquired cell. Project the elevational
@@ -1596,6 +1670,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   GRAIN_THRESHOLD,
   GRAIN_OFFSET,
   MEMBRANE_CM,
+  CUSP_REFERENCE_CM,
   MITRAL_ANNULUS_RADIUS_CM,
   MITRAL_ANNULUS_CALCIUM_SHARE,
   MITRAL_ANNULUS_BLOOD_SPECULAR,

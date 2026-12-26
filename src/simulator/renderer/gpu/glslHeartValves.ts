@@ -97,6 +97,14 @@ float skirtDistance(vec3 p, vec3 c, float R, int zonesBase, int profBase, int nz
   return (thickness * (SKIRT_THICK_BASE + SKIRT_THICK_EDGE * bestFrac) * 0.5 + SKIRT_THICK_FLOOR_CM) * (SKIRT_THICK_COMMISSURE + SKIRT_THICK_BODY * bestW);
 }
 
+void nearSheet(inout Sample s, float gap, float halfWidth, vec3 normal) {
+  if (!(halfWidth > 0.0 && gap >= 0.0 && gap < s.sheetGap)) return;
+  float len = length(normal);
+  s.thinCm = 2.0 * halfWidth;
+  s.sheetGap = gap;
+  s.sheetN = len > 0.0 ? normal / len : normal;
+}
+
 // ---- mitral apparatus (mitralValve.ts) ----
 // src/simulator/anatomy/mitralValve.ts: mitralAnnulusMineralFraction
 float mitralAnnulusMineralFraction(float calc, float basal, float mural, float uNorm) {
@@ -271,7 +279,8 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   }
 }
 // distance to the mitral leaflets; returns the local half thickness
-float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletOut, out float qOut, out vec3 nOut, out vec2 inset) {
+float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletOut, out float qOut, out vec3 nOut, out vec2 inset, out float padding) {
+  padding = 0.0;
   dOut = 1e3;
   fracOut = 0.0;
   leafletOut = 0;
@@ -296,7 +305,8 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
   float halfWidth = mitralHalfThickness(MVL_T, bestFrac, bestW)
     * (MVL_REF > 0.5 ? 1.0 : mitralTipFeatherScale(MVL_T, bestFrac))
     + (MVL_REF > 0.5 ? 0.0 : mitralCommissuralFusionCm(MVL_T, bestQ, MVL_OPEN));
-  if (best < halfWidth) {
+  if (best < halfWidth + SHEET_MARGIN_CM) {
+    padding = MVL_REF > 0.5 ? 0.0 : mitralHalfThickness(0.0, bestFrac, bestW) * mitralTipFeatherScale(MVL_T, bestFrac);
     bool anterior = bestLeaflet == 0;
     float dv = v - (anterior ? MVL_A_FOCUS : MVL_P_FOCUS);
     float q = atan(u, dv * (anterior ? MVL_A_AXIS : MVL_P_AXIS)) / (anterior ? MVL_A_HALF : MVL_P_HALF);
@@ -512,7 +522,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
       vec2 e = b - a;
       float l2 = dot(e, e);
       float sg = l2 > 0.0 ? clamp(dot(vec2(rr, t) - a, e) / l2, 0.0, 1.0) : 0.0;
-      vec2 qv = a + e * sg - vec2(rr, t);
+      vec2 qv = (sg == 1.0 ? b : a + e * sg) - vec2(rr, t);
       float dd = length(qv);
       if (dd < best) {
         best = dd;

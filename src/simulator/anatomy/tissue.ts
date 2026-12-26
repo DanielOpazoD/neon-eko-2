@@ -161,6 +161,13 @@ export interface TissueSample {
   isLaaWall?: boolean;
   /** Physical thickness of a resolved membrane in cm, when known from its geometry. */
   membraneCm?: number;
+  /** Geometric thickness or cord diameter, independent of the mineral/contrast thickness.
+   * In adjacent blood, retain the nearest sheet without relabelling the sample. */
+  thinCm?: number;
+  sheetGap?: number;
+  sheetNx?: number;
+  sheetNy?: number;
+  sheetNz?: number;
   /**
    * LV myocardial segment code of `lvSegments.ts` (decision 152): 1–16 AHA segments, 17–20 the apical cap in the quadrant
    * of 13–16, 0 when the point is not LV compact myocardium (cavity, papillary muscles, valves and every other tissue).
@@ -261,6 +268,11 @@ export function makeSample(): TissueSample {
     extraReflect: 0,
     mineralFraction: 0,
     membraneCm: 0,
+    thinCm: 0,
+    sheetGap: 0,
+    sheetNx: 0,
+    sheetNy: 0,
+    sheetNz: 0,
     isLaaWall: false,
     structure: Structure.None,
     transmural: -1,

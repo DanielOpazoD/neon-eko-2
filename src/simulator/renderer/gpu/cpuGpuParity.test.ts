@@ -748,7 +748,7 @@ function glslClassifier(runs: Runs, p0: number[], vascularDistance: number): { l
   for (const name of BEFORE_SAC) {
     if (name === 'classifyLeftVentricle') known.az = fastAtan2(known.y as number, known.x as number);
     // a sample of its own for each run (a runner reads its inputs from what it is given, and writes only the sample)
-    known.s = { membraneCm: 0, mineralFraction: 0 };
+    known.s = { membraneCm: 0, mineralFraction: 0, myo: {} };
     const run = runs[name]!(known);
     left[name] = run;
     if (run.returned !== undefined) return { left, stop: name };
@@ -871,6 +871,23 @@ test('the GLSL classifier before the sac runs as classify.ts and its blocks do: 
     if (run.returned === false) return problems.push(`${at}: the GLSL's ${name} ends the classifier with a miss, the CPU's ${cpuHit ? 'labels it' : 'goes on'}`);
     const glslHit = run.returned === true;
     if (glslHit !== cpuHit) return problems.push(`${at}: the CPU's ${name} ${cpuHit ? 'labels it' : 'leaves it'}, the GLSL's ${glslHit ? 'labels it' : 'leaves it'}`);
+    // The valve classifier also leaves a candidate on a miss. The B-mode
+    // pressure kernel reads it only if the subsequent classifier returns blood.
+    if (name === 'classifyValves') {
+      const gpu = run.values.s as { thinCm: number; sheetGap: number; sheetN: number[] };
+      const cpu = [cpuSample.thinCm!], shader = [gpu.thinCm];
+      if (cpuHit && (cpuSample.structure === Structure.MitralAnterior || cpuSample.structure === Structure.MitralPosterior)) {
+        cpu.push(cpuSample.sheetGap!);
+        shader.push(gpu.sheetGap);
+      }
+      if (!cpuHit && cpuSample.thinCm) {
+        cpu.push(cpuSample.sheetGap!, cpuSample.sheetNx!, cpuSample.sheetNy!, cpuSample.sheetNz!);
+        shader.push(gpu.sheetGap, ...gpu.sheetN);
+      }
+      const difference = mirrorDeviation(cpu, shader);
+      if (!(difference <= MIRROR_TOLERANCE)) problems.push(`${at}: sheet CPU ${show(cpu)}, GLSL ${show(shader)}`);
+      else worst = Math.max(worst, difference);
+    }
     if (cpuHit) {
       const kind = `${name} ${structureName(cpuSample.structure)}`;
       labelled.set(kind, (labelled.get(kind) ?? 0) + 1);
@@ -929,7 +946,7 @@ test('the GLSL classifier before the sac runs as classify.ts and its blocks do: 
       // and the azimuth, and so does rightVentricle.ts (when classifyValves returned early, classifyLeftVentricle did
       // not run yet to refresh ctx.az)
       ctx.az = fastAtan2(ctx.y, ctx.x);
-      const rv = glsl.left.classifyRightVentricle ?? runs.classifyRightVentricle!({ ...pre.values, az: fastAtan2(pre.values.y as number, pre.values.x as number), s: {} });
+      const rv = glsl.left.classifyRightVentricle ?? runs.classifyRightVentricle!({ ...pre.values, az: fastAtan2(pre.values.y as number, pre.values.x as number), s: { myo: {} } });
       ctx.out = cpuOut.classifyRightVentricle!;
       compare(at, 'classifyRightVentricle', classifyRightVentricle(ctx), cpuOut.classifyRightVentricle!, rv);
       ctx.aaOuter = FAR_FROM_HEART_CM;
@@ -1047,7 +1064,7 @@ test('the GLSL pericardium draws what classify/pericardium.ts draws from what th
         continue;
       }
       const held: Record<string, unknown> = { p0: [x0, y, z], vascularDistance: aorta.sdf };
-      const inputs: Record<string, unknown> = { s: {} };
+      const inputs: Record<string, unknown> = { s: { myo: {} } };
       for (const n of block.inputs) {
         if (n === 's') continue;
         const from = PERICARDIUM_INPUTS[n]!;

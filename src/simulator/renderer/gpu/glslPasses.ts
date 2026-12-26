@@ -305,6 +305,7 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
   Sample s;
   s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0; s.mineralFraction = 0.0;
   s.transmural = -1.0;
+  s.thinCm = 0.0;
   s.isLaaWall = false;
   bool inHeart = false;
   bool inBody = true;
@@ -353,11 +354,45 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
   }
   float sigma, specular, bundle;
-  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, s.myo, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, sc, s.membraneCm > 0.0, s.isLaaWall, sigma, specular, bundle);
+  bool mv = s.structure == S_MV_ANT || s.structure == S_MV_POST;
+  float echoGap = mv && s.thinCm > 0.0 ? s.sheetGap : s.sdf;
+  acoustic(s.tissue, s.structure, inHeart, echoGap, s.extra, nd, ndP, ndM, s.n, s.m, s.myo, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, sc, s.membraneCm > 0.0, s.isLaaWall, sigma, specular, bundle);
+  if (mv && echoGap > s.sdf) specular *= 0.5;
   // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
   vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
   // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills (decision 147)
-  if (s.tissue == T_VALVE) {
+  bool cord = s.tissue == T_CHORDAE;
+  bool leaflet = s.tissue == T_VALVE && s.structure != S_RA_WALL;
+  bool adjacent = s.tissue == T_BLOOD && s.thinCm > 0.0;
+  bool hepatic = s.tissue == T_LIVER && s.structure == S_HV;
+  float h = hepatic ? 0.03 : s.thinCm;
+  if (inHeart && h > 0.0 && (cord || leaflet || adjacent || hepatic)) {
+    float lens = e * LENS_SIGMA_RATIO;
+    vec3 normal = adjacent ? s.sheetN : s.n;
+    float ne = dot(normal, nrm);
+    float nb = dot(normal, dirH);
+    if (cord) {
+      float fill = cordOccupancy(s.sdf, h, ne, lens);
+      float gain = cordAngularGain(nb, h, RX_K_CM);
+      sigma *= (uElevK == 0.0 ? sqrt(fill) : fill) * gain;
+      specular *= fill * gain;
+    } else {
+      float gap = adjacent ? s.sheetGap : echoGap;
+      bool local = uElevK != 0.0 || (adjacent && ELEV_N > 1.0);
+      float width = membraneSigma(ne, nb, dr, r * SECTOR / LINES, local ? e / sqrt(12.0) : lens);
+      float fill = membraneOccupancy(gap + 0.5 * h, h, width);
+      float strength = min(1.0, h / CUSP_REFERENCE_CM);
+      if (adjacent) {
+        float envelope = 1.0 - smoothstep(0.0, SHEET_MARGIN_CM, gap);
+        float scatter = uTissue[T_VALVE].x * LEAFLET_DIFFUSE_FLOOR * envelope * strength;
+        sigma = sqrt(sigma * sigma + fill * scatter * scatter);
+      } else {
+        float gain = s.structure == S_AV ? strength : 1.0;
+        sigma *= gain * sqrt(fill);
+        specular *= gain * fill * membraneFaceGain(h * nb, RX_K_CM);
+      }
+    }
+  } else if (s.tissue == T_VALVE) {
     float nn = dot(s.n, nrm);
     float wm = s.membraneCm > 0.0
       ? coaptationWeight(s.membraneCm, 2.0 * e, nn, dot(s.n, dirH), dr, r * SECTOR / LINES)
@@ -371,7 +406,7 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     specular *= wm;
   }
   // and a cord by the fraction it fills (decision 227); center elevation plane scales incoherent scatter by sqrt(wc)
-  if (s.tissue == T_CHORDAE) {
+  if (s.tissue == T_CHORDAE && !(s.thinCm > 0.0)) {
     float wc = cordWeight(dot(s.n, nrm), e);
     sigma *= uElevK == 0.0 ? sqrt(wc) : wc;
     specular *= wc;

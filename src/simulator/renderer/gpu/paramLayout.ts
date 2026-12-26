@@ -16,6 +16,8 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
 import {
   attenuationFrequencyMHz,
+  ELEVATION_SIGMA_PER_HALF_WIDTH,
+  HARMONIC_ELEVATION_WIDTH_SCALE,
   contactCoupling,
   elementPhaseK,
   secNow,
@@ -68,6 +70,7 @@ const SCALARS = [
   'CONTACT',
   'ELEV_OFFSET',
   'ELEV_N',
+  'LENS_SIGMA_RATIO',
   'SCATTER_ELEVATION_SCALE',
   'FOCUS',
   'BLOOD_SHIFT',
@@ -445,6 +448,7 @@ export function packScene(
   set('CONTACT', beam.contact);
   set('ELEV_OFFSET', elevationOffsetCm);
   set('ELEV_N', spec.elevationSamples);
+  set('LENS_SIGMA_RATIO', ELEVATION_SIGMA_PER_HALF_WIDTH * (harm ? HARMONIC_ELEVATION_WIDTH_SCALE : 1));
   set('SCATTER_ELEVATION_SCALE', physics.scatterElevationScale ?? 1);
   set('FOCUS', spec.focusCm);
   set('BLOOD_SHIFT', bloodDrift(physics));
@@ -671,6 +675,7 @@ export function packScene(
   set('MVL_SADDLE', mv.saddle);
   set('MVL_LIFT', mv.lift);
   set('MVL_T', mv.thickness);
+  // The Hermite law, fitted leaflets and papillary branches are evaluated once per pose.
   set('MVL_OPEN', mv.open);
   set('MVL_SAM', mv.samBlend);
   set('MVL_REF', mv.reference ? 1 : 0);

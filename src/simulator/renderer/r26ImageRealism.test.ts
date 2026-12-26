@@ -56,10 +56,14 @@ function renderView(
   viewId: Parameters<typeof getViewTarget>[0],
   phase: number,
   grayMap: 'clinical' | 'vivid',
+  withoutChordae = false,
 ) {
   const c = loadCaseById(caseId);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
+  const heartPose = withoutChordae
+    ? { ...hp, valves: { ...hp.valves, chordae: new Float64Array(0) } }
+    : hp;
   const bm = beamFrameFromPose(
     poseFromControl(thorax, canonicalControl(getViewTarget(viewId)!, heart, thorax)),
     1,
@@ -68,7 +72,7 @@ function renderView(
   const spec = polarSpecFor(acq, 'high');
   const frame = allocPolarFrame(spec);
   new ProceduralSliceRenderer().render(
-    { heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) },
+    { heart, heartPose, thorax, physics: scenePhysicsFor(c, acq) },
     bm,
     spec,
     phase,
@@ -211,12 +215,14 @@ describe('R26 Group 1: 2D Image Realism & Liver Texture (#1, #2, #3a)', () => {
     const a4cP50 = percentile(a4cMyo, 0.5);
     assert.ok(a4cP50 >= 73 && a4cP50 <= 127, `normal A4C clinical myo p50=${a4cP50} outside CAMUS [73, 127]`);
 
-    // Central A2/P2 chordae tendineae: 19 segments, dense collagen reflectivity, sqrt(wc) on center plane only
+    // The same collagen scatters strongly broadside and weakly along the fibre.
     assert.equal(CHORD_SEGMENTS, 19);
     assert.equal(TISSUE_PROPS[Tissue.Chordae]!.reflect, 0.48);
     assert.equal(TISSUE_PROPS[Tissue.Chordae]!.specular, 0.72);
-    assert.match(GLSL_PASS_A_MAIN, /uElevK\s*==\s*0\.0\s*\?\s*sqrt\(wc\)\s*:\s*wc/);
-    assert.match(GLSL_PASS_A_SIDE_MAIN, /uElevK\s*==\s*0\.0\s*\?\s*sqrt\(wc\)\s*:\s*wc/);
+    for (const pass of [GLSL_PASS_A_MAIN, GLSL_PASS_A_SIDE_MAIN]) {
+      assert.match(pass, /cordOccupancy\(s\.sdf, h, ne, lens\)/);
+      assert.match(pass, /cordAngularGain\(nb, h, RX_K_CM\)/);
+    }
 
     const plaxChord: number[] = [];
     let plaxPap = 0;
@@ -230,15 +236,19 @@ describe('R26 Group 1: 2D Image Realism & Liver Texture (#1, #2, #3a)', () => {
     assert.equal(plaxPap, 0, 'PLAX ED must keep 0 papillary muscle hits');
 
     const a4cVivid = renderView('normal-excellent-window', 'a4c', 0.0, 'vivid');
+    const background = renderView('normal-excellent-window', 'a4c', 0.0, 'vivid', true);
     const a4cChord: number[] = [];
     let a4cPap = 0;
     for (let i = 0; i < a4cVivid.u8.length; i++) {
-      if (a4cVivid.frame.structure[i] === Structure.Chordae) a4cChord.push(a4cVivid.u8[i]!);
+      if (a4cVivid.frame.structure[i] === Structure.Chordae) a4cChord.push(a4cVivid.u8[i]! - background.u8[i]!);
       if (a4cVivid.frame.structure[i] === Structure.PapillaryMuscle) a4cPap++;
     }
     a4cChord.sort((a, b) => a - b);
     assert.ok(a4cChord.length >= 12, `expected >= 12 chordae hits in A4C ED, got ${a4cChord.length}`);
-    assert.ok(percentile(a4cChord, 0.5) >= 150, `A4C vivid chordae p50=${percentile(a4cChord, 0.5)} too dim`);
+    // The old bright median came from isolated through-plane crossings.
+    // Subtract the matched frame to exclude echoes of the nearby leaflet.
+    // PLAX remains the positive control. R119 checks connectivity after the PSF.
+    assert.ok(a4cChord.at(-1)! < 25, `A4C vivid chord contrast=${a4cChord.at(-1)}`);
     assert.equal(a4cPap, 0, 'A4C ED must keep 0 papillary muscle hits');
 
     // Concentric near-field transducer ringdown arcs & THI near-field clutter balance
