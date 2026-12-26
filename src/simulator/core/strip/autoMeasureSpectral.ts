@@ -1,4 +1,4 @@
-import { denseWaveRim, supportedWavePeak } from './denseWavePeak';
+import { supportedWavePeak } from './denseWavePeak';
 import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
 import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from '@/simulator/doppler/spectral/spectrum';
 import { CwSite, type CwOrigins } from './outflowQuality';
@@ -68,7 +68,7 @@ function wrapXPx(xPx: number, displayWidth: number): number {
 
 /**
  * Pure strip-signal detector for Mitral E wave, A wave (omitted automatically in AF when absent),
- * and E-wave deceleration time (TD E) from the rendered PW/CW spectral strip.
+ * and E-wave deceleration time (TD E) from the acquired PW/CW spectral strip.
  */
 export function autoMeasureMitralInflow(
   strip: Float32Array,
@@ -81,7 +81,7 @@ export function autoMeasureMitralInflow(
   spectral: SpectralSettings,
   phaseMarks: PhaseMarks,
   modality: ImagingModality,
-  display?: Float32Array | null,
+  _display?: Float32Array | null,
   origins: CwOrigins = [],
   selectedBeat?: number,
 ): AutoStripMeasureResult {
@@ -184,9 +184,9 @@ export function autoMeasureMitralInflow(
       modal,
     );
     const spc = Math.max(1e-6, traced.secondsPerColumn);
-    const vels = modal
-      ? denseWaveRim(strip, display, cStart, cEnd, spectral, spectral.invert ? -1 : 1, false, spc <= 0.007)
-      : traced.velocitiesMps;
+    // Use the same sub-bin PW modal rim as the manual trace. A dip in
+    // displayed STFT power can erase a small restrictive A-wave shoulder.
+    const vels = traced.velocitiesMps;
     if (vels.length < 6) continue;
 
     const postE = Math.max(1, Math.round(0.015 / spc));
@@ -202,9 +202,10 @@ export function autoMeasureMitralInflow(
     const eAbs = eIdx < 0 ? 0 : Math.abs(vels[eIdx]!);
     if (eIdx < 0 || eAbs < 0.25) continue;
     const eVel = vels[eIdx]!;
+    const towardProbe = (spectral.invert ? -eVel : eVel) >= 0;
+    if (modal && !towardProbe) continue;
     const eSign = eVel >= 0 ? 1 : -1;
-    if (modal && aorticRegurgitationInMitralGate(origins, cStart, cEnd, (spectral.invert ? -eVel : eVel) >= 0, eAbs,
-      traced.secondsPerColumn))
+    if (modal && aorticRegurgitationInMitralGate(origins, cStart, cEnd, towardProbe, eAbs, traced.secondsPerColumn))
       return { ok: false, target: 'mitral-inflow', reason: 'aortic-regurgitation', message: AR_CONTAMINATES_MITRAL };
     const eXPx = (colAt(eIdx) + 0.5) * traced.pixelsPerColumn;
     const ePeakPhase = stripPhase[colAt(eIdx)] ?? dStart;
@@ -339,18 +340,25 @@ export function autoMeasureMitralInflow(
     const aMinPhase = Math.max(aWinStart, ePeakPhase + 0.06);
     const aProminence = Math.max(0.015, 2 * bin);
     let valley = eAbs;
+    let narrowCrest = -1;
     const late = signedSm.map((v, i) => {
       if (i <= eIdx + aValleySkip) return 0;
       const raw = signedRaw[i]!;
-      // Evaluate prominence BEFORE updating `valley` on column `i` and require both the smoothed
-      // and raw samples to clear `valley + aProminence`, so a depressed single-column dip cannot
-      // trigger prominence on itself or on a flat plateau behind it.
-      const out =
-        hasExpectedA &&
-        stripPhase[colAt(i)]! >= aMinPhase &&
-        Math.min(v, raw) - valley >= aProminence - 1e-6
-          ? raw
-          : 0;
+      // Evaluate prominence before updating the valley. At slow sweep the
+      // median can clip a 20 ms crest. Keep the full prominence requirement
+      // on the measured tip and require both shoulders above half height,
+      // with two rising and two falling samples to exclude isolated spikes.
+      const candidate = hasExpectedA && stripPhase[colAt(i)]! >= aMinPhase && raw - valley >= aProminence - 1e-6;
+      if (
+        candidate && modal && spc > 0.007 && i >= eIdx + aGap && i + 2 < signedRaw.length &&
+        signedRaw[i - 2]! < signedRaw[i - 1]! && signedRaw[i - 1]! < raw &&
+        raw > signedRaw[i + 1]! && signedRaw[i + 1]! > signedRaw[i + 2]! &&
+        Math.min(signedRaw[i - 1]!, signedRaw[i + 1]!) >= (raw + valley) / 2 &&
+        (narrowCrest < 0 || raw > signedRaw[narrowCrest]!)
+      ) {
+        narrowCrest = i;
+      }
+      const out = candidate && v - valley >= aProminence - 1e-6 ? raw : 0;
       if (v > 0) {
         valley = Math.min(valley, v);
         // At slow sweep (25 mm/s, 8–12.5 ms/col), median3 spans 25–37 ms and can clip a genuine
@@ -392,7 +400,8 @@ export function autoMeasureMitralInflow(
         }
       }
     }
-    if (aIdx >= 0 && late[aIdx]! >= 0.2)
+    if (aIdx < 0) aIdx = narrowCrest;
+    if (aIdx >= 0 && signedRaw[aIdx]! >= 0.2)
       a = { xPx: (colAt(aIdx) + 0.5) * traced.pixelsPerColumn, velocityMps: vels[aIdx]! };
 
     return {

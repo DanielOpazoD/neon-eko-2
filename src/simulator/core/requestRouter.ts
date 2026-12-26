@@ -573,6 +573,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       chosen.phase >= pm.ejectionStart && chosen.phase <= pm.ejectionEnd + 0.05;
     const result = findLvotGateFromPolar(chosen.structure, chosen.spec, {
       systolicFrame: isSystolic,
+      gateLengthCm: ctx.input.spectral.gateLengthCm,
     });
     return { kind: 'autoLvotGate', result };
   }
@@ -723,6 +724,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     }
     const result = findDopplerTargetFromPolar(chosen.structure, chosen.spec, req.target, {
       systolicFrame: isSystolic,
+      gateLengthCm: ctx.input.spectral.gateLengthCm,
       mitralGateInterference: req.target === 'mitral-inflow' ? mitralGateInterference(chosen) : undefined,
       adjacentWalls: neighbours.map(f => f.structure),
     });

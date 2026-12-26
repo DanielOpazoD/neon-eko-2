@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
@@ -74,14 +75,16 @@ describe('R116 Wave 21 · mineral occupancy, propagation and aperture', () => {
     const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, 0.22));
     const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget('plax'), heart, thorax)));
-    function amplitude(fraction: number, extra: number, harmonics: boolean, split = false) {
+    const p = torsoToHeart(heart.frame, beam.origin);
+    function amplitude(fraction: number, extra: number, harmonics: boolean, split = false, partial = false) {
       const scene: Scene = {
         heart, heartPose, thorax, physics: scenePhysicsFor(c, { frequencyMHz: 2.5, harmonics }),
-        testHeartClassifier(_x, _y, _z, s) {
+        testHeartClassifier(x, y, z, s) {
           s.tissue = Tissue.Valve;
           s.structure = Structure.AorticValve;
           s.extraReflect = extra;
-          s.mineralFraction = fraction;
+          // A small deposit covers the central ray alone. A slab covers the entire aperture.
+          s.mineralFraction = partial && Math.hypot(x - p.x, y - p.y, z - p.z) > 0.2 ? 0 : fraction;
           return true;
         },
       };
@@ -92,7 +95,10 @@ describe('R116 Wave 21 · mineral occupancy, propagation and aperture', () => {
       assert.equal(amplitude(0, 1, thi), ref);
       assert.ok(Math.abs(lossDb(amplitude(1, 0, thi) / ref) - 12.5) < 1e-10);
       const cw = lossDb(amplitude(1, 0, thi, true) / ref);
-      assert.ok(cw > 7 && cw < 7.5, 'wide split-aperture CW retains partial access');
+      assert.ok(Math.abs(cw - 12.5) < 1e-10, 'no artificial transmission through a uniform slab');
+      const partial = amplitude(1, 0, thi, true, true) / ref;
+      assert.ok(Math.abs(partial ** 2 - (4 + 10 ** (-12.5 / 10)) / 5) < 1e-10,
+        'split-aperture power includes four clear paths and one attenuated path');
     }
   });
 

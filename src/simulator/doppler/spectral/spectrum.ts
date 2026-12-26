@@ -586,6 +586,12 @@ function calibratedDisplayPower(raw: number): number {
   return raw > 0 ? (1.25 * raw) / (1 + 0.25 * raw) : 0;
 }
 
+interface AcquiredSpectrum {
+  mode: 'pw' | 'cw';
+  /** Full-drive periodogram, independent of receiver noise and of the envelope. */
+  measured: Float32Array;
+}
+
 export function displaySpectrum(
   expected: ArrayLike<number>,
   s: SpectralSettings,
@@ -600,6 +606,8 @@ export function displaySpectrum(
   displayPowerScale = 1,
   diffusePower = 0,
   flowSpeckleLooks: 1 | 2 = 2,
+  acquisition?: AcquiredSpectrum,
+  signalPower = 1,
 ): void {
   const { vMin, vMax } = spectralRange(s);
   const span = vMax - vMin;
@@ -609,9 +617,19 @@ export function displaySpectrum(
   // ±20 cm/s TDI renders crisp ultrasound texture instead of 60 ms horizontal dashes.
   const speckleDurS = Math.min(0.032, estimateDurationS(s, frequencyMHz, activeFraction));
   const tCells = timeS / (SPECKLE_HOP_FRACTION * speckleDurS);
-  const noise = Math.pow(10, NOISE_DB / 10);
+  // Converter calibration compensates the split aperture's smaller
+  // collecting area (1.76 dB). It does not enter the quantitative path.
+  const displayScale = acquisition?.mode === 'cw' ? 1.5 * displayPowerScale : displayPowerScale;
+  const noise = Math.pow(10, (acquisition ? -41.5 : NOISE_DB) / 10);
+  // Long low-PRF PW Hann windows (25–32 ms, e.g. 4.2 kHz PA) inflate 1-look Exp(1) phase-vortex
+  // nulls into large black pinholes. Blend a modest duration-scaled expected floor into PW display
+  // only (keeping SpectralPacketStream.measure 1-look Hann ambiguity and quantitative `column`
+  // untouched) so vortices render as organic dark-sepia mottle rather than jet-black holes.
+  const pwPacketDurS = Math.min(0.032, estimateDurationS(s, frequencyMHz, 1));
+  const pwDurT = Math.max(0, Math.min(1, (pwPacketDurS - 0.022) / 0.008));
+  const pwVortexFloor = acquisition?.mode === 'pw' ? 0.16 * pwDurT * pwDurT * (3 - 2 * pwDurT) : 0;
   const dir = s.invert ? -clickDirection : clickDirection;
-  if (addFlowSpeckle) estimateSpeckleColumn(tCells, seed, 17, speckleFlow, flowSpeckleLooks);
+  if (addFlowSpeckle && !acquisition) estimateSpeckleColumn(tCells, seed, 17, speckleFlow, flowSpeckleLooks);
   estimateSpeckleColumn(tCells, seed, 29, speckleNoise, 1);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
@@ -638,25 +656,36 @@ export function displaySpectrum(
         taper *
         (0.42 + 0.58 * speckleNoise[b]!);
     }
-    const flow = calibratedDisplayPower((expected[b] ?? 0) * displayPowerScale);
+    // A measured look carries its own speckle. Limit leakage through
+    // stop-band and out-of-band cells, including the far edge of zoomed CW.
+    const useMeasured = addFlowSpeckle && acquisition;
+    const reference = expected[b] ?? 0;
+    const rawMeasured = useMeasured
+      ? Math.min(8 * reference, signalPower * acquisition.measured[b]!)
+      : reference;
+    const observed =
+      useMeasured && pwVortexFloor > 0
+        ? (1 - pwVortexFloor) * rawMeasured + pwVortexFloor * reference
+        : rawMeasured;
+    const flow = calibratedDisplayPower(observed * displayScale);
     let mirrorPower = 0;
     if (max > 0 && wfResp > 0 && span > 0) {
       const bMirror = Math.round(((vMax + v) / span) * SPECTRAL_BINS - 0.5);
       if (bMirror >= 0 && bMirror < SPECTRAL_BINS && bMirror !== b) {
-        const oppFlow = calibratedDisplayPower((expected[bMirror] ?? 0) * displayPowerScale);
+        const oppFlow = calibratedDisplayPower((expected[bMirror] ?? 0) * displayScale);
         if (oppFlow > 0) {
           mirrorPower =
             oppFlow *
             wfResp *
             MIRROR_ISOLATION_POWER *
-            (addFlowSpeckle ? speckleFlow[bMirror]! : 1);
+            (addFlowSpeckle && !acquisition ? speckleFlow[bMirror]! : 1);
         }
       }
     }
     // The local backscatter floor follows the wall filter. The electronic noise floor persists.
     const background = diffusePower > 0 ? diffusePower * wfResp : 0;
     const power =
-      flow * (addFlowSpeckle ? speckleFlow[b]! : 1) +
+      flow * (addFlowSpeckle && !acquisition ? speckleFlow[b]! : 1) +
       mirrorPower +
       (noise + background) * speckleNoise[b]! +
       clickLevel;
@@ -739,6 +768,7 @@ export function presentSpectralColumn(
   signalPower = 1,
   envelopeClick = click,
   flowSpeckleLooks: 1 | 2 = 2,
+  acquisition?: AcquiredSpectrum,
 ): void {
   // the column's brightest echo at full power: the envelope's knee scales the click as it scales the flow (below)
   let fullMax = 0;
@@ -764,8 +794,21 @@ export function presentSpectralColumn(
       displayPowerScale,
       diffusePower * signalPower,
       flowSpeckleLooks,
+      acquisition,
+      signalPower,
     );
   const { vMin, vMax } = spectralRange(s);
+  // A strong, narrow proximal return can dominate the entire CW line.
+  // Apply a soft receiver knee to each range-integrated bin before global
+  // normalization, retaining the weak outer jet above the receiver floor.
+  if (acquisition?.mode === 'cw') {
+    const knee = 2 * ENVELOPE_KNEE;
+    for (let b = 0; b < SPECTRAL_BINS; b++) {
+      const p = out[b]!;
+      out[b] = signalPower > 0 ? p / (1 + p / (knee * signalPower)) : 0;
+    }
+    fullMax /= 1 + fullMax / knee;
+  }
   // Normalise softly against an attenuation-aware knee (ENVELOPE_KNEE) without clipping the modal peak at 0 dB,
   // and keep the display gain out of the envelope buffer (the painter applies it to the strip on the screen) so neither
   // the ridge nor the noise ceiling shifts with it.

@@ -64,16 +64,13 @@ function lvotBandByColumn() {
 }
 
 describe('LVOT PW background haze', () => {
-  it('stays on through the beat: the sample volume is judged on the LVOT section, not on the label that flips under it', () => {
+  it('keeps the flow-free side black throughout the beat even as the LVOT moves past the gate', () => {
     const cols = lvotBandByColumn();
     const early = phaseMean(cols, 0.12, 0.22);
     const mid = phaseMean(cols, 0.3, 0.55);
     const late = phaseMean(cols, 0.7, 0.9);
-    // before: early systole and mid-diastole black (≈0), the +12 dB band only from mid-ejection to early diastole
-    assert.ok(early > 8 && late > 8, `haze present outside mid-ejection (early ${early.toFixed(1)}, late ${late.toFixed(1)})`);
-    // within 3 dB of the 42 dB display range (≈18/255)
-    assert.ok(Math.abs(early - late) < 18 && Math.abs(mid - late) < 18,
-      `no step in the haze (early ${early.toFixed(1)}, mid ${mid.toFixed(1)}, late ${late.toFixed(1)} /255)`);
+    assert.ok(Math.max(early, mid, late) < 3,
+      `flow-free background (early ${early.toFixed(1)}, mid ${mid.toFixed(1)}, late ${late.toFixed(1)} /255)`);
   });
 
   it('does not leak LVOT diffuse haze into MS A5C or HOCM A4C mitral PW gates from peripheral taps', () => {
@@ -156,7 +153,7 @@ describe('LVOT PW background haze', () => {
     }
   });
 
-  it('keeps HOCM pre-SAM proximal LVOT PW haze stable across blood phases in guided A5C and A3C', () => {
+  it('keeps HOCM pre-SAM proximal LVOT PW background black across blood phases in guided A5C and A3C', () => {
     for (const viewId of ['a5c', 'a3c'] as const) {
       const c = loadCaseById('hocm-sam');
       const inp: SimInput = {
@@ -196,12 +193,8 @@ describe('LVOT PW background haze', () => {
         const mid = phaseMean(cols, 0.3, 0.55);
         const late = phaseMean(cols, 0.7, 0.9);
         assert.ok(
-          early > 8 && mid > 8 && late > 8,
-          `hocm-sam ${viewId} pre-SAM LVOT haze must stay present across the beat (early=${early.toFixed(1)}, mid=${mid.toFixed(1)}, late=${late.toFixed(1)})`,
-        );
-        assert.ok(
-          Math.abs(early - late) < 18 && Math.abs(mid - late) < 18,
-          `hocm-sam ${viewId} pre-SAM LVOT haze must have no mid-beat step (early=${early.toFixed(1)}, mid=${mid.toFixed(1)}, late=${late.toFixed(1)})`,
+          Math.max(early, mid, late) < 3,
+          `hocm-sam ${viewId} pre-SAM LVOT background must stay black across the beat (early=${early.toFixed(1)}, mid=${mid.toFixed(1)}, late=${late.toFixed(1)})`,
         );
       } finally {
         core.dispose();
@@ -247,7 +240,7 @@ describe('LVOT PW background haze', () => {
       msCore.dispose();
     }
 
-    // 1-click LVOT PW haze remains stable across representative cases (no mid-beat step from moving pose)
+    // 1-click LVOT PW background remains black across representative cases (no mid-beat step from moving pose)
     for (const caseId of [
       'mitral-stenosis-severe',
       'mvp-primary-mr',
@@ -290,8 +283,8 @@ describe('LVOT PW background haze', () => {
         const mid = phaseMean(cols, 0.3, 0.55);
         const late = phaseMean(cols, 0.7, 0.9);
         assert.ok(
-          early > 8 && mid > 8 && late > 8 && Math.abs(early - late) < 18 && Math.abs(mid - late) < 18,
-          `${caseId} 1-click LVOT PW haze must stay stable (early=${early.toFixed(1)}, mid=${mid.toFixed(1)}, late=${late.toFixed(1)})`,
+          Math.max(early, mid, late) < 3,
+          `${caseId} 1-click LVOT PW background must stay black (early=${early.toFixed(1)}, mid=${mid.toFixed(1)}, late=${late.toFixed(1)})`,
         );
       } finally {
         core.dispose();

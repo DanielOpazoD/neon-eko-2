@@ -1,6 +1,8 @@
 import { dopplerVelocityFromShiftHz } from '@/clinical/formulas';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { hash3 } from '@/core/random';
+import { smoothstep } from '@/core/vec3';
+import { FAST_JET_SHEAR } from '../flow-primitives/jetProfiles';
 import { APERTURE_MM } from '@/simulator/probe/transducer';
 import {
   clutterFilterPowerResponse,
@@ -273,8 +275,8 @@ export function synthesizeIq(
 const PACKET = SPECTRAL_BINS;
 /**
  * Maximum slow-time STFT window duration (s) and pulse count for pulsed Doppler.
- * Capping active slow-time pulses at 128 (~12–25 ms at PW PRFs) and zero-padding into the 256-bin
- * FFT delivers 2× vertical spectral sharpness without blurring rapid accelerations or adding I/Q cost.
+ * PW captures at most 128 pulses. Padding the FFT to 256 points interpolates
+ * the display grid. Only the active dwell determines frequency resolution.
  */
 const MAX_SLOW_TIME_WINDOW_S = 0.032;
 /**
@@ -289,22 +291,22 @@ const MAX_ACTIVE_PULSES = SPECTRAL_PACKET_PULSES;
 const CW_MAX_ACTIVE_SAMPLES = 256;
 const MIN_ACTIVE_PULSES = 32;
 const REALIZATIONS = 8;
-const CW_REALIZATIONS = 8;
-// Exact 8x8 Walsh-Hadamard signs H_8(r, e) = (-1)^popcount(r & e). Assigning each adjacent tone
-// a distinct Hadamard row cancels cross-tone coherent interference to exact zero across the 8
-// FFT realizations, eliminating both cross-column barcode striping and frozen velocity notches.
-const HADAMARD_8_NEG = new Uint8Array(64);
-for (let r = 0; r < 8; r++) {
-  for (let e = 0; e < 8; e++) {
-    let x = r & e;
-    let p = 0;
-    while (x) {
-      p ^= x & 1;
-      x >>= 1;
-    }
-    HADAMARD_8_NEG[r * 8 + e] = p;
-  }
+
+// Keep tissue Doppler's original eight Walsh sums and Float32 rounding order.
+// Entry (row, column) of H₈ is negative for odd parity of their three shared bits.
+function negativeWalshSign(row: number, column: number): boolean {
+  const x = row & column;
+  return ((x ^ (x >> 1) ^ (x >> 2)) & 1) !== 0;
 }
+
+export function activeSamplesFor(fsHz: number, mode: 'cw' | 'pw' | 'tdi'): number {
+  const tissue = mode === 'tdi';
+  const limit = mode === 'cw' ? CW_MAX_ACTIVE_SAMPLES : MAX_ACTIVE_PULSES;
+  const duration = tissue ? TDI_MAX_SLOW_TIME_WINDOW_S : MAX_SLOW_TIME_WINDOW_S;
+  return Math.max(tissue ? TDI_MIN_ACTIVE_PULSES : MIN_ACTIVE_PULSES,
+    Math.min(limit, Math.round(fsHz * duration)));
+}
+
 // 7-point midpoint quadrature of |N(0,1)|: Phi^-1((1 + (k+0.5)/7)/2).
 // Eliminates discrete micro-striations while preserving exact modal peak location.
 const HALF_NORMAL_QUANTILES = [
@@ -316,63 +318,16 @@ const TDI_SYMM_QUANTILES = [0, -0.34, 0.34, -0.74, 0.74, -1.26, 1.26] as const;
 const MICROSCATTERERS = HALF_NORMAL_QUANTILES.length;
 const re = new Float64Array(PACKET),
   im = new Float64Array(PACKET);
-const cwReBySize = new Map<number, Float64Array>();
-const cwImBySize = new Map<number, Float64Array>();
-function cwBuffersFor(fftSize: number): { re: Float64Array; im: Float64Array } {
-  let r = cwReBySize.get(fftSize);
-  let i = cwImBySize.get(fftSize);
-  if (!r || !i) {
-    r = new Float64Array(fftSize);
-    i = new Float64Array(fftSize);
-    cwReBySize.set(fftSize, r);
-    cwImBySize.set(fftSize, i);
-  }
-  return { re: r, im: i };
-}
-const CW_STRATA = 256;
-// Potential-core (k=0) plus 12-point uniform velocity-deficit quadrature for the turbulent shear
-// and entrainment layer of a CW jet inside a wider ultrasound beam. In a turbulent free jet sampled
-// across a continuous-wave beam, the narrow vena contracta potential core (u = 1) occupies a modest
-// cross-sectional fraction while the expanding radial shear and downstream entrainment zone
-// (u = v / Vc < 1) contributes monotonically greater beam-weighted scatterer volume toward lower
-// velocities (dA/dv ~ u^(alpha-1), alpha < 1). Energy is strictly conserved across all sub-scatterers.
-const CW_SHEAR_SUB_COUNT = 12;
-const CW_SHEAR_FRACS: readonly number[] = Array.from(
-  { length: CW_SHEAR_SUB_COUNT },
-  (_, i) => (i + 0.5) / CW_SHEAR_SUB_COUNT,
-);
-const CW_SHEAR_WEIGHTS: readonly number[] = (() => {
-  const raw = CW_SHEAR_FRACS.map((s) => 0.14 + 1.56 * Math.pow(s, 1.4));
-  const sum = raw.reduce((acc, w) => acc + w, 0);
-  return raw.map((w) => w / sum);
-})();
 // Potential-core share tapers smoothly from mildly disturbed flow (disp ~ 0.04) down to heavy
 // post-stenotic / regurgitant turbulence (disp >= 0.42), keeping the outer peak rim crisp and
 // auto-traceable while routing ~76% of turbulent backscatter into the physical shear-entrainment fill.
 function cwCorePowerShare(dispersion: number): number {
-  const u = Math.min(1, Math.max(0, (dispersion - 0.04) / 0.38));
-  const s = u * u * (3 - 2 * u);
-  return 0.4 - 0.16 * s; // 0.40 (mild) -> 0.24 (heavy turbulence)
+  return 1 - 0.6 * smoothstep(0.04, 0.16, dispersion) - 0.16 * smoothstep(0.04, 0.42, dispersion);
 }
-const cwStrataW = new Float64Array(CW_STRATA);
-const cwStrataV = new Float64Array(CW_STRATA);
-const cwStrataDisp = new Float64Array(CW_STRATA);
-const cwStrataVPerp = new Float64Array(CW_STRATA);
-const cwStrataDepth = new Float64Array(CW_STRATA);
-const cwStrataFocus = new Float64Array(CW_STRATA);
-const cwMergedPool: VelocitySample[] = Array.from({ length: CW_STRATA }, () => ({
-  v: 0,
-  weight: 0,
-  dispersion: 0,
-  vPerp: 0,
-  depthCm: 8,
-  focusCm: 9,
-  gateLengthCm: null,
-}));
 const tonePool: IqTone[] = [];
 const hannCache = new Map<number, { win: Float64Array; power: number }>();
 const blackmanCache = new Map<number, { win: Float64Array; power: number }>();
-function hannWindowFor(len: number): { win: Float64Array; power: number } {
+export function hannWindowFor(len: number): { win: Float64Array; power: number } {
   let entry = hannCache.get(len);
   if (!entry) {
     const win = Float64Array.from(
@@ -428,13 +383,7 @@ export function accumulatePulsedSpectrum(
     s.gateLengthCm,
     Boolean(s.hprf),
   );
-  const activePulses = Math.max(
-    isTdi ? TDI_MIN_ACTIVE_PULSES : MIN_ACTIVE_PULSES,
-    Math.min(
-      MAX_ACTIVE_PULSES,
-      Math.round(prfHz * (isTdi ? TDI_MAX_SLOW_TIME_WINDOW_S : MAX_SLOW_TIME_WINDOW_S)),
-    ),
-  );
+  const activePulses = activeSamplesFor(prfHz, isTdi ? 'tdi' : 'pw');
   const activeDurationS = activePulses / prfHz;
   const { win, power: activeWinPower } = isTdi
     ? blackmanWindowFor(activePulses)
@@ -447,11 +396,12 @@ export function accumulatePulsedSpectrum(
   const { vMin, vMax } = spectralRange(effectiveSettings),
     span = vMax - vMin;
   out.fill(0);
-  // Keep expected-spectrum synthesis steady across columns (`packetSeed = seed`, `t0 = 0`) so
-  // inter-tone coherent phase beating never introduces 1–2 px vertical barcode striping on top of
-  // `displaySpectrum`'s correlated 2D STFT Welch Gamma speckle (`estimateSpeckleColumn`).
+  // PW Walsh averaging is a sum of powers of eight orthogonal tone groups
+  // (Parseval). Synthesize each tone once in its own group instead of eight
+  // times with reversed signs. This is the expectation, not a measurement.
   const packetSeed = seed | 0;
   for (let ensemble = 0; ensemble < REALIZATIONS; ensemble++) {
+    let ordinal = 0;
     let toneCount = 0;
     for (let j = 0; j < samples.length; j++) {
       const p = samples[j]!;
@@ -476,6 +426,7 @@ export function accumulatePulsedSpectrum(
       const subPower = ((1 - peripheralShare) * p.weight) / MICROSCATTERERS;
       const count = MICROSCATTERERS + (peripheralShare > 0 ? 1 : 0);
       for (let k = 0; k < count; k++) {
+        if (!isTdi && ordinal++ % REALIZATIONS !== ensemble) continue;
         const peripheral = k === MICROSCATTERERS;
         // Half-normal deceleration, capped at zero; aperture rays span D/F uniformly.
         const speedDeficit = peripheral
@@ -507,9 +458,7 @@ export function accumulatePulsedSpectrum(
         slot.velocityMps = v;
         slot.power = peripheral ? peripheralShare * p.weight : subPower;
         const basePhase = 2 * Math.PI * hash3(j, k, 211, packetSeed);
-        slot.phaseRad = HADAMARD_8_NEG[(toneCount & 7) * 8 + ensemble]
-          ? basePhase + Math.PI
-          : basePhase;
+        slot.phaseRad = isTdi && negativeWalshSign(toneCount, ensemble) ? basePhase + Math.PI : basePhase;
         slot.transitTimeS = tau;
         slot.transitCenterFrac = 0.25 + 0.5 * hash3(j, k, 307, packetSeed);
         slot.accelMps2 = baseAccel * accelScale;
@@ -536,7 +485,7 @@ export function accumulatePulsedSpectrum(
     }
     complexFft(re, im);
     const f0Hz = frequencyMHz * 1e6;
-    const normDenom = activePulses * activeWinPower * REALIZATIONS;
+    const normDenom = activePulses * activeWinPower * (isTdi ? REALIZATIONS : 1);
     for (let k = 0; k < PACKET; k++) {
       const signed = k < PACKET / 2 ? k : k - PACKET;
       // Exact ASE frequency-to-velocity calibration: fd = (signed / N) * PRF -> v = fd * c / (2 * f0).
@@ -576,202 +525,72 @@ export function continuousWavePacketTiming(
 }
 
 /**
- * Continuous-wave baseband I/Q -> Hann window -> complex FFT -> per-bin clutter filter -> display bins.
- * Shares the same coherent I/Q synthesis, transit-time envelope, aperture broadening, and smooth
- * high-pass clutter filter response as `accumulatePulsedSpectrum`, while sampling baseband I/Q fast
- * enough to prevent aliasing and discarding out-of-range velocity bins instead of wrapping them.
+ * Expected CW periodogram, in integrated power per displayed velocity bin.
+ * The cross terms of independent scatterers vanish in expectation. Integrate
+ * the projected cores and the unresolved shear layer directly instead of
+ * freezing an eight-realization Monte Carlo draw (and its chance nulls) into
+ * the envelope. The single-look complex measurement is made separately.
+ *
+ * The receiver downconverts the displayed band before decimation. A source
+ * outside it contributes only the part of its distribution inside the band.
+ * The active Hann main lobe has RMS width fs/(sqrt(3)·Nactive), irrespective
+ * of interpolated FFT length. Approximate that lobe and transit by a Gaussian.
  */
 export function accumulateContinuousWaveSpectrum(
   samples: readonly VelocitySample[],
   s: SpectralSettings,
   frequencyMHz: number,
-  seed: number,
-  timeS: number,
+  _seed: number,
+  _timeS: number,
   out: Float32Array,
   focusCm = 9,
 ): void {
   out.fill(0);
-  const { vMin, vMax } = spectralRange(s);
-  const span = vMax - vMin;
-  if (!(span > 0) || samples.length === 0) return;
-
-  let maxSampleAbs = 0;
-  let totalWeight = 0;
-  for (let j = 0; j < samples.length; j++) {
-    const p = samples[j]!;
+  const { vMax, vMin } = spectralRange(s);
+  const dv = (vMax - vMin) / PACKET;
+  if (!(dv > 0)) return;
+  const { fsHz } = continuousWavePacketTiming(s.scaleMps, frequencyMHz, PACKET);
+  const n = activeSamplesFor(fsHz, 'cw');
+  const resolution = (2 * s.scaleMps) / (Math.sqrt(3) * n);
+  const polarity = s.invert ? -1 : 1;
+  for (const p of samples) {
     if (!(p.weight > 0)) continue;
-    totalWeight += p.weight;
-    const depth = p.depthCm ?? 8;
-    const apHalf = p.vPerp && depth > 0 ? (0.5 * Math.abs(p.vPerp) * (APERTURE_MM / 10)) / depth : 0;
-    const reach = Math.abs(p.v) + apHalf;
-    if (reach > maxSampleAbs) maxSampleAbs = reach;
-  }
-  if (!(totalWeight > 0)) return;
-
-  const dispMaxAbs = Math.max(Math.abs(vMin), Math.abs(vMax));
-  const vNyq = Math.max(0.1, dispMaxAbs * 1.05, maxSampleAbs * 1.15);
-  // Keep FFT velocity bin spacing <= display bin width even when fast jets exceed a zoomed CW scale.
-  const targetBins = Math.ceil((2 * vNyq * SPECTRAL_BINS) / Math.max(1e-3, span));
-  let fftSize = 256;
-  while (fftSize < targetBins && fftSize < 1024) fftSize <<= 1;
-
-  const { fsHz } = continuousWavePacketTiming(vNyq, frequencyMHz, fftSize);
-  const activeSamples = Math.max(
-    MIN_ACTIVE_PULSES,
-    Math.min(fftSize, CW_MAX_ACTIVE_SAMPLES, Math.round(fsHz * MAX_SLOW_TIME_WINDOW_S)),
-  );
-  const activeDurationS = activeSamples / fsHz;
-  const { win, power: activeWinPower } = hannWindowFor(activeSamples);
-  const { re: cwRe, im: cwIm } = cwBuffersFor(fftSize);
-  const activeRe = activeSamples === fftSize ? cwRe : cwRe.subarray(0, activeSamples);
-  const activeIm = activeSamples === fftSize ? cwIm : cwIm.subarray(0, activeSamples);
-
-  // Along a 16 cm CW beam, adjacent spatial stations share near-identical velocities; merge large
-  // spatial lists into fine velocity strata (exact incoherent power sum) to keep hot-path < 2 ms.
-  let source: readonly VelocitySample[] = samples;
-  let sourceCount = samples.length;
-  if (samples.length > CW_STRATA) {
-    cwStrataW.fill(0);
-    cwStrataV.fill(0);
-    cwStrataDisp.fill(0);
-    cwStrataVPerp.fill(0);
-    cwStrataDepth.fill(0);
-    cwStrataFocus.fill(0);
-    const invTwoNyq = 1 / (2 * vNyq);
-    for (let j = 0; j < samples.length; j++) {
-      const p = samples[j]!;
-      const w = p.weight;
-      if (!(w > 0)) continue;
-      const idx = Math.max(
-        0,
-        Math.min(CW_STRATA - 1, Math.floor(((p.v + vNyq) * invTwoNyq) * CW_STRATA)),
-      );
-      cwStrataW[idx] = cwStrataW[idx]! + w;
-      cwStrataV[idx] = cwStrataV[idx]! + w * p.v;
-      cwStrataDisp[idx] = cwStrataDisp[idx]! + w * p.dispersion;
-      cwStrataVPerp[idx] = cwStrataVPerp[idx]! + w * (p.vPerp ?? 0);
-      cwStrataDepth[idx] = cwStrataDepth[idx]! + w * (p.depthCm ?? 8);
-      cwStrataFocus[idx] = cwStrataFocus[idx]! + w * (p.focusCm ?? focusCm);
+    const speed = Math.abs(p.v);
+    const perp = Math.abs(p.vPerp ?? 0);
+    const depth = Math.max(0.5, p.depthCm ?? 8);
+    const tau = scattererTransitTimeS(p.v, perp, depth, p.focusCm ?? focusCm, null);
+    const transit = SPEED_OF_SOUND_MPS / (4 * Math.PI * frequencyMHz * 1e6 * tau);
+    const aperture = perp * (APERTURE_MM / 10) / (Math.sqrt(12) * depth);
+    const shear = perp * FAST_JET_SHEAR.growth * p.dispersion;
+    const sigma = Math.sqrt(resolution ** 2 + transit ** 2 + aperture ** 2 + shear ** 2);
+    if (speed + 4 * sigma < 0.8 * s.wallFilterMps) continue;
+    const centre = (vMax - polarity * p.v) / dv - 0.5;
+    const width = sigma / dv;
+    const deficit = Math.min(0.88, 1.35 * p.dispersion) * speed / dv;
+    const core = 1 - (1 - cwCorePowerShare(p.dispersion)) * smoothstep(0, 1, deficit);
+    const lo = Math.max(0, Math.ceil(centre - 4 * width));
+    const hi = Math.min(PACKET - 1, Math.floor(centre + 4 * width));
+    const peak = (p.weight * core) / (Math.sqrt(2 * Math.PI) * width);
+    for (let b = lo; b <= hi; b++) {
+      out[b] = out[b]! + peak * Math.exp(-0.5 * ((b - centre) / width) ** 2);
     }
-    sourceCount = 0;
-    for (let i = 0; i < CW_STRATA; i++) {
-      const w = cwStrataW[i]!;
-      if (!(w > 0)) continue;
-      const invW = 1 / w;
-      const dst = cwMergedPool[sourceCount++]!;
-      dst.weight = w;
-      dst.v = cwStrataV[i]! * invW;
-      dst.dispersion = cwStrataDisp[i]! * invW;
-      dst.vPerp = cwStrataVPerp[i]! * invW;
-      dst.depthCm = cwStrataDepth[i]! * invW;
-      dst.focusCm = cwStrataFocus[i]! * invW;
-      dst.gateLengthCm = null;
-    }
-    source = cwMergedPool;
-  }
-
-  // Steady expected-spectrum seed & packet origin prevent inter-column coherent phase-beating
-  // stripes, letting `displaySpectrum` provide clean 2D-correlated commercial STFT speckle.
-  const packetSeed = (seed ^ 0x517cc1b7) | 0;
-  const f0Hz = frequencyMHz * 1e6;
-  const normDenom = activeSamples * activeWinPower * CW_REALIZATIONS;
-
-  for (let ensemble = 0; ensemble < CW_REALIZATIONS; ensemble++) {
-    let toneCount = 0;
-    for (let j = 0; j < sourceCount; j++) {
-      const p = source[j]!;
-      if (!(p.weight > 0)) continue;
-      const depth = p.depthCm ?? 8;
-      const aperture =
-        p.vPerp && depth > 0 ? (Math.abs(p.vPerp) * (APERTURE_MM / 10)) / depth : 0;
-      const tau = scattererTransitTimeS(p.v, p.vPerp ?? 0, depth, p.focusCm ?? focusCm, null);
-      const absV = Math.abs(p.v);
-      const signV = Math.sign(p.v);
-      // Laminar blood strata (dispersion < 0.04) stay narrow within one FFT bin; synthesizing a
-      // single scatterer per stratum eliminates unphysical multi-tone self-interference across
-      // identical frequencies while turbulent strata expand across the potential-core + shear law.
-      const nSub = p.dispersion < 0.04 ? 1 : 1 + CW_SHEAR_SUB_COUNT;
-      const coreShare = nSub === 1 ? 1 : cwCorePowerShare(p.dispersion);
-      const shearTotal = 1 - coreShare;
-      // Maximum fractional velocity deficit stays inside (0, 0.88] so lower-velocity entrainment
-      // populates the physical passband rather than collapsing onto zero inside the wall filter.
-      const maxDeficitFrac = Math.min(0.88, 1.35 * p.dispersion);
-      for (let k = 0; k < nSub; k++) {
-        const deficitFrac = k === 0 ? 0 : maxDeficitFrac * CW_SHEAR_FRACS[k - 1]!;
-        const turbulent = absV * deficitFrac;
-        const geometric = aperture * (hash3(j, k, ensemble + 103, packetSeed) - 0.5);
-        const v = p.v - signV * turbulent + geometric;
-        const kPower =
-          nSub === 1
-            ? p.weight
-            : p.weight * (k === 0 ? coreShare : shearTotal * CW_SHEAR_WEIGHTS[k - 1]!);
-        let slot = tonePool[toneCount];
-        if (!slot) {
-          slot = {
-            velocityMps: 0,
-            power: 0,
-            phaseRad: 0,
-            transitTimeS: undefined,
-            transitCenterFrac: 0.5,
-            accelMps2: 0,
-          };
-          tonePool[toneCount] = slot;
-        }
-        slot.velocityMps = v;
-        slot.power = kPower;
-        slot.phaseRad = 2 * Math.PI * hash3(j, k, ensemble + 211, packetSeed);
-        slot.transitTimeS = tau;
-        slot.transitCenterFrac = 0.25 + 0.5 * hash3(j, k, ensemble + 307, packetSeed);
-        slot.accelMps2 = 0;
-        toneCount++;
-      }
-    }
-    synthesizeIqRange(
-      tonePool,
-      toneCount,
-      frequencyMHz,
-      fsHz,
-      -activeDurationS / 2,
-      activeRe,
-      activeIm,
-    );
-    for (let i = 0; i < activeSamples; i++) {
-      cwRe[i] = cwRe[i]! * win[i]!;
-      cwIm[i] = cwIm[i]! * win[i]!;
-    }
-    if (activeSamples < fftSize) {
-      cwRe.fill(0, activeSamples);
-      cwIm.fill(0, activeSamples);
-    }
-    complexFft(cwRe, cwIm);
-    for (let k = 0; k < fftSize; k++) {
-      const signed = k < fftSize / 2 ? k : k - fftSize;
-      const fdHz = (signed / fftSize) * fsHz;
-      const sampledVelocity = dopplerVelocityFromShiftHz(fdHz, f0Hz, 1, SPEED_OF_SOUND_MPS);
-      const wfGain = clutterFilterPowerResponse(sampledVelocity, s.wallFilterMps);
-      if (wfGain <= 0) continue;
-      const v = s.invert ? -sampledVelocity : sampledVelocity;
-      const b = ((vMax - v) / span) * SPECTRAL_BINS - 0.5;
-      if (b <= -1 || b >= SPECTRAL_BINS) continue;
-      const floor = Math.floor(b);
-      const frac = b - floor;
-      const power = ((cwRe[k]! ** 2 + cwIm[k]! ** 2) * wfGain) / normDenom;
-      if (floor >= 0 && floor < SPECTRAL_BINS) {
-        out[floor] = out[floor]! + power * (1 - frac);
-      }
-      const b1 = floor + 1;
-      if (b1 >= 0 && b1 < SPECTRAL_BINS) {
-        out[b1] = out[b1]! + power * frac;
-      }
+    if (core === 1) continue;
+    // Radial shear layers occupy increasing volume toward slower velocities.
+    // Integrate the normalized density 0.25 + 1.5 x over each intersected
+    // velocity cell. This avoids a comb of subtones in a wide turbulent jet.
+    const dir = polarity * Math.sign(p.v);
+    const end = centre + dir * deficit;
+    const first = Math.max(0, Math.round(Math.min(centre, end)));
+    const last = Math.min(PACKET - 1, Math.round(Math.max(centre, end)));
+    const power = p.weight * (1 - core);
+    for (let b = first; b <= last; b++) {
+      const x = dir * (b - centre);
+      const l = Math.max(0, (x - 0.5) / deficit);
+      const h = Math.min(1, (x + 0.5) / deficit);
+      out[b] = out[b]! + power * (h - l) * (0.25 + 0.75 * (l + h));
     }
   }
-  // Enforce exact stop-band floor on display bins after linear FFT-to-display resampling so
-  // passband edge splatting cannot bleed residual 1e-11 power into |v| < 0.8 * wallFilterMps.
-  if (s.wallFilterMps > 0) {
-    const stopCut = 0.8 * s.wallFilterMps;
-    for (let b = 0; b < SPECTRAL_BINS; b++) {
-      const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-      if (Math.abs(vBin) < stopCut) out[b] = 0;
-    }
+  for (let b = 0; b < PACKET; b++) {
+    out[b] = out[b]! * clutterFilterPowerResponse(vMax - (b + 0.5) * dv, s.wallFilterMps);
   }
 }
