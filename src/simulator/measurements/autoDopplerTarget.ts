@@ -222,6 +222,7 @@ export function findDopplerTargetFromPolar(
   target: DopplerTargetId,
   opts?: {
     systolicFrame?: boolean;
+    gateLengthCm?: number;
     mitralGateInterference?: (x: number, y: number) => number;
     adjacentWalls?: Uint8Array[];
     /** Return the observed TV insertion itself when tracking a cine. */
@@ -239,7 +240,10 @@ export function findDopplerTargetFromPolar(
   }
 
   if (target === 'lvot' || target === 'av-cw') {
-    const res = findLvotGateFromPolar(structure, spec, opts);
+    const res = findLvotGateFromPolar(structure, spec, {
+      systolicFrame: opts?.systolicFrame,
+      gateLengthCm: target === 'lvot' ? opts?.gateLengthCm : undefined,
+    });
     if (!res.ok) {
       return {
         ok: false,

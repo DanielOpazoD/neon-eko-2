@@ -1,6 +1,8 @@
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import {
   beamHalfWidthCm,
+  FOCUS_HALF_APERTURE_MM,
+  FOCUS_WAIST_LATERAL_MM,
   focusingGain,
   sliceHalfWidthCm,
 } from '@/simulator/renderer/acoustic/acoustics';
@@ -45,6 +47,56 @@ export function sampleVolumeWeight(
       ? Math.exp(-2 * (drCm / (0.6 * gateLengthCm)) ** 2)
       : 1;
   return focal * focal * transverse * axial;
+}
+
+/** PW cell volume relative to a 4 mm reference gate at the two focal waists.
+ * The Jacobian belongs to the integral, independently of the pressure sensitivity.
+ * A change in the number of quadrature points must not change receiver gain.
+ */
+export function pulsedCellVolume(
+  depth: number, focus: number, gate: number, lateralSpan: number, elevationSpan: number,
+): number {
+  return (gate / 0.4) * (lateralSpan / 1.15) * (elevationSpan / 1.05) *
+    (beamHalfWidthCm(depth, focus) / 0.2) * (sliceHalfWidthCm(depth) / 0.2);
+}
+
+/** Centroids of the two halves of the phased array, in cm. */
+const HALF_SPACING_CM = FOCUS_HALF_APERTURE_MM / 20;
+
+/** Power sensitivity of the two subapertures steered to a common focus.
+ * At defocus their individual lateral axes separate by 2d. Each half
+ * aperture has twice the diffraction waist. Elevation uses the common lens.
+ */
+export function cwOverlapWidthSq(depth: number, focus: number): number {
+  const d = HALF_SPACING_CM * (1 - depth / Math.max(1, focus));
+  const waist = FOCUS_WAIST_LATERAL_MM / 5;
+  return waist * waist + d * d;
+}
+
+export function cwOverlapWeight(depth: number, focus: number, u: number, v: number): number {
+  const d = HALF_SPACING_CM * (1 - depth / Math.max(1, focus));
+  const w2 = cwOverlapWidthSq(depth, focus);
+  const tx = (u - d) ** 2 / w2;
+  const rx = (u + d) ** 2 / w2;
+  const elevation = v / sliceHalfWidthCm(depth);
+  // The growing axial station area cancels the lateral and elevational
+  // focusing loss for a uniform blood pool. The two beam centres still
+  // separate away from focus, reducing the shared insonified volume.
+  return Math.exp(-tx - rx - 2 * elevation * elevation);
+}
+
+/** Equivalent axial velocity, v·(uTx + uRx)/2. Multiplication by 2 f₀/c
+ * in the baseband estimator then gives the bistatic Doppler shift.
+ */
+export function cwProjectedVelocity(
+  depth: number, u: number, v: number, axial: number, lateral: number, elevation: number,
+): number {
+  const z2 = depth * depth + v * v;
+  const common = depth * axial + v * elevation;
+  const tx = u + HALF_SPACING_CM;
+  const rx = u - HALF_SPACING_CM;
+  return 0.5 * ((common + tx * lateral) / Math.sqrt(z2 + tx * tx) +
+    (common + rx * lateral) / Math.sqrt(z2 + rx * rx));
 }
 
 /**

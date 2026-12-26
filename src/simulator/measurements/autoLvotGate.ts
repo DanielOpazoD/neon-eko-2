@@ -13,6 +13,8 @@ const MIN_LVOT_AREA_CM2 = 0.35;
 const MIN_BEAM_ALIGNMENT = 0.68;
 /** ASE 2019 target distance proximal to the aortic annulus inside the LVOT on a mid-systolic frame (cm). */
 const TARGET_DIST_SYSTOLE_CM = 0.50;
+/** Start of subvalvular convergence in the outflow model (cm proximal to the annulus). */
+const CONVERGENCE_CM = 0.35;
 /** Extra apical offset when only a diastolic frame is available (~0.6 cm annular descent to mid-systole). */
 const DIASTOLIC_DESCENT_COMP_CM = 0.60;
 const MIN_DIST_PROXIMAL_CM = 0.25;
@@ -56,7 +58,7 @@ export type AutoLvotGateResult = AutoLvotGateSuccess | AutoLvotGateFailure;
 export function findLvotGateFromPolar(
   structure: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'sectorRad' | 'depthCm'>,
-  opts?: { systolicFrame?: boolean },
+  opts?: { systolicFrame?: boolean; gateLengthCm?: number },
 ): AutoLvotGateResult {
   const { lines, samples, sectorRad, depthCm } = spec;
   const total = lines * samples;
@@ -301,7 +303,9 @@ export function findLvotGateFromPolar(
     };
   }
 
-  // 4. Select the mid-lumen LVOT point ~0.50 cm proximal to the systolic aortic valve interface.
+  // 4. Keep the distal edge of the PW gate upstream of the converging flow.
+  //    Reserve half a radial sample for polar quantization. A CW cursor has no
+  //    gate and retains the original 0.5 cm landmark for steering through the valve.
   //    When only a diastolic frame is available, compensate apically so systolic annular descent keeps
   //    the fixed PW gate squarely inside the LVOT during ejection instead of crossing into the aortic root.
   const tx = -ufy;
@@ -320,9 +324,15 @@ export function findLvotGateFromPolar(
   const valveAnchorProj = Math.min(avProj, maxLvotProj + 0.08);
   const lvotLenCm = Math.max(0.25, valveAnchorProj - minLvotProj);
   const systolicFrame = opts?.systolicFrame ?? true;
+  // Project the gate onto the outflow axis. For a footprint longer than the
+  // visible tract the best available station is the centre of that tract.
+  const halfGate = 0.5 * Math.min(lvotLenCm, Math.max(0, opts?.gateLengthCm ?? 0) * absCos);
+  const station = halfGate > 0
+    ? Math.max(TARGET_DIST_SYSTOLE_CM, CONVERGENCE_CM + halfGate + dr / 2)
+    : TARGET_DIST_SYSTOLE_CM;
   const rawDist = systolicFrame
-    ? Math.min(TARGET_DIST_SYSTOLE_CM, lvotLenCm * 0.45)
-    : Math.min(TARGET_DIST_SYSTOLE_CM + DIASTOLIC_DESCENT_COMP_CM, lvotLenCm * 0.85);
+    ? Math.min(station, lvotLenCm * 0.45 + halfGate, lvotLenCm - halfGate)
+    : Math.min(station + DIASTOLIC_DESCENT_COMP_CM, lvotLenCm * 0.85);
   const desiredDist = Math.max(MIN_DIST_PROXIMAL_CM, Math.min(MAX_DIST_PROXIMAL_CM, rawDist));
   const targetProj = valveAnchorProj - desiredDist;
 
@@ -360,7 +370,7 @@ export function findLvotGateFromPolar(
   let gateY = bestCell.y;
   if (!systolicFrame) {
     const achievedDist = valveAnchorProj - (bestCell.x * ufx + bestCell.y * ufy);
-    const neededShift = Math.max(0, TARGET_DIST_SYSTOLE_CM + DIASTOLIC_DESCENT_COMP_CM - achievedDist);
+    const neededShift = Math.max(0, station + DIASTOLIC_DESCENT_COMP_CM - achievedDist);
     const shift = Math.min(0.6, neededShift);
     gateX -= ufx * shift;
     gateY -= ufy * shift;

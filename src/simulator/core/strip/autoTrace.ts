@@ -1,6 +1,7 @@
 import { aseSweepDurationS } from '@/clinical/formulas';
 import {
   CLICK_SIGMA_S,
+  ENVELOPE_EXPONENT,
   cwEnvelopeThreshold,
   cwJetEnvelopeThreshold,
   envelopeThreshold,
@@ -387,6 +388,41 @@ export function autoTraceSpectralEnvelope(
         } else {
           edgeBin = SPECTRAL_BINS - 0.5;
         }
+      }
+    }
+    // A single unresolved line has no resolvable outer flow boundary: its threshold edge includes
+    // the width of the acquisition window. Blend smoothly from the power centroid to the outer edge
+    // using the noise-immune power-weighted RMS width σ so clinical laminar E-waves (σ ≈ 2.4–2.7)
+    // stay smoothly on the outer edge with zero binary span-cutoff chatter while zero-dispersion
+    // analytical plugs (PW σ ≈ 2.02, CW σ ≈ 0.50) track their true centre of power.
+    if (edgeBin !== baselineBin && spectral.scaleMps > 0.4 && modal !== 'pw-outer') {
+      const floor = envelopeThreshold(0, spectral);
+      let first = -1, last = -1, weight = 0, moment = 0, m2 = 0;
+      const start = above ? 0 : Math.ceil(baselineBin);
+      const stop = above ? Math.floor(baselineBin) : SPECTRAL_BINS;
+      for (let b = start; b < stop; b++) {
+        const level = strip[base + b]!;
+        if (level <= floor) continue;
+        if (first < 0) first = b;
+        if ((last >= 0 && b !== last + 1) || b === 0 || b === SPECTRAL_BINS - 1) {
+          weight = 0;
+          break;
+        }
+        last = b;
+        const pos = b + 0.5;
+        const power = level ** (1 / ENVELOPE_EXPONENT);
+        weight += power;
+        moment += pos * power;
+        m2 += pos * pos * power;
+      }
+      if (weight > 0) {
+        const mu = moment / weight;
+        const sigma = Math.sqrt(Math.max(0, m2 / weight - mu * mu));
+        const lo = isPulsed ? 2.05 : 0.90;
+        const hi = isPulsed ? 2.35 : 1.40;
+        const u = Math.max(0, Math.min(1, (sigma - lo) / (hi - lo)));
+        const resolved = u * u * (3 - 2 * u);
+        edgeBin = mu + resolved * (edgeBin - mu);
       }
     }
     const v = vMax - (edgeBin / SPECTRAL_BINS) * span;

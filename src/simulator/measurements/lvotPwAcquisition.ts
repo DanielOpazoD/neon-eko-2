@@ -118,6 +118,11 @@ function overlapDuringEjection(
   return overlap;
 }
 
+// Aim and select the same station midway through the 5–10 mm subannular
+// interval. A distal bias in cine scoring can move the gate a full radial
+// sample deeper and cost PW headroom at the depth-limited PRF.
+const LVOT_PW_STATION_CM = 0.75;
+
 /** A small intercostal slide for guided PW. Preserve the apical imaging plane and place the
  * outflow within the fan; the gate itself will be selected on the subsequently acquired cine. */
 export function focusLvotPw(
@@ -135,7 +140,7 @@ export function focusLvotPw(
     z: flow.avCenter.z + pose.zAnn * ROOT_EXCURSION,
   };
   const obstructed = flow.lvotObstruction?.dynamic === true;
-  const targetStation = obstructed ? 1.5 : 0.75;
+  const targetStation = obstructed ? 1.5 : LVOT_PW_STATION_CM;
   let core = add(valve, scale(flow.avAxis, -targetStation));
   let direction = flow.avAxis;
   const tissue = makeSample();
@@ -147,7 +152,7 @@ export function focusLvotPw(
   let coreScore = -Infinity;
   // Register the plane to a laminar site shared by the displayed lumen and its forward
   // flow. The CT hinge can be offset from the procedural valve by several millimetres.
-  for (const depth of obstructed ? [1.3, 1.5, 1.7, 1.9] : [0.55, 0.75, 0.95, 1.15]) {
+  for (const depth of obstructed ? [1.3, 1.5, 1.7, 1.9] : [0.55, LVOT_PW_STATION_CM, 0.95, 1.15]) {
     for (let i = -radialSteps; i <= radialSteps; i++)
       for (let j = -radialSteps; j <= radialSteps; j++) {
         const p = add(
@@ -315,7 +320,7 @@ export function gateFromEjectionCine(
   const mid = frames[1]!;
   const obstruction = mid.flow.lvotObstruction;
   const dynamic = obstruction?.dynamic === true;
-  const targetStation = dynamic ? (upstream ? 1.8 : 1.5) : upstream ? 1.42 : 0.74;
+  const targetStation = dynamic ? (upstream ? 1.8 : 1.5) : upstream ? 1.42 : LVOT_PW_STATION_CM;
   const minStation = dynamic && upstream ? 1.35 : dynamic || upstream ? 1.05 : 0.5;
   const maxStation = dynamic ? (upstream ? 2.05 : 1.95) : upstream ? 1.54 : 1.02;
   // A stationary gate can enter the jet shortly before aortic closure even when

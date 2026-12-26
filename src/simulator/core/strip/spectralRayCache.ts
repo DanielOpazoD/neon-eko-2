@@ -1,3 +1,4 @@
+import { SpectralPacketStream } from '@/simulator/doppler/spectral/packetStream';
 import type { TissueSample } from '@/simulator/anatomy/tissue';
 import { PATH_STEP_CM, relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import type { SpectralFrameTiming } from '@/simulator/doppler/dopplerPerf';
@@ -34,6 +35,7 @@ interface CwRawBin {
  * (192 bins/cycle, ~4.4 ms/bin) for spectral strip column synthesis.
  */
 export class SpectralRayCache {
+  private readonly packets = new SpectralPacketStream();
   private rayAccessKey = '';
   private rayAccessBins: Array<((depthCm: number) => number) | undefined> = new Array(128);
   private cwRawKey = '';
@@ -42,6 +44,7 @@ export class SpectralRayCache {
   private dispScratch = new Float32Array(SPECTRAL_BINS);
 
   reset(): void {
+    this.packets.reset();
     this.rayAccessKey = '';
     this.cwRawKey = '';
   }
@@ -70,6 +73,7 @@ export class SpectralRayCache {
     const inp = ctx.input;
     const sc = moment.scene;
     const isCw = inp.modality === 'cw';
+    const focus = spectralFocusCm(inp, spec);
     const rayKey = [
       beam.origin.x.toFixed(4),
       beam.origin.y.toFixed(4),
@@ -84,7 +88,7 @@ export class SpectralRayCache {
       Math.round(sc.thorax.diaphragmRiseCm / BREATHING_KEY_CM),
       ctx.modelVersion,
       moment.tablesVersion,
-      isCw ? 1 : 0,
+      isCw ? [focus, beam.normal.x, beam.normal.y, beam.normal.z].join(',') : 'pulsed',
     ].join('|');
     if (this.rayAccessKey !== rayKey) {
       this.rayAccessKey = rayKey;
@@ -93,6 +97,8 @@ export class SpectralRayCache {
     const rayBin = Math.floor((((phase % 1) + 1) % 1) * 128) & 127;
     let received = this.rayAccessBins[rayBin];
     if (!received) {
+      const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+      const ct = Math.cos(theta), sn = Math.sin(theta);
       received = relativeEchoAmplitude(
         sc,
         beam.origin,
@@ -101,6 +107,12 @@ export class SpectralRayCache {
         PATH_STEP_CM,
         sc.physics.frequencyMHz,
         isCw,
+        {
+          x: beam.lateral.x * ct - beam.forward.x * sn,
+          y: beam.lateral.y * ct - beam.forward.y * sn,
+          z: beam.lateral.z * ct - beam.forward.z * sn,
+        },
+        focus,
       );
       this.rayAccessBins[rayBin] = received;
     }
@@ -151,6 +163,12 @@ export class SpectralRayCache {
           txPower,
           clickSig.instantWeight,
           1,
+          {
+            mode: 'cw',
+            measured: this.packets.measure(
+              this.colScratch, 'cw', inp.spectral, inp.settings.frequencyMHz, timeS, ctx.caseDef.seed,
+            ),
+          },
         );
         stepTiming.spectrumPresentMs += performance.now() - tPres;
         stepTiming.columns += 1;
@@ -183,6 +201,7 @@ export class SpectralRayCache {
       stepTiming,
       {
         received,
+        packets: this.packets,
         outColumn: this.colScratch,
         outDisplay: this.dispScratch,
         colDtS,
