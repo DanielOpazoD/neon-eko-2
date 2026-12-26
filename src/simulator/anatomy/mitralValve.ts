@@ -696,6 +696,33 @@ export function mitralHalfThickness(thickness: number, frac: number, w: number):
 }
 
 /**
+ * Extreme free-margin feathering (`frac > 0.93`) for non-rheumatic analytic mitral leaflets (`!mv.reference`),
+ * giving whisper-delicate tips without altering Rodero CT reference valves or rheumatic MS thickened tips.
+ * Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function mitralTipFeatherScale(thickness: number, frac: number): number {
+  const f = Math.max(0, Math.min(1, frac));
+  const thickNorm = Math.max(0, Math.min(1, (thickness - 0.14) / 0.08));
+  const e = Math.max(0, Math.min(1, (f - 0.93) / 0.07));
+  return 1 - 0.24 * (1 - thickNorm) * e * e * (3 - 2 * e);
+}
+
+/**
+ * Rheumatic commissural fusion thickening (cm) across the fused anterolateral/posteromedial shoulders
+ * (`|q| ∈ [0.68, 0.96]`) in open severe MS (`thickness >= 0.20 && open > 0.1`). Zero on all non-rheumatic
+ * and closed valves. Mirrored in GLSL (`glslGenerated.ts`).
+ */
+export function mitralCommissuralFusionCm(thickness: number, q: number, open: number): number {
+  if (thickness < 0.2 || open <= 0.1) return 0;
+  const aq = Math.abs(q);
+  const s = (aq - 0.83) / 0.15;
+  const lobe = Math.max(0, 1 - s * s);
+  const tOpen = Math.min(1, (open - 0.1) / 0.3);
+  const tThick = Math.min(1, (thickness - 0.2) / 0.04);
+  return 0.062 * tThick * tOpen * lobe * lobe;
+}
+
+/**
  * Distance from a heart-frame point to the mitral leaflets. Writes `mitralHit`; returns the local half thickness,
  * so the point is inside a leaflet when mitralHit.d < the returned value.
  */
@@ -710,7 +737,10 @@ export function mitralDistance(x: number, y: number, z: number, mv: MitralValve)
   let best = leafletDistance(v, u, zr0, mv, mv.anterior, 0, mv.open, mv.samBlend, Infinity);
   best = leafletDistance(v, u, zr0, mv, mv.posterior, 1, mv.open, 0, best);
   if (!(best < Infinity)) return 0;
-  const half = mitralHalfThickness(mv.thickness, mitralHit.frac, mitralHit.w);
+  const half =
+    mitralHalfThickness(mv.thickness, mitralHit.frac, mitralHit.w) *
+      (mv.reference ? 1 : mitralTipFeatherScale(mv.thickness, mitralHit.frac)) +
+    (mv.reference ? 0 : mitralCommissuralFusionCm(mv.thickness, mitralHit.q, mv.open));
   if (best < half) {
     // A saddle or a prolapsing scallop also slopes across fibres. Keep the meridional
     // normal and add its circumferential component so it is orthogonal to both tangents.
@@ -864,7 +894,7 @@ export function mitralAnnulusCalcium(
   const arc = t * t * (3 - 2 * t);
   const macScale = Math.min(1, calc / 0.3);
   const nod = 0.72 + 0.28 * Math.cos(3.2 * uNorm + 1.25);
-  return Math.min(0.82, base + 0.62 * Math.sqrt(macScale) * arc * nod);
+  return Math.min(0.85, base + 0.68 * Math.sqrt(macScale) * arc * nod);
 }
 
 /** Signed distance to the fibrous annulus: a tube of radius `tube` around the D curve (saddle and curtain lift included). */

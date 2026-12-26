@@ -149,11 +149,15 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float mvGrazing = uElevK == 0.0 && (structure == S_MV_ANT || structure == S_MV_POST)
       ? MV_GRAZING_DIFFUSE_BOOST * max(MV_CLOSED_GRAZING_FLOOR, clamp(MVL_OPEN, 0.0, 1.0)) * g2 * g2 : 0.0;
     float tvGrazing = uElevK == 0.0 && structure == S_TV
-      ? TV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
+      ? TV_GRAZING_DIFFUSE_BOOST * g2 : 0.0;
     float pvGrazing = uElevK == 0.0 && structure == S_PV
-      ? PV_GRAZING_DIFFUSE_BOOST * g2 * g2 : 0.0;
+      ? PV_GRAZING_DIFFUSE_BOOST * g2 : 0.0;
     sigma *= rvWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
                     : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing + mvGrazing + tvGrazing + pvGrazing;
+    if (uElevK == 0.0 && structure == S_MV_POST) {
+      float openPost = smoothstep(0.15, 0.55, clamp(MVL_OPEN, 0.0, 1.0)) * (1.0 - smoothstep(0.25, 0.45, MV_CALC));
+      sigma *= 1.0 - MV_POST_OPEN_ATTEN * openPost;
+    }
     if (annulus) {
       float soft = softMitralAnnulusShare(MV_CALC);
       sigma = mix(sigma, mitralAnnulusBackscatter(sdf, uTissue[T_MYO].x, props.x), soft);

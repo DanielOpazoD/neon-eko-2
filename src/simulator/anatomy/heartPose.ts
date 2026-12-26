@@ -597,9 +597,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
           [-1.98, 1.18, 1.0, [-0.22, -0.26, -0.3]],
         ];
     // Closed, every leaflet reaches the centre, where the three meet: a shallow dome (3 mm normal, deepening
-    // smoothly with pronounced RV/annular dilation in PH while keeping the central coaptation tip aligned with
-    // the TR vena contracta / RV PISA origin at +0.30 cm).
-    const phTent = m.atrialVolumeReference ? 0 : Math.min(0.08, Math.max(0, A.tvR - 1.85) * 0.25);
+    // smoothly with pronounced RV/annular dilation in PH into classic 8–9 mm apical functional TR tenting).
+    const phTent = m.atrialVolumeReference ? 0 : Math.min(0.54, Math.max(0, A.tvR - 1.78) * 1.35);
     const tvTentCm = TV_TENTING_CM + phTent;
     const closedProf = new Float64Array(8);
     closedProf[0] = tvRNow;
@@ -778,7 +777,22 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       0.28 * grow,
     ]);
   }
-  const chordae = buildChordae(mitral, tv, paps, rvPap, rheumaticDomingFactor(m.anatomy.mitral.maxOpeningDeg));
+  const lvCavityPose = { prof, zAnn, lengthNow, septalShiftCm };
+  const chordae = buildChordae(
+    mitral,
+    tv,
+    paps,
+    rvPap,
+    rheumaticDomingFactor(m.anatomy.mitral.maxOpeningDeg),
+    (px, py, pz) => {
+      const base = lvInflowCavitySdf(m, lvCavityPose, mitral, px, py, pz);
+      if (!(m.regionalMeanFrac > 0)) return base;
+      const az = Math.atan2(py, px);
+      const levelFrac = Math.min(1, Math.max(0, (pz - zAnn) / Math.max(lengthNow, 1)));
+      const motion = lvRegionalMotion(m.segAmp, az, levelFrac);
+      return base - regionalCavityOffset(m.lv, rMax, az, levelFrac, motion);
+    },
+  );
   const valves: ValveGeometry = {
     mitral,
     tv,
