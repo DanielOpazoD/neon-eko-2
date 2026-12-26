@@ -1,3 +1,4 @@
+import { LV_CUFF_CM, longitudinalLevel, mvLateralness, myocardialZ, tetherShare } from '../basalMotion';
 import { setSurfaceNormal } from './surfaceGradient';
 import { rootCoordinates } from './root';
 import { Structure, Tissue } from '../tissue';
@@ -233,8 +234,18 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     // where across the wall the sample lies, for the fibre helix of the renderer (decision 144)
     out.transmural = Math.min(1, Math.max(0, dWall / wallT));
     const twistPerCm = twistFrac * (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) / lv.lengthCm;
+    // Evaluate the full resting fibre frame at its material depth. The
+    // macroscopic wall and its classifier coordinates stay unchanged.
+    let materialZ = mzW;
+    if (hp.basal && z < lv.lengthCm) {
+      const b = hp.basal;
+      const lat = mvLateralness(x, y, A.mvCenter.x, A.mvCenter.y);
+      const share = tetherShare(m, az, longitudinalLevel(z, zAnn, lv.lengthCm), lat, b.septal, b.lateral);
+      const excursion = (b.lv + b.delta * lat) * share;
+      materialZ = myocardialZ(z, 0, lv.lengthCm, excursion, LV_CUFF_CM) - lv.lengthCm;
+    }
     lvMaterialFrame(
-      out, m, dEllR, uxW, uyW, rscWall, lsc, hp.thickK, motion,
+      out, m, dEllR, uxW, uyW, materialZ, rscWall, lsc, hp.thickK, motion,
       myoCos(twistRad), myoSin(twistRad), twistPerCm, nx0, ny0, nz0,
     );
     if (nearEpi) setSurfaceNormal(c, lvEpicardium, 0);

@@ -1,3 +1,4 @@
+import { basalDisplacement } from './basalMotion';
 import { buildChordae } from './chordae';
 import { radiusPreservingSeptalVolume } from './septalVolume';
 import { buildAorticExtension, type AorticExtension } from './aorticExtension';
@@ -60,6 +61,7 @@ import type { HeartModel } from './heartModel';
 const rvRad = new Float64Array(4);
 
 export { TV_SYSTOLIC_SHORTENING };
+export const HEART_SWING_CM = 0.45;
 /**
  * Shape of the tricuspid annulus (decision 138). It is a saddle whose high, most atrial points lie at the anteroseptal
  * commissure and the posterolateral region and whose low points are anterolateral and posteroseptal, about 5 mm from
@@ -110,6 +112,7 @@ export interface HeartPose extends ChamberPose {
 /** Mechanics and valves before the neighbouring vessels are placed. */
 export interface ChamberPose {
   state: CycleState;
+  basal?: ReturnType<typeof basalDisplacement>;
   zAnn: number; // annulus displacement toward apex (cm)
   /** Maximal cavity radius now (lateral) and the polar table of the cavity surface (lvShape.ts). */
   rMax: number;
@@ -274,19 +277,6 @@ function compensatedLvRadius(m: HeartModel, r0: number): number {
 }
 
 /**
- * How much faster the walls that move normally go than they would with every wall normal, at the volume and length of
- * the moment: dR/dR0 of the compensation above (R0 / ((1 − F)·R) between its bounds), 1 without regional abnormalities.
- * The tissue velocity of TDI and Color clutter scales its radial rate by it (regurgitantJets.ts), so the remote walls
- * move as fast as the classifier draws them. Without it, in the inferior infarction the drawn mid-wall of the remote
- * walls went 1.16-1.44 times faster than the TDI at mid-ejection (0.80-1.02 in the normal heart).
- */
-export function lvCompensationGain(m: HeartModel, volumeMl: number, lengthNow: number): number {
-  const r0 = lvVolumeRadius(m, volumeMl, lengthNow);
-  const h = 1e-3;
-  return (compensatedLvRadius(m, r0 + h) - compensatedLvRadius(m, r0 - h)) / (2 * h);
-}
-
-/**
  * Dynamic RV pressure-overload septal flattening (D-sign): residual diastolic flattening
  * intensifies during systole as RV pressure peaks (`contraction` 0 -> 1), while LV cavity volume
  * stays conserved via `radiusPreservingSeptalVolume`. Automatically synced to GPU via `SEPTAL_SHIFT`.
@@ -296,10 +286,14 @@ export function dynamicSeptalShiftCm(septalFlattening: number, contraction: numb
   return septalFlattening * 0.9 * (0.72 + 0.52 * Math.max(0, Math.min(1, contraction)));
 }
 
-export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPose {
+// Shared by the pose solver and the material derivative. Avoid constructing
+// valves, chordae or great vessels for the two neighbouring tissue samples.
+export function ventricularShell(
+  m: HeartModel, state: Pick<CycleState, 'longitudinal' | 'lvVolumeMl' | 'contraction'>,
+  domain?: LvProfileTable,
+) {
   const { lv } = m;
   const sh = lv.shape;
-  const tamp = m.anatomy.pericardium.tamponade;
   const long = state.longitudinal;
   const zAnn = m.physiology.mapseCm * long;
   const lengthNow = lv.lengthCm - zAnn; // apex fixed at z = L
@@ -342,9 +336,21 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     sh.ratio,
     tMean,
     lv.wallVolumeMl * (1 + 0.12 * state.contraction),
+    domain,
   );
   const radialScale = rMax / lv.rMax;
   const longScale = lengthNow / lv.lengthCm;
+  return { zAnn, lengthNow, rMax, prof, thickK, radialScale, longScale, septalShiftCm };
+}
+
+export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPose {
+  if ((m.atrialVolumeReference || m.calibratingChambers) && state.registration)
+    state = { ...state, ...state.registration, material: undefined };
+  const { lv } = m;
+  const sh = lv.shape;
+  const tamp = m.anatomy.pericardium.tamponade;
+  const { zAnn, lengthNow, rMax, prof, thickK, radialScale, longScale, septalShiftCm } =
+    ventricularShell(m, state);
   const open = state.mvOpen;
   const maxOpen = (m.anatomy.mitral.maxOpeningDeg * Math.PI) / 180;
   const sam = m.anatomy.mitral.samSeverity;
@@ -437,6 +443,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     ? 0
     : Math.min(1, Math.max(0, ((m.aorticClosureOpening ?? 0) - 0.15) / 0.2));
   const arImpingement = arBase + arLeafletFlutter(arBase, open, state.phase, state.rrS);
+  const ringContraction = state.material?.ringContraction ?? state.contraction;
   const mitral = buildMitralValve(
     A.mvCenter.x,
     A.mvCenter.y,
@@ -446,7 +453,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     A.avCenter.y - A.mvCenter.y,
     m.anatomy.mitral,
     open,
-    state.contraction,
+    ringContraction,
     -(1 - ROOT_EXCURSION) * zAnn,
     papillaryTether(tetherTipAL[0], tetherTipAL[1], tetherTipAL[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
     papillaryTether(tetherTipPM[0], tetherTipPM[1], tetherTipPM[2], antAnnX, antAnnY, antAnnZ, m.anatomy.mitral),
@@ -496,7 +503,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   // of the RV inflow) and posterior (inferior) — whose closed tips converge toward the orifice centre. The annulus
   // shortens in systole with its septal edge fixed (TV_SYSTOLIC_SHORTENING); leaflet lengths do not change.
   const tvOpen = state.tvOpen;
-  const tvRNow = A.tvR * (1 - tvShortening(state.contraction, A.rvRadialScale));
+  const tvRNow = A.tvR * (1 - tvShortening(ringContraction, A.rvRadialScale));
   // The septal hinge hangs from the crux with the mitral one and descends with it; TAPSE is the excursion of the lateral
   // hinge (decision 220). The whole annulus used to descend by TAPSE, so the septal offset between the tricuspid and the
   // mitral hinges grew from 0.70 cm at end-diastole to 1.57-1.93 cm in systole, past the Ebstein threshold.
@@ -810,6 +817,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   };
   return {
     state,
+    basal: state.material && basalDisplacement(m, state.material),
     zAnn,
     rMax,
     prof,
@@ -839,7 +847,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     effusion: m.anatomy.pericardium.effusionCm,
     rvCollapse,
     raCollapse: tamp * raCollapseWindow(state, Boolean(m.atrialVolumeReference)),
-    swingX: tamp * 0.45 * Math.sin(TWO_PI * state.phase),
+    swingX: tamp * HEART_SWING_CM * Math.sin(TWO_PI * state.phase),
     septalShiftCm,
     valves,
   };

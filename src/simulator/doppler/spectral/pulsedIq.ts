@@ -151,6 +151,7 @@ function synthesizeIqRange(
   timeS: number,
   re: Float64Array,
   im: Float64Array,
+  chirpThreshold = 0.25,
 ): void {
   re.fill(0);
   im.fill(0);
@@ -170,7 +171,7 @@ function synthesizeIqRange(
     const angle = (twoPi * fd) / prfHz;
     const baseAmp = Math.sqrt(tone.power);
     const accel = tone.accelMps2 ?? 0;
-    const useChirp = Math.abs(accel) > 0.25;
+    const useChirp = Math.abs(accel) > chirpThreshold;
     const tau = tone.transitTimeS;
     const useTransit = tau !== undefined && Number.isFinite(tau) && tau > 0 && tau < 3 * packetDurationS;
 
@@ -292,13 +293,6 @@ const CW_MAX_ACTIVE_SAMPLES = 256;
 const MIN_ACTIVE_PULSES = 32;
 const REALIZATIONS = 8;
 
-// Keep tissue Doppler's original eight Walsh sums and Float32 rounding order.
-// Entry (row, column) of H₈ is negative for odd parity of their three shared bits.
-function negativeWalshSign(row: number, column: number): boolean {
-  const x = row & column;
-  return ((x ^ (x >> 1) ^ (x >> 2)) & 1) !== 0;
-}
-
 export function activeSamplesFor(fsHz: number, mode: 'cw' | 'pw' | 'tdi'): number {
   const tissue = mode === 'tdi';
   const limit = mode === 'cw' ? CW_MAX_ACTIVE_SAMPLES : MAX_ACTIVE_PULSES;
@@ -313,8 +307,10 @@ const HALF_NORMAL_QUANTILES = [
   0.08964234601606024, 0.2718802221644888, 0.4637080482311739, 0.6744897501960817,
   0.9208229761614358, 1.2418670193638584, 1.8027428562655142,
 ] as const;
-// Exact zero-mean symmetric 7-point transmural quantiles for myocardial TDI (eliminates inward peak bias).
-const TDI_SYMM_QUANTILES = [0, -0.34, 0.34, -0.74, 0.74, -1.26, 1.26] as const;
+// Symmetric, unit-variance tissue offsets: preserve both moments of the cell.
+const tissueOffsets = [0, -0.34, 0.34, -0.74, 0.74, -1.26, 1.26];
+const rms = Math.sqrt(tissueOffsets.reduce((sum, q) => sum + q * q, 0) / tissueOffsets.length);
+const TDI_SYMM_QUANTILES = tissueOffsets.map(q => q / rms);
 const MICROSCATTERERS = HALF_NORMAL_QUANTILES.length;
 const re = new Float64Array(PACKET),
   im = new Float64Array(PACKET);
@@ -341,7 +337,7 @@ export function hannWindowFor(len: number): { win: Float64Array; power: number }
   }
   return entry;
 }
-function blackmanWindowFor(len: number): { win: Float64Array; power: number } {
+export function blackmanWindowFor(len: number): { win: Float64Array; power: number } {
   let entry = blackmanCache.get(len);
   if (!entry) {
     const win = Float64Array.from(
@@ -385,6 +381,7 @@ export function accumulatePulsedSpectrum(
   );
   const activePulses = activeSamplesFor(prfHz, isTdi ? 'tdi' : 'pw');
   const activeDurationS = activePulses / prfHz;
+  const chirpLimit = 1.73 * SPEED_OF_SOUND_MPS / (2e6 * frequencyMHz * activeDurationS ** 2);
   const { win, power: activeWinPower } = isTdi
     ? blackmanWindowFor(activePulses)
     : hannWindowFor(activePulses);
@@ -396,7 +393,7 @@ export function accumulatePulsedSpectrum(
   const { vMin, vMax } = spectralRange(effectiveSettings),
     span = vMax - vMin;
   out.fill(0);
-  // PW Walsh averaging is a sum of powers of eight orthogonal tone groups
+  // PW and TDI Walsh averaging is a sum of powers of eight orthogonal tone groups
   // (Parseval). Synthesize each tone once in its own group instead of eight
   // times with reversed signs. This is the expectation, not a measurement.
   const packetSeed = seed | 0;
@@ -411,7 +408,14 @@ export function accumulatePulsedSpectrum(
         p.vPerp && depth > 0 ? (Math.abs(p.vPerp) * (APERTURE_MM / 10)) / depth : 0;
       const gateLen = p.gateLengthCm ?? s.gateLengthCm;
       const tau = scattererTransitTimeS(p.v, p.vPerp ?? 0, depth, p.focusCm ?? focusCm, gateLen);
-      const baseAccel = p.accelMps2 ?? 0;
+      // A rapidly accelerating line is coherent only until its Doppler
+      // shift sweeps one Blackman equivalent noise bandwidth (1.73/T).
+      // Limit the chirp to that coherent interval while keeping the
+      // quantitative long-window velocity resolution at the crest.
+      const rawAccel = p.accelMps2 ?? 0;
+      const baseAccel = isTdi && Math.abs(rawAccel) > chirpLimit
+        ? Math.sign(rawAccel) * Math.sqrt(chirpLimit * Math.abs(rawAccel))
+        : rawAccel;
       const absV = Math.abs(p.v);
       const signV = Math.sign(p.v);
       const hasV = absV > 0.05;
@@ -426,7 +430,7 @@ export function accumulatePulsedSpectrum(
       const subPower = ((1 - peripheralShare) * p.weight) / MICROSCATTERERS;
       const count = MICROSCATTERERS + (peripheralShare > 0 ? 1 : 0);
       for (let k = 0; k < count; k++) {
-        if (!isTdi && ordinal++ % REALIZATIONS !== ensemble) continue;
+        if (ordinal++ % REALIZATIONS !== ensemble) continue;
         const peripheral = k === MICROSCATTERERS;
         // Half-normal deceleration, capped at zero; aperture rays span D/F uniformly.
         const speedDeficit = peripheral
@@ -439,7 +443,7 @@ export function accumulatePulsedSpectrum(
         const v =
           isTdi && !peripheral
             ? p.v +
-              Math.max(-absV, Math.min(absV, 0.48 * p.dispersion * absV * TDI_SYMM_QUANTILES[k]!)) +
+              (p.tissueSigmaMps ?? 0) * TDI_SYMM_QUANTILES[k]! +
               geometric
             : p.v - signV * speedDeficit + geometric;
         const accelScale = hasV ? Math.max(0, Math.min(1.2, v / p.v)) : 1;
@@ -457,8 +461,7 @@ export function accumulatePulsedSpectrum(
         }
         slot.velocityMps = v;
         slot.power = peripheral ? peripheralShare * p.weight : subPower;
-        const basePhase = 2 * Math.PI * hash3(j, k, 211, packetSeed);
-        slot.phaseRad = isTdi && negativeWalshSign(toneCount, ensemble) ? basePhase + Math.PI : basePhase;
+        slot.phaseRad = 2 * Math.PI * hash3(j, k, 211, packetSeed);
         slot.transitTimeS = tau;
         slot.transitCenterFrac = 0.25 + 0.5 * hash3(j, k, 307, packetSeed);
         slot.accelMps2 = baseAccel * accelScale;
@@ -474,6 +477,9 @@ export function accumulatePulsedSpectrum(
       -activeDurationS / 2,
       activeRe,
       activeIm,
+      // A small acceleration is resolvable over a long tissue packet.
+      // Applying the blood shortcut here leaves a step on the S′ slopes.
+      isTdi ? 0 : 0.25,
     );
     for (let i = 0; i < activePulses; i++) {
       re[i] = re[i]! * win[i]!;
@@ -485,7 +491,7 @@ export function accumulatePulsedSpectrum(
     }
     complexFft(re, im);
     const f0Hz = frequencyMHz * 1e6;
-    const normDenom = activePulses * activeWinPower * (isTdi ? REALIZATIONS : 1);
+    const normDenom = activePulses * activeWinPower;
     for (let k = 0; k < PACKET; k++) {
       const signed = k < PACKET / 2 ? k : k - PACKET;
       // Exact ASE frequency-to-velocity calibration: fd = (signed / N) * PRF -> v = fd * c / (2 * f0).

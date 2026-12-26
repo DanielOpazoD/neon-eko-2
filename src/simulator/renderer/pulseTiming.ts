@@ -14,6 +14,8 @@ export const DUPLEX_BMODE_SHARE = 0.25;
  * the transmit schedule fires the line at it (`mlineTimeShare`, `bmodeTimeShare`).
  */
 export const MMODE_PRF_HZ = 1000;
+/** One cycle of the M-mode thoracic scatterer drift, in transmitted pulses. */
+export const MMODE_DRIFT_PULSES = 128;
 
 export function lineTimeS(depthCm: number): number {
   return (2 * (depthCm / 100)) / SPEED_OF_SOUND_MPS + LINE_OVERHEAD_S;

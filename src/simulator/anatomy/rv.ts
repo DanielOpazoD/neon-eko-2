@@ -1,3 +1,4 @@
+import { myocardialZ } from './basalMotion';
 import { lvCavityRadius, lvRadialOffsetFactor, type LvProfileTable } from './lvShape';
 import { latticeNoise3 } from '@/core/noise';
 import { smax, smin } from './sdf';
@@ -34,6 +35,7 @@ export function rvMaterialFrame(
   const u = Math.min(1, Math.max(0, d / fw));
   const r0 = m.lv.rMax + m.lv.ivsd + 0.5 * A.rvT + (d / fw) * m.anatomy.rv.freeWallThicknessCm;
   const apex = A.rvApexFrac * m.lv.lengthCm;
+  if (hp.basal) z0 = myocardialZ(z, A.tvCenter.z, apex, hp.basal.rv);
   const span = Math.max(0.5, apex - A.tvCenter.z - hp.tvZ);
   const ls = z > apex - span && z < apex ? span / Math.max(0.5, span + hp.tvZ) : 1;
   // Use the meridional tangent of the free wall on both faces. At a basal

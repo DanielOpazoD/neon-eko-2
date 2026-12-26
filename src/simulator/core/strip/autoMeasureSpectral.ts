@@ -1,4 +1,4 @@
-import { supportedWavePeak } from './denseWavePeak';
+import { denseBandVelocity, supportedWavePeak } from './denseWavePeak';
 import { autoMeasureMitralGradient } from './autoMeasureMitralGradient';
 import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from '@/simulator/doppler/spectral/spectrum';
 import { CwSite, type CwOrigins } from './outflowQuality';
@@ -401,6 +401,26 @@ export function autoMeasureMitralInflow(
       }
     }
     if (aIdx < 0) aIdx = narrowCrest;
+    if (aIdx < 0 && modal && hasExpectedA && spc > 0.007 && phaseMarks.aStart < phaseMarks.eEnd) {
+      // At slow sweep, broadening on the descending E limb can hide the
+      // E–A notch at the rim. Require a resolved rise in the acquired mode
+      // across two columns and a supported turn back down. The caliper
+      // still reads the traced rim in that same column.
+      const mode = signedRaw.map((v, i) =>
+        v > 0 ? eSign * denseBandVelocity(strip, colAt(i), spectral, eSign, 0) : 0,
+      );
+      for (let i = eIdx + aGap; i + 2 < mode.length; i++) {
+        const phase = stripPhase[colAt(i)]!;
+        if (phase < phaseMarks.aStart || phase > phaseMarks.aEnd) continue;
+        const low = mode[i - 2]!, left = mode[i - 1]!, peak = mode[i]!, right = mode[i + 1]!;
+        // The mode is quantized. Round the half-height support down by at most half a bin.
+        if (
+          low > 0 && low < left && left < peak && peak >= right && right > mode[i + 2]! &&
+          peak - low >= aProminence && Math.min(left, right) >= (peak + low - bin) / 2 &&
+          signedRaw[i]! > signedRaw[i - 2]! && (aIdx < 0 || peak > mode[aIdx]!)
+        ) aIdx = i;
+      }
+    }
     if (aIdx >= 0 && signedRaw[aIdx]! >= 0.2)
       a = { xPx: (colAt(aIdx) + 0.5) * traced.pixelsPerColumn, velocityMps: vels[aIdx]! };
 

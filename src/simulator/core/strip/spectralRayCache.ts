@@ -10,7 +10,7 @@ import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
 import { dopplerSignalPowerGain } from '../acousticOutputModes';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
 import type { StripCtx } from '../stripEngine';
-import { cwReceiveRangeCm, sampleSpectralColumn, spectralFocusCm } from './spectralSampler';
+import { cwReceiveRangeCm, sampleSpectralColumn, spectralFocusCm, type TdiLabelCache } from './spectralSampler';
 
 /**
  * How finely the per-bin propagation caches tell breathing thoraxes apart (cm): half the step the central ray is marched
@@ -36,6 +36,7 @@ interface CwRawBin {
  */
 export class SpectralRayCache {
   private readonly packets = new SpectralPacketStream();
+  private tdiLabels: TdiLabelCache = new WeakMap();
   private rayAccessKey = '';
   private rayAccessBins: Array<((depthCm: number) => number) | undefined> = new Array(128);
   private cwRawKey = '';
@@ -45,6 +46,7 @@ export class SpectralRayCache {
 
   reset(): void {
     this.packets.reset();
+    this.tdiLabels = new WeakMap();
     this.rayAccessKey = '';
     this.cwRawKey = '';
   }
@@ -202,6 +204,7 @@ export class SpectralRayCache {
       {
         received,
         packets: this.packets,
+        tdiLabels: this.tdiLabels,
         outColumn: this.colScratch,
         outDisplay: this.dispScratch,
         colDtS,

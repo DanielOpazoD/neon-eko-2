@@ -1,3 +1,4 @@
+import { annularKinematics, type lvMaterialStroke } from './materialMotion';
 import { smoothstep } from '@/core/vec3';
 import { measureFlowPeaks, type FlowPeaks } from './flowPeaks';
 import { respiratoryDepth } from './respiration';
@@ -8,7 +9,7 @@ import { aWaveShape, TRICUSPID_LAG_S, type CycleTimings } from './timing';
  * that Doppler velocities, volumes, valve motion and measurements share ONE source of truth.
  * Volumes in mL, flows in mL/s, time in s, phase in [0,1).
  */
-export interface BeatTables {
+export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
   n: number;
   timings: CycleTimings;
   rrS: number;
@@ -67,10 +68,13 @@ export interface BeatTables {
   endSystoleS: number;
   endLongitudinal: number;
   endRvLongitudinal: number;
-  /** Longitudinal (annular) displacement toward apex as a fraction of MAPSE, [0,1]. */
-  longitudinal: Float32Array;
-  /** Longitudinal annular velocity in units of MAPSE per second (s⁻¹); multiply by MAPSE(cm) → cm/s. */
-  longitudinalVelocity: Float32Array;
+  /** Volume-driven fibrous ring, used for the valve, flow and CT registration. */
+  mitralPlane: Float32Array;
+  mitralPlaneVelocity: Float32Array;
+  volumeSlopes: Float32Array;
+  chained: boolean;
+  septalRecoilCmps: number;
+  tricuspidPeakCmps: number;
   /** Tricuspid annular displacement toward the apex as a fraction of TAPSE, and its velocity (s⁻¹) (decision 106). */
   rvLongitudinal: Float32Array;
   rvLongitudinalVelocity: Float32Array;
@@ -135,7 +139,7 @@ export function meanPulmonaryPressureMmHg(systolicMmHg: number): number {
   return 0.61 * systolicMmHg + 2;
 }
 
-export function sampleTable(table: Float32Array, phase: number): number {
+export function sampleTable(table: Float32Array | Float64Array, phase: number): number {
   const n = table.length;
   const x = ((phase % 1) + 1) % 1;
   const f = x * n - 0.5;
@@ -181,6 +185,9 @@ export interface CycleState {
   pvSnap?: number;
   /** Longitudinal annular displacement fraction of MAPSE (0 = end diastole position). */
   longitudinal: number;
+  /** Motion of the myocardial scatterers relative to the valve plane. */
+  material?: ReturnType<typeof annularKinematics>;
+  registration?: { longitudinal: number; rvLongitudinal: number };
   /** Tricuspid annular displacement fraction of TAPSE (decision 106). */
   rvLongitudinal: number;
   /** Inferior vena cava collapse this frame while breathing freely (decision 113); the patient state's when absent. */
@@ -341,6 +348,7 @@ export function cycleStateAt(
 ): CycleState {
   const p = ((phase % 1) + 1) % 1;
   const vol = sampleTable(tables.lvVolumeMl, p);
+  const material = annularKinematics(tables, p);
   const qmv = sampleTable(tables.mitralFlowMlps, p);
   const qao = sampleTable(tables.aorticFlowMlps, p);
   const mrVelocity = sampleTable(tables.mrVelocityMps, p);
@@ -399,8 +407,14 @@ export function cycleStateAt(
     avSnap,
     tvSnap,
     pvSnap,
-    longitudinal: sampleTable(tables.longitudinal, p),
-    rvLongitudinal: sampleTable(tables.rvLongitudinal, p),
+    longitudinal: material.mitral.position,
+    rvLongitudinal: material.rv.position,
+    material,
+    // Keep the original linear reconstruction for the registered CT atlas.
+    registration: {
+      longitudinal: sampleTable(tables.mitralPlane, p),
+      rvLongitudinal: sampleTable(tables.rvLongitudinal, p),
+    },
     // A respiratory extremum can occur between R waves. Use the same clock as the
     // diaphragm at every 2D frame and M pulse. Keep endpoint-only beat tables valid.
     ivcCollapse: tables.ivcBreath

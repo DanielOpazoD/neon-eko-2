@@ -1,4 +1,5 @@
 import { BREATH_PERIOD_S } from '@/simulator/cardiac-cycle/respiration';
+import { MMODE_DRIFT_PULSES as DRIFT_BINS, MMODE_PRF_HZ } from '../pulseTiming';
 import type { ScenePhysics } from '../types';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
@@ -36,12 +37,14 @@ const [, PATH_Y, PATH_Z] = LINE_LATTICE_PATH;
 // bounded displacement never jumps at a pulse counter wrap or beat change.
 // The historical 128-bin sweep sets the maximum clutter speed in cells/s.
 const DRIFT_RATE = (2 * Math.PI) / BREATH_PERIOD_S;
-const DRIFT_BINS = 128;
 export function mmodeClutterClock(physics: ScenePhysics, bloodCells: number): number {
   return physics.timeS === undefined || physics.closedBeat
     ? bloodCells / BLOOD_DECORRELATION_CELLS
     : (DRIFT_BINS / DRIFT_RATE) * Math.sin(physics.timeS * DRIFT_RATE);
 }
+
+const driftYAt = (p: number) => 1.65 * (Math.cos(p) - 1) + 0.85 * Math.sin(2 * p);
+const driftZAt = (p: number) => 1.65 * Math.sin(p) + 0.85 * (Math.cos(3 * p) - 1);
 
 /**
  * Reusable scratch buffers for M-mode single-line formation (decision 84).
@@ -168,18 +171,19 @@ export function synthesizeMmodeLine(
   const pitch = 1 / (2 * MYO_CARRIER_HALF_CM * (physics?.scatterElevationScale ?? 1));
   const pulseOnly = physics?.timeS === undefined && !physics?.closedBeat;
 
-  // Live thorax microdrift follows a slow continuous clock. Preserve the
-  // 128-pulse period on closed beats and standalone calibration lines.
-  const a1 = physics?.timeS !== undefined && !physics.closedBeat
-    ? physics.timeS * DRIFT_RATE
+  // Keep respiratory shear slow. The unresolved chest-wall scatterers
+  // also cycle on the pulse clock, sampled at continuous acquisition time
+  // so a blood-counter wrap or a new beat cannot reset their phase.
+  const liveTime = physics?.closedBeat ? undefined : physics?.timeS;
+  const a1 = liveTime !== undefined
+    ? liveTime * DRIFT_RATE
     : (2 * Math.PI * (pulse & (DRIFT_BINS - 1))) / DRIFT_BINS;
-  let driftY = 0;
-  let driftZ = 0;
+  const chestPhase = a1 + 2 * Math.PI * (liveTime ?? 0) * MMODE_PRF_HZ / DRIFT_BINS;
+  const driftY = driftYAt(a1), driftZ = driftZAt(a1);
+  const chestY = driftYAt(chestPhase), chestZ = driftZAt(chestPhase);
   let deepExtraY = 0;
   let deepExtraZ = 0;
   if (a1 !== 0) {
-    driftY = 1.65 * (Math.cos(a1) - 1) + 0.85 * Math.sin(2 * a1);
-    driftZ = 1.65 * Math.sin(a1) + 0.85 * (Math.cos(3 * a1) - 1);
     deepExtraY = 0.45 * (Math.cos(4 * a1) - 1);
     deepExtraZ = 0.45 * Math.sin(5 * a1);
   }
@@ -230,8 +234,8 @@ export function synthesizeMmodeLine(
           const depthPhase = uc * 4.6;
           const staticShearY = 0.42 * (Math.cos(2 * a1 + depthPhase) - Math.cos(depthPhase));
           const staticShearZ = 0.42 * (Math.sin(3 * a1 - depthPhase * 1.13) + Math.sin(depthPhase * 1.13));
-          dy = driftY + staticShearY;
-          dz = driftZ + staticShearZ;
+          dy = (stRun === Structure.ChestWall ? chestY : driftY) + staticShearY;
+          dz = (stRun === Structure.ChestWall ? chestZ : driftZ) + staticShearZ;
         } else {
           const r = (i + 0.5) * dr;
           const uNf = Math.max(0, Math.min(1, (r - 6.5) / 3.0));

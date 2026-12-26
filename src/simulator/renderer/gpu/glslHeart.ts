@@ -1,3 +1,4 @@
+import { BASAL_ANNULAR_CUFF_CM, LV_CUFF_CM, LV_LONG_TETHER_SHARE } from '@/simulator/anatomy/basalMotion';
 import { CHORD_SEGMENTS, CHORD_STRIDE } from '@/simulator/anatomy/chordae';
 /**
  * GLSL port of `classifyHeart` (heartModel.ts). Mirrors the CPU classifier block by block; the
@@ -393,7 +394,19 @@ bool classifyHeart(vec3 p0, out Sample s) {
     if (nearEpi) s.n = lvEpicardialNormal(p, s.n);
     s.transmural = clamp(dWall / wallT, 0.0, 1.0);
     float twistPerCm = twistFrac * (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) / LV_LEN;
-    lvMaterialFrame(s, dEllR, mWall.xy, rsWall, ls, motion, ct, st, twistPerCm, n0);
+    float materialZ = mWall.z;
+    if (BASAL_MOTION > 0.5 && z < LV_LEN) {
+      vec2 delta = p.xy - vec2(MV_CX, MV_CY);
+      float rho = length(delta);
+      float lateral = rho > 1e-6 ? 0.5 * (1.0 + delta.x / rho) : 0.5;
+      float refShare = BASAL_SEPTAL_SHARE + (BASAL_LATERAL_SHARE - BASAL_SEPTAL_SHARE) * lateral;
+      float floorShare = ${LV_LONG_TETHER_SHARE.toFixed(8)};
+      float level = longitudinalLevel(z, zAnn, LV_LEN, ${BASAL_ANNULAR_CUFF_CM.toFixed(8)});
+      float share = floorShare + (1.0 - floorShare) * clamp(lvMotionAt(fastAtan2(y, x), level), 0.0, 1.0);
+      float excursion = (BASAL_LV + BASAL_DELTA * lateral) * min(1.0, share / refShare);
+      materialZ = myocardialZ(z, 0.0, LV_LEN, excursion, ${LV_CUFF_CM.toFixed(8)}) - LV_LEN;
+    }
+    lvMaterialFrame(s, dEllR, vec3(mWall.xy, materialZ), rsWall, ls, motion, ct, st, twistPerCm, n0);
     s.segment = int(segCode + 0.5);
     // chronic scar where the wall has lost its motion (leftVentricle.ts)
     s.scar = clamp((0.5 - motion) / 0.4, 0.0, 1.0);
@@ -716,8 +729,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dEllRa = sdEllipsoid(vec3(freeX, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, rar.y * boR, rzR));
     float dFreeRa = smax(dEllRa, ra.y - 0.8 * rar.y * boR - y, 0.6);
     // decision 367: the lateral wall rises from the lateral tricuspid hinge (the ring shortens about its septal edge)
-    float tvRNow = TV_R * (1.0 - tvShortening(CONTRACTION, RV_RADIAL_SCALE));
-    float tvLat = TV_CX + TV_R - 2.0 * tvRNow - mix(RA_LATERAL_HINGE_REF_CM, RA_LATERAL_HINGE_CM, LA_FREE_WALL_CURVE);
+    float tvLat = TVS_CX - TVS_R - mix(RA_LATERAL_HINGE_REF_CM, RA_LATERAL_HINGE_CM, LA_FREE_WALL_CURVE);
     float shoulderR = fineAtria ? domeFreedom * atrialShoulderOffset((czR - z) / rzR, zBotR - z) : 0.0;
     float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, (czR - z) / rzR, -ra.x, -tvLat + shoulderR, TV_CY - 0.35 * LA_FREE_WALL_CURVE, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
     dFreeRa = smin(dFreeRa, dLatR, laLateralWallBlend(zBotR - z));
@@ -1112,8 +1124,7 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
       return true;
     }
     // decision 367: the free wall ends at its tricuspid hinge
-    float tvRH = TV_R * (1.0 - tvShortening(CONTRACTION, RV_RADIAL_SCALE));
-    float ringH = length(vec2(x - (TV_CX + TV_R - tvRH), y - TV_CY)) - tvRH;
+    float ringH = length(p.xy - vec2(TVS_CX, TVS_CY)) - TVS_R;
     bool aboveHinge = z < TV_CZ + TVZ + tvOffRv - LV_WALL_BASAL_OVERHANG_CM && dRvot >= fw + (LA_FREE_WALL_CURVE < 0.5 ? 0.0 : 0.35) && ringH > -RV_HINGE_INNER_CM && ringH < RV_HINGE_REACH_CM && (LA_FREE_WALL_CURVE < 0.5 || y <= TVS_CY + 1.8);
     if (dCavRv < fw && !aboveHinge) {
       float rr = length(p.xy); if (rr == 0.0) rr = 1.0;

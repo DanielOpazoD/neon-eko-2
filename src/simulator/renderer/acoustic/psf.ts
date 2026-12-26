@@ -696,6 +696,22 @@ export function noiseLateralScale(rCm: number, focusCm: number): number {
   return 1 - 0.42 * s;
 }
 
+/** Electronics contribute one independent draw per receive line. Sampling the
+ * response at those lines avoids integrating an extra tissue cell across
+ * each draw, which broadens the far-field noise as the lines fan apart. */
+function receiveLineTaps(sigma: number, out: Float32Array, centre: number): number {
+  const radius = Math.min(MAIN_LOBE_MAX_RADIUS, Math.max(1, Math.ceil(3 * sigma)));
+  let energy = 0;
+  for (let j = -radius; j <= radius; j++) {
+    const w = Math.exp(-0.5 * (j / sigma) ** 2);
+    out[centre + j] = w;
+    energy += w * w;
+  }
+  const gain = 1 / Math.sqrt(energy);
+  for (let j = -radius; j <= radius; j++) out[centre + j] = out[centre + j]! * gain;
+  return radius;
+}
+
 /**
  * Kernels of the receiver noise (decision 91). Thermal noise joins the echo after the transducer, so the receive chain
  * filters it and the transmitted pulse and beam do not. A frame uses the axial receive pulse and a side-lobe-free
@@ -726,7 +742,7 @@ export function buildNoiseKernels(
       const scale = noiseLateralScale(r, spec.focusCm);
       const sigmaLines = rawSigma >= 0.55 ? Math.max(0.55, rawSigma * scale) : rawSigma;
       const centre = si * LATERAL_TAPS + MAX_LATERAL_RADIUS;
-      lateralRadius[si] = gaussianTaps(sigmaLines, MAIN_LOBE_MAX_RADIUS, lateral, centre);
+      lateralRadius[si] = receiveLineTaps(sigmaLines, lateral, centre);
     }
     const speckleScale = new Float32Array(spec.samples);
     speckleScale.fill(1);

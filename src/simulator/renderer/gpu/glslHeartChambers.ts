@@ -1,3 +1,4 @@
+import { BASAL_ANNULAR_CUFF_CM } from '@/simulator/anatomy/basalMotion';
 import { Surface, SURFACE_STEP_CM } from '@/simulator/anatomy/classify/surfaceGradient';
 import {
   AORTIC_ARCH_SEGMENTS_END,
@@ -83,12 +84,20 @@ void transportMyoFrame(out MyoFrame h, float u, vec3 m, float ct, float st,
 float wallStretch(float thickK, float motion) {
   return max(0.6, 1.0 + (thickK - 1.0) * motion);
 }
+// src/simulator/anatomy/basalMotion.ts
+float longitudinalLevel(float z, float plane, float apex, float cuff) {
+  return clamp((z - plane - cuff) / max(1.0, apex - plane - cuff), 0.0, 1.0);
+}
+float myocardialZ(float z, float base, float apex, float excursion, float cuff) {
+  return z - excursion * (1.0 - longitudinalLevel(z, base + excursion, apex, cuff));
+}
 // TAPSE-corrected RV free-wall chart (rv.ts).
 void rvMaterialFrame(inout Sample s, vec3 p, float z0, float d, float fw) {
   float r = length(p.xy);
   float u = clamp(d / fw, 0.0, 1.0);
   float r0 = LV_RMAX_ED + LV_IVSD + 0.5 * RV_T + (d / fw) * RV_FW;
   float apex = RV_APEX_FRAC * LV_LEN;
+  if (BASAL_MOTION > 0.5) z0 = myocardialZ(p.z, TV_CZ, apex, BASAL_RV, ${BASAL_ANNULAR_CUFF_CM.toFixed(8)});
   float span = max(0.5, apex - TV_CZ - TVZ);
   float ls = p.z > apex - span && p.z < apex ? span / max(0.5, span + TVZ) : 1.0;
   float nr = dot(s.n.xy, p.xy) / max(1e-7, r);
@@ -261,16 +270,16 @@ float wallThicknessAt(float az, float levelFrac, float motion) {
 }
 
 // Embed layers at a fixed untwisted material label in the ED profile (lvGeometry.ts).
-void lvMaterialFrame(inout Sample s, float d, vec2 uv, float rs, float ls, float motion,
+void lvMaterialFrame(inout Sample s, float d, vec3 uv, float rs, float ls, float motion,
                      float ct, float st, float twistPerCm, vec3 normal) {
   vec2 xy = vec2(uv.x * ct + uv.y * st, -uv.x * st + uv.y * ct);
   float baseRadius = length(xy);
   float radius = rs * baseRadius;
   float az0 = baseRadius > 1e-7 ? atan(xy.y, xy.x) : 0.0;
-  float level = clamp(1.0 + s.m.z / LV_LEN, 0.0, 1.0);
+  float level = clamp(1.0 + uv.z / LV_LEN, 0.0, 1.0);
   float motion0 = lvMotionAt(az0, level);
   float stretch = wallStretch(LV_THICK_K, motion);
-  float z0 = s.m.z > 0.0 ? s.m.z * ls / stretch : s.m.z;
+  float z0 = uv.z > 0.0 ? uv.z * ls / stretch : uv.z;
   float d0 = d < 0.0 ? d / stretch :
     s.transmural * wallThicknessAt(az0, level, motion0) / wallStretch(LV_THICK_K, motion0)
     * septalCrestFactor(az0, z0 + LV_LEN);
