@@ -199,6 +199,8 @@ ${Object.entries(RECEIVER_CONSTANTS).map(([key, value]) => `#define ${key} ${gls
 #define MIRROR_THI_FACTOR ${glslFloat(MIRROR_THI_FACTOR)}
 #define MIRROR_DECAY_BASE_CM ${glslFloat(MIRROR_DECAY_BASE_CM)}
 #define MIRROR_PERI_BASE_SHARE ${glslFloat(MIRROR_PERI_BASE_SHARE)}
+#define T_NONE ${Tissue.None}
+#define T_SKIN ${Tissue.Skin}
 #define T_PERI ${Tissue.Pericardium}
 #define T_LUNG ${Tissue.Lung}
 #define S_LV_CAV ${Structure.LvCavity}
@@ -283,6 +285,15 @@ float mirrorEchoWeight(float distCm, float localRefl, float mirrorTrans, float i
   return gain * sRefl * sTrans * fade * exp(-distCm / decayCm);
 }
 
+// src/simulator/renderer/postprocess/consolePipeline.ts: mirrorEnvelope
+float mirrorEnvelope(float direct, float source, float sourceTr, float mirrorTr, float weight, int sourceTissue) {
+  if (sourceTissue == T_NONE || sourceTissue == T_SKIN || sourceTissue == T_LUNG ||
+      !(sourceTr > 0.0) || !(mirrorTr > 0.0) || !(weight > 0.0)) return direct;
+  float segment = min(1.0, mirrorTr / sourceTr);
+  float reflected = source * weight * segment * segment;
+  return sqrt(direct * direct + reflected * reflected);
+}
+
 int mirrorInterfaceAir(int li, int k, int diaphLook) {
   vec4 idK = texelFetch(uIds, ivec2(k, li), 0);
   vec4 idNext = texelFetch(uIds, ivec2(k + 1, li), 0);
@@ -290,14 +301,13 @@ int mirrorInterfaceAir(int li, int k, int diaphLook) {
   int tiK = int(idK.g * 255.0 + 0.5);
   int stNext = int(idNext.r * 255.0 + 0.5);
   int tiNext = int(idNext.g * 255.0 + 0.5);
-  if (tiK == T_PERI && tiNext != T_PERI && !isCardiacInteriorStructure(stNext)) {
+  if (tiK == T_PERI && tiNext != T_PERI && tiNext != T_LUNG && !isCardiacInteriorStructure(stNext)) {
     return 0;
   }
   if (stK == S_DIAPH && stNext != S_DIAPH) {
     int hi = min(uSamples - 1, k + diaphLook);
-    for (int j = 1; j <= 24; j++) {
-      if (k + j > hi) break;
-      int tiJ = int(texelFetch(uIds, ivec2(k + j, li), 0).g * 255.0 + 0.5);
+    for (int j = k + 1; j <= hi; j++) {
+      int tiJ = int(texelFetch(uIds, ivec2(j, li), 0).g * 255.0 + 0.5);
       if (tiJ == T_LUNG) return 1;
     }
   }
@@ -305,9 +315,8 @@ int mirrorInterfaceAir(int li, int k, int diaphLook) {
     int tiPrev = int(texelFetch(uIds, ivec2(k - 1, li), 0).g * 255.0 + 0.5);
     if (tiPrev != T_LUNG) {
       int lo = max(0, k - diaphLook);
-      for (int j = 1; j <= 24; j++) {
-        if (k - j < lo) break;
-        int stJ = int(texelFetch(uIds, ivec2(k - j, li), 0).r * 255.0 + 0.5);
+      for (int j = k - 1; j >= lo; j--) {
+        int stJ = int(texelFetch(uIds, ivec2(j, li), 0).r * 255.0 + 0.5);
         if (stJ == S_DIAPH) return -1;
       }
       return 1;
@@ -329,8 +338,7 @@ void main() {
     int diaphLook = max(2, int(floor(MIRROR_DIAPH_LOOK_CM / dr + 0.5)));
     int mirrorK = -1;
     float mirrorAir = 0.0;
-    for (int step = 1; step <= 256; step++) {
-      if (step > maxSpan) break;
+    for (int step = 1; step <= maxSpan; step++) {
       int k = si - step;
       if (k < minSi || k < 1 || k + 1 >= uSamples) break;
       int mAir = mirrorInterfaceAir(li, k, diaphLook);
@@ -351,8 +359,9 @@ void main() {
         float localRefl = peakAmp / max(trK, 1e-4);
         float wMir = mirrorEchoWeight(float(si - mirrorK) * dr, localRefl, trK, mirrorAir, uMirror, uHarm);
         if (wMir > 0.0) {
-          float compSrc = texelFetch(uComp, ivec2(src, 0), 0).r;
-          amp += texelFetch(uEnv, ivec2(src, li), 0).r * (compSrc / max(1e-6, compSi)) * wMir;
+          vec2 srcEcho = texelFetch(uEnv, ivec2(src, li), 0).rg;
+          int srcTissue = int(texelFetch(uIds, ivec2(src, li), 0).g * 255.0 + 0.5);
+          amp = mirrorEnvelope(amp, srcEcho.r, srcEcho.g, trK, wMir, srcTissue);
         }
       }
     }
@@ -539,6 +548,7 @@ uniform sampler2D uLog;    // Compressed level after optional SRI and R6 detail 
 uniform sampler2D uEnv;    // pass D: transmission (g)
 uniform sampler2D uIds;    // pass B ids: structure / 255 (r), tissue / 255 (g)
 uniform sampler2D uHist;   // previous console output before the grey map (r)
+uniform sampler2D uPath;   // pass L: dead + 0.25 if fluid precedes the sample
 uniform int uSamples;
 uniform int uLines;
 uniform float uEdge;       // edge enhancement strength (edgeEnhance · 0.8)
@@ -563,6 +573,13 @@ float logAt(int si, int li) {
   return texelFetch(uLog, ivec2(si, li), 0).r;
 }
 
+// src/simulator/renderer/postprocess/consolePipeline.ts: fluidHighlight
+float fluidHighlight(float y) {
+  if (y <= 0.94) return y;
+  float d = (y - 0.94) / 0.06;
+  return 0.94 + 0.06 * d / sqrt(1.0 + d * d);
+}
+
 void main() {
   int si = int(gl_FragCoord.x);
   int li = int(gl_FragCoord.y);
@@ -574,7 +591,11 @@ void main() {
     float m = EDGE_AXIAL_WEIGHT * (logAt(si - 1, li) + logAt(si + 1, li))
             + EDGE_LATERAL_WEIGHT * (logAt(si, liPrev) + logAt(si, liNext));
     float gate = smoothstep(EDGE_GATE_LO, EDGE_GATE_HI, c);
-    y = clamp(c + (c - m) * uEdge * gate, 0.0, 1.0);
+    y = max(c + (c - m) * uEdge * gate, 0.0);
+  }
+  if (y > 0.94) {
+    float flags = texelFetch(uPath, ivec2(si, li), 0).r;
+    y = fract(flags) > 0.125 ? fluidHighlight(y) : min(1.0, y);
   }
   if (uPersist > 0.0) y = y * (1.0 - uPersist) + texelFetch(uHist, ivec2(si, li), 0).r * uPersist;
   outHist = vec4(y, 0.0, 0.0, 1.0);

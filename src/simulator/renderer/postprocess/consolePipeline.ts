@@ -180,6 +180,14 @@ export const LOG_FLOOR = 1e-6;
 export const LOG_KNEE_START = 0.81;
 export const LOG_KNEE_SPAN = 0.41;
 
+/** Reserve highlight headroom on paths enhanced by serous fluid. This C¹
+ * shoulder acts after detail processing, before edge overshoot can clip.
+ * Neither the measured envelope nor the refiner history is changed. */
+export function fluidHighlight(y: number): number {
+  if (y <= 0.94) return y;
+  const d = (y - 0.94) / 0.06;
+  return 0.94 + 0.06 * d / Math.sqrt(1 + d * d);
+}
 /**
  * Physical pericardial / diaphragmatic / pleural mirror-image artifact parameters shared identically
  * between CPU `applyConsole` and GPU `GLSL_LOG_FRAG` (pre-noise linear envelope domain).
@@ -210,7 +218,8 @@ export function isCardiacInteriorStructure(st: number): boolean {
 /**
  * Smooth amplitude transfer weight of an acoustic mirror echo appearing `distCm` beyond a specular
  * boundary (posterior pericardium, diaphragm–lung dome, or deep pleura). Uses intrinsic local
- * reflectance (`localRefl = amp / transmission`) so mirror strength is depth- and habitus-invariant.
+ * reflectance (`localRefl = amp / transmission`). The distance taper models loss of
+ * specular alignment. The additional tissue attenuation is applied in mirrorEnvelope.
  */
 export function mirrorEchoWeight(
   distCm: number,
@@ -238,6 +247,25 @@ export function mirrorEchoWeight(
 }
 
 /**
+ * A source at s seen through a reflector at k returns at 2k−s. Its direct echo
+ * already includes the round trip to s. Two extra round trips across [s,k]
+ * each cost T(k)/T(s). A finite-aperture estimate may rise with depth, so
+ * constrain the segment to passive transmission. Unknown relative phase
+ * after detection means adding powers. TGC applies at the arrival time only.
+ */
+export function mirrorEnvelope(
+  direct: number, source: number, sourceTr: number, mirrorTr: number, weight: number, sourceTissue: number,
+): number {
+  // The transducer–pleura train is already in the beam. Never reflect a
+  // proximal skin echo, an air return or its shadow back into that train.
+  if (sourceTissue === Tissue.None || sourceTissue === Tissue.Skin || sourceTissue === Tissue.Lung ||
+      !(sourceTr > 0) || !(mirrorTr > 0) || !(weight > 0)) return direct;
+  const segment = Math.min(1, mirrorTr / sourceTr);
+  const reflected = source * weight * segment * segment;
+  return Math.sqrt(direct * direct + reflected * reflected);
+}
+
+/**
  * Returns 1 if sample `k` is an air-backed mirror interface (diaphragm–lung dome or deep pleural entry),
  * 0 if it is the outer edge of the posterior pericardium, or -1 if it is not a mirror interface.
  */
@@ -253,7 +281,9 @@ function mirrorInterfaceAir(
   const stK = structure[base + k] ?? 0;
   const tiNext = tissue[base + k + 1] ?? 0;
   const stNext = structure[base + k + 1] ?? 0;
-  if (tiK === Tissue.Pericardium && tiNext !== Tissue.Pericardium && !isCardiacInteriorStructure(stNext)) {
+  // When the pleura directly abuts the sac, only the air boundary reflects.
+  if (tiK === Tissue.Pericardium && tiNext !== Tissue.Pericardium && tiNext !== Tissue.Lung &&
+      !isCardiacInteriorStructure(stNext)) {
     return 0;
   }
   if (stK === Structure.Diaphragm && stNext !== Structure.Diaphragm) {
@@ -616,9 +646,9 @@ let lastGreyRemap: { key: string; lut: Uint8Array } | null = null;
  * and nearly commute with the shift: against the console run at the new setting with the same noise, a core A4C frame
  * reads within a mean 0.30 grey at +6 dB, 0.35 at +12, 0.21 at −12, 0.44 at DR 50, 0.24 at DR 90 and 0.28 with the TGC
  * [0,0,6,10,10,4,0,−6], with ≤ 0.23 % of the samples more than 3 grey off (≤ 0.59 % with a persistence history: speckle
- * nulls are clamped before the blend). Black and saturated bytes keep what they lost, and a mirror echo, which the
- * console scales with its source's TGC, follows the TGC of its own depth (1.5 % of a PLAX off with that curve). The
- * depth compensation, frequency and power stay the acquisition's. A LUT indexed by byte, or by sample × 256 + byte when
+ * nulls are clamped before the blend). Black and saturated bytes keep what they lost. Mirrored echoes follow
+ * the TGC at their displayed depth in both live and frozen frames. Depth compensation,
+ * frequency and power stay the acquisition's. A LUT indexed by byte, or by sample × 256 + byte when
  * the shift varies with depth (TGC); null when nothing changed.
  */
 /**
@@ -850,8 +880,8 @@ export function applyConsole(
               harmFlag,
             );
             if (wMir > 0) {
-              const compRatio = (compensation[src] ?? 1) / Math.max(1e-6, compensation[si] ?? 1);
-              ampEff += (frame.amplitude[base + src] ?? 0) * compRatio * wMir;
+              const i = base + src;
+              ampEff = mirrorEnvelope(ampEff, frame.amplitude[i]!, frame.transmission[i]!, mirrorTr, wMir, frame.tissue[i]!);
             }
           }
         }
@@ -922,6 +952,7 @@ export function applyConsole(
     }
   }
   // 5) edge enhancement (noise-gated mild 2D 4-neighbor unsharp on 2D frames; 1D axial on M-mode columns)
+  const hasFluid = !line && frame.tissue.includes(Tissue.Fluid);
   if (settings.edgeEnhance > 0) {
     const e = settings.edgeEnhance * 0.8;
     if (line) {
@@ -958,13 +989,22 @@ export function applyConsole(
           const gt = c <= EDGE_GATE_LO ? 0 : c >= EDGE_GATE_HI ? 1 : (c - EDGE_GATE_LO) * invSpan;
           const gate = gt * gt * (3 - 2 * gt);
           const v = c + (c - m) * e * gate;
-          tmp[base + si] = v <= 0 ? 0 : v >= 1 ? 1 : v;
+          tmp[base + si] = v <= 0 ? 0 : v >= 1 && !hasFluid ? 1 : v;
         }
       }
     }
     const swap = cur;
     cur = tmp;
     tmp = swap;
+  }
+  if (hasFluid) {
+    for (let base = 0; base < n; base += samples) {
+      let seenFluid = false;
+      for (let i = base; i < base + samples; i++) {
+        if (cur[i]! > 0.94) cur[i] = seenFluid ? fluidHighlight(cur[i]!) : Math.min(1, cur[i]!);
+        if (frame.tissue[i] === Tissue.Fluid) seenFluid = true;
+      }
+    }
   }
   // 6) persistence (reuse `state.prev` in-place to avoid per-frame TypedArray allocation)
   const p = line ? 0 : settings.persistence;

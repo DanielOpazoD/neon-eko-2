@@ -1,3 +1,4 @@
+import { PLEURAL_BISECTIONS, PLEURAL_NORMAL_RANGE_CM, PLEURAL_NORMAL_STEP_CM } from '../acoustic/pleuralBoundary';
 import {
   STERNUM_DEPTH_FRACTION,
   STERNUM_HALF_WIDTH_CM,
@@ -298,5 +299,46 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
   // the soft tissue left, named by region (thoraxModel.ts): the mediastinum proper, or the pericardial fat
   s.tissue = T_FAT; s.structure = outsideMediastinum ? S_PERI_FAT : (superiorMd < posteriorMd ? S_SUP_MEDIAST : S_POST_MEDIAST); s.sdf = -1.0;
   return true;
+}
+`;
+
+/** Only linked into the one-texel-per-ray program. Use the same heart miss distance,
+ * effusion cap and thorax classifier as the central plane. */
+export const GLSL_PLEURAL_RANGE = /* glsl */ `
+bool lungAt(vec3 p) {
+  if (isAnteriorLung(p)) return true;
+  vec3 d = p - vec3(HF_OX, HF_OY, HF_OZ);
+  vec3 h = vec3(dot(d, vec3(HF_EXX, HF_EXY, HF_EXZ)), dot(d, vec3(HF_EYX, HF_EYY, HF_EYZ)),
+    dot(d, vec3(HF_EZX, HF_EZY, HF_EZZ)));
+  Sample s;
+  if (classifyHeart(h, s)) {
+    if (EFFUSION <= 0.0 || (s.structure != S_EFFUSION && s.structure != S_PERI)) return false;
+    float gap = TH_CHESTWALL * EFFUSION_CHEST_WALL_SHARE - (skinZ(p.x, p.y) - p.z) * skinNormal(p.x, p.y).z;
+    if (gap <= 0.0) return false;
+    s.sdf = gap;
+  }
+  float heartDist = s.sdf;
+  return classifyThorax(p, h, s, heartDist, leftPosteriorPleuralRecess(h)) && s.tissue == T_LUNG;
+}
+
+vec2 pleuralIntersection(vec3 origin, vec3 dir, vec3 lateral, vec3 elevation, float r, float dr) {
+  const float h = ${f(PLEURAL_NORMAL_STEP_CM)}, d = ${f(PLEURAL_NORMAL_RANGE_CM)};
+  float rp = r;
+  vec4 side = vec4(0.0);
+  // One classifier call site. First locate the centre, then bracket the same
+  // interface on four parallel rays in a small transverse neighbourhood.
+  for (int j = 0; j < 5; j++) {
+    float hi = j == 0 ? r : rp + d;
+    float lo = max(0.0, hi - (j == 0 ? dr : 2.0 * d));
+    vec3 offset = j == 0 ? vec3(0.0) : (j <= 2 ? lateral : elevation) * (j % 2 == 1 ? h : -h);
+    for (int i = 0; i < ${PLEURAL_BISECTIONS}; i++) {
+      float mid = 0.5 * (lo + hi);
+      if (lungAt(origin + dir * mid + offset)) hi = mid;
+      else lo = mid;
+    }
+    if (j == 0) rp = 0.5 * (lo + hi);
+    else side[j - 1] = 0.5 * (lo + hi);
+  }
+  return vec2(rp, pleuralNormalCos(side.x - side.y, side.z - side.w, 2.0 * h));
 }
 `;

@@ -1508,6 +1508,7 @@ test('2-pass GPU SRI + Console edge enhancement matches CPU console across all g
       const consoleFn = consoleMirror.bind({
         uLog: (c) => [gpuSri[(c as number[])[1]! * samples + (c as number[])[0]!]!, 0, 0, 1],
         uHist: () => [0, 0, 0, 1],
+        uPath: () => [0, 0, 0, 1], // No fluid on this synthetic wall/cavity path.
       });
 
       let maxDiff = 0;

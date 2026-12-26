@@ -77,9 +77,10 @@ import {
   GLSL_PASS_D_MAIN,
   GLSL_PASS_L_MAIN,
   GLSL_PASS_P_MAIN,
+  GLSL_PASS_R_MAIN,
   GLSL_VERT,
 } from './glslPasses';
-import { GLSL_THORAX } from './glslThorax';
+import { GLSL_THORAX, GLSL_PLEURAL_RANGE } from './glslThorax';
 import {
   DeferredDopplerPipeline,
   type DeferredDopplerRequest,
@@ -148,6 +149,7 @@ export class Webgl2Renderer implements RendererBackend {
   private progB: WebGLProgram;
   private progL: WebGLProgram;
   private progP: WebGLProgram;
+  private progR: WebGLProgram;
   private progC: WebGLProgram;
   private progD: WebGLProgram;
   private progLog: WebGLProgram;
@@ -228,6 +230,8 @@ export class Webgl2Renderer implements RendererBackend {
     this.progB = buildProgram(gl, GLSL_VERT, `${common}${GLSL_PASS_B_MAIN}`);
     this.progL = buildProgram(gl, GLSL_VERT, `${common}${GLSL_PASS_L_MAIN}`);
     this.progP = buildProgram(gl, GLSL_VERT, `${common}${GLSL_PASS_P_MAIN}`);
+    this.progR = buildProgram(gl, GLSL_VERT,
+      `${common}${GLSL_HEART}${GLSL_THORAX}${GLSL_PLEURAL_RANGE}${GLSL_PASS_R_MAIN}`);
     this.progC = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_C_MAIN}`);
     this.progD = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_D_MAIN}`);
     this.progLog = buildProgram(gl, GLSL_VERT, GLSL_LOG_FRAG);
@@ -279,7 +283,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.uElevKSide = gl.getUniformLocation(this.progASide, 'uElevK');
     initPassAUniforms(gl, this.progA);
     initPassAUniforms(gl, this.progASide);
-    for (const prog of [this.progL, this.progP, this.progB, this.progC, this.progD]) {
+    for (const prog of [this.progL, this.progP, this.progR, this.progB, this.progC, this.progD]) {
       gl.useProgram(prog);
       gl.uniform1i(gl.getUniformLocation(prog, 'uParams'), 0);
       gl.uniform1i(gl.getUniformLocation(prog, 'uNoise'), 1);
@@ -295,9 +299,15 @@ export class Webgl2Renderer implements RendererBackend {
       ['uPassD', 8],
       ['uMineral', 9],
       ['uPsf', 10],
+      ['uPleuralRay', 11],
+      ['uPleuralPath', 12],
     ] as const) {
       gl.uniform1i(gl.getUniformLocation(this.progB, name), unit);
     }
+    gl.useProgram(this.progR);
+    for (const [name, unit] of [
+      ['uPassA', 2], ['uPassB', 3], ['uDead', 7], ['uMineral', 9], ['uPencilMineral', 4],
+    ] as const) gl.uniform1i(gl.getUniformLocation(this.progR, name), unit);
     gl.useProgram(this.progL);
     gl.uniform1i(gl.getUniformLocation(this.progL, 'uPassA'), 2);
     gl.uniform1i(gl.getUniformLocation(this.progL, 'uPassB'), 3);
@@ -348,6 +358,7 @@ export class Webgl2Renderer implements RendererBackend {
     gl.uniform1i(this.uc.uEnv, 3);
     gl.uniform1i(this.uc.uIds, 4);
     gl.uniform1i(this.uc.uHist, 5);
+    gl.uniform1i(this.uc.uPath, 6);
     gl.useProgram(this.progNoiseA);
     gl.uniform1i(this.una.uKernels, 2);
     gl.useProgram(this.progNoiseL);
@@ -523,6 +534,7 @@ export class Webgl2Renderer implements RendererBackend {
       this.progASide,
       this.progL,
       this.progP,
+      this.progR,
       this.progB,
       this.progC,
       this.progD,
@@ -674,18 +686,28 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(4, t.texMineralL);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
+    // Pass R reuses P's pencil mineral texture at unit 4. The other
+    // inputs stay bound for B. The bisections run once per ray.
+    gl.viewport(0, 0, 1, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbPleura);
+    gl.useProgram(this.progR);
+    this.bindAt(2, t.texP0);
+    this.bindAt(3, t.texA1);
+    this.bindAt(7, t.texL0);
+    this.bindAt(9, t.texMineralP);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.viewport(0, 0, w, h);
+
     // Pass B: complex signal + structure/tissue/segment ids
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbB);
     gl.useProgram(this.progB);
-    this.bindAt(2, t.texP0);
-    this.bindAt(3, t.texA1);
     this.bindAt(4, t.texS0);
     this.bindAt(5, t.texS1);
     this.bindAt(6, t.texA2);
-    this.bindAt(7, t.texL0);
     this.bindAt(8, t.texA3);
-    this.bindAt(9, t.texMineralP);
     this.bindAt(10, this.psfTex);
+    this.bindAt(11, t.texPleuralRay);
+    this.bindAt(12, t.texPleuralPath);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // Pass C: axial PSF
@@ -704,7 +726,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(3, this.psfTex);
     this.bindAt(4, t.texC1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    for (let u = 2; u <= 10; u++) this.bindAt(u, null);
+    for (let u = 2; u <= 12; u++) this.bindAt(u, null);
     // Polar G-Buffer (texD0 exact transmission + texB1 structure/tissue IDs) is now fresh on GPU
     this.gbufferReady = true;
     this.gbufferVersion++;
@@ -755,6 +777,7 @@ export class Webgl2Renderer implements RendererBackend {
       sg[i] = ri[i * 4 + 3]!;
     }
     this.packedFresh = false;
+    out.amplitudeAvailable = true;
     this.lastOutput = 'float';
     this.lastMs = performance.now() - t0;
   }
@@ -982,13 +1005,20 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(3, t.texD0);
     this.bindAt(4, t.texB1);
     this.bindAt(5, t.texHist[this.histCurrent]);
+    this.bindAt(6, t.texL0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    for (let unit = 2; unit <= 5; unit++) this.bindAt(unit, null);
+    for (let unit = 2; unit <= 6; unit++) this.bindAt(unit, null);
 
     const readSeg = con.needSegments !== false;
     gl.readBuffer(gl.COLOR_ATTACHMENT1);
     const tRead = performance.now();
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, t.readPacked);
+    if (con.needAmplitude) {
+      // AMM uses the native post-PSF pleural signal, before gain, log and display effects.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbD);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, t.readAmp);
+    }
     if (readSeg) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbB);
       gl.readBuffer(gl.COLOR_ATTACHMENT1);
@@ -1010,6 +1040,7 @@ export class Webgl2Renderer implements RendererBackend {
     con.state.frameIndex++;
     const n = w * h;
     const rp = t.readPacked;
+    out.amplitudeAvailable = !!con.needAmplitude;
     const st = out.structure,
       ti = out.tissue,
       tr = out.transmission,
@@ -1018,6 +1049,7 @@ export class Webgl2Renderer implements RendererBackend {
     for (let i = 0, o = 0; i < n; i++, o += 4) {
       const structure = rp[o + 1]!, tissue = rp[o + 2]!, code = rp[o + 3]!;
       display[i] = rp[o]!;
+      if (con.needAmplitude) out.amplitude[i] = t.readAmp[o]!;
       st[i] = structure % STRUCTURE_STRIDE;
       ti[i] = tissue % TISSUE_STRIDE;
       tr[i] = TRANS_DECODE[code]!;

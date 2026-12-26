@@ -17,6 +17,8 @@ export class GlRenderTargets {
   texB2: WebGLTexture | null = null;
   texL0: WebGLTexture | null = null;
   texP0: WebGLTexture | null = null;
+  texPleuralRay: WebGLTexture | null = null;
+  texPleuralPath: WebGLTexture | null = null;
   // Mineral-only pressure ratios (B-mode, fundamental) before and after aperture integration.
   texMineralL: WebGLTexture | null = null;
   texMineralP: WebGLTexture | null = null;
@@ -47,6 +49,7 @@ export class GlRenderTargets {
   fbB: WebGLFramebuffer | null = null;
   fbL: WebGLFramebuffer | null = null;
   fbP: WebGLFramebuffer | null = null;
+  fbPleura: WebGLFramebuffer | null = null;
   fbC: WebGLFramebuffer | null = null;
   fbD: WebGLFramebuffer | null = null;
   fbNA: WebGLFramebuffer | null = null;
@@ -130,6 +133,8 @@ export class GlRenderTargets {
     this.texB2 = f32();
     this.texL0 = f32();
     this.texP0 = f16();
+    this.texPleuralRay = mkSized(gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, h);
+    this.texPleuralPath = mkSized(gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, h);
     this.texMineralL = mk(gl.RG32F, gl.RG, gl.FLOAT);
     this.texMineralP = mk(gl.RG32F, gl.RG, gl.FLOAT);
     this.texC0 = f32();
@@ -163,6 +168,7 @@ export class GlRenderTargets {
     this.fbB = mkFb(this.texB0, this.texB1, this.texB2);
     this.fbL = mkFb(this.texL0, this.texMineralL);
     this.fbP = mkFb(this.texP0, this.texMineralP);
+    this.fbPleura = mkFb(this.texPleuralRay, this.texPleuralPath);
     this.fbC = mkFb(this.texC0, this.texC1);
     this.fbD = mkFb(this.texD0);
     this.fbNA = mkFb(this.texNA);
@@ -205,6 +211,8 @@ export class GlRenderTargets {
       this.texB0,
       this.texL0,
       this.texP0,
+      this.texPleuralRay,
+      this.texPleuralPath,
       this.texMineralL,
       this.texMineralP,
       this.texB1,
@@ -237,6 +245,7 @@ export class GlRenderTargets {
       this.fbS1,
       this.fbL,
       this.fbP,
+      this.fbPleura,
       this.fbB,
       this.fbC,
       this.fbD,
@@ -283,6 +292,8 @@ export class GlRenderTargets {
     this.texMineralL = this.texMineralP = null;
     this.texL0 =
       this.texP0 =
+      this.texPleuralRay =
+      this.texPleuralPath =
       this.texB0 =
       this.texB1 =
       this.texB2 =
@@ -297,6 +308,7 @@ export class GlRenderTargets {
       this.fbS1 =
       this.fbL =
       this.fbP =
+      this.fbPleura =
       this.fbB =
       this.fbC =
       this.fbD =

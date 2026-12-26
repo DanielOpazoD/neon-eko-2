@@ -31,6 +31,7 @@ export const CONSOLE_UNIFORMS = [
   'uEnv',
   'uIds',
   'uHist',
+  'uPath',
   'uSamples',
   'uLines',
   'uEdge',

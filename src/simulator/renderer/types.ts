@@ -98,8 +98,10 @@ export interface PolarFrame {
   spec: PolarFrameSpec;
   /** Acquisition timestamp in physiological seconds, independent of the console's frame counter. */
   timeS?: number;
-  /** Linear envelope, lines*samples, index = line*samples + sample. Not read back when the GPU forms the display (decision 54). */
+  /** Linear envelope, lines*samples, index = line*samples + sample. */
   amplitude: Float32Array;
+  /** False for a display-only GPU frame whose linear envelope stayed on the device. */
+  amplitudeAvailable?: boolean;
   /** Per-sample structure id (for view analysis, Doppler masks, measurements). */
   structure: Uint8Array;
   /** Per-sample two-way B-mode transmission, including the mineral loss at the imaging frequency. */
@@ -236,6 +238,8 @@ export interface DisplayConsole {
   state: ConsoleState;
   /** When false, skip reading back the LV segment channel from pass B (default true for compatibility). */
   needSegments?: boolean;
+  /** AMM resamples the already beamformed pleural return before console processing. */
+  needAmplitude?: boolean;
   /** Case/lab mirror-image artifact boost 0..1 (default 0: physical baseline mirror only). */
   mirror?: number;
 }
@@ -271,7 +275,7 @@ export interface RendererBackend {
   ): void;
   /**
    * Optional: render and form the displayed polar image in one go (GPU console, decision 54). Fills `display`
-   * and the structure, tissue and transmission maps of `out` (not the amplitude) and advances the console
+   * and the structure, tissue and transmission maps of `out` (amplitude on request) and advances the console
    * state. Returns false when this frame cannot be formed that way; the caller then uses `render` and the CPU
    * console.
    */

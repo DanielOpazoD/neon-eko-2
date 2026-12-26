@@ -1,6 +1,6 @@
 import { SHEET_MARGIN_CM } from '@/simulator/anatomy/mitralValve';
 import type { BeamFrame } from '@/simulator/probe/pose';
-import type { ImageFormation, PolarFrame, PolarFrameSpec, RendererBackend, Scene } from '../types';
+import { allocPolarFrame, type ImageFormation, type PolarFrame, type PolarFrameSpec, type RendererBackend, type Scene } from '../types';
 import type { Phasor } from '../acoustic/scatterers';
 import {
   bloodDrift,
@@ -14,7 +14,7 @@ import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { smoothstep } from '@/core/vec3';
 import { leftPosteriorPleuralRecess } from '@/simulator/anatomy/thoraxModel';
-import { lungBoundaryEchoWeight } from '../acoustic/pleuralBoundary';
+import { lungBoundaryEchoWeight, pleuralIncidenceAt, pleuralRayWeight, refinePleuralRange } from '../acoustic/pleuralBoundary';
 import {
   makeSample,
   TISSUE_PROPS,
@@ -96,7 +96,6 @@ import {
   MYO_MACRO_OFFSET,
   MYO_TRABEC_FREQ,
   MYO_TRABEC_OFFSET,
-  lungClutterDecay,
   MITRAL_ANNULUS_BLOOD_SPECULAR,
   mitralAnnulusBackscatter,
   mitralInsertionShare,
@@ -159,9 +158,7 @@ import {
   PHASOR_IM_B,
   PHASOR_NORM,
   PHASOR_RE_B,
-  PLEURA_SLOPE_WINDOW_CM,
   pleuralCoherence,
-  pleuralIncidenceCos,
   transducerRingdown,
   ringdownMod,
   RINGDOWN_CM,
@@ -212,7 +209,7 @@ import {
   windowClutterAt,
   type LineContext,
 } from './beamMarch';
-import { applyLungMarginPenumbra, drawLungFrame, lungEcho, pleuraEcho } from './lungEcho';
+import { drawLungFrame, MmodePleuralRays } from './lungEcho';
 import { MmodeLineBuffers, synthesizeMmodeLine } from './mmodeScatter';
 
 export { beamMarch, clutterLoss };
@@ -342,10 +339,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
   /** Sample of each frame line where it enters lung, −1 where it does not (decision 221). */
   private lungEntry = new Int32Array(0);
   private lungEntryEcho = new Float32Array(0);
+  private lungRange = new Float32Array(0);
+  private lungPath = new Float32Array(0);
+  private lungWall = new Float32Array(0);
   private lungPlGain = new Float32Array(0);
   private lungRevGain = new Float32Array(0);
   private lineDhz = new Float32Array(0);
   private mmode = new MmodeLineBuffers();
+  private mmodeLung?: MmodePleuralRays;
   private ammLatCells = new Float32Array(0);
   private ammElevCells = new Float32Array(0);
   private psf: PsfKernels | null = null;
@@ -379,6 +380,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
   ): void {
     const t0 = performance.now();
     out.timeS = scene.physics.timeS;
+    out.amplitudeAvailable = true;
     const n = spec.lines * spec.samples;
     this.active = scene.imageFormation ?? this.formation;
     const looks = this.active.looks;
@@ -408,12 +410,16 @@ export class ProceduralSliceRenderer implements RendererBackend {
     if (this.lungEntry.length !== spec.lines) {
       this.lungEntry = new Int32Array(spec.lines);
       this.lungEntryEcho = new Float32Array(spec.lines);
+      this.lungRange = new Float32Array(spec.lines);
+      this.lungPath = new Float32Array(spec.lines);
+      this.lungWall = new Float32Array(spec.lines);
       this.lungPlGain = new Float32Array(spec.lines);
       this.lungRevGain = new Float32Array(spec.lines);
       this.lungCoh = new Float32Array(spec.lines);
       this.lineDhz = new Float32Array(spec.lines);
     }
     this.lungEntry.fill(-1);
+    this.lungRange.fill(-1);
     const ez = scene.heart.frame.ez;
     for (let li = 0; li < spec.lines; li++) {
       const theta = -spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / spec.lines;
@@ -442,19 +448,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
         mineral,
       );
     }
-    drawLungFrame(
-      ctx,
-      spec,
-      this.lungEntry,
-      this.lungEntryEcho,
-      this.active.looks,
-      this.re,
-      this.im,
-      out.transmission,
-      this.clutRe,
-      this.clutIm,
-      this.lungCoh,
-    );
     // the march of the beam, not of the pencil line (decision 144): the echoes scaled by its transmission
     beamMarch(
       this.re,
@@ -481,22 +474,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
       this.lungRevGain,
       { fraction: mineral, doppler, frequencyMHz: scene.physics.frequencyMHz, fAtten: ctx.fAtten },
       ctx.harm ? { frequencyMHz: scene.physics.frequencyMHz, direct: this.tmpIm } : undefined,
+      { range: this.lungRange, path: this.lungPath, wall: this.lungWall },
     );
-    applyLungMarginPenumbra(
-      ctx,
-      spec,
-      this.lungEntry,
-      this.lungEntryEcho,
-      this.lungCoh,
-      this.lungShare,
-      out.tissue,
-      out.transmission,
-      looks,
-      this.re,
-      this.im,
-      this.lungPlGain,
-      this.lungRevGain,
-    );
+    drawLungFrame(ctx, {
+      entry: this.lungEntry, range: this.lungRange, echo: this.lungEntryEcho, coherence: this.lungCoh,
+      path: this.lungPath, wall: this.lungWall, primaryGain: this.lungPlGain, reverbGain: this.lungRevGain,
+    }, this.lungShare, out.tissue, out.transmission, looks, this.re, this.im, undefined, kernels.coherentPeakScale);
     // the looks are detected one by one and their envelopes averaged (compounding, decision 145)
     out.amplitude.fill(0);
     // each line's cos θ as the GPU reads it packed in float: the steered aperture's foreshortening (psf.ts formEnvelope)
@@ -652,28 +635,22 @@ export class ProceduralSliceRenderer implements RendererBackend {
     const fTr = polarFrame?.transmission;
     const fTi = polarFrame?.tissue;
 
-    const lookupTransmission = (thetaBeam: number, rBeam: number): number => {
-      if (!hasFrame || !fSpec || !fTr) {
-        return Math.max(
-          TRANSMISSION_FLOOR,
-          lineDrop * softTissueTransmission(rBeam, physics.frequencyMHz, harm),
-        );
-      }
-      const lPos = ((thetaBeam + fSpec.sectorRad / 2) / fSpec.sectorRad) * fLines - 0.5;
-      const sPos = (rBeam / fSpec.depthCm) * fSamples - 0.5;
+    const lookupPolar = (field: Float32Array, thetaBeam: number, rBeam: number): number => {
+      const lPos = ((thetaBeam + fSpec!.sectorRad / 2) / fSpec!.sectorRad) * fLines - 0.5;
+      const sPos = (rBeam / fSpec!.depthCm) * fSamples - 0.5;
       const l0 = Math.max(0, Math.min(fLines - 1, Math.floor(lPos)));
       const l1 = Math.min(fLines - 1, l0 + 1);
       const s0 = Math.max(0, Math.min(fSamples - 1, Math.floor(sPos)));
       const s1 = Math.min(fSamples - 1, s0 + 1);
       const wl = Math.max(0, Math.min(1, lPos - l0));
       const ws = Math.max(0, Math.min(1, sPos - s0));
-      const t00 = fTr[l0 * fSamples + s0]!;
-      const t10 = fTr[l1 * fSamples + s0]!;
-      const t01 = fTr[l0 * fSamples + s1]!;
-      const t11 = fTr[l1 * fSamples + s1]!;
+      const t00 = field[l0 * fSamples + s0]!;
+      const t10 = field[l1 * fSamples + s0]!;
+      const t01 = field[l0 * fSamples + s1]!;
+      const t11 = field[l1 * fSamples + s1]!;
       const t0 = t00 + (t10 - t00) * wl;
       const t1 = t01 + (t11 - t01) * wl;
-      return Math.max(TRANSMISSION_FLOOR, t0 + (t1 - t0) * ws);
+      return t0 + (t1 - t0) * ws;
     };
 
     const mix = { fixed: 1, re: 1, im: 0 };
@@ -710,11 +687,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
         ),
       );
       const steer = steeringGain(Math.fround(sn), ctx.steerKTx, ctx.steerKRx);
-      const transmission = lookupTransmission(thetaBeam, rBeam);
       const softR = Math.max(
         TRANSMISSION_FLOOR,
         lineDrop * softTissueTransmission(rBeam, physics.frequencyMHz, harm),
       );
+
+      const transmission = hasFrame && fTr
+        ? Math.max(TRANSMISSION_FLOOR, lookupPolar(fTr, thetaBeam, rBeam))
+        : softR;
 
       let liF = 0;
       let siF = 0;
@@ -735,104 +715,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const localIsLung = kind > 0 && s.tissue === Tissue.Lung;
 
       if (frameIsLung || localIsLung) {
-        let foundEntry = false;
-        let lungShare = 1;
-        let entryR = Math.max(0.4, Math.min(rBeam - 0.15, scene.thorax.chestWall + 0.3));
-        let entryT = Math.max(TRANSMISSION_FLOOR, Math.min(transmission, softR));
-        let ammLungWall = -1;
-        let ammLungSoft = softR;
-        let ammLungSeenFluid = false;
-        if (hasFrame && fSpec && fTr && fTi && fTi.length === fLines * fSamples) {
-          const baseF = liF * fSamples;
-          // Same lung-covered share of the active aperture as the B-mode march.
-          const half = beamWindowHalfLines(rBeam, fSpec.focusCm, fSpec.sectorRad / fLines, ctx.spatialCompound);
-          let body = 0, lung = 0;
-          for (let j = Math.max(0, liF - half); j <= Math.min(fLines - 1, liF + half); j++) {
-            const t = fTi[j * fSamples + siF]!;
-            if (t !== Tissue.None) body++;
-            if (t === Tissue.Lung) lung++;
-          }
-          if (body && frameIsLung) lungShare = lung / body;
-          const fSt = polarFrame!.structure;
-          const drF = fSpec.depthCm / fSamples;
-          const softStepF = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * drF);
-          let stF = lineDrop;
-          for (let j = 0; j <= siF; j++) {
-            const tJ = fTi[baseF + j]!;
-            if (tJ === Tissue.None) continue;
-            if (tJ === Tissue.Lung) {
-              entryR = ((j + 0.5) / fSamples) * fSpec.depthCm;
-              const trAtEntry =
-                fTr[baseF + j]! > TRANSMISSION_FLOOR
-                  ? fTr[baseF + j]!
-                  : j > 0
-                    ? fTr[baseF + j - 1]!
-                    : fTr[baseF + j]!;
-              entryT = Math.max(TRANSMISSION_FLOOR, trAtEntry);
-              ammLungSoft = stF;
-              foundEntry = true;
-              break;
-            }
-            if (tJ === Tissue.Fluid) ammLungSeenFluid = true;
-            if (isCardiacStructure(fSt[baseF + j]!) && ammLungWall < 0) {
-              ammLungWall = Math.min(1, Math.max(TRANSMISSION_FLOOR, fTr[baseF + j]!) / stF);
-            }
-            stF = Math.max(TRANSMISSION_FLOOR, stF * softStepF);
-          }
-        }
+        // A lung return arrives along the radial path, not along the arbitrary
+        // M cursor. Leave it out of the cursor's axial convolution below.
+        re[si] = im[si] = 0;
         st[si] = Structure.Lung;
         tr[si] = 0;
         ti[si] = Tissue.Lung;
-        const ammLungSoftRef =
-          ammLungWall > 0 && !ammLungSeenFluid
-            ? Math.max(TRANSMISSION_FLOOR, ammLungSoft * ammLungWall)
-            : 0;
-        const plGain =
-          ammLungSoftRef > 0
-            ? pleuralBloodEnhanceGain(entryT, ammLungSoftRef, dhz, entryR, focus)
-            : 1;
-        const revGain =
-          ammLungSoftRef > 0 ? Math.sqrt(periBloodEnhanceGain(entryT, ammLungSoftRef, dhz)) : 1;
-        if (foundEntry && Math.abs(rBeam - entryR) <= ds * 0.6) {
-          const radialCos = Math.abs(segUx * sn + segUy * ct);
-          const pleuraScale = Math.max(
-            kFrame.smooth / Math.max(1e-6, kFrame.single),
-            Math.min(1, radialCos),
-          );
-          const pleuraLatGain = 1 + (latCoh - 1) * 0.49;
-          pleuraEcho(
-            ctx,
-            li,
-            si,
-            rBeam,
-            entryT,
-            0.7,
-            1,
-            re,
-            im,
-            steer * pleuraScale * plGain * lungShare,
-            pleuraLatGain,
-          );
-        } else {
-          const rLung = Math.max(rBeam, entryR + 0.05);
-          lungEcho(
-            ctx,
-            li,
-            si,
-            rLung,
-            entryR,
-            entryT * revGain * lungShare,
-            0.5,
-            1,
-            re,
-            im,
-            Math.min(entryT, softR),
-            lungClutterDecay(rLung, entryR, steer),
-            null,
-            steer,
-            foundEntry,
-          );
-        }
         continue;
       }
 
@@ -1199,6 +1087,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         } else if (isPeriTarget && ammWall > 0 && !ammSeenFluid) {
           const softRefAmm = Math.max(TRANSMISSION_FLOOR, softAtAmm * ammWall);
           trAmmEcho = transmission * periBloodEnhanceGain(transmission, softRefAmm, dhz);
+        } else if (isPeriTarget && ammSeenFluid && tissue !== Tissue.Blood) {
+          // Match the parietal return in the 2D beam march and M-mode. The
+          // attenuation history follows this radial beam, not the AMM cursor.
+          const softRefAmm = Math.max(TRANSMISSION_FLOOR, ammWall > 0 ? softAtAmm * ammWall : softAtAmm);
+          trAmmEcho = transmission * effusionEnhanceCap(transmission, softRefAmm);
         }
       }
 
@@ -1264,6 +1157,53 @@ export class ProceduralSliceRenderer implements RendererBackend {
     }
 
     synthesizeMmodeLine(this.mmode, ctx, ammK, spanCm, samples, st, ti, amp);
+
+    // Sample the linear polar envelope once, including the true pleural PSF,
+    // incidence, partial aperture and multiples, even on a tangential cursor.
+    // When no matching frame is available, trace each needed radial line once
+    // on demand. The segment's angle is monotonic, so a single line suffices.
+    const envelope = hasFrame && polarFrame.amplitudeAvailable !== false ? polarFrame.amplitude : null;
+    let radial: PolarFrame | undefined;
+    let lastLi = -1;
+    for (let si = 0; si < samples; si++) {
+      if (envelope && ti[si] !== Tissue.Lung && ti[si] !== Tissue.Pericardium) continue;
+      const t = (si + 0.5) / samples;
+      const x = p0.xCm + (p1.xCm - p0.xCm) * t;
+      const y = p0.yCm + (p1.yCm - p0.yCm) * t;
+      const r = Math.hypot(x, y), theta = Math.atan2(x, y);
+      if (envelope) {
+        // The preceding pericardial bins also receive the pleural PSF.
+        // Reuse that mixed echo only when both radial samples identify
+        // the same surface, never over fluid or a moving cardiac wall.
+        if (ti[si] === Tissue.Pericardium && polarFrame && fSpec) {
+          const l = Math.max(0, Math.min(fLines - 1, Math.floor((theta / fSpec.sectorRad + 0.5) * fLines)));
+          const k = Math.min(fSamples - 1, Math.floor(r / fSpec.depthCm * fSamples));
+          const j = l * fSamples + k;
+          const end = Math.min(fSamples - 1, k + kFrame.reference.axialRadius + 1);
+          if (polarFrame.tissue[j] !== Tissue.Pericardium || polarFrame.structure[j] !== st[si] ||
+              polarFrame.tissue[l * fSamples + end] !== Tissue.Lung) continue;
+        }
+        amp[si] = lookupPolar(envelope, theta, r);
+        continue;
+      }
+      const li = Math.max(0, Math.min(frameSpec.lines - 1, Math.floor((theta / frameSpec.sectorRad + 0.5) * frameSpec.lines)));
+      radial ??= allocPolarFrame({ ...frameSpec, lines: 1, samples: frameLineSamples, elevationSamples: 1 });
+      if (li !== lastLi) {
+        const ray = ((li + 0.5) / frameSpec.lines - 0.5) * frameSpec.sectorRad;
+        this.renderMmodeLine(scene, beam, frameSpec, frameLineSamples, ray, pulse,
+          radial.amplitude, radial.structure, radial.transmission, radial.tissue);
+        lastLi = li;
+      }
+      const pos = Math.max(0, Math.min(frameLineSamples - 1, r / drFrameLine - 0.5));
+      if (ti[si] !== Tissue.Lung && radial.tissue[Math.round(pos)] !== Tissue.Lung) continue;
+      // Even locally non-pulmonary tissue can be masked by a proximal lung hit.
+      st[si] = Structure.Lung;
+      ti[si] = Tissue.Lung;
+      tr[si] = 0;
+      const i = Math.floor(pos);
+      const a = radial.amplitude[i]!, b = radial.amplitude[Math.min(i + 1, frameLineSamples - 1)]!;
+      amp[si] = a + (b - a) * (pos - i);
+    }
   }
 
   private prepare(scene: Scene, beam: BeamFrame, spec: PolarFrameSpec): LineContext {
@@ -1454,15 +1394,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
     }
     let clutterWall = -1;
     let seenFluid = false;
-    let lungEntryR = -1;
-    let lungEntryT = 0;
-    let lungEntryShare = 1;
-    let lungRampSpan = 0.2;
-    let lungPlGain = 1;
-    let lungRevGain = 1;
-    let lungCoherence = 1;
-    let lungEntryEchoM = 1;
-    let dead = false;
     /** Classify a torso point into `q`: 0 outside the body, 1 thorax, 2 heart (anterior lung wins over the heart). */
     const classifyAt = sceneClassifier(ctx.scene);
     /** Incoherent backscatter σ and coherent specular echo of a classified sample, before attenuation. */
@@ -1829,36 +1760,6 @@ export class ProceduralSliceRenderer implements RendererBackend {
     for (let si = 0; si < samples; si++) {
       const r = (si + 0.5) * dr;
       const idx = base + si;
-      if (dead) {
-        // M-mode lung zone: calibrated pleural incidence coherence, finite-aperture margin share, & chest-wall clutter loss
-        const softR = lineDrop * Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * r);
-        const clutLoss = clutterLoss(lungEntryT, softR, clutterWall);
-        const depthShare =
-          lungEntryShare < 1
-            ? lungEntryShare + (1 - lungEntryShare) * smoothstep(0, lungRampSpan, r - lungEntryR)
-            : 1;
-        lungEcho(
-          ctx,
-          li,
-          idx,
-          r,
-          lungEntryR,
-          lungEntryT * depthShare * lungRevGain,
-          lungCoherence * lungEntryEchoM,
-          looks,
-          re,
-          im,
-          clutLoss,
-          lungClutterDecay(r, lungEntryR, steer),
-          null,
-          steer,
-        );
-        st[idx] = Structure.Lung;
-        tr[idx] = 0;
-        ti[idx] = Tissue.Lung;
-        if (sg) sg[idx] = 0;
-        continue;
-      }
       const px = ox + dx * r,
         py = oy + dy * r,
         pz = oz + dz * r;
@@ -1896,22 +1797,27 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // the LV segment of the tissue the beam crosses here (decision 152), from the same sample as the structure
       if (sg) sg[idx] = s.segment;
       if (tissue === Tissue.Lung) {
-        // Synthetic soft-tissue seams soften the pleural line and its coherent A-line multiples while preserving diffuse reverberation.
+        // Resolve the crossing in the same scene as the centre, including the cardiac
+        // recess. Parallel finite differences also resolve out-of-plane obliquity.
+        const isLung = (depth: number, lat = 0, elev = 0) =>
+          classifyAt(ox + dx * depth + pxT * lat + nX * elev,
+            oy + dy * depth + pyT * lat + nY * elev,
+            oz + dz * depth + pzT * lat + nZ * elev, s2) !== 0 && s2.tissue === Tissue.Lung;
+        const lungEntryR = refinePleuralRange(r, dr, isLung);
+        const entryCos = pleuralIncidenceAt(lungEntryR, isLung);
+        const lungCoherence = pleuralCoherence(entryCos);
         let entryEcho = 1;
         if (s.structure === Structure.Lung) {
           const { heart, thorax } = ctx.scene;
-          const h = torsoToHeart(heart.frame, { x: px, y: py, z: pz });
+          const x = ox + dx * lungEntryR, y = oy + dy * lungEntryR, z = oz + dz * lungEntryR;
+          const h = torsoToHeart(heart.frame, { x, y, z });
           const recess = leftPosteriorPleuralRecess(h.x, h.y, h.z, heart.lv.lengthCm);
-          entryEcho = lungBoundaryEchoWeight(thorax, px, py, pz, recess);
+          entryEcho = lungBoundaryEchoWeight(thorax, x, y, z, recess);
         }
-        lungEntryEchoM = entryEcho;
-        lungEntryR = r;
-        // a frame's lung echoes are scaled by the beam's transmission at the entry in the beam march; a line's by its own
-        lungEntryT = line ? transmission : 1;
         if (!line) {
-          // a frame line: its pleura and reverberations are drawn once every line's entry is known, since how square the
-          // pleura stands to the beam comes from the neighbouring lines' entries (decision 221)
           this.lungEntry[li] = si;
+          this.lungRange[li] = lungEntryR;
+          this.lungCoh[li] = lungCoherence;
           this.lungEntryEcho[li] = entryEcho;
           for (let sj = si; sj < samples; sj++) {
             const j = base + sj;
@@ -1927,110 +1833,93 @@ export class ProceduralSliceRenderer implements RendererBackend {
           }
           break;
         }
-        // M-mode lung entry: probe neighbouring rays once to match 2D pleural slope coherence & finite-aperture penumbra
-        let entryShare = 1;
-        let pleuraLatGain = lk ? lk.lateralCoherent[si]! : 1;
-        if (lk) {
-          const drF = lk.frameDr;
-          const wMax = Math.floor(PLEURA_SLOPE_WINDOW_CM / drF + 0.5);
-          const isLungAt = (th: number, rr: number): number => {
-            const c = Math.cos(th),
-              snQ = Math.sin(th);
-            const qx = ox + (beam.forward.x * c + beam.lateral.x * snQ) * rr;
-            const qy = oy + (beam.forward.y * c + beam.lateral.y * snQ) * rr;
-            const qz = oz + (beam.forward.z * c + beam.lateral.z * snQ) * rr;
-            const kk = classifyAt(qx, qy, qz, s2);
-            if (kk === 0) return -1;
-            return s2.tissue === Tissue.Lung ? 1 : 0;
-          };
-          const probeEntry = (th: number): number => {
-            if (isLungAt(th, r) === 1) {
-              let lastLung = r;
-              for (let step = 1; step <= wMax; step++) {
-                const rr = r - step * drF;
-                if (rr <= 0 || isLungAt(th, rr) !== 1) break;
-                lastLung = rr;
-              }
-              return lastLung;
-            }
-            for (let step = 1; step <= wMax; step++) {
-              const rr = r + step * drF;
-              if (rr >= spec.depthCm) break;
-              if (isLungAt(th, rr) === 1) return rr;
-            }
-            return r + wMax * drF;
-          };
-          let dEntry = 0,
-            span = 1;
-          if (li > 0 && li < spec.lines - 1) {
-            dEntry = probeEntry(theta + dTheta) - probeEntry(theta - dTheta);
-            span = 2;
-          } else if (li > 0) {
-            dEntry = r - probeEntry(theta - dTheta);
-          } else if (li < spec.lines - 1) {
-            dEntry = probeEntry(theta + dTheta) - r;
+        // Match the 2D aperture on the frame grid even when M samples are finer.
+        // Only the part from the last pre-pleural bin onwards is needed. Once a
+        // pencil is blocked it stays blocked, even if it intersects heart later.
+        const frameDr = lk!.frameDr;
+        const first = (Math.ceil(lungEntryR / frameDr - 0.5) + 0.5) * frameDr;
+        const prev = Math.max(0, first - frameDr);
+        const half = (depth: number) => beamWindowHalfLines(depth, focus, dTheta, ctx.spatialCompound);
+        const far = half(spec.depthCm);
+        const radius = Math.max(half(prev), far);
+        if (this.mmodeLung?.entry.length !== spec.lines) this.mmodeLung = new MmodePleuralRays(spec.lines);
+        const rays = this.mmodeLung;
+        rays.entry.fill(-1);
+        rays.wall.fill(0);
+        rays.entry[li] = si;
+        rays.range[li] = lungEntryR;
+        rays.echo[li] = entryEcho;
+        rays.coherence[li] = lungCoherence;
+        rays.wall[li] = clutterWall;
+        const lo = Math.max(0, li - radius), hi = Math.min(spec.lines - 1, li + radius);
+        for (let q = lo; q <= hi; q++) {
+          if (q === li) continue;
+          const j = q - li;
+          const c = Math.cos(theta + j * dTheta), snQ = Math.sin(theta + j * dTheta);
+          const qx = beam.forward.x * c + beam.lateral.x * snQ;
+          const qy = beam.forward.y * c + beam.lateral.y * snQ;
+          const qz = beam.forward.z * c + beam.lateral.z * snQ;
+          const lx = beam.lateral.x * c - beam.forward.x * snQ;
+          const ly = beam.lateral.y * c - beam.forward.y * snQ;
+          const lz = beam.lateral.z * c - beam.forward.z * snQ;
+          const hit = (d: number, lat = 0, elev = 0) =>
+            classifyAt(ox + qx * d + lx * lat + nX * elev, oy + qy * d + ly * lat + nY * elev,
+              oz + qz * d + lz * lat + nZ * elev, s2) > 0 && s2.tissue === Tissue.Lung;
+          for (let d = prev; d < spec.depthCm; d += frameDr) {
+            // A converging beam can lose an outer pencil before that pencil hits lung.
+            if (Math.abs(j) > far && Math.abs(j) > half(d)) break;
+            if (!hit(d)) continue;
+            while (d > frameDr && hit(d - frameDr)) d -= frameDr;
+            const rp = refinePleuralRange(d, frameDr, hit);
+            rays.entry[q] = Math.max(0, Math.ceil(rp / dr - 0.5));
+            rays.range[q] = rp;
+            rays.coherence[q] = pleuralCoherence(pleuralIncidenceAt(rp, hit));
+            const x = ox + rp * qx, y = oy + rp * qy, z = oz + rp * qz;
+            const h = torsoToHeart(heart.frame, { x, y, z });
+            const recess = leftPosteriorPleuralRecess(h.x, h.y, h.z, heart.lv.lengthCm);
+            rays.echo[q] = lungBoundaryEchoWeight(ctx.scene.thorax, x, y, z, recess);
+            break;
           }
-          const incCos = pleuralIncidenceCos(dEntry, span * r * dTheta);
-          lungCoherence = pleuralCoherence(incCos);
-          // Finite-aperture lung-curtain penumbra matching 2D beamMarch at entry
-          const K = beamWindowHalfLines(r, focus, dTheta, ctx.spatialCompound);
-          const rPrev = Math.max(0.5 * drF, r - drF);
-          let nBodyPrev = 0,
-            nLungPrev = 0,
-            nBodyNow = 0,
-            nLungNow = 0;
-          for (let j = -K; j <= K; j++) {
-            const q = li + j;
-            if (q < 0 || q >= spec.lines) continue;
-            const thQ = theta + j * dTheta;
-            const pFlag = isLungAt(thQ, rPrev);
-            if (pFlag >= 0) {
-              nBodyPrev++;
-              if (pFlag === 1) nLungPrev++;
-            }
-            const nFlag = isLungAt(thQ, r);
-            if (nFlag >= 0) {
-              nBodyNow++;
-              if (nFlag === 1) nLungNow++;
-            }
+        }
+        for (let q = lo; q <= hi; q++) {
+          if (rays.entry[q]! < 0) continue;
+          const rp = rays.range[q]!;
+          const pre = (Math.ceil(rp / frameDr - 0.5) - 0.5) * frameDr;
+          const k = half(pre);
+          let covered = 0, total = 0;
+          for (let j = Math.max(0, q - k); j <= Math.min(spec.lines - 1, q + k); j++) {
+            const w = pleuralRayWeight(j - q, k);
+            total += w;
+            if (rays.entry[j]! >= 0 && rays.range[j]! <= pre) covered += w;
           }
-          const openFrac = nBodyPrev > 0 ? Math.max(0.15, (nBodyPrev - nLungPrev) / nBodyPrev) : 1;
-          entryShare = nBodyNow > 0 ? nLungNow / nBodyNow : 1;
-          lungEntryShare = entryShare;
-          lungRampSpan = Math.min(0.16, Math.max(0.06, K * (Math.abs(dEntry) / span)));
-          lungEntryT = Math.max(TRANSMISSION_FLOOR, transmission * openFrac);
-          pleuraLatGain = 1 + (lk.lateralCoherent[si]! - 1) * incCos * incCos;
+          // Single-line acquisition resolves attenuation along its centre.
+          // Transport this prefix to each neighbouring crossing at the local
+          // soft-tissue rate. Coupling and aperture loss occur only once.
+          const extra = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * (rp - lungEntryR));
+          const path = Math.min(1, transmission / lineDrop * extra);
+          const t = Math.max(TRANSMISSION_FLOOR, lineDrop * path * (1 - covered / total));
+          rays.transmission[q] = t;
+          rays.path[q] = path;
+          rays.wall[q] = clutterWall;
+          const softRef = Math.max(TRANSMISSION_FLOOR, softTransmission * extra * (clutterWall > 0 ? clutterWall : 1));
+          if (seenFluid) {
+            rays.primaryGain[q] = effusionEnhanceCap(t, softRef);
+            rays.reverbGain[q] = Math.sqrt(rays.primaryGain[q]!);
+          } else if (clutterWall > 0) {
+            rays.primaryGain[q] = pleuralBloodEnhanceGain(t, softRef, dhz, rp, focus);
+            rays.reverbGain[q] = Math.sqrt(periBloodEnhanceGain(t, softRef, dhz));
+          } else {
+            rays.primaryGain[q] = rays.reverbGain[q] = 1;
+          }
         }
-        if (clutterWall > 0 && !seenFluid) {
-          const softRefM = Math.max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
-          lungPlGain = pleuralBloodEnhanceGain(lungEntryT, softRefM, dhz, r, focus);
-          lungRevGain = Math.sqrt(periBloodEnhanceGain(lungEntryT, softRefM, dhz));
-        } else if (seenFluid) {
-          const softRefM = Math.max(
-            TRANSMISSION_FLOOR,
-            clutterWall > 0 ? softTransmission * clutterWall : softTransmission,
-          );
-          lungPlGain = effusionEnhanceCap(lungEntryT, softRefM);
-          lungRevGain = Math.sqrt(lungPlGain);
-        } else {
-          lungPlGain = 1;
-          lungRevGain = 1;
-        }
-        pleuraEcho(
-          ctx,
-          li,
-          idx,
-          r,
-          lungEntryT,
-          lungCoherence,
-          looks,
-          re,
-          im,
-          steer * entryEcho * entryShare * lungPlGain,
-          pleuraLatGain,
-        );
-        dead = true;
-        continue;
+        re.fill(0, si);
+        im.fill(0, si);
+        st.fill(Structure.Lung, si);
+        ti.fill(Tissue.Lung, si);
+        tr[si] = rays.transmission[li]!;
+        tr.fill(0, si + 1);
+        drawLungFrame(ctx, rays, null, ti, tr, 1, re, im, { li, steer, transmission: rays.transmission });
+        break;
       }
       acoustic(s, inHeart, true, r, acA);
       let sigma = acA.sigma;
