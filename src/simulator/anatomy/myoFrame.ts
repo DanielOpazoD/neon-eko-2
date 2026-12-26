@@ -74,6 +74,7 @@ export function transportMyoFrame(
   out: MyoFrame, u: number, mx: number, my: number, mz: number,
   cosTwist: number, sinTwist: number, circumStretch: number, longStretch: number,
   shear: number, slope = 0, slope0 = 0,
+  helixDeg = MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u,
 ): void {
   const { m, f0, n0, f, n } = out;
   out.u = u;
@@ -83,7 +84,7 @@ export function transportMyoFrame(
   const r = Math.sqrt(mx * mx + my * my);
   const x0 = r > 1e-7 ? mx / r : 1, y0 = r > 1e-7 ? my / r : 0;
   const x = cosTwist * x0 - sinTwist * y0, y = sinTwist * x0 + cosTwist * y0;
-  const alpha = ((MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u) * Math.PI) / 180;
+  const alpha = (helixDeg * Math.PI) / 180;
   const a = myoCos(alpha), b = myoSin(alpha);
   const z0 = 1 / Math.sqrt(1 + slope0 * slope0);
   n0[0] = x0 * z0;

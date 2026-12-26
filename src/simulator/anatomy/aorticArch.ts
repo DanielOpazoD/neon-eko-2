@@ -569,9 +569,10 @@ export function buildAorticArch(
       { x: 0.1, y: 0.96, z: -0.26 },
     ];
   }
-  // Per-segment torso-frame directions along each 4 cm supra-aortic trunk (analytic hearts):
-  // proximal ostial takeoff from the arch crest sweeping smoothly cephalad within the oblique arch plane.
-  const analyticCurveDirs: readonly (readonly [Vec3, Vec3, Vec3])[] = [
+  // The branch paths themselves are shared with Doppler and packed as AO_TUBES for GLSL.
+  // Fan out at the ostia, then turn towards the neck at different rates along the
+  // existing 4 cm paths. Leave the knots' arc lengths and calibres fixed.
+  const analyticCurveDirs = heart.calibratingChambers ? [
     [
       { x: -0.08, y: 0.98, z: 0.34 },
       { x: -0.06, y: 1, z: 0.3 },
@@ -586,6 +587,22 @@ export function buildAorticArch(
       { x: 0.13, y: 0.95, z: -0.3 },
       { x: 0.1, y: 0.97, z: -0.26 },
       { x: 0.08, y: 0.98, z: -0.21 },
+    ],
+  ] : [
+    [
+      { x: -0.10, y: 0.96, z: 0.41 },
+      { x: -0.06, y: 0.98, z: 0.29 },
+      { x: -0.01, y: 1, z: 0.17 },
+    ],
+    [
+      { x: -0.025, y: 1, z: 0.12 },
+      { x: 0.015, y: 1, z: 0.05 },
+      { x: 0.06, y: 1, z: -0.05 },
+    ],
+    [
+      { x: 0.15, y: 0.95, z: -0.37 },
+      { x: 0.11, y: 0.97, z: -0.24 },
+      { x: 0.06, y: 0.99, z: -0.13 },
     ],
   ];
   const analyticStepLens = [1.05, 1.45, 1.5] as const;

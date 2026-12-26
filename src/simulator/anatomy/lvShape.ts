@@ -156,6 +156,15 @@ export function ellipseFactor(ratio: number, az: number): number {
   return 1 / Math.sqrt(c * c + s * s);
 }
 
+/** A broad shoulder feeding a narrower cone. The odd lobe transfers
+ * radius along the long axis without changing the annulus, maximal diameter
+ * or apex. Its small first angular moment displaces the apical centre. */
+export function lvApicalTaper(az: number, level: number, radialScale: number): number {
+  const u = (level - 0.76) / 0.23;
+  const w = Math.max(0, 1 - u * u);
+  return radialScale * w * w * (0.20 * u - 0.038 * Math.cos(az + 0.57));
+}
+
 /** Per-frame polar table of the cavity surface. */
 export interface LvProfileTable {
   R: Float64Array; // radius from C per φ bin

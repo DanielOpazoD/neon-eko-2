@@ -26,7 +26,9 @@ export function fitRightAtrialBody(heart: HeartModel, endSystole: CycleState): n
   const a = heartAnchors(heart);
   const pose = computeHeartPose(heart, endSystole);
   // Keep the registered caval and appendage insertions and the same valve pose at every trial.
-  const trial = { ...heart };
+  // atrialReferenceHeart inherits this scale. Keep the quadrature on its calibrated
+  // geometry even when the live analytic classifier carries finer surface relief.
+  const trial = { ...heart, calibratingChambers: true };
   function volume(scale: number) {
     trial.raBodyScale = scale;
     const centre = a.raCenter,

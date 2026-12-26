@@ -254,7 +254,7 @@ export function atrialPoseCache(
   const wall = laWallOf(c.A);
   const atrialRef = Boolean(c.m.atrialVolumeReference);
   for (let i = 0; i < 4; i++) {
-    pulmonaryVeinSegment(i, la, lr, bo, czL, rzL, PV_SEG, wall, atrialRef);
+    pulmonaryVeinSegment(i, la, lr, bo, czL, rzL, PV_SEG, wall, atrialRef, 0, c.m.calibratingChambers);
     c.veinSeg.set(PV_SEG, 6 * i);
   }
   const zAnn = c.hp.zAnn;
@@ -651,7 +651,8 @@ export function classifyAtrialVessels(
       );
       return true;
     }
-    if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference), A.ivcR * (1 - c.hp.ivcWallCollapse))) return true;
+    if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference),
+      A.ivcR * (1 - c.hp.ivcWallCollapse), c.m.calibratingChambers)) return true;
   }
   // coronary sinus: in the posterior atrioventricular groove above the mitral annulus, into the RA (decision 321)
   {
@@ -727,6 +728,12 @@ export function classifyAtrialVessels(
   return false;
 }
 
+/** Both faces must turn at the branch. Rounding the lumen alone leaves a
+ * straight caval wall crossing the first few millimetres of the tributary. */
+export function hepaticConfluence(ivc: number, hv: number): number {
+  return smin(ivc, hv, 0.24);
+}
+
 /** Shared intrahepatic lumen, hepatic confluence and thin walls for both anatomies. */
 export function classifyInferiorCava(
   A: AnchorsCached,
@@ -737,11 +744,39 @@ export function classifyInferiorCava(
   out: TissueSample,
   useRef = false,
   rIvc = A.ivcR,
+  calibratingChambers = false,
 ): boolean {
   const dHv = useRef
     ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
     : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
-  const dCavaJoin = useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
+  const fine = !useRef && !calibratingChambers;
+  const dCavaJoin = fine ? hepaticConfluence(dIvc, dHv)
+    : useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
+  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.34) {
+    const outer = hepaticConfluence(dIvc - 0.12, dHv - 0.03);
+    if (outer >= 0) return false;
+    // Differentiate the nearer face of the smooth union. The confluence
+    // is on the first caval segment, 2.4 cm from its atrial endpoint.
+    const inner = dCavaJoin < -outer;
+    const delta = dIvc - dHv - (inner ? 0 : 0.09);
+    const w = Math.min(1, Math.max(0, 0.5 + delta / 0.48));
+    const ni = capsuleNormal(x, y, z, A.ivcA.x, A.ivcA.y, A.ivcA.z, A.ivcB.x, A.ivcB.y, A.ivcB.z, 0, 0, 1);
+    const fi = (1 - w) / Math.hypot(ni[0]!, ni[1]!, ni[2]!);
+    // capsuleNormal reuses its result buffer.
+    const ix = ni[0]! * fi, iy = ni[1]! * fi, iz = ni[2]! * fi;
+    const na = A.hvA, nb = A.hvB;
+    const nh = capsuleNormal(x, y, z, na.x, na.y, na.z, nb.x, nb.y, nb.z, 0, 0, 1);
+    const dx = nb.x - na.x, dy = nb.y - na.y, dz = nb.z - na.z;
+    const l2 = dx * dx + dy * dy + dz * dz;
+    const fh = w * Math.sqrt(1 - 0.01 / l2) / Math.hypot(nh[0]!, nh[1]!, nh[2]!);
+    const slope = w * 0.1 / l2;
+    const side = inner ? -1 : 1;
+    setSample(out, delta <= 0 ? Tissue.VesselWall : Tissue.Liver, Math.max(-dCavaJoin, outer),
+      side * (ix + fh * nh[0]! + slope * dx), side * (iy + fh * nh[1]! + slope * dy),
+      side * (iz + fh * nh[2]! + slope * dz), x, y, z, 0,
+      delta <= 0 ? Structure.Ivc : Structure.HepaticVein);
+    return true;
+  }
   const inHvConfluence = !useRef && dCavaJoin < 0 && dIvc >= 0 && dHv >= 0;
   if (dIvc < 0 || (dIvc < 0.12 && dHv >= 0 && !inHvConfluence)) {
     if (!useRef && dIvc < 0) {

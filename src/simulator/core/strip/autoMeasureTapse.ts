@@ -417,13 +417,23 @@ function trackAnnularEdge(
     const darkWeight = Math.max(0.25, 1 - excessAbove / 80);
     return Math.min(65, g) * darkWeight;
   };
+  const ambiguityCm = 0.22;
+  let discordantEs = false;
   let cineDepth: number[] | undefined;
   if (reference) {
     const offset = leadingEdgeOffset(edge, above, stationary, height, spacing, top, reference, bloodFloor);
     cineDepth = reference.map((r) => r + offset);
+    // A deeper stationary reflector can hide the moving hinge. Only extend
+    // the terminal constraint when the M-mode seed is both too deep at ES
+    // and short on excursion. A common offset of the two edges cancels.
+    const minDepth = Math.min(...cineDepth);
+    const cineExcursion = cineDepth[0]! - minDepth;
+    discordantEs = !requireMovingEdge && esSeed - minDepth > ambiguityCm &&
+      cineExcursion - (edSeed - esSeed) > ambiguityCm;
     edSeed = cineDepth[0]!;
     esSeed = cineDepth[width - 1]!;
   }
+  const terminalWeight = 180;
   const parents = new Int16Array(width * height);
   let previous = new Float64Array(height),
     next = new Float64Array(height);
@@ -438,6 +448,7 @@ function trackAnnularEdge(
     const reach = Math.max(1, Math.ceil((0.04 + 22 * Math.max(0, time[c]! - time[cPrev]!)) / spacing));
     const progress = Math.max(0, Math.min(1, (phase[c]! - 0.04) / Math.max(0.1, ejectionEnd - 0.08)));
     const guide = cineDepth?.[x] ?? edSeed + ((esSeed - edSeed) * (1 - Math.cos(Math.PI * progress))) / 2;
+    const endWeight = discordantEs && phase[c]! >= ejectionEnd - 0.08 ? terminalWeight : 0;
     const inEjection = phase[c]! >= ejectionStart && phase[c]! <= ejectionEnd;
     for (let k = 0; k < height; k++) {
       let best = -Infinity,
@@ -459,7 +470,7 @@ function trackAnnularEdge(
           ? -Infinity
           : best +
             leadScore(x, k) -
-            (cineDepth ? 65 : 25) * Math.abs(depth(k) - guide);
+            (cineDepth ? 65 + endWeight : 25) * Math.abs(depth(k) - guide);
     }
     [previous, next] = [next, previous];
   }
@@ -467,7 +478,7 @@ function trackAnnularEdge(
     best = -Infinity;
   for (let j = 0; j < height; j++) {
     const delta = Math.abs(depth(j) - esSeed),
-      score = previous[j]! - 180 * delta;
+      score = previous[j]! - terminalWeight * delta;
     if (delta <= 0.45 && score > best) {
       k = j;
       best = score;
@@ -561,7 +572,7 @@ function trackAnnularEdge(
   const reliable = supportRatio >= 0.7 && !clippedEnd && !endpointCollapse;
   const ambiguous =
     supportRatio < 0.72 || endpointCollapse || clippedEnd || backstepCm >= 0.2 ||
-    (cineExcDiffCm !== undefined && (cineExcDiffCm > 0.22 || (cineRmsCm ?? 0) > 0.22));
+    (cineExcDiffCm !== undefined && (cineExcDiffCm > ambiguityCm || (cineRmsCm ?? 0) > ambiguityCm));
 
   return {
     ed: { column: colAt(ed), depth: depth(path[ed]!) },

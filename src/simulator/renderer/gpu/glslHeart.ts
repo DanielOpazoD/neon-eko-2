@@ -30,7 +30,24 @@ bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
       float dHv = LA_FREE_WALL_CURVE < 0.5
         ? sdCapsule(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.4)
         : sdRoundCone(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.45, 0.35);
-      float dCavaJoin = LA_FREE_WALL_CURVE < 0.5 ? min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
+      float dCavaJoin = FINE_ANATOMY > 0.5 ? hepaticConfluence(dIvc, dHv)
+        : LA_FREE_WALL_CURVE < 0.5 ? min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
+      if (FINE_ANATOMY > 0.5 && dCavaJoin >= 0.0 && abs(dIvc - dHv) < 0.34) {
+        float outer = hepaticConfluence(dIvc - 0.12, dHv - 0.03);
+        if (outer >= 0.0) return false;
+        bool inner = dCavaJoin < -outer;
+        float delta = dIvc - dHv - (inner ? 0.0 : 0.09);
+        float w = clamp(0.5 + delta / 0.48, 0.0, 1.0);
+        vec3 ni = normalize(capsuleNormal(p, vec3(IVC_AX, IVC_AY, IVC_AZ), vec3(IVC_BX, IVC_BY, IVC_BZ), vec3(0.0, 0.0, 1.0)));
+        vec3 na = vec3(HV_AX, HV_AY, HV_AZ), nb = vec3(HV_BX, HV_BY, HV_BZ);
+        vec3 nh = normalize(capsuleNormal(p, na, nb, vec3(0.0, 0.0, 1.0)));
+        vec3 axis = nb - na;
+        float l2 = dot(axis, axis);
+        vec3 grad = ni * (1.0 - w) + nh * (w * sqrt(1.0 - 0.01 / l2)) + axis * (w * 0.1 / l2);
+        setSample(s, delta <= 0.0 ? T_VESSEL : T_LIVER, max(-dCavaJoin, outer),
+          grad * (inner ? -1.0 : 1.0), p, 0.0, delta <= 0.0 ? S_IVC : S_HV);
+        return true;
+      }
       bool inHvConfluence = LA_FREE_WALL_CURVE >= 0.5 && dCavaJoin < 0.0 && dIvc >= 0.0 && dHv >= 0.0;
       if (dIvc < 0.0 || (dIvc < 0.12 && dHv >= 0.0 && !inHvConfluence)) {
         if (LA_FREE_WALL_CURVE >= 0.5 && dIvc < 0.0) {
@@ -100,10 +117,14 @@ bool classifyHeart(vec3 p0, out Sample s) {
       rootQ = d - ax * t - vec3(AV_BX, AV_BY, AV_BZ) * bend;
       rootRr = length(rootQ);
       rootT = t;
-      rootPhi = atan(dot(rootQ, vec3(AV_E2X, AV_E2Y, AV_E2Z)), dot(rootQ, vec3(AV_E1X, AV_E1Y, AV_E1Z)));
+      float ey = dot(rootQ, vec3(AV_E2X, AV_E2Y, AV_E2Z));
+      float ex = dot(rootQ, vec3(AV_E1X, AV_E1Y, AV_E1Z));
+      rootPhi = FINE_ANATOMY > 0.5 ? fastAtan2(ey, ex) : atan(ey, ex);
       rootR = rootRadiusAt(t, rootPhi);
     }
   }
+  float rootCuspR = rootR;
+  if (rootT > -1.6 && FINE_ANATOMY > 0.5) rootR += aorticWallOffsetCm(AV_R, SINUS_R, CUSP_COUNT, rootT, rootPhi);
   bool inRootLumen = rootT >= -0.05 && rootRr < rootR;
   bool inOutflowLumen = rootT > -1.6 && rootRr < rootR;
   // end of rootCoordinates
@@ -135,7 +156,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       return true;
     }
   }
-  if (rootT > -0.5 && rootRr < rootR + 0.02) {
+  if (rootT > -0.5 && rootRr < rootCuspR + 0.02) {
     float dA, frA, signedOutA, aqA;
     vec2 nA, rest;
     float hA = aorticCuspDistance(rootT, rootRr, rootPhi, dA, frA, nA, rest, signedOutA, aqA);
@@ -183,7 +204,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       return true;
     }
   }
-  if (AVC_OPEN < 1.0 && rootT > 0.0 && rootT < AVC_HCOMM && rootRr < rootR * 0.97) {
+  if (AVC_OPEN < 1.0 && rootT > 0.0 && rootT < AVC_HCOMM && rootRr < rootCuspR * 0.97) {
     vec2 band, rest;
     float coaptOv = 0.0;
     float coaptHalf = 0.0;
@@ -191,7 +212,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float stiff = aorticStiffness(CUSP_T);
     float axialDistance = 1e3;
     if (aorticContactBand(rootT, rootRr, rootPhi, band, rest, coaptOv)) {
-      coaptNod = stiff > 0.0 && AV_CALC > 0.0 ? aorticCoaptNodule(rest.x / max(1e-4, rootR), rootPhi, CUSP_COUNT) : 0.0;
+      coaptNod = stiff > 0.0 && AV_CALC > 0.0 ? aorticCoaptNodule(rest.x / max(1e-4, rootCuspR), rootPhi, CUSP_COUNT) : 0.0;
       coaptHalf = aorticCoaptHalf(CUSP_T, coaptOv) * (1.0 + 1.05 * stiff * AV_CALC * coaptNod);
       axialDistance = max(max(band.x - rootT, rootT - band.y), 0.0);
     }
@@ -205,7 +226,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       if (dist < coaptHalf) {
         s.thinCm = 2.0 * coaptHalf;
         vec3 u = rootQ / max(rootRr, 1e-6);
-        float coaptPatch = cuspCalciumPatch(0.45 * (rest.x / max(1e-4, rootR)), rootPhi, n);
+        float coaptPatch = cuspCalciumPatch(0.45 * (rest.x / max(1e-4, rootCuspR)), rootPhi, n);
         float coaptCalc = AV_CALC > 0.0
           ? AV_CALC * coaptOv * (0.2 + 0.55 * max(coaptPatch, 0.78 * stiff * coaptNod))
           : 0.0;
@@ -319,16 +340,34 @@ bool classifyHeart(vec3 p0, out Sample s) {
   // the wall's own radial scale, so that its speckle and trabeculae stay with the tissue (leftVentricle.ts)
   float rsWall = rs + (1.0 - motion) * (1.0 - rs);
   vec3 mWall = vec3(x / rsWall, y / rsWall, (z - LV_LEN) / ls);
-  float trab = levelFrac > 0.45 ? lvTrabecularRelief(az, mWall.z, levelFrac, lat(vec3(mWall.x * 2.6 + 11.3, mWall.y * 2.6 + 2.9, mWall.z * 1.1 + 6.1), 3) - 0.5) : 0.0;
+  float twistFrac = clamp((1.0 - rsWall) / LV_TWIST_REF_RADIAL_STRAIN, 0.0, 1.5);
+  float twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
+  float trab = 0.0;
+  if (levelFrac > 0.45) {
+    if (FINE_ANATOMY > 0.5) {
+      float az0 = (x * x + y * y > 1e-12 ? atan(y, x) : 0.0) - twistRad;
+      float coarse = lat(vec3(4.8 * cos(az0) + 11.3, 4.8 * sin(az0) + 2.9, mWall.z * 1.1 + 6.1), 3) - 0.5;
+      trab = lvApicalTaper(az0, levelFrac, rsWall) + rsWall * lvTrabecularRelief(az0, mWall.z, levelFrac, coarse);
+    } else {
+      trab = lvReferenceTrabecularRelief(az, mWall.z, levelFrac, lat(vec3(mWall.x * 2.6 + 11.3, mWall.y * 2.6 + 2.9, mWall.z * 1.1 + 6.1), 3) - 0.5);
+    }
+  }
   float dCavR = smax(profileDist + trab, zAnn - z, 0.6);
   float dLvBlood = smin(dCavR, dInflow, 0.3);
   if (dLvBlood < 0.0) {
     float dPa = sdRoundCone(p, vec3(P(PAPS_BASE), P(PAPS_BASE + 1), P(PAPS_BASE + 2)), vec3(P(PAPS_BASE + 3), P(PAPS_BASE + 4), P(PAPS_BASE + 5)), P(PAPS_BASE + 6), P(PAPS_BASE + 7));
     float dPm = sdRoundCone(p, vec3(P(PAPS_BASE + 8), P(PAPS_BASE + 9), P(PAPS_BASE + 10)), vec3(P(PAPS_BASE + 11), P(PAPS_BASE + 12), P(PAPS_BASE + 13)), P(PAPS_BASE + 14), P(PAPS_BASE + 15));
-    float rawPap = min(dPa, dPm) + papillaryFluting(x / rs, y / rs, z / ls);
+    float papZ = FINE_ANATOMY > 0.5 ? mWall.z + LV_LEN : z / ls;
+    float rawPap = min(dPa, dPm) + papillaryFluting(x / rs, y / rs, papZ);
+    if (FINE_ANATOMY > 0.5 && rawPap < 0.55) {
+      int i = dPa < dPm ? PAPS_BASE : PAPS_BASE + 8;
+      vec2 foot = vec2(P(i), P(i + 1));
+      float tangent = (y * foot.x - x * foot.y) / max(0.1, length(foot));
+      rawPap -= rsWall * papillaryShoulder(levelFrac, -dLvBlood / rsWall, tangent / rsWall);
+    }
     float dPap = LA_FREE_WALL_CURVE < 0.5 ? rawPap : smin(rawPap, -dLvBlood, PAP_MURAL_FILLET_CM);
     if (dPap < 0.0) {
-      setSample(s, T_MYO, dPap, vec3(x, y, 0.0), vec3(x / rs, y / rs, z / ls), 0.0, S_PAP);
+      setSample(s, T_MYO, dPap, vec3(x, y, 0.0), vec3(x / rs, y / rs, papZ), 0.0, S_PAP);
       return true;
     }
     setSample(s, T_BLOOD, dLvBlood, n0, vec3(x / rs, y / rs, (z - LV_LEN) / ls), 0.0, (dCavR >= 0.0 && z < zHinge) ? S_LA_CAV : S_LV_CAV);
@@ -346,9 +385,6 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // only the smooth epicardium reflects coherently; the trabeculated endocardium scatters (decision 144)
     float dIn = nearEpi ? -(wallT - dWall) : -wallT;
     float sg = nearEpi ? 1.0 : -1.0;
-    // Lagrangian systolic torsion (leftVentricle.ts): rotates LV wall speckle only, leaving endocardial relief invariant.
-    float twistFrac = clamp((1.0 - rsWall) / LV_TWIST_REF_RADIAL_STRAIN, 0.0, 1.5);
-    float twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
     float ct = myoCos(twistRad), st = myoSin(twistRad);
     // Preserve the original classifier output separately from the acoustic frame.
     float cLegacy = cos(twistRad), sLegacy = sin(twistRad);
@@ -451,7 +487,11 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float domeFreedom = freeRoof * freeRoof;
     float compression = 1.0 - freeRoof;
     vec2 uDome = (p.xy - la.xy) / lr.xy;
-    float arch = dot(vec2(LA_DOME_TRANSVERSE, LA_DOME_AP), uDome*uDome);
+    bool fineAtria = FINE_ANATOMY > 0.5;
+    float posterior = clamp((0.4 - uDome.y) / 0.6, 0.0, 1.0);
+    float shoulderShare = fineAtria ? posterior * posterior * (3.0 - 2.0 * posterior) : 0.0;
+    float arch = dot(vec2(LA_DOME_TRANSVERSE, LA_DOME_AP), uDome*uDome)
+      - shoulderShare * laRoofShoulder(uDome.x, uDome.y);
     float roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
     float roofBlend = 0.38 * (0.12 + 0.88 * domeFreedom);
     float rootOuter = rootRr - rootR - AORTIC_ROOT_WALL_CM;
@@ -577,7 +617,8 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float wLatLa = (czL - z) / rzL;
     float shelfT = clamp((hLatLa - 0.08) / 0.62, 0.0, 1.0);
     float shelfRise = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : shelfT * shelfT * (3.0 - 2.0 * shelfT);
-    float dLatWall = max(laLateralWallSdf(x, y, hLatLa + (LA_WALL_CM - laWallT), wLatLa, la.x, MVL_CX + MVL_R + LA_LATERAL_HINGE_CM * shelfRise, MVL_CY + LA_LATERAL_WALL_AHEAD_CM, LA_LATERAL_WALL_HOLD, LA_LATERAL_WALL_TOP, LA_LATERAL_WALL_FRONT_CM + LA_FREE_WALL_CURVE * LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom), czL - LA_LATERAL_WALL_TOP * rzL - z);
+    float shoulderL = shoulderShare * domeFreedom * atrialShoulderOffset(wLatLa, hLatLa);
+    float dLatWall = max(laLateralWallSdf(x, y, hLatLa + (LA_WALL_CM - laWallT), wLatLa, la.x, MVL_CX + MVL_R + LA_LATERAL_HINGE_CM * shelfRise + shoulderL, MVL_CY + LA_LATERAL_WALL_AHEAD_CM, LA_LATERAL_WALL_HOLD, LA_LATERAL_WALL_TOP, LA_LATERAL_WALL_FRONT_CM + LA_FREE_WALL_CURVE * LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom), czL - LA_LATERAL_WALL_TOP * rzL - z);
     float dAntLa = 1e3;
     float antNeed = LA_FREE_WALL_CURVE < 0.5 ? 0.0 : clamp((AV_CY + 0.22 - (la.y + lr.y)) / 0.5, 0.0, 1.0) * domeFreedom;
     if (antNeed > 0.05) {
@@ -677,7 +718,8 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     // decision 367: the lateral wall rises from the lateral tricuspid hinge (the ring shortens about its septal edge)
     float tvRNow = TV_R * (1.0 - tvShortening(CONTRACTION, RV_RADIAL_SCALE));
     float tvLat = TV_CX + TV_R - 2.0 * tvRNow - mix(RA_LATERAL_HINGE_REF_CM, RA_LATERAL_HINGE_CM, LA_FREE_WALL_CURVE);
-    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, (czR - z) / rzR, -ra.x, -tvLat, TV_CY - 0.35 * LA_FREE_WALL_CURVE, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
+    float shoulderR = fineAtria ? domeFreedom * atrialShoulderOffset((czR - z) / rzR, zBotR - z) : 0.0;
+    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, (czR - z) / rzR, -ra.x, -tvLat + shoulderR, TV_CY - 0.35 * LA_FREE_WALL_CURVE, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
     dFreeRa = smin(dFreeRa, dLatR, laLateralWallBlend(zBotR - z));
     raBody = dFreeRa;
     // decision 218
@@ -775,6 +817,13 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     bool iasLaAllowed = nearLaBody && (LA_FREE_WALL_CURVE < 0.5 || raNearForIas || nearRoot);
     bool inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
     float dRaWithRaa = LA_FREE_WALL_CURVE < 0.5 ? dR : smin(dR, dRaa, 0.22);
+    if (fineAtria && query == 0 && !inSeptum && dR >= 0.0 && dIvc >= 0.0 && dIvc < 0.24 && dRaa >= 0.0 && d > raLaMin) {
+      float mouth = smin(dR, dIvc, 0.24);
+      if (mouth < 0.0) {
+        setSample(s, T_BLOOD, mouth, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_IVC);
+        return true;
+      }
+    }
     if (query == 0 && (dR < 0.0 || (LA_FREE_WALL_CURVE >= 0.5 && dRaWithRaa < 0.0 && dRaa >= 0.0 && d > raLaMin)) && !inSeptum) {
       if (LA_FREE_WALL_CURVE >= 0.5) {
         vec3 nEust;
@@ -800,7 +849,8 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     if (query == FACE_EPI) return false;
     bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > zTopR - 0.45 && z < zBotR + raWallHere && dFlatRaWall < dFreeRaWall;
     float dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
-    float dRaWall = LA_FREE_WALL_CURVE >= 0.5 && dRaWallBase < raWallHere + 0.04 && dRaa >= 0.0 ? max(0.0, smin(dRaWallBase, dRaa, 0.22)) : dRaWallBase;
+    float dRaAppendageWall = LA_FREE_WALL_CURVE >= 0.5 && dRaWallBase < raWallHere + 0.04 && dRaa >= 0.0 ? max(0.0, smin(dRaWallBase, dRaa, 0.22)) : dRaWallBase;
+    float dRaWall = fineAtria ? max(dRaAppendageWall - 0.12, smin(dRaAppendageWall, dIvc, 0.24)) : dRaAppendageWall;
     if (query == FACE_RA) {
       s.sdf = face < 0 ? -dRaWall : dRaWall - raWallHere;
       return false;
@@ -894,6 +944,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       float ox = sx < 0.0 && LA_FREE_WALL_CURVE > 0.5
         ? rightVeinOstiumX(la.x, ea, t, IAS_X + IAS_LEFT_FACE_CM + PV_RIGHT_IAS_MIN_OFFSET_CM)
         : la.x + sx * ea * cos(t);
+      if (i == 2 && fineAtria) ox = rightInferiorVeinX(ox, IAS_X + IAS_LEFT_FACE_CM);
       vec3 o = vec3(ox, la.y - eb * sin(t), pz);
       float pvX = pulmonaryVeinCourseX(i, compression);
       float pvY = pulmonaryVeinCourseY(i, compression);
@@ -1018,6 +1069,8 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
     float sc3 = 1.0 - 0.3 * sc;
     if (dCavRv < 0.0) {
       bool rvTrab = false;
+      float endo = dCavRv;
+      bool fine = FINE_ANATOMY > 0.5;
       if (dRv < 0.0) {
         float L = LV_LEN;
         float rIn = rvc.y, rOut = rvc.z;
@@ -1034,8 +1087,14 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
           setSample(s, T_MYO, dRp, vec3(x, y, 0.0), p, 0.0, S_RV_PAP);
           return true;
         }
-        float trabDepth = rvTrabecularDepth(z, L, az);
-        rvTrab = trabDepth > 0.0 && length(p.xy) > rIn + 0.12 && dRv + trabDepth > 0.0;
+        if (!fine) {
+          float trabDepth = rvReferenceTrabecularDepth(z, L, az);
+          rvTrab = trabDepth > 0.0 && length(p.xy) > rIn + 0.12 && dRv + trabDepth > 0.0;
+        }
+      }
+      if (fine) {
+        endo = rvEndocardium(p, az, rvc, dCavRv);
+        rvTrab = endo > 0.0;
       }
       float rr = length(p.xy); if (rr == 0.0) rr = 1.0;
       // the supraventricular crest between the atrial inflow column and the outflow tract (decision 334)
@@ -1045,8 +1104,11 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
         rvMaterialFrame(s, p, rvWallMaterialZ(z), dRvot, fw);
         return true;
       }
-      setSample(s, rvTrab ? T_MYO : T_BLOOD, rvTrab ? -fw : dCavRv, vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvTrab ? rvWallMaterialZ(z) : z), 0.0, rvTrab ? S_RV_WALL : (dRvot < dRvU ? S_RVOT : ((dRv >= 0.0 && z <= zAnnulus) ? S_RA_CAV : S_RV_CAV)));
-      if (rvTrab) rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
+      setSample(s, rvTrab ? T_MYO : T_BLOOD, rvTrab ? (fine ? -min(endo, fw - dCavRv) : -fw) : endo, vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvTrab ? rvWallMaterialZ(z) : z), 0.0, rvTrab ? S_RV_WALL : (dRvot < dRvU ? S_RVOT : ((dRv >= 0.0 && z <= zAnnulus) ? S_RA_CAV : S_RV_CAV)));
+      if (rvTrab) {
+        if (fine) s.n = rvSurfaceNormal(p, 0.0, s.n);
+        rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
+      }
       return true;
     }
     // decision 367: the free wall ends at its tricuspid hinge
@@ -1055,8 +1117,9 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
     bool aboveHinge = z < TV_CZ + TVZ + tvOffRv - LV_WALL_BASAL_OVERHANG_CM && dRvot >= fw + (LA_FREE_WALL_CURVE < 0.5 ? 0.0 : 0.35) && ringH > -RV_HINGE_INNER_CM && ringH < RV_HINGE_REACH_CM && (LA_FREE_WALL_CURVE < 0.5 || y <= TVS_CY + 1.8);
     if (dCavRv < fw && !aboveHinge) {
       float rr = length(p.xy); if (rr == 0.0) rr = 1.0;
-      setSample(s, T_MYO, -min(dCavRv, fw - dCavRv), vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvWallMaterialZ(z)), 0.0, S_RV_WALL);
-      s.n = rvSurfaceNormal(p, dCavRv < fw - dCavRv ? -1.0 : 1.0, s.n);
+      float endo = rvEndocardium(p, az, rvc, dCavRv);
+      setSample(s, T_MYO, -min(endo, fw - dCavRv), vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvWallMaterialZ(z)), 0.0, S_RV_WALL);
+      s.n = rvSurfaceNormal(p, endo < fw - dCavRv ? -1.0 : 1.0, s.n);
       rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
       return true;
     }

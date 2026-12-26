@@ -155,6 +155,37 @@ export function rootRadiusAt(p: RootProfile, t: number, phi: number): number {
   return p.ascR;
 }
 
+/**
+ * Wall only. The calibrated cusp, commissure and orifice profiles still use rootRadiusAt.
+ * Close the 5% radial step into the annulus over at most 2.4 mm of the LVOT.
+ * Hermite endpoint derivatives are zero on the tract side and match the sinus
+ * on the other. Limit the end tangent to <3× the added rise to avoid overshoot.
+ * Above the ring broaden the three shoulders unequally. The compact term vanishes near
+ * each cusp centre and commissure, and changes sign at phi + PI, preserving every diameter.
+ */
+export function aorticWallOffsetCm(
+  avR: number, sinusR: number, count: number, t: number, phi: number,
+): number {
+  if (t < 0) {
+    const rise = (Math.PI / 2) * (sinusR - avR) / ROOT_SINUS_T;
+    const span = Math.min(0.24, 0.14 * avR / Math.max(1e-6, rise));
+    if (t <= -span) return 0;
+    const u = 1 + t / span;
+    const slope = span * rise;
+    return u * u * (0.05 * avR * (3 - 2 * u) + slope * (u - 1));
+  }
+  if (count !== 3 || t >= ROOT_STJ_T) return 0;
+  const lobe = Math.cos(3 * (phi - AV_PHI0));
+  // Compact support around the flanks. Broader shoulders overestimate the
+  // transverse span on an oblique cut even at fixed opposed-ray diameter.
+  const shoulder = Math.max(0, 1 - lobe * lobe / 0.16);
+  const skew = 0.048 + 0.009 * Math.cos(2 * phi + 0.4);
+  const axial = t < ROOT_SINUS_T
+    ? Math.sin((Math.PI / 2) * (t / ROOT_SINUS_T))
+    : 0.5 * (1 + Math.cos((Math.PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
+  return sinusR * axial * Math.sin(Math.PI * t / ROOT_STJ_T) * skew * lobe * shoulder * shoulder;
+}
+
 export interface AorticValve {
   count: number;
   eH: number;

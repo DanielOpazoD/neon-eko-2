@@ -14,6 +14,8 @@ import {
   LA_BASE_BOUND_READ_CM,
   laBaseLateralShare,
   laBaseSdf,
+  atrialShoulderOffset,
+  laRoofShoulder,
   laLateralWallSdf,
   LA_LATERAL_WALL_HOLD,
   LA_LATERAL_WALL_TOP,
@@ -219,6 +221,7 @@ function atrialDistance(q: ClassifyCtx, face: number): number {
 export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const query = Math.abs(face);
   const { m, hp, A, x, y, z, out } = c;
+  const fine = !m.atrialVolumeReference && !m.calibratingChambers;
   const zAnn = hp.zAnn;
   const V = hp.valves;
   const la = A.laCenter,
@@ -259,7 +262,12 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   c.veinSeg[3] = c.veinSeg[0]! + pulmonaryVeinCourseX(0, Boolean(m.atrialVolumeReference), compression);
   c.veinSeg[10] = c.veinSeg[7]! + pulmonaryVeinCourseY(1, Boolean(m.atrialVolumeReference), compression);
   const ux = (x - la.x) / lr.x, uy = (y - la.y) / lr.y;
-  const arch = LA_DOME_TRANSVERSE * ux * ux + LA_DOME_AP * uy * uy;
+  // The anterior portion is tethered to the aortomitral curtain. Confine the
+  // redistribution to the posterolateral body and its turn into the septum.
+  const posterior = Math.min(1, Math.max(0, (0.4 - uy) / 0.6));
+  const shoulderShare = fine ? posterior * posterior * (3 - 2 * posterior) : 0;
+  const arch = LA_DOME_TRANSVERSE * ux * ux + LA_DOME_AP * uy * uy
+    - shoulderShare * laRoofShoulder(ux, uy);
   // Let the compressed roof round into its shoulders, giving back height near the centre.
   // The body and its posterior extension must share this roof to avoid a second edge at their join.
   const roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
@@ -467,7 +475,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
       hLatLa + (LA_WALL_CM - laWallT),
       wLatLa,
       la.x,
-      mvA.cx + mvA.R + LA_LATERAL_HINGE_CM * shelfRise,
+      mvA.cx + mvA.R + LA_LATERAL_HINGE_CM * shelfRise +
+        shoulderShare * domeFreedom * atrialShoulderOffset(wLatLa, hLatLa),
       mvA.cy + LA_LATERAL_WALL_AHEAD_CM,
       LA_LATERAL_WALL_HOLD,
       LA_LATERAL_WALL_TOP,
@@ -671,7 +680,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
         hR,
         (czR - z) / rzR,
         -ra.x,
-        -tvLat,
+        -tvLat + (fine ? domeFreedom * atrialShoulderOffset((czR - z) / rzR, hR) : 0),
         m.atrialVolumeReference ? V.tv.cy : V.tv.cy - 0.35,
         RA_LATERAL_WALL_HOLD,
         RA_LATERAL_WALL_TOP,
@@ -863,6 +872,17 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const iasLaAllowed = nearLaBody && (m.atrialVolumeReference || raNearForIas || nearRoot);
   const inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
   const dRaWithRaa = m.atrialVolumeReference ? dR : smin(dR, dRaa, 0.22);
+  // Round the inner corner where the inferior caval wall enters the atrium.
+  // The fillet belongs to the vein, keeping the annular trace and RA volume
+  // independent of the caval diameter and respiratory collapse.
+  if (fine && !query && !inSeptum && dR >= 0 && dIvc >= 0 && dIvc < 0.24 && dRaa >= 0 && c.laCav > raLaMin) {
+    const mouth = smin(dR, dIvc, 0.24);
+    if (mouth < 0) {
+      setSample(out, Tissue.Blood, mouth, (x - ra.x) / rr.x, (y - ra.y) / rr.y, (z - czR) / rzR,
+        x, y, z, 0, Structure.Ivc);
+      return true;
+    }
+  }
   if (!query && (dR < 0 || (!m.atrialVolumeReference && dRaWithRaa < 0 && dRaa >= 0 && c.laCav > raLaMin)) && !inSeptum) {
     if (!m.atrialVolumeReference) {
       const dEust = eustachianValveDistance(A, A.ivcR * (1 - hp.ivcWallCollapse), x, y, z);
@@ -905,10 +925,15 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const flatRaWall =
     !m.atrialVolumeReference && z > zTopR - 0.45 && z < zBotR + raWallHere && dFlatRaWall < dFreeRaWall;
   const dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
-  const dRaWall =
+  const dRaAppendageWall =
     !m.atrialVolumeReference && dRaWallBase < raWallHere + 0.04 && dRaa >= 0
       ? Math.max(0, smin(dRaWallBase, dRaa, 0.22))
       : dRaWallBase;
+  // Follow that same inner surface with the muscular sleeve, limited to
+  // 1.2 mm of additional reach so the intrahepatic vein keeps its own wall.
+  const dRaWall = fine
+    ? Math.max(dRaAppendageWall - 0.12, smin(dRaAppendageWall, dIvc, 0.24))
+    : dRaAppendageWall;
   if (query === Surface.Right) {
     out.sdf = face < 0 ? -dRaWall : dRaWall - raWallHere;
     return false;

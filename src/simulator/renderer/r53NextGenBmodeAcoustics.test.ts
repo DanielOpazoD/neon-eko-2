@@ -151,12 +151,22 @@ describe('R53 · Next-Gen B-Mode Acoustics (THI Diffraction Balance, LV Fine Lam
     // HOCM disarray stays bounded (lvMyoFineDb tapers to 0 so septum never saturates or carves dark holes)
     const hocm = render('hocm-sam');
     const hocmMyo: number[] = [];
+    const hocmLv: number[] = [];
     for (let i = 0; i < hocm.u8.length; i++) {
-      if (hocm.frame.structure[i]! >= Structure.LvWallSeptal && hocm.frame.structure[i]! <= Structure.LvApex) {
+      const s = hocm.frame.structure[i]!;
+      if (s >= Structure.LvWallSeptal && s <= Structure.LvApex) {
         hocmMyo.push(hocm.u8[i]!);
+      } else if (s === Structure.LvCavity) {
+        hocmLv.push(hocm.u8[i]!);
       }
     }
     const hocmP50 = pct(hocmMyo, 0.5);
-    assert.ok(hocmP50 >= 95 && hocmP50 <= 165, `HOCM A4C ED myo median=${hocmP50} expected in [95, 165]`);
+    const hocmLvP50 = pct(hocmLv, 0.5);
+    // Wave 20 lowered the anechoic LV blood floor (~45 → 14), and Wave 26 removed the periodic cos(6·az)
+    // −2 mm apical septal trough (restoring true HOCM septal thickness and +0.7 dB upstream attenuation,
+    // shifting median 95 → 92 while keeping strong myo-LV contrast ~+78 gray).
+    assert.ok(hocmP50 >= 88 && hocmP50 <= 165, `HOCM A4C ED myo median=${hocmP50} expected in [88, 165]`);
+    assert.ok(hocmLvP50 <= 30, `HOCM A4C ED LV cavity median=${hocmLvP50} expected <= 30`);
+    assert.ok(hocmP50 - hocmLvP50 >= 65, `HOCM A4C ED myo-LV contrast=${hocmP50 - hocmLvP50} expected >= 65`);
   });
 });

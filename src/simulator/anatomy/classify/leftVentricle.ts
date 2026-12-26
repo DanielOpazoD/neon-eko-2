@@ -2,11 +2,13 @@ import { setSurfaceNormal } from './surfaceGradient';
 import { rootCoordinates } from './root';
 import { Structure, Tissue } from '../tissue';
 import { sdRoundCone, smax, smin } from '../sdf';
-import { lvCavitySdf } from '../lvShape';
+import { lvApicalTaper, lvCavitySdf } from '../lvShape';
 import { fastAtan2, latticeNoise3 } from '@/core/noise';
 import { insideMitralOutline, mitralHingeZ, mitralInflowSdf } from '../mitralValve';
 import {
+  lvReferenceTrabecularRelief,
   lvTrabecularRelief,
+  papillaryShoulder,
   papillaryFluting,
   septalCrestFactor,
   septalShiftAt,
@@ -110,15 +112,24 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   const uxW = x / rscWall,
     uyW = y / rscWall,
     mzW = (z - lv.lengthCm) / lsc;
-  const trab =
-    levelFrac > 0.45
-      ? lvTrabecularRelief(
-          az,
-          mzW,
-          levelFrac,
-          latticeNoise3(uxW * 2.6 + 11.3, uyW * 2.6 + 2.9, mzW * 1.1 + 6.1, m.wallNoise) - 0.5,
-        )
-      : 0;
+  const fine = !m.atrialVolumeReference && !m.calibratingChambers;
+  const twistFrac = Math.max(0, Math.min(1.5, (1 - rscWall) / LV_TWIST_REF_RADIAL_STRAIN));
+  const twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
+  let trab = 0;
+  if (levelFrac > 0.45) {
+    if (fine) {
+      // Project onto a cylinder in ED material space. A point farther along
+      // the same ray must see exactly the same relief, even at peak twist.
+      const az0 = (x * x + y * y > 1e-12 ? Math.atan2(y, x) : 0) - twistRad;
+      const coarse = latticeNoise3(4.8 * Math.cos(az0) + 11.3, 4.8 * Math.sin(az0) + 2.9,
+        mzW * 1.1 + 6.1, m.wallNoise) - 0.5;
+      trab = lvApicalTaper(az0, levelFrac, rscWall) +
+        rscWall * lvTrabecularRelief(az0, mzW, levelFrac, coarse);
+    } else {
+      trab = lvReferenceTrabecularRelief(az, mzW, levelFrac,
+        latticeNoise3(uxW * 2.6 + 11.3, uyW * 2.6 + 2.9, mzW * 1.1 + 6.1, m.wallNoise) - 0.5);
+    }
+  }
   // Radial regional motion cannot displace the basal clipping plane into the atrium.
   // Apply deformation before intersecting the ventricular half-space (decision 291).
   const dCavR = smax(c.lvProfile + trab, zAnn - z, 0.6);
@@ -129,7 +140,14 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     const P = hp.paps;
     const dPa = sdRoundCone(x, y, z, P[0]!, P[1]!, P[2]!, P[3]!, P[4]!, P[5]!, P[6]!, P[7]!);
     const dPm = sdRoundCone(x, y, z, P[8]!, P[9]!, P[10]!, P[11]!, P[12]!, P[13]!, P[14]!, P[15]!);
-    const rawPap = Math.min(dPa, dPm) + papillaryFluting(x / rsc, y / rsc, z / lsc);
+    // Anchor the fluting at the fixed apex when the annulus descends.
+    const papZ = fine ? mzW + lv.lengthCm : z / lsc;
+    let rawPap = Math.min(dPa, dPm) + papillaryFluting(x / rsc, y / rsc, papZ);
+    if (fine && rawPap < 0.55) {
+      const i = dPa < dPm ? 0 : 8;
+      const tangent = (y * P[i]! - x * P[i + 1]!) / Math.max(0.1, Math.hypot(P[i]!, P[i + 1]!));
+      rawPap -= rscWall * papillaryShoulder(levelFrac, -dLvBlood / rscWall, tangent / rscWall);
+    }
     const dPap = m.atrialVolumeReference ? rawPap : smin(rawPap, -dLvBlood, PAP_MURAL_FILLET_CM);
     if (dPap < 0) {
       setSample(
@@ -141,7 +159,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
         0,
         x / rsc,
         y / rsc,
-        z / lsc,
+        papZ,
         0,
         Structure.PapillaryMuscle,
       );
@@ -195,10 +213,6 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     // mid-wall grey against 0.80-0.84 in CAMUS Good, whose edge pixels mix with blood).
     const dIn = nearEpi ? -(wallT - dWall) : -wallT;
     const sign = nearEpi ? 1 : -1;
-    // Lagrangian systolic torsion (clockwise at base, counter-clockwise at apex; zero at ED and in akinetic scar)
-    // rotates only LV myocardial speckle material coordinates so anatomical cavity/wall boundaries stay bit-for-bit invariant.
-    const twistFrac = Math.max(0, Math.min(1.5, (1 - rscWall) / LV_TWIST_REF_RADIAL_STRAIN));
-    const twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
     const ct = Math.cos(twistRad),
       st = Math.sin(twistRad);
     const mxW = uxW * ct + uyW * st,

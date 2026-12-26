@@ -3,8 +3,11 @@ import { fastAtan2 } from '@/core/noise';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdRoundCone, smin } from '../sdf';
 import { skirtOffsetAt } from '../valveSkirt';
-import { rvCrescent, rvInflowSdf, rvMaterialFrame, rvRadialState, rvTrabecularDepth } from '../rv';
-import { setSample, type ClassifyCtx } from './context';
+import {
+  rvCrescent, rvInflowSdf, rvMaterialFrame, rvRadialState, rvReferenceTrabecularDepth,
+  rvSeptomarginalInset, rvTrabecularInset,
+} from '../rv';
+import { ctx, setSample, type ClassifyCtx } from './context';
 import { LV_WALL_BASAL_OVERHANG_CM } from '../heartFrame';
 import { PA_WALL_CM, pulmonaryTrunkDistance } from '../greatVessels';
 
@@ -105,10 +108,55 @@ export function rvWallFields(c: ClassifyCtx): void {
   rvTmp[0] = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
 }
 
+/** Offset the two radial faces independently. Offsetting all four faces
+ * with a shared cutoff also grew an isolated strip parallel to the septum.
+ * Leave rvSdf[0] smooth for epicardium, pericardium and wall transport. */
+function rvEndocardium(c: ClassifyCtx): number {
+  const { m, hp, A, x, y, az, rvSdf } = c;
+  const d = rvSdf[0]!;
+  const mz = rvWallMaterialZ(c);
+  const width = rvSdf[2]! - rvSdf[1]!;
+  if (mz <= 0.24 * m.lv.lengthCm || width <= 0 || m.atrialVolumeReference || m.calibratingChambers) return d;
+  const e = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction) * A.rvRadialScale;
+  const inset = rvTrabecularInset(mz, m.lv.lengthCm, az, width, e);
+  const septal = rvSeptomarginalInset(mz / m.lv.lengthCm, az, width);
+  const r = Math.hypot(x, y);
+  return d + Math.max(0, inset - (c.rvBody - (r - rvSdf[2]!)), septal - (c.rvBody - (rvSdf[1]! - r)));
+}
+
 function rvSurface(q: ClassifyCtx, face: number): number {
   q.az = fastAtan2(q.y, q.x);
   rvWallFields(q);
-  return face * q.rvSdf[0]!;
+  return face < 0 ? -rvEndocardium(q) : q.rvSdf[0]!;
+}
+
+// In the overlap with the tricuspid inlet, a diagonal tetrahedral probe can
+// cross the inflow limiter at only one corner. Sample opposing axes 10 µm
+// apart from the centre on protruding ridges, keeping the compact-wall path.
+const ridgeProbe: ClassifyCtx = { ...ctx, rvSdf: new Float64Array(3) };
+function setRvRidgeNormal(c: ClassifyCtx, fw: number): void {
+  const q = ridgeProbe;
+  q.m = c.m;
+  q.hp = c.hp;
+  q.A = c.A;
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < 6; i++) {
+    const sign = i % 2 === 0 ? 1 : -1;
+    q.x = c.x + (i < 2 ? sign * 0.001 : 0);
+    q.y = c.y + (i >= 2 && i < 4 ? sign * 0.001 : 0);
+    q.z = c.z + (i >= 4 ? sign * 0.001 : 0);
+    const inner = rvSurface(q, -1);
+    const value = sign * Math.max(inner, q.rvSdf[0]! - fw);
+    if (i < 2) nx += value;
+    else if (i < 4) ny += value;
+    else nz += value;
+  }
+  const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (len > 1e-7) {
+    c.out.nx = nx / len;
+    c.out.ny = ny / len;
+    c.out.nz = nz / len;
+  }
 }
 
 /**
@@ -154,6 +202,8 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   if (dCavRv < 0) {
     const sc3 = 1 - 0.3 * s;
     let rvTrab = false;
+    let endo = dCavRv;
+    const fine = !m.atrialVolumeReference && !m.calibratingChambers;
     if (dRv < 0) {
       // moderator band: tapering muscular trabecula from the lower septomarginal band (0.34 cm) to the base of
       // the anterior papillary muscle (0.28 cm)
@@ -179,8 +229,16 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
         return true;
       }
       // coarse RV endocardial trabecular meshwork along the free wall and RV apex (clear of septal gap)
-      const trabDepth = rvTrabecularDepth(z, L, az);
-      rvTrab = trabDepth > 0 && Math.hypot(x, y) > rIn + 0.12 && dRv + trabDepth > 0;
+      if (!fine) {
+        const trabDepth = rvReferenceTrabecularDepth(z, L, az);
+        rvTrab = trabDepth > 0 && Math.hypot(x, y) > rIn + 0.12 && dRv + trabDepth > 0;
+      }
+    }
+    // The smooth union can extend beyond the unblended crescent. Carry the
+    // same endocardial surface all the way to the tricuspid inlet.
+    if (fine) {
+      endo = rvEndocardium(c);
+      rvTrab = endo > 0;
     }
     const rr = Math.hypot(x, y) || 1;
     // the supraventricular crest (decision 334): above the annulus the inflow column is atrium, and between it and the
@@ -209,7 +267,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     setSample(
       out,
       rvTrab ? Tissue.Myocardium : Tissue.Blood,
-      rvTrab ? -fw : dCavRv,
+      rvTrab ? (fine ? -Math.min(endo, fw - dCavRv) : -fw) : endo,
       x / rr,
       y / rr,
       0,
@@ -226,7 +284,10 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
             ? Structure.RaCavity
             : Structure.RvCavity,
     );
-    if (rvTrab) rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
+    if (rvTrab) {
+      if (fine) setRvRidgeNormal(c, fw);
+      rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
+    }
     return true;
   }
   if (dCavRv < fw) {
@@ -243,10 +304,11 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     )
       return false;
     const rr = Math.hypot(x, y) || 1;
+    const endo = rvEndocardium(c);
     setSample(
       out,
       Tissue.Myocardium,
-      -Math.min(dCavRv, fw - dCavRv),
+      -Math.min(endo, fw - dCavRv),
       x / rr,
       y / rr,
       0,
@@ -256,7 +318,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
       0,
       Structure.RvWall,
     );
-    setSurfaceNormal(c, rvSurface, dCavRv < fw - dCavRv ? -1 : 1);
+    setSurfaceNormal(c, rvSurface, endo < fw - dCavRv ? -1 : 1);
     rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
     return true;
   }

@@ -27,6 +27,8 @@ export interface ClassifyCtx {
   rootRr: number;
   /** Root radius at (rootT, rootPhi). */
   rootR: number;
+  /** Calibration radius used only by the semilunar cusps and coaptation surfaces. */
+  rootCuspR: number;
   rootQx: number;
   rootQy: number;
   rootQz: number;
@@ -119,6 +121,7 @@ export const ctx: ClassifyCtx = {
   rootT: -99,
   rootRr: 0,
   rootR: 0,
+  rootCuspR: 0,
   rootQx: 0,
   rootQy: 0,
   rootQz: 0,

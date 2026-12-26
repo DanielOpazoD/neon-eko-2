@@ -1,6 +1,6 @@
 import { glslFloat, LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
 import { SPECKLE_CARRIER_GAIN, SPECKLE_MODES, SPECKLE_RESIDUAL_GAIN } from '../acoustic/speckleTime';
-import { MITRAL_JUNCTION_SECTORS } from '@/simulator/anatomy/mitralJunction';
+import { CURTAIN_HALF_BINS, MITRAL_JUNCTION_SECTORS } from '@/simulator/anatomy/mitralJunction';
 import { ANTERIOR_CORRIDOR_CM } from '@/simulator/anatomy/thoraxModel';
 import {
   AORTIC_CUFF_ECHO_MIN,
@@ -63,7 +63,14 @@ void joinMitralHinge(vec3 p, inout Sample s) {
   const int bins = ${MITRAL_JUNCTION_SECTORS};
   float f = (atan(u, v) / 6.28318530718 + 1.0) * float(bins);
   int i = int(floor(f));
-  float reach = mix(P(MV_JUNCTION_BASE + i % bins), P(MV_JUNCTION_BASE + (i + 1) % bins), fract(f));
+  float a = P(MV_JUNCTION_BASE + i % bins), b = P(MV_JUNCTION_BASE + (i + 1) % bins), w = fract(f);
+  float reach = mix(a, b, w);
+  const int halfBins = ${CURTAIN_HALF_BINS};
+  int middle = i - bins + halfBins;
+  if (FINE_ANATOMY > 0.5 && middle >= 0 && middle < 2 * halfBins) {
+    float mid = P(MV_JUNCTION_BASE + bins + middle);
+    reach = mitralCurtainReach(a, mid, b, w);
+  }
   if (dist > reach) return;
   bool front = hinge < MVL_R;
   float theta = atan(abs(u), v), corner = acos(MVL_D / MVL_R);

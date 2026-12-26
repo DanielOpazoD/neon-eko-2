@@ -1,3 +1,4 @@
+import { smoothstep } from '@/core/vec3';
 import { axialWallFactor } from './lvShape';
 import { latticeNoise3 } from '@/core/noise';
 import { RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD } from './lvSegments';
@@ -176,14 +177,57 @@ function cWave(t: number): number {
   return 1 - 2 * u * u * (3 - 2 * u);
 }
 
+/** Compact C¹ ridge in the unrolled material wall. The wider negative
+ * skirt has exactly the same angular integral as the core (1/2.5 of its
+ * amplitude). Wrap the displacement, never the individual endpoints. */
+export function lvCrest(angle: number, axial: number, invWidth: number): number {
+  const d = angle - 2 * Math.PI * Math.floor(angle / (2 * Math.PI) + 0.5);
+  const x = d * invWidth;
+  const v = Math.max(0, 1 - axial * axial);
+  const core = Math.max(0, 1 - x * x);
+  const skirt = Math.max(0, 1 - 0.16 * x * x);
+  return v * v * (core * core - 0.4 * skirt * skirt);
+}
+
+/** Irregular finite muscle bundles. The first two flank the AL and
+ * PM shoulders. Opposite obliquities separate the more apical bundles.
+ * mz is measured from the resting apex, az has already been untwisted.
+ * The negative kernel leaves a short inferoseptal channel between two lips.
+ * All terms fade before the pole, where there is no unique azimuth. */
+export function lvTrabecularRelief(
+  az: number, mz: number, levelFrac: number, coarseCentered: number,
+): number {
+  if (levelFrac <= 0.45 || levelFrac >= 0.98) return 0;
+  const w = smoothstep(0.54, 0.70, levelFrac) * (1 - smoothstep(0.85, 0.98, levelFrac));
+  const ridges =
+    0.23 * lvCrest(az + 0.09 - 0.14 * (mz + 3.4), (mz + 2.94) / 1.69, 3.9) +
+    0.19 * lvCrest(az + 2.75 + 0.23 * (mz + 3.4), (mz + 3.19) / 1.37, 4.6) +
+    0.36 * lvCrest(az - 0.11 + 0.25 * (mz + 1.2), (mz + 1.24) / 1.34, 3.3) +
+    0.27 * lvCrest(az + 1.14 - 0.12 * (mz + 1.6), (mz + 1.63) / 1.57, 4.1) +
+    0.22 * lvCrest(az - 1.20 - 0.29 * (mz + 1.9), (mz + 1.91) / 1.58, 3.65) -
+    0.36 * lvCrest(az + 2.17 - 0.055 * (mz + 1.9), (mz + 1.9) / 1.3, 3.4) +
+    0.13 * lvCrest(az - 2.52 + 0.18 * (mz + 1.7), (mz + 1.73) / 1.88, 3.15);
+  return w * (ridges + 0.105 * coarseCentered);
+}
+
+/** Spread the mural end of each cone along its wall. The free tip
+ * and the chordal attachment are unchanged. Use depth from the actual
+ * endocardium, so a scarred shoulder follows the local excursion. */
+export function papillaryShoulder(level: number, depth: number, tangent: number): number {
+  const axial = smoothstep(0.36, 0.55, level) * (1 - smoothstep(0.59, 0.72, level));
+  const mural = 1 - smoothstep(0.02, 0.53, depth);
+  return axial * mural * (0.15 + 0.06 * Math.max(-1, Math.min(1, 2 * tangent)));
+}
+
 /**
+ * Frozen reference for the original chamber fits and Rodero registration.
  * Multi-scale endocardial trabecular relief (cm, zero-mean, radially monotonic) for the mid-to-apical LV cavity
  * (`levelFrac > 0.45`, keeping the basal/mid PLAX caliper zone `levelFrac <= 0.45` strictly smooth). Evaluates
  * longitudinal/anastomosing muscular ridges in wall-tangent coordinates `(az, mz)` (`∂ridge/∂r ≡ 0` so no detached
  * islands can form along radial rays), weighted stronger on the free and apical walls than on the mid-septum.
  * Mirrored in GLSL (`glslGenerated.ts`).
  */
-export function lvTrabecularRelief(
+export function lvReferenceTrabecularRelief(
   az: number,
   mz: number,
   levelFrac: number,

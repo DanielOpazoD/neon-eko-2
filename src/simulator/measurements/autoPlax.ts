@@ -857,6 +857,11 @@ function rootContinuesAtSectorEdge(g: PolarGrid, segment: CmSegment, widest: CmS
       const spansWalls = low <= Math.min(fromWall, toWall) + outerResolution &&
         high >= Math.max(fromWall, toWall) - outerResolution;
       if (spansWalls && transverse >= widest.lengthCm - outerResolution) return true;
+      // For oblique cuts the projected outer chord underestimates the span.
+      // Require root beyond both projected inner edges by a full resolution
+      // cell, with the near endpoint still within two cells of the aperture.
+      if (Math.min(clearance(a), clearance(b)) <= 2 * resolution && high - low >= lengthCm &&
+          low <= Math.min(from, to) - resolution && high >= Math.max(from, to) + resolution) return true;
     }
   }
   const farthest = Math.max(clearance(a), clearance(b));
