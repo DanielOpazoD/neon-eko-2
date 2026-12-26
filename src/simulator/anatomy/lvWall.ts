@@ -62,6 +62,11 @@ export function chronicScarThinFactor(
   return 1 - SCAR_WALL_THIN_FRAC * scar;
 }
 
+/** The same through-wall stretch is inverted by the myocardial scatterers. */
+export function wallStretch(thickK: number, motion: number): number {
+  return Math.max(0.6, 1 + (thickK - 1) * motion);
+}
+
 /**
  * Effective end-diastolic PLAX posterior wall thickness (cm) at the standard ASE mitral-tip caliper
  * site (basal inferolateral azimuth −60°, levelFrac ≈ 0.23): exact `anatomy.lv.lvpwdCm` on all
@@ -119,7 +124,7 @@ export function wallThicknessAt(
       (1 - levelFrac * levelFrac);
   return (
     tED *
-    Math.max(0.6, 1 + (thickK - 1) * motion) *
+    wallStretch(thickK, motion) *
     wallMod *
     chronicScarThinFactor(m.anatomy.lv.scarBackscatterDb, motion, Boolean(m.atrialVolumeReference))
   );

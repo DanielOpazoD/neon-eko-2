@@ -1,7 +1,14 @@
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { ImageFormation, PolarFrame, PolarFrameSpec, RendererBackend, Scene } from '../types';
 import type { Phasor } from '../acoustic/scatterers';
-import { wavenumberRadPerCm } from '../acoustic/scatterers';
+import {
+  bloodDrift,
+  sceneSpeckleClock,
+  SPECKLE_CARRIER_GAIN,
+  SPECKLE_RESIDUAL_GAIN,
+  speckleResidual,
+} from '../acoustic/speckleTime';
+import { myoLaminarNoise, wavenumberRadPerCm } from '../acoustic/scatterers';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { smoothstep } from '@/core/vec3';
@@ -36,7 +43,6 @@ import {
   SOFT_TISSUE_ATTEN_DB,
   softTissueTransmission,
   BLOOD_HARMONIC_SIGMA,
-  bloodShiftCells,
   SEC_BASE_FLOOR,
   SEC_DRIFT_X,
   SEC_DRIFT_Y,
@@ -137,6 +143,13 @@ import {
   lvWallDisarrayIb,
   myoDisarrayGain,
   myoHelixGain,
+  myoFibreGain,
+  myoSheetGain,
+  myoPatch,
+  myoBundleGain,
+  myoScarGain,
+  MYO_DISORDER_FREQ,
+  MYO_CARRIER_HALF_CM,
   lvCircumferentialDropout,
   rvSeptalDiffuseGain,
   RV_CROSS_FIBRE_POWER,
@@ -213,6 +226,33 @@ const [CIA_X, CIA_Y, CIA_Z] = CLUTTER_IM_A;
 const [CIB_X, CIB_Y, CIB_Z] = CLUTTER_IM_B;
 const MMODE_ANN_LAT_OFFSETS = [-0.12, 0.12, -0.22, 0.22, -0.34, 0.34] as const;
 const MMODE_AML_LAT_OFFSETS = [-0.14, 0.14, -0.22, 0.22] as const;
+
+/** One steered look. The circumferential grazing correction uses the current
+ * azimuth while diffuse power sees the transported fibre, including torsion. */
+function wallLook(q: TissueSample, dx: number, dy: number, dz: number, lv: boolean, ib: number, scarDb: number): number {
+  const frame = q.myo && q.myo.u >= 0 ? q.myo : undefined;
+  const x = frame ? frame.n[0] : q.mx, y = frame ? frame.n[1] : q.my;
+  const rr = Math.sqrt(x * x + y * y);
+  const dphi = rr > MYO_ANISO_RADIAL_EPS ? (dy * x - dx * y) / rr : 0;
+  const g = frame
+    ? myoFibreGain(dx * frame.f[0] + dy * frame.f[1] + dz * frame.f[2])
+    : myoHelixGain(dphi, dz, q.transmural >= 0 ? q.transmural : 0.5);
+  const gain = lv ? lvCircumferentialDropout(g, dphi) : g;
+  if (!frame) return gain;
+  const normalCos = dx * frame.n[0] + dy * frame.n[1] + dz * frame.n[2];
+  return myoSheetGain(gain, normalCos, lv ? ib : 1, scarDb > 0 && q.segment > 0 ? q.scar : 0, lv ? frame.u : -1);
+}
+
+/** Variance of the scattering population in reference space. Only old
+ * classifications without a myocardial frame use the two-scale fallback. */
+function wallPatch(q: TissueSample, wallIb: number, scarDb: number, latB: Uint8Array, latC: Uint8Array): number {
+  const w = q.myo!;
+  const laminar = myoLaminarNoise(w.m, w.f0, w.s0, latC);
+  const granular = latticeNoise3(
+    w.m[0] * MYO_DISORDER_FREQ, w.m[1] * MYO_DISORDER_FREQ, w.m[2] * MYO_DISORDER_FREQ, latB,
+  );
+  return myoPatch(laminar, granular, w.u, wallIb, scarDb > 0 && q.segment > 0 ? q.scar : 0);
+}
 
 /** True for intracardiac structures (matching `kind === 2` / `heartFlag > 0` in 2D `renderLine`). */
 function isCardiacStructure(s: number): boolean {
@@ -302,8 +342,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
   private ammElevCells = new Float32Array(0);
   private psf: PsfKernels | null = null;
   private linePsf: LineKernels | null = null;
-  private acA = { sigma: 0, spec: 0 };
-  private acB = { sigma: 0, spec: 0 };
+  private acA = { sigma: 0, spec: 0, bundle: 1 };
+  private acB = { sigma: 0, spec: 0, bundle: 1 };
 
   stats(): Record<string, number | string> {
     return { renderMs: Number(this.lastMs.toFixed(2)), samplesPerFrame: this.lastSamples };
@@ -330,6 +370,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     out: PolarFrame,
   ): void {
     const t0 = performance.now();
+    out.timeS = scene.physics.timeS;
     const n = spec.lines * spec.samples;
     this.active = scene.imageFormation ?? this.formation;
     const looks = this.active.looks;
@@ -818,11 +859,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             s.structure === Structure.RvWall)
         ) {
           const isLvCompact = s.structure >= Structure.LvWallSeptal && s.structure <= Structure.LvApex;
-          const rr = Math.sqrt(s.mx * s.mx + s.my * s.my);
-          const trm = s.transmural >= 0 ? s.transmural : 0.5;
-          const dphi = rr > MYO_ANISO_RADIAL_EPS ? (dhy * s.mx - dhx * s.my) / rr : 0;
-          let gMyo = myoHelixGain(dphi, dhz, trm);
-          if (isLvCompact) gMyo = lvCircumferentialDropout(gMyo, dphi);
+          let gMyo = wallLook(s, dhx, dhy, dhz, isLvCompact, myoIb, scarDb);
           if (s.structure === Structure.LvWallSeptal && s.transmural > 0.5)
             gMyo = rvSeptalDiffuseGain(gMyo, s.transmural);
           if (s.structure === Structure.RvWall) {
@@ -830,7 +867,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           }
           sigma *= gMyo;
           if (s.structure !== Structure.RvWall) applyMyoIb = true;
-          if (scarDb > 0 && s.segment > 0 && s.scar > 0) sigma *= Math.pow(10, (scarDb * s.scar) / 20);
+          if (scarDb > 0 && s.segment > 0 && s.scar > 0) sigma *= myoScarGain(scarDb, s.scar, s.transmural);
         } else if (
           inHeart &&
           (s.structure === Structure.PapillaryMuscle || s.structure === Structure.RvPapillary)
@@ -929,23 +966,29 @@ export class ProceduralSliceRenderer implements RendererBackend {
         s.structure <= Structure.LvApex;
       const het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? lvMyoHeteroDb(myoIb) : heteroDb(tissue);
       let interfaceGain = 1;
+      let bundle = 1;
+      const wall = (isLvMyo || s.structure === Structure.RvWall) && s.myo && s.myo.u >= 0 ? s.myo : undefined;
       if (het > 0) {
-        let hx = s.mx,
-          hy = s.my,
-          hz = s.mz;
-        if (isLvMyo) {
+        const wallIb = applyMyoIb
+          ? lvWallDisarrayIb(myoIb, heart.lv.ivsd, heart.lv.lvpwd, s.structure === Structure.LvWallSeptal ? 1 : 0)
+          : 1;
+        let hx = wall ? wall.m[0] : s.mx,
+          hy = wall ? wall.m[1] : s.my,
+          hz = wall ? wall.m[2] : s.mz;
+        if (!wall && isLvMyo) {
           const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
           const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
           hx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
           hy = MYO_SHEET_TANG_SCALE * s.my + dn * s.ny;
           hz = MYO_SHEET_TANG_SCALE * s.mz + dn * s.nz;
         }
-        const patch = latticeNoise3(
+        const patch = wall ? wallPatch(s, wallIb, scarDb, latB, latC) : latticeNoise3(
           hx * HETERO_FREQ + HET_X,
           hy * HETERO_FREQ + HET_Y,
           hz * HETERO_FREQ + HET_Z,
           latC,
         );
+        if (wall) bundle = myoBundleGain(patch, wallIb);
         let contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
         let diffuseExtraDb = 0;
         if (tissue === Tissue.Liver) {
@@ -980,9 +1023,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const trabDb = lvEndoTrabecularDb(s.transmural, myoIb);
           if (trabDb > 0) {
             const trab = latticeNoise3(
-              s.mx * MYO_TRABEC_FREQ + MYO_TX,
-              s.my * MYO_TRABEC_FREQ + MYO_TY,
-              s.mz * MYO_TRABEC_FREQ + MYO_TZ,
+              (wall ? wall.m[0] : s.mx) * MYO_TRABEC_FREQ + MYO_TX,
+              (wall ? wall.m[1] : s.my) * MYO_TRABEC_FREQ + MYO_TY,
+              (wall ? wall.m[2] : s.mz) * MYO_TRABEC_FREQ + MYO_TZ,
               latC,
             );
             diffuseExtraDb += (trab - 0.5) * trabDb;
@@ -999,15 +1042,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
-        if (applyMyoIb) {
-          const wallIb = lvWallDisarrayIb(
-            myoIb,
-            heart.lv.ivsd,
-            heart.lv.lvpwd,
-            s.structure === Structure.LvWallSeptal ? 1 : 0,
-          );
-          sigma *= myoDisarrayGain(wallIb, patch, s.transmural);
-        }
+        if (applyMyoIb) sigma *= myoDisarrayGain(wallIb, patch, s.transmural);
         if (inHeart && (connective || tissue === Tissue.Myocardium)) interfaceGain = materialGain;
       } else if (applyMyoIb) {
         sigma *= lvWallDisarrayIb(
@@ -1164,16 +1199,20 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (parenchyma) {
         const gScale = isLvMyo ? lvMyoGrainScale(myoIb) : 1;
         line.grainScale[si] =
-          sigma * GRAIN_GAIN * gScale * trAmmEcho * kFrame.smooth * latCoh * specScaleAt;
+          sigma * GRAIN_GAIN * gScale * bundle * trAmmEcho * kFrame.smooth * latCoh * specScaleAt;
         line.grainCells[si] = props.grain;
       }
 
-      const a = inHeart ? line.heartAxes : line.torsoAxes;
-      line.along[si] = inHeart ? NaN : s.mx * a[0]! + s.my * a[1]! + s.mz * a[2]!;
-      line.across[si] = (s.mx * a[3]! + s.my * a[4]! + s.mz * a[5]!) * this.ammLatCells[si]!;
-      line.elevation[si] =
-        (s.mx * a[6]! + s.my * a[7]! + s.mz * a[8]!) * this.ammElevCells[si]! +
-        (tissue === Tissue.Blood ? line.bloodCells : 0);
+      if (wall) {
+        this.mmode.setWallMaterial(si, wall.m);
+      } else {
+        const a = inHeart ? line.heartAxes : line.torsoAxes;
+        line.along[si] = inHeart ? NaN : s.mx * a[0]! + s.my * a[1]! + s.mz * a[2]!;
+        line.across[si] = (s.mx * a[3]! + s.my * a[4]! + s.mz * a[5]!) * this.ammLatCells[si]!;
+        line.elevation[si] =
+          (s.mx * a[6]! + s.my * a[7]! + s.mz * a[8]!) * this.ammElevCells[si]! +
+          (tissue === Tissue.Blood ? line.bloodCells : 0);
+      }
       line.sigma[si] = sigma * incAt * trAmmEcho;
 
       const specScale = tissue === Tissue.Valve ? specValveScale : kFrame.specular;
@@ -1248,7 +1287,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       fwdH: torsoToHeartDir(hf, beam.forward),
       latH: torsoToHeartDir(hf, beam.lateral),
       nrmH: torsoToHeartDir(hf, beam.normal),
-      bloodShift: bloodShiftCells(physics.bloodFrame ?? 0),
+      bloodShift: bloodDrift(physics),
+      speckleClock: sceneSpeckleClock(scene),
       secShift: physics.secShift ?? 0,
       spatialCompound: Math.max(0, Math.min(1, physics.spatialCompound ?? 0)),
       secLa: sec.secLa,
@@ -1421,8 +1461,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
       q: TissueSample,
       inH: boolean,
       centralPlane: boolean,
-      a: { sigma: number; spec: number },
+      a: { sigma: number; spec: number; bundle: number },
     ): void => {
+      a.bundle = 1;
       const props = TISSUE_PROPS[q.tissue]!;
       const nd0 = Math.abs(
         inH ? q.nx * dhx + q.ny * dhy + q.nz * dhz : q.nx * dx + q.ny * dy + q.nz * dz,
@@ -1453,21 +1494,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
             q.structure === Structure.RvWall)
         ) {
           const isLvCompact = q.structure >= Structure.LvWallSeptal && q.structure <= Structure.LvApex;
-          const rr = Math.sqrt(q.mx * q.mx + q.my * q.my);
-          const trm = q.transmural >= 0 ? q.transmural : 0.5;
-          const dphi = rr > MYO_ANISO_RADIAL_EPS ? (dhy * q.mx - dhx * q.my) / rr : 0;
-          let gMyo = myoHelixGain(dphi, dhz, trm);
-          if (isLvCompact) gMyo = lvCircumferentialDropout(gMyo, dphi);
+          let gMyo = wallLook(q, dhx, dhy, dhz, isLvCompact, myoIb, scarDb);
           if (sc > 0) {
-            const dphiP = rr > MYO_ANISO_RADIAL_EPS ? (dhyP * q.mx - dhxP * q.my) / rr : 0;
-            const dphiM = rr > MYO_ANISO_RADIAL_EPS ? (dhyM * q.mx - dhxM * q.my) / rr : 0;
-            let gMyoP = myoHelixGain(dphiP, dhzP, trm);
-            let gMyoM = myoHelixGain(dphiM, dhzM, trm);
-            if (isLvCompact) {
-              gMyoP = lvCircumferentialDropout(gMyoP, dphiP);
-              gMyoM = lvCircumferentialDropout(gMyoM, dphiM);
-            }
-            gMyo = 0.5 * gMyo + 0.25 * gMyoP + 0.25 * gMyoM;
+            gMyo = 0.5 * gMyo + 0.25 * wallLook(q, dhxP, dhyP, dhzP, isLvCompact, myoIb, scarDb)
+              + 0.25 * wallLook(q, dhxM, dhyM, dhzM, isLvCompact, myoIb, scarDb);
           }
           if (q.structure === Structure.LvWallSeptal && q.transmural > 0.5)
             gMyo = rvSeptalDiffuseGain(gMyo, q.transmural);
@@ -1478,7 +1508,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           sigma *= gMyo;
           if (q.structure !== Structure.RvWall) applyMyoIb = true;
           // old infarct: the fibrotic, akinetic compact myocardium scatters more (only its reflectivity changes)
-          if (scarDb > 0 && q.segment > 0 && q.scar > 0) sigma *= Math.pow(10, (scarDb * q.scar) / 20);
+          if (scarDb > 0 && q.segment > 0 && q.scar > 0) sigma *= myoScarGain(scarDb, q.scar, q.transmural);
         } else if (
           inH &&
           (q.structure === Structure.PapillaryMuscle || q.structure === Structure.RvPapillary)
@@ -1598,22 +1628,27 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (het > 0) {
         // Use the existing material patch for both tissue brightness and its reflection. The
         // angular law and distance tent still locate the echo. Additive calcium stays independent.
-        let hx = q.mx,
-          hy = q.my,
-          hz = q.mz;
-        if (isLvMyo) {
+        const wall = (isLvMyo || q.structure === Structure.RvWall) && q.myo && q.myo.u >= 0 ? q.myo : undefined;
+        const wallIb = applyMyoIb
+          ? lvWallDisarrayIb(myoIb, heart.lv.ivsd, heart.lv.lvpwd, q.structure === Structure.LvWallSeptal ? 1 : 0)
+          : 1;
+        let hx = wall ? wall.m[0] : q.mx,
+          hy = wall ? wall.m[1] : q.my,
+          hz = wall ? wall.m[2] : q.mz;
+        if (!wall && isLvMyo) {
           const mn = q.mx * q.nx + q.my * q.ny + q.mz * q.nz;
           const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
           hx = MYO_SHEET_TANG_SCALE * q.mx + dn * q.nx;
           hy = MYO_SHEET_TANG_SCALE * q.my + dn * q.ny;
           hz = MYO_SHEET_TANG_SCALE * q.mz + dn * q.nz;
         }
-        const patch = latticeNoise3(
+        const patch = wall ? wallPatch(q, wallIb, scarDb, latB, latC) : latticeNoise3(
           hx * HETERO_FREQ + HET_X,
           hy * HETERO_FREQ + HET_Y,
           hz * HETERO_FREQ + HET_Z,
           latC,
         );
+        if (wall) a.bundle = myoBundleGain(patch, wallIb);
         let contrastDb = (patch - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0);
         let diffuseExtraDb = 0;
         if (q.tissue === Tissue.Liver) {
@@ -1648,9 +1683,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const trabDb = lvEndoTrabecularDb(q.transmural, myoIb);
           if (trabDb > 0) {
             const trab = latticeNoise3(
-              q.mx * MYO_TRABEC_FREQ + MYO_TX,
-              q.my * MYO_TRABEC_FREQ + MYO_TY,
-              q.mz * MYO_TRABEC_FREQ + MYO_TZ,
+              (wall ? wall.m[0] : q.mx) * MYO_TRABEC_FREQ + MYO_TX,
+              (wall ? wall.m[1] : q.my) * MYO_TRABEC_FREQ + MYO_TY,
+              (wall ? wall.m[2] : q.mz) * MYO_TRABEC_FREQ + MYO_TZ,
               latC,
             );
             diffuseExtraDb += (trab - 0.5) * trabDb;
@@ -1667,15 +1702,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
         const materialGain = Math.pow(10, contrastDb / 20);
         sigma *= Math.pow(10, (contrastDb + diffuseExtraDb) / 20);
-        if (applyMyoIb) {
-          const wallIb = lvWallDisarrayIb(
-            myoIb,
-            heart.lv.ivsd,
-            heart.lv.lvpwd,
-            q.structure === Structure.LvWallSeptal ? 1 : 0,
-          );
-          sigma *= myoDisarrayGain(wallIb, patch, q.transmural);
-        }
+        if (applyMyoIb) sigma *= myoDisarrayGain(wallIb, patch, q.transmural);
         if (cardiacB && (connective || q.tissue === Tissue.Myocardium)) interfaceGain = materialGain;
       } else if (applyMyoIb) {
         sigma *= lvWallDisarrayIb(
@@ -2225,13 +2252,17 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const nhx = inHeart ? nrmH.x : nX,
         nhy = inHeart ? nrmH.y : nY,
         nhz = inHeart ? nrmH.z : nZ;
-      const scatterElevFreq = 1 / (2 * sliceHalfWidthCm(r) * (ctx.scene.physics.scatterElevationScale ?? 1));
-      const across = (SCATTER_FREQ - scatterElevFreq) * (s.mx * nhx + s.my * nhy + s.mz * nhz);
-      // flowing blood is a new realization in every frame (decision 163)
-      const qx =
-          s.mx * SCATTER_FREQ - across * nhx + (tissue === Tissue.Blood ? ctx.bloodShift : 0),
-        qy = s.my * SCATTER_FREQ - across * nhy,
-        qz = s.mz * SCATTER_FREQ - across * nhz;
+      const wall = inHeart && tissue === Tissue.Myocardium && s.myo && s.myo.u >= 0 ? s.myo : undefined;
+      const mxSc = wall ? wall.m[0] : s.mx, mySc = wall ? wall.m[1] : s.my, mzSc = wall ? wall.m[2] : s.mz;
+      // A depth-dependent rescaling of the absolute material point slides the
+      // carrier during contraction. Use a single effective slice pitch.
+      // The physical PSF and side-plane integration still use instantaneous r.
+      const scatterElevFreq = 1 / (2 * (wall ? MYO_CARRIER_HALF_CM : sliceHalfWidthCm(r))
+        * (ctx.scene.physics.scatterElevationScale ?? 1));
+      const across = (SCATTER_FREQ - scatterElevFreq) * (mxSc * nhx + mySc * nhy + mzSc * nhz);
+      const qx = mxSc * SCATTER_FREQ - across * nhx + (tissue === Tissue.Blood ? ctx.bloodShift : 0),
+        qy = mySc * SCATTER_FREQ - across * nhy,
+        qz = mzSc * SCATTER_FREQ - across * nhz;
       // bright grains of the parenchyma: a sparse coherent component over the diffuse scatterers, the same in every look
       // (decision 145). The grain lattice is anchored in tissue coordinates at the tissue's grain frequency; across the
       // plane its cell is the slice thickness where that is coarser, as for the scatterer phasor, and the slice
@@ -2300,13 +2331,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const gScale = isLvMyoG ? lvMyoGrainScale(myoIb) : 1;
         if (line && lk) {
           line.grainScale[si] =
-            sigma * GRAIN_GAIN * gScale * trLineEcho * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
+            sigma * GRAIN_GAIN * gScale * acA.bundle * trLineEcho * lk.smooth * latCoh * lk.speckleScaleAt[si]!;
           line.grainCells[si] = gf;
         } else {
-          let gx = s.mx,
-            gy = s.my,
-            gz = s.mz;
-          if (isLvMyoG) {
+          let gx = mxSc, gy = mySc, gz = mzSc;
+          if (isLvMyoG && !wall) {
             const mn = s.mx * s.nx + s.my * s.ny + s.mz * s.nz;
             const dn = (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * mn;
             gx = MYO_SHEET_TANG_SCALE * s.mx + dn * s.nx;
@@ -2318,7 +2347,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           grain =
             sigma *
             GRAIN_GAIN *
-            gScale *
+            gScale * acA.bundle *
             grainCoef(
               gx * gf - gm * nhx + GR_X,
               gy * gf - gm * nhy + GR_Y,
@@ -2337,7 +2366,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         // M-mode line (decision 84): the lattice axes follow the beam, with the beam width as the cell across it; the
         // coordinate along the beam is set per structure after the march (`renderMmodeLine`), so only σ is kept here
         const a = inHeart ? line.heartAxes : line.torsoAxes;
-        if (latCaptured) {
+        if (wall) {
+          this.mmode.setWallMaterial(si, wall.m);
+        } else if (latCaptured) {
           line.along[si] = latMx * a[0]! + latMy * a[1]! + latMz * a[2]!;
           line.across[si] = (latMx * a[3]! + latMy * a[4]! + latMz * a[5]!) * lk.lateralCells[si]!;
           line.elevation[si] = (latMx * a[6]! + latMy * a[7]! + latMz * a[8]!) * lk.elevationCells[si]!;
@@ -2424,11 +2455,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
             const fa = inHeart ? fwdH : beam.forward,
               la = inHeart ? latH : beam.lateral,
               na = inHeart ? nrmH : beam.normal;
-            const mx = s.mx + (tissue === Tissue.Blood ? ctx.bloodShift / SCATTER_FREQ : 0);
+            const mx = mxSc + (tissue === Tissue.Blood ? ctx.bloodShift / SCATTER_FREQ : 0);
             field.phasor(
-              mx * fa.x + s.my * fa.y + s.mz * fa.z,
-              mx * la.x + s.my * la.y + s.mz * la.z,
-              mx * na.x + s.my * na.y + s.mz * na.z,
+              mx * fa.x + mySc * fa.y + mzSc * fa.z,
+              mx * la.x + mySc * la.y + mzSc * la.z,
+              mx * na.x + mySc * na.y + mzSc * na.z,
               ct,
               sn,
               r,
@@ -2439,6 +2470,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
               seed,
               grainTissue ? STRONG_SCATTERER_FRACTION : 0,
               ph,
+              acA.bundle,
             );
             zr = ph.re;
             zi = ph.im;
@@ -2453,6 +2485,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
                 latticeNoise3(qx * R + PIB_X + sx, qy * R + PIB_Y + sy, qz * R + PIB_Z + sz, latA) -
                 1) *
               PHASOR_NORM;
+          }
+          if (wall) {
+            speckleResidual(ctx.speckleClock, mxSc, mySc, mzSc, k, ph);
+            zr = SPECKLE_CARRIER_GAIN * zr + SPECKLE_RESIDUAL_GAIN * ph.re;
+            zi = SPECKLE_CARRIER_GAIN * zi + SPECKLE_RESIDUAL_GAIN * ph.im;
           }
           re[k * nFrame + idx] = sigma * zr + specular + grain + (harm ? 0 : ringDown);
           im[k * nFrame + idx] = sigma * zi;

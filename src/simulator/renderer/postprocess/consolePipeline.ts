@@ -59,6 +59,15 @@ export const NOISE_FLOOR = 0.00045;
  * duplex B-mode sectors (Color, PW, CW, TDI, M-mode sector; M-mode strip columns opt out via temporalSmooth = false).
  */
 export const NOISE_TEMPORAL_STRIDE = 96;
+/** Live, smoothly blended receiver realizations. At a fixed acquisition time
+ * advancing the display counter cannot move the noise. Legacy captures and
+ * standalone noise calibration may still address a realization by index.
+ */
+const RECEIVER_NOISE_INTERVAL_S = 6.4;
+export function receiverNoisePosition(timeS: number | undefined, frameIndex: number): number {
+  if (timeS === undefined) return frameIndex >>> 0;
+  return Math.fround(Math.max(0, timeS) * (NOISE_TEMPORAL_STRIDE / RECEIVER_NOISE_INTERVAL_S));
+}
 /** Far-field receiver-noise rejection ("scanner reject") floor & knee multiplier (mirrored in GLSL_LOG_FRAG). */
 export const REJECT_FLOOR = 0.62;
 export const REJECT_KNEE_SCALE = 1.05;
@@ -413,7 +422,7 @@ export function receiverNoise(
   lineCos?: Float32Array,
   temporalSmooth = true,
 ): void {
-  const fiU = frameIndex >>> 0;
+  const fiU = temporalSmooth ? frameIndex : frameIndex >>> 0;
   const epoch = temporalSmooth ? Math.floor(fiU / NOISE_TEMPORAL_STRIDE) : fiU;
   const rem = temporalSmooth ? fiU - epoch * NOISE_TEMPORAL_STRIDE : 0;
   if (rem === 0) {
@@ -783,7 +792,7 @@ export function applyConsole(
       for (let li = 0; li < lines; li++) a[li * samples + si]! *= g;
     }
   } else {
-    receiverNoise(k, lines, samples, fi, state.seed, nRe, nIm, tRe, tIm, lineCos);
+    receiverNoise(k, lines, samples, receiverNoisePosition(frame.timeS, fi), state.seed, nRe, nIm, tRe, tIm, lineCos);
     // 1b) physical pericardial / diaphragmatic / pleural mirror-image echo (pre-noise, TGC-consistent,
     // mirrored 1:1 on GPU in GLSL_LOG_FRAG)
     const minSi = Math.floor(MIRROR_MIN_DEPTH_CM / dr);

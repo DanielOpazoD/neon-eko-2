@@ -15,6 +15,8 @@ import {
   type ColorPaletteId,
 } from '../postprocess/colorMap';
 import { glslFloat } from '../acoustic/acoustics';
+import { myoLaminarNoise } from '../acoustic/scatterers';
+import type { MyoFrame } from '@/simulator/anatomy/myoFrame';
 import { GLSL_GENERATED } from './glslGenerated';
 import { GLSL_HEART } from './glslHeart';
 import { CONSOLE_UNIFORMS, noiseLatticeTexels, SRI_UNIFORMS } from './glHelpers';
@@ -490,6 +492,10 @@ type Original = (...a: never[]) => GlslValue;
  * structure, as no sac without an effusion).
  */
 const FRAME_ORIGINALS: Record<string, (f: Frame) => Original | null> = {
+  myoLaminarNoise: ({ seed }) => {
+    const { latC } = speckleLattices(seed);
+    return (m: number[], f0: number[], s0: number[]) => myoLaminarNoise(m, f0, s0, latC);
+  },
   lvProfileG: ({ heart }) => (zeta: number) => lvProfileGExact(heart.lv.shape, zeta),
   lvProfileDG: ({ heart }) => (zeta: number) => lvProfileDGExact(heart.lv.shape, zeta),
   lvCavityRadius: ({ heart, pose }) => (az: number, z: number) => lvCavityRadius(heart.lv.shape, pose.prof, az, z),
@@ -625,7 +631,10 @@ const STRUCTURE_NAMES = new Map<number, string>([
 ]);
 const structureName = (s: number): string => STRUCTURE_NAMES.get(s) ?? String(s);
 /** A GLSL `Sample` as the translation leaves it. */
-type GlslSample = Record<'tissue' | 'structure' | 'segment' | 'sdf' | 'extra' | 'transmural' | 'scar' | 'membraneCm' | 'mineralFraction', number> & Record<'n' | 'm', number[]>;
+type GlslSample = Record<'tissue' | 'structure' | 'segment' | 'sdf' | 'extra' | 'transmural' | 'scar' | 'membraneCm' | 'mineralFraction', number> & Record<'n' | 'm', number[]> & { myo: MyoFrame };
+function frameComponents(h: MyoFrame): number[] {
+  return [h.u, ...h.m, ...h.f0, ...h.s0, ...h.n0, ...h.f, ...h.s, ...h.n];
+}
 /**
  * How far the GLSL sample of a labelled point is from the CPU's over setSample's fields (Infinity when it labels the
  * point otherwise), and what is wrong beyond MIRROR_TOLERANCE.
@@ -638,6 +647,12 @@ function sampleDifference(cpu: TissueSample, s: GlslSample): { deviation: number
     };
   const cpuValues = [cpu.sdf, cpu.nx, cpu.ny, cpu.nz, cpu.mx, cpu.my, cpu.mz, cpu.extraReflect, cpu.transmural, cpu.scar, cpu.membraneCm ?? 0, cpu.mineralFraction];
   const glslValues = [s.sdf, ...s.n, ...s.m, s.extra, s.transmural, s.scar, s.membraneCm ?? 0, s.mineralFraction];
+  if (cpu.segment > 0 || cpu.structure === Structure.RvWall) {
+    if (!cpu.myo || !(cpu.myo.u >= 0) || !(s.myo?.u >= 0))
+      return { deviation: Infinity, problem: 'missing myocardial material frame' };
+    cpuValues.push(...frameComponents(cpu.myo));
+    glslValues.push(...frameComponents(s.myo));
+  }
   const deviation = mirrorDeviation(cpuValues, glslValues);
   return deviation <= MIRROR_TOLERANCE
     ? { deviation }

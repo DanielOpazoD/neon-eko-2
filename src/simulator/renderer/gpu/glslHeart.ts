@@ -329,11 +329,15 @@ bool classifyHeart(vec3 p0, out Sample s) {
     // Lagrangian systolic torsion (leftVentricle.ts): rotates LV wall speckle only, leaving endocardial relief invariant.
     float twistFrac = clamp((1.0 - rsWall) / LV_TWIST_REF_RADIAL_STRAIN, 0.0, 1.5);
     float twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
-    float ct = cos(twistRad), st = sin(twistRad);
-    vec3 mWallTwist = vec3(mWall.x * ct + mWall.y * st, -mWall.x * st + mWall.y * ct, mWall.z);
+    float ct = myoCos(twistRad), st = myoSin(twistRad);
+    // Preserve the original classifier output separately from the acoustic frame.
+    float cLegacy = cos(twistRad), sLegacy = sin(twistRad);
+    vec3 mWallTwist = vec3(mWall.x * cLegacy + mWall.y * sLegacy, -mWall.x * sLegacy + mWall.y * cLegacy, mWall.z);
     setSample(s, T_MYO, dIn, sg * n0, mWallTwist, 0.0, structure);
     if (nearEpi) s.n = lvEpicardialNormal(p, s.n);
     s.transmural = clamp(dWall / wallT, 0.0, 1.0);
+    float twistPerCm = twistFrac * (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) / LV_LEN;
+    lvMaterialFrame(s, dEllR, mWall.xy, rsWall, ls, motion, ct, st, twistPerCm, n0);
     s.segment = int(segCode + 0.5);
     // chronic scar where the wall has lost its motion (leftVentricle.ts)
     s.scar = clamp((0.5 - motion) / 0.4, 0.0, 1.0);
@@ -1018,9 +1022,11 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
       float zAnnulus = TV_CZ + TVZ + tvOffRv;
       if (dRvot >= dRvU && dRv >= 0.0 && z <= zAnnulus && dRvot < fw) {
         setSample(s, T_MYO, -min(fw - dRvot, dRvot - dRvU), vec3(x / rr, y / rr, 0.0), p, 0.0, S_RV_WALL);
+        rvMaterialFrame(s, p, rvWallMaterialZ(z), dRvot, fw);
         return true;
       }
       setSample(s, rvTrab ? T_MYO : T_BLOOD, rvTrab ? -fw : dCavRv, vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvTrab ? rvWallMaterialZ(z) : z), 0.0, rvTrab ? S_RV_WALL : (dRvot < dRvU ? S_RVOT : ((dRv >= 0.0 && z <= zAnnulus) ? S_RA_CAV : S_RV_CAV)));
+      if (rvTrab) rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
       return true;
     }
     // decision 367: the free wall ends at its tricuspid hinge
@@ -1031,6 +1037,7 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
       float rr = length(p.xy); if (rr == 0.0) rr = 1.0;
       setSample(s, T_MYO, -min(dCavRv, fw - dCavRv), vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvWallMaterialZ(z)), 0.0, S_RV_WALL);
       s.n = rvSurfaceNormal(p, dCavRv < fw - dCavRv ? -1.0 : 1.0, s.n);
+      rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
       return true;
     }
   }

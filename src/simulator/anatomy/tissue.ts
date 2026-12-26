@@ -1,3 +1,5 @@
+import { makeMyoFrame, type MyoFrame } from './myoFrame';
+
 /**
  * Tissue classes with approximate acoustic properties (spec 7.3). Values are educational
  * approximations, not measured constants: reflectivity is a relative diffuse backscatter level,
@@ -151,6 +153,8 @@ export interface TissueSample {
   structure: Structure;
   /** Depth across the LV wall, 0 at the endocardium and 1 at the epicardium (fibre helix, decision 144); −1 elsewhere. */
   transmural: number;
+  /** Material and transported fibre frames on ventricular walls. u < 0 outside. */
+  myo?: MyoFrame;
   /** Contribution of the native shared interatrial wall to the local diffuse return. */
   ctSeptalWeight?: number;
   /** The lobulated appendage scatters as myocardium, while retaining its LA wall label. */
@@ -260,6 +264,7 @@ export function makeSample(): TissueSample {
     isLaaWall: false,
     structure: Structure.None,
     transmural: -1,
+    myo: makeMyoFrame(),
     segment: 0,
     scar: 0,
   };

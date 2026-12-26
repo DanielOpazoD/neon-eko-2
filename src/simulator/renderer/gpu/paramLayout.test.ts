@@ -4,6 +4,7 @@ import { loadCaseById } from '@/cases';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
+import { sceneSpeckleClock } from '@/simulator/renderer/acoustic/speckleTime';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { polarSpecFor } from '@/simulator/renderer/types';
 import { enumDefinesGlsl, GLSL_COMMON } from './glslCommon';
@@ -126,6 +127,15 @@ describe('CPU <-> GPU paramLayout & GLSL contract', () => {
         );
       }
       assert.ok(Math.abs(packed.data[PARAM_OFFSET['B_OX']!]! - beam.origin.x) < 1e-5);
+      // The shader fetches one RGBA texel per OU mode, both looks together.
+      const base = PARAM_OFFSET['MYO_OU']!;
+      assert.equal(base % 4, 0);
+      for (const timeS of [undefined, 7.999, 8.001, 7.999]) {
+        scene.physics.timeS = timeS;
+        packScene(scene, beam, spec, packed);
+        const clock = sceneSpeckleClock(scene);
+        assert.deepEqual(packed.data.subarray(base, base + clock.length), clock);
+      }
       core.dispose();
     }
   });

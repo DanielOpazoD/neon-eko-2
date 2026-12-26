@@ -30,9 +30,9 @@ export interface ScenePhysicsOptions {
   artifacts?: ArtifactLevels;
   /** Scatterer realization; the case seed by default. */
   seed?: number;
-  /** The frame being formed (the flowing blood's speckle changes with it, decision 163); 0 by default. */
+  /** Legacy blood drift for snapshots without a clock. */
   bloodFrame?: number;
-  /** Simulated time (s): the smoke swirls with it, whatever the frame rate; 0 by default. */
+  /** Unwrapped physiological time in seconds for tissue, blood, smoke and receiver noise. */
   timeS?: number;
 }
 
@@ -91,6 +91,7 @@ export function scenePhysicsFor(
     beamWidth: Math.min(1, a.beamWidth + 0.22 * aberration),
     sideLobe: Math.min(1, a.sideLobe + 0.24 * aberration),
     bloodFrame: opts.bloodFrame ?? 0,
+    timeS: opts.timeS,
     secShift: secShiftCells(opts.timeS ?? 0),
     spatialCompound: Math.max(0, Math.min(1, settings.spatialCompound ?? 0)),
     secLa: stasis.secLa,

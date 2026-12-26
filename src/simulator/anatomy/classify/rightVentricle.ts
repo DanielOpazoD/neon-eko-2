@@ -3,7 +3,7 @@ import { fastAtan2 } from '@/core/noise';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdRoundCone, smin } from '../sdf';
 import { skirtOffsetAt } from '../valveSkirt';
-import { rvCrescent, rvInflowSdf, rvRadialState, rvTrabecularDepth } from '../rv';
+import { rvCrescent, rvInflowSdf, rvMaterialFrame, rvRadialState, rvTrabecularDepth } from '../rv';
 import { setSample, type ClassifyCtx } from './context';
 import { LV_WALL_BASAL_OVERHANG_CM } from '../heartFrame';
 import { PA_WALL_CM, pulmonaryTrunkDistance } from '../greatVessels';
@@ -203,6 +203,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
         0,
         Structure.RvWall,
       );
+      rvMaterialFrame(out, m, hp, A, x, y, z, rvWallMaterialZ(c), dRvot, fw);
       return true;
     }
     setSample(
@@ -225,6 +226,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
             ? Structure.RaCavity
             : Structure.RvCavity,
     );
+    if (rvTrab) rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
     return true;
   }
   if (dCavRv < fw) {
@@ -255,6 +257,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
       Structure.RvWall,
     );
     setSurfaceNormal(c, rvSurface, dCavRv < fw - dCavRv ? -1 : 1);
+    rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
     return true;
   }
   return false;

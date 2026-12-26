@@ -6,15 +6,22 @@ import {
   RV_GROOVE_ANTERIOR_RAD,
   RV_GROOVE_INFERIOR_RAD,
 } from './lvSegments';
-import { meanWallThicknessCm } from './lvWall';
+import { meanWallThicknessCm, septalCrestFactor, wallThicknessAt, wallStretch } from './lvWall';
+import { makeMyoFrame, transportMyoFrame } from './myoFrame';
+import type { HeartModel } from './heartModel';
+import type { TissueSample } from './tissue';
 import { MITRAL_CENTRE_X } from './heartFrame';
 import {
   allocLvProfileTable,
   axialWallFactor,
   buildLvProfile,
   ellipseFactor,
+  LV_NECK_ZETA,
   lvNeckGain,
+  lvNeckWeight,
   lvProfileG,
+  lvProfileGExact,
+  lvProfileDGExact,
   lvShapeFor,
   lvShellVolume,
   type LvProfileTable,
@@ -72,6 +79,66 @@ export function lvGeometryFromVolume(
 
 /** Wall-motion amplitude per AHA segment (1 normal). */
 export type SegmentAmplitudes = Float32Array; // length 18 (index 1..17)
+
+/**
+ * Untwist once, then use (azimuth, fractional length, fractional wall depth)
+ * as the material label. A cavity scale applied to the whole radius stretches
+ * the speckle through the wall as it thickens. Embed each layer instead in the
+ * ED bullet profile expanded by its ED depth. The reference and the current
+ * surface need not coincide, but a material label always maps to the same cm.
+ * Only the positive z of the cap follows thickening rather than shortening.
+ */
+export function lvMaterialFrame(
+  out: TissueSample, m: HeartModel, d: number, ux: number, uy: number,
+  rs: number, ls: number, thickK: number, motion: number,
+  ct: number, st: number, twistPerCm: number, nx: number, ny: number, nz: number,
+): void {
+  const mx = ux * ct + uy * st, my = -ux * st + uy * ct, mz = out.mz;
+  const { shape, lengthCm: length, rMax } = m.lv;
+  const baseRadius = Math.sqrt(mx * mx + my * my);
+  const radius = rs * baseRadius;
+  const az0 = baseRadius > 1e-7 ? Math.atan2(my, mx) : 0;
+  const level = Math.max(0, Math.min(1, 1 + mz / length));
+  const motion0 = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, az0, level) : 1;
+  const stretch = wallStretch(thickK, motion);
+  const z0 = mz > 0 ? mz * ls / stretch : mz;
+  const d0 = d < 0 ? d / stretch :
+    out.transmural * wallThicknessAt(m, thickK, az0, level, motion0) / wallStretch(thickK, motion0)
+    * septalCrestFactor(az0, z0 + length);
+  const layerRadius = rMax * ellipseFactor(shape.ratio, az0) + d0;
+  const layerLength = length + d0;
+  const t = Math.max(0, (length + z0) / layerLength);
+  let r0 = layerRadius * lvProfileGExact(shape, t);
+  let slope0 = layerRadius * lvProfileDGExact(shape, t) / layerLength;
+  if (level < LV_NECK_ZETA) {
+    // Use the resting mitral neck, including its lateral offset. Intersect
+    // the untwisted ray with the ellipse, then differentiate that constraint
+    // at fixed azimuth to convert normal depth into a radial offset.
+    const { neckK, neckX } = m.lv.edProfile;
+    const h = 1 + z0 / length;
+    const w = lvNeckWeight(h);
+    const dw = -2 * Math.sqrt(w) / (LV_NECK_ZETA * length);
+    const k = 1 + neckK * w, ox = neckX * w;
+    const c = Math.cos(az0), sn = Math.sin(az0) / shape.ratio;
+    const a = c * c * k * k + sn * sn, b = c * ox * k * k;
+    const rho = rMax * lvProfileGExact(shape, h);
+    const root = Math.sqrt(Math.max(0, b * b - a * (ox * ox * k * k - rho * rho)));
+    const neck = (b + root) / a, xr = neck * c - ox;
+    const dr = (rho * rMax * lvProfileDGExact(shape, h) / length
+      - k * xr * (neckK * xr - k * neckX) * dw) / Math.max(1e-6, root);
+    const blend = 1 - smoothstep(0.5 * LV_NECK_ZETA, LV_NECK_ZETA, level);
+    slope0 += blend * (dr - slope0);
+    r0 += blend * (neck + d0 * Math.sqrt(1 + dr * dr) - r0);
+  }
+  const slope = -nz / Math.max(1e-6, Math.sqrt(nx * nx + ny * ny));
+  const arc = Math.sqrt(1 + slope * slope), arc0 = Math.sqrt(1 + slope0 * slope0);
+  const scale = baseRadius > 1e-7 ? r0 / baseRadius : 1;
+  const circumStretch = r0 > 1e-7 ? radius / r0 : rs;
+  transportMyoFrame(
+    out.myo ??= makeMyoFrame(), out.transmural, mx * scale, my * scale, z0,
+    ct, st, circumStretch, ls * arc / arc0, radius * twistPerCm / arc0, slope, slope0,
+  );
+}
 
 export function segmentAmplitudes(anatomy: AnatomyConfig): SegmentAmplitudes {
   const s = new Float32Array(18).fill(1);

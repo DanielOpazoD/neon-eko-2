@@ -480,11 +480,58 @@ float rvOutflowScale(float contraction) {
 float rvotContractionScale(float sEff, float factor) {
   return 1.0 - factor * max(0.0, min(1.2, sEff));
 }
+// src/simulator/renderer/acoustic/acoustics.ts: myoFibreGain
+float myoFibreGain(float beamDotFibre) {
+  float p0 = MYO_ANISO_FLOOR * MYO_ANISO_FLOOR;
+  float across = max(0.0, 1.0 - beamDotFibre * beamDotFibre);
+  return sqrt(p0 + (1.0 - p0) * pow(across, MYO_POWER_Q));
+}
 // src/simulator/renderer/acoustic/acoustics.ts: myoHelixGain
 float myoHelixGain(float dphi, float dz, float u) {
   float alpha = ((MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u) * PI) / 180.0;
   float c = cos(alpha) * dphi + sin(alpha) * dz;
-  return MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * (1.0 - c * c);
+  return myoFibreGain(c);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoSheetGain
+float myoSheetGain(float g, float cosine, float wallIb, float scar, float lvDepth) {
+  float disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, wallIb);
+  float mu2 = min(1.0, cosine * cosine);
+  float sheet = (0.16 + 0.23 * mu2) * (1.0 - disorder);
+  float fibrosis = clamp(scar, 0.0, 1.0) * (0.22 + 0.94 * mu2);
+  float fill = lvDepth < 0.0 ? 1.0 : 0.67 + 0.33 * smoothstep(0.0, 0.17, lvDepth);
+  return fill * sqrt(g * g * (1.0 + sheet) + fibrosis);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoBundleGain
+float myoBundleGain(float patchValue, float wallIb) {
+  float disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, wallIb);
+  return (0.89 + 0.32 * clamp(patchValue - 0.5, -0.5, 0.5)) * (1.0 - 0.42 * disorder);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoScarGain
+float myoScarGain(float scarDb, float scar, float u) {
+  float layer = smoothstep(0.0, 0.3, u) * (1.0 - smoothstep(0.45, 0.9, u));
+  return pow(10.0, scarDb * scar * (1.0 + 0.45 * layer) / 20.0);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: myoPatch
+float myoPatch(float laminar, float granular, float u, float wallIb, float scar) {
+  float disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, wallIb);
+  float trab = 1.0 - smoothstep(0.0, MYO_TRABEC_DEPTH, u);
+  float fine = 0.66 * trab + (1.0 - 0.66 * trab) * 0.84 * disorder;
+  float organised = sqrt(1.0 - fine * fine);
+  float strength = (1.25 - 0.50 * disorder - 0.35 * scar) * (1.0 - 0.18 * smoothstep(0.8, 1.0, u));
+  return 0.5 + strength * (organised * laminar + fine * (granular - 0.5));
+}
+// src/simulator/renderer/acoustic/scatterers.ts: myoLaminarNoise
+float myoLaminarNoise(vec3 m, vec3 f0, vec3 s0) {
+  vec3 p = m / MYO_CELL_CM + HETERO_OFFSET;
+  vec3 d = MYO_TAP_STEP * s0;
+  float sum = 0.0;
+  for (int i = -2; i <= 2; i++) {
+    float weight = i == 0 ? 1.0 : abs(i) == 1 ? MYO_FIBRE_INNER : MYO_FIBRE_OUTER;
+    vec3 v = p + (float(i) * MYO_TAP_STEP) * f0;
+    float sides = lat(v - d, 2) + lat(v + d, 2);
+    sum += weight * (lat(v, 2) - 0.5 + MYO_SHEET_SIDE * (sides - 1.0));
+  }
+  return MYO_KERNEL_NORM * sum;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: lvCircumferentialDropout
 float lvCircumferentialDropout(float gMyo, float dphi) {

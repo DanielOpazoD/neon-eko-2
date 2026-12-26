@@ -736,11 +736,10 @@ export class SimulatorCore {
     this.colorDriver.resetHistory();
   }
 
-  private physics(): ScenePhysics {
+  private physics(timeS = this.timeS): ScenePhysics {
     return scenePhysicsFor(this.caseDef, this.input.settings, {
       artifacts: this.artifactLevels,
-      bloodFrame: this.consoleState.frameIndex,
-      timeS: this.timeS,
+      timeS,
     });
   }
 
@@ -762,7 +761,7 @@ export class SimulatorCore {
       thorax,
       timeS,
       this.input,
-      this.physics(),
+      this.physics(timeS),
       this.experimental,
     );
   }

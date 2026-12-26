@@ -6,10 +6,39 @@ import { tvShortening, TWO_PI, skirtOffsetAt, tvInflowSdf, type SkirtDesc } from
 import type { AnchorsCached } from './anchors';
 import type { HeartModel } from './heartModel';
 import type { ChamberPose } from './heartPose';
+import { makeMyoFrame, transportMyoFrame } from './myoFrame';
+import type { TissueSample } from './tissue';
 
 /** Scratch buffers shared by the RV helpers (single-threaded classifier). */
 /** Scratch of `rvCrescent` for the radii of `rvRadii` (single-threaded, never leaves this module). */
 const rvRad = new Float64Array(4);
+
+/**
+ * Unroll the crescent to a reference cylinder at a nominal ED radius. A material
+ * point at azimuth, TAPSE-corrected height and depth u keeps the same coordinates
+ * even when the crescent collapses or stretches nonuniformly. Signed d preserves
+ * distinct speckle in the trabeculae inside the endocardial surface.
+ */
+export function rvMaterialFrame(
+  out: TissueSample, m: HeartModel, hp: ChamberPose, A: AnchorsCached,
+  x: number, y: number, z: number, z0: number, d: number, fw: number,
+): void {
+  const r = Math.sqrt(x * x + y * y);
+  const u = Math.min(1, Math.max(0, d / fw));
+  const r0 = m.lv.rMax + m.lv.ivsd + 0.5 * A.rvT + (d / fw) * m.anatomy.rv.freeWallThicknessCm;
+  const apex = A.rvApexFrac * m.lv.lengthCm;
+  const span = Math.max(0.5, apex - A.tvCenter.z - hp.tvZ);
+  const ls = z > apex - span && z < apex ? span / Math.max(0.5, span + hp.tvZ) : 1;
+  // Use the meridional tangent of the free wall on both faces. At a basal
+  // fold its radial projection can vanish, where the axial chart ends.
+  const nr = (out.nx * x + out.ny * y) / Math.max(1e-7, r);
+  const slope = -out.nz * nr / Math.max(0.01, nr * nr);
+  const scale = r0 / Math.max(1e-7, r);
+  transportMyoFrame(
+    out.myo ??= makeMyoFrame(), u, x * scale, y * scale, z0,
+    1, 0, Math.max(1e-7, r / r0), ls * Math.sqrt(1 + slope * slope), 0, slope, 0,
+  );
+}
 
 /** RV crescent azimuthal profile over u ∈ (0, 1) between the grooves: rounded tips, plateau, fullest at the inflow (A4C direction). */
 export function rvAzProfile(rvAzA: number, rvAzP: number, u: number): number {

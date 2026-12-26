@@ -24,9 +24,38 @@
  *
  * No store, no DOM; the CPU tracer calls it per sample when its image formation asks for scatterers.
  */
-import { STRONG_SCATTERER_FRACTION, STRONG_SCATTERER_GAIN } from './acoustics';
+import { latticeNoise3 } from '@/core/noise';
+import {
+  HETERO_OFFSET, MYO_CELL_CM, MYO_TAP_STEP, MYO_FIBRE_INNER, MYO_FIBRE_OUTER,
+  MYO_SHEET_SIDE, MYO_KERNEL_NORM, STRONG_SCATTERER_FRACTION, STRONG_SCATTERER_GAIN,
+} from './acoustics';
 
 export { STRONG_SCATTERER_FRACTION, STRONG_SCATTERER_GAIN };
+
+/**
+ * Zero-mean field of scattering strength, shared by the point and lattice
+ * formations. Convolve in a small *local* material plane. Projecting absolute
+ * position on the rotating triad would introduce a spurious term m·∇f0,
+ * shearing the texture across layers. The normal retains the native bandwidth.
+ * Keep the sub-wavelength carrier separate so the PSF still sets speckle size.
+ */
+export function myoLaminarNoise(
+  m: readonly number[], f0: readonly number[], s0: readonly number[], latC: Uint8Array,
+): number {
+  const x = m[0]! / MYO_CELL_CM + HETERO_OFFSET[0];
+  const y = m[1]! / MYO_CELL_CM + HETERO_OFFSET[1];
+  const z = m[2]! / MYO_CELL_CM + HETERO_OFFSET[2];
+  let sum = 0;
+  for (let i = -2; i <= 2; i++) {
+    const a = i * MYO_TAP_STEP;
+    const weight = i === 0 ? 1 : Math.abs(i) === 1 ? MYO_FIBRE_INNER : MYO_FIBRE_OUTER;
+    const u = x + a * f0[0]!, v = y + a * f0[1]!, w = z + a * f0[2]!;
+    const du = MYO_TAP_STEP * s0[0]!, dv = MYO_TAP_STEP * s0[1]!, dw = MYO_TAP_STEP * s0[2]!;
+    const sides = latticeNoise3(u - du, v - dv, w - dw, latC) + latticeNoise3(u + du, v + dv, w + dw, latC);
+    sum += weight * (latticeNoise3(u, v, w, latC) - 0.5 + MYO_SHEET_SIDE * (sides - 1));
+  }
+  return MYO_KERNEL_NORM * sum;
+}
 
 /** Edge of the material cube that holds one scatterer (cm): 0.5 mm. */
 export const SCATTERER_CELL_CM = 0.05;
@@ -83,6 +112,7 @@ export function scattererPhasor(
   seed: number,
   strong: number,
   out: Phasor,
+  bundleGain = 1,
 ): void {
   const c = SCATTER_CELL;
   const halfA = drCm,
@@ -117,7 +147,7 @@ export function scattererPhasor(
             2) *
           SQRT3;
         // a strong scatterer of parenchyma (decision 356)
-        if (strong > 0 && hash(i, j, kk, 7, seed) * U32 < strong) g *= STRONG_SCATTERER_GAIN;
+        if (strong > 0 && hash(i, j, kk, 7, seed) * U32 < strong) g *= STRONG_SCATTERER_GAIN * bundleGain;
         // linear weights to the neighbouring samples and lines, the elevation profile across the plane
         const a =
           g * (1 - Math.abs(da) / halfA) * (1 - Math.abs(dl) / halfL) * Math.exp(-pw * pw * inv2s2);

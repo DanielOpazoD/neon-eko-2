@@ -1,4 +1,5 @@
 import { glslFloat, LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
+import { SPECKLE_CARRIER_GAIN, SPECKLE_MODES, SPECKLE_RESIDUAL_GAIN } from '../acoustic/speckleTime';
 import { MITRAL_JUNCTION_SECTORS } from '@/simulator/anatomy/mitralJunction';
 import { ANTERIOR_CORRIDOR_CM } from '@/simulator/anatomy/thoraxModel';
 import {
@@ -86,8 +87,20 @@ float heteroDb(int t) {
 /** A grain field above its threshold, 0–1 (decision 145). */
 float grainAbove(float g) { return g > GRAIN_THRESHOLD ? (g - GRAIN_THRESHOLD) / (1.0 - GRAIN_THRESHOLD) : 0.0; }
 
+// As in sliceRenderer.wallLook, reserve the instantaneous frame for incidence.
+float wallLook(MyoFrame wall, vec3 m, vec3 beam, float u, bool lv, float scar) {
+  vec2 radial = wall.u >= 0.0 ? wall.n.xy : m.xy;
+  float rr = length(radial);
+  float dphi = rr > MYO_ANISO_RADIAL_EPS ? dot(beam.xy, vec2(-radial.y, radial.x)) / rr : 0.0;
+  float gMyo = wall.u >= 0.0 ? myoFibreGain(dot(beam, wall.f)) : myoHelixGain(dphi, beam.z, u);
+  if (lv) gMyo = lvCircumferentialDropout(gMyo, dphi);
+  if (wall.u < 0.0) return gMyo;
+  return myoSheetGain(gMyo, dot(beam, wall.n), lv ? MYO_IB : 1.0, SCAR_IB_DB > 0.0 ? scar : 0.0, lv ? wall.u : -1.0);
+}
+
 // incoherent backscatter σ and coherent interface echo of a classified sample, before attenuation
-void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float sc, bool isCoapt, bool isLaaWall, out float sigma, out float specular) {
+void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, MyoFrame wall, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float sc, bool isCoapt, bool isLaaWall, out float sigma, out float specular, out float bundle) {
+  bundle = 1.0;
   vec4 props = uTissue[tissue];
   sigma = props.x;
   bool applyMyoIb = false;
@@ -95,21 +108,11 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   if (tissue == T_MYO) {
     if ((structure >= S_LV_SEPT && structure <= S_LV_APEX) || structure == S_RV_WALL) {
       bool isLvCompact = structure >= S_LV_SEPT && structure <= S_LV_APEX;
-      float rr = length(m.xy);
       float trm = transmural >= 0.0 ? transmural : 0.5;
-      float dphi = rr > MYO_ANISO_RADIAL_EPS ? dot(dirH.xy, vec2(-m.y, m.x)) / rr : 0.0;
-      float gMyo = myoHelixGain(dphi, dirH.z, trm);
-      if (isLvCompact) gMyo = lvCircumferentialDropout(gMyo, dphi);
+      float gMyo = wallLook(wall, m, dirH, trm, isLvCompact, scar);
       if (sc > 0.0) {
-        float dphiP = rr > MYO_ANISO_RADIAL_EPS ? dot(dirHP.xy, vec2(-m.y, m.x)) / rr : 0.0;
-        float dphiM = rr > MYO_ANISO_RADIAL_EPS ? dot(dirHM.xy, vec2(-m.y, m.x)) / rr : 0.0;
-        float gMyoP = myoHelixGain(dphiP, dirHP.z, trm);
-        float gMyoM = myoHelixGain(dphiM, dirHM.z, trm);
-        if (isLvCompact) {
-          gMyoP = lvCircumferentialDropout(gMyoP, dphiP);
-          gMyoM = lvCircumferentialDropout(gMyoM, dphiM);
-        }
-        gMyo = 0.5 * gMyo + 0.25 * gMyoP + 0.25 * gMyoM;
+        gMyo = 0.5 * gMyo + 0.25 * wallLook(wall, m, dirHP, trm, isLvCompact, scar)
+          + 0.25 * wallLook(wall, m, dirHM, trm, isLvCompact, scar);
       }
       if (structure == S_LV_SEPT && transmural > 0.5)
         gMyo += (RIGHT_WALL_DIFFUSE - gMyo) * RV_SEPTAL_DIFFUSE_SHARE * smoothstep(0.5, RV_SEPTAL_DIFFUSE_DEPTH, transmural);
@@ -120,7 +123,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       sigma *= gMyo;
       if (structure != S_RV_WALL) applyMyoIb = true;
       // old infarct: the fibrotic, akinetic compact myocardium scatters more (sliceRenderer.ts acoustic)
-      if (SCAR_IB_DB > 0.0 && scar > 0.0) sigma *= pow(10.0, SCAR_IB_DB * scar / 20.0);
+      if (SCAR_IB_DB > 0.0 && scar > 0.0) sigma *= myoScarGain(SCAR_IB_DB, scar, transmural);
     } else if (structure == S_PAP || structure == S_RV_PAP) {
       float gPap = papillaryFibreGain(dirH.z);
       if (sc > 0.0) gPap = 0.5 * gPap + 0.25 * papillaryFibreGain(dirHP.z) + 0.25 * papillaryFibreGain(dirHM.z);
@@ -201,11 +204,21 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   float het = connective ? HETERO_DB_CARDIAC_FIBROUS : isLvMyo ? lvMyoHeteroDb(MYO_IB) : heteroDb(tissue);
   float interfaceGain = 1.0;
   if (het > 0.0) {
-    vec3 hm = m;
-    if (isLvMyo) {
+    bool framed = (isLvMyo || rvWall) && wall.u >= 0.0;
+    float wallIb = applyMyoIb ? lvWallDisarrayIb(MYO_IB, LV_IVSD, LV_LVPWD, structure == S_LV_SEPT ? 1.0 : 0.0) : 1.0;
+    vec3 hm = framed ? wall.m : m;
+    if (!framed && isLvMyo) {
       hm = MYO_SHEET_TANG_SCALE * m + (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * dot(m, sn) * sn;
     }
-    float patchValue = lat(hm * HETERO_FREQ + HETERO_OFFSET, 2);
+    float patchValue;
+    if (framed) {
+      float laminar = myoLaminarNoise(wall.m, wall.f0, wall.s0);
+      float granular = lat(wall.m * MYO_DISORDER_FREQ, 1);
+      patchValue = myoPatch(laminar, granular, wall.u, wallIb, SCAR_IB_DB > 0.0 ? scar : 0.0);
+      bundle = myoBundleGain(patchValue, wallIb);
+    } else {
+      patchValue = lat(hm * HETERO_FREQ + HETERO_OFFSET, 2);
+    }
     float contrastDb = (patchValue - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0.0);
     float diffuseExtraDb = 0.0;
     if (tissue == T_LIVER) {
@@ -224,7 +237,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       }
       float trabDb = lvEndoTrabecularDb(transmural, MYO_IB);
       if (trabDb > 0.0) {
-        float trabValue = lat(m * MYO_TRABEC_FREQ + MYO_TRABEC_OFFSET, 2);
+        float trabValue = lat((framed ? wall.m : m) * MYO_TRABEC_FREQ + MYO_TRABEC_OFFSET, 2);
         diffuseExtraDb += (trabValue - 0.5) * trabDb;
       }
     } else if (!inHeart && (tissue == T_FAT || tissue == T_MUSCLE)) {
@@ -236,7 +249,6 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float materialGain = pow(10.0, contrastDb / 20.0);
     sigma *= pow(10.0, (contrastDb + diffuseExtraDb) / 20.0);
     if (applyMyoIb) {
-      float wallIb = lvWallDisarrayIb(MYO_IB, LV_IVSD, LV_LVPWD, structure == S_LV_SEPT ? 1.0 : 0.0);
       sigma *= myoDisarrayGain(wallIb, patchValue, transmural);
     }
     if (inHeart && (connective || tissue == T_MYO)) interfaceGain = materialGain;
@@ -324,6 +336,7 @@ const GLSL_PASS_A_CLASSIFY = /* glsl */ `
       inBody = classifyThorax(pT, pH, s, heartDist, recess);
     }
   }
+  if (!inHeart || s.tissue != T_MYO) s.myo.u = -1.0;
 `;
 
 /**
@@ -339,8 +352,8 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     ndM = abs(inHeart ? dot(s.n, dirHM) : dot(s.n, dirTM));
     if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
   }
-  float sigma, specular;
-  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, sc, s.membraneCm > 0.0, s.isLaaWall, sigma, specular);
+  float sigma, specular, bundle;
+  acoustic(s.tissue, s.structure, inHeart, s.sdf, s.extra, nd, ndP, ndM, s.n, s.m, s.myo, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, sc, s.membraneCm > 0.0, s.isLaaWall, sigma, specular, bundle);
   // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
   vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
   // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills (decision 147)
@@ -372,6 +385,26 @@ layout(location = 0) out vec4 outA; // echo, soft Np, +1 lung or negative minera
 layout(location = 1) out vec4 outB; // structure/255, tissue/255, extra, LV segment code/255 (decision 152)
 layout(location = 2) out vec4 outC; // specular echo, scatterer phasor re, im, grain coefficient (0–1)
 layout(location = 3) out vec4 outD; // second look re/im, LV wall travel (cm) or valve cell flag, superficial pressure
+
+// acoustic/speckleTime.ts. Mode generation is shared by both backends in packScene.
+vec4 speckleResidual(vec3 material) {
+  vec3 q = material * SCATTER_FREQ;
+  ivec3 cell = ivec3(floor(q));
+  vec3 f = fract(q);
+  vec4 sum = vec4(0.0);
+  float power = 0.0;
+  for (int c = 0; c < 8; c++) {
+    ivec3 d = ivec3(c & 1, (c >> 1) & 1, c >> 2);
+    ivec3 p = cell + d;
+    uint h = (uint(p.x) * 0x8da6b343u) ^ (uint(p.y) * 0xd8163841u) ^ (uint(p.z) * 0xcb1ab31fu);
+    int mode = int((h >> 8u) & ${SPECKLE_MODES - 8}u) | (p.x & 1) | ((p.y & 1) << 1) | ((p.z & 1) << 2);
+    vec3 w = mix(1.0 - f, f, vec3(d));
+    float weight = w.x * w.y * w.z * (h >= 0x80000000u ? -1.0 : 1.0);
+    sum += weight * texelFetch(uParams, ivec2(MYO_OU_BASE / 4 + mode, 0), 0);
+    power += weight * weight;
+  }
+  return sum / sqrt(power);
+}
 
 // Matches lungBoundaryEchoWeight on the CPU. Only the coherent echo uses it.
 float aorticCuffEchoWeight(vec3 p) {
@@ -438,6 +471,7 @@ ${GLSL_PASS_A_CLASSIFY}
   }
   vec4 props = uTissue[s.tissue];
 ${GLSL_PASS_A_ECHO}
+  vec3 matSc = s.myo.u >= 0.0 ? s.myo.m : s.m;
   // complex scatterer phasor anchored in tissue coordinates (moves with the tissue); across the plane its lattice cell is
   // the slice thickness (decision 99), as in the CPU renderer
 #ifdef SCATTER_FIELD
@@ -448,17 +482,18 @@ ${GLSL_PASS_A_ECHO}
   if (uElevK == 0.0) {
     vec3 fa = inHeart ? vec3(dot(bF, ex), dot(bF, ey), dot(bF, ez)) : bF;
     vec3 la = inHeart ? vec3(dot(bL, ex), dot(bL, ey), dot(bL, ez)) : bL;
-    vec3 sm = s.m;
+    vec3 sm = matSc;
     if (s.tissue == T_BLOOD) sm.x += BLOOD_SHIFT / SCATTER_FREQ;
     // parenchyma holds strong scatterers too (decision 356); liver uses double-scale heterogeneity without bright spikes
     bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE;
-    vec2 z = scatterPhasor(vec3(dot(sm, fa), dot(sm, la), dot(sm, nrm)), ct, sn, r, dr, r * (SECTOR / LINES), e * uScatElev, parenchyma ? uScatStrong : 0.0);
+    vec2 z = scatterPhasor(vec3(dot(sm, fa), dot(sm, la), dot(sm, nrm)), ct, sn, r, dr, r * (SECTOR / LINES), e * uScatElev, parenchyma ? uScatStrong : 0.0, bundle);
     zr = z.x;
     zi = z.y;
   }
 #else
-  float scatterElevFreq = 1.0 / (2.0 * e * SCATTER_ELEVATION_SCALE);
-  vec3 q = s.m * SCATTER_FREQ - (SCATTER_FREQ - scatterElevFreq) * dot(s.m, nrm) * nrm;
+  float carrierHalfWidth = s.myo.u >= 0.0 ? MYO_CARRIER_HALF_CM : e;
+  float scatterElevFreq = 1.0 / (2.0 * carrierHalfWidth * SCATTER_ELEVATION_SCALE);
+  vec3 q = matSc * SCATTER_FREQ - (SCATTER_FREQ - scatterElevFreq) * dot(matSc, nrm) * nrm;
   // flowing blood is a new realization in every frame (decision 163)
   if (s.tissue == T_BLOOD) q.x += BLOOD_SHIFT;
   float zr = (lat(q, 0) + lat(q * SCATTER_FREQ_RATIO + PHASOR_RE_B, 1) - 1.0) * PHASOR_NORM;
@@ -468,6 +503,16 @@ ${GLSL_PASS_A_ECHO}
   float zr1 = (lat(q1, 0) + lat(q * SCATTER_FREQ_RATIO + PHASOR_RE_B + LOOK_SHIFT_1, 1) - 1.0) * PHASOR_NORM;
   float zi1 = (lat(q1 + PHASOR_IM_A, 2) + lat(q * SCATTER_FREQ_RATIO + PHASOR_IM_B + LOOK_SHIFT_1, 0) - 1.0) * PHASOR_NORM;
 #endif
+  if (s.myo.u >= 0.0) {
+    vec4 mixed = ${glslFloat(SPECKLE_CARRIER_GAIN)} * vec4(zr, zi, zr1, zi1) +
+      ${glslFloat(SPECKLE_RESIDUAL_GAIN)} * speckleResidual(matSc);
+    zr = mixed.x;
+    zi = mixed.y;
+#ifndef SCATTER_FIELD
+    zr1 = mixed.z;
+    zi1 = mixed.w;
+#endif
+  }
   // bright grains of the parenchyma (decision 145): the coefficient (0–1) of a sparse coherent component, the same in
   // every look, scaled by σ in pass B. Its lattice is anchored in tissue coordinates at the tissue's grain frequency;
   // across the plane its cell is the slice thickness where that is coarser, as for the scatterer phasor
@@ -477,14 +522,15 @@ ${GLSL_PASS_A_ECHO}
   // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
   if (s.tissue == T_MYO || s.tissue == T_MUSCLE) {
     float gf = props.w;
-    vec3 gMat = s.m;
-    if (s.tissue == T_MYO && s.structure >= S_LV_SEPT && s.structure <= S_LV_APEX) {
+    vec3 gMat = matSc;
+    if (s.myo.u < 0.0 && s.tissue == T_MYO && s.structure >= S_LV_SEPT && s.structure <= S_LV_APEX) {
       gMat = MYO_SHEET_TANG_SCALE * s.m + (MYO_SHEET_NORM_SCALE - MYO_SHEET_TANG_SCALE) * dot(s.m, s.n) * s.n;
     }
     vec3 gq = gMat * gf - (gf - min(gf, scatterElevFreq)) * dot(gMat, nrm) * nrm + GRAIN_OFFSET;
     // the slice holds two or three grain cells across, whose coherent echoes add: the mean (¼ ½ ¼) of three
     // independent grain fields, as in the CPU renderer (grainCoef)
     gcoef = 0.25 * grainAbove(lat(gq, 0)) + 0.5 * grainAbove(lat(gq, 1)) + 0.25 * grainAbove(lat(gq, 2));
+    gcoef *= bundle;
   }
 #endif
   float lungFlag = s.tissue == T_LUNG ? 1.0 : 0.0;
