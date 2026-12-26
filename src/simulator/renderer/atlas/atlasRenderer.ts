@@ -255,7 +255,9 @@ export class AtlasRenderer implements RendererBackend {
       } else {
         const slotPhase = slot / ATLAS_PHASES;
         const ts = this.now();
-        this.source.render(hints.sceneAtPhase(slotPhase), beam, spec, slotPhase, out);
+        const slotScene = hints.sceneAtPhase(slotPhase);
+        const physics = { ...slotScene.physics, closedBeat: true };
+        this.source.render({ ...slotScene, physics }, beam, spec, slotPhase, out);
         this.measureSource(this.now() - ts);
         if (!cine.amp[slot]) cine.filled++;
         this.store(cine, slot, out, n);
@@ -280,6 +282,8 @@ export class AtlasRenderer implements RendererBackend {
       }
     }
 
+    // A cached slot contains the tissue echo. Receiver noise belongs to the acquisition now.
+    out.timeS = scene.physics.timeS;
     this.composeStats(served, nearest, cine, t0, hints);
   }
 

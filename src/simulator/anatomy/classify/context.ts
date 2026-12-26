@@ -187,6 +187,7 @@ export function setSample(
   out.mineralFraction = 0;
   out.membraneCm = 0;
   out.transmural = -1;
+  if (out.myo) out.myo.u = -1;
   out.ctSeptalWeight = 0;
   out.isLaaWall = false;
   out.segment = 0;

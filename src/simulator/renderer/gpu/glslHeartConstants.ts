@@ -309,6 +309,16 @@ const float SKIRT_THICK_EDGE = ${f(SKIRT_THICK_EDGE)};
 const float SKIRT_THICK_FLOOR_CM = ${f(SKIRT_THICK_FLOOR_CM)};
 const float SKIRT_THICK_COMMISSURE = ${f(SKIRT_THICK_COMMISSURE)};
 const float SKIRT_THICK_BODY = ${f(SKIRT_THICK_BODY)};
+struct MyoFrame {
+  float u;
+  vec3 m;
+  vec3 f0;
+  vec3 s0;
+  vec3 n0;
+  vec3 f;
+  vec3 s;
+  vec3 n;
+};
 struct Sample {
   int tissue;
   int structure;
@@ -320,6 +330,7 @@ struct Sample {
   float membraneCm;
   bool isLaaWall;
   float transmural; // depth across the LV wall, 0 endocardium → 1 epicardium; −1 elsewhere (decision 144)
+  MyoFrame myo;
   int segment; // LV segment code of LV compact myocardium (lvSegments.ts, decision 152); 0 elsewhere
   float scar; // chronic scar share of LV compact myocardium, 0-1 from its regional motion; read only where segment > 0
 };
@@ -334,6 +345,7 @@ void setSample(out Sample s, int tissue, float sdf, vec3 n, vec3 m, float extra,
   s.mineralFraction = 0.0;
   s.structure = structure;
   s.transmural = -1.0;
+  s.myo.u = -1.0;
   s.isLaaWall = false;
   s.segment = 0; s.membraneCm = 0.0; s.scar = 0.0;
 }

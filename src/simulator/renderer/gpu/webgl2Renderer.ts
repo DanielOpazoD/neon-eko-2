@@ -8,7 +8,7 @@ import {
   effectiveSideLobeDb,
   psfKey,
 } from '../acoustic/psf';
-import type { ConsoleState } from '../postprocess/consolePipeline';
+import { receiverNoisePosition, type ConsoleState } from '../postprocess/consolePipeline';
 import {
   getRefinerWeightsTexels,
   GLSL_REFINER_C1_FRAG,
@@ -725,6 +725,7 @@ export class Webgl2Renderer implements RendererBackend {
     const w = spec.samples,
       h = spec.lines;
     this.formEnvelope(scene, beam, spec);
+    out.timeS = scene.physics.timeS;
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
     const tRead = performance.now();
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, t.readAmp);
@@ -775,6 +776,7 @@ export class Webgl2Renderer implements RendererBackend {
     const w = spec.samples,
       h = spec.lines;
     this.formEnvelope(scene, beam, spec);
+    out.timeS = scene.physics.timeS;
     const s = con.settings;
     this.uploads.ensureCompensation(s, spec);
     let useHistory = con.state.gpuHistory && this.histValid && s.persistence > 0;
@@ -794,7 +796,7 @@ export class Webgl2Renderer implements RendererBackend {
     gl.useProgram(this.progNoiseA);
     gl.uniform1i(this.una.uSamples, w);
     gl.uniform1ui(this.una.uSeed, con.state.seed >>> 0);
-    gl.uniform1ui(this.una.uFrameIndex, con.state.frameIndex >>> 0);
+    gl.uniform1f(this.una.uNoisePosition, receiverNoisePosition(out.timeS, con.state.frameIndex));
     this.bindAt(2, this.noiseKernelTex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbNL);

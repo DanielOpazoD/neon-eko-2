@@ -1,4 +1,5 @@
 import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM } from '@/simulator/anatomy/mitralValve';
+import { MYO_HELIX_ENDO_DEG, MYO_HELIX_EPI_DEG } from '@/simulator/anatomy/myoFrame';
 import { Structure, Tissue, TISSUE_IMPEDANCE_MRAYL } from '@/simulator/anatomy/tissue';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { smoothstep } from '@/core/vec3';
@@ -26,6 +27,14 @@ export const PHASOR_NORM = Math.sqrt(0.5 / (2 * 0.03443));
  * fibres lie out of the image plane.
  */
 export const MYO_ANISO_FLOOR = 0.15;
+// Pressure is the square root of diffuse power. The floor remains the calibrated
+// pressure floor. The angular exponent is an effective fit, not a tissue measurement.
+export const MYO_POWER_Q = 1.65;
+export function myoFibreGain(beamDotFibre: number): number {
+  const p0 = MYO_ANISO_FLOOR * MYO_ANISO_FLOOR;
+  const across = Math.max(0, 1 - beamDotFibre * beamDotFibre);
+  return Math.sqrt(p0 + (1 - p0) * Math.pow(across, MYO_POWER_Q));
+}
 // Unresolved fibre orientations at the RV-facing septal surface contribute diffuse
 // backscatter even when the apical beam runs along the dominant LV helix.
 export const RV_SEPTAL_DIFFUSE_SHARE = 0.96;
@@ -48,8 +57,7 @@ export const MYO_ANISO_RADIAL_EPS = 1e-3;
  * brightest in its middle (CAMUS Good: the endocardial fifth at 0.80–0.84 of the mid-wall grey) where one
  * circumferential direction for the whole wall gave a flat band.
  */
-export const MYO_HELIX_ENDO_DEG = 60;
-export const MYO_HELIX_EPI_DEG = -60;
+export { MYO_HELIX_ENDO_DEG, MYO_HELIX_EPI_DEG };
 /**
  * Angular gain of an LV wall sample: `dphi` is the beam's component along the circumferential direction at the
  * sample (signed), `dz` its component along the long axis and `u` the depth across the wall (0 endocardium,
@@ -59,7 +67,7 @@ export function myoHelixGain(dphi: number, dz: number, u: number): number {
   const alpha =
     ((MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u) * Math.PI) / 180;
   const c = Math.cos(alpha) * dphi + Math.sin(alpha) * dz;
-  return MYO_ANISO_FLOOR + (1 - MYO_ANISO_FLOOR) * (1 - c * c);
+  return myoFibreGain(c);
 }
 /**
  * Circumferential-grazing laminar myocardial sheetlet dropout (PSAX 3 & 9 o'clock, subcostal tangential walls):
@@ -140,11 +148,62 @@ export const MYO_TRABEC_OFFSET: readonly [number, number, number] = [37.1, 14.9,
 export const MYO_GRAIN_SCALE = 1.32;
 export const MYO_GRAIN_DISARRAY_SCALE = 1.05;
 /**
- * Laminar myocardial fiber-sheet coordinate scaling: elongates heterogeneity and coherent grains along the local
+ * Fallback for legacy samples without a material frame: elongates heterogeneity and coherent grains along the local
  * wall tangent (0.55×) and compresses them transmurally across the wall normal (1.55×) for fibrous striations.
  */
 export const MYO_SHEET_TANG_SCALE = 0.55;
 export const MYO_SHEET_NORM_SCALE = 1.55;
+// Wave 23. The isotropic lattice sets the shortest (normal) scale. A separable
+// 5 × 3 low-pass kernel broadens it in the two material tangents. Distances
+// are in cm, weights are relative pressures. r118 measures the actual 1/e widths.
+// Effective reference half-width across the imaging plane, between the
+// 2 mm lens waist and the broader near/far field. Only for material noise.
+export const MYO_CARRIER_HALF_CM = 0.3;
+export const MYO_CELL_CM = 0.084;
+export const MYO_TAP_STEP = 0.96;
+export const MYO_FIBRE_INNER = 0.84;
+export const MYO_FIBRE_OUTER = 0.48;
+export const MYO_SHEET_SIDE = 0.38;
+export const MYO_KERNEL_NORM = 0.39;
+export const MYO_DISORDER_FREQ = 9;
+
+/** Blend laminae with independent short-range scatter in the trabecular
+ * zone and in disarray. Normalise variance before the existing IB calibration. */
+export function myoPatch(laminar: number, granular: number, u: number, wallIb: number, scar: number): number {
+  const disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, wallIb);
+  const trab = 1 - smoothstep(0, MYO_TRABEC_DEPTH, u);
+  const fine = 0.66 * trab + (1 - 0.66 * trab) * 0.84 * disorder;
+  const organised = Math.sqrt(1 - fine * fine);
+  const strength = (1.25 - 0.50 * disorder - 0.35 * scar) * (1 - 0.18 * smoothstep(0.8, 1, u));
+  return 0.5 + strength * (organised * laminar + fine * (granular - 0.5));
+}
+
+/** Unresolved sheet interfaces add independent diffuse power. Their projected
+ * area falls at grazing incidence. Compact collagen retains a larger, broader
+ * response than the disordered hypertrophic wall. */
+export function myoSheetGain(g: number, cosine: number, wallIb: number, scar: number, lvDepth: number): number {
+  const disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, wallIb);
+  const mu2 = Math.min(1, cosine * cosine);
+  const sheet = (0.16 + 0.23 * mu2) * (1 - disorder);
+  const fibrosis = Math.max(0, Math.min(1, scar)) * (0.22 + 0.94 * mu2);
+  // Partial muscle occupancy at the rough LV blood interface. The thinner
+  // free wall of the RV already models its individual trabeculae explicitly.
+  const fill = lvDepth < 0 ? 1 : 0.67 + 0.33 * smoothstep(0, 0.17, lvDepth);
+  return fill * Math.sqrt(g * g * (1 + sheet) + fibrosis);
+}
+
+/** Modulate sparse bundle returns without reseeding or changing their locations. */
+export function myoBundleGain(patch: number, wallIb: number): number {
+  const disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, wallIb);
+  return (0.89 + 0.32 * Math.max(-0.5, Math.min(0.5, patch - 0.5))) * (1 - 0.42 * disorder);
+}
+
+/** Fibrosis raises the return of the existing thin akinetic wall. A smooth
+ * subendocardial maximum keeps it distinct from the epicardial reflection. */
+export function myoScarGain(scarDb: number, scar: number, u: number): number {
+  const layer = smoothstep(0, 0.3, u) * (1 - smoothstep(0.45, 0.9, u));
+  return Math.pow(10, scarDb * scar * (1 + 0.45 * layer) / 20);
+}
 /**
  * Excess myocardial backscatter thresholds (1.5 → 3.0 dB linear amplitude) over which hypertrophic/infiltrative
  * myocardium transitions smoothly from uniform elevation to patchy ground-glass myofiber disarray with mid-wall emphasis.
@@ -1542,6 +1601,15 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   MITRAL_ANNULUS_BLOOD_SPECULAR,
   CORD_CM,
   MYO_ANISO_FLOOR,
+  MYO_POWER_Q,
+  MYO_CARRIER_HALF_CM,
+  MYO_CELL_CM,
+  MYO_TAP_STEP,
+  MYO_FIBRE_INNER,
+  MYO_FIBRE_OUTER,
+  MYO_SHEET_SIDE,
+  MYO_KERNEL_NORM,
+  MYO_DISORDER_FREQ,
   RV_SEPTAL_DIFFUSE_SHARE,
   RV_SEPTAL_DIFFUSE_DEPTH,
   RV_CROSS_FIBRE_POWER,

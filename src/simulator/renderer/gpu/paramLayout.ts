@@ -1,4 +1,5 @@
 import { wavenumberRadPerCm } from '../acoustic/scatterers';
+import { bloodDrift, sceneSpeckleClock, SPECKLE_MODES } from '../acoustic/speckleTime';
 import { classifyChambers } from '@/simulator/anatomy/classify';
 import { MITRAL_JUNCTION_SECTORS, mitralJunctionRadii } from '@/simulator/anatomy/mitralJunction';
 import { CHORD_SEGMENTS, CHORD_STRIDE } from '@/simulator/anatomy/chordae';
@@ -15,7 +16,6 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
 import {
   attenuationFrequencyMHz,
-  bloodShiftCells,
   contactCoupling,
   elementPhaseK,
   secNow,
@@ -105,6 +105,8 @@ const SCALARS = [
   'LV_PZC',
   'LV_NECK_K',
   'LV_NECK_X',
+  'LV_NECK_K_ED',
+  'LV_NECK_X_ED',
   'LV_THICK_K',
   'LENGTH_NOW',
   'RADIAL_SCALE',
@@ -360,6 +362,9 @@ for (const [n, len] of ARRAYS) {
   PARAM_OFFSET[n] = cursor;
   cursor += len;
 }
+// Both complex looks occupy one aligned RGBA texel per OU mode.
+PARAM_OFFSET['MYO_OU'] = Math.ceil(cursor / 4) * 4;
+cursor = PARAM_OFFSET['MYO_OU'] + 4 * SPECKLE_MODES;
 export const PARAM_COUNT = cursor;
 /** Texture width in RGBA texels (4 floats each). */
 export const PARAM_TEXELS = Math.ceil(PARAM_COUNT / 4);
@@ -369,6 +374,7 @@ export function paramDefinesGlsl(): string {
   const lines: string[] = [];
   for (const n of SCALARS) lines.push(`#define ${n} P(${PARAM_OFFSET[n]})`);
   for (const [n] of ARRAYS) lines.push(`#define ${n}_BASE ${PARAM_OFFSET[n]}`);
+  lines.push(`#define MYO_OU_BASE ${PARAM_OFFSET['MYO_OU']}`);
   return lines.join('\n');
 }
 
@@ -441,7 +447,8 @@ export function packScene(
   set('ELEV_N', spec.elevationSamples);
   set('SCATTER_ELEVATION_SCALE', physics.scatterElevationScale ?? 1);
   set('FOCUS', spec.focusCm);
-  set('BLOOD_SHIFT', bloodShiftCells(physics.bloodFrame ?? 0));
+  set('BLOOD_SHIFT', bloodDrift(physics));
+  d.set(sceneSpeckleClock(scene), PARAM_OFFSET['MYO_OU']);
   set('SEC_SHIFT', physics.secShift ?? 0);
   set('SPATIAL_COMP', Math.max(0, Math.min(1, physics.spatialCompound ?? 0)));
   // the smoke of this frame: the chambers' stasis dispersed by the shear of the flows now (acoustics.ts secNow)
@@ -482,6 +489,8 @@ export function packScene(
   set('LV_PZC', hp.prof.zc);
   set('LV_NECK_K', hp.prof.neckK);
   set('LV_NECK_X', hp.prof.neckX);
+  set('LV_NECK_K_ED', lv.edProfile.neckK);
+  set('LV_NECK_X_ED', lv.edProfile.neckX);
   set('LV_THICK_K', hp.thickK);
   set('LENGTH_NOW', hp.lengthNow);
   d.set(hp.prof.R, PARAM_OFFSET['LV_PROF_R']);

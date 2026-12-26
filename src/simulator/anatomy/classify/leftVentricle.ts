@@ -13,7 +13,8 @@ import {
   wallThicknessAt,
 } from '../lvWall';
 import { lvSegmentCode, lvWallKind } from '../lvSegments';
-import { lvRegionalMotion, regionalCavityOffset } from '../lvGeometry';
+import { lvMaterialFrame, lvRegionalMotion, regionalCavityOffset } from '../lvGeometry';
+import { myoCos, myoSin } from '../myoFrame';
 import { setSample, type ClassifyCtx } from './context';
 import { LV_WALL_BASAL_OVERHANG_CM } from '../heartFrame';
 
@@ -217,6 +218,11 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     );
     // where across the wall the sample lies, for the fibre helix of the renderer (decision 144)
     out.transmural = Math.min(1, Math.max(0, dWall / wallT));
+    const twistPerCm = twistFrac * (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) / lv.lengthCm;
+    lvMaterialFrame(
+      out, m, dEllR, uxW, uyW, rscWall, lsc, hp.thickK, motion,
+      myoCos(twistRad), myoSin(twistRad), twistPerCm, nx0, ny0, nz0,
+    );
     if (nearEpi) setSurfaceNormal(c, lvEpicardium, 0);
     out.segment = segCode;
     // chronic scar where the wall has lost its motion: full when akinetic, none above half the normal excursion

@@ -26,7 +26,7 @@ uint scatHash(int i, int j, int k, uint c) {
 // line runs at (cosT, sinT) from the forward axis, r is its depth, dr its spacing along the line, width the line
 // spacing at that depth and sigmaE the elevation profile's standard deviation (cm); strong, the fraction of cubes that hold
 // a strong scatterer (uScatStrong in parenchyma, 0 elsewhere).
-vec2 scatterPhasor(vec3 p, float cosT, float sinT, float r, float dr, float width, float sigmaE, float strong) {
+vec2 scatterPhasor(vec3 p, float cosT, float sinT, float r, float dr, float width, float sigmaE, float strong, float bundleGain) {
   const float U32 = 1.0 / 4294967296.0;
   const float SQRT3 = 1.7320508075688772;
   const float TAU = 6.283185307179586;
@@ -52,7 +52,7 @@ vec2 scatterPhasor(vec3 p, float cosT, float sinT, float r, float dr, float widt
         if (dl <= -halfL || dl >= halfL || abs(pw) > reachE) continue;
         float g = ((float(scatHash(i, j, kk, 3u)) + float(scatHash(i, j, kk, 4u))) * U32 +
                    (float(scatHash(i, j, kk, 5u)) + float(scatHash(i, j, kk, 6u))) * U32 - 2.0) * SQRT3;
-        if (strong > 0.0 && float(scatHash(i, j, kk, 7u)) * U32 < strong) g *= uScatStrongGain;
+        if (strong > 0.0 && float(scatHash(i, j, kk, 7u)) * U32 < strong) g *= uScatStrongGain * bundleGain;
         float a = g * (1.0 - abs(da) / halfA) * (1.0 - abs(dl) / halfL) * exp(-pw * pw * inv2s2);
         float ph = -base - 2.0 * uScatK * da;
         sum += a * vec2(cos(ph), sin(ph));

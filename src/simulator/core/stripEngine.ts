@@ -985,7 +985,10 @@ export class StripEngine {
       this.lineTr = new Float32Array(S);
       this.lineTi = new Uint8Array(S);
     }
-    const scene = ctx.scene(phase);
+    // Cache fills may visit phases in any order. A closed beat samples its
+    // material residual at the requested knot, independent of fill timing.
+    const phaseScene = ctx.scene(phase);
+    const scene = { ...phaseScene, physics: { ...phaseScene.physics, closedBeat: true } };
     const amm = !cmm ? this.mmodeAnatomical : null;
     if (amm) {
       ctx.procedural.renderAnatomicalMmodeLine(

@@ -2,9 +2,18 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
-import { formEnvelopeLine, LINE_LATTICE_PATH, type LineKernels } from '../acoustic/psf';
+import {
+  filteredScattererPower,
+  formEnvelopeLine,
+  LINE_LATTICE_PATH,
+  lateralFwhmMm,
+  type LineKernels,
+} from '../acoustic/psf';
+import { SPECKLE_CARRIER_GAIN, SPECKLE_RESIDUAL_GAIN, speckleResidual } from '../acoustic/speckleTime';
 import {
   BLOOD_DECORRELATION_CELLS,
+  ELEVATION_FOCUS_CM,
+  MYO_CARRIER_HALF_CM,
   GRAIN_OFFSET,
   PHASOR_IM_A,
   PHASOR_IM_B,
@@ -38,6 +47,14 @@ export class MmodeLineBuffers {
   along = new Float32Array(0);
   grainScale = new Float32Array(0);
   grainCells = new Float32Array(0);
+
+  /** A resolved ventricular wall stores X directly in the three coordinate
+   * buffers. Other heart runs use NaN in along until their centre is known. */
+  setWallMaterial(i: number, m: readonly [number, number, number]): void {
+    this.along[i] = m[0];
+    this.across[i] = m[1];
+    this.elevation[i] = m[2];
+  }
 
   /** Resize buffers if needed, clear per-line accumulators, and build `LineContext['line']`. */
   prepare(
@@ -110,13 +127,14 @@ export class MmodeLineBuffers {
  * Synthesizes per-structure moving speckle + parenchymal grains along one M-mode line and forms
  * its linear envelope.
  *
- * Each contiguous run of a heart structure and tissue along the line receives an axial coordinate
- * relative to the run's centre so its speckle travels with moving leaflets/walls rather than
- * streaking horizontally; static thorax tissue retains its material coordinate.
+ * Ventricular wall speckle follows the 3D material coordinate X, independent
+ * of the sampled run boundaries. Other moving structures (e.g. leaflets)
+ * use a local axial coordinate relative to their run's centre.
  */
 export function synthesizeMmodeLine(
   bufs: MmodeLineBuffers,
-  ctx: Pick<LineContext, 'latA' | 'latB' | 'latC'>,
+  ctx: Pick<LineContext, 'latA' | 'latB' | 'latC'> &
+    Partial<Pick<LineContext, 'scene' | 'spec' | 'line' | 'speckleClock'>>,
   kernels: LineKernels,
   depthCm: number,
   samples: number,
@@ -128,11 +146,19 @@ export function synthesizeMmodeLine(
   const R = SCATTER_FREQ_RATIO;
   const dr = depthCm / samples;
   const { re, im, sigma, across, elevation: elev, along, grainScale, grainCells, pulse } = bufs;
+  const residual = { re: 0, im: 0 };
+  const axes = ctx.line?.heartAxes;
+  const clock = ctx.speckleClock;
+  const focus = ctx.spec?.focusCm ?? ELEVATION_FOCUS_CM;
+  const physics = ctx.scene?.physics;
+  const lateralPitch = physics ? 10 / lateralFwhmMm(focus, focus, physics.frequencyMHz, physics.harmonics) : 0;
+  const pitch = 1 / (2 * MYO_CARRIER_HALF_CM * (physics?.scatterElevationScale ?? 1));
+  const pulseOnly = physics?.timeS === undefined && !physics?.closedBeat;
 
   // Smooth C∞-periodic cross-beam micro-drift (period 128 divides every power-of-2 M-mode bin count in
   // [128, 2048], exact 0 at pulse === 0 so standalone calibration pulses stay bit-identical). Breaks rigid
   // horizontal "Venetian-blind" speckle slats in static thorax layers and both near- and far-field LV
-  // myocardium (e.g. PLAX posterior wall at 9.5–11.5 cm) while keeping near-field walls, RV/RA TAPSE
+  // myocardium in legacy pulse-only acquisitions while keeping near-field walls, RV/RA TAPSE
   // tracking bands (including deep pericardial effusion), valves, annuli, pericardium, and blood untouched.
   let a1 = 0;
   let driftY = 0;
@@ -147,6 +173,7 @@ export function synthesizeMmodeLine(
     deepExtraZ = 0.45 * Math.sin(5 * a1);
   }
 
+  const refPower = filteredScattererPower(kernels.axial, dr, LINE_LATTICE_PATH);
   for (let a = 0; a < samples; ) {
     let b = a + 1;
     while (b < samples && st[b] === st[a] && ti[b] === ti[a]) b++;
@@ -164,15 +191,30 @@ export function synthesizeMmodeLine(
       tiRun === Tissue.Myocardium &&
       stRun >= Structure.LvWallSeptal &&
       stRun <= Structure.LvApex;
+    const isWall = isLvWall || stRun === Structure.RvWall;
+    // incoherentAt assumes LINE_LATTICE_PATH. Estimate dX/dr along the run
+    // to account for increased coherent summation when the wall stretches.
+    let scatterScale = 1;
+    if (isWall && axes && b - a > 1 && Number.isFinite(along[a]!) && Number.isFinite(along[b - 1]!)) {
+      const end = b - 1, span = (end - a) * dr;
+      const dx = (along[end]! - along[a]!) / span;
+      const dy = (across[end]! - across[a]!) / span;
+      const dz = (elev[end]! - elev[a]!) / span;
+      const du = dx * axes[0]! + dy * axes[1]! + dz * axes[2]!;
+      const dv = (dx * axes[3]! + dy * axes[4]! + dz * axes[5]!) * lateralPitch / SCATTER_FREQ;
+      const dw = (dx * axes[6]! + dy * axes[7]! + dz * axes[8]!) * pitch / SCATTER_FREQ;
+      const actual = filteredScattererPower(kernels.axial, dr, [du, dv + du * PATH_Y, dw + du * PATH_Z]);
+      scatterScale = Math.sqrt(refPower / actual);
+    }
     for (let i = a; i < b; i++) {
-      const sg = sigma[i]!;
+      const sg = sigma[i]! * scatterScale;
       if (sg === 0) continue;
-      const isStatic = !Number.isNaN(along[i]!);
+      const material = isWall && Number.isFinite(along[i]!) && !!axes && !!clock;
+      const isStatic = !material && !Number.isNaN(along[i]!);
       const uc = isStatic ? along[i]! : (i + 0.5 - centre) * dr;
-      const u = uc * SCATTER_FREQ;
       let dy = 0;
       let dz = 0;
-      if (pulse !== 0 && !isProtectedEdge) {
+      if (pulse !== 0 && !isProtectedEdge && (!material || pulseOnly)) {
         if (isStatic) {
           const depthPhase = uc * 4.6;
           const staticShearY = 0.42 * (Math.cos(2 * a1 + depthPhase) - Math.cos(depthPhase));
@@ -200,43 +242,54 @@ export function synthesizeMmodeLine(
           }
         }
       }
+      // The line PSF is calibrated for LINE_LATTICE_PATH. On a resolved
+      // ventricular wall, project X onto the beam axes at a fixed focal pitch.
+      // Neither the run centre nor a change of segment can slide its carrier.
+      let axial = uc, lateral = across[i]!, through = elev[i]!;
+      if (material) {
+        const x = along[i]!, y = across[i]!, z = elev[i]!;
+        axial = x * axes[0]! + y * axes[1]! + z * axes[2]!;
+        lateral = (x * axes[3]! + y * axes[4]! + z * axes[5]!) * lateralPitch;
+        through = (x * axes[6]! + y * axes[7]! + z * axes[8]!) * pitch;
+        speckleResidual(clock, x, y, z, 0, residual);
+      }
+      const phaseOffset = material ? 0 : offset;
       const gs = grainScale[i]!;
-      if (gs > 0) {
-        // the grains of the run travel with it too; across the beam their cell is the beam width or the slice
-        // thickness where those are coarser than the grain
+      if (material && gs > 0) {
+        const x = along[i]!, y = across[i]!, z = elev[i]!;
+        const gf = grainCells[i]!, gm = (gf - Math.min(gf, pitch)) * (through / pitch);
+        re[i] = re[i]! + gs * grainCoef(
+          x * gf - gm * axes[6]! + GR_X,
+          y * gf - gm * axes[7]! + GR_Y,
+          z * gf - gm * axes[8]! + GR_Z,
+          latA, latB, latC,
+        );
+      } else if (gs > 0) {
         const gf = grainCells[i]!;
-        const ug = uc * gf;
+        const ug = axial * gf;
         const gLat = Math.min(1, gf / kernels.lateralCells[i]!);
         const gElv = Math.min(1, gf / kernels.elevationCells[i]!);
-        re[i] =
-          re[i]! +
-          gs *
-            grainCoef(
-              ug + offset + GR_X,
-              across[i]! * gLat + dy * 0.85 + ug * PATH_Y + GR_Y,
-              elev[i]! * gElv + dz * 0.85 + ug * PATH_Z + GR_Z,
-              latA,
-              latB,
-              latC,
-            );
+        re[i] = re[i]! + gs * grainCoef(
+          ug + phaseOffset + GR_X,
+          lateral * gLat + dy * 0.85 + ug * PATH_Y + GR_Y,
+          through * gElv + dz * 0.85 + ug * PATH_Z + GR_Z,
+          latA, latB, latC,
+        );
       }
-      const qx = u + offset;
-      const qy = across[i]! + dy + u * PATH_Y;
-      const qz = elev[i]! + dz + u * PATH_Z;
-      re[i] =
-        re[i]! +
-        sg *
-          (latticeNoise3(qx, qy, qz, latA) +
-            latticeNoise3(qx * R + PRB_X, qy * R + PRB_Y, qz * R + PRB_Z, latB) -
-            1) *
-          PHASOR_NORM;
-      im[i] =
-        im[i]! +
-        sg *
-          (latticeNoise3(qx + PIA_X, qy + PIA_Y, qz + PIA_Z, latC) +
-            latticeNoise3(qx * R + PIB_X, qy * R + PIB_Y, qz * R + PIB_Z, latA) -
-            1) *
-          PHASOR_NORM;
+      const u = axial * SCATTER_FREQ;
+      const qx = u + phaseOffset;
+      const qy = lateral + dy + u * PATH_Y;
+      const qz = through + dz + u * PATH_Z;
+      let zr = (latticeNoise3(qx, qy, qz, latA) +
+        latticeNoise3(qx * R + PRB_X, qy * R + PRB_Y, qz * R + PRB_Z, latB) - 1) * PHASOR_NORM;
+      let zi = (latticeNoise3(qx + PIA_X, qy + PIA_Y, qz + PIA_Z, latC) +
+        latticeNoise3(qx * R + PIB_X, qy * R + PIB_Y, qz * R + PIB_Z, latA) - 1) * PHASOR_NORM;
+      if (material) {
+        zr = SPECKLE_CARRIER_GAIN * zr + SPECKLE_RESIDUAL_GAIN * residual.re;
+        zi = SPECKLE_CARRIER_GAIN * zi + SPECKLE_RESIDUAL_GAIN * residual.im;
+      }
+      re[i] = re[i]! + sg * zr;
+      im[i] = im[i]! + sg * zi;
     }
     a = b;
   }

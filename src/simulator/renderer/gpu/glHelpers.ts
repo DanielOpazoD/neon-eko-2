@@ -37,7 +37,7 @@ export const CONSOLE_UNIFORMS = [
   'uPersist',
   'uGrayMap',
 ] as const;
-export const NOISE_AXIAL_UNIFORMS = ['uKernels', 'uSamples', 'uSeed', 'uFrameIndex'] as const;
+export const NOISE_AXIAL_UNIFORMS = ['uKernels', 'uSamples', 'uSeed', 'uNoisePosition'] as const;
 export const NOISE_LATERAL_UNIFORMS = ['uNoiseAx', 'uKernels', 'uLines', 'uSectorRad'] as const;
 export const PRESENT_UNIFORMS = [
   'uPacked',

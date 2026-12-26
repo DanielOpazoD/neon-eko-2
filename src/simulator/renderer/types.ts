@@ -96,6 +96,8 @@ export interface PolarFrameSpec {
 
 export interface PolarFrame {
   spec: PolarFrameSpec;
+  /** Acquisition timestamp in physiological seconds, independent of the console's frame counter. */
+  timeS?: number;
   /** Linear envelope, lines*samples, index = line*samples + sample. Not read back when the GPU forms the display (decision 54). */
   amplitude: Float32Array;
   /** Per-sample structure id (for view analysis, Doppler masks, measurements). */
@@ -126,6 +128,10 @@ export function allocPolarFrame(spec: PolarFrameSpec): PolarFrame {
 }
 
 export interface ScenePhysics {
+  /** Unwrapped physiological seconds. Snapshots without a clock use the closed heartbeat for tissue. */
+  timeS?: number;
+  /** A cached heartbeat is sampled out of order at phase knots and replayed cyclically. */
+  closedBeat?: boolean;
   frequencyMHz: number;
   harmonics: boolean;
   /** Width of the lattice scatterer correlation across the plane relative to the fundamental beam. */
@@ -138,10 +144,7 @@ export interface ScenePhysics {
   beamWidth?: number;
   /** Case "side-lobe" artifact 0..1: raises the side lobes of the lateral response (renderer PSF, decision 155). */
   sideLobe?: number;
-  /**
-   * Index of the frame being formed: the flowing blood's speckle is a new realization in every frame (decision 163).
-   * 0 when omitted.
-   */
+  /** Legacy blood drift for offline captures without timeS. */
   bloodFrame?: number;
   /** Lattice shift of the smoke's swirl (`secShiftCells` of the simulated time); 0 when omitted. */
   secShift?: number;

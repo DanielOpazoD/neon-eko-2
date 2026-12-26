@@ -75,7 +75,7 @@ precision highp sampler2D;
 uniform sampler2D uKernels;  // buildNoiseKernels: row 0 axial taps, row 1 + sample lateral taps, radius in .g of the centre
 uniform int uSamples;
 uniform uint uSeed;
-uniform uint uFrameIndex;
+uniform float uNoisePosition;
 layout(location = 0) out vec4 outNoise;  // re, 0, im, 1
 #define NOISE_RMS ${glslFloat(NOISE_RMS)}
 #define NOISE_TAIL ${glslFloat(NOISE_TAIL)}
@@ -99,13 +99,13 @@ void main() {
   int li = int(gl_FragCoord.y);
   int R = int(texelFetch(uKernels, ivec2(PSF_LATERAL_RADIUS, 0), 0).g + 0.5);
   int last = uSamples - 1;
-  uint epoch = uFrameIndex / NOISE_TEMPORAL_STRIDE;
-  uint rem = uFrameIndex - epoch * NOISE_TEMPORAL_STRIDE;
-  bool blend = rem != 0u;
+  uint epoch = uint(floor(uNoisePosition / float(NOISE_TEMPORAL_STRIDE)));
+  float rem = uNoisePosition - float(epoch * NOISE_TEMPORAL_STRIDE);
+  bool blend = rem != 0.0;
   float c0 = 1.0;
   float c1 = 0.0;
   if (blend) {
-    float u = float(rem) / float(NOISE_TEMPORAL_STRIDE);
+    float u = rem / float(NOISE_TEMPORAL_STRIDE);
     float s = u * u * (3.0 - 2.0 * u);
     float theta = 1.5707963267948966 * s;
     c0 = cos(theta);

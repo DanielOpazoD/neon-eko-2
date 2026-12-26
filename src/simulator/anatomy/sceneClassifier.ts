@@ -41,6 +41,7 @@ export function sceneClassifier(scene: {
   };
   return (px: number, py: number, pz: number, q: TissueSample): number => {
     q.mineralFraction = 0;
+    if (q.myo) q.myo.u = -1;
     if (isAnteriorLung(thorax, px, py, pz)) {
       q.tissue = Tissue.Lung;
       q.structure = Structure.Lung;

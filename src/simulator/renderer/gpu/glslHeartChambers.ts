@@ -11,7 +11,12 @@ import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
 import { PA_WALL_CM } from '@/simulator/anatomy/greatVessels';
 import { SCAR_WALL_THIN_FRAC, WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
 import { WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '@/simulator/anatomy/lvGeometry';
+import { MYO_COS_SERIES, MYO_SINC_SERIES } from '@/simulator/anatomy/myoFrame';
 import { PV_LEFT_SUP_Y_ANALYTIC, PV_RIGHT_SUP_X_ANALYTIC } from '@/simulator/anatomy/pulmonaryVeins';
+
+function rotationPolynomial(series: readonly number[]): string {
+  return series.map(v => v.toExponential(16)).reduceRight((sum, v) => `(${v} + t * ${sum})`);
+}
 
 /**
  * GLSL chamber & great-vessel geometry helpers (LV bullet profile, wall thickness, RV crescent
@@ -38,9 +43,56 @@ float rvWallMaterialZ(float z) {
   float apex = RV_APEX_FRAC * LV_LEN;
   return z - TVZ * clamp((apex - z) / max(0.5, apex - TV_CZ - TVZ), 0.0, 1.0);
 }
+// src/simulator/anatomy/myoFrame.ts: myoCos
+float myoCos(float angle) {
+  float t = angle * angle;
+  return ${rotationPolynomial(MYO_COS_SERIES)};
+}
+// src/simulator/anatomy/myoFrame.ts: myoSin
+float myoSin(float angle) {
+  float t = angle * angle;
+  return angle * ${rotationPolynomial(MYO_SINC_SERIES)};
+}
+// Material basis and the normalized action of F and cof(F) (myoFrame.ts).
+void transportMyoFrame(out MyoFrame h, float u, vec3 m, float ct, float st,
+                       float circumStretch, float longStretch, float shear, float slope, float slope0) {
+  h.u = u;
+  h.m = m;
+  float r = length(m.xy);
+  vec2 er0 = r > 1e-7 ? m.xy / r : vec2(1.0, 0.0);
+  vec2 er = vec2(ct * er0.x - st * er0.y, st * er0.x + ct * er0.y);
+  float alpha = ((MYO_HELIX_ENDO_DEG + (MYO_HELIX_EPI_DEG - MYO_HELIX_ENDO_DEG) * u) * PI) / 180.0;
+  float a = myoCos(alpha), b = myoSin(alpha);
+  float z0 = 1.0 / sqrt(1.0 + slope0 * slope0);
+  h.n0 = vec3(er0, -slope0) * z0;
+  h.f0 = vec3(a * vec2(-er0.y, er0.x) + b * z0 * slope0 * er0, b * z0);
+  h.s0 = cross(h.n0, h.f0);
+  float z = 1.0 / sqrt(1.0 + slope * slope);
+  h.n = vec3(er, -slope) * z;
+  float p = circumStretch * a + shear * b, q = longStretch * b;
+  h.f = vec3(p * vec2(-er.y, er.x) + q * z * slope * er, q * z) / sqrt(p * p + q * q);
+  h.s = cross(h.n, h.f);
+}
+// src/simulator/anatomy/lvWall.ts: wallStretch
+float wallStretch(float thickK, float motion) {
+  return max(0.6, 1.0 + (thickK - 1.0) * motion);
+}
+// TAPSE-corrected RV free-wall chart (rv.ts).
+void rvMaterialFrame(inout Sample s, vec3 p, float z0, float d, float fw) {
+  float r = length(p.xy);
+  float u = clamp(d / fw, 0.0, 1.0);
+  float r0 = LV_RMAX_ED + LV_IVSD + 0.5 * RV_T + (d / fw) * RV_FW;
+  float apex = RV_APEX_FRAC * LV_LEN;
+  float span = max(0.5, apex - TV_CZ - TVZ);
+  float ls = p.z > apex - span && p.z < apex ? span / max(0.5, span + TVZ) : 1.0;
+  float nr = dot(s.n.xy, p.xy) / max(1e-7, r);
+  float slope = -s.n.z * nr / max(0.01, nr * nr);
+  float scale = r0 / max(1e-7, r);
+  transportMyoFrame(s.myo, u, vec3(p.xy * scale, z0), 1.0, 0.0, max(1e-7, r / r0),
+                    ls * sqrt(1.0 + slope * slope), 0.0, slope, 0.0);
+}
 // ---- LV bullet profile (lvShape.ts) ----
-// src/simulator/anatomy/lvShape.ts: lvProfileGExact
-float lvProfileG(float zeta) {
+float lvReferenceProfile(float zeta) {
   if (zeta < 0.0) {
     float v = zeta / LV_ZETATOP;
     return v >= 1.0 ? 0.0 : LV_G0 * sqrt(1.0 - v * v);
@@ -53,8 +105,7 @@ float lvProfileG(float zeta) {
   float s = (zeta - LV_ZETAMAX) / (1.0 - LV_ZETAMAX);
   return sqrt(max(0.0, 1.0 - pow(s, LV_N)));
 }
-// src/simulator/anatomy/lvShape.ts: lvProfileDGExact
-float lvProfileDG(float zeta) {
+float lvReferenceSlope(float zeta) {
   if (zeta < 0.0) {
     float v = zeta / LV_ZETATOP;
     if (v >= 0.999) return 6.0;
@@ -69,6 +120,14 @@ float lvProfileDG(float zeta) {
   float sn = pow(s, LV_N);
   float d = -((LV_N / 2.0) * pow(s, LV_N - 1.0)) / sqrt(max(1e-9, 1.0 - sn)) / (1.0 - LV_ZETAMAX);
   return max(-6.0, d);
+}
+// src/simulator/anatomy/lvShape.ts: lvProfileGExact
+float lvProfileG(float zeta) {
+  return lvReferenceProfile(zeta);
+}
+// src/simulator/anatomy/lvShape.ts: lvProfileDGExact
+float lvProfileDG(float zeta) {
+  return lvReferenceSlope(zeta);
 }
 // src/simulator/anatomy/lvShape.ts: lvCavityRadius
 float lvCavityRadius(float az, float z) {
@@ -188,6 +247,48 @@ float wallThicknessAt(float az, float levelFrac, float motion) {
   return tED * max(0.6, 1.0 + (LV_THICK_K - 1.0) * motion) * wallMod * (1.0 - ${SCAR_WALL_THIN_FRAC.toFixed(8)} * scar);
 }
 
+// Embed layers at a fixed untwisted material label in the ED profile (lvGeometry.ts).
+void lvMaterialFrame(inout Sample s, float d, vec2 uv, float rs, float ls, float motion,
+                     float ct, float st, float twistPerCm, vec3 normal) {
+  vec2 xy = vec2(uv.x * ct + uv.y * st, -uv.x * st + uv.y * ct);
+  float baseRadius = length(xy);
+  float radius = rs * baseRadius;
+  float az0 = baseRadius > 1e-7 ? atan(xy.y, xy.x) : 0.0;
+  float level = clamp(1.0 + s.m.z / LV_LEN, 0.0, 1.0);
+  float motion0 = lvMotionAt(az0, level);
+  float stretch = wallStretch(LV_THICK_K, motion);
+  float z0 = s.m.z > 0.0 ? s.m.z * ls / stretch : s.m.z;
+  float d0 = d < 0.0 ? d / stretch :
+    s.transmural * wallThicknessAt(az0, level, motion0) / wallStretch(LV_THICK_K, motion0)
+    * septalCrestFactor(az0, z0 + LV_LEN);
+  float layerRadius = LV_RMAX_ED * ellipseFactor(LV_RATIO, az0) + d0;
+  float layerLength = LV_LEN + d0;
+  float t = max(0.0, (LV_LEN + z0) / layerLength);
+  float r0 = layerRadius * lvReferenceProfile(t);
+  float slope0 = layerRadius * lvReferenceSlope(t) / layerLength;
+  if (level < LV_NECK_ZETA) {
+    float h = 1.0 + z0 / LV_LEN;
+    float w = lvNeckWeight(h);
+    float dw = -2.0 * sqrt(w) / (LV_NECK_ZETA * LV_LEN);
+    float k = 1.0 + LV_NECK_K_ED * w, ox = LV_NECK_X_ED * w;
+    float c = cos(az0), sn = sin(az0) / LV_RATIO;
+    float a = c * c * k * k + sn * sn, b = c * ox * k * k;
+    float rho = LV_RMAX_ED * lvReferenceProfile(h);
+    float root = sqrt(max(0.0, b * b - a * (ox * ox * k * k - rho * rho)));
+    float neck = (b + root) / a, xr = neck * c - ox;
+    float dr = (rho * LV_RMAX_ED * lvReferenceSlope(h) / LV_LEN
+      - k * xr * (LV_NECK_K_ED * xr - k * LV_NECK_X_ED) * dw) / max(1e-6, root);
+    float blend = 1.0 - smoothstep(0.5 * LV_NECK_ZETA, LV_NECK_ZETA, level);
+    slope0 += blend * (dr - slope0);
+    r0 += blend * (neck + d0 * sqrt(1.0 + dr * dr) - r0);
+  }
+  float slope = -normal.z / max(1e-6, length(normal.xy));
+  float arc = sqrt(1.0 + slope * slope), arc0 = sqrt(1.0 + slope0 * slope0);
+  float scale = baseRadius > 1e-7 ? r0 / baseRadius : 1.0;
+  float circumStretch = r0 > 1e-7 ? radius / r0 : rs;
+  transportMyoFrame(s.myo, s.transmural, vec3(xy * scale, z0), ct, st, circumStretch,
+                    ls * arc / arc0, radius * twistPerCm / arc0, slope, slope0);
+}
 
 // [rIn, u, rOut, t] without trabecular noise
 // src/simulator/anatomy/rv.ts: rvRadii

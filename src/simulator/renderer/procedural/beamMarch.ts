@@ -63,6 +63,8 @@ export interface LineContext {
   nrmH: { x: number; y: number; z: number };
   /** Lattice shift of the flowing blood's scatterers in this frame (decision 163). */
   bloodShift: number;
+  /** Real and imaginary residual modes for each look, shared by every ray. */
+  speckleClock: Float32Array;
   /** Lattice shift of the smoke's swirl at this frame's simulated time (acoustics.ts secShiftCells). */
   secShift: number;
   /** Multi-angle spatial compounding strength (0..1). */
